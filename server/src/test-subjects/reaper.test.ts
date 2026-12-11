@@ -122,7 +122,7 @@ describe("runTestSubjectReaper", () => {
       { sql: "test_expires_at != NONE AND test_expires_at <= $now\n     AND owner_subject NOT IN", rows: [
         { id: "workspace:exp", slug: "exp", db_name: "db_exp", owner_subject: "s1", test_origin: "t" },
       ] },
-      { sql: "SELECT VALUE subject FROM test_subject WHERE subject", rows: [{ subject: "s1" }] },
+      { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent"] },
       { sql: "UPDATE test_subject SET purge_claimed_until", rows: [{ subject: "s1" }] },
       { sql: "SELECT id, slug, db_name, owner_subject, test_origin, status FROM workspace", rows: [
         { id: "workspace:exp", slug: "exp", db_name: "db_exp", owner_subject: "s1", test_origin: "t" },
@@ -147,7 +147,7 @@ describe("runTestSubjectReaper", () => {
       { sql: "test_expires_at != NONE AND test_expires_at <= $now\n     AND owner_subject NOT IN", rows: [
         { id: "workspace:exp", slug: "exp", db_name: "db_exp", owner_subject: "s1", test_origin: "t" },
       ] },
-      { sql: "SELECT VALUE subject FROM test_subject WHERE subject", rows: [{ subject: "s1" }] },
+      { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent"] },
       { sql: "UPDATE test_subject SET purge_claimed_until", rows: [{ subject: "s1" }] },
       { sql: "SELECT id, slug, db_name, owner_subject, test_origin, status FROM workspace", rows: [
         { id: "workspace:exp", slug: "exp", db_name: "db_exp", owner_subject: "s1", test_origin: "t" },
@@ -168,7 +168,7 @@ describe("runTestSubjectReaper", () => {
       { sql: "test_expires_at != NONE AND test_expires_at <= $now\n     AND owner_subject NOT IN", rows: [
         { id: "workspace:exp", slug: "exp", db_name: "db_exp", owner_subject: "s1", test_origin: "t" },
       ] },
-      { sql: "SELECT VALUE subject FROM test_subject WHERE subject", rows: [{ subject: "s1" }] },
+      { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent"] },
       { sql: "UPDATE test_subject SET purge_claimed_until", rows: [{ subject: "s1" }] },
       // 重核查询返回空：续期已把 test_expires_at 展到未来
       { sql: "SELECT id, slug, db_name, owner_subject, test_origin, status FROM workspace", rows: [] },
@@ -188,7 +188,7 @@ describe("runTestSubjectReaper", () => {
       { sql: "test_expires_at != NONE AND test_expires_at <= $now\n     AND owner_subject NOT IN", rows: [
         { id: "workspace:exp", slug: "exp", db_name: "db_exp", owner_subject: "s1", test_origin: "t" },
       ] },
-      { sql: "SELECT VALUE subject FROM test_subject WHERE subject", rows: [{ subject: "s1" }] },
+      { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent"] },
       { sql: "UPDATE test_subject SET purge_claimed_until", rows: [] },
     ]);
     const dropped: string[] = [];

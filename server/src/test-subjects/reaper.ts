@@ -417,7 +417,8 @@ export async function runFailedTestKitInvitationReaper(deps: TestSubjectReaperDe
   }
 }
 
-/** 一轮清理：到期 workspace → 到期 test_subject。返回处理统计。 */
+/** 一轮清理：到期 test_subject → 到期 workspace（主体循环优先：联合到期时主体行与库同轮清完，
+ * 不会因共享栅栏被 workspace 循环先认领而把主体行推到下一轮）。返回处理统计。 */
 export async function runTestSubjectReaper(
   deps: TestSubjectReaperDeps,
 ): Promise<{ workspacesPurged: number; workspacesSkipped: number; subjectsPurged: number }> {
@@ -436,6 +437,35 @@ export async function runTestSubjectReaper(
     { now: nowParam },
   )) as unknown as ExpiredWorkspaceRow[];
 
+  const expiredSubjects = firstArray(await deps.systemDb.query(
+    `SELECT subject FROM test_subject WHERE expires_at <= $now
+     AND subject NOT IN (SELECT VALUE idp_user_id FROM ops_invitation
+       WHERE test_kit_managed = true AND status != "completed" AND test_kit_purged_at = NONE AND idp_user_id != NONE);`,
+    { now: nowParam },
+  ));
+
+  for (const row of expiredSubjects) {
+    try {
+      // 与 workspace 循环同一栅栏：续期先成功则认领不到、主体作废候选；
+      // 认领先成功则续期明确拒绝（purge_in_progress）。
+      const claimed = firstArray(await deps.systemDb.query(
+        `UPDATE test_subject SET purge_claimed_until = time::now() + 10m
+         WHERE subject = $subject AND expires_at <= $now
+           AND (purge_claimed_until = NONE OR purge_claimed_until <= time::now()) RETURN AFTER;`,
+        { subject: row.subject, now: nowParam },
+      ));
+      if (claimed.length === 0) continue;
+      await purgeTestSubject(deps, String(row.subject));
+      subjectsPurged += 1;
+    } catch (error) {
+      log("subject.purge_failed", {
+        subject: row.subject,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+
   // 续期以主体为单位延展名下全部库，清理也必须以主体为单位互斥——按属主分组。
   const byOwner = new Map<string, ExpiredWorkspaceRow[]>();
   for (const workspace of expiredWorkspaces) {
@@ -446,12 +476,15 @@ export async function runTestSubjectReaper(
 
   for (const [owner, ownerWorkspaces] of byOwner) {
     try {
-      const ownerRegistered = firstArray(await deps.systemDb.query(
-        `SELECT VALUE subject FROM test_subject WHERE subject = $owner LIMIT 1;`,
+      // 只有 test-kit 自助开出的主体有 IdP 禁用语义与续期互斥需求（renew 只接受
+      // test-kit origin）；运营登记的其它测试主体在 IdP 未必有账号，沿用 per-workspace 路径。
+      const ownerRow = firstArray(await deps.systemDb.query(
+        `SELECT VALUE origin FROM test_subject WHERE subject = $owner LIMIT 1;`,
         { owner },
-      )).length > 0;
+      ))[0] as unknown;
+      const ownerTestKit = typeof ownerRow === "string" && ownerRow.startsWith("test-kit:");
 
-      if (ownerRegistered) {
+      if (ownerTestKit) {
         // 共用一把持久认领栅栏（dot 复核阻断项）：workspace 清理与主体续期共用
         // test_subject.purge_claimed_until。认领是单语句原子条件更新——
         // 续期先提交则此处认不到（或认到后重核到期发现已展期）、候选作废；
@@ -508,7 +541,7 @@ export async function runTestSubjectReaper(
         continue;
       }
 
-      // 属主无 test_subject 行（非登记测试账号）：续期不可能指向它，无互斥需求——
+      // 属主非 test-kit 主体：续期不可能指向它，无互斥需求——
       // 沿用 per-workspace 认领栅栏（防并发 reaper 实例重复拆除）。
       for (const workspace of ownerWorkspaces) {
         try {
@@ -539,34 +572,6 @@ export async function runTestSubjectReaper(
       log("workspace.purge_failed", {
         owner,
         workspaces: ownerWorkspaces.length,
-        message: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-
-  const expiredSubjects = firstArray(await deps.systemDb.query(
-    `SELECT subject FROM test_subject WHERE expires_at <= $now
-     AND subject NOT IN (SELECT VALUE idp_user_id FROM ops_invitation
-       WHERE test_kit_managed = true AND status != "completed" AND test_kit_purged_at = NONE AND idp_user_id != NONE);`,
-    { now: nowParam },
-  ));
-
-  for (const row of expiredSubjects) {
-    try {
-      // 与 workspace 循环同一栅栏：续期先成功则认领不到、主体作废候选；
-      // 认领先成功则续期明确拒绝（purge_in_progress）。
-      const claimed = firstArray(await deps.systemDb.query(
-        `UPDATE test_subject SET purge_claimed_until = time::now() + 10m
-         WHERE subject = $subject AND expires_at <= $now
-           AND (purge_claimed_until = NONE OR purge_claimed_until <= time::now()) RETURN AFTER;`,
-        { subject: row.subject, now: nowParam },
-      ));
-      if (claimed.length === 0) continue;
-      await purgeTestSubject(deps, String(row.subject));
-      subjectsPurged += 1;
-    } catch (error) {
-      log("subject.purge_failed", {
-        subject: row.subject,
         message: error instanceof Error ? error.message : String(error),
       });
     }

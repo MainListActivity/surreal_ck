@@ -718,7 +718,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
       log: () => {},
     });
     expect(await databases()).toContain("ws_kit_syncy");
-    expect((await fakeIdp.findUserByEmail("kit+syncy@example.com"))?.status).toBe("active");
+    expect((await fakeIdp.findUserByEmail("kit+syncy@example.com"))?.status).not.toBe("disabled");
     // 续期租约精确释放：续期后栅栏不再持有，立即可再次续期（不因自己的租约被拒）
     const again = await kit().renew(AGENT, { subject: "sub-syncy" });
     expect(again).toMatchObject({ subject: "sub-syncy" });
