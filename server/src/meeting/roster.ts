@@ -65,7 +65,7 @@ type LeaseState = "waiting" | "admitted" | "kicked";
 type Query = RosterQuery;
 type Media = Pick<PrivateMeetingSfu, "maxSeats" | "startRoster" | "endRoster" | "hasRosterRoom" | "rosterCredentials" | "dropRoster"
   | "isRosterLocked" | "rosterFocus" | "raiseRosterHand" | "rosterModeration" | "moderateRoster" | "assertRosterHost">
-  & Partial<Pick<PrivateMeetingSfu, "isRecordingInterrupted" | "setRosterEventSink" | "flushRosterEvents" | "isTranscribing" | "isTranscriptionPaused"
+  & Partial<Pick<PrivateMeetingSfu, "isReadonly" | "isRecordingInterrupted" | "setRosterEventSink" | "flushRosterEvents" | "isTranscribing" | "isTranscriptionPaused"
   | "adoptedManagedRooms" | "attachRoster" | "whenReady">>;
 type Deps = {
   assertWorkspaceWritable?: (database: string) => Promise<void>;
@@ -140,6 +140,7 @@ const rateLimited = (reason: VerifyRateLimit) => {
 const missing = () => new HttpError(404, "meeting-roster-not-found", "没有找到会议或名册记录");
 const invalid = () => new HttpError(400, "meeting-roster-invalid", "名册会议参数无效");
 const unavailable = () => new HttpError(503, "meeting-roster-unavailable", "名册会议服务尚未启用");
+const bridgeReadonly = () => new HttpError(503, "meeting-sfu-readonly", "服务正在发布切换，请稍后重试");
 const conflict = () => new HttpError(409, "meeting-roster-conflict", "会议状态已改变，请刷新后重试");
 const quotaError = () => new HttpError(409, "meeting-roster-quota", "名册会议记录配额不足，未更改任何凭证");
 const noRoom = () => new HttpError(409, "meeting-roster-room-unavailable", "大会尚未开始或媒体服务需要重新开启");
@@ -1350,6 +1351,8 @@ export class RosterMeetingService {
 
   async revoke(database: string, meetingId: string, passId: string, actor: string) {
     this.assertEnabled();
+    // 桥接期入口即拒：撤权确认了就丢（库写+媒体移除不可兼得），须在任何副作用前 503 让前端重试。
+    if (this.media?.isReadonly === true) throw bridgeReadonly();
     return this.withWorkspace(database, async () => {
       const db = await this.getSession(database);
       const meeting = await this.requireMeeting(db, meetingId);
@@ -1538,6 +1541,8 @@ export class RosterMeetingService {
 
   async end(actor: Actor, meetingId: string) {
     this.assertEnabled();
+    // 桥接期入口即拒：结束确认了就丢（封存入队+库写+散房不可兼得），须在任何副作用前 503。
+    if (this.media?.isReadonly === true) throw bridgeReadonly();
     const database = actor.workspace;
     try {
       await this.withWorkspace(database, async () => {

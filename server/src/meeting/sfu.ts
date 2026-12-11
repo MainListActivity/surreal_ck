@@ -55,6 +55,7 @@ type Room = MeetingSfuRoom & {
   closing: boolean;
   managed: boolean;
   bridged?: boolean;
+  adopted?: boolean;
   /** 名册会议的数据库会议标识：重启恢复时由名册服务按它重新接线存证与变更通知。 */
   meetingId?: string;
   /** 重启收养的房间在名册服务重新接线前标记，避免半接线状态被当作无录制。 */
@@ -117,8 +118,13 @@ const consentRequired = () => new HttpError(403, "meeting-recording-consent-requ
 export const rosterRoomLocked = () => new HttpError(423, "meeting-roster-locked", "会议已锁定，暂不接受新入场");
 
 function canHost(room: Room, actor: SfuActor): boolean {
-  return room.managed ? actor.workspaceAdmin === true && !actor.subject.startsWith(ROSTER_SUBJECT_PREFIX)
-    : room.host === actor.subject;
+  if (room.managed) return actor.workspaceAdmin === true && !actor.subject.startsWith(ROSTER_SUBJECT_PREFIX);
+  // 授权不读房壳 host——它来自快照，只是恢复索引。bridged 房的控制操作只认 v2 控制面身份：
+  // 该身份是按房 HMAC 派生的密钥，持有即证明调用方是经过库内验证的 v2 层（数据库真相）。
+  if (room.bridged) return actor.subject.startsWith("v2-controller:");
+  // 独立房（非 v2 链）重启后无库内记录可判：收养房的 host 授权一律不恢复，
+  // 只有本次连续运行期内存中建的房按创建时身份判。
+  return room.adopted !== true && room.host === actor.subject;
 }
 
 function permissions(role: MeetingSfuRole) {
@@ -507,15 +513,19 @@ export class PrivateMeetingSfu {
     if (snapshot) {
       for (const record of snapshot.rooms) {
         const alive = upstreamNames.has(ROOM_PREFIX + record.id);
+        let adoptionFailed = false;
         if (alive && record.expiresAt > now) {
           await this.adoptRoom(record).catch((error) => {
-            console.error("[meeting-sfu] 收养房间失败，按散房处理", {
+            // LiveKit 已确认活房但收养失败是未知，不是散房：不得封存、不得关录制，
+            // 房间留在内存外——准入经 access() 自然 503 拒绝而非误答，待人工或重启再判。
+            adoptionFailed = true;
+            console.error("[meeting-sfu] 收养活房失败，状态未知：不封存不关录制，准入拒绝", {
               roomId: record.id, errorName: error instanceof Error ? error.name : typeof error,
             });
           });
         }
-        if (!this.rooms.has(record.id) && record.recording && !record.recordingStopped) {
-          // 房间在上游已散或收养失败：此前录制从未封口，补做封存入队。
+        if (!adoptionFailed && !this.rooms.has(record.id) && record.recording && !record.recordingStopped) {
+          // 房间在上游已散（确认死亡）：此前录制从未封口，补做封存入队。
           await this.sealOrphanedRecording(record).catch(() => {
             console.error("[meeting-sfu] 孤儿录制封存入队失败", { roomId: record.id });
           });
@@ -559,6 +569,7 @@ export class PrivateMeetingSfu {
       locked: record.locked,
       focus: record.focus,
       nextHand: record.nextHand,
+      adopted: true,
       participants: new Map(),
       bySubject: new Map(),
       recordingWrites: new Set(),
@@ -721,6 +732,9 @@ export class PrivateMeetingSfu {
   }
 
   get maxSeats(): number { return this.config.maxSeats; }
+
+  /** 桥接只读副本：撤权/结束等入口须在首个副作用前据此拒绝。 */
+  get isReadonly(): boolean { return this.persistence?.isReadonly === true; }
 
   /**
    * 桥接进程（发布切换期只读副本）拒绝一切控制面变更：踢人、撤权、结束、录制启停、
@@ -1197,6 +1211,7 @@ export class PrivateMeetingSfu {
   }
 
   dropRoster(workspace: string, roomId: string, subject: string) {
+    this.assertMutable();
     return this.serial(async () => {
       const room = this.rooms.get(roomId);
       if (!room?.managed || room.workspace !== workspace) return;
@@ -1206,6 +1221,7 @@ export class PrivateMeetingSfu {
   }
 
   endRoster(workspace: string, roomId: string) {
+    this.assertMutable();
     return this.serial(async () => {
       const room = this.rooms.get(roomId);
       if (room?.managed && room.workspace === workspace) await this.upstream(() => this.closeRoom(room));

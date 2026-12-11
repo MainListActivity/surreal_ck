@@ -32,6 +32,16 @@ const actor = (overrides: Partial<SfuActor> = {}): SfuActor => ({
   workspace: "workspace1", subject: "host", name: "主持人", expiresAt: Date.now() + 300_000, ...overrides,
 });
 
+/** v2 控制面身份：按房 HMAC 派生的密钥主体，生产上只有读库验证后的 v2 层持有。 */
+const controller = (overrides: Partial<SfuActor> = {}): SfuActor => actor({ subject: "v2-controller:testdigest", ...overrides });
+
+/** 把 create() 建的房标记为 bridged（等价 createPromoted 的房壳属性），免起录制依赖。 */
+function markBridged(service: PrivateMeetingSfu, roomId: string) {
+  const internal = service as unknown as { rooms: Map<string, { bridged?: boolean }> };
+  const room = internal.rooms.get(roomId);
+  if (room) room.bridged = true;
+}
+
 const dirs: string[] = [];
 async function stateDir() {
   const dir = await mkdtemp(join(tmpdir(), "sfu-state-"));
@@ -49,6 +59,7 @@ test("桥接只读：变更类操作一律 503，信令与续租可服务", asyn
   const writable = new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store);
   const host = actor();
   const room = await writable.create(host, 4);
+  markBridged(writable, room.id);
   await writable.credentials(host, room.id);
   await store.flush();
   writable.close();
@@ -65,10 +76,17 @@ test("桥接只读：变更类操作一律 503，信令与续租可服务", asyn
     await expect((async () => mutate())()).rejects.toMatchObject({ status: 503, code: "meeting-sfu-readonly" });
   }
   // 重进重建链在桥接期可服务：invite 是上游库内判定后的内存簿记，凭证与信令不断。
-  await bridge.invite(host, room.id, host.subject, "speaker");
+  // bridged 房控制操作只认 v2 控制面身份——快照 host 不参与授权。
+  await bridge.invite(controller(), room.id, host.subject, "speaker");
   const renewed = await bridge.credentials(host, room.id);
   expect(renewed.url).toBeTruthy();
   expect(await bridge.authorizeSignal(renewed.token)).toBeDefined();
+  // 快照 host 身份不得用于授权：即便与房壳 host 同名，收养房的控制操作也拒绝。
+  await expect(bridge.invite(host, room.id, "anyone", "speaker")).rejects.toMatchObject({ status: 403 });
+
+  // 名册房的撤权/结束在桥接期同样 503：assertMutable 在查房之前触发，与房间是否存在无关。
+  await expect(bridge.dropRoster(host.workspace, room.id, "someone")).rejects.toMatchObject({ status: 503, code: "meeting-sfu-readonly" });
+  await expect(bridge.endRoster(host.workspace, room.id)).rejects.toMatchObject({ status: 503, code: "meeting-sfu-readonly" });
   bridge.close();
 });
 
@@ -105,7 +123,8 @@ test("重启收养：房壳恢复、参与者不复活，权威链重建后信�
   const first = new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store);
   const host = actor();
   const room = await first.create(host, 4);
-  await first.invite(host, room.id, "speaker", "speaker");
+  markBridged(first, room.id);
+  await first.invite(controller(), room.id, "speaker", "speaker");
   const guest = actor({ subject: "speaker" });
   const grant = await first.credentials(guest, room.id);
   await store.flush();
@@ -117,7 +136,9 @@ test("重启收养：房壳恢复、参与者不复活，权威链重建后信�
   // 旧票不复活：内存租约不随快照恢复，重进必须重新取票。
   expect(await second.authorizeSignal(grant.token)).toBeUndefined();
   // 权威链重建（库内判定 → invite）后重新取票，信令可签发。
-  await second.invite(host, room.id, "speaker", "speaker");
+  // bridged 房的 invite 只认 v2 控制面身份，快照 host 不参与授权。
+  await expect(second.invite(host, room.id, "speaker", "speaker")).rejects.toMatchObject({ status: 403 });
+  await second.invite(controller(), room.id, "speaker", "speaker");
   const renewed = await second.credentials(guest, room.id);
   expect(renewed.role).toBe("speaker");
   const lease = await second.authorizeSignal(renewed.token);
@@ -223,7 +244,8 @@ test("参与者不落盘：收养空壳，重进须按权威链重建内存项",
   const first = new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store);
   const host = actor();
   const room = await first.create(host, 4);
-  await first.invite(host, room.id, "speaker", "speaker");
+  markBridged(first, room.id);
+  await first.invite(controller(), room.id, "speaker", "speaker");
   const guest = actor({ subject: "speaker" });
   await first.credentials(guest, room.id);
   await store.flush();
@@ -243,11 +265,11 @@ test("参与者不落盘：收养空壳，重进须按权威链重建内存项",
   // 内存项未重建前：speaker 直取凭证被拒——权威链（v2 media_credentials 会先 invite）尚未背书。
   await expect(second.credentials(guest, room.id)).rejects.toMatchObject({ status: 403 });
   // 权威链重建（invite 即 v2 侧库内判定通过后的动作）后可取凭证并过信令。
-  await second.invite(host, room.id, "speaker", "speaker");
+  await second.invite(controller(), room.id, "speaker", "speaker");
   const renewed = await second.credentials(guest, room.id);
   expect(await second.authorizeSignal(renewed.token)).toBeDefined();
   // 主持人同样经 v2 链 invite 重建（生产私有会无内存 host 席，控制操作走控制身份）。
-  await second.invite(host, room.id, host.subject, "speaker");
+  await second.invite(controller(), room.id, host.subject, "speaker");
   const hostGrant = await second.credentials(host, room.id);
   expect(await second.authorizeSignal(hostGrant.token)).toBeDefined();
   second.close();
