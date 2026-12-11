@@ -99,6 +99,7 @@
       workspaceSlug: null,
       retryableMessageId: null,
       streamStatus: null,
+      regenerateMessageId: null,
     };
   }
 
