@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { NATIVE_QUOTA_EXPECTED_CONTRACT } from "@surreal-ck/shared/native-quota";
 import { join } from "node:path";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -91,6 +92,19 @@ test("runner 预检硬限制内存，退出确认与 OOM 检查先于 SSH", asyn
       if (scenario === "oom") expect(result.stderr.toString()).toContain("OOMKilled");
     }
   } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test("数据库相关 workflow 的 fork 兼容列表与共享契约一致", async () => {
+  const expected = NATIVE_QUOTA_EXPECTED_CONTRACT.compatibleForkReleases
+    .map((release) => `"${release}"`)
+    .join(", ");
+  for (const path of [
+    "../../../.github/workflows/surrealdb-upgrade.yml",
+    "../../../.github/workflows/native-quota-release-acceptance.yml",
+  ]) {
+    const text = await Bun.file(join(import.meta.dir, path)).text();
+    expect(text).toContain(`IN(${expected})`);
+  }
 });
 
 test("数据库维护仅手动、main、production 审批与全局发布锁", async () => {
