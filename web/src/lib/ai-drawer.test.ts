@@ -1610,7 +1610,7 @@ describe("回答中断恢复（批准方案：横幅 + 一键重新生成，半�
     let call = 0;
     const h = harness({
       recoverChat: async () => { throw new Error("offline"); },
-      startChat: async (input) => {
+      startChat: async () => {
         call += 1;
         if (call === 1) return { runId: "run-1", streamUrl: "/stream", streamToken: "original" };
         return { runId: "run-2", streamUrl: "/stream2", streamToken: "regenerated" };
