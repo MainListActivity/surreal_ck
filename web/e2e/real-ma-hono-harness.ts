@@ -36,7 +36,6 @@ const USER_ID = "user_browser_1";
 const REDIRECT_URI = `${ORIGIN}/silent-callback.html`;
 // 双工作区（P0 回归）：默认 ≠ 当前——hook 给默认 scope，switch 给当前 scope。
 const DEFAULT_WS_DB = "ws-default-db";
-const CURRENT_WS_DB = "ws-current-db";
 const WS_AC = "admin";
 
 // ---- 真实签名钥（RS256） ----
