@@ -4,7 +4,7 @@ function fail(category: string): never { throw new Error("D45_" + category); }
 type Allowed = { slug: string; name: string };
 
 // 不从票据、storage、响应头或换票响应体读信息。验证的都是浏览器实际行为。
-export async function workspaceRoundtrip(page: Page, first?: string, second?: string) {
+export async function workspaceRoundtrip(page: Page, first?: string, second?: string, report: (marker: string) => void = console.log) {
   if (!first || !second || first === second) fail("BLOCKED_CONFIGURE_TWO_QA_WORKSPACES");
   if (!/^(?:qa|kit)-d45-[a-z0-9-]{1,40}$/.test(second)) fail("BLOCKED_SECOND_NOT_SYNTHETIC");
   const origin = new URL(page.url()).origin;
@@ -13,9 +13,32 @@ export async function workspaceRoundtrip(page: Page, first?: string, second?: st
     r.url() === origin + path && r.request().method() === method;
   const panel = page.locator(".workspace-switcher-panel.open");
   const trigger = page.locator("button.workspace-name");
-  const open = async () => {
-    if (!(await panel.count())) await trigger.click({ timeout: 7_000 });
-    await panel.locator('button.workspace-row[aria-current="true"]').waitFor({ timeout: 10_000 });
+  type Direction = "START" | "OUTBOUND" | "RETURN" | "FALLBACK";
+  type Stage = "CLICK" | "TOKEN" | "ROUTE" | "PANEL_OPEN" | "PANEL_SELECTED" | "PANEL_CLOSE" | "CONNECTION";
+  type Outcome = "FAILED" | "REJECTED" | "TIMEOUT" | "CLOSED" | "CLOSING" | "UNKNOWN";
+  class StageFailure extends Error {
+    constructor(marker: string, readonly observation?: string) { super(marker); }
+  }
+  const observeConnection = () => page.locator(".workspace-switcher-panel .conn").evaluateAll(nodes => {
+    const value = nodes.length === 1 ? nodes[0].getAttribute("data-state") : null;
+    return value === "open" ? "OPEN" : value === "closing" ? "CLOSING" : value === "closed" ? "CLOSED" : "UNKNOWN";
+  }).catch(() => "UNKNOWN" as const);
+  const reportFailure = (failure: StageFailure) => {
+    report(failure.message);
+    if (failure.observation) report(failure.observation);
+  };
+  const fault = (d: Direction, stage: Stage, outcome: Outcome): never => {
+    throw new StageFailure("D45_" + d + "_" + stage + "_" + outcome);
+  };
+  const step = async <T>(d: Direction, stage: Stage, run: () => Promise<T>): Promise<T> => {
+    try { return await run(); } catch { return fault(d, stage, "FAILED"); }
+  };
+  const open = async (d: Direction) => {
+    await step(d, "PANEL_OPEN", async () => {
+      if (!(await panel.count())) await trigger.click({ timeout: 7_000 });
+      await panel.waitFor({ state: "visible", timeout: 7_000 });
+    });
+    await step(d, "PANEL_SELECTED", () => panel.locator('button.workspace-row[aria-current="true"]').waitFor({ timeout: 10_000 }));
   };
   const rowFor = (ws: Allowed) => {
     const literal = ws.name.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -23,28 +46,50 @@ export async function workspaceRoundtrip(page: Page, first?: string, second?: st
       .filter({ hasText: new RegExp("^" + literal + "$") }) });
   };
 
-  async function assertSelected(ws: Allowed) {
-    await page.waitForURL(u => u.origin === origin && u.pathname.split("/")[1] === "w"
-      && decodeURIComponent(u.pathname.split("/")[2] ?? "") === ws.slug, { timeout: 12_000 });
-    await open();
+  const waitRoute = async (d: Direction, ws: Allowed) => {
+    try {
+      await page.waitForURL(u => u.origin === origin && u.pathname.split("/")[1] === "w"
+        && decodeURIComponent(u.pathname.split("/")[2] ?? "") === ws.slug, { timeout: 12_000 });
+    } catch {
+      // A snapshot, not an inference about why navigation failed.
+      throw new StageFailure("D45_" + d + "_ROUTE_FAILED", "D45_" + d + "_ROUTE_CONNECTION_" + await observeConnection());
+    }
+  };
+  async function assertSelected(d: Direction, ws: Allowed, checkRoute = true) {
+    if (checkRoute) await waitRoute(d, ws);
+    await open(d);
     const row = rowFor(ws);
-    if (await row.count() !== 1 || await row.getAttribute("aria-current") !== "true") fail("SELECTION_MISMATCH");
-    await panel.locator('.conn[data-state="open"]').waitFor({ timeout: 8_000 });
+    await step(d, "PANEL_SELECTED", async () => {
+      if (await row.count() !== 1 || await row.getAttribute("aria-current", { timeout: 2_000 }) !== "true") fault(d, "PANEL_SELECTED", "FAILED");
+    });
+    try {
+      await panel.locator('.conn[data-state="open"]').waitFor({ timeout: 8_000 });
+    } catch {
+      // Only project closed/closing at the browser boundary; no arbitrary DOM value leaves it.
+      const state = await panel.locator(".conn").evaluateAll(nodes => {
+        const value = nodes.length === 1 ? nodes[0].getAttribute("data-state") : null;
+        return value === "closing" ? "CLOSING" : value === "closed" ? "CLOSED" : "UNKNOWN";
+      }).catch(() => "UNKNOWN" as const);
+      fault(d, "CONNECTION", state);
+    }
   }
 
-  async function choose(ws: Allowed) {
-    await open();
+  async function choose(d: Direction, ws: Allowed) {
+    await open(d);
     const row = rowFor(ws);
-    if (await row.count() !== 1) fail("AMBIGUOUS_ROW");
-    if (await row.getAttribute("aria-current") === "true") fail("NO_CHANGE");
-    const [result] = await Promise.all([
-      page.waitForResponse(r => endpoint(r, "/api/session/switch-workspace", "POST")
-        && r.request().postDataJSON()?.workspaceSlug === ws.slug, { timeout: 15_000 }),
-      row.click(),
-    ]);
-    if (result.status() !== 200) fail("SWITCH_REJECTED");
-    await panel.waitFor({ state: "detached", timeout: 12_000 });
-    await assertSelected(ws);
+    await step(d, "CLICK", async () => {
+      if (await row.count() !== 1 || await row.getAttribute("aria-current", { timeout: 2_000 }) === "true") fault(d, "CLICK", "FAILED");
+    });
+    // Arm before click, without allowing a late waiter rejection to hide a click failure.
+    const response = page.waitForResponse(r => endpoint(r, "/api/session/switch-workspace", "POST")
+      && r.request().postDataJSON()?.workspaceSlug === ws.slug, { timeout: 15_000 }).catch(() => null);
+    await step(d, "CLICK", () => row.click({ timeout: 7_000 }));
+    const result = await response;
+    if (!result) return fault(d, "TOKEN", "TIMEOUT");
+    if (result.status() !== 200) fault(d, "TOKEN", "REJECTED");
+    await waitRoute(d, ws);
+    await step(d, "PANEL_CLOSE", () => panel.waitFor({ state: "detached", timeout: 12_000 }));
+    await assertSelected(d, ws, false);
   }
 
   let original: Allowed | undefined, attempted = false;
@@ -68,21 +113,27 @@ export async function workspaceRoundtrip(page: Page, first?: string, second?: st
     };
     original = lookup(start);
     const other = lookup(original.slug === first ? second : first);
-    await assertSelected(original);
+    await assertSelected("START", original);
     attempted = true;
-    await choose(other);
-    await choose(original);
+    await choose("OUTBOUND", other);
+    await choose("RETURN", original);
     attempted = false;
   } catch (error) {
+    // Emit the primary stage BEFORE recovery so failure/timeout of the fallback cannot replace it.
+    if (error instanceof StageFailure) reportFailure(error);
     if (attempted && original) {
-      // UI 仍可能在旧路由（例如换票后失败）；通过原工作区正常引导恢复合成会话。
       try {
-        await page.goto(new URL("/w/" + encodeURIComponent(original.slug), origin).href, { waitUntil: "domcontentloaded" });
-        await assertSelected(original);
-      } catch { fail("FAILED_RETURN_TO_ORIGINAL_UNCONFIRMED"); }
+        await step("FALLBACK", "ROUTE", () => page.goto(new URL("/w/" + encodeURIComponent(original!.slug), origin).href,
+          { waitUntil: "domcontentloaded", timeout: 12_000 }));
+        await assertSelected("FALLBACK", original);
+        report("D45_FALLBACK_VERIFIED");
+      } catch (fallback) {
+        if (fallback instanceof StageFailure) reportFailure(fallback);
+        fail("FAILED_RETURN_TO_ORIGINAL_UNCONFIRMED");
+      }
     }
-    // Playwright 通用错误可带完整 URL/DOM。公开 CI 仅输出固定类别。
-    if (error instanceof Error && /^D45_[A-Z_]+$/.test(error.message)) throw error;
+    if (error instanceof StageFailure) throw error;
+    if (error instanceof Error && /^D45_BLOCKED_[A-Z_]+$/.test(error.message)) throw error;
     fail("BROWSER_ASSERTION_FAILED");
   }
 }
