@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""sck-test-subject-expiry —— origin 主机窄化到期探针（root 安装，sudoers 精确放行）。
+
+职责唯一：查 _system.test_subject 里指定 email 的到期时刻，输出最小化 JSON。
+设计约束（dot 复核口径 2026-12-11）：
+- 调用方（合成巡检）永不接触数据库凭据——本程序以 root 运行，自行读 env，凭据不出进程。
+- 输出只有「唯一匹配/到期日/未知」——不回传 email、不回传任何行内容、不泄露错误细节。
+- 一切异常（缺记录、多记录、查询失败、超时、坏 env、坏日期）统一归 unknown，
+  原因只给类别词，巡检侧按连续 unknown 计数告警。
+
+用法：sck-test-subject-expiry <email>
+输出（单行 JSON）：
+  {"status": "unique", "expires_at": "<iso8601>"}
+  {"status": "unknown", "reason": "<category>"}
+退出码恒为 0——失败语义全在 JSON 里，避免 sudo/ssh 退出码与业务状态混淆。
+"""
+import base64
+import json
+import re
+import sys
+import urllib.request
+
+ENV_PATH = "/etc/surrealdb/surrealdb.env"
+EMAIL_RE = re.compile(r"[A-Za-z0-9@._+\-]{3,128}")
+SQL_TIMEOUT = 10
+
+
+def unknown(reason: str) -> None:
+    print(json.dumps({"status": "unknown", "reason": reason}))
+    sys.exit(0)
+
+
+def main() -> None:
+    if len(sys.argv) != 2 or not EMAIL_RE.fullmatch(sys.argv[1]):
+        unknown("bad-input")
+    email = sys.argv[1]
+
+    try:
+        env: dict[str, str] = {}
+        with open(ENV_PATH, "r", encoding="utf-8") as handle:
+            for line in handle:
+                if "=" in line:
+                    key, value = line.split("=", 1)
+                    env[key.strip()] = value.strip()
+    except OSError:
+        unknown("env-unreadable")
+    user = env.get("SURREAL_USER")
+    password = env.get("SURREAL_PASS")
+    if not user or not password:
+        unknown("env-missing")
+
+    # email 字符集已白名单校验（无引号/反斜杠），SQL 拼接无注入面。
+    sql = 'SELECT expires_at FROM test_subject WHERE email = "' + email + '";'
+    request = urllib.request.Request(
+        "http://127.0.0.1:8000/sql",
+        data=sql.encode("utf-8"),
+        headers={
+            "surreal-ns": "main",
+            "surreal-db": "_system",
+            "Content-Type": "text/plain",
+            "Authorization": "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode(),
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=SQL_TIMEOUT) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except Exception:
+        unknown("query-failed")
+
+    try:
+        rows = payload[0].get("result") or []
+    except (IndexError, AttributeError, TypeError):
+        unknown("bad-payload")
+    if len(rows) == 0:
+        unknown("no-record")
+    if len(rows) > 1:
+        unknown("multiple-records")
+    expires = rows[0].get("expires_at")
+    if not isinstance(expires, str) or len(expires) < 10 or len(expires) > 40:
+        unknown("bad-date")
+    print(json.dumps({"status": "unique", "expires_at": expires}))
+
+
+if __name__ == "__main__":
+    main()
