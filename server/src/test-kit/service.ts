@@ -26,7 +26,7 @@ import { findTestSubject, isExpired, type Queryable } from "../test-subjects/sto
 import { setTrialEligibility } from "../workspaces/pro-trial-store";
 import { renewSubjectTransaction } from "./renewal-transaction";
 import { computeTestSubjectPreflight, lookupSubjectsByEmail } from "../test-subjects/preflight";
-import { purgeFailedTestKitInvitation, purgeTestSubject, purgeTestWorkspace, type TestSubjectReaperDeps } from "../test-subjects/reaper";
+import { PurgeIncompleteTransientError, purgeFailedTestKitInvitation, purgeTestSubject, purgeTestWorkspace, type TestSubjectReaperDeps } from "../test-subjects/reaper";
 import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { dateTimeTimestamp } from "../db/surreal-values";
 import { DEFAULT_TEST_SUBJECT_QUOTA_PLAN_REVISION } from "../env";
@@ -445,7 +445,21 @@ export class TestKitService {
           true,
         );
       }
-      await purgeTestSubject(deps, subject);
+      try {
+        await purgeTestSubject(deps, subject);
+      } catch (error) {
+        // 收尾第二遍扫描命中暂态（卡在两遍扫描之间登记的库）：同第一遍口径——
+        // 主体与清理标记保留，报可重试错误而不是完成。
+        if (error instanceof PurgeIncompleteTransientError) {
+          throw new TestKitError(
+            "purge_incomplete_transient",
+            `${error.transientCount} 个 workspace 在收尾扫描时仍在 provisioning/provisioning_error 暂态，清理未完成；`
+            + "主体与清理标记保留，待其转 active 后重调清理（幂等）即可收净",
+            true,
+          );
+        }
+        throw error;
+      }
       // 主体行删除即终结——purge_in_progress 标记随行消亡。
       return { subject, workspacesPurged, workspacesSkipped };
     }

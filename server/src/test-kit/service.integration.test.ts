@@ -819,6 +819,40 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     expect(gone).toEqual([]);
   });
 
+  localTest("库登记卡在两遍扫描之间（dot 复核）：收尾扫描传播暂态，主体不删、可重试收净", async () => {
+    await kit().provision(AGENT, provisionArgs("late1"));
+    // 用 disableIdpUser 的第二次调用模拟「卡在两遍扫描之间登记」：
+    // 第一次在 service 第一遍扫描之前，第二次在 purgeTestSubject 收尾扫描之前——
+    // 此时第一遍早已扫完，新库只会在收尾扫描里出现。
+    let disableCalls = 0;
+    const interleavingDisable = async (userId: string) => {
+      disableCalls += 1;
+      await fakeIdp.disableUser(userId);
+      if (userId === "sub-late1" && disableCalls === 2) {
+        await db!.query(
+          `CREATE workspace CONTENT { slug: "late1-extra", name: "late", db_name: "ws_kit_late1_extra", owner_subject: "sub-late1", status: "provisioning" };
+           DEFINE DATABASE IF NOT EXISTS ws_kit_late1_extra;`,
+        );
+      }
+    };
+    const code = await codeOf(kit(undefined, undefined, interleavingDisable).purge(AGENT, { subject: "sub-late1", confirm: "purge sub-late1" }));
+    expect(code).toBe("purge_incomplete_transient");
+    // 主体行与清理标记都保留——绝不能走 alreadyPurged
+    expect(await q(`SELECT VALUE subject FROM test_subject WHERE subject = "sub-late1";`)).toEqual(["sub-late1"]);
+    expect(await q(`SELECT VALUE purge_in_progress FROM test_subject WHERE subject = "sub-late1";`)).toEqual([true]);
+    // 第一遍扫到的库已删，迟到的暂态库还在
+    expect(await databases()).not.toContain("ws_kit_late1");
+    expect(await databases()).toContain("ws_kit_late1_extra");
+    // 续期仍被拒
+    expect(await codeOf(kit().renew(AGENT, { subject: "sub-late1" }))).toBe("purge_in_progress");
+    // 转 active 后重调清理：全部收净
+    await db!.query(`UPDATE workspace SET status = "active" WHERE slug = "late1-extra";`);
+    const result = await kit().purge(AGENT, { subject: "sub-late1", confirm: "purge sub-late1" });
+    expect(result).toMatchObject({ workspacesPurged: 1 });
+    expect(await databases()).not.toContain("ws_kit_late1_extra");
+    expect(await q(`SELECT VALUE subject FROM test_subject WHERE subject = "sub-late1";`)).toEqual([]);
+  });
+
   localTest("清理已被会议清扫列出的测试库后，迟到的清扫不会重建它", async () => {
     const service = kit();
     await service.provision(AGENT, provisionArgs("meeting-gc-race"));

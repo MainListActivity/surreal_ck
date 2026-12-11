@@ -200,6 +200,16 @@ export async function teardownWorkspace(
 }
 
 /** 删除一个测试主体：摘除 platform_operator/能力行与残留成员索引，最后删 test_subject 行。 */
+/** 收尾扫描命中暂态（dot 复核 2026-12-11）：purgeTestSubject 内部第二遍扫描若见
+ * provisioning/provisioning_error 库（可能卡在两遍扫描之间登记），必须中断收尾——
+ * 否则主体行被删后再清走 alreadyPurged，暂态库转 active 后永远没人清。 */
+export class PurgeIncompleteTransientError extends Error {
+  constructor(public readonly transientCount: number) {
+    super(`${transientCount} 个 workspace 仍在 provisioning/provisioning_error 暂态，收尾中断`);
+    this.name = "PurgeIncompleteTransientError";
+  }
+}
+
 export async function purgeTestSubject(
   deps: TestSubjectReaperDeps,
   subject: string,
@@ -221,9 +231,13 @@ export async function purgeTestSubject(
       `SELECT VALUE id FROM workspace WHERE owner_subject = $subject;`,
       { subject },
     )) as unknown[];
+    // 第二遍扫描同样传播暂态（dot 复核）：第一遍之后登记进来的 provisioning 库
+    // 会在这里出现——忽略它会删掉主体行，遗留库转 active 后 alreadyPurged 永不清理。
+    let transient = 0;
     for (const ref of owned) {
-      await purgeTestWorkspace(deps, String(ref));
+      if (await purgeTestWorkspace(deps, String(ref)) === "transient") transient += 1;
     }
+    if (transient > 0) throw new PurgeIncompleteTransientError(transient);
   }
   await deps.systemDb.query(
     `DELETE platform_operator_capability
@@ -366,7 +380,13 @@ async function purgeFailedTestKitInvitationOnce(deps: TestSubjectReaperDeps, key
     for (const workspace of workspaces) {
       if (await purgeTestWorkspace(cleanupDeps, String(workspace.id)) !== "purged") return false;
     }
-    await purgeTestSubject(cleanupDeps, subject);
+    try {
+      await purgeTestSubject(cleanupDeps, subject);
+    } catch (error) {
+      // 收尾扫描遇暂态 = 清理未完成——返回 false 让对账下轮重试，不前进
+      if (error instanceof PurgeIncompleteTransientError) return false;
+      throw error;
+    }
   }
   // 撤销凭证在调用 IdP 前已落库，响应丢失时同样能精确撤销，不按邮箱找人。
   await deps.cancelIdpProvision(row.test_kit_cancellation_token);
