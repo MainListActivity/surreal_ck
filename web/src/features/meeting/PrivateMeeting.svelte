@@ -154,13 +154,14 @@
     transcriptPoller = createAdaptivePoller({
       getIntervalMs: () => status !== "connected" ? null : transcribing ? 1_000 : 15_000,
       refresh: async () => {
+        const revision = recordingRevision;
         const state = await meetingSfuApi.transcript(id, transcriptSeq);
-        if (room !== current) return;
+        if (room !== current || revision !== recordingRevision) return;
         transcribing = state.transcribing;
         addSegments(state.segments);
         if (recorder?.pending) void recorder.flush();
         liveLines = transcribing ? state.live ?? [] : [];
-        if (!transcribing && transcriber) stopTranscriber();
+        if (!transcribing && transcriber) { transcriptStarting = false; stopTranscriber(); }
         // 主持人重连或刷新后，服务端仍在转写则自动恢复本地采集。
         if (transcribing && !transcriber && role === "host") startTranscriber(current, id);
       },
@@ -218,6 +219,8 @@
 
   function startTranscriber(current: Room, id: string) {
     stopTranscriber();
+    // 采集通道每次都需重新证明：ticket→socket→提供方挂轨接通前，窗内发言不会入录。
+    transcriptStarting = true;
     transcriptError = "";
     ensureRecorder(id);
     const socket = new TranscriptSocket({
@@ -230,6 +233,7 @@
         transcriptStarting = false;
         if (transcriptError === "unavailable") transcriptError = "";
       },
+      oninterrupt: () => { if (room === current) transcriptStarting = true; },
       fatal: (cause) => cause instanceof SfuRequestError && [401, 403, 409, 503].includes(cause.status),
     });
     transcriptSocket = socket;
@@ -238,7 +242,6 @@
   }
 
   function stopTranscriber() {
-    transcriptStarting = false;
     transcriber?.stop();
     transcriber = undefined;
     transcriptSocket?.close();
@@ -250,13 +253,20 @@
     if (!current) return;
     const id = roomId;
     if (!active) await finishNote(id);
-    const state = await (active ? meetingSfuApi.startTranscription(id) : meetingSfuApi.stopTranscription(id));
+    // 点击即刻进入启动态：POST 在途期间通道不可能接通，提示与按钮忙碌态同步出现。
+    if (active) transcriptStarting = true;
+    let state: MeetingRecordingState;
+    try {
+      state = await (active ? meetingSfuApi.startTranscription(id) : meetingSfuApi.stopTranscription(id));
+    } catch (error) {
+      if (room === current) transcriptStarting = false;
+      throw error;
+    }
     if (room !== current) return;
     recordingRevision++;
     transcribing = state.transcribing === true;
-    transcriptStarting = transcribing;
     if (transcribing) startTranscriber(current, id);
-    else stopTranscriber();
+    else { transcriptStarting = false; stopTranscriber(); }
     transcriptPoller?.restart();
   }
 
@@ -461,6 +471,7 @@
     transcriptPoller = undefined;
     stopTranscriber();
     transcribing = false;
+    transcriptStarting = false;
     // 主持人离开但未结束会议：写完已收到的发言，回来续记时沿用同一份记录。
     if (recorder) void recorder.flush();
     recorder = undefined;
