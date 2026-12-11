@@ -783,6 +783,86 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
   });
 
 
+  localTest("续期与 purge 真实调用顺序二：续期成功在前，purge 照常推进，之后续期 not_found", async () => {
+    await kit().provision(AGENT, provisionArgs("order2"));
+    // 顺序二：先成功续期（未打标——条件 UPDATE 返回行非空，事务提交）
+    const renewed = await kit().renew(AGENT, { subject: "sub-order2" });
+    expect(renewed.subject).toBe("sub-order2");
+    // 随后 purge 不受先前续期影响，照常推进到底
+    const result = await kit().purge(AGENT, { subject: "sub-order2", confirm: "purge sub-order2" });
+    expect(result).toMatchObject({ workspacesPurged: 1, workspacesSkipped: 0 });
+    // purge 完成后主体行已删：续期 not_found（而非静默成功）
+    expect(await codeOf(kit().renew(AGENT, { subject: "sub-order2" }))).toBe("not_found");
+  });
+
+  localTest("中止恢复（dot 复核）：零进度确认才清标——行在库在时 aborted，续期恢复可用", async () => {
+    await kit().provision(AGENT, provisionArgs("abortok"));
+    // 走真实 purge 的打标路径：purge 会在禁用后才开始删除——这里直接模拟打标+快照
+    // （与 purge 首步同一语句），随后中止。
+    await db!.query(
+      `UPDATE test_subject SET purge_in_progress = true,
+         purge_workspace_snapshot = (SELECT VALUE db_name FROM workspace WHERE owner_subject = $subject)
+       WHERE subject = $subject AND purge_in_progress != true;`,
+      { subject: "sub-abortok" },
+    );
+    const result = await kit().abortPurge(AGENT, { subject: "sub-abortok" });
+    expect(result).toMatchObject({ aborted: true });
+    // 标记与快照已清，续期恢复可用
+    const mark = await q(`SELECT VALUE purge_in_progress FROM test_subject WHERE subject = "sub-abortok";`);
+    expect(mark).toEqual([]);
+    const renewed = await kit().renew(AGENT, { subject: "sub-abortok" });
+    expect(renewed.subject).toBe("sub-abortok");
+    await kit().purge(AGENT, { subject: "sub-abortok", confirm: "purge sub-abortok" });
+  });
+
+  localTest("中止恢复（dot 复核）：库已删即进度不可逆——禁止清标，只能继续清理", async () => {
+    await kit().provision(AGENT, provisionArgs("abortno"));
+    await db!.query(
+      `UPDATE test_subject SET purge_in_progress = true,
+         purge_workspace_snapshot = (SELECT VALUE db_name FROM workspace WHERE owner_subject = $subject)
+       WHERE subject = $subject AND purge_in_progress != true;`,
+      { subject: "sub-abortno" },
+    );
+    // 模拟 purge 中断在删库之后：物理库没了，行还在——进度不可逆/不确定
+    await db!.query(`REMOVE DATABASE IF EXISTS ws_kit_abortno;`);
+    const code = await codeOf(kit().abortPurge(AGENT, { subject: "sub-abortno" }));
+    expect(code).toBe("abort_unsafe");
+    // 标记必须还在（未被清）
+    const mark = await q(`SELECT VALUE purge_in_progress FROM test_subject WHERE subject = "sub-abortno";`);
+    expect(mark).toEqual([true]);
+    // 唯一出路：继续清理到底（幂等）
+    await kit().purge(AGENT, { subject: "sub-abortno", confirm: "purge sub-abortno" });
+    const gone = await q(`SELECT VALUE subject FROM test_subject WHERE subject = "sub-abortno";`);
+    expect(gone).toEqual([]);
+  });
+
+  localTest("打标快照不被重试覆盖（dot 复核）：首份快照是进度判定的唯一依据", async () => {
+    await kit().provision(AGENT, provisionArgs("snapkeep"));
+    // 首次打标：快照写入
+    await db!.query(
+      `UPDATE test_subject SET purge_in_progress = true,
+         purge_workspace_snapshot = (SELECT VALUE db_name FROM workspace WHERE owner_subject = $subject)
+       WHERE subject = $subject AND purge_in_progress != true;`,
+      { subject: "sub-snapkeep" },
+    );
+    const first = await q(`SELECT VALUE purge_workspace_snapshot FROM test_subject WHERE subject = "sub-snapkeep";`);
+    expect(first[0]).toEqual(["ws_kit_snapkeep"]);
+    // 模拟重试时世界已变（库行已少）：重跑同一打标语句——WHERE 守卫使重试零写入
+    await db!.query(`DELETE workspace WHERE owner_subject = "sub-snapkeep";`);
+    await db!.query(
+      `UPDATE test_subject SET purge_in_progress = true,
+         purge_workspace_snapshot = (SELECT VALUE db_name FROM workspace WHERE owner_subject = $subject)
+       WHERE subject = $subject AND purge_in_progress != true;`,
+      { subject: "sub-snapkeep" },
+    );
+    const second = await q(`SELECT VALUE purge_workspace_snapshot FROM test_subject WHERE subject = "sub-snapkeep";`);
+    expect(second[0]).toEqual(["ws_kit_snapkeep"]);
+    // 此时中止必须拒绝（行已缺）——快照没有被重试污染，判定有效
+    expect(await codeOf(kit().abortPurge(AGENT, { subject: "sub-snapkeep" }))).toBe("abort_unsafe");
+    // 收尾：行没了但 purge 幂等
+    await kit().purge(AGENT, { subject: "sub-snapkeep", confirm: "purge sub-snapkeep" });
+  });
+
   localTest("清理已被会议清扫列出的测试库后，迟到的清扫不会重建它", async () => {
     const service = kit();
     await service.provision(AGENT, provisionArgs("meeting-gc-race"));

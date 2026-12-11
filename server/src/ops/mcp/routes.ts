@@ -558,8 +558,11 @@ function buildServer(
       "入参 subject。把本 agent 开的测试账号（含其名下测试 workspace）到期时间顺延 30 天；到期前可反复续期——合成监控等长效主体用它避免被 30 天回收。",
       (args) => testKitService.renew(operator, args));
     testKitTool("test_kit_purge", "立即清理测试账号",
-      "不可逆：删除本 agent 开的测试账号的登记与成员索引，并整库删除它自己拥有的 workspace（它加入的别人的 workspace 保留）。入参 subject 与 confirm=\"purge <subject>\"。成功返回 {subject, workspacesPurged, workspacesSkipped}；对已清理过的账号重复调用返回 {subject, alreadyPurged:true, ...}，是幂等结果不是报错。",
+      "不可逆：删除本 agent 开的测试账号的登记与成员索引，并整库删除它自己拥有的 workspace（它加入的别人的 workspace 保留）。入参 subject 与 confirm=\"purge <subject>\"。成功返回 {subject, workspacesPurged, workspacesSkipped}；对已清理过的账号重复调用返回 {subject, alreadyPurged:true, ...}，是幂等结果不是报错。purge 开始前会打持久「清理中」标记（续期见到即拒）；中途失败的重试就是「继续清理」——直接重调本工具即可，幂等无副作用。",
       (args) => testKitService.purge(operator, args));
+    testKitTool("test_kit_purge_abort", "中止清理测试账号",
+      "把卡在「清理中」标记的账号中止恢复：只在确认删除尚未开始（打标时的库快照逐一对照当前行与物理库目录全部还在）时清除标记、恢复续期。任何一个库已删或行已缺即拒绝——进度不可逆时只能调 test_kit_purge 继续清理到底。注意：若 purge 已执行过 IdP 禁用，账号停用不可经 test-kit 恢复。入参 subject。",
+      (args) => testKitService.abortPurge(operator, args));
   }
 }
 

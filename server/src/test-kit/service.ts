@@ -405,8 +405,13 @@ export class TestKitService {
     // 持久「清理中」标记（老板终裁 2026-12-11）：purge 的第一步就打 purge_in_progress——
     // 不自动过期、失败保留、重试幂等；续期事务见到即拒。purge 成功会删除主体行，
     // 标记随行消亡；若运营决定中止 purge 改续期，需先人工清除该标记。
+    // 打标与删库快照同事务语义（dot 复核 2026-12-11）：只在未打标时写入快照——
+    // 重试不得用后补的残缺快照覆盖首份，否则中止判定会把「已删一半」误认为「未开始」。
+    // WHERE purge_in_progress != true：已打标的重试零写入，首份快照保留。
     await db.query(
-      `UPDATE test_subject SET purge_in_progress = true WHERE subject = $subject;`,
+      `UPDATE test_subject SET purge_in_progress = true,
+         purge_workspace_snapshot = (SELECT VALUE db_name FROM workspace WHERE owner_subject = $subject)
+       WHERE subject = $subject AND purge_in_progress != true;`,
       { subject },
     );
     // 轮换语义的安全顺序（dot 复核阻断项，2026-12-10 生产实证）：先确认 IdP 禁用成功，
@@ -432,6 +437,77 @@ export class TestKitService {
     }
     await purgeTestSubject(deps, subject);
     return { subject, workspacesPurged, workspacesSkipped };
+  }
+
+  /**
+   * 中止清理（dot 复核 2026-12-11）：「清理中」标记卡住时的两个明确动作之一——
+   * 另一个是继续清理（test_kit_purge 重试，幂等）。中止不是无条件清标：
+   * 必须用打标瞬间的库快照对照当前 workspace 行与物理库目录（INFO FOR NS），
+   * 确认删除尚未开始（全部行在、全部库在）才允许清标；任一缺失即进度不可逆/不确定，
+   * 禁止清标，只能继续清理到底。
+   */
+  async abortPurge(actor: TestKitActor, args: Record<string, unknown>) {
+    this.authorize(actor);
+    const subject = str(args, "subject")!;
+    const db = this.systemDb();
+    const row = await findTestSubject(db, subject);
+    if (!row) throw new TestKitError("not_found", "该主体不是登记在册的测试账号（已 purge 完成的无需中止）");
+    if (row.origin !== TestKitService.originFor(actor.subject)) {
+      throw new TestKitError("not_owned", "只能中止本 agent 开的测试账号的清理");
+    }
+    const marked = rows(await db.query(
+      `SELECT purge_in_progress, purge_workspace_snapshot FROM test_subject WHERE subject = $subject LIMIT 1;`,
+      { subject },
+    ))[0];
+    if (marked?.purge_in_progress !== true) {
+      return { subject, aborted: false, note: "该主体不在清理中，无需中止" };
+    }
+    const snapshot = Array.isArray(marked.purge_workspace_snapshot)
+      ? marked.purge_workspace_snapshot.map((entry) => String(entry))
+      : null;
+    if (!snapshot) {
+      // 没有快照 = 打标发生在快照机制上线前或写入不完整——正是「进度不确定」，
+      // dot 约束下禁止直接清标。
+      throw new TestKitError("abort_unsafe",
+        "无删库快照，无法确定清理进度，禁止直接清标；请用 test_kit_purge 继续清理（幂等）", true);
+    }
+    const presentRows = rows(await db.query(
+      `SELECT db_name, status FROM workspace WHERE owner_subject = $subject;`,
+      { subject },
+    ));
+    const presentByDb = new Map(presentRows.map((entry) => [String(entry.db_name), String(entry.status ?? "")]));
+    const missingRows = snapshot.filter((dbName) => !presentByDb.has(dbName));
+    // 物理库目录：INFO FOR NS 是真实 catalog，不靠行状态推断。
+    const catalogRaw = await db.query(`INFO FOR NS;`);
+    const catalog = (Array.isArray(catalogRaw) ? catalogRaw[0] : null) as { databases?: Record<string, unknown> } | null;
+    if (!catalog?.databases || typeof catalog.databases !== "object") {
+      throw new TestKitError("abort_unsafe", "物理库目录不可用，无法确定清理进度，禁止清标", true);
+    }
+    const existingDbs = new Set(Object.keys(catalog.databases));
+    // 行在但库不在：除非行仍处于开通中（库本来就还没建），否则是已发生的不可逆删除。
+    const missingDbs = snapshot.filter((dbName) => {
+      if (existingDbs.has(dbName)) return false;
+      const status = presentByDb.get(dbName);
+      return status !== "provisioning" && status !== "provisioning_error";
+    });
+    if (missingRows.length > 0 || missingDbs.length > 0) {
+      throw new TestKitError("abort_unsafe",
+        `清理已进入不可逆阶段（${missingRows.length} 个库行已删、${missingDbs.length} 个物理库已删），禁止清标；`
+        + "请用 test_kit_purge 继续清理到底（幂等）", true);
+    }
+    // 零进度确认：清标 + 清快照，续期恢复可用。条件 UPDATE 防并发：只在仍打标时清。
+    await db.query(
+      `UPDATE test_subject SET purge_in_progress = NONE, purge_workspace_snapshot = NONE
+       WHERE subject = $subject AND purge_in_progress = true;`,
+      { subject },
+    );
+    return {
+      subject,
+      aborted: true,
+      note: "已中止：删除尚未开始，标记已清除，续期恢复可用。"
+        + "注意：若 purge 已执行过 IdP 禁用，账号停用不可经 test-kit 恢复（受限停用是单向的）；"
+        + "该账号无法再登录，但登记与数据完整保留",
+    };
   }
 
   // ---- internals ----

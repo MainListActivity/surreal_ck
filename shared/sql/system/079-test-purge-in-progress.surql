@@ -4,5 +4,8 @@
 -- 不再停用/打标/删库，到期只发 ops_alert 由人手动 purge。
 
 DEFINE FIELD IF NOT EXISTS purge_in_progress ON TABLE test_subject TYPE option<bool>;
+-- 打标瞬间的名下库快照（dot 复核 2026-12-11）：中止清标前用它对照当前行与物理库目录，
+-- 任一缺失即「删库进度不确定/不可逆」，禁止清标——只允许继续清理。
+DEFINE FIELD IF NOT EXISTS purge_workspace_snapshot ON TABLE test_subject TYPE option<array<string>>;
 REMOVE FIELD IF EXISTS purge_claimed_until ON TABLE test_subject;
 REMOVE FIELD IF EXISTS purge_claimed_until ON TABLE workspace;

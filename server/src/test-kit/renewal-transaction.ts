@@ -4,7 +4,10 @@ import type { Queryable } from "../test-subjects/store";
  * 续期单事务（老板终裁 2026-12-11）：主体延期 + 名下全部 workspace 延期原子提交。
  * 手动 purge 会先打持久 purge_in_progress 标记（不自动过期、失败保留可重试）——
  * 续期在事务内以条件 UPDATE 排除该标记，见到即拒（"blocked"）；任一步失败整体回滚。
- * 无租约、无代际、无释放——标记本身即全部互斥语义。
+ *
+ * 判定依据（dot 复核 2026-12-11）：是否拿到续期只看本次条件 UPDATE 自己返回的行——
+ * UPDATE 的 WHERE 不满足时返回空数组，此时 THROW 回滚。不再做事后 SELECT 重读：
+ * 重读到的状态无法证明是本事务所写，在并发语义下不是有效判定。
  */
 export async function renewSubjectTransaction(
   db: Queryable,
@@ -14,12 +17,11 @@ export async function renewSubjectTransaction(
   try {
     await db.query(
       `BEGIN TRANSACTION;
-       UPDATE test_subject SET expires_at = $next
-       WHERE subject = $subject AND purge_in_progress != true;
-       LET $claimed = (SELECT VALUE subject FROM test_subject WHERE subject = $subject AND expires_at = $next);
-       IF array::len($claimed) = 0 THEN THROW "renew_claim_blocked" END;
+       LET $updated = (UPDATE test_subject SET expires_at = $next
+         WHERE subject = $subject AND purge_in_progress != true);
+       IF array::len($updated) = 0 THEN THROW "renew_claim_blocked" END;
        UPDATE workspace SET test_expires_at = $next
-       WHERE owner_subject = $subject AND test_expires_at != NONE;
+         WHERE owner_subject = $subject AND test_expires_at != NONE;
        COMMIT TRANSACTION;`,
       { subject, next },
     );
