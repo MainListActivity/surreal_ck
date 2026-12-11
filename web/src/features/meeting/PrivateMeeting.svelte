@@ -66,6 +66,8 @@
   let segments = $state<MeetingTranscriptSegment[]>([]);
   let liveLines = $state<MeetingTranscriptLive[]>([]);
   let transcriptError = $state<TranscriptIssue | "captureFailed" | "">("");
+  // 转写已开启但音频通道尚未接通提供方：此窗内发言不会被记录，须显式提示。
+  let transcriptStarting = $state(false);
   let transcriptList = $state<HTMLOListElement>();
   let transcriber: MeetingTranscriber | undefined;
   let transcriptSocket: TranscriptSocket | undefined;
@@ -222,8 +224,12 @@
       ticket: async () => (await meetingSfuApi.transcriptTicket(id)).ticket,
       url: transcriptStreamUrl,
       speakers: () => transcriber?.speakers() ?? [],
-      onerror: (message) => { if (room === current) transcriptError = message; },
-      onrecover: () => { if (room === current && transcriptError === "unavailable") transcriptError = ""; },
+      onerror: (message) => { if (room === current) { transcriptError = message; transcriptStarting = false; } },
+      onrecover: () => {
+        if (room !== current) return;
+        transcriptStarting = false;
+        if (transcriptError === "unavailable") transcriptError = "";
+      },
       fatal: (cause) => cause instanceof SfuRequestError && [401, 403, 409, 503].includes(cause.status),
     });
     transcriptSocket = socket;
@@ -232,6 +238,7 @@
   }
 
   function stopTranscriber() {
+    transcriptStarting = false;
     transcriber?.stop();
     transcriber = undefined;
     transcriptSocket?.close();
@@ -245,7 +252,9 @@
     if (!active) await finishNote(id);
     const state = await (active ? meetingSfuApi.startTranscription(id) : meetingSfuApi.stopTranscription(id));
     if (room !== current) return;
+    recordingRevision++;
     transcribing = state.transcribing === true;
+    transcriptStarting = transcribing;
     if (transcribing) startTranscriber(current, id);
     else stopTranscriber();
     transcriptPoller?.restart();
@@ -648,6 +657,9 @@
             </label>
           </details>
         {/if}
+        {#if transcriptStarting}
+          <p class="transcript-starting" role="status">{copy.transcriptStarting}</p>
+        {/if}
         {#if segments.length || liveLines.length}
           <ol bind:this={transcriptList} aria-live="polite">
             {#each segments as segment (segment.seq)}
@@ -749,6 +761,7 @@
   .transcript time { color: var(--text-3); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
   .transcript li p { margin: 0.15rem 0 0; font-size: var(--fs-md); line-height: 1.6; }
   .transcript .empty, .transcript-error { margin: 0; color: var(--text-3); font-size: var(--fs-sm); }
+  .transcript-starting { margin: 0; padding: 0.35rem 0.8rem; width: fit-content; border-radius: var(--radius-pill); background: var(--seed-soft); color: var(--text-1); font-size: var(--fs-sm); font-weight: 600; }
   .transcript-error { color: var(--error); }
   .transcript li.live p { color: var(--text-2); }
   .transcript li.live .meta span { color: var(--text-3); font-size: var(--fs-xs, 12px); }
