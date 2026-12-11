@@ -283,6 +283,9 @@ def websocket_handshake(url: str, timeout: float = WSS_TIMEOUT_SECONDS) -> Mappi
         f"Host: {parsed.hostname}\r\n"
         "Upgrade: websocket\r\n"
         "Connection: Upgrade\r\n"
+        # fork 服务端对无 sec-websocket-protocol 的升级连打三条 deprecation warn；
+        # 本拨测只验证握手，声明 cbor 与真实客户端一致，不改变探测语义。
+        "Sec-WebSocket-Protocol: cbor\r\n"
         f"Sec-WebSocket-Key: {key}\r\n"
         "Sec-WebSocket-Version: 13\r\n"
         f"User-Agent: {USER_AGENT}\r\n"

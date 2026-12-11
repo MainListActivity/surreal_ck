@@ -1510,6 +1510,23 @@ async function tryCreateWorkspace({
       });
     };
     reportBatch();
+    // 批次逐条日志聚合为模板链一行汇总：生产实证全新工作区每批一条、每天数百条
+    // 多行对象输出占 hono 日志近三分之一；逐批字段（版本区间/耗时/DDL 数）全部保留进
+    // 汇总行，最慢批次单列，慢开通排障信息不丢。fallback/recovered 异常仍逐条照记。
+    const chainStartedAt = performance.now();
+    const chainStats = {
+      batches: 0,
+      singleMigrations: 0,
+      migrations: 0,
+      ddlStatements: 0,
+      slowest: undefined as
+        | { fromVersion: number; toVersion: number; elapsedMs: number }
+        | undefined,
+    };
+    const noteSingleMigration = () => {
+      chainStats.singleMigrations += 1;
+      chainStats.migrations += 1;
+    };
     for (let i = 0; i < pending.length;) {
       const script = pending[i++]!;
       if (script.version <= templateVersion) continue;
@@ -1517,6 +1534,7 @@ async function tryCreateWorkspace({
       i = next;
       if (ddlStatements === undefined || ddlStatements > MAX_TEMPLATE_BATCH_DDL_STATEMENTS) {
         await applySingleMigration(script);
+        noteSingleMigration();
         reportBatch();
         continue;
       }
@@ -1552,6 +1570,7 @@ async function tryCreateWorkspace({
             const batchElapsedMs = batchLog().elapsedMs;
             try {
               for (const migration of batch) await applySingleMigration(migration, false);
+              chainStats.migrations += batch.length;
             } finally {
               console.warn("[pro-trial] template batch fallback", { ...batchLog(), batchElapsedMs });
             }
@@ -1565,8 +1584,29 @@ async function tryCreateWorkspace({
         recovered = true;
       }
       if (!recovered) templateVersion = version;
-      console.info("[pro-trial] template batch completed", { ...batchLog(), recovered });
+      const batchElapsed = batchLog().elapsedMs;
+      chainStats.batches += 1;
+      chainStats.migrations += batch.length;
+      chainStats.ddlStatements += ddlStatements;
+      if (recovered) {
+        // 恢复路径属于异常：逐条照记，不进静默聚合。
+        console.warn("[pro-trial] template batch recovered", { ...batchLog(), recovered });
+      } else if (!chainStats.slowest || batchElapsed > chainStats.slowest.elapsedMs) {
+        chainStats.slowest = { fromVersion: script.version, toVersion: version, elapsedMs: batchElapsed };
+      }
       reportBatch();
+    }
+    if (chainStats.migrations > 0) {
+      console.info("[pro-trial] template chain completed", {
+        claim: trial?.claimId,
+        dbName: provisionedDbName,
+        batches: chainStats.batches,
+        singleMigrations: chainStats.singleMigrations,
+        migrations: chainStats.migrations,
+        ddlStatements: chainStats.ddlStatements,
+        elapsedMs: Math.round(performance.now() - chainStartedAt),
+        slowest: chainStats.slowest,
+      });
     }
 
     const cleanupInTemplateSet = scripts.some(
