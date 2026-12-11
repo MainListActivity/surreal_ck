@@ -364,8 +364,11 @@ export class MeetingV2 {
     if (!hex.test(room)) throw denied();
     // 桥接期（发布切换只读副本）在命令分派处拦控制写：结束与访客主持动作（准入/撤销）
     // 的确认依赖媒体收敛，只读副本执行会落库一半——在任何副作用前 503 让前端重试。
-    // 心跳（renew/snapshot/信令）、进出与邀请不涉及对他人媒体态的确认，照常服务。
-    if ((command.op === "end" || command.op === "guest_host") && command.action !== "status" && this.sfu?.isReadonly) {
+    // end 一律拦截（它没有只读形态——带 status 的 end 仍是结束语义）；status 例外只属
+    // guest_host 的纯读轮询。心跳（renew/snapshot/信令）、进出与邀请照常服务。
+    const controlWrite = command.op === "end"
+      || (command.op === "guest_host" && command.action !== "status");
+    if (controlWrite && this.sfu?.isReadonly) {
       throw new HttpError(503, "meeting-sfu-readonly", "服务正在发布切换，请稍后重试");
     }
     const scope = { database, room };

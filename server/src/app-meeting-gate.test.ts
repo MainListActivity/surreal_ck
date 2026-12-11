@@ -67,12 +67,16 @@ async function assembly() {
     upstreamAdmin(), Date.now, undefined, undefined, undefined,
     new SfuStateStore(dir, true),
   );
+  const writes: { revision: number | null; state: MeetingRoomState }[] = [];
   const store: MeetingStore = {
     read: async (_db, room) => {
       if (room !== v2room) return null;
       return { revision: 1, state: meshState(v2.member(database, "host-1")) };
     },
-    write: async () => true,
+    write: async (_db, _room, revision, state) => {
+      writes.push({ revision, state: JSON.parse(JSON.stringify(state)) as MeetingRoomState });
+      return true;
+    },
   };
   const v2 = new MeetingV2(store, key, Date.now, sfu);
   const app = createApp({
@@ -82,7 +86,7 @@ async function assembly() {
     meetingV2Service: v2,
     meetingV2CheckActivity: async () => true,
   });
-  return { app, sfu, v2 };
+  return { app, sfu, v2, writes };
 }
 
 const gateHit = async (res: Response) => {
@@ -106,7 +110,7 @@ test("整装配·桥接期闸的命中：sfu/名册/V2 控制写、webhook 一�
     MEETING_GUEST_ORIGIN: "https://l.maplayer.top",
   });
   try {
-    const { app } = await assembly();
+    const { app, writes } = await assembly();
 
     // sfu 控制写：建房。
     await gateHit(await app.request("/api/meeting/sfu/rooms", {
@@ -128,15 +132,33 @@ test("整装配·桥接期闸的命中：sfu/名册/V2 控制写、webhook 一�
       }));
     }
 
-    // V2 命令分派：结束会议是控制写。
+    // V2 命令分派：结束会议是控制写——包括伪装成 status 读的 end 变体（end 没有只读形态）。
     await gateHit(await app.request("/api/meeting/v2/member", {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ op: "end", room: v2room }),
+    }));
+    await gateHit(await app.request("/api/meeting/v2/member", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ op: "end", room: v2room, action: "status" }),
     }));
     // guest_host 主持动作（准入/撤销访客）同样拦截；status 读动作放行由单元测试覆盖。
     await gateHit(await app.request("/api/meeting/v2/member", {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ op: "guest_host", room: v2room, action: "revoke", identity: "x" }),
     }));
+
+    // 回归断言：end 与 guest_host 被拦后零副作用——库内无任何写入，
+    // 会议版本、结束标记与媒体状态保持原样。
+    expect(writes).toEqual([]);
+    const probe = await app.request("/api/meeting/v2/member", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ op: "renew", room: v2room, join_id: joinId }),
+    });
+    expect(probe.status).toBe(200);
+    // renew 心跳写下的状态证明控制写从未生效：未结束、版本仍 1、媒体仍是 mesh。
+    expect(writes.length).toBe(1);
+    expect(writes[0]!.state.ended).toBe(false);
+    expect(writes[0]!.state.version).toBe(1);
+    expect(writes[0]!.state.media?.topology).toBe("mesh");
+    writes.length = 0;
 
     // LiveKit webhook：签名合法的控制在桥接期返回可重投 503。
     const raw = JSON.stringify({ event: "participant_left", room: { name: "ck-meeting-x" }, createdAt: "1" });
