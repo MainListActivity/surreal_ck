@@ -398,12 +398,23 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
     // - 其余一切（快照缺失/成功态/存在已消费栅栏/行仍 running 但无据可查）都是
     //   结果未知：只许核对原轮，绝不放行重生成。
     if (decision && ["failed", "cancelled", "canceled"].includes(decision.status)) {
-      const consumedFence = await session.query<[Array<{ status?: unknown }>]>(
-        `SELECT status FROM chat_write_fence WHERE run_id = $runId
-          AND owner_user = fn::current_user() AND status = "consumed" LIMIT 1;`,
-        { runId },
-      ).then((r) => r?.[0]?.[0]).catch(() => undefined);
-      if (!consumedFence) {
+      // 已确认业务写的持久凭据：consumed_by="write-confirmed" 的栅栏行。必须覆盖 consumed 与
+      // resumed 两态——写确认续跑后状态机会推进 consumed → resumed，只查 consumed 会把
+      // 已确认写漏掉、误放新轮并提同一业务动作（dot 复审 #798）。
+      // 查询失败 ≠ 查无记录：读凭据出错时结果未知，只准核对原轮，绝不放行重生成。
+      let writeProof: unknown;
+      let proofQueryFailed = false;
+      try {
+        writeProof = await session.query<[Array<{ status?: unknown }>]>(
+          `SELECT status FROM chat_write_fence WHERE run_id = $runId
+            AND owner_user = fn::current_user() AND consumed_by = "write-confirmed"
+            AND status IN ["consumed", "resumed"] LIMIT 1;`,
+          { runId },
+        ).then((r) => r?.[0]?.[0]);
+      } catch {
+        proofQueryFailed = true;
+      }
+      if (!writeProof && !proofQueryFailed) {
         throw new HttpError(409, "chat-run-rerun-safe", "该运行已终结且确认无在途业务写入，可安全重新生成");
       }
     }
