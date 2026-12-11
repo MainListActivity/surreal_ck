@@ -594,6 +594,9 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: MainListActivity/ma_hono
+          # prompt=none 支持在 #52（devin/1765492000-prompt-none-fail-closed）——
+          # 合并后必须改回 main（丢 cookie 用例依赖 login_required 错误重定向）。
+          ref: devin/1765492000-prompt-none-fail-closed
           persist-credentials: false
           path: ma_hono
 
