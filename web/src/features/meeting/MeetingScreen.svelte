@@ -1,5 +1,6 @@
 <script lang="ts">
   import { meetingCatalog, meetingFeedback } from "../../lib/i18n/meeting";
+  import { saveDraft, removeDraft, loadDrafts } from "../../lib/session-draft";
   import { meetingZh } from "../../lib/i18n/meeting.zh";
   import { onDestroy, onMount } from "svelte";
   import {
@@ -272,6 +273,71 @@
     void refreshInvitations();
   }
 
+  // 会话草稿捕获（P0 保全链）：在会状态持续写入——整页跳转重登录后
+  // 大厅给出「回到会议」恢复入口。离开/终态即清除，不留陈旧席位。
+  interface MeetingPresencePayload {
+    code: string;
+    host: boolean;
+    title: string;
+  }
+  let meetingRestore = $state<MeetingPresencePayload | null>(null);
+  let meetingRestoreChecked = false;
+
+  let wasInRoomThisSession = false;
+  function clearMeetingPresenceDrafts(): void {
+    for (const entry of loadDrafts("meeting-presence")) {
+      removeDraft("meeting-presence", entry.key);
+    }
+  }
+
+  $effect(() => {
+    if (stage === "room" && view?.room?.code) {
+      wasInRoomThisSession = true;
+      const payload: MeetingPresencePayload = {
+        code: view.room.code,
+        host: view.isHost === true,
+        title: view.room.title ?? "",
+      };
+      saveDraft({
+        kind: "meeting-presence",
+        key: `room/${payload.code}`,
+        label: `${payload.host ? "hosting" : "attending"}-meeting-${payload.code}`,
+        value: payload,
+        pagePath: window.location.pathname + window.location.search,
+      });
+    } else if ((stage === "lobby" || stage === "finished") && wasInRoomThisSession) {
+      // 只在「本会话曾在会、随后退出或终止」时清除——大厅本身是恢复入口的
+      // 落点，进大厅就清会把上一会话的席位草稿在恢复前销毁。
+      wasInRoomThisSession = false;
+      clearMeetingPresenceDrafts();
+    }
+  });
+
+  function restoreMeetingPresence(): void {
+    const entry = loadDrafts("meeting-presence")[0];
+    const payload = entry?.value as MeetingPresencePayload | undefined;
+    if (!payload?.code) return;
+    clearMeetingPresenceDrafts();
+    joinCode = payload.code;
+    meetingRestore = null;
+    openPrejoin({ kind: "join", code: payload.code });
+  }
+
+  function discardMeetingPresence(): void {
+    clearMeetingPresenceDrafts();
+    meetingRestore = null;
+  }
+
+  $effect(() => {
+    // 大厅挂载后一次性检查可恢复席位（仅恢复入口，不自动进会——
+    // 设备授权与入会决定必须用户亲手做）。
+    if (stage !== "lobby" || meetingRestoreChecked) return;
+    meetingRestoreChecked = true;
+    const entry = loadDrafts("meeting-presence")[0];
+    const payload = entry?.value as MeetingPresencePayload | undefined;
+    if (payload?.code) meetingRestore = payload;
+  });
+
   async function enter(): Promise<void> {
     if (!pending || busy) return;
     busy = true;
@@ -456,6 +522,22 @@
           title={availability.guest === "disabled" ? feedbackCopy.disabled.guest : undefined}
           onclick={() => openPrejoin({ kind: "create", external: true })}>{copy.createGuestMeeting}</button>
       </div>
+      {#if meetingRestore}
+        <div class="card restore-card" data-testid="meeting-restore-card">
+          <h2>{copy.restoreTitle}</h2>
+          <p class="restore-text">
+            {copy.restoreText(meetingRestore.host ? copy.restoreHost : copy.restoreGuest, meetingRestore.code)}
+          </p>
+          <div class="restore-actions">
+            <button type="button" class="primary" data-testid="meeting-restore-join" onclick={restoreMeetingPresence}>
+              {copy.restoreRejoin}
+            </button>
+            <button type="button" data-testid="meeting-restore-discard" onclick={discardMeetingPresence}>
+              {copy.restoreDismiss}
+            </button>
+          </div>
+        </div>
+      {/if}
       <form class="card" onsubmit={(e) => { e.preventDefault(); openPrejoin({ kind: "join", code: joinCode }); }}>
         <h2>{copy.joinMeeting}</h2>
         <input
@@ -647,6 +729,19 @@
 </section>
 
 <style>
+  .restore-card {
+    border-color: var(--accent-300, #c7d2fe);
+    background: var(--accent-50, #eef2ff);
+  }
+  .restore-text {
+    margin: 0 0 8px;
+    font-size: 13px;
+  }
+  .restore-actions {
+    display: flex;
+    gap: 8px;
+  }
+
   .meeting {
     padding: 24px;
     display: flex;

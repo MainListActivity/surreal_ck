@@ -1,0 +1,146 @@
+/**
+ * 会话草稿仓库（P0 保全链，2026-12-11 老板裁决）：
+ * 整页跳转重登录前的未保存内容——表格草稿、会议主持席、表单——持续写入
+ * sessionStorage，回签后按用户+工作区恢复。
+ *
+ * 共享设备约束（老板原话：不得把草稿明文长期留在共享设备上）：
+ * - 命名空间绑定用户 sub 与工作区 db——`ckdraft.v1.<sub>.<wsDb>`。
+ * - 每次配置命名空间时扫描全部草稿键：sub 不是当前用户的条目立即清除
+ *   （换账号登录即清，即使同工作区也清）。
+ * - sessionStorage 随标签页关闭消亡，不落 localStorage/IndexedDB——
+ *   「长期」上限就是当前标签页会话。
+ *
+ * 捕获模型是「输入即写」而非「跳转时快照」：光标每次变动就持久化，
+ * runSessionPreservers 只需要求各模块做最后一次 flush——即使快照时机
+ * 错过也最多丢最后几百毫秒的输入。
+ */
+
+export type DraftKind = "grid-cell" | "meeting-presence" | "form-field";
+
+export interface DraftEntry {
+  kind: DraftKind;
+  /** 同 kind 内唯一：表格是 table/rowId/columnKey，会议是房间，表单是页面+字段。 */
+  key: string;
+  /** 人类可读的一行摘要（列表展示用，不含完整内容）。 */
+  label: string;
+  /** 草稿载荷：表格是文本，会议是参与状态，表单是字段值。 */
+  value: unknown;
+  /** 捕获时的页面路径——恢复导航用。 */
+  pagePath: string;
+  updatedAt: number;
+}
+
+interface DraftStoreShape {
+  version: 1;
+  entries: DraftEntry[];
+}
+
+const PREFIX = "ckdraft.v1.";
+
+function storage(): Storage | undefined {
+  return typeof window === "undefined" ? undefined : window.sessionStorage;
+}
+
+let currentNamespace: string | null = null;
+
+/** encodeURIComponent 不转义 . - _ 等 unreserved 字符——sub 可能带点（email 形态），
+ * 裸点会与分隔符歧义。统一把 . 折成 %2E（百分号编码合法且不产生碰撞：
+ * 原串里的 % 已被编成 %25）。 */
+function encodeSegment(value: string): string {
+  return encodeURIComponent(value).replace(/\./g, "%2E");
+}
+
+function namespaceKey(subject: string, workspaceDb: string): string {
+  return `${PREFIX}${encodeSegment(subject)}.${encodeSegment(workspaceDb)}`;
+}
+
+/** 配置当前用户+工作区命名空间；同时清除所有不属于该用户的草稿（换号即清）。 */
+export function configureSessionDrafts(subject: string, workspaceDb: string): void {
+  const store = storage();
+  if (!store) return;
+  const wanted = namespaceKey(subject, workspaceDb);
+  const doomed: string[] = [];
+  for (let i = 0; i < store.length; i += 1) {
+    const key = store.key(i);
+    if (!key || !key.startsWith(PREFIX)) continue;
+    // sub 段是第一个裸 . 之前的部分——encodeSegment 保证 sub 内的点已折成 %2E，
+    // 裸 . 只可能是分隔符。
+    const subPart = key.slice(PREFIX.length).split(".")[0] ?? "";
+    if (subPart !== encodeSegment(subject)) {
+      doomed.push(key);
+    }
+  }
+  for (const key of doomed) store.removeItem(key);
+  currentNamespace = wanted;
+}
+
+/** 登出/会话清除时复位——避免下一账号在配置前误读上一命名空间。 */
+export function resetSessionDraftNamespace(): void {
+  currentNamespace = null;
+}
+
+function readStore(): DraftStoreShape {
+  const store = storage();
+  if (!store || !currentNamespace) return { version: 1, entries: [] };
+  try {
+    const raw = store.getItem(currentNamespace);
+    if (!raw) return { version: 1, entries: [] };
+    const parsed = JSON.parse(raw) as DraftStoreShape;
+    if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.entries)) {
+      return { version: 1, entries: [] };
+    }
+    return parsed;
+  } catch {
+    return { version: 1, entries: [] };
+  }
+}
+
+function writeStore(shape: DraftStoreShape): void {
+  const store = storage();
+  if (!store || !currentNamespace) return;
+  try {
+    if (shape.entries.length === 0) {
+      store.removeItem(currentNamespace);
+    } else {
+      store.setItem(currentNamespace, JSON.stringify(shape));
+    }
+  } catch {
+    // sessionStorage 写失败（配额/隐私模式）不阻断业务输入——草稿只是保险。
+  }
+}
+
+export function saveDraft(entry: Omit<DraftEntry, "updatedAt">): void {
+  if (!currentNamespace) return;
+  const shape = readStore();
+  const next: DraftEntry = { ...entry, updatedAt: Date.now() };
+  const index = shape.entries.findIndex((e) => e.kind === entry.kind && e.key === entry.key);
+  if (index >= 0) {
+    shape.entries[index] = next;
+  } else {
+    shape.entries.push(next);
+  }
+  writeStore(shape);
+}
+
+export function removeDraft(kind: DraftKind, key: string): void {
+  if (!currentNamespace) return;
+  const shape = readStore();
+  const next = shape.entries.filter((e) => !(e.kind === kind && e.key === key));
+  if (next.length !== shape.entries.length) {
+    writeStore({ version: 1, entries: next });
+  }
+}
+
+export function loadDrafts(kind?: DraftKind): DraftEntry[] {
+  const entries = readStore().entries;
+  return kind ? entries.filter((e) => e.kind === kind) : entries;
+}
+
+export function clearDrafts(kind?: DraftKind): void {
+  if (!currentNamespace) return;
+  if (!kind) {
+    writeStore({ version: 1, entries: [] });
+    return;
+  }
+  writeStore({ version: 1, entries: readStore().entries.filter((e) => e.kind !== kind) });
+}

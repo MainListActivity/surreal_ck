@@ -1,0 +1,177 @@
+/**
+ * 表格单元格草稿捕获与恢复（P0 保全链）。
+ *
+ * 捕获（输入即写）：
+ * - beforeeditstart 记下活动编辑的 rowId+columnKey+初始值；
+ * - 编辑器内 input 事件（捕获相位）每次击键更新草稿；
+ * - afteredit（提交）或 Escape（取消）即清除——保住的是「真的没提交」的内容。
+ *
+ * 恢复：
+ * - 回填 = setCellEdit 重开编辑器（RevoGrid 公开 API），写入草稿文本；
+ *   用户审阅后按 Enter 正常提交——不做隐式提交。
+ * - 行被删/表不在时回填不可达，草稿内容仍在恢复中心可读可复制。
+ */
+import { removeDraft, saveDraft, type DraftEntry } from "../../../lib/session-draft";
+import { registerSessionPreserver } from "../../../lib/auth";
+
+export interface GridDraftCaptureDeps {
+  /** 当前 sheet（表）标识——草稿 key 的第一段。 */
+  sheetId: () => string | null;
+  /** 可见行索引 → 行 _id（draft 行也原样记，恢复定位不到就降级为可读文本）。 */
+  rowIdAt: (rowIndex: number) => string | null;
+  pagePath: () => string;
+}
+
+interface ActiveEdit {
+  rowId: string;
+  columnKey: string;
+  /** 进入编辑时的原始值——草稿与原始值相同即视为未修改，不留垃圾条目。 */
+  originalText: string;
+}
+
+function draftKey(sheetId: string, rowId: string, columnKey: string): string {
+  return `${sheetId}/${rowId}/${columnKey}`;
+}
+
+function asText(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  return typeof value === "string" ? value : String(value);
+}
+
+export function createGridDraftCapture(grid: HTMLElement, deps: GridDraftCaptureDeps): () => void {
+  let active: ActiveEdit | null = null;
+
+  const persistActive = (text: string) => {
+    const sheetId = deps.sheetId();
+    if (!active || !sheetId) return;
+    if (text === active.originalText) {
+      removeDraft("grid-cell", draftKey(sheetId, active.rowId, active.columnKey));
+      return;
+    }
+    saveDraft({
+      kind: "grid-cell",
+      key: draftKey(sheetId, active.rowId, active.columnKey),
+      label: `grid-${sheetId}-${active.rowId}-${active.columnKey}`,
+      value: {
+        sheetId,
+        rowId: active.rowId,
+        columnKey: active.columnKey,
+        text,
+      },
+      pagePath: deps.pagePath(),
+    });
+  };
+
+  const clearActive = () => {
+    const sheetId = deps.sheetId();
+    if (active && sheetId) {
+      removeDraft("grid-cell", draftKey(sheetId, active.rowId, active.columnKey));
+    }
+    active = null;
+  };
+
+  const onBeforeEditStart = (event: Event) => {
+    const detail = (event as CustomEvent<{ prop?: string | number; rowIndex?: number; val?: unknown }>).detail;
+    const rowIndex = typeof detail?.rowIndex === "number" ? detail.rowIndex : null;
+    const prop = typeof detail?.prop === "string" || typeof detail?.prop === "number" ? String(detail.prop) : null;
+    if (rowIndex === null || prop === null) return;
+    const rowId = deps.rowIdAt(rowIndex);
+    if (!rowId) return;
+    active = {
+      rowId,
+      columnKey: prop,
+      originalText: asText(detail.val),
+    };
+  };
+
+  // 编辑器输入在捕获相位监听——RevoGrid 编辑器是 overlay input/textarea，
+  // 每次击键即持久化，跳转快照最晚只落后一个按键。
+  const onInput = (event: Event) => {
+    if (!active) return;
+    const target = event.target;
+    if (!(target instanceof HTMLInputElement) && !(target instanceof HTMLTextAreaElement)) return;
+    persistActive(target.value);
+  };
+
+  const onKeyDown = (event: Event) => {
+    if ((event as KeyboardEvent).key === "Escape" && active) {
+      // Escape = 放弃编辑——用户意图是丢弃，草稿不留（applyOnClose 的边界情况按提交处理）。
+      clearActive();
+    }
+  };
+
+  const onAfterEdit = () => {
+    clearActive();
+  };
+
+  grid.addEventListener("beforeeditstart", onBeforeEditStart);
+  grid.addEventListener("input", onInput, true);
+  grid.addEventListener("keydown", onKeyDown, true);
+  grid.addEventListener("afteredit", onAfterEdit);
+
+  // 跳转移交保险：auth.refresh() 失败路径在跳转前同步跑 preserver——
+  // 此刻再读一次编辑器 DOM 实况写草稿。连续捕获已覆盖击键级，本保险
+  // 兜住「input 事件尚未派发就跳转」的最后窗口。
+  registerSessionPreserver(() => {
+    if (!active) return;
+    const editor = grid.querySelector("revogr-edit input, revogr-edit textarea, .edit-frame input, .edit-frame textarea");
+    if (editor instanceof HTMLInputElement || editor instanceof HTMLTextAreaElement) {
+      persistActive(editor.value);
+    }
+  });
+
+  return () => {
+    grid.removeEventListener("beforeeditstart", onBeforeEditStart);
+    grid.removeEventListener("input", onInput, true);
+    grid.removeEventListener("keydown", onKeyDown, true);
+    grid.removeEventListener("afteredit", onAfterEdit);
+  };
+}
+
+export interface GridCellDraftPayload {
+  sheetId: string;
+  rowId: string;
+  columnKey: string;
+  text: string;
+}
+
+export function parseGridCellDraft(entry: DraftEntry): GridCellDraftPayload | null {
+  if (entry.kind !== "grid-cell" || !entry.value || typeof entry.value !== "object") return null;
+  const value = entry.value as Record<string, unknown>;
+  if (
+    typeof value.sheetId !== "string" ||
+    typeof value.rowId !== "string" ||
+    typeof value.columnKey !== "string" ||
+    typeof value.text !== "string"
+  ) {
+    return null;
+  }
+  return { sheetId: value.sheetId, rowId: value.rowId, columnKey: value.columnKey, text: value.text };
+}
+
+/**
+ * 回填：在网格里定位 rowId 对应行，重开编辑器并写入草稿文本。
+ * 返回是否定位成功——行被删除或不可见时调用方降级为「内容可复制」。
+ */
+export async function reopenCellEditorWithDraft(
+  grid: HTMLElement & { setCellEdit?: (rgRow: number, prop: string) => Promise<void> },
+  rowIndex: number,
+  payload: GridCellDraftPayload,
+): Promise<boolean> {
+  if (rowIndex < 0 || typeof grid.setCellEdit !== "function") return false;
+  await grid.setCellEdit(rowIndex, payload.columnKey);
+  // 编辑器 overlay 挂载是异步的——轮询短暂窗口。
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const input = grid.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+      "revogr-edit input, revogr-edit textarea, .edit-frame input, .edit-frame textarea, revogr-data input, revogr-data textarea",
+    );
+    if (input) {
+      input.value = payload.text;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.focus();
+      return true;
+    }
+  }
+  return false;
+}

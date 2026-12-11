@@ -16,6 +16,8 @@
   import type { GridColumnDef, RecordIdString } from "@surreal-ck/shared/dto";
   import { formatDateValue } from "@surreal-ck/shared/date-format";
   import { formatGridNumber } from "../lib/number-display";
+  import { createGridDraftCapture, parseGridCellDraft, reopenCellEditorWithDraft, type GridCellDraftPayload } from "../lib/grid-session-draft";
+  import { loadDrafts, removeDraft, type DraftEntry } from "../../../lib/session-draft";
 
   const copy = $derived($editorCatalog.messages);
 
@@ -394,7 +396,44 @@
     void grid.refresh?.();
   }
 
+  // 回签恢复：挂载时快照本 sheet 的未保存草稿（live 捕获的草稿不在此列——
+  // 恢复卡只呈现「上一次会话留下的」；回填重开编辑器后由捕获链继续追踪）。
+  interface SheetDraftItem {
+    entry: DraftEntry;
+    payload: GridCellDraftPayload;
+  }
+  let sheetDrafts = $state<SheetDraftItem[]>([]);
+
+  async function refillDraft(item: SheetDraftItem): Promise<void> {
+    const rowIndex = gridSource.findIndex(
+      (row) => isGridRecordRow(row) && typeof row._id === "string" && row._id === item.payload.rowId,
+    );
+    const grid = gridRef?.getWebComponent();
+    const reopened = grid
+      ? await reopenCellEditorWithDraft(
+          grid as HTMLElement & { setCellEdit?: (rgRow: number, prop: string) => Promise<void> },
+          rowIndex,
+          item.payload,
+        )
+      : false;
+    if (reopened) {
+      // 回填成功即移除恢复条目——编辑器里的内容已由 live 捕获接管。
+      sheetDrafts = sheetDrafts.filter((x) => x !== item);
+    }
+  }
+
+  function discardDraft(item: SheetDraftItem): void {
+    removeDraft(item.entry.kind, item.entry.key);
+    sheetDrafts = sheetDrafts.filter((x) => x !== item);
+  }
+
   onMount(() => {
+    const sheetId = editorStore.activeSheetId;
+    if (sheetId) {
+      sheetDrafts = loadDrafts("grid-cell")
+        .map((entry) => ({ entry, payload: parseGridCellDraft(entry) }))
+        .filter((x): x is SheetDraftItem => x.payload !== null && x.payload.sheetId === sheetId);
+    }
     const grid = gridRef?.getWebComponent();
     if (!grid) return;
     syncRowHeaders();
@@ -490,6 +529,16 @@
       setHoveredRowHead(null);
     };
 
+    const stopDraftCapture = createGridDraftCapture(grid, {
+      sheetId: () => editorStore.activeSheetId,
+      rowIdAt: (rowIndex) => {
+        const sourceRow = gridSource[rowIndex];
+        if (!isGridRecordRow(sourceRow)) return null;
+        return typeof sourceRow._id === "string" ? sourceRow._id : null;
+      },
+      pagePath: () => window.location.pathname + window.location.search,
+    });
+
     grid.addEventListener("beforepasteapply", beforePaste);
     grid.addEventListener("afterpasteapply", afterPaste);
     grid.addEventListener("contextmenu", onContextMenu, true);
@@ -499,6 +548,7 @@
     document.addEventListener("mousedown", onRowMenuBackdrop, true);
 
     cleanup = () => {
+      stopDraftCapture();
       grid.removeEventListener("beforepasteapply", beforePaste);
       grid.removeEventListener("afterpasteapply", afterPaste);
       grid.removeEventListener("contextmenu", onContextMenu, true);
@@ -668,6 +718,23 @@
         <span class="footer-add-label">{copy.addNewRecord}</span>
       </button>
     </div>
+    {#if sheetDrafts.length > 0}
+      <aside class="draft-restore" role="status" aria-label={copy.draftRestoreTitle}>
+        <p class="draft-restore-title">{copy.draftRestoreTitle}（{sheetDrafts.length}）</p>
+        <ul>
+          {#each sheetDrafts as item (item.entry.key)}
+            <li class="draft-restore-item">
+              <span class="draft-text">{item.payload.text}</span>
+              {#if !gridSource.some((row) => isGridRecordRow(row) && row._id === item.payload.rowId)}
+                <span class="draft-missing">{copy.draftRestoreRowMissing}</span>
+              {/if}
+              <button type="button" class="draft-refill" onclick={() => void refillDraft(item)}>{copy.draftRestoreRefill}</button>
+              <button type="button" class="draft-discard" onclick={() => discardDraft(item)}>{copy.draftRestoreDiscard}</button>
+            </li>
+          {/each}
+        </ul>
+      </aside>
+    {/if}
   </section>
   </div>
 
@@ -769,6 +836,60 @@
 {/if}
 
 <style>
+  .draft-restore {
+    margin: 8px 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--accent-300, #c7d2fe);
+    border-radius: 8px;
+    background: var(--accent-50, #eef2ff);
+    font-size: 13px;
+  }
+  .draft-restore-title {
+    margin: 0 0 6px;
+    font-weight: 600;
+  }
+  .draft-restore ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .draft-restore-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .draft-text {
+    max-width: 320px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    background: var(--surface-1, #fff);
+    border: 1px solid var(--border-200, #e2e8f0);
+    border-radius: 4px;
+    padding: 2px 6px;
+  }
+  .draft-missing {
+    color: var(--text-3, #64748b);
+    font-size: 12px;
+  }
+  .draft-refill,
+  .draft-discard {
+    border: 1px solid var(--border-200, #e2e8f0);
+    border-radius: 4px;
+    background: var(--surface-1, #fff);
+    padding: 2px 10px;
+    cursor: pointer;
+    font-size: 12px;
+  }
+  .draft-refill:hover,
+  .draft-discard:hover {
+    background: var(--surface-2, #f1f5f9);
+  }
+
   .grid-empty {
     margin: 0;
     padding: 12px 16px;
