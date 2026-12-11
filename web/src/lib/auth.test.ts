@@ -284,7 +284,7 @@ describe("OIDC SPA auth client", () => {
     expect(storage.getItem("oidc.claims")).toBeNull();
   });
 
-  test("silent refresh 失败时清空 session 并跳到 login", async () => {
+  test("IdP 明确要求登录（login_required）时清空 session 并跳到 login", async () => {
     const storage = memoryStorage({
       "oidc.access_token": "stale-access-token",
       "oidc.id_token": "stale-id-token",
@@ -299,7 +299,8 @@ describe("OIDC SPA auth client", () => {
       navigate: (url) => navigations.push(url),
       userManager: {
         async signinSilent() {
-          throw new Error("login_required");
+          // oidc-client-ts ErrorResponse 形态：error 字段携带 OIDC 错误码
+          throw Object.assign(new Error("login_required"), { error: "login_required" });
         },
       },
     });
@@ -311,6 +312,57 @@ describe("OIDC SPA auth client", () => {
     expect(storage.getItem("oidc.exp")).toBeNull();
     expect(storage.getItem("oidc.claims")).toBeNull();
     expect(navigations).toEqual(["/auth/login?returnTo=%2Fworkbooks%2Falpha%3Ftab%3Dgrid"]);
+  });
+
+  test("网络类失败（无 error 码）旧票余期内：不清会话不跳转，返回旧票留给下周期重试", async () => {
+    const storage = memoryStorage({
+      "oidc.access_token": "still-valid-token",
+      "oidc.exp": String(Date.parse("2026-05-28T00:04:00Z") / 1000),
+    });
+    const navigations: string[] = [];
+    const auth = createAuthClient({
+      storage,
+      now: () => new Date("2026-05-28T00:00:00Z"),
+      currentPath: () => "/workbooks/alpha",
+      navigate: (url) => navigations.push(url),
+      userManager: {
+        async signinSilent() {
+          throw new Error("network timeout"); // 无 OIDC error 码——网络抖动形态
+        },
+      },
+    });
+
+    // 旧票还有 4 分钟余期：返回旧票，会话保留，零跳转
+    await expect(auth.refresh()).resolves.toBe("still-valid-token");
+    expect(storage.getItem("oidc.access_token")).toBe("still-valid-token");
+    expect(navigations).toEqual([]);
+  });
+
+  test("网络类失败且旧票已耗尽：才清会话跳转（跳转前先跑内容保全钩子）", async () => {
+    const storage = memoryStorage({
+      "oidc.access_token": "exhausted-token",
+      "oidc.exp": String(Date.parse("2026-05-28T00:01:00Z") / 1000),
+    });
+    const navigations: string[] = [];
+    let preserved = 0;
+    const auth = createAuthClient({
+      storage,
+      now: () => new Date("2026-05-28T00:02:00Z"), // 已过期 1 分钟
+      currentPath: () => "/workbooks/alpha",
+      navigate: (url) => navigations.push(url),
+      userManager: {
+        async signinSilent() {
+          throw new Error("network timeout");
+        },
+      },
+    });
+    const { registerSessionPreserver } = await import("./auth");
+    registerSessionPreserver(() => { preserved += 1; });
+
+    await expect(auth.refresh()).resolves.toBeNull();
+    expect(storage.getItem("oidc.access_token")).toBeNull();
+    expect(navigations).toEqual(["/auth/login?returnTo=%2Fworkbooks%2Falpha"]);
+    expect(preserved).toBeGreaterThan(0);
   });
 
   test("silent refresh 返回空用户时也清空 session 并跳到 login", async () => {

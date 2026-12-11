@@ -128,8 +128,14 @@ export function createOidcUserManagerSettings({
     authority: issuer,
     client_id: clientId,
     redirect_uri: redirectUri,
+    // iframe 静默续期回调（P0，2026-12-11）：独立极小静态页，不加载应用。
+    // 没有它 signinSilent 会让 iframe 加载完整应用的 /auth/callback、被当普通
+    // 登录回调处理，父页永远等不到 postMessage——生产续期链断在这里。
+    silent_redirect_uri: `${origin}/silent-callback.html`,
     response_type: "code",
-    scope: "openid profile email offline_access",
+    // 浏览器从不使用 refresh_token（后端代理有意剥离，该决定保留）——
+    // 不申请 offline_access，续期走 IdP 会话 + prompt=none。
+    scope: "openid profile email",
     post_logout_redirect_uri: `${origin}${SIGNED_OUT_URL}`,
     automaticSilentRenew: false,
     includeIdTokenInSilentRenew: false,
@@ -230,6 +236,26 @@ function readStoredSession(storage: Storage | undefined): AuthSession | null {
   if (!accessToken || !Number.isFinite(expiresAt)) return null;
 
   return { accessToken, expiresAt };
+}
+
+/** 会话即将整页跳转登录前的内容保全钩子（P0，2026-12-11）：
+ * 跳转丢内存态——各功能模块注册同步快照器（写 sessionStorage 等），
+ * 回签后自行恢复。同步执行、异常隔离：一个钩子失败不挡其他钩子与跳转本身。 */
+type SessionPreserver = () => void;
+const sessionPreservers: SessionPreserver[] = [];
+
+export function registerSessionPreserver(preserver: SessionPreserver): void {
+  sessionPreservers.push(preserver);
+}
+
+function runSessionPreservers(): void {
+  for (const preserver of sessionPreservers) {
+    try {
+      preserver();
+    } catch {
+      // 隔离：保全失败不比丢内容更糟，但绝不能阻断登出跳转。
+    }
+  }
 }
 
 function returnToFromState(state: unknown): string {
@@ -384,11 +410,27 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
       const expiresAt = exp * 1000;
       if (expiresAt - now().getTime() > REFRESH_SKEW_MS) return token;
 
-      if (!userManager?.signinSilent) {
+      const abandonToLogin = async (): Promise<null> => {
+        // 整页跳转丢内存态——先给各功能模块同步快照的机会（P0 老板要求）。
+        runSessionPreservers();
         clearStoredSession(storage);
+        await removeOidcUser();
         redirectToLogin();
         return null;
+      };
+
+      if (!userManager?.signinSilent) {
+        return await abandonToLogin();
       }
+
+      // 失败分级（P0，2026-12-11）：只有 IdP 明确要求重新登录才跳转——
+      // 网络抖动/iframe 超时在旧票余期内交给下一分钟的重试周期，不清会话不跳转。
+      const isLoginRequired = (error: unknown): boolean => {
+        // oidc-client-ts ErrorResponse：IdP 经错误重定向明确拒绝（协议语义=必须交互）
+        const code = (error as { error?: unknown })?.error;
+        return typeof code === "string"
+          && ["login_required", "interaction_required", "consent_required", "account_selection_required"].includes(code);
+      };
 
       try {
         const user = await userManager.signinSilent({ ui_locales: localeTag(get(locale)) });
@@ -400,14 +442,19 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
         const accessToken = user ? persistUser(storage, user, now) : null;
         if (accessToken) return accessToken;
 
-        clearStoredSession(storage);
-        redirectToLogin();
-        return null;
-      } catch {
+        // signinSilent 解出 null = 静默通道拿不到会话——按 IdP 要求登录处理。
+        return await abandonToLogin();
+      } catch (error) {
         if (sessionEnding) return null;
-        clearStoredSession(storage);
-        redirectToLogin();
-        return null;
+        if (isLoginRequired(error)) {
+          return await abandonToLogin();
+        }
+        // 网络类失败（超时/断连/5xx）：旧票余期内继续有效——返回旧票，
+        // 下一分钟 refreshTimer 周期自然重试；只有旧票已耗尽才退场。
+        if (expiresAt - now().getTime() > 0) {
+          return token;
+        }
+        return await abandonToLogin();
       }
     },
     storeAccessToken(accessToken, expiresIn) {
