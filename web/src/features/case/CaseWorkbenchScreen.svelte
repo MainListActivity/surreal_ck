@@ -32,6 +32,7 @@
   import { bankruptcyCaseCatalog } from "../../lib/i18n/bankruptcy-case";
   import { observerCatalog } from "../../lib/i18n/observer";
   import ObserverManagementPanel from "../observer/ObserverManagementPanel.svelte";
+  import RetentionClaimDownloads from "./RetentionClaimDownloads.svelte";
   import CaseWorkflowSteps from "./CaseWorkflowSteps.svelte";
 
   const caseCopy = $derived($caseWorkbenchCatalog.messages);
@@ -301,6 +302,9 @@
       <p class="head-note" role="status">{caseCopy.progressFailed}<button type="button" class="outline-btn" onclick={() => reloadTick++}>{caseCopy.retry}</button></p>
     {/if}
   </header>
+  {#if workspace?.slug && connectionState === "open" && isAdmin && !canWrite}
+    {#key workspace.slug}<RetentionClaimDownloads slug={workspace.slug} />{/key}
+  {/if}
   {#if caseRecord}
     <div class="case-banner">
       <div class="case-actions">
