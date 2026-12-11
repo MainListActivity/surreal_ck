@@ -79,11 +79,19 @@ export function resetSessionDraftNamespace(): void {
   currentNamespace = null;
 }
 
-function readStore(): DraftStoreShape {
+/** 捕获时刻的命名空间快照——dot 口径：命名空间按捕获时身份与工作区固定。
+ * 编辑会话开头调一次钉住，后续 save/remove 都带这个钉子走；
+ * 中途切工作区/换号不得把上次的草稿写进新命名空间、也不得清错。 */
+export function currentDraftNamespace(): string | null {
+  return currentNamespace;
+}
+
+function readStore(namespace?: string | null): DraftStoreShape {
   const store = storage();
-  if (!store || !currentNamespace) return { version: 1, entries: [] };
+  const ns = namespace ?? currentNamespace;
+  if (!store || !ns) return { version: 1, entries: [] };
   try {
-    const raw = store.getItem(currentNamespace);
+    const raw = store.getItem(ns);
     if (!raw) return { version: 1, entries: [] };
     const parsed = JSON.parse(raw) as DraftStoreShape;
     if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.entries)) {
@@ -95,23 +103,25 @@ function readStore(): DraftStoreShape {
   }
 }
 
-function writeStore(shape: DraftStoreShape): void {
+function writeStore(shape: DraftStoreShape, namespace?: string | null): void {
   const store = storage();
-  if (!store || !currentNamespace) return;
+  const ns = namespace ?? currentNamespace;
+  if (!store || !ns) return;
   try {
     if (shape.entries.length === 0) {
-      store.removeItem(currentNamespace);
+      store.removeItem(ns);
     } else {
-      store.setItem(currentNamespace, JSON.stringify(shape));
+      store.setItem(ns, JSON.stringify(shape));
     }
   } catch {
     // sessionStorage 写失败（配额/隐私模式）不阻断业务输入——草稿只是保险。
   }
 }
 
-export function saveDraft(entry: Omit<DraftEntry, "updatedAt">): void {
-  if (!currentNamespace) return;
-  const shape = readStore();
+export function saveDraft(entry: Omit<DraftEntry, "updatedAt">, namespace?: string | null): void {
+  const ns = namespace ?? currentNamespace;
+  if (!ns) return;
+  const shape = readStore(ns);
   const next: DraftEntry = { ...entry, updatedAt: Date.now() };
   const index = shape.entries.findIndex((e) => e.kind === entry.kind && e.key === entry.key);
   if (index >= 0) {
@@ -119,15 +129,16 @@ export function saveDraft(entry: Omit<DraftEntry, "updatedAt">): void {
   } else {
     shape.entries.push(next);
   }
-  writeStore(shape);
+  writeStore(shape, ns);
 }
 
-export function removeDraft(kind: DraftKind, key: string): void {
-  if (!currentNamespace) return;
-  const shape = readStore();
+export function removeDraft(kind: DraftKind, key: string, namespace?: string | null): void {
+  const ns = namespace ?? currentNamespace;
+  if (!ns) return;
+  const shape = readStore(ns);
   const next = shape.entries.filter((e) => !(e.kind === kind && e.key === key));
   if (next.length !== shape.entries.length) {
-    writeStore({ version: 1, entries: next });
+    writeStore({ version: 1, entries: next }, ns);
   }
 }
 

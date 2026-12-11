@@ -143,3 +143,30 @@ describe("session-draft", () => {
     expect(keys.some((k) => k.startsWith("ckdraft.v1."))).toBe(true);
   });
 });
+
+test("命名空间按捕获时固定：钉住的 namespace 写读不受后续 configure 影响", async () => {
+  const { configureSessionDrafts, currentDraftNamespace, saveDraft, removeDraft, loadDrafts } = await import("./session-draft");
+  configureSessionDrafts("user-a", "ws_a");
+  const pinned = currentDraftNamespace();
+  expect(pinned).not.toBeNull();
+  saveDraft({ kind: "grid-cell", key: "s/r/c", label: "l", value: { text: "x" }, pagePath: "/" }, pinned);
+  // 切到另一工作区（等价换 namespace）——钉住的写仍落原空间
+  configureSessionDrafts("user-a", "ws_b");
+  saveDraft({ kind: "grid-cell", key: "s/r/c", label: "l", value: { text: "y" }, pagePath: "/" }, pinned);
+  removeDraft("grid-cell", "s/r/c", pinned);
+  // 原空间条目已被钉住的操作清除；ws_b 空间从未被写入
+  configureSessionDrafts("user-a", "ws_a");
+  expect(loadDrafts("grid-cell")).toHaveLength(0);
+  configureSessionDrafts("user-a", "ws_b");
+  expect(loadDrafts("grid-cell")).toHaveLength(0);
+});
+
+test("preserver 注册返回注销函数且 grid 捕获在 cleanup 注销（源码契约）", () => {
+  const authSrc = require("node:fs").readFileSync(new URL("./auth.ts", import.meta.url), "utf8");
+  expect(authSrc).toContain("return () => {");
+  expect(authSrc).toContain("sessionPreservers.splice(index, 1)");
+  const gridSrc = require("node:fs").readFileSync(new URL("../features/editor/lib/grid-session-draft.ts", import.meta.url), "utf8");
+  expect(gridSrc).toContain("const unregisterPreserver = registerSessionPreserver(");
+  expect(gridSrc).toContain("unregisterPreserver();");
+});
+

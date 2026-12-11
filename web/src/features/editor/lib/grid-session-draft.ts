@@ -11,7 +11,7 @@
  *   用户审阅后按 Enter 正常提交——不做隐式提交。
  * - 行被删/表不在时回填不可达，草稿内容仍在恢复中心可读可复制。
  */
-import { removeDraft, saveDraft, type DraftEntry } from "../../../lib/session-draft";
+import { currentDraftNamespace, removeDraft, saveDraft, type DraftEntry } from "../../../lib/session-draft";
 import { registerSessionPreserver } from "../../../lib/auth";
 
 export interface GridDraftCaptureDeps {
@@ -27,6 +27,9 @@ interface ActiveEdit {
   columnKey: string;
   /** 进入编辑时的原始值——草稿与原始值相同即视为未修改，不留垃圾条目。 */
   originalText: string;
+  /** 进入编辑时刻钉住的命名空间——dot 口径：按捕获时身份与工作区固定。
+   * 编辑中途切库/换号，本条草稿的写与清都仍落在捕获时的命名空间。 */
+  namespace: string | null;
 }
 
 function draftKey(sheetId: string, rowId: string, columnKey: string): string {
@@ -45,7 +48,7 @@ export function createGridDraftCapture(grid: HTMLElement, deps: GridDraftCapture
     const sheetId = deps.sheetId();
     if (!active || !sheetId) return;
     if (text === active.originalText) {
-      removeDraft("grid-cell", draftKey(sheetId, active.rowId, active.columnKey));
+      removeDraft("grid-cell", draftKey(sheetId, active.rowId, active.columnKey), active.namespace);
       return;
     }
     saveDraft({
@@ -62,13 +65,13 @@ export function createGridDraftCapture(grid: HTMLElement, deps: GridDraftCapture
         originalText: active.originalText,
       },
       pagePath: deps.pagePath(),
-    });
+    }, active.namespace);
   };
 
   const clearActive = () => {
     const sheetId = deps.sheetId();
     if (active && sheetId) {
-      removeDraft("grid-cell", draftKey(sheetId, active.rowId, active.columnKey));
+      removeDraft("grid-cell", draftKey(sheetId, active.rowId, active.columnKey), active.namespace);
     }
     active = null;
   };
@@ -84,6 +87,7 @@ export function createGridDraftCapture(grid: HTMLElement, deps: GridDraftCapture
       rowId,
       columnKey: prop,
       originalText: asText(detail.val),
+      namespace: currentDraftNamespace(),
     };
   };
 
@@ -115,7 +119,7 @@ export function createGridDraftCapture(grid: HTMLElement, deps: GridDraftCapture
   // 跳转移交保险：auth.refresh() 失败路径在跳转前同步跑 preserver——
   // 此刻再读一次编辑器 DOM 实况写草稿。连续捕获已覆盖击键级，本保险
   // 兜住「input 事件尚未派发就跳转」的最后窗口。
-  registerSessionPreserver(() => {
+  const unregisterPreserver = registerSessionPreserver(() => {
     if (!active) return;
     const editor = grid.querySelector("revogr-edit input, revogr-edit textarea, .edit-frame input, .edit-frame textarea");
     if (editor instanceof HTMLInputElement || editor instanceof HTMLTextAreaElement) {
@@ -124,6 +128,7 @@ export function createGridDraftCapture(grid: HTMLElement, deps: GridDraftCapture
   });
 
   return () => {
+    unregisterPreserver();
     grid.removeEventListener("beforeeditstart", onBeforeEditStart);
     grid.removeEventListener("input", onInput, true);
     grid.removeEventListener("keydown", onKeyDown, true);
