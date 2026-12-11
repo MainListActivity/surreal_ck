@@ -129,6 +129,7 @@
       <div class="brand"><Logo brand={copy.brand} descriptor={copy.brandDescriptor} /></div>
       {#if paused}
         <h1>{copy.loginPaused}</h1>
+        <p class="message">{copy.loginPausedExplanation}</p>
         <button type="button" onclick={() => { switchingAccount = false; void startLogin(); }}>{copy.retry}</button>
         <button type="button" onclick={manualSwitch}>{copy.loginPausedSwitch}</button>
       {:else if error}

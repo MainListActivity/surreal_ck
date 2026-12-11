@@ -40,6 +40,7 @@ test("real LoginRoute, same tab: three redirects, sticky fourth, manual retry an
   });
   for(let i=0;i<3;i++){await page.goto(login);await page.waitForURL("**/synthetic-idp");}
   await page.goto(login); await expect(page.getByRole("heading",{name:"登录遇到问题"})).toBeVisible();
+  await expect(page.getByText("登录尝试了几次都没成功，已暂停自动重试。可以点重试再登录一次，或换个账号。",{exact:true})).toBeVisible();
   await page.reload(); await expect(page.getByRole("heading",{name:"登录遇到问题"})).toBeVisible();
   expect(attempts).toBe(3);
   await page.getByRole("button",{name:"重试"}).click();await page.waitForURL("**/synthetic-idp");

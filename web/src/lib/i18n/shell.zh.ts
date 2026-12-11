@@ -27,6 +27,7 @@ export const shellZh = {
   privateWindow: "使用无痕窗口登录",
   privateWindowHint: "在新的无痕窗口打开此链接，登录另一个账号。",
   loginPaused: "登录遇到问题",
+  loginPausedExplanation: "登录尝试了几次都没成功，已暂停自动重试。可以点重试再登录一次，或换个账号。",
   loginPausedSwitch: "换账号",
   loginFailed: "登录失败",
   loginError: "无法登录，请重试。",
