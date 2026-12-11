@@ -132,6 +132,10 @@ function toInviteRow(row: Record<string, unknown>): InviteRow {
   };
 }
 
+/** 本进程内正在执行的 purge（subject 集合）：abort 只允许对已停止的失败轮次中止——
+ * 仍在执行的轮次清标会产生「标记已清但删除仍在推进」的竞态。 */
+const runningPurges = new Set<string>();
+
 export class TestKitService {
   private readonly now: () => Date;
   private readonly maxActive: number;
@@ -414,29 +418,34 @@ export class TestKitService {
        WHERE subject = $subject AND purge_in_progress != true;`,
       { subject },
     );
-    // 轮换语义的安全顺序（dot 复核阻断项，2026-12-10 生产实证）：先确认 IdP 禁用成功，
-    // 再打清理标记、再删任何资源。禁用失败/超时/不可达时整体不前进——数据还在、账号也没被
-    // 误判为已清理，授权修复后重试即可。禁用幂等：重复 PATCH disabled 在 IdP 侧是 no-op，
-    // purgeTestSubject 的二次调用无追加影响。
-    await disableOrThrow(deps, subject);
-    // 先打清理标记（purgeTestSubject 末尾也会打）：中途失败也不会被对账登记回来。
-    if (row.email) {
-      await db.query(
-        `UPDATE ops_invitation SET test_kit_purged_at = time::now() WHERE idempotency_key = $key
-         AND (test_kit_managed = NONE OR test_kit_managed = false OR status = "completed");`,
-        { key: testKitInviteKey(row.email) },
-      );
+    runningPurges.add(subject);
+    try {
+      // 轮换语义的安全顺序（dot 复核阻断项，2026-12-10 生产实证）：先确认 IdP 禁用成功，
+      // 再打清理标记、再删任何资源。禁用失败/超时/不可达时整体不前进——数据还在、账号也没被
+      // 误判为已清理，授权修复后重试即可。禁用幂等：重复 PATCH disabled 在 IdP 侧是 no-op，
+      // purgeTestSubject 的二次调用无追加影响。
+      await disableOrThrow(deps, subject);
+      // 先打清理标记（purgeTestSubject 末尾也会打）：中途失败也不会被对账登记回来。
+      if (row.email) {
+        await db.query(
+          `UPDATE ops_invitation SET test_kit_purged_at = time::now() WHERE idempotency_key = $key
+           AND (test_kit_managed = NONE OR test_kit_managed = false OR status = "completed");`,
+          { key: testKitInviteKey(row.email) },
+        );
+      }
+      // 只删该账号自己拥有的 workspace；它被加入的别人的测试 workspace 只摘成员索引（purgeTestSubject）。
+      const workspaces = rows(await db.query(`SELECT VALUE id FROM workspace WHERE owner_subject = $subject;`, { subject }));
+      let workspacesPurged = 0;
+      let workspacesSkipped = 0;
+      for (const ref of workspaces) {
+        if ((await purgeTestWorkspace(deps, String(ref))) === "purged") workspacesPurged += 1;
+        else workspacesSkipped += 1;
+      }
+      await purgeTestSubject(deps, subject);
+      return { subject, workspacesPurged, workspacesSkipped };
+    } finally {
+      runningPurges.delete(subject);
     }
-    // 只删该账号自己拥有的 workspace；它被加入的别人的测试 workspace 只摘成员索引（purgeTestSubject）。
-    const workspaces = rows(await db.query(`SELECT VALUE id FROM workspace WHERE owner_subject = $subject;`, { subject }));
-    let workspacesPurged = 0;
-    let workspacesSkipped = 0;
-    for (const ref of workspaces) {
-      if ((await purgeTestWorkspace(deps, String(ref))) === "purged") workspacesPurged += 1;
-      else workspacesSkipped += 1;
-    }
-    await purgeTestSubject(deps, subject);
-    return { subject, workspacesPurged, workspacesSkipped };
   }
 
   /**
@@ -461,6 +470,11 @@ export class TestKitService {
     ))[0];
     if (marked?.purge_in_progress !== true) {
       return { subject, aborted: false, note: "该主体不在清理中，无需中止" };
+    }
+    // dot 复核：只允许对已停止的失败轮次原子中止——仍在执行的 purge 清标会造成
+    // 「标记已清、删除照跑」的竞态。
+    if (runningPurges.has(subject)) {
+      throw new TestKitError("abort_in_progress", "该主体的清理正在执行中，不能中止；执行停止后的失败轮次才可中止", true);
     }
     const snapshot = Array.isArray(marked.purge_workspace_snapshot)
       ? marked.purge_workspace_snapshot.map((entry) => String(entry))
