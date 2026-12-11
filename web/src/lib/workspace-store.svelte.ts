@@ -1,4 +1,5 @@
-import { getUserClaims } from "./auth";
+import { getUserClaims, configureRenewalRescoper } from "./auth";
+import { rescopeRenewedToken } from "./renewal-rescope";
 import { loadCurrentUser } from "./profile-data";
 import { connectSurreal, getSurreal } from "./surreal";
 import { monitorWorkspaceWriteState, type WorkspaceWriteStatus } from "./workspace-write-state";
@@ -77,3 +78,16 @@ export function getCurrentWorkspace(): CurrentWorkspace | null {
 export function getConnectionState(): ConnectionState {
   return reactive.connectionState;
 }
+
+
+/** 续期重签（P0）：共享实现见 renewal-rescope.ts（harness 端到端跑同一份代码）。 */
+configureRenewalRescoper(async (rawAccessToken) => {
+  const viteEnv = (import.meta as ImportMeta & { env?: { VITE_API_BASE_URL?: string } }).env;
+  const configured = viteEnv?.VITE_API_BASE_URL?.trim();
+  const base = configured && configured !== "/" ? configured.replace(/\/+$/, "") : window.location.origin;
+  return await rescopeRenewedToken({
+    rawAccessToken,
+    dbName: reactive.currentWorkspace?.dbName ?? null,
+    apiBase: base,
+  });
+});

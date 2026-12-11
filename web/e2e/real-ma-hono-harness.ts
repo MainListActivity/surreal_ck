@@ -23,6 +23,7 @@ const { MemoryAuditRepository } = await import(`${MA_HONO}/src/adapters/db/memor
 const { MemoryLoginChallengeRepository } = await import(`${MA_HONO}/src/adapters/db/memory/memory-login-challenge-repository.ts`);
 const { MemoryTotpRepository } = await import(`${MA_HONO}/src/adapters/db/memory/memory-totp-repository.ts`);
 const { MemoryMfaPasskeyChallengeRepository } = await import(`${MA_HONO}/src/adapters/db/memory/memory-mfa-passkey-challenge-repository.ts`);
+const { MemoryAccessTokenClaimsRepository } = await import(`${MA_HONO}/src/adapters/db/memory/memory-access-token-claims-repository.ts`);
 const { generateKeyPair, exportJWK } = await import("jose");
 
 const PORT = Number(process.argv[2] ?? 18771);
@@ -33,6 +34,10 @@ const CLIENT_ID = "web-test-client";
 const CLIENT_SECRET = "web-test-secret";
 const USER_ID = "user_browser_1";
 const REDIRECT_URI = `${ORIGIN}/silent-callback.html`;
+// 双工作区（P0 回归）：默认 ≠ 当前——hook 给默认 scope，switch 给当前 scope。
+const DEFAULT_WS_DB = "ws-default-db";
+const CURRENT_WS_DB = "ws-current-db";
+const WS_AC = "admin";
 
 // ---- 真实签名钥（RS256） ----
 const { privateKey, publicKey } = await generateKeyPair("RS256", { extractable: true });
@@ -83,7 +88,26 @@ const webClient = {
   consentPolicy: "skip",
   clientProfile: "web",
   accessTokenAudience: null,
+  // 生产同形：hook 供默认工作区 scope（surreal_ck default-scope hook 的替身）。
+  claimHookUrl: `${ORIGIN}/__harness/default-scope-hook`,
+  claimHookAuthHeaderName: null,
+  claimHookAuthHeaderValue: null,
 };
+
+// hook 自定义 claim 定义（db/ac 走 hook 的同名字段——与生产客户端登记一致）
+const accessTokenClaimsRepository = new MemoryAccessTokenClaimsRepository();
+await accessTokenClaimsRepository.createMany([
+  {
+    id: "claim_db", clientId: "record_web_test", tenantId: "tenant_ck",
+    claimName: "db", sourceType: "hook", userField: null, hookField: "db",
+    fixedValue: null, valueType: "string", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+  },
+  {
+    id: "claim_ac", clientId: "record_web_test", tenantId: "tenant_ck",
+    claimName: "ac", sourceType: "hook", userField: null, hookField: "ac",
+    fixedValue: null, valueType: "string", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+  },
+]);
 
 const clientRepository = new MemoryClientRepository([webClient]);
 const nowIso = new Date().toISOString();
@@ -118,6 +142,7 @@ const getCookieValue = (header: string | undefined, name: string): string | null
 const SESSION_COOKIE = "user_session";
 
 const app = createApp({
+  accessTokenClaimsRepository,
   auditRepository: new MemoryAuditRepository(),
   authorizationCodeRepository: new MemoryAuthorizationCodeRepository(),
   browserSessionRepository,
@@ -161,6 +186,7 @@ const app = createApp({
 const parentPage = () => `<!doctype html><html><head><meta charset="utf-8"></head><body>
 <script type="module">
 import { silentRenewal } from "/silent-renew.js";
+import { rescopeRenewedToken } from "/renewal-rescope.js";
 window.renewalResult = undefined;
 window.runRenewal = async () => {
   try {
@@ -178,10 +204,22 @@ window.runRenewal = async () => {
   }
   return window.renewalResult;
 };
+// P0 回归：续期 + 重签全链——rescope 用与生产 workspace-store 完全相同的模块。
+window.runRenewalWithRescope = async (dbName) => {
+  const outcome = await window.runRenewal();
+  if (outcome?.kind !== "renewed") return { outcome };
+  const rescope = await rescopeRenewedToken({
+    rawAccessToken: outcome.accessToken,
+    dbName,
+    apiBase: "${ORIGIN}",
+  });
+  return { outcome, rescope };
+};
 </script>
 </body></html>`;
 
 const bundle = readFileSync("/tmp/sr-build/silent-renew.js", "utf8");
+const rescopeBundle = readFileSync("/tmp/sr-build/renewal-rescope.js", "utf8");
 const callbackHtml = readFileSync(new URL("../public/silent-callback.html", import.meta.url).pathname, "utf8");
 
 const server = createServer(async (req, res) => {
@@ -193,6 +231,10 @@ const server = createServer(async (req, res) => {
   }
   if (url.pathname === "/silent-renew.js") {
     res.writeHead(200, { "content-type": "text/javascript" }).end(bundle);
+    return;
+  }
+  if (url.pathname === "/renewal-rescope.js") {
+    res.writeHead(200, { "content-type": "text/javascript" }).end(rescopeBundle);
     return;
   }
   if (url.pathname === "/silent-callback.html") {
@@ -224,6 +266,52 @@ const server = createServer(async (req, res) => {
   }
   if (url.pathname === "/__harness/state") {
     res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(counters));
+    return;
+  }
+
+  // default-scope hook 替身：与 surreal_ck /api/internal/idp/default-scope 同语义——
+  // 不问当前工作区，永远给默认工作区 scope。这正是续期票 scope 错误的根因。
+  if (url.pathname === "/__harness/default-scope-hook") {
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+      db: DEFAULT_WS_DB,
+      ac: WS_AC,
+      can_create_workspace: false,
+    }));
+    return;
+  }
+
+  // switch-workspace 替身：surreal_ck 后端端点的最小同构——不重写 membership、
+  // 用真实 ma_hono /scope 铸票（签名/核验全真），claims 直指请求的工作区。
+  if (url.pathname === "/api/session/switch-workspace" && req.method === "POST") {
+    const bodyText = await new Promise<string>((resolve) => {
+      let data = "";
+      req.on("data", (c) => { data += c; });
+      req.on("end", () => resolve(data));
+    });
+    const parsed = JSON.parse(bodyText || "{}") as { dbName?: string };
+    const dbName = typeof parsed.dbName === "string" ? parsed.dbName : "";
+    const subjectToken = (req.headers.authorization ?? "").replace(/^Bearer /, "");
+    if (!dbName || !subjectToken) {
+      res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ error: "bad-request" }));
+      return;
+    }
+    const scopeResponse = await app.request(`${ISSUER}/scope`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Basic ${Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString("base64")}`,
+      },
+      body: JSON.stringify({
+        subject_token: subjectToken,
+        claims: { db: dbName, ac: WS_AC },
+      }),
+    });
+    const scopeJson = await scopeResponse.json() as Record<string, unknown>;
+    res.writeHead(scopeResponse.status, { "content-type": "application/json" }).end(JSON.stringify({
+      ok: scopeResponse.ok,
+      accessToken: scopeJson.access_token,
+      expiresIn: scopeJson.expires_in,
+    }));
     return;
   }
 

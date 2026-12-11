@@ -619,3 +619,75 @@ describe("parseUserFromToken", () => {
     await expect(auth.getUserClaims(unsignedJwt({ sub: "bea" }))).resolves.toEqual({ subject: "bea" });
   });
 });
+
+
+describe("续期工作区重签（P0 生产事故修复）", () => {
+  const seedStorage = () => memoryStorage({
+    "oidc.access_token": ACCESS_WITH_SUB,
+    "oidc.exp": String(Date.parse("2026-05-28T00:04:00Z") / 1000),
+  });
+  const renewedOutcome = { kind: "renewed" as const, accessToken: "raw-default-scoped", expiresIn: 3600, idToken: null };
+
+  test("rescoper ok：落重签后的票而非原始票", async () => {
+    const storage = seedStorage();
+    const auth = createAuthClient({
+      storage,
+      now: () => new Date("2026-05-28T00:00:00Z"),
+      silentRenew: async () => renewedOutcome,
+      renewalRescoper: async (raw) => {
+        expect(raw).toBe("raw-default-scoped");
+        return { kind: "ok", accessToken: "rescoped-current-ws", expiresIn: 3500 };
+      },
+    });
+    await expect(auth.refresh()).resolves.toBe("rescoped-current-ws");
+    expect(storage.getItem("oidc.access_token")).toBe("rescoped-current-ws");
+  });
+
+  test("rescoper failed：新票不落盘，旧票余期内继续用", async () => {
+    const storage = seedStorage();
+    const auth = createAuthClient({
+      storage,
+      now: () => new Date("2026-05-28T00:00:00Z"),
+      silentRenew: async () => renewedOutcome,
+      renewalRescoper: async () => ({ kind: "failed" }),
+    });
+    // 旧票 4 分钟余期——返回旧票留给下周期重试
+    await expect(auth.refresh()).resolves.toBe(ACCESS_WITH_SUB);
+    expect(storage.getItem("oidc.access_token")).toBe(ACCESS_WITH_SUB);
+  });
+
+  test("rescoper 抛异常等同 failed：不落新票不跳转", async () => {
+    const storage = seedStorage();
+    const navigations: string[] = [];
+    const auth = createAuthClient({
+      storage,
+      now: () => new Date("2026-05-28T00:00:00Z"),
+      silentRenew: async () => renewedOutcome,
+      renewalRescoper: async () => { throw new Error("network"); },
+      navigate: (url) => navigations.push(url),
+    });
+    await expect(auth.refresh()).resolves.toBe(ACCESS_WITH_SUB);
+    expect(navigations).toEqual([]);
+  });
+
+  test("rescoper not-needed（启动早期无工作区）：落原始票", async () => {
+    const storage = seedStorage();
+    const auth = createAuthClient({
+      storage,
+      now: () => new Date("2026-05-28T00:00:00Z"),
+      silentRenew: async () => renewedOutcome,
+      renewalRescoper: async () => ({ kind: "not-needed" }),
+    });
+    await expect(auth.refresh()).resolves.toBe("raw-default-scoped");
+  });
+
+  test("未注册 rescoper：兼容路径落原始票（非工作区上下文）", async () => {
+    const storage = seedStorage();
+    const auth = createAuthClient({
+      storage,
+      now: () => new Date("2026-05-28T00:00:00Z"),
+      silentRenew: async () => renewedOutcome,
+    });
+    await expect(auth.refresh()).resolves.toBe("raw-default-scoped");
+  });
+});

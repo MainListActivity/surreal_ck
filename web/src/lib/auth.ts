@@ -19,6 +19,8 @@ type AuthClientOptions = {
   /** 静默续期执行器（默认生产手写 iframe 实现；测试注入替身）。
    * 强制 iframe 一条路——不经 SDK refresh 分支。 */
   silentRenew?: (expectedSubject: string) => Promise<SilentRenewalOutcome>;
+  /** 注入续期重签器（测试隔离用）；缺省回退模块级 configureRenewalRescoper 注册。 */
+  renewalRescoper?: RenewalRescoper;
 };
 
 export type AuthClient = {
@@ -269,6 +271,29 @@ function readStoredSession(storage: Storage | undefined): AuthSession | null {
 type SessionPreserver = () => void;
 const sessionPreservers: SessionPreserver[] = [];
 
+/**
+ * 续期重签工作区 scope（P0 修复 2026-12-11，生产实证：静默续期换回的票
+ * 只带 IdP default-scope hook 的默认工作区 db/ac——当前工作区 ≠ 默认时
+ * 会议/WSS 立刻 403，直连写入有进错库的风险）。
+ *
+ * 注册方（workspace-store）拿到续期原始票后对当前工作区重做 switch-workspace，
+ * 只有 db 与当前工作区一致、ac 合法的票才允许落会话。
+ */
+export type RenewalRescopeResult =
+  | { kind: "ok"; accessToken: string; expiresIn: number | null }
+  /** 当前没有工作区上下文（启动早期）——落原始票无妨，bootstrap 会自行修正 scope。 */
+  | { kind: "not-needed" }
+  /** 换票失败或票不对——绝不落盘，旧票余期内继续用并重试。 */
+  | { kind: "failed" };
+
+export type RenewalRescoper = (rawAccessToken: string) => Promise<RenewalRescopeResult>;
+
+let renewalRescoper: RenewalRescoper | null = null;
+
+export function configureRenewalRescoper(rescoper: RenewalRescoper): void {
+  renewalRescoper = rescoper;
+}
+
 export function registerSessionPreserver(preserver: SessionPreserver): void {
   sessionPreservers.push(preserver);
 }
@@ -341,6 +366,7 @@ function persistAccessToken(
 }
 
 export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
+  const resolveRescoper = (): RenewalRescoper | null => options.renewalRescoper ?? renewalRescoper;
   const storage = options.storage ?? browserStorage();
   const now = options.now ?? (() => new Date());
   const userManager = options.userManager ?? createBrowserUserManager();
@@ -468,7 +494,29 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
       }
 
       if (outcome.kind === "renewed") {
-        // iss+sub+nonce 核验已在 silent-renew 模块内完成——写会话即安全。
+        // iss+sub+nonce 核验已在 silent-renew 模块内完成。
+        // 但原始票只带默认工作区 scope（IdP default-scope hook）——当前工作区
+        // 不同就是错票：先对当前工作区重签，不对绝不落盘（P0 生产事故修复）。
+        const activeRescoper = resolveRescoper();
+        if (activeRescoper) {
+          let rescope: RenewalRescopeResult;
+          try {
+            rescope = await activeRescoper(outcome.accessToken);
+          } catch {
+            rescope = { kind: "failed" };
+          }
+          if (rescope.kind === "ok") {
+            return persistAccessToken(storage, rescope.accessToken, now, rescope.expiresIn);
+          }
+          if (rescope.kind === "not-needed") {
+            return persistAccessToken(storage, outcome.accessToken, now, outcome.expiresIn);
+          }
+          // failed：与网络类失败同策——旧票余期内继续用，下周期重试；耗尽才退场。
+          if (expiresAt - now().getTime() > 0) {
+            return token;
+          }
+          return await abandonToLogin();
+        }
         return persistAccessToken(storage, outcome.accessToken, now, outcome.expiresIn);
       }
       if (outcome.kind === "login_required") {

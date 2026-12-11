@@ -21,11 +21,9 @@ const ORIGIN = `http://127.0.0.1:${PORT}`;
 let harness: ChildProcess;
 
 test.beforeAll(async () => {
-  if (!existsSync("/tmp/sr-build/silent-renew.js")) {
-    execSync("bun build ./src/lib/silent-renew.ts --outdir /tmp/sr-build --target browser", {
-      cwd: fileURLToPath(new URL("../", import.meta.url)),
-    });
-  }
+  execSync("bun build ./src/lib/silent-renew.ts ./src/lib/renewal-rescope.ts --outdir /tmp/sr-build --target browser", {
+    cwd: fileURLToPath(new URL("../", import.meta.url)),
+  });
   harness = spawn("bun", ["e2e/real-ma-hono-harness.ts", String(PORT)], {
     cwd: fileURLToPath(new URL("../", import.meta.url)),
     stdio: ["ignore", "pipe", "pipe"],
@@ -85,4 +83,41 @@ test("真实 ma_hono 丢 cookie：无会话 prompt=none → login_required 错�
   // 授权请求确实到达了真实 ma_hono（且被 prompt=none 错误重定向），但从未换票
   expect(after.authorize).toBeGreaterThan(before.authorize);
   expect(after.token).toBe(before.token);
+});
+
+
+const decodeClaims = (jwt: string): Record<string, unknown> => {
+  const part = jwt.split(".")[1];
+  return JSON.parse(Buffer.from(part.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8")) as Record<string, unknown>;
+};
+
+test("P0 回归：双工作区（默认≠当前）续期后重签 db/ac 与续期前完全一致", async ({ page, context }) => {
+  // 授予真实 IdP 会话
+  const grant = await fetch(`${ORIGIN}/__harness/grant-session`);
+  const { token, cookieName } = (await grant.json()) as { token: string; cookieName: string };
+  await context.addCookies([{ name: cookieName, value: token, domain: "127.0.0.1", path: "/" }]);
+
+  await page.goto(`${ORIGIN}/`);
+  await page.evaluate(() => {
+    void (window as unknown as { runRenewalWithRescope: (db: string) => Promise<unknown> }).runRenewalWithRescope("ws-current-db").then((r) => {
+      (window as unknown as { rescopeChainResult?: unknown }).rescopeChainResult = r;
+    });
+  });
+  await page.waitForFunction(() => (window as unknown as { rescopeChainResult?: unknown }).rescopeChainResult !== undefined, null, { timeout: 10000 });
+  const result = (await page.evaluate(() => (window as unknown as { rescopeChainResult?: unknown }).rescopeChainResult)) as {
+    outcome: { kind: string; accessToken?: string };
+    rescope?: { kind: string; accessToken?: string };
+  };
+
+  expect(result.outcome.kind).toBe("renewed");
+  // 证据一（Q1 回答）：原始续期票带的是默认工作区 scope——当前工作区不同就是错票。
+  const rawClaims = decodeClaims(result.outcome.accessToken!);
+  expect(rawClaims.db).toBe("ws-default-db");
+  expect(rawClaims.db).not.toBe("ws-current-db");
+
+  // 证据二：重签后的票 db/ac 与当前工作区完全一致——与续期前 scope 同形。
+  expect(result.rescope?.kind).toBe("ok");
+  const rescopedClaims = decodeClaims(result.rescope!.accessToken!);
+  expect(rescopedClaims.db).toBe("ws-current-db");
+  expect(rescopedClaims.ac).toBe("admin");
 });
