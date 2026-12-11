@@ -306,8 +306,14 @@ function readStoredSession(storage: Storage | undefined): AuthSession | null {
 type SessionPreserver = () => void;
 const sessionPreservers: SessionPreserver[] = [];
 
-export function registerSessionPreserver(preserver: SessionPreserver): void {
+export function registerSessionPreserver(preserver: SessionPreserver): () => void {
   sessionPreservers.push(preserver);
+  // 卸载必须注销——否则组件销毁后 preserver 仍引用旧 DOM/旧工作区上下文，
+  // 跳转前 flush 会把陈旧内容写进（可能已切换的）命名空间。
+  return () => {
+    const index = sessionPreservers.indexOf(preserver);
+    if (index >= 0) sessionPreservers.splice(index, 1);
+  };
 }
 
 function runSessionPreservers(): void {

@@ -1,5 +1,7 @@
 <script lang="ts">
   import { editorCatalog } from "../../../lib/i18n/editor";
+  import { currentDraftNamespace, removeDraft, loadDrafts } from "../../../lib/session-draft";
+  import { watchFormDrafts } from "../lib/form-session-draft.svelte";
   import EmptyState from "../../../components/EmptyState.svelte";
   import { Plus, Link, Globe, Info } from "@lucide/svelte";
   import { canWriteEntityData as canWriteEntityDataFn } from "../../../lib/permissions.svelte";
@@ -137,7 +139,38 @@
   function reset() {
     draft = tableView.emptyValues();
     fieldErrors = {};
+    // 提交成功即清除该 sheet 的表单草稿。
+    if (editorStore.activeSheetId) removeDraft("form-field", `sheet/${editorStore.activeSheetId}`);
   }
+
+  // 会话草稿捕获（P0 保全链）：输入即写 sessionStorage，整页跳转重登录后回填。
+  // dot 口径一：先恢复再注册保存/删除——restored 完成前捕获一律不动作；
+  // 且恢复标志必须 $state——普通 let 不被 effect 订阅，首次提前返回后
+  // 输入不会再触发捕获（静默失效）。真实挂载行为有测试锚定。
+  let formDraftRestored = $state(false);
+  watchFormDrafts({
+    sheetId: () => editorStore.activeSheetId,
+    values: () => draft,
+    restored: () => formDraftRestored,
+    pagePath: () => window.location.pathname + window.location.search,
+  });
+
+  // 挂载时回填上一会话的表单草稿（仅一次；回填后 effect 接管持续捕获）。
+  function restoreFormDraft(): void {
+    if (formDraftRestored) return;
+    const sheetId = editorStore.activeSheetId;
+    if (!sheetId) return;
+    formDraftRestored = true;
+    const entry = loadDrafts("form-field").find((e) => e.key === `sheet/${sheetId}`);
+    const payload = entry?.value as { values?: Record<string, unknown> } | undefined;
+    if (payload?.values && typeof payload.values === "object") {
+      draft = { ...tableView.emptyValues(), ...payload.values };
+    }
+  }
+  $effect(() => {
+    // activeSheetId 异步就位后执行一次性回填。
+    if (editorStore.activeSheetId) restoreFormDraft();
+  });
 
   async function submit() {
     if (!canWriteEntityData || !editorStore.activeSheetId) return;
