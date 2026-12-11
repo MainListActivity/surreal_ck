@@ -28,7 +28,7 @@ import urllib.request
 SOURCE = "3.3.0-native-quota.1"
 TARGET = "4.0.1-native-quota.1"
 # 稳态（备份 / 迁移导出）接受的 fork 发布，须与 shared/src/native-quota/compatibility.ts 的 compatibleForkReleases 一致（测试会核对）
-COMPATIBLE_RELEASES = ("4.0.1-native-quota.1", "4.0.1-native-quota.2", "4.0.1-native-quota.3", "4.0.1-native-quota.4")
+COMPATIBLE_RELEASES = ("4.0.1-native-quota.1", "4.0.1-native-quota.2", "4.0.1-native-quota.3", "4.0.1-native-quota.4", "4.0.1-native-quota.5")
 CONFIRMATION = "UPGRADE 3.3 TO 4.0"
 SERVICE = "surrealdb.service"
 ORIGIN = "surreal-ck-hono.service"

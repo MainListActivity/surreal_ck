@@ -23,6 +23,13 @@ const FORBIDDEN_RETURN_PATHS = new Set([
 
 export function sanitizeReturnTo(value: string | null): string {
   if (!value || !value.startsWith("/") || value.startsWith("//")) return "/";
+  if (value.includes("\\") || Array.from(value).some(ch => {
+    const code = ch.charCodeAt(0);
+    return code <= 31 || code === 127;
+  })) return "/";
+  let canon: URL;
+  try { canon = new URL(value, "https://app.invalid"); } catch { return "/"; }
+  if (canon.origin !== "https://app.invalid" || canon.pathname.startsWith("//") || FORBIDDEN_RETURN_PATHS.has(canon.pathname)) return "/";
   const path = value.split(/[?#]/, 1)[0];
   if (FORBIDDEN_RETURN_PATHS.has(path)) return "/";
   return value;

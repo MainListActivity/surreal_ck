@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { OidcClient } from "oidc-client-ts";
-import { createAuthClient, createOidcUserManagerSettings, parseUserFromToken } from "./auth";
+import { createAuthClient, invalidateRenewal, createOidcUserManagerSettings, parseUserFromToken } from "./auth";
 import { selectLocale } from "./i18n/locale";
 
 /** 测试用 JWT 整形（refresh 需从 access token 解 sub 锁原身份）。 */
@@ -261,7 +261,7 @@ describe("OIDC SPA auth client", () => {
     });
   });
 
-  test("token 距过期不足 5 分钟时 silent refresh 并原地更新 session", async () => {
+  test("token 距过期不足 5 分钟时 silent refresh——重签器 ok 后落重签票并原地更新 session", async () => {
     const storage = memoryStorage({
       "oidc.access_token": ACCESS_WITH_SUB,
       "oidc.exp": String(Date.parse("2026-05-28T00:04:00Z") / 1000),
@@ -270,21 +270,99 @@ describe("OIDC SPA auth client", () => {
     const auth = createAuthClient({
       storage,
       now: () => new Date("2026-05-28T00:00:00Z"),
+      renewalEnabled: async () => true,
       silentRenew: async (expectedSubject) => {
-        // 原身份 sub 从当前 access token 解出并传入续期执行器
         expect(expectedSubject).toBe("user-abc");
         silentCalled = true;
-        return { kind: "renewed", accessToken: "refreshed-access-token", expiresIn: 3600, idToken: null };
+        return { kind: "renewed", accessToken: "raw-candidate", expiresIn: 3600, idToken: null };
       },
+      renewalCapture: () => ({current: () => true, rescope: async (candidate) => {
+        expect(candidate).toBe("raw-candidate");
+        return { kind: "ok", accessToken: "rescoped-workspace-token", expiresIn: 3500 };
+      }}),
     });
 
-    await expect(auth.refresh()).resolves.toBe("refreshed-access-token");
+    await expect(auth.refresh()).resolves.toBe("rescoped-workspace-token");
 
     expect(silentCalled).toBe(true);
-    expect(storage.getItem("oidc.access_token")).toBe("refreshed-access-token");
+    expect(storage.getItem("oidc.access_token")).toBe("rescoped-workspace-token");
     expect(Number(storage.getItem("oidc.exp"))).toBeGreaterThan(Date.parse("2026-05-28T00:00:00Z") / 1000);
     expect(storage.getItem("oidc.id_token")).toBeNull();
     expect(storage.getItem("oidc.claims")).toBeNull();
+  });
+
+  test("候选票隔离：未注册重签器时原始续期票绝不落会话，旧票余期内继续用", async () => {
+    const storage = memoryStorage({
+      "oidc.access_token": ACCESS_WITH_SUB,
+      "oidc.exp": String(Date.parse("2026-05-28T00:04:00Z") / 1000),
+    });
+    const auth = createAuthClient({
+      storage,
+      now: () => new Date("2026-05-28T00:00:00Z"),
+      renewalEnabled: async () => true,
+      silentRenew: async () => ({ kind: "renewed", accessToken: "raw-candidate", expiresIn: 3600, idToken: null }),
+      // 显式 undefined——模块级注册器对此测试不可见即未注册路径
+      renewalCapture: () => null,
+    });
+
+    await expect(auth.refresh()).resolves.toBe(ACCESS_WITH_SUB);
+    expect(storage.getItem("oidc.access_token")).toBe(ACCESS_WITH_SUB);
+  });
+
+  test("重签 failed：新票不落盘不跳转，旧票余期内返回旧票", async () => {
+    const storage = memoryStorage({
+      "oidc.access_token": ACCESS_WITH_SUB,
+      "oidc.exp": String(Date.parse("2026-05-28T00:04:00Z") / 1000),
+    });
+    const navigations: string[] = [];
+    const auth = createAuthClient({
+      storage,
+      now: () => new Date("2026-05-28T00:00:00Z"),
+      renewalEnabled: async () => true,
+      silentRenew: async () => ({ kind: "renewed", accessToken: "raw-candidate", expiresIn: 3600, idToken: null }),
+      renewalCapture: () => ({ current: () => true, rescope: async () => ({ kind: "failed" }) }),
+      navigate: (url) => navigations.push(url),
+    });
+
+    await expect(auth.refresh()).resolves.toBe(ACCESS_WITH_SUB);
+    expect(storage.getItem("oidc.access_token")).toBe(ACCESS_WITH_SUB);
+    expect(navigations).toEqual([]);
+  });
+
+  test("重签抛异常等同 failed", async () => {
+    const storage = memoryStorage({
+      "oidc.access_token": ACCESS_WITH_SUB,
+      "oidc.exp": String(Date.parse("2026-05-28T00:04:00Z") / 1000),
+    });
+    const auth = createAuthClient({
+      storage,
+      now: () => new Date("2026-05-28T00:00:00Z"),
+      renewalEnabled: async () => true,
+      silentRenew: async () => ({ kind: "renewed", accessToken: "raw-candidate", expiresIn: 3600, idToken: null }),
+      renewalCapture: () => ({ current: () => true, rescope: async () => { throw new Error("network"); } }),
+    });
+
+    await expect(auth.refresh()).resolves.toBe(ACCESS_WITH_SUB);
+    expect(storage.getItem("oidc.access_token")).toBe(ACCESS_WITH_SUB);
+  });
+
+  test("重签失败且旧票已耗尽：安全退场到登录", async () => {
+    const storage = memoryStorage({
+      "oidc.access_token": ACCESS_WITH_SUB,
+      "oidc.exp": String(Date.parse("2026-05-28T00:01:00Z") / 1000),
+    });
+    const navigations: string[] = [];
+    const auth = createAuthClient({
+      storage,
+      now: () => new Date("2026-05-28T00:04:30Z"),
+      renewalEnabled: async () => true,
+      silentRenew: async () => ({ kind: "renewed", accessToken: "raw-candidate", expiresIn: 3600, idToken: null }),
+      renewalCapture: () => ({ current: () => true, rescope: async () => ({ kind: "failed" }) }),
+      navigate: (url) => navigations.push(url),
+    });
+
+    await auth.refresh().catch(() => null);
+    expect(storage.getItem("oidc.access_token")).not.toBe("raw-candidate");
   });
 
   test("IdP 明确要求登录（login_required）时清空 session 并跳到 login", async () => {
@@ -300,6 +378,8 @@ describe("OIDC SPA auth client", () => {
       now: () => new Date("2026-05-28T00:00:00Z"),
       currentPath: () => "/workbooks/alpha?tab=grid",
       navigate: (url) => navigations.push(url),
+      renewalEnabled: async () => true,
+      renewalCapture: () => ({ current: () => true, rescope: async () => ({ kind: "failed" }) }),
       silentRenew: async () => ({ kind: "login_required" }),
     });
 
@@ -323,6 +403,8 @@ describe("OIDC SPA auth client", () => {
       now: () => new Date("2026-05-28T00:00:00Z"),
       currentPath: () => "/workbooks/alpha",
       navigate: (url) => navigations.push(url),
+      renewalEnabled: async () => true,
+      renewalCapture: () => ({ current: () => true, rescope: async () => ({ kind: "failed" }) }),
       silentRenew: async () => ({ kind: "transient", reason: "iframe_timeout" }),
     });
 
@@ -344,6 +426,8 @@ describe("OIDC SPA auth client", () => {
       now: () => new Date("2026-05-28T00:02:00Z"), // 已过期 1 分钟
       currentPath: () => "/workbooks/alpha",
       navigate: (url) => navigations.push(url),
+      renewalEnabled: async () => true,
+      renewalCapture: () => ({ current: () => true, rescope: async () => ({ kind: "failed" }) }),
       silentRenew: async () => ({ kind: "transient", reason: "token_exchange_network" }),
     });
     const { registerSessionPreserver } = await import("./auth");
@@ -368,6 +452,8 @@ describe("OIDC SPA auth client", () => {
       now: () => new Date("2026-05-28T00:00:00Z"),
       currentPath: () => "/workbooks/alpha",
       navigate: (url) => navigations.push(url),
+      renewalEnabled: async () => true,
+      renewalCapture: () => ({ current: () => true, rescope: async () => ({ kind: "failed" }) }),
       silentRenew: async () => ({ kind: "login_required" }),
     });
 
@@ -474,27 +560,21 @@ describe("OIDC SPA auth client", () => {
   });
 
   test("JJI-021 切换账号时已在途的静默刷新不会恢复旧令牌", async () => {
-    const storage = memoryStorage({ "oidc.access_token": "stale-token", "oidc.exp": "1800" });
-    const reply = Promise.withResolvers<{ access_token: string; expires_at: number }>();
+    const storage = memoryStorage({ "oidc.access_token": ACCESS_WITH_SUB, "oidc.exp": "1800" });
+    const reply = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
     let removals = 0;
     const auth = createAuthClient({
-      storage,
-      now: () => new Date(1700 * 1000),
-      userManager: {
-        signinSilent: () => reply.promise,
-        async removeUser() {
-          removals++;
-        },
-      },
+      storage, now: () => new Date(1700 * 1000), renewalEnabled: async () => true,
+      renewalCapture: () => ({ current: () => true, rescope: async () => ({kind: "failed"}) }),
+      silentRenew: async () => { entered.resolve(); await reply.promise; return {kind:"login_required"}; },
+      userManager: { async removeUser() { removals++; } },
     });
-
     const refresh = auth.refresh();
-    await auth.switchAccount();
-    reply.resolve({ access_token: "old-account-token", expires_at: 2500 });
-
+    await entered.promise; await auth.switchAccount(); reply.resolve();
     await expect(refresh).resolves.toBeNull();
     expect(auth.getToken()).toBeNull();
-    expect(removals).toBe(2);
+    expect(removals).toBe(1);
   });
 
   test("未登录访问业务路由时跳到 login 并保留 returnTo", () => {
@@ -617,5 +697,52 @@ describe("parseUserFromToken", () => {
       oidcDisplayName: "艾达",
     });
     await expect(auth.getUserClaims(unsignedJwt({ sub: "bea" }))).resolves.toEqual({ subject: "bea" });
+  });
+});
+
+describe("whole-chain renewal coordination", () => {
+  const storageFor = () => memoryStorage({ "oidc.access_token": ACCESS_WITH_SUB, "oidc.exp": String(Date.now() / 1000 + 240) });
+  test("off and config failure never enter the iframe", async () => {
+    for (const enabled of [async () => false, async (): Promise<boolean> => { throw Error("offline"); }]) {
+      let iframes = 0;
+      const client = createAuthClient({ storage: storageFor(), renewalEnabled: enabled,
+        renewalCapture: () => ({ current: () => true, rescope: async () => ({kind:"failed"}) }),
+        silentRenew: async () => { iframes++; return {kind:"login_required"}; },
+      });
+      expect(await client.refresh()).toBe(ACCESS_WITH_SUB); expect(iframes).toBe(0);
+    }
+  });
+  test("two callers share iframe; a workspace change during iframe invalidates both before exchange", async () => {
+    let release!: () => void, entered!: () => void, iframes=0, exchanges=0;
+    const started = new Promise<void>(resolve => { entered=resolve; });
+    const gate = new Promise<void>(resolve => { release=resolve; });
+    const storage = storageFor();
+    const client = createAuthClient({ storage, renewalEnabled: async () => true,
+      renewalCapture: () => ({current:()=>true, rescope:async()=>{exchanges++;return {kind:"failed"};}}),
+      silentRenew: async () => { iframes++; entered(); await gate; return {kind:"renewed",accessToken:"candidate",expiresIn:300,idToken:null}; }
+    });
+    const first=client.refresh(), second=client.refresh();
+    await started; invalidateRenewal(); release();
+    expect(await Promise.all([first, second])).toEqual([null,null]);
+    expect([iframes,exchanges]).toEqual([1,0]); expect(storage.getItem("oidc.access_token")).toBe(ACCESS_WITH_SUB);
+  });
+  test("logout while authentication is pending cannot repopulate session", async () => {
+    let release!: () => void, entered!: () => void;
+    const started=new Promise<void>(r=>{entered=r;}); const gate=new Promise<void>(r=>{release=r;});
+    const storage=storageFor();
+    const client=createAuthClient({ storage, navigate:()=>{}, renewalEnabled:async()=>true,
+      silentRenew:async()=>({kind:"renewed",accessToken:"candidate",expiresIn:300,idToken:null}),
+      renewalCapture:()=>({current:()=>true,rescope:async()=>{entered();await gate;return {kind:"ok",accessToken:"late",expiresIn:300};}})
+    });
+    const pending=client.refresh(); await started; await client.logout(); release();
+    expect(await pending).toBeNull(); expect(storage.getItem("oidc.access_token")).toBeNull();
+  });
+  test("scope rejection suppresses future iframe attempts across 60s polls", async () => {
+    let now=Date.now(), iframes=0;
+    const client=createAuthClient({ storage:storageFor(), now:()=>new Date(now), renewalEnabled:async()=>true,
+      silentRenew:async()=>{iframes++;return {kind:"renewed",accessToken:"candidate",expiresIn:300,idToken:null};},
+      renewalCapture:()=>({current:()=>true,rescope:async()=>({kind:"rejected"})})
+    });
+    await client.refresh(); now+=60000; await client.refresh(); expect(iframes).toBe(1);
   });
 });

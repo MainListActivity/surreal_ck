@@ -1,6 +1,7 @@
 export const refresh = async () => true;
 export const logout = async () => {};
 export const switchAccount = async () => {};
+export const getEnteredWorkspace = () => ({name: "Alpha", slug: "alpha", dbName: "ws_alpha"});
 export const getConnectionState = () => "open";
 export const loadWorkspaces = async () => ({
   currentDbName: "ws_alpha", canCreate: true,
