@@ -53,8 +53,7 @@ export async function runMonitorSubjectRenewal(deps: {
         continue;
       }
       const next = new Date(now.getTime() + TEST_KIT_TTL_MS);
-      const lease = new Date(now.getTime() + 2 * 60_000);
-      const outcome = await renewSubjectTransaction(deps.systemDb, subject, next, lease);
+      const outcome = await renewSubjectTransaction(deps.systemDb, subject, next);
       if (outcome === "blocked") {
         // 清理持栅栏是瞬态——下轮重试即可，不达 15 天阈值紧迫性，不告警。
         skipped += 1;

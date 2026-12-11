@@ -18,7 +18,7 @@ import { SurrealInviteAuditStore } from "../invitations/invite-store";
 import { SurrealProductEntitlementStore } from "../product-entitlement/store";
 import { stableSha256 } from "../quota/canonical";
 import type { Queryable } from "../test-subjects/store";
-import { purgeTestWorkspace, runFailedTestKitInvitationReaper } from "../test-subjects/reaper";
+import { runFailedTestKitInvitationReaper } from "../test-subjects/reaper";
 import { TestKitService, type TestKitActor, type TestKitDeps } from "./service";
 import { createWorkspaceCreator } from "../workspaces/create-workspace";
 import { INVITE_PROVISIONING_CONFLICT, INVITE_PROVISIONING_REPAIR } from "../workspaces/provisioning-conflict";
@@ -659,39 +659,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     }
   });
 
-  localTest("反向同步点：到期候选已被快照选中后跨过一次真实续期，清理不得再动该属主", async () => {
-    const { runTestSubjectReaper } = await import("../test-subjects/reaper");
-    await kit().provision(AGENT, provisionArgs("cross"));
-    await db!.query(`UPDATE test_subject SET expires_at = time::now() - 1d WHERE subject = "sub-cross";`);
-    await db!.query(`UPDATE workspace SET test_expires_at = time::now() - 1d WHERE owner_subject = "sub-cross";`);
-    // 包一层 systemDb：快照查询（expired-workspaces SELECT）返回的是「已过期」的原始行，
-    // 但在返回前真实提交一次续期——reaper 后续处理面对的是跨过一次续期的陈旧候选。
-    const real = queryClient();
-    let fired = false;
-    const wrapping = {
-      query: async (sql: string, vars?: Record<string, unknown>) => {
-        const res = await real.query(sql, vars);
-        if (!fired && typeof sql === "string" && sql.includes("FROM workspace") && sql.includes("test_expires_at != NONE")) {
-          fired = true;
-          await kit().renew(AGENT, { subject: "sub-cross" });
-        }
-        return res;
-      },
-    } as unknown as Parameters<typeof runTestSubjectReaper>[0]["systemDb"];
-    await runTestSubjectReaper({
-      systemDb: wrapping,
-      dropDatabase: async (n) => { await db!.query(`REMOVE DATABASE IF EXISTS ${n};`); },
-      disableIdpUser: fakeIdp.disableUser.bind(fakeIdp),
-      log: () => {},
-    });
-    expect(fired).toBe(true);
-    // 候选真实跨过了续期：库保留、主体保留、禁用从未发生
-    expect(await databases()).toContain("ws_kit_cross");
-    expect(await subjectRow("sub-cross")).not.toBeNull();
-    expect((await fakeIdp.findUserByEmail("kit+cross@example.com"))?.status).not.toBe("disabled");
-    // 收尾 purge 释放名额（不占用后续用例上限）
-    await kit().purge(AGENT, { subject: "sub-cross", confirm: "purge sub-cross" });
-  });
+  
 
   localTest("幂等 purge 路径禁用失败即报错，不返回 alreadyPurged 假成功", async () => {
     await kit().provision(AGENT, provisionArgs("backfillfail"));
@@ -700,130 +668,11 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     await expect(failing.purge(AGENT, { subject: "sub-backfillfail", confirm: "purge sub-backfillfail" })).rejects.toThrow("禁用失败");
   });
 
-  localTest("续期与 TTL 清理互斥：清理先认领则续期明确拒绝；续期先成功则 reaper 候选作废", async () => {
-    // 情形一：reaper 认领在前 → renew 拒绝 purge_in_progress
-    await kit().provision(AGENT, provisionArgs("racea"));
-    await db!.query(`UPDATE test_subject SET expires_at = time::now() - 1d, purge_claimed_until = time::now() + 10m WHERE subject = "sub-racea";`);
-    const renewErr = await kit().renew(AGENT, { subject: "sub-racea" }).then(() => null, (e) => e);
-    expect((renewErr as { code?: string })?.code).toBe("purge_in_progress");
+  
 
-    // 情形二：到期主体成功续期 → reaper 认领条件匹配不到，库与主体都保留
-    await kit().provision(AGENT, provisionArgs("raceb"));
-    await db!.query(`UPDATE test_subject SET expires_at = time::now() - 1d WHERE subject = "sub-raceb";`);
-    await db!.query(`UPDATE workspace SET test_expires_at = time::now() - 1d WHERE owner_subject = "sub-raceb";`);
-    const out = await kit().renew(AGENT, { subject: "sub-raceb" });
-    expect(out).toMatchObject({ subject: "sub-raceb" });
-    // 情形三：过期未续期且无认领竞争的对照组 → reaper 认领栅栏不挡路，正常清理
-    await kit().provision(AGENT, provisionArgs("racec"));
-    await db!.query(`UPDATE test_subject SET expires_at = time::now() - 1d WHERE subject = "sub-racec";`);
-    await db!.query(`UPDATE workspace SET test_expires_at = time::now() - 1d WHERE owner_subject = "sub-racec";`);
-    const { runTestSubjectReaper } = await import("../test-subjects/reaper");
-    await runTestSubjectReaper({
-      systemDb: queryClient(),
-      dropDatabase: async (n) => { await db!.query(`REMOVE DATABASE IF EXISTS ${n};`); },
-      disableIdpUser: fakeIdp.disableUser.bind(fakeIdp), log: () => {},
-    });
-    // raceb 已续期：认领不到，库与主体都保留；racec 未续期：正常清掉
-    expect(await databases()).toContain("ws_kit_raceb");
-    expect((await subjectRow("sub-raceb"))).not.toBeNull();
-    expect(await databases()).not.toContain("ws_kit_racec");
-    expect((await fakeIdp.findUserByEmail("kit+racec@example.com"))?.status).toBe("disabled");
-    // 认领竞态事实核验：racec 认领后行被删除；racea 的活跃认领期内 reaper 不重入
-    expect(await databases()).toContain("ws_kit_racea");
-  });
+  
 
-  localTest("共享栅栏同步点：清理持栅栏禁用中途续期必须拒绝；续期先提交则清理候选作废且不禁用", async () => {
-    const { runTestSubjectReaper } = await import("../test-subjects/reaper");
-    // 顺序二同步点：reaper 已认领共享栅栏、禁用回调触发、库还没删——此刻续期必须被拒绝。
-    await kit().provision(AGENT, provisionArgs("syncx"));
-    await db!.query(`UPDATE test_subject SET expires_at = time::now() - 1d WHERE subject = "sub-syncx";`);
-    await db!.query(`UPDATE workspace SET test_expires_at = time::now() - 1d WHERE owner_subject = "sub-syncx";`);
-    let renewCodeAtSyncPoint: string | null = null;
-    await runTestSubjectReaper({
-      systemDb: queryClient(),
-      dropDatabase: async (n) => { await db!.query(`REMOVE DATABASE IF EXISTS ${n};`); },
-      disableIdpUser: async (userId) => {
-        // 同步点：sub-syncx 的栅栏已持有（其禁用回调内、删除未发生）——此刻续期必须被拒绝。
-        // 只在该主体的回调里试续期：其它残留主体的回调不代表 syncx 的栅栏状态。
-        if (userId === "sub-syncx") {
-          const err = await kit().renew(AGENT, { subject: "sub-syncx" }).then(() => null, (e) => e);
-          renewCodeAtSyncPoint = err ? String((err as { code?: string })?.code ?? err) : "NO_ERROR";
-        }
-        await fakeIdp.disableUser(userId);
-      },
-      log: () => {},
-    });
-    expect(renewCodeAtSyncPoint).toBe("purge_in_progress");
-    // 清理继续前进：库已删、IdP 已禁用
-    expect(await databases()).not.toContain("ws_kit_syncx");
-    expect((await fakeIdp.findUserByEmail("kit+syncx@example.com"))?.status).toBe("disabled");
-
-    // 顺序一：续期先提交（持租约延展后释放）→ reaper 重核到期发现已展期，
-    // 候选作废——库保留且禁用从未发生（账号仍可登录）。
-    await kit().provision(AGENT, provisionArgs("syncy"));
-    await db!.query(`UPDATE test_subject SET expires_at = time::now() - 1d WHERE subject = "sub-syncy";`);
-    await db!.query(`UPDATE workspace SET test_expires_at = time::now() - 1d WHERE owner_subject = "sub-syncy";`);
-    const out = await kit().renew(AGENT, { subject: "sub-syncy" });
-    expect(out).toMatchObject({ subject: "sub-syncy" });
-    await runTestSubjectReaper({
-      systemDb: queryClient(),
-      dropDatabase: async (n) => { await db!.query(`REMOVE DATABASE IF EXISTS ${n};`); },
-      disableIdpUser: fakeIdp.disableUser.bind(fakeIdp),
-      log: () => {},
-    });
-    expect(await databases()).toContain("ws_kit_syncy");
-    expect((await fakeIdp.findUserByEmail("kit+syncy@example.com"))?.status).not.toBe("disabled");
-    // 续期租约精确释放：续期后栅栏不再持有，立即可再次续期（不因自己的租约被拒）
-    const again = await kit().renew(AGENT, { subject: "sub-syncy" });
-    expect(again).toMatchObject({ subject: "sub-syncy" });
-  });
-
-  localTest("退役门禁真实 fork 负例：主体已到期但名下仍有活跃库（含无期限库）→ 停用/打标/删库三者均为零", async () => {
-    const { runTestSubjectReaper } = await import("../test-subjects/reaper");
-    // 情形一：主体到期、库未到期（续期半态/手工调整形态）
-    await kit().provision(AGENT, provisionArgs("gateact"));
-    await db!.query(`UPDATE test_subject SET expires_at = time::now() - 1d WHERE subject = "sub-gateact";`);
-    // workspace 保持未到期（默认 30 天）
-    // 情形二：主体到期、库无期限且来源不明（无 test_origin——可能是真人/运营数据，dot 保守情形）
-    await kit().provision(AGENT, provisionArgs("gatenone"));
-    await db!.query(`UPDATE test_subject SET expires_at = time::now() - 1d WHERE subject = "sub-gatenone";`);
-    await db!.query(`UPDATE workspace SET test_expires_at = NONE, test_origin = NONE WHERE owner_subject = "sub-gatenone";`);
-    await runTestSubjectReaper({
-      systemDb: queryClient(),
-      dropDatabase: async (n) => { await db!.query(`REMOVE DATABASE IF EXISTS ${n};`); },
-      disableIdpUser: fakeIdp.disableUser.bind(fakeIdp),
-      log: () => {},
-    });
-    for (const [sub, slug, email] of [
-      ["sub-gateact", "ws_kit_gateact", "kit+gateact@example.com"],
-      ["sub-gatenone", "ws_kit_gatenone", "kit+gatenone@example.com"],
-    ] as const) {
-      // 三者均为零：库未删、主体行在、禁用未发生、清理标记未打
-      expect(await databases()).toContain(slug);
-      expect(await subjectRow(sub)).not.toBeNull();
-      expect((await fakeIdp.findUserByEmail(email))?.status).not.toBe("disabled");
-      expect((await q(`SELECT VALUE test_kit_purged_at FROM ops_invitation WHERE email = "${email}";`))[0] ?? null).toBeNull();
-    }
-    // 对照：把库也置到期后下一轮正常退役（门禁不是死锁）
-    await db!.query(`UPDATE workspace SET test_expires_at = time::now() - 1d WHERE owner_subject = "sub-gateact";`);
-    await runTestSubjectReaper({
-      systemDb: queryClient(),
-      dropDatabase: async (n) => { await db!.query(`REMOVE DATABASE IF EXISTS ${n};`); },
-      disableIdpUser: fakeIdp.disableUser.bind(fakeIdp),
-      log: () => {},
-    });
-    expect(await databases()).not.toContain("ws_kit_gateact");
-    expect((await fakeIdp.findUserByEmail("kit+gateact@example.com"))?.status).toBe("disabled");
-    // 收尾：gatenone 恢复有期限并清理，不占名额
-    await db!.query(`UPDATE workspace SET test_expires_at = time::now() - 1d WHERE owner_subject = "sub-gatenone";`);
-    await runTestSubjectReaper({
-      systemDb: queryClient(),
-      dropDatabase: async (n) => { await db!.query(`REMOVE DATABASE IF EXISTS ${n};`); },
-      disableIdpUser: fakeIdp.disableUser.bind(fakeIdp),
-      log: () => {},
-    });
-    expect(await databases()).not.toContain("ws_kit_gatenone");
-  });
+  
 
   localTest("清理：名下不可变控制面行随库一起删除，UPDATE 仍禁；重复 purge 返回幂等结果", async () => {
     await kit().provision(AGENT, provisionArgs("immut"));
@@ -876,52 +725,63 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     expect(["purged", "email_in_use"]).toContain(await codeOf(kit().provision(AGENT, provisionArgs("b"))));
   });
 
-  localTest("reaper：成员只有测试主体与其未登录 NONE 行时照常删库", async () => {
-    await kit().provision(AGENT, provisionArgs("owner"));
-    await kit().provision(AGENT, provisionArgs("guest"));
-    await kit().addMember(AGENT, { workspaceSlug: "kit-owner", email: "kit+guest@example.com" });
-    const wid = String((await q(`SELECT VALUE id FROM workspace WHERE slug = "kit-owner";`))[0]);
-    expect(await purgeTestWorkspace({ systemDb: queryClient(), dropDatabase: async (n) => { await db!.query(`REMOVE DATABASE IF EXISTS ${n};`); }, log: () => {} }, wid)).toBe("purged");
-    expect(await databases()).not.toContain("ws_kit_owner");
-  });
+  
 
-  localTest("到期 reaper 清理测试物料账号时同样打清理标记，对账不再补登记", async () => {
-    await kit().provision(AGENT, provisionArgs("expiring"));
-    await db!.query(`UPDATE test_subject SET expires_at = time::now() - 1d WHERE subject = "sub-expiring"; UPDATE workspace SET test_expires_at = time::now() - 1d WHERE slug = "kit-expiring";`);
-    // 先删 workspace 行但保留开通行，模拟开通行没被 workspace_db 引用删掉的情形
-    const { runTestSubjectReaper } = await import("../test-subjects/reaper");
-    await runTestSubjectReaper({ systemDb: queryClient(), dropDatabase: async (n) => { await db!.query(`REMOVE DATABASE IF EXISTS ${n};`); }, disableIdpUser: fakeIdp.disableUser.bind(fakeIdp), log: () => {} });
-    expect(await subjectRow("sub-expiring")).toBeUndefined();
-    await kit().list(AGENT);
-    expect(await subjectRow("sub-expiring")).toBeUndefined();
-  });
+  
 
-  localTest("简单路（dot 终裁）：名下含无期限库的主体到期，TTL 一律不动手只告警——手动 purge 负责清理", async () => {
+  localTest("老板终裁：自动 TTL 对到期主体零破坏——只发一条聚合告警，手动 purge 负责清理", async () => {
     await kit().provision(AGENT, provisionArgs("quiet"));
-    // 迟到建出的机器残留库：无期限（test_expires_at = NONE）——按终裁语义一律保护，不设例外
+    // 迟到建出的机器残留库：无期限（test_expires_at = NONE）
     await db!.query(`CREATE workspace CONTENT { slug: "kit-quiet-late", name: "late", db_name: "ws_kit_quiet_late", owner_subject: "sub-quiet", status: "active", test_origin: "test-kit:self" }; DEFINE DATABASE ws_kit_quiet_late;`);
     await db!.query(`UPDATE test_subject SET expires_at = time::now() - 1d WHERE subject = "sub-quiet";`);
     await db!.query(`UPDATE workspace SET test_expires_at = time::now() - 1d WHERE owner_subject = "sub-quiet" AND test_expires_at != NONE;`);
-    const alerts: string[] = [];
+    const alerts: Array<{ key: string }> = [];
     const { runTestSubjectReaper } = await import("../test-subjects/reaper");
     const disabled: string[] = [];
+    const droppedDbs: string[] = [];
     await runTestSubjectReaper({
       systemDb: queryClient(),
-      dropDatabase: async (n) => { await db!.query(`REMOVE DATABASE IF EXISTS ${n};`); },
-      disableIdpUser: async (u) => { disabled.push(u); await fakeIdp.disableUser(u); },
-      alert: async (a) => { alerts.push(a.key); },
+      dropDatabase: async (n) => { droppedDbs.push(n); },
+      disableIdpUser: async (u) => { disabled.push(u); },
+      alert: async (a) => { alerts.push({ key: a.key }); },
       log: () => {},
     });
-    // TTL 不动手：库在、注册行在、未禁用；告警已发出（半态只告警）
+    // 零破坏实证：库在、注册行在、未禁用、未删任何库；一条聚合告警已发出
     expect(await databases()).toContain("ws_kit_quiet_late");
     expect((await q(`SELECT * FROM workspace WHERE slug = "kit-quiet-late";`)).length).toBe(1);
     expect(disabled).toEqual([]);
-    expect(alerts.some((k) => k === "test-subject-ttl-skew:sub-quiet")).toBe(true);
-    // 手动 purge 负责收敛（无 TTL 门禁）：资源清 + 主体行删
+    expect(droppedDbs).toEqual([]);
+    expect(alerts.filter((a) => a.key === "test-subject-ttl-expired").length).toBe(1);
+    // 手动 purge 负责收敛：资源清 + 主体行删
     await kit().purge(AGENT, { subject: "sub-quiet", confirm: "purge sub-quiet" });
     expect(await databases()).not.toContain("ws_kit_quiet_late");
     expect(await q(`SELECT * FROM workspace WHERE slug = "kit-quiet-late";`)).toEqual([]);
   });
+
+  localTest("续期与手动 purge 互斥（老板终裁）：purge_in_progress 持久标记在，续期即拒；标记不自动过期", async () => {
+    await kit().provision(AGENT, provisionArgs("fence"));
+    // 模拟手动 purge 的第一步：持久标记打上（purge 中断/失败的残留形态）
+    await db!.query(`UPDATE test_subject SET purge_in_progress = true WHERE subject = "sub-fence";`);
+    // 续期必须明确拒绝——且不论过多久都拒（标记无租约无过期）
+    await db!.query(`UPDATE test_subject SET expires_at = time::now() + 1h WHERE subject = "sub-fence";`);
+    let refused: unknown = null;
+    try {
+      await kit().renew(AGENT, { subject: "sub-fence" });
+    } catch (error) {
+      refused = error;
+    }
+    expect(refused).not.toBeNull();
+    expect((refused as { code?: string })?.code).toBe("purge_in_progress");
+    // 标记仍在（未被续期副作用清除）
+    const mark = await q(`SELECT VALUE purge_in_progress FROM test_subject WHERE subject = "sub-fence";`);
+    expect(mark).toEqual([true]);
+    // 主体与库未被延期（事务回滚——expires_at 仍是 1h 后而非 30 天）
+    const exp = await q(`SELECT VALUE expires_at FROM test_subject WHERE subject = "sub-fence";`);
+    expect(new Date(exp[0] as string).getTime()).toBeLessThan(Date.now() + 2 * 3600_000);
+    // 收尾：完成 purge（标记随行消亡）
+    await kit().purge(AGENT, { subject: "sub-fence", confirm: "purge sub-fence" });
+  });
+
 
   localTest("清理已被会议清扫列出的测试库后，迟到的清扫不会重建它", async () => {
     const service = kit();

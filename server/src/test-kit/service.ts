@@ -350,23 +350,18 @@ export class TestKitService {
     if (!row) throw new TestKitError("not_found", "该主体不是登记在册的测试账号");
     if (row.origin !== mine) throw new TestKitError("not_owned", "只能续期本 agent 开的测试账号");
     const next = new Date(this.now().getTime() + TEST_KIT_TTL_DAYS * DAY_MS);
-    // 与 TTL 清理共用一把持久认领栅栏（dot 复核阻断项）：workspace 清理与主体清理
-    // 都经 test_subject.purge_claimed_until 互斥。续期先原子认领（2 分钟租约，
-    // 客户端时间戳供精确释放）——清理已认领则更新不到行、明确拒绝；
-    // 续期持租约期间任何清理认不到栅栏。持租约后一次性延展主体与名下全部
-    // workspace——不再存在「主体续上但个别库仍被清」的半态。
-    // 完成后按精确租约值释放：即使租约已自然过期且清理在此期间另行认领，
-    // 精确等值条件也不会误清别人的栅栏。
-    const lease = new Date(this.now().getTime() + 2 * 60_000);
+    // 与手动 purge 互斥（老板终裁 2026-12-11）：手动 purge 开始前打持久
+    // purge_in_progress 标记（不自动过期、失败保留、重试幂等）；续期单事务内
+    // 条件 UPDATE 见到标记即拒。无租约无代际——标记本身即全部互斥语义。
     let outcome: "ok" | "blocked";
     try {
-      outcome = await renewSubjectTransaction(db, subject, next, lease);
+      outcome = await renewSubjectTransaction(db, subject, next);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       throw new TestKitError("db_error", `续期事务失败已回滚：${message}`, true);
     }
     if (outcome === "blocked") {
-      throw new TestKitError("purge_in_progress", "TTL 清理已认领该主体，续期被拒绝；若非预期请核查主体状态", true);
+      throw new TestKitError("purge_in_progress", "该主体正在人工 purge 清理中，续期被拒绝；若非预期请核查主体状态", true);
     }
     return { subject, expiresAt: next.toISOString(), note: `已续期 ${TEST_KIT_TTL_DAYS} 天（含其名下测试 workspace）；到期前可再次续期` };
   }
@@ -407,6 +402,13 @@ export class TestKitService {
       throw new TestKitError("not_owned", "只能清理本 agent 经 test_kit_provision 开通的测试账号");
     }
     const deps = await this.deps.reaperDeps();
+    // 持久「清理中」标记（老板终裁 2026-12-11）：purge 的第一步就打 purge_in_progress——
+    // 不自动过期、失败保留、重试幂等；续期事务见到即拒。purge 成功会删除主体行，
+    // 标记随行消亡；若运营决定中止 purge 改续期，需先人工清除该标记。
+    await db.query(
+      `UPDATE test_subject SET purge_in_progress = true WHERE subject = $subject;`,
+      { subject },
+    );
     // 轮换语义的安全顺序（dot 复核阻断项，2026-12-10 生产实证）：先确认 IdP 禁用成功，
     // 再打清理标记、再删任何资源。禁用失败/超时/不可达时整体不前进——数据还在、账号也没被
     // 误判为已清理，授权修复后重试即可。禁用幂等：重复 PATCH disabled 在 IdP 侧是 no-op，
