@@ -76,6 +76,8 @@ type Room = MeetingSfuRoom & {
   focus: RosterMeetingFocus;
   /** bridged 房的控制者身份：建房时绑定创建者，重启收养后由数据库会议记录验证重建。仅内存，不落盘。 */
   controller?: string;
+  /** 收养房的成员册已按上游 LiveKit 当前在场链重建：权威核对完成前准入一律 503 可重试。 */
+  membershipRecovered?: boolean;
   nextHand: number;
   participants: Map<string, SfuParticipant>;
   bySubject: Map<string, SfuParticipant>;
@@ -124,9 +126,25 @@ function canHost(room: Room, actor: SfuActor): boolean {
   // bridged 房的控制身份绑定到具体房间：精确匹配建房时记录或经数据库会议记录
   // 验证后缓存的控制者身份——不按前缀判，A 房的控制面身份在 B 房无效。
   if (room.bridged) return room.controller !== undefined && actor.subject === room.controller;
-  // 独立房（非 v2 链）重启后无库内记录可判：收养房的 host 授权一律不恢复，
-  // 只有本次连续运行期内存中建的房按创建时身份判。
+  // 收养独立房的 host 授权按重建后的成员册判：成员册只由上游 LiveKit 当前在场
+  // 链（metadata  host 标记）重建，不采信快照身份——在场即权威，缺席即不误放。
+  if (room.bySubject.get(actor.subject)?.role === "host") return true;
+  // 独立房（非 v2 链）未重建前无库内记录可判：只有本次连续运行期内存中建的房按创建时身份判。
   return room.adopted !== true && room.host === actor.subject;
+}
+
+/** 成员的上游身份自描述编码：subject 可从身份反解，重启后按上游在场链重建成员册时还原归属。 */
+const MEMBER_IDENTITY_PREFIX = "mem_";
+
+function memberIdentity(subject: string): string {
+  return `${MEMBER_IDENTITY_PREFIX}${subject}_${randomUUID().slice(0, 8)}`;
+}
+
+export function memberSubjectOf(identity: string): string | undefined {
+  if (!identity.startsWith(MEMBER_IDENTITY_PREFIX)) return undefined;
+  const rest = identity.slice(MEMBER_IDENTITY_PREFIX.length);
+  const sep = rest.lastIndexOf("_");
+  return sep > 0 ? rest.slice(0, sep) : undefined;
 }
 
 function permissions(role: MeetingSfuRole) {
@@ -626,6 +644,57 @@ export class PrivateMeetingSfu {
     this.rooms.set(room.id, room);
   }
 
+  private membershipRecovery = new Map<string, Promise<boolean>>();
+
+  /**
+   * 收养房成员册重建：权威是上游 LiveKit 当前在场链（重启后唯一知道谁真的还在会里的来源），
+   * 快照不落参与者、库内无私有房记录。在场即续会成员——重启前被踢/离场者已不在上游，自然排除；
+   * 角色按上游 metadata（host/cohost 标记）与发布权限还原；subject 从自描述身份反解，
+   * 旧格式（随机 id）身份反解不了只降级为该成员的 API 判定缺失，媒体重连不受影响。
+   * 录制中的房间续会成员视为已同意本场录制：同意的是同一场会议的录制，重启不更换会议；
+   * 重启后新入会者仍走完整 consent 链，不在此宽免。
+   */
+  private async recoverMembership(room: Room): Promise<boolean> {
+    const pending = this.membershipRecovery.get(room.id);
+    if (pending) return pending;
+    const task = (async () => {
+      if (!this.admin.listParticipants) return false;
+      const list = await this.upstream(() => this.admin.listParticipants!(ROOM_PREFIX + room.id)).catch(() => undefined);
+      if (!list) return false;
+      const now = this.now();
+      for (const person of list) {
+        if (!person.identity || room.participants.has(person.identity)) continue;
+        const subject = memberSubjectOf(person.identity);
+        const role: MeetingSfuRole = person.metadata === "host" ? "host"
+          : person.metadata === "cohost" ? "cohost"
+          : person.permission?.canPublish === false ? "listener" : "speaker";
+        const participant: SfuParticipant = {
+          id: person.identity, memberSubject: subject ?? "", name: person.name || "参会人", role,
+          revoked: false, leaseUntil: Math.min(room.expiresAt, now + LEASE_MS), pendingRemoval: false,
+          ...(room.recording ? { recordingConsent: true } : {}),
+        };
+        room.participants.set(participant.id, participant);
+        if (subject) room.bySubject.set(subject, participant);
+      }
+      room.membershipRecovered = true;
+      return true;
+    })();
+    this.membershipRecovery.set(room.id, task);
+    try {
+      return await task;
+    } finally {
+      if (this.membershipRecovery.get(room.id) === task) this.membershipRecovery.delete(room.id);
+    }
+  }
+
+  /** 收养独立房成员册未重建前，准入一律 503 可重试并在后台触发重建；绝不误答 403 终结重连。
+   * 仅限独立房：名册/bridged 房以数据库与 v2 链为权威，上游在场不足以背书成员资格。 */
+  private membershipPending(room: Room): boolean {
+    if (room.adopted !== true || room.managed || room.bridged || room.membershipRecovered === true) return false;
+    void this.recoverMembership(room).catch(() => undefined);
+    return true;
+  }
+
   /** 上游已散的录制房：重建录制句柄立刻走关闭路径，把未封口的录制送入封存队列。 */
   private async sealOrphanedRecording(record: PersistedSfuRoom): Promise<void> {
     if (record.managed || !this.startDaily) return;
@@ -866,7 +935,7 @@ export class PrivateMeetingSfu {
   private addParticipant(room: Room, subject: string, name: string, role: MeetingSfuRole): SfuParticipant {
     if (room.participants.size >= room.seats) throw full();
     const participant = {
-      id: randomUUID(), memberSubject: subject, name, role, revoked: false, leaseUntil: 0, pendingRemoval: false,
+      id: memberIdentity(subject), memberSubject: subject, name, role, revoked: false, leaseUntil: 0, pendingRemoval: false,
     };
     room.bySubject.set(subject, participant);
     room.participants.set(participant.id, participant);
@@ -880,8 +949,10 @@ export class PrivateMeetingSfu {
     if (actor.expiresAt <= this.now()) throw expired();
     // 本地无该房间但上游活着：状态未知——一律 503 可重试，永不误答 403 终结客户端重连。
     if (!room && this.unknownAlive.has(roomId)) throw unavailable();
-    if (!room || room.closing || room.expiresAt <= this.now() || room.workspace !== actor.workspace
-      || (host && !canHost(room, actor))) throw denied();
+    if (!room || room.closing || room.expiresAt <= this.now() || room.workspace !== actor.workspace) throw denied();
+    // 收养房成员册权威核对完成前：一律 503 可重试，绝不误答 403——重连窗口内的误拒会终结客户端。
+    if (this.membershipPending(room)) throw unavailable();
+    if (host && !canHost(room, actor)) throw denied();
     // 名册服务重接线完成前，录制/同意状态未恢复，准入一律按暂不可用退避，绝不放行无同意入会。
     if (room.needsRewire) throw unavailable();
     return room;
@@ -1357,7 +1428,10 @@ export class PrivateMeetingSfu {
       const roomId = grant.room.slice(ROOM_PREFIX.length);
       // 本地无该房间但上游活着：信令准入同样按未知处理——503 让客户端退避重试，绝不误答 403 终结重连。
       if (!this.rooms.has(roomId) && this.unknownAlive.has(roomId)) return "unavailable";
-      const participant = this.rooms.get(roomId)?.participants.get(payload.sub);
+      const target = this.rooms.get(roomId);
+      // 收养房成员册未重建：权威未明——503 退避，后台重建；在场成员下一轮即被 lease 命中。
+      if (target && this.membershipPending(target)) return "unavailable";
+      const participant = target?.participants.get(payload.sub);
       const lease: SignalLease = {
         roomId,
         identity: payload.sub,
