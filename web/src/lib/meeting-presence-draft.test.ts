@@ -42,27 +42,57 @@ test("换号后迟到的保存不重建旧草稿；清理读写同一钉住空�
   expect(loadDrafts("meeting-presence").length).toBe(0);
 });
 
-test("交互回归②：离会清钉后同组件切库二次入会——新席位按当下空间保存", async () => {
-  const { configureSessionDrafts, loadDrafts } = await import("./session-draft");
-  const { saveMeetingPresence, clearMeetingPresenceDrafts, resolvePresencePin } = await import("./meeting-presence-draft");
+test("交互回归②：离会清钉后同组件切库二次入会（明确新入会）——新席位按当下空间保存", async () => {
+  const { configureSessionDrafts, loadDrafts, currentDraftNamespace } = await import("./session-draft");
+  const { saveMeetingPresence, clearMeetingPresenceDrafts } = await import("./meeting-presence-draft");
 
-  // 第一次入会（ws_a）
+  // 第一次入会（ws_a）——新入会绑定
   configureSessionDrafts("user-a", "ws_a");
-  let pin = resolvePresencePin(null);
+  let inRoom = false;
+  let pin: string | null = null;
+  if (!inRoom) pin = currentDraftNamespace(); // 组件新入会绑定语义
+  inRoom = true;
   expect(saveMeetingPresence(pin, { code: "room1", host: true, title: "" }, "/meeting")).toBe(true);
 
-  // 离会：清理+清钉（模拟组件行为）
+  // 离会：清理+清钉+复位（模拟组件行为）
   clearMeetingPresenceDrafts(pin);
   pin = null;
+  inRoom = false;
 
-  // 切库到 ws_b，同组件二次入会——必须重钉 ws_b 并保存新席位
+  // 切库到 ws_b，二次入会（明确新入会）——重新绑定当下空间
   configureSessionDrafts("user-a", "ws_b");
-  pin = resolvePresencePin(pin);
-  expect(pin).not.toBeNull();
+  if (!inRoom) pin = currentDraftNamespace();
+  inRoom = true;
   expect(saveMeetingPresence(pin, { code: "room2", host: false, title: "" }, "/meeting")).toBe(true);
   const entries = loadDrafts("meeting-presence", pin);
   expect(entries.length).toBe(1);
   expect((entries[0].value as { code: string }).code).toBe("room2");
+});
+
+test("同实例换号回归：会中切账号，迟到房间更新沿旧钉被拒、绝不重绑到新账号", async () => {
+  const { configureSessionDrafts, loadDrafts, currentDraftNamespace } = await import("./session-draft");
+  const { saveMeetingPresence, presencePinnedNamespace } = await import("./meeting-presence-draft");
+
+  // user-a 入会——绑定 user-a/ws_a
+  configureSessionDrafts("user-a", "ws_a");
+  let inRoom = false;
+  let pin: string | null = null;
+  if (!inRoom) pin = currentDraftNamespace();
+  inRoom = true;
+  expect(saveMeetingPresence(pin, { code: "room1", host: true, title: "" }, "/meeting")).toBe(true);
+  expect(loadDrafts("meeting-presence", pin).length).toBe(1);
+
+  // 会中切账号：命名空间换成 user-b——pin 不变更（不重绑）
+  configureSessionDrafts("user-b", "ws_a");
+  // 迟到的房间状态更新：沿旧钉保存必须被拒，且不得写入 user-b 空间
+  expect(presencePinnedNamespace(pin)).toBeNull();
+  expect(saveMeetingPresence(pin, { code: "room1", host: true, title: "" }, "/meeting")).toBe(false);
+  expect(loadDrafts("meeting-presence").length).toBe(0); // user-b 空间零污染
+  expect(pin).not.toBe(currentDraftNamespace()); // 钉子未被重绑
+
+  // 换回原账号（同实例！）：旧钉重新有效——保存恢复，证明拒绝来自「失效」而非「清钉」
+  configureSessionDrafts("user-a", "ws_a");
+  expect(presencePinnedNamespace(pin)).toBe(pin);
 });
 
 test("交互回归③：大厅未钉钉时忽略按当前空间真删草稿——不是只藏卡", async () => {

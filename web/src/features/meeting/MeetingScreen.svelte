@@ -1,7 +1,7 @@
 <script lang="ts">
   import { meetingCatalog, meetingFeedback } from "../../lib/i18n/meeting";
   import { currentDraftNamespace, loadDrafts } from "../../lib/session-draft";
-  import { clearMeetingPresenceDrafts as clearPresenceDrafts, resolvePresencePin, saveMeetingPresence } from "../../lib/meeting-presence-draft";
+  import { clearMeetingPresenceDrafts as clearPresenceDrafts, saveMeetingPresence } from "../../lib/meeting-presence-draft";
   import { meetingZh } from "../../lib/i18n/meeting.zh";
   import { onDestroy, onMount } from "svelte";
   import {
@@ -294,14 +294,16 @@
 
   $effect(() => {
     if (stage === "room" && view?.room?.code) {
+      // dot 口径（三轮）：只在「明确新入会」（本会话首次进房）绑定钉子；
+      // 之后的房间状态更新一律沿旧钉——旧钉失效（切账号/切库）就拒绝保存，
+      // 绝不重绑到新身份，否则旧会议席位会写进新账号空间。
+      if (!wasInRoomThisSession) presenceNamespace = currentDraftNamespace();
       wasInRoomThisSession = true;
       const payload: MeetingPresencePayload = {
         code: view.room.code,
         host: view.isHost === true,
         title: "",
       };
-      // 钉子失效（离会已清/切库/换号）即按当下空间重钉——同组件二次入会必须能保存新席位（dot②）。
-      presenceNamespace = resolvePresencePin(presenceNamespace);
       saveMeetingPresence(presenceNamespace, payload, window.location.pathname + window.location.search);
     } else if ((stage === "lobby" || stage === "finished") && wasInRoomThisSession) {
       // 只在「本会话曾在会、随后退出或终止」时清除——大厅本身是恢复入口的
