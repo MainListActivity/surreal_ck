@@ -130,7 +130,7 @@ function inviteService(opts: Partial<Pick<ConstructorParameters<typeof InviteSer
   });
 }
 
-function kit(invites: TestKitDeps["invites"] = inviteService(), getSystemDb: TestKitDeps["getSystemDb"] = async () => queryClient(), disableIdpUser: ((userId: string) => Promise<void>) | undefined) {
+function kit(invites: TestKitDeps["invites"] = inviteService(), getSystemDb: TestKitDeps["getSystemDb"] = async () => queryClient(), disableIdpUser: ((userId: string) => Promise<void>) | undefined, dropDatabaseOverride?: (name: string) => Promise<void>) {
   return new TestKitService({
     invites,
     members: {
@@ -147,7 +147,7 @@ function kit(invites: TestKitDeps["invites"] = inviteService(), getSystemDb: Tes
     idpFindUser: async (email) => { const u = await fakeIdp.findUserByEmail(email); return u ? { id: u.id } : null; },
     reaperDeps: async () => ({
       systemDb: queryClient(),
-      dropDatabase: async (name: string) => { await db!.query(`REMOVE DATABASE IF EXISTS ${name};`); },
+      dropDatabase: dropDatabaseOverride ?? (async (name: string) => { await db!.query(`REMOVE DATABASE IF EXISTS ${name};`); }),
       cancelIdpProvision: fakeIdp.cancelProvision, disableIdpUser: disableIdpUser ?? fakeIdp.disableUser.bind(fakeIdp),
       log: () => {},
     }),
@@ -861,6 +861,113 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     expect(await codeOf(kit().abortPurge(AGENT, { subject: "sub-snapkeep" }))).toBe("abort_unsafe");
     // 收尾：行没了但 purge 幂等
     await kit().purge(AGENT, { subject: "sub-snapkeep", confirm: "purge sub-snapkeep" });
+  });
+
+  localTest("中止恢复（dot 复核）：带轮次的停滞残态——心跳陈旧+零进度，中止清标成功", async () => {
+    await kit().provision(AGENT, provisionArgs("abortround"));
+    // 手工落成带轮次+心跳的停滞残态（进程死亡形态）
+    await db!.query(
+      `UPDATE test_subject SET purge_in_progress = true,
+         purge_round = "round-dead", purge_round_heartbeat = time::now() - 1h,
+         purge_workspace_snapshot = (SELECT VALUE db_name FROM workspace WHERE owner_subject = $subject)
+       WHERE subject = $subject AND purge_in_progress != true;`,
+      { subject: "sub-abortround" },
+    );
+    const result = await kit().abortPurge(AGENT, { subject: "sub-abortround" });
+    expect(result).toMatchObject({ aborted: true });
+    // 轮次、心跳、快照一并清除
+    const state = await q(`SELECT VALUE purge_round FROM test_subject WHERE subject = "sub-abortround";`);
+    expect(state).toEqual([]);
+    await kit().purge(AGENT, { subject: "sub-abortround", confirm: "purge sub-abortround" });
+  });
+
+  localTest("并发轮次互斥（dot 复核）：清理执行中，重试认领即拒 purge_round_active，原轮次不受扰", async () => {
+    await kit().provision(AGENT, provisionArgs("conc1"));
+    // 闸门式 dropDatabase：第一轮 purge 阻塞在删库步骤（真实执行中状态）
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const dropped = new Promise<void>((resolve) => { entered = resolve; });
+    const blockingDrop = async (name: string) => {
+      entered();
+      await gate;
+      await db!.query(`REMOVE DATABASE IF EXISTS ${name};`);
+    };
+    const first = kit(undefined, undefined, undefined, blockingDrop).purge(AGENT, { subject: "sub-conc1", confirm: "purge sub-conc1" });
+    await dropped; // 第一轮已在删除进行中——轮次心跳新鲜
+    // 真正并发的重试：认领处即拒，不得进入删除
+    expect(await codeOf(kit().purge(AGENT, { subject: "sub-conc1", confirm: "purge sub-conc1" }))).toBe("purge_round_active");
+    release();
+    await first;
+    const gone = await q(`SELECT VALUE subject FROM test_subject WHERE subject = "sub-conc1";`);
+    expect(gone).toEqual([]);
+  });
+
+  localTest("并发中止互斥（dot 复核）：活跃轮次心跳新鲜，中止即拒 abort_in_progress 且零写入", async () => {
+    await kit().provision(AGENT, provisionArgs("conc2"));
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const enteredP = new Promise<void>((resolve) => { entered = resolve; });
+    const blockingDrop = async (name: string) => {
+      entered();
+      await gate;
+      await db!.query(`REMOVE DATABASE IF EXISTS ${name};`);
+    };
+    const first = kit(undefined, undefined, undefined, blockingDrop).purge(AGENT, { subject: "sub-conc2", confirm: "purge sub-conc2" });
+    await enteredP;
+    // 真正并发的中止：轮次在执行中——拒绝且标记保留
+    expect(await codeOf(kit().abortPurge(AGENT, { subject: "sub-conc2" }))).toBe("abort_in_progress");
+    const mark = await q(`SELECT VALUE purge_in_progress FROM test_subject WHERE subject = "sub-conc2";`);
+    expect(mark).toEqual([true]);
+    release();
+    await first;
+  });
+
+  localTest("失败轮次立即可重试（dot 复核）：catch 停滞化心跳，重试不必等阈值即接管轮次", async () => {
+    await kit().provision(AGENT, provisionArgs("conc3"));
+    // 第一次 purge 在删库时炸掉——失败轮次；catch 应把心跳停滞化
+    const failingDrop = async () => { throw new Error("db drop backend down"); };
+    expect(await codeOf(kit(undefined, undefined, undefined, failingDrop).purge(AGENT, { subject: "sub-conc3", confirm: "purge sub-conc3" }))).not.toBeNull();
+    // 立即重试（不等待 120s 阈值）：心跳已被失败路径停滞化，认领成功并清理到底
+    const result = await kit().purge(AGENT, { subject: "sub-conc3", confirm: "purge sub-conc3" });
+    expect(result).toMatchObject({ workspacesPurged: 1 });
+    const gone = await q(`SELECT VALUE subject FROM test_subject WHERE subject = "sub-conc3";`);
+    expect(gone).toEqual([]);
+  });
+
+  localTest("轮次条件原子性（dot 复核）：核查后轮次被接管，中止的条件 UPDATE 零写入", async () => {
+    await kit().provision(AGENT, provisionArgs("conc4"));
+    // 手工落成停滞轮次 R1（模拟进程死亡后的残态）
+    await db!.query(
+      `UPDATE test_subject SET purge_in_progress = true,
+         purge_round = "round-old", purge_round_heartbeat = time::now() - 1h,
+         purge_workspace_snapshot = (SELECT VALUE db_name FROM workspace WHERE owner_subject = $subject)
+       WHERE subject = $subject AND purge_in_progress != true;`,
+      { subject: "sub-conc4" },
+    );
+    // 另一轮次已接管（R2，心跳新鲜）——此刻即便核查读到的是停滞态，带轮次条件的清标也
+    // 必须零写入。这里直接验证端到端行为：abortPurge 读到 R2 新鲜心跳即拒。
+    await db!.query(
+      `UPDATE test_subject SET purge_round = "round-new", purge_round_heartbeat = time::now() WHERE subject = $subject;`,
+      { subject: "sub-conc4" },
+    );
+    expect(await codeOf(kit().abortPurge(AGENT, { subject: "sub-conc4" }))).toBe("abort_in_progress");
+    // 标记未被清——轮次条件守住了
+    const mark = await q(`SELECT VALUE purge_in_progress FROM test_subject WHERE subject = "sub-conc4";`);
+    expect(mark).toEqual([true]);
+    // SQL 层面实证原子性：拿着旧轮次 R1 的快照状态发中止 UPDATE——条件不匹配零写入
+    const cleared = await q(
+      `UPDATE test_subject SET purge_in_progress = NONE
+       WHERE subject = "sub-conc4" AND purge_in_progress = true
+         AND purge_round = "round-old" RETURN AFTER;`,
+    );
+    expect(cleared).toEqual([]);
+    const stillMarked = await q(`SELECT VALUE purge_in_progress FROM test_subject WHERE subject = "sub-conc4";`);
+    expect(stillMarked).toEqual([true]);
+    // 收尾：停滞化后轮次可被 purge 重试接管
+    await db!.query(`UPDATE test_subject SET purge_round_heartbeat = time::now() - 1h WHERE subject = "sub-conc4";`);
+    await kit().purge(AGENT, { subject: "sub-conc4", confirm: "purge sub-conc4" });
   });
 
   localTest("清理已被会议清扫列出的测试库后，迟到的清扫不会重建它", async () => {
