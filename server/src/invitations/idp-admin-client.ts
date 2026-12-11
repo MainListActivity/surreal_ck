@@ -125,7 +125,12 @@ export class HttpIdpAdminClient {
     const timeout = input.cancellationToken ? AbortSignal.timeout(IDP_ADMIN_TIMEOUT_MS) : undefined;
     const signal = timeout && input.signal ? AbortSignal.any([timeout, input.signal]) : timeout ?? input.signal;
     const tenantId = await this.resolveTenantId(signal);
-    const res = await this.admin(`/admin/tenants/${tenantId}/users`, {
+    // test-kit 开通（cancellationToken 仅存在于该链路）走专用开户入口：
+    // 服务端据路径显式写固定测试标记——普通入口永不打标（dot 复核终版）。
+    const path = input.cancellationToken
+      ? `/admin/tenants/${tenantId}/users/test-provision`
+      : `/admin/tenants/${tenantId}/users`;
+    const res = await this.admin(path, {
       method: "POST",
       signal,
       body: JSON.stringify({

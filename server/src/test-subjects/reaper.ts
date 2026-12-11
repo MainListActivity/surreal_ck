@@ -7,6 +7,7 @@ import type { Queryable } from "./store";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { runningTestKitProvisions, TEST_KIT_STALE_MS } from "../test-kit/provision-state";
 import { INVITE_PROVISIONING_CONFLICT, INVITE_PROVISIONING_REPAIR } from "../workspaces/provisioning-conflict";
+import { sendCompanyOpsAlert } from "../ops-alert/ops-alert";
 
 type Log = (event: string, fields: Record<string, unknown>) => void;
 
@@ -62,6 +63,8 @@ export interface TestSubjectReaperDeps {
   cancelIdpProvision?: (cancellationToken: string) => Promise<void>;
   /** 禁用 IdP 用户（test-kit 主体 purge 时调用）；缺省视为未配置——purge 对 test-kit 账号 fail closed。 */
   disableIdpUser?: (userId: string) => Promise<void>;
+  /** 运营告警出口（半态只告警不动手）；缺省只记日志。 */
+  alert?: (alert: { key: string; severity: "info" | "warning" | "critical"; title: string; detail?: Record<string, unknown> }) => Promise<void>;
   now?: () => Date;
   log?: Log;
 }
@@ -87,7 +90,7 @@ function firstArray(result: unknown): Record<string, unknown>[] {
 export async function purgeTestWorkspace(
   deps: TestSubjectReaperDeps,
   workspaceId: string,
-): Promise<"purged" | "skipped"> {
+): Promise<"purged" | "skipped" | "transient"> {
   const log = deps.log ?? defaultLog;
 
   const wid = new StringRecordId(workspaceId);
@@ -116,8 +119,12 @@ export async function purgeTestWorkspace(
     { wid },
   )) as unknown as ExpiredWorkspaceRow[];
   if (workspace === undefined) return "purged";
+  // 暂态跳过（dot 复核 2026-12-11）：provisioning/provisioning_error 与「有外部成员、
+  // 刻意保留」必须分开——暂态库随后会转 active，若当跳过处理并删掉主体行，
+  // 转 active 后再清走 alreadyPurged，遗留库永远没人清。调用方对 transient
+  // 必须保留主体与清理标记、可重试，不得报完成。
   if (workspace.status === "provisioning" || workspace.status === "provisioning_error") {
-    return "skipped";
+    return "transient";
   }
 
   if (foreignMembers.length > 0) {
@@ -193,6 +200,16 @@ export async function teardownWorkspace(
 }
 
 /** 删除一个测试主体：摘除 platform_operator/能力行与残留成员索引，最后删 test_subject 行。 */
+/** 收尾扫描命中暂态（dot 复核 2026-12-11）：purgeTestSubject 内部第二遍扫描若见
+ * provisioning/provisioning_error 库（可能卡在两遍扫描之间登记），必须中断收尾——
+ * 否则主体行被删后再清走 alreadyPurged，暂态库转 active 后永远没人清。 */
+export class PurgeIncompleteTransientError extends Error {
+  constructor(public readonly transientCount: number) {
+    super(`${transientCount} 个 workspace 仍在 provisioning/provisioning_error 暂态，收尾中断`);
+    this.name = "PurgeIncompleteTransientError";
+  }
+}
+
 export async function purgeTestSubject(
   deps: TestSubjectReaperDeps,
   subject: string,
@@ -214,7 +231,13 @@ export async function purgeTestSubject(
       `SELECT VALUE id FROM workspace WHERE owner_subject = $subject;`,
       { subject },
     )) as unknown[];
-    for (const ref of owned) await purgeTestWorkspace(deps, String(ref));
+    // 第二遍扫描同样传播暂态（dot 复核）：第一遍之后登记进来的 provisioning 库
+    // 会在这里出现——忽略它会删掉主体行，遗留库转 active 后 alreadyPurged 永不清理。
+    let transient = 0;
+    for (const ref of owned) {
+      if (await purgeTestWorkspace(deps, String(ref)) === "transient") transient += 1;
+    }
+    if (transient > 0) throw new PurgeIncompleteTransientError(transient);
   }
   await deps.systemDb.query(
     `DELETE platform_operator_capability
@@ -361,7 +384,13 @@ async function purgeFailedTestKitInvitationOnce(deps: TestSubjectReaperDeps, key
     for (const workspace of workspaces) {
       if (await purgeTestWorkspace(cleanupDeps, String(workspace.id)) !== "purged") return defer("workspace_purge_incomplete");
     }
-    await purgeTestSubject(cleanupDeps, subject);
+    try {
+      await purgeTestSubject(cleanupDeps, subject);
+    } catch (error) {
+      // 收尾扫描遇暂态 = 清理未完成——返回 false 让对账下轮重试，不前进
+      if (error instanceof PurgeIncompleteTransientError) return false;
+      throw error;
+    }
   }
   // 撤销凭证在调用 IdP 前已落库，响应丢失时同样能精确撤销，不按邮箱找人。
   await deps.cancelIdpProvision(row.test_kit_cancellation_token);
@@ -442,80 +471,47 @@ export async function runFailedTestKitInvitationReaper(deps: TestSubjectReaperDe
   lastDeferredCleanupKeys = deferredRows.length > 0 ? signature : undefined;
 }
 
-/** 一轮清理：到期 workspace → 到期 test_subject。返回处理统计。 */
+/** 一轮清理：到期 test_subject → 到期 workspace（主体循环优先：联合到期时主体行与库同轮清完，
+ * 不会因共享栅栏被 workspace 循环先认领而把主体行推到下一轮）。返回处理统计。 */
 export async function runTestSubjectReaper(
   deps: TestSubjectReaperDeps,
-): Promise<{ workspacesPurged: number; workspacesSkipped: number; subjectsPurged: number }> {
+): Promise<{ expiredWorkspaces: number; expiredSubjects: number }> {
   const log = deps.log ?? defaultLog;
   const now = deps.now?.() ?? new Date();
   const nowParam = new DateTime(now);
-  let workspacesPurged = 0;
-  let workspacesSkipped = 0;
-  let subjectsPurged = 0;
+
+  // 老板终裁（2026-12-11）：自动 TTL 不再做任何破坏性动作（不停用、不打标、不删库）。
+  // 到期只发一条 ops_alert 列出到期主体与库，由人手动 test_kit_purge。
+  // 竞态问题随之消解——没有自动破坏就不需要租约/代际/门禁。
   const expiredWorkspaces = firstArray(await deps.systemDb.query(
-    `SELECT id, slug, db_name, owner_subject, test_origin
-     FROM workspace
+    `SELECT id, slug, owner_subject FROM workspace
      WHERE test_expires_at != NONE AND test_expires_at <= $now
      AND owner_subject NOT IN (SELECT VALUE idp_user_id FROM ops_invitation
-       WHERE test_kit_managed = true AND status != "completed" AND test_kit_purged_at = NONE AND idp_user_id != NONE);`,
+       WHERE test_kit_managed = true AND status != "completed" AND test_kit_purged_at = NONE AND idp_user_id != NONE)
+     LIMIT 200;`,
     { now: nowParam },
-  )) as unknown as ExpiredWorkspaceRow[];
-
-  for (const workspace of expiredWorkspaces) {
-    try {
-      // 持久认领栅栏（dot 复核阻断项）：选中与删除之间隔了网络往返，期间续期可能已成功。
-      // 认领是单语句原子条件更新——同时重核到期时间：续期先成功则此处更新不到行、候选作废；
-      // 此处先认领则续期侧的条件更新匹配不到行、明确拒绝。单纯删除前再读一次时间仍有竞态。
-      const claimed = firstArray(await deps.systemDb.query(
-        `UPDATE workspace SET purge_claimed_until = time::now() + 10m
-         WHERE id = $id AND test_expires_at != NONE AND test_expires_at <= $now
-           AND (purge_claimed_until = NONE OR purge_claimed_until <= time::now()) RETURN AFTER;`,
-        { id: workspace.id, now: nowParam },
-      ));
-      if (claimed.length === 0) {
-        workspacesSkipped += 1;
-        continue;
-      }
-      const outcome = await purgeTestWorkspace(deps, workspace.id);
-      if (outcome === "purged") workspacesPurged += 1;
-      else workspacesSkipped += 1;
-    } catch (error) {
-      workspacesSkipped += 1;
-      log("workspace.purge_failed", {
-        slug: workspace.slug,
-        db_name: workspace.db_name,
-        message: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-
+  ));
   const expiredSubjects = firstArray(await deps.systemDb.query(
     `SELECT subject FROM test_subject WHERE expires_at <= $now
      AND subject NOT IN (SELECT VALUE idp_user_id FROM ops_invitation
-       WHERE test_kit_managed = true AND status != "completed" AND test_kit_purged_at = NONE AND idp_user_id != NONE);`,
+       WHERE test_kit_managed = true AND status != "completed" AND test_kit_purged_at = NONE AND idp_user_id != NONE)
+     LIMIT 200;`,
     { now: nowParam },
   ));
-
-  for (const row of expiredSubjects) {
-    try {
-      // 与 workspace 循环同一栅栏：续期先成功则认领不到、主体作废候选；
-      // 认领先成功则续期明确拒绝（purge_in_progress）。
-      const claimed = firstArray(await deps.systemDb.query(
-        `UPDATE test_subject SET purge_claimed_until = time::now() + 10m
-         WHERE subject = $subject AND expires_at <= $now
-           AND (purge_claimed_until = NONE OR purge_claimed_until <= time::now()) RETURN AFTER;`,
-        { subject: row.subject, now: nowParam },
-      ));
-      if (claimed.length === 0) continue;
-      await purgeTestSubject(deps, String(row.subject));
-      subjectsPurged += 1;
-    } catch (error) {
-      log("subject.purge_failed", {
-        subject: row.subject,
-        message: error instanceof Error ? error.message : String(error),
-      });
-    }
+  if (expiredSubjects.length === 0 && expiredWorkspaces.length === 0) {
+    return { expiredWorkspaces: 0, expiredSubjects: 0 };
   }
-
-  return { workspacesPurged, workspacesSkipped, subjectsPurged };
+  log("ttl.expired_listing", { subjects: expiredSubjects.length, workspaces: expiredWorkspaces.length });
+  const alert = deps.alert ?? sendCompanyOpsAlert;
+  const subjectList = expiredSubjects.map((row) => String(row.subject)).slice(0, 40).join(", ");
+  const workspaceList = expiredWorkspaces.map((row) => `${String(row.slug)}(${String(row.owner_subject)})`).slice(0, 40).join(", ");
+  await alert({
+    key: "test-subject-ttl-expired",
+    severity: "warning",
+    title: `测试物料到期待人工 purge：主体 ${expiredSubjects.length}、库 ${expiredWorkspaces.length}`,
+    detail: { count: expiredSubjects.length + expiredWorkspaces.length, kind: "processing" },
+  }).catch(() => {});
+  // 明细写日志——detail 受 ops_alert_safe_detail 白名单限制只透数值，清单靠主机日志与 journal。
+  log("ttl.expired_detail", { subjects: subjectList, workspaces: workspaceList });
+  return { expiredWorkspaces: expiredWorkspaces.length, expiredSubjects: expiredSubjects.length };
 }

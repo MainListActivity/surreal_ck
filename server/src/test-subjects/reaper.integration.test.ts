@@ -163,43 +163,32 @@ describe("test-subject reaper against real fork SurrealDB", () => {
     expect([...(capsResult[0] as string[])].sort()).toEqual(["content.publish", "content.submit"]);
   });
 
-  localTest("runTestSubjectReaper 删到期库与索引行、保留未到期与混合成员", async () => {
-    const result = await runTestSubjectReaper(deps("2026-11-01T00:00:00Z"));
+  localTest("runTestSubjectReaper 纯告警（老板终裁）：到期主体与库零破坏——全部保留，只发一条聚合告警", async () => {
+    const alerts: string[] = [];
+    const d = deps("2026-11-01T00:00:00Z");
+    d.alert = async (a) => { alerts.push(a.key); };
+    const result = await runTestSubjectReaper(d);
 
-    // w_exp 到期 → 删库
+    // 零破坏实证：到期库仍在、所有行保留
     const dbs = jsonify((await db!.query(`INFO FOR NAMESPACE;`)) as unknown[])[0] as
       Record<string, { databases?: Record<string, string> }> | Record<string, unknown>;
     const dbNames = Object.keys((dbs as { databases?: Record<string, string> }).databases ?? {});
-    expect(dbNames).not.toContain("ws_ts_exp");
+    expect(dbNames).toContain("ws_ts_exp");
     expect(dbNames).toContain("ws_ts_live");
-    expect(dbNames).toContain("ws_ts_mixed"); // 含非测试成员 → 跳过
+    expect(dbNames).toContain("ws_ts_mixed");
 
-    // w_exp 的 workspace 行与 user_workspace_index 行已删
-    expect(rows(await db!.query(`SELECT id FROM workspace WHERE id = workspace:w_exp;`))).toHaveLength(0);
-    expect(rows(await db!.query(`SELECT id FROM user_workspace_index WHERE workspace = workspace:w_exp;`))).toHaveLength(0);
-    expect(rows(await db!.query(`SELECT id FROM quota_policy_projection WHERE workspace = workspace:w_exp;`))).toHaveLength(0);
-    // w_live 完好
-    expect(rows(await db!.query(`SELECT id FROM workspace WHERE id = workspace:w_live;`))).toHaveLength(1);
-    expect(rows(await db!.query(`SELECT id FROM user_workspace_index WHERE workspace = workspace:w_live;`))).toHaveLength(1);
-    expect(result.workspacesSkipped).toBe(1); // w_mixed
-    // w_mixed 跳过删除；到期主体的成员索引仍按主体清理，剩非测试成员 1 行。
-    expect(rows(await db!.query(`SELECT id FROM user_workspace_index WHERE workspace = workspace:w_mixed;`))).toHaveLength(1);
-
-    // 到期主体 operator/capability/test_subject 删除；未到期主体完好
-    expect(result.subjectsPurged).toBe(1);
-    expect(rows(await db!.query(`SELECT id FROM platform_operator WHERE subject = "sub_expired";`))).toHaveLength(0);
-    expect(rows(await db!.query(`SELECT id FROM platform_operator_capability WHERE operator = platform_operator:expired;`))).toHaveLength(0);
-    expect(rows(await db!.query(`SELECT id FROM test_subject WHERE subject = "sub_expired";`))).toHaveLength(0);
+    // workspace / 索引 / 主体 / 计费行全部原样保留——自动 TTL 不动任何东西
+    expect(rows(await db!.query(`SELECT id FROM workspace WHERE id = workspace:w_exp;`))).toHaveLength(1);
+    expect(rows(await db!.query(`SELECT id FROM user_workspace_index WHERE workspace = workspace:w_exp;`))).toHaveLength(1);
+    expect(rows(await db!.query(`SELECT id FROM test_subject WHERE subject = "sub_expired";`))).toHaveLength(1);
+    expect(rows(await db!.query(`SELECT id FROM platform_operator WHERE subject = "sub_expired";`))).toHaveLength(1);
+    expect(rows(await db!.query(`SELECT id FROM billing_account WHERE account_key = "personal:sub_expired";`))).toHaveLength(1);
     expect(rows(await db!.query(`SELECT id FROM test_subject WHERE subject = "sub_live";`))).toHaveLength(1);
-    expect(rows(await db!.query(`SELECT id FROM platform_operator WHERE subject = "sub_live";`))).toHaveLength(1);
 
-    // 计费残留：到期主体的 billing/subscription 行全清，未到期主体完好
-    expect(rows(await db!.query(`SELECT id FROM billing_account WHERE account_key = "personal:sub_expired";`))).toHaveLength(0);
-    expect(rows(await db!.query(`SELECT id FROM billing_account_member WHERE billing_account = billing_account:expired;`))).toHaveLength(0);
-    expect(rows(await db!.query(`SELECT id FROM quota_subscription WHERE billing_account = billing_account:expired;`))).toHaveLength(0);
-    expect(rows(await db!.query(`SELECT id FROM quota_subscription_item WHERE subscription = quota_subscription:expired;`))).toHaveLength(0);
-    expect(rows(await db!.query(`SELECT id FROM billing_account WHERE account_key = "personal:sub_live";`))).toHaveLength(1);
-    expect(rows(await db!.query(`SELECT id FROM quota_subscription WHERE billing_account = billing_account:live;`))).toHaveLength(1);
+    // 一条聚合告警（含到期主体与库计数）
+    expect(result.expiredSubjects).toBe(1);
+    expect(result.expiredWorkspaces).toBeGreaterThanOrEqual(1);
+    expect(alerts).toEqual(["test-subject-ttl-expired"]);
   });
 
   localTest("托管工作区只在完整导出窗口关闭后拆除，可演练并从失败恢复", async () => {

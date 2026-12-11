@@ -66,7 +66,8 @@ describe("G2 HttpIdpAdminClient (provision token)", () => {
 
   test("带撤销证明的建号与撤销分别限定等待时长", async () => {
     const { impl, log } = fakeFetch(baseHandlers({
-      "POST /admin/tenants/t-1/users": () => ({
+      // test-kit 开通（带撤销凭证）必须走专用开户入口（dot 复核终版：显式来源证明）
+      "POST /admin/tenants/t-1/users/test-provision": () => ({
         status: 201,
         body: { user: { id: "u-1", email: "lawyer@example.com" }, cancellable: true },
       }),
@@ -77,6 +78,7 @@ describe("G2 HttpIdpAdminClient (provision token)", () => {
     await client.ensureUser({ email: "lawyer@example.com", displayName: "测试", cancellationToken });
     await client.cancelProvision(cancellationToken);
     const [tenant, provision, cancel] = log;
+    expect(provision?.url).toBe("/admin/tenants/t-1/users/test-provision");
     expect(tenant?.signal).toBeInstanceOf(AbortSignal);
     expect(provision?.signal).toBe(tenant?.signal);
     expect(cancel?.signal).toBeInstanceOf(AbortSignal);

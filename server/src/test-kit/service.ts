@@ -24,8 +24,9 @@ import { InviteError } from "../invitations/invite-service";
 import type { MemberManager } from "../workspaces/member-manager";
 import { findTestSubject, isExpired, type Queryable } from "../test-subjects/store";
 import { setTrialEligibility } from "../workspaces/pro-trial-store";
+import { renewSubjectTransaction } from "./renewal-transaction";
 import { computeTestSubjectPreflight, lookupSubjectsByEmail } from "../test-subjects/preflight";
-import { purgeFailedTestKitInvitation, purgeTestSubject, purgeTestWorkspace, type TestSubjectReaperDeps } from "../test-subjects/reaper";
+import { PurgeIncompleteTransientError, purgeFailedTestKitInvitation, purgeTestSubject, purgeTestWorkspace, type TestSubjectReaperDeps } from "../test-subjects/reaper";
 import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { dateTimeTimestamp } from "../db/surreal-values";
 import { DEFAULT_TEST_SUBJECT_QUOTA_PLAN_REVISION } from "../env";
@@ -349,25 +350,19 @@ export class TestKitService {
     if (!row) throw new TestKitError("not_found", "该主体不是登记在册的测试账号");
     if (row.origin !== mine) throw new TestKitError("not_owned", "只能续期本 agent 开的测试账号");
     const next = new Date(this.now().getTime() + TEST_KIT_TTL_DAYS * DAY_MS);
-    // 与 TTL 清理的持久认领互斥（dot 复核阻断项）：续期是单语句原子条件更新——
-    // reaper 已认领（purge_claimed_until 未过期）则更新不到行，明确拒绝；
-    // 续期先成功则 reaper 的认领条件（expires_at <= now）匹配不到，候选作废。
-    // workspace 侧同栅栏：已被认领的库不延期（它即将被清），但主体能续上——
-    // 此时主体存续而个别库被清属可预期降级，拒绝语义由主体行把关。
-    const updated = rows(await db.query(
-      `UPDATE test_subject SET expires_at = $next
-       WHERE subject = $subject AND (purge_claimed_until = NONE OR purge_claimed_until <= time::now()) RETURN AFTER;`,
-      { subject, next },
-    ));
-    if (updated.length === 0) {
-      throw new TestKitError("purge_in_progress", "TTL 清理已认领该主体，续期被拒绝；若非预期请核查主体状态", true);
+    // 与手动 purge 互斥（老板终裁 2026-12-11）：手动 purge 开始前打持久
+    // purge_in_progress 标记（不自动过期、失败保留、重试幂等）；续期单事务内
+    // 条件 UPDATE 见到标记即拒。无租约无代际——标记本身即全部互斥语义。
+    let outcome: "ok" | "blocked";
+    try {
+      outcome = await renewSubjectTransaction(db, subject, next);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new TestKitError("db_error", `续期事务失败已回滚：${message}`, true);
     }
-    await db.query(
-      `UPDATE workspace SET test_expires_at = $next
-       WHERE owner_subject = $subject AND test_expires_at != NONE
-         AND (purge_claimed_until = NONE OR purge_claimed_until <= time::now());`,
-      { subject, next },
-    );
+    if (outcome === "blocked") {
+      throw new TestKitError("purge_in_progress", "该主体正在人工 purge 清理中，续期被拒绝；若非预期请核查主体状态", true);
+    }
     return { subject, expiresAt: next.toISOString(), note: `已续期 ${TEST_KIT_TTL_DAYS} 天（含其名下测试 workspace）；到期前可再次续期` };
   }
 
@@ -407,32 +402,68 @@ export class TestKitService {
       throw new TestKitError("not_owned", "只能清理本 agent 经 test_kit_provision 开通的测试账号");
     }
     const deps = await this.deps.reaperDeps();
-    // 轮换语义的安全顺序（dot 复核阻断项，2026-12-10 生产实证）：先确认 IdP 禁用成功，
-    // 再打清理标记、再删任何资源。禁用失败/超时/不可达时整体不前进——数据还在、账号也没被
-    // 误判为已清理，授权修复后重试即可。禁用幂等：重复 PATCH disabled 在 IdP 侧是 no-op，
-    // purgeTestSubject 的二次调用无追加影响。
-    await disableOrThrow(deps, subject);
-    // 先打清理标记（purgeTestSubject 末尾也会打）：中途失败也不会被对账登记回来。
-    if (row.email) {
-      await db.query(
-        `UPDATE ops_invitation SET test_kit_purged_at = time::now() WHERE idempotency_key = $key
-         AND (test_kit_managed = NONE OR test_kit_managed = false OR status = "completed");`,
-        { key: testKitInviteKey(row.email) },
-      );
+    // 持久「清理中」标记（老板终裁 2026-12-11）：purge 的第一步就打 purge_in_progress——
+    // 不自动过期、失败保留、重试幂等；续期事务见到即拒。老板裁决：清理一旦开始只能
+    // 继续直到完成，没有中止动作，卡住就重调本方法（幂等）。purge 成功会删除主体行，
+    // 标记随行消亡。
+    await db.query(
+      `UPDATE test_subject SET purge_in_progress = true WHERE subject = $subject;`,
+      { subject },
+    );
+    {
+      // 轮换语义的安全顺序（dot 复核阻断项，2026-12-10 生产实证）：先确认 IdP 禁用成功，
+      // 再打清理标记、再删任何资源。禁用失败/超时/不可达时整体不前进——数据还在、账号也没被
+      // 误判为已清理，授权修复后重试即可。禁用幂等：重复 PATCH disabled 在 IdP 侧是 no-op，
+      // purgeTestSubject 的二次调用无追加影响。
+      await disableOrThrow(deps, subject);
+      // 先打清理标记（purgeTestSubject 末尾也会打）：中途失败也不会被对账登记回来。
+      if (row.email) {
+        await db.query(
+          `UPDATE ops_invitation SET test_kit_purged_at = time::now() WHERE idempotency_key = $key
+           AND (test_kit_managed = NONE OR test_kit_managed = false OR status = "completed");`,
+          { key: testKitInviteKey(row.email) },
+        );
+      }
+      // 只删该账号自己拥有的 workspace；它被加入的别人的测试 workspace 只摘成员索引（purgeTestSubject）。
+      const workspaces = rows(await db.query(`SELECT VALUE id FROM workspace WHERE owner_subject = $subject;`, { subject }));
+      let workspacesPurged = 0;
+      let workspacesSkipped = 0;
+      let transient = 0;
+      for (const ref of workspaces) {
+        const outcome = await purgeTestWorkspace(deps, String(ref));
+        if (outcome === "purged") workspacesPurged += 1;
+        else if (outcome === "transient") transient += 1;
+        else workspacesSkipped += 1;
+      }
+      // 暂态跳过即未完成（dot 复核）：provisioning 库随后会转 active——
+      // 主体行与清理标记必须保留，报可重试错误而不是完成；重调本方法即为继续清理。
+      if (transient > 0) {
+        throw new TestKitError(
+          "purge_incomplete_transient",
+          `${transient} 个 workspace 仍在 provisioning/provisioning_error 暂态，清理未完成；`
+          + "主体与清理标记保留，待其转 active 后重调清理（幂等）即可收净",
+          true,
+        );
+      }
+      try {
+        await purgeTestSubject(deps, subject);
+      } catch (error) {
+        // 收尾第二遍扫描命中暂态（卡在两遍扫描之间登记的库）：同第一遍口径——
+        // 主体与清理标记保留，报可重试错误而不是完成。
+        if (error instanceof PurgeIncompleteTransientError) {
+          throw new TestKitError(
+            "purge_incomplete_transient",
+            `${error.transientCount} 个 workspace 在收尾扫描时仍在 provisioning/provisioning_error 暂态，清理未完成；`
+            + "主体与清理标记保留，待其转 active 后重调清理（幂等）即可收净",
+            true,
+          );
+        }
+        throw error;
+      }
+      // 主体行删除即终结——purge_in_progress 标记随行消亡。
+      return { subject, workspacesPurged, workspacesSkipped };
     }
-    // 只删该账号自己拥有的 workspace；它被加入的别人的测试 workspace 只摘成员索引（purgeTestSubject）。
-    const workspaces = rows(await db.query(`SELECT VALUE id FROM workspace WHERE owner_subject = $subject;`, { subject }));
-    let workspacesPurged = 0;
-    let workspacesSkipped = 0;
-    for (const ref of workspaces) {
-      if ((await purgeTestWorkspace(deps, String(ref))) === "purged") workspacesPurged += 1;
-      else workspacesSkipped += 1;
-    }
-    await purgeTestSubject(deps, subject);
-    return { subject, workspacesPurged, workspacesSkipped };
   }
-
-  // ---- internals ----
 
   private authorize(actor: TestKitActor): void {
     if (!actor.capabilities.includes("test.provision")) {

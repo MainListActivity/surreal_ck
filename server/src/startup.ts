@@ -25,6 +25,7 @@ import { startNativeMeetingGc } from "./db/native-meeting-gc";
 import { startLegalRetention } from "./db/legal-retention";
 import { assertSelfHostedLicense } from "./self-host/license";
 import { runFailedTestKitInvitationReaper, runTestSubjectReaper, type TestSubjectReaperDeps } from "./test-subjects/reaper";
+import { runMonitorSubjectRenewal } from "./test-kit/monitor-renewal";
 import { createIdpAdminClientFromEnv, createIdpDisableUser, createIdpProvisionCancellation } from "./invitations/idp-admin-client";
 import { createPlatformSecretStore } from "./platform/secret-store";
 import { startFunnelLoop, type FunnelLoopHandle } from "./funnel/loop";
@@ -219,15 +220,38 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
           cleaning = true;
           try { await tick(runFailedTestKitInvitationReaper); } finally { cleaning = false; }
         };
+        // 登记监控主体确定性续期（老板裁决：服务端续期，不依赖任何人或 AI）——
+        // 距到期不足 15 天自动续 30 天，失败走公司 ops_alert。每小时一轮。
+        const monitorSubjects = env.TEST_KIT_MONITOR_SUBJECTS ?? [];
+        const renewTick = async () => {
+          if (monitorSubjects.length === 0) return;
+          try {
+            await runMonitorSubjectRenewal({
+              systemDb: {
+                async query(sql, params) {
+                  return (await getRootDatabaseSession("_system")).query(sql, params);
+                },
+              },
+              subjects: monitorSubjects,
+            });
+          } catch (cause) {
+            console.error("[monitor-renewal] tick failed; retry next tick", {
+              message: cause instanceof Error ? cause.message : String(cause),
+            });
+          }
+        };
         expire();
         void cleanup();
+        void renewTick();
         const timer = setInterval(expire, intervalMs);
         const cleanupTimer = setInterval(() => { void cleanup(); }, 60_000);
+        const renewTimer = setInterval(() => { void renewTick(); }, 3600_000);
         return { stop: () => {
           if (stopped) return;
           stopped = true;
           clearInterval(timer);
           clearInterval(cleanupTimer);
+          clearInterval(renewTimer);
         } };
       });
   const startConvergence = deps.startProvisioningConvergence
