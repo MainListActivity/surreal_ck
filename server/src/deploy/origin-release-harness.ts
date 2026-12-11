@@ -267,6 +267,8 @@ export type StageOpts = {
   checkBody?: string;
   /** false 时发布包不含 schema-drift-cli（滚动兼容旧发布形态）。 */
   driftChecker?: boolean;
+  /** 会议闸桩体：默认输出 active_rooms=0（无会进行）；用于验证闸拦阻/未知/越过。 */
+  gateBody?: string;
 };
 
 // 生成发布包与 env 增改文件，放入暂存目录（与 CI 上传位置一致）。hookBody 存在时包含 scripts/deploy/origin-pre-start.sh。
@@ -285,14 +287,17 @@ export function stageRelease(h: Harness, id: string, opts: StageOpts = {}) {
       writeChecker(payload);
     }
     const parts = ["server", "shared"];
+    mkdirSync(join(payload, "scripts", "deploy"), { recursive: true });
+    // 会议发布闸桩：默认无会进行（激活临界点放行）；gateBody 可注入拦阻/未知行为。
+    writeFileSync(join(payload, "scripts", "deploy", "meeting-deploy-gate.sh"),
+      opts.gateBody ?? "#!/usr/bin/env bash\nprintf 'active_rooms=0\\n'\n");
     if (opts.hookBody !== undefined) {
-      mkdirSync(join(payload, "scripts", "deploy"), { recursive: true });
       writeFileSync(join(payload, "scripts", "deploy", "origin-pre-start.sh"), opts.hookBody);
       if (opts.checkBody !== undefined) {
         writeFileSync(join(payload, "scripts", "deploy", "origin-pre-start-check.sh"), opts.checkBody);
       }
-      parts.push("scripts");
     }
+    parts.push("scripts");
     const proc = Bun.spawnSync(["tar", "-czf", archive, "-C", payload, ...parts]);
     if (proc.exitCode !== 0) throw new Error("fixture tar failed");
   }
