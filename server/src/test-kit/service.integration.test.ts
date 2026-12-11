@@ -778,6 +778,53 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     expect(again).toMatchObject({ subject: "sub-syncy" });
   });
 
+  localTest("退役门禁真实 fork 负例：主体已到期但名下仍有活跃库（含无期限库）→ 停用/打标/删库三者均为零", async () => {
+    const { runTestSubjectReaper } = await import("../test-subjects/reaper");
+    // 情形一：主体到期、库未到期（续期半态/手工调整形态）
+    await kit().provision(AGENT, provisionArgs("gateact"));
+    await db!.query(`UPDATE test_subject SET expires_at = time::now() - 1d WHERE subject = "sub-gateact";`);
+    // workspace 保持未到期（默认 30 天）
+    // 情形二：主体到期、库无期限且来源不明（无 test_origin——可能是真人/运营数据，dot 保守情形）
+    await kit().provision(AGENT, provisionArgs("gatenone"));
+    await db!.query(`UPDATE test_subject SET expires_at = time::now() - 1d WHERE subject = "sub-gatenone";`);
+    await db!.query(`UPDATE workspace SET test_expires_at = NONE, test_origin = NONE WHERE owner_subject = "sub-gatenone";`);
+    await runTestSubjectReaper({
+      systemDb: queryClient(),
+      dropDatabase: async (n) => { await db!.query(`REMOVE DATABASE IF EXISTS ${n};`); },
+      disableIdpUser: fakeIdp.disableUser.bind(fakeIdp),
+      log: () => {},
+    });
+    for (const [sub, slug, email] of [
+      ["sub-gateact", "ws_kit_gateact", "kit+gateact@example.com"],
+      ["sub-gatenone", "ws_kit_gatenone", "kit+gatenone@example.com"],
+    ] as const) {
+      // 三者均为零：库未删、主体行在、禁用未发生、清理标记未打
+      expect(await databases()).toContain(slug);
+      expect(await subjectRow(sub)).not.toBeNull();
+      expect((await fakeIdp.findUserByEmail(email))?.status).not.toBe("disabled");
+      expect((await q(`SELECT VALUE test_kit_purged_at FROM ops_invitation WHERE email = "${email}";`))[0] ?? null).toBeNull();
+    }
+    // 对照：把库也置到期后下一轮正常退役（门禁不是死锁）
+    await db!.query(`UPDATE workspace SET test_expires_at = time::now() - 1d WHERE owner_subject = "sub-gateact";`);
+    await runTestSubjectReaper({
+      systemDb: queryClient(),
+      dropDatabase: async (n) => { await db!.query(`REMOVE DATABASE IF EXISTS ${n};`); },
+      disableIdpUser: fakeIdp.disableUser.bind(fakeIdp),
+      log: () => {},
+    });
+    expect(await databases()).not.toContain("ws_kit_gateact");
+    expect((await fakeIdp.findUserByEmail("kit+gateact@example.com"))?.status).toBe("disabled");
+    // 收尾：gatenone 恢复有期限并清理，不占名额
+    await db!.query(`UPDATE workspace SET test_expires_at = time::now() - 1d WHERE owner_subject = "sub-gatenone";`);
+    await runTestSubjectReaper({
+      systemDb: queryClient(),
+      dropDatabase: async (n) => { await db!.query(`REMOVE DATABASE IF EXISTS ${n};`); },
+      disableIdpUser: fakeIdp.disableUser.bind(fakeIdp),
+      log: () => {},
+    });
+    expect(await databases()).not.toContain("ws_kit_gatenone");
+  });
+
   localTest("清理：名下不可变控制面行随库一起删除，UPDATE 仍禁；重复 purge 返回幂等结果", async () => {
     await kit().provision(AGENT, provisionArgs("immut"));
     await db!.query(`
@@ -852,8 +899,13 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
   localTest("agent 不再回调：到期 reaper 也会删掉测试物料账号自己拥有但从未被标记的库", async () => {
     await kit().provision(AGENT, provisionArgs("quiet"));
     // 模拟收养后后台执行迟到建出、没人标记的第二个库
-    await db!.query(`CREATE workspace CONTENT { slug: "kit-quiet-late", name: "late", db_name: "ws_kit_quiet_late", owner_subject: "sub-quiet", status: "active" }; DEFINE DATABASE ws_kit_quiet_late;`);
+    // 迟到建出的真实形态：create-workspace 机器写入时带 test_origin（只是漏打期限）——
+    // fixture 须反映生产行，否则门禁以来源不明保守拦住、永远也清不掉
+    await db!.query(`CREATE workspace CONTENT { slug: "kit-quiet-late", name: "late", db_name: "ws_kit_quiet_late", owner_subject: "sub-quiet", status: "active", test_origin: "test-kit:self" }; DEFINE DATABASE ws_kit_quiet_late;`);
     await db!.query(`UPDATE test_subject SET expires_at = time::now() - 1d WHERE subject = "sub-quiet";`);
+    // 生产联合到期形态：已标记的库随主体一起到期（续期永远同步延展两者）；
+    // 漏标的迟到库保持 NONE+test_origin——门禁不拦机器自产残留，purge 兜底清掉
+    await db!.query(`UPDATE workspace SET test_expires_at = time::now() - 1d WHERE owner_subject = "sub-quiet" AND test_expires_at != NONE;`);
     const { runTestSubjectReaper } = await import("../test-subjects/reaper");
     await runTestSubjectReaper({ systemDb: queryClient(), dropDatabase: async (n) => { await db!.query(`REMOVE DATABASE IF EXISTS ${n};`); }, disableIdpUser: fakeIdp.disableUser.bind(fakeIdp), log: () => {} });
     expect(await databases()).not.toContain("ws_kit_quiet_late");

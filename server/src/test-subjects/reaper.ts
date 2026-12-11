@@ -448,13 +448,40 @@ export async function runTestSubjectReaper(
     try {
       // 与 workspace 循环同一栅栏：续期先成功则认领不到、主体作废候选；
       // 认领先成功则续期明确拒绝（purge_in_progress）。
+      const lease = new Date(now.getTime() + 10 * 60_000);
       const claimed = firstArray(await deps.systemDb.query(
-        `UPDATE test_subject SET purge_claimed_until = time::now() + 10m
+        `UPDATE test_subject SET purge_claimed_until = $lease
          WHERE subject = $subject AND expires_at <= $now
            AND (purge_claimed_until = NONE OR purge_claimed_until <= time::now()) RETURN AFTER;`,
-        { subject: row.subject, now: nowParam },
+        { subject: row.subject, now: nowParam, lease },
       ));
       if (claimed.length === 0) continue;
+      // dot 复核项：主体 TTL 路径与 workspace 循环同一退役门禁——名下还有未到期
+      // （或无期限）工作区时不动：停用、打标、删库三者均为零。主体到期不等于
+      // 名下库都到期（续期半态历史、手工调整、无期限库），不能连同活跃库一起清。
+      // 栅栏已持（续期被互斥），此读不存时序竞态。
+      // 有效库判别（dot 门禁语义细化）：未到期库一律拦；无期限库按来源分——
+      // test_origin 非空 = 本机器建出的测试物料（机器故障漏标的残留，照清，
+      // 这正是 TTL 兜底职责）；无期限且无 test_origin = 来源不明、可能是
+      // 真人/运营数据，保守拦住。query 语义：未来到期，或无期限且来源不明。
+      const active = firstArray(await deps.systemDb.query(
+        `SELECT VALUE id FROM workspace
+         WHERE owner_subject = $subject AND (
+           test_expires_at > $now
+           OR (test_expires_at = NONE AND (test_origin = NONE OR test_origin = ""))
+         ) LIMIT 1;`,
+        { subject: row.subject, now: nowParam },
+      ));
+      if (active.length > 0) {
+        log("subject.ttl_skip_active_workspaces", { subject: row.subject });
+        // 门禁跳过即释放栅栏（精确租约值）——否则持满 10 分钟，期间的续期被无谓拒绝
+        await deps.systemDb.query(
+          `UPDATE test_subject SET purge_claimed_until = NONE
+           WHERE subject = $subject AND purge_claimed_until = $lease;`,
+          { subject: row.subject, lease },
+        ).catch(() => {});
+        continue;
+      }
       await purgeTestSubject(deps, String(row.subject));
       subjectsPurged += 1;
     } catch (error) {
@@ -497,7 +524,10 @@ export async function runTestSubjectReaper(
         if (!expired) return { ok: false, reason: "subject_not_expired" };
         const unexpired = firstArray(await deps.systemDb.query(
           `SELECT VALUE id FROM workspace
-           WHERE owner_subject = $owner AND (test_expires_at = NONE OR test_expires_at > $now) LIMIT 1;`,
+           WHERE owner_subject = $owner AND (
+             test_expires_at > $now
+             OR (test_expires_at = NONE AND (test_origin = NONE OR test_origin = ""))
+           ) LIMIT 1;`,
           { owner, now: nowParam },
         ));
         if (unexpired.length > 0) return { ok: false, reason: "has_unexpired_workspaces" };
@@ -515,15 +545,21 @@ export async function runTestSubjectReaper(
         // test_subject.purge_claimed_until。认领是单语句原子条件更新——
         // 续期先提交则此处认不到（或认到后重核到期发现已展期）、候选作废；
         // 此处先认领则续期侧匹配不到行、明确拒绝 purge_in_progress。
+        const lease = new Date(now.getTime() + 10 * 60_000);
         const claimed = firstArray(await deps.systemDb.query(
-          `UPDATE test_subject SET purge_claimed_until = time::now() + 10m
+          `UPDATE test_subject SET purge_claimed_until = $lease
            WHERE subject = $owner AND (purge_claimed_until = NONE OR purge_claimed_until <= time::now()) RETURN AFTER;`,
-          { owner },
+          { owner, lease },
         ));
         if (claimed.length === 0) {
           workspacesSkipped += ownerWorkspaces.length;
           continue;
         }
+        const releaseFence = () => deps.systemDb.query(
+          `UPDATE test_subject SET purge_claimed_until = NONE
+           WHERE subject = $owner AND purge_claimed_until = $lease;`,
+          { owner, lease },
+        ).catch(() => {});
         // 栅栏已持：续期无法插入（续期写 expires_at/test_expires_at 的唯一通道被互斥），
         // 此后的普通读不存时序竞态。重核到期与退役三条件——续期若已在认领前提交，
         // test_expires_at 已展期或主体不再到期，本组候选作废。
@@ -532,11 +568,15 @@ export async function runTestSubjectReaper(
            WHERE owner_subject = $owner AND test_expires_at != NONE AND test_expires_at <= $now;`,
           { owner, now: nowParam },
         )) as unknown as ExpiredWorkspaceRow[];
-        if (stillExpired.length === 0) continue;
+        if (stillExpired.length === 0) {
+          await releaseFence();
+          continue;
+        }
         const regate = await retirementCheck();
         if (!regate.ok) {
           workspacesSkipped += stillExpired.length;
           log("workspace.ttl_skip_retirement_conditions", { owner, reason: regate.reason, workspaces: stillExpired.length });
+          await releaseFence();
           continue;
         }
         // dot 阻断项：TTL 路径先禁用 IdP 再删任何库——否则数据已删、账号还开着。
