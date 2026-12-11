@@ -334,6 +334,7 @@ export function createClaimsPortalRoutes(
     }
 
     const attachment = await service.uploadBytes({
+      idempotencyKey: c.req.header("Idempotency-Key"),
       workspaceDb,
       rosterId,
       attachmentType,

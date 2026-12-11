@@ -535,8 +535,8 @@ jobs:
           cd server
           # 两个文件各占独立夹具实例：system 迁移不可在同一 keyspace 重复应用。
           ../scripts/ci/tikv-drain-fixture.sh -- env \
-            RUN_LOCAL_SURREALDB_WORKSPACE_PROVISIONING_TESTS=1 SURREAL_PROVISIONING_TIKV=1 \
-            bun test ./src/workspaces/create-workspace.integration.test.ts --preload ./test/setup-env.ts --timeout 60000
+            RUN_LOCAL_SURREALDB_WORKSPACE_PROVISIONING_TESTS=1 SURREAL_PROVISIONING_TIKV=1 CLAIMS_DISPOSABLE_TIKV=1 \
+            bun test ./src/workspaces/create-workspace.integration.test.ts ./src/claims-portal/attachment-crash.integration.test.ts --preload ./test/setup-env.ts --timeout 60000
           ../scripts/ci/tikv-drain-fixture.sh -- env \
             RUN_LOCAL_SURREALDB_TEST_SUBJECT_TESTS=1 SURREAL_TEST_KIT_TIKV=1 \
             bun test ./src/test-kit/service.integration.test.ts --preload ./test/setup-env.ts --timeout 150000

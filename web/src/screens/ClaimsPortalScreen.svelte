@@ -32,6 +32,7 @@
     type PublishedClaimDecision,
   } from "@surreal-ck/shared/claims-portal";
   import { buildPortalInterestDraft, hasCompleteClaimRateSegment } from "../lib/claims-interest";
+  import { claimUploadKey, confirmedClaimAttachment } from "../lib/claims-attachment-upload";
   import { claimsPortalTabSession } from "../lib/claims-portal-session";
   import { creditorApiUrl, fetchPublicAnnouncementSummary } from "../lib/creditor-announcements-api";
   import { downloadFile } from "../lib/download-file";
@@ -164,6 +165,8 @@
   const SEGMENTS_PLACEHOLDER = '[{"start":"2024-01-01","end":"2024-07-01","annual_rate":0.05},{"start":"2024-07-01","end":"2025-01-01","annual_rate":0.08}]';
   const attachmentAccept = ".pdf,.png,.jpg,.jpeg,.docx,.xlsx,.xls,.csv,.txt,text/plain";
   let submission = $state<ClaimPortalSubmission | null>(null);
+  let incompleteAttachmentCount = $state(0);
+  let uploadUnconfirmed = $state(false);
   let attachments = $state<ClaimPortalAttachment[]>([]);
   let attachmentType = $state<ClaimAttachmentType>("contract");
   let replyAttachmentType = $state<ClaimAttachmentType>("other");
@@ -395,6 +398,7 @@
       exp: number;
       submission?: ClaimPortalSubmission | null;
       attachments?: ClaimPortalAttachment[];
+      incompleteAttachmentCount?: number;
       supplements?: ClaimPortalSupplement[];
       progress?: typeof progress;
       decisions?: PublishedClaimDecision[];
@@ -413,6 +417,7 @@
     caseRecordName = body.caseName ?? null;
     submission = body.submission ?? null;
     attachments = body.attachments ?? [];
+    incompleteAttachmentCount = body.incompleteAttachmentCount ?? 0;
     supplements = body.supplements ?? [];
     progress = body.progress ?? { stage: null, events: [] };
     decisions = body.decisions ?? [];
@@ -544,25 +549,30 @@
     busy = true;
     error = null;
     try {
+      const key = await claimUploadKey(slug, token, type, file);
       const form = new FormData();
       form.set("attachmentType", type);
       form.set("file", file);
       const res = await fetchPortal("/attachments", {
         method: "POST",
-        headers: { "x-turnstile-token": writeToken },
+        headers: { "x-turnstile-token": writeToken, "Idempotency-Key": key },
         body: form,
       });
       if (!res.ok) {
+        uploadUnconfirmed = true;
         error = await readError(res);
         return;
       }
-      if (includeInReply) {
-        const body = await res.json() as { attachment?: ClaimPortalAttachment };
-        if (body.attachment?.id) replyAttachments = [...replyAttachments, body.attachment.id];
+      const body = await res.json() as { attachment?: ClaimPortalAttachment };
+      const id = body.attachment?.id;
+      if (!await loadSubmission() || !confirmedClaimAttachment(id, attachments)) {
+        uploadUnconfirmed = true;
+        return;
       }
-      await loadSubmission();
+      uploadUnconfirmed = false;
+      if (includeInReply && !replyAttachments.includes(id)) replyAttachments = [...replyAttachments, id];
     } catch {
-      error = "networkError";
+      uploadUnconfirmed = true;
     } finally {
       resetWrite();
       busy = false;
@@ -942,6 +952,9 @@
 
       <div class="attachments">
         <h2>{portalCopy.attachments}</h2>
+        {#if uploadUnconfirmed || incompleteAttachmentCount > 0}
+          <p role="status">{portalCopy.uploadIncomplete}</p>
+        {/if}
         <ul>
           {#each attachments as item (item.id)}
             <li>{labels.attachment[item.attachmentType ?? "other"]} · {item.fileName ?? portalCopy.unnamedAttachment}</li>

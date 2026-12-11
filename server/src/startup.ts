@@ -44,6 +44,7 @@ import {
   startNativeQuotaRuntime,
   type NativeQuotaRuntimeHandle,
 } from "./quota/runtime";
+import { startAttachmentReconciliation } from "./claims-portal/attachment-reconciliation";
 import { startProvisioningConvergence } from "./workspaces/provisioning-convergence";
 import { logMemoryProfile, memoryProfileEnabled } from "./memory-profile";
 import { startInvitationConvergence } from "./invitations/invitation-convergence";
@@ -351,6 +352,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   const handles = backgroundWorkers ? startBackgroundWorkers() : {};
   logMemoryProfile("background-workers-started", true);
   const trialJobWorker = backgroundWorkers && !selfHosted ? app.startTrialJobWorker?.() : undefined;
+  const attachmentReconciliation = backgroundWorkers && envName !== "test" ? startAttachmentReconciliation() : undefined;
   const provisioningConvergence = backgroundWorkers ? startConvergence() : undefined;
   const invitationConvergence = backgroundWorkers ? startInviteConvergence() : undefined;
   // 引用解析校对是可重放的派生数据，扫描全部引用需数分钟：放到监听之后由正式进程后台跑，桥接进程不跑。
@@ -377,6 +379,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       // 再停监听并排空在途请求，再停后台循环、关数据库连接：关停窗口内的请求不会撞上已关闭的 root。
       await drainServer(server, shutdownDrainMs);
       trialJobWorker?.stop();
+      attachmentReconciliation?.stop();
       provisioningConvergence?.stop();
       invitationConvergence?.stop();
       reconcileLoop?.stop();
