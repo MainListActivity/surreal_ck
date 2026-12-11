@@ -50,6 +50,67 @@ type LiveEntry = {
   remove: () => void;
 };
 
+function decodeJwtPayload(token: string): Record<string, unknown> | null {
+  const part = token.split(".")[1];
+  if (!part) return null;
+  try {
+    const base64 = part.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, "=");
+    const binary = globalThis.atob(padded);
+    const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+    const decoded = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+    return decoded && typeof decoded === "object" ? (decoded as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 连接级防线：dbe 实测同一 WSS 用另一库有效票 authenticate 会成功且**静默切库**，
+ * 引擎不拦。任何票在进入引擎前必须自证 db/ac 与本连接的 scope 一致；
+ * 缺 db、缺 ac、db 不匹配一律拒用——宁可断连，不写错库。
+ * 返回违规描述（不含票本身），null 表示一致。
+ */
+export function tokenScopeViolation(
+  token: string,
+  scope: { namespace: string; database: string },
+): string | null {
+  const payload = decodeJwtPayload(token);
+  if (!payload) return "token 不是可解析的 JWT";
+  const db = payload.db;
+  if (typeof db !== "string" || db.length === 0) return "token 缺少 db 声明";
+  if (db !== scope.database) return `token 的 db 与连接目标库不一致`;
+  const ac = payload.ac;
+  if (typeof ac !== "string" || ac.length === 0) return "token 缺少 ac 声明";
+  return null;
+}
+
+/** 不含票、不含声明值之外的错误——进入日志与抛给调用方都安全。 */
+function scopeViolationError(detail: string, scope: { namespace: string; database: string }): Error {
+  return new Error(`拒绝使用与连接 scope 不符的票据（${detail}；目标 ${scope.namespace}/${scope.database}）`);
+}
+
+async function readSessionScope(
+  conn: Pick<SurrealConn, "query">,
+): Promise<{ ns: string | null; db: string | null } | null> {
+  try {
+    const rows = await conn.query<{ ns?: unknown; db?: unknown }>(
+      "RETURN { ns: session::ns(), db: session::db() };",
+    );
+    // adapter 的 query 取首语句结果：单语句 RETURN 对象时结果是对象本身而非数组，
+    // 两种形态都接受（真实 fork 实测为非数组对象）。
+    const first = Array.isArray(rows) ? rows[0] : (rows as unknown);
+    if (!first || typeof first !== "object") return null;
+    const record = first as { ns?: unknown; db?: unknown };
+    return {
+      ns: typeof record.ns === "string" ? record.ns : null,
+      db: typeof record.db === "string" ? record.db : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function rejectedCredentials(error: unknown): boolean {
   if (error instanceof AuthenticationError || error instanceof NotAllowedError) return true;
   return error instanceof Error &&
@@ -141,9 +202,16 @@ export function createWorkspaceConnection(
       if (!stillDialing()) return;
       await conn.use(scope);
       if (!stillDialing()) return;
+      const violation = tokenScopeViolation(activeToken, scope);
+      if (violation) throw scopeViolationError(violation, scope);
       authenticating = true;
       await conn.authenticate(activeToken);
       if (!stillDialing()) return;
+      // 引擎对异库有效票会静默切库——认证后必须读回会话实际所在库核对。
+      const session = await readSessionScope(conn);
+      if (!session || session.db !== scope.database || session.ns !== scope.namespace) {
+        throw scopeViolationError("认证后会话实际库与连接目标不一致", scope);
+      }
       if (conn.status !== "connected") throw unavailable();
     } catch (error) {
       if (!stillDialing()) return;
@@ -274,9 +342,28 @@ export function createWorkspaceConnection(
     async connect() { throw new Error("Use connectSurreal to connect a workspace"); },
     async use(what) { return transport().use(what); },
     async authenticate(token) {
-      // 先更新快照再委托：即便本次在线重签失败（如连接正断线），后续重连也用新 token。
+      // 先验后换：scope 不符的票不更新快照、不发给引擎。
+      const violation = tokenScopeViolation(token, scope);
+      if (violation) {
+        console.error("[surreal] 轮换票据 scope 校验失败，已拦截未发引擎", {
+          detail: violation, namespace: scope.namespace, database: scope.database,
+        });
+        throw scopeViolationError(violation, scope);
+      }
+      // claim 校验通过后即更新快照：即便本次在线重签失败（如连接正断线），
+      // 后续重连也用新 token——重拨路径会重新做完备校验（claim + 认证 + 读回核对）。
       activeToken = token;
-      return transport().authenticate(token);
+      const result = await transport().authenticate(token);
+      // 异库有效票会静默切库：换票后立即核对会话实际库，不符立即断开。
+      const session = await readSessionScope(transport());
+      if (!session || session.db !== scope.database || session.ns !== scope.namespace) {
+        console.error("[surreal] 换票后会话实际库与目标不一致，断开连接", {
+          namespace: scope.namespace, database: scope.database,
+        });
+        if (current) loseConnection(current);
+        throw scopeViolationError("换票后会话实际库与连接目标不一致", scope);
+      }
+      return result;
     },
     close() {
       if (closing) return closing;
