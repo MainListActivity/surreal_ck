@@ -517,6 +517,30 @@ class ContractFixtureServerTests(unittest.TestCase):
                     if broken == "acao-star":
                         headers["access-control-allow-origin"] = "*"
                     return self.send_bytes(200, b"{}", headers)
+                path_only = self.path.split("?", 1)[0]
+                query = self.path.split("?", 1)[1] if "?" in self.path else ""
+                if path_only == "/silent-callback.html":
+                    # Pages clean-URL 语义：.html 308 到无扩展名、查询串保留。
+                    location = "/silent-callback" + (f"?{query}" if query else "")
+                    return self.send_bytes(308, b"", {"Location": location}, content_type="text/html")
+                if path_only == "/silent-callback":
+                    if broken == "callback-wrong-landing":
+                        # SPA 兜底：200 但不是回调页（无 oidc-client 契约标记）。
+                        return self.send_bytes(200, b"<html><body>spa shell</body></html>", content_type="text/html")
+                    body = b"<html><script>parent.postMessage({source:'oidc-client',url:location.href},'*')</script></html>"
+                    headers = {
+                        "cache-control": "no-store, no-transform",
+                        "referrer-policy": "no-referrer",
+                        "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; frame-ancestors 'self' https://www.maplayer.top",
+                    }
+                    if broken == "callback-weak-headers":
+                        # 弱安全头：缺 no-transform、CSP 放外部 script 源、referrer 松懈。
+                        headers = {
+                            "cache-control": "no-store",
+                            "referrer-policy": "strict-origin-when-cross-origin",
+                            "content-security-policy": "default-src 'none'; script-src 'unsafe-inline' https://static.cloudflareinsights.com; frame-ancestors 'self'",
+                        }
+                    return self.send_bytes(200, body, headers, content_type="text/html")
                 if self.path in ("/", "/zh/"):
                     return self.send_bytes(200, b"<html><title>fixture</title></html>", content_type="text/html")
                 return self.send_bytes(404, b"{}")
@@ -554,7 +578,7 @@ class ContractFixtureServerTests(unittest.TestCase):
                 results = probe.run_contract_checks(targets, HERE.parent, base)
             failures = [f"{r.name}: {r.error}" for r in results if not r.ok]
             self.assertEqual(failures, [], msg="; ".join(failures))
-            self.assertEqual(len(results), 11)
+            self.assertEqual(len(results), 12)
 
     def test_broken_meeting_guest_contract_escalates_to_contract_incident(self):
         # #557 回归演练：访客会议 API 未授权不再拒绝时，连续两轮后契约 incident 发出。
@@ -577,6 +601,8 @@ class ContractFixtureServerTests(unittest.TestCase):
             "idp-pkce": "contract-idp-metadata",
             "xlsx-sha256": "contract-claims-template-creditor-roster",
             "acao-star": "contract-security-headers",
+            "callback-wrong-landing": "contract-silent-callback-headers",
+            "callback-weak-headers": "contract-silent-callback-headers",
         }
         for broken, expected_check in cases.items():
             with self.subTest(broken=broken):
