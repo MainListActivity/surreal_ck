@@ -142,8 +142,8 @@ export function removeDraft(kind: DraftKind, key: string, namespace?: string | n
   }
 }
 
-export function loadDrafts(kind?: DraftKind): DraftEntry[] {
-  const entries = readStore().entries;
+export function loadDrafts(kind?: DraftKind, namespace?: string | null): DraftEntry[] {
+  const entries = readStore(namespace).entries;
   return kind ? entries.filter((e) => e.kind === kind) : entries;
 }
 

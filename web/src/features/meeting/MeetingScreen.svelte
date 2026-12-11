@@ -1,6 +1,7 @@
 <script lang="ts">
   import { meetingCatalog, meetingFeedback } from "../../lib/i18n/meeting";
-  import { currentDraftNamespace, saveDraft, removeDraft, loadDrafts } from "../../lib/session-draft";
+  import { currentDraftNamespace, loadDrafts } from "../../lib/session-draft";
+  import { clearMeetingPresenceDrafts as clearPresenceDrafts, saveMeetingPresence } from "../../lib/meeting-presence-draft";
   import { meetingZh } from "../../lib/i18n/meeting.zh";
   import { onDestroy, onMount } from "svelte";
   import {
@@ -284,12 +285,11 @@
   let meetingRestoreChecked = false;
 
   let wasInRoomThisSession = false;
-  // 入会时刻钉住的命名空间——在会期间切库/换号，席位草稿的写与清不串空间。
+  // 入会时刻钉住的命名空间——写/读/清同一空间（实现见 meeting-presence-draft.ts，
+  // dot 口径二：不混用当前库与原库；换号后迟到保存不重建旧草稿）。
   let presenceNamespace: string | null = null;
   function clearMeetingPresenceDrafts(): void {
-    for (const entry of loadDrafts("meeting-presence")) {
-      removeDraft("meeting-presence", entry.key, presenceNamespace);
-    }
+    clearPresenceDrafts(presenceNamespace);
   }
 
   $effect(() => {
@@ -301,13 +301,7 @@
         title: "",
       };
       if (!presenceNamespace) presenceNamespace = currentDraftNamespace();
-      saveDraft({
-        kind: "meeting-presence",
-        key: `room/${payload.code}`,
-        label: `${payload.host ? "hosting" : "attending"}-meeting-${payload.code}`,
-        value: payload,
-        pagePath: window.location.pathname + window.location.search,
-      }, presenceNamespace);
+      saveMeetingPresence(presenceNamespace, payload, window.location.pathname + window.location.search);
     } else if ((stage === "lobby" || stage === "finished") && wasInRoomThisSession) {
       // 只在「本会话曾在会、随后退出或终止」时清除——大厅本身是恢复入口的
       // 落点，进大厅就清会把上一会话的席位草稿在恢复前销毁。

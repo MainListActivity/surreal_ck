@@ -1,6 +1,7 @@
 <script lang="ts">
   import { editorCatalog } from "../../../lib/i18n/editor";
-  import { currentDraftNamespace, saveDraft, removeDraft, loadDrafts } from "../../../lib/session-draft";
+  import { currentDraftNamespace, removeDraft, loadDrafts } from "../../../lib/session-draft";
+  import { watchFormDrafts } from "../lib/form-session-draft.svelte";
   import EmptyState from "../../../components/EmptyState.svelte";
   import { Plus, Link, Globe, Info } from "@lucide/svelte";
   import { canWriteEntityData as canWriteEntityDataFn } from "../../../lib/permissions.svelte";
@@ -139,45 +140,27 @@
     draft = tableView.emptyValues();
     fieldErrors = {};
     // 提交成功即清除该 sheet 的表单草稿。
-    if (editorStore.activeSheetId) removeDraft("form-field", `sheet/${editorStore.activeSheetId}`, formDraftNamespace);
+    if (editorStore.activeSheetId) removeDraft("form-field", `sheet/${editorStore.activeSheetId}`);
   }
 
-  // 会话草稿捕获（P0 保全链）：表单内容输入即写 sessionStorage，
-  // 整页跳转重登录后回填。空表单不写（避免无意义条目）。
-  // dot 口径：先恢复再注册保存/删除——restoreFormDraft 完成前捕获一律不动作，
-  // 否则空表单的 removeDraft 会抢在恢复读取前销毁上一会话草稿。
-  // 命名空间钉在捕获开始时——编辑中途切库不得串命名空间。
-  let formDraftNamespace: string | null = null;
-  $effect(() => {
-    const sheetId = editorStore.activeSheetId;
-    if (!sheetId) return;
-    if (!formDraftRestored) return;
-    const snapshot = { ...draft };
-    const hasContent = Object.values(snapshot).some(
-      (v) => v !== undefined && v !== null && v !== "" && !(Array.isArray(v) && v.length === 0),
-    );
-    if (!hasContent) {
-      removeDraft("form-field", `sheet/${sheetId}`, formDraftNamespace);
-      return;
-    }
-    if (!formDraftNamespace) formDraftNamespace = currentDraftNamespace();
-    saveDraft({
-      kind: "form-field",
-      key: `sheet/${sheetId}`,
-      label: `form-sheet-${sheetId}-${Object.keys(snapshot).length}fields`,
-      value: { sheetId, values: snapshot },
-      pagePath: window.location.pathname + window.location.search,
-    }, formDraftNamespace);
+  // 会话草稿捕获（P0 保全链）：输入即写 sessionStorage，整页跳转重登录后回填。
+  // dot 口径一：先恢复再注册保存/删除——restored 完成前捕获一律不动作；
+  // 且恢复标志必须 $state——普通 let 不被 effect 订阅，首次提前返回后
+  // 输入不会再触发捕获（静默失效）。真实挂载行为有测试锚定。
+  let formDraftRestored = $state(false);
+  watchFormDrafts({
+    sheetId: () => editorStore.activeSheetId,
+    values: () => draft,
+    restored: () => formDraftRestored,
+    pagePath: () => window.location.pathname + window.location.search,
   });
 
   // 挂载时回填上一会话的表单草稿（仅一次；回填后 effect 接管持续捕获）。
-  let formDraftRestored = false;
   function restoreFormDraft(): void {
     if (formDraftRestored) return;
     const sheetId = editorStore.activeSheetId;
     if (!sheetId) return;
     formDraftRestored = true;
-    formDraftNamespace = currentDraftNamespace();
     const entry = loadDrafts("form-field").find((e) => e.key === `sheet/${sheetId}`);
     const payload = entry?.value as { values?: Record<string, unknown> } | undefined;
     if (payload?.values && typeof payload.values === "object") {
