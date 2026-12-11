@@ -378,7 +378,11 @@ export class MeetingV2 {
         return this.#mediaCommand(scope, member, command, identity);
       }
       const value = await this.#memberCommand(database, member, command);
-      if (["join", "guest_host", "leave", "end"].includes(String(command.op)) && command.action !== "status") await this.#syncMedia(scope);
+      // end 始终同步媒体——结束语义没有只读形态，库内已结束而媒体不收敛就是半完成。
+      // status 例外只属 guest_host 的纯读轮询；join/leave 本不是读操作，一律同步。
+      const syncAfter = command.op === "end" || command.op === "join" || command.op === "leave"
+        || (command.op === "guest_host" && command.action !== "status");
+      if (syncAfter) await this.#syncMedia(scope);
       return value;
     });
   }
