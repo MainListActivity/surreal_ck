@@ -62,12 +62,29 @@ try:
     active = 0
     for room in rooms:
         # 任何一个条目结构无效都不能跳过按零计：证据不完整即未知。
-        if not isinstance(room, dict) or not isinstance(room.get("name"), str):
+        # 空房名、负数/非整数人数、两种人数键同时在场且互相矛盾，全部判 unknown；
+        # 只有 protojson 合法省略（两键都不在）才按 0。
+        if not isinstance(room, dict):
             unknown()
-        count = room.get("numParticipants", room.get("num_participants", 0))
-        if not isinstance(count, (int, float)) or isinstance(count, bool):
+        name = room.get("name")
+        if not isinstance(name, str) or not name:
             unknown()
-        if room["name"].startswith("ck-meeting-") and count > 0:
+        has_camel = "numParticipants" in room
+        has_snake = "num_participants" in room
+        if has_camel and has_snake and room["numParticipants"] != room["num_participants"]:
+            unknown()
+        if has_camel or has_snake:
+            count = room["numParticipants"] if has_camel else room["num_participants"]
+            if isinstance(count, bool) or not isinstance(count, (int, float)):
+                unknown()
+            if isinstance(count, float) and not count.is_integer():
+                unknown()
+            if count < 0:
+                unknown()
+            count = int(count)
+        else:
+            count = 0
+        if name.startswith("ck-meeting-") and count > 0:
             active += 1
     print(f"active_rooms={active}")
 except SystemExit:

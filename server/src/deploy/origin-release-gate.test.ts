@@ -534,7 +534,7 @@ function runFullRelease(opts: {
     writeFileSync(join(payload, "server", "src", "db", "grant-revocation-check-cli.ts"), "// checker\n");
   }
   const archive = join(dir, "payload.tar.gz");
-  Bun.spawnSync(["tar", "-czf", archive, "-C", payload, "server", "shared"]);
+  Bun.spawnSync(["tar", "-czf", archive, "-C", payload, "server", "shared", "scripts"]);
 
   // 外部命令桩：只替换特权/网络/包管理行为，脚本主体逻辑原样执行。
   const prelude = join(dir, "prelude.sh");
