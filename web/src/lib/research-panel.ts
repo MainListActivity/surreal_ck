@@ -58,8 +58,6 @@ export type ResearchPanelState = {
   saveError: { stage: ResearchSaveStage | "transport" | "association"; message: string } | null;
   /** 核对持续失败（网络/服务端 5xx）：保持核对中，给用户手动重试按钮。 */
   verifyStalled: boolean;
-  /** 核对结论「确认未保存」：可安全重试（草稿证据原样保留）。 */
-  verifyNotSaved: boolean;
   savedResourceIds: string[];
   associatedResourceIds: string[];
   relatedResources: RelatedResourceSummary[];
@@ -75,8 +73,8 @@ export type ResearchPanelOptions = {
   context: ResearchPanelContext;
   /** SSE 保存动作（research-save-client.save）。 */
   saveAction: (request: unknown, onEvent: (event: ResearchSaveEvent) => void) => Promise<void>;
-  /** 断线查回（save-status 端点）；缺省时退化为原 transport 报错行为。 */
-  statusAction?: (saveId: string) => Promise<{ exists: boolean; resourceId?: string }>;
+  /** 断线查回（save-status 端点，键绑主体+会话）；缺省时退化为原 transport 报错行为。 */
+  statusAction?: (input: { saveId: string; sessionId: string }) => Promise<{ exists: boolean; resourceId?: string }>;
   /** 核对轮询退避序列（毫秒），默认 1/2/4/8/16s 共 5 次。测试可注入空数组即刻失败。 */
   verifyBackoffMs?: number[];
   /** 浏览器当前 workspace session 上的资源关联动作。 */
@@ -121,7 +119,6 @@ export function createResearchPanelSession(options: ResearchPanelOptions): Resea
   let finished = false;
   let finishError: string | null = null;
   let verifyStalled = false;
-  let verifyNotSaved = false;
   // saveId 幂等键：mint 时的内容指纹钉住——改内容才换键（批准方案语义）；
   // 同一份草稿的重试永远同键，服务端 INSERT ON DUPLICATE 不产生第二行。
   let currentSaveId: string | null = null;
@@ -140,7 +137,6 @@ export function createResearchPanelSession(options: ResearchPanelOptions): Resea
       relatedResources: relatedResources.map((item) => ({ ...item })),
       associationError,
       verifyStalled,
-      verifyNotSaved,
       canSave: saveProgress === "idle" && !finishing && !finished && evidence.length > 0,
       canFinish: saveProgress === "idle" && !finishing && !finished && savedResourceIds.length > 0,
       finishing,
@@ -160,7 +156,6 @@ export function createResearchPanelSession(options: ResearchPanelOptions): Resea
     evidence = [];
     draft = emptyDraft(options.context.resourceType);
     verifyStalled = false;
-    verifyNotSaved = false;
   }
 
   /** 断线查回：查到行→按已保存收尾；确认无行→标记可安全重试；查询持续失败→停滞给手动重试。 */
@@ -174,43 +169,57 @@ export function createResearchPanelSession(options: ResearchPanelOptions): Resea
     }
     const generation = ++verifyGeneration;
     const backoff = options.verifyBackoffMs ?? [1000, 2000, 4000, 8000, 16000];
-    let confirmedAbsent = false;
-    let settled = false;
     for (let attempt = 0; attempt <= backoff.length; attempt++) {
       if (attempt > 0) await sleep(backoff[attempt - 1]);
       if (generation !== verifyGeneration) return; // 新一轮核对已接管
       try {
-        const status = await options.statusAction(saveId);
+        const status = await options.statusAction({ saveId, sessionId: options.context.sessionId });
         if (generation !== verifyGeneration) return;
         if (status.exists && status.resourceId) {
-          savedResourceIds = [...savedResourceIds, status.resourceId];
-          settleSaved();
-          settled = true;
+          // 查到行是唯一终态：按已保存收尾（复用正常保存的关联路径）。
+          await finalizeSavedResource(status.resourceId);
           saveProgress = "idle";
           emit();
           return;
         }
-        // 服务端明确应答不存在＝确认未保存（一次权威应答即足够，不反复敲）
-        confirmedAbsent = true;
-        break;
+        // 查不到≠不会随后提交（dot 复核 #797②）：原请求可能仍在服务端事务途中，
+        // 未达终态只呈「仍在核对」——绝不宣告「可安全重发」。继续退避。
       } catch {
         // 查询本身失败：继续退避
       }
     }
-    if (settled) return;
-    if (confirmedAbsent) {
-      // 查不到行＝写入未发生，同 saveId 重发安全（服务端幂等兜底）
-      saveProgress = "idle";
-      verifyNotSaved = true;
-      saveError = { stage: "transport", message: "连接中断，已确认未保存。草稿与证据已保留，可直接重新保存。" };
-      emit();
-      return;
-    }
-    // 查询持续失败：保持核对中语义，给用户手动重试按钮，绝不自动重发
+    // 退避耗尽仍未到终态：保持「仍在核对」语义 + 手动重新核对入口。
+    // 同 saveId 手动再点保存在服务端是幂等安全的（同内容回原结果），但 UI 不替用户下结论。
     saveProgress = "idle";
     verifyStalled = true;
-    saveError = { stage: "transport", message: "连接中断，暂时无法核对是否已保存。请稍后点「重新核对」，确认前请勿重复保存。" };
+    saveError = { stage: "transport", message: "仍在核对是否已保存。可点「重新核对」再查；核对确认前重复保存不会产生重复资源。" };
     emit();
+  }
+
+  /** 正常保存与查回收尾共用（dot 复核 #797④）：入账、清草稿证据、关联当前记录。返回关联是否失败。 */
+  async function finalizeSavedResource(resourceId: string): Promise<boolean> {
+    if (!savedResourceIds.includes(resourceId)) {
+      savedResourceIds = [...savedResourceIds, resourceId];
+    }
+    settleSaved();
+    if (options.context.recordId && options.associationAction) {
+      try {
+        await options.associationAction({ resourceId, recordId: options.context.recordId });
+        if (!associatedResourceIds.includes(resourceId)) {
+          associatedResourceIds = [...associatedResourceIds, resourceId];
+        }
+        if (options.loadAssociationsAction) {
+          relatedResources = await options.loadAssociationsAction(options.context.recordId);
+        }
+      } catch (error) {
+        saveError = {
+          stage: "association",
+          message: error instanceof Error ? error.message : String(error),
+        };
+        return true;
+      }
+    }
+    return false;
   }
 
   function contentFingerprint(): string {
@@ -287,7 +296,6 @@ export function createResearchPanelSession(options: ResearchPanelOptions): Resea
 
       saveError = null;
       verifyStalled = false;
-      verifyNotSaved = false;
       saveProgress = "validating";
       emit();
 
@@ -307,8 +315,6 @@ export function createResearchPanelSession(options: ResearchPanelOptions): Resea
           if (event.kind === "done") {
             terminalEventSeen = true;
             completedResourceId = event.resourceId;
-            savedResourceIds = [...savedResourceIds, event.resourceId];
-            settleSaved();
             emit();
             return;
           }
@@ -323,23 +329,9 @@ export function createResearchPanelSession(options: ResearchPanelOptions): Resea
           }
         });
         if (!terminalEventSeen) interrupted = true;
-        if (completedResourceId && options.context.recordId && options.associationAction) {
-          try {
-            await options.associationAction({
-              resourceId: completedResourceId,
-              recordId: options.context.recordId,
-            });
-            associatedResourceIds = [...associatedResourceIds, completedResourceId];
-            if (options.loadAssociationsAction) {
-              relatedResources = await options.loadAssociationsAction(options.context.recordId);
-            }
-          } catch (error) {
-            failed = true;
-            saveError = {
-              stage: "association",
-              message: error instanceof Error ? error.message : String(error),
-            };
-          }
+        if (completedResourceId) {
+          const associationFailed = await finalizeSavedResource(completedResourceId);
+          if (associationFailed) failed = true;
         }
       } catch (error) {
         interrupted = true;

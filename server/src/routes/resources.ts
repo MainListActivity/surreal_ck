@@ -36,6 +36,11 @@ export function createResourceRoutes(deps: ResourceRoutesDeps) {
       if (!/^[A-Za-z0-9_-]{8,128}$/.test(saveId)) {
         throw new HttpError(400, "save-status-save-id-invalid", "saveId 格式不合法");
       }
+      // 键绑主体+会话（与写入侧同一键材）：sessionId 必参，跨会话同键不命中。
+      const sessionId = (c.req.query("sessionId") ?? "").trim();
+      if (!sessionId) {
+        throw new HttpError(400, "save-status-session-id-invalid", "sessionId 不能为空");
+      }
       c.header("Cache-Control", "no-store");
       let session;
       try {
@@ -47,12 +52,13 @@ export function createResourceRoutes(deps: ResourceRoutesDeps) {
       }
       try {
         const { createHash } = await import("node:crypto");
-        const rid = `resource_item:u_${createHash("sha256").update(`save:${saveId}`, "utf8").digest("hex")}`;
-        const rows = await session.query<Array<Array<{ id: unknown; creator_subject?: string }>>>(
+        const rid = `resource_item:u_${createHash("sha256").update(`save:${c.var.user.subject}:${sessionId}:${saveId}`, "utf8").digest("hex")}`;
+        const rows = await session.query<Array<{ id: unknown; creator_subject?: string } | null>>(
           "SELECT id, created_by.subject AS creator_subject FROM ONLY $rid;",
           { rid: new (await import("surrealdb")).StringRecordId(rid) },
         );
-        const row = rows?.[0]?.[0];
+        // FROM ONLY 返回单对象或 null（真实 fork 实证），不是二维数组。
+        const row = rows?.[0];
         // 只能查自己的：归因不符视同不存在（不泄露他人资源存在性）。
         if (!row || row.creator_subject !== c.var.user.subject) {
           return c.json({ exists: false });
@@ -82,7 +88,7 @@ export function createResourceRoutes(deps: ResourceRoutesDeps) {
     return streamSSE(c, async (stream) => {
       try {
         for await (const event of runResearchSave(
-          { session, embeddingProvider: deps.embeddingProvider, checkWritable },
+          { session, callerSubject: c.var.user.subject, embeddingProvider: deps.embeddingProvider, checkWritable },
           body,
         )) {
           await stream.writeSSE({ event: event.kind, data: JSON.stringify(event) });

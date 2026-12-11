@@ -87,8 +87,8 @@ describe("saveStatus 断线查回", () => {
         return new Response(JSON.stringify({ exists: true, resourceId: "resource_item:u_abc" }), { status: 200 });
       },
     });
-    const status = await client.saveStatus("editSession-abc_123");
-    expect(capturedUrl).toContain("/api/resources/research/save-status?saveId=editSession-abc_123");
+    const status = await client.saveStatus({ saveId: "editSession-abc_123", sessionId: "research_session:s1" });
+    expect(capturedUrl).toContain("/api/resources/research/save-status?saveId=editSession-abc_123&sessionId=research_session%3As1");
     expect(capturedAuth).toBe("Bearer token-9");
     expect(status).toEqual({ exists: true, resourceId: "resource_item:u_abc" });
   });
@@ -98,6 +98,6 @@ describe("saveStatus 断线查回", () => {
       getToken: () => "token-9",
       fetchImpl: async () => new Response("err", { status: 503 }),
     });
-    await expect(client.saveStatus("editSession-x")).rejects.toThrow("503");
+    await expect(client.saveStatus({ saveId: "editSession-x", sessionId: "research_session:s1" })).rejects.toThrow("503");
   });
 });

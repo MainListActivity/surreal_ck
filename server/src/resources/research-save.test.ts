@@ -67,7 +67,7 @@ describe("runResearchSave", () => {
     const { session, calls } = fakeSession({ profile });
 
     const events = await collect(
-      runResearchSave({ session, embeddingProvider: okProvider }, validInput()),
+      runResearchSave({ session, callerSubject: "user-tester", embeddingProvider: okProvider }, validInput()),
     );
 
     expect(events.map((event) => event.kind)).toEqual([
@@ -111,7 +111,7 @@ describe("runResearchSave", () => {
   test("workspace 未配置 embedding profile：embedding=disabled，事务不写 resource_embedding，照常保存", async () => {
     const { session, calls } = fakeSession({ profile: null });
 
-    const events = await collect(runResearchSave({ session }, validInput()));
+    const events = await collect(runResearchSave({ session, callerSubject: "user-tester" }, validInput()));
 
     expect(events.map((event) => event.kind)).toEqual([
       "validating",
@@ -136,7 +136,7 @@ describe("runResearchSave", () => {
     };
 
     const events = await collect(
-      runResearchSave({ session, embeddingProvider: failingProvider }, validInput()),
+      runResearchSave({ session, callerSubject: "user-tester", embeddingProvider: failingProvider }, validInput()),
     );
 
     expect(events.map((event) => event.kind)).toEqual(["validating", "embedding", "error"]);
@@ -153,7 +153,7 @@ describe("runResearchSave", () => {
       transactionError: new Error('An error occurred: research-session-not-open'),
     });
 
-    const events = await collect(runResearchSave({ session }, validInput()));
+    const events = await collect(runResearchSave({ session, callerSubject: "user-tester" }, validInput()));
 
     const error = events.at(-1) as Extract<ResearchSaveEvent, { kind: "error" }>;
     expect(error.kind).toBe("error");
@@ -165,7 +165,7 @@ describe("runResearchSave", () => {
     const input = validInput();
     input.draft.title = "  ";
 
-    const events = await collect(runResearchSave({ session }, input));
+    const events = await collect(runResearchSave({ session, callerSubject: "user-tester" }, input));
 
     expect(events.map((event) => event.kind)).toEqual(["validating", "error"]);
     const error = events.at(-1) as Extract<ResearchSaveEvent, { kind: "error" }>;

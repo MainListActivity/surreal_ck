@@ -70,26 +70,23 @@ async function drain(gen: AsyncGenerator<{ kind: string; resourceId?: string }>)
   return events;
 }
 
-test("同 saveId 重放：行数=1、内容原地更新、created_resources 无重复", async () => {
+test("同 saveId 同内容重放：行数=1、同 resourceId、created_resources 无重复（回原结果）", async () => {
   const { db, server } = await bootWorkspace("ws_idem_a");
   try {
     const saveId = "editSession-abc123";
-    const first = await drain(runResearchSave({ session: db }, draftRequest(saveId)) as never);
-    if (first.at(-1)?.kind !== "done") console.log("FIRST-ERR", JSON.stringify(first.at(-1)));
+    const first = await drain(runResearchSave({ session: db, callerSubject: "user-tester" }, draftRequest(saveId)) as never);
     expect(first.at(-1)?.kind).toBe("done");
     const resourceId = first.at(-1)?.resourceId;
     expect(resourceId).toBeTruthy();
 
-    // 重放（内容略改——同一键应是原地更新而非第二行）
-    const replay = draftRequest(saveId);
-    replay.draft.summary = "摘要v2-重试更新";
-    const second = await drain(runResearchSave({ session: db }, replay) as never);
+    // 同内容重放——回原结果：同 id、不重复建行、不重复入列
+    const second = await drain(runResearchSave({ session: db, callerSubject: "user-tester" }, draftRequest(saveId)) as never);
     expect(second.at(-1)?.kind).toBe("done");
     expect(second.at(-1)?.resourceId).toBe(resourceId);
 
-    const rows = await db.query("SELECT id, summary FROM resource_item;").collect() as never as Array<Array<{ summary: string }>>;
+    const rows = await db.query("SELECT id, summary, save_digest FROM resource_item;").collect() as never as Array<Array<{ summary: string; save_digest?: string }>>;
     expect(rows[0].length).toBe(1);
-    expect(rows[0][0].summary).toBe("摘要v2-重试更新");
+    expect(typeof rows[0][0].save_digest).toBe("string");
 
     const sessions = await db.query("SELECT created_resources FROM research_session:rs1;").collect() as never as Array<Array<{ created_resources: unknown[] }>>;
     expect(sessions[0][0].created_resources.length).toBe(1);
@@ -98,11 +95,49 @@ test("同 saveId 重放：行数=1、内容原地更新、created_resources 无�
   }
 }, 30_000);
 
+test("同 saveId 异内容重放：拒绝且不覆盖原内容（dot #797③）", async () => {
+  const { db, server } = await bootWorkspace("ws_idem_c");
+  try {
+    const saveId = "editSession-xyz789";
+    const first = await drain(runResearchSave({ session: db, callerSubject: "user-tester" }, draftRequest(saveId)) as never);
+    expect(first.at(-1)?.kind).toBe("done");
+
+    const changed = draftRequest(saveId);
+    changed.draft.summary = "被篡改的内容";
+    const second = await drain(runResearchSave({ session: db, callerSubject: "user-tester" }, changed) as never);
+    expect(second.at(-1)?.kind).toBe("error");
+    expect((second.at(-1) as { message?: string }).message).toContain("不会被覆盖");
+
+    // 原内容未被覆盖
+    const rows = await db.query("SELECT summary FROM resource_item;").collect() as never as Array<Array<{ summary: string }>>;
+    expect(rows[0].length).toBe(1);
+    expect(rows[0][0].summary).toBe("摘要v1");
+  } finally {
+    server.proc.kill();
+  }
+}, 30_000);
+
+test("键绑主体：另一用户同 saveId 同内容落不同行（不碰撞）", async () => {
+  const { db, server } = await bootWorkspace("ws_idem_d");
+  try {
+    const saveId = "editSession-shared";
+    const first = await drain(runResearchSave({ session: db, callerSubject: "user-tester" }, draftRequest(saveId)) as never);
+    const second = await drain(runResearchSave({ session: db, callerSubject: "user-other" }, draftRequest(saveId)) as never);
+    expect(first.at(-1)?.kind).toBe("done");
+    expect(second.at(-1)?.kind).toBe("done");
+    expect(first.at(-1)?.resourceId).not.toBe(second.at(-1)?.resourceId);
+    const rows = await db.query("SELECT id FROM resource_item;").collect() as never as Array<Array<unknown>>;
+    expect(rows[0].length).toBe(2);
+  } finally {
+    server.proc.kill();
+  }
+}, 30_000);
+
 test("无 saveId 旧路径：两次保存两行（行为不变）", async () => {
   const { db, server } = await bootWorkspace("ws_idem_b");
   try {
-    const first = await drain(runResearchSave({ session: db }, draftRequest()) as never);
-    const second = await drain(runResearchSave({ session: db }, draftRequest()) as never);
+    const first = await drain(runResearchSave({ session: db, callerSubject: "user-tester" }, draftRequest()) as never);
+    const second = await drain(runResearchSave({ session: db, callerSubject: "user-tester" }, draftRequest()) as never);
     expect(first.at(-1)?.kind).toBe("done");
     expect(second.at(-1)?.kind).toBe("done");
     expect(first.at(-1)?.resourceId).not.toBe(second.at(-1)?.resourceId);

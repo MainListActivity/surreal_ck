@@ -16,8 +16,8 @@ export type ResearchSaveClientOptions = {
 export type ResearchSaveClient = {
   /** 发起一次保存动作；事件按服务端顺序回调，流结束后 resolve。HTTP 失败直接抛错。 */
   save(request: unknown, onEvent: (event: ResearchSaveEvent) => void): Promise<void>;
-  /** 断线查回：只回存在性与资源 id（服务端限定只能查自己的）。HTTP 失败抛错。 */
-  saveStatus(saveId: string): Promise<{ exists: boolean; resourceId?: string }>;
+  /** 断线查回：只回存在性与资源 id（服务端限定只能查自己的，键绑主体+会话）。HTTP 失败抛错。 */
+  saveStatus(input: { saveId: string; sessionId: string }): Promise<{ exists: boolean; resourceId?: string }>;
 };
 
 function parseSseBlock(block: string): ResearchSaveEvent | null {
@@ -77,11 +77,11 @@ export function createResearchSaveClient(options: ResearchSaveClientOptions = {}
       flush(decoder.decode());
     },
 
-    async saveStatus(saveId) {
+    async saveStatus(input) {
       const headers: Record<string, string> = {};
       const token = getToken();
       if (token) headers.authorization = `Bearer ${token}`;
-      const response = await fetchImpl(`${baseUrl}/api/resources/research/save-status?saveId=${encodeURIComponent(saveId)}`, {
+      const response = await fetchImpl(`${baseUrl}/api/resources/research/save-status?saveId=${encodeURIComponent(input.saveId)}&sessionId=${encodeURIComponent(input.sessionId)}`, {
         method: "GET",
         headers,
       });

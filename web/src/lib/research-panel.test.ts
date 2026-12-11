@@ -272,7 +272,9 @@ describe("幂等保存与断线查回（saveId + verifying）", () => {
     // 第一次：流中断（无终态事件）
     setSaveScript([[{ kind: "validating" }, { kind: "persisting" }]]);
     await session.save();
-    expect(session.snapshot().verifyNotSaved).toBe(true);
+    // 新语义（dot #797②）：查不到≠安全重发——永不宣告，只呈「仍在核对」
+    expect(session.snapshot().verifyStalled).toBe(true);
+    expect(session.snapshot().saveError?.message).toContain("仍在核对");
     // 第二次：正常成功
     setSaveScript([[{ kind: "done", resourceId: "resource_item:r1", embeddingStatus: "disabled" }]]);
     await session.save();
@@ -290,8 +292,8 @@ describe("幂等保存与断线查回（saveId + verifying）", () => {
   test("SSE 中断→核对中→查到行：按已保存收尾、绝不自动重发", async () => {
     const statusCalls: string[] = [];
     const { session, saveCalls, setSaveScript } = makeSession({
-      statusAction: async (saveId) => {
-        statusCalls.push(saveId);
+      statusAction: async (input) => {
+        statusCalls.push(input.saveId);
         return { exists: true, resourceId: "resource_item:saved" };
       },
       verifyBackoffMs: [],
@@ -312,7 +314,7 @@ describe("幂等保存与断线查回（saveId + verifying）", () => {
     expect(statusCalls[0]).toBe((saveCalls[0] as { saveId: string }).saveId);
   });
 
-  test("SSE 中断→查不到行：标记已确认未保存、草稿证据原样保留可安全重试", async () => {
+  test("SSE 中断→查不到行：不到终态只呈「仍在核对」+ 手动入口，草稿证据原样保留（dot #797②）", async () => {
     const { session, setSaveScript } = makeSession({
       statusAction: async () => ({ exists: false }),
       verifyBackoffMs: [],
@@ -321,11 +323,28 @@ describe("幂等保存与断线查回（saveId + verifying）", () => {
     setSaveScript([[{ kind: "persisting" }]]);
     await session.save();
     const snap = session.snapshot();
-    expect(snap.verifyNotSaved).toBe(true);
-    expect(snap.verifyStalled).toBe(false);
+    // 绝不宣告「确认未保存/可安全重发」
+    expect(snap.saveError?.message).toContain("仍在核对");
+    expect(snap.saveError?.message).not.toContain("未保存");
+    expect(snap.verifyStalled).toBe(true);
     expect(snap.evidence.length).toBe(1);
     expect(snap.draft.title).toBe("标题");
     expect(snap.savedResourceIds.length).toBe(0);
+  });
+
+  test("查回收尾复用正常保存路径：关联当前记录（dot #797④）", async () => {
+    const { session, setSaveScript, associationCalls } = makeSession({
+      statusAction: async () => ({ exists: true, resourceId: "resource_item:v1" }),
+      verifyBackoffMs: [],
+    });
+    seedDraft(session);
+    setSaveScript([[{ kind: "persisting" }]]);
+    await session.save();
+    const snap = session.snapshot();
+    expect(snap.savedResourceIds).toContain("resource_item:v1");
+    // 关联动作照常发生——查回收尾与 done 收尾同路径
+    expect(associationCalls).toEqual([{ resourceId: "resource_item:v1", recordId: "ent_item:c1" }]);
+    expect(snap.associatedResourceIds).toContain("resource_item:v1");
   });
 
   test("查询持续失败→停滞保持手动重试；retryVerification 查到后收尾", async () => {

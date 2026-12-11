@@ -39,7 +39,7 @@
   const panel = createResearchPanelSession({
     context: { sessionId, runId, query, resourceType, recordId },
     saveAction: (request, onEvent) => saveClient.save(request, onEvent),
-    statusAction: (saveId) => saveClient.saveStatus(saveId),
+    statusAction: (input) => saveClient.saveStatus(input),
     associationAction: (input) => linkResourceToRecord(getSurreal(), input.resourceId, input.recordId),
     loadAssociationsAction: (selectedRecordId) => listResourcesForRecord(getSurreal(), selectedRecordId),
     unlinkAction: (linkId) => unlinkResourceFromRecord(getSurreal(), linkId),

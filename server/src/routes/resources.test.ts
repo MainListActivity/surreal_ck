@@ -175,8 +175,8 @@ describe("POST /api/resources/research/save", () => {
     };
     const rid = "resource_item:u_" + "a".repeat(64);
     // 本人
-    const own = build(mk([[{ id: rid, creator_subject: "user-123" }]]));
-    const resOwn = await own.request("/api/resources/research/save-status?saveId=editSession-abc123");
+    const own = build(mk([{ id: rid, creator_subject: "user-123" }]));
+    const resOwn = await own.request("/api/resources/research/save-status?saveId=editSession-abc123&sessionId=research_session:s1");
     expect(resOwn.status).toBe(200);
     const bodyOwn = (await resOwn.json()) as { exists: boolean; resourceId?: string };
     expect(bodyOwn.exists).toBe(true);
@@ -184,15 +184,17 @@ describe("POST /api/resources/research/save", () => {
     // 只回存在性与 id——不泄露内容字段
     expect(Object.keys(bodyOwn).sort()).toEqual(["exists", "resourceId"]);
     // 非本人：视同不存在（不泄露他人资源存在性）
-    const other = build(mk([[{ id: rid, creator_subject: "user-999" }]]));
-    const resOther = await other.request("/api/resources/research/save-status?saveId=editSession-abc123");
+    const other = build(mk([{ id: rid, creator_subject: "user-999" }]));
+    const resOther = await other.request("/api/resources/research/save-status?saveId=editSession-abc123&sessionId=research_session:s1");
     expect(((await resOther.json()) as { exists: boolean }).exists).toBe(false);
     // 无行
-    const none = build(mk([[]]));
-    expect(((await (await none.request("/api/resources/research/save-status?saveId=editSession-abc123")).json()) as { exists: boolean }).exists).toBe(false);
-    // 非法 saveId 400
-    const bad = await own.request("/api/resources/research/save-status?saveId=短");
+    const none = build(mk([null]));
+    expect(((await (await none.request("/api/resources/research/save-status?saveId=editSession-abc123&sessionId=research_session:s1")).json()) as { exists: boolean }).exists).toBe(false);
+    // 非法 saveId 400；缺 sessionId 400
+    const bad = await own.request("/api/resources/research/save-status?saveId=短&sessionId=research_session:s1");
     expect(bad.status).toBe(400);
+    const noSession = await own.request("/api/resources/research/save-status?saveId=editSession-abc123");
+    expect(noSession.status).toBe(400);
   });
 
   test("路由注册表只有这一个资源 endpoint：没有通用 CRUD / enqueue / retry / reindex", () => {
