@@ -302,15 +302,19 @@ const STALE_TEST_KIT_EXECUTION = `(execution_until = NONE OR execution_until <= 
 const KEEP_INVITE_FOR_REPAIR = `repair_workspace != NONE OR (${LEGACY_INVITE_RESERVATION})`;
 
 /** 失败行本身是持久清理队列，不依赖调用方再次轮询。 */
-export function purgeFailedTestKitInvitation(deps: TestSubjectReaperDeps, key: string): Promise<boolean> {
+export function purgeFailedTestKitInvitation(deps: TestSubjectReaperDeps, key: string, onDefer?: (reason: string) => void): Promise<boolean> {
   const existing = failedInvitationCleanups.get(key);
   if (existing) return existing;
-  const cleanup = purgeFailedTestKitInvitationOnce(deps, key).finally(() => failedInvitationCleanups.delete(key));
+  const cleanup = purgeFailedTestKitInvitationOnce(deps, key, onDefer).finally(() => failedInvitationCleanups.delete(key));
   failedInvitationCleanups.set(key, cleanup);
   return cleanup;
 }
 
-async function purgeFailedTestKitInvitationOnce(deps: TestSubjectReaperDeps, key: string): Promise<boolean> {
+async function purgeFailedTestKitInvitationOnce(deps: TestSubjectReaperDeps, key: string, onDefer?: (reason: string) => void): Promise<boolean> {
+  const defer = (reason: string): false => {
+    onDefer?.(reason);
+    return false;
+  };
   const db: Queryable = { query: (sql, params) => retryAtomicConflict(() => deps.systemDb.query(sql, params)) };
   const repaired = firstArray(await db.query(
     `UPDATE ops_invitation SET error_code = $repair
@@ -319,7 +323,7 @@ async function purgeFailedTestKitInvitationOnce(deps: TestSubjectReaperDeps, key
      RETURN AFTER;`,
     { key, repair: INVITE_PROVISIONING_REPAIR },
   ));
-  if (repaired.length) return false;
+  if (repaired.length) return defer("awaiting_repair");
   const [row] = firstArray(await db.query(
     `SELECT id, operator_subject, email, idp_user_id, workspace_slug, test_kit_purged_at, test_kit_cancellation_token
      FROM ops_invitation WHERE idempotency_key = $key AND test_kit_managed = true AND status = "failed"
@@ -327,9 +331,9 @@ async function purgeFailedTestKitInvitationOnce(deps: TestSubjectReaperDeps, key
        AND (error_code = NONE OR error_code != $repair) LIMIT 1;`,
     { key, repair: INVITE_PROVISIONING_REPAIR },
   ));
-  if (!row) return false;
+  if (!row) return defer("no_eligible_row");
   if (row.test_kit_purged_at) return true;
-  if (!deps.cancelIdpProvision || typeof row.test_kit_cancellation_token !== "string") return false;
+  if (!deps.cancelIdpProvision || typeof row.test_kit_cancellation_token !== "string") return defer("missing_cancellation_token");
   if (typeof row.idp_user_id === "string") {
     const subject = row.idp_user_id;
     const origin = `test-kit:${String(row.operator_subject)}`;
@@ -337,7 +341,7 @@ async function purgeFailedTestKitInvitationOnce(deps: TestSubjectReaperDeps, key
       `SELECT id, slug FROM workspace WHERE owner_subject = $subject;`,
       { subject },
     ));
-    if (workspaces.some((workspace) => workspace.slug !== row.workspace_slug)) return false;
+    if (workspaces.some((workspace) => workspace.slug !== row.workspace_slug)) return defer("foreign_workspace_present");
 
     // 只使用本行持久化的 IdP id；不按邮箱认领，不能覆盖已有主体归属。
     await db.query(
@@ -349,13 +353,13 @@ async function purgeFailedTestKitInvitationOnce(deps: TestSubjectReaperDeps, key
       `SELECT origin, email FROM test_subject WHERE subject = $subject LIMIT 1;`,
       { subject },
     ));
-    if (registered?.origin !== origin || registered.email !== row.email) return false;
+    if (registered?.origin !== origin || registered.email !== row.email) return defer("test_subject_mismatch");
     const cleanupDeps = {
       ...deps,
       systemDb: db,
     };
     for (const workspace of workspaces) {
-      if (await purgeTestWorkspace(cleanupDeps, String(workspace.id)) !== "purged") return false;
+      if (await purgeTestWorkspace(cleanupDeps, String(workspace.id)) !== "purged") return defer("workspace_purge_incomplete");
     }
     await purgeTestSubject(cleanupDeps, subject);
   }
@@ -369,8 +373,14 @@ async function purgeFailedTestKitInvitationOnce(deps: TestSubjectReaperDeps, key
   return true;
 }
 
+// 每分钟的失败开通清理心跳里，同一批卡住行每轮重复打 deferred 是纯噪声
+// （生产实证 140 行/天，几乎全是同一少量行重复）；改为只在集合变化时打一行，
+// 并带上每行的卡住原因——持续卡住这一信号本身不丢。
+let lastDeferredCleanupKeys: string | undefined;
+
 export async function runFailedTestKitInvitationReaper(deps: TestSubjectReaperDeps): Promise<void> {
   const log = deps.log ?? defaultLog;
+  const deferredRows: { key: string; reason: string }[] = [];
   const stale = new DateTime(new Date((deps.now?.() ?? new Date()).getTime() - TEST_KIT_STALE_MS));
   const query: Queryable["query"] = (sql, params) => retryAtomicConflict(() => deps.systemDb.query(sql, params));
   const pending = firstArray(await query(
@@ -408,13 +418,28 @@ export async function runFailedTestKitInvitationReaper(deps: TestSubjectReaperDe
         ));
         if (!updated.length) continue;
       }
-      if (!await purgeFailedTestKitInvitation(deps, key)) {
-        log("test_kit.cleanup_deferred", {});
+      const cleaned = await purgeFailedTestKitInvitation(deps, key, (reason) => {
+        deferredRows.push({ key, reason });
+      });
+      // 未带原因回调的 false（老路径兜底）也按 unknown 归集。
+      if (!cleaned && !deferredRows.some((row) => row.key === key)) {
+        deferredRows.push({ key, reason: "unknown" });
       }
     } catch {
       log("test_kit.cleanup_failed", {});
     }
   }
+  const signature = deferredRows.map((row) => `${row.key}:${row.reason}`).sort().join(",");
+  if (deferredRows.length > 0 && signature !== lastDeferredCleanupKeys) {
+    log("test_kit.cleanup_deferred", {
+      count: deferredRows.length,
+      rows: deferredRows.slice(0, 5),
+    });
+  }
+  if (deferredRows.length === 0 && lastDeferredCleanupKeys !== undefined) {
+    log("test_kit.cleanup_resolved", {});
+  }
+  lastDeferredCleanupKeys = deferredRows.length > 0 ? signature : undefined;
 }
 
 /** 一轮清理：到期 workspace → 到期 test_subject。返回处理统计。 */

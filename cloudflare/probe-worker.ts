@@ -254,7 +254,7 @@ async function checkAppAsset(): Promise<CheckResult> {
   });
 }
 
-function checkWss(url: string): Promise<CheckResult> {
+export function checkWss(url: string): Promise<CheckResult> {
   return timed("surreal-wss", async () => {
     await new Promise<void>((resolve, reject) => {
       let settled = false;
@@ -265,7 +265,10 @@ function checkWss(url: string): Promise<CheckResult> {
         }
       }, WSS_TIMEOUT_MS);
       try {
-        const ws = new WebSocket(url);
+        // 必须带子协议：fork 服务端对无 sec-websocket-protocol 的升级连打三条
+        // deprecation warn（本拨测每分钟一轮即 4320 行/天噪声）；拨测只验证握手，
+        // 声明 cbor 与真实客户端一致，不改变探测语义。
+        const ws = new WebSocket(url, "cbor");
         try {
           // Cloudflare Workers 出站 WebSocket 需要显式 accept。
           (ws as unknown as { accept?: () => void }).accept?.();
