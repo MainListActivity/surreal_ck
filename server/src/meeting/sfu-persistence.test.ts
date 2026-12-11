@@ -32,8 +32,17 @@ const actor = (overrides: Partial<SfuActor> = {}): SfuActor => ({
   workspace: "workspace1", subject: "host", name: "主持人", expiresAt: Date.now() + 300_000, ...overrides,
 });
 
-/** v2 控制面身份：按房 HMAC 派生的密钥主体，生产上只有读库验证后的 v2 层持有。 */
-const controller = (overrides: Partial<SfuActor> = {}): SfuActor => actor({ subject: "v2-controller:testdigest", ...overrides });
+/** v2 控制面身份：绑定到具体会议房间（内嵌 v2 房间号 + HMAC 摘要），生产上只有读库验证后的 v2 层持有。 */
+const controllerSubject = `v2-controller:${"ab".repeat(32)}:testdigest`;
+const controller = (overrides: Partial<SfuActor> = {}): SfuActor => actor({ subject: controllerSubject, ...overrides });
+
+/** 测试用数据库验证链：模拟 v2 层按库内会议记录核对——只认正确的绑定身份。 */
+const testVerifier = async (_workspace: string, _roomId: string, subject: string) => subject === controllerSubject;
+
+function withVerifier(service: PrivateMeetingSfu): PrivateMeetingSfu {
+  service.setControllerVerifier(testVerifier);
+  return service;
+}
 
 /** 把 create() 建的房标记为 bridged（等价 createPromoted 的房壳属性），免起录制依赖。 */
 function markBridged(service: PrivateMeetingSfu, roomId: string) {
@@ -56,7 +65,7 @@ test("桥接只读：变更类操作一律 503，信令与续租可服务", asyn
   const dir = await stateDir();
   const store = new SfuStateStore(dir);
   const upstream: Upstream = { rooms: [], deleted: [] };
-  const writable = new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store);
+  const writable = withVerifier(new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store));
   const host = actor();
   const room = await writable.create(host, 4);
   markBridged(writable, room.id);
@@ -65,8 +74,8 @@ test("桥接只读：变更类操作一律 503，信令与续租可服务", asyn
   writable.close();
 
   // 桥接进程：同一目录只读收养，模拟发布切换期的短暂并存副本。
-  const bridge = new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined,
-    new SfuStateStore(dir, true));
+  const bridge = withVerifier(new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined,
+    new SfuStateStore(dir, true)));
   await bridge.whenReady();
   for (const mutate of [
     () => bridge.create(host, 4),
@@ -120,7 +129,7 @@ test("重启收养：房壳恢复、参与者不复活，权威链重建后信�
   const dir = await stateDir();
   const store = new SfuStateStore(dir);
   const upstream: Upstream = { rooms: [], deleted: [] };
-  const first = new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store);
+  const first = withVerifier(new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store));
   const host = actor();
   const room = await first.create(host, 4);
   markBridged(first, room.id);
@@ -131,7 +140,7 @@ test("重启收养：房壳恢复、参与者不复活，权威链重建后信�
   first.close();
 
   // 模拟进程重启：上游房间仍在（departureTimeout 内），新实例按快照收养房壳。
-  const second = new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store);
+  const second = withVerifier(new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store));
   await second.whenReady();
   // 旧票不复活：内存租约不随快照恢复，重进必须重新取票。
   expect(await second.authorizeSignal(grant.token)).toBeUndefined();
@@ -200,13 +209,13 @@ test("收养的管理房重接线前准入 503、attachRoster 后恢复", async 
   const dir = await stateDir();
   const store = new SfuStateStore(dir);
   const upstream: Upstream = { rooms: [], deleted: [] };
-  const first = new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store);
+  const first = withVerifier(new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store));
   const host = actor({ subject: "roster-host", workspaceAdmin: true });
   const room = await first.startRoster(host, 2, undefined, undefined, undefined, "meeting-1");
   await store.flush();
   first.close();
 
-  const second = new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store);
+  const second = withVerifier(new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store));
   await second.whenReady();
   expect(second.adoptedManagedRooms()).toEqual([{ workspace: "workspace1", roomId: room.id, meetingId: "meeting-1" }]);
   await expect(second.credentials(host, room.id)).rejects.toMatchObject({ status: 503 });
@@ -241,7 +250,7 @@ test("参与者不落盘：收养空壳，重进须按权威链重建内存项",
   const dir = await stateDir();
   const store = new SfuStateStore(dir);
   const upstream: Upstream = { rooms: [], deleted: [] };
-  const first = new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store);
+  const first = withVerifier(new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store));
   const host = actor();
   const room = await first.create(host, 4);
   markBridged(first, room.id);
@@ -260,7 +269,7 @@ test("参与者不落盘：收养空壳，重进须按权威链重建内存项",
   expect(JSON.stringify(raw)).not.toContain("leaseUntil");
   expect(JSON.stringify(raw)).not.toContain("role");
 
-  const second = new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store);
+  const second = withVerifier(new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store));
   await second.whenReady();
   // 内存项未重建前：speaker 直取凭证被拒——权威链（v2 media_credentials 会先 invite）尚未背书。
   await expect(second.credentials(guest, room.id)).rejects.toMatchObject({ status: 403 });
@@ -285,7 +294,7 @@ test("快照结构完整校验：字段畸形即按没有处理且拒绝删房",
     const dir = await stateDir();
     const store = new SfuStateStore(dir);
     const upstream: Upstream = { rooms: [], deleted: [] };
-    const first = new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store);
+    const first = withVerifier(new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store));
     await first.create(actor(), 2);
     await store.flush();
     first.close();
@@ -351,14 +360,14 @@ test("名册管理房重接线前 authorizeSignal 拒签，重建内存项并重
   const dir = await stateDir();
   const store = new SfuStateStore(dir);
   const upstream: Upstream = { rooms: [], deleted: [] };
-  const first = new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store);
+  const first = withVerifier(new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store));
   const host = actor({ subject: "roster-host", workspaceAdmin: true });
   const room = await first.startRoster(host, 2, undefined, undefined, undefined, "meeting-1");
   await first.credentials(host, room.id);
   await store.flush();
   first.close();
 
-  const second = new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store);
+  const second = withVerifier(new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store));
   await second.whenReady();
   // 重接线前准入 503 可重试（needsRewire），绝不误答 403 也不放行。
   await expect(second.credentials(host, room.id)).rejects.toMatchObject({ status: 503 });
@@ -367,4 +376,107 @@ test("名册管理房重接线前 authorizeSignal 拒签，重建内存项并重
   const renewed = await second.credentials(host, room.id);
   expect(await second.authorizeSignal(renewed.token)).toBeDefined();
   second.close();
+});
+
+test("未知活房：本地无内存态但上游活着一律 503 可重试，永不封存；上游明确死亡才按散房判", async () => {
+  const dir = await stateDir();
+  const store = new SfuStateStore(dir);
+  // 上游有一个快照毫无记录的房间（快照过期/丢失场景）。
+  const orphanId = "11111111-1111-1111-1111-111111111111";
+  const upstream: Upstream = { rooms: [`ck-meeting-${orphanId}`], deleted: [] };
+  const calls: { closed: number } = { closed: 0 };
+  const startDaily = async () => ({
+    append: async () => {}, close: async () => { calls.closed++; },
+    canStop: async () => true, stop: async () => {}, resume: () => {},
+  });
+  const service = withVerifier(new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, startDaily as never, undefined, store));
+  await service.whenReady();
+  const host = actor();
+  // 准入一律 503 而非 403：状态未知时误答 403 会终结客户端重连。
+  await expect(service.credentials(host, orphanId)).rejects.toMatchObject({ status: 503 });
+  await expect(service.invite(controller(), orphanId, "x", "speaker")).rejects.toMatchObject({ status: 503 });
+  // 永不封存、永不删房。
+  expect(calls.closed).toBe(0);
+  expect(upstream.deleted).toEqual([]);
+  // 负例：从未存在过的房间仍是普通 403。
+  await expect(service.credentials(host, "22222222-2222-2222-2222-222222222222")).rejects.toMatchObject({ status: 403 });
+
+  // 上游明确确认房间不存在（listRooms 成功且不再含）后：复查判死，准入回到 403 终态。
+  upstream.rooms = [];
+  const internal = service as unknown as { revalidateUnknown(): Promise<void> };
+  await internal.revalidateUnknown();
+  await expect(service.credentials(host, orphanId)).rejects.toMatchObject({ status: 403 });
+  expect(calls.closed).toBe(0);
+  service.close();
+});
+
+test("未知活房的信令准入：返回 unavailable 而非拒绝；确认死亡后恢复终态拒绝", async () => {
+  const dir = await stateDir();
+  const store = new SfuStateStore(dir);
+  const upstream: Upstream = { rooms: [], deleted: [] };
+  const first = withVerifier(new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store));
+  const host = actor();
+  const room = await first.create(host, 4);
+  const grant = await first.credentials(host, room.id);
+  first.close();
+  // 快照丢失（模拟快照文件损坏被按没有处理）但上游房间仍在。
+  const { rm } = await import("node:fs/promises");
+  await rm(join(dir, "sfu-state.json"), { force: true });
+  const second = withVerifier(new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store));
+  await second.whenReady();
+  expect(await second.authorizeSignal(grant.token)).toBe("unavailable");
+  // 负例：从未存在过的房间信令票据是真实拒绝（undefined → 403 终态）。
+  const other = withVerifier(new PrivateMeetingSfu(config, adminFor({ rooms: [], deleted: [] }), Date.now, undefined, undefined, undefined, new SfuStateStore(await stateDir())));
+  await other.whenReady();
+  expect(await other.authorizeSignal(grant.token)).toBeUndefined();
+  second.close();
+  other.close();
+});
+
+test("控制身份绑定到具体房间：验证通过才缓存，A 房身份在 B 房无效，验证失败不绑定", async () => {
+  const dir = await stateDir();
+  const store = new SfuStateStore(dir);
+  const upstream: Upstream = { rooms: [], deleted: [] };
+  const service = new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store);
+  // 数据库验证链只认 roomA 的绑定身份——模拟 v2 层按库内会议记录核对媒体房间。
+  const roomASubject = controllerSubject;
+  service.setControllerVerifier(async (_w, roomId, subject) => subject === roomASubject && roomId === roomA);
+  const host = actor();
+  const roomA = (await service.create(host, 2)).id;
+  const roomB = (await service.create(host, 2)).id;
+  markBridged(service, roomA);
+  markBridged(service, roomB);
+  // 正确房间 + 正确身份：验证通过并缓存，invite 成功。
+  await service.invite(controller(), roomA, "speaker", "speaker");
+  // 同一身份用在 B 房：验证链拒绝（库内记录的媒体房间不符），invite 403。
+  await expect(service.invite(controller(), roomB, "speaker", "speaker")).rejects.toMatchObject({ status: 403 });
+  // 前缀相同但摘要/房间伪造的身份：验证失败不绑定，绝不按前缀放行。
+  const forged = actor({ subject: `v2-controller:${"ff".repeat(32)}:forged` });
+  await expect(service.invite(forged, roomA, "speaker", "speaker")).rejects.toMatchObject({ status: 403 });
+  // 负例：无验证链（未接线）时空快照新实例面对的是未知活房——一律 503 可重试，
+  // 绝不按前缀放行、也绝不误答 403 终结重连。
+  const noVerifier = new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, new SfuStateStore(await stateDir()));
+  await noVerifier.whenReady();
+  await expect(noVerifier.invite(controller(), roomA, "speaker", "speaker")).rejects.toMatchObject({ status: 503 });
+  service.close();
+  noVerifier.close();
+});
+
+test("建房时绑定创建者控制身份：createPromoted 的房控制操作无需再次验证", async () => {
+  const dir = await stateDir();
+  const store = new SfuStateStore(dir);
+  const upstream: Upstream = { rooms: [], deleted: [] };
+  const daily = async () => ({
+    append: async () => {}, close: async () => {}, canStop: async () => true, stop: async () => {}, resume: () => {},
+  });
+  const recordTrack = async () => "ok" as const;
+  const admins = { ...adminFor(upstream), listParticipants: async () => [], updateRoomMetadata: async () => {} };
+  const service = new PrivateMeetingSfu(config, admins as never, Date.now, recordTrack as never, daily as never, undefined, store);
+  // 未注册验证链：建房绑定仍应自足——创建者即控制面。
+  const room = await service.createPromoted(controller(), 4);
+  await service.invite(controller(), room.id, "speaker", "speaker");
+  // 负例：同前缀不同 digest 的身份不是创建者，控制操作拒绝。
+  const other = actor({ subject: `v2-controller:${"cd".repeat(32)}:other` });
+  await expect(service.invite(other, room.id, "speaker", "speaker")).rejects.toMatchObject({ status: 403 });
+  service.close();
 });

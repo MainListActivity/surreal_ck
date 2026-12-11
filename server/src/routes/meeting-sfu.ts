@@ -15,6 +15,7 @@ import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
 import { TranscriptionQuotaLookupError, type HostedTranscriptionQuota } from "../meeting/hosted-transcription-quota";
 import { UNNAMED_PARTICIPANT } from "../meeting/minutes";
+import { bridgeReadonlyGate } from "../meeting/bridge-gate";
 import { isSfuRoomId, PrivateMeetingSfu, type SfuActor, type SignalLease, type TranscriptStreamLease } from "../meeting/sfu";
 import { SfuStateStore } from "../meeting/sfu-persistence";
 import {
@@ -267,6 +268,7 @@ export function createMeetingSfuRoutes({
     if (!token) return c.text("Forbidden", 403);
     const lease = await sfu.authorizeSignal(token);
     if (!lease) return c.text("Forbidden", 403);
+    if (lease === "unavailable") return c.text("Not available", 503);
     const target = new URL(c.req.path.endsWith("/validate") ? "/rtc/validate" : "/rtc", resolved.privateUrl);
     target.searchParams.set("access_token", token);
     for (const name of signalParams) {
@@ -277,7 +279,12 @@ export function createMeetingSfuRoutes({
     await next();
   };
 
+  // 桥接期统一闸：控制类写（建房/邀请/踢人/结束/录制启停/转写开关/停发）在路由层、
+  // 任何副作用之前一律 503 可重试；只放行信令、续租取票（credentials、转写票据）与只读。
+  const allowWhileReadonly = (method: string, path: string) => method === "POST"
+    && new RegExp(`^${apiPath}/rooms/[0-9a-f-]{36}/(?:credentials|transcription/ticket)$`, "u").test(path);
   return new Hono<AppBindings>()
+    .use(`${apiPath}/*`, bridgeReadonlyGate(() => sfu?.isReadonly === true, allowWhileReadonly))
     .post(
       webhookPath,
       (c, next) => c.req.header("x-edge-proxy-secret") === undefined ? next() : c.body(null, 404),
@@ -313,12 +320,12 @@ export function createMeetingSfuRoutes({
       }
       return c.json(await requireSfu().create(actors.get(c.req.raw)!, options.seats), 201);
     })
-    .get(`${apiPath}/rooms/:roomId/participants`, requireUser(), authenticate, (c) =>
-      c.json(requireSfu().participants(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")))))
+    .get(`${apiPath}/rooms/:roomId/participants`, requireUser(), authenticate, async (c) =>
+      c.json(await requireSfu().participants(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")))))
     .post(`${apiPath}/rooms/:roomId/participants`, requireUser(), authenticate, async (c) => {
       const actor = actors.get(c.req.raw)!;
       const roomId = requireRoomId(c.req.param("roomId"));
-      requireSfu().participants(actor, roomId);
+      await requireSfu().participants(actor, roomId);
       const input = validate(invitation, await c.req.json().catch(() => null));
       const result = await workspaceScope.resolveCollaborationScope({ subject: input.subject, dbName: actor.workspace });
       if (result.kind !== "participant" || result.scope.db !== actor.workspace) {
@@ -326,8 +333,8 @@ export function createMeetingSfuRoutes({
       }
       return c.json(await requireSfu().invite(actor, roomId, input.subject, input.role), 201);
     })
-    .get(`${apiPath}/rooms/:roomId/recording`, requireUser(), authenticate, (c) =>
-      c.json(requireSfu().recordingState(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")))))
+    .get(`${apiPath}/rooms/:roomId/recording`, requireUser(), authenticate, async (c) =>
+      c.json(await requireSfu().recordingState(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")))))
     .post(`${apiPath}/rooms/:roomId/recording`, requireUser(), authenticate, async (c) =>
       c.json(await requireSfu().startDailyRecording(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")))))
     .delete(`${apiPath}/rooms/:roomId/recording`, requireUser(), authenticate, async (c) =>

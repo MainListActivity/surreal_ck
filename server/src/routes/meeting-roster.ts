@@ -8,6 +8,7 @@ import { z } from "zod";
 import { createCallerSession } from "../ai/caller-session";
 import { env } from "../env";
 import type { AppBindings } from "../hono-types";
+import { bridgeReadonlyGate } from "../meeting/bridge-gate";
 import { HttpError } from "../http-error";
 import {
   MAX_ROSTER_BATCH, rosterDenied, RosterMeetingService, warnRosterVerifyRejected,
@@ -253,6 +254,9 @@ export function createMeetingRosterRoutes(options: Options) {
     }).join("\r\n") + "\r\n");
   };
 
+  // 桥接期统一闸：名册会议控制写（准入/拒绝/撤权/结束/录制存证操作/主持操作）
+  // 在路由层、任何副作用之前一律 503 可重试；只放行信令流（stream-token）与只读。
+  app.use("*", bridgeReadonlyGate(() => service.mediaReadonly, (method, path) => method === "POST" && path.endsWith("/stream-token")));
   app.use(publicPath + "/*", headers);
   const verifySource = (c: Context<AppBindings>) =>
     options.sourceIp?.(c) ?? (protection.enabled ? publicClientIp(c) : clientIp(c, proxy));

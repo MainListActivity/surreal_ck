@@ -74,6 +74,8 @@ type Room = MeetingSfuRoom & {
   publishedTracks: Map<string, { at: number; payload: Parameters<RoomRecording["append"]>[3] }>;
   locked: boolean;
   focus: RosterMeetingFocus;
+  /** bridged 房的控制者身份：建房时绑定创建者，重启收养后由数据库会议记录验证重建。仅内存，不落盘。 */
+  controller?: string;
   nextHand: number;
   participants: Map<string, SfuParticipant>;
   bySubject: Map<string, SfuParticipant>;
@@ -119,9 +121,9 @@ export const rosterRoomLocked = () => new HttpError(423, "meeting-roster-locked"
 
 function canHost(room: Room, actor: SfuActor): boolean {
   if (room.managed) return actor.workspaceAdmin === true && !actor.subject.startsWith(ROSTER_SUBJECT_PREFIX);
-  // 授权不读房壳 host——它来自快照，只是恢复索引。bridged 房的控制操作只认 v2 控制面身份：
-  // 该身份是按房 HMAC 派生的密钥，持有即证明调用方是经过库内验证的 v2 层（数据库真相）。
-  if (room.bridged) return actor.subject.startsWith("v2-controller:");
+  // bridged 房的控制身份绑定到具体房间：精确匹配建房时记录或经数据库会议记录
+  // 验证后缓存的控制者身份——不按前缀判，A 房的控制面身份在 B 房无效。
+  if (room.bridged) return room.controller !== undefined && actor.subject === room.controller;
   // 独立房（非 v2 链）重启后无库内记录可判：收养房的 host 授权一律不恢复，
   // 只有本次连续运行期内存中建的房按创建时身份判。
   return room.adopted !== true && room.host === actor.subject;
@@ -151,8 +153,15 @@ export function isSfuRoomId(id: string): boolean {
   return /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(id);
 }
 
+export type ControllerVerifier = (workspace: string, roomId: string, subject: string) => Promise<boolean>;
+
 export class PrivateMeetingSfu {
   private readonly rooms = new Map<string, Room>();
+  /** 上游确认存活但本地无内存态的房间：快照缺失、收养失败或已过期。
+   * 准入对它们一律 503 可重试——永不误答 403、永不按散房封存；
+   * 只有上游明确确认房间不存在（listRooms 成功且不含）才移出并补封存。 */
+  private readonly unknownAlive = new Map<string, PersistedSfuRoom | undefined>();
+  private controllerVerifier?: ControllerVerifier;
   private readonly closedRecordings = new Map<string, ClosedRecording>();
   private readonly rosterPresence = new Map<string, Presence>();
   private readonly rosterEvents = new Map<string, RosterSfuEvent[]>();
@@ -221,6 +230,23 @@ export class PrivateMeetingSfu {
 
   setRosterEventSink(sink: RosterEventSink): void {
     this.rosterSink = sink;
+  }
+
+  /** 注册 bridged 房控制身份的数据库验证链（由 v2 控制面接线）。 */
+  setControllerVerifier(verifier: ControllerVerifier): void {
+    this.controllerVerifier = verifier;
+  }
+
+  /**
+   * bridged 房的控制身份延迟绑定：建房时绑定创建者；重启收养后首次控制调用时
+   * 经数据库会议记录验证——验过才缓存进内存，此后按精确匹配。验证不了不绑定，
+   * 调用方自然 denied/503，绝不按前缀放行。
+   */
+  private async bindController(actor: SfuActor, roomId: string): Promise<void> {
+    const room = this.rooms.get(roomId);
+    if (!room?.bridged || room.controller !== undefined || !this.controllerVerifier) return;
+    const verified = await this.controllerVerifier(room.workspace, roomId, actor.subject).catch(() => false);
+    if (verified && this.rooms.get(roomId) === room) room.controller = actor.subject;
   }
 
   setTranscribeRouter(router: TranscribeRouter | undefined): void {
@@ -513,19 +539,21 @@ export class PrivateMeetingSfu {
     if (snapshot) {
       for (const record of snapshot.rooms) {
         const alive = upstreamNames.has(ROOM_PREFIX + record.id);
-        let adoptionFailed = false;
         if (alive && record.expiresAt > now) {
           await this.adoptRoom(record).catch((error) => {
             // LiveKit 已确认活房但收养失败是未知，不是散房：不得封存、不得关录制，
-            // 房间留在内存外——准入经 access() 自然 503 拒绝而非误答，待人工或重启再判。
-            adoptionFailed = true;
+            // 房间留在内存外——准入经 access() 一律 503 可重试而非误答 403。
             console.error("[meeting-sfu] 收养活房失败，状态未知：不封存不关录制，准入拒绝", {
               roomId: record.id, errorName: error instanceof Error ? error.name : typeof error,
             });
           });
         }
-        if (!adoptionFailed && !this.rooms.has(record.id) && record.recording && !record.recordingStopped) {
-          // 房间在上游已散（确认死亡）：此前录制从未封口，补做封存入队。
+        if (alive && !this.rooms.has(record.id)) {
+          // 活房未能收养（含已过期但仍存活）：未知，只等上游明确死亡再判。
+          this.unknownAlive.set(record.id, record);
+        }
+        if (!alive && record.recording && !record.recordingStopped) {
+          // 上游明确确认房间不存在：此前录制从未封口，补做封存入队。
           await this.sealOrphanedRecording(record).catch(() => {
             console.error("[meeting-sfu] 孤儿录制封存入队失败", { roomId: record.id });
           });
@@ -544,6 +572,11 @@ export class PrivateMeetingSfu {
           ...(record.active ? { active: record.active } : {}),
         });
       }
+    }
+    // 快照缺失但上游存活的房间同样是未知：准入 503 可重试，永不误答 403、永不封存。
+    for (const upstreamRoom of upstreamRooms) {
+      const id = upstreamRoom.name.slice(ROOM_PREFIX.length);
+      if (!this.rooms.has(id) && !this.unknownAlive.has(id)) this.unknownAlive.set(id, undefined);
     }
     // 恢复方绝不删除上游房间：快照缺失/损坏/不可读都是「未知」，
     // 而即使快照健康，空房也由 emptyTimeout 2h 自然回收——主动删除没有任何收益，
@@ -710,6 +743,7 @@ export class PrivateMeetingSfu {
 
   private async sweep(): Promise<void> {
     const now = this.now();
+    if (this.unknownAlive.size) await this.revalidateUnknown();
     for (const [identity, presence] of this.rosterPresence) {
       if (presence.retiredAt !== undefined && presence.retiredAt + WEBHOOK_GRACE_MS <= now) this.rosterPresence.delete(identity);
     }
@@ -729,6 +763,27 @@ export class PrivateMeetingSfu {
         }
       }));
     }));
+  }
+
+  /** 上游复查未知活房：明确死亡才移出（有快照录制记录的补封存），仍存活保持 503 拒绝。
+   * 查询失败与「上游无房」必须区分：失败一律保守不移出。 */
+  private async revalidateUnknown(): Promise<void> {
+    let names: Set<string>;
+    try {
+      names = new Set((await this.admin.listRooms()).filter((room) => room.name.startsWith(ROOM_PREFIX)).map((room) => room.name));
+    } catch {
+      return;
+    }
+    for (const [id, record] of [...this.unknownAlive]) {
+      if (this.rooms.has(id)) { this.unknownAlive.delete(id); continue; }
+      if (names.has(ROOM_PREFIX + id)) continue;
+      this.unknownAlive.delete(id);
+      if (record?.recording && !record.recordingStopped) {
+        await this.sealOrphanedRecording(record).catch(() => {
+          console.error("[meeting-sfu] 未知房确认死亡后封存入队失败", { roomId: id });
+        });
+      }
+    }
   }
 
   get maxSeats(): number { return this.config.maxSeats; }
@@ -760,6 +815,7 @@ export class PrivateMeetingSfu {
   releasePromoted(actor: SfuActor, roomId: string, identity: string) {
     this.assertMutable();
     return this.serial(async () => {
+      await this.bindController(actor, roomId);
       const room = this.access(actor, roomId, true), person = room.participants.get(identity);
       if (!room.bridged || !person || person.role === "host") throw denied();
       person.revoked = true; person.leaseUntil = 0;
@@ -787,6 +843,8 @@ export class PrivateMeetingSfu {
         id, seats, topology: "sfu", workspace: actor.workspace, host: actor.subject,
         expiresAt: Math.min(endsAt, this.now() + SFU_ROOM_TTL_MS), closing: false, managed, bridged, onRosterChange, locked: false, focus: "auto",
         ...(meetingId ? { meetingId } : {}),
+        // bridged 房创建者即控制面：建房时绑定精确身份，此后控制操作按房间逐一对上。
+        ...(bridged ? { controller: actor.subject } : {}),
         nextHand: 0, participants: new Map(), bySubject: new Map(), recording, recordingWrites: new Set(), publishedTracks: new Map(),
       };
       if (!bridged) this.addParticipant(room, actor.subject, actor.name, "host");
@@ -820,6 +878,8 @@ export class PrivateMeetingSfu {
     if (!this.ready) throw unavailable();
     const room = this.rooms.get(roomId);
     if (actor.expiresAt <= this.now()) throw expired();
+    // 本地无该房间但上游活着：状态未知——一律 503 可重试，永不误答 403 终结客户端重连。
+    if (!room && this.unknownAlive.has(roomId)) throw unavailable();
     if (!room || room.closing || room.expiresAt <= this.now() || room.workspace !== actor.workspace
       || (host && !canHost(room, actor))) throw denied();
     // 名册服务重接线完成前，录制/同意状态未恢复，准入一律按暂不可用退避，绝不放行无同意入会。
@@ -831,6 +891,7 @@ export class PrivateMeetingSfu {
     // 桥接期可用：会员资格由上游（v2 库内状态）判定，此处只是内存簿记，
     // 重试即可重建，不确认任何会丢的持久状态。
     return this.serial(async () => {
+      await this.bindController(actor, roomId);
       const room = this.access(actor, roomId, true);
       if (room.managed !== (role === "cohost") || (room.managed && subject.startsWith(ROSTER_SUBJECT_PREFIX))) throw denied();
       const existing = room.bySubject.get(subject);
@@ -839,20 +900,23 @@ export class PrivateMeetingSfu {
     });
   }
 
-  participants(actor: SfuActor, roomId: string) {
+  async participants(actor: SfuActor, roomId: string) {
+    await this.bindController(actor, roomId);
     const room = this.access(actor, roomId, true);
     return [...room.participants.values()].map(participantView);
   }
 
-  recording(actor: SfuActor, roomId: string): boolean {
+  async recording(actor: SfuActor, roomId: string): Promise<boolean> {
+    await this.bindController(actor, roomId);
     const room = this.access(actor, roomId);
     if (!room.bySubject.has(actor.subject) && !((room.managed || room.bridged) && canHost(room, actor))) throw denied();
     return Boolean(room.recording);
   }
 
-  recordingState(actor: SfuActor, roomId: string) {
+  async recordingState(actor: SfuActor, roomId: string) {
+    await this.bindController(actor, roomId);
     const room = this.access(actor, roomId);
-    const recording = this.recording(actor, roomId);
+    const recording = await this.recording(actor, roomId);
     return { recording, consentRequired: recording && (room.managed || !room.bySubject.get(actor.subject)?.recordingConsent),
       ...(room.recordingInterrupted ? { interrupted: true } : {}),
       ...(room.dailyRecording && !recording ? { stopped: true } : {}),
@@ -1021,9 +1085,11 @@ export class PrivateMeetingSfu {
   }
 
   async credentials(actor: SfuActor, roomId: string, consent = false): Promise<MeetingSfuCredentials> {
+    await this.bindController(actor, roomId);
     const candidate = this.access(actor, roomId);
     if (candidate.bySubject.has(actor.subject) || (candidate.managed && canHost(candidate, actor))) await this.probeRecording(candidate);
     return this.serial(async () => {
+      await this.bindController(actor, roomId);
       const room = this.access(actor, roomId);
       let participant = room.bySubject.get(actor.subject);
       if (participant?.externalSession) throw denied();
@@ -1265,6 +1331,7 @@ export class PrivateMeetingSfu {
   end(actor: SfuActor, roomId: string) {
     this.assertMutable();
     return this.serial(async () => {
+      await this.bindController(actor, roomId);
       const room = this.rooms.get(roomId);
       if (room?.managed) throw denied();
       if (room?.closing && room.workspace === actor.workspace && room.host === actor.subject && actor.expiresAt > this.now()) {
@@ -1276,10 +1343,11 @@ export class PrivateMeetingSfu {
     });
   }
 
-  async authorizeSignal(token: string): Promise<SignalLease | undefined> {
+  /** 返回值三态：lease 放行；undefined 真实拒绝（403 终态）；"unavailable" 状态未知（503 可重试）。 */
+  async authorizeSignal(token: string): Promise<SignalLease | "unavailable" | undefined> {
     // 重连是恢复的关键路径：若启动恢复失败，信令准入主动触发重试而非静止等待。
     await this.ensureInitialize().catch(() => undefined);
-    if (!this.ready) return;
+    if (!this.ready) return "unavailable";
     try {
       const { payload } = await jwtVerify(token, this.verifyKey, {
         algorithms: ["HS256"], issuer: this.config.key, requiredClaims: ["sub", "exp"], currentDate: new Date(this.now()),
@@ -1287,6 +1355,8 @@ export class PrivateMeetingSfu {
       const grant = payload.video as VideoGrant | undefined;
       if (grant?.roomJoin !== true || !grant.room?.startsWith(ROOM_PREFIX) || !payload.sub) return;
       const roomId = grant.room.slice(ROOM_PREFIX.length);
+      // 本地无该房间但上游活着：信令准入同样按未知处理——503 让客户端退避重试，绝不误答 403 终结重连。
+      if (!this.rooms.has(roomId) && this.unknownAlive.has(roomId)) return "unavailable";
       const participant = this.rooms.get(roomId)?.participants.get(payload.sub);
       const lease: SignalLease = {
         roomId,

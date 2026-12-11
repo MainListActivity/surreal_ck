@@ -299,7 +299,7 @@ test.each([
     const room = await service.create(actor, 2);
     service.setTranscribing(actor, room.id, true);
     const { ticket } = service.issueTranscriptTicket(actor, room.id);
-    const speaker = service.participants(actor, room.id).find((person) => person.role === "host")!;
+    const speaker = (await service.participants(actor, room.id)).find((person) => person.role === "host")!;
     const client = websocketProbe(server.url, `/api/meeting/sfu/transcription/stream?ticket=${ticket}`);
     await new Promise((resolve) => client.socket.addEventListener("open", resolve, { once: true }));
     client.socket.send(JSON.stringify({ t: "speaker", i: 3, id: speaker.id }));
@@ -347,7 +347,7 @@ test("到达转录出口时过期的帧重新查验，停权后队列中的帧�
     const room = await service.create(actor, 2);
     service.setTranscribing(actor, room.id, true);
     const { ticket } = service.issueTranscriptTicket(actor, room.id);
-    const speaker = service.participants(actor, room.id).find(person => person.role === "host")!;
+    const speaker = (await service.participants(actor, room.id)).find(person => person.role === "host")!;
     const client = websocketProbe(server.url, `/api/meeting/sfu/transcription/stream?ticket=${ticket}`);
     await new Promise(resolve => client.socket.addEventListener("open", resolve, { once: true }));
     client.socket.send(JSON.stringify({ t: "speaker", i: 3, id: speaker.id }));
@@ -392,7 +392,7 @@ test("受控房间要求主持人与访客确认，只有受控房间派发已�
     expect(tracks).toEqual(["TR_test"]);
     await service.endRoster(host.workspace, managed.id);
     const daily = await service.create(host, 2);
-    expect(service.recording(host, daily.id)).toBe(false);
+    expect(await service.recording(host, daily.id)).toBe(false);
     const dailyGrant = await service.credentials(host, daily.id);
     expect((await post(publish(daily.id, decodeJwt(dailyGrant.token).sub!))).status).toBe(204);
     expect(tracks).toEqual(["TR_test"]);
@@ -494,7 +494,7 @@ test("日常录制开启与停止广播状态；初始采集失败公开中断�
     const activeLease = await service.authorizeSignal((await service.credentials(present, first.id)).token);
     expect(service.attachSignal(activeLease!, () => {})).toBeFunction();
     await service.startDailyRecording(host, first.id);
-    expect(service.recordingState(present, first.id)).toEqual({ recording: true, consentRequired: false });
+    expect(await service.recordingState(present, first.id)).toEqual({ recording: true, consentRequired: false });
     expect((await service.credentials(present, first.id)).role).toBe("speaker");
     await service.stopDailyRecording(host, first.id);
     expect(notices.map((raw) => JSON.parse(raw).recording)).toEqual(["active", "stopped"]);
@@ -504,7 +504,7 @@ test("日常录制开启与停止广播状态；初始采集失败公开中断�
     participants.push(new ParticipantInfo({ identity: decodeJwt(grant.token).sub!, tracks: [{ sid: "TR_sample", type: TrackType.AUDIO }] }));
     fail = true;
     await expect(service.startDailyRecording(host, second.id)).rejects.toThrow();
-    expect(service.recordingState(host, second.id)).toMatchObject({ interrupted: true });
+    expect(await service.recordingState(host, second.id)).toMatchObject({ interrupted: true });
     expect(JSON.parse(notices.at(-1)!).recording).toBe("interrupted");
     await service.end(host, second.id);
     const formal = await service.startRoster(host, 2, undefined, { append: async () => {} });
@@ -533,7 +533,7 @@ test("无后续入场或 webhook：维护时钟发现真实已起录轨道的失
     const until = Date.now() + 8000;
     while (notices.length < 2 && Date.now() < until) await Bun.sleep(40);
     expect(notices.map((s) => JSON.parse(s).recording)).toEqual(["active", "interrupted"]);
-    expect(service.recordingState(host, room.id).interrupted).toBe(true);
+    expect((await service.recordingState(host, room.id)).interrupted).toBe(true);
     await service.reconcileDailyJobs();
     expect(probes).toBe(1);
   } finally { service.close(); }
@@ -554,7 +554,7 @@ test("慢作业读回不阻塞会控、不重复在途检查；短轨已离开�
     participants[0].tracks = [];
     for (let i = 0; i < 6; i++) advance();
     await service.reconcileDailyJobs();
-    expect(service.recordingState(host, room.id).interrupted).toBeUndefined();
+    expect((await service.recordingState(host, room.id)).interrupted).toBeUndefined();
     pendingRead = true;
     const waiting = service.reconcileDailyJobs();
     await service.reconcileDailyJobs();
