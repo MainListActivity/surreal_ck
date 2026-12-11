@@ -618,6 +618,12 @@ jobs:
         id: silent-renew-browser
         run: pnpm --filter @surreal-ck/web test:silent-renew-browser
 
+      # 转写启动提示的组件挂载实证（dot 复核硬要求，2026-12-11）：延迟 API/延迟 provider/
+      # 断线重连三窗——提示必须真实渲染可见，不能只测状态机。
+      - name: Test private meeting transcript startup in Chromium
+        id: private-meeting-browser
+        run: pnpm --filter @surreal-ck/web test:private-meeting-browser
+
       - name: Test silent renewal against real ma_hono in Chromium
         id: silent-renew-real-idp-browser
         run: pnpm --filter @surreal-ck/web test:silent-renew-real-idp-browser

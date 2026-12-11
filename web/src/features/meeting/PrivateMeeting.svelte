@@ -649,7 +649,7 @@
     {#if mediaRecovered}
       <p role="status">{copy.mediaRecovered}</p>
     {/if}
-    {#if transcribing || segments.length}
+    {#if transcribing || transcriptStarting || segments.length}
       <section class="transcript" aria-labelledby="transcript-title">
         <header>
           <h3 id="transcript-title">{copy.liveTranscript}</h3>
