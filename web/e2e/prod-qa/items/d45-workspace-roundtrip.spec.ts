@@ -2,6 +2,8 @@
 import { test } from "../helpers/session";
 import { workspaceRoundtrip } from "../helpers/d45-roundtrip";
 
+// Allow login, two bounded UI exchanges and independent fallback to complete before the global timeout.
+test.describe.configure({ timeout: 360_000 });
 test.skip(process.env.QA_D45_EXPLICIT !== "1", "仅限 main 上单项手动派发");
 test.beforeAll(() => {
   if (process.env.QA_ENABLE_WRITE !== "1") throw new Error("D45_BLOCKED_NOT_ARMED");
