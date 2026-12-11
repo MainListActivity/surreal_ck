@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
 import { requireInternalHook } from "../middleware/internal-hook-auth";
+import { isWorkspaceScopeTarget } from "../workspaces/workspace-scope-target";
 import type { WorkspaceScopeModule } from "../workspaces/workspace-scope";
 
 export function createInternalIdpRoutes(workspaceScope: WorkspaceScopeModule): Hono<AppBindings> {
@@ -23,6 +24,9 @@ export function createInternalIdpRoutes(workspaceScope: WorkspaceScopeModule): H
     if (result.kind === "login-denied") {
       throw new HttpError(403, "login-denied", "No active workspace for subject");
     }
+
+    if (result.kind === "onboarding") return c.json({ can_create_workspace: true });
+    if (!isWorkspaceScopeTarget(result.scope.db)) throw new HttpError(403, "login-denied", "Invalid workspace scope");
 
     // 扁平对象：字段名与 IdP 端各 hook-claim 的 hookField 约定一致
     // （db / ac / can_create_workspace）。一次登录一次 hook，多个 claim 复用本对象。

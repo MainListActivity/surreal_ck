@@ -2,6 +2,7 @@ import type { ListWorkspacesResponse, WorkspaceListItem } from "@surreal-ck/shar
 import { getRootDatabaseSession } from "../db/root-connection";
 import { dateTimeTimestamp, toIsoDateTimeString } from "../db/surreal-values";
 import { env } from "../env";
+import { isWorkspaceScopeTarget } from "./workspace-scope-target";
 import { isWorkspaceReadOnly } from "./workspace-write-access";
 import {
   evaluateWorkspaceScopeGate,
@@ -13,7 +14,7 @@ export type SurrealTokenScope = {
   ac: "admin" | "participant";
 };
 
-/** `_system` 库名；无 workspace 但可创建时登录此库承接首个 workspace 创建。 */
+/** Only the backend reads the control plane; onboarding grants no database scope. */
 const SYSTEM_DATABASE = "_system";
 
 export type DefaultScopeResult =
@@ -23,6 +24,7 @@ export type DefaultScopeResult =
       /** `_system.system_admin` 表是否已有任意行。 */
       canCreateWorkspace: boolean;
     }
+  | { kind: "onboarding"; canCreateWorkspace: true }
   | {
       kind: "login-denied";
       reason: "no-workspace";
@@ -155,7 +157,7 @@ function timestamp(value: unknown): number {
 }
 
 function rowToScope(row: WorkspaceIndexRow): SurrealTokenScope | null {
-  if (typeof row.db_name !== "string") return null;
+  if (!isWorkspaceScopeTarget(row.db_name) || row.workspace?.db_name !== row.db_name) return null;
   if (row.role !== "admin" && row.role !== "participant") return null;
 
   return {
@@ -262,7 +264,7 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
   const namespace = options.namespace ?? env.SURREAL_NS;
   const getDbSession = options.getDbSession ?? defaultGetDbSession;
   async function isScopeEligible(client: Queryable, row: WorkspaceIndexRow, admin = false): Promise<boolean> {
-    if (row.workspace?.status !== "active") return false;
+    if (!rowToScope(row) || row.workspace?.status !== "active") return false;
     const snapshot = await loadScopeGateSnapshot(client, row);
     const gate = evaluateWorkspaceScopeGate(snapshot);
     if (gate.ok
@@ -276,7 +278,7 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
 
   async function resolveLiveScope(input: CollaborationScopeInput, admin: boolean): Promise<LiveScopeResult> {
     const subject = input.subject.trim();
-    if (!subject) return { kind: "forbidden" };
+    if (!subject || (input.dbName !== undefined && !isWorkspaceScopeTarget(input.dbName))) return { kind: "forbidden" };
     const client = await getSystemDb();
     if (await isExpiredTestSubjectForScope(client, { subject })) {
       return { kind: "forbidden" };
@@ -307,10 +309,8 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
     const row = rowsFromQueryResult(result).find(
       (candidate) => candidate.subject === subject && rowToScope(candidate) !== null,
     );
-    if (!row || row.workspace?.status !== "active") {
-      return { kind: "forbidden" };
-    }
-    if (input.workspaceSlug && row.workspace.slug !== input.workspaceSlug) {
+    if (!row || row.workspace?.status !== "active" || (input.workspaceSlug && input.workspaceSlug !== row.workspace.slug)
+          || (input.dbName && input.dbName !== row.db_name)) {
       return { kind: "forbidden" };
     }
     if (admin && (row.role !== "admin" || row.workspace.db_name !== input.dbName)) {
@@ -320,7 +320,7 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
       return { kind: "forbidden" };
     }
     const scope = rowToScope(row);
-    if (!scope || scope.db === SYSTEM_DATABASE || (input.dbName && scope.db !== input.dbName)) {
+    if (!scope) {
       return { kind: "forbidden" };
     }
 
@@ -386,14 +386,9 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
         return { kind: "scope", scope, canCreateWorkspace };
       }
 
-      // system_admin 表有任意行时，允许无 workspace 的登录用户进入 _system，
-      // 再通过后端 POST /api/workspaces 创建首个/后续 workspace。
+      // Creating a first workspace is an application capability, not a database role.
       if (canCreateWorkspace) {
-        return {
-          kind: "scope",
-          scope: { db: SYSTEM_DATABASE, ac: "admin" },
-          canCreateWorkspace: true,
-        };
+        return { kind: "onboarding", canCreateWorkspace: true };
       }
 
       return { kind: "login-denied", reason: "no-workspace" };
@@ -425,6 +420,7 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
     },
 
     async switchWorkspace(input) {
+      if (input.dbName !== undefined && !isWorkspaceScopeTarget(input.dbName)) return { kind: "forbidden" };
       const client = await getSystemDb();
       const identity = identityFilter(input);
       if (await isExpiredTestSubjectForScope(client, input)) {
@@ -454,7 +450,8 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
 
       const rows = rowsFromQueryResult(result);
       const row = rows.find((candidate) => rowToScope(candidate) !== null);
-      if (!row || row.workspace?.status !== "active") {
+      if (!row || row.workspace?.status !== "active" || (input.workspaceSlug && input.workspaceSlug !== row.workspace.slug)
+          || (input.dbName && input.dbName !== row.db_name)) {
         return { kind: "forbidden" };
       }
 
