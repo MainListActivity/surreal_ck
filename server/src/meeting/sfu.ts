@@ -399,11 +399,8 @@ export class PrivateMeetingSfu {
 
   private async initialize(): Promise<void> {
     if (this.ready) return;
-    // 进程重启时旧租约不恢复。先关闭专用实例上的旧 CK 房间，再分配任何新容量。
-    await this.upstream(async () => {
-      const rooms = (await this.admin.listRooms()).filter((room) => room.name.startsWith(ROOM_PREFIX));
-      await Promise.all(rooms.map((room) => this.deleteRoom(room.name)));
-    });
+    // 不在启动时删除上游房间：进程重启不等于会议终结，房间以 departureTimeout
+    // 2h 创建、空房由 emptyTimeout 自然回收。主动删房会把一次发布变成终结客户会议。
     this.ready = true;
     this.ticker = setInterval(() => {
       void this.reconcileDailyJobs();
