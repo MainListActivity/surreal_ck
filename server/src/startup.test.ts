@@ -273,6 +273,18 @@ describe("server startup", () => {
     expect(calls).toEqual(["server:stop", "server:stop-force", "root:close"]);
   });
 
+  test("a hung forced HTTP stop still attempts ordered cleanup and cannot report success", async () => {
+    const calls: string[] = [];
+    const running = await startServer({
+      ...minimalDeps(), shutdownDrainMs: 5,
+      serve: () => ({ stop: () => new Promise<void>(() => {}) }),
+      closeRootConnection: async () => { calls.push("closed"); },
+    });
+    await expect(running.shutdown("SIGTERM", (s) => calls.push(s))).rejects.toThrow("did not settle");
+    expect(calls.indexOf("root")).toBeGreaterThan(calls.indexOf("workers"));
+    expect(calls.slice(-2)).toEqual(["closed","http-force"]);
+  });
+
   test("backgroundWorkers=false（发布桥接进程）只服务 HTTP，不启动任何后台循环", async () => {
     const calls: string[] = [];
     const running = await startServer({

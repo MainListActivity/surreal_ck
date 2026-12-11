@@ -1,3 +1,4 @@
+import { employeeDrainBudget, type ShutdownStage } from "./process-shutdown";
 import { createApp } from "./app";
 import { env } from "./env";
 import { startPaddleBillingCountryBackfill } from "./billing/paddle-billing-country";
@@ -111,7 +112,7 @@ export type StartServerDeps = {
 
 export type RunningServer = {
   server: ServerHandle;
-  shutdown(signal: string): Promise<void>;
+  shutdown(signal: string, stage?: (name: ShutdownStage) => void): Promise<void>;
 };
 
 export async function startServer(deps: StartServerDeps = {}): Promise<RunningServer> {
@@ -368,7 +369,8 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
 
   return {
     server,
-    async shutdown(signal: string): Promise<void> {
+    async shutdown(signal: string, stage: (name: ShutdownStage) => void = () => {}): Promise<void> {
+      const started = performance.now();
       if (memoryProfileTimer) clearInterval(memoryProfileTimer);
       console.info("[server] shutting down", { signal });
       flushSharedHttpLog();
@@ -377,7 +379,9 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       const closedStreams = closeStreamsForRestart();
       if (closedStreams > 0) console.info("[server] streams closed for restart", { count: closedStreams });
       // 再停监听并排空在途请求，再停后台循环、关数据库连接：关停窗口内的请求不会撞上已关闭的 root。
-      await drainServer(server, shutdownDrainMs);
+      stage("http-drain");
+      const httpStopped = await drainServer(server, Math.min(shutdownDrainMs, 10_000), stage);
+      stage("workers");
       trialJobWorker?.stop();
       attachmentReconciliation?.stop();
       provisioningConvergence?.stop();
@@ -387,24 +391,39 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       paddleReconciliation?.stop();
       paddleBillingCountry?.stop();
       chargebackAlerts?.stop();
+      stage("license");
       await licenseReminders?.stop();
+      stage("meeting-gc");
       await nativeMeetingGc?.stop();
       quotaRuntime.stop();
       testSubjectReaper?.stop();
       legalRetention?.stop();
       if (backgroundWorkers) {
+        stage("leases");
         await Promise.all([
           employeeReconciler?.stop(),
-          stopEmployeeTriggerRuntime({ deadlineMs: env.EMPLOYEE_RUNTIME_SHUTDOWN_DEADLINE_MS }),
+          stopEmployeeTriggerRuntime({
+            deadlineMs: employeeDrainBudget(
+              performance.now() - started,
+              env.EMPLOYEE_RUNTIME_SHUTDOWN_DEADLINE_MS,
+              env.EMPLOYEE_SHUTDOWN_ABORT_GRACE_MS,
+            ),
+          }),
         ]);
+        stage("employees");
         await stopEmployeeRuntime();
       }
       citationReconcile?.abandon();
       contentCopyAudit?.abandon();
+      stage("publisher");
       await (deps.closeContentPublisherSession ?? closeContentPublisherSession)();
+      stage("projection");
       await (deps.closeContentProjectionSession ?? closeContentProjectionSession)();
+      stage("probe");
       await closeProbe();
+      stage("root");
       await closeRoot();
+      if (!httpStopped) { stage("http-force"); throw new Error("Forced HTTP shutdown did not settle"); }
     },
   };
 
@@ -513,16 +532,18 @@ type BackgroundWorkerHandles = {
   employeeReconciler?: EmployeeReconcilerHandle;
 };
 
-async function drainServer(server: ServerHandle, drainMs: number): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const drained = Promise.resolve(server.stop()).then(() => true);
-  const timedOut = new Promise<false>((resolve) => {
-    timer = setTimeout(() => resolve(false), drainMs);
-  });
-  const finished = await Promise.race([drained, timedOut]);
-  clearTimeout(timer);
-  if (!finished) {
-    console.warn("[server] in-flight requests still open after drain window; closing them", { drainMs });
-    await server.stop(true);
+async function drainServer(server: ServerHandle, drainMs: number, stage: (name: ShutdownStage) => void): Promise<boolean> {
+  async function stopped(force: boolean, ms: number) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        Promise.resolve(force ? server.stop(true) : server.stop()).then(() => true),
+        new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), ms); }),
+      ]);
+    } finally { clearTimeout(timer); }
   }
+  if (await stopped(false, drainMs)) return true;
+  console.warn("[server] in-flight requests still open after drain window; closing them", { drainMs });
+  stage("http-force");
+  return stopped(true, 1_000).catch(() => false);
 }
