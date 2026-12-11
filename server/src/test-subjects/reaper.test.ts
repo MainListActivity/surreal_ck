@@ -116,23 +116,39 @@ describe("runTestSubjectReaper", () => {
     expect(deletes.some((d) => d.includes("content"))).toBe(false); // 内容不删
   });
 
-  test("登记主体属主：先禁用 IdP 再删库（共享栅栏路径），调用顺序可证", async () => {
-    const order: string[] = [];
+  test("登记 test-kit 属主：workspace 循环不再动手（退役只走主体循环，dot 简单路）", async () => {
+    const calls: string[] = [];
     const { db } = fakeSystemDb([
       { sql: "test_expires_at != NONE AND test_expires_at <= $now\n     AND owner_subject NOT IN", rows: [
         { id: "workspace:exp", slug: "exp", db_name: "db_exp", owner_subject: "s1", test_origin: "t" },
       ] },
       { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent"] },
-      { sql: "SELECT VALUE expires_at FROM test_subject WHERE subject", rows: ["2026-11-01T00:00:00Z"] },
-      { sql: "test_expires_at = NONE OR test_expires_at > $now", rows: [] },
+    ]);
+    const dropped: string[] = [];
+    const d = deps(db, dropped);
+    d.disableIdpUser = async (userId) => { calls.push(userId); };
+    const result = await runTestSubjectReaper(d);
+    // workspace 循环对 test-kit 属主只跳过——禁用与删库都不在此发生
+    expect(result.workspacesPurged).toBe(0);
+    expect(result.workspacesSkipped).toBe(1);
+    expect(calls).toEqual([]);
+    expect(dropped).toEqual([]);
+  });
+
+  test("主体 TTL 完整路径：先禁用 IdP 再删库，调用顺序可证", async () => {
+    const order: string[] = [];
+    const { db } = fakeSystemDb([
+      { sql: "test_expires_at != NONE", rows: [] },
+      { sql: "FROM test_subject WHERE expires_at", rows: [{ subject: "s1" }] },
       { sql: "UPDATE test_subject SET purge_claimed_until", rows: [{ subject: "s1" }] },
-      { sql: "SELECT id, slug, db_name, owner_subject, test_origin, status FROM workspace", rows: [
-        { id: "workspace:exp", slug: "exp", db_name: "db_exp", owner_subject: "s1", test_origin: "t" },
-      ] },
+      // 门禁查询（未到期/无期限库）→ 空，放行
+      { sql: "SELECT VALUE id FROM workspace\n         WHERE owner_subject", rows: [] },
+      { sql: "SELECT VALUE subject FROM test_subject", rows: [{ subject: "s1" }] },
+      { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent"] },
+      { sql: "SELECT VALUE id FROM workspace WHERE owner_subject", rows: ["workspace:w1"] },
       { sql: "SELECT subject, email FROM user_workspace_index WHERE workspace", rows: [{ subject: "s1" }] },
       { sql: "SELECT subject, email, origin FROM test_subject", rows: [{ subject: "s1" }] },
-      { sql: "FROM workspace WHERE id", rows: [{ id: "workspace:exp", slug: "exp", db_name: "db_exp", owner_subject: "s1", test_origin: "t" }] },
-      { sql: "FROM test_subject WHERE expires_at", rows: [] },
+      { sql: "FROM workspace WHERE id", rows: [{ id: "workspace:w1", slug: "w1", db_name: "db_w1", owner_subject: "s1", test_origin: "t" }] },
     ]);
     const dropped: string[] = [];
     const d = deps(db, dropped);
@@ -140,8 +156,44 @@ describe("runTestSubjectReaper", () => {
     const origDrop = d.dropDatabase;
     d.dropDatabase = async (n) => { order.push(`drop:${n}`); await origDrop(n); };
     const result = await runTestSubjectReaper(d);
-    expect(result.workspacesPurged).toBe(1);
-    expect(order).toEqual(["disable:s1", "drop:db_exp"]);
+    expect(result.subjectsPurged).toBe(1);
+    expect(order).toEqual(["disable:s1", "drop:db_w1"]);
+  });
+
+  test("跨租约确定性回归：不可逆阶段中认领易手，旧执行者在下一个动作前停止", async () => {
+    // 栅栏在禁用后、删库前易手（租约跨期+续期认领+释放的浓缩模拟）：
+    // 第一次代际校验持有、第二次返回空——删库不得发生。
+    let guardCalls = 0;
+    const order: string[] = [];
+    const db: Queryable = {
+      async query(sql: string, _params: Record<string, unknown> = {}) {
+        if (sql.includes("INFO FOR DB")) return [CATALOG_TABLES];
+        if (sql.trimStart().startsWith("DELETE")) return [[]];
+        if (sql.includes("FROM test_subject WHERE expires_at")) return [[{ subject: "s1" }]];
+        if (sql.includes("UPDATE test_subject SET purge_claimed_until")) return [[{ subject: "s1" }]];
+        if (sql.includes("SELECT VALUE id FROM workspace") && sql.includes("test_expires_at = NONE OR")) return [[]];
+        if (sql.includes("SELECT VALUE subject FROM test_subject")) {
+          guardCalls += 1;
+          // 第一次（禁用前）持有；其后（删库前）已易手
+          return [guardCalls <= 1 ? [{ subject: "s1" }] : []];
+        }
+        if (sql.includes("SELECT VALUE origin FROM test_subject WHERE subject")) return [["test-kit:agent"]];
+        if (sql.includes("SELECT VALUE id FROM workspace WHERE owner_subject")) return [["workspace:w1"]];
+        if (sql.includes("FROM workspace WHERE id")) return [[{ id: "workspace:w1", slug: "w1", db_name: "db_w1", owner_subject: "s1", test_origin: "t" }]];
+        return [[]];
+      },
+    };
+    const dropped: string[] = [];
+    const d = deps(db, dropped);
+    d.disableIdpUser = async (userId) => { order.push(`disable:${userId}`); };
+    const origDrop = d.dropDatabase;
+    d.dropDatabase = async (n) => { order.push(`drop:${n}`); await origDrop(n); };
+    const result = await runTestSubjectReaper(d);
+    // 禁用已发生（幂等可重入），但认领易手后删库停止——库保留
+    expect(order).toEqual(["disable:s1"]);
+    expect(dropped).toEqual([]);
+    expect(result.subjectsPurged).toBe(0);
+    expect(guardCalls).toBeGreaterThanOrEqual(2);
   });
 
   test("登记主体属主：禁用失败则整组不删任何库（fail closed）", async () => {
@@ -266,6 +318,7 @@ describe("runTestSubjectReaper", () => {
       { sql: "test_expires_at != NONE", rows: [] },
       { sql: "FROM test_subject WHERE expires_at", rows: [{ subject: "s_kit" }] },
       { sql: "UPDATE test_subject SET purge_claimed_until", rows: [{ subject: "s_kit" }] },
+      { sql: "SELECT VALUE subject FROM test_subject", rows: [{ subject: "s_kit" }] },
       { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent-1" as never] },
       { sql: "SELECT email, origin FROM test_subject WHERE subject", rows: [{ email: "t@example.com", origin: "test-kit:agent-1" }] },
     ]);
@@ -281,6 +334,7 @@ describe("runTestSubjectReaper", () => {
       { sql: "test_expires_at != NONE", rows: [] },
       { sql: "FROM test_subject WHERE expires_at", rows: [{ subject: "s_kit" }] },
       { sql: "UPDATE test_subject SET purge_claimed_until", rows: [{ subject: "s_kit" }] },
+      { sql: "SELECT VALUE subject FROM test_subject", rows: [{ subject: "s_kit" }] },
       { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent-1" as never] },
     ]);
     const failing = deps(failingFixture.db, []);
@@ -297,6 +351,7 @@ describe("runTestSubjectReaper", () => {
       { sql: "test_expires_at != NONE", rows: [] },
       { sql: "FROM test_subject WHERE expires_at", rows: [{ subject: "s_kit" }] },
       { sql: "UPDATE test_subject SET purge_claimed_until", rows: [{ subject: "s_kit" }] },
+      { sql: "SELECT VALUE subject FROM test_subject", rows: [{ subject: "s_kit" }] },
       { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent-1" as never] },
     ]);
     const result = await runTestSubjectReaper(deps(fixture.db, []));

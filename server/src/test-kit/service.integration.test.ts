@@ -896,18 +896,29 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     expect(await subjectRow("sub-expiring")).toBeUndefined();
   });
 
-  localTest("agent 不再回调：到期 reaper 也会删掉测试物料账号自己拥有但从未被标记的库", async () => {
+  localTest("简单路（dot 终裁）：名下含无期限库的主体到期，TTL 一律不动手只告警——手动 purge 负责清理", async () => {
     await kit().provision(AGENT, provisionArgs("quiet"));
-    // 模拟收养后后台执行迟到建出、没人标记的第二个库
-    // 迟到建出的真实形态：create-workspace 机器写入时带 test_origin（只是漏打期限）——
-    // fixture 须反映生产行，否则门禁以来源不明保守拦住、永远也清不掉
+    // 迟到建出的机器残留库：无期限（test_expires_at = NONE）——按终裁语义一律保护，不设例外
     await db!.query(`CREATE workspace CONTENT { slug: "kit-quiet-late", name: "late", db_name: "ws_kit_quiet_late", owner_subject: "sub-quiet", status: "active", test_origin: "test-kit:self" }; DEFINE DATABASE ws_kit_quiet_late;`);
     await db!.query(`UPDATE test_subject SET expires_at = time::now() - 1d WHERE subject = "sub-quiet";`);
-    // 生产联合到期形态：已标记的库随主体一起到期（续期永远同步延展两者）；
-    // 漏标的迟到库保持 NONE+test_origin——门禁不拦机器自产残留，purge 兜底清掉
     await db!.query(`UPDATE workspace SET test_expires_at = time::now() - 1d WHERE owner_subject = "sub-quiet" AND test_expires_at != NONE;`);
+    const alerts: string[] = [];
     const { runTestSubjectReaper } = await import("../test-subjects/reaper");
-    await runTestSubjectReaper({ systemDb: queryClient(), dropDatabase: async (n) => { await db!.query(`REMOVE DATABASE IF EXISTS ${n};`); }, disableIdpUser: fakeIdp.disableUser.bind(fakeIdp), log: () => {} });
+    const disabled: string[] = [];
+    await runTestSubjectReaper({
+      systemDb: queryClient(),
+      dropDatabase: async (n) => { await db!.query(`REMOVE DATABASE IF EXISTS ${n};`); },
+      disableIdpUser: async (u) => { disabled.push(u); await fakeIdp.disableUser(u); },
+      alert: async (a) => { alerts.push(a.key); },
+      log: () => {},
+    });
+    // TTL 不动手：库在、注册行在、未禁用；告警已发出（半态只告警）
+    expect(await databases()).toContain("ws_kit_quiet_late");
+    expect((await q(`SELECT * FROM workspace WHERE slug = "kit-quiet-late";`)).length).toBe(1);
+    expect(disabled).toEqual([]);
+    expect(alerts.some((k) => k === "test-subject-ttl-skew:sub-quiet")).toBe(true);
+    // 手动 purge 负责收敛（无 TTL 门禁）：资源清 + 主体行删
+    await kit().purge(AGENT, { subject: "sub-quiet", confirm: "purge sub-quiet" });
     expect(await databases()).not.toContain("ws_kit_quiet_late");
     expect(await q(`SELECT * FROM workspace WHERE slug = "kit-quiet-late";`)).toEqual([]);
   });

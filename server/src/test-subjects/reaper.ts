@@ -7,6 +7,7 @@ import type { Queryable } from "./store";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { runningTestKitProvisions, TEST_KIT_STALE_MS } from "../test-kit/provision-state";
 import { INVITE_PROVISIONING_CONFLICT, INVITE_PROVISIONING_REPAIR } from "../workspaces/provisioning-conflict";
+import { sendCompanyOpsAlert } from "../ops-alert/ops-alert";
 
 type Log = (event: string, fields: Record<string, unknown>) => void;
 
@@ -62,6 +63,8 @@ export interface TestSubjectReaperDeps {
   cancelIdpProvision?: (cancellationToken: string) => Promise<void>;
   /** 禁用 IdP 用户（test-kit 主体 purge 时调用）；缺省视为未配置——purge 对 test-kit 账号 fail closed。 */
   disableIdpUser?: (userId: string) => Promise<void>;
+  /** 运营告警出口（半态只告警不动手）；缺省只记日志。 */
+  alert?: (alert: { key: string; severity: "info" | "warning" | "critical"; title: string; detail?: Record<string, unknown> }) => Promise<void>;
   now?: () => Date;
   log?: Log;
 }
@@ -196,6 +199,7 @@ export async function teardownWorkspace(
 export async function purgeTestSubject(
   deps: TestSubjectReaperDeps,
   subject: string,
+  guard?: () => Promise<void>,
 ): Promise<void> {
   const log = deps.log ?? defaultLog;
   // 测试物料自助开出的账号：它自己拥有的 workspace 一并清理（含收养后后台执行迟到建出、
@@ -209,12 +213,17 @@ export async function purgeTestSubject(
     // 时密码仍然有效（生产实证 2026-12-10：已 purge 账号登录成功、落在无工作区首页）。
     // 禁用失败即中止（重试语义），不放任仍可登录的主体。
     if (!deps.disableIdpUser) throw new Error("test-kit 主体 purge 需要 disableIdpUser（IdP 管理端未配置）");
+    // 代际校验：不可逆动作前确认认领仍持有（TTL 路径传入 guard；手动 purge 无栅栏不传）
+    await guard?.();
     await deps.disableIdpUser(subject);
     const owned = firstArray(await deps.systemDb.query(
       `SELECT VALUE id FROM workspace WHERE owner_subject = $subject;`,
       { subject },
     )) as unknown[];
-    for (const ref of owned) await purgeTestWorkspace(deps, String(ref));
+    for (const ref of owned) {
+      await guard?.();
+      await purgeTestWorkspace(deps, String(ref));
+    }
   }
   await deps.systemDb.query(
     `DELETE platform_operator_capability
@@ -456,24 +465,23 @@ export async function runTestSubjectReaper(
         { subject: row.subject, now: nowParam, lease },
       ));
       if (claimed.length === 0) continue;
-      // dot 复核项：主体 TTL 路径与 workspace 循环同一退役门禁——名下还有未到期
-      // （或无期限）工作区时不动：停用、打标、删库三者均为零。主体到期不等于
-      // 名下库都到期（续期半态历史、手工调整、无期限库），不能连同活跃库一起清。
-      // 栅栏已持（续期被互斥），此读不存时序竞态。
-      // 有效库判别（dot 门禁语义细化）：未到期库一律拦；无期限库按来源分——
-      // test_origin 非空 = 本机器建出的测试物料（机器故障漏标的残留，照清，
-      // 这正是 TTL 兜底职责）；无期限且无 test_origin = 来源不明、可能是
-      // 真人/运营数据，保守拦住。query 语义：未来到期，或无期限且来源不明。
+      // dot 终裁简单路：自动 TTL 只处理「主体到期且名下每个库都已到期」。
+      // 无期限库一律保护、不设例外；有任一未到期/无期限库 → 只告警不动手
+      // （停用/打标/删库三者均为零）。续期原子化后半态本就不该出现，出现即异常。
       const active = firstArray(await deps.systemDb.query(
         `SELECT VALUE id FROM workspace
-         WHERE owner_subject = $subject AND (
-           test_expires_at > $now
-           OR (test_expires_at = NONE AND (test_origin = NONE OR test_origin = ""))
-         ) LIMIT 1;`,
+         WHERE owner_subject = $subject AND (test_expires_at = NONE OR test_expires_at > $now) LIMIT 1;`,
         { subject: row.subject, now: nowParam },
       ));
       if (active.length > 0) {
         log("subject.ttl_skip_active_workspaces", { subject: row.subject });
+        const alert = deps.alert ?? sendCompanyOpsAlert;
+        await alert({
+          key: `test-subject-ttl-skew:${row.subject}`,
+          severity: "warning",
+          title: "测试主体已到期但名下仍有未到期/无期限库，TTL 按规则不动手",
+          detail: { subject: row.subject },
+        });
         // 门禁跳过即释放栅栏（精确租约值）——否则持满 10 分钟，期间的续期被无谓拒绝
         await deps.systemDb.query(
           `UPDATE test_subject SET purge_claimed_until = NONE
@@ -482,7 +490,17 @@ export async function runTestSubjectReaper(
         ).catch(() => {});
         continue;
       }
-      await purgeTestSubject(deps, String(row.subject));
+      // 代际校验（dot b 项）：认领必须覆盖整个不可逆阶段——每个不可逆动作
+      // （禁用、删每个库）前重新确认仍持有本租约；失去即停，不做半吊子清理。
+      const guard = async () => {
+        const held = firstArray(await deps.systemDb.query(
+          `SELECT VALUE subject FROM test_subject
+           WHERE subject = $subject AND purge_claimed_until = $lease LIMIT 1;`,
+          { subject: row.subject, lease },
+        ));
+        if (held.length === 0) throw new Error("purge_fence_lost");
+      };
+      await purgeTestSubject(deps, String(row.subject), guard);
       subjectsPurged += 1;
     } catch (error) {
       log("subject.purge_failed", {
@@ -511,106 +529,13 @@ export async function runTestSubjectReaper(
       ))[0] as unknown;
       const ownerTestKit = typeof ownerRow === "string" && ownerRow.startsWith("test-kit:");
 
-      // dot 复核限定：TTL 路径禁用 IdP 必须同时满足——受管主体 + 主体本身已到期 +
-      // 名下无未到期（或无期限）工作区，缺一不动（不禁用也不删库）。否则旧库到期可能
-      // 把仍有效、还有其它活跃库的账号一起停用。
-      // 每次调用都重读（栅栏外的 ownerRow 可能已被续期改写；栅栏内续期被互斥、读值稳定）
-      const retirementCheck = async (): Promise<{ ok: boolean; reason?: string }> => {
-        const fresh = firstArray(await deps.systemDb.query(
-          `SELECT VALUE expires_at FROM test_subject WHERE subject = $owner LIMIT 1;`,
-          { owner },
-        ))[0] as unknown;
-        const expired = fresh != null && new Date(fresh as string) <= now;
-        if (!expired) return { ok: false, reason: "subject_not_expired" };
-        const unexpired = firstArray(await deps.systemDb.query(
-          `SELECT VALUE id FROM workspace
-           WHERE owner_subject = $owner AND (
-             test_expires_at > $now
-             OR (test_expires_at = NONE AND (test_origin = NONE OR test_origin = ""))
-           ) LIMIT 1;`,
-          { owner, now: nowParam },
-        ));
-        if (unexpired.length > 0) return { ok: false, reason: "has_unexpired_workspaces" };
-        return { ok: true };
-      };
-
+      // dot 终裁简单路：test-kit 主体的退役只走主体 TTL 循环（主体到期且名下
+      // 每个库都已到期才动手，否则只告警）——workspace 循环不再对 test-kit
+      // 属主动手，避免两条路径两套门禁。运营登记的非 test-kit 主体无 IdP
+      // 语义，沿用 per-workspace 路径。
       if (ownerTestKit) {
-        const gate = await retirementCheck();
-        if (!gate.ok) {
-          workspacesSkipped += ownerWorkspaces.length;
-          log("workspace.ttl_skip_retirement_conditions", { owner, reason: gate.reason, workspaces: ownerWorkspaces.length });
-          continue;
-        }
-        // 共用一把持久认领栅栏（dot 复核阻断项）：workspace 清理与主体续期共用
-        // test_subject.purge_claimed_until。认领是单语句原子条件更新——
-        // 续期先提交则此处认不到（或认到后重核到期发现已展期）、候选作废；
-        // 此处先认领则续期侧匹配不到行、明确拒绝 purge_in_progress。
-        const lease = new Date(now.getTime() + 10 * 60_000);
-        const claimed = firstArray(await deps.systemDb.query(
-          `UPDATE test_subject SET purge_claimed_until = $lease
-           WHERE subject = $owner AND (purge_claimed_until = NONE OR purge_claimed_until <= time::now()) RETURN AFTER;`,
-          { owner, lease },
-        ));
-        if (claimed.length === 0) {
-          workspacesSkipped += ownerWorkspaces.length;
-          continue;
-        }
-        const releaseFence = () => deps.systemDb.query(
-          `UPDATE test_subject SET purge_claimed_until = NONE
-           WHERE subject = $owner AND purge_claimed_until = $lease;`,
-          { owner, lease },
-        ).catch(() => {});
-        // 栅栏已持：续期无法插入（续期写 expires_at/test_expires_at 的唯一通道被互斥），
-        // 此后的普通读不存时序竞态。重核到期与退役三条件——续期若已在认领前提交，
-        // test_expires_at 已展期或主体不再到期，本组候选作废。
-        const stillExpired = firstArray(await deps.systemDb.query(
-          `SELECT id, slug, db_name, owner_subject, test_origin, status FROM workspace
-           WHERE owner_subject = $owner AND test_expires_at != NONE AND test_expires_at <= $now;`,
-          { owner, now: nowParam },
-        )) as unknown as ExpiredWorkspaceRow[];
-        if (stillExpired.length === 0) {
-          await releaseFence();
-          continue;
-        }
-        const regate = await retirementCheck();
-        if (!regate.ok) {
-          workspacesSkipped += stillExpired.length;
-          log("workspace.ttl_skip_retirement_conditions", { owner, reason: regate.reason, workspaces: stillExpired.length });
-          await releaseFence();
-          continue;
-        }
-        // dot 阻断项：TTL 路径先禁用 IdP 再删任何库——否则数据已删、账号还开着。
-        // 禁用失败则整组不前进（fail closed）；认领租约自然过期后下轮重试，禁用幂等。
-        if (!deps.disableIdpUser) {
-          workspacesSkipped += stillExpired.length;
-          log("workspace.idp_disable_unconfigured", { owner, workspaces: stillExpired.length });
-          continue;
-        }
-        try {
-          await deps.disableIdpUser(owner);
-        } catch (error) {
-          workspacesSkipped += stillExpired.length;
-          log("workspace.idp_disable_failed", {
-            owner,
-            workspaces: stillExpired.length,
-            message: error instanceof Error ? error.message : String(error),
-          });
-          continue;
-        }
-        for (const workspace of stillExpired) {
-          try {
-            const outcome = await purgeTestWorkspace(deps, workspace.id);
-            if (outcome === "purged") workspacesPurged += 1;
-            else workspacesSkipped += 1;
-          } catch (error) {
-            workspacesSkipped += 1;
-            log("workspace.purge_failed", {
-              slug: workspace.slug,
-              db_name: workspace.db_name,
-              message: error instanceof Error ? error.message : String(error),
-            });
-          }
-        }
+        workspacesSkipped += ownerWorkspaces.length;
+        log("workspace.ttl_skip_testkit_owner", { owner, workspaces: ownerWorkspaces.length });
         continue;
       }
 
