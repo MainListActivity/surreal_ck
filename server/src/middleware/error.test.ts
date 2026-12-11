@@ -101,3 +101,19 @@ test("HttpError 5xx 重复出现不去重", async () => {
   expect(error).toHaveBeenCalledTimes(2);
   expect(warn).not.toHaveBeenCalled();
 });
+
+test("token exchange logs never serialize raw errors or unrecognized diagnostic data", async () => {
+  const log = spyConsole("error");
+  for (const err of [
+    new HttpError(502, "oidc-token-exchange-failed", "synthetic-sensitive", {
+      reason: "synthetic-sensitive", upstreamStatus: "synthetic-sensitive", body: "synthetic-sensitive",
+    }),
+    new Error("synthetic-sensitive"),
+  ]) {
+    await appThrowing(err, "/api/auth/token").request("/api/auth/token?code=synthetic-sensitive", { method:"POST" });
+  }
+  expect(log.mock.calls).toEqual([
+    ['[http] unhandled error {"method":"POST","path":"/api/auth/token","status":502,"code":"oidc-token-exchange-failed","reason":"unknown","upstreamStatus":null}'],
+    ['[http] unhandled error {"method":"POST","path":"/api/auth/token","status":500,"code":"internal","reason":"unknown","upstreamStatus":null}'],
+  ]);
+});
