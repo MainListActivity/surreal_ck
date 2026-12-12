@@ -68,15 +68,28 @@ jobs:
             --dir "$work" \
             --pattern native-quota-image.oci.tar
           echo "59a07b485942536a184bc0976608c4d3a94f4988aff457362e4d1380a01bdc57  $work/native-quota-image.oci.tar" | sha256sum -c -
-          load_out="$(docker load -i "$work/native-quota-image.oci.tar")"
-          printf '%s\n' "$load_out"
-          image_id="$(printf '%s\n' "$load_out" | awk '/Loaded image ID:/ {print $4} /Loaded image:/ {print $3}' | tail -1)"
-          if [ -z "$image_id" ]; then
-            echo "::error::docker load 未返回可寻址镜像，无法使用本地 OCI 镜像"
-            exit 1
-          fi
-          local_image="ghcr.io/mainlistactivity/surrealdb-native-quota:ci-native-quota-5"
-          docker tag "$image_id" "$local_image"
+          registry_name="native-quota-ci-registry"
+          registry_port=5599
+          docker rm -f "$registry_name" >/dev/null 2>&1 || true
+          docker run -d --name "$registry_name" -p "127.0.0.1:${registry_port}:5000" \
+            mirror.gcr.io/library/registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373 >/dev/null
+          for i in $(seq 1 20); do
+            if curl -fsS --max-time 2 "http://127.0.0.1:${registry_port}/v2/" >/dev/null 2>&1; then
+              break
+            fi
+            if [ "$i" = 20 ]; then
+              echo "::error::本地临时 registry 未就绪"
+              exit 1
+            fi
+            sleep 1
+          done
+          local_image="127.0.0.1:${registry_port}/native-quota:ci-native-quota-5"
+          skopeo copy --multi-arch all --preserve-digests --dest-no-creds --dest-tls-verify=false \
+            "oci-archive:$work/native-quota-image.oci.tar" \
+            "docker://$local_image"
+          docker pull "$local_image"
+          docker image inspect "$local_image" --format '{{range .RepoDigests}}{{println .}}{{end}}' \
+            | grep -F "@sha256:${expected_digest}" >/dev/null
           version="$(docker run --rm "$local_image" version)"
           printf '%s\n' "$version"
           printf '%s\n' "$version" | grep -F '4.0.1-native-quota.5+sha.34b789f56a49' >/dev/null
@@ -85,8 +98,8 @@ jobs:
       - name: Write compose interpolation env (non-secret CI test values)
         run: |
           set -euo pipefail
-          # Docker 本地镜像库不能用未 pull 的 manifest digest 寻址 docker load 进来的 OCI 镜像；
-          # 这个 tag 只指向上一步已按 sha256/version 核验的本地镜像，不改变被测内容。
+          # GHCR 还没有 .5 manifest；compose 使用上一步经临时本地 registry 拉取、
+          # 已按 OCI sha256/manifest digest/version 核验的本地镜像引用。
           {
             echo "SURREALDB_NATIVE_QUOTA_IMAGE=${{ steps.forkimage.outputs.local_image }}"
             echo "SURREAL_ROOT_USER=root"
@@ -130,4 +143,5 @@ jobs:
         run: |
           docker compose --env-file .compose-ci.env \
             -f docker-compose.yml -f docker-compose.ci.yml down -v || true
+          docker rm -f native-quota-ci-registry >/dev/null 2>&1 || true
           rm -f .compose-ci.env
