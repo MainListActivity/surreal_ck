@@ -75,7 +75,9 @@ test.beforeEach(() => skipUnlessWrite());
 test("ai-terminal-alert: QA 工作区制造 failed 终态并核验恰好一次告警认领", async ({ authedPage }, testInfo) => {
   test.setTimeout(300_000);
   const env = qaEnv();
-  const surrealUrl = assertTrustedSurrealUrl(process.env.QA_SURREAL_URL ?? "");
+  // GitHub repo/environment variables 对 qa-acceptance 不一定可见；端点本身是公开拓扑，
+  // 仍经 assertTrustedSurrealUrl 固定校验，避免把 QA 票据发往调用方可控地址。
+  const surrealUrl = assertTrustedSurrealUrl(process.env.QA_SURREAL_URL || "wss://data.maplayer.top/rpc");
   await authedPage.waitForTimeout(2_000);
 
   const token = await authedPage.evaluate(() => localStorage.getItem("oidc.access_token"));
