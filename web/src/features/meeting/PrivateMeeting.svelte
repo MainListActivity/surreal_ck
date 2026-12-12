@@ -77,8 +77,12 @@
   // 会议记录：主持人端把定稿发言写入工作区数据库，结束时请求生成 AI 纪要。
   let recorder: MeetingNoteRecorder | undefined;
   let noting = $state(false);
-  let noteStatus = $state<"" | "saving" | "saveDetailsFailed">("");
+  let noteStatus = $state<"" | "saving" | "saveDetailsFailed" | "interrupted">("");
   let noteTitle = $state("");
+  // 落库管线看门狗：轮询静默超过阈值先重启轮询器（自动重建），再持续沉默则亮「纪要记录已中断」并上报。
+  let lastTranscriptPollAt = 0;
+  let noteWatchdog: ReturnType<typeof setInterval> | undefined;
+  let persistenceAlerted = false;
   let noteContext = $state("");
 
   let room: Room | undefined;
@@ -152,12 +156,15 @@
     segments = [];
     liveLines = [];
     transcriptSeq = 0;
+    lastTranscriptPollAt = Date.now();
     transcriptPoller = createAdaptivePoller({
       getIntervalMs: () => status !== "connected" ? null : transcribing ? 1_000 : 15_000,
       refresh: async () => {
         const revision = recordingRevision;
         const state = await meetingSfuApi.transcript(id, transcriptSeq);
         if (room !== current || revision !== recordingRevision) return;
+        lastTranscriptPollAt = Date.now();
+        if (noteStatus === "interrupted") noteStatus = "";
         transcribing = state.transcribing;
         addSegments(state.segments);
         if (recorder?.pending) void recorder.flush();
@@ -168,6 +175,23 @@
       },
     });
     transcriptPoller.restart();
+  }
+
+  // 转写轮询是全房唯一的定稿发言来源：它在重连窗内可能被判停（interval 归 null 或撞 401/403 终态），
+  // 而采集走独立 socket 不受影响——服务端照常定稿、他人可见，主持人端落库却静默饿死。
+  // 看门狗按「转写中且已连接却长时间读不到轮询结果」判定管线断开：先自动重建（重启轮询器），
+  // 重建后持续沉默则亮中断提示并上报一次 ops_alert。
+  function noteWatchdogTick(id: string) {
+    if (destroyed || role !== "host" || !recorder || !transcribing || status !== "connected") return;
+    const silenceMs = Date.now() - lastTranscriptPollAt;
+    if (silenceMs > 30_000) transcriptPoller?.restart();
+    if (silenceMs > 60_000) {
+      noteStatus = "interrupted";
+      if (!persistenceAlerted) {
+        persistenceAlerted = true;
+        void meetingSfuApi.reportTranscriptionPersistenceInterrupted(id).catch(() => undefined);
+      }
+    }
   }
 
   function noteParticipants(): MeetingNoteParticipant[] {
@@ -373,6 +397,9 @@
         if (leaseNudge) { clearInterval(leaseNudge); leaseNudge = undefined; }
         reconcile(current);
         if (!recordingStopped) recordingPoller?.nudge();
+        // 重连窗内转写轮询已被判停（reconnecting 期间 interval 归 null），
+        // 不重启则定稿发言永远不再到达落库队列——会议纪要静默缺段。
+        transcriptPoller?.restart();
       })
       .on(RoomEvent.Disconnected, (reason) => {
         if (room !== current || status === "idle") return;
@@ -429,6 +456,8 @@
     receiveNotice(current.metadata);
     reconcile(current);
     refreshTimer = setInterval(() => { void refreshLease(); }, 30_000);
+    persistenceAlerted = false;
+    if (!noteWatchdog) noteWatchdog = setInterval(() => { noteWatchdogTick(id); }, 10_000);
     startTranscriptPoller(current, id);
     if (!recordingStopped) {
       recordingPoller = createAdaptivePoller({
@@ -480,6 +509,8 @@
     recordingPoller = undefined;
     transcriptPoller?.destroy();
     transcriptPoller = undefined;
+    if (noteWatchdog) clearInterval(noteWatchdog);
+    noteWatchdog = undefined;
     stopTranscriber();
     transcribing = false;
     transcriptStarting = false;

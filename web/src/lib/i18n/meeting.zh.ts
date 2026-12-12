@@ -97,6 +97,7 @@ export const meetingZh = {
       inactive: "实时转写未开启",
       quotaExceeded: "本工作区本月的转写额度已用完。",
       saving: "文字记录暂未保存，正在重试；请勿关闭页面。",
+      interrupted: "纪要记录已中断，正在自动重建记录通道；请勿关闭页面。",
     },
     minutesDecision: { decided: "已决定", pending: "待确认" },
     minutesResponse: { answered: "已回应", partial: "部分回应", unanswered: "未回应" },

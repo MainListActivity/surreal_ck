@@ -183,6 +183,7 @@ export const meetingEn: MeetingMessages = {
       inactive: "Live transcription is off",
       quotaExceeded: "This workspace has used its monthly transcription allowance.",
       saving: "The transcript has not been saved yet. Retrying; keep this page open.",
+      interrupted: "Note-taking has been interrupted. Rebuilding the recording channel; keep this page open.",
     },
     minutesDecision: { decided: "Decided", pending: "Pending confirmation" },
     minutesResponse: { answered: "Addressed", partial: "Partially addressed", unanswered: "Not addressed" },
