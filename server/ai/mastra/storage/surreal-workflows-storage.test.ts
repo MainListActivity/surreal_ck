@@ -10,6 +10,7 @@ type Row = {
   state: WorkflowRunState;
   status: string;
   terminal_alerted_at?: Date;
+  terminal_alert_delivered_at?: Date;
   created_at: Date;
   updated_at: Date;
 };
@@ -21,6 +22,13 @@ type Row = {
 function fakeSession(rows: Map<string, Row>, opts: { failWrites?: boolean } = {}) {
   return {
     query: async (sql: string, params?: Record<string, unknown>) => {
+      if (sql.includes("terminal_alert_delivered_at")) {
+        if (opts.failWrites) throw new Error("session unavailable");
+        const row = rows.get(String(params?.runId));
+        if (!row || !row.terminal_alerted_at || (params?.workflowName && row.workflow_name !== params.workflowName)) return [[]];
+        row.terminal_alert_delivered_at = new Date();
+        return [[{ ...row }]];
+      }
       if (sql.includes("terminal_alerted_at")) {
         if (opts.failWrites) throw new Error("session unavailable");
         const row = rows.get(String(params?.runId));
@@ -44,6 +52,7 @@ function fakeSession(rows: Map<string, Row>, opts: { failWrites?: boolean } = {}
           state: content.state ?? existing?.state ?? ({} as WorkflowRunState),
           status: content.status ?? existing?.status ?? "running",
           terminal_alerted_at: existing?.terminal_alerted_at,
+          terminal_alert_delivered_at: existing?.terminal_alert_delivered_at,
           created_at: existing?.created_at ?? (content.created_at as Date) ?? new Date(),
           updated_at: (content.updated_at as Date) ?? new Date(),
         });
@@ -231,6 +240,7 @@ describe("SurrealWorkflowsStorage（绑定调用者 surrealSession）", () => {
 
     expect(events).toEqual([{ workspace: "ws_test", workflowName: "router", runId: "run-alert", status: "failed" }]);
     expect(rows.get("run-alert")?.terminal_alerted_at).toBeInstanceOf(Date);
+    expect(rows.get("run-alert")?.terminal_alert_delivered_at).toBeInstanceOf(Date);
   });
 
   test("running/suspended/success 不触发终态告警；cancelled 触发且事件不带 snapshot 用户内容", async () => {
@@ -261,6 +271,7 @@ describe("SurrealWorkflowsStorage（绑定调用者 surrealSession）", () => {
     })).resolves.toBeUndefined();
     expect(rows.get("run-alert-failure")?.status).toBe("failed");
     expect(rows.get("run-alert-failure")?.terminal_alerted_at).toBeInstanceOf(Date);
+    expect(rows.get("run-alert-failure")?.terminal_alert_delivered_at).toBeUndefined();
   });
 
   test("写入失败会抛到 workflow 引擎层，错误包含 workflowName/runId 便于 RunBus 暴露", async () => {

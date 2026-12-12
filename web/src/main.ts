@@ -29,7 +29,14 @@ if (!target) throw new Error("#app not found");
 const root = target;
 
 /** 入口分包加载失败时先自愈坏缓存并重载；仍失败则给出可操作的提示，而不是白屏。 */
+function mounted() {
+  window.dispatchEvent(new Event("ck:mounted"));
+}
+
 function chunkFailed(error: unknown) {
+  // 首屏由 HTML 守护统一处理，避免 link 错误与 import 拒绝各触发一次恢复。
+  const detail = error instanceof Error ? error.message.match(/https?:\/\/\S+?\.(?:js|css)\b/u)?.[0] : undefined;
+  if (!window.dispatchEvent(new CustomEvent("ck:chunk-failed", { cancelable: true, detail }))) return;
   void recoverFromStaleChunks(error, browserChunkRecoveryEnv()).then((reloading) => {
     if (reloading) return;
     const box = document.createElement("div");
@@ -55,15 +62,15 @@ function mountLogin() {
       lang: document.documentElement.lang?.startsWith("zh") ? "zh" : "en",
     });
   }).catch(() => undefined);
-  void import("./routes/auth/login.svelte").then(({ default: LoginRoute }) => mount(LoginRoute, { target: root }), chunkFailed);
+  void import("./routes/auth/login.svelte").then(({ default: LoginRoute }) => mount(LoginRoute, { target: root })).then(mounted, chunkFailed);
 }
 
 function mountCallback() {
-  void import("./routes/auth/callback.svelte").then(({ default: CallbackRoute }) => mount(CallbackRoute, { target: root }), chunkFailed);
+  void import("./routes/auth/callback.svelte").then(({ default: CallbackRoute }) => mount(CallbackRoute, { target: root })).then(mounted, chunkFailed);
 }
 
 function mountApp() {
-  void import("./App.svelte").then(({ default: App }) => mount(App, { target: root }), chunkFailed);
+  void import("./App.svelte").then(({ default: App }) => mount(App, { target: root })).then(mounted, chunkFailed);
 }
 
 async function mountDefaultRoute() {
@@ -108,12 +115,12 @@ if (pathname === "/meeting/roster") {
     if (window.location.hash) window.location.reload();
   });
   void import("./features/meeting/RosterMeetingScreen.svelte").then(({ default: RosterMeetingScreen }) =>
-    mount(RosterMeetingScreen, { target, props: invitation }), chunkFailed);
+    mount(RosterMeetingScreen, { target, props: invitation })).then(mounted, chunkFailed);
 } else if (pathname === "/meeting/guest") {
   const token = window.location.hash.slice(1);
   window.history.replaceState(null, "", pathname + search);
   void import("./features/meeting/GuestMeetingScreen.svelte").then(({ default: GuestMeetingScreen }) =>
-    mount(GuestMeetingScreen, { target, props: { token } }), chunkFailed);
+    mount(GuestMeetingScreen, { target, props: { token } })).then(mounted, chunkFailed);
 } else {
   void mountDefaultRoute().catch(chunkFailed);
 }

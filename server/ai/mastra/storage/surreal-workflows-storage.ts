@@ -24,6 +24,7 @@ type WorkflowRunRow = {
   state: WorkflowRunState | string;
   status: string;
   terminal_alerted_at?: Date;
+  terminal_alert_delivered_at?: Date;
   created_at: Date;
   updated_at: Date;
 };
@@ -151,6 +152,12 @@ export class SurrealWorkflowsStorage extends WorkflowsStorage {
       const workspace = typeof workspaceRows[0] === "string" && workspaceRows[0] ? workspaceRows[0] : undefined;
       if (!workspace) throw new Error("caller session has no workspace database");
       await this.options.onTerminalRun({ workspace, workflowName, runId, status });
+      // 回调成功才补投递回执；claimed 只代表恰好一次发送认领，不代表公司库写入成功。
+      await db.query(
+        `UPDATE workflow_run SET terminal_alert_delivered_at = time::now()
+         WHERE run_id = $runId AND workflow_name = $workflowName AND terminal_alerted_at IS NOT NONE`,
+        { runId, workflowName },
+      );
     } catch (error) {
       console.warn("[mastra] workflow terminal alert 失败", {
         workflowName,

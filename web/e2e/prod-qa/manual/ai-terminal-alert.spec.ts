@@ -12,6 +12,7 @@ type WorkflowRunRow = {
   status?: unknown;
   state?: unknown;
   terminal_alerted_at?: unknown;
+  terminal_alert_delivered_at?: unknown;
 };
 
 function decodeJwtPayload(token: string): Record<string, unknown> {
@@ -49,7 +50,7 @@ function suspendedStepResults(state: Record<string, unknown>): Array<Record<stri
 
 async function readRun(db: Surreal, runId: string): Promise<WorkflowRunRow | undefined> {
   const rows = await db.query<[WorkflowRunRow[]]>(
-    `SELECT status, state, terminal_alerted_at FROM workflow_run
+    `SELECT status, state, terminal_alerted_at, terminal_alert_delivered_at FROM workflow_run
       WHERE run_id = $runId AND workflow_name = "routerWorkflow"
       AND owner_user = fn::current_user() LIMIT 1;`,
     { runId },
@@ -122,9 +123,10 @@ test("ai-terminal-alert: QA 工作区制造 failed 终态并核验恰好一次�
     const fields = asRecord(tableInfo[0]?.fields) ?? {};
     const schemaVersion = typeof versionRows[0]?.[0]?.version === "number" ? versionRows[0][0].version : 0;
     const terminalFieldDefined = Object.hasOwn(fields, "terminal_alerted_at");
-    console.log(`AI_TERMINAL_ALERT_SCHEMA workspace=${database} version=${schemaVersion} terminalField=${terminalFieldDefined ? "defined" : "missing"}`);
-    if (!terminalFieldDefined) {
-      throw new Error(`workflow_run.terminal_alerted_at 未落到 QA workspace（schema_version=${schemaVersion}），不能验证服务端告警认领`);
+    const deliveryFieldDefined = Object.hasOwn(fields, "terminal_alert_delivered_at");
+    console.log(`AI_TERMINAL_ALERT_SCHEMA workspace=${database} version=${schemaVersion} terminalField=${terminalFieldDefined ? "defined" : "missing"} deliveryField=${deliveryFieldDefined ? "defined" : "missing"}`);
+    if (!terminalFieldDefined || !deliveryFieldDefined) {
+      throw new Error(`workflow_run 终态告警字段未落到 QA workspace（schema_version=${schemaVersion}），不能验证服务端告警认领/投递`);
     }
 
     // 选一个已有工作簿行作为「当前选中行」。显式 edit + analyzeRow 是生产支持的
@@ -279,7 +281,7 @@ test("ai-terminal-alert: QA 工作区制造 failed 终态并核验恰好一次�
       terminal = await readRun(db, runId);
       // storage 先持久化终态快照，再原子认领 terminal_alerted_at；两行读之间存在毫秒级
       // 可见性窗口。验收的是终态后的告警认领，不是首次终态可见瞬间，因此等待两者同时成立。
-      if (terminal && ["failed", "cancelled", "canceled"].includes(String(terminal.status)) && iso(terminal.terminal_alerted_at)) break;
+      if (terminal && ["failed", "cancelled", "canceled"].includes(String(terminal.status)) && iso(terminal.terminal_alerted_at) && iso(terminal.terminal_alert_delivered_at)) break;
       await authedPage.waitForTimeout(1_000);
     }
     expect(terminal?.status, "注入的资源缺失错误应使 workflow_run 落 failed 终态").toBe("failed");
@@ -303,6 +305,7 @@ test("ai-terminal-alert: QA 工作区制造 failed 终态并核验恰好一次�
     }
     console.log(`AI_TERMINAL_ALERT_DIAG runId=${runId} rowStatus=${String(diag.status)} stateStatus=${String(diag.state_status)} isNone=${String(diag.terminal_is_none)} isNull=${String(diag.terminal_is_null)} noop=${noopResult}`);
     expect(iso(terminal?.terminal_alerted_at), "终态后 terminal_alerted_at 应被原子认领").not.toBeNull();
+    expect(iso(terminal?.terminal_alert_delivered_at), "公司 ops_alert 写入 RPC 成功后应补 terminal_alert_delivered_at").not.toBeNull();
 
     const evidence = {
       check: "ai-terminal-alert",
@@ -310,11 +313,12 @@ test("ai-terminal-alert: QA 工作区制造 failed 终态并核验恰好一次�
       runId,
       status: terminal?.status,
       terminalAlertedAt: iso(terminal?.terminal_alerted_at),
+      terminalAlertDeliveredAt: iso(terminal?.terminal_alert_delivered_at),
       expectedAlertKey: `ai-workflow-run-terminal:${database}:${runId}:${String(terminal?.status)}`,
       note: "告警内容由服务端 payload 单测约束；本证据不复制 workflow state 或用户消息。",
     };
     await writeFile(testInfo.outputPath("ai-terminal-alert-evidence.json"), `${JSON.stringify(evidence, null, 2)}\n`, "utf8");
-    console.log(`AI_TERMINAL_ALERT workspace=${database} runId=${runId} status=${String(terminal?.status)} claimed=${iso(terminal?.terminal_alerted_at)}`);
+    console.log(`AI_TERMINAL_ALERT workspace=${database} runId=${runId} status=${String(terminal?.status)} claimed=${iso(terminal?.terminal_alerted_at)} delivered=${iso(terminal?.terminal_alert_delivered_at)}`);
   } finally {
     for (const id of createdRows) {
       await db.query("DELETE $id;", { id }).catch(() => undefined);

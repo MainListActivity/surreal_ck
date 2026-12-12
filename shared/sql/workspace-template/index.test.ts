@@ -422,6 +422,14 @@ describe("workspace template scripts", () => {
     expect(migration!.sql).toContain("DEFINE FIELD IF NOT EXISTS terminal_alerted_at ON TABLE workflow_run TYPE option<datetime>");
   });
 
+  test("workflow_run terminal alert delivery 回执在独立迁移中幂等定义", async () => {
+    const scripts = await loadTemplateScripts();
+    const migration = scripts.find((script) => script.name === "100-workflow-run-terminal-delivery.surql");
+
+    expect(migration).toBeDefined();
+    expect(migration!.sql).toContain("DEFINE FIELD IF NOT EXISTS terminal_alert_delivered_at ON TABLE workflow_run TYPE option<datetime>");
+  });
+
   test("resource 库表归属 workspace database：四张表齐全、无 workspace 字段、归因 DEFAULT $auth", async () => {
     const scripts = await loadTemplateScripts();
     const resource = scripts.find((script) => script.name === "008-resource-library.surql");

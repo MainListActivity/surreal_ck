@@ -1,0 +1,57 @@
+import { expect, test } from "@playwright/test";
+
+const entry = /\/assets\/main-[\w-]+\.js$/u;
+const path = "/auth/login?signedOut=1";
+
+for (const [name, pattern] of [
+  ["入口 404", entry],
+  ["入口连接中断", entry],
+  ["静态依赖", /\/assets\/preload-helper-[\w-]+\.js$/u],
+  ["动态分包", /\/assets\/login-(?!loop-)[\w-]+\.js$/u],
+  ["持续失败", entry],
+] as const) {
+  test(name, async ({ page }) => {
+    let navigations = 0;
+    let refreshes = 0;
+    page.on("framenavigated", frame => {
+      if (frame === page.mainFrame()) navigations++;
+    });
+    await page.route(pattern, route => {
+      if (route.request().resourceType() === "fetch") {
+        refreshes++;
+        return route.continue();
+      }
+      if (navigations > (name === "持续失败" ? 2 : 1)) return route.continue();
+      return name === "入口 404" ? route.fulfill({ status: 404 }) : route.abort("connectionclosed");
+    });
+    await page.goto(path, { waitUntil: "commit" });
+    if (name === "持续失败") {
+      await expect(page.getByRole("alert")).toContainText("Page failed to load");
+      expect(navigations).toBe(2);
+      await page.getByRole("button", { name: "重新加载 / Reload" }).click();
+    }
+    await expect(page.locator("#app h1")).toBeVisible();
+    expect(navigations).toBe(name === "持续失败" ? 3 : 2);
+    expect(refreshes).toBe(1);
+    await expect(page.locator("#boot")).toHaveCount(0);
+  });
+}
+
+test("慢网显示等待提示，最终正常挂载且不刷新", async ({ page }) => {
+  let navigations = 0;
+  page.on("framenavigated", frame => {
+    if (frame === page.mainFrame()) navigations++;
+  });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route(entry, async route => {
+    await gate;
+    await route.continue();
+  });
+  await page.goto(path, { waitUntil: "commit" });
+  await expect(page.locator("#boot .slow")).toBeVisible({ timeout: 12_000 });
+  release();
+  await expect(page.locator("#app h1")).toBeVisible();
+  expect(navigations).toBe(1);
+  await expect(page.locator("#boot")).toHaveCount(0);
+});
