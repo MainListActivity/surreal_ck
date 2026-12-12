@@ -1,5 +1,6 @@
 import "./zod-jitless";
 import "./app.css";
+import { readInitialWorkspaces, type InitialWorkspaces } from "./lib/initial-workspaces";
 import { mount } from "svelte";
 import { browserChunkRecoveryEnv, recoverFromStaleChunks } from "./lib/chunk-recovery";
 import { setPageLocale } from "./lib/i18n/locale";
@@ -69,8 +70,8 @@ function mountCallback() {
   void import("./routes/auth/callback.svelte").then(({ default: CallbackRoute }) => mount(CallbackRoute, { target: root })).then(mounted, chunkFailed);
 }
 
-function mountApp() {
-  void import("./App.svelte").then(({ default: App }) => mount(App, { target: root })).then(mounted, chunkFailed);
+function mountApp(initialWorkspaces?: InitialWorkspaces) {
+  void import("./App.svelte").then(({ default: App }) => mount(App, { target: root, props: { initialWorkspaces } })).then(mounted, chunkFailed);
 }
 
 async function mountDefaultRoute() {
@@ -89,14 +90,25 @@ async function mountDefaultRoute() {
     return;
   }
 
-  const [{ isAuthenticated }, { isPublicRoute, parseRoute }] = await Promise.all([
+  const [{ isAuthenticated, freshSessionToken }, { isPublicRoute, parseRoute }] = await Promise.all([
     import("./lib/auth"),
     import("./lib/route"),
   ]);
-  if (!isPublicRoute(parseRoute(pathname)) && !isAuthenticated()) {
+  const route = parseRoute(pathname);
+  if (!isPublicRoute(route) && !isAuthenticated()) {
     const returnTo = `${window.location.pathname}${window.location.search}${window.location.hash}`;
     window.history.replaceState(null, "", `/auth/login?returnTo=${encodeURIComponent(returnTo)}`);
     mountLogin();
+    return;
+  }
+  // 先排入 API 依赖，再加载 UI。与 App 及当前页面的脚本、样式并行。
+  if (route.kind === "home" || route.kind === "workspace" || route.kind === "editor") {
+    mountApp(readInitialWorkspaces(freshSessionToken, async (isCurrent) => {
+      const { api } = await import("./lib/api");
+      if (!isCurrent()) return;
+      const response = await api.api.session.workspaces.$get({}, { init: { priority: "high" } });
+      return response.ok ? response.json() : undefined;
+    }));
     return;
   }
   mountApp();
