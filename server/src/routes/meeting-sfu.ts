@@ -496,7 +496,10 @@ export function createMeetingSfuRoutes({
         const response = await fetch(signalRequests.get(c.req.raw)!.upstream, {
           signal: AbortSignal.timeout(3000), redirect: "error",
         });
-        return c.text(response.ok ? "success" : "Not available", response.ok ? 200 : 403);
+        // 授权已在 authorizeSignal 判过：上游非 2xx 里 5xx 是可恢复故障——必须可重试，
+        // 误答 403 会被客户端重连逻辑当终态；仅上游明确 4xx 才按终态拒绝。
+        if (response.ok) return c.text("success", 200);
+        return c.text("Not available", response.status >= 500 ? 503 : 403);
       } catch {
         return c.text("Not available", 503);
       }

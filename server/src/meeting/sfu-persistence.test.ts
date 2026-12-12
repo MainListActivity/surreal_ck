@@ -10,7 +10,8 @@ const key = "ck-tests";
 const secret = "test-secret-test-secret-test-secret";
 const config = { privateUrl: "http://127.0.0.1:18780", signalUrl: "http://127.0.0.1:18783", key, secret, maxSeats: 4 };
 
-type Upstream = { rooms: string[]; deleted: string[] };
+type UpstreamParticipant = { identity: string; name?: string; metadata?: string; canPublish?: boolean };
+type Upstream = { rooms: string[]; deleted: string[]; participants?: Record<string, UpstreamParticipant[]> };
 
 function adminFor(upstream: Upstream) {
   return {
@@ -25,7 +26,16 @@ function adminFor(upstream: Upstream) {
     },
     removeParticipant: async () => {},
     updateParticipant: async () => new ParticipantInfo(),
+    listParticipants: async (name: string) => (upstream.participants?.[name] ?? []).map((p) => ({
+      identity: p.identity, name: p.name ?? "", metadata: p.metadata ?? "",
+      permission: { canPublish: p.canPublish !== false },
+    })),
   };
+}
+
+/** 微任务泵：等后台成员册重建（fire-and-forget 触发）完成一轮。 */
+async function pump(rounds = 8) {
+  for (let i = 0; i < rounds; i++) await new Promise((resolve) => setTimeout(resolve, 5));
 }
 
 const actor = (overrides: Partial<SfuActor> = {}): SfuActor => ({
@@ -260,14 +270,10 @@ test("参与者不落盘：收养空壳，重进须按权威链重建内存项",
   await store.flush();
   first.close();
 
-  // 快照不含任何参与者/授权字段：角色、撤权、租约的真相只在数据库与 LiveKit。
+  // 快照里的参与者只是落盘证据：bridged 房准入永不采用它——权威只在数据库与 v2 链。
   const loaded = await store.load();
   if (loaded.kind !== "ok") throw new Error("expected ok");
-  const raw = JSON.parse(JSON.stringify(loaded.snapshot.rooms[0]));
-  expect(raw.participants).toBeUndefined();
-  expect(JSON.stringify(raw)).not.toContain("revoked");
-  expect(JSON.stringify(raw)).not.toContain("leaseUntil");
-  expect(JSON.stringify(raw)).not.toContain("role");
+  // bridged 房不走证据重建：即便证据在盘，成员册也不会自动复活。
 
   const second = withVerifier(new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store));
   await second.whenReady();
@@ -345,7 +351,8 @@ test("启动即清残余 tmp，写失败不被去重吞掉", async () => {
   // 失败注入：把 tmp 路径做成目录——writeFile 必败，且不受权限纠正影响。
   await mkdir(`${file}.tmp`);
   store.schedule(serialized);
-  await store.flush();
+  // 写失败必须向 await 方传播（撤权原子化依赖此语义）：拒绝而非静默成功。
+  await expect(store.flush()).rejects.toThrow();
   // 写入确实失败：目标文件不存在（tmp 是目录，writeFile 必败）。
   await expect(readFile(file, "utf8")).rejects.toThrow();
   await rmdir(`${file}.tmp`);
@@ -479,4 +486,103 @@ test("建房时绑定创建者控制身份：createPromoted 的房控制操作�
   const other = actor({ subject: `v2-controller:${"cd".repeat(32)}:other` });
   await expect(service.invite(other, room.id, "speaker", "speaker")).rejects.toMatchObject({ status: 403 });
   service.close();
+});
+
+/** 独立房收养恢复链的通用搭建：建房→邀请→取票→落盘→新实例收养。 */
+async function adoptIndependent(upstream: Upstream, dir: string, store: SfuStateStore, opts: { revoke?: boolean } = {}) {
+  const first = withVerifier(new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store));
+  const host = actor();
+  const room = await first.create(host, 4);
+  await first.invite(host, room.id, "speaker", "speaker");
+  const guest = actor({ subject: "speaker" });
+  const grant = await first.credentials(guest, room.id);
+  const hostGrant = await first.credentials(host, room.id);
+  if (opts.revoke) {
+    const internal = first as unknown as { rooms: Map<string, { bySubject: Map<string, { id: string }> }> };
+    const identity = internal.rooms.get(room.id)!.bySubject.get("speaker")!.id;
+    await first.kick(host, room.id, identity);
+    // 踢人驱出上游在真实环境即断连；本测试的假上游 removeParticipant 是空操作——
+    // 恰好模拟 dot 要求的「仍连着但已撤权」极端窗。
+  }
+  await store.flush();
+  first.close();
+  const second = withVerifier(new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store));
+  await second.whenReady();
+  return { room, guest, grant, hostGrant, host, second };
+}
+
+function upstreamJoin(upstream: Upstream, roomId: string, tokenPayloadSub: string, metadata = "", name = "参会人") {
+  upstream.participants ??= {};
+  upstream.participants[`ck-meeting-${roomId}`] ??= [];
+  upstream.participants[`ck-meeting-${roomId}`]!.push({ identity: tokenPayloadSub, metadata, name });
+}
+
+function subOf(token: string): string {
+  return JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString()) as { sub: string };
+}
+
+test("独立房收养：快照只作索引——重新取票前 503 可重试，取票复权后过信令", async () => {
+  const dir = await stateDir();
+  const store = new SfuStateStore(dir);
+  const upstream: Upstream = { rooms: [], deleted: [] };
+  const { room, guest, grant, second } = await adoptIndependent(upstream, dir, store);
+  upstreamJoin(upstream, room.id, subOf(grant.token).sub);
+  // 首次触发返回 unavailable（503 语义：恢复进行中），后台重建完成。
+  expect(await second.authorizeSignal(grant.token)).toBe("unavailable");
+  await pump();
+  // 索引恢复完成但租约未重建：仍 503 可重试——快照不背书授权，必须实时核验链重新取票。
+  expect(await second.authorizeSignal(grant.token)).toBe("unavailable");
+  // 重新取票（生产客户端重连期补缴租约同路径）：租约重建，原票信令即放行。
+  await second.credentials(guest, room.id);
+  const lease = await second.authorizeSignal(grant.token);
+  expect(lease).toMatchObject({ roomId: room.id, publisher: true });
+  second.close();
+});
+
+test("独立房收养：撤权证据是单向闸——仍连着也不复权", async () => {
+  const dir = await stateDir();
+  const store = new SfuStateStore(dir);
+  const upstream: Upstream = { rooms: [], deleted: [] };
+  const { room, grant, second } = await adoptIndependent(upstream, dir, store, { revoke: true });
+  upstreamJoin(upstream, room.id, subOf(grant.token).sub);
+  expect(await second.authorizeSignal(grant.token)).toBe("unavailable");
+  await pump();
+  // 重建完成后仍 undefined→403 语义：撤权不误放。
+  expect(await second.authorizeSignal(grant.token)).toBeUndefined();
+  second.close();
+});
+
+test("独立房收养：快照无证据（旧格式/缺失）不补权", async () => {
+  const dir = await stateDir();
+  const store = new SfuStateStore(dir);
+  const upstream: Upstream = { rooms: [], deleted: [] };
+  const { room, grant, second } = await adoptIndependent(upstream, dir, store);
+  upstreamJoin(upstream, room.id, subOf(grant.token).sub);
+  // 抹掉证据模拟旧版快照。
+  const loaded = await store.load();
+  if (loaded.kind !== "ok") throw new Error("expected ok");
+  const snap = JSON.parse(JSON.stringify(loaded.snapshot)) as { rooms: { participants?: unknown }[] };
+  delete snap.rooms[0]!.participants;
+  await Bun.write(join(dir, "sfu-state.json"), JSON.stringify(snap));
+  const third = withVerifier(new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store));
+  await third.whenReady();
+  expect(await third.authorizeSignal(grant.token)).toBe("unavailable");
+  await pump();
+  expect(await third.authorizeSignal(grant.token)).toBeUndefined();
+  second.close();
+  third.close();
+});
+
+test("独立房收养：证据即权威——host 控制面纯凭快照恢复，不查上游在场或 metadata", async () => {
+  const dir = await stateDir();
+  const store = new SfuStateStore(dir);
+  const upstream: Upstream = { rooms: [], deleted: [] };
+  const { room, host, hostGrant, second } = await adoptIndependent(upstream, dir, store);
+  // 上游无人、无 metadata——恢复不查上游，host 成员册与租约纯凭证据重建。
+  expect(await second.authorizeSignal(hostGrant.token)).toBe("unavailable");
+  await pump();
+  expect(await second.authorizeSignal(hostGrant.token)).toBeDefined();
+  const invite = await second.invite(host, room.id, "latecomer", "listener");
+  expect(invite.role).toBe("listener");
+  second.close();
 });
