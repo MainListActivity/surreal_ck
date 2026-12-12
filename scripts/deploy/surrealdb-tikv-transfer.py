@@ -75,7 +75,32 @@ def quota_state(endpoint, auth, ns, db):
     }
 
 
-def snapshot(endpoint, auth, *, include_counts=True):
+# 只有备份入口可以显式登记这一个身份。迁移、恢复和验收仍按原策略拒绝 NS 用户。
+BACKUP_VIEWER = "sck_claims_viewer"
+
+
+def viewer_inventory(endpoint, auth):
+    # 在引擎内投影；不能让 NS 用户的密码哈希、SCRAM 或 ACCESS 定义进入响应。
+    # fork 在未选择 DB 时需要先 LET，不能直接在 RETURN 内联 INFO。
+    _, _, info = upgrade.sql_batch(endpoint, auth, [
+        "LET $src = (INFO FOR NS STRUCTURE)",
+        "LET $raw = (INFO FOR NS)",
+        """RETURN {
+            databases: $raw.databases, fields: object::keys($raw),
+            users: $src.users[*].{name,roles}, names: object::keys($raw.users),
+            accesses: object::keys($raw.accesses), buckets: object::keys($raw.buckets)
+        }""",
+    ], "main")
+    if (not isinstance(info, dict) or info.get("fields") != ["accesses", "buckets", "databases", "users"]
+            or info.get("accesses") != [] or info.get("buckets") != []
+            or not isinstance(info.get("databases"), dict)
+            or (info.get("names"), info.get("users")) not in (
+                ([], []), ([BACKUP_VIEWER], [{"name": BACKUP_VIEWER, "roles": ["VIEWER"]}]))):
+        raise RuntimeError("命名空间定义与只读登记不符")
+    return {"databases": info["databases"]}, bool(info["names"])
+
+
+def snapshot(endpoint, auth, *, include_counts=True, viewer_observations=None):
     namespaces, defaults, config = root_catalog(endpoint, auth)
     if not namespaces:
         raise RuntimeError("来源没有可迁移的命名空间")
@@ -83,7 +108,11 @@ def snapshot(endpoint, auth, *, include_counts=True):
     entries = []
     for ns, definition in sorted(namespaces.items()):
         upgrade.identifier(ns)
-        metadata = upgrade.sql(endpoint, auth, "INFO FOR NS;", ns)
+        if viewer_observations is not None and ns == "main":
+            metadata, present = viewer_inventory(endpoint, auth)
+            viewer_observations.append(present)
+        else:
+            metadata = upgrade.sql(endpoint, auth, "INFO FOR NS;", ns)
         if any(value for key, value in metadata.items() if key != "databases"):
             raise RuntimeError("存在需单独迁移的命名空间级定义")
         output[ns] = {"definition": definition, "databases": {}}
@@ -140,10 +169,11 @@ def private_workspace(path):
         raise RuntimeError("数据包目录必须由当前操作用户独占")
 
 
-def export_bundle(endpoint, auth, path):
+def export_bundle(endpoint, auth, path, *, allow_backup_viewer=False):
     path.mkdir(mode=0o700)
     private_workspace(path)
-    catalog = snapshot(endpoint, auth)
+    before = [] if allow_backup_viewer else None
+    catalog = snapshot(endpoint, auth, viewer_observations=before)
 
     def export_entry(entry):
         i, (ns, db, _) = entry
@@ -159,7 +189,9 @@ def export_bundle(endpoint, auth, path):
     with ThreadPoolExecutor(max_workers=MAX_DATABASE_WORKERS) as pool:
         artifacts = list(pool.map(export_entry, enumerate(databases(catalog["namespaces"]))))
     # 来源已围栏。保留导出前的完整计数供恢复核对，导出后只重查目录和可信用量。
-    if snapshot(endpoint, auth, include_counts=False) != without_counts(catalog):
+    after = [] if allow_backup_viewer else None
+    final = snapshot(endpoint, auth, include_counts=False, viewer_observations=after)
+    if final != without_counts(catalog) or before != after:
         raise RuntimeError("导出期间数据目录或配额状态发生变化")
     with upgrade.private_file(path / MANIFEST) as f:
         f.write(json.dumps({"version": 1, "catalog": catalog, "artifacts": artifacts}).encode())

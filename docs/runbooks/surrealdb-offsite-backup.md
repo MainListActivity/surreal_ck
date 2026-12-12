@@ -26,6 +26,20 @@ python3 scripts/deploy/surrealdb-offsite-backup.py backup \
 
 新归档先用一级 gzip 压缩，再用 CMS AES-256-GCM 加密。恢复支持压缩归档及旧的未压缩归档，回执 SHA-256 仍校验密文对象。
 
+## Namespace 只读身份登记（默认关闭）
+
+异地备份可放行一个明确登记的身份：`main` 下 `sck_claims_viewer`，且角色必须恰好只有 `VIEWER`。备份目录下不存在登记文件时保持原行为。其它命名空间、其它用户名、任何额外角色，以及所有 namespace ACCESS 和其它未支持定义仍会使备份非零退出；校验发现问题不上传、不写成功回执，沿用备份单元的 `OnFailure`。迁移工具的普通导出、恢复目标校验和 root 目录规则不放宽。
+
+登记文件是运维控制的非秘密策略，不是凭据，也不创建数据库用户。生产路径为 `/opt/surreal-ck-backup/backup-ns-viewer.allow`，若经批准启用，内容必须是单行 `main:sck_claims_viewer:VIEWER` 加换行，文件为 `root:root 0644`、不能是符号链接或硬链接；父目录均须由 root 持有且不可由组或其他用户写入。校验投影只使用用户名称和角色，不把认证元数据、密码哈希或该账号写进归档或回执。恢复到空目标时不会重建它；若确实需要，恢复完成后另行登记与授权。
+
+**不要为了预演方便创建长期账号。** 在同一命名空间内，`VIEWER` 可读多个数据库，包括应用层行权限原本不开放的表；它只限制写权限，不限制可读数据范围。仅安装代码不等于登记或授予权限。若后来决定使用该例外，应由运维先批准具体用途，采用受限、短期的维护身份，凭据不交给任务执行端、不得写入日志，验收完撤销。确认只读时要重查合成行原值不变，不能只看 UPDATE HTTP 或语句状态。
+
+### v1 人工安装与验收
+
+不改 `sck-surrealdb-daily-backup`、定时器、写围栏或监控回执格式。选在备份窗口外，确认现有每日单元不在运行或启动中，先审阅发布提交的 `surrealdb-offsite-backup.py` 与 `surrealdb-tikv-transfer.py` 全文及 SHA-256；保留两份主机旧脚本。两个文件都装在原有 root 控制的 /opt/surreal-ck-backup 目录。先原子替换兼容旧调用的传输库，再原子替换入口脚本。用 `python3 -I -B /opt/surreal-ck-backup/surrealdb-offsite-backup.py --help` 只验证模块可加载，不启动备份。首阶段保持登记文件不存在，观察下一次已计划的备份成功、密文回读 SHA-256 匹配且落下新回执，不额外跑生产备份或负例。
+
+若以后经批准登记，应先安装并核对策略文件，再由运维另行授权身份；只读回 NS 的用户名称和角色，不输出原始定义。下一次已计划的备份通过才算生产放行有效。回退前先由授权运维撤销该 NS 身份，再移除登记并恢复两份原始脚本（先恢复入口，再恢复库）；否则旧规则将正确拒绝备份。不要在窗口期间改登记或身份。
+
 ## 写围栏 v2（不停机，2026-12-09 起）
 
 v1 在备份窗口用 `systemctl stop` 停掉 caddy、surreal-ck-hono 与 sck-owner-*，全站约 2.5 分钟不可达（12-07 实测 19:45:00–19:47:27）。v2 改为**只栅栏写路径**：caddy 与 hono 进程不停止，读取持续服务，写请求得到明确的 `503 + Retry-After` 可重试响应。组件与测试在 `scripts/deploy/backup-window/`，hono 侧写围栏在 `server/src/db/maintenance-fence.ts`。
