@@ -3,7 +3,7 @@
 // 每次运行都会在 company/main ops_alert 产生真实告警/事故任务。
 import { writeFile } from "node:fs/promises";
 import { expect } from "@playwright/test";
-import { Surreal } from "surrealdb";
+import { StringRecordId, Surreal } from "surrealdb";
 import { suspendPathKeyFromState } from "@surreal-ck/shared/chat-write-fence";
 import { qaEnv } from "../helpers/env";
 import { skipUnlessWrite, test } from "../helpers/session";
@@ -90,18 +90,43 @@ test("ai-terminal-alert: QA 工作区制造 failed 终态并核验恰好一次�
 
   const db = new Surreal();
   let runId = "";
+  let fixturePrefix = "";
   try {
     await db.connect(surrealUrl, { reconnect: false });
     await db.use({ namespace, database });
     await db.authenticate(token);
 
-    const marker = `QA终态告警${Date.now()}`;
+    // composerMode=resource-search 是确定性单步 plan。种两条 imported 资源：
+    // query 五个空格分词里只命中 alpha/beta 两个，最高分固定落在 candidates 区间
+    // （即使向量分满分也低于 hit 阈值），从而不依赖 LLM 分类或写提案即可得到 suspend。
+    const fixtureSuffix = Date.now().toString(36);
+    fixturePrefix = `qa-terminal-alert-${fixtureSuffix}`;
+    for (const item of ["a", "b"] as const) {
+      await db.query("CREATE ONLY $id CONTENT $content;", {
+        id: new StringRecordId(`resource_item:qa_terminal_alert_${fixtureSuffix}_${item}`),
+        content: {
+          resource_type: "generic_note",
+          title: `alpha beta terminal fixture ${item}`,
+          summary: "alpha beta",
+          evidence: [{ text: "alpha beta", order: 0 }],
+          tags: [],
+          structured_payload: {},
+          quality: "imported",
+          content_hash: `${fixturePrefix}-${item}`,
+          evidence_hash: `${fixturePrefix}-${item}-evidence`,
+          source_hash: `${fixturePrefix}-${item}-source`,
+        },
+      });
+    }
+
+    const marker = `zz${fixtureSuffix}`;
     const start = await fetch(`${env.baseUrl}/api/chat`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
-        message: `新建一张表，名字叫${marker}，包含一个文本字段「标题」。`,
-        idempotencyKey: `qa-terminal-alert-${Date.now()}`,
+        message: `${marker} alpha beta gamma delta`,
+        composerMode: "resource-search",
+        idempotencyKey: `qa-terminal-alert-${fixtureSuffix}`,
       }),
     });
     if (!start.ok) throw new Error(`/api/chat HTTP ${start.status}`);
@@ -130,7 +155,7 @@ test("ai-terminal-alert: QA 工作区制造 failed 终态并核验恰好一次�
     if (!suspended) throw new Error("suspended 快照缺 suspendPayload");
 
     // 故障注入：保持 Mastra suspendPayload schema 合法，但把恢复决策引到一条不存在的资源。
-    // answerSelectedResourceIds 读取 resource_item 时确定性抛错，由 Mastra 引擎持久化 failed 终态。
+    // 该资源不属于 research_session.created_resources（或在无授权研究窗口时读取不到），resume 确定性抛错，由 Mastra 引擎持久化 failed 终态。
     suspended.suspendPayload = {
       kind: "manual-research",
       suspendKey,
@@ -178,6 +203,9 @@ test("ai-terminal-alert: QA 工作区制造 failed 终态并核验恰好一次�
     await writeFile(testInfo.outputPath("ai-terminal-alert-evidence.json"), `${JSON.stringify(evidence, null, 2)}\n`, "utf8");
     console.log(`AI_TERMINAL_ALERT workspace=${database} runId=${runId} status=${String(terminal?.status)} claimed=${iso(terminal?.terminal_alerted_at)}`);
   } finally {
+    if (fixturePrefix) {
+      await db.query("DELETE resource_item WHERE type::is_string(content_hash) AND string::starts_with(content_hash, $prefix);", { prefix: fixturePrefix }).catch(() => undefined);
+    }
     await db.close().catch(() => undefined);
   }
 });
