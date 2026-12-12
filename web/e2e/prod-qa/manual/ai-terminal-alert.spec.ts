@@ -97,7 +97,7 @@ test("ai-terminal-alert: QA 工作区制造 failed 终态并核验恰好一次�
     await db.authenticate(token);
 
     // composerMode=resource-search 是确定性单步 plan。种两条 imported 资源：
-    // query 五个空格分词里只命中 alpha/beta 两个，最高分固定落在 candidates 区间
+    // query 五个空格分词里只命中 zxqaalpha/zxqabeta 两个，最高分固定落在 candidates 区间
     // （即使向量分满分也低于 hit 阈值），从而不依赖 LLM 分类或写提案即可得到 suspend。
     const fixtureSuffix = Date.now().toString(36);
     fixturePrefix = `qa-terminal-alert-${fixtureSuffix}`;
@@ -106,9 +106,9 @@ test("ai-terminal-alert: QA 工作区制造 failed 终态并核验恰好一次�
         id: new StringRecordId(`resource_item:qa_terminal_alert_${fixtureSuffix}_${item}`),
         content: {
           resource_type: "generic_note",
-          title: `alpha beta terminal fixture ${item}`,
-          summary: "alpha beta",
-          evidence: [{ text: "alpha beta", order: 0 }],
+          title: `zxqaalpha zxqabeta terminal fixture ${item}`,
+          summary: "zxqaalpha zxqabeta",
+          evidence: [{ text: "zxqaalpha zxqabeta", order: 0 }],
           tags: [],
           structured_payload: {},
           quality: "imported",
@@ -124,7 +124,7 @@ test("ai-terminal-alert: QA 工作区制造 failed 终态并核验恰好一次�
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
-        message: `${marker} alpha beta gamma delta`,
+        message: `${marker} zxqaalpha zxqabeta zxqagamma zxqadelta`,
         composerMode: "resource-search",
         idempotencyKey: `qa-terminal-alert-${fixtureSuffix}`,
       }),
@@ -145,7 +145,7 @@ test("ai-terminal-alert: QA 工作区制造 failed 终态并核验恰好一次�
       await authedPage.waitForTimeout(1_500);
     }
     if (row?.status !== "suspended" || row.state === undefined) {
-      throw new Error("180s 内未形成 suspended workflow_run，无法注入确定性失败");
+      throw new Error(`180s 内未形成 suspended workflow_run，无法注入确定性失败（最后读数 status=${row ? String(row.status) : "row-missing"}）`);
     }
 
     const state = cloneState(row.state);
