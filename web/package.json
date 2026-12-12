@@ -13,7 +13,8 @@
     "test:office-runtime-browser": "playwright test --config e2e/office-runtime.playwright.config.ts",
     "test:shadcn-interaction-browser": "playwright test --config e2e/shadcn-interaction.playwright.config.ts",
     "test:silent-renew-browser": "bun build ./src/lib/silent-renew.ts --outdir /tmp/sr-build --target browser && playwright test --config e2e/silent-renew.playwright.config.ts",
-    "test:silent-renew-real-idp-browser": "bun build ./src/lib/silent-renew.ts --outdir /tmp/sr-build --target browser && playwright test --config e2e/silent-renew-real-idp.playwright.config.ts"
+    "test:silent-renew-real-idp-browser": "bun build ./src/lib/silent-renew.ts --outdir /tmp/sr-build --target browser && playwright test --config e2e/silent-renew-real-idp.playwright.config.ts",
+    "test:private-meeting-browser": "playwright test --config e2e/private-meeting.playwright.config.ts"
   },
   "dependencies": {
     "@internationalized/date": "^3.12.2",

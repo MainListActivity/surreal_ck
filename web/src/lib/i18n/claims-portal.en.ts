@@ -17,6 +17,7 @@ export const claimsPortalEn = {
   chooseSupplementFile: "Choose and upload supplement attachment",
   chooseFile: "Choose and upload attachment",
   replyUploadHint: "An uploaded file is attached to this reply automatically.",
+  uploadIncomplete: "Upload incomplete. Please try again.",
   uploadHint: "The file uploads as soon as you select it.",
   brand: "Jiji · Creditor portal",
   progressSeparator: ": ",

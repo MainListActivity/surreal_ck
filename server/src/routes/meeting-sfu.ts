@@ -1,4 +1,5 @@
 import type { TranscriptStreamErrorCode } from "@surreal-ck/shared/meeting-presentation";
+import { join } from "node:path";
 import { SignalRequest, TrackSource, TrackType } from "@livekit/protocol";
 import {
   MEETING_SFU_SIGNAL_PATH,
@@ -14,7 +15,9 @@ import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
 import { TranscriptionQuotaLookupError, type HostedTranscriptionQuota } from "../meeting/hosted-transcription-quota";
 import { UNNAMED_PARTICIPANT } from "../meeting/minutes";
+import { bridgeReadonlyGate } from "../meeting/bridge-gate";
 import { isSfuRoomId, PrivateMeetingSfu, type SfuActor, type SignalLease, type TranscriptStreamLease } from "../meeting/sfu";
+import { SfuStateStore } from "../meeting/sfu-persistence";
 import {
   googleProvider, openAiProvider, parseServiceAccount, serviceAccountToken, STREAM_SAMPLE_RATE, type TranscribeProvider,
 } from "../meeting/transcribe-providers";
@@ -60,7 +63,8 @@ function allowsRosterSignal(data: string | ArrayBufferLike, screenOnly = false):
   }
 }
 type Config = Pick<ServerEnv, "MEETING_SFU_PRIVATE_URL" | "MEETING_SFU_SIGNAL_URL" | "MEETING_SFU_KEY"
-  | "MEETING_SFU_SECRET" | "MEETING_SFU_APP_ORIGIN" | "MEETING_SFU_MAX_SEATS" | "NODE_ENV">;
+  | "MEETING_SFU_SECRET" | "MEETING_SFU_APP_ORIGIN" | "MEETING_SFU_MAX_SEATS" | "NODE_ENV"
+  | "MEETING_SFU_STATE_DIR" | "MEETING_EVIDENCE_DIR">;
 type Options = {
   assertWorkspaceWritable?: (database: string) => Promise<void>;
   config?: Config;
@@ -96,9 +100,25 @@ function resolveConfig(config: Config) {
 export function createPrivateMeetingSfu(config: Config = env, recordTrack?: ConstructorParameters<typeof PrivateMeetingSfu>[3],
   startDaily?: ConstructorParameters<typeof PrivateMeetingSfu>[4], readyForPromotion?: () => Promise<void>): PrivateMeetingSfu | undefined {
   const resolved = resolveConfig(config);
-  const sfu = resolved && new PrivateMeetingSfu(resolved, undefined, undefined, recordTrack, startDaily, readyForPromotion);
+  const sfu = resolved && new PrivateMeetingSfu(resolved, undefined, undefined, recordTrack, startDaily, readyForPromotion,
+    sfuStateStore());
   sfu?.setTranscribeRouter(meetingTranscribeRouterFromEnv());
   return sfu;
+}
+
+/**
+ * 控制面持久化目录：显式 MEETING_SFU_STATE_DIR 优先，未配时沿用存证目录下的 sfu-control 子目录。
+ * 两者都没有则持久化关闭（回退到重启即散会的旧行为），生产必须配其中之一。
+ */
+function sfuStateStore(source: Pick<ServerEnv, "MEETING_SFU_STATE_DIR" | "MEETING_EVIDENCE_DIR" | "NODE_ENV" | "MEETING_SFU_STATE_READONLY"> = env): SfuStateStore | undefined {
+  const directory = source.MEETING_SFU_STATE_DIR
+    ?? (source.MEETING_EVIDENCE_DIR ? join(source.MEETING_EVIDENCE_DIR, "sfu-control") : undefined);
+  if (!directory && source.NODE_ENV === "production") {
+    console.warn("[meeting-sfu] 未配置控制面持久化目录，发布重启将终结进行中会议");
+  }
+  // 桥接进程（发布切换期短暂并存）只读：收养照常以维持服务，但永不写盘——
+  // 快照写者全集群唯一（长期驻留的主进程），杜绝双进程互相覆盖。
+  return directory ? new SfuStateStore(directory, source.MEETING_SFU_STATE_READONLY === true) : undefined;
 }
 
 type TranscribeEnv = Pick<ServerEnv, "MEETING_TRANSCRIBE_PROVIDERS" | "MEETING_TRANSCRIBE_LANGUAGE" | "MEETING_OPENAI_API_KEY"
@@ -248,6 +268,7 @@ export function createMeetingSfuRoutes({
     if (!token) return c.text("Forbidden", 403);
     const lease = await sfu.authorizeSignal(token);
     if (!lease) return c.text("Forbidden", 403);
+    if (lease === "unavailable") return c.text("Not available", 503);
     const target = new URL(c.req.path.endsWith("/validate") ? "/rtc/validate" : "/rtc", resolved.privateUrl);
     target.searchParams.set("access_token", token);
     for (const name of signalParams) {
@@ -258,7 +279,12 @@ export function createMeetingSfuRoutes({
     await next();
   };
 
+  // 桥接期统一闸：控制类写（建房/邀请/踢人/结束/录制启停/转写开关/停发）在路由层、
+  // 任何副作用之前一律 503 可重试；只放行信令、续租取票（credentials、转写票据）与只读。
+  const allowWhileReadonly = (method: string, path: string) => method === "POST"
+    && new RegExp(`^${apiPath}/rooms/[0-9a-f-]{36}/(?:credentials|transcription/ticket)$`, "u").test(path);
   return new Hono<AppBindings>()
+    .use(`${apiPath}/*`, bridgeReadonlyGate(() => sfu?.isReadonly === true, allowWhileReadonly))
     .post(
       webhookPath,
       (c, next) => c.req.header("x-edge-proxy-secret") === undefined ? next() : c.body(null, 404),
@@ -270,6 +296,10 @@ export function createMeetingSfuRoutes({
         const raw = await c.req.text();
         const event = await webhook.receive(raw, auth).catch(() => undefined);
         if (!event) return c.body(null, 403);
+        // 桥接副本对所有事件一律 503（可重投）：名册出席与录制存证都是控制性结果，
+        // 只读副本的内存态不完整，落库即污染权威时间线。LiveKit 对非 2xx 重投，
+        // 事件由存活进程（或切换完成后的新主）在状态完整时处理，不丢不错。
+        if (sfu.isReadonly) return c.body(null, 503);
         sfu.observeRosterRoom(event);
         const roomId = sfu.observeLiveKitPresence(event);
         if (roomId && !await sfu.flushRosterEvents(roomId)) return c.body(null, 503);
@@ -294,12 +324,12 @@ export function createMeetingSfuRoutes({
       }
       return c.json(await requireSfu().create(actors.get(c.req.raw)!, options.seats), 201);
     })
-    .get(`${apiPath}/rooms/:roomId/participants`, requireUser(), authenticate, (c) =>
-      c.json(requireSfu().participants(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")))))
+    .get(`${apiPath}/rooms/:roomId/participants`, requireUser(), authenticate, async (c) =>
+      c.json(await requireSfu().participants(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")))))
     .post(`${apiPath}/rooms/:roomId/participants`, requireUser(), authenticate, async (c) => {
       const actor = actors.get(c.req.raw)!;
       const roomId = requireRoomId(c.req.param("roomId"));
-      requireSfu().participants(actor, roomId);
+      await requireSfu().participants(actor, roomId);
       const input = validate(invitation, await c.req.json().catch(() => null));
       const result = await workspaceScope.resolveCollaborationScope({ subject: input.subject, dbName: actor.workspace });
       if (result.kind !== "participant" || result.scope.db !== actor.workspace) {
@@ -307,8 +337,8 @@ export function createMeetingSfuRoutes({
       }
       return c.json(await requireSfu().invite(actor, roomId, input.subject, input.role), 201);
     })
-    .get(`${apiPath}/rooms/:roomId/recording`, requireUser(), authenticate, (c) =>
-      c.json(requireSfu().recordingState(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")))))
+    .get(`${apiPath}/rooms/:roomId/recording`, requireUser(), authenticate, async (c) =>
+      c.json(await requireSfu().recordingState(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")))))
     .post(`${apiPath}/rooms/:roomId/recording`, requireUser(), authenticate, async (c) =>
       c.json(await requireSfu().startDailyRecording(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")))))
     .delete(`${apiPath}/rooms/:roomId/recording`, requireUser(), authenticate, async (c) =>
@@ -466,7 +496,10 @@ export function createMeetingSfuRoutes({
         const response = await fetch(signalRequests.get(c.req.raw)!.upstream, {
           signal: AbortSignal.timeout(3000), redirect: "error",
         });
-        return c.text(response.ok ? "success" : "Not available", response.ok ? 200 : 403);
+        // 授权已在 authorizeSignal 判过：上游非 2xx 里 5xx 是可恢复故障——必须可重试，
+        // 误答 403 会被客户端重连逻辑当终态；仅上游明确 4xx 才按终态拒绝。
+        if (response.ok) return c.text("success", 200);
+        return c.text("Not available", response.status >= 500 ? 503 : 403);
       } catch {
         return c.text("Not available", 503);
       }

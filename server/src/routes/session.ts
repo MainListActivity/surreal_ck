@@ -1,3 +1,6 @@
+import { lstat } from "node:fs/promises";
+import { env } from "../env";
+import { verifyOidcToken } from "../oidc/verify";
 import { decodeJwt } from "jose";
 import { Hono } from "hono";
 import type { MiddlewareHandler } from "hono";
@@ -7,6 +10,14 @@ import { requireOidc } from "../middleware/oidc";
 import { OidcUpstreamError } from "../oidc/upstream-fetch";
 import type { IdpTokenScopeAdapter } from "../workspaces/idp-scope-adapter";
 import type { WorkspaceScopeModule } from "../workspaces/workspace-scope";
+
+// Workspace selection is a lookup, never a browser-provided signing policy.
+function hasSigningOverrides(body: unknown, allowParticipant: boolean): boolean {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+  const params = body as Record<string, unknown>;
+  return ["RL", "rl", "roles", "db", "ns", "claims"].some((key) => key in params)
+    || ("ac" in params && !(allowParticipant && params.ac === "participant"));
+}
 
 function readWorkspaceTarget(body: unknown): { workspaceSlug?: string; dbName?: string } {
   const record = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
@@ -36,13 +47,38 @@ function scopeExchangeHttpError(error: unknown): HttpError {
   );
 }
 
+// Owner-controlled marker outside release dirs; missing/unreadable/unsafe always means off.
+// No content (and no secret) is read. Both endpoints recheck on every request.
+export async function renewalEnabled(): Promise<boolean> {
+  try {
+    const flag = await lstat("/etc/surreal-ck/silent-renew.enabled");
+    return flag.isFile() && flag.uid === 0 && (flag.mode & 0o022) === 0 && flag.size === 0;
+  } catch { return false; }
+}
+type RenewalOptions = {
+  enabled?: () => Promise<boolean>;
+  verify?: (token: string) => Promise<Record<string, unknown>>;
+};
+function renewalExchangeError(error: unknown): HttpError {
+  const details = error instanceof OidcUpstreamError ? error.details : undefined;
+  if (details?.reason === "timeout") return new HttpError(504, "renewal-upstream-timeout", "Renewal timed out");
+  if (details?.reason === "upstream_status") {
+    if (details.upstreamStatus === 429) return new HttpError(429, "renewal-rate-limited", "Renewal rate limited");
+    if ([400,401,403].includes(details.upstreamStatus)) return new HttpError(403, "renewal-rejected", "Renewal refused");
+  }
+  return new HttpError(503, "renewal-upstream-unavailable", "Renewal temporarily unavailable");
+}
+
 // 注意：链式 .get().post() 并让返回类型被推导（不要标 `: Hono<AppBindings>`），
 // 这样 createApp 链上 hc<AppType> 才能拿到 /api/session/* 的端到端类型。
 export function createSessionRoutes(
   workspaceScope: WorkspaceScopeModule,
   idpTokenScopeAdapter: IdpTokenScopeAdapter,
   requireUser: () => MiddlewareHandler<AppBindings> = requireOidc,
+  renewal: RenewalOptions = {},
 ) {
+  const enabled = renewal.enabled ?? renewalEnabled;
+  const verify = renewal.verify ?? (async (token: string) => (await verifyOidcToken(token)).raw);
   return new Hono<AppBindings>()
     .get("/api/session/workspaces", requireUser(), async (c) => {
       const { workspaces, canCreate } = await workspaceScope.listWorkspaces({
@@ -54,6 +90,7 @@ export function createSessionRoutes(
     })
     .post("/api/session/switch-workspace", requireUser(), async (c) => {
       const body = await c.req.json().catch(() => null);
+      if (hasSigningOverrides(body, false)) throw new HttpError(400, "workspace-scope-override-invalid", "Workspace scope is server-assigned");
       const workspaceSlug = typeof body?.workspaceSlug === "string" ? body.workspaceSlug.trim() : undefined;
       const dbName = typeof body?.dbName === "string" ? body.dbName.trim() : undefined;
 
@@ -97,7 +134,7 @@ export function createSessionRoutes(
     // 也不改变 switch-workspace 对管理员仍签 admin 的默认行为。
     .post("/api/session/collaboration-scope", requireUser(), async (c) => {
       const body = await c.req.json().catch(() => null);
-      if (body && typeof body === "object" && "ac" in body && (body as { ac?: unknown }).ac !== "participant") {
+      if (hasSigningOverrides(body, true)) {
         throw new HttpError(400, "collaboration-scope-access-invalid", "Only participant collaboration scope is available");
       }
       const target = readWorkspaceTarget(body);
@@ -154,6 +191,85 @@ export function createSessionRoutes(
         throw new HttpError(502, "idp-scope-exchange-failed", "IdP token scope exchange failed");
       }
 
+      return c.json({
+        ok: true,
+        accessToken: scopeToken.accessToken,
+        expiresIn: scopeToken.expiresIn,
+      });
+    })
+
+    // 静默续期专用只读重签：保角色、零写入（不写 last_selected_at/membership），
+    // 签发前服务端先核对票据声明——客户端仍须独立复验后才准落地。
+    .get("/api/session/renewal-config", async (c) => {
+      c.header("Cache-Control", "no-store");
+      return c.json({ enabled: await enabled() });
+    })
+    .post("/api/session/renew-scope", async (c, next) => {
+      c.header("Cache-Control", "no-store");
+      if (!(await enabled())) throw new HttpError(403, "renewal-disabled", "Silent renewal is disabled");
+      await next();
+    }, requireUser === requireOidc ? requireOidc({ classifyUnavailable: true }) : requireUser(), async (c) => {
+      const body = await c.req.json().catch(() => null);
+      if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(key => key !== "dbName")) {
+        throw new HttpError(400, "workspace-scope-override-invalid", "Only dbName is accepted");
+      }
+      const dbName = body && typeof body === "object" && typeof (body as { dbName?: unknown }).dbName === "string"
+        ? (body as { dbName: string }).dbName.trim() : "";
+      if (!dbName) throw new HttpError(400, "renew-scope-target-required", "dbName is required");
+
+      const user = c.var.user;
+      const currentExp = user.raw.exp;
+      if (typeof currentExp !== "number" || !Number.isFinite(currentExp)) {
+        throw new HttpError(401, "oidc-claim-invalid", "Bearer token claims are invalid");
+      }
+
+      const result = await workspaceScope.resolveRenewalScope({ subject: user.subject, dbName });
+      if (result.kind === "forbidden") {
+        throw new HttpError(403, "workspace-forbidden", "Workspace is not accessible");
+      }
+      if (result.kind === "member-missing") {
+        throw new HttpError(409, "renewal-member-missing", "No active human member record for this subject");
+      }
+
+      let scopeToken;
+      try {
+        scopeToken = await idpTokenScopeAdapter.updateUserScope({
+          subjectToken: user.rawToken,
+          scope: result.scope,
+        });
+      } catch (error) {
+        throw renewalExchangeError(error);
+      }
+
+      let issued: Record<string, unknown>;
+      try { issued = await verify(scopeToken.accessToken); }
+      catch (error) {
+        if (error instanceof OidcUpstreamError) throw renewalExchangeError(error);
+        throw new HttpError(502, "renewal-token-invalid", "Invalid scoped token");
+      }
+      if (
+        !issued
+        || issued.sub !== user.subject
+        || issued.iss !== user.raw.iss || issued.ns !== env.SURREAL_NS
+        || !Array.isArray(issued.RL) || issued.RL.length !== 1
+        || issued.RL[0] !== (result.scope.ac === "admin" ? "Owner" : "Editor")
+        || dbName !== result.scope.db
+        || issued.db !== result.scope.db
+        || issued.ac !== result.scope.ac
+        || typeof issued.exp !== "number"
+        || !Number.isFinite(issued.exp) || issued.exp <= Date.now() / 1000 || issued.exp > currentExp
+      ) {
+        console.error("[session] idp renewal scope token rejected", { scope: result.scope });
+        throw new HttpError(502, "idp-scope-exchange-failed", "IdP token scope exchange failed");
+      }
+
+      // The external exchange can take seconds. Do not hand out its result
+      // when membership drifted during the exchange.
+      const latest = await workspaceScope.resolveRenewalScope({ subject: user.subject, dbName });
+      if (latest.kind !== "active" || latest.scope.db !== result.scope.db || latest.scope.ac !== result.scope.ac) {
+        throw new HttpError(403, "renewal-membership-changed", "Workspace membership changed during renewal");
+      }
+      if (!(await enabled())) throw new HttpError(403, "renewal-disabled", "Silent renewal is disabled");
       return c.json({
         ok: true,
         accessToken: scopeToken.accessToken,

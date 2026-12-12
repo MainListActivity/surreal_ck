@@ -121,7 +121,9 @@ healthy() {
 }
 
 point_to() {
+  require_owned_lock
   ln -sfn "$1" "$root/current.next"
+  require_owned_lock
   mv -T "$root/current.next" "$root/current"
 }
 
@@ -148,10 +150,12 @@ restore_env_command() {
 }
 
 restore_env() {
+  require_owned_lock
   local tmp="$env_file.restore.$$"
   # tmp 保留受保护备份的所有者与属性；切换前再明确收紧为 0600。
   if restore_env_command cp -p "$env_backup" "$tmp" \
     && restore_env_command chmod 600 "$tmp" \
+    && require_owned_lock \
     && restore_env_command mv -f "$tmp" "$env_file"; then
     return 0
   fi
@@ -229,6 +233,7 @@ revival_after_refusal() {
     restore_env
     env_dirty=0
   fi
+  require_owned_lock
   sudo -n systemctl start "$service" || echo "revocation gate: WARN failed to restore $service" >&2
 }
 
@@ -243,6 +248,7 @@ require_revocation_compat() {
   # 本函数在 if 条件中被调用，errexit 被抑制：stop 失败不会中断脚本，必须显式检查。
   # stop 报错但服务已不活跃（进程已死/已失败）同样是成立的冻结态可放行；
   # 服务仍活跃、或状态不可证明（is-active 查询失败/异常态）→ 冻结不成立 → 拒绝。
+  require_owned_lock
   if ! sudo -n systemctl stop "$service"; then
     local state
     state=$(systemctl is-active "$service" 2>/dev/null || true)
@@ -412,6 +418,7 @@ with os.fdopen(fd, "rb") as f:
 
 # 原子替换状态文件。只写状态、阶段、路径、批准号、进程号、时间与阶段标记，不写 env 值。
 write_state() {
+  require_owned_lock
   state=$1
   note=${2:-}
   note=${note//$'\n'/ }
@@ -428,6 +435,7 @@ write_state() {
     echo "env_additions=$env_additions"
     echo "approval_ref=$approval_ref"
     echo "deployment_id=$deployment_id"
+    echo "meeting_override=${meeting_override:-0}"
     echo "worker_pid=$worker_pid"
     echo "env_dirty=$env_dirty"
     echo "svc_touched=$svc_touched"
@@ -476,6 +484,7 @@ load_state() {
   env_dirty=0
   svc_touched=0
   switched=0
+  meeting_override=0
   created_at=""
   updated_at=""
   log_file=""
@@ -490,6 +499,7 @@ load_state() {
       env_additions) env_additions=$v ;;
       approval_ref) approval_ref=$v ;;
       deployment_id) deployment_id=$v ;;
+      meeting_override) meeting_override=$v ;;
       worker_pid) worker_pid=$v ;;
       env_dirty) env_dirty=$v ;;
       svc_touched) svc_touched=$v ;;
@@ -513,13 +523,50 @@ read_field() {
 }
 
 # 进程 cmdline 是否确为本激活的工作进程（nohup bash … --worker <release-id>）。
-# pid 复用防护：存活但 cmdline 不符的进程不算工作进程，否则已死的激活会永远显示 running。
-is_worker_pid() {
-  local args
-  args=$(ps -o args= -p "$1" 2>/dev/null || true)
-  # 纯 bash 匹配：set -euo pipefail 下 printf|grep -q 会因 SIGPIPE 偶发误判。
-  # 整词匹配 release id，命中主机 nohup bash /tmp/origin-release-<id>.sh --worker <id> launch <pid> 形态。
-  [[ "$args" == *" --worker "* ]] && [[ " $args " == *" $2 "* ]]
+# A flattened ps command line is not proof of positional argv. Linux origin:
+# only inspect the interpreter, script, mode and release, not later arguments.
+# If observation fails, no worker may be reclaimed. No procfs => conservative busy.
+activation_identity() {
+  local pid=$1 id=$2 shell program arg1 arg2 comm
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+  comm=$(ps -o comm= -p "$pid" 2>/dev/null) || return 1
+  case "${comm##*/}" in bash) ;; *) return 1 ;; esac
+  {
+    IFS= read -r -d '' shell && IFS= read -r -d '' program &&
+      IFS= read -r -d '' arg1 && IFS= read -r -d '' arg2
+  } 2>/dev/null < "/proc/$pid/cmdline" || return 1
+  case "${shell##*/}" in bash) ;; *) return 1 ;; esac
+  [[ "$program" = "$0" || "$program" = "/tmp/origin-release-$id.sh" ]] || return 1
+  case "$arg1" in
+    --worker) [ "$arg2" = "$id" ] && printf worker ;;
+    --launch|--recover) [ "$arg2" = "$id" ] && printf controller ;;
+    *) [ "$arg1" = "$id" ] && printf controller ;;
+  esac
+}
+
+is_worker_pid() { [ "$(activation_identity "$1" "$2")" = worker ]; }
+is_activation_controller() { [ "$(activation_identity "$1" "$2")" = controller ]; }
+
+# A failed shell kill -0 might be EPERM, not ESRCH. Only positive proof of
+# absence permits the stale path; errors including inaccessible PID -> busy.
+pid_may_exist() {
+  local pid=$1
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 0
+  kill -0 "$pid" 2>/dev/null && return 0
+  if python3 -c '
+import os, sys
+try: os.kill(int(sys.argv[1]), 0)
+except ProcessLookupError: sys.exit(0)
+except (OSError, OverflowError, ValueError): pass
+sys.exit(1)
+' "$pid" 2>/dev/null; then return 1; fi
+  return 0
+}
+
+live_recorded_owner() {
+  local pid rel
+  IFS= read -r pid < "$lock_dir/pid" && IFS= read -r rel < "$lock_dir/release" &&
+    [ "$rel" = "$1" ] && [[ "$pid" =~ ^[1-9][0-9]*$ ]] && pid_may_exist "$pid"
 }
 
 # 活跃性以锁为准：锁属于本激活，且持有者进程存活且确为该激活的 worker。
@@ -527,7 +574,8 @@ worker_alive() {
   local owner rel
   owner=$(cat "$lock_dir/pid" 2>/dev/null || true)
   rel=$(cat "$lock_dir/release" 2>/dev/null || true)
-  [ -n "$owner" ] && [ "$rel" = "$release_id" ] && kill -0 "$owner" 2>/dev/null && is_worker_pid "$owner" "$release_id"
+  [ -n "$owner" ] && [ "$rel" = "$release_id" ] && pid_may_exist "$owner" &&
+    { is_worker_pid "$owner" "$release_id" || is_activation_controller "$owner" "$release_id"; }
 }
 
 # 对外状态：终态原样；非终态且工作进程存活时保持 running；否则为 interrupted（工作进程已消失）。
@@ -562,24 +610,33 @@ print_status() {
 }
 
 set_lock_owner() {
-  printf '%s\n' "$1" > "$lock_dir/pid"
+  local tmp="$lock_dir/.pid.$$"
+  printf '%s\n' "$1" > "$tmp" && mv -fT -- "$tmp" "$lock_dir/pid"
+}
+
+# Fence live changes; ownership loss is not an ordinary deploy error: never enter
+# EXIT/TERM rollback or settle against another activation's state, env or service.
+require_owned_lock() {
+  local owner rel
+  if { IFS= read -r owner < "$lock_dir/pid" && IFS= read -r rel < "$lock_dir/release"; } 2>/dev/null &&
+    [ "$owner" = "$$" ] && [ -n "${release_id:-}" ] && [ "$rel" = "$release_id" ]; then return 0; fi
+  trap - EXIT TERM INT
+  echo "busy: activation lock ownership lost; stopping without rollback" >&2
+  exit 75
 }
 
 release_lock() {
   local owner
   owner=$(cat "$lock_dir/pid" 2>/dev/null || true)
-  if [ "$owner" = "$$" ]; then
+  if [ "$owner" = "$$" ] && [ "$(cat "$lock_dir/release" 2>/dev/null)" = "$release_id" ]; then
     rm -rf "$lock_dir"
   fi
 }
 
-# 交接：锁仍属于本激活时，把持有者换成工作进程 pid（launch 与工作进程写同一个值，先到先写均可）。
+# Only the launcher transfers the lock. The detached child never writes pid.
 adopt_worker_pid() {
-  local rel
-  rel=$(cat "$lock_dir/release" 2>/dev/null || true)
-  if [ "$rel" = "$release_id" ]; then
-    set_lock_owner "$1" 2>/dev/null || true
-  fi
+  require_owned_lock
+  set_lock_owner "$1" || exit 75
 }
 
 # acquire_lock <release-id> <owner-pid> [reclaim-id]：mkdir 互斥。
@@ -592,14 +649,14 @@ acquire_lock() {
   mkdir -p "$state_dir"
   chmod 700 "$state_dir"
   if mkdir "$lock_dir" 2>/dev/null; then
-    printf '%s\n' "$1" > "$lock_dir/release"
-    set_lock_owner "$2"
+    printf '%s\n' "$1" > "$lock_dir/release" || return 75
+    set_lock_owner "$2" || return 75
     return 0
   fi
   if ! mkdir "$reclaim" 2>/dev/null; then
     local rpid
     rpid=$(cat "$reclaim/pid" 2>/dev/null || true)
-    if [ -n "$rpid" ] && kill -0 "$rpid" 2>/dev/null; then
+    if [ -n "$rpid" ] && pid_may_exist "$rpid"; then
       echo "busy: stale-lock reclaim is in progress (pid $rpid)" >&2
     elif [ -z "$rpid" ] && [ -z "$(find "$reclaim" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
       echo "busy: stale-lock reclaim is being claimed" >&2
@@ -608,19 +665,21 @@ acquire_lock() {
     fi
     return 75
   fi
-  printf '%s\n' "$$" > "$reclaim/pid"
+  printf '%s\n' "$$" > "$reclaim/pid" || return 75
   # 互斥内重新核验：锁可能已被释放（此时直接取得）或已被他人重建。
   if mkdir "$lock_dir" 2>/dev/null; then
-    printf '%s\n' "$1" > "$lock_dir/release"
-    set_lock_owner "$2"
+    if ! printf '%s\n' "$1" > "$lock_dir/release" || ! set_lock_owner "$2"; then
+      release_reclaim
+      return 75
+    fi
     release_reclaim
     return 0
   fi
   owner=$(cat "$lock_dir/pid" 2>/dev/null || true)
   other=$(cat "$lock_dir/release" 2>/dev/null || true)
-  if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
+  if [ -n "$owner" ] && pid_may_exist "$owner"; then
     # 持有者存活：先给「卡死且未改动主机」的激活一次自愈回收的机会（内部 fail-closed，
-    # 条件不满足返回 1）。回收成功（含 owner 实为复用 pid 的情形）则按陈旧锁继续往下走。
+    # 条件不满足返回 1）。仅成功回收已确认的 worker 后，才按陈旧锁继续。
     if ! reclaim_stuck_activation "$other" "$owner" "$1"; then
       echo "busy: activation ${other:-unknown} is running (pid $owner)" >&2
       release_reclaim
@@ -652,8 +711,10 @@ acquire_lock() {
     rm -rf "$quarantine"
   fi
   if mkdir "$lock_dir" 2>/dev/null; then
-    printf '%s\n' "$1" > "$lock_dir/release"
-    set_lock_owner "$2"
+    if ! printf '%s\n' "$1" > "$lock_dir/release" || ! set_lock_owner "$2"; then
+      release_reclaim
+      return 75
+    fi
     release_reclaim
     return 0
   fi
@@ -711,42 +772,29 @@ mark_failed_state() {
 # reclaim_stuck_activation <other-id> <lock-owner-pid> <new-release-id>：
 # 先按状态文件判断「卡死且未改动主机」：非终态、env_dirty/svc_touched/switched 全 0、
 # updated_at 可解析且距今超过 ${ORIGIN_STUCK_AFTER_SEC:-1800} 秒。
-# 条件全满足 → owner 确为该激活 worker 才杀进程树（pid 复用则不杀任何进程），两种情况都
-# 标记 failed 并返回 0 让调用方按陈旧锁继续回收——真实事故里无法分辨锁 pid 是卡死的
-# worker 还是复用 pid，两种情况都必须自愈，不能只靠 interrupted/76 让人工 recover 重跑旧 SHA。
-# 条件不满足 → owner 是本激活 worker 或脚本 --launch 进程（合法在途持有者）返回 1
-# （照常 busy 75）；cmdline 与本发布系统无关的存活 pid 返回 0（pid 复用，按持有者已死
-# 走 interrupted/陈旧锁）。fail-closed：改动过主机的激活绝不自动回收。
+# 只有可确认的 worker 才可走既有 watchdog；其它活 PID 一律保持 busy。
 reclaim_stuck_activation() {
-  local other=$1 owner=$2 want=$3 st ed sv sw up ph up_s now idle isw=0 islaunch=0 oargs
+  local other=$1 owner=$2 want=$3 st ed sv sw up ph up_s now idle
   [ -n "$other" ] && [ "$other" != "$want" ] || return 1
-  if is_worker_pid "$owner" "$other"; then
-    isw=1
-  else
-    # --launch 进程是本脚本合法的在途持有者（锁 pid 就是 launch 的 $$），不是复用 pid：
-    # 它与 worker 一样让本次取锁返回 busy，而不是被当作持有者已死。
-    oargs=$(ps -o args= -p "$owner" 2>/dev/null || true)
-    [[ "$oargs" == *" --launch "* ]] && islaunch=1
-  fi
+  is_worker_pid "$owner" "$other" || return 1
   st=$(read_field "$other" state)
-  if [ -z "$st" ] || is_terminal "$st"; then [ "$isw$islaunch" = "00" ] && return 0; return 1; fi
+  [ -n "$st" ] && ! is_terminal "$st" || return 1
   ed=$(read_field "$other" env_dirty)
   sv=$(read_field "$other" svc_touched)
   sw=$(read_field "$other" switched)
   if [ "${ed:-0}" != 0 ] || [ "${sv:-0}" != 0 ] || [ "${sw:-0}" != 0 ]; then
-    [ "$isw$islaunch" = "00" ] && return 0; return 1
+    return 1
   fi
   up=$(read_field "$other" updated_at)
   ph=$(read_field "$other" phase)
   # GNU date -d 优先；BSD date（本机测试）用 -j -f 解析同一时间戳格式。解析失败视为不满足，不回收。
-  up_s=$(date -u -d "$up" +%s 2>/dev/null || date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$up" +%s 2>/dev/null) || { [ "$isw$islaunch" = "00" ] && return 0; return 1; }
+  up_s=$(date -u -d "$up" +%s 2>/dev/null || date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$up" +%s 2>/dev/null) || return 1
   now=$(date -u +%s)
   idle=$((now - up_s))
-  [ "$idle" -gt "${ORIGIN_STUCK_AFTER_SEC:-1800}" ] || { [ "$isw$islaunch" = "00" ] && return 0; return 1; }
-  if [ "$isw" = 1 ]; then kill_tree "$owner"; fi
+  [ "$idle" -gt "${ORIGIN_STUCK_AFTER_SEC:-1800}" ] || return 1
+  kill_tree "$owner"
   if ! is_terminal "$(read_field "$other" state)"; then
     local why="worker stuck"
-    [ "$isw" = 1 ] || why="lock pid reused (worker gone)"
     mark_failed_state "$other" \
       "watchdog: ${why} in phase ${ph:-?} since ${up:-?}; no env/service change; superseded by $want"
   fi
@@ -791,6 +839,7 @@ alert_failed_release() {
 
 # settle <terminal-state> <message> [alert-note]：清除暂存件（含密钥），记录终态并释放锁。
 settle() {
+  require_owned_lock
   finish_phase_timing
   settled=1
   stop_bridge
@@ -810,6 +859,7 @@ settle() {
 # systemd-run 失败返回 2（调用方退回停服重启路径）；桥接健康失败返回 1（新发布本身不可用）。
 start_bridge() {
   set_phase bridge "starting $bridge_unit from $release on port $bridge_port"
+  require_owned_lock
   sudo -n systemctl stop "$bridge_unit" >/dev/null 2>&1 || true
   sudo -n systemctl reset-failed "$bridge_unit" >/dev/null 2>&1 || true
   # 桥接输出落到本激活状态目录（不落 journald）：健康失败时无需读取主机日志即可回读启动输出，
@@ -820,6 +870,7 @@ start_bridge() {
     -p "StandardOutput=append:$bridge_log" -p "StandardError=append:$bridge_log" \
     --setenv=HOME="$HOME" --setenv=PATH="$PATH" \
     --setenv=HOST=127.0.0.1 --setenv=PORT="$bridge_port" --setenv=SERVER_BACKGROUND_WORKERS=off \
+    --setenv=MEETING_SFU_STATE_READONLY=1 \
     "$bun_bin" run --env-file="$env_file" "$release/server/src/index.ts"; then
     echo "bridge: systemd-run $bridge_unit failed; falling back to stop-and-restart" >&2
     return 2
@@ -852,10 +903,15 @@ dump_bridge_log() {
 
 stop_bridge() {
   [ "${bridge_up:-0}" = 1 ] || return 0
-  bridge_up=0
-  rm -f "$state_dir/bridge.active"
+  require_owned_lock
   echo "bridge: stopping $bridge_unit"
-  sudo -n systemctl stop "$bridge_unit" >/dev/null 2>&1 || echo "bridge: WARN failed to stop $bridge_unit" >&2
+  if sudo -n systemctl stop "$bridge_unit" >/dev/null 2>&1; then
+    require_owned_lock
+    rm -f "$state_dir/bridge.active"
+    bridge_up=0
+  else
+    echo "bridge: WARN failed to stop $bridge_unit; retaining marker" >&2
+  fi
 }
 
 # 发布钩子只读预检：预检脚本存在且在 stdout 输出 pre-start: not-needed 才视为无需冻结写入；其余一律走停服执行。
@@ -883,6 +939,7 @@ ensure_service_running() {
     return 0
   fi
   if [ "$svc_touched" = 1 ] && ! service_active; then
+    require_owned_lock
     sudo -n systemctl start "$service" >/dev/null 2>&1 || true
   fi
 }
@@ -942,6 +999,7 @@ rollback_refuse() {
 # 门禁先于任何状态变更执行：试用与分配来源门禁拒绝时 env/current/服务均未被触碰；
 # 撤销门禁拒绝时门禁已自行拉回服务。
 rollback() {
+  require_owned_lock
   finish_phase_timing
   phase=rollback
   stop_bridge
@@ -981,6 +1039,7 @@ rollback() {
     settle rollback-failed "rollback failed: point_to $previous failed; aborting"
     exit 1
   fi
+  require_owned_lock
   if ! sudo -n systemctl restart "$service"; then
     settle rollback-failed "rollback failed: restart $service failed; aborting"
     exit 1
@@ -996,6 +1055,7 @@ rollback() {
 
 # abort_unsettled <why>：工作进程在终态前异常结束（未预期失败或信号）。
 abort_unsettled() {
+  require_owned_lock
   finish_phase_timing
   case "$phase" in
     env-restore)
@@ -1054,6 +1114,7 @@ install_traps() {
 
 # 逐行应用 env 增改：值精确为 UNSET 则删除该键；键名非法则恢复备份并拒绝。
 apply_env_additions() {
+  require_owned_lock
   local line key next
   if [ -z "$env_additions" ]; then
     return 0
@@ -1073,11 +1134,13 @@ apply_env_additions() {
     next="$env_dir/server.env.next"
     if [ "${line#*=}" = "UNSET" ]; then
       (umask 077; grep -v "^${key}=" "$env_file" > "$next" || true)
+      require_owned_lock
       cat "$next" > "$env_file"
       rm -f "$next"
       echo "env: unset $key"
     else
       (umask 077; { grep -v "^${key}=" "$env_file" || true; printf '%s\n' "$line"; } > "$next")
+      require_owned_lock
       cat "$next" > "$env_file"
       rm -f "$next"
       echo "env: set $key"
@@ -1220,6 +1283,52 @@ install_origin_dependencies() {
 
 # run_release：转发激活主流程，工作进程与前台入口共用。停服、切换、env 写入之前，
 # 上传校验、解包、依赖安装与静态门禁已全部完成；每个可能中断的动作前标记已先落盘。
+
+# 会议发布闸清点：输出严格消费——唯一合法整行 ^active_rooms=[0-9]+$ 才算证据；
+# gate_state=unknown、畸形行、缺行、重复行一律 unknown（返回 1），绝不回退 0。
+meeting_gate_sample() {
+  local gate_script="$release/scripts/deploy/meeting-deploy-gate.sh" gate_output count_lines
+  gate_output=$(ORIGIN_ENV_FILE="$env_file" bash "$gate_script" 2>/dev/null || echo gate_state=unknown)
+  if grep -q '^gate_state=unknown' <<<"$gate_output"; then return 1; fi
+  count_lines=$(grep -cE '^active_rooms=[0-9]+$' <<<"$gate_output" || true)
+  [ "$count_lines" = "1" ] || return 1
+  grep -oE '^active_rooms=[0-9]+$' <<<"$gate_output" | cut -d= -f2
+}
+
+# 闸拦阻的统一中止：恢复 env（若写过）；stop_bridge 参数要求在桥接已拉起时收干净。
+meeting_gate_abort() {
+  local note="$1" reason="$2" bridge_cleanup="${3:-no}"
+  if [ "$bridge_cleanup" = yes ]; then
+    stop_bridge
+    bridge_up=0
+  fi
+  if [ "$env_dirty" = 1 ]; then
+    phase=env-restore
+    restore_env
+    env_dirty=0
+  fi
+  settle failed "$note" "$reason"
+  exit 1
+}
+
+# 一次闸检查；有会或 unknown 都中止。第二查（切换前）传 bridge-cleanup=yes：
+# 桥接已拉起时中止必须收干净桥接，正式服务未被触碰、current 不变。
+meeting_gate_check() {
+  local label="$1" bridge_cleanup="${2:-no}"
+  if [ "${meeting_override:-0}" = "1" ]; then
+    echo "meeting gate: overridden by dispatch input"
+    return 0
+  fi
+  local gate_count
+  if ! gate_count=$(meeting_gate_sample); then
+    meeting_gate_abort "meeting gate state unknown at $label (LiveKit unreachable or unconfigured); no service change" meeting_gate_unknown "$bridge_cleanup"
+  fi
+  if [ "$gate_count" != "0" ]; then
+    meeting_gate_abort "meeting gate: $gate_count active meeting(s) at $label; no service change; retry after meetings end or dispatch with meeting_override" meeting_gate_held "$bridge_cleanup"
+  fi
+  echo "meeting gate: clear at $label"
+}
+
 run_release() {
   # 运行时产物指纹短路：将部署的 server 运行时产物与当前已激活发布逐字节等价时
   # 跳过激活——不重启、不写 env、不跑迁移/漂移预检。等价性论证：指纹集合覆盖
@@ -1302,6 +1411,11 @@ run_release() {
     refuse_with_env_restore "feature configuration gate refused $release"
   fi
 
+  # 会议发布闸第一查（兼容分支保护）：必须在任何可能停服的步骤之前——撤销兼容门禁
+  # 在目标缺少过滤时会 systemctl stop 冻结写入，若闸在其后拦阻则服务已停、中止即停机。
+  # 覆盖范围仅 SFU 房间（ck-meeting-），纯 Mesh 不在范围内。
+  meeting_gate_check "pre-freeze checkpoint"
+
   # 撤销兼容门禁：可能停服冻结写入；拒绝时门禁已拉回服务，这里恢复 env 并以 refused 结束。
   svc_touched=1
   set_phase revocation "revocation compatibility gate for $release"
@@ -1360,10 +1474,21 @@ run_release() {
     fi
   fi
 
+
+  # 会议发布闸第二查（普通分支临界点）：停旧服务/切换前最后一步。第一查到这里的
+  # 几分钟内可能新开会议（bridge 准备、漂移预检、钩子探测），残余窗口按批示压回秒级。
+  # 中止时桥接收干净、正式服务未被触碰、current 不变。
+  # 仅在服务仍活跃时查：兼容分支冻结后信令已断、会议中断已成事实，再拦只会延长停机，
+  # 该分支的保护由停服前的第一查承担。
+  if service_active; then
+    meeting_gate_check "pre-switch checkpoint" yes
+  fi
+
   if [ "$frozen_hook" = 1 ]; then
     svc_touched=1
     set_phase hook "stopping $service for pre-start hook"
     echo "stopping $service for pre-start hook"
+    require_owned_lock
     if ! sudo -n systemctl stop "$service"; then
       abort_forward "stop before pre-start hook failed"
     fi
@@ -1379,6 +1504,7 @@ run_release() {
   if ! point_to "$release"; then
     abort_forward "switching current to $release failed"
   fi
+  require_owned_lock
   if ! sudo -n systemctl restart "$service"; then
     abort_forward "restart $service failed"
   fi
@@ -1447,8 +1573,9 @@ env_lines_invalid() {
 }
 
 launch_main() {
-  local id=${1:-} archive_in=${2:-} env_in=${3:-} sha_in=${4:-} approval_in=${5:-} deploy_in=${6:-}
-  [ "$#" -eq 6 ] || reject "usage: --launch <release-id> <archive> <env-additions> <sha> <approval-ref> <deployment-id>"
+  local id=${1:-} archive_in=${2:-} env_in=${3:-} sha_in=${4:-} approval_in=${5:-} deploy_in=${6:-} meeting_override_in=${7:-0}
+  [ "$#" -ge 6 ] && [ "$#" -le 7 ] || reject "usage: --launch <release-id> <archive> <env-additions> <sha> <approval-ref> <deployment-id> [meeting-override]"
+  [[ "$meeting_override_in" =~ ^[01]$ ]] || reject "meeting-override must be 0 or 1"
   check_release_id "$id"
   [[ "$sha_in" =~ ^[0-9a-f]{40}$ ]] || reject "sha must be a full lowercase commit SHA"
   [[ "$approval_in" =~ ^[A-Za-z0-9._:/#-]{4,120}$ ]] || reject "approval-ref is missing or malformed"
@@ -1473,6 +1600,7 @@ launch_main() {
       echo "registered=$id state=running"
       exit 0
     fi
+    if live_recorded_owner "$id" 2>/dev/null; then echo "busy: live activation owner identity not confirmed" >&2; exit 75; fi
     echo "interrupted=$id"
     echo "activation $id was interrupted (worker gone); run --recover $id" >&2
     exit 76
@@ -1502,6 +1630,7 @@ launch_main() {
   svc_touched=0
   switched=0
   settled=0
+  meeting_override=$meeting_override_in
   phase=registered
   write_state running "registered by launch; detached worker starting"
   # 日志可能含工具输出，限制为本用户可读。
@@ -1568,17 +1697,17 @@ worker_main() {
   if is_terminal "$state"; then
     exit 0
   fi
-  owner=$(cat "$lock_dir/pid" 2>/dev/null || true)
-  rel=$(cat "$lock_dir/release" 2>/dev/null || true)
-  if [ "$rel" != "$id" ]; then
-    echo "worker: lock is not held for $id; not starting" >&2
-    exit 1
-  fi
-  if [ -n "$owner" ] && [ "$owner" != "$$" ] && [ "$owner" != "$launcher" ] && kill -0 "$owner" 2>/dev/null; then
-    echo "worker: another activation owns the lock (pid $owner); not starting" >&2
-    exit 75
-  fi
-  set_lock_owner "$$"
+  # No takeover in the child: a dead launcher before handoff leaves the
+  # original interrupted registration for explicit --recover. Bound waiting.
+  local attempt
+  for ((attempt=0; attempt<100; attempt++)); do
+    IFS= read -r rel < "$lock_dir/release" && [ "$rel" = "$id" ] || exit 75
+    IFS= read -r owner < "$lock_dir/pid" || exit 75
+    [ "$owner" != "$$" ] || break
+    [ -n "$launcher" ] && [ "$owner" = "$launcher" ] || exit 75
+    command sleep 0.05
+  done
+  require_owned_lock
   worker_pid=$$
   write_state running "worker started ($mode)"
   install_traps

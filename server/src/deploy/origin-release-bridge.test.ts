@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  BEFORE,
   HOOK_OK,
   SERVICE,
   SHA,
@@ -17,6 +18,7 @@ import {
   serviceState,
   stageRelease,
   waitTerminal,
+  waitUntil,
 } from "./origin-release-harness";
 
 /** 零停机桥接：重启正式 unit 前在旁路端口拉起新发布，正式进程健康后再停桥接。 */
@@ -60,6 +62,33 @@ describe("origin-release 零停机桥接", () => {
     expect(lastIndexOfPrefix(calls, `systemctl:stop ${SERVICE}-bridge`)).toBeGreaterThan(restart);
     expect(serviceState(h)).toBe("active");
     expect(existsSync(join(h.stateDir, "bridge.active"))).toBe(false);
+  });
+
+  t("同一 release 的 PID 在桥接收尾前易主：保留锁与桥接恢复标记，不碰接手者的现场", async () => {
+    const h = makeHarness();
+    const id = "rel-bridge-lost-owner";
+    stageRelease(h, id, { target: "explicit", filtered: true });
+    // Intercept only the final bridge-settle wait on this private host.
+    appendFileSync(h.prelude, `
+eval "$(declare -f sleep | sed '1s/sleep/original_sleep/')"
+sleep() {
+  if [ "$1" = "17" ]; then
+    echo 2147483647 > "$ORIGIN_ROOT/deploy-state/lock/pid"
+    printf successor > "$ORIGIN_ENV_FILE"
+    return 0
+  fi
+  original_sleep "$@"
+}
+`);
+    expect(launch(h, id, { extraEnv: { ...BRIDGE, ORIGIN_BRIDGE_SETTLE_SEC: "17" } }).exitCode).toBe(0);
+    await waitUntil(() => readText(join(h.stateDir, id + ".log")).includes("ownership lost"), "old worker fenced");
+    expect(readText(join(h.lockDir, "release")).trim()).toBe(id);
+    expect(readText(join(h.lockDir, "pid")).trim()).toBe("2147483647");
+    expect(existsSync(join(h.stateDir, "bridge.active"))).toBe(true);
+    expect(readText(h.envFile)).toBe("successor");
+    expect(currentBasename(h)).toBe(id);
+    // Only the clean-start stop, before any bridge process is launched.
+    expect(countPrefix(gateCalls(h), `systemctl:stop ${SERVICE}-bridge`)).toBe(1);
   });
 
   t("预检确认内容迁移无需冻结 → 跳过停服与钩子，走桥接", async () => {
@@ -155,5 +184,49 @@ describe("origin-release 零停机桥接", () => {
       expect(readText(join(h.stateDir, `${id}.state`))).toContain(`alert_note=${note}\n`);
       expect(readText(join(h.stateDir, `${id}.log`))).toContain("production release ops alert could not be sent");
     }
+  });
+
+  // 会议闸第二查：第一查放行后到切换前的窗口内新开会议 → 拒绝激活。
+  // 闸桩按调用次数作答：第一次（停服前检查）无会，其后（切换前临界点）两人。
+  const GATE_FLIP = `#!/usr/bin/env bash
+f="$GATE_LOG.meeting-count"
+n=$(cat "$f" 2>/dev/null || echo 0)
+echo $((n + 1)) > "$f"
+if [ "$n" -eq 0 ]; then printf 'active_rooms=0\n'; else printf 'active_rooms=2\n'; fi
+`;
+
+  t("bridge 准备期间开会 → 第二查拒绝激活：桥接收干净、旧服务在、current 不变、env 恢复", async () => {
+    const h = makeHarness();
+    const id = "rel-bridge-gate-flip";
+    stageRelease(h, id, { target: "explicit", filtered: true, gateBody: GATE_FLIP });
+    expect(launch(h, id, { extraEnv: BRIDGE }).exitCode).toBe(0);
+    const s = await waitTerminal(h, id);
+    expect(s.state).toBe("failed");
+    expect(s.note).toContain("meeting");
+    expect(s.note).toContain("pre-switch");
+    expect(currentBasename(h)).toBe("rel-old");
+
+    const calls = gateCalls(h);
+    // 正式服务全程未被触碰：没有 restart，更没有 stop。
+    expect(countPrefix(calls, `systemctl:restart ${SERVICE}`)).toBe(0);
+    expect(calls).not.toContain(`systemctl:stop ${SERVICE}`);
+    // 桥接已拉起且被收干净。
+    expect(countPrefix(calls, "systemd-run:")).toBe(1);
+    expect(countPrefix(calls, `systemctl:stop ${SERVICE}-bridge`)).toBeGreaterThan(0);
+    expect(existsSync(join(h.stateDir, "bridge.active"))).toBe(false);
+    // 旧服务仍是活跃态（unit 状态文件从未被写成 inactive）。
+    expect(serviceState(h)).toBe("active");
+    // env 增改已恢复。
+    expect(readText(h.envFile)).toBe(BEFORE);
+  });
+
+  t("闸计数一致（两次都无会）→ 桥接正常完成激活", async () => {
+    const h = makeHarness();
+    const id = "rel-bridge-gate-clear";
+    stageRelease(h, id, { target: "explicit", filtered: true });
+    expect(launch(h, id, { extraEnv: BRIDGE }).exitCode).toBe(0);
+    expect((await waitTerminal(h, id)).state).toBe("healthy");
+    expect(currentBasename(h)).toBe(id);
+    expect(countPrefix(gateCalls(h), `systemctl:restart ${SERVICE}`)).toBe(1);
   });
 });

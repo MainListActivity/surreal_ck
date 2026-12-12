@@ -1,0 +1,90 @@
+import { mergeConfig, type Plugin } from "vite";
+import base from "../vite.config";
+
+/** PrivateMeeting 挂载夹具：仅对 PrivateMeeting.svelte 的 import 生效的模块桩。
+ * livekit-client 替换为内存 Room 桩（无 WebRTC/信令），surreal/members/ice/notes 换为空实现；
+ * sfu HTTP API 走真实 fetch（测试用 page.route 拦截控速），转写 socket 走页面内假 WebSocket。 */
+function meetingMocks(): Plugin {
+  return {
+    name: "private-meeting-mocks",
+    enforce: "pre",
+    resolveId(source, importer) {
+      // auth 模块全局拦截：夹具页没有真实 OIDC，sfu 请求层只需要一个非空 token。
+      if (source === "../auth" || source.endsWith("/lib/auth")) return "\0pm-auth-mock";
+      if (!importer?.endsWith("PrivateMeeting.svelte")) return null;
+      if (source === "livekit-client") return "\0pm-livekit-mock";
+      if (source === "../../lib/surreal") return "\0pm-surreal-mock";
+      if (source === "../../lib/members-data") return "\0pm-members-mock";
+      if (source === "../../lib/meeting/ice") return "\0pm-ice-mock";
+      if (source === "../../lib/meeting/meeting-notes") return "\0pm-notes-mock";
+      return null;
+    },
+    load(id) {
+      if (id === "\0pm-auth-mock") {
+        return `export async function refresh() { return "fixture-token"; }
+          export function getUser() { return { profile: { name: "主持人" } }; }
+          export async function signinRedirect() { return undefined; }
+          export async function signoutRedirect() { return undefined; }`;
+      }
+      if (id === "\0pm-livekit-mock") {
+        return `
+          export const DisconnectReason = { ROOM_DELETED: "ROOM_DELETED", PARTICIPANT_REMOVED: "PARTICIPANT_REMOVED", DUPLICATE_IDENTITY: "DUPLICATE_IDENTITY" };
+          export const RoomEvent = {
+            RoomMetadataChanged: "RoomMetadataChanged", TrackPublished: "TrackPublished", TrackUnpublished: "TrackUnpublished",
+            TrackMuted: "TrackMuted", TrackUnmuted: "TrackUnmuted", TrackSubscribed: "TrackSubscribed", TrackUnsubscribed: "TrackUnsubscribed",
+            ParticipantConnected: "ParticipantConnected", ParticipantDisconnected: "ParticipantDisconnected",
+            ActiveSpeakersChanged: "ActiveSpeakersChanged", AudioPlaybackStatusChanged: "AudioPlaybackStatusChanged",
+            LocalTrackUnpublished: "LocalTrackUnpublished", ParticipantPermissionsChanged: "ParticipantPermissionsChanged",
+            Reconnecting: "Reconnecting", Reconnected: "Reconnected", Disconnected: "Disconnected",
+          };
+          export const Track = {
+            Source: { Microphone: "microphone", Camera: "camera", ScreenShare: "screen_share", ScreenShareAudio: "screen_share_audio" },
+            Kind: { Video: "video", Audio: "audio" },
+          };
+          export class Room {
+            constructor() {
+              this.localParticipant = {
+                identity: "host-subject", isMicrophoneEnabled: false, isCameraEnabled: false, isScreenShareEnabled: false,
+                permissions: { canPublish: true },
+                getTrackPublication: () => undefined,
+                setMicrophoneEnabled: async () => { this.localParticipant.isMicrophoneEnabled = true; },
+                setCameraEnabled: async () => undefined, setScreenShareEnabled: async () => undefined,
+              };
+              this.remoteParticipants = new Map();
+              this.activeSpeakers = [];
+              this.canPlaybackAudio = true;
+              this.metadata = "";
+              window.__roomInstances = window.__roomInstances ?? [];
+              window.__roomInstances.push(this);
+            }
+            on() { return this; }
+            async connect() { window.__roomConnected = (window.__roomConnected ?? 0) + 1; }
+            async disconnect() {}
+            async startAudio() {}
+            prepareConnection() {}
+            registerTextStreamHandler() {}
+            unregisterTextStreamHandler() {}
+          }
+        `;
+      }
+      if (id === "\0pm-surreal-mock") return `export function getSurreal() { return {}; }`;
+      if (id === "\0pm-members-mock") return `export async function loadMemberRows() { return []; }`;
+      if (id === "\0pm-ice-mock") return `export async function fetchMeetingIce() { return undefined; }`;
+      if (id === "\0pm-notes-mock") {
+        return `
+          export const MEETING_TIME_ZONE = "Asia/Shanghai";
+          export function defaultNoteTitle() { return "会议记录"; }
+          export async function openMeetingNote() { return undefined; }
+          export async function requestMinutes() { return "requested"; }
+          export async function saveUtterances() { return undefined; }
+          export async function updateMeetingNote() { return undefined; }
+        `;
+      }
+      return null;
+    },
+  };
+}
+
+export default mergeConfig(base, {
+  plugins: [meetingMocks()],
+});

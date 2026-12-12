@@ -36,6 +36,7 @@ import { getRootDatabaseSession } from "../db/root-connection";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { SurrealNativeQuotaClient } from "../db/native-quota/client";
 import { toIsoDateTimeString, toStringRecordId, toSurrealNone } from "../db/surreal-values";
+import { reconcileUploads, uploadRegistered } from "./attachment-intent";
 import { HttpError } from "../http-error";
 import { resolveWorkspaceBySlug } from "../../ai/office/employee-service";
 import { getClaimsAttachmentConfig, getClaimsPortalPepper } from "./config";
@@ -49,7 +50,6 @@ import {
 } from "./constants";
 import { decodePortalSession, encodePortalSession, generateToken, hashToken } from "./crypto";
 import {
-  buildClaimsAttachmentKey,
   createAttachmentStorage,
   getTmpDirAvailableBytes,
   requiredUploadHeadroomBytes,
@@ -969,6 +969,7 @@ export class ClaimsPortalService {
   async getSubmission(input: PortalAccount): Promise<{
     submission: ClaimPortalSubmission | null;
     attachments: ClaimPortalAttachment[];
+    incompleteAttachmentCount: number;
     supplements: ClaimPortalSupplement[];
     progress: { stage: ClaimProgressStage | null; events: ClaimProgressEvent[] };
     decisions: PublishedClaimDecision[];
@@ -993,11 +994,21 @@ export class ClaimsPortalService {
     const submission = firstRow<SubmissionRow>(submissions);
     if (!submission?.id) {
       return {
-        submission: null, attachments: [], supplements: [], progress: { stage: null, events: [] },
+        submission: null, attachments: [], incompleteAttachmentCount: 0, supplements: [], progress: { stage: null, events: [] },
         decisions: [], objections: [], transfers, caseName, payoutAccount: await this.readPayoutAccount(db, roster),
       };
     }
     const submissionId = idOf(submission.id)!;
+    const incomplete = firstRow<{ total: number }>(await db.query(
+      'SELECT count() AS total FROM claim_upload_intent WHERE submission_id = $submission AND state IN ["pending","retry"] GROUP ALL;',
+      { submission: new StringRecordId(submissionId) },
+    ).catch((e: unknown) => {
+      // Pre-097 databases have no ledger. All other errors remain failures,
+      // rather than silently hiding a pending or unreadable upload.
+      if (e instanceof Error && e.message === "The table 'claim_upload_intent' does not exist" &&
+          "kind" in e && e.kind === "NotFound") return [[]];
+      throw e;
+    }));
     const attachments = rowsOf<AttachmentRow>(
       await db.query(
         `SELECT id, submission_id, attachment_type, file_name, content_type, byte_size, uploaded_at, created_at
@@ -1079,6 +1090,7 @@ export class ClaimsPortalService {
     ]);
     return {
       submission: publicSubmission,
+      incompleteAttachmentCount: incomplete?.total ?? 0,
       attachments: attachments.map((row) => this.serializeAttachment(row)),
       supplements: publicSupplements,
       progress: { stage: publicClaimStage(submission.portal_stage, submission.status), events },
@@ -1415,6 +1427,7 @@ export class ClaimsPortalService {
     contentType: unknown;
     byteSize: unknown;
     bytes?: Uint8Array;
+    idempotencyKey?: string;
   }): Promise<ClaimPortalAttachment> {
     const config = requireAttachmentConfig(this.getAttachmentConfig);
     // 请求体还包含编码和元数据，附件上限按解码后的字节执行。
@@ -1445,56 +1458,26 @@ export class ClaimsPortalService {
     if (!submission?.id) {
       throw new HttpError(404, "claims-submission-not-found", "未找到申报记录，请重新进入申报门户");
     }
-    if (submission.status === "closed" || submission.portal_stage === "final") {
-      throw new HttpError(409, "claims-submission-locked", "该申报已结案，无法再上传附件");
-    }
-    const submissionId = idOf(submission.id)!;
-    const attachmentId = crypto.randomUUID();
-    const storageKey = buildClaimsAttachmentKey({
-      workspaceDb: input.workspaceDb,
-      submissionId,
-      attachmentId,
-      fileName: meta.fileName,
-    });
-
-    // 写对象存储前按实际字节数复核暂存盘空间；不足则 507，不写 R2 也不落库。
     await this.assertUploadDiskHeadroom(input.bytes.byteLength);
+    const row = await uploadRegistered(db, this.createStorage(config), input.workspaceDb, idOf(submission.id)!,
+      input.idempotencyKey, meta, input.bytes,
+      submission.status === "closed" || submission.portal_stage === "final");
+    return this.serializeAttachment(row);
+  }
 
+  async reconcileAttachmentWorkspaces(shouldStop: () => boolean): Promise<void> {
+    const config = this.getAttachmentConfig();
+    if (!config) return;
+    const db = await this.getSession("_system");
+    const workspaces = rowsOf<string>(await db.query(`SELECT VALUE db_name FROM workspace
+      WHERE status IN ['active','archived'] AND !fn::hosted_workspace_write_state(id).read_only;`));
     const storage = this.createStorage(config);
-    await storage.putObject({
-      key: storageKey,
-      bytes: input.bytes,
-      contentType: meta.contentType,
-    });
-
-    const nowIso = toIso(this.now());
-    const created = firstRow<AttachmentRow>(
-      await db.query(
-        `CREATE claim_attachment CONTENT {
-          submission_id: $submission,
-          attachment_type: $attachmentType,
-          file_name: $fileName,
-          content_type: $contentType,
-          byte_size: $byteSize,
-          storage_key: $storageKey,
-          uploaded_at: type::datetime($uploadedAt),
-          created_at: time::now()
-        };`,
-        {
-          submission: new StringRecordId(submissionId),
-          attachmentType: meta.attachmentType,
-          fileName: meta.fileName,
-          contentType: meta.contentType,
-          byteSize: meta.byteSize,
-          storageKey,
-          uploadedAt: nowIso,
-        },
-      ),
-    );
-    if (!created?.id) {
-      throw new HttpError(500, "claims-attachment-create-failed", "附件未能登记，请稍后重新上传");
+    for (const name of workspaces) {
+      if (shouldStop()) return;
+      if (typeof name !== "string" || !/^ws_[a-z0-9_]+$/.test(name)) continue;
+      try { await reconcileUploads(await this.getSession(name), storage); }
+      catch { console.warn("[claims-portal] attachment reconciliation deferred"); }
     }
-    return this.serializeAttachment(created);
   }
 
   async managerListSubmissions(input: { workspaceDb: string }): Promise<Array<ClaimPortalSubmission & { managerNote: string | null }>> {

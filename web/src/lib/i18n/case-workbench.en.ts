@@ -3,6 +3,12 @@ import type { BankruptcyDeadline } from "@surreal-ck/shared/bankruptcy-deadlines
 import type { CaseWorkbenchMessages } from "./case-workbench.zh";
 
 export const caseWorkbenchEn = {
+  moreClaimFiles: "Load more",
+  claimFiles: "Download original claim attachments",
+  claimFilesHint: "Workbook CSV exports do not include files. Download them individually, or contact support for a bulk export or if a download fails.",
+  loadClaimFiles: "Load attachment list",
+  noClaimFiles: "No registered attachments.",
+  claimFilesFailed: "Could not retrieve attachments. Retry or contact support for an assisted export.",
   convertConciliation: "Record the court order terminating conciliation and convert to liquidation",
   convertReorganization: "Record the court order terminating reorganization and convert to liquidation",
   conversionFailed: "Could not convert to liquidation. Refresh the case record and check the court order.",

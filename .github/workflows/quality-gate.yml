@@ -306,9 +306,20 @@ jobs:
         if: matrix.shard == 1
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
 
+      - name: Install pinned LiveKit server binary
+        # 真实跨进程重启回归需要真实 LiveKit 上游（signal-only 在场链）。
+        # 单二进制、sha256 固定校验防供应链替换，与 caddy/tikv 同一钉版约定。
+        run: |
+          set -euo pipefail
+          curl -sfL -o /tmp/livekit.tgz "https://github.com/livekit/livekit/releases/download/v1.9.0/livekit_1.9.0_linux_amd64.tar.gz"
+          echo "dd6da23f3fab72cc75993ec3a6a579acee075e292a0c46d8d880698d1a397ac5  /tmp/livekit.tgz" | sha256sum -c -
+          tar -xzf /tmp/livekit.tgz -C /tmp livekit-server
+          /tmp/livekit-server --version
+
       - name: Test server shard
         env:
           RUN_DELIVERY_DRY_RUN: "1"
+          LIVEKIT_BIN: /tmp/livekit-server
         run: |
           set -euo pipefail
           cd server
@@ -535,8 +546,8 @@ jobs:
           cd server
           # 两个文件各占独立夹具实例：system 迁移不可在同一 keyspace 重复应用。
           ../scripts/ci/tikv-drain-fixture.sh -- env \
-            RUN_LOCAL_SURREALDB_WORKSPACE_PROVISIONING_TESTS=1 SURREAL_PROVISIONING_TIKV=1 \
-            bun test ./src/workspaces/create-workspace.integration.test.ts --preload ./test/setup-env.ts --timeout 60000
+            RUN_LOCAL_SURREALDB_WORKSPACE_PROVISIONING_TESTS=1 SURREAL_PROVISIONING_TIKV=1 CLAIMS_DISPOSABLE_TIKV=1 \
+            bun test ./src/workspaces/create-workspace.integration.test.ts ./src/claims-portal/attachment-crash.integration.test.ts --preload ./test/setup-env.ts --timeout 60000
           ../scripts/ci/tikv-drain-fixture.sh -- env \
             RUN_LOCAL_SURREALDB_TEST_SUBJECT_TESTS=1 SURREAL_TEST_KIT_TIKV=1 \
             bun test ./src/test-kit/service.integration.test.ts --preload ./test/setup-env.ts --timeout 150000
@@ -617,6 +628,12 @@ jobs:
       - name: Test silent renewal negatives in Chromium
         id: silent-renew-browser
         run: pnpm --filter @surreal-ck/web test:silent-renew-browser
+
+      # 转写启动提示的组件挂载实证（dot 复核硬要求，2026-12-11）：延迟 API/延迟 provider/
+      # 断线重连三窗——提示必须真实渲染可见，不能只测状态机。
+      - name: Test private meeting transcript startup in Chromium
+        id: private-meeting-browser
+        run: pnpm --filter @surreal-ck/web test:private-meeting-browser
 
       - name: Test silent renewal against real ma_hono in Chromium
         id: silent-renew-real-idp-browser

@@ -33,6 +33,7 @@ function browserEnvironment(): ReconnectEnvironment {
 type Transport = {
   conn: SurrealConn;
   off: () => void;
+  renewalPending?: boolean;
   closing?: Promise<true>;
 };
 
@@ -49,6 +50,49 @@ type LiveEntry = {
   reject: (error: unknown) => void;
   remove: () => void;
 };
+
+function decodeJwtPayload(token: string): Record<string, unknown> | null {
+  const part = token.split(".")[1];
+  if (!part) return null;
+  try {
+    const base64 = part.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, "=");
+    const binary = globalThis.atob(padded);
+    const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+    const decoded = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+    return decoded && typeof decoded === "object" ? (decoded as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 连接级防线：dbe 实测同一 WSS 用另一库有效票 authenticate 会成功且**静默切库**，
+ * 引擎不拦。任何票在进入引擎前必须自证 db/ac 与本连接的 scope 一致；
+ * 缺 db、缺 ac、db 不匹配一律拒用——宁可断连，不写错库。
+ * 返回违规描述（不含票本身），null 表示一致。
+ */
+export function tokenScopeViolation(
+  token: string,
+  scope: { namespace: string; database: string },
+): string | null {
+  const payload = decodeJwtPayload(token);
+  if (!payload) return "token 不是可解析的 JWT";
+  const ns = payload.ns;
+  if (typeof ns !== "string" || ns.length === 0) return "token 缺少 ns 声明";
+  if (ns !== scope.namespace) return "token 的 ns 与连接目标命名空间不一致";
+  const db = payload.db;
+  if (typeof db !== "string" || db.length === 0) return "token 缺少 db 声明";
+  if (db !== scope.database) return `token 的 db 与连接目标库不一致`;
+  const ac = payload.ac;
+  if (typeof ac !== "string" || ac.length === 0) return "token 缺少 ac 声明";
+  return null;
+}
+
+/** 不含票、不含声明值之外的错误——进入日志与抛给调用方都安全。 */
+function scopeViolationError(detail: string, scope: { namespace: string; database: string }): Error {
+  return new Error(`拒绝使用与连接 scope 不符的票据（${detail}；目标 ${scope.namespace}/${scope.database}）`);
+}
 
 function rejectedCredentials(error: unknown): boolean {
   if (error instanceof AuthenticationError || error instanceof NotAllowedError) return true;
@@ -141,6 +185,8 @@ export function createWorkspaceConnection(
       if (!stillDialing()) return;
       await conn.use(scope);
       if (!stillDialing()) return;
+      const violation = tokenScopeViolation(activeToken, scope);
+      if (violation) throw scopeViolationError(violation, scope);
       authenticating = true;
       await conn.authenticate(activeToken);
       if (!stillDialing()) return;
@@ -271,12 +317,59 @@ export function createWorkspaceConnection(
 
   const workspaceConnection: SurrealConn = {
     get status() { return status; },
+    isAuthenticatedWith(token) {
+      return !closed && !terminal && status === "connected" && current?.conn.status === "connected" && !current.renewalPending && activeToken === token;
+    },
     async connect() { throw new Error("Use connectSurreal to connect a workspace"); },
     async use(what) { return transport().use(what); },
+    pinRenewal() {
+      const pinned = current;
+      let staged: string | undefined;
+      const live = () => !!pinned && !closed && !terminal && current === pinned;
+      return {
+        current: live,
+        finish(commit) {
+          if (staged !== undefined && pinned && live()) {
+            pinned.renewalPending = false;
+            if (commit) activeToken = staged;
+            else loseConnection(pinned);
+          }
+          staged = undefined;
+        },
+        async authenticate(token, valid) {
+          if (!pinned || pinned.renewalPending || !live() || !valid()) throw cancelled();
+          const violation = tokenScopeViolation(token, scope);
+          if (violation) throw scopeViolationError(violation, scope);
+          // During engine authentication and until commit, neither ticket is proof of a safe no-op.
+          pinned.renewalPending = true;
+          try {
+            await pinned.conn.authenticate(token);
+            if (!live() || !valid()) throw cancelled();
+            staged = token;
+          } catch (error) {
+            // An interrupted ACK leaves the engine session unknown. Only retire this transport.
+            loseConnection(pinned);
+            throw error;
+          }
+        },
+      };
+    },
     async authenticate(token) {
-      // 先更新快照再委托：即便本次在线重签失败（如连接正断线），后续重连也用新 token。
+      // 先验后换：scope 不符的票不更新快照、不发给引擎。
+      const violation = tokenScopeViolation(token, scope);
+      if (violation) {
+        console.error("[surreal] 轮换票据 scope 校验失败，已拦截未发引擎", {
+          detail: violation, namespace: scope.namespace, database: scope.database,
+        });
+        throw scopeViolationError(violation, scope);
+      }
+      // activeToken 只在引擎认证成功后更新——未验证通过的票不进快照。
+      const pinned = current;
+      if (!pinned) throw unavailable();
+      const result = await pinned.conn.authenticate(token);
+      if (closed || current !== pinned || pinned.conn.status !== "connected") throw cancelled();
       activeToken = token;
-      return transport().authenticate(token);
+      return result;
     },
     close() {
       if (closing) return closing;

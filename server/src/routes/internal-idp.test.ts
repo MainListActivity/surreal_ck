@@ -45,11 +45,10 @@ describe("IdP default scope hook", () => {
     });
   });
 
-  test("flat scope carries can_create_workspace=true for a system admin", async () => {
+  test("onboarding reply carries only the application capability", async () => {
     const app = createApp({
       workspaceScope: createWorkspaceScopeStub({
-        kind: "scope",
-        scope: { db: "_system", ac: "admin" },
+        kind: "onboarding",
         canCreateWorkspace: true,
       }),
     });
@@ -62,8 +61,6 @@ describe("IdP default scope hook", () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
-      db: "_system",
-      ac: "admin",
       can_create_workspace: true,
     });
   });

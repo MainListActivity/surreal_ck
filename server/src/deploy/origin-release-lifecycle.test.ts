@@ -189,6 +189,10 @@ function stageRelease(h: Harness, id: string, opts: StageOpts = {}) {
     writeTrialTree(payload, opts.target ?? "explicit");
     writeStore(payload, opts.filtered !== false);
     writeChecker(payload);
+    // 会议发布闸桩：默认无会进行（激活临界点放行）；extraFiles 可注入拦阻/未知行为覆盖。
+    mkdirSync(join(payload, "scripts", "deploy"), { recursive: true });
+    writeFileSync(join(payload, "scripts", "deploy", "meeting-deploy-gate.sh"),
+      "#!/usr/bin/env bash\nprintf 'active_rooms=0\\n'\n");
     for (const [rel, body] of Object.entries(opts.extraFiles ?? {})) {
       const targetPath = join(payload, rel);
       mkdirSync(join(targetPath, ".."), { recursive: true });
@@ -478,20 +482,86 @@ describe("origin-release 生命周期（脚本级）", () => {
   });
 
   describe("忙与陈旧锁", () => {
-    t("锁被存活进程持有 → exit 75，不生成新状态、无 systemctl", () => {
+    for (const role of ["worker", "foreground", "unobservable", "unrelated-wrapper"] as const) {
+      t(`锁由就绪的 ${role} 持有 → exit 75，零新登记和主机变更`, async () => {
+        const h = makeHarness();
+        const other = "other-running", ready = join(h.dir,"owner.ready");
+        const script = join(h.dir,"owner-pause.sh");
+        // The actual bash argv stays present throughout the assertion. A marker
+        // from inside that process replaces the old asynchronous exec-a assumption.
+        writeFileSync(script, 'printf "%s" "$$" > "$READY"; while [ -f "$READY" ]; do sleep 0.05; done; exit 0\n');
+        const argv = role === "unrelated-wrapper" ? ["bash","-c","exit 0",SCRIPT_PATH,"--worker",other]
+          : ["bash",SCRIPT_PATH,...(role === "worker" ? ["--worker",other,"launch","1"] : [other,"fixture-archive"])];
+        const holder = Bun.spawn(argv, {
+          env:{...process.env,BASH_ENV:script,READY:ready},stdout:"ignore",stderr:"ignore",
+        });
+        h.procs.push(holder);
+        await waitUntil(() => existsSync(ready) && readText(ready) === String(holder.pid), "holder readiness");
+        writeLock(h, holder.pid, other);
+        writeStateFile(h,other,{worker_pid:String(holder.pid),updated_at:role === "unrelated-wrapper" ? "2020-01-01T00:00:00Z" : new Date().toISOString()});
+        if (role === "unobservable") appendFileSync(h.prelude, "\nps() { return 1; }\nkill() { return 1; }\n");
+        else if (role !== "unrelated-wrapper") expect(status(h,other).state).toBe("running");
+        const id = "rel-ci-busy";
+        stageRelease(h,id);
+        const r = launch(h,id);
+        expect(r.exitCode).toBe(75);
+        expect(r.stderr).toContain("busy");
+        expect(existsSync(join(h.stateDir,`${id}.state`))).toBe(false);
+        expect(readText(join(h.lockDir,"pid")).trim()).toBe(String(holder.pid));
+        expect(readText(h.envFile)).toBe(BEFORE);
+        expect(currentBasename(h)).toBe("rel-old");
+        expect(gateCalls(h).filter(x => /systemctl:(?:start|stop|restart) /u.test(x))).toEqual([]);
+      });
+    }
+
+    for (const lostAt of ["env-write", "switch"] as const) {
+      t(`工作进程在 ${lostAt} 丢锁只能退出，不能追写新 owner 的 env/current 或走回滚`, () => {
+        const h = makeHarness();
+        const id = "rel-ci-lost-lock";
+        const { archive, envPath } = stageRelease(h, id);
+        // Forward-only fault injection in a private fake host. The existing fixture
+        // records state atomically; change ownership after its exact phase marker.
+        appendFileSync(h.prelude, `
+mv() {
+  command mv "$@" || return $?
+  if [[ \${!#} == "$ORIGIN_ROOT/deploy-state/$T_ID.state" ]] &&
+     grep -Fxq "phase=$T_PHASE" "\${!#}" && [ ! -f "$T_ONCE" ]; then
+    : > "$T_ONCE"
+    if [ "$T_PHASE" = env-write ]; then echo 2147483647 > "$ORIGIN_ROOT/deploy-state/lock/pid"
+    else echo successor > "$ORIGIN_ROOT/deploy-state/lock/release"; fi
+    echo successor-env > "$ORIGIN_ENV_FILE"
+  fi
+}
+`);
+        const marker = join(h.dir, "fault-injected");
+        const r = run(h, [id, archive, envPath], {T_ID:id,T_PHASE:lostAt,T_ONCE:marker});
+        expect(existsSync(marker)).toBe(true);
+        expect(r.exitCode).toBe(75);
+        expect(r.stderr).toContain("ownership lost");
+        expect(currentBasename(h)).toBe("rel-old");
+        expect(readText(h.envFile)).toBe("successor-env\n");
+        expect(existsSync(h.lockDir)).toBe(true);
+        expect(gateCalls(h).filter(x => /systemctl:(?:start|stop|restart) /u.test(x))).toEqual([]);
+      });
+    }
+
+    t("回收时 pid 原子换名失败：75，不触碰服务，释放已持有的 reclaim 互斥", async () => {
       const h = makeHarness();
-      // 持有者进程需带 worker cmdline（--worker + release id）：cmdline 不符的存活 pid
-      // 按 pid 复用处理（视为持有者已死），不再是 busy。
-      const holder = Bun.spawn(["bash", "-c", 'exec -a "bash origin-release.sh --worker other-running" sleep 30']);
-      h.procs.push(holder);
-      writeLock(h, holder.pid, "other-running");
-      const id = "rel-ci-busy";
+      writeLock(h, await deadPid(), "stale-old");
+      const id = "rel-ci-lock-publish-failure";
       stageRelease(h, id);
-      const r = launch(h, id);
-      expect(r.exitCode).toBe(75);
-      expect(r.stderr).toContain("busy");
-      expect(existsSync(join(h.stateDir, `${id}.state`))).toBe(false);
-      expect(countPrefix(gateCalls(h), "systemctl:")).toBe(0);
+      appendFileSync(h.prelude, `
+mv() {
+  if [[ \${!#} == "$ORIGIN_ROOT/deploy-state/lock/pid" ]]; then return 1; fi
+  command mv "$@"
+}
+`);
+      expect(launch(h, id).exitCode).toBe(75);
+      expect(existsSync(join(h.stateDir, "lock.reclaim"))).toBe(false);
+      expect(existsSync(join(h.stateDir, id + ".state"))).toBe(false);
+      expect(currentBasename(h)).toBe("rel-old");
+      expect(readText(h.envFile)).toBe(BEFORE);
+      expect(hostCalls(h)).toEqual([]);
     });
 
     t("陈旧锁（持有者已死且无状态文件）→ 回收并登记，exit 0", async () => {
@@ -609,6 +679,10 @@ describe("origin-release 生命周期（脚本级）", () => {
 
       const mid = status(h, id);
       expect(mid.state).toBe("running");
+      expect(readText(join(h.lockDir, "pid")).trim()).toBe(mid.worker_pid!);
+      expect(readText(join(h.lockDir, "release")).trim()).toBe(id);
+      // A detached recover worker must also consume the persisted bridge marker.
+      writeFileSync(join(h.stateDir, "bridge.active"), "");
       process.kill(Number(mid.worker_pid), "SIGKILL");
 
       await waitUntil(() => status(h, id).state === "interrupted", "interrupted state");
@@ -620,6 +694,9 @@ describe("origin-release 生命周期（脚本级）", () => {
       const rec = run(h, ["--recover", id]);
       expect(rec.exitCode).toBe(0);
       const s = await waitTerminal(h, id);
+      expect(s.worker_pid).not.toBe(mid.worker_pid);
+      expect(existsSync(join(h.stateDir, "bridge.active"))).toBe(false);
+      expect(gateCalls(h).some((c) => /systemctl:stop .+-bridge$/.test(c))).toBe(true);
       expect(s.state).toBe("rolled-back");
       expect(currentBasename(h)).toBe("rel-old");
       expect(readText(h.envFile)).toBe(BEFORE);
@@ -795,6 +872,119 @@ describe("origin-release 生命周期（脚本级）", () => {
       expect(launch(h, "rel-fp-h").exitCode).toBe(0);
       expect((await waitTerminal(h, "rel-fp-h")).state).toBe("healthy");
       expect(countPrefix(gateCalls(h), "systemctl:restart")).toBe(2);
+    });
+  });
+
+  describe("会议发布闸（激活临界点）", () => {
+    const GATE_PATH = "scripts/deploy/meeting-deploy-gate.sh";
+    const GATE_HELD = "#!/usr/bin/env bash\nprintf 'active_rooms=2\\n'\n";
+    const GATE_UNKNOWN = "#!/usr/bin/env bash\nprintf 'gate_state=unknown\\nactive_rooms=0\\n'\n";
+
+    t("有会进行：激活安全中止——服务未停、current 未切换、env 已恢复", async () => {
+      const h = makeHarness();
+      appendFileSync(h.prelude, "\numask 000\n");
+      const id = "rel-gate-held";
+      stageRelease(h, id, { target: "explicit", filtered: true, extraFiles: { [GATE_PATH]: GATE_HELD } });
+      expect(launch(h, id).exitCode).toBe(0);
+      const s = await waitTerminal(h, id);
+      expect(s.state).toBe("failed");
+      expect(s.note).toContain("meeting");
+      expect(currentBasename(h)).toBe("rel-old");
+      const calls = gateCalls(h);
+      expect(countPrefix(calls, "systemctl:restart")).toBe(0);
+      expect(countPrefix(calls, "systemctl:stop")).toBe(0);
+      // env 增改已恢复，未留下半态。
+      expect(readText(h.envFile)).toBe(BEFORE);
+    });
+
+    t("闸状态未知：同样中止——「数不到」不等于「没有会议」", async () => {
+      const h = makeHarness();
+      const id = "rel-gate-unknown";
+      stageRelease(h, id, { target: "explicit", filtered: true, extraFiles: { [GATE_PATH]: GATE_UNKNOWN } });
+      expect(launch(h, id).exitCode).toBe(0);
+      const s = await waitTerminal(h, id);
+      expect(s.state).toBe("failed");
+      expect(currentBasename(h)).toBe("rel-old");
+      expect(countPrefix(gateCalls(h), "systemctl:restart")).toBe(0);
+    });
+
+    t("闸输出畸形：尾缀垃圾/重复行/缺计数行一律按 unknown 拦阻，绝不回退 0", async () => {
+      for (const [id, body] of [
+        ["rel-gate-junk", "#!/usr/bin/env bash\nprintf 'active_rooms=0junk\\n'\n"],
+        ["rel-gate-dup", "#!/usr/bin/env bash\nprintf 'active_rooms=0\\nactive_rooms=0\\n'\n"],
+        ["rel-gate-none", "#!/usr/bin/env bash\nprintf 'something_else=1\\n'\n"],
+      ] as const) {
+        const h = makeHarness();
+        stageRelease(h, id, { target: "explicit", filtered: true, extraFiles: { [GATE_PATH]: body } });
+        expect(launch(h, id).exitCode).toBe(0);
+        const s = await waitTerminal(h, id);
+        expect(s.state).toBe("failed");
+        expect(s.note).toContain("meeting gate state unknown");
+        expect(currentBasename(h)).toBe("rel-old");
+      }
+    });
+
+    t("meeting_override=1 越过：有会照常激活健康", async () => {
+      const h = makeHarness();
+      appendFileSync(h.prelude, "\numask 000\n");
+      const id = "rel-gate-override";
+      const staged = stageRelease(h, id, { target: "explicit", filtered: true, extraFiles: { [GATE_PATH]: GATE_HELD } });
+      const r = run(h, ["--launch", id, staged.archive, staged.envPath, SHA, APPROVAL, DEPLOY, "1"]);
+      expect(r.exitCode).toBe(0);
+      const s = await waitTerminal(h, id);
+      expect(s.state).toBe("healthy");
+      expect(currentBasename(h)).toBe(id);
+    });
+
+    t("无会进行（默认桩）：激活不受闸影响", async () => {
+      const h = makeHarness();
+      appendFileSync(h.prelude, "\numask 000\n");
+      const id = "rel-gate-clear";
+      stageRelease(h, id, { target: "explicit", filtered: true });
+      expect(launch(h, id).exitCode).toBe(0);
+      const s = await waitTerminal(h, id);
+      expect(s.state).toBe("healthy");
+      expect(currentBasename(h)).toBe(id);
+    });
+
+    t("兼容分支回归：目标缺撤销过滤（会冻结停服）且有会进行 → 闸先拦，stop 从未发生", async () => {
+      const h = makeHarness();
+      const id = "rel-gate-freeze-held";
+      // filtered:false 的目标在撤销门禁会走 systemctl stop 冻结分支——闸必须先于它拦阻，
+      // 否则中止时服务已停 = 直接停机。
+      stageRelease(h, id, { target: "explicit", filtered: false, extraFiles: { [GATE_PATH]: GATE_HELD } });
+      expect(launch(h, id).exitCode).toBe(0);
+      const s = await waitTerminal(h, id);
+      expect(s.state).toBe("failed");
+      expect(s.note).toContain("meeting");
+      expect(currentBasename(h)).toBe("rel-old");
+      expect(countPrefix(gateCalls(h), "systemctl:stop")).toBe(0);
+      expect(countPrefix(gateCalls(h), "systemctl:restart")).toBe(0);
+      expect(readText(h.envFile)).toBe(BEFORE);
+    });
+
+    t("兼容分支：冻结路径且无会进行 → 正常冻结切换（闸不干扰既有语义）", async () => {
+      const h = makeHarness();
+      appendFileSync(h.prelude, "\numask 000\n");
+      const id = "rel-gate-freeze-clear";
+      stageRelease(h, id, { target: "explicit", filtered: false });
+      expect(launch(h, id).exitCode).toBe(0);
+      const s = await waitTerminal(h, id);
+      expect(s.state).toBe("healthy");
+      expect(currentBasename(h)).toBe(id);
+      expect(countPrefix(gateCalls(h), "systemctl:stop")).toBe(1);
+    });
+
+    t("兼容分支回归：冻结路径且闸 unknown → 闸先拦，stop 从未发生", async () => {
+      const h = makeHarness();
+      const id = "rel-gate-freeze-unknown";
+      stageRelease(h, id, { target: "explicit", filtered: false, extraFiles: { [GATE_PATH]: GATE_UNKNOWN } });
+      expect(launch(h, id).exitCode).toBe(0);
+      const s = await waitTerminal(h, id);
+      expect(s.state).toBe("failed");
+      expect(currentBasename(h)).toBe("rel-old");
+      expect(countPrefix(gateCalls(h), "systemctl:stop")).toBe(0);
+      expect(readText(h.envFile)).toBe(BEFORE);
     });
   });
 });
