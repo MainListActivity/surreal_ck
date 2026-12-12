@@ -508,7 +508,7 @@ def probe_account_expiry(email: str) -> tuple[str | None, str | None]:
         return None, enum_reason(reason)
     expires = payload.get("expires_at")
     if not isinstance(expires, str) or not expires:
-        return None, "unknown-bad-date"
+        return None, "bad-date"
     return expires, None
 
 
