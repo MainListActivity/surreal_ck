@@ -6,6 +6,8 @@ export default defineConfig({
   root:local("."), cacheDir:local("../../node_modules/.vite-d45-panel"), plugins:[{name:"d45-fixture",enforce:"pre",resolveId(src, importer){
     if (!importer) return;
     if (importer.endsWith("/App.svelte") && src.endsWith(".svelte") && !src.includes("/lib/")) {
+      // 保留真实异步挂载边界，只替换容器内的业务页面。
+      if (src === "./components/LazyScreen.svelte") return;
       return src.endsWith("/WorkspaceScreen.svelte") ? local("Workspace.svelte") : local("../../e2e/mocks/Empty.svelte");
     }
     if (importer.endsWith("/WorkspaceSwitcherPanel.svelte") && ["./CreateWorkspaceDialog.svelte","./WorkspaceLanguagePicker.svelte"].includes(src))

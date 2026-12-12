@@ -1,3 +1,4 @@
+import { pendingRun, pendingRunKey } from "./ai-pending";
 import { apiNotice, notifyQuota } from "./quota/rejection";
 import { aiZh } from "./i18n/ai.zh";
 import { createDefaultAiContextSnapshot, chatWriteFenceMessage } from "@surreal-ck/shared";
@@ -336,7 +337,7 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     clearRun(runId);
     const storage = options.pendingStorage;
     if (!state.workspaceSlug || !storage) return;
-    const key = `sck.ai.pending:${state.workspaceSlug}`;
+    const key = pendingRunKey(state.workspaceSlug);
     try {
       if (storage.getItem(key) === runId) storage.removeItem(key);
     } catch { /* Storage may be disabled. */ }
@@ -429,7 +430,7 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     const { runId, messageId, allowRequestRetry } = continuation;
     state.activeRun = { runId, messageId };
     if (state.workspaceSlug) {
-      try { options.pendingStorage?.setItem(`sck.ai.pending:${state.workspaceSlug}`, runId); } catch { /* Storage may be disabled. */ }
+      try { options.pendingStorage?.setItem(pendingRunKey(state.workspaceSlug), runId); } catch { /* Storage may be disabled. */ }
     }
 
     const recoverChat = options.chatClient.recoverChat;
@@ -1107,8 +1108,7 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     if (disposed || state.workspaceSlug === nextSlug) return;
     invalidateWorkspaceWork();
     state.workspaceSlug = nextSlug;
-    let runId: string | null = null;
-    try { runId = nextSlug ? options.pendingStorage?.getItem(`sck.ai.pending:${nextSlug}`) ?? null : null; } catch { /* Storage may be disabled. */ }
+    const runId = nextSlug ? pendingRun(nextSlug, options.pendingStorage) : null;
     if (runId && options.chatClient.recoverChat) {
       const existing = [...retryableRequests].find(([, request]) => request.runId === runId && request.workspaceSlug === nextSlug);
       const id = existing?.[0] ?? createId();

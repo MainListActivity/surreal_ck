@@ -42,7 +42,7 @@
   } from "../lib/workbook-home";
   import type { WorkbookRow } from "../lib/workbooks";
   import AccountActions from "../components/AccountActions.svelte";
-  import InviteMemberDialog from "../components/InviteMemberDialog.svelte";
+  import LazyScreen from "../components/LazyScreen.svelte";
   import CsvImportDialog from "../components/CsvImportDialog.svelte";
   import XlsxImportDialog from "../components/XlsxImportDialog.svelte";
   import JijiAssistant from "../components/JijiAssistant.svelte";
@@ -568,7 +568,11 @@
 
 
 {#if inviteOpen}
-  <InviteMemberDialog onclose={() => (inviteOpen = false)} />
+  <LazyScreen load={() => import("../components/InviteMemberDialog.svelte")}>
+    {#snippet children(InviteMemberDialog)}
+      <InviteMemberDialog onclose={() => (inviteOpen = false)} />
+    {/snippet}
+  </LazyScreen>
 {/if}
 
 {#snippet tableMark(color: string)}
