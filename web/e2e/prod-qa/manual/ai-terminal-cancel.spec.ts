@@ -55,6 +55,52 @@ function iso(value: unknown): string | null {
   return null;
 }
 
+
+function redactedShape(value: unknown, depth = 0): unknown {
+  if (value == null) return value;
+  if (typeof value === "string") return { type: "string", length: value.length };
+  if (typeof value === "number" || typeof value === "boolean") return { type: typeof value };
+  if (Array.isArray(value)) {
+    return {
+      type: "array", length: value.length,
+      sample: depth < 2 ? value.slice(0, 4).map((item) => redactedShape(item, depth + 1)) : [],
+    };
+  }
+  if (typeof value === "object") {
+    if ("toISOString" in value && typeof value.toISOString === "function") return { type: "datetime" };
+    if (depth >= 2) return { type: "object", keys: Object.keys(value).length };
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>)
+      .map(([key, item]) => [key, redactedShape(item, depth + 1)]));
+  }
+  return { type: typeof value };
+}
+
+type FenceRow = {
+  run_id?: unknown;
+  suspend_path?: unknown;
+  suspend_kind?: unknown;
+  status?: unknown;
+  owner_user?: unknown;
+  created_at?: unknown;
+  updated_at?: unknown;
+};
+
+async function readFenceDiagnostics(db: Surreal, runId: string): Promise<Array<Record<string, unknown>>> {
+  const rows = await db.query<[FenceRow[]]>(
+    `SELECT run_id, suspend_path, suspend_kind, status, owner_user, created_at, updated_at
+      FROM chat_write_fence WHERE run_id = $runId ORDER BY created_at LIMIT 10;`,
+    { runId },
+  );
+  return (rows[0] ?? []).map((row) => ({
+    suspendPath: typeof row.suspend_path === "string" ? row.suspend_path : null,
+    suspendKind: typeof row.suspend_kind === "string" ? row.suspend_kind : null,
+    status: typeof row.status === "string" ? row.status : null,
+    ownerUser: row.owner_user == null ? null : String(row.owner_user),
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+  }));
+}
+
 type SheetRow = {
   id: unknown;
   workbook?: unknown;
@@ -237,7 +283,8 @@ test("ai-terminal-cancel: QA 工作区制造 canceled 终态并核验告警投�
       await authedPage.waitForTimeout(1_000);
     }
     if (!["cancelled", "canceled"].includes(String(terminal?.status))) {
-      console.log(`AI_TERMINAL_CANCEL_INCONCLUSIVE runId=${runId} status=${String(terminal?.status)}`);
+      const fence = await readFenceDiagnostics(db, runId).catch(() => []);
+      console.log(`AI_TERMINAL_CANCEL_INCONCLUSIVE runId=${runId} status=${String(terminal?.status)} fence=${JSON.stringify(fence)} state=${JSON.stringify(redactedShape(terminal?.state))}`);
     }
     expect(["cancelled","canceled"], "fence 写入查询超时应触发 run.cancel 并落取消终态").toContain(String(terminal?.status));
     expect(iso(terminal?.terminal_alerted_at), "终态后 terminal_alerted_at 应被原子认领").not.toBeNull();
