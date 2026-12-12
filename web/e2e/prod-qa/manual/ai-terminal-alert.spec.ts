@@ -211,6 +211,7 @@ test("ai-terminal-alert: QA 工作区制造 failed 终态并核验恰好一次�
     const started = await start.json() as { runId?: unknown };
     if (typeof started.runId !== "string" || !started.runId) throw new Error("/api/chat 未返回 runId");
     runId = started.runId;
+    console.log(`AI_TERMINAL_ALERT_RUN workspace=${database} runId=${runId}`);
 
     const suspendDeadline = Date.now() + 180_000;
     let row: WorkflowRunRow | undefined;
@@ -277,6 +278,25 @@ test("ai-terminal-alert: QA 工作区制造 failed 终态并核验恰好一次�
       await authedPage.waitForTimeout(1_000);
     }
     expect(terminal?.status, "注入的资源缺失错误应使 workflow_run 落 failed 终态").toBe("failed");
+    const diagRows = await db.query<[Array<Record<string, unknown>>]>(
+      `SELECT status, state.status AS state_status, terminal_alerted_at IS NONE AS terminal_is_none,
+        terminal_alerted_at IS NULL AS terminal_is_null
+       FROM workflow_run WHERE run_id = $runId AND workflow_name = "routerWorkflow" LIMIT 1;`,
+      { runId },
+    );
+    const diag = diagRows[0]?.[0] ?? {};
+    let noopResult = "error";
+    try {
+      const noop = await db.query<[unknown[]]>(
+        `UPDATE workflow_run SET terminal_alerted_at = terminal_alerted_at
+         WHERE run_id = $runId AND workflow_name = "routerWorkflow" AND terminal_alerted_at IS NONE RETURN AFTER;`,
+        { runId },
+      );
+      noopResult = `rows=${Array.isArray(noop[0]) ? noop[0].length : "nonarray"}`;
+    } catch (error) {
+      noopResult = `error=${error instanceof Error ? error.constructor.name : typeof error}`;
+    }
+    console.log(`AI_TERMINAL_ALERT_DIAG runId=${runId} rowStatus=${String(diag.status)} stateStatus=${String(diag.state_status)} isNone=${String(diag.terminal_is_none)} isNull=${String(diag.terminal_is_null)} noop=${noopResult}`);
     expect(iso(terminal?.terminal_alerted_at), "终态后 terminal_alerted_at 应被原子认领").not.toBeNull();
 
     const evidence = {
