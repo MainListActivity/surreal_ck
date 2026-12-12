@@ -55,3 +55,40 @@ test("慢网显示等待提示，最终正常挂载且不刷新", async ({ page 
   expect(navigations).toBe(1);
   await expect(page.locator("#boot")).toHaveCount(0);
 });
+
+for (const asset of ["js", "css"]) {
+  test(`挂载后路由 ${asset === "js" ? "JS 返回 Pages 的 200 HTML" : "CSS 预加载中断"}，重载一次后可手动恢复`, async ({ page }) => {
+    let navigations = 0;
+    let refreshes = 0;
+    let preloads = 0;
+    page.on("framenavigated", frame => {
+      if (frame === page.mainFrame()) navigations++;
+    });
+    await page.exposeFunction("reportPreloadFailure", () => { preloads++; });
+    await page.addInitScript(() => {
+      window.addEventListener("vite:preloadError", () => {
+        void (window as Window & { reportPreloadFailure?: () => Promise<void> }).reportPreloadFailure?.();
+      });
+    });
+    await page.route("**/api/rum/error", route => route.fulfill({ status: 204 }));
+    await page.route("**/api/discover/**", route => route.fulfill({ status: 503, json: {} }));
+    await page.route(`**/assets/DiscoverScreen-*.${asset}`, route => {
+      if (route.request().resourceType() === "fetch") {
+        refreshes++;
+      }
+      if (navigations > 2) return route.continue();
+      if (asset === "css") return route.abort("connectionclosed");
+      return route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>SPA</title>" });
+    });
+    await page.goto("/discover?qa=1#section", { waitUntil: "commit" });
+    await expect.poll(() => navigations).toBe(2);
+    await expect(page.locator("#app [role=alert]")).toContainText(/页面资源加载失败|This page couldn’t load/);
+    await expect(page.locator("#boot")).toHaveCount(0);
+    expect(refreshes).toBe(1);
+    expect(preloads).toBeGreaterThanOrEqual(2);
+    await page.getByRole("button", { name: /重新加载|Reload/ }).click();
+    await expect(page.locator("main.discover h1")).toBeVisible();
+    await expect(page).toHaveURL(/\/discover\?qa=1#section$/u);
+    expect(navigations).toBe(3);
+  });
+}
