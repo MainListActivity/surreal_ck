@@ -23,6 +23,7 @@ export interface GridDraftCaptureDeps {
 }
 
 interface ActiveEdit {
+  sheetId: string;
   rowId: string;
   columnKey: string;
   /** 进入编辑时的原始值——草稿与原始值相同即视为未修改，不留垃圾条目。 */
@@ -47,11 +48,14 @@ export function gridDraftConflict(originalText: string | undefined, value: unkno
   return originalText === current ? null : current;
 }
 
-export function createGridDraftCapture(grid: HTMLElement, deps: GridDraftCaptureDeps): () => void {
+type DraftGrid = HTMLElement & { setCellEdit?: (row: number, prop: string) => Promise<void> };
+
+export function createGridDraftCapture(grid: DraftGrid, deps: GridDraftCaptureDeps) {
+  let disposed = false;
   let active: ActiveEdit | null = null;
 
   const persistActive = (text: string) => {
-    const sheetId = deps.sheetId();
+    const sheetId = active?.sheetId;
     if (!active || !sheetId) return;
     if (text === active.originalText) {
       removeDraft("grid-cell", draftKey(sheetId, active.rowId, active.columnKey), active.namespace);
@@ -75,12 +79,25 @@ export function createGridDraftCapture(grid: HTMLElement, deps: GridDraftCapture
   };
 
   const clearActive = () => {
-    const sheetId = deps.sheetId();
+    const sheetId = active?.sheetId;
     if (active && sheetId) {
       removeDraft("grid-cell", draftKey(sheetId, active.rowId, active.columnKey), active.namespace);
     }
     active = null;
   };
+
+  function captureCell(rowIndex: number, prop: string): ActiveEdit | null {
+    const sheetId = deps.sheetId();
+    const cell = deps.cellAt(rowIndex, prop);
+    if (!cell || !sheetId) return null;
+    return {
+      sheetId,
+      rowId: cell.rowId,
+      columnKey: prop,
+      originalText: asText(cell.value),
+      namespace: currentDraftNamespace(),
+    };
+  }
 
   const onBeforeEditStart = (event: Event) => {
     active = null;
@@ -88,15 +105,21 @@ export function createGridDraftCapture(grid: HTMLElement, deps: GridDraftCapture
     const rowIndex = typeof detail?.rowIndex === "number" ? detail.rowIndex : null;
     const prop = typeof detail?.prop === "string" || typeof detail?.prop === "number" ? String(detail.prop) : null;
     if (rowIndex === null || prop === null) return;
-    const cell = deps.cellAt(rowIndex, prop);
-    if (!cell) return;
-    active = {
-      rowId: cell.rowId,
-      columnKey: prop,
-      originalText: asText(cell.value),
-      namespace: currentDraftNamespace(),
-    };
+    active = captureCell(rowIndex, prop);
   };
+
+  async function refill(rowIndex: number, payload: GridCellDraftPayload): Promise<boolean> {
+    if (disposed || rowIndex < 0) return false;
+    const edit = captureCell(rowIndex, payload.columnKey);
+    if (!edit || edit.sheetId !== payload.sheetId || edit.rowId !== payload.rowId) return false;
+    // setCellEdit 不触发 beforeeditstart。编辑器挂载成功后、首个 input 前接管。
+    return reopenCellEditorWithDraft(grid, rowIndex, payload, () => {
+      if (disposed || edit.namespace !== currentDraftNamespace() || deps.sheetId() !== edit.sheetId
+        || deps.cellAt(rowIndex, edit.columnKey)?.rowId !== edit.rowId) return false;
+      active = edit;
+      return true;
+    });
+  }
 
   // 编辑器输入在捕获相位监听——RevoGrid 编辑器是 overlay input/textarea，
   // 每次击键即持久化，跳转快照最晚只落后一个按键。
@@ -108,7 +131,7 @@ export function createGridDraftCapture(grid: HTMLElement, deps: GridDraftCapture
   };
 
   const onKeyDown = (event: Event) => {
-    if ((event as KeyboardEvent).key === "Escape" && active) {
+    if ((event as KeyboardEvent).key === "Escape" && !(event as KeyboardEvent).isComposing && active) {
       // Escape = 放弃编辑——用户意图是丢弃，草稿不留（applyOnClose 的边界情况按提交处理）。
       clearActive();
     }
@@ -134,13 +157,16 @@ export function createGridDraftCapture(grid: HTMLElement, deps: GridDraftCapture
     }
   });
 
-  return () => {
+  function stop() {
+    disposed = true;
+    active = null;
     unregisterPreserver();
     grid.removeEventListener("beforeeditstart", onBeforeEditStart);
     grid.removeEventListener("input", onInput, true);
     grid.removeEventListener("keydown", onKeyDown, true);
     grid.removeEventListener("afteredit", onAfterEdit);
-  };
+  }
+  return { refill, stop };
 }
 
 export interface GridCellDraftPayload {
@@ -176,10 +202,11 @@ export function parseGridCellDraft(entry: DraftEntry): GridCellDraftPayload | nu
  * 回填：在网格里定位 rowId 对应行，重开编辑器并写入草稿文本。
  * 返回是否定位成功——行被删除或不可见时调用方降级为「内容可复制」。
  */
-export async function reopenCellEditorWithDraft(
-  grid: HTMLElement & { setCellEdit?: (rgRow: number, prop: string) => Promise<void> },
+async function reopenCellEditorWithDraft(
+  grid: DraftGrid,
   rowIndex: number,
   payload: GridCellDraftPayload,
+  begin: () => boolean,
 ): Promise<boolean> {
   if (rowIndex < 0 || typeof grid.setCellEdit !== "function") return false;
   await grid.setCellEdit(rowIndex, payload.columnKey);
@@ -190,6 +217,7 @@ export async function reopenCellEditorWithDraft(
       "revogr-edit input, revogr-edit textarea, .edit-frame input, .edit-frame textarea, revogr-data input, revogr-data textarea",
     );
     if (input) {
+      if (!begin()) return false;
       input.value = payload.text;
       input.dispatchEvent(new Event("input", { bubbles: true }));
       input.focus();

@@ -14,7 +14,7 @@ test("编辑开始以原行取值，忽略空的事件值和键入的首字符�
       const grid = win.document.createElement("div");
       const input = win.document.createElement("input");
       grid.append(input);
-      const stop = createGridDraftCapture(grid as unknown as HTMLElement, {
+      const { stop } = createGridDraftCapture(grid as unknown as HTMLElement, {
         sheetId: () => "sheet", pagePath: () => "/",
         cellAt: () => ({ rowId: "row", value }),
       });
@@ -43,4 +43,40 @@ test("表单无必填和已加入字段时仍显示草稿，回填加入可用�
   expect(formDraftFields(values, available).add).toEqual(["name", "count"]);
   expect(formDraftFields(values, [{ key: "count" }]).add).toEqual(["count"]);
   expect(formDraftFields({}, available).keys).toEqual([]);
+});
+
+test("程序回填无 beforeeditstart：切视图保留最新值，Escape 或提交仅清本格", async () => {
+  const win = new Window();
+  const previous = { window: globalThis.window, HTMLInputElement: globalThis.HTMLInputElement, Event: globalThis.Event };
+  Object.assign(globalThis, { window: win, HTMLInputElement: win.HTMLInputElement, Event: win.Event });
+  try {
+    configureSessionDrafts("qa", "ws");
+    const grid = win.document.createElement("div");
+    grid.innerHTML = "<revogr-edit><input></revogr-edit>";
+    const input = grid.querySelector("input")!;
+    const element = Object.assign(grid as unknown as HTMLElement, { setCellEdit: async () => {} });
+    const mount = () => createGridDraftCapture(element, {
+      sheetId: () => "sheet", pagePath: () => "/", cellAt: () => ({ rowId: "row", value: null }),
+    });
+    const payload = { sheetId: "sheet", rowId: "row", columnKey: "name", originalText: "", text: "回填" };
+    const first = mount();
+    expect(await first.refill(0, payload)).toBe(true);
+    input.value = "最新输入";
+    input.dispatchEvent(new win.Event("input", { bubbles: true }));
+    first.stop();
+    expect(loadDrafts()[0].value).toMatchObject({ text: "最新输入", originalText: "" });
+    const next = mount();
+    expect(await next.refill(0, { ...payload, rowId: "missing" })).toBe(false);
+    expect(loadDrafts()).toHaveLength(1);
+    await next.refill(0, { ...payload, columnKey: "other" });
+    await next.refill(0, payload);
+    input.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(loadDrafts().map(e => e.key)).toEqual(["sheet/row/other"]);
+    await next.refill(0, { ...payload, columnKey: "other" });
+    grid.dispatchEvent(new win.Event("afteredit"));
+    expect(loadDrafts()).toHaveLength(0);
+    next.stop();
+  } finally {
+    Object.assign(globalThis, previous);
+  }
 });

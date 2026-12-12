@@ -36,6 +36,9 @@ interface DraftStoreShape {
 }
 
 const PREFIX = "ckdraft.v1.";
+// 仅约束表格、表单。会议席位由入会/离会流程管理。
+const EDITOR_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
+const EDITOR_LIMIT = 100;
 
 function storage(): Storage | undefined {
   return typeof window === "undefined" ? undefined : window.sessionStorage;
@@ -72,6 +75,7 @@ export function configureSessionDrafts(subject: string, workspaceDb: string): vo
   }
   for (const key of doomed) store.removeItem(key);
   currentNamespace = wanted;
+  trimEditorDrafts(store);
 }
 
 /** 登出/会话清除时复位——避免下一账号在配置前误读上一命名空间。 */
@@ -97,24 +101,54 @@ function readStore(namespace?: string | null): DraftStoreShape {
     if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.entries)) {
       return { version: 1, entries: [] };
     }
-    return parsed;
+    const cutoff = Date.now() - EDITOR_MAX_AGE;
+    const entries = parsed.entries.filter(e => e.kind === "meeting-presence" || e.updatedAt > cutoff);
+    if (entries.length !== parsed.entries.length) writeStore({ version: 1, entries }, ns);
+    return { version: 1, entries };
   } catch {
     return { version: 1, entries: [] };
   }
 }
 
-function writeStore(shape: DraftStoreShape, namespace?: string | null): void {
+function writeStore(shape: DraftStoreShape, namespace?: string | null): boolean {
   const store = storage();
   const ns = namespace ?? currentNamespace;
-  if (!store || !ns) return;
+  if (!store || !ns) return false;
   try {
     if (shape.entries.length === 0) {
       store.removeItem(ns);
     } else {
       store.setItem(ns, JSON.stringify(shape));
     }
+    return true;
   } catch {
-    // sessionStorage 写失败（配额/隐私模式）不阻断业务输入——草稿只是保险。
+    // sessionStorage 写失败（配额/隐私模式）不阻断业务输入，也不为未落盘的新草稿淘汰其他条目。
+    return false;
+  }
+}
+
+// 只在配置工作区和新增条目时跨库检查，连续输入不反复扫描整个标签页。
+// 读存储可能顺带删除过期的空命名空间，先固定键列表。
+function trimEditorDrafts(store: Storage, newest?: DraftEntry, target?: string): void {
+  const keys = Array.from({ length: store.length }, (_, i) => store.key(i));
+  const buckets = new Map<string, DraftStoreShape>();
+  const candidates: DraftEntry[] = [];
+  for (const key of keys) {
+    if (!key?.startsWith(PREFIX)) continue;
+    const bucket = readStore(key);
+    buckets.set(key, bucket);
+    for (const entry of bucket.entries) {
+      if (entry.kind === "meeting-presence") continue;
+      if (key === target && entry.kind === newest?.kind && entry.key === newest.key) continue;
+      candidates.push(entry);
+    }
+  }
+  const excess = candidates.length + (newest ? 1 : 0) - EDITOR_LIMIT;
+  if (excess <= 0) return;
+  const expired = new Set(candidates.sort((a, b) => a.updatedAt - b.updatedAt).slice(0, excess));
+  for (const [key, bucket] of buckets) {
+    const entries = bucket.entries.filter(entry => !expired.has(entry));
+    if (entries.length !== bucket.entries.length) writeStore({ version: 1, entries }, key);
   }
 }
 
@@ -129,7 +163,11 @@ export function saveDraft(entry: Omit<DraftEntry, "updatedAt">, namespace?: stri
   } else {
     shape.entries.push(next);
   }
-  writeStore(shape, ns);
+  if (!writeStore(shape, ns)) return;
+  if (index < 0 && entry.kind !== "meeting-presence") {
+    const store = storage();
+    if (store) trimEditorDrafts(store, next, ns);
+  }
 }
 
 export function removeDraft(kind: DraftKind, key: string, namespace?: string | null): void {

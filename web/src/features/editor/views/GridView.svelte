@@ -16,7 +16,7 @@
   import type { GridColumnDef, RecordIdString } from "@surreal-ck/shared/dto";
   import { formatDateValue } from "@surreal-ck/shared/date-format";
   import { formatGridNumber } from "../lib/number-display";
-  import { createGridDraftCapture, gridDraftConflict, parseGridCellDraft, reopenCellEditorWithDraft, type GridCellDraftPayload } from "../lib/grid-session-draft";
+  import { createGridDraftCapture, gridDraftConflict, parseGridCellDraft, type GridCellDraftPayload } from "../lib/grid-session-draft";
   import { loadDrafts, removeDraft, type DraftEntry } from "../../../lib/session-draft";
 
   const copy = $derived($editorCatalog.messages);
@@ -409,18 +409,13 @@
   // 必须提示并让用户选：覆盖填入 / 保留库值丢弃草稿 / 取消。
   let draftConflict = $state<{ item: SheetDraftItem; currentText: string } | null>(null);
 
+  let draftCapture: ReturnType<typeof createGridDraftCapture> | undefined;
+
   async function doRefill(item: SheetDraftItem): Promise<void> {
     const rowIndex = gridSource.findIndex(
       (row) => isGridRecordRow(row) && typeof row._id === "string" && row._id === item.payload.rowId,
     );
-    const grid = gridRef?.getWebComponent();
-    const reopened = grid
-      ? await reopenCellEditorWithDraft(
-          grid as HTMLElement & { setCellEdit?: (rgRow: number, prop: string) => Promise<void> },
-          rowIndex,
-          item.payload,
-        )
-      : false;
+    const reopened = await draftCapture?.refill(rowIndex, item.payload);
     if (reopened) {
       // 回填成功即移除恢复条目——编辑器里的内容已由 live 捕获接管。
       sheetDrafts = sheetDrafts.filter((x) => x !== item);
@@ -467,13 +462,15 @@
     sheetDrafts = sheetDrafts.filter((x) => x !== item);
   }
 
-  onMount(() => {
+  $effect(() => {
     const sheetId = editorStore.activeSheetId;
-    if (sheetId) {
-      sheetDrafts = loadDrafts("grid-cell")
+    draftConflict = null;
+    sheetDrafts = sheetId ? loadDrafts("grid-cell")
         .map((entry) => ({ entry, payload: parseGridCellDraft(entry) }))
-        .filter((x): x is SheetDraftItem => x.payload !== null && x.payload.sheetId === sheetId);
-    }
+        .filter((x): x is SheetDraftItem => x.payload !== null && x.payload.sheetId === sheetId) : [];
+  });
+
+  onMount(() => {
     const grid = gridRef?.getWebComponent();
     if (!grid) return;
     syncRowHeaders();
@@ -569,7 +566,7 @@
       setHoveredRowHead(null);
     };
 
-    const stopDraftCapture = createGridDraftCapture(grid, {
+    draftCapture = createGridDraftCapture(grid, {
       sheetId: () => editorStore.activeSheetId,
       cellAt: (rowIndex, key) => {
         const sourceRow = gridSource[rowIndex];
@@ -588,7 +585,8 @@
     document.addEventListener("mousedown", onRowMenuBackdrop, true);
 
     cleanup = () => {
-      stopDraftCapture();
+      draftCapture?.stop();
+      draftCapture = undefined;
       grid.removeEventListener("beforepasteapply", beforePaste);
       grid.removeEventListener("afterpasteapply", afterPaste);
       grid.removeEventListener("contextmenu", onContextMenu, true);
