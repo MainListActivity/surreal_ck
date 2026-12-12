@@ -19,12 +19,14 @@ describe("首次价值04补缺 · 成员邀请产品路径", () => {
   test("JJI-016 首页只给工作区管理员显示邀请入口，普通成员看到权限说明", () => {
     const home = readScreen("HomeScreen.svelte");
 
-    expect(home).toContain('import InviteMemberDialog from "../components/InviteMemberDialog.svelte";');
+    expect(home).not.toContain('import InviteMemberDialog from');
     expect(home).toContain("const canInviteMembers = $derived(isWorkspaceAdmin())");
     expect(home).toMatch(/\{#if canInviteMembers\}\s*<button[^>]*class="invite-btn"/);
     expect(home).toMatch(/class="invite-btn"[^>]*onclick=\{\(\) => \(inviteOpen = true\)\}[^>]*>[\s\S]*?\{copy\.invite\}[\s\S]*?\{:else\}\s*<[^>]*>\{copy\.inviteAdminOnly\}/);
     expect([homeZh.invite, homeZh.inviteAdminOnly]).toEqual(["邀请协作者", "仅工作区管理员可邀请协作者"]);
-    expect(home).toMatch(/\{#if inviteOpen\}\s*<InviteMemberDialog onclose=\{\(\) => \(inviteOpen = false\)\} \/>\s*\{\/if\}/);
+    const invite = home.split("{#if inviteOpen}")[1]?.split("{/if}")[0];
+    expect(invite).toContain('import("../components/InviteMemberDialog.svelte")');
+    expect(invite).toContain('<InviteMemberDialog onclose={() => (inviteOpen = false)} />');
     // 邀请按钮不得再绑到工作区切换器
     const inviteBtn = home.match(/<button[^>]*class="invite-btn"[\s\S]*?<\/button>/)?.[0] ?? "";
     expect(inviteBtn).not.toContain("onworkspaceclick");

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LazyScreen from "../components/LazyScreen.svelte";
   import { localeTag } from "../lib/i18n/locale";
   import { clipboardStatusText, editorCatalog } from "../lib/i18n/editor";
   import { onMount, untrack } from "svelte";
@@ -8,7 +9,6 @@
   import EditorToolbar from "../features/editor/EditorToolbar.svelte";
   import EditorWorkbookNav from "../features/editor/EditorWorkbookNav.svelte";
   import RightPanel from "../features/editor/RightPanel.svelte";
-  import WorkbookDashboardScreen from "../features/dashboard/WorkbookDashboardScreen.svelte";
   import { dashboardStore } from "../features/dashboard/lib/dashboard-store.svelte";
   import FieldsModal from "../features/editor/modals/FieldsModal.svelte";
   import TemplateSheetImportDialog from "../features/editor/modals/TemplateSheetImportDialog.svelte";
@@ -140,7 +140,11 @@
           <EmptyState icon={Grid3x3} title={copy.noData} desc={copy.noSheets} />
         </div>
       {:else if editorUi.pageKind === "dashboard"}
-        <WorkbookDashboardScreen />
+        <LazyScreen load={() => import("../features/dashboard/WorkbookDashboardScreen.svelte")}>
+          {#snippet children(WorkbookDashboardScreen)}
+            <WorkbookDashboardScreen />
+          {/snippet}
+        </LazyScreen>
       {:else}
         <EditorToolbar />
         {#if currentView}
