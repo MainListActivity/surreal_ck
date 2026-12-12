@@ -179,6 +179,10 @@ localTest("--deny-guests 下 origin 冷启动、桥接、会议网关、交付�
       // 外部 SaaS 对账不是数据库冷启动面；用 no-op 避免 CI 对第三方 egress 的噪声和偶发延迟。
       startPaddleReconciliation: () => undefined,
       startPaddleBillingCountry: () => undefined,
+      // 本测试在监听后人为登记一个尚未迁移的工作区来验证迁移链；员工 reconcile 会抢在
+      // 迁移前对该库建 LIVE 订阅，60s 订阅超时触发 root 重连并打断迁移。该竞态是
+      // 测试夹具制造的非生产形态（生产开通 saga 先迁移再激活），不是冷启动认证面。
+      startEmployeeReconciler: () => ({ async stop() {} }),
     });
     progress("full-start:done");
     await assertHealth(port);
