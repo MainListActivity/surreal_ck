@@ -1,3 +1,4 @@
+import { apiNotice, notifyQuota } from "../quota/rejection";
 import { getToken } from "../auth";
 import { NO_MEETING_ICE, splitIceServers } from "./ice";
 import { MeetingRpcError, type MeetingErrorCode, type MeetingRpc, type MeetingSnapshot } from "./rpc";
@@ -17,6 +18,7 @@ export async function meetingV2Request<T>(kind: "member" | "guest", command: Com
   });
   if (!response.ok) {
     const data: { error?: { code?: string } } | null = await response.json().catch(() => null);
+    notifyQuota(apiNotice(data));
     const code = data?.error?.code;
     const mapped: MeetingErrorCode = code === "meeting-expired" ? "expired"
       : response.status === 401 ? "not_found"

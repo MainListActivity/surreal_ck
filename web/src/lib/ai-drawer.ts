@@ -1,3 +1,4 @@
+import { apiNotice, notifyQuota } from "./quota/rejection";
 import { aiZh } from "./i18n/ai.zh";
 import { createDefaultAiContextSnapshot, chatWriteFenceMessage } from "@surreal-ck/shared";
 import type {
@@ -736,6 +737,7 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     if (event.kind === "error") {
       state.sending = false;
       state.progressHint = null;
+      notifyQuota(apiNotice(event));
       state.sendError = aiErrorMessage(event);
       state.retryableMessageId = allowRequestRetry ? userMessageIdForAssistant(messageId) : null;
       settleRunCompletion(event.runId, new Error(state.sendError));

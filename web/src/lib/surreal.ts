@@ -1,3 +1,4 @@
+import { notifyDatabase } from "./quota/rejection";
 import {
   createSurrealQueryLogger,
   shouldLogSurrealQueries,
@@ -215,7 +216,16 @@ export function createBrowserConn(raw: RawDriver, logOptions: BrowserQueryLogOpt
   const rawBeginTransaction = raw.beginTransaction;
   const conn = raw as unknown as SurrealConn;
   let logScope: SurrealQueryLogScope | undefined;
-  const queryLogger = createBrowserQueryLogger(logOptions, () => logScope);
+  const logQuery = createBrowserQueryLogger(logOptions, () => logScope);
+  // query / queryRaw、SDK CRUD 和事务内语句都经过这里。提交时也可能才触发配额。
+  const queryLogger: SurrealQueryLogger = async (sql, params, run) => {
+    try {
+      return await logQuery(sql, params, run);
+    } catch (error) {
+      notifyDatabase(error, logScope?.database);
+      throw error;
+    }
+  };
   const writer = createWriter(raw, queryLogger, conn);
   return Object.assign(conn, {
     setQueryLogScope(scope: SurrealQueryLogScope): void {
@@ -293,7 +303,12 @@ export function createBrowserConn(raw: RawDriver, logOptions: BrowserQueryLogOpt
         );
         const result = await run(transactionWriter);
         checkWrite();
-        await tx.commit();
+        try {
+          await tx.commit();
+        } catch (error) {
+          notifyDatabase(error, logScope?.database);
+          throw error;
+        }
         return result;
       } catch (err) {
         try {
