@@ -39,6 +39,55 @@ class TransferTests(unittest.TestCase):
         for path in (self.dump, manifest):
             path.chmod(0o600)
 
+    def test_viewer_validation_is_exact_and_never_exposes_user_details(self):
+        name = "sck_claims_viewer"
+        viewer = {"name": name, "roles": ["VIEWER"]}
+        info = {"fields": ["accesses", "buckets", "databases", "users"],
+                "accesses": [], "buckets": [], "databases": {}, "users": [viewer], "names": [name]}
+        with patch.object(transfer.upgrade, "sql_batch") as query:
+            for present in (False, True):
+                query.return_value = [None, None, info if present else dict(info, names=[], users=[])]
+                self.assertEqual(transfer.viewer_inventory("local", ()), ({"databases": {}}, present))
+                self.assertEqual(query.call_args.args[-1], "main")
+            for mutation in ({"users": []}, {"names": []}, {"names": [name, "another"]},
+                             {"users": [viewer, viewer]}, {"users": [dict(viewer, name="another")]},
+                             {"accesses": ["fixture"]}, {"buckets": ["fixture"]},
+                             {"fields": info["fields"] + ["unknown"]}, {"users": None},
+                             {"users": [dict(viewer, hash="synthetic-marker")]},
+                             *({"users": [dict(viewer, roles=roles)]} for roles in (
+                                 ["OWNER"], ["EDITOR"], ["VIEWER", "EDITOR"], [], "VIEWER", None))):
+                query.return_value = [None, None, dict(info, **mutation)]
+                with self.assertRaisesRegex(RuntimeError, "^命名空间定义与只读登记不符$"):
+                    transfer.viewer_inventory("local", ())
+
+    def test_default_and_other_namespaces_remain_closed(self):
+        for ns, observations in (("main", None), ("other", [])):
+            with (patch.object(transfer, "root_catalog", return_value=({ns: "ddl"}, {}, {})),
+                  patch.object(transfer.upgrade, "sql", return_value={"users": {"sck_claims_viewer": "ddl"}}),
+                  patch.object(transfer, "viewer_inventory") as check, self.assertRaises(RuntimeError)):
+                transfer.snapshot("local", (), viewer_observations=observations)
+            check.assert_not_called()
+
+    def test_exemption_not_in_manifest_and_drift_aborts_export(self):
+        catalog = {"databases": {"db": "ddl"}}
+        for before, after in ((True, True), (False, True), (True, False)):
+            out = self.bundle / f"export-{before}-{after}"
+            with (patch.object(transfer, "root_catalog", return_value=({"main": "ddl"}, {}, {})),
+                  patch.object(transfer, "viewer_inventory", side_effect=[(catalog, before), (catalog, after)]) as check,
+                  patch.object(transfer.upgrade, "sql", return_value={"tables": {}}),
+                  patch.object(transfer, "quota_state", return_value=None),
+                  patch.object(transfer.upgrade, "export_database"),
+                  patch.object(transfer.upgrade, "transform_export", return_value={"replacements": 0}),
+                  patch.object(transfer.upgrade, "digest", return_value="fixture")):
+                if before == after:
+                    transfer.export_bundle("local", (), out, allow_backup_viewer=True)
+                    self.assertNotIn("viewer", (out / transfer.MANIFEST).read_text())
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "导出期间"):
+                        transfer.export_bundle("local", (), out, allow_backup_viewer=True)
+                    self.assertFalse((out / transfer.MANIFEST).exists())
+                self.assertEqual(check.call_count, 2)
+
     def test_rotation_requires_operator_acknowledgment_before_any_target_call(self):
         with patch.object(transfer, "root_catalog") as target:
             with self.assertRaisesRegex(RuntimeError, "轮换"):

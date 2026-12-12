@@ -12,6 +12,7 @@ import time
 import tarfile
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -19,6 +20,37 @@ SCRIPT = Path(__file__).with_name("surrealdb-offsite-backup.py")
 spec = importlib.util.spec_from_file_location("offsite_backup", SCRIPT)
 backup = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(backup)
+
+
+class ViewerRegistrationTests(unittest.TestCase):
+    def test_absent_registration_keeps_strict_policy_and_symlink_is_not_followed(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(backup, "__file__", str(Path(directory) / "backup.py")):
+            self.assertFalse(backup.registered_viewer())
+            (Path(directory) / "backup-ns-viewer.allow").symlink_to(SCRIPT)
+            with self.assertRaises(OSError):
+                backup.registered_viewer()
+
+    def test_registration_is_one_exact_root_controlled_entry(self):
+        parent = SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=0)
+        file = SimpleNamespace(st_mode=stat.S_IFREG | 0o644, st_uid=0, st_gid=0, st_nlink=1)
+        expected = b"main:sck_claims_viewer:VIEWER\n"
+        with (patch.object(Path, "resolve", return_value=SCRIPT.absolute()),
+              patch.object(Path, "lstat", return_value=parent),
+              patch.object(os, "open", return_value=91), patch.object(os, "close"),
+              patch.object(os, "fstat", return_value=file),
+              patch.object(os, "read", return_value=expected) as read):
+            self.assertTrue(backup.registered_viewer())
+            for bad in (b"", expected * 2, expected.replace(b"main", b"other"),
+                        expected.replace(b"VIEWER", b"OWNER"), b"*"):
+                read.return_value = bad
+                with self.assertRaises(RuntimeError):
+                    backup.registered_viewer()
+            read.return_value = expected
+            for obj, field, value in ((file, "st_uid", 1000), (file, "st_gid", 1000),
+                                      (file, "st_mode", stat.S_IFREG | 0o664), (file, "st_nlink", 2),
+                                      (parent, "st_uid", 1000), (parent, "st_mode", stat.S_IFDIR | 0o777)):
+                with patch.object(obj, field, value), self.assertRaises(RuntimeError):
+                    backup.registered_viewer()
 
 
 class RemoteDigestTests(unittest.TestCase):

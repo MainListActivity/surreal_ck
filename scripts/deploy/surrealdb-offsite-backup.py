@@ -26,6 +26,29 @@ OBJECT = re.compile(r"surrealdb-[0-9]{8}T[0-9]{12}Z\.cms")
 DIGEST = re.compile(r"[a-f0-9]{64}")
 
 
+def registered_viewer():
+    # 固定路径、固定单一登记项，不接受 CLI / 环境变量扩展。文件没有凭据。
+    path = Path(__file__).resolve().with_name("backup-ns-viewer.allow")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return False
+    try:
+        for parent in path.parents:
+            info = parent.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+                raise RuntimeError("只读登记目录不安全")
+        info = os.fstat(fd)
+        expected = f"main:{transfer.BACKUP_VIEWER}:VIEWER\n".encode("ascii")
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0
+                or stat.S_IMODE(info.st_mode) != 0o644 or info.st_nlink != 1
+                or os.read(fd, len(expected) + 1) != expected):
+            raise RuntimeError("只读登记无效")
+    finally:
+        os.close(fd)
+    return True
+
+
 def run(*command):
     return subprocess.run(command, check=True, stdin=subprocess.DEVNULL,
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -171,7 +194,7 @@ def main():
                 if args.receipt_dir is not None and (args.receipt_dir.resolve() == args.scratch.resolve() or
                                                      args.receipt_dir.resolve().is_relative_to(args.scratch.resolve())):
                     raise RuntimeError("回执不得写入备份临时目录")
-                result = transfer.export_bundle(endpoint, auth, bundle)
+                result = transfer.export_bundle(endpoint, auth, bundle, allow_backup_viewer=registered_viewer())
                 if args.notify_export_complete:
                     # 标记写入必须是原子且不含敏感内容：恢复点一致性由导出后目录复核保证，
                     # 编排器看到标记即可解除围栏，加密与上传在围栏外完成。
