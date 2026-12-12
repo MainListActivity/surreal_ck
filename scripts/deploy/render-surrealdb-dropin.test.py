@@ -66,7 +66,7 @@ class RenderTests(unittest.TestCase):
         self.assertIn("--mount type=bind,src=/opt/fixture/tls,dst=/tls,ro", result.stdout)
         self.assertIn("--mount type=bind,src=/var/log/surrealdb,dst=/logs", result.stdout)
         self.assertIn("--env SURREAL_QUOTA_WRITE_FENCE_DRAIN=false", result.stdout)
-        self.assertIn("--bind=127.0.0.1:18000 --no-defaults --allow-all tikv://pd.test:2379", result.stdout)
+        self.assertIn("--bind=127.0.0.1:18000 --no-defaults --allow-net o.maplayer.top --deny-net --allow-funcs --deny-funcs http,file --allow-arbitrary-query record,system --deny-guests tikv://pd.test:2379", result.stdout)
 
     def test_help_documents_full_quota_rebuild_before_disabling_drain(self):
         result = subprocess.run(
