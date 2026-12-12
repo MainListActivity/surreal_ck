@@ -32,6 +32,7 @@ import { createPaddleCheckoutService, paddleCheckoutClaimId } from "./paddle-che
 import { createPaddleEventStore } from "./paddle-store";
 import { backfillUnboundPaddleProduct, inventoryUnboundPaddleProducts } from "./paddle-product-backfill";
 import { createHostedTranscriptionQuotaFactory, HostedTranscriptionQuota, readHostedTranscriptionUsage } from "../meeting/hosted-transcription-quota";
+import { STREAM_SAMPLE_RATE } from "../meeting/transcribe-providers";
 import { listPendingPaddleClaims } from "../ops/legal-billing";
 import { loadRecordedPaddleEventIds } from "./paddle-reconciliation";
 
@@ -1078,6 +1079,39 @@ localTest("独立生命周期终止托管订阅后立即收回已准备的转录
       await quota.close();
     }
   }
+});
+
+localTest("托管转写额度消耗用尽即停：余量仅够末帧时放行一次后即拒，读回 exhausted", async () => {
+  const key = "d40_consumption_exhaustion";
+  const target = await claimTarget(key);
+  const database = `ws_${key}`;
+  const active = hostedData(`sub_${key}`, 3);
+  expect((await deliver(`evt_${key}`, "subscription.created", hostedAt(10), active)).status).toBe(200);
+  expect(await claimPaddlePurchase(db, "sandbox", { ...target, subscriptionId: active.id })).toBe("claimed");
+  const factory = createHostedTranscriptionQuotaFactory({ system: async () => db, now: () => new Date(), ticks: () => 0 });
+  // 首帧落出用量行（reserve UPSERT 建行），读出真实行 id 后把用量抬到 cap - 一帧。
+  const first = factory(database);
+  expect(await first.take(1_600)).toBe(true);
+  const [usageRows] = await db.query<[Array<{ id: RecordId; samples: number }>]>(
+    "SELECT id, samples FROM hosted_transcription_usage WHERE id[0] = $database;", { database }).collect();
+  expect(usageRows).toHaveLength(1);
+  // hosted_team 每席 5 小时 × 3 席 = 15 小时；cap = 15 × 3600 × STREAM_SAMPLE_RATE。
+  const cap = 15 * 3600 * STREAM_SAMPLE_RATE;
+  await db.query("UPSERT $id SET samples = $samples;", { id: usageRows[0]!.id, samples: cap - 1_600 }).collect();
+  // 新实例（新连接语义，无内存 credit）：余量恰够一帧 → 放行且用量顶满 cap。
+  const second = factory(database);
+  expect(await second.take(1_600)).toBe(true);
+  const [afterSecond] = await db.query<[Array<{ samples: number }>]>(
+    "SELECT samples FROM hosted_transcription_usage WHERE id[0] = $database;", { database }).collect();
+  expect(afterSecond[0]!.samples).toBe(cap);
+  // 再一新实例：余量不足一帧 → reserve 归零 → 拒帧（SFU 侧据此 4409 即停，见 meeting-sfu.test.ts）。
+  const third = factory(database);
+  expect(await third.take(1_600)).toBe(false);
+  // 读回面：用尽状态对运营/用户可读。
+  expect(await readHostedTranscriptionUsage(db, database, new Date())).toMatchObject({
+    totalHours: 15, exhausted: true,
+  });
+  await third.close();
 });
 
 localTest("期末取消保留当期权益，边界到达即停用托管 AI 和转录", async () => {
