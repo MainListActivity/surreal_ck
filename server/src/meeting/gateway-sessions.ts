@@ -8,8 +8,6 @@ const poolSize = 64;
 export async function connectMeetingGateway(db: Surreal, url: string, auth: AccessRecordAuth) {
   // 按请求完成认证。显式 signin 会覆盖此配置，SDK 的后台定时器也可能清空 $auth。
   await db.connect(url, {
-    namespace: auth.namespace,
-    database: auth.database,
     reconnect: false,
     expiryMargin: tokenMargin / 1000,
     authentication: { when: "request", cache: { ttl: maxAge / 1000 }, resolve: () => auth },

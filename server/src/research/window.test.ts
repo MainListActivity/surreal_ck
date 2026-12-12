@@ -27,12 +27,12 @@ function readyExchange(): ContentSearchExchangeSuccess {
 
 describe("createContentResearchSessionFactory", () => {
   test("ready：租约 token 在服务端建立会话并绑定权益修订", async () => {
-    const connected: Array<{ url: string; namespace: string; database: string; token?: string }> = [];
+    const connected: Array<{ url: string; namespace?: string; database?: string; token?: string }> = [];
     const closed: string[] = [];
     const factory = createContentResearchSessionFactory({
       searchExchange: (async () => readyExchange()) as never,
       openSession: () => ({
-        connect(url: string, options: { namespace: string; database: string }) {
+        connect(url: string, options: { namespace?: string; database?: string }) {
           connected.push({ url, ...options });
           return Promise.resolve();
         },
@@ -53,7 +53,9 @@ describe("createContentResearchSessionFactory", () => {
     if (window.kind !== "ready") return;
     expect(window.entitlementRevision).toBe("7");
     expect(window.digest).toBe("sha256:abc");
-    expect(connected[0]).toMatchObject({ namespace: "main", database: "platform_content", token: "lease-token" });
+    expect(connected[0]).toMatchObject({ token: "lease-token" });
+    expect(connected[0]).not.toHaveProperty("namespace");
+    expect(connected[0]).not.toHaveProperty("database");
     await window.close();
     expect(closed).toEqual(["session"]);
   });

@@ -62,8 +62,6 @@ export function createContentResearchSessionFactory(
     try {
       await session.connect(env.SURREAL_URL, {
         reconnect: { attempts: 5, retryDelayMax: 60_000 },
-        namespace: exchange.namespace,
-        database: exchange.database,
       });
       await session.authenticate(exchange.accessToken);
     } catch {
