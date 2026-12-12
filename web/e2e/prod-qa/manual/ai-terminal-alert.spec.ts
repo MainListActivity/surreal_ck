@@ -110,6 +110,18 @@ test("ai-terminal-alert: QA 工作区制造 failed 终态并核验恰好一次�
     await db.use({ namespace, database });
     await db.authenticate(token);
 
+    // 终态认领依赖 099 迁移真正落到该 workspace。若旧配额门阻断连续迁移，
+    // 只验应用哈希会造成假绿预期；这里先读 schema 事实，缺失时在任何 AI 告警前失败。
+    const versionRows = await db.query<[Array<{ version?: unknown }>]>("SELECT version FROM schema_version:current;");
+    const tableInfo = await db.query<[Record<string, unknown>]>("INFO FOR TABLE workflow_run;");
+    const fields = asRecord(tableInfo[0]?.fields) ?? {};
+    const schemaVersion = typeof versionRows[0]?.[0]?.version === "number" ? versionRows[0][0].version : 0;
+    const terminalFieldDefined = Object.hasOwn(fields, "terminal_alerted_at");
+    console.log(`AI_TERMINAL_ALERT_SCHEMA workspace=${database} version=${schemaVersion} terminalField=${terminalFieldDefined ? "defined" : "missing"}`);
+    if (!terminalFieldDefined) {
+      throw new Error(`workflow_run.terminal_alerted_at 未落到 QA workspace（schema_version=${schemaVersion}），不能验证服务端告警认领`);
+    }
+
     // 选一个已有工作簿行作为「当前选中行」。显式 edit + analyzeRow 是生产支持的
     // write-confirm suspend 主路径；不依赖平台语料是否有命中，也不依赖分类器随机性
     // （write-intent guard 会把显式写回收进 row-analysis）。
