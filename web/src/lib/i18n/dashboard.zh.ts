@@ -49,7 +49,7 @@ export const dashboardZh = {
   preview: "预览",
   save: "保存",
   add: "添加",
-  previewRowsSuffix: "行 ·",
+  previewRows: (n: number) => `${n} 行`,
   previewFailed: "预览失败",
   openPreview: "点击预览",
   previewHint: "左侧配置完成后，点击「预览」直连执行只读聚合。",

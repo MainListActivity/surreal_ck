@@ -21,7 +21,7 @@
 </script>
 
 <Dialog.Root bind:open onOpenChange={handleOpenChange}>
-  <Dialog.Content lang={localeTag($editorCatalog.language)} class="share">
+  <Dialog.Content closeLabel={copy.close} lang={localeTag($editorCatalog.language)} class="share">
     <Dialog.Header>
       <Dialog.Title>{copy.shareWorkbook}</Dialog.Title>
     </Dialog.Header>
