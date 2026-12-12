@@ -67,23 +67,21 @@ test("net-capability-probe: 用户会话与 guest 的 http::get 只读探针", a
   const target = "https://api.github.com/repos/MainListActivity/surreal_ck";
   const results: Array<Record<string, unknown>> = [];
 
-  let ownerToken = "";
-  const tokenDeadline = Date.now() + 15_000;
-  while (Date.now() < tokenDeadline) {
-    const candidate = await authedPage.evaluate(() => sessionStorage.getItem("oidc.access_token"));
-    if (candidate) {
-      try {
-        if (typeof decodeJwtPayload(candidate).db === "string") {
-          ownerToken = candidate;
-          break;
-        }
-      } catch {
-        // 登录回跳早期可能还是未换票的 IdP token；继续等工作区连接完成。
-      }
-    }
-    await authedPage.waitForTimeout(500);
-  }
-  if (!ownerToken) throw new Error("owner 登录后 15s 内未得到带 db claim 的 oidc.access_token");
+  const env = qaEnv();
+  if (!env.workspaceSlug) throw new Error("缺少 QA_WORKSPACE_SLUG，不能确定 QA workspace scope");
+  const loginToken = await authedPage.evaluate(() => sessionStorage.getItem("oidc.access_token"));
+  if (!loginToken) throw new Error("登录后会话存储无 oidc.access_token");
+  // 不依赖浏览器上次选中工作区：显式经生产 switch-workspace 换到 QA workspace。
+  // 这同时避免 last_selected_at 漂移到已删/无权 db 时把 authenticate 误诊成能力问题。
+  const switched = await fetch(`${env.baseUrl}/api/session/switch-workspace`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${loginToken}`, "content-type": "application/json" },
+    body: JSON.stringify({ workspaceSlug: env.workspaceSlug }),
+  });
+  if (!switched.ok) throw new Error(`switch-workspace HTTP ${switched.status}`);
+  const switchedBody = await switched.json() as { accessToken?: unknown };
+  if (typeof switchedBody.accessToken !== "string") throw new Error("switch-workspace 未返回 accessToken");
+  const ownerToken = switchedBody.accessToken;
   const ownerProbe = await probeToken(surrealUrl, ownerToken, target, "owner");
   results.push(ownerProbe);
 
