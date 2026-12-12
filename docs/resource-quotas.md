@@ -49,18 +49,19 @@ UPDATE ONLY workspace_resource_quota:current
 
 也可以先把
 [`shared/sql/manual/resource-quota/assign-plan.surql`](../shared/sql/manual/resource-quota/assign-plan.surql)
-中的 `ws_replace_me` 和套餐改为目标值，再通过 CLI 执行：
+中的 `ws_replace_me` 和套餐改为目标值，再通过 HTTP `/sql` 执行（`.5` 起发行二进制
+不再提供 `surreal sql` 子命令；脚本内已有 `USE NS ... DB ...`）：
 
 ```bash
-surreal sql \
-  --endpoint ws://127.0.0.1:8000 \
-  --username root \
-  --password root \
-  --namespace main \
-  --database _system \
-  --multi \
-  < shared/sql/manual/resource-quota/assign-plan.surql
+curl -fsS \
+  -u 'root:root' \
+  -H 'content-type: text/plain' \
+  -H 'accept: application/json' \
+  --data-binary @shared/sql/manual/resource-quota/assign-plan.surql \
+  http://127.0.0.1:8000/sql
 ```
+
+返回数组中每条语句的 `status` 都应为 `OK`。
 
 配额控制属于平台控制面操作，生产环境不要向工作区用户暴露 root 凭证。
 
@@ -106,8 +107,8 @@ ORDER BY sheet;
 
 ## 本地验证
 
-测试会使用本机 `surreal` CLI 启动独立的内存实例，不会接触开发数据。本次实现验证
-使用的 CLI 版本为 `3.2.3`：
+测试会使用本机 `surreal` 二进制启动独立的 RocksDB 临时实例，不会接触开发数据；
+查询走 SurrealDB SDK `/rpc`，不依赖已从 `.5` 发行二进制移除的 `sql` 子命令：
 
 ```bash
 pnpm run test:quota:local
