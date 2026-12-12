@@ -45,7 +45,7 @@ import { setExecutionContext } from "../../ai/mastra/execution-context";
 import { RequestContext } from "@mastra/core/request-context";
 import type { Surreal } from "surrealdb";
 import { callerRunDiagnostics, sessionForPhase } from "./caller-session";
-import { sendCompanyOpsAlert } from "../ops-alert/ops-alert";
+import { deliverCompanyOpsAlert } from "../ops-alert/ops-alert";
 import { buildWorkflowRunTerminalAlert } from "./run-terminal-alert";
 import { AiRunCancelledError, firstAbortOf } from "./run-diagnostics";
 import type { DecisionCaller } from "../../ai/decision/model";
@@ -216,7 +216,7 @@ const defaultBuildMastra: NonNullable<CreateMastraRunnerOptions["buildMastra"]> 
   initMastraForCurrentUser(() => ({ db: sessionForPhase(session, "persist"), subject }), {
     assertWritable,
     onTerminalRun: async (event) => {
-      await sendCompanyOpsAlert(buildWorkflowRunTerminalAlert(event));
+      await deliverCompanyOpsAlert(buildWorkflowRunTerminalAlert(event));
     },
   });
 
