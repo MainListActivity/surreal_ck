@@ -67,7 +67,12 @@ function assertTrustedSurrealUrl(raw: string): string {
 
 function iso(value: unknown): string | null {
   if (value instanceof Date) return value.toISOString();
-  return typeof value === "string" ? value : null;
+  if (typeof value === "string") return value;
+  // surrealdb SDK 的 datetime 是带纳秒的 DateTime 值对象，不是 JS Date/string。
+  if (value && typeof value === "object" && "toISOString" in value && typeof value.toISOString === "function") {
+    return value.toISOString() as string;
+  }
+  return null;
 }
 
 type SheetRow = {
