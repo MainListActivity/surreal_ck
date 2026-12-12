@@ -76,6 +76,18 @@ function iso(): string {
   return new Date().toISOString();
 }
 
+// URL 证据只保留 origin+pathname+query 键名：auth callback 的 code/state、
+// 会议/stream ticket 都是一次性或短寿命凭据，绝不能进 JSONL/artifact。
+function safeUrl(raw: string): string {
+  try {
+    const url = new URL(raw);
+    const keys = [...new Set(url.searchParams.keys())].sort();
+    return `${url.origin}${url.pathname}${keys.length ? `?keys=${keys.join(",")}` : ""}`;
+  } catch {
+    return raw.split("?")[0] ?? "";
+  }
+}
+
 // 给 page 挂上全量观察。返回 state 引用（随事件实时更新）。
 export function attachObserver(page: Page): ObserverState {
   const state: ObserverState = {
@@ -95,17 +107,17 @@ export function attachObserver(page: Page): ObserverState {
   }, 60_000).unref();
 
   const initialUrl = page.url();
-  state.navEvents.push({ t: iso(), url: initialUrl });
+  state.navEvents.push({ t: iso(), url: safeUrl(initialUrl) });
 
   page.on("framenavigated", (frame) => {
     if (frame === page.mainFrame()) {
-      state.navEvents.push({ t: iso(), url: frame.url() });
+      state.navEvents.push({ t: iso(), url: safeUrl(frame.url()) });
     }
   });
 
   page.on("websocket", (ws: WebSocket) => {
     const url = ws.url();
-    state.wsEvents.push({ t: iso(), kind: "open", url });
+    state.wsEvents.push({ t: iso(), kind: "open", url: safeUrl(url) });
     if (url.includes("data.maplayer.top") || url.includes("/rpc")) {
       state.mainWsOpen = true;
     }
@@ -113,14 +125,14 @@ export function attachObserver(page: Page): ObserverState {
       framesThisMinute += 1;
     });
     ws.on("close", () => {
-      state.wsEvents.push({ t: iso(), kind: "close", url });
+      state.wsEvents.push({ t: iso(), kind: "close", url: safeUrl(url) });
       if (url.includes("data.maplayer.top") || url.includes("/rpc")) {
         state.mainWsOpen = false;
         state.mainWsCloseCount += 1;
       }
     });
     ws.on("socketerror", () => {
-      state.wsEvents.push({ t: iso(), kind: "error", url });
+      state.wsEvents.push({ t: iso(), kind: "error", url: safeUrl(url) });
     });
   });
 
