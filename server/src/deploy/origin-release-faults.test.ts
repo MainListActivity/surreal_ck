@@ -692,10 +692,11 @@ describe("卡死激活自愈回收（stuck worker watchdog）", () => {
   // 并挂一个子进程（模拟 pnpm/bun 后代）；子进程 pid 写入文件供断言。
   const stuckWorker = (h: Harness, other: string) => {
     const childFile = join(h.dir, `${other}-child.pid`);
-    const w = Bun.spawn(
-      ["bash", "-c", `sleep 600 & echo $! >"${childFile}"; wait`, "origin-release.sh", "--worker", other, "launch"],
-      { stdout: "ignore", stderr: "ignore" },
-    );
+    const pause = join(h.dir,"stuck-worker-pause.sh");
+    writeFileSync(pause, 'sleep 600 & echo $! > "$CHILD_FILE"; wait; exit 0\n');
+    const w = Bun.spawn(["bash",SCRIPT_PATH,"--worker",other,"launch","1"], {
+      env:{...process.env,BASH_ENV:pause,CHILD_FILE:childFile},stdout:"ignore",stderr:"ignore",
+    });
     h.procs.push(w);
     return { proc: w, childFile };
   };
@@ -763,7 +764,7 @@ describe("卡死激活自愈回收（stuck worker watchdog）", () => {
     expect(parseKv(readText(join(h.stateDir, `${other}.state`))).state).toBe("running");
   });
 
-  t("d. 锁 pid 为复用的无关进程 → 不杀进程，按持有者已死：interrupted=<other> 76，status 为 interrupted", async () => {
+  t("d. 存活 pid 身份未知：返回 75、不改 running 状态、不杀进程", async () => {
     const h = makeHarness();
     const other = "rel-ci-reused";
     const squatter = Bun.spawn(["sleep", "30"]);
@@ -774,14 +775,14 @@ describe("卡死激活自愈回收（stuck worker watchdog）", () => {
     const id = "rel-ci-after-reused";
     stageRelease(h, id);
     const r = launch(h, id);
-    expect(r.exitCode).toBe(76);
-    expect(r.stdout).toContain(`interrupted=${other}`);
+    expect(r.exitCode).toBe(75);
+    expect(r.stderr).toContain("busy");
     expect(alive(squatter.pid)).toBe(true);
     expect(status(h, other).state).toBe("interrupted");
     expect(parseKv(readText(join(h.stateDir, `${other}.state`))).state).toBe("running");
   });
 
-  t("f. 锁 pid 复用 + 卡死未改动主机 → 不杀无关进程，仍标记 failed 并回收取锁", async () => {
+  t("f. 即使状态已陈旧，身份未知的存活 pid 也不可回收", async () => {
     const h = makeHarness();
     const other = "rel-ci-reused-stuck";
     const squatter = Bun.spawn(["sleep", "30"]);
@@ -792,15 +793,14 @@ describe("卡死激活自愈回收（stuck worker watchdog）", () => {
     const id = "rel-ci-after-reused-stuck";
     stageRelease(h, id);
     const r = launch(h, id, { extraEnv: { ORIGIN_STUCK_AFTER_SEC: "1" } });
-    expect(r.exitCode).toBe(0);
-    expect(r.stderr).toContain(`reclaimed stuck activation ${other}`);
+    expect(r.exitCode).toBe(75);
+    expect(r.stderr).toContain("busy");
     // 复用 pid 的无关进程不被杀。
     expect(alive(squatter.pid)).toBe(true);
     const st = parseKv(readText(join(h.stateDir, `${other}.state`)));
-    expect(st.state).toBe("failed");
-    expect(st.note).toContain("reused");
-    const s = await waitTerminal(h, id);
-    expect(s.state).toBe("healthy");
+    expect(st.state).toBe("running");
+    expect(st.note).toBe("fixture");
+    expect(existsSync(join(h.stateDir, `${id}.state`))).toBe(false);
   });
 
   t("e. install 超时 → 激活 failed 终态（note 含 timed out），env/current 不变，锁释放", async () => {

@@ -125,6 +125,11 @@ export type AiDrawerState = {
   /** 最近一次可安全重发的读取请求所对应的用户消息。 */
   retryableMessageId: string | null;
   streamStatus: "reconnecting" | "retryable" | null;
+  /**
+   * 重新生成入口（用户消息 id）。只在原轮结果确定终结时出现（dot 复核 #798）：
+   * 断网/503 只说明结果没取到——旧轮可能已成功，此时只许续读核对，不显示重生成。
+   */
+  regenerateMessageId: string | null;
 };
 
 export type AiDrawerSessionOptions = {
@@ -161,6 +166,8 @@ export type AiDrawerSession = {
   /** 在原用户消息下重发同一读取请求，不复制用户消息。 */
   retryMessage(messageId: string): Promise<void>;
   retryStream(): Promise<void>;
+  /** 原轮确定终结后的一键重新生成：新幂等键重发为新消息，半截回答保留不覆盖。 */
+  regenerateMessage(messageId: string): Promise<void>;
   syncWorkspace(workspaceSlug: string | null | undefined): void;
   dispose(): void;
 };
@@ -170,6 +177,10 @@ const STREAM_TIMEOUT_MESSAGE = aiZh.runtimeMessage.timeout;
 const STREAM_RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000];
 const STREAM_RECOVERY_TIMEOUT_MS = 10_000;
 const AI_USER_MESSAGES = new Set<string>([...Object.values(aiZh.runtimeMessage), aiZh.sendProblem]);
+
+// 服务端明确证明 run 终结且无在途业务写，重生成不会与旧轮并发扣额度/并提业务动作。
+// chat-run-not-running 不在其中：那是结果未知的歧义 409（旧轮可能仍挂起/写已提交），只许核对原轮。
+const TERMINAL_DEAD_RUN_CODES = new Set(["chat-run-interrupted", "chat-run-ended", "chat-run-rerun-safe"]);
 
 type RetryableRequest = {
   message: string;
@@ -244,6 +255,7 @@ function aiErrorMessage(error: unknown): string {
   if (code === "chat-run-interrupted") return aiZh.runtimeMessage.runInterrupted;
   if (code === "chat-run-not-running") return aiZh.runtimeMessage.runNotRunning;
   if (code === "chat-run-ended") return aiZh.runtimeMessage.runEnded;
+  if (code === "chat-run-rerun-safe") return aiZh.runtimeMessage.rerunSafe;
   if (code === "stream-timeout") return STREAM_TIMEOUT_MESSAGE;
   if (/forbidden|unauthori[sz]ed|permission|signin-failed|access denied/u.test(searchable)) {
     return aiZh.runtimeMessage.forbidden;
@@ -286,6 +298,7 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     workspaceSlug: null,
     retryableMessageId: null,
     streamStatus: null,
+    regenerateMessageId: null,
   };
 
   function cloneState(): AiDrawerState {
@@ -452,6 +465,14 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
         retryableStream = continuation;
         state.streamStatus = "retryable";
       }
+      if (code && TERMINAL_DEAD_RUN_CODES.has(code)) {
+        // 原轮确定终结且服务端证明无在途写：重生成安全，但仍须用户亲手点。
+        // 原请求不在册（刷新后未恢复）则不给入口——重生成需要原提问原文。
+        const uid = userMessageIdForAssistant(messageId);
+        state.regenerateMessageId = uid && retryableRequests.has(uid) ? uid : null;
+        retryableStream = null;
+        if (state.streamStatus === "retryable") state.streamStatus = null;
+      }
       emitChange();
     }
 
@@ -492,9 +513,14 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
       } catch (error) {
         if (activeStream !== stream) return;
         const status = httpStatus(error);
-        if (status !== undefined && status >= 400 && status < 500 && status !== 408 && status !== 429) {
+        const code = errorCode(error);
+        // 歧义 409（chat-run-not-running）：结果未知——旧轮可能仍挂起或写已提交，
+        // 与网络抖动同等处理：继续核对原轮，绝不进终态放行重生成（dot 复审 #798）。
+        if (code === "chat-run-not-running") {
+          scheduleReconnect();
+        } else if (status !== undefined && status >= 400 && status < 500 && status !== 408 && status !== 429) {
           recordAuthorizationChange(messageId, error);
-          stopWithError(aiErrorMessage(error), status === 401 || status === 403, errorCode(error));
+          stopWithError(aiErrorMessage(error), status === 401 || status === 403, code);
         } else {
           scheduleReconnect();
         }
@@ -999,7 +1025,15 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     };
     const previousAssistantMessageId = request.assistantMessageId;
     request.assistantMessageId = assistantMessage.id;
-    state.messages = [...state.messages.filter((item) => item.id !== previousAssistantMessageId), assistantMessage];
+    // 批准方案（2026-12-11）：重新生成不覆盖——有内容的半截回答原样保留可追溯，
+    // 新回答作为新消息追加；只有从未收到内容的空壳才移除，避免空消息占位。
+    const previousHadContent = state.messages.some(
+      (item) => item.id === previousAssistantMessageId && item.content.trim().length > 0,
+    );
+    state.messages = [
+      ...state.messages.filter((item) => item.id !== previousAssistantMessageId || previousHadContent),
+      assistantMessage,
+    ];
     state.sending = true;
     state.sendError = null;
     state.retryableMessageId = null;
@@ -1034,6 +1068,22 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     await connectContinuation(retryableStream);
   }
 
+  /**
+   * 一键重新生成（dot 复核 #798）：仅原轮确定终结后可用——摘 continuation 强制新 run，
+   * 换新幂等键（重新生成是新一轮计费，不复用已终结 run 的键）；
+   * 半截回答由 retryMessage 的保留逻辑原样留在消息列表，新回答追加为新消息。
+   */
+  async function regenerateMessage(messageId: string): Promise<void> {
+    if (state.regenerateMessageId !== messageId || state.activeRun || !canSendMessage()) return;
+    const request = retryableRequests.get(messageId);
+    if (!request) return;
+    request.continuation = undefined;
+    request.runId = undefined;
+    request.idempotencyKey = createId();
+    state.regenerateMessageId = null;
+    await retryMessage(messageId);
+  }
+
   function invalidateWorkspaceWork(): void {
     workspaceGeneration += 1;
     closeActiveStream();
@@ -1047,6 +1097,7 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     state.progressHint = null;
     state.pendingIntents = state.pendingIntents.map((intent) => ({ ...intent, dismissed: true }));
     state.retryableMessageId = null;
+    state.regenerateMessageId = null;
   }
 
   function syncWorkspace(workspaceSlug: string | null | undefined): void {
@@ -1092,6 +1143,7 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     finishResearch,
     retryMessage,
     retryStream,
+    regenerateMessage,
     syncWorkspace,
     dispose() {
       disposed = true;

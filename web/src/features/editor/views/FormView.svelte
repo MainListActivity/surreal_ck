@@ -1,5 +1,8 @@
 <script lang="ts">
   import { editorCatalog } from "../../../lib/i18n/editor";
+  import { removeDraft, loadDrafts } from "../../../lib/session-draft";
+  import { formDraftFields } from "../lib/form-draft-fields";
+  import { watchFormDrafts } from "../lib/form-session-draft.svelte";
   import EmptyState from "../../../components/EmptyState.svelte";
   import { Plus, Link, Globe, Info } from "@lucide/svelte";
   import { canWriteEntityData as canWriteEntityDataFn } from "../../../lib/permissions.svelte";
@@ -26,22 +29,13 @@
   // 用户主动加入表单的非必填字段顺序（必填字段不进这个数组，强制由 $derived 拼接）
   // 用 sheetId 作为 key 隔离不同 sheet 的字段顺序
   let optionalOrderBySheet = $state<Record<string, string[]>>({});
-  let lastSheetId = $state<string | null>(null);
+  let restoredSheet = $state<string | null>(null);
+  let showRecovery = $state(false);
 
   // 拖拽中的字段 key（用于编辑模式下重排）
   let draggingKey = $state<string | null>(null);
   let dragOverKey = $state<string | null>(null);
   const tableView = $derived(editorStore.tableViewAdapter);
-
-  // sheet 切换时重置草稿；不动 fieldOrder（保留每个 sheet 的字段编排）
-  $effect(() => {
-    const sid = editorStore.activeSheetId;
-    if (sid !== lastSheetId) {
-      lastSheetId = sid;
-      draft = tableView.emptyValues();
-      fieldErrors = {};
-    }
-  });
 
   const sheetKey = $derived(editorStore.activeSheetId ?? "_");
   const optionalOrder = $derived(optionalOrderBySheet[sheetKey] ?? []);
@@ -135,16 +129,48 @@
   }
 
   function reset() {
-    draft = tableView.emptyValues();
+    draft = {};
+    showRecovery = false;
     fieldErrors = {};
+    // 提交成功即清除该 sheet 的表单草稿。
+    if (editorStore.activeSheetId) removeDraft("form-field", `sheet/${editorStore.activeSheetId}`);
+  }
+
+  // 只捕获实际输入，避免空表单的默认 checkbox=false 生成幽灵草稿。
+  // 先读取当前 sheet，再允许保存，防止切表时旧值被写入新表。
+  $effect(() => {
+    const sheetId = editorStore.activeSheetId;
+    if (sheetId === restoredSheet) return;
+    const entry = sheetId && loadDrafts("form-field").find((e) => e.key === `sheet/${sheetId}`);
+    const payload = entry ? entry.value as { values?: Record<string, unknown> } : null;
+    const values = payload?.values;
+    draft = values && typeof values === "object" && !Array.isArray(values) ? { ...values } : {};
+    fieldErrors = {};
+    showRecovery = !!entry;
+    restoredSheet = sheetId;
+  });
+
+  watchFormDrafts({
+    sheetId: () => editorStore.activeSheetId,
+    values: () => draft,
+    restored: () => restoredSheet === editorStore.activeSheetId,
+    pagePath: () => window.location.pathname + window.location.search,
+  });
+
+  const recovery = $derived(formDraftFields(draft, availableColumns));
+  function refillForm() {
+    setOptionalOrder([...optionalOrder, ...recovery.add]);
+    mode = "fill";
+    showRecovery = false;
   }
 
   async function submit() {
     if (!canWriteEntityData || !editorStore.activeSheetId) return;
     const values: Record<string, unknown> = {};
     const nextErrors: Record<string, string> = {};
+    const inputs = { ...tableView.emptyValues(), ...draft };
     for (const col of includedColumns) {
-      const coerced = tableView.coerceValue(col, draft[col.key]);
+      const coerced = tableView.coerceValue(col, inputs[col.key]);
       const error = tableView.validateValue(col, coerced);
       values[col.key] = coerced;
       if (error) nextErrors[col.key] = error;
@@ -243,6 +269,20 @@
         {/if}
       </header>
 
+      {#if showRecovery && recovery.keys.length}
+        <aside class="form-recovery" aria-label={copy.draftRestoreTitle}>
+          <strong>{copy.draftRestoreTitle}</strong>
+          {#each recovery.keys as key}
+            <div>{tableView.getColumn(key)?.label ?? key} · {String(draft[key])}</div>
+          {/each}
+          <button type="button" class="primary-btn" onclick={refillForm}
+            disabled={!recovery.add.length && !fieldOrder.some(key => recovery.keys.includes(key))}>
+            {copy.draftRestoreRefill}
+          </button>
+          <button type="button" class="secondary-btn" onclick={reset}>{copy.draftRestoreDiscard}</button>
+        </aside>
+      {/if}
+
       <div class="form-body">
         {#if includedColumns.length}
           {#if mode === "edit"}
@@ -337,6 +377,18 @@
 </div>
 
 <style>
+  .form-recovery {
+    margin: 16px 0;
+    padding: 16px;
+    background: var(--surface);
+    border: 1px solid var(--primary);
+    border-radius: 10px;
+    overflow-wrap: anywhere;
+    max-height: 16rem;
+    overflow: auto;
+  }
+  .form-recovery button { margin-top: 10px; }
+
   .form-view {
     position: relative;
     display: grid;

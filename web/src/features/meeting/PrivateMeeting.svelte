@@ -46,6 +46,7 @@
   let role = $state<MeetingSfuRole>("listener");
   const canSpeak = $derived(role === "host" || role === "speaker");
   let status = $state<"idle" | "connected" | "reconnecting">("idle");
+  let leaseNudge: ReturnType<typeof setInterval> | undefined;
   let busy = $state(false);
   let error = $state("");
   let feedback = $state("");
@@ -66,6 +67,8 @@
   let segments = $state<MeetingTranscriptSegment[]>([]);
   let liveLines = $state<MeetingTranscriptLive[]>([]);
   let transcriptError = $state<TranscriptIssue | "captureFailed" | "">("");
+  // 转写已开启但音频通道尚未接通提供方：此窗内发言不会被记录，须显式提示。
+  let transcriptStarting = $state(false);
   let transcriptList = $state<HTMLOListElement>();
   let transcriber: MeetingTranscriber | undefined;
   let transcriptSocket: TranscriptSocket | undefined;
@@ -152,13 +155,14 @@
     transcriptPoller = createAdaptivePoller({
       getIntervalMs: () => status !== "connected" ? null : transcribing ? 1_000 : 15_000,
       refresh: async () => {
+        const revision = recordingRevision;
         const state = await meetingSfuApi.transcript(id, transcriptSeq);
-        if (room !== current) return;
+        if (room !== current || revision !== recordingRevision) return;
         transcribing = state.transcribing;
         addSegments(state.segments);
         if (recorder?.pending) void recorder.flush();
         liveLines = transcribing ? state.live ?? [] : [];
-        if (!transcribing && transcriber) stopTranscriber();
+        if (!transcribing && transcriber) { transcriptStarting = false; stopTranscriber(); }
         // 主持人重连或刷新后，服务端仍在转写则自动恢复本地采集。
         if (transcribing && !transcriber && role === "host") startTranscriber(current, id);
       },
@@ -216,14 +220,21 @@
 
   function startTranscriber(current: Room, id: string) {
     stopTranscriber();
+    // 采集通道每次都需重新证明：ticket→socket→提供方挂轨接通前，窗内发言不会入录。
+    transcriptStarting = true;
     transcriptError = "";
     ensureRecorder(id);
     const socket = new TranscriptSocket({
       ticket: async () => (await meetingSfuApi.transcriptTicket(id)).ticket,
       url: transcriptStreamUrl,
       speakers: () => transcriber?.speakers() ?? [],
-      onerror: (message) => { if (room === current) transcriptError = message; },
-      onrecover: () => { if (room === current && transcriptError === "unavailable") transcriptError = ""; },
+      onerror: (message) => { if (room === current) { transcriptError = message; transcriptStarting = false; } },
+      onrecover: () => {
+        if (room !== current) return;
+        transcriptStarting = false;
+        if (transcriptError === "unavailable") transcriptError = "";
+      },
+      oninterrupt: () => { if (room === current) transcriptStarting = true; },
       fatal: (cause) => cause instanceof SfuRequestError && [401, 403, 409, 503].includes(cause.status),
     });
     transcriptSocket = socket;
@@ -243,11 +254,20 @@
     if (!current) return;
     const id = roomId;
     if (!active) await finishNote(id);
-    const state = await (active ? meetingSfuApi.startTranscription(id) : meetingSfuApi.stopTranscription(id));
+    // 点击即刻进入启动态：POST 在途期间通道不可能接通，提示与按钮忙碌态同步出现。
+    if (active) transcriptStarting = true;
+    let state: MeetingRecordingState;
+    try {
+      state = await (active ? meetingSfuApi.startTranscription(id) : meetingSfuApi.stopTranscription(id));
+    } catch (error) {
+      if (room === current) transcriptStarting = false;
+      throw error;
+    }
     if (room !== current) return;
+    recordingRevision++;
     transcribing = state.transcribing === true;
     if (transcribing) startTranscriber(current, id);
-    else stopTranscriber();
+    else { transcriptStarting = false; stopTranscriber(); }
     transcriptPoller?.restart();
   }
 
@@ -340,9 +360,17 @@
           syncDevices(current);
         }
       })
-      .on(RoomEvent.Reconnecting, () => { status = "reconnecting"; recordingPoller?.stop(); })
+      .on(RoomEvent.Reconnecting, () => {
+        status = "reconnecting";
+        recordingPoller?.stop();
+        // 服务端重启后租约不随快照恢复：重连期每 3 秒补缴租约（经实时核验链重新取票），
+        // 否则信令重连因租约未重建一直 503 退避，错过 30 秒重连窗。
+        if (!leaseNudge) leaseNudge = setInterval(() => { void refreshLease(); }, 3_000);
+        void refreshLease();
+      })
       .on(RoomEvent.Reconnected, () => {
         status = "connected";
+        if (leaseNudge) { clearInterval(leaseNudge); leaseNudge = undefined; }
         reconcile(current);
         if (!recordingStopped) recordingPoller?.nudge();
       })
@@ -446,12 +474,15 @@
     attempt++;
     if (refreshTimer) clearInterval(refreshTimer);
     refreshTimer = undefined;
+    if (leaseNudge) clearInterval(leaseNudge);
+    leaseNudge = undefined;
     recordingPoller?.destroy();
     recordingPoller = undefined;
     transcriptPoller?.destroy();
     transcriptPoller = undefined;
     stopTranscriber();
     transcribing = false;
+    transcriptStarting = false;
     // 主持人离开但未结束会议：写完已收到的发言，回来续记时沿用同一份记录。
     if (recorder) void recorder.flush();
     recorder = undefined;
@@ -629,7 +660,7 @@
     {#if mediaRecovered}
       <p role="status">{copy.mediaRecovered}</p>
     {/if}
-    {#if transcribing || segments.length}
+    {#if transcribing || transcriptStarting || segments.length}
       <section class="transcript" aria-labelledby="transcript-title">
         <header>
           <h3 id="transcript-title">{copy.liveTranscript}</h3>
@@ -647,6 +678,9 @@
                 placeholder={copy.contextExample}></textarea>
             </label>
           </details>
+        {/if}
+        {#if transcriptStarting}
+          <p class="transcript-starting" role="status">{copy.transcriptStarting}</p>
         {/if}
         {#if segments.length || liveLines.length}
           <ol bind:this={transcriptList} aria-live="polite">
@@ -749,6 +783,7 @@
   .transcript time { color: var(--text-3); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
   .transcript li p { margin: 0.15rem 0 0; font-size: var(--fs-md); line-height: 1.6; }
   .transcript .empty, .transcript-error { margin: 0; color: var(--text-3); font-size: var(--fs-sm); }
+  .transcript-starting { margin: 0; padding: 0.35rem 0.8rem; width: fit-content; border-radius: var(--radius-pill); background: var(--seed-soft); color: var(--text-1); font-size: var(--fs-sm); font-weight: 600; }
   .transcript-error { color: var(--error); }
   .transcript li.live p { color: var(--text-2); }
   .transcript li.live .meta span { color: var(--text-3); font-size: var(--fs-xs, 12px); }

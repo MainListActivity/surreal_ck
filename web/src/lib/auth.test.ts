@@ -746,3 +746,33 @@ describe("whole-chain renewal coordination", () => {
     await client.refresh(); now+=60000; await client.refresh(); expect(iframes).toBe(1);
   });
 });
+
+test("到期重新登录保留完整编辑器地址，回调拒绝外站和协议相对地址", async () => {
+  const path = "/w/beta/wb/book?record=a%2Fb&view=grid#row-3";
+  const storage = memoryStorage({ "oidc.access_token": ACCESS_WITH_SUB, "oidc.exp": "1" });
+  let loginUrl = "";
+  const expired = createAuthClient({
+    storage, currentPath: () => path, navigate: url => { loginUrl = url; },
+    renewalEnabled: async () => false,
+  });
+  await expired.refresh();
+  const url = new URL(loginUrl, "https://app.example.test");
+  expect(url.pathname).toBe("/auth/login");
+  let state: unknown;
+  const auth = createAuthClient({
+    storage, now: () => new Date("2026-12-11"),
+    userManager: {
+      async signinRedirect(args) { state = args?.state; },
+      async signinRedirectCallback() {
+        return { access_token: ACCESS_WITH_SUB, expires_at: 1893456000, state };
+      },
+    },
+  });
+  await auth.login(url.searchParams.get("returnTo") ?? "/");
+  const callback = () => auth.handleCallback("https://app.example.test/auth/callback?code=x&state=y");
+  expect(await callback()).toEqual({ ok: true, returnTo: path });
+  for (const returnTo of ["https://outside.invalid/x", "//outside.invalid/x", undefined]) {
+    state = { returnTo };
+    expect(await callback()).toEqual({ ok: true, returnTo: "/" });
+  }
+});

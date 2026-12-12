@@ -1,3 +1,4 @@
+import { sanitizeReturnTo } from "./auth-embed-protocol";
 import { OidcClient, UserManager, WebStorageStateStore } from "oidc-client-ts";
 import type { SigninRedirectArgs, SigninSilentArgs, SignoutRedirectArgs, User, UserManagerSettings } from "oidc-client-ts";
 import { get } from "svelte/store";
@@ -65,9 +66,10 @@ export type AuthClient = {
   storeAccessToken(accessToken: string, expiresIn?: number | null): string | null;
   logout(): Promise<void>;
   switchAccount(): Promise<void>;
+  prepareAccountSwitch(): Promise<void>;
   createAccountSwitchUrl(): Promise<string>;
   requireAuthenticatedRoute(path?: string): boolean;
-  login(returnTo?: string, options?: { force?: boolean }): Promise<void>;
+  login(returnTo?: string, options?: { force?: boolean; bypassLocalSession?: boolean }): Promise<void>;
 };
 
 export type AuthCallbackResult =
@@ -304,8 +306,14 @@ function readStoredSession(storage: Storage | undefined): AuthSession | null {
 type SessionPreserver = () => void;
 const sessionPreservers: SessionPreserver[] = [];
 
-export function registerSessionPreserver(preserver: SessionPreserver): void {
+export function registerSessionPreserver(preserver: SessionPreserver): () => void {
   sessionPreservers.push(preserver);
+  // 卸载必须注销——否则组件销毁后 preserver 仍引用旧 DOM/旧工作区上下文，
+  // 跳转前 flush 会把陈旧内容写进（可能已切换的）命名空间。
+  return () => {
+    const index = sessionPreservers.indexOf(preserver);
+    if (index >= 0) sessionPreservers.splice(index, 1);
+  };
 }
 
 function runSessionPreservers(): void {
@@ -321,7 +329,7 @@ function runSessionPreservers(): void {
 function returnToFromState(state: unknown): string {
   if (!state || typeof state !== "object") return "/";
   const returnTo = (state as { returnTo?: unknown }).returnTo;
-  return typeof returnTo === "string" && returnTo.startsWith("/") ? returnTo : "/";
+  return sanitizeReturnTo(typeof returnTo === "string" ? returnTo : null);
 }
 
 function callbackErrorMessage(error: unknown): string {
@@ -393,6 +401,11 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
 
   async function removeOidcUser(): Promise<void> {
     await userManager?.removeUser?.().catch(() => {});
+  }
+
+  async function prepareAccountSwitch(): Promise<void> {
+    endLocalSession();
+    await removeOidcUser();
   }
 
   function redirectToLogin(): void {
@@ -560,9 +573,9 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
       }
       navigate(SIGNED_OUT_URL);
     },
+    prepareAccountSwitch,
     async switchAccount() {
-      endLocalSession();
-      await removeOidcUser();
+      await prepareAccountSwitch();
       navigate(SWITCH_ACCOUNT_URL);
     },
     async createAccountSwitchUrl() {
@@ -584,9 +597,9 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
       navigate(loginUrl(path));
       return false;
     },
-    async login(returnTo = currentPath(), { force } = {}) {
-      const dest = returnTo.startsWith("/") && !isAuthRoute(returnTo) ? returnTo : "/";
-      if (!force && isCurrentAuthenticated()) {
+    async login(returnTo = currentPath(), { force, bypassLocalSession } = {}) {
+      const dest = sanitizeReturnTo(returnTo);
+      if (!force && !bypassLocalSession && isCurrentAuthenticated()) {
         navigate(dest);
         return;
       }
@@ -626,6 +639,10 @@ export function logout(): Promise<void> {
   return defaultAuth.logout();
 }
 
+export function prepareAccountSwitch(): Promise<void> {
+  return defaultAuth.prepareAccountSwitch();
+}
+
 export function switchAccount(): Promise<void> {
   return defaultAuth.switchAccount();
 }
@@ -638,7 +655,7 @@ export function requireAuthenticatedRoute(path?: string): boolean {
   return defaultAuth.requireAuthenticatedRoute(path);
 }
 
-export function login(returnTo?: string, options?: { force?: boolean }): Promise<void> {
+export function login(returnTo?: string, options?: { force?: boolean; bypassLocalSession?: boolean }): Promise<void> {
   return defaultAuth.login(returnTo, options);
 }
 
