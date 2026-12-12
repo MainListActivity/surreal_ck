@@ -1,8 +1,10 @@
+import { supportZh } from "./support.zh";
 import { ANNOUNCEMENT_CATEGORY_LABELS } from "@surreal-ck/shared/creditor-announcements";
 import { ballotExclusionMessages } from "@surreal-ck/shared/roster-meeting-voting";
 import { REORG_GROUP_RESULT_LABELS, REORG_VOTING_GROUP_LABELS, RESOLUTION_THRESHOLD_LABELS, SECURED_ONLY_INELIGIBLE_REASON, resolutionNoticeZh, votingBasisListZh, votingDetailsZh } from "@surreal-ck/shared/roster-polls";
 
 export const meetingZh = {
+  support: supportZh,
   votingBasisList: votingBasisListZh,
   votingDetails: votingDetailsZh,
   resolutionNotice: resolutionNoticeZh,

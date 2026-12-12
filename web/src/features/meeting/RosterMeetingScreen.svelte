@@ -720,7 +720,7 @@
   {#if syncError}<p role="alert">{syncError}</p>{/if}
 </main>
 
-<JijiSupportWidget />
+<JijiSupportWidget catalog={meetingCatalog} />
 
 <style>
   /* 外部参会页：与债权申报门户同一视觉语言；原生控件外观来自 app.css 的 .ui-native。 */

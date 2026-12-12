@@ -233,7 +233,7 @@
   </main>
 </div>
 
-<JijiSupportWidget />
+<JijiSupportWidget catalog={meetingCatalog} />
 
 <style>
   .meeting-page { min-height: 100vh; background: var(--bg); }

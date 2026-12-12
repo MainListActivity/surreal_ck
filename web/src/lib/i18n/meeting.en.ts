@@ -1,3 +1,4 @@
+import { supportEn } from "./support.en";
 import { formatVotingAmount } from "@surreal-ck/shared/roster-polls";
 import { ballotExclusionMessages, reorgVotingGroupLabelsEn, resolutionThresholdLabelsEn } from "@surreal-ck/shared/roster-meeting-voting";
 import { groupedTallyText } from "./meeting-tally";
@@ -11,6 +12,7 @@ const creditors = (count: number) => `${count} ${count === 1 ? "creditor" : "cre
 const amountText = (amount: number) => `CNY ${formatVotingAmount(amount)}`;
 
 export const meetingEn: MeetingMessages = {
+  support: supportEn,
   votingBasisList: {
     describe: (matterType) => ({
       headcountBasisText: matterType === "other"
