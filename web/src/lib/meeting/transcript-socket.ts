@@ -20,6 +20,8 @@ export type SocketOptions = {
   onerror: (code: TranscriptIssue) => void;
   /** 服务端重新接通了转写提供方，之前的不可用提示可以撤下。 */
   onrecover?: () => void;
+  /** 已建立或将建立的通道中断、转入重试：提供方接通状态作废，须重新证明。 */
+  oninterrupt?: () => void;
   /** 票据换取失败且不应再重试（如转写已关闭、无权限）。 */
   fatal?: (error: unknown) => boolean;
   socket?: (url: string) => WebSocket;
@@ -55,6 +57,7 @@ export class TranscriptSocket implements TranscriptSink {
         this.options.onerror(inactive ? "inactive" : "stopped");
         return;
       }
+      this.options.oninterrupt?.();
       this.schedule();
       return;
     }
@@ -86,6 +89,7 @@ export class TranscriptSocket implements TranscriptSink {
         return;
       }
       if (code === 1008) this.options.onerror("rejected");
+      this.options.oninterrupt?.();
       this.schedule(code === 1012);
     };
   }
