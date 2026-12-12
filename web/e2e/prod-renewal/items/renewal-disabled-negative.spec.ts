@@ -4,6 +4,7 @@
 import { expect, test } from "@playwright/test";
 import { loginWithPassword } from "../../prod-qa/helpers/auth";
 import { hasLoginCredentials, qaEnv } from "../../prod-qa/helpers/env";
+import { gotoConfiguredWorkspace } from "../../prod-qa/helpers/workspace";
 import { attachObserver, flushEvidence, installEmailMask, sample, type SampleRecord } from "../helpers/observe";
 import { mkdirSync } from "node:fs";
 
@@ -25,6 +26,7 @@ test("关窗负例：disabled 不走静默链，过期后正常跳登录", async
 
   const loginResult = await loginWithPassword(page, env.email!, env.password!, { timeoutMs: 90_000 });
   expect(loginResult.ok, `IdP 登录失败：${loginResult.detail}`).toBe(true);
+  await gotoConfiguredWorkspace(page);
   const wsDeadline = Date.now() + 20_000;
   while (!state.mainWsOpen && Date.now() < wsDeadline) await page.waitForTimeout(500);
   expect(state.mainWsOpen, "关窗负例应先建立真实主数据 WSS，避免把未连接误判成未静默续期").toBe(true);

@@ -8,6 +8,7 @@
 import { expect, test } from "@playwright/test";
 import { loginWithPassword } from "../../prod-qa/helpers/auth";
 import { hasLoginCredentials, qaEnv } from "../../prod-qa/helpers/env";
+import { gotoConfiguredWorkspace } from "../../prod-qa/helpers/workspace";
 import { attachObserver, flushEvidence, installEmailMask, readStoredExpiryMs, sample, type SampleRecord } from "../helpers/observe";
 import { mkdirSync } from "node:fs";
 
@@ -43,6 +44,7 @@ test("续期 happy path：表格+会议跨真实到期", async ({ page, context 
   // ---------- 登录 ----------
   const loginResult = await loginWithPassword(page, env.email!, env.password!, { timeoutMs: 90_000 });
   expect(loginResult.ok, `IdP 登录失败：${loginResult.detail}`).toBe(true);
+  await gotoConfiguredWorkspace(page);
   const t0 = Date.now();
 
   // 登录后读真实到期时刻——一切时间轴以它为准而非 3600 假设值。
