@@ -17,9 +17,10 @@ DEFAULT_WRITE_FENCE_DRAIN = "true"
 IMAGE_REPOSITORY = "ghcr.io/mainlistactivity/surrealdb-native-quota"
 TIKV_UNITS = "sck-tikv-pd.service sck-tikv-store.service"
 # 不用 --allow-all：它会打开 guest、出站网络和脚本能力。服务端默认已允许普通函数与
-# arbitrary query；这里只保留 record/system 查询主体，禁用 http/file 函数族与全部出站网络。
+# arbitrary query；这里只保留 record/system 查询主体，禁用 http/file 函数族；出站网络只放行
+# IdP JWKS host（admin/participant token 验签依赖它），其余全部拒绝。
 # 裸 --deny-net 是“全部拒绝”的零值形式，后面必须紧跟另一个选项，避免把 storage 位置参数吃成网络目标。
-CAPABILITY_OPTIONS = "--allow-funcs --deny-funcs http,file --allow-arbitrary-query record,system --deny-net --deny-guests"
+CAPABILITY_OPTIONS = "--allow-net o.maplayer.top --deny-net --allow-funcs --deny-funcs http,file --allow-arbitrary-query record,system --deny-guests"
 
 
 def validate_address(value: str, label: str, *, ip_only: bool = False) -> None:

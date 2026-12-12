@@ -723,7 +723,7 @@ class SandboxTests(unittest.TestCase):
         self.assertIn("data-native-4.0-", dropin)
         self.assertNotIn(f"{self.data}:/data", dropin)
         self.assertIn(f"-v {upgrade.RELEASES / upgrade.TARGET / 'surreal'}:/surreal-upgrade:ro", dropin)
-        self.assertTrue(dropin.endswith("--allow-funcs --deny-funcs http,file --allow-arbitrary-query record,system --deny-net --deny-guests rocksdb:/data\n"))
+        self.assertTrue(dropin.endswith("--allow-net o.maplayer.top --deny-net --allow-funcs --deny-funcs http,file --allow-arbitrary-query record,system --deny-guests rocksdb:/data\n"))
         self.assertEqual(stat.S_IMODE(upgrade.DROPIN.stat().st_mode), 0o600)
         self.assertLess(self.calls.index(("systemctl", "daemon-reload")),
                         self.calls.index(("systemctl", "start", upgrade.SERVICE)))
