@@ -68,6 +68,36 @@ describe("runMonitorSubjectRenewal", () => {
     expect(alerts[0]?.title).toContain("续期失败");
   });
 
+  test("受保护邮箱解析登记主体后按同一阈值续期", async () => {
+    const { db, queries } = fakeDb([
+      { sql: "string::lowercase(email) = $email", rows: [{ subject: "s-protected" }] },
+      { sql: "SELECT subject, expires_at FROM test_subject WHERE subject", rows: [{ subject: "s-protected", expires_at: "2026-12-20T00:00:00Z" }] },
+    ]);
+    const out = await runMonitorSubjectRenewal({
+      systemDb: db,
+      subjects: [],
+      protectedEmails: ["QA-Synth@Example.com"],
+      now: () => NOW,
+    });
+    expect(out).toMatchObject({ renewed: 1, skipped: 0, failed: 0 });
+    expect(queries.some((q) => q.includes("BEGIN TRANSACTION"))).toBe(true);
+  });
+
+  test("受保护邮箱没有唯一登记主体：critical 告警且不续期", async () => {
+    const alerts: OpsAlert[] = [];
+    const { db, queries } = fakeDb([]);
+    const out = await runMonitorSubjectRenewal({
+      systemDb: db,
+      subjects: [],
+      protectedEmails: ["missing@example.com"],
+      now: () => NOW,
+      alert: async (a) => { alerts.push(a); },
+    });
+    expect(out).toMatchObject({ renewed: 0, skipped: 0, failed: 1 });
+    expect(alerts[0]).toMatchObject({ severity: "critical", title: "受保护合成监控夹具未登记或已被回收" });
+    expect(queries.some((q) => q.includes("BEGIN TRANSACTION"))).toBe(false);
+  });
+
   test("未登记主体不在列表即不触碰", async () => {
     const { db, queries } = fakeDb([]);
     const out = await runMonitorSubjectRenewal({ systemDb: db, subjects: [], now: () => NOW });

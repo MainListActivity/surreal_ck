@@ -138,7 +138,7 @@ async function openWsDb(dbName: string): Promise<Queryable> {
   return { query: async (sql, params) => await conn.query(sql, params) };
 }
 
-function kit(invites: TestKitDeps["invites"] = inviteService(), getSystemDb: TestKitDeps["getSystemDb"] = async () => queryClient(), disableIdpUser: ((userId: string) => Promise<void>) | undefined, dropDatabaseOverride?: (name: string) => Promise<void>, workspaceDbOverride?: (dbName: string) => Promise<Queryable>) {
+function kit(invites: TestKitDeps["invites"] = inviteService(), getSystemDb: TestKitDeps["getSystemDb"] = async () => queryClient(), disableIdpUser: ((userId: string) => Promise<void>) | undefined, dropDatabaseOverride?: (name: string) => Promise<void>, workspaceDbOverride?: (dbName: string) => Promise<Queryable>, protectedEmails: readonly string[] = []) {
   return new TestKitService({
     invites,
     members: {
@@ -162,6 +162,7 @@ function kit(invites: TestKitDeps["invites"] = inviteService(), getSystemDb: Tes
     }),
     emailPattern: "kit[+][a-z0-9-]+@example[.]com",
     maxActive: MAX_ACTIVE,
+    protectedEmails,
     now: () => new Date(Date.now() + clockOffset),
   });
 }
@@ -979,6 +980,83 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
       await sweep.closeSession();
       if (fixture.isValid) await fixture.closeSession();
     }
+  });
+
+  localTest("受保护夹具 purge 默认拒绝，显式 force 才清理", async () => {
+    const email = "kit+protect@example.com";
+    const svc = kit(undefined, undefined, undefined, undefined, undefined, [email]);
+    await svc.provision(AGENT, provisionArgs("protect"));
+    expect(await databases()).toContain("ws_kit_protect");
+
+    expect(await codeOf(svc.purge(AGENT, { subject: "sub-protect", confirm: "purge sub-protect" }))).toBe("protected_fixture");
+    expect(await databases()).toContain("ws_kit_protect");
+    expect(await q(`SELECT VALUE subject FROM test_subject WHERE subject = "sub-protect";`)).toEqual(["sub-protect"]);
+    expect(await q(`SELECT VALUE purge_in_progress FROM test_subject WHERE subject = "sub-protect";`)).not.toEqual([true]);
+
+    const forced = await svc.purge(AGENT, { subject: "sub-protect", confirm: "purge sub-protect", force: true });
+    expect(forced).toMatchObject({ workspacesPurged: 1, protectedForced: true });
+    expect(await databases()).not.toContain("ws_kit_protect");
+    expect(await q(`SELECT VALUE subject FROM test_subject WHERE subject = "sub-protect";`)).toEqual([]);
+  });
+
+  localTest("受保护夹具在到期扫描查询层跳过，未保护对象仍列出", async () => {
+    const protectedEmail = "kit+ttlprot@example.com";
+    const protectedSvc = kit(undefined, undefined, undefined, undefined, undefined, [protectedEmail]);
+    const plainSvc = kit();
+    await protectedSvc.provision(AGENT, provisionArgs("ttlprot"));
+    await plainSvc.provision(AGENT, provisionArgs("ttlplain"));
+    await db!.query(`
+      UPDATE test_subject SET expires_at = time::now() - 1d WHERE subject IN ["sub-ttlprot", "sub-ttlplain"];
+      UPDATE workspace SET test_expires_at = time::now() - 1d WHERE owner_subject IN ["sub-ttlprot", "sub-ttlplain"] AND test_expires_at != NONE;
+    `);
+
+    const params = { protectedEmails: [protectedEmail] };
+    const expiredSubjects = await q(
+      `SELECT VALUE subject FROM test_subject WHERE expires_at <= time::now()
+       AND (email = NONE OR string::lowercase(email) NOT IN $protectedEmails);`,
+      params,
+    );
+    expect(expiredSubjects).toContain("sub-ttlplain");
+    expect(expiredSubjects).not.toContain("sub-ttlprot");
+    const expiredWorkspaceOwners = await q(
+      `SELECT VALUE owner_subject FROM workspace
+       WHERE test_expires_at != NONE AND test_expires_at <= time::now()
+       AND owner_subject NOT IN (SELECT VALUE subject FROM test_subject
+         WHERE email != NONE AND string::lowercase(email) IN $protectedEmails);`,
+      params,
+    );
+    expect(expiredWorkspaceOwners).toContain("sub-ttlplain");
+    expect(expiredWorkspaceOwners).not.toContain("sub-ttlprot");
+
+    await plainSvc.purge(AGENT, { subject: "sub-ttlplain", confirm: "purge sub-ttlplain" });
+    await protectedSvc.purge(AGENT, { subject: "sub-ttlprot", confirm: "purge sub-ttlprot", force: true });
+  });
+
+  localTest("受保护邮箱由服务端续期：不足阈值自动延展主体与名下 workspace", async () => {
+    const email = "kit+protrenew@example.com";
+    const svc = kit(undefined, undefined, undefined, undefined, undefined, [email]);
+    await svc.provision(AGENT, provisionArgs("protrenew"));
+    await db!.query(`
+      UPDATE test_subject SET expires_at = time::now() + 2d WHERE subject = "sub-protrenew";
+      UPDATE workspace SET test_expires_at = time::now() + 2d WHERE owner_subject = "sub-protrenew";
+    `);
+    const alerts: string[] = [];
+    const { runMonitorSubjectRenewal } = await import("./monitor-renewal");
+    const out = await runMonitorSubjectRenewal({
+      systemDb: queryClient(),
+      subjects: [],
+      protectedEmails: [email],
+      alert: async (alert) => { alerts.push(alert.key); },
+      log: () => {},
+    });
+    expect(out).toMatchObject({ renewed: 1, skipped: 0, failed: 0 });
+    expect(alerts).toEqual([]);
+    const subjectExpiry = new Date((await q(`SELECT VALUE expires_at FROM test_subject WHERE subject = "sub-protrenew";`))[0] as string).getTime();
+    const workspaceExpiry = new Date((await q(`SELECT VALUE test_expires_at FROM workspace WHERE owner_subject = "sub-protrenew" LIMIT 1;`))[0] as string).getTime();
+    expect(subjectExpiry).toBeGreaterThan(Date.now() + 29 * DAY);
+    expect(workspaceExpiry).toBeGreaterThan(Date.now() + 29 * DAY);
+
+    await svc.purge(AGENT, { subject: "sub-protrenew", confirm: "purge sub-protrenew", force: true });
   });
 
   localTest("开通中计入上限；已清理与他人账号不计入", async () => {

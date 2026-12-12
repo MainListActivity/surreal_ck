@@ -8,6 +8,7 @@ import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { runningTestKitProvisions, TEST_KIT_STALE_MS } from "../test-kit/provision-state";
 import { INVITE_PROVISIONING_CONFLICT, INVITE_PROVISIONING_REPAIR } from "../workspaces/provisioning-conflict";
 import { sendCompanyOpsAlert } from "../ops-alert/ops-alert";
+import { isProtectedFixtureEmail, normalizeProtectedEmails, ProtectedFixtureError } from "../test-kit/protected-fixtures";
 
 type Log = (event: string, fields: Record<string, unknown>) => void;
 
@@ -66,6 +67,10 @@ export interface TestSubjectReaperDeps {
   /** 按库名连接 workspace 业务库（root 平台维护身份），供摘除幽灵成员行用；
    * 缺省或单库失败只记日志，不阻塞清理——访问控制由成员索引与 scope 摘除保证。 */
   workspaceDb?: (dbName: string) => Promise<Queryable>;
+  /** 受保护夹具邮箱：手动/批量/到期清理默认拒绝或跳过。 */
+  protectedEmails?: readonly string[];
+  /** 仅人工显式 force 时由高层入口设置；自动清理永不设置。 */
+  allowProtectedPurge?: boolean;
   /** 运营告警出口（半态只告警不动手）；缺省只记日志。 */
   alert?: (alert: { key: string; severity: "info" | "warning" | "critical"; title: string; detail?: Record<string, unknown> }) => Promise<void>;
   now?: () => Date;
@@ -270,12 +275,16 @@ export async function purgeTestSubject(
   subject: string,
 ): Promise<{ idpDisabled: boolean; userRowsScrubbed: number }> {
   const log = deps.log ?? defaultLog;
+  const own = firstArray(await deps.systemDb.query(
+    `SELECT email, origin FROM test_subject WHERE subject = $subject LIMIT 1;`,
+    { subject },
+  ))[0];
+  if (!deps.allowProtectedPurge && isProtectedFixtureEmail(own?.email, normalizeProtectedEmails(deps.protectedEmails))) {
+    throw new ProtectedFixtureError();
+  }
+  const kitOrigin = own?.origin;
   // 测试物料自助开出的账号：它自己拥有的 workspace 一并清理（含收养后后台执行迟到建出、
   // 从未被标记到期的库）。有外部成员的照常跳过。
-  const kitOrigin = firstArray(await deps.systemDb.query(
-    `SELECT VALUE origin FROM test_subject WHERE subject = $subject LIMIT 1;`,
-    { subject },
-  ))[0] as unknown;
   if (typeof kitOrigin === "string" && kitOrigin.startsWith("test-kit:")) {
     const owned = firstArray(await deps.systemDb.query(
       `SELECT VALUE id FROM workspace WHERE owner_subject = $subject;`,
@@ -289,10 +298,6 @@ export async function purgeTestSubject(
     }
     if (transient > 0) throw new PurgeIncompleteTransientError(transient);
   }
-  const own = firstArray(await deps.systemDb.query(
-    `SELECT email, origin FROM test_subject WHERE subject = $subject LIMIT 1;`,
-    { subject },
-  ))[0];
   const ownEmail = own && typeof own.email === "string" && own.email.length > 0 ? own.email.toLowerCase() : null;
   // 幽灵行清理的原料：摘索引前先记下主体在哪些库里有成员身份。自有库随后整库删除，
   // 扫尾时按 workspace 行是否还在自然跳过。
@@ -435,6 +440,9 @@ async function purgeFailedTestKitInvitationOnce(deps: TestSubjectReaperDeps, key
   ));
   if (!row) return defer("no_eligible_row");
   if (row.test_kit_purged_at) return true;
+  if (!deps.allowProtectedPurge && isProtectedFixtureEmail(row.email, normalizeProtectedEmails(deps.protectedEmails))) {
+    return defer("protected_fixture");
+  }
   if (!deps.cancelIdpProvision || typeof row.test_kit_cancellation_token !== "string") return defer("missing_cancellation_token");
   if (typeof row.idp_user_id === "string") {
     const subject = row.idp_user_id;
@@ -491,13 +499,15 @@ export async function runFailedTestKitInvitationReaper(deps: TestSubjectReaperDe
   const deferredRows: { key: string; reason: string }[] = [];
   const stale = new DateTime(new Date((deps.now?.() ?? new Date()).getTime() - TEST_KIT_STALE_MS));
   const query: Queryable["query"] = (sql, params) => retryAtomicConflict(() => deps.systemDb.query(sql, params));
+  const protectedEmails = [...normalizeProtectedEmails(deps.protectedEmails)];
   const pending = firstArray(await query(
     `SELECT id, idempotency_key, status, error_code FROM ops_invitation
      WHERE test_kit_managed = true AND test_kit_purged_at = NONE
+       AND (email = NONE OR string::lowercase(email) NOT IN $protectedEmails)
        AND ((status = "failed" AND repair_workspace = NONE
            AND (error_code = NONE OR (error_code != $repair AND (error_code != $conflict OR completed_at < $stale))))
          OR (status = "processing" AND ${STALE_TEST_KIT_EXECUTION}));`,
-    { stale, conflict: INVITE_PROVISIONING_CONFLICT, repair: INVITE_PROVISIONING_REPAIR },
+    { stale, conflict: INVITE_PROVISIONING_CONFLICT, repair: INVITE_PROVISIONING_REPAIR, protectedEmails },
   ));
   for (const row of pending) {
     try {
@@ -562,20 +572,24 @@ export async function runTestSubjectReaper(
   // 老板终裁（2026-12-11）：自动 TTL 不再做任何破坏性动作（不停用、不打标、不删库）。
   // 到期只发一条 ops_alert 列出到期主体与库，由人手动 test_kit_purge。
   // 竞态问题随之消解——没有自动破坏就不需要租约/代际/门禁。
+  const protectedEmails = [...normalizeProtectedEmails(deps.protectedEmails)];
   const expiredWorkspaces = firstArray(await deps.systemDb.query(
     `SELECT id, slug, owner_subject FROM workspace
      WHERE test_expires_at != NONE AND test_expires_at <= $now
      AND owner_subject NOT IN (SELECT VALUE idp_user_id FROM ops_invitation
        WHERE test_kit_managed = true AND status != "completed" AND test_kit_purged_at = NONE AND idp_user_id != NONE)
+     AND owner_subject NOT IN (SELECT VALUE subject FROM test_subject
+       WHERE email != NONE AND string::lowercase(email) IN $protectedEmails)
      LIMIT 200;`,
-    { now: nowParam },
+    { now: nowParam, protectedEmails },
   ));
   const expiredSubjects = firstArray(await deps.systemDb.query(
     `SELECT subject FROM test_subject WHERE expires_at <= $now
+     AND (email = NONE OR string::lowercase(email) NOT IN $protectedEmails)
      AND subject NOT IN (SELECT VALUE idp_user_id FROM ops_invitation
        WHERE test_kit_managed = true AND status != "completed" AND test_kit_purged_at = NONE AND idp_user_id != NONE)
      LIMIT 200;`,
-    { now: nowParam },
+    { now: nowParam, protectedEmails },
   ));
   if (expiredSubjects.length === 0 && expiredWorkspaces.length === 0) {
     return { expiredWorkspaces: 0, expiredSubjects: 0 };

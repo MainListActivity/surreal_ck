@@ -45,20 +45,21 @@ class ExpiryProbeStateTests(unittest.TestCase):
         self.env_patch.start()
         self.addCleanup(self.env_patch.stop)
 
-    def run_check(self, state, probe_result, send_side_effect=None):
+    def run_check(self, state, probe_result, send_side_effect=None, renewal_result=(None, "not-protected")):
         with mock.patch.object(mon, "probe_account_expiry", return_value=probe_result), \
+             mock.patch.object(mon, "renew_account_expiry", return_value=renewal_result) as renew, \
              mock.patch.object(mon, "send_alert", side_effect=send_side_effect) as send, \
              mock.patch.object(mon, "save_state"):
             mon.check_account_expiry(state)
-        return send
+        return send, renew
 
     def test_unknown_accumulates_and_alerts_at_threshold(self):
         state = fresh_state()
         for round_no in range(1, mon.EXPIRY_UNKNOWN_ALERT_THRESHOLD):
-            send = self.run_check(state, (None, "no-record"))
+            send, _ = self.run_check(state, (None, "no-record"))
             self.assertEqual(send.call_count, 0, f"第 {round_no} 轮不应告警")
             self.assertEqual(state["expiryProbeConsecutiveUnknown"], round_no)
-        send = self.run_check(state, (None, "query-failed"))
+        send, _ = self.run_check(state, (None, "query-failed"))
         self.assertEqual(send.call_count, 1)
         alert = send.call_args.args[0]
         self.assertEqual(alert["key"], mon.EXPIRY_PROBE_UNKNOWN_KEY)
@@ -82,7 +83,7 @@ class ExpiryProbeStateTests(unittest.TestCase):
         state = fresh_state()
         state["expiryProbeConsecutiveUnknown"] = mon.EXPIRY_UNKNOWN_ALERT_THRESHOLD - 1
         evil = "query-failed'; DROP TABLE user; -- real-secret-detail"
-        send = self.run_check(state, (None, evil))
+        send, _ = self.run_check(state, (None, evil))
         alert = send.call_args.args[0]
         self.assertEqual(alert["detail"]["lastReason"], "non-enum-reason")
         self.assertNotIn("DROP", str(alert))
@@ -102,7 +103,7 @@ class ExpiryProbeStateTests(unittest.TestCase):
         state["expiryProbeConsecutiveUnknown"] = 5
         state["expiryProbeUnknownAlerted"] = True
         future = self.future_iso()
-        send = self.run_check(state, (future, None))
+        send, _ = self.run_check(state, (future, None))
         recovery_calls = [c for c in send.call_args_list if c.args[0]["key"] == mon.EXPIRY_PROBE_UNKNOWN_KEY]
         self.assertEqual(len(recovery_calls), 1)
         self.assertEqual(state["expiryProbeConsecutiveUnknown"], 0)
@@ -128,10 +129,10 @@ class ExpiryProbeStateTests(unittest.TestCase):
     def test_expiry_alert_dedupes_per_expires_at(self):
         state = fresh_state()
         near = self.near_iso()
-        send = self.run_check(state, (near, None))
+        send, _ = self.run_check(state, (near, None))
         self.assertEqual(send.call_count, 1)
         self.assertEqual(state["accountExpiryAlertedFor"], near)
-        send2 = self.run_check(state, (near, None))
+        send2, _ = self.run_check(state, (near, None))
         self.assertEqual(send2.call_count, 0, "同一 expires_at 不得重复开单")
 
     def test_expiry_recovery_delivery_failure_keeps_dedupe(self):
@@ -145,6 +146,36 @@ class ExpiryProbeStateTests(unittest.TestCase):
              mock.patch.object(mon, "save_state"):
             mon.check_account_expiry(state)
         self.assertEqual(state["accountExpiryAlertedFor"], near, "恢复投递失败不得清去重状态")
+
+    def test_near_expiry_successful_autorenew_suppresses_alert(self):
+        state = fresh_state()
+        send, renew = self.run_check(
+            state,
+            (self.near_iso(), None),
+            renewal_result=(self.future_iso(), None),
+        )
+        self.assertEqual(renew.call_count, 1)
+        self.assertEqual(send.call_count, 0)
+        self.assertIsNone(state["accountExpiryAlertedFor"])
+
+    def test_near_expiry_failed_autorenew_still_alerts_once(self):
+        state = fresh_state()
+        send, renew = self.run_check(
+            state,
+            (self.near_iso(), None),
+            renewal_result=(None, "not-protected"),
+        )
+        self.assertEqual(renew.call_count, 1)
+        self.assertEqual(send.call_count, 1)
+        alert = send.call_args.args[0]
+        self.assertEqual(alert["key"], mon.ACCOUNT_EXPIRY_KEY)
+        self.assertNotIn("qa-x@qa.maplayer.top", str(alert))
+
+    def test_far_expiry_does_not_call_autorenew(self):
+        state = fresh_state()
+        send, renew = self.run_check(state, (self.future_iso(), None))
+        self.assertEqual(renew.call_count, 0)
+        self.assertEqual(send.call_count, 0)
 
 
 if __name__ == "__main__":
