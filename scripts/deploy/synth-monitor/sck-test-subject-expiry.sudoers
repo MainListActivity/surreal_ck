@@ -1,0 +1,4 @@
+# 合成巡检窄化授权：只允许 ubuntu 以 root 跑这一个精确二进制——
+# 凭据读取封装在程序内部，巡检进程永不可见数据库凭据。
+# 参数无法做字符集约束（sudoers 通配符语义），email 校验由程序自身强制。
+ubuntu ALL=(root) NOPASSWD: NOSETENV: /usr/local/sbin/sck-test-subject-expiry *

@@ -101,7 +101,10 @@ class StateTests(unittest.TestCase):
                 run = subprocess.run(cmd, capture_output=True, text=True)
                 self.assertEqual(run.returncode, 0)
                 result = json.loads(run.stdout)
-                self.assertEqual(result.keys(), (base | extra).keys())
+                expected = dict(base | extra)
+                if kind == "synth":
+                    expected.update(accountExpiryAlertedFor=None, expiryProbeConsecutiveUnknown=0, expiryProbeUnknownAlerted=False)
+                self.assertEqual(result.keys(), expected.keys())
                 self.assertEqual(result["consecutiveFailures"], 2)
                 self.assertNotIn(stub, run.stdout + run.stderr)
                 if kind == "probe":
@@ -118,6 +121,40 @@ class StateTests(unittest.TestCase):
             failed = subprocess.run([*cmd[:-1], str(alias)], capture_output=True, text=True)
             self.assertNotEqual(failed.returncode, 0)
             self.assertEqual(failed.stdout, "")
+
+    def test_public_projection_preserves_synth_expiry_scalars(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.json"
+            source = {
+                "consecutiveFailures": 0,
+                "incidentOpen": False,
+                "incidentDelivered": False,
+                "incidentStartedAt": None,
+                "consecutiveNotEnabled": 0,
+                "notEnabledAlerted": False,
+                "accountExpiryAlertedFor": "2027-01-10T09:26:20.397Z",
+                "expiryProbeConsecutiveUnknown": 7,
+                "expiryProbeUnknownAlerted": True,
+            }
+            path.write_text(json.dumps(source))
+            run = subprocess.run(
+                [sys.executable, str(HERE / "ci/public-monitor-state.py"), "synth", str(path)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(run.returncode, 0, run.stderr)
+            result = json.loads(run.stdout)
+            self.assertEqual(result["accountExpiryAlertedFor"], "2027-01-10T09:26:20.397Z")
+            self.assertEqual(result["expiryProbeConsecutiveUnknown"], 3)
+            self.assertIs(result["expiryProbeUnknownAlerted"], True)
+            path.write_text(json.dumps({**source, "accountExpiryAlertedFor": "2027-01-10T09:26:20"}))
+            rejected = subprocess.run(
+                [sys.executable, str(HERE / "ci/public-monitor-state.py"), "synth", str(path)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertEqual(rejected.stderr.strip(), "monitor_state=invalid")
 
     def test_state_roundtrip_and_invalid_fallback(self):
         with tempfile.TemporaryDirectory() as directory:
