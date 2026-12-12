@@ -101,11 +101,11 @@ async function mountDefaultRoute() {
     mountLogin();
     return;
   }
-  // 先排入 API 依赖，再加载 UI。与 App 及当前页面的脚本、样式并行。
+  // API 已在 HTML 中预载。先发起列表读取，再把 UI 分包排入同源连接池。
+  // 不等待 HTTP 响应；API 模块失败仍交给入口守护。
   if (route.kind === "home" || route.kind === "workspace" || route.kind === "editor") {
-    mountApp(readInitialWorkspaces(freshSessionToken, async (isCurrent) => {
-      const { api } = await import("./lib/api");
-      if (!isCurrent()) return;
+    const { api } = await import("./lib/api");
+    mountApp(readInitialWorkspaces(freshSessionToken, async () => {
       const response = await api.api.session.workspaces.$get({}, { init: { priority: "high" } });
       return response.ok ? response.json() : undefined;
     }));
