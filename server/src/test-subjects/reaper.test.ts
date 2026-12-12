@@ -82,7 +82,7 @@ describe("runTestSubjectReaper（纯告警扫描）", () => {
 });
 
 describe("purgeTestSubject（手动 purge 原语）", () => {
-  test("test-kit 主体：purge 先禁用 IdP 用户再清数据；禁用失败则什么都不删", async () => {
+  test("test-kit 主体：purge 清数据后尽力禁用 IdP；禁用失败（无 user.write）不阻塞清理", async () => {
     const calls: string[] = [];
     const { db, deletes } = fakeSystemDb([
       { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent-1" as never] },
@@ -90,18 +90,22 @@ describe("purgeTestSubject（手动 purge 原语）", () => {
     ]);
     const d = deps(db, []);
     d.disableIdpUser = async (userId) => { calls.push(`disable:${userId}`); };
-    await purgeTestSubject(d, "s_kit");
+    const ok = await purgeTestSubject(d, "s_kit");
     expect(calls).toEqual(["disable:s_kit"]);
+    expect(ok.idpDisabled).toBe(true);
     expect(deletes.some((x) => x.includes("DELETE test_subject"))).toBe(true);
 
-    // 禁用抛错：fail closed——任何删除都不发生
+    // 禁用抛错（403 无 user.write / 存量无来源标记）：清理照常完成，idpDisabled=false
     const failingFixture = fakeSystemDb([
       { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent-1" as never] },
     ]);
     const failing = deps(failingFixture.db, []);
     failing.disableIdpUser = async () => { throw new Error("idp 403"); };
-    await expect(purgeTestSubject(failing, "s_kit")).rejects.toThrow("idp 403");
-    expect(failingFixture.deletes.length).toBe(0);
+    const result = await purgeTestSubject(failing, "s_kit");
+    expect(result.idpDisabled).toBe(false);
+    expect(failingFixture.deletes.some((x) => x.includes("DELETE test_subject"))).toBe(true);
+    // 被清主体登录后看不到任何工作区：成员索引按主体与按邮箱两条链都被摘除
+    expect(failingFixture.deletes.some((x) => x.includes("DELETE user_workspace_index WHERE subject = $subject"))).toBe(true);
   });
 
   test("非 test-kit 主体：无 IdP 语义，直接清登记数据（不要求 disableIdpUser）", async () => {
@@ -113,12 +117,13 @@ describe("purgeTestSubject（手动 purge 原语）", () => {
     expect(deletes.some((x) => x.includes("DELETE test_subject"))).toBe(true);
   });
 
-  test("test-kit 主体未配置 disableIdpUser 时 fail closed", async () => {
+  test("test-kit 主体未配置 disableIdpUser：清理照常完成，idpDisabled=false", async () => {
     const { db, deletes } = fakeSystemDb([
       { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent-1" as never] },
     ]);
     const d = deps(db, []);
-    await expect(purgeTestSubject(d, "s_kit")).rejects.toThrow(/disableIdpUser/);
-    expect(deletes.length).toBe(0);
+    const result = await purgeTestSubject(d, "s_kit");
+    expect(result.idpDisabled).toBe(false);
+    expect(deletes.some((x) => x.includes("DELETE test_subject"))).toBe(true);
   });
 });

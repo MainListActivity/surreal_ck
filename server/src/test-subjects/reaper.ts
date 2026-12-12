@@ -210,10 +210,30 @@ export class PurgeIncompleteTransientError extends Error {
   }
 }
 
+/** IdP 禁用尽力而为（老板终裁 2026-12-12）：purge 不再以「主体不能登录」为轮换语义——
+ * 数据清干净后登录进去也没有任何工作区可进。禁用只在受限禁用路径（ma_hono #51：
+ * 目标由本主体创建+开户测试标记+邮箱命中规则）可用时生效；存量无来源标记账号
+ * 或任何失败一律跳过，返回 false 由调用方如实上报，绝不再阻塞清理。 */
+export async function bestEffortDisableIdpUser(
+  deps: Pick<TestSubjectReaperDeps, "disableIdpUser" | "log">,
+  subject: string,
+): Promise<boolean> {
+  if (!deps.disableIdpUser) return false;
+  try {
+    await deps.disableIdpUser(subject);
+    return true;
+  } catch (error) {
+    (deps.log ?? defaultLog)("subject.idp_disable_skipped", {
+      subject, errorName: error instanceof Error ? error.name : typeof error,
+    });
+    return false;
+  }
+}
+
 export async function purgeTestSubject(
   deps: TestSubjectReaperDeps,
   subject: string,
-): Promise<void> {
+): Promise<{ idpDisabled: boolean }> {
   const log = deps.log ?? defaultLog;
   // 测试物料自助开出的账号：它自己拥有的 workspace 一并清理（含收养后后台执行迟到建出、
   // 从未被标记到期的库）。有外部成员的照常跳过。
@@ -222,11 +242,6 @@ export async function purgeTestSubject(
     { subject },
   ))[0] as unknown;
   if (typeof kitOrigin === "string" && kitOrigin.startsWith("test-kit:")) {
-    // 先禁用 IdP 用户再清数据：purge 的轮换语义是「该主体不再能登录」——只删 workspace
-    // 时密码仍然有效（生产实证 2026-12-10：已 purge 账号登录成功、落在无工作区首页）。
-    // 禁用失败即中止（重试语义），不放任仍可登录的主体。
-    if (!deps.disableIdpUser) throw new Error("test-kit 主体 purge 需要 disableIdpUser（IdP 管理端未配置）");
-    await deps.disableIdpUser(subject);
     const owned = firstArray(await deps.systemDb.query(
       `SELECT VALUE id FROM workspace WHERE owner_subject = $subject;`,
       { subject },
@@ -313,6 +328,11 @@ export async function purgeTestSubject(
   }
   await deps.systemDb.query(`DELETE test_subject WHERE subject = $subject;`, { subject });
   log("subject.purged", { subject });
+  // 数据清理完成后才尝试 IdP 禁用：它只是登录卫生的加分项，不再是清不掉就整体不前进的闸。
+  const idpDisabled = typeof kitOrigin === "string" && kitOrigin.startsWith("test-kit:")
+    ? await bestEffortDisableIdpUser(deps, subject)
+    : false;
+  return { idpDisabled };
 }
 
 const failedInvitationCleanups = new Map<string, Promise<boolean>>();

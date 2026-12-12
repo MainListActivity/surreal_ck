@@ -611,35 +611,42 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     expect(await q(`SELECT * FROM user_workspace_index WHERE workspace = workspace:a AND subject = NONE;`)).toEqual([]);
   });
 
-  localTest("禁用 IdP 失败时 purge 中止且不删任何资源——轮换不留「仍能登录」的泄露主体", async () => {
+  localTest("无 user.write 也能完成 purge：禁用 403 不阻塞清理，名额释放，结果如实 idpDisabled:false", async () => {
     await kit().provision(AGENT, provisionArgs("nowrite"));
     expect(await databases()).toContain("ws_kit_nowrite");
-    // 模拟生产 2026-12-10 实证：provision 服务主体缺 user.write scope，PATCH 禁用 403
+    const before = (await kit().list(AGENT)).subjects.length;
+    // 模拟生产：provision 服务主体缺 user.write scope，PATCH 禁用 403
     const failing = kit(inviteService(), undefined, async () => { throw new Error("IdP 禁用用户失败（403）"); });
-    await expect(failing.purge(AGENT, { subject: "sub-nowrite", confirm: "purge sub-nowrite" })).rejects.toThrow("403");
-    // 安全顺序：禁用失败时 workspace 库、workspace 行、主体行、清理标记全部原样保留，授权后重试可续
-    expect(await databases()).toContain("ws_kit_nowrite");
-    expect((await q(`SELECT VALUE slug FROM workspace WHERE slug = "kit-nowrite";`))[0]).toBe("kit-nowrite");
-    expect(await subjectRow("sub-nowrite")).not.toBeNull();
-    expect((await q(`SELECT VALUE test_kit_purged_at FROM ops_invitation WHERE email = "kit+nowrite@example.com";`))[0] ?? null).toBeNull();
-    // 授权到位后重试：禁用生效 + 资源清掉，双断言成立
-    const out = await kit().purge(AGENT, { subject: "sub-nowrite", confirm: "purge sub-nowrite" });
-    expect(out).toMatchObject({ workspacesPurged: 1 });
-    expect((await fakeIdp.findUserByEmail("kit+nowrite@example.com"))?.status).toBe("disabled");
+    const denied = await failing.purge(AGENT, { subject: "sub-nowrite", confirm: "purge sub-nowrite" }) as Record<string, unknown>;
+    // 新语义（老板终裁 2026-12-12）：禁用失败不再阻塞——库、workspace 行、主体行全部清掉，
+    // 登录后没有任何工作区可进；结果如实返回 idpDisabled:false
+    expect(denied).toMatchObject({ workspacesPurged: 1, idpDisabled: false });
     expect(await databases()).not.toContain("ws_kit_nowrite");
+    expect((await q(`SELECT VALUE slug FROM workspace WHERE slug = "kit-nowrite";`))[0] ?? null).toBeNull();
+    expect(await subjectRow("sub-nowrite")).toBeUndefined();
+    // 成员索引摘除：被清主体登录后看不到任何工作区
+    expect(await q(`SELECT * FROM user_workspace_index WHERE subject = "sub-nowrite";`)).toEqual([]);
+    // 名额释放：主体行删除后 list 计数回落
+    expect((await kit().list(AGENT)).subjects.length).toBe(before - 1);
+    // 受限禁用路径可用时（健康 kit）：同一流程 idpDisabled:true
+    await kit().provision(AGENT, provisionArgs("writeok"));
+    const out = await kit().purge(AGENT, { subject: "sub-writeok", confirm: "purge sub-writeok" });
+    expect(out).toMatchObject({ workspacesPurged: 1, idpDisabled: true });
+    expect((await fakeIdp.findUserByEmail("kit+writeok@example.com"))?.status).toBe("disabled");
+    expect(await databases()).not.toContain("ws_kit_writeok");
   });
 
-  localTest("幂等 purge 路径回填禁用：历史半态主体（库已删但 IdP 仍 active）再次 purge 后禁用生效", async () => {
+  localTest("幂等 purge：重复调用返回 alreadyPurged 不报错，并尽力补禁用（可用时 idpDisabled:true）", async () => {
     await kit().provision(AGENT, provisionArgs("backfill"));
     await kit().purge(AGENT, { subject: "sub-backfill", confirm: "purge sub-backfill" });
-    // 模拟历史半态：库已删、行已清，但 IdP 账号仍是 active（#767 前的 purge 结果）
+    // 模拟历史半态：库已删、行已清，但 IdP 账号仍是 active
     fakeIdp.setUserStatus("kit+backfill@example.com", "active");
     const out = await kit().purge(AGENT, { subject: "sub-backfill", confirm: "purge sub-backfill" });
-    expect(out).toMatchObject({ alreadyPurged: true });
+    expect(out).toMatchObject({ alreadyPurged: true, idpDisabled: true });
     expect((await fakeIdp.findUserByEmail("kit+backfill@example.com"))?.status).toBe("disabled");
   });
 
-  localTest("禁用失败的租户级 404 与超时形态：purge 中止、不打清理标记、不删库", async () => {
+  localTest("禁用失败的租户级 404 与超时形态：purge 照常完成，如实返回 idpDisabled:false", async () => {
     for (const [tag, message] of [
       ["tenant404", "IdP 禁用用户失败（404）——响应无法解析为 user_not_found，按租户级错误处理"],
       ["timeout", "IdP 禁用用户请求超时（30s）"],
@@ -648,24 +655,22 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
       await kit().provision(AGENT, provisionArgs(slug));
       expect(await databases()).toContain(`ws_kit_${slug}`);
       const failing = kit(inviteService(), undefined, async () => { throw new Error(message); });
-      await expect(failing.purge(AGENT, { subject: `sub-${slug}`, confirm: `purge sub-${slug}` })).rejects.toThrow();
-      // 全链断言：库、workspace 行、主体行、清理标记全部原样——两种失败形态都不前进
-      expect(await databases()).toContain(`ws_kit_${slug}`);
-      expect((await q(`SELECT VALUE slug FROM workspace WHERE slug = "kit-${slug}";`))[0]).toBe(`kit-${slug}`);
-      expect(await subjectRow(`sub-${slug}`)).not.toBeNull();
-      expect((await q(`SELECT VALUE test_kit_purged_at FROM ops_invitation WHERE email = "kit+${slug}@example.com";`))[0] ?? null).toBeNull();
-      // 用健康的 kit 收尾 purge：不占用后续用例的名额
-      await kit().purge(AGENT, { subject: `sub-${slug}`, confirm: `purge sub-${slug}` });
+      const out = await failing.purge(AGENT, { subject: `sub-${slug}`, confirm: `purge sub-${slug}` }) as Record<string, unknown>;
+      // 新语义：任何禁用失败都不阻塞清理——数据全清、如实上报
+      expect(out).toMatchObject({ workspacesPurged: 1, idpDisabled: false });
+      expect(await databases()).not.toContain(`ws_kit_${slug}`);
+      expect(await subjectRow(`sub-${slug}`)).toBeUndefined();
     }
   });
 
   
 
-  localTest("幂等 purge 路径禁用失败即报错，不返回 alreadyPurged 假成功", async () => {
+  localTest("幂等 purge 路径禁用失败也不报错：alreadyPurged + idpDisabled:false 如实返回", async () => {
     await kit().provision(AGENT, provisionArgs("backfillfail"));
     await kit().purge(AGENT, { subject: "sub-backfillfail", confirm: "purge sub-backfillfail" });
     const failing = kit(inviteService(), undefined, async () => { throw new Error("IdP 禁用用户失败（403）"); });
-    await expect(failing.purge(AGENT, { subject: "sub-backfillfail", confirm: "purge sub-backfillfail" })).rejects.toThrow("禁用失败");
+    const out = await failing.purge(AGENT, { subject: "sub-backfillfail", confirm: "purge sub-backfillfail" }) as Record<string, unknown>;
+    expect(out).toMatchObject({ alreadyPurged: true, idpDisabled: false });
   });
 
   
@@ -821,21 +826,21 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
 
   localTest("库登记卡在两遍扫描之间（dot 复核）：收尾扫描传播暂态，主体不删、可重试收净", async () => {
     await kit().provision(AGENT, provisionArgs("late1"));
-    // 用 disableIdpUser 的第二次调用模拟「卡在两遍扫描之间登记」：
-    // 第一次在 service 第一遍扫描之前，第二次在 purgeTestSubject 收尾扫描之前——
-    // 此时第一遍早已扫完，新库只会在收尾扫描里出现。
-    let disableCalls = 0;
-    const interleavingDisable = async (userId: string) => {
-      disableCalls += 1;
-      await fakeIdp.disableUser(userId);
-      if (userId === "sub-late1" && disableCalls === 2) {
+    // 用 dropDatabase 的首次调用模拟「卡在两遍扫描之间登记」：
+    // 首个自有库进入删除流程时第一遍扫描早已完成，此时登记的新库只会在收尾扫描里出现。
+    const realDrop = async (name: string) => { await db!.query(`REMOVE DATABASE IF EXISTS ${name};`); };
+    let dropCalls = 0;
+    const interleavingDrop = async (name: string) => {
+      dropCalls += 1;
+      if (dropCalls === 1) {
         await db!.query(
           `CREATE workspace CONTENT { slug: "late1-extra", name: "late", db_name: "ws_kit_late1_extra", owner_subject: "sub-late1", status: "provisioning" };
            DEFINE DATABASE IF NOT EXISTS ws_kit_late1_extra;`,
         );
       }
+      await realDrop(name);
     };
-    const code = await codeOf(kit(undefined, undefined, interleavingDisable).purge(AGENT, { subject: "sub-late1", confirm: "purge sub-late1" }));
+    const code = await codeOf(kit(undefined, undefined, undefined, interleavingDrop).purge(AGENT, { subject: "sub-late1", confirm: "purge sub-late1" }));
     expect(code).toBe("purge_incomplete_transient");
     // 主体行与清理标记都保留——绝不能走 alreadyPurged
     expect(await q(`SELECT VALUE subject FROM test_subject WHERE subject = "sub-late1";`)).toEqual(["sub-late1"]);
