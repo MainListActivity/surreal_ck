@@ -414,6 +414,14 @@ describe("workspace template scripts", () => {
     expect(sql).toMatch(/FOR select WHERE owner_user = \$auth OR \$auth\.is_admin = true/);
   });
 
+  test("workflow_run terminal alert dedupe 字段在独立迁移中幂等定义", async () => {
+    const scripts = await loadTemplateScripts();
+    const migration = scripts.find((script) => script.name === "099-workflow-run-terminal-alert.surql");
+
+    expect(migration).toBeDefined();
+    expect(migration!.sql).toContain("DEFINE FIELD IF NOT EXISTS terminal_alerted_at ON TABLE workflow_run TYPE option<datetime>");
+  });
+
   test("resource 库表归属 workspace database：四张表齐全、无 workspace 字段、归因 DEFAULT $auth", async () => {
     const scripts = await loadTemplateScripts();
     const resource = scripts.find((script) => script.name === "008-resource-library.surql");

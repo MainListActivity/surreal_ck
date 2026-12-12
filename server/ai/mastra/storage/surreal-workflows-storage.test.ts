@@ -9,6 +9,7 @@ type Row = {
   kind: string;
   state: WorkflowRunState;
   status: string;
+  terminal_alerted_at?: Date;
   created_at: Date;
   updated_at: Date;
 };
@@ -20,6 +21,16 @@ type Row = {
 function fakeSession(rows: Map<string, Row>, opts: { failWrites?: boolean } = {}) {
   return {
     query: async (sql: string, params?: Record<string, unknown>) => {
+      if (sql.includes("terminal_alerted_at")) {
+        if (opts.failWrites) throw new Error("session unavailable");
+        const row = rows.get(String(params?.runId));
+        if (!row || row.terminal_alerted_at || (params?.workflowName && row.workflow_name !== params.workflowName)) return [[]];
+        row.terminal_alerted_at = new Date();
+        return [[{ ...row }]];
+      }
+      if (sql.includes("RETURN session::db()")) {
+        return ["ws_test"];
+      }
       if (sql.includes("INSERT INTO workflow_run") || sql.includes("UPSERT") || sql.includes("UPDATE workflow_run")) {
         if (opts.failWrites) throw new Error("session unavailable");
         const content = params?.content as Partial<Row> | undefined;
@@ -32,6 +43,7 @@ function fakeSession(rows: Map<string, Row>, opts: { failWrites?: boolean } = {}
           kind: content.kind ?? existing?.kind ?? "router",
           state: content.state ?? existing?.state ?? ({} as WorkflowRunState),
           status: content.status ?? existing?.status ?? "running",
+          terminal_alerted_at: existing?.terminal_alerted_at,
           created_at: existing?.created_at ?? (content.created_at as Date) ?? new Date(),
           updated_at: (content.updated_at as Date) ?? new Date(),
         });
@@ -203,6 +215,52 @@ describe("SurrealWorkflowsStorage（绑定调用者 surrealSession）", () => {
     await storage.persistWorkflowSnapshot({ workflowName: "router", runId: "run-4", snapshot: snapshot("run-4") });
     await storage.deleteWorkflowRunById({ workflowName: "router", runId: "run-4" });
     await expect(storage.loadWorkflowSnapshot({ workflowName: "router", runId: "run-4" })).resolves.toBeNull();
+  });
+
+
+  test("failed/cancelled 终态只在同一 run 首次触发告警回调", async () => {
+    const events: Array<{ workspace: string; workflowName: string; runId: string; status: string }> = [];
+    const alerting = new SurrealWorkflowsStorage(
+      () => ({ db: session as never, subject: "user:test" }),
+      { onTerminalRun: (event) => { events.push(event); } },
+    );
+
+    await alerting.persistWorkflowSnapshot({ workflowName: "router", runId: "run-alert", snapshot: snapshot("run-alert", "failed") });
+    await alerting.persistWorkflowSnapshot({ workflowName: "router", runId: "run-alert", snapshot: snapshot("run-alert", "failed") });
+    await alerting.persistWorkflowSnapshot({ workflowName: "router", runId: "run-alert", snapshot: snapshot("run-alert", "canceled" as never) });
+
+    expect(events).toEqual([{ workspace: "ws_test", workflowName: "router", runId: "run-alert", status: "failed" }]);
+    expect(rows.get("run-alert")?.terminal_alerted_at).toBeInstanceOf(Date);
+  });
+
+  test("running/suspended/success 不触发终态告警；cancelled 触发且事件不带 snapshot 用户内容", async () => {
+    const events: Array<{ workspace: string; workflowName: string; runId: string; status: string }> = [];
+    const alerting = new SurrealWorkflowsStorage(
+      () => ({ db: session as never, subject: "user:test" }),
+      { onTerminalRun: (event) => { events.push(event); } },
+    );
+
+    await alerting.persistWorkflowSnapshot({ workflowName: "router", runId: "run-nonterminal", snapshot: snapshot("run-nonterminal", "running" as never) });
+    await alerting.persistWorkflowSnapshot({ workflowName: "router", runId: "run-suspended", snapshot: snapshot("run-suspended", "suspended") });
+    await alerting.persistWorkflowSnapshot({ workflowName: "router", runId: "run-success", snapshot: snapshot("run-success", "success" as never) });
+    await alerting.persistWorkflowSnapshot({ workflowName: "router", runId: "run-cancelled", snapshot: snapshot("run-cancelled", "cancelled" as never) });
+
+    expect(events).toEqual([{ workspace: "ws_test", workflowName: "router", runId: "run-cancelled", status: "cancelled" }]);
+    expect(JSON.stringify(events)).not.toContain("打开巡检工作簿");
+    expect(JSON.stringify(events)).not.toContain("user:test");
+  });
+
+  test("告警回调失败不影响 workflow_run 终态持久化", async () => {
+    const alerting = new SurrealWorkflowsStorage(
+      () => ({ db: session as never, subject: "user:test" }),
+      { onTerminalRun: () => { throw new Error("alert backend down"); } },
+    );
+
+    await expect(alerting.persistWorkflowSnapshot({
+      workflowName: "router", runId: "run-alert-failure", snapshot: snapshot("run-alert-failure", "failed"),
+    })).resolves.toBeUndefined();
+    expect(rows.get("run-alert-failure")?.status).toBe("failed");
+    expect(rows.get("run-alert-failure")?.terminal_alerted_at).toBeInstanceOf(Date);
   });
 
   test("写入失败会抛到 workflow 引擎层，错误包含 workflowName/runId 便于 RunBus 暴露", async () => {

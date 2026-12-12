@@ -45,6 +45,8 @@ import { setExecutionContext } from "../../ai/mastra/execution-context";
 import { RequestContext } from "@mastra/core/request-context";
 import type { Surreal } from "surrealdb";
 import { callerRunDiagnostics, sessionForPhase } from "./caller-session";
+import { sendCompanyOpsAlert } from "../ops-alert/ops-alert";
+import { buildWorkflowRunTerminalAlert } from "./run-terminal-alert";
 import { AiRunCancelledError, firstAbortOf } from "./run-diagnostics";
 import type { DecisionCaller } from "../../ai/decision/model";
 import type { ChatRunner, ChatResumer } from "./chat-service";
@@ -211,7 +213,12 @@ const defaultBuildLlmCaller: NonNullable<CreateMastraRunnerOptions["buildLlmCall
 const defaultBuildMastra: NonNullable<CreateMastraRunnerOptions["buildMastra"]> = (session, subject, assertWritable) =>
   // PG-1：workflow/Mastra 存储读写记 persist 阶段——取消后仍允许派发
   // （被取消 run 的终态快照必须能落库），业务 query 则在取消后拒绝派发。
-  initMastraForCurrentUser(() => ({ db: sessionForPhase(session, "persist"), subject }), { assertWritable });
+  initMastraForCurrentUser(() => ({ db: sessionForPhase(session, "persist"), subject }), {
+    assertWritable,
+    onTerminalRun: async (event) => {
+      await sendCompanyOpsAlert(buildWorkflowRunTerminalAlert(event));
+    },
+  });
 
 /**
  * 默认 resume 实现：用 storage 校验 runId 是否已 suspended，然后 run.resume({ resumeData, requestContext })。
