@@ -11,7 +11,7 @@
 | `test_kit_status` | `email`。开通慢于同步窗时轮询；完成后登记测试主体并一次性收取激活链接。受自动清理的开通失败或中断时，清理完成后返回 failed，该邮箱作废。 |
 | `test_kit_list` | 只列本 agent 开的测试账号与开通中的邮箱；顺带补登记已完成但未轮询的开通。 |
 | `test_kit_add_member` | `workspaceSlug`、`email`、可选 `isAdmin`/`displayName`。被加者必须是本 agent 开的未到期测试账号；workspace 必须由本 agent 开的账号（可加管理员）或运营登记的测试账号（只能加普通成员）拥有，其他 agent 的账号不能碰。首次登录按邮箱绑定。 |
-| `test_kit_purge` | `subject`、`confirm="purge <subject>"`。立即清理本 agent 开的测试账号：整库删除它自己拥有的 workspace；它加入的别人的 workspace 摘成员索引，并把库内它的 user 行标记 disabled_at（行保留作审计，成员计数不再含幽灵）。重复 purge（alreadyPurged 幂等路径）会按 workspace 表全量枚举库补扫遗留幽灵行（老账号首次 purge 时成员关系已不可考），返回 `userRowsScrubbed` 计数——0 即无残留的实证。到期也会被 reaper 自动清理。成功返回 `{subject, workspacesPurged, workspacesSkipped}`；对已清理过的账号重复调用返回 `{subject, alreadyPurged:true, ...}` 幂等结果。已清理的账号不再出现在 test_kit_list 里；要确认某个邮箱是否已清理，用 test_kit_status，返回 code=purged 表示已清理且该邮箱作废不可复用。 |
+| `test_kit_purge` | `subject`、`confirm="purge <subject>"`；受保护夹具还需显式 `force=true`。立即清理本 agent 开的测试账号：整库删除它自己拥有的 workspace；它加入的别人的 workspace 摘成员索引，并把库内它的 user 行标记 disabled_at（行保留作审计，成员计数不再含幽灵）。重复 purge（alreadyPurged 幂等路径）会按 workspace 表全量枚举库补扫遗留幽灵行（老账号首次 purge 时成员关系已不可考），返回 `userRowsScrubbed` 计数——0 即无残留的实证。到期后 reaper 只发人工清理告警，不做破坏性清理。成功返回 `{subject, workspacesPurged, workspacesSkipped}`；对已清理过的账号重复调用返回 `{subject, alreadyPurged:true, ...}` 幂等结果。已清理的账号不再出现在 test_kit_list 里；要确认某个邮箱是否已清理，用 test_kit_status，返回 code=purged 表示已清理且该邮箱作废不可复用。 |
 
 激活：在浏览器打开激活链接自行设置密码（建议存进 agent 自己的密码库）。任何接口都不收发明文密码。
 
@@ -28,6 +28,15 @@
 - 一个邮箱只属于先开通它的 agent；其他 agent 用同一邮箱一律 `not_owned`。
 - 套餐固定 trial，额度固定 100，有效期固定 30 天；不能登记、清理他人主体，不能操作非测试 workspace。
 - 能力 `test.provision` 只经 `PLATFORM_OPERATOR_TEST_AGENTS` 授给 kind=agent 主体；写进 `PLATFORM_OPERATOR_CAPABILITIES` 会让启动 seed 失败。已登记为 human 的 subject 不能被改成测试 agent。
+
+## 受保护夹具
+
+长效合成监控等夹具可列入 `TEST_KIT_PROTECTED_EMAILS`（生产用 GitHub secret `ORIGIN_ENV_TEST_KIT_PROTECTED_EMAILS`，逗号分隔、忽略大小写）。语义：
+
+- `test_kit_purge`、运营 test-subject DELETE、失败开通自动清理和到期扫描都跳过或拒绝这些邮箱对应的测试主体；只有人工在 `test_kit_purge` 显式传 `force=true`（或运营 DELETE 显式加 `force=true`）才允许销毁。
+- 服务端每小时按这些邮箱解析登记主体并自动续期：距到期不足 15 天即顺延 30 天，失败只写 company/main `ops_alert`。
+- synth 工作流每轮开始前的到期探针仍是独立兜底：若剩余不足 7 天，会经 origin 窄化 helper `sck-test-subject-expiry --renew` 再续 30 天；helper 只允许续期保护名单中的邮箱，巡检进程仍不接触数据库凭据。
+- 保护名单只应放长效夹具，不放一次性测试账号；更换夹具时先开新夹具，再显式 force 清理旧夹具。
 
 ## 给一个 agent 开通
 

@@ -189,7 +189,7 @@
 </script>
 
 <Dialog.Root bind:open onOpenChange={handleOpenChange}>
-  <Dialog.Content lang={localeTag($editorCatalog.language)} class="field-modal">
+  <Dialog.Content closeLabel={copy.close} lang={localeTag($editorCatalog.language)} class="field-modal">
     {#if fieldDraft}
       {@const FieldTypeIcon = getFieldTypeMeta(fieldDraft.fieldType).icon}
       <Dialog.Header>

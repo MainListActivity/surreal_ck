@@ -14,7 +14,7 @@
 //   - 明确执行失败的测试开通由 reaper 自动清理；中断行不续跑，继续沿用「收养」：
 //     有 idp_user_id 就把该用户登记为测试主体（到期锚定行 created_at + 30 天），交给 reaper 清掉
 //     它留下的 workspace 等产物；邮箱作废。没有 idp_user_id 说明还没建出用户，无产物可清。
-//   - 清理（手动或到期 reaper）给开通行打 test_kit_purged_at，对账不再登记回来。
+//   - 清理（手动 purge 或失败开通自动 reaper）给开通行打 test_kit_purged_at，对账不再登记回来。
 
 import { DateTime, StringRecordId } from "surrealdb";
 import { createOpsInvitationSchema, type CreateOpsInvitation } from "@surreal-ck/shared";
@@ -31,6 +31,7 @@ import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-ret
 import { dateTimeTimestamp } from "../db/surreal-values";
 import { DEFAULT_TEST_SUBJECT_QUOTA_PLAN_REVISION } from "../env";
 import { INVITE_PROVISIONING_CONFLICT, INVITE_PROVISIONING_REPAIR, PROVISIONING_REPAIR_MESSAGE } from "../workspaces/provisioning-conflict";
+import { isProtectedFixtureEmail, normalizeProtectedEmails } from "./protected-fixtures";
 
 export class TestKitError extends Error {
   constructor(readonly code: string, message: string, readonly retryable = false) {
@@ -58,6 +59,8 @@ export type TestKitDeps = Readonly<{
   /** 整串匹配、忽略大小写；未配置 = 自助开通关闭。 */
   emailPattern?: string;
   maxActive?: number;
+  /** 受保护夹具邮箱（忽略大小写）；purge 默认拒绝，显式 force=true 才允许。 */
+  protectedEmails?: readonly string[];
   quotaPlanRevisionId?: string;
   now?: () => Date;
 }>;
@@ -123,10 +126,12 @@ export class TestKitService {
   private readonly now: () => Date;
   private readonly maxActive: number;
   private readonly emailRe: RegExp | null;
+  private readonly protectedEmails: ReadonlySet<string>;
 
   constructor(private readonly deps: TestKitDeps) {
     this.now = deps.now ?? (() => new Date());
     this.maxActive = deps.maxActive ?? 10;
+    this.protectedEmails = normalizeProtectedEmails(deps.protectedEmails);
     let re: RegExp | null = null;
     if (deps.emailPattern) {
       try { re = new RegExp(`^(?:${deps.emailPattern})$`, "iu"); } catch { re = null; }
@@ -154,6 +159,7 @@ export class TestKitService {
       plan: "trial",
       aiAllowance: TEST_KIT_AI_AMOUNT,
       origin: TestKitService.originFor(actor.subject),
+      protectedFixtures: this.protectedEmails.size,
       note: "每个测试账号用一个新别名；若开通返回可重试的事务冲突，请用原请求重试。",
     };
   }
@@ -397,7 +403,15 @@ export class TestKitService {
     if (row.origin !== TestKitService.originFor(actor.subject)) {
       throw new TestKitError("not_owned", "只能清理本 agent 经 test_kit_provision 开通的测试账号");
     }
-    const deps = await this.deps.reaperDeps();
+    const force = args.force === true;
+    if (!force && isProtectedFixtureEmail(row.email, this.protectedEmails)) {
+      throw new TestKitError("protected_fixture", "该主体属于受保护夹具；如确需销毁，必须在 confirm 之外显式传 force=true");
+    }
+    const deps = {
+      ...await this.deps.reaperDeps(),
+      protectedEmails: [...this.protectedEmails],
+      allowProtectedPurge: force,
+    };
     // 持久「清理中」标记（老板终裁 2026-12-11）：purge 的第一步就打 purge_in_progress——
     // 不自动过期、失败保留、重试幂等；续期事务见到即拒。老板裁决：清理一旦开始只能
     // 继续直到完成，没有中止动作，卡住就重调本方法（幂等）。purge 成功会删除主体行，
@@ -459,7 +473,7 @@ export class TestKitService {
         throw error;
       }
       // 主体行删除即终结——purge_in_progress 标记随行消亡。
-      return { subject, workspacesPurged, workspacesSkipped, idpDisabled, userRowsScrubbed };
+      return { subject, workspacesPurged, workspacesSkipped, idpDisabled, userRowsScrubbed, ...(force ? { protectedForced: true } : {}) };
     }
   }
 

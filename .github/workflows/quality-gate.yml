@@ -163,6 +163,7 @@ jobs:
           python3 scripts/deploy/delivery-state-backup.test.py
           python3 -B scripts/deploy/meeting-evidence-backup.test.py
           python3 scripts/deploy/ops-alert/sck-ops-alert.test.py
+          python3 -B scripts/deploy/synth-monitor/sck-test-subject-expiry.test.py
           python3 scripts/deploy/gap-alert/evaluate_run_test.py
           python3 -m unittest discover -s scripts/deploy/backup-window -p "*_test.py" -v
           # TiKV 自检要求 fd 上限 ≥ 123880；runner 硬上限 65536 不可提权，

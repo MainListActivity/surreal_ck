@@ -54,6 +54,30 @@ describe("test kit gates", () => {
     expect(touched).toEqual([]);
   });
 
+  test("protected fixture purge is refused before any cleanup dependency is touched", async () => {
+    const db = {
+      async query(sql: string) {
+        if (sql.includes("FROM ops_invitation")) return [[]];
+        if (sql.includes("FROM test_subject WHERE subject")) {
+          return [[{
+            id: "test_subject:sub-protected",
+            subject: "sub-protected",
+            email: "qa-synth-monitor@qa.maplayer.top",
+            expires_at: "2027-01-01T00:00:00Z",
+            origin: "test-kit:agent-arch",
+          }]];
+        }
+        return [[]];
+      },
+    };
+    const kit = service({
+      getSystemDb: async () => db,
+      protectedEmails: ["QA-Synth-Monitor@QA.MapLayer.Top"],
+    });
+    expect(await code(kit.purge(AGENT, { subject: "sub-protected", confirm: "purge sub-protected" }))).toBe("protected_fixture");
+    expect(touched).toEqual([]);
+  });
+
   test("rules report the enforced limits", () => {
     expect(service({ maxActive: 3 }).rules(AGENT)).toMatchObject({ enabled: true, maxActive: 3, ttlDays: 30, plan: "trial", aiAllowance: 100, origin: "test-kit:agent-arch" });
     expect(service({ emailPattern: undefined }).rules(AGENT).enabled).toBe(false);

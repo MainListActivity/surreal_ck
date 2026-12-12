@@ -104,7 +104,13 @@ export async function createDashboardPage(
     ...(input.description ? { description: input.description } : {}),
   };
   try {
-    const record = await conn.createRecord("dashboard_page", data);
+    type Created = Record<string, unknown>;
+    const created = await conn.createRecord<Created | Created[]>("dashboard_page", data);
+    // Table creates can return a one-element result set. Never put a missing ID in the store.
+    const record = Array.isArray(created) ? created[0] : created;
+    if (record?.id == null || typeof record.title !== "string" || typeof record.slug !== "string") {
+      return { ok: false, code: "targetPageMissing", message: dashboardZh.failures.targetPageMissing };
+    }
     return { ok: true, page: toPage(record) };
   } catch (err) {
     return dashboardWriteFailure(err);

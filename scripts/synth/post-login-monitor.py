@@ -42,7 +42,8 @@ INCIDENT_KEY = "post-login-synth:monitor"
 DRILL_INCIDENT_KEY = "post-login-synth:drill"
 NOT_ENABLED_KEY = "post-login-synth:not-enabled"
 ACCOUNT_EXPIRY_KEY = "post-login-synth:account-expiry"
-ACCOUNT_EXPIRY_THRESHOLD_DAYS = 10  # 账号剩余不足该天数即告警（老板裁决：手动续期+巡检报警，不建 Devin 自动任务）
+ACCOUNT_EXPIRY_THRESHOLD_DAYS = 10  # 账号剩余不足该天数即告警
+ACCOUNT_RENEW_THRESHOLD_DAYS = 7  # 每轮开始前不足该天数即经 origin 窄化 helper 自动续期
 
 # origin 侧到期探针（ssh 单行命令）：调用主机窄化 helper sck-test-subject-expiry——
 # 凭据读取封装在 root 安装的 helper 内部，巡检进程与传输链路永不接触数据库凭据；
@@ -57,7 +58,7 @@ EXPIRY_PROBE_REASON_ENUM = frozenset({
     "bad-input", "env-unreadable", "env-missing", "query-failed", "bad-payload",
     "no-record", "multiple-records", "bad-date", "not-unique",
     "email-charset-rejected", "ssh-error", "helper-exit-nonzero",
-    "empty-probe-output", "bad-probe-json",
+    "empty-probe-output", "bad-probe-json", "not-protected", "renew-failed", "renew-blocked",
 })
 
 
@@ -512,6 +513,42 @@ def probe_account_expiry(email: str) -> tuple[str | None, str | None]:
     return expires, None
 
 
+def renew_account_expiry(email: str) -> tuple[str | None, str | None]:
+    """经 SSH 调 origin 窄化 helper 续期受保护夹具。返回 (expires_at_iso, error)。"""
+    import re as _re
+    if not _re.fullmatch(r"[A-Za-z0-9@._+\-]+", email):
+        return None, "email-charset-rejected"
+    try:
+        completed = subprocess.run(
+            [
+                "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20",
+                "origin", "sudo", "-n", EXPIRY_HELPER_PATH, "--renew", email,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=70,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None, "ssh-error"
+    if completed.returncode != 0:
+        return None, "helper-exit-nonzero"
+    line = (completed.stdout or "").strip().splitlines()
+    if not line:
+        return None, "empty-probe-output"
+    try:
+        payload = json.loads(line[-1])
+    except json.JSONDecodeError:
+        return None, "bad-probe-json"
+    if payload.get("status") != "renewed":
+        reason = payload.get("reason") if isinstance(payload.get("reason"), str) else "not-unique"
+        return None, enum_reason(reason)
+    expires = payload.get("expires_at")
+    if not isinstance(expires, str) or not expires:
+        return None, "bad-date"
+    return expires, None
+
+
 def check_account_expiry(state: dict) -> None:
     """账号到期预警：剩余不足阈值写 ops_alert（独立 key），续期顺延后发恢复并重置。
     失败只警告不阻断监控主流程——读不到到期时间不等于账号没问题，但也不该误报。"""
@@ -569,7 +606,21 @@ def check_account_expiry(state: dict) -> None:
                 print(f"::warning::探针恢复通知投递失败（状态保留，下轮重试）：{type(send_error).__name__}")
         save_state(state)
     remaining_days = (expiry_dt - dt.datetime.now(dt.timezone.utc)).total_seconds() / 86400
-    print(f"[synth] 监控账号到期 {expires_at}（剩余 {remaining_days:.1f} 天）")
+    if remaining_days < ACCOUNT_RENEW_THRESHOLD_DAYS:
+        renewed_expires, renew_error = renew_account_expiry(email)
+        if renewed_expires:
+            try:
+                renewed_dt = dt.datetime.fromisoformat(renewed_expires.replace("Z", "+00:00"))
+                expires_at = renewed_expires
+                expiry_dt = renewed_dt
+                remaining_days = (expiry_dt - dt.datetime.now(dt.timezone.utc)).total_seconds() / 86400
+                print(f"[synth] 监控账号已自动续期到 {expires_at}（剩余 {remaining_days:.1f} 天）")
+            except ValueError:
+                print("::warning::监控账号自动续期返回坏日期；按原到期时间告警")
+        else:
+            print(f"::warning::监控账号自动续期失败（{enum_reason(renew_error or 'renew-failed')}）；按原到期时间告警")
+    else:
+        print(f"[synth] 监控账号到期 {expires_at}（剩余 {remaining_days:.1f} 天）")
     alerted_for = state.get("accountExpiryAlertedFor")
     if remaining_days < ACCOUNT_EXPIRY_THRESHOLD_DAYS:
         if alerted_for == expires_at:
@@ -584,7 +635,7 @@ def check_account_expiry(state: dict) -> None:
             "expiresAt": expires_at,
             "remainingDays": round(remaining_days, 1),
             "thresholdDays": ACCOUNT_EXPIRY_THRESHOLD_DAYS,
-            "action": "用 ck-test-kit test_kit_renew 续期 subject（30 天/次，可反复）",
+            "action": "检查受保护夹具配置与 origin helper；必要时用 ck-test-kit test_kit_renew 手动续期",
         })
         try:
             send_alert(alert)

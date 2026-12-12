@@ -18,6 +18,7 @@ import { createPlatformSecretStore } from "../platform/secret-store";
 import type { WorkspaceCreator } from "../workspaces/create-workspace";
 import { env } from "../env";
 import { toSurrealNone, dateTimeTimestamp } from "../db/surreal-values";
+import { isProtectedFixtureEmail, normalizeProtectedEmails } from "../test-kit/protected-fixtures";
 
 const CONTENT_CAPABILITIES = [
   "content.read",
@@ -58,9 +59,11 @@ export function createOpsTestSubjectsRoutes(input: Readonly<{
   const getSystemDb = input.getSystemDb ?? (() => getRootDatabaseSession("_system"));
   const now = input.now ?? (() => new Date());
 
-  const reaperDeps = async (): Promise<TestSubjectReaperDeps> => ({
+  const reaperDeps = async (allowProtectedPurge = false): Promise<TestSubjectReaperDeps> => ({
     systemDb: await getSystemDb(),
     dropDatabase: input.dropDatabase ?? removeRootWorkspaceDatabase,
+    protectedEmails: env.TEST_KIT_PROTECTED_EMAILS,
+    allowProtectedPurge,
     disableIdpUser: createIdpDisableUser(createIdpAdminClientFromEnv({
       secretStore: createPlatformSecretStore(env.PLATFORM_SECRET_KEY),
     })),
@@ -192,7 +195,12 @@ export function createOpsTestSubjectsRoutes(input: Readonly<{
     .delete("/api/ops/test-subjects/:subject", requireOperator(), async (c) => {
       const subject = c.req.param("subject").trim();
       const db = await getSystemDb();
-      const deps = await reaperDeps();
+      const force = c.req.query("force") === "true";
+      const storedSubject = await findTestSubject(db, subject);
+      if (!force && isProtectedFixtureEmail(storedSubject?.email, normalizeProtectedEmails(env.TEST_KIT_PROTECTED_EMAILS))) {
+        throw new HttpError(409, "test-subject-protected-fixture", "该主体属于受保护夹具；如确需销毁，必须显式加 force=true");
+      }
+      const deps = await reaperDeps(force);
 
       const workspaces = rows(await db.query(
         `SELECT VALUE workspace FROM user_workspace_index WHERE subject = $subject;`,

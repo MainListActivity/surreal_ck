@@ -3,6 +3,7 @@ import type { MiddlewareHandler } from "hono";
 import type { AppBindings } from "../hono-types";
 import { createOpsTestSubjectsRoutes } from "./ops-test-subjects";
 import type { Queryable } from "../test-subjects/store";
+import { env, overrideEnv } from "../env";
 
 function allowAs(subject = "op-user-1"): () => MiddlewareHandler<AppBindings> {
   return () => async (c, next) => {
@@ -210,6 +211,40 @@ describe("DELETE /api/ops/test-subjects/:subject", () => {
     expect(body.workspacesSkipped).toBe(1);
     expect(dropped).toEqual([]);
   });
+  test("受保护夹具默认 409，显式 force=true 才删除", async () => {
+    const previous = env.TEST_KIT_PROTECTED_EMAILS;
+    overrideEnv({ TEST_KIT_PROTECTED_EMAILS: ["qa-synth-monitor@qa.maplayer.top"] });
+    try {
+      const fixture = () => fakeDb([
+        { sql: "FROM test_subject WHERE subject", rows: [{ subject: "s-protected", email: "qa-synth-monitor@qa.maplayer.top", expires_at: FUTURE, origin: "test-kit:agent-1" }] },
+      ]);
+      const blockedFixture = fixture();
+      const blockedDropped: string[] = [];
+      const blockedApp = createOpsTestSubjectsRoutes({
+        requireOperator: allowAs(),
+        getSystemDb: async () => blockedFixture.db,
+        dropDatabase: async (name) => { blockedDropped.push(name); },
+      });
+      const blocked = await blockedApp.request("/api/ops/test-subjects/s-protected", { method: "DELETE" });
+      expect(blocked.status).toBe(409);
+      expect((await blocked.json()).error).toBe("test-subject-protected-fixture");
+      expect(blockedDropped).toEqual([]);
+      expect(blockedFixture.writes).toEqual([]);
+
+      const forcedFixture = fixture();
+      const forcedApp = createOpsTestSubjectsRoutes({
+        requireOperator: allowAs(),
+        getSystemDb: async () => forcedFixture.db,
+        dropDatabase: async () => {},
+      });
+      const forced = await forcedApp.request("/api/ops/test-subjects/s-protected?force=true", { method: "DELETE" });
+      expect(forced.status).toBe(200);
+      expect(forcedFixture.writes.some((w) => w.sql.includes("DELETE test_subject"))).toBe(true);
+    } finally {
+      overrideEnv({ TEST_KIT_PROTECTED_EMAILS: previous });
+    }
+  });
+
 });
 
 

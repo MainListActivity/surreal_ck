@@ -57,7 +57,7 @@ export function scanWorkflow(file: string, source = readFileSync(new URL(file, r
       const f = node as Record<string, unknown>;
       if (f.type === "Attribute") {
         if (
-          !/^(ariaLabel|aria-label|aria-description|aria-valuetext|title|placeholder|alt|label|description|hint|caption|emptyText|emptyLabel|buttonLabel|tooltip|message|prompt|text)$/u.test(
+          !/^(closeLabel|ariaLabel|aria-label|aria-description|aria-valuetext|title|placeholder|alt|label|description|hint|caption|emptyText|emptyLabel|buttonLabel|tooltip|message|prompt|text)$/u.test(
             String(f.name),
           )
         )

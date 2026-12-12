@@ -202,7 +202,7 @@ function buildServer(
         (testKitOnly ? "" : "平台内容维护工具。先 get_data_contract，提交后先 inspect_batch，再由人工审阅结果决定 publish_batch。")
         + "测试物料（需 test.provision）：先 test_kit_rules 看规则，test_kit_provision 开新测试账号并拿一次性激活链接（浏览器打开设密码），"
         + "processing 时用同一 email 调 test_kit_status；test_kit_add_member 把测试账号加进测试 workspace；"
-        + "test_kit_list 查自己开的账号，用完 test_kit_purge 清理（30 天也会自动清理）。",
+        + "test_kit_list 查自己开的账号，用完 test_kit_purge 清理；到期会告警要求人工 purge，受保护夹具必须显式 force=true 才能清理。",
     },
   );
 
@@ -558,7 +558,7 @@ function buildServer(
       "入参 subject。把本 agent 开的测试账号（含其名下测试 workspace）到期时间顺延 30 天；到期前可反复续期——合成监控等长效主体用它避免被 30 天回收。",
       (args) => testKitService.renew(operator, args));
     testKitTool("test_kit_purge", "立即清理测试账号",
-      "不可逆：删除本 agent 开的测试账号的登记与成员索引，并整库删除它自己拥有的 workspace（它加入的别人的 workspace 保留）。入参 subject 与 confirm=\"purge <subject>\"。成功返回 {subject, workspacesPurged, workspacesSkipped}；对已清理过的账号重复调用返回 {subject, alreadyPurged:true, ...}，是幂等结果不是报错。purge 开始前会打持久「清理中」标记（续期见到即拒）；中途失败的重试就是「继续清理」——直接重调本工具即可，幂等无副作用。",
+      "不可逆：删除本 agent 开的测试账号的登记与成员索引，并整库删除它自己拥有的 workspace（它加入的别人的 workspace 保留）。入参 subject 与 confirm=\"purge <subject>\"。受保护夹具默认拒绝；确需销毁时必须额外显式传 force=true。成功返回 {subject, workspacesPurged, workspacesSkipped}；对已清理过的账号重复调用返回 {subject, alreadyPurged:true, ...}，是幂等结果不是报错。purge 开始前会打持久「清理中」标记（续期见到即拒）；中途失败的重试就是「继续清理」——直接重调本工具即可，幂等无副作用。",
       (args) => testKitService.purge(operator, args));
   }
 }

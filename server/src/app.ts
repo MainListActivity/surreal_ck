@@ -692,10 +692,12 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
           cancelIdpProvision: createIdpProvisionCancellation(idpAdminSource),
           disableIdpUser: createIdpDisableUser(idpAdminSource),
           workspaceDb: async (dbName) => await getRootDatabaseSession(dbName),
+          protectedEmails: env.TEST_KIT_PROTECTED_EMAILS,
           now: () => new Date(),
         }),
         emailPattern: env.TEST_KIT_EMAIL_PATTERN,
         maxActive: env.TEST_KIT_MAX_ACTIVE,
+        protectedEmails: env.TEST_KIT_PROTECTED_EMAILS,
         quotaPlanRevisionId: env.TEST_SUBJECT_QUOTA_PLAN_REVISION,
       }),
     }))

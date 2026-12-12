@@ -209,6 +209,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
                 secretStore: createPlatformSecretStore(env.PLATFORM_SECRET_KEY),
               })),
               cancelIdpProvision,
+              protectedEmails: env.TEST_KIT_PROTECTED_EMAILS,
             });
           } catch (cause) {
             console.error("[test-subject-reaper] sweep failed; retry next tick", {
@@ -223,11 +224,11 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
           cleaning = true;
           try { await tick(runFailedTestKitInvitationReaper); } finally { cleaning = false; }
         };
-        // 登记监控主体确定性续期（老板裁决：服务端续期，不依赖任何人或 AI）——
+        // 登记监控主体与受保护夹具确定性续期（服务端续期，不依赖任何人或 AI）——
         // 距到期不足 15 天自动续 30 天，失败走公司 ops_alert。每小时一轮。
         const monitorSubjects = env.TEST_KIT_MONITOR_SUBJECTS ?? [];
         const renewTick = async () => {
-          if (monitorSubjects.length === 0) return;
+          if (monitorSubjects.length === 0 && (env.TEST_KIT_PROTECTED_EMAILS ?? []).length === 0) return;
           try {
             await runMonitorSubjectRenewal({
               systemDb: {
@@ -236,6 +237,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
                 },
               },
               subjects: monitorSubjects,
+              protectedEmails: env.TEST_KIT_PROTECTED_EMAILS,
             });
           } catch (cause) {
             console.error("[monitor-renewal] tick failed; retry next tick", {

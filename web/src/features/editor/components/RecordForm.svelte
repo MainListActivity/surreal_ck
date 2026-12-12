@@ -1,6 +1,6 @@
 <script lang="ts">
   import { editorCatalog } from "../../../lib/i18n/editor";
-  import { summarizeGridField } from "@surreal-ck/shared/field-schema";
+  import { fieldHints, fieldIssue } from "../../../lib/i18n/field-feedback";
   import { SelectMenu } from "$lib/components/ui/select/index.js";
   import RecordPicker from "../../../components/RecordPicker.svelte";
   import type { GridColumnDef, RecordIdString } from "@surreal-ck/shared/dto";
@@ -62,7 +62,7 @@
 
 <div class:form-grid={!dense} class:form-stack={dense}>
   {#each columns as col}
-    {@const hints = summarizeGridField(col)}
+    {@const hints = fieldHints(col, copy)}
     <label class="field" class:span-all={!dense && isLongText(col)}>
       <span class="field-label">
         <span>
@@ -158,7 +158,7 @@
       {#if hints.length || errors[col.key]}
         <small class:error={Boolean(errors[col.key])}>
           {#if errors[col.key]}
-            {errors[col.key]}
+            {fieldIssue(errors[col.key], copy)}
           {:else}
             {hints.join(" / ")}
           {/if}
