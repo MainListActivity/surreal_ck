@@ -49,10 +49,9 @@ function fail(message: string): never {
 async function signin(endpoint: string): Promise<Surreal> {
   const db = createServerSurreal();
   await db.connect(`${endpoint}/rpc`, {
-    namespace: "main",
     authentication: { username: "root", password: "root" },
   });
-  await db.use({ database: "_system" });
+  await db.use({ namespace: "main", database: "_system" });
   return db;
 }
 

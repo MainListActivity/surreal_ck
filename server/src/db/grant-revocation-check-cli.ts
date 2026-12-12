@@ -23,13 +23,12 @@ const timeout = setTimeout(() => fail("timed out after 10s"), 10_000);
 const db = createServerSurreal();
 try {
   await db.connect(env.SURREAL_URL, {
-    namespace: env.SURREAL_NS,
-    database: "_system",
     authentication: {
       username: env.SURREAL_ROOT_USER,
       password: env.SURREAL_ROOT_PASS,
     },
   });
+  await db.use({ namespace: env.SURREAL_NS, database: "_system" });
   let count = 0;
   if (revocationTableDefined(await db.query("INFO FOR DB;"))) {
     count = parseRevocationCount(

@@ -33,7 +33,7 @@ describe("browser authorized content search", () => {
       exchange: async () => lease, workspaceDb: () => "ws_a", nowSeconds: () => 1_000_000,
       surrealUrl: "wss://example.invalid/rpc",
       connect: () => ({
-        async connect(_url, scope) { calls.push(`connect:${scope.database}`); },
+        async connect(_url, scope) { calls.push(scope.database === undefined && scope.namespace === undefined ? "connect:no-preauth-scope" : "connect:unexpected-scope"); },
         async authenticate(token) { calls.push(`auth:${token}`); },
         query(sql, bindings) {
           calls.push(sql.includes("count()") ? "count" : `page:${String(bindings?.cursor ?? "first")}`);
@@ -56,7 +56,7 @@ describe("browser authorized content search", () => {
     expect(first.nextCursor).toBe("content_search_facet:19");
     expect(first.total).toBe(21);
     expect((await search.search(filters, first.nextCursor)).items).toHaveLength(1);
-    expect(calls).toContain("connect:platform_content");
+    expect(calls).toContain("connect:no-preauth-scope");
     expect(calls).toContain("auth:synthetic");
     await search.close();
     expect(calls.at(-1)).toBe("close");

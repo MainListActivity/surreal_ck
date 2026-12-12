@@ -84,8 +84,9 @@ function rowsFor(table: string): Row[] {
   return targetRows.get(table) ?? [];
 }
 
-function record(role: Role, database: string, kind: Call["kind"], extra: Partial<Call> = {}): void {
+function record(role: Role, database: string, kind: Call["kind"], extra: Partial<Call> = {}): number {
   calls.push({ role, database, kind, phase, ...extra });
+  return calls.length - 1;
 }
 
 /** 替身查询应答：schema 引导、marker、来源/目标表读取、v7 facet 回填共用同一套规则。 */
@@ -143,15 +144,23 @@ function installSurrealSpiesOnce(): void {
     const database = String(options?.database ?? "");
     scopes.set(this, { role: roleFor(database), database });
     const authentication = options?.authentication;
-    record(roleFor(database), database, "connect", {
+    const index = record(roleFor(database), database, "connect", {
       namespace: options?.namespace,
       authPresent: Boolean(authentication),
       authUsernameMatches: authentication?.username === env.SURREAL_ROOT_USER,
       authPasswordMatches: authentication?.password === env.SURREAL_ROOT_PASS,
     });
+    connectIndexes.set(this, index);
     return undefined as never;
   });
-  spyOn(Surreal.prototype, "use").mockImplementation(async function () {
+  spyOn(Surreal.prototype, "use").mockImplementation(async function (this: object, scope?: { namespace?: string; database?: string }) {
+    const database = String(scope?.database ?? "");
+    if (!database) return undefined as never;
+    scopes.set(this, { role: roleFor(database), database });
+    const index = connectIndexes.get(this);
+    if (index !== undefined) {
+      calls[index] = { ...calls[index], role: roleFor(database), database, namespace: scope?.namespace };
+    }
     return undefined as never;
   });
   spyOn(Surreal.prototype, "query").mockImplementation(async function (this: object, sql: string, params?: Record<string, unknown>) {
@@ -193,6 +202,7 @@ function installSurrealSpiesOnce(): void {
 }
 
 const scopes = new WeakMap<object, { role: Role; database: string }>();
+const connectIndexes = new WeakMap<object, number>();
 const originalSurrealMethods = new Map<string, unknown>();
 const spiesInstalled = { value: false };
 
@@ -513,7 +523,7 @@ function makeMutantFixture(): { dir: string; cli: (mutate: boolean) => string; m
       'const authentication = { username: "fixture-unapproved-principal", password: "fixture-wrong-auth" };',
     ]],
     // M10：省略 authentication
-    m10: [[", authentication,", ","]],
+    m10: [["{ authentication }", "{}"]],
     // M11：错误命名空间
     m11: [["namespace: env.SURREAL_NS", 'namespace: "fixture_wrong_namespace"']],
   };
