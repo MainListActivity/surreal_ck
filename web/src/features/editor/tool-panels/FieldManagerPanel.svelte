@@ -32,7 +32,9 @@
     menuKey = null;
   }
 
-  function editField(key: string) {
+  function editField(key: string, event: MouseEvent) {
+    const button = event.currentTarget;
+    if (button instanceof HTMLElement) button.closest(".row")?.querySelector<HTMLElement>(".more")?.focus();
     closeMenu();
     editorUi.openFieldEditor(key);
   }
@@ -144,7 +146,7 @@
 
         {#if menuKey === col.key}
           <div class="row-menu" role="menu" tabindex="-1" onmousedown={(event) => event.stopPropagation()}>
-            <button class="row-menu-item" role="menuitem" onclick={() => editField(col.key)}>
+            <button class="row-menu-item" role="menuitem" onclick={(event) => editField(col.key, event)}>
               {copy.edit}
             </button>
             <button

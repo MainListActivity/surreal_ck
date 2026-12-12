@@ -1,5 +1,6 @@
 import type { RecordIdString, ReferenceTargetPreview } from "@surreal-ck/shared/dto";
-import { getSurreal } from "./surreal";
+import { getSurreal, type SurrealConn } from "./surreal";
+import { previewVersions, watchReferenceTables } from "./reference-updates";
 import { isLikelyRecordId, resolveReferences } from "./reference-cache";
 
 /**
@@ -30,12 +31,15 @@ function createReferenceCache() {
   const state = $state<CacheState>({ entries: {}, displayKeys: {} });
   /** 节流：把短时间内的多次 ensure 合并成一个请求。 */
   let pendingIds = new Set<RecordIdString>();
+  let versions = previewVersions();
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
   async function flush() {
     flushTimer = null;
     if (pendingIds.size === 0) return;
     const batch = Array.from(pendingIds);
+    const generation = versions;
+    const current = versions.snapshot(batch);
     pendingIds = new Set();
 
     // 占位 null 表示「请求中」。
@@ -47,17 +51,19 @@ function createReferenceCache() {
 
     try {
       const items = await resolveReferences(getSurreal(), batch, state.displayKeys);
+      if (generation !== versions) return;
       const merged = { ...state.entries };
       for (const item of items) {
-        merged[item.id] = item;
+        if (current(item.id)) merged[item.id] = item;
       }
       // resolveReferences 已对查不到的 id 返回 missing 占位，这里直接合并即可。
       state.entries = merged;
     } catch {
       // 失败时把占位清除，下次还可重试。
+      if (generation !== versions) return;
       const cleared = { ...state.entries };
       for (const id of batch) {
-        if (cleared[id] === null) delete cleared[id];
+        if (current(id) && cleared[id] === null) delete cleared[id];
       }
       state.entries = cleared;
     }
@@ -82,6 +88,7 @@ function createReferenceCache() {
           let dropped = false;
           for (const key of Object.keys(invalidated)) {
             if (tableOf(key) === table) {
+              versions.bump(key);
               delete invalidated[key];
               dropped = true;
             }
@@ -95,13 +102,42 @@ function createReferenceCache() {
       added = true;
     }
     if (!added) return;
-    if (flushTimer) clearTimeout(flushTimer);
-    flushTimer = setTimeout(flush, 30);
+    flushTimer ??= setTimeout(flush, 30);
   }
 
   function get(id: RecordIdString | null | undefined): ReferenceTargetPreview | null | undefined {
     if (!id) return undefined;
     return state.entries[id];
+  }
+
+  function remember(item: ReferenceTargetPreview, displayKey?: string) {
+    ensure([item.id], displayKey);
+    pendingIds.delete(item.id);
+    versions.bump(item.id);
+    state.entries[item.id] = item;
+  }
+
+  function watch(conn: SurrealConn, tables: string[]) {
+    const generation = versions;
+    return watchReferenceTables(conn, tables, (table, changed) => {
+      if (generation !== versions) return;
+      const ids = changed ? [changed] : Object.keys(state.entries);
+      for (const id of ids) {
+        if (tableOf(id) !== table || state.entries[id] === undefined) continue;
+        versions.bump(id);
+        pendingIds.add(id);
+      }
+      if (pendingIds.size) flushTimer ??= setTimeout(flush, 30);
+    });
+  }
+
+  function reset() {
+    versions = previewVersions();
+    if (flushTimer) clearTimeout(flushTimer);
+    flushTimer = null;
+    pendingIds.clear();
+    state.entries = {};
+    state.displayKeys = {};
   }
 
   /** 上层修改了某条引用记录后调用，强制下次重新请求。 */
@@ -113,6 +149,7 @@ function createReferenceCache() {
   }
 
   return {
+    remember, watch, reset,
     ensure,
     get,
     invalidate,

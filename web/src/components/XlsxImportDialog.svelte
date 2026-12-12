@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { modalDialog } from "../lib/modal-dialog";
   import { editorCatalog } from "../lib/i18n/editor";
   import { localeTag } from "../lib/i18n/locale";
   import { FileSpreadsheet, X } from "@lucide/svelte";
@@ -241,7 +242,7 @@
 </script>
 
 <div class="overlay" role="presentation">
-  <div class="dialog" role="dialog" lang={localeTag($editorCatalog.language)} aria-modal="true" aria-labelledby="xlsx-import-title">
+  <div class="dialog" role="dialog" use:modalDialog={{ onescape: close }} lang={localeTag($editorCatalog.language)} aria-modal="true" aria-labelledby="xlsx-import-title">
     <header>
       <div class="title"><FileSpreadsheet size={20} /><div><h2 id="xlsx-import-title">{finished ? $editorCatalog.messages.xlsxImportComplete : $editorCatalog.messages.xlsxImport}</h2><p>{parsed.fileName}</p></div></div>
       <button class="icon" type="button" aria-label={$editorCatalog.messages.xlsxCloseWizard} onclick={close}><X size={18} /></button>

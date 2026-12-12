@@ -50,6 +50,8 @@
     {@const badge = badgeFor(action.id)}
     <button
       class="tool-btn"
+      data-editor-tool={action.id}
+      aria-expanded={editorUi.activeTool === action.id}
       class:active={editorUi.activeTool === action.id}
       class:applied={badge > 0}
       onclick={(event) => clickTool(action.id, event)}

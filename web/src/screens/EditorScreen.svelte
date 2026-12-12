@@ -21,6 +21,9 @@
   import { getView } from "../features/editor/registries/views";
   import { createEditorRouteController } from "../lib/editor-route-controller";
   import { editorPath, type Route } from "../lib/route";
+  import { referenceCache } from "../lib/reference-cache.svelte";
+  import { getSurreal } from "../lib/surreal";
+  import { toolPanelFocus } from "../features/editor/lib/tool-panel-focus";
   import { editorStore } from "../lib/editor-store.svelte";
 
   const copy = $derived($editorCatalog.messages);
@@ -90,6 +93,13 @@
     });
   });
 
+  $effect(() => {
+    const targets = editorStore.columns.flatMap(column =>
+      column.fieldType === "reference" && column.referenceTable ? [column.referenceTable] : [],
+    );
+    if (targets.length) return untrack(() => referenceCache.watch(getSurreal(), targets));
+  });
+
   function handleGlobalPointer(event: MouseEvent) {
     const target = event.target;
     if (
@@ -145,6 +155,7 @@
     {#if activeToolEntry}
       <div
         class="tool-overlay"
+        use:toolPanelFocus={activeToolEntry.id}
         class:has-panel={!!activeToolEntry.panel}
         role="presentation"
         style={toolOverlayStyle}

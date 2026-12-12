@@ -6,6 +6,7 @@
   import * as Popover from "$lib/components/ui/popover/index.js";
   import * as Command from "$lib/components/ui/command/index.js";
   import { getSurreal } from "../lib/surreal";
+  import { badgeLabel } from "../lib/reference-updates";
   import { referenceCache } from "../lib/reference-cache.svelte";
   import { searchReferenceCandidates } from "../lib/reference-cache";
   import type { RecordIdString, ReferenceTargetPreview } from "@surreal-ck/shared/dto";
@@ -52,7 +53,7 @@
     Array.isArray(value) ? value : value ? [value] : [],
   );
   const selectedPreviews = $derived(
-    selected.map((id) => referenceCache.get(id) ?? { id, table, primaryLabel: id, missing: false, preview: [] } satisfies ReferenceTargetPreview),
+    selected.map((id) => ({ id, preview: referenceCache.get(id) })),
   );
 
   let open = $state(untrack(() => openOnMount));
@@ -71,22 +72,27 @@
     untrack(() => referenceCache.ensure(ids, key));
   });
 
+  let searchVersion = 0;
   async function runSearch(q: string) {
+    const version = ++searchVersion;
     loading = true;
     try {
-      candidates = await searchReferenceCandidates(getSurreal(), table, {
+      const results = await searchReferenceCandidates(getSurreal(), table, {
         query: q,
         displayKey,
         limit: 30,
       });
+      if (version === searchVersion) candidates = results;
     } catch {
-      candidates = [];
+      if (version === searchVersion) candidates = [];
     } finally {
-      loading = false;
+      if (version === searchVersion) loading = false;
     }
   }
 
   function scheduleSearch() {
+    searchVersion++;
+    loading = true;
     if (searchTimer) clearTimeout(searchTimer);
     searchTimer = setTimeout(() => runSearch(query.trim()), 160);
   }
@@ -101,6 +107,7 @@
   }
 
   function toggleCandidate(item: ReferenceTargetPreview) {
+    referenceCache.remember(item, displayKey);
     if (multiple) {
       const has = selected.includes(item.id);
       const next = has ? selected.filter((id) => id !== item.id) : [...selected, item.id];
@@ -149,8 +156,8 @@
         <span class="badges">
           {#each selectedPreviews as item, idx (item.id)}
             {#if idx > 0}<span class="sep">,</span>{/if}
-            <span class="badge" class:missing={item.missing}>
-              {item.primaryLabel}
+            <span class="badge" class:missing={item.preview?.missing}>
+              {badgeLabel(item.preview, $editorCatalog.messages)}
               {#if !disabled}
                 <span
                   class="badge-x"

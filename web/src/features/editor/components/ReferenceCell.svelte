@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
+  import { editorCatalog } from "../../../lib/i18n/editor";
+  import { badgeLabel } from "../../../lib/reference-updates";
   import { mount, unmount } from "svelte";
   import { referenceCache } from "../../../lib/reference-cache.svelte";
   import { editorUi } from "../lib/editor-ui.svelte";
@@ -24,7 +26,8 @@
   } = $props();
 
   $effect(() => {
-    referenceCache.ensure(ids, displayKey);
+    const current = ids, key = displayKey;
+    untrack(() => referenceCache.ensure(current, key));
   });
 
   const previews = $derived(
@@ -98,7 +101,7 @@
       onmouseleave={onLeave}
       onclick={(e) => onClick(e, id)}
     >
-      {item?.primaryLabel ?? id}
+      {badgeLabel(item, $editorCatalog.messages)}
     </button>
   {/each}
 </span>

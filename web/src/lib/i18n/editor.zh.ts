@@ -417,6 +417,8 @@ export const editorZh = {
   noMatchingRecords: "无匹配记录",
   recordsSelectedPrefix: "已选",
   doneSelectingRecords: "完成",
+  deletedReferenceLabel: "已删除的记录",
+  unnamedReference: "未命名记录",
   loadingReference: "加载中…",
   deletedReference: "已删除的记录 ·",
   referenceSystem: "系统：",
