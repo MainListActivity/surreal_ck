@@ -218,7 +218,8 @@ test("ai-terminal-cancel: QA 工作区制造 canceled 终态并核验告警投�
     );
     console.log(`AI_TERMINAL_CANCEL_EVENT workspace=${database} runId=${runId}`);
 
-    const terminalDeadline = Date.now() + 90_000;
+    // 生产 LLM/tool 路径到达 write-confirm 可能需要两分钟；取消本身还要再等 30s 查询超时。
+    const terminalDeadline = Date.now() + 180_000;
     let terminal: WorkflowRunRow | undefined;
     while (Date.now() < terminalDeadline) {
       terminal = await readRun(db, runId);
@@ -226,6 +227,9 @@ test("ai-terminal-cancel: QA 工作区制造 canceled 终态并核验告警投�
       // 可见性窗口。验收的是终态后的告警认领，不是首次终态可见瞬间，因此等待两者同时成立。
       if (terminal && ["failed", "cancelled", "canceled"].includes(String(terminal.status)) && iso(terminal.terminal_alerted_at) && iso(terminal.terminal_alert_delivered_at)) break;
       await authedPage.waitForTimeout(1_000);
+    }
+    if (!["cancelled", "canceled"].includes(String(terminal?.status))) {
+      console.log(`AI_TERMINAL_CANCEL_INCONCLUSIVE runId=${runId} status=${String(terminal?.status)}`);
     }
     expect(["cancelled","canceled"], "fence 写入查询超时应触发 run.cancel 并落取消终态").toContain(String(terminal?.status));
     expect(iso(terminal?.terminal_alerted_at), "终态后 terminal_alerted_at 应被原子认领").not.toBeNull();
