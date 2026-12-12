@@ -102,6 +102,8 @@ test("ai-terminal-alert: QA 工作区制造 failed 终态并核验恰好一次�
   if (namespace !== "main" || !database) throw new Error("QA access token 缺少生产 workspace db 绑定");
 
   const db = new Surreal();
+  const fixtureSuffix = Date.now().toString(36);
+  const createdRows: unknown[] = [];
   let runId = "";
   try {
     await db.connect(surrealUrl, { reconnect: false });
@@ -131,16 +133,32 @@ test("ai-terminal-alert: QA 工作区制造 failed 终态并核验恰好一次�
       const columns = (Array.isArray(sheet.column_defs) ? sheet.column_defs : [])
         .map((item) => asRecord(item))
         .filter((item): item is Record<string, unknown> => Boolean(item));
-      const field = columns.find((column) => {
+      const editable = columns.filter((column) => {
         const key = typeof column.key === "string" ? column.key : "";
         const type = typeof column.field_type === "string" ? column.field_type : column.fieldType;
-        return key && !["id", "workspace", "created_by", "created_at", "updated_at"].includes(key) && type === "text";
+        return key && /^[a-z][a-z0-9_]{0,62}$/.test(key)
+          && !["id", "workspace", "created_by", "created_at", "updated_at"].includes(key)
+          && typeof type === "string" && !["reference", "unknown"].includes(type);
       });
+      const fieldTypeOf = (column: Record<string, unknown>) =>
+        typeof column.field_type === "string" ? column.field_type : column.fieldType;
+      const field = editable.find((column) => fieldTypeOf(column) === "text") ?? editable[0];
       if (!field) continue;
       const rows = await db.query<[Array<Record<string, unknown>>]>(`SELECT * FROM ${tableName} LIMIT 1;`);
-      const record = rows[0]?.[0];
-      if (!record?.id) continue;
+      let record: Record<string, unknown> | undefined = rows[0]?.[0];
       const fieldKey = String(field.key);
+      if (!record?.id) {
+        // QA 合成工作区常有表结构但无业务行。实体表为 SCHEMALESS，按列定义种一行
+        // 显式 QA 夹具，验后在 finally 删除；不使用真实用户数据。
+        const created = await db.query<[unknown]>(
+          `CREATE ONLY ${tableName} CONTENT $content RETURN AFTER;`,
+          { content: { [fieldKey]: `qa-terminal-${fixtureSuffix}` } },
+        );
+        const first = created[0];
+        record = (Array.isArray(first) ? first[0] : first) as Record<string, unknown> | undefined;
+        if (record?.id) createdRows.push(record.id);
+      }
+      if (!record?.id) continue;
       const visibleValues = Object.fromEntries(columns.slice(0, 8).flatMap((column) => {
         const key = typeof column.key === "string" ? column.key : "";
         return key && primitive(record[key]) ? [[key, record[key]]] : [];
@@ -160,7 +178,6 @@ test("ai-terminal-alert: QA 工作区制造 failed 终态并核验恰好一次�
     }
     if (!target) throw new Error("QA 工作区没有可用于 write-confirm suspend 的现有文本行");
 
-    const fixtureSuffix = Date.now().toString(36);
     const marker = `zz${fixtureSuffix}`;
     const start = await fetch(`${env.baseUrl}/api/chat`, {
       method: "POST",
@@ -252,6 +269,9 @@ test("ai-terminal-alert: QA 工作区制造 failed 终态并核验恰好一次�
     await writeFile(testInfo.outputPath("ai-terminal-alert-evidence.json"), `${JSON.stringify(evidence, null, 2)}\n`, "utf8");
     console.log(`AI_TERMINAL_ALERT workspace=${database} runId=${runId} status=${String(terminal?.status)} claimed=${iso(terminal?.terminal_alerted_at)}`);
   } finally {
+    for (const id of createdRows) {
+      await db.query("DELETE $id;", { id }).catch(() => undefined);
+    }
     await db.close().catch(() => undefined);
   }
 });
