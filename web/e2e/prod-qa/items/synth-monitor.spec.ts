@@ -172,6 +172,12 @@ test(`synth: 登录后写读删全链路（${LOCALE}）`, async ({ page }, testI
     gridShell.locator(`text=${marker}`).first(),
     `写入的标记值「${marker}」应在网格中可见`,
   ).toBeVisible({ timeout: 15_000 });
+  // 新行先以本地草稿渲染；「可见」不等于已持久化。刷新前必须等顶部
+  // 未保存草稿徽章消失，否则 reload 会 abort in-flight 保存并造成假失败。
+  await expect(
+    page.locator(".draft-hint"),
+    "刷新前应没有未保存草稿（顶部 draft-hint 消失）",
+  ).toHaveCount(0, { timeout: 20_000 });
   recordStep("writeVisible", writeStart, STEP_BUDGET_MS.writeVisible);
   await shot(page, testInfo, `02-row-written-${LOCALE}.png`);
 
