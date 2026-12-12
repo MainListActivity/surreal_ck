@@ -119,22 +119,23 @@ test("已登录冷启动在 App 分包返回前读取工作区，挂载后不重
   expect(lists).toBe(1);
 });
 
-test("工作区依赖在入口执行前预载，登录页不预载工作区客户端", async ({ page }) => {
+test("工作区依赖在入口执行和样式表返回前预载，登录页不预载工作区客户端", async ({ page }) => {
   await page.addInitScript(() => {
     sessionStorage.setItem("oidc.exp", String(Math.floor(Date.now() / 1000) + 3600));
   });
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
-  await page.route(entry, async (route) => {
+  await page.route(/\/assets\/main-[\w-]+\.(?:js|css)$/u, async (route) => {
     await gate;
     await route.continue().catch(() => undefined);
   });
   const hints = page.locator('link[rel="modulepreload"]');
   try {
     await page.goto("/w/alpha/wb/test", { waitUntil: "commit" });
-    for (const chunk of ["auth", "route", "api"]) {
+    for (const chunk of ["auth", "route", "api", "App"]) {
       await expect(hints.and(page.locator(`[href^="/assets/${chunk}-"]`))).toHaveCount(1);
     }
+    await expect(hints.and(page.locator('[href*="EditorScreen-"], [href*="WorkspaceScreen-"]'))).toHaveCount(0);
     await page.goto(path, { waitUntil: "commit" });
     await expect(page.locator("#boot")).toHaveCount(1);
     await expect(hints.and(page.locator('[href^="/assets/api-"]'))).toHaveCount(0);
