@@ -171,6 +171,7 @@ localTest("--deny-guests 下 origin 冷启动、桥接、会议网关、交付�
   const template = await import("@surreal-ck/shared/workspace-template");
 
   let running: Awaited<ReturnType<typeof startup.startServer>> | undefined;
+  let migration: Awaited<ReturnType<typeof migrationRunner.migrateAllWorkspaces>> | undefined;
   const database = `ws_dg_${randomBytes(5).toString("hex")}`;
   try {
     progress("full-start:start");
@@ -179,10 +180,31 @@ localTest("--deny-guests 下 origin 冷启动、桥接、会议网关、交付�
       // 外部 SaaS 对账不是数据库冷启动面；用 no-op 避免 CI 对第三方 egress 的噪声和偶发延迟。
       startPaddleReconciliation: () => undefined,
       startPaddleBillingCountry: () => undefined,
-      // 本测试在监听后人为登记一个尚未迁移的工作区来验证迁移链；员工 reconcile 会抢在
-      // 迁移前对该库建 LIVE 订阅，60s 订阅超时触发 root 重连并打断迁移。该竞态是
-      // 测试夹具制造的非生产形态（生产开通 saga 先迁移再激活），不是冷启动认证面。
-      startEmployeeReconciler: () => ({ async stop() {} }),
+      // 在 boot 的 workspace-migrations 步骤内登记夹具工作区：与生产开通 saga 一样
+      // 先迁移再激活。员工 reconcile 不替换，监听后的后台连接面按生产形态启动。
+      migrateAllWorkspaces: async () => {
+        const system = await rootConnection.getRootDatabaseSession("_system");
+        await system.query(`DEFINE DATABASE IF NOT EXISTS ${database};`);
+        await system.query(
+          `INSERT INTO workspace {
+            db_name: $database,
+            owner_subject: "deny-guests-qa",
+            slug: $database,
+            name: "deny guests cold start",
+            status: "active",
+            quota_migration_state: "native_verified",
+            legacy_cleanup_after: time::now()
+          } ON DUPLICATE KEY UPDATE
+            status = "active",
+            quota_migration_state = "native_verified",
+            legacy_cleanup_after = time::now();`,
+          { database },
+        );
+        progress("workspace-migration:start");
+        migration = await migrationRunner.migrateAllWorkspaces();
+        progress("workspace-migration:done");
+        return migration;
+      },
     });
     progress("full-start:done");
     await assertHealth(port);
@@ -193,26 +215,7 @@ localTest("--deny-guests 下 origin 冷启动、桥接、会议网关、交付�
     expect(await (await projection.getContentProjectionSession()).query("RETURN session::ac();"))
       .toEqual(["content_projection_sync"]);
 
-    const system = await rootConnection.getRootDatabaseSession("_system");
-    await system.query(`DEFINE DATABASE IF NOT EXISTS ${database};`);
-    await system.query(
-      `INSERT INTO workspace {
-        db_name: $database,
-        owner_subject: "deny-guests-qa",
-        slug: $database,
-        name: "deny guests cold start",
-        status: "active",
-        quota_migration_state: "native_verified",
-        legacy_cleanup_after: time::now()
-      } ON DUPLICATE KEY UPDATE
-        status = "active",
-        quota_migration_state = "native_verified",
-        legacy_cleanup_after = time::now();`,
-      { database },
-    );
-    progress("workspace-migration:start");
-    const migration = await migrationRunner.migrateAllWorkspaces();
-    progress("workspace-migration:done");
+    if (!migration) throw new Error("workspace-migrations boot step did not return a migration result");
     const scripts = await template.loadTemplateScripts({ oidcJwksUrl: process.env.OIDC_JWKS_URL! });
     const latestVersion = Math.max(...scripts.map((script) => script.version));
     const outcome = migration.migrated.find((item) => item.dbName === database);
