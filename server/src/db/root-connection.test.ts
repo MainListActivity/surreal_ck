@@ -15,7 +15,9 @@ class FakeRootSession {
     return [];
   }
 
-  async use(): Promise<void> {}
+  async use(): Promise<void> {
+    this.events.push("use");
+  }
 
   async closeSession(): Promise<void> {}
 
@@ -26,30 +28,35 @@ class FakeRootSession {
 }
 
 describe("root connection session source", () => {
-  test("does not call signin on child sessions so SDK auth provider can renew root auth", async () => {
+  test("child sessions fork the unscoped authenticated prototype without signin override", async () => {
     const session = new FakeRootSession();
-    // 子 session 必须用 forkSession 派生（继承 root 认证态），不能用 newSession
-    // （未认证、受 PERMISSIONS 限制看不到数据）。
-    const session_factory = {
+    // 已选库的 root 默认会话不能直接 fork：SDK 恢复克隆状态时先回放 USE、后恢复认证，
+    // guest 禁用下该 USE 会被拒。子会话必须从认证后、未选库的 prototype 派生。
+    const prototype = {
       forkCalls: 0,
-      newSessionCalls: 0,
       async forkSession() {
         this.forkCalls += 1;
         return session;
       },
+    };
+    const connection = {
+      newSessionCalls: 0,
+      async forkSession() {
+        throw new Error("root child sessions must fork the unscoped prototype, not the scoped root session");
+      },
       async newSession() {
         this.newSessionCalls += 1;
-        throw new Error("root child sessions must be derived via forkSession to inherit root auth");
+        throw new Error("root child sessions must inherit root auth through forkSession");
       },
     };
-    const source = createRootSessionSource(() => session_factory as never);
+    const source = createRootSessionSource(() => connection as never, () => prototype as never);
 
     const created = await source.newSession();
 
     expect(created).toBe(session);
     expect(session.signinCalls).toBe(0);
-    expect(session_factory.forkCalls).toBe(1);
-    expect(session_factory.newSessionCalls).toBe(0);
+    expect(prototype.forkCalls).toBe(1);
+    expect(connection.newSessionCalls).toBe(0);
   });
 
   test("a background task cannot select a workspace after a concurrent removal", async () => {
@@ -81,7 +88,19 @@ describe("root connection session source", () => {
         return [{ databases: Object.fromEntries([...state].map((name) => [name, true])) }];
       },
     } as unknown as Surreal;
-    const stale = await createRootSessionSource(() => root).newSession();
+    const prototype = {
+      async forkSession() {
+        return {
+          async query() { return []; },
+          async use(value: typeof scope) {
+            state.add(value.database);
+            selected.push(value.database);
+            return value;
+          },
+        };
+      },
+    };
+    const stale = await createRootSessionSource(() => root, () => prototype as never).newSession();
     const removing = removeRootWorkspaceDatabase(database, () => root);
     await removalStarted.promise;
     const racing = stale.use(scope).catch((error: unknown) => error);
@@ -114,6 +133,7 @@ class FakeSurreal {
   probeMode: FakeMode;
   closed = false;
   connectCalls = 0;
+  events: string[] = [];
   private listeners = new Map<string, Set<(arg?: unknown) => void>>();
 
   constructor() {
@@ -135,14 +155,31 @@ class FakeSurreal {
 
   async connect(): Promise<void> {
     this.connectCalls += 1;
+    this.events.push("connect");
     if (this.mode === "fail") throw new Error("fake connect failed");
     if (this.mode === "hang") return new Promise<void>(() => {});
   }
 
-  async use(): Promise<void> {}
+  async use(): Promise<void> {
+    this.events.push("use");
+  }
+
+  async forkSession(): Promise<{
+    use(): Promise<void>;
+    closeSession(): Promise<void>;
+    query(): Promise<unknown[]>;
+  }> {
+    this.events.push("forkSession");
+    return {
+      async use() {},
+      closeSession: async () => { this.events.push("prototypeCloseSession"); },
+      async query() { return []; },
+    };
+  }
 
   async close(): Promise<void> {
     if (this.closed) return;
+    this.events.push("close");
     this.closed = true;
     // 真实 SDK 在引擎终止时发布 disconnected。
     this.emit("disconnected");
@@ -181,6 +218,19 @@ function createManager(minReconnectIntervalMs = 0) {
 }
 
 describe("root connection manager health state machine", () => {
+  test("连接认证后先在 root 默认选库前派生未 scoped prototype，关闭时先 detach prototype", async () => {
+    resetFakes();
+    const manager = createManager();
+
+    await manager.init();
+    const original = FakeSurreal.created[0]!;
+    expect(original.events.slice(0, 3)).toEqual(["connect", "forkSession", "use"]);
+
+    await manager.close();
+    expect(original.events.indexOf("prototypeCloseSession")).toBeGreaterThanOrEqual(0);
+    expect(original.events.indexOf("prototypeCloseSession")).toBeLessThan(original.events.indexOf("close"));
+  });
+
   test("半开/瞬断后旧连接仍存活：探测实测恢复 ok，不卡 down 也不重建连接（生产假阴性回归）", async () => {
     resetFakes();
     const manager = createManager();

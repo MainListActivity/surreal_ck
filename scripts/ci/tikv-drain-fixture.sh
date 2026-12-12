@@ -7,6 +7,8 @@
 # DEFAULT_WRITE_FENCE_DRAIN）——CI 与生产的排水开关在结构上同源，不会两处漂移。
 # fork 二进制必须来自生产镜像（receipt digest），因为 drain 强制只在 .4+ 且
 # 非共享锁引擎（TiKV）生效；rocksdb/memory 上该开关被 fork 有意豁免。
+# DENY_GUESTS_COLDSTART=1 时额外改用 render-surrealdb-dropin.py 的生产完整能力串
+#（含 --deny-guests），用于 origin 冷启动门禁。
 set -euo pipefail
 
 [ "${1:-}" = "--" ] || { echo "usage: tikv-drain-fixture.sh -- <command...>" >&2; exit 2; }
@@ -33,11 +35,21 @@ echo "write-fence-drain=$drain（与生产渲染默认同源）"
 pd_pid="" ; tikv_pid="" ; fork_pid=""
 cleanup() {
   kill $fork_pid $tikv_pid $pd_pid 2>/dev/null || true
-  rm -rf "$root"
+  if [ "${TIKV_FIXTURE_KEEP:-0}" = 1 ]; then
+    echo "tikv fixture kept at $root" >&2
+  else
+    rm -rf "$root"
+  fi
 }
 trap cleanup EXIT
 
-"$PD_BINARY" --name=pd1 --data-dir="$root/pd" \
+# 单节点 PD 在 schema 冷启动批量 DDL 下可能让 etcd keepalive 排队数秒；
+# 默认 3s lease 会让 PD 自己退位并切断 TSO。CI 夹具放大 lease，只降低环境噪声，
+# 不改变被测 fork 的读写/配额语义。
+cat > "$root/pd.toml" <<'TOML'
+lease = 10
+TOML
+"$PD_BINARY" --name=pd1 --data-dir="$root/pd" --config="$root/pd.toml" \
   --client-urls="http://127.0.0.1:2379" \
   --peer-urls="http://127.0.0.1:2380" \
   --initial-cluster="pd1=http://127.0.0.1:2380" >"$root/pd.log" 2>&1 &
@@ -109,8 +121,22 @@ if [ "${WSS_EXPIRY_TLS:-0}" = 1 ]; then
   fork_tls=(--web-crt "$root/cert" --web-key "$root/key")
   export NODE_EXTRA_CA_CERTS="$root/cert"
 fi
+fork_capability_args=(--allow-all)
+if [ "${DENY_GUESTS_COLDSTART:-0}" = 1 ]; then
+  # 与生产 drop-in 渲染器同一常量来源，避免 CI 门禁和能力串漂移。
+  capabilities="$(REPO_ROOT="$repo_root" python3 - <<'PYCAP'
+import os, runpy
+module = runpy.run_path(os.path.join(os.environ["REPO_ROOT"], "scripts/deploy/render-surrealdb-dropin.py"))
+print(module["CAPABILITY_OPTIONS"])
+PYCAP
+)"
+  # shellcheck disable=SC2206 # 渲染器常量是受控 CLI flag 列表，必须按空白拆成 argv。
+  fork_capability_args=(--no-defaults $capabilities)
+  echo "fork capabilities: $capabilities"
+fi
+
 SURREAL_QUOTA_WRITE_FENCE_DRAIN="$drain" "$FORK_BINARY" start --no-banner --log none "${fork_tls[@]}" \
-  --user root --pass root --bind "127.0.0.1:${SQL_PORT}" --allow-all \
+  --user root --pass root --bind "127.0.0.1:${SQL_PORT}" "${fork_capability_args[@]}" \
   "tikv://127.0.0.1:2379" >"$root/fork.log" 2>&1 &
 fork_pid=$!
 

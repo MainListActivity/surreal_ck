@@ -21,7 +21,7 @@ permissions: {}
 #   单 job 串行 → 6 个并行 job + 聚合 job。覆盖不降级：同一批命令，只改编排。
 #   - checks：lint + typecheck + python 维护测试 + 全部 build（含 docker 镜像）
 #   - server-test（matrix 4 片）：server 单测按 scripts/ci/shard-server-tests.mjs 分片，
-#     353 个测试文件不重不漏（每片跑前自校验）；ffmpeg 依赖文件亲和片 1
+#     server 测试文件不重不漏（每片跑前自校验）；ffmpeg 依赖文件亲和片 1
 #   - web-test：web/shared/ops/marketing 单测
 #   - fork-integration：公司 fork 安装 + surql validate + 真库集成测试 + CLAIMSE2E
 #   - browser-tests：Chromium 三套件（claims portal / office runtime / shadcn）+ 制品
@@ -126,7 +126,7 @@ jobs:
           /tmp/caddy version
 
       - name: Extract fork binary from pinned production image
-        # 在途写边界实证必须用生产同版本 fork（.4+sha.da48181e）；镜像 digest 与
+        # 在途写边界实证必须用生产同版本 fork（.5+sha.34b789f56a49）；镜像 digest 与
         # compose 冒烟同源（.env.example 固定注释行），缺失即失败——不允许回退旧版。
         run: |
           set -euo pipefail
@@ -552,6 +552,11 @@ jobs:
           ../scripts/ci/tikv-drain-fixture.sh -- env \
             RUN_LOCAL_SURREALDB_TEST_SUBJECT_TESTS=1 SURREAL_TEST_KIT_TIKV=1 \
             bun test ./src/test-kit/service.integration.test.ts --preload ./test/setup-env.ts --timeout 150000
+          # 生产阶段 A 门禁：fork 以渲染器完整能力串（含 --deny-guests）启动，
+          # origin 必须从空 TiKV keyspace 完成 production 冷启动；不得只测浏览器/OIDC 路径。
+          DENY_GUESTS_COLDSTART=1 ../scripts/ci/tikv-drain-fixture.sh -- env \
+            RUN_LOCAL_SURREALDB_DENY_GUESTS_COLDSTART_TESTS=1 \
+            bun test ./src/startup-deny-guests.integration.test.ts --preload ./test/setup-env.ts --timeout 300000
 
           node --test ../scripts/qa/wss-expiry.test.mjs
           WSS_EXPIRY_TLS=1 ../scripts/ci/tikv-drain-fixture.sh -- node ../scripts/ci/wss-expiry-fixture.mjs
