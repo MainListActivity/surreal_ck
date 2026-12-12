@@ -101,6 +101,8 @@ export const aiZh = {
   embedding: "生成向量…",
   persisting: "写入资源…",
   sessionUpdated: "更新检索会话…",
+  verifying: "正在核对是否已保存…",
+  retryVerification: "重新核对",
   chartDraft: "AI 图表草稿",
   chartDraftShort: "图表草稿",
   chartLoading: "正在用当前数据生成预览…",

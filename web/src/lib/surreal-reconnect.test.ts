@@ -195,10 +195,17 @@ test("authenticate 轮换 token 后，断线重拨使用新 token 而非初始 r
   const f = fixture();
   const conn = await f.client.connectSurreal(config);
   expect(f.authTokens).toEqual([scopedToken()]);
-  await conn.authenticate(scopedToken());
+  const next = fakeJwt({ sub:"user-1", ns:"main", db:"workspace", ac:"admin", RL:["Owner"], jti:"rotated" });
+  expect(conn.isAuthenticatedWith?.(config.rawToken)).toBe(true);
+  expect(conn.isAuthenticatedWith?.(next)).toBe(false);
+  await conn.authenticate(next);
+  expect(conn.isAuthenticatedWith?.(config.rawToken)).toBe(false);
+  expect(conn.isAuthenticatedWith?.(next)).toBe(true);
   f.sockets[0].cut();
+  expect(conn.isAuthenticatedWith?.(next)).toBe(false);
   await f.clock.advance(1_000);
-  expect(f.authTokens.filter((t) => t === scopedToken()).length).toBeGreaterThanOrEqual(2);
+  expect(f.authTokens).toEqual([config.rawToken, next, next]);
+  expect(conn.isAuthenticatedWith?.(next)).toBe(true);
   await f.client.closeSurreal();
 });
 
@@ -393,6 +400,21 @@ test("连接级防线：票缺 ns 或 ns 不符同样拒绝", async () => {
   expect(f.authTokens).toEqual([]);
 });
 
+test("retired socket ACK cannot declare a different credential active on the replacement", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  const next = fakeJwt({sub:"user-1", ns:"main", db:"workspace", ac:"admin", RL:["Owner"], jti:"late"});
+  const ack = Promise.withResolvers<void>();
+  f.setAuthenticate(() => ack.promise);
+  const attempt = conn.authenticate(next).then(() => "accepted", () => "rejected");
+  await settle(); f.sockets[0]!.cut(); f.setAuthenticate(async () => {});
+  await f.clock.advance(1_000); ack.resolve();
+  expect(await attempt).toBe("rejected");
+  expect(conn.isAuthenticatedWith?.(next)).toBe(false);
+  expect(conn.isAuthenticatedWith?.(config.rawToken)).toBe(true);
+  await conn.close();
+});
+
 test("late renewal ACK from retired physical socket never updates replacement snapshot", async () => {
   const f = fixture();
   const conn = await f.client.connectSurreal(config);
@@ -420,5 +442,44 @@ test("pinned transport applies its own scope guard before engine authentication"
   const conn = await f.client.connectSurreal(config);
   await expect(conn.pinRenewal!().authenticate(scopedToken("other"), () => true)).rejects.toThrow(/scope/);
   expect(f.authTokens).toEqual([config.rawToken]);
+  await conn.close();
+});
+
+test("same-workspace no-op is unavailable until pinned authentication is committed", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  const next = fakeJwt({sub:"user-1", ns:"main", db:"workspace", ac:"admin", RL:["Owner"], jti:"staged"});
+  const pin = conn.pinRenewal!();
+  const ack = Promise.withResolvers<void>();
+  f.setAuthenticate(() => ack.promise);
+  const pending = pin.authenticate(next, () => true);
+  await settle();
+  expect(conn.isAuthenticatedWith?.(config.rawToken)).toBe(false);
+  ack.resolve(); await pending;
+  expect(conn.isAuthenticatedWith?.(config.rawToken)).toBe(false);
+  expect(conn.isAuthenticatedWith?.(next)).toBe(false);
+  pin.finish(true);
+  expect(conn.isAuthenticatedWith?.(next)).toBe(true);
+  expect(conn.isAuthenticatedWith?.(config.rawToken)).toBe(false);
+  await conn.close();
+});
+
+test("invalidation during ACK cannot prove old ticket or install candidate; reconnect uses last committed ticket", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  const pin = conn.pinRenewal!();
+  const ack = Promise.withResolvers<void>();
+  const candidate = fakeJwt({sub:"user-1", ns:"main", db:"workspace", ac:"admin", RL:["Owner"], jti:"abandoned"});
+  let valid = true;
+  f.setAuthenticate(() => ack.promise);
+  const pending = pin.authenticate(candidate, () => valid).then(() => "accepted", () => "stale");
+  await settle(); valid = false;
+  expect(conn.isAuthenticatedWith?.(config.rawToken)).toBe(false);
+  f.setAuthenticate(async () => {}); ack.resolve();
+  expect(await pending).toBe("stale");
+  pin.finish(false);
+  await f.clock.advance(10_000);
+  expect(conn.isAuthenticatedWith?.(config.rawToken)).toBe(true);
+  expect(conn.isAuthenticatedWith?.(candidate)).toBe(false);
   await conn.close();
 });

@@ -103,6 +103,8 @@ export const aiEn: AiMessages = {
   embedding: "Creating embeddings…",
   persisting: "Saving resource…",
   sessionUpdated: "Updating research session…",
+  verifying: "Checking whether it was saved…",
+  retryVerification: "Check again",
   chartDraft: "AI chart draft",
   chartDraftShort: "Chart draft",
   chartLoading: "Generating a preview from current data…",

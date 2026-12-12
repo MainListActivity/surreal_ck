@@ -1,4 +1,6 @@
+import { loginLoop } from "./login-loop";
 import { getUserClaims } from "./auth";
+import { configureSessionDrafts } from "./session-draft";
 import { loadCurrentUser } from "./profile-data";
 import { configureRenewalCapture, invalidateRenewal } from "./auth";
 import { atomicRescopeRenewal, workspaceClaims } from "./renewal-rescope";
@@ -42,23 +44,64 @@ const state = createWorkspaceState({
   surrealUrl: import.meta.env.VITE_SURREAL_URL,
   namespace: "main",
   connect: connectSurreal,
+  onAuthenticatedEntry: loginLoop.workspaceEntered,
   loadCurrentUser,
   onChange(snapshot) {
     reactive.currentUser = snapshot.currentUser;
     reactive.currentWorkspace = snapshot.currentWorkspace;
     reactive.connectionState = snapshot.connectionState;
+    // 草稿命名空间绑定用户+工作区（P0 保全链）；换账号在此清除他人草稿。
+    const subject = snapshot.currentUser?.subject;
+    const dbName = snapshot.currentWorkspace?.dbName;
+    if (subject && dbName) {
+      configureSessionDrafts(subject, dbName);
+    }
   },
 });
 
+// A switch response only proves ticket issuance. Bind readiness to the actual
+// proxy, target, ticket and completed entry (including its initial write-state check).
+let entryEpoch = 0;
+let entered = $state.raw<{ conn: ReturnType<typeof getSurreal>; dbName: string; slug?: string } | null>(null);
+
+/** Display the last authenticated workspace while its same proxy retries. Never an authorization/no-op check. */
+export function getEnteredWorkspace(): CurrentWorkspace | null {
+  const ws = getCurrentWorkspace();
+  if (!entered || !ws?.slug || ws.slug !== entered.slug || ws.dbName !== entered.dbName) return null;
+  const state = getConnectionState();
+  try {
+    if (getSurreal() !== entered.conn) return null;
+    const status = entered.conn.status;
+    return (state === "open" && status === "connected") || (state === "closing" && status === "reconnecting") ? ws : null;
+  }
+  catch { return null; }
+}
+export function isEnteredWorkspace(target: {slug: string; dbName: string}, token: string): boolean {
+  if (!entered || entered.slug !== target.slug || entered.dbName !== target.dbName
+    || reactive.currentWorkspace?.slug !== target.slug || reactive.currentWorkspace.dbName !== target.dbName
+    || reactive.connectionState !== "open") return false;
+  try { return entered.conn === getSurreal() && entered.conn.isAuthenticatedWith?.(token) === true; }
+  catch { return false; }
+}
+
 export async function enterWorkspace(input: EnterWorkspaceInput): Promise<void> {
   invalidateRenewal();
+  const epoch = ++entryEpoch;
+  entered = null;
+  const assertCurrent = () => { if (epoch !== entryEpoch) throw new DOMException("Workspace entry superseded", "AbortError"); };
   writeMonitor?.stop();
   writeStatus = "checking";
   // 先用登录身份显示默认名，连接建立后再读取工作区昵称。
   const user = input.user ?? (await getUserClaims(input.rawToken)) ?? undefined;
+  assertCurrent();
   await state.enterWorkspace({ ...input, user });
-  writeMonitor = monitorWorkspaceWriteState(getSurreal(), (status) => { writeStatus = status; });
+  assertCurrent();
+  const conn = getSurreal();
+  writeMonitor = monitorWorkspaceWriteState(conn, (status) => { writeStatus = status; });
   await writeMonitor.ready;
+  assertCurrent();
+  if (getSurreal() !== conn || conn.status !== "connected") throw new Error("Workspace connection unavailable");
+  entered = {conn, dbName: input.dbName, slug: input.slug};
 }
 
 export function setCurrentUserDisplayName(displayName: string | null): void {
