@@ -1,3 +1,4 @@
+import { editorRuntime } from "./i18n/editor-runtime";
 import { DateTime } from "surrealdb";
 import { mapNullsToSurrealNone } from "@surreal-ck/shared/surreal-values";
 import type { TemplateImportExecutionResult, TemplateImportMapping, TemplateImportRejectedRow } from "./template-sheet-import";
@@ -113,7 +114,7 @@ export function createImportBatchService(conn: SurrealConn) {
     const created = Array.isArray(createdValue) ? createdValue[0] : createdValue;
     const id = recordValueToString(created?.id);
     if (typeof id !== "string" || !id.startsWith("import_batch:")) {
-      throw new Error("导入批次创建后未返回有效标识");
+      throw new Error(editorRuntime().noBatchId);
     }
     for (const sheet of input.sheets) {
       await conn.query(
@@ -270,7 +271,7 @@ export function createImportBatchService(conn: SurrealConn) {
 
 export function rejectedRowsToCsv(headers: string[], rows: TemplateImportRejectedRow[]): string {
   const matrix = [
-    ["原始行号", "失败字段", "失败原因", ...headers],
+    [editorRuntime().rowNumber, editorRuntime().failedField, editorRuntime().failureReason, ...headers],
     ...rows.map((row) => [String(row.rowNumber), row.field, row.reason, ...row.sourceCells]),
   ];
   return matrix.map((row) => row.map(csvCell).join(",")).join("\r\n");

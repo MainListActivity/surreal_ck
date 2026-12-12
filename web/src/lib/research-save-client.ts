@@ -1,3 +1,4 @@
+import { researchRuntime } from "./i18n/research-runtime";
 import { apiNotice, checkQuotaResponse, notifyQuota } from "./quota/rejection";
 /**
  * RR-012 资源保存确认动作的 SSE 客户端。
@@ -62,7 +63,7 @@ export function createResearchSaveClient(options: ResearchSaveClientOptions = {}
       });
       if (!response.ok || !response.body) {
         await checkQuotaResponse(response);
-        throw new Error(`资源保存请求失败（${response.status}）`);
+        throw new Error(researchRuntime().saveFailed(response.status));
       }
 
       const reader = response.body.getReader();
@@ -98,7 +99,7 @@ export function createResearchSaveClient(options: ResearchSaveClientOptions = {}
         headers,
       });
       if (!response.ok) {
-        throw new Error(`保存状态核对失败（${response.status}）`);
+        throw new Error(researchRuntime().checkFailed(response.status));
       }
       const body = (await response.json()) as { exists?: boolean; resourceId?: string };
       return { exists: body.exists === true, resourceId: typeof body.resourceId === "string" ? body.resourceId : undefined };

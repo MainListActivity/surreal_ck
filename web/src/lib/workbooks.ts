@@ -1,5 +1,8 @@
+import { editorRuntime } from "./i18n/editor-runtime";
 import { notifyCapacityGaps } from "./quota/rejection";
-import { workbookWriteZh as workbookCopy } from "./i18n/workbook-write.zh";
+import { currentLocale } from "./i18n/locale";
+import { workbookWriteEn } from "./i18n/workbook-write.en";
+import { workbookWriteZh } from "./i18n/workbook-write.zh";
 import {
   buildSurrealFieldSchema,
   coerceGridFieldValue,
@@ -24,7 +27,7 @@ import type {
   WorkbookTemplateDefaultDashboard,
 } from "@surreal-ck/shared/dto";
 import { assertWorkspaceConnectionWritable, type SurrealConn } from "./surreal";
-import { describeLoadError, describeWriteError } from "./workbook-data";
+import { describeLoadError, describeWriteError, isWritePermissionError } from "./workbook-data";
 import { quotaExceededMessage } from "./quota/presentation";
 import { retryConflictedTransaction } from "./quota/transaction-retry";
 import { toRecordId } from "./record-id";
@@ -125,13 +128,17 @@ function recordToWorkbook(rec: Record<string, unknown>): WorkbookRow {
   };
 }
 
+function workbookCopy() {
+  return currentLocale.current === "en" ? workbookWriteEn : workbookWriteZh;
+}
+
 /** 新建空白工作簿的默认列：仅一个必填文本 name 列。用户后续自行 addField 扩展。 */
-const DEFAULT_BLANK_COLUMN: GridColumnDef = {
+const defaultBlankColumn = (): GridColumnDef => ({
   key: "name",
-  label: workbookCopy.defaultNameColumn,
+  label: workbookCopy().defaultNameColumn,
   fieldType: "text",
   required: true,
-};
+});
 
 /**
  * 16 位 hex 随机 key，用于 workbook / sheet 的 RecordId 以及推导实体表名。
@@ -173,7 +180,7 @@ export type CreateWorkbookOptions = {
   columns?: GridColumnDef[];
   /** 工作簿类型 = 由哪个模板生成；写入 workbook.template（option record）。空白工作簿不传。 */
   templateRef?: RecordIdString | string;
-  /** 单数据表模板的展示名；空白工作簿默认为 Sheet 1。 */
+  /** 单数据表模板的展示名；空白工作簿按当前语言命名。 */
   sheetLabel?: string;
   /** 模板包的全部数据表；不传时保持旧单表创建语义。 */
   sheets?: TemplateSheetForCreate[];
@@ -261,23 +268,23 @@ function resolveDefaultDashboard(
   dashboard: WorkbookTemplateDefaultDashboard,
   sheetByKey: Map<string, TemplateSheetForCreate & { tableName: string }>,
 ): WorkbookTemplateDefaultDashboard {
-  if (!dashboard.title?.trim()) throw new Error(workbookCopy.dashboardTitleRequired);
-  if (!DASHBOARD_SLUG.test(dashboard.slug)) throw new Error(`${workbookCopy.invalidDashboardSlug}${dashboard.slug}`);
+  if (!dashboard.title?.trim()) throw new Error(workbookCopy().dashboardTitleRequired);
+  if (!DASHBOARD_SLUG.test(dashboard.slug)) throw new Error(`${workbookCopy().invalidDashboardSlug}${dashboard.slug}`);
   if (!Array.isArray(dashboard.widgets) || dashboard.widgets.length === 0) {
-    throw new Error(workbookCopy.dashboardWidgetRequired);
+    throw new Error(workbookCopy().dashboardWidgetRequired);
   }
 
   const widgetIds = new Set<string>();
   const widgets = dashboard.widgets.map((widget, index) => {
     assertTemplateWidget(widget, index);
-    if (widgetIds.has(widget.id)) throw new Error(`${workbookCopy.duplicateWidgetId}${widget.id}`);
+    if (widgetIds.has(widget.id)) throw new Error(`${workbookCopy().duplicateWidgetId}${widget.id}`);
     widgetIds.add(widget.id);
 
     const baseSheet = sheetByKey.get(widget.spec.baseTable);
-    if (!baseSheet) throw new Error(`${workbookCopy.missingDashboardTable}${widget.spec.baseTable}`);
+    if (!baseSheet) throw new Error(`${workbookCopy().missingDashboardTable}${widget.spec.baseTable}`);
     const mapTable = (sheetKey: string): string => {
       const sheet = sheetByKey.get(sheetKey);
-      if (!sheet) throw new Error(`${workbookCopy.missingDashboardTable}${sheetKey}`);
+      if (!sheet) throw new Error(`${workbookCopy().missingDashboardTable}${sheetKey}`);
       return sheet.tableName;
     };
     const spec: DashboardBuilderSpec = {
@@ -300,7 +307,7 @@ function resolveDefaultDashboard(
       area: "time_series",
     }[widget.viewType];
     if (compiled.resultContract !== expectedContract) {
-      throw new Error(`${workbookCopy.widgetPrefix}${widget.id}${workbookCopy.invalidWidgetQuery}`);
+      throw new Error(`${workbookCopy().widgetPrefix}${widget.id}${workbookCopy().invalidWidgetQuery}`);
     }
     return { ...widget, spec };
   });
@@ -314,17 +321,17 @@ function resolveDefaultDashboard(
 }
 
 function assertTemplateWidget(widget: WorkbookTemplateDashboardWidget, index: number): void {
-  if (!widget || typeof widget !== "object") throw new Error(`${workbookCopy.ordinalWidgetPrefix}${index + 1}${workbookCopy.invalidWidget}`);
-  if (!widget.id?.trim()) throw new Error(`${workbookCopy.ordinalWidgetPrefix}${index + 1}${workbookCopy.widgetIdRequired}`);
-  if (!widget.title?.trim()) throw new Error(`${workbookCopy.widgetPrefix}${widget.id}${workbookCopy.widgetTitleRequired}`);
+  if (!widget || typeof widget !== "object") throw new Error(`${workbookCopy().ordinalWidgetPrefix}${index + 1}${workbookCopy().invalidWidget}`);
+  if (!widget.id?.trim()) throw new Error(`${workbookCopy().ordinalWidgetPrefix}${index + 1}${workbookCopy().widgetIdRequired}`);
+  if (!widget.title?.trim()) throw new Error(`${workbookCopy().widgetPrefix}${widget.id}${workbookCopy().widgetTitleRequired}`);
   if (!DASHBOARD_VIEW_TYPES.has(widget.viewType)) {
-    throw new Error(`${workbookCopy.widgetPrefix}${widget.id}${workbookCopy.invalidWidgetType}${widget.viewType}`);
+    throw new Error(`${workbookCopy().widgetPrefix}${widget.id}${workbookCopy().invalidWidgetType}${widget.viewType}`);
   }
   if (!widget.spec || typeof widget.spec !== "object") {
-    throw new Error(`${workbookCopy.widgetPrefix}${widget.id}${workbookCopy.widgetSpecRequired}`);
+    throw new Error(`${workbookCopy().widgetPrefix}${widget.id}${workbookCopy().widgetSpecRequired}`);
   }
   if (!Array.isArray(widget.spec.sourceTables)) {
-    throw new Error(`${workbookCopy.widgetPrefix}${widget.id}${workbookCopy.widgetSourceRequired}`);
+    throw new Error(`${workbookCopy().widgetPrefix}${widget.id}${workbookCopy().widgetSourceRequired}`);
   }
   const grid = widget.grid;
   if (
@@ -335,7 +342,7 @@ function assertTemplateWidget(widget: WorkbookTemplateDashboardWidget, index: nu
     || grid.w <= 0
     || grid.h <= 0
   ) {
-    throw new Error(`${workbookCopy.widgetPrefix}${widget.id}${workbookCopy.invalidWidgetLayout}`);
+    throw new Error(`${workbookCopy().widgetPrefix}${widget.id}${workbookCopy().invalidWidgetLayout}`);
   }
 }
 
@@ -357,11 +364,11 @@ function validateDashboardWidgetFields(
       : []),
   ].filter((field): field is string => typeof field === "string");
   for (const field of usedFields) {
-    if (!fields.has(field)) throw new Error(`${workbookCopy.widgetPrefix}${widget.id}${workbookCopy.unknownWidgetField}${field}`);
+    if (!fields.has(field)) throw new Error(`${workbookCopy().widgetPrefix}${widget.id}${workbookCopy().unknownWidgetField}${field}`);
   }
   const sortField = widget.spec.sort?.field;
   if (sortField && !fields.has(sortField) && !["value", "x", "y"].includes(sortField)) {
-    throw new Error(`${workbookCopy.widgetPrefix}${widget.id}${workbookCopy.unknownWidgetSortField}${sortField}`);
+    throw new Error(`${workbookCopy().widgetPrefix}${widget.id}${workbookCopy().unknownWidgetSortField}${sortField}`);
   }
 }
 
@@ -376,7 +383,7 @@ function entitySheetDemands(options: CreateWorkbookOptions) {
     sampleRecords?: readonly unknown[];
   }> = options.sheets?.length
     ? options.sheets
-    : [{ columns: options.columns?.length ? options.columns : [DEFAULT_BLANK_COLUMN] }];
+    : [{ columns: options.columns?.length ? options.columns : [defaultBlankColumn()] }];
   return requested.map((sheet) => ({
     label: sheet.label ?? "",
     businessFields: sheet.columns.length,
@@ -394,8 +401,8 @@ export function buildCreateWorkbookTransaction(
   const requestedSheets: TemplateSheetForCreate[] = options.sheets?.length
     ? options.sheets
     : [{
-        label: options.sheetLabel?.trim() || "Sheet 1",
-        columns: options.columns?.length ? options.columns : [DEFAULT_BLANK_COLUMN],
+        label: options.sheetLabel?.trim() || editorRuntime().defaultSheet(1),
+        columns: options.columns?.length ? options.columns : [defaultBlankColumn()],
       }];
   const createdSheets = requestedSheets.map((sheet, index) => {
     const sheetKey = generateKey();
@@ -413,7 +420,7 @@ export function buildCreateWorkbookTransaction(
   for (const sheet of createdSheets) {
     if (!sheet.key) continue;
     if (sheetByKey.has(sheet.key)) {
-      throw new Error(`${workbookCopy.duplicateTemplateSheet}${sheet.key}`);
+      throw new Error(`${workbookCopy().duplicateTemplateSheet}${sheet.key}`);
     }
     sheetByKey.set(sheet.key, sheet);
   }
@@ -422,10 +429,10 @@ export function buildCreateWorkbookTransaction(
     columns: sheet.columns.map((column) => {
       if (!column.referenceSheetKey) return column;
       if (column.fieldType !== "reference") {
-        throw new Error(`${workbookCopy.fieldPrefix}${column.label}${workbookCopy.nonReferenceTarget}`);
+        throw new Error(`${workbookCopy().fieldPrefix}${column.label}${workbookCopy().nonReferenceTarget}`);
       }
       const target = sheetByKey.get(column.referenceSheetKey);
-      if (!target) throw new Error(`${workbookCopy.missingReferenceTable}${column.referenceSheetKey}`);
+      if (!target) throw new Error(`${workbookCopy().missingReferenceTable}${column.referenceSheetKey}`);
       const { referenceSheetKey: _templateOnlyKey, ...runtimeColumn } = column;
       return {
         ...runtimeColumn,
@@ -445,7 +452,7 @@ export function buildCreateWorkbookTransaction(
     for (const sample of sheet.sampleRecords ?? []) {
       const lookupKey = `${sheet.key}\u0000${sample.key}`;
       if (sampleIds.has(lookupKey)) {
-        throw new Error(`${workbookCopy.duplicateSampleKey}${sheet.key}/${sample.key}`);
+        throw new Error(`${workbookCopy().duplicateSampleKey}${sheet.key}/${sample.key}`);
       }
       const recordId = `${sheet.tableName}:${generateKey()}`;
       sampleIds.set(lookupKey, recordId);
@@ -460,7 +467,7 @@ export function buildCreateWorkbookTransaction(
       if (typeof candidate.sheetKey !== "string" || typeof candidate.recordKey !== "string") return value;
       const recordId = sampleIds.get(`${candidate.sheetKey}\u0000${candidate.recordKey}`);
       if (!recordId) {
-        throw new Error(`${workbookCopy.invalidSampleReference}${candidate.sheetKey}/${candidate.recordKey}`);
+        throw new Error(`${workbookCopy().invalidSampleReference}${candidate.sheetKey}/${candidate.recordKey}`);
       }
       return toRecordId(recordId);
     }
@@ -561,7 +568,7 @@ COMMIT TRANSACTION;`;
   }
   for (const sheet of resolvedSheets) {
     const suffix = createdSheets.length === 1 ? "" : String(sheet.index);
-    bindings[createdSheets.length === 1 ? "label" : `sheetLabel${suffix}`] = sheet.label.trim() || `Sheet ${sheet.index + 1}`;
+    bindings[createdSheets.length === 1 ? "label" : `sheetLabel${suffix}`] = sheet.label.trim() || editorRuntime().defaultSheet(sheet.index + 1);
     bindings[createdSheets.length === 1 ? "tableName" : `sheetTableName${suffix}`] = sheet.tableName;
     bindings[createdSheets.length === 1 ? "columnDefs" : `sheetColumnDefs${suffix}`] = sheet.columns.map(gridColumnToStoredDef);
     if (sheet.key) {
@@ -582,7 +589,7 @@ COMMIT TRANSACTION;`;
       ? sampleIds.get(`${receipt.sheetKey}\u0000${receipt.sampleKey}`)
       : undefined;
     if (receipt.status === "success" && !targetRecord) {
-      throw new Error(`${workbookCopy.invalidImportedRecord}${receipt.sheetName}/${receipt.rowNumber}`);
+      throw new Error(`${workbookCopy().invalidImportedRecord}${receipt.sheetName}/${receipt.rowNumber}`);
     }
     return {
       batch: toRecordId(options.importBatch!.id),
@@ -622,7 +629,7 @@ export function filterWorkbooksByQuery(workbooks: WorkbookRow[], query: string):
  * 读：`SELECT * FROM workbook ORDER BY updated_at DESC`——跨 workspace 隔离由 db 边界保证，
  *     行级权限由表 PERMISSIONS 兜底，查询不带任何鉴权过滤。
  * 写：create / rename 走 createRecord / updateRecord——DDL/写权限由 access 类型卡死，
- *     participant 触发的权限错误经 {@link describeWriteError} 翻成中文提示。
+ *     participant 触发的权限错误经 {@link describeWriteError} 翻成界面提示。
  */
 export function createWorkbooksStore(deps: WorkbooksDeps) {
   const state: WorkbooksState = {
@@ -655,7 +662,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
       // 在途查询随连接关闭而终止不是加载失败，不进 console 噪声；错误态照常落，
       // 真在会话中途断连时界面仍如实呈现。
       if (!(err instanceof CallTerminatedError)) {
-        console.error(workbookCopy.listFailed, err);
+        console.error(workbookCopy().listFailed, err);
       }
       state.error = describeLoadError(err);
     } finally {
@@ -692,7 +699,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
    * 建工作簿 = 一次事务内建全部实体表（DDL）+ workbook + 全部 sheet，整体原子
    * （{@link buildCreateWorkbookTransaction}）。新工作簿打开即可用，不会出现
    * 「workbook 已建但无 sheet / sheet 指向不存在表」的中间态。
-   * DDL/写权限由 access 类型卡死，participant 触发的权限错误翻成中文提示。
+   * DDL/写权限由 access 类型卡死，participant 触发的权限错误翻成界面提示。
    */
   async function create(
     name: string,
@@ -747,11 +754,11 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
         return null;
       }
       const message = describeWriteError(err);
-      const isInfraFailure = /processing event|does not exist|quota/i.test(message);
-      state[errorScope] = options.includesTemplateDashboard && !message.startsWith(workbookCopy.noPermission) && !isInfraFailure
-        ? `${workbookCopy.dashboardCreateFailed}${message}`
-        : options.includesTemplateSamples && !message.startsWith(workbookCopy.noPermission) && !isInfraFailure
-          ? `${workbookCopy.sampleCreateFailed}${message}`
+      const isInfraFailure = /processing event|does not exist|quota/i.test(err instanceof Error ? err.message : String(err));
+      state[errorScope] = options.includesTemplateDashboard && !isWritePermissionError(err) && !isInfraFailure
+        ? `${workbookCopy().dashboardCreateFailed}${message}`
+        : options.includesTemplateSamples && !isWritePermissionError(err) && !isInfraFailure
+          ? `${workbookCopy().sampleCreateFailed}${message}`
           : message;
       emit();
       return null;
@@ -766,8 +773,8 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
   }
 
   /** 空白工作簿：无模板引用 = 无类型（合法常态，卡片显示「空白工作簿」）。 */
-  function createBlank(name: string, nameColumnLabel = DEFAULT_BLANK_COLUMN.label): Promise<WorkbookRow | null> {
-    return create(name, { columns: [{ ...DEFAULT_BLANK_COLUMN, label: nameColumnLabel }] });
+  function createBlank(name: string, nameColumnLabel = defaultBlankColumn().label): Promise<WorkbookRow | null> {
+    return create(name, { columns: [{ ...defaultBlankColumn(), label: nameColumnLabel }] });
   }
 
   async function importCsvWorkbook(
@@ -776,7 +783,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
     state.importError = null;
     const workbookName = input.workbookName.trim();
     if (!workbookName) {
-      state.importError = workbookCopy.workbookNameRequired;
+      state.importError = workbookCopy().workbookNameRequired;
       emit();
       return null;
     }
@@ -785,7 +792,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
       label: field.label.trim(),
     }));
     if (fields.some((field) => !field.label)) {
-      state.importError = workbookCopy.fieldLabelRequired;
+      state.importError = workbookCopy().fieldLabelRequired;
       emit();
       return null;
     }
@@ -821,13 +828,13 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
     state.importError = null;
     const workbookName = input.workbookName.trim();
     if (!workbookName) {
-      state.importError = workbookCopy.workbookNameRequired;
+      state.importError = workbookCopy().workbookNameRequired;
       emit();
       return null;
     }
     const sheets = input.sheets.filter((sheet) => sheet.status === "ready");
     if (!sheets.length) {
-      state.importError = workbookCopy.importSheetRequired;
+      state.importError = workbookCopy().importSheetRequired;
       emit();
       return null;
     }
@@ -843,7 +850,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
           : {
               rowNumber,
               sourceCells,
-              reason: converted.skipped[0]?.reason ?? workbookCopy.recordConversionFailed,
+              reason: converted.skipped[0]?.reason ?? workbookCopy().recordConversionFailed,
             };
       });
       const accepted = convertedRows.filter((row): row is typeof row & { record: Record<string, unknown> } => "record" in row);
@@ -869,7 +876,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
               sheetName: sheet.name,
               rowNumber: row.rowNumber,
               status: "rejected" as const,
-              field: workbookCopy.wholeRecord,
+              field: workbookCopy().wholeRecord,
               reason: row.reason,
               sourceCells: [...row.sourceCells],
             }),
@@ -886,7 +893,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
       };
     });
     if (convertedSheets.some(({ fields }) => fields.some((field) => !field.label))) {
-      state.importError = workbookCopy.fieldLabelRequired;
+      state.importError = workbookCopy().fieldLabelRequired;
       emit();
       return null;
     }
@@ -910,7 +917,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
         ...(converted.skipped.length ? {
           rejected: converted.skipped.map((failure) => ({
             rowNumber: failure.rowNumber,
-            field: workbookCopy.wholeRecord,
+            field: workbookCopy().wholeRecord,
             reason: failure.reason,
             sourceCells: [...sheet.rows[failure.rowNumber - 2]!],
           })),
@@ -929,7 +936,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
     name?: string,
     options: CreateFromTemplateOptions = {},
   ): Promise<WorkbookRow | null> {
-    const finalName = (name?.trim() || template.defaultName?.trim() || options.untitledName?.trim() || workbookCopy.untitled);
+    const finalName = (name?.trim() || template.defaultName?.trim() || options.untitledName?.trim() || workbookCopy().untitled);
     const sheets: TemplateSheetForCreate[] | undefined = options.includeSampleData === false
       ? template.sheets?.map(({ sampleRecords: _sampleRecords, ...sheet }) => sheet)
       : template.sheets;

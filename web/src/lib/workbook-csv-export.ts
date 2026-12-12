@@ -1,3 +1,4 @@
+import { editorRuntime } from "./i18n/editor-runtime";
 import { claimCsvCell } from "@surreal-ck/shared/claims-portal";
 import { formatDateValue } from "@surreal-ck/shared/date-format";
 import type { GridColumnDef, GridRow, ViewParams } from "@surreal-ck/shared/dto";
@@ -71,8 +72,8 @@ export async function buildWorkbookCsvFiles(input: WorkbookCsvInput): Promise<Wo
     try {
       const scanned = await runtime.scanAllRecords();
       const fileName = [
-        safeFileNamePart(input.workbookName, "工作簿"),
-        safeFileNamePart(sheet.label, "工作表"),
+        safeFileNamePart(input.workbookName, editorRuntime().workbook),
+        safeFileNamePart(sheet.label, editorRuntime().sheet),
         input.today,
       ].join("-") + ".csv";
       files.push({ fileName, content: buildSheetCsv(runtime.snapshot.columns, scanned.records) });

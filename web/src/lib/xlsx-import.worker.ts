@@ -1,4 +1,5 @@
 /// <reference lib="webworker" />
+import { editorRuntime } from "./i18n/editor-runtime";
 
 import { parseXlsxImport } from "./xlsx-import";
 import type { Locale } from "./i18n/locale";
@@ -10,6 +11,6 @@ self.onmessage = async (event: MessageEvent<{ data: ArrayBuffer; fileName: strin
     self.postMessage({ ok: true, parsed });
   } catch (cause) {
     const error = cause instanceof Error ? cause.message : String(cause);
-    self.postMessage({ ok: false, error: error.split(/\r?\n/u, 1)[0] ?? "XLSX 解析失败" });
+    self.postMessage({ ok: false, error: error.split(/\r?\n/u, 1)[0] ?? editorRuntime(event.data.language).parseFailed });
   }
 };

@@ -1,3 +1,4 @@
+import { editorRuntime } from "./i18n/editor-runtime";
 import type { GridColumnDef } from "@surreal-ck/shared/dto";
 import { validateGridFieldValue } from "@surreal-ck/shared/field-schema";
 import type { ParsedCsvImport } from "./csv-import";
@@ -233,7 +234,7 @@ function convertValue(
   if (column.fieldType === "text") return { ok: true, value: raw };
   if (column.fieldType === "date") {
     const date = parseDate(raw);
-    return date ? { ok: true, value: date } : { ok: false, reason: `值“${raw}”不是有效日期` };
+    return date ? { ok: true, value: date } : { ok: false, reason: editorRuntime().valueDate(raw) };
   }
   if (column.fieldType === "number" || column.fieldType === "decimal") {
     const value = parseNumber(raw);
@@ -241,8 +242,8 @@ function convertValue(
       return {
         ok: false,
         reason: column.fieldType === "number"
-          ? `值“${raw}”不是有效整数`
-          : `值“${raw}”不是有效金额/小数`,
+          ? editorRuntime().valueInteger(raw)
+          : editorRuntime().valueDecimal(raw),
       };
     }
     return { ok: true, value };
@@ -251,23 +252,23 @@ function convertValue(
     const normalized = relaxedText(raw);
     if (["是", "true", "yes", "1", "有"].includes(normalized)) return { ok: true, value: true };
     if (["否", "false", "no", "0", "无"].includes(normalized)) return { ok: true, value: false };
-    return { ok: false, reason: `值“${raw}”不是可识别的布尔值` };
+    return { ok: false, reason: editorRuntime().valueBoolean(raw) };
   }
   if (column.fieldType === "single_select") {
     const option = column.options?.find((candidate) => relaxedText(candidate) === relaxedText(raw));
     return option
       ? { ok: true, value: option }
-      : { ok: false, reason: `值“${raw}”不在可选项中` };
+      : { ok: false, reason: editorRuntime().valueOption(raw) };
   }
   if (column.fieldType === "reference") {
     const matches = referenceMatches?.get(relaxedText(raw)) ?? [];
     if (matches.length === 1) return { ok: true, value: matches[0] };
     if (matches.length > 1) {
-      return { ok: false, reason: `显示值“${raw}”匹配到多条引用记录` };
+      return { ok: false, reason: editorRuntime().multipleMatches(raw) };
     }
-    return { ok: false, reason: `未找到显示值为“${raw}”的引用记录` };
+    return { ok: false, reason: editorRuntime().noMatch(raw) };
   }
-  return { ok: false, reason: `值“${raw}”无法转换为目标字段类型` };
+  return { ok: false, reason: editorRuntime().conversion(raw) };
 }
 
 function parseNumber(raw: string): number | null {

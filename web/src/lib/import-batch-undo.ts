@@ -1,3 +1,4 @@
+import { editorRuntime } from "./i18n/editor-runtime";
 import { importFingerprint } from "./import-batch";
 import { recordIdString, toRecordId } from "./record-id";
 import type { SurrealConn, SurrealTransactionWriter } from "./surreal";
@@ -63,7 +64,7 @@ export function createImportBatchUndoService(conn: SurrealConn) {
       await conn.transaction(async (tx) => {
         for (const target of inspected.targets) {
           const deleted = await tx.query("DELETE $target RETURN BEFORE", { target: toRecordId(target.id) });
-          if (deleted.length !== 1) throw new Error(`无权删除导入记录 ${target.id}`);
+          if (deleted.length !== 1) throw new Error(editorRuntime().noDelete(target.id));
         }
         throw PROBE_ROLLBACK;
       });
@@ -72,7 +73,7 @@ export function createImportBatchUndoService(conn: SurrealConn) {
         inspected.blockers.push({
           kind: "permission_denied",
           targetRecordId: inspected.targets[0]?.id ?? batchId,
-          message: cause instanceof Error ? cause.message : "调用者没有删除全部导入记录的权限",
+          message: cause instanceof Error ? cause.message : editorRuntime().partialPermission,
         });
       }
     }
@@ -98,7 +99,7 @@ export function createImportBatchUndoService(conn: SurrealConn) {
             current.blockers.push({
               kind: "permission_denied",
               targetRecordId: target.id,
-              message: `记录 ${target.id} 未删除，可能权限或并发状态已变化`,
+              message: editorRuntime().notDeleted(target.id),
             });
             current.status = "blocked";
             throw new ImportUndoConflict(current);
@@ -115,7 +116,7 @@ export function createImportBatchUndoService(conn: SurrealConn) {
           { batch: toRecordId(batchId), deletedCount: targetRecords.length, targetRecords },
         );
         const receipt = receipts[0];
-        if (!receipt) throw new Error("撤销完成后未返回审计回执");
+        if (!receipt) throw new Error(editorRuntime().noReceipt);
         await tx.query('UPDATE $batch SET status = "undone", completed_at = time::now()', {
           batch: toRecordId(batchId),
         });
@@ -139,7 +140,7 @@ export function createImportBatchUndoService(conn: SurrealConn) {
 
 class ImportUndoConflict extends Error {
   constructor(readonly preview: ImportUndoPreview) {
-    super("导入记录在确认撤销前发生变化");
+    super(editorRuntime().undoChanged);
   }
 }
 
@@ -151,9 +152,9 @@ async function inspectUndo(writer: QueryWriter, batchId: string) {
   const batchStatus = optionalString(batches[0]?.status);
   const blockers: ImportUndoBlocker[] = [];
   if (!batchStatus) {
-    blockers.push({ kind: "missing", targetRecordId: batchId, message: "导入批次不存在或不可见" });
+    blockers.push({ kind: "missing", targetRecordId: batchId, message: editorRuntime().batchMissing });
   } else if (batchStatus === "processing" || batchStatus === "outcome_unknown") {
-    blockers.push({ kind: "unverified", targetRecordId: batchId, message: "批次结果尚未核实，暂不可撤销" });
+    blockers.push({ kind: "unverified", targetRecordId: batchId, message: editorRuntime().batchPending });
   }
   const receiptRows = await writer.query<StoredReceipt>(
     `SELECT target_record, target_updated_at FROM import_batch_row
@@ -168,7 +169,7 @@ async function inspectUndo(writer: QueryWriter, batchId: string) {
   })).filter((target) => target.id.includes(":"));
   const targetIds = new Set(targets.map((target) => target.id));
   if (targets.length === 0) {
-    blockers.push({ kind: "missing", targetRecordId: batchId, message: "该批次没有可撤销的成功新增记录" });
+    blockers.push({ kind: "missing", targetRecordId: batchId, message: editorRuntime().noUndo });
   }
   for (const target of targets) {
     const current = await writer.query<{ id?: unknown; updated_at?: unknown }>(
@@ -176,12 +177,12 @@ async function inspectUndo(writer: QueryWriter, batchId: string) {
       { target: toRecordId(target.id) },
     );
     if (!current[0]) {
-      blockers.push({ kind: "missing", targetRecordId: target.id, message: "导入记录已不存在" });
+      blockers.push({ kind: "missing", targetRecordId: target.id, message: editorRuntime().importedMissing });
       continue;
     }
     target.currentUpdatedAt = optionalString(current[0].updated_at);
     if (!target.importedUpdatedAt || target.currentUpdatedAt !== target.importedUpdatedAt) {
-      blockers.push({ kind: "edited", targetRecordId: target.id, message: "导入后记录已被修改" });
+      blockers.push({ kind: "edited", targetRecordId: target.id, message: editorRuntime().importedChanged });
     }
   }
 
@@ -209,7 +210,7 @@ async function inspectUndo(writer: QueryWriter, batchId: string) {
             kind: "external_reference",
             targetRecordId: target.id,
             referencingRecordId,
-            message: `记录被批次外记录 ${referencingRecordId} 引用`,
+            message: editorRuntime().externalReference(referencingRecordId),
           });
         }
       }

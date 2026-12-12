@@ -785,7 +785,7 @@ describe("buildCreateWorkbookTransaction — 纯 SurrealQL 构造", () => {
     const wbKey = workbookId.replace("workbook:", "");
     expect(bindings.tableName).toBe(entityTableNameForWorkbook(wbKey));
     expect(bindings.name).toBe("台账");
-    expect(bindings.label).toBe("Sheet 1");
+    expect(bindings.label).toBe("工作表 1");
     // sheet CONTENT 里 workbook 指回同一个 workbook id
     expect(sql).toContain(`workbook: ${workbookId}`);
     // workbook last_opened_sheet 指向 sheet id

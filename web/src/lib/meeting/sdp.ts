@@ -1,3 +1,4 @@
+import { meetingRuntime } from "../i18n/meeting-runtime";
 /**
  * Web 端与原生 V1 会议（069-native-meeting.surql / native-transport MeetingEdge）共用的 SDP 窄协议：
  * - 线上 SDP 是恰好两个键的 JSON 字符串 `{"type","sdp"}`，ASCII 且不超过 49152 字节；
@@ -39,23 +40,23 @@ export function isWireSdp(sdp: string): boolean {
 
 /** 编码为线上 JSON；字段顺序与原生 serde 输出一致（type 在前）。 */
 export function encodeWireSdp(kind: WireSdpKind, sdp: string): string {
-  if (!isWireSdp(sdp)) throw new MeetingSdpError("SDP 缺少必需字段");
+  if (!isWireSdp(sdp)) throw new MeetingSdpError(meetingRuntime().missingSdpFields);
   const raw = JSON.stringify({ type: kind, sdp });
-  if (raw.length > MAX_SDP_JSON_BYTES || !isAscii(raw)) throw new MeetingSdpError("SDP 超出会议协议限制");
+  if (raw.length > MAX_SDP_JSON_BYTES || !isAscii(raw)) throw new MeetingSdpError(meetingRuntime().largeSdp);
   return raw;
 }
 
 /** 解析线上 JSON；多余键、类型不符或 SDP 不完整一律拒绝。 */
 export function decodeWireSdp(kind: WireSdpKind, raw: string): string {
-  if (raw.length > MAX_SDP_JSON_BYTES || !isAscii(raw)) throw new MeetingSdpError("SDP 超出会议协议限制");
+  if (raw.length > MAX_SDP_JSON_BYTES || !isAscii(raw)) throw new MeetingSdpError(meetingRuntime().largeSdp);
   let value: unknown;
   try {
     value = JSON.parse(raw);
   } catch {
-    throw new MeetingSdpError("SDP 不是合法 JSON");
+    throw new MeetingSdpError(meetingRuntime().invalidJson);
   }
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new MeetingSdpError("SDP 不是对象");
+    throw new MeetingSdpError(meetingRuntime().invalidObject);
   }
   const keys = Object.keys(value);
   const record = value as Record<string, unknown>;
@@ -65,7 +66,7 @@ export function decodeWireSdp(kind: WireSdpKind, raw: string): string {
     typeof record.sdp !== "string" ||
     !isWireSdp(record.sdp)
   ) {
-    throw new MeetingSdpError("SDP 格式不符");
+    throw new MeetingSdpError(meetingRuntime().invalidSdp);
   }
   return record.sdp;
 }

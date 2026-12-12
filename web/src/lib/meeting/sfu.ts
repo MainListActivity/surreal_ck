@@ -1,3 +1,4 @@
+import { meetingRuntime } from "../i18n/meeting-runtime";
 import type {
   MeetingSfuCredentials,
   MeetingSfuParticipant,
@@ -66,7 +67,7 @@ export class SfuRequestError extends Error {
 
 async function request<T>(path: string, method: "GET" | "POST" | "DELETE" = "GET", body?: unknown): Promise<T> {
   const token = await refresh();
-  if (!token) throw new SfuRequestError(401, "请重新登录后再进入大会");
+  if (!token) throw new SfuRequestError(401, meetingRuntime().meetingSignIn);
   const response = await fetch(`${import.meta.env.VITE_API_BASE_URL ?? ""}/api/meeting/sfu${path}`, {
     method,
     headers: {
@@ -79,7 +80,7 @@ async function request<T>(path: string, method: "GET" | "POST" | "DELETE" = "GET
   });
   if (!response.ok) {
     const data = await response.json().catch(() => null) as { error?: { message?: string; code?: string } } | null;
-    throw new SfuRequestError(response.status, data?.error?.message ?? "私有会议服务暂不可用", data?.error?.code);
+    throw new SfuRequestError(response.status, data?.error?.message ?? meetingRuntime().privateUnavailable, data?.error?.code);
   }
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;

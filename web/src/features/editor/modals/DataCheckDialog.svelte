@@ -262,7 +262,7 @@
           {/if}
           <label>{copy.notApplicableReason}<textarea bind:value={dispositionReason} maxlength="500"></textarea></label><button disabled={actionBusy} onclick={() => void markNotApplicable()}>{copy.markNotApplicable}</button>
           <div class="assignment"><h4>{copy.humanAssignment}</h4>{#if assignment}
-            <p>{assignment.status} {copy.assigneeSuffix} {assignment.assigneeId} {copy.reviewerSuffix} {assignment.reviewerId} {copy.deadlineSuffix} {assignment.dueAt}</p>
+            <p>{copy.assignmentStatus[assignment.status]} {copy.assigneeSuffix} {assignment.assigneeId} {copy.reviewerSuffix} {assignment.reviewerId} {copy.deadlineSuffix} {assignment.dueAt}</p>
             {#if assignment.status === "active" || assignment.status === "returned"}<label>{copy.resolutionNotes}<textarea bind:value={assignmentNote}></textarea></label><label>{copy.evidenceRecords}<input bind:value={assignmentResources} placeholder="resource:..." /></label><button disabled={actionBusy} onclick={() => void submitAssignment()}>{copy.submitForReview}</button>{/if}
             {#if assignment.status === "submitted"}<label>{copy.reviewNotes}<textarea bind:value={assignmentReason}></textarea></label><div><button disabled={actionBusy} onclick={() => void reviewAssignment("return")}>{copy.sendBack}</button><button class="primary" disabled={actionBusy} onclick={() => void reviewAssignment("approve")}>{copy.approveReview}</button></div>{/if}
           {:else}

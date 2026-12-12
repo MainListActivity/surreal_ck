@@ -1,3 +1,4 @@
+import { researchRuntime } from "./i18n/research-runtime";
 /**
  * research_session 的浏览器直连操作（RR-012）。
  *
@@ -15,6 +16,6 @@ export async function completeResearchSession(conn: SurrealConn, sessionId: stri
   );
   const updated = Array.isArray(results) ? results[0] : results;
   if (!updated) {
-    throw new Error("检索会话不存在或无权访问，无法完成。");
+    throw new Error(researchRuntime().sessionMissing);
   }
 }

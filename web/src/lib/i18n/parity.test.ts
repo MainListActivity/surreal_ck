@@ -15,7 +15,6 @@ const i18nDir = path.dirname(new URL(import.meta.url).pathname);
 const SINGLE_LOCALE_ALLOWLIST: Readonly<Record<string, string>> = {
   "case-money": "仅中文格式化单位（Intl 处理英文），en 无需对应资源",
   "quota-operations": "运营侧内部文案，仅中文界面",
-  "workbook-write": "工作簿写入校验与默认值，zh 为事实源；英文界面复用待决策",
   "claims-interest-errors": "利息申报错误码，en 为事实源；zh 由后端返回中文",
   "claims-portal-errors": "债权人门户错误码，en 为事实源",
   "delivery-guide": "交付向导文案，en 为事实源",

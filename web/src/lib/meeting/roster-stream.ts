@@ -1,3 +1,4 @@
+import { meetingRuntime } from "../i18n/meeting-runtime";
 import type { MeetingSfuCredentials } from "@surreal-ck/shared";
 import {
   ROSTER_STREAM_AUTH_CLOSE, ROSTER_STREAM_HEARTBEAT_MS, type RosterStreamCommand, type RosterStreamMediaFrame,
@@ -13,11 +14,11 @@ export function rosterStreamUrl(path: string, {
   origin = import.meta.env?.VITE_MEETING_STREAM_ORIGIN, pageOrigin = location.origin, meetingId, slot,
 }: { origin?: string; pageOrigin?: string; meetingId?: string; slot?: string } = {}): URL {
   const url = new URL(origin?.trim() || pageOrigin);
-  if (url.pathname !== "/" || url.username || url.password || url.search || url.hash) throw new Error("名册会议实时连接源无效");
+  if (url.pathname !== "/" || url.username || url.password || url.search || url.hash) throw new Error(meetingRuntime().invalidOrigin);
   if (url.protocol === "https:") url.protocol = "wss:";
   if (url.protocol === "http:") url.protocol = "ws:";
   if (url.protocol !== "wss:" && (url.protocol !== "ws:" || pageOrigin.startsWith("https:"))) {
-    throw new Error("名册会议实时连接协议无效");
+    throw new Error(meetingRuntime().invalidProtocol);
   }
   const stream = new URL(path, url);
   if (meetingId) stream.searchParams.set("meeting", meetingId);
@@ -80,7 +81,7 @@ export function connectRosterStream<T extends Snapshot>(
     timer.clearTimeout(watchdog);
     if (media) {
       timer.clearTimeout(media.timer);
-      media.reject(new Error("名册会议实时连接已断开"));
+      media.reject(new Error(meetingRuntime().disconnected));
       media = undefined;
     }
     if (!socket) return;
@@ -143,7 +144,7 @@ export function connectRosterStream<T extends Snapshot>(
       media = undefined;
       timer.clearTimeout(pending.timer);
       if (reply.type === "media") pending.resolve(reply.credentials);
-      else pending.reject(new RosterRequestError(reply.status, reply.message ?? "无法取得私有媒体授权", reply.code));
+      else pending.reject(new RosterRequestError(reply.status, reply.message ?? meetingRuntime().mediaDenied, reply.code));
     }
   }
 
@@ -167,7 +168,7 @@ export function connectRosterStream<T extends Snapshot>(
       current.onclose = ({ code }) => {
         if (current !== socket) return;
         const status = ([401, 403, 404] as const).find((status) => ROSTER_STREAM_AUTH_CLOSE[status] === code);
-        if (status) denied(new RosterRequestError(status, "名册会议会话已失效"));
+        if (status) denied(new RosterRequestError(status, meetingRuntime().expiredSession));
         else retry(code === 1012 ? { restart: true } : undefined);
       };
     } catch (cause) {
@@ -185,12 +186,12 @@ export function connectRosterStream<T extends Snapshot>(
       if (ready && socket?.readyState === 1) send({ type: "refresh" });
     },
     renewMedia(consent) {
-      if (!ready || socket?.readyState !== 1 || media) return Promise.reject(new Error("名册会议实时连接暂不可用"));
+      if (!ready || socket?.readyState !== 1 || media) return Promise.reject(new Error(meetingRuntime().liveUnavailable));
       const id = ++mediaId;
       return new Promise((resolve, reject) => {
         const timeout = timer.setTimeout(() => {
           media = undefined;
-          reject(new Error("私有媒体授权请求超时"));
+          reject(new Error(meetingRuntime().mediaTimeout));
         }, CONNECT_TIMEOUT_MS);
         media = { id, timer: timeout, resolve, reject };
         try {

@@ -1,6 +1,7 @@
 import type { DashboardMessages } from "./dashboard.zh";
 
 export const dashboardEn = {
+  previewDuration: (ms: number) => `${ms} ms`,
   bar: "Bar chart",
   line: "Line chart",
   pie: "Pie chart",

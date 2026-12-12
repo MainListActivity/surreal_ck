@@ -1,3 +1,4 @@
+import { meetingRuntime } from "../i18n/meeting-runtime";
 import { buildCreateArchiveSheetsTransaction } from "@surreal-ck/shared/roster-archive-provisioning";
 import {
   extractNativeQuotaError,
@@ -92,10 +93,10 @@ function formatArchiveQuotaError(err: unknown): string {
   }
   const message = describeWriteError(err);
   if (/quota-sheets-exceeded/iu.test(message)) {
-    return "当前套餐的数据表数量已达上限，无法新建归档表。请升级套餐或删除闲置数据表后重试。";
+    return meetingRuntime().archiveTables;
   }
   if (/quota-fields-exceeded/iu.test(message)) {
-    return "当前套餐的单表字段数已达上限，无法新建归档表。请升级套餐后重试。";
+    return meetingRuntime().archiveFields;
   }
   return message;
 }
@@ -175,11 +176,11 @@ export async function createMissingArchiveSheets(
 export async function readRosterArchive(
   conn: Pick<SurrealConn, "query">, meeting: string, sheetId: string, kind: ArchiveKind,
 ): Promise<ArchiveTable> {
-  if (!sheetId.startsWith("sheet:")) throw new Error("归档数据表标识无效。");
+  if (!sheetId.startsWith("sheet:")) throw new Error(meetingRuntime().archiveInvalid);
   const [sheet] = await conn.query<Pick<RosterWorkbookSheet, "table_name">>(
     "SELECT table_name FROM $sheet", { sheet: new StringRecordId(sheetId) },
   );
-  if (!sheet?.table_name) throw new Error("找不到对应的归档数据表。");
+  if (!sheet?.table_name) throw new Error(meetingRuntime().archiveMissing);
   const bareMeeting = meeting.replace(/^([^:]+):⟨(.+)⟩$/u, "$1:$2");
   const rows: ArchiveTable["rows"] = [];
   const limit = 500;

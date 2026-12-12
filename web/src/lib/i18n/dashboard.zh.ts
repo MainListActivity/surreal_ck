@@ -1,4 +1,5 @@
 export const dashboardZh = {
+  previewDuration: (ms: number) => `${ms}毫秒`,
   bar: "柱状图",
   line: "折线图",
   pie: "饼图",
@@ -102,21 +103,3 @@ export const dashboardZh = {
 };
 
 export type DashboardMessages = typeof dashboardZh;
-
-export const dashboardQueryZh = {
-  selectTable: "至少选择一个数据表",
-  invalidTable: "非法的数据表名",
-  metricMissing: "缺少统计指标",
-  invalidMetricField: "非法的指标字段",
-  metricNeedsField: "当前统计方式需要选择字段",
-  invalidDimension: "非法的分组字段",
-  invalidFilter: "非法的筛选字段",
-  invalidSort: "非法的排序字段",
-  distinctNeedsField: "去重计数需要字段",
-  records: "记录数",
-  distinct: "去重数",
-  sum: "总和",
-  chooseColumn: "列表组件至少需要一个展示字段",
-  invalidColumn: "非法的列表字段",
-  unsupportedMetric: (op: string) => `暂不支持的指标类型: ${op}`,
-};
