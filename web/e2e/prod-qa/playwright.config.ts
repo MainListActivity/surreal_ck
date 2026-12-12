@@ -4,7 +4,7 @@ import { defineConfig } from "@playwright/test";
 // QA_FIXTURE=1 时由 fixture server（见 fixture/）提供假 IdP 验证脚本逻辑。
 export default defineConfig({
   testDir: ".",
-  testMatch: /(items|fixture-selftest)\/.*\.spec\.ts/,
+  testMatch: /(items|manual|fixture-selftest)\/.*\.spec\.ts/,
   testIgnore: /items\/a11y-gate\.spec\.ts/,
   timeout: 120_000,
   retries: 0,
