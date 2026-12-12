@@ -70,3 +70,10 @@ test("表格粘贴的同一状态可在切换语言后重新渲染，英文不�
   expect(clipboardStatusText(state, { language: "en", messages: editorEn })).toBe(editorEn.pasteSaveFailed(editorEn.saveFailed));
   expect(clipboardStatusText(state, { language: "zh", messages: editorZh })).toContain(state.detail);
 });
+
+test("分享与字段弹窗的图标关闭按钮使用编辑器语言", async () => {
+  for (const name of ["ShareModal", "FieldsModal"]) {
+    const source = await Bun.file(new URL(`../../features/editor/modals/${name}.svelte`, import.meta.url)).text();
+    expect(source).toMatch(/<Dialog\.Content[^>]*closeLabel=\{copy\.close\}/u);
+  }
+});
