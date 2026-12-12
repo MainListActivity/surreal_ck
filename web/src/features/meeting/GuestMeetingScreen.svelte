@@ -106,7 +106,7 @@
         createEdge: (options) => new BrowserMeetingEdge(options),
         localTrack: (source) => media.track(source),
         randomId: randomMeetingId,
-        authorizationLeaseMs: 2400,
+        authorizationLeaseMs: 9_000,
         onTerminated: () => { media.stopAll(); stage = "finished"; },
       });
       grant = controller;
