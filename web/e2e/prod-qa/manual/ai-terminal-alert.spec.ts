@@ -217,24 +217,32 @@ test("ai-terminal-alert: QA 工作区制造 failed 终态并核验恰好一次�
     const state = cloneState(row.state);
     const suspendKey = suspendPathKeyFromState({ state });
     if (!suspendKey) throw new Error("suspended 快照缺 suspendKey");
-    const suspended = suspendedStepResults(state).at(-1);
-    if (!suspended) throw new Error("suspended 快照缺 suspendPayload");
+    const suspendedEntries = suspendedStepResults(state);
+    if (suspendedEntries.length === 0) throw new Error("suspended 快照缺 suspendPayload");
 
     // 故障注入：保持 Mastra suspendPayload schema 合法，但把恢复决策引到一条不存在的资源。
     // 该资源不属于 research_session.created_resources（或在无授权研究窗口时读取不到），resume 确定性抛错，由 Mastra 引擎持久化 failed 终态。
-    suspended.suspendPayload = {
-      kind: "manual-research",
-      suspendKey,
-      sessionId: "research_session:qa_terminal_alert_missing",
-      workspaceId: database,
-      query: "qa-terminal-alert",
-      resourceType: "generic_note",
-    };
+    // Mastra 序列化形态会在循环包装层复制 step 结果；全部同改，避免依赖内部键布局。
+    for (const suspended of suspendedEntries) {
+      suspended.suspendPayload = {
+        kind: "manual-research",
+        suspendKey,
+        sessionId: "research_session:qa_terminal_alert_missing",
+        workspaceId: database,
+        query: "qa-terminal-alert",
+        resourceType: "generic_note",
+      };
+    }
     await db.query(
       `UPDATE workflow_run SET state = $state
         WHERE run_id = $runId AND workflow_name = "routerWorkflow" AND owner_user = fn::current_user();`,
       { runId, state },
     );
+    const injected = await readRun(db, runId);
+    const injectedState = injected?.state === undefined ? undefined : cloneState(injected.state);
+    if (!injectedState || !suspendedStepResults(injectedState).some((entry) => asRecord(entry.suspendPayload)?.kind === "manual-research")) {
+      throw new Error("故障注入未在 workflow_run.state 读回生效，停止以避免误报成功");
+    }
 
     const resume = await fetch(`${env.baseUrl}/api/chat/runs/${encodeURIComponent(runId)}/resume`, {
       method: "POST",
