@@ -25,6 +25,7 @@ on:
           - "live-cross-tab-07h"
           - "ai-silent-period"
           - "ai-proposal-cards"
+          - "ai-terminal-alert"
           - "reconnect-resume-511"
           - "trial-single-use-550"
           - "transcription-quota-551"
@@ -95,6 +96,7 @@ jobs:
           ITEM: ${{ inputs.item }}
         run: |
           case "$ITEM" in
+            ai-terminal-alert) echo "files=e2e/prod-qa/manual/ai-terminal-alert.spec.ts" >> "$GITHUB_OUTPUT" ;;
             fixture-and-anon) echo "files=e2e/prod-qa/items/anon-i18n-577.spec.ts e2e/prod-qa/items/anon-seo-meta.spec.ts" >> "$GITHUB_OUTPUT" ;;
             all-readonly) echo "files=e2e/prod-qa/items/anon-i18n-577.spec.ts e2e/prod-qa/items/anon-a11y.spec.ts e2e/prod-qa/items/anon-seo-meta.spec.ts e2e/prod-qa/items/d45-workspace-switcher.spec.ts e2e/prod-qa/items/record-picker-580.spec.ts e2e/prod-qa/items/vo04-office-page.spec.ts e2e/prod-qa/items/ops-quota-readonly.spec.ts e2e/prod-qa/items/mcp-oauth.spec.ts e2e/prod-qa/items/claims-vertical-573.spec.ts e2e/prod-qa/items/ver-vo-579.spec.ts e2e/prod-qa/items/anon-silent-callback-leak.spec.ts" >> "$GITHUB_OUTPUT" ;;
             all-including-write) echo "files=e2e/prod-qa/items/" >> "$GITHUB_OUTPUT" ;;
@@ -106,6 +108,7 @@ jobs:
           QA_BASE_URL: ${{ inputs.base_url }}
           QA_ENABLE_WRITE: ${{ inputs.enable_write }}
           QA_WORKSPACE_SLUG: ${{ vars.QA_WORKSPACE_SLUG }}
+          QA_SURREAL_URL: ${{ vars.VITE_SURREAL_URL }}
           QA_D45_SECOND_SLUG: ${{ vars.QA_D45_SECOND_SLUG }}
         run: |
           test "$GITHUB_REF" = refs/heads/main && test "$QA_ENABLE_WRITE" = true || { echo 'D45_BLOCKED_NOT_ARMED'; exit 1; }
@@ -119,6 +122,7 @@ jobs:
           QA_LOGIN_EMAIL: ${{ secrets.QA_LOGIN_EMAIL }}
           QA_LOGIN_PASSWORD: ${{ secrets.QA_LOGIN_PASSWORD }}
           QA_WORKSPACE_SLUG: ${{ vars.QA_WORKSPACE_SLUG }}
+          QA_SURREAL_URL: ${{ vars.VITE_SURREAL_URL }}
           QA_D45_SECOND_SLUG: ${{ inputs.item == 'd45-workspace-roundtrip' && vars.QA_D45_SECOND_SLUG || '' }}
           QA_D45_EXPLICIT: ${{ github.ref == 'refs/heads/main' && inputs.item == 'd45-workspace-roundtrip' && '1' || '0' }}
           QA_MEMBER_EMAIL: ${{ secrets.QA_MEMBER_EMAIL }}
