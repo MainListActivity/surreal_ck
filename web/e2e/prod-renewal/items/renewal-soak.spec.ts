@@ -53,7 +53,38 @@ test("续期 happy path：表格+会议跨真实到期", async ({ page, context 
   const expiryIso = new Date(expiresAtMs).toISOString();
   console.log(`[soak] 票据到期时刻 ${expiryIso}（${Math.round((expiresAtMs - t0) / 1000)}s 后）`);
 
-  // ---------- 表格：打开工作簿并制造未保存编辑 ----------
+  // ---------- 会议腿（best-effort，失败不阻断 soak，证据降级如实记录） ----------
+  let meetingStatus = "not_attempted";
+  if (process.env.QA_RENEW_MEETING !== "0") {
+    try {
+      const meetingPage = await context.newPage();
+      await meetingPage.goto(`${env.baseUrl}/`, { waitUntil: "domcontentloaded" });
+      // 新标签无 sessionStorage 会话——靠 IdP 会话免密回签（本身就是被测链路的顺带证据）。
+      await meetingPage.waitForTimeout(8_000);
+      // 进会议模块：工作区导航里的会议入口。
+      const meetingNav = meetingPage.locator('[data-testid*="meeting"], nav a:has-text("会议"), nav button:has-text("会议")').first();
+      await expect(meetingNav, "工作区应有会议入口").toBeVisible({ timeout: 20_000 });
+      await meetingNav.click();
+      const createBtn = meetingPage.locator('[data-testid="meeting-create"]');
+      await expect(createBtn, "会议大堂应有发起按钮").toBeVisible({ timeout: 20_000 });
+      await createBtn.click();
+      // prejoin：直接进会（默认设备配置）。
+      const joinBtn = meetingPage.locator('[data-testid="prejoin-join"], [data-testid="meeting-join"]').first();
+      await expect(joinBtn, "prejoin 应有入会自动").toBeVisible({ timeout: 15_000 });
+      await joinBtn.click();
+      await meetingPage.waitForTimeout(5_000);
+      const meetingShot = testInfo.outputPath("02-meeting-joined.png");
+      await meetingPage.screenshot({ path: meetingShot });
+      await testInfo.attach("02-meeting-joined.png", { path: meetingShot, contentType: "image/png" });
+      meetingStatus = "joined";
+      // 会议页保持开着——soak 期间它产生真实的 SFU/信令活动。
+    } catch (err) {
+      meetingStatus = `degraded: ${String(err).slice(0, 200)}`;
+      console.log(`[soak] 会议腿降级（不阻断主线）：${meetingStatus}`);
+    }
+  }
+
+  // ---------- 表格：会议页开好后再制造未保存编辑（避免切页 blur 提前提交/关闭编辑器） ----------
   await page.waitForTimeout(3_000);
   const workbookEntry = page
     .locator('[data-testid*="workbook"], .workbook-card, .doc-card, a[href*="workbook"]')
@@ -89,37 +120,6 @@ test("续期 happy path：表格+会议跨真实到期", async ({ page, context 
     return (await ed.inputValue().catch(() => "")) === draft;
   };
   await shot(page, testInfo, "01-grid-unsaved-draft.png");
-
-  // ---------- 会议腿（best-effort，失败不阻断 soak，证据降级如实记录） ----------
-  let meetingStatus = "not_attempted";
-  if (process.env.QA_RENEW_MEETING !== "0") {
-    try {
-      const meetingPage = await context.newPage();
-      await meetingPage.goto(`${env.baseUrl}/`, { waitUntil: "domcontentloaded" });
-      // 新标签无 sessionStorage 会话——靠 IdP 会话免密回签（本身就是被测链路的顺带证据）。
-      await meetingPage.waitForTimeout(8_000);
-      // 进会议模块：工作区导航里的会议入口。
-      const meetingNav = meetingPage.locator('[data-testid*="meeting"], nav a:has-text("会议"), nav button:has-text("会议")').first();
-      await expect(meetingNav, "工作区应有会议入口").toBeVisible({ timeout: 20_000 });
-      await meetingNav.click();
-      const createBtn = meetingPage.locator('[data-testid="meeting-create"]');
-      await expect(createBtn, "会议大堂应有发起按钮").toBeVisible({ timeout: 20_000 });
-      await createBtn.click();
-      // prejoin：直接进会（默认设备配置）。
-      const joinBtn = meetingPage.locator('[data-testid="prejoin-join"], [data-testid="meeting-join"]').first();
-      await expect(joinBtn, "prejoin 应有入会自动").toBeVisible({ timeout: 15_000 });
-      await joinBtn.click();
-      await meetingPage.waitForTimeout(5_000);
-      const meetingShot = testInfo.outputPath("02-meeting-joined.png");
-      await meetingPage.screenshot({ path: meetingShot });
-      await testInfo.attach("02-meeting-joined.png", { path: meetingShot, contentType: "image/png" });
-      meetingStatus = "joined";
-      // 会议页保持开着——soak 期间它产生真实的 SFU/信令活动。
-    } catch (err) {
-      meetingStatus = `degraded: ${String(err).slice(0, 200)}`;
-      console.log(`[soak] 会议腿降级（不阻断主线）：${meetingStatus}`);
-    }
-  }
 
   // ---------- 浸泡：跨过真实到期；授权窗口模式则加速触发同一真实续期链 ----------
   // 自然时间轴：T+expiry-5min 续期触发；T+expiry 旧票耗尽；观察到 expiry+margin。
