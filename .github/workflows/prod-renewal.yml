@@ -1,0 +1,112 @@
+name: Production silent renewal validation
+
+# 生产静默续期开窗验收专用入口。只手动触发；使用仓库 QA secret，但所有日志与 artifact
+# 都走 post-login-monitor.py 同一套凭证前缀清洗和「脱敏失败零上传」闸口。
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "验收模式"
+        type: choice
+        required: true
+        default: "soak-accelerated"
+        options:
+          - "soak-accelerated"
+          - "failure-modes"
+          - "disabled-negative"
+      confirm_production:
+        description: "确认目标是生产 https://l.maplayer.top"
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prod-renewal-${{ inputs.mode }}
+  cancel-in-progress: false
+
+jobs:
+  renewal-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Guard production validation
+        if: github.ref != 'refs/heads/main' || inputs.confirm_production != true
+        run: |
+          echo 'PROD_RENEWAL_BLOCKED_NOT_ARMED'
+          exit 1
+
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: cd web && npx playwright install --with-deps chromium
+
+      - name: Record renewal switch state
+        env:
+          MODE: ${{ inputs.mode }}
+        run: |
+          mkdir -p web/test-results/prod-renewal
+          curl --fail --silent --show-error -A 'sck-prod-renewal-validation/1' \
+            https://l.maplayer.top/api/session/renewal-config \
+            -o "web/test-results/prod-renewal/${MODE}-renewal-config-before.json"
+          cat "web/test-results/prod-renewal/${MODE}-renewal-config-before.json"
+          echo
+
+      - name: Run production renewal validation
+        env:
+          MODE: ${{ inputs.mode }}
+          QA_BASE_URL: "https://l.maplayer.top"
+          QA_LOGIN_EMAIL: ${{ secrets.QA_LOGIN_EMAIL }}
+          QA_LOGIN_PASSWORD: ${{ secrets.QA_LOGIN_PASSWORD }}
+          QA_WORKSPACE_SLUG: ${{ vars.QA_WORKSPACE_SLUG }}
+          QA_SURREAL_URL: ${{ vars.VITE_SURREAL_URL }}
+        run: |
+          case "$MODE" in
+            soak-accelerated)
+              files='items/renewal-soak'
+              export QA_ACCEL_SOAK=1
+              export QA_ACCEL_SOAK_SECONDS=120
+              export QA_RENEW_MEETING=0
+              ;;
+            failure-modes)
+              files='items/renewal-failure-modes'
+              export QA_ACCEL_SECONDS=120
+              ;;
+            disabled-negative)
+              files='items/renewal-disabled-negative'
+              export QA_ACCEL_DISABLED_SECONDS=120
+              ;;
+            *)
+              echo "PROD_RENEWAL_UNKNOWN_MODE=$MODE"
+              exit 1
+              ;;
+          esac
+          set +e
+          cd web && node_modules/.bin/playwright test --config e2e/prod-renewal/playwright.config.ts $files > /tmp/prod-renewal-pw-out.txt 2>&1
+          rc=$?
+          set -e
+          cd "$GITHUB_WORKSPACE"
+          python3 scripts/synth/post-login-monitor.py --scrub-log /tmp/prod-renewal-pw-out.txt
+          cat /tmp/prod-renewal-pw-out.txt
+          exit $rc
+
+      - name: Scrub credentials from artifacts
+        id: scrub
+        if: always()
+        env:
+          QA_LOGIN_EMAIL: ${{ secrets.QA_LOGIN_EMAIL }}
+          QA_LOGIN_PASSWORD: ${{ secrets.QA_LOGIN_PASSWORD }}
+        run: python3 scripts/synth/post-login-monitor.py --stage-verify artifact-staging
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always() && steps.scrub.outcome == 'success'
+        with:
+          name: prod-renewal-${{ inputs.mode }}-${{ github.run_id }}
+          path: artifact-staging/
+          retention-days: 30

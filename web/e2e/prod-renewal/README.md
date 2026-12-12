@@ -45,7 +45,13 @@ export QA_WORKSPACE_SLUG='<该账号拥有的工作区 slug>'
 
 ## 运行
 
-全部在 `web/` 下执行，Playwright Chromium 已装：
+生产开窗验收使用 manual-only workflow `.github/workflows/prod-renewal.yml`（`confirm_production=true`，只允许 main）：
+
+- `soak-accelerated`：正例加速浸泡；
+- `failure-modes`：IdP 会话失效 / 第三方 cookie 被拦；
+- `disabled-negative`：关窗后负例。
+
+workflow 使用仓库 QA secret/var，日志和 artifact 走同一套凭证清洗与零上传闸口。手工本地调试才在 `web/` 下执行（Playwright Chromium 已装）：
 
 ```sh
 # 1) 授权窗口正例（约 10-20 分钟）：只改浏览器到期秒提前触发同一真实链路；
@@ -58,12 +64,16 @@ node_modules/.bin/playwright test --config e2e/prod-renewal/playwright.config.ts
 # 2) 两种失败形态（加速模式，各约 15 分钟）：IdP 会话失效 / 第三方 cookie 被拦
 node_modules/.bin/playwright test --config e2e/prod-renewal/playwright.config.ts items/renewal-failure-modes
 
-# 3) 停用拒绝授权窗口模式（约 8-12 分钟）：使用专用一次性账号；
+# 3) 关窗负例（约 3-5 分钟）：开关已删除、renewal-config=false 后运行；
+#    断言无 prompt=none / renew-scope，过期后正常回登录页
+QA_ACCEL_DISABLED_SECONDS=120 node_modules/.bin/playwright test --config e2e/prod-renewal/playwright.config.ts items/renewal-disabled-negative
+
+# 4) 停用拒绝授权窗口模式（约 8-12 分钟）：使用专用一次性账号；
 #    日志出现「加速模式已就绪」后立即用 test-kit purge/受控禁用该主体
 QA_ACCEL_REJECT=1 QA_LOGIN_EMAIL='<renew2 邮箱>' QA_LOGIN_PASSWORD='<...>' QA_WORKSPACE_SLUG='<renew2 工作区>' \
 node_modules/.bin/playwright test --config e2e/prod-renewal/playwright.config.ts items/renewal-rejection
 
-# 3b) 自然时间停用拒绝：开跑后由受控操作在 T+20~50min 内停用/清理该主体
+# 4b) 自然时间停用拒绝：开跑后由受控操作在 T+20~50min 内停用/清理该主体
 QA_LOGIN_EMAIL='<renew2 邮箱>' QA_LOGIN_PASSWORD='<...>' QA_WORKSPACE_SLUG='<renew2 工作区>' \
 node_modules/.bin/playwright test --config e2e/prod-renewal/playwright.config.ts items/renewal-rejection
 ```
@@ -85,6 +95,11 @@ node_modules/.bin/playwright test --config e2e/prod-renewal/playwright.config.ts
 **失败形态**：
 - IdP 会话失效、第三方 cookie 被拦两种，均回 `login_required` 并跳转登录；
 - 截图与结构化时间线存档。
+
+**关窗负例**：
+- `renewal-config` 必须为 `enabled=false`；
+- 加速到期后不得出现 `prompt=none` authorize 或 `/api/session/renew-scope`；
+- 到期后回正常登录链路，登录页/IdP 页面完整渲染，不白屏。
 
 ## 证据产物
 
