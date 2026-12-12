@@ -1,6 +1,7 @@
 import type { ConnectionStatus, LiveMessage, SurrealConn } from "./surreal";
 import { resolveOfficeRequest, wakeOfficeRequest } from "./risk-notifications";
 import {
+  isVisibleMemberRow,
   normalizeEmployee,
   normalizeMessage,
   normalizeNotification,
@@ -194,7 +195,10 @@ export async function openOfficeRuntime(input: OpenOfficeRuntimeInput): Promise<
     const row: OfficeRow = message.value;
     if (id.startsWith("user:")) {
       const employee = normalizeEmployee(row);
-      if (employee.id) users.set(employee.id, employee);
+      if (!employee.id) return;
+      // 真人行被禁用即出名册（purge/停用）；虚拟员工的 disabled_at 是退休语义，仍按生命周期展示。
+      if (isVisibleMemberRow(row)) users.set(employee.id, employee);
+      else users.delete(employee.id);
     } else if (id.startsWith("office_task:")) {
       const task = normalizeTask(row);
       if (task.id) tasks.set(task.id, task);
@@ -225,7 +229,7 @@ export async function openOfficeRuntime(input: OpenOfficeRuntimeInput): Promise<
       conn.query<OfficeRow>("SELECT * FROM office_meta LIMIT 1"),
       conn.query<OfficeRow>(
         `SELECT id, email, subject, kind, is_admin, display_name, virtual_profile, disabled_at, created_at
-         FROM user ORDER BY created_at ASC LIMIT ${limit}`,
+         FROM user WHERE kind = "virtual" OR disabled_at = NONE ORDER BY created_at ASC LIMIT ${limit}`,
       ),
       conn.query<OfficeRow>(`SELECT * FROM office_task ORDER BY created_at DESC LIMIT ${limit}`),
       conn.query<OfficeRow>(`SELECT * FROM office_message ORDER BY created_at DESC LIMIT ${limit}`),
@@ -235,6 +239,8 @@ export async function openOfficeRuntime(input: OpenOfficeRuntimeInput): Promise<
 
     users.clear();
     for (const row of userRows) {
+      // 查询层已按名册口径过滤；此处再过滤一遍，与 LIVE 路径（无法加 WHERE）保持同一语义。
+      if (!isVisibleMemberRow(row)) continue;
       const employee = normalizeEmployee(row);
       if (employee.id) users.set(employee.id, employee);
     }

@@ -225,6 +225,97 @@ const seedTables = (): HarnessTables => ({
 });
 
 describe("OfficeDataRuntime 快照与 LIVE 竞态", () => {
+  test("名册过滤：被禁用真人不出现在快照，虚拟员工（含退休）始终保留", async () => {
+    const tables = seedTables();
+    tables.user = [
+      employeeRow(), // 在岗虚拟员工
+      {
+        id: "user:human_active",
+        email: "active@example.com",
+        kind: "human",
+        is_admin: false,
+        display_name: "在岗真人",
+        created_at: "2026-09-30T00:00:00Z",
+      },
+      {
+        id: "user:human_disabled",
+        email: "ghost@example.com",
+        kind: "human",
+        is_admin: false,
+        display_name: "已禁用真人",
+        disabled_at: "2026-10-01T00:00:00Z",
+        created_at: "2026-09-30T00:00:00Z",
+      },
+      employeeRow({
+        id: "user:ve_retired",
+        email: "ve-retired@virtual.local",
+        display_name: "退休员工",
+        virtual_profile: { role_key: "analyst", status: "retired" },
+        disabled_at: "2026-10-02T00:00:00Z", // 退休语义写在 disabled_at，仍应按生命周期展示
+      }),
+    ];
+    const h = officeHarness(tables);
+    const runtime = await openOfficeRuntime({ conn: h.conn, slug: "acme" });
+    const ids = runtime.snapshot.employees.map((member) => member.id);
+
+    expect(ids).toContain("user:ve_1");
+    expect(ids).toContain("user:human_active");
+    expect(ids).toContain("user:ve_retired");
+    expect(ids).not.toContain("user:human_disabled");
+    // 快照查询本身带 WHERE 过滤（防御第一层），断言一次发出
+    const userQuery = h.queries.find((sql) => /FROM user\b/i.test(sql)) ?? "";
+    expect(userQuery).toMatch(/WHERE/i);
+    await runtime.close();
+  });
+
+  test("LIVE 路径：真人行被禁用即从名册剔除，重新启用后回到名册", async () => {
+    const tables = seedTables();
+    tables.user = [
+      ...tables.user,
+      {
+        id: "user:human1",
+        email: "member@example.com",
+        kind: "human",
+        is_admin: false,
+        display_name: "真人成员",
+        created_at: "2026-09-30T00:00:00Z",
+      },
+    ];
+    const h = officeHarness(tables);
+    const runtime = await openOfficeRuntime({ conn: h.conn, slug: "acme" });
+    expect(runtime.snapshot.employees.some((member) => member.id === "user:human1")).toBe(true);
+
+    // purge/停用 → LIVE UPDATE 带 disabled_at → 立即出名册
+    h.emit("user", {
+      action: "UPDATE",
+      value: {
+        id: "user:human1",
+        email: "member@example.com",
+        kind: "human",
+        is_admin: false,
+        display_name: "真人成员",
+        disabled_at: "2026-10-05T00:00:00Z",
+        created_at: "2026-09-30T00:00:00Z",
+      },
+    });
+    expect(runtime.snapshot.employees.some((member) => member.id === "user:human1")).toBe(false);
+
+    // 重新启用（disabled_at 消失）→ 回到名册
+    h.emit("user", {
+      action: "UPDATE",
+      value: {
+        id: "user:human1",
+        email: "member@example.com",
+        kind: "human",
+        is_admin: false,
+        display_name: "真人成员",
+        created_at: "2026-09-30T00:00:00Z",
+      },
+    });
+    expect(runtime.snapshot.employees.some((member) => member.id === "user:human1")).toBe(true);
+    await runtime.close();
+  });
+
   test("打开后快照含花名册、任务、消息、报告、通知与目标", async () => {
     const h = officeHarness(seedTables());
     const runtime = await openOfficeRuntime({ conn: h.conn, slug: "acme" });
