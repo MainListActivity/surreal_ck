@@ -48,12 +48,11 @@ async function probeHttp(db: Surreal, target: string): Promise<{ control: string
 
 async function probeToken(surrealUrl: string, token: string, target: string, label: string) {
   const claims = decodeJwtPayload(token);
-  const namespace = typeof claims.ns === "string" && claims.ns ? claims.ns : "main";
   const database = typeof claims.db === "string" ? claims.db : "";
   const db = new Surreal();
   try {
     await db.connect(surrealUrl, { reconnect: false });
-    if (database) await db.use({ namespace, database });
+    // token 自带 ns/db scope；提前 use 会把会话先落到 guest 上下文，掩盖真实 authenticate 失败。
     await db.authenticate(token);
     const probe = await probeHttp(db, target);
     return { label, access: String(claims.ac ?? ""), database, ...probe };
