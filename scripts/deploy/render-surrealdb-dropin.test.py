@@ -27,6 +27,15 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, (HERE / "fixtures" / "surrealdb-tikv.conf").read_text(encoding="utf-8"))
 
+    def test_exec_start_pre_reset_precedes_renderer_entries(self):
+        result = self.render()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.splitlines()
+        pre_lines = [index for index, line in enumerate(lines) if line.startswith("ExecStartPre")]
+        self.assertGreaterEqual(len(pre_lines), 2)
+        self.assertEqual(lines[pre_lines[0]], "ExecStartPre=")
+        self.assertTrue(all(lines[index] for index in pre_lines[1:]))
+
     def test_only_conmon_records_container_logs_for_each_backend(self):
         for storage, extra in (
             ("tikv://127.0.0.1:2379", {}),
