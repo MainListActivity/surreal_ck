@@ -615,6 +615,12 @@ export function getToken(): string | null {
   return defaultAuth.getToken();
 }
 
+/** 临近续期时把启动交给已注册工作区续签器的正常路径。 */
+export function freshSessionToken(): string | null {
+  const session = defaultAuth.getSession();
+  return session && session.expiresAt * 1000 - Date.now() > REFRESH_SKEW_MS ? session.accessToken : null;
+}
+
 export function getUserClaims(token: string): Promise<TokenUserClaims | null> {
   return defaultAuth.getUserClaims(token);
 }

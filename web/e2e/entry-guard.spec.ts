@@ -92,3 +92,53 @@ for (const asset of ["js", "css"]) {
     expect(navigations).toBe(3);
   });
 }
+
+test("已登录冷启动在 App 分包返回前读取工作区，挂载后不重复请求", async ({ page }) => {
+  await page.addInitScript(() => {
+    sessionStorage.setItem("oidc.access_token", "fixture");
+    sessionStorage.setItem("oidc.exp", String(Math.floor(Date.now() / 1000) + 3600));
+  });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let lists = 0;
+  await page.route("**/assets/App-*.js", async (route) => {
+    await gate;
+    await route.continue();
+  });
+  await page.route("**/api/session/workspaces", (route) => {
+    lists++;
+    return route.fulfill({ json: { workspaces: [], canCreate: false } });
+  });
+  try {
+    await page.goto("/w/alpha", { waitUntil: "commit" });
+    await expect.poll(() => lists).toBe(1);
+  } finally {
+    release();
+  }
+  await expect(page.locator("main.no-workspace")).toBeVisible();
+  expect(lists).toBe(1);
+});
+
+test("工作区依赖在入口执行前预载，登录页不预载工作区客户端", async ({ page }) => {
+  await page.addInitScript(() => {
+    sessionStorage.setItem("oidc.exp", String(Math.floor(Date.now() / 1000) + 3600));
+  });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(entry, async (route) => {
+    await gate;
+    await route.continue().catch(() => undefined);
+  });
+  const hints = page.locator('link[rel="modulepreload"]');
+  try {
+    await page.goto("/w/alpha/wb/test", { waitUntil: "commit" });
+    for (const chunk of ["auth", "route", "api"]) {
+      await expect(hints.and(page.locator(`[href^="/assets/${chunk}-"]`))).toHaveCount(1);
+    }
+    await page.goto(path, { waitUntil: "commit" });
+    await expect(page.locator("#boot")).toHaveCount(1);
+    await expect(hints.and(page.locator('[href^="/assets/api-"]'))).toHaveCount(0);
+  } finally {
+    release();
+  }
+});

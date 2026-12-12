@@ -2,8 +2,7 @@
   import LazyScreen from "./components/LazyScreen.svelte";
   import QuotaToast from "./components/quota/QuotaToast.svelte";
   import { onMount } from "svelte";
-  import LoginRoute from "./routes/auth/login.svelte";
-  import CallbackRoute from "./routes/auth/callback.svelte";
+  import type { InitialWorkspaces } from "./lib/initial-workspaces";
   import JijiAssistant from "./components/JijiAssistant.svelte";
   import JijiSupportWidget from "./components/JijiSupportWidget.svelte";
   import { ClipboardList } from "@lucide/svelte";
@@ -25,6 +24,7 @@
   import { dashboardStore } from "./features/dashboard/lib/dashboard-store.svelte";
   import { billingCatalog } from "./lib/i18n/billing";
 
+  let { initialWorkspaces }: { initialWorkspaces?: InitialWorkspaces } = $props();
   const REFRESH_INTERVAL_MS = 60_000;
 
   function initialRoute(): Route {
@@ -124,7 +124,7 @@
   const refreshSession = refresh;
 
   /** 按当前路由建立 / 复用 workspace 直连；home 落地后跳到具体 /w/:slug。 */
-  async function ensureWorkspace(): Promise<void> {
+  async function ensureWorkspace(initial?: InitialWorkspaces): Promise<void> {
     const r = route;
     if (isPublicRoute(r) || r.kind === "ops" || r.kind === "billing-quota" || r.kind === "billing-claim" || r.kind === "delivery") {
       return;
@@ -137,7 +137,7 @@
     wsError = null;
     let result;
     try {
-      result = await bootstrapWorkspace(slug);
+      result = await bootstrapWorkspace(slug, initial);
     } catch (error) {
       wsState = "error";
       wsError = { key: "workspaceConnectionFailed", detail: error instanceof Error ? error.message : undefined };
@@ -186,7 +186,7 @@
     void (async () => {
       const token = await refreshSession();
       if (!token) return;
-      await ensureWorkspace();
+      await ensureWorkspace(initialWorkspaces);
     })();
 
     const handlePopState = () => {
@@ -228,9 +228,13 @@
 </svelte:head>
 
 {#if route.kind === "login"}
-  <LoginRoute />
+  <LazyScreen load={() => import("./routes/auth/login.svelte")}>
+    {#snippet children(LoginRoute)}<LoginRoute />{/snippet}
+  </LazyScreen>
 {:else if route.kind === "callback"}
-  <CallbackRoute />
+  <LazyScreen load={() => import("./routes/auth/callback.svelte")}>
+    {#snippet children(CallbackRoute)}<CallbackRoute />{/snippet}
+  </LazyScreen>
 {:else if route.kind === "form" || route.kind === "form-success"}
   <main class="standalone">
     <PlaceholderScreen

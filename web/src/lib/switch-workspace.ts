@@ -1,3 +1,4 @@
+import type { InitialWorkspaces } from "./initial-workspaces";
 import type {
   ListWorkspacesResponse,
   SwitchWorkspaceResponse,
@@ -48,7 +49,7 @@ export type WorkspaceSwitcher = {
    * 页面加载/刷新后，按 URL slug（或 token 当前 db / 首个 workspace）建立 SurrealDB 直连。
    * switchWorkspace 在「已在目标」时短路不连库，故进入页面必须走这里把连接拉起来。
    */
-  bootstrapWorkspace(slug?: string): Promise<BootstrapResult>;
+  bootstrapWorkspace(slug?: string, initial?: InitialWorkspaces): Promise<BootstrapResult>;
 };
 
 const SURREAL_DB_CLAIM = "db";
@@ -177,8 +178,8 @@ export function createWorkspaceSwitcher(deps: SwitchDeps): WorkspaceSwitcher {
       return result;
     },
 
-    async bootstrapWorkspace(slug) {
-      const { workspaces, canCreate } = await deps.listWorkspaces();
+    async bootstrapWorkspace(slug, initial) {
+      const { workspaces, canCreate } = (await initial?.()) ?? await deps.listWorkspaces();
       // 空列表：不是错误，可能是新账号。canCreate 权威来自后端 Workspace Scope Module，
       // 让 UI 决定是引导创建还是提示联系管理员邀请。
       if (workspaces.length === 0) {
