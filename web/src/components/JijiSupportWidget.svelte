@@ -2,9 +2,13 @@
   import JijiAssistant, { type JijiState } from "./JijiAssistant.svelte";
   import { createProductFeedbackSender } from "../lib/product-feedback";
 
+  import type { Readable } from "svelte/store";
+  import type { Locale } from "../lib/i18n/locale";
+  import type { ShellMessages } from "../lib/i18n/shell.zh";
   import { shellCatalog } from "../lib/i18n/shell";
 
-  let { catalog = shellCatalog }: { catalog?: typeof shellCatalog } = $props();
+  type SupportCatalog = Readable<{ language: Locale; messages: Pick<ShellMessages, "support"> }>;
+  let { catalog = shellCatalog }: { catalog?: SupportCatalog } = $props();
   type Message = { id: string; role: "user" | "assistant"; text: string };
   const copy = $derived($catalog.messages.support);
   const sender = createProductFeedbackSender();

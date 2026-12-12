@@ -4,7 +4,7 @@ import ts from "typescript";
 
 const root = new URL("../src/", import.meta.url);
 const scope =
-  /^(?:features\/(?:editor|meeting|dashboard|observer)\/|screens\/Editor|components\/(?:WorkspaceLanguagePicker|AiDrawer|Research|Dashboard|JijiAssistant|Activity|DatePicker|InviteMemberDialog|ReferenceCard|RowPatchCard|OfficeDdlCard|CsvImport|RecordPicker|TemplateCheckRulesDialog|XlsxImportDialog)|lib\/(?:ai-|research-|meeting|dashboard|editor-|data-table|data-check|csv-import|reference-|activity-|record-drafts|xlsx-|import-batch|template-check|template-sheet|workbooks|workbook-home|workbook-data|finding-|members-data|invite-member|workbook-csv-export|spreadsheet-import-limits|resource-record-associations|workbook-templates|session-draft))/u;
+  /^(?:features\/(?:editor|meeting|dashboard|observer)\/|screens\/Editor|components\/(?:WorkspaceLanguagePicker|AiDrawer|Research|Dashboard|JijiAssistant|JijiSupportWidget|Activity|DatePicker|InviteMemberDialog|ReferenceCard|RowPatchCard|OfficeDdlCard|CsvImport|RecordPicker|TemplateCheckRulesDialog|XlsxImportDialog)|lib\/(?:ai-|research-|meeting|dashboard|editor-|data-table|data-check|csv-import|reference-|activity-|record-drafts|xlsx-|import-batch|template-check|template-sheet|workbooks|workbook-home|workbook-data|finding-|members-data|invite-member|workbook-csv-export|spreadsheet-import-limits|resource-record-associations|workbook-templates|session-draft))/u;
 export function workflowFiles() {
   return readdirSync(root, { recursive: true, encoding: "utf8" })
     .filter(
