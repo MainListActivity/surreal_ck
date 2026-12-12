@@ -46,6 +46,7 @@
   let role = $state<MeetingSfuRole>("listener");
   const canSpeak = $derived(role === "host" || role === "speaker");
   let status = $state<"idle" | "connected" | "reconnecting">("idle");
+  let leaseNudge: ReturnType<typeof setInterval> | undefined;
   let busy = $state(false);
   let error = $state("");
   let feedback = $state("");
@@ -340,9 +341,17 @@
           syncDevices(current);
         }
       })
-      .on(RoomEvent.Reconnecting, () => { status = "reconnecting"; recordingPoller?.stop(); })
+      .on(RoomEvent.Reconnecting, () => {
+        status = "reconnecting";
+        recordingPoller?.stop();
+        // 服务端重启后租约不随快照恢复：重连期每 3 秒补缴租约（经实时核验链重新取票），
+        // 否则信令重连因租约未重建一直 503 退避，错过 30 秒重连窗。
+        if (!leaseNudge) leaseNudge = setInterval(() => { void refreshLease(); }, 3_000);
+        void refreshLease();
+      })
       .on(RoomEvent.Reconnected, () => {
         status = "connected";
+        if (leaseNudge) { clearInterval(leaseNudge); leaseNudge = undefined; }
         reconcile(current);
         if (!recordingStopped) recordingPoller?.nudge();
       })
@@ -446,6 +455,8 @@
     attempt++;
     if (refreshTimer) clearInterval(refreshTimer);
     refreshTimer = undefined;
+    if (leaseNudge) clearInterval(leaseNudge);
+    leaseNudge = undefined;
     recordingPoller?.destroy();
     recordingPoller = undefined;
     transcriptPoller?.destroy();

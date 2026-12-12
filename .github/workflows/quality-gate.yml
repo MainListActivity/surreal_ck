@@ -306,9 +306,20 @@ jobs:
         if: matrix.shard == 1
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
 
+      - name: Install pinned LiveKit server binary
+        # 真实跨进程重启回归需要真实 LiveKit 上游（signal-only 在场链）。
+        # 单二进制、sha256 固定校验防供应链替换，与 caddy/tikv 同一钉版约定。
+        run: |
+          set -euo pipefail
+          curl -sfL -o /tmp/livekit.tgz "https://github.com/livekit/livekit/releases/download/v1.9.0/livekit_1.9.0_linux_amd64.tar.gz"
+          echo "dd6da23f3fab72cc75993ec3a6a579acee075e292a0c46d8d880698d1a397ac5  /tmp/livekit.tgz" | sha256sum -c -
+          tar -xzf /tmp/livekit.tgz -C /tmp livekit-server
+          /tmp/livekit-server --version
+
       - name: Test server shard
         env:
           RUN_DELIVERY_DRY_RUN: "1"
+          LIVEKIT_BIN: /tmp/livekit-server
         run: |
           set -euo pipefail
           cd server
