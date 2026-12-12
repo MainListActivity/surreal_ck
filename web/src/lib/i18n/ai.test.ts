@@ -49,6 +49,10 @@ test("内置模板快捷任务在英文中翻译标签和任务，中文与模�
   expect(aiTemplateTask(creditor, aiEn)).toEqual({ ...creditor, ...aiEn.templateTasks["creditor-claim-summary"] });
   expect(aiTemplateTask(creditor, aiEn).label).toBe("Summarize by creditor");
   expect(aiTemplateTask(creditor, aiZh)).toEqual(creditor);
+  const customPrompt = { ...creditor, taskText: "用中文回答，保留引文 “Original text”" };
+  expect(aiTemplateTask(customPrompt, aiEn)).toEqual({
+    ...customPrompt, label: aiEn.templateTasks["creditor-claim-summary"].label,
+  });
   const customized = { ...creditor, label: "自定义汇总" };
   expect(aiTemplateTask(customized, aiEn)).toEqual(customized);
   const custom = { key: "custom", label: "汇总", taskText: "汇总当前数据" };

@@ -1,9 +1,6 @@
-import { workspaceZh, type WorkspaceMessages } from "./workspace.zh";
+import type { WorkspaceMessages } from "./workspace.zh";
 
 export const workspaceEn = {
-  picker: "Language",
-  chinese: workspaceZh.chinese,
-  english: "English",
   switchWorkspace: "Switch workspace",
   hostedReadOnly: "The hosted subscription has lapsed. This workspace is read-only; you can still view and export its data.",
   writeStatusChecking: "Checking workspace write access. You can still view and export data.",

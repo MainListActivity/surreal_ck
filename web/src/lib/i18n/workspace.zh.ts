@@ -1,7 +1,4 @@
 export const workspaceZh = {
-  picker: "语言",
-  chinese: "简体中文",
-  english: "English",
   switchWorkspace: "切换工作区",
   hostedReadOnly: "托管订阅已失效。工作区目前只读，仍可查看和导出数据。",
   writeStatusChecking: "正在确认工作区写入权限，暂时只能查看和导出数据。",
