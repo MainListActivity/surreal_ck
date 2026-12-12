@@ -125,23 +125,12 @@ jobs:
           tar -xzf /tmp/caddy.tgz -C /tmp caddy
           /tmp/caddy version
 
-      - name: Extract fork binary from pinned production image
-        # 在途写边界实证必须用生产同版本 fork（.5+sha.34b789f56a49）；镜像 digest 与
-        # compose 冒烟同源（.env.example 固定注释行），缺失即失败——不允许回退旧版。
-        run: |
-          set -euo pipefail
-          line="$(grep -E '^# ghcr\.io/mainlistactivity/surrealdb-native-quota@sha256:[0-9a-f]{64}$' .env.example | head -1 || true)"
-          if [ -z "$line" ]; then
-            echo "::error::.env.example 缺少生产 fork receipt digest 记录"
-            exit 1
-          fi
-          image="${line#'# '}"
-          docker pull -q "$image" >/dev/null
-          container="$(docker create "$image")"
-          docker cp "$container:/surreal" /tmp/surreal-fork
-          docker rm "$container" >/dev/null
-          chmod +x /tmp/surreal-fork
-          /tmp/surreal-fork version
+      - name: Extract fork binary for pinned production release
+        # 在途写边界实证必须用生产同版本 fork；提取脚本以 .env.example receipt digest
+        # 为版本来源，并钉死镜像资产 sha256、解压二进制 sha256 和 version。
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci/extract-production-fork.sh /tmp/surreal-fork
 
       - name: Install pinned PD and TiKV binaries
         # 在途写边界实证的生产证据等级要求 TiKV 后端（生产为 TiKV，rocksdb 不算数）。
@@ -520,6 +509,8 @@ jobs:
           package-manager-cache: false
 
       - name: TiKV+drain 开通与 WSS 到期回归（排水配置与生产一致）
+        env:
+          GH_TOKEN: ${{ github.token }}
         # 生产 fork 自 2026-12-05 开启 SURREAL_QUOTA_WRITE_FENCE_DRAIN=true（TiKV 后端）：
         # 该模式下 fork 拒绝写事务内的配额策略变更，rocksdb/memory 引擎有意豁免该检查，
         # 因此只有 TiKV 后端的集成测试能守住这条生产约束。fork 二进制提取自生产镜像
@@ -527,15 +518,7 @@ jobs:
         # 的生产默认同源读取，配置漂移在结构上不可能发生。
         run: |
           set -euo pipefail
-          line="$(grep -E '^# ghcr\.io/mainlistactivity/surrealdb-native-quota@sha256:[0-9a-f]{64}$' .env.example | head -1)"
-          test -n "$line"
-          image="${line#'# '}"
-          docker pull -q "$image" >/dev/null
-          container="$(docker create "$image")"
-          docker cp "$container:/surreal" /tmp/surreal-fork-tikv
-          docker rm "$container" >/dev/null
-          chmod +x /tmp/surreal-fork-tikv
-          /tmp/surreal-fork-tikv version
+          scripts/ci/extract-production-fork.sh /tmp/surreal-fork-tikv
           curl -sfL -o /tmp/pd.tgz "https://tiup-mirrors.pingcap.com/pd-v8.5.0-linux-amd64.tar.gz"
           echo "40069970172f0aa14e655a2d5af09aae79c0688fedc47abdae84d7fd9ec34903  /tmp/pd.tgz" | sha256sum -c -
           tar -xzf /tmp/pd.tgz -C /tmp pd-server
