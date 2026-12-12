@@ -112,7 +112,38 @@ function errorStatus(error: unknown): number | null {
 }
 
 export function createWorkspaceSwitcher(deps: SwitchDeps): WorkspaceSwitcher {
-  const switcher: WorkspaceSwitcher = {
+  // 登录回跳时浏览器已在目标页。换票和连库不改 URL，只有手动切库才导航。
+  async function exchangeAndEnter(target: WorkspaceListItem): Promise<SwitchResult> {
+    let switched: SwitchResponse;
+    try {
+      switched = await deps.requestSwitch(target.slug);
+    } catch (error) {
+      if (errorStatus(error) === 401) return { ok: false, reason: "refresh-failed" };
+      if (errorStatus(error) === 403) return { ok: false, reason: "forbidden" };
+      return {
+        ok: false,
+        reason: "error",
+        message: error instanceof Error ? error.message : String(error),
+      };
+    }
+
+    // 后端已通过 confidential client 调 IdP /scope，返回带新 db/ac claims 的 access token。
+    const newToken = deps.storeAccessToken(switched.accessToken, switched.expiresIn);
+    if (!newToken) return { ok: false, reason: "refresh-failed" };
+
+    // 用新 token 连新库，旧连接由 enterWorkspace → connectSurreal 关闭。
+    await deps.enterWorkspace({
+      rawToken: newToken,
+      dbName: target.dbName,
+      role: target.role,
+      slug: target.slug,
+      name: target.name,
+    });
+
+    return { ok: true };
+  }
+
+  return {
     async loadWorkspaces() {
       const { workspaces, canCreate } = await deps.listWorkspaces();
       const token = deps.getToken();
@@ -141,34 +172,9 @@ export function createWorkspaceSwitcher(deps: SwitchDeps): WorkspaceSwitcher {
         return {ok: true};
       }
 
-      let switched: SwitchResponse;
-      try {
-        switched = await deps.requestSwitch(slug);
-      } catch (error) {
-        if (errorStatus(error) === 401) return { ok: false, reason: "refresh-failed" };
-        if (errorStatus(error) === 403) return { ok: false, reason: "forbidden" };
-        return {
-          ok: false,
-          reason: "error",
-          message: error instanceof Error ? error.message : String(error),
-        };
-      }
-
-      // 后端已通过 confidential client 调 IdP /scope，返回带新 db/ac claims 的 access token。
-      const newToken = deps.storeAccessToken(switched.accessToken, switched.expiresIn);
-      if (!newToken) return { ok: false, reason: "refresh-failed" };
-
-      // 用新 token 连新库，旧连接由 enterWorkspace → connectSurreal 关闭。
-      await deps.enterWorkspace({
-        rawToken: newToken,
-        dbName: target.dbName,
-        role: target.role,
-        slug: target.slug,
-        name: target.name,
-      });
-
-      deps.navigate(`/w/${target.slug}`);
-      return { ok: true };
+      const result = await exchangeAndEnter(target);
+      if (result.ok) deps.navigate(`/w/${target.slug}`);
+      return result;
     },
 
     async bootstrapWorkspace(slug) {
@@ -204,12 +210,10 @@ export function createWorkspaceSwitcher(deps: SwitchDeps): WorkspaceSwitcher {
         return { ok: true, slug: target.slug };
       }
 
-      // 否则走完整 switch（POST switch → store token → enter）。
-      const result = await switcher.switchWorkspace(target.slug);
+      const result = await exchangeAndEnter(target);
       if (result.ok) return { ok: true, slug: target.slug };
       return { ok: false, reason: result.reason, message: result.message };
     },
   };
 
-  return switcher;
 }

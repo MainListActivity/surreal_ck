@@ -225,8 +225,11 @@ describe("bootstrapWorkspace — 页面加载/刷新后建立直连", () => {
     expect(calls.navigate).toHaveLength(0);
   });
 
-  test("URL slug 与 token db 不同：走 switchWorkspace 全流程", async () => {
-    const { switcher, calls } = setup();
+  test("跨库回跳换票后用目标票连目标库，保留浏览器原地址", async () => {
+    const ticket = jwt({ ns: "main", db: "ws_beta", ac: "participant", RL: ["Editor"] });
+    const { switcher, calls } = setup({
+      switchResponses: [{ status: 200, body: { ok: true, accessToken: ticket, expiresIn: 3600 } }],
+    });
 
     const result = await switcher.bootstrapWorkspace("beta");
 
@@ -234,6 +237,8 @@ describe("bootstrapWorkspace — 页面加载/刷新后建立直连", () => {
     expect(result.slug).toBe("beta");
     expect(calls.switch).toEqual([{ workspaceSlug: "beta" }]);
     expect(calls.storeToken).toHaveLength(1);
+    expect(calls.enter[0]).toMatchObject({ rawToken: ticket, dbName: "ws_beta", role: "participant" });
+    expect(calls.navigate).toEqual([]);
     expect(calls.enter).toHaveLength(1);
   });
 
@@ -255,6 +260,7 @@ describe("bootstrapWorkspace — 页面加载/刷新后建立直连", () => {
     expect(result).toEqual({ ok: true, slug: "alpha" });
     expect(calls.switch).toEqual([{ workspaceSlug: "alpha" }]);
     expect(calls.storeToken).toHaveLength(1);
+    expect(calls.navigate).toEqual([]);
     expect(calls.enter).toHaveLength(1);
   });
 
