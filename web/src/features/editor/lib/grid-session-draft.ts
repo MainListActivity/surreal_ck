@@ -17,8 +17,8 @@ import { registerSessionPreserver } from "../../../lib/auth";
 export interface GridDraftCaptureDeps {
   /** 当前 sheet（表）标识——草稿 key 的第一段。 */
   sheetId: () => string | null;
-  /** 可见行索引 → 行 _id（draft 行也原样记，恢复定位不到就降级为可读文本）。 */
-  rowIdAt: (rowIndex: number) => string | null;
+  /** 按可见行和列同时读取行标识和编辑前的值（draft 行也原样记，恢复定位不到就降级为可读文本）。 */
+  cellAt: (rowIndex: number, key: string) => { rowId: string; value: unknown } | null;
   pagePath: () => string;
 }
 
@@ -39,6 +39,12 @@ function draftKey(sheetId: string, rowId: string, columnKey: string): string {
 function asText(value: unknown): string {
   if (value === null || value === undefined) return "";
   return typeof value === "string" ? value : String(value);
+}
+
+/** 返回冲突时的当前文本。空串也可能是冲突，只有 null 表示可以直接回填。 */
+export function gridDraftConflict(originalText: string | undefined, value: unknown): string | null {
+  const current = asText(value);
+  return originalText === current ? null : current;
 }
 
 export function createGridDraftCapture(grid: HTMLElement, deps: GridDraftCaptureDeps): () => void {
@@ -77,16 +83,17 @@ export function createGridDraftCapture(grid: HTMLElement, deps: GridDraftCapture
   };
 
   const onBeforeEditStart = (event: Event) => {
-    const detail = (event as CustomEvent<{ prop?: string | number; rowIndex?: number; val?: unknown }>).detail;
+    active = null;
+    const detail = (event as CustomEvent<{ prop?: string | number; rowIndex?: number }>).detail;
     const rowIndex = typeof detail?.rowIndex === "number" ? detail.rowIndex : null;
     const prop = typeof detail?.prop === "string" || typeof detail?.prop === "number" ? String(detail.prop) : null;
     if (rowIndex === null || prop === null) return;
-    const rowId = deps.rowIdAt(rowIndex);
-    if (!rowId) return;
+    const cell = deps.cellAt(rowIndex, prop);
+    if (!cell) return;
     active = {
-      rowId,
+      rowId: cell.rowId,
       columnKey: prop,
-      originalText: asText(detail.val),
+      originalText: asText(cell.value),
       namespace: currentDraftNamespace(),
     };
   };
