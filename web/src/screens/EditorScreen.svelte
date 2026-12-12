@@ -10,9 +10,7 @@
   import RightPanel from "../features/editor/RightPanel.svelte";
   import WorkbookDashboardScreen from "../features/dashboard/WorkbookDashboardScreen.svelte";
   import { dashboardStore } from "../features/dashboard/lib/dashboard-store.svelte";
-  import AddRecordModal from "../features/editor/modals/AddRecordModal.svelte";
   import FieldsModal from "../features/editor/modals/FieldsModal.svelte";
-  import LeaveDraftModal from "../features/editor/modals/LeaveDraftModal.svelte";
   import TemplateSheetImportDialog from "../features/editor/modals/TemplateSheetImportDialog.svelte";
   import DataCheckDialog from "../features/editor/modals/DataCheckDialog.svelte";
   import ShareModal from "../features/editor/modals/ShareModal.svelte";
@@ -175,10 +173,8 @@
 </section>
 
 <!-- 可见性已由各 modal 内部读 editorUi 绑到 bits-ui Dialog 的 bind:open；此处无条件挂载 -->
-<AddRecordModal />
 <FieldsModal />
 <ShareModal />
-<LeaveDraftModal />
 <TemplateSheetImportDialog />
 <DataCheckDialog />
 

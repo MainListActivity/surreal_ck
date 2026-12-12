@@ -5,7 +5,6 @@ import {
   type EditorPageKind,
   type EditorUiSnapshot,
   type FieldMenuState,
-  type LeaveConfirmState,
   type PanelId,
   type ReferencePanelState,
   type ToolAnchor,
@@ -26,7 +25,6 @@ const reactive = $state<EditorUiSnapshot>({
   panelTab: "detail",
   activeTool: null,
   activeToolAnchor: null,
-  showAdd: false,
   editingFieldKey: null,
   fieldMenu: { open: false, fieldKey: null, x: 0, y: 0 },
   showShare: false,
@@ -36,7 +34,6 @@ const reactive = $state<EditorUiSnapshot>({
   selectedRowId: null,
   clipboardStatus: { code: "clipboardHelp" },
   referencePanel: { open: false, targetId: null },
-  leaveConfirm: { open: false, draftCount: 0, confirm: null },
 });
 
 const store = createEditorUi({
@@ -48,7 +45,6 @@ const store = createEditorUi({
     reactive.panelTab = snapshot.panelTab;
     reactive.activeTool = snapshot.activeTool;
     reactive.activeToolAnchor = snapshot.activeToolAnchor;
-    reactive.showAdd = snapshot.showAdd;
     reactive.editingFieldKey = snapshot.editingFieldKey;
     reactive.fieldMenu = snapshot.fieldMenu;
     reactive.showShare = snapshot.showShare;
@@ -58,7 +54,6 @@ const store = createEditorUi({
     reactive.selectedRowId = snapshot.selectedRowId;
     reactive.clipboardStatus = snapshot.clipboardStatus;
     reactive.referencePanel = snapshot.referencePanel;
-    reactive.leaveConfirm = snapshot.leaveConfirm;
   },
 });
 
@@ -77,8 +72,6 @@ export const editorUi = {
   set activeTool(v: string | null) { store.activeTool = v; },
   get activeToolAnchor(): ToolAnchor | null { return reactive.activeToolAnchor; },
   set activeToolAnchor(v: ToolAnchor | null) { store.activeToolAnchor = v; },
-  get showAdd(): boolean { return reactive.showAdd; },
-  set showAdd(v: boolean) { store.showAdd = v; },
   get editingFieldKey(): string | null { return reactive.editingFieldKey; },
   set editingFieldKey(v: string | null) { store.editingFieldKey = v; },
   get fieldMenu(): FieldMenuState { return reactive.fieldMenu; },
@@ -95,7 +88,6 @@ export const editorUi = {
   get clipboardStatus(): ClipboardStatus { return reactive.clipboardStatus; },
   set clipboardStatus(v: ClipboardStatus) { store.clipboardStatus = v; },
   get referencePanel(): ReferencePanelState { return reactive.referencePanel; },
-  get leaveConfirm(): LeaveConfirmState { return reactive.leaveConfirm; },
 
   openPanel: (tab: PanelId) => store.openPanel(tab),
   togglePanel: (tab: PanelId) => store.togglePanel(tab),
@@ -106,9 +98,6 @@ export const editorUi = {
   closeFieldEditor: () => store.closeFieldEditor(),
   closeAllPopups: () => store.closeAllPopups(),
   selectRow: (id: RecordIdString | null) => store.selectRow(id),
-  askLeaveConfirm: (draftCount: number, confirm: () => void | Promise<void>) =>
-    store.askLeaveConfirm(draftCount, confirm),
-  closeLeaveConfirm: () => store.closeLeaveConfirm(),
   openReferencePanel: (targetId: RecordIdString) => store.openReferencePanel(targetId),
   closeReferencePanel: () => store.closeReferencePanel(),
 };
