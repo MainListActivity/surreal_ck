@@ -23,6 +23,7 @@ import {
 } from "../meeting/transcribe-providers";
 import { ProviderHealth, SpeakerStream, type TranscribeRouter } from "../meeting/transcribe-stream";
 import { requireOidc } from "../middleware/oidc";
+import { sendCompanyOpsAlert } from "../ops-alert/ops-alert";
 import { introspectOidcAccessToken, type OidcTokenActivityChecker } from "../oidc/introspection";
 import type { WorkspaceScopeModule } from "../workspaces/workspace-scope";
 import { upgradeWebSocket } from "../websocket";
@@ -354,6 +355,18 @@ export function createMeetingSfuRoutes({
       c.json(requireSfu().setTranscribing(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")), false)))
     .post(`${apiPath}/rooms/:roomId/transcription/ticket`, requireUser(), authenticate, (c) =>
       c.json(requireSfu().issueTranscriptTicket(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")))))
+    // 主持人端落库管线断开且自动重建无效时的告警上报：只写 ops_alert（按 room 去重），不携带任何会议内容。
+    .post(`${apiPath}/rooms/:roomId/transcription/persistence-alert`, requireUser(), authenticate, async (c) => {
+      const roomId = requireRoomId(c.req.param("roomId"));
+      const actor = actors.get(c.req.raw)!;
+      await sendCompanyOpsAlert({
+        key: `meeting-transcript-persistence:${roomId}`,
+        severity: "critical",
+        title: "会议纪要落库中断：主持人端持久化管线断开且自动重建无效",
+        detail: { room: roomId, subject: actor.subject, workspace: actor.workspace },
+      }).catch(() => undefined);
+      return c.body(null, 204);
+    })
     .get(`${apiPath}/transcription/stream`, transcriptTicket, upgradeWebSocket((c) => {
       const lease = streamLeases.get(c.req.raw)!;
       const service = requireSfu();
