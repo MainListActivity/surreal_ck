@@ -700,7 +700,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     expect(await countActive()).toBe(2);
 
     const out = await kit().purge(AGENT, { subject: "sub-ghostrow", confirm: "purge sub-ghostrow" });
-    expect(out).toMatchObject({ workspacesPurged: 1, workspacesSkipped: 0 });
+    expect(out).toMatchObject({ workspacesPurged: 1, workspacesSkipped: 0, userRowsScrubbed: 1 });
     // 幽灵行已标记：ghost 行 disabled_at 落定，owner 行不受影响，计数 2→1
     expect(await countActive()).toBe(1);
     const ghostRows = wsRows(await wsDb.query(`SELECT disabled_at FROM user WHERE subject = "sub-ghostrow";`));
@@ -724,6 +724,37 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     expect(wsRows(await wsDb.query(`SELECT disabled_at FROM user WHERE subject = "sub-growfail" AND disabled_at = NONE;`))).toHaveLength(1);
     // 清尾：把该行也标掉，避免影响其他测试的计数断言
     await wsDb.query(`UPDATE user SET disabled_at = time::now() WHERE subject = "sub-growfail";`);
+  });
+
+  localTest("已 purge 补扫：重跑 purge 全量扫库标记遗留幽灵行并返回 scrubbed；无残留时 scrubbed=0", async () => {
+    // 模拟 scrub 功能之前的老 purge：成员索引随首次 purge 删除、成员关系不可考，
+    // 库内 user 行残留。这里不开成员索引、只在 owner A 的库里手工建行——
+    // 首次 purge 没有任何成员身份可捕获，userRowsScrubbed 必须是 0。
+    await kit().provision(AGENT, provisionArgs("legacyghost"));
+    const wsDb = await openWsDb("ws_signal_test_a");
+    await wsDb.query(`CREATE user CONTENT { email: "kit+legacyghost@example.com", subject: "sub-legacyghost", kind: "human", is_admin: false, disabled_at: NONE };`);
+    const countActive = async () => {
+      const counted = wsRows(await wsDb.query(`SELECT count() FROM user WHERE kind = "human" AND disabled_at = NONE GROUP ALL;`));
+      return typeof counted[0]?.count === "number" ? counted[0].count : -1;
+    };
+    const before = await countActive();
+
+    const first = await kit().purge(AGENT, { subject: "sub-legacyghost", confirm: "purge sub-legacyghost" });
+    expect(first).toMatchObject({ workspacesPurged: 1, userRowsScrubbed: 0 });
+    // 首次 purge 后残留仍在（复刻老账号现状）：计数不变
+    expect(await countActive()).toBe(before);
+
+    // 重跑 purge（alreadyPurged 路径）：全量扫库补扫，残留行被标记，计数 -1
+    const second = await kit().purge(AGENT, { subject: "sub-legacyghost", confirm: "purge sub-legacyghost" }) as Record<string, unknown>;
+    expect(second).toMatchObject({ alreadyPurged: true, userRowsScrubbed: 1 });
+    const ghostRows = wsRows(await wsDb.query(`SELECT disabled_at FROM user WHERE subject = "sub-legacyghost";`));
+    expect(ghostRows).toHaveLength(1);
+    expect(ghostRows[0]?.disabled_at).not.toBeNull();
+    expect(await countActive()).toBe(before - 1);
+
+    // 第三次：无残留，scrubbed=0——重复补扫天然幂等的实证
+    const third = await kit().purge(AGENT, { subject: "sub-legacyghost", confirm: "purge sub-legacyghost" }) as Record<string, unknown>;
+    expect(third).toMatchObject({ alreadyPurged: true, userRowsScrubbed: 0 });
   });
 
   
