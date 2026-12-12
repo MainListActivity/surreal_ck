@@ -32,8 +32,9 @@ async function probeHttp(db: Surreal, target: string): Promise<{ control: string
   let http = "error";
   let detail: string | undefined;
   try {
-    const rows = await db.query<[unknown[]]>("RETURN 1;");
-    control = rows[0]?.[0] === 1 ? "ok" : "unexpected";
+    const rows = await db.query<[unknown]>("RETURN 1;");
+    const first = rows[0];
+    control = first === 1 || (Array.isArray(first) && first[0] === 1) ? "ok" : "unexpected";
   } catch (error) {
     detail = `control=${outcome(error)}`;
   }
@@ -64,7 +65,7 @@ async function probeToken(surrealUrl: string, token: string, target: string, lab
 test("net-capability-probe: 用户会话与 guest 的 http::get 只读探针", async ({ authedPage }, testInfo) => {
   test.setTimeout(180_000);
   const surrealUrl = trustedSurrealUrl(process.env.QA_SURREAL_URL || "wss://data.maplayer.top/rpc");
-  const target = "https://api.github.com/repos/MainListActivity/surreal_ck";
+  const target = "https://l.maplayer.top/api/health";
   const results: Array<Record<string, unknown>> = [];
 
   const env = qaEnv();
@@ -110,7 +111,7 @@ test("net-capability-probe: 用户会话与 guest 的 http::get 只读探针", a
     check: "net-capability-probe",
     target,
     results,
-    note: "只执行 RETURN 1 与 http::get；不记录 token、响应体或用户内容。target 是组织控制的公开仓库元数据端点。",
+    note: "只执行 RETURN 1 与 http::get；不记录 token、响应体或用户内容。target 是组织控制的公开只读健康端点；若 http::get 可用，仅解析成功即证明出站能力。",
   };
   await writeFile(testInfo.outputPath("net-capability-probe-evidence.json"), `${JSON.stringify(evidence, null, 2)}\n`, "utf8");
   console.log(`NET_CAPABILITY_PROBE ${JSON.stringify(results)}`);
