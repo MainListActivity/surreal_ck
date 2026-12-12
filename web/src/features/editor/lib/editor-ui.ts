@@ -23,12 +23,6 @@ export type ReferencePanelState = {
   targetId: RecordIdString | null;
 };
 
-export type LeaveConfirmState = {
-  open: boolean;
-  draftCount: number;
-  confirm: (() => void | Promise<void>) | null;
-};
-
 export type ClipboardStatus =
   | { code: "clipboardHelp" | "pasteReadOnly" | "pasteSaving" | "saved" }
   | { code: "pasteDetected"; rows: number; columns: number }
@@ -43,7 +37,6 @@ export type EditorUiState = {
   panelTab: PanelId;
   activeTool: string | null;
   activeToolAnchor: ToolAnchor | null;
-  showAdd: boolean;
   editingFieldKey: string | null;
   fieldMenu: FieldMenuState;
   showShare: boolean;
@@ -57,10 +50,6 @@ export type EditorUiState = {
    * 与本工作簿当前选中行无关；展示的是被引用记录的只读快照。
    */
   referencePanel: ReferencePanelState;
-  /**
-   * 离开工作簿前的草稿确认弹窗。confirm = 用户选择放弃 draft 后真正要执行的导航/动作。
-   */
-  leaveConfirm: LeaveConfirmState;
 };
 
 /** runes 层镜像的快照（与 state 同形；纯 UI 态无派生视图）。 */
@@ -87,7 +76,6 @@ export function createEditorUi(deps: EditorUiDeps = {}) {
     panelTab: "detail",
     activeTool: null,
     activeToolAnchor: null,
-    showAdd: false,
     editingFieldKey: null,
     fieldMenu: { open: false, fieldKey: null, x: 0, y: 0 },
     showShare: false,
@@ -97,7 +85,6 @@ export function createEditorUi(deps: EditorUiDeps = {}) {
     selectedRowId: null,
     clipboardStatus: { code: "clipboardHelp" },
     referencePanel: { open: false, targetId: null },
-    leaveConfirm: { open: false, draftCount: 0, confirm: null },
   };
 
   function emit(): void {
@@ -105,7 +92,6 @@ export function createEditorUi(deps: EditorUiDeps = {}) {
       ...state,
       fieldMenu: { ...state.fieldMenu },
       referencePanel: { ...state.referencePanel },
-      leaveConfirm: { ...state.leaveConfirm },
     });
   }
 
@@ -124,8 +110,6 @@ export function createEditorUi(deps: EditorUiDeps = {}) {
     set activeTool(v: string | null) { state.activeTool = v; emit(); },
     get activeToolAnchor(): ToolAnchor | null { return state.activeToolAnchor; },
     set activeToolAnchor(v: ToolAnchor | null) { state.activeToolAnchor = v; emit(); },
-    get showAdd(): boolean { return state.showAdd; },
-    set showAdd(v: boolean) { state.showAdd = v; emit(); },
     get editingFieldKey(): string | null { return state.editingFieldKey; },
     set editingFieldKey(v: string | null) { state.editingFieldKey = v; emit(); },
     get fieldMenu(): FieldMenuState { return state.fieldMenu; },
@@ -142,7 +126,6 @@ export function createEditorUi(deps: EditorUiDeps = {}) {
     get clipboardStatus(): ClipboardStatus { return state.clipboardStatus; },
     set clipboardStatus(v: ClipboardStatus) { state.clipboardStatus = v; emit(); },
     get referencePanel(): ReferencePanelState { return state.referencePanel; },
-    get leaveConfirm(): LeaveConfirmState { return state.leaveConfirm; },
 
     openPanel(tab: PanelId): void {
       state.panelTab = tab;
@@ -194,14 +177,6 @@ export function createEditorUi(deps: EditorUiDeps = {}) {
     },
     selectRow(id: RecordIdString | null): void {
       state.selectedRowId = id;
-      emit();
-    },
-    askLeaveConfirm(draftCount: number, confirm: () => void | Promise<void>): void {
-      state.leaveConfirm = { open: true, draftCount, confirm };
-      emit();
-    },
-    closeLeaveConfirm(): void {
-      state.leaveConfirm = { open: false, draftCount: 0, confirm: null };
       emit();
     },
     openReferencePanel(targetId: RecordIdString): void {

@@ -29,18 +29,26 @@ describe("JJI-009 工作表改名与结构变更并发不回退", () => {
   test("结构变更与写数据操作排队执行", async () => {
     const structure = await read("lib/editor-structure.svelte.ts");
     expect(structure).toContain("runEditorMutation");
-    const [grid, fields, fieldManager, addRecord, formView] = await Promise.all([
+    const [grid, fields, fieldManager, formView] = await Promise.all([
       read("views/GridView.svelte"),
       read("modals/FieldsModal.svelte"),
       read("tool-panels/FieldManagerPanel.svelte"),
-      read("modals/AddRecordModal.svelte"),
       read("views/FormView.svelte"),
     ]);
     expect(grid).toContain("runEditorMutation");
     expect(fields).toContain("runEditorMutation");
     expect(fieldManager).toContain("runEditorMutation");
-    expect(addRecord).toContain("runEditorMutation");
     expect(formView).toContain("runEditorMutation");
+  });
+
+  test("行内新增和顶栏返回不依赖弹窗", async () => {
+    const grid = await read("views/GridView.svelte");
+    const topbar = await read("EditorTopbar.svelte");
+    const screen = await read("../../screens/EditorScreen.svelte");
+    expect(grid).toContain("onclick={appendRowAtEnd}");
+    expect(grid).toContain('tableView.actions.insertBlankRows(null, 1, "end")');
+    expect(topbar).toContain("onclick={() => onback?.()}");
+    expect(screen).not.toMatch(/AddRecordModal|LeaveDraftModal/);
   });
 
   test("顶栏在队列未清空时不报「已保存」", async () => {
