@@ -117,7 +117,7 @@ function primitive(value: unknown): boolean {
 test.beforeEach(() => skipUnlessWrite());
 
 test("ai-terminal-cancel: QA 工作区制造 canceled 终态并核验告警投递", async ({ authedPage }, testInfo) => {
-  test.setTimeout(360_000);
+  test.setTimeout(810_000);
   const env = qaEnv();
   // GitHub repo/environment variables 对 qa-acceptance 不一定可见；端点本身是公开拓扑，
   // 仍经 assertTrustedSurrealUrl 固定校验，避免把 QA 票据发往调用方可控地址。
@@ -272,8 +272,10 @@ test("ai-terminal-cancel: QA 工作区制造 canceled 终态并核验告警投�
     // diag.fail → run.cancel()，不烧 CPU、不碰其它 run。event 在 finally 中删除。
     console.log(`AI_TERMINAL_CANCEL_EVENT workspace=${database} runId=${runId}`);
 
-    // 生产 LLM/tool 路径到达 write-confirm 可能需要两分钟；取消本身还要再等 30s 查询超时。
-    const terminalDeadline = Date.now() + 180_000;
+    // 生产 LLM/tool 路径可能数分钟才到 write-confirm；若一直未挂起，服务端 maxRunMs=10min
+    // 会 abort input signal，router-chat 将该 signal 接到 run.cancel()。因此最长等到 12.5min：
+    // 这验证的是生产真实取消链路，不靠直接改 workflow_run。
+    const terminalDeadline = Date.now() + 750_000;
     let terminal: WorkflowRunRow | undefined;
     while (Date.now() < terminalDeadline) {
       terminal = await readRun(db, runId);
@@ -303,7 +305,7 @@ test("ai-terminal-cancel: QA 工作区制造 canceled 终态并核验告警投�
     await writeFile(testInfo.outputPath("ai-terminal-cancel-evidence.json"), `${JSON.stringify(evidence, null, 2)}\n`, "utf8");
     console.log(`AI_TERMINAL_CANCEL workspace=${database} runId=${runId} status=${String(terminal?.status)} claimed=${iso(terminal?.terminal_alerted_at)} delivered=${iso(terminal?.terminal_alert_delivered_at)}`);
   } finally {
-    if (runId) await db.query("REMOVE EVENT qa_terminal_cancel_probe ON TABLE chat_write_fence;").catch(() => undefined);
+    await db.query("REMOVE EVENT qa_terminal_cancel_probe ON TABLE chat_write_fence;").catch(() => undefined);
     for (const id of createdRows) {
       await db.query("DELETE $id;", { id }).catch(() => undefined);
     }
