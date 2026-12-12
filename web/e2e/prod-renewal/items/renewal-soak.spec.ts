@@ -69,8 +69,8 @@ test("续期 happy path：表格+会议跨真实到期", async ({ page, context 
       await expect(createBtn, "会议大堂应有发起按钮").toBeVisible({ timeout: 20_000 });
       await createBtn.click();
       // prejoin：直接进会（默认设备配置）。
-      const joinBtn = meetingPage.locator('[data-testid="prejoin-join"], [data-testid="meeting-join"]').first();
-      await expect(joinBtn, "prejoin 应有入会自动").toBeVisible({ timeout: 15_000 });
+      const joinBtn = meetingPage.locator('[data-testid="prejoin-enter"], [data-testid="prejoin-join"], [data-testid="meeting-join"]').first();
+      await expect(joinBtn, "prejoin 应有入会按钮").toBeVisible({ timeout: 15_000 });
       await joinBtn.click();
       await meetingPage.waitForTimeout(5_000);
       const meetingShot = testInfo.outputPath("02-meeting-joined.png");
