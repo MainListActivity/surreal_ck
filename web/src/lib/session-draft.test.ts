@@ -170,3 +170,29 @@ test("preserver 注册返回注销函数且 grid 捕获在 cleanup 注销（源�
   expect(gridSrc).toContain("unregisterPreserver();");
 });
 
+
+test("编辑草稿跨工作区共享 100 条上限，保留最近更新及会议席位", () => {
+  seed();
+  const entry = loadDrafts()[0];
+  saveDraft({ ...entry, kind: "meeting-presence", key: "meeting" });
+  for (let i = 1; i < 100; i++) saveDraft({ ...entry, key: String(i) });
+  const previous = Date.now;
+  const now = previous();
+  try {
+    Date.now = () => now + 1000;
+    saveDraft(entry);
+    configureSessionDrafts("user-a", "ws-2");
+    saveDraft({ ...entry, kind: "form-field", key: "form" });
+    expect(loadDrafts()).toHaveLength(1);
+    configureSessionDrafts("user-a", "ws-1");
+    expect(loadDrafts("grid-cell")).toHaveLength(99);
+    expect(loadDrafts().some(e => e.key === entry.key)).toBe(true);
+    expect(loadDrafts("meeting-presence")).toHaveLength(1);
+    Date.now = () => now + 1000 + 7 * 86400000;
+    configureSessionDrafts("user-a", "ws-1");
+    expect(loadDrafts().map(e => e.key)).toEqual(["meeting"]);
+    expect(store.length).toBe(1);
+  } finally {
+    Date.now = previous;
+  }
+});
