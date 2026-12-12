@@ -1,3 +1,4 @@
+import { notifyCapacityGaps } from "./quota/rejection";
 import { workbookWriteZh as workbookCopy } from "./i18n/workbook-write.zh";
 import {
   buildSurrealFieldSchema,
@@ -720,6 +721,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
               "ent_probe",
             );
             if (verdict.kind === "insufficient") {
+              notifyCapacityGaps(verdict.gaps);
               state[errorScope] = describeCapacityGaps(verdict.gaps);
               emit();
               return null;
