@@ -1,1 +1,1 @@
-{"accountExpiryAlertedFor":null,"consecutiveFailures":1,"consecutiveNotEnabled":0,"expiryProbeConsecutiveUnknown":0,"expiryProbeUnknownAlerted":false,"incidentDelivered":false,"incidentOpen":false,"incidentStartedAt":null,"notEnabledAlerted":false}
+{"accountExpiryAlertedFor":null,"consecutiveFailures":2,"consecutiveNotEnabled":0,"expiryProbeConsecutiveUnknown":1,"expiryProbeUnknownAlerted":false,"incidentDelivered":true,"incidentOpen":true,"incidentStartedAt":"2026-12-12T11:21:21Z","notEnabledAlerted":false}
