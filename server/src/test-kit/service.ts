@@ -26,7 +26,7 @@ import { findTestSubject, isExpired, type Queryable } from "../test-subjects/sto
 import { setTrialEligibility } from "../workspaces/pro-trial-store";
 import { renewSubjectTransaction } from "./renewal-transaction";
 import { computeTestSubjectPreflight, lookupSubjectsByEmail } from "../test-subjects/preflight";
-import { bestEffortDisableIdpUser, PurgeIncompleteTransientError, purgeFailedTestKitInvitation, purgeTestSubject, purgeTestWorkspace, type TestSubjectReaperDeps } from "../test-subjects/reaper";
+import { bestEffortDisableIdpUser, PurgeIncompleteTransientError, purgeFailedTestKitInvitation, purgeTestSubject, purgeTestWorkspace, scrubWorkspaceUserRows, type TestSubjectReaperDeps } from "../test-subjects/reaper";
 import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { dateTimeTimestamp } from "../db/surreal-values";
 import { DEFAULT_TEST_SUBJECT_QUOTA_PLAN_REVISION } from "../env";
@@ -371,7 +371,7 @@ export class TestKitService {
       // 已清理过的账号：test_subject 行已删，开通行留着 test_kit_purged_at
       // 标记。重复 purge 返回幂等结果而不是报错，调用方据此判定清理已完成。
       const purged = rows(await db.query(
-        `SELECT id FROM ops_invitation
+        `SELECT id, email FROM ops_invitation
          WHERE idp_user_id = $subject AND operator_subject = $agent AND test_kit_purged_at != NONE
          LIMIT 1;`,
         { subject, agent: actor.subject },
@@ -381,7 +381,16 @@ export class TestKitService {
         // 受限禁用路径可用则补上，不可用/失败如实返回 idpDisabled:false，不再报错。
         const deps = await this.deps.reaperDeps();
         const idpDisabled = await bestEffortDisableIdpUser(deps, subject);
-        return { subject, alreadyPurged: true, workspacesPurged: 0, workspacesSkipped: 0, idpDisabled };
+        // 补扫幽灵成员行（老板拍板 2026-12-12）：老账号首次 purge 时 scrub 尚未存在，
+        // 成员索引行又随主体删除、成员关系不可考——只能按 workspace 表全量枚举库
+        // （有界：一库一条 UPDATE，只命中该 subject/email 的行）补扫。重复补扫天然
+        // 幂等：行已标记则 WHERE 命中为零，scrubbed=0 即无残留的实证。
+        const email = typeof purged.email === "string" && purged.email.length > 0 ? purged.email.toLowerCase() : null;
+        const dbNames = rows(await db.query(`SELECT VALUE db_name FROM workspace;`))
+          .map((row) => String(row ?? ""))
+          .filter((name) => name.length > 0);
+        const userRowsScrubbed = await scrubWorkspaceUserRows(deps, dbNames, subject, email);
+        return { subject, alreadyPurged: true, workspacesPurged: 0, workspacesSkipped: 0, idpDisabled, userRowsScrubbed };
       }
       throw new TestKitError("not_owned", "只能清理本 agent 经 test_kit_provision 开通的测试账号");
     }
@@ -431,8 +440,11 @@ export class TestKitService {
         );
       }
       let idpDisabled = false;
+      let userRowsScrubbed = 0;
       try {
-        idpDisabled = (await purgeTestSubject(deps, subject)).idpDisabled;
+        const outcome = await purgeTestSubject(deps, subject);
+        idpDisabled = outcome.idpDisabled;
+        userRowsScrubbed = outcome.userRowsScrubbed;
       } catch (error) {
         // 收尾第二遍扫描命中暂态（卡在两遍扫描之间登记的库）：同第一遍口径——
         // 主体与清理标记保留，报可重试错误而不是完成。
@@ -447,7 +459,7 @@ export class TestKitService {
         throw error;
       }
       // 主体行删除即终结——purge_in_progress 标记随行消亡。
-      return { subject, workspacesPurged, workspacesSkipped, idpDisabled };
+      return { subject, workspacesPurged, workspacesSkipped, idpDisabled, userRowsScrubbed };
     }
   }
 

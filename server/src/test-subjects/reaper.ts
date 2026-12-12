@@ -233,10 +233,42 @@ export async function bestEffortDisableIdpUser(
   }
 }
 
+/** 在指定 workspace 业务库内把该主体的幽灵 user 行标记 disabled_at（行保留作审计，
+ * 成员计数 disabled_at = NONE 口径不再含幽灵）。返回标记行数。
+ * 访问控制不依赖此步（成员索引与 scope 已摘），单库失败只记日志不阻塞。 */
+export async function scrubWorkspaceUserRows(
+  deps: Pick<TestSubjectReaperDeps, "workspaceDb" | "log">,
+  dbNames: Iterable<string>,
+  subject: string,
+  email: string | null,
+): Promise<number> {
+  if (!deps.workspaceDb) return 0;
+  const log = deps.log ?? defaultLog;
+  let scrubbed = 0;
+  for (const dbName of dbNames) {
+    try {
+      const wsDb = await deps.workspaceDb(dbName);
+      const updated = firstArray(await wsDb.query(
+        `UPDATE user SET disabled_at = time::now(), updated_at = time::now()
+         WHERE kind = "human" AND disabled_at = NONE
+           AND (subject = $subject OR (subject = NONE AND string::lowercase(email) = $email));`,
+        { subject, email },
+      ));
+      scrubbed += updated.length;
+      log("subject.workspace_user_rows_disabled", { subject, db_name: dbName, rows: updated.length });
+    } catch (error) {
+      log("subject.workspace_user_rows_skip", {
+        subject, db_name: dbName, errorName: error instanceof Error ? error.name : typeof error,
+      });
+    }
+  }
+  return scrubbed;
+}
+
 export async function purgeTestSubject(
   deps: TestSubjectReaperDeps,
   subject: string,
-): Promise<{ idpDisabled: boolean }> {
+): Promise<{ idpDisabled: boolean; userRowsScrubbed: number }> {
   const log = deps.log ?? defaultLog;
   // 测试物料自助开出的账号：它自己拥有的 workspace 一并清理（含收养后后台执行迟到建出、
   // 从未被标记到期的库）。有外部成员的照常跳过。
@@ -291,31 +323,17 @@ export async function purgeTestSubject(
   }
 
   // 幽灵成员行清理：主体在别人 workspace 库内留下的 user 行标 disabled_at，
-  // 成员计数（disabled_at = NONE）不再含幽灵，行本身保留作审计。访问控制不依赖
-  // 此步（成员索引与 scope 已摘），单库失败只记日志不阻塞清理。
-  if (deps.workspaceDb) {
-    for (const ref of memberWorkspaceRefs) {
-      try {
-        const dbName = firstArray(await deps.systemDb.query(
-          `SELECT VALUE db_name FROM workspace WHERE id = $wid LIMIT 1;`,
-          { wid: new StringRecordId(ref) },
-        ))[0] as unknown;
-        if (typeof dbName !== "string" || dbName.length === 0) continue;
-        const wsDb = await deps.workspaceDb(dbName);
-        await wsDb.query(
-          `UPDATE user SET disabled_at = time::now(), updated_at = time::now()
-           WHERE kind = "human" AND disabled_at = NONE
-             AND (subject = $subject OR (subject = NONE AND string::lowercase(email) = $email));`,
-          { subject, email: ownEmail },
-        );
-        log("subject.workspace_user_rows_disabled", { subject, db_name: dbName });
-      } catch (error) {
-        log("subject.workspace_user_rows_skip", {
-          subject, workspace: ref, errorName: error instanceof Error ? error.name : typeof error,
-        });
-      }
-    }
+  // 成员计数（disabled_at = NONE）不再含幽灵，行本身保留作审计。自有库已整库
+  // 删除，按 workspace 行缺失自然跳过。
+  const scrubDbNames: string[] = [];
+  for (const ref of memberWorkspaceRefs) {
+    const dbName = firstArray(await deps.systemDb.query(
+      `SELECT VALUE db_name FROM workspace WHERE id = $wid LIMIT 1;`,
+      { wid: new StringRecordId(ref) },
+    ))[0] as unknown;
+    if (typeof dbName === "string" && dbName.length > 0) scrubDbNames.push(dbName);
   }
+  const userRowsScrubbed = await scrubWorkspaceUserRows(deps, scrubDbNames, subject, ownEmail);
 
   // 计费残留：测试 workspace 走 manual 来源会留下
   // billing_account(account_key=personal:<subject>) + member + quota_subscription(+item)。
@@ -373,7 +391,7 @@ export async function purgeTestSubject(
   const idpDisabled = typeof kitOrigin === "string" && kitOrigin.startsWith("test-kit:")
     ? await bestEffortDisableIdpUser(deps, subject)
     : false;
-  return { idpDisabled };
+  return { idpDisabled, userRowsScrubbed };
 }
 
 const failedInvitationCleanups = new Map<string, Promise<boolean>>();
