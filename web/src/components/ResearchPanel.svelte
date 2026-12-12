@@ -39,6 +39,7 @@
   const panel = createResearchPanelSession({
     context: { sessionId, runId, query, resourceType, recordId },
     saveAction: (request, onEvent) => saveClient.save(request, onEvent),
+    statusAction: (input) => saveClient.saveStatus(input),
     associationAction: (input) => linkResourceToRecord(getSurreal(), input.resourceId, input.recordId),
     loadAssociationsAction: (selectedRecordId) => listResourcesForRecord(getSurreal(), selectedRecordId),
     unlinkAction: (linkId) => unlinkResourceFromRecord(getSurreal(), linkId),
@@ -64,6 +65,7 @@
     embedding: copy.embedding,
     persisting: copy.persisting,
     "session-updated": copy.sessionUpdated,
+    verifying: copy.verifying,
   });
 
   function addEvidence(): void {
@@ -193,6 +195,11 @@
   {/if}
   {#if panelState.saveError}
     <p class="error" role="alert">{copy.researchSaveError(panelState.saveError.message)}</p>
+  {/if}
+  {#if panelState.verifyStalled}
+    <button type="button" class="secondary-btn" onclick={() => void panel.retryVerification()}>
+      {copy.retryVerification}
+    </button>
   {/if}
   {#if panelState.finishError}
     <p class="error" role="alert">{copy.researchFinishError(panelState.finishError)}</p>
