@@ -23,6 +23,7 @@ type WorkflowRunRow = {
   kind: string;
   state: WorkflowRunState | string;
   status: string;
+  terminal_alerted_at?: Date;
   created_at: Date;
   updated_at: Date;
 };
@@ -78,6 +79,13 @@ function resolveKind(workflowName: string): string {
   return VALID_KINDS.has(workflowName) ? workflowName : "router";
 }
 
+export type WorkflowRunTerminalEvent = Readonly<{
+  workspace: string;
+  workflowName: string;
+  runId: string;
+  status: string;
+}>;
+
 export type SurrealWorkflowsStorageOptions = {
   /**
    * strict（员工 run 专用）：load/get/list 读失败一律抛出而非降级为空。
@@ -86,6 +94,12 @@ export type SurrealWorkflowsStorageOptions = {
    */
   strict?: boolean;
   assertWritable?: () => Promise<void>;
+  /**
+   * workflow_run 首次落 failed/cancelled 终态后的告警回调。
+   * storage 先用 terminal_alerted_at 原子认领，保证同一 run 至多触发一次；
+   * 回调失败只记日志，不回写、不影响 workflow 终态持久化。
+   */
+  onTerminalRun?: (event: WorkflowRunTerminalEvent) => void | Promise<void>;
 };
 
 /**
@@ -110,6 +124,41 @@ export class SurrealWorkflowsStorage extends WorkflowsStorage {
 
   supportsConcurrentUpdates(): boolean {
     return false;
+  }
+
+  private async reportTerminalRun({
+    db,
+    workflowName,
+    runId,
+    status,
+  }: {
+    db: Surreal;
+    workflowName: string;
+    runId: string;
+    status: string;
+  }): Promise<void> {
+    if (!["failed", "cancelled", "canceled"].includes(status) || !this.options.onTerminalRun) return;
+    try {
+      const claimed = await db.query<[Array<{ terminal_alerted_at?: Date }>]>(
+        `UPDATE workflow_run SET terminal_alerted_at = time::now()
+         WHERE run_id = $runId AND workflow_name = $workflowName AND terminal_alerted_at IS NONE
+         RETURN AFTER`,
+        { runId, workflowName },
+      );
+      if (!Array.isArray(claimed[0]) || claimed[0].length !== 1) return;
+
+      const workspaceRows = await db.query<[string | null]>("RETURN session::db();");
+      const workspace = typeof workspaceRows[0] === "string" && workspaceRows[0] ? workspaceRows[0] : undefined;
+      if (!workspace) throw new Error("caller session has no workspace database");
+      await this.options.onTerminalRun({ workspace, workflowName, runId, status });
+    } catch (error) {
+      console.warn("[mastra] workflow terminal alert 失败", {
+        workflowName,
+        runId,
+        status,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   async dangerouslyClearAll(): Promise<void> {
@@ -156,6 +205,7 @@ export class SurrealWorkflowsStorage extends WorkflowsStorage {
           }),
         },
       );
+      await this.reportTerminalRun({ db, workflowName, runId, status: snapshot.status });
     } catch (err) {
       const causeMessage = err instanceof Error ? err.message : String(err);
       console.warn("[mastra] persist workflow snapshot 失败", {
