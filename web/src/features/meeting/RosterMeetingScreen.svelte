@@ -1,4 +1,5 @@
 <script lang="ts">
+  import QuotaToast from "../../components/quota/QuotaToast.svelte";
   import RecordingIndicator from "./RecordingIndicator.svelte";
   import { recordingNotice } from "../../lib/meeting/recording-notice";
   import { meetingCatalog, meetingFeedback, rosterFieldText, rosterIdentityHintText, rosterIssueText, voterStandingText } from "../../lib/i18n/meeting";
@@ -556,6 +557,8 @@
     };
   });
 </script>
+
+<QuotaToast />
 
 <svelte:head>
   <title>{title}{attendeeLabel ? ` · ${attendeeLabel}` : ""}</title>

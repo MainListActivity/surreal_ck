@@ -1,3 +1,4 @@
+import { quotaText } from "./rejection";
 import { quotaOperationsZh as quotaOpsCopy } from "../i18n/quota-operations.zh";
 import type { CustomerProductEntitlementView } from "@surreal-ck/shared";
 import type {
@@ -319,34 +320,15 @@ export function isIntentTerminal(
   return value === "processed" || value === "terminal_failed";
 }
 
-const QUOTA_RESOURCE_LABELS: Record<NativeQuotaResource, string> = {
-  table: quotaOpsCopy.tables,
-  field: quotaOpsCopy.fields,
-  record: quotaOpsCopy.records,
-};
-
-/**
- * 配额拒绝的用户文案。管理员视图带 limit/current，显示用量与上限；
- * 参与者视图只有资源类型（数据库裁剪），只给资源名与「联系邀请人」的引导。
- * 试用没有自助升级，因此不提「升级计划」。
- */
+/** 详情沿用同一口径；只有引擎拒绝才承诺未提交，容量预检不做此承诺。 */
 export function quotaExceededMessage(
   violations: readonly Readonly<{
     resource: NativeQuotaResource;
     limit?: number | bigint;
     current?: number | bigint;
   }>[],
+  language = currentLocale.current,
 ): string {
-  const tail = quotaOpsCopy.transactionBlocked;
-  if (violations.length === 0) {
-    return `${quotaOpsCopy.defaultLimit}${tail}`;
-  }
-  const lines = violations.map((violation) => {
-    const label = QUOTA_RESOURCE_LABELS[violation.resource];
-    if (violation.limit === undefined || violation.current === undefined) {
-      return `${label}${quotaOpsCopy.limitReached}`;
-    }
-    return `${label}${quotaOpsCopy.current}${violation.current}${quotaOpsCopy.limit}${violation.limit}`;
-  });
-  return `${[...new Set(lines)].join("；")}。${tail}`;
+  const reason = quotaText({ reason: "capacity", usage: [...violations] }, language);
+  return reason + quotaMessages[language].rejection.blocked;
 }

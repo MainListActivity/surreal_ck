@@ -1,3 +1,4 @@
+import { apiNotice, notifyQuota } from "../quota/rejection";
 import type { MeetingSfuCredentials, RosterMeetingFocus } from "@surreal-ck/shared";
 import type { VoterStanding } from "@surreal-ck/shared/roster-meeting-voting";
 import type { Locale } from "../i18n/locale";
@@ -205,6 +206,7 @@ export async function rosterRequest(path: string, options: {
   }).finally(() => clearTimeout(timeout));
   if (!response.ok) {
     const data = await response.json().catch(() => null) as { error?: { message?: string; code?: string } } | null;
+    notifyQuota(apiNotice(data));
     throw new RosterRequestError(response.status, data?.error?.message ?? "名册会议请求失败", data?.error?.code);
   }
   return response;

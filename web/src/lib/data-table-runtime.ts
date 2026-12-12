@@ -1,3 +1,4 @@
+import { nativeNotice, notifyQuota } from "./quota/rejection";
 import {
   buildSurrealFieldSchema,
   coerceGridFieldValue,
@@ -201,7 +202,12 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
   const repairPlans = new Map<string, RecordFieldRepairPlan>();
 
   function classifyRuntimeError(cause: unknown): DataTableRuntimeError {
-    return classifyError(cause, quotaViewer);
+    const result = classifyError(cause, quotaViewer);
+    // 只有运行时知道参与者正在操作的表，可补充经裁剪后的资源名。
+    if (result.quotaFailure && (quotaViewer.kind === "participant" || result.quotaFailure.code === "quota_conflict")) {
+      notifyQuota(nativeNotice(result.quotaFailure));
+    }
+    return result;
   }
 
   function snapshot(): DataTableRuntimeSnapshot {

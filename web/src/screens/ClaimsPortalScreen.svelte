@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { checkQuotaResponse } from "../lib/quota/rejection";
   import WorkspaceLanguagePicker from "../components/WorkspaceLanguagePicker.svelte";
   import { caseMoney } from "../lib/i18n/case-money";
   import { claimLabels, claimProgressActorKey } from "../lib/i18n/claim-labels";
@@ -259,7 +260,7 @@
     return fetch(portalUrl(suffix), {
       ...init, headers, signal: init?.signal ?? pageRequest.signal,
       credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer",
-    });
+    }).then(checkQuotaResponse);
   }
 
   function forgetSession() {
