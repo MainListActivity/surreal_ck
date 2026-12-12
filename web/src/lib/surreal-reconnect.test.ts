@@ -164,17 +164,15 @@ test("指数退避带有有界抖动，超过 60 秒时截断", () => {
   expect(reconnectDelay(30, () => 1)).toBe(60_000);
 });
 
-test("重新拨号持续退避；仅选库和认证全部成功才重置计数", async () => {
+test("重新拨号持续退避；仅认证成功才重置计数", async () => {
   const f = fixture();
   const conn = await f.client.connectSurreal(config);
   const connected = mock(() => {});
   conn.subscribe("connected", connected);
   f.sockets[0].cut();
-  f.setUse(async () => { throw networkFailure; });
-  await f.clock.advance(1_000);
-  expect(f.handshake).toEqual(["connect", "use", "auth", "connect", "use"]);
-  f.setUse(async () => {});
   f.setAuthenticate(async () => { throw networkFailure; });
+  await f.clock.advance(1_000);
+  expect(f.handshake).toEqual(["connect", "auth", "connect", "auth"]);
   await f.clock.advance(182_000);
   expect(f.dials).toEqual([0, 1_000, 3_000, 7_000, 15_000, 31_000, 63_000, 123_000, 183_000]);
   expect(connected).not.toHaveBeenCalled();
@@ -306,7 +304,7 @@ test("隐藏或切库时在途 LIVE 的迟到结果和事件不会触发补读",
   await next.close();
 });
 
-test("隐藏和关闭能取消在途建连，迟到的 socket 不会选库或认证", async () => {
+test("隐藏和关闭能取消在途建连，迟到的 socket 不会认证", async () => {
   const f = fixture();
   const conn = await f.client.connectSurreal(config);
   const pending = Promise.withResolvers<void>();
@@ -322,7 +320,7 @@ test("隐藏和关闭能取消在途建连，迟到的 socket 不会选库或认
   pending.resolve();
   await f.clock.advance(90_000);
   expect(f.sockets[1].status).toBe("disconnected");
-  expect(f.handshake).toEqual(["connect", "use", "auth", "connect", "connect", "use", "auth"]);
+  expect(f.handshake).toEqual(["connect", "auth", "connect", "connect", "auth"]);
 });
 
 

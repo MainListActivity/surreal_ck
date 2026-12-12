@@ -1,3 +1,4 @@
+import { notifyCapacityGaps } from "./quota/rejection";
 import {
   allocateProRataCents,
   centsToYuan,
@@ -485,6 +486,7 @@ async function checkCapacityBeforeCreate(
     "ent_probe",
   );
   if (verdict.kind === "insufficient") {
+    notifyCapacityGaps(verdict.gaps);
     throw new Error(describeCapacityGaps(verdict.gaps));
   }
 }
@@ -1022,6 +1024,7 @@ export async function writeDistributionSheet(
           tableName,
         );
         if (verdict.kind === "insufficient") {
+          notifyCapacityGaps(verdict.gaps);
           throw new Error(describeCapacityGaps(verdict.gaps));
         }
       }

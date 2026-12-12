@@ -40,13 +40,12 @@ const timeout = setTimeout(() => fail("timed out after 25 minutes"), 25 * 60 * 1
 const db = createServerSurreal();
 try {
   await db.connect(env.SURREAL_URL, {
-    namespace: env.SURREAL_NS,
-    database: "_system",
     authentication: {
       username: env.SURREAL_ROOT_USER,
       password: env.SURREAL_ROOT_PASS,
     },
   });
+  await db.use({ namespace: env.SURREAL_NS, database: "_system" });
 
   const workspaceRows = await db.query(
     "SELECT id, db_name, status, hosted_purge_started_at, test_origin FROM workspace;",
@@ -75,13 +74,12 @@ try {
     const scoped = createServerSurreal();
     try {
       await scoped.connect(env.SURREAL_URL, {
-        namespace: env.SURREAL_NS,
-        database: "_system",
         authentication: {
           username: env.SURREAL_ROOT_USER,
           password: env.SURREAL_ROOT_PASS,
         },
       });
+      await scoped.use({ namespace: env.SURREAL_NS, database: "_system" });
       for (;;) {
         const database = queue.shift();
         if (database === undefined) return;

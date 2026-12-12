@@ -1,4 +1,5 @@
 <script lang="ts">
+  import QuotaToast from "../../components/quota/QuotaToast.svelte";
   import { localeTag } from "../../lib/i18n/locale";
   import { meetingCatalog } from "../../lib/i18n/meeting";
   import JijiSupportWidget from "../../components/JijiSupportWidget.svelte";
@@ -156,6 +157,8 @@
     };
   });
 </script>
+
+<QuotaToast />
 
 <svelte:head><title>{copy.guestMeeting}</title><meta name="referrer" content="no-referrer" /></svelte:head>
 
