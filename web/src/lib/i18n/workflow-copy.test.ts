@@ -13,6 +13,7 @@ test("编辑、协作、仪表盘、会议及 AI 文案来自消息目录", () =
     "features/meeting/MeetingScreen.svelte",
     "features/dashboard/DashboardViewBuilder.svelte",
     "components/AiDrawer.svelte",
+    "components/WorkspaceLanguagePicker.svelte",
   ]) {
     expect(files).toContain(file);
   }
@@ -29,12 +30,13 @@ test("识别文本、读屏标签、插值、错误和 UI 属性，忽略注释�
       const props = { label: "save" };
       if (key === "Escape") throw new Error("Try again");
     </script>
+    <Choice ariaLabel="Sort direction" />
     <button aria-label="Close panel" title={active ? "打开" : "Open"}>Publish</button>
     <p>{record.name}</p>
   `,
   );
   expect(hits.map((hit) => hit.text).sort()).toEqual(
-    ["save", "Try again", "Close panel", "打开", "Open", "Publish"].sort(),
+    ["save", "Try again", "Close panel", "Sort direction", "打开", "Open", "Publish"].sort(),
   );
 });
 
