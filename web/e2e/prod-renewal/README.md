@@ -58,7 +58,12 @@ node_modules/.bin/playwright test --config e2e/prod-renewal/playwright.config.ts
 # 2) 两种失败形态（加速模式，各约 15 分钟）：IdP 会话失效 / 第三方 cookie 被拦
 node_modules/.bin/playwright test --config e2e/prod-renewal/playwright.config.ts items/renewal-failure-modes
 
-# 3) 停用拒绝：使用专用一次性账号；开跑后由受控操作在 T+20~50min 内停用/清理该主体
+# 3) 停用拒绝授权窗口模式（约 8-12 分钟）：使用专用一次性账号；
+#    日志出现「加速模式已就绪」后立即用 test-kit purge/受控禁用该主体
+QA_ACCEL_REJECT=1 QA_LOGIN_EMAIL='<renew2 邮箱>' QA_LOGIN_PASSWORD='<...>' QA_WORKSPACE_SLUG='<renew2 工作区>' \
+node_modules/.bin/playwright test --config e2e/prod-renewal/playwright.config.ts items/renewal-rejection
+
+# 3b) 自然时间停用拒绝：开跑后由受控操作在 T+20~50min 内停用/清理该主体
 QA_LOGIN_EMAIL='<renew2 邮箱>' QA_LOGIN_PASSWORD='<...>' QA_WORKSPACE_SLUG='<renew2 工作区>' \
 node_modules/.bin/playwright test --config e2e/prod-renewal/playwright.config.ts items/renewal-rejection
 ```

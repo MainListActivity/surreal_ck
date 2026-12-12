@@ -28,6 +28,9 @@ test("停用账号：续期拒绝与明确提示", async ({ page }, testInfo) =>
   const state = attachObserver(page);
   const samples: SampleRecord[] = [];
   const observeMin = Number(process.env.QA_REJECT_OBSERVE_MIN ?? "15");
+  // QA_ACCEL_REJECT=1：授权窗口用加速模式。只改浏览器到期秒提前触发真实 authorize；
+  // 停用/拒绝/跳转全是生产真实行为。操作员看到「加速模式已就绪」日志后立即停用主体。
+  const accelReject = process.env.QA_ACCEL_REJECT === "1";
 
   // 观察 iframe 回调帧导航——login_required 回弹 vs 登录页 HTML 的决定性证据。
   const iframeCallbacks: { t: string; kind: "error" | "code" | "unknown"; errorType: string | null }[] = [];
@@ -93,8 +96,17 @@ test("停用账号：续期拒绝与明确提示", async ({ page }, testInfo) =>
     return (await ed.inputValue().catch(() => "")) === draft;
   };
 
+  let observedExpiryMs = expiresAtMs;
+  if (accelReject) {
+    const accelSeconds = Number(process.env.QA_ACCEL_REJECT_SECONDS ?? "120");
+    const acceleratedExpSec = Math.floor((Date.now() + accelSeconds * 1000) / 1000);
+    await page.evaluate((v) => window.sessionStorage.setItem("oidc.exp", String(v)), acceleratedExpSec);
+    observedExpiryMs = acceleratedExpSec * 1000;
+    console.log(`[reject] 加速模式已就绪：到期秒 ${new Date(observedExpiryMs).toISOString()}——现在停用测试主体`);
+  }
+
   // 观察到「到期 + observeMin」或整页跳转登录后再多取 3 分钟证据。
-  const endAt = expiresAtMs + observeMin * 60_000;
+  const endAt = accelReject ? Date.now() + 12 * 60_000 : observedExpiryMs + observeMin * 60_000;
   let jumpShotTaken = false;
   let jumpedAt: number | null = null;
   while (Date.now() < endAt) {
