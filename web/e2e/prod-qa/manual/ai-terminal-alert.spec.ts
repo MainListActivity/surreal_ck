@@ -118,6 +118,12 @@ test("ai-terminal-alert: QA 工作区制造 failed 终态并核验恰好一次�
         },
       });
     }
+    const fixtureRows = await db.query<[Array<{ id: unknown }>]>(
+      `SELECT id FROM resource_item
+        WHERE type::is_string(content_hash) AND string::starts_with(content_hash, $prefix);`,
+      { prefix: fixturePrefix },
+    );
+    if ((fixtureRows[0] ?? []).length !== 2) throw new Error("resource candidate fixture 写入后不可见，停止以避免无效 AI run");
 
     const marker = `zz${fixtureSuffix}`;
     const start = await fetch(`${env.baseUrl}/api/chat`, {
