@@ -205,8 +205,8 @@ export function createOpsTestSubjectsRoutes(input: Readonly<{
         if (outcome === "purged") workspacesPurged += 1;
         else workspacesSkipped += 1;
       }
-      await purgeTestSubject(deps, subject);
-      return c.json({ subject, workspacesPurged, workspacesSkipped });
+      const { idpDisabled } = await purgeTestSubject(deps, subject);
+      return c.json({ subject, workspacesPurged, workspacesSkipped, idpDisabled });
     })
     .post("/api/ops/test-subjects/:subject/workspaces", requireOperator(), async (c) => {
       const subject = c.req.param("subject").trim();

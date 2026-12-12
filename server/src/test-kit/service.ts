@@ -26,7 +26,7 @@ import { findTestSubject, isExpired, type Queryable } from "../test-subjects/sto
 import { setTrialEligibility } from "../workspaces/pro-trial-store";
 import { renewSubjectTransaction } from "./renewal-transaction";
 import { computeTestSubjectPreflight, lookupSubjectsByEmail } from "../test-subjects/preflight";
-import { PurgeIncompleteTransientError, purgeFailedTestKitInvitation, purgeTestSubject, purgeTestWorkspace, type TestSubjectReaperDeps } from "../test-subjects/reaper";
+import { bestEffortDisableIdpUser, PurgeIncompleteTransientError, purgeFailedTestKitInvitation, purgeTestSubject, purgeTestWorkspace, type TestSubjectReaperDeps } from "../test-subjects/reaper";
 import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { dateTimeTimestamp } from "../db/surreal-values";
 import { DEFAULT_TEST_SUBJECT_QUOTA_PLAN_REVISION } from "../env";
@@ -39,19 +39,6 @@ export class TestKitError extends Error {
   }
 }
 
-
-/** purge 链的禁用闸：缺依赖/IdP 拒绝/超时一律转为带明确错误码的可重试错误，不静默前进。 */
-async function disableOrThrow(deps: { disableIdpUser?: (userId: string) => Promise<void> }, subject: string): Promise<void> {
-  if (!deps.disableIdpUser) {
-    throw new TestKitError("idp_disable_unconfigured", "test-kit 主体 purge 需要 IdP 禁用器（IdP 管理端未配置）", true);
-  }
-  try {
-    await deps.disableIdpUser(subject);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new TestKitError("idp_disable_failed", `IdP 禁用失败，purge 未前进（重试安全）：${message}`, true);
-  }
-}
 
 export type TestKitActor = Readonly<{ subject: string; kind?: string; capabilities: readonly string[] }>;
 
@@ -390,11 +377,11 @@ export class TestKitService {
         { subject, agent: actor.subject },
       ))[0];
       if (purged) {
-        // 历史半态回填：早期 purge 不禁用 IdP（或禁用失败中断），主体可能仍可登录。
-        // 幂等返回前先补禁用——失败则整体报错（retryable），不放任「已清理」名义下仍可登录的主体。
+        // 幂等返回前补一次尽力禁用（数据早已清净，禁用仅是登录卫生加分项）：
+        // 受限禁用路径可用则补上，不可用/失败如实返回 idpDisabled:false，不再报错。
         const deps = await this.deps.reaperDeps();
-        await disableOrThrow(deps, subject);
-        return { subject, alreadyPurged: true, workspacesPurged: 0, workspacesSkipped: 0 };
+        const idpDisabled = await bestEffortDisableIdpUser(deps, subject);
+        return { subject, alreadyPurged: true, workspacesPurged: 0, workspacesSkipped: 0, idpDisabled };
       }
       throw new TestKitError("not_owned", "只能清理本 agent 经 test_kit_provision 开通的测试账号");
     }
@@ -411,11 +398,9 @@ export class TestKitService {
       { subject },
     );
     {
-      // 轮换语义的安全顺序（dot 复核阻断项，2026-12-10 生产实证）：先确认 IdP 禁用成功，
-      // 再打清理标记、再删任何资源。禁用失败/超时/不可达时整体不前进——数据还在、账号也没被
-      // 误判为已清理，授权修复后重试即可。禁用幂等：重复 PATCH disabled 在 IdP 侧是 no-op，
-      // purgeTestSubject 的二次调用无追加影响。
-      await disableOrThrow(deps, subject);
+      // 轮换语义（老板终裁 2026-12-12）：清理不再以 IdP 禁用为闸——数据清干净后登录进去
+      // 也没有任何工作区可进；禁用只是末尾的尽力加分项（受限禁用路径可用才生效），
+      // 失败/无来源标记一律跳过并如实返回 idpDisabled:false。
       // 先打清理标记（purgeTestSubject 末尾也会打）：中途失败也不会被对账登记回来。
       if (row.email) {
         await db.query(
@@ -445,8 +430,9 @@ export class TestKitService {
           true,
         );
       }
+      let idpDisabled = false;
       try {
-        await purgeTestSubject(deps, subject);
+        idpDisabled = (await purgeTestSubject(deps, subject)).idpDisabled;
       } catch (error) {
         // 收尾第二遍扫描命中暂态（卡在两遍扫描之间登记的库）：同第一遍口径——
         // 主体与清理标记保留，报可重试错误而不是完成。
@@ -461,7 +447,7 @@ export class TestKitService {
         throw error;
       }
       // 主体行删除即终结——purge_in_progress 标记随行消亡。
-      return { subject, workspacesPurged, workspacesSkipped };
+      return { subject, workspacesPurged, workspacesSkipped, idpDisabled };
     }
   }
 
