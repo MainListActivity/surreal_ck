@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { StringRecordId } from "surrealdb";
+import { StringRecordId, Surreal } from "surrealdb";
 import {
   buildLegacyQuotaCleanupSurql,
   buildRecordQuotaGuardSurql,
@@ -25,6 +25,7 @@ const password = "root";
 let endpoint = process.env.LOCAL_SURREAL_URL ?? "";
 let surrealServer: ReturnType<typeof Bun.spawn> | null = null;
 let cliWorkingDirectory = "";
+let rootSession: Surreal | null = null;
 
 const gridMigrationUrl = new URL("../sql/workspace-template/006-tables-grid.surql", import.meta.url);
 const quotaMigrationUrl = new URL("../sql/workspace-template/020-resource-quota.surql", import.meta.url);
@@ -76,7 +77,7 @@ beforeAll(async () => {
     username,
     "--pass",
     password,
-    "memory",
+    `rocksdb:${join(cliWorkingDirectory, "data")}`,
   ], {
     cwd: cliWorkingDirectory,
     stdout: "ignore",
@@ -86,6 +87,8 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await rootSession?.close();
+  rootSession = null;
   surrealServer?.kill();
   if (surrealServer) await surrealServer.exited;
   if (cliWorkingDirectory) {
@@ -93,46 +96,33 @@ afterAll(async () => {
   }
 });
 
-function oneLineSurql(sql: string): string {
-  return sql
-    .replace(/^\s*--.*$/gmu, " ")
-    .replace(/\s+/gu, " ")
-    .trim();
+function rpcEndpoint(): string {
+  return endpoint.endsWith("/rpc") ? endpoint : `${endpoint}/rpc`;
 }
 
-async function runSurrealCli(database: string, sql: string, expectFailure = false): Promise<string> {
-  const child = Bun.spawn([
-    surrealBinary,
-    "sql",
-    "--json",
-    "--hide-welcome",
-    "--endpoint",
-    endpoint,
-    "--username",
-    username,
-    "--password",
-    password,
-    "--namespace",
-    namespace,
-    "--database",
-    database,
-  ], {
-    cwd: cliWorkingDirectory,
-    stdin: "pipe",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  child.stdin.write(`${oneLineSurql(sql)}\n`);
-  child.stdin.end();
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  if (exitCode !== (expectFailure ? 1 : 0)) {
-    throw new Error(`unexpected surreal sql exit (${exitCode}): ${stdout}\n${stderr}`);
+async function rootQuerySession(): Promise<Surreal> {
+  if (!rootSession) {
+    rootSession = new Surreal();
+    await rootSession.connect(rpcEndpoint(), { reconnect: false });
+    await rootSession.signin({ username, password });
   }
-  return `${stdout}\n${stderr}`;
+  return rootSession;
+}
+
+// .5 起发行二进制不再带 sql 子命令；这里仍由同一二进制启动真实引擎，
+// 查询改走 SDK /rpc。返回 JSON 字符串以保持原有快照断言形状。
+async function runSurrealCli(database: string, sql: string, expectFailure = false): Promise<string> {
+  let result: unknown;
+  try {
+    const db = await rootQuerySession();
+    await db.use({ namespace, database });
+    result = await db.query(sql);
+  } catch (error) {
+    if (expectFailure) return error instanceof Error ? error.message : String(error);
+    throw error;
+  }
+  if (expectFailure) throw new Error("query unexpectedly succeeded");
+  return JSON.stringify(result);
 }
 
 function expectSuccessful(output: string): void {
