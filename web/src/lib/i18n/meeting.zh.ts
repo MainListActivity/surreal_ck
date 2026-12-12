@@ -487,6 +487,7 @@ export const meetingZh = {
     contextExample: "例如：讨论债权审查进度与第二次债权人会议准备；可写下会上会提到的人名、公司名和专有名词，帮助 AI 准确理解。",
     speaking: "正在说…",
     waitingForSpeech: "等待发言… 有人说话时文字会实时出现。",
+    transcriptStarting: "转写正在启动，此刻说的话可能不会记录。",
     cohostGranted: "已授权协办人共享屏幕",
     cohost: "协办人",
     chooseWorkspaceMember: "选择工作区成员",

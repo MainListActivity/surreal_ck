@@ -572,6 +572,7 @@ export const meetingEn: MeetingMessages = {
     contextExample: "For example: Review claims and prepare for the second creditors’ meeting. Include names, company names, and specialized terms to help the AI interpret the discussion.",
     speaking: "Speaking…",
     waitingForSpeech: "Waiting for someone to speak. The transcript will appear here in real time.",
+    transcriptStarting: "Transcription is starting up — anything said right now may not be recorded.",
     cohostGranted: "The co-host can now share their screen",
     cohost: "Co-host",
     chooseWorkspaceMember: "Choose a workspace member",
