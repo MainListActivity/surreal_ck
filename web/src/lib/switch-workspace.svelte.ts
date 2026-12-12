@@ -1,3 +1,4 @@
+import type { InitialWorkspaces } from "./initial-workspaces";
 import { api, OidcExpiredError } from "./api";
 import { invalidateRenewal, getToken, refresh, storeAccessToken } from "./auth";
 import { createBrowserNavigate } from "./browser-navigate";
@@ -62,6 +63,6 @@ export function switchWorkspace(slug: string): Promise<SwitchResult> {
   return switcher.switchWorkspace(slug);
 }
 
-export function bootstrapWorkspace(slug?: string): Promise<BootstrapResult> {
-  return switcher.bootstrapWorkspace(slug);
+export function bootstrapWorkspace(slug?: string, initial?: InitialWorkspaces): Promise<BootstrapResult> {
+  return switcher.bootstrapWorkspace(slug, initial);
 }
