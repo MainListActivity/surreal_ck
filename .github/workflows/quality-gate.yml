@@ -181,6 +181,7 @@ jobs:
           sudo -E python3 -B scripts/deploy/backup-window/sck_inflight_boundary_test.py
           python3 -m unittest discover -s scripts/deploy/maintenance-fence -p "test_fence.py" -v
           python3 scripts/production-probe.test.py
+          python3 scripts/synth/post-login-monitor.test.py
           bun test cloudflare/probe-worker.test.ts cloudflare/edge-proxy.rum-error.test.ts cloudflare/edge-proxy.api-perf.test.ts
           bash scripts/ci/audit-dependencies.sh
           systemd-analyze verify scripts/deploy/delivery/surreal-ck-delivery-backup.service \

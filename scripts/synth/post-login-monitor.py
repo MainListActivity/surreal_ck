@@ -41,6 +41,30 @@ INCIDENT_KEY = "post-login-synth:monitor"
 # 共用 key 时真实故障会被合并进标题 [演练] 的任务，值班者会当演练忽略。
 DRILL_INCIDENT_KEY = "post-login-synth:drill"
 NOT_ENABLED_KEY = "post-login-synth:not-enabled"
+ACCOUNT_EXPIRY_KEY = "post-login-synth:account-expiry"
+ACCOUNT_EXPIRY_THRESHOLD_DAYS = 10  # 账号剩余不足该天数即告警（老板裁决：手动续期+巡检报警，不建 Devin 自动任务）
+
+# origin 侧到期探针（ssh 单行命令）：调用主机窄化 helper sck-test-subject-expiry——
+# 凭据读取封装在 root 安装的 helper 内部，巡检进程与传输链路永不接触数据库凭据；
+# helper 只回「唯一匹配/到期日/未知」，不回传 email。安装见 scripts/deploy/synth-monitor/。
+EXPIRY_HELPER_PATH = "/usr/local/sbin/sck-test-subject-expiry"
+EXPIRY_PROBE_UNKNOWN_KEY = "post-login-synth:expiry-probe-unknown"
+EXPIRY_UNKNOWN_ALERT_THRESHOLD = 3  # 连续 unknown 达到该次数即告警（dot：查询失败/无记录/多记录/超时/坏日期都归 unknown）
+
+# dot 口径：reason 必须映射到固定枚举后才进公开日志——探针输出经 ssh/stdout 传输，
+# 不可信原文直接进告警与 CI 日志。枚举外一律塌缩为 non-enum-reason。
+EXPIRY_PROBE_REASON_ENUM = frozenset({
+    "bad-input", "env-unreadable", "env-missing", "query-failed", "bad-payload",
+    "no-record", "multiple-records", "bad-date", "not-unique",
+    "email-charset-rejected", "ssh-error", "helper-exit-nonzero",
+    "empty-probe-output", "bad-probe-json",
+})
+
+
+def enum_reason(raw: str) -> str:
+    """reason 映射固定枚举——枚举外（含未知前缀串）塌缩为 non-enum-reason。"""
+    return raw if raw in EXPIRY_PROBE_REASON_ENUM else "non-enum-reason"
+
 NOT_ENABLED_THRESHOLD = 2  # 连续 2 个调度日未启用即告警（监控没跑不能静默）
 STATE_DIR = Path(".synth-state")
 # 演练与真实状态隔离（dot 复核）：drill_fail 走 state-drill.json——演练计数不污染真实 incident。
@@ -60,7 +84,7 @@ def load_state() -> dict:
     try:
         raw = json.loads(STATE_FILE.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return {"consecutiveFailures": 0, "incidentOpen": False, "incidentDelivered": False, "incidentStartedAt": None, "consecutiveNotEnabled": 0, "notEnabledAlerted": False}
+        return {"consecutiveFailures": 0, "incidentOpen": False, "incidentDelivered": False, "incidentStartedAt": None, "consecutiveNotEnabled": 0, "notEnabledAlerted": False, "accountExpiryAlertedFor": None, "expiryProbeConsecutiveUnknown": 0, "expiryProbeUnknownAlerted": False}
     return {
         "consecutiveFailures": int(raw.get("consecutiveFailures") or 0),
         "incidentOpen": raw.get("incidentOpen") is True,
@@ -68,6 +92,9 @@ def load_state() -> dict:
         "incidentStartedAt": raw.get("incidentStartedAt") if isinstance(raw.get("incidentStartedAt"), str) else None,
         "consecutiveNotEnabled": int(raw.get("consecutiveNotEnabled") or 0),
         "notEnabledAlerted": raw.get("notEnabledAlerted") is True,
+        "accountExpiryAlertedFor": raw.get("accountExpiryAlertedFor") if isinstance(raw.get("accountExpiryAlertedFor"), str) else None,
+        "expiryProbeConsecutiveUnknown": raw.get("expiryProbeConsecutiveUnknown") if isinstance(raw.get("expiryProbeConsecutiveUnknown"), int) else 0,
+        "expiryProbeUnknownAlerted": bool(raw.get("expiryProbeUnknownAlerted")),
     }
 
 
@@ -446,6 +473,141 @@ def scrub_artifacts(web_dir: Path) -> None:
     print(f"[synth] artifact 凭证清洗完成：{scrubbed} 个文件含凭证原文已抹除")
 
 
+def probe_account_expiry(email: str) -> tuple[str | None, str | None]:
+    """经 SSH 调 origin 窄化 helper 查 test_subject 到期时刻。
+    返回 (expires_at_iso, error)——error 非空即失败；一切异常形态归 unknown。"""
+    import re as _re
+    if not _re.fullmatch(r"[A-Za-z0-9@._+\-]+", email):
+        return None, "email-charset-rejected"
+    try:
+        completed = subprocess.run(
+            [
+                "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20",
+                "origin", "sudo", "-n", EXPIRY_HELPER_PATH, email,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=70,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        return None, "ssh-error"
+    if completed.returncode != 0:
+        return None, "helper-exit-nonzero"
+    line = (completed.stdout or "").strip().splitlines()
+    if not line:
+        return None, "empty-probe-output"
+    try:
+        payload = json.loads(line[-1])
+    except json.JSONDecodeError:
+        return None, "bad-probe-json"
+    if payload.get("status") != "unique":
+        # unknown 的 reason 是类别词（no-record/multiple-records/query-failed/timeout/bad-env），
+        # 不含 email、不含行内容——可安全进日志。
+        reason = payload.get("reason") if isinstance(payload.get("reason"), str) else "not-unique"
+        return None, enum_reason(reason)
+    expires = payload.get("expires_at")
+    if not isinstance(expires, str) or not expires:
+        return None, "bad-date"
+    return expires, None
+
+
+def check_account_expiry(state: dict) -> None:
+    """账号到期预警：剩余不足阈值写 ops_alert（独立 key），续期顺延后发恢复并重置。
+    失败只警告不阻断监控主流程——读不到到期时间不等于账号没问题，但也不该误报。"""
+    email = os.environ.get("QA_LOGIN_EMAIL", "")
+    if not email:
+        return
+    expires_at, error = probe_account_expiry(email)
+    bad_date = False
+    if not error and expires_at:
+        try:
+            expiry_dt = dt.datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+            if expiry_dt.tzinfo is None:
+                bad_date = True  # dot 口径：无时区时间归 unknown——naive 与 aware 比较会崩。
+        except ValueError:
+            bad_date = True
+    if error or not expires_at or bad_date:
+        # dot 口径：查询失败、无记录、多记录、超时、坏日期全部归 unknown，
+        # 连续 unknown 达到阈值必须告警——探针静默坏掉等于账号到期无人知晓。
+        reason = enum_reason(error or "bad-date")
+        consecutive = int(state.get("expiryProbeConsecutiveUnknown") or 0) + 1
+        state["expiryProbeConsecutiveUnknown"] = consecutive
+        save_state(state)
+        print(f"::warning::账号到期探针 unknown（连续 {consecutive} 次）：{reason}")
+        if consecutive >= EXPIRY_UNKNOWN_ALERT_THRESHOLD and not state.get("expiryProbeUnknownAlerted"):
+            unknown_alert = build_alert(
+                state,
+                title="合成监控账号到期探针连续 unknown",
+                key=EXPIRY_PROBE_UNKNOWN_KEY,
+            )
+            unknown_alert["detail"].update({
+                "consecutiveUnknown": consecutive,
+                "lastReason": reason,
+                "action": "检查 origin /usr/local/sbin/sck-test-subject-expiry 是否安装、sudoers 是否放行、_system.test_subject 是否可查询",
+            })
+            try:
+                send_alert(unknown_alert)
+                state["expiryProbeUnknownAlerted"] = True
+                save_state(state)
+                print(f"[synth] 探针 unknown 告警已投递：key={EXPIRY_PROBE_UNKNOWN_KEY}")
+            except Exception as send_error:
+                print(f"::error::探针 unknown 告警投递失败（下轮重试）：{type(send_error).__name__}")
+        return
+    # 探针恢复正常——清零 unknown 计数；若曾告警则发恢复（投递失败不清状态，下轮重发）。
+    if int(state.get("expiryProbeConsecutiveUnknown") or 0) > 0 or state.get("expiryProbeUnknownAlerted"):
+        was_alerted = bool(state.get("expiryProbeUnknownAlerted"))
+        state["expiryProbeConsecutiveUnknown"] = 0
+        if was_alerted:
+            recovery_probe = build_alert(state, title="合成监控账号到期探针——已恢复", key=EXPIRY_PROBE_UNKNOWN_KEY)
+            try:
+                send_alert(recovery_probe)
+                state["expiryProbeUnknownAlerted"] = False
+                print("[synth] 探针 unknown 恢复通知已投递")
+            except Exception as send_error:
+                # 投递失败不清告警状态——下轮重发，否则告警永远开着没人知道已恢复。
+                print(f"::warning::探针恢复通知投递失败（状态保留，下轮重试）：{type(send_error).__name__}")
+        save_state(state)
+    remaining_days = (expiry_dt - dt.datetime.now(dt.timezone.utc)).total_seconds() / 86400
+    print(f"[synth] 监控账号到期 {expires_at}（剩余 {remaining_days:.1f} 天）")
+    alerted_for = state.get("accountExpiryAlertedFor")
+    if remaining_days < ACCOUNT_EXPIRY_THRESHOLD_DAYS:
+        if alerted_for == expires_at:
+            return  # 同一到期时刻已报过，不重复开单
+        alert = build_alert(
+            state,
+            title="合成监控账号即将到期",
+            key=ACCOUNT_EXPIRY_KEY,
+        )
+        alert["detail"].update({
+            "account": email.split("@")[0] + "@***",
+            "expiresAt": expires_at,
+            "remainingDays": round(remaining_days, 1),
+            "thresholdDays": ACCOUNT_EXPIRY_THRESHOLD_DAYS,
+            "action": "用 ck-test-kit test_kit_renew 续期 subject（30 天/次，可反复）",
+        })
+        try:
+            send_alert(alert)
+            state["accountExpiryAlertedFor"] = expires_at
+            save_state(state)
+            print(f"[synth] 账号到期告警已投递：key={ACCOUNT_EXPIRY_KEY}")
+        except Exception as send_error:
+            print(f"::error::账号到期告警投递失败（下轮重试）：{type(send_error).__name__}")
+    elif alerted_for is not None and alerted_for != expires_at:
+        # 到期时刻顺延——上次预警的窗口已解除，发恢复并重置。
+        recovery = build_alert(state, title="合成监控账号即将到期——已恢复", key=ACCOUNT_EXPIRY_KEY)
+        recovery["detail"].update({"expiresAt": expires_at, "remainingDays": round(remaining_days, 1)})
+        try:
+            send_alert(recovery)
+            print("[synth] 账号到期恢复通知已投递")
+        except Exception as send_error:
+            # 投递失败不清去重状态——否则下轮把同一窗口当新事件重开单/或状态错乱。
+            print(f"::warning::账号到期恢复通知投递失败（状态保留，下轮重试）：{type(send_error).__name__}")
+            return
+        state["accountExpiryAlertedFor"] = None
+        save_state(state)
+
+
 def validate_alert_path() -> int:
     alert = build_alert({"consecutiveFailures": THRESHOLD}, title=f"[演练] {failure_title()}", key=DRILL_INCIDENT_KEY)
     try:
@@ -520,6 +682,10 @@ def main() -> int:
         return stage_verify_artifacts(Path("web"), Path(args.stage_verify))
     if args.drill_fail:
         return drill_failure_round()
+
+    # 账号到期预警独立于监控成败运行（ drill/未启用路径不覆盖——它们不是真实监控轮）。
+    state_for_expiry = load_state()
+    check_account_expiry(state_for_expiry)
 
     web_dir = Path("web")
     if not (web_dir / "node_modules").exists():
