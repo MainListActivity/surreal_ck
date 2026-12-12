@@ -432,6 +432,18 @@ class SafetyTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 upgrade.validate_capability(value)
 
+    def test_parse_version_extracts_native_quota_five_with_build_sha(self):
+        output = "4.0.1-native-quota.5+sha.34b789f56a49 for linux on aarch64"
+        self.assertEqual(upgrade.parse_version(output), "4.0.1-native-quota.5")
+
+    def test_native_quota_five_is_steady_state_compatible_but_not_upgrade_target(self):
+        candidate = capability()
+        candidate["fork"]["release"] = "4.0.1-native-quota.5"
+        candidate["storage"]["marker"]["minimum_compatible_fork_release"] = "4.0.1-native-quota.5"
+        upgrade.validate_capability(candidate, "rocksdb", upgrade.COMPATIBLE_RELEASES)
+        with self.assertRaises(RuntimeError):
+            upgrade.validate_capability(candidate)
+
     def test_no_credentials_in_report(self):
         self.assertEqual(upgrade.redact(["surreal", "--pass", "fixture-secret", "--user=fixture"]),
                          ["surreal", "--pass", "[REDACTED]", "--user=[REDACTED]"])

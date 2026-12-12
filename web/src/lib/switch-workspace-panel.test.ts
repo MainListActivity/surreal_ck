@@ -44,7 +44,7 @@ describe("switch workspace inline panel", () => {
     expect(next.error).toBeNull();
   });
 
-  test("choose() 点击当前 workspace：直接关闭 panel，不调用 switchWorkspace", async () => {
+  test("choose() 点击看似当前的 workspace：仍委托连接层核实，而不凭面板快照短路", async () => {
     const calls = { switch: [] as string[], load: 0 };
     const controller = createSwitchWorkspacePanelController({
       loadWorkspaces: async () => {
@@ -67,8 +67,8 @@ describe("switch workspace inline panel", () => {
 
     const next = await controller.choose(initial, "alpha");
 
-    expect(calls.switch).toHaveLength(0);
-    expect(calls.load).toBe(0);
+    expect(calls.switch).toEqual(["alpha"]);
+    expect(calls.load).toBe(1);
     expect(next.open).toBe(false);
     expect(next.currentDbName).toBe("ws_alpha");
     expect(next.switching).toBeNull();

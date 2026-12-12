@@ -1,0 +1,98 @@
+import { expect, test } from "@playwright/test";
+
+/**
+ * dot 要求的组件挂载实证：「延迟 API + 延迟 provider」下转写启动提示真的可见。
+ * 链路与生产一致：点击 → POST transcription 在途 → 提示已现；POST 完成但 provider
+ * 未接通 → 提示仍在；provider 帧到达 → 提示消失。
+ */
+
+const roomId = "11111111-2222-4333-8444-555555555555";
+
+function mockSfuApi(page: import("@playwright/test").Page, delays: { transcriptionMs?: () => number }) {
+  const json = (body: unknown, status = 200) => ({ status, contentType: "application/json", body: JSON.stringify(body) });
+  // 转写状态随 POST 翻真：轮询读到 transcribing=true 才不会误拆启动态（与真实服务端一致）。
+  let transcribing = false;
+  return page.route("**/api/meeting/sfu/**", async (route) => {
+    const url = new URL(route.request().url());
+    const path = url.pathname.replace(/^\/api\/meeting\/sfu/u, "");
+    const method = route.request().method();
+    if (path === "/availability") return route.fulfill(json({ enabled: true, maxSeats: 8, transcription: true }));
+    if (path === "/rooms" && method === "POST") return route.fulfill(json({ id: roomId }, 201));
+    if (path.endsWith("/recording") && method === "GET") return route.fulfill(json({ recording: false, interrupted: false, stopped: false, transcribing: false, consentRequired: false }));
+    if (path.endsWith("/credentials") && method === "POST") {
+      return route.fulfill(json({ url: "ws://fixture.invalid/rtc", token: "fixture-token", role: "host", leaseExpiresAt: Date.now() + 120_000 }));
+    }
+    if (path.endsWith("/participants") && method === "GET") return route.fulfill(json([]));
+    if (path.endsWith("/transcript") && method === "GET") return route.fulfill(json({ transcribing, latest: 0, segments: [], live: [] }));
+    if (path.endsWith("/transcription") && method === "POST") {
+      const wait = delays.transcriptionMs?.() ?? 0;
+      if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+      transcribing = true;
+      return route.fulfill(json({ recording: false, interrupted: false, stopped: false, transcribing: true, consentRequired: false }));
+    }
+    if (path.endsWith("/transcription/ticket") && method === "POST") return route.fulfill(json({ ticket: "A".repeat(43) }));
+    return route.fulfill(json({}));
+  });
+}
+
+test("延迟 API：POST 在途期间启动提示已可见，按钮忙碌", async ({ page }) => {
+  page.on("dialog", (dialog) => void dialog.accept());
+  let transcriptionDelay = 0;
+  await mockSfuApi(page, { transcriptionMs: () => transcriptionDelay });
+  await page.goto("/e2e/private-meeting-harness.html");
+  // 建房入场（create + enter 链，凭据/录制状态均由 page.route 供给）
+  await page.getByRole("button", { name: "创建私有大会" }).click();
+  await expect(page.getByText(/已连接|connected/iu)).toBeVisible({ timeout: 10000 });
+  const toggle = page.getByRole("button", { name: "开启实时转写" });
+  await expect(toggle).toBeVisible();
+  transcriptionDelay = 3000;
+  await toggle.click();
+  // POST 在途 3 秒内：提示必须已经渲染可见——这正是回归前被吞掉的状态
+  await expect(page.locator(".transcript-starting")).toBeVisible({ timeout: 1000 });
+  await expect(toggle).toBeDisabled();
+  // POST 完成后（transcribing=true 但 provider 未接通）：提示仍须在
+  await expect(page.locator(".transcript-starting")).toBeVisible({ timeout: 6000 });
+  await expect(page.getByText("AI 实时转写中", { exact: false })).toBeVisible();
+});
+
+test("延迟 provider：socket 接通后 provider 帧未到时提示仍在，到达即撤", async ({ page }) => {
+  page.on("dialog", (dialog) => void dialog.accept());
+  await mockSfuApi(page, { transcriptionMs: () => 0 });
+  await page.goto("/e2e/private-meeting-harness.html");
+  await page.getByRole("button", { name: "创建私有大会" }).click();
+  await expect(page.getByRole("button", { name: "开启实时转写" })).toBeVisible({ timeout: 10000 });
+  await page.getByRole("button", { name: "开启实时转写" }).click();
+  // 等转写 socket 建立（ticket POST 完成、假 WebSocket 已 open）
+  await page.waitForFunction(() => (window as never as { __transcriptSockets?: unknown[] }).__transcriptSockets?.length, undefined, { timeout: 10000 });
+  // socket 已连但 provider 未接通：提示必须在且持续存在（等 1.5s 确认不是闪现）
+  await expect(page.locator(".transcript-starting")).toBeVisible();
+  await page.waitForTimeout(1500);
+  await expect(page.locator(".transcript-starting")).toBeVisible();
+  // provider 帧到达：提示消失
+  await page.evaluate(() => {
+    const sockets = (window as never as { __transcriptSockets: { deliver: (f: unknown) => void }[] }).__transcriptSockets;
+    sockets.at(-1)!.deliver({ t: "provider" });
+  });
+  await expect(page.locator(".transcript-starting")).toHaveCount(0, { timeout: 3000 });
+});
+
+test("断线重连复显：ticket 重试窗内提示重新出现，provider 再接通方撤", async ({ page }) => {
+  page.on("dialog", (dialog) => void dialog.accept());
+  await mockSfuApi(page, { transcriptionMs: () => 0 });
+  await page.goto("/e2e/private-meeting-harness.html");
+  await page.getByRole("button", { name: "创建私有大会" }).click();
+  await expect(page.getByRole("button", { name: "开启实时转写" })).toBeVisible({ timeout: 10000 });
+  await page.getByRole("button", { name: "开启实时转写" }).click();
+  await page.waitForFunction(() => (window as never as { __transcriptSockets?: unknown[] }).__transcriptSockets?.length, undefined, { timeout: 10000 });
+  await page.evaluate(() => {
+    const sockets = (window as never as { __transcriptSockets: { deliver: (f: unknown) => void }[] }).__transcriptSockets;
+    sockets.at(-1)!.deliver({ t: "provider" });
+  });
+  await expect(page.locator(".transcript-starting")).toHaveCount(0, { timeout: 3000 });
+  // socket 断开（非终态 close）→ 重连窗内提示复现
+  await page.evaluate(() => {
+    const sockets = (window as never as { __transcriptSockets: { onclose: ((e: { code: number }) => void) | null }[] }).__transcriptSockets;
+    sockets.at(-1)!.onclose?.({ code: 1006 });
+  });
+  await expect(page.locator(".transcript-starting")).toBeVisible({ timeout: 5000 });
+});

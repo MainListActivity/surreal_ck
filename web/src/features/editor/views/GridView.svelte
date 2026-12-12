@@ -16,6 +16,8 @@
   import type { GridColumnDef, RecordIdString } from "@surreal-ck/shared/dto";
   import { formatDateValue } from "@surreal-ck/shared/date-format";
   import { formatGridNumber } from "../lib/number-display";
+  import { createGridDraftCapture, gridDraftConflict, parseGridCellDraft, reopenCellEditorWithDraft, type GridCellDraftPayload } from "../lib/grid-session-draft";
+  import { loadDrafts, removeDraft, type DraftEntry } from "../../../lib/session-draft";
 
   const copy = $derived($editorCatalog.messages);
 
@@ -394,7 +396,84 @@
     void grid.refresh?.();
   }
 
+  // 回签恢复：挂载时快照本 sheet 的未保存草稿（live 捕获的草稿不在此列——
+  // 恢复卡只呈现「上一次会话留下的」；回填重开编辑器后由捕获链继续追踪）。
+  interface SheetDraftItem {
+    entry: DraftEntry;
+    payload: GridCellDraftPayload;
+  }
+  let sheetDrafts = $state<SheetDraftItem[]>([]);
+
+  // 并行编辑冲突（老板裁决 2026-12-11）：「后到覆盖先到」不得静默——
+  // 回填前库值 ≠ 草稿锚点（进入编辑时的库值），说明离开期间这格被别人改过，
+  // 必须提示并让用户选：覆盖填入 / 保留库值丢弃草稿 / 取消。
+  let draftConflict = $state<{ item: SheetDraftItem; currentText: string } | null>(null);
+
+  async function doRefill(item: SheetDraftItem): Promise<void> {
+    const rowIndex = gridSource.findIndex(
+      (row) => isGridRecordRow(row) && typeof row._id === "string" && row._id === item.payload.rowId,
+    );
+    const grid = gridRef?.getWebComponent();
+    const reopened = grid
+      ? await reopenCellEditorWithDraft(
+          grid as HTMLElement & { setCellEdit?: (rgRow: number, prop: string) => Promise<void> },
+          rowIndex,
+          item.payload,
+        )
+      : false;
+    if (reopened) {
+      // 回填成功即移除恢复条目——编辑器里的内容已由 live 捕获接管。
+      sheetDrafts = sheetDrafts.filter((x) => x !== item);
+    }
+  }
+
+  async function refillDraft(item: SheetDraftItem): Promise<void> {
+    const rowIndex = gridSource.findIndex(
+      (row) => isGridRecordRow(row) && typeof row._id === "string" && row._id === item.payload.rowId,
+    );
+    const row = gridSource[rowIndex];
+    if (rowIndex >= 0 && isGridRecordRow(row)) {
+      const currentText = gridDraftConflict(item.payload.originalText, row[item.payload.columnKey]);
+      // 锚点缺失（旧草稿）或库值已变——都要提示，不得静默覆盖。
+      if (currentText !== null) {
+        draftConflict = { item, currentText };
+        return;
+      }
+    }
+    await doRefill(item);
+  }
+
+  // 冲突选择：覆盖填入草稿
+  async function conflictOverwrite(): Promise<void> {
+    const pending = draftConflict;
+    draftConflict = null;
+    if (pending) await doRefill(pending.item);
+  }
+
+  // 冲突选择：保留库值，丢弃草稿
+  function conflictKeepCurrent(): void {
+    const pending = draftConflict;
+    draftConflict = null;
+    if (pending) discardDraft(pending.item);
+  }
+
+  // 冲突选择：取消（草稿保留，恢复条目不消失）
+  function conflictCancel(): void {
+    draftConflict = null;
+  }
+
+  function discardDraft(item: SheetDraftItem): void {
+    removeDraft(item.entry.kind, item.entry.key);
+    sheetDrafts = sheetDrafts.filter((x) => x !== item);
+  }
+
   onMount(() => {
+    const sheetId = editorStore.activeSheetId;
+    if (sheetId) {
+      sheetDrafts = loadDrafts("grid-cell")
+        .map((entry) => ({ entry, payload: parseGridCellDraft(entry) }))
+        .filter((x): x is SheetDraftItem => x.payload !== null && x.payload.sheetId === sheetId);
+    }
     const grid = gridRef?.getWebComponent();
     if (!grid) return;
     syncRowHeaders();
@@ -490,6 +569,16 @@
       setHoveredRowHead(null);
     };
 
+    const stopDraftCapture = createGridDraftCapture(grid, {
+      sheetId: () => editorStore.activeSheetId,
+      cellAt: (rowIndex, key) => {
+        const sourceRow = gridSource[rowIndex];
+        if (!isGridRecordRow(sourceRow)) return null;
+        return typeof sourceRow._id === "string" ? { rowId: sourceRow._id, value: sourceRow[key] } : null;
+      },
+      pagePath: () => window.location.pathname + window.location.search,
+    });
+
     grid.addEventListener("beforepasteapply", beforePaste);
     grid.addEventListener("afterpasteapply", afterPaste);
     grid.addEventListener("contextmenu", onContextMenu, true);
@@ -499,6 +588,7 @@
     document.addEventListener("mousedown", onRowMenuBackdrop, true);
 
     cleanup = () => {
+      stopDraftCapture();
       grid.removeEventListener("beforepasteapply", beforePaste);
       grid.removeEventListener("afterpasteapply", afterPaste);
       grid.removeEventListener("contextmenu", onContextMenu, true);
@@ -668,6 +758,41 @@
         <span class="footer-add-label">{copy.addNewRecord}</span>
       </button>
     </div>
+    {#if sheetDrafts.length > 0}
+      <aside class="draft-restore" role="status" aria-label={copy.draftRestoreTitle}>
+        <p class="draft-restore-title">{copy.draftRestoreTitle}（{sheetDrafts.length}）</p>
+        {#if draftConflict}
+          <div class="draft-conflict" role="alertdialog" aria-label={copy.draftConflictTitle}>
+            <p class="draft-conflict-title">{copy.draftConflictTitle}</p>
+            <div class="draft-conflict-row">
+              <span class="draft-conflict-label">{copy.draftConflictCurrent}</span>
+              <span class="draft-text">{draftConflict.currentText}</span>
+            </div>
+            <div class="draft-conflict-row">
+              <span class="draft-conflict-label">{copy.draftConflictYours}</span>
+              <span class="draft-text">{draftConflict.item.payload.text}</span>
+            </div>
+            <div class="draft-conflict-actions">
+              <button type="button" class="draft-refill" data-testid="draft-conflict-overwrite" onclick={() => void conflictOverwrite()}>{copy.draftConflictOverwrite}</button>
+              <button type="button" class="draft-discard" data-testid="draft-conflict-keep" onclick={conflictKeepCurrent}>{copy.draftConflictKeep}</button>
+              <button type="button" class="draft-discard" data-testid="draft-conflict-cancel" onclick={conflictCancel}>{copy.draftConflictCancel}</button>
+            </div>
+          </div>
+        {/if}
+        <ul>
+          {#each sheetDrafts as item (item.entry.key)}
+            <li class="draft-restore-item">
+              <span class="draft-text">{item.payload.text}</span>
+              {#if !gridSource.some((row) => isGridRecordRow(row) && row._id === item.payload.rowId)}
+                <span class="draft-missing">{copy.draftRestoreRowMissing}</span>
+              {/if}
+              <button type="button" class="draft-refill" onclick={() => void refillDraft(item)}>{copy.draftRestoreRefill}</button>
+              <button type="button" class="draft-discard" onclick={() => discardDraft(item)}>{copy.draftRestoreDiscard}</button>
+            </li>
+          {/each}
+        </ul>
+      </aside>
+    {/if}
   </section>
   </div>
 
@@ -769,6 +894,88 @@
 {/if}
 
 <style>
+  .draft-restore {
+    margin: 8px 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--accent-300, #c7d2fe);
+    border-radius: 8px;
+    background: var(--accent-50, #eef2ff);
+    font-size: 13px;
+  }
+  .draft-restore-title {
+    margin: 0 0 6px;
+    font-weight: 600;
+  }
+  .draft-restore ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .draft-restore-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .draft-text {
+    max-width: 320px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    background: var(--surface-1, #fff);
+    border: 1px solid var(--border-200, #e2e8f0);
+    border-radius: 4px;
+    padding: 2px 6px;
+  }
+  .draft-missing {
+    color: var(--text-3, #64748b);
+    font-size: 12px;
+  }
+  .draft-refill,
+  .draft-discard {
+    border: 1px solid var(--border-200, #e2e8f0);
+    border-radius: 4px;
+    background: var(--surface-1, #fff);
+    padding: 2px 10px;
+    cursor: pointer;
+    font-size: 12px;
+  }
+  .draft-refill:hover,
+  .draft-discard:hover {
+    background: var(--surface-2, #f1f5f9);
+  }
+  .draft-conflict {
+    margin-bottom: 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--warning-300, #fcd34d);
+    border-radius: 6px;
+    background: var(--warning-50, #fffbeb);
+  }
+  .draft-conflict-title {
+    margin: 0 0 6px;
+    font-weight: 600;
+  }
+  .draft-conflict-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    margin-bottom: 4px;
+  }
+  .draft-conflict-label {
+    font-size: 12px;
+    color: var(--text-3, #64748b);
+    min-width: 72px;
+  }
+  .draft-conflict-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 6px;
+    flex-wrap: wrap;
+  }
+
   .grid-empty {
     margin: 0;
     padding: 12px 16px;

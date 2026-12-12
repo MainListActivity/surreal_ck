@@ -33,3 +33,10 @@ describe("sanitizeReturnTo", () => {
     expect(sanitizeReturnTo("/auth/logout-all")).toBe("/auth/logout-all");
   });
 });
+
+test("reject normalized external and auth-loop destinations", () => {
+  for (const code of [0, 9, 10, 13, 31, 127]) expect(sanitizeReturnTo("/a" + String.fromCharCode(code) + "b")).toBe("/");
+  for (const value of ["/\\example.invalid", "/..//example.invalid", "/ok/../auth/login", "/\t/example.invalid"]) {
+    expect(sanitizeReturnTo(value)).toBe("/");
+  }
+});
