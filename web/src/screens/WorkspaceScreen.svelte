@@ -1,19 +1,10 @@
 <script lang="ts">
+  import LazyScreen from "../components/LazyScreen.svelte";
   import SideNav from "../components/SideNav.svelte";
   import ActivityPanel from "../components/ActivityPanel.svelte";
-  import DashboardScreen from "../features/dashboard/WorkbookDashboardScreen.svelte";
   import { dashboardStore } from "../features/dashboard/lib/dashboard-store.svelte";
-  import AdminConsoleScreen from "./AdminConsoleScreen.svelte";
   import HomeScreen from "./HomeScreen.svelte";
-  import OfficeScreen from "./OfficeScreen.svelte";
-  import MeetingScreen from "../features/meeting/MeetingScreen.svelte";
-  import CaseWorkbenchScreen from "../features/case/CaseWorkbenchScreen.svelte";
-  import ContentEntryScreen from "./ContentEntryScreen.svelte";
-  import TemplatesScreen from "./TemplatesScreen.svelte";
   import PlaceholderScreen from "./PlaceholderScreen.svelte";
-  import ProfileScreen from "./ProfileScreen.svelte";
-  import WorkspaceSettingsScreen from "./WorkspaceSettingsScreen.svelte";
-  import WorkspaceBillingScreen from "./WorkspaceBillingScreen.svelte";
   import { workbooksStore } from "../lib/workbooks.svelte";
   import {
     canWriteSharedStructure as canWriteSharedStructureFn,
@@ -140,25 +131,57 @@
         onworkspaceclick={() => (wsPanelOpen = !wsPanelOpen)}
       />
     {:else if page === "templates"}
-      <TemplatesScreen
-        onopen={(workbookId) => onopenworkbook?.(workbookId)}
-        onback={goHome}
-      />
+      <LazyScreen load={() => import("./TemplatesScreen.svelte")}>
+        {#snippet children(TemplatesScreen)}
+          <TemplatesScreen
+            onopen={(workbookId) => onopenworkbook?.(workbookId)}
+            onback={goHome}
+          />
+        {/snippet}
+      </LazyScreen>
     {:else if page === "content"}
-      <ContentEntryScreen onopen={(publicId) => onopencontent?.(publicId)} />
+      <LazyScreen load={() => import("./ContentEntryScreen.svelte")}>
+        {#snippet children(ContentEntryScreen)}
+          <ContentEntryScreen onopen={(publicId) => onopencontent?.(publicId)} />
+        {/snippet}
+      </LazyScreen>
     {:else if page === "dashboard"}
-      <DashboardScreen />
+      <LazyScreen load={() => import("../features/dashboard/WorkbookDashboardScreen.svelte")}>
+        {#snippet children(DashboardScreen)}
+          <DashboardScreen />
+        {/snippet}
+      </LazyScreen>
     {:else if page === "office"}
-      <OfficeScreen {slug} />
+      <LazyScreen load={() => import("./OfficeScreen.svelte")}>
+        {#snippet children(OfficeScreen)}
+          <OfficeScreen {slug} />
+        {/snippet}
+      </LazyScreen>
     {:else if page === "meeting"}
-      <MeetingScreen />
+      <LazyScreen load={() => import("../features/meeting/MeetingScreen.svelte")}>
+        {#snippet children(MeetingScreen)}
+          <MeetingScreen />
+        {/snippet}
+      </LazyScreen>
     {:else if page === "case"}
-      <CaseWorkbenchScreen onopenworkbook={(id) => onopenworkbook?.(id)} />
+      <LazyScreen load={() => import("../features/case/CaseWorkbenchScreen.svelte")}>
+        {#snippet children(CaseWorkbenchScreen)}
+          <CaseWorkbenchScreen onopenworkbook={(id) => onopenworkbook?.(id)} />
+        {/snippet}
+      </LazyScreen>
     {:else if page === "admin"}
-      <WorkspaceSettingsScreen />
+      <LazyScreen load={() => import("./WorkspaceSettingsScreen.svelte")}>
+        {#snippet children(WorkspaceSettingsScreen)}
+          <WorkspaceSettingsScreen />
+        {/snippet}
+      </LazyScreen>
     {:else if page === "admin-console"}
       {#if canOpenAdminConsole}
-        <AdminConsoleScreen />
+        <LazyScreen load={() => import("./AdminConsoleScreen.svelte")}>
+          {#snippet children(AdminConsoleScreen)}
+            <AdminConsoleScreen />
+          {/snippet}
+        </LazyScreen>
       {:else}
         <PlaceholderScreen
           icon={Lock}
@@ -170,14 +193,22 @@
       {/if}
     {:else if page === "billing"}
       {#key `${slug}:${canOpenBilling}`}
-        <WorkspaceBillingScreen
-          {slug}
-          workspaceName={currentWorkspace?.slug === slug ? currentWorkspace.name ?? slug : slug}
-          canManage={canOpenBilling}
-        />
+        <LazyScreen load={() => import("./WorkspaceBillingScreen.svelte")}>
+          {#snippet children(WorkspaceBillingScreen)}
+            <WorkspaceBillingScreen
+              {slug}
+              workspaceName={currentWorkspace?.slug === slug ? currentWorkspace.name ?? slug : slug}
+              canManage={canOpenBilling}
+            />
+          {/snippet}
+        </LazyScreen>
       {/key}
     {:else if page === "settings"}
-      <ProfileScreen />
+      <LazyScreen load={() => import("./ProfileScreen.svelte")}>
+        {#snippet children(ProfileScreen)}
+          <ProfileScreen />
+        {/snippet}
+      </LazyScreen>
     {:else if page === "trash"}
       <PlaceholderScreen
         icon={Trash2}

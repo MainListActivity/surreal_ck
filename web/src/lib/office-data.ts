@@ -159,6 +159,15 @@ function parseVirtualProfile(row: OfficeRow): Record<string, unknown> {
     : {};
 }
 
+/**
+ * 名册可见性：虚拟员工按 virtual_profile.status 呈现完整生命周期（含退休），始终可见；
+ * 真人行一旦被禁用（disabled_at 非空）即从名册剔除，与成员计数 `disabled_at = NONE` 同口径。
+ */
+export function isVisibleMemberRow(row: OfficeRow): boolean {
+  if (row.kind === "virtual") return true;
+  return row.disabled_at === null || row.disabled_at === undefined;
+}
+
 export function normalizeEmployee(row: OfficeRow): OfficeEmployee {
   const profile = parseVirtualProfile(row);
   const rawStatus = text(profile.status);

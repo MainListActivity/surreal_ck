@@ -31,9 +31,11 @@ describe("WS-01 工作区设置页接入", () => {
   test("admin page 渲染工作区设置页，settings page 仍保留个人设置", () => {
     const workspace = readScreen("WorkspaceScreen.svelte");
 
-    expect(workspace).toMatch(/import WorkspaceSettingsScreen from "\.\/WorkspaceSettingsScreen\.svelte";/);
-    expect(workspace).toMatch(/\{:else if page === "admin"\}\s*<WorkspaceSettingsScreen\s*\/>/);
-    expect(workspace).toMatch(/\{:else if page === "settings"\}\s*<ProfileScreen\s*\/>/);
+    for (const [page, screen] of [["admin", "WorkspaceSettingsScreen"], ["settings", "ProfileScreen"]]) {
+      const branch = workspace.split(`{:else if page === "${page}"}`)[1]?.split("{:else if")[0];
+      expect(branch).toContain(`import("./${screen}.svelte")`);
+      expect(branch).toContain(`<${screen} />`);
+    }
     expect(workspace).not.toContain("工作区设置待迁移");
   });
 

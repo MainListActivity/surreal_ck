@@ -1,29 +1,19 @@
 <script lang="ts">
+  import LazyScreen from "./components/LazyScreen.svelte";
   import QuotaToast from "./components/quota/QuotaToast.svelte";
   import { onMount } from "svelte";
   import LoginRoute from "./routes/auth/login.svelte";
   import CallbackRoute from "./routes/auth/callback.svelte";
-  import AiDrawer from "./components/AiDrawer.svelte";
   import JijiAssistant from "./components/JijiAssistant.svelte";
   import JijiSupportWidget from "./components/JijiSupportWidget.svelte";
   import { ClipboardList } from "@lucide/svelte";
-  import EditorScreen from "./screens/EditorScreen.svelte";
-  import WorkspaceScreen from "./screens/WorkspaceScreen.svelte";
-  import ContentReaderScreen from "./screens/ContentReaderScreen.svelte";
   import NoWorkspaceScreen from "./screens/NoWorkspaceScreen.svelte";
   import PlaceholderScreen from "./screens/PlaceholderScreen.svelte";
-  import DiscoverScreen from "./screens/DiscoverScreen.svelte";
-  import ClaimsPortalScreen from "./screens/ClaimsPortalScreen.svelte";
-  import ObserverDashboardScreen from "./features/observer/ObserverDashboardScreen.svelte";
-  import PublicAnnouncementsScreen from "./screens/PublicAnnouncementsScreen.svelte";
-  import BillingQuotaScreen from "./screens/BillingQuotaScreen.svelte";
-  import BillingClaimScreen from "./screens/BillingClaimScreen.svelte";
-  import DeliveryWizardScreen from "./screens/DeliveryWizardScreen.svelte";
-  import UpgradeProbeScreen from "./screens/UpgradeProbeScreen.svelte";
   import { isAuthenticated, logout, refresh, requireAuthenticatedRoute } from "./lib/auth";
   import { contentReaderPath, editorPath, isPublicRoute, parseRoute, workspacePath, type Route, type WorkspacePage } from "./lib/route";
   import { bootstrapWorkspace } from "./lib/switch-workspace.svelte";
   import { buildRiskReminderAiContext, type RiskNotification } from "./lib/risk-notifications";
+  import { pendingRun } from "./lib/ai-pending";
   import type { AiDrawerContextSnapshot } from "./lib/ai-drawer";
   import { buildBrowserTitle } from "./lib/browser-title";
   import { localeTag } from "./lib/i18n/locale";
@@ -43,6 +33,19 @@
   }
 
   const bootRoute = initialRoute();
+  // 与票据刷新及连库并行，只预取本次访问的首屏。保留原 Promise，
+  // 让失败在对应 UI 挂载后统一恢复，包括 Vite 发出的 CSS 预加载错误。
+  const loadWorkspace = () => import("./screens/WorkspaceScreen.svelte");
+  const loadEditor = () => import("./screens/EditorScreen.svelte");
+  const initialWorkspace = bootRoute.kind === "home" || bootRoute.kind === "workspace" ? loadWorkspace() : null;
+  const initialEditor = bootRoute.kind === "editor" ? loadEditor() : null;
+  void (initialWorkspace ?? initialEditor)?.catch(() => {});
+
+  function hasPendingRun(slug: string): boolean {
+    try { return Boolean(pendingRun(slug, window.sessionStorage)); }
+    catch { return false; }
+  }
+
   let route = $state<Route>(bootRoute);
   let ready = $state(isPublicRoute(bootRoute));
   // workspace 直连建立状态：进入任何业务路由前必须先 bootstrapWorkspace 把连接拉起来。
@@ -241,22 +244,46 @@
     />
   </main>
 {:else if route.kind === "discover"}
-  <DiscoverScreen onlogin={() => navigateTo("/auth/login")} />
+  <LazyScreen load={() => import("./screens/DiscoverScreen.svelte")}>
+    {#snippet children(DiscoverScreen)}
+      <DiscoverScreen onlogin={() => navigateTo("/auth/login")} />
+    {/snippet}
+  </LazyScreen>
 {:else if route.kind === "claims-portal"}
-  {#key route.slug + "/" + route.token}
-    <ClaimsPortalScreen slug={route.slug} token={route.token} />
+  {@const r = route}
+  {#key r.slug + "/" + r.token}
+    <LazyScreen load={() => import("./screens/ClaimsPortalScreen.svelte")}>
+      {#snippet children(ClaimsPortalScreen)}
+        <ClaimsPortalScreen slug={r.slug} token={r.token} />
+      {/snippet}
+    </LazyScreen>
   {/key}
 {:else if route.kind === "public-announcements"}
-  {#key route.slug}
-    <PublicAnnouncementsScreen slug={route.slug} />
+  {@const r = route}
+  {#key r.slug}
+    <LazyScreen load={() => import("./screens/PublicAnnouncementsScreen.svelte")}>
+      {#snippet children(PublicAnnouncementsScreen)}
+        <PublicAnnouncementsScreen slug={r.slug} />
+      {/snippet}
+    </LazyScreen>
   {/key}
 {:else if route.kind === "observer-portal"}
-  {#key route.slug}
-    <ObserverDashboardScreen slug={route.slug} />
+  {@const r = route}
+  {#key r.slug}
+    <LazyScreen load={() => import("./features/observer/ObserverDashboardScreen.svelte")}>
+      {#snippet children(ObserverDashboardScreen)}
+        <ObserverDashboardScreen slug={r.slug} />
+      {/snippet}
+    </LazyScreen>
   {/key}
 {:else if route.kind === "upgrade-probe"}
-  {#key route.upgradeId}
-    <UpgradeProbeScreen id={route.upgradeId} />
+  {@const r = route}
+  {#key r.upgradeId}
+    <LazyScreen load={() => import("./screens/UpgradeProbeScreen.svelte")}>
+      {#snippet children(UpgradeProbeScreen)}
+        <UpgradeProbeScreen id={r.upgradeId} />
+      {/snippet}
+    </LazyScreen>
   {/key}
 {:else if ready && isAuthenticated()}
   {#if route.kind === "ops"}
@@ -267,17 +294,31 @@
       <button type="button" onclick={() => navigateTo("/")}>返回首页</button>
     </main>
   {:else if route.kind === "delivery"}
-    {#key route.orderId}
-      <DeliveryWizardScreen orderId={route.orderId} onback={() => navigateTo("/")} />
+    {@const r = route}
+    {#key r.orderId}
+      <LazyScreen load={() => import("./screens/DeliveryWizardScreen.svelte")}>
+        {#snippet children(DeliveryWizardScreen)}
+          <DeliveryWizardScreen orderId={r.orderId} onback={() => navigateTo("/")} />
+        {/snippet}
+      </LazyScreen>
     {/key}
   {:else if route.kind === "billing-quota"}
-    <BillingQuotaScreen
-      accountKey={route.accountKey}
-      onback={() => navigateTo("/")}
-      onopenworkspace={(slug) => navigateTo(workspacePath(slug, "admin"))}
-    />
+    {@const r = route}
+    <LazyScreen load={() => import("./screens/BillingQuotaScreen.svelte")}>
+      {#snippet children(BillingQuotaScreen)}
+        <BillingQuotaScreen
+          accountKey={r.accountKey}
+          onback={() => navigateTo("/")}
+          onopenworkspace={(slug) => navigateTo(workspacePath(slug, "admin"))}
+        />
+      {/snippet}
+    </LazyScreen>
   {:else if route.kind === "billing-claim"}
-    <BillingClaimScreen />
+    <LazyScreen load={() => import("./screens/BillingClaimScreen.svelte")}>
+      {#snippet children(BillingClaimScreen)}
+        <BillingClaimScreen />
+      {/snippet}
+    </LazyScreen>
   {:else if wsState === "connecting" || wsState === "idle"}
     <main class="loading" lang={shellLang} aria-live="polite">{shellCopy.connectingWorkspace}</main>
   {:else if wsState === "empty"}
@@ -299,22 +340,30 @@
     <div class="app-with-ai">
       <main class="editor-shell app-main">
         {@render writeStatusBanner()}
-        <EditorScreen
-          slug={r.slug}
-          workbookId={r.workbookId}
-          sheetId={r.sheetId}
-          onback={() => navigatePage(r.slug, "home")}
-          onroute={navigateTo}
-          selectedRecordId={new URLSearchParams(window.location.search).get("record")}
-        />
+        <LazyScreen load={() => initialEditor ?? loadEditor()}>
+          {#snippet children(EditorScreen)}
+            <EditorScreen
+              slug={r.slug}
+              workbookId={r.workbookId}
+              sheetId={r.sheetId}
+              onback={() => navigatePage(r.slug, "home")}
+              onroute={navigateTo}
+              selectedRecordId={new URLSearchParams(window.location.search).get("record")}
+            />
+          {/snippet}
+        </LazyScreen>
       </main>
-      <AiDrawer
-        open={aiDrawerOpen}
-        workspaceSlug={r.slug}
-        routeScreen="editor"
-        contextOverride={aiContextOverride}
-        onclose={() => (aiDrawerOpen = false)}
-      />
+      <LazyScreen load={() => import("./components/AiDrawer.svelte")} enabled={aiDrawerOpen || hasPendingRun(r.slug)}>
+        {#snippet children(AiDrawer)}
+          <AiDrawer
+            open={aiDrawerOpen}
+            workspaceSlug={r.slug}
+            routeScreen="editor"
+            contextOverride={aiContextOverride}
+            onclose={() => (aiDrawerOpen = false)}
+          />
+        {/snippet}
+      </LazyScreen>
       {#if !aiDrawerOpen}
         <button type="button" class="ai-launcher" lang={shellLang} aria-label={shellCopy.askJiji} onclick={openAiDrawer}>
           <JijiAssistant state="idle" size={34} />
@@ -324,35 +373,47 @@
     </div>
   {:else if route.kind === "content-reader"}
     {@const r = route}
-    <ContentReaderScreen
-      slug={r.slug}
-      publicId={r.publicId}
-      onback={() => navigateTo(workspacePath(r.slug, "content"))}
-    />
+    <LazyScreen load={() => import("./screens/ContentReaderScreen.svelte")}>
+      {#snippet children(ContentReaderScreen)}
+        <ContentReaderScreen
+          slug={r.slug}
+          publicId={r.publicId}
+          onback={() => navigateTo(workspacePath(r.slug, "content"))}
+        />
+      {/snippet}
+    </LazyScreen>
   {:else if route.kind === "workspace"}
     {@const r = route}
     <div class="app-with-ai">
       <main class="app-main">
         {@render writeStatusBanner()}
-        <WorkspaceScreen
-          slug={r.slug}
-          page={r.page}
-          onopenworkbook={(workbookId) => openWorkbook(r.slug, workbookId)}
-          onopenaichat={openAiDrawer}
-          onopenrecord={(target) => openNotificationRecord(r.slug, target)}
-          onasknotification={askAboutNotification}
-          onopenquota={(slug) => navigatePage(slug, "admin")}
-          onnavigate={(page) => navigatePage(r.slug, page)}
-          onopencontent={(publicId) => navigateTo(contentReaderPath(r.slug, publicId))}
-        />
+        <LazyScreen load={() => initialWorkspace ?? loadWorkspace()}>
+          {#snippet children(WorkspaceScreen)}
+            <WorkspaceScreen
+              slug={r.slug}
+              page={r.page}
+              onopenworkbook={(workbookId) => openWorkbook(r.slug, workbookId)}
+              onopenaichat={openAiDrawer}
+              onopenrecord={(target) => openNotificationRecord(r.slug, target)}
+              onasknotification={askAboutNotification}
+              onopenquota={(slug) => navigatePage(slug, "admin")}
+              onnavigate={(page) => navigatePage(r.slug, page)}
+              onopencontent={(publicId) => navigateTo(contentReaderPath(r.slug, publicId))}
+            />
+          {/snippet}
+        </LazyScreen>
       </main>
-      <AiDrawer
-        open={aiDrawerOpen}
-        workspaceSlug={r.slug}
-        routeScreen={r.page === "dashboard" ? "dashboard" : "workspace"}
-        contextOverride={aiContextOverride}
-        onclose={() => (aiDrawerOpen = false)}
-      />
+      <LazyScreen load={() => import("./components/AiDrawer.svelte")} enabled={aiDrawerOpen || hasPendingRun(r.slug)}>
+        {#snippet children(AiDrawer)}
+          <AiDrawer
+            open={aiDrawerOpen}
+            workspaceSlug={r.slug}
+            routeScreen={r.page === "dashboard" ? "dashboard" : "workspace"}
+            contextOverride={aiContextOverride}
+            onclose={() => (aiDrawerOpen = false)}
+          />
+        {/snippet}
+      </LazyScreen>
       {#if !aiDrawerOpen}
         <button type="button" class="ai-launcher" lang={shellLang} aria-label={shellCopy.askJiji} onclick={openAiDrawer}>
           <JijiAssistant state="idle" size={34} />

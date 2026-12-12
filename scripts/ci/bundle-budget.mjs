@@ -4,7 +4,9 @@
 // 注意并行会话持续向 App chunk 加功能——预算以 CI 合并态实测为准，而非本地单分支构建。
 // 只测体积与拆分结构，不评视觉/行为。
 import { readFileSync, readdirSync, statSync } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
+import ts from "typescript";
 
 const failures = [];
 function check(label, actual, budget, unit = "KiB") {
@@ -45,6 +47,46 @@ if (!appChunk) {
   check("web App chunk(raw)", statSync(`${dist}assets/${appChunk}`).size, 2350 * 1024);
 }
 
+// 只统计路由同步依赖，避免把入口拆成多个同步文件绕过预算。
+// 解析构建后的 ESM，忽略 Vite 预加载映射、动态 import 和源码中的字符串。
+const modules = new Map();
+// xlsx-parse-task 可能包含导入对话框等共享逻辑，只有含 SheetJS 指纹的才是库本身。
+const xlsxChunk = assets.find((f) => /^xlsx-.*\.js$/.test(f) && !f.includes("worker")
+  && /SheetJS|sheetjs/.test(readFileSync(`${dist}assets/${f}`, "utf8")));
+function collect(file, seen) {
+  if (seen.has(file)) return;
+  seen.add(file);
+  if (!modules.has(file)) {
+    const buf = readFileSync(file);
+    const source = ts.createSourceFile(file, buf.toString("utf8"), ts.ScriptTarget.Latest, false, ts.ScriptKind.JS);
+    const imports = [];
+    for (const stmt of source.statements) {
+      if (!ts.isImportDeclaration(stmt) && !ts.isExportDeclaration(stmt)) continue;
+      const spec = stmt.moduleSpecifier?.text;
+      if (spec?.startsWith(".") && spec.endsWith(".js")) imports.push(resolve(dirname(file), spec));
+    }
+    modules.set(file, { imports, gzip: gzipSync(buf).length });
+  }
+  for (const dep of modules.get(file).imports) collect(dep, seen);
+}
+function checkRoute(route, budgetKiB) {
+  const screen = assets.find((f) => f.startsWith(route + "-") && f.endsWith(".js"));
+  if (!screen) return failures.push("缺少独立路由分包 " + route);
+  if (!appChunk) return;
+  const files = new Set();
+  for (const chunk of [appChunk, screen]) collect(resolve(dist, "assets", chunk), files);
+  let total = 0;
+  for (const file of files) {
+    total += modules.get(file).gzip;
+    if (basename(file) === xlsxChunk || /^(AiDrawer|MeetingScreen|WorkbookDashboardScreen)-/.test(basename(file))) {
+      failures.push(route + " 同步引入 " + basename(file));
+    }
+  }
+  check("web App + " + route + " 同步 JS (gzip)", total, budgetKiB * 1024);
+}
+checkRoute("WorkspaceScreen", 440);
+checkRoute("EditorScreen", 480);
+
 // D59：应用本体全面去除 Google Fonts（D49 的 css2 结构条款被 D59 取代并作废）——
 // index.html 不得再出现 css2 引用；正文/表格/标题全部走系统字体栈。
 if (/css2\?family=/.test(html)) {
@@ -54,7 +96,6 @@ if (/css2\?family=/.test(html)) {
 }
 
 // xlsx 必须以独立 chunk 存在（动态 import 生效），否则意味着它被内联进了某个同步 chunk
-const xlsxChunk = assets.find((f) => /^xlsx-.*\.js$/.test(f) && !f.includes("worker"));
 if (!xlsxChunk) {
   failures.push("缺少独立的 xlsx 懒加载 chunk——动态 import 拆分失效");
 } else {
