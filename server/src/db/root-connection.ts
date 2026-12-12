@@ -2,7 +2,7 @@ import { Surreal, type SurrealSession } from "surrealdb";
 import { env } from "../env";
 import { retryAtomicConflict } from "./atomic-conflict-retry";
 import { instrumentSurrealQuery } from "./query-logging";
-import { createRootSessionPool, withScopedRootSessions } from "./root-session-pool";
+import { closeRootSessionBounded, createRootSessionPool, withScopedRootSessions } from "./root-session-pool";
 import { closeSurrealBounded, createServerSurreal } from "./surreal-close";
 
 /**
@@ -109,15 +109,18 @@ export async function removeRootWorkspaceDatabase(database: string, getConnectio
   });
 }
 
-export function createRootSessionSource(getConnection: () => Surreal = getRootConnection) {
+export function createRootSessionSource(
+  getConnection: () => Surreal = getRootConnection,
+  getPrototype: () => SurrealSession = getRootSessionPrototype,
+) {
   return {
     async newSession(signal?: AbortSignal) {
-      // forkSession（不是 newSession）：fork 会克隆当前会话的 namespace/database/
-      // authentication state，派生出的 session 仍以 root 身份登录；newSession 派生的是
-      // 一条**未认证**的全新会话，匿名身份受 PERMISSIONS 限制看不到任何数据
-      // （SELECT 返回 [[]]），导致 listWorkspaces 等永远查不到行。
+      // fork 的原型必须是未选择 namespace/database 的会话。SDK forkSession 恢复克隆
+      // 状态时先回放 USE 再恢复认证；若原型已选库，--deny-guests 会把这次未认证 USE
+      // 拒为 Method not allowed。原型在 root 连接认证后、root 自己选库前派生，
+      // 因此这里的 fork 只恢复认证态；目标库由下方显式 use() 在认证后选择。
       const connection = getConnection();
-      const session = await connection.forkSession();
+      const session = await getPrototype().forkSession();
       const use = session.use.bind(session);
       session.use = async (scope) => {
         signal?.throwIfAborted();
@@ -158,10 +161,11 @@ export class RootConnectionManager {
   private readonly now: () => number;
   private readonly random: () => number;
   private readonly pool = createRootSessionPool(
-    createRootSessionSource(() => this.getConnection()),
+    createRootSessionSource(() => this.getConnection(), () => this.getSessionPrototype()),
   );
 
   private connection: Surreal | null = null;
+  private sessionPrototype: SurrealSession | null = null;
   private state: RootConnectionState = "disconnected";
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -175,6 +179,7 @@ export class RootConnectionManager {
   /** 受控演练的重连抑制窗口：此前任何路径都不允许发起连接尝试。 */
   private reconnectNotBefore = 0;
   private closing = false;
+  private pendingSessionPrototype: SurrealSession | null = null;
 
   constructor(options: RootConnectionManagerOptions = {}) {
     this.createSurreal = options.createSurreal ?? createServerSurreal;
@@ -206,6 +211,13 @@ export class RootConnectionManager {
       throw new Error("SurrealDB root connection is not initialized");
     }
     return this.connection;
+  }
+
+  getSessionPrototype(): SurrealSession {
+    if (!this.sessionPrototype) {
+      throw new Error("SurrealDB root session prototype is not initialized");
+    }
+    return this.sessionPrototype;
   }
 
   /**
@@ -299,12 +311,15 @@ export class RootConnectionManager {
     }
 
     const db = this.connection;
+    const prototype = this.sessionPrototype;
     this.connection = null;
+    this.sessionPrototype = null;
     this.state = "disconnected";
 
     // SDK 的 closeSession 会派发 detach RPC；必须先结束会话，再关底层 socket。
     // 并行关闭会让已派发的 detach 永远等不到响应，卡住整个 shutdown。
     await this.pool.closeAll();
+    if (prototype) await closeRootSessionBounded(prototype);
     if (db) await closeSurrealBounded(db);
     await pending;
   }
@@ -483,7 +498,13 @@ export class RootConnectionManager {
               authentication: rootAuthentication,
             });
             if (invalidated()) throw new Error(`SurrealDB ${this.label} connection attempt cancelled`);
+            // 在 root 默认会话选库前派生未 scoped 的原型。之后所有库会话都从该原型 fork，
+            // 避免 SDK 在 fork 恢复阶段先以未认证身份回放 USE（--deny-guests 下必失败）。
+            const sessionPrototype = await db.forkSession();
+            if (invalidated()) throw new Error(`SurrealDB ${this.label} connection attempt cancelled`);
             await db.use({ namespace: env.SURREAL_NS, database: "_system" });
+            if (invalidated()) throw new Error(`SurrealDB ${this.label} connection attempt cancelled`);
+            this.pendingSessionPrototype = sessionPrototype;
           } finally {
             // SDK 握手可能在超时/close 后迟到完成，再次关闭以免留下活连接。
             if (invalidated()) await closeCandidate();
@@ -498,17 +519,21 @@ export class RootConnectionManager {
       clearTimeout(timeout);
 
       const previousConnection = this.connection;
+      const previousPrototype = this.sessionPrototype;
       // 先切换引用再关闭旧连接：旧实例 close() 会发布 disconnected，
       // 此时身份已不等于当前连接，处理器会忽略（陈旧事件隔离）。
       this.connection = instrumentSurrealQuery(db, {
         source: `server:${this.label}`,
         initialScope: { namespace: env.SURREAL_NS, database: "_system" },
       });
+      this.sessionPrototype = this.pendingSessionPrototype;
+      this.pendingSessionPrototype = null;
       this.state = "connected";
       this.reconnectAttempts = 0;
       console.info(`[surrealdb] ${this.label} connected`, { url: env.SURREAL_URL, namespace: env.SURREAL_NS });
 
       await this.pool.closeAll();
+      if (previousPrototype) await closeRootSessionBounded(previousPrototype);
       if (previousConnection && previousConnection !== db) {
         await closeSurrealBounded(previousConnection);
       }
@@ -556,6 +581,10 @@ export function initRootConnection(): Promise<void> {
 
 export function getRootConnection(): Surreal {
   return manager.getConnection();
+}
+
+export function getRootSessionPrototype(): SurrealSession {
+  return manager.getSessionPrototype();
 }
 
 export function getStableRootConnection(): Surreal {
