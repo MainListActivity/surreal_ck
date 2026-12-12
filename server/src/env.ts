@@ -128,6 +128,11 @@ const EnvSchema = z.object({
   /** 每个 agent 同时持有的未到期测试账号上限，默认 10。 */
   TEST_KIT_MAX_ACTIVE: z.coerce.number().int().min(1).max(50).default(10),
   TEST_SUBJECT_REAPER_INTERVAL_SEC: z.coerce.number().int().min(60).default(6 * 3600),
+  /** 受保护测试夹具邮箱（逗号分隔，忽略大小写）：purge 默认拒绝，服务端自动续期。 */
+  TEST_KIT_PROTECTED_EMAILS: z.preprocess(
+    value => typeof value === "string" && value.trim() !== "" ? value.split(",").map(s => s.trim()).filter(Boolean) : undefined,
+    z.array(z.string().email()).optional(),
+  ),
   // 登记的合成监控主体（逗号分隔 subject id）：服务端每轮距到期不足 15 天自动续期，失败走 ops_alert。
   TEST_KIT_MONITOR_SUBJECTS: z.preprocess(
     value => typeof value === "string" && value.trim() !== "" ? value.split(",").map(s => s.trim()).filter(Boolean) : undefined,

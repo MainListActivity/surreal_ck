@@ -1,27 +1,37 @@
 #!/usr/bin/env python3
-"""sck-test-subject-expiry —— origin 主机窄化到期探针（root 安装，sudoers 精确放行）。
+"""sck-test-subject-expiry —— origin 主机窄化到期探针/受保护夹具续期器（root 安装）。
 
-职责唯一：查 _system.test_subject 里指定 email 的到期时刻，输出最小化 JSON。
-设计约束（dot 复核口径 2026-12-11）：
+职责只有两个：
+1. 查 _system.test_subject 里指定 email 的到期时刻，输出最小化 JSON；
+2. `--renew` 时，仅当 email 在 server.env 的 TEST_KIT_PROTECTED_EMAILS 内，
+   把该主体与其名下测试 workspace 顺延 30 天。
+
+设计约束：
 - 调用方（合成巡检）永不接触数据库凭据——本程序以 root 运行，自行读 env，凭据不出进程。
-- 输出只有「唯一匹配/到期日/未知」——不回传 email、不回传任何行内容、不泄露错误细节。
-- 一切异常（缺记录、多记录、查询失败、超时、坏 env、坏日期）统一归 unknown，
-  原因只给类别词，巡检侧按连续 unknown 计数告警。
+- 输出不含 email、不含行内容、不泄露错误细节；失败原因只给类别词。
+- 一切异常（缺记录、多记录、查询失败、超时、坏 env、坏日期、未保护）统一归 unknown。
+- 退出码恒为 0——失败语义全在 JSON 里，避免 sudo/ssh 退出码与业务状态混淆。
 
-用法：sck-test-subject-expiry <email>
+用法：
+  sck-test-subject-expiry <email>
+  sck-test-subject-expiry --renew <email>
+
 输出（单行 JSON）：
   {"status": "unique", "expires_at": "<iso8601>"}
+  {"status": "renewed", "expires_at": "<iso8601>"}
   {"status": "unknown", "reason": "<category>"}
-退出码恒为 0——失败语义全在 JSON 里，避免 sudo/ssh 退出码与业务状态混淆。
 """
 import base64
+import datetime as dt
 import json
 import re
 import sys
 import urllib.request
 
-ENV_PATH = "/etc/surrealdb/surrealdb.env"
+DB_ENV_PATH = "/etc/surrealdb/surrealdb.env"
+SERVER_ENV_PATH = "/etc/surreal-ck/server.env"
 EMAIL_RE = re.compile(r"[A-Za-z0-9@._+\-]{3,128}")
+EXPIRY_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})")
 SQL_TIMEOUT = 10
 
 
@@ -30,27 +40,20 @@ def unknown(reason: str) -> None:
     sys.exit(0)
 
 
-def main() -> None:
-    if len(sys.argv) != 2 or not EMAIL_RE.fullmatch(sys.argv[1]):
-        unknown("bad-input")
-    email = sys.argv[1]
-
+def read_env(path: str) -> dict[str, str] | None:
     try:
         env: dict[str, str] = {}
-        with open(ENV_PATH, "r", encoding="utf-8") as handle:
+        with open(path, "r", encoding="utf-8") as handle:
             for line in handle:
                 if "=" in line:
                     key, value = line.split("=", 1)
                     env[key.strip()] = value.strip()
+        return env
     except OSError:
-        unknown("env-unreadable")
-    user = env.get("SURREAL_USER")
-    password = env.get("SURREAL_PASS")
-    if not user or not password:
-        unknown("env-missing")
+        return None
 
-    # email 字符集已白名单校验（无引号/反斜杠），SQL 拼接无注入面。
-    sql = 'SELECT expires_at FROM test_subject WHERE email = "' + email + '";'
+
+def sql_request(sql: str, user: str, password: str) -> list[object]:
     request = urllib.request.Request(
         "http://127.0.0.1:8000/sql",
         data=sql.encode("utf-8"),
@@ -62,40 +65,116 @@ def main() -> None:
         },
         method="POST",
     )
+    with urllib.request.urlopen(request, timeout=SQL_TIMEOUT) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+    return payload if isinstance(payload, list) else []
+
+
+def payload_failed(payload: list[object]) -> bool:
+    return any(not isinstance(item, dict) or item.get("status") != "OK" for item in payload)
+
+
+def validate_expiry(value: object) -> str | None:
+    if not isinstance(value, str) or not EXPIRY_RE.fullmatch(value):
+        return None
     try:
-        with urllib.request.urlopen(request, timeout=SQL_TIMEOUT) as response:
-            payload = json.loads(response.read().decode("utf-8"))
+        dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return value
+
+
+def expiry_rows(payload: list[object], index: int = 0) -> list[object] | None:
+    try:
+        rows = payload[index].get("result") or []  # type: ignore[union-attr]
+    except (IndexError, AttributeError, TypeError):
+        return None
+    return rows if isinstance(rows, list) else None
+
+
+def main() -> None:
+    renew = len(sys.argv) == 3 and sys.argv[1] == "--renew"
+    email_arg = sys.argv[2] if renew else (sys.argv[1] if len(sys.argv) == 2 else "")
+    if (len(sys.argv) not in (2, 3)) or (len(sys.argv) == 3 and not renew) or not EMAIL_RE.fullmatch(email_arg):
+        unknown("bad-input")
+    email = email_arg.lower()
+
+    db_env = read_env(DB_ENV_PATH)
+    if db_env is None:
+        unknown("env-unreadable")
+    user = db_env.get("SURREAL_USER")
+    password = db_env.get("SURREAL_PASS")
+    if not user or not password:
+        unknown("env-missing")
+
+    if renew:
+        server_env = read_env(SERVER_ENV_PATH)
+        if server_env is None:
+            unknown("env-unreadable")
+        protected = {
+            item.strip().lower()
+            for item in server_env.get("TEST_KIT_PROTECTED_EMAILS", "").split(",")
+            if item.strip()
+        }
+        if email not in protected:
+            unknown("not-protected")
+
+    # email 字符集已白名单校验（无引号/反斜杠），SQL 拼接无注入面。
+    select_sql = 'SELECT expires_at FROM test_subject WHERE string::lowercase(email) = "' + email + '";'
+    try:
+        payload = sql_request(select_sql, user, password)
     except Exception:
         unknown("query-failed")
-
-    try:
-        rows = payload[0].get("result") or []
-    except (IndexError, AttributeError, TypeError):
-        unknown("bad-payload")
-    if not isinstance(rows, list):
+    if payload_failed(payload):
+        unknown("query-failed")
+    rows = expiry_rows(payload)
+    if rows is None:
         unknown("bad-payload")
     if len(rows) == 0:
         unknown("no-record")
     if len(rows) > 1:
         unknown("multiple-records")
-    # dot 口径：返回非对象（行不是 dict）归 unknown，不得 .get 崩溃泄漏细节。
     row = rows[0]
     if not isinstance(row, dict):
         unknown("bad-payload")
-    expires = row.get("expires_at")
-    # dot 口径：无时区时间归 unknown——naive 时间无法安全比较，一律拒。
-    # 形状必须是 ISO8601 且带 Z 或 ±hh:mm 时区，且可解析。
-    if (
-        not isinstance(expires, str)
-        or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})", expires)
-    ):
+    expires = validate_expiry(row.get("expires_at"))
+    if expires is None:
         unknown("bad-date")
+
+    if not renew:
+        print(json.dumps({"status": "unique", "expires_at": expires}))
+        return
+
+    renew_sql = (
+        "BEGIN TRANSACTION;\n"
+        "LET $updated = (UPDATE test_subject SET expires_at = time::now() + 30d\n"
+        'WHERE string::lowercase(email) = "' + email + '" AND purge_in_progress != true);\n'
+        'IF array::len($updated) = 0 THEN THROW "renew_claim_blocked" END;\n'
+        "UPDATE workspace SET test_expires_at = time::now() + 30d\n"
+        "WHERE test_expires_at != NONE AND owner_subject IN (\n"
+        "  SELECT VALUE subject FROM test_subject\n"
+        '  WHERE string::lowercase(email) = "' + email + '"\n'
+        ");\n"
+        "COMMIT TRANSACTION;\n"
+        + select_sql
+    )
     try:
-        import datetime as _dt
-        _dt.datetime.fromisoformat(expires.replace("Z", "+00:00"))
-    except ValueError:
+        renewed_payload = sql_request(renew_sql, user, password)
+    except Exception:
+        unknown("renew-failed")
+    if payload_failed(renewed_payload):
+        blocked = any("renew_claim_blocked" in json.dumps(item) for item in renewed_payload)
+        unknown("renew-blocked" if blocked else "renew-failed")
+    renewed_rows = expiry_rows(renewed_payload, -1)
+    if renewed_rows is None or len(renewed_rows) != 1 or not isinstance(renewed_rows[0], dict):
+        unknown("bad-payload")
+    renewed_expires = validate_expiry(renewed_rows[0].get("expires_at"))
+    if renewed_expires is None:
         unknown("bad-date")
-    print(json.dumps({"status": "unique", "expires_at": expires}))
+    renewed_dt = dt.datetime.fromisoformat(renewed_expires.replace("Z", "+00:00"))
+    if renewed_dt < dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=29):
+        unknown("renew-failed")
+    print(json.dumps({"status": "renewed", "expires_at": renewed_expires}))
 
 
 if __name__ == "__main__":

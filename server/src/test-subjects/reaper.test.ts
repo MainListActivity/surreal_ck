@@ -4,7 +4,7 @@
 
 import { describe, expect, test } from "bun:test";
 import type { Queryable } from "./store";
-import { purgeTestSubject, runTestSubjectReaper, type TestSubjectReaperDeps } from "./reaper";
+import { purgeTestSubject, runFailedTestKitInvitationReaper, runTestSubjectReaper, type TestSubjectReaperDeps } from "./reaper";
 
 const CATALOG_TABLES = [{ name: "workspace" }];
 
@@ -70,6 +70,25 @@ describe("runTestSubjectReaper（纯告警扫描）", () => {
     expect(writes.__never).toBeUndefined();
   });
 
+  test("受保护主体在到期扫描查询层跳过", async () => {
+    const { db, queries } = fakeSystemDb([]);
+    const d = deps(db, []);
+    d.protectedEmails = ["qa-synth-monitor@qa.maplayer.top"];
+    d.alert = async () => {};
+    await runTestSubjectReaper(d);
+    const scans = queries.filter((q) => q.includes("expires_at"));
+    expect(scans.length).toBeGreaterThanOrEqual(2);
+    expect(scans.every((q) => q.includes("$protectedEmails"))).toBe(true);
+  });
+
+  test("失败开通自动清理在查询层排除受保护邮箱", async () => {
+    const { db, queries } = fakeSystemDb([]);
+    const d = deps(db, []);
+    d.protectedEmails = ["qa-synth-monitor@qa.maplayer.top"];
+    await runFailedTestKitInvitationReaper(d);
+    expect(queries.some((q) => q.includes("FROM ops_invitation") && q.includes("NOT IN $protectedEmails"))).toBe(true);
+  });
+
   test("开通中主体排除在清单外（查询本身带排除条件）", async () => {
     const { db, queries } = fakeSystemDb([]);
     const d = deps(db, []);
@@ -85,7 +104,6 @@ describe("purgeTestSubject（手动 purge 原语）", () => {
   test("test-kit 主体：purge 清数据后尽力禁用 IdP；禁用失败（无 user.write）不阻塞清理", async () => {
     const calls: string[] = [];
     const { db, deletes } = fakeSystemDb([
-      { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent-1" as never] },
       { sql: "SELECT email, origin FROM test_subject WHERE subject", rows: [{ email: "t@example.com", origin: "test-kit:agent-1" }] },
     ]);
     const d = deps(db, []);
@@ -97,7 +115,7 @@ describe("purgeTestSubject（手动 purge 原语）", () => {
 
     // 禁用抛错（403 无 user.write / 存量无来源标记）：清理照常完成，idpDisabled=false
     const failingFixture = fakeSystemDb([
-      { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent-1" as never] },
+      { sql: "SELECT email, origin FROM test_subject WHERE subject", rows: [{ email: "t@example.com", origin: "test-kit:agent-1" }] },
     ]);
     const failing = deps(failingFixture.db, []);
     failing.disableIdpUser = async () => { throw new Error("idp 403"); };
@@ -108,9 +126,27 @@ describe("purgeTestSubject（手动 purge 原语）", () => {
     expect(failingFixture.deletes.some((x) => x.includes("DELETE user_workspace_index WHERE subject = $subject"))).toBe(true);
   });
 
+  test("受保护主体默认拒绝 purge，显式 allowProtectedPurge 才放行", async () => {
+    const fixture = () => fakeSystemDb([
+      { sql: "SELECT email, origin FROM test_subject WHERE subject", rows: [{ email: "qa-synth-monitor@qa.maplayer.top", origin: "test-kit:agent-1" }] },
+    ]);
+    const blockedFixture = fixture();
+    const blocked = deps(blockedFixture.db, []);
+    blocked.protectedEmails = ["QA-Synth-Monitor@QA.MapLayer.Top"];
+    await expect(purgeTestSubject(blocked, "s_protected")).rejects.toMatchObject({ code: "protected_fixture" });
+    expect(blockedFixture.deletes).toEqual([]);
+
+    const forcedFixture = fixture();
+    const forced = deps(forcedFixture.db, []);
+    forced.protectedEmails = ["qa-synth-monitor@qa.maplayer.top"];
+    forced.allowProtectedPurge = true;
+    await purgeTestSubject(forced, "s_protected");
+    expect(forcedFixture.deletes.some((x) => x.includes("DELETE test_subject"))).toBe(true);
+  });
+
   test("非 test-kit 主体：无 IdP 语义，直接清登记数据（不要求 disableIdpUser）", async () => {
     const { db, deletes } = fakeSystemDb([
-      { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["ops:manual" as never] },
+      { sql: "SELECT email, origin FROM test_subject WHERE subject", rows: [{ email: "ops@example.com", origin: "ops:manual" }] },
     ]);
     const d = deps(db, []);
     await purgeTestSubject(d, "s_ops");
@@ -119,7 +155,7 @@ describe("purgeTestSubject（手动 purge 原语）", () => {
 
   test("test-kit 主体未配置 disableIdpUser：清理照常完成，idpDisabled=false", async () => {
     const { db, deletes } = fakeSystemDb([
-      { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent-1" as never] },
+      { sql: "SELECT email, origin FROM test_subject WHERE subject", rows: [{ email: "t@example.com", origin: "test-kit:agent-1" }] },
     ]);
     const d = deps(db, []);
     const result = await purgeTestSubject(d, "s_kit");
