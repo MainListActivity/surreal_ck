@@ -85,6 +85,9 @@ test("续期 happy path：表格+会议跨真实到期", async ({ page, context 
   }
 
   // ---------- 表格：会议页开好后再制造未保存编辑（避免切页 blur 提前提交/关闭编辑器） ----------
+  // 明确把主工作页拉回前台：后台 tab 的 60s refresh 定时器会被浏览器节流，
+  // 编辑器焦点语义也不再代表真实用户正在编辑。
+  await page.bringToFront();
   await page.waitForTimeout(3_000);
   const workbookEntry = page
     .locator('[data-testid*="workbook"], .workbook-card, .doc-card, a[href*="workbook"]')
