@@ -4,7 +4,6 @@ import { writeFile } from "node:fs/promises";
 import { expect } from "@playwright/test";
 import { Surreal } from "surrealdb";
 import { qaEnv } from "../helpers/env";
-import { loginWithPassword } from "../helpers/auth";
 import { test } from "../helpers/session";
 
 function decodeJwtPayload(token: string): Record<string, unknown> {
@@ -63,33 +62,44 @@ async function probeToken(surrealUrl: string, token: string, target: string, lab
   }
 }
 
-test("net-capability-probe: 用户会话与 guest 的 http::get 只读探针", async ({ authedPage, browser }, testInfo) => {
+test("net-capability-probe: 用户会话与 guest 的 http::get 只读探针", async ({ authedPage }, testInfo) => {
   test.setTimeout(180_000);
   const surrealUrl = trustedSurrealUrl(process.env.QA_SURREAL_URL || "wss://data.maplayer.top/rpc");
   const target = "https://api.github.com/repos/MainListActivity/surreal_ck";
   const results: Array<Record<string, unknown>> = [];
 
-  const ownerToken = await authedPage.evaluate(() => sessionStorage.getItem("oidc.access_token"));
-  if (!ownerToken) throw new Error("owner 登录后会话存储无 oidc.access_token");
-  results.push(await probeToken(surrealUrl, ownerToken, target, "owner"));
-
-  const memberEmail = process.env.QA_MEMBER_EMAIL;
-  const memberPassword = process.env.QA_MEMBER_PASSWORD;
-  if (memberEmail && memberPassword) {
-    const context = await browser.newContext();
-    try {
-      const page = await context.newPage();
-      const login = await loginWithPassword(page, memberEmail, memberPassword, { timeoutMs: 90_000 });
-      if (!login.ok) throw new Error(`member IdP 登录失败：${login.detail}`);
-      const memberToken = await page.evaluate(() => sessionStorage.getItem("oidc.access_token"));
-      if (!memberToken) throw new Error("member 登录后会话存储无 oidc.access_token");
-      results.push(await probeToken(surrealUrl, memberToken, target, "member"));
-    } finally {
-      await context.close().catch(() => undefined);
+  let ownerToken = "";
+  const tokenDeadline = Date.now() + 15_000;
+  while (Date.now() < tokenDeadline) {
+    const candidate = await authedPage.evaluate(() => sessionStorage.getItem("oidc.access_token"));
+    if (candidate) {
+      try {
+        if (typeof decodeJwtPayload(candidate).db === "string") {
+          ownerToken = candidate;
+          break;
+        }
+      } catch {
+        // 登录回跳早期可能还是未换票的 IdP token；继续等工作区连接完成。
+      }
     }
-  } else {
-    results.push({ label: "member", skipped: "missing QA_MEMBER_EMAIL/QA_MEMBER_PASSWORD" });
+    await authedPage.waitForTimeout(500);
   }
+  if (!ownerToken) throw new Error("owner 登录后 15s 内未得到带 db claim 的 oidc.access_token");
+  const ownerProbe = await probeToken(surrealUrl, ownerToken, target, "owner");
+  results.push(ownerProbe);
+
+  // participant 不使用另一套 QA 密码：同一主体经生产 collaboration-scope 端点在当前 workspace
+  // 降为 participant RECORD token。这正覆盖用户关心的 participant RECORD 会话形态。
+  const ownerDb = typeof ownerProbe.database === "string" ? ownerProbe.database : "";
+  const collaboration = await fetch(`${qaEnv().baseUrl}/api/session/collaboration-scope`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${ownerToken}`, "content-type": "application/json" },
+    body: JSON.stringify({ dbName: ownerDb }),
+  });
+  if (!collaboration.ok) throw new Error(`collaboration-scope HTTP ${collaboration.status}`);
+  const collaborationBody = await collaboration.json() as { accessToken?: unknown };
+  if (typeof collaborationBody.accessToken !== "string") throw new Error("collaboration-scope 未返回 accessToken");
+  results.push(await probeToken(surrealUrl, collaborationBody.accessToken, target, "participant"));
 
   const guest = new Surreal();
   try {
