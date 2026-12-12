@@ -201,6 +201,32 @@ describe("AI 抽屉会话", () => {
     });
   });
 
+  test("显式语言请求原样发送，切换语言不重发、改写历史或更换工作区", async () => {
+    for (const [uiLocale, message] of [["en", "请用中文回答。"], ["zh", "Please reply in English."]] as const) {
+      const h = harness();
+      const snapshot = { ...context(), uiLocale };
+      const sending = h.session.sendMessage(message, snapshot);
+      h.start.resolve({ runId: "run-i18n", streamUrl: "/stream", streamToken: "test" });
+      await sending;
+      const reply = assistantMessage("历史 / Original [1]", snapshot);
+      h.emit({ kind: "done", runId: "run-i18n", message: reply, toolCalls: [] });
+      const before = structuredClone(h.session.snapshot().messages);
+      const { setPageLocale, currentLocale } = await import("./i18n/locale");
+      const original = currentLocale.current;
+      try {
+        setPageLocale(uiLocale);
+        setPageLocale(uiLocale === "zh" ? "en" : "zh");
+        expect(h.starts).toEqual([{ message, contextSnapshot: snapshot, idempotencyKey: expect.any(String) }]);
+        expect(h.session.snapshot().messages).toEqual(before);
+        expect(before.at(-1)?.citations).toEqual(reply.citations);
+        expect(h.resumes).toHaveLength(0);
+        expect(h.writes).toHaveLength(0);
+      } finally {
+        setPageLocale(original);
+      }
+    }
+  });
+
   test("发送消息后立即显示路由提示，随后渲染 chunk 和最终带 citations 的消息", async () => {
     const h = harness();
 

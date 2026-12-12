@@ -1,3 +1,4 @@
+import { editorRuntime } from "./i18n/editor-runtime";
 import type { WorkbookTemplate, WorkbookTemplateQuickTask } from "@surreal-ck/shared/dto";
 import type { WorkspaceRole } from "./permissions";
 import type { AiDrawerContextSnapshot, AiDrawerSession } from "./ai-drawer";
@@ -20,7 +21,7 @@ export function presentAiQuickTasks(
     return {
       task,
       disabled: denied,
-      ...(denied ? { permissionMessage: "需要管理员权限" } : {}),
+      ...(denied ? { permissionMessage: editorRuntime().adminRequired } : {}),
     };
   });
 }

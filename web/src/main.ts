@@ -4,7 +4,7 @@ import { mount } from "svelte";
 import { browserChunkRecoveryEnv, recoverFromStaleChunks } from "./lib/chunk-recovery";
 import { setPageLocale } from "./lib/i18n/locale";
 import { resolvePublicLocale } from "./lib/i18n/public-locale";
-import { parseRosterInvitation } from "./lib/meeting/roster";
+import { parseRosterInvitation } from "./lib/meeting/roster-invitation";
 import { RUM_PATH, webRumRouteTemplate } from "@surreal-ck/shared/rum-constants";
 import { RUM_ERROR_PATH } from "@surreal-ck/shared/rum-constants";
 

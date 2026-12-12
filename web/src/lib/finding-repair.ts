@@ -1,3 +1,4 @@
+import { editorRuntime } from "./i18n/editor-runtime";
 import { DateTime } from "surrealdb";
 import { recordIdString, toRecordId } from "./record-id";
 import type { SurrealConn } from "./surreal";
@@ -18,9 +19,9 @@ export async function startFindingProcessing(
       "SELECT id, status FROM data_check_finding WHERE id = $finding LIMIT 1",
       { finding: toRecordId(input.findingId) },
     );
-    if (!rows.length) throw new Error("问题不存在或无权处理");
+    if (!rows.length) throw new Error(editorRuntime().issueDenied);
     if (rows[0]?.status === "closed" || rows[0]?.status === "not_applicable") {
-      throw new Error("该问题已结束，需由数据变化或复核流程重新打开");
+      throw new Error(editorRuntime().closedIssue);
     }
     await tx.updateRecord(input.findingId, { status: "processing" });
     await tx.createRecord("data_check_finding_event", {
@@ -36,8 +37,8 @@ export async function markFindingNotApplicable(
   input: { findingId: string; reason: string; idempotencyKey: string },
 ): Promise<FindingDispositionResult> {
   const reason = input.reason.trim();
-  if (!reason) throw new Error("标记不适用必须填写理由");
-  if (reason.length > 500) throw new Error("不适用理由不能超过 500 个字符");
+  if (!reason) throw new Error(editorRuntime().notApplicable);
+  if (reason.length > 500) throw new Error(editorRuntime().reasonLength);
   return conn.transaction(async (tx) => {
     const existing = await tx.query<{ finding?: unknown }>(
       "SELECT finding FROM data_check_finding_event WHERE idempotency_key = $key LIMIT 1",
@@ -52,7 +53,7 @@ export async function markFindingNotApplicable(
       "SELECT id FROM data_check_finding WHERE id = $finding LIMIT 1",
       { finding: toRecordId(input.findingId) },
     );
-    if (!findings.length) throw new Error("问题不存在或无权处理");
+    if (!findings.length) throw new Error(editorRuntime().issueDenied);
     await tx.updateRecord(input.findingId, {
       status: "not_applicable",
       resolution_reason: reason,

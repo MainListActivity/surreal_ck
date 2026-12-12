@@ -1,3 +1,4 @@
+import { editorRuntime } from "./i18n/editor-runtime";
 import { DateTime } from "surrealdb";
 import { recordIdString, recordIdStrings, toRecordId } from "./record-id";
 import type { SurrealConn, SurrealTransactionWriter } from "./surreal";
@@ -29,8 +30,8 @@ export async function createFindingAssignment(conn: SurrealConn, input: {
   completionCondition: string; idempotencyKey: string;
 }): Promise<FindingAssignment> {
   const findingIds = [...new Set(input.findingIds)];
-  if (!findingIds.length) throw new Error("至少选择一个体检问题");
-  if (!input.completionCondition.trim()) throw new Error("必须填写完成条件");
+  if (!findingIds.length) throw new Error(editorRuntime().selectIssue);
+  if (!input.completionCondition.trim()) throw new Error(editorRuntime().completionRequired);
   return conn.transaction(async (tx) => {
     const existing = await tx.query<AssignmentRow>("SELECT * FROM finding_assignment WHERE idempotency_key = $key LIMIT 1", { key: input.idempotencyKey });
     if (existing[0]) return mapAssignment(existing[0]);
@@ -38,13 +39,13 @@ export async function createFindingAssignment(conn: SurrealConn, input: {
       "SELECT id, kind FROM user WHERE id INSIDE $users",
       { users: [toRecordId(input.assigneeId), toRecordId(input.reviewerId)] },
     );
-    if (users.length !== 2 || users.some((user) => user.kind !== "human")) throw new Error("负责人和复核人必须是当前工作区真人成员");
+    if (users.length !== 2 || users.some((user) => user.kind !== "human")) throw new Error(editorRuntime().invalidMembers);
     const findings = await tx.query<{ id?: unknown; active_assignment?: unknown }>(
       "SELECT id, active_assignment FROM data_check_finding WHERE id INSIDE $findings",
       { findings: findingIds.map(toRecordId) },
     );
-    if (findings.length !== findingIds.length) throw new Error("部分问题不存在或无权访问");
-    if (findings.some((finding) => finding.active_assignment != null)) throw new Error("所选问题已有活动派单");
+    if (findings.length !== findingIds.length) throw new Error(editorRuntime().missingIssues);
+    if (findings.some((finding) => finding.active_assignment != null)) throw new Error(editorRuntime().assigned);
     const created = single(await tx.createRecord<AssignmentRow>("finding_assignment", {
       findings: findingIds.map(toRecordId), assignee: toRecordId(input.assigneeId), reviewer: toRecordId(input.reviewerId),
       due_at: new DateTime(new Date(input.dueAt).toISOString()), completion_condition: input.completionCondition.trim(),
@@ -62,10 +63,10 @@ export async function createFindingAssignment(conn: SurrealConn, input: {
 export async function submitFindingAssignment(conn: SurrealConn, input: {
   assignmentId: string; expectedVersion: number; note: string; resourceIds: string[]; idempotencyKey: string;
 }): Promise<FindingAssignment> {
-  if (!input.note.trim()) throw new Error("提交处理必须填写说明");
+  if (!input.note.trim()) throw new Error(editorRuntime().submitNote);
   return mutateAssignment(conn, input.assignmentId, input.idempotencyKey, async (tx, row) => {
     assertVersion(row, input.expectedVersion);
-    if (row.status !== "active" && row.status !== "returned") throw new Error("派单当前状态不能提交");
+    if (row.status !== "active" && row.status !== "returned") throw new Error(editorRuntime().submitDisabled);
     const now = new DateTime(new Date().toISOString());
     const updated = single(await tx.updateRecord<AssignmentRow>(input.assignmentId, {
       status: "submitted", submission_note: input.note.trim(), resource_refs: input.resourceIds.map(toRecordId),
@@ -83,7 +84,7 @@ export async function reviewFindingAssignment(conn: SurrealConn, input: {
 }): Promise<FindingAssignment> {
   return mutateAssignment(conn, input.assignmentId, input.idempotencyKey, async (tx, row) => {
     assertVersion(row, input.expectedVersion);
-    if (row.status !== "submitted") throw new Error("派单尚未进入待复核");
+    if (row.status !== "submitted") throw new Error(editorRuntime().reviewDisabled);
     const findings = recordArray(row.findings);
     if (input.decision === "approve") {
       const latestRuns = await tx.query<{ id?: unknown; status?: unknown; stale?: unknown; started_at?: unknown }>(
@@ -91,14 +92,14 @@ export async function reviewFindingAssignment(conn: SurrealConn, input: {
       );
       const latest = latestRuns[0];
       if (!latest || latest.status !== "completed" || latest.stale === true || String(latest.started_at) <= String(row.submitted_at ?? "")) {
-        throw new Error("通过前必须在处理提交后完成一次最新数据体检");
+        throw new Error(editorRuntime().newCheck);
       }
       const remaining = await tx.query<{ id?: unknown }>(
         "SELECT id FROM data_check_finding WHERE id INSIDE $findings AND last_run = $run",
         { findings: findings.map(toRecordId), run: latest.id },
       );
-      if (remaining.length && !input.reason?.trim()) throw new Error("规则问题仍存在，通过例外必须填写理由");
-    } else if (!input.reason?.trim()) throw new Error("退回必须填写理由");
+      if (remaining.length && !input.reason?.trim()) throw new Error(editorRuntime().exceptionReason);
+    } else if (!input.reason?.trim()) throw new Error(editorRuntime().returnReason);
     const completed = input.decision === "approve";
     const updated = single(await tx.updateRecord<AssignmentRow>(input.assignmentId, {
       status: completed ? "completed" : "returned", review_reason: input.reason?.trim(),
@@ -120,11 +121,11 @@ async function mutateAssignment(
     const prior = await tx.query<{ assignment?: unknown }>("SELECT assignment FROM finding_assignment_event WHERE idempotency_key = $key LIMIT 1", { key: idempotencyKey });
     if (prior[0]) {
       const rows = await tx.query<AssignmentRow>("SELECT * FROM finding_assignment WHERE id = $assignment LIMIT 1", { assignment: toRecordId(assignmentId) });
-      if (!rows[0]) throw new Error("派单不存在或无权访问");
+      if (!rows[0]) throw new Error(editorRuntime().missingAssignment);
       return mapAssignment(rows[0]);
     }
     const rows = await tx.query<AssignmentRow>("SELECT * FROM finding_assignment WHERE id = $assignment LIMIT 1", { assignment: toRecordId(assignmentId) });
-    if (!rows[0]) throw new Error("派单不存在或无权访问");
+    if (!rows[0]) throw new Error(editorRuntime().missingAssignment);
     return mapAssignment(await mutate(tx, rows[0]));
   });
 }
@@ -143,15 +144,15 @@ function mapAssignment(row: AssignmentRow): FindingAssignment {
 }
 function single(value: unknown): AssignmentRow {
   const row = Array.isArray(value) ? value[0] : value;
-  if (!row || typeof row !== "object") throw new Error("写入后未返回记录");
+  if (!row || typeof row !== "object") throw new Error(editorRuntime().noRecord);
   return row as AssignmentRow;
 }
-function requiredId(row: AssignmentRow): string { const id = recordIdString(row.id); if (!id) throw new Error("写入后未返回派单标识"); return id; }
+function requiredId(row: AssignmentRow): string { const id = recordIdString(row.id); if (!id) throw new Error(editorRuntime().noAssignmentId); return id; }
 function recordArray(value: unknown): string[] { return recordIdStrings(value); }
-function assertVersion(row: AssignmentRow, expected: number) { if (Number(row.version) !== expected) throw new Error("派单已被他人更新，请刷新后重试"); }
+function assertVersion(row: AssignmentRow, expected: number) { if (Number(row.version) !== expected) throw new Error(editorRuntime().assignmentChanged); }
 async function updateRequired(tx: SurrealTransactionWriter, id: string, patch: Record<string, unknown>) {
   const value = await tx.updateRecord<AssignmentRow>(id, patch);
   const row = single(value);
-  if (!row || !recordIdString(row.id)) throw new Error("记录更新被权限策略拒绝");
+  if (!row || !recordIdString(row.id)) throw new Error(editorRuntime().updateDenied);
   return row;
 }

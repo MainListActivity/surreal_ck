@@ -1,6 +1,8 @@
 import type { EditorMessages } from "./editor.zh";
 
 export const editorEn = {
+  publishForm: "Publish form",
+  assignmentStatus: { active: "In progress", submitted: "Awaiting review", returned: "Returned", completed: "Completed", cancelled: "Cancelled" },
   importFile: "Import file",
   importExportFormats: "Import CSV / Excel · Export CSV only",
   dataCheck: "Data check",

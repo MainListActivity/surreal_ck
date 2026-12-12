@@ -1,3 +1,4 @@
+import { editorRuntime } from "./i18n/editor-runtime";
 import { notifyCapacityGaps } from "./quota/rejection";
 import { workbookWriteZh as workbookCopy } from "./i18n/workbook-write.zh";
 import {
@@ -173,7 +174,7 @@ export type CreateWorkbookOptions = {
   columns?: GridColumnDef[];
   /** 工作簿类型 = 由哪个模板生成；写入 workbook.template（option record）。空白工作簿不传。 */
   templateRef?: RecordIdString | string;
-  /** 单数据表模板的展示名；空白工作簿默认为 Sheet 1。 */
+  /** 单数据表模板的展示名；空白工作簿按当前语言命名。 */
   sheetLabel?: string;
   /** 模板包的全部数据表；不传时保持旧单表创建语义。 */
   sheets?: TemplateSheetForCreate[];
@@ -394,7 +395,7 @@ export function buildCreateWorkbookTransaction(
   const requestedSheets: TemplateSheetForCreate[] = options.sheets?.length
     ? options.sheets
     : [{
-        label: options.sheetLabel?.trim() || "Sheet 1",
+        label: options.sheetLabel?.trim() || editorRuntime().defaultSheet(1),
         columns: options.columns?.length ? options.columns : [DEFAULT_BLANK_COLUMN],
       }];
   const createdSheets = requestedSheets.map((sheet, index) => {
@@ -561,7 +562,7 @@ COMMIT TRANSACTION;`;
   }
   for (const sheet of resolvedSheets) {
     const suffix = createdSheets.length === 1 ? "" : String(sheet.index);
-    bindings[createdSheets.length === 1 ? "label" : `sheetLabel${suffix}`] = sheet.label.trim() || `Sheet ${sheet.index + 1}`;
+    bindings[createdSheets.length === 1 ? "label" : `sheetLabel${suffix}`] = sheet.label.trim() || editorRuntime().defaultSheet(sheet.index + 1);
     bindings[createdSheets.length === 1 ? "tableName" : `sheetTableName${suffix}`] = sheet.tableName;
     bindings[createdSheets.length === 1 ? "columnDefs" : `sheetColumnDefs${suffix}`] = sheet.columns.map(gridColumnToStoredDef);
     if (sheet.key) {

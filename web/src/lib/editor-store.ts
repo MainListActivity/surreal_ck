@@ -1,3 +1,4 @@
+import { editorRuntime } from "./i18n/editor-runtime";
 import {
   coerceGridFieldValue,
   storedColumnToDTO,
@@ -206,7 +207,7 @@ export function createEditorStore(deps: EditorDeps) {
         state.activeSheetId = null;
         state.columns = [];
         state.rows = [];
-        state.error = "该工作簿下没有工作表";
+        state.error = editorRuntime().noSheets;
         return;
       }
       state.sheets = sheets;
@@ -262,7 +263,7 @@ export function createEditorStore(deps: EditorDeps) {
   async function renameWorkbook(name: string): Promise<boolean> {
     const nextName = name.trim();
     if (!nextName) {
-      state.saveError = "工作簿名不能为空";
+      state.saveError = editorRuntime().workbookRequired;
       emit();
       return false;
     }
@@ -288,7 +289,7 @@ export function createEditorStore(deps: EditorDeps) {
   async function renameSheet(sheetId: string, label: string): Promise<boolean> {
     const nextLabel = label.trim();
     if (!nextLabel) {
-      state.saveError = "智能表名称不能为空";
+      state.saveError = editorRuntime().tableRequired;
       emit();
       return false;
     }
@@ -358,7 +359,7 @@ export function createEditorStore(deps: EditorDeps) {
       for (const create of creates) {
         const result = await runtime.promoteDraft(create.values);
         if (result.status !== "promoted") {
-          state.saveError = result.status === "failed" ? result.error.message : "记录未通过字段校验";
+          state.saveError = result.status === "failed" ? result.error.message : editorRuntime().invalidRecord;
           return false;
         }
       }
@@ -379,8 +380,8 @@ export function createEditorStore(deps: EditorDeps) {
         importedCount: 0,
         rejected: input.rows.map((sourceCells, index) => ({
           rowNumber: input.rowNumbers?.[index] ?? index + 2,
-          field: "整条记录",
-          reason: "数据表尚未打开",
+          field: editorRuntime().wholeRecord,
+          reason: editorRuntime().notOpen,
           sourceCells: [...sourceCells],
         })),
       };
@@ -424,12 +425,12 @@ export function createEditorStore(deps: EditorDeps) {
         const matches = labelToKeys.get(field);
         if (matches?.length === 1) key = matches[0];
         else if (matches && matches.length > 1) {
-          return { ok: false, message: `字段 label「${field}」存在歧义，已拒绝写入。` };
+          return { ok: false, message: editorRuntime().ambiguousLabel(field) };
         }
       }
       const previousSource = sourcesByTarget.get(key);
       if (previousSource !== undefined) {
-        return { ok: false, message: `字段「${previousSource}」与「${field}」归一后目标相同，已拒绝写入。` };
+        return { ok: false, message: editorRuntime().conflictingFields(previousSource, field) };
       }
       if (key !== field) changed = true;
       sourcesByTarget.set(key, field);
@@ -445,12 +446,12 @@ export function createEditorStore(deps: EditorDeps) {
     values: Record<string, unknown>,
   ): Promise<{ ok: true } | { ok: false; message: string }> {
     if (sheetId !== state.activeSheetId || !runtime) {
-      return { ok: false, message: "提案对应的数据表当前未打开，请打开该数据表后重试。" };
+      return { ok: false, message: editorRuntime().proposalTable };
     }
     const mapped = remapProposalValuesToFieldKeys(values);
     if (!mapped.ok) return mapped;
     const ok = await saveRows([{ id: recordId, values: mapped.values }]);
-    return ok ? { ok: true } : { ok: false, message: state.saveError ?? "记录写入失败" };
+    return ok ? { ok: true } : { ok: false, message: state.saveError ?? editorRuntime().recordFailed };
   }
 
   /** AI 跨记录提案：确认后才通过活动数据表运行时 create/update。 */
@@ -459,10 +460,10 @@ export function createEditorStore(deps: EditorDeps) {
     values: Record<string, unknown>,
   ): Promise<{ ok: true } | { ok: false; message: string }> {
     if (proposal.sheetId !== state.activeSheetId || !runtime) {
-      return { ok: false, message: "提案对应的数据表当前未打开，请打开该数据表后重试。" };
+      return { ok: false, message: editorRuntime().proposalTable };
     }
     if (proposal.operation === "update" && !proposal.recordId) {
-      return { ok: false, message: "更新提案缺少目标记录。" };
+      return { ok: false, message: editorRuntime().noTarget };
     }
     const mapped = remapProposalValuesToFieldKeys(values);
     if (!mapped.ok) return mapped;
@@ -471,7 +472,7 @@ export function createEditorStore(deps: EditorDeps) {
         ? { id: proposal.recordId, values: mapped.values }
         : { values: mapped.values },
     ]);
-    return ok ? { ok: true } : { ok: false, message: state.saveError ?? "记录写入失败" };
+    return ok ? { ok: true } : { ok: false, message: state.saveError ?? editorRuntime().recordFailed };
   }
 
   /** 删行：draft 本地丢弃，持久化行走 deleteRows（DELETE by RecordId）。 */
@@ -651,10 +652,10 @@ export function createEditorStore(deps: EditorDeps) {
       key = `field_${i}`;
     }
     let labelIndex = state.columns.length + 1;
-    let label = `字段${labelIndex}`;
+    let label = editorRuntime().defaultField(labelIndex);
     while (existingLabels.has(label)) {
       labelIndex += 1;
-      label = `字段${labelIndex}`;
+      label = editorRuntime().defaultField(labelIndex);
     }
     return updateFields([...state.columns, { key, label, fieldType: "text", required: false }]);
   }
@@ -663,12 +664,12 @@ export function createEditorStore(deps: EditorDeps) {
     const plan = await planFieldRemoval(key);
     if (!plan) return false;
     if (plan.blockers.length) {
-      state.saveError = `字段仍被 ${plan.blockers.map((item) => item.label).join("、")} 依赖`;
+      state.saveError = editorRuntime().usedBy(plan.blockers.map((item) => item.label).join(editorRuntime().listSeparator));
       emit();
       return false;
     }
     if (plan.affectedRecordCount > 0) {
-      state.saveError = `删除字段将清除 ${plan.affectedRecordCount} 条记录中的数据，请先确认`;
+      state.saveError = editorRuntime().confirmDeletion(plan.affectedRecordCount);
       emit();
       return false;
     }

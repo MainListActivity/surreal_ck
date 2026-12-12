@@ -188,7 +188,7 @@
               <Grid3x3 size={15} />
               <span>{label}</span>
               {#if renameFailure}
-                <span class="rename-badge" title={$editorCatalog.language === "zh" ? renameFailure : copy.renameTableFailed} aria-label={renameFailure}>!</span>
+                <span class="rename-badge" title={$editorCatalog.language === "zh" ? renameFailure : copy.renameTableFailed} aria-label={$editorCatalog.language === "zh" ? renameFailure : copy.renameTableFailed}>!</span>
               {/if}
               {#if canWriteSharedStructure}
                 <button

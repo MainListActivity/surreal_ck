@@ -1,3 +1,4 @@
+import { editorRuntime } from "./i18n/editor-runtime";
 import type { GridFieldType } from "@surreal-ck/shared/field-schema";
 import { officeZh, type OfficeMessages } from "./i18n/office.zh";
 
@@ -39,7 +40,7 @@ export function parseCsvImport(
 ): ParsedCsvImport {
   const rows = parseCsvRows(source.charCodeAt(0) === 0xfeff ? source.slice(1) : source);
   if (rows.length === 0 || rows[0]!.every((cell) => cell.trim() === "")) {
-    throw new Error("CSV 缺少表头");
+    throw new Error(editorRuntime().missingHeader);
   }
 
   const header = rows[0]!;
@@ -74,7 +75,7 @@ export function convertCsvImportRows(
 
   for (const [index, row] of rows.entries()) {
     if (row.every((cell) => cell.trim() === "")) {
-      skipped.push({ rowNumber: index + 2, reason: "空白记录" });
+      skipped.push({ rowNumber: index + 2, reason: editorRuntime().blankRecord });
       continue;
     }
 
@@ -85,7 +86,7 @@ export function convertCsvImportRows(
       if (!raw) continue;
       const converted = convertValue(raw, field.fieldType);
       if (!converted.ok) {
-        failure = `字段“${field.label.trim() || field.key}”${converted.reason}`;
+        failure = editorRuntime().fieldProblem(field.label.trim() || field.key, converted.reason);
         break;
       }
       record[field.key] = converted.value;
@@ -134,7 +135,7 @@ export function parseCsvRows(source: string): string[][] {
     } else cell += char;
   }
 
-  if (quoted) throw new Error("CSV 中存在未闭合的引号");
+  if (quoted) throw new Error(editorRuntime().unclosedQuote);
   if (cell !== "" || row.length > 0) {
     row.push(cell);
     rows.push(row);
@@ -190,14 +191,14 @@ function convertValue(
   if (fieldType === "text") return { ok: true, value };
   if (fieldType === "date") {
     const date = parseDateValue(value);
-    return date ? { ok: true, value: date } : { ok: false, reason: "不是有效日期" };
+    return date ? { ok: true, value: date } : { ok: false, reason: editorRuntime().invalidDate };
   }
   const number = parseNumericValue(value);
   if (number === null) {
-    return { ok: false, reason: fieldType === "number" ? "不是有效整数" : "不是有效金额/小数" };
+    return { ok: false, reason: fieldType === "number" ? editorRuntime().invalidInteger : editorRuntime().invalidDecimal };
   }
   if (fieldType === "number" && !Number.isInteger(number)) {
-    return { ok: false, reason: "不是有效整数" };
+    return { ok: false, reason: editorRuntime().invalidInteger };
   }
   return { ok: true, value: number };
 }

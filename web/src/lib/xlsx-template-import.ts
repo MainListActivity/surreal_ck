@@ -1,3 +1,4 @@
+import { editorRuntime } from "./i18n/editor-runtime";
 import type { ParsedXlsxSheet } from "./xlsx-import";
 import {
   mapCsvHeadersToTemplateFields,
@@ -44,7 +45,7 @@ export async function importXlsxSheetIntoTemplate(input: {
   rejected: TemplateImportRejectedRow[];
 }> {
   if (input.sheet.status !== "ready") {
-    throw new Error(input.sheet.issue ?? "Sheet 不可导入");
+    throw new Error(input.sheet.issue ?? editorRuntime().sheetUnsupported);
   }
   const mappings = input.mappings ?? mapCsvHeadersToTemplateFields(
     input.sheet.fields.map((field) => field.label),

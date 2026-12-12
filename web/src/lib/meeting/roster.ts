@@ -1,3 +1,5 @@
+import { meetingZh } from "../i18n/meeting.zh";
+import { meetingRuntime } from "../i18n/meeting-runtime";
 import type { MeetingSfuCredentials, RosterMeetingFocus } from "@surreal-ck/shared";
 import type { VoterStanding } from "@surreal-ck/shared/roster-meeting-voting";
 import type { Locale } from "../i18n/locale";
@@ -103,20 +105,12 @@ export function clearRosterInvitation(
   }
 }
 
-export function parseRosterInvitation(hash: string): RosterInvitation {
-  const fragment = new URLSearchParams(hash.slice(1));
-  const mode = fragment.get("check_mode");
-  return {
-    pass: fragment.get("pass") ?? "",
-    checkLabel: fragment.get("check_label") ?? "",
-    checkMode: mode === "suffix4" || mode === "full" ? mode : undefined,
-  };
-}
+export { parseRosterInvitation } from "./roster-invitation";
 
 export function rosterCheckLabel(label: string, mode?: CheckMode): string {
-  if (!mode) return label || "名册校对（如有要求）";
-  const field = label || "名册校对";
-  const hint = mode === "suffix4" ? "后四位" : "完整内容";
+  if (!mode) return label || meetingZh.feedback.rosterCheck.optional;
+  const field = label || meetingZh.feedback.rosterCheck.field;
+  const hint = mode === "suffix4" ? meetingRuntime("zh").suffix : meetingRuntime("zh").full;
   return field.endsWith(hint) || field.endsWith(`（${hint}）`) ? field : `${field}（${hint}）`;
 }
 
@@ -159,22 +153,22 @@ export class RosterRequestError extends Error {
 }
 
 export function rosterExitMessage(state: RosterSession["state"]): string {
-  if (state === "replaced") return "您的参会凭证已在其他设备登录，本端已下线";
-  if (state === "rejected") return "主持人已拒绝您的入场请求";
-  if (state === "kicked" || state === "revoked") return "您已被移出会议";
+  if (state === "replaced") return meetingZh.feedback.roster.replaced;
+  if (state === "rejected") return meetingZh.feedback.roster.rejected;
+  if (state === "kicked" || state === "revoked") return meetingZh.feedback.roster.removed;
   return "";
 }
 
 export function rosterVerifyMessage(error: unknown): string {
   if (error instanceof RosterRequestError && error.code === "meeting_closed") {
-    return "本场债权人会议已结束，请使用最新场次参会链接";
+    return meetingZh.feedback.roster.closed;
   }
   const status = error instanceof RosterRequestError ? error.status : undefined;
-  if (status === 429) return "尝试次数过多，请稍后再试";
-  if (status === 409) return "此参会凭证已有活动会话";
-  if (status === 423) return "会议已锁定，暂不接受新入场";
-  if (status === 401) return "无法验证参会凭证";
-  return "名册会议服务暂不可用，请稍后再试";
+  if (status === 429) return meetingZh.feedback.roster.rateLimited;
+  if (status === 409) return meetingZh.feedback.roster.active;
+  if (status === 423) return meetingZh.feedback.roster.locked;
+  if (status === 401) return meetingZh.feedback.roster.unverified;
+  return meetingZh.feedback.roster.unavailable;
 }
 
 export function rosterErrorText(error: unknown, fallback: string): string {
@@ -209,7 +203,7 @@ export async function rosterRequest(path: string, options: {
     if (data?.error?.code?.includes("quota")) {
       void import("../quota/rejection").then(({ notifyQuota, apiNotice }) => notifyQuota(apiNotice(data))).catch(() => {});
     }
-    throw new RosterRequestError(response.status, data?.error?.message ?? "名册会议请求失败", data?.error?.code);
+    throw new RosterRequestError(response.status, data?.error?.message ?? meetingRuntime().rosterRequest, data?.error?.code);
   }
   return response;
 }
@@ -218,7 +212,7 @@ export function createPublicRosterApi(fetcher?: typeof fetch, initialMeetingId?:
   let meetingId = initialMeetingId;
   let slot = initialSlot;
   function requireMeetingId(): string {
-    if (!meetingId) throw new RosterRequestError(401, "请先核验本场参会凭证");
+    if (!meetingId) throw new RosterRequestError(401, meetingRuntime().verifyFirst);
     return meetingId;
   }
   async function request<T extends { readonly meetingId: string }>(
@@ -233,7 +227,7 @@ export function createPublicRosterApi(fetcher?: typeof fetch, initialMeetingId?:
     });
     const data = await response.json() as T;
     if (typeof data?.meetingId !== "string" || !data.meetingId || (meetingId && meetingId !== data.meetingId)) {
-      throw new RosterRequestError(409, "会议响应与本标签页不一致，请稍后重试");
+      throw new RosterRequestError(409, meetingRuntime().wrongTab);
     }
     meetingId ??= data.meetingId;
     return data;

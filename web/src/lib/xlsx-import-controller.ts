@@ -1,3 +1,4 @@
+import { editorRuntime } from "./i18n/editor-runtime";
 import type { ParsedXlsxImport, ParsedXlsxSheet } from "./xlsx-import";
 import type { ImportBatchService, ImportBatchStatus } from "./import-batch";
 import { importFingerprint } from "./import-batch";
@@ -109,7 +110,7 @@ export function createXlsxImportController(input: {
         await input.batchService.finishSheet(batchId, sheetName, result);
       } catch (cause) {
         receiptUpdateFailed = true;
-        batchError = `批次结果待核实：${safeError(cause)}`;
+        batchError = editorRuntime().pendingResult(safeError(cause));
       }
     };
     const resultByName = new Map<string, XlsxSheetImportResult>();
@@ -192,8 +193,8 @@ export function createXlsxImportController(input: {
               .filter((row) => row.status !== "success")
               .map((row) => ({
                 rowNumber: row.rowNumber,
-                field: row.field ?? "整条记录",
-                reason: row.reason ?? "导入失败",
+                field: row.field ?? editorRuntime().wholeRecord,
+                reason: row.reason ?? editorRuntime().importFailed,
                 sourceCells: row.sourceCells,
               }));
             const importedCount = sheetRows.filter((row) => row.status === "success").length;
@@ -290,7 +291,7 @@ export function createXlsxImportController(input: {
         await input.batchService.finish(batchId, batchStatus);
       } catch (cause) {
         batchStatus = "outcome_unknown";
-        batchError = `批次结果待核实：${safeError(cause)}`;
+        batchError = editorRuntime().pendingResult(safeError(cause));
       }
     }
     importing = false;
@@ -300,7 +301,7 @@ export function createXlsxImportController(input: {
     if (!input.batchService) return;
     const recovered = await input.batchService.load(id);
     if (!recovered) {
-      batchError = "未找到导入批次";
+      batchError = editorRuntime().noBatch;
       return;
     }
     batchId = recovered.id;
@@ -312,8 +313,8 @@ export function createXlsxImportController(input: {
         .filter((row) => row.sheetName === sheet.sheetName && row.status !== "success" && row.sourceCells.length > 0)
         .map((row) => ({
           rowNumber: row.rowNumber,
-          field: row.field ?? "整条记录",
-          reason: row.reason ?? (row.status === "outcome_unknown" ? "结果待核实" : "导入失败"),
+          field: row.field ?? editorRuntime().wholeRecord,
+          reason: row.reason ?? (row.status === "outcome_unknown" ? editorRuntime().pending : editorRuntime().importFailed),
           sourceCells: row.sourceCells,
         }));
       return {
@@ -383,7 +384,7 @@ function failedSheet(sheet: ParsedXlsxSheet, error: string): XlsxSheetImportResu
     skippedCount: sheet.rows.length,
     rejected: sheet.rows.map((sourceCells, index) => ({
       rowNumber: index + 2,
-      field: "整条记录",
+      field: editorRuntime().wholeRecord,
       reason: error,
       sourceCells: [...sourceCells],
     })),
@@ -396,13 +397,13 @@ function outcomeUnknownSheet(sheet: ParsedXlsxSheet, error: string): XlsxSheetIm
     status: "outcome-unknown",
     importedCount: 0,
     skippedCount: 0,
-    error: `结果待核实：${error}`,
+    error: editorRuntime().pendingDetails(error),
   };
 }
 
 function safeError(cause: unknown): string {
   const message = cause instanceof Error ? cause.message : String(cause);
-  return message.split(/\r?\n/u, 1)[0]?.trim() || "导入失败，请重试";
+  return message.split(/\r?\n/u, 1)[0]?.trim() || editorRuntime().retryImport;
 }
 
 function summarize(results: XlsxSheetImportResult[]): XlsxImportSummary {

@@ -1,3 +1,4 @@
+import { researchRuntime } from "./i18n/research-runtime";
 /**
  * LCA09 研究报告导出：仅包含当前可展示的引用信息。
  *
@@ -7,7 +8,8 @@
  * 终止/删除）→ 只显示 tombstone 与原因类别；不可核验 → 说明原因。
  * 此前已合法交付的本地导出不宣称远程回收。
  */
-import { citationStatusReasonLabel, type CitationStatusEntry } from "@surreal-ck/shared";
+import { aiZh, type AiMessages } from "./i18n/ai.zh";
+import type { CitationStatusEntry } from "@surreal-ck/shared";
 import type { ResourceCitationDTO } from "@surreal-ck/shared";
 import { citationProbeKey } from "./citation-status";
 import { researchCitationHref } from "./research-citation";
@@ -15,6 +17,7 @@ import { researchCitationHref } from "./research-citation";
 export type ReportExportInput = {
   workspaceSlug: string | null;
   question: string;
+  citationReasons?: AiMessages["citationReason"];
   /** 报告原文（用户成果，原样导出，不重写）。 */
   answerText: string;
   citations: ResourceCitationDTO[];
@@ -26,22 +29,24 @@ export type ReportExportInput = {
 };
 
 export function buildReportMarkdown(input: ReportExportInput): string {
+  const copy = researchRuntime();
+  const reasons = input.citationReasons ?? aiZh.citationReason;
   const lines: string[] = [];
-  lines.push(`# 研究报告导出`);
+  lines.push(copy.reportTitle);
   lines.push("");
-  lines.push(`- 问题：${input.question}`);
-  lines.push(`- 导出时间：${input.exportedAt}`);
-  lines.push(`- 说明：导出仅包含当前可展示的引用信息；锁定或撤回的全文不会重新读取或嵌入。已交付的本地导出不受后续权限变化影响。`);
+  lines.push(copy.question(input.question));
+  lines.push(copy.exportedAt(input.exportedAt));
+  lines.push(copy.exportNotice);
   lines.push("");
-  lines.push("## 报告原文");
+  lines.push(copy.original);
   lines.push("");
   lines.push(input.answerText);
   lines.push("");
-  lines.push("## 引用");
+  lines.push(copy.references);
   lines.push("");
 
   if (input.citations.length === 0) {
-    lines.push("（无引用）");
+    lines.push(copy.none);
     return lines.join("\n");
   }
 
@@ -54,45 +59,45 @@ export function buildReportMarkdown(input: ReportExportInput): string {
       // 工作区资料引用：按其原有 workspace 权限继续可用。
       lines.push(`### [${citation.index}] ${citation.title}`);
       lines.push("");
-      lines.push("- 状态：工作区资料（按工作区权限可见）");
+      lines.push(copy.workspaceSource);
       appendExcerpt(lines, citation);
       continue;
     }
     lines.push(`### [${citation.index}] ${citation.title}`);
     lines.push("");
     if (!platform.versionPublicId) {
-      lines.push("- 状态：历史引用指针不完整，需重新研究");
+      lines.push(copy.incompleteReference);
       continue;
     }
     if (!status) {
-      lines.push("- 状态：当前无法核验（权限状态未知），摘录暂不展示");
+      lines.push(copy.unknownAccess);
       continue;
     }
-    const capturedLine = input.capturedAt ? `（捕获于 ${input.capturedAt}）` : "";
+    const capturedLine = input.capturedAt ? copy.captureDate(input.capturedAt) : "";
     if (status.state === "verifiable") {
-      lines.push(`- 状态：可核验${capturedLine}`);
-      lines.push(`- 精确版本：${platform.versionPublicId}`);
+      lines.push(copy.verified(capturedLine));
+      lines.push(copy.version(platform.versionPublicId));
       if (platform.locator) {
-        lines.push(`- 定位：start=${platform.locator.start} end=${platform.locator.end} bodyDigest=${platform.locator.bodyDigest}`);
+        lines.push(copy.location(platform.locator.start, platform.locator.end, platform.locator.bodyDigest));
       }
-      if (platform.quoteSha256) lines.push(`- 摘录哈希：${platform.quoteSha256}`);
-      if (platform.entitlementRevision) lines.push(`- 捕获时授权修订：${platform.entitlementRevision}`);
+      if (platform.quoteSha256) lines.push(copy.excerptHash(platform.quoteSha256));
+      if (platform.entitlementRevision) lines.push(copy.revision(platform.entitlementRevision));
       const href = researchCitationHref(input.workspaceSlug, citation);
-      if (href) lines.push(`- 全文指针：${href}（打开时经当前授权核验）`);
-      appendDisplayableExcerpt(lines, citation, status, "摘录未展示：缺少捕获授权记录或当前许可不含摘录引用。");
+      if (href) lines.push(copy.fullText(href));
+      appendDisplayableExcerpt(lines, citation, status, copy.noExcerpt);
     } else if (status.state === "locked") {
-      lines.push(`- 状态：全文已锁定${capturedLine}——${citationStatusReasonLabel(status.reason)}`);
-      if (platform.versionPublicId) lines.push(`- 捕获版本：${platform.versionPublicId}`);
-      appendDisplayableExcerpt(lines, citation, status, "摘录当前不可展示：缺少捕获授权记录，或当前留存展示约束不允许。");
+      lines.push(copy.locked(capturedLine, reasons[status.reason ?? "unknown"]));
+      if (platform.versionPublicId) lines.push(copy.capturedVersion(platform.versionPublicId));
+      appendDisplayableExcerpt(lines, citation, status, copy.retention);
       if (status.excerptDisplayable) {
-        lines.push("- 摘录为捕获时合法保留的成果；全文在恢复相应授权后可重新打开。");
+        lines.push(copy.retained);
       }
     } else if (status.state === "tombstoned") {
-      lines.push(`- 状态：内容已不可用${capturedLine}——${citationStatusReasonLabel(status.reason)}`);
-      lines.push("- 摘录不再展示；此处仅保留 tombstone 与原因类别，不替代被要求删除的实质内容。");
+      lines.push(copy.unavailable(capturedLine, reasons[status.reason ?? "unknown"]));
+      lines.push(copy.withdrawn);
     } else {
-      lines.push(`- 状态：当前无法核验${capturedLine}——${citationStatusReasonLabel(status.reason)}`);
-      lines.push("- 摘录暂不展示；权限恢复后重新打开报告即可重新核验。");
+      lines.push(copy.unverified(capturedLine, reasons[status.reason ?? "unknown"]));
+      lines.push(copy.recheck);
     }
   }
   return lines.join("\n");

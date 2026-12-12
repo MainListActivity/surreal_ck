@@ -1,3 +1,4 @@
+import { meetingRuntime } from "../i18n/meeting-runtime";
 import type { EdgeOptions, EdgeState, MeetingEdgeLike } from "./edge";
 import type { MeetingIce } from "./ice";
 import {
@@ -251,13 +252,13 @@ export class MeetingController {
   }
 
   async #enter(open: () => Promise<MeetingSnapshot>, joinId: string, authorizedAt = this.#now()): Promise<void> {
-    if (this.#phase !== "idle") throw new Error("会议控制器只能进入一次");
+    if (this.#phase !== "idle") throw new Error(meetingRuntime().alreadyJoined);
     this.#phase = "joining";
     this.#emit();
     try {
       const snapshot = await open();
       const local = snapshot.local_join ?? joinId;
-      if (!local || !snapshot.members.some((m) => m.join_id === local)) throw new Error("会议快照缺少本端成员");
+      if (!local || !snapshot.members.some((m) => m.join_id === local)) throw new Error(meetingRuntime().noLocalMember);
       this.#localJoin = local;
       this.#lastRenew = this.#now();
       this.#phase = "live";

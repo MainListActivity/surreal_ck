@@ -273,7 +273,7 @@
     <div class="preview-head">
       <strong>{draft.title.trim() || copy.preview}</strong>
       {#if preview}
-        <span class="preview-meta">{preview.rowsCount} {copy.previewRowsSuffix} {preview.durationMs}ms</span>
+        <span class="preview-meta">{preview.rowsCount} {copy.previewRowsSuffix} {copy.previewDuration(preview.durationMs)}</span>
       {/if}
     </div>
     {#if previewError}

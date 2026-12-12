@@ -12,14 +12,7 @@ import { localeTag, type Locale } from "./i18n/locale";
 import { aiZh, type AiMessages } from "./i18n/ai.zh";
 
 /** 账本条目对客户可读的类别名。 */
-export const aiAllowanceLedgerKindLabels: Record<AiAllowanceLedgerView["kind"], string> = {
-  grant: "授予",
-  reserve: "预留",
-  settle: "结算",
-  release: "释放返还",
-  expire: "到期失效",
-  writeoff: "过期冲销",
-};
+export const aiAllowanceLedgerKindLabels: Record<AiAllowanceLedgerView["kind"], string> = aiZh.ledgerKind;
 
 /** 账本条目对可用额度的方向：授予与释放返还为入，其余为出。 */
 export function aiAllowanceLedgerSign(kind: AiAllowanceLedgerView["kind"]): "+" | "-" {
@@ -27,11 +20,7 @@ export function aiAllowanceLedgerSign(kind: AiAllowanceLedgerView["kind"]): "+" 
 }
 
 /** 额度桶类别名。 */
-export const aiAllowanceBucketKindLabels: Record<AiAllowanceBucketView["kind"], string> = {
-  plan_cycle: "套餐周期",
-  purchased: "购买加量",
-  compensation: "人工补偿",
-};
+export const aiAllowanceBucketKindLabels: Record<AiAllowanceBucketView["kind"], string> = aiZh.bucketKind;
 
 /** 账本/桶时间统一短格式（本地时区 MM-DD HH:mm）。 */
 export function formatAllowanceTime(iso: string, language: Locale = "zh"): string {

@@ -1,4 +1,6 @@
 export const editorZh = {
+  publishForm: "发布表单",
+  assignmentStatus: { active: "处理中", submitted: "待复核", returned: "已退回", completed: "已完成", cancelled: "已取消" },
   importFile: "导入文件",
   importExportFormats: "导入 CSV / Excel · 导出仅 CSV",
   dataCheck: "数据体检",
@@ -67,7 +69,7 @@ export const editorZh = {
   unverifiedReference: "引用无法核验",
   fieldConsistency: "字段一致性",
   pending: "待处理",
-  inProgress: "处理中",
+  inProgress: "进行中",
   awaitingReview: "待复核",
   closed: "已关闭",
   notApplicable: "不适用",

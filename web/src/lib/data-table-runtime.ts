@@ -1,3 +1,4 @@
+import { editorRuntime } from "./i18n/editor-runtime";
 import { nativeNotice, notifyQuota } from "./quota/rejection";
 import {
   buildSurrealFieldSchema,
@@ -228,7 +229,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
 
   function ensureOpen(): RuntimeResult<void> | null {
     if (status !== "closing" && status !== "closed") return null;
-    return { ok: false, error: runtimeError("closed", "数据表运行时已关闭", false) };
+    return { ok: false, error: runtimeError("closed", editorRuntime().tableClosed, false) };
   }
 
   async function queryRecords(): Promise<GridRow[]> {
@@ -246,7 +247,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     const before = await scanFingerprint(conn, meta.tableName);
     const scanned: GridRow[] = [];
     for (let start = 0; ; start += pageSize) {
-      if (options.signal?.aborted) throw new DOMException("数据体检已取消", "AbortError");
+      if (options.signal?.aborted) throw new DOMException(editorRuntime().checkCancelled, "AbortError");
       const page = await conn.query<Record<string, unknown>>(
         `SELECT * FROM type::table($tb) ORDER BY id ASC LIMIT ${pageSize} START ${start}`,
         { tb: meta.tableName },
@@ -271,19 +272,19 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     const closed = ensureOpen();
     if (closed) return closed as RuntimeResult<RecordFieldRepairPlan>;
     const column = columns.find((candidate) => candidate.key === input.fieldKey);
-    if (!column) return { ok: false, error: runtimeError("not-found", `字段不存在: ${input.fieldKey}`, false) };
+    if (!column) return { ok: false, error: runtimeError("not-found", editorRuntime().missingField(input.fieldKey), false) };
     try {
       const rows = await conn.query<Record<string, unknown>>(
         "SELECT * FROM type::table($tb) WHERE id = $record LIMIT 1",
         { tb: meta.tableName, record: toRecordId(input.recordId) },
       );
       const raw = rows[0];
-      if (!raw) return { ok: false, error: runtimeError("not-found", `记录不存在或无权读取: ${input.recordId}`, false) };
+      if (!raw) return { ok: false, error: runtimeError("not-found", editorRuntime().recordUnavailable(input.recordId), false) };
       const current = recordToGrid(raw, columns);
       const after = coerceGridFieldValue(input.value, column);
       const validation = validateValues({ ...current.values, [input.fieldKey]: after }, columns);
       if (Object.keys(validation).length) {
-        return { ok: false, error: runtimeError("validation", "修正值未通过字段校验", false, validation) };
+        return { ok: false, error: runtimeError("validation", editorRuntime().invalidCorrection, false, validation) };
       }
       const plan: RecordFieldRepairPlan = {
         token: crypto.randomUUID(), recordId: input.recordId, fieldKey: input.fieldKey,
@@ -305,9 +306,9 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     const closed = ensureOpen();
     if (closed) return closed as RuntimeResult<RecordFieldRepairResult>;
     const plan = repairPlans.get(input.token);
-    if (!plan) return { ok: false, error: runtimeError("conflict", "修正预览已失效，请重新核对", false) };
+    if (!plan) return { ok: false, error: runtimeError("conflict", editorRuntime().stalePreview, false) };
     const column = columns.find((candidate) => candidate.key === plan.fieldKey);
-    if (!column) return { ok: false, error: runtimeError("conflict", "字段结构已变化，请重新核对", false) };
+    if (!column) return { ok: false, error: runtimeError("conflict", editorRuntime().schemaChanged, false) };
     try {
       const outcome = await conn.transaction(async (tx) => {
         const existing = await tx.query<Record<string, unknown>>(
@@ -326,10 +327,10 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
           { tb: meta.tableName, record: toRecordId(plan.recordId) },
         );
         const raw = rows[0];
-        if (!raw) throw new RuntimeConflictError("记录不存在或已无权读取，请重新核对");
+        if (!raw) throw new RuntimeConflictError(editorRuntime().accessChanged);
         const current = recordToGrid(raw, columns);
         if (importFingerprint({ value: current.values[plan.fieldKey] ?? null }) !== plan.beforeFingerprint) {
-          throw new RuntimeConflictError("记录已被他人修改，请重新核对后再确认");
+          throw new RuntimeConflictError(editorRuntime().concurrentChange);
         }
         const updatedRaw = await tx.updateRecord<Record<string, unknown>>(plan.recordId, {
           [plan.fieldKey]: wrapRecordField(plan.after, column),
@@ -346,7 +347,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
         });
         return { raw: { ...raw, ...updatedRaw, [plan.fieldKey]: plan.after }, alreadyConfirmed: false };
       });
-      if (!outcome.raw) return { ok: false, error: runtimeError("not-found", "修正结果无法读取", false) };
+      if (!outcome.raw) return { ok: false, error: runtimeError("not-found", editorRuntime().correctionUnreadable, false) };
       const record = recordToGrid(outcome.raw, columns);
       integrateReturnedRecord(record, records.find((candidate) => candidate.id === record.id));
       return { ok: true, value: { record, alreadyConfirmed: outcome.alreadyConfirmed } };
@@ -486,7 +487,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     const results = await Promise.all(patches.map((patch) => runRecordMutation(patch.id, async () => {
       const previous = records.find((record) => record.id === patch.id);
       if (!previous) {
-        return { ok: false, error: runtimeError("not-found", `记录不存在: ${patch.id}`, false) } as RuntimeResult<GridRow>;
+        return { ok: false, error: runtimeError("not-found", editorRuntime().missingRecord(patch.id), false) } as RuntimeResult<GridRow>;
       }
       const unknownKeys = Object.keys(patch.values).filter((key) =>
         !columns.some((column) => column.key === key));
@@ -495,9 +496,9 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
           ok: false,
           error: runtimeError(
             "validation",
-            `记录包含未知字段: ${unknownKeys.join(", ")}`,
+            editorRuntime().unknownField(unknownKeys.join(", ")),
             false,
-            Object.fromEntries(unknownKeys.map((key) => [key, ["字段不存在"]])),
+            Object.fromEntries(unknownKeys.map((key) => [key, [editorRuntime().fieldNotFound]])),
           ),
         } as RuntimeResult<GridRow>;
       }
@@ -508,7 +509,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
       if (Object.keys(validation).length) {
         return {
           ok: false,
-          error: runtimeError("validation", "记录未通过字段校验", false, validation),
+          error: runtimeError("validation", editorRuntime().invalidRecord, false, validation),
         } as RuntimeResult<GridRow>;
       }
       try {
@@ -558,8 +559,8 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
         importedCount: 0,
         rejected: input.rows.map((sourceCells, index) => ({
           rowNumber: input.rowNumbers?.[index] ?? index + 2,
-          field: "整条记录",
-          reason: closed.ok ? "数据表运行时已关闭" : closed.error.message,
+          field: editorRuntime().wholeRecord,
+          reason: closed.ok ? editorRuntime().tableClosed : closed.error.message,
           sourceCells: [...sourceCells],
         })),
       };
@@ -619,8 +620,8 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
           outcomeUnknownCount += 1;
           rejected.push({
             rowNumber: record.rowNumber,
-            field: "整条记录",
-            reason: "上次提交结果待核实，请刷新批次结果后再重试",
+            field: editorRuntime().wholeRecord,
+            reason: editorRuntime().pendingBatch,
             sourceCells: record.sourceCells,
           });
           continue;
@@ -646,7 +647,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
               },
             );
             const row = created[0];
-            if (!row) throw new Error("导入记录写入后未返回结果");
+            if (!row) throw new Error(editorRuntime().missingImportResult);
             await persistImportReceipt(tx, input.batch!, record.rowNumber, {
               status: "success",
               targetRecord,
@@ -677,14 +678,14 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
         } else if (input.batch) {
           await persistImportReceipt(conn, input.batch, record.rowNumber, {
             status: "rejected",
-            field: "整条记录",
+            field: editorRuntime().wholeRecord,
             reason: runtimeFailure.message,
             sourceCells: record.sourceCells,
           }).catch(() => undefined);
         }
         rejected.push({
           rowNumber: record.rowNumber,
-          field: "整条记录",
+          field: editorRuntime().wholeRecord,
           reason: runtimeFailure.message,
           sourceCells: record.sourceCells,
         });
@@ -719,7 +720,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     if (closed) return closed as RuntimeResult<GridColumnDef[]>;
     return runSchemaMutation(async () => {
       if (!nextColumns.length) {
-        return { ok: false, error: runtimeError("validation", "至少保留一个字段", false) };
+        return { ok: false, error: runtimeError("validation", editorRuntime().lastField, false) };
       }
       let normalized: GridColumnDef[];
       try {
@@ -730,7 +731,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
       const seen = new Set<string>();
       for (const column of normalized) {
         if (seen.has(column.key)) {
-          return { ok: false, error: runtimeError("validation", `字段标识重复: ${column.key}`, false) };
+          return { ok: false, error: runtimeError("validation", editorRuntime().duplicateField(column.key), false) };
         }
         seen.add(column.key);
       }
@@ -741,14 +742,14 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
       if (added.length && removed.length) {
         return {
           ok: false,
-          error: runtimeError("conflict", "字段标识创建后不可修改；请使用独立字段迁移", false),
+          error: runtimeError("conflict", editorRuntime().immutableId, false),
         };
       }
       const unconfirmedRemoval = removed.find((column) => !confirmedRemovals.has(column.key));
       if (unconfirmedRemoval) {
         return {
           ok: false,
-          error: runtimeError("conflict", `字段「${unconfirmedRemoval.label}」删除前必须完成预检与确认`, false),
+          error: runtimeError("conflict", editorRuntime().checkDeletion(unconfirmedRemoval.label), false),
         };
       }
 
@@ -759,7 +760,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
             allRows.filter((row) => row[column.key] !== undefined && row[column.key] !== null).length
               !== confirmedRemovals.get(column.key));
           if (changedRemoval) {
-            throw new RuntimeConflictError(`字段「${changedRemoval.label}」的数据已变化，请重新预检`);
+            throw new RuntimeConflictError(editorRuntime().changedField(changedRemoval.label));
           }
           const compatibility = validateExistingRows(allRows, columns, normalized);
           if (compatibility) throw new RuntimeConflictError(compatibility);
@@ -770,7 +771,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
             const blocked = removed.find((column) => dashboards.some((dashboard) =>
               dashboardDependsOnField(dashboard, meta.tableName, column.key)));
             if (blocked) {
-              throw new RuntimeConflictError(`字段「${blocked.label}」仍被持久化仪表盘视图依赖`);
+              throw new RuntimeConflictError(editorRuntime().dashboardDependency(blocked.label));
             }
           }
 
@@ -814,9 +815,9 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     const closed = ensureOpen();
     if (closed) return closed as RuntimeResult<FieldRemovalPlan>;
     const column = columns.find((candidate) => candidate.key === fieldKey);
-    if (!column) return { ok: false, error: runtimeError("not-found", `字段不存在: ${fieldKey}`, false) };
+    if (!column) return { ok: false, error: runtimeError("not-found", editorRuntime().missingField(fieldKey), false) };
     if (columns.length <= 1) {
-      return { ok: false, error: runtimeError("validation", "至少保留一个字段", false) };
+      return { ok: false, error: runtimeError("validation", editorRuntime().lastField, false) };
     }
     try {
       const [allRows, dashboardRows] = await Promise.all([
@@ -859,12 +860,12 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     const plan = removalPlans.get(token);
     removalPlans.delete(token);
     if (!plan || plan.schemaFingerprint !== JSON.stringify(columns)) {
-      return { ok: false, error: runtimeError("conflict", "字段删除预检已过期，请重新检查", false) };
+      return { ok: false, error: runtimeError("conflict", editorRuntime().expiredCheck, false) };
     }
     if (plan.blockers.length) {
       return {
         ok: false,
-        error: runtimeError("conflict", `字段仍被 ${plan.blockers.length} 个持久化视图依赖`, false),
+        error: runtimeError("conflict", editorRuntime().viewCount(plan.blockers.length), false),
       };
     }
     return performFieldUpdate(
@@ -919,7 +920,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     unsubscribeLive?.();
     unsubscribeLive = null;
     status = "closed";
-    throw new Error(openedSnapshot.error?.message ?? "数据表运行时打开失败");
+    throw new Error(openedSnapshot.error?.message ?? editorRuntime().tableOpenFailed);
   }
 
   return {
@@ -1039,17 +1040,17 @@ async function loadRuntimeMeta(
   );
   const row = rows[0];
   if (!row || typeof row.table_name !== "string" || !row.table_name) {
-    throw new Error("数据表不存在或不属于当前工作簿");
+    throw new Error(editorRuntime().wrongWorkbook);
   }
   if (!SAFE_IDENTIFIER.test(row.table_name)) {
-    throw new Error("数据表物理标识无效");
+    throw new Error(editorRuntime().invalidTableId);
   }
   const columns = (row.column_defs ?? []).map(storedColumnToDTO);
   const seen = new Set<string>();
   for (const column of columns) {
     // 既校验 DDL 标识符，也校验 field type / reference target 等持久化 schema。
     buildSurrealFieldSchema(column);
-    if (seen.has(column.key)) throw new Error(`数据表字段标识重复: ${column.key}`);
+    if (seen.has(column.key)) throw new Error(editorRuntime().duplicateTableField(column.key));
     seen.add(column.key);
   }
   return {
@@ -1131,10 +1132,10 @@ function validateExistingRows(
       const raw = recordValueToString(row[column.key]);
       if (raw == null && !column.required) continue;
       if (previous && storageFamily(previous) !== storageFamily(column) && !strictlyMatches(raw, column)) {
-        return `字段「${column.label}」存在不兼容值，普通字段编辑不会自动转换业务数据`;
+        return editorRuntime().incompatibleType(column.label);
       }
       const errors = validateGridFieldValue(raw, column);
-      if (errors.length) return `字段「${column.label}」存在不兼容值：${errors[0]}`;
+      if (errors.length) return editorRuntime().incompatibleValue(column.label, errors[0]);
     }
   }
   return null;
@@ -1252,18 +1253,18 @@ function quotaFailureMessage(failure: QuotaFailure): string {
     return quotaExceededMessage(failure.violations);
   }
   if (failure.kind === "policy_changed") {
-    return "配额策略在操作期间发生变化，草稿已保留。请刷新用量后重试；只有幂等操作才可自动重试一次。";
+    return editorRuntime().quotaChanged;
   }
   if (failure.kind === "ledger_unavailable") {
-    return "配额账本正在初始化或重建，当前写入未提交，草稿已保留。请稍后重试或联系平台运营。";
+    return editorRuntime().quotaRebuilding;
   }
   if (failure.kind === "generation_mismatch") {
-    return "配额策略版本已变化，当前写入未提交，草稿已保留。请刷新页面后重试。";
+    return editorRuntime().quotaRevision;
   }
   if (failure.kind === "policy_invalid" || failure.kind === "incompatible") {
-    return "当前数据库配额策略不可用，写入未提交且草稿已保留。请联系平台运营处理。";
+    return editorRuntime().quotaUnavailable;
   }
-  return failure.message ?? "配额操作失败，草稿已保留。";
+  return failure.message ?? editorRuntime().quotaFailure;
 }
 
 function classifyError(

@@ -33,6 +33,18 @@ describe("LCA05 AI 额度快照与展示", () => {
       { ...base, id: "ai_allowance_bucket:compensation", kind: "compensation", period_key: "independent" },
     ] });
     const snapshot = await loadAiAllowanceSnapshot(conn, { kind: "subscription", sourceId: "quota_subscription:new", effectiveFrom: from, effectiveUntil: until });
+    const { currentLocale, setPageLocale } = await import("./i18n/locale");
+    const original = currentLocale.current;
+    try {
+      const queries = [...conn.queries];
+      setPageLocale("en");
+      expect(conn.queries).toEqual(queries);
+      const english = await loadAiAllowanceSnapshot(conn, { kind: "subscription", sourceId: "quota_subscription:new", effectiveFrom: from, effectiveUntil: until });
+      expect(english).toEqual(snapshot);
+      expect(conn.queries.slice(queries.length)).toEqual(queries);
+    } finally {
+      setPageLocale(original);
+    }
     expect(snapshot.available).toBe(28); // 仅补偿。
     expect(snapshot.terminated).toBe(28);
     expect(snapshot.pending).toBe(28);

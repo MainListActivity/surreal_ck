@@ -1,3 +1,4 @@
+import { editorRuntime } from "./i18n/editor-runtime";
 import type { AddWorkspaceMemberRequest } from "@surreal-ck/shared/dto";
 import { api as defaultApi } from "./api";
 import type { SurrealConn } from "./surreal";
@@ -120,7 +121,7 @@ async function normalizeWrite(run: () => Promise<MemberEndpointResponse>): Promi
     const body = await response.json().catch(() => null);
     return {
       ok: false,
-      message: responseMessage(body, `请求失败${response.status ? ` (${response.status})` : ""}`),
+      message: responseMessage(body, editorRuntime().requestFailed(response.status ? ` (${response.status})` : "")),
     };
   } catch (err) {
     return { ok: false, message: err instanceof Error ? err.message : String(err) };

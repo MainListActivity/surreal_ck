@@ -354,7 +354,7 @@
 
   <aside class="publish-card">
     <div class="publish-head">
-      <strong>Publish</strong>
+      <strong>{copy.publishForm}</strong>
       <label class="publish-switch">
         <input type="checkbox" checked disabled />
         <span></span>

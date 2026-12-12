@@ -208,6 +208,7 @@
       workspaceSlug,
       question: rerunQuestionFor(drawerState.messages, message.id) ?? "",
       answerText: aiReplyText(message, copy),
+      citationReasons: copy.citationReason,
       citations: message.citations,
       statuses: statuses ?? citationStatuses,
       capturedAt: message.createdAt,

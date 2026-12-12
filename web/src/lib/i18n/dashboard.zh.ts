@@ -1,4 +1,5 @@
 export const dashboardZh = {
+  previewDuration: (ms: number) => `${ms}毫秒`,
   bar: "柱状图",
   line: "折线图",
   pie: "饼图",

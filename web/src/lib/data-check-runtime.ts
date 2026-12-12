@@ -1,3 +1,5 @@
+import { editorZh } from "./i18n/editor.zh";
+import { editorRuntime } from "./i18n/editor-runtime";
 import { DateTime } from "surrealdb";
 import { importFingerprint } from "./import-batch";
 import { openDataTableRuntime } from "./data-table-runtime";
@@ -17,15 +19,15 @@ export type DataCheckStatus = "processing" | "completed" | "partial" | "failed" 
 
 /** 运行状态的中文说法；界面不再直接暴露 completed / partial 等内部状态码（JJI-017）。 */
 export const DATA_CHECK_STATUS_LABELS: Record<DataCheckStatus, string> = {
-  processing: "进行中",
-  completed: "已完成",
-  partial: "部分完成",
-  failed: "失败",
-  cancelled: "已取消",
+  processing: editorZh.inProgress,
+  completed: editorZh.completed,
+  partial: editorZh.partial,
+  failed: editorZh.failed,
+  cancelled: editorZh.cancelled,
 };
 
 export function dataCheckStatusLabel(status: DataCheckStatus | string | null | undefined): string {
-  if (!status) return "未知";
+  if (!status) return editorRuntime().unknown;
   return DATA_CHECK_STATUS_LABELS[status as DataCheckStatus] ?? String(status);
 }
 
@@ -113,7 +115,7 @@ export function createDataCheckService(conn: SurrealConn) {
     });
     const created = Array.isArray(createdValue) ? createdValue[0] : createdValue;
     const parsedRunId = recordIdString(created?.id);
-    if (!parsedRunId) throw new Error("数据体检创建后未返回运行标识");
+    if (!parsedRunId) throw new Error(editorRuntime().missingRun);
     const runId: string = parsedRunId;
     let scannedCount = 0;
     let totalCount = 0;
@@ -179,7 +181,7 @@ export function createDataCheckService(conn: SurrealConn) {
 
     try {
       for (const sheet of selected) {
-        if (input.signal?.aborted) throw new DOMException("数据体检已取消", "AbortError");
+        if (input.signal?.aborted) throw new DOMException(editorRuntime().checkCancelled, "AbortError");
         const sheetId = recordIdString(sheet.id)!;
         let runtime: Awaited<ReturnType<typeof openDataTableRuntime>> | null = null;
         try {
@@ -285,7 +287,7 @@ export function createDataCheckService(conn: SurrealConn) {
       const cancelled = cause instanceof DOMException && cause.name === "AbortError";
       const snapshot: DataCheckRunSnapshot = {
         id: runId, status: cancelled ? "cancelled" : "failed", scannedCount, totalCount,
-        findingCount: findings.length, stale: true, error: cancelled ? "用户已取消" : safeError(cause),
+        findingCount: findings.length, stale: true, error: cancelled ? editorRuntime().userCancelled : safeError(cause),
         findings, rulesVersion, sheetBreakdown: sheetBreakdown.map((item) => ({ ...item })),
       };
       await finishRun(conn, snapshot);
@@ -385,5 +387,5 @@ function sheetLabelOf(sheet: StoredSheet): string {
   const label = typeof sheet.label === "string" ? sheet.label.trim() : "";
   if (label) return label;
   const id = recordIdString(sheet.id);
-  return id ? id.split(":").pop() ?? id : "未命名智能表";
+  return id ? id.split(":").pop() ?? id : editorRuntime().unnamedTable;
 }

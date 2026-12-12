@@ -1,3 +1,4 @@
+import { researchRuntime } from "./i18n/research-runtime";
 /**
  * RR-012 人工检索 panel 的纯逻辑状态机（UI 框架无关，单测覆盖）。
  *
@@ -163,7 +164,7 @@ export function createResearchPanelSession(options: ResearchPanelOptions): Resea
     if (!options.statusAction) {
       // 无查回能力（旧客户端装配）：退化为原 transport 报错，草稿保留
       saveProgress = "idle";
-      saveError = { stage: "transport", message: "连接中断，保存结果未知；请确认是否已保存后再重试" };
+      saveError = { stage: "transport", message: researchRuntime().interrupted };
       emit();
       return;
     }
@@ -192,7 +193,7 @@ export function createResearchPanelSession(options: ResearchPanelOptions): Resea
     // 同 saveId 手动再点保存在服务端是幂等安全的（同内容回原结果），但 UI 不替用户下结论。
     saveProgress = "idle";
     verifyStalled = true;
-    saveError = { stage: "transport", message: "仍在核对是否已保存。可点「重新核对」再查；核对确认前重复保存不会产生重复资源。" };
+    saveError = { stage: "transport", message: researchRuntime().checking };
     emit();
   }
 
