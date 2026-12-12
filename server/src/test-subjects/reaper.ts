@@ -61,8 +61,11 @@ export interface TestSubjectReaperDeps {
   /** 删除一个 database 的客户端（root 平台维护身份）。 */
   dropDatabase: (dbName: string) => Promise<void>;
   cancelIdpProvision?: (cancellationToken: string) => Promise<void>;
-  /** 禁用 IdP 用户（test-kit 主体 purge 时调用）；缺省视为未配置——purge 对 test-kit 账号 fail closed。 */
+  /** 禁用 IdP 用户（test-kit 主体 purge 收尾时尽力调用）；缺省或失败都不阻塞清理。 */
   disableIdpUser?: (userId: string) => Promise<void>;
+  /** 按库名连接 workspace 业务库（root 平台维护身份），供摘除幽灵成员行用；
+   * 缺省或单库失败只记日志，不阻塞清理——访问控制由成员索引与 scope 摘除保证。 */
+  workspaceDb?: (dbName: string) => Promise<Queryable>;
   /** 运营告警出口（半态只告警不动手）；缺省只记日志。 */
   alert?: (alert: { key: string; severity: "info" | "warning" | "critical"; title: string; detail?: Record<string, unknown> }) => Promise<void>;
   now?: () => Date;
@@ -254,6 +257,23 @@ export async function purgeTestSubject(
     }
     if (transient > 0) throw new PurgeIncompleteTransientError(transient);
   }
+  const own = firstArray(await deps.systemDb.query(
+    `SELECT email, origin FROM test_subject WHERE subject = $subject LIMIT 1;`,
+    { subject },
+  ))[0];
+  const ownEmail = own && typeof own.email === "string" && own.email.length > 0 ? own.email.toLowerCase() : null;
+  // 幽灵行清理的原料：摘索引前先记下主体在哪些库里有成员身份。自有库随后整库删除，
+  // 扫尾时按 workspace 行是否还在自然跳过。
+  const memberWorkspaceRefs = new Set(firstArray(await deps.systemDb.query(
+    `SELECT VALUE workspace FROM user_workspace_index WHERE subject = $subject;`,
+    { subject },
+  )).map((ref) => String(ref)));
+  if (ownEmail) {
+    for (const ref of firstArray(await deps.systemDb.query(
+      `SELECT VALUE workspace FROM user_workspace_index WHERE subject = NONE AND email != NONE AND string::lowercase(email) = $email;`,
+      { email: ownEmail },
+    ))) memberWorkspaceRefs.add(String(ref));
+  }
   await deps.systemDb.query(
     `DELETE platform_operator_capability
      WHERE operator IN (SELECT VALUE id FROM platform_operator WHERE subject = $subject);`,
@@ -263,17 +283,38 @@ export async function purgeTestSubject(
   await deps.systemDb.query(`DELETE user_workspace_index WHERE subject = $subject;`, { subject });
   // 测试物料自助开出的账号（邮箱来自 IdP）：摘除它在测试 workspace 里预加入但从未登录的成员索引
   // （subject = NONE），并给它的开通行打清理标记，之后的对账不会把它重新登记回来。
-  const own = firstArray(await deps.systemDb.query(
-    `SELECT email, origin FROM test_subject WHERE subject = $subject LIMIT 1;`,
-    { subject },
-  ))[0];
-  if (own && typeof own.origin === "string" && own.origin.startsWith("test-kit:")
-    && typeof own.email === "string" && own.email.length > 0) {
-    const email = own.email.toLowerCase();
+  if (own && typeof own.origin === "string" && own.origin.startsWith("test-kit:") && ownEmail) {
     await deps.systemDb.query(
       `DELETE user_workspace_index WHERE subject = NONE AND email != NONE AND string::lowercase(email) = $email AND workspace.test_expires_at != NONE;`,
-      { email },
+      { email: ownEmail },
     );
+  }
+
+  // 幽灵成员行清理：主体在别人 workspace 库内留下的 user 行标 disabled_at，
+  // 成员计数（disabled_at = NONE）不再含幽灵，行本身保留作审计。访问控制不依赖
+  // 此步（成员索引与 scope 已摘），单库失败只记日志不阻塞清理。
+  if (deps.workspaceDb) {
+    for (const ref of memberWorkspaceRefs) {
+      try {
+        const dbName = firstArray(await deps.systemDb.query(
+          `SELECT VALUE db_name FROM workspace WHERE id = $wid LIMIT 1;`,
+          { wid: new StringRecordId(ref) },
+        ))[0] as unknown;
+        if (typeof dbName !== "string" || dbName.length === 0) continue;
+        const wsDb = await deps.workspaceDb(dbName);
+        await wsDb.query(
+          `UPDATE user SET disabled_at = time::now(), updated_at = time::now()
+           WHERE kind = "human" AND disabled_at = NONE
+             AND (subject = $subject OR (subject = NONE AND string::lowercase(email) = $email));`,
+          { subject, email: ownEmail },
+        );
+        log("subject.workspace_user_rows_disabled", { subject, db_name: dbName });
+      } catch (error) {
+        log("subject.workspace_user_rows_skip", {
+          subject, workspace: ref, errorName: error instanceof Error ? error.name : typeof error,
+        });
+      }
+    }
   }
 
   // 计费残留：测试 workspace 走 manual 来源会留下

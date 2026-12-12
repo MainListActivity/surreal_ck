@@ -51,6 +51,7 @@ function rows(result: unknown): Record<string, unknown>[] {
   return typeof value === "object" && value !== null ? [value as Record<string, unknown>] : [];
 }
 const q = async (sql: string, params?: Record<string, unknown>) => rows(await db!.query(sql, params));
+const wsRows = rows;
 const queryClient = (): Queryable => ({ query: async (sql, params) => await db!.query(sql, params) });
 
 const fakeIdp = {
@@ -130,7 +131,14 @@ function inviteService(opts: Partial<Pick<ConstructorParameters<typeof InviteSer
   });
 }
 
-function kit(invites: TestKitDeps["invites"] = inviteService(), getSystemDb: TestKitDeps["getSystemDb"] = async () => queryClient(), disableIdpUser: ((userId: string) => Promise<void>) | undefined, dropDatabaseOverride?: (name: string) => Promise<void>) {
+async function openWsDb(dbName: string): Promise<Queryable> {
+  const conn = new Surreal();
+  await conn.connect(`${endpoint}/rpc`, { authentication: { username: "root", password: "root" } });
+  await conn.use({ namespace: "main", database: dbName });
+  return { query: async (sql, params) => await conn.query(sql, params) };
+}
+
+function kit(invites: TestKitDeps["invites"] = inviteService(), getSystemDb: TestKitDeps["getSystemDb"] = async () => queryClient(), disableIdpUser: ((userId: string) => Promise<void>) | undefined, dropDatabaseOverride?: (name: string) => Promise<void>, workspaceDbOverride?: (dbName: string) => Promise<Queryable>) {
   return new TestKitService({
     invites,
     members: {
@@ -149,6 +157,7 @@ function kit(invites: TestKitDeps["invites"] = inviteService(), getSystemDb: Tes
       systemDb: queryClient(),
       dropDatabase: dropDatabaseOverride ?? (async (name: string) => { await db!.query(`REMOVE DATABASE IF EXISTS ${name};`); }),
       cancelIdpProvision: fakeIdp.cancelProvision, disableIdpUser: disableIdpUser ?? fakeIdp.disableUser.bind(fakeIdp),
+      workspaceDb: workspaceDbOverride ?? openWsDb,
       log: () => {},
     }),
     emailPattern: "kit[+][a-z0-9-]+@example[.]com",
@@ -671,6 +680,50 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     const failing = kit(inviteService(), undefined, async () => { throw new Error("IdP 禁用用户失败（403）"); });
     const out = await failing.purge(AGENT, { subject: "sub-backfillfail", confirm: "purge sub-backfillfail" }) as Record<string, unknown>;
     expect(out).toMatchObject({ alreadyPurged: true, idpDisabled: false });
+  });
+
+  localTest("purge 标记幽灵成员行：别人库内 user 行 disabled_at，成员计数不再含幽灵；单库失败不阻塞", async () => {
+    await kit().provision(AGENT, provisionArgs("ghostrow"));
+    expect(await kit().addMember(AGENT, { workspaceSlug: "signal-test-a", email: "kit+ghostrow@example.com" })).toMatchObject({ added: true });
+    // 模拟登录后：索引行按邮箱回填 subject，库内 user 行落库（owner A 与 ghost 各一）
+    await db!.query(`UPDATE user_workspace_index SET subject = "sub-ghostrow" WHERE email = "kit+ghostrow@example.com" AND workspace = workspace:a AND subject = NONE;`);
+    const wsDb = await openWsDb("ws_signal_test_a");
+    await wsDb.query(`
+      CREATE user CONTENT { email: "ops-a@example.com", subject: $aSubject, kind: "human", is_admin: true, disabled_at: NONE };
+      CREATE user CONTENT { email: "kit+ghostrow@example.com", subject: "sub-ghostrow", kind: "human", is_admin: false, disabled_at: NONE };
+    `, { aSubject: A });
+    const countActive = async () => {
+      const result = await wsDb.query(`SELECT count() FROM user WHERE kind = "human" AND disabled_at = NONE GROUP ALL;`);
+      const counted = wsRows(result);
+      return typeof counted[0]?.count === "number" ? counted[0].count : -1;
+    };
+    expect(await countActive()).toBe(2);
+
+    const out = await kit().purge(AGENT, { subject: "sub-ghostrow", confirm: "purge sub-ghostrow" });
+    expect(out).toMatchObject({ workspacesPurged: 1, workspacesSkipped: 0 });
+    // 幽灵行已标记：ghost 行 disabled_at 落定，owner 行不受影响，计数 2→1
+    expect(await countActive()).toBe(1);
+    const ghostRows = wsRows(await wsDb.query(`SELECT disabled_at FROM user WHERE subject = "sub-ghostrow";`));
+    expect(ghostRows).toHaveLength(1);
+    expect(ghostRows[0]?.disabled_at).not.toBeNull();
+    // 行本身保留（审计），只是不再活跃
+    const ownerRows = wsRows(await wsDb.query(`SELECT disabled_at FROM user WHERE subject = $aSubject;`, { aSubject: A }));
+    expect(ownerRows[0]?.disabled_at ?? null).toBeNull();
+    // 自有库 ws_kit_ghostrow 整库删除，扫尾自然跳过（不存在 workspace 行可查）
+    expect(await databases()).not.toContain("ws_kit_ghostrow");
+
+    // 单库失败不阻塞清理：workspaceDb 抛错时 purge 照常完成，成员行保持原状（仅外观残留）
+    await kit().provision(AGENT, provisionArgs("growfail"));
+    await kit().addMember(AGENT, { workspaceSlug: "signal-test-a", email: "kit+growfail@example.com" });
+    await db!.query(`UPDATE user_workspace_index SET subject = "sub-growfail" WHERE email = "kit+growfail@example.com" AND workspace = workspace:a AND subject = NONE;`);
+    await wsDb.query(`CREATE user CONTENT { email: "kit+growfail@example.com", subject: "sub-growfail", kind: "human", is_admin: false, disabled_at: NONE };`);
+    const broken = kit(inviteService(), undefined, undefined, undefined, async () => { throw new Error("workspace db unreachable"); });
+    const out2 = await broken.purge(AGENT, { subject: "sub-growfail", confirm: "purge sub-growfail" }) as Record<string, unknown>;
+    expect(out2).toMatchObject({ workspacesPurged: 1, idpDisabled: true });
+    expect(await subjectRow("sub-growfail")).toBeUndefined();
+    expect(wsRows(await wsDb.query(`SELECT disabled_at FROM user WHERE subject = "sub-growfail" AND disabled_at = NONE;`))).toHaveLength(1);
+    // 清尾：把该行也标掉，避免影响其他测试的计数断言
+    await wsDb.query(`UPDATE user SET disabled_at = time::now() WHERE subject = "sub-growfail";`);
   });
 
   
