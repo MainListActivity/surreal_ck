@@ -16,7 +16,7 @@
   import type { GridColumnDef, RecordIdString } from "@surreal-ck/shared/dto";
   import { formatDateValue } from "@surreal-ck/shared/date-format";
   import { formatGridNumber } from "../lib/number-display";
-  import { createGridDraftCapture, parseGridCellDraft, reopenCellEditorWithDraft, type GridCellDraftPayload } from "../lib/grid-session-draft";
+  import { createGridDraftCapture, gridDraftConflict, parseGridCellDraft, reopenCellEditorWithDraft, type GridCellDraftPayload } from "../lib/grid-session-draft";
   import { loadDrafts, removeDraft, type DraftEntry } from "../../../lib/session-draft";
 
   const copy = $derived($editorCatalog.messages);
@@ -409,11 +409,6 @@
   // 必须提示并让用户选：覆盖填入 / 保留库值丢弃草稿 / 取消。
   let draftConflict = $state<{ item: SheetDraftItem; currentText: string } | null>(null);
 
-  function asCellText(value: unknown): string {
-    if (value === null || value === undefined) return "";
-    return typeof value === "string" ? value : String(value);
-  }
-
   async function doRefill(item: SheetDraftItem): Promise<void> {
     const rowIndex = gridSource.findIndex(
       (row) => isGridRecordRow(row) && typeof row._id === "string" && row._id === item.payload.rowId,
@@ -438,10 +433,9 @@
     );
     const row = gridSource[rowIndex];
     if (rowIndex >= 0 && isGridRecordRow(row)) {
-      const currentText = asCellText(row[item.payload.columnKey]);
-      const anchor = item.payload.originalText;
+      const currentText = gridDraftConflict(item.payload.originalText, row[item.payload.columnKey]);
       // 锚点缺失（旧草稿）或库值已变——都要提示，不得静默覆盖。
-      if (anchor === undefined || currentText !== anchor) {
+      if (currentText !== null) {
         draftConflict = { item, currentText };
         return;
       }
@@ -577,10 +571,10 @@
 
     const stopDraftCapture = createGridDraftCapture(grid, {
       sheetId: () => editorStore.activeSheetId,
-      rowIdAt: (rowIndex) => {
+      cellAt: (rowIndex, key) => {
         const sourceRow = gridSource[rowIndex];
         if (!isGridRecordRow(sourceRow)) return null;
-        return typeof sourceRow._id === "string" ? sourceRow._id : null;
+        return typeof sourceRow._id === "string" ? { rowId: sourceRow._id, value: sourceRow[key] } : null;
       },
       pagePath: () => window.location.pathname + window.location.search,
     });
