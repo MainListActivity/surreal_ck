@@ -110,6 +110,9 @@ export const meetingSfuApi = {
   transcript: (id: string, after = 0) => request<MeetingTranscript>(`${roomPath(id)}/transcript?after=${after}`),
   /** 主持人开音频流前换取一次性票据（30 秒内有效）。 */
   transcriptTicket: (id: string) => request<{ ticket: string }>(`${roomPath(id)}/transcription/ticket`, "POST"),
+  /** 主持人端落库管线断开且自动重建无效时上报一次：服务端写 ops_alert，运维能看见纪要缺段风险。 */
+  reportTranscriptionPersistenceInterrupted: (id: string) =>
+    request<void>(`${roomPath(id)}/transcription/persistence-alert`, "POST"),
   credentials: (id: string, consent = false) =>
     request<MeetingSfuCredentials>(`${roomPath(id)}/credentials`, "POST", consent ? { consent } : undefined),
   list: (id: string) => request<MeetingSfuParticipant[]>(`${roomPath(id)}/participants`),

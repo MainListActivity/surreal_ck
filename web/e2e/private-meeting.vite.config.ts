@@ -57,7 +57,16 @@ function meetingMocks(): Plugin {
               window.__roomInstances = window.__roomInstances ?? [];
               window.__roomInstances.push(this);
             }
-            on() { return this; }
+            on(event, handler) {
+              this.__handlers = this.__handlers ?? new Map();
+              if (!this.__handlers.has(event)) this.__handlers.set(event, []);
+              this.__handlers.get(event).push(handler);
+              window.__roomEmit = (name) => {
+                const room = window.__roomInstances?.at(-1);
+                for (const h of room?.__handlers?.get(name) ?? []) h();
+              };
+              return this;
+            }
             async connect() { window.__roomConnected = (window.__roomConnected ?? 0) + 1; }
             async disconnect() {}
             async startAudio() {}
@@ -74,9 +83,13 @@ function meetingMocks(): Plugin {
         return `
           export const MEETING_TIME_ZONE = "Asia/Shanghai";
           export function defaultNoteTitle() { return "会议记录"; }
-          export async function openMeetingNote() { return undefined; }
+          export async function openMeetingNote() { return []; }
           export async function requestMinutes() { return "requested"; }
-          export async function saveUtterances() { return undefined; }
+          export async function saveUtterances(conn, room, list) {
+            window.__noteSaves = window.__noteSaves ?? [];
+            for (const seg of list) window.__noteSaves.push({ room, seq: seg.seq, at: seg.at, text: seg.text });
+            return undefined;
+          }
           export async function updateMeetingNote() { return undefined; }
         `;
       }

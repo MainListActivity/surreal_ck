@@ -96,3 +96,61 @@ test("断线重连复显：ticket 重试窗内提示重新出现，provider 再�
   });
   await expect(page.locator(".transcript-starting")).toBeVisible({ timeout: 5000 });
 });
+
+test("全量重连复现：转写段在重连后继续落库（P1 回归）", async ({ page }) => {
+  page.on("dialog", (dialog) => void dialog.accept());
+  // 服务端定稿段由测试逐段投放；转写轮询命中次数用于判断轮询器死活。
+  const fed: { seq: number; speaker: string; text: string; at: number }[] = [];
+  let transcriptHits = 0;
+  let transcribing = false;
+  const json = (body: unknown, status = 200) => ({ status, contentType: "application/json", body: JSON.stringify(body) });
+  await page.route("**/api/meeting/sfu/**", async (route) => {
+    const url = new URL(route.request().url());
+    const path = url.pathname.replace(/^\/api\/meeting\/sfu/u, "");
+    const method = route.request().method();
+    if (path === "/availability") return route.fulfill(json({ enabled: true, maxSeats: 8, transcription: true }));
+    if (path === "/rooms" && method === "POST") return route.fulfill(json({ id: roomId }, 201));
+    if (path.endsWith("/recording") && method === "GET") return route.fulfill(json({ recording: false, interrupted: false, stopped: false, transcribing: false, consentRequired: false }));
+    if (path.endsWith("/credentials") && method === "POST") {
+      return route.fulfill(json({ url: "ws://fixture.invalid/rtc", token: "fixture-token", role: "host", leaseExpiresAt: Date.now() + 120_000 }));
+    }
+    if (path.endsWith("/participants") && method === "GET") return route.fulfill(json([]));
+    if (path.endsWith("/transcript") && method === "GET") {
+      transcriptHits++;
+      const after = Number(url.searchParams.get("after") ?? 0);
+      return route.fulfill(json({ transcribing, latest: fed.at(-1)?.seq ?? 0, segments: fed.filter((s) => s.seq > after), live: [] }));
+    }
+    if (path.endsWith("/transcription") && method === "POST") {
+      transcribing = true;
+      return route.fulfill(json({ recording: false, interrupted: false, stopped: false, transcribing: true, consentRequired: false }));
+    }
+    if (path.endsWith("/transcription/ticket") && method === "POST") return route.fulfill(json({ ticket: "A".repeat(43) }));
+    return route.fulfill(json({}));
+  });
+  await page.goto("/e2e/private-meeting-harness.html");
+  await page.getByRole("button", { name: "创建私有大会" }).click();
+  await expect(page.getByRole("button", { name: "开启实时转写" })).toBeVisible({ timeout: 10000 });
+  await page.getByRole("button", { name: "开启实时转写" }).click();
+  await page.waitForFunction(() => (window as never as { __transcriptSockets?: unknown[] }).__transcriptSockets?.length, undefined, { timeout: 10000 });
+  await page.evaluate(() => {
+    const sockets = (window as never as { __transcriptSockets: { deliver: (f: unknown) => void }[] }).__transcriptSockets;
+    sockets.at(-1)!.deliver({ t: "provider" });
+  });
+  // 段 1 落库：基线——重连前管线是通的
+  fed.push({ seq: 1, speaker: "host-subject", text: "重连前的发言", at: Date.now() });
+  await page.waitForFunction(
+    () => (window as never as { __noteSaves?: { seq: number }[] }).__noteSaves?.some((s) => s.seq === 1),
+    undefined, { timeout: 10000 },
+  );
+  // 触发全量重连事件序列：Reconnecting（轮询器被判停）→ 3 秒重连窗 → Reconnected
+  await page.evaluate(() => (window as never as { __roomEmit: (e: string) => void }).__roomEmit("Reconnecting"));
+  await page.waitForTimeout(3000);
+  await page.evaluate(() => (window as never as { __roomEmit: (e: string) => void }).__roomEmit("Reconnected"));
+  // 重连后的新段必须继续到达落库队列——修复前轮询器已永久判停，此断言必失败
+  fed.push({ seq: 2, speaker: "host-subject", text: "重连后的发言", at: Date.now() });
+  await page.waitForFunction(
+    () => (window as never as { __noteSaves?: { seq: number }[] }).__noteSaves?.some((s) => s.seq === 2),
+    undefined, { timeout: 10000 },
+  );
+  expect(transcriptHits).toBeGreaterThan(0);
+});

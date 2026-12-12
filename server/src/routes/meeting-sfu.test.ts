@@ -1026,3 +1026,15 @@ describe.skipIf(!binary)("Bun signal gate and real private LiveKit", () => {
     }
   }, 15000);
 });
+
+test("落库中断告警上报：参会人 POST 返回 204", async () => {
+  const { service, host, app } = rosterTelemetryFixture();
+  try {
+    const daily = await service.create(host, 2);
+    const auth = { Authorization: "host|workspace1" };
+    expect((await app.request(`/api/meeting/sfu/rooms/${daily.id}/transcription/persistence-alert`,
+      { method: "POST", headers: auth })).status).toBe(204);
+  } finally {
+    service.close();
+  }
+});
