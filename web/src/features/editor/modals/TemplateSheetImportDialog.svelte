@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { modalDialog } from "../../../lib/modal-dialog";
   import { localeTag } from "../../../lib/i18n/locale";
   import { editorCatalog } from "../../../lib/i18n/editor";
   import { FileUp, X } from "@lucide/svelte";
@@ -250,7 +251,7 @@
     />
   {:else}
   <div class="overlay" role="presentation">
-    <div class="dialog" lang={localeTag($editorCatalog.language)} role="dialog" aria-modal="true" aria-labelledby="template-import-title">
+    <div class="dialog" lang={localeTag($editorCatalog.language)} role="dialog" use:modalDialog={{ onescape: close }} aria-modal="true" aria-labelledby="template-import-title">
       <header>
         <div><h2 id="template-import-title">{copy.importIntoCurrentTable}</h2><p>{copy.importNoNewStructure}</p></div>
         <button class="icon" type="button" aria-label={copy.closeImport} onclick={close}><X size={18} /></button>

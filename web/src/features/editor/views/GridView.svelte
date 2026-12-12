@@ -623,6 +623,8 @@
 
   function openFieldEditor() {
     if (!editorUi.fieldMenu.fieldKey) return;
+    // 菜单项随弹窗打开即销毁，关闭后回到原表格。
+    gridRef?.getWebComponent()?.focus({ preventScroll: true });
     editorUi.openFieldEditor(editorUi.fieldMenu.fieldKey);
   }
 

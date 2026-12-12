@@ -1,3 +1,4 @@
+import { referenceCache } from "./reference-cache.svelte";
 import { loginLoop } from "./login-loop";
 import { getUserClaims } from "./auth";
 import { configureSessionDrafts } from "./session-draft";
@@ -96,6 +97,7 @@ export async function enterWorkspace(input: EnterWorkspaceInput): Promise<void> 
   assertCurrent();
   await state.enterWorkspace({ ...input, user });
   assertCurrent();
+  referenceCache.reset();
   const conn = getSurreal();
   writeMonitor = monitorWorkspaceWriteState(conn, (status) => { writeStatus = status; });
   await writeMonitor.ready;
