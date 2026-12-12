@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { getFieldTypeMeta } from "../lib/field-type-meta";
   import { editorCatalog } from "../../../lib/i18n/editor";
   import { removeDraft, loadDrafts } from "../../../lib/session-draft";
   import { formDraftFields } from "../lib/form-draft-fields";
@@ -210,7 +211,7 @@
         {#each availableColumns as col}
           <button type="button" class="add-row" onclick={() => addField(col.key)}>
             <span class="col-name">{col.label}</span>
-            <em>{col.fieldType}</em>
+            <em>{getFieldTypeMeta(col.fieldType, copy).label}</em>
             <Plus size={14} color="var(--primary)" />
           </button>
         {/each}
@@ -302,7 +303,7 @@
                   <span class="reorder-label">
                     {col.label}
                     {#if col.required}<b>*</b>{/if}
-                    <em>{col.fieldType}</em>
+                    <em>{getFieldTypeMeta(col.fieldType, copy).label}</em>
                   </span>
                   <span class="reorder-actions">
                     <button type="button" disabled={i === 0} onclick={() => moveField(col.key, -1)} title={copy.moveUp}>↑</button>

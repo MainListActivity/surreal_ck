@@ -1,4 +1,6 @@
-import { dashboardQueryZh } from "./i18n/dashboard.zh";
+import { currentLocale } from "./i18n/locale";
+import { dashboardQueryEn } from "./i18n/dashboard-query.en";
+import { dashboardQueryZh } from "./i18n/dashboard-query.zh";
 import type {
   DashboardBuilderSpec,
   DashboardNormalizedResult,
@@ -27,29 +29,29 @@ const SAFE_IDENTIFIER = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
 export function validateDashboardWidgetSpec(spec: DashboardBuilderSpec): void {
   if (!Array.isArray(spec.sourceTables) || spec.sourceTables.length === 0) {
-    throw new Error(dashboardQueryZh.selectTable);
+    throw new Error(queryCopy().selectTable);
   }
   for (const table of spec.sourceTables) {
-    assertSafeIdentifier(table, dashboardQueryZh.invalidTable);
+    assertSafeIdentifier(table, queryCopy().invalidTable);
   }
-  assertSafeIdentifier(spec.baseTable, dashboardQueryZh.invalidTable);
+  assertSafeIdentifier(spec.baseTable, queryCopy().invalidTable);
   if (!spec.metric?.op) {
-    throw new Error(dashboardQueryZh.metricMissing);
+    throw new Error(queryCopy().metricMissing);
   }
   if (spec.metric.field) {
-    assertSafeIdentifier(spec.metric.field, dashboardQueryZh.invalidMetricField);
+    assertSafeIdentifier(spec.metric.field, queryCopy().invalidMetricField);
   }
   if (spec.metric.op !== "count" && !spec.metric.field) {
-    throw new Error(dashboardQueryZh.metricNeedsField);
+    throw new Error(queryCopy().metricNeedsField);
   }
   for (const dimension of spec.dimensions ?? []) {
-    assertSafeIdentifier(dimension.field, dashboardQueryZh.invalidDimension);
+    assertSafeIdentifier(dimension.field, queryCopy().invalidDimension);
   }
   for (const filter of spec.filters ?? []) {
-    assertSafeIdentifier(filter.field, dashboardQueryZh.invalidFilter);
+    assertSafeIdentifier(filter.field, queryCopy().invalidFilter);
   }
   if (spec.sort) {
-    assertSafeIdentifier(spec.sort.field, dashboardQueryZh.invalidSort);
+    assertSafeIdentifier(spec.sort.field, queryCopy().invalidSort);
   }
 }
 
@@ -126,7 +128,7 @@ export function compileDashboardWidgetQuery(
 
   if (spec.metric.op === "count_distinct") {
     const field = spec.metric.field;
-    if (!field) throw new Error(dashboardQueryZh.distinctNeedsField);
+    if (!field) throw new Error(queryCopy().distinctNeedsField);
     return {
       sql: `SELECT count() AS value FROM (SELECT ${field} FROM type::table($tb)${where} GROUP BY ${field}) GROUP ALL LIMIT 1`,
       bindings,
@@ -245,17 +247,17 @@ function countRows(
   return 0;
 }
 
-/** 指标的中文标签；编译器 displaySpec 与 builder 自动标题共用同一份词汇。 */
+/** 指标的显示标签；编译器 displaySpec 与 builder 自动标题共用同一份词汇。 */
 export function metricLabel(op: DashboardBuilderSpec["metric"]["op"], field?: string): string {
-  if (op === "count") return dashboardQueryZh.records;
-  if (op === "count_distinct") return field ? `${field} ${dashboardQueryZh.distinct}` : dashboardQueryZh.distinct;
-  if (op === "sum") return field ? `${field} ${dashboardQueryZh.sum}` : dashboardQueryZh.sum;
+  if (op === "count") return queryCopy().records;
+  if (op === "count_distinct") return field ? `${field} ${queryCopy().distinct}` : queryCopy().distinct;
+  if (op === "sum") return field ? `${field} ${queryCopy().sum}` : queryCopy().sum;
   return field ? `${field} ${op}` : op;
 }
 
 function compileMetricExpr(metric: DashboardBuilderSpec["metric"]): string {
   if (metric.op === "count") return "count()";
-  if (!metric.field) throw new Error(dashboardQueryZh.metricNeedsField);
+  if (!metric.field) throw new Error(queryCopy().metricNeedsField);
   return compileAggregate(metric.op, metric.field);
 }
 
@@ -272,7 +274,7 @@ function compileAggregate(op: DashboardBuilderSpec["metric"]["op"], field: strin
     case "count_distinct":
       return `count(array::distinct(array::group(${field})))`;
     default:
-      throw new Error(dashboardQueryZh.unsupportedMetric(op));
+      throw new Error(queryCopy().unsupportedMetric(op));
   }
 }
 
@@ -363,8 +365,8 @@ function normalizeTableColumns(
   const columns = Array.isArray(display?.columns)
     ? display.columns.filter(isTableColumn)
     : [];
-  if (columns.length === 0) throw new Error(dashboardQueryZh.chooseColumn);
-  for (const column of columns) assertSafeIdentifier(column.key, dashboardQueryZh.invalidColumn);
+  if (columns.length === 0) throw new Error(queryCopy().chooseColumn);
+  for (const column of columns) assertSafeIdentifier(column.key, queryCopy().invalidColumn);
   return columns;
 }
 
@@ -396,4 +398,8 @@ function hashSql(sql: string): string {
     hash = Math.imul(hash, 0x01000193);
   }
   return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+function queryCopy() {
+  return currentLocale.current === "en" ? dashboardQueryEn : dashboardQueryZh;
 }

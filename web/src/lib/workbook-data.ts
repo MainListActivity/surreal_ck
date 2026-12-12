@@ -95,12 +95,13 @@ export function describeLoadError(err: unknown): string {
 }
 
 /** 把引擎错误归一成 UI 可读消息。 */
+export function isWritePermissionError(err: unknown): boolean {
+  return /permission|not allowed|IAM/i.test(err instanceof Error ? err.message : String(err));
+}
+
 export function describeWriteError(err: unknown): string {
-  const message = err instanceof Error ? err.message : String(err);
-  if (/permission|not allowed|IAM/i.test(message)) {
-    return editorRuntime().structureDenied;
-  }
-  return message;
+  if (isWritePermissionError(err)) return editorRuntime().structureDenied;
+  return err instanceof Error ? err.message : String(err);
 }
 
 function filterToSql(
