@@ -259,7 +259,9 @@ test("ai-terminal-alert: QA 工作区制造 failed 终态并核验恰好一次�
     let terminal: WorkflowRunRow | undefined;
     while (Date.now() < terminalDeadline) {
       terminal = await readRun(db, runId);
-      if (terminal && ["failed", "cancelled", "canceled"].includes(String(terminal.status))) break;
+      // storage 先持久化终态快照，再原子认领 terminal_alerted_at；两行读之间存在毫秒级
+      // 可见性窗口。验收的是终态后的告警认领，不是首次终态可见瞬间，因此等待两者同时成立。
+      if (terminal && ["failed", "cancelled", "canceled"].includes(String(terminal.status)) && iso(terminal.terminal_alerted_at)) break;
       await authedPage.waitForTimeout(1_000);
     }
     expect(terminal?.status, "注入的资源缺失错误应使 workflow_run 落 failed 终态").toBe("failed");
