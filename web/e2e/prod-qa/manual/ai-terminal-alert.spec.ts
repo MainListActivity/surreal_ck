@@ -80,8 +80,8 @@ test("ai-terminal-alert: QA 工作区制造 failed 终态并核验恰好一次�
   const surrealUrl = assertTrustedSurrealUrl(process.env.QA_SURREAL_URL || "wss://data.maplayer.top/rpc");
   await authedPage.waitForTimeout(2_000);
 
-  const token = await authedPage.evaluate(() => localStorage.getItem("oidc.access_token"));
-  if (!token) throw new Error("登录后本地无 oidc.access_token");
+  const token = await authedPage.evaluate(() => sessionStorage.getItem("oidc.access_token"));
+  if (!token) throw new Error("登录后会话存储无 oidc.access_token");
   const claims = decodeJwtPayload(token);
   const namespace = typeof claims.ns === "string" ? claims.ns : "";
   const database = typeof claims.db === "string" ? claims.db : "";
