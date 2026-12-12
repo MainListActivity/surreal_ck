@@ -99,6 +99,7 @@
       workspaceSlug: null,
       retryableMessageId: null,
       streamStatus: null,
+      regenerateMessageId: null,
     };
   }
 
@@ -577,8 +578,12 @@
 
     {#if drawerState.sendError}
       <div class="send-error-row">
+        {#if drawerState.streamStatus === "retryable"}
+          <p class="send-error interrupt-banner" role="alert">{copy.answerInterrupted}</p>
+        {/if}
         <p class="send-error header-error" role="alert">{aiRuntimeMessage(drawerState.sendError, copy, copy.sendProblem)}</p>
         {#if drawerState.streamStatus === "retryable"}
+          <!-- dot 复核 #798：断网/503 只说明结果没取到，旧轮可能已成功——只许续读核对，不显示重生成 -->
           <button type="button" class="retry-message" disabled={drawerState.sending} onclick={() => void session.retryStream()}>
             {copy.retryStream}
           </button>
@@ -589,6 +594,14 @@
             disabled={drawerState.sending}
             onclick={() => void session.retryMessage(drawerState.retryableMessageId!)}
           >{copy.recover}</button>
+        {/if}
+        {#if drawerState.regenerateMessageId}
+          <button
+            type="button"
+            class="retry-message"
+            disabled={drawerState.sending}
+            onclick={() => void session.regenerateMessage(drawerState.regenerateMessageId!)}
+          >{copy.regenerate}</button>
         {/if}
       </div>
     {/if}
@@ -1288,6 +1301,16 @@
     margin: 0;
     color: var(--error);
     font-size: 12px;
+  }
+
+  .interrupt-banner {
+    width: 100%;
+    margin: 0;
+    padding: 4px 8px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--warning, #b45309) 12%, transparent);
+    color: var(--warning, #b45309);
+    font-weight: 600;
   }
 
   .send-error-row {
