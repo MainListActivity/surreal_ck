@@ -92,7 +92,7 @@ const input: SurrealConnectInput = {
 };
 
 describe("SurrealDB 浏览器直连客户端", () => {
-  test("connectSurreal 先连接正确 ns/db，再显式 authenticate raw token", async () => {
+  test("connectSurreal 不做认证前 use，直接显式 authenticate scoped raw token", async () => {
     const fake = fakeSurreal();
     const client = createSurrealClient({ factory: () => fake.conn });
 
@@ -105,7 +105,7 @@ describe("SurrealDB 浏览器直连客户端", () => {
       pingInterval: 30_000,
       pongTimeout: 30_000,
     });
-    expect(fake.useCalls).toEqual([{ namespace: "main", database: "ws_a1b2c3d4e5f6" }]);
+    expect(fake.useCalls).toEqual([]);
     expect(fake.connectCalls[0].opts).not.toHaveProperty("authentication");
     expect(fake.authenticateCalls).toEqual([input.rawToken]);
     expect(connected.status).toBe("connected");
@@ -149,7 +149,7 @@ describe("SurrealDB 浏览器直连客户端", () => {
     expect(order).toEqual(["close-old", "connect-new"]);
     expect(next.status).toBe("connected");
     expect(client.getSurreal()).toBe(next);
-    expect(second.useCalls).toEqual([{ namespace: "main", database: "ws_999" }]);
+    expect(second.useCalls).toEqual([]);
   });
 
   test("旧连接 close 悬挂时切换 workspace 有界，不再卡死", async () => {

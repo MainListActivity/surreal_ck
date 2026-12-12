@@ -183,8 +183,8 @@ export function createWorkspaceConnection(
     try {
       await conn.connect(input.url, { reconnect: false, pingInterval: 30_000, pongTimeout: 30_000 });
       if (!stillDialing()) return;
-      await conn.use(scope);
-      if (!stillDialing()) return;
+      // token 自带 ns/db scope；不做认证前 use()——guest 被禁用时 USE RPC 不可认证前调用。
+      // 下方 scope 防线仍逐票核对 db/ac，防异库票静默切库。
       const violation = tokenScopeViolation(activeToken, scope);
       if (violation) throw scopeViolationError(violation, scope);
       authenticating = true;

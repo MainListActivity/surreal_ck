@@ -1,6 +1,43 @@
 import type { QuotaMessages } from "./quota.zh";
 
 export const quotaEn = {
+  rejection: {
+    labels: {
+      table: "Tables",
+      field: "Fields",
+      record: "Rows",
+      storage: "Storage",
+      ai: "AI research and chat allowance",
+      seat: "Member seats",
+      transcript: "Transcription allowance",
+    },
+    advice: {
+      table: "Remove unused tables or ask an admin for more capacity.",
+      field: "Use fewer columns or ask an admin for more capacity.",
+      record: "Write fewer rows, remove unused rows or contact an admin.",
+      storage: "Free up storage or ask an admin for more space.",
+      ai: "Ask an admin for more credits and retry.",
+      seat: "Ask an admin to add seats.",
+      transcript: "Ask an admin for more transcription time.",
+    },
+    other: {
+      refresh: "Quota changed. Refresh the page and retry.",
+      wait: "Quota check unavailable. Try again later.",
+      admin: "Quota settings unavailable. Contact an admin.",
+      temporaryStorage: "Upload staging space is full. Retry later or contact an admin.",
+      aiWait: "AI allowance check unavailable. Try again later.",
+    },
+    dismiss: "Dismiss",
+    blocked: " Changes were not committed. Your draft was kept. Contact your inviter for more capacity.",
+    generic: "Workspace capacity exceeded. Contact an admin or your inviter.",
+    prefix: "Insufficient quota. ",
+    current: (n: string) => `${n} used`,
+    limit: (n: string) => `limit ${n}`,
+    needed: (n: string) => `${n} needed`,
+    reached: " limit reached",
+    system: " (includes 2 system fields)",
+    colon: ": ", comma: ", ", separator: "; ", period: ". ",
+  },
   aria: "Resource quotas",
   heading: "Plan & usage",
   intro: "Limits are enforced by the database. View your current plan and usage here.",

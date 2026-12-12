@@ -481,8 +481,6 @@ export class RootConnectionManager {
             await db.connect(env.SURREAL_URL, {
               reconnect: false,
               authentication: rootAuthentication,
-              namespace: env.SURREAL_NS,
-              database: "_system",
             });
             if (invalidated()) throw new Error(`SurrealDB ${this.label} connection attempt cancelled`);
             await db.use({ namespace: env.SURREAL_NS, database: "_system" });

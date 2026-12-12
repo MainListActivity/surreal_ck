@@ -1,0 +1,63 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { quotaMessages } from "../../lib/i18n/quota";
+  import { locale } from "../../lib/i18n/locale";
+  import { listenQuota, quotaText, type QuotaNotice } from "../../lib/quota/rejection";
+
+  let { database, admin = false }: { database?: string; admin?: boolean } = $props();
+  let notice = $state<QuotaNotice | null>(null);
+  let box = $state<HTMLDivElement>();
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+
+  function dismiss() {
+    clearTimeout(timeout);
+    notice = null;
+  }
+
+  onMount(() => {
+    const stop = listenQuota({
+      viewer: db => db && db !== database ? null : db && admin ? "workspace_admin" : "participant",
+      show(next) {
+        notice = next;
+        clearTimeout(timeout);
+        timeout = setTimeout(dismiss, 15000);
+      },
+    });
+    return () => { stop(); clearTimeout(timeout); };
+  });
+
+  // 字段设置和导入弹窗可能位于浏览器顶层，提示不能被遮挡或抢走编辑焦点。
+  $effect(() => {
+    if (notice && box?.showPopover) box.showPopover();
+  });
+</script>
+
+{#if notice}
+  <div bind:this={box} class="quota-toast" popover="manual" role="alert">
+    <span>{quotaText(notice, $locale)}</span>
+    <button type="button" aria-label={quotaMessages[$locale].rejection.dismiss} onclick={dismiss}>×</button>
+  </div>
+{/if}
+
+<style>
+  .quota-toast {
+    position: fixed;
+    inset: 4rem 0 auto;
+    z-index: 10000;
+    margin: 0 auto;
+    box-sizing: border-box;
+    width: fit-content;
+    max-width: min(42rem, 94vw);
+    padding: .9rem 1rem;
+    border: 1px solid #efbd99;
+    border-radius: .75rem;
+    background: #fff7ed;
+    color: #842d12;
+    box-shadow: 0 6px 20px #25140826;
+    font: 500 15px/1.55 system-ui, sans-serif;
+    overflow-wrap: anywhere;
+    pointer-events: auto;
+  }
+  .quota-toast:popover-open { display: flex; align-items: center; gap: 1rem; }
+  button { color: inherit; background: transparent; font-size: 1.3rem; padding: .25rem; border: none; cursor: pointer; }
+</style>

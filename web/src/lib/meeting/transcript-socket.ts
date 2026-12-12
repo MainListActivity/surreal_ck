@@ -1,3 +1,4 @@
+import { apiNotice, notifyQuota } from "../quota/rejection";
 /**
  * 转写音频流：主持人浏览器与服务端之间的一条 WebSocket，多位发言人按槽位复用。
  * - 文本帧为控制消息：{t:"speaker",i,id} 声明槽位、{t:"start"|"end"|"leave",i}；
@@ -85,6 +86,7 @@ export class TranscriptSocket implements TranscriptSink {
       if (this.socket === socket) this.socket = undefined;
       if (this.closed) return;
       if (code === 4409) {
+        notifyQuota(apiNotice("meeting-transcript-quota"));
         this.options.onerror("quotaExceeded");
         return;
       }

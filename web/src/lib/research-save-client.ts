@@ -1,3 +1,4 @@
+import { apiNotice, checkQuotaResponse, notifyQuota } from "./quota/rejection";
 /**
  * RR-012 资源保存确认动作的 SSE 客户端。
  *
@@ -27,7 +28,17 @@ function parseSseBlock(block: string): ResearchSaveEvent | null {
     .map((line) => line.slice("data:".length).trim());
   if (dataLines.length === 0) return null;
   try {
-    return parseResearchSaveEvent(JSON.parse(dataLines.join("\n")));
+    const raw: unknown = JSON.parse(dataLines.join("\n"));
+    const event = parseResearchSaveEvent(raw);
+    if (event?.kind === "error") {
+      // 旧版 SSE 只传 message，只认配额拒绝标记，不向提示透传正文。
+      const legacy = event.stage === "persisting"
+        ? event.message.match(/\bquota[-_](?:exceeded|(?:fields|records|sheets)-exceeded)\b/u)?.[0]
+        : undefined;
+      const exceeded = event.stage === "persisting" && /^quota exceeded(?:$|[:. ])/iu.test(event.message);
+      notifyQuota(apiNotice(raw) ?? apiNotice(exceeded ? "quota_exceeded" : legacy ?? event.message));
+    }
+    return event;
   } catch {
     return null;
   }
@@ -50,6 +61,7 @@ export function createResearchSaveClient(options: ResearchSaveClientOptions = {}
         body: JSON.stringify(request),
       });
       if (!response.ok || !response.body) {
+        await checkQuotaResponse(response);
         throw new Error(`资源保存请求失败（${response.status}）`);
       }
 

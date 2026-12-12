@@ -1,3 +1,4 @@
+import { checkQuotaResponse } from "./quota/rejection";
 import { hc } from "hono/client";
 import type { AppType } from "@surreal-ck/server/app-type";
 import { getToken as defaultGetToken } from "./auth";
@@ -70,7 +71,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     if (res.status === 401) {
       throw new OidcExpiredError(401);
     }
-    return res;
+    return checkQuotaResponse(res);
   };
 
   const api = hc<AppType>(baseUrl, { fetch: authedFetch });

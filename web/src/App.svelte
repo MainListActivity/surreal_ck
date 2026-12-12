@@ -1,4 +1,5 @@
 <script lang="ts">
+  import QuotaToast from "./components/quota/QuotaToast.svelte";
   import { onMount } from "svelte";
   import LoginRoute from "./routes/auth/login.svelte";
   import CallbackRoute from "./routes/auth/callback.svelte";
@@ -200,6 +201,10 @@
     };
   });
 </script>
+
+{#key getCurrentWorkspace()?.dbName}
+  <QuotaToast database={getCurrentWorkspace()?.dbName} admin={getCurrentWorkspace()?.role === "admin"} />
+{/key}
 
 {#snippet writeStatusBanner()}
   {@const status = getWorkspaceWriteStatus()}
