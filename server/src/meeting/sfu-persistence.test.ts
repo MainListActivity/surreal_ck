@@ -351,7 +351,8 @@ test("启动即清残余 tmp，写失败不被去重吞掉", async () => {
   // 失败注入：把 tmp 路径做成目录——writeFile 必败，且不受权限纠正影响。
   await mkdir(`${file}.tmp`);
   store.schedule(serialized);
-  await store.flush();
+  // 写失败必须向 await 方传播（撤权原子化依赖此语义）：拒绝而非静默成功。
+  await expect(store.flush()).rejects.toThrow();
   // 写入确实失败：目标文件不存在（tmp 是目录，writeFile 必败）。
   await expect(readFile(file, "utf8")).rejects.toThrow();
   await rmdir(`${file}.tmp`);

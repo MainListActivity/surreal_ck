@@ -33,15 +33,17 @@ const startDaily = async () => ({
 
 const recordTrack = async () => undefined as never;
 
-// 撤权落盘故障注入：/aux/fail-flush 开/关。故障即真实 flush 抛错路径——
-// 撤权原子化必须回滚并让踢人请求失败。
+// 撤权落盘故障注入：/aux/fail-flush 开/关。故障注入在 writeFile 层（io 接缝）——
+// 写入链、去重、异常传播全部真实，仅磁盘写本身按开关抛错。
+import { writeFile } from "node:fs/promises";
 let flushFailing = false;
-const store = new SfuStateStore(stateDir);
+const store = new SfuStateStore(stateDir, false, {
+  writeFile: (async (...args: Parameters<typeof writeFile>) => {
+    if (flushFailing) throw new Error("injected writeFile failure");
+    return writeFile(...args);
+  }) as typeof writeFile,
+});
 const flushOriginal = store.flush.bind(store);
-store.flush = async () => {
-  if (flushFailing) throw new Error("injected flush failure");
-  return flushOriginal();
-};
 
 const service = new PrivateMeetingSfu(
   { privateUrl: livekitUrl, signalUrl: "http://127.0.0.1:18783", key, secret, maxSeats: 64 },

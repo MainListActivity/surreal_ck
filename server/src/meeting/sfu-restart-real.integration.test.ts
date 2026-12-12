@@ -345,6 +345,8 @@ describe.skipIf(!livekitAvailable)("真实 Hono + 真实 LiveKit 跨进程重启
     const token = (grant.body as { token: string }).token;
     const ws = joinUpstream(token);
     await untilJoined(ws);
+    let victimEvicted = false;
+    ws.addEventListener("close", () => { victimEvicted = true; });
     await Bun.sleep(600);
 
     // 注入落盘故障后走真实信令入口踢人：请求必须失败（非 204）
@@ -356,7 +358,9 @@ describe.skipIf(!livekitAvailable)("真实 Hono + 真实 LiveKit 跨进程重启
     expect(kickRes.status).not.toBe(204);
     expect(kickRes.status).toBeGreaterThanOrEqual(500);
 
-    // 原子化回滚：内存不留撤权标记、租约原样——victim 从未被撤权
+    // 原子化回滚：内存不留撤权标记、租约原样、上游不驱逐——victim 从未被撤权
+    await Bun.sleep(800);
+    expect(victimEvicted).toBe(false);
     const after = await api("owner", "GET", `/api/meeting/sfu/rooms/${room.id}/participants`);
     const victimAfter = (after.body as { memberSubject?: string; revoked?: boolean }[]).find((p) => p.memberSubject === "victim");
     expect(victimAfter?.revoked).toBe(false);

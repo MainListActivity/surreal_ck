@@ -126,15 +126,23 @@ export function structureValid(parsed: unknown): parsed is SfuStateSnapshot {
   return true;
 }
 
+/** 写盘 io 接缝：仅测试注入 writeFile/rename 层真实故障用，生产不传。 */
+export type SfuStateIo = {
+  writeFile?: typeof writeFile;
+  rename?: typeof rename;
+};
+
 export class SfuStateStore {
   private writing: Promise<void> = Promise.resolve();
   private pending?: string;
+  /** 在途写入的保留异常 Promise：writing 链为续写吞错，但撤权等调用方必须看见真实结果。 */
+  private inFlight?: Promise<void>;
 
   /**
    * readonly（桥接进程）：照常 load 供收养，但永不写盘。发布桥接期新旧进程并存，
    * 只有长期驻留的主进程是写者——桥接进程的短暂内存态随切换消亡，不覆盖主进程状态。
    */
-  constructor(private readonly directory: string, private readonly readonly = false) {}
+  constructor(private readonly directory: string, private readonly readonly = false, private readonly io: SfuStateIo = {}) {}
 
   get isReadonly(): boolean {
     return this.readonly;
@@ -190,8 +198,12 @@ export class SfuStateStore {
       return;
     }
     const serialized = this.pending;
-    if (!serialized) return this.writing;
+    // 无新内容时返回保留异常的在途写入：撤权等调用方等待的必须是「本次」真实写盘——
+    // writing 链为续写吞错，绝不能让撤权等到已吞掉异常的队列 Promise。
+    if (!serialized) return this.inFlight ?? Promise.resolve();
     this.pending = undefined;
+    const writeFileIo = this.io.writeFile ?? writeFile;
+    const renameIo = this.io.rename ?? rename;
     const write = this.writing.then(async () => {
       await mkdir(this.directory, { recursive: true });
       // 纠正已有权限：目录可能由早期版本或人工操作以宽权限创建。
@@ -208,12 +220,16 @@ export class SfuStateStore {
         return;
       }
       const tmp = `${target}.tmp`;
-      await writeFile(tmp, serialized, { mode: 0o600 });
-      await rename(tmp, target);
+      await writeFileIo(tmp, serialized, { mode: 0o600 });
+      await renameIo(tmp, target);
       await chmod(target, 0o600);
       this.lastWritten = serialized;
     });
     this.writing = write.catch(() => undefined);
+    this.inFlight = write;
+    // 写结清即解除在途记录，避免陈旧结果（尤其陈旧失败）误传给后续无关调用方。
+    const clear = () => { if (this.inFlight === write) this.inFlight = undefined; };
+    write.then(clear, clear);
     return write;
   }
 }
