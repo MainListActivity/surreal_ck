@@ -12,7 +12,7 @@
 import { expect, test } from "@playwright/test";
 import { loginWithPassword } from "../../prod-qa/helpers/auth";
 import { hasLoginCredentials, qaEnv } from "../../prod-qa/helpers/env";
-import { attachObserver, flushEvidence, sample, type SampleRecord } from "../helpers/observe";
+import { attachObserver, flushEvidence, installEmailMask, readStoredExpiryMs, sample, type SampleRecord } from "../helpers/observe";
 import { mkdirSync } from "node:fs";
 
 const EVIDENCE_DIR = "test-results/prod-renewal";
@@ -24,6 +24,7 @@ test("停用账号：续期拒绝与明确提示", async ({ page }, testInfo) =>
     testInfo.skip(true, "缺少 QA_LOGIN_EMAIL / QA_LOGIN_PASSWORD");
   }
   mkdirSync(EVIDENCE_DIR, { recursive: true });
+  await installEmailMask(page, env.email!);
   const state = attachObserver(page);
   const samples: SampleRecord[] = [];
   const observeMin = Number(process.env.QA_REJECT_OBSERVE_MIN ?? "15");
@@ -51,10 +52,15 @@ test("停用账号：续期拒绝与明确提示", async ({ page }, testInfo) =>
     iframeCallbacks.push({ t: new Date().toISOString(), kind, errorType });
   });
 
+  const renewalConfig = await fetch(`${env.baseUrl}/api/session/renewal-config`, { cache: "no-store" }).then((r) => r.json()).catch(() => null) as { enabled?: boolean } | null;
+  expect(renewalConfig?.enabled, "生产 renewal-config 必须为 enabled=true；临时开关由运维在验证窗口内显式打开").toBe(true);
+
   const loginResult = await loginWithPassword(page, env.email!, env.password!, { timeoutMs: 90_000 });
   expect(loginResult.ok, `IdP 登录失败：${loginResult.detail}`).toBe(true);
   const t0 = Date.now();
-  const expiresAtMs = await page.evaluate(() => Number(window.sessionStorage.getItem("oidc.exp")));
+  const storedExpiryMs = await readStoredExpiryMs(page);
+  if (storedExpiryMs === null) throw new Error("登录后 sessionStorage 应有 Unix 秒形式的 oidc.exp");
+  const expiresAtMs = storedExpiryMs;
   expect(expiresAtMs).toBeGreaterThan(Date.now());
   console.log(`[reject] 票据到期 ${new Date(expiresAtMs).toISOString()}——请在此前 5-30 分钟执行账号停用`);
 
@@ -67,9 +73,14 @@ test("停用账号：续期拒绝与明确提示", async ({ page }, testInfo) =>
   } else {
     await workbookEntry.click();
   }
-  await expect(page.locator("button.grid-footer"), "网格应渲染").toBeVisible({ timeout: 30_000 });
+  const addRow = page.locator("button.grid-footer");
+  await expect(addRow, "网格应渲染").toBeVisible({ timeout: 30_000 });
+  const rowNumLocator = page.locator(".grid-row-head__num");
+  const rowsBefore = await rowNumLocator.count();
+  await addRow.click();
+  await expect(rowNumLocator, "追加后行数应增加（空表也必须有一行可编辑）").toHaveCount(rowsBefore + 1, { timeout: 15_000 });
   const dataRows = page.locator('.rgRow:has(.rgCell:not(.disabled))');
-  await dataRows.first().locator('.rgCell:not(.disabled)').first().dblclick();
+  await dataRows.last().locator('.rgCell:not(.disabled)').first().dblclick();
   await page.waitForTimeout(500);
   const editor = page.locator("revogr-data input, revogr-data textarea, revo-grid input, revo-grid textarea").first();
   await expect(editor).toBeVisible({ timeout: 5_000 });

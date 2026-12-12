@@ -17,9 +17,47 @@ export interface NavEvent {
 
 export interface RenewEvent {
   t: string;
-  kind: "authorize_iframe" | "token_exchange" | "token_exchange_status";
+  kind: "authorize_iframe" | "token_exchange" | "token_exchange_status" | "renew_scope" | "renew_scope_status";
   detail: string;
   status?: number;
+}
+
+
+// 成功/失败截图与失败自动截图都不许带账号邮箱。与 prod-qa 巡检同法：
+// 反转后传入 init script，trace 元数据里也不出现连续明文。
+export async function installEmailMask(page: Page, email: string): Promise<void> {
+  const reversed = (value: string) => [...value].reverse().join("");
+  await page.context().addInitScript(
+    ({ fullRev, localRev }: { fullRev: string; localRev: string }) => {
+      const unreverse = (value: string) => [...value].reverse().join("");
+      const full = unreverse(fullRev);
+      const local = unreverse(localRev);
+      const MASK = "qa-renewal·已打码";
+      const scrub = (root: Node) => {
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        const nodes: Text[] = [];
+        let node = walker.nextNode();
+        while (node) {
+          nodes.push(node as Text);
+          node = walker.nextNode();
+        }
+        for (const text of nodes) {
+          if (text.data.includes(full) || text.data.includes(local)) {
+            text.data = text.data.split(full).join(MASK).split(local).join(MASK);
+          }
+        }
+      };
+      const install = () => {
+        scrub(document.documentElement);
+        new MutationObserver((mutations) => {
+          for (const mutation of mutations) for (const added of Array.from(mutation.addedNodes)) scrub(added);
+        }).observe(document.documentElement, { childList: true, subtree: true });
+      };
+      if (document.documentElement) install();
+      else document.addEventListener("DOMContentLoaded", install, { once: true });
+    },
+    { fullRev: reversed(email), localRev: reversed(email.split("@")[0] ?? email) },
+  );
 }
 
 export interface ObserverState {
@@ -94,6 +132,9 @@ export function attachObserver(page: Page): ObserverState {
     if (url.includes("/api/auth/token") && req.method() === "POST") {
       state.renewEvents.push({ t: iso(), kind: "token_exchange", detail: "授权码换票" });
     }
+    if (url.includes("/api/session/renew-scope") && req.method() === "POST") {
+      state.renewEvents.push({ t: iso(), kind: "renew_scope", detail: "候选票按当前工作区重签" });
+    }
   });
   page.on("response", (res) => {
     const url = res.url();
@@ -102,6 +143,14 @@ export function attachObserver(page: Page): ObserverState {
         t: iso(),
         kind: "token_exchange_status",
         detail: `换票响应 ${res.status()}`,
+        status: res.status(),
+      });
+    }
+    if (url.includes("/api/session/renew-scope") && res.request().method() === "POST") {
+      state.renewEvents.push({
+        t: iso(),
+        kind: "renew_scope_status",
+        detail: `工作区重签响应 ${res.status()}`,
         status: res.status(),
       });
     }
@@ -129,15 +178,20 @@ export interface SampleRecord {
 }
 
 // 采样一次当前状态。editorProbe 为 null 表示本轮不查编辑器。
+// sessionStorage 的 oidc.exp 是 Unix 秒（web/src/lib/auth.ts 的持久化契约），不是毫秒。
+export async function readStoredExpiryMs(page: Page): Promise<number | null> {
+  const raw = await page.evaluate(() => window.sessionStorage.getItem("oidc.exp")).catch(() => null);
+  if (typeof raw !== "string" || raw.length === 0) return null;
+  const seconds = Number(raw);
+  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : null;
+}
+
 export async function sample(
   page: Page,
   state: ObserverState,
   opts: { editorProbe?: (() => Promise<boolean>) | null; note?: string } = {},
 ): Promise<SampleRecord> {
-  const expiresAt = await page
-    .evaluate(() => window.sessionStorage.getItem("oidc.exp"))
-    .catch(() => null);
-  const expMs = expiresAt ? Number(expiresAt) : null;
+  const expMs = await readStoredExpiryMs(page);
   const rec: SampleRecord = {
     t: iso(),
     elapsedMin: Math.round(((Date.now() - state.startedAt) / 60_000) * 10) / 10,

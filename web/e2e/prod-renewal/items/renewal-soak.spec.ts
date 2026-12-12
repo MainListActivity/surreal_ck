@@ -8,7 +8,7 @@
 import { expect, test } from "@playwright/test";
 import { loginWithPassword } from "../../prod-qa/helpers/auth";
 import { hasLoginCredentials, qaEnv } from "../../prod-qa/helpers/env";
-import { attachObserver, flushEvidence, sample, type SampleRecord } from "../helpers/observe";
+import { attachObserver, flushEvidence, installEmailMask, readStoredExpiryMs, sample, type SampleRecord } from "../helpers/observe";
 import { mkdirSync } from "node:fs";
 
 const EVIDENCE_DIR = "test-results/prod-renewal";
@@ -26,9 +26,19 @@ test("续期 happy path：表格+会议跨真实到期", async ({ page, context 
     testInfo.skip(true, "缺少 QA_LOGIN_EMAIL / QA_LOGIN_PASSWORD");
   }
   mkdirSync(EVIDENCE_DIR, { recursive: true });
+  await installEmailMask(page, env.email!);
   const state = attachObserver(page);
   const samples: SampleRecord[] = [];
   const marginMin = Number(process.env.QA_SOAK_MARGIN_MIN ?? "8");
+  // QA_ACCEL_SOAK=1 是 ≤30 分钟授权窗口用的正例加速模式：只改写浏览器里的到期秒，
+  // 让真实 iframe/换票/重签/WSS authenticate 链路提前触发；不伪造任何服务端响应。
+  const accelSoak = process.env.QA_ACCEL_SOAK === "1";
+
+  // ---------- 运行期开关前置 ----------
+  // #793 后静默续期由 /etc/surreal-ck/silent-renew.enabled 显式放开；关闭时不进 iframe。
+  // 生产验收必须失败得响亮，不能把「开关关闭导致零续期」当产品通过/跳过。
+  const renewalConfig = await fetch(`${env.baseUrl}/api/session/renewal-config`, { cache: "no-store" }).then((r) => r.json()).catch(() => null) as { enabled?: boolean } | null;
+  expect(renewalConfig?.enabled, "生产 renewal-config 必须为 enabled=true；临时开关由运维在验证窗口内显式打开").toBe(true);
 
   // ---------- 登录 ----------
   const loginResult = await loginWithPassword(page, env.email!, env.password!, { timeoutMs: 90_000 });
@@ -36,8 +46,10 @@ test("续期 happy path：表格+会议跨真实到期", async ({ page, context 
   const t0 = Date.now();
 
   // 登录后读真实到期时刻——一切时间轴以它为准而非 3600 假设值。
-  const expiresAtMs = await page.evaluate(() => Number(window.sessionStorage.getItem("oidc.exp")));
-  expect(expiresAtMs, "登录后 sessionStorage 应有 oidc.exp").toBeGreaterThan(Date.now());
+  const storedExpiryMs = await readStoredExpiryMs(page);
+  if (storedExpiryMs === null) throw new Error("登录后 sessionStorage 应有 Unix 秒形式的 oidc.exp");
+  const expiresAtMs = storedExpiryMs;
+  expect(expiresAtMs, "登录后 oidc.exp 应在未来").toBeGreaterThan(Date.now());
   const expiryIso = new Date(expiresAtMs).toISOString();
   console.log(`[soak] 票据到期时刻 ${expiryIso}（${Math.round((expiresAtMs - t0) / 1000)}s 后）`);
 
@@ -58,8 +70,12 @@ test("续期 happy path：表格+会议跨真实到期", async ({ page, context 
   await expect(addRow, "网格应渲染").toBeVisible({ timeout: 30_000 });
 
   // 未保存内容：进入编辑态输入标记串，不提交（不按 Enter、不转移焦点）。
+  const rowNumLocator = page.locator(".grid-row-head__num");
+  const rowsBefore = await rowNumLocator.count();
+  await addRow.click();
+  await expect(rowNumLocator, "追加后行数应增加（空表也必须有一行可编辑）").toHaveCount(rowsBefore + 1, { timeout: 15_000 });
   const dataRows = page.locator('.rgRow:has(.rgCell:not(.disabled))');
-  const firstCell = dataRows.first().locator('.rgCell:not(.disabled)').first();
+  const firstCell = dataRows.last().locator('.rgCell:not(.disabled)').first();
   await firstCell.dblclick();
   await page.waitForTimeout(500);
   const editor = page.locator("revogr-data input, revogr-data textarea, revo-grid input, revo-grid textarea").first();
@@ -105,9 +121,20 @@ test("续期 happy path：表格+会议跨真实到期", async ({ page, context 
     }
   }
 
-  // ---------- 浸泡：跨过真实到期 ----------
-  // 时间轴：T+expiry-5min 续期触发；T+expiry 旧票耗尽；观察到 expiry+margin。
-  const endAt = expiresAtMs + marginMin * 60_000;
+  // ---------- 浸泡：跨过真实到期；授权窗口模式则加速触发同一真实续期链 ----------
+  // 自然时间轴：T+expiry-5min 续期触发；T+expiry 旧票耗尽；观察到 expiry+margin。
+  // 加速时间轴：只改 sessionStorage 的 Unix 秒到期点，服务端与 IdP 全无 mock。
+  let observedExpiryMs = expiresAtMs;
+  let originalAccessToken: string | null = null;
+  if (accelSoak) {
+    originalAccessToken = await page.evaluate(() => window.sessionStorage.getItem("oidc.access_token"));
+    const accelSeconds = Number(process.env.QA_ACCEL_SOAK_SECONDS ?? "120");
+    const acceleratedExpSec = Math.floor((Date.now() + accelSeconds * 1000) / 1000);
+    await page.evaluate((v) => window.sessionStorage.setItem("oidc.exp", String(v)), acceleratedExpSec);
+    observedExpiryMs = acceleratedExpSec * 1000;
+    console.log(`[soak] 加速模式：到期秒改写为 ${new Date(observedExpiryMs).toISOString()}（真实签发票据未改）`);
+  }
+  const endAt = accelSoak ? Date.now() + 15 * 60_000 : observedExpiryMs + marginMin * 60_000;
   let renewalObservedAt: number | null = null;
   let postExpiryShotTaken = false;
   let preExpiryShotTaken = false;
@@ -125,18 +152,22 @@ test("续期 happy path：表格+会议跨真实到期", async ({ page, context 
       preExpiryShotTaken = true;
       await shot(page, testInfo, "03-before-expiry.png");
     }
-    if (renewalObservedAt === null && state.renewEvents.some((e) => e.kind === "token_exchange_status" && e.status === 200)) {
+    if (renewalObservedAt === null && state.renewEvents.some((e) => e.kind === "renew_scope_status" && e.status === 200)) {
       renewalObservedAt = Date.now();
       console.log(`[soak] 静默续期完成（${Math.round((renewalObservedAt - t0) / 60_000)}min 处）`);
       await shot(page, testInfo, "04-after-renewal.png");
     }
-    if (!postExpiryShotTaken && Date.now() > expiresAtMs + 60_000) {
+    if (!postExpiryShotTaken && Date.now() > observedExpiryMs + 60_000) {
       postExpiryShotTaken = true;
-      await shot(page, testInfo, "05-after-original-expiry.png");
+      await shot(page, testInfo, accelSoak ? "05-after-accelerated-expiry.png" : "05-after-original-expiry.png");
+    }
+    if (accelSoak && renewalObservedAt !== null && Date.now() > renewalObservedAt + 3 * 60_000) {
+      console.log("[soak] 加速正例已在续期成功后观察 3 分钟——收尾");
+      break;
     }
 
     // 硬失败早退：整页跳去登录/IdP——续期链已失败，没必要继续泡。
-    const topNavs = state.navEvents.map((e) => e.url);
+    const topNavs = state.navEvents.filter((e) => Date.parse(e.t) >= t0 - 1000).map((e) => e.url);
     const jumped = topNavs.some(
       (u) => u.includes("o.maplayer.top") || (u.includes("/auth/login") && !u.startsWith("blob:") && topNavs.indexOf(u) > 0),
     );
@@ -153,17 +184,24 @@ test("续期 happy path：表格+会议跨真实到期", async ({ page, context 
   await shot(page, testInfo, "06-final-state.png");
   flushEvidence(EVIDENCE_DIR, "soak", state, samples);
 
-  const topNavsAfterLogin = state.navEvents.slice(1).map((e) => e.url);
+  const topNavsAfterLogin = state.navEvents.filter((e) => Date.parse(e.t) >= t0 - 1000).map((e) => e.url);
   const fullPageJump = topNavsAfterLogin.filter(
     (u) => u.includes("o.maplayer.top") || u.includes("/auth/login"),
   );
 
+  const finalAccessToken = await page.evaluate(() => window.sessionStorage.getItem("oidc.access_token"));
+  const finalExpiryMs = await readStoredExpiryMs(page);
   const evidence = {
+    mode: accelSoak ? "accelerated-positive" : "natural-soak",
     meetingStatus,
     expiryIso,
+    observedExpiryIso: new Date(observedExpiryMs).toISOString(),
+    accessTokenRotated: accelSoak ? Boolean(originalAccessToken && finalAccessToken && originalAccessToken !== finalAccessToken) : null,
+    expiryAdvancedAfterRenewal: accelSoak ? Boolean(finalExpiryMs && finalExpiryMs > observedExpiryMs) : null,
     renewalObservedMin: renewalObservedAt ? Math.round((renewalObservedAt - t0) / 60_000) : null,
     silentRenewCount: state.renewEvents.filter((e) => e.kind === "authorize_iframe").length,
     tokenExchange200: state.renewEvents.filter((e) => e.kind === "token_exchange_status" && e.status === 200).length,
+    renewScope200: state.renewEvents.filter((e) => e.kind === "renew_scope_status" && e.status === 200).length,
     mainWsCloseCount: state.mainWsCloseCount,
     finalEditorIntact: finalRec.editorIntact,
     fullPageJumpCount: fullPageJump.length,
@@ -171,8 +209,13 @@ test("续期 happy path：表格+会议跨真实到期", async ({ page, context 
   };
   console.log(`[soak] 证据摘要 ${JSON.stringify(evidence)}`);
 
+  if (accelSoak) {
+    expect(evidence.accessTokenRotated, "加速正例：续期成功后会话票据必须轮换（不打印票据本体）").toBe(true);
+    expect(evidence.expiryAdvancedAfterRenewal, "加速正例：续期成功后 oidc.exp 必须推进到新的真实到期点").toBe(true);
+  }
   expect(evidence.silentRenewCount, "应观察到至少一次 iframe 静默授权（prompt=none）").toBeGreaterThanOrEqual(1);
-  expect(evidence.tokenExchange200, "静默续期换票应成功（200）").toBeGreaterThanOrEqual(1);
+  expect(evidence.tokenExchange200, "静默续期授权码换票应成功（200）").toBeGreaterThanOrEqual(1);
+  expect(evidence.renewScope200, "候选票必须经 /api/session/renew-scope 按当前工作区重签成功（200）").toBeGreaterThanOrEqual(1);
   expect(evidence.fullPageJumpCount, `整页不应跳转登录/IdP，实际跳转：${JSON.stringify(fullPageJump)}`).toBe(0);
   expect(evidence.mainWsCloseCount, "主数据 WSS 在全程（含续期边界）不应断连").toBe(0);
   expect(evidence.finalEditorIntact, "未保存草稿在跨到期后应原样保留").toBe(true);

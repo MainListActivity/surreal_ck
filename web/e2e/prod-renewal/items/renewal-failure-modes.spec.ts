@@ -6,12 +6,12 @@
 // B. 第三方 cookie 被拦：路由拦截静默 iframe 对 o.maplayer.top 的请求、剥掉 Cookie 头
 //   （模拟浏览器分区/拦截第三方 cookie 的效应）→ 同上失败路径。截图证明不卡死、不循环。
 //
-// QA_ACCEL_SECONDS：把到期点改写到登录后 N 秒（默认 240——登录后约 4 分钟触发续期，
-// 因为续期在到期前 5 分钟窗口内就会试；这里让窗口立即生效）。
+// QA_ACCEL_SECONDS：把到期点改写到登录后 N 秒（默认 120——下一个 60s refresh
+// 周期即进到期前 5 分钟续期窗口；失败路径本身完全真实）。
 import { expect, test } from "@playwright/test";
 import { loginWithPassword } from "../../prod-qa/helpers/auth";
 import { hasLoginCredentials, qaEnv } from "../../prod-qa/helpers/env";
-import { attachObserver, flushEvidence, sample, type SampleRecord } from "../helpers/observe";
+import { attachObserver, flushEvidence, installEmailMask, sample, type SampleRecord } from "../helpers/observe";
 import { mkdirSync } from "node:fs";
 
 const EVIDENCE_DIR = "test-results/prod-renewal";
@@ -19,9 +19,10 @@ const EVIDENCE_DIR = "test-results/prod-renewal";
 async function accelerateExpiry(page: import("@playwright/test").Page): Promise<void> {
   // 把 sessionStorage oidc.exp 改到「2 分钟后」——下一个 60s refresh 周期即进 5 分钟续期窗口。
   // 注意：不改票据本身，只是让应用提前走续期链；失败路径（authorize → login_required）完全真实。
-  const newExp = Date.now() + 2 * 60_000;
+  const accelSeconds = Number(process.env.QA_ACCEL_SECONDS ?? "120");
+  const newExp = Math.floor((Date.now() + accelSeconds * 1000) / 1000);
   await page.evaluate((v) => window.sessionStorage.setItem("oidc.exp", String(v)), newExp);
-  console.log(`[accel] 到期点改写为 ${new Date(newExp).toISOString()}`);
+  console.log(`[accel] 到期点改写为 ${new Date(newExp * 1000).toISOString()}`);
 }
 
 for (const mode of ["idp_session_lost", "third_party_cookie_blocked"] as const) {
@@ -32,6 +33,7 @@ for (const mode of ["idp_session_lost", "third_party_cookie_blocked"] as const) 
       testInfo.skip(true, "缺少 QA_LOGIN_EMAIL / QA_LOGIN_PASSWORD");
     }
     mkdirSync(EVIDENCE_DIR, { recursive: true });
+    await installEmailMask(page, env.email!);
     const state = attachObserver(page);
     const samples: SampleRecord[] = [];
 
@@ -51,6 +53,9 @@ for (const mode of ["idp_session_lost", "third_party_cookie_blocked"] as const) 
         // ignore
       }
     });
+
+    const renewalConfig = await fetch(`${env.baseUrl}/api/session/renewal-config`, { cache: "no-store" }).then((r) => r.json()).catch(() => null) as { enabled?: boolean } | null;
+    expect(renewalConfig?.enabled, "生产 renewal-config 必须为 enabled=true；临时开关由运维在验证窗口内显式打开").toBe(true);
 
     const loginResult = await loginWithPassword(page, env.email!, env.password!, { timeoutMs: 90_000 });
     expect(loginResult.ok, `IdP 登录失败：${loginResult.detail}`).toBe(true);
