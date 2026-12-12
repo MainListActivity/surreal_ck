@@ -83,9 +83,10 @@ test("ai-terminal-alert: QA 工作区制造 failed 终态并核验恰好一次�
   const token = await authedPage.evaluate(() => sessionStorage.getItem("oidc.access_token"));
   if (!token) throw new Error("登录后会话存储无 oidc.access_token");
   const claims = decodeJwtPayload(token);
-  const namespace = typeof claims.ns === "string" ? claims.ns : "";
+  // workspace scope token 只携带 db/ac；生产 namespace 固定为 main，连接前显式核验。
+  const namespace = typeof claims.ns === "string" && claims.ns ? claims.ns : "main";
   const database = typeof claims.db === "string" ? claims.db : "";
-  if (!namespace || !database) throw new Error("QA access token 缺少 ns/db workspace 绑定");
+  if (namespace !== "main" || !database) throw new Error("QA access token 缺少生产 workspace db 绑定");
 
   const db = new Surreal();
   let runId = "";
