@@ -3,12 +3,96 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- 必须在 Vite 生成的入口和 modulepreload 之前执行，不能依赖任何分包。 -->
+    <script>
+      (() => {
+        const key = "ck.chunk-recovery-at";
+        const page = document.documentElement;
+        const started = performance.timeOrigin || Date.now();
+        let mounted = false, recovering = false;
+        const show = state => { page.dataset.boot = state; };
+        const slow = setTimeout(() => show("slow"), 6000);
+        // 生产慢网曾超过 7 分钟才挂载。明确失败立即处理，无错误时给足 10 分钟。
+        const timeout = setTimeout(() => recover(), 600000);
+
+        function asset(value) {
+          try {
+            const url = new URL(value);
+            if (url.origin === location.origin && url.pathname.startsWith("/assets/")) return url.href;
+          } catch { /* 非资源地址 */ }
+        }
+
+        function recover(failed) {
+          if (mounted || recovering) return;
+          recovering = true;
+          clearTimeout(slow);
+          clearTimeout(timeout);
+          try {
+            const last = Number(sessionStorage.getItem(key));
+            // 用启动时刻判断，避免重载后的第二次长超时又触发一次重载。
+            if (last && last <= Date.now() && started - last < 60000) return show("failed");
+            sessionStorage.setItem(key, String(Date.now()));
+          } catch { return show("failed"); }
+
+          show("retry");
+          const urls = new Set(performance.getEntriesByType("resource").map(r => asset(r.name)));
+          urls.add(asset(failed));
+          urls.delete(undefined);
+          let reloading = false;
+          function reload() {
+            clearTimeout(limit);
+            if (mounted || reloading) return;
+            reloading = true;
+            try { sessionStorage.setItem(key, String(Date.now())); } catch { return show("failed"); }
+            location.reload();
+          }
+          // 断网时刷新缓存本身也可能挂起。
+          const limit = setTimeout(reload, 8000);
+          Promise.allSettled([...urls].map(url => fetch(url, { cache: "reload" }))).then(reload);
+        }
+
+        function onError({ target }) {
+          if (target.tagName !== "SCRIPT" && target.tagName !== "LINK") return;
+          const url = asset(target.src || target.href);
+          if (url) recover(url);
+        }
+        function onChunk(event) {
+          event.preventDefault();
+          recover(event.detail);
+        }
+        addEventListener("error", onError, true);
+        addEventListener("ck:chunk-failed", onChunk);
+        addEventListener("ck:mounted", () => {
+          mounted = true;
+          clearTimeout(slow);
+          clearTimeout(timeout);
+          removeEventListener("error", onError, true);
+          removeEventListener("ck:chunk-failed", onChunk);
+          delete page.dataset.boot;
+          document.getElementById("boot")?.remove();
+        }, { once: true });
+      })();
+    </script>
+    <style>
+      #boot, #boot > * { display: none }
+      [data-boot] #boot { display: block; position: fixed; inset: 30% 1rem auto; text-align: center; font: 16px/1.6 system-ui, sans-serif }
+      [data-boot="slow"] #boot .slow, [data-boot="retry"] #boot .retry, [data-boot="failed"] #boot .failed { display: block }
+      #boot button { padding: .6rem 1.2rem; border: 0; border-radius: .5rem; background: #226748; color: white; font: inherit; cursor: pointer }
+    </style>
     <title>吉吉</title>
     <meta name="theme-color" content="#161513" />
     <meta name="robots" content="noindex, nofollow" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   </head>
   <body>
+    <div id="boot">
+      <p class="slow" role="status">页面仍在加载，请稍候。<br>Still loading. Please wait.</p>
+      <p class="retry" role="status">加载中断，正在自动重试…<br>Loading interrupted. Retrying…</p>
+      <div class="failed" role="alert">
+        <p>页面加载失败，请检查网络后重试。<br>Page failed to load. Check your connection and try again.</p>
+        <button type="button" onclick="location.reload()">重新加载 / Reload</button>
+      </div>
+    </div>
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
