@@ -12,6 +12,49 @@ export default defineConfig({
   },
   plugins: [
     {
+      name: "workspace-startup-hints",
+      apply: "build",
+      transformIndexHtml: {
+        order: "post",
+        handler(_html, { path, bundle }) {
+          if (path !== "/index.html" || !bundle) return;
+          // 仅预取入口之后的认证、路由与列表客户端，不执行模块或发业务请求。
+          // 从构建图读取哈希和静态依赖，避免硬编码文件名或跨发布引用旧包。
+          const files = new Set<string>();
+          function include(file: string) {
+            const chunk = bundle?.[file];
+            if (!chunk || chunk.type !== "chunk" || files.has(file) || chunk.isEntry) return;
+            files.add(file);
+            chunk.imports.forEach(include);
+          }
+          for (const chunk of Object.values(bundle)) {
+            if (chunk.type === "chunk" && chunk.moduleIds.some((id) => /\/src\/lib\/(auth|route|api)\.ts$/.test(id))) {
+              include(chunk.fileName);
+            }
+          }
+          if (!files.size) return;
+          return [{
+            tag: "script",
+            injectTo: "body",
+            children: `(() => {
+              if (location.pathname !== "/" && !location.pathname.startsWith("/w/")) return;
+              try {
+                if (!(Number(sessionStorage.getItem("oidc.exp")) * 1000 > Date.now())) return;
+              } catch { return; }
+              for (const file of ${JSON.stringify([...files])}) {
+                if (document.querySelector('link[href="/' + file + '"]')) continue;
+                const link = document.createElement("link");
+                link.rel = "modulepreload";
+                link.crossOrigin = "";
+                link.href = "/" + file;
+                document.head.append(link);
+              }
+            })();`,
+          }];
+        },
+      },
+    },
+    {
       name: "runtime-release",
       generateBundle() {
         const sha = process.env.SCK_RELEASE_SHA;

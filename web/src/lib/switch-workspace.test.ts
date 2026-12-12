@@ -1,3 +1,4 @@
+import { readInitialWorkspaces } from "./initial-workspaces";
 import { describe, expect, test } from "bun:test";
 import {
   createWorkspaceSwitcher,
@@ -340,4 +341,42 @@ test("failed handshake after ticket save: retry reuses ticket but really enters 
   expect(attempts).toBe(2); expect(calls.switch).toHaveLength(1);
   expect(calls.navigate).toEqual(["/w/beta"]);
   expect((await switcher.loadWorkspaces()).currentDbName).toBe("ws_beta");
+});
+
+describe("首屏预读与工作区隔离", () => {
+  test("只读一次，目标不同仍须换票，后续启动重新查询", async () => {
+    let lists = 0;
+    const list = async () => { lists++; return { workspaces, canCreate: false }; };
+    const { switcher, calls } = setup({ listWorkspaces: list });
+    const initial = readInitialWorkspaces(() => "fresh", list);
+    expect(lists).toBe(1);
+    expect(calls.enter).toHaveLength(0);
+    expect(await switcher.bootstrapWorkspace("beta", initial)).toEqual({ ok: true, slug: "beta" });
+    expect(lists).toBe(1);
+    expect(calls.switch).toEqual([{ workspaceSlug: "beta" }]);
+    expect(calls.enter[0]?.dbName).toBe("ws_beta");
+    await switcher.bootstrapWorkspace("alpha", initial);
+    expect(lists).toBe(2);
+  });
+
+  test("无新鲜票不发请求，预读失败仍走登录后的正常查询", async () => {
+    let requests = 0;
+    const fail = async () => { requests++; throw new Error("offline"); };
+    expect(readInitialWorkspaces(() => null, fail)).toBeUndefined();
+    expect(requests).toBe(0);
+    const { switcher } = setup();
+    expect(await switcher.bootstrapWorkspace("alpha", readInitialWorkspaces(() => "fresh", fail)))
+      .toEqual({ ok: true, slug: "alpha" });
+    expect(requests).toBe(1);
+  });
+
+  test("请求中换票丢弃旧列表，不能按旧权限连库", async () => {
+    let token = "first";
+    const initial = readInitialWorkspaces(() => token, async () => ({ workspaces, canCreate: true }));
+    const { switcher, calls } = setup({ listWorkspaces: async () => ({ workspaces: [], canCreate: false }) });
+    const result = switcher.bootstrapWorkspace("alpha", initial);
+    token = "second";
+    expect(await result).toEqual({ ok: false, reason: "none", canCreate: false });
+    expect(calls.enter).toHaveLength(0);
+  });
 });

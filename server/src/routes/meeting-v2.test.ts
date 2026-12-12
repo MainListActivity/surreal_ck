@@ -261,6 +261,29 @@ test("真实 fork：V2 持久化、仅获准信令、代际替换、移出及关
   }
 }, 30_000);
 
+test("访客 mesh 租约 10 秒：心跳间隔 6 秒不清扫，越过 10 秒租约才清扫", async () => {
+  let offset = 0;
+  const f = fixture(new MemoryMeetingStore(), () => Date.now() + offset);
+  const { cookie, connection } = await admitted(f);
+  const membersOf = async () => {
+    const res = await f.member("snapshot", {});
+    expect(res.status).toBe(200);
+    return ((await res.json()) as { members: { member: string }[] }).members.map((m) => m.member);
+  };
+  // 连接时刻访客租约约 10 秒；快进 6 秒（旧租约 2.5 秒下早被清扫），主持人快照仍见访客。
+  offset += 6_000;
+  expect((await membersOf()).some((m) => m.startsWith("guest:"))).toBe(true);
+  // 访客自己心跳也仍有效（租约未过期，未被 prune）。
+  expect((await f.guest("snapshot", { connection }, cookie)).status).toBe(200);
+  // 越过 10 秒租约：访客最后一次心跳是方才那次（+6s 时刻，租约至 +16s）。
+  // 先确认 +9 秒（相对连接）仍存活有困难——逐秒推进不如直接验证边界：
+  // 访客 +6s 心跳后续租约到 +16s，快进至 +17s 后主持人快照，访客应被清扫。
+  offset += 11_000;
+  expect((await membersOf()).some((m) => m.startsWith("guest:"))).toBe(false);
+  // 被清扫后访客快照返回 401（无有效连接成员）。
+  expect((await f.guest("snapshot", { connection }, cookie)).status).toBe(401);
+});
+
 test("错误响应一致、锁房阻止新访客、同链接 5 次失败后限流", async () => {
   let now = Date.now();
   const f = fixture(new MemoryMeetingStore(), () => now);

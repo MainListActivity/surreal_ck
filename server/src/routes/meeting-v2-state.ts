@@ -5,7 +5,7 @@ import { HttpError } from "../http-error";
 const hour = 60 * 60_000;
 const waitingTtl = 15 * 60_000;
 const memberLease = 12_000;
-const guestLease = 2_500;
+const guestLease = 10_000;
 const maxMesh = 4;
 const maxRequests = 64;
 const signalTtl = 35_000;
