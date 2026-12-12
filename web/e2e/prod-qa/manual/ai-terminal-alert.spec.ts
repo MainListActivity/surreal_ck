@@ -3,7 +3,7 @@
 // 每次运行都会在 company/main ops_alert 产生真实告警/事故任务。
 import { writeFile } from "node:fs/promises";
 import { expect } from "@playwright/test";
-import { StringRecordId, Surreal } from "surrealdb";
+import { Surreal } from "surrealdb";
 import { suspendPathKeyFromState } from "@surreal-ck/shared/chat-write-fence";
 import { qaEnv } from "../helpers/env";
 import { skipUnlessWrite, test } from "../helpers/session";
@@ -70,6 +70,19 @@ function iso(value: unknown): string | null {
   return typeof value === "string" ? value : null;
 }
 
+type SheetRow = {
+  id: unknown;
+  workbook?: unknown;
+  workbook_name?: unknown;
+  label?: unknown;
+  table_name?: unknown;
+  column_defs?: unknown;
+};
+
+function primitive(value: unknown): boolean {
+  return value == null || ["string", "number", "boolean"].includes(typeof value);
+}
+
 test.beforeEach(() => skipUnlessWrite());
 
 test("ai-terminal-alert: QA 工作区制造 failed 终态并核验恰好一次告警认领", async ({ authedPage }, testInfo) => {
@@ -90,48 +103,78 @@ test("ai-terminal-alert: QA 工作区制造 failed 终态并核验恰好一次�
 
   const db = new Surreal();
   let runId = "";
-  let fixturePrefix = "";
   try {
     await db.connect(surrealUrl, { reconnect: false });
     await db.use({ namespace, database });
     await db.authenticate(token);
 
-    // composerMode=resource-search 是确定性单步 plan。种两条 imported 资源：
-    // query 五个空格分词里只命中 zxqaalpha/zxqabeta 两个，最高分固定落在 candidates 区间
-    // （即使向量分满分也低于 hit 阈值），从而不依赖 LLM 分类或写提案即可得到 suspend。
-    const fixtureSuffix = Date.now().toString(36);
-    fixturePrefix = `qa-terminal-alert-${fixtureSuffix}`;
-    for (const item of ["a", "b"] as const) {
-      await db.query("CREATE ONLY $id CONTENT $content;", {
-        id: new StringRecordId(`resource_item:qa_terminal_alert_${fixtureSuffix}_${item}`),
-        content: {
-          resource_type: "generic_note",
-          title: `zxqaalpha zxqabeta terminal fixture ${item}`,
-          summary: "zxqaalpha zxqabeta",
-          evidence: [{ text: "zxqaalpha zxqabeta", order: 0 }],
-          tags: [],
-          structured_payload: {},
-          quality: "imported",
-          content_hash: `${fixturePrefix}-${item}`,
-          evidence_hash: `${fixturePrefix}-${item}-evidence`,
-          source_hash: `${fixturePrefix}-${item}-source`,
-        },
-      });
-    }
-    const fixtureRows = await db.query<[Array<{ id: unknown }>]>(
-      `SELECT id FROM resource_item
-        WHERE type::is_string(content_hash) AND string::starts_with(content_hash, $prefix);`,
-      { prefix: fixturePrefix },
+    // 选一个已有工作簿行作为「当前选中行」。显式 edit + analyzeRow 是生产支持的
+    // write-confirm suspend 主路径；不依赖平台语料是否有命中，也不依赖分类器随机性
+    // （write-intent guard 会把显式写回收进 row-analysis）。
+    const sheets = await db.query<[SheetRow[]]>(
+      `SELECT id, workbook, workbook.name AS workbook_name, label, table_name, column_defs FROM sheet LIMIT 50;`,
     );
-    if ((fixtureRows[0] ?? []).length !== 2) throw new Error("resource candidate fixture 写入后不可见，停止以避免无效 AI run");
+    let target: {
+      workbookId: string;
+      workbookName: string;
+      sheetId: string;
+      sheetLabel: string;
+      tableName: string;
+      recordId: string;
+      fieldKey: string;
+      fieldLabel: string;
+      visibleValues: Record<string, unknown>;
+    } | undefined;
+    for (const sheet of sheets[0] ?? []) {
+      const tableName = typeof sheet.table_name === "string" ? sheet.table_name : "";
+      if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(tableName)) continue;
+      const columns = (Array.isArray(sheet.column_defs) ? sheet.column_defs : [])
+        .map((item) => asRecord(item))
+        .filter((item): item is Record<string, unknown> => Boolean(item));
+      const field = columns.find((column) => {
+        const key = typeof column.key === "string" ? column.key : "";
+        const type = typeof column.field_type === "string" ? column.field_type : column.fieldType;
+        return key && !["id", "workspace", "created_by", "created_at", "updated_at"].includes(key) && type === "text";
+      });
+      if (!field) continue;
+      const rows = await db.query<[Array<Record<string, unknown>>]>(`SELECT * FROM ${tableName} LIMIT 1;`);
+      const record = rows[0]?.[0];
+      if (!record?.id) continue;
+      const fieldKey = String(field.key);
+      const visibleValues = Object.fromEntries(columns.slice(0, 8).flatMap((column) => {
+        const key = typeof column.key === "string" ? column.key : "";
+        return key && primitive(record[key]) ? [[key, record[key]]] : [];
+      }));
+      target = {
+        workbookId: String(sheet.workbook),
+        workbookName: typeof sheet.workbook_name === "string" && sheet.workbook_name ? sheet.workbook_name : "QA 工作簿",
+        sheetId: String(sheet.id),
+        sheetLabel: typeof sheet.label === "string" && sheet.label ? sheet.label : tableName,
+        tableName,
+        recordId: String(record.id),
+        fieldKey,
+        fieldLabel: typeof field.label === "string" && field.label ? field.label : fieldKey,
+        visibleValues,
+      };
+      break;
+    }
+    if (!target) throw new Error("QA 工作区没有可用于 write-confirm suspend 的现有文本行");
 
+    const fixtureSuffix = Date.now().toString(36);
     const marker = `zz${fixtureSuffix}`;
     const start = await fetch(`${env.baseUrl}/api/chat`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
-        message: `${marker} zxqaalpha zxqabeta zxqagamma zxqadelta`,
-        composerMode: "resource-search",
+        message: `请直接调用 analyzeRow 工具，为当前选中记录的「${target.fieldLabel}」字段生成把值改为「${marker}」的提案。`,
+        contextSnapshot: {
+          uiLocale: "zh",
+          route: { screen: "editor", workbookId: target.workbookId, sheetId: target.sheetId },
+          workbook: { id: target.workbookId, name: target.workbookName },
+          sheet: { id: target.sheetId, label: target.sheetLabel, tableName: target.tableName },
+          selectedRow: { id: target.recordId, label: target.sheetLabel, visibleValues: target.visibleValues },
+          contextHint: `${target.workbookName} / ${target.sheetLabel}`,
+        },
         idempotencyKey: `qa-terminal-alert-${fixtureSuffix}`,
       }),
     });
@@ -209,9 +252,6 @@ test("ai-terminal-alert: QA 工作区制造 failed 终态并核验恰好一次�
     await writeFile(testInfo.outputPath("ai-terminal-alert-evidence.json"), `${JSON.stringify(evidence, null, 2)}\n`, "utf8");
     console.log(`AI_TERMINAL_ALERT workspace=${database} runId=${runId} status=${String(terminal?.status)} claimed=${iso(terminal?.terminal_alerted_at)}`);
   } finally {
-    if (fixturePrefix) {
-      await db.query("DELETE resource_item WHERE type::is_string(content_hash) AND string::starts_with(content_hash, $prefix);", { prefix: fixturePrefix }).catch(() => undefined);
-    }
     await db.close().catch(() => undefined);
   }
 });
