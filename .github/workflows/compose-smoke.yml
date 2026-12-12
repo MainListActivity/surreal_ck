@@ -19,7 +19,8 @@ concurrency:
   group: compose-smoke-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
-permissions: {}
+permissions:
+  contents: read
 
 jobs:
   compose-health:
@@ -47,11 +48,60 @@ jobs:
           echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "resolved fork image: $image"
 
+      - name: Load pinned production fork image through CI mirror
+        id: forkimage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          expected_image="${{ steps.image.outputs.image }}"
+          expected_digest="${expected_image##*@sha256:}"
+          printf '%s\n' "$expected_digest" | grep -E '^[0-9a-f]{64}$' >/dev/null
+          if [ "$expected_image" != "ghcr.io/mainlistactivity/surrealdb-native-quota@sha256:67877ed98c0dceac01c4f5505cb99ea86a90402fef9b2e515e84805693b58bc2" ]; then
+            echo "::error::compose mirror 只接受当前生产 .5 digest：$expected_image"
+            exit 1
+          fi
+          work="$(mktemp -d /tmp/native-quota-compose.XXXXXX)"
+          trap 'rm -rf "$work"' EXIT
+          gh release download native-quota-runtime-4.0.1-native-quota.5 \
+            --repo "${GITHUB_REPOSITORY:-MainListActivity/surreal_ck}" \
+            --dir "$work" \
+            --pattern native-quota-image.oci.tar
+          echo "59a07b485942536a184bc0976608c4d3a94f4988aff457362e4d1380a01bdc57  $work/native-quota-image.oci.tar" | sha256sum -c -
+          registry_name="native-quota-ci-registry"
+          registry_port=5599
+          docker rm -f "$registry_name" >/dev/null 2>&1 || true
+          docker run -d --name "$registry_name" -p "127.0.0.1:${registry_port}:5000" \
+            mirror.gcr.io/library/registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373 >/dev/null
+          for i in $(seq 1 20); do
+            if curl -fsS --max-time 2 "http://127.0.0.1:${registry_port}/v2/" >/dev/null 2>&1; then
+              break
+            fi
+            if [ "$i" = 20 ]; then
+              echo "::error::本地临时 registry 未就绪"
+              exit 1
+            fi
+            sleep 1
+          done
+          local_image="127.0.0.1:${registry_port}/native-quota:ci-native-quota-5"
+          skopeo copy --multi-arch all --preserve-digests --dest-no-creds --dest-tls-verify=false \
+            "oci-archive:$work/native-quota-image.oci.tar" \
+            "docker://$local_image"
+          docker pull "$local_image"
+          docker image inspect "$local_image" --format '{{range .RepoDigests}}{{println .}}{{end}}' \
+            | grep -F "@sha256:${expected_digest}" >/dev/null
+          version="$(docker run --rm "$local_image" version)"
+          printf '%s\n' "$version"
+          printf '%s\n' "$version" | grep -F '4.0.1-native-quota.5+sha.34b789f56a49' >/dev/null
+          echo "local_image=$local_image" >> "$GITHUB_OUTPUT"
+
       - name: Write compose interpolation env (non-secret CI test values)
         run: |
           set -euo pipefail
+          # GHCR 还没有 .5 manifest；compose 使用上一步经临时本地 registry 拉取、
+          # 已按 OCI sha256/manifest digest/version 核验的本地镜像引用。
           {
-            echo "SURREALDB_NATIVE_QUOTA_IMAGE=${{ steps.image.outputs.image }}"
+            echo "SURREALDB_NATIVE_QUOTA_IMAGE=${{ steps.forkimage.outputs.local_image }}"
             echo "SURREAL_ROOT_USER=root"
             echo "SURREAL_ROOT_PASS=ci-compose-smoke-not-a-secret"
           } > .compose-ci.env
@@ -93,4 +143,5 @@ jobs:
         run: |
           docker compose --env-file .compose-ci.env \
             -f docker-compose.yml -f docker-compose.ci.yml down -v || true
+          docker rm -f native-quota-ci-registry >/dev/null 2>&1 || true
           rm -f .compose-ci.env
