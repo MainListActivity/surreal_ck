@@ -11,13 +11,13 @@
 | `test_kit_status` | `email`。开通慢于同步窗时轮询；完成后登记测试主体并一次性收取激活链接。受自动清理的开通失败或中断时，清理完成后返回 failed，该邮箱作废。 |
 | `test_kit_list` | 只列本 agent 开的测试账号与开通中的邮箱；顺带补登记已完成但未轮询的开通。 |
 | `test_kit_add_member` | `workspaceSlug`、`email`、可选 `isAdmin`/`displayName`。被加者必须是本 agent 开的未到期测试账号；workspace 必须由本 agent 开的账号（可加管理员）或运营登记的测试账号（只能加普通成员）拥有，其他 agent 的账号不能碰。首次登录按邮箱绑定。 |
-| `test_kit_purge` | `subject`、`confirm="purge <subject>"`。立即清理本 agent 开的测试账号：整库删除它自己拥有的 workspace，它加入的别人的 workspace 只摘成员索引。到期也会被 reaper 自动清理。成功返回 `{subject, workspacesPurged, workspacesSkipped}`；对已清理过的账号重复调用返回 `{subject, alreadyPurged:true, ...}` 幂等结果。已清理的账号不再出现在 test_kit_list 里；要确认某个邮箱是否已清理，用 test_kit_status，返回 code=purged 表示已清理且该邮箱作废不可复用。 |
+| `test_kit_purge` | `subject`、`confirm="purge <subject>"`。立即清理本 agent 开的测试账号：整库删除它自己拥有的 workspace；它加入的别人的 workspace 摘成员索引，并把库内它的 user 行标记 disabled_at（行保留作审计，成员计数不再含幽灵）。到期也会被 reaper 自动清理。成功返回 `{subject, workspacesPurged, workspacesSkipped}`；对已清理过的账号重复调用返回 `{subject, alreadyPurged:true, ...}` 幂等结果。已清理的账号不再出现在 test_kit_list 里；要确认某个邮箱是否已清理，用 test_kit_status，返回 code=purged 表示已清理且该邮箱作废不可复用。 |
 
 激活：在浏览器打开激活链接自行设置密码（建议存进 agent 自己的密码库）。任何接口都不收发明文密码。
 
 ## 边界
 
-- 邮箱必须整串匹配 `TEST_KIT_EMAIL_PATTERN`（忽略大小写）；未配置 = 全部关闭。正则只覆盖测试专用别名（例如 `name[+][a-z0-9-]+@gmail[.]com`；用字符类代替反斜杠，避免 env 文件转义）。
+- 邮箱必须整串匹配 `TEST_KIT_EMAIL_PATTERN`（忽略大小写）；未配置 = 全部关闭。生产规则只覆盖内部测试域 `qa-[a-z0-9-]{1,40}@qa[.]maplayer[.]top`（老板裁决 2026-12-12：测试物料统一收在自有域名，不再用个人 gmail 别名——ma_hono 受限开户/禁用规则同源只认该域，用字符类代替反斜杠避免 env 文件转义）。
 - 身份系统里已有该邮箱 → 开通前直接拒绝。正常开通后的手动或到期清理不删除 IdP 用户；失败清理会按凭证撤销本次未激活的 IdP 用户。每次开通都用新别名。
 - 邮箱已出现在产品成员索引或测试主体登记里 → 直接拒绝，不开通。
 - 每个 agent「未到期 + 开通中」测试账号 ≤ `TEST_KIT_MAX_ACTIVE`（默认 10）。上限按调用时读数判断，并发开通可能略超，是软上限。

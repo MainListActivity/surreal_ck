@@ -691,6 +691,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
           dropDatabase: removeRootWorkspaceDatabase,
           cancelIdpProvision: createIdpProvisionCancellation(idpAdminSource),
           disableIdpUser: createIdpDisableUser(idpAdminSource),
+          workspaceDb: async (dbName) => await getRootDatabaseSession(dbName),
           now: () => new Date(),
         }),
         emailPattern: env.TEST_KIT_EMAIL_PATTERN,
