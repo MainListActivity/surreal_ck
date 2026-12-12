@@ -7,6 +7,7 @@ import { appendFileSync } from "node:fs";
 import { collectConsoleErrors, loginWithPassword } from "../helpers/auth";
 import { hasLoginCredentials, qaEnv } from "../helpers/env";
 import { test } from "../helpers/session";
+import { gotoConfiguredWorkspace } from "../helpers/workspace";
 
 const LOCALE = process.env.QA_LOCALE === "en" ? "en" : "zh";
 test.use({ locale: LOCALE === "en" ? "en-US" : "zh-CN" });
@@ -117,14 +118,15 @@ test(`synth: 登录后写读删全链路（${LOCALE}）`, async ({ page }, testI
   expect(loginResult.ok, `IdP 登录失败：${loginResult.detail}`).toBe(true);
   recordStep("login", t0, STEP_BUDGET_MS.login);
 
-  // 进入 QA 工作区：登录落地即在当前工作区；配置了 slug 时核对工作区名可读。
+  // 登录会恢复上次离开的工作区；显式进入配置的 QA 工作区，避免跨轮夹具污染。
+  await gotoConfiguredWorkspace(page);
   await page.waitForTimeout(3_000);
   const gridStepStart = Date.now();
 
   // 打开首个工作簿；没有则创建空白工作簿（首次运行后该工作簿留在 QA 工作区复用，
   // 每天只写删一行——不积累污染）。创建路径本身也是被监控的产品能力。
   const workbookEntry = page
-    .locator('[data-testid*="workbook"], .workbook-card, .doc-card, a[href*="workbook"]')
+    .locator('[data-testid*="workbook"], .workbook-card, .doc-card, a[href*="workbook"], a[href*="/wb/"]')
     .first();
   await page.waitForTimeout(4_000);
   if ((await workbookEntry.count()) === 0) {
