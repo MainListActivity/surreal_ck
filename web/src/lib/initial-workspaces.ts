@@ -5,12 +5,12 @@ export type InitialWorkspaces = () => Promise<ListWorkspacesResponse | undefined
 
 export function readInitialWorkspaces(
   currentToken: () => string | null,
-  request: (isCurrent: () => boolean) => Promise<ListWorkspacesResponse | undefined>,
+  request: () => Promise<ListWorkspacesResponse | undefined>,
 ): InitialWorkspaces | undefined {
   let token = currentToken();
   if (!token) return;
   const isCurrent = () => !!token && currentToken() === token;
-  let pending: ReturnType<typeof request> | undefined = request(isCurrent).catch(() => undefined);
+  let pending: ReturnType<typeof request> | undefined = request().catch(() => undefined);
   return async () => {
     if (!pending) return;
     const result = pending;

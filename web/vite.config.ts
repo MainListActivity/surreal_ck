@@ -16,9 +16,9 @@ export default defineConfig({
       apply: "build",
       transformIndexHtml: {
         order: "post",
-        handler(_html, { path, bundle }) {
+        handler(html, { path, bundle }) {
           if (path !== "/index.html" || !bundle) return;
-          // 仅预取入口之后的认证、路由与列表客户端，不执行模块或发业务请求。
+          // 预取首屏模块，不执行代码或发业务请求。
           // 从构建图读取哈希和静态依赖，避免硬编码文件名或跨发布引用旧包。
           const files = new Set<string>();
           function include(file: string) {
@@ -32,25 +32,37 @@ export default defineConfig({
               include(chunk.fileName);
             }
           }
-          if (!files.size) return;
-          return [{
-            tag: "script",
-            injectTo: "body",
-            children: `(() => {
-              if (location.pathname !== "/" && !location.pathname.startsWith("/w/")) return;
-              try {
-                if (!(Number(sessionStorage.getItem("oidc.exp")) * 1000 > Date.now())) return;
-              } catch { return; }
-              for (const file of ${JSON.stringify([...files])}) {
-                if (document.querySelector('link[href="/' + file + '"]')) continue;
-                const link = document.createElement("link");
-                link.rel = "modulepreload";
-                link.crossOrigin = "";
-                link.href = "/" + file;
-                document.head.append(link);
+          // 登录后的 App 和直连 SDK 在列表请求之后才会执行。提前传输这两个
+          // 大模块，不递归抢占连接，也不把页面、图表或会议模块引入其他路由。
+          for (const chunk of Object.values(bundle)) {
+            if (chunk.type !== "chunk" || !chunk.moduleIds.some((id) => id.endsWith("/src/App.svelte"))) continue;
+            files.add(chunk.fileName);
+            for (const dep of chunk.imports) {
+              const shared = bundle[dep];
+              if (shared?.type === "chunk" && shared.moduleIds.some((id) => id.includes("/node_modules/surrealdb/"))) {
+                files.add(dep);
               }
-            })();`,
-          }];
+            }
+          }
+          // 普通内联脚本会等前面的样式表。保留入口守护及 Vite 入口预载的优先级，
+          // 在第一个样式表之前启动剩余预载，避免重复请求入口已经引用的模块。
+          const marker = '<link rel="stylesheet"';
+          const hints = [...files].filter((file) => !html.includes(`href="/${file}"`));
+          if (!hints.length || !html.includes(marker)) return;
+          const script = `<script>(() => {
+            if (location.pathname !== "/" && !location.pathname.startsWith("/w/")) return;
+            try {
+              if (!(Number(sessionStorage.getItem("oidc.exp")) * 1000 > Date.now())) return;
+            } catch { return; }
+            for (const file of ${JSON.stringify(hints)}) {
+              const link = document.createElement("link");
+              link.rel = "modulepreload";
+              link.crossOrigin = "";
+              link.href = "/" + file;
+              document.head.append(link);
+            }
+          })();</script>`;
+          return html.replace(marker, () => script + marker);
         },
       },
     },
