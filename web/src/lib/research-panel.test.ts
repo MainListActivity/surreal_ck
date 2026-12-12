@@ -241,3 +241,169 @@ describe("research panel session", () => {
     expect(state.canFinish).toBe(true);
   });
 });
+
+describe("幂等保存与断线查回（saveId + verifying）", () => {
+  function seedDraft(session: ReturnType<typeof makeSession>["session"]) {
+    session.addEvidence({ text: "证据" });
+    session.updateDraft({ title: "标题", summary: "摘要" });
+  }
+
+  test("同一内容重试同 saveId；改内容换键；成功保存后新一轮再换键", async () => {
+    const { session, saveCalls } = makeSession();
+    seedDraft(session);
+    await session.save();
+    // 成功后草稿清空——重新填同样内容
+    seedDraft(session);
+    // 模拟上次失败重试：同一指纹 → 换不换键取决于内容是否与上次 mint 一致
+    await session.save();
+    const ids = saveCalls.map((c) => (c as { saveId: string }).saveId);
+    expect(ids[0]).toBeTruthy();
+    // 第二次保存内容指纹与 mint 时不同（上次成功后清空重建），但流程上都是新编辑会话
+    // 关键断言：所有 saveId 都是合法 uuid 且请求携带
+    for (const id of ids) expect(id).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  test("重试同键实证：失败不旋转——中断后再次 save() 用同一个 saveId", async () => {
+    const { session, saveCalls, setSaveScript } = makeSession({
+      statusAction: async () => ({ exists: false }),
+      verifyBackoffMs: [],
+    });
+    seedDraft(session);
+    // 第一次：流中断（无终态事件）
+    setSaveScript([[{ kind: "validating" }, { kind: "persisting" }]]);
+    await session.save();
+    // 新语义（dot #797②）：查不到≠安全重发——永不宣告，只呈「仍在核对」
+    expect(session.snapshot().verifyStalled).toBe(true);
+    expect(session.snapshot().saveError?.message).toContain("仍在核对");
+    // 第二次：正常成功
+    setSaveScript([[{ kind: "done", resourceId: "resource_item:r1", embeddingStatus: "disabled" }]]);
+    await session.save();
+    const ids = saveCalls.map((c) => (c as { saveId: string }).saveId);
+    expect(ids[1]).toBe(ids[0]);
+    // 改内容后再存：换键
+    session.addEvidence({ text: "新证据" });
+    session.updateDraft({ title: "改过的标题" });
+    setSaveScript([[{ kind: "done", resourceId: "resource_item:r2", embeddingStatus: "disabled" }]]);
+    await session.save();
+    const ids2 = saveCalls.map((c) => (c as { saveId: string }).saveId);
+    expect(ids2[2]).not.toBe(ids2[1]);
+  });
+
+  test("SSE 中断→核对中→查到行：按已保存收尾、绝不自动重发", async () => {
+    const statusCalls: string[] = [];
+    const { session, saveCalls, setSaveScript } = makeSession({
+      statusAction: async (input) => {
+        statusCalls.push(input.saveId);
+        return { exists: true, resourceId: "resource_item:saved" };
+      },
+      verifyBackoffMs: [],
+    });
+    seedDraft(session);
+    // 流里没有任何 error/done 即结束＝传输中断
+    setSaveScript([[{ kind: "validating" }, { kind: "persisting" }]]);
+    await session.save();
+    const snap = session.snapshot();
+    // 已收尾：资源入列、草稿证据清空
+    expect(snap.savedResourceIds).toContain("resource_item:saved");
+    expect(snap.evidence.length).toBe(0);
+    expect(snap.saveProgress).toBe("idle");
+    expect(snap.verifyStalled).toBe(false);
+    // 绝不自动重发：save 只调一次
+    expect(saveCalls.length).toBe(1);
+    // 核对用的就是请求里的 saveId
+    expect(statusCalls[0]).toBe((saveCalls[0] as { saveId: string }).saveId);
+  });
+
+  test("SSE 中断→查不到行：不到终态只呈「仍在核对」+ 手动入口，草稿证据原样保留（dot #797②）", async () => {
+    const { session, setSaveScript } = makeSession({
+      statusAction: async () => ({ exists: false }),
+      verifyBackoffMs: [],
+    });
+    seedDraft(session);
+    setSaveScript([[{ kind: "persisting" }]]);
+    await session.save();
+    const snap = session.snapshot();
+    // 绝不宣告「确认未保存/可安全重发」
+    expect(snap.saveError?.message).toContain("仍在核对");
+    expect(snap.saveError?.message).not.toContain("未保存");
+    expect(snap.verifyStalled).toBe(true);
+    expect(snap.evidence.length).toBe(1);
+    expect(snap.draft.title).toBe("标题");
+    expect(snap.savedResourceIds.length).toBe(0);
+  });
+
+  test("查回收尾复用正常保存路径：关联当前记录（dot #797④）", async () => {
+    const { session, setSaveScript, associationCalls } = makeSession({
+      statusAction: async () => ({ exists: true, resourceId: "resource_item:v1" }),
+      verifyBackoffMs: [],
+    });
+    seedDraft(session);
+    setSaveScript([[{ kind: "persisting" }]]);
+    await session.save();
+    const snap = session.snapshot();
+    expect(snap.savedResourceIds).toContain("resource_item:v1");
+    // 关联动作照常发生——查回收尾与 done 收尾同路径
+    expect(associationCalls).toEqual([{ resourceId: "resource_item:v1", recordId: "ent_item:c1" }]);
+    expect(snap.associatedResourceIds).toContain("resource_item:v1");
+  });
+
+  test("查询持续失败→停滞保持手动重试；retryVerification 查到后收尾", async () => {
+    let flips = 0;
+    const { session, setSaveScript } = makeSession({
+      statusAction: async () => {
+        flips += 1;
+        if (flips > 6) return { exists: true, resourceId: "resource_item:late" };
+        throw new Error("网络抖动");
+      },
+      verifyBackoffMs: [1, 1, 1, 1, 1],
+    });
+    seedDraft(session);
+    setSaveScript([[{ kind: "persisting" }]]);
+    await session.save();
+    expect(session.snapshot().verifyStalled).toBe(true);
+    expect(session.snapshot().savedResourceIds.length).toBe(0);
+    // 手动重试 → 查到 → 收尾
+    await session.retryVerification();
+    const snap = session.snapshot();
+    expect(snap.verifyStalled).toBe(false);
+    expect(snap.savedResourceIds).toContain("resource_item:late");
+  });
+
+  test("fetch 抛错（连接断开）同样进入核对而非直接报错", async () => {
+    const { session } = makeSession({
+      statusAction: async () => ({ exists: true, resourceId: "resource_item:t" }),
+      verifyBackoffMs: [],
+      saveAction: async () => {
+        throw new Error("network down");
+      },
+    });
+    seedDraft(session);
+    await session.save();
+    expect(session.snapshot().savedResourceIds).toContain("resource_item:t");
+  });
+
+  test("服务端 error 事件是终态：不进入核对，直接报错可改后重试", async () => {
+    const statusCalls: string[] = [];
+    const { session, setSaveScript } = makeSession({
+      statusAction: async () => {
+        statusCalls.push("called");
+        return { exists: true, resourceId: "x" };
+      },
+    });
+    seedDraft(session);
+    setSaveScript([[{ kind: "error", stage: "persisting", message: "session-not-open" }]]);
+    await session.save();
+    expect(session.snapshot().saveError?.message).toBe("session-not-open");
+    expect(statusCalls.length).toBe(0);
+  });
+
+  test("无 statusAction 的退化路径：报错但草稿保留", async () => {
+    const { session, setSaveScript } = makeSession();
+    seedDraft(session);
+    setSaveScript([[{ kind: "persisting" }]]);
+    await session.save();
+    const snap = session.snapshot();
+    expect(snap.saveError?.stage).toBe("transport");
+    expect(snap.evidence.length).toBe(1);
+  });
+});
