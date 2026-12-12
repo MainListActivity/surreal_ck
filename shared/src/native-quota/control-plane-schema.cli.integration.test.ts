@@ -7,7 +7,7 @@ import { Surreal } from "surrealdb";
 
 const RUN_SYSTEM_SCHEMA_TESTS =
   process.env.RUN_LOCAL_SURREALDB_SYSTEM_SCHEMA_TESTS === "1";
-// 迁移链逐条启动 surreal sql 子进程，bun 默认 5s 超时不够。
+// 迁移链逐条执行真实引擎查询，bun 默认 5s 超时不够。
 const localSurrealTest = (name: string, fn: () => Promise<void>) =>
   test.skipIf(!RUN_SYSTEM_SCHEMA_TESTS)(name, fn, 120_000);
 const surrealBinary = process.env.SURREAL_BINARY ?? "surreal";
@@ -21,6 +21,7 @@ let endpoint = process.env.LOCAL_SURREAL_URL ?? "";
 let surrealServer: ReturnType<typeof Bun.spawn> | null = null;
 let cliWorkingDirectory = "";
 let recordSession: Surreal | null = null;
+const cliSessions = new Map<string, Surreal>();
 
 type CliCredentials = {
   username: string;
@@ -75,7 +76,7 @@ beforeAll(async () => {
     rootUsername,
     "--pass",
     rootPassword,
-    "memory",
+    `rocksdb:${join(cliWorkingDirectory, "data")}`,
   ], {
     cwd: cliWorkingDirectory,
     stdout: "ignore",
@@ -102,6 +103,8 @@ afterEach(async () => {
 
 afterAll(async () => {
   await recordSession?.close();
+  await Promise.all([...cliSessions.values()].map((session) => session.close()));
+  cliSessions.clear();
   surrealServer?.kill();
   if (surrealServer) await surrealServer.exited;
   if (cliWorkingDirectory) {
@@ -109,13 +112,23 @@ afterAll(async () => {
   }
 });
 
-function oneLineSurql(sql: string): string {
-  return sql
-    .replace(/^\s*--.*$/gmu, " ")
-    .replace(/\s+/gu, " ")
-    .trim();
+function rpcEndpoint(): string {
+  return endpoint.endsWith("/rpc") ? endpoint : `${endpoint}/rpc`;
 }
 
+async function cliSession(credentials: CliCredentials): Promise<Surreal> {
+  let session = cliSessions.get(credentials.username);
+  if (!session) {
+    session = new Surreal();
+    await session.connect(rpcEndpoint(), { reconnect: false });
+    await session.signin({ username: credentials.username, password: credentials.password });
+    cliSessions.set(credentials.username, session);
+  }
+  return session;
+}
+
+// .5 起发行二进制不再带 sql 子命令；这里仍由同一二进制启动真实引擎，
+// 查询改走 SDK /rpc。返回 JSON 字符串以保持原有 JSON.parse/快照断言形状。
 async function runSurrealCli(
   sql: string,
   credentials: CliCredentials = {
@@ -124,43 +137,17 @@ async function runSurrealCli(
   },
   expectFailure = false,
 ): Promise<string> {
-  const args = [
-    surrealBinary,
-    "sql",
-    "--json",
-    "--hide-welcome",
-    "--endpoint",
-    endpoint,
-    "--username",
-    credentials.username,
-    "--password",
-    credentials.password,
-    "--namespace",
-    namespace,
-    "--database",
-    database,
-  ];
-  const child = Bun.spawn(args, {
-    cwd: cliWorkingDirectory,
-    stdin: "pipe",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  child.stdin.write(`${oneLineSurql(sql)}\n`);
-  child.stdin.end();
-
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  if (exitCode !== (expectFailure ? 1 : 0)) {
-    throw new Error(`unexpected surreal sql exit (${exitCode}): ${stdout}\n${stderr}`);
+  let result: unknown;
+  try {
+    const db = await cliSession(credentials);
+    await db.use({ namespace, database });
+    result = await db.query(sql);
+  } catch (error) {
+    if (expectFailure) return error instanceof Error ? error.message : String(error);
+    throw error;
   }
-  // 公司 fork 的 SQL REPL 即使通过 stdin 接收命令，也会输出当前命名空间和数据库提示符。
-  const prompt = `${namespace}/${database}> `;
-  const output = stdout.split("\n").map((line) => line.startsWith(prompt) ? line.slice(prompt.length) : line).join("\n");
-  return `${output}\n${stderr}`;
+  if (expectFailure) throw new Error("query unexpectedly succeeded");
+  return JSON.stringify(result);
 }
 
 function expectSuccessful(output: string): void {
@@ -221,7 +208,7 @@ const compiledRule = `{
     "041 放宽能力白名单到 funnel.read：历史项仍通过、未知能力仍拒绝、重复迁移安全",
     async () => {
       const migrations = await readMigrations();
-      expect(migrations).toHaveLength(76);
+      expect(migrations).toHaveLength(79);
       expect(await applyPendingMigrations(migrations.filter(({ version }) => version <= 69))).toBe(69);
       expect(JSON.parse(await runSurrealCli("SELECT VALUE version FROM _system_schema_version:current;")))
         .toEqual([[69]]);
@@ -240,11 +227,15 @@ const compiledRule = `{
       `));
       const legacyEligibility = "SELECT * FROM ONLY pro_trial_eligibility:legacy_trial;";
       const before = JSON.parse(await runSurrealCli(legacyEligibility));
-      expect(await applyPendingMigrations(migrations)).toBe(1);
+      expect(await applyPendingMigrations(migrations)).toBe(4);
       expect(JSON.parse(await runSurrealCli("SELECT VALUE version FROM _system_schema_version:current;")))
-        .toEqual([[76]]);
+        .toEqual([[79]]);
       expect(JSON.parse(await runSurrealCli(legacyEligibility))).toEqual(before);
       expect(await runSurrealCli("INFO FOR TABLE pro_trial_eligibility;")).toContain("consumed_workspace");
+      expect(await runSurrealCli("INFO FOR TABLE ops_invitation;")).toContain("trial_ready");
+      const testSubjectInfo = await runSurrealCli("INFO FOR TABLE test_subject;");
+      expect(testSubjectInfo).toContain("purge_in_progress");
+      expect(testSubjectInfo).not.toContain("purge_claimed_until");
 
       expectSuccessful(await runSurrealCli(`
         CREATE platform_operator:probe CONTENT {
@@ -294,7 +285,7 @@ describe("_system native quota schema against local SurrealDB", () => {
     "upgrades existing data, enforces authority invariants, denies database users, and reruns safely",
     async () => {
       const migrations = await readMigrations();
-      expect(migrations).toHaveLength(76);
+      expect(migrations).toHaveLength(79);
 
       // 001–003 历史夹具来自 3.x 创建的数据库。
       expectSuccessful(await runSurrealCli("ALTER DATABASE COMPATIBILITY 3;"));
