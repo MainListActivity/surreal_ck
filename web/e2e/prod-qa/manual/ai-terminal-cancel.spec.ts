@@ -71,7 +71,7 @@ function primitive(value: unknown): boolean {
 test.beforeEach(() => skipUnlessWrite());
 
 test("ai-terminal-cancel: QA 工作区制造 canceled 终态并核验告警投递", async ({ authedPage }, testInfo) => {
-  test.setTimeout(300_000);
+  test.setTimeout(360_000);
   const env = qaEnv();
   // GitHub repo/environment variables 对 qa-acceptance 不一定可见；端点本身是公开拓扑，
   // 仍经 assertTrustedSurrealUrl 固定校验，避免把 QA 票据发往调用方可控地址。
@@ -115,6 +115,20 @@ test("ai-terminal-cancel: QA 工作区制造 canceled 终态并核验告警投�
     if (!terminalFieldDefined || !deliveryFieldDefined) {
       throw new Error(`workflow_run 终态告警字段未落到 QA workspace（schema_version=${schemaVersion}），不能验证服务端告警认领/投递`);
     }
+
+    // 事件必须在 /api/chat 之前定义：workflow 从启动到建 fence 通常只有几秒，等拿到
+    // runId 再定义会稳定错过。QA 工作区专用；再用 owner_user 限定到本测试账号，避免碰同库其它 run。
+    const ownerRows = await db.query<[unknown]>("RETURN fn::current_user().id;");
+    const ownerRaw = ownerRows[0];
+    const ownerText = String(Array.isArray(ownerRaw) ? ownerRaw[0] : ownerRaw);
+    const ownerMatch = /^user:([A-Za-z0-9_-]{1,80})$/.exec(ownerText);
+    if (!ownerMatch) throw new Error("QA 当前用户 record id 形状异常，停止注入");
+    const ownerKey = ownerMatch[1];
+    await db.query("REMOVE EVENT qa_terminal_cancel_probe ON TABLE chat_write_fence;").catch(() => undefined);
+    await db.query(
+      `DEFINE EVENT qa_terminal_cancel_probe ON TABLE chat_write_fence
+       WHEN $event = "CREATE" AND $after.owner_user = type::record("user", "${ownerKey}") THEN (sleep(35s));`,
+    );
 
     // 选一个已有工作簿行作为「当前选中行」。显式 edit + analyzeRow 是生产支持的
     // write-confirm suspend 主路径；不依赖平台语料是否有命中，也不依赖分类器随机性
@@ -207,15 +221,9 @@ test("ai-terminal-cancel: QA 工作区制造 canceled 终态并核验告警投�
     runId = started.runId;
     console.log(`AI_TERMINAL_CANCEL_RUN workspace=${database} runId=${runId}`);
 
-    // 取消注入：只给本 run 的 fence CREATE 挂一个 35s async sleep event。
+    // 取消注入已在 /api/chat 前按 owner_user 预定义；这里只记录其挂载完成。
     // registerSuspendFence 是 workflow 内非 persist query；30s 调用者查询超时触发
     // diag.fail → run.cancel()，不烧 CPU、不碰其它 run。event 在 finally 中删除。
-    if (!/^[0-9a-fA-F-]{36}$/.test(runId)) throw new Error("runId 形状异常，停止注入");
-    await db.query("REMOVE EVENT qa_terminal_cancel_probe ON TABLE chat_write_fence;").catch(() => undefined);
-    await db.query(
-      `DEFINE EVENT qa_terminal_cancel_probe ON TABLE chat_write_fence
-       WHEN $event = "CREATE" AND $after.run_id = "${runId}" THEN (sleep(35s));`,
-    );
     console.log(`AI_TERMINAL_CANCEL_EVENT workspace=${database} runId=${runId}`);
 
     // 生产 LLM/tool 路径到达 write-confirm 可能需要两分钟；取消本身还要再等 30s 查询超时。
