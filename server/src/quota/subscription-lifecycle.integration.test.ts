@@ -1320,4 +1320,139 @@ describe("quota subscription lifecycle against local SurrealDB", () => {
     },
     30_000,
   );
+
+  localTest(
+    "清空 billing account 被拒：确定性 terminal_failed、错误码在案、既有订阅数据不变",
+    async () => {
+      const client = queryClient();
+      const store = new SurrealQuotaLifecycleStore(client);
+      const refresher: EntitlementRefreshPort = {
+        refreshWorkspace: async () => ({}),
+      };
+      const now = new DateTime("2026-11-01T00:00:00.000Z");
+      const coordinator = new QuotaLifecycleCoordinator(
+        store,
+        refresher,
+        "worker-clear-billing",
+        undefined,
+        {
+          clock: { now: () => now },
+          leaseDurationMs: 10_000,
+          retryMs: 5_000,
+        },
+      );
+      // 「之前」状态：工作区已有一条绑定 billing_account 的 active 订阅与 item。
+      await db!.query(`
+        CREATE workspace:clearba CONTENT {
+          db_name: "ws_clearba",
+          owner_subject: "operator:alice",
+          slug: "clearba",
+          name: "Clearba",
+          status: "active"
+        };
+        CREATE quota_subscription:clearba CONTENT {
+          billing_account: billing_account:acme,
+          source: "manual",
+          status: "active",
+          revision: 1,
+          correlation_id: "corr-fixture-clearba"
+        };
+        CREATE quota_subscription_item:clearba CONTENT {
+          subscription: quota_subscription:clearba,
+          workspace: workspace:clearba,
+          plan_revision: quota_plan_revision:plus_v1,
+          revision: 1,
+          status: "active",
+          effective_from: d"2026-08-01T00:00:00.000Z",
+          correlation_id: "corr-fixture-clearba"
+        };
+      `);
+      const before = {
+        subscription: rows(await db!.query(
+          "SELECT billing_account, status, revision FROM ONLY quota_subscription:clearba;",
+        ))[0],
+        item: rows(await db!.query(
+          "SELECT status, revision FROM ONLY quota_subscription_item:clearba;",
+        ))[0],
+      };
+
+      // 清空动作：ops console 在 billing account 输入留空时提交 billing_account: ""，
+      // 路由层视同未提供（不落 claim.billingAccount）。
+      const clearing: OperatorIntentSubmission = {
+        kind: "subscription_upsert",
+        actorSubject: "operator:alice",
+        actorCapability: "subscription.manage",
+        requestId: "terminal-clear-billing",
+        workspace: id("workspace:clearba"),
+        customerReason: "尝试清空计费账号绑定",
+        operatorReason: "清空 billing account 应被拒绝",
+        effectiveAt: now,
+        input: {
+          mode: "manual_assignment",
+          workspace: id("workspace:clearba"),
+          billing_account: "",
+          plan_revision: id("quota_plan_revision:plus_v1"),
+          source: "manual",
+          status: "active",
+        },
+        impactPreview: {},
+        correlationId: "corr-terminal-clear-billing",
+      };
+      const persisted = await store.persistOperatorIntent({
+        ...clearing,
+        requiredCapability: "subscription.manage",
+        inputDigest: operatorIntentDigest(clearing),
+        now,
+      });
+      expect(persisted.kind).toBe("accepted");
+
+      await expect(coordinator.processNextOperatorIntent()).resolves.toBe(
+        "failed",
+      );
+      const stateRow = rows(await db!.query(
+        `
+          SELECT state, attempt_count, next_attempt_at, last_error_code, last_error_details
+          FROM quota_operator_intent_state
+          WHERE intent = $intent;
+        `,
+        { intent: persisted.intent },
+      ))[0];
+      // 确定性业务拒绝：terminal_failed 一次终态、不重试，错误码在案。
+      expect(stateRow).toMatchObject({
+        state: "terminal_failed",
+        attempt_count: 1,
+      });
+      expect(stateRow?.next_attempt_at ?? null).toBeNull();
+      expect(stateRow?.last_error_code).toBe("operator_intent_invalid");
+      expect(stateRow?.last_error_details).toBeTruthy();
+      await expect(store.claimOperatorIntent({
+        workerId: "worker-clear-billing",
+        now: new DateTime("2026-11-01T00:01:00.000Z"),
+        leaseDurationMs: 10_000,
+      })).resolves.toBeUndefined();
+
+      // 拒绝后数据不变：既有订阅/条目原样，且没有产生任何新写。
+      const after = {
+        subscription: rows(await db!.query(
+          "SELECT billing_account, status, revision FROM ONLY quota_subscription:clearba;",
+        ))[0],
+        item: rows(await db!.query(
+          "SELECT status, revision FROM ONLY quota_subscription_item:clearba;",
+        ))[0],
+      };
+      expect(after).toEqual(before);
+      expect(jsonify(after.subscription?.billing_account)).toBe(
+        "billing_account:acme",
+      );
+      expect(rows(await db!.query(
+        "SELECT id FROM quota_subscription WHERE causation_id = $causation;",
+        { causation: persisted.intent.toString() },
+      ))).toEqual([]);
+      expect(rows(await db!.query(
+        "SELECT id FROM quota_subscription_item WHERE causation_id = $causation;",
+        { causation: persisted.intent.toString() },
+      ))).toEqual([]);
+    },
+    30_000,
+  );
 });

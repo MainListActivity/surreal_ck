@@ -138,11 +138,15 @@ test("续期 happy path：表格+会议跨真实到期", async ({ page, context 
   const draft = `未保存草稿_${t0}`;
   await editor.fill("");
   await editor.fill(draft);
-  const editorProbe = async (): Promise<boolean> => {
-    const ed = page.locator("revogr-data input, revogr-data textarea, revo-grid input, revo-grid textarea").first();
-    if ((await ed.count()) === 0) return false;
-    return (await ed.inputValue().catch(() => "")) === draft;
-  };
+  await editor.evaluate((el) => {
+    (window as unknown as { __renewalEditorNode?: Element }).__renewalEditorNode = el;
+  });
+  const editorProbe = async (): Promise<boolean> => await page.evaluate((expected) => {
+    const ed = document.querySelector("revogr-data input, revogr-data textarea, revo-grid input, revo-grid textarea");
+    if (!(ed instanceof HTMLInputElement) && !(ed instanceof HTMLTextAreaElement)) return false;
+    return (window as unknown as { __renewalEditorNode?: Element }).__renewalEditorNode === ed && ed.value === expected;
+  }, draft);
+  expect(await editorProbe(), "进入浸泡前必须钉住真实编辑器 DOM 节点").toBe(true);
   await shot(page, testInfo, "01-grid-unsaved-draft.png");
 
   // ---------- 浸泡：跨过真实到期；授权窗口模式则加速触发同一真实续期链 ----------
@@ -206,8 +210,7 @@ test("续期 happy path：表格+会议跨真实到期", async ({ page, context 
   samples.push(finalRec);
   await shot(page, testInfo, "06-final-state.png");
   flushEvidence(EVIDENCE_DIR, "soak", state, samples);
-  // 编辑器活到到期点不是目标本身；目标是用户未输入完的文本不丢。长时间浸泡中
-  // 编辑器可能因重渲染/会话恢复退出，但产品会把草稿放入恢复条。两者都算内容保留。
+  // 恢复条只作为诊断证据记录；验收严格要求同一个编辑器 DOM 节点存活。
   const draftRecoveryVisible = await page.locator(".draft-restore-item .draft-text").filter({ hasText: draft }).count() > 0;
 
   const topNavsAfterLogin = state.navEvents.filter((e) => Date.parse(e.t) >= t0 - 1000).map((e) => e.url);
@@ -231,7 +234,6 @@ test("续期 happy path：表格+会议跨真实到期", async ({ page, context 
     renewScope200: state.renewEvents.filter((e) => e.kind === "renew_scope_status" && e.status === 200).length,
     mainWsCloseCount: state.mainWsCloseCount,
     finalEditorIntact: finalRec.editorIntact,
-    finalDraftPreserved: finalRec.editorIntact === true || draftRecoveryVisible,
     draftRecoveryVisible,
     fullPageJumpCount: fullPageJump.length,
     framesPerMinuteTail: state.framesReceivedPerMinute.slice(-10),
@@ -245,7 +247,7 @@ test("续期 happy path：表格+会议跨真实到期", async ({ page, context 
   expect(evidence.renewScope200, "候选票必须经 /api/session/renew-scope 按当前工作区重签成功（200）").toBeGreaterThanOrEqual(1);
   expect(evidence.fullPageJumpCount, `整页不应跳转登录/IdP，实际跳转：${JSON.stringify(fullPageJump)}`).toBe(0);
   expect(evidence.mainWsCloseCount, "主数据 WSS 在全程（含续期边界）不应断连").toBe(0);
-  expect(evidence.finalDraftPreserved, "未保存草稿在跨到期后应原样保留（编辑器内或恢复条）").toBe(true);
+  expect(evidence.finalEditorIntact, "续期不得销毁正在编辑的 DOM 节点；恢复条只能兜底不能算通过").toBe(true);
   expect(
     state.framesReceivedPerMinute.slice(-5).some((n) => n > 0),
     "到期后 WSS 应仍有帧流动（连接活跃）",

@@ -1,0 +1,11 @@
+[Unit]
+Description=Cloudflare free-tier usage check every 15 minutes
+
+[Timer]
+OnCalendar=*-*-* *:0/15:00 UTC
+AccuracySec=1min
+Persistent=true
+Unit=sck-cf-usage-alert.service
+
+[Install]
+WantedBy=timers.target

@@ -17,6 +17,12 @@ function isSafeCache(file: string, step: Step): boolean {
   const action = (step.uses ?? "").split("@")[0].toLowerCase();
   const config = step.with ?? {};
   if (/^actions\/cache(?:\/|$)/.test(action)) {
+    // PD/TiKV 固定版本二进制：key 钉版本，restore 后 sha256sum 校验解压二进制，
+    // 缓存仅是传输优化，内容正确性不依赖缓存本身；无 restore-keys 兜底，miss 即回源下载。
+    if (file.endsWith("/quality-gate.yml") && action === "actions/cache"
+      && config.path === "/tmp/pd-server\n/tmp/tikv-server\n"
+      && config.key === "pd-tikv-v8.5.0-linux-amd64-v1"
+      && config["restore-keys"] === undefined) return true;
     return file.endsWith("/production-public-surface-probe.yml")
       && ["actions/cache/restore", "actions/cache/save"].includes(action)
       && config.path === snapshot && config.key === "production-external-probe-gates-v2-${{ github.run_id }}-${{ github.run_attempt }}"

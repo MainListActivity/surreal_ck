@@ -120,6 +120,22 @@ describe("loadWorkbook — 直连读 sheet 列表 + 首个 sheet 的行", () => 
     expect(rec.live).not.toBeNull();
   });
 
+  test("后台刷新不再把 loading 翻成 true（不卸载已挂载编辑器树）", async () => {
+    const { store, snapshots } = setup({
+      rows: [{ id: "ent_items:a", name: "张三", amount: 100, created_at: "x" }],
+    });
+    await store.loadWorkbook("workbook:wb1");
+    snapshots.length = 0;
+
+    const pending = store.reloadRows();
+
+    expect(snapshots.length).toBeGreaterThan(0);
+    expect(snapshots.every((snapshot) => snapshot.loading === false)).toBe(true);
+    await pending;
+    expect(store.loading).toBe(false);
+    expect(snapshots.every((snapshot) => snapshot.loading === false)).toBe(true);
+  });
+
   test("没有 sheet：error 提示且 rows 空", async () => {
     const { store } = setup({ sheets: [] });
     await store.loadWorkbook("workbook:empty");
