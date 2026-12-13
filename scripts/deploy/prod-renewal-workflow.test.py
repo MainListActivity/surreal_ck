@@ -55,6 +55,9 @@ class ProdRenewalWorkflowTest(unittest.TestCase):
         self.assertIn('clearCookies({ domain: "auth.maplayer.top" })', FAILURE_SPEC)
         self.assertIn('clearCookies({ domain: "auth.maplayer.top" })', NEGATIVE_SPEC)
         self.assertIn('"**/auth.maplayer.top/**"', FAILURE_SPEC)
+        self.assertIn("playwrightRequest.newContext()", FAILURE_SPEC)
+        self.assertIn("maxRedirects: 0", FAILURE_SPEC)
+        self.assertIn('next.pathname.startsWith("/silent-callback")', FAILURE_SPEC)
         self.assertIn('page.url().includes("auth.maplayer.top/login")', FAILURE_SPEC)
         self.assertIn('page.url().includes("auth.maplayer.top/login")', NEGATIVE_SPEC)
 
