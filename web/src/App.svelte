@@ -22,10 +22,10 @@
   import { editorStore } from "./lib/editor-store.svelte";
   import { editorUi } from "./features/editor/lib/editor-ui.svelte";
   import { dashboardStore } from "./features/dashboard/lib/dashboard-store.svelte";
+  import { startIdleRefresh } from "./lib/idle-refresh";
   import { billingCatalog } from "./lib/i18n/billing";
 
   let { initialWorkspaces }: { initialWorkspaces?: InitialWorkspaces } = $props();
-  const REFRESH_INTERVAL_MS = 60_000;
 
   function initialRoute(): Route {
     if (typeof window === "undefined") return { kind: "home" };
@@ -193,13 +193,14 @@
       syncRoute();
       void ensureWorkspace();
     };
-    const refreshTimer = window.setInterval(() => {
-      void refreshSession();
-    }, REFRESH_INTERVAL_MS);
+    const stopRefresh = startIdleRefresh("session", async () => {
+      await refreshSession();
+      return "ok";
+    });
     window.addEventListener("popstate", handlePopState);
 
     return () => {
-      window.clearInterval(refreshTimer);
+      stopRefresh();
       window.removeEventListener("popstate", handlePopState);
     };
   });

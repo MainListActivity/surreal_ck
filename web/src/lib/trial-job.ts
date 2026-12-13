@@ -1,6 +1,7 @@
+import { waitUntilVisible } from "./idle-refresh";
 import type { TrialJobAccepted, TrialJobProgress, TrialJobResult, TrialJobStatus } from "@surreal-ck/shared/pro-trial-job";
 
-const retryPolicy = { initialDelayMs: 3_000, maxDelayMs: 15_000, timeoutMs: 12 * 60_000 };
+const retryPolicy = { initialDelayMs: 3_000, maxDelayMs: 30_000, timeoutMs: 12 * 60_000 };
 
 type Failure = { kind: "error"; status: number; code: string; detail?: string };
 type Outcome = Failure | { kind: "success"; result: TrialJobResult } | { kind: "timeout" };
@@ -55,6 +56,7 @@ export async function followTrialJob(options: {
       options.progress("queued");
     }
     for (;;) {
+      await waitUntilVisible(signal);
       signal.throwIfAborted();
       const response = await options.get(id, signal);
       signal.throwIfAborted();

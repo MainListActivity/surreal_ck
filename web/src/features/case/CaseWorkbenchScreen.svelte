@@ -114,12 +114,12 @@
   onMount(() => {
     readLocation();
     const onpop = () => readLocation();
-    const onfocus = () => reloadTick++;
+    const onVisible = () => { if (document.visibilityState === "visible") reloadTick++; };
     window.addEventListener("popstate", onpop);
-    window.addEventListener("focus", onfocus);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       window.removeEventListener("popstate", onpop);
-      window.removeEventListener("focus", onfocus);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   });
 
@@ -137,6 +137,7 @@
       },
       () => { if (!request.signal.aborted) detailsError = true; },
     );
+    if (document.visibilityState === "hidden") return () => request.abort();
     void createCreditorAnnouncementsApi(slug).progress(request.signal).then(
       (value) => {
         if (request.signal.aborted) return;
