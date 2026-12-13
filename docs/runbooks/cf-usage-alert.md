@@ -27,6 +27,11 @@ install -m 0644 scripts/deploy/cf-usage-alert/sck-cf-usage-alert.timer /etc/syst
 
 # 3. 创建凭据目录与 env 文件（root-only，systemd 经 LoadCredential 注入）
 install -d -m 0700 /etc/surreal-ck-cf-usage-alert
+# 两个 env 文件必须存在——systemd 的 LoadCredential 在文件缺失时
+# 直接以 status=243/CREDENTIALS 失败，走不到脚本。token 未就绪时
+# 先放空文件占位，脚本会以「未配置，跳过」正常退出。
+install -m 0400 /dev/null /etc/surreal-ck-cf-usage-alert/cf-usage-alert.env
+install -m 0400 /dev/null /etc/surreal-ck-cf-usage-alert/ops-alert.env
 ```
 
 `/etc/surreal-ck-cf-usage-alert/cf-usage-alert.env`（`chmod 0400 root:root`）：
@@ -64,8 +69,9 @@ systemctl start sck-cf-usage-alert.service
 journalctl -u sck-cf-usage-alert.service -n 30
 ```
 
-注意：env 文件缺失或缺 token/account id 时脚本以退出码 0 静默跳过（journal 里有说明），
-方便先装 timer 后配 token。
+注意：env 文件必须存在（可为空）——文件缺失时 LoadCredential 在启动脚本前
+就失败（status=243/CREDENTIALS）。文件存在但缺 token/account id 时脚本
+以退出码 0 静默跳过（journal 里有说明），方便先装 timer 后配 token。
 
 ## Cloudflare token 的创建
 
