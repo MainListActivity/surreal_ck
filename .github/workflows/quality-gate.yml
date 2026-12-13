@@ -132,17 +132,31 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: scripts/ci/extract-production-fork.sh /tmp/surreal-fork
 
+      - name: Cache pinned PD/TiKV binaries
+        id: tikv-bin-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            /tmp/pd-server
+            /tmp/tikv-server
+          key: pd-tikv-v8.5.0-linux-amd64-v1
+
       - name: Install pinned PD and TiKV binaries
         # 在途写边界实证的生产证据等级要求 TiKV 后端（生产为 TiKV，rocksdb 不算数）。
         # 单节点 PD+TiKV 由测试自举；二进制 sha256 固定校验防供应链替换。
         run: |
           set -euo pipefail
-          curl -sfL -o /tmp/pd.tgz "https://tiup-mirrors.pingcap.com/pd-v8.5.0-linux-amd64.tar.gz"
-          echo "40069970172f0aa14e655a2d5af09aae79c0688fedc47abdae84d7fd9ec34903  /tmp/pd.tgz" | sha256sum -c -
-          tar -xzf /tmp/pd.tgz -C /tmp pd-server
-          curl -sfL -o /tmp/tikv.tgz "https://tiup-mirrors.pingcap.com/tikv-v8.5.0-linux-amd64.tar.gz"
-          echo "bc1266b5a5a82dea39c75f93f84b2d5118b73ad5a82a3f43a370e9f4264257eb  /tmp/tikv.tgz" | sha256sum -c -
-          tar -xzf /tmp/tikv.tgz -C /tmp tikv-server
+          if [ "${{ steps.tikv-bin-cache.outputs.cache-hit }}" != "true" ]; then
+            curl -sfL -o /tmp/pd.tgz "https://tiup-mirrors.pingcap.com/pd-v8.5.0-linux-amd64.tar.gz"
+            echo "40069970172f0aa14e655a2d5af09aae79c0688fedc47abdae84d7fd9ec34903  /tmp/pd.tgz" | sha256sum -c -
+            tar -xzf /tmp/pd.tgz -C /tmp pd-server
+            curl -sfL -o /tmp/tikv.tgz "https://tiup-mirrors.pingcap.com/tikv-v8.5.0-linux-amd64.tar.gz"
+            echo "bc1266b5a5a82dea39c75f93f84b2d5118b73ad5a82a3f43a370e9f4264257eb  /tmp/tikv.tgz" | sha256sum -c -
+            tar -xzf /tmp/tikv.tgz -C /tmp tikv-server
+          fi
+          # 缓存命中同样校验解压二进制 sha256——缓存投毒与供应链替换同一威胁模型
+          echo "6cfbad02195273ff9953c170c2a476e49cde958f37712a6c38b012d9749a9aac  /tmp/pd-server" | sha256sum -c -
+          echo "8db87da89a54baf8034e7dbbaca6dc0fca9ed1f2a3041e03eaabff402bebd38b  /tmp/tikv-server" | sha256sum -c -
           /tmp/pd-server --version | sed -n '1p'
           /tmp/tikv-server --version | sed -n '1p'
 
@@ -521,6 +535,15 @@ jobs:
           node-version: "22"
           package-manager-cache: false
 
+      - name: Cache pinned PD/TiKV binaries
+        id: tikv-bin-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            /tmp/pd-server
+            /tmp/tikv-server
+          key: pd-tikv-v8.5.0-linux-amd64-v1
+
       - name: TiKV+drain 开通与 WSS 到期回归（排水配置与生产一致）
         env:
           GH_TOKEN: ${{ github.token }}
@@ -532,12 +555,17 @@ jobs:
         run: |
           set -euo pipefail
           scripts/ci/extract-production-fork.sh /tmp/surreal-fork-tikv
-          curl -sfL -o /tmp/pd.tgz "https://tiup-mirrors.pingcap.com/pd-v8.5.0-linux-amd64.tar.gz"
-          echo "40069970172f0aa14e655a2d5af09aae79c0688fedc47abdae84d7fd9ec34903  /tmp/pd.tgz" | sha256sum -c -
-          tar -xzf /tmp/pd.tgz -C /tmp pd-server
-          curl -sfL -o /tmp/tikv.tgz "https://tiup-mirrors.pingcap.com/tikv-v8.5.0-linux-amd64.tar.gz"
-          echo "bc1266b5a5a82dea39c75f93f84b2d5118b73ad5a82a3f43a370e9f4264257eb  /tmp/tikv.tgz" | sha256sum -c -
-          tar -xzf /tmp/tikv.tgz -C /tmp tikv-server
+          if [ "${{ steps.tikv-bin-cache.outputs.cache-hit }}" != "true" ]; then
+            curl -sfL -o /tmp/pd.tgz "https://tiup-mirrors.pingcap.com/pd-v8.5.0-linux-amd64.tar.gz"
+            echo "40069970172f0aa14e655a2d5af09aae79c0688fedc47abdae84d7fd9ec34903  /tmp/pd.tgz" | sha256sum -c -
+            tar -xzf /tmp/pd.tgz -C /tmp pd-server
+            curl -sfL -o /tmp/tikv.tgz "https://tiup-mirrors.pingcap.com/tikv-v8.5.0-linux-amd64.tar.gz"
+            echo "bc1266b5a5a82dea39c75f93f84b2d5118b73ad5a82a3f43a370e9f4264257eb  /tmp/tikv.tgz" | sha256sum -c -
+            tar -xzf /tmp/tikv.tgz -C /tmp tikv-server
+          fi
+          # 缓存命中同样校验解压二进制 sha256——缓存投毒与供应链替换同一威胁模型
+          echo "6cfbad02195273ff9953c170c2a476e49cde958f37712a6c38b012d9749a9aac  /tmp/pd-server" | sha256sum -c -
+          echo "8db87da89a54baf8034e7dbbaca6dc0fca9ed1f2a3041e03eaabff402bebd38b  /tmp/tikv-server" | sha256sum -c -
           chmod +x scripts/ci/tikv-drain-fixture.sh
           export PD_BINARY=/tmp/pd-server TIKV_BINARY=/tmp/tikv-server FORK_BINARY=/tmp/surreal-fork-tikv
           cd server
