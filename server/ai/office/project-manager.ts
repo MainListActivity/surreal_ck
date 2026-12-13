@@ -34,8 +34,8 @@ import { delegateToAnalyst, handleAnalystDdlResult, handleAnalystTask, type Anal
  *   runtime——新任务事件走 adapter 的同一条投递路径。
  * - "office-task"：任务指派/状态变化。PM 承接自己名下的任务：置 in_progress、
  *   发可见进度消息、（可选）执行 brief.delegate_to 委派或 brief.attempt_ddl
- *   结构变更尝试——领域/数据库边界拒绝时写诊断消息而不是吞错——然后向
- *   primary contact 交付持久报告并置 done。
+ *   边界诊断（固定探针语句，不执行调用者文本）——领域/数据库边界拒绝时
+ *   写诊断消息而不是吞错——然后向 primary contact 交付持久报告并置 done。
  *
  * tracer 阶段 PM 不消耗模型额度：承接/执行/报告是确定性的。模型驱动的目标
  * 拆解留给后续版本；MeteredModel 闸门已在 handler ctx 里就位。
@@ -45,6 +45,14 @@ export const OFFICE_BOOTSTRAP_REASON = "office-bootstrap";
 export const OFFICE_TASK_REASON = "office-task";
 /** 人类请求终态回流：收件人答复/拒绝/取消落库后，adapter 以此 reason 唤醒请求员工。 */
 export const OFFICE_REQUEST_REASON = "office-request-resolved";
+
+/**
+ * DDL 边界诊断的固定探针语句。brief.attempt_ddl 只作开关：诊断价值在于
+ * 「员工会话执行 DDL 必被引擎拒」这一事实，与具体语句无关；执行固定语句
+ * 使调用者无法经 brief 注入任意文本——即便员工 access 边界未来被误改，
+ * 该路径也放不出任何调用者选择的动作。
+ */
+export const OFFICE_DDL_BOUNDARY_PROBE = "DEFINE TABLE office_ddl_boundary_probe SCHEMAFULL";
 
 /** 初始任务的幂等投递键：同一任务无论经哪条路径投递都撞同一键。 */
 export function officeTaskTriggerKey(taskId: string): string {
@@ -64,7 +72,7 @@ type OfficeTaskBrief = {
   /** 委派指令：把本任务拆出的子任务派给指定员工/成员。 */
   delegate_to?: string;
   delegate_goal?: string;
-  /** DDL 尝试指令（诊断边界用）：PM 拿自己会话直接执行这条语句，必被拒。 */
+  /** DDL 边界诊断开关：存在即让 PM 用自己的会话执行固定探针语句（OFFICE_DDL_BOUNDARY_PROBE，必被拒）；字段内容不被执行。 */
   attempt_ddl?: string;
   /** 人类请求指令：先向收件人发结构化问题并把任务挂 blocked，终态回流后继续。 */
   ask_human?: { prompt?: unknown; to?: unknown; question_type?: unknown; options?: unknown };
@@ -239,8 +247,8 @@ async function handleOfficeTask(ctx: TriggerHandlerContext, provision?: AnalystP
   if (brief.attempt_ddl) {
     const outcome = await ctx.effects.runEffect("ddl-attempt", async () => {
       try {
-        await ctx.session.query(brief.attempt_ddl!);
-        return { executed: true };
+        await ctx.session.query(OFFICE_DDL_BOUNDARY_PROBE);
+        return { executed: true, statement: OFFICE_DDL_BOUNDARY_PROBE };
       } catch (cause) {
         const detail = cause instanceof Error ? cause.message : String(cause);
         await recordRejection(ctx.session, {
@@ -249,7 +257,7 @@ async function handleOfficeTask(ctx: TriggerHandlerContext, provision?: AnalystP
           detail,
           to: meta.primaryContact,
         });
-        return { rejected: detail };
+        return { rejected: detail, statement: OFFICE_DDL_BOUNDARY_PROBE };
       }
     });
     if ("rejected" in outcome) rejections.push(`ddl:${outcome.rejected}`);
