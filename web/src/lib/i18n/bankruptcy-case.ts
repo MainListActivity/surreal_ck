@@ -1,7 +1,5 @@
+import { bankruptcyCaseEn } from "./bankruptcy-case.en";
 import { messageScope } from "./locale";
-import { bankruptcyCaseZh } from "./bankruptcy-case.zh";
+import { bankruptcyCaseZh, type BankruptcyCaseMessages } from "./bankruptcy-case.zh";
 
-export const bankruptcyCaseCatalog = messageScope(
-  bankruptcyCaseZh,
-  () => import("./bankruptcy-case.en").then(({ bankruptcyCaseEn }) => bankruptcyCaseEn),
-);
+export const bankruptcyCaseCatalog = messageScope<BankruptcyCaseMessages>(bankruptcyCaseZh, bankruptcyCaseEn);
