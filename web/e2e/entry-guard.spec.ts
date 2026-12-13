@@ -101,6 +101,11 @@ test("已登录冷启动在 App 分包返回前读取工作区，挂载后不重
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
   let lists = 0;
+  const screens: string[] = [];
+  page.on("request", (request) => {
+    const match = /\/assets\/(WorkspaceScreen|EditorScreen)-[\w-]+\.js$/.exec(request.url());
+    if (match) screens.push(match[1]!);
+  });
   await page.route("**/assets/App-*.js", async (route) => {
     await gate;
     await route.continue();
@@ -112,6 +117,7 @@ test("已登录冷启动在 App 分包返回前读取工作区，挂载后不重
   try {
     await page.goto("/w/alpha", { waitUntil: "commit" });
     await expect.poll(() => lists).toBe(1);
+    await expect.poll(() => screens).toEqual(["WorkspaceScreen"]);
   } finally {
     release();
   }
@@ -132,10 +138,10 @@ test("工作区依赖在入口执行和样式表返回前预载，登录页不�
   const hints = page.locator('link[rel="modulepreload"]');
   try {
     await page.goto("/w/alpha/wb/test", { waitUntil: "commit" });
-    for (const chunk of ["auth", "route", "api", "App"]) {
+    for (const chunk of ["auth", "route", "api", "App", "EditorScreen"]) {
       await expect(hints.and(page.locator(`[href^="/assets/${chunk}-"]`))).toHaveCount(1);
     }
-    await expect(hints.and(page.locator('[href*="EditorScreen-"], [href*="WorkspaceScreen-"]'))).toHaveCount(0);
+    await expect(hints.and(page.locator('[href*="WorkspaceScreen-"]'))).toHaveCount(0);
     await page.goto(path, { waitUntil: "commit" });
     await expect(page.locator("#boot")).toHaveCount(1);
     await expect(hints.and(page.locator('[href^="/assets/api-"]'))).toHaveCount(0);
