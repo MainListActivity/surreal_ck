@@ -58,7 +58,9 @@ class ProdRenewalWorkflowTest(unittest.TestCase):
         self.assertIn("playwrightRequest.newContext()", FAILURE_SPEC)
         self.assertIn("maxRedirects: 0", FAILURE_SPEC)
         self.assertIn('next.pathname.startsWith("/silent-callback")', FAILURE_SPEC)
-        self.assertIn('page.url().includes("auth.maplayer.top/login")', FAILURE_SPEC)
+        self.assertIn("state.navEvents.some", FAILURE_SPEC)
+        self.assertIn("postFailureToken200", FAILURE_SPEC)
+        self.assertIn('toContain("auth.maplayer.top/login")', FAILURE_SPEC)
         self.assertIn('page.url().includes("auth.maplayer.top/login")', NEGATIVE_SPEC)
 
 
