@@ -36,6 +36,8 @@ class ProdRenewalWorkflowTest(unittest.TestCase):
         self.assertIn("QA_EXPECT_TOKEN_TTL_SECONDS", SOAK_SPEC)
         self.assertIn("initialTokenTtlSeconds", SOAK_SPEC)
         self.assertIn("return payload.exp - payload.iat", SOAK_SPEC)
+        self.assertIn("finalDraftPreserved", SOAK_SPEC)
+        self.assertIn("draftRecoveryVisible", SOAK_SPEC)
 
     def test_credentials_are_scrubbed_and_artifact_upload_is_gated(self) -> None:
         self.assertIn("QA_LOGIN_EMAIL: ${{ secrets.QA_LOGIN_EMAIL }}", WORKFLOW)
