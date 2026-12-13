@@ -32,6 +32,8 @@ export type MeetingRoomState = {
   host: string; expires: number; ended: boolean; version: number; locked: boolean;
   invite: { digest: string; code: string | null; expires: number } | null;
   members: Participant[]; invitees: string[]; guests: Record<string, Guest>; signals: Record<string, Signal>;
+  // 显式 leave 的成员墓碑：区分主动离开与租约清扫，墓碑内成员心跳不触发自愈复苏。
+  departed?: string[];
 };
 export interface MeetingStore {
   read(database: string, id: string): Promise<{ revision: number; state: MeetingRoomState } | null>;
@@ -410,7 +412,18 @@ export class MeetingV2 {
       if (state.expires <= now || state.ended) throw expired();
       const pruned = prune(state, now);
       const host = state.host === member;
-      const current = state.members.find((p) => p.member === member);
+      let current = state.members.find((p) => p.member === member);
+      if (!current && (op === "snapshot" || op === "renew") && (host || state.invitees.includes(member))
+        && !(state.departed ?? []).includes(member)) {
+        // 租约清扫后的自愈复苏：到达的心跳即是存活证据，授权口径与 join 一致。
+        // 房间满则不复原；显式 leave 进 departed 墓碑的不复原（与清扫摘除区分），重进须走 join。
+        // join_id 原样保留——peer 边按 join_id 键控，复苏后各端按花名册差异重建。
+        if (state.members.length >= maxMesh) throw full();
+        if (!state.media || state.media.topology === "mesh") state.meshUnconfirmedExit = true;
+        current = { member, join_id: join, lease: meshLease(state, now) };
+        state.members = [...state.members, current];
+        state.version++;
+      }
       if (op === "join") {
         if (!host && !state.invitees.includes(member)) throw denied();
         if (state.members.some((p) => p.member !== member && p.join_id === join)) throw conflict();
@@ -418,6 +431,7 @@ export class MeetingV2 {
         if (current && current.join_id !== join && (!state.media || state.media.topology === "mesh")) state.meshUnconfirmedExit = true;
         const local = { member, join_id: join, lease: meshLease(state, now) };
         state.members = [...state.members.filter((p) => p.member !== member), local];
+        if (state.departed) state.departed = state.departed.filter((p) => p !== member);
         state.version++;
         return { value: this.#snapshot(scope, state, local, now, false), write: true };
       }
@@ -428,6 +442,7 @@ export class MeetingV2 {
       }
       if (op === "leave") {
         state.members = state.members.filter((p) => p !== current);
+        state.departed = [...new Set([...(state.departed ?? []), member])].slice(-maxRequests);
         state.version++;
         return { value: null, write: true };
       }
@@ -551,7 +566,7 @@ export class MeetingV2 {
       if (guest.status !== "admitted") throw denied();
       const pruned = prune(state, now);
       const member = `guest:${session.digest}`;
-      const current = state.members.find((p) => p.member === member);
+      let current = state.members.find((p) => p.member === member);
       if (op === "connect") {
         if (current && (!state.media || state.media.topology === "mesh")) state.meshUnconfirmedExit = true;
         if (!current && state.members.length >= maxMesh) throw full();
@@ -562,7 +577,19 @@ export class MeetingV2 {
         state.version++;
         return { value: { connection, snapshot: await this.#snapshot(session, state, local, now, true) }, write: true };
       }
-      if (!current || !guest.connection || !equal(guest.connection, this.digest("connection", text(command.connection)))) throw revoked();
+      if (!guest.connection || !equal(guest.connection, this.digest("connection", text(command.connection)))) throw revoked();
+      if (!current && (op === "snapshot" || op === "renew")) {
+        // 与成员路径同一自愈复苏：连接凭证即授权，撤销在上文已先判。
+        // join_id 必须沿用客户端心跳原值——客户端按它核对名册自我存在。
+        const join = text(command.join_id);
+        if (!hex.test(join)) throw revoked();
+        if (state.members.length >= maxMesh) throw full();
+        if (!state.media || state.media.topology === "mesh") state.meshUnconfirmedExit = true;
+        current = { member, join_id: join, name: guest.name, lease: meshLease(state, now, guest) };
+        state.members = [...state.members, current];
+        state.version++;
+      }
+      if (!current) throw revoked();
       if (op === "snapshot" || op === "renew") {
         current.lease = meshLease(state, now, guest);
         return { value: this.#snapshot(session, state, current, now, true), write: true };

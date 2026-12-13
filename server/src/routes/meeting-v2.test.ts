@@ -284,6 +284,44 @@ test("访客 mesh 租约容忍慢网：心跳空窗 30 秒不清扫，越过 45 
   expect((await f.guest("snapshot", { connection }, cookie)).status).toBe(401);
 });
 
+test("成员与访客在租约清扫后由心跳自愈复苏，撤销与满房不复原", async () => {
+  let offset = 0;
+  const f = fixture(new MemoryMeetingStore(), () => Date.now() + offset);
+  const { cookie, connection, snapshot } = await admitted(f);
+  const guestJoin = snapshot.local_join;
+  const membersOf = async () => {
+    const res = await f.member("snapshot", {});
+    return ((await res.json()) as { members: { member: string; join_id: string }[] }).members;
+  };
+  // 成员受邀第二位：recipient join 后停止心跳，越过 45 秒租约被清扫，下一次心跳自愈复苏。
+  const recipientJoin = "3".repeat(64);
+  expect((await f.member("invite_members", { recipients: ["recipient"] })).status).toBe(200);
+  expect((await f.member("join", { code: "V2" + room.toUpperCase(), join_id: recipientJoin }, "recipient")).status).toBe(200);
+  offset += 46_000;
+  // 主持人自己的心跳刷新租约并触发清扫：recipient 已不在名册。
+  expect((await membersOf()).some((m) => m.join_id === recipientJoin)).toBe(false);
+  // recipient 的迟到心跳：200 且复苏回名册（join_id 原样保留）。
+  const revived = await f.member("snapshot", { join_id: recipientJoin }, "recipient");
+  expect(revived.status).toBe(200);
+  expect((await membersOf()).some((m) => m.join_id === recipientJoin)).toBe(true);
+  // 显式 leave 进墓碑：离开后的心跳不再复苏（403），重新 join 可以清墓碑回来。
+  expect((await f.member("leave", { join_id: recipientJoin }, "recipient")).status).toBe(200);
+  expect((await f.member("snapshot", { join_id: recipientJoin }, "recipient")).status).toBe(403);
+  expect((await f.member("join", { code: "V2" + room.toUpperCase(), join_id: recipientJoin }, "recipient")).status).toBe(200);
+  // 访客同样：越过 45 秒无心跳被清扫后，带原 join_id 的心跳复苏。
+  offset += 46_000;
+  expect((await membersOf()).some((m) => m.member.startsWith("guest:"))).toBe(false);
+  const flat = await f.guest("snapshot", { connection }, cookie);
+  expect(flat.status).toBe(401);
+  const healed = await f.guest("snapshot", { connection, join_id: guestJoin }, cookie);
+  expect(healed.status).toBe(200);
+  expect((await membersOf()).some((m) => m.member.startsWith("guest:") && m.join_id === guestJoin)).toBe(true);
+  // 撤销后不复原：host 撤销访客，心跳仍然 401。
+  const list = await (await f.host("status")).json() as { guests: { id: string }[] };
+  expect((await f.host("remove", { id: list.guests[0].id })).status).toBe(200);
+  expect((await f.guest("snapshot", { connection, join_id: guestJoin }, cookie)).status).toBe(401);
+});
+
 test("错误响应一致、锁房阻止新访客、同链接 5 次失败后限流", async () => {
   let now = Date.now();
   const f = fixture(new MemoryMeetingStore(), () => now);
