@@ -46,7 +46,10 @@ def graphql_response(script_counts, kv_reads=0, kv_writes=0, kv_dataset="kvOpera
             ]
             data = {"viewer": {"accounts": [{"workersInvocationsAdaptive": rows}]}}
         elif kv_dataset in query:
-            rows = [{"sum": {"reads": kv_reads, "writes": kv_writes}}]
+            rows = [
+                {"count": kv_writes, "dimensions": {"actionType": "write"}},
+                {"count": kv_reads, "dimensions": {"actionType": "read"}},
+            ]
             data = {"viewer": {"accounts": [{kv_dataset: rows}]}}
         else:
             return io.BytesIO(json.dumps({"errors": [{"message": "unknown query"}]}).encode())
