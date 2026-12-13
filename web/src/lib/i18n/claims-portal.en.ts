@@ -117,7 +117,7 @@ export const claimsPortalEn = {
   administratorRequest: "Administrator request",
   myReply: "My reply",
   supplementDue: "Supplement deadline:",
-  linkedAttachments: "Linked attachments:",
+  linkedAttachments: "Linked attachments: ",
   chooseRequest: "Supplement request to reply to",
   reply: "Reply to supplement request",
   replyAttachmentType: "Supplement attachment category",
