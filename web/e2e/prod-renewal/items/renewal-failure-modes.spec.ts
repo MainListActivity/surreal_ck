@@ -3,12 +3,12 @@
 //
 // A. IdP 会话失效：登录后清掉 o.maplayer.top 的会话 cookie → 续期 authorize 拿不到
 //    会话 → login_required 回弹 → 应用保全后跳转。截图证明提示与跳转形态。
-// B. 第三方 cookie 被拦：路由拦截静默 iframe 对 o.maplayer.top 的请求、剥掉 Cookie 头
+// B. 第三方 cookie 被拦：静默 iframe 对 IdP 的授权请求改经无 cookie 通道发出
 //   （模拟浏览器分区/拦截第三方 cookie 的效应）→ 同上失败路径。截图证明不卡死、不循环。
 //
 // QA_ACCEL_SECONDS：把到期点改写到登录后 N 秒（默认 120——下一个 60s refresh
 // 周期即进到期前 5 分钟续期窗口；失败路径本身完全真实）。
-import { expect, test } from "@playwright/test";
+import { expect, request as playwrightRequest, test } from "@playwright/test";
 import { loginWithPassword } from "../../prod-qa/helpers/auth";
 import { hasLoginCredentials, qaEnv } from "../../prod-qa/helpers/env";
 import { gotoConfiguredWorkspace } from "../../prod-qa/helpers/workspace";
@@ -58,14 +58,37 @@ for (const mode of ["idp_session_lost", "third_party_cookie_blocked"] as const) 
       console.log(`[mode] 已清除 IdP 会话 cookie（涉及域条目 ${idpCookies.length}）`);
     } else {
       // 剥掉 iframe 对 IdP 请求的 Cookie 头——模拟第三方 cookie 被浏览器拦截/分区。
-      // 只剥 iframe document 请求（resourceType 无法直接读，用 url+authorize 识别），不动顶层导航。
+      // route.continue/route.fetch 直改 headers 都会被浏览器 cookie jar 重新补上；
+      // 因此用无 cookie 的 APIRequestContext 逐跳请求真实 IdP，确认 auth 的最终
+      // 302 目标后，让浏览器直接落到该静默回调。IdP 侧看到的是真实无 Cookie 请求，
+      // 应用侧仍走真实 callback/postMessage/跳转链。
+      const appOrigin = new URL(env.baseUrl).origin;
+      const cookieless = await playwrightRequest.newContext();
+      const idpOrigins = new Set(["https://o.maplayer.top", "https://auth.maplayer.top"]);
       const stripSilentCookie = async (route: import("@playwright/test").Route): Promise<void> => {
         const req = route.request();
-        const headers = { ...req.headers() };
-        if (req.url().includes("authorize") && req.url().includes("prompt=none")) {
-          delete headers.cookie;
+        if (!req.url().includes("authorize") || !req.url().includes("prompt=none")) {
+          await route.continue();
+          return;
         }
-        await route.continue({ headers });
+        const forwardHeaders = Object.fromEntries(
+          Object.entries(req.headers()).filter(([name]) => !["cookie", "host"].includes(name.toLowerCase())),
+        );
+        let target = req.url();
+        let response = await cookieless.get(target, { headers: forwardHeaders, maxRedirects: 0 });
+        for (let hops = 0; hops < 4; hops += 1) {
+          const location = response.headers().location;
+          if (response.status() < 300 || response.status() >= 400 || !location) break;
+          const next = new URL(location, target);
+          if (next.origin === appOrigin && next.pathname.startsWith("/silent-callback")) {
+            await route.fulfill({ status: 302, headers: { location: next.toString() }, body: "" });
+            return;
+          }
+          if (!idpOrigins.has(next.origin)) break;
+          target = next.toString();
+          response = await cookieless.get(target, { headers: forwardHeaders, maxRedirects: 0 });
+        }
+        await route.fulfill({ response });
       };
       await context.route("**/o.maplayer.top/**", stripSilentCookie);
       await context.route("**/auth.maplayer.top/**", stripSilentCookie);
