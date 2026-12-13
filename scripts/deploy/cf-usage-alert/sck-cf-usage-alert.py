@@ -55,9 +55,10 @@ query ($accountTag: String!, $start: Time!, $end: Time!) {
     accounts(filter: { accountTag: $accountTag }) {
       %(dataset)s(
         filter: { datetime_geq: $start, datetime_lt: $end }
-        limit: 20
+        limit: 1000
       ) {
-        sum { reads writes }
+        count
+        dimensions { actionType }
       }
     }
   }
@@ -137,11 +138,15 @@ def kv_usage(token, account_id, start, end, dataset, opener=None):
     if not accounts:
         raise QueryError("accounts empty in graphql response")
     rows = accounts[0].get(dataset) or []
+    # 形态与生产 probe-worker 已验证的查询一致：按 actionType 维度分组计数。
     totals = {"reads": 0, "writes": 0}
     for row in rows:
-        row_sum = row.get("sum") or {}
-        totals["reads"] += row_sum.get("reads") or 0
-        totals["writes"] += row_sum.get("writes") or 0
+        action = (row.get("dimensions") or {}).get("actionType") or ""
+        count = row.get("count") or 0
+        if action == "write":
+            totals["writes"] += count
+        elif action == "read":
+            totals["reads"] += count
     return totals
 
 
