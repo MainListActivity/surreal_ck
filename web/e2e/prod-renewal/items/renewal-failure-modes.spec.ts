@@ -84,7 +84,7 @@ for (const mode of ["idp_session_lost", "third_party_cookie_blocked"] as const) 
     while (Date.now() < deadline) {
       const rec = await sample(page, state, {});
       samples.push(rec);
-      const onLogin = page.url().includes("/auth/login") || page.url().includes("o.maplayer.top");
+      const onLogin = page.url().includes("/auth/login") || page.url().includes("o.maplayer.top") || page.url().includes("auth.maplayer.top/login");
       if (onLogin && jumpedAt === null) {
         jumpedAt = Date.now();
         const shotJump = testInfo.outputPath(`${mode}-11-jumped-to-login.png`);

@@ -53,7 +53,10 @@ class ProdRenewalWorkflowTest(unittest.TestCase):
         self.assertIn('frameUrl.includes("/silent-callback")', OBSERVER)
         self.assertNotIn("silent-callback.html\")) return", OBSERVER)
         self.assertIn('clearCookies({ domain: "auth.maplayer.top" })', FAILURE_SPEC)
+        self.assertIn('clearCookies({ domain: "auth.maplayer.top" })', NEGATIVE_SPEC)
         self.assertIn('"**/auth.maplayer.top/**"', FAILURE_SPEC)
+        self.assertIn('page.url().includes("auth.maplayer.top/login")', FAILURE_SPEC)
+        self.assertIn('page.url().includes("auth.maplayer.top/login")', NEGATIVE_SPEC)
 
 
 if __name__ == "__main__":
