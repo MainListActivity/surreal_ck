@@ -510,6 +510,11 @@ jobs:
           # 该测试覆盖 /ops/ 配额动作验收的 archived/keyset 分页行为，必须留在质量门内防朽。
           pnpm --filter @surreal-ck/server exec bun test ./src/quota/quota-ops-console-search.integration.test.ts \
             --preload ./test/setup-env.ts
+          # 配额生命周期真库回归（自起内存库）：含「清空 billing account 被拒」等确定性拒绝路径。
+          # --timeout 60000：beforeAll 要跑全部 system 迁移 + 计划种子，远超默认 5s 钩子上限。
+          RUN_LOCAL_SURREALDB_QUOTA_LIFECYCLE_TESTS=1 \
+            pnpm --filter @surreal-ck/server exec bun test ./src/quota/subscription-lifecycle.integration.test.ts \
+            --preload ./test/setup-env.ts --timeout 60000
 
       - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
         with:

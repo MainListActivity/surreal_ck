@@ -1173,6 +1173,14 @@ export class SurrealQuotaLifecycleStore implements QuotaLifecycleStore {
       claim.input.plan_revision,
       "plan revision",
     );
+    // 空串/残缺 id 能通过 StringRecordId 构造但永远匹配不到 billing_account 行：
+    // 不拦截会退化成 SQL 层瞬时错误与无限重试。绑定缺失即无效意图，确定性拒绝。
+    if (!billingAccount.toString().startsWith("billing_account:")) {
+      throw new QuotaLifecycleError(
+        "operator_intent_invalid",
+        "subscription upsert requires a valid billing_account record id",
+      );
+    }
     const mode = inputString(claim.input, "mode");
     if (
       mode !== "manual_assignment"
