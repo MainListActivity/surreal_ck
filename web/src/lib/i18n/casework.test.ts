@@ -1,6 +1,9 @@
+import { claimsReviewEn } from "./claims-review.en";
+import { claimsReviewZh } from "./claims-review.zh";
+import { claimsInterestEn } from "./claims-interest.en";
 import { describe, expect, test } from "bun:test";
 import { caseMoney } from "./case-money";
-import { claimLabels, publicScheduleStage } from "./claim-labels";
+import { claimLabels, localizedClaimIdentityHint, publicScheduleStage } from "./claim-labels";
 import { claimsPortalErrorText, inactiveLinkText } from "./claims-portal-errors";
 import { resolveClaimsPortalLocale } from "./claims-portal-locale";
 import { claimsImportEn } from "./claims-import.en";
@@ -58,5 +61,36 @@ describe("免登录债权人门户", () => {
     expect(inactiveLinkText("en", { ok: true, tokenStatus: "revoked", message: "已作废" })).toContain("revoked");
     expect(claimLabels.en.progress[publicScheduleStage({ stage: "final", stageLabel: "已确认" })]).toBe("Confirmed");
     expect(publicScheduleStage({ stageLabel: "已确认" })).toBe("final");
+  });
+});
+
+describe("英文案件办理的动态文案", () => {
+  test("核对表和职工列表只显示脱敏尾号，中文仍使用原有标签", () => {
+    expect(localizedClaimIdentityHint("en", "QA 1234 00AX")).toBe("ID ending in 00AX");
+    expect(localizedClaimIdentityHint("zh", "QA 1234 00AX")).toBe("尾号 00AX");
+    for (const code of ["1234", "X", null, undefined, "abc-***"]) {
+      expect(localizedClaimIdentityHint("en", code)).toBeNull();
+    }
+  });
+
+  test("导入保留原表头并按英文语序和单复数提示", () => {
+    expect(claimsImportEn.column(1)).toBe("Column 1");
+    expect(claimsImportEn.quote("借款人")).toBe("“借款人”");
+    expect(claimsImportEn.unrecognizedColumns([{ index: 0, header: "原值" }])).toBe("Unrecognized columns: Column 1 “原值”");
+    expect(claimsImportEn.missingFields(["Name", "Unique ID"])).toBe("Required fields missing: “Name”, “Unique ID”");
+    expect(claimsImportEn.importSummary(1, 0)).toBe("Imported 1 row · 0 validation errors");
+    expect(claimsImportEn.importSummary(2, 1)).toBe("Imported 2 rows · 1 validation error");
+    expect(claimsImportZh.quote("姓名")).toBe("「姓名」");
+    expect(claimsImportEn.separator).toBe(": ");
+  });
+
+  test("审查、导出行数和重算历史按界面语言组成完整语句", () => {
+    expect(claimsReviewEn.comparisonHint(0)).toEndWith("(0).");
+    expect(claimsReviewZh.comparisonHint(1)).toEndWith("（1）。");
+    expect(claimsReviewEn.selectConfirmable(2)).toBe("Select all confirmable filings (2)");
+    expect(claimsReviewEn.syncResult(1, "原表", 2, "Claims")).toBe("Synced to the workbook ledger: 1 creditor record (原表), 2 claim records (Claims).");
+    expect(claimsReviewEn.advanced(1, "Accepted")).toBe("Moved 1 filing to “Accepted”");
+    expect(claimsInterestEn.history(2)).toBe("Snapshot history (2)");
+    expect(claimsInterestEn.filedRange("A", "B")).toBe("Filed interest period: A to B.");
   });
 });

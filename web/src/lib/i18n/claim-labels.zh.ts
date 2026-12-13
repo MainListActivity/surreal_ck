@@ -5,6 +5,7 @@ import {
 } from "@surreal-ck/shared/claims-portal";
 
 export const claimLabelsZh = {
+  identity: { ending: "尾号 " },
   attachment: CLAIM_ATTACHMENT_LABELS,
   nature: CLAIM_NATURE_LABELS,
   progress: CLAIM_PROGRESS_LABELS,
