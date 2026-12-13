@@ -30,10 +30,10 @@ class MemoryMeetingStore implements MeetingStore {
   }
 }
 
-function fixture(store: MeetingStore, clock = Date.now, media?: PrivateMeetingSfu) {
+function fixture(store: MeetingStore, clock = Date.now, media?: PrivateMeetingSfu, checkActivity: () => Promise<boolean> = async () => true) {
   const service = new MeetingV2(store, key, clock, media);
   const app = new Hono<AppBindings>().route("/", createMeetingV2Routes({
-    service, origin, sourceIp: () => "192.0.2.1", checkActivity: async () => true,
+    service, origin, sourceIp: () => "192.0.2.1", checkActivity,
     workspaceScope: { resolveCollaborationScope: async () => ({ kind: "participant", scope: { db: database, ac: "participant" } }) },
     requireUser: () => async (c, next) => {
       const subject = c.req.header("authorization");
@@ -365,4 +365,57 @@ test("member capability 附带 guestEnabled：访客站点是否配置由已认�
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ op: "capability" }),
   });
   expect(await off.json()).toMatchObject({ version: "meeting_v2", guestEnabled: false });
+});
+
+test("心跳快照捎带信令与主持等候室：offers/answers 按 join_id 过滤，host_guests 仅主持人可见", async () => {
+  const f = fixture(new MemoryMeetingStore());
+  const created = await (await f.member("create", { nonce: room })).json() as { local_join: string; host_guests?: unknown; offers: unknown[]; answers: unknown[] };
+  expect(created.offers).toEqual([]);
+  expect(created.answers).toEqual([]);
+  expect(created.host_guests).toMatchObject({ enabled: false, guests: [] });
+  expect((await f.member("invite_members", { recipients: ["recipient"] })).status).toBe(200);
+  const code = `V2${room.toUpperCase()}`;
+  const memberJoin = "3".repeat(64);
+  const joined = await (await f.member("join", { code, join_id: memberJoin }, "recipient")).json() as { host_guests?: unknown };
+  expect(joined.host_guests).toBeUndefined();
+  // 较小 join_id 为发起方：host 的 join_id 是 room（8…），memberJoin 是 3…——3 < 8，recipient 发起。
+  const offer = JSON.stringify({ type: "offer", sdp: "v=0\r\nm=audio 9 X 0\r\na=fingerprint:sha-256 AA\r\na=ice-ufrag:u\r\na=ice-pwd:p\r\n" });
+  const offerHash = createHash("sha256").update(offer).digest("hex");
+  expect((await f.member("post_offer", {
+    join_id: memberJoin, peer_join_id: room, attempt: 1, nonce: "a".repeat(64),
+    route: "direct", offer, offer_hash: offerHash,
+  }, "recipient")).status).toBe(200);
+  // host 心跳快照捎带到该 offer——不再需要 poll_offers。
+  const hostSnap = await (await f.member("snapshot")).json() as { offers: { offer_hash: string; sender_join: string }[]; answers: unknown[] };
+  expect(hostSnap.offers).toHaveLength(1);
+  expect(hostSnap.offers[0]).toMatchObject({ offer_hash: offerHash, sender_join: memberJoin });
+  expect(hostSnap.answers).toEqual([]);
+  // 应答后发起方快照捎带 answer。
+  const rows = await (await f.member("poll_offers")).json() as { id: string }[];
+  const answer = offer.replace('"offer"', '"answer"');
+  expect((await f.member("post_answer", {
+    id: rows[0]?.id, peer_join_id: memberJoin, attempt: 1, nonce: "a".repeat(64),
+    route: "direct", offer_hash: offerHash, answer, answer_hash: createHash("sha256").update(answer).digest("hex"),
+  })).status).toBe(200);
+  const recipientSnap = await (await f.member("snapshot", { join_id: memberJoin }, "recipient")).json() as { answers: { answer: string | null }[]; offers: unknown[] };
+  expect(recipientSnap.answers).toHaveLength(1);
+  expect(recipientSnap.answers[0]?.answer).toBe(answer);
+  expect(recipientSnap.offers).toEqual([]);
+});
+
+test("IdP 撤销检查按 token 缓存且 status 轮询不触达：重复控制操作只 introspect 一次", async () => {
+  let introspections = 0;
+  const f = fixture(new MemoryMeetingStore(), Date.now, undefined, async () => { introspections++; return true; });
+  expect((await f.member("create", { nonce: room })).status).toBe(200);
+  const afterCreate = introspections;
+  expect(afterCreate).toBe(1);
+  // 同一 token 的连续控制写命中缓存——120s TTL 内不再触达 IdP。
+  expect((await f.host("rotate", { code: "012345" })).status).toBe(200);
+  expect((await f.host("lock")).status).toBe(200);
+  expect((await f.host("unlock")).status).toBe(200);
+  expect(introspections).toBe(afterCreate);
+  // status 纯读轮询无论缓存冷热都不触达 IdP。
+  const before = introspections;
+  for (let i = 0; i < 5; i++) expect((await f.host("status")).status).toBe(200);
+  expect(introspections).toBe(before);
 });

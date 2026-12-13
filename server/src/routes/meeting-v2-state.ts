@@ -93,6 +93,16 @@ function prune(state: MeetingRoomState, now: number): boolean {
 }
 
 function snapshot(scope: Scope, state: MeetingRoomState, local: Participant, now: number, guest: boolean) {
+  // 信令与主持视角的等候室随心跳捎带：稳态下客户端只需低频快照一个请求，
+  // 不再为 poll_offers/poll_answers/guest_host status 单独发请求（请求预算治理）。
+  const rows = Object.values(state.signals);
+  const hostView = state.host === local.member ? {
+    enabled: state.invite !== null && state.invite.expires > now,
+    locked: state.locked,
+    expires: state.invite?.expires ?? null,
+    guests: Object.entries(state.guests).filter(([, g]) => g.status !== "revoked" && g.expires > now)
+      .map(([id, g]) => ({ id, name: g.name, status: g.status })),
+  } : undefined;
   return {
     workspace: guest ? "meeting" : scope.database,
     media: publicMedia(state.media),
@@ -109,6 +119,11 @@ function snapshot(scope: Scope, state: MeetingRoomState, local: Participant, now
     members: (state.ended ? [] : state.members).map((p) => ({
       member: p.member, join_id: p.join_id, lease_expires_unix: Math.ceil(p.lease / 1000),
     })),
+    offers: rows.filter((row) => row.recipient_join === local.join_id && row.answer === null)
+      .map((row) => viewSignal(scope, row, now, guest)),
+    answers: rows.filter((row) => row.sender_join === local.join_id && row.answer !== null)
+      .map((row) => viewSignal(scope, row, now, guest)),
+    ...(hostView ? { host_guests: hostView } : {}),
   };
 }
 
