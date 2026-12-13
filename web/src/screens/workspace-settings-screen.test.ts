@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { settingsCheckoutError } from "../lib/i18n/settings";
+import { checkoutNotice, settingsCheckoutError } from "../lib/i18n/settings";
 import { settingsEn } from "../lib/i18n/settings.en";
 import { settingsZh } from "../lib/i18n/settings.zh";
 import { shellZh } from "../lib/i18n/shell.zh";
@@ -18,13 +18,23 @@ test("结账 403 区分邮箱未验证与令牌缺少声明，并使用当前语
   const unverified = { error: { code: "paddle-checkout-email-unverified" } };
   const missing = { error: { ...unverified.error, details: { reason: "email_verified_claim_missing" } } };
 
-  expect(settingsCheckoutError(403, unverified, settingsZh)).toBe("请先验证登录邮箱，再发起结账。");
-  expect(settingsCheckoutError(403, missing, settingsZh)).toBe("登录令牌缺少邮箱验证声明，请联系支持。");
-  expect(settingsCheckoutError(403, unverified, settingsEn)).toBe("Verify your sign-in email before starting checkout.");
-  expect(settingsCheckoutError(403, missing, settingsEn)).toBe("Your sign-in token is missing the email verification claim. Contact support.");
-  expect(settingsCheckoutError(409, { error: { message: "assignment conflict" } }, settingsZh)).toBe("assignment conflict");
-  expect(settingsCheckoutError(500, null, settingsZh)).toBe("暂时无法发起结账，请稍后重试。");
-  expect(readScreen("WorkspaceSettingsScreen.svelte")).toContain("checkoutError = settingsCheckoutError(response.status, body, copy)");
+  const issue = settingsCheckoutError(403, unverified);
+  expect(checkoutNotice(issue, settingsZh)).toEqual({ message: "结账前需要验证登录邮箱。邮箱验证即将开放，请联系支持。" });
+  expect(checkoutNotice(issue, settingsEn)).toEqual({ message: "You need to verify your email before checkout. Email verification is coming soon. Please contact support." });
+  for (const copy of [settingsZh, settingsEn]) {
+    expect(checkoutNotice(issue, copy, true)).toEqual({
+      message: copy.workspace.checkoutEmailUnverified, action: copy.workspace.checkoutEmailAction,
+    });
+    for (const live of [false, true]) {
+      expect(checkoutNotice(settingsCheckoutError(403, missing), copy, live)).toEqual({ message: copy.workspace.checkoutEmailClaimMissing });
+      expect(checkoutNotice(settingsCheckoutError(409, unverified), copy, live)).toEqual({ message: copy.workspace.checkoutUnavailable });
+      expect(checkoutNotice(settingsCheckoutError(403, { error: { message: "assignment conflict" } }), copy, live)).toEqual({ message: "assignment conflict" });
+      expect(checkoutNotice(settingsCheckoutError(500, null), copy, live)).toEqual({ message: copy.workspace.checkoutUnavailable });
+    }
+  }
+  const screen = readScreen("WorkspaceSettingsScreen.svelte");
+  expect(screen).toContain("checkoutError = settingsCheckoutError(response.status, body)");
+  expect(screen).toContain("await login(undefined, { force: true })");
 });
 
 describe("WS-01 工作区设置页接入", () => {
