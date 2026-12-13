@@ -4,8 +4,10 @@ import { HttpError } from "../http-error";
 
 const hour = 60 * 60_000;
 const waitingTtl = 15 * 60_000;
-const memberLease = 12_000;
-const guestLease = 10_000;
+// 租约必须覆盖最坏心跳间隙：慢网下心跳 RPC 可达秒级且允许连续失败数次，
+// 短租约会把活人逐出。优雅离开走 leave 立即摘除，租约只兜底崩溃/断网。
+const memberLease = 45_000;
+const guestLease = 45_000;
 const maxMesh = 4;
 const maxRequests = 64;
 const signalTtl = 35_000;
