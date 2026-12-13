@@ -1110,6 +1110,52 @@ export function createEmployeeTriggerRuntime(deps: {
     }
   }
 
+  /**
+   * 窗口中止的触发结算。看门狗 deadline（window-lease-expired）是平台自身原因
+   * 而非业务失败：若该触发零 committed effect（业务语义等价于尚未执行过），
+   * 直接回可认领态重试——run 换代（旧 run 将被 run.cancel 落 canceled 终态
+   * 不可复用；effect 账本按 trigger 维度去重，跨代重放安全），attempts 上限
+   * 由 exhaustAttempts 在后续认领处把关。已有 committed effect 或其他中止
+   * 原因（stop 关停 / 会话失效 / 显式取消）保持现状：清 lease 交 reconcile
+   * 按 canceled 快照如实收敛终态。结算查询自身失败时同样退回现状路径。
+   */
+  async function releaseAbortedTrigger(session: TriggerSession, lane: Lane, triggerId: string): Promise<void> {
+    if (lane.windowAbortReason !== "window-lease-expired") {
+      await clearTriggerLease(session, triggerId);
+      return;
+    }
+    try {
+      const [countRows] = await session.query<[{ c?: number }[]]>(
+        `SELECT count() AS c FROM employee_effect
+         WHERE trigger = $trigger AND status = "committed" GROUP ALL;`,
+        { trigger: new StringRecordId(triggerId) },
+      );
+      const committed = countRows?.[0]?.c ?? 0;
+      if (committed === 0) {
+        await session.query(
+          `UPDATE $trigger SET
+             status = "pending",
+             lease_expires_at = NONE,
+             run_generation = (run_generation ?? 0) + 1,
+             run_id = string::concat($runPrefix, <string>((run_generation ?? 0) + 1)),
+             last_cancel_reason = "window-lease-expired"
+           WHERE id = $trigger AND status INSIDE ["leased", "running"];`,
+          {
+            trigger: new StringRecordId(triggerId),
+            runPrefix: `er-${triggerId}-g`,
+          },
+        );
+        metricsState.triggers.pendingApprox += 1;
+        // 触发已回 pending：窗口收尾时排后续窗口立即重试，不必等 reconcile 周期。
+        lane.followupWanted = true;
+        return;
+      }
+    } catch {
+      // 结算读写失败：退回清 lease 的保守收敛（canceled 快照终态），不放大故障。
+    }
+    await clearTriggerLease(session, triggerId);
+  }
+
   /** drain 取件：按 created_at FIFO 找最早可认领触发并原子认领；撞车重找。 */
   async function claimNextPending(session: TriggerSession, lane: Lane): Promise<TriggerRow | null> {
     for (let round = 0; round < 8; round += 1) {
@@ -1352,7 +1398,10 @@ export function createEmployeeTriggerRuntime(deps: {
     const attempts = typeof claimed.attempts === "number" ? claimed.attempts : 0;
     if (attempts <= limits.maxTriggerAttempts) return false;
     const triggerId = String(claimed.id);
-    const message = `attempts-exhausted:${attempts}>${limits.maxTriggerAttempts}`;
+    const lastCancel = typeof (claimed as { last_cancel_reason?: unknown }).last_cancel_reason === "string"
+      ? (claimed as { last_cancel_reason: string }).last_cancel_reason
+      : undefined;
+    const message = `attempts-exhausted:${attempts}>${limits.maxTriggerAttempts};retries-exhausted${lastCancel ? `;last=${lastCancel}` : ""}`;
     await setStatus(session, triggerId, "failed", { message }).catch(() => undefined);
     await emitRuntimeSignal({
       kind: "retry-exhausted",
@@ -1493,7 +1542,7 @@ export function createEmployeeTriggerRuntime(deps: {
                 reason,
               });
               settleWaiter(lane, triggerId, { outcome: "failed", triggerId, error: reason });
-              await clearTriggerLease(session, triggerId);
+              await releaseAbortedTrigger(session, lane, triggerId);
               break;
             }
             settleWaiter(lane, triggerId, outcome);
@@ -1699,7 +1748,7 @@ export function createEmployeeTriggerRuntime(deps: {
                     summary.failed += 1;
                     if (outcomes?.has(triggerId)) outcomes.set(triggerId, { outcome: "failed", triggerId, error: reason });
                     settleWaiter(lane, triggerId, { outcome: "failed", triggerId, error: reason });
-                    await clearTriggerLease(session, triggerId);
+                    await releaseAbortedTrigger(session, lane, triggerId);
                     break;
                   }
                   if (outcome.outcome === "completed") summary.completed += 1;
@@ -1819,7 +1868,7 @@ export function createEmployeeTriggerRuntime(deps: {
             ]);
             if (raced === "aborted") {
               metricsState.windows.aborted += 1;
-              await clearTriggerLease(session, triggerId);
+              await releaseAbortedTrigger(session, lane, triggerId);
               return {
                 outcome: "failed",
                 triggerId,

@@ -134,6 +134,26 @@ function fakeSessions(input: {
             row.run_id ??= params.runId;
             return [[row]];
           }
+          if (sql.includes("SELECT count() AS c FROM employee_effect")) {
+            // releaseAbortedTrigger 的零 committed effect 判定（按 effect_key 前缀归属触发）。
+            const trig = String(params.trigger);
+            const c = [...effects.values()].filter(
+              (e) => String(e.effect_key).startsWith(`${trig}:`) && e.status === "committed",
+            ).length;
+            return [[{ c }]];
+          }
+          if (sql.includes("UPDATE $trigger") && sql.includes("run_generation")) {
+            // deadline 重试回可认领态：pending + 换代 run_id + last_cancel_reason。
+            const row = byId.get(String(params.trigger));
+            if (row && ["leased", "running"].includes(row.status)) {
+              row.status = "pending";
+              row.lease_expires_at = undefined;
+              row.run_generation = Number(row.run_generation ?? 0) + 1;
+              row.run_id = `${params.runPrefix}${row.run_generation}`;
+              row.last_cancel_reason = "window-lease-expired";
+            }
+            return [[]];
+          }
           if (sql.includes("UPDATE $trigger") && sql.includes("SET lease_expires_at = NONE")) {
             // clearTriggerLease：只清 lease，status 不动（清回可回收态）。
             // 注意 SET 子句（而非 WHERE）才是它的形态——claimLease 的 WHERE
@@ -356,6 +376,114 @@ describe("D1 竞态收敛：pause 关闭落在执行窗口内", () => {
     );
     expect(second).toMatchObject({ outcome: "completed" });
     expect(hooked.openCount()).toBeGreaterThanOrEqual(2);
+    await runtime.stop();
+  }, 10_000);
+
+  // ── deadline 取消重试（watchdog 且零 committed effect 回可认领态）────────
+
+  test("deadline abort 且零 committed effect → 回可认领态自动重试成功，非终态丢失", async () => {
+    const handlers = new Map<string, TriggerHandler>();
+    const { factory } = fakeDriver(handlers);
+    const hooked = fakeSessions();
+    const runtime = createEmployeeTriggerRuntime({
+      sessions: hooked.sessions,
+      driver: factory,
+      windowDeadlineMs: 40,
+    });
+    runtime.start();
+
+    let calls = 0;
+    handlers.set("qa-probe", async (ctx) => {
+      calls += 1;
+      if (calls === 1) await new Promise<never>(() => undefined); // 首次悬挂逼看门狗
+      return ctx.effects.runEffect("probe-effect", async () => ({ probe: true, call: calls }));
+    });
+
+    const first = runtime.enqueue(delivery({ idempotencyKey: "qa-probe:ve_1:deadline-retry" }));
+    await bounded(expect(first).resolves.toMatchObject({
+      outcome: "failed",
+      error: "window-lease-expired",
+    }));
+
+    // 重试在后续窗口自动发生（requeue 时 followupWanted）：最终 completed。
+    const deadline = Date.now() + 4_000;
+    let row;
+    while (Date.now() < deadline) {
+      row = hooked.allRows().find((r) => String(r.idempotency_key).includes("deadline-retry"));
+      if (row?.status === "completed") break;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+    expect(row?.status).toBe("completed");
+    expect(calls).toBeGreaterThanOrEqual(2); // 悬挂一次 + 重试至少一次
+    expect(Number(row?.run_generation ?? 0)).toBeGreaterThanOrEqual(1); // run 已换代
+    expect(String(row?.run_id ?? "")).toContain("-g"); // 新一代 run id
+    // 重试执行后 effect 恰好一行 committed（账本跨代去重）
+    //（fake 的 effects 以 key 存储，query 计数分支已覆盖 committed 判定路径）。
+    await runtime.stop();
+  }, 10_000);
+
+  test("连续 deadline → 沿用 attempts 上限后终态 failed，error 带 retries-exhausted 与最后原因", async () => {
+    const handlers = new Map<string, TriggerHandler>();
+    const { factory } = fakeDriver(handlers);
+    const hooked = fakeSessions();
+    const runtime = createEmployeeTriggerRuntime({
+      sessions: hooked.sessions,
+      driver: factory,
+      windowDeadlineMs: 30,
+      limits: { maxTriggerAttempts: 3 },
+    });
+    runtime.start();
+
+    handlers.set("qa-probe", async () => {
+      await new Promise<never>(() => undefined); // 永远悬挂
+    });
+
+    const first = runtime.enqueue(delivery({ idempotencyKey: "qa-probe:ve_1:deadline-exhaust" }));
+    await bounded(expect(first).resolves.toMatchObject({
+      outcome: "failed",
+      error: "window-lease-expired",
+    }));
+
+    const deadline = Date.now() + 6_000;
+    let row;
+    while (Date.now() < deadline) {
+      row = hooked.allRows().find((r) => String(r.idempotency_key).includes("deadline-exhaust"));
+      if (row?.status === "failed") break;
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+    expect(row?.status).toBe("failed");
+    expect(String(row?.error_message ?? "")).toContain("retries-exhausted");
+    expect(String(row?.error_message ?? "")).toContain("last=window-lease-expired");
+    await runtime.stop();
+  }, 12_000);
+
+  test("deadline abort 但已有 committed effect → 不重试，保持现状收敛路径", async () => {
+    const handlers = new Map<string, TriggerHandler>();
+    const { factory } = fakeDriver(handlers);
+    const hooked = fakeSessions();
+    const runtime = createEmployeeTriggerRuntime({
+      sessions: hooked.sessions,
+      driver: factory,
+      windowDeadlineMs: 40,
+    });
+    runtime.start();
+
+    handlers.set("qa-probe", async (ctx) => {
+      await ctx.effects.runEffect("committed-before-hang", async () => ({ wrote: true }));
+      await new Promise<never>(() => undefined); // 提交后悬挂
+    });
+
+    const first = runtime.enqueue(delivery({ idempotencyKey: "qa-probe:ve_1:deadline-no-retry" }));
+    await bounded(expect(first).resolves.toMatchObject({
+      outcome: "failed",
+      error: "window-lease-expired",
+    }));
+    // 等结算落库后核对：未回 pending（无重试）、run 未换代。
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const row = hooked.allRows().find((r) => String(r.idempotency_key).includes("deadline-no-retry"));
+    expect(row?.status).not.toBe("pending");
+    expect(Number(row?.run_generation ?? 0)).toBe(0);
+    expect(String(row?.run_id ?? "")).not.toContain("-g");
     await runtime.stop();
   }, 10_000);
 
