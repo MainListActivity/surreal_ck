@@ -101,21 +101,28 @@ for (const mode of ["idp_session_lost", "third_party_cookie_blocked"] as const) 
     await page.screenshot({ path: shotTarget1 });
     await testInfo.attach(`${mode}-10-before-renewal.png`, { path: shotTarget1, contentType: "image/png" });
 
-    // 观察 12 分钟：续期尝试 → login_required → 应用行为。
+    // 观察 12 分钟：续期尝试 → login_required → 应用行为。第三方 cookie 被拦时，
+    // 顶层交互登录仍是第一方上下文，可能凭既有 IdP 会话在几百毫秒内自动 SSO 回
+    // 工作区；20s 轮询 page.url 会错过这个瞬态，必须以 navEvents 判定回退链。
     const deadline = Date.now() + 12 * 60_000;
-    let jumpedAt: number | null = null;
+    let fallbackAt: number | null = null;
+    const loginRequiredEvent = () => state.renewEvents.find((e) => e.kind === "silent_callback" && e.outcome === "error" && e.errorType === "login_required");
+    const fallbackNavSeen = () => {
+      const firstError = loginRequiredEvent();
+      if (!firstError) return false;
+      return state.navEvents.some((e) => e.t >= firstError.t && (e.url.includes("/auth/login") || e.url.includes("auth.maplayer.top/login")));
+    };
     while (Date.now() < deadline) {
       const rec = await sample(page, state, {});
       samples.push(rec);
-      const onLogin = page.url().includes("/auth/login") || page.url().includes("o.maplayer.top") || page.url().includes("auth.maplayer.top/login");
-      if (onLogin && jumpedAt === null) {
-        jumpedAt = Date.now();
-        const shotJump = testInfo.outputPath(`${mode}-11-jumped-to-login.png`);
-        await page.screenshot({ path: shotJump });
-        await testInfo.attach(`${mode}-11-jumped-to-login.png`, { path: shotJump, contentType: "image/png" });
-        console.log(`[mode] 跳转登录于 ${Math.round((jumpedAt - t0) / 1000)}s`);
+      if (fallbackNavSeen() && fallbackAt === null) {
+        fallbackAt = Date.now();
+        const shotFallback = testInfo.outputPath(`${mode}-11-fallback.png`);
+        await page.screenshot({ path: shotFallback });
+        await testInfo.attach(`${mode}-11-fallback.png`, { path: shotFallback, contentType: "image/png" });
+        console.log(`[mode] 失败回退链于 ${Math.round((fallbackAt - t0) / 1000)}s 确认`);
       }
-      if (jumpedAt !== null && Date.now() > jumpedAt + 90_000) break;
+      if (fallbackAt !== null && Date.now() > fallbackAt + 90_000) break;
       await page.waitForTimeout(20_000);
     }
 
@@ -125,12 +132,16 @@ for (const mode of ["idp_session_lost", "third_party_cookie_blocked"] as const) 
     flushEvidence(EVIDENCE_DIR, mode, state, samples);
 
     const errorCallbacks = state.renewEvents.filter((e) => e.kind === "silent_callback" && e.outcome === "error");
+    const firstErrorAt = loginRequiredEvent()?.t ?? null;
+    const postFailureToken200 = firstErrorAt !== null && state.renewEvents.some((e) => e.kind === "token_exchange_status" && e.status === 200 && e.t >= firstErrorAt);
     const summary = {
       mode,
       authorizeAttempts: state.renewEvents.filter((e) => e.kind === "authorize_iframe").length,
       errorCallbacks: errorCallbacks.length,
       errorTypes: errorCallbacks.map((c) => c.errorType ?? null),
-      jumpedToLogin: jumpedAt !== null,
+      fallbackObserved: fallbackAt !== null,
+      postFailureToken200,
+      finalUrlPath: new URL(page.url()).pathname,
     };
     console.log(`[mode] 证据摘要 ${JSON.stringify(summary)}`);
 
@@ -139,6 +150,12 @@ for (const mode of ["idp_session_lost", "third_party_cookie_blocked"] as const) 
       errorCallbacks.some((c) => c.errorType === "login_required"),
       `${mode} 应回 login_required（不是交互登录页卡死），实际：${JSON.stringify(summary.errorTypes)}`,
     ).toBe(true);
-    expect(jumpedAt !== null, "失败确诊后应跳转登录（不卡死、不循环）").toBe(true);
+    expect(fallbackAt !== null, "失败确诊后应进入交互登录回退链（不卡死、不循环）").toBe(true);
+    if (mode === "idp_session_lost") {
+      expect(page.url(), "IdP 会话失效后应停在真实登录表单").toContain("auth.maplayer.top/login");
+    } else {
+      expect(postFailureToken200, "第三方 cookie 被拦后应经顶层第一方 SSO 自动恢复会话").toBe(true);
+      expect(page.url(), "第三方 cookie 被拦后应恢复工作区而不是白屏/卡死").toContain("/w/");
+    }
   });
 }
