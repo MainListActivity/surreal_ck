@@ -4,6 +4,7 @@
   import type { ActivationSummaryV2 } from "@surreal-ck/shared";
   import EmptyState from "../components/EmptyState.svelte";
   import QuotaOverview from "../components/quota/QuotaOverview.svelte";
+  import { login } from "../lib/auth";
   import { api } from "../lib/api";
   import {
     addMember,
@@ -16,7 +17,7 @@
   import { renameWorkspace } from "../lib/workspace-meta-data";
   import { getSurreal } from "../lib/surreal";
   import { localeTag } from "../lib/i18n/locale";
-  import { settingsCatalog, settingsCheckoutError, settingsIssueText, settingsRoleLabel, settingsStageLabel, type SettingsIssue } from "../lib/i18n/settings";
+  import { checkoutNotice, type CheckoutIssue, settingsCatalog, settingsCheckoutError, settingsIssueText, settingsRoleLabel, settingsStageLabel, type SettingsIssue } from "../lib/i18n/settings";
   import {
     shareActivationSummary,
     withdrawActivationSummary,
@@ -60,7 +61,26 @@
   let summaryError = $state<SettingsIssue | null>(null);
   let hostedCheckout = $state<{ slug: string; available: boolean; seatLimit: number | null } | null>(null);
   let checkoutPending = $state(false);
-  let checkoutError = $state("");
+  let checkoutError = $state<CheckoutIssue | null>(null);
+  const notice = $derived(checkoutError && checkoutNotice(checkoutError, copy));
+  let loginFailed = $state(false);
+  let loginPending = $state(false);
+
+  async function verifyEmail() {
+    if (!notice?.action || checkoutPending || loginPending) return;
+    const slug = workspaceSlug;
+    loginPending = true;
+    loginFailed = false;
+    try {
+      // ma_hono /login/:tenant requires a fresh OIDC login_challenge for resend.
+      await login(undefined, { force: true });
+    } catch {
+      if (slug === workspaceSlug) loginFailed = true;
+    } finally {
+      loginPending = false;
+    }
+  }
+
   const seatLimit = $derived(hostedCheckout?.slug === workspaceSlug ? hostedCheckout.seatLimit : null);
 
   const workspaceOriginalName = $derived((workspace?.name ?? "").trim());
@@ -81,7 +101,8 @@
   $effect(() => {
     if (connectionState !== "open" || !workspaceSlug || loadedSlug === workspaceSlug) return;
     loadedSlug = workspaceSlug;
-    checkoutError = "";
+    checkoutError = null;
+    loginFailed = false;
     void refresh();
   });
 
@@ -124,9 +145,10 @@
 
   async function startHostedCheckout() {
     const slug = workspaceSlug;
-    if (!isAdmin || !slug || checkoutPending) return;
+    if (!isAdmin || !slug || checkoutPending || loginPending) return;
     checkoutPending = true;
-    checkoutError = "";
+    checkoutError = null;
+    loginFailed = false;
     try {
       const response = await api.api.workspaces[":slug"].billing.checkout.$post({ param: { slug } });
       if (slug !== workspaceSlug) return;
@@ -135,9 +157,9 @@
         return;
       }
       const body: unknown = await response.json();
-      checkoutError = settingsCheckoutError(response.status, body, copy);
+      if (slug === workspaceSlug) checkoutError = settingsCheckoutError(response.status, body);
     } catch {
-      if (slug === workspaceSlug) checkoutError = copy.workspace.checkoutUnavailable;
+      if (slug === workspaceSlug) checkoutError = { kind: "unavailable" };
     } finally {
       checkoutPending = false;
     }
@@ -333,11 +355,17 @@
   {/if}
 
   {#if isAdmin && hostedCheckout?.slug === workspaceSlug && hostedCheckout.available}
-    <div class="section-head">
-      <button type="button" class="primary-btn" disabled={checkoutPending} onclick={() => void startHostedCheckout()}>
+    <div class="checkout">
+      <button type="button" class="primary-btn" disabled={checkoutPending || loginPending} onclick={() => void startHostedCheckout()}>
         {checkoutPending ? copy.workspace.preparingCheckout : copy.workspace.upgradeToPaid}
       </button>
-      {#if checkoutError}<p class="action-msg error" role="alert">{checkoutError}</p>{/if}
+      {#if notice}
+        <p class="action-msg error" role="alert">{notice.message}</p>
+        {#if notice.action}
+          <button type="button" class="ghost-btn" disabled={checkoutPending || loginPending} onclick={verifyEmail}>{notice.action}</button>
+          {#if loginFailed}<p class="action-msg error" role="alert">{copy.workspace.checkoutLoginFailed}</p>{/if}
+        {/if}
+      {/if}
     </div>
   {/if}
 
@@ -588,6 +616,13 @@
     border: 1px solid var(--border);
     border-radius: 12px;
     background: var(--surface);
+  }
+
+  .checkout {
+    display: grid;
+    justify-items: start;
+    gap: 10px;
+    max-width: 68ch;
   }
 
   .section-head {

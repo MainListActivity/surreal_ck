@@ -776,3 +776,18 @@ test("到期重新登录保留完整编辑器地址，回调拒绝外站和协�
     expect(await callback()).toEqual({ ok: true, returnTo: "/" });
   }
 });
+
+test("结账验证使用交互登录，即使本地会话有效也重新取票并返回设置页", async () => {
+  const path = "/w/example/admin?tab=billing#checkout";
+  let redirect: unknown;
+  const auth = createAuthClient({
+    storage: memoryStorage({ "oidc.access_token": ACCESS_WITH_SUB, "oidc.exp": "1893456000" }),
+    now: () => new Date("2026-12-13"),
+    currentPath: () => path,
+    userManager: {
+      async signinRedirect(args) { redirect = args; },
+    },
+  });
+  await auth.login(undefined, { force: true });
+  expect(redirect).toMatchObject({ prompt: "login", state: { returnTo: path } });
+});
