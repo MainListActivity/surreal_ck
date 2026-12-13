@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""prod-renewal 手动验收 workflow 的静态契约测试。"""
+from pathlib import Path
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW = (ROOT / ".github/workflows/prod-renewal.yml").read_text(encoding="utf-8")
+NEGATIVE_SPEC = (ROOT / "web/e2e/prod-renewal/items/renewal-disabled-negative.spec.ts").read_text(encoding="utf-8")
+
+
+class ProdRenewalWorkflowTest(unittest.TestCase):
+    def test_manual_only_and_armed_for_main_production(self) -> None:
+        self.assertIn("workflow_dispatch:", WORKFLOW)
+        self.assertNotIn("pull_request:", WORKFLOW)
+        self.assertNotIn("push:", WORKFLOW)
+        self.assertIn("confirm_production:", WORKFLOW)
+        self.assertIn("github.ref != 'refs/heads/main' || inputs.confirm_production != true", WORKFLOW)
+        self.assertIn('QA_BASE_URL: "https://l.maplayer.top"', WORKFLOW)
+
+    def test_three_window_modes_are_wired_to_real_specs(self) -> None:
+        for mode, spec, accel in [
+            ("soak-accelerated", "items/renewal-soak", "QA_ACCEL_SOAK=1"),
+            ("failure-modes", "items/renewal-failure-modes", "QA_ACCEL_SECONDS=120"),
+            ("disabled-negative", "items/renewal-disabled-negative", "QA_ACCEL_DISABLED_SECONDS=120"),
+        ]:
+            self.assertIn(f'"{mode}"', WORKFLOW)
+            self.assertIn(spec, WORKFLOW)
+            self.assertIn(accel, WORKFLOW)
+        self.assertIn("QA_RENEW_MEETING=0", WORKFLOW)
+
+    def test_credentials_are_scrubbed_and_artifact_upload_is_gated(self) -> None:
+        self.assertIn("QA_LOGIN_EMAIL: ${{ secrets.QA_LOGIN_EMAIL }}", WORKFLOW)
+        self.assertIn("QA_LOGIN_PASSWORD: ${{ secrets.QA_LOGIN_PASSWORD }}", WORKFLOW)
+        self.assertIn("post-login-monitor.py --scrub-log", WORKFLOW)
+        self.assertIn("post-login-monitor.py --stage-verify artifact-staging", WORKFLOW)
+        self.assertIn("steps.scrub.outcome == 'success'", WORKFLOW)
+        self.assertIn("name: prod-renewal-${{ inputs.mode }}-${{ github.run_id }}", WORKFLOW)
+
+    def test_disabled_negative_contract(self) -> None:
+        self.assertIn("enabled=false", NEGATIVE_SPEC)
+        self.assertIn("authorizeAttempts", NEGATIVE_SPEC)
+        self.assertIn("renewScopeAttempts", NEGATIVE_SPEC)
+        self.assertIn("toBe(0)", NEGATIVE_SPEC)
+        self.assertIn("不得白屏", NEGATIVE_SPEC)
+
+
+if __name__ == "__main__":
+    unittest.main()
