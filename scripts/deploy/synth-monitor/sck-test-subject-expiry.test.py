@@ -1,5 +1,6 @@
 """sck-test-subject-expiry 单测：续期仅限保护名单，事务失败不得误报 renewed。"""
 import contextlib
+import datetime as dt
 import importlib.util
 from importlib.machinery import SourceFileLoader
 import io
@@ -18,7 +19,9 @@ sys.modules[spec.name] = helper
 spec.loader.exec_module(helper)
 
 EMAIL = "qa-synth-monitor@qa.maplayer.top"
-NOW_PLUS_30 = "2027-01-11T00:00:00.000Z"
+NOW_PLUS_30 = (
+    dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=31)
+).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 class FakeSurrealHandler(BaseHTTPRequestHandler):
