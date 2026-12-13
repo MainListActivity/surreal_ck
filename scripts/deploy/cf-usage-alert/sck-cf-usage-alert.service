@@ -1,0 +1,24 @@
+# 安装到 /etc/systemd/system/；由 sck-cf-usage-alert.timer 每 15 分钟触发。
+# 凭据文件 root-only（0400 root:root），systemd 经 LoadCredential 注入，服务以动态用户运行。
+[Unit]
+Description=Cloudflare free-tier usage alerting (workers requests / KV writes)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+LoadCredential=cf-usage-alert.env:/etc/surreal-ck-cf-usage-alert/cf-usage-alert.env
+LoadCredential=ops-alert.env:/etc/surreal-ck-cf-usage-alert/ops-alert.env
+StateDirectory=surreal-ck-cf-usage-alert
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 /usr/local/sbin/sck-cf-usage-alert --env-file ${CREDENTIALS_DIRECTORY}/cf-usage-alert.env --ops-env-file ${CREDENTIALS_DIRECTORY}/ops-alert.env --state-dir /var/lib/surreal-ck-cf-usage-alert
+TimeoutStartSec=90
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+LimitCORE=0
