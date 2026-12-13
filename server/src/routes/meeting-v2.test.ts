@@ -280,7 +280,7 @@ test("访客 mesh 租约容忍慢网：心跳空窗 30 秒不清扫，越过 45 
   expect((await membersOf()).some((m) => m.startsWith("guest:"))).toBe(true);
   offset += 2_000;
   expect((await membersOf()).some((m) => m.startsWith("guest:"))).toBe(false);
-  // 被清扫后访客快照返回 401（无有效连接成员）。
+  // 被清扫后：心跳带原 join_id 则自愈复苏（见下条测试），不带 join_id 无法安全复苏——401。
   expect((await f.guest("snapshot", { connection }, cookie)).status).toBe(401);
 });
 
