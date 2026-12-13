@@ -5,4 +5,4 @@
 -- （er-<trigger>-g<generation>），storage 里各代快照互不覆盖。
 
 DEFINE FIELD IF NOT EXISTS last_cancel_reason ON TABLE employee_trigger TYPE option<string>;
-DEFINE FIELD IF NOT EXISTS run_generation ON TABLE employee_trigger TYPE int DEFAULT 0;
+DEFINE FIELD IF NOT EXISTS run_generation ON TABLE employee_trigger TYPE option<int> DEFAULT 0;
