@@ -166,7 +166,7 @@
           <label>{interestCopy.overrideRate}<input type="number" min="0" step="any" bind:value={annualRateOverride} placeholder="0.05" /></label>
         </div>
         <p class="hint">
-          {interestCopy.filedRange} {selected.interest_start ?? interestCopy.missing} {interestCopy.to} {selected.interest_end ?? interestCopy.missing}。
+          {interestCopy.filedRange(selected.interest_start ?? interestCopy.missing, selected.interest_end ?? interestCopy.missing)}
           {#if acceptanceDate}{interestCopy.acceptanceDate} {acceptanceDate} {interestCopy.acceptanceHint}{:else}{interestCopy.noAcceptanceDate}{/if}
         </p>
         <div class="interest-actions">
@@ -209,7 +209,7 @@
           </div>
         {/if}
 
-        <h3 class="history-title">{interestCopy.history}{calculations.length}）</h3>
+        <h3 class="history-title">{interestCopy.history(calculations.length)}</h3>
         {#if calculations.length === 0}
           <p class="muted">{interestCopy.emptyHistory}</p>
         {:else}

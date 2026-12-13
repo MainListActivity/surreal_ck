@@ -8,11 +8,10 @@
 </script>
 
 <script lang="ts">
-  import { claimLabels } from "../lib/i18n/claim-labels";
+  import { claimLabels, localizedClaimIdentityHint } from "../lib/i18n/claim-labels";
   import { localeTag } from "../lib/i18n/locale";
   import { bankruptcyCaseCatalog } from "../lib/i18n/bankruptcy-case";
   import { onMount } from "svelte";
-  import { claimIdentityHint } from "@surreal-ck/shared/claims-portal";
   import {
     listCourtRulings,
     listEmployeeClaims,
@@ -347,7 +346,7 @@
               <tbody>
                 {#each employees as row (String(row.id))}
                   <tr>
-                    <td>{row.employee_name} <small>{claimIdentityHint(row.identity_code) ?? ""}</small></td>
+                    <td>{row.employee_name} <small>{localizedClaimIdentityHint(language, row.identity_code) ?? ""}</small></td>
                     <td>{money.format(row.wage_amount)}</td><td>{money.format(row.compensation_amount)}</td>
                     <td>{money.format(row.total_amount)}</td><td>{labels.employee[row.publicity_status]}</td>
                     {#if canEdit}<td><button type="button" disabled={busy} onclick={() => startEmployee(row)}>{recordCopy.edit}</button></td>{/if}
