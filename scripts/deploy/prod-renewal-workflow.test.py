@@ -6,6 +6,9 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = (ROOT / ".github/workflows/prod-renewal.yml").read_text(encoding="utf-8")
 NEGATIVE_SPEC = (ROOT / "web/e2e/prod-renewal/items/renewal-disabled-negative.spec.ts").read_text(encoding="utf-8")
+OBSERVER = (ROOT / "web/e2e/prod-renewal/helpers/observe.ts").read_text(encoding="utf-8")
+PLAYWRIGHT_CONFIG = (ROOT / "web/e2e/prod-renewal/playwright.config.ts").read_text(encoding="utf-8")
+FAILURE_SPEC = (ROOT / "web/e2e/prod-renewal/items/renewal-failure-modes.spec.ts").read_text(encoding="utf-8")
 
 
 class ProdRenewalWorkflowTest(unittest.TestCase):
@@ -42,6 +45,18 @@ class ProdRenewalWorkflowTest(unittest.TestCase):
         self.assertIn("renewScopeAttempts", NEGATIVE_SPEC)
         self.assertIn("toBe(0)", NEGATIVE_SPEC)
         self.assertIn("不得白屏", NEGATIVE_SPEC)
+
+    def test_evidence_contract_keeps_screenshots_in_staged_output(self) -> None:
+        self.assertIn('outputDir: "../../test-results/prod-renewal"', PLAYWRIGHT_CONFIG)
+        self.assertIn('"silent_callback"', OBSERVER)
+        self.assertIn('"authorize_status"', OBSERVER)
+        self.assertIn('frameUrl.includes("/silent-callback")', OBSERVER)
+        self.assertNotIn("silent-callback.html\")) return", OBSERVER)
+        self.assertIn('clearCookies({ domain: "auth.maplayer.top" })', FAILURE_SPEC)
+        self.assertIn('clearCookies({ domain: "auth.maplayer.top" })', NEGATIVE_SPEC)
+        self.assertIn('"**/auth.maplayer.top/**"', FAILURE_SPEC)
+        self.assertIn('page.url().includes("auth.maplayer.top/login")', FAILURE_SPEC)
+        self.assertIn('page.url().includes("auth.maplayer.top/login")', NEGATIVE_SPEC)
 
 
 if __name__ == "__main__":

@@ -38,23 +38,6 @@ for (const mode of ["idp_session_lost", "third_party_cookie_blocked"] as const) 
     const state = attachObserver(page);
     const samples: SampleRecord[] = [];
 
-    const iframeCallbacks: { t: string; kind: string; errorType: string | null }[] = [];
-    page.on("framenavigated", (frame) => {
-      if (frame === page.mainFrame()) return;
-      const url = frame.url();
-      if (!url.includes("silent-callback.html")) return;
-      try {
-        const u = new URL(url);
-        iframeCallbacks.push({
-          t: new Date().toISOString(),
-          kind: u.searchParams.has("error") ? "error" : u.searchParams.has("code") ? "code" : "unknown",
-          errorType: u.searchParams.get("error"),
-        });
-      } catch {
-        // ignore
-      }
-    });
-
     const renewalConfig = await fetch(`${env.baseUrl}/api/session/renewal-config`, { cache: "no-store" }).then((r) => r.json()).catch(() => null) as { enabled?: boolean } | null;
     expect(renewalConfig?.enabled, "生产 renewal-config 必须为 enabled=true；临时开关由运维在验证窗口内显式打开").toBe(true);
 
@@ -70,19 +53,22 @@ for (const mode of ["idp_session_lost", "third_party_cookie_blocked"] as const) 
       const cookies = await context.cookies();
       const idpCookies = cookies.filter((c) => c.domain.includes("maplayer.top"));
       await context.clearCookies({ domain: "o.maplayer.top" });
+      await context.clearCookies({ domain: "auth.maplayer.top" });
       await context.clearCookies({ domain: ".maplayer.top" });
       console.log(`[mode] 已清除 IdP 会话 cookie（涉及域条目 ${idpCookies.length}）`);
     } else {
       // 剥掉 iframe 对 IdP 请求的 Cookie 头——模拟第三方 cookie 被浏览器拦截/分区。
       // 只剥 iframe document 请求（resourceType 无法直接读，用 url+authorize 识别），不动顶层导航。
-      await context.route("**/o.maplayer.top/**", async (route) => {
+      const stripSilentCookie = async (route: import("@playwright/test").Route): Promise<void> => {
         const req = route.request();
         const headers = { ...req.headers() };
         if (req.url().includes("authorize") && req.url().includes("prompt=none")) {
           delete headers.cookie;
         }
         await route.continue({ headers });
-      });
+      };
+      await context.route("**/o.maplayer.top/**", stripSilentCookie);
+      await context.route("**/auth.maplayer.top/**", stripSilentCookie);
       console.log("[mode] 已挂 cookie 剥离路由（仅 prompt=none 授权请求）");
     }
 
@@ -98,7 +84,7 @@ for (const mode of ["idp_session_lost", "third_party_cookie_blocked"] as const) 
     while (Date.now() < deadline) {
       const rec = await sample(page, state, {});
       samples.push(rec);
-      const onLogin = page.url().includes("/auth/login") || page.url().includes("o.maplayer.top");
+      const onLogin = page.url().includes("/auth/login") || page.url().includes("o.maplayer.top") || page.url().includes("auth.maplayer.top/login");
       if (onLogin && jumpedAt === null) {
         jumpedAt = Date.now();
         const shotJump = testInfo.outputPath(`${mode}-11-jumped-to-login.png`);
@@ -115,12 +101,12 @@ for (const mode of ["idp_session_lost", "third_party_cookie_blocked"] as const) 
     await testInfo.attach(`${mode}-12-final.png`, { path: shotFinal, contentType: "image/png" });
     flushEvidence(EVIDENCE_DIR, mode, state, samples);
 
-    const errorCallbacks = iframeCallbacks.filter((c) => c.kind === "error");
+    const errorCallbacks = state.renewEvents.filter((e) => e.kind === "silent_callback" && e.outcome === "error");
     const summary = {
       mode,
       authorizeAttempts: state.renewEvents.filter((e) => e.kind === "authorize_iframe").length,
       errorCallbacks: errorCallbacks.length,
-      errorTypes: errorCallbacks.map((c) => c.errorType),
+      errorTypes: errorCallbacks.map((c) => c.errorType ?? null),
       jumpedToLogin: jumpedAt !== null,
     };
     console.log(`[mode] 证据摘要 ${JSON.stringify(summary)}`);

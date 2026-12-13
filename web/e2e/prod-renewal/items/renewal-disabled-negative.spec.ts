@@ -34,6 +34,7 @@ test("关窗负例：disabled 不走静默链，过期后正常跳登录", async
   // 关闭态本身不要求 IdP 会话失效；这里清掉 IdP cookie 只是让「普通重新登录」
   // 停在被真实渲染的登录表单，而不是借仍存在的 IdP 会话自动跳回应用。
   await context.clearCookies({ domain: "o.maplayer.top" });
+  await context.clearCookies({ domain: "auth.maplayer.top" });
   await context.clearCookies({ domain: ".maplayer.top" });
 
   const accelSeconds = Number(process.env.QA_ACCEL_DISABLED_SECONDS ?? "120");
@@ -51,7 +52,7 @@ test("关窗负例：disabled 不走静默链，过期后正常跳登录", async
   while (Date.now() < deadline) {
     const rec = await sample(page, state, {});
     samples.push(rec);
-    const onLogin = page.url().includes("/auth/login") || page.url().includes("o.maplayer.top");
+    const onLogin = page.url().includes("/auth/login") || page.url().includes("o.maplayer.top") || page.url().includes("auth.maplayer.top/login");
     if (onLogin && jumpedAt === null) {
       jumpedAt = Date.now();
       const jumpShot = testInfo.outputPath("disabled-negative-11-jumped-to-login.png");
