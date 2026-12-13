@@ -17,8 +17,12 @@ import { MEETING_SOURCES, sha256Hex, type MeetingSource } from "./sdp";
  *（较小 join_id 发起、首轮 Direct、失败后 Relay、35s 协商超时、8s 续租）。
  * 会议授权以服务端快照为准：房间结束、本端被移出或请求被拒都立即关闭所有边并回调释放设备。
  */
+// 心跳节奏分档：信令活跃期（入会热身、建边协商、断边重试）1.5s 保证媒体延迟；
+// 稳态 10s——服务端 snapshot 同时续租并捎带信令与等候室，单请求预算 6/min/人。
+// 45s 租约对 10s 间隔容忍连续多次失败，慢网与冻结自愈语义不变。
 export const TICK_MS = 1500;
-export const RENEW_AFTER_MS = 8000;
+export const STEADY_TICK_MS = 10_000;
+export const WARMUP_MS = 15_000;
 export const ATTEMPT_TTL_MS = 35_000;
 export const EDGE_RETRY_MS = 15_000;
 export const RELAY_RETRY_MS = 2000;
@@ -58,6 +62,8 @@ export type MeetingView = {
   memberCount?: number;
   chat: ChatEntry[];
   error: string | null;
+  /** 主持人快照捎带的等候室摘要；存在时等候室面板不再独立轮询。 */
+  hostGuests?: MeetingSnapshot["host_guests"];
 };
 
 export type MeetingControllerDeps = {
@@ -73,6 +79,8 @@ export type MeetingControllerDeps = {
   releaseForHandoff?: () => Promise<void>;
   acknowledgeHandoff?: (room: string, join: string, generation: number) => Promise<unknown>;
   authorizationLeaseMs?: number;
+  /** 心跳节奏覆盖（测试压缩时间用）；缺省 fast 1.5s / steady 10s / warmup 15s。 */
+  intervals?: { fastMs?: number; steadyMs?: number; warmupMs?: number };
 };
 
 type EdgeEntry = {
@@ -113,11 +121,9 @@ export class MeetingController {
   #errorTransient = false;
   #ending = false;
   #ice: MeetingIce | null = null;
-  #lastRenew = 0;
-  #timer: ReturnType<typeof setInterval> | null = null;
+  #liveStartedAt = 0;
+  #timer: ReturnType<typeof setTimeout> | null = null;
   #leaseTimer: ReturnType<typeof setTimeout> | null = null;
-  #heartbeat: ReturnType<typeof setInterval> | null = null;
-  #heartbeatBusy = false;
   #ticking = false;
   #handoff?: {generation: number; released: Promise<void>; busy: boolean; acknowledged: boolean};
   #meshActive() { return this.#phase === "live" && (!this.#snapshot?.media || this.#snapshot.media.topology === "mesh"); }
@@ -149,6 +155,7 @@ export class MeetingController {
       memberCount: snapshot?.members.length,
       chat: [...this.#chat],
       error: this.#error,
+      hostGuests: snapshot?.host_guests,
     };
   }
 
@@ -230,8 +237,11 @@ export class MeetingController {
   async tick(): Promise<void> {
     if (this.#ticking || this.#phase !== "live") return;
     this.#ticking = true;
+    // 访客授权死线自心跳 RPC 开始计时：慢 RPC 占用预算，先记起点再请求。
+    const started = this.#now();
     try {
-      if (!this.#deps.authorizationLeaseMs) await this.#refreshSnapshot();
+      await this.#refreshSnapshot();
+      if (this.#phase === "live" && this.#deps.authorizationLeaseMs) this.#setAuthorizationDeadline(started);
       if (this.#phase !== "live") return;
       if (!this.#meshActive()) return;
       await this.#ensureIce();
@@ -260,13 +270,10 @@ export class MeetingController {
       const local = snapshot.local_join ?? joinId;
       if (!local || !snapshot.members.some((m) => m.join_id === local)) throw new Error(meetingRuntime().noLocalMember);
       this.#localJoin = local;
-      this.#lastRenew = this.#now();
+      this.#liveStartedAt = this.#now();
       this.#phase = "live";
       this.#applySnapshot(snapshot);
-      if (this.#deps.authorizationLeaseMs) {
-        this.#setAuthorizationDeadline(authorizedAt);
-        this.#heartbeat = setInterval(() => void this.#checkAuthorization(), 650);
-      }
+      if (this.#deps.authorizationLeaseMs) this.#setAuthorizationDeadline(authorizedAt);
       if (this.#meshActive()) this.#ice = await this.#deps.fetchIce().catch(() => null);
     } catch (error) {
       this.#error = meetingErrorMessage(error);
@@ -275,24 +282,38 @@ export class MeetingController {
     }
     this.#emit();
     if (this.#deps.autoTick !== false && this.#phase === "live") {
-      this.#timer = setInterval(() => void this.tick(), TICK_MS);
       void this.tick();
+      this.#scheduleTick();
     }
   }
 
-  async #checkAuthorization(): Promise<void> {
-    if (this.#heartbeatBusy || this.#phase !== "live") return;
-    const started = this.#now();
-    this.#heartbeatBusy = true;
-    try {
-      await this.#refreshSnapshot();
-      if (this.#phase === "live") this.#setAuthorizationDeadline(started);
-    } catch (error) {
-      this.#handleError(error);
-    } finally {
-      this.#heartbeatBusy = false;
-      this.#emit();
+  /** 自适应心跳：信令活跃期快走保证媒体建立延迟，稳态慢走守住请求预算。 */
+  #signalingActive(): boolean {
+    const now = this.#now();
+    if (now - this.#liveStartedAt < (this.#deps.intervals?.warmupMs ?? WARMUP_MS)) return true;
+    if (!this.#meshActive()) return false;
+    for (const peer of this.#peers.values()) {
+      if (!peer.edge) {
+        if (!peer.failed) return true;
+      } else {
+        if (peer.edge.edge.state !== "connected") return true;
+        if (peer.edge.offerHash && !peer.edge.answered) return true;
+      }
+      if (peer.retryAt > now) return true;
     }
+    return false;
+  }
+
+  #scheduleTick(): void {
+    if (this.#deps.autoTick === false || this.#phase !== "live") return;
+    if (this.#timer) clearTimeout(this.#timer);
+    const delay = this.#signalingActive()
+      ? (this.#deps.intervals?.fastMs ?? TICK_MS)
+      : (this.#deps.intervals?.steadyMs ?? STEADY_TICK_MS);
+    this.#timer = setTimeout(() => {
+      this.#timer = null;
+      void this.tick().finally(() => this.#scheduleTick());
+    }, delay);
   }
 
   #setAuthorizationDeadline(started: number): void {
@@ -304,16 +325,13 @@ export class MeetingController {
     else this.#leaseTimer = setTimeout(() => this.#terminate("removed"), remaining);
   }
 
+  // snapshot 与 renew 服务端语义相同（都续租并回快照），客户端只用 snapshot。
   async #refreshSnapshot(): Promise<void> {
     const room = this.#snapshot?.room;
     const joinId = this.#localJoin;
     if (!room || !joinId) return;
-    const renew = this.#now() - this.#lastRenew >= RENEW_AFTER_MS;
-    const snapshot = renew
-      ? await this.#deps.rpc.renew(room.id, joinId)
-      : await this.#deps.rpc.snapshot(room.id, joinId);
+    const snapshot = await this.#deps.rpc.snapshot(room.id, joinId);
     if (this.#phase !== "live") return;
-    if (renew) this.#lastRenew = this.#now();
     this.#applySnapshot(snapshot);
   }
 
@@ -489,7 +507,9 @@ export class MeetingController {
     const room = this.#snapshot?.room;
     const joinId = this.#localJoin;
     if (!room || !joinId) return;
-    const rows = await this.#deps.rpc.pollOffers(room.id, joinId);
+    // 快照捎带信令时零额外请求；旧服务端无该字段才回退独立轮询。
+    const piggyback = this.#snapshot?.offers;
+    const rows = piggyback ?? await this.#deps.rpc.pollOffers(room.id, joinId);
     for (const row of rows) {
       const peer = this.#peers.get(row.sender_join);
       if (!peer || row.recipient_join !== joinId || this.#isOfferer(peer) || row.answer) continue;
@@ -534,7 +554,7 @@ export class MeetingController {
     if (!room || !joinId) return;
     const pending = [...this.#peers.values()].some((p) => p.edge && p.edge.offerHash && !p.edge.answered && this.#isOfferer(p));
     if (!pending) return;
-    const rows = await this.#deps.rpc.pollAnswers(room.id, joinId);
+    const rows = this.#snapshot?.answers ?? await this.#deps.rpc.pollAnswers(room.id, joinId);
     for (const row of rows) await this.#acceptAnswer(row, joinId);
   }
 
@@ -598,12 +618,10 @@ export class MeetingController {
     }
     // 主持人散会期间，房间失效 / 本端被移除都是散会本身的结果。
     this.#phase = this.#ending && phase === "removed" ? "ended" : phase;
-    if (this.#timer) clearInterval(this.#timer);
+    if (this.#timer) clearTimeout(this.#timer);
     this.#timer = null;
     if (this.#leaseTimer) clearTimeout(this.#leaseTimer);
-    if (this.#heartbeat) clearInterval(this.#heartbeat);
     this.#leaseTimer = null;
-    this.#heartbeat = null;
     for (const peer of this.#peers.values()) peer.edge?.edge.close();
     this.#peers.clear();
     this.#deps.onTerminated?.(this.#phase);

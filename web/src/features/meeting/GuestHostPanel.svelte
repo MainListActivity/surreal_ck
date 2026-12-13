@@ -8,9 +8,14 @@
   const copy = $derived($meetingCatalog.messages.guestHostPanel);
   const feedbackCopy = $derived($meetingCatalog.messages.feedback);
 
-  let { room, join }: { room: string; join: string } = $props();
   type Status = { enabled: boolean; locked: boolean; expires: number | null; guests: { id: string; name: string; status: "waiting" | "admitted" }[] };
-  let status = $state<Status | null>(null);
+  let { room, join, piggyback }: { room: string; join: string; piggyback?: Status } = $props();
+  // 快照捎带可用时等候室状态零额外请求：面板只消费心跳附带摘要，不再自轮询。
+  // 动作后的乐观展示写在 optimistic，下一次捎带快照到达即被真实状态覆盖。
+  let polled = $state<Status | null>(null);
+  let optimistic = $state<Status | null>(null);
+  let status = $derived(optimistic ?? piggyback ?? polled);
+  $effect(() => { if (piggyback) optimistic = null; });
   let code = $state("");
   let link = $state("");
   let busy = $state(false);
@@ -30,9 +35,10 @@
     try {
       const next = await command<Status>("status");
       if (disposed || requested !== revision) return;
-      status = next;
+      polled = next;
+      optimistic = null;
       statusError = "";
-      if (!status.enabled) link = "";
+      if (!next.enabled) link = "";
     } catch (cause) {
       if (disposed || requested !== revision) return;
       statusError = feedbackCopy.rpc[meetingErrorCode(cause)];
@@ -48,13 +54,14 @@
       const result = await command<{ token: string } | null>(action, { id, code });
       if (disposed) return;
       revision++;
+      const optimisticWrite = (value: Status) => { optimistic = value; };
       if (result) {
         link = new URL(`/meeting/guest#${result.token}`, location.origin).href;
         code = "";
-        if (status) status = { ...status, enabled: true, expires: null, guests: [] };
+        if (status) optimisticWrite({ ...status, enabled: true, expires: null, guests: [] });
       }
       if (action === "close" && status) {
-        status = { ...status, enabled: false, expires: null, guests: [] };
+        optimisticWrite({ ...status, enabled: false, expires: null, guests: [] });
         link = "";
       }
       poller?.nudge();
@@ -68,7 +75,7 @@
   onMount(() => {
     poller = createAdaptivePoller({
       refresh,
-      getIntervalMs: () => status?.enabled ? 4_000 : null,
+      getIntervalMs: () => piggyback ? null : status?.enabled ? 4_000 : null,
       isTerminalError: (cause) => meetingErrorCode(cause) === "expired",
     });
     poller.nudge();

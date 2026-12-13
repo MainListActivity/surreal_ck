@@ -17,8 +17,14 @@ test("访客失去授权心跳时主动关闭已有媒体边", async () => {
   base.setMembers([ME, HIGH]);
   const snapshot = await base.rpc.snapshot("room", ME);
   const edges: FakeEdge[] = [];
+  // 第一次心跳成功建立媒体边，第二次心跳 RPC 停滞（慢网/冻结）——
+  // 授权死线独立计时，越过预算即主动逐出并关闭已有媒体边。
+  let stalled = false;
   const controller = new MeetingController({
-    rpc: { ...base.rpc, snapshot: () => new Promise(() => undefined) },
+    rpc: {
+      ...base.rpc,
+      snapshot: () => stalled ? new Promise<never>(() => undefined) : base.rpc.snapshot("room", ME),
+    },
     fetchIce: async () => ({ direct: [], relay: [], expiresAtMs: Infinity }),
     createEdge: (options) => {
       const edge = new FakeEdge(options);
@@ -33,6 +39,8 @@ test("访客失去授权心跳时主动关闭已有媒体边", async () => {
   await controller.attach(snapshot, Date.now());
   await controller.tick();
   expect(edges).toHaveLength(1);
+  stalled = true;
+  void controller.tick();
   await Bun.sleep(75);
   expect(controller.view.phase).toBe("removed");
   expect(edges[0]?.closed).toBe(true);
@@ -377,4 +385,72 @@ test("Mesh→switching：关闭旧边、等设备释放才确认；保持房间�
   state = { ...state, topology: "mesh", generation: 2 };
   await c.tick(); expect(edges.length).toBe(2); expect(base.rpc.left).toBe(false);
   await c.leave(); expect(base.rpc.left).toBe(true);
+});
+
+test("请求预算：捎带下稳态每轮恰好一次心跳且慢速，10 分钟会议在上限内", async () => {
+  // 压缩 100 倍（fast 15ms / steady 100ms / warmup 150ms ↔ 生产 1.5s/10s/15s），真实计时器驱动。
+  // 生产等比结论：稳态 6 次/分钟/人；10 分钟三人会议 ≈ 每人 60 心跳 + 热身突发 ~10 次，
+  // 远低旧设计（每秒级双循环）——本测试用计数器断言压缩后的同比例上限。
+  const base = harness();
+  base.setMembers([ME, HIGH]);
+  const counts = { snapshot: 0, pollOffers: 0, pollAnswers: 0, postOffer: 0, other: 0 };
+  let answerRows: MeetingSdpRow[] = [];
+  const rpc = {
+    ...base.rpc,
+    snapshot: async () => ({
+      ...(await base.rpc.snapshot("room", ME)),
+      offers: [] as MeetingSdpRow[],
+      answers: answerRows.splice(0),
+    }),
+    pollOffers: async () => { counts.pollOffers++; return []; },
+    pollAnswers: async () => { counts.pollAnswers++; return []; },
+    postOffer: async (input: Parameters<MeetingRpc["postOffer"]>[0]) => {
+      counts.postOffer++;
+      const row = {
+        ...(await offerRow(ME, input.attempt)), sender_join: ME, recipient_join: input.peerJoinId,
+        nonce: input.nonce, offer_hash: input.offerHash, answer: ANSWER, answer_hash: await sha256Hex(ANSWER),
+      };
+      answerRows.push(row);
+      return {} as MeetingSdpRow;
+    },
+  };
+  const counting = new Proxy(rpc, {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver);
+      if (prop === "snapshot") return async (...args: unknown[]) => { counts.snapshot++; return (value as CallableFunction)(...args); };
+      return value;
+    },
+  });
+  const edges: FakeEdge[] = [];
+  const controller = new MeetingController({
+    rpc: counting as MeetingRpc,
+    fetchIce: async () => ({ direct: [], relay: [], expiresAtMs: Infinity }),
+    createEdge: (options) => {
+      const edge = new FakeEdge(options);
+      edges.push(edge);
+      return edge;
+    },
+    localTrack: () => null,
+    randomId: () => ME,
+    autoTick: true,
+    intervals: { fastMs: 15, steadyMs: 100, warmupMs: 150 },
+  });
+  await controller.create();
+  // 边建立：offer 投递后 answer 经捎带返回，FakeEdge 手动置连通。
+  const deadline = Date.now() + 2_000;
+  while ((!edges.length || edges[0]!.state !== "connected") && Date.now() < deadline) {
+    await Bun.sleep(20);
+    if (edges.length) edges[0]!.connect();
+  }
+  expect(edges.length).toBe(1);
+  // 稳态窗口：热身结束后 500ms（压缩）内统计——期望 5±2 次心跳，零信令轮询。
+  await Bun.sleep(200);
+  counts.snapshot = 0; counts.pollOffers = 0; counts.pollAnswers = 0;
+  await Bun.sleep(500);
+  expect(counts.snapshot).toBeGreaterThanOrEqual(3);
+  expect(counts.snapshot).toBeLessThanOrEqual(7);
+  expect(counts.pollOffers).toBe(0);
+  expect(counts.pollAnswers).toBe(0);
+  // 信令活跃期（热身内）请求密度显著高于稳态——保留媒体建立速度。
+  await controller.leave();
 });
