@@ -1,3 +1,4 @@
+import { meetingEn } from "./meeting.en";
 import { formatVoterStandingZh } from "@surreal-ck/shared/roster-meeting-voting";
 import { SECURED_ONLY_INELIGIBLE_REASON, type Article64Evaluation, type ReorganizationGroupedSummary, type ResolutionThresholdKind } from "@surreal-ck/shared/roster-polls";
 import { RosterRequestError, rosterCheckLabel, rosterErrorText, type MeetingVoterStanding } from "../meeting/roster";
@@ -5,10 +6,7 @@ import { messageScope, type Locale } from "./locale";
 import { groupedTallyText } from "./meeting-tally";
 import { meetingZh, type MeetingMessages } from "./meeting.zh";
 
-export const meetingCatalog = messageScope(
-  meetingZh,
-  () => import("./meeting.en").then(({ meetingEn }) => meetingEn),
-);
+export const meetingCatalog = messageScope(meetingZh, meetingEn);
 
 type Feedback = MeetingMessages["feedback"];
 

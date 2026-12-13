@@ -1,11 +1,9 @@
+import { officeEn } from "./office.en";
 import { localeTag, messageScope, type Locale } from "./locale";
 import { officeRecordPatterns, officeZh, type OfficeMessages } from "./office.zh";
 import type { OfficeActivityItem, OfficeEmployee, OfficeNotification, OfficeRiskType, OfficeTask } from "../office-data";
 
-export const officeCatalog = messageScope(
-  officeZh,
-  () => import("./office.en").then(({ officeEn }) => officeEn),
-);
+export const officeCatalog = messageScope(officeZh, officeEn);
 
 export function officeActivityTitle(item: OfficeActivityItem, copy: OfficeMessages): string {
   const localized = officeGeneratedText(item.id, item.detail, copy);

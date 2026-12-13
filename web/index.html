@@ -3,11 +3,19 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>吉吉</title>
     <!-- 必须在 Vite 生成的入口和 modulepreload 之前执行，不能依赖任何分包。 -->
     <script>
       (() => {
         const key = "ck.chunk-recovery-at";
         const page = document.documentElement;
+        try {
+          const explicit = new URLSearchParams(location.search).get("lang");
+          if (explicit === "en" || (!explicit && /(?:^|;\s*)mp_lang=en(?:;|$)/.test(document.cookie))) {
+            page.lang = "en";
+            document.title = "Jiji";
+          }
+        } catch { /* Keep bilingual recovery when preferences are unavailable. */ }
         const started = performance.timeOrigin || Date.now();
         let mounted = false, recovering = false;
         const show = state => { page.dataset.boot = state; };
@@ -77,20 +85,20 @@
       #boot, #boot > * { display: none }
       [data-boot] #boot { display: block; position: fixed; inset: 30% 1rem auto; text-align: center; font: 16px/1.6 system-ui, sans-serif }
       [data-boot="slow"] #boot .slow, [data-boot="retry"] #boot .retry, [data-boot="failed"] #boot .failed { display: block }
+      html:lang(en) #boot .zh { display: none }
       #boot button { padding: .6rem 1.2rem; border: 0; border-radius: .5rem; background: #226748; color: white; font: inherit; cursor: pointer }
     </style>
-    <title>吉吉</title>
     <meta name="theme-color" content="#161513" />
     <meta name="robots" content="noindex, nofollow" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   </head>
   <body>
     <div id="boot">
-      <p class="slow" role="status">页面仍在加载，请稍候。<br>Still loading. Please wait.</p>
-      <p class="retry" role="status">加载中断，正在自动重试…<br>Loading interrupted. Retrying…</p>
+      <p class="slow" role="status"><span class="zh">页面仍在加载，请稍候。<br></span>Still loading. Please wait.</p>
+      <p class="retry" role="status"><span class="zh">加载中断，正在自动重试…<br></span>Loading interrupted. Retrying…</p>
       <div class="failed" role="alert">
-        <p>页面加载失败，请检查网络后重试。<br>Page failed to load. Check your connection and try again.</p>
-        <button type="button" onclick="location.reload()">重新加载 / Reload</button>
+        <p><span class="zh">页面加载失败，请检查网络后重试。<br></span>Page failed to load. Check your connection and try again.</p>
+        <button type="button" onclick="location.reload()"><span class="zh">重新加载 / </span>Reload</button>
       </div>
     </div>
     <div id="app"></div>

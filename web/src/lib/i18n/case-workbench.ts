@@ -1,7 +1,5 @@
+import { caseWorkbenchEn } from "./case-workbench.en";
 import { messageScope } from "./locale";
-import { caseWorkbenchZh } from "./case-workbench.zh";
+import { caseWorkbenchZh, type CaseWorkbenchMessages } from "./case-workbench.zh";
 
-export const caseWorkbenchCatalog = messageScope(
-  caseWorkbenchZh,
-  () => import("./case-workbench.en").then(({ caseWorkbenchEn }) => caseWorkbenchEn),
-);
+export const caseWorkbenchCatalog = messageScope<CaseWorkbenchMessages>(caseWorkbenchZh, caseWorkbenchEn);

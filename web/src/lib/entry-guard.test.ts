@@ -60,7 +60,7 @@ test("入口 404 与连接中断均触发 script error，多个错误合并为�
   b.fail();
   expect(b.dataset.boot).toBe("failed");
   expect(b.requests).toHaveLength(0);
-  expect(html).toContain("重新加载 / Reload");
+  expect(html.replace(/<\/?span[^>]*>/gu, "")).toContain("重新加载 / Reload");
   const c = boot(a.store, 1_060_000);
   c.fail();
   await flush();
