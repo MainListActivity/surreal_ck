@@ -19,9 +19,7 @@ sys.modules[spec.name] = helper
 spec.loader.exec_module(helper)
 
 EMAIL = "qa-synth-monitor@qa.maplayer.top"
-NOW_PLUS_30 = (
-    dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=31)
-).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+NOW_PLUS_30 = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=30)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 class FakeSurrealHandler(BaseHTTPRequestHandler):
