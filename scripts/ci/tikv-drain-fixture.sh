@@ -75,8 +75,9 @@ block-cache-size = "64MB"
 [rocksdb.lockcf]
 block-cache-size = "32MB"
 [raftstore]
-store-pool-size = 1
-apply-pool-size = 1
+store-pool-size = 2
+apply-pool-size = 2
+raft-election-timeout-ticks = 30
 [readpool.unified]
 min-thread-count = 1
 max-thread-count = 2
@@ -95,17 +96,48 @@ TOML
   --data-dir="$root/tikv" --config="$root/tikv.toml" >"$root/tikv.log" 2>&1 &
 tikv_pid=$!
 
+# store 注册只是第一步：state 必须 Up（count==1 时 store 可能还在 Tombstone/Offline 过渡），
+# 且初始 region 必须选出 leader——否则 fork 的首批写事务撞上 not_leader / region_not_found。
 store_up=false
-for _ in $(seq 1 60); do
-  if curl -fsS --max-time 2 "http://127.0.0.1:2379/pd/api/v1/stores" 2>/dev/null | grep -q '"count":1\|"count": 1'; then
+for _ in $(seq 1 120); do
+  stores_json="$(curl -fsS --max-time 2 "http://127.0.0.1:2379/pd/api/v1/stores" 2>/dev/null || true)"
+  if printf '%s' "$stores_json" | grep -q '"count":1\|"count": 1' \
+     && printf '%s' "$stores_json" | grep -q '"state_name":"Up"\|"state_name": "Up"'; then
     store_up=true
     break
   fi
   sleep 1
 done
 if [ "$store_up" != true ]; then
-  echo "tikv store 未在期限内注册 PD" >&2
-  tail -20 "$root/pd.log" "$root/tikv.log" >&2 || true
+  echo "tikv store 未在期限内注册 PD 或未进入 Up" >&2
+  tail -n 20 "$root/pd.log" >&2 || true
+  tail -n 20 "$root/tikv.log" >&2 || true
+  exit 1
+fi
+
+leader_ready=false
+for _ in $(seq 1 60); do
+  # region 全部有 leader 才算就绪（冷启动只有初始 region；schema DDL 分裂出的新 region
+  # 由 raft 秒级选举，本探针只保证启动时刻的初始 region 可写）。
+  if curl -fsS --max-time 2 "http://127.0.0.1:2379/pd/api/v1/regions" 2>/dev/null | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+regions = data.get("regions") or []
+ready = bool(regions) and all((r.get("leader") or {}).get("id") for r in regions)
+sys.exit(0 if ready else 1)
+'; then
+    leader_ready=true
+    break
+  fi
+  sleep 1
+done
+if [ "$leader_ready" != true ]; then
+  echo "tikv 初始 region 未在期限内选出 leader" >&2
+  tail -n 20 "$root/pd.log" >&2 || true
+  tail -n 20 "$root/tikv.log" >&2 || true
   exit 1
 fi
 
@@ -150,10 +182,33 @@ for _ in $(seq 1 60); do
 done
 if [ "$ready" != true ]; then
   echo "fork on TiKV did not become ready" >&2
-  tail -20 "$root/fork.log" >&2 || true
+  tail -n 20 "$root/fork.log" >&2 || true
   exit 1
 fi
-echo "tikv-drain-fixture ready"
+
+# 端到端写探针：health 只证明 HTTP 起来，不证明 TSO 可分配、region leader 可写。
+# 在启动阶段以有限重试做一笔真实写事务——这吸收的是单节点 raft 冷启动的选举抖动；
+# 测试本体不加任何重试，避免掩盖产品问题。
+write_probe_ok=false
+for attempt in $(seq 1 15); do
+  probe_out="$(curl -fsS "${curl_tls[@]}" --max-time 5 -X POST \
+    -H "surreal-ns: fixture" -H "surreal-db: probe" \
+    -u root:root -H "content-type: text/plain" \
+    --data "BEGIN TRANSACTION; CREATE probe_boot:write CONTENT { at: time::now() }; COMMIT TRANSACTION; REMOVE TABLE probe_boot;" \
+    "$scheme://127.0.0.1:${SQL_PORT}/sql" 2>&1)" && {
+    write_probe_ok=true
+    break
+  }
+  echo "写探针第 $attempt 次未过（TSO/region 冷启动中）" >&2
+  sleep 2
+done
+if [ "$write_probe_ok" != true ]; then
+  echo "fork on TiKV 写探针在有限重试后仍失败" >&2
+  printf '%s' "$probe_out" >&2 || true
+  tail -n 20 "$root/fork.log" >&2 || true
+  exit 1
+fi
+echo "tikv-drain-fixture ready（store Up + region leader + 写探针通过）"
 
 set +e
 SURREAL_PROVISIONING_TIKV_HTTP="$scheme://127.0.0.1:${SQL_PORT}" \
@@ -162,6 +217,6 @@ SURREAL_TEST_KIT_TIKV_HTTP="$scheme://127.0.0.1:${SQL_PORT}" \
 status=$?
 if [ "$status" != 0 ]; then
   echo "--- fork.log tail ---" >&2
-  tail -30 "$root/fork.log" >&2 || true
+  tail -n 30 "$root/fork.log" >&2 || true
 fi
 exit "$status"
