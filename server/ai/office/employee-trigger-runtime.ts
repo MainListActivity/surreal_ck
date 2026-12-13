@@ -36,6 +36,10 @@ import {
  *   suspended → 触发置 waiting，只经 resumeTrigger() → run.resume 离开；
  *   终态（success/failed/tripwire/…）直接收敛触发；storage 读写失败一律
  *   fail-closed——缺 snapshot 绝不当新 run。
+ *   waiting 的对称契约：reconcile() 只回收 pending 与 lease 过期的
+ *   leased/running，绝不自动接管 waiting——等待中的触发承载外部输入
+ *   （如人类答复），进程重启后保持 waiting 原样，只由对应业务路径的
+ *   resumeTrigger() 显式续跑；自动恢复 waiting 等于伪造输入。
  * - 有副作用的动作必须经 ctx.effects.runEffect(稳定 key) 落 employee_effect
  *   账本："效果已提交、snapshot 未更新"之间崩溃，重启重放时回既有结果。
  * - 一个员工同一时刻只有一个执行窗口：employee_window 行的 UPSERT CAS 是
