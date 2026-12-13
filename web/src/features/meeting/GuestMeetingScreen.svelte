@@ -106,7 +106,10 @@
         createEdge: (options) => new BrowserMeetingEdge(options),
         localTrack: (source) => media.track(source),
         randomId: randomMeetingId,
-        authorizationLeaseMs: 9_000,
+        // 服务端访客租约 45 秒；客户端死线略短，保证心跳链彻底静默时
+        // 先在本地收场，而不是等到被服务端 prune 才发现。慢网秒级 RPC
+        // 延迟与偶发失败由 650ms 心跳链自然重试吸收，不构成逐出条件。
+        authorizationLeaseMs: 40_000,
         onTerminated: () => { media.stopAll(); stage = "finished"; },
       });
       grant = controller;
