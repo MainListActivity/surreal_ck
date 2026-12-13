@@ -8,3 +8,13 @@ export function preview(html: string, built: string, home: string, editor: strin
     || !/^assets\/EditorScreen-[\w-]+\.js$/u.test(editor)) throw Error("preview mismatch");
   return html.replace(old, () => patch[0].replace(patch[1]!, hints).replace(patch[2]!, JSON.stringify({ home, editor })));
 }
+
+// Vite also inserts modulepreloads during dynamic import. Only links before
+// the first stylesheet belong to the synchronous HTML startup transform.
+export function earlyScreens(): string[] {
+  const css = document.head.querySelector('link[rel="stylesheet"]');
+  if (!css) throw Error("missing stylesheet");
+  return [...document.head.querySelectorAll<HTMLLinkElement>('link[rel="modulepreload"]')]
+    .filter(link => link.compareDocumentPosition(css) & Node.DOCUMENT_POSITION_FOLLOWING)
+    .flatMap(link => link.href.match(/\/(EditorScreen|WorkspaceScreen)-/u)?.[1] ?? []);
+}

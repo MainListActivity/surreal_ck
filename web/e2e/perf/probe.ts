@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { loginWithPassword } from "../prod-qa/helpers/auth";
 import { qaEnv } from "../prod-qa/helpers/env";
 import { blocking, summarize, type Sample } from "./metrics";
-import { preview } from "./preview";
+import { earlyScreens, preview } from "./preview";
 
 const origin = "https://l.maplayer.top";
 const cards = ".workbook-card .card-main, .workspace-content button.list-row";
@@ -68,12 +68,14 @@ async function sample(page: Page, [key, url, selector]: Target, mobile: boolean,
       : final.origin !== new URL(url).origin || !final.pathname.startsWith(new URL(url).pathname)) throw Error();
     const data = await page.evaluate(() => {
       const perf = (window as unknown as Window & { probe: { lcp: number; tasks: { startTime: number; duration: number }[] } }).probe;
-      return { ...perf, end: performance.now(), fcp: performance.getEntriesByName("first-contentful-paint")[0]?.startTime,
-        hints: [...document.querySelectorAll<HTMLLinkElement>('link[rel="modulepreload"]')]
-          .some(link => /\/(Editor|Workspace)Screen-/u.test(link.href)) };
+      return { ...perf, end: performance.now(), fcp: performance.getEntriesByName("first-contentful-paint")[0]?.startTime };
     });
     if (!data.lcp || !data.fcp || broken || scripts.size || !js || !requests) throw Error();
-    if (html && data.hints !== html.includes("const screens = ")) throw Error();
+    if (html) {
+      const early = await page.evaluate(earlyScreens);
+      const expected = key === "book" ? "EditorScreen" : "WorkspaceScreen";
+      if (html.includes("const screens = ") ? early.length !== 1 || early[0] !== expected : early.length !== 0) throw Error();
+    }
     return { lcp: Math.round(data.lcp), ready: Math.round(ready), js, requests,
       tbt: blocking(data.tasks, data.fcp, data.end) };
   } finally {

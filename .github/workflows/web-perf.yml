@@ -41,6 +41,8 @@ jobs:
       - name: Test and compile instrument
         run: |
           bun test ./e2e/perf/metrics.test.ts
+          bun build e2e/perf/preview.browser.ts --target node --packages external --outfile preview-check.mjs
+          node preview-check.mjs
           bun build e2e/perf/probe.ts --target node --packages external --outfile probe.mjs
       - name: Public cold starts
         id: public
