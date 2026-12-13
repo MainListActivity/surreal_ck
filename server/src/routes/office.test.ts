@@ -212,6 +212,16 @@ describe("POST /api/workspaces/:slug/office/requests/:notificationId/wake", () =
     const failed = wakeApp({ kind: "trigger-failed", error: "lane-full" });
     expect((await failed.app.fetch(post(WAKE_PATH))).status).toBe(409);
   });
+
+  test("畸形 notificationId（缺表前缀/带 SurrealQL 转义括号）→ 400 且不进 wake 动作", async () => {
+    for (const bad of ["%E2%9F%A8abc%E2%9F%A9", "nonote", "user_notification:"]) {
+      const { app, calls } = wakeApp({ kind: "ok", outcome: "completed", triggerId: "t" });
+      const res = await app.fetch(post(`/api/workspaces/acme/office/requests/${bad}/wake`));
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe("office-request-invalid");
+      expect(calls).toHaveLength(0);
+    }
+  });
 });
 
 describe("POST /api/workspaces/:slug/office/tasks/:taskId/dispatch（VO06）", () => {
@@ -290,6 +300,16 @@ describe("POST /api/workspaces/:slug/office/tasks/:taskId/dispatch（VO06）", (
     ] as OfficeTaskDispatchResult[]) {
       const { app } = dispatchApp(result);
       expect((await app.fetch(post(DISPATCH_PATH))).status).toBe(409);
+    }
+  });
+
+  test("畸形 taskId（缺表前缀/带 SurrealQL 转义括号/空 id）→ 400 且不进 dispatch 动作", async () => {
+    for (const bad of ["%E2%9F%A8abc%E2%9F%A9", "office_task:", "notask", "office_task:a b"]) {
+      const { app, calls } = dispatchApp({ kind: "ok", outcome: "completed", triggerId: "t" });
+      const res = await app.fetch(post(`/api/workspaces/acme/office/tasks/${bad}/dispatch`));
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe("office-task-invalid");
+      expect(calls).toHaveLength(0);
     }
   });
 });
