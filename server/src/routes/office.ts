@@ -214,6 +214,9 @@ export function createOfficeRoutes(input: {
       assertMemberScope(c.var.user, workspace.dbName);
       await input.assertWorkspaceWritable?.(workspace.dbName);
 
+      if (!/^user_notification:[A-Za-z0-9_]+$/u.test(c.req.param("notificationId"))) {
+        throw new HttpError(400, "office-request-invalid", "通知 id 不合法");
+      }
       const result = await input.wakeRequest({
         slug: c.req.param("slug"),
         callerToken: c.var.user.rawToken,
@@ -240,6 +243,9 @@ export function createOfficeRoutes(input: {
       assertAdminScope(c.var.user, workspace.dbName);
       await input.assertWorkspaceWritable?.(workspace.dbName);
 
+      if (!/^office_task:[A-Za-z0-9_]+$/u.test(c.req.param("taskId"))) {
+        throw new HttpError(400, "office-task-invalid", "任务 id 不合法");
+      }
       const result = await input.dispatchTask({
         slug: c.req.param("slug"),
         callerToken: c.var.user.rawToken,
