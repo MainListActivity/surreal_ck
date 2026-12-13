@@ -1,11 +1,9 @@
+import { editorEn } from "./editor.en";
 import type { ClipboardStatus } from "../../features/editor/lib/editor-ui";
 import { messageScope, type Locale } from "./locale";
 import { editorZh, type EditorMessages } from "./editor.zh";
 
-export const editorCatalog = messageScope(
-  editorZh,
-  () => import("./editor.en").then(({ editorEn }) => editorEn),
-);
+export const editorCatalog = messageScope(editorZh, editorEn);
 
 export function clipboardStatusText(status: ClipboardStatus, { language, messages: copy }: { language: Locale; messages: EditorMessages }): string {
   switch (status.code) {

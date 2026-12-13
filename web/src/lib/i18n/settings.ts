@@ -1,10 +1,8 @@
+import { settingsEn } from "./settings.en";
 import { messageScope, type Locale } from "./locale";
 import { settingsZh, type SettingsMessages } from "./settings.zh";
 
-export const settingsCatalog = messageScope(
-  settingsZh,
-  () => import("./settings.en").then(({ settingsEn }) => settingsEn),
-);
+export const settingsCatalog = messageScope(settingsZh, settingsEn);
 
 export type SettingsIssue = { key: keyof SettingsMessages["errors"]; detail?: string };
 
