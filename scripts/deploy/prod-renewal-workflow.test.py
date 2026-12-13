@@ -9,6 +9,7 @@ NEGATIVE_SPEC = (ROOT / "web/e2e/prod-renewal/items/renewal-disabled-negative.sp
 OBSERVER = (ROOT / "web/e2e/prod-renewal/helpers/observe.ts").read_text(encoding="utf-8")
 PLAYWRIGHT_CONFIG = (ROOT / "web/e2e/prod-renewal/playwright.config.ts").read_text(encoding="utf-8")
 FAILURE_SPEC = (ROOT / "web/e2e/prod-renewal/items/renewal-failure-modes.spec.ts").read_text(encoding="utf-8")
+SOAK_SPEC = (ROOT / "web/e2e/prod-renewal/items/renewal-soak.spec.ts").read_text(encoding="utf-8")
 
 
 class ProdRenewalWorkflowTest(unittest.TestCase):
@@ -20,9 +21,10 @@ class ProdRenewalWorkflowTest(unittest.TestCase):
         self.assertIn("github.ref != 'refs/heads/main' || inputs.confirm_production != true", WORKFLOW)
         self.assertIn('QA_BASE_URL: "https://l.maplayer.top"', WORKFLOW)
 
-    def test_three_window_modes_are_wired_to_real_specs(self) -> None:
+    def test_window_modes_are_wired_to_real_specs(self) -> None:
         for mode, spec, accel in [
             ("soak-accelerated", "items/renewal-soak", "QA_ACCEL_SOAK=1"),
+            ("soak-natural", "items/renewal-soak", "QA_EXPECT_TOKEN_TTL_SECONDS=3600"),
             ("failure-modes", "items/renewal-failure-modes", "QA_ACCEL_SECONDS=120"),
             ("disabled-negative", "items/renewal-disabled-negative", "QA_ACCEL_DISABLED_SECONDS=120"),
         ]:
@@ -30,6 +32,10 @@ class ProdRenewalWorkflowTest(unittest.TestCase):
             self.assertIn(spec, WORKFLOW)
             self.assertIn(accel, WORKFLOW)
         self.assertIn("QA_RENEW_MEETING=0", WORKFLOW)
+        self.assertIn("timeout-minutes: 130", WORKFLOW)
+        self.assertIn("QA_EXPECT_TOKEN_TTL_SECONDS", SOAK_SPEC)
+        self.assertIn("initialTokenTtlSeconds", SOAK_SPEC)
+        self.assertIn("return payload.exp - payload.iat", SOAK_SPEC)
 
     def test_credentials_are_scrubbed_and_artifact_upload_is_gated(self) -> None:
         self.assertIn("QA_LOGIN_EMAIL: ${{ secrets.QA_LOGIN_EMAIL }}", WORKFLOW)
