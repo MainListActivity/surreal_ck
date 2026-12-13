@@ -1,3 +1,4 @@
+import { capture, viewport } from "./viewport";
 import { chromium, type Page } from "@playwright/test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { loginWithPassword } from "../prod-qa/helpers/auth";
@@ -21,7 +22,7 @@ let stage = 0;
 const result: Record<string, ReturnType<typeof summarize>> = {};
 const devices = ["desktop", "mobile"] as const;
 
-async function sample(page: Page, [key, url, selector]: Target, mobile: boolean, html?: string): Promise<Sample> {
+async function sample(page: Page, [key, url, selector]: Target, mobile: boolean, first: boolean, html?: string): Promise<Sample> {
   await page.goto("about:blank");
   const cdp = await page.context().newCDPSession(page);
   const scripts = new Set<string>();
@@ -33,9 +34,7 @@ async function sample(page: Page, [key, url, selector]: Target, mobile: boolean,
     await cdp.send("Network.enable");
     await cdp.send("Network.clearBrowserCache");
     await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
-    await cdp.send("Emulation.setDeviceMetricsOverride", mobile
-      ? { width: 390, height: 844, deviceScaleFactor: 2, mobile }
-      : { width: 1480, height: 940, deviceScaleFactor: 1, mobile });
+    await cdp.send("Emulation.setDeviceMetricsOverride", viewport(mobile));
     if (mobile) {
       await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
       await cdp.send("Network.emulateNetworkConditions", {
@@ -75,6 +74,10 @@ async function sample(page: Page, [key, url, selector]: Target, mobile: boolean,
       const early = await page.evaluate(earlyScreens);
       const expected = key === "book" ? "EditorScreen" : "WorkspaceScreen";
       if (html.includes("const screens = ") ? early.length !== 1 || early[0] !== expected : early.length !== 0) throw Error();
+    }
+    if (!qa && first && (key === "discover" || key === "login") && final.href === url) {
+      const image = await capture(cdp, mobile);
+      writeFileSync((mobile ? "mobile_" : "desktop_") + key + ".png", image);
     }
     return { lcp: Math.round(data.lcp), ready: Math.round(ready), js, requests,
       tbt: blocking(data.tasks, data.fcp, data.end) };
@@ -160,10 +163,7 @@ async function main() {
           const round: Sample[] = [];
           for (const i of variants.length ? (attempts % 2 ? [0, 1, 2] : [0, 2, 1]) : [0]) {
             index = i;
-            round[i] = await sample(page, target, device === "mobile", variants[i - 1]);
-          }
-          if (!qa && !rows[0]!.length && ["discover", "login"].includes(target[0])) {
-            await page.screenshot({ path: id + ".png" });
+            round[i] = await sample(page, target, device === "mobile", !rows[0]!.length, variants[i - 1]);
           }
           rows.forEach((group, i) => group.push(round[i]!));
         } catch {
