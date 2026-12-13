@@ -17,9 +17,18 @@ export interface NavEvent {
 
 export interface RenewEvent {
   t: string;
-  kind: "authorize_iframe" | "token_exchange" | "token_exchange_status" | "renew_scope" | "renew_scope_status";
+  kind:
+    | "authorize_iframe"
+    | "authorize_status"
+    | "silent_callback"
+    | "token_exchange"
+    | "token_exchange_status"
+    | "renew_scope"
+    | "renew_scope_status";
   detail: string;
   status?: number;
+  outcome?: "code" | "error" | "unknown";
+  errorType?: string;
 }
 
 
@@ -110,9 +119,33 @@ export function attachObserver(page: Page): ObserverState {
   state.navEvents.push({ t: iso(), url: safeUrl(initialUrl) });
 
   page.on("framenavigated", (frame) => {
+    const frameUrl = frame.url();
     if (frame === page.mainFrame()) {
-      state.navEvents.push({ t: iso(), url: safeUrl(frame.url()) });
+      state.navEvents.push({ t: iso(), url: safeUrl(frameUrl) });
+      return;
     }
+    if (!frameUrl.includes("/silent-callback")) return;
+    let outcome: "code" | "error" | "unknown" = "unknown";
+    let errorType: string | undefined;
+    try {
+      const parsed = new URL(frameUrl);
+      const error = parsed.searchParams.get("error");
+      if (error && /^[a-z_]+$/u.test(error)) {
+        outcome = "error";
+        errorType = error;
+      } else if (parsed.searchParams.has("code")) {
+        outcome = "code";
+      }
+    } catch {
+      outcome = "unknown";
+    }
+    state.renewEvents.push({
+      t: iso(),
+      kind: "silent_callback",
+      detail: `静默回调 ${outcome}${errorType ? ` ${errorType}` : ""}`,
+      outcome,
+      ...(errorType ? { errorType } : {}),
+    });
   });
 
   page.on("websocket", (ws: WebSocket) => {
@@ -150,6 +183,18 @@ export function attachObserver(page: Page): ObserverState {
   });
   page.on("response", (res) => {
     const url = res.url();
+    if (
+      (url.includes("o.maplayer.top") || url.includes("auth.maplayer.top"))
+      && url.includes("authorize")
+      && url.includes("prompt=none")
+    ) {
+      state.renewEvents.push({
+        t: iso(),
+        kind: "authorize_status",
+        detail: `静默授权响应 ${res.status()}`,
+        status: res.status(),
+      });
+    }
     if (url.includes("/api/auth/token") && res.request().method() === "POST") {
       state.renewEvents.push({
         t: iso(),
