@@ -1,0 +1,88 @@
+name: Web cold start
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        description: "公开页面 / 加测只读 QA / 再对照 #847"
+        options: [public, qa, compare]
+        default: public
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-perf-production
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.3.11
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Test and compile instrument
+        run: |
+          bun test ./e2e/perf/metrics.test.ts
+          bun build e2e/perf/preview.browser.ts --target node --packages external --outfile preview-check.mjs
+          node preview-check.mjs
+          bun build e2e/perf/probe.ts --target node --packages external --outfile probe.mjs
+      - name: Public cold starts
+        id: public
+        continue-on-error: true
+        run: node probe.mjs public
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: public-perf
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            web/public.json
+            web/desktop_discover.png
+            web/mobile_discover.png
+            web/desktop_login.png
+            web/mobile_login.png
+      - name: Build pinned preview transform without credentials
+        if: inputs.mode == 'compare'
+        run: |
+          git fetch --no-tags --depth=1 origin dfd8f4d2ea286a17520e1bc1b8fd5d45bfabd0e1
+          git show dfd8f4d2ea286a17520e1bc1b8fd5d45bfabd0e1:web/vite.config.ts > vite.perf.config.ts
+          echo '8b553aebe03f828321fc83a709cf40361bf4045a22cf779e738053468d0e6c5b  vite.perf.config.ts' | sha256sum --check
+          pnpm exec vite build --config vite.perf.config.ts --outDir /tmp/perf-preview
+      - name: Read-only QA cold starts
+        id: qa
+        continue-on-error: true
+        if: inputs.mode == 'qa' || inputs.mode == 'compare'
+        env:
+          MODE: ${{ inputs.mode }}
+          QA_LOGIN_EMAIL: ${{ secrets.QA_LOGIN_EMAIL }}
+          QA_LOGIN_PASSWORD: ${{ secrets.QA_LOGIN_PASSWORD }}
+          QA_WORKSPACE_SLUG: ${{ vars.QA_WORKSPACE_SLUG }}
+        run: node probe.mjs qa "$MODE"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: inputs.mode == 'qa' || inputs.mode == 'compare'
+        with:
+          name: qa-perf
+          if-no-files-found: warn
+          retention-days: 14
+          path: web/qa.json
+      - name: Require all requested samples
+        if: steps.public.outcome != 'success' || (inputs.mode != 'public' && steps.qa.outcome != 'success')
+        run: exit 1
