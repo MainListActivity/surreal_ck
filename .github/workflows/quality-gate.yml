@@ -504,6 +504,10 @@ jobs:
             ./src/lib/claims-reconcile.integration.test.ts ./src/lib/claims-multidim-sync.integration.test.ts \
             ./src/lib/meeting/meeting-notes.integration.test.ts ./src/lib/case-dossier-export.test.ts \
             ./src/features/observer/observer-api.integration.test.ts
+          # 运营控制台归档筛选 + keyset 翻页的真库回归（自起内存库，不依赖 18000 共享实例）：
+          # 该测试覆盖 /ops/ 配额动作验收的 archived/keyset 分页行为，必须留在质量门内防朽。
+          pnpm --filter @surreal-ck/server exec bun test ./src/quota/quota-ops-console-search.integration.test.ts \
+            --preload ./test/setup-env.ts
 
       - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
         with:
