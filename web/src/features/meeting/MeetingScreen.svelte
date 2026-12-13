@@ -630,7 +630,7 @@
         {#key view.room.id + ":" + view.media.generation}
           <DailyRecordingMedia state={view.media} ready={!!view.handoffReady} api={dailyMediaApi("member", view.room.id, view.localJoin)} host={view.isHost} {leave} end={endMeeting} />
         {/key}
-        {#if view.isHost}<GuestHostPanel room={view.room.id} join={view.localJoin} />{/if}
+        {#if view.isHost}<GuestHostPanel room={view.room.id} join={view.localJoin} piggyback={view.hostGuests} />{/if}
       {:else}
       <div class="stage-grid" class:solo={peers.length === 0}>
         <div class="tile self">
@@ -685,7 +685,7 @@
           {#if inviteNotice}<p class="muted">{inviteNotice}</p>{/if}
           {#if view.room && view.localJoin && isV2MeetingCode(view.room.code)}
             {#if view.media?.topology === "mesh"}<button data-testid="daily-promote-recording" disabled={busy} onclick={promoteRecording}>{$meetingCatalog.messages.privateMeeting.startRecording}</button>{/if}
-            <GuestHostPanel room={view.room.id} join={view.localJoin} />
+            <GuestHostPanel room={view.room.id} join={view.localJoin} piggyback={view.hostGuests} />
           {/if}
         {/if}
         <h3>{copy.chat}</h3>
