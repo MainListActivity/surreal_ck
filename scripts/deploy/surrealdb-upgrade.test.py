@@ -998,5 +998,60 @@ class AccessRotationBinaryTests(unittest.TestCase):
                     process.wait(timeout=20)
 
 
+class BlueGreenTests(unittest.TestCase):
+    def invoke(self, operation, color, *, ready=True, drained=True):
+        script = Path(__file__).with_name("surrealdb-blue-green.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "color").write_text("blue")
+            (root / "netrc").touch(mode=0o600)
+            commands = {
+                "switch": """case $1 in
+                    current) cat "$FIXTURE/color" ;;
+                    switch) printf '%s' "$2" >"$FIXTURE/color"; echo "$*" >>"$FIXTURE/log" ;;
+                    drained) [[ $DRAINED == true ]] ;;
+                esac""",
+                "systemctl": 'echo "$*" >>"$FIXTURE/log"',
+                "curl": """case ${!#} in
+                    */ready|*/health) [[ $READY == true ]] ;;
+                    */_internal/drain) echo "$*" >>"$FIXTURE/log"; echo '{"draining":true,"websockets":1,"pending_live":0}' ;;
+                esac""",
+            }
+            for name, content in commands.items():
+                executable = root / name
+                executable.write_text("#!/usr/bin/env bash\n" + content + "\n")
+                executable.chmod(0o755)
+            env = {**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "FIXTURE": tmp,
+                   "READY": str(ready).lower(), "DRAINED": str(drained).lower(),
+                   "SURREAL_BG_LOCK_FILE": str(root / "lock"), "SURREAL_BG_CADDY_HOOK": str(root / "switch"),
+                   "SURREAL_BG_NETRC": str(root / "netrc"), "SURREAL_BG_READY_SECONDS": "1",
+                   "SURREAL_BG_DRAIN_SECONDS": "1"}
+            result = subprocess.run(["bash", str(script), operation, color], env=env, capture_output=True,
+                                    text=True, timeout=8, check=False)
+            log = (root / "log").read_text() if (root / "log").exists() else ""
+            return result, log
+
+    def test_switch_starts_then_switches_and_drains_the_previous_color(self):
+        result, log = self.invoke("switch", "green")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        start, switch, drain = log.splitlines()
+        self.assertEqual(start, "start surrealdb-bg@green.service")
+        self.assertEqual(switch, "switch green http://127.0.0.1:18001")
+        self.assertIn("--request POST http://127.0.0.1:18000/_internal/drain", drain)
+
+    def test_unready_target_does_not_change_route(self):
+        result, log = self.invoke("switch", "green", ready=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("switch green", log)
+
+    def test_stop_rejects_active_and_nonempty_backend(self):
+        active, log = self.invoke("stop", "blue")
+        self.assertNotEqual(active.returncode, 0)
+        self.assertEqual(log, "")
+        nonempty, log = self.invoke("stop", "green")
+        self.assertNotEqual(nonempty.returncode, 0)
+        self.assertNotIn("stop surrealdb-bg@", log)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -261,6 +261,21 @@ describe("OIDC SPA auth client", () => {
     });
   });
 
+  test("验证后主动续票，未临期也经过工作区重签", async () => {
+    const storage = memoryStorage({ "oidc.access_token": ACCESS_WITH_SUB, "oidc.exp": "1893456000" });
+    const auth = createAuthClient({
+      storage, now: () => new Date("2026-05-28T00:00:00Z"),
+      renewalEnabled: async () => true,
+      silentRenew: async () => ({ kind: "renewed", accessToken: "candidate", expiresIn: 3600, idToken: null }),
+      renewalCapture: () => ({ current: () => true, rescope: async () => ({
+        kind: "ok", accessToken: "scoped", expiresIn: 3500,
+      }) }),
+    });
+    expect(await auth.refresh()).toBe(ACCESS_WITH_SUB);
+    expect(await auth.refresh({ force: true })).toBe("scoped");
+    expect(storage.getItem("oidc.access_token")).toBe("scoped");
+  });
+
   test("token 距过期不足 5 分钟时 silent refresh——重签器 ok 后落重签票并原地更新 session", async () => {
     const storage = memoryStorage({
       "oidc.access_token": ACCESS_WITH_SUB,

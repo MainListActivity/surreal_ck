@@ -12,6 +12,7 @@ const SYSTEM_DATABASE = "_system";
 const SCAN_BATCH_SIZE = 20;
 const STALE_INVITATION_PREDICATE = `
   status = "processing"
+  AND provisioning_recovery_input = NONE
   AND idp_user_id = NONE
   AND (execution_until = NONE OR execution_until <= time::now())
   AND (processing_since ?? created_at) <= $cutoff
