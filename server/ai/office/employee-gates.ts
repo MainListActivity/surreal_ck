@@ -28,7 +28,9 @@ export type RuntimeSignalKind =
   /** 触发认领次数超上限：同键转 failed 终态。 */
   | "retry-exhausted"
   /** 单执行窗口内模型调用步数超上限：该次调用被拒绝。 */
-  | "step-limit-exceeded";
+  | "step-limit-exceeded"
+  /** 触发进入终态 failed：通知业务层经既有 reconcile 通道对账，runtime 不认识领域表。 */
+  | "trigger-failed";
 
 export type RuntimeSignal = {
   kind: RuntimeSignalKind;
