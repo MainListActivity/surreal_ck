@@ -71,8 +71,8 @@ class OpsAlertTests(unittest.TestCase):
             return code, stderr.getvalue()
 
     def test_backup_check_only_delivers_sanitized_company_incident_for_known_pairs(self):
-        expected_kinds = {"surrealdb", "meeting", "monitor"}
-        expected_categories = {"receipt_missing", "receipt_invalid", "receipt_stale", "object_missing", "size_mismatch",
+        expected_kinds = {"idp-d1", "surrealdb", "meeting", "monitor"}
+        expected_categories = {"backup_failed", "receipt_missing", "receipt_invalid", "receipt_stale", "object_missing", "size_mismatch",
                                "digest_mismatch", "remote_unavailable", "config_invalid", "monitor_failed"}
         self.assertEqual(set(alert.BACKUP_KINDS), expected_kinds)
         self.assertEqual(set(alert.BACKUP_CATEGORIES), expected_categories)
