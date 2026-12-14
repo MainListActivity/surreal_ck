@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { checkoutNotice, settingsCheckoutError } from "../lib/i18n/settings";
+import { checkoutNotice, checkoutVerificationPilot, settingsCheckoutError } from "../lib/i18n/settings";
 import { settingsEn } from "../lib/i18n/settings.en";
 import { settingsZh } from "../lib/i18n/settings.zh";
 import { shellZh } from "../lib/i18n/shell.zh";
@@ -13,6 +13,13 @@ function readScreen(name: string): string {
 function readComponent(name: string): string {
   return readFileSync(fileURLToPath(new URL(`../components/${name}`, import.meta.url)), "utf8");
 }
+
+test("试点入口限合成账号，不能按邮箱后缀子串误判", () => {
+  expect(checkoutVerificationPilot("qa-example@qa.maplayer.top")).toBe(true);
+  expect(checkoutVerificationPilot("qa-example@qa.maplayer.top.example")).toBe(false);
+  expect(checkoutVerificationPilot("customer@example.org")).toBe(false);
+  expect(checkoutVerificationPilot()).toBe(false);
+});
 
 test("结账 403 区分邮箱未验证与令牌缺少声明，并使用当前语言", () => {
   const unverified = { error: { code: "paddle-checkout-email-unverified" } };
@@ -34,7 +41,10 @@ test("结账 403 区分邮箱未验证与令牌缺少声明，并使用当前语
   }
   const screen = readScreen("WorkspaceSettingsScreen.svelte");
   expect(screen).toContain("checkoutError = settingsCheckoutError(response.status, body)");
-  expect(screen).toContain("await login(undefined, { force: true })");
+  expect(screen).toContain("await renewSession({ force: true })");
+  for (const code of ["forbidden", "workspace-admin-required"]) {
+    expect(settingsCheckoutError(403, { error: { code } }).kind).not.toBe("unverified");
+  }
 });
 
 describe("WS-01 工作区设置页接入", () => {
