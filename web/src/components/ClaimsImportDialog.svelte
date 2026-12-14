@@ -1,7 +1,7 @@
 <script lang="ts">
   import { localeTag } from "../lib/i18n/locale";
   import { claimsImportCatalog } from "../lib/i18n/claims-import";
-  import { modalDialog } from "../lib/modal-dialog";
+  import { handleOverlayClick, modalDialog } from "../lib/modal-dialog";
   import { Download, FileSpreadsheet, Upload, X } from "@lucide/svelte";
   import {
     describeClaimsFieldSpec,
@@ -393,7 +393,7 @@
     {@render content()}
   </section>
 {:else}
-<div class="overlay" role="presentation" onclick={() => !busy && onclose?.()}>
+<div class="overlay" role="presentation" onclick={(event) => handleOverlayClick(event, busy, onclose)}>
   <div
     class="dialog"
     role="dialog"
@@ -401,7 +401,6 @@
     tabindex="-1"
     use:modalDialog={{ onescape: () => !busy && onclose?.() }}
     aria-labelledby="claims-import-title" lang={localeTag(language)}
-    onclick={(event) => event.stopPropagation()}
   >
     {@render content()}
   </div>
