@@ -37,6 +37,8 @@ export interface Env {
   OPS_ALERT_COMPANY_ACCESS?: string;
   CLAIMS_TEMPLATE_SHA256_CREDITOR_ROSTER?: string;
   CLAIMS_TEMPLATE_SHA256_ENTERPRISE_LEDGER?: string;
+  WORKERS_BUDGET_WARNING_RATIO?: string;
+  WORKERS_BUDGET_CRITICAL_RATIO?: string;
 }
 
 const USER_AGENT = "sck-production-probe/2.0";
@@ -64,7 +66,7 @@ export interface CheckResult {
   error?: string;
 }
 
-interface ProbeState {
+export interface ProbeState {
   version: number;
   consecutiveFailures: number;
   incidentOpen: boolean;
@@ -76,6 +78,7 @@ interface ProbeState {
   deliveries: DeliveryRecord[];
   kvBudget?: KvBudgetState;
   d1Budget?: KvBudgetState;
+  workersBudget?: WorkersBudgetState;
   contract: {
     consecutiveFailures: number;
     incidentOpen: boolean;
@@ -134,6 +137,7 @@ function sanitizeState(raw: unknown): ProbeState {
   if (Array.isArray(input.deliveries)) state.deliveries = input.deliveries as DeliveryRecord[];
   if (input.kvBudget && typeof input.kvBudget === "object") state.kvBudget = input.kvBudget as KvBudgetState;
   if (input.d1Budget && typeof input.d1Budget === "object") state.d1Budget = input.d1Budget as KvBudgetState;
+  if (input.workersBudget && typeof input.workersBudget === "object") state.workersBudget = input.workersBudget as WorkersBudgetState;
   const contract = input.contract as Record<string, unknown> | undefined;
   if (contract && typeof contract === "object") {
     if (typeof contract.consecutiveFailures === "number" && contract.consecutiveFailures >= 0) {
@@ -807,6 +811,199 @@ async function queryD1Writes(env: Env, today: string, now: Date): Promise<KvBudg
   return budget;
 }
 
+const WORKERS_BUDGET_DAILY_LIMIT = 100_000;
+const WORKERS_BUDGET_DEFAULT_WARNING_RATIO = 0.5;
+const WORKERS_BUDGET_DEFAULT_CRITICAL_RATIO = 0.85;
+const WORKERS_BUDGET_KEY = "production-external-probe:workers-requests-budget";
+
+type WorkersBudgetLevel = "warning" | "critical";
+
+export interface WorkersBudgetUsage {
+  date: string;
+  requests: number;
+  byScript?: Record<string, number>;
+  ok: boolean;
+  error?: string;
+}
+
+interface WorkersBudgetAlertSlot {
+  date: string;
+  alert: AlertBody;
+  delivered: boolean;
+}
+
+interface WorkersBudgetState {
+  warning?: WorkersBudgetAlertSlot;
+  critical?: WorkersBudgetAlertSlot;
+  queryFailure?: WorkersBudgetAlertSlot;
+}
+
+function ratioEnv(env: Env, key: "WORKERS_BUDGET_WARNING_RATIO" | "WORKERS_BUDGET_CRITICAL_RATIO", fallback: number): number {
+  const raw = (env[key] ?? "").trim();
+  if (!raw) return fallback;
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 && value <= 1 ? value : fallback;
+}
+
+function occurredAt(now: Date): string {
+  return now.toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+function workersBudgetAlert(today: string, level: WorkersBudgetLevel, usage: WorkersBudgetUsage, warningRatio: number, criticalRatio: number, now: Date): AlertBody {
+  const percent = Math.round(usage.requests / WORKERS_BUDGET_DAILY_LIMIT * 1000) / 10;
+  const thresholdPercent = Math.round((level === "critical" ? criticalRatio : warningRatio) * 1000) / 10;
+  const drillSuffix = warningRatio === WORKERS_BUDGET_DEFAULT_WARNING_RATIO && criticalRatio === WORKERS_BUDGET_DEFAULT_CRITICAL_RATIO
+    ? ""
+    : `:${thresholdPercent}`;
+  return {
+    key: `${WORKERS_BUDGET_KEY}:${today}:${level}${drillSuffix}`,
+    severity: level,
+    title: `Cloudflare 账户 Workers 请求达日额度 ${percent}%（${level === "critical" ? "critical" : "warning"} 阈值 ${thresholdPercent}%）`,
+    detail: {
+      environment: "production",
+      date: today,
+      requests: usage.requests,
+      dailyLimit: WORKERS_BUDGET_DAILY_LIMIT,
+      percent,
+      warningPercent: Math.round(warningRatio * 1000) / 10,
+      criticalPercent: Math.round(criticalRatio * 1000) / 10,
+      topScripts: usage.byScript ?? {},
+    },
+    source: ALERT_SOURCE,
+    occurred_at: occurredAt(now),
+  };
+}
+
+function workersBudgetQueryFailureAlert(today: string, error: string, now: Date): AlertBody {
+  return {
+    key: `${WORKERS_BUDGET_KEY}:query-failure:${today}`,
+    severity: "warning",
+    title: "Cloudflare 账户 Workers 请求日用量巡检查询失败",
+    detail: {
+      environment: "production",
+      date: today,
+      error: truncate(error, 120),
+    },
+    source: ALERT_SOURCE,
+    occurred_at: occurredAt(now),
+  };
+}
+
+function slotForDate(slot: WorkersBudgetAlertSlot | undefined, today: string, build: () => AlertBody): WorkersBudgetAlertSlot {
+  const alert = slot?.date === today ? slot.alert : undefined;
+  if (slot && alert) {
+    // 阈值演练会临时改变 key 中的阈值后缀；配置恢复后不能用旧 slot 抑制正式告警。
+    const next = build();
+    if (alert.key === next.key) return slot;
+    return { date: today, alert: next, delivered: false };
+  }
+  return { date: today, alert: build(), delivered: false };
+}
+
+async function deliverWorkersBudgetSlot(env: Env, slot: WorkersBudgetAlertSlot, send: typeof sendCompanyAlert): Promise<void> {
+  if (slot.delivered) return;
+  try {
+    await send(env, slot.alert);
+    slot.delivered = true;
+  } catch {
+    // 出口失败：slot 留在 state，下一轮 cron 用同一个幂等 key 重发。
+  }
+}
+
+/** Workers 入站请求日预算巡检。每个既有 cron tick 查询一次（GraphQL 是子请求，不增加 Workers inbound）；
+ * 状态只在告警/查询失败语义变化时写入，健康轮不额外增加 D1 状态写。 */
+export async function checkWorkersRequestBudget(
+  env: Env,
+  state: ProbeState,
+  now: Date,
+  deps: {
+    query?: typeof queryWorkersRequests;
+    send?: typeof sendCompanyAlert;
+  } = {},
+): Promise<void> {
+  const query = deps.query ?? queryWorkersRequests;
+  const send = deps.send ?? sendCompanyAlert;
+  const today = now.toISOString().slice(0, 10);
+  state.workersBudget ??= {};
+  const budgetState = state.workersBudget;
+  const usage = await query(env, today, now);
+  if (!usage.ok) {
+    budgetState.queryFailure = slotForDate(
+      budgetState.queryFailure,
+      today,
+      () => workersBudgetQueryFailureAlert(today, usage.error ?? "unknown", now),
+    );
+    await deliverWorkersBudgetSlot(env, budgetState.queryFailure, send);
+    return;
+  }
+
+  const warningRatio = ratioEnv(env, "WORKERS_BUDGET_WARNING_RATIO", WORKERS_BUDGET_DEFAULT_WARNING_RATIO);
+  const criticalRatio = ratioEnv(env, "WORKERS_BUDGET_CRITICAL_RATIO", WORKERS_BUDGET_DEFAULT_CRITICAL_RATIO);
+  const ratio = usage.requests / WORKERS_BUDGET_DAILY_LIMIT;
+  const level: WorkersBudgetLevel | null = ratio >= criticalRatio ? "critical" : ratio >= warningRatio ? "warning" : null;
+  if (level) {
+    budgetState[level] = slotForDate(
+      budgetState[level],
+      today,
+      () => workersBudgetAlert(today, level, usage, warningRatio, criticalRatio, now),
+    );
+  }
+  for (const slot of [budgetState.warning, budgetState.critical, budgetState.queryFailure]) {
+    if (slot) await deliverWorkersBudgetSlot(env, slot, send);
+  }
+}
+
+export async function queryWorkersRequests(env: Env, today: string, now: Date): Promise<WorkersBudgetUsage> {
+  const usage: WorkersBudgetUsage = { date: today, requests: -1, ok: false };
+  const token = (env.CF_ANALYTICS_TOKEN ?? "").trim();
+  const account = (env.CF_ACCOUNT_ID ?? "").trim();
+  if (!token || !account) {
+    usage.error = "CF_ANALYTICS_TOKEN/CF_ACCOUNT_ID 未配置";
+    return usage;
+  }
+  try {
+    const since = `${today}T00:00:00Z`;
+    const until = now.toISOString().replace(/\.\d{3}Z$/, "Z");
+    const query = `query ($tag: String!, $since: Time!, $until: Time!) {
+      viewer {
+        accounts(filter: { accountTag: $tag }) {
+          workersInvocationsAdaptive(limit: 1000, filter: { datetime_geq: $since, datetime_lt: $until }) {
+            dimensions { scriptName datetimeHour }
+            sum { requests }
+          }
+        }
+      }
+    }`;
+    const response = await fetch("https://api.cloudflare.com/client/v4/graphql", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ query, variables: { tag: account, since, until } }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const payload = await response.json() as {
+      data?: { viewer?: { accounts?: Array<{ workersInvocationsAdaptive?: Array<{ dimensions?: { scriptName?: string }; sum?: { requests?: number } }> }> } };
+      errors?: Array<{ message?: string }>;
+    };
+    if (!response.ok) throw new Error(`graphql HTTP ${response.status}`);
+    if (payload.errors?.length) throw new Error(`graphql: ${payload.errors[0]?.message ?? "error"}`);
+    const groups = payload.data?.viewer?.accounts?.[0]?.workersInvocationsAdaptive ?? [];
+    const totals = new Map<string, number>();
+    let requests = 0;
+    for (const group of groups) {
+      const n = typeof group.sum?.requests === "number" ? group.sum.requests : 0;
+      requests += n;
+      const script = group.dimensions?.scriptName || "unknown";
+      totals.set(script, (totals.get(script) ?? 0) + n);
+    }
+    usage.requests = requests;
+    usage.byScript = Object.fromEntries([...totals.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5));
+    usage.ok = true;
+  } catch (error) {
+    usage.error = truncate(error instanceof Error ? error.message : String(error), 120);
+  }
+  return usage;
+}
+
 async function runProbe(env: Env): Promise<void> {
   const now = new Date();
   const { state, storedJson } = await readState(env);
@@ -843,6 +1040,7 @@ async function runProbe(env: Env): Promise<void> {
 
   await checkKvWriteBudget(env, state, now);
   await checkD1WriteBudget(env, state, now);
+  await checkWorkersRequestBudget(env, state, now);
 
   // 批量写入：运行行（每轮一条）+ 状态（仅变化时）+ 48h 截尾——单 round trip。
   const statements = [
@@ -898,6 +1096,7 @@ export default {
         contractAlertPending: Boolean((state.contract.incidentAlert && !state.contract.incidentAlertDelivered) || state.contract.pendingRecoveryAlert),
         kvBudget: state.kvBudget ?? null,
         d1Budget: state.d1Budget ?? null,
+        workersBudget: state.workersBudget ?? null,
         recentDeliveries: state.deliveries.slice(-30),
         recentRuns,
       }, { headers: { "cache-control": "no-store" } });

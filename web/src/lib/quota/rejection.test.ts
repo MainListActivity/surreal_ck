@@ -5,7 +5,7 @@ import { createResearchSaveClient } from "../research-save-client";
 import { retryConflictedTransaction } from "./transaction-retry";
 import {
   apiNotice, checkQuotaResponse, listenQuota, nativeNotice, notifyCapacityGaps,
-  notifyDatabase, quotaText, type QuotaNotice,
+  notifyDatabase, quotaPresentation, quotaText, type QuotaNotice,
 } from "./rejection";
 
 function engine(code = "quota_exceeded", retryable = false) {
@@ -115,5 +115,23 @@ test("HTTP 保留原响应，研究保存 SSE 配额失败既通知也照常转�
     await client.save({}, event => events.push(event.kind));
     expect(events).toEqual(["error"]);
     expect(seen[1]?.usage[0]?.resource).toBe("record");
+  } finally { stop(); }
+});
+
+test("配额摘要和详情随界面语言切换，多项超限逐项给出建议", () => {
+  const { seen, stop } = observe();
+  try {
+    notifyDatabase(new Error("save failed"));
+    expect(seen).toHaveLength(0);
+    notifyDatabase(engine());
+    expect(seen).toHaveLength(1);
+    const zh = quotaPresentation(seen[0]!, "zh");
+    const en = quotaPresentation(seen[0]!, "en");
+    expect(zh.summary).toContain("当前 24，上限 24（含 2 个系统字段）");
+    expect(zh.details.join(" ")).toContain("删除数据行不会腾出字段额度");
+    expect(en.summary).toContain("24 used, limit 24 (includes 2 system fields)");
+    expect(en.details.join(" ")).toContain("49 used, limit 50");
+    expect(JSON.stringify(en)).not.toMatch(/\p{Script=Han}|ent_|private/u);
+    expect(quotaPresentation(seen[0]!, "zh")).toEqual(zh);
   } finally { stop(); }
 });

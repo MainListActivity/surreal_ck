@@ -4,7 +4,7 @@
   import { claimsInterestErrorsEn } from "../lib/i18n/claims-interest-errors.en";
   import { localeTag } from "../lib/i18n/locale";
   import { claimsInterestCatalog } from "../lib/i18n/claims-interest";
-  import { modalDialog } from "../lib/modal-dialog";
+  import { handleOverlayClick, modalDialog } from "../lib/modal-dialog";
   import { Calculator, RefreshCw, X } from "@lucide/svelte";
   import { onMount } from "svelte";
   import { DateTime } from "surrealdb";
@@ -235,7 +235,7 @@
     {@render content()}
   </section>
 {:else}
-<div class="overlay" role="presentation" onclick={() => !busy && onclose?.()}>
+<div class="overlay" role="presentation" onclick={(event) => handleOverlayClick(event, busy, onclose)}>
   <div
     class="dialog"
     role="dialog"
@@ -243,7 +243,6 @@
     tabindex="-1"
     use:modalDialog={{ onescape: () => !busy && onclose?.() }}
     aria-labelledby="claims-interest-title" lang={localeTag(language)}
-    onclick={(event) => event.stopPropagation()}
   >
     {@render content()}
   </div>

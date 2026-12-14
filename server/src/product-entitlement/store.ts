@@ -569,7 +569,7 @@ export class SurrealProductEntitlementStore implements ProductEntitlementStore {
     await this.atomicWrite(`
       ${this.callerOwnsTransaction ? "" : "BEGIN TRANSACTION;"}
       LET $next = (SELECT ${CONTENT_SNAPSHOT_FIELDS} FROM ONLY $snapshot WHERE workspace = $workspace);
-      LET $current = (SELECT current_product_entitlement, db_name FROM ONLY $workspace);
+      LET $current = (SELECT current_product_entitlement, db_name FROM ONLY $workspace WHERE status != "archived");
       LET $linked = (SELECT ${CONTENT_SNAPSHOT_FIELDS} FROM ONLY $current.current_product_entitlement);
       LET $item = (SELECT product_plan_revision, status, effective_from, effective_until,
         subscription.status AS subscription_status
@@ -602,7 +602,7 @@ export class SurrealProductEntitlementStore implements ProductEntitlementStore {
   async reconcileContentEntitlement(workspaceId: string): Promise<{ snapshotId: string | null; generation: string } | null> {
     const result = await this.atomicWrite(`
       BEGIN TRANSACTION;
-      LET $current = (SELECT current_product_entitlement, db_name FROM ONLY $workspace);
+      LET $current = (SELECT current_product_entitlement, db_name FROM ONLY $workspace WHERE status != "archived");
       LET $linked = (SELECT ${CONTENT_SNAPSHOT_FIELDS} FROM ONLY $current.current_product_entitlement);
       LET $movePointer = false;
       LET $next = NONE;

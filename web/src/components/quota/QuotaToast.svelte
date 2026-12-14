@@ -2,12 +2,20 @@
   import { onMount } from "svelte";
   import { quotaMessages } from "../../lib/i18n/quota";
   import { locale } from "../../lib/i18n/locale";
-  import { listenQuota, quotaText, type QuotaNotice } from "../../lib/quota/rejection";
+  import { listenQuota, quotaPresentation, type QuotaNotice } from "../../lib/quota/rejection";
 
   let { database, admin = false }: { database?: string; admin?: boolean } = $props();
   let notice = $state<QuotaNotice | null>(null);
   let box = $state<HTMLDivElement>();
   let timeout: ReturnType<typeof setTimeout> | undefined;
+
+  let expanded = $state(false);
+  const copy = $derived(quotaMessages[$locale].rejection);
+
+  function restartTimer() {
+    clearTimeout(timeout);
+    if (!expanded) timeout = setTimeout(dismiss, 15000);
+  }
 
   function dismiss() {
     clearTimeout(timeout);
@@ -19,8 +27,8 @@
       viewer: db => db && db !== database ? null : db && admin ? "workspace_admin" : "participant",
       show(next) {
         notice = next;
-        clearTimeout(timeout);
-        timeout = setTimeout(dismiss, 15000);
+        expanded = false;
+        restartTimer();
       },
     });
     return () => { stop(); clearTimeout(timeout); };
@@ -33,9 +41,21 @@
 </script>
 
 {#if notice}
+  {@const message = quotaPresentation(notice, $locale)}
   <div bind:this={box} class="quota-toast" popover="manual" role="alert">
-    <span>{quotaText(notice, $locale)}</span>
-    <button type="button" aria-label={quotaMessages[$locale].rejection.dismiss} onclick={dismiss}>×</button>
+    <div>
+      <span>{message.summary}</span>
+      <button class="details" type="button" aria-expanded={expanded} onclick={() => {
+        expanded = !expanded;
+        restartTimer();
+      }}>{expanded ? copy.collapse : copy.details}</button>
+      {#if expanded}
+        {#each message.details as detail}
+          <p>{detail}</p>
+        {/each}
+      {/if}
+    </div>
+    <button type="button" aria-label={copy.dismiss} onclick={dismiss}>×</button>
   </div>
 {/if}
 
@@ -47,6 +67,8 @@
     margin: 0 auto;
     box-sizing: border-box;
     width: fit-content;
+    max-height: 70dvh;
+    overflow: auto;
     max-width: min(42rem, 94vw);
     padding: .9rem 1rem;
     border: 1px solid #efbd99;
@@ -60,4 +82,6 @@
   }
   .quota-toast:popover-open { display: flex; align-items: center; gap: 1rem; }
   button { color: inherit; background: transparent; font-size: 1.3rem; padding: .25rem; border: none; cursor: pointer; }
+  .details { font: inherit; text-decoration: underline; text-underline-offset: .2em; margin-inline-start: .4rem; }
+  p { font-weight: 400; margin: .5rem 0 0; }
 </style>
