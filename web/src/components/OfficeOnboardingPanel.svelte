@@ -211,6 +211,12 @@
         error = copy.analysisRequired;
         return;
       }
+      // 表名先在浏览器侧按服务端同一正则校验：不合规时就在建行前拦住，
+      // 避免留下永远无法执行的 open 任务行。
+      if (!/^ent_[a-z0-9_]+$/.test(analysisTable.trim())) {
+        error = copy.analysisTableInvalid;
+        return;
+      }
       const taskId = await createAssignedTask(conn, {
         assigneeId: analystId,
         goal: analysisGoal.trim(),
