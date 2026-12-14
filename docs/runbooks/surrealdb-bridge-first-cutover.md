@@ -7,7 +7,7 @@
 ## 窗口前：核验和预置（不改在用服务）
 
 1. dbe 从 GitHub Release 独立下载，复算 SHA256SUMS，核对 OCI manifest/config 的 `linux/arm64`、镜像内 ELF、receipt 源提交与 `storage_backend=tikv`；在独立机器跑真实 TiKV 双节点用例并回传完整日志。候选没有 keyless 签名或 SLSA provenance，不是常规签名晋升回执。未拿到 dbe 证据，不开窗。
-2. 核对最近一次成功的异地备份：`sudo cat /var/lib/surreal-ck-backup/receipts/latest.json`，在受控终端核对 TiKV、源 SHA、时间和异地密文哈希；按[异地备份与隔离恢复](surrealdb-offsite-backup.md)准备已验证的回读/恢复点及其 RPO。若需要切换点备份，则另排围栏窗口并在切换前完成，禁止在生产 TiKV 上试恢复。
+2. 按[异地备份与隔离恢复](surrealdb-offsite-backup.md)同时核对 `/var/lib/surreal-ck-backup/receipts/latest.json` 与 `/var/lib/surrealdb-offsite-backup-receipts/` 内对应回执，在受控终端确认 TiKV、源 SHA、时间和异地密文哈希；准备已验证的回读/恢复点及其 RPO。若需要切换点备份，则另排围栏窗口并在切换前完成，禁止在生产 TiKV 上试恢复。
 3. 保存主机当前生效的单元和镜像。只在找到一个经人工复核、含当前不可变引用的实际生效 drop-in 后执行以下命令。若有覆盖、二进制 bind mount 或运行参数与预期不符，停止并修订执行稿，不生成一个覆盖所有参数的新单元。
 
    ```bash
@@ -24,6 +24,10 @@
    state=$(sudo mktemp -d /var/lib/surrealdb-bridge-cutover.XXXXXXXX)
    sudo cp -a -- "$dropin" "$state/original.conf"
    sudo cp -a -- /etc/surrealdb/surrealdb.env "$state/surrealdb.env"
+   sudo systemctl cat surrealdb.service | sudo tee "$state/effective-unit.txt" >/dev/null
+   curl -fsS --max-time 5 http://127.0.0.1:8000/capabilities |
+     jq -e 'select(.storage.backend == "tikv" and .storage.ready)' |
+     sudo tee "$state/capabilities-before.json" >/dev/null
    printf '回退目录：%s\n' "$state"
    ```
 
@@ -37,7 +41,7 @@
    jq -e '.capability.storage_backend == "tikv"' "$receipt" >/dev/null
    digest=$(jq -er '.image.platform_digests.arm64 | select(test("^sha256:[a-f0-9]{64}$"))' "$receipt")
    bridge_image="$repo@$digest"
-   sudo skopeo copy --preserve-digests oci-archive:native-quota-image.oci.tar \
+   sudo skopeo copy oci-archive:native-quota-image.oci.tar \
      "containers-storage:$repo:bridge-${bridge_sha:0:12}-tikv"
    sudo podman image exists "$bridge_image"
    test "$(sudo podman image inspect --format '{{.Os}}/{{.Architecture}} {{.Digest}}' "$bridge_image")" = "linux/arm64 $digest"
