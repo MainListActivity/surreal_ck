@@ -7,6 +7,7 @@ import { createOpsTestSubjectsRoutes } from "../routes/ops-test-subjects";
 import { findTestSubject, isActiveTestSubject, isExpiredTestSubject } from "./store";
 import { listPrivacyReminders } from "../db/legal-retention";
 import { sweepHostedWorkspaces } from "../workspaces/hosted-retention";
+import { loadPlatformContentScripts } from "@surreal-ck/shared/platform-content-schema";
 
 const RUN_INTEGRATION = process.env.RUN_LOCAL_SURREALDB_TEST_SUBJECT_TESTS === "1";
 const localTest = test.skipIf(!RUN_INTEGRATION);
@@ -47,6 +48,11 @@ describe("test-subject reaper against real fork SurrealDB", () => {
     await fork.ready();
     db = await fork.connect({ namespace, database });
     await applySystemFixtureSchema(db);
+    await db.query("DEFINE DATABASE platform_content;");
+    const content = await fork.connect({ namespace, database: "platform_content" });
+    try {
+      for (const script of await loadPlatformContentScripts()) await content.query(script.sql);
+    } finally { await content.close(); }
 
     // 两个测试主体：expired（已到期）与 live（未到期）
     await db.query(
