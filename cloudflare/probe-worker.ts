@@ -1,14 +1,14 @@
 /**
- * 生产外部拨测 worker：Cloudflare Cron Trigger 每分钟一轮，独立于 origin 主机与 GitHub 控制面。
+ * 生产外部拨测 worker：Cloudflare Cron Trigger 每 5 分钟一轮，独立于 origin 主机与 GitHub 控制面。
  *
  * 移植自 scripts/production-probe.py：可用性检查（app-health / runtime-version / 营销 en+zh /
- * app-asset / SurrealDB WSS 握手 / IdP discovery）与公开契约检查（11 项，每 15 分钟一轮）。
+ * app-asset / SurrealDB WSS 握手 / IdP discovery）与公开契约检查（11 项，每 30 分钟一轮）。
  * 状态机语义与 python 版一致：连续两轮失败才告警、恢复发恢复通知、incident key 相同——
  * 公司 ops_alert 以 key 去重，本 worker 与 GitHub Actions 兜底拨测不会重复建 incident。
  *
  * D58 起状态与运行历史存 D1（强一致，顺带解决 KV 边缘缓存导致的 deliveryAttempts 低估）：
  *   - probe_state 单行 JSON 状态机——只在语义变化时写（健康轮零写入）
- *   - probe_runs 每轮一行（1440 行/天，D1 免费写额度 10 万行/天，占比 1.4%），48h 截尾
+ *   - probe_runs 每轮一行（288 行/天，D1 免费写额度 10 万行/天，占比 0.3%），48h 截尾
  * KV 写入降为 0——KV 免费额度 1000 次/天曾被本 worker 单独打爆（2880 次/天，D58）。
  */
 
@@ -47,7 +47,8 @@ const IDP_BASE = "https://o.maplayer.top/t/ck";
 const ALERT_SOURCE = "surreal-ck-host";
 const INCIDENT_KEY = "production-external-probe:public-surface";
 const CONTRACT_INCIDENT_KEY = "production-external-probe:public-contract";
-const CONTRACT_INTERVAL_MS = 15 * 60 * 1000;
+const CONTRACT_INTERVAL_MS = 30 * 60 * 1000;
+const FAILURE_CONFIRMATION_DELAY_MS = 15 * 1000;
 const RUN_RETENTION_MS = 48 * 3600 * 1000;
 const MAX_BODY_BYTES = 512 * 1024;
 const HTTP_TIMEOUT_MS = 8000;
@@ -266,7 +267,7 @@ export function checkWss(url: string): Promise<CheckResult> {
       }, WSS_TIMEOUT_MS);
       try {
         // 必须带子协议：fork 服务端对无 sec-websocket-protocol 的升级连打三条
-        // deprecation warn（本拨测每分钟一轮即 4320 行/天噪声）；拨测只验证握手，
+        // deprecation warn（本拨测每 5 分钟一轮即 864 行/天噪声）；拨测只验证握手，
         // 声明 cbor 与真实客户端一致，不改变探测语义。
         const ws = new WebSocket(url, "cbor");
         try {
@@ -314,6 +315,21 @@ export function runAvailabilityChecks(): Promise<CheckResult[]> {
       if (!Array.isArray(methods) || !methods.includes("S256")) throw new Error("IdP 未声明 PKCE S256");
     }),
   ]);
+}
+
+/**
+ * 低频 cron 下仍保留“连续两轮失败才告警”：失败首轮后同一次 invocation 内短延迟复核。
+ * 复核只发生在故障/抖动时；健康轮不付出额外请求。返回每一轮结果供状态机逐轮推进。
+ */
+export async function runChecksWithConfirmation(
+  runChecks: () => Promise<CheckResult[]>,
+  wait: (ms: number) => Promise<void> = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  confirmationDelayMs = FAILURE_CONFIRMATION_DELAY_MS,
+): Promise<CheckResult[][]> {
+  const first = await runChecks();
+  if (first.every(result => result.ok)) return [first];
+  await wait(confirmationDelayMs);
+  return [first, await runChecks()];
 }
 
 function contractCheck(name: string, verify: () => Promise<void>): Promise<CheckResult> {
@@ -795,20 +811,25 @@ async function runProbe(env: Env): Promise<void> {
   const now = new Date();
   const { state, storedJson } = await readState(env);
 
-  const availability = await runAvailabilityChecks();
+  const availabilityRounds = await runChecksWithConfirmation(runAvailabilityChecks);
+  const availability = availabilityRounds[availabilityRounds.length - 1]!;
+  const alerts: AlertBody[] = [];
+  for (const [roundIndex, round] of availabilityRounds.entries()) {
+    const result = applyOutcome(state, round, new Date(now.getTime() + roundIndex * FAILURE_CONFIRMATION_DELAY_MS));
+    alerts.push(...result.alerts);
+  }
 
-  const availabilityResult = applyOutcome(state, availability, now);
-  const alerts: AlertBody[] = [...availabilityResult.alerts];
-
-  // 契约检查每 15 分钟一轮。
+  // 契约检查每 30 分钟一轮；失败同样在本次 invocation 内短延迟复核。
   const lastContract = state.contract.lastRunAt ? Date.parse(state.contract.lastRunAt) : 0;
   let contractRun = false;
   if (now.getTime() - lastContract >= CONTRACT_INTERVAL_MS) {
     contractRun = true;
-    const contract = await runContractChecks(env);
-    const contractResult = applyOutcome(state, contract, now, CONTRACT_INCIDENT_KEY,
-      "生产公开面外部拨测连续失败（公开契约）", "生产公开面外部拨测已恢复（公开契约）", "contract");
-    alerts.push(...contractResult.alerts);
+    const contractRounds = await runChecksWithConfirmation(() => runContractChecks(env));
+    for (const [roundIndex, round] of contractRounds.entries()) {
+      const contractResult = applyOutcome(state, round, new Date(now.getTime() + roundIndex * FAILURE_CONFIRMATION_DELAY_MS), CONTRACT_INCIDENT_KEY,
+        "生产公开面外部拨测连续失败（公开契约）", "生产公开面外部拨测已恢复（公开契约）", "contract");
+      alerts.push(...contractResult.alerts);
+    }
     state.contract.lastRunAt = now.toISOString();
   }
 

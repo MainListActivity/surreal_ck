@@ -22,7 +22,7 @@
 
    在 `service.env` 填写实际固定出口 IPv4 的 `/32`、启用厂商的公开授权 JSON 及必要的公司侧凭证；公司 Hono 使用相同公开授权 JSON（`ORIGIN_ENV_DELIVERY_CLOUD_AUTHORIZATION`）。命令行工具所需的可写文件放在私有状态目录；不要把云输出重定向到日志。systemd 以 root 读取 `0600` 文件，主应用只能拿到 token 摘要。内置 SSH agent 随服务启动，每单 SSH 私钥由云 worker 加载，支持在重启后从每单加密状态恢复。
 
-3. 服务会在首次收到每张有效上传票据的 `POST /credentials/<order>/<credential>/recipient` 时**自动生成该票据独有的 age X25519 身份**，把私钥写入 `credentials/<credential>/identity.age-key`（`0600`），仅返回对应的 `age1…` 公钥。无需预置或导入长期 age 私钥；不要用同一身份加密多个订单。验证时检查文件权限或使用 `age-keygen -y <身份文件>` 仅导出公钥，不读取、复制、备份或打印私钥。控制面判定无需保留时擦除对应私钥和密文；未确认订单最多保留 72 小时，后台每分钟检查一次。应保持凭证目录不进入系统快照或备份；文件覆盖不能保证在快照、复制或写时复制文件系统上抹除已有副本。
+3. 服务会在首次收到每张有效上传票据的 `POST /credentials/<order>/<credential>/recipient` 时**自动生成该票据独有的 age X25519 身份**，把私钥写入 `credentials/<credential>/identity.age-key`（`0600`），仅返回对应的 `age1…` 公钥。无需预置或导入长期 age 私钥；不要用同一身份加密多个订单。验证时检查文件权限或使用 `age-keygen -y <身份文件>` 仅导出公钥，不读取、复制、备份或打印私钥。控制面判定无需保留时擦除对应私钥和密文；未确认订单最多保留 72 小时，后台每 15 分钟检查一次。应保持凭证目录不进入系统快照或备份；文件覆盖不能保证在快照、复制或写时复制文件系统上抹除已有副本。
 
 4. 按[私有云许可证签发手册](self-host-license-issuance.md)生成 Ed25519 签发密钥（与 age 身份不同），以服务用户运行密钥生成命令，使用 `/var/lib/surreal-ck-delivery` 为 `--state-dir`。客户签名发布清单须包含对应签发公钥。如果订单要进入实际开通和安装，运营需提前在 `inputs/<订单号>/` 准备已核验的 02 发布包、`plan.json`、`release-key.pem` 和绑定本单桶的备份输入；状态目录及各授权文件由服务用户独占。Paddle 订单的部署计划不要预填许可证引用，安装器通过受 Bearer 保护的付款接口签发，并核对签名及订单绑定。
 
