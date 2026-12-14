@@ -18,7 +18,9 @@ describe("Hono app", () => {
     const response = await app.fetch(new Request("http://localhost/health"));
     const body = await response.json();
 
-    expect(response.status).toBe(200);
+    // 测试环境无真实 db：surrealdb=down 即 503（readiness 语义），
+    // 公开放行指的是不经 OIDC，而不是状态码恒 200。
+    expect(response.status).toBe(503);
     expect(body).toMatchObject({
       status: "degraded",
       surrealdb: "down",
