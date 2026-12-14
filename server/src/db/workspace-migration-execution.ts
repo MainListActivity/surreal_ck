@@ -22,6 +22,7 @@ const ENTITY_MEMBER_PERMISSIONS_MIGRATION_VERSION = 43;
 const ROSTER_MEETING_GATEWAY_MIGRATION_VERSION = 74;
 const SYSTEM_WORKBOOK_MIGRATION_VERSION = 89;
 export const WORKSPACE_WRITE_STATE_MIGRATION_VERSION = 92;
+export const PARTICIPANT_PERMISSION_BOUNDARY_MIGRATION_VERSION = 104;
 const runtimeMigrationVersions = new Set([
   LEGACY_QUOTA_CLEANUP_MIGRATION_VERSION,
   RECORD_UPDATE_ACTIVITY_MIGRATION_VERSION,
@@ -30,6 +31,7 @@ const runtimeMigrationVersions = new Set([
   ROSTER_MEETING_GATEWAY_MIGRATION_VERSION,
   SYSTEM_WORKBOOK_MIGRATION_VERSION,
   WORKSPACE_WRITE_STATE_MIGRATION_VERSION,
+  PARTICIPANT_PERMISSION_BOUNDARY_MIGRATION_VERSION,
 ]);
 
 export function isRuntimeWorkspaceMigration(version: number): boolean {
@@ -48,6 +50,39 @@ const tableCatalog = z.tuple([z.object({ tables: z.array(z.object({
   permissions: z.object({ select: permission, create: permission, update: permission, delete: permission }),
 })) })]);
 const gatewayGuard = "IF session::ac() = 'roster_meeting_gateway' { false } ELSE";
+
+const privateRecordTables = new Set([
+  "memory_message", "memory_resource", "memory_thread", "observability_event_raw", "observability_span",
+  "research_session", "user_notification", "workflow_run",
+]);
+const employeeOwnedTables = new Set(["employee_token_usage", "employee_window", "employee_effect"]);
+const recordAdminPredicate = /(?:\$auth|fn::current_user\(\))\.is_admin\s*=\s*true\b/gu;
+
+export async function buildWorkspaceRecordPermissionAlters(
+  db: WorkspaceMigrationExecutionClient,
+  onlyTables?: ReadonlySet<string>,
+): Promise<string[]> {
+  const [{ tables }] = tableCatalog.parse(await db.query("INFO FOR DB STRUCTURE;"));
+  return tables.flatMap(({ name, permissions }) => {
+    if (onlyTables && !onlyTables.has(name)) return [];
+    if (dml.every(action => permissions[action] === false)) return [];
+    const gateway = name === "meeting_v2_room" ? "" : "session::ac() != 'meeting_v2_gateway' AND ";
+    const clauses = dml.map(action => {
+      let predicate = permissions[action];
+      if (predicate === false) return `FOR ${action} NONE`;
+      if (action !== "select" && employeeOwnedTables.has(name)) {
+        if (action === "delete") return "FOR delete NONE";
+        predicate = "fn::workspace_writes_allowed() AND session::ac() = 'employee' AND employee = $auth";
+      } else if (action !== "select" && !privateRecordTables.has(name) && typeof predicate === "string") {
+        predicate = predicate.replace(recordAdminPredicate, "false");
+      }
+      const guard = `${gateway}fn::record_member_active()`;
+      if (typeof predicate === "string" && predicate.startsWith(guard)) return `FOR ${action} WHERE ${predicate}`;
+      return `FOR ${action} WHERE ${guard}${predicate === true ? "" : ` AND (${predicate})`}`;
+    });
+    return `ALTER TABLE ${escapeIdent(name)} PERMISSIONS ${clauses.join(" ")};`;
+  });
+}
 
 async function restrictWorkspaceWrites(db: WorkspaceMigrationExecutionClient, sql: string): Promise<string> {
   const [{ tables }] = tableCatalog.parse(await db.query("INFO FOR DB STRUCTURE;"));
@@ -137,6 +172,10 @@ export async function materializeWorkspaceMigrationSql(
   script: WorkspaceTemplateScript,
 ): Promise<string> {
   if (!isRuntimeWorkspaceMigration(script.version)) return script.sql;
+  if (script.version === PARTICIPANT_PERMISSION_BOUNDARY_MIGRATION_VERSION) {
+    const alters = await buildWorkspaceRecordPermissionAlters(db);
+    return `BEGIN TRANSACTION;\n${script.sql}\n${alters.join("\n")}\nCOMMIT TRANSACTION;`;
+  }
   if (script.version === WORKSPACE_WRITE_STATE_MIGRATION_VERSION) {
     return restrictWorkspaceWrites(db, script.sql);
   }
