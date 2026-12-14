@@ -1,0 +1,22 @@
+[Unit]
+Description=SurrealDB TiKV compute (%i)
+Wants=sck-tikv-pd.service sck-tikv-store.service
+After=sck-tikv-pd.service sck-tikv-store.service
+
+[Service]
+EnvironmentFile=/etc/surrealdb/blue-green/%i.unit.env
+SyslogIdentifier=surrealdb-%i
+ExecStartPre=/usr/bin/podman image exists ${SURREAL_BG_IMAGE}
+ExecStart=/usr/bin/podman run --rm --name surrealdb-%i --pull=never --network=host \
+  --user=65532:65532 --cap-drop=ALL --security-opt=no-new-privileges \
+  --cgroups=no-conmon --attach=stdout --log-driver=journald --log-opt=tag=surrealdb-%i \
+  --memory=${SURREAL_BG_MEMORY} --memory-swap=${SURREAL_BG_MEMORY} --image-volume=ignore \
+  --env-file=/etc/surrealdb/blue-green/%i.container.env \
+  --env=SURREAL_QUOTA_WRITE_FENCE_DRAIN=true --env=SURREAL_TIKV_SOLE_CATALOG_WRITER=false \
+  --env=SURREAL_LIVE_PEER_FORWARD=true --env=SURREAL_LIVE_PEER_ENDPOINT=http://127.0.0.1:${SURREAL_BG_PORT} \
+  ${SURREAL_BG_IMAGE} start --bind 127.0.0.1:${SURREAL_BG_PORT} --no-defaults \
+  --allow-net o.maplayer.top --deny-net --allow-funcs --deny-funcs http,file \
+  --allow-arbitrary-query record,system --deny-guests ${SURREAL_BG_STORAGE}
+ExecStop=/usr/bin/podman stop -t 30 surrealdb-%i
+TimeoutStopSec=45s
+Restart=on-failure
