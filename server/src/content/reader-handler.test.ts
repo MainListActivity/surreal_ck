@@ -20,6 +20,7 @@ const indexRows = [
 
 const snapshot = {
   revision: 7,
+  generation: "fixture-generation",
   digest: "sha256:ent",
   resolverVersion: "product-entitlement-v1",
   effectiveUntil: null,
@@ -70,7 +71,7 @@ function fixture(overrides: {
       },
     }),
     entitlementStore: {
-      async currentSnapshot() {
+      async contentSnapshot() {
         return (overrides.snapshot === undefined ? snapshot : overrides.snapshot) as never;
       },
     },
@@ -105,7 +106,7 @@ describe("content reader exchange handler wiring", () => {
       expiresInSeconds: 120,
       database: "platform_content",
       workspaceId: "ws_alpha",
-      entitlementRevision: "7",
+      entitlementRevision: "7:fixture-generation",
       contentPublicId: "law-1",
     });
     expect(queries.some((sql) => sql.includes("user_workspace_index"))).toBe(true);
@@ -118,7 +119,8 @@ describe("content reader exchange handler wiring", () => {
     expect(writes).toHaveLength(1);
     expect(writes[0]).toMatchObject({
       workspaceId: "ws_alpha",
-      revision: "7",
+      revision: "7:fixture-generation",
+      generation: "fixture-generation",
       revisionNumber: 7,
       digest: "sha256:ent",
       gateActions: ["browse", "read"],
