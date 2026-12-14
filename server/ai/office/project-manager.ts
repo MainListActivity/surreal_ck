@@ -54,9 +54,10 @@ export const OFFICE_REQUEST_REASON = "office-request-resolved";
  */
 export const OFFICE_DDL_BOUNDARY_PROBE = "DEFINE TABLE office_ddl_boundary_probe SCHEMAFULL";
 
-/** 初始任务的幂等投递键：同一任务无论经哪条路径投递都撞同一键。 */
-export function officeTaskTriggerKey(taskId: string): string {
-  return `office-task:${taskId}`;
+/** 任务投递幂等键：首次投递按 taskId 收敛；重试传入新 requestKey 换新 trigger。 */
+export function officeTaskTriggerKey(taskId: string, requestKey?: string): string {
+  const suffix = requestKey?.trim();
+  return suffix ? `office-task:${taskId}:${suffix}` : `office-task:${taskId}`;
 }
 
 /** 人类请求的幂等投递键：一条通知的解决只唤醒一次逻辑后续执行。 */
