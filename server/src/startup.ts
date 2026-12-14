@@ -59,6 +59,7 @@ type AppLike = {
   /** Bun WS handler 由 createApp 挂载，供 Bun.serve 升级应用的 WebSocket 路由。 */
   websocket?: ReturnType<typeof createApp>["websocket"];
   startTrialJobWorker?: ReturnType<typeof createApp>["startTrialJobWorker"];
+  startInvitationRecovery?: ReturnType<typeof createApp>["startInvitationRecovery"];
 };
 
 type ServerHandle = {
@@ -445,6 +446,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   const handles = backgroundWorkers ? startBackgroundWorkers() : {};
   logMemoryProfile("background-workers-started", true);
   const trialJobWorker = backgroundWorkers && !selfHosted ? app.startTrialJobWorker?.() : undefined;
+  const testKitRecovery = backgroundWorkers && !selfHosted && envName !== "test" ? app.startInvitationRecovery?.() : undefined;
   const attachmentReconciliation = backgroundWorkers && envName !== "test" ? startAttachmentReconciliation() : undefined;
   const provisioningConvergence = backgroundWorkers ? startConvergence() : undefined;
   const invitationConvergence = backgroundWorkers ? startInviteConvergence() : undefined;
@@ -475,6 +477,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       const finishHttp = await drainServer(activeServer, Math.min(shutdownDrainMs, 10_000), stage);
       stage("workers");
       trialJobWorker?.stop();
+      testKitRecovery?.stop();
       attachmentReconciliation?.stop();
       provisioningConvergence?.stop();
       invitationConvergence?.stop();
