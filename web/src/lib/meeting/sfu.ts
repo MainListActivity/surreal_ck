@@ -135,10 +135,12 @@ export async function readTranscriptStream(response: Response, apply: (state: Me
 async function watchTranscript(id: string, after: number, signal: AbortSignal, apply: (state: MeetingTranscript) => void) {
   const idle = new AbortController();
   const combined = AbortSignal.any([signal, idle.signal]);
-  let timer: ReturnType<typeof setTimeout>;
+  let received = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   function arm() {
     clearTimeout(timer);
-    timer = setTimeout(() => idle.abort(), 20_000);
+    // 服务端每 750 ms 检查，约 5.25 秒一帧。允许漏一帧，仍留出重连时间。
+    timer = setTimeout(() => idle.abort(), 12_000);
   }
   arm();
   try {
@@ -146,13 +148,19 @@ async function watchTranscript(id: string, after: number, signal: AbortSignal, a
     const start = Date.now();
     const streamed = await readTranscriptStream(response, (state) => {
       if (combined.aborted) return;
+      received = true;
       arm();
       apply(state);
     });
     if (streamed && Date.now() - start < 10_000 && !signal.aborted) throw new Error(meetingRuntime().privateUnavailable);
     return streamed;
+  } catch (cause) {
+    // 有效订阅进入静默后按正常轮换续读，避免沿用建连阶段累积的失败退避。
+    // 没有收到任何帧的连续建连失败仍走指数退避。
+    if (received && idle.signal.aborted && !signal.aborted) return true;
+    throw cause;
   } finally {
-    clearTimeout(timer!);
+    clearTimeout(timer);
   }
 }
 

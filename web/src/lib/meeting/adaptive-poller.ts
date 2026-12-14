@@ -8,6 +8,7 @@ export type AdaptivePoller = {
 type Options = {
   refresh: (signal: AbortSignal) => Promise<unknown>;
   getIntervalMs: () => number | null;
+  pauseOffline?: boolean;
   isTerminalError?: (cause: unknown) => boolean;
 };
 
@@ -22,9 +23,10 @@ export function isTerminalPollingError(cause: unknown): boolean {
 }
 
 export function createAdaptivePoller(
-  { refresh, getIntervalMs, isTerminalError }: Options,
+  { refresh, getIntervalMs, isTerminalError, pauseOffline = false }: Options,
   { document: page, window: browser }: PollingEnvironment = { document, window },
 ): AdaptivePoller {
+  let offline = pauseOffline && typeof navigator !== "undefined" && navigator.onLine === false;
   let timer: number | undefined;
   let enabled = false;
   let running: AbortController | undefined;
@@ -51,7 +53,7 @@ export function createAdaptivePoller(
     if (!enabled) return;
     const interval = pending ? 0 : getIntervalMs();
     if (interval === null) { stop(); return; }
-    if (running || page.visibilityState === "hidden") return;
+    if (offline || running || page.visibilityState === "hidden") return;
     const delay = immediate || pending ? 0
       : failures === 0 ? interval : Math.min(60_000, interval * 2 ** failures);
     timer = browser.setTimeout(() => {
@@ -84,13 +86,31 @@ export function createAdaptivePoller(
     if (!running) schedule(true);
   }
 
+  function disconnected() {
+    offline = true;
+    clearTimer();
+    generation++;
+    running?.abort();
+  }
+
+  function connected() {
+    if (offline) {
+      offline = false;
+      failures = 0;
+      // 若旧请求还在清理，交给 finally 调度，避免两个流并发。
+      if (enabled && running) pending = true;
+    }
+    wake();
+  }
+
   function visibilityChanged() {
     if (page.visibilityState === "hidden") clearTimer();
     else wake();
   }
 
   page.addEventListener("visibilitychange", visibilityChanged);
-  browser.addEventListener("online", wake);
+  browser.addEventListener("online", connected);
+  if (pauseOffline) browser.addEventListener("offline", disconnected);
   return {
     // 操作后的刷新可以读取一次终态快照。同一请求期间的多次操作合并为一次后续刷新。
     nudge() {
@@ -109,7 +129,8 @@ export function createAdaptivePoller(
       destroyed = true;
       stop();
       page.removeEventListener("visibilitychange", visibilityChanged);
-      browser.removeEventListener("online", wake);
+      browser.removeEventListener("online", connected);
+      if (pauseOffline) browser.removeEventListener("offline", disconnected);
     },
   };
 }
