@@ -27,7 +27,7 @@ export type ContentReaderExchangeDeps = {
   getWorkspaceDb?: (database: string) => Promise<Queryable>;
   /** 内容库受限控制面会话（事实读取与投影写入）。 */
   getContentDb?: () => Promise<ContentProjectionClient>;
-  entitlementStore?: Pick<SurrealProductEntitlementStore, "currentSnapshot">;
+  entitlementStore?: Pick<SurrealProductEntitlementStore, "contentSnapshot">;
   idpContentReader?: IdpContentReaderScopeAdapter;
   /** LCA14 灰度开关检查；默认共享 getSystemDb 接缝的真实实现（每请求新读）。 */
   rolloutGates?: RolloutGateChecker;
@@ -47,6 +47,7 @@ type WorkspaceIndexRow = {
 
 function toContentReaderEntitlement(snapshot: {
   revision: number;
+  generation: string;
   digest: string;
   resolverVersion: string;
   effectiveUntil: string | null;
@@ -57,6 +58,7 @@ function toContentReaderEntitlement(snapshot: {
   const until = snapshot.effectiveUntil === null ? null : Date.parse(snapshot.effectiveUntil);
   return {
     revision: snapshot.revision,
+    generation: snapshot.generation,
     digest: snapshot.digest,
     resolverVersion: snapshot.resolverVersion,
     effectiveUntilSeconds: until === null || Number.isNaN(until) ? null : Math.floor(until / 1000),
@@ -83,10 +85,10 @@ export function createContentReaderExchangeHandler(deps: ContentReaderExchangeDe
   const getSystemDb = deps.getSystemDb ?? (() => getRootDatabaseSession("_system", ns));
   const getWorkspaceDb = deps.getWorkspaceDb ?? ((database: string) => getRootDatabaseSession(database, ns));
   const getContentDb = deps.getContentDb ?? (() => getContentProjectionSession());
-  const entitlementStore = deps.entitlementStore ?? new SurrealProductEntitlementStore();
+  const database = deps.database ?? env.CONTENT_DATABASE;
+  const entitlementStore = deps.entitlementStore ?? new SurrealProductEntitlementStore(undefined, ns, false, undefined, database);
   const idp = deps.idpContentReader ?? createIdpContentReaderScopeAdapter();
   const rolloutGates = deps.rolloutGates ?? createRolloutGateChecker({ getSystemDb });
-  const database = deps.database ?? env.CONTENT_DATABASE;
   const namespace = ns;
   const nowSeconds = deps.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
 
@@ -154,7 +156,7 @@ export function createContentReaderExchangeHandler(deps: ContentReaderExchangeDe
     let content: Awaited<ReturnType<typeof fetchContentReaderTarget>> = null;
     try {
       if (membership === "active" && workspaceActive && workspaceRecordId) {
-        const snapshot = await entitlementStore.currentSnapshot(workspaceRecordId);
+        const snapshot = await entitlementStore.contentSnapshot(workspaceRecordId);
         if (snapshot) entitlement = toContentReaderEntitlement(snapshot);
       }
       const parsedBody = contentReaderExchangeRequestSchema.safeParse(body);

@@ -12,6 +12,7 @@ import {
 
 export type ContentReaderEntitlement = {
   revision: number;
+  generation?: string;
   digest: string;
   resolverVersion: string;
   effectiveUntilSeconds: number | null;
@@ -34,6 +35,7 @@ export type ContentReaderTarget = {
 
 export type ContentReaderProjectionWrite = {
   workspaceId: string;
+  generation?: string;
   revision: string;
   revisionNumber: number;
   digest: string;
@@ -105,6 +107,9 @@ export function planContentReaderExchange(input: {
   }
   const revision = formatEntitlementRevision(entitlement.revision);
   if (!revision.ok) return fail(revision.error);
+  const leaseRevision = entitlement.generation
+    ? `${revision.entitlementRevision}:${entitlement.generation}`
+    : revision.entitlementRevision;
   const permissions = contentReaderPermissions({
     contentActions: entitlement.contentActions,
     aiActions: entitlement.aiActions,
@@ -142,13 +147,14 @@ export function planContentReaderExchange(input: {
       leaseEndSeconds: lease.leaseEndSeconds,
       idp: {
         workspaceId: input.workspaceDb,
-        entitlementRevision: revision.entitlementRevision,
+        entitlementRevision: leaseRevision,
         leaseEndSeconds: lease.leaseEndSeconds,
         database: input.database,
       },
       write: {
         workspaceId: input.workspaceDb,
-        revision: revision.entitlementRevision,
+        generation: entitlement.generation,
+        revision: leaseRevision,
         revisionNumber: entitlement.revision,
         digest: entitlement.digest,
         resolverVersion: entitlement.resolverVersion,
@@ -174,7 +180,7 @@ export function planContentReaderExchange(input: {
         namespace: input.namespace,
         database: input.database,
         workspaceId: input.workspaceDb,
-        entitlementRevision: revision.entitlementRevision,
+        entitlementRevision: leaseRevision,
         digest: entitlement.digest,
         leaseEndSeconds: lease.leaseEndSeconds,
         contentPublicId: parsed.data.contentPublicId,
