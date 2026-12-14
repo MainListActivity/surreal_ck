@@ -1,4 +1,5 @@
 import { StringRecordId } from "surrealdb";
+import type { CreateOpsInvitation } from "@surreal-ck/shared";
 import { getRootDatabaseSession } from "../db/root-connection";
 import { toIsoDateTimeString, toSurrealNone } from "../db/surreal-values";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
@@ -75,6 +76,7 @@ export type InviteAuditRow = Readonly<{
 export type InviteClaimInsert = Readonly<{
   execution: InviteExecution;
   testKitCancellationToken?: string;
+  testKitRecoveryInput?: CreateOpsInvitation;
   recordId: string;
   idempotencyKey: string;
   operatorSubject: string;
@@ -98,8 +100,27 @@ export type WorkspaceIndexRow = Readonly<{
 export type InviteExecution = Readonly<{ id: string; deadline: Date }>;
 type ResumedInvite = { cancellationToken?: string; userId?: string };
 const EXECUTION_FENCE = 'status = "processing" AND execution = $execution AND execution_until > time::now()';
+const RECOVERY_DUE = `status = "processing" AND test_kit_managed = true
+  AND test_kit_recovery_input != NONE AND repair_workspace = NONE
+  AND test_kit_purged_at = NONE AND test_kit_adopted_at = NONE
+  AND execution_until <= time::now()
+  AND (email = NONE OR string::lowercase(email) NOT IN $protectedEmails)
+  AND array::len((SELECT VALUE id FROM workspace
+    WHERE provisioning_operation = "ops_invitation:" + <string>record::id($parent.id)
+      AND provisioning_lease_until > time::now() LIMIT 1)) = 0`;
+
+export type TestKitRecoveryClaim = ResumedInvite & {
+  operator: string;
+  key: string;
+  digest: string;
+  input: unknown;
+  attempts: number;
+};
 
 export interface InviteAuditStore {
+  listTestKitRecoveries?(protectedEmails: string[]): Promise<string[]>;
+  claimTestKitRecovery?(id: string, execution: InviteExecution, protectedEmails: string[]): Promise<TestKitRecoveryClaim | null>;
+  failTestKitRecovery?(id: string, execution: InviteExecution, code: string): Promise<void>;
   /** CREATE ONLY 占位；幂等键冲突时返回既有行。 */
   claim(input: InviteClaimInsert): Promise<{ kind: "claimed" } | { kind: "existing"; row: InviteAuditRow }>;
   complete(recordId: string, outcome: InviteOutcome, execution: InviteExecution, signal?: AbortSignal): Promise<void>;
@@ -219,7 +240,8 @@ export class SurrealInviteAuditStore implements InviteAuditStore {
           plan_key: $plan, reason: $reason, request_digest: $digest,
           status: "processing", activation_url_issued: false, created_at: time::now(),
           processing_since: time::now(), execution: $execution, execution_until: $deadline, test_kit_managed: $testKit,
-          test_kit_cancellation_token: $testKitCancellationToken
+          test_kit_cancellation_token: $testKitCancellationToken,
+          test_kit_recovery_input: $testKitRecoveryInput
         };`,
         {
           id: new StringRecordId(input.recordId),
@@ -237,6 +259,7 @@ export class SurrealInviteAuditStore implements InviteAuditStore {
           digest: input.requestDigest,
           testKit: input.testKitCancellationToken ? true : undefined,
           testKitCancellationToken: input.testKitCancellationToken,
+          testKitRecoveryInput: input.testKitRecoveryInput,
         },
       );
       return { kind: "claimed" as const };
@@ -334,7 +357,7 @@ export class SurrealInviteAuditStore implements InviteAuditStore {
     const [updated] = rows(
       await db.query(
         `UPDATE $id SET processing_since = time::now(), execution = $execution, execution_until = $deadline
-         WHERE status = "processing"
+         WHERE status = "processing" AND test_kit_recovery_input = NONE
            AND (execution_until <= time::now() OR (execution_until = NONE
              AND (processing_since ?? created_at) < $stale)) RETURN AFTER;`,
         { id: new StringRecordId(recordId), stale: staleBefore, execution: execution.id, deadline: execution.deadline },
@@ -344,6 +367,43 @@ export class SurrealInviteAuditStore implements InviteAuditStore {
       cancellationToken: typeof updated.test_kit_cancellation_token === "string" ? updated.test_kit_cancellation_token : undefined,
       userId: typeof updated.idp_user_id === "string" ? updated.idp_user_id : undefined,
     } : null;
+  }
+
+  async listTestKitRecoveries(protectedEmails: string[]): Promise<string[]> {
+    const db = await this.session(this.database);
+    return rows(await db.query(
+      `SELECT record::id(id) AS record_key FROM ops_invitation WHERE ${RECOVERY_DUE} ORDER BY execution_until LIMIT 20;`,
+      { protectedEmails },
+    )).map((row) => `ops_invitation:${String(row.record_key)}`);
+  }
+
+  async claimTestKitRecovery(recordId: string, execution: InviteExecution, protectedEmails: string[]): Promise<TestKitRecoveryClaim | null> {
+    const db = await this.session(this.database);
+    const [row] = rows(await db.query(
+      `UPDATE $id SET processing_since = time::now(), execution = $execution, execution_until = $deadline,
+        test_kit_recovery_attempts = (test_kit_recovery_attempts ?? 0) + 1
+       WHERE ${RECOVERY_DUE} RETURN AFTER;`,
+      { id: new StringRecordId(recordId), execution: execution.id, deadline: execution.deadline, protectedEmails },
+    ));
+    return row ? {
+      operator: String(row.operator_subject),
+      key: String(row.idempotency_key),
+      digest: String(row.request_digest),
+      input: row.test_kit_recovery_input,
+      attempts: Number(row.test_kit_recovery_attempts),
+      cancellationToken: typeof row.test_kit_cancellation_token === "string" ? row.test_kit_cancellation_token : undefined,
+      userId: typeof row.idp_user_id === "string" ? row.idp_user_id : undefined,
+    } : null;
+  }
+
+  async failTestKitRecovery(recordId: string, execution: InviteExecution, code: string): Promise<void> {
+    const db = await this.session(this.database);
+    await db.query(
+      `UPDATE $id SET status = "failed", completed_at = time::now(), activation_url = NONE,
+        error_code = $code, test_kit_recovery_failed = true
+       WHERE ${EXECUTION_FENCE};`,
+      { id: new StringRecordId(recordId), execution: execution.id, code },
+    );
   }
 
   async saveActivationUrl(recordId: string, activationUrl: string | null, createdIdpUserId: string | undefined, execution: InviteExecution, signal?: AbortSignal): Promise<void> {

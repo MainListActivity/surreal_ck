@@ -99,7 +99,12 @@ export async function runProvisioningConvergence(options: {
       FROM workspace
       WHERE status INSIDE ["provisioning", "provisioning_error"]
         AND (provisioning_stage = NONE OR provisioning_stage != "completed")
-        AND created_at <= $cutoff
+        AND !array::len((SELECT VALUE id FROM ops_invitation
+          WHERE "ops_invitation:" + <string>record::id(id) = $parent.provisioning_operation
+            AND test_kit_recovery_input != NONE AND status = "processing" LIMIT 1))
+        AND (created_at <= $cutoff OR array::len((SELECT VALUE id FROM ops_invitation
+          WHERE "ops_invitation:" + <string>record::id(id) = $parent.provisioning_operation AND idp_user_id = $parent.owner_subject
+            AND test_kit_recovery_failed = true AND status = "failed" LIMIT 1)) > 0)
         AND (provisioning_lease_until = NONE OR provisioning_lease_until <= time::now())
       ORDER BY updated_at
       LIMIT ${batchSize};
@@ -128,8 +133,15 @@ export async function runProvisioningConvergence(options: {
     };
     const result = await compensateOne(options, row, cutoff).then(
       (): ProvisioningConvergenceResult => ({ ...base, outcome: "cleaned" }),
-      (cause): ProvisioningConvergenceResult => {
+      async (cause): Promise<ProvisioningConvergenceResult> => {
         if (isNotStale(cause) || isUnverified(cause)) {
+          if (isUnverified(cause) && typeof row.provisioning_operation === "string" && /^ops_invitation:[a-f0-9]{40}$/u.test(row.provisioning_operation)) {
+            await retryAtomicConflict(() => options.systemDb.query(
+              `UPDATE $invite SET test_kit_recovery_blocked = "workspace-ownership-unverified"
+               WHERE status = "failed" AND test_kit_recovery_failed = true AND test_kit_recovery_blocked = NONE;`,
+              { invite: new StringRecordId(String(row.provisioning_operation)) },
+            ));
+          }
           return {
             ...base,
             outcome: "skipped",
@@ -189,8 +201,13 @@ async function compensateOne(
       LET $incomplete = $target != NONE
         AND $target.status INSIDE ["provisioning", "provisioning_error"]
         AND ($target.provisioning_stage = NONE OR $target.provisioning_stage != "completed");
+      LET $invite = (SELECT status, test_kit_recovery_input, test_kit_recovery_failed, idp_user_id FROM ops_invitation
+        WHERE "ops_invitation:" + <string>record::id(id) = $target.provisioning_operation LIMIT 1)[0];
+      LET $failedRecovery = $invite.status = "failed" AND $invite.test_kit_recovery_failed = true
+        AND $invite.idp_user_id = $target.owner_subject;
       LET $stale = $target != NONE
-        AND $target.created_at <= $cutoff;
+        AND !($invite.status = "processing" AND $invite.test_kit_recovery_input != NONE)
+        AND ($target.created_at <= $cutoff OR $failedRecovery);
       LET $leaseExpired = $target != NONE
         AND ($target.provisioning_lease_until = NONE OR $target.provisioning_lease_until <= time::now());
       LET $catalog = (INFO FOR NS STRUCTURE);
@@ -213,7 +230,7 @@ async function compensateOne(
         workspace: $workspace,
         operation: $operation,
         execution: $execution,
-        reason: "stale-provisioning-convergence",
+        reason: IF $failedRecovery THEN "failed-provisioning-recovery" ELSE "stale-provisioning-convergence" END,
         slug: $slug,
         db_name: $dbName
       });

@@ -130,6 +130,7 @@ import { activeContentCollectionKeys } from "./content/collection-catalog";
 import { contentPublisherQuery } from "./content/publisher-session";
 import { createContentMcpRoutes } from "./ops/mcp/routes";
 import { TestKitService } from "./test-kit/service";
+import { normalizeProtectedEmails } from "./test-kit/protected-fixtures";
 import { ActivationSummaryService } from "./activation-summary/service";
 import { SurrealActivationSummaryStore } from "./activation-summary/store";
 import { createActivationSummaryRoutes } from "./routes/activation-summary";
@@ -301,6 +302,7 @@ export type AppOptions = {
 export type AppWithWebSocket = Hono<AppBindings> & {
   websocket: typeof websocket;
   startTrialJobWorker: ProTrialJobs["startWorker"];
+  startTestKitRecovery: () => { stop(): void };
 };
 
 /**
@@ -529,7 +531,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
   base.use("*", publicProtection.traffic);
   base.onError(handleError);
 
-  return base
+  const routes = base
     .route("/", healthRoutes)
     .route("/", createPaddleWebhookRoutes())
     .route("/", createPaddleCheckoutRoutes(undefined, options.requireUser))
@@ -740,10 +742,14 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
         requireUser: options.requireUser,
       }),
     );
+  return {
+    routes,
+    startTestKitRecovery: () => inviteService.startTestKitRecovery([...normalizeProtectedEmails(env.TEST_KIT_PROTECTED_EMAILS)]),
+  };
 }
 
 /** 端到端类型来源：route schema 完整的 Hono，供 web 端 hc<AppType> 推导。 */
-export type AppType = ReturnType<typeof buildRoutes>;
+export type AppType = ReturnType<typeof buildRoutes>["routes"];
 
 export function createApp(options: AppOptions = {}): AppWithWebSocket {
   // /api/chat（注册 run）与 /api/chat/stream（按 streamToken 订阅）必须共用同一注册表与总线。
@@ -753,8 +759,8 @@ export function createApp(options: AppOptions = {}): AppWithWebSocket {
   const idpTokenScopeAdapter = options.idpTokenScopeAdapter ?? createIdpTokenScopeAdapter();
   const workspaceCreator = options.workspaceCreator ?? createWorkspaceCreator({ idpTokenScopeAdapter, deliverTrial: deliverProTrial });
   const trialJobs = new ProTrialJobs(new SurrealTrialJobStore(), new SurrealTrialStore(), workspaceCreator);
-  const app = buildRoutes({ ...options, runRegistry, runBus, idpTokenScopeAdapter, workspaceCreator }, aiStream, trialJobs);
+  const { routes, startTestKitRecovery } = buildRoutes({ ...options, runRegistry, runBus, idpTokenScopeAdapter, workspaceCreator }, aiStream, trialJobs);
 
   // 把 Bun WS handler 挂到 app 上，startup 透传给 Bun.serve；不改变 app 的 fetch/request 用法。
-  return Object.assign(app, { websocket, startTrialJobWorker: () => trialJobs.startWorker() }) as unknown as AppWithWebSocket;
+  return Object.assign(routes, { websocket, startTrialJobWorker: () => trialJobs.startWorker(), startTestKitRecovery }) as unknown as AppWithWebSocket;
 }

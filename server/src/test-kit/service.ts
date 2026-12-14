@@ -81,6 +81,8 @@ type InviteRow = {
   managed: boolean;
   /** 试用就绪开通（无工作区）：完成后须确保个人计费账户 + 试用资格。 */
   trialReady: boolean;
+  resumed: boolean;
+  recoveryBlocked: string | null;
   /** 已按失败/中断收养：对外终态恒为 failed，之后哪怕后台执行完成也不改口。 */
   adopted: boolean;
 };
@@ -105,7 +107,7 @@ function str(args: Record<string, unknown>, name: string, required = true): stri
   return value.trim();
 }
 
-const INVITE_ROW_FIELDS = "idempotency_key, operator_subject, email, status, error_code, created_at, execution_until, idp_user_id, test_kit_purged_at, test_kit_adopted_at, test_kit_managed, trial_ready, test_kit_cancel_state, test_kit_cancel_error";
+const INVITE_ROW_FIELDS = "idempotency_key, operator_subject, email, status, error_code, created_at, execution_until, idp_user_id, test_kit_purged_at, test_kit_adopted_at, test_kit_managed, trial_ready, test_kit_cancel_state, test_kit_cancel_error, test_kit_recovery_attempts, test_kit_recovery_blocked";
 
 function toInviteRow(row: Record<string, unknown>): InviteRow {
   return {
@@ -122,6 +124,8 @@ function toInviteRow(row: Record<string, unknown>): InviteRow {
     purged: dateTimeTimestamp(row.test_kit_purged_at) > 0,
     managed: row.test_kit_managed === true,
     trialReady: row.trial_ready === true,
+    resumed: Number(row.test_kit_recovery_attempts ?? 0) > 0,
+    recoveryBlocked: typeof row.test_kit_recovery_blocked === "string" ? row.test_kit_recovery_blocked : null,
     adopted: dateTimeTimestamp(row.test_kit_adopted_at) > 0,
   };
 }
@@ -262,7 +266,7 @@ export class TestKitService {
     const db = this.systemDb();
     const row = await this.inviteRow(db, testKitInviteKey(email));
     if (!row) throw new TestKitError("not_found", "本 agent 没有该邮箱的开通记录");
-    return this.report(actor, db, this.own(actor, row));
+    return this.report(actor, db, this.own(actor, row), false);
   }
 
   async list(actor: TestKitActor) {
@@ -291,7 +295,7 @@ export class TestKitService {
     const inFlight = (await this.pendingRows(db, actor))
       .map((row) => row.cancelState === "failed"
         ? this.reportCancelFailure(row)
-        : { email: row.email, status: "processing", next: "稍后用该 email 调 test_kit_status" });
+        : { email: row.email, status: row.status, next: "稍后用该 email 调 test_kit_status" });
     return { maxActive: this.maxActive, subjects: out, inFlight };
   }
 
@@ -522,14 +526,14 @@ export class TestKitService {
   }
 
   /** 已有开通行的现状：已清理 → 拒绝；中断 → 收养；其余按 InviteService 记录结算并补收链接。 */
-  private async report(actor: TestKitActor, db: Queryable, row: InviteRow) {
+  private async report(actor: TestKitActor, db: Queryable, row: InviteRow, cleanup = true) {
     if (!row.purged && row.status === "failed" && row.errorCode === INVITE_PROVISIONING_CONFLICT) {
       throw new TestKitError(INVITE_PROVISIONING_CONFLICT, "工作区开通暂未完成，请使用原请求重试", true);
     }
     if (!row.purged && row.status === "failed" && row.errorCode === INVITE_PROVISIONING_REPAIR) {
       throw new TestKitError(INVITE_PROVISIONING_REPAIR, PROVISIONING_REPAIR_MESSAGE);
     }
-    if (row.status === "failed" && row.managed) return this.reportManagedFailure(row);
+    if (row.status === "failed" && row.managed) return this.reportManagedFailure(row, cleanup);
     if (row.purged) throw new TestKitError("purged", "该邮箱的测试账号已清理，不能复用；换一个新别名");
     if (row.managed && row.status === "processing") return this.processing(row.email);
     if (row.adopted || this.stale(row)) return this.adopt(actor, db, row);
@@ -558,9 +562,9 @@ export class TestKitService {
     return { email, status: "processing", activationUrl: null, next: "开通结果处理中：稍后用同一 email 调 test_kit_status" };
   }
 
-  private async reportManagedFailure(row: InviteRow) {
+  private async reportManagedFailure(row: InviteRow, cleanup = true) {
     if (row.cancelState === "failed") return this.reportCancelFailure(row);
-    if (!row.purged) {
+    if (!row.purged && cleanup) {
       await this.deps.reaperDeps().then((deps) => purgeFailedTestKitInvitation(deps, row.key)).catch(() => false);
       row = await this.inviteRow(this.systemDb(), row.key) ?? row;
     }
@@ -568,7 +572,17 @@ export class TestKitService {
     if (!row.purged && row.errorCode === INVITE_PROVISIONING_REPAIR) {
       throw new TestKitError(INVITE_PROVISIONING_REPAIR, PROVISIONING_REPAIR_MESSAGE);
     }
-    if (!row.purged) return { ...this.processing(row.email), next: "正在自动清理开通产物：稍后用同一 email 调 test_kit_status" };
+    if (!row.purged && row.recoveryBlocked) return {
+      email: row.email, status: "cleanup_failed", activationUrl: null, cleanupError: row.recoveryBlocked,
+      next: "无法安全清理部分开通产物；请联系管理员",
+    };
+    if (!row.purged && cleanup && !row.resumed) {
+      return { ...this.processing(row.email), next: "正在自动清理开通产物：稍后用同一 email 调 test_kit_status" };
+    }
+    if (!row.purged) return {
+      email: row.email, status: "failed", activationUrl: null, cleanupStatus: "pending",
+      next: "开通失败，正在自动清理；请稍后查看清理结果，清理完成后可用新邮箱重试",
+    };
     if (row.cancelState === "disabled") return {
       email: row.email, status: "failed", activationUrl: null, cleanupStatus: "idp_disabled",
       next: "测试工作区和权限已清理；IdP 账号已禁用、未撤销，请换一个新别名重试",
@@ -640,6 +654,7 @@ export class TestKitService {
     await this.register(actor, db, result.user.id, row.email, expiresAt);
     return {
       ...base,
+      ...(row.resumed ? { resumed: true } : {}),
       subject: result.user.id,
       workspace: result.workspace?.slug ?? null,
       expiresAt: expiresAt.toISOString(),

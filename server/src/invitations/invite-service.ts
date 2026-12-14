@@ -1,4 +1,4 @@
-import type { CreateOpsInvitation } from "@surreal-ck/shared";
+import { createOpsInvitationSchema, type CreateOpsInvitation } from "@surreal-ck/shared";
 import { stableSha256 } from "../quota/canonical";
 import type { PlatformOperatorCapability } from "@surreal-ck/shared/native-quota";
 import type { WorkspaceCreator } from "../workspaces/create-workspace";
@@ -118,6 +118,7 @@ function retryableInviteFailure(code: string | null): boolean {
 
 /** IdP 邀请 token 有效期（ma_hono provision/reissue 恒定 24h）。 */
 const ACTIVATION_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+const TEST_KIT_RECOVERY_MAX_ATTEMPTS = 3;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -204,6 +205,7 @@ export class InviteService {
       reason: input.reason,
       requestDigest: digest,
       testKitCancellationToken: cancellationToken,
+      testKitRecoveryInput: options?.testKit ? input : undefined,
     }));
     if (claim.kind === "existing") {
       const row = claim.row;
@@ -324,6 +326,58 @@ export class InviteService {
     return replayed ? { ...raced, replayed: true } : raced;
   }
 
+  startTestKitRecovery(protectedEmails: string[]): { stop(): void } {
+    let running = false;
+    let stopped = false;
+    const tick = async () => {
+      if (running || stopped) return;
+      running = true;
+      try {
+        await this.recoverTestKitInvitations(protectedEmails);
+      } catch (error) {
+        console.warn("[test-kit-recovery] sweep failed", { errorClass: error instanceof Error ? error.constructor.name : "NonError" });
+      } finally {
+        running = false;
+      }
+    };
+    void tick();
+    const timer = setInterval(() => { void tick(); }, 60_000);
+    return { stop() { stopped = true; clearInterval(timer); } };
+  }
+
+  async recoverTestKitInvitations(protectedEmails: string[] = []): Promise<void> {
+    const store = this.deps.store;
+    if (!store.listTestKitRecoveries || !store.claimTestKitRecovery || !store.failTestKitRecovery) return;
+    for (const recordId of await store.listTestKitRecoveries(protectedEmails)) {
+      const budget = new ProvisioningBudget();
+      const execution = { id: crypto.randomUUID(), deadline: new Date(Date.now() + budget.remaining()) };
+      const claim = await store.claimTestKitRecovery(recordId, execution, protectedEmails);
+      if (!claim) continue;
+      const parsed = createOpsInvitationSchema.safeParse(claim.input);
+      const input = parsed.success ? parsed.data : null;
+      const expiresAt = input ? Date.parse(input.aiAllowance.expiresAt) : 0;
+      if (!input || expiresAt <= Date.now() || !claim.cancellationToken
+        || claim.attempts > TEST_KIT_RECOVERY_MAX_ATTEMPTS || recordIdFor(claim.key) !== recordId
+        || input.idempotencyKey !== claim.key || testKitInviteKey(input.email) !== claim.key
+        || requestDigest(input, true) !== claim.digest) {
+        await store.failTestKitRecovery(recordId, execution, claim.attempts > TEST_KIT_RECOVERY_MAX_ATTEMPTS
+          ? "invite-recovery-attempt-limit" : "invite-recovery-input-unusable");
+        continue;
+      }
+      try {
+        const idp = await budget.run(() => this.deps.idp());
+        if (!idp) continue;
+        await this.execute({ subject: claim.operator, capabilities: ["subscription.manage"] }, input,
+          recordId, input.workspaceName ?? input.displayName, expiresAt, idp, budget, execution,
+          claim.cancellationToken, claim.userId, false, true);
+      } catch (error) {
+        const permanent = error instanceof InviteError && !retryableInviteFailure(error.code)
+          || error instanceof IdpAdminError && error.status !== undefined && error.status < 500 && error.status !== 429;
+        if (permanent) await store.failTestKitRecovery(recordId, execution, error.code);
+      }
+    }
+  }
+
   private async execute(
     actor: InviteActor,
     input: CreateOpsInvitation,
@@ -336,6 +390,7 @@ export class InviteService {
     cancellationToken?: string,
     resumedUserId?: string,
     repairing?: boolean,
+    recovering?: boolean,
   ): Promise<InviteResult> {
     // 1) IdP：建用户或幂等复用；仅新建返回一次性 activation_url。
     const ensured: EnsureUserResult = await budget.run(async signal => {
@@ -427,7 +482,7 @@ export class InviteService {
     } else if (created.kind === "slug-conflict") {
       const existing = await budget.run(() => this.deps.store.workspaceBySlug(input.workspaceSlug));
       if (existing && existing.status === "active" && existing.ownerSubject === user.id && existing.dbName
-        && (!repairing || existing.provisioningOperation === recordId)) {
+        && (!(repairing || recovering) || existing.provisioningOperation === recordId)) {
         workspaceDb = existing.dbName;
         workspaceOutcome = "reused";
       } else {

@@ -455,8 +455,8 @@ async function purgeFailedTestKitInvitationOnce(deps: TestSubjectReaperDeps, key
   ));
   if (repaired.length) return defer("awaiting_repair");
   const [row] = firstArray(await db.query(
-    `SELECT id, operator_subject, email, idp_user_id, workspace_slug, test_kit_purged_at, test_kit_cancellation_token,
-       test_kit_cancel_state, test_kit_cancel_attempt_count,
+    `SELECT id, record::id(id) AS record_key, operator_subject, email, idp_user_id, workspace_slug, test_kit_purged_at, test_kit_cancellation_token,
+       test_kit_cancel_state, test_kit_cancel_attempt_count, test_kit_recovery_failed,
        (${CANCEL_DUE}) AS cancel_due
      FROM ops_invitation WHERE idempotency_key = $key AND test_kit_managed = true AND status = "failed"
        AND repair_workspace = NONE
@@ -474,10 +474,13 @@ async function purgeFailedTestKitInvitationOnce(deps: TestSubjectReaperDeps, key
     const subject = row.idp_user_id;
     const origin = `test-kit:${String(row.operator_subject)}`;
     const workspaces = firstArray(await db.query(
-      `SELECT id, slug FROM workspace WHERE owner_subject = $subject;`,
+      `SELECT id, slug, provisioning_operation FROM workspace WHERE owner_subject = $subject;`,
       { subject },
     ));
     if (workspaces.some((workspace) => workspace.slug !== row.workspace_slug)) return defer("foreign_workspace_present");
+    if (row.test_kit_recovery_failed && workspaces.some((workspace) => workspace.provisioning_operation !== `ops_invitation:${String(row.record_key)}`)) {
+      return defer("foreign_workspace_present");
+    }
 
     // 只使用本行持久化的 IdP id；不按邮箱认领，不能覆盖已有主体归属。
     await db.query(
@@ -575,7 +578,7 @@ export async function runFailedTestKitInvitationReaper(deps: TestSubjectReaperDe
        AND (email = NONE OR string::lowercase(email) NOT IN $protectedEmails)
        AND ((status = "failed" AND repair_workspace = NONE AND ${CANCEL_DUE}
            AND (error_code = NONE OR (error_code != $repair AND (error_code != $conflict OR completed_at < $stale))))
-         OR (status = "processing" AND ${STALE_TEST_KIT_EXECUTION}));`,
+         OR (status = "processing" AND test_kit_recovery_input = NONE AND ${STALE_TEST_KIT_EXECUTION}));`,
     { stale, now: cancelClock(deps), conflict: INVITE_PROVISIONING_CONFLICT, repair: INVITE_PROVISIONING_REPAIR, protectedEmails },
   ));
   for (const row of pending) {
@@ -588,7 +591,7 @@ export async function runFailedTestKitInvitationReaper(deps: TestSubjectReaperDe
           `UPDATE $id SET status = "failed", completed_at = time::now(),
             error_code = IF ${KEEP_INVITE_FOR_REPAIR} THEN $repair ELSE "invite-interrupted" END,
             activation_url = IF ${KEEP_INVITE_FOR_REPAIR} THEN activation_url ELSE NONE END
-           WHERE status = "processing" AND ${STALE_TEST_KIT_EXECUTION}
+           WHERE status = "processing" AND test_kit_recovery_input = NONE AND ${STALE_TEST_KIT_EXECUTION}
            RETURN AFTER;`,
           { id: new StringRecordId(String(row.id)), stale, repair: INVITE_PROVISIONING_REPAIR },
         ));
@@ -608,6 +611,14 @@ export async function runFailedTestKitInvitationReaper(deps: TestSubjectReaperDe
       const cleaned = await purgeFailedTestKitInvitation(deps, key, (reason) => {
         deferredRows.push({ key, reason });
       });
+      const deferred = deferredRows.find((row) => row.key === key)?.reason;
+      if (!cleaned && (deferred === "foreign_workspace_present" || deferred === "test_subject_mismatch" || deferred === "missing_cancellation_token")) {
+        await query(
+          `UPDATE $id SET test_kit_recovery_blocked = $reason WHERE status = "failed"
+             AND test_kit_recovery_failed = true AND test_kit_purged_at = NONE AND test_kit_recovery_blocked = NONE;`,
+          { id: new StringRecordId(String(row.id)), reason: deferred },
+        );
+      }
       // 未带原因回调的 false（老路径兜底）也按 unknown 归集。
       if (!cleaned && !deferredRows.some((row) => row.key === key)) {
         deferredRows.push({ key, reason: "unknown" });
