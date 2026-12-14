@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { shellZh } from "../lib/i18n/shell.zh";
 import { quotaZh } from "../lib/i18n/quota.zh";
 
 function source(relative: string): string {
@@ -32,7 +33,8 @@ describe("SCK-NQ-08 quota UI wiring", () => {
   test("legacy operations route is a migration hint and customer web does not import the operations component", () => {
     const app = source("../App.svelte");
     expect(app).toContain('route.kind === "ops"');
-    expect(app).toContain("运营控制台已迁移");
+    expect(app).toContain("shellCopy.pages.ops");
+    expect(shellZh.pages.ops).toBe("运营控制台已迁移");
     expect(app).toContain('href="/ops/"');
     expect(app).not.toContain("QuotaOperationsScreen");
     expect(app).not.toContain("submitQuotaIntent");
@@ -43,7 +45,8 @@ describe("SCK-NQ-08 quota UI wiring", () => {
     const billing = source("./BillingQuotaScreen.svelte");
     const navigation = source("../components/SideNav.svelte");
     expect(app).toContain('route.kind === "billing-quota"');
-    expect(billing).toContain("不会泄露物理表名或逐表记录数");
+    expect(billing).toContain("copy.intro");
+    expect(quotaZh.account.intro).toContain("不会泄露物理表名或逐表记录数");
     expect(billing).toContain("grace_until");
     expect(billing).toContain("cancel_at");
     expect(navigation).toContain("<QuotaNotificationMenu");

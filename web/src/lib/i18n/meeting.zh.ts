@@ -172,6 +172,18 @@ export const meetingZh = {
     deviceNotDetected: "未检测到",
   },
   announcements: {
+    publicPage: {
+      title: "债权人公告",
+      loading: "正在加载案件公告…",
+      failure: "公告暂时无法加载，请稍后再试",
+      reload: "重新加载",
+      empty: "暂无已发布的债权人公告。",
+      filter: "按公告分类筛选",
+      all: "全部",
+      print: "打印 / 导出 PDF",
+      noCategory: "当前分类下暂无已发布公告。",
+      list: "已发布公告",
+    },
     preFilled: "已预填会议决议公告草稿，请核对案名与债务人信息后保存并发布。",
     listError: "公告列表加载失败",
     progressError: "案件进度加载失败",

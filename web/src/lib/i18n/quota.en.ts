@@ -1,6 +1,37 @@
 import type { QuotaMessages } from "./quota.zh";
 
 export const quotaEn = {
+  account: {
+    back: "Back to workspace",
+    title: "Billing account quotas",
+    refresh: "Refresh",
+    unavailable: "Couldn’t load the billing account",
+    retry: "Retry",
+    loading: "Loading subscriptions and usage…",
+    eyebrow: "Billing account",
+    covers: (n) => `This account covers ${n} ${n === 1 ? "workspace" : "workspaces"}.`,
+    observed: "Updated",
+    allocation: "Workspace allocations",
+    intro: "This summary shows plans, subscription status and overall usage. Table names and row counts are private to workspace members.",
+    label: "Workspace allocations for this billing account",
+    workspace: "Workspace",
+    plan: "Plan and subscription",
+    capacity: "Capacity",
+    sync: "Sync",
+    data: "Usage data",
+    none: "Not assigned",
+    status: "Unknown status",
+    grace: "Grace period ends",
+    cancel: "Cancels on",
+    period: "Period ends",
+    unknown: "Unavailable",
+    ledger: "Ledger status unknown",
+    trusted: "Verified",
+    unsure: "Unknown",
+    stale: "Out of date",
+    recent: "Recently updated",
+    empty: "This account has no active or scheduled workspace allocations.",
+  },
   rejection: {
     labels: {
       table: "Tables",

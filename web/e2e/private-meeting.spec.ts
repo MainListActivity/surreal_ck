@@ -259,3 +259,11 @@ test("服务端持续静默 30 秒，15 秒内按定稿游标重连，恢复后�
   expect(await marks()).toEqual(resumed);
   await expect(page.locator("ol[aria-live=polite] li p")).toHaveText(["line-1", "line-2", "line-3"]);
 });
+
+test("English meeting lobby has no untranslated UI", async ({ page, context, baseURL }) => {
+  await context.addCookies([{ name: "mp_lang", value: "en", url: baseURL! }]);
+  await mockSfuApi(page, {});
+  await page.goto("/e2e/private-meeting-harness.html");
+  await expect(page.getByRole("button", { name: "Create private meeting" })).toBeVisible();
+  expect(await page.getByTestId("private-meeting").innerText()).not.toMatch(/\p{Script=Han}/u);
+});

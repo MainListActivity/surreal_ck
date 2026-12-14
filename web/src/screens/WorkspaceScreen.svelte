@@ -4,6 +4,7 @@
   import ActivityPanel from "../components/ActivityPanel.svelte";
   import { dashboardStore } from "../features/dashboard/lib/dashboard-store.svelte";
   import HomeScreen from "./HomeScreen.svelte";
+  import { shellCatalog } from "../lib/i18n/shell";
   import PlaceholderScreen from "./PlaceholderScreen.svelte";
   import { workbooksStore } from "../lib/workbooks.svelte";
   import {
@@ -185,9 +186,9 @@
       {:else}
         <PlaceholderScreen
           icon={Lock}
-          title="需要管理员权限"
-          desc="SQL 控制台只对当前 workspace 的管理员开放。"
-          actionLabel="返回首页"
+          title={$shellCatalog.messages.pages.admin}
+          desc={$shellCatalog.messages.pages.consoleOnly}
+          actionLabel={$shellCatalog.messages.pages.back}
           onaction={goHome}
         />
       {/if}
@@ -212,9 +213,9 @@
     {:else if page === "trash"}
       <PlaceholderScreen
         icon={Trash2}
-        title="回收站待迁移"
-        desc="回收站功能尚未迁移。删除的工作簿将在后续版本可在此恢复。"
-        actionLabel="返回首页"
+        title={$shellCatalog.messages.pages.trashTitle}
+        desc={$shellCatalog.messages.pages.trashDesc}
+        actionLabel={$shellCatalog.messages.pages.back}
         onaction={goHome}
       />
     {/if}
