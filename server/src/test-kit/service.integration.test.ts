@@ -8,6 +8,7 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DateTime, QueryError, StringRecordId, Surreal, jsonify } from "surrealdb";
+import { ensurePlatformContentSchema } from "../content/schema";
 
 import { createNativeMeetingBatchRunner, sweepNativeMeetingWorkspaces } from "../db/native-meeting-gc";
 import { seedQuotaPlans } from "../db/quota-plan-seed";
@@ -235,6 +236,8 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     }
     db = new Surreal();
     await db.connect(`${endpoint}/rpc`, { authentication: { username: "root", password: "root" } });
+    await db.use({ namespace: "main", database: "_system" });
+    await ensurePlatformContentSchema(db, { namespace: "main" });
     await db.use({ namespace: "main", database: "_system" });
     const migrationsUrl = new URL("../../../shared/sql/system/", import.meta.url);
     for (const migration of (await readdir(migrationsUrl)).filter((e) => /^\d{3}-.+\.surql$/u.test(e)).sort()) {
