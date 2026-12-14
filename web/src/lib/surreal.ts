@@ -28,6 +28,7 @@ export type LiveAction = "CREATE" | "UPDATE" | "DELETE" | "KILLED";
 export type LiveMessage = {
   action: LiveAction;
   value: Record<string, unknown>;
+  eventId?: string;
 };
 
 export type LiveTableOptions = {
@@ -106,7 +107,7 @@ type RawTransaction = RawWriter & {
 
 type RawLive = {
   live(what: Table): PromiseLike<{
-    subscribe(handler: (message: LiveMessage) => void): () => void;
+    subscribe(handler: (message: { action: LiveAction; value: unknown }) => void): () => void;
     kill?(): Promise<unknown>;
   }>;
 };
@@ -216,6 +217,15 @@ export function createBrowserConn(raw: RawDriver, logOptions: BrowserQueryLogOpt
   const rawLive = raw.live;
   const rawBeginTransaction = raw.beginTransaction;
   const conn = raw as unknown as SurrealConn;
+  const rawConnect = conn.connect;
+  if (rawConnect) {
+    conn.connect = (endpoint, options) => {
+      if (!/^wss?:/i.test(endpoint)) return rawConnect.call(raw, endpoint, options);
+      const url = new URL(endpoint);
+      url.searchParams.set("live_event_ids", "1");
+      return rawConnect.call(raw, url.toString(), options);
+    };
+  }
   let logScope: SurrealQueryLogScope | undefined;
   const logQuery = createBrowserQueryLogger(logOptions, () => logScope);
   // query / queryRaw、SDK CRUD 和事务内语句都经过这里。提交时也可能才触发配额。
@@ -273,7 +283,15 @@ export function createBrowserConn(raw: RawDriver, logOptions: BrowserQueryLogOpt
         const scoped = options?.signal && raw.withSignal?.(options.signal);
         const target = new Table(table);
         const subscription = await (scoped ? scoped.live(target) : rawLive.call(raw, target));
-        const unsubscribe = subscription.subscribe(onMessage as (message: LiveMessage) => void);
+        const unsubscribe = subscription.subscribe((message) => {
+          const payload = message.value;
+          // SDK 2.2 只把 LIVE 帧的 result 交给订阅回调。
+          if (Array.isArray(payload) && payload.length === 2 && typeof payload[0] === "string") {
+            onMessage({ ...message, eventId: payload[0], value: payload[1] as T });
+          } else {
+            onMessage({ ...message, value: payload as T });
+          }
+        });
         return () => {
           unsubscribe();
           // subscribe() 返回值只摘除本 handler；必须 kill 托管订阅，否则它在

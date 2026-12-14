@@ -160,9 +160,9 @@ function fixture() {
 test("drain authenticates and registers before retiring old socket, merging overlap", async () => {
   const { client, clock, sockets, setRegister } = fixture();
   const conn = await client.connectSurreal(config);
-  const received: number[] = [];
+  const received: Array<string | undefined> = [];
   const paused = mock(() => {});
-  const initial = conn.liveTable("entries", (event) => received.push(Number(event.value.seq)), { onPaused: paused });
+  const initial = conn.liveTable("entries", (event) => received.push(event.eventId), { onPaused: paused });
   await clock.advance(0);
   await initial;
   let finish!: () => void;
@@ -173,12 +173,14 @@ test("drain authenticates and registers before retiring old socket, merging over
   const next = sockets[1]!;
   expect(old.status).toBe("connected");
   expect(next.sessionDb).toBe("workspace");
-  old.handlers.get("entries")!({ action: "CREATE", value: { seq: 1 } });
-  next.handlers.get("entries")!({ action: "CREATE", value: { seq: 1 } });
-  next.handlers.get("entries")!({ action: "CREATE", value: { seq: 2 } });
+  old.handlers.get("entries")!({ action: "UPDATE", eventId: "first", value: { seq: 1 } });
+  old.handlers.get("entries")!({ action: "UPDATE", eventId: "second", value: { seq: 1 } });
+  next.handlers.get("entries")!({ action: "UPDATE", eventId: "third", value: { seq: 1 } });
+  next.handlers.get("entries")!({ action: "UPDATE", eventId: "first", value: { seq: 1 } });
   finish();
   await settle();
-  expect(received).toEqual([1, 2]);
+  next.handlers.get("entries")!({ action: "UPDATE", eventId: "second", value: { seq: 1 } });
+  expect(received).toEqual(["first", "second", "third"]);
   expect(paused).not.toHaveBeenCalled();
   expect(old.status).toBe("disconnected");
   expect(next.status).toBe("connected");

@@ -1,4 +1,4 @@
-import { AuthenticationError, NotAllowedError, toSurqlString } from "surrealdb";
+import { AuthenticationError, NotAllowedError } from "surrealdb";
 import type { ConnectionStatus, LiveMessage, LiveTableOptions, SurrealConn, SurrealConnectInput } from "./surreal";
 import { assertWorkspaceConnectionWritable, inheritWorkspaceWriteState, setWorkspaceWriteLocked } from "./surreal";
 import { closeSurrealBounded } from "./surreal-close";
@@ -48,7 +48,7 @@ type LiveEntry = {
   due: number;
   active?: AbortController;
   stop?: () => void;
-  overlap?: { oldMessages: Map<string, number>; count: number };
+  overlap?: { seen: Set<string>; count: number };
   established: boolean;
   resolve: (stop: () => void) => void;
   reject: (error: unknown) => void;
@@ -257,15 +257,10 @@ export function createWorkspaceConnection(
     }, DRAIN_POLL);
   }
 
-  function eventKey(message: LiveMessage): string {
-    return `${message.action}:${toSurqlString(message.value)}`;
-  }
-
   function receiveLive(entry: LiveEntry, message: LiveMessage) {
     const overlap = entry.overlap;
     if (message.action !== "KILLED" && overlap && ++overlap.count <= MAX_OVERLAP_EVENTS) {
-      const key = eventKey(message);
-      overlap.oldMessages.set(key, (overlap.oldMessages.get(key) ?? 0) + 1);
+      if (message.eventId) overlap.seen.add(message.eventId);
     }
     entry.receive(message);
     if (message.action === "KILLED") {
@@ -293,13 +288,13 @@ export function createWorkspaceConnection(
       for (const entry of entries) {
         if (!valid()) return;
         if (!entry.stop) continue;
-        const overlap = { oldMessages: new Map<string, number>(), count: 0 };
+        const overlap = { seen: new Set<string>(), count: 0 };
         const next = { active: new AbortController(), stop: undefined as (() => void) | undefined, messages: [] as LiveMessage[], overlap };
         entry.overlap = overlap;
         lives.set(entry, next);
         next.stop = await conn.liveTable(entry.table, (message) => {
           if (promoted && current === candidate && entry.active === next.active && visible()) {
-            receiveLive(entry, message);
+            if (!message.eventId || !overlap.seen.delete(message.eventId)) receiveLive(entry, message);
           } else if (!promoted && next.messages.length <= MAX_OVERLAP_EVENTS) {
             next.messages.push(message);
           }
@@ -323,10 +318,7 @@ export function createWorkspaceConnection(
         entry.active = next.active;
         entry.stop = next.stop;
         for (const message of next.messages) {
-          const key = eventKey(message);
-          const copies = next.overlap.oldMessages.get(key) ?? 0;
-          if (copies > 0) next.overlap.oldMessages.set(key, copies - 1);
-          else receiveLive(entry, message);
+          if (!message.eventId || !next.overlap.seen.delete(message.eventId)) receiveLive(entry, message);
         }
       }
       await Promise.allSettled(fromOld);
