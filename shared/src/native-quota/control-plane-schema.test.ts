@@ -138,6 +138,7 @@ describe("_system native quota control-plane schema", () => {
       // 079：test_subject purge_in_progress 持久标记（手动 purge 与续期互斥，
       // 老板终裁零破坏 TTL）；078 租约字段随自动清理裁撤一并 REMOVE。
       79,
+      80,
     ];
     expect(versions).toEqual(expected);
   });
