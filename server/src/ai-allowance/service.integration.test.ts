@@ -53,8 +53,8 @@ function fakeSystem(entitled: Readonly<Record<string, readonly string[]>>): Quer
       const db = String(bindings?.db ?? bindings?.w ?? "");
       if (sql.includes("current_product_entitlement")) {
         return [[entitled[db]
-          ? { ai_actions: [...entitled[db]], base_kind: "subscription", base_id: "sub_lca05", effective_from: "2020-01-01T00:00:00Z", effective_until: null }
-          : null]];
+          ? { snapshot: "snapshot", current: { actions: [...entitled[db]], status: "active", subscription: "sub_lca05", effective_from: "2020-01-01T00:00:00Z" } }
+          : {}]];
       }
       if (sql.includes("db_name") || sql.includes("slug")) {
         return [[{ db_name: db }]];
@@ -95,6 +95,41 @@ function rows<T>(result: unknown): T[] {
 }
 
 describe("LCA05 共享 AI 额度账本（真实 SurrealDB）", () => {
+  localSurrealTest("撤销非托管权益立即拒绝预留和续跑，即使快照仍允许且余额充足", async () => {
+    const database = `lca05_revoked_${Date.now().toString(36)}`;
+    const { session } = await provision(database);
+    const ns = await rootNamespace();
+    const systemDb = `${database}_system`;
+    await ns.query(`DEFINE DATABASE ${systemDb};`).collect();
+    await ns.use({ namespace, database: systemDb });
+    await ns.query(`
+      DEFINE FUNCTION fn::is_hosted_workspace_item($item: record<quota_subscription_item>) -> bool { RETURN false; };
+      CREATE product_ai_template:fixture SET actions = ["research"];
+      CREATE product_plan_revision:fixture SET ai_template = product_ai_template:fixture;
+      CREATE workspace_product_entitlement:fixture SET ai_actions = ["research"];
+      CREATE workspace:fixture SET db_name = $database, status = "active",
+        current_product_entitlement = workspace_product_entitlement:fixture;
+      CREATE workspace:legacy SET db_name = "legacy", status = "active";
+      CREATE quota_subscription:fixture SET status = "active";
+      CREATE quota_subscription_item:fixture SET workspace = workspace:fixture, active_workspace = workspace:fixture,
+        subscription = quota_subscription:fixture, product_plan_revision = product_plan_revision:fixture,
+        status = "active", effective_from = time::now() - 1h;
+    `, { database }).collect();
+    const svc = new AiAllowanceService({ workspaceSession: async () => session, systemSession: async () => ns });
+    await grantBucket(svc, database, { kind: "purchased", amount: 100 });
+    const { StringRecordId } = await import("surrealdb");
+    const input = { db: database, actor: new StringRecordId("user:member"), channel: "interactive" as const,
+      actionKey: "research", idempotencyKey: "before-revoke", runId: "before-revoke" };
+    expect((await svc.reserve(input)).metered).toBe(true);
+    await ns.query('UPDATE quota_subscription_item:fixture SET status = "ended", active_workspace = NONE;').collect();
+    await expect(svc.resume(input)).rejects.toMatchObject({ code: "ai-action-not-entitled" });
+    await expect(svc.reserve({ ...input, idempotencyKey: "after-revoke" })).rejects.toMatchObject({ code: "ai-action-not-entitled" });
+    await ns.query("UPDATE workspace:fixture UNSET current_product_entitlement;").collect();
+    await expect(svc.reserve({ ...input, idempotencyKey: "missing-pointer" })).rejects.toMatchObject({ code: "ai-action-not-entitled" });
+    await expect(svc.reserve({ ...input, db: "unknown" })).rejects.toMatchObject({ code: "ai-action-not-entitled" });
+    expect(await svc.reserve({ ...input, db: "legacy" })).toEqual({ metered: false });
+  });
+
   localSurrealTest("预留→结算闭环：幂等重试不重复扣款，余额视图可读", async () => {
     const database = `lca05_flow_${Date.now().toString(36)}`;
     const { session } = await provision(database);

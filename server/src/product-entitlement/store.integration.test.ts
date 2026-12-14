@@ -87,6 +87,24 @@ afterAll(async () => {
 });
 
 describe("product entitlement surreal store", () => {
+  localTest("订阅重算仅在权益指针变动时写审计", async () => {
+    const db = await session();
+    await db.query(`CREATE workspace:lifecycle_audit SET db_name = "ws_lifecycle_audit",
+      owner_subject = "lawyer", slug = "lifecycle-audit", name = "审计夹具", status = "active";`).collect();
+    const store = new SurrealProductEntitlementStore(async () => db, "main");
+    const service = new ProductEntitlementService(store);
+    const workspaceId = "workspace:lifecycle_audit";
+    const ctx = { correlationId: "fixture-lifecycle", reason: "夹具订阅终止" };
+    expect((await service.refreshSubscriptionDriven(workspaceId, ctx)).changed).toBe(true);
+    expect((await service.refreshSubscriptionDriven(workspaceId, ctx)).changed).toBe(false);
+    const current = await store.currentSnapshot(workspaceId);
+    expect(current?.correlationId).toBe("lifecycle:fixture-lifecycle");
+    const [audit] = await db.query(`SELECT action, reason, <string>entitlement AS snapshot
+      FROM product_entitlement_audit WHERE workspace = workspace:lifecycle_audit
+        AND string::starts_with(idempotency_key, "lifecycle:fixture-lifecycle:");`).collect();
+    expect(audit).toEqual([{ action: "repair", reason: ctx.reason, snapshot: current?.id }]);
+  });
+
   localTest("权益指针在事务冲突和会话失效后完整重试", async () => {
     const workspaceId = "workspace:session_fixture";
     const snapshotId = "workspace_product_entitlement:session_fixture";
