@@ -67,7 +67,8 @@ class PatrolTest(unittest.TestCase):
                 conn.close()
 
         with tempfile.TemporaryDirectory() as path, subprocess.Popen(
-            [binary, "start", "--bind", f"127.0.0.1:{port}", "memory"], cwd=path,
+            [binary, "start", "--bind", f"127.0.0.1:{port}", f"rocksdb:{Path(path) / 'data'}"],
+            cwd=path,
             env={**os.environ, "SURREAL_USER": "fixture", "SURREAL_PASS": root_password},
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         ) as process:
