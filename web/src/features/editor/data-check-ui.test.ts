@@ -57,6 +57,9 @@ describe("全范围数据体检界面", () => {
       read("../../screens/TemplatesScreen.svelte"),
       read("../../components/TemplateCheckRulesDialog.svelte"),
     ]);
+    expect(rulesDialog).toContain('role="dialog" aria-modal="true" aria-labelledby="template-rules-title"');
+    expect(rulesDialog).toContain('id="template-rules-title"');
+    expect(rulesDialog).toContain('bind:value={source}');
     expect(templates).toContain("copy.configureRules");
     expect(homeZh.templates.configureRules).toBe("配置数据检查规则");
     expect(templates).toContain("canWriteSharedStructure");
