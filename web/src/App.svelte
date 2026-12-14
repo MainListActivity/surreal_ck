@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { apiUnavailable, pendingRecovery } from "./lib/api-outage";
   import LazyScreen from "./components/LazyScreen.svelte";
   import QuotaToast from "./components/quota/QuotaToast.svelte";
   import { onMount } from "svelte";
@@ -136,12 +137,21 @@
     wsState = "connecting";
     wsError = null;
     let result;
-    try {
-      result = await bootstrapWorkspace(slug, initial);
-    } catch (error) {
-      wsState = "error";
-      wsError = { key: "workspaceConnectionFailed", detail: error instanceof Error ? error.message : undefined };
-      return;
+    // Never remount an active editor on recovery. Only resume an incomplete bootstrap.
+    for (;;) {
+      try {
+        result = await bootstrapWorkspace(slug, initial);
+        if (result.ok || result.reason !== "error" || !pendingRecovery()) break;
+      } catch (error) {
+        if (!pendingRecovery()) {
+          wsState = "error";
+          wsError = { key: "workspaceConnectionFailed", detail: error instanceof Error ? error.message : undefined };
+          return;
+        }
+      }
+      await pendingRecovery();
+      if (route !== r || !isAuthenticated()) return;
+      initial = undefined;
     }
     if (!result.ok) {
       // 账号无任何 workspace 不是连接错误：交给 NoWorkspaceScreen 引导创建 / 提示邀请。
@@ -205,6 +215,10 @@
     };
   });
 </script>
+
+{#if $apiUnavailable}
+  <div class="service-outage" role="status" lang={shellLang}>{shellCopy.serviceUnavailable}</div>
+{/if}
 
 {#key getCurrentWorkspace()?.dbName}
   <QuotaToast database={getCurrentWorkspace()?.dbName} admin={getCurrentWorkspace()?.role === "admin"} />
@@ -438,6 +452,21 @@
 {/if}
 
 <style>
+  .service-outage {
+    position: fixed;
+    inset: 12px 12px auto;
+    z-index: 11000;
+    margin: auto;
+    width: fit-content;
+    max-width: calc(100vw - 24px);
+    padding: 10px 16px;
+    border: 1px solid #efbd99;
+    border-radius: 10px;
+    background: #fff7ed;
+    color: #842d12;
+    pointer-events: none;
+  }
+
   .editor-shell,
   .standalone,
   .loading {

@@ -67,6 +67,7 @@ export const shellEn = {
   callbackEntering: "Opening your workspace…",
   callbackFailed: "Could not complete sign-in",
   backToLogin: "Back to sign-in",
+  serviceUnavailable: "Service temporarily unavailable. Retrying…",
   connectingWorkspace: "Connecting to your workspace…",
   enteringWorkspace: "Opening your workspace…",
   checkingSession: "Checking your sign-in status.",

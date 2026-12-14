@@ -66,6 +66,7 @@ export const shellZh = {
   callbackEntering: "正在进入工作空间…",
   callbackFailed: "登录回调失败",
   backToLogin: "返回登录",
+  serviceUnavailable: "服务暂时不可用，正在重试…",
   connectingWorkspace: "正在连接工作区…",
   enteringWorkspace: "正在进入工作区…",
   checkingSession: "正在检查登录状态。",
