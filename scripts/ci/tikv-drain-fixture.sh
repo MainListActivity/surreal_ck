@@ -191,11 +191,20 @@ fi
 # 测试本体不加任何重试，避免掩盖产品问题。
 write_probe_ok=false
 for attempt in $(seq 1 15); do
+  # /sql 对语句级错误仍回 HTTP 200，curl -f 拦不住；必须逐条检查 status == OK。
+  # 4.x fork 不自动建 ns/db，探针自建并在结束时删除。
   probe_out="$(curl -fsS "${curl_tls[@]}" --max-time 5 -X POST \
-    -H "surreal-ns: fixture" -H "surreal-db: probe" \
-    -u root:root -H "content-type: text/plain" \
-    --data "BEGIN TRANSACTION; CREATE probe_boot:write CONTENT { at: time::now() }; COMMIT TRANSACTION; REMOVE TABLE probe_boot;" \
-    "$scheme://127.0.0.1:${SQL_PORT}/sql" 2>&1)" && {
+    -u root:root -H "accept: application/json" -H "content-type: text/plain" \
+    --data "DEFINE NAMESPACE IF NOT EXISTS fixture; USE NS fixture; DEFINE DATABASE IF NOT EXISTS probe; USE DB probe; BEGIN TRANSACTION; CREATE probe_boot:write CONTENT { at: time::now() }; COMMIT TRANSACTION; REMOVE NAMESPACE fixture;" \
+    "$scheme://127.0.0.1:${SQL_PORT}/sql" 2>&1)" \
+    && printf '%s' "$probe_out" | python3 -c '
+import json, sys
+try:
+    body = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+sys.exit(0 if isinstance(body, list) and body and all(i.get("status") == "OK" for i in body) else 1)
+' && {
     write_probe_ok=true
     break
   }

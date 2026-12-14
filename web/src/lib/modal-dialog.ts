@@ -71,3 +71,16 @@ export function modalDialog(node: HTMLElement, options: ModalDialogOptions = {})
     },
   };
 }
+
+// 面板内的点击不应触发外层关闭逻辑，忙碌时点击遮罩也不能退出。
+export function handleOverlayClick(
+  event: Pick<MouseEvent, "target" | "currentTarget" | "stopPropagation">,
+  busy: boolean,
+  onclose?: () => void,
+): void {
+  if (event.target !== event.currentTarget) {
+    event.stopPropagation();
+    return;
+  }
+  if (!busy) onclose?.();
+}
