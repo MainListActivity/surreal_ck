@@ -16,6 +16,7 @@ import { canonicalNativePolicyDigest } from "./policy-compiler";
 
 const DEFAULT_LEASE_MS = 30_000;
 const DEFAULT_MAX_ATTEMPTS = 8;
+const RETRY_BASE_BACKOFF_MS = 500;
 const DEFAULT_MAX_BACKOFF_MS = 5 * 60_000;
 const RETRYABLE_NATIVE_CODES = new Set([
   "quota_conflict",
@@ -777,7 +778,7 @@ export class QuotaReconciler {
     const attempts = Number(lease.attemptNumber);
     const exhausted = attempts >= this.maxAttempts;
     const exponent = Math.max(0, attempts - 1);
-    const base = Math.min(1_000 * 2 ** exponent, this.maxBackoffMs);
+    const base = Math.min(RETRY_BASE_BACKOFF_MS * 2 ** exponent, this.maxBackoffMs);
     const jitter = 0.75 + Math.min(1, Math.max(0, this.random())) * 0.5;
     const nextAttemptAt = addMilliseconds(completedAt, base * jitter);
     const settled = await this.store.settleMaterialization(lease, {
