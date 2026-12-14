@@ -12,7 +12,7 @@ import { DateTime, QueryError, StringRecordId, Surreal, jsonify } from "surreald
 import { createNativeMeetingBatchRunner, sweepNativeMeetingWorkspaces } from "../db/native-meeting-gc";
 import { seedQuotaPlans } from "../db/quota-plan-seed";
 import { DEFAULT_TEST_SUBJECT_QUOTA_PLAN_REVISION } from "../env";
-import { HttpIdpAdminClient } from "../invitations/idp-admin-client";
+import { HttpIdpAdminClient, IdpAdminError } from "../invitations/idp-admin-client";
 import { InviteService } from "../invitations/invite-service";
 import { SurrealInviteAuditStore } from "../invitations/invite-store";
 import { SurrealProductEntitlementStore } from "../product-entitlement/store";
@@ -42,6 +42,7 @@ let db: Surreal | undefined;
 // ---- 外部依赖替身 ----
 const idpUsers = new Map<string, { id: string; email: string; displayName: string; status: string }>();
 const cancellationProofs = new Map<string, string>();
+const cancellationAttempts = new Map<string, number>();
 let assignBehaviour: "ok" | "hang" | "fail" | "conflict" = "ok";
 let clockOffset = 0;
 
@@ -59,7 +60,7 @@ const fakeIdp = {
     const email = input.email.toLowerCase();
     const existing = idpUsers.get(email);
     if (existing) return { user: existing, created: false, activationUrl: null };
-    const user = { id: `sub-${email.split("+")[1]!.split("@")[0]}`, email, displayName: input.displayName, status: "pending" };
+    const user = { id: `sub-${email.split("+")[1]!.split("@")[0]}`, email, displayName: input.displayName, status: "provisioned" };
     idpUsers.set(email, user);
     if (input.cancellationToken) cancellationProofs.set(input.cancellationToken, email);
     return { user, created: true, activationUrl: `https://auth.example/activate/${user.id}` };
@@ -74,8 +75,13 @@ const fakeIdp = {
     for (const u of idpUsers.values()) if (u.id === userId) { u.status = "disabled"; return; }
   },
   async cancelProvision(token: string) {
+    cancellationAttempts.set(token, (cancellationAttempts.get(token) ?? 0) + 1);
     const email = cancellationProofs.get(token);
-    if (email) idpUsers.delete(email);
+    if (email) {
+      const user = idpUsers.get(email);
+      if (user && user.status !== "provisioned") throw new IdpAdminError("idp-admin-cancellation-failed", "invalid_state", 409);
+      idpUsers.delete(email);
+    }
     cancellationProofs.delete(token);
   },
 };
@@ -157,6 +163,7 @@ function kit(invites: TestKitDeps["invites"] = inviteService(), getSystemDb: Tes
       systemDb: queryClient(),
       dropDatabase: dropDatabaseOverride ?? (async (name: string) => { await db!.query(`REMOVE DATABASE IF EXISTS ${name};`); }),
       cancelIdpProvision: fakeIdp.cancelProvision, disableIdpUser: disableIdpUser ?? fakeIdp.disableUser.bind(fakeIdp),
+      now: () => new Date(Date.now() + clockOffset),
       workspaceDb: workspaceDbOverride ?? openWsDb,
       log: () => {},
     }),
@@ -171,6 +178,25 @@ const provisionArgs = (name: string) => ({ email: `kit+${name}@example.com`, dis
 const subjectRow = async (subject: string) => (await q(`SELECT origin, expires_at FROM test_subject WHERE subject = $subject;`, { subject }))[0];
 const databases = async () => Object.keys(((await q(`INFO FOR NS;`))[0]?.databases ?? {}) as Record<string, unknown>);
 const codeOf = (promise: Promise<unknown>) => promise.then(() => null, (error: { code?: string }) => error.code ?? String(error));
+
+async function interruptedWithIdpUser(name: string, actor = AGENT) {
+  const { email, workspaceSlug } = provisionArgs(name);
+  const token = crypto.randomUUID();
+  const { user } = await fakeIdp.ensureUser({ email, displayName: name, cancellationToken: token });
+  const key = `test-kit:${stableSha256(email).slice(0, 32)}`;
+  const recordId = `ops_invitation:${stableSha256(key).slice(0, 40)}`;
+  const execution = { id: crypto.randomUUID(), deadline: new Date(Date.now() + 60_000) };
+  const store = new SurrealInviteAuditStore(async () => queryClient() as never);
+  await store.claim({
+    execution, recordId, idempotencyKey: key, operatorSubject: actor.subject, authorizedCapability: "subscription.manage",
+    email, displayName: name, workspaceSlug, workspaceName: name, planKey: "trial", reason: "fixture",
+    requestDigest: stableSha256(name), testKitCancellationToken: token,
+  });
+  await store.saveActivationUrl(recordId, null, user.id, execution);
+  const id = new StringRecordId(recordId);
+  await q(`UPDATE $id SET processing_since = time::now() - 16m, execution_until = time::now() - 1s;`, { id });
+  return { id, email, token, user, workspaceSlug };
+}
 
 describe("test kit on real fork SurrealDB with the real invite service", () => {
   beforeAll(async () => {
@@ -329,6 +355,184 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     });
     expect(await fakeIdp.findUserByEmail(email)).toBeNull();
     expect(await kit().status(AGENT, { email })).toMatchObject({ status: "failed", activationUrl: null });
+  });
+
+  localTest("重启快照已有 IdP ID、尚无工作区：503 后持久退避，轮询和新 reaper 不会绕过", async () => {
+    const { id, email, token, user, workspaceSlug } = await interruptedWithIdpUser("cancel-after-restart");
+    const unexpected = await fakeIdp.ensureUser({ email: "kit+unrelated-cancel@example.com", displayName: "Unrelated" });
+    const disabled: string[] = [];
+    const disableIdpUser = async (subject: string) => { disabled.push(subject); await fakeIdp.disableUser(subject); };
+    const deps = {
+      systemDb: queryClient(),
+      dropDatabase: async () => { throw new Error("no workspace to remove"); },
+      cancelIdpProvision: fakeIdp.cancelProvision,
+      disableIdpUser,
+    };
+    const purge = { subject: user.id, confirm: `purge ${user.id}` };
+    expect(await codeOf(kit().purge(AGENT, purge))).toBe("cleanup_pending");
+    let failedRequests = 0;
+    await runFailedTestKitInvitationReaper({
+      ...deps,
+      cancelIdpProvision: async () => { failedRequests++; throw new IdpAdminError("idp-admin-cancellation-failed", "fixture", 503); },
+    });
+    expect(failedRequests).toBe(1);
+    expect((await q(`SELECT status, test_kit_cancel_attempt_count, test_kit_cancel_error, test_kit_cancel_next_attempt_at FROM $id;`, { id }))[0])
+      .toMatchObject({ status: "failed", test_kit_cancel_attempt_count: 1, test_kit_cancel_error: "cancel-http-503", test_kit_cancel_next_attempt_at: expect.any(String) });
+    expect(await fakeIdp.findUserByEmail(email)).toMatchObject({ status: "provisioned" });
+    clockOffset = 60_000;
+    await runFailedTestKitInvitationReaper({ ...deps, now: () => new Date(Date.now() + clockOffset) });
+    expect(await kit().status(AGENT, { email })).toMatchObject({ status: "processing" });
+    expect(cancellationAttempts.get(token)).toBeUndefined();
+    clockOffset = 3 * 60_000;
+    const restartedKit = kit(inviteService(), async () => queryClient(), disableIdpUser);
+    await Promise.all([
+      runFailedTestKitInvitationReaper({ ...deps, now: () => new Date(Date.now() + clockOffset) }),
+      restartedKit.status(AGENT, { email }),
+    ]);
+    expect(cancellationAttempts.get(token)).toBe(1);
+    expect(await restartedKit.status(AGENT, { email })).toMatchObject({ status: "failed" });
+    expect(await restartedKit.purge(AGENT, purge)).toMatchObject({ alreadyPurged: true });
+    expect(await fakeIdp.findUserByEmail(email)).toBeNull();
+    expect(await fakeIdp.findUserByEmail(unexpected.user.email)).toEqual(unexpected.user);
+    expect(await subjectRow(user.id)).toBeUndefined();
+    expect(await subjectRow(A)).toBeDefined();
+    expect(await q(`SELECT id FROM workspace WHERE slug = $workspaceSlug;`, { workspaceSlug })).toEqual([]);
+    expect(disabled).toEqual([]);
+  });
+
+  localTest("撤销活跃用户的 409 终止自动重试，显式报告且不释放未确认的名额", async () => {
+    const { id, email, token, user } = await interruptedWithIdpUser("cancel-active", OTHER_AGENT);
+    fakeIdp.setUserStatus(email, "active");
+    const deps = {
+      systemDb: queryClient(),
+      dropDatabase: async () => { throw new Error("no workspace to remove"); },
+      cancelIdpProvision: fakeIdp.cancelProvision,
+    };
+    await runFailedTestKitInvitationReaper(deps);
+    const svc = kit();
+    expect(await svc.status(OTHER_AGENT, { email })).toMatchObject({ status: "cleanup_failed", cleanupError: "cancel-http-409" });
+    expect(await codeOf(svc.purge(OTHER_AGENT, { subject: user.id, confirm: `purge ${user.id}` }))).toBe("cleanup_failed");
+    expect((await svc.list(OTHER_AGENT)).inFlight).toContainEqual(expect.objectContaining({ email, status: "cleanup_failed" }));
+    await runFailedTestKitInvitationReaper({ ...deps, now: () => new Date(Date.now() + DAY) });
+    expect(cancellationAttempts.get(token)).toBe(1);
+    expect(await fakeIdp.findUserByEmail(email)).toMatchObject({ status: "active" });
+    expect((await q(`SELECT test_kit_cancel_state, test_kit_purged_at FROM $id;`, { id }))[0]?.test_kit_cancel_state).toBe("failed");
+  });
+
+  localTest("持续返回 429 的撤销最多尝试六次", async () => {
+    const { id, email, token } = await interruptedWithIdpUser("cancel-attempt-limit", OTHER_AGENT);
+    let requests = 0;
+    const deps = {
+      systemDb: queryClient(),
+      dropDatabase: async () => { throw new Error("no workspace to remove"); },
+      cancelIdpProvision: async (proof: string) => {
+        if (proof !== token) return fakeIdp.cancelProvision(proof);
+        requests++;
+        throw new IdpAdminError("idp-admin-cancellation-failed", "fixture", 429);
+      },
+      now: () => new Date(Date.now() + clockOffset),
+    };
+    for (let sweep = 0; sweep < 7; sweep++) {
+      clockOffset = sweep * 16 * 60_000;
+      await runFailedTestKitInvitationReaper(deps);
+    }
+    expect(requests).toBe(6);
+    expect((await q(`SELECT test_kit_cancel_attempt_count, test_kit_cancel_state, test_kit_cancel_error FROM $id;`, { id }))[0])
+      .toMatchObject({ test_kit_cancel_attempt_count: 6, test_kit_cancel_state: "failed", test_kit_cancel_error: "cancel-http-429" });
+    expect(await kit().status(OTHER_AGENT, { email })).toMatchObject({ status: "cleanup_failed" });
+    expect(await fakeIdp.findUserByEmail(email)).toMatchObject({ status: "provisioned" });
+  });
+
+  localTest("历史失败已禁用主体经 409 和精确身份核对后清理，不声称撤销成功", async () => {
+    const { id, email, token, user } = await interruptedWithIdpUser("cancel-disabled");
+    fakeIdp.setUserStatus(email, "disabled");
+    await runFailedTestKitInvitationReaper({
+      systemDb: queryClient(),
+      dropDatabase: async () => { throw new Error("no workspace to remove"); },
+      cancelIdpProvision: async (proof, expected) => {
+        try {
+          await fakeIdp.cancelProvision(proof);
+        } catch (error) {
+          const target = expected && await fakeIdp.findUserByEmail(expected.email);
+          if (error instanceof IdpAdminError && error.status === 409 && target && target.id === expected?.id && target.status === "disabled") return "disabled";
+          throw error;
+        }
+      },
+    });
+    const svc = kit();
+    expect(await svc.status(AGENT, { email })).toMatchObject({ status: "failed", cleanupStatus: "idp_disabled" });
+    expect(await svc.purge(AGENT, { subject: user.id, confirm: `purge ${user.id}` })).toMatchObject({ alreadyPurged: true, idpDisabled: true });
+    expect((await svc.list(AGENT)).inFlight.map((row) => row.email)).not.toContain(email);
+    expect((await q(`SELECT test_kit_cancel_state, test_kit_cancel_error FROM $id;`, { id }))[0])
+      .toMatchObject({ test_kit_cancel_state: "disabled", test_kit_cancel_error: "cancel-http-409" });
+    expect(cancellationAttempts.get(token)).toBe(1);
+    expect(await fakeIdp.findUserByEmail(email)).toMatchObject({ status: "disabled" });
+  });
+
+  localTest("409 后身份核对遇 503、429 持久退避，恢复后确认已禁用并清理", async () => {
+    const { email, token, user } = await interruptedWithIdpUser("cancel-disabled-retry");
+    fakeIdp.setUserStatus(email, "disabled");
+    const verificationStatuses = [503, 429];
+    const client = new HttpIdpAdminClient({
+      baseUrl: "https://auth.example", provisionToken: "fixture", tenantSlug: "ck",
+    }, async (url, init) => {
+      const path = new URL(url).pathname;
+      if (path === "/admin/tenants") return Response.json({ tenants: [{ id: "t-1", slug: "ck" }] });
+      if (path === "/admin/tenants/t-1/users/cancel-provision" && init?.method === "POST") {
+        const { cancellation_token: proof } = JSON.parse(String(init.body));
+        try {
+          await fakeIdp.cancelProvision(proof);
+          return new Response(null, { status: 204 });
+        } catch (error) {
+          if (!(error instanceof IdpAdminError) || error.status !== 409) throw error;
+          return Response.json({ error: "invalid_state" }, { status: 409 });
+        }
+      }
+      if (path === "/admin/tenants/t-1/users" && init?.method === undefined) {
+        const status = verificationStatuses.shift();
+        if (status) return Response.json({}, { status });
+        return Response.json({ users: [await fakeIdp.findUserByEmail(email)] });
+      }
+      throw new Error(`Unexpected IdP request: ${path}`);
+    });
+    const deps = {
+      systemDb: queryClient(),
+      dropDatabase: async () => { throw new Error("no workspace to remove"); },
+      cancelIdpProvision: client.cancelProvision.bind(client),
+      now: () => new Date(Date.now() + clockOffset),
+    };
+    const svc = kit();
+    for (const [minute, attempts, status] of [[0, 1, "processing"], [1, 1, "processing"], [3, 2, "processing"], [6, 2, "processing"], [8, 3, "failed"]] as const) {
+      clockOffset = minute * 60_000;
+      await runFailedTestKitInvitationReaper(deps);
+      expect(cancellationAttempts.get(token)).toBe(attempts);
+      expect(await svc.status(AGENT, { email })).toMatchObject({
+        status, ...(status === "failed" ? { cleanupStatus: "idp_disabled" } : {}),
+      });
+      expect(cancellationAttempts.get(token)).toBe(attempts);
+    }
+    expect(await svc.purge(AGENT, { subject: user.id, confirm: `purge ${user.id}` })).toMatchObject({ alreadyPurged: true, idpDisabled: true });
+    expect((await svc.list(AGENT)).inFlight.map((row) => row.email)).not.toContain(email);
+    expect(await fakeIdp.findUserByEmail(email)).toMatchObject({ status: "disabled" });
+  });
+
+  localTest("失败开通清理异常只记录错误类，不记录错误内容", async () => {
+    const { email } = await interruptedWithIdpUser("cleanup-error-class");
+    const key = `test-kit:${stableSha256(email).slice(0, 32)}`;
+    const logs: { event: string; fields: Record<string, unknown> }[] = [];
+    await runFailedTestKitInvitationReaper({
+      systemDb: {
+        async query(sql, params) {
+          if (params?.key === key) throw new TypeError("fixture details must not be logged");
+          return queryClient().query(sql, params);
+        },
+      },
+      dropDatabase: async () => { throw new Error("no workspace to remove"); },
+      cancelIdpProvision: fakeIdp.cancelProvision,
+      log: (event, fields) => logs.push({ event, fields }),
+    });
+    expect(logs.filter(({ event }) => event === "test_kit.cleanup_failed"))
+      .toEqual([{ event: "test_kit.cleanup_failed", fields: { errorClass: "TypeError" } }]);
   });
 
   localTest("旧 managed 邀请保留产物；仅经归属核验隔离后可用同一键重投", async () => {
@@ -589,7 +793,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     await runFailedTestKitInvitationReaper({ ...deps, cancelIdpProvision: async () => { throw new Error("IdP unavailable"); } });
     expect(await fakeIdp.findUserByEmail("kit+late-fail@example.com")).not.toBeNull();
     expect((await svc.list(AGENT)).inFlight).toContainEqual(expect.objectContaining({ email: "kit+late-fail@example.com" }));
-    await runFailedTestKitInvitationReaper(deps);
+    await runFailedTestKitInvitationReaper({ ...deps, now: () => new Date(Date.now() + 3 * 60_000) });
     expect(await databases()).not.toContain("ws_kit_late_fail");
     expect(await databases()).toContain("ws_signal_test_a");
     expect(await subjectRow("sub-late-fail")).toBeUndefined();
