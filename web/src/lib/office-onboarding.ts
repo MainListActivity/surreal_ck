@@ -336,8 +336,12 @@ export async function createAssignedTask(
 ): Promise<string> {
   const brief = input.brief ?? {};
   const id = onboardingTaskId(input.assigneeId, input.goal, brief);
-  const [rows] = await conn.query<IdRow[]>(
-    `INSERT INTO office_task [{
+  // parent 是 option<record>：无父任务时必须写 NONE 而不是 NULL。
+  // JS null 经 SDK 序列化为 SurrealQL NULL（与 NONE 不同值），会被
+  // option<record<office_task>> 的 coercion 拒绝；省略键的语义在不同
+  // 执行路径下不稳定，因此无父任务时显式写 NONE 字面量。
+  const objectBody = input.parentId
+    ? `{
        id: $id,
        goal: $goal,
        assigner: fn::current_user(),
@@ -345,16 +349,28 @@ export async function createAssignedTask(
        brief: $brief,
        depth: $depth,
        parent: $parent
-     }] ON DUPLICATE KEY UPDATE updated_at = time::now()
+     }`
+    : `{
+       id: $id,
+       goal: $goal,
+       assigner: fn::current_user(),
+       assignee: $assignee,
+       brief: $brief,
+       depth: $depth,
+       parent: NONE
+     }`;
+  const bindings: Record<string, unknown> = {
+    id: toRecordId(id),
+    goal: input.goal,
+    assignee: toRecordId(input.assigneeId),
+    brief,
+    depth: input.parentId ? 1 : 0,
+  };
+  if (input.parentId) bindings.parent = toRecordId(input.parentId);
+  const [rows] = await conn.query<IdRow[]>(
+    `INSERT INTO office_task [${objectBody}] ON DUPLICATE KEY UPDATE updated_at = time::now()
      RETURN id;`,
-    {
-      id: toRecordId(id),
-      goal: input.goal,
-      assignee: toRecordId(input.assigneeId),
-      brief,
-      depth: input.parentId ? 1 : 0,
-      parent: input.parentId ? toRecordId(input.parentId) : null,
-    },
+    bindings,
   );
   const created = Array.isArray(rows) ? rows[0] : rows;
   return recordIdString(created?.id) ?? id;
