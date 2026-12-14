@@ -234,3 +234,36 @@ test("隐藏时的显式刷新等到前台，销毁时丢弃在途刷新后的�
   expect(refresh).toHaveBeenCalledTimes(1);
   expect(window.timers.size).toBe(0);
 });
+
+test("长订阅离线即中止，恢复时只补订一次，销毁后不再恢复", async () => {
+  const document = new FakeDocument();
+  const window = new FakeWindow();
+  const signals: AbortSignal[] = [];
+  const poller = createAdaptivePoller({
+    pauseOffline: true,
+    getIntervalMs: () => 1_000,
+    refresh: (signal) => new Promise<void>((resolve) => {
+      signals.push(signal);
+      signal.addEventListener("abort", () => resolve(), { once: true });
+    }),
+  }, { document, window });
+  poller.restart();
+  await window.advance(1_000);
+  window.dispatchEvent(new Event("offline"));
+  expect(signals[0]?.aborted).toBe(true);
+  await Promise.resolve();
+  await window.advance(30_000);
+  expect(signals).toHaveLength(1);
+  window.online();
+  await window.advance(0);
+  expect(signals).toHaveLength(2);
+  window.dispatchEvent(new Event("offline"));
+  window.online();
+  await Promise.resolve();
+  await window.advance(0);
+  expect(signals).toHaveLength(3);
+  poller.destroy();
+  window.online();
+  await window.advance(30_000);
+  expect(signals).toHaveLength(3);
+});

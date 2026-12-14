@@ -160,6 +160,7 @@
     lastTranscriptFrameAt = Date.now();
     let streamed = true;
     transcriptPoller = createAdaptivePoller({
+      pauseOffline: true,
       getIntervalMs: () => status !== "connected" ? null : streamed || transcribing ? 1_000 : 15_000,
       refresh: async (signal) => {
         streamed = await meetingSfuApi.watchTranscript(id, transcriptSeq, signal, (state) => {
