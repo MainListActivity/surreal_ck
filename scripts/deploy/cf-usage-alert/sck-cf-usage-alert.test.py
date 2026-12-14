@@ -142,10 +142,11 @@ class ThresholdTest(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(len(ops.sent), 1)
             alert = ops.sent[0]
-            self.assertEqual(alert["severity"], "warn")
-            self.assertIn("workers:warn:2026-12-13", alert["key"])
-            self.assertIn("surreal-ck-hono-edge", alert["detail"])
-            self.assertIn("最近一小时", alert["detail"])
+            self.assertEqual(alert["severity"], "warning")
+            self.assertIn("workers:warning:2026-12-13", alert["key"])
+            # 定位信息进 title：首要脚本与一小时增量可直观读出
+            self.assertIn("surreal-ck-hono-edge", alert["title"])
+            self.assertIn("1h+", alert["title"])
 
     def test_critical_at_85_percent(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -155,17 +156,25 @@ class ThresholdTest(unittest.TestCase):
             self.assertEqual(ops.sent[0]["severity"], "critical")
             self.assertIn("workers:critical:2026-12-13", ops.sent[0]["key"])
 
-    def test_top5_and_hour_increment_in_detail(self):
+    def test_top5_in_title_and_detail_whitelist_shape(self):
+        """title 携带前 5 名脚本紧凑表；detail 只含白名单键（count/threshold/environment）。"""
         with tempfile.TemporaryDirectory() as tmp:
             ops = FakeOpsModule()
             counts = {f"worker-{i}": 10000 + i for i in range(7)}
             opener = graphql_response(counts)
             run_main(tmp, opener, ops)
-            detail = ops.sent[0]["detail"]
-            self.assertIn("worker-6", detail)
-            self.assertIn("worker-2", detail)
-            self.assertNotIn("worker-1: 今日", detail)  # 只取前 5
-            self.assertIn("全账号最近一小时增量", detail)
+            alert = ops.sent[0]
+            title = alert["title"]
+            self.assertIn("worker-6", title)
+            self.assertIn("worker-2", title)
+            self.assertNotIn("worker-1 ", title)  # 只取前 5
+            self.assertLessEqual(len(title), 200)
+            detail = alert["detail"]
+            self.assertEqual(set(detail.keys()), {"count", "threshold", "environment"})
+            self.assertEqual(detail["count"], sum(counts.values()))
+            self.assertEqual(detail["threshold"], 100000)
+            self.assertEqual(detail["environment"], "production")
+            self.assertIsInstance(detail["count"], int)
 
     def test_warn_threshold_overridable_for_drill(self):
         """生产演练：阈值调到 1% 时很低用量也触发 warn。"""
@@ -174,7 +183,7 @@ class ThresholdTest(unittest.TestCase):
             opener = graphql_response({"edge": 2000})
             run_main(tmp, opener, ops, extra_env="CF_USAGE_WARN_PCT=1\n")
             self.assertEqual(len(ops.sent), 1)
-            self.assertEqual(ops.sent[0]["severity"], "warn")
+            self.assertEqual(ops.sent[0]["severity"], "warning")
 
 
 class DedupeTest(unittest.TestCase):
@@ -193,7 +202,7 @@ class DedupeTest(unittest.TestCase):
             run_main(tmp, graphql_response({"edge": 70000}), ops)
             run_main(tmp, graphql_response({"edge": 90000}), ops)
             severities = [a["severity"] for a in ops.sent]
-            self.assertEqual(severities, ["warn", "critical"])
+            self.assertEqual(severities, ["warning", "critical"])
 
     def test_failed_company_send_not_marked(self):
         """投递失败不写凭据，下一轮会重试。"""
@@ -242,7 +251,7 @@ class FailureTest(unittest.TestCase):
             rc = run_main(tmp, opener, ops)
             self.assertEqual(rc, 0)
             keys = [a["key"] for a in ops.sent]
-            self.assertTrue(any("workers:warn" in k for k in keys))
+            self.assertTrue(any("workers:warning" in k for k in keys))
             self.assertFalse(any("kv-writes" in k for k in keys))
 
     def test_kv_writes_threshold_alerts(self):
@@ -253,6 +262,46 @@ class FailureTest(unittest.TestCase):
             kv_alerts = [a for a in ops.sent if "kv-writes" in a["key"]]
             self.assertEqual(len(kv_alerts), 1)
             self.assertEqual(kv_alerts[0]["severity"], "critical")  # 900/1000 = 90%
+
+
+class CompanySchemaConformanceTest(unittest.TestCase):
+    """company/main ops_alert schema 对齐：source/severity/detail 白名单。"""
+
+    def test_source_is_surreal_ck_host(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ops = FakeOpsModule()
+            run_main(tmp, graphql_response({"edge": 70000}), ops)
+            self.assertEqual(ops.sent[0]["source"], "surreal-ck-host")
+
+    def test_severity_enum_only_warning_critical(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ops = FakeOpsModule()
+            run_main(tmp, graphql_response({"edge": 70000}), ops)
+            run_main(tmp, graphql_response({"edge": 90000}), ops)
+            for alert in ops.sent:
+                self.assertIn(alert["severity"], ("critical", "warning", "info"))
+
+    def test_delivery_failure_exits_nonzero(self):
+        """投递失败 unit 必须非 0 退出，timer 显示失败。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            ops = FakeOpsModule(fail_send=True)
+            rc = run_main(tmp, graphql_response({"edge": 70000}), ops)
+            self.assertNotEqual(rc, 0)
+
+    def test_delivery_success_exits_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ops = FakeOpsModule()
+            rc = run_main(tmp, graphql_response({"edge": 70000}), ops)
+            self.assertEqual(rc, 0)
+
+    def test_monitor_failure_alert_detail_whitelist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ops = FakeOpsModule()
+            run_main(tmp, failing_opener(), ops)
+            detail = ops.sent[0]["detail"]
+            self.assertIsInstance(detail, dict)
+            for key in detail:
+                self.assertIn(key, ("environment", "kind", "count", "threshold"))
 
 
 class ConfigTest(unittest.TestCase):
