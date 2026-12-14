@@ -513,7 +513,7 @@ export class SurrealProductEntitlementStore implements ProductEntitlementStore {
     }
   }
 
-  async pointWorkspace(workspaceId: string, snapshotId: string): Promise<void> {
+  async pointWorkspace(workspaceId: string, snapshotId: string, audit?: { correlationId: string; reason: string }): Promise<void> {
     // 指针必须跟随当前绑定产品，而不是单调最大的快照 revision：
     // digest 命中旧快照的恢复指派（降级→恢复、grant 到期回退）需要回指到
     // 当前绑定产品的既有快照。单调保护只拦「目标产品不是当前绑定产品」的旧快照。
@@ -530,15 +530,23 @@ export class SurrealProductEntitlementStore implements ProductEntitlementStore {
         AND ($item.effective_until = NONE OR $item.effective_until > time::now())
         AND ($item.subscription_status = "active" OR $item.subscription_status = "trialing")
         THEN $item.product_plan_revision ELSE NONE END;
-      IF $next.revision != NONE
+      IF $current != NONE AND $next.revision != NONE AND $linked != $snapshot
          AND ($linked = NONE
            OR $linked.revision < $next.revision
            OR ($bound != NONE AND $next.product_plan_revision = $bound)) {
         UPDATE $workspace SET current_product_entitlement = $snapshot;
+        IF $audit != NONE {
+          INSERT INTO product_entitlement_audit {
+            actor_subject: "system:product-entitlement", action: "repair", workspace: $workspace,
+            reason: $audit.reason, idempotency_key: $audit.correlationId + ":" + <string>rand::uuid(),
+            request_digest: crypto::sha256(<string>$workspace + ":" + <string>$snapshot + ":" + $audit.correlationId),
+            entitlement: $snapshot, product_plan_revision: $next.product_plan_revision
+          };
+        };
       };
       ${this.callerOwnsTransaction ? "" : "COMMIT TRANSACTION;"}
     `, {
-      workspace: new StringRecordId(workspaceId), snapshot: new StringRecordId(snapshotId),
+      workspace: new StringRecordId(workspaceId), snapshot: new StringRecordId(snapshotId), audit,
     });
   }
 

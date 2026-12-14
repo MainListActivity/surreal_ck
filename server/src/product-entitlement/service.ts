@@ -99,7 +99,7 @@ export interface ProductEntitlementStore {
   /** 全部快照的最大序位（不分产品）：指针回指旧快照后，新快照序位必须从它继续。 */
   maxSnapshotRevision(workspaceId: string): Promise<number | null>;
   insertSnapshot(row: SnapshotRecord): Promise<"ok" | "conflict">;
-  pointWorkspace(workspaceId: string, snapshotId: string): Promise<void>;
+  pointWorkspace(workspaceId: string, snapshotId: string, audit?: { correlationId: string; reason: string }): Promise<void>;
   auditByKey(actor: string, idempotencyKey: string): Promise<AuditRecord | null>;
   insertAudit(row: AuditRecord & { actor: string; idempotencyKey: string; reason: string; workspaceId: string | null }): Promise<"ok" | "conflict">;
   attachAuditEntitlement(actor: string, idempotencyKey: string, entitlementId: string): Promise<"ok" | "conflict">;
@@ -281,7 +281,10 @@ export class ProductEntitlementService {
     if (current && current.digest === draft.digest) {
       return { changed: false, planCycle };
     }
-    await this.materialize(workspace, `lifecycle:${ctx.correlationId}`);
+    const correlationId = `lifecycle:${ctx.correlationId}`;
+    await this.materialize(workspace, correlationId, undefined, true, {
+      correlationId, reason: ctx.reason ?? "订阅生命周期权益重算",
+    });
     return { changed: true, planCycle };
   }
 
@@ -406,13 +409,14 @@ export class ProductEntitlementService {
     causationId: string,
     revisionOverride?: ProductRevisionBody,
     point = true,
+    audit?: { correlationId: string; reason: string },
   ): Promise<{ view: ProductEntitlementView; snapshot: SnapshotRecord }> {
     const draft = await this.draftFor(workspace, revisionOverride);
     const resource = await this.store.resourceStatus(workspace.id);
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const same = await this.store.snapshotByDigest(workspace.id, draft.digest);
       if (same) {
-        if (point) await this.store.pointWorkspace(workspace.id, same.id);
+        if (point) await this.store.pointWorkspace(workspace.id, same.id, audit);
         return { snapshot: same, view: toView(workspace.slug, same.revision, same, resource) };
       }
       const [current, newest] = await Promise.all([
@@ -430,7 +434,7 @@ export class ProductEntitlementService {
       if (inserted === "ok") {
         const saved = await this.store.snapshotByDigest(workspace.id, draft.digest);
         if (!saved) throw new ProductEntitlementError("conflict", "权益快照没有写上");
-        if (point) await this.store.pointWorkspace(workspace.id, saved.id);
+        if (point) await this.store.pointWorkspace(workspace.id, saved.id, audit);
         return { snapshot: saved, view: toView(workspace.slug, saved.revision, saved, resource) };
       }
     }
