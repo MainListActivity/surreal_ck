@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { Surreal } from "surrealdb";
+import { StringRecordId, Surreal } from "surrealdb";
 import { SignJWT, generateKeyPair, exportJWK } from "jose";
 import { loadPlatformContentScripts } from "@surreal-ck/shared/platform-content-schema";
 import { CONTENT_SEARCH_QUERY } from "@surreal-ck/shared";
@@ -10,6 +10,7 @@ import { SurrealProductEntitlementStore } from "../product-entitlement/store";
 import { writeContentReaderProjection } from "./reader-projection";
 import { createContentSearchExchangeHandler } from "./search-exchange";
 import { createContentReaderExchangeHandler } from "./reader-handler";
+import { teardownWorkspace } from "../test-subjects/reaper";
 
 test("content reader development DB permissions", async () => {
   const port = 19000 + Math.floor(Math.random() * 10000);
@@ -183,6 +184,75 @@ test("content reader development DB permissions", async () => {
       expect(await exchange(searchCaller, {})).toEqual({ status: "empty" });
       expect(await reader.query("SELECT body_text FROM content_version:v;")).toEqual([[]]);
       expect(await reader.query(CONTENT_SEARCH_QUERY, filters)).toEqual([[]]);
+
+      await system.query(`
+        DEFINE DATABASE ws_lifecycle;
+        INSERT INTO user_workspace_index { subject: "human", workspace: workspace:entitlement,
+          db_name: "ws_lifecycle", role: "admin" };
+        CREATE workspace_product_entitlement:renewed SET workspace = workspace:entitlement, revision = 4,
+          digest = "sha256:renewed", resolver_version = "test", summary = "Renewed",
+          base_source_kind = "none", content_collections = [{ collection_key: "core", display_name: "Core" }],
+          content_actions = ["search", "read"], content_sources = [], ai_actions = [], features = [], correlation_id = "fixture";
+        UPDATE workspace:entitlement SET current_product_entitlement = workspace_product_entitlement:renewed, db_name = "ws_lifecycle",
+          test_origin = "fixture", test_expires_at = time::now();
+      `);
+      const workspace = new Surreal();
+      try {
+        await workspace.connect(url);
+        await workspace.signin({ username: "test", password });
+        await workspace.use({ namespace: "test", database: "ws_lifecycle" });
+        await workspace.query('CREATE user:human SET kind = "human", subject = "human";');
+        const attachedExchange = (onIssue: () => Promise<unknown>) => createContentSearchExchangeHandler({
+          rootSession: async (database) => database === "_system" ? system : workspace,
+          contentSession: async () => sync,
+          entitlementStore: store,
+          rolloutGates: async () => "enabled",
+          idp: { async exchangeContentReaderScope() {
+            await onIssue();
+            return { accessToken: "fixture", expiresIn: 10 };
+          } },
+        });
+        const caller = { ...searchCaller, raw: { db: "ws_lifecycle", exp: Math.floor(Date.now() / 1000) + 600 } };
+        const queryStatuses = async () => [
+          await root.query('SELECT VALUE status FROM content_authorization_projection WHERE workspace_id = "ws_lifecycle";'),
+          await root.query('SELECT VALUE status FROM content_read_gate WHERE workspace_id = "ws_lifecycle";'),
+        ];
+        const movePointer = (snapshot: string) => store.pointWorkspace("workspace:entitlement", snapshot);
+        await system.query(`
+          CREATE workspace_product_entitlement:revoked SET workspace = workspace:entitlement, revision = 5,
+            digest = "sha256:revoked", resolver_version = "test", summary = "Revoked", base_source_kind = "none",
+            content_collections = [], content_actions = [], content_sources = [], ai_actions = [], features = [],
+            correlation_id = "fixture";
+        `);
+        expect(await attachedExchange(async () => {})(caller, {})).toMatchObject({ status: "ready" });
+        expect(await queryStatuses()).toEqual([[["active"]], [["active"]]]);
+        await expect(attachedExchange(() => movePointer("workspace_product_entitlement:revoked"))(caller, {}))
+          .rejects.toMatchObject({ status: 503 });
+        expect(await queryStatuses()).toEqual([[["closed"]], [["closed"]]]);
+        await system.query("UPDATE workspace:entitlement SET current_product_entitlement = workspace_product_entitlement:renewed;");
+        expect(await attachedExchange(async () => {})(caller, {})).toMatchObject({ status: "ready" });
+        expect(await queryStatuses()).toEqual([[["active"]], [["active"]]]);
+
+        const drop = () => teardownWorkspace({
+          systemDb: system,
+          dropDatabase: async () => {
+            expect(await queryStatuses()).toEqual([[["closed"]], [["closed"]]]);
+            expect(await store.contentSnapshot("workspace:entitlement")).toBeNull();
+            await system.query("REMOVE DATABASE ws_lifecycle;");
+          },
+        }, new StringRecordId("workspace:entitlement"), "ws_lifecycle", "content");
+        await expect(attachedExchange(drop)(caller, {})).rejects.toMatchObject({ status: 503 });
+        expect(await queryStatuses()).toEqual([[["closed"]], [["closed"]]]);
+        expect(await system.query("SELECT id FROM workspace:entitlement;")).toEqual([[]]);
+        await system.query(`
+          INSERT INTO user_workspace_index { subject: "human", workspace: workspace:entitlement,
+            db_name: "ws_lifecycle", role: "admin" };
+        `);
+        expect(await attachedExchange(async () => { throw new Error("unexpected IdP exchange"); })(caller, {}))
+          .toEqual({ ok: false, error: "workspace_inactive" });
+        expect(await queryStatuses()).toEqual([[["closed"]], [["closed"]]]);
+        expect(await root.query('SELECT VALUE status FROM content_read_gate:g2;')).toEqual([["active"]]);
+      } finally { await workspace.close(); }
     } finally { await sync.close(); await system.close(); }
     expect(await reader.query("SELECT title FROM content_version:v;")).toEqual([[]]);
     expect(await root.query("SELECT status FROM content_authorization_projection:p;")).toEqual([[{ status: "closed" }]]);
