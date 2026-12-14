@@ -12,6 +12,7 @@ export type SystemSchemaClient = {
 export type EnsureSystemSchemaOptions = {
   migrationsDir?: string;
   namespace?: string;
+  readinessOnly?: boolean;
 };
 
 export type EnsureSystemSchemaResult = {
@@ -73,11 +74,14 @@ export async function ensureSystemSchema(
     }
   }
 
-  await db.query(`DEFINE DATABASE IF NOT EXISTS ${SYSTEM_DATABASE};`);
+  if (!options.readinessOnly) await db.query(`DEFINE DATABASE IF NOT EXISTS ${SYSTEM_DATABASE};`);
   await db.use({ namespace, database: SYSTEM_DATABASE });
 
   const fromVersion = await readCurrentVersion(db);
   const pendingMigrations = migrations.filter((migration) => migration.version > fromVersion);
+  if (options.readinessOnly && pendingMigrations.length) {
+    throw new Error(`System schema is not ready (version ${fromVersion})`);
+  }
   const appliedVersions: number[] = [];
 
   for (const migration of pendingMigrations) {

@@ -140,6 +140,7 @@ describe("_system native quota control-plane schema", () => {
       79,
       80,
       81,
+      82,
     ];
     expect(versions).toEqual(expected);
   });

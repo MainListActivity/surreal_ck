@@ -11,6 +11,7 @@ import { closeStreamsForRestart } from "./stream-restart";
 import { flushSharedHttpLog } from "./middleware/logger";
 import { closeHealthProbe, initHealthProbe } from "./db/health-probe";
 import { ensureSystemSchema } from "./db/system-schema";
+import { withStartupMigrationLease } from "./db/startup-migration-lease";
 import { ensurePlatformContentSchema } from "./content/schema";
 import { assertLegacyContentMigrated } from "./content/migrate-legacy";
 import { reconcileCitationResolutions } from "./content/citation-resolution";
@@ -58,6 +59,7 @@ type AppLike = {
   /** Bun WS handler 由 createApp 挂载，供 Bun.serve 升级应用的 WebSocket 路由。 */
   websocket?: ReturnType<typeof createApp>["websocket"];
   startTrialJobWorker?: ReturnType<typeof createApp>["startTrialJobWorker"];
+  startInvitationRecovery?: ReturnType<typeof createApp>["startInvitationRecovery"];
 };
 
 type ServerHandle = {
@@ -373,16 +375,38 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
     });
   }
   try {
-    await bootStep("system-schema", ensureSchema);
-    await bootStep("content-schema", ensureContentSchema);
-    await bootStep("content-migrated", assertContentMigrated);
-    await bootStep("content-publisher", initPublisher);
-    await bootStep("content-reader", defineReader);
-    await bootStep("content-projection", initProjection);
-    await bootStep("seed-admins", seedAdmins);
-    await bootStep("seed-operators", seedOperators);
-    await bootStep("seed-plans", seedPlans);
-    await bootStep("workspace-migrations", migrateWorkspaces);
+    const migrate = async () => {
+      await bootStep("system-schema", ensureSchema);
+      await bootStep("content-schema", ensureContentSchema);
+      await bootStep("content-migrated", assertContentMigrated);
+      await bootStep("content-publisher", initPublisher);
+      await bootStep("content-reader", defineReader);
+      await bootStep("content-projection", initProjection);
+      await bootStep("seed-admins", seedAdmins);
+      await bootStep("seed-operators", seedOperators);
+      await bootStep("seed-plans", seedPlans);
+      await bootStep("workspace-migrations", migrateWorkspaces);
+    };
+    if (envName === "test") {
+      await migrate();
+    } else {
+      await withRootDatabaseSessions(async (get) => withStartupMigrationLease(
+        await get("_system", env.SURREAL_NS),
+        migrate,
+        async () => {
+          await bootStep("system-schema", async () => ensureSystemSchema(
+            await get("_system", env.SURREAL_NS), { readinessOnly: true },
+          ));
+          await bootStep("content-schema", () => ensurePlatformContentSchema(undefined, { readinessOnly: true }));
+          await bootStep("content-migrated", assertContentMigrated);
+          await bootStep("workspace-migrations", () => migrateAllWorkspaces(undefined, { readinessOnly: true }));
+          await bootStep("content-publisher", deps.initContentPublisherSession
+            ?? (() => initContentPublisherSession({ readinessOnly: true })));
+          await bootStep("content-projection", deps.initContentProjectionSession
+            ?? (() => initContentProjectionSession({ readinessOnly: true })));
+        },
+      ));
+    }
   } catch (cause) {
     stopServerQuietly();
     throw cause;
@@ -422,6 +446,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   const handles = backgroundWorkers ? startBackgroundWorkers() : {};
   logMemoryProfile("background-workers-started", true);
   const trialJobWorker = backgroundWorkers && !selfHosted ? app.startTrialJobWorker?.() : undefined;
+  const testKitRecovery = backgroundWorkers && !selfHosted && envName !== "test" ? app.startInvitationRecovery?.() : undefined;
   const attachmentReconciliation = backgroundWorkers && envName !== "test" ? startAttachmentReconciliation() : undefined;
   const provisioningConvergence = backgroundWorkers ? startConvergence() : undefined;
   const invitationConvergence = backgroundWorkers ? startInviteConvergence() : undefined;
@@ -452,6 +477,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       const finishHttp = await drainServer(activeServer, Math.min(shutdownDrainMs, 10_000), stage);
       stage("workers");
       trialJobWorker?.stop();
+      testKitRecovery?.stop();
       attachmentReconciliation?.stop();
       provisioningConvergence?.stop();
       invitationConvergence?.stop();

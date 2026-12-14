@@ -67,6 +67,7 @@ function fixture() {
   let register = async (_table: string, _signal?: AbortSignal) => {};
 
   class FakeSocket extends EventTarget {
+    draining = false;
     status: SurrealConn["status"] = "disconnected";
     usedNamespace: string | null = null;
     usedDatabase: string | null = null;
@@ -77,6 +78,7 @@ function fixture() {
     private createConn(socket: FakeSocket): SurrealConn {
       return {
         get status() { return socket.status; },
+        async isDraining() { return socket.draining; },
         async connect(_url, options) {
           dials.push(clock.now);
           handshake.push("connect");
@@ -154,6 +156,36 @@ function fixture() {
     forceSessionDb(db: string | null) { sessionDbOverride = db; },
   };
 }
+
+test("drain authenticates and registers before retiring old socket, merging overlap", async () => {
+  const { client, clock, sockets, setRegister } = fixture();
+  const conn = await client.connectSurreal(config);
+  const received: Array<string | undefined> = [];
+  const paused = mock(() => {});
+  const initial = conn.liveTable("entries", (event) => received.push(event.eventId), { onPaused: paused });
+  await clock.advance(0);
+  await initial;
+  let finish!: () => void;
+  setRegister(async () => new Promise<void>((resolve) => { finish = resolve; }));
+  const old = sockets[0]!;
+  old.draining = true;
+  await clock.advance(2000);
+  const next = sockets[1]!;
+  expect(old.status).toBe("connected");
+  expect(next.sessionDb).toBe("workspace");
+  old.handlers.get("entries")!({ action: "UPDATE", eventId: "first", value: { seq: 1 } });
+  old.handlers.get("entries")!({ action: "UPDATE", eventId: "second", value: { seq: 1 } });
+  next.handlers.get("entries")!({ action: "UPDATE", eventId: "third", value: { seq: 1 } });
+  next.handlers.get("entries")!({ action: "UPDATE", eventId: "first", value: { seq: 1 } });
+  finish();
+  await settle();
+  next.handlers.get("entries")!({ action: "UPDATE", eventId: "second", value: { seq: 1 } });
+  expect(received).toEqual(["first", "second", "third"]);
+  expect(paused).not.toHaveBeenCalled();
+  expect(old.status).toBe("disconnected");
+  expect(next.status).toBe("connected");
+  await conn.close();
+});
 
 test("指数退避带有有界抖动，超过 60 秒时截断", () => {
   expect([0, 1, 2, 3, 4, 5, 6, 7].map((n) => reconnectDelay(n, () => 0.5)))
