@@ -60,6 +60,7 @@ export type ExerciseDisconnectResult =
 const DEFAULT_BACKOFF_MS = [1000, 2000, 5000, 10000, 15000] as const;
 const DEFAULT_CONNECT_TIMEOUT_MS = 3000;
 const DEFAULT_MIN_RECONNECT_INTERVAL_MS = 1000;
+const DRAIN_POLL_MS = 2000;
 /** worker 环路报错后的探针节流：真实查询一次根连接。 */
 const WORKER_ERROR_PROBE_THROTTLE_MS = 10_000;
 /** 退避 jitter 幅度（±20%），避免多实例同步重连。 */
@@ -169,6 +170,7 @@ export class RootConnectionManager {
   private state: RootConnectionState = "disconnected";
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private drainTimer: ReturnType<typeof setTimeout> | null = null;
   /** 单飞：同一时刻至多一个进行中的连接尝试。 */
   private inFlight: Promise<boolean> | null = null;
   private connectAbort: AbortController | null = null;
@@ -304,6 +306,10 @@ export class RootConnectionManager {
     this.lifecycle += 1;
     const pending = this.inFlight;
     this.connectAbort?.abort();
+    if (this.drainTimer) {
+      clearTimeout(this.drainTimer);
+      this.drainTimer = null;
+    }
 
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
@@ -454,9 +460,39 @@ export class RootConnectionManager {
     }, delay);
   }
 
-  private async connectOnce(timeoutMs: number): Promise<boolean> {
+  private scheduleDrainProbe(): void {
+    if (this.closing || this.drainTimer || typeof this.connection?.version !== "function") return;
+    this.drainTimer = setTimeout(() => {
+      this.drainTimer = null;
+      const current = this.connection;
+      void (async () => {
+        let timeout: ReturnType<typeof setTimeout> | undefined;
+        try {
+          if (!current || this.closing || this.inFlight || this.state !== "connected") return;
+          const { version } = await Promise.race([
+            current.version(),
+            new Promise<{ version: string }>((resolve) => {
+              timeout = setTimeout(() => resolve({ version: "" }), DRAIN_POLL_MS);
+            }),
+          ]);
+          if (/[+.]draining$/.test(version) && this.connection === current && !this.inFlight && !this.closing) {
+            this.inFlight = this.connectOnce(this.connectTimeoutMs, current);
+            await this.inFlight;
+          }
+        } catch {
+          // A failed drain probe is not a failed application query.
+        } finally {
+          clearTimeout(timeout);
+          this.scheduleDrainProbe();
+        }
+      })();
+    }, DRAIN_POLL_MS);
+    this.drainTimer.unref?.();
+  }
+
+  private async connectOnce(timeoutMs: number, draining?: Surreal): Promise<boolean> {
     this.lastAttemptAt = this.now();
-    this.state = "connecting";
+    if (!draining) this.state = "connecting";
     const db = this.createSurreal();
     const lifecycle = this.lifecycle;
     const abort = new AbortController();
@@ -498,6 +534,9 @@ export class RootConnectionManager {
               authentication: rootAuthentication,
             });
             if (invalidated()) throw new Error(`SurrealDB ${this.label} connection attempt cancelled`);
+            if (draining && /[+.]draining$/.test((await db.version()).version)) {
+              throw new Error("SurrealDB replacement is also draining");
+            }
             // 在 root 默认会话选库前派生未 scoped 的原型。之后所有库会话都从该原型 fork，
             // 避免 SDK 在 fork 恢复阶段先以未认证身份回放 USE（--deny-guests 下必失败）。
             const sessionPrototype = await db.forkSession();
@@ -530,6 +569,7 @@ export class RootConnectionManager {
       this.pendingSessionPrototype = null;
       this.state = "connected";
       this.reconnectAttempts = 0;
+      this.scheduleDrainProbe();
       console.info(`[surrealdb] ${this.label} connected`, { url: env.SURREAL_URL, namespace: env.SURREAL_NS });
 
       await this.pool.closeAll();

@@ -66,6 +66,7 @@ export type SurrealConn = SurrealWriter & {
   readonly status: ConnectionStatus;
   connect(url: string, opts?: unknown): Promise<true>;
   authenticate(token: string): Promise<unknown>;
+  isDraining?(): Promise<boolean>;
   /** Equality only: never expose the accepted credential. */
   isAuthenticatedWith?(token: string): boolean;
   pinRenewal?(): { current(): boolean; finish(commit: boolean): void; authenticate(token: string, valid: () => boolean): Promise<void> };
@@ -228,6 +229,10 @@ export function createBrowserConn(raw: RawDriver, logOptions: BrowserQueryLogOpt
   };
   const writer = createWriter(raw, queryLogger, conn);
   return Object.assign(conn, {
+    async isDraining(): Promise<boolean> {
+      const driver = raw as RawDriver & { version?: () => Promise<{ version: string }> };
+      return /[+. ]draining$/.test((await driver.version?.())?.version ?? "");
+    },
     setQueryLogScope(scope: SurrealQueryLogScope): void {
       logScope = { ...scope };
     },

@@ -131,6 +131,7 @@ class FakeSurreal {
 
   mode: FakeMode;
   probeMode: FakeMode;
+  serverVersion = "surrealdb-4.0.1";
   closed = false;
   connectCalls = 0;
   events: string[] = [];
@@ -158,6 +159,10 @@ class FakeSurreal {
     this.events.push("connect");
     if (this.mode === "fail") throw new Error("fake connect failed");
     if (this.mode === "hang") return new Promise<void>(() => {});
+  }
+
+  async version() {
+    return { version: this.serverVersion };
   }
 
   async use(): Promise<void> {
@@ -218,6 +223,29 @@ function createManager(minReconnectIntervalMs = 0) {
 }
 
 describe("root connection manager health state machine", () => {
+  test("drain replaces the scoped root only after the candidate is ready", async () => {
+    resetFakes();
+    const manager = createManager();
+    try {
+      await manager.init();
+      const original = FakeSurreal.created[0]!;
+      original.serverVersion += "+draining";
+      FakeSurreal.defaultMode = "hang";
+      await Bun.sleep(2200);
+      expect(manager.getConnection()).toBe(original as unknown as Surreal);
+      expect(original.closed).toBe(false);
+      FakeSurreal.defaultMode = "ok";
+      const deadline = Date.now() + 2500;
+      while (!original.closed && Date.now() < deadline) await Bun.sleep(20);
+      const replacement = FakeSurreal.created.at(-1)!;
+      expect(manager.getConnection()).toBe(replacement as unknown as Surreal);
+      expect(replacement.events.slice(0, 3)).toEqual(["connect", "forkSession", "use"]);
+      expect(original.closed).toBe(true);
+    } finally {
+      await manager.close();
+    }
+  }, 6000);
+
   test("连接认证后先在 root 默认选库前派生未 scoped prototype，关闭时先 detach prototype", async () => {
     resetFakes();
     const manager = createManager();

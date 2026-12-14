@@ -11,6 +11,7 @@ import { closeStreamsForRestart } from "./stream-restart";
 import { flushSharedHttpLog } from "./middleware/logger";
 import { closeHealthProbe, initHealthProbe } from "./db/health-probe";
 import { ensureSystemSchema } from "./db/system-schema";
+import { withStartupMigrationLease } from "./db/startup-migration-lease";
 import { ensurePlatformContentSchema } from "./content/schema";
 import { assertLegacyContentMigrated } from "./content/migrate-legacy";
 import { reconcileCitationResolutions } from "./content/citation-resolution";
@@ -373,16 +374,37 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
     });
   }
   try {
-    await bootStep("system-schema", ensureSchema);
-    await bootStep("content-schema", ensureContentSchema);
-    await bootStep("content-migrated", assertContentMigrated);
-    await bootStep("content-publisher", initPublisher);
-    await bootStep("content-reader", defineReader);
-    await bootStep("content-projection", initProjection);
-    await bootStep("seed-admins", seedAdmins);
-    await bootStep("seed-operators", seedOperators);
-    await bootStep("seed-plans", seedPlans);
-    await bootStep("workspace-migrations", migrateWorkspaces);
+    const migrate = async () => {
+      await bootStep("system-schema", ensureSchema);
+      await bootStep("content-schema", ensureContentSchema);
+      await bootStep("content-migrated", assertContentMigrated);
+      await bootStep("content-publisher", initPublisher);
+      await bootStep("content-reader", defineReader);
+      await bootStep("content-projection", initProjection);
+      await bootStep("seed-admins", seedAdmins);
+      await bootStep("seed-operators", seedOperators);
+      await bootStep("seed-plans", seedPlans);
+      await bootStep("workspace-migrations", migrateWorkspaces);
+    };
+    if (envName === "test") {
+      await migrate();
+    } else {
+      await withRootDatabaseSessions(async (get) => withStartupMigrationLease(
+        await get("_system", env.SURREAL_NS),
+        migrate,
+        async () => {
+          await bootStep("system-schema", async () => ensureSystemSchema(
+            await get("_system", env.SURREAL_NS), { readinessOnly: true },
+          ));
+          await bootStep("content-schema", () => ensurePlatformContentSchema(undefined, { readinessOnly: true }));
+          await bootStep("content-migrated", assertContentMigrated);
+          await bootStep("workspace-migrations", () => migrateAllWorkspaces(undefined, { readinessOnly: true }));
+          await bootStep("content-publisher", deps.initContentPublisherSession
+            ?? (() => initContentPublisherSession({ readinessOnly: true })));
+          await bootStep("content-projection", initProjection);
+        },
+      ));
+    }
   } catch (cause) {
     stopServerQuietly();
     throw cause;

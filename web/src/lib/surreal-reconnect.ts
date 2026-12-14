@@ -1,10 +1,12 @@
-import { AuthenticationError, NotAllowedError } from "surrealdb";
+import { AuthenticationError, NotAllowedError, toSurqlString } from "surrealdb";
 import type { ConnectionStatus, LiveMessage, LiveTableOptions, SurrealConn, SurrealConnectInput } from "./surreal";
 import { assertWorkspaceConnectionWritable, inheritWorkspaceWriteState, setWorkspaceWriteLocked } from "./surreal";
 import { closeSurrealBounded } from "./surreal-close";
 
 const MAX_DELAY = 60_000;
 const LIVE_SPACING = 100;
+const DRAIN_POLL = 2_000;
+const MAX_OVERLAP_EVENTS = 4_096;
 
 export function reconnectDelay(attempt: number, random: () => number): number {
   const base = Math.min(MAX_DELAY, 1_000 * 2 ** attempt);
@@ -33,6 +35,7 @@ function browserEnvironment(): ReconnectEnvironment {
 type Transport = {
   conn: SurrealConn;
   off: () => void;
+  operations: Set<Promise<unknown>>;
   renewalPending?: boolean;
   closing?: Promise<true>;
 };
@@ -45,6 +48,7 @@ type LiveEntry = {
   due: number;
   active?: AbortController;
   stop?: () => void;
+  overlap?: { oldMessages: Map<string, number>; count: number };
   established: boolean;
   resolve: (stop: () => void) => void;
   reject: (error: unknown) => void;
@@ -115,6 +119,8 @@ export function createWorkspaceConnection(
   let status: ConnectionStatus = "connecting";
   let current: Transport | undefined;
   let dialing: Transport | undefined;
+  let migrating: Transport | undefined;
+  let cancelDrainPoll: (() => void) | undefined;
   let closed = false;
   let terminal = false;
   let started = false;
@@ -132,6 +138,14 @@ export function createWorkspaceConnection(
     if (!current) throw unavailable();
     return current.conn;
   };
+  function operation<T>(run: (connection: SurrealConn) => Promise<T>): Promise<T> {
+    const attempt = current;
+    if (!attempt) return Promise.reject(unavailable());
+    const result = run(attempt.conn);
+    attempt.operations.add(result);
+    void result.then(() => attempt.operations.delete(result), () => attempt.operations.delete(result));
+    return result;
+  }
   let resolveReady!: () => void;
   let rejectReady!: (error: unknown) => void;
   const ready = new Promise<void>((resolve, reject) => {
@@ -166,6 +180,9 @@ export function createWorkspaceConnection(
   function loseConnection(attempt: Transport) {
     if (current !== attempt) return;
     current = undefined;
+    cancelDrainPoll?.();
+    cancelDrainPoll = undefined;
+    if (migrating) void retire(migrating);
     void retire(attempt);
     pauseLives();
     reconnectDue = env.now() + reconnectDelay(reconnectAttempts++, env.random);
@@ -176,7 +193,7 @@ export function createWorkspaceConnection(
   async function dial() {
     const conn = factory();
     inheritWorkspaceWriteState(conn, workspaceConnection);
-    const attempt: Transport = { conn, off: conn.subscribe("disconnected", () => loseConnection(attempt)) };
+    const attempt: Transport = { conn, operations: new Set(), off: conn.subscribe("disconnected", () => loseConnection(attempt)) };
     dialing = attempt;
     let authenticating = false;
     const stillDialing = () => dialing === attempt && !closed && visible();
@@ -217,6 +234,115 @@ export function createWorkspaceConnection(
     resolveReady();
     changeStatus("connected");
     scheduleLives();
+    scheduleDrainPoll();
+  }
+
+  function scheduleDrainPoll() {
+    if (cancelDrainPoll || closed || !current?.conn.isDraining || !visible()) return;
+    cancelDrainPoll = env.schedule(() => {
+      cancelDrainPoll = undefined;
+      const old = current;
+      if (!old || !visible()) return;
+      void (async () => {
+        try {
+          if (await old.conn.isDraining?.() && current === old && !old.renewalPending && !migrating) {
+            await migrate(old);
+          }
+        } catch {
+          // The existing socket stays usable until a full replacement is ready.
+        } finally {
+          scheduleDrainPoll();
+        }
+      })();
+    }, DRAIN_POLL);
+  }
+
+  function eventKey(message: LiveMessage): string {
+    return `${message.action}:${toSurqlString(message.value)}`;
+  }
+
+  function receiveLive(entry: LiveEntry, message: LiveMessage) {
+    const overlap = entry.overlap;
+    if (message.action !== "KILLED" && overlap && ++overlap.count <= MAX_OVERLAP_EVENTS) {
+      const key = eventKey(message);
+      overlap.oldMessages.set(key, (overlap.oldMessages.get(key) ?? 0) + 1);
+    }
+    entry.receive(message);
+    if (message.action === "KILLED") {
+      stopLive(entry);
+      entry.options.onPaused?.();
+      entry.due = env.now() + reconnectDelay(entry.attempts++, env.random);
+      scheduleLives();
+    }
+  }
+
+  async function migrate(old: Transport) {
+    const conn = factory();
+    inheritWorkspaceWriteState(conn, workspaceConnection);
+    const candidate: Transport = { conn, operations: new Set(), off: conn.subscribe("disconnected", () => loseConnection(candidate)) };
+    migrating = candidate;
+    const token = activeToken;
+    const lives = new Map<LiveEntry, { active: AbortController; stop?: () => void; messages: LiveMessage[]; overlap: NonNullable<LiveEntry["overlap"]> }>();
+    let promoted = false;
+    const valid = () => !closed && current === old && visible() && activeToken === token && !old.renewalPending && !candidate.closing;
+    try {
+      await conn.connect(input.url, { reconnect: false, pingInterval: 30_000, pongTimeout: 30_000 });
+      if (!valid()) return;
+      await conn.authenticate(token);
+      if (!valid() || await conn.isDraining?.()) return;
+      for (const entry of entries) {
+        if (!valid()) return;
+        if (!entry.stop) continue;
+        const overlap = { oldMessages: new Map<string, number>(), count: 0 };
+        const next = { active: new AbortController(), stop: undefined as (() => void) | undefined, messages: [] as LiveMessage[], overlap };
+        entry.overlap = overlap;
+        lives.set(entry, next);
+        next.stop = await conn.liveTable(entry.table, (message) => {
+          if (promoted && current === candidate && entry.active === next.active && visible()) {
+            receiveLive(entry, message);
+          } else if (!promoted && next.messages.length <= MAX_OVERLAP_EVENTS) {
+            next.messages.push(message);
+          }
+        }, { signal: next.active.signal });
+      }
+      if (!valid() || conn.status !== "connected" ||
+        [...entries].some((entry) => entry.stop && !lives.has(entry)) ||
+        [...lives.values()].some(({ messages, overlap }) =>
+          overlap.count > MAX_OVERLAP_EVENTS || messages.length > MAX_OVERLAP_EVENTS || messages.some((message) => message.action === "KILLED"))) return;
+      const fromOld = [...old.operations];
+      current = candidate;
+      promoted = true;
+      for (const [entry, next] of lives) {
+        entry.overlap = undefined;
+        if (!entries.has(entry)) {
+          next.active.abort();
+          next.stop?.();
+          continue;
+        }
+        stopLive(entry);
+        entry.active = next.active;
+        entry.stop = next.stop;
+        for (const message of next.messages) {
+          const key = eventKey(message);
+          const copies = next.overlap.oldMessages.get(key) ?? 0;
+          if (copies > 0) next.overlap.oldMessages.set(key, copies - 1);
+          else receiveLive(entry, message);
+        }
+      }
+      await Promise.allSettled(fromOld);
+      await retire(old);
+      scheduleLives();
+    } finally {
+      migrating = undefined;
+      if (!promoted) {
+        for (const [entry, next] of lives) {
+          entry.overlap = undefined;
+          next.active.abort();
+          next.stop?.();
+        }
+        await retire(candidate);
+      }
+    }
   }
 
   function stopLive(entry: LiveEntry) {
@@ -263,13 +389,7 @@ export function createWorkspaceConnection(
       try {
         stop = await attempt.conn.liveTable(entry.table, (message) => {
           if (!isCurrent()) return;
-          entry.receive(message);
-          if (message.action === "KILLED") {
-            stopLive(entry);
-            entry.options.onPaused?.();
-            entry.due = env.now() + reconnectDelay(entry.attempts++, env.random);
-            scheduleLives();
-          }
+          receiveLive(entry, message);
         }, { signal: active.signal });
       } catch {
         if (isCurrent()) {
@@ -303,7 +423,10 @@ export function createWorkspaceConnection(
     if (visible()) {
       scheduleReconnect();
       scheduleLives();
+      scheduleDrainPoll();
     } else {
+      cancelDrainPoll?.();
+      cancelDrainPoll = undefined;
       cancelReconnect?.();
       cancelReconnect = undefined;
       if (dialing) {
@@ -376,7 +499,8 @@ export function createWorkspaceConnection(
       closed = true;
       env.page?.removeEventListener("visibilitychange", visibilityChanged);
       cancelReconnect?.();
-      const attempts = [current, dialing];
+      cancelDrainPoll?.();
+      const attempts = [current, dialing, migrating];
       current = dialing = undefined;
       pauseLives(false);
       for (const entry of entries) entry.remove();
@@ -392,27 +516,27 @@ export function createWorkspaceConnection(
       group.add(listener);
       return () => { group.delete(listener); };
     },
-    query: async (sql, bindings) => transport().query(sql, bindings),
+    query: async (sql, bindings) => operation((conn) => conn.query(sql, bindings)),
     queryRaw: async (sql) => {
       assertWorkspaceConnectionWritable(workspaceConnection);
-      return transport().queryRaw(sql);
+      return operation((conn) => conn.queryRaw(sql));
     },
     transaction: async (run) => {
       assertWorkspaceConnectionWritable(workspaceConnection);
-      return transport().transaction(run);
+      return operation((conn) => conn.transaction(run));
     },
-    readTransaction: async (run) => transport().readTransaction(run),
+    readTransaction: async (run) => operation((conn) => conn.readTransaction(run)),
     updateRecord: async (id, patch) => {
       assertWorkspaceConnectionWritable(workspaceConnection);
-      return transport().updateRecord(id, patch);
+      return operation((conn) => conn.updateRecord(id, patch));
     },
     createRecord: async (table, data) => {
       assertWorkspaceConnectionWritable(workspaceConnection);
-      return transport().createRecord(table, data);
+      return operation((conn) => conn.createRecord(table, data));
     },
     deleteRecord: async (id) => {
       assertWorkspaceConnectionWritable(workspaceConnection);
-      return transport().deleteRecord(id);
+      return operation((conn) => conn.deleteRecord(id));
     },
     liveTable(table, receive, options = {}) {
       if (closed || terminal || options.signal?.aborted) return Promise.reject(cancelled());
