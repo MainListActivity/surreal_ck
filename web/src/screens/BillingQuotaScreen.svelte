@@ -225,4 +225,8 @@
     .topbar { padding: 0 12px; }
     .brand strong { display: none; }
   }
+
+  @media (max-width: 960px) {
+    button { min-height: 40px; min-width: 40px; }
+  }
 </style>

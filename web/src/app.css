@@ -482,3 +482,31 @@
     }
   }
 }
+
+.app-with-ai {
+  position: relative;
+  display: flex;
+  height: 100vh;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-sans);
+}
+
+.app-main {
+  min-width: 0;
+  flex: 1;
+}
+
+@media (max-width: 960px) {
+  .app-with-ai {
+    height: 100dvh;
+    flex-direction: column;
+  }
+
+  .app-with-ai > .app-main {
+    display: flex;
+    min-height: 0;
+    flex: 1;
+    flex-direction: column;
+  }
+}

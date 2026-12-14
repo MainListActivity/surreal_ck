@@ -1,0 +1,127 @@
+import { expect, test, type Page } from "@playwright/test";
+
+const screens = {
+  home: ".invite-btn",
+  admin: ".checkout .primary-btn",
+  billing: ".billing-screen .secondary-btn",
+  account: ".table-row",
+  meeting: ".lobby input",
+  discover: ".discover textarea",
+  editor: "revo-grid .grid-add-field-header",
+};
+
+// Exercise the real screens without external requests or a database.
+async function fixtures(page: Page, base: string) {
+  await page.route("**/*", route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== base) return route.abort();
+    const path = url.pathname;
+    if (!path.startsWith("/api/")) return route.continue();
+    if (path.endsWith("/checkout")) {
+      if (route.request().method() === "POST") {
+        return route.fulfill({ status: 403, json: { error: { code: "paddle-checkout-email-unverified" } } });
+      }
+      return route.fulfill({ json: { available: true, seatLimit: 3 } });
+    }
+    if (path.endsWith("/billing")) return route.fulfill({ json: {
+      subscription: { seats: 3, status: "active", planCode: "pro" }, transactions: [], canManageSubscription: true,
+    } });
+    if (path.endsWith("/transcription-usage")) return route.fulfill({ json: { usage: null } });
+    if (path.endsWith("/pro-trial")) return route.fulfill({ json: { state: "inactive" } });
+    if (path.startsWith("/api/quota") || path.startsWith("/api/workspaces/fixture/quota")) return route.fulfill({ json: { view: "participant", notifications: [] } });
+    if (path.startsWith("/api/billing-accounts/")) return route.fulfill({ json: {
+      billing_account: { name: "Example", account_key: "example" }, observed_at: "2026-12-13T11:00:00Z",
+      workspaces: [{
+        workspace: { id: "abc", slug: "demo", name: "Demo" },
+        utilization: { capacity: "normal", usage_trusted: true, highest_percent: null, stale: false },
+        statuses: { sync: "in_sync" },
+      }],
+    } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+}
+
+async function layout(page: Page, root = "body") {
+  const problems = await page.locator(root).evaluate(container => {
+    const issues: string[] = [];
+    if (document.documentElement.scrollWidth > innerWidth) issues.push("document scroll");
+    for (const el of container.querySelectorAll<HTMLElement>("button, input, select, textarea, a[href], summary")) {
+      const rect = el.getBoundingClientRect();
+      if (!rect.width || !rect.height || getComputedStyle(el).visibility === "hidden") continue;
+      const label = el.getAttribute("aria-label") || el.title || el.innerText.slice(0, 25) || el.tagName;
+      const target = el.closest(".switch-row")?.getBoundingClientRect() ?? rect;
+      if (target.width < 40 || target.height < 40) issues.push(label + ": small target");
+      if (!el.closest(".grid-wrap, .toolbar") && (rect.left < -1 || rect.right > innerWidth + 1)) issues.push(label + ": outside");
+      if (el.matches("button, a, summary") && el.scrollWidth > el.clientWidth + 2 && el.innerText.trim()) issues.push(label + ": clipped");
+    }
+    return issues;
+  });
+  expect.soft(problems).toEqual([]);
+}
+
+for (const lang of ["en", "zh"]) for (const width of [375, 768]) {
+  test.describe(`${lang} ${width}`, () => {
+    test.use({ viewport: { width, height: width === 375 ? 812 : 1024 } });
+    for (const [screen, ready] of Object.entries(screens)) {
+      test(screen, async ({ page, context, baseURL }) => {
+        const errors: string[] = [];
+        page.on("pageerror", error => errors.push(error.message));
+        await context.addCookies([{ name: "mp_lang", value: lang, url: baseURL! }]);
+        await fixtures(page, baseURL!);
+        await page.goto("/e2e/mobile.html?" + screen);
+        await expect(page.locator(ready).first()).toBeVisible();
+        await page.evaluate(() => document.fonts.ready);
+        await layout(page);
+        if (screen !== "discover" && screen !== "account") {
+          const launcher = await page.locator(".ai-launcher").boundingBox();
+          const main = await page.locator(".app-main").boundingBox();
+          expect(launcher!.y).toBeGreaterThanOrEqual(main!.y + main!.height);
+        }
+        if (screen === "home") {
+          for (const button of await page.locator(".mobile-bar button").all()) {
+            await button.tap();
+            await expect(button).toHaveAttribute("aria-expanded", "true");
+            await layout(page);
+            await button.tap();
+          }
+          await page.locator(ready).tap();
+          await expect(page.locator(".dialog")).toBeInViewport({ ratio: 1 });
+          await layout(page, ".dialog");
+          await page.locator(".dialog .icon-btn").tap();
+        } else if (screen === "admin") {
+          await page.locator(ready).tap();
+          await expect(page.locator(".checkout [role=alert]")).toBeVisible();
+          await layout(page);
+          await page.locator(".invite-form input[type=email]").tap();
+          await page.locator(".member-row select").first().tap({ trial: true });
+        } else if (screen === "editor") {
+          const grid = page.locator(".grid-wrap");
+          const rect = (await grid.boundingBox())!;
+          const client = await context.newCDPSession(page);
+          const y = Math.round(rect.y + 135);
+          for (let i = 0; i <= 8; i++) {
+            await client.send("Input.dispatchTouchEvent", {
+              type: i ? "touchMove" : "touchStart", touchPoints: [{ x: width - 30 - i * 24, y }],
+            });
+          }
+          await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+          await expect.poll(() => grid.evaluate(el => el.scrollLeft)).toBeGreaterThan(30);
+          await page.locator(ready).scrollIntoViewIfNeeded();
+          await expect(page.locator(ready)).toBeInViewport();
+          await page.locator('[data-editor-tool="fields"]').tap();
+          await expect(page.locator(".tool-overlay")).toBeInViewport({ ratio: 1 });
+          await layout(page, ".tool-overlay");
+          await page.locator(".field-manager .add-row").tap({ trial: true });
+          await page.locator(".field-manager .more").first().tap();
+          await page.locator(".field-manager .row-menu-item").first().tap();
+          await expect(page.locator(".field-modal")).toBeInViewport({ ratio: 1 });
+          await layout(page, ".field-modal");
+          await page.locator(".field-modal .secondary-btn").tap();
+        } else {
+          await page.locator(ready).first().tap({ trial: true });
+        }
+        expect(errors).toEqual([]);
+      });
+    }
+  });
+}
