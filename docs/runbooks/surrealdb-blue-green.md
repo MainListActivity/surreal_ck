@@ -21,6 +21,20 @@
 4. 只有旧色存量连接、在途写入及待投递通知均已排空才停旧单元。达到等待上限不强制停，保留旧色运行，由执行人判断继续等待或回退。不要把 Caddy reload 成功、`/health=503` 或一时的连接数为零当成已排空。
 5. 回退时，先取消旧色 drain（若已停，先以原 digest 启动），并验证旧色就绪；把两个入口的新流量一起切回旧色，再 drain 并等待新色排空。若镜像或 schema 已不兼容，不用旧镜像直接读新数据，走快照恢复流程。
 
+### 主机脚本
+
+安装 `scripts/deploy/surrealdb-bg@.service` 到 systemd 的单元目录，按蓝/绿分别填写 `/etc/surrealdb/blue-green/<色>.unit.env` 中的 `SURREAL_BG_IMAGE`（已验证 receipt 的 digest 引用）、`SURREAL_BG_MEMORY`（例如 `6144m`）、`SURREAL_BG_PORT`（蓝 18000、绿 18001）和 `SURREAL_BG_STORAGE`（沿用 TiKV endpoint）。用只可由部署服务读取的 `<色>.container.env` 沿用现有容器配置；两色 `SURREAL_LIVE_PEER_KEY` 必须相同，用 32 字节随机值的 64 位十六进制编码，不提交、不输出。此版本只接受本机 IPv4 环回地址作为 peer。执行 `systemctl daemon-reload`。
+
+用模式为 `0600` 的 `/etc/surrealdb/drain.netrc` 为 `127.0.0.1` 配置 root drain 凭据。脚本用 `jq`、`curl`、`flock`、`systemctl`，默认钩子为 `/usr/local/sbin/surrealdb-caddy-switch`；可用 `SURREAL_BG_CADDY_HOOK` 指定可信的绝对路径。钩子须支持：
+
+- `current`：只有两个入口均确认同一接流色时才输出 `blue` 或 `green`。
+- `switch <色> <环回 URL>`：一起切换两个入口，并保留升级前建立的 WS；失败必须非零退出。
+- `drained <色> <环回 URL>`：只有该色无存量代理连接和在途请求时才返回 0。无法获取数据时失败，不允许用永远返回 0 的空钩子。
+
+切至绿：`bash scripts/deploy/surrealdb-blue-green.sh switch green`。核验业务与排空后：`bash scripts/deploy/surrealdb-blue-green.sh stop blue`。回退至蓝：`bash scripts/deploy/surrealdb-blue-green.sh rollback blue`，之后按同一标准停止绿。仓库不提供 Caddyfile 或一个未经现场配置验证就改代理的钩子。
+
+Origin 迁移执行器异常退出会留下 `_system_startup_lease:current`。没有自动过期接管：旧执行器可能还有在途 DDL。确认原执行器及其迁移请求已彻底停止、检查 schema 检查点和日志后，才手工按记录的 owner 清理租约并重启 origin；不要仅凭租约年龄删除。
+
 ## Caddy 与 dbe 接口约定
 
 - 公网 `data.maplayer.top` 的 TLS/WSS `/rpc` 和 origin 稳定入口 `127.0.0.1:8000` 必须同时指向同一接流色。蓝绿后端端口只绑定环回；内部管理和 peer 路径不经公网代理。备份、维护栅栏及监控中所有固定指向 `:8000` 的调用都需在演练中核对。
