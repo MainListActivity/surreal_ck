@@ -776,13 +776,19 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     }
   }, 150_000);
 
-  localTest("新进程从各持久阶段续跑；恢复期间旧 reaper 不抢占，激活链接只交付一次", async () => {
-    await seedQuotaPlans({ getDbSession: async () => db!, namespace: "main" });
-    const sweep = {
-      systemDb: queryClient(), dropDatabase: async () => { throw new Error("recovery must not purge"); },
-      cancelIdpProvision: async () => { throw new Error("recovery must not cancel"); }, log: () => {},
-    };
-    for (const stage of ["no-workspace", "reserved", "entitlement_resolved", "policy_applied", "template_applied", "owner_seeded", "index_ready", "completed"]) {
+  describe("新进程从各持久阶段续跑", () => {
+    beforeAll(async () => {
+      if (RUN_INTEGRATION) await seedQuotaPlans({ getDbSession: async () => db!, namespace: "main" });
+    });
+
+    localTest.each([
+      ["no-workspace"], ["reserved"], ["entitlement_resolved"], ["policy_applied"],
+      ["template_applied"], ["owner_seeded"], ["index_ready"], ["completed"],
+    ])("%s：恢复期间旧 reaper 不抢占，激活链接只交付一次", async (stage) => {
+      const sweep = {
+        systemDb: queryClient(), dropDatabase: async () => { throw new Error("recovery must not purge"); },
+        cancelIdpProvision: async () => { throw new Error("recovery must not cancel"); }, log: () => {},
+      };
       const suffix = stage.replaceAll("_", "-");
       const { args, id, input, recordId, user } = await recoverySnapshot(`resume-${suffix}`);
       const [snapshot] = await q("SELECT provisioning_recovery_input FROM $id;", { id });
@@ -856,8 +862,8 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
       } finally {
         await Promise.allSettled(connections.map(connection => connection.close()));
       }
-    }
-  }, 150_000);
+    }, 150_000);
+  });
 
   localTest("普通运营邀请重启后由后台完成原请求，保留一次性交付；无效输入明确失败", async () => {
     const ready = await recoverySnapshot("ops-recovered", false, false);
