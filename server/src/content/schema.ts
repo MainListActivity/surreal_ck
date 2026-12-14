@@ -13,6 +13,7 @@ export type EnsurePlatformContentSchemaOptions = {
   namespace?: string;
   database?: string;
   loadScripts?: () => Promise<PlatformContentSchemaScript[]>;
+  readinessOnly?: boolean;
 };
 
 export type EnsurePlatformContentSchemaResult = {
@@ -84,12 +85,16 @@ async function ensurePlatformContentSchemaWithClient(
   namespace: string,
   database: string,
   loadScripts: () => Promise<PlatformContentSchemaScript[]>,
+  readinessOnly = false,
 ): Promise<EnsurePlatformContentSchemaResult> {
-  await client.query(`DEFINE DATABASE IF NOT EXISTS ${database};`);
+  if (!readinessOnly) await client.query(`DEFINE DATABASE IF NOT EXISTS ${database};`);
   await client.use({ namespace, database });
   const fromVersion = await readCurrentVersion(client);
   const scripts = await loadScripts();
   const pending = scripts.filter((script) => script.version > fromVersion);
+  if (readinessOnly && pending.length) {
+    throw new Error(`Platform content schema is not ready (version ${fromVersion})`);
+  }
   const appliedVersions: number[] = [];
   for (const script of pending) {
     await client.query(script.sql);
@@ -112,10 +117,10 @@ export async function ensurePlatformContentSchema(
   const database = options.database ?? env.CONTENT_DATABASE ?? DEFAULT_DATABASE;
   if (database === "_system") throw new Error("platform content must use an isolated database");
   const loadScripts = options.loadScripts ?? (() => loadPlatformContentScripts());
-  if (db) return ensurePlatformContentSchemaWithClient(db, namespace, database, loadScripts);
+  if (db) return ensurePlatformContentSchemaWithClient(db, namespace, database, loadScripts, options.readinessOnly);
   // 独立作用域会话由 root session source 认证后再选库；不能直接 fork 已选库的 root
   // 默认会话（SDK fork 恢复顺序会在 guest 禁用下先回放未认证 USE）。
   return withRootDatabaseSessions(async (get) =>
-    ensurePlatformContentSchemaWithClient(await get(database, namespace), namespace, database, loadScripts)
+    ensurePlatformContentSchemaWithClient(await get(database, namespace), namespace, database, loadScripts, options.readinessOnly)
   );
 }
