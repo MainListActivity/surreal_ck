@@ -7,14 +7,14 @@ async function installViewport(page: Page) {
   });
 }
 
-async function simulateKeyboard(page: Page) {
-  return page.evaluate(() => {
-    const height = Math.round(window.innerHeight * 0.48);
+async function simulateKeyboard(page: Page, options: { height?: number; resizeInnerHeight?: boolean } = {}) {
+  return page.evaluate(({ height = Math.round(document.documentElement.clientHeight * 0.48), resizeInnerHeight }) => {
     const offsetTop = 24;
+    if (resizeInnerHeight) Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
     Object.assign(window.visualViewport!, { height, offsetTop });
     window.visualViewport!.dispatchEvent(new Event("resize"));
     return { top: offsetTop, bottom: offsetTop + height };
-  });
+  }, options);
 }
 
 async function expectInsideViewport(locator: Locator, { top, bottom }: { top: number; bottom: number }) {
@@ -46,17 +46,33 @@ test("键盘缩小并平移可见视口后，字段弹窗和底部操作仍在�
   await expect.poll(() => dialog.evaluate((node) => node.style.getPropertyValue("--keyboard-viewport-height"))).toBe("");
 });
 
-test("键盘打开后，客服表单保留输入框与提交操作", async ({ page }) => {
+test("键盘打开后，客服弹窗保留标题、关闭按钮和可滚动表单", async ({ page }) => {
   await page.goto("/e2e/keyboard-viewport.html?surface=form");
   await installViewport(page);
   await page.getByRole("button", { name: "吉吉客服" }).click();
   const dialog = page.getByRole("dialog");
   const feedback = dialog.locator("textarea");
+  const header = dialog.locator("header");
+  const close = header.getByRole("button", { name: "关闭吉吉客服" });
+  const submit = dialog.getByRole("button", { name: "发送" });
   await feedback.focus();
-  const bounds = await simulateKeyboard(page);
+  const bounds = await simulateKeyboard(page, { resizeInnerHeight: true });
   await expectInsideViewport(dialog, bounds);
+  await expectInsideViewport(header, bounds);
+  await expectInsideViewport(close, bounds);
   await expectInsideViewport(feedback, bounds);
-  await expectInsideViewport(dialog.getByRole("button", { name: "发送" }), bounds);
+  await expectInsideViewport(submit, bounds);
+  await expect(feedback).toBeFocused();
+
+  const shortBounds = await simulateKeyboard(page, { height: 210, resizeInnerHeight: true });
+  const body = dialog.locator(".support-body");
+  await body.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+  await expect.poll(() => body.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
+  await expectInsideViewport(header, shortBounds);
+  await expectInsideViewport(close, shortBounds);
+  await expectInsideViewport(submit, shortBounds);
+  await close.click();
+  await expect(dialog).toBeHidden();
 });
 
 test("触屏参会验证输入不触发 Safari 小字体自动缩放", async ({ page }) => {

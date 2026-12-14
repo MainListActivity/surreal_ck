@@ -9,14 +9,15 @@ export function trackKeyboardViewport(node: HTMLElement): { destroy(): void } | 
   }
 
   function update() {
-    if (!viewport || viewport.scale !== 1 || window.innerHeight - viewport.height < 80) {
+    const layoutHeight = document.documentElement.clientHeight;
+    if (!viewport || viewport.scale !== 1 || layoutHeight - viewport.height < 80) {
       clear();
       return;
     }
 
     node.style.setProperty("--keyboard-viewport-height", `${viewport.height}px`);
     node.style.setProperty("--keyboard-viewport-center", `${viewport.offsetTop + viewport.height / 2}px`);
-    node.style.setProperty("--keyboard-viewport-bottom-inset", `${Math.max(0, window.innerHeight - viewport.offsetTop - viewport.height)}px`);
+    node.style.setProperty("--keyboard-viewport-bottom-inset", `${Math.max(0, layoutHeight - viewport.offsetTop - viewport.height)}px`);
   }
 
   viewport.addEventListener("resize", update);
