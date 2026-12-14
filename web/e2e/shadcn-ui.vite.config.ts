@@ -37,5 +37,9 @@ function shadcnMocks(): Plugin {
 }
 
 export default mergeConfig(base, {
+  // Discover the test graphs before the browser starts its fake clock.
+  // A dev-server reload would discard the in-page fetch counters.
+  optimizeDeps: { entries: ["e2e/idle-budget.html", "e2e/shadcn-harness.html"] },
+  server: { hmr: false },
   plugins: [shadcnMocks()],
 });

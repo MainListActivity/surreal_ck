@@ -351,7 +351,9 @@
   </section>
 
   {#if workspaceSlug}
-    <QuotaOverview slug={workspaceSlug} />
+    {#key workspaceSlug}
+      <QuotaOverview slug={workspaceSlug} />
+    {/key}
   {/if}
 
   {#if isAdmin && hostedCheckout?.slug === workspaceSlug && hostedCheckout.available}

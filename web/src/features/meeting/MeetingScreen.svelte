@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { startIdleRefresh } from "../../lib/idle-refresh";
   import { meetingCatalog, meetingFeedback } from "../../lib/i18n/meeting";
   import { currentDraftNamespace, loadDrafts } from "../../lib/session-draft";
   import { clearMeetingPresenceDrafts as clearPresenceDrafts, saveMeetingPresence } from "../../lib/meeting-presence-draft";
@@ -107,7 +108,7 @@
 
   let controller: MeetingController | null = null;
   let unsubscribe: (() => void) | null = null;
-  let invitationTimer: ReturnType<typeof setInterval> | null = null;
+  let stopInvitations: (() => void) | undefined;
   let membersRequest = 0;
 
   const unsubscribeMedia = media.subscribe((source, track) => {
@@ -145,12 +146,14 @@
     if (showInvite) refreshMembers();
   }
 
-  async function refreshInvitations(): Promise<void> {
-    if (stage !== "lobby") return;
+  async function refreshInvitations(): Promise<"ok" | "backoff"> {
+    if (stage !== "lobby" || document.visibilityState !== "visible") return "ok";
     try {
       invitations = await rpc.invitations();
+      return "ok";
     } catch {
       invitations = [];
+      return "backoff";
     }
   }
 
@@ -202,13 +205,12 @@
       if (!sfuInitialRoom && params.get("roster") === "1" && workspace?.role === "admin") openRoster();
     });
     refreshMembers();
-    void refreshInvitations();
-    invitationTimer = setInterval(() => void refreshInvitations(), 10_000);
+    stopInvitations = startIdleRefresh("invitations", refreshInvitations);
     window.addEventListener("pagehide", onPageHide);
   });
 
   onDestroy(() => {
-    if (invitationTimer) clearInterval(invitationTimer);
+    stopInvitations?.();
     if (typeof window !== "undefined") window.removeEventListener("pagehide", onPageHide);
     void (controller?.leave() ?? Promise.resolve()).finally(() => v1Connection.close());
     unsubscribe?.();

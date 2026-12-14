@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { applyOutcome } from "./probe-worker";
+import { applyOutcome, runChecksWithConfirmation } from "./probe-worker";
 import type { CheckResult } from "./probe-worker";
 
 // 注意：probe-worker.ts 顶层引用 KVNamespace 类型；测试运行前由 tsconfig 的 workers-types 提供。
@@ -98,6 +98,34 @@ describe("applyOutcome 状态机", () => {
     // 恢复后清零
     const rec = applyOutcome(r.state, results(true), t2);
     expect(rec.state.firstFailureAt).toBeNull();
+  });
+});
+
+describe("runChecksWithConfirmation", () => {
+  test("健康轮只执行一次且不等待", async () => {
+    let runs = 0;
+    let waits = 0;
+    const rounds = await runChecksWithConfirmation(async () => {
+      runs++;
+      return results(true);
+    }, async () => { waits++; });
+    expect(runs).toBe(1);
+    expect(waits).toBe(0);
+    expect(rounds).toHaveLength(1);
+  });
+
+  test("失败轮等待后复核，返回两轮结果", async () => {
+    let runs = 0;
+    const delays: number[] = [];
+    const rounds = await runChecksWithConfirmation(async () => {
+      runs++;
+      return results(runs === 2);
+    }, async ms => { delays.push(ms); }, 123);
+    expect(runs).toBe(2);
+    expect(delays).toEqual([123]);
+    expect(rounds).toHaveLength(2);
+    expect(rounds[0]?.[0]?.ok).toBe(false);
+    expect(rounds[1]?.[0]?.ok).toBe(true);
   });
 });
 

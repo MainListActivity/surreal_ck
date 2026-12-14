@@ -95,7 +95,7 @@
     if (!saving) loading = true;
     listError = "";
     progressError = "";
-    const [list, latest] = await Promise.allSettled([api.list(), api.progress()]);
+    const [list, latest] = await Promise.allSettled([api.list(), layout === "page" ? null : api.progress()]);
     if (list.status === "fulfilled") {
       rows = list.value;
       if (initialDraft && !appliedInitialDraft) {

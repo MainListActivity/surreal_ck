@@ -65,23 +65,29 @@ export class SfuRequestError extends Error {
   }
 }
 
-async function request<T>(path: string, method: "GET" | "POST" | "DELETE" = "GET", body?: unknown): Promise<T> {
+async function send(path: string, method: "GET" | "POST" | "DELETE", body?: unknown, stream?: AbortSignal): Promise<Response> {
   const token = await refresh();
   if (!token) throw new SfuRequestError(401, meetingRuntime().meetingSignIn);
   const response = await fetch(`${import.meta.env.VITE_API_BASE_URL ?? ""}/api/meeting/sfu${path}`, {
     method,
     headers: {
+      ...(stream ? { Accept: "text/event-stream" } : {}),
       Authorization: `Bearer ${token}`,
       ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
     },
     ...(method !== "GET" && body !== undefined ? { body: JSON.stringify(body) } : {}),
     cache: "no-store",
-    signal: AbortSignal.timeout(10_000),
+    signal: stream ?? AbortSignal.timeout(10_000),
   });
   if (!response.ok) {
     const data = await response.json().catch(() => null) as { error?: { message?: string; code?: string } } | null;
     throw new SfuRequestError(response.status, data?.error?.message ?? meetingRuntime().privateUnavailable, data?.error?.code);
   }
+  return response;
+}
+
+async function request<T>(path: string, method: "GET" | "POST" | "DELETE" = "GET", body?: unknown): Promise<T> {
+  const response = await send(path, method, body);
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
 }
@@ -100,7 +106,58 @@ export function transcriptStreamUrl(ticket: string, base = import.meta.env.VITE_
   url.searchParams.set("ticket", ticket);
   return url.toString();
 }
+// 每帧为单行 JSON，TCP 分段可能落在 UTF-8 字符或换行符中间。
+export async function readTranscriptStream(response: Response, apply: (state: MeetingTranscript) => void) {
+  if (!response.headers.get("content-type")?.includes("text/event-stream")) {
+    apply(await response.json() as MeetingTranscript); // 发布窗口兼容旧服务端
+    return false;
+  }
+  if (!response.body) throw new Error(meetingRuntime().privateUnavailable);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let pending = "";
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return true;
+      pending += decoder.decode(value, { stream: true });
+      const lines = pending.split("\n");
+      pending = lines.pop() ?? "";
+      for (const line of lines) {
+        if (line.startsWith("data:")) apply(JSON.parse(line.slice(5)) as MeetingTranscript);
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+}
+
+async function watchTranscript(id: string, after: number, signal: AbortSignal, apply: (state: MeetingTranscript) => void) {
+  const idle = new AbortController();
+  const combined = AbortSignal.any([signal, idle.signal]);
+  let timer: ReturnType<typeof setTimeout>;
+  function arm() {
+    clearTimeout(timer);
+    timer = setTimeout(() => idle.abort(), 20_000);
+  }
+  arm();
+  try {
+    const response = await send(`${roomPath(id)}/transcript?after=${after}`, "GET", undefined, combined);
+    const start = Date.now();
+    const streamed = await readTranscriptStream(response, (state) => {
+      if (combined.aborted) return;
+      arm();
+      apply(state);
+    });
+    if (streamed && Date.now() - start < 10_000 && !signal.aborted) throw new Error(meetingRuntime().privateUnavailable);
+    return streamed;
+  } finally {
+    clearTimeout(timer!);
+  }
+}
+
 export const meetingSfuApi = {
+  watchTranscript,
   availability: () => request<{ enabled: boolean; maxSeats: number; transcription?: boolean }>("/availability"),
   create: (seats: number) => request<MeetingSfuRoom>("/rooms", "POST", { seats, mode: "daily", large: true }),
   recording: (id: string) => request<MeetingRecordingState>(`${roomPath(id)}/recording`),

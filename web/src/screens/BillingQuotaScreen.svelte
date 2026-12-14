@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { startIdleRefresh } from "../lib/idle-refresh";
   import { onMount } from "svelte";
   import {
     ArrowLeft,
@@ -16,8 +17,6 @@
     syncPresentation,
   } from "../lib/quota/presentation";
 
-  const POLL_INTERVAL_MS = 60_000;
-
   let {
     accountKey,
     onback,
@@ -31,29 +30,29 @@
   let view = $state<QuotaApiBillingView | null>(null);
   let loading = $state(true);
   let refreshing = $state(false);
+  let reading = $state(false);
   let error = $state("");
 
-  async function load(force: boolean) {
+  async function load(force: boolean): Promise<"ok" | "backoff"> {
+    if (reading) return "ok";
+    reading = true;
     if (force) refreshing = true;
     else if (!view) loading = true;
     error = "";
     try {
       view = await loadBillingQuota(accountKey, force);
+      return "ok";
     } catch (cause) {
       error = quotaApiErrorMessage(cause);
+      return "backoff";
     } finally {
       loading = false;
       refreshing = false;
+      reading = false;
     }
   }
 
-  onMount(() => {
-    void load(false);
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void load(false);
-    }, POLL_INTERVAL_MS);
-    return () => window.clearInterval(timer);
-  });
+  onMount(() => startIdleRefresh("quota", () => load(false)));
 </script>
 
 <div class="billing-page">
@@ -62,7 +61,7 @@
       <ArrowLeft size={16} />返回工作区
     </button>
     <div class="brand"><Building2 size={17} /><strong>计费账户配额</strong></div>
-    <button type="button" class="refresh" disabled={refreshing} onclick={() => void load(true)}>
+    <button type="button" class="refresh" disabled={reading} onclick={() => void load(true)}>
       <span class:spinning={refreshing}><RefreshCw size={14} /></span>刷新
     </button>
   </header>
