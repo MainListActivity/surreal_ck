@@ -62,6 +62,52 @@ journalctl -u sck-entitlement-patrol.service -n 20 --no-pager
 
 `--dry-run` 仍只读本机数据库，不使用公司凭据或写告警/回执。暂停用 `systemctl disable --now sck-entitlement-patrol.timer`；保留 StateDirectory 中的已发回执以免同日重新启用时重复告警。
 
+## 告警后的一次性收敛（仅由获准的主机运维执行）
+
+收到陈旧授权或过期 gate 告警时，先做只读诊断，再判断是否需要收敛；本节不处理配额告警，也不会自动执行写入。用 root 运行以下语句，每个代码块是一条可单行提交的批次。不要用定时任务的 VIEWER 写入。
+
+### 1. 只读诊断
+
+将两个查询中的 `"<WORKSPACE_DB>"` 换成告警涉及的数据库名（多个时用逗号分隔）。将 `<SINCE_UTC>` 换成待排查时段的 UTC 起点，例如 `2026-12-14T12:45:00Z`。分别核对当前指针、快照历史、审计及内容层时间；`resolved_at` 是快照生成时间，不是指针切换时间。缺少审计不是未重开的充分证据。
+
+```surql
+USE NS main DB _system; LET $ws = SELECT id, db_name, status, updated_at, last_migration_at, last_migration_version, current_product_entitlement AS pointer, current_product_entitlement.revision AS revision, current_product_entitlement.digest AS digest, current_product_entitlement.effective_until AS effective_until FROM workspace WHERE db_name IN ["<WORKSPACE_DB>"]; RETURN $ws; SELECT id, workspace, revision, digest, effective_until, resolved_at FROM workspace_product_entitlement WHERE workspace IN $ws.id ORDER BY resolved_at DESC; SELECT workspace, entitlement, entitlement.revision AS revision, action, occurred_at FROM product_entitlement_audit WHERE workspace IN $ws.id AND occurred_at >= d"<SINCE_UTC>" ORDER BY occurred_at DESC;
+```
+
+```surql
+USE NS main DB platform_content; LET $now = time::now(); LET $ws = ["<WORKSPACE_DB>"]; SELECT workspace_id, status, revision, revision_number, digest, confirmed_at, confirmed_until, (confirmed_until <= $now) AS confirmation_elapsed, (confirmed_at > $now OR confirmed_until <= confirmed_at OR confirmed_until > confirmed_at + 15m) AS confirmation_invalid FROM content_authorization_projection WHERE workspace_id IN $ws; SELECT id, workspace_id, status, revision, license_from, license_until, (license_until != NONE AND license_until <= $now) AS license_expired FROM content_read_gate WHERE workspace_id IN $ws ORDER BY workspace_id, id;
+```
+
+`confirmation_elapsed` 只表示确认窗口已经过去；合法窗口静置过期不关闭。仅当父投影为 active 且完整 revision 与 gate 相同，巡检才把父投影的 `confirmation_invalid` 计入该 gate 告警。确认窗口无效但权益与许可仍有效时，先查写入方及时间，不能仅凭该告警关闭，也不要手工延长窗口。查询不返回主体列表；gate 没有写入时间。
+
+### 2. 预览并收敛
+
+- 若现存 workspace 的状态不是 `active`，或其当前权益缺失、无内容集合、或 `effective_until` 非空且已到期，关闭该 workspace 的 active 投影和 gate。
+- 若只有 gate 的 `license_until` 非空且已到期，只关闭该 active gate，不关闭父投影。两类条件重叠的 gate 只计一次。
+- 这不是孤儿或 revision/digest 错配清理。工作区不存在或仅错配且许可未到期时，不由本步骤关行；单独核实，不要扩大写入范围。
+
+在获准维护窗口内暂停权益指针变更、工作区删除和内容换票。先执行以下**全库只读预览**，核对两类计数和完整清单。若有未解释的候选，不要执行更新：
+
+```surql
+USE NS main DB _system; LET $now = time::now(); LET $revoked = SELECT VALUE db_name FROM workspace WHERE status != "active" OR current_product_entitlement.revision = NONE OR array::len(current_product_entitlement.content_collections ?? []) = 0 OR (current_product_entitlement.effective_until != NONE AND current_product_entitlement.effective_until <= $now); USE DB platform_content; LET $p = SELECT id, workspace_id, revision FROM content_authorization_projection WHERE status = "active" AND workspace_id IN $revoked; LET $g = SELECT id, workspace_id, revision, license_until FROM content_read_gate WHERE status = "active" AND (workspace_id IN $revoked OR (license_until != NONE AND license_until <= $now)); RETURN {projections_to_close: array::len($p), gates_to_close: array::len($g), projections: $p, gates: $g};
+```
+
+复核后执行以下写入。在事务内重新判定，只改 `status`，不复制预览 ID；保留返回的两份 ID 清单。若语句失败，停止并核对，不要继续按旧预览写入：
+
+```surql
+USE NS main DB _system; BEGIN TRANSACTION; LET $now = time::now(); LET $revoked = SELECT VALUE db_name FROM workspace WHERE status != "active" OR current_product_entitlement.revision = NONE OR array::len(current_product_entitlement.content_collections ?? []) = 0 OR (current_product_entitlement.effective_until != NONE AND current_product_entitlement.effective_until <= $now); USE DB platform_content; LET $p = SELECT id, workspace_id, revision FROM content_authorization_projection WHERE status = "active" AND workspace_id IN $revoked; LET $g = SELECT id, workspace_id, revision, license_until FROM content_read_gate WHERE status = "active" AND (workspace_id IN $revoked OR (license_until != NONE AND license_until <= $now)); UPDATE content_read_gate SET status = "closed" WHERE status = "active" AND id IN $g.id RETURN id; UPDATE content_authorization_projection SET status = "closed" WHERE status = "active" AND id IN $p.id RETURN id; COMMIT TRANSACTION;
+```
+
+### 3. 只读复查
+
+再执行一次步骤 2 的**同一条预览 SQL**：两项计数应为 `0`，清单应为空。随后按安装章节重跑 `--dry-run`，确认退出码为 0，并核对 `findings` 和 `alert_keys`；若仍有其他原因的告警，回到诊断，不要为清空告警关闭仍有有效权益和许可的行。完成后恢复正常业务。
+
+### 2026-12-14 的判据补漏
+
+10:16 的收敛以 revision、digest 和非空集合判断权益是否匹配，并检查了 gate 的 revision；但没有检查 workspace 状态、权益 `effective_until` 或 gate 的 `license_until`。因此，revision/digest 匹配不等于授权仍有效。后续收敛判据都要检查这三项。13:16 UTC 按上述判据关闭了 1 条投影和 7 条 gate，复查为 0/0，dry-run 三类 findings 皆空。
+
+启动时工作区迁移例程即便没有待执行迁移，也会更新 `last_migration_at` 与 `workspace.updated_at`（[`migrateAllWorkspaces`](../../server/src/db/migration-runner.ts)）。整批工作区的时间戳随重启跳变不是重新激活的证据；需核对指针、审计和投影的 `confirmed_at`，不能用 workspace 时间戳为 gate 定时。
+
 ## 离线回放
 
 ```sh
