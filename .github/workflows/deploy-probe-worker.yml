@@ -11,6 +11,15 @@ on:
       - scripts/ci/deploy-probe-worker.sh
       - .github/workflows/deploy-probe-worker.yml
   workflow_dispatch:
+    inputs:
+      workers_budget_warning_ratio:
+        description: "Workers 日用量 warning 阈值（0..1；默认 0.5，演练可用 0.01）"
+        required: true
+        default: "0.5"
+      workers_budget_critical_ratio:
+        description: "Workers 日用量 critical 阈值（0..1；默认 0.85，演练可用 0.02）"
+        required: true
+        default: "0.85"
 
 permissions:
   contents: read
@@ -43,4 +52,6 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WORKERS_BUDGET_WARNING_RATIO: ${{ inputs.workers_budget_warning_ratio || '0.5' }}
+          WORKERS_BUDGET_CRITICAL_RATIO: ${{ inputs.workers_budget_critical_ratio || '0.85' }}
         run: bash scripts/ci/deploy-probe-worker.sh
