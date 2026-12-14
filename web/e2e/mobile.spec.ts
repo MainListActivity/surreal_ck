@@ -108,6 +108,7 @@ for (const lang of ["en", "zh"]) for (const width of [375, 768]) {
           await expect.poll(() => grid.evaluate(el => el.scrollLeft)).toBeGreaterThan(30);
           await page.locator(ready).scrollIntoViewIfNeeded();
           await expect(page.locator(ready)).toBeInViewport();
+          await expect.poll(() => page.locator(ready).evaluate(el => el.parentElement!.clientWidth)).toBeGreaterThanOrEqual(40);
           await page.locator('[data-editor-tool="fields"]').tap();
           await expect(page.locator(".tool-overlay")).toBeInViewport({ ratio: 1 });
           await layout(page, ".tool-overlay");

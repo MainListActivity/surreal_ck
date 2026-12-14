@@ -245,7 +245,7 @@
   const GRID_HEADER_HEIGHT = 45;
   let viewportWidth = $state(1440);
   const gridRowHeight = $derived(viewportWidth <= 960 ? 40 : 36);
-  const ADD_FIELD_WIDTH = 56;
+  const addFieldWidth = $derived(viewportWidth <= 960 ? 72 : 56);
   const ADD_ROW_HEIGHT = 52;
 
   let columnWidths = $state<Record<string, number>>({});
@@ -253,9 +253,9 @@
   const addFieldColumn = $derived<ColumnRegular>({
     prop: "__add_field__",
     name: "",
-    size: ADD_FIELD_WIDTH,
-    minSize: ADD_FIELD_WIDTH,
-    maxSize: ADD_FIELD_WIDTH,
+    size: addFieldWidth,
+    minSize: addFieldWidth,
+    maxSize: addFieldWidth,
     pin: "colPinEnd",
     readonly: true,
     sortable: false,
@@ -372,7 +372,7 @@
   const gridViewportWidth = $derived(
     GRID_ROW_HEADER_WIDTH +
       tableView.visibleColumns.reduce((sum, col) => sum + (columnWidths[col.key] ?? GRID_COLUMN_WIDTH), 0) +
-      ADD_FIELD_WIDTH +
+      addFieldWidth +
       1,
   );
   const gridViewportHeight = $derived(GRID_HEADER_HEIGHT + visibleGridRows * gridRowHeight + 1);
@@ -1431,6 +1431,5 @@
     .grid-wrap { padding: 8px; }
     /* The complete sheet already scrolls in grid-wrap. A one-pixel inner scroll range can consume the first swipe. */
     .grid-wrap :global(revogr-viewport-scroll) { overflow-x: hidden; }
-    :global(revo-grid .grid-add-field-header) { min-width: 40px; margin-inline: -7px; }
   }
 </style>
