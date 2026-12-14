@@ -252,6 +252,7 @@ export async function workspacePortalCustomer(
       ${classifyCustomerTransactions}
       LET $otherTransactions = SELECT VALUE id FROM billing_transaction
         WHERE environment = $environment AND customer_id = $customerId
+          AND status != "draft"
           AND ([transaction_id, occurred_at] NOTINSIDE $linkedVersions
             OR [transaction_id, occurred_at] INSIDE $otherVersions)
         LIMIT 1;
