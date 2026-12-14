@@ -34,7 +34,7 @@ export type WorkspaceRef = { id: string; slug: string };
 export type WorkspaceRuntimeRef = WorkspaceRef & { dbName: string };
 export type SnapshotRecord = EntitlementDraft & { id: string; workspaceId: string; workspaceSlug: string; revision: number };
 /** 审计动作全集：须与 system 迁移中 product_entitlement_audit.action 的 ASSERT 白名单一致。 */
-export const AUDIT_ACTIONS = ["publish", "assign", "grant", "revoke", "repair"] as const;
+export const AUDIT_ACTIONS = ["publish", "assign", "grant", "revoke", "repair", "content_revoke"] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 export type AuditRecord = {
   action: AuditAction;
@@ -99,7 +99,8 @@ export interface ProductEntitlementStore {
   /** 全部快照的最大序位（不分产品）：指针回指旧快照后，新快照序位必须从它继续。 */
   maxSnapshotRevision(workspaceId: string): Promise<number | null>;
   insertSnapshot(row: SnapshotRecord): Promise<"ok" | "conflict">;
-  pointWorkspace(workspaceId: string, snapshotId: string): Promise<void>;
+  pointWorkspace(workspaceId: string, snapshotId: string, causationId?: string): Promise<void>;
+  reconcileContentEntitlement?(workspaceId: string): Promise<unknown>;
   auditByKey(actor: string, idempotencyKey: string): Promise<AuditRecord | null>;
   insertAudit(row: AuditRecord & { actor: string; idempotencyKey: string; reason: string; workspaceId: string | null }): Promise<"ok" | "conflict">;
   attachAuditEntitlement(actor: string, idempotencyKey: string, entitlementId: string): Promise<"ok" | "conflict">;
@@ -226,7 +227,7 @@ export class ProductEntitlementService {
     }
     const materialized = await this.materialize(workspace, input.idempotencyKey, revision, false);
     await this.bindAssigned(workspace.id, revision.id, item);
-    await this.store.pointWorkspace(workspace.id, materialized.snapshot.id);
+    await this.store.pointWorkspace(workspace.id, materialized.snapshot.id, input.idempotencyKey);
     await this.store.attachAuditEntitlement(actor.subject, input.idempotencyKey, materialized.snapshot.id);
     return (await this.storedView(actor.subject, input.idempotencyKey, requestDigest)) ?? materialized.view;
   }
@@ -298,6 +299,7 @@ export class ProductEntitlementService {
       throw new ProductEntitlementError("not_found", "工作区不存在或不可访问");
     }
     const { view, snapshot } = await this.viewFor(workspace);
+    await this.store.reconcileContentEntitlement?.(workspace.id);
     return await this.enrichCustomerView(workspace, view, snapshot);
   }
 
@@ -412,7 +414,7 @@ export class ProductEntitlementService {
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const same = await this.store.snapshotByDigest(workspace.id, draft.digest);
       if (same) {
-        if (point) await this.store.pointWorkspace(workspace.id, same.id);
+        if (point) await this.store.pointWorkspace(workspace.id, same.id, causationId);
         return { snapshot: same, view: toView(workspace.slug, same.revision, same, resource) };
       }
       const [current, newest] = await Promise.all([
@@ -430,7 +432,7 @@ export class ProductEntitlementService {
       if (inserted === "ok") {
         const saved = await this.store.snapshotByDigest(workspace.id, draft.digest);
         if (!saved) throw new ProductEntitlementError("conflict", "权益快照没有写上");
-        if (point) await this.store.pointWorkspace(workspace.id, saved.id);
+        if (point) await this.store.pointWorkspace(workspace.id, saved.id, causationId);
         return { snapshot: saved, view: toView(workspace.slug, saved.revision, saved, resource) };
       }
     }

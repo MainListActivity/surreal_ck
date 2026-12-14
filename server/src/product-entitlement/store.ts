@@ -10,6 +10,54 @@ type Queryable = { query(sql: string, params?: Record<string, unknown>): Promise
 type SessionFactory = (database: string, namespace: string) => Promise<Queryable>;
 type Row = Record<string, unknown>;
 
+const CONTENT_AUTHORITY_SQL = `
+  LET $authorityId = type::record("content_entitlement_authority", [$current.db_name]);
+  LET $authority = (SELECT * FROM ONLY $authorityId);
+  LET $target = IF $movePointer THEN $next ELSE $linked END;
+  LET $projectionMismatch = array::len(SELECT VALUE id FROM content_authorization_projection
+    WHERE workspace_id = $current.db_name AND status = "active"
+      AND (revision_number != $target.revision OR digest != $target.digest)) > 0;
+  LET $rotate = $current.db_name != NONE AND ($movePointer OR $authority = NONE
+    OR $authority.revision != $target.revision OR $authority.digest != $target.digest OR $projectionMismatch);
+  LET $generation = IF $rotate THEN rand::uuid() ELSE $authority.generation END;
+  LET $removeAll = IF $rotate THEN (
+    $movePointer OR $authority != NONE OR $target.revision = NONE
+    OR array::len($target.content_collections ?? []) = 0
+    OR array::len(($target.content_actions ?? []) + ($target.ai_actions ?? [])) = 0
+    OR $projectionMismatch
+  ) ELSE false END;
+  LET $projections = IF $removeAll THEN (
+    SELECT VALUE id FROM content_authorization_projection WHERE workspace_id = $current.db_name AND status = "active"
+  ) ELSE [] END;
+  LET $gates = IF $rotate THEN (
+    SELECT VALUE id FROM content_read_gate WHERE workspace_id = $current.db_name AND status = "active"
+      AND ($removeAll OR revision != <string>$target.revision)
+  ) ELSE [] END;
+  IF $rotate {
+    IF array::len($projections) > 0 { UPDATE $projections SET status = "closed" RETURN NONE; };
+    IF array::len($gates) > 0 { UPDATE $gates SET status = "closed" RETURN NONE; };
+    UPSERT $authorityId CONTENT {
+      generation: $generation, revision: $target.revision, digest: $target.digest, write_nonce: rand::uuid()
+    } RETURN NONE;
+  };
+  USE DB _system;
+  IF $movePointer {
+    UPDATE $workspace SET current_product_entitlement = $snapshot RETURN NONE;
+  };
+  IF $rotate AND (array::len($projections) + array::len($gates) > 0 OR ($movePointer
+    AND array::len($linked.content_collections ?? []) > 0
+    AND array::len(($linked.content_actions ?? []) + ($linked.ai_actions ?? [])) > 0)) {
+    INSERT INTO product_entitlement_audit {
+      actor_subject: "system:content-entitlement", action: "content_revoke", workspace: $workspace,
+      reason: IF $movePointer THEN ($causationId ?? $target.correlation_id) ELSE "reconcile" END,
+      idempotency_key: <string>$generation, request_digest: $target.digest ?? "none",
+      entitlement: $target.id, product_plan_revision: $target.product_plan_revision
+    };
+  };
+`;
+
+const CONTENT_SNAPSHOT_FIELDS = "id, revision, digest, correlation_id, product_plan_revision, content_collections, content_actions, ai_actions";
+
 const rows = (value: unknown): Row[] => Array.isArray(value) && Array.isArray(value[0]) ? value[0] as Row[] : [];
 const first = (value: unknown): Row | null => rows(value)[0] ?? null;
 const idOf = (value: unknown): string | null => toStringRecordId(value)?.toString() ?? (typeof value === "string" ? value : null);
@@ -57,6 +105,7 @@ export class SurrealProductEntitlementStore implements ProductEntitlementStore {
     private readonly namespace = env.SURREAL_NS,
     private readonly callerOwnsTransaction = false,
     private readonly fencedWrite?: (db: Queryable, sql: string, params: Record<string, unknown>) => Promise<unknown>,
+    private readonly contentDatabase = env.CONTENT_DATABASE,
   ) {}
 
   private async db(): Promise<Queryable> {
@@ -513,15 +562,15 @@ export class SurrealProductEntitlementStore implements ProductEntitlementStore {
     }
   }
 
-  async pointWorkspace(workspaceId: string, snapshotId: string): Promise<void> {
+  async pointWorkspace(workspaceId: string, snapshotId: string, causationId?: string): Promise<void> {
     // 指针必须跟随当前绑定产品，而不是单调最大的快照 revision：
     // digest 命中旧快照的恢复指派（降级→恢复、grant 到期回退）需要回指到
     // 当前绑定产品的既有快照。单调保护只拦「目标产品不是当前绑定产品」的旧快照。
     await this.atomicWrite(`
       ${this.callerOwnsTransaction ? "" : "BEGIN TRANSACTION;"}
-      LET $next = (SELECT revision, product_plan_revision FROM ONLY $snapshot);
-      LET $current = (SELECT current_product_entitlement FROM ONLY $workspace);
-      LET $linked = IF $current = NONE THEN NONE ELSE $current.current_product_entitlement END;
+      LET $next = (SELECT ${CONTENT_SNAPSHOT_FIELDS} FROM ONLY $snapshot WHERE workspace = $workspace);
+      LET $current = (SELECT current_product_entitlement, db_name FROM ONLY $workspace);
+      LET $linked = (SELECT ${CONTENT_SNAPSHOT_FIELDS} FROM ONLY $current.current_product_entitlement);
       LET $item = (SELECT product_plan_revision, status, effective_from, effective_until,
         subscription.status AS subscription_status
         FROM quota_subscription_item WHERE active_workspace = $workspace LIMIT 1)[0];
@@ -530,16 +579,42 @@ export class SurrealProductEntitlementStore implements ProductEntitlementStore {
         AND ($item.effective_until = NONE OR $item.effective_until > time::now())
         AND ($item.subscription_status = "active" OR $item.subscription_status = "trialing")
         THEN $item.product_plan_revision ELSE NONE END;
-      IF $next.revision != NONE
+      LET $movePointer = $next.revision != NONE AND $next.id != $linked.id
          AND ($linked = NONE
            OR $linked.revision < $next.revision
-           OR ($bound != NONE AND $next.product_plan_revision = $bound)) {
-        UPDATE $workspace SET current_product_entitlement = $snapshot;
-      };
+           OR ($bound != NONE AND $next.product_plan_revision = $bound));
+      USE DB ${this.contentDatabase};
+      ${CONTENT_AUTHORITY_SQL}
       ${this.callerOwnsTransaction ? "" : "COMMIT TRANSACTION;"}
     `, {
-      workspace: new StringRecordId(workspaceId), snapshot: new StringRecordId(snapshotId),
+      workspace: new StringRecordId(workspaceId), snapshot: new StringRecordId(snapshotId), causationId,
     });
+  }
+
+  async reconcileContentEntitlement(workspaceId: string): Promise<{ snapshotId: string | null; generation: string } | null> {
+    const result = await this.atomicWrite(`
+      BEGIN TRANSACTION;
+      LET $current = (SELECT current_product_entitlement, db_name FROM ONLY $workspace);
+      LET $linked = (SELECT ${CONTENT_SNAPSHOT_FIELDS} FROM ONLY $current.current_product_entitlement);
+      LET $movePointer = false;
+      LET $next = NONE;
+      LET $snapshot = NONE;
+      LET $causationId = NONE;
+      USE DB ${this.contentDatabase};
+      ${CONTENT_AUTHORITY_SQL}
+      RETURN { snapshot: $target.id, generation: <option<string>>$generation };
+      COMMIT TRANSACTION;
+    `, { workspace: new StringRecordId(workspaceId) });
+    const authority = Array.isArray(result) ? result.at(-2) as Row | null : null;
+    if (typeof authority?.generation !== "string") return null;
+    return { snapshotId: idOf(authority.snapshot), generation: authority.generation };
+  }
+
+  async contentSnapshot(workspaceId: string): Promise<(SnapshotRecord & { generation: string }) | null> {
+    const authority = await this.reconcileContentEntitlement(workspaceId);
+    if (!authority?.snapshotId) return null;
+    const snapshot = await this.snapshotById(authority.snapshotId);
+    return snapshot && { ...snapshot, generation: authority.generation };
   }
 
   async auditByKey(actor: string, idempotencyKey: string): Promise<AuditRecord | null> {
