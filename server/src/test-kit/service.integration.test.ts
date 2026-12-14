@@ -577,18 +577,22 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     release();
     for (let i = 0; i < 50 && (await q(`SELECT VALUE status FROM ops_invitation WHERE email = "kit+late-fail@example.com";`))[0] !== "failed"; i += 1) await Bun.sleep(20);
     expect(await databases()).toContain("ws_kit_late_fail");
+    let now = new Date();
     const deps = {
       systemDb: queryClient(),
       dropDatabase: async (name: string) => { await db!.query(`REMOVE DATABASE IF EXISTS ${name};`); },
       cancelIdpProvision: fakeIdp.cancelProvision, disableIdpUser: fakeIdp.disableUser.bind(fakeIdp),
+      now: () => now,
       log: () => {},
     };
     await runFailedTestKitInvitationReaper({ ...deps, dropDatabase: async () => { throw new Error("fixture unavailable"); } });
     expect(await databases()).toContain("ws_kit_late_fail");
     expect(await codeOf(svc.purge(AGENT, { subject: "sub-late-fail", confirm: "purge sub-late-fail" }))).toBe("cleanup_pending");
+    now = new Date(now.getTime() + 61_000);
     await runFailedTestKitInvitationReaper({ ...deps, cancelIdpProvision: async () => { throw new Error("IdP unavailable"); } });
     expect(await fakeIdp.findUserByEmail("kit+late-fail@example.com")).not.toBeNull();
     expect((await svc.list(AGENT)).inFlight).toContainEqual(expect.objectContaining({ email: "kit+late-fail@example.com" }));
+    now = new Date(now.getTime() + 121_000);
     await runFailedTestKitInvitationReaper(deps);
     expect(await databases()).not.toContain("ws_kit_late_fail");
     expect(await databases()).toContain("ws_signal_test_a");

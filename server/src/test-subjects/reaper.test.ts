@@ -4,7 +4,7 @@
 
 import { describe, expect, test } from "bun:test";
 import type { Queryable } from "./store";
-import { purgeTestSubject, runFailedTestKitInvitationReaper, runTestSubjectReaper, type TestSubjectReaperDeps } from "./reaper";
+import { purgeTestSubject, runFailedTestKitInvitationReaper, runTestSubjectReaper, testKitCleanupBackoffMs, type TestSubjectReaperDeps } from "./reaper";
 
 const CATALOG_TABLES = [{ name: "workspace" }];
 
@@ -87,6 +87,46 @@ describe("runTestSubjectReaper（纯告警扫描）", () => {
     d.protectedEmails = ["qa-synth-monitor@qa.maplayer.top"];
     await runFailedTestKitInvitationReaper(d);
     expect(queries.some((q) => q.includes("FROM ops_invitation") && q.includes("NOT IN $protectedEmails"))).toBe(true);
+  });
+
+
+  test("失败开通清理持续失败时按分钟级指数退避，且不丢重试", async () => {
+    expect(testKitCleanupBackoffMs(1)).toBe(60_000);
+    expect(testKitCleanupBackoffMs(2)).toBe(120_000);
+    expect(testKitCleanupBackoffMs(3)).toBe(240_000);
+    expect(testKitCleanupBackoffMs(4)).toBe(300_000);
+    expect(testKitCleanupBackoffMs(9)).toBe(300_000);
+
+    const key = "kit-backoff-unit";
+    const { db } = fakeSystemDb([
+      { sql: "SELECT id, operator_subject", rows: [{
+        id: "ops_invitation:backoff", operator_subject: "agent", email: "kit+backoff@example.com",
+        workspace_slug: "kit-backoff", test_kit_cancellation_token: "cancellation-token",
+      }] },
+      { sql: "FROM ops_invitation", rows: [{
+        id: "ops_invitation:backoff", idempotency_key: key, status: "failed", error_code: "invite-interrupted",
+      }] },
+    ]);
+    let calls = 0;
+    let now = new Date("2026-12-14T05:00:00Z");
+    const d = deps(db, []);
+    d.now = () => now;
+    d.cancelIdpProvision = async () => { calls += 1; throw new Error("IdP unavailable"); };
+
+    await runFailedTestKitInvitationReaper(d);
+    expect(calls).toBe(1);
+    await runFailedTestKitInvitationReaper(d);
+    expect(calls).toBe(1);
+
+    now = new Date(now.getTime() + 61_000);
+    await runFailedTestKitInvitationReaper(d);
+    expect(calls).toBe(2);
+    now = new Date(now.getTime() + 61_000);
+    await runFailedTestKitInvitationReaper(d);
+    expect(calls).toBe(2);
+    now = new Date(now.getTime() + 60_000);
+    await runFailedTestKitInvitationReaper(d);
+    expect(calls).toBe(3);
   });
 
   test("开通中主体排除在清单外（查询本身带排除条件）", async () => {

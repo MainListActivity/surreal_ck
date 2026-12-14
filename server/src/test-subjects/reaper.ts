@@ -494,10 +494,24 @@ async function purgeFailedTestKitInvitationOnce(deps: TestSubjectReaperDeps, key
 // 并带上每行的卡住原因——持续卡住这一信号本身不丢。
 let lastDeferredCleanupKeys: string | undefined;
 
+/** 失败清理不是用户同步路径；持续失败按 1/2/4/5 分钟退避，封顶 5 分钟。 */
+export function testKitCleanupBackoffMs(failures: number): number {
+  const exponent = Math.max(0, Math.min(3, failures - 1));
+  return Math.min(5 * 60_000, 60_000 * 2 ** exponent);
+}
+
+const cleanupBackoffs = new Map<string, { failures: number; nextAt: number }>();
+
+function markCleanupIncomplete(key: string, nowMs: number): void {
+  const failures = (cleanupBackoffs.get(key)?.failures ?? 0) + 1;
+  cleanupBackoffs.set(key, { failures, nextAt: nowMs + testKitCleanupBackoffMs(failures) });
+}
+
 export async function runFailedTestKitInvitationReaper(deps: TestSubjectReaperDeps): Promise<void> {
   const log = deps.log ?? defaultLog;
   const deferredRows: { key: string; reason: string }[] = [];
-  const stale = new DateTime(new Date((deps.now?.() ?? new Date()).getTime() - TEST_KIT_STALE_MS));
+  const nowMs = (deps.now?.() ?? new Date()).getTime();
+  const stale = new DateTime(new Date(nowMs - TEST_KIT_STALE_MS));
   const query: Queryable["query"] = (sql, params) => retryAtomicConflict(() => deps.systemDb.query(sql, params));
   const protectedEmails = [...normalizeProtectedEmails(deps.protectedEmails)];
   const pending = firstArray(await query(
@@ -509,9 +523,18 @@ export async function runFailedTestKitInvitationReaper(deps: TestSubjectReaperDe
          OR (status = "processing" AND ${STALE_TEST_KIT_EXECUTION}));`,
     { stale, conflict: INVITE_PROVISIONING_CONFLICT, repair: INVITE_PROVISIONING_REPAIR, protectedEmails },
   ));
+  const pendingKeys = new Set(pending.map((row) => String(row.idempotency_key)));
+  for (const key of cleanupBackoffs.keys()) {
+    if (!pendingKeys.has(key)) cleanupBackoffs.delete(key);
+  }
   for (const row of pending) {
+    const key = String(row.idempotency_key);
+    const backoff = cleanupBackoffs.get(key);
+    if (backoff && backoff.nextAt > nowMs) {
+      deferredRows.push({ key, reason: "retry_backoff" });
+      continue;
+    }
     try {
-      const key = String(row.idempotency_key);
       if (row.status === "processing") {
         // 开通与清理共用单个 origin 进程；不能清理仍在执行的慢请求。
         if (runningTestKitProvisions.has(key)) continue;
@@ -539,11 +562,17 @@ export async function runFailedTestKitInvitationReaper(deps: TestSubjectReaperDe
       const cleaned = await purgeFailedTestKitInvitation(deps, key, (reason) => {
         deferredRows.push({ key, reason });
       });
+      if (cleaned) {
+        cleanupBackoffs.delete(key);
+      } else {
+        markCleanupIncomplete(key, nowMs);
+      }
       // 未带原因回调的 false（老路径兜底）也按 unknown 归集。
       if (!cleaned && !deferredRows.some((row) => row.key === key)) {
         deferredRows.push({ key, reason: "unknown" });
       }
     } catch {
+      markCleanupIncomplete(key, nowMs);
       log("test_kit.cleanup_failed", {});
     }
   }
