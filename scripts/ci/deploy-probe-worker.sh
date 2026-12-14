@@ -40,12 +40,25 @@ rm -f "${tmpconfig_probe}"
 echo "== 计算 claims 模板 sha256 并渲染配置"
 sha_roster=$(sha256sum web/public/claims-reconciliation/creditor-roster.xlsx | cut -d' ' -f1)
 sha_ledger=$(sha256sum web/public/claims-reconciliation/enterprise-ledger.xlsx | cut -d' ' -f1)
+workers_warning_ratio=${WORKERS_BUDGET_WARNING_RATIO:-0.5}
+workers_critical_ratio=${WORKERS_BUDGET_CRITICAL_RATIO:-0.85}
+ratio_re='^(0(\.[0-9]+)?|1(\.0+)?)$'
+if ! [[ "${workers_warning_ratio}" =~ ${ratio_re} && "${workers_critical_ratio}" =~ ${ratio_re} ]]; then
+  echo "::error::Workers 预算阈值必须是 0..1 的小数（例如 0.5/0.85；演练可用 0.01/0.02）"
+  exit 1
+fi
+if ! awk -v w="${workers_warning_ratio}" -v c="${workers_critical_ratio}" 'BEGIN { exit !(w < c) }'; then
+  echo "::error::Workers 预算 warning 阈值必须小于 critical 阈值"
+  exit 1
+fi
 config="wrangler.probe.generated.jsonc"
 trap 'rm -f "${config}"' EXIT
 sed -e "s/__D1_DATABASE_ID__/${DB_ID}/" \
     -e "s/__CF_ACCOUNT_ID__/${CLOUDFLARE_ACCOUNT_ID}/" \
     -e "s/__SHA256_CREDITOR_ROSTER__/${sha_roster}/" \
     -e "s/__SHA256_ENTERPRISE_LEDGER__/${sha_ledger}/" \
+    -e "s/__WORKERS_BUDGET_WARNING_RATIO__/${workers_warning_ratio}/" \
+    -e "s/__WORKERS_BUDGET_CRITICAL_RATIO__/${workers_critical_ratio}/" \
     cloudflare/wrangler.probe.template.jsonc > "${config}"
 
 echo "== wrangler deploy"
