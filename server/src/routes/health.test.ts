@@ -39,10 +39,19 @@ describe("health route", () => {
 
     const response = await routes.request("/api/health");
 
-    expect(response.status).toBe(200);
+    // surrealdb=down 即 503（readiness 语义），body 照常承载明细。
+    expect(response.status).toBe(503);
     const body = (await response.json()) as Record<string, unknown>;
     expect(body.status).toBe("degraded");
     expect(body.surrealdb).toBe("down");
+  });
+
+  test("surrealdb=down 时 HTTP 503，db 恢复后回 200", async () => {
+    for (const [probe, root, expected] of [[down, up, 503], [up, down, 503], [down, down, 503], [up, up, 200]] as const) {
+      const routes = createHealthRoutes({ checkHealthProbe: probe, checkRootConnection: root });
+      const response = await routes.request("/health");
+      expect(response.status).toBe(expected);
+    }
   });
 
   test("探测连接失败 → 如实 down（演练断连对象的失败即 /health down）", async () => {
