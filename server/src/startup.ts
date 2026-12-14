@@ -401,7 +401,8 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
           await bootStep("workspace-migrations", () => migrateAllWorkspaces(undefined, { readinessOnly: true }));
           await bootStep("content-publisher", deps.initContentPublisherSession
             ?? (() => initContentPublisherSession({ readinessOnly: true })));
-          await bootStep("content-projection", initProjection);
+          await bootStep("content-projection", deps.initContentProjectionSession
+            ?? (() => initContentProjectionSession({ readinessOnly: true })));
         },
       ));
     }
