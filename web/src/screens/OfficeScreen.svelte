@@ -19,6 +19,8 @@
   import RiskNotificationInbox from "../components/RiskNotificationInbox.svelte";
   import OfficeOnboardingPanel from "../components/OfficeOnboardingPanel.svelte";
   import { getSurreal } from "../lib/surreal";
+  import { api } from "../lib/api";
+  import { officeApiFrom, retryOfficeTask } from "../lib/office-onboarding";
   import {
     openOfficeRuntime,
     type OfficeDataRuntime,
@@ -37,10 +39,11 @@
 
   let snap = $state<OfficeSnapshot | null>(null);
   let openError = $state<string | null>(null);
-  let actionError = $state<{ key: "lifecycleFailed" | "resolveFailed"; detail: string } | null>(null);
+  let actionError = $state<{ key: "lifecycleFailed" | "resolveFailed" | "retryTaskFailed"; detail: string } | null>(null);
   let selectedId = $state<string | null>(null);
   let busyKey = $state<string | null>(null);
   let runtime: OfficeDataRuntime | null = null;
+  const officeApi = officeApiFrom(api);
 
   const isAdmin = $derived(canWriteSharedStructure());
   const selected = $derived(
@@ -147,6 +150,21 @@
     const outcome = await runtime.resolveNotification(id, resolution);
     busyKey = null;
     if (!outcome.ok) actionError = { key: "resolveFailed", detail: outcome.message };
+  }
+
+  async function retryFailedTask(taskId: string) {
+    busyKey = `retry:${taskId}`;
+    actionError = null;
+    try {
+      const outcome = await retryOfficeTask(officeApi, slug, taskId);
+      if (!outcome.ok) {
+        actionError = { key: "retryTaskFailed", detail: outcome.message ?? "" };
+      } else {
+        void runtime?.refresh();
+      }
+    } finally {
+      busyKey = null;
+    }
   }
 
   function retry() {
@@ -261,7 +279,11 @@
         {:else}
           <div class="activity-list">
             {#each snap.activity as item (item.id)}
-              <article class="activity-card" class:selected={item.id === selectedId}>
+              <article
+                class="activity-card"
+                class:selected={item.id === selectedId}
+                class:task-failed={item.kind === "task" && item.status === "failed"}
+              >
                 <button type="button" class="activity-summary" onclick={() => (selectedId = selectedId === item.id ? null : item.id)}>
                   <span class="kind kind-{item.kind}"><span aria-hidden="true">{copy.activityKind[item.kind]}</span></span>
                   <span class="activity-title">{officeActivityTitle(item, copy)}</span>
@@ -274,13 +296,28 @@
                       {@const task = snap.tasks.find((candidate) => candidate.id === selected.taskId)}
                       {#if task}
                         <dl>
-                          <div><dt>{copy.status}</dt><dd>{copy.taskStatus[task.status]}</dd></div>
+                          <div><dt>{copy.status}</dt><dd class:task-error={task.status === "failed"}>{copy.taskStatus[task.status]}</dd></div>
                           <div><dt>{copy.goal}</dt><dd>{officeGeneratedText(task.id, task.goal, copy)}</dd></div>
                           <div><dt>{copy.delegation}</dt><dd>{nameOf(task.assignerId)} → {nameOf(task.assigneeId)}</dd></div>
                           <div><dt>{copy.hierarchy}</dt><dd>{copy.taskDepth(task.depth, task.parentId)}</dd></div>
                           <div><dt>{copy.due}</dt><dd>{formatTime(task.dueAt)}</dd></div>
-                          {#if task.resultSummary}<div><dt>{copy.result}</dt><dd>{officeTaskResult(task, copy)}</dd></div>{/if}
+                          {#if task.status === "failed" && task.errorMessage}
+                            <div><dt>{copy.taskError}</dt><dd class="task-error" data-testid="office-task-error">{task.errorMessage}</dd></div>
+                          {:else if task.resultSummary}
+                            <div><dt>{copy.result}</dt><dd>{officeTaskResult(task, copy)}</dd></div>
+                          {/if}
                         </dl>
+                        {#if task.status === "failed" && isAdmin}
+                          <button
+                            type="button"
+                            class="secondary-btn"
+                            data-testid="retry-office-task"
+                            disabled={busyKey !== null || isWorkspaceWriteLocked()}
+                            onclick={() => void retryFailedTask(task.id)}
+                          >
+                            <RefreshCw size={12} />{busyKey === `retry:${task.id}` ? copy.retryingTask : copy.retryTask}
+                          </button>
+                        {/if}
                         {#if snap.messages.some((message) => message.taskId === task.id)}
                           <h5>{copy.relatedMessages}</h5>
                           {#each snap.messages.filter((message) => message.taskId === task.id) as message (message.id)}
@@ -641,6 +678,8 @@
 
   .drilldown dt { color: var(--text-3); }
   .drilldown dd { margin: 0; overflow-wrap: anywhere; }
+  .drilldown dd.task-error { color: var(--error, #e06c6c); }
+  .activity-card.task-failed { border-color: color-mix(in srgb, var(--error, #e06c6c) 45%, var(--border)); }
 
   .thread {
     margin: 2px 0;

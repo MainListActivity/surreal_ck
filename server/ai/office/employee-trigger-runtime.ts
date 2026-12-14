@@ -242,8 +242,13 @@ export type ReconcileResult = {
 
 export type EmployeeTarget = { database: string; employeeId: string };
 
+export type ReconcileDiscoverContext = {
+  /** 当前 lane 上仍有未结算 waiter 的 triggerId 集合（在途投递，不可误判为失败）。 */
+  activeWaiters: ReadonlySet<string>;
+};
+
 export type ReconcileOptions = {
-  discover?: (session: TriggerSession) => Promise<TriggerDelivery[]>;
+  discover?: (session: TriggerSession, ctx?: ReconcileDiscoverContext) => Promise<TriggerDelivery[]>;
 };
 
 /** 控制面只读员工 ID 与最早恢复时间，窗口和业务数据仍走员工会话。 */
@@ -1363,6 +1368,7 @@ export function createEmployeeTriggerRuntime(deps: {
         (state as { error?: unknown }).error ?? `run-${state.status}`,
       );
       await setStatus(session, triggerId, "failed", { message });
+      await emitTriggerFailed(lane, triggerId, envelope.reason, message);
       return { outcome: "failed", triggerId, error: message };
     }
 
@@ -1386,7 +1392,24 @@ export function createEmployeeTriggerRuntime(deps: {
       return { outcome: "waiting", triggerId };
     }
     await setStatus(session, triggerId, "failed", { message: result.error });
+    await emitTriggerFailed(lane, triggerId, envelope.reason, result.error);
     return { outcome: "failed", triggerId, error: result.error };
+  }
+
+  async function emitTriggerFailed(
+    lane: Lane,
+    triggerId: string,
+    reason: string | undefined,
+    error: string,
+  ): Promise<void> {
+    await emitRuntimeSignal({
+      kind: "trigger-failed",
+      database: lane.database,
+      employeeId: lane.employeeId,
+      triggerId,
+      reason,
+      detail: { error },
+    });
   }
 
   /** 认领数超上限：同键终态 failed + retry-exhausted signal。返回 true 表示已按终态处理。 */
@@ -1411,6 +1434,12 @@ export function createEmployeeTriggerRuntime(deps: {
       reason: typeof claimed.reason === "string" ? claimed.reason : undefined,
       detail: { attempts, max: limits.maxTriggerAttempts },
     });
+    await emitTriggerFailed(
+      lane,
+      triggerId,
+      typeof claimed.reason === "string" ? claimed.reason : undefined,
+      message,
+    );
     settleWaiter(lane, triggerId, { outcome: "failed", triggerId, error: message });
     return true;
   }
@@ -1783,7 +1812,10 @@ export function createEmployeeTriggerRuntime(deps: {
         };
         try {
           if (options?.discover) {
-            const deliveries = await options.discover(session);
+            const activeWaiters = new Set(
+              [...lane.waiters.values()].filter((waiter) => !waiter.settled).map((waiter) => waiter.triggerId),
+            );
+            const deliveries = await options.discover(session, { activeWaiters });
             outcomes = await inPersist(lane, () => persistDiscovered(session, lane, deliveries));
           }
           return await recover();
@@ -1853,6 +1885,7 @@ export function createEmployeeTriggerRuntime(deps: {
             if (!state) {
               // 显式 suspended 的触发缺 snapshot = 持久层不一致，fail-closed。
               await setStatus(session, triggerId, "failed", { message: "snapshot-missing" });
+              await emitTriggerFailed(lane, triggerId, envelope.reason, "snapshot-missing");
               return { outcome: "failed", triggerId, error: "snapshot-missing" };
             }
             if (state.status !== "suspended") {
@@ -1885,6 +1918,7 @@ export function createEmployeeTriggerRuntime(deps: {
               return { outcome: "waiting", triggerId };
             }
             await setStatus(session, triggerId, "failed", { message: result.error });
+            await emitTriggerFailed(lane, triggerId, envelope.reason, result.error);
             return { outcome: "failed", triggerId, error: result.error };
           } finally {
             await releaseWindow(session, employeeId, holder).catch(() => undefined);

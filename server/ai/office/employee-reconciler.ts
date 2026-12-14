@@ -119,7 +119,12 @@ export function createEmployeeReconciler<Connection>(deps: {
   pollIntervalMs?: number;
   now?: () => number;
   onError?: (phase: "catalog" | "subscribe" | "reconcile", database: string) => void;
-}): { tick(): Promise<void>; stop(): Promise<void>; stats(): { live: number; poll: number; subscribed: number } } {
+}): {
+  tick(): Promise<void>;
+  stop(): Promise<void>;
+  wake(database: string, event: Wake): void;
+  stats(): { live: number; poll: number; subscribed: number };
+} {
   const { runtime } = deps;
   const now = deps.now ?? Date.now;
   const concurrency = deps.concurrency ?? 4;
@@ -315,6 +320,12 @@ export function createEmployeeReconciler<Connection>(deps: {
       workspaces.clear();
       await Promise.all(running.values());
     },
+    wake(database: string, event: Wake) {
+      if (stopped) return;
+      const workspace = workspaces.get(database);
+      if (!workspace) return;
+      onWake(workspace.pending, event);
+    },
     stats() {
       let live = 0;
       let poll = 0;
@@ -388,6 +399,11 @@ export function startEmployeeReconciler(): EmployeeReconcilerHandle {
         }
       });
     },
+  });
+  runtime.onSignal((signal) => {
+    if (signal.kind === "trigger-failed") {
+      reconciler.wake(signal.database, { employee: signal.employeeId });
+    }
   });
   const tick = () => {
     void reconciler.tick().catch(() => console.warn("[employee-reconcile] tick failed"));

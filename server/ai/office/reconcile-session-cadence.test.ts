@@ -77,6 +77,7 @@ function fixture(databases = ["ws_work", "ws_idle"], options: { maxLiveSubscript
       time += ms;
       await coordinator.tick();
     },
+    wake: coordinator.wake,
     stop: coordinator.stop,
   };
 }
@@ -259,5 +260,25 @@ test("订阅失败指数退避：10s 起步翻倍，成功后清零", async () =
   await f.tick(40_000);
   expect(f.watched.at(-1)).toBe("ws_work:live");
   expect(f.errors).toEqual([]);
+  await f.stop();
+});
+
+test("reconciler.wake：失败信号立即唤醒对账且重复 wake 幂等去重", async () => {
+  const f = fixture(["ws_work"], { maxLiveSubscriptions: 0, pollIntervalMs: minuteMs });
+  await f.tick();
+  f.reconciled.length = 0;
+
+  f.office.set("ws_work", [employee]);
+  // 连续发多次同一员工的 wake 信号（模拟 LIVE 事件 + runtime signal 双重唤醒）。
+  f.wake("ws_work", { employee });
+  f.wake("ws_work", { employee });
+  f.wake("ws_work", { employee });
+  // 无需等 pollIntervalMs（60s），下一次 1s tick 即对账且只执行一次。
+  await f.tick(1_000);
+  expect(f.reconciled).toEqual([{ database: "ws_work", employeeId: employee }]);
+  // 再次 tick 无新 wake 不重复对账。
+  f.reconciled.length = 0;
+  await f.tick(1_000);
+  expect(f.reconciled).toEqual([]);
   await f.stop();
 });

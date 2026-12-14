@@ -262,6 +262,7 @@ export type AppOptions = {
     slug: string;
     callerToken: string;
     taskId: string;
+    requestKey?: string;
   }) => Promise<import("../ai/office/office-trigger-adapter").OfficeTaskDispatchResult>;
   /** LCA05 共享 AI 额度门禁；注入后 /api/chat 新 run 在启动 workflow 前原子预留。 */
   aiAllowance?: AiAllowanceService;
