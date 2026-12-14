@@ -39,7 +39,7 @@ export type OfficeRequestWakeAction = (
  * 任务上的 assignee 员工；office-task:<taskId> 幂等键让重复点击/刷新收敛。
  */
 export type OfficeTaskDispatchAction = (
-  input: { slug: string; callerToken: string; taskId: string },
+  input: { slug: string; callerToken: string; taskId: string; requestKey?: string },
 ) => Promise<OfficeTaskDispatchResult>;
 
 function resultToResponse(result: Exclude<OfficeBootstrapResult, { kind: "ok" }>): HttpError {
@@ -246,10 +246,25 @@ export function createOfficeRoutes(input: {
       if (!/^office_task:[A-Za-z0-9_]+$/u.test(c.req.param("taskId"))) {
         throw new HttpError(400, "office-task-invalid", "任务 id 不合法");
       }
+      let requestKey: string | undefined;
+      const contentType = c.req.header("content-type") ?? "";
+      if (contentType.includes("application/json")) {
+        const rawBody = await c.req.json().catch(() => null);
+        if (rawBody !== null && typeof rawBody === "object" && "requestKey" in rawBody) {
+          const candidate = (rawBody as { requestKey?: unknown }).requestKey;
+          if (candidate !== undefined) {
+            if (typeof candidate !== "string" || !/^[A-Za-z0-9_-]{1,64}$/u.test(candidate)) {
+              throw new HttpError(400, "office-task-invalid", "重试键 requestKey 不合法");
+            }
+            requestKey = candidate;
+          }
+        }
+      }
       const result = await input.dispatchTask({
         slug: c.req.param("slug"),
         callerToken: c.var.user.rawToken,
         taskId: c.req.param("taskId"),
+        ...(requestKey ? { requestKey } : {}),
       });
       if (result.kind !== "ok") throw dispatchResultToResponse(result);
       return c.json({ ok: true, outcome: result.outcome, triggerId: result.triggerId });
