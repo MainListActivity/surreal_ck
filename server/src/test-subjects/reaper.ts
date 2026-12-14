@@ -8,6 +8,7 @@ import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { runningTestKitProvisions, TEST_KIT_STALE_MS } from "../test-kit/provision-state";
 import { INVITE_PROVISIONING_CONFLICT, INVITE_PROVISIONING_REPAIR } from "../workspaces/provisioning-conflict";
 import { sendCompanyOpsAlert } from "../ops-alert/ops-alert";
+import { env } from "../env";
 import { isProtectedFixtureEmail, normalizeProtectedEmails, ProtectedFixtureError } from "../test-kit/protected-fixtures";
 
 type Log = (event: string, fields: Record<string, unknown>) => void;
@@ -171,8 +172,21 @@ export async function teardownWorkspace(
   deps: Pick<TestSubjectReaperDeps, "systemDb" | "dropDatabase" | "log">,
   wid: StringRecordId,
   dbName: string,
+  contentDatabase = env.CONTENT_DATABASE,
 ): Promise<void> {
   const log = deps.log ?? defaultLog;
+  await retryAtomicConflict(() => deps.systemDb.query(`
+    BEGIN TRANSACTION;
+    UPDATE $wid SET status = "archived" WHERE status != "archived" RETURN NONE;
+    USE DB ${contentDatabase};
+    LET $authorityId = type::record("content_entitlement_authority", [$dbName]);
+    UPSERT $authorityId CONTENT { generation: rand::uuid(), write_nonce: rand::uuid() } RETURN NONE;
+    UPDATE content_authorization_projection SET status = "closed"
+      WHERE workspace_id = $dbName AND status = "active" RETURN NONE;
+    UPDATE content_read_gate SET status = "closed"
+      WHERE workspace_id = $dbName AND status = "active" RETURN NONE;
+    COMMIT TRANSACTION;
+  `, { wid, dbName }));
   await deps.dropDatabase(dbName);
   // 先探测目录：缺失的可选表根本不发 DELETE（服务端报错会产生噪声日志）；
   // 缺失的必要表是控制面异常，不静默——告警后跳过（对不存在的表 DELETE 没有意义）。

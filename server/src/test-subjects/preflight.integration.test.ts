@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { DateTime, jsonify, type Surreal } from "surrealdb";
 
 import { applySystemFixtureSchema, startMemorySurrealFork } from "../../test/memory-surreal-fork";
+import { ensurePlatformContentSchema } from "../content/schema";
 import { createOpsTestSubjectsRoutes } from "../routes/ops-test-subjects";
 import { computeTestSubjectPreflight, lookupSubjectsByEmail } from "./preflight";
 import { findTestSubject, isActiveTestSubject } from "./store";
@@ -65,6 +66,8 @@ describe("test-subject preflight & routes with UUID subjects on real fork Surrea
     await fork.ready();
     db = await fork.connect({ namespace: "main", database: "_system" });
     await applySystemFixtureSchema(db);
+    await ensurePlatformContentSchema(db, { namespace: "main" });
+    await db.use({ namespace: "main", database: "_system" });
     // 字符串字段里存 UUID 形 subject：全部用 SurrealQL 字符串字面量写入，避免夹具本身被强转。
     await db.query(`
       INSERT INTO workspace [
