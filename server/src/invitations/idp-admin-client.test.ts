@@ -85,6 +85,45 @@ describe("G2 HttpIdpAdminClient (provision token)", () => {
     expect(cancel?.signal).not.toBe(provision?.signal);
   });
 
+  test("仅对 IdP 409 invalid_state 后精确核对的已禁用账号返回 disabled", async () => {
+    let status = "disabled";
+    let id = "u-1";
+    let error = "invalid_state";
+    const email = "lawyer@example.com";
+    const { impl, log } = fakeFetch(baseHandlers({
+      "POST /admin/tenants/t-1/users/cancel-provision": () => ({ status: 409, body: { error } }),
+      "GET /admin/tenants/t-1/users": () => ({ status: 200, body: { users: [{ id, email, status }] } }),
+    }));
+    const client = new HttpIdpAdminClient(CONFIG, impl);
+    const proof = crypto.randomUUID();
+    const expected = { id, email };
+    expect(await client.cancelProvision(proof, expected)).toBe("disabled");
+    status = "active";
+    await expect(client.cancelProvision(proof, expected)).rejects.toMatchObject({ status: 409 });
+    status = "disabled";
+    id = "u-other";
+    await expect(client.cancelProvision(proof, expected)).rejects.toMatchObject({ status: 409 });
+    error = "unexpected";
+    await expect(client.cancelProvision(proof, expected)).rejects.toMatchObject({ status: 409 });
+    expect(log.at(-1)?.method).toBe("POST");
+    expect(log.some((entry) => entry.method === "PATCH")).toBe(false);
+  });
+
+  test("409 后核对用户时，响应体读取超时不被归为永久冲突", async () => {
+    const { impl } = fakeFetch(baseHandlers({
+      "POST /admin/tenants/t-1/users/cancel-provision": () => ({ status: 409, body: { error: "invalid_state" } }),
+    }));
+    const timeout = new DOMException("fixture", "TimeoutError");
+    const client = new HttpIdpAdminClient(CONFIG, async (url, init) => {
+      if (new URL(url).pathname === "/admin/tenants/t-1/users") {
+        return new Response(new ReadableStream({ start(controller) { controller.error(timeout); } }));
+      }
+      return impl(url, init);
+    });
+    await expect(client.cancelProvision(crypto.randomUUID(), { id: "u-1", email: "lawyer@example.com" }))
+      .rejects.toBe(timeout);
+  });
+
   test("409 → 列表按邮箱幂等复用，不重发激活链接", async () => {
     const { impl, log } = fakeFetch(baseHandlers({
       "POST /admin/tenants/t-1/users": () => ({ status: 409, body: { error: "conflict" } }),
