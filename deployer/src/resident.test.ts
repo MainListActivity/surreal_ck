@@ -43,8 +43,8 @@ test("空领取指数退避并限制抖动，领取到订单即重置，推进�
     },
   });
   const bounds = [
-    [2_000, 2_400], [3_200, 4_800], [6_400, 9_600], [12_800, 19_200], [24_000, 30_000],
-    [24_000, 30_000], [2_000, 2_400], [2_000, 2_400], [3_200, 4_800], [2_000, 2_400],
+    [2_000, 2_400], [3_200, 4_800], [6_400, 9_600], [12_800, 19_200], [25_600, 38_400],
+    [51_200, 76_800], [2_000, 2_400], [2_000, 2_400], [3_200, 4_800], [2_000, 2_400],
   ] as const;
   expect(delays).toHaveLength(bounds.length);
   expect(errors).toBe(1);
@@ -52,6 +52,29 @@ test("空领取指数退避并限制抖动，领取到订单即重置，推进�
     expect(ms).toBeGreaterThanOrEqual(bounds[i]![0]);
     expect(ms).toBeLessThanOrEqual(bounds[i]![1]);
   });
+});
+
+test("后台 sweep 只在启动和配置间隔后运行", async () => {
+  const stop = new AbortController();
+  let fakeNow = 0;
+  let sweeps = 0;
+  await runDeliveryLoop({
+    runStage: async () => false,
+    sweep: async () => { sweeps++; },
+    stop: stop.signal,
+    abortStage: stop.signal,
+    onStageError: () => {},
+    onSweepError: () => {},
+    pollMs: 10_000,
+    maxPollMs: 10_000,
+    sweepMs: 100_000,
+    now: () => fakeNow,
+    wait: async ms => {
+      fakeNow += ms;
+      if (fakeNow > 101_000) stop.abort();
+    },
+  });
+  expect(sweeps).toBe(2);
 });
 
 test("连续 stage 错误指数退避并在 60 秒窗口内合并错误日志", async () => {

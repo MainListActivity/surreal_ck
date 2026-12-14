@@ -413,7 +413,7 @@ class HostSystemdContractTests(unittest.TestCase):
         self.assertIn("ExecStart=/usr/local/sbin/sck-production-probe", service)
         self.assertIn("TimeoutStartSec=90s", service)
         self.assertIn("ReadWritePaths=/var/lib/surreal-ck/production-probe", service)
-        self.assertIn("OnCalendar=*-*-* *:02/5:00", timer)
+        self.assertIn("OnCalendar=*-*-* *:07/15:00", timer)
         self.assertIn("Persistent=true", timer)
         self.assertIn("Unit=sck-production-probe.service", timer)
 
@@ -436,10 +436,10 @@ class ContractCadenceTests(unittest.TestCase):
                  mock.patch.object(probe, "send_company_ops_alert"):
                 probe.main(["--state-file", str(Path(tmp) / "state.json")], env={}, now=NOW)
                 self.assertEqual(contracts.call_count, 1)
-                # 同一 15 分钟窗口内的第二轮：契约检查跳过，可用性照常。
+                # 同一 30 分钟窗口内的第二轮：契约检查跳过，可用性照常。
                 probe.main(["--state-file", str(Path(tmp) / "state.json")], env={}, now=NOW + dt.timedelta(minutes=5))
                 self.assertEqual(contracts.call_count, 1)
-                probe.main(["--state-file", str(Path(tmp) / "state.json")], env={}, now=NOW + dt.timedelta(minutes=16))
+                probe.main(["--state-file", str(Path(tmp) / "state.json")], env={}, now=NOW + dt.timedelta(minutes=31))
                 self.assertEqual(contracts.call_count, 2)
             loaded = probe.read_state(Path(tmp) / "state.json")
             self.assertIn("contract", loaded)

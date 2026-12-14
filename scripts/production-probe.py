@@ -40,10 +40,10 @@ INCIDENT_KEY = "production-external-probe:public-surface"
 # 公开契约回归与可用性故障是不同事件类别：用独立 incident key 与告警文案区分，
 # 状态机（连续失败阈值、恢复通知）完全复用。
 CONTRACT_INCIDENT_KEY = "production-external-probe:public-contract"
-# 契约检查每 15 分钟一轮（主机 timer 每 5 分钟一次，每第 3 个 tick 附带执行）。
-# 理由：契约只随发布变化，发布窗口已被 deploy lock 抑制；稀疏频率把最坏检测延迟
-# 控制在约 30 分钟（2 次连续失败才告警），同时避免把契约噪声混进可用性信号。
-CONTRACT_INTERVAL_SECONDS = 15 * 60
+# 契约检查每 30 分钟一轮（主机/GitHub 兜底 timer 每 15 分钟一次，每第 2 个 tick 附带执行）。
+# 理由：契约只随发布变化，发布窗口已被 deploy lock 抑制；稀疏频率压低空闲请求，
+# 同时避免把契约噪声混进可用性信号。
+CONTRACT_INTERVAL_SECONDS = 30 * 60
 CLAIMS_TEMPLATE_NAMES = ("creditor-roster.xlsx", "enterprise-ledger.xlsx")
 TEST_ALERT_KEY_PREFIX = "production-external-probe:alert-path-test"
 STATE_VERSION = 1
@@ -1021,7 +1021,7 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None, no
         )
         exit_code = exit_code or contract_exit
     else:
-        print("[probe] 契约检查未到周期（15 分钟一轮），本轮跳过")
+        print(f"[probe] 契约检查未到周期（{args.contract_interval_seconds // 60} 分钟一轮），本轮跳过")
 
     state["lastProbeAt"] = iso_now(now)
     state["lastHealthy"] = healthy
