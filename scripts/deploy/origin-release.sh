@@ -1111,9 +1111,13 @@ rollback() {
   # 同端口桥接的去留按回滚目标的 reusePort 能力决定：目标支持则桥接留到回滚健康后
   # （settle 统一停），覆盖回滚重启全程零停机；目标无 reusePort（旧发布）则必须先停
   # 桥接让出主端口，否则目标进程永远无法 bind——回滚路径宁可有秒级窗口也不能卡死。
+  # 能力判定看两件事：startup.ts 的 reusePort（同绑能力）与 health.ts 的 x-origin-pid
+  # （身份化探测能力）——只有 sha 载体而无身份头的旧发布，wait_identity 永远无法证实，
+  # 必须按无能力处理：停桥接让出主端口后裸健康检查（独占端口时无污染问题）。
   local rb_sha=""
   if [ "${sameport_mode:-0}" = 1 ] && [ -n "$previous" ] \
-    && grep -q reusePort "$previous/server/src/startup.ts" 2>/dev/null; then
+    && grep -q reusePort "$previous/server/src/startup.ts" 2>/dev/null \
+    && grep -q x-origin-pid "$previous/server/src/routes/health.ts" 2>/dev/null; then
     rb_sha=$(grep -o '"sha": *"[a-f0-9]\{40\}"' "$previous/server/runtime-release.json" 2>/dev/null | grep -o '[a-f0-9]\{40\}' | head -1)
   fi
   if [ -z "$rb_sha" ]; then
