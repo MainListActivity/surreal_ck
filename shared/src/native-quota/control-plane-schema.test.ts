@@ -139,6 +139,7 @@ describe("_system native quota control-plane schema", () => {
       // 老板终裁零破坏 TTL）；078 租约字段随自动清理裁撤一并 REMOVE。
       79,
       80,
+      81,
     ];
     expect(versions).toEqual(expected);
   });

@@ -5,9 +5,11 @@
 import { DateTime, StringRecordId } from "surrealdb";
 import type { Queryable } from "./store";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
+import { IdpAdminError } from "../invitations/idp-admin-client";
 import { runningTestKitProvisions, TEST_KIT_STALE_MS } from "../test-kit/provision-state";
 import { INVITE_PROVISIONING_CONFLICT, INVITE_PROVISIONING_REPAIR } from "../workspaces/provisioning-conflict";
 import { sendCompanyOpsAlert } from "../ops-alert/ops-alert";
+import { env } from "../env";
 import { isProtectedFixtureEmail, normalizeProtectedEmails, ProtectedFixtureError } from "../test-kit/protected-fixtures";
 
 type Log = (event: string, fields: Record<string, unknown>) => void;
@@ -61,7 +63,7 @@ export interface TestSubjectReaperDeps {
   testSubjects?: string[];
   /** 删除一个 database 的客户端（root 平台维护身份）。 */
   dropDatabase: (dbName: string) => Promise<void>;
-  cancelIdpProvision?: (cancellationToken: string) => Promise<void>;
+  cancelIdpProvision?: (cancellationToken: string, expected?: { id: string; email: string }) => Promise<void | "disabled">;
   /** 禁用 IdP 用户（test-kit 主体 purge 收尾时尽力调用）；缺省或失败都不阻塞清理。 */
   disableIdpUser?: (userId: string) => Promise<void>;
   /** 按库名连接 workspace 业务库（root 平台维护身份），供摘除幽灵成员行用；
@@ -171,8 +173,21 @@ export async function teardownWorkspace(
   deps: Pick<TestSubjectReaperDeps, "systemDb" | "dropDatabase" | "log">,
   wid: StringRecordId,
   dbName: string,
+  contentDatabase = env.CONTENT_DATABASE,
 ): Promise<void> {
   const log = deps.log ?? defaultLog;
+  await retryAtomicConflict(() => deps.systemDb.query(`
+    BEGIN TRANSACTION;
+    UPDATE $wid SET status = "archived" WHERE status != "archived" RETURN NONE;
+    USE DB ${contentDatabase};
+    LET $authorityId = type::record("content_entitlement_authority", [$dbName]);
+    UPSERT $authorityId CONTENT { generation: rand::uuid(), write_nonce: rand::uuid() } RETURN NONE;
+    UPDATE content_authorization_projection SET status = "closed"
+      WHERE workspace_id = $dbName AND status = "active" RETURN NONE;
+    UPDATE content_read_gate SET status = "closed"
+      WHERE workspace_id = $dbName AND status = "active" RETURN NONE;
+    COMMIT TRANSACTION;
+  `, { wid, dbName }));
   await deps.dropDatabase(dbName);
   // 先探测目录：缺失的可选表根本不发 DELETE（服务端报错会产生噪声日志）；
   // 缺失的必要表是控制面异常，不静默——告警后跳过（对不存在的表 DELETE 没有意义）。
@@ -273,6 +288,7 @@ export async function scrubWorkspaceUserRows(
 export async function purgeTestSubject(
   deps: TestSubjectReaperDeps,
   subject: string,
+  options?: { skipIdpDisable: true },
 ): Promise<{ idpDisabled: boolean; userRowsScrubbed: number }> {
   const log = deps.log ?? defaultLog;
   const own = firstArray(await deps.systemDb.query(
@@ -393,13 +409,20 @@ export async function purgeTestSubject(
   await deps.systemDb.query(`DELETE test_subject WHERE subject = $subject;`, { subject });
   log("subject.purged", { subject });
   // 数据清理完成后才尝试 IdP 禁用：它只是登录卫生的加分项，不再是清不掉就整体不前进的闸。
-  const idpDisabled = typeof kitOrigin === "string" && kitOrigin.startsWith("test-kit:")
+  const idpDisabled = !options?.skipIdpDisable && typeof kitOrigin === "string" && kitOrigin.startsWith("test-kit:")
     ? await bestEffortDisableIdpUser(deps, subject)
     : false;
   return { idpDisabled, userRowsScrubbed };
 }
 
 const failedInvitationCleanups = new Map<string, Promise<boolean>>();
+const CANCEL_MAX_ATTEMPTS = 6;
+const CANCEL_CLAIM_MS = 120_000;
+const CANCEL_MAX_DELAY_MS = 15 * 60_000;
+const CANCEL_DUE = `test_kit_cancel_state = NONE
+  AND (test_kit_cancel_next_attempt_at = NONE OR test_kit_cancel_next_attempt_at <= $now)`;
+const CANCEL_FENCE = `status = "failed" AND test_kit_managed = true AND test_kit_purged_at = NONE
+  AND repair_workspace = NONE AND test_kit_cancel_state = NONE`;
 const LEGACY_INVITE_RESERVATION = `execution = NONE AND execution_until = NONE AND idp_user_id != NONE
   AND array::len((SELECT VALUE id FROM workspace
     WHERE slug = $parent.workspace_slug AND owner_subject = $parent.idp_user_id
@@ -432,17 +455,20 @@ async function purgeFailedTestKitInvitationOnce(deps: TestSubjectReaperDeps, key
   ));
   if (repaired.length) return defer("awaiting_repair");
   const [row] = firstArray(await db.query(
-    `SELECT id, operator_subject, email, idp_user_id, workspace_slug, test_kit_purged_at, test_kit_cancellation_token
+    `SELECT id, operator_subject, email, idp_user_id, workspace_slug, test_kit_purged_at, test_kit_cancellation_token,
+       test_kit_cancel_state, test_kit_cancel_attempt_count,
+       (${CANCEL_DUE}) AS cancel_due
      FROM ops_invitation WHERE idempotency_key = $key AND test_kit_managed = true AND status = "failed"
        AND repair_workspace = NONE
-       AND (error_code = NONE OR error_code != $repair) LIMIT 1;`,
-    { key, repair: INVITE_PROVISIONING_REPAIR },
+       AND (error_code = NONE OR error_code NOT IN [$repair, $conflict]) LIMIT 1;`,
+    { key, now: cancelClock(deps), repair: INVITE_PROVISIONING_REPAIR, conflict: INVITE_PROVISIONING_CONFLICT },
   ));
   if (!row) return defer("no_eligible_row");
   if (row.test_kit_purged_at) return true;
   if (!deps.allowProtectedPurge && isProtectedFixtureEmail(row.email, normalizeProtectedEmails(deps.protectedEmails))) {
     return defer("protected_fixture");
   }
+  if (row.test_kit_cancel_state === "failed" || !row.cancel_due) return false;
   if (!deps.cancelIdpProvision || typeof row.test_kit_cancellation_token !== "string") return defer("missing_cancellation_token");
   if (typeof row.idp_user_id === "string") {
     const subject = row.idp_user_id;
@@ -472,21 +498,64 @@ async function purgeFailedTestKitInvitationOnce(deps: TestSubjectReaperDeps, key
       if (await purgeTestWorkspace(cleanupDeps, String(workspace.id)) !== "purged") return defer("workspace_purge_incomplete");
     }
     try {
-      await purgeTestSubject(cleanupDeps, subject);
+      await purgeTestSubject(cleanupDeps, subject, { skipIdpDisable: true });
     } catch (error) {
       // 收尾扫描遇暂态 = 清理未完成——返回 false 让对账下轮重试，不前进
       if (error instanceof PurgeIncompleteTransientError) return false;
       throw error;
     }
   }
-  // 撤销凭证在调用 IdP 前已落库，响应丢失时同样能精确撤销，不按邮箱找人。
-  await deps.cancelIdpProvision(row.test_kit_cancellation_token);
-  await db.query(
-    `UPDATE $id SET test_kit_purged_at = time::now(), test_kit_cancellation_token = NONE
-     WHERE test_kit_purged_at = NONE;`,
-    { id: new StringRecordId(String(row.id)) },
-  );
-  return true;
+  const id = new StringRecordId(String(row.id));
+  const previous = Number(row.test_kit_cancel_attempt_count ?? 0);
+  const attempt = previous + 1;
+  let state: "cancelled" | "disabled" | "failed" | undefined;
+  let error: string | undefined;
+  let next: DateTime | undefined;
+  const now = cancelClock(deps);
+  if (previous >= CANCEL_MAX_ATTEMPTS) {
+    state = "failed";
+    error = "cancel-attempt-limit";
+  } else {
+    // 先消耗一次尝试并落库占用时间：进程重启、状态轮询和桥接 origin 同样受栅栏约束。
+    const claimed = firstArray(await db.query(
+      `UPDATE $id SET test_kit_cancel_attempt_count = $attempt, test_kit_cancel_next_attempt_at = $until
+       WHERE ${CANCEL_FENCE} AND ${CANCEL_DUE}
+         AND (test_kit_cancel_attempt_count ?? 0) = $previous RETURN id;`,
+      { id, previous, attempt, now, until: cancelClock(deps, CANCEL_CLAIM_MS) },
+    ));
+    if (!claimed.length) return false;
+    const expected = typeof row.idp_user_id === "string" && typeof row.email === "string"
+      ? { id: row.idp_user_id, email: row.email } : undefined;
+    try {
+      const result = await deps.cancelIdpProvision(row.test_kit_cancellation_token, expected);
+      state = result === "disabled" ? "disabled" : "cancelled";
+      if (state === "disabled") error = "cancel-http-409";
+    } catch (cause) {
+      const status = cause instanceof IdpAdminError ? cause.status : undefined;
+      const retryable = !(cause instanceof IdpAdminError) || status === 429 || (status !== undefined && status >= 500);
+      error = status !== undefined ? `cancel-http-${status}` : retryable ? "cancel-transport" : "cancel-configuration";
+      if (retryable && attempt < CANCEL_MAX_ATTEMPTS) {
+        next = cancelClock(deps, Math.min(CANCEL_CLAIM_MS * 2 ** (attempt - 1), CANCEL_MAX_DELAY_MS));
+      } else {
+        state = "failed";
+      }
+    }
+  }
+  const cleaned = state === "cancelled" || state === "disabled";
+  const finished = firstArray(await db.query(
+    `UPDATE $id SET test_kit_cancel_state = $state, test_kit_cancel_error = $error, test_kit_cancel_next_attempt_at = $next,
+       test_kit_purged_at = IF $cleaned THEN time::now() ELSE NONE END,
+       test_kit_cancellation_token = IF $cleaned THEN NONE ELSE test_kit_cancellation_token END
+     WHERE ${CANCEL_FENCE} AND test_kit_cancel_attempt_count = $attempt${previous >= CANCEL_MAX_ATTEMPTS ? ` AND ${CANCEL_DUE}` : ""}
+     RETURN id;`,
+    { id, state, error, next, cleaned, now, attempt: Math.min(attempt, CANCEL_MAX_ATTEMPTS) },
+  ));
+  if (finished.length && state === "failed") (deps.log ?? defaultLog)("test_kit.cancel_terminal", { id: String(row.id), error });
+  return finished.length > 0 && cleaned;
+}
+
+function cancelClock(deps: TestSubjectReaperDeps, delayMs = 0): DateTime {
+  return new DateTime(new Date((deps.now?.() ?? new Date()).getTime() + delayMs));
 }
 
 // 每分钟的失败开通清理心跳里，同一批卡住行每轮重复打 deferred 是纯噪声
@@ -504,10 +573,10 @@ export async function runFailedTestKitInvitationReaper(deps: TestSubjectReaperDe
     `SELECT id, idempotency_key, status, error_code FROM ops_invitation
      WHERE test_kit_managed = true AND test_kit_purged_at = NONE
        AND (email = NONE OR string::lowercase(email) NOT IN $protectedEmails)
-       AND ((status = "failed" AND repair_workspace = NONE
+       AND ((status = "failed" AND repair_workspace = NONE AND ${CANCEL_DUE}
            AND (error_code = NONE OR (error_code != $repair AND (error_code != $conflict OR completed_at < $stale))))
          OR (status = "processing" AND ${STALE_TEST_KIT_EXECUTION}));`,
-    { stale, conflict: INVITE_PROVISIONING_CONFLICT, repair: INVITE_PROVISIONING_REPAIR, protectedEmails },
+    { stale, now: cancelClock(deps), conflict: INVITE_PROVISIONING_CONFLICT, repair: INVITE_PROVISIONING_REPAIR, protectedEmails },
   ));
   for (const row of pending) {
     try {
@@ -543,8 +612,8 @@ export async function runFailedTestKitInvitationReaper(deps: TestSubjectReaperDe
       if (!cleaned && !deferredRows.some((row) => row.key === key)) {
         deferredRows.push({ key, reason: "unknown" });
       }
-    } catch {
-      log("test_kit.cleanup_failed", {});
+    } catch (error) {
+      log("test_kit.cleanup_failed", { errorClass: error instanceof Error ? error.constructor.name : "NonError" });
     }
   }
   const signature = deferredRows.map((row) => `${row.key}:${row.reason}`).sort().join(",");

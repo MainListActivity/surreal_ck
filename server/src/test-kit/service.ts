@@ -71,6 +71,8 @@ type InviteRow = {
   email: string;
   status: string;
   errorCode: string | null;
+  cancelState: string | null;
+  cancelError: string | null;
   createdAtMs: number;
   executionUntilMs: number;
   /** InviteService 新建 IdP 用户后立即落下的用户 id（= 本行建出的用户）。 */
@@ -103,7 +105,7 @@ function str(args: Record<string, unknown>, name: string, required = true): stri
   return value.trim();
 }
 
-const INVITE_ROW_FIELDS = "idempotency_key, operator_subject, email, status, error_code, created_at, execution_until, idp_user_id, test_kit_purged_at, test_kit_adopted_at, test_kit_managed, trial_ready";
+const INVITE_ROW_FIELDS = "idempotency_key, operator_subject, email, status, error_code, created_at, execution_until, idp_user_id, test_kit_purged_at, test_kit_adopted_at, test_kit_managed, trial_ready, test_kit_cancel_state, test_kit_cancel_error";
 
 function toInviteRow(row: Record<string, unknown>): InviteRow {
   return {
@@ -112,6 +114,8 @@ function toInviteRow(row: Record<string, unknown>): InviteRow {
     email: String(row.email),
     status: String(row.status),
     errorCode: typeof row.error_code === "string" ? row.error_code : null,
+    cancelState: typeof row.test_kit_cancel_state === "string" ? row.test_kit_cancel_state : null,
+    cancelError: typeof row.test_kit_cancel_error === "string" ? row.test_kit_cancel_error : null,
     createdAtMs: dateTimeTimestamp(row.created_at),
     executionUntilMs: dateTimeTimestamp(row.execution_until),
     idpUserId: typeof row.idp_user_id === "string" && row.idp_user_id.length > 0 ? row.idp_user_id : null,
@@ -285,7 +289,9 @@ export class TestKitService {
       });
     }
     const inFlight = (await this.pendingRows(db, actor))
-      .map((row) => ({ email: row.email, status: "processing", next: "稍后用该 email 调 test_kit_status" }));
+      .map((row) => row.cancelState === "failed"
+        ? this.reportCancelFailure(row)
+        : { email: row.email, status: "processing", next: "稍后用该 email 调 test_kit_status" });
     return { maxActive: this.maxActive, subjects: out, inFlight };
   }
 
@@ -367,17 +373,20 @@ export class TestKitService {
     }
     const db = this.systemDb();
     const pending = rows(await db.query(
-      `SELECT id FROM ops_invitation WHERE idp_user_id = $subject AND operator_subject = $agent
+      `SELECT id, test_kit_cancel_state FROM ops_invitation WHERE idp_user_id = $subject AND operator_subject = $agent
        AND test_kit_managed = true AND status != "completed" AND test_kit_purged_at = NONE LIMIT 1;`,
       { subject, agent: actor.subject },
     ))[0];
+    if (pending?.test_kit_cancel_state === "failed") {
+      throw new TestKitError("cleanup_failed", "IdP 撤销未完成，自动重试已停止；请调用 test_kit_status 查看原因并联系管理员");
+    }
     if (pending) throw new TestKitError("cleanup_pending", "开通仍在处理，失败产物会自动清理；请调用 test_kit_status");
     const row = await findTestSubject(db, subject);
     if (!row) {
       // 已清理过的账号：test_subject 行已删，开通行留着 test_kit_purged_at
       // 标记。重复 purge 返回幂等结果而不是报错，调用方据此判定清理已完成。
       const purged = rows(await db.query(
-        `SELECT id, email FROM ops_invitation
+        `SELECT id, email, status, test_kit_managed, test_kit_cancel_state FROM ops_invitation
          WHERE idp_user_id = $subject AND operator_subject = $agent AND test_kit_purged_at != NONE
          LIMIT 1;`,
         { subject, agent: actor.subject },
@@ -386,7 +395,9 @@ export class TestKitService {
         // 幂等返回前补一次尽力禁用（数据早已清净，禁用仅是登录卫生加分项）：
         // 受限禁用路径可用则补上，不可用/失败如实返回 idpDisabled:false，不再报错。
         const deps = await this.deps.reaperDeps();
-        const idpDisabled = await bestEffortDisableIdpUser(deps, subject);
+        const idpDisabled = purged.status === "failed" && purged.test_kit_managed === true
+          ? purged.test_kit_cancel_state === "disabled"
+          : await bestEffortDisableIdpUser(deps, subject);
         // 补扫幽灵成员行（老板拍板 2026-12-12）：老账号首次 purge 时 scrub 尚未存在，
         // 成员索引行又随主体删除、成员关系不可考——只能按 workspace 表全量枚举库
         // （有界：一库一条 UPDATE，只命中该 subject/email 的行）补扫。重复补扫天然
@@ -548,16 +559,28 @@ export class TestKitService {
   }
 
   private async reportManagedFailure(row: InviteRow) {
-    const cleaned = row.purged || await (async () => {
-      const deps = await this.deps.reaperDeps();
-      return purgeFailedTestKitInvitation(deps, row.key);
-    })().catch(() => false);
-    if (!cleaned && row.errorCode === "invite-interrupted"
-      && (await this.inviteRow(this.systemDb(), row.key))?.errorCode === INVITE_PROVISIONING_REPAIR) {
+    if (row.cancelState === "failed") return this.reportCancelFailure(row);
+    if (!row.purged) {
+      await this.deps.reaperDeps().then((deps) => purgeFailedTestKitInvitation(deps, row.key)).catch(() => false);
+      row = await this.inviteRow(this.systemDb(), row.key) ?? row;
+    }
+    if (row.cancelState === "failed") return this.reportCancelFailure(row);
+    if (!row.purged && row.errorCode === INVITE_PROVISIONING_REPAIR) {
       throw new TestKitError(INVITE_PROVISIONING_REPAIR, PROVISIONING_REPAIR_MESSAGE);
     }
-    if (!cleaned) return { ...this.processing(row.email), next: "正在自动清理开通产物：稍后用同一 email 调 test_kit_status" };
+    if (!row.purged) return { ...this.processing(row.email), next: "正在自动清理开通产物：稍后用同一 email 调 test_kit_status" };
+    if (row.cancelState === "disabled") return {
+      email: row.email, status: "failed", activationUrl: null, cleanupStatus: "idp_disabled",
+      next: "测试工作区和权限已清理；IdP 账号已禁用、未撤销，请换一个新别名重试",
+    };
     return { email: row.email, status: "failed", activationUrl: null, next: "开通失败，测试工作区和权限已自动清理；请换一个新别名重试" };
+  }
+
+  private reportCancelFailure(row: InviteRow) {
+    return {
+      email: row.email, status: "cleanup_failed", activationUrl: null, cleanupError: row.cancelError,
+      next: "IdP 撤销未完成，自动重试已停止；请联系管理员",
+    };
   }
 
   private fallback(result: InviteResult, activationUrl: string | null) {

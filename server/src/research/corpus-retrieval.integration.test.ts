@@ -65,7 +65,7 @@ localTest("授权语料检索在真实引擎上按 gate 强制授权", async () 
       CREATE content_publication_projection:b SET item=content_item:b, version=content_version:b, searchable_text='乙法', indexed_at=time::now(), publication_revision=1;
     `, { body, bodyHash: digestOf(body) });
     await root.query("UPSERT platform_content_schema_version:current CONTENT { version: 6, applied_at: time::now() };");
-    expect((await ensurePlatformContentSchema(root, { namespace: "test", database: "content" })).appliedVersions).toEqual([7, 8, 9, 10]);
+    expect((await ensurePlatformContentSchema(root, { namespace: "test", database: "content" })).appliedVersions).toEqual([7, 8, 9, 10, 11]);
     await sync.connect(url, { namespace: "test", database: "content" });
     await sync.signin({ namespace: "test", database: "content", access: "content_projection_sync", variables: { pass } })
       .catch((error: unknown) => { throw new Error("fixture projection SIGNIN failed", { cause: error }); });

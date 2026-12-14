@@ -52,6 +52,7 @@ describe("SurrealNativeAuditSweepHandler", () => {
   test("audits stale active workspaces through fresh native INFO", async () => {
     let queryParams: Record<string, unknown> | undefined;
     const observed: string[] = [];
+    const alerts: string[] = [];
     const authorityReader: QuotaAuthorityReader = {
       async findWorkspaceAuthority({ slug }) {
         return authority(slug);
@@ -81,7 +82,7 @@ describe("SurrealNativeAuditSweepHandler", () => {
         async query(_sql, params) {
           queryParams = params;
           return [[
-            { id: "workspace:a", slug: "a" },
+            { id: "workspace:a", slug: "a", desired: "quota_policy_projection:a", unconverged: true },
             { id: "workspace:b", slug: "b" },
           ]];
         },
@@ -93,6 +94,7 @@ describe("SurrealNativeAuditSweepHandler", () => {
         clock: {
           now: () => new DateTime("2026-07-28T00:15:00.000Z"),
         },
+        async alert({ key }) { alerts.push(key); },
       },
     );
 
@@ -106,6 +108,7 @@ describe("SurrealNativeAuditSweepHandler", () => {
       failed: 0,
     });
     expect(observed).toEqual(["a", "b"]);
+    expect(alerts).toEqual(["quota-unconverged:quota_policy_projection:a"]);
     expect(String(queryParams?.cutoff)).toBe(
       "2026-07-28T00:00:00.000Z",
     );

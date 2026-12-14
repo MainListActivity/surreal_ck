@@ -8,6 +8,8 @@ import { SurrealNativeQuotaClient } from "../db/native-quota/client";
 import { commercialProductRules } from "../db/quota-plan-rules";
 import { SurrealQuotaControlPlaneStore } from "./control-plane-store";
 import { SurrealEntitlementRefreshService } from "./entitlement-refresh";
+import { SurrealNativeAuditSweepHandler } from "./native-audit-sweep";
+import { SurrealQuotaAuthorityReader } from "./quota-authority-reader";
 import { QuotaReconciler } from "./reconciler";
 import { MaterializationWorker } from "./sweeps";
 import {
@@ -264,6 +266,30 @@ function queryClient() {
 }
 
 describe("SurrealQuotaControlPlaneStore against local SurrealDB", () => {
+  localTest("仅对超过阈值且尚未应用的原生配额投影告警", async () => {
+    const client = queryClient();
+    const alerts: string[] = [];
+    let now = DateTime.now();
+    const handler = new SurrealNativeAuditSweepHandler(
+      client, new SurrealQuotaAuthorityReader({ db: client }), new SurrealNativeQuotaClient(client),
+      { async observe() {} },
+      { clock: { now: () => now }, async alert({ key }) { alerts.push(key); } },
+    );
+    const sweep = () => handler.processPage({ limit: 100, fencingToken: 1 });
+    expect(await sweep()).toMatchObject({ processed: 1, failed: 0 });
+    expect(alerts).toEqual([]);
+    now = DateTime.fromEpochNanoseconds(now.nanoseconds + 16n * 60n * 1_000_000_000n);
+    expect(await sweep()).toMatchObject({ processed: 1, failed: 0 });
+    expect(alerts).toEqual(["quota-unconverged:quota_policy_projection:acme_v1"]);
+    await client.query("UPDATE workspace:acme SET applied_quota_projection = desired_quota_projection;");
+    try {
+      expect(await sweep()).toMatchObject({ processed: 1, failed: 0 });
+      expect(alerts).toEqual(["quota-unconverged:quota_policy_projection:acme_v1"]);
+    } finally {
+      await client.query("UPDATE workspace:acme UNSET applied_quota_projection;");
+    }
+  });
+
   localTest(
     "fences concurrent materializers, survives takeover, and persists sweep cursor/backoff",
     async () => {
