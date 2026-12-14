@@ -3,7 +3,7 @@ import { startServer } from "./startup";
 import { QueryError } from "surrealdb";
 
 describe("server startup", () => {
-  test("ensures the system schema before listening", async () => {
+  test("ensures the system schema before the traffic gate opens", async () => {
     const calls: string[] = [];
 
     await startServer({
@@ -45,7 +45,11 @@ describe("server startup", () => {
       },
     });
 
+    // HTTP 先于 db 就绪监听（等待期 503 门对外），boot 步骤完成后才开闸——
+    // 「schema 先于流量」的安全语义由 503 门承载，不再由监听时序承载。
     expect(calls).toEqual([
+      "create-app",
+      "listen",
       "quota-http",
       "init-root",
       "quota-root-info",
@@ -53,8 +57,6 @@ describe("server startup", () => {
       "seed-admins",
       "seed-plans",
       "migrate-workspaces",
-      "create-app",
-      "listen",
     ]);
   });
 
@@ -112,8 +114,10 @@ describe("server startup", () => {
       },
     });
 
-    // reconcile loop 在监听之后启动，不阻塞 boot
+    // reconcile loop 在开闸之后启动，不阻塞 boot
     expect(calls).toEqual([
+      "create-app",
+      "listen",
       "quota-http",
       "init-root",
       "quota-root-info",
@@ -121,8 +125,6 @@ describe("server startup", () => {
       "seed-admins",
       "seed-plans",
       "migrate-workspaces",
-      "create-app",
-      "listen",
       "paddle-reconciliation",
       "paddle-billing-country",
       "reconcile-loop",
@@ -131,6 +133,8 @@ describe("server startup", () => {
     // shutdown 应停掉心跳并关闭 root
     await running.shutdown("SIGTERM");
     expect(calls).toEqual([
+      "create-app",
+      "listen",
       "quota-http",
       "init-root",
       "quota-root-info",
@@ -138,8 +142,6 @@ describe("server startup", () => {
       "seed-admins",
       "seed-plans",
       "migrate-workspaces",
-      "create-app",
-      "listen",
       "paddle-reconciliation",
       "paddle-billing-country",
       "reconcile-loop",
@@ -184,7 +186,7 @@ describe("server startup", () => {
     ]);
   });
 
-  test("监听前启动原生配额 runtime，并在 root 连接关闭前停止", async () => {
+  test("开闸前启动原生配额 runtime，并在 root 连接关闭前停止", async () => {
     const calls: string[] = [];
     const running = await startServer({
       host: "127.0.0.1",
@@ -217,8 +219,8 @@ describe("server startup", () => {
     await running.shutdown("SIGTERM");
 
     expect(calls).toEqual([
-      "quota:start",
       "server:start",
+      "quota:start",
       "server:stop",
       "quota:stop",
       "root:close",
@@ -394,11 +396,11 @@ describe("server startup", () => {
       });
       await Bun.sleep(0);
       await running.shutdown("SIGTERM");
-      expect(calls).toEqual(backgroundWorkers ? ["marker", "listen", "citations", "audit"] : ["marker", "listen"]);
+      expect(calls).toEqual(backgroundWorkers ? ["listen", "marker", "citations", "audit"] : ["listen", "marker"]);
     }
   });
 
-  test("原生配额 runtime 启动失败时关闭 root 且不监听", async () => {
+  test("原生配额 runtime 启动失败时关闭 root 并停掉已建立的监听", async () => {
     const calls: string[] = [];
     const failure = new Error("quota-runtime-failed");
 
@@ -430,7 +432,7 @@ describe("server startup", () => {
       },
     })).rejects.toBe(failure);
 
-    expect(calls).toEqual(["quota:start", "root:close"]);
+    expect(calls).toEqual(["create-app", "server:start", "quota:start", "root:close"]);
   });
 
   test("still listens when starting the reconcile heartbeat throws", async () => {
@@ -482,6 +484,8 @@ describe("server startup", () => {
     // 心跳启动抛错被吞：server 仍正常返回、已监听
     expect(running.server).toBeDefined();
     expect(calls).toEqual([
+      "create-app",
+      "listen",
       "quota-http",
       "init-root",
       "quota-root-info",
@@ -489,8 +493,6 @@ describe("server startup", () => {
       "seed-admins",
       "seed-plans",
       "migrate-workspaces",
-      "create-app",
-      "listen",
       "reconcile-loop",
     ]);
 
@@ -499,7 +501,7 @@ describe("server startup", () => {
     expect(calls).toContain("close-root");
   });
 
-  test("does not listen when workspace migration fails", async () => {
+  test("stops the early listener and exits when workspace migration fails", async () => {
     const calls: string[] = [];
 
     await expect(
@@ -543,7 +545,11 @@ describe("server startup", () => {
       }),
     ).rejects.toThrow("workspace migration failed");
 
+    // boot 失败时进程必须退出：提前建立的监听先被停掉，失败期间对外只有
+    // 503 门，从未服务过真实流量。
     expect(calls).toEqual([
+      "create-app",
+      "listen",
       "quota-http",
       "init-root",
       "quota-root-info",
@@ -551,10 +557,11 @@ describe("server startup", () => {
       "seed-admins",
       "seed-plans",
       "migrate-workspaces",
+      "stop",
     ]);
   });
 
-  test("does not listen when system schema seed fails", async () => {
+  test("stops the early listener and exits when system schema seed fails", async () => {
     const calls: string[] = [];
 
     await expect(
@@ -590,10 +597,13 @@ describe("server startup", () => {
     ).rejects.toThrow("SurrealDB unavailable");
 
     expect(calls).toEqual([
+      "create-app",
+      "listen",
       "quota-http",
       "init-root",
       "quota-root-info",
       "ensure-system-schema",
+      "stop",
     ]);
   });
 
@@ -664,7 +674,7 @@ describe("server startup", () => {
       }),
     ).rejects.toThrow("incompatible native quota capability");
 
-    expect(calls).toEqual(["quota-http"]);
+    expect(calls).toEqual(["create-app", "listen", "quota-http"]);
   });
 
   test("root INFO gate failure closes root and does not run schema migrations", async () => {
@@ -703,6 +713,8 @@ describe("server startup", () => {
     ).rejects.toThrow("untrusted quota ledger");
 
     expect(calls).toEqual([
+      "create-app",
+      "listen",
       "quota-http",
       "init-root",
       "quota-root-info",

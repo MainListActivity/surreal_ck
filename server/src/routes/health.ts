@@ -5,6 +5,7 @@ import { getWorkerLivenessSnapshot } from "../quota/worker-liveness";
 import type { AppBindings } from "../hono-types";
 import { env } from "../env";
 import { auditFeatureConfig, type FeatureConfigAudit } from "../config/feature-config";
+import { startupPhase, startupPhaseReason } from "../startup-state";
 
 const startedAt = Date.now();
 
@@ -31,6 +32,15 @@ export function createHealthRoutes(deps: HealthRoutesDeps = {}) {
 
   // /api/health 是 /health 的别名，供只转发 /api/* 的探针使用。
   routes.on("GET", ["/health", "/api/health"], async (c) => {
+    // 启动等待期如实 503：db 未就绪或 boot 步骤进行中，探测连接尚未建立，
+    // 不能按稳态逻辑误报——503 让发布闸与探针都按「未就绪」处理而非「已降级」。
+    if (startupPhase.current !== "ready") {
+      return c.json({
+        status: "starting",
+        reason: startupPhaseReason(),
+        startupPhase: startupPhase.current,
+      }, 503);
+    }
     // 并行实测两条连接：探测连接（演练目标）+ 业务 root 连接，各自 5s 预算。
     const [probeUp, rootUp] = await Promise.all([
       checkProbe(5000),

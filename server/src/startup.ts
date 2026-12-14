@@ -6,7 +6,7 @@ import { startPaddleBillingCountryBackfill } from "./billing/paddle-billing-coun
 import { startPaddleChargebackAlertLoop } from "./billing/paddle-chargeback";
 import { startPaddleReconciliationLoop } from "./billing/paddle-reconciliation";
 import { startPaddleLicenseReminders } from "./delivery/license-reminders";
-import { closeRootConnection, getRootDatabaseSession, initRootConnection, removeRootWorkspaceDatabase, withRootDatabaseSessions } from "./db/root-connection";
+import { checkRootConnection, closeRootConnection, getRootDatabaseSession, initRootConnection, removeRootWorkspaceDatabase, withRootDatabaseSessions } from "./db/root-connection";
 import { closeStreamsForRestart } from "./stream-restart";
 import { flushSharedHttpLog } from "./middleware/logger";
 import { closeHealthProbe, initHealthProbe } from "./db/health-probe";
@@ -50,6 +50,8 @@ import { startAttachmentReconciliation } from "./claims-portal/attachment-reconc
 import { startProvisioningConvergence } from "./workspaces/provisioning-convergence";
 import { logMemoryProfile, memoryProfileEnabled } from "./memory-profile";
 import { startInvitationConvergence } from "./invitations/invitation-convergence";
+import { waitForStartupDb } from "./db/startup-db-wait";
+import { startupPhase } from "./startup-state";
 
 type AppLike = {
   fetch: ReturnType<typeof createApp>["fetch"];
@@ -72,6 +74,8 @@ export type StartServerDeps = {
   shutdownDrainMs?: number;
   probeNativeQuotaHttp?: () => Promise<unknown>;
   initRootConnection?: () => Promise<void>;
+  /** 启动等待环内的根连接实测；test 环境默认不探测（连接层整体被 mock）。 */
+  checkRootConnection?: (timeoutMs?: number) => Promise<boolean>;
   /** /health 专用探测连接；test 环境默认不建立（探针断开即 /health 如实 down）。 */
   initHealthProbe?: () => Promise<void>;
   verifyNativeQuotaRootHandshake?: () => Promise<unknown>;
@@ -274,12 +278,59 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
     : undefined;
   memoryProfileTimer?.unref();
 
+  // HTTP 先于 db 就绪开始监听：等待期 /health 如实 503（starting/db-unreachable），
+  // 其余 API 一律 503 + Retry-After——对外是可编排的明确信号，而不是连接拒绝、
+  // 502 或挂起。就绪翻转发生在全部 boot 步骤与 quota runtime 完成之后（原监听点）。
+  startupPhase.current = "db-waiting";
+  const app = makeApp();
+  const gatedFetch: typeof app.fetch = (request, server) => {
+    if (startupPhase.current !== "ready") {
+      const path = new URL(request.url).pathname;
+      if (path !== "/health" && path !== "/api/health") {
+        return Promise.resolve(new Response(JSON.stringify({
+          error: "starting",
+          reason: startupPhase.current === "db-waiting" ? "db-unreachable" : "booting",
+        }), {
+          status: 503,
+          headers: { "content-type": "application/json", "retry-after": "5" },
+        }));
+      }
+    }
+    return app.fetch(request, server);
+  };
+  const server = serve({
+    hostname: host,
+    port,
+    fetch: gatedFetch,
+    websocket: app.websocket,
+  });
+  console.info("[server] listening (startup gate open)", { host, port, env: envName });
+  // 监听已建立后的任何硬失败（不兼容退出、boot 步骤失败）：先停监听再抛出，
+  // 进程退出之外的调用方（测试/harness）不会漏端口。
+  const stopServerQuietly = () => {
+    try {
+      void server.stop(true);
+    } catch {
+      // stop 失败不掩盖原始启动失败。
+    }
+  };
+
+  // db 不可达不退出：指数退避原地等待（1s 起封顶 15s，无总时长上限），
+  // db 就绪后再走后续启动步骤；能力不兼容（错的版本/配额契约不符）仍硬失败退出。
+  // HTTP 已在下方先行监听，等待期对外是如实 503 而非连接拒绝或崩溃循环。
   let rootConnectionAttempted = false;
   try {
-    await probeNativeQuota();
-    rootConnectionAttempted = true;
-    await initRoot();
-    await verifyNativeQuota();
+    const checkRoot = deps.checkRootConnection
+      ?? (envName === "test" ? async () => true : checkRootConnection);
+    await waitForStartupDb({
+      probe: probeNativeQuota,
+      initRoot: async () => {
+        rootConnectionAttempted = true;
+        await initRoot();
+      },
+      checkRoot,
+      verify: verifyNativeQuota,
+    });
     logMemoryProfile("native-quota-gate", true);
   } catch (cause) {
     if (rootConnectionAttempted) {
@@ -298,8 +349,10 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
         diagnostics: cause.diagnostics,
       });
     }
+    stopServerQuietly();
     throw cause;
   }
+  startupPhase.current = "booting";
   // /health 专用探测连接：init 失败不阻塞启动（root 已证明 DB 可达），
   // 既有自动重连兜底；连接真正断开期间 /health 如实 down。
   try {
@@ -309,16 +362,21 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       message: cause instanceof Error ? cause.message : String(cause),
     });
   }
-  await bootStep("system-schema", ensureSchema);
-  await bootStep("content-schema", ensureContentSchema);
-  await bootStep("content-migrated", assertContentMigrated);
-  await bootStep("content-publisher", initPublisher);
-  await bootStep("content-reader", defineReader);
-  await bootStep("content-projection", initProjection);
-  await bootStep("seed-admins", seedAdmins);
-  await bootStep("seed-operators", seedOperators);
-  await bootStep("seed-plans", seedPlans);
-  await bootStep("workspace-migrations", migrateWorkspaces);
+  try {
+    await bootStep("system-schema", ensureSchema);
+    await bootStep("content-schema", ensureContentSchema);
+    await bootStep("content-migrated", assertContentMigrated);
+    await bootStep("content-publisher", initPublisher);
+    await bootStep("content-reader", defineReader);
+    await bootStep("content-projection", initProjection);
+    await bootStep("seed-admins", seedAdmins);
+    await bootStep("seed-operators", seedOperators);
+    await bootStep("seed-plans", seedPlans);
+    await bootStep("workspace-migrations", migrateWorkspaces);
+  } catch (cause) {
+    stopServerQuietly();
+    throw cause;
+  }
 
   let quotaRuntime: NativeQuotaRuntimeHandle;
   try {
@@ -335,16 +393,12 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
     console.error("[server] failed to start native quota runtime; refusing traffic", {
       message: cause instanceof Error ? cause.message : String(cause),
     });
+    stopServerQuietly();
     throw cause;
   }
 
-  const app = makeApp();
-  const server = serve({
-    hostname: host,
-    port,
-    fetch: app.fetch,
-    websocket: app.websocket,
-  });
+  // 全部 boot 步骤与 quota runtime 完成——对外开闸（原来的监听点，语义不变）。
+  startupPhase.current = "ready";
   const nativeMeetingGc = envName === "test" || !backgroundWorkers ? undefined : startNativeMeetingGc();
 
   console.info("[server] listening", { host, port, env: envName, backgroundWorkers });
