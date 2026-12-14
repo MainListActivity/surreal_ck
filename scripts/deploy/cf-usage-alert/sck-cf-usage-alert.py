@@ -30,7 +30,7 @@ DEFAULT_OPS_ENV_FILE = "/etc/surreal-ck-cf-usage-alert/ops-alert.env"
 DEFAULT_STATE_DIR = "/var/lib/surreal-ck-cf-usage-alert"
 DEFAULT_OPS_ALERT_BIN = "/usr/local/sbin/sck-ops-alert"
 
-SOURCE = "cf-usage-alert"
+SOURCE = "surreal-ck-host"
 
 WORKERS_QUERY = """
 query ($accountTag: String!, $start: Time!, $end: Time!) {
@@ -160,10 +160,11 @@ def load_ops_alert_module(path):
 
 
 def level_for(pct, warn_pct, critical_pct):
+    # 公司 ops_alert severity 枚举只有 critical/warning/info——阈值档 warn 映射 warning。
     if pct >= critical_pct:
         return "critical"
     if pct >= warn_pct:
-        return "warn"
+        return "warning"
     return None
 
 
@@ -212,30 +213,43 @@ def top_scripts_block(day_usage, hour_usage, limit=5):
     return "\n".join(lines) if lines else "  （无数据）"
 
 
+def top_pairs(day_usage, limit=5):
+    return sorted(day_usage.items(), key=lambda item: item[1], reverse=True)[:limit]
+
+
+def compact_title(metric, pct, used, limit, level, top_pairs, hour_total):
+    """分组与定位信息进 title（≤200 字符，detail 白名单只透数值）。
+
+    公司 schema 对 title 脱敏：控制字符/@/URL/类密钥长串会整段替换，
+    这里只放短脚本名与数字。完整前 5 名 breakdown 另写 stdout 落 journal。
+    """
+    top_text = " ".join(f"{name} {count}" for name, count in top_pairs)
+    title = (
+        f"Cloudflare 用量告警 {metric} {pct:.0f}%（{used}/{limit}，{level}，"
+        f"1h+{hour_total}）top {top_text}"
+    )
+    return title[:200]
+
+
 def evaluate_metric(state_dir, ops_module, ops_env, metric, used, limit, warn_pct,
-                    critical_pct, hour_text, day, occurred_at, opener=None):
-    """按阈值评估单个指标，返回发送的级别（或 None）。limit<=0 时跳过。"""
+                    critical_pct, top_pairs, hour_total, day, occurred_at, opener=None):
+    """按阈值评估单个指标，返回 (level, delivered) 或 (None, None)。limit<=0 时跳过。"""
     if limit <= 0:
-        return None
+        return None, None
     pct = used * 100.0 / limit
     level = level_for(pct, warn_pct, critical_pct)
     if level is None:
-        return None
+        return None, None
     if already_sent(state_dir, metric, level, day):
-        return None
-    key = f"{metric}:{level}:{day}"
-    title = (
-        f"Cloudflare 免费档用量告警：{metric} 已达 {pct:.0f}%"
-        f"（{used}/{limit}，{level}）"
-    )
-    detail = (
-        f"指标 {metric} 当天（UTC）用量 {used}，免费档日上限 {limit}，"
-        f"占比 {pct:.1f}%（warn {warn_pct}%，critical {critical_pct}%）。\n"
-        f"{hour_text}"
-    )
+        return None, None
+    key = f"cf-usage:{metric}:{level}:{day}"
+    title = compact_title(metric, pct, used, limit, level, top_pairs, hour_total)
+    # detail 只放 fn::ops_alert_safe_detail 白名单存活的键：计数 int 与受限枚举。
+    detail = {"count": int(used), "threshold": int(limit), "environment": "production"}
     if send_alert(ops_module, ops_env, key, level, title, detail, occurred_at, opener):
         mark_sent(state_dir, metric, level, day)
-    return level
+        return level, True
+    return level, False
 
 
 def main(argv=None):
@@ -288,7 +302,8 @@ def main(argv=None):
         key = f"monitor-failed:{day}"
         if not already_sent(args.state_dir, "monitor", "failed", day):
             title = "Cloudflare 用量告警器自身故障：GraphQL 查询失败"
-            detail = f"workersInvocationsAdaptive 查询失败：{exc}"
+            detail = {"environment": "production", "kind": "processing"}
+            print(f"workersInvocationsAdaptive 查询失败：{exc}", file=sys.stderr)
             if send_alert(ops_module, ops_env, key, "critical", title, detail,
                           occurred_at):
                 mark_sent(args.state_dir, "monitor", "failed", day)
@@ -297,14 +312,17 @@ def main(argv=None):
 
     total = sum(day_usage.values())
     hour_total = sum(hour_usage.values())
-    scripts_block = top_scripts_block(day_usage, hour_usage)
-    hour_text = (
-        f"全账号最近一小时增量 {hour_total} 次请求。\n按脚本前 5 名：\n{scripts_block}"
-    )
-    evaluate_metric(
+    pairs = top_pairs(day_usage)
+    # 完整前 5 名 breakdown 落 journal（detail 白名单不透文本，清单靠主机日志）。
+    print(f"cf-usage 快照：全账号今日 {total}，最近一小时 {hour_total}\n" + top_scripts_block(day_usage, hour_usage))
+
+    delivery_failed = False
+    _, delivered = evaluate_metric(
         args.state_dir, ops_module, ops_env, "workers", total, workers_limit,
-        warn_pct, critical_pct, hour_text, day, occurred_at,
+        warn_pct, critical_pct, pairs, hour_total, day, occurred_at,
     )
+    if delivered is False:
+        delivery_failed = True
 
     # KV 写次数：查询失败只降级，不阻塞 workers 告警
     try:
@@ -314,15 +332,16 @@ def main(argv=None):
     except Exception as exc:  # noqa: BLE001
         print(f"kv 查询失败（降级跳过）：{exc}", file=sys.stderr)
     else:
-        kv_text = (
-            f"KV 当天（UTC）写 {kv['writes']} 次、读 {kv['reads']} 次。"
-        )
-        evaluate_metric(
+        print(f"cf-usage kv 快照：写 {kv['writes']}、读 {kv['reads']}")
+        _, kv_delivered = evaluate_metric(
             args.state_dir, ops_module, ops_env, "kv-writes", kv["writes"],
-            kv_writes_limit, warn_pct, critical_pct, kv_text, day, occurred_at,
+            kv_writes_limit, warn_pct, critical_pct, [], 0, day, occurred_at,
         )
+        if kv_delivered is False:
+            delivery_failed = True
 
-    return 0
+    # 投递失败必须非 0 退出：timer 显示失败，故障不静默。
+    return 2 if delivery_failed else 0
 
 
 if __name__ == "__main__":
