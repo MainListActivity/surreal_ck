@@ -3,7 +3,9 @@
   "name": "surreal-ck-hono-edge",
   "main": "cloudflare/edge-proxy.ts",
   "compatibility_date": "2025-01-01",
-  "workers_dev": true,
+  // 生产流量走自定义域名路由；workers.dev 公网入口没有内部调用方，
+  // 开放时会把公网扫描流量代理进 origin 并计入 Workers 基线。
+  "workers_dev": false,
   "vars": {
     "ORIGIN_BASE_URL": "https://data.maplayer.top",
     "TRIAL_REQUEST_ORIGIN": "https://www.maplayer.top"
