@@ -1,3 +1,4 @@
+import { waitUntilVisible } from "./idle-refresh";
 import { pendingRun, pendingRunKey } from "./ai-pending";
 import { apiNotice, notifyQuota } from "./quota/rejection";
 import { aiZh } from "./i18n/ai.zh";
@@ -507,9 +508,9 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
       if (activeStream !== stream || !recoverChat) return;
       const controller = new AbortController();
       recovery = controller;
-      const cancelTimeout = scheduleTimeout(() => controller.abort(), STREAM_RECOVERY_TIMEOUT_MS);
-      cancelRecoveryTimeout = cancelTimeout;
       try {
+        if (globalThis.document?.visibilityState === "hidden") await waitUntilVisible(controller.signal);
+        cancelRecoveryTimeout = scheduleTimeout(() => controller.abort(), STREAM_RECOVERY_TIMEOUT_MS);
         const run = await recoverChat(runId, controller.signal);
         if (activeStream === stream) attach(run);
       } catch (error) {
@@ -527,7 +528,7 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
           scheduleReconnect();
         }
       } finally {
-        cancelTimeout();
+        cancelRecoveryTimeout?.();
         recovery = undefined;
         cancelRecoveryTimeout = undefined;
       }

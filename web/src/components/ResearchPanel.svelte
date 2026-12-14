@@ -7,6 +7,7 @@
 -->
 <script lang="ts">
   import { aiCatalog } from "../lib/i18n/ai";
+  import { waitUntilVisible } from "../lib/idle-refresh";
   import { onMount } from "svelte";
   import { Search } from "@lucide/svelte";
   import { createResearchPanelSession, type ResearchPanelState } from "../lib/research-panel";
@@ -32,6 +33,7 @@
 
   let { sessionId, runId, query, resourceType, recordId, finish }: Props = $props();
 
+  const lifetime = new AbortController();
   const saveClient = createResearchSaveClient();
   // 一个 panel 实例对应一个 manual-research intent（AiDrawer 按 messageId-kind key），
   // 会话上下文取挂载时的 props 即可——这些值在 intent 生命周期内不变。
@@ -39,7 +41,10 @@
   const panel = createResearchPanelSession({
     context: { sessionId, runId, query, resourceType, recordId },
     saveAction: (request, onEvent) => saveClient.save(request, onEvent),
-    statusAction: (input) => saveClient.saveStatus(input),
+    statusAction: async (input) => {
+      await waitUntilVisible(lifetime.signal);
+      return saveClient.saveStatus(input);
+    },
     associationAction: (input) => linkResourceToRecord(getSurreal(), input.resourceId, input.recordId),
     loadAssociationsAction: (selectedRecordId) => listResourcesForRecord(getSurreal(), selectedRecordId),
     unlinkAction: (linkId) => unlinkResourceFromRecord(getSurreal(), linkId),
@@ -58,6 +63,7 @@
 
   onMount(() => {
     void panel.loadAssociations();
+    return () => lifetime.abort();
   });
 
   const progressLabel: Record<string, string> = $derived({
