@@ -184,7 +184,7 @@ export class AiAllowanceService {
     return typeof row?.db_name === "string" ? row.db_name : null;
   }
 
-  /** workspace db_name → 产品权益快照里的 ai_actions；无快照返回 null（遗留未计量路径）。 */
+/** workspace db_name → 当前 AI 动作；仅已确认遗留工作区返回 null。 */
   async entitledActions(dbName: string): Promise<readonly string[] | null> {
     const gate = await this.entitlementGate(dbName);
     return gate ? gate.actions : null;
@@ -206,20 +206,25 @@ export class AiAllowanceService {
   } | null> {
     const sys = await this.deps.systemSession();
     const row = first<{
-      ai_actions?: unknown; base_kind?: unknown; base_id?: unknown; effective_from?: unknown; effective_until?: unknown;
+      snapshot?: StringRecordId;
+      commercial_history?: StringRecordId;
+      current?: { subscription: StringRecordId; status: string; effective_from: DateTime; effective_until?: DateTime; actions?: string[] };
       hosted_history?: unknown[];
       hosted?: { subscription: StringRecordId; status: string; start?: DateTime; end?: DateTime;
         grace_until?: DateTime; seats: number; allowance: number; actions: string[]; name: string };
     }>(
       await collect(
         sys,
-        `SELECT current_product_entitlement.ai_actions AS ai_actions,
-                current_product_entitlement.base_source_kind AS base_kind,
-                current_product_entitlement.base_source_id AS base_id,
-                current_product_entitlement.effective_from AS effective_from,
-                current_product_entitlement.effective_until AS effective_until,
+        `SELECT current_product_entitlement.id AS snapshot,
+                (SELECT VALUE id FROM ONLY quota_subscription_item WHERE workspace = $parent.id LIMIT 1) AS commercial_history,
+                (SELECT subscription, subscription.status AS status, effective_from, effective_until,
+                    product_plan_revision.ai_template.actions AS actions
+                  FROM ONLY quota_subscription_item WHERE active_workspace = $parent.id AND status = "active"
+                    AND effective_from <= $now AND (effective_until = NONE OR effective_until > $now)
+                    AND subscription.status INSIDE ["active", "trialing"]
+                  LIMIT 1) AS current,
                 (SELECT VALUE id FROM quota_subscription_item WHERE workspace = $parent.id AND
-                  product_plan_revision.plan.plan_key INSIDE ["hosted_team", "hosted_business"] LIMIT 1) AS hosted_history,
+                  fn::is_hosted_workspace_item(id) LIMIT 1) AS hosted_history,
                 (SELECT subscription, subscription.status AS status, subscription.current_period_start AS start,
                   subscription.current_period_end AS end, seat_quantity AS seats,
                   IF subscription.status = "past_due" { effective_until } ELSE { NONE } AS grace_until,
@@ -231,7 +236,7 @@ export class AiAllowanceService {
                     product_plan_revision.plan.plan_key INSIDE ["hosted_team", "hosted_business"] AND
                     (subscription.status = "active" OR (subscription.status = "past_due" AND subscription.grace_until > $now))
                   LIMIT 1) AS hosted
-         FROM workspace WHERE db_name = $db LIMIT 1`,
+         FROM workspace WHERE db_name = $db AND status = "active" LIMIT 1`,
         { db: dbName, now: new DateTime(new Date(this.nowMs)) },
       ),
     );
@@ -260,15 +265,17 @@ export class AiAllowanceService {
         } : {}),
       };
     }
-    if (!row || !Array.isArray(row.ai_actions)) return null;
-    const baseKind = row.base_kind;
-    const baseId = typeof row.base_id === "string" ? row.base_id : null;
+    if (row && !row.snapshot && !row.commercial_history && !row.current) return null;
+    if (!row?.snapshot || !row.current || !Array.isArray(row.current.actions)) {
+      return { actions: [], planCyclePrefix: null };
+    }
+    const source = row.current;
     const planCyclePrefix = aiAllowancePlanPrefix({
-      kind: baseKind === "trial" || baseKind === "subscription" ? baseKind : "none", sourceId: baseId,
-      effectiveFrom: row.effective_from == null ? null : String(row.effective_from),
-      effectiveUntil: row.effective_until == null ? null : String(row.effective_until),
+      kind: source.status === "trialing" ? "trial" : "subscription", sourceId: String(source.subscription),
+      effectiveFrom: String(source.effective_from),
+      effectiveUntil: source.effective_until == null ? null : String(source.effective_until),
     }, this.nowMs);
-    return { actions: row.ai_actions.map(String), planCyclePrefix };
+    return { actions: source.actions, planCyclePrefix };
   }
 
   private async retainHostedGraceBalance(session: Queryable, gate: {
@@ -285,7 +292,7 @@ export class AiAllowanceService {
   }
 
   /**
-   * 计量门禁：权益无快照 → {metered:false}（遗留路径）；有快照但动作不在列 → not-entitled；
+   * 计量门禁：仅确认遗留工作区返回 {metered:false}；当前动作未授权 → not-entitled；
    * 无 active 费率 → unmetered；无桶可覆盖 → insufficient。成功返回预留。
    */
   async reserve(input: {

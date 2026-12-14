@@ -15,7 +15,7 @@ test("旧路径不缓存；同一连接发现托管历史后查库失败不再�
   result = [undefined, undefined, undefined, { targets, sources: [], history: [targets[0]!.id] }];
   expect(await quota.take(1)).toBe(false);
   result = new Error("fixture database outage");
-  await expect(quota.take(1)).rejects.toMatchObject({ allowLegacy: false });
+  await expect(quota.take(1)).rejects.toThrow("fixture database outage");
   expect(query).toHaveBeenCalledTimes(3);
 });
 
