@@ -28,7 +28,9 @@ bridge_settle_sec=${ORIGIN_BRIDGE_SETTLE_SEC:-5}
 # 同端口交接（SO_REUSEPORT）：桥接与正式 unit 同绑主端口进入内核分发组，全程至少一个
 # 健康进程服务——不依赖 Caddy 回退时序。旧二进制（无 reusePort）占用主端口时桥接 bind
 # 失败自动回退 8081 旁路桥接，行为与此前一致。
-main_port=${ORIGIN_MAIN_PORT:-8080}
+# 主端口默认从 health_url 提取（正式 unit 实际监听端口的唯一可信来源），env 覆盖优先。
+main_port=${ORIGIN_MAIN_PORT:-$(printf '%s' "$health_url" | sed -n 's|^https\?://[^:/]*:\([0-9]*\)/.*|\1|p')}
+main_port=${main_port:-8080}
 sameport_mode=0
 sameport_sha=
 bun_bin=${ORIGIN_BUN_BIN:-$HOME/.bun/bin/bun}
