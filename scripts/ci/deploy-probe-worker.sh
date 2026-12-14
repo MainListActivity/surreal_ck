@@ -63,3 +63,44 @@ sed -e "s/__D1_DATABASE_ID__/${DB_ID}/" \
 
 echo "== wrangler deploy"
 pnpm dlx wrangler@4.135.0 deploy --config "${config}"
+
+echo "== 只读验收：secret 名称存在性与 probe_state.workersBudget"
+# 只输出布尔存在性，不输出 secret 值；workers.dev 关闭后，这里是生产巡检状态的唯一 CI 读回口。
+secrets_file="$(mktemp)"
+state_file="$(mktemp)"
+trap 'rm -f "${config}" "${secrets_file}" "${state_file}"' EXIT
+pnpm dlx wrangler@4.135.0 secret list --config "${config}" --format json > "${secrets_file}"
+node - "${secrets_file}" <<'NODE'
+const fs = require("node:fs");
+const rows = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const names = new Set((Array.isArray(rows) ? rows : []).map((row) => row?.name).filter(Boolean));
+for (const name of ["CF_ANALYTICS_TOKEN", "OPS_ALERT_COMPANY_URL", "OPS_ALERT_COMPANY_KEY"]) {
+  console.log(`probe_secret name=${name} present=${names.has(name)}`);
+}
+NODE
+
+tmpconfig_readback="$(mktemp)"
+cat > "${tmpconfig_readback}" <<EOC
+{
+  "name": "sck-production-probe",
+  "d1_databases": [
+    { "binding": "PROBE_D1", "database_name": "sck-rum", "database_id": "${DB_ID}" }
+  ]
+}
+EOC
+pnpm dlx wrangler@4.135.0 d1 execute sck-rum --remote --config "${tmpconfig_readback}" --yes --json \
+  --command "SELECT json FROM probe_state WHERE id = 1" > "${state_file}"
+rm -f "${tmpconfig_readback}"
+node - "${state_file}" <<'NODE'
+const fs = require("node:fs");
+const rows = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const text = rows?.[0]?.results?.[0]?.json;
+if (typeof text !== "string") {
+  console.log("probe_state_readback status=missing");
+  process.exit(0);
+}
+const state = JSON.parse(text);
+console.log("probe_state_readback status=success");
+console.log(`probe_state_workers_budget=${JSON.stringify(state.workersBudget ?? null)}`);
+console.log(`probe_state_kv_budget_ok=${state.kvBudget?.ok ?? null} d1_budget_ok=${state.d1Budget?.ok ?? null}`);
+NODE
