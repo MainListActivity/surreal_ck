@@ -33,6 +33,7 @@ const switcher = createWorkspaceSwitcher({
   listWorkspaces: async () => {
     await ensureFreshSession();
     const res = await api.api.session.workspaces.$get();
+    if (!res.ok) throw new Error(`workspace list failed: ${res.status}`);
     return (await res.json()) as ListWorkspacesResponse;
   },
   requestSwitch: async (workspaceSlug) => {
