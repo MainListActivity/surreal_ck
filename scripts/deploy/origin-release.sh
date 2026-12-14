@@ -25,6 +25,12 @@ bridge_port=${ORIGIN_BRIDGE_PORT:-8081}
 bridge_health_url=${ORIGIN_BRIDGE_HEALTH_URL:-http://127.0.0.1:${bridge_port}/health}
 bridge_health_cs=$(( ${ORIGIN_BRIDGE_HEALTH_TIMEOUT_SEC:-600} * 100 ))
 bridge_settle_sec=${ORIGIN_BRIDGE_SETTLE_SEC:-5}
+# 同端口交接（SO_REUSEPORT）：桥接与正式 unit 同绑主端口进入内核分发组，全程至少一个
+# 健康进程服务——不依赖 Caddy 回退时序。旧二进制（无 reusePort）占用主端口时桥接 bind
+# 失败自动回退 8081 旁路桥接，行为与此前一致。
+main_port=${ORIGIN_MAIN_PORT:-8080}
+sameport_mode=0
+sameport_sha=
 bun_bin=${ORIGIN_BUN_BIN:-$HOME/.bun/bin/bun}
 staging_dir=${ORIGIN_STAGING_DIR:-/tmp}
 export PATH="$HOME/.bun/bin:$PATH"
@@ -117,6 +123,50 @@ healthy() {
     sleep "$duration"
     now=$(health_clock_cs) || return 1
   done
+  return 1
+}
+
+# probe_identity_once <url> <want_pid> <want_sha>：单发身份化健康探测。
+# 同端口分发组内命中任一 socket 都可能拿到 200——只有响应头 x-origin-pid /
+# x-origin-release 同时匹配目标进程，才证实它单独健康且已在组内服务。
+probe_identity_once() {
+  local url=$1 want_pid=$2 want_sha=$3
+  local body headers pid sha
+  headers=$(mktemp) || return 1
+  body=$(curl -fsS --max-time 5 -D "$headers" "$url" 2>/dev/null)
+  local rc=$?
+  if [ "$rc" -eq 0 ] && health_body_operational <<<"$body"; then
+    pid=$(grep -i '^x-origin-pid:' "$headers" | tr -d '\r' | awk '{print $2}')
+    sha=$(grep -i '^x-origin-release:' "$headers" | tr -d '\r' | awk '{print $2}')
+    rm -f "$headers"
+    [ "$pid" = "$want_pid" ] && [ "$sha" = "$want_sha" ]
+    return
+  fi
+  rm -f "$headers"
+  return 1
+}
+
+# wait_identity <url> <pid-source> <want_sha> <window-cs> <label>：窗口内循环身份化探测。
+# pid-source 为 main 时每轮重读 MainPID——崩溃循环中 pid 会变，活到哪代算哪代。
+# 返回 0=观测到目标进程健康在组；1=窗口耗尽。
+wait_identity() {
+  local url=$1 pid_source=$2 want_sha=$3 window=$4 label=$5
+  local now deadline pid
+  now=$(health_clock_cs) || return 1
+  deadline=$((now + window))
+  while (( (deadline - now) > 0 )); do
+    if [ "$pid_source" = main ]; then
+      pid=$(sudo -n systemctl show "$service" -p MainPID --value 2>/dev/null || true)
+    else
+      pid=$(sudo -n systemctl show "$bridge_unit" -p MainPID --value 2>/dev/null || true)
+    fi
+    if [ -n "$pid" ] && [ "$pid" != 0 ] && probe_identity_once "$url" "$pid" "$want_sha"; then
+      return 0
+    fi
+    sleep 2
+    now=$(health_clock_cs) || return 1
+  done
+  echo "$label: identity pid+sha never observed within window" >&2
   return 1
 }
 
@@ -886,6 +936,60 @@ start_bridge() {
   echo "bridge: $bridge_unit is serving $release_id on port $bridge_port"
 }
 
+# 同端口桥接：桥接与正式 unit 同绑主端口（reusePort），内核按流分发新连接。
+# 返回 0=桥接在组健康（调用方进入同端口模式，正式健康检查须用 wait_identity）；
+# 返回 3=同端口不可用（无 sha 载体 / 旧二进制无 reusePort / 分发组不成立），调用方回退 8081 旁路；
+# 返回 2=systemd-run 本身失败（旁路同样起不来，调用方退回停服重启路径）。
+start_bridge_sameport() {
+  local sha
+  sha=$(grep -o '"sha": *"[a-f0-9]\{40\}"' "$release/server/runtime-release.json" 2>/dev/null | grep -o '[a-f0-9]\{40\}' | head -1)
+  if [ -z "$sha" ]; then
+    echo "bridge: no sha in $release/server/runtime-release.json; falling back to port $bridge_port" >&2
+    return 3
+  fi
+  set_phase bridge "starting $bridge_unit from $release on port $main_port (reusePort)"
+  require_owned_lock
+  sudo -n systemctl stop "$bridge_unit" >/dev/null 2>&1 || true
+  sudo -n systemctl reset-failed "$bridge_unit" >/dev/null 2>&1 || true
+  : >"$bridge_log"
+  # 不覆盖 HOST：桥接与正式 unit 共用同一 env 文件，继承相同绑定地址才能进同一分发组。
+  if ! sudo -n systemd-run --quiet --unit="$bridge_unit" --uid="$(id -un)" --gid="$(id -gn)" \
+    --working-directory="$release" -p KillMode=mixed -p TimeoutStopSec=30 \
+    -p "StandardOutput=append:$bridge_log" -p "StandardError=append:$bridge_log" \
+    --setenv=HOME="$HOME" --setenv=PATH="$PATH" \
+    --setenv=PORT="$main_port" --setenv=SERVER_BACKGROUND_WORKERS=off \
+    --setenv=MEETING_SFU_STATE_READONLY=1 \
+    "$bun_bin" run --env-file="$env_file" "$release/server/src/index.ts"; then
+    echo "bridge: systemd-run $bridge_unit failed; falling back to stop-and-restart" >&2
+    return 2
+  fi
+  bridge_up=1
+  sameport_sha=$sha
+  : >"$state_dir/bridge.active"
+  # 旧二进制无 reusePort 占用主端口时桥接 bind 失败即退出：unit 死亡立刻回退旁路，不空等窗口。
+  local now deadline
+  now=$(health_clock_cs) || { stop_bridge; return 3; }
+  deadline=$((now + bridge_health_cs))
+  while (( (deadline - now) > 0 )); do
+    if ! sudo -n systemctl is-active --quiet "$bridge_unit"; then
+      echo "bridge: same-port unit died before joining the group (main without reusePort?); falling back to port $bridge_port" >&2
+      stop_bridge
+      return 3
+    fi
+    if probe_identity_once "$health_url" "$(sudo -n systemctl show "$bridge_unit" -p MainPID --value 2>/dev/null)" "$sha"; then
+      echo "bridge: $bridge_unit is serving $release_id on port $main_port (reusePort, sha ${sha:0:8})"
+      sameport_mode=1
+      return 0
+    fi
+    sleep 3
+    now=$(health_clock_cs) || break
+  done
+  echo "bridge: same-port identity never observed; falling back to port $bridge_port" >&2
+  dump_bridge_log
+  stop_bridge
+  return 3
+}
+
 # 桥接健康失败时把 unit 状态与应用输出尾部写入发布日志：没有这一步，
 # CI 只能看到「未健康」，无法区分迁移失败、启动崩溃与环境问题。
 # 应用自身不打印 env/密钥；这里只读本激活状态目录下的桥接输出，不取 systemctl show 的 Environment。
@@ -1002,7 +1106,17 @@ rollback() {
   require_owned_lock
   finish_phase_timing
   phase=rollback
-  stop_bridge
+  # 同端口桥接的去留按回滚目标的 reusePort 能力决定：目标支持则桥接留到回滚健康后
+  # （settle 统一停），覆盖回滚重启全程零停机；目标无 reusePort（旧发布）则必须先停
+  # 桥接让出主端口，否则目标进程永远无法 bind——回滚路径宁可有秒级窗口也不能卡死。
+  local rb_sha=""
+  if [ "${sameport_mode:-0}" = 1 ] && [ -n "$previous" ] \
+    && grep -q reusePort "$previous/server/src/startup.ts" 2>/dev/null; then
+    rb_sha=$(grep -o '"sha": *"[a-f0-9]\{40\}"' "$previous/server/runtime-release.json" 2>/dev/null | grep -o '[a-f0-9]\{40\}' | head -1)
+  fi
+  if [ -z "$rb_sha" ]; then
+    stop_bridge
+  fi
   write_state running "rolling back to ${previous:-none}: $1"
   echo "release $release_id failed: $1; restoring ${previous:-none}" >&2
   # 服务未停、current 未切换（只有 env 增改已写入，例如 env-write 阶段被中断）：运行中的版本没有变化。
@@ -1045,7 +1159,12 @@ rollback() {
     exit 1
   fi
   phase=rollback-health
-  if ! healthy; then
+  if [ -n "$rb_sha" ]; then
+    if ! wait_identity "$health_url" main "$rb_sha" 24000 rollback-main; then
+      settle rollback-failed "rollback failed: $previous did not become healthy (same-port identity)"
+      exit 1
+    fi
+  elif ! healthy; then
     settle rollback-failed "rollback failed: $previous did not become healthy"
     exit 1
   fi
@@ -1459,7 +1578,11 @@ run_release() {
   local main_health_cs=24000
   if [ "$bridge_enabled" = 1 ] && [ "$frozen_hook" = 0 ] && service_active; then
     local bridge_rc=0
-    start_bridge || bridge_rc=$?
+    start_bridge_sameport || bridge_rc=$?
+    if [ "$bridge_rc" -eq 3 ]; then
+      bridge_rc=0
+      start_bridge || bridge_rc=$?
+    fi
     if [ "$bridge_rc" -eq 1 ]; then
       # 正式 unit 未被停止或切换（门禁未冻结）：只恢复 env，旧进程继续服务，不做回滚重启。
       if [ "$env_dirty" = 1 ]; then
@@ -1509,7 +1632,11 @@ run_release() {
     abort_forward "restart $service failed"
   fi
   set_phase health "probing health after restart"
-  if ! healthy "$health_url" "$main_health_cs"; then
+  if [ "${sameport_mode:-0}" = 1 ]; then
+    if ! wait_identity "$health_url" main "$sameport_sha" "$main_health_cs" main; then
+      abort_forward "health check failed (same-port identity)"
+    fi
+  elif ! healthy "$health_url" "$main_health_cs"; then
     abort_forward "health check failed"
   fi
   set_phase verified "release $release_id is healthy"
