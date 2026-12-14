@@ -337,7 +337,22 @@ function flushUpsertStatements(env: Env, rows: MinuteAgg[]) {
   });
 }
 
-function recordApiMetric(env: Env, ctx: { waitUntil(promise: Promise<unknown>): void } | undefined, sample: ApiMetricSample): void {
+const SPARSE_PROBE_ROUTES = new Set([
+  "/health",
+  "/api/health",
+  "/api/ops/mcp",
+  "/api/ops/.well-known/oauth-protected-resource",
+  "/api/ops/runtime-version",
+  "/api/content/contract",
+  "/api/claims-portal/:slug/:token/status",
+  "/api/meeting/roster/session",
+]);
+
+export function shouldFlushApiMetricImmediately(route: string): boolean {
+  return SPARSE_PROBE_ROUTES.has(route) || route.startsWith("/internal/delivery/");
+}
+
+export function recordApiMetric(env: Env, ctx: { waitUntil(promise: Promise<unknown>): void } | undefined, sample: ApiMetricSample): void {
   if (!env.RUM_D1 || !ctx) return;
   const nowMinute = Math.floor(Date.now() / 60000) * 60000;
   const key = `${nowMinute}|${sample.route}|${sample.release}`;
@@ -354,10 +369,14 @@ function recordApiMetric(env: Env, ctx: { waitUntil(promise: Promise<unknown>): 
   if (sample.status >= 500 && sample.status < 600) agg.err5xx += 1;
   agg.buckets[bucketIndex(sample.latencyMs)] = (agg.buckets[bucketIndex(sample.latencyMs)] ?? 0) + 1;
 
-  // flush：已结束的分钟 + buffer 压力阈值。D1 batch 单 round trip。
+  // flush：已结束的分钟 + buffer 压力阈值；拨测类稀疏路由立即 flush。
+  // 稀疏请求常落在冷 isolate，若等下一分钟才 flush，下一次请求往往在另一个 isolate，
+  // 尾分钟会被逐出丢失，导致空闲归因恰好漏掉最主要的低频拨测流量。此类路由量小，
+  // 逐次 upsert 的 D1 写成本远低于错误归因的代价；高频路由仍按分钟聚合。
   const completed = [...metricBuffer.entries()].filter(([, row]) => row.minuteTs < nowMinute);
   const overPressure = metricBuffer.size > METRIC_BUFFER_FLUSH_KEYS ? [...metricBuffer.entries()] : [];
-  const toFlush = new Map([...completed, ...overPressure]);
+  const immediate = shouldFlushApiMetricImmediately(sample.route) ? [[key, agg] as const] : [];
+  const toFlush = new Map<string, MinuteAgg>([...completed, ...overPressure, ...immediate]);
   if (!toFlush.size) return;
   const rows = [...toFlush.values()];
   for (const [k] of toFlush) metricBuffer.delete(k);
