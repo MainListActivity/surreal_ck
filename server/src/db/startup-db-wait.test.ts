@@ -201,3 +201,54 @@ describe("waitForStartupDb", () => {
     expect(attempts).toBe(25);
   });
 });
+
+describe("beforeFirstRetry 钩子", () => {
+  test("首轮即就绪：钩子不触发", async () => {
+    let fired = 0;
+    await waitForStartupDb({
+      probe: async () => {},
+      initRoot: async () => {},
+      checkRoot: async () => true,
+      verify: async () => {},
+      beforeFirstRetry: () => { fired += 1; },
+    });
+    expect(fired).toBe(0);
+  });
+
+  test("首轮不可达后自愈：钩子恰好触发一次且在首个退避日志之前", async () => {
+    const events: string[] = [];
+    let probes = 0;
+    await waitForStartupDb({
+      probe: async () => {
+        probes += 1;
+        if (probes < 3) {
+          throw new NativeQuotaStartupGateError("capability", "request_failed", ["fetch failed"]);
+        }
+      },
+      initRoot: async () => {},
+      checkRoot: async () => true,
+      verify: async () => {},
+      sleep: async () => {},
+      random: () => 0.5,
+      log: () => events.push("log"),
+      beforeFirstRetry: () => events.push("hook"),
+    });
+    expect(events).toEqual(["hook", "log", "log"]);
+  });
+
+  test("首轮不兼容硬失败：钩子不触发", async () => {
+    let fired = 0;
+    await expect(
+      waitForStartupDb({
+        probe: async () => {
+          throw new NativeQuotaStartupGateError("capability", "unsupported_capability_major", ["major=99"]);
+        },
+        initRoot: async () => {},
+        checkRoot: async () => true,
+        verify: async () => {},
+        beforeFirstRetry: () => { fired += 1; },
+      }),
+    ).rejects.toBeInstanceOf(NativeQuotaStartupGateError);
+    expect(fired).toBe(0);
+  });
+});

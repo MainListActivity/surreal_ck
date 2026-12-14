@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { startServer } from "./startup";
 import { QueryError } from "surrealdb";
+import { NativeQuotaStartupGateError } from "./db/native-quota/startup-gate";
 
 describe("server startup", () => {
   test("ensures the system schema before the traffic gate opens", async () => {
@@ -45,11 +46,10 @@ describe("server startup", () => {
       },
     });
 
-    // HTTP 先于 db 就绪监听（等待期 503 门对外），boot 步骤完成后才开闸——
-    // 「schema 先于流量」的安全语义由 503 门承载，不再由监听时序承载。
+    // 首轮 db 就绪的正常路径：监听点保持原时序——boot 全部完成后才绑定端口，
+    // 「schema 先于流量」由监听时序承载，发布激活的被动回退语义零变化。
     expect(calls).toEqual([
       "create-app",
-      "listen",
       "quota-http",
       "init-root",
       "quota-root-info",
@@ -57,6 +57,7 @@ describe("server startup", () => {
       "seed-admins",
       "seed-plans",
       "migrate-workspaces",
+      "listen",
     ]);
   });
 
@@ -117,7 +118,6 @@ describe("server startup", () => {
     // reconcile loop 在开闸之后启动，不阻塞 boot
     expect(calls).toEqual([
       "create-app",
-      "listen",
       "quota-http",
       "init-root",
       "quota-root-info",
@@ -125,6 +125,7 @@ describe("server startup", () => {
       "seed-admins",
       "seed-plans",
       "migrate-workspaces",
+      "listen",
       "paddle-reconciliation",
       "paddle-billing-country",
       "reconcile-loop",
@@ -134,7 +135,6 @@ describe("server startup", () => {
     await running.shutdown("SIGTERM");
     expect(calls).toEqual([
       "create-app",
-      "listen",
       "quota-http",
       "init-root",
       "quota-root-info",
@@ -142,6 +142,7 @@ describe("server startup", () => {
       "seed-admins",
       "seed-plans",
       "migrate-workspaces",
+      "listen",
       "paddle-reconciliation",
       "paddle-billing-country",
       "reconcile-loop",
@@ -219,8 +220,8 @@ describe("server startup", () => {
     await running.shutdown("SIGTERM");
 
     expect(calls).toEqual([
-      "server:start",
       "quota:start",
+      "server:start",
       "server:stop",
       "quota:stop",
       "root:close",
@@ -396,7 +397,7 @@ describe("server startup", () => {
       });
       await Bun.sleep(0);
       await running.shutdown("SIGTERM");
-      expect(calls).toEqual(backgroundWorkers ? ["listen", "marker", "citations", "audit"] : ["listen", "marker"]);
+      expect(calls).toEqual(backgroundWorkers ? ["marker", "listen", "citations", "audit"] : ["marker", "listen"]);
     }
   });
 
@@ -432,7 +433,8 @@ describe("server startup", () => {
       },
     })).rejects.toBe(failure);
 
-    expect(calls).toEqual(["create-app", "server:start", "quota:start", "root:close"]);
+    // 正常路径下监听点在 quota runtime 之后——失败时监听从未建立，无需停。
+    expect(calls).toEqual(["create-app", "quota:start", "root:close"]);
   });
 
   test("still listens when starting the reconcile heartbeat throws", async () => {
@@ -485,7 +487,6 @@ describe("server startup", () => {
     expect(running.server).toBeDefined();
     expect(calls).toEqual([
       "create-app",
-      "listen",
       "quota-http",
       "init-root",
       "quota-root-info",
@@ -493,6 +494,7 @@ describe("server startup", () => {
       "seed-admins",
       "seed-plans",
       "migrate-workspaces",
+      "listen",
       "reconcile-loop",
     ]);
 
@@ -545,11 +547,10 @@ describe("server startup", () => {
       }),
     ).rejects.toThrow("workspace migration failed");
 
-    // boot 失败时进程必须退出：提前建立的监听先被停掉，失败期间对外只有
-    // 503 门，从未服务过真实流量。
+    // 正常路径 boot 失败时进程必须退出：监听从未建立（绑定点在 boot 完成之后），
+    // 对外从未服务过任何流量。
     expect(calls).toEqual([
       "create-app",
-      "listen",
       "quota-http",
       "init-root",
       "quota-root-info",
@@ -557,7 +558,6 @@ describe("server startup", () => {
       "seed-admins",
       "seed-plans",
       "migrate-workspaces",
-      "stop",
     ]);
   });
 
@@ -598,12 +598,10 @@ describe("server startup", () => {
 
     expect(calls).toEqual([
       "create-app",
-      "listen",
       "quota-http",
       "init-root",
       "quota-root-info",
       "ensure-system-schema",
-      "stop",
     ]);
   });
 
@@ -674,7 +672,8 @@ describe("server startup", () => {
       }),
     ).rejects.toThrow("incompatible native quota capability");
 
-    expect(calls).toEqual(["create-app", "listen", "quota-http"]);
+    // 不兼容硬失败：首轮即抛出，提前监听从未启动。
+    expect(calls).toEqual(["create-app", "quota-http"]);
   });
 
   test("root INFO gate failure closes root and does not run schema migrations", async () => {
@@ -714,13 +713,97 @@ describe("server startup", () => {
 
     expect(calls).toEqual([
       "create-app",
-      "listen",
       "quota-http",
       "init-root",
       "quota-root-info",
       "close-root",
     ]);
   });
+
+  test("db 首轮不可达：进入退避等待才提前监听，自愈后 listen 只发生一次", async () => {
+    const calls: string[] = [];
+    let probeAttempts = 0;
+
+    const running = await startServer({
+      host: "127.0.0.1",
+      port: 18080,
+      envName: "test",
+      probeNativeQuotaHttp: async () => {
+        probeAttempts += 1;
+        calls.push("quota-http");
+        if (probeAttempts === 1) {
+          throw new NativeQuotaStartupGateError("capability", "request_failed", ["fetch failed: connection refused"]);
+        }
+      },
+      initRootConnection: async () => {
+        calls.push("init-root");
+      },
+      verifyNativeQuotaRootHandshake: async () => {
+        calls.push("quota-root-info");
+      },
+      ensureSystemSchema: async () => {
+        calls.push("ensure-system-schema");
+      },
+      seedSystemAdmins: async () => {},
+      seedQuotaPlans: async () => {},
+      migrateAllWorkspaces: async () => ({ total: 0, migrated: [] }),
+      createApp: () => {
+        calls.push("create-app");
+        return { fetch: () => new Response("ok") };
+      },
+      serve: () => {
+        calls.push("listen");
+        return { stop: () => calls.push("stop") };
+      },
+      closeRootConnection: async () => {},
+    }, );
+
+    expect(running.server).toBeDefined();
+    // 首轮失败后才提前监听：listen 落在第一次 quota-http 失败与第二次重试之间，
+    // 全程只绑定一次；自愈后走完整 boot。
+    expect(calls[0]).toBe("create-app");
+    expect(calls[1]).toBe("quota-http");
+    expect(calls[2]).toBe("listen");
+    expect(calls[3]).toBe("quota-http");
+    expect(calls.filter((c) => c === "listen")).toHaveLength(1);
+    expect(calls).toContain("ensure-system-schema");
+    await running.shutdown("SIGTERM");
+  }, 10_000);
+
+  test("db 等待路径下 boot 失败：提前建立的监听被停掉后退出", async () => {
+    const calls: string[] = [];
+    let probeAttempts = 0;
+
+    await expect(
+      startServer({
+        host: "127.0.0.1",
+        port: 18080,
+        envName: "test",
+        probeNativeQuotaHttp: async () => {
+          probeAttempts += 1;
+          calls.push("quota-http");
+          if (probeAttempts === 1) {
+            throw new NativeQuotaStartupGateError("capability", "request_failed", ["fetch failed: connection refused"]);
+          }
+        },
+        initRootConnection: async () => {},
+        verifyNativeQuotaRootHandshake: async () => {},
+        ensureSystemSchema: async () => {
+          calls.push("ensure-system-schema");
+          throw new Error("schema boom");
+        },
+        createApp: () => ({ fetch: () => new Response("ok") }),
+        serve: () => {
+          calls.push("listen");
+          return { stop: () => calls.push("stop") };
+        },
+        closeRootConnection: async () => {},
+      }),
+    ).rejects.toThrow("schema boom");
+
+    // 提前监听已建立，boot 失败必须先停掉再退出，不留半开服务。
+    expect(calls).toEqual(["quota-http", "listen", "quota-http", "ensure-system-schema", "stop"]);
+  }, 10_000);
 });
 
 function minimalDeps() {

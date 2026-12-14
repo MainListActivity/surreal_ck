@@ -75,6 +75,12 @@ export type StartupDbWaitDeps = {
   log?: (line: { attempt: number; delayMs: number; reason: string }) => void;
   /** 单次 checkRoot 的预算。 */
   checkTimeoutMs?: number;
+  /**
+   * 首次确认需要等待（attempt 1 不可达）后、第一次退避前调用，恰好一次。
+   * 用途：调用方此时再启动提前监听——首轮即就绪的正常路径完全不触发，
+   * 监听点保持原有时序（boot 完成后），发布激活语义零变化。
+   */
+  beforeFirstRetry?: () => void;
 };
 
 function defaultSleep(ms: number): Promise<void> {
@@ -92,11 +98,16 @@ export async function waitForStartupDb(deps: StartupDbWaitDeps): Promise<void> {
   const checkTimeoutMs = deps.checkTimeoutMs ?? 3_000;
   const log = deps.log ?? ((line) => console.warn("[server] db not ready; waiting", line));
 
+  let enteredWait = false;
   for (let attempt = 1; ; attempt += 1) {
     const outcome = await attemptOnce(deps, checkTimeoutMs);
     if (outcome === "ready") return;
     if (outcome.failureClass === "incompatible") {
       throw outcome.error;
+    }
+    if (!enteredWait) {
+      enteredWait = true;
+      deps.beforeFirstRetry?.();
     }
     const delayMs = startupDbWaitDelayMs(attempt, random);
     log({ attempt, delayMs, reason: outcome.reason });

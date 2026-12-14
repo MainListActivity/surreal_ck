@@ -278,10 +278,12 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
     : undefined;
   memoryProfileTimer?.unref();
 
-  // HTTP 先于 db 就绪开始监听：等待期 /health 如实 503（starting/db-unreachable），
-  // 其余 API 一律 503 + Retry-After——对外是可编排的明确信号，而不是连接拒绝、
-  // 502 或挂起。就绪翻转发生在全部 boot 步骤与 quota runtime 完成之后（原监听点）。
-  startupPhase.current = "db-waiting";
+  // 监听分两种路径：db 首轮即就绪（正常启动与发布激活的绝对多数）走原时序——
+  // boot 完成后才绑定端口，Caddy 被动回退到桥接的激活语义零变化；只有首轮确认
+  // db 不可达、进入退避等待时才提前监听，等待期 /health 如实 503
+  // （starting/db-unreachable），其余 API 一律 503 + Retry-After——对外是可编排
+  // 的明确信号，而不是连接拒绝、502 或挂起。
+  startupPhase.current = "booting";
   const app = makeApp();
   const gatedFetch: typeof app.fetch = (request, server) => {
     if (startupPhase.current !== "ready") {
@@ -298,16 +300,21 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
     }
     return app.fetch(request, server);
   };
-  const server = serve({
-    hostname: host,
-    port,
-    fetch: gatedFetch,
-    websocket: app.websocket,
-  });
-  console.info("[server] listening (startup gate open)", { host, port, env: envName });
+  let server: ServerHandle | undefined;
+  const startListening = () => {
+    if (server) return;
+    server = serve({
+      hostname: host,
+      port,
+      fetch: gatedFetch,
+      websocket: app.websocket,
+    });
+    console.info("[server] listening", { host, port, env: envName, backgroundWorkers });
+  };
   // 监听已建立后的任何硬失败（不兼容退出、boot 步骤失败）：先停监听再抛出，
   // 进程退出之外的调用方（测试/harness）不会漏端口。
   const stopServerQuietly = () => {
+    if (!server) return;
     try {
       void server.stop(true);
     } catch {
@@ -317,7 +324,6 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
 
   // db 不可达不退出：指数退避原地等待（1s 起封顶 15s，无总时长上限），
   // db 就绪后再走后续启动步骤；能力不兼容（错的版本/配额契约不符）仍硬失败退出。
-  // HTTP 已在下方先行监听，等待期对外是如实 503 而非连接拒绝或崩溃循环。
   let rootConnectionAttempted = false;
   try {
     const checkRoot = deps.checkRootConnection
@@ -330,6 +336,10 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       },
       checkRoot,
       verify: verifyNativeQuota,
+      beforeFirstRetry: () => {
+        startupPhase.current = "db-waiting";
+        startListening();
+      },
     });
     logMemoryProfile("native-quota-gate", true);
   } catch (cause) {
@@ -397,11 +407,13 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
     throw cause;
   }
 
-  // 全部 boot 步骤与 quota runtime 完成——对外开闸（原来的监听点，语义不变）。
+  // 全部 boot 步骤与 quota runtime 完成——正常路径在此绑定端口（原监听点，
+  // 语义不变）；db 等待路径已提前监听，startListening 是空操作，仅翻转开闸。
+  startListening();
   startupPhase.current = "ready";
+  const activeServer = server as ServerHandle;
   const nativeMeetingGc = envName === "test" || !backgroundWorkers ? undefined : startNativeMeetingGc();
 
-  console.info("[server] listening", { host, port, env: envName, backgroundWorkers });
   logMemoryProfile("listening", true);
 
   const legalRetention = envName !== "test" && !selfHosted && backgroundWorkers ? startLegalRetention() : undefined;
@@ -425,7 +437,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   const { reconcileLoop, funnelLoop, paddleReconciliation, paddleBillingCountry, testSubjectReaper, employeeReconciler } = handles;
 
   return {
-    server,
+    server: activeServer,
     async shutdown(signal: string, stage: (name: ShutdownStage) => void = () => {}): Promise<void> {
       const started = performance.now();
       if (memoryProfileTimer) clearInterval(memoryProfileTimer);
@@ -437,7 +449,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       if (closedStreams > 0) console.info("[server] streams closed for restart", { count: closedStreams });
       // 再停监听并排空在途请求，再停后台循环、关数据库连接：关停窗口内的请求不会撞上已关闭的 root。
       stage("http-drain");
-      const finishHttp = await drainServer(server, Math.min(shutdownDrainMs, 10_000), stage);
+      const finishHttp = await drainServer(activeServer, Math.min(shutdownDrainMs, 10_000), stage);
       stage("workers");
       trialJobWorker?.stop();
       attachmentReconciliation?.stop();
