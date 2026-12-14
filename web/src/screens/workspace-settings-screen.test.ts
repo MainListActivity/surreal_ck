@@ -100,7 +100,8 @@ describe("运营摘要主动共享", () => {
     expect(zh.issueResolution).toBe("固定运行问题解决率");
     expect(zh.imports).toContain("结果待核实");
     expect(zh.definitions).toBe("逐指标口径与来源");
-    expect(settings).toContain("summaryPreview.progress.checks.definition");
+    expect(settings).toContain("copy.workspace.metrics.checks");
+    expect(zh.metrics.checks).toContain("完成数与失败数");
     expect(settings).toMatch(/\{#if canManage\}[\s\S]*aria-label=\{copy\.workspace\.summaryTitle\}/);
   });
 });

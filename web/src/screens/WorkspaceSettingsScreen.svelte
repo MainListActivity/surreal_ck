@@ -398,17 +398,17 @@
         </div>
         <details class="summary-definitions">
           <summary>{copy.workspace.definitions}</summary>
-          <ul lang="zh-CN">
-            <li>{summaryPreview.progress.members.definition} · {summaryPreview.progress.members.source}</li>
-            <li>{summaryPreview.progress.workbooks.definition} · {summaryPreview.progress.workbooks.source}</li>
-            <li>{summaryPreview.progress.imports.definition} · {summaryPreview.progress.imports.source}</li>
-            <li>{summaryPreview.progress.checks.definition} · {summaryPreview.progress.checks.source}</li>
-            <li>{summaryPreview.progress.reviews.definition} · {summaryPreview.progress.reviews.source}</li>
-            <li>{summaryPreview.outcomes.firstReview.definition} · {summaryPreview.outcomes.firstReview.source}</li>
-            <li>{summaryPreview.outcomes.importQuality.definition} · {summaryPreview.outcomes.importQuality.source}</li>
-            <li>{summaryPreview.outcomes.issueResolution.definition} · {summaryPreview.outcomes.issueResolution.source}</li>
-            <li>{summaryPreview.outcomes.collaboration.definition} · {summaryPreview.outcomes.collaboration.source}</li>
-            <li>{summaryPreview.outcomes.nextWeekUpdate.definition} · {summaryPreview.outcomes.nextWeekUpdate.source}</li>
+          <ul>
+            <li>{copy.workspace.metrics.members} · {summaryPreview.progress.members.source}</li>
+            <li>{copy.workspace.metrics.workbooks} · {summaryPreview.progress.workbooks.source}</li>
+            <li>{copy.workspace.metrics.imports} · {summaryPreview.progress.imports.source}</li>
+            <li>{copy.workspace.metrics.checks} · {summaryPreview.progress.checks.source}</li>
+            <li>{copy.workspace.metrics.reviews} · {summaryPreview.progress.reviews.source}</li>
+            <li>{copy.workspace.metrics.firstReview} · {summaryPreview.outcomes.firstReview.source}</li>
+            <li>{copy.workspace.metrics.importQuality} · {summaryPreview.outcomes.importQuality.source}</li>
+            <li>{copy.workspace.metrics.issueResolution} · {summaryPreview.outcomes.issueResolution.source}</li>
+            <li>{copy.workspace.metrics.collaboration} · {summaryPreview.outcomes.collaboration.source}</li>
+            <li>{copy.workspace.metrics.nextWeekUpdate} · {summaryPreview.outcomes.nextWeekUpdate.source}</li>
           </ul>
         </details>
         <div class="summary-actions">

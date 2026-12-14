@@ -1222,7 +1222,9 @@ localTest("签名退款与拒付只处理同工作区付款，部分退款不变
         primaryFailed = true;
         return unavailable();
       });
-      await expect(neverHosted.take(1)).rejects.toMatchObject({ allowLegacy: true });
+      await expect(neverHosted.take(1)).rejects.toThrow("额度数据库暂不可用");
+      expect(primaryFailed).toBe(true);
+      expect(await new HostedTranscriptionQuota("ws_unknown_transcription", async () => db).take(1)).toBe(false);
     }
     expect((await deliver(`evt_${key}_sub`, "subscription.created", hostedAt(30), active)).status).toBe(200);
     expect(await claimPaddlePurchase(db, "sandbox", { ...target, subscriptionId: active.id })).toBe("claimed");
@@ -1289,7 +1291,12 @@ localTest("签名退款与拒付只处理同工作区付款，部分退款不变
           WHERE workspace = $workspace AND action = "content_revoke";
       `, { workspace: target.workspace }).collect();
       expect(revocation).toEqual([{ reason: "lifecycle:evt_d40_chargeback_revoke", actions: [] }]);
-      await expect(newConnection.take(1)).rejects.toMatchObject({ allowLegacy: false });
+      const [lifecycleAudit] = await db.query(`
+        SELECT reason, entitlement.content_actions AS actions FROM product_entitlement_audit
+          WHERE workspace = $workspace AND action = "repair" AND string::starts_with(idempotency_key, "lifecycle:evt_d40_chargeback_revoke:");
+      `, { workspace: target.workspace }).collect();
+      expect(lifecycleAudit).toEqual([{ reason: "订阅生命周期权益重算", actions: [] }]);
+      await expect(newConnection.take(1)).rejects.toThrow("额度数据库暂不可用");
       expect(await ai.entitledActions(database)).toEqual([]);
       await expect(ai.reserve({ db: database, actor: new StringRecordId("user:chargeback"), channel: "interactive",
         actionKey: "research", idempotencyKey: "after-chargeback", runId: "after-chargeback" }))
@@ -1480,23 +1487,44 @@ localTest("未回填的旧 Paddle 认领失效后仍锁定，未认领工作区�
   try {
     await db.query(`DEFINE DATABASE ${database};`).collect();
     await root.use({ namespace, database });
-    const migration = (await loadTemplateScripts()).find(({ version }) => version === 92)!;
-    await root.query(migration.sql).collect();
-    expect((await deliver("evt_legacy_claim_create", "subscription.created", hostedAt(1), subscription)).status).toBe(200);
-    expect(await claimPaddlePurchase(db, "sandbox", { ...target, subscriptionId: subscription.id })).toBe("claimed");
-    const item = (await quotaItems(target.workspace))[0]!;
-    await db.query("UPDATE $item UNSET product_plan_revision;", { item: item.id }).collect();
-    const state = (workspace: StringRecordId) =>
-      db.query("RETURN fn::hosted_workspace_write_state($workspace);", { workspace }).collect();
-    expect(await state(target.workspace)).toMatchObject([{ hosted: true, read_only: false }]);
-    expect(await state(neverHosted.workspace)).toMatchObject([{ hosted: false, read_only: false }]);
-    expect((await deliver("evt_legacy_claim_cancel", "subscription.canceled", hostedAt(2), {
-      ...subscription, status: "canceled",
-    })).status).toBe(200);
-    expect((await quotaItems(target.workspace))[0]?.product_plan_revision).toBeUndefined();
-    expect(await state(target.workspace)).toMatchObject([{ hosted: true, read_only: true }]);
-    expect(await isWorkspaceReadOnly(database, db)).toBe(true);
-    expect(await root.query("RETURN fn::workspace_writes_allowed();").collect()).toEqual([false]);
+    const scripts = await loadTemplateScripts();
+    for (const version of [92, 102]) await root.query(scripts.find(script => script.version === version)!.sql).collect();
+    await root.query(`
+      DEFINE TABLE e2_protected SCHEMALESS
+        PERMISSIONS FOR select FULL FOR create WHERE fn::workspace_writes_allowed();
+      DEFINE ACCESS e2_writer ON DATABASE TYPE RECORD
+        SIGNIN (SELECT * FROM ONLY e2_actor:writer WHERE $pass = "fixture")
+        DURATION FOR SESSION 1h;
+      CREATE e2_actor:writer;
+    `).collect();
+    const writer = new Surreal();
+    try {
+      await writer.connect(process.env.LOCAL_SURREAL_URL ?? "ws://127.0.0.1:8000/rpc", { namespace, database });
+      await writer.signin({ namespace, database, access: "e2_writer", variables: { pass: "fixture" } });
+      expect(await writer.query("CREATE e2_protected:before;").collect()).toMatchObject([[{ id: new RecordId("e2_protected", "before") }]]);
+      expect((await deliver("evt_legacy_claim_create", "subscription.created", hostedAt(1), subscription)).status).toBe(200);
+      expect(await claimPaddlePurchase(db, "sandbox", { ...target, subscriptionId: subscription.id })).toBe("claimed");
+      const item = (await quotaItems(target.workspace))[0]!;
+      await db.query("UPDATE $item UNSET product_plan_revision;", { item: item.id }).collect();
+      const state = (workspace: StringRecordId) =>
+        db.query("RETURN fn::hosted_workspace_write_state($workspace);", { workspace }).collect();
+      expect(await state(target.workspace)).toMatchObject([{ hosted: true, read_only: false }]);
+      expect(await state(neverHosted.workspace)).toMatchObject([{ hosted: false, read_only: false }]);
+      expect(await new HostedTranscriptionQuota(database, async () => db).take(1)).toBe(false);
+      expect((await deliver("evt_legacy_claim_cancel", "subscription.canceled", hostedAt(2), {
+        ...subscription, status: "canceled",
+      })).status).toBe(200);
+      expect((await quotaItems(target.workspace))[0]?.product_plan_revision).toBeUndefined();
+      expect(await state(target.workspace)).toMatchObject([{ hosted: true, read_only: true }]);
+      expect(await isWorkspaceReadOnly(database, db)).toBe(true);
+      expect(await root.query("RETURN fn::workspace_writes_allowed();").collect()).toEqual([false]);
+      await root.query("DELETE workspace_write_state:current;").collect();
+      expect(await root.query("RETURN fn::workspace_writes_allowed();").collect()).toEqual([false]);
+      await writer.query("CREATE e2_protected:after;").collect().catch(() => undefined);
+      expect(await writer.query("SELECT VALUE id FROM e2_protected;").collect()).toEqual([[new RecordId("e2_protected", "before")]]);
+    } finally {
+      await writer.close();
+    }
   } finally {
     await root.closeSession();
   }
