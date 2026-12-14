@@ -28,7 +28,7 @@ export async function runDeliveryLoop(options: {
   onStageError: () => void;
   onSweepError: () => void;
   pollMs?: number;
-  /** 空闲轮询上限。交付订单极少而进程常驻，上限必须压低 Cloudflare 入口请求基线。 */
+  /** 空闲轮询上限。交付订单极少而进程常驻，上限必须压低控制面轮询基线。 */
   maxPollMs?: number;
   /** 本地清理与低频后台任务间隔；只有存在未清理凭证或到期续费时才会产生控制面请求。 */
   sweepMs?: number;
