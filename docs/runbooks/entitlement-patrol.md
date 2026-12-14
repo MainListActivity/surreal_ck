@@ -13,7 +13,30 @@
 
 ## 安装（Tomas 在主机执行）
 
-确认 SurrealDB HTTP 仅从本机 `127.0.0.1:8000` 使用。为本任务准备 `main` namespace 的 **VIEWER** 账号，不使用 root/OWNER。凭据格式沿用主机 env，但不要复制整份 root 配置：`db.env` 只需 `SURREAL_USER`、`SURREAL_PASS`。`ops-alert.env` 只需现有公司通道的 `OPS_ALERT_COMPANY_URL`、`OPS_ALERT_COMPANY_KEY` 及非默认时的 `OPS_ALERT_COMPANY_NS/DB/ACCESS`；不需要 webhook。两份源文件均由 root 保管，systemd 经 `LoadCredential` 交给动态用户。
+确认本机 SurrealDB HTTP 地址为 `127.0.0.1:8000`。分别在 `main/_system` 和 `main/platform_content` 建立数据库级 **VIEWER**；不建 namespace 级用户（会影响异地备份），定时任务也不使用 root/OWNER。以下两条由 Tomas 用 root 执行，先分别替换为不同的强密码，不把含密码的语句贴到工单或日志：
+
+```surql
+USE NS main DB _system; DEFINE USER patrol_system ON DATABASE PASSWORD "<SYSTEM_PASSWORD>" ROLES VIEWER;
+USE NS main DB platform_content; DEFINE USER patrol_content ON DATABASE PASSWORD "<CONTENT_PASSWORD>" ROLES VIEWER;
+```
+
+用 root 逐库读回，只返回用户名和角色，不回显密码哈希。两库各应返回一个对应用户，角色为 `VIEWER`：
+
+```surql
+USE NS main DB _system; LET $info = (INFO FOR DB STRUCTURE); RETURN $info.users[WHERE name = "patrol_system"].{name, roles};
+USE NS main DB platform_content; LET $info = (INFO FOR DB STRUCTURE); RETURN $info.users[WHERE name = "patrol_content"].{name, roles};
+```
+
+`db.env` 只需以下四项（替换密码占位符，不复制 root 配置）。脚本每次请求都以目标数据库作为认证库和查询库，两库各用自己的凭据。
+
+```dotenv
+SYSTEM_USER=patrol_system
+SYSTEM_PASS=<SYSTEM_PASSWORD>
+CONTENT_USER=patrol_content
+CONTENT_PASS=<CONTENT_PASSWORD>
+```
+
+`ops-alert.env` 只需现有公司通道的 `OPS_ALERT_COMPANY_URL`、`OPS_ALERT_COMPANY_KEY` 及非默认时的 `OPS_ALERT_COMPANY_NS/DB/ACCESS`；不需要 webhook。两份源文件均由 root 保管，systemd 经 `LoadCredential` 交给动态用户。
 
 ```sh
 install -d -o root -g root -m 0700 /etc/surreal-ck-entitlement-patrol
@@ -27,6 +50,11 @@ systemctl daemon-reload
   --db-env /etc/surreal-ck-entitlement-patrol/db.env \
   --ops-env /etc/surreal-ck-entitlement-patrol/ops-alert.env \
   --state-dir /var/lib/surreal-ck-entitlement-patrol --dry-run
+```
+
+确认 dry-run 成功并核对输出后，再启用定时任务：
+
+```sh
 systemctl enable --now sck-entitlement-patrol.timer
 systemctl list-timers sck-entitlement-patrol.timer
 journalctl -u sck-entitlement-patrol.service -n 20 --no-pager
