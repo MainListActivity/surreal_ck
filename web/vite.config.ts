@@ -44,6 +44,13 @@ export default defineConfig({
               }
             }
           }
+          // 只传输首屏页面本身，延迟执行与失败恢复仍归 App 和 LazyScreen。
+          const screens: Record<string, string> = {};
+          for (const chunk of Object.values(bundle)) {
+            if (chunk.type !== "chunk") continue;
+            if (chunk.facadeModuleId?.endsWith("/screens/EditorScreen.svelte")) screens.editor = chunk.fileName;
+            if (chunk.facadeModuleId?.endsWith("/screens/WorkspaceScreen.svelte")) screens.home = chunk.fileName;
+          }
           // 普通内联脚本会等前面的样式表。保留入口守护及 Vite 入口预载的优先级，
           // 在第一个样式表之前启动剩余预载，避免重复请求入口已经引用的模块。
           const marker = '<link rel="stylesheet"';
@@ -54,7 +61,12 @@ export default defineConfig({
             try {
               if (!(Number(sessionStorage.getItem("oidc.exp")) * 1000 > Date.now())) return;
             } catch { return; }
-            for (const file of ${JSON.stringify(hints)}) {
+            const hints = ${JSON.stringify(hints)};
+            const screens = ${JSON.stringify(screens)};
+            const path = location.pathname.split("/");
+            if (path[3] === "wb" && path[4] && screens.editor) hints.push(screens.editor);
+            else if ((location.pathname === "/" || (path[2] && !path[3])) && screens.home) hints.push(screens.home);
+            for (const file of hints) {
               const link = document.createElement("link");
               link.rel = "modulepreload";
               link.crossOrigin = "";
