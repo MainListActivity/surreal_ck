@@ -1,9 +1,16 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { startServer } from "./startup";
+import { startupPhase } from "./startup-state";
 import { QueryError } from "surrealdb";
 import { NativeQuotaStartupGateError } from "./db/native-quota/startup-gate";
 
 describe("server startup", () => {
+  // 失败路径把模块级 startupPhase 留在非 ready 态——同 shard 的 health 等
+  // 测试会读到 503 门。每个用例后复位，避免跨文件污染。
+  afterEach(() => {
+    startupPhase.current = "ready";
+  });
+
   test("ensures the system schema before the traffic gate opens", async () => {
     const calls: string[] = [];
 
