@@ -4,6 +4,7 @@ import { createHmac } from "node:crypto";
 import type { MiddlewareHandler } from "hono";
 import { DateTime, RecordId, StringRecordId, Surreal } from "surrealdb";
 import { AiAllowanceService } from "../ai-allowance/service";
+import { ensurePlatformContentSchema } from "../content/schema";
 import { SurrealNativeQuotaClient } from "../db/native-quota/client";
 import { seedQuotaPlans } from "../db/quota-plan-seed";
 import { ensureSystemSchema } from "../db/system-schema";
@@ -68,6 +69,8 @@ beforeAll(async () => {
   await db.query(`DEFINE NAMESPACE IF NOT EXISTS ${namespace};`).collect();
   await db.use({ namespace });
   await ensureSystemSchema(db, { namespace });
+  await ensurePlatformContentSchema(db, { namespace });
+  await db.use({ database: "_system" });
   await seedQuotaPlans({ namespace, getDbSession: async () => queryClient });
   for (const environment of ["sandbox", "production"]) {
     await db.query(`
@@ -1234,6 +1237,23 @@ localTest("签名退款与拒付只处理同工作区付款，部分退款不变
     const ai = new AiAllowanceService({ systemSession: async () => db, workspaceSession: async () => db });
     if (action === "chargeback") {
       await db.query("DEFINE DATABASE ws_d40_chargeback;").collect();
+      await db.query(`
+        CREATE content_collection:chargeback SET collection_key = "chargeback", display_name = "Chargeback fixture", status = "active";
+        CREATE content_template_revision:chargeback CONTENT {
+          collections: [{ collection: content_collection:chargeback, collection_key: "chargeback", display_name: "Chargeback fixture" }],
+          actions: ["read", "search"], created_by_subject: "fixture"
+        };
+        LET $plan = SELECT * FROM ONLY product_plan_revision:hosted_team_v1;
+        CREATE product_plan_revision:chargeback CONTENT {
+          plan: $plan.plan, revision: 100, resource_template: $plan.resource_template,
+          content_template: content_template_revision:chargeback, ai_template: $plan.ai_template,
+          feature_template: $plan.feature_template, created_by_subject: "fixture", correlation_id: "fixture"
+        };
+        UPDATE quota_subscription_item SET product_plan_revision = product_plan_revision:chargeback WHERE workspace = $workspace;
+      `, { workspace: target.workspace }).collect();
+      const store = new SurrealProductEntitlementStore(async () => queryClient, namespace);
+      await new ProductEntitlementService(store).refreshSubscriptionDriven(target.workspace.toString(), { correlationId: "fixture_content" });
+      expect((await store.currentSnapshot(target.workspace.toString()))?.actions).toContain("search");
       const refresher = new SurrealEntitlementRefreshService(queryClient);
       await refresher.refreshWorkspace({ workspace: target.workspace, at: new DateTime(), operationKind: "provider_update",
         actorKind: "provider", correlationId: "fixture_chargeback", causationId: "fixture_chargeback" });
@@ -1266,6 +1286,16 @@ localTest("签名退款与拒付只处理同工作区付款，部分退款不变
     expect(await transcription.take(1)).toBe(false);
     if (action === "chargeback") {
       const newConnection = new HostedTranscriptionQuota(database, unavailable);
+      const [revocation] = await db.query(`
+        SELECT reason, entitlement.content_actions AS actions FROM product_entitlement_audit
+          WHERE workspace = $workspace AND action = "content_revoke";
+      `, { workspace: target.workspace }).collect();
+      expect(revocation).toEqual([{ reason: "lifecycle:evt_d40_chargeback_revoke", actions: [] }]);
+      const [lifecycleAudit] = await db.query(`
+        SELECT reason, entitlement.content_actions AS actions FROM product_entitlement_audit
+          WHERE workspace = $workspace AND action = "repair" AND string::starts_with(idempotency_key, "lifecycle:evt_d40_chargeback_revoke:");
+      `, { workspace: target.workspace }).collect();
+      expect(lifecycleAudit).toEqual([{ reason: "订阅生命周期权益重算", actions: [] }]);
       await expect(newConnection.take(1)).rejects.toThrow("额度数据库暂不可用");
       expect(await ai.entitledActions(database)).toEqual([]);
       await expect(ai.reserve({ db: database, actor: new StringRecordId("user:chargeback"), channel: "interactive",
