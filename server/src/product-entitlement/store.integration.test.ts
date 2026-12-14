@@ -241,10 +241,6 @@ describe("product entitlement surreal store", () => {
     expect(expired.revision).toBeGreaterThan(assigned.revision);
     const again = await service.getForCustomer("lawyer", "team");
     expect(again.revision).toBe(expired.revision);
-    const [readAudit] = await db.query(`SELECT action, entitlement.revision AS revision
-      FROM product_entitlement_audit WHERE workspace = workspace:team
-        AND string::starts_with(idempotency_key, "read:");`).collect();
-    expect(readAudit).toEqual([{ action: "repair", revision: expired.revision }]);
     const history = await db.query(`SELECT id, revision, summary, base_source_kind, product_plan_key, features FROM workspace_product_entitlement WHERE workspace = workspace:team ORDER BY revision;`).collect();
     const snapshots = history[0] as Array<Record<string, unknown>>;
     expect(snapshots.length).toBeGreaterThan(1);

@@ -387,11 +387,7 @@ export class ProductEntitlementService {
   private async viewFor(workspace: WorkspaceRef): Promise<{ view: ProductEntitlementView; snapshot: SnapshotRecord | null }> {
     const current = await this.store.currentSnapshot(workspace.id);
     const draft = await this.draftFor(workspace);
-    if (current && current.digest !== draft.digest) {
-      return await this.materialize(workspace, "read", undefined, true, {
-        correlationId: "read", reason: "读取时重算产品权益",
-      });
-    }
+    if (current && current.digest !== draft.digest) return await this.materialize(workspace, "read");
     const resource = await this.store.resourceStatus(workspace.id);
     return { view: toView(workspace.slug, current?.revision ?? 0, current ?? draft, resource), snapshot: current };
   }
