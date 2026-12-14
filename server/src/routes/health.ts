@@ -44,6 +44,9 @@ export function createHealthRoutes(deps: HealthRoutesDeps = {}) {
     const configAudit = auditConfig();
     const configOk = configAudit.misconfigured.length === 0;
 
+    // surrealdb 不可达即 HTTP 503：db 下线时绝大多数 API 事实不可服务，
+    // 标准 readiness 语义让只看状态码的拨测/主动健康检查如实判 down；
+    // config/quotaWorker 降级维持 200——API 仍在服务，降级信号由 body 承载。
     return c.json({
       status: surrealUp && configOk ? "ok" : "degraded",
       surrealdb: surrealUp ? "up" : "down",
@@ -66,7 +69,7 @@ export function createHealthRoutes(deps: HealthRoutesDeps = {}) {
         })),
       },
       uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
-    });
+    }, surrealUp ? 200 : 503);
   });
 
   return routes;
