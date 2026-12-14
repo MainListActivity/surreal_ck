@@ -232,13 +232,13 @@ describe("POST /api/workspaces/:slug/office/tasks/:taskId/dispatch（VO06）", (
     user = adminUser,
     withDispatch = true,
   ) {
-    const calls: Array<{ slug: string; callerToken: string; taskId: string }> = [];
+    const calls: Array<{ slug: string; callerToken: string; taskId: string; requestKey?: string }> = [];
     const app = createApp({
       assertWorkspaceWritable: async () => {},
       officeBootstrap: async () => ({ kind: "meta-incomplete", missing: [] }),
       ...(withDispatch
         ? {
-            officeTaskDispatch: async (input: { slug: string; callerToken: string; taskId: string }) => {
+            officeTaskDispatch: async (input: { slug: string; callerToken: string; taskId: string; requestKey?: string }) => {
               calls.push(input);
               return result;
             },
@@ -260,6 +260,26 @@ describe("POST /api/workspaces/:slug/office/tasks/:taskId/dispatch（VO06）", (
     expect(calls).toEqual([
       { slug: "acme", callerToken: "admin-token", taskId: "office_task:utask_x" },
     ]);
+  });
+
+  test("带 requestKey 重试请求透传 requestKey；非法 requestKey → 400", async () => {
+    const { app, calls } = dispatchApp({ kind: "ok", outcome: "completed", triggerId: "employee_trigger:d2" });
+    const okRes = await app.fetch(new Request(`http://localhost${DISPATCH_PATH}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ requestKey: "retry_abc123" }),
+    }));
+    expect(okRes.status).toBe(200);
+    expect(calls).toEqual([
+      { slug: "acme", callerToken: "admin-token", taskId: "office_task:utask_x", requestKey: "retry_abc123" },
+    ]);
+
+    const badRes = await app.fetch(new Request(`http://localhost${DISPATCH_PATH}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ requestKey: "bad key!" }),
+    }));
+    expect(badRes.status).toBe(400);
   });
 
   test("participant / 其它 workspace token → 403 且不进 dispatch 动作", async () => {

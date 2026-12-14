@@ -95,6 +95,7 @@ export function officeTaskResult(task: OfficeTask, copy: OfficeMessages): string
     case "structure": return copy.ddlResult(copy.ddlStatus[status.status]);
     case "request": return copy[status.action];
     case "inspected": return copy.taskResult.inspected(status.count);
+    case "failed": return status.error;
     default: return copy.taskResult[status.code];
   }
 }
