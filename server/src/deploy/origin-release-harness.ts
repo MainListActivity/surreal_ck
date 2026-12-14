@@ -100,8 +100,18 @@ systemd-run() {
 }
 systemctl() {
   echo "systemctl:$*" >>"$GATE_LOG"
-  # show <unit> -p MainPID --value：身份化探测的 pid 源——桥接 4401、正式 5502（虚构常量）。
+  # show <unit> -p <Prop> --value：MainPID=身份化探测 pid 源（桥接 4401、正式 5502，虚构常量）；
+  # ActiveState=桥接死亡判定——T_BRIDGE_DEAD 注入 failed（同端口 bind 失败即退），否则 active。
   if [ "\${1:-}" = show ]; then
+    case "$*" in
+      *ActiveState*)
+        case "\${2:-}" in
+          *-bridge)
+            if [ -n "\${T_BRIDGE_DEAD:-}" ]; then echo failed; else echo active; fi ;;
+          *) echo active ;;
+        esac
+        return 0 ;;
+    esac
     case "\${2:-}" in
       *-bridge) echo 4401 ;;
       *) echo 5502 ;;

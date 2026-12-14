@@ -973,8 +973,12 @@ start_bridge_sameport() {
   now=$(health_clock_cs) || { stop_bridge; return 3; }
   deadline=$((now + bridge_health_cs))
   while (( (deadline - now) > 0 )); do
-    if ! sudo -n systemctl is-active --quiet "$bridge_unit"; then
-      echo "bridge: same-port unit died before joining the group (main without reusePort?); falling back to port $bridge_port" >&2
+    # 死亡判定看 ActiveState 而非 is-active：boot 期间 unit 处于 activating（is-active 非零），
+    # 误判死亡会在每次正常激活都错走旁路。只有 failed/inactive 才算 bind 失败即退。
+    local active_state
+    active_state=$(sudo -n systemctl show "$bridge_unit" -p ActiveState --value 2>/dev/null || echo unknown)
+    if [ "$active_state" = failed ] || [ "$active_state" = inactive ]; then
+      echo "bridge: same-port unit $active_state before joining the group (main without reusePort?); falling back to port $bridge_port" >&2
       stop_bridge
       return 3
     fi
