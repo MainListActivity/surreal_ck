@@ -245,7 +245,7 @@ export async function deliverOfficeReport(
 export async function setOfficeTaskStatus(
   session: TriggerSession,
   taskId: string,
-  status: "in_progress" | "blocked" | "done" | "cancelled",
+  status: "open" | "in_progress" | "blocked" | "done" | "cancelled" | "failed",
   result?: Record<string, unknown>,
 ): Promise<void> {
   const sets = result === undefined
