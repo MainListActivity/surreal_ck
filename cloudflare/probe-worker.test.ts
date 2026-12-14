@@ -160,3 +160,11 @@ describe("checkWss 子协议", () => {
     expect(seen[0]?.[1]).toBe("cbor");
   });
 });
+
+describe("probe worker 部署入口", () => {
+  test("workers.dev 公网入口关闭，只保留 cron", async () => {
+    const text = await Bun.file("cloudflare/wrangler.probe.template.jsonc").text();
+    expect(text).toContain('"workers_dev": false');
+    expect(text).toContain('"preview_urls": false');
+  });
+});
