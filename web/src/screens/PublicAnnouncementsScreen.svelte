@@ -1,9 +1,10 @@
 <script lang="ts">
+  import { localeTag } from "../lib/i18n/locale";
+  import { meetingCatalog } from "../lib/i18n/meeting";
   import { onMount } from "svelte";
   import { FileText, Megaphone, Printer } from "@lucide/svelte";
   import {
     ANNOUNCEMENT_CATEGORIES,
-    ANNOUNCEMENT_CATEGORY_LABELS,
     type AnnouncementCategory,
     type PublishedCreditorAnnouncement,
   } from "@surreal-ck/shared/creditor-announcements";
@@ -14,7 +15,9 @@
   let notices = $state<PublishedCreditorAnnouncement[]>([]);
   let selectedCategory = $state<"all" | AnnouncementCategory>("all");
   let loading = $state(true);
-  let error = $state("");
+  const messages = $derived($meetingCatalog.messages.announcements);
+  const copy = $derived(messages.publicPage);
+  let error = $state(false);
   const request = new AbortController();
 
   const filteredNotices = $derived(
@@ -33,11 +36,11 @@
 
   async function load() {
     loading = true;
-    error = "";
+    error = false;
     try {
       notices = await fetchPublicAnnouncements(slug, request.signal);
-    } catch (cause) {
-      if (!request.signal.aborted) error = cause instanceof Error ? cause.message : "公告暂时无法加载，请稍后再试";
+    } catch {
+      if (!request.signal.aborted) error = true;
     } finally {
       loading = false;
     }
@@ -49,41 +52,41 @@
   });
 </script>
 
-<main class="public-announcements" lang="zh-CN">
+<main class="public-announcements" lang={localeTag($meetingCatalog.language)}>
   <header class="hero">
     <div class="hero-inner">
       <span class="mark"><Megaphone size={24} aria-hidden="true" /></span>
       <div>
-        {#if notices[0]}<p class="kicker">债权人公告</p>{/if}
-        <h1>{notices[0]?.case_name ?? "债权人公告"}</h1>
-        {#if notices[0]}<p class="debtor">债务人　{notices[0].debtor_name}</p>{/if}
+        {#if notices[0]}<p class="kicker">{copy.title}</p>{/if}
+        <h1>{notices[0]?.case_name ?? copy.title}</h1>
+        {#if notices[0]}<p class="debtor">{messages.debtor} {notices[0].debtor_name}</p>{/if}
       </div>
     </div>
   </header>
 
   <div class="content" aria-busy={loading}>
     {#if loading}
-      <div class="empty" role="status">正在加载案件公告…</div>
+      <div class="empty" role="status">{copy.loading}</div>
     {:else if error}
       <div class="empty" role="alert">
-        <p>{error}</p>
-        <button type="button" class="retry-btn" onclick={() => void load()}>重新加载</button>
+        <p>{copy.failure}</p>
+        <button type="button" class="retry-btn" onclick={() => void load()}>{copy.reload}</button>
       </div>
     {:else if notices.length === 0}
       <div class="empty">
         <FileText size={26} aria-hidden="true" />
-        <p>暂无已发布的债权人公告。</p>
+        <p>{copy.empty}</p>
       </div>
     {:else}
       <div class="toolbar no-print">
-        <div class="filters" role="group" aria-label="按公告分类筛选">
+        <div class="filters" role="group" aria-label={copy.filter}>
           <button
             type="button"
             class="filter-pill"
             aria-pressed={selectedCategory === "all"}
             onclick={() => (selectedCategory = "all")}
           >
-            全部（{notices.length}）
+            {copy.all} ({notices.length})
           </button>
           {#each ANNOUNCEMENT_CATEGORIES as category (category)}
             {@const count = countForCategory(category)}
@@ -94,24 +97,24 @@
               aria-pressed={selectedCategory === category}
               onclick={() => (selectedCategory = category)}
             >
-              {ANNOUNCEMENT_CATEGORY_LABELS[category]}（{count}）
+              {messages.categories[category]} ({count})
             </button>
           {/each}
         </div>
         <button type="button" class="print-btn" onclick={printAnnouncements}>
-          <Printer size={16} aria-hidden="true" /> 打印 / 导出 PDF
+          <Printer size={16} aria-hidden="true" /> {copy.print}
         </button>
       </div>
 
       {#if filteredNotices.length === 0}
         <div class="empty">
           <FileText size={26} aria-hidden="true" />
-          <p>当前分类下暂无已发布的{selectedCategory === "all" ? "" : ANNOUNCEMENT_CATEGORY_LABELS[selectedCategory]}。</p>
+          <p>{copy.noCategory}</p>
         </div>
       {:else}
-        <section class="list" aria-label="已发布公告">
+        <section class="list" aria-label={copy.list}>
           {#each filteredNotices as announcement}
-            <CreditorAnnouncementArticle {announcement} />
+            <CreditorAnnouncementArticle {announcement} copy={messages} />
           {/each}
         </section>
       {/if}

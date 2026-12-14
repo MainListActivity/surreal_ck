@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { shellCatalog } from "../lib/i18n/shell";
+  const copy = $derived($shellCatalog.messages.console);
   import { Trash2, RefreshCw, Search, Copy } from "@lucide/svelte";
   import { isWorkspaceAdmin as isWorkspaceAdminFn } from "../lib/permissions.svelte";
   import { getSurreal } from "../lib/surreal";
@@ -43,7 +45,7 @@
     if (!trimmed || loading) return;
 
     if (!canRun) {
-      error = "需要管理员权限。";
+      error = copy.denied;
       return;
     }
 
@@ -175,17 +177,17 @@
 <section class="console">
   <aside class="history">
     <div class="context">
-      <h1>SQL 控制台</h1>
+      <h1>{copy.title}</h1>
       <div class="meta">
-        <span>{workspace?.name ?? workspace?.slug ?? "当前工作区"}</span>
+        <span>{workspace?.name ?? workspace?.slug ?? copy.current}</span>
         <span class:admin={canRun}>{workspace?.role ?? "unknown"}</span>
       </div>
     </div>
 
     <div class="history-list">
-      <div class="history-title">历史</div>
+      <div class="history-title">{copy.history}</div>
       {#if history.length === 0}
-        <div class="empty-history">暂无记录</div>
+        <div class="empty-history">{copy.empty}</div>
       {:else}
         {#each history as item}
           <button type="button" onclick={() => reuseQuery(item)} title={item}>{item}</button>
@@ -204,10 +206,10 @@
       </div>
       <div class="actions">
         <button type="button" class="secondary-btn" onclick={clearResult}>
-          <Trash2 size={13} />清空
+          <Trash2 size={13} />{copy.clear}
         </button>
         <button type="button" class="primary-btn" disabled={readOnly || loading || !sql.trim() || !canRun} onclick={runQuery}>
-          {#if loading}<RefreshCw size={13} color="#fff" />{:else}<Search size={13} color="#fff" />{/if}{loading ? "执行中" : "执行"}
+          {#if loading}<RefreshCw size={13} color="#fff" />{:else}<Search size={13} color="#fff" />{/if}{loading ? copy.busy : copy.run}
         </button>
       </div>
     </header>
@@ -215,7 +217,7 @@
     {#if readOnly}
       <div class="actions">
         <button type="button" class="secondary-btn" disabled={loading || !canRun} onclick={() => runRead("info")}>INFO</button>
-        <input aria-label="表名" placeholder="表名" bind:value={table} />
+        <input aria-label={copy.tableName} placeholder={copy.tableName} bind:value={table} />
         <button type="button" class="secondary-btn" disabled={loading || !canRun || !canSelectTable} onclick={() => runRead("table")}>SELECT</button>
       </div>
     {:else}
@@ -223,7 +225,7 @@
       bind:value={sql}
       spellcheck="false"
       onkeydown={onEditorKeydown}
-      aria-label="SurrealQL 输入"
+      aria-label={copy.input}
       disabled={!canRun}
       ></textarea>
     {/if}
@@ -231,9 +233,9 @@
     <section class="result-panel">
       <div class="result-head">
         <div>
-          <strong>结果</strong>
+          <strong>{copy.results}</strong>
           {#if result}
-            <span>{resultCount} 条语句结果</span>
+            <span>{copy.count(resultCount)}</span>
           {/if}
         </div>
 
@@ -244,14 +246,14 @@
             class="segmented"
             disabled={!canShowTable}
             onclick={() => (mode = "table")}
-          >表格</button>
+          >{copy.grid}</button>
           <button
             type="button"
             class:selected={mode === "json"}
             class="segmented"
             onclick={() => (mode = "json")}
           >JSON</button>
-          <button type="button" class="icon-btn" disabled={!resultJson} title="复制结果" onclick={copyResult}>
+          <button type="button" class="icon-btn" disabled={!resultJson} title={copy.copy} onclick={copyResult}>
             <Copy size={14} />
           </button>
         </div>
@@ -260,9 +262,9 @@
       {#if error}
         <pre class="error">{error}</pre>
       {:else if loading}
-        <div class="placeholder">正在执行</div>
+        <div class="placeholder">{copy.loading}</div>
       {:else if !result}
-        <div class="placeholder">等待执行</div>
+        <div class="placeholder">{copy.waiting}</div>
       {:else if mode === "table" && canShowTable}
         <div class="table-wrap">
           <table>
