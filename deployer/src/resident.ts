@@ -28,10 +28,17 @@ export async function runDeliveryLoop(options: {
   onStageError: () => void;
   onSweepError: () => void;
   pollMs?: number;
+  /** 空闲轮询上限。交付订单极少而进程常驻，上限必须压低 Cloudflare 入口请求基线。 */
+  maxPollMs?: number;
+  /** 本地清理与低频后台任务间隔；只有存在未清理凭证或到期续费时才会产生控制面请求。 */
+  sweepMs?: number;
   wait?: (ms: number) => Promise<void>;
+  now?: () => number;
 }) {
   const pollMs = options.pollMs ?? 2_000;
-  const maxPollMs = 30_000;
+  const maxPollMs = options.maxPollMs ?? 120_000;
+  const sweepMs = options.sweepMs ?? 15 * 60_000;
+  const now = options.now ?? Date.now;
   let idleMs = pollMs;
   let nextSweep = 0;
   let sweep: Promise<unknown> | undefined;
@@ -48,8 +55,8 @@ export async function runDeliveryLoop(options: {
   let lastErrored = false;
   let lastErrorLogAt = 0;
   while (!options.stop.aborted) {
-    if (!sweep && Date.now() >= nextSweep) {
-      nextSweep = Date.now() + 60_000;
+    if (!sweep && now() >= nextSweep) {
+      nextSweep = now() + sweepMs;
       sweep = options.sweep(options.stop).catch(options.onSweepError).finally(() => { sweep = undefined; });
     }
     let claimed = false;
@@ -73,9 +80,9 @@ export async function runDeliveryLoop(options: {
       if (!options.abortStage.aborted) {
         // 连续失败（如备份围栏/控制面 outage）：首次错误保持快轮询以捕捉瞬时抖动，
         // 其后按 idle 同样节奏退避；错误日志 60 秒窗口合并，避免每秒刷屏淹没真实告警。
-        const now = Date.now();
-        if (lastErrorLogAt === 0 || now - lastErrorLogAt >= 60_000) {
-          lastErrorLogAt = now;
+        const erroredAt = now();
+        if (lastErrorLogAt === 0 || erroredAt - lastErrorLogAt >= 60_000) {
+          lastErrorLogAt = erroredAt;
           options.onStageError();
         }
         if (lastErrored) {
