@@ -1016,7 +1016,8 @@ export class PrivateMeetingSfu {
   /** 参会成员读取转写文字；after 为上次读到的顺序号。 */
   transcript(actor: SfuActor, roomId: string, after: number) {
     const room = this.access(actor, roomId);
-    if (!room.bySubject.has(actor.subject) && !(room.managed && canHost(room, actor))) throw denied();
+    const member = room.bySubject.get(actor.subject);
+    if (member?.revoked || member?.pendingRemoval || (!member && !(room.managed && canHost(room, actor)))) throw denied();
     return {
       transcribing: Boolean(room.transcribing),
       latest: room.transcript?.latest ?? 0,
