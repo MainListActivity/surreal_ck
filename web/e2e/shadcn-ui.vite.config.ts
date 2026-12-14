@@ -9,6 +9,12 @@ function shadcnMocks(): Plugin {
     name: "shadcn-interaction-mocks",
     enforce: "pre",
     resolveId(source, importer) {
+      if (importer?.endsWith("/MeetingScreen.svelte")) {
+        if (source === "../../lib/surreal") return "\0shadcn-surreal-mock";
+        if (source === "../../lib/meeting/v1-connection") {
+          return fileURLToPath(new URL("./mocks/keyboard-meeting.ts", import.meta.url));
+        }
+      }
       if (importer && /\/(ContentReaderScreen|ContentEntryScreen|AdminConsoleScreen|HomeScreen|ProfileScreen)\.svelte$/u.test(importer)
         && /^\.\.\/lib\/(content-reader-browser|content-search-browser|workspace-store\.svelte|permissions\.svelte|workbooks\.svelte|workbook-templates\.svelte|profile-data)$/u.test(source)) {
         return fileURLToPath(new URL("./mocks/en-sweep.ts", import.meta.url));

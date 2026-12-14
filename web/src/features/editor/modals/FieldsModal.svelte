@@ -8,6 +8,7 @@
   import { editorStore } from "../../../lib/editor-store.svelte";
   import { listReferenceTargets } from "../../../lib/reference-cache";
   import { getSurreal } from "../../../lib/surreal";
+  import { trackKeyboardViewport } from "../../../lib/keyboard-viewport";
   import { editorUi } from "../lib/editor-ui.svelte";
   import { runEditorMutation } from "../lib/editor-structure.svelte";
   import { getFieldTypeMeta } from "../lib/field-type-meta";
@@ -54,6 +55,23 @@
   // 可见性由 editorUi.editingFieldKey 单向驱动；用户关闭（Escape / 外点 / 关闭按钮）
   // 经 onOpenChange 回流到 store，焦点陷阱 / scroll-lock / aria 交给 bits-ui Dialog。
   let open = $state(false);
+  let dialog = $state<HTMLElement | null>(null);
+  let fieldCard = $state<HTMLDivElement>();
+  $effect(() => {
+    if (dialog) return trackKeyboardViewport(dialog)?.destroy;
+  });
+  $effect(() => {
+    const panel = dialog;
+    const card = fieldCard;
+    if (!panel || !card) return;
+    const observer = new ResizeObserver(() => {
+      if (panel.style.getPropertyValue("--keyboard-viewport-height") && card.contains(document.activeElement)) {
+        document.activeElement?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+    });
+    observer.observe(card);
+    return () => observer.disconnect();
+  });
   $effect(() => {
     open = fieldKey !== null;
   });
@@ -189,7 +207,7 @@
 </script>
 
 <Dialog.Root bind:open onOpenChange={handleOpenChange}>
-  <Dialog.Content closeLabel={copy.close} lang={localeTag($editorCatalog.language)} class="field-modal">
+  <Dialog.Content bind:ref={dialog} closeLabel={copy.close} lang={localeTag($editorCatalog.language)} class="field-modal">
     {#if fieldDraft}
       {@const FieldTypeIcon = getFieldTypeMeta(fieldDraft.fieldType).icon}
       <Dialog.Header>
@@ -197,7 +215,7 @@
         <Dialog.Description>{copy.fieldSettingsDescription}</Dialog.Description>
       </Dialog.Header>
 
-      <div class="field-card">
+      <div class="field-card" bind:this={fieldCard}>
         <div class="field-head">
           <div class="field-title">
             <span class="field-index">{copy.currentField}</span>
@@ -426,6 +444,9 @@
   :global(.field-modal) {
     width: min(720px, calc(100vw - 32px));
     max-width: min(720px, calc(100vw - 32px));
+    top: var(--keyboard-viewport-center, 50%);
+    max-height: calc(var(--keyboard-viewport-height, 100dvh) - 2rem);
+    grid-template-rows: auto minmax(0, 1fr) auto;
   }
 
   .field-card {
@@ -610,6 +631,10 @@
     font-size: 13px;
     font-family: inherit;
     background: var(--surface);
+  }
+
+  @media (pointer: coarse) {
+    input, textarea { font-size: 16px; }
   }
 
   input:focus,
