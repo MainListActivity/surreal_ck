@@ -3,7 +3,10 @@
   "name": "sck-production-probe",
   "main": "cloudflare/probe-worker.ts",
   "compatibility_date": "2025-01-01",
-  "workers_dev": true,
+  // 公网 workers.dev 入口只暴露人工状态页/演练口，却会被扫描器持续打到；
+  // 拨测只依赖 cron，关闭公网入口后 cron 不受影响。
+  "workers_dev": false,
+  "preview_urls": false,
   // 每 5 分钟一轮：空闲时显著压低 Workers 请求基线；失败首轮在同一次 invocation 内
   // 15 秒后复核，仍保持“连续两轮失败才告警”，最坏检测延迟约 5 分钟 + 15 秒 + 投递时间。
   // 每轮写一行 probe_runs（约 288 行/天，D1 免费写额度 10 万行/天的 0.3%）。
