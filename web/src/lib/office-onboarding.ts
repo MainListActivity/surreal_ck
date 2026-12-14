@@ -52,7 +52,10 @@ export type ApiLike = {
         tasks: {
           ":taskId": {
             dispatch: {
-              $post(input: { param: { slug: string; taskId: string } }): Promise<{
+              $post(input: {
+                param: { slug: string; taskId: string };
+                json?: { requestKey?: string };
+              }): Promise<{
                 ok: boolean;
                 status: number;
                 json(): Promise<unknown>;
@@ -257,14 +260,150 @@ export async function dispatchTask(
   api: ApiLike,
   slug: string,
   taskId: string,
+  requestKey?: string,
 ): Promise<{ ok: boolean; message?: string }> {
   const response = await send(() => api.workspaces[":slug"].office.tasks[":taskId"].dispatch.$post({
     param: { slug, taskId },
+    ...(requestKey ? { json: { requestKey } } : {}),
   }));
   if (!response) return { ok: false, message: OFFICE_NETWORK_ERROR };
   if (response.ok) return { ok: true };
   const body = await response.json().catch(() => null);
   return { ok: false, message: officeRequestErrorMessage(response.status, body) };
+}
+
+export function generateRetryRequestKey(): string {
+  const nonce = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID().replace(/-/g, "").slice(0, 16)
+    : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  return `retry_${nonce}`;
+}
+
+/** 重试失败任务：每次点击生成新 requestKey，后端据此创建新 trigger 而不复活旧行。 */
+export async function retryOfficeTask(
+  api: ApiLike,
+  slug: string,
+  taskId: string,
+  requestKey: string = generateRetryRequestKey(),
+): Promise<{ ok: boolean; message?: string; requestKey: string }> {
+  const outcome = await dispatchTask(api, slug, taskId, requestKey);
+  return { ...outcome, requestKey };
+}
+
+// ── 结构化 DDL 提案表单预校验（与 shared/office-ddl.ts 同源约束） ──────────
+
+export const OFFICE_DDL_FIELD_TYPES = [
+  "string",
+  "bool",
+  "int",
+  "float",
+  "decimal",
+  "datetime",
+] as const;
+
+export type OfficeDdlFieldType = (typeof OFFICE_DDL_FIELD_TYPES)[number];
+export type OfficeDdlOpChoice = "none" | "define_field" | "define_table" | "define_index";
+
+export type AnalysisDdlDraft = {
+  op: OfficeDdlOpChoice;
+  table?: string;
+  field?: string;
+  type?: OfficeDdlFieldType;
+  index?: string;
+  fields?: string[];
+};
+
+export type AnalysisBriefValidationError =
+  | "table-invalid"
+  | "ddl-table-invalid"
+  | "ddl-field-invalid"
+  | "ddl-field-reserved"
+  | "ddl-type-invalid"
+  | "ddl-index-invalid"
+  | "ddl-index-fields-invalid";
+
+export type AnalysisBriefResult =
+  | { ok: true; brief: { analysis: { table: string; change?: Record<string, unknown> } } }
+  | { ok: false; errorCode: AnalysisBriefValidationError };
+
+const IDENT_PATTERN = /^[a-z][a-z0-9_]{0,62}$/;
+const ENT_TABLE_PATTERN = /^ent_[a-z0-9_]{1,59}$/;
+const RESERVED_DDL_FIELDS = new Set(["id", "created_by", "created_at", "updated_at"]);
+
+export function isValidDdlFieldName(value: string): "ok" | "invalid" | "reserved" {
+  const trimmed = value.trim();
+  if (!IDENT_PATTERN.test(trimmed)) return "invalid";
+  if (RESERVED_DDL_FIELDS.has(trimmed)) return "reserved";
+  return "ok";
+}
+
+/**
+ * 组装并预校验分析任务 brief：只接受结构化 op/table/field/type/index/fields，
+ * 绝不接受自由 JSON 或 DDL 文本。约束与 shared/src/office-ddl.ts 对齐。
+ */
+export function buildAnalysisBrief(input: {
+  table: string;
+  ddl?: AnalysisDdlDraft;
+}): AnalysisBriefResult {
+  const table = input.table.trim();
+  if (!ENT_TABLE_PATTERN.test(table)) {
+    return { ok: false, errorCode: "table-invalid" };
+  }
+  const ddl = input.ddl;
+  if (!ddl || ddl.op === "none") {
+    return { ok: true, brief: { analysis: { table } } };
+  }
+  const ddlTable = (ddl.table?.trim() || table);
+  if (!ENT_TABLE_PATTERN.test(ddlTable)) {
+    return { ok: false, errorCode: "ddl-table-invalid" };
+  }
+  if (ddl.op === "define_table") {
+    return {
+      ok: true,
+      brief: { analysis: { table, change: { op: "define_table", table: ddlTable } } },
+    };
+  }
+  if (ddl.op === "define_field") {
+    const field = (ddl.field ?? "").trim();
+    const fieldCheck = isValidDdlFieldName(field);
+    if (fieldCheck === "invalid") return { ok: false, errorCode: "ddl-field-invalid" };
+    if (fieldCheck === "reserved") return { ok: false, errorCode: "ddl-field-reserved" };
+    if (!ddl.type || !(OFFICE_DDL_FIELD_TYPES as readonly string[]).includes(ddl.type)) {
+      return { ok: false, errorCode: "ddl-type-invalid" };
+    }
+    return {
+      ok: true,
+      brief: {
+        analysis: {
+          table,
+          change: { op: "define_field", table: ddlTable, field, type: ddl.type },
+        },
+      },
+    };
+  }
+  const index = (ddl.index ?? "").trim();
+  if (!IDENT_PATTERN.test(index)) {
+    return { ok: false, errorCode: "ddl-index-invalid" };
+  }
+  const rawFields = (ddl.fields ?? []).map((item) => item.trim()).filter(Boolean);
+  const uniqueFields = [...new Set(rawFields)].sort();
+  if (uniqueFields.length < 1 || uniqueFields.length > 8) {
+    return { ok: false, errorCode: "ddl-index-fields-invalid" };
+  }
+  for (const field of uniqueFields) {
+    if (isValidDdlFieldName(field) !== "ok") {
+      return { ok: false, errorCode: "ddl-index-fields-invalid" };
+    }
+  }
+  return {
+    ok: true,
+    brief: {
+      analysis: {
+        table,
+        change: { op: "define_index", table: ddlTable, index, fields: uniqueFields },
+      },
+    },
+  };
 }
 
 /** office_role 种子只含 project-manager / data-analyst；onboarding 不暴露其他岗位。 */
@@ -336,8 +475,12 @@ export async function createAssignedTask(
 ): Promise<string> {
   const brief = input.brief ?? {};
   const id = onboardingTaskId(input.assigneeId, input.goal, brief);
-  const [rows] = await conn.query<IdRow[]>(
-    `INSERT INTO office_task [{
+  // parent 是 option<record>：无父任务时必须写 NONE 而不是 NULL。
+  // JS null 经 SDK 序列化为 SurrealQL NULL（与 NONE 不同值），会被
+  // option<record<office_task>> 的 coercion 拒绝；省略键的语义在不同
+  // 执行路径下不稳定，因此无父任务时显式写 NONE 字面量。
+  const objectBody = input.parentId
+    ? `{
        id: $id,
        goal: $goal,
        assigner: fn::current_user(),
@@ -345,16 +488,28 @@ export async function createAssignedTask(
        brief: $brief,
        depth: $depth,
        parent: $parent
-     }] ON DUPLICATE KEY UPDATE updated_at = time::now()
+     }`
+    : `{
+       id: $id,
+       goal: $goal,
+       assigner: fn::current_user(),
+       assignee: $assignee,
+       brief: $brief,
+       depth: $depth,
+       parent: NONE
+     }`;
+  const bindings: Record<string, unknown> = {
+    id: toRecordId(id),
+    goal: input.goal,
+    assignee: toRecordId(input.assigneeId),
+    brief,
+    depth: input.parentId ? 1 : 0,
+  };
+  if (input.parentId) bindings.parent = toRecordId(input.parentId);
+  const [rows] = await conn.query<IdRow[]>(
+    `INSERT INTO office_task [${objectBody}] ON DUPLICATE KEY UPDATE updated_at = time::now()
      RETURN id;`,
-    {
-      id: toRecordId(id),
-      goal: input.goal,
-      assignee: toRecordId(input.assigneeId),
-      brief,
-      depth: input.parentId ? 1 : 0,
-      parent: input.parentId ? toRecordId(input.parentId) : null,
-    },
+    bindings,
   );
   const created = Array.isArray(rows) ? rows[0] : rows;
   return recordIdString(created?.id) ?? id;

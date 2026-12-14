@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { applyOutcome } from "./probe-worker";
+import { applyOutcome, runChecksWithConfirmation } from "./probe-worker";
 import type { CheckResult } from "./probe-worker";
 
 // 注意：probe-worker.ts 顶层引用 KVNamespace 类型；测试运行前由 tsconfig 的 workers-types 提供。
@@ -101,6 +101,34 @@ describe("applyOutcome 状态机", () => {
   });
 });
 
+describe("runChecksWithConfirmation", () => {
+  test("健康轮只执行一次且不等待", async () => {
+    let runs = 0;
+    let waits = 0;
+    const rounds = await runChecksWithConfirmation(async () => {
+      runs++;
+      return results(true);
+    }, async () => { waits++; });
+    expect(runs).toBe(1);
+    expect(waits).toBe(0);
+    expect(rounds).toHaveLength(1);
+  });
+
+  test("失败轮等待后复核，返回两轮结果", async () => {
+    let runs = 0;
+    const delays: number[] = [];
+    const rounds = await runChecksWithConfirmation(async () => {
+      runs++;
+      return results(runs === 2);
+    }, async ms => { delays.push(ms); }, 123);
+    expect(runs).toBe(2);
+    expect(delays).toEqual([123]);
+    expect(rounds).toHaveLength(2);
+    expect(rounds[0]?.[0]?.ok).toBe(false);
+    expect(rounds[1]?.[0]?.ok).toBe(true);
+  });
+});
+
 describe("checkWss 子协议", () => {
   test("握手带上 cbor 子协议（fork 对无协议升级连打三条 deprecation warn）", async () => {
     const { checkWss } = await import("./probe-worker");
@@ -130,5 +158,13 @@ describe("checkWss 子协议", () => {
     expect(seen.length).toBe(1);
     expect(seen[0]?.[0]).toBe("wss://data.maplayer.top/rpc");
     expect(seen[0]?.[1]).toBe("cbor");
+  });
+});
+
+describe("probe worker 部署入口", () => {
+  test("workers.dev 公网入口关闭，只保留 cron", async () => {
+    const text = await Bun.file("cloudflare/wrangler.probe.template.jsonc").text();
+    expect(text).toContain('"workers_dev": false');
+    expect(text).toContain('"preview_urls": false');
   });
 });

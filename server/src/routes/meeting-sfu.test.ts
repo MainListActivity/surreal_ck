@@ -269,26 +269,24 @@ test("转写音频流：票据一次性，WebSocket 按槽位把 PCM 送进提�
 });
 
 test.each([
-  { label: "确认从未托管", neverHosted: true },
-  { label: "已拒付、历史查询也失败", neverHosted: false },
-])("新连接首帧额度查询失败：$label", async ({ neverHosted }) => {
+  { label: "旧历史查询本可返回从未托管", historyAvailable: true },
+  { label: "旧历史查询也失败", historyAvailable: false },
+])("新连接首帧额度查询失败：$label", async ({ historyAvailable }) => {
   const { service, host } = rosterTelemetryFixture();
   let lookups = 0;
   const query = (() => ({ collect: async () => {
     lookups += 1;
-    if (neverHosted && lookups % 2 === 0) return [undefined, false];
+    if (historyAvailable && lookups === 2) return [undefined, false];
     throw new TypeError("额度数据库暂不可用");
   } })) as SurrealSession["query"];
   const app = topologyFixture(service, config, (workspace) => new HostedTranscriptionQuota(workspace, async () => ({ query })))
     .onError(handleError);
   const heard: number[] = [];
-  const audioReceived = Promise.withResolvers<void>();
   service.setTranscribeRouter({
     health: new ProviderHealth(),
     providers: [{ name: "fake", open() {
       return { append(pcm) {
         heard.push(pcm.length);
-        if (heard.length === 2) audioReceived.resolve();
       }, end() {}, close() {} };
     } }],
   });
@@ -304,16 +302,9 @@ test.each([
     await new Promise((resolve) => client.socket.addEventListener("open", resolve, { once: true }));
     client.socket.send(JSON.stringify({ t: "speaker", i: 3, id: speaker.id }));
     client.socket.send(new Uint8Array([3, 1, 0]));
-    if (neverHosted) {
-      client.socket.send(new Uint8Array([3, 2, 0]));
-      await audioReceived.promise;
-      expect(heard).toEqual([1, 1]);
-      expect(client.socket.readyState).toBe(WebSocket.OPEN);
-    } else {
-      expect(await client.closed()).toBe(4409);
-      expect(heard).toEqual([]);
-      expect(lookups).toBe(2);
-    }
+    expect(await client.closed()).toBe(4409);
+    expect(heard).toEqual([]);
+    expect(lookups).toBe(1);
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledWith(expect.any(String), { workspace: actor.workspace, errorName: "TypeError" });
   } finally {
@@ -1034,6 +1025,31 @@ test("落库中断告警上报：参会人 POST 返回 204", async () => {
     const auth = { Authorization: "host|workspace1" };
     expect((await app.request(`/api/meeting/sfu/rooms/${daily.id}/transcription/persistence-alert`,
       { method: "POST", headers: auth })).status).toBe(204);
+  } finally {
+    service.close();
+  }
+});
+
+test("文字流只给参会人，踢出后现有流关闭且不能重新读取", async () => {
+  const { service, host, app } = rosterTelemetryFixture();
+  const owner = { ...host, subject: "host", workspaceAdmin: false };
+  try {
+    const room = await service.create(owner, 2);
+    const member = await service.invite(owner, room.id, "reader", "listener");
+    const url = `/api/meeting/sfu/rooms/${room.id}/transcript`;
+    const watch = (subject: string) => app.request(url, {
+      headers: { Authorization: `${subject}|workspace1`, Accept: "text/event-stream" },
+    });
+    expect((await watch("outside")).status).toBe(403);
+    expect((await watch("expired")).status).toBe(401);
+    const response = await watch("reader");
+    expect(response.headers.get("content-type")).toContain("text/event-stream");
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    const reader = response.body!.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value)).toContain('"segments":[]');
+    await service.kick(owner, room.id, member.id);
+    expect((await reader.read()).done).toBe(true);
+    expect((await watch("reader")).status).toBe(403);
   } finally {
     service.close();
   }

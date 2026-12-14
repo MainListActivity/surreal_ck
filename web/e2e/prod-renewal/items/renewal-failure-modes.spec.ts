@@ -3,12 +3,12 @@
 //
 // A. IdP 会话失效：登录后清掉 o.maplayer.top 的会话 cookie → 续期 authorize 拿不到
 //    会话 → login_required 回弹 → 应用保全后跳转。截图证明提示与跳转形态。
-// B. 第三方 cookie 被拦：路由拦截静默 iframe 对 o.maplayer.top 的请求、剥掉 Cookie 头
+// B. 第三方 cookie 被拦：静默 iframe 对 IdP 的授权请求改经无 cookie 通道发出
 //   （模拟浏览器分区/拦截第三方 cookie 的效应）→ 同上失败路径。截图证明不卡死、不循环。
 //
 // QA_ACCEL_SECONDS：把到期点改写到登录后 N 秒（默认 120——下一个 60s refresh
 // 周期即进到期前 5 分钟续期窗口；失败路径本身完全真实）。
-import { expect, test } from "@playwright/test";
+import { expect, request as playwrightRequest, test } from "@playwright/test";
 import { loginWithPassword } from "../../prod-qa/helpers/auth";
 import { hasLoginCredentials, qaEnv } from "../../prod-qa/helpers/env";
 import { gotoConfiguredWorkspace } from "../../prod-qa/helpers/workspace";
@@ -38,23 +38,6 @@ for (const mode of ["idp_session_lost", "third_party_cookie_blocked"] as const) 
     const state = attachObserver(page);
     const samples: SampleRecord[] = [];
 
-    const iframeCallbacks: { t: string; kind: string; errorType: string | null }[] = [];
-    page.on("framenavigated", (frame) => {
-      if (frame === page.mainFrame()) return;
-      const url = frame.url();
-      if (!url.includes("silent-callback.html")) return;
-      try {
-        const u = new URL(url);
-        iframeCallbacks.push({
-          t: new Date().toISOString(),
-          kind: u.searchParams.has("error") ? "error" : u.searchParams.has("code") ? "code" : "unknown",
-          errorType: u.searchParams.get("error"),
-        });
-      } catch {
-        // ignore
-      }
-    });
-
     const renewalConfig = await fetch(`${env.baseUrl}/api/session/renewal-config`, { cache: "no-store" }).then((r) => r.json()).catch(() => null) as { enabled?: boolean } | null;
     expect(renewalConfig?.enabled, "生产 renewal-config 必须为 enabled=true；临时开关由运维在验证窗口内显式打开").toBe(true);
 
@@ -70,19 +53,45 @@ for (const mode of ["idp_session_lost", "third_party_cookie_blocked"] as const) 
       const cookies = await context.cookies();
       const idpCookies = cookies.filter((c) => c.domain.includes("maplayer.top"));
       await context.clearCookies({ domain: "o.maplayer.top" });
+      await context.clearCookies({ domain: "auth.maplayer.top" });
       await context.clearCookies({ domain: ".maplayer.top" });
       console.log(`[mode] 已清除 IdP 会话 cookie（涉及域条目 ${idpCookies.length}）`);
     } else {
       // 剥掉 iframe 对 IdP 请求的 Cookie 头——模拟第三方 cookie 被浏览器拦截/分区。
-      // 只剥 iframe document 请求（resourceType 无法直接读，用 url+authorize 识别），不动顶层导航。
-      await context.route("**/o.maplayer.top/**", async (route) => {
+      // route.continue/route.fetch 直改 headers 都会被浏览器 cookie jar 重新补上；
+      // 因此用无 cookie 的 APIRequestContext 逐跳请求真实 IdP，确认 auth 的最终
+      // 302 目标后，让浏览器直接落到该静默回调。IdP 侧看到的是真实无 Cookie 请求，
+      // 应用侧仍走真实 callback/postMessage/跳转链。
+      const appOrigin = new URL(env.baseUrl).origin;
+      const cookieless = await playwrightRequest.newContext();
+      const idpOrigins = new Set(["https://o.maplayer.top", "https://auth.maplayer.top"]);
+      const stripSilentCookie = async (route: import("@playwright/test").Route): Promise<void> => {
         const req = route.request();
-        const headers = { ...req.headers() };
-        if (req.url().includes("authorize") && req.url().includes("prompt=none")) {
-          delete headers.cookie;
+        if (!req.url().includes("authorize") || !req.url().includes("prompt=none")) {
+          await route.continue();
+          return;
         }
-        await route.continue({ headers });
-      });
+        const forwardHeaders = Object.fromEntries(
+          Object.entries(req.headers()).filter(([name]) => !["cookie", "host"].includes(name.toLowerCase())),
+        );
+        let target = req.url();
+        let response = await cookieless.get(target, { headers: forwardHeaders, maxRedirects: 0 });
+        for (let hops = 0; hops < 4; hops += 1) {
+          const location = response.headers().location;
+          if (response.status() < 300 || response.status() >= 400 || !location) break;
+          const next = new URL(location, target);
+          if (next.origin === appOrigin && next.pathname.startsWith("/silent-callback")) {
+            await route.fulfill({ status: 302, headers: { location: next.toString() }, body: "" });
+            return;
+          }
+          if (!idpOrigins.has(next.origin)) break;
+          target = next.toString();
+          response = await cookieless.get(target, { headers: forwardHeaders, maxRedirects: 0 });
+        }
+        await route.fulfill({ response });
+      };
+      await context.route("**/o.maplayer.top/**", stripSilentCookie);
+      await context.route("**/auth.maplayer.top/**", stripSilentCookie);
       console.log("[mode] 已挂 cookie 剥离路由（仅 prompt=none 授权请求）");
     }
 
@@ -92,21 +101,28 @@ for (const mode of ["idp_session_lost", "third_party_cookie_blocked"] as const) 
     await page.screenshot({ path: shotTarget1 });
     await testInfo.attach(`${mode}-10-before-renewal.png`, { path: shotTarget1, contentType: "image/png" });
 
-    // 观察 12 分钟：续期尝试 → login_required → 应用行为。
+    // 观察 12 分钟：续期尝试 → login_required → 应用行为。第三方 cookie 被拦时，
+    // 顶层交互登录仍是第一方上下文，可能凭既有 IdP 会话在几百毫秒内自动 SSO 回
+    // 工作区；20s 轮询 page.url 会错过这个瞬态，必须以 navEvents 判定回退链。
     const deadline = Date.now() + 12 * 60_000;
-    let jumpedAt: number | null = null;
+    let fallbackAt: number | null = null;
+    const loginRequiredEvent = () => state.renewEvents.find((e) => e.kind === "silent_callback" && e.outcome === "error" && e.errorType === "login_required");
+    const fallbackNavSeen = () => {
+      const firstError = loginRequiredEvent();
+      if (!firstError) return false;
+      return state.navEvents.some((e) => e.t >= firstError.t && (e.url.includes("/auth/login") || e.url.includes("auth.maplayer.top/login")));
+    };
     while (Date.now() < deadline) {
       const rec = await sample(page, state, {});
       samples.push(rec);
-      const onLogin = page.url().includes("/auth/login") || page.url().includes("o.maplayer.top");
-      if (onLogin && jumpedAt === null) {
-        jumpedAt = Date.now();
-        const shotJump = testInfo.outputPath(`${mode}-11-jumped-to-login.png`);
-        await page.screenshot({ path: shotJump });
-        await testInfo.attach(`${mode}-11-jumped-to-login.png`, { path: shotJump, contentType: "image/png" });
-        console.log(`[mode] 跳转登录于 ${Math.round((jumpedAt - t0) / 1000)}s`);
+      if (fallbackNavSeen() && fallbackAt === null) {
+        fallbackAt = Date.now();
+        const shotFallback = testInfo.outputPath(`${mode}-11-fallback.png`);
+        await page.screenshot({ path: shotFallback });
+        await testInfo.attach(`${mode}-11-fallback.png`, { path: shotFallback, contentType: "image/png" });
+        console.log(`[mode] 失败回退链于 ${Math.round((fallbackAt - t0) / 1000)}s 确认`);
       }
-      if (jumpedAt !== null && Date.now() > jumpedAt + 90_000) break;
+      if (fallbackAt !== null && Date.now() > fallbackAt + 90_000) break;
       await page.waitForTimeout(20_000);
     }
 
@@ -115,13 +131,17 @@ for (const mode of ["idp_session_lost", "third_party_cookie_blocked"] as const) 
     await testInfo.attach(`${mode}-12-final.png`, { path: shotFinal, contentType: "image/png" });
     flushEvidence(EVIDENCE_DIR, mode, state, samples);
 
-    const errorCallbacks = iframeCallbacks.filter((c) => c.kind === "error");
+    const errorCallbacks = state.renewEvents.filter((e) => e.kind === "silent_callback" && e.outcome === "error");
+    const firstErrorAt = loginRequiredEvent()?.t ?? null;
+    const postFailureToken200 = firstErrorAt !== null && state.renewEvents.some((e) => e.kind === "token_exchange_status" && e.status === 200 && e.t >= firstErrorAt);
     const summary = {
       mode,
       authorizeAttempts: state.renewEvents.filter((e) => e.kind === "authorize_iframe").length,
       errorCallbacks: errorCallbacks.length,
-      errorTypes: errorCallbacks.map((c) => c.errorType),
-      jumpedToLogin: jumpedAt !== null,
+      errorTypes: errorCallbacks.map((c) => c.errorType ?? null),
+      fallbackObserved: fallbackAt !== null,
+      postFailureToken200,
+      finalUrlPath: new URL(page.url()).pathname,
     };
     console.log(`[mode] 证据摘要 ${JSON.stringify(summary)}`);
 
@@ -130,6 +150,12 @@ for (const mode of ["idp_session_lost", "third_party_cookie_blocked"] as const) 
       errorCallbacks.some((c) => c.errorType === "login_required"),
       `${mode} 应回 login_required（不是交互登录页卡死），实际：${JSON.stringify(summary.errorTypes)}`,
     ).toBe(true);
-    expect(jumpedAt !== null, "失败确诊后应跳转登录（不卡死、不循环）").toBe(true);
+    expect(fallbackAt !== null, "失败确诊后应进入交互登录回退链（不卡死、不循环）").toBe(true);
+    if (mode === "idp_session_lost") {
+      expect(page.url(), "IdP 会话失效后应停在真实登录表单").toContain("auth.maplayer.top/login");
+    } else {
+      expect(postFailureToken200, "第三方 cookie 被拦后应经顶层第一方 SSO 自动恢复会话").toBe(true);
+      expect(page.url(), "第三方 cookie 被拦后应恢复工作区而不是白屏/卡死").toContain("/w/");
+    }
   });
 }

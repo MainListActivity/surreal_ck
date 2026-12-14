@@ -1,6 +1,6 @@
 <script lang="ts">
   import { caseMoney } from "../lib/i18n/case-money";
-  import { claimLabels } from "../lib/i18n/claim-labels";
+  import { claimLabels, localizedClaimIdentityHint } from "../lib/i18n/claim-labels";
   import { claimsInterestErrorsEn } from "../lib/i18n/claims-interest-errors.en";
   import { localeTag } from "../lib/i18n/locale";
   import { claimsReviewCatalog } from "../lib/i18n/claims-review";
@@ -11,7 +11,6 @@
   import { roundCents } from "@surreal-ck/shared/claims-interest";
   import {
     type SupplementFeeStatus,
-    claimIdentityHint,
     formatClaimPortalTime,
     formatClaimPrioritySummary,
     type ClaimItemDecision,
@@ -177,7 +176,7 @@
         { rows, findings },
         { getWorkspaceQuotaView: quotaViewProvider() },
       );
-      syncNotice = `${reviewCopy.syncPrefix}${res.syncedCreditors}${reviewCopy.syncedCreditors}${res.creditorsSheetLabel}》）、${res.syncedClaims}${reviewCopy.syncedFilings}${res.claimsSheetLabel}》）。`;
+      syncNotice = reviewCopy.syncResult(res.syncedCreditors, res.creditorsSheetLabel, res.syncedClaims, res.claimsSheetLabel);
     } catch (cause) {
       error = language === "zh" ? (cause instanceof Error ? cause.message : String(cause)) : reviewCopy.operationFailed;
     } finally {
@@ -486,7 +485,7 @@
     actionNotice = "";
     try {
       await advanceClaimProgressBatch(getSurreal(), { submissionIds: checkedIds, stage, actor: actorName });
-      actionNotice = `${reviewCopy.advancedPrefix}${checkedIds.length}${reviewCopy.advancedSuffix}${labels.progress[stage]}」`;
+      actionNotice = reviewCopy.advanced(checkedIds.length, labels.progress[stage]);
       await reload();
       onupdated?.();
     } catch (cause) {
@@ -746,7 +745,7 @@
     </header>
 
     <p class="hint">
-      {reviewCopy.comparisonHint}{rows.length}）。
+      {reviewCopy.comparisonHint(rows.length)}
     </p>
 
     <div class="filters">
@@ -803,7 +802,7 @@
           <div class="form-row">
             <button type="button" class="secondary sm" disabled={busy || actionBusy || !courtCandidates.length}
               onclick={() => { checkedIds = courtCandidates.flatMap((row) => row.submission_id ? [row.submission_id] : []); }}>
-              {reviewCopy.selectConfirmable}{courtCandidates.length}）
+              {reviewCopy.selectConfirmable(courtCandidates.length)}
             </button>
             <button type="button" class="ghost sm" disabled={busy || actionBusy || !checkedForCourt} onclick={downloadUndisputedClaims}>
               <Download size={13} />{reviewCopy.generateUncontested}
@@ -854,14 +853,14 @@
                   <td>
                     {#if row.submission_id && row.portal_stage && row.portal_stage !== "final"}
                       <input type="checkbox" value={row.submission_id} bind:group={checkedIds}
-                        aria-label={`${reviewCopy.select}${row.name ?? claimIdentityHint(row.identity_code) ?? reviewCopy.fallbackClaim}`} disabled={actionBusy || busy} />
+                        aria-label={`${reviewCopy.select}${row.name ?? localizedClaimIdentityHint(language, row.identity_code) ?? reviewCopy.fallbackClaim}`} disabled={actionBusy || busy} />
                     {/if}
                   </td>
                 {/if}
                 <td>
                   <button type="button" class="creditor ghost sm" disabled={actionBusy} onclick={() => selectRow(row)}>
                     <span class="name">{row.name ?? reviewCopy.offRoster}</span>
-                    <span class="code">{claimIdentityHint(row.identity_code) ?? "—"}</span>
+                    <span class="code">{localizedClaimIdentityHint(language, row.identity_code) ?? "—"}</span>
                   </button>
                   {#if row.is_late_supplement}<small>{reviewCopy.lateSupplement}</small>{/if}
                 </td>
@@ -899,7 +898,7 @@
 
     {#if selected}
       <section class="panel detail">
-        <h3>{reviewCopy.details} {selected.name ?? claimIdentityHint(selected.identity_code) ?? reviewCopy.creditor}</h3>
+        <h3>{reviewCopy.details} {selected.name ?? localizedClaimIdentityHint(language, selected.identity_code) ?? reviewCopy.creditor}</h3>
         {#if isAdmin && selected.submission_id}
           <button type="button" class="ghost sm" disabled={actionBusy || busy} onclick={() => {
             if (selected?.submission_id) void exportCorrespondence(selected.submission_id);
@@ -973,7 +972,7 @@
         {/if}
         <div class="detail-grid">
           <div>
-            <h4>{reviewCopy.rateSegments} {selected.calculation ? `（${selected.calculation.rule_version}）` : ""}</h4>
+            <h4>{reviewCopy.rateSegments} {selected.calculation ? reviewCopy.ruleVersion(selected.calculation.rule_version) : ""}</h4>
             {#if selected.calculation?.segments?.length}
               <table class="segments">
                 <thead>

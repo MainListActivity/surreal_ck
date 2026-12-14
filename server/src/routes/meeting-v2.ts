@@ -1,6 +1,6 @@
 import { MEETING_GUEST_MAX_BYTES, PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
 import { publicClientIp, publicProtection } from "../public-entry/protection";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { isIP } from "node:net";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
@@ -52,6 +52,24 @@ class VerificationLimits {
     const item = this.#links.get(link);
     if (!item || item.until <= now) this.#links.set(link, { until: now + windowMs, count: 1 });
     else if (++item.count === 5) item.until = now + 2 * windowMs;
+  }
+}
+
+// 会议控制操作的 IdP 撤销检查按 token 缓存：心跳期的主持动作每分钟可达数十次，
+// 逐次 introspection 会把全部会议流量放大到 IdP。命中期间撤销最坏延迟一个 TTL；
+// 阴性结果（已撤销）只短缓存，恢复登录态不长时间卡住。
+export class ActivityCache {
+  #entries = new Map<string, { until: number; ok: boolean }>();
+  constructor(private readonly positiveTtlMs = 120_000, private readonly negativeTtlMs = 10_000, private readonly maxEntries = 4096) {}
+
+  async check(token: string, introspect: typeof introspectOidcAccessToken, now = Date.now()): Promise<boolean> {
+    const key = createHash("sha256").update(token).digest("hex");
+    const hit = this.#entries.get(key);
+    if (hit && hit.until > now) return hit.ok;
+    const ok = await introspect(token);
+    if (this.#entries.size >= this.maxEntries) this.#entries.clear();
+    this.#entries.set(key, { until: now + (ok ? this.positiveTtlMs : this.negativeTtlMs), ok });
+    return ok;
   }
 }
 
@@ -123,6 +141,7 @@ export function createMeetingV2Routes(options: Options) {
   const requireUser = options.requireUser ?? requireOidc;
   const checkActivity = options.checkActivity ?? introspectOidcAccessToken;
   const limits = new VerificationLimits();
+  const activityCache = new ActivityCache();
 
   routes.use(`${path}/*`, async (c, next) => {
     c.header("Cache-Control", "private, no-store");
@@ -137,9 +156,12 @@ export function createMeetingV2Routes(options: Options) {
     const scope = await options.workspaceScope.resolveCollaborationScope({ subject: c.var.user.subject, dbName: db });
     if (scope.kind !== "participant" || scope.scope.db !== db) throw forbidden();
     const command = await body(c);
-    if (["guest_host", "create", "promote_recording", "cancel_promotion", "stop_recording", "media_credentials", "media_ack"].includes(String(command.op))) {
+    // guest_host status 是纯读轮询（等候室快照现由心跳捎带，此处只服务旧客户端回退），
+    // 身份已经过本地验签，不再为它调 IdP——否则每个主持人每分钟十余次 introspection。
+    const isStatusPoll = command.op === "guest_host" && command.action === "status";
+    if (!isStatusPoll && ["guest_host", "create", "promote_recording", "cancel_promotion", "stop_recording", "media_credentials", "media_ack"].includes(String(command.op))) {
       if (!origin) throw unavailable();
-      if (!(await checkActivity(c.var.user.rawToken))) throw new HttpError(401, "oidc-revoked", "会议主持人身份已失效");
+      if (!(await activityCache.check(c.var.user.rawToken, checkActivity))) throw new HttpError(401, "oidc-revoked", "会议主持人身份已失效");
     }
     if (command.op === "invite_members") {
       const values = command.recipients;

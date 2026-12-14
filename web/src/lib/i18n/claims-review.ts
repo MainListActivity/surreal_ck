@@ -1,7 +1,5 @@
+import { claimsReviewEn } from "./claims-review.en";
 import { messageScope } from "./locale";
-import { claimsReviewZh } from "./claims-review.zh";
+import { claimsReviewZh, type ClaimsReviewMessages } from "./claims-review.zh";
 
-export const claimsReviewCatalog = messageScope(
-  claimsReviewZh,
-  () => import("./claims-review.en").then(({ claimsReviewEn }) => claimsReviewEn),
-);
+export const claimsReviewCatalog = messageScope<ClaimsReviewMessages>(claimsReviewZh, claimsReviewEn);

@@ -121,10 +121,11 @@
       {#if retrievalNotice}<p role="status">{retrievalNotice}</p>{/if}
     {/if}
     {#if !error && (semanticHits.length > 0 || results.length > 0)}
+      <p class="coverage">{copy.originalLanguage}</p>
       <ul class="results">
         {#each semanticHits as hit (hit.versionId)}
           <li>
-            <button type="button" onclick={() => onopen(hit.publicId)}>{hit.title}</button>
+            <button type="button" onclick={() => onopen(hit.publicId)}><span data-source-text>{hit.title}</span></button>
             <small>{hit.versionLabel ?? common.revision(hit.revision)} · {hit.explanation.map(reason => contentMatchReason(reason, copy)).join(" · ")}</small>
             {#each hit.sources as source (source.versionId)}
               <small>{copy.source(source.sourceUrl)} · <button type="button" onclick={() => onopen(source.publicId)}>{copy.openVersion}</button></small>
@@ -133,7 +134,7 @@
         {/each}
         {#each results as item (item.id)}
           <li>
-            <button type="button" onclick={() => onopen(item.publicId)}>{item.title}</button>
+            <button type="button" onclick={() => onopen(item.publicId)}><span data-source-text>{item.title}</span></button>
             <small>{item.kind === "legislation" ? copy.kinds.legislation : copy.kinds.judicial_document} · {item.versionLabel ?? common.revision(item.revision)} · {item.publishedOn ?? copy.missingPublished} · {item.jurisdiction ?? copy.missingJurisdiction} · {item.effectiveOn ?? copy.missingEffective}</small>
             <small>{copy.source(item.sourceUrl)}</small>
           </li>
@@ -150,7 +151,7 @@
     <ul class="results">
       {#each saved as card (String(card.id))}
         <li>
-          <button type="button" onclick={() => onopen(card.content_public_id)}>{card.title}</button>
+          <button type="button" onclick={() => onopen(card.content_public_id)}><span data-source-text>{card.title}</span></button>
           <small>{copy.savedVersion(card.content_version_id, card.locator ?? common.fullText)}</small>
           {#if card.note}<p>{card.note}</p>{/if}
         </li>

@@ -9,12 +9,13 @@
 </script>
 
 <script lang="ts">
+	import { shellCatalog } from "../../../i18n/shell";
 	import * as Select from "./index.js";
 
 	let {
 		value,
 		options,
-		placeholder = "请选择",
+		placeholder,
 		disabled = false,
 		compact = false,
 		fullWidth = true,
@@ -52,7 +53,7 @@
 				<SelectedIcon size={iconSize} />
 			{/if}
 			<span class="truncate" class:text-muted-foreground={!selected || selected.disabled}>
-				{selected?.label ?? placeholder}
+				{selected?.label ?? placeholder ?? $shellCatalog.messages.pages.select}
 			</span>
 		</span>
 	</Select.Trigger>

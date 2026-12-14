@@ -52,6 +52,7 @@ export const contentEn = {
     publicId: "Public content ID",
     verifyAndOpen: "Verify and open",
     invalidPointer: "Enter a valid public content ID.",
+    originalLanguage: "Search results and published documents are shown in their original language.",
     matchReasons: {
       keyword: "Keyword match", semantic: "Semantic relevance", authority: "Legal authority or court level", quality: "Source quality signal",
       jurisdiction: "Jurisdiction match", procedure: "Procedure match", issue: "Legal issue match", effectiveOn: "Effective date match",
@@ -105,7 +106,7 @@ export const contentEn = {
     paragraphs: "Paragraph navigation",
     paragraph: (number) => `Paragraph ${number}`,
     body: "Published source text",
-    sourceTextNotice: "This is the source text of the selected published version. Citations and paragraph numbers refer to this version.",
+    sourceTextNotice: "The published text is shown in its original language. Citations and paragraph numbers refer to this exact version.",
     referenceRegion: "References and notes",
     saveTitle: "Save a reference card",
     saveHint: "Your reference card stores the exact version, source, location and your note. The full text stays on the platform.",

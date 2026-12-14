@@ -44,6 +44,25 @@ test("续期 happy path：表格+会议跨真实到期", async ({ page, context 
   // ---------- 登录 ----------
   const loginResult = await loginWithPassword(page, env.email!, env.password!, { timeoutMs: 90_000 });
   expect(loginResult.ok, `IdP 登录失败：${loginResult.detail}`).toBe(true);
+  // 工作区 rescope 前先读 IdP 原始 access token：TTL 验收要求 exp-iat 精确等于配置值。
+  const initialTokenTtlSeconds = await page.evaluate(() => {
+    const token = window.sessionStorage.getItem("oidc.access_token");
+    if (!token) return null;
+    try {
+      const part = token.split(".")[1];
+      const base64 = part.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(part.length / 4) * 4, "=");
+      const payload = JSON.parse(atob(base64)) as { exp?: unknown; iat?: unknown };
+      if (typeof payload.exp !== "number" || typeof payload.iat !== "number") return null;
+      return payload.exp - payload.iat;
+    } catch {
+      return null;
+    }
+  });
+  console.log(`[soak] 初始 IdP access token exp-iat=${initialTokenTtlSeconds ?? "unknown"}s`);
+  const expectedTtlSeconds = Number(process.env.QA_EXPECT_TOKEN_TTL_SECONDS ?? "0");
+  if (expectedTtlSeconds > 0) {
+    expect(initialTokenTtlSeconds, "新签发 IdP access token 的 exp-iat 必须等于目标 TTL").toBe(expectedTtlSeconds);
+  }
   await gotoConfiguredWorkspace(page);
   const t0 = Date.now();
 
@@ -119,20 +138,23 @@ test("续期 happy path：表格+会议跨真实到期", async ({ page, context 
   const draft = `未保存草稿_${t0}`;
   await editor.fill("");
   await editor.fill(draft);
-  const editorProbe = async (): Promise<boolean> => {
-    const ed = page.locator("revogr-data input, revogr-data textarea, revo-grid input, revo-grid textarea").first();
-    if ((await ed.count()) === 0) return false;
-    return (await ed.inputValue().catch(() => "")) === draft;
-  };
+  await editor.evaluate((el) => {
+    (window as unknown as { __renewalEditorNode?: Element }).__renewalEditorNode = el;
+  });
+  const editorProbe = async (): Promise<boolean> => await page.evaluate((expected) => {
+    const ed = document.querySelector("revogr-data input, revogr-data textarea, revo-grid input, revo-grid textarea");
+    if (!(ed instanceof HTMLInputElement) && !(ed instanceof HTMLTextAreaElement)) return false;
+    return (window as unknown as { __renewalEditorNode?: Element }).__renewalEditorNode === ed && ed.value === expected;
+  }, draft);
+  expect(await editorProbe(), "进入浸泡前必须钉住真实编辑器 DOM 节点").toBe(true);
   await shot(page, testInfo, "01-grid-unsaved-draft.png");
 
   // ---------- 浸泡：跨过真实到期；授权窗口模式则加速触发同一真实续期链 ----------
   // 自然时间轴：T+expiry-5min 续期触发；T+expiry 旧票耗尽；观察到 expiry+margin。
   // 加速时间轴：只改 sessionStorage 的 Unix 秒到期点，服务端与 IdP 全无 mock。
   let observedExpiryMs = expiresAtMs;
-  let originalAccessToken: string | null = null;
+  const originalAccessToken = await page.evaluate(() => window.sessionStorage.getItem("oidc.access_token"));
   if (accelSoak) {
-    originalAccessToken = await page.evaluate(() => window.sessionStorage.getItem("oidc.access_token"));
     const accelSeconds = Number(process.env.QA_ACCEL_SOAK_SECONDS ?? "120");
     const acceleratedExpSec = Math.floor((Date.now() + accelSeconds * 1000) / 1000);
     await page.evaluate((v) => window.sessionStorage.setItem("oidc.exp", String(v)), acceleratedExpSec);
@@ -188,6 +210,8 @@ test("续期 happy path：表格+会议跨真实到期", async ({ page, context 
   samples.push(finalRec);
   await shot(page, testInfo, "06-final-state.png");
   flushEvidence(EVIDENCE_DIR, "soak", state, samples);
+  // 恢复条只作为诊断证据记录；验收严格要求同一个编辑器 DOM 节点存活。
+  const draftRecoveryVisible = await page.locator(".draft-restore-item .draft-text").filter({ hasText: draft }).count() > 0;
 
   const topNavsAfterLogin = state.navEvents.filter((e) => Date.parse(e.t) >= t0 - 1000).map((e) => e.url);
   const fullPageJump = topNavsAfterLogin.filter(
@@ -199,31 +223,31 @@ test("续期 happy path：表格+会议跨真实到期", async ({ page, context 
   const evidence = {
     mode: accelSoak ? "accelerated-positive" : "natural-soak",
     meetingStatus,
+    initialTokenTtlSeconds,
     expiryIso,
     observedExpiryIso: new Date(observedExpiryMs).toISOString(),
-    accessTokenRotated: accelSoak ? Boolean(originalAccessToken && finalAccessToken && originalAccessToken !== finalAccessToken) : null,
-    expiryAdvancedAfterRenewal: accelSoak ? Boolean(finalExpiryMs && finalExpiryMs > observedExpiryMs) : null,
+    accessTokenRotated: Boolean(originalAccessToken && finalAccessToken && originalAccessToken !== finalAccessToken),
+    expiryAdvancedAfterRenewal: Boolean(finalExpiryMs && finalExpiryMs > observedExpiryMs),
     renewalObservedMin: renewalObservedAt ? Math.round((renewalObservedAt - t0) / 60_000) : null,
     silentRenewCount: state.renewEvents.filter((e) => e.kind === "authorize_iframe").length,
     tokenExchange200: state.renewEvents.filter((e) => e.kind === "token_exchange_status" && e.status === 200).length,
     renewScope200: state.renewEvents.filter((e) => e.kind === "renew_scope_status" && e.status === 200).length,
     mainWsCloseCount: state.mainWsCloseCount,
     finalEditorIntact: finalRec.editorIntact,
+    draftRecoveryVisible,
     fullPageJumpCount: fullPageJump.length,
     framesPerMinuteTail: state.framesReceivedPerMinute.slice(-10),
   };
   console.log(`[soak] 证据摘要 ${JSON.stringify(evidence)}`);
 
-  if (accelSoak) {
-    expect(evidence.accessTokenRotated, "加速正例：续期成功后会话票据必须轮换（不打印票据本体）").toBe(true);
-    expect(evidence.expiryAdvancedAfterRenewal, "加速正例：续期成功后 oidc.exp 必须推进到新的真实到期点").toBe(true);
-  }
+  expect(evidence.accessTokenRotated, "续期成功后会话票据必须轮换（不打印票据本体）").toBe(true);
+  expect(evidence.expiryAdvancedAfterRenewal, "续期成功后 oidc.exp 必须推进到新的真实到期点").toBe(true);
   expect(evidence.silentRenewCount, "应观察到至少一次 iframe 静默授权（prompt=none）").toBeGreaterThanOrEqual(1);
   expect(evidence.tokenExchange200, "静默续期授权码换票应成功（200）").toBeGreaterThanOrEqual(1);
   expect(evidence.renewScope200, "候选票必须经 /api/session/renew-scope 按当前工作区重签成功（200）").toBeGreaterThanOrEqual(1);
   expect(evidence.fullPageJumpCount, `整页不应跳转登录/IdP，实际跳转：${JSON.stringify(fullPageJump)}`).toBe(0);
   expect(evidence.mainWsCloseCount, "主数据 WSS 在全程（含续期边界）不应断连").toBe(0);
-  expect(evidence.finalEditorIntact, "未保存草稿在跨到期后应原样保留").toBe(true);
+  expect(evidence.finalEditorIntact, "续期不得销毁正在编辑的 DOM 节点；恢复条只能兜底不能算通过").toBe(true);
   expect(
     state.framesReceivedPerMinute.slice(-5).some((n) => n > 0),
     "到期后 WSS 应仍有帧流动（连接活跃）",

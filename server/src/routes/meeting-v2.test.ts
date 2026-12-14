@@ -30,10 +30,10 @@ class MemoryMeetingStore implements MeetingStore {
   }
 }
 
-function fixture(store: MeetingStore, clock = Date.now, media?: PrivateMeetingSfu) {
+function fixture(store: MeetingStore, clock = Date.now, media?: PrivateMeetingSfu, checkActivity: () => Promise<boolean> = async () => true) {
   const service = new MeetingV2(store, key, clock, media);
   const app = new Hono<AppBindings>().route("/", createMeetingV2Routes({
-    service, origin, sourceIp: () => "192.0.2.1", checkActivity: async () => true,
+    service, origin, sourceIp: () => "192.0.2.1", checkActivity,
     workspaceScope: { resolveCollaborationScope: async () => ({ kind: "participant", scope: { db: database, ac: "participant" } }) },
     requireUser: () => async (c, next) => {
       const subject = c.req.header("authorization");
@@ -261,7 +261,7 @@ test("真实 fork：V2 持久化、仅获准信令、代际替换、移出及关
   }
 }, 30_000);
 
-test("访客 mesh 租约 10 秒：心跳间隔 6 秒不清扫，越过 10 秒租约才清扫", async () => {
+test("访客 mesh 租约容忍慢网：心跳空窗 30 秒不清扫，越过 45 秒租约才清扫", async () => {
   let offset = 0;
   const f = fixture(new MemoryMeetingStore(), () => Date.now() + offset);
   const { cookie, connection } = await admitted(f);
@@ -270,18 +270,56 @@ test("访客 mesh 租约 10 秒：心跳间隔 6 秒不清扫，越过 10 秒租
     expect(res.status).toBe(200);
     return ((await res.json()) as { members: { member: string }[] }).members.map((m) => m.member);
   };
-  // 连接时刻访客租约约 10 秒；快进 6 秒（旧租约 2.5 秒下早被清扫），主持人快照仍见访客。
-  offset += 6_000;
+  // 连接后心跳空窗 30 秒（慢网连续多次 RPC 停顿的最坏形态）：访客不被清扫，
+  // 迟到的心跳仍然有效并续租。旧租约（2.5s/10s）下此形态必死。
+  offset += 30_000;
   expect((await membersOf()).some((m) => m.startsWith("guest:"))).toBe(true);
-  // 访客自己心跳也仍有效（租约未过期，未被 prune）。
   expect((await f.guest("snapshot", { connection }, cookie)).status).toBe(200);
-  // 越过 10 秒租约：访客最后一次心跳是方才那次（+6s 时刻，租约至 +16s）。
-  // 先确认 +9 秒（相对连接）仍存活有困难——逐秒推进不如直接验证边界：
-  // 访客 +6s 心跳后续租约到 +16s，快进至 +17s 后主持人快照，访客应被清扫。
-  offset += 11_000;
+  // 方才心跳把租约续到 +75s；再空窗 44 秒仍活，越过 45 秒才清扫。
+  offset += 44_000;
+  expect((await membersOf()).some((m) => m.startsWith("guest:"))).toBe(true);
+  offset += 2_000;
   expect((await membersOf()).some((m) => m.startsWith("guest:"))).toBe(false);
-  // 被清扫后访客快照返回 401（无有效连接成员）。
+  // 被清扫后：心跳带原 join_id 则自愈复苏（见下条测试），不带 join_id 无法安全复苏——401。
   expect((await f.guest("snapshot", { connection }, cookie)).status).toBe(401);
+});
+
+test("成员与访客在租约清扫后由心跳自愈复苏，撤销与满房不复原", async () => {
+  let offset = 0;
+  const f = fixture(new MemoryMeetingStore(), () => Date.now() + offset);
+  const { cookie, connection, snapshot } = await admitted(f);
+  const guestJoin = snapshot.local_join;
+  const membersOf = async () => {
+    const res = await f.member("snapshot", {});
+    return ((await res.json()) as { members: { member: string; join_id: string }[] }).members;
+  };
+  // 成员受邀第二位：recipient join 后停止心跳，越过 45 秒租约被清扫，下一次心跳自愈复苏。
+  const recipientJoin = "3".repeat(64);
+  expect((await f.member("invite_members", { recipients: ["recipient"] })).status).toBe(200);
+  expect((await f.member("join", { code: "V2" + room.toUpperCase(), join_id: recipientJoin }, "recipient")).status).toBe(200);
+  offset += 46_000;
+  // 主持人自己的心跳刷新租约并触发清扫：recipient 已不在名册。
+  expect((await membersOf()).some((m) => m.join_id === recipientJoin)).toBe(false);
+  // recipient 的迟到心跳：200 且复苏回名册（join_id 原样保留）。
+  const revived = await f.member("snapshot", { join_id: recipientJoin }, "recipient");
+  expect(revived.status).toBe(200);
+  expect((await membersOf()).some((m) => m.join_id === recipientJoin)).toBe(true);
+  // 显式 leave 进墓碑：离开后的心跳不再复苏（403），重新 join 可以清墓碑回来。
+  expect((await f.member("leave", { join_id: recipientJoin }, "recipient")).status).toBe(200);
+  expect((await f.member("snapshot", { join_id: recipientJoin }, "recipient")).status).toBe(403);
+  expect((await f.member("join", { code: "V2" + room.toUpperCase(), join_id: recipientJoin }, "recipient")).status).toBe(200);
+  // 访客同样：越过 45 秒无心跳被清扫后，带原 join_id 的心跳复苏。
+  offset += 46_000;
+  expect((await membersOf()).some((m) => m.member.startsWith("guest:"))).toBe(false);
+  const flat = await f.guest("snapshot", { connection }, cookie);
+  expect(flat.status).toBe(401);
+  const healed = await f.guest("snapshot", { connection, join_id: guestJoin }, cookie);
+  expect(healed.status).toBe(200);
+  expect((await membersOf()).some((m) => m.member.startsWith("guest:") && m.join_id === guestJoin)).toBe(true);
+  // 撤销后不复原：host 撤销访客，心跳仍然 401。
+  const list = await (await f.host("status")).json() as { guests: { id: string }[] };
+  expect((await f.host("remove", { id: list.guests[0].id })).status).toBe(200);
+  expect((await f.guest("snapshot", { connection, join_id: guestJoin }, cookie)).status).toBe(401);
 });
 
 test("错误响应一致、锁房阻止新访客、同链接 5 次失败后限流", async () => {
@@ -327,4 +365,57 @@ test("member capability 附带 guestEnabled：访客站点是否配置由已认�
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ op: "capability" }),
   });
   expect(await off.json()).toMatchObject({ version: "meeting_v2", guestEnabled: false });
+});
+
+test("心跳快照捎带信令与主持等候室：offers/answers 按 join_id 过滤，host_guests 仅主持人可见", async () => {
+  const f = fixture(new MemoryMeetingStore());
+  const created = await (await f.member("create", { nonce: room })).json() as { local_join: string; host_guests?: unknown; offers: unknown[]; answers: unknown[] };
+  expect(created.offers).toEqual([]);
+  expect(created.answers).toEqual([]);
+  expect(created.host_guests).toMatchObject({ enabled: false, guests: [] });
+  expect((await f.member("invite_members", { recipients: ["recipient"] })).status).toBe(200);
+  const code = `V2${room.toUpperCase()}`;
+  const memberJoin = "3".repeat(64);
+  const joined = await (await f.member("join", { code, join_id: memberJoin }, "recipient")).json() as { host_guests?: unknown };
+  expect(joined.host_guests).toBeUndefined();
+  // 较小 join_id 为发起方：host 的 join_id 是 room（8…），memberJoin 是 3…——3 < 8，recipient 发起。
+  const offer = JSON.stringify({ type: "offer", sdp: "v=0\r\nm=audio 9 X 0\r\na=fingerprint:sha-256 AA\r\na=ice-ufrag:u\r\na=ice-pwd:p\r\n" });
+  const offerHash = createHash("sha256").update(offer).digest("hex");
+  expect((await f.member("post_offer", {
+    join_id: memberJoin, peer_join_id: room, attempt: 1, nonce: "a".repeat(64),
+    route: "direct", offer, offer_hash: offerHash,
+  }, "recipient")).status).toBe(200);
+  // host 心跳快照捎带到该 offer——不再需要 poll_offers。
+  const hostSnap = await (await f.member("snapshot")).json() as { offers: { offer_hash: string; sender_join: string }[]; answers: unknown[] };
+  expect(hostSnap.offers).toHaveLength(1);
+  expect(hostSnap.offers[0]).toMatchObject({ offer_hash: offerHash, sender_join: memberJoin });
+  expect(hostSnap.answers).toEqual([]);
+  // 应答后发起方快照捎带 answer。
+  const rows = await (await f.member("poll_offers")).json() as { id: string }[];
+  const answer = offer.replace('"offer"', '"answer"');
+  expect((await f.member("post_answer", {
+    id: rows[0]?.id, peer_join_id: memberJoin, attempt: 1, nonce: "a".repeat(64),
+    route: "direct", offer_hash: offerHash, answer, answer_hash: createHash("sha256").update(answer).digest("hex"),
+  })).status).toBe(200);
+  const recipientSnap = await (await f.member("snapshot", { join_id: memberJoin }, "recipient")).json() as { answers: { answer: string | null }[]; offers: unknown[] };
+  expect(recipientSnap.answers).toHaveLength(1);
+  expect(recipientSnap.answers[0]?.answer).toBe(answer);
+  expect(recipientSnap.offers).toEqual([]);
+});
+
+test("IdP 撤销检查按 token 缓存且 status 轮询不触达：重复控制操作只 introspect 一次", async () => {
+  let introspections = 0;
+  const f = fixture(new MemoryMeetingStore(), Date.now, undefined, async () => { introspections++; return true; });
+  expect((await f.member("create", { nonce: room })).status).toBe(200);
+  const afterCreate = introspections;
+  expect(afterCreate).toBe(1);
+  // 同一 token 的连续控制写命中缓存——120s TTL 内不再触达 IdP。
+  expect((await f.host("rotate", { code: "012345" })).status).toBe(200);
+  expect((await f.host("lock")).status).toBe(200);
+  expect((await f.host("unlock")).status).toBe(200);
+  expect(introspections).toBe(afterCreate);
+  // status 纯读轮询无论缓存冷热都不触达 IdP。
+  const before = introspections;
+  for (let i = 0; i < 5; i++) expect((await f.host("status")).status).toBe(200);
+  expect(introspections).toBe(before);
 });

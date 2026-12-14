@@ -178,7 +178,10 @@ export function createEditorStore(deps: EditorDeps) {
     state.sheets = state.sheets.map((sheet) => sheet.id === snapshot.dataTableId
       ? { ...sheet, label: snapshot.label, columns: snapshot.columns }
       : sheet);
-    state.loading = snapshot.status === "opening" || snapshot.status === "refreshing";
+    // loading 只表示「这次打开/切换尚未拿到首屏」：loadWorkbook 进入时置 true，
+    // 这里只在终态解除。后台 refresh 不得把它从 false 翻回 true，否则
+    // EditorScreen 的 loading 分支会卸载 GridView，正在输入的单元格编辑器会被销毁。
+    if (snapshot.status === "ready" || snapshot.status === "error") state.loading = false;
     state.error = snapshot.error?.message ?? null;
     emit();
   }
@@ -239,7 +242,6 @@ export function createEditorStore(deps: EditorDeps) {
   async function reloadRows(): Promise<void> {
     if (!runtime || !state.activeSheetId) return;
     syncDraftBucket();
-    state.loading = true;
     state.error = null;
     emit();
     try {
@@ -247,8 +249,6 @@ export function createEditorStore(deps: EditorDeps) {
       applyRuntimeSnapshot(runtime.snapshot);
     } catch (err) {
       state.error = String(err);
-    } finally {
-      state.loading = false;
       emit();
     }
   }

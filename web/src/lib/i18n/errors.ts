@@ -1,12 +1,10 @@
+import { errorsEn } from "./errors.en";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
 import { OidcExpiredError } from "../api";
 import { errorsZh, type ErrorMessages } from "./errors.zh";
 import { messageScope, type Locale } from "./locale";
 
-export const errorCatalog = messageScope(
-  errorsZh,
-  () => import("./errors.en").then(({ errorsEn }) => errorsEn),
-);
+export const errorCatalog = messageScope(errorsZh, errorsEn);
 
 export type ErrorOperation = keyof ErrorMessages["fallbacks"];
 

@@ -6,17 +6,22 @@ const path = "/auth/login?signedOut=1";
 for (const [name, pattern] of [
   ["入口 404", entry],
   ["入口连接中断", entry],
-  ["静态依赖", /\/assets\/preload-helper-[\w-]+\.js$/u],
+  ["静态依赖", "preload"],
   ["动态分包", /\/assets\/login-(?!loop-)[\w-]+\.js$/u],
   ["持续失败", entry],
 ] as const) {
-  test(name, async ({ page }) => {
+  test(name, async ({ page, request }) => {
     let navigations = 0;
     let refreshes = 0;
     page.on("framenavigated", frame => {
       if (frame === page.mainFrame()) navigations++;
     });
-    await page.route(pattern, route => {
+    // Vite may rename the static dependency when the module graph changes.
+    const match = pattern === "preload"
+      ? (await (await request.get(path)).text()).match(/<link rel="modulepreload"[^>]*href="(\/assets\/[\w-]+\.js)"/u)?.[1]
+      : pattern;
+    if (!match) throw new Error("Missing static module preload");
+    await page.route(match, route => {
       if (route.request().resourceType() === "fetch") {
         refreshes++;
         return route.continue();

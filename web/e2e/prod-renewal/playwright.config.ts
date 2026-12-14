@@ -22,5 +22,6 @@ export default defineConfig({
     trace: "off",
     video: "off",
   },
-  outputDir: "test-results/prod-renewal",
+  // outputDir 相对本 config 所在目录解析；必须回到 web/test-results，artifact staging 才会收录显式截图。
+  outputDir: "../../test-results/prod-renewal",
 });

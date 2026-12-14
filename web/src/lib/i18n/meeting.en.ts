@@ -258,6 +258,18 @@ export const meetingEn: MeetingMessages = {
     deviceNotDetected: "Not detected",
   },
   announcements: {
+    publicPage: {
+      title: "Creditor announcements",
+      loading: "Loading announcements…",
+      failure: "Couldn’t load announcements. Try again later.",
+      reload: "Reload",
+      empty: "No creditor announcements have been published.",
+      filter: "Filter by category",
+      all: "All",
+      print: "Print / Save as PDF",
+      noCategory: "No announcements have been published in this category.",
+      list: "Published announcements",
+    },
     preFilled: "Review the case name and debtor details in the prefilled resolution notice before saving and publishing.",
     listError: "Could not load announcements. Try refreshing.",
     progressError: "Could not load case progress. Try refreshing.",

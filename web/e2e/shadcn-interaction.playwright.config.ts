@@ -6,7 +6,7 @@ const origin = `http://127.0.0.1:${port}`;
 
 export default defineConfig({
   testDir: ".",
-  testMatch: ["shadcn-interaction.spec.ts", "d45-panel.spec.ts"],
+  testMatch: ["shadcn-interaction.spec.ts", "d45-panel.spec.ts", "idle-budget.spec.ts", "en-sweep.spec.ts"],
   workers: 1,
   forbidOnly: !!process.env.CI,
   outputDir: "../test-results/shadcn-interaction",

@@ -154,3 +154,116 @@ test("全量重连复现：转写段在重连后继续落库（P1 回归）", as
   );
   expect(transcriptHits).toBeGreaterThan(0);
 });
+
+test("120 秒会中租约在剩余 40 秒时续期，离开后不再续期", async ({ page }) => {
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
+  let grants = 0;
+  page.on("request", (request) => {
+    if (request.url().endsWith("/credentials")) grants++;
+  });
+  await mockSfuApi(page, {});
+  await page.goto("/e2e/private-meeting-harness.html");
+  await page.getByRole("button", { name: "创建私有大会" }).click();
+  await expect(page.getByText(/已连接|connected/iu)).toBeVisible();
+  await page.clock.runFor(79_999);
+  expect(grants).toBe(1);
+  await page.clock.runFor(1);
+  await expect.poll(() => grants).toBe(2);
+  await page.getByRole("button", { name: "离开", exact: true }).click();
+  await page.clock.runFor(120_000);
+  expect(grants).toBe(2);
+});
+
+test("普通听众一次订阅显示实时和定稿文字，断流后从已应用序号补读", async ({ page }) => {
+  await mockSfuApi(page, {});
+  await page.route("**/credentials", (route) => route.fulfill({
+    json: { url: "ws://fixture.invalid/rtc", token: "fixture-token", role: "listener", leaseExpiresAt: Date.now() + 120_000 },
+  }));
+  const cursors: string[] = [];
+  await page.route("**/transcript?after=*", async (route) => {
+    expect(route.request().headers().accept).toBe("text/event-stream");
+    cursors.push(new URL(route.request().url()).searchParams.get("after") ?? "");
+    const seq = cursors.length;
+    const line = { at: Date.now(), speaker: "speaker", text: "partial" };
+    const frame = { transcribing: true, latest: seq, segments: [{ ...line, seq, text: "final-" + seq }], live: [line] };
+    await route.fulfill({ contentType: "text/event-stream", body: "data: " + JSON.stringify(frame) + "\n\n" });
+  });
+  await page.goto("/e2e/private-meeting-harness.html");
+  await page.getByRole("button", { name: "创建私有大会" }).click();
+  await expect(page.getByText("partial", { exact: true })).toBeVisible({ timeout: 3000 });
+  await expect(page.getByText("final-1", { exact: true })).toHaveCount(1);
+  await expect(page.getByText("final-2", { exact: true })).toBeVisible({ timeout: 4000 });
+  expect(cursors.slice(0, 2)).toEqual(["0", "1"]);
+});
+
+test("服务端持续静默 30 秒，15 秒内按定稿游标重连，恢复后补齐且不重放", async ({ page }) => {
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
+  await mockSfuApi(page, {});
+  await page.route("**/credentials", (route) => route.fulfill({
+    json: { url: "ws://fixture.invalid/rtc", token: "fixture-token", role: "listener", leaseExpiresAt: Date.now() + 120_000 },
+  }));
+  await page.addInitScript(() => {
+    const send = window.fetch.bind(window);
+    const timeline: string[] = [];
+    Object.assign(window, { transcriptTimeline: timeline });
+    let start = 0;
+    window.fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+      if (!url.pathname.endsWith("/transcript")) return send(input, init);
+      const after = Number(url.searchParams.get("after"));
+      start ||= Date.now();
+      const elapsed = Date.now() - start;
+      timeline.push("subscribe-" + elapsed + "-" + after);
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const emit = (latest: number) => {
+            const segments = [1, 2, 3].filter((seq) => seq > after && seq <= latest)
+              .map((seq) => ({ seq, speaker: "speaker", text: "line-" + seq, at: Date.now() }));
+            const data = JSON.stringify({ transcribing: true, latest, segments, live: [] });
+            controller.enqueue(new TextEncoder().encode("data: " + data + "\n\n"));
+          };
+          if (elapsed === 0) emit(1);
+          let heartbeat: number | undefined;
+          const resume = window.setTimeout(() => {
+            emit(3);
+            heartbeat = window.setInterval(() => emit(3), 5_250);
+          }, Math.max(0, 30_000 - elapsed));
+          init?.signal?.addEventListener("abort", () => {
+            timeline.push("abort-" + (Date.now() - start));
+            clearTimeout(resume);
+            clearInterval(heartbeat);
+            controller.error(new DOMException("aborted", "AbortError"));
+          }, { once: true });
+        },
+      });
+      return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
+    };
+  });
+  await page.goto("/e2e/private-meeting-harness.html");
+  await page.getByRole("button", { name: "创建私有大会" }).click();
+  await expect(page.getByText(/已连接|connected/iu)).toBeVisible();
+  await page.clock.runFor(1_000);
+  await expect(page.getByText("line-1")).toBeVisible();
+  const marks = () => page.evaluate(() => (window as Window & { transcriptTimeline?: string[] }).transcriptTimeline ?? []);
+  await page.clock.runFor(15_000);
+  expect(await marks()).toEqual(["subscribe-0-0", "abort-12000", "subscribe-13000-1"]);
+  await page.clock.runFor(14_999);
+  await expect(page.locator("ol[aria-live=polite] li p")).toHaveText(["line-1"]);
+  await page.clock.runFor(1);
+  await expect(page.locator("ol[aria-live=polite] li p")).toHaveText(["line-1", "line-2", "line-3"]);
+  const resumed = await marks();
+  expect(resumed.at(-1)).toMatch(/^subscribe-2\d{4}-1$/);
+  await page.clock.runFor(60_000);
+  expect(await marks()).toEqual(resumed);
+  await expect(page.locator("ol[aria-live=polite] li p")).toHaveText(["line-1", "line-2", "line-3"]);
+});
+
+test("English meeting lobby has no untranslated UI", async ({ page, context, baseURL }) => {
+  await context.addCookies([{ name: "mp_lang", value: "en", url: baseURL! }]);
+  await mockSfuApi(page, {});
+  await page.goto("/e2e/private-meeting-harness.html");
+  await expect(page.getByRole("button", { name: "Create private meeting" })).toBeVisible();
+  expect(await page.getByTestId("private-meeting").innerText()).not.toMatch(/\p{Script=Han}/u);
+});

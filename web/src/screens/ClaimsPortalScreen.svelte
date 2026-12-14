@@ -981,7 +981,7 @@
         {#if lateNoticeRequired}
           <section class="warning" aria-labelledby="late-supplement-notice">
             <h2 id="late-supplement-notice">{portalCopy.lateNotice}</h2>
-            <p>{portalCopy.lateDeadline} <time datetime={effectiveFilingDeadline ?? undefined}>{effectiveFilingDeadline}</time>。</p>
+            <p>{portalCopy.lateDeadline} <time datetime={effectiveFilingDeadline ?? undefined}>{effectiveFilingDeadline}</time>{language === "en" ? "." : "。"}</p>
             <p>{portalCopy.lateNoticeBody}</p>
             {#if activeStatus?.supplementFeeStandard}<p>{portalCopy.lateFeeStandard}{activeStatus.supplementFeeStandard}</p>{/if}
             <label class="reply-attachment">
@@ -1020,7 +1020,7 @@
                     <p class="hint">{portalCopy.supplementDue}<time datetime={msg.dueAt}>{formatClaimPortalTime(msg.dueAt)}</time></p>
                   {/if}
                   {#if msg.attachmentIds?.length}
-                    <p class="hint">{portalCopy.linkedAttachments}{msg.attachmentIds.map((id) => attachmentNames.get(id) ?? id).join("、")}</p>
+                    <p class="hint">{portalCopy.linkedAttachments}{msg.attachmentIds.map((id) => attachmentNames.get(id) ?? id).join(language === "en" ? ", " : "、")}</p>
                   {/if}
                 </li>
               {/each}

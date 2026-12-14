@@ -6,14 +6,15 @@ import {
   PRIVATE_MEETING_MAX_SEATS,
   selectMeetingTopology,
 } from "@surreal-ck/shared";
-import { Hono, type MiddlewareHandler } from "hono";
+import { streamSSE } from "hono/streaming";
+import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { WebhookReceiver } from "livekit-server-sdk";
 import { z } from "zod";
 import { env, type ServerEnv } from "../env";
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
-import { TranscriptionQuotaLookupError, type HostedTranscriptionQuota } from "../meeting/hosted-transcription-quota";
+import type { HostedTranscriptionQuota } from "../meeting/hosted-transcription-quota";
 import { UNNAMED_PARTICIPANT } from "../meeting/minutes";
 import { bridgeReadonlyGate } from "../meeting/bridge-gate";
 import { isSfuRoomId, PrivateMeetingSfu, type SfuActor, type SignalLease, type TranscriptStreamLease } from "../meeting/sfu";
@@ -223,7 +224,7 @@ export function createMeetingSfuRoutes({
     streamLeases.set(c.req.raw, lease);
     await next();
   };
-  const authenticate: MiddlewareHandler<AppBindings> = async (c, next) => {
+  const verifyActor = async (c: Context<AppBindings>) => {
     requireSfu();
     const user = c.var.user;
     const { db, ac, exp, name } = user.raw;
@@ -242,6 +243,9 @@ export function createMeetingSfuRoutes({
       workspace: db, subject: user.subject, expiresAt, workspaceAdmin,
       name: typeof name === "string" && name.trim() ? name.trim().slice(0, 96) : UNNAMED_PARTICIPANT,
     });
+  };
+  const authenticate: MiddlewareHandler<AppBindings> = async (c, next) => {
+    await verifyActor(c);
     c.header("Cache-Control", "no-store");
     await next();
   };
@@ -346,8 +350,45 @@ export function createMeetingSfuRoutes({
       c.json(await requireSfu().stopDailyRecording(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")))))
     .get(`${apiPath}/rooms/:roomId/transcript`, requireUser(), authenticate, (c) => {
       const after = Number(c.req.query("after") ?? 0);
-      return c.json(requireSfu().transcript(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")),
-        Number.isSafeInteger(after) && after > 0 ? after : 0));
+      const roomId = requireRoomId(c.req.param("roomId"));
+      let cursor = Number.isSafeInteger(after) && after > 0 ? after : 0;
+      const read = () => requireSfu().transcript(actors.get(c.req.raw)!, roomId, cursor);
+      const first = read(); // 发送响应头前先校验房间权限，旧客户端及会后补读仍返回 JSON。
+      if (c.req.header("accept") !== "text/event-stream") return c.json(first);
+      const response = streamSSE(c, async (stream) => {
+        const unregister = registerStreamClose(() => stream.abort());
+        const start = Date.now();
+        let checked = start;
+        let sent = 0;
+        let previous = "";
+        let state = first;
+        try {
+          while (!stream.aborted && !stream.closed && !c.req.raw.signal.aborted) {
+            const data = JSON.stringify(state);
+            if (data !== previous || Date.now() - sent >= 5_000) {
+              await stream.writeSSE({ data });
+              sent = Date.now();
+              previous = data;
+              cursor = Math.max(cursor, state.latest);
+            }
+            await stream.sleep(750);
+            if (stream.aborted || Date.now() - start >= 90_000) break;
+            // 每次读都检查参会资格及票据过期，定期复核工作区、管理权限和 IdP 撤销。
+            if (Date.now() - checked >= 10_000) {
+              await verifyActor(c);
+              checked = Date.now();
+            }
+            state = read();
+          }
+        } catch {
+          // 复核失败即关闭，不向客户端暴露内部错误。下次连接重新鉴权。
+        } finally {
+          unregister();
+        }
+      });
+      response.headers.set("Cache-Control", "private, no-store, no-transform");
+      response.headers.set("X-Accel-Buffering", "no");
+      return response;
     })
     .post(`${apiPath}/rooms/:roomId/transcription`, requireUser(), authenticate, (c) =>
       c.json(requireSfu().setTranscribing(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")), true)))
@@ -462,9 +503,8 @@ export function createMeetingSfuRoutes({
             }
             for (let attempt = 0; attempt < 2; attempt++) {
               const permit = await quota.prepareFrame(pcm.length).catch((error: unknown) => {
-                const legacy = error instanceof TranscriptionQuotaLookupError && error.allowLegacy;
-                warnQuotaFailure(lease.actor.workspace, error instanceof TranscriptionQuotaLookupError ? error.cause : error);
-                return legacy ? () => true : undefined;
+                warnQuotaFailure(lease.actor.workspace, error);
+                return undefined;
               });
               if (closed) return;
               if (!permit) break;

@@ -8,6 +8,7 @@ import { createEmployeeRuntime } from "./employee-runtime";
 import { createMastraEmployeeDriver } from "./employee-mastra-runner";
 import { createEmployeeTriggerRuntime, type EmployeeTriggerRuntime } from "./employee-trigger-runtime";
 import {
+  dispatchOfficeTask,
   notifyOfficeTask,
   notifyOfficeRequestResolved,
   reconcileOfficeWorkspace,
@@ -478,3 +479,122 @@ for (const boundary of ["resume", "report", "before-finish", "finish"] as const)
     }
   }, 60_000);
 }
+
+test("任务执行失败经 trigger-failed 信号与 reconcile 收敛为 failed，重试换新键成功完成", async () => {
+  const fixture = await setupFixture("ws_vo05_fail_retry");
+  const admin = await jwtSession(fixture, { sub: "owner-sub", ac: "admin" });
+  const employeeRuntime = createEmployeeRuntime({
+    surrealUrl: fixture.url,
+    namespace: fixture.namespace,
+    rootSession: async () => fixture.root,
+  });
+  const lifecycle = createEmployeeLifecycle({
+    resolveWorkspace: async () => ({ dbName: fixture.database }),
+    callerSession: async () => ({ query: admin.query.bind(admin) }),
+    rootSession: async () => fixture.root,
+    runtime: employeeRuntime,
+  });
+  const runtime = createEmployeeTriggerRuntime({
+    sessions: employeeRuntime,
+    driver: createMastraEmployeeDriver,
+    sleep: () => Promise.resolve(),
+  });
+  const failedSignals: Array<{ employeeId: string; triggerId?: string; error?: unknown }> = [];
+  runtime.onSignal((signal) => {
+    if (signal.kind === "trigger-failed") {
+      failedSignals.push({
+        employeeId: signal.employeeId,
+        triggerId: signal.triggerId,
+        error: signal.detail.error,
+      });
+    }
+  });
+  try {
+    registerProjectManagerHandlers(runtime);
+    runtime.start();
+    await admin.query(
+      `CREATE office_meta:office CONTENT {
+         goal: "测试失败收敛与重试", primary_contact: user:owner, state: "active", import_state: "skipped"
+       };`,
+    ).collect();
+    const provisioned = await lifecycle.provision({
+      slug: "acme",
+      callerToken: "fixture",
+      roleKey: "data-analyst",
+      requestKey: "fail-retry-analyst",
+    });
+    if (provisioned.kind !== "ok") throw new Error(provisioned.kind);
+    const analystId = provisioned.employee.id;
+    await admin.query(
+      `CREATE office_task:fail_case CONTENT {
+         goal: "检查不存在的表",
+         assignee: $employee,
+         brief: { analysis: { table: "ent_not_yet_created" } }
+       };`,
+      { employee: new StringRecordId(analystId) },
+    ).collect();
+
+    const first = await notifyOfficeTask(runtime, {
+      database: fixture.database,
+      assigneeId: analystId,
+      taskId: "office_task:fail_case",
+    });
+    expect(first.outcome).toBe("failed");
+    expect(failedSignals).toHaveLength(1);
+    expect(failedSignals[0]?.employeeId).toBe(analystId);
+
+    // trigger-failed 后对账：office_task 从 in_progress 收敛为 failed 并附错误原因。
+    await reconcileOfficeWorkspace({ runtime, root: fixture.root, database: fixture.database });
+    const [[afterFail]] = await fixture.root.query<[{ status: string; result?: { error?: string; failed_trigger?: string } }[]]>(
+      "SELECT status, result FROM office_task:fail_case;",
+    );
+    expect(afterFail.status).toBe("failed");
+    expect(afterFail.result?.error).toContain("ent_not_yet_created");
+    expect(afterFail.result?.failed_trigger).toBeTruthy();
+
+    // 重复 wake / 对账幂等。
+    await reconcileOfficeWorkspace({ runtime, root: fixture.root, database: fixture.database });
+    const [[stillFailed]] = await fixture.root.query<[{ status: string }[]]>(
+      "SELECT status FROM office_task:fail_case;",
+    );
+    expect(stillFailed.status).toBe("failed");
+
+    // 补建业务表后点重试（换新 requestKey）→ 新建 trigger 并完成任务。
+    await admin.query(
+      `DEFINE TABLE ent_not_yet_created SCHEMAFULL PERMISSIONS FULL;`,
+    ).collect();
+    const retried = await dispatchOfficeTask(
+      {
+        triggerRuntime: runtime,
+        resolveWorkspace: async () => ({ dbName: fixture.database }),
+        callerSession: async () => ({
+          query: admin.query.bind(admin),
+          close: async () => undefined,
+        }),
+      },
+      {
+        slug: "acme",
+        callerToken: "fixture",
+        taskId: "office_task:fail_case",
+        requestKey: "retry_1",
+      },
+    );
+    expect(retried).toMatchObject({ kind: "ok", outcome: "completed" });
+    const [[afterRetry]] = await fixture.root.query<[{ status: string; result?: { count?: number } }[]]>(
+      "SELECT status, result FROM office_task:fail_case;",
+    );
+    expect(afterRetry.status).toBe("done");
+    expect(afterRetry.result?.count).toBe(0);
+
+    const [triggers] = await fixture.root.query<[{ idempotency_key: string; status: string }[]]>(
+      "SELECT idempotency_key, status FROM employee_trigger WHERE payload_ref = 'office_task:fail_case' ORDER BY created_at ASC;",
+    );
+    expect(triggers).toEqual([
+      { idempotency_key: "office-task:office_task:fail_case", status: "failed" },
+      { idempotency_key: "office-task:office_task:fail_case:retry_1", status: "completed" },
+    ]);
+  } finally {
+    await runtime.stop();
+    await employeeRuntime.stop();
+  }
+}, 60_000);

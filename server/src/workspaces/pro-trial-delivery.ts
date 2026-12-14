@@ -101,7 +101,7 @@ export function createProTrialDelivery(deps: {
       if (!bucket || bucket.total !== planCycle.cycleAllowance) throw new Error("trial-allowance-readback-failed");
     });
     const snapshot = await stage("current-snapshot", async signal => {
-      const result = await trialStore(signal).currentSnapshot(input.workspaceId);
+      const result = await trialStore(signal).contentSnapshot(input.workspaceId);
       if (!result || result.productPlanRevisionId !== trial.productRevisionId) throw new Error("trial-snapshot-mismatch");
       return result;
     });
@@ -114,7 +114,7 @@ export function createProTrialDelivery(deps: {
         workspaceDb: input.dbName, workspaceActive: true, membership: "active", activeSubjects: [input.subject],
         nowSeconds, subjectExpiresAtSeconds: nowSeconds + 900, subjectIsContentReader: false,
         database: env.CONTENT_DATABASE, namespace: env.SURREAL_NS,
-        entitlement: { revision: snapshot.revision, digest: snapshot.digest, resolverVersion: snapshot.resolverVersion,
+        entitlement: { revision: snapshot.revision, generation: snapshot.generation, digest: snapshot.digest, resolverVersion: snapshot.resolverVersion,
           effectiveUntilSeconds: Math.floor(Date.parse(trial.endsAt) / 1000), collections,
           contentActions: snapshot.actions, aiActions: snapshot.aiActions },
       });

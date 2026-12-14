@@ -76,7 +76,7 @@ class FakeLedger implements Queryable {
 
 const entitledSystem: Queryable = {
   query: async (sql: string) => {
-    if (sql.includes("current_product_entitlement")) return [[{ ai_actions: ["research"] }]];
+    if (sql.includes("current_product_entitlement")) return [[{ snapshot: "snapshot", current: { actions: ["research"], status: "active" } }]];
     return [[]];
   },
 };
@@ -187,7 +187,7 @@ test("LCA07 resume：当前权益每次重读；有效预留复用，过期窗�
   let status = "reserved";
   let reserves = 0;
   const ledger: Queryable = { query: async sql => sql.includes("ORDER BY created_at DESC") ? [[{ id: "ai_reservation:old", actor: "user:m", status }]] : [[]] };
-  const svc = new AiAllowanceService({ workspaceSession: async () => ledger, systemSession: async () => ({ query: async () => [[{ ai_actions: entitled ? ["research"] : [] }]] }) });
+  const svc = new AiAllowanceService({ workspaceSession: async () => ledger, systemSession: async () => ({ query: async () => [[{ snapshot: "snapshot", current: { actions: entitled ? ["research"] : [], status: "active" } }]] }) });
   const keys: string[] = [];
   svc.reserve = async input => { reserves++; keys.push(input.idempotencyKey); status="reserved"; return { metered: false }; };
   const input = { db: "ws", actor: new StringRecordId("user:m"), runId: "run", actionKey: "research", idempotencyKey: "run:resume:decision" };

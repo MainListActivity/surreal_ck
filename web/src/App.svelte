@@ -22,10 +22,10 @@
   import { editorStore } from "./lib/editor-store.svelte";
   import { editorUi } from "./features/editor/lib/editor-ui.svelte";
   import { dashboardStore } from "./features/dashboard/lib/dashboard-store.svelte";
+  import { startIdleRefresh } from "./lib/idle-refresh";
   import { billingCatalog } from "./lib/i18n/billing";
 
   let { initialWorkspaces }: { initialWorkspaces?: InitialWorkspaces } = $props();
-  const REFRESH_INTERVAL_MS = 60_000;
 
   function initialRoute(): Route {
     if (typeof window === "undefined") return { kind: "home" };
@@ -193,13 +193,14 @@
       syncRoute();
       void ensureWorkspace();
     };
-    const refreshTimer = window.setInterval(() => {
-      void refreshSession();
-    }, REFRESH_INTERVAL_MS);
+    const stopRefresh = startIdleRefresh("session", async () => {
+      await refreshSession();
+      return "ok";
+    });
     window.addEventListener("popstate", handlePopState);
 
     return () => {
-      window.clearInterval(refreshTimer);
+      stopRefresh();
       window.removeEventListener("popstate", handlePopState);
     };
   });
@@ -239,11 +240,11 @@
   <main class="standalone">
     <PlaceholderScreen
       icon={ClipboardList}
-      title={route.kind === "form-success" ? "提交成功" : "公开表单待迁移"}
+      title={route.kind === "form-success" ? shellCopy.pages.submitted : shellCopy.pages.form}
       desc={route.kind === "form-success"
-        ? "表单已提交。公开表单发布功能正在迁移中。"
-        : "公开表单发布功能尚未迁移。如需录入数据，请登录后在工作簿内操作。"}
-      actionLabel="前往登录"
+        ? shellCopy.pages.sent
+        : shellCopy.pages.pending}
+      actionLabel={shellCopy.pages.login}
       onaction={() => navigateTo("/auth/login")}
     />
   </main>
@@ -292,10 +293,10 @@
 {:else if ready && isAuthenticated()}
   {#if route.kind === "ops"}
     <main class="ops-migration">
-      <h1>运营控制台已迁移</h1>
-      <p>配额与平台运营功能已移到独立运营控制台。</p>
-      <a href="/ops/">打开独立运营控制台</a>
-      <button type="button" onclick={() => navigateTo("/")}>返回首页</button>
+      <h1>{shellCopy.pages.ops}</h1>
+      <p>{shellCopy.pages.opsDesc}</p>
+      <a href="/ops/">{shellCopy.pages.openOps}</a>
+      <button type="button" onclick={() => navigateTo("/")}>{shellCopy.pages.back}</button>
     </main>
   {:else if route.kind === "delivery"}
     {@const r = route}
