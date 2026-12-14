@@ -5,10 +5,11 @@
 
 | 指标 | 免费档日上限 | 阈值 |
 | --- | --- | --- |
-| Workers 请求总数（`workersInvocationsAdaptive`） | 100,000 | 60% warn，85% critical |
-| KV 写次数 | 1,000 | 60% warn，85% critical |
+| Workers 请求总数（`workersInvocationsAdaptive`） | 100,000 | 60% warning，85% critical |
+| KV 写次数 | 1,000 | 60% warning，85% critical |
 
-去重：同一（指标, 级别, UTC 日期）一天只发一次；warn 后升级到 critical 会再发一条
+去重：同一（指标, 级别, UTC 日期）一天只发一次；warning 后升级到 critical 会再发一条。
+告警通道对齐 company/main schema：source=`surreal-ck-host`，severity 枚举 critical/warning，detail 只含白名单计数键；定位信息（前 5 名脚本、一小时增量）进 title 与主机 journal
 （不同级别不同 key）。告警正文含按脚本拆分的前 5 名（今日量 + 最近一小时增量），
 便于直接定位用量来源。GraphQL 查询失败时发一条自身故障告警（同样按天去重，不刷屏）；
 KV 查询失败只降级跳过，不阻塞 Workers 告警。
@@ -85,15 +86,15 @@ token 内容只写入上面的 env 文件，不进仓库、不进日志。
 
 ## 生产验证（告警演练）
 
-把阈值临时调到 1% 触发一次 warn，确认公司系统出现 incident 任务，然后改回：
+把阈值临时调到 1% 触发一次 warning，确认公司系统出现 incident 任务，然后改回：
 
 ```bash
 # 在 cf-usage-alert.env 里临时设置（当前用量必超 1%）
 CF_USAGE_WARN_PCT=1
 systemctl start sck-cf-usage-alert.service
-# 公司系统确认 ops_alert/incident 任务出现（source=cf-usage-alert, key=workers:warn:<日期>）
+# 公司系统确认 ops_alert/incident 任务出现（source=surreal-ck-host, key=cf-usage:workers:warning:<日期>）
 # 然后删掉该行恢复默认，并把当天演练凭据清掉以便下次真实告警不被去重挡住：
-rm -f /var/lib/surreal-ck-cf-usage-alert/workers-warn-$(date -u +%F).receipt
+rm -f /var/lib/surreal-ck-cf-usage-alert/workers-warning-$(date -u +%F).receipt
 ```
 
 ## 行为边界
