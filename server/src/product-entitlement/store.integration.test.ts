@@ -4,8 +4,9 @@ import { NotFoundError, StringRecordId, Surreal } from "surrealdb";
 import type { GrantContentCollection, SessionUser } from "@surreal-ck/shared";
 import { isAtomicConflict } from "../db/atomic-conflict-retry";
 import { ensureSystemSchema } from "../db/system-schema";
-import { closeRootConnection, getRootConnection, getRootDatabaseSession, initRootConnection } from "../db/root-connection";
+import { closeRootConnection, getRootSessionPrototype, getRootDatabaseSession, initRootConnection } from "../db/root-connection";
 import { createContentReaderExchangeHandler } from "../content/reader-handler";
+import { ensurePlatformContentSchema } from "../content/schema";
 import { env, overrideEnv } from "../env";
 import { ProductEntitlementService } from "./service";
 import { SurrealProductEntitlementStore } from "./store";
@@ -63,6 +64,8 @@ beforeAll(async () => {
   }
   const root = await session();
   await ensureSystemSchema(root, { namespace: "main" });
+  await ensurePlatformContentSchema(root, { namespace: "main" });
+  await root.use({ database: "_system" });
   await root.query(`
     CREATE platform_operator:ops SET subject = "ops", kind = "human", status = "active";
     CREATE platform_operator_capability:ops_read SET operator = platform_operator:ops, capability = "quota.read", status = "active", granted_by_subject = "ops";
@@ -87,6 +90,24 @@ afterAll(async () => {
 });
 
 describe("product entitlement surreal store", () => {
+  localTest("订阅重算仅在权益指针变动时写审计", async () => {
+    const db = await session();
+    await db.query(`CREATE workspace:lifecycle_audit SET db_name = "ws_lifecycle_audit",
+      owner_subject = "lawyer", slug = "lifecycle-audit", name = "审计夹具", status = "active";`).collect();
+    const store = new SurrealProductEntitlementStore(async () => db, "main");
+    const service = new ProductEntitlementService(store);
+    const workspaceId = "workspace:lifecycle_audit";
+    const ctx = { correlationId: "fixture-lifecycle", reason: "夹具订阅终止" };
+    expect((await service.refreshSubscriptionDriven(workspaceId, ctx)).changed).toBe(true);
+    expect((await service.refreshSubscriptionDriven(workspaceId, ctx)).changed).toBe(false);
+    const current = await store.currentSnapshot(workspaceId);
+    expect(current?.correlationId).toBe("lifecycle:fixture-lifecycle");
+    const [audit] = await db.query(`SELECT action, reason, <string>entitlement AS snapshot
+      FROM product_entitlement_audit WHERE workspace = workspace:lifecycle_audit
+        AND string::starts_with(idempotency_key, "lifecycle:fixture-lifecycle:");`).collect();
+    expect(audit).toEqual([{ action: "repair", reason: ctx.reason, snapshot: current?.id }]);
+  });
+
   localTest("权益指针在事务冲突和会话失效后完整重试", async () => {
     const workspaceId = "workspace:session_fixture";
     const snapshotId = "workspace_product_entitlement:session_fixture";
@@ -113,7 +134,7 @@ describe("product entitlement surreal store", () => {
     });
     try {
       await initRootConnection();
-      const root = getRootConnection();
+      const root = getRootSessionPrototype();
       const fork = root.forkSession.bind(root);
       let missingSession = false;
       const forkClosedOnQuery = async () => {
@@ -283,6 +304,8 @@ describe("product entitlement surreal store", () => {
 
     const first = await assign(full.productPlanRevisionId, "assign-rb-001");
     expect(first.content.actions).toEqual(["browse", "read", "search"]);
+    const firstGeneration = (await store.contentSnapshot("workspace:rollback"))?.generation;
+    expect(firstGeneration).toEqual(expect.any(String));
     const lowered = await assign(meta.productPlanRevisionId, "assign-rb-002");
     expect(lowered.revision).toBeGreaterThan(first.revision);
     expect(lowered.content.actions).toEqual(["browse"]);
@@ -290,6 +313,9 @@ describe("product entitlement surreal store", () => {
     const restored = await assign(full.productPlanRevisionId, "assign-rb-003");
     expect(restored.revision).toBe(first.revision);
     expect(restored.content.actions).toEqual(["browse", "read", "search"]);
+    const restoredSnapshot = await store.contentSnapshot("workspace:rollback");
+    expect(restoredSnapshot).toMatchObject({ revision: first.revision, generation: expect.any(String) });
+    expect(restoredSnapshot?.generation).not.toBe(firstGeneration);
     const pointer = await db.query(`SELECT VALUE current_product_entitlement.revision FROM ONLY workspace:rollback;`).collect();
     expect(pointer[0]).toBe(first.revision);
     const view = await service.getForOperator(operator, "rollback");
@@ -330,7 +356,9 @@ describe("product entitlement surreal store", () => {
       subject: "lawyer", raw: { db: "ws_rollback", ac: "participant", exp: nowSeconds + 5000 }, rawToken: "workspace-token",
     };
     const exchanged = await exchange(caller, { contentPublicId: "fixture-article" });
-    expect(exchanged).toMatchObject({ entitlementRevision: String(first.revision), accessToken: "content-token" });
+    expect(exchanged).toMatchObject({ accessToken: "content-token" });
+    expect((exchanged as { entitlementRevision?: string }).entitlementRevision)
+      .toMatch(new RegExp(`^${String(first.revision)}:[A-Za-z0-9-]+$`));
     expect(projectionWrites[0]).toMatchObject({ revisionNumber: first.revision, gateActions: ["browse", "read", "search"] });
     const count = await db.query(`SELECT count() FROM workspace_product_entitlement WHERE workspace = workspace:rollback GROUP ALL;`).collect();
     expect((count[0] as Array<{ count: number }>)[0]?.count).toBe(2);
@@ -375,6 +403,11 @@ describe("product entitlement surreal store", () => {
     now = new Date("2026-10-15T00:00:00.000Z");
     const reverted = await service.getForCustomer("lawyer", "grantcycle");
     expect(reverted.revision).toBe(1);
+    const readAudits = await db.query(`
+      SELECT entitlement.revision AS revision FROM product_entitlement_audit
+      WHERE workspace = workspace:grantcycle AND action = "content_revoke" AND reason = "read";
+    `).collect();
+    expect(readAudits).toEqual([[{ revision: 1 }]]);
 
     // 再次赠送：真实 (workspace,revision) 唯一索引下，新序位必须从 2+1 继续；
     // 若按指针（1）+1 计算会在 rev 2 上反复冲突，视图/撤销/修复全部 409 死锁。

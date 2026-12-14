@@ -25,9 +25,15 @@ const rows = (value: unknown): Row[] => Array.isArray(value) && Array.isArray(va
 export function createContentSearchExchangeHandler(deps: {
   /** LCA14 灰度开关检查；默认真实实现（_system 每请求新读，无缓存）。 */
   rolloutGates?: RolloutGateChecker;
+  rootSession?: (database: string, namespace: string) => Promise<{ query(sql: string, params?: Record<string, unknown>): PromiseLike<unknown> }>;
+  contentSession?: typeof getContentProjectionSession;
+  entitlementStore?: Pick<SurrealProductEntitlementStore, "contentSnapshot">;
+  idp?: ReturnType<typeof createIdpContentReaderScopeAdapter>;
 } = {}) {
-  const entitlementStore = new SurrealProductEntitlementStore();
-  const idp = createIdpContentReaderScopeAdapter();
+  const rootSession = deps.rootSession ?? getRootDatabaseSession;
+  const contentSession = deps.contentSession ?? getContentProjectionSession;
+  const entitlementStore = deps.entitlementStore ?? new SurrealProductEntitlementStore();
+  const idp = deps.idp ?? createIdpContentReaderScopeAdapter();
   const rolloutGates = deps.rolloutGates ?? createRolloutGateChecker();
   return async (caller: SessionUser, body: unknown): Promise<ContentSearchExchangeSuccess | ContentReaderFailure> => {
     if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length !== 0) {
@@ -39,8 +45,8 @@ export function createContentSearchExchangeHandler(deps: {
 
     try {
       const [system, content] = await Promise.all([
-        getRootDatabaseSession("_system", env.SURREAL_NS),
-        getContentProjectionSession(),
+        rootSession("_system", env.SURREAL_NS),
+        contentSession(),
       ]);
       const index = rows(await system.query(
         "SELECT subject, disabled_at, workspace FROM user_workspace_index WHERE db_name = $db FETCH workspace;",
@@ -50,7 +56,7 @@ export function createContentSearchExchangeHandler(deps: {
       if (!member || member.disabled_at != null) return { ok: false, error: member ? "member_removed" : "not_member" };
       const workspace = member.workspace as { id?: unknown; status?: unknown } | undefined;
       if (!workspace?.id || workspace.status !== "active") return { ok: false, error: "workspace_inactive" };
-      const workspaceSession = await getRootDatabaseSession(workspaceDb, env.SURREAL_NS);
+      const workspaceSession = await rootSession(workspaceDb, env.SURREAL_NS);
       const human = rows(await workspaceSession.query(
         `SELECT id, disabled_at FROM user WHERE kind = "human"
           AND (subject = $subject OR (subject = NONE AND email = $email));`,
@@ -63,10 +69,11 @@ export function createContentSearchExchangeHandler(deps: {
         return { ok: false, error: "feature_suspended" };
       }
 
-      const snapshot = await entitlementStore.currentSnapshot(String(workspace.id));
+      const snapshot = await entitlementStore.contentSnapshot(String(workspace.id));
       if (!snapshot || !snapshot.digest.startsWith("sha256:")) return { ok: false, error: "entitlement_absent" };
       const entitlement: ContentReaderEntitlement = {
         revision: snapshot.revision,
+        generation: snapshot.generation,
         digest: snapshot.digest,
         resolverVersion: snapshot.resolverVersion,
         effectiveUntilSeconds: snapshot.effectiveUntil === null ? null : Math.floor(Date.parse(snapshot.effectiveUntil) / 1000),

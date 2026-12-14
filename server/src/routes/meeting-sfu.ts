@@ -14,7 +14,7 @@ import { z } from "zod";
 import { env, type ServerEnv } from "../env";
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
-import { TranscriptionQuotaLookupError, type HostedTranscriptionQuota } from "../meeting/hosted-transcription-quota";
+import type { HostedTranscriptionQuota } from "../meeting/hosted-transcription-quota";
 import { UNNAMED_PARTICIPANT } from "../meeting/minutes";
 import { bridgeReadonlyGate } from "../meeting/bridge-gate";
 import { isSfuRoomId, PrivateMeetingSfu, type SfuActor, type SignalLease, type TranscriptStreamLease } from "../meeting/sfu";
@@ -503,9 +503,8 @@ export function createMeetingSfuRoutes({
             }
             for (let attempt = 0; attempt < 2; attempt++) {
               const permit = await quota.prepareFrame(pcm.length).catch((error: unknown) => {
-                const legacy = error instanceof TranscriptionQuotaLookupError && error.allowLegacy;
-                warnQuotaFailure(lease.actor.workspace, error instanceof TranscriptionQuotaLookupError ? error.cause : error);
-                return legacy ? () => true : undefined;
+                warnQuotaFailure(lease.actor.workspace, error);
+                return undefined;
               });
               if (closed) return;
               if (!permit) break;

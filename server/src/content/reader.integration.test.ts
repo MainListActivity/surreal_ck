@@ -2,8 +2,14 @@ import { test, expect } from "bun:test";
 import { Surreal } from "surrealdb";
 import { SignJWT, generateKeyPair, exportJWK } from "jose";
 import { loadPlatformContentScripts } from "@surreal-ck/shared/platform-content-schema";
+import { CONTENT_SEARCH_QUERY } from "@surreal-ck/shared";
 import { defineReaderFixture } from "../../test/define-reader-fixture";
 import { homedir } from "node:os";
+import { ensureSystemSchema } from "../db/system-schema";
+import { SurrealProductEntitlementStore } from "../product-entitlement/store";
+import { writeContentReaderProjection } from "./reader-projection";
+import { createContentSearchExchangeHandler } from "./search-exchange";
+import { createContentReaderExchangeHandler } from "./reader-handler";
 
 test("content reader development DB permissions", async () => {
   const port = 19000 + Math.floor(Math.random() * 10000);
@@ -56,6 +62,137 @@ test("content reader development DB permissions", async () => {
     const rows = await reader.query("SELECT title, body_text FROM content_version;");
     expect(rows).toEqual([[expect.objectContaining({ title: 'synthetic' })]]);
     expect(JSON.stringify(rows)).not.toContain('synthetic body');
+
+    const system = new Surreal();
+    const sync = new Surreal();
+    try {
+      await system.connect(url);
+      await system.signin({ username: "test", password });
+      await system.use({ namespace: "test" });
+      await ensureSystemSchema(system, { namespace: "test" });
+      await system.query(`
+        CREATE workspace:entitlement SET db_name = "ws_test", owner_subject = "human",
+          slug = "entitlement", name = "Entitlement fixture", status = "active";
+        CREATE workspace_product_entitlement:old SET workspace = workspace:entitlement, revision = 1,
+          digest = "sha256:fixture", resolver_version = "test", summary = "Authorized",
+          base_source_kind = "none", content_collections = [{ collection_key: "core", display_name: "Core" }],
+          content_actions = ["browse"], content_sources = [], ai_actions = [], features = [], correlation_id = "fixture";
+        CREATE workspace_product_entitlement:next SET workspace = workspace:entitlement, revision = 2,
+          digest = "sha256:replacement", resolver_version = "test", summary = "Not authorized",
+          base_source_kind = "none", content_collections = [], content_actions = [],
+          content_sources = [], ai_actions = [], features = [], correlation_id = "read";
+        UPDATE workspace:entitlement SET current_product_entitlement = workspace_product_entitlement:old;
+      `);
+      const store = new SurrealProductEntitlementStore(async () => system, "test", false, undefined, "content");
+      expect((await store.currentSnapshot("workspace:entitlement"))?.revision).toBe(1);
+      const initial = await store.contentSnapshot("workspace:entitlement");
+      expect(initial?.revision).toBe(1);
+      expect(typeof initial?.generation).toBe("string");
+      expect(await reader.query("SELECT title FROM content_version:v;")).toEqual([[{ title: "synthetic" }]]);
+
+      const tx = await system.beginTransaction();
+      const transactionStore = new SurrealProductEntitlementStore(
+        async () => ({ async query(sql, vars) { return await tx.query(sql, vars).collect(); } }),
+        "test", true, undefined, "content",
+      );
+      try {
+        await transactionStore.pointWorkspace("workspace:entitlement", "workspace_product_entitlement:next");
+      } finally { await tx.cancel(); }
+      expect((await store.contentSnapshot("workspace:entitlement"))?.generation).toBe(initial?.generation);
+      expect(await reader.query("SELECT title FROM content_version:v;")).toEqual([[{ title: "synthetic" }]]);
+
+      await store.pointWorkspace("workspace:entitlement", "workspace_product_entitlement:next");
+      expect((await store.currentSnapshot("workspace:entitlement"))?.revision).toBe(2);
+      expect(await reader.query("SELECT title FROM content_version:v;")).toEqual([[]]);
+      const pass = crypto.randomUUID();
+      await root.query(`
+        CREATE content_projection_identity:server SET active = true;
+        CREATE content_projection_credential:server SET secret_hash = crypto::argon2::generate($pass);
+      `, { pass });
+      await sync.connect(url, { namespace: "test", database: "content" });
+      await sync.signin({ namespace: "test", database: "content", access: "content_projection_sync", variables: { pass } });
+      const now = Math.floor(Date.now() / 1000);
+      await expect(writeContentReaderProjection(sync, {
+        workspaceId: "ws_test", revision: `1:${initial!.generation}`, revisionNumber: 1, digest: "sha256:fixture",
+        generation: initial!.generation, resolverVersion: "test", collections: ["core"],
+        contentActions: ["browse"], aiActions: [], allowedSubjects: ["human"],
+        confirmedUntilSeconds: now + 60, versionId: "content_version:v", itemId: "content_item:i",
+        licenseId: "source_license_revision:l", gateActions: ["browse"], gateAiActions: [], sourceStatus: "active",
+        publicationStatus: "published", licenseFromSeconds: now - 60, licenseUntilSeconds: null, licenseActions: ["browse"],
+      })).rejects.toThrow("content-entitlement-changed");
+      const rootSession = async (database: string) => ({
+          async query() {
+            return database === "_system"
+              ? [[{ subject: "human", workspace: { id: "workspace:entitlement", status: "active" } }]]
+              : [[{ id: "user:human" }]];
+          },
+      });
+      const idp = { async exchangeContentReaderScope(): Promise<never> { throw new Error("unexpected IdP exchange"); } };
+      const exchange = createContentSearchExchangeHandler({
+        rootSession,
+        contentSession: async () => sync,
+        entitlementStore: store,
+        rolloutGates: async () => "enabled",
+        idp,
+      });
+      const exchangeReader = createContentReaderExchangeHandler({
+        getSystemDb: () => rootSession("_system"),
+        getWorkspaceDb: rootSession,
+        getContentDb: async () => sync,
+        entitlementStore: store,
+        rolloutGates: async () => "enabled",
+        idpContentReader: idp,
+      });
+      expect(await exchange({ subject: "human", raw: { db: "ws_test", exp: now + 60 }, rawToken: "fixture" }, {}))
+        .toEqual({ ok: false, error: "action_denied" });
+      expect(await system.query('SELECT reason, entitlement.revision AS revision FROM product_entitlement_audit WHERE action = "content_revoke";'))
+        .toEqual([[{ reason: "read", revision: 2 }]]);
+      const makeLegacyProjection = () => root.query(`
+        UPDATE content_authorization_projection:p SET status = "active", confirmed_at = time::now() - 10m,
+          confirmed_until = time::now() - 1s, content_actions = ["search", "read"];
+        UPDATE content_read_gate:g SET status = "active", actions = ["search", "read"];
+      `);
+      await root.query(`
+        DELETE content_entitlement_authority:["ws_test"];
+        UPDATE content_item:i SET current_version = content_version:v;
+        CREATE content_publication_projection:p SET item = content_item:i, version = content_version:v,
+          searchable_text = "synthetic", indexed_at = time::now(), publication_revision = 1;
+      `);
+      await makeLegacyProjection();
+      const searchCaller = { subject: "human", raw: { db: "ws_test", exp: now + 60 }, rawToken: "fixture" };
+      const filters = { keyword: "", kind: "all", from: "", until: "", jurisdiction: "", effective: "" };
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect(await exchange(searchCaller, {})).toEqual({ ok: false, error: "action_denied" });
+      }
+      expect(await reader.query("SELECT body_text FROM content_version:v;")).toEqual([[]]);
+      expect(await reader.query(CONTENT_SEARCH_QUERY, filters)).toEqual([[]]);
+      expect(await system.query('SELECT reason, entitlement.revision AS revision FROM product_entitlement_audit WHERE reason = "reconcile";'))
+        .toEqual([[{ reason: "reconcile", revision: 2 }]]);
+
+      await system.query(`
+        CREATE workspace_product_entitlement:rescope SET workspace = workspace:entitlement, revision = 3,
+          digest = "sha256:rescope", resolver_version = "test", summary = "Different scope",
+          base_source_kind = "none", content_collections = [{ collection_key: "other", display_name: "Other" }],
+          content_actions = ["search", "read"], content_sources = [], ai_actions = [], features = [], correlation_id = "read";
+        UPDATE workspace:entitlement SET current_product_entitlement = workspace_product_entitlement:rescope;
+      `);
+      await makeLegacyProjection();
+      expect(await exchangeReader(searchCaller, { contentPublicId: "v" })).toEqual({ ok: false, error: "collection_denied" });
+      expect(await root.query("SELECT status FROM content_authorization_projection:p;")).toEqual([[{ status: "closed" }]]);
+      await makeLegacyProjection();
+      expect(await exchange(searchCaller, {})).toEqual({ status: "empty" });
+      expect(await reader.query("SELECT body_text FROM content_version:v;")).toEqual([[]]);
+      expect(await reader.query(CONTENT_SEARCH_QUERY, filters)).toEqual([[]]);
+    } finally { await sync.close(); await system.close(); }
+    expect(await reader.query("SELECT title FROM content_version:v;")).toEqual([[]]);
+    expect(await root.query("SELECT status FROM content_authorization_projection:p;")).toEqual([[{ status: "closed" }]]);
+    expect(await root.query("SELECT status FROM content_read_gate:g;")).toEqual([[{ status: "closed" }]]);
+    expect(await root.query("SELECT status FROM content_authorization_projection:p2;")).toEqual([[{ status: "active" }]]);
+    expect(await root.query("SELECT status FROM content_read_gate:g2;")).toEqual([[{ status: "active" }]]);
+    await root.query(`
+      UPDATE content_authorization_projection:p SET status = "active", confirmed_at = time::now(), confirmed_until = time::now() + 1m;
+      UPDATE content_read_gate:g SET status = "active";
+    `);
 
     // 客户内容读者不能读 staging / 审计；无权限写即使静默无行，也不能改变真实数据。
     expect(await reader.query("SELECT public_id FROM ingestion_batch;")).toEqual([[]]);
