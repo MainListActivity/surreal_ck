@@ -13,7 +13,7 @@ type Credit = { id: RecordId; samples: number; cap: number };
 const grantSize = 5 * STREAM_SAMPLE_RATE;
 const samplesPerHour = 3600 * STREAM_SAMPLE_RATE;
 type QuotaSession = Pick<SurrealSession, "query">;
-type Quota = null | { kind: "disabled" } | { kind: "metered"; id: RecordId; cap: number; validUntil: number };
+type Quota = { kind: "legacy" | "disabled" } | { kind: "metered"; id: RecordId; cap: number; validUntil: number };
 type QuotaSessionFactory = () => Promise<QuotaSession>;
 const quotaSystem = () => getRootDatabaseSession("_system");
 const nowDate = () => new Date();
@@ -32,14 +32,8 @@ export function invalidateHostedTranscriptionQuotas(): void {
   revision = Symbol();
 }
 
-export class TranscriptionQuotaLookupError extends Error {
-  constructor(readonly allowLegacy: boolean, cause: unknown) {
-    super("转录额度查询失败", { cause });
-  }
-}
-
 function quotaFromSource(workspace: string, now: Date, source: QuotaSource | undefined, previouslyHosted: boolean): Quota {
-  if (!source) return previouslyHosted ? { kind: "disabled" } : null;
+  if (!source) return { kind: previouslyHosted ? "disabled" : "legacy" };
   if (!source.start || !source.end) return { kind: "disabled" };
   const window = hostedMonthlyWindow(source.start.toString(), source.end.toString(), now, source.grace_until?.toDate());
   if (!window) return { kind: "disabled" };
@@ -58,7 +52,7 @@ async function currentQuotas(db: QuotaSession, workspaces: readonly string[], no
   const [, , , snapshot] = await db.query<[undefined, undefined, undefined, {
     targets: { id: RecordId; db_name: string }[]; sources: (QuotaSource & { workspace: RecordId })[]; history: RecordId[];
   }]>(`
-    LET $targets = SELECT id, db_name FROM workspace WHERE db_name INSIDE $workspaces;
+    LET $targets = SELECT id, db_name FROM workspace WHERE db_name INSIDE $workspaces AND status = "active";
     LET $sources = SELECT workspace, subscription, seat_quantity, subscription.current_period_start AS start,
       subscription.current_period_end AS end, effective_until,
       IF subscription.status = "past_due" { effective_until } ELSE { NONE } AS grace_until,
@@ -72,7 +66,7 @@ async function currentQuotas(db: QuotaSession, workspaces: readonly string[], no
     LET $inactive = array::difference($targets.id, $sources.workspace);
     RETURN { targets: $targets, sources: $sources, history: IF $inactive.len() = 0 { [] } ELSE {
       SELECT VALUE workspace FROM quota_subscription_item WHERE workspace INSIDE $inactive
-        AND product_plan_revision.plan.plan_key INSIDE ["hosted_team", "hosted_business"] GROUP BY workspace
+        AND fn::is_hosted_workspace_item(id) GROUP BY workspace
     } };
   `, { workspaces, now: new DateTime(now.toISOString()) }).collect();
   const sources = new Map(snapshot.sources.map(source => [String(source.workspace), source]));
@@ -129,7 +123,9 @@ class TranscriptionFrameChecks {
     const observedRevision = revision;
     const deadline = this.ticks() + maximumAgeMs;
     const quotas = await currentQuotas(db, workspaces, this.now());
-    return (workspace: string): FrameCheck => ({ db, quota: quotas.get(workspace) ?? null, revision: observedRevision, deadline });
+    return (workspace: string): FrameCheck => ({
+      db, quota: quotas.get(workspace) ?? { kind: "disabled" }, revision: observedRevision, deadline,
+    });
   }
 
   private schedule() {
@@ -174,8 +170,8 @@ export function createHostedTranscriptionQuotaFactory({
 
 export async function readHostedTranscriptionUsage(db: QuotaSession, workspace: string, now: Date) {
   const quota = (await currentQuotas(db, [workspace], now)).get(workspace);
-  if (!quota) return null;
-  if (quota.kind === "disabled") return { usedHours: 0, totalHours: 0, exhausted: true };
+  if (quota?.kind === "legacy") return null;
+  if (quota?.kind !== "metered") return { usedHours: 0, totalHours: 0, exhausted: true };
   const [samples] = await db.query<[number | undefined]>(
     "SELECT VALUE samples FROM ONLY $id;", { id: quota.id },
   ).collect();
@@ -216,13 +212,13 @@ export class HostedTranscriptionQuota {
     for (let attempt = 0; attempt < maximumChecksPerFrame && !this.closed; attempt++) {
       const { db, quota, check } = await this.read(samples);
       const current = () => !this.closed && (!check || this.checks!.isCurrent(check));
-      this.hostedHistory ||= quota !== null;
+      this.hostedHistory ||= quota.kind !== "legacy";
       if (!current()) continue;
       if (this.credit && (quota?.kind !== "metered" || String(this.credit.id) !== String(quota.id)
         || this.credit.cap !== quota.cap || this.credit.samples < samples)) await this.release();
       if (!current()) continue;
-      if (!quota) return this.hostedHistory ? undefined : current;
-      if (quota.kind === "disabled") return;
+      if (quota.kind === "legacy") return this.hostedHistory ? undefined : current;
+      if (quota.kind !== "metered") return;
       if (!this.credit) await this.reserve(db, quota, samples);
       if (this.closed) break;
       if (!current()) continue;
@@ -240,33 +236,13 @@ export class HostedTranscriptionQuota {
   }
 
   private async read(samples: number): Promise<{ db: QuotaSession; quota: Quota; check?: FrameCheck }> {
-    try {
-      if (this.checks) {
-        const check = await this.checks.read(this.workspace, samples);
-        return { db: check.db, quota: check.quota, check };
-      }
-      const db = await this.system();
-      const quota = (await currentQuotas(db, [this.workspace], this.now())).get(this.workspace) ?? null;
-      return { db, quota };
-    } catch (cause) {
-      let allowLegacy = false;
-      if (!this.hostedHistory) {
-        try {
-          const [, history] = await (await this.system()).query<[undefined, boolean | undefined]>(`
-            LET $target = SELECT VALUE id FROM ONLY workspace WHERE db_name = $workspace LIMIT 1;
-            RETURN IF $target != NONE {
-              (SELECT VALUE id FROM ONLY quota_subscription_item WHERE workspace = $target
-                AND product_plan_revision.plan.plan_key INSIDE ["hosted_team", "hosted_business"] LIMIT 1) != NONE
-            } ELSE { NONE };
-          `, { workspace: this.workspace }).collect();
-          this.hostedHistory = history === true;
-          allowLegacy = history === false;
-        } catch {
-          // 未确认历史，不走旧路径。
-        }
-      }
-      throw new TranscriptionQuotaLookupError(allowLegacy, cause);
+    if (this.checks) {
+      const check = await this.checks.read(this.workspace, samples);
+      return { db: check.db, quota: check.quota, check };
     }
+    const db = await this.system();
+    const quota = (await currentQuotas(db, [this.workspace], this.now())).get(this.workspace) ?? { kind: "disabled" };
+    return { db, quota };
   }
 
   private async reserve(db: QuotaSession, { id, cap }: Extract<Quota, { kind: "metered" }>, samples: number) {
