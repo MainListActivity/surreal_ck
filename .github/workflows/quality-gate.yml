@@ -582,6 +582,10 @@ jobs:
           DENY_GUESTS_COLDSTART=1 ../scripts/ci/tikv-drain-fixture.sh -- env \
             RUN_LOCAL_SURREALDB_DENY_GUESTS_COLDSTART_TESTS=1 \
             bun test ./src/startup-deny-guests.integration.test.ts --preload ./test/setup-env.ts --timeout 300000
+          # 启动期 db 退避等待门禁：先起 origin 后起 db 自愈 + 不兼容硬失败。
+          # fork 单进程 rocksdb 后端（生产认证后端），不经 tikv 夹具。
+          env RUN_LOCAL_STARTUP_DB_WAIT_TESTS=1 FORK_BINARY=/tmp/surreal-fork-tikv \
+            bun test ./src/startup-db-wait.integration.test.ts --preload ./test/setup-env.ts --timeout 300000
 
           node --test ../scripts/qa/wss-expiry.test.mjs
           WSS_EXPIRY_TLS=1 ../scripts/ci/tikv-drain-fixture.sh -- node ../scripts/ci/wss-expiry-fixture.mjs
