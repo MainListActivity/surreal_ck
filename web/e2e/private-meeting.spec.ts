@@ -246,7 +246,7 @@ test("服务端持续静默 30 秒，15 秒内按定稿游标重连，恢复后�
   await expect(page.getByText(/已连接|connected/iu)).toBeVisible();
   await page.clock.runFor(1_000);
   await expect(page.getByText("line-1")).toBeVisible();
-  const marks = () => page.evaluate(() => (window as Window & { transcriptTimeline: string[] }).transcriptTimeline);
+  const marks = () => page.evaluate(() => (window as Window & { transcriptTimeline?: string[] }).transcriptTimeline ?? []);
   await page.clock.runFor(15_000);
   expect(await marks()).toEqual(["subscribe-0-0", "abort-12000", "subscribe-13000-1"]);
   await page.clock.runFor(14_999);
