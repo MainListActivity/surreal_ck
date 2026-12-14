@@ -469,6 +469,53 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     expect(await fakeIdp.findUserByEmail(email)).toMatchObject({ status: "disabled" });
   });
 
+  localTest("409 后身份核对遇 503、429 持久退避，恢复后确认已禁用并清理", async () => {
+    const { email, token, user } = await interruptedWithIdpUser("cancel-disabled-retry");
+    fakeIdp.setUserStatus(email, "disabled");
+    const verificationStatuses = [503, 429];
+    const client = new HttpIdpAdminClient({
+      baseUrl: "https://auth.example", provisionToken: "fixture", tenantSlug: "ck",
+    }, async (url, init) => {
+      const path = new URL(url).pathname;
+      if (path === "/admin/tenants") return Response.json({ tenants: [{ id: "t-1", slug: "ck" }] });
+      if (path === "/admin/tenants/t-1/users/cancel-provision" && init?.method === "POST") {
+        const { cancellation_token: proof } = JSON.parse(String(init.body));
+        try {
+          await fakeIdp.cancelProvision(proof);
+          return new Response(null, { status: 204 });
+        } catch (error) {
+          if (!(error instanceof IdpAdminError) || error.status !== 409) throw error;
+          return Response.json({ error: "invalid_state" }, { status: 409 });
+        }
+      }
+      if (path === "/admin/tenants/t-1/users" && init?.method === undefined) {
+        const status = verificationStatuses.shift();
+        if (status) return Response.json({}, { status });
+        return Response.json({ users: [await fakeIdp.findUserByEmail(email)] });
+      }
+      throw new Error(`Unexpected IdP request: ${path}`);
+    });
+    const deps = {
+      systemDb: queryClient(),
+      dropDatabase: async () => { throw new Error("no workspace to remove"); },
+      cancelIdpProvision: client.cancelProvision.bind(client),
+      now: () => new Date(Date.now() + clockOffset),
+    };
+    const svc = kit();
+    for (const [minute, attempts, status] of [[0, 1, "processing"], [1, 1, "processing"], [3, 2, "processing"], [6, 2, "processing"], [8, 3, "failed"]] as const) {
+      clockOffset = minute * 60_000;
+      await runFailedTestKitInvitationReaper(deps);
+      expect(cancellationAttempts.get(token)).toBe(attempts);
+      expect(await svc.status(AGENT, { email })).toMatchObject({
+        status, ...(status === "failed" ? { cleanupStatus: "idp_disabled" } : {}),
+      });
+      expect(cancellationAttempts.get(token)).toBe(attempts);
+    }
+    expect(await svc.purge(AGENT, { subject: user.id, confirm: `purge ${user.id}` })).toMatchObject({ alreadyPurged: true, idpDisabled: true });
+    expect((await svc.list(AGENT)).inFlight.map((row) => row.email)).not.toContain(email);
+    expect(await fakeIdp.findUserByEmail(email)).toMatchObject({ status: "disabled" });
+  });
+
   localTest("旧 managed 邀请保留产物；仅经归属核验隔离后可用同一键重投", async () => {
     const approveSql = await readFile(new URL("../../../docs/runbooks/approve-legacy-test-kit-repair.surql", import.meta.url), "utf8");
     const reaper = () => runFailedTestKitInvitationReaper({

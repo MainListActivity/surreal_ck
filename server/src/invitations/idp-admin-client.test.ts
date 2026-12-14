@@ -109,6 +109,21 @@ describe("G2 HttpIdpAdminClient (provision token)", () => {
     expect(log.some((entry) => entry.method === "PATCH")).toBe(false);
   });
 
+  test("409 后核对用户时，响应体读取超时不被归为永久冲突", async () => {
+    const { impl } = fakeFetch(baseHandlers({
+      "POST /admin/tenants/t-1/users/cancel-provision": () => ({ status: 409, body: { error: "invalid_state" } }),
+    }));
+    const timeout = new DOMException("fixture", "TimeoutError");
+    const client = new HttpIdpAdminClient(CONFIG, async (url, init) => {
+      if (new URL(url).pathname === "/admin/tenants/t-1/users") {
+        return new Response(new ReadableStream({ start(controller) { controller.error(timeout); } }));
+      }
+      return impl(url, init);
+    });
+    await expect(client.cancelProvision(crypto.randomUUID(), { id: "u-1", email: "lawyer@example.com" }))
+      .rejects.toBe(timeout);
+  });
+
   test("409 → 列表按邮箱幂等复用，不重发激活链接", async () => {
     const { impl, log } = fakeFetch(baseHandlers({
       "POST /admin/tenants/t-1/users": () => ({ status: 409, body: { error: "conflict" } }),

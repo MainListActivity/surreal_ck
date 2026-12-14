@@ -40,6 +40,16 @@ const IDP_ADMIN_TIMEOUT_MS = 30_000;
 
 const normalizeEmail = (email: string) => email.trim().toLowerCase();
 
+async function readJsonOrNull(res: Response, signal?: AbortSignal): Promise<unknown> {
+  try {
+    return await res.json();
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error instanceof SyntaxError) return null;
+    throw error;
+  }
+}
+
 function asUser(value: unknown): IdpUser | null {
   if (!value || typeof value !== "object") return null;
   const row = value as Record<string, unknown>;
@@ -108,8 +118,8 @@ export class HttpIdpAdminClient {
   private async findUser(email: string, signal?: AbortSignal): Promise<IdpUser | null> {
     const tenantId = await this.resolveTenantId(signal);
     const res = await this.admin(`/admin/tenants/${tenantId}/users`, { signal });
-    const body = await res.json().catch(() => null) as { users?: unknown[] } | null;
-    if (!res.ok || !Array.isArray(body?.users)) {
+    const body = res.ok ? await readJsonOrNull(res, signal) as { users?: unknown[] } | null : null;
+    if (!Array.isArray(body?.users)) {
       throw new IdpAdminError("idp-admin-user-list-failed", `IdP 用户列表不可用（${res.status}）`, res.status);
     }
     const wanted = normalizeEmail(email);
@@ -242,9 +252,9 @@ export class HttpIdpAdminClient {
     });
     if (res.status === 204) return;
     if (res.status === 409 && expected) {
-      const body = await res.json().catch(() => null) as { error?: unknown } | null;
+      const body = await readJsonOrNull(res, signal) as { error?: unknown } | null;
       if (body?.error === "invalid_state") {
-        const user = await this.findUserByEmail(expected.email).catch(() => null);
+        const user = await this.findUserByEmail(expected.email);
         if (user?.id === expected.id && user.status === "disabled") return "disabled";
       }
     }
