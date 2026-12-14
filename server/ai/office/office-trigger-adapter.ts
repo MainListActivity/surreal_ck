@@ -16,7 +16,7 @@ import {
   officeTaskTriggerKey,
   registerProjectManagerHandlers,
 } from "./project-manager";
-import { OFFICE_META_ID } from "./office-domain";
+import { OFFICE_META_ID, setOfficeTaskStatus } from "./office-domain";
 
 /**
  * 办公室 trigger adapter（VO02）：把办公室领域变化翻译成通用员工 trigger。
@@ -200,6 +200,8 @@ export type OfficeTaskDispatch = {
   /** 任务 assignee（员工 user record id）；runtime 会去 SIGNIN 该员工。 */
   assigneeId: string;
   taskId: string;
+  /** 可选重试键：非空时派生新幂等键，用于 failed 任务新建 trigger 重试。 */
+  requestKey?: string;
 };
 
 type OfficeDispatchRuntime = Pick<EmployeeTriggerRuntime, "enqueue" | "start" | "registerHandler">;
@@ -217,7 +219,7 @@ export async function notifyOfficeTask(
     reason: OFFICE_TASK_REASON,
     payloadRef: input.taskId,
     chainDepth: 0,
-    idempotencyKey: officeTaskTriggerKey(input.taskId),
+    idempotencyKey: officeTaskTriggerKey(input.taskId, input.requestKey),
   });
 }
 
@@ -348,7 +350,7 @@ type DispatchTaskRow = {
 
 export async function dispatchOfficeTask(
   deps: OfficeTaskDispatchDeps,
-  input: { slug: string; callerToken: string; taskId: string },
+  input: { slug: string; callerToken: string; taskId: string; requestKey?: string },
 ): Promise<OfficeTaskDispatchResult> {
   const workspace = await deps.resolveWorkspace(input.slug);
   if (!workspace) return { kind: "workspace-not-found" };
@@ -371,7 +373,8 @@ export async function dispatchOfficeTask(
     const task = rows?.[0];
     if (!task) return { kind: "task-not-found" };
     const status = typeof task.status === "string" ? task.status : "";
-    if (status === "done" || status === "cancelled") {
+    const requestKey = input.requestKey?.trim() || undefined;
+    if (status === "done" || status === "cancelled" || (status === "failed" && !requestKey)) {
       return { kind: "task-terminal", status };
     }
     if (task.assignee_kind !== "virtual") return { kind: "assignee-not-virtual" };
@@ -382,10 +385,19 @@ export async function dispatchOfficeTask(
     const assigneeId = task.assignee == null ? "" : String(task.assignee);
     if (!assigneeId) return { kind: "assignee-not-virtual" };
 
+    const taskId = String(task.id);
+    if (status === "failed" && requestKey) {
+      await caller.query(
+        `UPDATE $task SET status = "open", result = NONE WHERE status = "failed";`,
+        { task: new StringRecordId(taskId) },
+      );
+    }
+
     const result = await notifyOfficeTask(deps.triggerRuntime, {
       database,
       assigneeId,
-      taskId: String(task.id),
+      taskId,
+      requestKey,
     });
     if (result.outcome === "failed") {
       return { kind: "trigger-failed", error: result.error };
@@ -397,7 +409,7 @@ export async function dispatchOfficeTask(
 }
 
 export function createProductionOfficeTaskDispatch(): (
-  input: { slug: string; callerToken: string; taskId: string },
+  input: { slug: string; callerToken: string; taskId: string; requestKey?: string },
 ) => Promise<OfficeTaskDispatchResult> {
   return (input) =>
     dispatchOfficeTask(
@@ -439,10 +451,26 @@ function isMissingOfficeMetaTable(cause: unknown): boolean {
   return message.includes("'office_meta'") && message.includes("does not exist");
 }
 
+const ACTIVE_TRIGGER_STATUSES = new Set(["pending", "leased", "running", "waiting"]);
+
+type TaskTriggerRow = {
+  id?: unknown;
+  payload_ref?: unknown;
+  status?: unknown;
+  error_message?: unknown;
+};
+
+type OpenOfficeTaskRow = {
+  id?: unknown;
+  status?: unknown;
+  result?: unknown;
+};
+
 async function discoverOfficeDeliveries(
   session: TriggerSession,
   database: string,
   employeeId: string,
+  activeWaiters: ReadonlySet<string> = new Set(),
 ): Promise<TriggerDelivery[]> {
   let metaRows: { goal?: unknown; primary_contact?: unknown }[] | undefined;
   try {
@@ -472,26 +500,63 @@ async function discoverOfficeDeliveries(
   }
 
   const employee = new StringRecordId(employeeId);
-  const [tasks, resolved] = await session.query<[{ id?: unknown }[], { id?: unknown }[]]>(
-    `SELECT id FROM office_task
+  const [tasks, resolved, taskTriggers] = await session.query<
+    [OpenOfficeTaskRow[], { id?: unknown }[], TaskTriggerRow[]?]
+  >(
+    `SELECT id, status, result FROM office_task
       WHERE status INSIDE ["open", "in_progress", "blocked"]
         AND assignee = $employee;
      SELECT id FROM user_notification
       WHERE purpose = "office-request" AND resolved_at != NONE
-        AND from_employee = $employee;`,
-    { employee },
+        AND from_employee = $employee;
+     SELECT id, payload_ref, status, error_message, created_at FROM employee_trigger
+      WHERE employee = $employee AND reason = $taskReason
+      ORDER BY created_at DESC;`,
+    { employee, taskReason: OFFICE_TASK_REASON },
   );
+
+  const triggersByTask = new Map<string, Array<{ id: string; status: string; errorMessage: string }>>();
+  for (const row of taskTriggers ?? []) {
+    if (row.id == null || typeof row.payload_ref !== "string") continue;
+    const list = triggersByTask.get(row.payload_ref) ?? [];
+    list.push({
+      id: String(row.id),
+      status: typeof row.status === "string" ? row.status : "",
+      errorMessage: typeof row.error_message === "string" ? row.error_message : "",
+    });
+    triggersByTask.set(row.payload_ref, list);
+  }
+
   for (const row of tasks ?? []) {
     if (row.id == null) continue;
     const taskId = String(row.id);
-    deliveries.push({
-      database,
-      employeeId,
-      reason: OFFICE_TASK_REASON,
-      payloadRef: taskId,
-      chainDepth: 0,
-      idempotencyKey: officeTaskTriggerKey(taskId),
-    });
+    const triggers = triggersByTask.get(taskId) ?? [];
+    if (triggers.length === 0) {
+      deliveries.push({
+        database,
+        employeeId,
+        reason: OFFICE_TASK_REASON,
+        payloadRef: taskId,
+        chainDepth: 0,
+        idempotencyKey: officeTaskTriggerKey(taskId),
+      });
+      continue;
+    }
+    const hasActive = triggers.some(
+      (trigger) => ACTIVE_TRIGGER_STATUSES.has(trigger.status) || activeWaiters.has(trigger.id),
+    );
+    if (hasActive) continue;
+    const taskResult = row.result && typeof row.result === "object"
+      ? (row.result as Record<string, unknown>)
+      : null;
+    if (row.status === "blocked" && taskResult?.waiting_on != null) continue;
+    const latest = triggers[0];
+    if (latest?.status === "failed") {
+      await setOfficeTaskStatus(session, taskId, "failed", {
+        error: latest.errorMessage || "trigger-failed",
+        failed_trigger: latest.id,
+      });
+    }
   }
 
   for (const row of resolved ?? []) {
@@ -551,7 +616,8 @@ export function reconcileOfficeEmployee(
   target: EmployeeTarget,
 ) {
   return runtime.reconcile(target, {
-    discover: (session) => discoverOfficeDeliveries(session, target.database, target.employeeId),
+    discover: (session, ctx) =>
+      discoverOfficeDeliveries(session, target.database, target.employeeId, ctx?.activeWaiters),
   });
 }
 

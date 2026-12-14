@@ -41,7 +41,11 @@ function fakeLifecycle(result: EmployeeLifecycleResult = {
 
 type EnqueueCall = { employeeId: string; reason: string; payloadRef?: string; idempotencyKey: string };
 
-function fakeRuntime(outcome: EnqueueResult["outcome"] = "completed", session?: TriggerSession) {
+function fakeRuntime(
+  outcome: EnqueueResult["outcome"] = "completed",
+  session?: TriggerSession,
+  activeWaiters: ReadonlySet<string> = new Set(),
+) {
   const enqueued: EnqueueCall[] = [];
   const reconciled: string[] = [];
   const handlers = new Set<string>();
@@ -55,7 +59,7 @@ function fakeRuntime(outcome: EnqueueResult["outcome"] = "completed", session?: 
     },
     async reconcile(input: EmployeeTarget, options?: ReconcileOptions) {
       reconciled.push(input.employeeId);
-      const discovered = session ? await options?.discover?.(session) ?? [] : [];
+      const discovered = session ? await options?.discover?.(session, { activeWaiters }) ?? [] : [];
       return { scanned: 0, reclaimed: 0, completed: 0, waiting: 0, failed: 0, deliveries: await Promise.all(discovered.map((delivery) => this.enqueue(delivery))) };
     },
     async stop() {},
@@ -440,5 +444,154 @@ describe("office task dispatch（VO06 管理员派发）", () => {
     const keys = enqueued.map((e) => e.idempotencyKey);
     expect(new Set(keys).size).toBe(1);
     expect(keys[0]).toBe("office-task:office_task:utask_abcd");
+  });
+
+  test("failed 任务无 requestKey 拒收；带新 requestKey 复位为 open 并换新幂等键新建 trigger", async () => {
+    const { runtime, enqueued } = fakeRuntime("completed");
+    const failedTask = { ...openAnalystTask, status: "failed" };
+    expect(
+      await dispatchOfficeTask(dispatchDeps(failedTask, runtime), {
+        slug: "acme",
+        callerToken: "t",
+        taskId: "office_task:utask_abcd",
+      }),
+    ).toEqual({ kind: "task-terminal", status: "failed" });
+    expect(enqueued).toHaveLength(0);
+
+    const updates: string[] = [];
+    const deps = {
+      triggerRuntime: runtime,
+      resolveWorkspace: async (slug: string) => (slug === "acme" ? { dbName: "ws_acme" } : null),
+      callerSession: async () => ({
+        async query<R extends unknown[]>(sql: string) {
+          if (sql.includes("UPDATE $task")) {
+            updates.push(sql);
+            return [[]] as unknown as R;
+          }
+          return [[failedTask]] as unknown as R;
+        },
+        async close() { return undefined; },
+      }),
+    };
+    const retried = await dispatchOfficeTask(deps, {
+      slug: "acme",
+      callerToken: "t",
+      taskId: "office_task:utask_abcd",
+      requestKey: "retry_001",
+    });
+    expect(retried).toEqual({ kind: "ok", outcome: "completed", triggerId: "employee_trigger:t1" });
+    expect(updates).toHaveLength(1);
+    expect(updates[0]).toContain('SET status = "open", result = NONE WHERE status = "failed"');
+    expect(enqueued[0]?.idempotencyKey).toBe("office-task:office_task:utask_abcd:retry_001");
+  });
+});
+
+describe("office reconcile 任务失败收敛", () => {
+  test("trigger 终态 failed → office_task 收敛为 failed 并附错误原因；重复对账幂等", async () => {
+    const db = "ws_fail_converge";
+    const analystId = "user:ve_analyst";
+    let taskStatus = "in_progress";
+    const updates: Array<{ status: unknown; result: unknown }> = [];
+    const session: TriggerSession = {
+      query: (async (sql: string, params?: Record<string, unknown>) => {
+        if (sql.includes("FROM office_meta:office")) {
+          return [[{ goal: "g", primary_contact: "user:owner" }]];
+        }
+        if (sql.includes("FROM office_task")) {
+          const openTasks = taskStatus === "failed"
+            ? []
+            : [{ id: new StringRecordId("office_task:t_fail"), status: taskStatus, result: null }];
+          return [
+            openTasks,
+            [],
+            [{
+              id: new StringRecordId("employee_trigger:tr_fail"),
+              payload_ref: "office_task:t_fail",
+              status: "failed",
+              error_message: "The table 'ent_missing' does not exist",
+            }],
+          ];
+        }
+        if (sql.includes("UPDATE $task")) {
+          taskStatus = String(params?.status);
+          updates.push({ status: params?.status, result: params?.result });
+          return [[]];
+        }
+        throw new Error(`unexpected query: ${sql}`);
+      }) as TriggerSession["query"],
+    };
+    const root = {
+      async query(sql: string) {
+        if (sql.includes("FROM user WHERE kind")) return [[{ id: new StringRecordId(analystId) }]];
+        throw new Error("unexpected root query");
+      },
+    };
+    const { runtime, enqueued } = fakeRuntime("completed", session);
+    await reconcileOfficeWorkspace({ runtime, root, database: db });
+    expect(taskStatus).toBe("failed");
+    expect(updates).toEqual([{
+      status: "failed",
+      result: {
+        error: "The table 'ent_missing' does not exist",
+        failed_trigger: "employee_trigger:tr_fail",
+      },
+    }]);
+    expect(enqueued).toHaveLength(0);
+
+    // 重复 wake / 对账幂等：已 failed 的任务不会再写入也不重复投递。
+    await reconcileOfficeWorkspace({ runtime, root, database: db });
+    expect(updates).toHaveLength(1);
+    expect(enqueued).toHaveLength(0);
+  });
+
+  test("有活跃 waiter 或活跃 trigger 或人类等待时绝不误判为 failed", async () => {
+    const db = "ws_active_waiter";
+    const analystId = "user:ve_analyst";
+    const updates: unknown[] = [];
+    const session: TriggerSession = {
+      query: (async (sql: string, params?: Record<string, unknown>) => {
+        if (sql.includes("FROM office_meta:office")) {
+          return [[{ goal: "g", primary_contact: "user:owner" }]];
+        }
+        if (sql.includes("FROM office_task")) {
+          return [
+            [
+              { id: new StringRecordId("office_task:t_waiter"), status: "in_progress", result: null },
+              { id: new StringRecordId("office_task:t_running"), status: "open", result: null },
+              { id: new StringRecordId("office_task:t_human"), status: "blocked", result: { waiting_on: "user_notification:n1" } },
+            ],
+            [],
+            [
+              // t_waiter：trigger 虽已 failed 但 lane 上仍有活跃 waiter → 不误判。
+              { id: new StringRecordId("employee_trigger:tr_waiter"), payload_ref: "office_task:t_waiter", status: "failed", error_message: "err" },
+              // t_running：最新重试 trigger 正在 running，旧 trigger 是 failed → 不误判。
+              { id: new StringRecordId("employee_trigger:tr_retry"), payload_ref: "office_task:t_running", status: "running", error_message: null },
+              { id: new StringRecordId("employee_trigger:tr_old"), payload_ref: "office_task:t_running", status: "failed", error_message: "old err" },
+              // t_human：任务 blocked 等待人类请求 → 不误判。
+              { id: new StringRecordId("employee_trigger:tr_human"), payload_ref: "office_task:t_human", status: "failed", error_message: "err" },
+            ],
+          ];
+        }
+        if (sql.includes("UPDATE $task")) {
+          updates.push(params);
+          return [[]];
+        }
+        throw new Error(`unexpected query: ${sql}`);
+      }) as TriggerSession["query"],
+    };
+    const root = {
+      async query(sql: string) {
+        if (sql.includes("FROM user WHERE kind")) return [[{ id: new StringRecordId(analystId) }]];
+        throw new Error("unexpected root query");
+      },
+    };
+    const { runtime, enqueued } = fakeRuntime(
+      "completed",
+      session,
+      new Set(["employee_trigger:tr_waiter"]),
+    );
+    await reconcileOfficeWorkspace({ runtime, root, database: db });
+    expect(updates).toHaveLength(0);
+    expect(enqueued).toHaveLength(0);
   });
 });
