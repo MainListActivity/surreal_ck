@@ -56,3 +56,25 @@ for (const [screen, ready] of Object.entries(screens)) {
     expect(errors).toEqual([]);
   });
 }
+
+test("quota details stay open across locale changes and ignore ordinary failures", async ({ page }) => {
+  await page.clock.install();
+  await page.goto("/e2e/en-sweep.html?quota-toast");
+  const click = (name: string) => page.getByRole("button", { name, exact: true }).click();
+  await click("en");
+  await click("permission-denied");
+  const toast = page.locator(".quota-toast");
+  await expect(toast).toHaveCount(0);
+  await click("quota-fields-exceeded");
+  await expect(toast).toContainText("24 used, limit 24 (includes 2 system fields)");
+  await click("View details");
+  await page.clock.fastForward(16000);
+  await expect(toast).toContainText("Removing rows");
+  await click("zh");
+  await expect(toast).toContainText("含 2 个系统字段");
+  await click("收起详情");
+  await click("查看详情");
+  await expect(toast).toContainText("删除数据行不会腾出字段额度");
+  await click("关闭提示");
+  await expect(toast).toHaveCount(0);
+});
