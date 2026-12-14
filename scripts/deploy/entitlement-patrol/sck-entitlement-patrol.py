@@ -52,16 +52,24 @@ TITLES = {
 MAX_RESPONSE = 16_000_000
 
 
-def read_snapshot(user, password, *, port=8000):
-    auth = base64.b64encode(f"{user}:{password}".encode()).decode()
+def database_auth(env, prefix):
+    user, password = env[f"{prefix}_USER"], env[f"{prefix}_PASS"]
+    if not user or not password or ":" in user:
+        raise ValueError()
+    return "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
 
-    def read(db, sql, count):
+
+def read_snapshot(env, *, port=8000):
+    system_auth = database_auth(env, "SYSTEM")
+    content_auth = database_auth(env, "CONTENT")
+
+    def read(db, auth, sql, count):
         with_connection = HTTPConnection("127.0.0.1", port, timeout=15)
         try:
             with_connection.request("POST", "/sql", "RETURN [session::ns(), session::db()];" + sql, {
-                "Authorization": f"Basic {auth}", "Accept": "application/json",
+                "Authorization": auth, "Accept": "application/json",
                 "Content-Type": "text/plain", "surreal-auth-ns": "main",
-                "surreal-ns": "main", "surreal-db": db,
+                "surreal-auth-db": db, "surreal-ns": "main", "surreal-db": db,
             })
             response = with_connection.getresponse()
             if response.status != 200:
@@ -79,9 +87,9 @@ def read_snapshot(user, password, *, port=8000):
             raise RuntimeError("patrol_query_or_scope_failed")
         return [r["result"] for r in results[1:]]
 
-    workspaces, quota = read("_system", SYSTEM, 2)
-    projections, gates = read("platform_content", CONTENT, 2)
-    target, snapshots, audit = read("_system", AUDIT, 3)
+    workspaces, quota = read("_system", system_auth, SYSTEM, 2)
+    projections, gates = read("platform_content", content_auth, CONTENT, 2)
+    target, snapshots, audit = read("_system", system_auth, AUDIT, 3)
     return {
         "workspaces": workspaces, "quota": quota, "projections": projections, "gates": gates,
         "audit": audit_summary(target, snapshots, audit),
@@ -188,14 +196,11 @@ def main():
     try:
         ops = load_ops_alert(args.ops_alert_bin)
         env = ops.read_env(args.db_env)
-        user, password = env["SURREAL_USER"], env["SURREAL_PASS"]
-        if not user or not password or ":" in user:
-            raise ValueError()
         config = None if args.dry_run else ops.company_config(ops.read_env(args.ops_env))
         if not args.dry_run and not config:
             raise ValueError()
         stage = "read"
-        result, audit = confirmed_findings(lambda: read_snapshot(user, password))
+        result, audit = confirmed_findings(lambda: read_snapshot(env))
         now = datetime.now(timezone.utc)
         planned = list(alerts(result, now))
         print(json.dumps({"audit": audit, "findings": {k: sorted(v) for k, v in result.items()},

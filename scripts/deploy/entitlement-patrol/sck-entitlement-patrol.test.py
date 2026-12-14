@@ -19,6 +19,7 @@ spec = importlib.util.spec_from_file_location("patrol", Path(__file__).with_name
 patrol = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(patrol)
 NOW = datetime(2026, 12, 14, 10, 16, tzinfo=timezone.utc)
+SCHEMA = Path(__file__).resolve().parents[3] / "shared" / "sql"
 
 
 def fixture():
@@ -46,23 +47,28 @@ def summary(result):
 
 class PatrolTest(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("SURREAL_FORK_BINARY"), "requires local SurrealDB fork")
-    def test_read_only_queries_with_namespace_viewer(self):
+    def test_read_only_queries_with_database_viewers(self):
         binary = os.environ["SURREAL_FORK_BINARY"]
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
-        root_password, viewer_password = secrets.token_hex(24), secrets.token_hex(24)
+        root_password = secrets.token_hex(24)
+        env = {"SYSTEM_USER": "patrol_system", "SYSTEM_PASS": secrets.token_hex(24),
+               "CONTENT_USER": "patrol_content", "CONTENT_PASS": secrets.token_hex(24)}
 
-        def sql(statement, user="fixture", password=root_password, namespace=None, database=None):
+        def sql(statement, *, prefix=None, auth_db=None, query_db=None):
             conn = HTTPConnection("127.0.0.1", port, timeout=3)
-            headers = {"Authorization": "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode(),
+            headers = {"Authorization": "Basic " + base64.b64encode(f"fixture:{root_password}".encode()).decode(),
                        "Accept": "application/json", "Content-Type": "text/plain"}
-            if namespace:
-                headers.update({"surreal-ns": namespace, "surreal-auth-ns": namespace, "surreal-db": database})
+            if prefix:
+                identity = f"{env[f'{prefix}_USER']}:{env[f'{prefix}_PASS']}"
+                headers.update({"Authorization": "Basic " + base64.b64encode(identity.encode()).decode(),
+                                "surreal-auth-ns": "main", "surreal-auth-db": auth_db,
+                                "surreal-ns": "main", "surreal-db": query_db or auth_db})
             try:
-                conn.request("POST", "/sql", statement, headers)
+                conn.request("POST", "/sql", statement.encode(), headers)
                 reply = conn.getresponse()
-                return reply.status, json.loads(reply.read())
+                return reply.status, json.loads(reply.read()) if reply.status == 200 else []
             finally:
                 conn.close()
 
@@ -81,42 +87,100 @@ class PatrolTest(unittest.TestCase):
                         time.sleep(0.1)
                 else:
                     self.fail("local fork did not start")
-                status, seeded = sql(f"""
+                def checked(statement):
+                    status, rows = sql(statement)
+                    self.assertEqual(status, 200)
+                    self.assertEqual([row["result"] for row in rows if row["status"] != "OK"], [])
+                    return rows[-1]["result"]
+
+                checked("""
                     DEFINE NAMESPACE IF NOT EXISTS main; USE NS main;
-                    DEFINE USER audit ON NAMESPACE PASSWORD "{viewer_password}" ROLES VIEWER;
-                    DEFINE DATABASE _system; DEFINE DATABASE platform_content; USE DB _system;
-                    DEFINE TABLE workspace PERMISSIONS NONE;
-                    DEFINE TABLE workspace_product_entitlement PERMISSIONS NONE;
-                    DEFINE TABLE product_entitlement_audit PERMISSIONS NONE;
-                    CREATE workspace:sample SET slug="devin-meeting-ws", db_name="ws_fixture",
-                      status="active", current_product_entitlement=workspace_product_entitlement:cur,
-                      desired_quota_projection={{created_at:time::now()-16m,revision:2,canonical_digest:"new"}},
-                      applied_quota_projection={{revision:2,canonical_digest:"old"}};
-                    CREATE workspace:fresh SET db_name="ws_fresh", status="active",
-                      desired_quota_projection={{created_at:time::now()-14m,revision:2,canonical_digest:"new"}};
-                    CREATE workspace_product_entitlement:cur SET workspace=workspace:sample, revision=2,
-                      digest="current", resolver_version="v1", content_collections=["open"];
-                    USE DB platform_content;
-                    DEFINE TABLE content_authorization_projection PERMISSIONS NONE;
-                    DEFINE TABLE content_read_gate PERMISSIONS NONE;
-                    CREATE content_authorization_projection:p SET workspace_id="ws_fixture", status="active",
-                      revision="2:g", revision_number=2, digest="current", resolver_version="v1",
-                      confirmed_at=time::now()-17m, confirmed_until=time::now()-2m;
-                    CREATE content_read_gate:g SET workspace_id="ws_fixture", status="active", revision="2:g";
-                    CREATE content_read_gate:expired SET workspace_id="ws_fixture", status="active", revision="2:g",
-                      license_until=time::now()-1m;
+                    DEFINE DATABASE _system; DEFINE DATABASE platform_content;
                 """)
-                self.assertEqual(status, 200)
-                self.assertEqual([row["result"] for row in seeded if row["status"] != "OK"], [])
-                snapshot = patrol.read_snapshot("audit", viewer_password, port=port)
-                counts = {kind: len(rows) for kind, rows in patrol.findings(snapshot).items()}
-                self.assertEqual(counts, {"stale-content": 0, "expired-gate": 1, "quota-unconverged": 1})
+                for database, directory, files in (
+                    ("_system", "system", ("001-init", "005-quota-entitlement-reconciliation",
+                                           "021-product-entitlement")),
+                    ("platform_content", "platform-content", ("001-content-schema", "006-content-reader",
+                                                               "011-content-read-gate-permissions")),
+                ):
+                    for name in files:
+                        checked(f"USE NS main DB {database};" + (SCHEMA / directory / f"{name}.surql").read_text())
+
+                checked(f"""
+                    USE NS main DB _system;
+                    DEFINE USER {env["SYSTEM_USER"]} ON DATABASE PASSWORD "{env["SYSTEM_PASS"]}" ROLES VIEWER;
+                    CREATE workspace:sample SET slug="devin-meeting-ws", db_name="ws_fixture",
+                      name="Fixture", owner_subject="fixture",
+                      status="active", current_product_entitlement=workspace_product_entitlement:cur,
+                      desired_quota_projection=quota_policy_projection:desired,
+                      applied_quota_projection=quota_policy_projection:applied;
+                    CREATE workspace:fresh SET slug="fresh", db_name="ws_fresh", status="active",
+                      name="Fresh", owner_subject="fixture", desired_quota_projection=quota_policy_projection:fresh;
+                    LET $quota = {{entitlement:resource_entitlement:fixture, compiler_version:"v1",
+                      native_capability:"fixture", native_contract_major:1, info_format_version:1,
+                      rules:[], correlation_id:"fixture"}};
+                    CREATE quota_policy_projection:desired CONTENT object::extend($quota, {{
+                      workspace:workspace:sample, revision:2, canonical_digest:"new", created_at:time::now()-16m}});
+                    CREATE quota_policy_projection:applied CONTENT object::extend($quota, {{
+                      workspace:workspace:sample, revision:1, canonical_digest:"old", created_at:time::now()-17m}});
+                    CREATE quota_policy_projection:fresh CONTENT object::extend($quota, {{
+                      workspace:workspace:fresh, revision:2, canonical_digest:"new", created_at:time::now()-14m}});
+                    LET $entitlement = {{workspace:workspace:sample, summary:"fixture", resolver_version:"v1",
+                      base_source_kind:"none", effective_until:time::now()+1h,
+                      content_collections:[{{collection_key:"open",display_name:"Open"}}],
+                      content_actions:[], content_sources:[], ai_actions:[], features:[], correlation_id:"fixture"}};
+                    CREATE workspace_product_entitlement:cur CONTENT
+                      object::extend($entitlement, {{revision:2,digest:"sha256:current"}});
+                    CREATE workspace_product_entitlement:prev CONTENT
+                      object::extend($entitlement, {{revision:1,digest:"sha256:previous"}});
+                    CREATE product_entitlement_audit:prev SET workspace=workspace:sample,
+                      entitlement=workspace_product_entitlement:prev, action="grant", actor_subject="fixture",
+                      reason="fixture", idempotency_key="fixture", request_digest="fixture";
+                    USE DB platform_content;
+                    DEFINE USER {env["CONTENT_USER"]} ON DATABASE PASSWORD "{env["CONTENT_PASS"]}" ROLES VIEWER;
+                    CREATE content_authorization_projection:p SET workspace_id="ws_fixture", status="active",
+                      revision="2:g", revision_number=2, digest="sha256:current", resolver_version="v1",
+                      collections=["open"], content_actions=[], ai_actions=[], allowed_subjects=[],
+                      confirmed_at=time::now()-17m, confirmed_until=time::now()-2m;
+                    LET $gate = {{workspace_id:"ws_fixture",status:"active",revision:"2:g",
+                      version:content_version:fixture,item:content_item:fixture,license:source_license_revision:fixture,
+                      actions:[],ai_actions:[],source_status:"active",publication_status:"published",
+                      license_from:time::now()-1h,license_actions:[],collection_matched:true,allowed_subjects:[]}};
+                    CREATE content_read_gate:g CONTENT $gate;
+                    CREATE content_read_gate:expired CONTENT object::extend($gate, {{
+                      version:content_version:expired, license_until:time::now()-1m}});
+                """)
+                snapshot = patrol.read_snapshot(env, port=port)
+                self.assertEqual(next(w for w in snapshot["workspaces"] if w["db_name"] == "ws_fixture"),
+                                 {"db_name": "ws_fixture", "status": "active", "revision": 2,
+                                  "digest": "sha256:current", "resolver_version": "v1",
+                                  "collections": [{"collection_key": "open", "display_name": "Open"}],
+                                  "entitlement_expired": False})
+                self.assertEqual(snapshot["projections"], [
+                    {"workspace_id": "ws_fixture", "status": "active", "revision": "2:g", "revision_number": 2,
+                     "digest": "sha256:current", "resolver_version": "v1",
+                     "confirmation_elapsed": True, "confirmation_invalid": False}])
+                self.assertEqual(patrol.findings(snapshot), {
+                    "stale-content": set(), "expired-gate": {("gate", "content_read_gate:expired")},
+                    "quota-unconverged": {("workspace", "ws_fixture")}})
                 self.assertEqual(snapshot["audit"], {"current_revision": 2, "unlinked_revisions": [2]})
-                sql("UPDATE content_read_gate:g SET status='closed';", "audit", viewer_password,
-                    "main", "platform_content")
-                _, stored = sql("USE NS main DB platform_content; SELECT VALUE status FROM content_read_gate:g;")
-                self.assertEqual(stored[-1]["result"], ["active"])
-                print("真库：namespace VIEWER 读到 PERMISSIONS NONE 的巡检字段，UPDATE 未改行")
+                self.assertEqual(checked("USE NS main; LET $info = (INFO FOR NS); RETURN object::keys($info.users);"), [])
+                for prefix, db, own_record, other_db, other_record in (
+                    ("SYSTEM", "_system", "workspace:sample", "platform_content", "content_read_gate:g"),
+                    ("CONTENT", "platform_content", "content_read_gate:g", "_system", "workspace:sample"),
+                ):
+                    user = env[f"{prefix}_USER"]
+                    self.assertEqual(checked(f"USE NS main DB {db}; LET $info = (INFO FOR DB STRUCTURE); "
+                                             f'RETURN $info.users[WHERE name = "{user}"].{{name, roles}};'),
+                                     [{"name": user, "roles": ["VIEWER"]}])
+                    new_status = "archived" if prefix == "SYSTEM" else "closed"
+                    sql(f"UPDATE {own_record} SET status='{new_status}';", prefix=prefix, auth_db=db)
+                    self.assertEqual(checked(f"USE NS main DB {db}; SELECT VALUE status FROM {own_record};"),
+                                     ["active"])
+                    status, rows = sql(f"SELECT VALUE status FROM {other_record};",
+                                       prefix=prefix, auth_db=db, query_db=other_db)
+                    self.assertTrue(status != 200 or rows[0]["status"] != "OK" or rows[0]["result"] == [])
+                print("真库：两个 DB VIEWER 读到六张表的巡检字段，不能跨库读取，UPDATE 未改行；无 NS 用户")
             finally:
                 process.terminate()
                 process.wait(timeout=5)
