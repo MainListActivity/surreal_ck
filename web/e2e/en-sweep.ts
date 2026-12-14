@@ -19,3 +19,18 @@ switch (location.search) {
   case "?delivery": mount(Delivery, { target, props: { orderId: "example" } }); break;
   case "?settings": mount(Quota, { target, props: { slug: "example" } }); break;
 }
+
+if (location.search === "?quota-toast") {
+  const { apiNotice, notifyQuota } = await import("../src/lib/quota/rejection");
+  const { setPageLocale } = await import("../src/lib/i18n/locale");
+  mount((await import("../src/components/quota/QuotaToast.svelte")).default, { target });
+  for (const action of ["permission-denied", "quota-fields-exceeded", "zh", "en"] as const) {
+    const button = document.createElement("button");
+    button.textContent = action;
+    button.onclick = () => {
+      if (action === "zh" || action === "en") setPageLocale(action);
+      else notifyQuota(apiNotice({ error: { code: action, details: { current: 24, limit: 24 } } }));
+    };
+    target.append(button);
+  }
+}
