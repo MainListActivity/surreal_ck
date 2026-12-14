@@ -8,13 +8,13 @@
     icon: iconProp = Info,
     title,
     desc,
-    actionLabel = "返回首页",
+    actionLabel,
     onaction,
   }: {
     icon?: Component;
     title: string;
     desc: string;
-    actionLabel?: string;
+    actionLabel: string;
     onaction?: () => void;
   } = $props();
 </script>

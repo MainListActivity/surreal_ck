@@ -193,7 +193,7 @@
     <div class="billing-summary">
       <div>
         <span>{copy.plan}</span>
-        <strong>{view.plan_name ?? copy.unassigned}</strong>
+        <strong>{view.plan_name ? trialText(view.plan_name, $locale) : copy.unassigned}</strong>
         <small>{view.subscription_status ?? copy.unknownStatus}</small>
       </div>
       <div>
@@ -214,7 +214,7 @@
         <div class="plan-icon"><Database size={19} /></div>
         <div>
           <span>{copy.applied}</span>
-          <h3>{detailed.applied?.plan_name ?? copy.noPlan}</h3>
+          <h3>{detailed.applied?.plan_name ? trialText(detailed.applied.plan_name, $locale) : copy.noPlan}</h3>
           {#if detailed.applied}
             <p>{copy.revision(formatQuotaCount(detailed.applied.plan_revision, $locale))}</p>
           {:else}
@@ -231,7 +231,7 @@
         <article class="plan-card pending">
           <div>
             <span>{copy.pending}</span>
-            <h3>{pendingChange.plan_name}</h3>
+            <h3>{trialText(pendingChange.plan_name, $locale)}</h3>
             <p>{copy.effective(formatQuotaDate(pendingChange.effective_at, $locale))}</p>
           </div>
           <Clock3 size={17} />

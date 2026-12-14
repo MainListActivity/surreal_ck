@@ -50,3 +50,12 @@ test("VO04 办公室 UI 明确覆盖加载、错误、空状态和连接恢复�
   await expect(page.getByRole("button", { name: /暂停/ })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /退休/ })).toHaveCount(0);
 });
+
+test("English office empty state has no untranslated UI", async ({ page, context, baseURL }) => {
+  await context.addCookies([{ name: "mp_lang", value: "en", url: baseURL! }]);
+  await page.goto("/e2e/office-ui.html?case=empty");
+  const office = page.locator(".office-screen");
+  await expect(office).toHaveAttribute("lang", "en-US");
+  await expect(office).toContainText("No virtual employees");
+  expect(await office.innerText()).not.toMatch(/\p{Script=Han}/u);
+});

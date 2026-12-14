@@ -142,7 +142,7 @@
     <button class="back" type="button" onclick={onback}>{copy.back}</button>
     <header>
       <span class="eyebrow">{copy.eyebrow}</span>
-      <h1>{page?.title ?? copy.title}</h1>
+      <h1 data-source-text={page ? "" : undefined}>{page?.title ?? copy.title}</h1>
       <p>{copy.workspace(slug)}</p>
     </header>
 
@@ -156,7 +156,7 @@
       </div>
     {:else if page}
       {@const sourceForm = Object.hasOwn(sourceForms, page.sourceForm) ? sourceForms[page.sourceForm] : undefined}
-      {#if researchExcerpt}<section id="research-citation" class="body" aria-label={copy.excerpt}><h2>{copy.excerpt}</h2><p>{researchExcerpt}</p></section>{/if}
+      {#if researchExcerpt}<section id="research-citation" class="body" aria-label={copy.excerpt}><h2>{copy.excerpt}</h2><p data-source-text>{researchExcerpt}</p></section>{/if}
       <section class="metadata" aria-label={copy.metadata}>
         <div><span>{copy.version}</span><strong>{page.versionLabel ?? common.revision(page.revision)} · #{page.revision}</strong></div>
         <div><span>{copy.source}</span><strong>{sourceForm ? sourceForm + " · " : ""}{page.sourceUrl}</strong></div>
@@ -167,12 +167,12 @@
       {#if page.articles.length > 0}
         <nav class="locators" aria-label={copy.locators}>
           {#each page.articles as article (article.id)}
-            <button type="button" onclick={() => chooseLocator(`article:${article.localKey}`)}>{article.label}</button>
+            <button data-source-text type="button" onclick={() => chooseLocator(`article:${article.localKey}`)}>{article.label}</button>
           {/each}
         </nav>
         {#each page.articles as article (article.id)}
           <section class="body" id={`legal-article:${article.localKey}`} aria-label={article.label}>
-            <h2>{article.label}</h2><p>{article.bodyText}</p>
+            <h2 data-source-text>{article.label}</h2><p data-source-text>{article.bodyText}</p>
           </section>
         {/each}
       {:else}
@@ -183,7 +183,7 @@
         </nav>
         <article class="body" aria-label={copy.body}>
           {#each page.bodyText.split(/\n\s*\n/u).filter(Boolean) as paragraph, index}
-            <p id={`legal-paragraph:${index + 1}`}>{paragraph}</p>
+            <p data-source-text id={`legal-paragraph:${index + 1}`}>{paragraph}</p>
           {/each}
         </article>
       {/if}

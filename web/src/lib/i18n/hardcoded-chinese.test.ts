@@ -15,6 +15,15 @@ test("国际化区域的运行时代码不可硬编码中文", () => {
   const directories = ["lib/i18n", "features/editor", "features/dashboard", "features/meeting", "features/case"];
   const files = [
     ...directories.flatMap(directory => runtimeFiles(new URL(`${directory}/`, src), `${directory}/`)),
+    "App.svelte",
+    "main.ts",
+    "lib/browser-title.ts",
+    "lib/components/ui/select/select-menu.svelte",
+    "screens/WorkspaceScreen.svelte",
+    "screens/AdminConsoleScreen.svelte",
+    "screens/BillingQuotaScreen.svelte",
+    "screens/PublicAnnouncementsScreen.svelte",
+    "screens/PlaceholderScreen.svelte",
     "screens/EditorScreen.svelte",
     "screens/ContentEntryScreen.svelte",
     "screens/ContentReaderScreen.svelte",

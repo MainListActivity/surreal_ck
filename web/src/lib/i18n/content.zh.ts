@@ -55,6 +55,7 @@ export const contentZh = {
     publicId: "内容公开 ID",
     verifyAndOpen: "验证并打开",
     invalidPointer: "请输入有效的公开内容 ID。",
+    originalLanguage: "检索结果与发布正文保留原文。",
     matchReasons: {
       keyword: "关键词匹配", semantic: "语义相关", authority: "法源或裁判层级", quality: "来源质量信号",
       jurisdiction: "法域匹配", procedure: "程序匹配", issue: "争点匹配", effectiveOn: "效力日期匹配",

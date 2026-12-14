@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { mergeConfig, type Plugin } from "vite";
 import base from "../vite.config";
 
@@ -7,13 +8,18 @@ function shadcnMocks(): Plugin {
   return {
     name: "shadcn-interaction-mocks",
     enforce: "pre",
-    resolveId(source) {
+    resolveId(source, importer) {
+      if (importer && /\/(ContentReaderScreen|ContentEntryScreen|AdminConsoleScreen|HomeScreen|ProfileScreen)\.svelte$/u.test(importer)
+        && /^\.\.\/lib\/(content-reader-browser|content-search-browser|workspace-store\.svelte|permissions\.svelte|workbooks\.svelte|workbook-templates\.svelte|profile-data)$/u.test(source)) {
+        return fileURLToPath(new URL("./mocks/en-sweep.ts", import.meta.url));
+      }
       if (source === "../lib/surreal" || source === "./surreal") return "\0shadcn-surreal-mock";
       return null;
     },
     load(id) {
       if (id !== "\0shadcn-surreal-mock") return null;
-      return `export function getSurreal() {
+      return `export * from "/src/lib/surreal.ts";
+      export function getSurreal() {
         return {
           async query(_sql, bindings = {}) {
             const rows = window.__refRows ?? [];
@@ -39,7 +45,7 @@ function shadcnMocks(): Plugin {
 export default mergeConfig(base, {
   // Discover the test graphs before the browser starts its fake clock.
   // A dev-server reload would discard the in-page fetch counters.
-  optimizeDeps: { entries: ["e2e/idle-budget.html", "e2e/shadcn-harness.html"] },
+  optimizeDeps: { entries: ["e2e/en-sweep.html", "e2e/idle-budget.html", "e2e/shadcn-harness.html"] },
   server: { hmr: false },
   plugins: [shadcnMocks()],
 });

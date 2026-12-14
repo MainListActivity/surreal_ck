@@ -1,0 +1,58 @@
+import { expect, test } from "@playwright/test";
+
+const screens = {
+  home: "Blank workbook",
+  editor: "Manage fields",
+  profile: "Display name",
+  content: "Search authorized content",
+  reader: "Save a reference card",
+  console: "SQL console",
+  billing: "Workspace allocations",
+  settings: "Plan & usage",
+  delivery: "Deploying",
+};
+
+for (const [screen, ready] of Object.entries(screens)) {
+  test(`English UI contains no CJK: ${screen}`, async ({ page, context, baseURL }) => {
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await context.addCookies([{ name: "mp_lang", value: "en", url: baseURL! }]);
+    await page.route("**/api/**", route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith("/product-entitlement")) return route.fulfill({ status: 403, body: "" });
+      if (path.endsWith("/pro-trial")) return route.fulfill({ json: { state: "inactive" } });
+      if (path.endsWith("/transcription-usage")) return route.fulfill({ json: { usage: null } });
+      if (path.startsWith("/api/delivery/")) return route.fulfill({ json: { state: "deploying" } });
+      if (path.startsWith("/api/billing-accounts/")) return route.fulfill({ json: {
+        billing_account: { name: "Example", account_key: "example" },
+        observed_at: "2026-12-13T11:00:00Z",
+        workspaces: [{
+          workspace: { id: "abc", slug: "demo", name: "Demo" },
+          utilization: { capacity: "normal", usage_trusted: true, highest_percent: null, stale: false },
+          statuses: { sync: "in_sync" },
+        }],
+      } });
+      return route.fulfill({ json: { view: "participant" } });
+    });
+    await page.goto("/e2e/en-sweep.html?" + screen);
+    await expect(page.getByText(ready, { exact: true }).first()).toBeVisible();
+    if (screen === "reader" || screen === "content") {
+      await expect(page.locator("[data-source-text]").first()).toHaveText("测试内容 · 固定版本");
+      if (screen === "reader") await expect(page.locator(".body p")).toHaveText("前言第一条 设备须定期检查。");
+    }
+    const hits = await page.locator("#screen").evaluate(root => {
+      const strings: string[] = [];
+      for (const el of [root, ...root.querySelectorAll("*")]) {
+        if (!(el instanceof HTMLElement) || !el.getClientRects().length || getComputedStyle(el).visibility !== "visible") continue;
+        for (const key of ["title", "aria-label", "placeholder", "alt"]) strings.push(el.getAttribute(key) ?? "");
+        // Only source text nodes are exempt. Buttons, nearby labels and metadata are still checked.
+        if (!el.hasAttribute("data-source-text")) {
+          for (const node of el.childNodes) if (node.nodeType === Node.TEXT_NODE) strings.push(node.textContent ?? "");
+        }
+      }
+      return strings.filter(text => /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(text));
+    });
+    expect(hits).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+}
