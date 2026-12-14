@@ -160,6 +160,9 @@ beforeAll(async () => {
   await system.insert(new Table("billing_account_member"), {
     billing_account: billingAccount, subject: "admin", role: "admin", status: "active",
   });
+  for (const id of ["txn_draft_first", "txn_draft_retry"]) {
+    await deliver(`evt_workspace_billing_${id}`, "transaction.updated", { ...transaction(id, null), status: "draft" });
+  }
   await deliver("evt_workspace_billing_tx", "transaction.completed", transaction("txn_paid", subscriptionId, "170"), "2026-12-02T12:00:00Z");
   await deliver("evt_workspace_billing_tx_older", "transaction.paid", transaction("txn_older", null), periodStart);
   await deliver("evt_workspace_billing_tx_completed", "transaction.completed", transaction("txn_older"), "2026-11-29T12:00:00Z");
@@ -323,6 +326,7 @@ localTest("同一客户的其他订阅付款及同时间冲突不得出现在交
   await deliver("evt_workspace_billing_conflict_b", "transaction.completed", transaction("txn_conflict", "sub_other_workspace"));
   await deliver("evt_workspace_billing_other", "transaction.completed", transaction("txn_other", "sub_other_workspace"));
   const callCount = upstreamCalls.length;
+  expect(await (await request("paid", "admin")).json()).toMatchObject({ canManageSubscription: false });
   expect((await request("paid", "admin", true)).status).toBe(403);
   await deliver("evt_workspace_billing_other_sub", "subscription.updated", {
     ...subscription, id: "sub_other_workspace",
