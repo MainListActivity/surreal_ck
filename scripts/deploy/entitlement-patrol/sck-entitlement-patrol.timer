@@ -1,0 +1,11 @@
+[Unit]
+Description=Hourly entitlement patrol (UTC)
+
+[Timer]
+OnCalendar=*-*-* *:05:00 UTC
+AccuracySec=1min
+Persistent=true
+Unit=sck-entitlement-patrol.service
+
+[Install]
+WantedBy=timers.target
