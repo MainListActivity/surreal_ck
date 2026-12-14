@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { templateCheckRulesCatalog } from "../lib/i18n/template-check-rules";
   import { displayNameFor, localeTag } from "../lib/i18n/locale";
   import { X } from "@lucide/svelte";
@@ -9,7 +10,9 @@
   const language = $derived($templateCheckRulesCatalog.language);
 
   let { template, onclose }: { template: WorkbookTemplate; onclose: () => void } = $props();
-  let source = $state(JSON.stringify(template.checkRules ?? { version: "v1", rules: [] }, null, 2));
+  // 仅在打开时取快照，后续模板刷新不能覆盖正在编辑的 JSON。
+  const initialRules = untrack(() => template.checkRules);
+  let source = $state(JSON.stringify(initialRules ?? { version: "v1", rules: [] }, null, 2));
   let saving = $state(false);
   let error = $state("");
 
@@ -30,7 +33,7 @@
 </script>
 
 <div class="overlay" role="presentation">
-  <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="template-rules-title" lang={localeTag(language)}>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="template-rules-title" lang={localeTag(language)}>
     <header>
       <div><h2 id="template-rules-title">{displayNameFor(language, template.label, template.labelEn)} {ruleCopy.title}</h2><p>{ruleCopy.versionHint}</p></div>
       <button class="icon" aria-label="{ruleCopy.close}" onclick={onclose}><X size={18} /></button>
@@ -47,7 +50,7 @@
       {#if error}<p class="error" role="alert">{error}</p>{/if}
     </div>
     <footer><button onclick={onclose}>{ruleCopy.cancel}</button><button class="primary" disabled={saving} onclick={() => void save()}>{saving ? ruleCopy.saving : ruleCopy.save}</button></footer>
-  </section>
+  </div>
 </div>
 
 <style>
