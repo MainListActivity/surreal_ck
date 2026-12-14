@@ -56,6 +56,7 @@ export const officeEn: OfficeMessages = {
   importIncomplete: "Import did not finish. Choose another file or skip this step.",
   analyst: "Data Analyst",
   analysisRequired: "Enter both an analysis goal and a table name.",
+  analysisTableInvalid: "Table name must start with ent_ and use only lowercase letters, digits and underscores.",
   dispatchFailed: "Could not dispatch the task.",
   setup: "Office setup",
   setupGoal: "1/3 Goal",
