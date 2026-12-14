@@ -128,3 +128,14 @@ test("角色标签按语言渲染，未知角色保留原值", () => {
   expect(settingsEn.workspace.memberCount(1)).toBe("1 member");
   expect(settingsZh.workspace.memberCount(4)).toBe("4 位成员");
 });
+
+test("English workspace summary renders all metric definitions from the locale catalog", () => {
+  const screen = readFileSync(new URL("../../screens/WorkspaceSettingsScreen.svelte", import.meta.url), "utf8");
+  const metrics = Object.entries(settingsEn.workspace.metrics);
+  expect(metrics).toHaveLength(10);
+  for (const [key, text] of metrics) {
+    expect(text).not.toMatch(/\p{Script=Han}/u);
+    expect(screen).toContain(`{copy.workspace.metrics.${key}}`);
+  }
+  expect(screen).not.toMatch(/summaryPreview\.\w+\.\w+\.definition/);
+});
