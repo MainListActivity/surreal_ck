@@ -107,7 +107,7 @@ function str(args: Record<string, unknown>, name: string, required = true): stri
   return value.trim();
 }
 
-const INVITE_ROW_FIELDS = "idempotency_key, operator_subject, email, status, error_code, created_at, execution_until, idp_user_id, test_kit_purged_at, test_kit_adopted_at, test_kit_managed, trial_ready, test_kit_cancel_state, test_kit_cancel_error, test_kit_recovery_attempts, test_kit_recovery_blocked";
+const INVITE_ROW_FIELDS = "idempotency_key, operator_subject, email, status, error_code, created_at, execution_until, idp_user_id, test_kit_purged_at, test_kit_adopted_at, test_kit_managed, trial_ready, test_kit_cancel_state, test_kit_cancel_error, provisioning_recovery_attempts, provisioning_recovery_blocked";
 
 function toInviteRow(row: Record<string, unknown>): InviteRow {
   return {
@@ -124,8 +124,8 @@ function toInviteRow(row: Record<string, unknown>): InviteRow {
     purged: dateTimeTimestamp(row.test_kit_purged_at) > 0,
     managed: row.test_kit_managed === true,
     trialReady: row.trial_ready === true,
-    resumed: Number(row.test_kit_recovery_attempts ?? 0) > 0,
-    recoveryBlocked: typeof row.test_kit_recovery_blocked === "string" ? row.test_kit_recovery_blocked : null,
+    resumed: Number(row.provisioning_recovery_attempts ?? 0) > 0,
+    recoveryBlocked: typeof row.provisioning_recovery_blocked === "string" ? row.provisioning_recovery_blocked : null,
     adopted: dateTimeTimestamp(row.test_kit_adopted_at) > 0,
   };
 }

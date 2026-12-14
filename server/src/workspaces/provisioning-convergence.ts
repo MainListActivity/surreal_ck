@@ -10,6 +10,7 @@ export const PROVISIONING_CONVERGENCE_STALE_MS = 30 * 60_000;
 const SYSTEM_DATABASE = "_system";
 // 单轮上限同时保证汇总告警 detail 不触发公司出口 4KB 截断；后台每分钟继续收敛剩余 backlog。
 const SCAN_BATCH_SIZE = 20;
+const TRIAL_JOB_OPERATION = '<string>type::record("pro_trial_claim", record::id(id))';
 
 type Queryable = {
   query(sql: string, params?: Record<string, unknown>): Promise<unknown>;
@@ -101,10 +102,14 @@ export async function runProvisioningConvergence(options: {
         AND (provisioning_stage = NONE OR provisioning_stage != "completed")
         AND !array::len((SELECT VALUE id FROM ops_invitation
           WHERE "ops_invitation:" + <string>record::id(id) = $parent.provisioning_operation
-            AND test_kit_recovery_input != NONE AND status = "processing" LIMIT 1))
+            AND provisioning_recovery_input != NONE AND status = "processing" LIMIT 1))
+        AND provisioning_operation NOT IN (SELECT VALUE ${TRIAL_JOB_OPERATION} FROM pro_trial_job
+          WHERE state INSIDE ["queued", "running"])
         AND (created_at <= $cutoff OR array::len((SELECT VALUE id FROM ops_invitation
-          WHERE "ops_invitation:" + <string>record::id(id) = $parent.provisioning_operation AND idp_user_id = $parent.owner_subject
-            AND test_kit_recovery_failed = true AND status = "failed" LIMIT 1)) > 0)
+          WHERE "ops_invitation:" + <string>record::id(id) = $parent.provisioning_operation
+            AND provisioning_recovery_failed = true AND status = "failed" LIMIT 1)) > 0
+          OR provisioning_operation IN (SELECT VALUE ${TRIAL_JOB_OPERATION} FROM pro_trial_job
+            WHERE state = "failed" AND subject = $parent.owner_subject AND slug = $parent.slug))
         AND (provisioning_lease_until = NONE OR provisioning_lease_until <= time::now())
       ORDER BY updated_at
       LIMIT ${batchSize};
@@ -137,8 +142,8 @@ export async function runProvisioningConvergence(options: {
         if (isNotStale(cause) || isUnverified(cause)) {
           if (isUnverified(cause) && typeof row.provisioning_operation === "string" && /^ops_invitation:[a-f0-9]{40}$/u.test(row.provisioning_operation)) {
             await retryAtomicConflict(() => options.systemDb.query(
-              `UPDATE $invite SET test_kit_recovery_blocked = "workspace-ownership-unverified"
-               WHERE status = "failed" AND test_kit_recovery_failed = true AND test_kit_recovery_blocked = NONE;`,
+              `UPDATE $invite SET provisioning_recovery_blocked = "workspace-ownership-unverified"
+               WHERE status = "failed" AND provisioning_recovery_failed = true AND provisioning_recovery_blocked = NONE;`,
               { invite: new StringRecordId(String(row.provisioning_operation)) },
             ));
           }
@@ -156,12 +161,12 @@ export async function runProvisioningConvergence(options: {
     if (result.outcome === "failed") summary.failed += 1;
     summary.results.push(result);
   }
-  const items = summary.results.filter(result => result.outcome === "cleaned").map(result => ({
+  const items = summary.results.filter(result => result.outcome === "cleaned" || result.reason === "ownership-unverified").map(result => ({
     objectKey: result.workspace,
     slug: result.slug,
     stage: result.stage,
     createdAt: result.createdAt,
-    result: result.outcome,
+    result: result.reason === "ownership-unverified" ? result.reason : result.outcome,
   }));
   if (options.alert && items.length > 0) {
     try {
@@ -201,13 +206,16 @@ async function compensateOne(
       LET $incomplete = $target != NONE
         AND $target.status INSIDE ["provisioning", "provisioning_error"]
         AND ($target.provisioning_stage = NONE OR $target.provisioning_stage != "completed");
-      LET $invite = (SELECT status, test_kit_recovery_input, test_kit_recovery_failed, idp_user_id FROM ops_invitation
+      LET $invite = (SELECT id, status, provisioning_recovery_input, provisioning_recovery_failed, idp_user_id FROM ops_invitation
         WHERE "ops_invitation:" + <string>record::id(id) = $target.provisioning_operation LIMIT 1)[0];
-      LET $failedRecovery = $invite.status = "failed" AND $invite.test_kit_recovery_failed = true
-        AND $invite.idp_user_id = $target.owner_subject;
+      LET $failedRecovery = $invite.status = "failed" AND $invite.provisioning_recovery_failed = true;
+      LET $trialJob = (SELECT state, slug, subject FROM pro_trial_job
+        WHERE ${TRIAL_JOB_OPERATION} = $target.provisioning_operation LIMIT 1)[0];
+      LET $failedTrial = $trialJob.state = "failed" AND $trialJob.subject = $target.owner_subject AND $trialJob.slug = $target.slug;
       LET $stale = $target != NONE
-        AND !($invite.status = "processing" AND $invite.test_kit_recovery_input != NONE)
-        AND ($target.created_at <= $cutoff OR $failedRecovery);
+        AND !($invite.status = "processing" AND $invite.provisioning_recovery_input != NONE)
+        AND $trialJob.state NOT IN ["queued", "running"]
+        AND ($target.created_at <= $cutoff OR $failedRecovery OR $failedTrial);
       LET $leaseExpired = $target != NONE
         AND ($target.provisioning_lease_until = NONE OR $target.provisioning_lease_until <= time::now());
       LET $catalog = (INFO FOR NS STRUCTURE);
@@ -224,13 +232,16 @@ async function compensateOne(
       LET $foreignMember = (SELECT id FROM user_workspace_index
         WHERE workspace = $workspace AND subject != $target.owner_subject LIMIT 1)[0];
       IF !$incomplete OR !$stale OR !$leaseExpired { THROW "workspace-provisioning-convergence-not-stale"; };
-      IF !$ownsPhysical OR $foreignMember != NONE { THROW "workspace-provisioning-convergence-unverified"; };
+      IF !$ownsPhysical OR $foreignMember != NONE OR ($failedRecovery AND
+        ($invite.idp_user_id = NONE OR $invite.idp_user_id != $target.owner_subject)) {
+        THROW "workspace-provisioning-convergence-unverified";
+      };
 
       LET $compensation = (CREATE ONLY workspace_provisioning_compensation CONTENT {
         workspace: $workspace,
         operation: $operation,
         execution: $execution,
-        reason: IF $failedRecovery THEN "failed-provisioning-recovery" ELSE "stale-provisioning-convergence" END,
+        reason: IF $failedRecovery OR $failedTrial THEN "failed-provisioning-recovery" ELSE "stale-provisioning-convergence" END,
         slug: $slug,
         db_name: $dbName
       });
@@ -249,6 +260,10 @@ async function compensateOne(
       DELETE quota_subscription_item WHERE workspace = $workspace;
       DELETE $subscription;
       DELETE $workspace;
+      IF $failedRecovery AND $invite.id != NONE {
+        UPDATE $invite.id SET provisioning_recovery_blocked = NONE
+        WHERE provisioning_recovery_blocked = "workspace-ownership-unverified";
+      };
       COMMIT TRANSACTION;
     `,
     {

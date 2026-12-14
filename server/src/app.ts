@@ -302,7 +302,7 @@ export type AppOptions = {
 export type AppWithWebSocket = Hono<AppBindings> & {
   websocket: typeof websocket;
   startTrialJobWorker: ProTrialJobs["startWorker"];
-  startTestKitRecovery: () => { stop(): void };
+  startInvitationRecovery: () => { stop(): void };
 };
 
 /**
@@ -744,7 +744,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     );
   return {
     routes,
-    startTestKitRecovery: () => inviteService.startTestKitRecovery([...normalizeProtectedEmails(env.TEST_KIT_PROTECTED_EMAILS)]),
+    startInvitationRecovery: () => inviteService.startInvitationRecovery([...normalizeProtectedEmails(env.TEST_KIT_PROTECTED_EMAILS)]),
   };
 }
 
@@ -759,8 +759,8 @@ export function createApp(options: AppOptions = {}): AppWithWebSocket {
   const idpTokenScopeAdapter = options.idpTokenScopeAdapter ?? createIdpTokenScopeAdapter();
   const workspaceCreator = options.workspaceCreator ?? createWorkspaceCreator({ idpTokenScopeAdapter, deliverTrial: deliverProTrial });
   const trialJobs = new ProTrialJobs(new SurrealTrialJobStore(), new SurrealTrialStore(), workspaceCreator);
-  const { routes, startTestKitRecovery } = buildRoutes({ ...options, runRegistry, runBus, idpTokenScopeAdapter, workspaceCreator }, aiStream, trialJobs);
+  const { routes, startInvitationRecovery } = buildRoutes({ ...options, runRegistry, runBus, idpTokenScopeAdapter, workspaceCreator }, aiStream, trialJobs);
 
   // 把 Bun WS handler 挂到 app 上，startup 透传给 Bun.serve；不改变 app 的 fetch/request 用法。
-  return Object.assign(routes, { websocket, startTrialJobWorker: () => trialJobs.startWorker(), startTestKitRecovery }) as unknown as AppWithWebSocket;
+  return Object.assign(routes, { websocket, startTrialJobWorker: () => trialJobs.startWorker(), startInvitationRecovery }) as unknown as AppWithWebSocket;
 }

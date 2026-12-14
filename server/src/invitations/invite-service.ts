@@ -40,6 +40,7 @@ export type InviteCollect = Readonly<{
 }>;
 
 export type InviteResult = Readonly<{
+  resumed?: true;
   idempotencyKey: string;
   status: "completed" | "failed" | "processing";
   replayed: boolean;
@@ -118,7 +119,7 @@ function retryableInviteFailure(code: string | null): boolean {
 
 /** IdP 邀请 token 有效期（ma_hono provision/reissue 恒定 24h）。 */
 const ACTIVATION_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
-const TEST_KIT_RECOVERY_MAX_ATTEMPTS = 3;
+const INVITE_RECOVERY_MAX_ATTEMPTS = 3;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -127,7 +128,11 @@ function sleep(ms: number): Promise<void> {
 function replayResult(row: InviteAuditRow): InviteResult {
   const o = row.outcome;
   const pendingCollect = row.status === "completed" && row.activationUrlPending;
-  const note = row.status === "processing"
+  const note = row.recoveryBlocked
+    ? "开通补偿无法核实归属，需联系运营人工处理；请勿重复提交"
+    : row.errorCode === "invite-recovery-identity-changed"
+      ? "身份与原开通申请不符，需联系运营核对；请勿重复提交"
+    : row.status === "processing"
     ? "开通仍在进行：轮询本端点；完成后经 collect-delivery 一次性收取激活链接"
     : pendingCollect
       ? "重放返回既有结果；激活链接尚未收取，调用 collect-delivery 一次性获取"
@@ -142,6 +147,7 @@ function replayResult(row: InviteAuditRow): InviteResult {
   return {
     idempotencyKey: row.idempotencyKey,
     status: row.status,
+    ...(row.status === "completed" && row.resumed ? { resumed: true } : {}),
     replayed: true,
     user: o ? { id: o.idpUserId, email: row.email, status: o.idpUserStatus, outcome: o.userOutcome } : null,
     workspace: o?.workspaceDb && o.workspaceOutcome
@@ -205,7 +211,7 @@ export class InviteService {
       reason: input.reason,
       requestDigest: digest,
       testKitCancellationToken: cancellationToken,
-      testKitRecoveryInput: options?.testKit ? input : undefined,
+      recoveryInput: input,
     }));
     if (claim.kind === "existing") {
       const row = claim.row;
@@ -236,7 +242,7 @@ export class InviteService {
           }
           return replayResult(current);
         }
-        return this.runWithWindow(actor, input, row.id, workspaceName, expiresAt, idp, true, budget, execution, resumed.cancellationToken, resumed.userId, row.repairWorkspace);
+        return this.runWithWindow(actor, input, row.id, workspaceName, expiresAt, idp, true, budget, execution, resumed.cancellationToken, resumed.userId, row.repairWorkspace, row.resumed);
       }
       if (row.status === "processing") {
         const startedAt = row.processingSince ?? row.createdAt;
@@ -274,9 +280,10 @@ export class InviteService {
     cancellationToken?: string,
     resumedUserId?: string,
     repairing?: boolean,
+    recovering?: boolean,
   ): Promise<InviteResult> {
     if (cancellationToken) runningTestKitProvisions.add(input.idempotencyKey);
-    const task = this.execute(actor, input, recordId, workspaceName, expiresAtMs, idp, budget, execution, cancellationToken, resumedUserId, repairing)
+    const task = this.execute(actor, input, recordId, workspaceName, expiresAtMs, idp, budget, execution, cancellationToken, resumedUserId, repairing, recovering)
       .catch(async (error: unknown): Promise<typeof TIMED> => {
         const inviteCode = error instanceof InviteError ? error.code : null;
         const retryable = error instanceof WorkspaceProvisioningConflict || error instanceof AtomicConflictTimeout
@@ -326,16 +333,16 @@ export class InviteService {
     return replayed ? { ...raced, replayed: true } : raced;
   }
 
-  startTestKitRecovery(protectedEmails: string[]): { stop(): void } {
+  startInvitationRecovery(protectedEmails: string[]): { stop(): void } {
     let running = false;
     let stopped = false;
     const tick = async () => {
       if (running || stopped) return;
       running = true;
       try {
-        await this.recoverTestKitInvitations(protectedEmails);
+        await this.recoverInvitations(protectedEmails);
       } catch (error) {
-        console.warn("[test-kit-recovery] sweep failed", { errorClass: error instanceof Error ? error.constructor.name : "NonError" });
+        console.warn("[invitation-recovery] sweep failed", { errorClass: error instanceof Error ? error.constructor.name : "NonError" });
       } finally {
         running = false;
       }
@@ -345,23 +352,25 @@ export class InviteService {
     return { stop() { stopped = true; clearInterval(timer); } };
   }
 
-  async recoverTestKitInvitations(protectedEmails: string[] = []): Promise<void> {
+  async recoverInvitations(protectedEmails: string[] = []): Promise<void> {
     const store = this.deps.store;
-    if (!store.listTestKitRecoveries || !store.claimTestKitRecovery || !store.failTestKitRecovery) return;
-    for (const recordId of await store.listTestKitRecoveries(protectedEmails)) {
+    if (!store.listRecoveries || !store.claimRecovery || !store.failRecovery) return;
+    for (const recordId of await store.listRecoveries(protectedEmails)) {
       const budget = new ProvisioningBudget();
       const execution = { id: crypto.randomUUID(), deadline: new Date(Date.now() + budget.remaining()) };
-      const claim = await store.claimTestKitRecovery(recordId, execution, protectedEmails);
+      const claim = await store.claimRecovery(recordId, execution, protectedEmails);
       if (!claim) continue;
       const parsed = createOpsInvitationSchema.safeParse(claim.input);
       const input = parsed.success ? parsed.data : null;
       const expiresAt = input ? Date.parse(input.aiAllowance.expiresAt) : 0;
-      if (!input || expiresAt <= Date.now() || !claim.cancellationToken
-        || claim.attempts > TEST_KIT_RECOVERY_MAX_ATTEMPTS || recordIdFor(claim.key) !== recordId
-        || input.idempotencyKey !== claim.key || testKitInviteKey(input.email) !== claim.key
-        || requestDigest(input, true) !== claim.digest) {
-        await store.failTestKitRecovery(recordId, execution, claim.attempts > TEST_KIT_RECOVERY_MAX_ATTEMPTS
-          ? "invite-recovery-attempt-limit" : "invite-recovery-input-unusable");
+      if (!input || expiresAt <= Date.now() || (claim.testKit && !claim.cancellationToken)
+        || claim.attempts > INVITE_RECOVERY_MAX_ATTEMPTS || recordIdFor(claim.key) !== recordId
+        || input.idempotencyKey !== claim.key
+        || (claim.testKit ? testKitInviteKey(input.email) !== claim.key : claim.key.startsWith(TEST_KIT_KEY_PREFIX))
+        || requestDigest(input, claim.testKit || undefined) !== claim.digest) {
+        await store.failRecovery(recordId, execution, claim.attempts > INVITE_RECOVERY_MAX_ATTEMPTS
+          ? claim.testKit ? "invite-recovery-attempt-limit" : INVITE_PROVISIONING_STALE
+          : "invite-recovery-input-unusable");
         continue;
       }
       try {
@@ -373,7 +382,7 @@ export class InviteService {
       } catch (error) {
         const permanent = error instanceof InviteError && !retryableInviteFailure(error.code)
           || error instanceof IdpAdminError && error.status !== undefined && error.status < 500 && error.status !== 429;
-        if (permanent) await store.failTestKitRecovery(recordId, execution, error.code);
+        if (permanent) await store.failRecovery(recordId, execution, error.code);
       }
     }
   }
@@ -402,6 +411,13 @@ export class InviteService {
         if (!user || user.id !== resumedUserId) throw new InviteError(INVITE_PROVISIONING_REPAIR, PROVISIONING_REPAIR_MESSAGE);
         return { user, created: false, activationUrl: null };
       }
+      if (recovering && !cancellationToken && resumedUserId) {
+        const user = await idp.findUserByEmail(input.email, signal);
+        if (!user || user.id !== resumedUserId) {
+          throw new InviteError("invite-recovery-identity-changed", "身份与原申请不符，需运营人工核对");
+        }
+        return { user, created: false, activationUrl: null };
+      }
       return idp.ensureUser({
         signal,
         email: input.email,
@@ -419,11 +435,11 @@ export class InviteService {
     let activationUrl = ensured.activationUrl;
     if (cancellationToken && ensured.created) {
       await budget.run(signal => this.deps.store.saveActivationUrl(recordId, ensured.activationUrl, user.id, execution, signal));
-    } else if (activationUrl) {
-      await budget.run(signal => this.deps.store.saveActivationUrl(recordId, ensured.activationUrl, ensured.created ? user.id : undefined, execution, signal).catch(() => undefined));
     } else {
-      // 续跑/复用：IdP 不重复签发，读回上环已签发暂存的链接。
-      activationUrl = await budget.run(() => this.deps.store.storedActivationUrl(recordId).catch(() => null));
+      if (!activationUrl) activationUrl = await budget.run(() => this.deps.store.storedActivationUrl(recordId));
+      if (!cancellationToken) {
+        await budget.run(signal => this.deps.store.saveActivationUrl(recordId, activationUrl, user.id, execution, signal));
+      }
     }
 
     // trialReady：不建工作区/权益/额度——只交付「已激活可登录、零工作区」的用户，

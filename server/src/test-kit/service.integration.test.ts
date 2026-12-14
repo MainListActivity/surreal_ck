@@ -202,13 +202,13 @@ async function interruptedWithIdpUser(name: string, actor = AGENT) {
   return { id, email, token, user, workspaceSlug };
 }
 
-async function recoverySnapshot(name: string, expiredRequest = false) {
+async function recoverySnapshot(name: string, expiredRequest = false, testKit = true) {
   const args = provisionArgs(name);
-  const key = `test-kit:${stableSha256(args.email).slice(0, 32)}`;
+  const key = testKit ? `test-kit:${stableSha256(args.email).slice(0, 32)}` : `ops-${name}`;
   const recordId = `ops_invitation:${stableSha256(key).slice(0, 40)}`;
   const id = new StringRecordId(recordId);
   const token = crypto.randomUUID();
-  const { user, activationUrl } = await fakeIdp.ensureUser({ ...args, cancellationToken: token });
+  const { user, activationUrl } = await fakeIdp.ensureUser({ ...args, cancellationToken: testKit ? token : undefined });
   const input = {
     ...args, workspaceName: args.displayName, planKey: "trial",
     quotaPlanRevisionId: DEFAULT_TEST_SUBJECT_QUOTA_PLAN_REVISION,
@@ -218,13 +218,13 @@ async function recoverySnapshot(name: string, expiredRequest = false) {
   const digest = stableSha256(JSON.stringify({
     email: input.email, displayName: input.displayName, workspaceSlug: input.workspaceSlug, workspaceName: input.workspaceName,
     planKey: input.planKey, productPlanRevisionId: null, quotaPlanRevisionId: input.quotaPlanRevisionId,
-    aiAllowance: { ...input.aiAllowance, expiresAt: undefined }, reason: input.reason,
+    aiAllowance: testKit ? { ...input.aiAllowance, expiresAt: undefined } : input.aiAllowance, reason: input.reason,
   }));
   const execution = { id: crypto.randomUUID(), deadline: new Date(Date.now() + 60_000) };
   const store = new SurrealInviteAuditStore(async () => queryClient());
   await store.claim({
     ...input, execution, recordId, operatorSubject: AGENT.subject, authorizedCapability: "subscription.manage",
-    requestDigest: digest, testKitCancellationToken: token, testKitRecoveryInput: input,
+    requestDigest: digest, testKitCancellationToken: testKit ? token : undefined, recoveryInput: input,
   });
   await store.saveActivationUrl(recordId, activationUrl, user.id, execution);
   await db!.query("UPDATE $id SET processing_since = time::now() - 16m, execution_until = time::now() - 1s;", { id });
@@ -785,9 +785,9 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     for (const stage of ["no-workspace", "reserved", "entitlement_resolved", "policy_applied", "template_applied", "owner_seeded", "index_ready", "completed"]) {
       const suffix = stage.replaceAll("_", "-");
       const { args, id, input, recordId, user } = await recoverySnapshot(`resume-${suffix}`);
-      const [snapshot] = await q("SELECT test_kit_recovery_input FROM $id;", { id });
-      expect(snapshot).toMatchObject({ test_kit_recovery_input: input });
-      expect(createOpsInvitationSchema.safeParse(snapshot?.test_kit_recovery_input)).toMatchObject({ success: true });
+      const [snapshot] = await q("SELECT provisioning_recovery_input FROM $id;", { id });
+      expect(snapshot).toMatchObject({ provisioning_recovery_input: input });
+      expect(createOpsInvitationSchema.safeParse(snapshot?.provisioning_recovery_input)).toMatchObject({ success: true });
       const dbName = `ws_resume_${stage.replaceAll("-", "_")}`;
       const connections: Surreal[] = [];
       let interrupt = stage === "policy_applied";
@@ -833,18 +833,18 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
           const workspace = await q("SELECT id FROM workspace WHERE slug = $slug;", { slug: args.workspaceSlug });
           originalWorkspace = workspace[0]?.id;
           if (stage === "reserved") {
-            await inviteService({ workspaceCreator: creator() }).recoverTestKitInvitations();
-            expect(await q("SELECT status, test_kit_recovery_attempts FROM $id;", { id })).toEqual([{ status: "processing" }]);
+            await inviteService({ workspaceCreator: creator() }).recoverInvitations();
+            expect(await q("SELECT status, provisioning_recovery_attempts FROM $id;", { id })).toEqual([{ status: "processing" }]);
           }
           await db!.query("UPDATE workspace SET provisioning_lease_until = time::now() - 1s WHERE slug = $slug;", { slug: args.workspaceSlug });
         }
         const [restarted, competing] = [inviteService({ workspaceCreator: creator() }), inviteService({ workspaceCreator: creator() })];
         await Promise.all([
-          restarted.recoverTestKitInvitations(), competing.recoverTestKitInvitations(), runFailedTestKitInvitationReaper(sweep),
+          restarted.recoverInvitations(), competing.recoverInvitations(), runFailedTestKitInvitationReaper(sweep),
           runProvisioningConvergence({ systemDb: queryClient(), now: new Date(Date.now() + DAY) }),
         ]);
-        expect(await q("SELECT status, error_code, test_kit_recovery_attempts FROM $id;", { id }))
-          .toEqual([{ status: "completed", test_kit_recovery_attempts: 1 }]);
+        expect(await q("SELECT status, error_code, provisioning_recovery_attempts FROM $id;", { id }))
+          .toEqual([{ status: "completed", provisioning_recovery_attempts: 1 }]);
         const svc = kit(restarted);
         await expect(svc.status(AGENT, args)).resolves.toMatchObject({
           status: "completed", resumed: true, activationUrl: `https://auth.example/activate/${user.id}`,
@@ -858,6 +858,23 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
       }
     }
   }, 150_000);
+
+  localTest("普通运营邀请重启后由后台完成原请求，保留一次性交付；无效输入明确失败", async () => {
+    const ready = await recoverySnapshot("ops-recovered", false, false);
+    const expired = await recoverySnapshot("ops-expired", true, false);
+    const restarted = inviteService();
+    await restarted.recoverInvitations();
+    await expect(restarted.get(ready.input.idempotencyKey)).resolves.toMatchObject({ status: "completed", resumed: true });
+    await expect(restarted.collect(ready.input.idempotencyKey)).resolves.toMatchObject({
+      status: "completed", activationUrl: `https://auth.example/activate/${ready.user.id}`,
+    });
+    await expect(restarted.collect(ready.input.idempotencyKey)).resolves.toMatchObject({ activationUrl: null });
+    await expect(restarted.get(expired.input.idempotencyKey)).resolves.toMatchObject({ status: "failed" });
+    await expect(restarted.collect(expired.input.idempotencyKey)).resolves.toMatchObject({
+      errorCode: "invite-recovery-input-unusable", activationUrl: null,
+    });
+    expect(await fakeIdp.findUserByEmail(expired.args.email)).toMatchObject({ id: expired.user.id });
+  });
 
   localTest("不可恢复时快速补偿；未核实归属的物理库保留并提示管理员", async () => {
     const deps = {
@@ -873,16 +890,20 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
         provisioning_lease_until: time::now() - 1s };
         ${unsafe ? "DEFINE DATABASE ws_resume_unverified;" : ""}`,
       { slug: args.workspaceSlug, dbName, name: args.displayName, subject: user.id, operation: recordId });
-      await inviteService().recoverTestKitInvitations();
+      await inviteService().recoverInvitations();
       expect(await kit().status(AGENT, args)).toMatchObject({ status: "failed", cleanupStatus: "pending" });
       await runFailedTestKitInvitationReaper(deps);
       expect(cancellationAttempts.get(token)).toBeUndefined();
-      const result = await runProvisioningConvergence({ systemDb: queryClient() });
+      const alerts: unknown[] = [];
+      const result = await runProvisioningConvergence({ systemDb: queryClient(), alert: async message => { alerts.push(message); } });
       expect(result.results).toContainEqual(expect.objectContaining({
         slug: args.workspaceSlug, outcome: unsafe ? "skipped" : "cleaned",
       }));
       await runFailedTestKitInvitationReaper(deps);
       if (unsafe) {
+        expect(alerts).toContainEqual(expect.objectContaining({ items: expect.arrayContaining([
+          expect.objectContaining({ slug: args.workspaceSlug, result: "ownership-unverified" }),
+        ]) }));
         expect(await databases()).toContain(dbName);
         expect(await kit().status(AGENT, args)).toMatchObject({ status: "cleanup_failed", cleanupError: "workspace-ownership-unverified" });
         expect(cancellationAttempts.get(token)).toBeUndefined();
