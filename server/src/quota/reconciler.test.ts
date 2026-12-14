@@ -301,6 +301,7 @@ describe("QuotaReconciler", () => {
       kind: "retry",
       outcome: "commit_unknown",
       observedAfterGeneration: 1,
+      nextAttemptAt: DateTime.fromEpochNanoseconds(now.nanoseconds + 500_000_000n),
     });
   });
 
