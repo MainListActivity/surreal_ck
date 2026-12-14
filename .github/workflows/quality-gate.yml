@@ -178,6 +178,7 @@ jobs:
           python3 -B scripts/deploy/meeting-evidence-backup.test.py
           python3 scripts/deploy/ops-alert/sck-ops-alert.test.py
           python3 -B scripts/deploy/cf-usage-alert/sck-cf-usage-alert.test.py
+          python3 -B scripts/deploy/entitlement-patrol/sck-entitlement-patrol.test.py
           node cloudflare/compat-runtime.test.mjs
           python3 -B scripts/deploy/synth-monitor/sck-test-subject-expiry.test.py
           python3 scripts/deploy/gap-alert/evaluate_run_test.py
