@@ -1,10 +1,11 @@
 import { test, expect } from "bun:test";
-import { StringRecordId, Surreal } from "surrealdb";
+import { RecordId, StringRecordId, Surreal } from "surrealdb";
 import { SignJWT, generateKeyPair, exportJWK } from "jose";
 import { loadPlatformContentScripts } from "@surreal-ck/shared/platform-content-schema";
 import { CONTENT_SEARCH_QUERY } from "@surreal-ck/shared";
 import { defineReaderFixture } from "../../test/define-reader-fixture";
 import { homedir } from "node:os";
+import { isAtomicConflict } from "../db/atomic-conflict-retry";
 import { ensureSystemSchema } from "../db/system-schema";
 import { SurrealProductEntitlementStore } from "../product-entitlement/store";
 import { writeContentReaderProjection } from "./reader-projection";
@@ -122,9 +123,11 @@ test("content reader development DB permissions", async () => {
         publicationStatus: "published", licenseFromSeconds: now - 60, licenseUntilSeconds: null, licenseActions: ["browse"],
       })).rejects.toThrow("content-entitlement-changed");
       const rootSession = async (database: string) => ({
-          async query() {
+          async query(_sql: string, params?: Record<string, unknown>) {
+            const workspaceId = typeof params?.db === "string" && params.db.startsWith("ws_race_")
+              ? `workspace:${params.db}` : "workspace:entitlement";
             return database === "_system"
-              ? [[{ subject: "human", workspace: { id: "workspace:entitlement", status: "active" } }]]
+              ? [[{ subject: "human", workspace: { id: workspaceId, status: "active" } }]]
               : [[{ id: "user:human" }]];
           },
       });
@@ -184,7 +187,96 @@ test("content reader development DB permissions", async () => {
       expect(await exchange(searchCaller, {})).toEqual({ status: "empty" });
       expect(await reader.query("SELECT body_text FROM content_version:v;")).toEqual([[]]);
       expect(await reader.query(CONTENT_SEARCH_QUERY, filters)).toEqual([[]]);
+      const concurrentReader = new Surreal();
+      try {
+        await concurrentReader.connect(url, { namespace: "test", database: "content" });
+        for (let round = 0; round < 3; round++) {
+          const workspaceDb = `ws_race_${round}`;
+          const workspace = new RecordId("workspace", workspaceDb);
+          const previous = new RecordId("workspace_product_entitlement", `${workspaceDb}_previous`);
+          const next = new RecordId("workspace_product_entitlement", `${workspaceDb}_next`);
+          await system.query(`
+            CREATE $workspace SET db_name = $workspaceDb, owner_subject = "human",
+              slug = $workspaceDb, name = "Concurrent revocation", status = "active";
+            CREATE $previous SET workspace = $workspace, revision = 1, digest = "sha256:fixture",
+              resolver_version = "test", summary = "Authorized", base_source_kind = "none",
+              content_collections = [{ collection_key: "core", display_name: "Core" }],
+              content_actions = ["search", "read"], content_sources = [], ai_actions = [], features = [], correlation_id = "fixture";
+            CREATE $next SET workspace = $workspace, revision = 2, digest = "sha256:revoked",
+              resolver_version = "test", summary = "Revoked", base_source_kind = "none",
+              content_collections = [], content_actions = [], content_sources = [], ai_actions = [], features = [], correlation_id = "revoke";
+            UPDATE $workspace SET current_product_entitlement = $previous;
+          `, { workspace, workspaceDb, previous, next });
+          const before = await store.contentSnapshot(String(workspace));
+          if (!before) throw new Error("并发测试缺少初始权益快照");
+          const revision = `1:${before.generation}`;
+          const start = Math.floor(Date.now() / 1000);
+          const write = {
+            workspaceId: workspaceDb, revision, revisionNumber: 1, digest: before.digest,
+            generation: before.generation, resolverVersion: "test", collections: ["core"],
+            contentActions: ["search", "read"], aiActions: [], allowedSubjects: ["human"],
+            confirmedUntilSeconds: start + 60, versionId: "content_version:v", itemId: "content_item:i",
+            licenseId: "source_license_revision:l", gateActions: ["search", "read"], gateAiActions: [],
+            sourceStatus: "active" as const, publicationStatus: "published",
+            licenseFromSeconds: start - 60, licenseUntilSeconds: null, licenseActions: ["search", "read"],
+          };
+          await writeContentReaderProjection(sync, write);
+          await concurrentReader.authenticate(await issue("human", revision, "60s", workspaceDb));
+          expect(await concurrentReader.query("SELECT body_text FROM content_version:v;"))
+            .toEqual([[{ body_text: "synthetic body" }]]);
 
+          const [revocation, renewal] = await Promise.all([system.beginTransaction(), sync.beginTransaction()]);
+          const revokingStore = new SurrealProductEntitlementStore(
+            async () => ({ async query(sql, vars) { return await revocation.query(sql, vars).collect(); } }),
+            "test", true, undefined, "content",
+          );
+          // 保留生产事务体，等两个连接都写完再同时发出 COMMIT。
+          const commits = await (async () => {
+            try {
+              await Promise.all([
+                revokingStore.pointWorkspace(String(workspace), String(next)),
+                writeContentReaderProjection({
+                  async query(sql, vars) {
+                    return await renewal.query(sql.trim().replace(/^BEGIN;|COMMIT;$/gu, ""), vars).collect();
+                  },
+                }, { ...write, confirmedUntilSeconds: start + 120 }),
+              ]);
+            } catch (error) {
+              await Promise.allSettled([revocation.cancel(), renewal.cancel()]);
+              throw error;
+            }
+            return await Promise.allSettled([revocation.commit(), renewal.commit()]);
+          })();
+          expect(commits.map((result) => result.status).sort()).toEqual(["fulfilled", "rejected"]);
+          for (const result of commits) {
+            if (result.status === "rejected" && !isAtomicConflict(result.reason)) throw result.reason;
+          }
+          if (commits[0]?.status === "rejected") {
+            await store.pointWorkspace(String(workspace), String(next));
+          }
+          expect((await store.currentSnapshot(String(workspace)))?.revision).toBe(2);
+          const scope = { workspaceDb, authority: new RecordId("content_entitlement_authority", [workspaceDb]) };
+          const assertClosed = async () => {
+            expect(await root.query(`
+              SELECT status FROM content_authorization_projection WHERE workspace_id = $workspaceDb;
+              SELECT status FROM content_read_gate WHERE workspace_id = $workspaceDb;
+              SELECT revision, digest FROM $authority;
+            `, scope)).toEqual([
+              [{ status: "closed" }], [{ status: "closed" }], [{ revision: 2, digest: "sha256:revoked" }],
+            ]);
+            expect(await concurrentReader.query("SELECT body_text FROM content_version:v;")).toEqual([[]]);
+          };
+          await assertClosed();
+          await expect(writeContentReaderProjection(sync, write)).rejects.toThrow("content-entitlement-changed");
+          expect(await exchange({ ...searchCaller, raw: { db: workspaceDb, exp: start + 60 } }, {}))
+            .toEqual({ ok: false, error: "action_denied" });
+          await assertClosed();
+          await root.query(`
+            DELETE content_authorization_projection WHERE workspace_id = $workspaceDb;
+            DELETE content_read_gate WHERE workspace_id = $workspaceDb;
+          `, scope);
+        }
+      } finally { await concurrentReader.close(); }
       await system.query(`
         DEFINE DATABASE ws_lifecycle;
         INSERT INTO user_workspace_index { subject: "human", workspace: workspace:entitlement,
