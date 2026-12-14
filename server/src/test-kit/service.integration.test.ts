@@ -516,6 +516,25 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     expect(await fakeIdp.findUserByEmail(email)).toMatchObject({ status: "disabled" });
   });
 
+  localTest("失败开通清理异常只记录错误类，不记录错误内容", async () => {
+    const { email } = await interruptedWithIdpUser("cleanup-error-class");
+    const key = `test-kit:${stableSha256(email).slice(0, 32)}`;
+    const logs: { event: string; fields: Record<string, unknown> }[] = [];
+    await runFailedTestKitInvitationReaper({
+      systemDb: {
+        async query(sql, params) {
+          if (params?.key === key) throw new TypeError("fixture details must not be logged");
+          return queryClient().query(sql, params);
+        },
+      },
+      dropDatabase: async () => { throw new Error("no workspace to remove"); },
+      cancelIdpProvision: fakeIdp.cancelProvision,
+      log: (event, fields) => logs.push({ event, fields }),
+    });
+    expect(logs.filter(({ event }) => event === "test_kit.cleanup_failed"))
+      .toEqual([{ event: "test_kit.cleanup_failed", fields: { errorClass: "TypeError" } }]);
+  });
+
   localTest("旧 managed 邀请保留产物；仅经归属核验隔离后可用同一键重投", async () => {
     const approveSql = await readFile(new URL("../../../docs/runbooks/approve-legacy-test-kit-repair.surql", import.meta.url), "utf8");
     const reaper = () => runFailedTestKitInvitationReaper({

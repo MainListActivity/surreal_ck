@@ -598,8 +598,8 @@ export async function runFailedTestKitInvitationReaper(deps: TestSubjectReaperDe
       if (!cleaned && !deferredRows.some((row) => row.key === key)) {
         deferredRows.push({ key, reason: "unknown" });
       }
-    } catch {
-      log("test_kit.cleanup_failed", {});
+    } catch (error) {
+      log("test_kit.cleanup_failed", { errorClass: error instanceof Error ? error.constructor.name : "NonError" });
     }
   }
   const signature = deferredRows.map((row) => `${row.key}:${row.reason}`).sort().join(",");
