@@ -40,6 +40,16 @@ const IDP_ADMIN_TIMEOUT_MS = 30_000;
 
 const normalizeEmail = (email: string) => email.trim().toLowerCase();
 
+async function readJsonOrNull(res: Response, signal?: AbortSignal): Promise<unknown> {
+  try {
+    return await res.json();
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error instanceof SyntaxError) return null;
+    throw error;
+  }
+}
+
 function asUser(value: unknown): IdpUser | null {
   if (!value || typeof value !== "object") return null;
   const row = value as Record<string, unknown>;
@@ -108,8 +118,8 @@ export class HttpIdpAdminClient {
   private async findUser(email: string, signal?: AbortSignal): Promise<IdpUser | null> {
     const tenantId = await this.resolveTenantId(signal);
     const res = await this.admin(`/admin/tenants/${tenantId}/users`, { signal });
-    const body = await res.json().catch(() => null) as { users?: unknown[] } | null;
-    if (!res.ok || !Array.isArray(body?.users)) {
+    const body = res.ok ? await readJsonOrNull(res, signal) as { users?: unknown[] } | null : null;
+    if (!Array.isArray(body?.users)) {
       throw new IdpAdminError("idp-admin-user-list-failed", `IdP 用户列表不可用（${res.status}）`, res.status);
     }
     const wanted = normalizeEmail(email);
@@ -232,7 +242,7 @@ export class HttpIdpAdminClient {
     }
   }
 
-  async cancelProvision(cancellationToken: string): Promise<void> {
+  async cancelProvision(cancellationToken: string, expected?: { id: string; email: string }): Promise<void | "disabled"> {
     const signal = AbortSignal.timeout(IDP_ADMIN_TIMEOUT_MS);
     const tenantId = await this.resolveTenantId(signal);
     const res = await this.admin(`/admin/tenants/${tenantId}/users/cancel-provision`, {
@@ -240,9 +250,15 @@ export class HttpIdpAdminClient {
       signal,
       body: JSON.stringify({ cancellation_token: cancellationToken }),
     });
-    if (res.status !== 204) {
-      throw new IdpAdminError("idp-admin-cancellation-failed", `IdP 无法撤销未激活开通（${res.status}）`, res.status);
+    if (res.status === 204) return;
+    if (res.status === 409 && expected) {
+      const body = await readJsonOrNull(res, signal) as { error?: unknown } | null;
+      if (body?.error === "invalid_state") {
+        const user = await this.findUserByEmail(expected.email);
+        if (user?.id === expected.id && user.status === "disabled") return "disabled";
+      }
     }
+    throw new IdpAdminError("idp-admin-cancellation-failed", `IdP 无法撤销未激活开通（${res.status}）`, res.status);
   }
 
   /**
@@ -319,10 +335,10 @@ export function createProvisionTokenSource(input: {
 export type IdpAdminClientSource = () => Promise<HttpIdpAdminClient | null>;
 
 export function createIdpProvisionCancellation(source: IdpAdminClientSource) {
-  return async (cancellationToken: string): Promise<void> => {
+  return async (cancellationToken: string, expected?: { id: string; email: string }): Promise<void | "disabled"> => {
     const idp = await source();
-    if (!idp) throw new Error("IdP provision token 未配置");
-    await idp.cancelProvision(cancellationToken);
+    if (!idp) throw new IdpAdminError("idp-admin-not-configured", "IdP provision token 未配置");
+    return idp.cancelProvision(cancellationToken, expected);
   };
 }
 
