@@ -170,8 +170,8 @@ export function createHostedTranscriptionQuotaFactory({
 
 export async function readHostedTranscriptionUsage(db: QuotaSession, workspace: string, now: Date) {
   const quota = (await currentQuotas(db, [workspace], now)).get(workspace);
-  if (!quota || quota.kind === "legacy") return null;
-  if (quota.kind !== "metered") return { usedHours: 0, totalHours: 0, exhausted: true };
+  if (quota?.kind === "legacy") return null;
+  if (quota?.kind !== "metered") return { usedHours: 0, totalHours: 0, exhausted: true };
   const [samples] = await db.query<[number | undefined]>(
     "SELECT VALUE samples FROM ONLY $id;", { id: quota.id },
   ).collect();

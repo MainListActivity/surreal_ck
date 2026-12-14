@@ -184,7 +184,7 @@ export class AiAllowanceService {
     return typeof row?.db_name === "string" ? row.db_name : null;
   }
 
-/** workspace db_name → 当前 AI 动作；仅已确认遗留工作区返回 null。 */
+  /** workspace db_name → 当前 AI 动作；仅已确认遗留工作区返回 null。 */
   async entitledActions(dbName: string): Promise<readonly string[] | null> {
     const gate = await this.entitlementGate(dbName);
     return gate ? gate.actions : null;
@@ -194,8 +194,8 @@ export class AiAllowanceService {
    * LCA08 读端门禁：权益动作 + 当前有效商业来源前缀（`<kind>:<sourceId>:`）。
    * plan_cycle 桶的可消费资格必须对齐当前商业来源：试用转付费后旧试用桶立即
    * 失去资格（即便 terminated_at 标记尚未落库，读端也按当前来源 fail-closed）；
-   * 快照缺失或 base_source_kind = none 时 plan_cycle 桶一律不可消费（保留模式
-   * 停止新的计量动作，不扩大访问）。购买/补偿桶不受来源更替影响。
+   * 非托管工作区必须有快照和有效商业来源；动作以当前商业来源为准，
+   * 购买/补偿桶不能绕过动作授权。
    */
   private async entitlementGate(dbName: string): Promise<{
     actions: readonly string[];
@@ -266,10 +266,10 @@ export class AiAllowanceService {
       };
     }
     if (row && !row.snapshot && !row.commercial_history && !row.current) return null;
-    if (!row?.snapshot || !row.current || !Array.isArray(row.current.actions)) {
+    const source = row?.current;
+    if (!row?.snapshot || !source || !Array.isArray(source.actions)) {
       return { actions: [], planCyclePrefix: null };
     }
-    const source = row.current;
     const planCyclePrefix = aiAllowancePlanPrefix({
       kind: source.status === "trialing" ? "trial" : "subscription", sourceId: String(source.subscription),
       effectiveFrom: String(source.effective_from),
