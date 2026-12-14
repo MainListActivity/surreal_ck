@@ -1,6 +1,7 @@
 <script lang="ts">
   import RecordingDisclosure from "./RecordingDisclosure.svelte";
   import RecordingIndicator from "./RecordingIndicator.svelte";
+  import { leaseDelay } from "../../lib/meeting/lease-delay";
   import { recordingNotice } from "../../lib/meeting/recording-notice";
   import { meetingCatalog } from "../../lib/i18n/meeting";
   import { onDestroy, onMount } from "svelte";
@@ -79,8 +80,8 @@
   let noting = $state(false);
   let noteStatus = $state<"" | "saving" | "saveDetailsFailed" | "interrupted">("");
   let noteTitle = $state("");
-  // 落库管线看门狗：轮询静默超过阈值先重启轮询器（自动重建），再持续沉默则亮「纪要记录已中断」并上报。
-  let lastTranscriptPollAt = 0;
+  // 落库管线看门狗：轮询静默超过阈值先重启订阅（自动重建），再持续沉默则亮「纪要记录已中断」并上报。
+  let lastTranscriptFrameAt = 0;
   let noteWatchdog: ReturnType<typeof setInterval> | undefined;
   let persistenceAlerted = false;
   let noteContext = $state("");
@@ -90,7 +91,7 @@
   let leaseUntil = 0;
   let renewing = false;
   let attempt = 0;
-  let refreshTimer: ReturnType<typeof setInterval> | undefined;
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined;
   let recordingPoller: AdaptivePoller | undefined;
   let recordingRevision = 0;
 
@@ -156,34 +157,35 @@
     segments = [];
     liveLines = [];
     transcriptSeq = 0;
-    lastTranscriptPollAt = Date.now();
+    lastTranscriptFrameAt = Date.now();
+    let streamed = true;
     transcriptPoller = createAdaptivePoller({
-      getIntervalMs: () => status !== "connected" ? null : transcribing ? 1_000 : 15_000,
-      refresh: async () => {
-        const revision = recordingRevision;
-        const state = await meetingSfuApi.transcript(id, transcriptSeq);
-        if (room !== current || revision !== recordingRevision) return;
-        lastTranscriptPollAt = Date.now();
-        if (noteStatus === "interrupted") noteStatus = "";
-        transcribing = state.transcribing;
-        addSegments(state.segments);
-        if (recorder?.pending) void recorder.flush();
-        liveLines = transcribing ? state.live ?? [] : [];
-        if (!transcribing && transcriber) { transcriptStarting = false; stopTranscriber(); }
-        // 主持人重连或刷新后，服务端仍在转写则自动恢复本地采集。
-        if (transcribing && !transcriber && role === "host") startTranscriber(current, id);
+      getIntervalMs: () => status !== "connected" ? null : streamed || transcribing ? 1_000 : 15_000,
+      refresh: async (signal) => {
+        streamed = await meetingSfuApi.watchTranscript(id, transcriptSeq, signal, (state) => {
+          if (signal.aborted || room !== current) return;
+          lastTranscriptFrameAt = Date.now();
+          if (noteStatus === "interrupted") noteStatus = "";
+          transcribing = state.transcribing;
+          addSegments(state.segments);
+          if (recorder?.pending) void recorder.flush();
+          liveLines = transcribing ? state.live ?? [] : [];
+          if (!transcribing && transcriber) { transcriptStarting = false; stopTranscriber(); }
+          // 主持人重连或刷新后，服务端仍在转写则自动恢复本地采集。
+          if (transcribing && !transcriber && role === "host") startTranscriber(current, id);
+        });
       },
     });
     transcriptPoller.restart();
   }
 
-  // 转写轮询是全房唯一的定稿发言来源：它在重连窗内可能被判停（interval 归 null 或撞 401/403 终态），
+  // 转写订阅是全房唯一的定稿发言来源：它在重连窗内可能被判停（interval 归 null 或撞 401/403 终态），
   // 而采集走独立 socket 不受影响——服务端照常定稿、他人可见，主持人端落库却静默饿死。
-  // 看门狗按「转写中且已连接却长时间读不到轮询结果」判定管线断开：先自动重建（重启轮询器），
+  // 看门狗按「转写中且已连接却长时间读不到转写帧」判定管线断开：先自动重建（重启订阅），
   // 重建后持续沉默则亮中断提示并上报一次 ops_alert。
   function noteWatchdogTick(id: string) {
     if (destroyed || role !== "host" || !recorder || !transcribing || status !== "connected") return;
-    const silenceMs = Date.now() - lastTranscriptPollAt;
+    const silenceMs = Date.now() - lastTranscriptFrameAt;
     if (silenceMs > 30_000) transcriptPoller?.restart();
     if (silenceMs > 60_000) {
       noteStatus = "interrupted";
@@ -315,6 +317,11 @@
     if (grant.recoveredAt) mediaRecovered = true;
   }
 
+  function scheduleLease(failed = false) {
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => { void refreshLease(); }, leaseDelay(leaseUntil, Date.now(), failed));
+  }
+
   async function refreshLease() {
     const current = room;
     if (!current || renewing) return;
@@ -323,13 +330,15 @@
       const grant = await meetingSfuApi.credentials(roomId, recording && consentRoom === roomId);
       if (current !== room) return;
       applyLease(grant);
-      if (role === "host" && !rosterManaged) await refreshAttendees();
+      if (leaseNudge) { clearInterval(leaseNudge); leaseNudge = undefined; }
+      scheduleLease();
+      if (role === "host" && !rosterManaged) void refreshAttendees();
     } catch (cause) {
       if (current !== room) return;
       if ((cause instanceof SfuRequestError && (cause.status === 401 || cause.status === 403)) || Date.now() >= leaseUntil) {
         error = copy.sessionUnavailable;
         disconnect();
-      }
+      } else if (!leaseNudge) scheduleLease(true);
     } finally {
       renewing = false;
     }
@@ -361,6 +370,7 @@
       const notice = recordingNotice(metadata);
       if (!notice) return;
       recordingRevision++;
+      transcriptPoller?.restart();
       recordingInterrupted = notice === "interrupted";
       recordingStopped = notice === "stopped";
       recording = !recordingStopped;
@@ -387,7 +397,8 @@
       .on(RoomEvent.Reconnecting, () => {
         status = "reconnecting";
         recordingPoller?.stop();
-        // 服务端重启后租约不随快照恢复：重连期每 3 秒补缴租约（经实时核验链重新取票），
+        transcriptPoller?.stop();
+        // 服务端重启后租约不随快照恢复：重连期每 3 秒补缴租约，成功即停（经实时核验链重新取票），
         // 否则信令重连因租约未重建一直 503 退避，错过 30 秒重连窗。
         if (!leaseNudge) leaseNudge = setInterval(() => { void refreshLease(); }, 3_000);
         void refreshLease();
@@ -397,7 +408,7 @@
         if (leaseNudge) { clearInterval(leaseNudge); leaseNudge = undefined; }
         reconcile(current);
         if (!recordingStopped) recordingPoller?.nudge();
-        // 重连窗内转写轮询已被判停（reconnecting 期间 interval 归 null），
+        // 重连窗内转写订阅已被判停（reconnecting 期间 interval 归 null），
         // 不重启则定稿发言永远不再到达落库队列——会议纪要静默缺段。
         transcriptPoller?.restart();
       })
@@ -455,13 +466,14 @@
     status = "connected";
     receiveNotice(current.metadata);
     reconcile(current);
-    refreshTimer = setInterval(() => { void refreshLease(); }, 30_000);
+    scheduleLease();
     persistenceAlerted = false;
     if (!noteWatchdog) noteWatchdog = setInterval(() => { noteWatchdogTick(id); }, 10_000);
     startTranscriptPoller(current, id);
     if (!recordingStopped) {
       recordingPoller = createAdaptivePoller({
-        getIntervalMs: () => status === "connected" && !recordingStopped ? 15_000 : null,
+        // 变更由 LiveKit RoomMetadataChanged 通知，低频快照兜底漏报。
+        getIntervalMs: () => status === "connected" && !recordingStopped ? 60_000 : null,
         refresh: async () => {
           const revision = recordingRevision;
           const state = await meetingSfuApi.recording(id);
@@ -501,7 +513,7 @@
 
   function disconnect() {
     attempt++;
-    if (refreshTimer) clearInterval(refreshTimer);
+    clearTimeout(refreshTimer);
     refreshTimer = undefined;
     if (leaseNudge) clearInterval(leaseNudge);
     leaseNudge = undefined;

@@ -1038,3 +1038,28 @@ test("落库中断告警上报：参会人 POST 返回 204", async () => {
     service.close();
   }
 });
+
+test("文字流只给参会人，踢出后现有流关闭且不能重新读取", async () => {
+  const { service, host, app } = rosterTelemetryFixture();
+  const owner = { ...host, subject: "host", workspaceAdmin: false };
+  try {
+    const room = await service.create(owner, 2);
+    const member = await service.invite(owner, room.id, "reader", "listener");
+    const url = `/api/meeting/sfu/rooms/${room.id}/transcript`;
+    const watch = (subject: string) => app.request(url, {
+      headers: { Authorization: `${subject}|workspace1`, Accept: "text/event-stream" },
+    });
+    expect((await watch("outside")).status).toBe(403);
+    expect((await watch("expired")).status).toBe(401);
+    const response = await watch("reader");
+    expect(response.headers.get("content-type")).toContain("text/event-stream");
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    const reader = response.body!.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value)).toContain('"segments":[]');
+    await service.kick(owner, room.id, member.id);
+    expect((await reader.read()).done).toBe(true);
+    expect((await watch("reader")).status).toBe(403);
+  } finally {
+    service.close();
+  }
+});
