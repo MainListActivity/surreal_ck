@@ -546,7 +546,7 @@ function buildServer(
       + "返回 status=processing 时稍后用同一 email 调 test_kit_status。",
       (args) => testKitService.provision(operator, args));
     testKitTool("test_kit_status", "查询测试账号开通进度",
-      "入参 email。开通完成后登记测试主体，并一次性收取激活链接（已收取过则为 null）；失败或中断的开通返回 failed，该邮箱作废。",
+      "入参 email。开通完成后登记测试主体，并一次性收取激活链接（已收取过则为 null）；失败或中断的开通清理后返回 failed，该邮箱作废。返回 cleanup_failed 时撤销未完成、自动重试已停止，请联系管理员。",
       (args) => testKitService.status(operator, args));
     testKitTool("test_kit_list", "列出我开的测试账号",
       "只列本 agent 经 test_kit_provision 开通的测试账号：subject、email、到期时间、所在 workspace。已清理的账号不再出现在列表里；要确认某个邮箱是否已清理，用 test_kit_status，返回 code=purged 表示已清理且该邮箱作废不可复用。",
