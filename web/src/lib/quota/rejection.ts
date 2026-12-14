@@ -24,6 +24,19 @@ export function quotaText(notice: QuotaNotice, language: Locale): string {
   return copy.prefix + [...new Set(lines)].join(copy.separator) + copy.period + copy.advice[first.resource];
 }
 
+export function quotaPresentation(notice: QuotaNotice, language: Locale) {
+  const copy = quotaMessages[language].rejection;
+  const summary = quotaText({ ...notice, usage: notice.usage.slice(0, 1) }, language);
+  const details = new Set<string>();
+  for (const usage of notice.usage.slice(1)) {
+    const line = quotaText({ ...notice, usage: [usage] }, language);
+    if (line !== summary) details.add(line);
+  }
+  if (notice.usage.some(item => item.resource === "field")) details.add(copy.fieldDetail);
+  details.add(notice.reason === "capacity" ? copy.capacityDetail : copy.supportDetail);
+  return { summary, details: [...details] };
+}
+
 export function nativeNotice(failure: QuotaFailure): QuotaNotice {
   if (failure.kind === "exceeded") {
     return { reason: "capacity", usage: failure.violations.map(({ resource, limit, current }) => ({ resource, limit, current })) };
