@@ -148,3 +148,89 @@ test("工作区依赖在入口执行和样式表返回前预载，登录页不�
     release();
   }
 });
+
+for (const [status, language] of [[502, "zh"], [503, "en"]] as const) {
+  test(`API ${status} for 20s: stay signed in, recover bootstrap and preserve edits`, async ({ page, context, baseURL }) => {
+    await context.addCookies([{ name: "mp_lang", value: language, url: baseURL! }]);
+    await page.clock.install();
+    await page.addInitScript(() => {
+      sessionStorage.setItem("oidc.access_token", "fixture");
+      sessionStorage.setItem("oidc.exp", String(Math.floor(Date.now() / 1000) + 3600));
+    });
+    let offline = true;
+    let writes = 0;
+    let probes = 0;
+    let loads = 0;
+    page.on("framenavigated", frame => { if (frame === page.mainFrame()) loads++; });
+    await page.route("**/api/**", route => {
+      const req = route.request();
+      const path = new URL(req.url()).pathname;
+      if (path === "/api/health") probes++;
+      if (req.method() === "POST" && path === "/api/example") writes++;
+      if (offline) return route.fulfill({ status, body: "Bad Gateway" });
+      return route.fulfill({ json: path === "/api/health" ? { status: "ok" } :
+        path === "/api/session/workspaces" ? { workspaces: [], canCreate: true } : path === "/api/pro-trial/accounts" ? [{ key: "example", name: "Example" }] :
+        path === "/api/pro-trial/preview" ? {
+          revision: "1", researchRate: 1, startedAt: "2026-12-14T00:00:00Z", endsAt: "2026-12-21T00:00:00Z",
+          allowance: 100, collections: [], capacity: [], reminderHours: [], excludes: [], expiry: "", fixture: true,
+        } : {} });
+    });
+    const path = "/w/alpha/wb/test?view=grid#row";
+    await page.goto(path);
+    const banner = page.locator(".service-outage");
+    const text = language === "zh" ? "服务暂时不可用，正在重试…" : "Service temporarily unavailable. Retrying…";
+    async function recover() {
+      await expect(banner).toHaveText(text);
+      await expect(banner).toBeVisible();
+      await page.clock.fastForward(19_999);
+      await expect(banner).toBeVisible();
+      await expect(page).toHaveURL(path);
+      await page.clock.fastForward(1);
+      offline = false;
+      await page.clock.fastForward(15_000);
+      await expect(banner).toHaveCount(0);
+      expect(await page.evaluate(() => sessionStorage.getItem("oidc.access_token"))).toBe("fixture");
+    }
+    await recover();
+    await page.locator("main.no-workspace button").first().click();
+    const draft = page.getByPlaceholder("litigation");
+    await draft.fill("draft-not-submitted");
+    offline = true;
+    const codes = await page.evaluate(() => Promise.all(["GET", "POST"].map(async method =>
+      (await fetch("/api/example", { method })).status)));
+    expect(codes).toEqual([status, status]);
+    await expect(draft).toHaveValue("draft-not-submitted");
+    await recover();
+    await expect(draft).toHaveValue("draft-not-submitted");
+    expect(writes).toBe(1);
+    expect(loads).toBe(1);
+    expect(probes).toBeGreaterThanOrEqual(2);
+  });
+}
+
+test("connection refusal shares one recovery loop, ignoring aborts and non-API failures", async ({ page }) => {
+  await page.clock.install();
+  let checks = 0;
+  await page.route("**/api/health", r => {
+    checks++;
+    return r.fulfill(checks === 1 ? { body: "<html>SPA</html>" } : { json: { status: "ok" } });
+  });
+  await page.route("**/api/unreachable", r => r.abort("connectionrefused"));
+  await page.route("**/other", r => r.fulfill({ status: 502 }));
+  await page.goto("/form");
+  await expect(page.locator(".placeholder")).toBeVisible();
+  const banner = page.locator(".service-outage");
+  await page.evaluate(async () => {
+    await fetch("/other");
+    await fetch("/api/unreachable", { signal: AbortSignal.abort() }).catch(() => {});
+  });
+  await expect(banner).toHaveCount(0);
+  await page.evaluate(() => Promise.allSettled([fetch("/api/unreachable"), fetch("/api/unreachable")]));
+  await expect(banner).toBeVisible();
+  await page.clock.fastForward(1000);
+  await expect.poll(() => checks).toBe(1);
+  await expect(banner).toBeVisible();
+  await page.clock.fastForward(3000);
+  await expect(banner).toHaveCount(0);
+  expect(checks).toBe(2);
+});
