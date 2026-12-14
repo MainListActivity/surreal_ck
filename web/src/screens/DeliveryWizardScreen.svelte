@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { startIdleRefresh, waitUntilVisible } from "../lib/idle-refresh";
   import { onMount } from "svelte";
   import DeliveryPullAgentCard from "./DeliveryPullAgentCard.svelte";
   import DeliveryUpgradeCard from "./DeliveryUpgradeCard.svelte";
@@ -14,7 +15,7 @@
   let { orderId, onback }: { orderId: string; onback?: () => void } = $props();
 
   const client = createDeliveryClient();
-  const POLL_MS = 5_000;
+
   const configurable = new Set(["paid", "credentials_pending", "preflight_failed", "plan_ready"]);
 
   let view = $state<DeliveryOrderView | null>(null);
@@ -126,11 +127,23 @@
   }
 
   onMount(() => {
-    void load();
-    const timer = window.setInterval(() => {
-      if (view && document.visibilityState === "visible" && !busy) void client.load(orderId).then((next) => { view = next; }, () => {});
-    }, POLL_MS);
-    return () => window.clearInterval(timer);
+    const controller = new AbortController();
+    void waitUntilVisible(controller.signal).then(load, () => {});
+    return () => controller.abort();
+  });
+
+  const orderState = $derived(view?.state);
+  $effect(() => {
+    // Restart the short delay on transitions, including user-initiated ones.
+    if (!orderState) return;
+    return startIdleRefresh("delivery", async () => {
+      if (!view || busy) return "ok";
+      const previous = view;
+      const next = await client.load(orderId);
+      if (busy || view !== previous) return "ok";
+      view = next;
+      return previous.state === next.state ? "backoff" : "ok";
+    });
   });
 </script>
 

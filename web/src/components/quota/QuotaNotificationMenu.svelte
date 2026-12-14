@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { waitUntilVisible } from "../../lib/idle-refresh";
   import { onMount } from "svelte";
   import { AlertTriangle, Bell, Check, RefreshCw } from "@lucide/svelte";
   import type { QuotaInAppNotification } from "@surreal-ck/shared/native-quota";
@@ -57,7 +58,9 @@
   }
 
   onMount(() => {
-    void load();
+    const controller = new AbortController();
+    void waitUntilVisible(controller.signal).then(load, () => {});
+    return () => controller.abort();
   });
 </script>
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { waitUntilVisible } from "../lib/idle-refresh";
   import { onMount } from "svelte";
   import {
     ArrowRight,
@@ -191,7 +192,7 @@
     const slug = workspace?.slug;
     if (!slug || connectionState !== "open") return;
     const request = new AbortController();
-    void createCreditorAnnouncementsApi(slug).progress(request.signal).then((progress) => {
+    void waitUntilVisible(request.signal).then(() => createCreditorAnnouncementsApi(slug).progress(request.signal)).then((progress) => {
       if (!request.signal.aborted) caseProgress = { slug, progress };
     }, () => undefined);
     return () => request.abort();

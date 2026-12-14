@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import { AlertCircle, Check, LoaderCircle, Plus } from "@lucide/svelte";
   import CreateWorkspaceDialog from "./CreateWorkspaceDialog.svelte";
   import WorkspaceLanguagePicker from "./WorkspaceLanguagePicker.svelte";
@@ -39,10 +39,15 @@
     if (panel.open !== open) panel = { ...panel, open };
   });
 
-  onMount(() => {
-    void reload();
-    return () => { loadGeneration++; };
+  // The initial membership list is already consumed by workspace bootstrap.
+  // Opening the picker is the first time this second list is needed.
+  let requested = false;
+  $effect(() => {
+    if (!open || requested) return;
+    requested = true;
+    untrack(() => void reload());
   });
+  onDestroy(() => { loadGeneration++; });
 
   function publish(next: typeof panel): void {
     panel = next;
