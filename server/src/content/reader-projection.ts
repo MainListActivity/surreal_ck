@@ -173,8 +173,20 @@ export async function fetchContentReaderFactsByVersion(
   };
 }
 
+// 换票与指针切换必须写同一代际行；只读取代际不能阻止并发事务提交旧投影。
 const PROJECTION_SQL = `
 BEGIN;
+LET $authority = (SELECT * FROM ONLY $authorityId);
+IF $generation = NONE {
+  IF $authority != NONE { THROW "content-entitlement-changed"; };
+} ELSE {
+  IF $authority = NONE OR <string>$authority.generation != $generation
+    OR $authority.revision != $revisionNumber OR $authority.digest != $digest {
+    THROW "content-entitlement-changed";
+  };
+  LET $touched = (UPDATE ONLY $authorityId SET write_nonce = rand::uuid() RETURN VALUE write_nonce);
+  IF $touched = NONE { THROW "content-entitlement-changed"; };
+};
 UPSERT $projectionId CONTENT {
   workspace_id: $workspaceId,
   revision: $revision,
@@ -221,6 +233,8 @@ export async function writeContentReaderProjection(
   write: ContentReaderProjectionWrite,
 ): Promise<void> {
   const params = {
+    authorityId: new RecordId("content_entitlement_authority", [write.workspaceId]),
+    generation: write.generation,
     projectionId: new RecordId("content_authorization_projection", [write.workspaceId]),
     gateId: new RecordId("content_read_gate", [write.workspaceId, write.versionId]),
     workspaceId: write.workspaceId,
