@@ -358,10 +358,12 @@ describe("saveRows — 同格并发冲突用户选择", () => {
 
   test("用户选择保留当前值后重查权威行，自己的未保存值被丢弃", async () => {
     const { store, rec } = await seedConflict();
+    expect(store.saveError).not.toBeNull();
 
     await store.keepSaveConflict();
 
     expect(store.saveConflict).toBeNull();
+    expect(store.saveError).toBeNull();
     expect(rec.updates).toEqual([]);
     expect(store.rows).toEqual([{ id: "ent_items:a", values: expect.objectContaining({ name: "别人先写" }) }]);
   });

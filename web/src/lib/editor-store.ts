@@ -429,6 +429,7 @@ export function createEditorStore(deps: EditorDeps) {
   /** 冲突提示里的「保留当前值」：放弃本次提交并重查权威行，确保网格内编辑值被撤回。 */
   async function keepSaveConflict(): Promise<void> {
     state.saveConflict = null;
+    state.saveError = null;
     pendingConflictPatch = null;
     await reloadRows();
   }
