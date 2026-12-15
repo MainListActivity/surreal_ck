@@ -278,3 +278,30 @@ describe("OIP-13 多 Sheet 导入控制器", () => {
     });
   });
 });
+
+test("映射到已有表时有未确认行，只展示已核实数量，不得报完成或重跑", async () => {
+  const only = { ...parsed, sheets: [parsed.sheets[0]] };
+  let calls = 0;
+  const persisted: Array<{ status: string; importedCount: number; rejectedCount: number }> = [];
+  const batchService = {
+    start: async () => ({ id: "import_batch:qa" }),
+    finishSheet: async (_id: string, _sheet: string, update: typeof persisted[number]) => { persisted.push(update); },
+    finish: async () => {},
+  } as unknown as ImportBatchService;
+  const controller = createXlsxImportController({
+    parsed: only,
+    batchService,
+    importNewWorkbook: async () => { throw new Error("unexpected new workbook"); },
+    importExistingSheet: async () => {
+      calls++;
+      return { importedCount: 1, skippedCount: 0, outcomeUnknownCount: 1 };
+    },
+  });
+  controller.setAction(only.sheets[0].name, { kind: "map-existing", targetSheetId: "sheet:synthetic" });
+  await controller.confirm();
+  expect(controller.snapshot.batchStatus).toBe("outcome_unknown");
+  expect(controller.snapshot.results[0]).toMatchObject({ status: "outcome-unknown", importedCount: 1, skippedCount: 0 });
+  expect(persisted).toEqual([expect.objectContaining({ status: "outcome_unknown", importedCount: 1, rejectedCount: 0 })]);
+  await controller.confirm();
+  expect(calls).toBe(1);
+});

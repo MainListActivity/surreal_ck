@@ -30,7 +30,7 @@
       sheet: ParsedXlsxSheet,
       batch?: { id: string; sheetName: string },
       mappings?: TemplateImportMapping[],
-    ) => Promise<{ importedCount: number; skippedCount: number }>;
+    ) => Promise<{ importedCount: number; skippedCount: number; outcomeUnknownCount?: number }>;
   };
 
   let {

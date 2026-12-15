@@ -28,6 +28,7 @@ export const editorRuntimeZh = {
   fieldNotFound: "字段不存在",
   invalidRecord: "记录未通过字段校验",
   wholeRecord: "整条记录",
+  bulkConnecting: "工作区连接正在恢复，本次批量写入尚未提交。",
   pendingBatch: "上次提交结果待核实，请刷新批次结果后再重试",
   missingImportResult: "导入记录写入后未返回结果",
   lastField: "至少保留一个字段",

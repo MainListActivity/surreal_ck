@@ -458,6 +458,32 @@ describe("粘贴溢出补行 — insertBlankRows 返回 id + 回填后 diff 认�
     expect(store.pendingDraftCount).toBe(0);
   });
 
+  test("批量溢出草稿在同一 LIVE 暂停期间全部晋升，失败也不显示已保存", async () => {
+    const { store, conn, rec } = setup({ rows: [] });
+    await store.loadWorkbook("workbook:wb1");
+    const ids = store.insertBlankRows(null, 20, "end");
+    let paused = false;
+    let pauses = 0;
+    const create = conn.createRecord.bind(conn);
+    conn.withBulkWrites = async (run) => {
+      pauses++;
+      paused = true;
+      try { return await run(); } finally { paused = false; }
+    };
+    conn.createRecord = (async (table, data) => {
+      expect(paused).toBe(true);
+      if (data.amount === 5) throw new Error("synthetic write refused");
+      return create(table, data);
+    }) as SurrealConn["createRecord"];
+    const inputs = ids.map((id, i) => ({ _id: id, name: `合成 ${i}`, amount: i }));
+    expect(await store.saveFromSource(inputs)).toBe(false);
+    expect(pauses).toBe(1);
+    expect(rec.creates).toHaveLength(19);
+    expect(store.pendingDraftCount).toBe(1);
+    expect(store.saveError).toContain("synthetic write refused");
+    expect(paused).toBe(false);
+  });
+
   test("溢出行粘贴值未达必填 → 留作 draft 不丢数据", async () => {
     const { store, rec } = setup({ rows: [] });
     await store.loadWorkbook("workbook:wb1");

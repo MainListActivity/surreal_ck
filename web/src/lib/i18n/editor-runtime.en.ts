@@ -30,6 +30,7 @@ export const editorRuntimeEn = {
   fieldNotFound: "Field not found",
   invalidRecord: "This record failed field validation.",
   wholeRecord: "Entire record",
+  bulkConnecting: "The workspace is reconnecting. No bulk write was submitted.",
   pendingBatch: "The last submission is unconfirmed. Refresh the batch results before trying again.",
   missingImportResult: "No result was returned after writing the imported record.",
   lastField: "Keep at least one field.",

@@ -1,4 +1,4 @@
-import { ImportWriteUnconfirmed } from "./import-write-ack";
+import { ImportWriteUnconfirmed, isImportWriteUnconfirmed } from "./import-write-ack";
 import { editorRuntime } from "./i18n/editor-runtime";
 import type { ParsedXlsxImport, ParsedXlsxSheet } from "./xlsx-import";
 import type { ImportBatchService, ImportBatchStatus } from "./import-batch";
@@ -53,6 +53,7 @@ type NewWorkbookResult = {
 type ExistingSheetResult = {
   importedCount: number;
   skippedCount: number;
+  outcomeUnknownCount?: number;
   rejected?: Array<{ rowNumber: number; field: string; reason: string; sourceCells?: string[] }>;
 };
 
@@ -252,20 +253,26 @@ export function createXlsxImportController(input: {
           ...(batchId ? { batch: { id: batchId, sheetName: sheet.name } } : {}),
         });
         firstImportedTargetId ??= action.targetSheetId;
-        resultByName.set(sheet.name, success(sheet.name, imported));
+        const outcomeUnknown = (imported.outcomeUnknownCount ?? 0) > 0;
+        const error = outcomeUnknown ? editorRuntime().pendingBatch : null;
+        resultByName.set(sheet.name, error !== null
+          ? { ...outcomeUnknownSheet(sheet, error), importedCount: imported.importedCount, skippedCount: imported.skippedCount }
+          : success(sheet.name, imported));
         await persistSheetResult(sheet.name, {
-          status: "completed",
+          status: outcomeUnknown ? "outcome_unknown" : "completed",
           importedCount: imported.importedCount,
           rejectedCount: imported.skippedCount,
+          error,
           targetSheetId: action.targetSheetId,
         });
       } catch (cause) {
         const error = safeError(cause);
-        resultByName.set(sheet.name, failedSheet(sheet, error));
+        const unknown = cause instanceof ImportWriteUnconfirmed || isImportWriteUnconfirmed(cause);
+        resultByName.set(sheet.name, unknown ? outcomeUnknownSheet(sheet, error) : failedSheet(sheet, error));
         await persistSheetResult(sheet.name, {
-          status: "failed",
+          status: unknown ? "outcome_unknown" : "failed",
           importedCount: 0,
-          rejectedCount: sheet.rows.length,
+          rejectedCount: unknown ? 0 : sheet.rows.length,
           error,
           targetSheetId: action.targetSheetId,
         });

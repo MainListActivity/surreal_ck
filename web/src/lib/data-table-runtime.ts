@@ -886,7 +886,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
         return { ok: false, error: runtimeError("validation", cause instanceof Error ? cause.message : String(cause), false) };
       }
       try {
-        await conn.transaction(async (tx) => {
+        const apply = () => conn.transaction(async (tx) => {
           const allRows = await tx.query<Record<string, unknown>>(`SELECT * FROM ${meta.tableName}`);
           const changedRemoval = removed.find((column) =>
             allRows.filter((row) => row[column.key] !== undefined && row[column.key] !== null).length
@@ -920,6 +920,8 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
             column_defs: normalized.map(gridColumnToStoredDef),
           });
         });
+        // UPDATE UNSET 涉及整个物理表，不能按预览中非空单元格数估算通知数量。
+        await (removed.some((column) => column.fieldType !== "formula") ? withBulkWrites(conn, apply) : apply());
         columns = normalized;
         records = records.map((record) => recordToGrid(
           { id: record.id, ...record.values },
@@ -1106,6 +1108,9 @@ async function persistImportReceipt(
     sourceCells?: string[];
   },
 ): Promise<void> {
+  // 网络失败后补记「未知」不能覆盖一个已经提交的成功回执；
+  // 未知也不能降级成可重试失败，只有真实成功事务可以收口。
+  const keep = '(status = "success" OR (status = "outcome_unknown" AND $status != "success"))';
   await writer.query(
     `INSERT INTO import_batch_row {
       batch: $batch,
@@ -1118,13 +1123,13 @@ async function persistImportReceipt(
       reason: $reason,
       source_cells: $sourceCells
     } ON DUPLICATE KEY UPDATE
-      status = $status,
-      target_record = $targetRecord,
-      target_updated_at = $targetUpdatedAt,
-      field = $field,
-      reason = $reason,
-      source_cells = $sourceCells,
-      updated_at = time::now()
+      target_record = IF ${keep} THEN target_record ELSE $targetRecord END,
+      target_updated_at = IF ${keep} THEN target_updated_at ELSE $targetUpdatedAt END,
+      field = IF ${keep} THEN field ELSE $field END,
+      reason = IF ${keep} THEN reason ELSE $reason END,
+      source_cells = IF ${keep} THEN source_cells ELSE $sourceCells END,
+      updated_at = IF ${keep} THEN updated_at ELSE time::now() END,
+      status = IF ${keep} THEN status ELSE $status END
     RETURN AFTER`,
     mapNullsToSurrealNone({
       batch: toRecordId(batch.id),
@@ -1439,7 +1444,7 @@ function classifyError(
   }
   const message = cause instanceof Error ? cause.message : String(cause);
   if (isImportWriteUnconfirmed(cause)) return runtimeError("outcome-unknown", editorRuntime().pendingBatch, false);
-  if (message === "bulk-live-not-quiet") return runtimeError("unavailable", editorRuntime().pendingBatch, false);
+  if (message === "bulk-live-not-quiet") return runtimeError("unavailable", editorRuntime().bulkConnecting, false);
   if (/permission|not allowed|IAM/i.test(message)) {
     return runtimeError("permission-denied", describeWriteError(cause), false);
   }

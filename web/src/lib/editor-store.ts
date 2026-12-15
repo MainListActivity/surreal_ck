@@ -612,8 +612,10 @@ export function createEditorStore(deps: EditorDeps) {
     draftId: string,
     values: Record<string, unknown>,
   ): Promise<{ promoted: boolean; newId?: RecordIdString }> {
-    if (!runtime || !state.activeSheetId) return { promoted: false };
-    const merged = recordDrafts.merge(state.activeSheetId, state.rows, state.draftsBySheet, draftId, values);
+    const active = runtime;
+    const sheetId = state.activeSheetId;
+    if (!active || !sheetId) return { promoted: false };
+    const merged = recordDrafts.merge(sheetId, state.rows, state.draftsBySheet, draftId, values);
     if (!merged) return { promoted: false };
     state.rows = merged.rows;
     state.draftsBySheet = merged.draftsBySheet;
@@ -623,14 +625,15 @@ export function createEditorStore(deps: EditorDeps) {
     state.saveError = null;
     emit();
     try {
-      const result = await runtime.promoteDraft(values);
+      const result = await active.promoteDraft(values);
+      if (runtime !== active || state.activeSheetId !== sheetId) return { promoted: false };
       if (result.status === "incomplete") return { promoted: false };
       if (result.status === "failed") {
         state.saveError = result.error.message;
         return { promoted: false };
       }
       const promotedRow = result.record;
-      const next = recordDrafts.promote(state.activeSheetId, state.rows, state.draftsBySheet, draftId, promotedRow);
+      const next = recordDrafts.promote(sheetId, state.rows, state.draftsBySheet, draftId, promotedRow);
       state.rows = next.rows;
       state.draftsBySheet = next.draftsBySheet;
       return { promoted: true, newId: promotedRow.id };
@@ -649,17 +652,36 @@ export function createEditorStore(deps: EditorDeps) {
    * 返回值仅表示「持久化是否有错」；draft 校验未通过不算失败。
    */
   async function saveFromSource(source: Array<Record<string, unknown>>): Promise<boolean> {
-    if (!state.activeSheetId || !state.columns.length) return false;
+    const active = runtime;
+    const sheetId = state.activeSheetId;
+    if (!active || !sheetId || !state.columns.length) return false;
     const { persistedPatches, draftEdits } = recordDrafts.diffSource(source, state.rows, state.columns);
-
-    let ok = true;
-    if (persistedPatches.length) {
-      if (!(await saveRows(persistedPatches))) ok = false;
+    const sameSheet = () => active === runtime && sheetId === state.activeSheetId;
+    try {
+      return await active.bulk(persistedPatches.length + draftEdits.length, async () => {
+        if (!sameSheet()) return false;
+        const saved = !persistedPatches.length || await saveRows(persistedPatches);
+        let failure = saved ? null : state.saveError;
+        for (const edit of draftEdits) {
+          if (!sameSheet()) return false;
+          await commitDraftEdit(edit.draftId, edit.values);
+          failure ??= state.saveError;
+        }
+        if (!sameSheet()) return false;
+        if (failure) {
+          state.saveError = failure;
+          emit();
+        }
+        return saved && !failure;
+      });
+    } catch (cause) {
+      if (sameSheet()) {
+        state.saveError = cause instanceof Error && cause.message === "bulk-live-not-quiet"
+          ? editorRuntime().bulkConnecting : String(cause);
+        emit();
+      }
+      return false;
     }
-    for (const edit of draftEdits) {
-      await commitDraftEdit(edit.draftId, edit.values);
-    }
-    return ok;
   }
 
   /**
