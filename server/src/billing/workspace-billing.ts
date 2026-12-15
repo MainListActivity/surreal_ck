@@ -61,7 +61,7 @@ export async function findWorkspaceSubscription(
 
 // 以验签通知确认交易归属。同一快照版本若有冲突，按归属不明处理。
 const classifyCustomerTransactions = `
-  LET $events = SELECT data.id AS transaction_id, data.subscription_id AS subscription_id, occurred_at
+  LET $events = SELECT data.id AS transaction_id, data.subscription_id AS subscription_id, data.origin AS origin, occurred_at
     FROM billing_event
     WHERE environment = $environment AND data.customer_id = $customerId
       AND string::starts_with(event_type, "transaction.");
@@ -171,6 +171,8 @@ async function readTransactions(db: BillingSession, environment: PaddleEnvironme
   const [transactions] = await db.query<[BillingTransaction[]]>(`
     RETURN {
       ${classifyCustomerTransactions}
+      LET $methodChanges = SELECT VALUE transaction_id FROM $linked
+        WHERE origin = "subscription_payment_method_change";
       LET $direct = SELECT VALUE id FROM billing_transaction
         WHERE environment = $environment AND customer_id = $customerId AND subscription_id = NONE
           AND quota_claim.workspace = $workspace AND quota_claim.customer_id = $customerId;
@@ -194,6 +196,8 @@ async function readTransactions(db: BillingSession, environment: PaddleEnvironme
       WHERE customer_id = $customerId AND (id INSIDE $direct OR id INSIDE $first OR (
         [transaction_id, occurred_at] INSIDE $linkedVersions
         AND [transaction_id, occurred_at] NOTINSIDE $otherVersions))
+        AND !(transaction_id INSIDE $methodChanges AND status != "completed"
+          AND (totals.grand_total ?? totals.total) = "0")
       ORDER BY occurred_at DESC, transaction_id DESC;
     };
   `, { environment, customerId, subscriptions, workspace }).collect();

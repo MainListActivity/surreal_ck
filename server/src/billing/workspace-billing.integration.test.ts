@@ -411,6 +411,12 @@ localTest("验签退款只展示最新的已批准调整，订阅状态由 Paddl
     details: { totals: { grand_total: "0", grand_total_tax: "0" } },
     payments: [{ payment_method_id: "paym_fixture", method_details: { card: { last4: "4242" } } }],
   };
+  await notify("evt_payment_method_ready", "transaction.ready", "2026-12-04T13:20:00Z", {
+    ...paymentMethodChange, status: "ready",
+  });
+  expect(await (await request("paid", "admin")).json()).toMatchObject({
+    transactions: [{ id: "txn_paid" }, { id: "txn_older" }],
+  });
   await notify("evt_payment_method_change", "transaction.completed", "2026-12-04T13:30:00Z", paymentMethodChange);
   const afterPaymentMethodChange = await (await request("paid", "admin")).json();
   expect(afterPaymentMethodChange).toMatchObject({
@@ -453,4 +459,23 @@ localTest("立即恢复计费、换订阅后仍倒序返回全部历史，包含
   expect(result.transactions.map((row) => row.id)).toEqual([
     ...Array.from({ length: 21 }, (_, i) => "txn_history_" + (20 - i)), "txn_buy", "txn_old",
   ]);
+});
+
+localTest("只隐藏零元且未完成的支付方式更新，保留其他待付款及已完成交易", async () => {
+  const workspace = await addWorkspace("method-change");
+  const id = "sub_method_history";
+  await deliver("evt_method_sub", "subscription.updated", { ...subscription, id });
+  await bindSubscription(id, workspace);
+  for (const [suffix, origin, status, amount] of [
+    ["hidden", "subscription_payment_method_change", "ready", "0"],
+    ["bill", "subscription_recurring", "ready", "0"],
+    ["paid", "subscription_payment_method_change", "completed", "0"],
+    ["nonzero", "subscription_payment_method_change", "ready", "100"],
+  ] as const) {
+    await deliver("evt_method_" + suffix, "transaction." + status, {
+      ...transaction("txn_method_" + suffix, id), origin, status, details: { totals: { grand_total: amount } },
+    });
+  }
+  const result = await (await request("method-change", "owner")).json() as { transactions: { id: string }[] };
+  expect(result.transactions.map((row) => row.id).sort()).toEqual(["txn_method_bill", "txn_method_nonzero", "txn_method_paid"]);
 });
