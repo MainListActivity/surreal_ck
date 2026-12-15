@@ -195,4 +195,11 @@
     opacity: .55;
     cursor: not-allowed;
   }
+
+  @media (max-width: 960px) {
+    .toolbar, .view-tabs { flex-wrap: nowrap; }
+    .toolbar { overflow-x: auto; padding: 4px 8px; }
+    .view-tabs { max-width: none; }
+    .view-tabs button, .toolbar > button { min-height: 40px; flex-shrink: 0; }
+  }
 </style>

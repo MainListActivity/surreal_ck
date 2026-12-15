@@ -78,6 +78,7 @@ export const shellEn = {
   searchPlaceholder: "Search workbooks...",
   newDocument: "New document",
   adminRequired: "Admin access required",
+  workspaceActivity: "Activity",
   navigation: "Navigation",
   home: "Home",
   cases: "Casework",

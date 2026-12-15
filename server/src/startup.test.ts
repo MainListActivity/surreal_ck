@@ -829,3 +829,35 @@ function minimalDeps() {
     startReconcileLoop: () => ({ stop: () => {} }),
   };
 }
+
+// production 分支（reusePort=true）不起单测：production 环境会拉起全部真实后台循环，
+// 单测进程无法 boot——该分支由 reuseport-handover 集成测试与生产发布测量覆盖。
+describe("reusePort wiring", () => {
+  const boot = async (envName: "test" | "production", capture: { options?: Record<string, unknown> }) => {
+    await startServer({
+      host: "127.0.0.1",
+      port: 18099,
+      envName,
+      probeNativeQuotaHttp: async () => {},
+      initRootConnection: async () => {},
+      verifyNativeQuotaRootHandshake: async () => {},
+      ensureSystemSchema: async () => {},
+      seedSystemAdmins: async () => {},
+      seedQuotaPlans: async () => {},
+      migrateAllWorkspaces: async () => ({ total: 0, migrated: [] }),
+      createApp: () => ({ fetch: () => new Response("ok") }),
+      serve: (options) => {
+        capture.options = options as unknown as Record<string, unknown>;
+        return { stop: () => {} };
+      },
+      closeRootConnection: async () => {},
+    });
+    startupPhase.current = "ready";
+  };
+
+  test("test 关闭 SO_REUSEPORT（防残留进程静默分流掩盖端口泄漏）", async () => {
+    const capture: { options?: Record<string, unknown> } = {};
+    await boot("test", capture);
+    expect(capture.options?.reusePort).toBe(false);
+  });
+});

@@ -21,11 +21,13 @@ export async function provisionContentPublisher(root: Queryable, secret: string)
   );
 }
 
-export async function initContentPublisherSession(): Promise<void> {
+export async function initContentPublisherSession({ readinessOnly = false } = {}): Promise<void> {
   const secret = env.CONTENT_PUBLISHER_SECRET;
   if (!secret) throw new Error("CONTENT_PUBLISHER_SECRET is required for isolated content publishing");
-  const root = await getRootDatabaseSession(env.CONTENT_DATABASE);
-  await provisionContentPublisher(root, secret);
+  if (!readinessOnly) {
+    const root = await getRootDatabaseSession(env.CONTENT_DATABASE);
+    await provisionContentPublisher(root, secret);
+  }
   const db = createServerSurreal();
   try {
     await db.connect(env.SURREAL_URL, { reconnect: { attempts: 5, retryDelayMax: 60_000 } });

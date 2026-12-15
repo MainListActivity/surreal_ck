@@ -77,6 +77,7 @@ export const shellZh = {
   searchPlaceholder: "搜索工作簿...",
   newDocument: "新建文档",
   adminRequired: "需要管理员权限",
+  workspaceActivity: "动态",
   navigation: "导航",
   home: "首页",
   cases: "案件办理",

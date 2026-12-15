@@ -32,6 +32,8 @@ describe("health route", () => {
     expect(body).toHaveProperty("uptimeSec");
     // 两条连接各沿用 5s 预算。
     expect(calls.sort()).toEqual([5000, 5000]);
+    // pid 头是发布脚本同端口交接的身份化探测依据（sha 头需构建产物，测试环境无）。
+    expect(response.headers.get("x-origin-pid")).toBe(String(process.pid));
   });
 
   test("/api/health 与 /health 返回同一份健康报告", async () => {

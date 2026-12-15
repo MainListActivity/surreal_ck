@@ -333,4 +333,9 @@
     text-align: center;
   }
 
+
+  @media (max-width: 960px) {
+    .panel-tab { min-height: 40px; }
+    .panel-tabs { flex-wrap: wrap; }
+  }
 </style>

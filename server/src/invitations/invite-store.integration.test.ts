@@ -245,8 +245,13 @@ describe("SurrealInviteAuditStore.complete against local SurrealDB", () => {
       authorizedCapability: "subscription.manage", email: "handoff@example.invalid", displayName: "Handoff",
       workspaceSlug: "handoff", workspaceName: "Handoff", planKey: "pro", reason: "test", requestDigest: "digest" });
     await db!.query("UPDATE $id SET processing_since = time::now() - 241s;", { id });
+    expect(await audit.renewExecution(recordId, { ...first, id: "wrong-owner" }, new AbortController().signal)).toBe(false);
+    await db!.query("UPDATE $id SET execution_until = time::now() + 1s;", { id });
+    expect(await audit.renewExecution(recordId, first, new AbortController().signal)).toBe(true);
+    expect(Date.parse((await audit.byKey("handoff"))!.executionUntil!) - Date.now()).toBeGreaterThan(30_000);
     expect(await audit.markProcessing(recordId, new Date(Date.now() - 240_000), next)).toBeNull();
     await db!.query("UPDATE $id SET execution_until = time::now() - 1s;", { id });
+    expect(await audit.renewExecution(recordId, first, new AbortController().signal)).toBe(false);
     expect(await audit.markProcessing(recordId, new Date(Date.now() - 300_000), next)).not.toBeNull();
     await audit.fail(recordId, "invite-provisioning-workspace-provisioning-conflict", "old failure", first);
     await audit.saveActivationUrl(recordId, "old", "old-user", first);
