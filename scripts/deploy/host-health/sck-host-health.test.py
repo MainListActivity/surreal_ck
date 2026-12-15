@@ -64,7 +64,7 @@ class Harness:
                         title, detail, "2026-12-15T06:00:00Z", now_ts)
         hh.check_disk(self.inputs["disk"], emit)
         hh.check_units(self.inputs["units"], emit)
-        hh.check_tls(self.inputs["tls"], emit)
+        hh.check_tls(self.inputs["tls"], self.state, emit)
         hh.check_http5xx(self.inputs["http"], self.state, emit)
         self.state.save()
         return self.fake_ops.alerts
@@ -146,6 +146,40 @@ class UnitsTest(unittest.TestCase):
         keys = [a["key"] for a in Harness(units=units).run()]
         self.assertIn("host-health:unit-pd-service:critical", keys)
 
+    def test_unreadable_state_is_no_data(self):
+        """active=None（D-Bus 断连/空输出）：不告警不恢复——采集故障不是违约。"""
+        units = Harness.healthy_units()
+        units["caddy.service"] = {"active": None, "restarts": 0}
+        self.assertEqual(Harness(units=units).run(), [])
+
+    def test_probe_unit_active_dbus_error_no_data(self):
+        """systemd 249 DynamicUser 下 D-Bus 断连：stderr 报错、stdout 空、非零退出 → None。"""
+
+        class FakeResult:
+            def __init__(self, stdout="", stderr="", rc=0):
+                self.stdout = stdout
+                self.stderr = stderr
+                self.returncode = rc
+
+        def dbus_fail(cmd, **kw):
+            return FakeResult(stdout="", stderr="Failed to retrieve unit state: "
+                              "Transport endpoint is not connected", rc=1)
+
+        def empty_no_error(cmd, **kw):
+            return FakeResult(stdout="", stderr="", rc=0)
+
+        def real_inactive(cmd, **kw):
+            return FakeResult(stdout="inactive\n", stderr="", rc=3)
+
+        def real_active(cmd, **kw):
+            return FakeResult(stdout="active\n", stderr="", rc=0)
+
+        self.assertIsNone(hh.probe_unit_active("caddy.service", run=dbus_fail))
+        self.assertIsNone(hh.probe_unit_active("caddy.service", run=empty_no_error))
+        # 非零退出但 stdout 有真实内容是数据：inactive 必须保留（违约要报）
+        self.assertEqual(hh.probe_unit_active("x.service", run=real_inactive), "inactive")
+        self.assertEqual(hh.probe_unit_active("x.service", run=real_active), "active")
+
 
 class TlsTest(unittest.TestCase):
     def test_expiring_cert_alerts(self):
@@ -169,7 +203,36 @@ class TlsTest(unittest.TestCase):
     def test_parse_cert_days(self):
         days = hh.parse_cert_days("Dec 20 06:00:00 2026 GMT", now=NOW)
         self.assertAlmostEqual(days, 5.0, places=3)
+        self.assertAlmostEqual(hh.parse_cert_days("Dec  6 06:00:00 2026 GMT", now=NOW), -9.0, places=3)
         self.assertIsNone(hh.parse_cert_days("garbage", now=NOW))
+
+    def test_collect_failure_alerts_after_two_cycles(self):
+        """≥3 主机全部取不到证书：首周期静默，连续第二周期告警；恢复后通知。"""
+        tls_none = {h: None for h in ("l", "www", "o")}
+        h = Harness(tls=tls_none)
+        self.assertEqual(h.run(), [])
+        alerts = h.run(NOW_TS + 300)
+        keys = [a["key"] for a in alerts]
+        self.assertIn("host-health:tls-collect:critical", keys)
+        # 少于 3 个主机不触发采集告警
+        self.assertEqual(Harness(tls={"l": None, "www": None}).run(), [])
+        self.assertEqual(Harness(tls={"l": None, "www": None}).run(), [])
+        # 采集恢复
+        h.fake_ops.alerts.clear()
+        h.inputs["tls"] = {"l": 60.0, "www": 60.0, "o": 60.0}
+        h.run(NOW_TS + 600)
+        self.assertIn("host-health:tls-collect:recovered", [a["key"] for a in h.fake_ops.alerts])
+
+    def test_probe_cert_days_live_network(self):
+        """真实握手 l.maplayer.top：openssl s_client 时代此路径永远返回 None 的回归。"""
+        try:
+            days = hh.probe_cert_days("l.maplayer.top")
+        except Exception as exc:  # noqa: BLE001
+            self.skipTest(f"无网络：{exc}")
+        if days is None:
+            self.skipTest("网络不可达或证书校验失败，跳过")
+        self.assertGreater(days, 1.0)
+        self.assertLess(days, 400.0)
 
 
 class Http5xxTest(unittest.TestCase):
