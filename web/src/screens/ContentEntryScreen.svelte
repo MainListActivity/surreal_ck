@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { contentReaderExchangeRequestSchema } from "@surreal-ck/shared";
-  import { type LegalSearchFilters, type LegalSearchResult, type LegalSearchState } from "../lib/content-search";
+  import { LegalSearchTimeoutError, type LegalSearchFilters, type LegalSearchResult, type LegalSearchState } from "../lib/content-search";
   import { createBrowserContentSearch, searchBrowserLegalSemantics } from "../lib/content-search-browser";
   import type { LegalRetrievalHit, LegalRetrievalResponse } from "@surreal-ck/shared";
   import { contentCatalog, contentMatchReason } from "../lib/i18n/content";
@@ -26,7 +26,7 @@
   let retrieval = $state<Pick<LegalRetrievalResponse, "capability" | "notice"> | null>(null);
   const retrievalNotice = $derived(retrieval ? language === "zh" ? retrieval.notice
     : copy.searchCapability[retrieval.capability] + (semanticHits.length < 3 ? copy.fewMatches : "") : "");
-  let error = $state(false);
+  let error = $state<false | "unavailable" | "timeout">(false);
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   let saved = $state<Array<{ id: string; content_public_id: string; content_version_id: string; title: string; locator?: string; note?: string }>>([]);
   let savedError = $state(false);
@@ -69,7 +69,10 @@
       const page = await searcher.search(filters, append ? cursor : null);
       results = append ? [...results, ...page.items] : page.items;
       total = page.total; cursor = page.nextCursor;
-    } catch { error = true; semanticHits = []; if (!append) results = []; }
+    } catch (failure) {
+      error = failure instanceof LegalSearchTimeoutError ? "timeout" : "unavailable";
+      semanticHits = []; if (!append) results = [];
+    }
     finally { busy = false; }
   }
   function submitPointer(event: SubmitEvent) {
@@ -108,7 +111,10 @@
       <label>{copy.effectiveDate}<input type="date" bind:value={filters.effectiveOn} /></label>
       <button type="submit" disabled={busy}>{busy ? copy.searchPending : copy.search}</button>
     </form>
-    {#if error}
+    {#if error === "timeout"}
+      <p role="alert">{copy.searchTimedOut}</p>
+      <button type="button" onclick={() => void runSearch(false)}>{copy.retry}</button>
+    {:else if error}
       <p role="alert">{copy.searchFailed}</p>
       <button type="button" onclick={() => void openSearch()}>{common.reverify}</button>
     {:else if busy}

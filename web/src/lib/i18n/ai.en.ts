@@ -252,6 +252,7 @@ export const aiEn: AiMessages = {
     corpusEmpty: "No authorized platform collections are available. This result covers workspace materials only.",
     corpusUnavailable: "Platform materials are temporarily unavailable. This search covered workspace materials only.",
     corpusExpired: "Platform access expired. Start a new search to check platform sources. This result covers workspace materials only.",
+    corpusTimedOut: "The platform search timed out. Please try again.",
     rowAmbiguous: (count) => `The search matched ${count} records. Specify which one to update and try again.`,
     locateLimited: (count) => `The search reached its limit of ${count} records. For complete counts or amounts, use aggregateRecords.`,
     referenceOnly: (count) => `${count} platform excerpts are available for reference only and were omitted from the source facts.`,

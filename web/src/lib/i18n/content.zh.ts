@@ -35,6 +35,7 @@ export const contentZh = {
     effectiveDate: "生效日期",
     search: "检索",
     searchPending: "检索中…",
+    searchTimedOut: "平台资料检索超时，请重试。",
     searching: "正在检索授权内容…",
     searchFailed: "检索失败或会话已到期；结果可能不完整。请重新建立授权会话。",
     noMatches: "没有符合条件的授权内容。",

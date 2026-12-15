@@ -50,6 +50,23 @@ export function postContentSearch(
   });
 }
 
+export class LegalSearchTimeoutError extends Error {
+  constructor() { super("legal-search-timeout"); }
+}
+
+export async function readLegalSearchFailure(response: Response): Promise<Error> {
+  if (response.status === 503) {
+    const value: unknown = await response.json().catch(() => null);
+    if (value && typeof value === "object" && "error" in value) {
+      const error = value.error;
+      if (error && typeof error === "object" && "code" in error && error.code === "legal-search-timeout") {
+        return new LegalSearchTimeoutError();
+      }
+    }
+  }
+  return new Error("legal-search-unavailable");
+}
+
 function rows(value: unknown[]): Record<string, unknown>[] {
   return Array.isArray(value[0]) ? value[0] as Record<string, unknown>[] : [];
 }

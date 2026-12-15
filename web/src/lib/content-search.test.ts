@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ContentSearchExchangeSuccess } from "@surreal-ck/shared";
-import { createContentSearch, postContentSearch, type LegalSearchFilters } from "./content-search";
+import { createContentSearch, LegalSearchTimeoutError, postContentSearch, readLegalSearchFailure, type LegalSearchFilters } from "./content-search";
 
 const filters: LegalSearchFilters = { keyword: "甲", kind: "legislation", publishedFrom: "", publishedUntil: "", jurisdiction: "", effectiveOn: "" };
 const lease: ContentSearchExchangeSuccess = {
@@ -25,6 +25,19 @@ describe("browser authorized content search", () => {
       `${origin}/api/session/content-search`,
       `${origin}/api/legal/search`,
     ]);
+  });
+
+  test("only the fixed retryable response is a timeout; raw messages are not surfaced", async () => {
+    const body = { error: { code: "legal-search-timeout", message: "untrusted upstream details" } };
+    const timeout = await readLegalSearchFailure(Response.json(body, { status: 503 }));
+    expect(timeout).toBeInstanceOf(LegalSearchTimeoutError);
+    expect(timeout.message).toBe("legal-search-timeout");
+    for (const response of [Response.json(body, { status: 403 }), new Response("timeout", { status: 503 }),
+      Response.json({ error: { code: "content_authorization_unavailable" } }, { status: 503 })]) {
+      const failure = await readLegalSearchFailure(response);
+      expect(failure).not.toBeInstanceOf(LegalSearchTimeoutError);
+      expect(failure.message).toBe("legal-search-unavailable");
+    }
   });
 
   test("uses separate content session, paginates and counts only returned rows", async () => {

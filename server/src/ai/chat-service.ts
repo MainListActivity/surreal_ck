@@ -123,7 +123,7 @@ function bridgeToBus(bus: RunBus, runId: string) {
     onSuspend(e: WorkflowSuspendedEvent) {
       if (active && e.kind === "authorization_changed") {
         logResearchAuthority(runId, { stage: "workflow_suspend",
-          kind: e.restart ? "legacy_result_requires_new_research" : "authorization_changed" });
+          kind: e.restart ? "legacy_result_requires_new_research" : (e.retryCause ?? "authorization_changed") });
       }
       emit({ kind: "suspend", runId, payload: e });
     },

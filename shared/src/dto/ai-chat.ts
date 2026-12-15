@@ -472,6 +472,7 @@ const AuthorizationChangedEventSchema = z.object({
   query: z.string(),
   message: z.string().optional(), // Legacy stream payloads.
   restart: z.boolean().optional(),
+  retryCause: z.literal("platform_query_timeout").optional(),
 });
 
 export const WorkflowSuspendedEventSchema = z.discriminatedUnion("kind", [

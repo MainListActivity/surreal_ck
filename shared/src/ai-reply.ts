@@ -11,7 +11,7 @@ export const AiReplyNoticeSchema = z.discriminatedUnion("code", [
     "valueUnclear", "anchorMissing", "anchorAmbiguous",
     "sourceFacts", "workspaceMaterials", "modelAnalysis", "coverageDetails", "noSources",
     "analysisRejected", "analysisUnavailable", "insufficientEvidence", "noEvidence",
-    "corpusEmpty", "corpusUnavailable", "corpusExpired",
+    "corpusEmpty", "corpusUnavailable", "corpusExpired", "corpusTimedOut",
   ]) }),
   z.object({ code: z.enum(["rowAmbiguous", "locateLimited", "referenceOnly", "candidateRejected", "selectedResourceCount"]), count: z.number() }),
   z.object({ code: z.enum(["chooseField", "fieldAmbiguous"]), fields: z.array(z.string()) }),

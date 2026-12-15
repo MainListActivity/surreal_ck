@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import type { Surreal } from "surrealdb";
+import { RecordId, type Surreal } from "surrealdb";
 import { RESEARCH_EVIDENCE_LIMIT, capQuote, retrieveAuthorizedCorpus } from "./corpus-retrieval";
+import { PLATFORM_FACET_SCOPE_QUERY } from "./platform-retrieval";
 
 type Row = Record<string, unknown>;
 
@@ -17,6 +18,7 @@ type FakeContentRows = {
 function fakeContentSession(rows: FakeContentRows) {
   return {
     query(sql: string, bindings?: Record<string, unknown>) {
+      if (sql === PLATFORM_FACET_SCOPE_QUERY) return Promise.resolve([[new RecordId("content_item", "x")]]);
       if (sql.includes("content_search_facet")) return Promise.resolve([rows.facet ?? []]);
       if (sql.includes("content_read_gate")) return Promise.resolve([rows.gates ?? []]);
       if (sql.includes("legal_article_version")) return Promise.resolve([rows.articles ?? []]);
@@ -228,7 +230,8 @@ describe("retrieveAuthorizedCorpus", () => {
     const body = "仓储霜层检查应当每月执行并留存记录。";
     const termBoundOnly = {
       query(sql: string, bindings?: Record<string, unknown>) {
-        if (sql.includes("content_search_facet")) {
+        if (sql === PLATFORM_FACET_SCOPE_QUERY) return Promise.resolve([[new RecordId("content_item", "x")]]);
+      if (sql.includes("content_search_facet")) {
           // 只有词项召回（绑定 terms）才模拟命中；整句关键字绑定（keyword）视为零召回。
           if (!Array.isArray(bindings?.terms)) return Promise.resolve([[]]);
           expect(bindings.terms).toContain("霜层");

@@ -32,6 +32,7 @@ export const contentEn = {
     effectiveDate: "Effective date",
     search: "Search",
     searchPending: "Searching…",
+    searchTimedOut: "Platform research timed out. Please retry.",
     searching: "Searching authorized content…",
     searchFailed: "Search failed or the session expired. Results may be incomplete. Verify again to open a new session.",
     noMatches: "No authorized content matches your filters.",

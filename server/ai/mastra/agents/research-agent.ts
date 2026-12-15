@@ -20,6 +20,7 @@ import type { SubAgentExecutor, SubAgentOutput } from "../workflows/router-workf
 import { type AiSettings } from "./model-config";
 import type { ContentResearchWindow } from "../../../src/research/window";
 import { logContentResearchUnavailable } from "../../../src/research/window-diagnostic";
+import { isResearchQueryTimeout } from "../../../src/research/retrieval-timeout";
 import { outputLanguageGuidance } from "../../../src/ai/output-language";
 import type { EmbeddingProvider } from "../../../src/resources/research-save";
 import {
@@ -123,6 +124,7 @@ export function makeResearchExecutor(deps: ResearchExecutorDeps): SubAgentExecut
           ? "empty"
           : "unavailable";
       let corpusExpired = false;
+      let corpusTimedOut = false;
 
       // ── 平台语料召回 + 证据登记（库层授权 + 本地校验双层） ──
       let platformEvidence: Awaited<ReturnType<typeof retrieveAuthorizedCorpus>> = {
@@ -138,9 +140,11 @@ export function makeResearchExecutor(deps: ResearchExecutorDeps): SubAgentExecut
           platformEvidence = await retrieveAuthorizedCorpus({
             session: corpusWindow.session, query: taskText, embeddingProvider: deps.embeddingProvider,
           });
-        } catch {
-          // 检索失败按平台不可用处理：只记固定类别，不写原始错误或证据。
-          logContentResearchUnavailable("platform_query_failed");
+        } catch (error) {
+          // A deadline is an operational failure, not positive evidence of a missing entitlement.
+          // Keep the permission boundary and do not log the query or the raw exception.
+          corpusTimedOut = isResearchQueryTimeout(error);
+          logContentResearchUnavailable(corpusTimedOut ? "platform_query_timeout" : "platform_query_failed");
           platformEvidence = { evidence: [], rejected: [], candidatesSeen: 0 };
           corpusAvailability = "unavailable";
         }
@@ -149,7 +153,8 @@ export function makeResearchExecutor(deps: ResearchExecutorDeps): SubAgentExecut
       if (expectedPlatformVersionIds && !acceptAuthorizationChange
         && expectedPlatformVersionIds.some(id => !platformEvidence.evidence.some(e => e.versionPublicId === id && e.quoteAllowed))) {
         return { text: "", confirmed: {}, researchAuthorization: authorization,
-          suspend: { kind: "authorization_changed", query: taskText, authorization, resourceIds: selectedResourceIds ?? [] } };
+          suspend: { kind: "authorization_changed", query: taskText, authorization, resourceIds: selectedResourceIds ?? [],
+            ...(corpusTimedOut ? { retryCause: "platform_query_timeout" } : {}) } };
       }
       const registry = createEvidenceRegistry(RESEARCH_EVIDENCE_LIMIT);
       for (const item of platformEvidence.evidence) {
@@ -223,6 +228,7 @@ export function makeResearchExecutor(deps: ResearchExecutorDeps): SubAgentExecut
           registry,
           corpusAvailability,
           corpusExpired,
+          corpusTimedOut,
           candidateRejections: platformEvidence.rejected.length,
           analysisText: "",
           rejected: [],
@@ -260,6 +266,7 @@ export function makeResearchExecutor(deps: ResearchExecutorDeps): SubAgentExecut
         registry,
         corpusAvailability,
         corpusExpired,
+        corpusTimedOut,
         candidateRejections: platformEvidence.rejected.length,
         analysisText,
         rejected,
