@@ -1,6 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { createContentResearchSessionFactory } from "./window";
-import type { ContentSearchExchangeSuccess } from "@surreal-ck/shared";
+import type { ContentReaderError, ContentSearchExchangeSuccess } from "@surreal-ck/shared";
+import { logContentResearchUnavailable } from "./window-diagnostic";
+import { ContentSearchPhaseError } from "../content/search-exchange";
 
 const caller = {
   subject: "human-1",
@@ -74,6 +76,42 @@ describe("createContentResearchSessionFactory", () => {
     });
     const window = await factory(caller);
     expect(window).toEqual({ kind: "empty" });
+  });
+
+  test("生产日志只有固定 reason，区分换票、connect、authenticate 与拒绝", async () => {
+    const info = spyOn(console, "info").mockImplementation(() => {});
+    const error = new Error("do-not-record-query-text-or-ticket");
+    const session = (failed: "connect" | "authenticate") => ({
+      connect: async () => { if (failed === "connect") throw error; },
+      authenticate: async () => { if (failed === "authenticate") throw error; },
+      close: async () => {},
+      query: (() => Promise.resolve([[]])) as never,
+    });
+    try {
+      const siteUnavailable = createContentResearchSessionFactory({ searchExchange: async () => { throw error; } });
+      const projectionFailed = createContentResearchSessionFactory({
+        searchExchange: async () => { throw new ContentSearchPhaseError("projection_write_failed"); },
+      });
+      const refused = createContentResearchSessionFactory({
+        searchExchange: async () => ({ ok: false, error: "entitlement_absent", idpError: "invalid_grant" }),
+      });
+      const auth = createContentResearchSessionFactory({ searchExchange: async () => readyExchange(), openSession: () => session("authenticate") });
+      const connect = createContentResearchSessionFactory({ searchExchange: async () => readyExchange(), openSession: () => session("connect") });
+      await siteUnavailable(caller);
+      await refused(caller);
+      await projectionFailed(caller);
+      await auth(caller);
+      await connect(caller);
+      logContentResearchUnavailable(error.message as ContentReaderError);
+      expect(info.mock.calls).toEqual([
+        ["[ai-research-window]", '{"reason":"search_exchange_failed"}'],
+        ["[ai-research-window]", '{"reason":"entitlement_absent"}'],
+        ["[ai-research-window]", '{"reason":"projection_write_failed"}'],
+        ["[ai-research-window]", '{"reason":"reader_authenticate_failed"}'],
+        ["[ai-research-window]", '{"reason":"reader_connect_failed"}'],
+        ["[ai-research-window]", '{"reason":"platform_error"}'],
+      ]);
+    } finally { info.mockRestore(); }
   });
 
   test("exchange 抛错或连接失败都是 platform_error，不外泄细节", async () => {

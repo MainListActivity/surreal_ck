@@ -19,6 +19,7 @@ import type { SearchResourcesRequest, SearchResourcesResponse, ResourceDTO } fro
 import type { SubAgentExecutor, SubAgentOutput } from "../workflows/router-workflow";
 import { type AiSettings } from "./model-config";
 import type { ContentResearchWindow } from "../../../src/research/window";
+import { logContentResearchUnavailable } from "../../../src/research/window-diagnostic";
 import { outputLanguageGuidance } from "../../../src/ai/output-language";
 import type { EmbeddingProvider } from "../../../src/resources/research-save";
 import {
@@ -138,7 +139,8 @@ export function makeResearchExecutor(deps: ResearchExecutorDeps): SubAgentExecut
             session: corpusWindow.session, query: taskText, embeddingProvider: deps.embeddingProvider,
           });
         } catch {
-          // 检索失败按平台不可用处理：不把原始错误带进模型上下文或日志。
+          // 检索失败按平台不可用处理：只记固定类别，不写原始错误或证据。
+          logContentResearchUnavailable("platform_query_failed");
           platformEvidence = { evidence: [], rejected: [], candidatesSeen: 0 };
           corpusAvailability = "unavailable";
         }
@@ -292,12 +294,11 @@ function buildResourceSearchContext(context: AiContextSnapshot): SearchResources
 async function openWindowQuietly(
   openContentSession?: () => Promise<ContentResearchWindow>,
 ): Promise<ContentResearchWindow> {
-  if (!openContentSession) {
-    return { kind: "unavailable", reason: "platform_error" };
-  }
+  if (!openContentSession) return { kind: "unavailable", reason: "platform_error" };
   try {
     return await openContentSession();
   } catch {
+    logContentResearchUnavailable("window_factory_unavailable");
     return { kind: "unavailable", reason: "platform_error" };
   }
 }
