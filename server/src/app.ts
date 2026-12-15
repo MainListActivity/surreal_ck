@@ -1,6 +1,7 @@
 import { createTrialRequestRoutes, trialRequestCors } from "./routes/trial-request";
 import { createCspReportOpsRoutes, createCspReportRoutes } from "./routes/csp-report";
 import { createPaddleCheckoutRoutes } from "./routes/paddle-checkout";
+import { createPaddleReconciliationOpsRoutes } from "./routes/paddle-reconciliation-ops";
 import { createPaddleWebhookRoutes } from "./routes/paddle-webhook";
 import { createDeliveryOrderRoutes } from "./routes/delivery-orders";
 import { createUpgradeProbeRoutes } from "./self-host/upgrade-probe";
@@ -536,6 +537,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     .route("/", healthRoutes)
     .route("/", createPaddleWebhookRoutes())
     .route("/", createPaddleCheckoutRoutes(undefined, options.requireUser))
+    .route("/", createPaddleReconciliationOpsRoutes())
     .route("/", createDeliveryOrderRoutes({ requireUser: options.requireUser }))
     .route("/", createUpgradeProbeRoutes(workspaceScope))
     .route("/", createTrialRequestRoutes())

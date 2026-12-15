@@ -164,6 +164,104 @@ function missingEventsAlert(environment: PaddleEnvironment, missing: readonly Mi
   };
 }
 
+export type ManualReconcileSummary = {
+  environment: PaddleEnvironment;
+  scannedAt: string;
+  durationMs: number;
+  notifications:
+    | { status: "ok"; missing: MissingEvent[]; alerted: boolean }
+    | { status: "failed"; reason: ReconcileFailure; alerted: boolean };
+  entitlements:
+    | { status: "ok"; stale: number; alerted: boolean }
+    | { status: "failed"; alerted: boolean };
+};
+
+/**
+ * 运维手动对账扫描（按需触发端点用）：与循环体同一语义——通知缺失按 event_id 比对、
+ * 告警走同一 key/severity；差别在同步返回明细且由调用方控制频率。
+ * 只读：扫描本身不写业务数据，副作用只有 ops_alert。
+ */
+export async function runManualPaddleReconciliation(
+  config: { environment: PaddleEnvironment; apiKey: string },
+  signal: AbortSignal,
+  deps: ReconcileDeps = {},
+): Promise<ManualReconcileSummary> {
+  const started = Date.now();
+  const summary: ManualReconcileSummary = {
+    environment: config.environment,
+    scannedAt: new Date(started).toISOString(),
+    durationMs: 0,
+    notifications: { status: "failed", reason: "request_or_storage", alerted: false },
+    entitlements: { status: "failed", alerted: false },
+  };
+  const budget = AbortSignal.timeout(120_000);
+  const scanSignal = AbortSignal.any([signal, budget]);
+  await Promise.all([
+    (async () => {
+      try {
+        const missing = await reconcilePaddleNotifications(config, scanSignal, deps);
+        let alerted = false;
+        if (missing.length > 0) {
+          await (deps.alert ?? sendOpsAlert)(missingEventsAlert(config.environment, missing));
+          alerted = true;
+        }
+        summary.notifications = { status: "ok", missing, alerted };
+      } catch (error) {
+        if (signal.aborted) throw error;
+        const reason: ReconcileFailure = budget.aborted || (error instanceof Error && error.name === "TimeoutError")
+          ? "timeout" : error instanceof PaddleApiError ? "upstream_or_destination" : "request_or_storage";
+        let alerted = false;
+        // 手动触发同样遵循「扫描失败绝不报成零漂移」：失败本身告警。
+        try {
+          await (deps.failureAlert ?? deliverCompanyOpsAlert)({
+            key: `paddle-reconciliation:scan-failed:${config.environment}`,
+            severity: config.environment === "production" ? "critical" : "warning",
+            title: scanFailureTitles[reason],
+            detail: { environment: config.environment, trigger: "manual" },
+          });
+          alerted = true;
+        } catch {
+          console.error("[paddle-reconciliation] 公司告警未送达", { environment: config.environment, reason });
+        }
+        summary.notifications = { status: "failed", reason, alerted };
+      }
+    })(),
+    (async () => {
+      try {
+        const stale = await (deps.countStaleEntitlements ?? countStalePaidEntitlements)(scanSignal);
+        let alerted = false;
+        if (stale > 0) {
+          await (deps.failureAlert ?? deliverCompanyOpsAlert)({
+            key: "paddle-reconciliation:stale-entitlements",
+            severity: "critical",
+            title: "Paddle 对账发现无有效绑定的付费权益指针",
+            detail: { count: stale, trigger: "manual" },
+          });
+          alerted = true;
+        }
+        summary.entitlements = { status: "ok", stale, alerted };
+      } catch (error) {
+        if (signal.aborted) throw error;
+        let alerted = false;
+        try {
+          await (deps.failureAlert ?? deliverCompanyOpsAlert)({
+            key: "paddle-reconciliation:entitlement-scan-failed",
+            severity: "warning",
+            title: "Paddle 权益指针对账未完成",
+            detail: { trigger: "manual" },
+          });
+          alerted = true;
+        } catch {
+          console.error("[paddle-reconciliation] 公司权益对账告警未送达");
+        }
+        summary.entitlements = { status: "failed", alerted };
+      }
+    })(),
+  ]);
+  summary.durationMs = Date.now() - started;
+  return summary;
+}
+
 export function startPaddleReconciliationLoop(
   config: { environment?: PaddleEnvironment; apiKey?: string; webhookSecret?: string },
   deps: ReconcileDeps = {},
