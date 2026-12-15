@@ -1,5 +1,5 @@
-import { installUpdateNotice } from "./lib/runtime-update";
 import "./zod-jitless";
+import { installUpdateNotice } from "./lib/runtime-update";
 import "./app.css";
 import { monitorApi } from "./lib/api-outage";
 import { readInitialWorkspaces, type InitialWorkspaces } from "./lib/initial-workspaces";
