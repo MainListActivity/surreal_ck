@@ -12,6 +12,8 @@ import { writeContentReaderProjection } from "./reader-projection";
 import { createContentSearchExchangeHandler } from "./search-exchange";
 import { createContentReaderExchangeHandler } from "./reader-handler";
 import { teardownWorkspace } from "../test-subjects/reaper";
+import { ensurePlatformContentSchema } from "./schema";
+import { PLATFORM_CITATION_ROWS_QUERY, PLATFORM_CITATION_SCOPE_QUERY } from "../research/corpus-retrieval";
 
 test("content reader development DB permissions", async () => {
   const port = 19000 + Math.floor(Math.random() * 10000);
@@ -34,7 +36,8 @@ test("content reader development DB permissions", async () => {
     await root.signin({ username: "test", password });
     await root.query("DEFINE NAMESPACE test; USE NS test; DEFINE DATABASE content; USE DB content;");
     await root.use({ namespace: "test", database: "content" });
-    for (const script of await loadPlatformContentScripts()) await root.query(script.sql);
+    const scripts = await loadPlatformContentScripts();
+    for (const script of scripts.filter(script => script.version < 13)) await root.query(script.sql);
     await defineReaderFixture(root, { jwksUrl: `${issuer}/jwks`, issuer, audience: "fixture" }, keys.publicKey);
     await root.query(`
       CREATE content_source:s SET source_key='s', label='synthetic', base_url='https://example.invalid', status='active', allowed_actions=['publish'];
@@ -54,6 +57,15 @@ test("content reader development DB permissions", async () => {
       CREATE ingestion_batch:staging_fixture SET public_id='staging-fixture', actor_subject='operator:fixture', idempotency_key='fixture', request_digest='digest', contract_version='1', request={}, source_license_snapshot={}, status='ready';
       CREATE platform_content_audit_event:audit_fixture SET kind='batch_received', actor_subject='operator:fixture', details={marker:'audit-secret'};
     `);
+    // Test actual migration after published citations already exist.
+    await root.query("UPSERT platform_content_schema_version:current CONTENT { version: 12, applied_at: time::now() };");
+    expect((await ensurePlatformContentSchema(root, { namespace: "test", database: "content" })).appliedVersions).toEqual([13]);
+    expect(await root.query("SELECT VALUE citation FROM content_citation_retrieval;"))
+      .toEqual([[new RecordId("content_citation", "c")]]);
+    await root.query(`CREATE content_citation:outside SET document_version=content_version:other, local_citation_key='other',
+      relation_kind='explicit_citation', speaker='court', quoted_text='not allowed', locator={}, resolution='verified', candidates=[];`);
+    expect(await root.query("SELECT VALUE citation FROM content_citation_retrieval ORDER BY citation ASC;"))
+      .toEqual([[new RecordId("content_citation", "c"), new RecordId("content_citation", "outside")]]);
     const issue = (subject = "human", revision = "1", lifetime = "60s", workspace = "ws_test") =>
       new SignJWT({ ns: "test", db: "content", ac: "content_reader", workspace_id: workspace, entitlement_revision: revision, RL: ["Owner"] })
         .setSubject(subject).setIssuer(issuer).setAudience("fixture").setExpirationTime(lifetime).setIssuedAt()
@@ -390,7 +402,9 @@ test("content reader development DB permissions", async () => {
     expect(JSON.stringify(await root.query("INFO FOR DB;"))).not.toContain("unauthorized");
     await reader.query("UPDATE content_authorization_projection SET status='closed';");
     expect((await root.query<Array<{ status: string }>>("SELECT status FROM content_authorization_projection;"))[0]?.[0]?.status).toBe("active");
-    for (const actions of [["browse"], ["read"], ["cite"], ["export"], ["search"], []]) {
+    const citationVersion = new RecordId("content_version", "v");
+    const citationId = new RecordId("content_citation", "c");
+    for (const actions of [["browse", "cite"], ["browse"], ["read"], ["cite"], ["export"], ["search"], []]) {
       await root.query("UPDATE content_authorization_projection:p SET content_actions=$actions; UPDATE content_read_gate:['ws_test','content_version:v'] SET actions=$actions;", { actions });
       const result = await reader.query("SELECT title, body_text, evidence, created_by_subject FROM content_version:v;");
       const body = JSON.stringify(result);
@@ -404,6 +418,23 @@ test("content reader development DB permissions", async () => {
       expect(article.includes("article body")).toBe(actions.includes("read"));
       expect(citation.includes("quoted excerpt")).toBe(actions.includes("cite"));
       expect(article.includes("source_locator") || citation.includes("treatment_evidence")).toBe(false);
+      const [pointers] = await reader.query(PLATFORM_CITATION_SCOPE_QUERY, { version: citationVersion });
+      expect(pointers).toEqual(actions.includes("browse") && actions.includes("cite") ? [citationId] : []);
+      if (actions.includes("browse") && actions.includes("cite")) {
+        const [plan] = await reader.query(PLATFORM_CITATION_SCOPE_QUERY.replace("TIMEOUT 3s", "EXPLAIN"), { version: citationVersion });
+        expect(JSON.stringify(plan)).toContain('"IndexScan"');
+        expect(JSON.stringify(plan)).not.toContain('"TableScan"');
+        const authorizedRows = await reader.query(PLATFORM_CITATION_ROWS_QUERY, {
+          version: citationVersion, citations: [citationId, new RecordId("content_citation", "outside")],
+        });
+        expect(authorizedRows).toEqual([[{ id: citationId, quoted_text: "quoted excerpt", locator: {} }]]);
+        expect(JSON.stringify(await reader.query(PLATFORM_CITATION_SCOPE_QUERY, {
+          version: new RecordId("content_version", "other"),
+        }))).toBe("[[]]");
+        await root.query("UPDATE content_read_gate:['ws_test','content_version:v'] SET status='closed';");
+        expect(await reader.query(PLATFORM_CITATION_ROWS_QUERY, { version: citationVersion, citations: pointers })).toEqual([[]]);
+        await root.query("UPDATE content_read_gate:['ws_test','content_version:v'] SET status='active';");
+      }
     }
     await root.query("UPDATE content_authorization_projection:p SET content_actions=['browse','read']; UPDATE content_read_gate:['ws_test','content_version:v'] SET actions=['browse','read'];");
     for (const [subject, revision, workspace] of [["other", "1", "ws_test"], ["human", "2", "ws_test"], ["human", "1", "ws_other"]]) {

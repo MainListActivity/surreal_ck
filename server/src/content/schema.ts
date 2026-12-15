@@ -1,7 +1,7 @@
 import { loadPlatformContentScripts, type PlatformContentSchemaScript } from "@surreal-ck/shared/platform-content-schema";
 import { env } from "../env";
 import { withRootDatabaseSessions } from "../db/root-connection";
-import { StringRecordId } from "surrealdb";
+import { BoundExcluded, RecordId, RecordIdRange, StringRecordId } from "surrealdb";
 import { toSurrealNone } from "../db/surreal-values";
 
 export type PlatformContentSchemaClient = {
@@ -65,6 +65,56 @@ async function backfillSearchFacets(db: PlatformContentSchemaClient): Promise<vo
   }
 }
 
+const CITATION_PAGE_SIZE = 64;
+
+/** Backfill only immutable pointers, without one global DDL materialization transaction. */
+async function backfillCitationRetrieval(db: PlatformContentSchemaClient): Promise<void> {
+  const sourceTable = "content_citation";
+  const lookupTable = "content_citation_retrieval";
+  for (let pass = 0; pass < 2; pass++) {
+    let range = new RecordIdRange(sourceTable, undefined, undefined);
+    for (;;) {
+      const result = await db.query(
+        `SELECT id, document_version FROM $range LIMIT ${CITATION_PAGE_SIZE};`, { range },
+      );
+      if (!Array.isArray(result) || !Array.isArray(result[0])) throw new Error("invalid citation backfill page");
+      const batch = result[0].map((row: { id?: unknown; document_version?: unknown }) => {
+        const citation = row?.id;
+        const version = row?.document_version;
+        if (!(citation instanceof RecordId) || citation.table.name !== sourceTable
+          || !(version instanceof RecordId) || version.table.name !== "content_version") {
+          throw new Error("invalid citation backfill identity");
+        }
+        // Match record::id() in the INSERT event; SDK and engine can print
+        // the same record with different quoting (e.g. a leading digit).
+        return { id: new RecordId(lookupTable, citation.id), version, citation };
+      });
+      if (batch.length) await db.query("INSERT IGNORE INTO content_citation_retrieval $batch;", { batch });
+      if (batch.length < CITATION_PAGE_SIZE) break;
+      const next = new RecordIdRange(sourceTable, new BoundExcluded(batch.at(-1)!.citation.id), undefined);
+      if (next.equals(range)) throw new Error("citation backfill cursor did not advance");
+      range = next;
+    }
+
+    // A publisher transaction that began before the event was installed may become
+    // visible after its key was passed. Give that case one additional idempotent pass.
+    // A single read statement gives the two counts the same snapshot.
+    const result = await db.query(
+      `RETURN {
+        source: (SELECT VALUE count() FROM content_citation GROUP ALL)[0] ?? 0,
+        lookup: (SELECT VALUE count() FROM content_citation_retrieval GROUP ALL)[0] ?? 0
+      };`,
+    );
+    const totals = Array.isArray(result) ? result[0] : null;
+    if (!totals || typeof totals !== "object") throw new Error("invalid citation backfill counts");
+    const count = (value: unknown) => typeof value === "number" || typeof value === "bigint" ? Number(value) : NaN;
+    const sourceCount = count(Reflect.get(totals, "source"));
+    const lookupCount = count(Reflect.get(totals, "lookup"));
+    if (Number.isSafeInteger(sourceCount) && sourceCount >= 0 && sourceCount === lookupCount) return;
+  }
+  throw new Error("citation backfill count mismatch");
+}
+
 function readVersionResult(result: unknown): number {
   const firstResult = Array.isArray(result) ? result[0] : undefined;
   const firstRow = Array.isArray(firstResult) ? firstResult[0] : undefined;
@@ -99,6 +149,7 @@ async function ensurePlatformContentSchemaWithClient(
   for (const script of pending) {
     await client.query(script.sql);
     if (script.version === 7) await backfillSearchFacets(client);
+    if (script.version === 13) await backfillCitationRetrieval(client);
     await client.query(
       "UPSERT platform_content_schema_version:current CONTENT { version: $version, applied_at: time::now() };",
       { version: script.version },

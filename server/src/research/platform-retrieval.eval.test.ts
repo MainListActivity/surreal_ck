@@ -102,7 +102,7 @@ test("固定法律检索集：召回率、延迟与授权泄露测量", async ()
         { title: doc.title, body: doc.body, sha: `sha-${doc.key}` });
     }
     await root.query("UPSERT platform_content_schema_version:current CONTENT { version: 6, applied_at: time::now() };");
-    expect((await ensurePlatformContentSchema(root, { namespace: "test", database: "content" })).appliedVersions).toEqual([7, 8, 9, 10, 11, 12]);
+    expect((await ensurePlatformContentSchema(root, { namespace: "test", database: "content" })).appliedVersions).toEqual([7, 8, 9, 10, 11, 12, 13]);
     for (const doc of DOCS) {
       await root.query(`CREATE content_search_facet:${doc.key} SET item=content_item:${doc.key}, version=content_version:${doc.key},
         kind='legislation', jurisdiction='CN', published_on='2026-01-01', effective_on='2026-01-01';`);
