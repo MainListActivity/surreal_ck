@@ -57,6 +57,48 @@ for (const [screen, ready] of Object.entries(screens)) {
   });
 }
 
+test("business export: participant has no control, admin gets a named download and honest feedback", async ({ page, context, baseURL }) => {
+  await context.addCookies([{ name: "mp_lang", value: "zh", url: baseURL! }]);
+  await page.addInitScript(() => {
+    sessionStorage.setItem("oidc.access_token", "example");
+    sessionStorage.setItem("oidc.exp", String(Date.now() / 1000 + 3600));
+    Object.defineProperty(window, "showSaveFilePicker", {
+      value: async () => { throw new DOMException("Cancel", "AbortError"); },
+    });
+  });
+  const archive = new Uint8Array(3072);
+  archive.set(new TextEncoder().encode("EXPORT_OK"), 1024);
+  archive.set(new TextEncoder().encode("workspace-business-v1\n"), 1536);
+  let requests = 0;
+  await page.route("**/api/**", route => {
+    if (!route.request().url().endsWith("/workspaces/example/business-export")) return route.fulfill({ status: 404, json: {} });
+    if (++requests > 1) return route.fulfill({ status: 429, json: {} });
+    return route.fulfill({ contentType: "application/x-tar", body: Buffer.from(archive) });
+  });
+  const button = page.getByRole("button", { name: "导出业务数据", exact: true });
+  await page.goto("/e2e/en-sweep.html?checkout#participant");
+  await expect(page.locator(".workspace-settings")).toBeVisible();
+  await expect(button).toHaveCount(0);
+  expect(requests).toBe(0);
+  await page.goto("about:blank");
+  await page.goto("/e2e/en-sweep.html?checkout#export");
+  const section = page.locator(".settings-section").filter({ has: button });
+  await expect(section).toContainText("返回后需重新导出");
+  await button.click();
+  await expect(section.getByRole("status")).toContainText("导出已取消");
+  expect(requests).toBe(0);
+  const fallback = section.getByRole("button", { name: /改用浏览器下载/ });
+  const download = page.waitForEvent("download");
+  await fallback.click();
+  expect((await download).suggestedFilename()).toBe("中文样例.tar");
+  await expect(section.getByRole("status")).toContainText("已交给浏览器下载");
+  await button.click();
+  await fallback.click();
+  await expect(section.getByRole("status")).toHaveCount(0);
+  await expect(section.getByRole("alert")).toContainText("1 分钟");
+  expect(requests).toBe(2);
+});
+
 test("quota details stay open across locale changes and ignore ordinary failures", async ({ page }) => {
   await page.clock.install();
   await page.goto("/e2e/en-sweep.html?quota-toast");

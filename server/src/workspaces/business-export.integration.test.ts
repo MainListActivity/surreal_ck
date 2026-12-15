@@ -72,8 +72,8 @@ test.skipIf(!binary)("business export: signed admin + real fork + two pages and 
     const attachment = manifest.files.find((f: {attachment?: string}) => f.attachment);
     expect(attachment.verifiedAtUpload).toBe(true);
     expect(unpack(attachment.path)).toEqual(original);
-    expect(JSON.parse(unpack("tables/ent_fixture/1.json").toString())).toHaveLength(2);
-    const exported = [0, 1].flatMap(n => JSON.parse(unpack(`tables/ent_fixture/${n}.json`).toString()));
+    expect(JSON.parse(unpack("tables/ent_fixture/1-example.json").toString())).toHaveLength(2);
+    const exported = [0, 1].flatMap(n => JSON.parse(unpack(`tables/ent_fixture/${n}-example.json`).toString()));
     expect(exported.find(row => row.id === "ent_fixture:precision")).toMatchObject({
       amount: "1234567890.123456789", posted: "2025-01-02T12:34:56.123456789Z", ref: "workbook:demo",
     });

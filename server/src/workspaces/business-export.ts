@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { archiveLabel } from "@surreal-ck/shared/archive-name";
 import { buildClaimsAttachmentKey } from "../claims-portal/storage";
 
 // Only shared business data. Never infer scope from INFO FOR DB or client input.
@@ -79,9 +80,18 @@ const encode = (value: unknown) => Buffer.from(JSON.stringify(value, (_, v) => {
   return v;
 }));
 
-// Plain POSIX ustar; names are synthetic ASCII and never derived from file names.
+// Keep the physical table as an unambiguous directory and the page number as the
+// first component. A display label must never control a directory or extension.
+function tablePath(table: string, page: number, label?: string) {
+  const base = "tables/" + table + "/" + page;
+  const suffix = label && archiveLabel(label, 99 - Buffer.byteLength(base + "-.json"));
+  return base + (suffix ? "-" + suffix : "") + ".json";
+}
+
+// ustar has a 100-byte name field, not 100 JS characters. Claim objects always
+// keep synthetic names; never include a supplied attachment filename in a path.
 function* file(path: string, bytes: Uint8Array) {
-  requireValid(path.length <= 99 && bytes.length < 8 ** 11);
+  requireValid(Buffer.byteLength(path) <= 99 && bytes.length < 8 ** 11);
   const h = Buffer.alloc(512);
   h.write(path);
   const oct = (n: number, size: number) => n.toString(8).padStart(size - 1, "0") + "\0";
@@ -141,6 +151,7 @@ async function* pages(src: Source, table: string, dynamic: Set<string>) {
 export async function* exportBusiness(src: Source) {
   const files: Array<{path: string; sha256: string; bytes: number; rows?: number; attachment?: string; verifiedAtUpload?: boolean}> = [];
   const intents = new Map<string, Row>();
+  const labels = new Map<string, string>();
   const fingerprints: string[] = [];
   const startedAt = new Date().toISOString();
   const identity: unknown[] = await query(src, "RETURN [session::db(), session::ac()];");
@@ -149,6 +160,13 @@ export async function* exportBusiness(src: Source) {
   for await (const entry of scan(src)) {
     const { table, page, rows } = entry;
     fingerprints.push(digest(encode(entry)));
+    if (table === "sheet") {
+      for (const row of rows) {
+        if (typeof row.table_name === "string" && typeof row.label === "string" && !fieldsByTable.has(row.table_name)) {
+          labels.set(row.table_name, row.label);
+        }
+      }
+    }
     if (table === "claim_upload_intent") {
       for (const row of rows) {
         const id = String(row.attachment_id);
@@ -181,7 +199,7 @@ export async function* exportBusiness(src: Source) {
     const bytes = encode(keys ? rows.map(row => Object.fromEntries(
       keys.filter(key => Object.hasOwn(row, key)).map(key => [key, row[key]]),
     )) : rows);
-    const path = "tables/" + table + "/" + page + ".json";
+    const path = tablePath(table, page, labels.get(table));
     files.push({ path, bytes: bytes.length, rows: rows.length, sha256: digest(bytes) });
     yield* file(path, bytes);
   }

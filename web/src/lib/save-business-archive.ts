@@ -1,3 +1,4 @@
+import { archiveLabel } from "@surreal-ck/shared/archive-name";
 import { downloadFile } from "./download-file";
 
 type BrowserSave = {
@@ -8,14 +9,19 @@ type BrowserSave = {
 
 const MAX_BUFFERED_BYTES = 128 * 1024 * 1024;
 
+export function businessArchiveName(workspaceName: string) {
+  return (archiveLabel(workspaceName, 196) || "workspace") + ".tar";
+}
+
 export async function saveBusinessArchive(
-  start: () => Promise<Response>, signal: AbortSignal, browser: BrowserSave = window as BrowserSave,
+  start: () => Promise<Response>, signal: AbortSignal, workspaceName: string, browser: BrowserSave = window as BrowserSave,
   bufferLimit = MAX_BUFFERED_BYTES,
 ) {
-  const name = "workspace.tar";
+  const name = businessArchiveName(workspaceName);
   const handle = await browser.showSaveFilePicker?.({ suggestedName: name });
   signal.throwIfAborted();
   const res = await start();
+  if (res.status === 429) throw new Error("export-busy");
   if (!res.ok || !res.body || res.headers.get("content-type") !== "application/x-tar") throw new Error("export-failed");
   const writer = (await handle?.createWritable())?.getWriter();
   const reader = res.body.getReader();
@@ -46,6 +52,8 @@ export async function saveBusinessArchive(
     }
     if (writer) await writer.close();
     else downloadFile(new Blob(parts, { type: "application/x-tar" }), name);
+    // Only the picker confirms durable close. A browser download may still be cancelled.
+    return writer ? "saved" as const : "download" as const;
   } catch (err) {
     await reader.cancel().catch(() => {});
     await writer?.abort().catch(() => {});
