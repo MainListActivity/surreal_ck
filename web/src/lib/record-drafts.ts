@@ -5,6 +5,8 @@ type DraftBuckets = Record<string, GridRow[]>;
 type DraftMutation = {
   rows: GridRow[];
   draftsBySheet: DraftBuckets;
+  /** insert 新建草稿的 id（按插入顺序）；非插入操作为空数组。 */
+  insertedIds?: RecordIdString[];
 };
 
 type DraftInsertPosition = "above" | "below" | "end";
@@ -91,20 +93,21 @@ function insert(
     values: blankValues(columns),
   }));
 
+  const insertedIds = drafts.map((draft) => draft.id);
   if (position === "end" || !targetRowId) {
     const nextRows = [...rows, ...drafts];
-    return { rows: nextRows, draftsBySheet: syncBucket(sheetId, nextRows, draftsBySheet) };
+    return { rows: nextRows, draftsBySheet: syncBucket(sheetId, nextRows, draftsBySheet), insertedIds };
   }
 
   const idx = rows.findIndex((row) => row.id === targetRowId);
   if (idx === -1) {
     const nextRows = [...rows, ...drafts];
-    return { rows: nextRows, draftsBySheet: syncBucket(sheetId, nextRows, draftsBySheet) };
+    return { rows: nextRows, draftsBySheet: syncBucket(sheetId, nextRows, draftsBySheet), insertedIds };
   }
 
   const nextRows = rows.slice();
   nextRows.splice(position === "above" ? idx : idx + 1, 0, ...drafts);
-  return { rows: nextRows, draftsBySheet: syncBucket(sheetId, nextRows, draftsBySheet) };
+  return { rows: nextRows, draftsBySheet: syncBucket(sheetId, nextRows, draftsBySheet), insertedIds };
 }
 
 function duplicate(

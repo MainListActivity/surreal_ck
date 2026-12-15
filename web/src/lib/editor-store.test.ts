@@ -324,6 +324,59 @@ describe("draft 晋升 — saveFromSource 把填齐的 draft 写库换真实 id"
   });
 });
 
+describe("粘贴溢出补行 — insertBlankRows 返回 id + 回填后 diff 认领", () => {
+  test("insertBlankRows 返回新建草稿 id（顺序与插入一致）", async () => {
+    const { store } = setup({ rows: [{ id: "ent_items:a", name: "甲" }] });
+    await store.loadWorkbook("workbook:wb1");
+
+    const ids = store.insertBlankRows(null, 2, "end");
+
+    expect(ids).toHaveLength(2);
+    expect(ids[0]).toMatch(/^__draft:/);
+    expect(store.rows.slice(-2).map((r) => r.id)).toEqual(ids);
+  });
+
+  test("溢出行回填 id 后 saveFromSource 把粘贴值晋升为真实记录", async () => {
+    const { store, rec } = setup({ rows: [{ id: "ent_items:a", name: "甲", amount: 1 }] });
+    await store.loadWorkbook("workbook:wb1");
+    // 模拟 afterPaste：grid 内部 source 末尾两行是插件补的裸行（无 _id），粘贴值已写入
+    const pasted = [
+      { _id: "ent_items:a", name: "甲", amount: 1 },
+      { name: "乙", amount: 2 },
+      { name: "丙", amount: 3 },
+    ];
+    const overflowRows = pasted.filter((r) => r._id == null);
+    const ids = store.insertBlankRows(null, overflowRows.length, "end");
+    overflowRows.forEach((row, index) => {
+      (row as Record<string, unknown>)._id = ids[index];
+    });
+
+    const ok = await store.saveFromSource(pasted as Array<Record<string, unknown>>);
+
+    expect(ok).toBe(true);
+    expect(rec.creates).toHaveLength(2);
+    expect(rec.creates[0].data).toMatchObject({ name: "乙", amount: 2 });
+    expect(rec.creates[1].data).toMatchObject({ name: "丙", amount: 3 });
+    expect(store.rows).toHaveLength(3);
+    expect(store.pendingDraftCount).toBe(0);
+  });
+
+  test("溢出行粘贴值未达必填 → 留作 draft 不丢数据", async () => {
+    const { store, rec } = setup({ rows: [] });
+    await store.loadWorkbook("workbook:wb1");
+    const pasted = [{ amount: 5 }];
+    const ids = store.insertBlankRows(null, 1, "end");
+    (pasted[0] as Record<string, unknown>)._id = ids[0];
+
+    await store.saveFromSource(pasted as Array<Record<string, unknown>>);
+
+    expect(rec.creates).toHaveLength(0);
+    expect(store.pendingDraftCount).toBe(1);
+    // 粘贴值留在 draft 里不丢
+    expect(store.rows[0].values.amount).toBe(5);
+  });
+});
+
 describe("viewParams 变更 → reloadRows 重新查询", () => {
   test("setFilters 把过滤编进 SELECT 并刷新 rows", async () => {
     const { store, rec } = setup({ rows: [{ id: "ent_items:a", name: "张三" }] });

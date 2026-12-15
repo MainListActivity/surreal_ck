@@ -48,7 +48,7 @@ export type TableViewActions = {
     targetRowId: RecordIdString | string | null,
     count: number,
     position: "above" | "below" | "end",
-  ) => boolean;
+  ) => RecordIdString[];
   duplicateRowAsDraft: (sourceRowId: RecordIdString | string) => boolean;
 };
 
@@ -516,7 +516,7 @@ export function createEditorStore(deps: EditorDeps) {
     targetRowId: RecordIdString | string | null,
     count: number,
     position: "above" | "below" | "end",
-  ): boolean {
+  ): RecordIdString[] {
     const next = recordDrafts.insert(
       state.activeSheetId,
       state.rows,
@@ -526,11 +526,11 @@ export function createEditorStore(deps: EditorDeps) {
       count,
       position,
     );
-    if (!next) return false;
+    if (!next) return [];
     state.rows = next.rows;
     state.draftsBySheet = next.draftsBySheet;
     emit();
-    return true;
+    return next.insertedIds ?? [];
   }
 
   function duplicateRowAsDraft(sourceRowId: RecordIdString | string): boolean {
