@@ -11,6 +11,8 @@ class DeployGapWorkflowTest(unittest.TestCase):
         self.assertIn("x-origin-release:", WORKFLOW)
         self.assertIn("branches/main", WORKFLOW)
         self.assertIn("compare/$main_head...$release_sha", WORKFLOW)
+        self.assertIn("compare/$release_sha...$main_head", WORKFLOW)
+        self.assertIn("--compare-files-json", WORKFLOW)
         self.assertIn("main 新提交 ${WAIT_MINUTES} 分钟未上线", WORKFLOW)
 
     def test_cancelled_or_skipped_is_not_treated_as_deploy_failure(self):

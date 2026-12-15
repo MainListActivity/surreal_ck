@@ -19,6 +19,7 @@ def evaluate(**overrides):
         "main_head": SUCCESSOR,
         "release_sha": SUCCESSOR,
         "compare_status": "identical",
+        "compare_files": None,
         "deploy_runs": [],
         "gate_at": GATE_AT,
         "watcher_run": "995",
@@ -67,6 +68,35 @@ class EvaluateMainGapTest(unittest.TestCase):
         self.assertEqual(result["alert_kind"], "main-gap")
         self.assertEqual(result["alert_sha"], NEWER)
         self.assertEqual(result["alert_run"], "995")
+
+    def test_runtime_equivalent_release_lag_is_clear(self):
+        result = evaluate(
+            main_head=NEWER,
+            release_sha=OLD,
+            compare_status="behind",
+            compare_files=[".github/workflows/deploy-gap-alert.yml", "scripts/deploy/gap-alert/evaluate-main-gap.py"],
+        )
+        self.assertEqual(result["decision"], "clear")
+        self.assertEqual(result["alert_kind"], "none")
+
+    def test_runtime_affecting_release_lag_still_alerts(self):
+        for path in ("server/src/app.ts", "shared/sql/system/001.surql", "package.json", "scripts/deploy/origin-runtime-fingerprint.py"):
+            result = evaluate(
+                main_head=NEWER,
+                release_sha=OLD,
+                compare_status="behind",
+                compare_files=["docs/readme.md", path],
+            )
+            self.assertEqual(result["decision"], "main-gap", path)
+
+    def test_runtime_equivalence_requires_complete_compare_file_list(self):
+        result = evaluate(
+            main_head=NEWER,
+            release_sha=OLD,
+            compare_status="behind",
+            compare_files=[f"docs/{index}.md" for index in range(300)],
+        )
+        self.assertEqual(result["decision"], "main-gap")
 
     def test_real_deploy_failure_alerts_on_the_failed_deploy_key_path(self):
         result = evaluate(
