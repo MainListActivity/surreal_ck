@@ -1,4 +1,5 @@
 import "./zod-jitless";
+import { installUpdateNotice } from "./lib/runtime-update";
 import "./app.css";
 import { monitorApi } from "./lib/api-outage";
 import { readInitialWorkspaces, type InitialWorkspaces } from "./lib/initial-workspaces";
@@ -17,11 +18,9 @@ const apiOrigin = new URL(import.meta.env.VITE_API_BASE_URL || "/", location.ori
 window.fetch = monitorApi(window.fetch.bind(window), new URL("/api/health", apiOrigin));
 
 // 浏览器错误采集：在一切分包加载之前安装监听——chunk 加载失败本身就是重点采集对象。
-// 隐私硬约束与限流见 shared/src/rum-error-client.ts；release sha 惰性拉取（best-effort）。
-let cachedReleaseSha: string | undefined;
-void fetch("/runtime-version.json").then((r) => r.json()).then((v) => {
-  if (v && typeof v.sha === "string") cachedReleaseSha = v.sha;
-}).catch(() => undefined);
+const cachedReleaseSha = import.meta.env.SCK_RELEASE_SHA || undefined;
+document.documentElement.dataset.buildSha = cachedReleaseSha ?? "";
+installUpdateNotice(cachedReleaseSha);
 void import("@surreal-ck/shared/rum-error-client").then(({ initRumError }) => {
   const template = webRumRouteTemplate(window.location.pathname);
   initRumError({

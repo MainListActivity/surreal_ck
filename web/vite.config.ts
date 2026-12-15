@@ -4,6 +4,7 @@ import tailwindcss from "@tailwindcss/vite";
 import { fileURLToPath } from "node:url";
 
 export default defineConfig({
+  define: { "import.meta.env.SCK_RELEASE_SHA": JSON.stringify(process.env.SCK_RELEASE_SHA ?? "") },
   envDir: "..",
   resolve: {
     alias: {

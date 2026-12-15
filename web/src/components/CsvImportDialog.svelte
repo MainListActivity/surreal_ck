@@ -73,7 +73,7 @@
 </script>
 
 <div class="csv-overlay" role="presentation">
-  <div class="csv-dialog" role="dialog" aria-modal="true" aria-labelledby="csv-import-title">
+  <div class="csv-dialog" data-refresh-busy={importing} role="dialog" aria-modal="true" aria-labelledby="csv-import-title">
     <header>
       <div class="title-row">
         <span class="file-icon"><FileSpreadsheet size={20} /></span>
