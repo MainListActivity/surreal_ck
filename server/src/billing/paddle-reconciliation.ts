@@ -1,7 +1,7 @@
 import type { SurrealSession } from "surrealdb";
 import { z } from "zod";
 import { getRootDatabaseSession } from "../db/root-connection";
-import { sendOpsAlert, type OpsAlert } from "../ops-alert/ops-alert";
+import { deliverCompanyOpsAlert, sendOpsAlert, type OpsAlert } from "../ops-alert/ops-alert";
 import { PADDLE_WEBHOOK_PATH } from "../routes/paddle-webhook";
 import { PaddleApiError, paddlePages, type PaddleConfig, type PaddleEnvironment, type PaddleFetcher } from "./paddle-api";
 
@@ -9,13 +9,20 @@ const RECONCILE_INTERVAL_MS = 6 * 60 * 60_000;
 const LOOKBACK_MS = 7 * 24 * 60 * 60_000;
 const DELIVERY_GRACE_MS = 15 * 60_000;
 const ALERT_SAMPLE_SIZE = 20;
+type ReconcileFailure = "timeout" | "upstream_or_destination" | "request_or_storage";
+const scanFailureTitles: Record<ReconcileFailure, string> = {
+  timeout: "Paddle 通知对账未完成（超时）",
+  upstream_or_destination: "Paddle 通知对账未完成（上游或通知目标）",
+  request_or_storage: "Paddle 通知对账未完成（请求或存储）",
+};
 type MissingEvent = { event_id: string; notification_id: string };
 type ReconcileDeps = {
   fetcher?: PaddleFetcher;
   now?: () => number;
   loadRecorded?: typeof loadRecordedPaddleEventIds;
   onMissing?: (environment: PaddleEnvironment, event: MissingEvent) => void;
-  onError?: (reason: string) => void;
+  onError?: (reason: ReconcileFailure) => void;
+  failureAlert?: (alert: OpsAlert) => Promise<void>;
   alert?: (alert: OpsAlert) => Promise<void>;
 };
 
@@ -129,18 +136,32 @@ export function startPaddleReconciliationLoop(
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const run = async () => {
+    const budget = AbortSignal.timeout(120_000);
     try {
       const missing = await reconcilePaddleNotifications(
         { environment, apiKey },
-        AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]),
+        AbortSignal.any([controller.signal, budget]),
         deps,
       );
       if (missing.length > 0) void (deps.alert ?? sendOpsAlert)(missingEventsAlert(environment, missing));
     } catch (error) {
       if (!controller.signal.aborted) {
-        const reason = error instanceof PaddleApiError ? error.message : "请求失败、超时或数据库不可用";
+        const reason: ReconcileFailure = budget.aborted || (error instanceof Error && error.name === "TimeoutError")
+          ? "timeout" : error instanceof PaddleApiError ? "upstream_or_destination" : "request_or_storage";
         if (deps.onError) deps.onError(reason);
         else console.error("[paddle-reconciliation] 对账失败", { environment, reason });
+        // Reconciliation runs every six hours, so waiting for a second failed
+        // scan can mask a whole shift. Never report a failed scan as zero drift.
+        try {
+          await (deps.failureAlert ?? deliverCompanyOpsAlert)({
+            key: `paddle-reconciliation:scan-failed:${environment}`,
+            severity: environment === "production" ? "critical" : "warning",
+            title: scanFailureTitles[reason],
+            detail: { environment },
+          });
+        } catch {
+          console.error("[paddle-reconciliation] 公司告警未送达", { environment, reason });
+        }
       }
     } finally {
       if (!controller.signal.aborted) timer = setTimeout(() => void run(), RECONCILE_INTERVAL_MS);
