@@ -83,7 +83,15 @@ case "$operation" in
     deadline=$((SECONDS + drain_seconds))
     idle_since=-1
     while (( SECONDS < deadline )); do
-      if drain "$url" GET | jq -e '.draining == true and .websockets == 0 and .pending_live == 0' >/dev/null &&
+      if drain "$url" GET | python3 -c '
+import json, sys
+try:
+    status = json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)
+sys.exit(not (isinstance(status, dict) and status.get("draining") is True and
+              all(type(status.get(key)) is int and status[key] == 0 for key in ("websockets", "pending_live"))))
+' &&
         "$hook" drained "$color" "$url"; then
         (( idle_since >= 0 )) || idle_since=$SECONDS
         if (( SECONDS - idle_since >= 8 )); then
