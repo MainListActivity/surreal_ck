@@ -142,6 +142,7 @@ describe("_system native quota control-plane schema", () => {
       81,
       82,
       83, // 退出申请登记，不改变工作区和附件生命周期。
+      84, // 成员邀请索引保留 IdP 用户 id，供撤销未激活邀请。
     ];
     expect(versions).toEqual(expected);
   });

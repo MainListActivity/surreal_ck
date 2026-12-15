@@ -78,6 +78,77 @@ describe("test kit gates", () => {
     expect(touched).toEqual([]);
   });
 
+
+  test("new copy-invite email is adopted as the agent's test subject only when the invite created the IdP user", async () => {
+    const inserts: Array<Record<string, unknown> | undefined> = [];
+    let memberInput: Record<string, unknown> | undefined;
+    const future = new Date(Date.now() + 86400000).toISOString();
+    const db = {
+      async query(sql: string, params?: Record<string, unknown>) {
+        if (sql.includes("FROM workspace WHERE slug")) {
+          return [[{ id: "workspace:a", owner_subject: "sub-owner", test_expires_at: future }]];
+        }
+        if (sql.includes("FROM test_subject WHERE subject")) {
+          return [[{ id: "test_subject:owner", subject: "sub-owner", email: "kit+owner@example.com", expires_at: future, origin: "test-kit:agent-arch" }]];
+        }
+        if (sql.includes("FROM test_subject WHERE origin") && sql.includes("email != NONE")) return [[]];
+        if (sql.includes("FROM test_subject WHERE origin")) return [[]];
+        if (sql.includes("FROM user_workspace_index")) return [[]];
+        if (sql.includes("FROM ops_invitation")) return [[]];
+        if (sql.startsWith("INSERT INTO test_subject")) {
+          inserts.push(params);
+          return [[]];
+        }
+        throw new Error(`unexpected query: ${sql}`);
+      },
+    };
+    const kit = service({
+      getSystemDb: async () => db,
+      idpFindUser: async () => null,
+      members: {
+        async addMember(input: Record<string, unknown>) {
+          memberInput = input;
+          return { kind: "added", activationUrl: "https://idp.example/activate?token=fixture", accountState: "new", idpUserId: "sub-invitee" };
+        },
+      } as never,
+    });
+
+    const result = await kit.addMember(AGENT, { workspaceSlug: "kit-a", email: "kit+invitee@example.com" });
+
+    expect(result).toMatchObject({ added: true, subject: "sub-invitee" });
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0]).toMatchObject({ subject: "sub-invitee", email: "kit+invitee@example.com", origin: "test-kit:agent-arch" });
+    expect(memberInput?.idpCancellationToken).toMatch(/^[0-9a-f-]{36}$/u);
+  });
+
+  test("an existing unrelated IdP account is not adopted or invited as test material", async () => {
+    const future = new Date(Date.now() + 86400000).toISOString();
+    const db = {
+      async query(sql: string) {
+        if (sql.includes("FROM workspace WHERE slug")) {
+          return [[{ id: "workspace:a", owner_subject: "sub-owner", test_expires_at: future }]];
+        }
+        if (sql.includes("FROM test_subject WHERE subject")) {
+          return [[{ id: "test_subject:owner", subject: "sub-owner", email: "kit+owner@example.com", expires_at: future, origin: "test-kit:agent-arch" }]];
+        }
+        if (sql.includes("FROM test_subject WHERE origin") && sql.includes("email != NONE")) return [[]];
+        if (sql.includes("FROM test_subject WHERE origin")) return [[]];
+        if (sql.includes("FROM user_workspace_index")) return [[]];
+        if (sql.includes("FROM ops_invitation")) return [[]];
+        throw new Error(`unexpected query: ${sql}`);
+      },
+    };
+    let writes = 0;
+    const kit = service({
+      getSystemDb: async () => db,
+      idpFindUser: async () => ({ id: "foreign-user" }),
+      members: { async addMember() { writes++; return { kind: "added" }; } } as never,
+    });
+
+    expect(await code(kit.addMember(AGENT, { workspaceSlug: "kit-a", email: "kit+existing@example.com" }))).toBe("email_in_use");
+    expect(writes).toBe(0);
+  });
+
   test("rules report the enforced limits", () => {
     expect(service({ maxActive: 3 }).rules(AGENT)).toMatchObject({ enabled: true, maxActive: 3, ttlDays: 30, plan: "trial", aiAllowance: 100, origin: "test-kit:agent-arch" });
     expect(service({ emailPattern: undefined }).rules(AGENT).enabled).toBe(false);

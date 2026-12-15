@@ -86,7 +86,7 @@ beforeAll(async () => {
       is_admin: true, disabled_at: NONE
     };
   `);
-});
+}, 30000);
 
 afterAll(async () => {
   await Promise.all([...sessions.values()].map((db) => db.close()));
@@ -132,4 +132,42 @@ localTest("remove → re-add → switch retains one index row and repairs legacy
   expect(rows[0]).toHaveLength(2);
   expect(rows[0]?.filter((row) => row.disabled_at === undefined)).toHaveLength(1);
   expect(rows[0]?.find((row) => row.disabled_at === undefined)?.subject).toBe("member-sub");
+});
+
+localTest("可复制邀请链接：真实 system schema 下写入 idp_user_id，移除 pending 成员先撤销 IdP 邀请", async () => {
+  const activationUrl = "https://idp.example.test/t/ck/activate-account?token=integration-fixture";
+  const cancellations: string[] = [];
+  const idp = {
+    findUserByEmail: async () => null,
+    ensureUser: async () => ({
+      created: true,
+      activationUrl,
+      user: { id: "idp-integration-user", email: "copyable@example.test", displayName: "Copyable", status: "provisioned" },
+    }),
+    reissueActivation: async () => { throw new Error("unexpected reissue"); },
+    cancelProvisionedUser: async (userId: string) => {
+      cancellations.push(userId);
+      return "cancelled" as const;
+    },
+  };
+  const manager = createMemberManager({ getDbSession, namespace: "main", idpAdminSource: async () => idp });
+  const input = { callerSubject: "admin-sub", slug: "abc", email: "copyable@example.test", isAdmin: false };
+
+  const added = await manager.addMember(input);
+  expect(added).toEqual({ kind: "added", activationUrl, accountState: "new", idpUserId: "idp-integration-user" });
+  const system = await getDbSession("_system");
+  const rows = await system.query(
+    "SELECT subject, idp_user_id FROM user_workspace_index WHERE email = $email AND disabled_at = NONE;",
+    { email: input.email },
+  ) as Array<Array<{ subject?: string; idp_user_id?: string }>>;
+  expect(rows[0]).toHaveLength(1);
+  expect(rows[0]?.[0]?.subject).toBeUndefined();
+  expect(rows[0]?.[0]?.idp_user_id).toBe("idp-integration-user");
+
+  const userRows = await (await getDbSession("ws_abc")).query(
+    "SELECT id FROM user WHERE email = $email;", { email: input.email },
+  ) as Array<Array<{ id: RecordId }>>;
+  const userId = userRows[0]?.[0]?.id.id as string;
+  expect(await manager.removeMember({ callerSubject: "admin-sub", slug: "abc", userId })).toEqual({ kind: "removed" });
+  expect(cancellations).toEqual(["idp-integration-user"]);
 });

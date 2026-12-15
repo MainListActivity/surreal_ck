@@ -24,6 +24,8 @@ export type InviteMemberState = {
   writing: boolean;
   error: string | null;
   notice: string | null;
+  invitationLink: string | null;
+  invitationEmail: string | null;
   members: WorkspaceMember[];
   membersLoading: boolean;
   membersError: string | null;
@@ -45,6 +47,8 @@ export function initialInviteMemberState(): InviteMemberState {
     writing: false,
     error: null,
     notice: null,
+    invitationLink: null,
+    invitationEmail: null,
     members: [],
     membersLoading: false,
     membersError: null,
@@ -96,6 +100,8 @@ export function createInviteMemberController(
         writing: true,
         error: null,
         notice: null,
+        invitationLink: null,
+        invitationEmail: null,
       };
 
       const result = await addMember(slug, {
@@ -116,6 +122,8 @@ export function createInviteMemberController(
         displayName: "",
         role: "participant",
         notice: messages.feedback.member.invited(email),
+        invitationLink: result.activationUrl ?? null,
+        invitationEmail: result.activationUrl ? email : null,
       };
       return reloadMembers(invited, conn);
     },

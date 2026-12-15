@@ -308,7 +308,7 @@ export class TestKitService {
     const db = await this.deps.getSystemDb();
     const now = this.now();
     const ws = rows(await db.query(
-      `SELECT owner_subject, test_expires_at FROM workspace WHERE slug = $slug LIMIT 1;`,
+      `SELECT id, owner_subject, test_expires_at FROM workspace WHERE slug = $slug LIMIT 1;`,
       { slug: workspaceSlug },
     ))[0];
     if (!ws) throw new TestKitError("not_found", "workspace 不存在");
@@ -325,20 +325,66 @@ export class TestKitService {
       `SELECT subject, expires_at FROM test_subject WHERE origin = $origin AND email != NONE AND string::lowercase(email) = $email;`,
       { email, origin: mine },
     )).find((row) => !isExpired({ expires_at: row.expires_at as string }, now));
-    if (!member) throw new TestKitError("not_test_subject", "被加入的邮箱必须是本 agent 开的未到期测试账号（先用 test_kit_provision 开通）");
+    // 复制邀请链会产生新 IdP 用户：允许本 agent 在自己拥有的测试 workspace 中
+    // 直接邀请一个尚未开通的新别名，并把由此建出的用户登记回本 agent 的测试主体。
+    // 对既有 IdP 用户仍坚持“先 test_kit_provision”，防止把正式/他人账号收养进清理链。
+    const membership = member ? undefined : rows(await db.query(
+      `SELECT subject, idp_user_id FROM user_workspace_index WHERE workspace = $workspace AND email = $email AND disabled_at = NONE LIMIT 1;`,
+      { workspace: ws.id, email },
+    ))[0];
+    const adoptableIdpUserId = typeof membership?.idp_user_id === "string" ? membership.idp_user_id : null;
+    if (!member) {
+      if (!ownerIsMine) throw new TestKitError("not_test_subject", "被加入的邮箱必须是本 agent 开的未到期测试账号（先用 test_kit_provision 开通）");
+      const emailRe = this.requireEnabled();
+      if (!EMAIL_RE.test(email) || !emailRe.test(email)) {
+        throw new TestKitError("email_not_allowed", `邮箱不在测试物料允许范围内（须整串匹配 ${this.deps.emailPattern}）`);
+      }
+      if (!adoptableIdpUserId) {
+        const active = await this.activeCount(db, actor);
+        if (active >= this.maxActive) {
+          throw new TestKitError("limit_reached", `未到期/开通中测试账号已有 ${active} 个（上限 ${this.maxActive}），先用 test_kit_purge 清理不用的`);
+        }
+      }
+      let idpHas: { id: string } | null;
+      try {
+        idpHas = await this.deps.idpFindUser(email);
+      } catch {
+        throw new TestKitError("idp_unavailable", "身份系统暂不可用，稍后重试");
+      }
+      if (idpHas && !adoptableIdpUserId) {
+        throw new TestKitError("email_in_use", "该邮箱在身份系统已有账号；测试物料只能收养本次复制邀请新建的用户");
+      }
+    }
     const result = await this.deps.members.addMember({
       callerSubject: String(ws.owner_subject),
       slug: workspaceSlug,
       email,
       displayName: str(args, "displayName", false),
       isAdmin,
+      ...(member ? {} : { idpCancellationToken: crypto.randomUUID() }),
     });
     if (result.kind === "workspace-not-found") throw new TestKitError("not_found", "workspace 不存在");
     if (result.kind === "forbidden") throw new TestKitError("forbidden", "workspace 所有者已不是管理员，无法代加成员");
     if (result.kind === "seat-limit-reached") {
       throw new TestKitError("member-seat-limit-reached", `当前有 ${result.memberCount} 位成员，付费席位上限为 ${result.seatLimit}。`);
     }
-    return { workspaceSlug, email, role: isAdmin ? "admin" : "participant", added: true, next: "被加入者首次登录后自动绑定" };
+    if (result.kind === "idp-unavailable") throw new TestKitError("idp_unavailable", "身份系统暂不可用，未创建邀请", true);
+    if (result.kind === "idp-user-disabled") throw new TestKitError("email_in_use", "该邮箱对应账号已停用，不能作为测试邀请对象");
+    let memberSubject = member?.subject as string | undefined;
+    if (!member) {
+      memberSubject = (result.kind === "added" ? result.idpUserId : undefined) ?? adoptableIdpUserId ?? undefined;
+      if (!memberSubject) throw new TestKitError("email_in_use", "该邮箱不是本次复制邀请新建的用户，不能收养为测试物料");
+      await db.query(
+        `INSERT INTO test_subject { subject: $subject, email: $email, expires_at: $expiresAt, origin: $origin };`,
+        {
+          subject: memberSubject,
+          email,
+          expiresAt: new DateTime(new Date(now.getTime() + TEST_KIT_TTL_DAYS * DAY_MS)),
+          origin: mine,
+        },
+      );
+    }
+    return { workspaceSlug, email, subject: memberSubject, role: isAdmin ? "admin" : "participant", added: true, next: "被加入者首次登录后自动绑定" };
   }
 
   async renew(actor: TestKitActor, args: Record<string, unknown>) {

@@ -62,6 +62,20 @@ describe("invite-member controller — 管理员邀请流程", () => {
     expect(next.members.find((m) => m.email === "new@example.com")?.pending).toBe(true);
   });
 
+  test("邀请成功后保留一次性链接和被邀请邮箱供复制", async () => {
+    const activationUrl = "https://idp.example.test/t/ck/activate-account?token=fixture";
+    const controller = createInviteMemberController({
+      addMember: async () => ({ ok: true, activationUrl }),
+      loadMembers: async () => [],
+    });
+
+    const next = await controller.submit(withEmail(), adminWorkspace, conn);
+
+    expect(next.invitationLink).toBe(activationUrl);
+    expect(next.invitationEmail).toBe("new@example.com");
+    expect(next.email).toBe("");
+  });
+
   test("角色选管理员时传 isAdmin: true", async () => {
     let capturedIsAdmin: boolean | null = null;
     const controller = createInviteMemberController({

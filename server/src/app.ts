@@ -400,7 +400,6 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
   const idpTokenScopeAdapter = options.idpTokenScopeAdapter ?? createIdpTokenScopeAdapter();
   const workspaceCreator = options.workspaceCreator ?? createWorkspaceCreator({ idpTokenScopeAdapter, deliverTrial: deliverProTrial });
   const workspaceSettingsManager = options.workspaceSettingsManager ?? createWorkspaceSettingsManager();
-  const memberManager = options.memberManager ?? createMemberManager();
   const runRegistry = options.runRegistry ?? createRunRegistry();
   const runBus = options.runBus ?? createRunBus();
   const embeddingProvider =
@@ -465,6 +464,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     baseUrl: idpBaseUrl,
     tenantSlug: idpTenantSlug,
   });
+  const memberManager = options.memberManager ?? createMemberManager({ idpAdminSource });
   const inviteService = options.inviteService ?? new InviteService({
     idp: idpAdminSource,
     workspaceCreator,
