@@ -1,4 +1,5 @@
 <script lang="ts">
+  import BusinessExport from "../components/BusinessExport.svelte";
   import { onMount } from "svelte";
   import { AlertCircle, RefreshCw, Save, Share2, ShieldCheck, Trash2, UserPlus } from "@lucide/svelte";
   import type { ActivationSummaryV2 } from "@surreal-ck/shared";
@@ -322,6 +323,12 @@
       <RefreshCw size={15} />{copy.workspace.refresh}
     </button>
   </header>
+
+  {#if isAdmin && workspaceSlug}
+    <section class="settings-section">
+      {#key workspaceSlug}<BusinessExport slug={workspaceSlug} english={language === "en"} />{/key}
+    </section>
+  {/if}
 
   <section class="settings-section" aria-label={copy.workspace.basics}>
     <div class="section-head">

@@ -1496,6 +1496,7 @@ export class ClaimsPortalService {
    * 管理人受控下载：经 Hono 代理读对象字节（非永久公开 URL）。
    */
   async managerDownload(input: {
+    expectedKey?: string;
     workspaceDb: string;
     attachmentId: string;
   }): Promise<{
@@ -1518,7 +1519,7 @@ export class ClaimsPortalService {
     }
     // 对象键必须属于本 workspace，防止跨库串读。
     const expectedPrefix = `claims/${input.workspaceDb}/`;
-    if (!row.storage_key.startsWith(expectedPrefix)) {
+    if ((input.expectedKey !== undefined && input.expectedKey !== row.storage_key) || !row.storage_key.startsWith(expectedPrefix)) {
       throw new HttpError(403, "claims-attachment-workspace-mismatch", "该附件不属于当前案件");
     }
 
