@@ -2,17 +2,19 @@ name: Deploy gap alert
 
 # 部署链静默漏发哨兵。main strict 关闭后，旧 Quality gate 被后继并发取消、对应
 # Deploy production skipped 是正常路径，不是发布失败；因此本 workflow 不再按单个
-# skipped/cancelled 运行告警。每次 main Quality gate 完成（含 success）都刷新一个
-# watcher，避免连续合并把 watcher 全部取消后无人观察最终 main 头。缺口判定以
-# 观察窗口结束时的当前 main 头与生产
+# skipped/cancelled 运行告警。每次 main push 都立即刷新 watcher，保证 N 分钟窗口
+# 从最新 main 头开始计算，而不是被 Quality gate 完成时间或 watcher 并发取消压缩。
+# 缺口判定以观察窗口结束时的当前 main 头与生产
 # /health x-origin-release 为准：只有 main 头既不是线上 release、也不是其祖先时才告警。
 # deploy-production 自身 conclusion=failure 走独立 production-origin-deploy:<run> 告警键。
 # 默认窗口 90 分钟：合并到 origin/Cloudflare 可查的历史预算约 60–80 分钟，
 # 20 分钟会把正常排队的后继 catch-up 误报成漏发。
 
 on:
+  push:
+    branches: [main]
   workflow_run:
-    workflows: [Quality gate, Deploy production]
+    workflows: [Deploy production]
     types: [completed]
     branches: [main]
   workflow_dispatch:
@@ -37,12 +39,7 @@ permissions: {}
 jobs:
   gap-watch:
     name: Alert when main head stays undeployed
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.path == '.github/workflows/quality-gate.yml' &&
-       github.event.workflow_run.event == 'push' &&
-       github.event.workflow_run.head_branch == 'main' &&
-       github.event.workflow_run.head_repository.full_name == github.repository)
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 115
     concurrency:
@@ -53,9 +50,9 @@ jobs:
     permissions:
       actions: read
     env:
-      GATE_SHA: ${{ github.event.workflow_run.head_sha || inputs.gate_sha }}
+      GATE_SHA: ${{ github.event.after || inputs.gate_sha }}
       GATE_RUN: ${{ github.event.workflow_run.id || inputs.gate_run }}
-      GATE_AT: ${{ github.event.workflow_run.created_at || inputs.gate_at }}
+      GATE_AT: ${{ github.event.head_commit.timestamp || inputs.gate_at }}
       WAIT_MINUTES: ${{ inputs.wait_minutes || '90' }}
     steps:
       - name: Harden the runner
