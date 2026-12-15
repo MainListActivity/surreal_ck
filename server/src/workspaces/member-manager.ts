@@ -264,6 +264,9 @@ export function createMemberManager(options: MemberManagerOptions = {}): MemberM
       const indexSubjectUpdate = hasBoundSubject ? ", subject = $subject" : "";
       const indexIdpUserInsert = prepared?.idpUserId ? ", idp_user_id: $idpUserId" : "";
       const indexIdpUserUpdate = prepared?.idpUserId ? ", idp_user_id = $idpUserId" : "";
+      const displayName = input.displayName?.trim() ? input.displayName.trim() : input.email;
+      // 留空表示不改名：新成员仍用 email 占位，既有成员不能在重邀时被 email 覆盖掉原显示名。
+      const userDisplayNameUpdate = input.displayName?.trim() ? "display_name = $displayName, " : "";
 
       // USE 只改变本条 SQL 的作用域。计数、成员、索引与工作区写冲突在同一个事务内。
       await checkWritable?.(workspace.dbName);
@@ -288,7 +291,7 @@ export function createMemberManager(options: MemberManagerOptions = {}): MemberM
           ELSE { { kind: "added" } };
         IF $result.kind = "added" {
           INSERT INTO user { email: $email, display_name: $displayName, kind: "human", is_admin: $isAdmin${userSubjectInsert} }
-            ON DUPLICATE KEY UPDATE display_name = $displayName, is_admin = $isAdmin, disabled_at = NONE${userSubjectUpdate} RETURN NONE;
+            ON DUPLICATE KEY UPDATE ${userDisplayNameUpdate}is_admin = $isAdmin, disabled_at = NONE${userSubjectUpdate} RETURN NONE;
         };
         USE DB _system;
         IF $result.kind = "added" {
@@ -311,7 +314,7 @@ export function createMemberManager(options: MemberManagerOptions = {}): MemberM
         dbName: workspace.dbName,
         callerSubject: input.callerSubject,
         email: input.email,
-        displayName: input.displayName ?? input.email,
+        displayName,
         isAdmin: input.isAdmin,
         role: roleFor(input.isAdmin),
         ...(prepared?.subject ? { subject: prepared.subject } : {}),

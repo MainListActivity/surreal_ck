@@ -155,6 +155,38 @@ describe("MemberManager.addMember", () => {
     expect(indexInsert?.params?.dbName).toBe("ws_acme");
   });
 
+  test("reinvite without displayName keeps the existing display name out of the duplicate update", async () => {
+    const state = createFakeDbState();
+    state.workspaces.set("acme", { id: "workspace:acme", dbName: "ws_acme", status: "active" });
+    state.workspaceUsers.set("ws_acme", [
+      { id: "user:admin", subject: "admin-sub", email: "admin@example.test", is_admin: true, kind: "human", disabled_at: null },
+    ]);
+    const manager = createMemberManager({ getDbSession: fakeSessionFactory(state), namespace: "main" });
+
+    await manager.addMember({ callerSubject: "admin-sub", slug: "acme", email: "member@example.test", isAdmin: false });
+
+    const write = state.queries.find((q) => q.sql.includes("INSERT INTO user {") && q.params?.email === "member@example.test");
+    expect(write?.params?.displayName).toBe("member@example.test");
+    expect(write?.sql).toContain("INSERT INTO user { email: $email, display_name: $displayName");
+    expect(write?.sql).toContain("ON DUPLICATE KEY UPDATE is_admin = $isAdmin");
+    expect(write?.sql).not.toContain("ON DUPLICATE KEY UPDATE display_name = $displayName");
+  });
+
+  test("reinvite with explicit displayName still updates the existing display name", async () => {
+    const state = createFakeDbState();
+    state.workspaces.set("acme", { id: "workspace:acme", dbName: "ws_acme", status: "active" });
+    state.workspaceUsers.set("ws_acme", [
+      { id: "user:admin", subject: "admin-sub", email: "admin@example.test", is_admin: true, kind: "human", disabled_at: null },
+    ]);
+    const manager = createMemberManager({ getDbSession: fakeSessionFactory(state), namespace: "main" });
+
+    await manager.addMember({ callerSubject: "admin-sub", slug: "acme", email: "member@example.test", displayName: " 新名字 ", isAdmin: false });
+
+    const write = state.queries.find((q) => q.sql.includes("INSERT INTO user {") && q.params?.email === "member@example.test");
+    expect(write?.params?.displayName).toBe("新名字");
+    expect(write?.sql).toContain("ON DUPLICATE KEY UPDATE display_name = $displayName, is_admin = $isAdmin");
+  });
+
   test("uses SurrealDB value helpers when _system returns a RecordId object", async () => {
     const state = createFakeDbState();
     state.workspaces.set("acme", { id: new RecordId("workspace", "acme"), dbName: "ws_acme", status: "active" });
