@@ -8,7 +8,7 @@ import type { ContentResearchSessionFactory } from "../research/window";
 import type { EmbeddingProvider } from "../resources/research-save";
 import { retrievePlatformCandidates } from "../research/platform-retrieval";
 import { createCitationStatusHandler } from "../research/citation-status";
-import { isResearchQueryTimeout } from "../research/retrieval-timeout";
+import { isResearchQueryTimeout, researchQueryTimeoutStage } from "../research/retrieval-timeout";
 import { logContentResearchUnavailable } from "../research/window-diagnostic";
 
 export function createLegalContentRoutes(input: Readonly<{
@@ -48,7 +48,7 @@ export function createLegalContentRoutes(input: Readonly<{
       return c.json(result);
     } catch (error) {
       if (!isResearchQueryTimeout(error)) throw error;
-      logContentResearchUnavailable("platform_query_timeout");
+      logContentResearchUnavailable("platform_query_timeout", researchQueryTimeoutStage(error));
       c.header("Retry-After", "3");
       return c.json({ error: { code: "legal-search-timeout", message: "平台资料检索超时，请重试。" } }, 503);
     } finally { await window.close(); }

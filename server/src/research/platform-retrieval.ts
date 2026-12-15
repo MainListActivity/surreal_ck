@@ -4,12 +4,13 @@ import {
   type LegalRankCandidate, type LegalRetrievalRequest, type LegalRetrievalResponse,
 } from "@surreal-ck/shared";
 import { createEmbeddingProfileKey, type EmbeddingProfile, type EmbeddingProvider } from "../resources/research-save";
-import { isResearchQueryTimeout } from "./retrieval-timeout";
+import { isResearchQueryTimeout, researchQueryTimeoutStage, runResearchQuery } from "./retrieval-timeout";
+import { logContentResearchUnavailable } from "./window-diagnostic";
 
 type Queryable = Pick<Surreal, "query">;
 type Row = Record<string, unknown>;
 export type PlatformEmbeddingProfile = EmbeddingProfile & { release: string };
-export const PLATFORM_PROFILE_QUERY = "SELECT * FROM ONLY content_embedding_profile:default;";
+export const PLATFORM_PROFILE_QUERY = "SELECT * FROM ONLY content_embedding_profile:default TIMEOUT 2s;";
 const FILTERS = `($kind = 'all' OR kind = $kind)
  AND ($jurisdiction = '' OR jurisdiction = $jurisdiction)
  AND ($procedure = '' OR procedure = $procedure)
@@ -66,7 +67,7 @@ const str = (value: unknown): string => value == null ? "" : String(value);
 const num = (value: unknown): number => typeof value === "number" && Number.isFinite(value) ? value : 0;
 
 export async function readPlatformEmbeddingProfile(session: Queryable): Promise<PlatformEmbeddingProfile | null> {
-  const result = await session.query(PLATFORM_PROFILE_QUERY);
+  const result = await runResearchQuery("embedding_profile", () => session.query(PLATFORM_PROFILE_QUERY));
   const row = Array.isArray(result) ? result[0] : null;
   if (!row || typeof row !== "object" || Array.isArray(row)) return null;
   const p = row as Row;
@@ -103,9 +104,10 @@ export async function retrievePlatformCandidates(input: {
   session: Queryable; request: LegalRetrievalRequest; embeddingProvider?: EmbeddingProvider; ai?: boolean;
 }): Promise<LegalRetrievalResponse> {
   const { session, request } = input;
-  const scopedItems = scopedFacetItems(await session.query(PLATFORM_FACET_SCOPE_QUERY));
+  const scopedItems = scopedFacetItems(await runResearchQuery("keyword_scope", () => session.query(PLATFORM_FACET_SCOPE_QUERY)));
   const bindings = { ...request, terms: legalQueryTerms(request.query), ai: input.ai ?? false, items: scopedItems };
-  const keywordRows = scopedItems.length > 0 ? rows(await session.query(PLATFORM_KEYWORD_QUERY, bindings)) : [];
+  const keywordRows = scopedItems.length > 0
+    ? rows(await runResearchQuery("keyword_match", () => session.query(PLATFORM_KEYWORD_QUERY, bindings))) : [];
   const candidates = new Map<string, LegalRankCandidate>();
   for (const row of keywordRows) {
     const c = candidate(row);
@@ -122,14 +124,16 @@ export async function retrievePlatformCandidates(input: {
         if (!validEmbedding(vector, profile.dimensions)) throw new Error("invalid-embedding");
         const vars = { ...bindings, vector, profileKey: createEmbeddingProfileKey(profile), release: profile.release };
         // Approximation failure does not broaden authorization; exact DB search is the recall fallback.
-        await session.query(PLATFORM_HNSW_QUERY, vars).catch(() => undefined);
-        const exact = rows(await session.query(PLATFORM_EXACT_QUERY, vars));
+        await runResearchQuery("semantic_hnsw", () => session.query(PLATFORM_HNSW_QUERY, vars)).catch((error: unknown) => {
+          if (isResearchQueryTimeout(error)) logContentResearchUnavailable("platform_query_timeout", researchQueryTimeoutStage(error));
+        });
+        const exact = rows(await runResearchQuery("semantic_exact", () => session.query(PLATFORM_EXACT_QUERY, vars)));
         const ordered = exact.filter((row) => typeof row.distance === "number" && Number.isFinite(row.distance));
         const ranks = new Map(ordered.map((row, i) => [str(row.version), i + 1]));
         if (ordered.length > 0) {
-          const facets = rows(await session.query(PLATFORM_SEMANTIC_FACETS_QUERY, {
+          const facets = rows(await runResearchQuery("semantic_facets", () => session.query(PLATFORM_SEMANTIC_FACETS_QUERY, {
             ...bindings, versions: ordered.map((row) => new StringRecordId(str(row.version))),
-          }));
+          })));
           for (const row of facets) {
             const c = candidate(row);
             if (!c) continue;
@@ -145,7 +149,10 @@ export async function retrievePlatformCandidates(input: {
     } catch (error) {
       // A confirmed keyword result is still valid if the optional semantic path timed out.
       // With no keyword result, timeout must not masquerade as a successful empty search.
-      if (isResearchQueryTimeout(error) && candidates.size === 0) throw error;
+      if (isResearchQueryTimeout(error)) {
+        if (candidates.size === 0) throw error;
+        logContentResearchUnavailable("platform_query_timeout", researchQueryTimeoutStage(error));
+      }
       notice = isResearchQueryTimeout(error)
         ? "语义检索超时，已返回同一授权范围内的关键词结果。"
         : "语义服务或索引暂不可用，已降级到同一授权范围内的关键词与结构化检索。";
