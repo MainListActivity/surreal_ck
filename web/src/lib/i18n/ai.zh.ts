@@ -55,6 +55,8 @@ export const aiZh = {
   cancel: "取消",
   lowAllowance: "额度不足",
   allowanceFeedback: "切到吉吉客服提意见",
+  ledgerHint: "预留只暂占额度，结算时才扣费；释放会返还预留额度。",
+  proposalColumn: (n: number) => "第 " + n + " 列",
   allowanceLedger: "额度明细与消费记录",
   feedbackMode: "吉吉客服模式：直接发送产品建议或问题反馈，免 AI 额度直达研发团队",
   contactPlaceholder: "联系方式（微信/手机/邮箱，可选）",
@@ -187,7 +189,7 @@ export const aiZh = {
     reserve: "预留",
     settle: "结算",
     release: "释放返还",
-    expire: "到期失效",
+    expire: "预留超时返还",
     writeoff: "过期冲销",
   },
   bucketStatus: {
@@ -278,7 +280,7 @@ export const aiZh = {
     insufficient: "本工作区 AI 额度不足，请联系管理员充值或等待周期刷新。",
     notEntitled: "当前套餐未开通该 AI 能力，请联系工作区管理员。",
     ledgerUnavailable: "AI 额度账本暂不可用，请稍后重试。",
-    authorizationChanged: "当前材料或授权已变化，不能恢复旧答案。请重新研究。",
+    authorizationChanged: "本次无法核验资料或访问权限，未返回结果。请确认资料授权后重新检索。",
     runInterrupted: "该研究已中断且没有可恢复结果。请发起新研究。",
     runNotRunning: "该研究已暂停或中断。请回到原操作卡继续，或发起新研究。",
     runEnded: "该研究已结束且没有可恢复结果。请发起新研究。",
@@ -296,7 +298,7 @@ export const aiZh = {
   citationUnavailable: (reason: string) => `暂不可核验（${reason}）`,
   callingTool: (toolId: string) => `正在调用 ${toolId}…`,
   feedbackReceipt: (shortId: string) => `已收到你的反馈，吉吉客服已转交产品研发团队定期整理。感谢你的建议！回执短号 #${shortId}`,
-  creditNotice: (period: string, threshold: number) => `AI 额度周期 ${period} 已消耗超过 ${threshold}%`,
+  creditNotice: (threshold: number) => "AI 额度用量已达 " + threshold + "%",
 };
 
 export type AiMessages = typeof aiZh;

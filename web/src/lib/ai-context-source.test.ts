@@ -4,6 +4,7 @@ import {
   buildDrawerContextSnapshot,
   buildDrawerHeaderContextHint,
   buildProposalTargetLabel,
+  buildProposalFieldLabels,
   preloadDrawerRowTitles,
   type DrawerEditorState,
 } from "./ai-context-source";
@@ -209,6 +210,20 @@ describe("提案卡片目标", () => {
     type: "record-write-proposal", operation: "create", sheetId: claimsSheetId, proposals: [],
   };
 
+  test("导入字段按提案所在表显示中文名；同名列按列序区分，原键不变", () => {
+    const editor = editorState();
+    editor.columns = [{ key: "field_3", label: "其他表状态", fieldType: "text" }];
+    const columns: GridColumnDef[] = [
+      { key: "field_2", label: "状态", fieldType: "text" },
+      { key: "field_3", label: "状态", fieldType: "text" },
+    ];
+    editor.sheets = [...editor.sheets, { id: claimsSheetId, label: "进度", tableName: "ent_progress", columns }];
+    expect(buildProposalFieldLabels(update, editor).get("field_3")).toBe("状态 · 第 2 列");
+    expect(buildProposalFieldLabels({ sheetId: editor.activeSheetId! }, editor).get("field_3")).toBe("其他表状态");
+    expect(buildProposalFieldLabels({ sheetId: "sheet:missing" }, editor).size).toBe(0);
+    expect(columns[1].key).toBe("field_3");
+  });
+
   test("普通列更新显示数据表和目标行标题", () => {
     const editor = editorState();
     const proposal = { ...update, sheetId: "sheet:s1", recordId: "ent_customer:abc" };
@@ -278,5 +293,6 @@ describe("抽屉与提案卡片的展示接线", () => {
     expect(header).not.toMatch(/proposal\.(recordId|sheetId)/);
     expect(header).toContain("<small>{targetLabel");
     expect(drawer).toContain("targetLabel={buildProposalTargetLabel(");
+    expect(drawer).toContain("fieldLabels={buildProposalFieldLabels(");
   });
 });

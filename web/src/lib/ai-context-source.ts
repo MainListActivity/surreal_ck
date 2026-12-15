@@ -119,6 +119,26 @@ export function buildDrawerHeaderContextHint(
   return `${sheetLabel} / ${title ?? copy.selectedRecord}`;
 }
 
+export function buildProposalFieldLabels(
+  proposal: Pick<RowPatchProposal | RecordWriteProposal, "sheetId">,
+  editor: DrawerLabelEditorState,
+  copy: AiMessages = aiZh,
+): ReadonlyMap<string, string> {
+  // 同一个导入列键可能出现在多张表。必须使用提案目标表，不能错拿当前选中表。
+  const columns = proposal.sheetId === editor.activeSheetId ? editor.columns
+    : editor.sheets.find((sheet) => sheet.id === proposal.sheetId)?.columns ?? [];
+  const labels = columns.map((column) => readableLabel(column.label));
+  const counts = new Map<string, number>();
+  for (const name of labels) if (name) counts.set(name, (counts.get(name) ?? 0) + 1);
+  const names = new Map<string, string>();
+  columns.forEach((column, i) => {
+    const name = labels[i];
+    if (!name) return;
+    names.set(column.key, counts.get(name) !== 1 ? name + " · " + copy.proposalColumn(i + 1) : name);
+  });
+  return names;
+}
+
 export function buildProposalTargetLabel(
   proposal: RowPatchProposal | RecordWriteProposal,
   editor: DrawerLabelEditorState,

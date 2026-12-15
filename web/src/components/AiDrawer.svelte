@@ -18,6 +18,7 @@
     buildDrawerContextSnapshot,
     buildDrawerHeaderContextHint,
     buildProposalTargetLabel,
+    buildProposalFieldLabels,
     preloadDrawerRowTitles,
   } from "../lib/ai-context-source";
   import { presentAiQuickTasks, submitAiQuickTask } from "../lib/ai-quick-tasks";
@@ -58,8 +59,9 @@
     aiAllowanceLedgerSign,
     formatAllowanceTime,
     loadAiAllowanceSnapshot,
+    type DrawerAllowance,
   } from "../lib/ai-allowance";
-  import type { AiAllowanceSnapshot, AiChatMessage, ResourceCitationDTO, CustomerProductEntitlementView } from "@surreal-ck/shared";
+  import type { AiChatMessage, ResourceCitationDTO, CustomerProductEntitlementView } from "@surreal-ck/shared";
   import type {
     ChatStreamFrame,
     DashboardDraftIntent,
@@ -316,7 +318,7 @@
   });
 
   // LCA05：共享 AI 额度只读快照——打开抽屉/切换工作区时加载，run 终态后刷新。
-  let allowance = $state<AiAllowanceSnapshot | null>(null);
+  let allowance = $state<DrawerAllowance | null>(null);
   let allowanceTimer: ReturnType<typeof setTimeout> | null = null;
   let allowanceGeneration = 0;
   async function refreshAllowance() {
@@ -726,6 +728,7 @@
                   {#key pending.writeCommitted}
                     <RowPatchCard
                       proposal={pending.proposal}
+                      fieldLabels={buildProposalFieldLabels(pending.proposal, editorStore, copy)}
                       targetLabel={buildProposalTargetLabel(pending.proposal, editorStore, referenceCache, copy)}
                       session={session}
                       messageId={pending.messageId}
@@ -772,7 +775,7 @@
         {/if}
         {#if allowance.notices[0]}
           {@const notice = allowance.notices[0]}
-          <span class="allowance-notice">{$aiCatalog.language === "zh" ? notice.message : copy.creditNotice(notice.period_key, notice.threshold)}</span>
+          <span class="allowance-notice">{copy.creditNotice(notice.threshold)}</span>
         {/if}
       </div>
     {/if}
@@ -794,12 +797,12 @@
           </ul>
         {/if}
         {#if allowance.entries.length > 0}
+          <p class="ledger-hint">{copy.ledgerHint}</p>
           <ul class="allowance-entries">
             {#each allowance.entries as entry (entry.id)}
               <li>
                 <span class="entry-kind">{copy.ledgerKind[entry.kind]}</span>
                 <span class="entry-amount">{aiAllowanceLedgerSign(entry.kind)}{entry.amount}</span>
-                {#if entry.note}<span class="entry-note">{entry.note}</span>{/if}
                 <span class="entry-time">{formatAllowanceTime(entry.created_at, $aiCatalog.language)}</span>
               </li>
             {/each}
@@ -1292,10 +1295,9 @@
     color: var(--text-1);
   }
 
-  .allowance-entries .entry-note {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .allowance-ledger .ledger-hint {
+    margin: 6px 0;
+    line-height: 1.5;
   }
 
   .send-error {
