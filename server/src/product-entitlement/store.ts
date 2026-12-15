@@ -564,25 +564,26 @@ export class SurrealProductEntitlementStore implements ProductEntitlementStore {
 
   async pointWorkspace(workspaceId: string, snapshotId: string, { causationId, audit }: PointWorkspaceOptions = {}): Promise<void> {
     // 指针必须跟随当前绑定产品，而不是单调最大的快照 revision：
-    // digest 命中旧快照的恢复指派（降级→恢复、grant 到期回退）需要回指到
-    // 当前绑定产品的既有快照。单调保护只拦「目标产品不是当前绑定产品」的旧快照。
+    // digest 命中旧快照时，可以回指当前绑定产品；绑定失效后也可以回指无套餐快照。
     await this.atomicWrite(`
       ${this.callerOwnsTransaction ? "" : "BEGIN TRANSACTION;"}
       LET $next = (SELECT ${CONTENT_SNAPSHOT_FIELDS} FROM ONLY $snapshot WHERE workspace = $workspace);
       LET $current = (SELECT current_product_entitlement, db_name FROM ONLY $workspace WHERE status != "archived");
       LET $linked = (SELECT ${CONTENT_SNAPSHOT_FIELDS} FROM ONLY $current.current_product_entitlement);
       LET $item = (SELECT product_plan_revision, status, effective_from, effective_until,
-        subscription.status AS subscription_status
+        subscription.status AS subscription_status, product_plan_revision.plan.plan_key AS plan_key
         FROM quota_subscription_item WHERE active_workspace = $workspace LIMIT 1)[0];
       LET $bound = IF $item != NONE AND $item.status = "active"
         AND $item.effective_from <= time::now()
         AND ($item.effective_until = NONE OR $item.effective_until > time::now())
-        AND ($item.subscription_status = "active" OR $item.subscription_status = "trialing")
+        AND ($item.subscription_status INSIDE ["active", "trialing"]
+          OR ($item.subscription_status = "past_due" AND $item.plan_key INSIDE ["hosted_team", "hosted_business"]))
         THEN $item.product_plan_revision ELSE NONE END;
       LET $movePointer = $current != NONE AND $next.revision != NONE AND $next.id != $linked.id
          AND ($linked = NONE
            OR $linked.revision < $next.revision
-           OR ($bound != NONE AND $next.product_plan_revision = $bound));
+           OR ($bound != NONE AND $next.product_plan_revision = $bound)
+           OR ($bound = NONE AND $next.product_plan_revision = NONE AND $linked.product_plan_revision != NONE));
       USE DB ${this.contentDatabase};
       ${CONTENT_AUTHORITY_SQL}
       IF $movePointer AND $audit != NONE {

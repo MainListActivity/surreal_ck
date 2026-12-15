@@ -999,7 +999,8 @@ class AccessRotationBinaryTests(unittest.TestCase):
 
 
 class BlueGreenTests(unittest.TestCase):
-    def invoke(self, operation, color, *, ready=True, drained=True):
+    def invoke(self, operation, color, *, ready=True, drained=True,
+               drain_status='{"draining":true,"websockets":1,"pending_live":0}'):
         script = Path(__file__).with_name("surrealdb-blue-green.sh")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1009,12 +1010,12 @@ class BlueGreenTests(unittest.TestCase):
                 "switch": """case $1 in
                     current) cat "$FIXTURE/color" ;;
                     switch) printf '%s' "$2" >"$FIXTURE/color"; echo "$*" >>"$FIXTURE/log" ;;
-                    drained) [[ $DRAINED == true ]] ;;
+                    drained) echo "$*" >>"$FIXTURE/log"; [[ $DRAINED == true ]] ;;
                 esac""",
                 "systemctl": 'echo "$*" >>"$FIXTURE/log"',
                 "curl": """case ${!#} in
                     */ready|*/health) [[ $READY == true ]] ;;
-                    */_internal/drain) echo "$*" >>"$FIXTURE/log"; echo '{"draining":true,"websockets":1,"pending_live":0}' ;;
+                    */_internal/drain) echo "$*" >>"$FIXTURE/log"; printf '%s\n' "$DRAIN_STATUS" ;;
                 esac""",
             }
             for name, content in commands.items():
@@ -1022,11 +1023,12 @@ class BlueGreenTests(unittest.TestCase):
                 executable.write_text("#!/usr/bin/env bash\n" + content + "\n")
                 executable.chmod(0o755)
             env = {**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "FIXTURE": tmp,
-                   "READY": str(ready).lower(), "DRAINED": str(drained).lower(),
+                   "READY": str(ready).lower(), "DRAINED": str(drained).lower(), "DRAIN_STATUS": drain_status,
                    "SURREAL_BG_LOCK_FILE": str(root / "lock"), "SURREAL_BG_CADDY_HOOK": str(root / "switch"),
                    "SURREAL_BG_NETRC": str(root / "netrc"), "SURREAL_BG_READY_SECONDS": "1",
                    "SURREAL_BG_DRAIN_SECONDS": "1"}
-            result = subprocess.run(["bash", str(script), operation, color], env=env, capture_output=True,
+            result = subprocess.run(["bash", "-c", 'sleep() { SECONDS=$((SECONDS + $1)); }; source "$0"',
+                                     str(script), operation, color], env=env, capture_output=True,
                                     text=True, timeout=8, check=False)
             log = (root / "log").read_text() if (root / "log").exists() else ""
             return result, log
@@ -1051,6 +1053,16 @@ class BlueGreenTests(unittest.TestCase):
         nonempty, log = self.invoke("stop", "green")
         self.assertNotEqual(nonempty.returncode, 0)
         self.assertNotIn("stop surrealdb-bg@", log)
+
+    def test_only_valid_idle_status_reaches_the_caddy_drain_check(self):
+        idle = '{"draining":true,"websockets":0,"pending_live":0}'
+        _, log = self.invoke("stop", "green", drained=False, drain_status=idle)
+        self.assertIn("drained green http://127.0.0.1:18001", log)
+        for status in ("not JSON", '{"draining":true,"websockets":false,"pending_live":0}', '{"draining":true}'):
+            with self.subTest(status=status):
+                _, log = self.invoke("stop", "green", drain_status=status)
+                self.assertNotIn("drained green", log)
+                self.assertNotIn("stop surrealdb-bg@", log)
 
 
 if __name__ == "__main__":
