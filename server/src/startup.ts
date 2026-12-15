@@ -99,6 +99,7 @@ export type StartServerDeps = {
     port: number;
     fetch: AppLike["fetch"];
     websocket?: AppLike["websocket"];
+    reusePort?: boolean;
   }) => ServerHandle;
   startReconcileLoop?: () => ReconcileLoopHandle;
   /** 漏斗埋点聚合心跳（任务 d70c3748）；test 环境默认不启动。 */
@@ -310,6 +311,10 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       port,
       fetch: gatedFetch,
       websocket: app.websocket,
+      // SO_REUSEPORT：发布激活时新旧进程同端口并存，内核按流分发新连接，
+      // 旧进程排空退出期间新进程已可服务——外部零 5xx 交接的应用侧前提。
+      // test 环境关闭：测试用固定端口，reusePort 会让残留进程静默分流、掩盖端口泄漏。
+      reusePort: envName !== "test",
     });
     console.info("[server] listening", { host, port, env: envName, backgroundWorkers });
   };

@@ -2,7 +2,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { Surreal } from "surrealdb";
 
 /** 只用于本轮测试独占的 fork。每个夹具持有自己的进程和连接。 */
-export function startMemorySurrealFork(binary: string, { allowAll = false } = {}) {
+export function startMemorySurrealFork(binary: string, { allowAll = false, storage = "memory" } = {}) {
   const reservation = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   const address = `127.0.0.1:${reservation.port}`;
   reservation.stop(true);
@@ -12,7 +12,7 @@ export function startMemorySurrealFork(binary: string, { allowAll = false } = {}
   const fork = Bun.spawn([
     binary, "start", "--no-banner", "--log", "none",
     ...(allowAll ? ["--allow-all"] : []),
-    "--bind", address, "--user", authentication.username, "--pass", authentication.password, "memory",
+    "--bind", address, "--user", authentication.username, "--pass", authentication.password, storage,
   ], { stdout: "ignore", stderr: "ignore" });
 
   return {
