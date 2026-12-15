@@ -30,6 +30,7 @@
   import { editorUi } from "../features/editor/lib/editor-ui.svelte";
   import {
     createAiDrawerSession,
+    researchPauseNotice,
     type AiDrawerContextSnapshot,
     type AiDrawerState,
     type ChatRunStart,
@@ -712,7 +713,7 @@
                     </button>
                   </div>
                 {:else if pending.kind === "authorization_changed"}
-                  <span>{pending.authorizationChange?.restart ? copy.reply.researchEnded : copy.reply.authorizationChanged}</span>
+                  <span>{copy.reply[researchPauseNotice(pending.authorizationChange)]}</span>
                   <button type="button" onclick={() => void session.continueResearch(pending.messageId, "research-retry", pending.suspendKey)}>{copy.searchAgain}</button>
                   <button type="button" onclick={() => void session.continueResearch(pending.messageId, "research-continue-current", pending.suspendKey)}>{copy.continueResearch}</button>
                 {:else if pending.kind === "manual-research" && pending.research}
