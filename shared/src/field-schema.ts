@@ -15,6 +15,7 @@ export const GRID_FIELD_TYPE_OPTIONS = [
   { value: "date", label: "日期", icon: "calendar" },
   { value: "checkbox", label: "勾选", icon: "checkSquare" },
   { value: "reference", label: "引用", icon: "link" },
+  { value: "formula", label: "公式", icon: "calculator" },
 ] as const;
 
 export type GridFieldType = typeof GRID_FIELD_TYPE_OPTIONS[number]["value"];
@@ -31,6 +32,7 @@ export type StoredGridFieldDef = {
   required?: boolean;
   options?: string[];
   constraints?: GridColumnDef["constraints"];
+  formula?: string;
   date_format?: string;
   reference_table?: string;
   reference_sheet_id?: string;
@@ -40,8 +42,7 @@ export type StoredGridFieldDef = {
 
 export type SurrealFieldSchema = {
   fieldName: string;
-  type: string;
-  assert: string;
+  definition: string;
 };
 
 export function buildGridFieldDraft(column: GridColumnDef): GridFieldDraft {
@@ -71,6 +72,7 @@ export function commitGridFieldDraft(field: GridFieldDraft, strict = true): Grid
     label: field.label,
     fieldType: field.fieldType,
     required: field.required,
+    formula: field.formula,
     options,
     constraints,
     dateFormat: field.fieldType === "date" ? (field.dateFormat?.trim() || DEFAULT_DATE_FORMAT) : undefined,
@@ -90,6 +92,8 @@ export function normalizeGridColumnDef(column: GridColumnDef): GridColumnDef {
   if (label.length > 80) throw new Error("字段名称过长");
 
   const fieldType = normalizeFieldType(column.fieldType);
+  const formula = fieldType === "formula" ? column.formula?.trim() : undefined;
+  if (fieldType === "formula") parseFormula(formula);
   const options = fieldType === "single_select"
     ? [...new Set((column.options ?? []).map((opt) => opt.trim()).filter(Boolean))].slice(0, 80)
     : undefined;
@@ -111,7 +115,8 @@ export function normalizeGridColumnDef(column: GridColumnDef): GridColumnDef {
     key,
     label,
     fieldType,
-    required: Boolean(column.required),
+    required: fieldType !== "formula" && Boolean(column.required),
+    ...(formula ? { formula } : {}),
     options,
     constraints,
     dateFormat,
@@ -130,6 +135,7 @@ export function gridColumnToStoredDef(column: GridColumnDef): StoredGridFieldDef
     required: column.required,
     options: column.options,
     constraints: column.constraints,
+    ...(column.formula ? { formula: column.formula } : {}),
     date_format: column.dateFormat,
     reference_table: column.referenceTable,
     reference_sheet_id: column.referenceSheetId,
@@ -146,6 +152,7 @@ export function storedColumnToDTO(column: StoredGridFieldDef): GridColumnDef {
     required: column.required,
     options: column.options,
     constraints: column.constraints,
+    ...(column.formula ? { formula: column.formula } : {}),
     dateFormat: column.date_format,
     referenceTable: column.reference_table,
     referenceSheetId: column.reference_sheet_id,
@@ -154,13 +161,72 @@ export function storedColumnToDTO(column: StoredGridFieldDef): GridColumnDef {
   };
 }
 
-export function buildSurrealFieldSchema(column: GridColumnDef): SurrealFieldSchema {
+export function buildSurrealFieldSchema(
+  column: GridColumnDef,
+  columns: readonly GridColumnDef[] = [column],
+): SurrealFieldSchema {
   const normalized = normalizeGridColumnDef(column);
-  return {
-    fieldName: normalized.key,
-    type: surrealTypeForField(normalized),
-    assert: surrealAssertForField(normalized),
-  };
+  const definition = normalized.fieldType === "formula"
+    ? `TYPE option<number> COMPUTED ${compileFormula(normalized, columns)}`
+    : `TYPE ${surrealTypeForField(normalized)}${surrealAssertForField(normalized)}`;
+  return { fieldName: normalized.key, definition };
+}
+
+function compileFormula(column: GridColumnDef, columns: readonly GridColumnDef[]): string {
+  const { expression, references } = parseFormula(column.formula);
+  for (const key of references) {
+    const source = columns.find((candidate) => candidate.key === key);
+    if (!source || (source.fieldType !== "number" && source.fieldType !== "decimal")) {
+      throw new Error(`「${column.label}」的公式只能引用本表的数字或金额字段：${key}`);
+    }
+  }
+  const present = [...references].map((key) => `type::is_number($this.\`${key}\`)`).join(" AND ");
+  const result = present ? `(IF ${present} { ${expression} } ELSE { NONE })` : `(${expression})`;
+  return `{ LET $result = ${result}; RETURN IF $result != NONE AND math::abs($result) <= 1.7976931348623157e308f { $result } ELSE { NONE }; }`;
+}
+
+function parseFormula(formula: string | undefined): { expression: string; references: Set<string> } {
+  const body = formula?.replace(/^=\s*/, "");
+  if (!body) throw new Error("请输入公式，例如 1 + 2");
+  if (body.length > 256) throw new Error("公式不能超过 256 个字符");
+
+  const invalid = () => new Error("公式只支持数字、字段标识、括号和 + - * /");
+  const tokens = body.match(/\d+(?:\.\d+)?|\.\d+|[a-z][a-z0-9_]{0,62}|[()+*/-]|[^\s]/g) ?? [];
+  const references = new Set<string>();
+  let index = 0;
+
+  function arithmetic(): string {
+    let expression = operand();
+    while (["+", "-", "*", "/"].includes(tokens[index])) {
+      const operator = tokens[index++];
+      expression += ` ${operator} ${operand()}`;
+    }
+    return expression;
+  }
+
+  function operand(): string {
+    const token = tokens[index++];
+    if (token === "+") return operand();
+    if (token === "-") return `(0f - ${operand()})`;
+    if (token === "(") {
+      const inner = arithmetic();
+      if (tokens[index++] !== ")") throw invalid();
+      return `(${inner})`;
+    }
+    if (!token) throw invalid();
+    if (/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(token)) {
+      return `${token.startsWith(".") ? "0" : ""}${token}f`;
+    }
+    if (ENTITY_FIELD_NAME.test(token)) {
+      references.add(token);
+      return `(<float>$this.\`${token}\`)`;
+    }
+    throw invalid();
+  }
+
+  const expression = arithmetic();
+  if (index !== tokens.length) throw invalid();
+  return { expression, references };
 }
 
 export function normalizeGridFieldConstraints(
@@ -213,6 +279,7 @@ export function normalizeGridFieldConstraints(
     case "checkbox":
       break;
     case "reference":
+    case "formula":
       break;
     default:
       throw new Error(`不支持的字段类型: ${fieldType}`);
@@ -245,6 +312,8 @@ export function coerceGridFieldValue(value: unknown, column?: GridColumnDef): un
       const n = typeof value === "number" ? value : Number(value);
       return Number.isFinite(n) ? n : value;
     }
+    case "formula":
+      return value;
     case "checkbox":
       if (typeof value === "boolean") return value;
       if (typeof value === "string") {
@@ -288,6 +357,7 @@ export function coerceGridFieldValue(value: unknown, column?: GridColumnDef): un
 }
 
 export function validateGridFieldValue(value: unknown, column: GridColumnDef): string[] {
+  if (column.fieldType === "formula") return [];
   const errors: string[] = [];
   const constraints = normalizeGridFieldConstraints(column.fieldType, column.constraints);
   const empty =
@@ -536,6 +606,7 @@ function normalizeFieldType(fieldType: string): string {
     case "date":
     case "checkbox":
     case "reference":
+    case "formula":
       return fieldType;
     default:
       throw new Error(`不支持的字段类型: ${fieldType}`);

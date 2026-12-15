@@ -1,6 +1,7 @@
 // SVG path data for RevoGrid column header icons (h() render function can't use Svelte components).
 // Paths are extracted from @lucide/svelte icon nodes; line/rect/circle elements are converted to path d.
 export const GRID_ICON_PATHS: Record<string, string[]> = {
+  calculator: ["M6 2h12a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z", "M8 6h8", "M8 10h.01", "M12 10h.01", "M16 10h.01", "M8 14h.01", "M12 14h.01", "M16 14v4", "M8 18h.01", "M12 18h.01"],
   type: ["M12 4v16", "M4 7V5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v2", "M9 20h6"],
   list: ["M3 5h.01", "M3 12h.01", "M3 19h.01", "M8 5h13", "M8 12h13", "M8 19h13"],
   hash: ["M4 9L20 9", "M4 15L20 15", "M10 3L8 21", "M16 3L14 21"],

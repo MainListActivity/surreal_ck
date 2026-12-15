@@ -51,9 +51,9 @@
     await runEditorMutation(() => editorStore.confirmFieldRemoval(plan.token));
   }
 
-  async function addField() {
+  function addField() {
     if (!canWriteSharedStructure) return;
-    await runEditorMutation(() => editorStore.addField());
+    editorUi.openNewFieldEditor();
   }
 
   function onDragStart(event: DragEvent, key: string) {

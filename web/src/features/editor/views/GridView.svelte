@@ -275,7 +275,7 @@
           onClick: (event: MouseEvent) => {
             event.preventDefault();
             event.stopPropagation();
-            void runEditorMutation(() => editorStore.addField());
+            editorUi.openNewFieldEditor();
           },
         },
         h("span", { class: { "grid-add-field-header__icon": true }, "aria-hidden": "true" }, "+"),
@@ -290,6 +290,7 @@
         const base: ColumnRegular = {
           prop: col.key,
           name: col.label,
+          readonly: col.fieldType === "formula",
           size: columnWidths[col.key] ?? GRID_COLUMN_WIDTH,
           columnTemplate: (h) =>
             h(
@@ -330,7 +331,7 @@
               const tone = index < 0 ? "none" : String(index % 5);
               return h("span", { class: { "grid-option-pill": true, [`tone-${tone}`]: true } }, raw);
             }
-            if (col.fieldType === "number" || col.fieldType === "decimal") {
+            if (col.fieldType === "number" || col.fieldType === "decimal" || col.fieldType === "formula") {
               return h("span", { class: { "grid-number-cell": true } }, formatGridNumber(raw));
             }
             return String(raw);

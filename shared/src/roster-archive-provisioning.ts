@@ -31,8 +31,8 @@ export function buildCreateArchiveSheetsTransaction(
   const statements = created.map((item) => {
     const fieldDdl = item.columns
       .map((column) => {
-        const schema = buildSurrealFieldSchema(column);
-        return `DEFINE FIELD IF NOT EXISTS ${schema.fieldName} ON TABLE ${item.tableName} TYPE ${schema.type}${schema.assert};`;
+        const schema = buildSurrealFieldSchema(column, item.columns);
+        return `DEFINE FIELD IF NOT EXISTS ${schema.fieldName} ON TABLE ${item.tableName} ${schema.definition};`;
       })
       .join("\n");
     const quotaGuard = options.legacyRecordQuota === false

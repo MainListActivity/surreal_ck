@@ -55,6 +55,7 @@
       case "date": return copy.date;
       case "checkbox": return copy.checkbox;
       case "reference": return copy.reference;
+      case "formula": return copy.formula;
       default: return fieldType;
     }
   }
@@ -72,7 +73,9 @@
         <em>{typeLabel(col.fieldType)}</em>
       </span>
 
-      {#if col.fieldType === "single_select"}
+      {#if col.fieldType === "formula"}
+        <input type="text" value={values[col.key] == null ? "" : String(values[col.key])} readonly />
+      {:else if col.fieldType === "single_select"}
         {#if (col.options?.length ?? 0) > 0 && (col.options?.length ?? 0) <= 5}
           <div class="radio-list" aria-label={col.label}>
             {#each col.options ?? [] as opt}

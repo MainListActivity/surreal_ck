@@ -45,7 +45,7 @@
 
   function inputTypeFor(col: GridColumnDef | undefined): string {
     if (!col) return "text";
-    if (col.fieldType === "number" || col.fieldType === "decimal") return "number";
+    if (col.fieldType === "number" || col.fieldType === "decimal" || col.fieldType === "formula") return "number";
     if (col.fieldType === "date") return "date";
     return "text";
   }

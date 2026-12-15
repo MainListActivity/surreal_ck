@@ -157,6 +157,11 @@ describe("JJI-019 / JJI-020 公式与导出格式提示", () => {
     const fields = await read("modals/FieldsModal.svelte");
     expect(fields).toContain("copy.formulaFieldNote");
     expect(fields).toContain("copy.formulaSupport");
+    expect(fields).toContain("bind:value={fieldDraft.formula}");
+    expect(fields).toContain("editorStore.addField(updatedField)");
+    const grid = await read("views/GridView.svelte");
+    expect(grid).toContain("editorUi.openNewFieldEditor()");
+    expect(grid).toContain('readonly: col.fieldType === "formula"');
   });
 
   test("工具栏与导出菜单写明可用导出格式", async () => {

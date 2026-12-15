@@ -1,6 +1,6 @@
 import { editorZh, type EditorMessages, type EditorLabelKey } from "../../../lib/i18n/editor.zh";
 import type { Component } from "svelte";
-import { Type, List, Hash, Coins, Calendar, SquareCheck, Link, FileText } from "@lucide/svelte";
+import { Type, List, Hash, Coins, Calendar, SquareCheck, Link, FileText, Calculator } from "@lucide/svelte";
 import { GRID_ICON_PATHS } from "../../../lib/grid-icon-paths";
 
 type FieldTypeMeta = {
@@ -19,6 +19,7 @@ const FIELD_TYPE_META: Record<string, FieldTypeRegistration> = {
   date: { icon: Calendar, gridIconKey: "calendar", labelKey: "date" },
   checkbox: { icon: SquareCheck, gridIconKey: "squareCheck", labelKey: "checkbox" },
   reference: { icon: Link, gridIconKey: "link", labelKey: "reference" },
+  formula: { icon: Calculator, gridIconKey: "calculator", labelKey: "formula" },
 };
 
 const FALLBACK_META: FieldTypeRegistration = { icon: FileText, gridIconKey: "fileText", labelKey: "field" };
