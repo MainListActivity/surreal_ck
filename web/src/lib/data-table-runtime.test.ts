@@ -475,6 +475,26 @@ describe("数据表运行时打开与记录入口", () => {
     if (promoted.status === "promoted") expect(promoted.record.id).toBe("ent_items:new1");
   });
 
+  test("原表导入的拒绝由调用方消费，不从排序队列额外抛出未处理错误", async () => {
+    const h = runtimeHarness();
+    h.conn.createRecord = async () => { throw new Error("quota-records-exceeded"); };
+    const runtime = await openDataTableRuntime({
+      conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView,
+    });
+    try {
+      const result = await runtime.importCsvRows({
+        rows: [["合成记录"]],
+        mappings: [{ sourceIndex: 0, sourceLabel: "名称", targetKey: "name", matchedBy: null }],
+      });
+      expect(result.importedCount).toBe(0);
+      expect(result.rejected).toHaveLength(1);
+      expect(result.writeIssue).toEqual({ code: "record-limit" });
+      await Bun.sleep(10); // drain queued promise rejection reporting
+    } finally {
+      await runtime.close();
+    }
+  });
+
   test("原生 quota error 保留草稿语义并按 participant 裁剪全表计数", async () => {
     const h = runtimeHarness();
     h.conn.createRecord = async () => {

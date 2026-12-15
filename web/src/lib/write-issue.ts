@@ -72,6 +72,10 @@ export function issueFromWriteCause(
         /^(?:TokenExpired|SessionExpired|InvalidAuth)$/.test(kind(detail.details.details) ?? "")) ||
       /^(?:AuthenticationError|SessionExpiredError|InvalidAuthError)$/.test(String(detail.name ?? ""))
     ) return { code: "session" };
+    // Retained workspaces may still use the old event guard. The three
+    // exact codes are public behavior; do not infer a numeric limit from them.
+    const legacy = /^(?:Error while processing event resource_quota_guard: )?(?:An error occurred: )?quota-(records|fields|sheets)-exceeded$/i.exec(message.trim())?.[1]?.toLowerCase();
+    if (legacy) return { code: legacy === "records" ? "record-limit" : legacy === "fields" ? "field-limit" : "table-limit" };
     if (message === "bulk-live-not-quiet") return { code: "preflight-connection" };
     if (message === "workspace-read-only") return { code: "maintenance" };
     if (isImportWriteUnconfirmed(e) || category === "Connection" || detail.details?.kind === "TimedOut" ||

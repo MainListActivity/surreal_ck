@@ -72,3 +72,17 @@ test("generic disconnect does not promise an automatic readback", () => {
   expect(writeIssueText({ code: "checking" }, "zh")).toContain("正在核对原次导入");
   expect(writeIssueText({ code: "unconfirmed" }, "zh")).toContain("不要重复提交");
 });
+
+test("legacy quota events explain the resource, without inventing a limit", () => {
+  const legacy = new ServerError({
+    kind: "Internal",
+    message: "Error while processing event resource_quota_guard: An error occurred: quota-fields-exceeded",
+  });
+  const issue = issueFromWriteCause(legacy);
+  expect(issue).toEqual({ code: "field-limit" });
+  expect(writeIssueText(issue, "zh")).toContain("单表字段数");
+  expect(writeIssueText(issue, "zh")).not.toMatch(/resource_quota|quota-fields/);
+  expect(issueFromWriteCause(new Error("quota-records-exceeded"))).toEqual({ code: "record-limit" });
+  expect(issueFromWriteCause(new Error("quota-sheets-exceeded"))).toEqual({ code: "table-limit" });
+  expect(issueFromWriteCause(new Error("some custom trigger said quota-records-exceeded"))).toEqual({ code: "unknown" });
+});

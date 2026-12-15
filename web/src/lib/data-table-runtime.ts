@@ -491,7 +491,10 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
       .catch(() => undefined)
       .then(() => previous.catch(() => undefined))
       .then(operation);
-    const settled = current.finally(() => {
+    // The caller owns the actual error. The ordering-only tail must settle
+    // without a second rejected promise (otherwise a handled quota refusal
+    // becomes an unhandled rejection carrying the raw database error).
+    const settled = current.then(() => undefined, () => undefined).finally(() => {
       if (recordTails.get(key) === settled) recordTails.delete(key);
     });
     recordTails.set(key, settled);
