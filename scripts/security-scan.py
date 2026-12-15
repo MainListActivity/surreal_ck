@@ -362,6 +362,10 @@ def process_runs(token: str, repo: str, gitleaks: str, state: dict, root_tmp: Pa
         if rid in permanent:
             retries.discard(rid)
             continue
+        if str(run.get("status") or "") not in {"completed", "success"}:
+            # 进行中的 run 可能只能提供部分日志；必须等 completed 后扫完整日志。
+            retries.add(rid)
+            continue
         item_tmp = root_tmp / f"run-{rid}"
         item_tmp.mkdir()
         zip_path = item_tmp / "runlogs.zip"

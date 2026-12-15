@@ -83,7 +83,7 @@ class SecurityScanTest(unittest.TestCase):
     def test_in_progress_run_log_is_retried_until_completed(self):
         state = {"runs": {"cursor_id": 100, "retry_ids": [], "permanent_gap_ids": []}}
         run = {"id": 101, "head_sha": "abc", "status": "in_progress", "conclusion": None}
-        with mock.patch.object(MODULE, "list_new_runs", return_value=[run]),              mock.patch.object(MODULE, "download_zip", side_effect=MODULE.DownloadGone("download-gone-404")),              mock.patch.object(MODULE, "scan_zip", side_effect=AssertionError("must not scan")):
+        with mock.patch.object(MODULE, "list_new_runs", return_value=[run]),              mock.patch.object(MODULE, "download_zip", side_effect=AssertionError("must not download incomplete logs")),              mock.patch.object(MODULE, "scan_zip", side_effect=AssertionError("must not scan")):
             with tempfile.TemporaryDirectory() as tmp:
                 findings, errors, section = MODULE.process_runs("token", "MainListActivity/ma_hono", "gitleaks", state, Path(tmp), 9999999999)
         self.assertEqual(findings, [])
