@@ -1,0 +1,27 @@
+{
+  "artifacts": {
+    "cursor_id": 16880972233,
+    "permanent_gap_ids": [
+      16719384933
+    ],
+    "retry_ids": [],
+    "scanned_count": 97
+  },
+  "audit_cutoff": "2026-12-15T05:01:24Z",
+  "git": {
+    "commits": 33,
+    "head_sha": "fbfee66d51ba001a039c079b2a093f35e5c0768c"
+  },
+  "runs": {
+    "cursor_id": 49544122449,
+    "permanent_gap_ids": [],
+    "retry_ids": [
+      49543218213,
+      49544887317,
+      49545379217
+    ],
+    "scanned_count": 210
+  },
+  "updated_at": "2026-12-15T13:05:34Z",
+  "version": 1
+}
