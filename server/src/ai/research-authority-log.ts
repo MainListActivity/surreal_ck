@@ -26,7 +26,9 @@ export class ResearchDeliveryAuthorityError extends HttpError {
 
 /** 只写固定阶段、类别和服务端生成格式的运行标识。绝不传递问题、凭证或原始异常。 */
 export function logResearchAuthority(runId: string, trace: Trace): void {
-  console.info("[ai-research-authority]", { ...trace, ...(RUN_ID.test(runId) ? { runId } : {}) });
+  console.info("[ai-research-authority]", JSON.stringify({
+    stage: trace.stage, kind: trace.kind, ...(RUN_ID.test(runId) ? { runId } : {}),
+  }));
 }
 
 export async function traceResearchDelivery<T>(stage: DeliveryStage, runId: string, work: () => Promise<T>): Promise<T> {
