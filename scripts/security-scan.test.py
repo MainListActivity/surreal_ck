@@ -91,6 +91,17 @@ class SecurityScanTest(unittest.TestCase):
         self.assertEqual(section["retry_ids"], [101])
         self.assertEqual(section["permanent_gap_ids"], [])
 
+    def test_retry_run_fetches_live_metadata_and_does_not_scan_incomplete_logs(self):
+        state = {"runs": {"cursor_id": 200, "retry_ids": [101], "permanent_gap_ids": []}}
+        with mock.patch.object(MODULE, "list_new_runs", return_value=[]), \
+             mock.patch.object(MODULE, "api_json", return_value={"id": 101, "head_sha": "abc", "status": "in_progress", "conclusion": None}), \
+             mock.patch.object(MODULE, "download_zip", side_effect=AssertionError("must not download incomplete retry logs")):
+            with tempfile.TemporaryDirectory() as tmp:
+                findings, errors, section = MODULE.process_runs("token", "MainListActivity/ma_hono", "gitleaks", state, Path(tmp), 9999999999)
+        self.assertEqual(findings, [])
+        self.assertEqual(errors, [])
+        self.assertEqual(section["retry_ids"], [101])
+
     def test_scan_deadline_keeps_unprocessed_window_in_retry(self):
         state = {"runs": {"cursor_id": 100, "retry_ids": [], "permanent_gap_ids": []}}
         run = {"id": 101, "head_sha": "abc", "status": "completed", "conclusion": "success"}
