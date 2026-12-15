@@ -146,8 +146,28 @@
           </dl>
         </section>
 
+      {:else}
+        <section class="card unbound">
+          <h2>{copy.unbound}</h2>
+          <p>{copy.planDescription}</p>
+          <div class="actions">
+            <a class="primary-btn" href="https://www.maplayer.top/pricing/" target="_blank" rel="noopener noreferrer">
+              {copy.upgrade}<span class="sr-only"> ({copy.opensInNewWindow})</span>
+            </a>
+            {@render claimEntry?.()}
+          </div>
+        </section>
+      {/if}
+      {#if subscription || transactions.length}
         <section class="card" aria-label={copy.transactions}>
-          <div class="card-heading"><h2>{copy.transactions}</h2></div>
+          <div class="card-heading">
+            <h2>{copy.transactions}</h2>
+            {#if canManageSubscription && transactions.length}
+              <button class="secondary-btn" type="button" disabled={portalBusy} onclick={onportal}>
+                {portalBusy ? copy.openingPortal : copy.receipts}
+              </button>
+            {/if}
+          </div>
           {#if transactions.length === 0}
             <p class="transactions-empty">{copy.noTransactions}</p>
           {:else}
@@ -194,17 +214,6 @@
               </table>
             </div>
           {/if}
-        </section>
-      {:else}
-        <section class="card unbound">
-          <h2>{copy.unbound}</h2>
-          <p>{copy.planDescription}</p>
-          <div class="actions">
-            <a class="primary-btn" href="https://www.maplayer.top/pricing/" target="_blank" rel="noopener noreferrer">
-              {copy.upgrade}<span class="sr-only"> ({copy.opensInNewWindow})</span>
-            </a>
-            {@render claimEntry?.()}
-          </div>
         </section>
       {/if}
     {/if}

@@ -430,3 +430,27 @@ localTest("验签退款只展示最新的已批准调整，订阅状态由 Paddl
       { id: "txn_paid", status: "refunded" }, { id: "txn_older", status: "refunded" }],
   });
 });
+
+localTest("立即恢复计费、换订阅后仍倒序返回全部历史，包含首购与超过 20 笔的交易", async () => {
+  const workspace = await addWorkspace("history");
+  for (const id of ["sub_history_old", "sub_history_current"]) {
+    await deliver("evt_" + id, "subscription.updated", {
+      ...subscription, id, status: id.endsWith("old") ? "canceled" : "active",
+      current_billing_period: { starts_at: "2026-11-28T14:37:00Z", ends_at: periodEnd },
+    });
+    await bindSubscription(id, workspace);
+  }
+  await deliver("evt_history_old", "transaction.completed", transaction("txn_old", "sub_history_old"), "2026-10-28T00:00:00Z");
+  await deliver("evt_history_created", "subscription.created", {
+    ...subscription, id: "sub_history_current", transaction_id: "txn_buy",
+  }, "2026-11-28T13:51:01Z");
+  await deliver("evt_history_buy", "transaction.completed", transaction("txn_buy", null), "2026-11-28T13:51:00Z");
+  for (let i = 0; i < 21; i++) {
+    await deliver("evt_history_" + i, "transaction.completed", transaction("txn_history_" + i, "sub_history_current"),
+      "2026-11-28T14:37:" + String(i).padStart(2, "0") + "Z");
+  }
+  const result = await (await request("history", "owner")).json() as { transactions: { id: string }[] };
+  expect(result.transactions.map((row) => row.id)).toEqual([
+    ...Array.from({ length: 21 }, (_, i) => "txn_history_" + (20 - i)), "txn_buy", "txn_old",
+  ]);
+});
