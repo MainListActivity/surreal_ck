@@ -6,7 +6,7 @@
 
 ## 窗口前：核验和预置（不改在用服务）
 
-1. dbe 从 GitHub Release 独立下载，复算 SHA256SUMS，核对 OCI manifest/config 的 `linux/arm64`、镜像内 ELF、receipt 源提交与 `storage_backend=tikv`；在独立机器跑真实 TiKV 双节点用例并回传完整日志。候选没有 keyless 签名或 SLSA provenance，不是常规签名晋升回执。未拿到 dbe 证据，不开窗。
+1. dbe 从 [GitHub Release](https://github.com/MainListActivity/surrealdb/releases/tag/candidate-d60e4e45e7b505b182e42e0c2c8a1063e6092cb5) 独立下载，复算 SHA256SUMS，核对 OCI manifest/config 的 `linux/arm64`、镜像内 ELF、receipt 源提交与 `storage_backend=tikv`；在独立机器跑真实 TiKV 双节点用例并回传完整日志。候选没有 keyless 签名或 SLSA provenance，不是常规签名晋升回执。未拿到 dbe 证据，不开窗。
 2. 按[异地备份与隔离恢复](surrealdb-offsite-backup.md)同时核对 `/var/lib/surreal-ck-backup/receipts/latest.json` 与 `/var/lib/surrealdb-offsite-backup-receipts/` 内对应回执，在受控终端确认 TiKV、源 SHA、时间和异地密文哈希；准备已验证的回读/恢复点及其 RPO。若需要切换点备份，则另排围栏窗口并在切换前完成，禁止在生产 TiKV 上试恢复。
 3. 保存主机当前生效的单元和镜像。只在找到一个经人工复核、含当前不可变引用的实际生效 drop-in 后执行以下命令。若有覆盖、二进制 bind mount 或运行参数与预期不符，停止并修订执行稿，不生成一个覆盖所有参数的新单元。
 
@@ -37,9 +37,10 @@
    sha256sum -c SHA256SUMS
    receipt=native-quota-release-candidate.json
    bridge_sha=$(jq -er '.source.git_sha' "$receipt")
-   [[ "$bridge_sha" == a3dd80527e0ea348e4f128851c9112887818bb19 ]]
+   [[ "$bridge_sha" == d60e4e45e7b505b182e42e0c2c8a1063e6092cb5 ]]
    jq -e '.capability.storage_backend == "tikv"' "$receipt" >/dev/null
-   digest=$(jq -er '.image.platform_digests.arm64 | select(test("^sha256:[a-f0-9]{64}$"))' "$receipt")
+   digest=$(jq -er '.image.platform_digests.arm64' "$receipt")
+   [[ "$digest" == sha256:eb597f21d8fcd08546cccfa69ad4e137e94a4d1704744890c8ef532822a58660 ]]
    bridge_image="$repo@$digest"
    sudo skopeo copy oci-archive:native-quota-image.oci.tar \
      "containers-storage:$repo:bridge-${bridge_sha:0:12}-tikv"
