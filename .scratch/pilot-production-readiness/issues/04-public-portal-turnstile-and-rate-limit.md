@@ -1,5 +1,5 @@
-Status: ready-for-human
-> 票据对账（2026-12-09）：工程实现全部在 main——双层限流与 Turnstile 校验（#323）、官网真人回执（#338）、门户/名册修复（#348、#365）、隔离 CI 浏览器回归（#480）并接入 Quality gate 必过。唯一未勾框 P04.1 剩余工作：**外部门户真人浏览器生产回执**（持合成凭条完成验证、打开及补正、核对清理），阻塞方为 QA（需登录态/真人操作，并入 06 生产 QA 结案）。非工程缺口，故改为 ready-for-human。
+Status: done
+> 票据对账（2026-12-15）：工程实现全部在 main——双层限流与 Turnstile 校验（#323）、官网真人回执（#338）、门户/名册修复（#348、#365）、隔离 CI 浏览器回归（#480）并接入 Quality gate 必过。唯一未勾框 P04.1 已于 2026-12-15 由真实生产浏览器回执闭环：真实 Turnstile、专属链接、姓名/识别码、草稿、附件、正式提交、管理侧补正、再次提交、逐次库内核对、token 撤销与 test-kit purge 均完成；应用层合成数据随 workspace purge 清除，R2 附件字节无产品删除路径，作为独立对象存储残留风险另行列明。
 
 
 # 04 · 外部公开入口防滥用（Turnstile + 双层限流）
@@ -25,7 +25,7 @@ Status: ready-for-human
 - [x] 生产配置未注入 Turnstile secret 时拒绝按“绕过校验”放行（fail-closed 单测覆盖）。
 - [x] 高频请求触发限流返回 `429` 且不消耗业务表配额或生成垃圾记录；无效令牌与错访问码响应形态保持不可区分。
 - [x] 生产试用页渲染 Turnstile。试用 API 拒绝缺失及伪造令牌与非法 Origin，门户开会话接口拒绝缺失令牌。
-- [ ] 〔P04.1〕前端外部门户与表单完成真实浏览器端到端核验（官网试用表单已于 2026-11-28T06:38:43Z 由真人浏览器通过生产 Turnstile 完成提交、落库隔离校验与清理，回执 `7db09d49a4a7f226cbb1925b0daf1049cc4e553bb648ca7ef7705f73ecf24a07`；外部门户浏览器实测并入 `06` 生产 QA 结案）。
+- [x] 〔P04.1〕前端外部门户与表单完成真实浏览器端到端核验（官网试用表单已于 2026-11-28T06:38:43Z 由真人浏览器通过生产 Turnstile 完成提交、落库隔离校验与清理，回执 `7db09d49a4a7f226cbb1925b0daf1049cc4e553bb648ca7ef7705f73ecf24a07`；债权人外部门户已于 2026-12-15 完成生产浏览器回执，见下方「2026-12-15 P04.1 生产回执」）。
 - [x] 债权人门户隔离 Playwright 回归已接入必过的 Quality gate，保留截图与 trace。
 - [x] 外部名册核验客户端策略定稿：2026-11-28 UTC 老板确认首期试点外部名册核验统一走 Web 浏览器端（`web/src/lib/meeting/roster.ts` 已支持 Turnstile），旧版 Rust 原生名册客户端不再承担首期外部名册核验，后续原生衔接移交主线 1 M-08。
 
@@ -55,11 +55,22 @@ SURREAL_BINARY=/path/to/company-fork/surreal pnpm --filter @surreal-ck/web test:
 - 2026-11-28 UTC 老板确认首期试点外部名册核验统一走 Web 浏览器端，旧版原生名册客户端 Turnstile 衔接移交主线 1（M-08）。
 - 单测已覆盖失败关闭、跨 action 与 hostname、重放和边缘/源站限流。唯一余项为外部门户浏览器端复测（并入 `06` 生产 QA 结案）。[发布与验收手册](../../../docs/runbooks/public-entry-protection.md)
 
+## 2026-12-15 P04.1 生产回执
+
+- 生产版本 `90e41b3c51daaa0797a275f43f23904184c4991d`（deploymentId `49636867850-1`），测试 workspace `qa-p041-admin1215`，合成债权人 `P041 Synthetic Creditor` / `P041-ID-1215-A`。专属链接 token 不回写票据。
+- 21:58:50Z 合成名册就位并由管理 UI 签发链接；22:00:01Z 未登录隔离浏览器打开链接并通过真实生产 Turnstile；22:00:23Z 姓名 + 识别码核验成功。
+- 22:01:10Z 保存草稿；库内核对 `claim_submission` 为 `status=draft`、`principal=1250.5`，当时无 progress/attachment/supplement。
+- 22:04:09Z 上传 30 字节合成附件；22:04:56Z 正式提交，回执编号 `CLM-4n338b7omk39hdge9pf6`；库内核对 `status=submitted`、`portal_stage=submitted`、`submitted_at=2026-12-15T22:04:44.323871038Z`，有一条 submitted progress 与一条附件元数据。
+- 22:06:46Z 管理 UI 发送补正要求；22:08:11Z 债权人回复；库内核对 exactly 两条 `claim_supplement`：`manager_request` + `creditor_reply` 且 `request_id` 正确。
+- 22:09:33Z 补正后再次提交；最终仍只有同一 `claim_submission:⟨4n338b7omk39hdge9pf6⟩`，`submitted_at` 不变，statement 更新，progress 不新增，supplement 不新增，附件元数据仍一条。
+- 22:11:22Z 通过产品 UI 撤销 token；22:12:10Z test-kit purge 完成：`workspacesPurged=1`、`idpDisabled=true`、随后状态为 `purged`。
+- 残留风险：生产源码中债权附件对象存储只有 put/get，无 delete 路径；workspace purge 后无法用产品路径证明该 30 字节 R2 对象已删除。未使用 SSH/root/生产服务器。
+
 ## Comments
 
 - #323 已在 `cloudflare/edge-proxy.ts` 和 `server/src/public-entry/protection.ts` 接入双层限流及源站校验。#338 留存试用表单真人回执，#348 和 #365 补充门户、名册修复以及夹具和本地浏览器验证。
-- 剩余验收在 `web/src/screens/ClaimsPortalScreen.svelte` 的打开和写入两段校验。需要归档通过真实组件完成填报或补正、重放无二次写入以及合成数据清理的独立浏览器回执，生产验收仍并入 06。可先用隔离 Hono、公司 fork 和 Turnstile 测试夹具补可重复运行的浏览器回归。
+- P04.1 生产浏览器回执已归档在 2026-12-15 验证记录；剩余对象存储字节删除不是门户验收链路本身，需由附件保留/清理机制另行覆盖。
 
 ## 本次逐框复核（main 基线 #591）
 
-- **P04.1**：待 QA 登录态核验：先查 QA 归档；#338 是官网表单回执，#480 是隔离 CI 浏览器回归。门户真人持合成凭条完成验证、打开及补正、核对清理；仅接受已授权 QA 提供的生产回执，本轮不调用生产写端点。
+- **P04.1**：2026-12-15 生产回执已闭环；见上方「2026-12-15 P04.1 生产回执」。
