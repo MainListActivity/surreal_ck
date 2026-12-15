@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createServer } from "node:net";
-import { StringRecordId, Surreal } from "surrealdb";
+import { RecordId, StringRecordId, Surreal } from "surrealdb";
 import { createSyntheticJudgmentBatch, createSyntheticLegislationBatch } from "@surreal-ck/shared/platform-content";
 import { loadPlatformContentScripts } from "@surreal-ck/shared/platform-content-schema";
 import { PlatformContentService, type StoredContentBatch } from "./service";
@@ -41,7 +41,11 @@ test.skipIf(!process.env.SURREAL_BINARY)("固定参数化批量内容写入保�
     phase = "publisher-signin";
     await publisher.connect(url, { namespace: "main", database: "platform_content" });
     await publisher.signin({ namespace: "main", database: "platform_content", access: "content_publisher", variables: { pass } });
-    const store = new SurrealPlatformContentStore(publisher);
+    // These valid keys are rendered differently by SurrealQL and the JS SDK.
+    const citationKeys = ["12leading", "part:two"];
+    const store = new SurrealPlatformContentStore(publisher, table => new StringRecordId(String(
+      new RecordId(table, table === "content_citation" ? citationKeys.shift()! : crypto.randomUUID().replaceAll("-", "")),
+    )));
     const service = new PlatformContentService({ store, sources: [] });
     phase = "register-source";
     await service.registerSource(operator, {
@@ -94,10 +98,12 @@ test.skipIf(!process.env.SURREAL_BINARY)("固定参数化批量内容写入保�
       "SELECT citation, status, verified_by_subject FROM citation_resolution WHERE revision = 1 FETCH citation;",
     );
     expect(resolutions).toHaveLength(2);
-    const [lookup] = await root.query<[Array<{ citation: unknown; version: unknown }>]>(
-      "SELECT citation, version FROM content_citation_retrieval;",
+    const [lookup] = await root.query<[Array<{ id: RecordId; citation: RecordId; version: unknown }>]>(
+      "SELECT id, citation, version FROM content_citation_retrieval;",
     );
     expect(lookup.map(row => String(row.citation)).sort()).toEqual(resolutions.map(row => String(row.citation.id)).sort());
+    expect(lookup.map(row => row.citation.id).sort()).toEqual(["12leading", "part:two"]);
+    expect(lookup.every(row => row.id.equals(new RecordId("content_citation_retrieval", row.citation.id)))).toBe(true);
     expect(new Set(lookup.map(row => String(row.version))).size).toBe(1);
     // Simulate restart before the 013 marker: recover without a duplicate pointer.
     await root.query("UPSERT platform_content_schema_version:current CONTENT { version:12, applied_at:time::now() };");

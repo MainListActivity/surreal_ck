@@ -436,7 +436,7 @@ describe("CL02 pre-start 迁移调用链边界（真实 CLI 入口，替身 DB +
       .toEqual([expect.objectContaining({ role: "content", phase: "schema" })]);
     expect(calls.filter(call => call.role === "_system" && call.kind === "query")).toEqual([]);
     expect(rowsFor("content_citation_retrieval")).toEqual([
-      { id: new RecordId("content_citation_retrieval", String(citation)), citation, version },
+      { id: new RecordId("content_citation_retrieval", citation.id), citation, version },
     ]);
   });
 

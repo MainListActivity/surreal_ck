@@ -85,7 +85,9 @@ async function backfillCitationRetrieval(db: PlatformContentSchemaClient): Promi
           || !(version instanceof RecordId) || version.table.name !== "content_version") {
           throw new Error("invalid citation backfill identity");
         }
-        return { id: new RecordId(lookupTable, String(citation)), version, citation };
+        // Match record::id() in the INSERT event; SDK and engine can print
+        // the same record with different quoting (e.g. a leading digit).
+        return { id: new RecordId(lookupTable, citation.id), version, citation };
       });
       if (batch.length) await db.query("INSERT IGNORE INTO content_citation_retrieval $batch;", { batch });
       if (batch.length < CITATION_PAGE_SIZE) break;

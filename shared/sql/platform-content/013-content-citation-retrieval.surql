@@ -12,6 +12,7 @@ DEFINE INDEX IF NOT EXISTS content_citation_retrieval_version ON TABLE content_c
 DEFINE EVENT IF NOT EXISTS content_citation_retrieval_insert ON TABLE content_citation
   WHEN $event = "CREATE"
   THEN {
-    LET $pointer = type::record("content_citation_retrieval", <string>$after.id);
+    -- Keep the native key, not a textual record serialization.
+    LET $pointer = type::record("content_citation_retrieval", record::id($after.id));
     CREATE $pointer SET version = $after.document_version, citation = $after.id;
   };
