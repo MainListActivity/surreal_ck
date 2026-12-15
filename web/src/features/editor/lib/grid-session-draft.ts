@@ -28,6 +28,8 @@ interface ActiveEdit {
   columnKey: string;
   /** 进入编辑时的原始值——草稿与原始值相同即视为未修改，不留垃圾条目。 */
   originalText: string;
+  /** 进入编辑时的类型化库值；提交时的数据库条件更新用它识别同格并发覆盖。 */
+  originalValue: unknown;
   /** 进入编辑时刻钉住的命名空间——dot 口径：按捕获时身份与工作区固定。
    * 编辑中途切库/换号，本条草稿的写与清都仍落在捕获时的命名空间。 */
   namespace: string | null;
@@ -53,6 +55,7 @@ type DraftGrid = HTMLElement & { setCellEdit?: (row: number, prop: string) => Pr
 export function createGridDraftCapture(grid: DraftGrid, deps: GridDraftCaptureDeps) {
   let disposed = false;
   let active: ActiveEdit | null = null;
+  let lastSubmitted: ActiveEdit | null = null;
 
   const persistActive = (text: string) => {
     const sheetId = active?.sheetId;
@@ -78,11 +81,12 @@ export function createGridDraftCapture(grid: DraftGrid, deps: GridDraftCaptureDe
     }, active.namespace);
   };
 
-  const clearActive = () => {
+  const clearActive = (submitted = false) => {
     const sheetId = active?.sheetId;
     if (active && sheetId) {
       removeDraft("grid-cell", draftKey(sheetId, active.rowId, active.columnKey), active.namespace);
     }
+    lastSubmitted = submitted ? active : null;
     active = null;
   };
 
@@ -95,12 +99,14 @@ export function createGridDraftCapture(grid: DraftGrid, deps: GridDraftCaptureDe
       rowId: cell.rowId,
       columnKey: prop,
       originalText: asText(cell.value),
+      originalValue: cell.value,
       namespace: currentDraftNamespace(),
     };
   }
 
   const onBeforeEditStart = (event: Event) => {
     active = null;
+    lastSubmitted = null;
     const detail = (event as CustomEvent<{ prop?: string | number; rowIndex?: number }>).detail;
     const rowIndex = typeof detail?.rowIndex === "number" ? detail.rowIndex : null;
     const prop = typeof detail?.prop === "string" || typeof detail?.prop === "number" ? String(detail.prop) : null;
@@ -144,7 +150,15 @@ export function createGridDraftCapture(grid: DraftGrid, deps: GridDraftCaptureDe
   };
 
   const onAfterEdit = () => {
-    clearActive();
+    clearActive(true);
+  };
+
+  /** 提交事件读取进入编辑时的类型化值；active/lastSubmitted 双保险兼容监听注册顺序。 */
+  const baseFor = (rowId: string, columnKey: string): { value: unknown } | null => {
+    const candidate = active ?? lastSubmitted;
+    return candidate?.rowId === rowId && candidate.columnKey === columnKey
+      ? { value: candidate.originalValue }
+      : null;
   };
 
   grid.addEventListener("beforeeditstart", onBeforeEditStart);
@@ -166,13 +180,14 @@ export function createGridDraftCapture(grid: DraftGrid, deps: GridDraftCaptureDe
   function stop() {
     disposed = true;
     active = null;
+    lastSubmitted = null;
     unregisterPreserver();
     grid.removeEventListener("beforeeditstart", onBeforeEditStart);
     grid.removeEventListener("input", onInput, true);
     grid.removeEventListener("keydown", onKeyDown, true);
     grid.removeEventListener("afteredit", onAfterEdit);
   }
-  return { refill, stop };
+  return { refill, baseFor, stop };
 }
 
 export interface GridCellDraftPayload {

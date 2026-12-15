@@ -24,6 +24,8 @@ import {
   type FieldRemovalPlan,
   type ImportCsvRowsInput,
   type ImportCsvRowsResult,
+  type RecordCellConflict,
+  type RecordUpdatePatch,
 } from "./data-table-runtime";
 import { isDraftRowId, recordDrafts } from "./record-drafts";
 import type { QuotaFailureViewer } from "@surreal-ck/shared/native-quota";
@@ -38,10 +40,20 @@ export type TableViewCardRenderers = {
   date: GridColumnDef | null;
 };
 
+export type SaveRowPatch = {
+  id?: RecordIdString;
+  values: Record<string, unknown>;
+  baseValues?: Record<string, unknown>;
+};
+
+export type CellSaveConflict = RecordCellConflict & {
+  fieldLabel: string;
+};
+
 export type TableViewActions = {
   selectRow: (id: RecordIdString | null) => void;
   openRecord: (id: RecordIdString) => void;
-  saveRows: (patches: Array<{ id?: RecordIdString; values: Record<string, unknown> }>) => Promise<boolean>;
+  saveRows: (patches: SaveRowPatch[]) => Promise<boolean>;
   saveFromSource: (source: Array<Record<string, unknown>>) => Promise<boolean>;
   deleteRows: (ids: Array<RecordIdString | string>) => Promise<boolean>;
   insertBlankRows: (
@@ -86,6 +98,7 @@ export type EditorState = {
   saving: boolean;
   error: string | null;
   saveError: string | null;
+  saveConflict: CellSaveConflict | null;
   workbookId: RecordIdString | null;
   workbook: WorkbookMeta | null;
   activeSheetId: RecordIdString | null;
@@ -103,6 +116,7 @@ export type EditorSnapshot = {
   saving: boolean;
   error: string | null;
   saveError: string | null;
+  saveConflict: CellSaveConflict | null;
   workbook: WorkbookMeta | null;
   activeSheetId: RecordIdString | null;
   sheets: SheetMeta[];
@@ -136,6 +150,7 @@ export function createEditorStore(deps: EditorDeps) {
     saving: false,
     error: null,
     saveError: null,
+    saveConflict: null,
     workbookId: null,
     workbook: null,
     activeSheetId: null,
@@ -147,6 +162,7 @@ export function createEditorStore(deps: EditorDeps) {
   };
 
   let runtime: DataTableRuntime | null = null;
+  let pendingConflictPatch: RecordUpdatePatch | null = null;
   let loadGeneration = 0;
 
   function emit(): void {
@@ -155,6 +171,7 @@ export function createEditorStore(deps: EditorDeps) {
       saving: state.saving,
       error: state.error,
       saveError: state.saveError,
+      saveConflict: state.saveConflict,
       workbook: state.workbook,
       activeSheetId: state.activeSheetId,
       sheets: state.sheets,
@@ -191,6 +208,8 @@ export function createEditorStore(deps: EditorDeps) {
     const generation = ++loadGeneration;
     const switchingWorkbook = state.workbookId !== workbookId;
     if (switchingWorkbook) state.draftsBySheet = {};
+    state.saveConflict = null;
+    pendingConflictPatch = null;
     const previousRuntime = runtime;
     runtime = null;
     if (previousRuntime) await previousRuntime.close();
@@ -340,19 +359,36 @@ export function createEditorStore(deps: EditorDeps) {
 
   /** 写持久化行（更新真实行 / 新建持久化行）；不接受 draft id。 */
   async function saveRows(
-    rawPatches: Array<{ id?: RecordIdString; values: Record<string, unknown> }>,
+    rawPatches: SaveRowPatch[],
   ): Promise<boolean> {
     if (!runtime) return false;
-    const persisted = rawPatches.filter((patch): patch is { id: RecordIdString; values: Record<string, unknown> } => !!patch.id);
+    const persisted = rawPatches.filter((patch): patch is SaveRowPatch & { id: RecordIdString } => !!patch.id);
     const creates = rawPatches.filter((patch) => !patch.id);
     state.saving = true;
     state.saveError = null;
+    state.saveConflict = null;
+    pendingConflictPatch = null;
     emit();
     try {
       if (persisted.length) {
         const result = await runtime.updateRecords(persisted);
         if (!result.ok) {
           state.saveError = result.error.message;
+          if (result.error.conflict) {
+            const conflict = result.error.conflict;
+            const sourcePatch = persisted.find((patch) => patch.id === conflict.recordId);
+            pendingConflictPatch = sourcePatch
+              ? {
+                  id: sourcePatch.id,
+                  values: { ...sourcePatch.values },
+                  ...(sourcePatch.baseValues ? { baseValues: { ...sourcePatch.baseValues } } : {}),
+                }
+              : null;
+            state.saveConflict = {
+              ...conflict,
+              fieldLabel: state.columns.find((column) => column.key === conflict.fieldKey)?.label ?? conflict.fieldKey,
+            };
+          }
           return false;
         }
       }
@@ -372,6 +408,26 @@ export function createEditorStore(deps: EditorDeps) {
       state.saving = false;
       emit();
     }
+  }
+
+  /** 冲突提示里的「用我的值覆盖」以用户看到的当前值为新锚点；第三人抢先写入会再次冲突。 */
+  async function overwriteSaveConflict(): Promise<boolean> {
+    const patch = pendingConflictPatch;
+    const conflict = state.saveConflict;
+    if (!conflict || !patch) return false;
+    state.saveConflict = null;
+    pendingConflictPatch = null;
+    return await saveRows([{
+      ...patch,
+      baseValues: { ...(patch.baseValues ?? {}), [conflict.fieldKey]: conflict.currentValue },
+    }]);
+  }
+
+  /** 冲突提示里的「保留当前值」：放弃本次提交并重查权威行，确保网格内编辑值被撤回。 */
+  async function keepSaveConflict(): Promise<void> {
+    state.saveConflict = null;
+    pendingConflictPatch = null;
+    await reloadRows();
   }
 
   async function importCsvRows(input: ImportCsvRowsInput): Promise<ImportCsvRowsResult> {
@@ -749,6 +805,8 @@ export function createEditorStore(deps: EditorDeps) {
     state.rows = [];
     state.error = null;
     state.saveError = null;
+    state.saveConflict = null;
+    pendingConflictPatch = null;
     state.viewParams = { ...EMPTY_VIEW_PARAMS };
     state.draftsBySheet = {};
     emit();
@@ -799,6 +857,7 @@ export function createEditorStore(deps: EditorDeps) {
     get saving() { return state.saving; },
     get error() { return state.error; },
     get saveError() { return state.saveError; },
+    get saveConflict() { return state.saveConflict; },
     get workbook() { return state.workbook; },
     get activeSheetId() { return state.activeSheetId; },
     get sheets() { return state.sheets; },
@@ -818,6 +877,8 @@ export function createEditorStore(deps: EditorDeps) {
     setHiddenFields,
     setGroupBy,
     saveRows,
+    overwriteSaveConflict,
+    keepSaveConflict,
     importCsvRows,
     writeRecordPatch,
     writeRecordProposal,

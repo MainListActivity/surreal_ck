@@ -224,12 +224,12 @@ function diffSource(
   rows: GridRow[],
   columns: GridColumnDef[],
 ): {
-  persistedPatches: Array<{ id: RecordIdString; values: Record<string, unknown> }>;
+  persistedPatches: Array<{ id: RecordIdString; values: Record<string, unknown>; baseValues?: Record<string, unknown> }>;
   draftEdits: Array<{ draftId: string; values: Record<string, unknown> }>;
 } {
   const colKeys = columns.filter((column) => column.fieldType !== "formula").map((column) => column.key);
   const byId = new Map(rows.map((row) => [row.id, row]));
-  const persistedPatches: Array<{ id: RecordIdString; values: Record<string, unknown> }> = [];
+  const persistedPatches: Array<{ id: RecordIdString; values: Record<string, unknown>; baseValues?: Record<string, unknown> }> = [];
   const draftEdits: Array<{ draftId: string; values: Record<string, unknown> }> = [];
 
   for (const raw of source) {
@@ -246,7 +246,15 @@ function diffSource(
     if (isDraftRowId(rawId)) {
       draftEdits.push({ draftId: rawId, values });
     } else {
-      persistedPatches.push({ id: existing.id, values });
+      const rawBaseValues = raw.__baseValues;
+      const baseValues = rawBaseValues && typeof rawBaseValues === "object" && !Array.isArray(rawBaseValues)
+        ? Object.fromEntries(Object.entries(rawBaseValues as Record<string, unknown>).filter(([key]) => colKeys.includes(key)))
+        : undefined;
+      persistedPatches.push({
+        id: existing.id,
+        values,
+        ...(baseValues && Object.keys(baseValues).length ? { baseValues } : {}),
+      });
     }
   }
 

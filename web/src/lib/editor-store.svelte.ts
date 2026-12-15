@@ -19,6 +19,7 @@ import {
   type SheetMeta,
   type TableViewAdapter,
   type WorkbookMeta,
+  type SaveRowPatch,
 } from "./editor-store";
 import type { ImportCsvRowsInput } from "./data-table-runtime";
 import { getCurrentWorkspace } from "./workspace-store.svelte";
@@ -39,6 +40,7 @@ const reactive = $state<EditorSnapshot>({
   saving: false,
   error: null,
   saveError: null,
+  saveConflict: null,
   workbook: null,
   activeSheetId: null,
   sheets: [],
@@ -59,6 +61,7 @@ const store = createEditorStore({
     reactive.saving = snapshot.saving;
     reactive.error = snapshot.error;
     reactive.saveError = snapshot.saveError;
+    reactive.saveConflict = snapshot.saveConflict;
     reactive.workbook = snapshot.workbook;
     reactive.activeSheetId = snapshot.activeSheetId;
     reactive.sheets = snapshot.sheets;
@@ -105,6 +108,7 @@ export const editorStore = {
   get saving(): boolean { return reactive.saving; },
   get error(): string | null { return reactive.error; },
   get saveError(): string | null { return reactive.saveError; },
+  get saveConflict() { return reactive.saveConflict; },
   get workbook(): WorkbookMeta | null { return reactive.workbook; },
   get activeSheetId(): RecordIdString | null { return reactive.activeSheetId; },
   get sheets(): SheetMeta[] { return reactive.sheets; },
@@ -126,7 +130,9 @@ export const editorStore = {
   setSorts: (sorts: SortClause[]) => store.setSorts(sorts),
   setHiddenFields: (hiddenFields: string[]) => store.setHiddenFields(hiddenFields),
   setGroupBy: (groupBy: string | null) => store.setGroupBy(groupBy),
-  saveRows: (patches: Array<{ id?: RecordIdString; values: Record<string, unknown> }>) => store.saveRows(patches),
+  saveRows: (patches: SaveRowPatch[]) => store.saveRows(patches),
+  overwriteSaveConflict: () => store.overwriteSaveConflict(),
+  keepSaveConflict: () => store.keepSaveConflict(),
   importCsvRows: (input: ImportCsvRowsInput) => store.importCsvRows(input),
   writeRecordPatch: (sheetId: string, recordId: RecordIdString, values: Record<string, unknown>) =>
     store.writeRecordPatch(sheetId, recordId, values),

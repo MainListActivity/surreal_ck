@@ -56,12 +56,29 @@ export type DataTableRuntimeErrorCode =
   | "closed"
   | "unexpected";
 
+export type RecordCellConflict = {
+  recordId: RecordIdString;
+  fieldKey: string;
+  baseValue: unknown;
+  attemptedValue: unknown;
+  currentValue: unknown;
+  actorName: string | null;
+};
+
 export type DataTableRuntimeError = {
   code: DataTableRuntimeErrorCode;
   message: string;
   retryable: boolean;
   fieldErrors?: Record<string, string[]>;
   quotaFailure?: QuotaFailure;
+  conflict?: RecordCellConflict;
+};
+
+export type RecordUpdatePatch = {
+  id: RecordIdString;
+  values: Record<string, unknown>;
+  /** 用户开始编辑时的单元格值；缺省用运行时当前行值，用于数据库条件更新。 */
+  baseValues?: Record<string, unknown>;
 };
 
 export type RuntimeResult<T = void> =
@@ -482,8 +499,85 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     return current;
   }
 
+  function buildRecordUpdateStatement(input: {
+    recordId: RecordIdString;
+    changed: Record<string, unknown>;
+    baseValues: Record<string, unknown>;
+  }): { sql: string; bindings: Record<string, unknown> } {
+    const prepared = mapNullsToSurrealNone(prepareRecordPatch(input.changed, columns));
+    const bindings: Record<string, unknown> = { record: toRecordId(input.recordId) };
+    const assignments: string[] = [];
+    const columnByKey = new Map(columns.map((column) => [column.key, column]));
+    Object.entries(prepared).forEach(([key, value], index) => {
+      if (!SAFE_IDENTIFIER.test(key)) throw new Error(editorRuntime().unsafeIdentifier(key));
+      if (value === undefined) {
+        assignments.push(`${key} = NONE`);
+      } else {
+        bindings[`v${index}`] = value;
+        assignments.push(`${key} = $v${index}`);
+      }
+    });
+    // 冲突提示需要可读归因。updated_by_name 是写入时的展示名副本，避免成员后来改名/移除后无法读出当时提示。
+    assignments.push("updated_by = fn::current_user()");
+    assignments.push("updated_by_name = fn::current_user().display_name");
+
+    const guards: string[] = [];
+    Object.keys(input.changed).forEach((key, index) => {
+      const expected = input.baseValues[key];
+      if (expected === null || expected === undefined) {
+        guards.push(`(${key} = NONE OR ${key} = NULL)`);
+        return;
+      }
+      const column = columnByKey.get(key);
+      bindings[`e${index}`] = column ? wrapRecordField(expected, column) : expected;
+      guards.push(`${key} = $e${index}`);
+    });
+    const where = guards.length ? ` WHERE ${guards.join(" AND ")}` : "";
+    return {
+      sql: `UPDATE ONLY $record SET ${assignments.join(", ")}${where} RETURN AFTER`,
+      bindings,
+    };
+  }
+
+  async function conflictAfterGuardMiss(input: {
+    recordId: RecordIdString;
+    changed: Record<string, unknown>;
+    baseValues: Record<string, unknown>;
+  }): Promise<RuntimeResult<GridRow>> {
+    const result = (await conn.query<Record<string, unknown>>(
+      "SELECT * FROM type::table($tb) WHERE id = $record LIMIT 1",
+      { tb: meta.tableName, record: toRecordId(input.recordId) },
+    )) as unknown;
+    const rows = Array.isArray(result) ? result : result && typeof result === "object" ? [result] : [];
+    const raw = rows[0] as Record<string, unknown> | undefined;
+    if (!raw) {
+      return { ok: false, error: runtimeError("not-found", editorRuntime().missingRecord(input.recordId), false) };
+    }
+    const current = recordToGrid(raw, columns);
+    const fieldKey = Object.keys(input.changed).find((key) => !sameValue(current.values[key], input.baseValues[key]))
+      ?? Object.keys(input.changed)[0];
+    const actorName = typeof raw.updated_by_name === "string" && raw.updated_by_name.trim()
+      ? raw.updated_by_name
+      : null;
+    const conflict = {
+      recordId: input.recordId,
+      fieldKey,
+      baseValue: input.baseValues[fieldKey],
+      attemptedValue: input.changed[fieldKey],
+      currentValue: current.values[fieldKey],
+      actorName,
+    };
+    return {
+      ok: false,
+      error: {
+        ...runtimeError("conflict", editorRuntime().cellConflict(actorName ?? editorRuntime().unknownMember), false),
+        conflict,
+      },
+    };
+  }
+
   async function updateRecords(
-    patches: Array<{ id: RecordIdString; values: Record<string, unknown> }>,
+    patches: RecordUpdatePatch[],
   ): Promise<RuntimeResult<GridRow[]>> {
     const closed = ensureOpen();
     if (closed) return closed as RuntimeResult<GridRow[]>;
@@ -515,12 +609,25 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
           error: runtimeError("validation", editorRuntime().invalidRecord, false, validation),
         } as RuntimeResult<GridRow>;
       }
+      const baseValues = Object.fromEntries(Object.keys(changed).map((key) => [
+        key,
+        patch.baseValues && key in patch.baseValues ? patch.baseValues[key] : previous.values[key],
+      ]));
       try {
-        const prepared = prepareRecordPatch(changed, columns);
-        const raw = await conn.updateRecord<Record<string, unknown>>(
-          patch.id,
-          mapNullsToSurrealNone(prepared),
-        );
+        const statement = buildRecordUpdateStatement({
+          recordId: patch.id,
+          changed,
+          baseValues,
+        });
+        const result = (await conn.query<Record<string, unknown>>(statement.sql, statement.bindings)) as unknown;
+        const raw = Array.isArray(result)
+          ? result[0]
+          : result && typeof result === "object"
+            ? result as Record<string, unknown>
+            : undefined;
+        if (!raw) {
+          return await conflictAfterGuardMiss({ recordId: patch.id, changed, baseValues });
+        }
         const mergedRaw = { id: patch.id, ...previous.values, ...changed, ...raw };
         const updated = recordToGrid(mergedRaw, columns);
         integrateReturnedRecord(updated, previous);
