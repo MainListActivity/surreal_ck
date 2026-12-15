@@ -143,6 +143,9 @@ describe("_system native quota control-plane schema", () => {
       82,
       83, // 退出申请登记，不改变工作区和附件生命周期。
       84, // 成员邀请索引保留 IdP 用户 id，供撤销未激活邀请。
+      // 085：试用工作区自服务升级修复——manual+active 试用模板可被付费替换；
+      // 纯 DEFINE FUNCTION OVERWRITE，无表结构变化。
+      85,
     ];
     expect(versions).toEqual(expected);
   });
