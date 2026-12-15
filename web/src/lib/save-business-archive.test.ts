@@ -25,3 +25,16 @@ test("browser commits only after both archive marker and complete trailer", asyn
     expect(discarded).toBe(!!n);
   }
 });
+
+test("fallback cancels at the first byte over its budget and requests a streaming picker", async () => {
+  let cancelled = false;
+  let reads = 0;
+  const response = new Response(new ReadableStream({
+    pull(c) { c.enqueue(new Uint8Array(++reads === 1 ? 1024 : 1)); },
+    cancel() { cancelled = true; },
+  }, { highWaterMark: 0 }), { headers: { "content-type": "application/x-tar" } });
+  await expect(saveBusinessArchive(async () => response, new AbortController().signal, {}, 1024))
+    .rejects.toThrow("export-needs-file-picker");
+  expect(reads).toBe(2);
+  expect(cancelled).toBe(true);
+});

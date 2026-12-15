@@ -6,8 +6,11 @@ type BrowserSave = {
   }>;
 };
 
+const MAX_BUFFERED_BYTES = 128 * 1024 * 1024;
+
 export async function saveBusinessArchive(
   start: () => Promise<Response>, signal: AbortSignal, browser: BrowserSave = window as BrowserSave,
+  bufferLimit = MAX_BUFFERED_BYTES,
 ) {
   const name = "workspace.tar";
   const handle = await browser.showSaveFilePicker?.({ suggestedName: name });
@@ -25,7 +28,7 @@ export async function saveBusinessArchive(
       if (chunk.done) break;
       signal.throwIfAborted();
       size += chunk.value.length;
-      if (!writer && size > 128 * 1024 * 1024) throw new Error("export-needs-file-picker");
+      if (!writer && size > Math.min(MAX_BUFFERED_BYTES, bufferLimit || MAX_BUFFERED_BYTES)) throw new Error("export-needs-file-picker");
       if (writer) await writer.write(chunk.value);
       else parts.push(chunk.value.slice());
       const end = chunk.value.subarray(-2048);
