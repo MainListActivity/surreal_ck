@@ -50,6 +50,7 @@ export function render(data) {
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="status-build-probe" content="pages-20261215">
 <title>吉吉 · 服务公告 | Jiji service notices</title>
 <link rel="stylesheet" href="/style.css"></head>
 <body><main>
