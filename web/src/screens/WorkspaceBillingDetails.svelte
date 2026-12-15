@@ -6,7 +6,7 @@
   import type { BillingMessages } from "../lib/i18n/billing.zh";
   import type { BillingPortalIssue, BillingState } from "../lib/workspace-billing";
 
-  let { workspaceName, copy, languageTag, state, claimEntry, portalBusy = false, portalIssue, transcription = null, aiCredits = null, onretry, onportal }: {
+  let { workspaceName, copy, languageTag, state, claimEntry, portalBusy = false, portalIssue, transcription = null, aiCredits = null, entitlementBase = null, onretry, onportal }: {
     workspaceName: string;
     copy: BillingMessages;
     languageTag: string;
@@ -16,6 +16,7 @@
     portalIssue?: BillingPortalIssue | null;
     transcription?: Usage | null;
     aiCredits?: number | null;
+    entitlementBase?: string | null;
     onretry?: () => void;
     onportal?: () => void;
   } = $props();
@@ -30,6 +31,12 @@
 
   function label(choices: Record<string, string>, value: string | null) {
     return value && Object.hasOwn(choices, value) ? choices[value] : copy.unknown;
+  }
+
+  // 用户可感知状态（修复清单⑤）：Paddle active/trialing 但权益基数为 none（全额退款/撤销）时，
+  // 不照搬 Paddle 原始状态——客户实际已无权益、工作区只读。entitlementBase 未取到（null）时不覆盖。
+  function accessRevoked(status: string): boolean {
+    return (status === "active" || status === "trialing") && entitlementBase === "none";
   }
 
   function money(value: string | null, currency: string | null) {
@@ -96,8 +103,8 @@
             <div><dt>{copy.seats}</dt><dd>{subscription.seats === null ? copy.unavailable : number.format(subscription.seats)}</dd></div>
             <div>
               <dt>{copy.status}</dt>
-              <dd><span class="status" class:active={subscription.status === "active"}>
-                {label(copy.subscriptionStatuses, subscription.status)}
+              <dd><span class="status" class:active={subscription.status === "active" && !accessRevoked(subscription.status)}>
+                {accessRevoked(subscription.status) ? copy.accessRevoked : label(copy.subscriptionStatuses, subscription.status)}
               </span></dd>
             </div>
             <div>

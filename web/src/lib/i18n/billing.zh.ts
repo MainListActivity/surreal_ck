@@ -50,6 +50,7 @@ export const billingZh = {
     business_usd_monthly: "Business（月付）",
     business_usd_annual: "Business（年付）",
   },
+  accessRevoked: "权益已失效（工作区只读）",
   subscriptionStatuses: {
     active: "正常",
     trialing: "试用中",

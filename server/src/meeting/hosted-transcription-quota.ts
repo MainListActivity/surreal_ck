@@ -171,7 +171,9 @@ export function createHostedTranscriptionQuotaFactory({
 export async function readHostedTranscriptionUsage(db: QuotaSession, workspace: string, now: Date) {
   const quota = (await currentQuotas(db, [workspace], now)).get(workspace);
   if (quota?.kind === "legacy") return null;
-  if (quota?.kind !== "metered") return { usedHours: 0, totalHours: 0, exhausted: true };
+  // 非 metered（retention/无权益）不是「额度用完」： exhausted 保留 true 兼容旧客户端，
+  // 新客户端以 unentitled 为准显示「权益不含转录」而非「已用完」（2026-12-15 演练修复清单③）。
+  if (quota?.kind !== "metered") return { usedHours: 0, totalHours: 0, exhausted: true, unentitled: true };
   const [samples] = await db.query<[number | undefined]>(
     "SELECT VALUE samples FROM ONLY $id;", { id: quota.id },
   ).collect();

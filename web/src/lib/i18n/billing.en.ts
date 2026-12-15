@@ -52,6 +52,7 @@ export const billingEn: BillingMessages = {
     business_usd_monthly: "Business (monthly)",
     business_usd_annual: "Business (annual)",
   },
+  accessRevoked: "Access revoked (read-only)",
   subscriptionStatuses: {
     active: "Active",
     trialing: "On trial",

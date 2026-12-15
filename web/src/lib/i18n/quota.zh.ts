@@ -123,6 +123,7 @@ export const quotaZh = {
   transcriptionQuota: "本计费月转录额度",
   transcriptionHours: (used: string, total: string) => `已用 ${used} 小时 / 共 ${total} 小时`,
   transcriptionExhausted: "本计费月的转录额度已用完。",
+  transcriptionUnentitled: "当前权益不包含托管转录额度。",
   noActions: "当前版本没有 AI 动作",
   resourceCapacity: "资源容量",
   notApplied: "尚未应用",
