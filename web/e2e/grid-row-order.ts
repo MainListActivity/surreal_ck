@@ -5,6 +5,8 @@ import { enterWorkspace } from "../src/lib/workspace-store.svelte";
 import { mockGridRowOrderConnection } from "./mocks/grid-row-order";
 
 mockGridRowOrderConnection();
+type EditorStoreWindow = typeof globalThis & { __editorStore?: typeof editorStore };
+(globalThis as EditorStoreWindow).__editorStore = editorStore;
 await enterWorkspace({ rawToken: "local-fixture", dbName: "grid", user: { subject: "fixture" }, role: "admin" });
 await editorStore.loadWorkbook("workbook:fixture");
 await editorStore.setSorts([{ key: "rank", direction: "asc" }]);
