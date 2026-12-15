@@ -64,6 +64,27 @@ test("tar includes paged worksheets, announcements, originals and verifiable man
     expect(file.length).toBe(item.bytes);
   }
 });
+test("Chinese table labels survive ustar without collisions, path traversal or split UTF-8", async () => {
+  const { data, source } = fixture();
+  data.sheet[0].label = "华夏收支明细";
+  data.sheet[1].label = "华夏收支明细";
+  data.sheet[2].label = "../报表/\\\n\u202e" + "複雜".repeat(90);
+  data.ent_a = Array.from({ length: 2051 }, (_, n) => ({ id: "ent_a:s" + n, value: n }));
+  const bytes = await collect(source);
+  const unpack = (path: string) => Bun.spawnSync(["tar", "-xOf", "-", path], { stdin: bytes }).stdout;
+  const manifest: {files: {path: string; rows?: number; sha256: string}[]} = JSON.parse(unpack("manifest.json").toString());
+  const pages = manifest.files.filter(file => file.path.startsWith("tables/ent_a/"));
+  expect(pages).toHaveLength(21);
+  expect(pages[20].path).toBe("tables/ent_a/20-华夏收支明细.json");
+  expect(pages.reduce((n, file) => n + file.rows!, 0)).toBe(2051);
+  expect(JSON.parse(unpack(pages[20].path).toString())).toHaveLength(51);
+  expect(manifest.files.some(file => file.path === "tables/ent_b/0-华夏收支明细.json")).toBe(true);
+  const long = manifest.files.find(file => file.path.startsWith("tables/mtg_arch_"))!;
+  expect(Buffer.byteLength(long.path)).toBeLessThanOrEqual(99);
+  expect(long.path).toMatch(/^tables\/mtg_arch_[a-f0-9]+\/0-报表_([複雜]+)\.json$/u);
+  expect(sha(unpack(long.path))).toBe(long.sha256);
+});
+
 test("untrusted sheet, stale upload, missing object, hash or size mismatch, drift and session change fail closed", async () => {
   for (const issue of ["sheet", "pending", "missing", "hash", "size", "drift", "session", "intent", "key"]) {
     const { data, source } = fixture();
