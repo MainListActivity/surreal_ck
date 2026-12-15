@@ -1,6 +1,7 @@
 export { createBrowserContentReader, getCurrentWorkspace } from "../../test-fixtures/research-citation/mocks";
 export const isWorkspaceAdmin = () => true;
 export const isWorkspaceWriteLocked = () => false;
+export const getWorkspaceWriteStatus = () => "writable" as const;
 export const createBrowserContentSearch = () => ({
   open: async () => "ready",
   close: async () => {},
