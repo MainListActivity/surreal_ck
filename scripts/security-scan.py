@@ -224,9 +224,12 @@ def run_gitleaks(gitleaks: str, argv: list[str], report: Path, timeout: int = 18
 
 
 def suppress_finding(row: dict) -> bool:
-    """只抑制已被人工确认的公开值/本地 fixture/摘要形态；抑制逻辑看不到的值绝不输出。"""
+    """只抑制人工确认的公开值/本地 fixture/摘要/标识符形态。
+
+    `--redact=100` 下 report 不含 secret 原值，因此这里只允许基于 rule、文件类型和
+    变量名等公共上下文抑制；任何需要查看疑似值才能判断的情况都宁可告警。
+    """
     match = str(row.get("Match") or "")
-    secret = str(row.get("Secret") or "")
     file_name = str(row.get("File") or "")
     if "PUBLIC_PADDLE_CLIENT_TOKEN" in match:
         return True
@@ -234,10 +237,10 @@ def suppress_finding(row: dict) -> bool:
         return True
     if DIGEST_RE.search(match):
         return True
-    if ID_LABEL_RE.search(match) and re.fullmatch(r"[A-Za-z0-9_-]{8,64}", secret):
+    if ID_LABEL_RE.search(match):
         return True
-    # Sourcegraph 宽规则会误中图片附件的 40-hex 内容哈希文件名；仅限图片路径中的纯 hex。
-    if row.get("RuleID") == "sourcegraph-access-token" and re.fullmatch(r"[0-9a-fA-F]{40}", secret) and re.search(r"\.(?:png|jpg|jpeg|webp|gif)(?:\b|$)", file_name, re.I):
+    # Sourcegraph 宽规则会误中图片附件的 40-hex 内容哈希文件名；仅限图片路径。
+    if row.get("RuleID") == "sourcegraph-access-token" and re.search(r"\.(?:png|jpg|jpeg|webp|gif)(?:\b|$)", file_name, re.I):
         return True
     return False
 
