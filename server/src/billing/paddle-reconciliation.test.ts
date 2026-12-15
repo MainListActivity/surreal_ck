@@ -3,6 +3,7 @@ import { createOpsAlerter } from "../ops-alert/ops-alert";
 import { reconcilePaddleNotifications, startPaddleReconciliationLoop } from "./paddle-reconciliation";
 
 const sandbox = { environment: "sandbox", apiKey: "fixture" } as const;
+const noStaleEntitlements = async () => 0;
 const now = Date.parse("2026-12-04T09:00:00Z");
 const paddleId = (prefix: string, suffix: string) => `${prefix}_${suffix.padStart(26, "0")}`;
 const destination = paddleId("ntfset", "1");
@@ -84,7 +85,9 @@ test("未配置时不请求 Paddle；关停时取消在途请求且不产生告�
   expect(startPaddleReconciliationLoop({}, { fetcher })).toBeUndefined();
   expect(startPaddleReconciliationLoop(sandbox, { fetcher })).toBeUndefined();
   expect(fetcher).not.toHaveBeenCalled();
-  const loop = startPaddleReconciliationLoop({ ...sandbox, webhookSecret: "fixture" }, { fetcher, onError, failureAlert });
+  const loop = startPaddleReconciliationLoop({ ...sandbox, webhookSecret: "fixture" }, {
+    fetcher, onError, failureAlert, countStaleEntitlements: noStaleEntitlements,
+  });
   expect(fetcher).toHaveBeenCalledTimes(1);
   loop?.stop();
   expect(fetcher.mock.calls[0]?.[1].signal?.aborted).toBe(true);
@@ -105,7 +108,7 @@ test("对账发现缺失时按环境汇总发出一条告警；告警外发失�
   const alert = mock(createOpsAlerter({ senders: [{ name: "fixture", send }], dedupeMs: 60_000, logError }));
   const loop = startPaddleReconciliationLoop(
     { ...sandbox, webhookSecret: "fixture" },
-    { fetcher, now: () => now, loadRecorded, onMissing, onError, alert },
+    { fetcher, now: () => now, loadRecorded, onMissing, onError, alert, countStaleEntitlements: noStaleEntitlements },
   );
   for (let i = 0; i < 10 && logError.mock.calls.length === 0; i++) await Bun.sleep(1);
   loop?.stop();
@@ -147,7 +150,7 @@ test("首次对账失败向公司报告固定原因，不转发响应内容或�
     environment: "production", apiKey: "private-fixture", webhookSecret: "other-private-fixture",
   }, {
     fetcher: async () => Response.json({ message: "private-upstream-detail" }, { status: 401 }),
-    loadRecorded, onError, failureAlert, alert: missingAlert,
+    loadRecorded, onError, failureAlert, alert: missingAlert, countStaleEntitlements: noStaleEntitlements,
   });
   for (let i = 0; i < 30 && failureAlert.mock.calls.length === 0; i++) await Bun.sleep(1);
   loop?.stop();
@@ -167,7 +170,7 @@ test("对账失败出口抛错不会形成未处理拒绝", async () => {
   const failureAlert = mock(async () => { throw new Error("private-alert-transport-detail"); });
   const loop = startPaddleReconciliationLoop({ ...sandbox, webhookSecret: "fixture" }, {
     fetcher: async () => { throw new DOMException("private-connection-detail", "TimeoutError"); },
-    onError: () => {}, failureAlert,
+    onError: () => {}, failureAlert, countStaleEntitlements: noStaleEntitlements,
   });
   for (let i = 0; i < 30 && failureAlert.mock.calls.length === 0; i++) await Bun.sleep(1);
   loop?.stop();
@@ -177,4 +180,49 @@ test("对账失败出口抛错不会形成未处理拒绝", async () => {
     title: "Paddle 通知对账未完成（超时）",
     detail: { environment: "sandbox" },
   });
+});
+
+test("权益指针对账独立于 Paddle 通知对账，只向公司发送计数", async () => {
+  const delivered = Promise.withResolvers<void>();
+  const failureAlert = mock(async (alert: { key: string }) => {
+    if (alert.key === "paddle-reconciliation:stale-entitlements") delivered.resolve();
+  });
+  const loop = startPaddleReconciliationLoop({ ...sandbox, webhookSecret: "fixture" }, {
+    fetcher: async () => Response.json({}, { status: 503 }),
+    onError: () => {},
+    countStaleEntitlements: async () => 2,
+    failureAlert,
+  });
+  try {
+    await delivered.promise;
+    expect(failureAlert).toHaveBeenCalledWith({
+      key: "paddle-reconciliation:stale-entitlements",
+      severity: "critical",
+      title: "Paddle 对账发现无有效绑定的付费权益指针",
+      detail: { count: 2 },
+    });
+  } finally {
+    loop?.stop();
+  }
+});
+
+test("权益指针查询失败时报告扫描未完成，不当成无漂移", async () => {
+  const delivered = Promise.withResolvers<void>();
+  const failureAlert = mock(async () => delivered.resolve());
+  const loop = startPaddleReconciliationLoop({ ...sandbox, webhookSecret: "fixture" }, {
+    fetcher: async (url: URL) => page(url.pathname === "/notification-settings" ? [target] : []),
+    countStaleEntitlements: async () => { throw new Error("private-storage-detail"); },
+    failureAlert,
+  });
+  try {
+    await delivered.promise;
+    expect(failureAlert).toHaveBeenCalledTimes(1);
+    expect(failureAlert).toHaveBeenCalledWith({
+      key: "paddle-reconciliation:entitlement-scan-failed",
+      severity: "warning",
+      title: "Paddle 权益指针对账未完成",
+    });
+  } finally {
+    loop?.stop();
+  }
 });
