@@ -4,6 +4,7 @@
   import type { ColumnRegular, RevoGridCustomEvent } from "@revolist/svelte-datagrid";
   import { RevoGrid } from "@revolist/svelte-datagrid";
   import type { CellTemplateProp, RowHeaders } from "@revolist/revogrid";
+  import { PASTE_ADD_ROWS_PLUGINS } from "../paste-add-rows-plugin";
   import { ExternalLink, Copy, ArrowUp, ArrowDown, Link, Trash2, Settings, Eye } from "@lucide/svelte";
   import RecordPicker from "../../../components/RecordPicker.svelte";
   import ReferenceCell from "../components/ReferenceCell.svelte";
@@ -507,6 +508,16 @@
       editorUi.clipboardStatus = { code: "pasteSaving" };
       const next = await grid.getSource?.();
       if (next?.length) {
+        // 粘贴溢出行：插件在内部 store 补的裸行没有 _id。此时 getSource 已捕获粘贴值，
+        // 再在 store 末尾补建同数草稿并把 id 回填给溢出行（顺序一一对应），
+        // diff 即可认领为新草稿，走既有校验/晋升通道。两阶段无竞态。
+        const overflowRows = next.filter((r) => r && r._id == null && !r._isGroup);
+        if (overflowRows.length) {
+          const ids = tableView.actions.insertBlankRows(null, overflowRows.length, "end");
+          overflowRows.forEach((row, index) => {
+            if (ids[index]) row._id = ids[index];
+          });
+        }
         const ok = await runEditorMutation(() => tableView.actions.saveFromSource(next.filter((r) => !r._isGroup)));
         editorUi.clipboardStatus = ok ? { code: "saved" } : { code: "pasteSaveFailed", detail: editorStore.saveError };
       }
@@ -778,6 +789,7 @@
           applyOnClose={true}
           readonly={!canWriteEntityData}
           style="height: 100%; width: 100%;"
+          plugins={PASTE_ADD_ROWS_PLUGINS}
           on:afterfocus={handleFocus}
           on:afteredit={handleAfterEdit}
           on:aftercolumnresize={handleAfterColumnResize}
