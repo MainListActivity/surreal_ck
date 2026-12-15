@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, type Snippet } from "svelte";
   import { api } from "../lib/api";
+  import { getWorkspaceWriteStatus } from "../lib/workspace-store.svelte";
   import { billingCatalog } from "../lib/i18n/billing";
   import { localeTag } from "../lib/i18n/locale";
   import { loadTranscriptionUsage, type TranscriptionUsage } from "../lib/transcription-usage";
@@ -30,7 +31,29 @@
   onMount(() => {
     if (canManage) void reload();
     void loadUsage();
-    return () => lifetime.abort();
+    // 修复清单②：卡片是挂载时一次性抓取，webhook→权益落地有 30-57 秒管道时延。
+    // 存活会话里写状态翻转（暂停/恢复/退款）或窗口重新聚焦时重取，避免 banner（LIVE 驱动）
+    // 与卡片长期不一致。
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        if (canManage) void reload();
+        void loadUsage();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { document.removeEventListener("visibilitychange", onVisible); lifetime.abort(); };
+  });
+
+  // 只在 settled 状态（writable/lapsed）之间翻转时重取——进表初始 checking→settled 不算变化。
+  let lastWriteStatus = "";
+  $effect(() => {
+    const status = getWorkspaceWriteStatus();
+    const settled = (value: string) => value === "writable" || value === "lapsed";
+    if (settled(lastWriteStatus) && settled(status) && status !== lastWriteStatus) {
+      if (canManage) void reload();
+      void loadUsage();
+    }
+    lastWriteStatus = status;
   });
 
   async function loadUsage() {
