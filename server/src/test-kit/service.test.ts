@@ -191,6 +191,29 @@ describe("test kit gates", () => {
     expect(JSON.stringify(result)).not.toContain("body");
   });
 
+  test("inspect refuses a subject owned by another agent before workspace access", async () => {
+    const future = new Date(Date.now() + 86400000).toISOString();
+    const systemDb = {
+      async query(sql: string) {
+        if (sql.includes("FROM test_subject WHERE subject")) {
+          return [[{ subject: "foreign", email: "kit+foreign@example.com", expires_at: future, origin: "test-kit:other-agent" }]];
+        }
+        throw new Error(`unexpected query: ${sql}`);
+      },
+    };
+    let workspaceAccess = 0;
+    const kit = service({
+      getSystemDb: async () => systemDb,
+      reaperDeps: async () => ({
+        systemDb,
+        dropDatabase: async () => {},
+        workspaceDb: async () => { workspaceAccess += 1; throw new Error("must not open workspace"); },
+      }),
+    });
+    expect(await code(kit.inspect(AGENT, { subject: "foreign" }))).toBe("not_owned");
+    expect(workspaceAccess).toBe(0);
+  });
+
   test("rules report the enforced limits", () => {
     expect(service({ maxActive: 3 }).rules(AGENT)).toMatchObject({ enabled: true, maxActive: 3, ttlDays: 30, plan: "trial", aiAllowance: 100, origin: "test-kit:agent-arch" });
     expect(service({ emailPattern: undefined }).rules(AGENT).enabled).toBe(false);
