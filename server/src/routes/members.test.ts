@@ -156,6 +156,7 @@ describe("POST /api/workspaces/:slug/members", () => {
     );
 
     expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
     expect(await response.json()).toEqual({ ok: true, activation_url: activationUrl });
   });
 

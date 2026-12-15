@@ -64,7 +64,11 @@ export function createMemberRoutes(
       throw new HttpError(500, "member-add-failed", "成员邀请未能完成");
     }
 
-    return c.json(result.activationUrl ? { ok: true, activation_url: result.activationUrl } : { ok: true });
+    if (result.activationUrl) {
+      c.header("Cache-Control", "no-store");
+      return c.json({ ok: true, activation_url: result.activationUrl });
+    }
+    return c.json({ ok: true });
   });
 
   routes.patch("/api/workspaces/:slug/members/:userId", requireUser(), async (c) => {
