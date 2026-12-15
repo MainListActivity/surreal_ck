@@ -16,6 +16,19 @@ test("AI 抽屉使用可访问的语言标签和带参数的状态文案", async
   expect(aiEn.confirmFields(2)).toBe("Confirm write (2 fields)");
 });
 
+test("首次检索被拦截也不假定存在旧答案；账本不展示内部备注和周期标识", async () => {
+  const source = await Bun.file(new URL("../../components/AiDrawer.svelte", import.meta.url)).text();
+  expect(source).not.toContain("entry.note");
+  expect(source).not.toContain("notice.message");
+  expect(source).toContain("{copy.ledgerHint}");
+  expect(aiZh.runtimeMessage.authorizationChanged).toContain("确认资料授权");
+  expect(aiZh.runtimeMessage.authorizationChanged).not.toContain("旧答案");
+  expect(aiEn.runtimeMessage.authorizationChanged).not.toContain("old answer");
+  expect(aiZh.creditNotice(80)).toBe("AI 额度用量已达 80%");
+  expect(aiEn.creditNotice(100)).toBe("AI credit usage reached 100%");
+  expect(aiZh.ledgerKind.expire).toBe("预留超时返还");
+});
+
 test("应用错误和进度标签可翻译，但保留工具标识和用户任务", () => {
   expect(aiRuntimeMessage(aiZh.runtimeMessage.forbidden, aiEn, aiEn.sendProblem)).toBe(aiEn.runtimeMessage.forbidden);
   expect(aiRuntimeMessage(aiZh.runtimeMessage.streamRetryExhausted, aiEn, aiEn.sendProblem)).toBe(aiEn.runtimeMessage.streamRetryExhausted);

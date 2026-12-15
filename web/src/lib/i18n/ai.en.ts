@@ -57,6 +57,8 @@ export const aiEn: AiMessages = {
   cancel: "Cancel",
   lowAllowance: "Not enough AI credits",
   allowanceFeedback: "Switch to Jiji support to send feedback",
+  ledgerHint: "Reservations hold credits. Only settlements charge them. Releases return held credits.",
+  proposalColumn: (n: number) => "Column " + n,
   allowanceLedger: "Credit breakdown and usage",
   feedbackMode: "Jiji support: send suggestions or report issues directly to the team without using AI credits.",
   contactPlaceholder: "Contact details (WeChat, phone, or email; optional)",
@@ -189,7 +191,7 @@ export const aiEn: AiMessages = {
     reserve: "Reservation",
     settle: "Settlement",
     release: "Reservation released",
-    expire: "Expiration",
+    expire: "Expired hold returned",
     writeoff: "Expired credits written off",
   },
   bucketStatus: {
@@ -280,7 +282,7 @@ export const aiEn: AiMessages = {
     insufficient: "This workspace is low on AI credits. Contact an administrator or wait for the next cycle.",
     notEntitled: "Your plan does not include this AI feature. Contact your workspace administrator.",
     ledgerUnavailable: "The AI credit ledger is unavailable. Try again later.",
-    authorizationChanged: "Sources or access have changed. Run new research instead of restoring the old answer.",
+    authorizationChanged: "No result was returned because sources or access could not be verified. Check access and search again.",
     runInterrupted: "Research was interrupted and there is no result to recover. Start new research.",
     runNotRunning: "Research paused or stopped. Continue from the original card or start new research.",
     runEnded: "Research ended without a recoverable result. Start new research.",
@@ -298,5 +300,5 @@ export const aiEn: AiMessages = {
   citationUnavailable: (reason: string) => `Currently unverifiable (${reason})`,
   callingTool: (toolId: string) => `Running ${toolId}…`,
   feedbackReceipt: (shortId: string) => `Thanks for your feedback. Jiji support has sent it to the product team. Receipt #${shortId}`,
-  creditNotice: (period: string, threshold: number) => `AI credit usage for ${period} has reached ${threshold}%`,
+  creditNotice: (threshold: number) => "AI credit usage reached " + threshold + "%",
 };

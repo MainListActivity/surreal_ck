@@ -736,8 +736,11 @@ export function createRouterWorkflow() {
         throw new Error(`router-workflow: 缺少 ${planItem.category} executor`);
       }
       const userContext = state.userContext ?? runtime.userContext;
+      // 流式 executor 同时返回完整 deltas 供存档；每一步只选择一种投递通道。
+      let streamed = false;
       const onDelta = (d: string) => {
         if (!d) return;
+        streamed = true;
         runtime.pushChunk?.({ streamId: runtime.streamId, type: "delta", text: d });
       };
 
@@ -779,13 +782,9 @@ export function createRouterWorkflow() {
       const noMatch = emptyCandidateReply(result.suspend);
       const out: SubAgentOutput = noMatch ? { text: "", replyParts: noMatch, confirmed: result.confirmed } : result;
 
-      // 非流式 executor 的 deltas 补播
-      if (!out.deltas?.length && out.text) {
-        // text 已通过返回值带回，这里不重复推
-      } else if (out.deltas?.length) {
-        for (const d of out.deltas) {
-          if (d) runtime.pushChunk?.({ streamId: runtime.streamId, type: "delta", text: d });
-        }
+      // 仅补播没有推过非空片段的 executor。不能按文本去重（模型可能合法地连续生成相同片段）。
+      if (!streamed) {
+        for (const d of out.deltas ?? []) onDelta(d);
       }
 
       if (out.researchAuthorization) (runtime.researchOutputs ??= new Map()).set(cursor, out);
