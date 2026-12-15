@@ -21,14 +21,16 @@ class DeployGapWorkflowTest(unittest.TestCase):
         self.assertIn('CLEAR_COMPARE_STATUSES = {"identical", "ahead"}', evaluator)
 
     def test_real_deploy_failure_has_separate_immediate_job_and_release_key_path(self):
-        self.assertIn("workflows: [Quality gate, Deploy production]", WORKFLOW)
+        self.assertIn("workflows: [Deploy production]", WORKFLOW)
         self.assertIn("github.event.workflow_run.path == '.github/workflows/deploy-production.yml'", WORKFLOW)
         self.assertIn("github.event.workflow_run.conclusion == 'failure'", WORKFLOW)
         self.assertIn("--release '$FAILED_RUN' '$FAILED_SHA'", WORKFLOW)
         self.assertNotIn("--release '$GITHUB_RUN_ID' '$GATE_SHA'", WORKFLOW)
 
-    def test_gap_watcher_is_refreshed_by_final_success_as_well_as_cancellation(self):
-        self.assertNotIn("github.event.workflow_run.conclusion != 'success'", WORKFLOW)
+    def test_gap_watcher_starts_on_every_main_push_so_wait_window_is_not_compressed(self):
+        self.assertIn("push:\n    branches: [main]", WORKFLOW)
+        self.assertIn("github.event_name == 'workflow_dispatch' || github.event_name == 'push'", WORKFLOW)
+        self.assertNotIn("github.event.workflow_run.path == '.github/workflows/quality-gate.yml'", WORKFLOW)
 
     def test_gap_watcher_uses_full_checkout_so_tests_do_not_depend_on_sparse_paths(self):
         self.assertNotIn("sparse-checkout:", WORKFLOW)
