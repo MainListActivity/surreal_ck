@@ -73,6 +73,13 @@ function fail(error: ContentReaderError): { ok: false; error: ContentReaderError
   return { ok: false, error };
 }
 
+/** IdP 与平台 gate 使用完全相同的权益租约版本。交付复核不能只比数字前缀。 */
+export function formatContentReaderLeaseRevision(revisionNumber: number, generation?: string) {
+  const revision = formatEntitlementRevision(revisionNumber);
+  if (!revision.ok || !generation) return revision;
+  return { ok: true as const, entitlementRevision: revision.entitlementRevision + ":" + generation };
+}
+
 export function planContentReaderExchange(input: {
   body: unknown;
   subject: string;
@@ -105,11 +112,9 @@ export function planContentReaderExchange(input: {
   if (!entitlement || !entitlement.digest.startsWith("sha256:") || entitlement.resolverVersion.length === 0) {
     return fail("entitlement_absent");
   }
-  const revision = formatEntitlementRevision(entitlement.revision);
+  const revision = formatContentReaderLeaseRevision(entitlement.revision, entitlement.generation);
   if (!revision.ok) return fail(revision.error);
-  const leaseRevision = entitlement.generation
-    ? `${revision.entitlementRevision}:${entitlement.generation}`
-    : revision.entitlementRevision;
+  const leaseRevision = revision.entitlementRevision;
   const permissions = contentReaderPermissions({
     contentActions: entitlement.contentActions,
     aiActions: entitlement.aiActions,

@@ -1,10 +1,10 @@
-import { formatEntitlementRevision, type SessionUser } from "@surreal-ck/shared";
+import type { SessionUser } from "@surreal-ck/shared";
 import type { Surreal } from "surrealdb";
 import { getRootDatabaseSession } from "../db/root-connection";
 import { env } from "../env";
 import { HttpError } from "../http-error";
-import { planContentReaderExchange, type ContentReaderEntitlement } from "../content/reader-exchange";
-import { fetchContentReaderFactsByVersion } from "../content/reader-projection";
+import { formatContentReaderLeaseRevision, planContentReaderExchange, type ContentReaderEntitlement } from "../content/reader-exchange";
+import { fetchContentEntitlementAuthority, fetchContentReaderFactsByVersion } from "../content/reader-projection";
 import { getContentProjectionSession } from "../content/reader-session";
 import { SurrealProductEntitlementStore } from "../product-entitlement/store";
 import type { SnapshotRecord } from "../product-entitlement/service";
@@ -50,8 +50,8 @@ export function createDeliveryVerifierFactory(deps: DeliveryVerifierDeps = {}) {
   return (user: SessionUser): DeliveryPlatformVerifier => async (proofs) => {
     const workspaceDb = typeof user.raw?.db === "string" ? user.raw.db : "";
     const subjectExp = typeof user.raw?.exp === "number" ? Math.floor(user.raw.exp) : 0;
-    if (!workspaceDb || user.raw?.ac === "content_reader") return deniedDelivery();
     const nowSeconds = Math.floor(now() / 1000);
+    if (!workspaceDb || user.raw?.ac === "content_reader" || subjectExp <= nowSeconds) return deniedDelivery();
     try {
       const [system, workspace, content] = await Promise.all([systemSession(), workspaceSession(workspaceDb), contentSession()]);
       const index = rows(await system.query(
@@ -72,13 +72,19 @@ export function createDeliveryVerifierFactory(deps: DeliveryVerifierDeps = {}) {
       if (await rolloutGates(workspaceDb, "legal_content_access") === "disabled") return deniedDelivery();
       const snapshot = await currentSnapshot(String(workspaceRow.id));
       if (!snapshot || !snapshot.digest.startsWith("sha256:")) return deniedDelivery();
-      const revision = formatEntitlementRevision(snapshot.revision);
+      const authority = await fetchContentEntitlementAuthority(content, workspaceDb);
+      // 同 revision/digest 的代际也可能轮换。不能接受裸 revision，也不能在补取时调和授权。
+      if (!authority || authority.revision !== snapshot.revision || authority.digest !== snapshot.digest) return deniedDelivery();
+      const revision = formatContentReaderLeaseRevision(snapshot.revision, authority.generation);
       if (!revision.ok) return deniedDelivery();
+      const effectiveUntil = snapshot.effectiveUntil === null ? null : Math.floor(Date.parse(snapshot.effectiveUntil) / 1000);
+      if (effectiveUntil !== null && (!Number.isFinite(effectiveUntil) || effectiveUntil <= nowSeconds)) return deniedDelivery();
       const entitlement: ContentReaderEntitlement = {
         revision: snapshot.revision,
+        generation: authority.generation,
         digest: snapshot.digest,
         resolverVersion: snapshot.resolverVersion,
-        effectiveUntilSeconds: snapshot.effectiveUntil === null ? null : Math.floor(Date.parse(snapshot.effectiveUntil) / 1000),
+        effectiveUntilSeconds: effectiveUntil,
         collections: snapshot.collections.map((collection) => collection.key),
         contentActions: snapshot.actions,
         aiActions: snapshot.aiActions,
@@ -118,6 +124,10 @@ export function createDeliveryVerifierFactory(deps: DeliveryVerifierDeps = {}) {
             || (item.cite && !gate.gateActions.includes("cite"))) return deniedDelivery();
         }
       }
+      // 逐证据读可能跨 RPC：其间如有授权切换，不以第一次读到的旧代际放行。
+      const checked = await fetchContentEntitlementAuthority(content, workspaceDb);
+      if (checked?.generation !== authority.generation
+        || checked.revision !== authority.revision || checked.digest !== authority.digest) return deniedDelivery();
     } catch (error) {
       if (error instanceof HttpError) throw error;
       throw new HttpError(503, "chat-delivery-verify-unavailable", "授权核验暂不可用，请稍后重试", {
