@@ -696,6 +696,11 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
           dropDatabase: removeRootWorkspaceDatabase,
           cancelIdpProvision: createIdpProvisionCancellation(idpAdminSource),
           disableIdpUser: createIdpDisableUser(idpAdminSource),
+          findIdpUserByEmail: async (email: string) => {
+            const idp = await idpAdminSource();
+            if (!idp) throw new Error("idp admin not configured");
+            return await idp.findUserByEmail(email);
+          },
           workspaceDb: async (dbName) => await getRootDatabaseSession(dbName),
           protectedEmails: env.TEST_KIT_PROTECTED_EMAILS,
           now: () => new Date(),
