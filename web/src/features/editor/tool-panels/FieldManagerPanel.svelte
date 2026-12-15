@@ -53,7 +53,7 @@
 
   function addField() {
     if (!canWriteSharedStructure) {
-      globalThis.alert(copy.onlyAdminCanAddFields);
+      editorStore.blockAddField();
       return;
     }
     editorUi.openNewFieldEditor();

@@ -16,11 +16,13 @@ import type {
 } from "@surreal-ck/shared/dto";
 import { toRecordId } from "./record-id";
 import type { SurrealConn } from "./surreal";
-import { describeWriteError } from "./workbook-data";
+import { currentLocale } from "./i18n/locale";
+import { issueFromRuntime, issueFromWriteCause, writeIssueText, type WriteIssue, type WriteSurface } from "./write-issue";
 import {
   openDataTableRuntime,
   type DataTableRuntime,
   type DataTableRuntimeSnapshot,
+  type DataTableRuntimeError,
   type FieldRemovalPlan,
   type ImportCsvRowsInput,
   type ImportCsvRowsResult,
@@ -98,6 +100,7 @@ export type EditorState = {
   saving: boolean;
   error: string | null;
   saveError: string | null;
+  saveIssue: WriteIssue | null;
   saveConflict: CellSaveConflict | null;
   workbookId: RecordIdString | null;
   workbook: WorkbookMeta | null;
@@ -116,6 +119,7 @@ export type EditorSnapshot = {
   saving: boolean;
   error: string | null;
   saveError: string | null;
+  saveIssue: WriteIssue | null;
   saveConflict: CellSaveConflict | null;
   workbook: WorkbookMeta | null;
   activeSheetId: RecordIdString | null;
@@ -150,6 +154,7 @@ export function createEditorStore(deps: EditorDeps) {
     saving: false,
     error: null,
     saveError: null,
+    saveIssue: null,
     saveConflict: null,
     workbookId: null,
     workbook: null,
@@ -171,6 +176,7 @@ export function createEditorStore(deps: EditorDeps) {
       saving: state.saving,
       error: state.error,
       saveError: state.saveError,
+      saveIssue: state.saveIssue,
       saveConflict: state.saveConflict,
       workbook: state.workbook,
       activeSheetId: state.activeSheetId,
@@ -180,6 +186,27 @@ export function createEditorStore(deps: EditorDeps) {
       viewParams: state.viewParams,
       draftsBySheet: state.draftsBySheet,
     });
+  }
+
+  function clearSaveFailure(): void {
+    state.saveError = null;
+    state.saveIssue = null;
+  }
+
+  function failSave(issue: WriteIssue, detail?: string): void {
+    state.saveIssue = issue;
+    state.saveError = detail ?? writeIssueText(issue, currentLocale.current);
+  }
+
+  function failRuntime(failure: DataTableRuntimeError, surface: WriteSurface = "data"): void {
+    // Preserve field/conflict detail in the dedicated editor; the topbar only uses the fixed issue.
+    const issue = issueFromRuntime(failure, surface);
+    failSave(issue, issue.code === "structure-denied" ? undefined : failure.message);
+  }
+
+  function blockAddField(): void {
+    failSave({ code: "add-field-denied" });
+    emit();
   }
 
   /** 把 state.rows 中持久化部分写回 bucket（不动 drafts），保持 rows 与 bucket 一致。 */
@@ -208,6 +235,7 @@ export function createEditorStore(deps: EditorDeps) {
     const generation = ++loadGeneration;
     const switchingWorkbook = state.workbookId !== workbookId;
     if (switchingWorkbook) state.draftsBySheet = {};
+    if (switchingWorkbook || (sheetId && sheetId !== state.activeSheetId)) clearSaveFailure();
     state.saveConflict = null;
     pendingConflictPatch = null;
     const previousRuntime = runtime;
@@ -282,7 +310,7 @@ export function createEditorStore(deps: EditorDeps) {
   async function renameWorkbook(name: string): Promise<boolean> {
     const nextName = name.trim();
     if (!nextName) {
-      state.saveError = editorRuntime().workbookRequired;
+      failSave({ code: "schema" }, editorRuntime().workbookRequired);
       emit();
       return false;
     }
@@ -290,14 +318,14 @@ export function createEditorStore(deps: EditorDeps) {
     if (state.workbook.name === nextName) return true;
 
     state.saving = true;
-    state.saveError = null;
+    clearSaveFailure();
     emit();
     try {
       await deps.getConn().updateRecord(state.workbook.id, { name: nextName });
       state.workbook = { ...state.workbook, name: nextName };
       return true;
     } catch (err) {
-      state.saveError = describeWriteError(err);
+      failSave(issueFromWriteCause(err, "structure", deps.getQuotaFailureViewer?.()));
       return false;
     } finally {
       state.saving = false;
@@ -308,7 +336,7 @@ export function createEditorStore(deps: EditorDeps) {
   async function renameSheet(sheetId: string, label: string): Promise<boolean> {
     const nextLabel = label.trim();
     if (!nextLabel) {
-      state.saveError = editorRuntime().tableRequired;
+      failSave({ code: "schema" }, editorRuntime().tableRequired);
       emit();
       return false;
     }
@@ -317,7 +345,7 @@ export function createEditorStore(deps: EditorDeps) {
     if (target.label === nextLabel) return true;
 
     state.saving = true;
-    state.saveError = null;
+    clearSaveFailure();
     emit();
     try {
       await deps.getConn().updateRecord(sheetId, { label: nextLabel });
@@ -326,7 +354,7 @@ export function createEditorStore(deps: EditorDeps) {
       );
       return true;
     } catch (err) {
-      state.saveError = describeWriteError(err);
+      failSave(issueFromWriteCause(err, "structure", deps.getQuotaFailureViewer?.()));
       return false;
     } finally {
       state.saving = false;
@@ -366,7 +394,7 @@ export function createEditorStore(deps: EditorDeps) {
     const persisted = rawPatches.filter((patch): patch is SaveRowPatch & { id: RecordIdString } => !!patch.id);
     const creates = rawPatches.filter((patch) => !patch.id);
     state.saving = true;
-    state.saveError = null;
+    clearSaveFailure();
     state.saveConflict = null;
     pendingConflictPatch = null;
     emit();
@@ -375,7 +403,7 @@ export function createEditorStore(deps: EditorDeps) {
         if (persisted.length) {
           const result = await current.updateRecords(persisted);
           if (!result.ok) {
-            state.saveError = result.error.message;
+            failRuntime(result.error);
             if (result.error.conflict) {
               const conflict = result.error.conflict;
               const sourcePatch = persisted.find((patch) => patch.id === conflict.recordId);
@@ -397,7 +425,8 @@ export function createEditorStore(deps: EditorDeps) {
         for (const create of creates) {
           const result = await current.promoteDraft(create.values);
           if (result.status !== "promoted") {
-            state.saveError = result.status === "failed" ? result.error.message : editorRuntime().invalidRecord;
+            if (result.status === "failed") failRuntime(result.error);
+            else failSave({ code: "schema" }, editorRuntime().invalidRecord);
             return false;
           }
         }
@@ -405,7 +434,7 @@ export function createEditorStore(deps: EditorDeps) {
         return true;
       });
     } catch (err) {
-      state.saveError = String(err);
+      failSave(issueFromWriteCause(err, "data", deps.getQuotaFailureViewer?.()));
       return false;
     } finally {
       state.saving = false;
@@ -431,6 +460,7 @@ export function createEditorStore(deps: EditorDeps) {
     state.saveConflict = null;
     state.saveError = null;
     pendingConflictPatch = null;
+    if (state.saveIssue?.code === "cell-conflict") clearSaveFailure();
     await reloadRows();
   }
 
@@ -447,12 +477,17 @@ export function createEditorStore(deps: EditorDeps) {
       };
     }
     state.saving = true;
-    state.saveError = null;
+    clearSaveFailure();
     emit();
     try {
       const result = await runtime.importCsvRows(input);
+      if (result.writeIssue) failSave(result.writeIssue);
+      else if (result.rejected.length) failSave({ code: "schema" });
       applyRuntimeSnapshot(runtime.snapshot);
       return result;
+    } catch (cause) {
+      failSave(issueFromWriteCause(cause, "data", deps.getQuotaFailureViewer?.()));
+      throw cause;
     } finally {
       state.saving = false;
       emit();
@@ -551,20 +586,20 @@ export function createEditorStore(deps: EditorDeps) {
     if (!persisted.length) return true;
 
     state.saving = true;
-    state.saveError = null;
+    clearSaveFailure();
     emit();
     try {
       if (!runtime) return false;
       const result = await runtime.deleteRecords(persisted);
       if (!result.ok) {
-        state.saveError = result.error.message;
+        failRuntime(result.error);
         return false;
       }
       const removed = new Set<string>(persisted);
       state.rows = state.rows.filter((row) => !removed.has(row.id));
       return true;
     } catch (err) {
-      state.saveError = String(err);
+      failSave(issueFromWriteCause(err, "data", deps.getQuotaFailureViewer?.()));
       return false;
     } finally {
       state.saving = false;
@@ -623,14 +658,14 @@ export function createEditorStore(deps: EditorDeps) {
     emit();
 
     state.saving = true;
-    state.saveError = null;
+    clearSaveFailure();
     emit();
     try {
       const result = await active.promoteDraft(values);
       if (runtime !== active || state.activeSheetId !== sheetId) return { promoted: false };
       if (result.status === "incomplete") return { promoted: false };
       if (result.status === "failed") {
-        state.saveError = result.error.message;
+        failRuntime(result.error);
         return { promoted: false };
       }
       const promotedRow = result.record;
@@ -639,7 +674,7 @@ export function createEditorStore(deps: EditorDeps) {
       state.draftsBySheet = next.draftsBySheet;
       return { promoted: true, newId: promotedRow.id };
     } catch (err) {
-      state.saveError = String(err);
+      failSave(issueFromWriteCause(err, "data", deps.getQuotaFailureViewer?.()));
       return { promoted: false };
     } finally {
       state.saving = false;
@@ -663,22 +698,25 @@ export function createEditorStore(deps: EditorDeps) {
         if (!sameSheet()) return false;
         const saved = !persistedPatches.length || await saveRows(persistedPatches);
         let failure = saved ? null : state.saveError;
+        let issue = saved ? null : state.saveIssue;
         for (const edit of draftEdits) {
           if (!sameSheet()) return false;
           await commitDraftEdit(edit.draftId, edit.values);
-          failure ??= state.saveError;
+          if (!failure && state.saveError) {
+            failure = state.saveError;
+            issue = state.saveIssue;
+          }
         }
         if (!sameSheet()) return false;
         if (failure) {
-          state.saveError = failure;
+          failSave(issue ?? { code: "unknown" }, failure);
           emit();
         }
         return saved && !failure;
       });
     } catch (cause) {
       if (sameSheet()) {
-        state.saveError = cause instanceof Error && cause.message === "bulk-live-not-quiet"
-          ? editorRuntime().bulkConnecting : String(cause);
+        failSave(issueFromWriteCause(cause, "data", deps.getQuotaFailureViewer?.()));
         emit();
       }
       return false;
@@ -693,12 +731,12 @@ export function createEditorStore(deps: EditorDeps) {
   async function updateFields(columns: GridColumnDef[]): Promise<boolean> {
     if (!runtime || !state.activeSheetId) return false;
     state.saving = true;
-    state.saveError = null;
+    clearSaveFailure();
     emit();
     try {
       const result = await runtime.updateFields(columns);
       if (!result.ok) {
-        state.saveError = result.error.message;
+        failRuntime(result.error, "structure");
         return false;
       }
       state.columns = result.value;
@@ -714,7 +752,7 @@ export function createEditorStore(deps: EditorDeps) {
       applyRuntimeSnapshot(runtime.snapshot);
       return true;
     } catch (err) {
-      state.saveError = String(err);
+      failSave(issueFromWriteCause(err, "structure", deps.getQuotaFailureViewer?.()));
       return false;
     } finally {
       state.saving = false;
@@ -748,12 +786,12 @@ export function createEditorStore(deps: EditorDeps) {
     const plan = await planFieldRemoval(key);
     if (!plan) return false;
     if (plan.blockers.length) {
-      state.saveError = editorRuntime().usedBy(plan.blockers.map((item) => item.label).join(editorRuntime().listSeparator));
+      failSave({ code: "field-in-use" }, editorRuntime().usedBy(plan.blockers.map((item) => item.label).join(editorRuntime().listSeparator)));
       emit();
       return false;
     }
     if (plan.affectedRecordCount > 0) {
-      state.saveError = editorRuntime().confirmDeletion(plan.affectedRecordCount);
+      failSave({ code: "confirm-removal" }, editorRuntime().confirmDeletion(plan.affectedRecordCount));
       emit();
       return false;
     }
@@ -764,7 +802,7 @@ export function createEditorStore(deps: EditorDeps) {
     if (!runtime) return null;
     const result = await runtime.planFieldRemoval(key);
     if (!result.ok) {
-      state.saveError = result.error.message;
+      failRuntime(result.error, "structure");
       emit();
       return null;
     }
@@ -774,12 +812,12 @@ export function createEditorStore(deps: EditorDeps) {
   async function confirmFieldRemoval(token: string): Promise<boolean> {
     if (!runtime || !state.activeSheetId) return false;
     state.saving = true;
-    state.saveError = null;
+    clearSaveFailure();
     emit();
     try {
       const result = await runtime.confirmFieldRemoval(token);
       if (!result.ok) {
-        state.saveError = result.error.message;
+        failRuntime(result.error, "structure");
         return false;
       }
       const kept = new Set(result.value.map((column) => column.key));
@@ -830,7 +868,7 @@ export function createEditorStore(deps: EditorDeps) {
     state.columns = [];
     state.rows = [];
     state.error = null;
-    state.saveError = null;
+    clearSaveFailure();
     state.saveConflict = null;
     pendingConflictPatch = null;
     state.viewParams = { ...EMPTY_VIEW_PARAMS };
@@ -883,6 +921,7 @@ export function createEditorStore(deps: EditorDeps) {
     get saving() { return state.saving; },
     get error() { return state.error; },
     get saveError() { return state.saveError; },
+    get saveIssue() { return state.saveIssue; },
     get saveConflict() { return state.saveConflict; },
     get workbook() { return state.workbook; },
     get activeSheetId() { return state.activeSheetId; },
@@ -893,6 +932,7 @@ export function createEditorStore(deps: EditorDeps) {
     get visibleColumns(): GridColumnDef[] { return getVisibleColumns(); },
     get tableViewAdapter(): TableViewAdapter { return tableViewAdapter(); },
     get pendingDraftCount(): number { return recordDrafts.count(state.draftsBySheet); },
+    blockAddField,
     loadWorkbook,
     reloadRows,
     switchSheet,

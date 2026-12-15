@@ -22,6 +22,7 @@ const reactive = $state<WorkbooksSnapshot>({
   loading: false,
   error: null,
   importError: null,
+  writeIssue: null,
   workbooks: [],
 });
 
@@ -44,6 +45,7 @@ const store = createWorkbooksStore({
     reactive.loading = snapshot.loading;
     reactive.error = snapshot.error;
     reactive.importError = snapshot.importError;
+    reactive.writeIssue = snapshot.writeIssue;
     reactive.workbooks = snapshot.workbooks;
   },
 });
@@ -52,6 +54,7 @@ export const workbooksStore = {
   get loading(): boolean { return reactive.loading; },
   get error(): string | null { return reactive.error; },
   get importError(): string | null { return reactive.importError; },
+  get writeIssue() { return reactive.writeIssue; },
   get workbooks(): WorkbookRow[] { return reactive.workbooks; },
 
   load: () => store.load(),

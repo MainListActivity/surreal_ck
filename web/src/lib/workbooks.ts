@@ -28,6 +28,7 @@ import type {
 } from "@surreal-ck/shared/dto";
 import { assertWorkspaceConnectionWritable, BULK_WRITE_MIN_ROWS, withBulkWrites, type SurrealConn } from "./surreal";
 import { describeLoadError, describeWriteError, isWritePermissionError } from "./workbook-data";
+import { issueFromCapacity, issueFromWriteCause, writeIssueText, type WriteIssue } from "./write-issue";
 import { quotaExceededMessage } from "./quota/presentation";
 import { retryConflictedTransaction } from "./quota/transaction-retry";
 import { toRecordId } from "./record-id";
@@ -69,6 +70,7 @@ export type WorkbooksState = {
    * 不触碰 `error`（列表读取、重命名等其他错误仍保留在页面）。
    */
   importError: string | null;
+  writeIssue: WriteIssue | null;
   workbooks: WorkbookRow[];
 };
 
@@ -643,12 +645,20 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
     loading: false,
     error: null,
     importError: null,
+    writeIssue: null,
     workbooks: [],
   };
 
   // Keep the same attempt across wizard reopen on this authenticated workspace connection.
   const csvPending = new WeakMap<SurrealConn, CsvImportCheck>();
   const csvRunning = new WeakSet<SurrealConn>();
+  let issueConn: SurrealConn | undefined;
+  function trackIssueScope(): void {
+    let connection: SurrealConn | undefined;
+    try { connection = deps.getConn(); } catch { /* workspace not ready */ }
+    if (connection !== issueConn) state.writeIssue = null;
+    issueConn = connection;
+  }
 
   function rememberWorkbook(workbook: WorkbookRow): WorkbookRow {
     state.workbooks = [workbook, ...state.workbooks.filter(({ id }) => id !== workbook.id)];
@@ -661,11 +671,13 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
       loading: state.loading,
       error: state.error,
       importError: state.importError,
+      writeIssue: state.writeIssue,
       workbooks: state.workbooks,
     });
   }
 
   async function load(): Promise<void> {
+    trackIssueScope();
     state.loading = true;
     state.error = null;
     emit();
@@ -726,6 +738,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
       // 原工作簿与所有导入记录同一事务提交；原 ID 存在即可证实这一轮提交。
       if (!row?.id || deps.getConn() !== original) return null;
       state.importError = null;
+      state.writeIssue = null;
       return rememberWorkbook(recordToWorkbook(row));
     }, deps.importReadbackDelays).finally(() => { pending = undefined; });
   }
@@ -737,7 +750,10 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
     onChecking?: (check: () => Promise<WorkbookRow | null>) => void,
     beforeWrite?: (id: RecordIdString) => void,
   ): Promise<WorkbookRow | null> {
+    trackIssueScope();
     state[errorScope] = null;
+    state.writeIssue = null;
+    emit();
     try {
       const attempt = deps.getConn();
       // 先探测配额模式，再一次性构造事务；本地校验失败不写库。
@@ -755,6 +771,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
             if (verdict.kind === "insufficient") {
               notifyCapacityGaps(verdict.gaps);
               state[errorScope] = describeCapacityGaps(verdict.gaps);
+              state.writeIssue = issueFromCapacity(verdict.gaps);
               emit();
               return null;
             }
@@ -775,10 +792,13 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
           // 回包丢失时保留 LIVE 暂停，直到原事务被核实或只读核对超时。
           // 否则重连先订阅，迟来的 COMMIT 仍可能把这个标签页冲掉。
           const check = importCheck(attempt, workbookId);
+          state.writeIssue = { code: "checking" };
+          emit();
           onChecking?.(check);
           const confirmed = await check();
           if (confirmed) return confirmed;
           state.importError = workbookCopy().importUnconfirmed;
+          state.writeIssue = { code: "unconfirmed" };
           emit();
           if (!onChecking) throw new ImportWriteUnconfirmed(state.importError);
           return null;
@@ -790,16 +810,18 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
         ? withBulkWrites(attempt, write) : write());
     } catch (err) {
       if (err instanceof ImportWriteUnconfirmed) throw err;
+      state.writeIssue = issueFromWriteCause(err, "structure", { kind: "workspace_admin" });
       if (extractNativeQuotaError(err)) {
         const failure = mapQuotaFailure(err, { kind: "workspace_admin" });
         state[errorScope] = failure.kind === "exceeded"
           ? quotaExceededMessage(failure.violations)
-          : describeWriteError(err);
+          : writeIssueText(state.writeIssue, currentLocale.current);
         emit();
         return null;
       }
-      const message = err instanceof Error && err.message === "bulk-live-not-quiet"
-        ? workbookCopy().bulkConnectionBusy : describeWriteError(err);
+      const message = isWritePermissionError(err) ? describeWriteError(err)
+        : errorScope === "importError" ? writeIssueText(state.writeIssue, currentLocale.current)
+        : err instanceof Error && err.message === "bulk-live-not-quiet" ? workbookCopy().bulkConnectionBusy : describeWriteError(err);
       const isInfraFailure = /processing event|does not exist|quota/i.test(err instanceof Error ? err.message : String(err));
       state[errorScope] = options.includesTemplateDashboard && !isWritePermissionError(err) && !isInfraFailure
         ? `${workbookCopy().dashboardCreateFailed}${message}`
@@ -819,10 +841,13 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
   async function importCsvWorkbook(
     input: CsvWorkbookImportInput,
   ): Promise<CsvWorkbookImportResult | null> {
+    trackIssueScope();
     state.importError = null;
+    state.writeIssue = null;
     const workbookName = input.workbookName.trim();
     if (!workbookName) {
       state.importError = workbookCopy().workbookNameRequired;
+      state.writeIssue = { code: "schema" };
       emit();
       return null;
     }
@@ -832,6 +857,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
     }));
     if (fields.some((field) => !field.label)) {
       state.importError = workbookCopy().fieldLabelRequired;
+      state.writeIssue = { code: "schema" };
       emit();
       return null;
     }
@@ -840,6 +866,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
     try { conn = deps.getConn(); }
     catch {
       state.importError = workbookCopy().bulkConnectionBusy;
+      state.writeIssue = { code: "preflight-connection" };
       emit();
       return null;
     }
@@ -860,8 +887,12 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
       csvPending.set(conn, outstanding);
     }
     if (outstanding) {
+      state.writeIssue = { code: "checking" };
+      emit();
       input.onChecking?.(outstanding);
-      return outstanding();
+      const recovered = await outstanding();
+      if (!recovered) { state.writeIssue = { code: "unconfirmed" }; emit(); }
+      return recovered;
     }
     csvRunning.add(conn);
     let marker: CsvCommitMarker | undefined;
@@ -906,16 +937,20 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
   async function importXlsxWorkbook(
     input: XlsxWorkbookImportInput,
   ): Promise<XlsxWorkbookImportResult | null> {
+    trackIssueScope();
     state.importError = null;
+    state.writeIssue = null;
     const workbookName = input.workbookName.trim();
     if (!workbookName) {
       state.importError = workbookCopy().workbookNameRequired;
+      state.writeIssue = { code: "schema" };
       emit();
       return null;
     }
     const sheets = input.sheets.filter((sheet) => sheet.status === "ready");
     if (!sheets.length) {
       state.importError = workbookCopy().importSheetRequired;
+      state.writeIssue = { code: "schema" };
       emit();
       return null;
     }
@@ -975,6 +1010,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
     });
     if (convertedSheets.some(({ fields }) => fields.some((field) => !field.label))) {
       state.importError = workbookCopy().fieldLabelRequired;
+      state.writeIssue = { code: "schema" };
       emit();
       return null;
     }
@@ -1034,14 +1070,17 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
   }
 
   async function rename(id: RecordIdString | string, name: string): Promise<boolean> {
+    trackIssueScope();
     state.error = null;
+    state.writeIssue = null;
     try {
       await deps.getConn().updateRecord(String(id), { name });
       state.workbooks = state.workbooks.map((wb) => (wb.id === id ? { ...wb, name } : wb));
       emit();
       return true;
     } catch (err) {
-      state.error = describeWriteError(err);
+      state.writeIssue = issueFromWriteCause(err, "structure");
+      state.error = writeIssueText(state.writeIssue, currentLocale.current);
       emit();
       return false;
     }
@@ -1058,6 +1097,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
     get loading(): boolean { return state.loading; },
     get error(): string | null { return state.error; },
     get importError(): string | null { return state.importError; },
+    get writeIssue() { return state.writeIssue; },
     get workbooks(): WorkbookRow[] { return state.workbooks; },
     load,
     clearImportError,

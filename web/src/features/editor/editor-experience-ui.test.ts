@@ -165,13 +165,16 @@ describe("JJI-019 / JJI-020 公式与导出格式提示", () => {
   });
 
   test("两处添加字段入口在打开配置之前提示权限要求", async () => {
-    const [grid, manager] = await Promise.all([
+    const [grid, manager, topbar] = await Promise.all([
       read("views/GridView.svelte"),
       read("tool-panels/FieldManagerPanel.svelte"),
+      read("EditorTopbar.svelte"),
     ]);
     for (const source of [grid, manager]) {
-      expect(source).toMatch(/if \(!canWriteSharedStructure\)\s*\{\s*globalThis.alert\(copy.onlyAdminCanAddFields\);\s*return;\s*\}\s*editorUi.openNewFieldEditor\(\)/);
+      expect(source).toMatch(/if \(!canWriteSharedStructure\)\s*\{\s*editorStore\.blockAddField\(\);\s*return;\s*\}\s*editorUi.openNewFieldEditor\(\)/);
     }
+    expect(topbar).toContain("<WriteIssueNotice issue={editorStore.saveIssue}");
+    expect(topbar).not.toContain("writeIssueText(editorStore.saveError");
     expect(editorZh.onlyAdminCanAddFields).toContain("只有管理员能加公式列");
     expect(editorZh.formulaFieldNote).toContain("结果为 NONE（空值，不是 0），表格显示「—」");
   });

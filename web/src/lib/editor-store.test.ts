@@ -277,7 +277,20 @@ describe("renameWorkbook / renameSheet — 结构名称直连更新", () => {
     expect(rec.updates).toHaveLength(0);
     expect(store.workbook?.name).toBe("项目台账");
     expect(store.sheets[0].label).toBe("工作表 1");
-    expect(store.saveError).toContain("没有权限");
+    expect(store.saveError).toContain("只有管理员能改表结构");
+    expect(store.saveIssue).toEqual({ code: "structure-denied" });
+  });
+
+  test("参与者从添加字段入口获得顶栏说明，不调用 DDL", async () => {
+    const { store, rec, snapshots } = setup();
+    await store.loadWorkbook("workbook:wb1");
+    const before = rec.queries.length;
+    store.blockAddField();
+    expect(rec.queries).toHaveLength(before);
+    expect(rec.transactions).toBe(0);
+    expect(snapshots.at(-1)?.saveIssue).toEqual({ code: "add-field-denied" });
+    store.reset();
+    expect(store.saveIssue).toBeNull();
   });
 });
 
@@ -341,6 +354,7 @@ describe("saveRows — 同格并发冲突用户选择", () => {
 
     expect(ok).toBe(false);
     expect(store.saveConflict).toMatchObject({ currentValue: "别人先写", attemptedValue: "我的值" });
+    expect(store.saveIssue).toEqual({ code: "cell-conflict" });
     const update = rec.queries.find(({ sql }) => /^UPDATE ONLY \$record SET/i.test(sql));
     expect(update?.bindings).toMatchObject({ v0: "我的值", e0: "甲" });
     expect(update?.sql).not.toContain("__baseValues");
@@ -482,7 +496,9 @@ describe("粘贴溢出补行 — insertBlankRows 返回 id + 回填后 diff 认�
     expect(pauses).toBe(1);
     expect(rec.creates).toHaveLength(19);
     expect(store.pendingDraftCount).toBe(1);
-    expect(store.saveError).toContain("synthetic write refused");
+    expect(store.saveError).toContain("先刷新核对结果");
+    expect(store.saveError).not.toContain("synthetic write refused");
+    expect(store.saveIssue).toEqual({ code: "unknown" });
     expect(paused).toBe(false);
   });
 
@@ -642,7 +658,8 @@ describe("updateFields — 引擎拒绝（普通成员无 DDL 权限）", () => 
     ]);
 
     expect(ok).toBe(false);
-    expect(store.saveError).toContain("仅工作区管理员");
+    expect(store.saveError).toContain("只有管理员能改表结构");
+    expect(store.saveIssue).toEqual({ code: "structure-denied" });
     expect(store.columns.map((c) => c.key)).toEqual(["name", "amount"]);
     expect(store.rows[0].values).toEqual({ name: "张三", amount: 100 });
     expect(rec.updates).toHaveLength(0);
