@@ -2,17 +2,34 @@ import { setWorkspaceWriteLocked, type SurrealConn } from "./surreal";
 
 export type WorkspaceWriteStatus = "checking" | "writable" | "lapsed" | "unverified";
 
-export function monitorWorkspaceWriteState(connection: SurrealConn, publish: (status: WorkspaceWriteStatus) => void) {
+const CONFIRMATION_TIMEOUT_MS = 5_000;
+
+export function monitorWorkspaceWriteState(
+  connection: SurrealConn,
+  publish: (status: WorkspaceWriteStatus) => void,
+  { confirmationTimeoutMs = CONFIRMATION_TIMEOUT_MS } = {},
+) {
   let stopped = false;
   let subscribed = false;
   let revision = 0;
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+  let confirmationTimer: ReturnType<typeof setTimeout> | undefined;
   let subscription: AbortController | undefined;
+  let resolveReady!: () => void;
+  const ready = new Promise<void>((resolve) => { resolveReady = resolve; });
 
   function update(status: WorkspaceWriteStatus, until?: number) {
     if (stopped) return;
+    if (status !== "checking") clearTimeout(confirmationTimer);
     setWorkspaceWriteLocked(connection, status !== "writable", until);
     publish(status);
+    if (status !== "checking") resolveReady();
+  }
+
+  function startConfirmation() {
+    clearTimeout(confirmationTimer);
+    confirmationTimer = setTimeout(() => update("unverified"), confirmationTimeoutMs);
+    update("checking");
   }
 
   async function refresh() {
@@ -27,7 +44,7 @@ export function monitorWorkspaceWriteState(connection: SurrealConn, publish: (st
         ? undefined : Date.parse(String(entitlement.writable_until));
       if (until !== undefined && !Number.isFinite(until)) throw new Error("workspace-write-state-invalid");
       clearTimeout(expiryTimer);
-      if (!subscribed) return update("unverified");
+      if (!subscribed) return;
       if (!entitlement.hosted) return update("writable");
       if (until === undefined || until <= Date.now()) return update("lapsed");
       update("writable", until);
@@ -62,13 +79,15 @@ export function monitorWorkspaceWriteState(connection: SurrealConn, publish: (st
     }).catch(() => { if (!attempt.signal.aborted) pause(); });
   }
 
-  update("checking");
+  startConfirmation();
   const off = [connection.subscribe("reconnecting", pause), connection.subscribe("disconnected", pause)];
   subscribe();
+  void refresh().then(resolveReady);
   return {
-    ready: refresh(),
+    ready,
     retry() {
       if (stopped) return;
+      startConfirmation();
       if (!subscribed) subscribe();
       void refresh();
     },
