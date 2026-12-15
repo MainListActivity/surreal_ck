@@ -32,6 +32,12 @@ class DeployGapWorkflowTest(unittest.TestCase):
         self.assertIn("github.event_name == 'workflow_dispatch' || github.event_name == 'push'", WORKFLOW)
         self.assertNotIn("github.event.workflow_run.path == '.github/workflows/quality-gate.yml'", WORKFLOW)
 
+    def test_gap_watcher_can_clear_early_but_must_wait_for_alert_window(self):
+        self.assertIn("while true; do", WORKFLOW)
+        self.assertIn('if [[ "$decision" == "clear" || "$decision" == "deploy-failure" ]]; then', WORKFLOW)
+        self.assertIn("deadline=$(( $(date +%s) + WAIT_MINUTES * 60 ))", WORKFLOW)
+        self.assertNotIn('sleep "$(( WAIT_MINUTES * 60 ))"', WORKFLOW)
+
     def test_gap_watcher_uses_full_checkout_so_tests_do_not_depend_on_sparse_paths(self):
         self.assertNotIn("sparse-checkout:", WORKFLOW)
 
