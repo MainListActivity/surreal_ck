@@ -6,6 +6,7 @@ import type { AppBindings } from "../hono-types";
 import { env } from "../env";
 import { auditFeatureConfig, type FeatureConfigAudit } from "../config/feature-config";
 import { startupPhase, startupPhaseReason } from "../startup-state";
+import { originRelease } from "../ops/runtime-version";
 
 const startedAt = Date.now();
 
@@ -50,6 +51,11 @@ export function createHealthRoutes(deps: HealthRoutesDeps = {}) {
     // worker 存活性与 DB 可达性分开报告：控制面环路挂起/连续报错时
     // quotaWorker.ok=false 让部署验收与 QA 不再把「/health 正常」误读为
     // 「worker 正常」。配置缺陷/关闭项只按功能标识汇总，绝不输出配置值。
+    // 响应头携带构建 sha 与 pid：同端口交接（SO_REUSEPORT）期间发布脚本据此
+    // 区分新旧进程——健康探针命中分发组内任一 socket 都返回 200，只有 sha+pid
+    // 能证实目标进程已进入内核分发组且单独健康。两者均为非敏感标识。
+    if (originRelease.sha) c.header("x-origin-release", originRelease.sha);
+    c.header("x-origin-pid", String(process.pid));
     const worker = getWorkerLivenessSnapshot();
     const configAudit = auditConfig();
     const configOk = configAudit.misconfigured.length === 0;
