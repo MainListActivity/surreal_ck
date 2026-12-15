@@ -349,6 +349,38 @@ class OpsAlertTests(unittest.TestCase):
                 "target_sha": sha, "state": "failed", "note": "bridge_health_failed",
             })
 
+    def test_main_gap_alert_has_accurate_key_title_and_deduplicates_by_sha(self):
+        sha = "abcdef0123456789abcdef0123456789abcdef01"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            env_file = path / "server.env"
+            env_file.write_text(COMPANY_ENV)
+            argv = ["--env-file", str(env_file), "--deploy-state-dir", directory, "--company-only",
+                    "--main-gap", "995", sha, "90"]
+            opener = RpcOpener({"result": "fixture-token"}, {"result": [{"status": "OK"}]})
+            duplicate = RpcOpener()
+            with patch("sys.stderr", new_callable=io.StringIO):
+                self.assertEqual(alert.main(argv, now=NOW, opener=opener), 0)
+                self.assertEqual(alert.main(argv, now=NOW, opener=duplicate), 0)
+            self.assertEqual(len(opener.requests), 2)
+            self.assertEqual(duplicate.requests, [])
+            variables = json.loads(opener.requests[1][0].data)["params"][1]
+            self.assertEqual(variables["key"], f"production-main-head-gap:{sha}")
+            self.assertEqual(variables["title"], "main 新提交 90 分钟未上线")
+            self.assertEqual(variables["detail"]["state"], "main_head_not_live")
+            self.assertEqual(variables["detail"]["note"], "main_head_not_same_or_ancestor_of_origin_release")
+
+    def test_main_gap_rejects_invalid_parameters(self):
+        sha = "abcdef0123456789abcdef0123456789abcdef01"
+        for run_id, minutes in (("not-a-run", "90"), ("995", "0"), ("995", "1441")):
+            with tempfile.TemporaryDirectory() as directory:
+                env_file = Path(directory) / "server.env"
+                env_file.write_text(COMPANY_ENV)
+                with patch("sys.stderr", new_callable=io.StringIO):
+                    code = alert.main(["--env-file", str(env_file), "--company-only", "--main-gap", run_id, sha, minutes],
+                                      now=NOW, opener=RpcOpener())
+                self.assertEqual(code, 2)
+
     def test_release_uses_job_failure_when_no_matching_terminal_state_exists(self):
         sha = "0123456789abcdef0123456789abcdef01234567"
         with tempfile.TemporaryDirectory() as directory:

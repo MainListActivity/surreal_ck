@@ -464,7 +464,7 @@ jobs:
         run: |
           set -euo pipefail
           # 发布回执：与本 run 绑定的实际发布版本凭据。catch-up 下外层 sha ≠
-          # 实际发布 sha——覆盖判定（deploy-gap-alert）以此为准，不用外层 head_sha。
+          # 实际发布 sha；线上缺口判定以 /health x-origin-release 为准，回执留作审计证据。
           jq -n \
             --arg sha "$RELEASE_SHA" \
             --arg run "$GITHUB_RUN_ID" \

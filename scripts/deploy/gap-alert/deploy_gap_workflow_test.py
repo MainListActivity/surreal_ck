@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+import unittest
+from pathlib import Path
+
+WORKFLOW = (Path(__file__).parents[3] / ".github/workflows/deploy-gap-alert.yml").read_text(encoding="utf-8")
+
+
+class DeployGapWorkflowTest(unittest.TestCase):
+    def test_gap_truth_comes_from_current_main_and_live_origin_release(self):
+        self.assertIn("https://l.maplayer.top/health", WORKFLOW)
+        self.assertIn("x-origin-release:", WORKFLOW)
+        self.assertIn("branches/main", WORKFLOW)
+        self.assertIn("compare/$main_head...$release_sha", WORKFLOW)
+        self.assertIn("main 新提交 ${WAIT_MINUTES} 分钟未上线", WORKFLOW)
+
+    def test_cancelled_or_skipped_is_not_treated_as_deploy_failure(self):
+        evaluator = (Path(__file__).parent / "evaluate-main-gap.py").read_text(encoding="utf-8")
+        self.assertIn('run.get("conclusion") != "failure"', evaluator)
+        self.assertIn('CLEAR_COMPARE_STATUSES = {"identical", "ahead"}', evaluator)
+
+    def test_real_deploy_failure_has_separate_immediate_job_and_release_key_path(self):
+        self.assertIn("workflows: [Quality gate, Deploy production]", WORKFLOW)
+        self.assertIn("github.event.workflow_run.path == '.github/workflows/deploy-production.yml'", WORKFLOW)
+        self.assertIn("github.event.workflow_run.conclusion == 'failure'", WORKFLOW)
+        self.assertIn("--release '$FAILED_RUN' '$FAILED_SHA'", WORKFLOW)
+        self.assertNotIn("--release '$GITHUB_RUN_ID' '$GATE_SHA'", WORKFLOW)
+
+
+if __name__ == "__main__":
+    unittest.main()
