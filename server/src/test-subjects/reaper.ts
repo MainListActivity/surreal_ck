@@ -56,6 +56,32 @@ const WORKSPACE_REFERENCES: ReadonlyArray<readonly [table: string, field: string
  */
 const DB_NAME_REFERENCES: ReadonlyArray<readonly [table: string, field: string]> = [];
 
+export type TestSubjectPurgeStep = "mark" | "invitation" | "workspace_purge" | "subject_purge";
+
+/** purge 失败只落稳定错误码/类型，不落错误正文（错误正文可能带邮箱、路径或上游细节）。 */
+export function purgeFailureReason(error: unknown): string {
+  const code = error && typeof error === "object" && "code" in error && typeof error.code === "string"
+    ? error.code
+    : error instanceof Error ? error.name : "NonError";
+  return code.replace(/[^A-Za-z0-9_.:-]/g, "").slice(0, 120) || "unknown";
+}
+
+export async function markTestSubjectPurgeStep(systemDb: Queryable, subject: string, step: TestSubjectPurgeStep): Promise<void> {
+  await systemDb.query(
+    `UPDATE test_subject SET purge_in_progress = true, purge_step = $step, purge_error = NONE, purge_updated_at = time::now()
+     WHERE subject = $subject;`,
+    { subject, step },
+  );
+}
+
+export async function markTestSubjectPurgeFailure(systemDb: Queryable, subject: string, step: TestSubjectPurgeStep, error: unknown): Promise<void> {
+  await systemDb.query(
+    `UPDATE test_subject SET purge_in_progress = true, purge_step = $step, purge_error = $reason, purge_updated_at = time::now()
+     WHERE subject = $subject;`,
+    { subject, step, reason: purgeFailureReason(error) },
+  );
+}
+
 export interface TestSubjectReaperDeps {
   /** _system 库会话（root）。 */
   systemDb: Queryable;
@@ -691,27 +717,44 @@ export async function runTestSubjectReaper(
     { now: nowParam, protectedEmails },
   ));
   const expiredSubjects = firstArray(await deps.systemDb.query(
-    `SELECT subject FROM test_subject WHERE expires_at <= $now
+    `SELECT subject, purge_in_progress, purge_step, purge_error FROM test_subject WHERE expires_at <= $now
      AND (email = NONE OR string::lowercase(email) NOT IN $protectedEmails)
      AND subject NOT IN (SELECT VALUE idp_user_id FROM ops_invitation
        WHERE test_kit_managed = true AND status != "completed" AND test_kit_purged_at = NONE AND idp_user_id != NONE)
      LIMIT 200;`,
     { now: nowParam, protectedEmails },
   ));
-  if (expiredSubjects.length === 0 && expiredWorkspaces.length === 0) {
+  const stuckSubjects = firstArray(await deps.systemDb.query(
+    `SELECT subject, purge_step, purge_error FROM test_subject WHERE purge_in_progress = true LIMIT 200;`,
+  ));
+  if (expiredSubjects.length === 0 && expiredWorkspaces.length === 0 && stuckSubjects.length === 0) {
     return { expiredWorkspaces: 0, expiredSubjects: 0 };
   }
-  log("ttl.expired_listing", { subjects: expiredSubjects.length, workspaces: expiredWorkspaces.length });
   const alert = deps.alert ?? sendCompanyOpsAlert;
+  const shortSubject = (value: unknown) => String(value).slice(0, 8);
+  const purgeState = (row: Record<string, unknown>) => `purge卡于${String(row.purge_step ?? "unknown")}${typeof row.purge_error === "string" ? `:${row.purge_error}` : ""}`;
+  const expiredSubjectIds = new Set(expiredSubjects.map((row) => String(row.subject)));
+  const stuckOnly = stuckSubjects.filter((row) => !expiredSubjectIds.has(String(row.subject)));
+  log("ttl.expired_listing", { subjects: expiredSubjects.length, workspaces: expiredWorkspaces.length, stuckPurges: stuckOnly.length });
   const subjectList = expiredSubjects.map((row) => String(row.subject)).slice(0, 40).join(", ");
+  const stuckList = stuckOnly.map((row) => String(row.subject)).slice(0, 40).join(", ");
   const workspaceList = expiredWorkspaces.map((row) => `${String(row.slug)}(${String(row.owner_subject)})`).slice(0, 40).join(", ");
+  const subjectItems = expiredSubjects.map((row) => {
+    const state = row.purge_in_progress === true ? purgeState(row) : "待人工purge";
+    return `${shortSubject(row.subject)} ${state}`;
+  });
+  const stuckItems = stuckOnly.map((row) => `${shortSubject(row.subject)} ${purgeState(row)}`);
+  const workspaceItems = expiredWorkspaces.map((row) => `${String(row.slug)} owner:${shortSubject(row.owner_subject)}`);
+  const items = [...stuckItems, ...subjectItems, ...workspaceItems];
+  const shown = items.slice(0, 3).join("；");
+  const remainder = items.length > 3 ? `；另 ${items.length - 3} 项见运营台` : "";
   await alert({
     key: "test-subject-ttl-expired",
     severity: "warning",
-    title: `测试物料到期待人工 purge：主体 ${expiredSubjects.length}、库 ${expiredWorkspaces.length}`,
-    detail: { count: expiredSubjects.length + expiredWorkspaces.length, kind: "processing" },
+    title: `测试物料到期待人工 purge：主体 ${expiredSubjects.length}、库 ${expiredWorkspaces.length}${stuckOnly.length > 0 ? `、卡 purge ${stuckOnly.length}` : ""}；${shown}${remainder}`,
+    detail: { count: expiredSubjects.length + expiredWorkspaces.length + stuckOnly.length, kind: "processing" },
   }).catch(() => {});
   // 明细写日志——detail 受 ops_alert_safe_detail 白名单限制只透数值，清单靠主机日志与 journal。
-  log("ttl.expired_detail", { subjects: subjectList, workspaces: workspaceList });
+  log("ttl.expired_detail", { subjects: subjectList, stuckPurges: stuckList, workspaces: workspaceList });
   return { expiredWorkspaces: expiredWorkspaces.length, expiredSubjects: expiredSubjects.length };
 }

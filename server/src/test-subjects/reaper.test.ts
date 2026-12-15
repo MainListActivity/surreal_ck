@@ -4,7 +4,7 @@
 
 import { describe, expect, test } from "bun:test";
 import type { Queryable } from "./store";
-import { purgeTestSubject, runFailedTestKitInvitationReaper, runTestSubjectReaper, type TestSubjectReaperDeps } from "./reaper";
+import { markTestSubjectPurgeFailure, markTestSubjectPurgeStep, purgeFailureReason, purgeTestSubject, runFailedTestKitInvitationReaper, runTestSubjectReaper, type TestSubjectReaperDeps } from "./reaper";
 
 const CATALOG_TABLES = [{ name: "workspace" }];
 
@@ -53,7 +53,8 @@ describe("runTestSubjectReaper（纯告警扫描）", () => {
       { sql: "FROM workspace", rows: [
         { id: "workspace:w1", slug: "expired-ws", owner_subject: "s1" },
       ] },
-      { sql: "FROM test_subject WHERE expires_at", rows: [{ subject: "s1" }] },
+      { sql: "FROM test_subject WHERE expires_at", rows: [{ subject: "12345678-rest", purge_in_progress: true, purge_step: "workspace_purge", purge_error: "db_error" }] },
+      { sql: "FROM test_subject WHERE purge_in_progress = true", rows: [{ subject: "abcdefgh-stuck", purge_step: "subject_purge", purge_error: "Error" }] },
     ]);
     const d = deps(db, dropped);
     d.alert = async (a) => { alerts.push({ key: a.key, title: a.title }); };
@@ -62,6 +63,11 @@ describe("runTestSubjectReaper（纯告警扫描）", () => {
     expect(result).toEqual({ expiredWorkspaces: 1, expiredSubjects: 1 });
     expect(alerts.length).toBe(1);
     expect(alerts[0].key).toBe("test-subject-ttl-expired");
+    expect(alerts[0].title).toContain("卡 purge 1");
+    expect(alerts[0].title).toContain("12345678 purge卡于workspace_purge:db_error");
+    expect(alerts[0].title).toContain("abcdefgh purge卡于subject_purge:Error");
+    expect(alerts[0].title).toContain("expired-ws owner:s1");
+    expect(alerts[0].title).not.toContain("@");
     // 零破坏断言：没有任何 DELETE、没有删库、没有禁用、没有认领写
     expect(deletes).toEqual([]);
     expect(dropped).toEqual([]);
@@ -97,6 +103,27 @@ describe("runTestSubjectReaper（纯告警扫描）", () => {
     const scans = queries.filter((q) => q.includes("ops_invitation"));
     expect(scans.length).toBeGreaterThanOrEqual(2);
     expect(scans.every((q) => q.includes("test_kit_purged_at = NONE"))).toBe(true);
+  });
+});
+
+describe("purge 进度定位", () => {
+  test("步骤推进清空错误，失败只落稳定错误码且不落错误正文/邮箱", async () => {
+    const writes: Array<{ sql: string; params: Record<string, unknown> }> = [];
+    const db: Queryable = {
+      async query(sql: string, params: Record<string, unknown> = {}) {
+        writes.push({ sql, params });
+        return [[]];
+      },
+    };
+    await markTestSubjectPurgeStep(db, "s1", "workspace_purge");
+    const failure = new Error("secret user someone@example.com failed");
+    (failure as Error & { code?: string }).code = "db_error";
+    await markTestSubjectPurgeFailure(db, "s1", "workspace_purge", failure);
+    expect(writes[0]!.params).toMatchObject({ subject: "s1", step: "workspace_purge" });
+    expect(writes[0]!.sql).toContain("purge_error = NONE");
+    expect(writes[1]!.params).toMatchObject({ subject: "s1", step: "workspace_purge", reason: "db_error" });
+    expect(JSON.stringify(writes)).not.toContain("someone@example.com");
+    expect(purgeFailureReason(new Error("x@example.com"))).toBe("Error");
   });
 });
 

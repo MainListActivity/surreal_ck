@@ -35,6 +35,7 @@ describe("test kit gates", () => {
     expect(await code(kit.provision(none, args()))).toBe("forbidden");
     expect(await code(kit.status(none, { email: "x" }))).toBe("forbidden");
     expect(await code(kit.list(none))).toBe("forbidden");
+    expect(await code(kit.inspect(none, { subject: "s" }))).toBe("forbidden");
     expect(await code(kit.addMember(none, { workspaceSlug: "a", email: "x" }))).toBe("forbidden");
     expect(await code(kit.purge(none, { subject: "s", confirm: "purge s" }))).toBe("forbidden");
     expect(touched).toEqual([]);
@@ -147,6 +148,70 @@ describe("test kit gates", () => {
 
     expect(await code(kit.addMember(AGENT, { workspaceSlug: "kit-a", email: "kit+existing@example.com" }))).toBe("email_in_use");
     expect(writes).toBe(0);
+  });
+
+  test("inspect returns masked metadata and table counts without business rows", async () => {
+    const future = new Date(Date.now() + 86400000).toISOString();
+    const systemDb = {
+      async query(sql: string) {
+        if (sql.includes("FROM test_subject WHERE subject")) {
+          return [[{ id: "test_subject:sub", subject: "sub", email: "kit+secret@example.com", expires_at: future, origin: "test-kit:agent-arch", purge_in_progress: true, purge_step: "workspace_purge", purge_error: "db_error" }]];
+        }
+        if (sql.includes("FROM workspace WHERE owner_subject")) {
+          return [[{ id: "workspace:w1", slug: "kit-ws", name: "Kit WS", db_name: "ws_kit", status: "active", test_expires_at: future }]];
+        }
+        if (sql.includes("count() AS n FROM user_workspace_index")) return [[{ n: 1 }]];
+        if (sql.includes("FROM user_workspace_index WHERE subject")) return [[{ slug: "kit-ws", role: "admin" }]];
+        return [[]];
+      },
+    };
+    const workspaceDb = {
+      async query(sql: string) {
+        if (sql.includes("INFO FOR DB")) return [{ user: {}, item: {}, empty_table: {} }];
+        if (sql.includes("FROM `user` GROUP ALL")) return [[{ n: 2 }]];
+        if (sql.includes("FROM `item` GROUP ALL")) return [[{ n: 3 }]];
+        return [[{ n: 0 }]];
+      },
+    };
+    const kit = service({
+      getSystemDb: async () => systemDb,
+      reaperDeps: async () => ({ systemDb, dropDatabase: async () => {}, workspaceDb: async () => workspaceDb }),
+    });
+    const result = await kit.inspect(AGENT, { subject: "sub" }) as Record<string, unknown>;
+    expect(result).toMatchObject({
+      subject: "sub",
+      emailMasked: "ki…@example.com",
+      purgeInProgress: true,
+      purgeStep: "workspace_purge",
+      purgeError: "db_error",
+      memberships: [{ slug: "kit-ws", role: "admin" }],
+    });
+    expect(result.workspaces).toMatchObject([{ slug: "kit-ws", memberCount: 1, totalRows: 5, nonemptyTables: [{ table: "item", rows: 3 }, { table: "user", rows: 2 }] }]);
+    expect(JSON.stringify(result)).not.toContain("kit+secret@example.com");
+    expect(JSON.stringify(result)).not.toContain("body");
+  });
+
+  test("inspect refuses a subject owned by another agent before workspace access", async () => {
+    const future = new Date(Date.now() + 86400000).toISOString();
+    const systemDb = {
+      async query(sql: string) {
+        if (sql.includes("FROM test_subject WHERE subject")) {
+          return [[{ subject: "foreign", email: "kit+foreign@example.com", expires_at: future, origin: "test-kit:other-agent" }]];
+        }
+        throw new Error(`unexpected query: ${sql}`);
+      },
+    };
+    let workspaceAccess = 0;
+    const kit = service({
+      getSystemDb: async () => systemDb,
+      reaperDeps: async () => ({
+        systemDb,
+        dropDatabase: async () => {},
+        workspaceDb: async () => { workspaceAccess += 1; throw new Error("must not open workspace"); },
+      }),
+    });
+    expect(await code(kit.inspect(AGENT, { subject: "foreign" }))).toBe("not_owned");
+    expect(workspaceAccess).toBe(0);
   });
 
   test("rules report the enforced limits", () => {

@@ -551,6 +551,9 @@ function buildServer(
     testKitTool("test_kit_list", "列出我开的测试账号",
       "只列本 agent 经 test_kit_provision 开通的测试账号：subject、email、到期时间、所在 workspace。已清理的账号不再出现在列表里；要确认某个邮箱是否已清理，用 test_kit_status，返回 code=purged 表示已清理且该邮箱作废不可复用。",
       async () => testKitService.list(operator));
+    testKitTool("test_kit_inspect", "盘点测试账号工作区",
+      "只读。入参 subject。盘点本 agent 开的测试主体：脱敏邮箱、purge 步骤/错误、名下 workspace 元数据、成员索引计数和业务库各表行数；不返回业务行内容、附件字节、链接 token 或完整邮箱。用于 purge 前确认不是真实客户数据。",
+      (args) => testKitService.inspect(operator, args));
     testKitTool("test_kit_add_member", "把测试账号加入测试 workspace",
       "入参 workspaceSlug、email、可选 isAdmin（默认 false）、displayName。被加入的 email 通常是本 agent 开的未到期测试账号；在本 agent 自己拥有的测试 workspace 中，也可是符合邮箱规则的全新别名——复制邀请新建的 IdP 用户会登记为本 agent 的测试主体，便于 purge。既有非测试账号不会被收养。workspace 必须由本 agent 开的账号或运营登记的测试账号拥有（后者只能加既有测试账号为普通成员）。被加入者首次登录后按邮箱绑定。",
       (args) => testKitService.addMember(operator, args));

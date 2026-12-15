@@ -91,4 +91,13 @@ describe("预检展示", () => {
     expect(module).not.toContain("access_token");
     expect(module).not.toContain("sessionStorage");
   });
+
+  test("列表提供显式 purge/续跑入口且要求逐字确认", () => {
+    const module = readFileSync(new URL("./test-accounts.js", import.meta.url), "utf8");
+    expect(module).toContain("ta-purge");
+    expect(module).toContain("继续 purge");
+    expect(module).toContain("window.prompt");
+    expect(module).toContain("purge ${subject}");
+    expect(module).toContain('method: "DELETE"');
+  });
 });
