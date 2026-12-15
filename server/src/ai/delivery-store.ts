@@ -3,6 +3,7 @@ import { StringRecordId, type Surreal } from "surrealdb";
 import type { AiDeliveryProof, ChatStreamEvent } from "@surreal-ck/shared";
 import { isRetryableTxnError } from "../ai-allowance/service";
 import { HttpError } from "../http-error";
+import { ResearchDeliveryAuthorityError, type DeliveryAuthorityKind } from "./research-authority-log";
 
 export type DoneEvent = Extract<ChatStreamEvent, { kind: "done" }>;
 export type DeliveryRow = { run_id: string; nonce: string; request_hash: string; status: "running" | "suspended" | "complete" | "failed"; envelope?: string };
@@ -15,7 +16,7 @@ function first<T>(value: unknown): T | undefined {
   return Array.isArray(value) && Array.isArray(value[0]) ? value[0][0] as T | undefined : undefined;
 }
 /** 撤权/证据变化统一出口：recover 与 WS 补取按此 409 提示重新研究。 */
-export function deniedDelivery(): never { throw new HttpError(409, "authorization_changed", "当前材料或授权已变化，不能补取旧答案，请重新研究。"); }
+export function deniedDelivery(kind: DeliveryAuthorityKind = "envelope_invalid"): never { throw new ResearchDeliveryAuthorityError(kind); }
 
 /** Caller session persists an authenticated ciphertext; no root business access or plaintext snapshot. */
 export class ChatDeliveryStore {
@@ -103,16 +104,16 @@ export type DeliveryPlatformVerifier = (proofs: readonly AiDeliveryProof[]) => P
 /** Re-verify caller RECORD session and all prompt evidence, including uncited material. */
 export async function authorizeDelivery(session: Session, proofs: readonly AiDeliveryProof[], verifyPlatform?: DeliveryPlatformVerifier): Promise<void> {
   const current = await session.query(`RETURN fn::current_user() != NONE AND (SELECT VALUE disabled_at FROM ONLY fn::current_user()) = NONE;`);
-  if (!Array.isArray(current) || current[0] !== true) return deniedDelivery();
+  if (!Array.isArray(current) || current[0] !== true) return deniedDelivery("caller_inactive");
   const platformProofs = proofs.filter((proof) => proof.platform.length > 0 || proof.authorization.kind === "ready");
   if (platformProofs.length > 0) {
-    if (!verifyPlatform) return deniedDelivery();
+    if (!verifyPlatform) return deniedDelivery("platform_verifier_unavailable");
     await verifyPlatform(platformProofs);
   }
   for (const proof of proofs) {
     for (const item of proof.private) {
       const row = first<{ evidence?: Array<{ text?: string }> }>(await session.query("SELECT evidence FROM $resource;", { resource: new StringRecordId(item.resourceId) }));
-      if (!row?.evidence?.some(e => typeof e.text === "string" && digest(e.text.trim()) === item.quoteSha256)) return deniedDelivery();
+      if (!row?.evidence?.some(e => typeof e.text === "string" && digest(e.text.trim()) === item.quoteSha256)) return deniedDelivery("private_evidence_changed");
     }
   }
 }

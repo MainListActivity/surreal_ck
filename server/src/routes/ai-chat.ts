@@ -19,6 +19,7 @@ import type { OpenContentResearchSession } from "../../ai/mastra/workflows/route
 import { claimResumeWindow } from "../research/resume-window";
 import { ChatDeliveryStore, authorizeDelivery, requestDigest, type DeliveryPlatformVerifier } from "../ai/delivery-store";
 import { callerRunDiagnostics, sessionForPhase } from "../ai/caller-session";
+import { traceResearchDelivery } from "../ai/research-authority-log";
 import { boundedAwait } from "../ai/run-diagnostics";
 import { loadSuspendedRunDecision } from "../ai/suspend-recovery";
 import {
@@ -253,7 +254,7 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
     return deps.createDeliveryVerifier?.(user);
   }
   function registerRun(runId: string, user: AppBindings["Variables"]["user"], resume?: RunRecord["resume"]): { streamToken: string } {
-    return deps.registry.register({ runId, ownerSubject: user.subject, ownerDatabase: workspaceDb(user), resume, authorize: deps.deliveries ? async () => {
+    return deps.registry.register({ runId, ownerSubject: user.subject, ownerDatabase: workspaceDb(user), resume, authorize: deps.deliveries ? () => traceResearchDelivery("stream_authorize", runId, async () => {
       const session = await signIn(user.rawToken);
       try {
         const row = await deps.deliveries!.read(session, runId);
@@ -264,7 +265,7 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
           await authorizeDelivery(session, [], platformVerifier(user));
         }
       } finally { await closeCallerSessionQuietly(session); }
-    } : undefined });
+    }) : undefined });
   }
 
   function assertRunOwner(record: RunRecord, user: AppBindings["Variables"]["user"]): void {
@@ -295,11 +296,12 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
     // PG-1：delivery 读写记 persist 阶段——run 取消后终态落库仍须可派发。
     const persist = sessionForPhase(session, "persist");
     return {
-      onResult: deps.deliveries ? async (event: Extract<ChatStreamEvent, { kind: "done" }>, proofs: AiDeliveryProof[]) => {
-        await authorizeDelivery(session, proofs, platformVerifier(user));
-        await assertChatWritable(user);
-        await deps.deliveries!.save(persist, workspaceDb(user)!, user.subject, { event, proofs });
-      } : undefined,
+      onResult: deps.deliveries ? (event: Extract<ChatStreamEvent, { kind: "done" }>, proofs: AiDeliveryProof[]) =>
+        traceResearchDelivery("delivery_commit", runId, async () => {
+          await authorizeDelivery(session, proofs, platformVerifier(user));
+          await assertChatWritable(user);
+          await deps.deliveries!.save(persist, workspaceDb(user)!, user.subject, { event, proofs });
+        }) : undefined,
       onTerminal: async (outcome: RunTerminalOutcome) => {
         // 终态链各环节尽力而为且失败可见：任何一步抛错不得跳过后续的
         // 账本落库 / 额度释放 / 诊断写（它们各有独立守卫，互不拖垮）。
@@ -367,8 +369,11 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
       }
     }
     if (row.status === "complete") {
-      const payload = deps.deliveries!.decrypt(row, workspaceDb(user)!, user.subject);
-      await authorizeDelivery(session, payload.proofs, platformVerifier(user));
+      const payload = await traceResearchDelivery("delivery_recover", runId, async () => {
+        const result = deps.deliveries!.decrypt(row, workspaceDb(user)!, user.subject);
+        await authorizeDelivery(session, result.proofs, platformVerifier(user));
+        return result;
+      });
       // Idempotent reconciliation: never reserve or call the model for a completed delivery.
       const db = workspaceDb(user);
       if (deps.allowance && db) await deps.allowance.finishByRun({ db, runId, outcome: "success" });

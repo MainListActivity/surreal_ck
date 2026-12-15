@@ -227,7 +227,7 @@ function httpStatus(error: unknown): number | undefined {
 function needsResumeRecovery(error: unknown): boolean {
   const status = httpStatus(error);
   return status === undefined || status >= 500 || status === 408 || status === 429
-    || errorCode(error) === "chat-write-fence-consumed";
+    || errorCode(error) === "chat-write-fence-consumed" || errorCode(error) === "chat-resume-window-busy";
 }
 
 function aiErrorMessage(error: unknown): string {

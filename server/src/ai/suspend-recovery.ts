@@ -8,6 +8,7 @@
  * 决策本身仍走既有 resume 契约，不削弱显式确认语义。
  */
 import type { Surreal } from "surrealdb";
+import { logResearchAuthority } from "./research-authority-log";
 import {
   WorkflowSuspendedEventSchema,
   suspendPathKeyFromState,
@@ -130,5 +131,8 @@ export async function loadSuspendedRunDecision(session: Session, runId: string):
   const suspendKey = suspendPathKeyFromState({ state: row.state });
   const event = suspendedEventFromPayload(runId, extractSuspendedPayload(row.state), suspendKey);
   const parsed = event ? WorkflowSuspendedEventSchema.safeParse(event) : undefined;
+  if (parsed?.success && parsed.data.kind === "authorization_changed") {
+    logResearchAuthority(runId, { stage: "recover_suspend", kind: "authorization_changed" });
+  }
   return parsed?.success ? { status, resumeFence, suspended: parsed.data } : { status, resumeFence };
 }

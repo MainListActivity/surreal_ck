@@ -36,7 +36,11 @@ test("LCA07 fork：恢复 owner/workspace/disabled 边界、并发 fence 与重�
     await expect(claimResumeWindow(await caller("ws_b"), "research")).rejects.toMatchObject({ code: "authorization_changed" });
     const results = await Promise.allSettled([claimResumeWindow(a, "research"), claimResumeWindow(await caller("ws_a"), "research")]);
     expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
-    for (const result of results) if (result.status === "rejected") expect(result.reason).toMatchObject({ code: "authorization_changed" });
+    for (const result of results) {
+      if (result.status === "rejected") {
+        expect(["authorization_changed", "chat-resume-window-busy"]).toContain(result.reason.code);
+      }
+    }
     const winner = results.find(r => r.status === "fulfilled");
     if (winner?.status !== "fulfilled") throw new Error("no winner");
     const oldRelease = winner.value;

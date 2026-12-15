@@ -10,6 +10,7 @@ import { SurrealProductEntitlementStore } from "../product-entitlement/store";
 import type { SnapshotRecord } from "../product-entitlement/service";
 import { createRolloutGateChecker, type RolloutGateChecker } from "../rollout/gate-check";
 import { deniedDelivery, type DeliveryPlatformVerifier } from "./delivery-store";
+import { ResearchDeliveryAuthorityError } from "./research-authority-log";
 
 type Queryable = Pick<Surreal, "query">;
 type Row = Record<string, unknown>;
@@ -51,7 +52,7 @@ export function createDeliveryVerifierFactory(deps: DeliveryVerifierDeps = {}) {
     const workspaceDb = typeof user.raw?.db === "string" ? user.raw.db : "";
     const subjectExp = typeof user.raw?.exp === "number" ? Math.floor(user.raw.exp) : 0;
     const nowSeconds = Math.floor(now() / 1000);
-    if (!workspaceDb || user.raw?.ac === "content_reader" || subjectExp <= nowSeconds) return deniedDelivery();
+    if (!workspaceDb || user.raw?.ac === "content_reader" || !Number.isSafeInteger(subjectExp) || subjectExp <= nowSeconds) return deniedDelivery("invalid_scope");
     try {
       const [system, workspace, content] = await Promise.all([systemSession(), workspaceSession(workspaceDb), contentSession()]);
       const index = rows(await system.query(
@@ -59,26 +60,26 @@ export function createDeliveryVerifierFactory(deps: DeliveryVerifierDeps = {}) {
         { db: workspaceDb },
       ));
       const member = index.find((row) => row.subject === user.subject);
-      if (!member || member.disabled_at != null) return deniedDelivery();
+      if (!member || member.disabled_at != null) return deniedDelivery("membership_or_workspace_inactive");
       const workspaceRow = member.workspace as { id?: unknown; status?: unknown } | undefined;
-      if (!workspaceRow?.id || workspaceRow.status !== "active") return deniedDelivery();
+      if (!workspaceRow?.id || workspaceRow.status !== "active") return deniedDelivery("membership_or_workspace_inactive");
       const human = rows(await workspace.query(
         `SELECT id, disabled_at FROM user WHERE kind = "human"
           AND (subject = $subject OR (subject = NONE AND email = $email));`,
         { subject: user.subject, ...(user.email ? { email: user.email } : {}) },
       ));
-      if (!human.some((row) => row.disabled_at == null)) return deniedDelivery();
+      if (!human.some((row) => row.disabled_at == null)) return deniedDelivery("membership_or_workspace_inactive");
       // LCA14：补取与换票一样受法律内容访问开关约束；读失败由外层 catch 归一为 503。
-      if (await rolloutGates(workspaceDb, "legal_content_access") === "disabled") return deniedDelivery();
+      if (await rolloutGates(workspaceDb, "legal_content_access") === "disabled") return deniedDelivery("rollout_disabled");
       const snapshot = await currentSnapshot(String(workspaceRow.id));
-      if (!snapshot || !snapshot.digest.startsWith("sha256:")) return deniedDelivery();
+      if (!snapshot || !snapshot.digest.startsWith("sha256:")) return deniedDelivery("snapshot_invalid");
       const authority = await fetchContentEntitlementAuthority(content, workspaceDb);
       // 同 revision/digest 的代际也可能轮换。不能接受裸 revision，也不能在补取时调和授权。
-      if (!authority || authority.revision !== snapshot.revision || authority.digest !== snapshot.digest) return deniedDelivery();
+      if (!authority || authority.revision !== snapshot.revision || authority.digest !== snapshot.digest) return deniedDelivery("authority_mismatch");
       const revision = formatContentReaderLeaseRevision(snapshot.revision, authority.generation);
-      if (!revision.ok) return deniedDelivery();
+      if (!revision.ok) return deniedDelivery("authority_mismatch");
       const effectiveUntil = snapshot.effectiveUntil === null ? null : Math.floor(Date.parse(snapshot.effectiveUntil) / 1000);
-      if (effectiveUntil !== null && (!Number.isFinite(effectiveUntil) || effectiveUntil <= nowSeconds)) return deniedDelivery();
+      if (effectiveUntil !== null && (!Number.isFinite(effectiveUntil) || effectiveUntil <= nowSeconds)) return deniedDelivery("snapshot_invalid");
       const entitlement: ContentReaderEntitlement = {
         revision: snapshot.revision,
         generation: authority.generation,
@@ -91,17 +92,17 @@ export function createDeliveryVerifierFactory(deps: DeliveryVerifierDeps = {}) {
       };
       const activeSubjects = index.flatMap((row) => row.disabled_at == null && typeof row.subject === "string" ? [row.subject] : []);
       for (const proof of proofs) {
-        if (proof.authorization.workspaceId !== workspaceDb) return deniedDelivery();
+        if (proof.authorization.workspaceId !== workspaceDb) return deniedDelivery("invalid_scope");
         if (proof.authorization.kind === "ready") {
           // 时代比对沿用原窗口语义：权益任何演进（含权限不变的重签发）都不能补取旧答案。
-          if (proof.authorization.revision !== revision.entitlementRevision || proof.authorization.digest !== snapshot.digest) return deniedDelivery();
+          if (proof.authorization.revision !== revision.entitlementRevision || proof.authorization.digest !== snapshot.digest) return deniedDelivery("proof_revision_mismatch");
         } else {
           // 非 ready 授权不可能产出平台证据；出现即数据不可能态，按撤权拒绝。
-          return deniedDelivery();
+          return deniedDelivery("proof_revision_mismatch");
         }
         for (const item of proof.platform) {
           const facts = await fetchContentReaderFactsByVersion(content, item.versionId);
-          if (!facts || facts.bodySha256 !== item.bodySha256 || !facts.publicId) return deniedDelivery();
+          if (!facts || facts.bodySha256 !== item.bodySha256 || !facts.publicId) return deniedDelivery("platform_evidence_changed");
           const planned = planContentReaderExchange({
             body: { contentPublicId: facts.publicId },
             subject: user.subject,
@@ -117,22 +118,20 @@ export function createDeliveryVerifierFactory(deps: DeliveryVerifierDeps = {}) {
             entitlement,
             content: facts,
           });
-          if (!planned.ok) return deniedDelivery();
+          if (!planned.ok) return deniedDelivery("license_or_action_denied");
           // 与原窗口内 fn::content_reader_action 逐项断言一致：read + ai_use(+cite)。
           const gate = planned.plan.write;
           if (!gate.gateAiActions.length || !gate.gateActions.includes("read")
-            || (item.cite && !gate.gateActions.includes("cite"))) return deniedDelivery();
+            || (item.cite && !gate.gateActions.includes("cite"))) return deniedDelivery("license_or_action_denied");
         }
       }
       // 逐证据读可能跨 RPC：其间如有授权切换，不以第一次读到的旧代际放行。
       const checked = await fetchContentEntitlementAuthority(content, workspaceDb);
       if (checked?.generation !== authority.generation
-        || checked.revision !== authority.revision || checked.digest !== authority.digest) return deniedDelivery();
+        || checked.revision !== authority.revision || checked.digest !== authority.digest) return deniedDelivery("authority_changed_during_check");
     } catch (error) {
       if (error instanceof HttpError) throw error;
-      throw new HttpError(503, "chat-delivery-verify-unavailable", "授权核验暂不可用，请稍后重试", {
-        cause: error instanceof Error ? error.message : String(error),
-      });
+      throw new ResearchDeliveryAuthorityError("verification_unavailable");
     }
   };
 }

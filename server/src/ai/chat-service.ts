@@ -11,6 +11,7 @@
  *     构造在 `assemble-mastra.ts`（下一切片）。runner 作为依赖注入，便于单测不打真 LLM。
  */
 
+import { logResearchAuthority } from "./research-authority-log";
 import type { Surreal } from "surrealdb";
 import {
   createDefaultAiContextSnapshot,
@@ -120,6 +121,10 @@ function bridgeToBus(bus: RunBus, runId: string) {
       emit({ kind: "progress", runId, progress: e });
     },
     onSuspend(e: WorkflowSuspendedEvent) {
+      if (active && e.kind === "authorization_changed") {
+        logResearchAuthority(runId, { stage: "workflow_suspend",
+          kind: e.restart ? "legacy_result_requires_new_research" : "authorization_changed" });
+      }
       emit({ kind: "suspend", runId, payload: e });
     },
     publishErrorIfNotTerminal(cause: unknown, interrupted = false) {
