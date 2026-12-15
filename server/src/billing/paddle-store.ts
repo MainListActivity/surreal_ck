@@ -454,7 +454,11 @@ export function createPaddleEventStore(
         SELECT * FROM ONLY type::record("billing_transaction", [$environment, $adjustments[0].transaction_id]);
       };
       LET $providerId = $payment.subscription_id ?? $payment.transaction_id;
-      LET $adjustmentSource = IF $providerId != NONE AND $payment.customer_id = $adjustments[0].customer_id {
+      -- 告警闸门只需要「付款已知且客户匹配」：未认领/未绑定工作区的付款发生退款或拒付，
+      -- 运营同样需要告警（2026-12-15 生产演练：未认领订阅部分退款告警静默丢失）。
+      -- 撤权闸门保持更窄的 quota_subscription 匹配不变。
+      LET $paymentKnown = $payment != NONE AND $payment.customer_id = $adjustments[0].customer_id;
+      LET $adjustmentSource = IF $paymentKnown AND $providerId != NONE {
         LET $source = type::record("quota_subscription", ["paddle", $environment, $providerId]);
         IF $source.provider_customer_id = $payment.customer_id { $source };
       };
@@ -462,8 +466,7 @@ export function createPaddleEventStore(
         SELECT id, workspace FROM quota_subscription_item
           WHERE subscription = $adjustmentSource AND active_workspace != NONE LIMIT 1;
       } ELSE { [] };
-      IF $adjustmentSource != NONE {
-        LET $source = $adjustmentSource;
+      IF $paymentKnown {
         FOR $applied IN $adjustments {
           IF $applied.action = "chargeback" {
             INSERT IGNORE INTO paddle_chargeback_alert {
@@ -471,6 +474,11 @@ export function createPaddleEventStore(
               environment: $environment, adjustment_id: $applied.id, transaction_id: $applied.transaction_id
             } RETURN NONE;
           };
+        };
+      };
+      IF $adjustmentSource != NONE {
+        LET $source = $adjustmentSource;
+        FOR $applied IN $adjustments {
           IF $applied.action = "chargeback" OR $applied.type = "full" {
             LET $adjustmentEvent = IF $adjustment != NONE { $event } ELSE {
               SELECT event_id, occurred_at FROM ONLY billing_event
@@ -498,10 +506,10 @@ export function createPaddleEventStore(
       ${workspaceWriteStateProjectionSql(`$revocations[0].workspace
         ?? (SELECT VALUE id FROM ONLY workspace WHERE paddle_quota_refresh_event = $event.event_id AND status = "active" LIMIT 1)
         ?? (IF $projectsSubscription OR $annual != NONE { $stateId.quota_claim.workspace } ELSE { NONE })`, "defer")}
-      RETURN { review: $review, adjustments: IF $adjustmentSource != NONE { $adjustments } ELSE { [] },
+      RETURN { review: $review, adjustments: IF $paymentKnown { $adjustments } ELSE { [] },
         recovery: IF $needsWriteRecovery { $writeTarget } ELSE { NONE },
         chargebacks: IF $charges != [] { $revocations.map(|$item| { workspace: $item.workspace, event: $event.event_id }) } ELSE { [] },
-        alerts: IF $adjustmentSource != NONE {
+        alerts: IF $paymentKnown {
           $charges.map(|$applied| type::record("paddle_chargeback_alert", [$environment, $applied.id]))
         } ELSE { [] }
       }; /* redact */

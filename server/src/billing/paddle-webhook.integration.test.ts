@@ -1323,6 +1323,40 @@ localTest("签名退款与拒付只处理同工作区付款，部分退款不变
   expect(alerts.map(({ title }) => title)).toEqual(["Paddle 托管订阅部分退款", "Paddle 托管订阅拒付"]);
 });
 
+localTest("未认领订阅的部分退款告警不丢失：付款已知客户匹配即告警，误配客户不告警", async () => {
+  // 2026-12-15 生产演练缺口：无 token 购买（从未认领、无工作区绑定、无 quota_subscription）
+  // 发生部分退款时，告警被「撤权闸门」一并挡掉——告警只需付款已知且客户匹配。
+  const alerts: OpsAlert[] = [];
+  const handler = createPaddleWebhookRoutes({ environment: "sandbox", secret,
+    persist: createPaddleEventStore(async () => db, { alertAdjustment: async alert => { alerts.push(alert); } }),
+  });
+  const subscription = hostedData("sub_unbound_refund", 3);
+  const transaction = {
+    id: "txn_unbound_refund", subscription_id: subscription.id, status: "completed",
+    customer_id: subscription.customer_id, currency_code: "USD", details: { totals: { total: "14700", grand_total: "14000" } },
+  };
+  expect((await deliver("evt_unbound_sub", "subscription.created", hostedAt(1), { ...subscription, transaction_id: transaction.id }, undefined, handler)).status).toBe(200);
+  expect((await deliver("evt_unbound_txn", "transaction.completed", hostedAt(2), transaction, undefined, handler)).status).toBe(200);
+  expect(await subscriptionSnapshot(subscription.id)).toMatchObject({ quota_state: "pending_claim" });
+  expect((await deliver("evt_unbound_wrong_customer", "adjustment.updated", hostedAt(3), {
+    id: "adj_unbound_wrong", transaction_id: transaction.id, customer_id: "ctm_other",
+    status: "approved", action: "refund", type: "partial",
+  }, undefined, handler)).status).toBe(200);
+  expect(alerts).toHaveLength(0);
+  const refund = {
+    id: "adj_unbound_partial", transaction_id: transaction.id, customer_id: subscription.customer_id,
+    status: "approved", action: "refund", type: "partial",
+  };
+  expect((await deliver("evt_unbound_partial", "adjustment.updated", hostedAt(4), refund, undefined, handler)).status).toBe(200);
+  expect(alerts).toEqual([{
+    key: "paddle-hosted-adjustment:sandbox:adj_unbound_partial",
+    severity: "warning", title: "Paddle 托管订阅部分退款",
+    detail: { environment: "sandbox", adjustmentId: "adj_unbound_partial", transactionId: transaction.id },
+  }]);
+  expect((await deliver("evt_unbound_partial_replay", "adjustment.updated", hostedAt(5), refund, undefined, handler)).status).toBe(200);
+  expect(alerts).toHaveLength(1);
+});
+
 localTest("Paddle 权益对账忽略非 Paddle 来源的试用和 QA 套餐快照", async () => {
   const store = new SurrealProductEntitlementStore(async () => queryClient, namespace);
   const service = new ProductEntitlementService(store);
