@@ -36,7 +36,7 @@ import { backfillUnboundPaddleProduct, inventoryUnboundPaddleProducts } from "./
 import { createHostedTranscriptionQuotaFactory, HostedTranscriptionQuota, readHostedTranscriptionUsage } from "../meeting/hosted-transcription-quota";
 import { STREAM_SAMPLE_RATE } from "../meeting/transcribe-providers";
 import { listPendingPaddleClaims } from "../ops/legal-billing";
-import { loadRecordedPaddleEventIds } from "./paddle-reconciliation";
+import { countStalePaidEntitlements, loadRecordedPaddleEventIds } from "./paddle-reconciliation";
 
 const enabled = process.env.RUN_LOCAL_SURREALDB_TESTS === "1";
 const localTest = test.skipIf(!enabled);
@@ -1331,6 +1331,8 @@ localTest("重新订阅后的全额退款和拒付回指已存在的无套餐权
     new SurrealEntitlementRefreshService(queryClient), new ProductEntitlementService(store), { sync: async () => {} },
   ));
   const current = () => store.currentSnapshot(target.workspace.toString());
+  const countStale = () => countStalePaidEntitlements(new AbortController().signal, async () => db);
+  const initialStaleCount = await countStale();
   const refresh = async () => {
     expect(await sweep.processPage({ cursor: "workspace:d40_restore", limit: 1, fencingToken: 1 }))
       .toMatchObject({ nextCursor: target.workspace.toString(), processed: 1, failed: 0 });
@@ -1341,6 +1343,7 @@ localTest("重新订阅后的全额退款和拒付回指已存在的无套餐权
     expect(await claimPaddlePurchase(db, "sandbox", { ...target, subscriptionId: subscription.id })).toBe("claimed");
     await refresh();
     expect(await current()).toMatchObject({ productPlanKey: "hosted_business" });
+    expect(await countStale()).toBe(initialStaleCount);
     return subscription;
   };
 
@@ -1364,8 +1367,12 @@ localTest("重新订阅后的全额退款和拒付回指已存在的无套餐权
       id: `adj_d40_restore_${action}`, action, type: "full", status: "approved", transaction_id: transactionId,
       customer_id: subscription.customer_id,
     })).status).toBe(200);
-    if (action === "refund") await refresh();
+    if (action === "refund") {
+      expect(await countStale()).toBe(initialStaleCount + 1);
+      await refresh();
+    }
     expect(await current()).toMatchObject({ id: lapsed!.id, baseSourceKind: "none", productPlanKey: null, aiActions: [] });
+    expect(await countStale()).toBe(initialStaleCount);
   }
 });
 
