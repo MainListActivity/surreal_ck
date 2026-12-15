@@ -1,0 +1,52 @@
+name: Security scan
+
+on:
+  schedule:
+    # 每 12 小时一次，而不是只信单次每日 cron：覆盖短 retention artifact，并降低 schedule 抖动影响。
+    - cron: '53 */12 * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: security-scan-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+
+      - name: Install pinned scan tools
+        run: |
+          set -euo pipefail
+          osv="${RUNNER_TEMP}/osv-scanner-2.7.1"
+          curl -sfSL --max-time 120 -o "$osv" \
+            "https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64"
+          echo "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8  $osv" | sha256sum -c - >/dev/null
+          chmod +x "$osv"
+          curl -sfSL --max-time 120 -o "${RUNNER_TEMP}/gitleaks.tgz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz"
+          tar -xzf "${RUNNER_TEMP}/gitleaks.tgz" -C "${RUNNER_TEMP}" gitleaks
+          echo "88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c32e5509  ${RUNNER_TEMP}/gitleaks" | sha256sum -c - >/dev/null
+          chmod +x "${RUNNER_TEMP}/gitleaks"
+
+      - name: Run security scan unit tests
+        run: python3 scripts/security-scan.test.py
+
+      - name: Run dependency, git, Actions log and artifact scan
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_BIN: ${{ runner.temp }}/gitleaks
+          OPS_ALERT_COMPANY_URL: ${{ secrets.OPS_ALERT_COMPANY_URL }}
+          OPS_ALERT_COMPANY_KEY: ${{ secrets.OPS_ALERT_COMPANY_KEY }}
+          SECURITY_SCAN_MAX_SECONDS: "4200"
+        run: >-
+          python3 scripts/security-scan.py
+          --dependency-command 'bash scripts/ci/audit-dependencies.sh'
