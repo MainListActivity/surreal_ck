@@ -322,4 +322,5 @@
   .transcript li:target, .transcript li:focus-within { background: color-mix(in srgb, var(--primary) 8%, transparent); }
   .transcript .num { color: var(--text-3); font-variant-numeric: tabular-nums; min-width: 2.5em; }
   .transcript time { color: var(--text-3); font-variant-numeric: tabular-nums; }
+  @media (max-width: 960px) { button { min-width: 40px; min-height: 40px; } }
 </style>

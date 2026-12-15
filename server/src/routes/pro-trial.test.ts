@@ -15,7 +15,7 @@ const opsAudience = "https://ops.example.test/mcp";
 const clientAudience = "https://auth.example.test";
 const jwksPort = 18092;
 
-test("异步启动返回任务位置，GET 只读；未显式启用异步的客户端仍收到原有 409", async () => {
+test("异步启动返回任务位置，GET 只读；同步客户端也由持久任务交付", async () => {
   const jobId = "a".repeat(64);
   const body = { accountKey: "account", name: "Trial", slug: "trial", key: "key", offerRevision: "pro_trial_revision:test" };
   const unavailable = async (): Promise<never> => { throw new Error("unexpected operation"); };
@@ -42,6 +42,7 @@ test("异步启动返回任务位置，GET 只读；未显式启用异步的客�
       reads++;
       expect(id).toBe(jobId);
       if (subject !== "owner") throw new HttpError(404, "trial-job-not-found", "任务不可访问");
+      if (submits === 2) return { state: "succeeded", result: { slug: "trial", startedAt: "2026-01-01", endsAt: "2026-01-08", state: "active" } };
       return { state: "running", progress: { stage: "templates", completed: 2, total: 6 } };
     },
   }));
@@ -61,9 +62,10 @@ test("异步启动返回任务位置，GET 只读；未显式启用异步的客�
   expect((await app.request("/api/pro-trial/jobs/invalid")).status).toBe(404);
   expect({ submits, reads, legacyStarts }).toEqual({ submits: 1, reads: 3, legacyStarts: 0 });
   const legacy = await post("/api/pro-trial/start");
-  expect(legacy.status).toBe(409);
-  expect(await legacy.json()).toMatchObject({ error: { code: "trial-provisioning" } });
-  expect(legacyStarts).toBe(1);
+  expect(legacy.status).toBe(200);
+  expect(legacy.headers.get("Location")).toBe(location);
+  expect(await legacy.json()).toMatchObject({ slug: "trial", state: "active" });
+  expect({ submits, reads, legacyStarts }).toEqual({ submits: 2, reads: 4, legacyStarts: 0 });
 });
 
 let privateKey: CryptoKey;

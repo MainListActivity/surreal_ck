@@ -307,4 +307,8 @@
     opacity: 0.6;
     cursor: not-allowed;
   }
+
+  @media (max-width: 960px) {
+    :is(button, input, select) { min-height: 40px; min-width: 40px; }
+  }
 </style>

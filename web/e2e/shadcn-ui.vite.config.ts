@@ -15,6 +15,10 @@ function shadcnMocks(): Plugin {
           return fileURLToPath(new URL("./mocks/keyboard-meeting.ts", import.meta.url));
         }
       }
+      if (importer?.endsWith("/WorkspaceSettingsScreen.svelte") &&
+          ["../lib/auth", "../lib/workspace-store.svelte", "../lib/permissions.svelte"].includes(source)) {
+        return fileURLToPath(new URL("./mocks/checkout.ts", import.meta.url));
+      }
       if (importer && /\/(ContentReaderScreen|ContentEntryScreen|AdminConsoleScreen|HomeScreen|ProfileScreen)\.svelte$/u.test(importer)
         && /^\.\.\/lib\/(content-reader-browser|content-search-browser|workspace-store\.svelte|permissions\.svelte|workbooks\.svelte|workbook-templates\.svelte|profile-data)$/u.test(source)) {
         return fileURLToPath(new URL("./mocks/en-sweep.ts", import.meta.url));

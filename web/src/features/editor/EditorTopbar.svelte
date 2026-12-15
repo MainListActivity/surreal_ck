@@ -459,4 +459,13 @@
   .menu-pop button.danger {
     color: var(--error);
   }
+
+  @media (max-width: 960px) {
+    .doc-topbar { height: auto; flex-wrap: wrap; padding: 4px 8px; gap: 4px; }
+    .logo-btn, .divider { display: none; }
+    .doc-title { min-width: 0; flex: 1 1 65%; }
+    button { min-height: 40px; min-width: 40px; flex-shrink: 0; }
+    .title-button { flex-shrink: 1; }
+    .menu-wrap { margin-left: auto; }
+  }
 </style>

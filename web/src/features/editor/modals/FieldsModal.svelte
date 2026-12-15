@@ -701,4 +701,10 @@
       grid-column: auto;
     }
   }
+  @media (max-width: 960px) {
+    :global(.field-modal) { max-height: calc(var(--keyboard-viewport-height, 100dvh) - 24px); overflow-y: auto; }
+    :global(.field-modal button), .switch-row { min-height: 40px; min-width: 40px; }
+    :global(.field-modal [data-slot="dialog-header"]) { padding-right: 36px; }
+    .field-card { max-height: calc(100dvh - 300px); }
+  }
 </style>

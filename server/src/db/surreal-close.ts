@@ -1,4 +1,35 @@
-import { Surreal } from "surrealdb";
+import {
+  Surreal, WebSocketEngine, createRemoteEngines,
+  type BoundQuery, type Engines, type QueryChunk, type RequestOptions, type RpcRequest, type Session, type Uuid,
+} from "surrealdb";
+
+export class RootDrainActivity {
+  private active = 0;
+  private idle: (() => void) | undefined;
+
+  borrow(): () => void {
+    this.active++;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      if (--this.active === 0) this.idle?.();
+    };
+  }
+
+  async run<T>(operation: () => Promise<T>): Promise<T> {
+    const release = this.borrow();
+    try {
+      return await operation();
+    } finally {
+      release();
+    }
+  }
+
+  waitForIdle(): Promise<void> {
+    return this.active === 0 ? Promise.resolve() : new Promise(resolve => { this.idle = resolve; });
+  }
+}
 
 /**
  * Bun origin 生产连接的关闭保护。
@@ -44,8 +75,52 @@ export class ServerCloseBoundedWebSocket extends WebSocket {
 }
 
 /** Bun origin 默认连接工厂：所有生产 SDK 连接都带底层 socket 终止兜底。 */
-export function createServerSurreal(): Surreal {
-  return new Surreal({ websocketImpl: ServerCloseBoundedWebSocket });
+export function createServerSurreal(activity?: RootDrainActivity): Surreal {
+  let engines: Engines | undefined;
+  if (activity) {
+    const drain = activity;
+    class DrainableEngine extends WebSocketEngine {
+      override send<M extends string, P extends unknown[] | undefined, R>(
+        request: RpcRequest<M, P>, options?: RequestOptions,
+      ): Promise<R> {
+        return drain.run(() => super.send<M, P, R>(request, options));
+      }
+
+      override query<T>(
+        query: BoundQuery, session: Session, txn?: Uuid, options?: RequestOptions,
+      ): AsyncIterable<QueryChunk<T>> {
+        const chunks = super.query<T>(query, session, txn, options);
+        return {
+          [Symbol.asyncIterator]() {
+            const iterator = chunks[Symbol.asyncIterator]();
+            let release: (() => void) | undefined;
+            return {
+              async next() {
+                release ??= drain.borrow();
+                try {
+                  const result = await iterator.next();
+                  if (result.done) release();
+                  return result;
+                } catch (error) {
+                  release();
+                  throw error;
+                }
+              },
+              async return() {
+                try {
+                  return await iterator.return?.() ?? { done: true, value: undefined };
+                } finally {
+                  release?.();
+                }
+              },
+            };
+          },
+        };
+      }
+    }
+    engines = { ...createRemoteEngines(), ws: ctx => new DrainableEngine(ctx), wss: ctx => new DrainableEngine(ctx) };
+  }
+  return new Surreal({ websocketImpl: ServerCloseBoundedWebSocket, engines });
 }
 
 export type BoundedCloseOutcome = "closed" | "timeout";

@@ -1115,4 +1115,8 @@
       display: inline;
     }
   }
+
+  @media (max-width: 960px) {
+    .lobby :is(button, input), .private-entry :is(summary, button) { min-width: 40px; min-height: 40px; }
+  }
 </style>
