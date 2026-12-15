@@ -1,5 +1,6 @@
 <script lang="ts">
   import { AlertCircle } from "@lucide/svelte";
+  import ExitIntake from "../components/ExitIntake.svelte";
   import AccountActions from "../components/AccountActions.svelte";
   import Avatar from "../components/Avatar.svelte";
   import EmptyState from "../components/EmptyState.svelte";
@@ -150,6 +151,14 @@
         </button>
       </div>
     </div>
+  {/if}
+  {#if currentUser?.subject && connectionState === "open"}
+    {#key JSON.stringify([currentUser.subject, getCurrentWorkspace()?.slug, profile?.isAdmin])}
+      <ExitIntake subject={currentUser.subject} zh={language === "zh"} />
+      {#if profile?.isAdmin && getCurrentWorkspace()?.slug}
+        <ExitIntake subject={currentUser.subject} slug={getCurrentWorkspace()?.slug} zh={language === "zh"} />
+      {/if}
+    {/key}
   {/if}
 </section>
 

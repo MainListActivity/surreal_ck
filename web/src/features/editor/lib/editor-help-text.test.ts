@@ -7,11 +7,11 @@ import {
 } from "./editor-help-text";
 
 describe("公式与导出格式边界文案（JJI-019 / JJI-020）", () => {
-  test("公式边界写明：没有公式字段，= 开头按纯文本保存", () => {
-    expect(FORMULA_SUPPORT_TEXT).toContain("没有公式字段");
-    expect(FORMULA_SUPPORT_TEXT).toContain("=1+2");
-    expect(FORMULA_SUPPORT_TEXT).toContain("纯文本");
-    expect(FIELD_TYPE_FORMULA_NOTE).toContain("暂不支持公式");
+  test("公式提示提供可运行示例及字段引用方法", () => {
+    expect(FORMULA_SUPPORT_TEXT).toContain("字段标识");
+    expect(FIELD_TYPE_FORMULA_NOTE).toContain("=1+2");
+    expect(FIELD_TYPE_FORMULA_NOTE).toContain("在每行自动计算");
+    expect(FIELD_TYPE_FORMULA_NOTE).toContain("只读");
   });
 
   test("导出格式写明只有 CSV，没有 XLSX 导出", () => {

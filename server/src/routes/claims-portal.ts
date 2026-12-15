@@ -1,3 +1,5 @@
+import { env } from "../env";
+import { exportBusiness } from "../workspaces/business-export";
 import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
 import {
   MaxFileSizeExceededError,
@@ -106,6 +108,72 @@ export function createClaimsPortalRoutes(
   const service = options.service ?? new ClaimsPortalService();
   const requireUser = options.requireUser ?? requireOidc;
   const scope = options.workspaceScope ?? createWorkspaceScopeModule();
+
+  const exporting = new Set<string>();
+  const throttle = new Map<string, number>();
+  routes.get("/api/workspaces/:slug/business-export", requireUser(), async (c) => {
+    const slug = c.req.param("slug");
+    const db = await service.resolveWorkspaceDb(slug);
+    const user = c.var.user;
+    assertAdminScope(user, db);
+    if (user.raw.ns !== env.SURREAL_NS) throw new HttpError(403, "workspace-export-forbidden", "工作区不匹配");
+    const check = async () => {
+      if (c.req.raw.signal.aborted || !await scope.hasCurrentAdminScope({
+        subject: user.subject, workspaceSlug: slug, dbName: db,
+      })) throw new HttpError(403, "workspace-export-forbidden", "需要当前工作区的管理员权限");
+    };
+    await check();
+    const now = Date.now();
+    for (const [name, until] of throttle) if (until <= now) throttle.delete(name);
+    if (throttle.has(db) || exporting.has(db) || exporting.size >= 2) throw new HttpError(429, "workspace-export-busy", "稍后再试");
+    throttle.set(db, now + 60_000);
+    exporting.add(db);
+    try {
+      const caller = await (options.openCallerSession ?? createCallerSession)(user.rawToken, { logQueries: false });
+      const iterator = exportBusiness({
+        db, check,
+        query: (sql, vars) => caller.query(sql, vars).collect(),
+        download: async (attachmentId, expectedKey) => {
+          await check();
+          return (await service.managerDownload({ workspaceDb: db, attachmentId, expectedKey })).body;
+        },
+      });
+      let done = false;
+      const close = async () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        c.req.raw.signal.removeEventListener("abort", abort);
+        exporting.delete(db);
+        await closeSurrealBounded(caller);
+      };
+      const abort = () => { void close(); };
+      const timer = setTimeout(abort, 15 * 60_000);
+      c.req.raw.signal.addEventListener("abort", abort, { once: true });
+      const stream = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          try {
+            if (done) throw new Error();
+            const chunk = await iterator.next();
+            if (done) throw new Error();
+            if (!chunk.done) controller.enqueue(chunk.value);
+            else { controller.close(); await close(); }
+          } catch {
+            controller.error(new Error("workspace-export-incomplete"));
+            await close();
+          }
+        },
+        cancel: close,
+      });
+      return new Response(stream, { headers: {
+        "content-type": "application/x-tar", "cache-control": "private, no-store, no-transform",
+        "x-content-type-options": "nosniff", "content-disposition": 'attachment; filename="workspace.tar"',
+      } });
+    } catch (err) {
+      exporting.delete(db);
+      throw err;
+    }
+  });
 
   async function announcementContext(workspaceDb: string, slug: string) {
     // 公告读取失败时，申报会话与写入响应仍按原结果返回。

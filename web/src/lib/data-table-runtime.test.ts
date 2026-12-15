@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { DateTime } from "surrealdb";
+import { DateTime, Surreal } from "surrealdb";
 import { formatDateValue } from "@surreal-ck/shared/date-format";
+import { gridColumnToStoredDef } from "@surreal-ck/shared/field-schema";
 import type { GridColumnDef, ViewParams } from "@surreal-ck/shared/dto";
-import type { LiveMessage, SurrealConn, SurrealTransactionWriter } from "./surreal";
+import { createBrowserConn, type LiveMessage, type SurrealConn, type SurrealTransactionWriter } from "./surreal";
 import { openDataTableRuntime } from "./data-table-runtime";
 import type { TemplateImportMapping } from "./template-sheet-import";
 
@@ -485,6 +486,93 @@ describe("数据表运行时打开与记录入口", () => {
 });
 
 describe("数据表运行时 schema mutation", () => {
+  const formula: GridColumnDef = { key: "total", label: "合计", fieldType: "formula", formula: "=amount * (2 + .5)" };
+
+  test("公式与计算字段 DDL 一起保存，并拒绝无效表达式和非数字字段引用", async () => {
+    const h = runtimeHarness([{ id: "ent_items:old", name: "旧记录", amount: 1 }]);
+    const runtime = await openDataTableRuntime({
+      conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView,
+    });
+    try {
+      for (const expression of ["1 +", "1; RETURN 2", "name + 1", "total + 1", "other.a + 1"]) {
+        const invalid = await runtime.updateFields([...columns, { ...formula, formula: expression }]);
+        expect(invalid.ok).toBe(false);
+      }
+      expect(h.txCalls).toEqual([]);
+      expect((await runtime.updateFields([...columns, formula])).ok).toBe(true);
+      expect(h.txCalls.some((query) => query.includes("DEFINE FIELD OVERWRITE total ON TABLE ent_items TYPE option<number> COMPUTED"))).toBe(true);
+      expect(h.updates.at(-1)?.patch.column_defs).toContainEqual(gridColumnToStoredDef({ ...formula, required: false }));
+      const promoted = await runtime.promoteDraft({ name: "甲", amount: 2, total: 9000 });
+      expect(promoted.status).toBe("promoted");
+      expect(h.creates[0]?.data).toEqual({ name: "甲", amount: 2 });
+      const updated = await runtime.updateRecords([{ id: "ent_items:old", values: { amount: 3, total: 9000 } }]);
+      expect(updated.ok).toBe(true);
+      expect(h.updates.at(-1)?.patch).toEqual({ amount: 3 });
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  test.skipIf(process.env.RUN_LOCAL_SURREALDB_TESTS !== "1")("真实 SurrealDB 为旧记录、更新和新记录计算公式，可聚合且不会存储客户端覆盖值", async () => {
+    const db = new Surreal();
+    const query = db.query.bind(db);
+    const namespace = process.env.LOCAL_SURREAL_NS ?? "main";
+    const database = `formula_${Date.now().toString(36)}`;
+    await db.connect(process.env.LOCAL_SURREAL_URL ?? "ws://127.0.0.1:8000/rpc", {
+      authentication: {
+        username: process.env.LOCAL_SURREAL_ROOT_USER ?? "root",
+        password: process.env.LOCAL_SURREAL_ROOT_PASS ?? "root",
+      },
+      namespace,
+      database: "main",
+    });
+    try {
+      await db.query(`DEFINE DATABASE ${database}`).collect();
+      await db.use({ namespace, database });
+      await db.query(`
+        DEFINE TABLE sheet SCHEMALESS;
+        DEFINE TABLE ent_items SCHEMALESS;
+        DEFINE FIELD name ON ent_items TYPE string;
+        DEFINE FIELD amount ON ent_items TYPE option<number>;
+        CREATE sheet:s1 SET workbook = workbook:w1, table_name = "ent_items", column_defs = $columns;
+        CREATE ent_items:old SET name = "旧记录", amount = 4;
+        CREATE ent_items:empty SET name = "缺少金额";
+      `, { columns: columns.map(gridColumnToStoredDef) }).collect();
+      const conn = createBrowserConn(db);
+      const open = () => openDataTableRuntime({
+        conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView,
+      });
+      const runtime = await open();
+      try {
+        expect((await runtime.updateFields([...columns, formula])).ok).toBe(true);
+        const rows = await conn.query<{ id: unknown; total?: number }>("SELECT id, total FROM ent_items ORDER BY id");
+        expect(rows.map((row) => row.total ?? null)).toEqual([null, 10]);
+        expect(await conn.query("SELECT math::sum(total) AS value FROM ent_items GROUP ALL")).toEqual([{ value: 10 }]);
+        const updated = await runtime.updateRecords([{ id: "ent_items:old", values: { amount: 8, total: 9000 } }]);
+        expect(updated.ok && updated.value[0]?.values.total).toBe(20);
+        const promoted = await runtime.promoteDraft({ name: "新记录", amount: 2 });
+        expect(promoted.status === "promoted" && promoted.record.values.total).toBe(5);
+      } finally {
+        await runtime.close();
+      }
+      const reopened = await open();
+      try {
+        expect(reopened.snapshot.columns.at(-1)?.formula).toBe(formula.formula);
+        expect(reopened.snapshot.records.find((row) => row.id === "ent_items:old")?.values.total).toBe(20);
+        expect((await reopened.updateFields([...columns, { ...formula, formula: "amount / 0" }])).ok).toBe(true);
+        expect(await conn.query("SELECT VALUE total FROM ent_items WHERE total != NONE")).toEqual([]);
+        expect((await reopened.updateFields([...columns, { ...formula, formula: "1 / (amount / (amount - amount))" }])).ok).toBe(true);
+        expect(await conn.query("SELECT VALUE total FROM ent_items WHERE total != NONE")).toEqual([]);
+      } finally {
+        await reopened.close();
+      }
+    } finally {
+      await db.use({ namespace, database: "main" })
+        .then(() => query(`REMOVE DATABASE IF EXISTS ${database}`).collect())
+        .finally(() => db.close());
+    }
+  }, 10_000);
+
   test("字段 DDL 与 column_defs 更新使用同一事务", async () => {
     const h = runtimeHarness([{ id: "ent_items:a", name: "甲", amount: 1 }]);
     const runtime = await openDataTableRuntime({

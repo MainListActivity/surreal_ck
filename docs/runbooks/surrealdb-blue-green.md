@@ -6,10 +6,7 @@
 
 老版本不能转发或接收跨节点 LIVE 通知。由 tomas 在批准的演练窗口、人为协调停止测试流量后执行；不要将两个版本作为双写节点重叠，不承诺旧连接不断开或历史通知补发。
 
-1. 核对并保留当前镜像 digest、参数、systemd 单元和 Caddy 路由回退版本；按 [原生配额发布 Runbook](native-quota-release-cutover.md) 核验 bridge 的签名凭据、TiKV 兼容和可恢复快照。没有经过验收的 bridge 镜像则不开始。
-2. 停止旧计算单元并更换为 bridge；保持原 TiKV、PD、启动权限及写栅栏设置。需要改造稳定入口时，在同一维护窗口内将计算进程移到独立蓝色环回端口，并让 Caddy 接管 origin 的 `127.0.0.1:8000`。这一步不能与还占用 `:8000` 的老单元同时绑定。
-3. 确认 bridge 的 `/ready` 与 `/health` 都返回 200，再启用浏览器与 origin 流量。验证 WSS 鉴权、业务读写、LIVE 重新登记、配额和备份/维护调用。失败时停止 bridge，恢复原路由与单元，按原生配额 Runbook 的镜像兼容和快照门禁回退，不能盲目启动旧二进制读取升级后的格式。
-4. 记录一次性中断和回退记录。此路径不属于下节零停机验收，也不用于后续 bridge → bridge+1。
+按[首切逐步执行稿](surrealdb-bridge-first-cutover.md)执行：先做异机复验，保留原端口及启动配置，只换镜像；逐项读回，失败按回退门禁处置。这不属于下节零停机验收。正式启用双节点前，另行验收稳定入口、Caddy 切流钩子和两色配置。
 
 ## 常规更新：bridge → bridge+1
 
@@ -25,7 +22,7 @@
 
 安装 `scripts/deploy/surrealdb-bg@.service` 到 systemd 的单元目录，按蓝/绿分别填写 `/etc/surrealdb/blue-green/<色>.unit.env` 中的 `SURREAL_BG_IMAGE`（已验证 receipt 的 digest 引用）、`SURREAL_BG_MEMORY`（例如 `6144m`）、`SURREAL_BG_PORT`（蓝 18000、绿 18001）和 `SURREAL_BG_STORAGE`（沿用 TiKV endpoint）。用只可由部署服务读取的 `<色>.container.env` 沿用现有容器配置；两色 `SURREAL_LIVE_PEER_KEY` 必须相同，用 32 字节随机值的 64 位十六进制编码，不提交、不输出。此版本只接受本机 IPv4 环回地址作为 peer。执行 `systemctl daemon-reload`。
 
-用模式为 `0600` 的 `/etc/surrealdb/drain.netrc` 为 `127.0.0.1` 配置 root drain 凭据。脚本用 `jq`、`curl`、`flock`、`systemctl`，默认钩子为 `/usr/local/sbin/surrealdb-caddy-switch`；可用 `SURREAL_BG_CADDY_HOOK` 指定可信的绝对路径。钩子须支持：
+用模式为 `0600` 的 `/etc/surrealdb/drain.netrc` 为 `127.0.0.1` 配置 root drain 凭据。脚本用 `python3`、`curl`、`flock`、`systemctl`，默认钩子为 `/usr/local/sbin/surrealdb-caddy-switch`；可用 `SURREAL_BG_CADDY_HOOK` 指定可信的绝对路径。钩子须支持：
 
 - `current`：只有两个入口均确认同一接流色时才输出 `blue` 或 `green`。
 - `switch <色> <环回 URL>`：一起切换两个入口，并保留升级前建立的 WS；失败必须非零退出。

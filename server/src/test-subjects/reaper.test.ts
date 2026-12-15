@@ -163,3 +163,72 @@ describe("purgeTestSubject（手动 purge 原语）", () => {
     expect(deletes.some((x) => x.includes("DELETE test_subject"))).toBe(true);
   });
 });
+
+// ---- purgeTestWorkspace 外成员栅栏：NONE-subject 残留行判定（Emmy 审计缺口 2026-12-15）----
+import { purgeTestWorkspace } from "./reaper";
+
+describe("purgeTestWorkspace 外成员栅栏", () => {
+  const WS = { id: "workspace:ws1", slug: "qa-x", db_name: "ws_x", owner_subject: "sub-owner", test_origin: "test-kit:agent", status: "active" };
+
+  function wsDeps(memberRows: unknown[], extra: Partial<TestSubjectReaperDeps> = {}) {
+    const dropped: string[] = [];
+    const { db } = fakeSystemDb([
+      { sql: "FROM user_workspace_index", rows: memberRows },
+      { sql: "FROM test_subject", rows: [{ subject: "sub-test", email: "t@qa.maplayer.top", origin: "test-kit:agent" }] },
+      { sql: "FROM workspace WHERE id", rows: [WS] },
+    ]);
+    return { deps: { ...deps(db, dropped), ...extra }, dropped };
+  }
+
+  const noneRow = (email: string) => ({ email }); // subject 缺省即 NONE
+
+  test("NONE 行邮箱在 IdP 不存在：视为可清理残留，库被删除", async () => {
+    const { deps: d, dropped } = wsDeps([noneRow("ghost@qa.maplayer.top")], {
+      findIdpUserByEmail: async () => null,
+    });
+    expect(await purgeTestWorkspace(d, WS.id)).toBe("purged");
+    expect(dropped).toEqual(["ws_x"]);
+  });
+
+  test("NONE 行邮箱在 IdP 存在该用户：仍算外部成员，跳过", async () => {
+    const { deps: d, dropped } = wsDeps([noneRow("real@qa.maplayer.top")], {
+      findIdpUserByEmail: async () => ({ id: "u1" }),
+    });
+    expect(await purgeTestWorkspace(d, WS.id)).toBe("skipped");
+    expect(dropped).toEqual([]);
+  });
+
+  test("NONE 行 IdP 查询出错：保守按外部成员，跳过", async () => {
+    const { deps: d, dropped } = wsDeps([noneRow("ghost@qa.maplayer.top")], {
+      findIdpUserByEmail: async () => { throw new Error("idp down"); },
+    });
+    expect(await purgeTestWorkspace(d, WS.id)).toBe("skipped");
+    expect(dropped).toEqual([]);
+  });
+
+  test("NONE 行未配置 IdP 查询：保守按外部成员，跳过", async () => {
+    const { deps: d, dropped } = wsDeps([noneRow("ghost@qa.maplayer.top")]);
+    expect(await purgeTestWorkspace(d, WS.id)).toBe("skipped");
+    expect(dropped).toEqual([]);
+  });
+
+  test("NONE 行邮箱属于测试物料账号：测试成员，无需 IdP 查询即清理", async () => {
+    const { deps: d, dropped } = wsDeps([noneRow("t@qa.maplayer.top")]);
+    expect(await purgeTestWorkspace(d, WS.id)).toBe("purged");
+    expect(dropped).toEqual(["ws_x"]);
+  });
+
+  test("有 subject 的真外部成员：仍然跳过（回归）", async () => {
+    const { deps: d, dropped } = wsDeps([{ subject: "sub-outsider" }], {
+      findIdpUserByEmail: async () => null,
+    });
+    expect(await purgeTestWorkspace(d, WS.id)).toBe("skipped");
+    expect(dropped).toEqual([]);
+  });
+
+  test("subject 属于测试主体：正常清理（回归）", async () => {
+    const { deps: d, dropped } = wsDeps([{ subject: "sub-test" }]);
+    expect(await purgeTestWorkspace(d, WS.id)).toBe("purged");
+    expect(dropped).toEqual(["ws_x"]);
+  });
+});

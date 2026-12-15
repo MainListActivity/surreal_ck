@@ -49,7 +49,7 @@ function blankValues(columns: GridColumnDef[]): Record<string, unknown> {
 
 function valuesForDraft(source: GridRow, columns: GridColumnDef[]): Record<string, unknown> {
   return Object.fromEntries(
-    columns.map((col) => [
+    columns.filter((col) => col.fieldType !== "formula").map((col) => [
       col.key,
       source.values[col.key] ?? (col.fieldType === "checkbox" ? false : null),
     ]),
@@ -227,7 +227,7 @@ function diffSource(
   persistedPatches: Array<{ id: RecordIdString; values: Record<string, unknown> }>;
   draftEdits: Array<{ draftId: string; values: Record<string, unknown> }>;
 } {
-  const colKeys = columns.map((column) => column.key);
+  const colKeys = columns.filter((column) => column.fieldType !== "formula").map((column) => column.key);
   const byId = new Map(rows.map((row) => [row.id, row]));
   const persistedPatches: Array<{ id: RecordIdString; values: Record<string, unknown> }> = [];
   const draftEdits: Array<{ draftId: string; values: Record<string, unknown> }> = [];

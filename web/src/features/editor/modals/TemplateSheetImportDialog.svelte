@@ -113,7 +113,8 @@
       ? template?.sheets.find((sheet) => sheet.key === sheetKey)?.columnDefs
       : undefined;
     const aliasesByKey = new Map((templateFields ?? []).map((field) => [field.key, field.aliases]));
-    return target.columns.map((column) => ({ column, aliases: aliasesByKey.get(column.key) }));
+    return target.columns.filter((column) => column.fieldType !== "formula")
+      .map((column) => ({ column, aliases: aliasesByKey.get(column.key) }));
   }
 
   function activeTargets(): TemplateImportTarget[] {

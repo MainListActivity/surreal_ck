@@ -20,11 +20,48 @@ type ReconcileDeps = {
   fetcher?: PaddleFetcher;
   now?: () => number;
   loadRecorded?: typeof loadRecordedPaddleEventIds;
+  countStaleEntitlements?: typeof countStalePaidEntitlements;
   onMissing?: (environment: PaddleEnvironment, event: MissingEvent) => void;
   onError?: (reason: ReconcileFailure) => void;
   failureAlert?: (alert: OpsAlert) => Promise<void>;
   alert?: (alert: OpsAlert) => Promise<void>;
 };
+
+const stalePaidEntitlements = `
+  FROM workspace
+  WHERE status = "active"
+    AND current_product_entitlement.base_source_kind = "subscription"
+    AND current_product_entitlement.product_plan_revision != NONE
+    AND IF current_product_entitlement.base_source_id != NONE {
+      LET $workspace = id;
+      LET $source = type::record(current_product_entitlement.base_source_id);
+      (SELECT VALUE id FROM quota_subscription_item
+        WHERE workspace = $workspace AND subscription = $source
+          AND subscription.source = "provider"
+          AND subscription.provider INSIDE ["paddle:sandbox", "paddle:production"]
+        LIMIT 1) != []
+    } ELSE { false }
+    AND (SELECT VALUE id FROM quota_subscription_item
+      WHERE active_workspace = $parent.id AND status = "active"
+        AND product_plan_revision != NONE
+        AND effective_from <= time::now()
+        AND (effective_until = NONE OR effective_until > time::now())
+        AND (subscription.status INSIDE ["active", "trialing"]
+          OR (subscription.status = "past_due"
+            AND product_plan_revision.plan.plan_key INSIDE ["hosted_team", "hosted_business"]))
+      LIMIT 1) = []
+`;
+
+export async function countStalePaidEntitlements(
+  signal: AbortSignal,
+  getDb: () => Promise<Pick<SurrealSession, "query">> = () => getRootDatabaseSession("_system"),
+) {
+  const db = await getDb();
+  const [rows] = await db.query<[{ count: number }[]]>(
+    `SELECT count() AS count ${stalePaidEntitlements} GROUP ALL;`,
+  ).signal(signal).collect();
+  return rows[0]?.count ?? 0;
+}
 
 const id = (prefix: string) => z.string().regex(new RegExp(`^${prefix}_[a-z0-9]{26}$`, "u"));
 const settingId = id("ntfset");
@@ -135,7 +172,7 @@ export function startPaddleReconciliationLoop(
   if (!environment || !apiKey || !webhookSecret) return undefined;
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const run = async () => {
+  const scanNotifications = async () => {
     const budget = AbortSignal.timeout(120_000);
     try {
       const missing = await reconcilePaddleNotifications(
@@ -163,6 +200,37 @@ export function startPaddleReconciliationLoop(
           console.error("[paddle-reconciliation] 公司告警未送达", { environment, reason });
         }
       }
+    }
+  };
+  const scanEntitlements = async () => {
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]);
+    let alert: OpsAlert | undefined;
+    try {
+      const count = await (deps.countStaleEntitlements ?? countStalePaidEntitlements)(signal);
+      if (count > 0) alert = {
+        key: "paddle-reconciliation:stale-entitlements",
+        severity: "critical",
+        title: "Paddle 对账发现无有效绑定的付费权益指针",
+        detail: { count },
+      };
+    } catch {
+      alert = {
+        key: "paddle-reconciliation:entitlement-scan-failed",
+        severity: "warning",
+        title: "Paddle 权益指针对账未完成",
+      };
+    }
+    if (alert && !controller.signal.aborted) {
+      try {
+        await (deps.failureAlert ?? deliverCompanyOpsAlert)(alert);
+      } catch {
+        console.error("[paddle-reconciliation] 公司权益对账告警未送达");
+      }
+    }
+  };
+  const run = async () => {
+    try {
+      await Promise.all([scanNotifications(), scanEntitlements()]);
     } finally {
       if (!controller.signal.aborted) timer = setTimeout(() => void run(), RECONCILE_INTERVAL_MS);
     }

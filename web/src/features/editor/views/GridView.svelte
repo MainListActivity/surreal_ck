@@ -269,13 +269,17 @@
             "grid-add-field-header": true,
           },
           type: "button",
-          // 加列是 DDL：普通成员禁用（引擎层本就会拒，按钮态只是提示）。
           title: canWriteSharedStructure ? copy.addColumn : copy.onlyAdminCanAddFields,
-          disabled: !canWriteSharedStructure || editorStore.saving,
+          "aria-label": canWriteSharedStructure ? copy.addColumn : copy.onlyAdminCanAddFields,
+          disabled: editorStore.saving,
           onClick: (event: MouseEvent) => {
             event.preventDefault();
             event.stopPropagation();
-            void runEditorMutation(() => editorStore.addField());
+            if (!canWriteSharedStructure) {
+              globalThis.alert(copy.onlyAdminCanAddFields);
+              return;
+            }
+            editorUi.openNewFieldEditor();
           },
         },
         h("span", { class: { "grid-add-field-header__icon": true }, "aria-hidden": "true" }, "+"),
@@ -290,6 +294,7 @@
         const base: ColumnRegular = {
           prop: col.key,
           name: col.label,
+          readonly: col.fieldType === "formula",
           size: columnWidths[col.key] ?? GRID_COLUMN_WIDTH,
           columnTemplate: (h) =>
             h(
@@ -330,7 +335,7 @@
               const tone = index < 0 ? "none" : String(index % 5);
               return h("span", { class: { "grid-option-pill": true, [`tone-${tone}`]: true } }, raw);
             }
-            if (col.fieldType === "number" || col.fieldType === "decimal") {
+            if (col.fieldType === "number" || col.fieldType === "decimal" || col.fieldType === "formula") {
               return h("span", { class: { "grid-number-cell": true } }, formatGridNumber(raw));
             }
             return String(raw);

@@ -323,3 +323,58 @@ describe("IdP availability cadence", () => {
     expect(shouldRunIdpAvailabilityCheck(new Date("2026-12-14T15:10:00Z"))).toBe(false);
   });
 });
+
+describe("security-scan 36 小时新鲜度看门狗", () => {
+  const now = new Date("2026-12-15T08:00:00Z");
+
+  function githubResponse(runs: Array<{ updated_at?: string; created_at?: string }>, status = 200): Response {
+    return new Response(JSON.stringify({ workflow_runs: runs }), { status });
+  }
+
+  test("2 小时内有 success 时通过", async () => {
+    const { checkSecurityScanFreshness } = await import("./probe-worker");
+    const seen: string[] = [];
+    const result = await checkSecurityScanFreshness("MainListActivity/surreal_ck", now, async (input) => {
+      seen.push(String(input));
+      return githubResponse([{ updated_at: "2026-12-15T06:00:00Z" }]);
+    });
+    expect(result.name).toBe("security-scan-freshness-surreal_ck");
+    expect(result.ok).toBe(true);
+    expect(seen[0]).toBe("https://api.github.com/repos/MainListActivity/surreal_ck/actions/workflows/security-scan.yml/runs?status=success&per_page=1");
+  });
+
+  test("37 小时无 success 判 stale", async () => {
+    const { checkSecurityScanFreshness } = await import("./probe-worker");
+    const result = await checkSecurityScanFreshness("MainListActivity/ma_hono", now, async () =>
+      githubResponse([{ updated_at: "2026-12-13T19:00:00Z" }]));
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe("security-scan success stale");
+  });
+
+  test("没有 success run 或 API 失败均 fail-closed", async () => {
+    const { checkSecurityScanFreshness } = await import("./probe-worker");
+    expect((await checkSecurityScanFreshness("MainListActivity/ma_hono", now, async () => githubResponse([]))).ok).toBe(false);
+    const apiFailure = await checkSecurityScanFreshness("MainListActivity/ma_hono", now, async () => githubResponse([], 403));
+    expect(apiFailure.ok).toBe(false);
+    expect(apiFailure.error).toContain("GitHub API HTTP 403");
+  });
+
+  test("单仓 incident key 独立且连续复核后告警", async () => {
+    const { applySectionOutcome } = await import("./probe-worker");
+    const section = {
+      consecutiveFailures: 0,
+      incidentOpen: false,
+      incidentStartedAt: null,
+      firstFailureAt: null,
+      incidentAlert: null,
+      incidentAlertDelivered: false,
+      pendingRecoveryAlert: null,
+    };
+    const failure = [{ name: "security-scan-freshness-ma_hono", ok: false, latencyMs: 1, error: "security-scan success stale" }];
+    expect(applySectionOutcome(section, failure, now, "security-scan-freshness:ma_hono", "t", "r")).toHaveLength(0);
+    const alerts = applySectionOutcome(section, failure, now, "security-scan-freshness:ma_hono", "t", "r");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]?.key).toBe("security-scan-freshness:ma_hono");
+    expect(alerts[0]?.detail).toMatchObject({ failures: 1, threshold: 2 });
+  });
+});

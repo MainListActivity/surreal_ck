@@ -7,6 +7,7 @@ After=sck-tikv-pd.service sck-tikv-store.service
 EnvironmentFile=/etc/surrealdb/blue-green/%i.unit.env
 SyslogIdentifier=surrealdb-%i
 ExecStartPre=/usr/bin/podman image exists ${SURREAL_BG_IMAGE}
+ExecStartPre=/usr/bin/podman rm -f --ignore surrealdb-%i
 ExecStart=/usr/bin/podman run --rm --name surrealdb-%i --pull=never --network=host \
   --user=65532:65532 --cap-drop=ALL --security-opt=no-new-privileges \
   --cgroups=no-conmon --attach=stdout --log-driver=journald --log-opt=tag=surrealdb-%i \

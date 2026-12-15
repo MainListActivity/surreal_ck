@@ -66,6 +66,9 @@ export interface TestSubjectReaperDeps {
   cancelIdpProvision?: (cancellationToken: string, expected?: { id: string; email: string }) => Promise<void | "disabled">;
   /** 禁用 IdP 用户（test-kit 主体 purge 收尾时尽力调用）；缺省或失败都不阻塞清理。 */
   disableIdpUser?: (userId: string) => Promise<void>;
+  /** IdP 受限用户查询（按邮箱）：null=不存在。供 subject=NONE 残留索引行判定——
+   * 邮箱在 IdP 不存在的待加入行是可清理残留而非外部成员；查不到/出错一律按外部成员保守处理。 */
+  findIdpUserByEmail?: (email: string) => Promise<unknown>;
   /** 按库名连接 workspace 业务库（root 平台维护身份），供摘除幽灵成员行用；
    * 缺省或单库失败只记日志，不阻塞清理——访问控制由成员索引与 scope 摘除保证。 */
   workspaceDb?: (dbName: string) => Promise<Queryable>;
@@ -117,12 +120,27 @@ export async function purgeTestWorkspace(
     .filter((row) => typeof row.origin === "string" && row.origin.startsWith("test-kit:"))
     .map((row) => typeof row.email === "string" ? row.email.toLowerCase() : "")
     .filter((email) => email.length > 0));
-  // 预加入未登录的成员索引 subject 为 NONE：其邮箱属于测试物料账号时同样视为测试成员。
-  const foreignMembers = members
-    .filter((row) => typeof row.subject === "string"
-      ? !testSubjects.has(row.subject)
-      : !(typeof row.email === "string" && testEmails.has(row.email.toLowerCase())))
-    .map((row) => String(row.subject ?? row.email ?? ""));
+  // 预加入未登录的成员索引 subject 为 NONE：其邮箱属于测试物料账号时同样视为测试成员；
+  // 邮箱连 IdP 用户都不是（邀请发出后账号被删/从未开出）时视为可清理残留（Emmy 审计
+  // 缺口 2026-12-15：owner 已 purge 的工作区里 NONE 行永远把它们算成 foreignMembers，
+  // 库只能靠人工 teardown）。IdP 查询缺失/出错一律按外部成员保守处理。
+  const foreignMembers: string[] = [];
+  for (const row of members) {
+    if (typeof row.subject === "string") {
+      if (!testSubjects.has(row.subject)) foreignMembers.push(String(row.subject));
+      continue;
+    }
+    const email = typeof row.email === "string" ? row.email.toLowerCase() : "";
+    if (email.length > 0 && testEmails.has(email)) continue;
+    if (email.length > 0 && deps.findIdpUserByEmail) {
+      try {
+        if ((await deps.findIdpUserByEmail(email)) == null) continue;
+      } catch {
+        // 查询失败保守按外部成员
+      }
+    }
+    foreignMembers.push(String(row.subject ?? row.email ?? ""));
+  }
 
   const [workspace] = firstArray(await deps.systemDb.query(
     `SELECT id, slug, db_name, owner_subject, test_origin, status FROM workspace WHERE id = $wid;`,

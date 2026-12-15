@@ -110,6 +110,7 @@ export function createOpsLegalBillingRoutes(options: {
       const result = await withDb((db) => recordPrivacyResponse(db, input, c.var.platformOperator.subject));
       if (result === "not_found") throw new HttpError(404, "privacy-request-not-found", "找不到隐私请求");
       if (result === "invalid_date") throw new HttpError(400, "privacy-responded-at-invalid", "答复时间须在接收时间和当前时间之间");
+      if (result === "intake_only") throw new HttpError(409, "exit-intake-only", "当前仅受理申请，不能标为已履行");
       if (result === "already_responded") throw new HttpError(409, "privacy-already-responded", "案件已答复，请刷新查看");
       return c.json({ item: result });
     })

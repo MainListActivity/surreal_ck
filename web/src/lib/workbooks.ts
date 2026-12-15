@@ -513,8 +513,8 @@ INSERT INTO import_batch_row {
   const sheetSql = resolvedSheets.map((sheet) => {
     const fieldDdl = sheet.columns
       .map((column) => {
-        const fieldSchema = buildSurrealFieldSchema(column);
-        return `DEFINE FIELD IF NOT EXISTS ${fieldSchema.fieldName} ON TABLE ${sheet.tableName} TYPE ${fieldSchema.type}${fieldSchema.assert};`;
+        const fieldSchema = buildSurrealFieldSchema(column, sheet.columns);
+        return `DEFINE FIELD IF NOT EXISTS ${fieldSchema.fieldName} ON TABLE ${sheet.tableName} ${fieldSchema.definition};`;
       })
       .join("\n");
     const bindingSuffix = createdSheets.length === 1 ? "" : String(sheet.index);
@@ -578,10 +578,10 @@ COMMIT TRANSACTION;`;
   if (samples.length) bindings.sampleRecords = samples.map(({ sheet, sample, recordId }) => {
     const columnByKey = new Map(sheet.columns.map((column) => [column.key, column]));
     return { target: toRecordId(recordId), content: Object.fromEntries(
-      Object.entries(sample.values).map(([field, value]) => [
-        field,
-        resolveSampleValue(value, columnByKey.get(field)),
-      ]),
+      Object.entries(sample.values).flatMap(([field, value]) => {
+        const column = columnByKey.get(field);
+        return column?.fieldType === "formula" ? [] : [[field, resolveSampleValue(value, column)]];
+      }),
     ) };
   });
   if (options.importBatch?.receipts?.length) bindings.importReceipts = options.importBatch.receipts.map((receipt) => {

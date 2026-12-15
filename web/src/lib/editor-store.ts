@@ -640,9 +640,7 @@ export function createEditorStore(deps: EditorDeps) {
     }
   }
 
-  /** 在列尾追加一个默认文本字段；key/label 自动避让已有冲突。 */
-  async function addField(): Promise<boolean> {
-    if (!state.activeSheetId) return false;
+  function newField(): GridColumnDef {
     const existingKeys = new Set(state.columns.map((col) => col.key));
     const existingLabels = new Set(state.columns.map((col) => col.label));
     let i = state.columns.length + 1;
@@ -657,7 +655,11 @@ export function createEditorStore(deps: EditorDeps) {
       labelIndex += 1;
       label = editorRuntime().defaultField(labelIndex);
     }
-    return updateFields([...state.columns, { key, label, fieldType: "text", required: false }]);
+    return { key, label, fieldType: "text", required: false };
+  }
+
+  async function addField(column = newField()): Promise<boolean> {
+    return updateFields([...state.columns, column]);
   }
 
   async function removeFieldByKey(key: string): Promise<boolean> {
@@ -825,6 +827,7 @@ export function createEditorStore(deps: EditorDeps) {
     duplicateRowAsDraft,
     commitDraftEdit,
     updateFields,
+    newField,
     addField,
     removeFieldByKey,
     planFieldRemoval,
