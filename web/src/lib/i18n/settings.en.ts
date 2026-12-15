@@ -84,7 +84,6 @@ export const settingsEn = {
     checkoutEmailAction: "Resend verification email (new tab)",
     checkoutContinue: "I’ve verified my email. Continue to checkout",
     checkoutRenewFailed: "We couldn’t refresh your verification status. Please try again shortly.",
-    checkoutLoginFailed: "We couldn’t open the verification page. Allow pop-ups and try again.",
     checkoutPilot: "During the pilot, only designated addresses can receive email.",
     checkoutEmailClaimMissing: "Your sign-in token is missing the email verification claim. Contact support.",
     seatsExpired: "Paid seats have expired. Existing members are kept; renew to add members.",
