@@ -69,5 +69,5 @@
     color: var(--error);
     font-size: 13px;
   }
-  @media (max-width: 960px) { button { min-width: 40px; min-height: 40px; } }
+  @media (max-width: 960px) { button { min-width: 44px; min-height: 44px; } }
 </style>
