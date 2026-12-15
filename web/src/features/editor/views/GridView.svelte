@@ -17,7 +17,7 @@
   import type { GridColumnDef, RecordIdString } from "@surreal-ck/shared/dto";
   import { formatDateValue } from "@surreal-ck/shared/date-format";
   import { formatGridNumber } from "../lib/number-display";
-  import { createGridDraftCapture, gridDraftConflict, parseGridCellDraft, type GridCellDraftPayload } from "../lib/grid-session-draft";
+  import { createGridDraftCapture, gridDraftConflict, parseGridCellDraft, type GridActiveEditFreeze, type GridCellDraftPayload } from "../lib/grid-session-draft";
   import { loadDrafts, removeDraft, type DraftEntry } from "../../../lib/session-draft";
 
   const copy = $derived($editorCatalog.messages);
@@ -206,9 +206,15 @@
     },
   });
 
+  let activeGridEdit = $state<GridActiveEditFreeze | null>(null);
+  let frozenGridSourceWhileEdit: GridSourceRow[] | null = null;
+
   /** 分组开启时按分组键插入分组分隔行，方便用户在表格内直接看见分组归属。 */
   const gridSource = $derived<GridSourceRow[]>(
     (() => {
+      // 编辑器打开期间不能把新 source 数组交给 RevoGrid：source 重设会重建编辑 overlay，
+      // 把用户尚未提交的输入重置成库值。编辑结束后下一个派生周期自然补齐 LIVE 差异。
+      if (activeGridEdit && frozenGridSourceWhileEdit) return frozenGridSourceWhileEdit;
       const rows = tableView.visibleRows.map((row) => ({ _id: row.id, ...row.values })) as GridSourceRow[];
       const out: GridSourceRow[] = [];
       let rowNumber = 0;
@@ -595,6 +601,15 @@
 
     draftCapture = createGridDraftCapture(grid, {
       sheetId: () => editorStore.activeSheetId,
+      onActiveChange: (edit) => {
+        if (edit) {
+          frozenGridSourceWhileEdit = gridSource;
+          activeGridEdit = edit;
+        } else {
+          activeGridEdit = null;
+          frozenGridSourceWhileEdit = null;
+        }
+      },
       cellAt: (rowIndex, key) => {
         const sourceRow = gridSource[rowIndex];
         if (!isGridRecordRow(sourceRow)) return null;
