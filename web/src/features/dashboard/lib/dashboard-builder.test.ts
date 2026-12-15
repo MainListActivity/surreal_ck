@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { compileDashboardWidgetQuery } from "../../../lib/dashboard-query";
 import {
   blankBuilderDraft,
   builderFieldOptions,
@@ -186,6 +187,25 @@ describe("blankBuilderDraft / builderFieldOptions — 表单初值与字段选�
       filters: [],
       limit: 12,
     });
+  });
+
+  test.each([
+    ["sum", "sum"],
+    ["avg", "mean"],
+    ["min", "min"],
+    ["max", "max"],
+  ] as const)("公式列可选作 %s 指标，预览仅使用字段标识", (op, fn) => {
+    const formula = { key: "subtotal", label: "小计", fieldType: "formula", formula: "votes * 3" };
+    const fields = builderFieldOptions([...columns, formula]);
+    const selected = fields.numericFields.find((column) => column.key === formula.key);
+    expect(selected).toEqual(formula);
+    const draft = { ...barDraft, chartType: "kpi" as const, metricOp: op, metricField: selected?.key ?? "" };
+    expect(validateBuilderDraft(draft)).toBeNull();
+    const widget = widgetFromDraft(draft, { widgets: [] });
+    expect(draftFromWidget(widget).metricField).toBe(formula.key);
+    const query = compileDashboardWidgetQuery(widget);
+    expect(query.sql).toContain(`math::${fn}(subtotal)`);
+    expect(query.sql).not.toContain(formula.formula);
   });
 
   test("数值指标含 number/currency/decimal；维度排除 reference/json/id；日期字段单列", () => {

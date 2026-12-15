@@ -172,8 +172,7 @@ describe("JJI-019 / JJI-020 公式与导出格式提示", () => {
     for (const source of [grid, manager]) {
       expect(source).toMatch(/if \(!canWriteSharedStructure\)\s*\{\s*globalThis.alert\(copy.onlyAdminCanAddFields\);\s*return;\s*\}\s*editorUi.openNewFieldEditor\(\)/);
     }
-    expect(editorZh.onlyAdminCanAddFields).toContain("管理员");
-    expect(editorZh.onlyAdminCanAddFields).toContain("公式列");
+    expect(editorZh.onlyAdminCanAddFields).toContain("只有管理员能加公式列");
     expect(editorZh.formulaFieldNote).toContain("结果为 NONE（空值，不是 0），表格显示「—」");
   });
 

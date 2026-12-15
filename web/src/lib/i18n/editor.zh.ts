@@ -331,7 +331,7 @@ export const editorZh = {
   expandDetails: "展开详情",
   ungrouped: "未分组",
   addColumn: "添加一列",
-  onlyAdminCanAddFields: "只有工作区管理员能添加字段（包括公式列）。",
+  onlyAdminCanAddFields: "只有管理员能加公式列。添加其他字段也需要管理员权限。",
   unfilled: "未填写",
   pasteDetected: (arg1: string | number, arg2: string | number) => `检测到粘贴：${arg1} 行 × ${arg2} 列`,
   pasteReadOnly: "当前不可写，粘贴未保存",
