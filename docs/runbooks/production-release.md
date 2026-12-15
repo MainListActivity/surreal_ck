@@ -21,6 +21,12 @@
 - 签名、主机身份、环境配置和生产审计取证都在受控通道完成。公开 GitHub 日志、job summary 和附件只列固定状态、版本、阶段及必要计数。失败也不回显原始错误或配置。
 - 验证未知或无法恢复时，停止扩大操作并交给授权值班负责人；如版本、健康、作业状态相互矛盾，分别记录证据并标为待核查。
 
+## 激活诊断的日志位置
+
+- 激活工作进程 stdout/stderr（含桥接走同端口还是旁路的定论行、各阶段计时）落在发布根目录下 `deploy-state/<release-id>.log`，不进 journald（保持发布工具不依赖主机日志的约定）。
+- 桥接进程自身的应用输出（boot 步骤、`[server] listening` 端口与 reusePort 标志）在 `deploy-state/bridge.log`；每次激活开头截断，只保留最近一次。正式 unit 的应用日志仍按 systemd unit 正常进 journald。
+- 排查「桥接是否就绪后才停主服务」类问题：对照 `<release-id>.log` 的 `bridge: ... is serving ... (reusePort, sha ...)` 行与 restart 行的时间顺序，以及 `bridge.log` 的 listening 时间戳。
+
 ## 文档中的站位符
 
 - `<ORIGIN_HOST>`、`<ORIGIN_RELEASE_DIR>`、`<ORIGIN_ENV_FILE>`、`<ORIGIN_HEALTH_URL>`：从受控发布清单取值。
