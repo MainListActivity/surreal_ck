@@ -1027,7 +1027,8 @@ class BlueGreenTests(unittest.TestCase):
                    "SURREAL_BG_LOCK_FILE": str(root / "lock"), "SURREAL_BG_CADDY_HOOK": str(root / "switch"),
                    "SURREAL_BG_NETRC": str(root / "netrc"), "SURREAL_BG_READY_SECONDS": "1",
                    "SURREAL_BG_DRAIN_SECONDS": "1"}
-            result = subprocess.run(["bash", str(script), operation, color], env=env, capture_output=True,
+            result = subprocess.run(["bash", "-c", 'sleep() { SECONDS=$((SECONDS + $1)); }; source "$0"',
+                                     str(script), operation, color], env=env, capture_output=True,
                                     text=True, timeout=8, check=False)
             log = (root / "log").read_text() if (root / "log").exists() else ""
             return result, log
