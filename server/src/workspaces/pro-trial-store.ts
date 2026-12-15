@@ -8,6 +8,7 @@ import { stableSha256 } from "../quota/canonical";
 import { AiAllowanceService, isRetryableTxnError } from "../ai-allowance/service";
 import type { TrialClaim, TrialOffer, TrialStore } from "./pro-trial";
 import type { ProvisioningBudget } from "./provisioning-budget";
+import { PROVISIONING_LEASE_TTL_SQL } from "./provisioning-lease";
 
 type Row = Record<string, unknown>;
 type Db = { query(sql: string, vars?: Record<string, unknown>): Promise<unknown> };
@@ -77,7 +78,7 @@ IF $error = NONE {
   LET $liveWorkspace = (SELECT VALUE id FROM workspace WHERE slug = $slug AND owner_subject = $subject
     AND provisioning_operation = <string>$claim AND provisioning_lease_until > $now LIMIT 1)[0];
   IF $row.state != "active" AND ($row.lease_until = NONE OR $row.lease_until <= $now) AND $liveWorkspace = NONE {
-    UPDATE $claim SET lease = $lease, lease_until = $now + 10m;
+    UPDATE $claim SET lease = $lease, lease_until = $now + ${PROVISIONING_LEASE_TTL_SQL};
   };
 };
 RETURN { error: $error, claim: (SELECT * FROM ONLY $claim), acquired: (SELECT lease FROM ONLY $claim).lease = $lease };
