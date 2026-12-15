@@ -83,7 +83,7 @@ export type BuilderFieldOptions = {
 /** 从 sheet 列定义（editorStore sheets）派生 builder 各下拉框的候选字段。 */
 export function builderFieldOptions(columns: GridColumnDef[]): BuilderFieldOptions {
   return {
-    numericFields: columns.filter((col) => col.fieldType === "number" || col.fieldType === "currency"),
+    numericFields: columns.filter((col) => col.fieldType === "number" || col.fieldType === "currency" || col.fieldType === "decimal"),
     dimensionFields: columns.filter(
       (col) =>
         col.key !== "id"

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { Decimal } from "surrealdb";
 import type { DashboardBuilderSpec } from "@surreal-ck/shared/dto";
 import type { SurrealConn } from "./surreal";
 import { runDashboardWidgetQuery } from "./dashboard-query";
@@ -71,6 +72,55 @@ describe("runDashboardWidgetQuery — widget 配置直连执行聚合预览", ()
     expect(calls[0].sql).toBe("SELECT math::sum(amount) AS value FROM type::table($tb) GROUP ALL LIMIT 1");
     expect(calls[0].bindings).toEqual({ tb: "ent_items" });
     expect(preview.result).toEqual({ value: 320, label: "amount 总和" });
+  });
+
+  test.each([
+    ["sum", "sum"],
+    ["avg", "mean"],
+    ["min", "min"],
+    ["max", "max"],
+  ] as const)("KPI %s 聚合保留 decimal 精度", async (op, fn) => {
+    const conn = fakeConn({
+      query: (async () => [{ value: new Decimal("9007199254740993.25") }]) as SurrealConn["query"],
+    });
+    const preview = await runDashboardWidgetQuery(conn, {
+      sourceTables: ["ent_items"],
+      baseTable: "ent_items",
+      metric: { op, field: "balance" },
+    });
+
+    expect(preview.sql).toBe(`SELECT math::${fn}(balance) AS value FROM type::table($tb) GROUP ALL LIMIT 1`);
+    expect(preview.result).toHaveProperty("value", "9007199254740993.25");
+  });
+
+  test("decimal 分类和时间聚合返回图表所需的数字", async () => {
+    const conn = fakeConn({
+      query: (async () => [{ key: "paid", x: "2026-01-01", value: new Decimal("1250000.50") }]) as SurrealConn["query"],
+    });
+    const spec: DashboardBuilderSpec = {
+      sourceTables: ["ent_items"],
+      baseTable: "ent_items",
+      metric: { op: "sum", field: "balance" },
+    };
+
+    expect((await runDashboardWidgetQuery(conn, { ...spec, dimensions: [{ field: "status" }] })).result).toEqual({
+      rows: [{ key: "paid", label: "paid", value: 1250000.5 }],
+    });
+    expect((await runDashboardWidgetQuery(conn, { ...spec, dimensions: [{ field: "created_at", bucket: "day" }] })).result).toEqual({
+      rows: [{ x: "2026-01-01", y: 1250000.5 }],
+    });
+  });
+
+  test("decimal 聚合无记录保留空值，查询失败仍抛出", async () => {
+    const spec: DashboardBuilderSpec = {
+      sourceTables: ["ent_items"],
+      baseTable: "ent_items",
+      metric: { op: "sum", field: "balance" },
+    };
+    expect((await runDashboardWidgetQuery(fakeConn(), spec)).result).toHaveProperty("value", null);
+
+    const conn = fakeConn({ query: async () => { throw new Error("query failed"); } });
+    await expect(runDashboardWidgetQuery(conn, spec)).rejects.toThrow("query failed");
   });
 
   test("KPI count_distinct 编译为子查询去重计数", async () => {
