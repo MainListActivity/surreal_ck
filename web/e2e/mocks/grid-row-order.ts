@@ -14,7 +14,24 @@ export function mockGridRowOrderConnection() {
   gridRowOrderConn = {
     status: "connected",
     subscribe: () => () => {},
-    query: (async (sql) => {
+    query: (async (sql, bindings) => {
+      if (/^UPDATE ONLY \$record SET/i.test(sql)) {
+        const row = rows.find((candidate) => candidate.id === String(bindings?.record));
+        if (!row) throw new Error(`Unknown row: ${String(bindings?.record)}`);
+        for (const match of sql.matchAll(/([a-z][a-z0-9_]*)\s*=\s*\$e(\d+)/gi)) {
+          const [, key, bindingIndex] = match;
+          if (row[key as keyof typeof row] !== bindings?.[`e${bindingIndex}`]) return undefined;
+        }
+        const setSql = sql.split(/\sWHERE\s/i)[0]?.split(/\sRETURN\s/i)[0] ?? sql;
+        const patch: Record<string, unknown> = {};
+        for (const match of setSql.matchAll(/([a-z][a-z0-9_]*)\s*=\s*\$v(\d+)/gi)) {
+          const [, key, bindingIndex] = match;
+          patch[key] = bindings?.[`v${bindingIndex}`];
+        }
+        Object.assign(row, patch);
+        onLive?.({ action: "UPDATE", value: { ...row } });
+        return { ...row };
+      }
       if (sql.includes("FROM sheet")) return [{
         id: "sheet:rows", label: "测试行序", table_name: "ent_rows", column_defs: [
           { key: "row_key", label: "行标识", field_type: "text" },
