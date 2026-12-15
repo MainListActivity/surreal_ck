@@ -1868,3 +1868,81 @@ localTest("transaction.paid 只入账不授予，completed 才开通年付权益
     seat_quantity: 3, revision: 1, effective_until: new DateTime(plannedEnd.toISOString()),
   }]);
 }, 15_000);
+
+async function productionTrialTarget(key: string) {
+  // 复刻生产邀请链路真实形态：manual+active 订阅挂试用计划修订，
+  // 试用计费账户即个人计费账户（personal:<subject>），用户为 owner。
+  // 与 claimTarget 的 trialing fixture 区分——这是 085 修复前被判 conflict 的形态。
+  const workspace = new StringRecordId(`workspace:${key}`);
+  const billingAccount = new StringRecordId(`billing_account:${key}`);
+  await db.query(`
+    CREATE $workspace CONTENT { db_name: $database, owner_subject: $subject, slug: $key, name: $key, status: "active" };
+    INSERT INTO user_workspace_index { workspace: $workspace, subject: $subject, email: $email, db_name: $database, role: "admin" };
+    LET $billing = (INSERT INTO billing_account { account_key: $accountKey, name: $email, kind: "personal", status: "active" }
+      ON DUPLICATE KEY UPDATE account_key = account_key)[0];
+    INSERT INTO billing_account_member { billing_account: $billing.id, subject: $subject, role: "owner", status: "active" }
+      ON DUPLICATE KEY UPDATE role = role;
+    LET $sub = CREATE ONLY quota_subscription CONTENT {
+      billing_account: $billing.id, source: "manual", status: "active",
+      revision: 1, correlation_id: "fixture"
+    };
+    CREATE quota_subscription_item CONTENT { subscription: $sub.id, workspace: $workspace, status: "active",
+      plan_revision: quota_plan_revision:trial_v4, revision: 1, effective_from: $start, correlation_id: "fixture" };
+  `, { workspace, billingAccount, database: `ws_${key}`, key, subject: checkoutSubject, email: checkoutEmail,
+    accountKey: `personal:${checkoutSubject}`, start: new DateTime(iso(periodStart)) }).collect();
+  return { workspace, billingAccount, customerId: checkoutCustomer, actorSubject: checkoutSubject };
+}
+
+localTest("manual+active 试用工作区可签发 checkout，年付完成后替换试用权益", async () => {
+  const key = "zz_active_trial_upgrade";
+  const target = await productionTrialTarget(key);
+  await db.query("DEFINE DATABASE ws_zz_active_trial_upgrade;").collect();
+
+  const statusBefore = await checkoutApi.request(`/api/workspaces/${key}/billing/checkout`);
+  expect(statusBefore.status).toBe(200);
+  expect(await statusBefore.json()).toMatchObject({ available: true });
+
+  const token = await checkoutToken(key);
+  const transaction = annualPayment("txn_active_trial_annual", 4, token, "team_cny_annual_once");
+  const paidAt = Date.now();
+  const plannedEnd = new Date(paidAt);
+  const paidMonth = plannedEnd.getUTCMonth();
+  plannedEnd.setUTCFullYear(plannedEnd.getUTCFullYear() + 1);
+  if (plannedEnd.getUTCMonth() !== paidMonth) plannedEnd.setUTCDate(0);
+  expect((await deliver("evt_active_trial_annual", "transaction.completed", iso(paidAt), transaction)).status).toBe(200);
+
+  const items = await quotaItems(target.workspace);
+  expect(items).toHaveLength(2);
+  const paid = items.find((item) => item.status === "active");
+  expect(paid).toMatchObject({ seat_quantity: 4, revision: 1, effective_until: new DateTime(plannedEnd.toISOString()) });
+  expect(items.find((item) => item.status === "ended")?.ended_reason).toBe("paddle_trial_conversion");
+}, 15_000);
+
+localTest("非试用计划的 manual+active 分配仍判 assignment-conflict", async () => {
+  // 运营赠送的正式套餐（非试用模板）不可被自服务购买静默替换，维持人工处理。
+  const key = "zz_comped_pro";
+  const workspace = new StringRecordId(`workspace:${key}`);
+  const billingAccount = new StringRecordId(`billing_account:${key}`);
+  await db.query(`
+    CREATE $workspace CONTENT { db_name: $database, owner_subject: $subject, slug: $key, name: $key, status: "active" };
+    INSERT INTO user_workspace_index { workspace: $workspace, subject: $subject, email: $email, db_name: $database, role: "admin" };
+    LET $billing = (INSERT INTO billing_account { account_key: $accountKey, name: $email, kind: "personal", status: "active" }
+      ON DUPLICATE KEY UPDATE account_key = account_key)[0];
+    INSERT INTO billing_account_member { billing_account: $billing.id, subject: $subject, role: "owner", status: "active" }
+      ON DUPLICATE KEY UPDATE role = role;
+    LET $sub = CREATE ONLY quota_subscription CONTENT {
+      billing_account: $billing.id, source: "manual", status: "active",
+      revision: 1, correlation_id: "fixture"
+    };
+    CREATE quota_subscription_item CONTENT { subscription: $sub.id, workspace: $workspace, status: "active",
+      plan_revision: quota_plan_revision:pro_v1, revision: 1, effective_from: $start, correlation_id: "fixture" };
+  `, { workspace, billingAccount, database: `ws_${key}`, key, subject: checkoutSubject, email: checkoutEmail,
+    accountKey: `personal:${checkoutSubject}`, start: new DateTime(iso(periodStart)) }).collect();
+
+  const status = await checkoutApi.request(`/api/workspaces/${key}/billing/checkout`);
+  expect(status.status).toBe(200);
+  expect(await status.json()).toMatchObject({ available: false });
+  const issued = await issueCheckout(key);
+  expect(issued.status).toBe(409);
+  expect(((await issued.json()) as { error?: { code?: string } }).error?.code).toBe("paddle-checkout-assignment-conflict");
+}, 15_000);
