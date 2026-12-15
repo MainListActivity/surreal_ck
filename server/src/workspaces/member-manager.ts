@@ -176,13 +176,14 @@ export function createMemberManager(options: MemberManagerOptions = {}): MemberM
       if (trustedInvitationUserId !== existing.id) {
         return { user: existing, activationUrl: null, accountState: "existing-provisioned", subject: null, created: false, idpUserId: null };
       }
-      const reissued = await idp.reissueActivation(existing.id);
+      const reissued = await idp.reissueActivation(existing.id, { sendInvitation: true });
       if (!reissued.activationUrl) throw new Error("IdP reissue activation returned no activation_url");
       return { user: reissued.user, activationUrl: reissued.activationUrl, accountState: "existing-provisioned", subject: null, created: false, idpUserId: existing.id };
     }
     const ensured = await idp.ensureUser({
       email: input.email,
       displayName: input.displayName ?? input.email,
+      sendInvitation: true,
       ...(input.idpCancellationToken ? { cancellationToken: input.idpCancellationToken } : {}),
     });
     if (ensured.activationUrl) {
@@ -197,7 +198,7 @@ export function createMemberManager(options: MemberManagerOptions = {}): MemberM
       if (!ensured.created && trustedInvitationUserId !== ensured.user.id) {
         return { user: ensured.user, activationUrl: null, accountState: "existing-provisioned", subject: null, created: false, idpUserId: null };
       }
-      const reissued = await idp.reissueActivation(ensured.user.id);
+      const reissued = await idp.reissueActivation(ensured.user.id, { sendInvitation: true });
       if (!reissued.activationUrl) throw new Error("IdP reissue activation returned no activation_url");
       return { user: reissued.user, activationUrl: reissued.activationUrl, accountState: "existing-provisioned", subject: null, created: false, idpUserId: ensured.user.id };
     }

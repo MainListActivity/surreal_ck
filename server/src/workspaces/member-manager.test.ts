@@ -286,6 +286,7 @@ describe("MemberManager.addMember", () => {
     expect(ensureInput).toEqual({
       email: "newbie@example.test",
       displayName: "New Bie",
+      sendInvitation: true,
       cancellationToken: "11111111-1111-4111-8111-111111111111",
     });
     expect(result).toEqual({ kind: "added", activationUrl, accountState: "new", idpUserId: "idp-user-1" });
@@ -303,6 +304,7 @@ describe("MemberManager.addMember", () => {
     ]);
     state.indexRows.push({ email: "pending@example.test", subject: null, idpUserId: "idp-pending" });
     const reissueUrl = "https://idp.example.test/t/ck/activate-account?token=reissued";
+    const reissueOptions: unknown[] = [];
     const idp = {
       findUserByEmail: async (email: string) => ({
         id: email === "pending@example.test" ? "idp-pending" : "idp-active",
@@ -311,10 +313,13 @@ describe("MemberManager.addMember", () => {
         status: email === "pending@example.test" ? "provisioned" : "active",
       }),
       ensureUser: async () => { throw new Error("unexpected ensure"); },
-      reissueActivation: async (userId: string) => ({
-        user: { id: userId, email: "pending@example.test", displayName: "Fixture", status: "provisioned" },
-        activationUrl: reissueUrl,
-      }),
+      reissueActivation: async (userId: string, options?: unknown) => {
+        reissueOptions.push(options);
+        return {
+          user: { id: userId, email: "pending@example.test", displayName: "Fixture", status: "provisioned" },
+          activationUrl: reissueUrl,
+        };
+      },
       cancelProvisionedUser: async () => "cancelled" as const,
     };
     const manager = createMemberManager({ getDbSession: fakeSessionFactory(state), namespace: "main", idpAdminSource: async () => idp });
@@ -323,6 +328,7 @@ describe("MemberManager.addMember", () => {
       .resolves.toEqual({ kind: "added", activationUrl: reissueUrl, accountState: "existing-provisioned", idpUserId: "idp-pending" });
     await expect(manager.addMember({ callerSubject: "admin-sub", slug: "acme", email: "active@example.test", isAdmin: false }))
       .resolves.toEqual({ kind: "added", activationUrl: null, accountState: "existing-active" });
+    expect(reissueOptions).toEqual([{ sendInvitation: true }]);
   });
   test("does not reissue when ensureUser loses the creation race to another invitation", async () => {
     const state = createFakeDbState();

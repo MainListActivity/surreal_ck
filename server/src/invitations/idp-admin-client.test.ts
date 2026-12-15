@@ -64,6 +64,66 @@ describe("G2 HttpIdpAdminClient (provision token)", () => {
     expect(JSON.stringify(log)).not.toContain("password");
   });
 
+  test.each([
+    [409, "email_delivery_disabled"],
+    [429, "email_rate_limited"],
+    [403, "forbidden"],
+  ] as const)("邮件通道不可用（%i %s）时回退为可复制激活链接", async (status, error) => {
+    const success = {
+      status: 201,
+      body: {
+        user: { id: "u-1", email: "lawyer@example.com", display_name: "陈律师", status: "provisioned" },
+        activation_url: "https://o.maplayer.top/activate-account?token=MANUAL_COPY",
+      },
+    };
+    const { impl, log } = fakeFetch(baseHandlers({
+      "POST /admin/tenants/t-1/users": (req) => req.body && Reflect.get(req.body, "send_invitation") === true
+        ? { status, body: { error } }
+        : success,
+    }));
+    const client = new HttpIdpAdminClient(CONFIG, impl);
+    const result = await client.ensureUser({ email: "lawyer@example.com", displayName: "陈律师", sendInvitation: true });
+    expect(result.created).toBe(true);
+    expect(result.activationUrl).toBe("https://o.maplayer.top/activate-account?token=MANUAL_COPY");
+    const posts = log.filter((r) => r.method === "POST" && r.url === "/admin/tenants/t-1/users");
+    expect(posts).toHaveLength(2);
+    expect(posts[0]?.body).toMatchObject({ send_invitation: true });
+    expect(posts[1]?.body).not.toHaveProperty("send_invitation");
+  });
+
+  test("邮件投递失败仍使用 IdP 返回的一次性链接；重签发同样回退", async () => {
+    const { impl, log } = fakeFetch(baseHandlers({
+      "POST /admin/tenants/t-1/users": () => ({
+        status: 201,
+        body: {
+          user: { id: "u-1", email: "lawyer@example.com", display_name: "陈律师", status: "provisioned" },
+          activation_url: "https://o.maplayer.top/activate-account?token=MAIL_FAILED_COPY",
+          email_delivery: "failed",
+        },
+      }),
+      "POST /admin/tenants/t-1/users/u-1/reissue-activation": (req) => req.body && Reflect.get(req.body, "send_invitation") === true
+        ? { status: 409, body: { error: "email_delivery_disabled" } }
+        : {
+            status: 200,
+            body: {
+              user: { id: "u-1", email: "lawyer@example.com", display_name: "陈律师", status: "provisioned" },
+              activation_url: "https://o.maplayer.top/activate-account?token=REISSUE_MANUAL",
+            },
+          },
+    }));
+    const client = new HttpIdpAdminClient(CONFIG, impl);
+    const created = await client.ensureUser({ email: "lawyer@example.com", displayName: "陈律师", sendInvitation: true });
+    expect(created.activationUrl).toContain("MAIL_FAILED_COPY");
+    expect(created.emailDelivery).toBe("failed");
+    const reissued = await client.reissueActivation("u-1", { sendInvitation: true });
+    expect(reissued.activationUrl).toContain("REISSUE_MANUAL");
+    expect(reissued.emailDelivery).toBeUndefined();
+    const reissuePosts = log.filter((r) => r.url === "/admin/tenants/t-1/users/u-1/reissue-activation");
+    expect(reissuePosts).toHaveLength(2);
+    expect(reissuePosts[0]?.body).toEqual({ send_invitation: true });
+    expect(reissuePosts[1]?.body).toBeUndefined();
+  });
+
   test("带撤销证明的建号与撤销分别限定等待时长", async () => {
     const { impl, log } = fakeFetch(baseHandlers({
       // test-kit 开通（带撤销凭证）必须走专用开户入口（dot 复核终版：显式来源证明）
