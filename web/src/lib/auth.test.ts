@@ -574,6 +574,28 @@ describe("OIDC SPA auth client", () => {
     expect(state.data).toEqual({ returnTo: "/" });
   });
 
+  test("生成账号切换授权请求时保留当前标签的应用令牌", async () => {
+    const expiresAt = "1893456000";
+    const storage = memoryStorage({ "oidc.access_token": ACCESS_WITH_SUB, "oidc.exp": expiresAt });
+    const settings = createOidcUserManagerSettings({
+      env: {
+        VITE_OIDC_ISSUER: "https://o.example.test/t/ck",
+        VITE_OIDC_CLIENT_ID: "web-client",
+        VITE_OIDC_REDIRECT_URI: "https://app.example.test/auth/callback",
+        VITE_OIDC_AUDIENCE: "https://auth.example.test",
+      },
+      origin: "https://app.example.test",
+      storage,
+    });
+    if (!settings) throw new Error("missing fixture settings");
+    const auth = createAuthClient({ storage, oidcClient: new OidcClient(settings) });
+
+    const authorize = new URL(await auth.createAccountSwitchUrl());
+    expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(auth.getToken()).toBe(ACCESS_WITH_SUB);
+    expect(storage.getItem("oidc.exp")).toBe(expiresAt);
+  });
+
   test("JJI-021 切换账号时已在途的静默刷新不会恢复旧令牌", async () => {
     const storage = memoryStorage({ "oidc.access_token": ACCESS_WITH_SUB, "oidc.exp": "1800" });
     const reply = Promise.withResolvers<void>();
