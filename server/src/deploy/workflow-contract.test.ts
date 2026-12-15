@@ -123,6 +123,20 @@ test -f "$state/second"
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("Compose 冒烟与 LiveKit 压测如实识别状态变化，不启动容器或发流", () => {
+    const step = runsOf(load("compose-smoke.yml")).find(run => run.includes("127.0.0.1:8080/health"));
+    expect(step).toContain('"surrealdb":"up"');
+    const loadScript = readFileSync(join(WORKFLOWS, "../../scripts/deploy/livekit/load.sh"), "utf8");
+    const probe = loadScript.replace(/\\\n\s*/g, " ").split("\n").find(line => line.includes('"$HEALTH_URL"'));
+    expect(probe).toContain("--fail");
+    for (const up of [true, false, true]) {
+      const payload = JSON.stringify(up ? { status: "ok", surrealdb: "up" } : { status: "degraded", surrealdb: "down" });
+      const stub = "HEALTH_URL=fixture; docker() { :; }; sleep() { :; }; curl() { echo '" + payload + "'; return " + (up ? 0 : 22) + "; }\n";
+      expect(runIn(WORKFLOWS, stub + step) === 0).toBe(up);
+      expect(runIn(WORKFLOWS, stub + probe) === 0).toBe(up);
+    }
+  });
 });
 
 describe("GitHub Actions 供应链固定", () => {
