@@ -265,3 +265,22 @@ test("账单深链接及侧栏入口接入当前工作区管理员条件", () =>
   expect(shell).toContain('canOpenAdminConsole && currentWorkspace?.slug === slug');
   expect(shell).toMatch(/\{:else if page === "billing"\}[\s\S]*?<WorkspaceBillingScreen[\s\S]*?canManage=\{canOpenBilling\}/u);
 });
+
+test("账单历史保留恢复计费前的退款和收据入口，仅门户授权者可进入", () => {
+  const transactions = ["14:37", "13:51"].map((time, i) => ({
+    ...bound.billing.transactions[0]!, id: "txn_hidden_" + i, occurredAt: "2026-11-28T" + time + ":00Z",
+    status: i ? "refunded" : "partially_refunded",
+  }));
+  const history = (canManageSubscription: boolean) => render(Details, { props: {
+    copy: billingZh, languageTag: "zh-CN", workspaceName: "Fixture",
+    state: { kind: "ready", billing: { canManageSubscription, transactions,
+      subscription: { ...bound.billing.subscription, currentPeriodStart: transactions[0]!.occurredAt } } },
+  } }).body;
+  const html = history(true);
+  expect(html).toContain("账单历史");
+  expect(html).toContain("13:51:00Z");
+  expect(html).toMatch(/部分退款[\s\S]*已退款/u);
+  expect(html).not.toMatch(/txn_hidden|partially_refunded/u);
+  expect(html).toContain("在客户门户查看收据");
+  expect(history(false)).not.toContain("在客户门户查看收据");
+});

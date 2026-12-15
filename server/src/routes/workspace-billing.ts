@@ -37,7 +37,7 @@ export function createWorkspaceBillingRoutes({
       const { system, workspace, isOwner } = await authorizeWorkspaceBilling(getDb, c.req.param("slug"), subject);
       const subscription = await findWorkspaceSubscription(system, workspace, environment);
       const [billing, portalCustomer] = await Promise.all([
-        readWorkspaceBilling(system, environment, subscription),
+        readWorkspaceBilling(system, environment, subscription, workspace),
         subscription && environment && workspacePortalCustomer(system, workspace, environment, subscription, subject, isOwner),
       ]);
       return c.json({ ...billing, canManageSubscription: !!portalCustomer });
