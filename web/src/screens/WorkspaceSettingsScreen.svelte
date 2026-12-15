@@ -4,7 +4,8 @@
   import type { ActivationSummaryV2 } from "@surreal-ck/shared";
   import EmptyState from "../components/EmptyState.svelte";
   import QuotaOverview from "../components/quota/QuotaOverview.svelte";
-  import { createAccountSwitchUrl, getToken, parseUserFromToken, refresh as renewSession } from "../lib/auth";
+  import { getToken, parseUserFromToken, refresh as renewSession } from "../lib/auth";
+  import { emailVerificationResendUrl } from "../lib/email-verification";
   import { api } from "../lib/api";
   import {
     addMember,
@@ -63,35 +64,9 @@
   let checkoutPending = $state(false);
   let checkoutError = $state<CheckoutIssue | null>(null);
   const pilot = $derived(checkoutError?.kind === "unverified" && checkoutVerificationPilot(parseUserFromToken(getToken())?.email));
-  const notice = $derived(checkoutError && checkoutNotice(checkoutError, copy, checkoutEmailVerificationLive || pilot));
+  const resendUrl = $derived(emailVerificationResendUrl(import.meta.env.VITE_OIDC_ISSUER, localeTag(language)));
+  const notice = $derived(checkoutError && checkoutNotice(checkoutError, copy, Boolean(resendUrl) && (checkoutEmailVerificationLive || pilot)));
   let renewalFailed = $state(false);
-  let loginFailed = $state(false);
-  let loginPending = $state(false);
-
-  async function verifyEmail() {
-    if (!notice?.action || checkoutPending || loginPending) return;
-    const slug = workspaceSlug;
-    loginPending = true;
-    loginFailed = false;
-    try {
-      // ma_hono /login/:tenant requires a fresh OIDC login_challenge for resend.
-      const tab = window.open("about:blank", "_blank");
-      if (!tab) throw new Error();
-      tab.opener = null;
-      try {
-        const url = await createAccountSwitchUrl();
-        if (slug !== workspaceSlug || tab.closed) tab.close();
-        else tab.location.replace(url);
-      } catch (error) {
-        tab.close();
-        throw error;
-      }
-    } catch {
-      if (slug === workspaceSlug) loginFailed = true;
-    } finally {
-      loginPending = false;
-    }
-  }
 
   const seatLimit = $derived(hostedCheckout?.slug === workspaceSlug ? hostedCheckout.seatLimit : null);
 
@@ -114,7 +89,6 @@
     if (connectionState !== "open" || !workspaceSlug || loadedSlug === workspaceSlug) return;
     loadedSlug = workspaceSlug;
     checkoutError = null;
-    loginFailed = false;
     void refresh();
   });
 
@@ -157,10 +131,9 @@
 
   async function startHostedCheckout() {
     const slug = workspaceSlug;
-    if (!isAdmin || !slug || checkoutPending || loginPending) return;
+    if (!isAdmin || !slug || checkoutPending) return;
     checkoutPending = true;
     renewalFailed = false;
-    loginFailed = false;
     try {
       if (checkoutError?.kind === "unverified") {
         const previous = getToken();
@@ -379,16 +352,15 @@
 
   {#if isAdmin && hostedCheckout?.slug === workspaceSlug && hostedCheckout.available}
     <div class="checkout">
-      <button type="button" class="primary-btn" disabled={checkoutPending || loginPending} onclick={() => void startHostedCheckout()}>
+      <button type="button" class="primary-btn" disabled={checkoutPending} onclick={() => void startHostedCheckout()}>
         {checkoutPending ? copy.workspace.preparingCheckout : checkoutError?.kind === "unverified" ? copy.workspace.checkoutContinue : copy.workspace.upgradeToPaid}
       </button>
       {#if notice}
         <p class="action-msg error" role="alert">{notice.message}</p>
-        {#if pilot}<p>{copy.workspace.checkoutPilot}</p>{/if}
+        {#if pilot && resendUrl}<p>{copy.workspace.checkoutPilot}</p>{/if}
         {#if renewalFailed && checkoutError?.kind === "unverified"}<p role="alert">{copy.workspace.checkoutRenewFailed}</p>{/if}
-        {#if notice.action}
-          <button type="button" class="ghost-btn" disabled={checkoutPending || loginPending} onclick={verifyEmail}>{notice.action}</button>
-          {#if loginFailed}<p class="action-msg error" role="alert">{copy.workspace.checkoutLoginFailed}</p>{/if}
+        {#if notice.action && resendUrl && !checkoutPending}
+          <a class="ghost-btn" href={resendUrl} target="_blank" rel="noopener noreferrer">{notice.action}</a>
         {/if}
       {/if}
     </div>

@@ -82,7 +82,6 @@ export const settingsZh = {
     checkoutEmailAction: "重新发送验证邮件（新标签页）",
     checkoutContinue: "已验证，继续结账",
     checkoutRenewFailed: "暂时无法刷新验证状态，请稍后重试。",
-    checkoutLoginFailed: "无法打开验证页面，请允许弹出窗口后重试。",
     checkoutPilot: "试点期间仅向指定邮箱发信。",
     checkoutEmailClaimMissing: "登录令牌缺少邮箱验证声明，请联系支持。",
     seatsExpired: "付费席位已到期。现有成员可保留，续费后可添加成员。",
