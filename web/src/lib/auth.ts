@@ -214,7 +214,7 @@ export function createOidcUserManagerSettings({
     },
     extraQueryParams: { audience },
     userStore: new WebStorageStateStore({ store: storage }),
-    stateStore: new WebStorageStateStore({ store: storage }),
+    stateStore: new WebStorageStateStore({ prefix: "mp.oidc-state.", store: storage }),
   };
 }
 

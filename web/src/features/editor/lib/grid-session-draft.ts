@@ -130,8 +130,14 @@ export function createGridDraftCapture(grid: DraftGrid, deps: GridDraftCaptureDe
     persistActive(target.value);
   };
 
-  const onKeyDown = (event: Event) => {
-    if ((event as KeyboardEvent).key === "Escape" && !(event as KeyboardEvent).isComposing && active) {
+  const onKeyDown = (event: KeyboardEvent) => {
+    // Safari 确认候选词时可能已结束 composition，但仍发送 229。
+    const composing = event.isComposing || event.keyCode === 229;
+    if (composing && event.target instanceof HTMLElement && event.target.closest("revogr-edit")) {
+      event.stopPropagation();
+      return;
+    }
+    if (event.key === "Escape" && !composing && active) {
       // Escape = 放弃编辑——用户意图是丢弃，草稿不留（applyOnClose 的边界情况按提交处理）。
       clearActive();
     }
