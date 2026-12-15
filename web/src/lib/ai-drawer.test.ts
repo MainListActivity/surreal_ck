@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { AiChatMessage, AiContextSnapshot, WorkflowSuspendedEvent } from "@surreal-ck/shared";
 import type { ChatStreamEvent, ChatStreamFrame, ResumeDecision } from "@surreal-ck/shared";
-import { createAiDrawerSession, type AiDrawerSession, type AiDrawerState, type AiDrawerStreamHandle, type ChatRunStart } from "./ai-drawer";
+import { createAiDrawerSession, researchPauseNotice, type AiDrawerSession, type AiDrawerState, type AiDrawerStreamHandle, type ChatRunStart } from "./ai-drawer";
 
 function context(workspaceSlug = "acme"): AiContextSnapshot & { workspaceSlug: string } {
   return {
@@ -1352,6 +1352,11 @@ test("复核资料超时提示重试，不自动重开，点重试仅续当前�
     query: "合成检索", retryCause: "platform_query_timeout" } });
   expect(h.session.snapshot().messages.find(message => message.role === "assistant")?.replyParts)
     .toEqual([{ code: "corpusTimedOut" }]);
+  const pause = h.session.snapshot().pendingIntents.at(-1)?.authorizationChange;
+  expect(pause?.retryCause).toBe("platform_query_timeout");
+  expect(researchPauseNotice(pause)).toBe("corpusTimedOut");
+  expect(researchPauseNotice({ query: "合成检索" })).toBe("authorizationChanged");
+  expect(researchPauseNotice({ query: "合成检索", restart: true })).toBe("researchEnded");
   expect(h.resumes).toHaveLength(0);
   expect(h.starts).toHaveLength(1);
   await h.session.continueResearch("id-2", "research-retry");

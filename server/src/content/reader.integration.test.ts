@@ -46,11 +46,11 @@ test("content reader development DB permissions", async () => {
       CREATE legal_article_version:a SET regulation_version=content_version:v, local_key='art-1', label='第一条', hierarchy_path=['编'], body_text='article body', locator={};
       CREATE content_citation:c SET document_version=content_version:v, local_citation_key='c1', relation_kind='explicit_citation', speaker='court', quoted_text='quoted excerpt', locator={}, resolution='verified', candidates=[];
       CREATE content_authorization_projection:p SET workspace_id='ws_test', revision='1', revision_number=1, digest='sha256:fixture', resolver_version='test', collections=['core'], content_actions=['browse'], ai_actions=[], allowed_subjects=['human'], confirmed_at=time::now(), confirmed_until=time::now()+1m, status='active';
-      CREATE content_read_gate:g SET version=content_version:v, item=content_item:i, license=source_license_revision:l, workspace_id='ws_test', revision='1', actions=['browse'], ai_actions=[], source_status='active', publication_status='published', license_from=time::now()-1h, license_until=NONE, license_actions=['browse','search','read','cite','export','research','generate'], collection_matched=true, allowed_subjects=['human'], status='active';
+      CREATE content_read_gate:['ws_test','content_version:v'] SET version=content_version:v, item=content_item:i, license=source_license_revision:l, workspace_id='ws_test', revision='1', actions=['browse'], ai_actions=[], source_status='active', publication_status='published', license_from=time::now()-1h, license_until=NONE, license_actions=['browse','search','read','cite','export','research','generate'], collection_matched=true, allowed_subjects=['human'], status='active';
       CREATE content_item:i2 SET public_id='i2', kind='legislation', publication_status='published';
       CREATE content_version:v2 SET public_id='v2', item=content_item:i2, revision=1, source=content_source:s, source_url='https://example.invalid/v2', fetched_at=time::now(), title='workspace two', body_text='workspace two body', body_sha256='w2', source_form='full_text', evidence=[], field_issues=[], processing={}, content_kind_payload={}, created_by_subject='fixture';
       CREATE content_authorization_projection:p2 SET workspace_id='ws_other', revision='1', revision_number=1, digest='sha256:other', resolver_version='test', collections=['core'], content_actions=['read'], ai_actions=[], allowed_subjects=['human-two'], confirmed_at=time::now(), confirmed_until=time::now()+1m, status='active';
-      CREATE content_read_gate:g2 SET version=content_version:v2, item=content_item:i2, license=source_license_revision:l, workspace_id='ws_other', revision='1', actions=['read'], ai_actions=[], source_status='active', publication_status='published', license_from=time::now()-1h, license_until=NONE, license_actions=['browse','search','read','cite','export','research','generate'], collection_matched=true, allowed_subjects=['human-two'], status='active';
+      CREATE content_read_gate:['ws_other','content_version:v2'] SET version=content_version:v2, item=content_item:i2, license=source_license_revision:l, workspace_id='ws_other', revision='1', actions=['read'], ai_actions=[], source_status='active', publication_status='published', license_from=time::now()-1h, license_until=NONE, license_actions=['browse','search','read','cite','export','research','generate'], collection_matched=true, allowed_subjects=['human-two'], status='active';
       CREATE ingestion_batch:staging_fixture SET public_id='staging-fixture', actor_subject='operator:fixture', idempotency_key='fixture', request_digest='digest', contract_version='1', request={}, source_license_snapshot={}, status='ready';
       CREATE platform_content_audit_event:audit_fixture SET kind='batch_received', actor_subject='operator:fixture', details={marker:'audit-secret'};
     `);
@@ -64,6 +64,20 @@ test("content reader development DB permissions", async () => {
     const rows = await reader.query("SELECT title, body_text FROM content_version;");
     expect(rows).toEqual([[expect.objectContaining({ title: 'synthetic' })]]);
     expect(JSON.stringify(rows)).not.toContain('synthetic body');
+
+    // The canonical key is only an address, never authority. Reject corruption,
+    // inactive / mismatched revision or a removed actor even when the key matches.
+    const gate = 'content_read_gate:["ws_test","content_version:v"]';
+    for (const [field, bad, original] of [
+      ["workspace_id", "'ws_wrong'", "'ws_test'"], ["version", "content_version:other", "content_version:v"],
+      ["revision", "'old'", "'1'"], ["status", "'closed'", "'active'"],
+      ["allowed_subjects", "['not-human']", "['human']"],
+    ] as const) {
+      await root.query(`UPDATE ${gate} SET ${field}=${bad};`);
+      expect(await reader.query("SELECT title FROM content_version:v;")).toEqual([[]]);
+      await root.query(`UPDATE ${gate} SET ${field}=${original};`);
+      expect(await reader.query("SELECT title FROM content_version:v;")).toEqual([[{ title: "synthetic" }]]);
+    }
 
     const system = new Surreal();
     const sync = new Surreal();
@@ -154,7 +168,7 @@ test("content reader development DB permissions", async () => {
       const makeLegacyProjection = () => root.query(`
         UPDATE content_authorization_projection:p SET status = "active", confirmed_at = time::now() - 10m,
           confirmed_until = time::now() - 1s, content_actions = ["search", "read"];
-        UPDATE content_read_gate:g SET status = "active", actions = ["search", "read"];
+        UPDATE content_read_gate:['ws_test','content_version:v'] SET status = "active", actions = ["search", "read"];
       `);
       await root.query(`
         DELETE content_entitlement_authority:["ws_test"];
@@ -343,17 +357,17 @@ test("content reader development DB permissions", async () => {
         expect(await attachedExchange(async () => { throw new Error("unexpected IdP exchange"); })(caller, {}))
           .toEqual({ ok: false, error: "workspace_inactive" });
         expect(await queryStatuses()).toEqual([[["closed"]], [["closed"]]]);
-        expect(await root.query('SELECT VALUE status FROM content_read_gate:g2;')).toEqual([["active"]]);
+        expect(await root.query("SELECT VALUE status FROM content_read_gate:['ws_other','content_version:v2'];")).toEqual([["active"]]);
       } finally { await workspace.close(); }
     } finally { await sync.close(); await system.close(); }
     expect(await reader.query("SELECT title FROM content_version:v;")).toEqual([[]]);
     expect(await root.query("SELECT status FROM content_authorization_projection:p;")).toEqual([[{ status: "closed" }]]);
-    expect(await root.query("SELECT status FROM content_read_gate:g;")).toEqual([[{ status: "closed" }]]);
+    expect(await root.query("SELECT status FROM content_read_gate:['ws_test','content_version:v'];")).toEqual([[{ status: "closed" }]]);
     expect(await root.query("SELECT status FROM content_authorization_projection:p2;")).toEqual([[{ status: "active" }]]);
-    expect(await root.query("SELECT status FROM content_read_gate:g2;")).toEqual([[{ status: "active" }]]);
+    expect(await root.query("SELECT status FROM content_read_gate:['ws_other','content_version:v2'];")).toEqual([[{ status: "active" }]]);
     await root.query(`
       UPDATE content_authorization_projection:p SET status = "active", confirmed_at = time::now(), confirmed_until = time::now() + 1m;
-      UPDATE content_read_gate:g SET status = "active";
+      UPDATE content_read_gate:['ws_test','content_version:v'] SET status = "active";
     `);
 
     // 客户内容读者不能读 staging / 审计；无权限写即使静默无行，也不能改变真实数据。
@@ -377,7 +391,7 @@ test("content reader development DB permissions", async () => {
     await reader.query("UPDATE content_authorization_projection SET status='closed';");
     expect((await root.query<Array<{ status: string }>>("SELECT status FROM content_authorization_projection;"))[0]?.[0]?.status).toBe("active");
     for (const actions of [["browse"], ["read"], ["cite"], ["export"], ["search"], []]) {
-      await root.query("UPDATE content_authorization_projection:p SET content_actions=$actions; UPDATE content_read_gate:g SET actions=$actions;", { actions });
+      await root.query("UPDATE content_authorization_projection:p SET content_actions=$actions; UPDATE content_read_gate:['ws_test','content_version:v'] SET actions=$actions;", { actions });
       const result = await reader.query("SELECT title, body_text, evidence, created_by_subject FROM content_version:v;");
       const body = JSON.stringify(result);
       expect(body.includes("synthetic body")).toBe(actions.includes("read"));
@@ -391,7 +405,7 @@ test("content reader development DB permissions", async () => {
       expect(citation.includes("quoted excerpt")).toBe(actions.includes("cite"));
       expect(article.includes("source_locator") || citation.includes("treatment_evidence")).toBe(false);
     }
-    await root.query("UPDATE content_authorization_projection:p SET content_actions=['browse','read']; UPDATE content_read_gate:g SET actions=['browse','read'];");
+    await root.query("UPDATE content_authorization_projection:p SET content_actions=['browse','read']; UPDATE content_read_gate:['ws_test','content_version:v'] SET actions=['browse','read'];");
     for (const [subject, revision, workspace] of [["other", "1", "ws_test"], ["human", "2", "ws_test"], ["human", "1", "ws_other"]]) {
       const denied = new Surreal();
       try {
@@ -399,17 +413,17 @@ test("content reader development DB permissions", async () => {
         await expect(denied.authenticate(await issue(subject, revision, "60s", workspace))).rejects.toThrow();
       } finally { await denied.close(); }
     }
-    await root.query("UPDATE content_authorization_projection:p SET allowed_subjects=[]; UPDATE content_read_gate:g SET allowed_subjects=[];");
+    await root.query("UPDATE content_authorization_projection:p SET allowed_subjects=[]; UPDATE content_read_gate:['ws_test','content_version:v'] SET allowed_subjects=[];");
     expect(await reader.query("SELECT title FROM content_version;" )).toEqual([[]]);
-    await root.query("UPDATE content_authorization_projection:p SET allowed_subjects=['human'], confirmed_until=time::now()-1s; UPDATE content_read_gate:g SET allowed_subjects=['human'];");
+    await root.query("UPDATE content_authorization_projection:p SET allowed_subjects=['human'], confirmed_until=time::now()-1s; UPDATE content_read_gate:['ws_test','content_version:v'] SET allowed_subjects=['human'];");
     expect(await reader.query("SELECT title FROM content_version:v;" )).toEqual([[]]);
     await root.query("UPDATE content_authorization_projection:p SET confirmed_until=time::now()+1m;");
-    await root.query("UPDATE content_item:i SET publication_status='withdrawn'; UPDATE content_read_gate:g SET publication_status='withdrawn';");
+    await root.query("UPDATE content_item:i SET publication_status='withdrawn'; UPDATE content_read_gate:['ws_test','content_version:v'] SET publication_status='withdrawn';");
     expect(await reader.query("SELECT title FROM content_version;" )).toEqual([[]]);
-    await root.query("UPDATE content_item:i SET publication_status='published'; UPDATE content_read_gate:g SET publication_status='published';");
-    await root.query("UPDATE content_read_gate:g SET license_until=time::now()-1s;");
+    await root.query("UPDATE content_item:i SET publication_status='published'; UPDATE content_read_gate:['ws_test','content_version:v'] SET publication_status='published';");
+    await root.query("UPDATE content_read_gate:['ws_test','content_version:v'] SET license_until=time::now()-1s;");
     expect(await reader.query("SELECT title FROM content_version:v;" )).toEqual([[]]);
-    await root.query("UPDATE content_read_gate:g SET license_until=NONE;");
+    await root.query("UPDATE content_read_gate:['ws_test','content_version:v'] SET license_until=NONE;");
     const other = new Surreal();
     try {
       await other.connect(url, { namespace: "test", database: "content" });

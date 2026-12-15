@@ -20,7 +20,7 @@ import type { SubAgentExecutor, SubAgentOutput } from "../workflows/router-workf
 import { type AiSettings } from "./model-config";
 import type { ContentResearchWindow } from "../../../src/research/window";
 import { logContentResearchUnavailable } from "../../../src/research/window-diagnostic";
-import { isResearchQueryTimeout } from "../../../src/research/retrieval-timeout";
+import { isResearchQueryTimeout, researchQueryTimeoutStage } from "../../../src/research/retrieval-timeout";
 import { outputLanguageGuidance } from "../../../src/ai/output-language";
 import type { EmbeddingProvider } from "../../../src/resources/research-save";
 import {
@@ -144,7 +144,7 @@ export function makeResearchExecutor(deps: ResearchExecutorDeps): SubAgentExecut
           // A deadline is an operational failure, not positive evidence of a missing entitlement.
           // Keep the permission boundary and do not log the query or the raw exception.
           corpusTimedOut = isResearchQueryTimeout(error);
-          logContentResearchUnavailable(corpusTimedOut ? "platform_query_timeout" : "platform_query_failed");
+          logContentResearchUnavailable(corpusTimedOut ? "platform_query_timeout" : "platform_query_failed", researchQueryTimeoutStage(error));
           platformEvidence = { evidence: [], rejected: [], candidatesSeen: 0 };
           corpusAvailability = "unavailable";
         }

@@ -80,6 +80,13 @@ export type ActiveAiRun = {
   messageId: string;
 };
 
+type ResearchPause = Pick<Extract<WorkflowSuspendedEvent, { kind: "authorization_changed" }>, "query" | "restart" | "retryCause">;
+
+export function researchPauseNotice(pause?: ResearchPause): "researchEnded" | "corpusTimedOut" | "authorizationChanged" {
+  if (pause?.restart) return "researchEnded";
+  return pause?.retryCause === "platform_query_timeout" ? "corpusTimedOut" : "authorizationChanged";
+}
+
 export type PendingAiIntent = {
   messageId: string;
   runId: string;
@@ -92,7 +99,7 @@ export type PendingAiIntent = {
    */
   suspendKey?: string;
   kind: "authorization_changed" | "ambiguous-candidates" | "resource-candidates" | "await-write-confirm" | "manual-research";
-  authorizationChange?: { query: string; restart?: boolean };
+  authorizationChange?: ResearchPause;
   candidates?: Array<{
     id: string;
     label: string;
@@ -671,11 +678,10 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
       }
       const key = suspendKey ? { suspendKey } : {};
       if (payload.kind === "authorization_changed") {
+        const authorizationChange = { query: payload.query, restart: payload.restart, retryCause: payload.retryCause };
         state.pendingIntents = [...state.pendingIntents, { messageId, runId: event.runId, ...key, kind: "authorization_changed",
-          authorizationChange: { query: payload.query, restart: payload.restart }, dismissed: false }];
-        const code = payload.restart ? "researchEnded"
-          : payload.retryCause === "platform_query_timeout" ? "corpusTimedOut" : "authorizationChanged";
-        patchMessage(messageId, { content: "", replyParts: [{ code }] });
+          authorizationChange, dismissed: false }];
+        patchMessage(messageId, { content: "", replyParts: [{ code: researchPauseNotice(authorizationChange) }] });
       } else if (event.payload.kind === "ambiguous-candidates" || event.payload.kind === "resource-candidates") {
         state.pendingIntents = [
           ...state.pendingIntents,

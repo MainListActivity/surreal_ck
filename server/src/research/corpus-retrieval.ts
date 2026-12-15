@@ -11,6 +11,7 @@ import { StringRecordId, type Surreal } from "surrealdb";
 import { LegalRetrievalRequestSchema } from "@surreal-ck/shared";
 import { retrievePlatformCandidates } from "./platform-retrieval";
 import type { EmbeddingProvider } from "../resources/research-save";
+import { runResearchQuery, type ResearchQueryStage } from "./retrieval-timeout";
 
 type Row = Record<string, unknown>;
 type Queryable = Pick<Surreal, "query">;
@@ -72,8 +73,15 @@ export type CorpusRetrievalResult = Readonly<{
   candidatesSeen: number;
 }>;
 
-async function queryRows(session: Queryable, sql: string, bindings?: Record<string, unknown>): Promise<Row[]> {
-  return rowsOf(await session.query(sql, bindings));
+export const PLATFORM_EVIDENCE_GATES_QUERY = `SELECT version, actions, ai_actions, license_actions
+ FROM content_read_gate WITH INDEX content_read_gate_version
+ WHERE workspace_id = $token.workspace_id AND revision = $token.entitlement_revision
+ AND version IN $versions AND status = "active" TIMEOUT 2s;`;
+
+async function queryRows(
+  session: Queryable, stage: ResearchQueryStage, sql: string, bindings?: Record<string, unknown>,
+): Promise<Row[]> {
+  return rowsOf(await runResearchQuery(stage, () => session.query(sql, bindings)));
 }
 
 /** content_read_gate 行 → 生效动作集（gate ∩ license；撤回/停用源在库层已不可见）。 */
@@ -168,11 +176,10 @@ export async function retrieveAuthorizedCorpus(input: {
     return { evidence: [], rejected: [], candidatesSeen: facetRows.length };
   }
 
-  // 2) 生效动作：读自己的 gate（PERMISSIONS 只放行本 workspace 本 revision 的行）。
-  const gateRows = await queryRows(
-    session,
-    `SELECT version, actions, ai_actions, license_actions FROM content_read_gate WHERE status = "active";`,
-  );
+  // 2) 重新读当前票据下这些版本的 gate，不沿用召回时的权限；引擎仍逐行验 PERMISSIONS。
+  const gateRows = await queryRows(session, "evidence_gate", PLATFORM_EVIDENCE_GATES_QUERY, {
+    versions: candidates.map(candidate => new StringRecordId(candidate.versionId)),
+  });
   const gates = new Map<string, { content: string[]; ai: string[] }>();
   for (const row of gateRows) {
     const versionId = row.version == null ? null : String(row.version);
@@ -198,10 +205,10 @@ export async function retrieveAuthorizedCorpus(input: {
     // 3) 版本事实：read 不获准时 body_text 字段在库层不可见（NONE）。
     //    content_source 表对读者不可见，sourceKey 从 source 记录 id 派生。
     const versionRows = await queryRows(
-      session,
+      session, "evidence_version",
       `SELECT id, item, public_id, title, version_label, source_url, body_text, body_sha256,
         source, published_on
-        FROM content_version WHERE id = $version;`,
+        FROM content_version WHERE id = $version TIMEOUT 3s;`,
       { version: new StringRecordId(candidate.versionId) },
     );
     const version = versionRows[0];
@@ -259,8 +266,8 @@ export async function retrieveAuthorizedCorpus(input: {
     // 4a) 法规类内容：按条登记（locator 指向版本正文的精确位置）。
     if (candidate.kind === "legislation") {
       const articleRows = await queryRows(
-        session,
-        `SELECT local_key, label, body_text, locator FROM legal_article_version WHERE regulation_version = $version;`,
+        session, "evidence_article",
+        `SELECT local_key, label, body_text, locator FROM legal_article_version WHERE regulation_version = $version TIMEOUT 3s;`,
         { version: new StringRecordId(candidate.versionId) },
       );
       for (const article of articleRows) {
@@ -274,9 +281,9 @@ export async function retrieveAuthorizedCorpus(input: {
     // 4b) 裁判文书：引用片段 quoted_text 只有 cite 获准才可见；无结构化引用时走 4c。
     if (candidate.kind === "judicial_document") {
       const citationRows = await queryRows(
-        session,
+        session, "evidence_citation",
         `SELECT local_citation_key, quoted_text, locator, raw_law_name, raw_article_label
-          FROM content_citation WHERE document_version = $version;`,
+          FROM content_citation WHERE document_version = $version TIMEOUT 3s;`,
         { version: new StringRecordId(candidate.versionId) },
       );
       for (const citation of citationRows) {

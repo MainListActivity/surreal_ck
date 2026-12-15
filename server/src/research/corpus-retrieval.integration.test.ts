@@ -8,7 +8,7 @@ import { defineReaderFixture } from "../../test/define-reader-fixture";
 import { ensurePlatformContentSchema } from "../content/schema";
 import { writeContentReaderProjection } from "../content/reader-projection";
 import type { ContentReaderProjectionWrite } from "../content/reader-exchange";
-import { retrieveAuthorizedCorpus } from "./corpus-retrieval";
+import { PLATFORM_EVIDENCE_GATES_QUERY, retrieveAuthorizedCorpus } from "./corpus-retrieval";
 import { LegalRetrievalRequestSchema } from "@surreal-ck/shared";
 import { retrievePlatformCandidates, PLATFORM_HNSW_QUERY, PLATFORM_EXACT_QUERY, PLATFORM_KEYWORD_QUERY } from "./platform-retrieval";
 import { createEmbeddingProfileKey } from "../resources/research-save";
@@ -65,7 +65,7 @@ localTest("授权语料检索在真实引擎上按 gate 强制授权", async () 
       CREATE content_publication_projection:b SET item=content_item:b, version=content_version:b, searchable_text='乙法', indexed_at=time::now(), publication_revision=1;
     `, { body, bodyHash: digestOf(body) });
     await root.query("UPSERT platform_content_schema_version:current CONTENT { version: 6, applied_at: time::now() };");
-    expect((await ensurePlatformContentSchema(root, { namespace: "test", database: "content" })).appliedVersions).toEqual([7, 8, 9, 10, 11]);
+    expect((await ensurePlatformContentSchema(root, { namespace: "test", database: "content" })).appliedVersions).toEqual([7, 8, 9, 10, 11, 12]);
     await sync.connect(url, { namespace: "test", database: "content" });
     await sync.signin({ namespace: "test", database: "content", access: "content_projection_sync", variables: { pass } })
       .catch((error: unknown) => { throw new Error("fixture projection SIGNIN failed", { cause: error }); });
@@ -144,6 +144,20 @@ localTest("授权语料检索在真实引擎上按 gate 强制授权", async () 
     expect(evidence.sourceKey).toBe("s");
     expect(JSON.stringify(result)).not.toContain("CANARY-DENIED");
     expect(JSON.stringify(result)).not.toContain("b-v1");
+
+    // 候选已召回后才关 gate：证据登记不能沿用先前授权，也不可拿外工作区的 gate 兜底。
+    const gatedReader = { query: ((sql: string, bindings?: Record<string, unknown>) => {
+      if (sql !== PLATFORM_EVIDENCE_GATES_QUERY) return reader.query(sql, bindings);
+      return (async () => {
+        await root.query("UPDATE content_read_gate SET status='closed' WHERE workspace_id='ws_test' AND version=content_version:a;");
+        return await reader.query(sql, bindings);
+      })();
+    }) as Surreal["query"] };
+    const changedBeforeEvidence = await retrieveAuthorizedCorpus({ session: gatedReader, query: "合同" });
+    expect(changedBeforeEvidence.candidatesSeen).toBe(1);
+    expect(changedBeforeEvidence.evidence).toEqual([]);
+    expect(changedBeforeEvidence.rejected).toEqual([{ versionPublicId: "a-v1", reason: "ai_use_denied" }]);
+    await root.query("UPDATE content_read_gate SET status='active' WHERE workspace_id='ws_test' AND version=content_version:a;");
 
     // LCA07：每次研究都建立新的 RECORD 租约会话，不缓存检索结果或复用旧证据。
     const { makeResearchExecutor } = await import("../../ai/mastra/agents/research-agent");
