@@ -231,19 +231,538 @@ export type AppOptions = {
   quotaNotifications?: QuotaNotificationService;
   quotaOpsConsole?: QuotaOpsConsolePort;
   quotaOpsPreflight?: QuotaOpsPreflightPort;
-  /** 平台内容维护服务；生产默认使…10974 tokens truncated…ansaction" as const } : {}),
-    customerId: row.customer_id ?? null, planCode: row.hosted_price_code ?? null,
-    seatQuantity: row.seat_quantity ?? null, status: row.status, quotaState: row.quota_state,
-    ...(row.auto_review_reason ? { reviewReason: row.auto_review_reason } : {}),
-  }));
+  /** 平台内容维护服务；生产默认使用独立内容库的 publisher 会话。 */
+  platformContentService?: PlatformContentService;
+  /** 团队主动共享的启用摘要服务；运营页面与 MCP 复用。 */
+  activationSummaryService?: ActivationSummaryService;
+  /** 运营机会与内部跟进队列；页面和 MCP 复用。 */
+  opsFollowUpService?: OpsFollowUpService;
+  opsProposalService?: OpsProposalService;
+  opsAutonomyService?: OpsAutonomyService;
+  opsRunService?: OpsRunService;
+  productEntitlementService?: ProductEntitlementService;
+  /** LCA11 公开发现服务；测试可注入替身，默认走 publisher + _system root。 */
+  discoverService?: DiscoverService;
+  contentReaderExchange?: ContentReaderExchangeHandler;
+  /** 虚拟员工生命周期服务（VER02）；默认生产装配。 */
+  employeeRuntime?: Pick<EmployeeRuntime, "inspect">;
+  /** qa-probe 受控投递口（VER 联验补齐）；默认生产共享单例。 */
+  employeeTriggerRuntime?: Pick<EmployeeTriggerRuntime, "enqueue" | "start" | "registerHandler">;
+  employeeLifecycle?: EmployeeLifecycle;
+  /** slug → db_name 解析（路由层 scope 校验用）；默认 root 读 _system。 */
+  employeeWorkspaceResolver?: (slug: string) => Promise<{ dbName: string } | null>;
+  /** 虚拟办公室一次性 bootstrap（VO02）；默认生产装配（lifecycle + 通用 trigger runtime）。 */
+  officeBootstrap?: OfficeBootstrapAction;
+  /** VO03：人类请求终态唤醒；默认生产装配（caller session 校验 + 通用 trigger runtime）。 */
+  officeRequestWake?: (input: {
+    slug: string;
+    callerToken: string;
+    notificationId: string;
+  }) => Promise<import("../ai/office/office-trigger-adapter").OfficeRequestWakeResult>;
+  /** VO06：管理员任务投递（assignee=虚拟员工的 office_task → 通用触发）。 */
+  officeTaskDispatch?: (input: {
+    slug: string;
+    callerToken: string;
+    taskId: string;
+    requestKey?: string;
+  }) => Promise<import("../ai/office/office-trigger-adapter").OfficeTaskDispatchResult>;
+  /** LCA05 共享 AI 额度门禁；注入后 /api/chat 新 run 在启动 workflow 前原子预留。 */
+  aiAllowance?: AiAllowanceService;
+  /** 虚拟员工 runtime 健康/容量快照（VER06）；默认读进程内 runtime 指标。 */
+  employeeRuntimeHealth?: () => EmployeeRuntimeMetrics & { startup: EmployeeStartupProgress };
+  /** ops 路由鉴权 seam；默认 requirePlatformOperator。 */
+  requireOperator?: () => MiddlewareHandler<AppBindings>;
+  /** /health 探测连接受控演练服务；默认生产装配（专用探测连接 + 限频/审计）。 */
+  surrealHealthExercise?: SurrealHealthExercisePort;
+  /** LCA06：调用者 content_reader 研究窗口工厂；默认生产装配（search exchange 复用）。 */
+  createContentResearchSession?: ContentResearchSessionFactory;
+  /** LCA14/D1：recover/WS 补取的交付复核器工厂；默认生产实现（事实+快照重算，不经 IdP）。 */
+  createDeliveryVerifier?: (user: SessionUser) => DeliveryPlatformVerifier;
+  /** LCA14：灰度开关控制面服务；注入替身供测试，默认生产 Surreal store。挂载 /api/ops/rollout/*。 */
+  rolloutGateService?: RolloutGateService;
+  /** LCA14：内容/AI 灰度开关检查器；content-reader、search、legal 检索与 AI chat 共用。默认真实实现（每请求读 _system）。 */
+  rolloutGates?: RolloutGateChecker;
+  /** G2：运营代办开通服务；默认生产装配（IdP provision token client + workspace creator + 权益/额度）。 */
+  inviteService?: InviteService;
+  testKitService?: TestKitService;
+  /** 会议 SFU 服务；测试注入只读副本以覆盖桥接闸，默认生产装配。 */
+  meetingSfu?: PrivateMeetingSfu;
+  /** 会议 V2 服务；测试注入内存 store 实例，默认生产 Surreal store。 */
+  meetingV2Service?: MeetingV2;
+  /** 会议 V2 主持人令牌活性检查；测试注入替身，默认 IdP introspection。 */
+  meetingV2CheckActivity?: (token: string) => Promise<boolean>;
+  /** G2-rot：平台密封密钥仓；默认由 PLATFORM_SECRET_KEY 装配（缺省即 null，轮换端点 503、token 源回退 env）。 */
+  platformSecretStore?: PlatformSecretStore | null;
+  /** G2-rot：provision token 懒解析源；默认密封仓优先、IDP_PROVISION_TOKEN 兜底。 */
+  provisionTokenSource?: ProvisionTokenSource;
+  /** 11.1 债权人令牌入口；默认生产 ClaimsPortalService。 */
+  claimsPortalService?: ClaimsPortalService;
+};
+
+/** createApp 返回的 Hono 实例上额外挂载的 Bun WS handler；startup 把它透传给 Bun.serve。 */
+export type AppWithWebSocket = Hono<AppBindings> & {
+  websocket: typeof websocket;
+  startTrialJobWorker: ProTrialJobs["startWorker"];
+  startInvitationRecovery: () => { stop(): void };
+};
+
+/**
+ * 生产 AI 自动装配：env 中 AI_PROVIDER / AI_MODEL / AI_API_KEY 三者齐备才接线（生产部署默认走这条）。
+ * 任何一项缺失 → 返回 undefined，调用方落到 NOT_WIRED_AI_SERVICE 的 501，部署可观测、不静默。
+ */
+function buildAutoAiChatService(
+  runBus: RunBus,
+  platformContentService: PlatformContentService,
+  embeddingProvider: EmbeddingProvider | undefined,
+  createContentResearchSession: ContentResearchSessionFactory,
+  internalAiGate: InternalAiGate,
+): AiChatService | undefined {
+  if (!env.AI_PROVIDER || !env.AI_MODEL || !env.AI_API_KEY || !env.AI_DELIVERY_KEY) return undefined;
+  // TYPESAFE_API_KEY 缺省 → decisionModel 为 undefined，意图分类保持纯 LLM 路径。
+  const decisionModel = env.TYPESAFE_API_KEY
+    ? createTypeSafeDecisionModel({
+        apiKey: env.TYPESAFE_API_KEY,
+        model: env.JEV_MODEL,
+        timeoutMs: env.JEV_TIMEOUT_MS,
+      })
+    : undefined;
+  const { runner, resumer } = createMastraRunner({
+    settings: {
+      internalAiGate,
+      provider: env.AI_PROVIDER,
+      model: env.AI_MODEL,
+      apiKey: env.AI_API_KEY,
+      baseUrl: env.AI_BASE_URL,
+    },
+    decisionModel: decisionModel ? meteredDecision(decisionModel, internalAiGate, env.JEV_MODEL) : undefined,
+    jevConfidenceThreshold: env.JEV_CONFIDENCE_THRESHOLD,
+    // 资源检索查询向量与保存路径共用同一服务端 embedding key（RR-014）
+    embeddingProvider,
+    // LCA06：授权内容研究窗口（content_reader 会话服务端自持；复用 LCA04 search exchange）
+    // LCA14：与 HTTP 路径共用同一开关接线（search exchange 内嵌 legal_content_access 检查）。
+    createContentResearchSession,
+  });
+  return createAiChatService({ runBus, runner, resumer });
 }
 
-export async function findPaddleClaimTargets(db: OpsControlDb, kind: "workspace" | "billing_account", query: string): Promise<OpsTarget[]> {
-  const key = kind === "workspace" ? "slug" : "account_key";
-  const [rows] = await db.query<[{ id: RecordId; name: string; key: string }[]]>(`
-    SELECT id, name, ${key} AS key FROM ${kind} WHERE status = "active"
-      AND ((<string> id) = $query OR string::lowercase(${key}) CONTAINS $needle OR string::lowercase(name) CONTAINS $needle)
-    ORDER BY key LIMIT $limit TIMEOUT 15s;
-  `, { query, needle: query.toLowerCase(), limit: pageSize }).collect();
-  return rows.map((row) => ({ ...row, id: String(row.id) }));
+function createDefaultQuotaReadService(): QuotaReadService {
+  return new QuotaReadService(
+    new SurrealQuotaAuthorityReader(),
+    new SurrealNativeQuotaClient({
+      async query<T>(sql: string, params?: Record<string, unknown>): Promise<T> {
+        return await getRootConnection().query(sql, params) as T;
+      },
+    }),
+    new QuotaInfoCache(),
+    new QuotaObservationService(new SurrealQuotaObservationStore()),
+  );
+}
+
+function createDefaultPlatformContentService(): PlatformContentService {
+  const store = new SurrealPlatformContentStore(contentPublisherQuery);
+  return new PlatformContentService({
+    store,
+    // 来源由运营端登记到平台内容库；动态读取避免发布进程重启后回退到旧配置。
+    sourceProvider: { list: () => store.listSources?.() ?? Promise.resolve([]) },
+    activeCollectionKeys: activeContentCollectionKeys,
+  });
+}
+
+const defaultQuotaOperatorIntents: QuotaOperatorIntentPort = {
+  submitOperatorIntent(input) {
+    const db = getRootConnection();
+    return new QuotaLifecycleCoordinator(
+      new SurrealQuotaLifecycleStore(db),
+      new SurrealEntitlementRefreshService(db),
+      `quota:http:${process.pid}`,
+    ).submitOperatorIntent(input);
+  },
+};
+
+/** 默认 AI 服务：AI 装配未接线时让 /api/chat 明确返回 501，而不是 404 / 静默 500。 */
+const NOT_WIRED_AI_SERVICE: AiChatService = {
+  async startChat() {
+    throw new HttpError(501, "ai-not-configured", "AI chat service is not wired up in this deployment");
+  },
+  async resumeChat() {
+    throw new HttpError(501, "ai-not-configured", "AI chat service is not wired up in this deployment");
+  },
+};
+
+/**
+ * 装配所有路由，返回链式 .route() 推导出的 Hono（**保留** 每条子路由 schema）。
+ * 一旦改回逐条 in-place `app.route(...)` 调用或给返回值标 `: Hono<AppBindings>`，
+ * schema 会被丢弃、hc<AppType> 的 path 退化为 unknown。AppType 从这里推导。
+ */
+function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiStreamRoutes>, trialJobs: ProTrialJobs) {
+  const assertWorkspaceWritable = options.assertWorkspaceWritable ?? defaultAssertWorkspaceWritable;
+  const workspaceScope = options.workspaceScope ?? createWorkspaceScopeModule();
+  const idpTokenScopeAdapter = options.idpTokenScopeAdapter ?? createIdpTokenScopeAdapter();
+  const workspaceCreator = options.workspaceCreator ?? createWorkspaceCreator({ idpTokenScopeAdapter, deliverTrial: deliverProTrial });
+  const workspaceSettingsManager = options.workspaceSettingsManager ?? createWorkspaceSettingsManager();
+  const memberManager = options.memberManager ?? createMemberManager();
+  const runRegistry = options.runRegistry ?? createRunRegistry();
+  const runBus = options.runBus ?? createRunBus();
+  const embeddingProvider =
+    options.embeddingProvider ??
+    (env.EMBEDDING_API_KEY
+      ? createOpenAiCompatibleEmbeddingProvider({ apiKey: env.EMBEDDING_API_KEY })
+      : undefined);
+  const platformContentService = options.platformContentService ?? createDefaultPlatformContentService();
+  const opsAutonomyService = options.opsAutonomyService
+    ?? new OpsAutonomyService(new SurrealOpsAutonomyStore());
+  const activationSummaryService = options.activationSummaryService
+    ?? new ActivationSummaryService(new SurrealActivationSummaryStore(), opsAutonomyService);
+  const opsFollowUpService = options.opsFollowUpService
+    ?? new OpsFollowUpService(new SurrealOpsFollowUpStore(), undefined, opsAutonomyService);
+  const opsProposalService = options.opsProposalService
+    ?? new OpsProposalService(new SurrealOpsProposalStore(), opsFollowUpService, opsAutonomyService);
+  const opsRunService = options.opsRunService ?? new OpsRunService(new SurrealOpsRunStore(), opsAutonomyService);
+  // LCA14：全链路共用同一开关检查器（每请求读 _system，无缓存）；默认生产实现。
+  const rolloutGates = options.rolloutGates ?? createRolloutGateChecker();
+  const contentSearchExchange = createContentSearchExchangeHandler({ rolloutGates });
+  const contentResearchSession = options.createContentResearchSession
+    ?? createContentResearchSessionFactory({ searchExchange: contentSearchExchange });
+  const rolloutGateService = options.rolloutGateService
+    ?? new RolloutGateService(new SurrealRolloutStore());
+  const internalAiRegistration = new InternalAiRegistration(async () => getRootDatabaseSession("_system"), new CompanyStatusClient(env.INTERNAL_AI_COMPANY_STATUS_URL));
+  const internalAiGate = new InternalAiGate(new InternalAiStore(async () => getRootDatabaseSession("_system")), activity => internalAiRegistration.assertCurrent(activity));
+  const autoAiChatService = options.aiChatService
+    ?? buildAutoAiChatService(runBus, platformContentService, embeddingProvider, contentResearchSession, internalAiGate);
+  const aiAllowanceService = options.aiAllowance ?? new AiAllowanceService({
+    workspaceSession: async (db) => (await getRootDatabaseSession(db)) as unknown as AllowanceQueryable,
+    systemSession: async () => (await getRootDatabaseSession("_system")) as unknown as AllowanceQueryable,
+  });
+  // LCA13：运营解释视图注入真实账本事实、投影核验与幂等 plan-cycle 同步。
+  const aiAllowancePlanCycle = new AiAllowancePlanCycleSynchronizer({
+    workspaceSession: async (db) => (await getRootDatabaseSession(db)) as unknown as AllowanceQueryable,
+  });
+  const productEntitlementService = options.productEntitlementService
+    ?? new ProductEntitlementService(
+      new SurrealProductEntitlementStore(),
+      undefined,
+      {
+        aiStatus: createAiAllowanceOpsStatus(aiAllowanceService),
+        projectionVerify: createProjectionVerifier(),
+        syncPlanCycle: async (directive, correlationId) => {
+          await aiAllowancePlanCycle.sync(directive, correlationId);
+        },
+      },
+    );
+  const platformSecretStore = options.platformSecretStore !== undefined
+    ? options.platformSecretStore
+    : createPlatformSecretStore(env.PLATFORM_SECRET_KEY);
+  const provisionTokenSource = options.provisionTokenSource ?? createProvisionTokenSource({
+    secretStore: platformSecretStore,
+    envToken: env.IDP_PROVISION_TOKEN,
+  });
+  const idpBaseUrl = (env.IDP_ADMIN_BASE_URL ?? new URL(env.OIDC_ISSUER).origin).replace(/\/+$/, "");
+  const idpTenantSlug = env.IDP_ADMIN_TENANT
+    ?? env.OIDC_ISSUER.replace(/\/+$/, "").split("/").pop()
+    ?? "ck";
+  const idpAdminSource = createIdpAdminClientSource({
+    tokenSource: provisionTokenSource,
+    baseUrl: idpBaseUrl,
+    tenantSlug: idpTenantSlug,
+  });
+  const inviteService = options.inviteService ?? new InviteService({
+    idp: idpAdminSource,
+    workspaceCreator,
+    products: productEntitlementService,
+    allowance: aiAllowanceService,
+    store: new SurrealInviteAuditStore(),
+    defaultProductRevision: async () => {
+      const db = await getRootDatabaseSession("_system");
+      const row = (await db.query(
+        "SELECT VALUE revision.product_revision FROM ONLY pro_trial_configuration:current;",
+      )) as unknown;
+      const value = (Array.isArray(row) ? row : [row]).find((v) => v != null);
+      return value == null ? null : String(value);
+    },
+  });
+  const discoverService = options.discoverService ?? createDiscoverService({
+    content: contentPublisherQuery,
+    system: {
+      async query(sql, params) {
+        return (await getRootDatabaseSession("_system", env.SURREAL_NS)).query(sql, params);
+      },
+    },
+    entitlementStore: new SurrealProductEntitlementStore(),
+  });
+  const quotaReadService =
+    options.quotaReadService ?? createDefaultQuotaReadService();
+  const quotaOpsConsole =
+    options.quotaOpsConsole ?? new SurrealQuotaOpsConsole();
+  const quotaOpsPreflight =
+    options.quotaOpsPreflight
+    ?? new QuotaOpsPreflightService(
+      quotaReadService as unknown as QuotaOpsFreshReadPort,
+      quotaOpsConsole,
+    );
+
+  const base = new Hono<AppBindings>();
+  const publicAnnouncements = createPublicAnnouncementReader();
+  const resolvePortalWorkspace = options.employeeWorkspaceResolver ?? resolveWorkspaceBySlug;
+  const meetingEvidence = configuredMeetingEvidence();
+  const recording = configuredTrackRecording();
+  let roster: RosterMeetingService;
+  const evidenceJobs = meetingEvidence && recording && meetingEvidence.finalization(
+    (job) => job.kind === "daily" ? finalizeDaily(meetingEvidence, recording, job) : roster.finalizeEvidence(job),
+    evidenceAbandonReason(workspaceDatabaseExists),
+  );
+  const meetingSfu = options.meetingSfu ?? createPrivateMeetingSfu(env, recording?.start.bind(recording),
+    meetingEvidence && recording && evidenceJobs ? dailyRecording(meetingEvidence, recording, evidenceJobs) : undefined, recording?.ready.bind(recording));
+  roster = new RosterMeetingService({ media: meetingSfu, evidence: meetingEvidence, recording, evidenceJobs,
+    assertWorkspaceWritable,
+    requireEvidence: env.NODE_ENV === "production" });
+  // 发布重启后恢复名册会议的媒体接线（存证/变更通知）；SFU 侧收养完成后逐房重接。
+  void roster.recoverMedia().catch((error: unknown) => {
+    console.error("[meeting-roster] 媒体接线恢复异常", { errorName: error instanceof Error ? error.name : typeof error });
+  });
+  evidenceJobs?.start();
+  if (env.DEPLOYMENT_MODE === "self-host") {
+    for (const path of ["/api/ops/*", "/api/billing/*", "/api/pro-trial/*", "/api/workspaces/:slug/pro-trial", "/api/internal-ai/*", TRIAL_PATH]) {
+      base.use(path, async c => c.notFound());
+    }
+  }
+  base.use("*", requestLogger);
+  base.use("*", securityHeaders);
+  base.use("*", edgeObservabilityHeaders);
+  base.use(TRIAL_PATH, trialRequestCors());
+  base.use("*", publicProtection.traffic);
+  base.onError(handleError);
+
+  const routes = base
+    .route("/", healthRoutes)
+    .route("/", createPaddleWebhookRoutes())
+    .route("/", createPaddleCheckoutRoutes(undefined, options.requireUser))
+    .route("/", createDeliveryOrderRoutes({ requireUser: options.requireUser }))
+    .route("/", createUpgradeProbeRoutes(workspaceScope))
+    .route("/", createTrialRequestRoutes())
+    .route("/", createCspReportRoutes())
+    .route("/", createAuthRoutes(
+      options.oidcTokenExchange ?? createOidcTokenExchangeFromEnv(),
+      options.oidcOpsBrowserProxy ?? createOidcOpsBrowserProxyFromEnv(),
+    ))
+    .route("/", createInternalIdpRoutes(workspaceScope))
+    .route("/", createSessionRoutes(workspaceScope, idpTokenScopeAdapter, options.requireUser, options.renewal))
+    .route("/", createMeetingIceRoutes({ workspaceScope, requireUser: options.requireUser }))
+    .route("/", createMeetingSfuRoutes({
+      assertWorkspaceWritable,
+      workspaceScope, requireUser: options.requireUser, service: meetingSfu,
+      transcriptionQuota: createHostedTranscriptionQuotaFactory({
+        metrics: env.NODE_ENV === "production" ? createTranscriptionQuotaMetrics() : undefined,
+      }),
+    }))
+    .route("/", createMeetingRosterRoutes({
+      assertWorkspaceWritable,
+      requireUser: options.requireUser, evidence: meetingEvidence,
+      service: roster, workspaceScope,
+    }))
+    .route("/", createMeetingV2Routes({ workspaceScope, requireUser: options.requireUser, sfu: meetingSfu, service: options.meetingV2Service, checkActivity: options.meetingV2CheckActivity }))
+    .route("/", createMeetingNotesRoutes({ workspaceScope, requireUser: options.requireUser, assertWorkspaceWritable }))
+    .route("/", createInternalAiIdentityRoutes({ db: async () => getRootDatabaseSession("_system"), requireUser: options.requireUser?.() }))
+    .route("/", createContentReaderRoutes({
+      exchange: options.contentReaderExchange ?? createContentReaderExchangeHandler({ rolloutGates }),
+      searchExchange: contentSearchExchange,
+      requireUser: options.requireUser,
+    }))
+    .route("/", createProTrialRoutes(options.proTrialService ?? new ProTrialService(new SurrealTrialStore(), workspaceCreator),
+      options.requireUser, undefined, undefined, undefined, trialJobs))
+    .route("/", createWorkspaceRoutes(workspaceCreator, workspaceScope, options.requireUser, workspaceSettingsManager))
+    .route("/", createWorkspaceBillingRoutes({ requireUser: options.requireUser }))
+    .route("/", createHostedTranscriptionUsageRoutes({ requireUser: options.requireUser }))
+    .route("/", createMemberRoutes(memberManager, options.requireUser))
+    .route("/", createCreditorAnnouncementRoutes({
+      assertWorkspaceWritable,
+      workspaceScope,
+      resolveWorkspace: resolvePortalWorkspace,
+      publicReader: publicAnnouncements,
+      requireUser: options.requireUser,
+    }))
+    .route("/", createClaimsPortalRoutes({
+      assertWorkspaceWritable,
+      workspaceScope,
+      service: options.claimsPortalService ?? new ClaimsPortalService({
+        resolveWorkspace: resolvePortalWorkspace,
+        isWorkspaceReadOnly,
+      }),
+      getAnnouncementSummary: publicAnnouncements.summary,
+      requireUser: options.requireUser,
+    }))
+    .route("/", createObserverPortalRoutes({
+      assertWorkspaceWritable,
+      access: new ObserverAccess({ resolveWorkspace: resolvePortalWorkspace, isWorkspaceReadOnly }),
+      workspaceScope,
+      requireUser: options.requireUser,
+    }))
+    .route("/", createEmployeeRoutes({
+      assertWorkspaceWritable,
+      lifecycle: options.employeeLifecycle ?? createProductionEmployeeLifecycle(),
+      runtime: options.employeeRuntime ?? getEmployeeRuntime(),
+      triggerRuntime: options.employeeTriggerRuntime ?? getEmployeeTriggerRuntime(),
+      resolveWorkspace: options.employeeWorkspaceResolver ?? resolveWorkspaceBySlug,
+      requireUser: options.requireUser,
+    }))
+    .route("/", createOfficeRoutes({
+      assertWorkspaceWritable,
+      openCallerSession: options.createCallerSession,
+      bootstrap: options.officeBootstrap ?? createProductionOfficeBootstrap(),
+      wakeRequest: options.officeRequestWake ?? createProductionOfficeRequestWake(),
+      dispatchTask: options.officeTaskDispatch ?? createProductionOfficeTaskDispatch(),
+      resolveWorkspace: options.employeeWorkspaceResolver ?? resolveWorkspaceBySlug,
+      requireUser: options.requireUser,
+    }))
+    .route(
+      "/",
+      createQuotaRoutes(
+        quotaReadService,
+        options.requireUser,
+      ),
+    )
+    .route(
+      "/",
+      createOpsQuotaRoutes({
+        reads: quotaReadService,
+        console: quotaOpsConsole,
+        preflight: quotaOpsPreflight,
+        intents: options.quotaOperatorIntents ?? defaultQuotaOperatorIntents,
+        intentStatus:
+          options.quotaIntentStatus ?? new SurrealQuotaIntentStatusReader(),
+        requireUser: options.requireUser,
+      }),
+    )
+    .route(
+      "/",
+      createQuotaNotificationRoutes(
+        options.quotaNotifications ?? new SurrealQuotaNotificationService(),
+        options.requireUser,
+      ),
+    )
+    .route("/", createContentRoutes({ service: platformContentService, requireUser: options.requireUser }))
+    .route("/", createDiscoverRoutes({ service: discoverService, requireUser: options.requireUser }))
+    .route("/", createLegalContentRoutes({
+      requireUser: options.requireUser,
+      openContentSession: contentResearchSession,
+      embeddingProvider,
+    }))
+    .route("/", createActivationSummaryRoutes({
+      service: activationSummaryService,
+      requireUser: options.requireUser,
+    }))
+    .route("/", createFunnelRoutes())
+    .route("/", createCspReportOpsRoutes())
+    .route("/", createOpsFollowUpRoutes({ service: opsFollowUpService }))
+    .route("/", createOpsProposalRoutes({ service: opsProposalService }))
+    .route("/", createOpsAutonomyRoutes({ service: opsAutonomyService }))
+    .route("/", createOpsRunRoutes({ service: opsRunService }))
+    .route("/", createOpsPlatformOperatorsRoutes())
+    .route("/", createOpsTestSubjectsRoutes({ workspaceCreator }))
+    .route("/", createExitIntakeRoutes())
+    .route("/", createOpsLegalBillingRoutes())
+    .route("/", createOpsEndpointProbeTemporaryGrantRoutes())
+    .route("/", createOpsEmployeeRuntimeRoutes({
+      health: options.employeeRuntimeHealth,
+      requireOperator: options.requireOperator,
+    }))
+    .route("/", createOpsSurrealHealthRoutes({
+      service: options.surrealHealthExercise,
+      requireOperator: options.requireOperator,
+    }))
+    .route("/", createProductEntitlementRoutes({ service: productEntitlementService, requireCustomer: options.requireUser }))
+    .route("/", createContentMcpRoutes({
+      service: platformContentService,
+      activationSummaryService,
+      opsFollowUpService,
+      opsProposalService,
+      opsAutonomyService,
+      opsRunService,
+      testKitService: options.testKitService ?? new TestKitService({
+        invites: inviteService,
+        members: memberManager,
+        getSystemDb: () => getRootDatabaseSession("_system"),
+        idpFindUser: async (email) => {
+          const idp = await idpAdminSource();
+          if (!idp) throw new Error("idp admin not configured");
+          const user = await idp.findUserByEmail(email);
+          return user ? { id: user.id } : null;
+        },
+        reaperDeps: async () => ({
+          systemDb: {
+            async query(sql, params) {
+              return (await getRootDatabaseSession("_system")).query(sql, params);
+            },
+          },
+          dropDatabase: removeRootWorkspaceDatabase,
+          cancelIdpProvision: createIdpProvisionCancellation(idpAdminSource),
+          disableIdpUser: createIdpDisableUser(idpAdminSource),
+          workspaceDb: async (dbName) => await getRootDatabaseSession(dbName),
+          protectedEmails: env.TEST_KIT_PROTECTED_EMAILS,
+          now: () => new Date(),
+        }),
+        emailPattern: env.TEST_KIT_EMAIL_PATTERN,
+        maxActive: env.TEST_KIT_MAX_ACTIVE,
+        protectedEmails: env.TEST_KIT_PROTECTED_EMAILS,
+        quotaPlanRevisionId: env.TEST_SUBJECT_QUOTA_PLAN_REVISION,
+      }),
+    }))
+    .route(
+      "/",
+      createAiChatRoutes({
+        assertWorkspaceWritable,
+        internalAiGate: options.aiChatService ? undefined : internalAiGate,
+        deliveries: env.AI_DELIVERY_KEY ? new ChatDeliveryStore(env.AI_DELIVERY_KEY) : undefined,
+        service: autoAiChatService ?? NOT_WIRED_AI_SERVICE,
+        createCallerSession: options.createCallerSession ?? ((rawToken) => createCallerSession(rawToken)),
+        registry: runRegistry,
+        allowance: aiAllowanceService,
+        createContentResearchSession: contentResearchSession,
+        createDeliveryVerifier: options.createDeliveryVerifier ?? createDeliveryVerifierFactory({ rolloutGates }),
+        rolloutGates,
+        requireUser: options.requireUser,
+      }),
+    )
+    .route("/", createOpsInternalAiRoutes({ gate: internalAiGate, registration: internalAiRegistration, runtime: { provider: env.AI_PROVIDER, model: env.AI_MODEL, endpoint: env.AI_BASE_URL, jevModel: env.JEV_MODEL, jevEnabled: Boolean(env.TYPESAFE_API_KEY) } }))
+    .route("/", createOpsAiAllowanceRoutes({ service: aiAllowanceService }))
+    .route("/", createOpsRolloutRoutes({ service: rolloutGateService }))
+    .route("/", createOpsInvitationRoutes({ service: inviteService, requireOperator: options.requireOperator }))
+    .route("/", createOpsProvisionTokenRoutes({
+      tokenSource: provisionTokenSource,
+      secretStore: platformSecretStore,
+      envTokenConfigured: Boolean(env.IDP_PROVISION_TOKEN),
+      baseUrl: idpBaseUrl,
+      tenantSlug: idpTenantSlug,
+      requireOperator: options.requireOperator,
+    }))
+    .route("/", aiStream)
+    .route(
+      "/",
+      createResourceRoutes({
+        assertWorkspaceWritable,
+        createCallerSession: options.createCallerSession ?? ((rawToken) => createCallerSession(rawToken)),
+        embeddingProvider,
+        requireUser: options.requireUser,
+      }),
+    );
+  return {
+    routes,
+    startInvitationRecovery: () => inviteService.startInvitationRecovery([...normalizeProtectedEmails(env.TEST_KIT_PROTECTED_EMAILS)]),
+  };
+}
+
+/** 端到端类型来源：route schema 完整的 Hono，供 web 端 hc<AppType> 推导。 */
+export type AppType = ReturnType<typeof buildRoutes>["routes"];
+
+export function createApp(options: AppOptions = {}): AppWithWebSocket {
+  // /api/chat（注册 run）与 /api/chat/stream（按 streamToken 订阅）必须共用同一注册表与总线。
+  const runRegistry = options.runRegistry ?? createRunRegistry();
+  const runBus = options.runBus ?? createRunBus();
+  const aiStream = createAiStreamRoutes({ registry: runRegistry, bus: runBus });
+  const idpTokenScopeAdapter = options.idpTokenScopeAdapter ?? createIdpTokenScopeAdapter();
+  const workspaceCreator = options.workspaceCreator ?? createWorkspaceCreator({ idpTokenScopeAdapter, deliverTrial: deliverProTrial });
+  const trialJobs = new ProTrialJobs(new SurrealTrialJobStore(), new SurrealTrialStore(), workspaceCreator);
+  const { routes, startInvitationRecovery } = buildRoutes({ ...options, runRegistry, runBus, idpTokenScopeAdapter, workspaceCreator }, aiStream, trialJobs);
+
+  // 把 Bun WS handler 挂到 app 上，startup 透传给 Bun.serve；不改变 app 的 fetch/request 用法。
+  return Object.assign(routes, { websocket, startTrialJobWorker: () => trialJobs.startWorker(), startInvitationRecovery }) as unknown as AppWithWebSocket;
 }
