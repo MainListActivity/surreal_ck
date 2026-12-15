@@ -368,18 +368,11 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
       return false;
     }
     if (message.action !== "CREATE" && message.action !== "UPDATE") return false;
-    if (index === -1) {
-      // 无筛选/排序/分组且首窗未满时，新记录必然属于当前窗口，可安全追加。
-      if (message.action === "CREATE" && queryDependencyKeys(query).size === 0 && records.length < PAGE.limit) {
-        records = [...records, recordToGrid(message.value, columns)];
-        return true;
-      }
-      return false;
-    }
+    if (index === -1) return false;
 
     const next = recordToGrid(message.value, columns);
     const previous = records[index];
-    const dependencies = queryDependencyKeys(query);
+    const dependencies = filterDependencyKeys(query);
     if ([...dependencies].some((key) => !sameValue(previous.values[key], next.values[key]))) {
       return false;
     }
@@ -407,11 +400,16 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     if (status === "closing" || status === "closed" || refreshTimer) return;
     refreshTimer = setTimeout(() => {
       refreshTimer = null;
-      void refresh();
+      void refreshWindow(true);
     }, REFRESH_DEBOUNCE_MS);
   }
 
   async function refresh(): Promise<void> {
+    if (refreshPromise) await refreshPromise;
+    await refreshWindow(false);
+  }
+
+  async function refreshWindow(preserveOrder: boolean): Promise<void> {
     const closed = ensureOpen();
     if (closed || refreshPromise) return refreshPromise ?? undefined;
     refreshPromise = (async () => {
@@ -420,12 +418,13 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
       bufferingLive = true;
       emit();
       try {
-        records = await queryRecords();
+        let fetched = await queryRecords();
         const receivedDuringQuery = liveBuffer.length > 0;
         liveBuffer = [];
         // 若查询期间发生变化，再查一次即可取得这些变化后的权威窗口；第二次查询期间
         // 的事件继续缓冲，完成后按安全规则合并，无法证明安全则排下一次防抖刷新。
-        if (receivedDuringQuery) records = await queryRecords();
+        if (receivedDuringQuery) fetched = await queryRecords();
+        records = preserveOrder ? reconcileRecordOrder(records, fetched) : fetched;
         const tail = liveBuffer;
         liveBuffer = [];
         bufferingLive = false;
@@ -445,7 +444,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
   }
 
   function integrateReturnedRecord(record: GridRow, previous?: GridRow): void {
-    const dependencies = queryDependencyKeys(query);
+    const dependencies = filterDependencyKeys(query);
     const safe = previous
       && records.some((item) => item.id === previous.id)
       && [...dependencies].every((key) => sameValue(previous.values[key], record.values[key]));
@@ -1159,12 +1158,27 @@ function strictlyMatches(value: unknown, column: GridColumnDef): boolean {
   }
 }
 
-function queryDependencyKeys(view: ViewParams): Set<string> {
-  return new Set([
-    ...(view.filters ?? []).map((filter) => filter.key),
-    ...(view.sorts ?? []).map((sort) => sort.key),
-    ...(view.groupBy ? [view.groupBy] : []),
-  ]);
+function filterDependencyKeys(view: ViewParams): Set<string> {
+  return new Set((view.filters ?? []).map((filter) => filter.key));
+}
+
+function reconcileRecordOrder(previous: GridRow[], fetched: GridRow[]): GridRow[] {
+  const existingIds = new Set(previous.map((row) => row.id));
+  const byId = new Map(fetched.map((row) => [row.id, row]));
+  const before = new Map<string, GridRow[]>();
+  let newcomers: GridRow[] = [];
+  for (const row of fetched) {
+    if (existingIds.has(row.id)) {
+      before.set(row.id, newcomers);
+      newcomers = [];
+    } else {
+      newcomers.push(row);
+    }
+  }
+  return previous.flatMap(({ id }) => {
+    const row = byId.get(id);
+    return row ? [...(before.get(id) ?? []), row] : [];
+  }).concat(newcomers);
 }
 
 function pruneQuery(view: ViewParams, known: Set<string>): ViewParams {

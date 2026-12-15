@@ -29,7 +29,13 @@ function shadcnMocks(): Plugin {
     load(id) {
       if (id !== "\0shadcn-surreal-mock") return null;
       return `export * from "/src/lib/surreal.ts";
+      import { connectSurreal as realConnectSurreal } from "/src/lib/surreal.ts";
+      import { gridRowOrderConn } from "/e2e/mocks/grid-row-order.ts";
+      export function connectSurreal(input) {
+        return gridRowOrderConn ? Promise.resolve(gridRowOrderConn) : realConnectSurreal(input);
+      }
       export function getSurreal() {
+        if (gridRowOrderConn) return gridRowOrderConn;
         return {
           async query(_sql, bindings = {}) {
             const rows = window.__refRows ?? [];

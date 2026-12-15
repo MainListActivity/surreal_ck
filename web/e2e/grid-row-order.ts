@@ -1,0 +1,18 @@
+import { mount } from "svelte";
+import GridView from "../src/features/editor/views/GridView.svelte";
+import { editorStore } from "../src/lib/editor-store.svelte";
+import { enterWorkspace } from "../src/lib/workspace-store.svelte";
+import { mockGridRowOrderConnection } from "./mocks/grid-row-order";
+
+mockGridRowOrderConnection();
+await enterWorkspace({ rawToken: "local-fixture", dbName: "grid", user: { subject: "fixture" }, role: "admin" });
+await editorStore.loadWorkbook("workbook:fixture");
+await editorStore.setSorts([{ key: "rank", direction: "asc" }]);
+const target = document.createElement("main");
+document.querySelector("revo-grid")?.replaceWith(target);
+mount(GridView, { target });
+
+const resort = document.createElement("button");
+resort.textContent = "重新排序";
+resort.onclick = () => { void editorStore.setSorts([{ key: "rank", direction: "asc" }]); };
+target.after(resort);
