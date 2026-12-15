@@ -72,6 +72,7 @@ describe("导入错误归属向导作用域", () => {
 
     expect(store.importError).toBeNull();
     expect(store.error).toBe(pageError);
+    expect(store.writeIssue).toEqual({ code: "structure-denied" });
   });
 
   test("参数校验失败同样落向导作用域，下一次导入成功后清空", async () => {

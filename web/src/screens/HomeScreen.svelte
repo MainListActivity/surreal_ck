@@ -45,6 +45,7 @@
   import AccountActions from "../components/AccountActions.svelte";
   import LazyScreen from "../components/LazyScreen.svelte";
   import CsvImportDialog from "../components/CsvImportDialog.svelte";
+  import WriteIssueNotice from "../components/WriteIssueNotice.svelte";
   import XlsxImportDialog from "../components/XlsxImportDialog.svelte";
   import JijiAssistant from "../components/JijiAssistant.svelte";
   import { parseCsvImport, type ParsedCsvImport } from "../lib/csv-import";
@@ -325,6 +326,9 @@
         <AccountActions />
       </div>
     </header>
+    {#if workbooksStore.writeIssue}
+      <WriteIssueNotice issue={workbooksStore.writeIssue} {language} />
+    {/if}
 
     {#if !query}
       {#if showCaseWorkflow}

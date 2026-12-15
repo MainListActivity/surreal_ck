@@ -1005,6 +1005,7 @@ describe("CV02 — 建簿入口容量预检", () => {
     expect(store.error).toContain("上限 9");
     expect(store.error).toContain("需要 12");
     expect(store.error).toContain("上限 6");
+    expect(store.writeIssue).toEqual({ code: "record-limit", limit: 6 });
     // 预检在写入前短路：只有 legacy 探针点查，没有建簿事务。
     expect(rec.queries.filter((query) => /BEGIN TRANSACTION/i.test(query.sql))).toEqual([]);
   });
@@ -1105,7 +1106,8 @@ describe("rename — 改 workbook 名", () => {
     const ok = await store.rename("workbook:wb2", "财务总表");
 
     expect(ok).toBe(false);
-    expect(store.error).toContain("没有权限");
+    expect(store.error).toContain("只有管理员能改表结构");
+    expect(store.writeIssue).toEqual({ code: "structure-denied" });
   });
 });
 

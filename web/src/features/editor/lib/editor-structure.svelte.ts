@@ -85,7 +85,7 @@ export async function renameSheetLabel(sheetId: string, rawLabel: string): Promi
     if (editorStore.activeSheetId === sheetId) {
       const refreshError = await refreshWorkbookMeta();
       if (refreshError) {
-        const message = editorZh.renameRefreshDetails(refreshError);
+        const message = editorZh.renameRefreshFailed;
         labels.fail(sheetId, message);
         return { ok: false, code: "renameRefreshFailed", error: message };
       }
@@ -105,7 +105,7 @@ export async function renameWorkbookLabel(rawName: string): Promise<EditorRename
     }
     const refreshError = await refreshWorkbookMeta();
     if (refreshError) {
-      return { ok: false, code: "renameRefreshFailed", error: editorZh.renameRefreshDetails(refreshError) };
+      return { ok: false, code: "renameRefreshFailed", error: editorZh.renameRefreshFailed };
     }
     return { ok: true };
   });

@@ -24,7 +24,6 @@ import {
 } from "@surreal-ck/shared/native-quota";
 import {
   buildSelect,
-  describeWriteError,
   prepareRecordFields,
   wrapRecordField,
 } from "./workbook-data";
@@ -32,6 +31,8 @@ import { recordValueToString, toRecordId } from "./record-id";
 import { quotaExceededMessage } from "./quota/presentation";
 import { BULK_WRITE_MIN_ROWS, withBulkWrites, type LiveMessage, type SurrealConn, type SurrealTransactionWriter } from "./surreal";
 import { isImportWriteUnconfirmed } from "./import-write-ack";
+import { issueFromRuntime, issueFromWriteCause, writeIssueText, type WriteIssue } from "./write-issue";
+import { currentLocale } from "./i18n/locale";
 import {
   normalizeTemplateImportRows,
   type TemplateImportMapping,
@@ -73,6 +74,7 @@ export type DataTableRuntimeError = {
   fieldErrors?: Record<string, string[]>;
   quotaFailure?: QuotaFailure;
   conflict?: RecordCellConflict;
+  writeIssue?: WriteIssue;
 };
 
 export type RecordUpdatePatch = {
@@ -143,6 +145,7 @@ export type ImportCsvRowsResult = {
   rejected: TemplateImportRejectedRow[];
   replayedCount?: number;
   outcomeUnknownCount?: number;
+  writeIssue?: WriteIssue;
 };
 
 export type FullDataTableScanResult = {
@@ -719,6 +722,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     let importedCount = 0;
     let replayedCount = 0;
     let outcomeUnknownCount = 0;
+    let writeIssue: WriteIssue | undefined;
 
     if (input.batch) {
       for (const failure of normalized.rejected) {
@@ -743,6 +747,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
         }
         if (receipt?.status === "outcome_unknown" || (original && unconfirmedImports.has(original))) {
           outcomeUnknownCount += 1;
+          writeIssue ??= { code: "unconfirmed" };
           rejected.push({
             rowNumber: record.rowNumber,
             field: editorRuntime().wholeRecord,
@@ -793,6 +798,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
           }
         }
         const runtimeFailure = classifyRuntimeError(cause);
+        writeIssue ??= issueFromRuntime(runtimeFailure);
         if (input.batch && runtimeFailure.code === "outcome-unknown") {
           if (original) unconfirmedImports.add(original);
           outcomeUnknownCount += 1;
@@ -817,9 +823,12 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
         });
       }
     }
-    return input.batch
-      ? { importedCount, rejected, replayedCount, outcomeUnknownCount }
-      : { importedCount, rejected };
+    // Keep actionable database failures ahead of local row-validation issues.
+    return {
+      importedCount, rejected,
+      ...(input.batch ? { replayedCount, outcomeUnknownCount } : {}),
+      ...(writeIssue ? { writeIssue } : {}),
+    };
   }
 
   async function deleteRecords(ids: Array<RecordIdString | string>): Promise<RuntimeResult<void>> {
@@ -875,7 +884,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
       if (unconfirmedRemoval) {
         return {
           ok: false,
-          error: runtimeError("conflict", editorRuntime().checkDeletion(unconfirmedRemoval.label), false),
+          error: { ...runtimeError("conflict", editorRuntime().checkDeletion(unconfirmedRemoval.label), false), writeIssue: { code: "confirm-removal" } },
         };
       }
 
@@ -998,7 +1007,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     if (plan.blockers.length) {
       return {
         ok: false,
-        error: runtimeError("conflict", editorRuntime().viewCount(plan.blockers.length), false),
+        error: { ...runtimeError("conflict", editorRuntime().viewCount(plan.blockers.length), false), writeIssue: { code: "field-in-use" } },
       };
     }
     return performFieldUpdate(
@@ -1442,15 +1451,23 @@ function classifyError(
       failure,
     );
   }
-  const message = cause instanceof Error ? cause.message : String(cause);
-  if (isImportWriteUnconfirmed(cause)) return runtimeError("outcome-unknown", editorRuntime().pendingBatch, false);
-  if (message === "bulk-live-not-quiet") return runtimeError("unavailable", editorRuntime().bulkConnecting, false);
-  if (/permission|not allowed|IAM/i.test(message)) {
-    return runtimeError("permission-denied", describeWriteError(cause), false);
+  const issue = issueFromWriteCause(cause);
+  if (isImportWriteUnconfirmed(cause)) {
+    return { ...runtimeError("outcome-unknown", editorRuntime().pendingBatch, false), writeIssue: { code: "network" } };
   }
-  if (/not found|does not exist|不存在/i.test(message)) return runtimeError("not-found", message, false);
-  if (/disconnect|socket|network|timeout|closed/i.test(message)) return runtimeError("unavailable", message, true);
-  return runtimeError("unexpected", message, false);
+  // The display reason comes from a fixed catalog, never the database's message/ref.
+  const code =
+    issue.code === "write-denied" || issue.code === "session" ? "permission-denied" :
+    issue.code === "schema" ? "validation" :
+    issue.code === "stale" ? "conflict" :
+    issue.code === "missing" ? "not-found" :
+    issue.code === "network" || issue.code === "preflight-connection" || issue.code === "maintenance" ? "unavailable" :
+    "unexpected";
+  return {
+    ...runtimeError(code, writeIssueText(issue, currentLocale.current), issue.code === "network"),
+    // For generic denial, let the caller tell data-write and DDL apart.
+    ...(issue.code === "write-denied" ? {} : { writeIssue: issue }),
+  };
 }
 
 class RuntimeConflictError extends Error {}
