@@ -127,6 +127,22 @@ def build_alert(unit, state, host, now, excerpt=""):
     }
 
 
+def build_main_gap_alert(run_id, sha, minutes, now):
+    return {
+        "key": f"production-main-head-gap:{sha}",
+        "severity": "critical",
+        "title": f"main 新提交 {minutes} 分钟未上线",
+        "detail": {
+            "run_url": RUN_URL + run_id,
+            "target_sha": sha,
+            "state": "main_head_not_live",
+            "note": "main_head_not_same_or_ancestor_of_origin_release",
+        },
+        "source": "surreal-ck-host",
+        "occurred_at": now.isoformat().replace("+00:00", "Z"),
+    }
+
+
 def build_deploy_alert(run_id, sha, state_dir, now):
     release_id = f"{sha[:7]}-ci{run_id}"
     try:
@@ -243,16 +259,15 @@ def deliver(alert, company, url, webhook_secret, now, opener):
     return 1 if failed else 0
 
 
-def deploy_alert(run_id, sha, state_dir, company, now, opener):
+def deliver_once(delivery_name, alert, state_dir, company, now, opener):
     try:
         delivery_dir = state_dir / "ops-alert-deliveries"
         delivery_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with (delivery_dir / run_id).open("a+", encoding="utf-8") as receipt:
+        with (delivery_dir / delivery_name).open("a+", encoding="utf-8") as receipt:
             fcntl.flock(receipt, fcntl.LOCK_EX)
             receipt.seek(0)
             if receipt.read(1) == "1":
                 return 0
-            alert = build_deploy_alert(run_id, sha, state_dir, now)
             result = deliver(alert, company, "", "", now, opener)
             if result == 0:
                 receipt.write("1\n")
@@ -262,12 +277,28 @@ def deploy_alert(run_id, sha, state_dir, company, now, opener):
         return 1
 
 
+def deploy_alert(run_id, sha, state_dir, company, now, opener):
+    return deliver_once(run_id, build_deploy_alert(run_id, sha, state_dir, now), state_dir, company, now, opener)
+
+
+def main_gap_alert(run_id, sha, minutes, state_dir, company, now, opener):
+    return deliver_once(
+        f"main-gap-{sha}",
+        build_main_gap_alert(run_id, sha, minutes, now),
+        state_dir,
+        company,
+        now,
+        opener,
+    )
+
+
 def main(argv=None, now=None, opener=None, state_reader=unit_state, hostname=socket.gethostname, journal_reader=journal_excerpt):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env-file", default=DEFAULT_ENV_FILE)
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--unit")
     target.add_argument("--release", nargs=2, metavar=("RUN_ID", "TARGET_SHA"))
+    target.add_argument("--main-gap", nargs=3, metavar=("RUN_ID", "TARGET_SHA", "MINUTES"))
     target.add_argument("--backup-check", nargs=2, metavar=("KIND", "CATEGORY"),
                         help="备份巡检的固定分类；只允许 company/main，不使用 webhook 或 journal")
     parser.add_argument("--deploy-state-dir", type=Path, default=Path(DEFAULT_DEPLOY_STATE_DIR))
@@ -285,6 +316,12 @@ def main(argv=None, now=None, opener=None, state_reader=unit_state, hostname=soc
         run_id, sha = args.release
         if not args.company_only or not RUN_ID.fullmatch(run_id) or not SHA.fullmatch(sha):
             print("[ops-alert] 发布告警参数无效", file=sys.stderr)
+            return 2
+    if args.main_gap:
+        gap_run_id, gap_sha, gap_minutes_text = args.main_gap
+        if (not args.company_only or not RUN_ID.fullmatch(gap_run_id) or not SHA.fullmatch(gap_sha)
+                or not gap_minutes_text.isdigit() or not 1 <= int(gap_minutes_text) <= 1440):
+            print("[ops-alert] main 发布缺口告警参数无效", file=sys.stderr)
             return 2
     try:
         env = read_env(args.env_file)
@@ -322,6 +359,9 @@ def main(argv=None, now=None, opener=None, state_reader=unit_state, hostname=soc
     now = now or datetime.datetime.now(datetime.timezone.utc)
     if args.release:
         return deploy_alert(run_id, sha, args.deploy_state_dir, company, now, opener)
+    if args.main_gap:
+        gap_run_id, gap_sha, gap_minutes_text = args.main_gap
+        return main_gap_alert(gap_run_id, gap_sha, int(gap_minutes_text), args.deploy_state_dir, company, now, opener)
     alert = build_alert(args.unit, state_reader(args.unit), hostname(), now, excerpt=journal_reader(args.unit))
     return deliver(alert, company, url, env.get("OPS_ALERT_WEBHOOK_SECRET", "").strip(), now, opener)
 
