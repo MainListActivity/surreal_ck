@@ -286,7 +286,10 @@ function setupPrivacy(root: HTMLElement, api: OpsApi) {
       const response = item.respondedAt ? `${item.decision ? decisions[item.decision] : "已答复"}<br>${utc(item.respondedAt)}<br>${escapeHtml(item.responseSummaryRef)}` : "待答复";
       return `<tr${item.overdue ? ' class="ops-overdue"' : ""}>
         <td><code>${escapeHtml(item.id)}</code>${item.originalRequestId ? `<br>原案 <code>${escapeHtml(item.originalRequestId)}</code>` : ""}</td>
-        <td>${privacyKinds[item.kind]} · ${jurisdictions[item.jurisdiction]}</td>
+        <td>${privacyKinds[item.kind]} · ${jurisdictions[item.jurisdiction]}
+        ${item.exitIntake ? `<br>自助受理：${escapeHtml(item.exitIntake.workspace ?? "账号")} · 申请主体 ${escapeHtml(item.exitIntake.subject)}
+          <br>${item.exitIntake.withdrawnAt ? "已撤回 " + utc(item.exitIntake.withdrawnAt) : "仅受理，不执行删除"}
+          · 冷静期 ${item.exitIntake.coolingDays ?? "待定"} · 附件保留，不可标为已履行` : ""}</td>
         <td>${utc(item.dueAt)}${item.overdue ? '<br><strong class="error">逾期</strong>' : ""}</td>
         <td>${response}</td><td>${action}</td></tr>`;
     }).join("")) : "";
