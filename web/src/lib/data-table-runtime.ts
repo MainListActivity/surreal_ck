@@ -1123,8 +1123,11 @@ async function persistImportReceipt(
   );
 }
 
-function stableImportRecordKey(batchId: string, sheetName: string, rowNumber: number): string {
-  const source = `${batchId}\u0000${sheetName}\u0000${rowNumber}`;
+export function stableImportRecordKey(batchId: string, sheetName: string, rowNumber: number): string {
+  // hash 只对 batchId+sheetName 取（同批常量），rowNumber 零填充作后缀：
+  // id 字典序 == CSV 行序（ORDER BY id ASC 的默认行序才正确）。
+  // 历史格式把 rowNumber 混入 hash，行序实际上按随机 hash 排（CSV 行序病的根因）。
+  const source = `${batchId}\u0000${sheetName}`;
   let left = 2166136261;
   let right = 2166136261 ^ 0x9e3779b9;
   for (let index = 0; index < source.length; index += 1) {
@@ -1137,7 +1140,7 @@ function stableImportRecordKey(batchId: string, sheetName: string, rowNumber: nu
   const digest = [left, right]
     .map((hash) => (hash >>> 0).toString(16).padStart(8, "0"))
     .join("");
-  return `import_${digest}_${rowNumber}`;
+  return `import_${digest}_${String(rowNumber).padStart(10, "0")}`;
 }
 
 function relaxedImportText(value: string): string {

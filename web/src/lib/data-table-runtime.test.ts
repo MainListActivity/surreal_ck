@@ -4,7 +4,7 @@ import { formatDateValue } from "@surreal-ck/shared/date-format";
 import { gridColumnToStoredDef } from "@surreal-ck/shared/field-schema";
 import type { GridColumnDef, ViewParams } from "@surreal-ck/shared/dto";
 import { createBrowserConn, type LiveMessage, type SurrealConn, type SurrealTransactionWriter } from "./surreal";
-import { openDataTableRuntime } from "./data-table-runtime";
+import { openDataTableRuntime, stableImportRecordKey } from "./data-table-runtime";
 import type { TemplateImportMapping } from "./template-sheet-import";
 
 const columns: GridColumnDef[] = [
@@ -806,5 +806,26 @@ describe("数据表运行时关闭", () => {
     const result = await runtime.updateRecords([{ id: "ent_items:a", values: { name: "x" } }]);
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.code).toBe("closed");
+  });
+});
+
+describe("stableImportRecordKey — id 字典序保持 CSV 行序", () => {
+  test("同批各行 key 的排序结果 == 行号顺序（含两位数行号）", () => {
+    const keys = [1, 2, 3, 10, 20, 100].map((row) => ({
+      row,
+      key: stableImportRecordKey("import_batch:b1", "事项", row),
+    }));
+    const sorted = keys.slice().sort((a, b) => (a.key < b.key ? -1 : 1)).map((x) => x.row);
+    expect(sorted).toEqual([1, 2, 3, 10, 20, 100]);
+  });
+
+  test("幂等：同输入同 key；不同行不同 key；不同批不同 key", () => {
+    const a1 = stableImportRecordKey("import_batch:b1", "事项", 5);
+    const a2 = stableImportRecordKey("import_batch:b1", "事项", 5);
+    const b = stableImportRecordKey("import_batch:b1", "事项", 6);
+    const c = stableImportRecordKey("import_batch:b2", "事项", 5);
+    expect(a1).toBe(a2);
+    expect(a1).not.toBe(b);
+    expect(a1).not.toBe(c);
   });
 });
