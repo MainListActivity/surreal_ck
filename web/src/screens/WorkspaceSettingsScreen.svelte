@@ -4,7 +4,7 @@
   import type { ActivationSummaryV2 } from "@surreal-ck/shared";
   import EmptyState from "../components/EmptyState.svelte";
   import QuotaOverview from "../components/quota/QuotaOverview.svelte";
-  import { login } from "../lib/auth";
+  import { createAccountSwitchUrl, getToken, parseUserFromToken, refresh as renewSession } from "../lib/auth";
   import { api } from "../lib/api";
   import {
     addMember,
@@ -17,7 +17,7 @@
   import { renameWorkspace } from "../lib/workspace-meta-data";
   import { getSurreal } from "../lib/surreal";
   import { localeTag } from "../lib/i18n/locale";
-  import { checkoutNotice, type CheckoutIssue, settingsCatalog, settingsCheckoutError, settingsIssueText, settingsRoleLabel, settingsStageLabel, type SettingsIssue } from "../lib/i18n/settings";
+  import { checkoutNotice, checkoutEmailVerificationLive, checkoutVerificationPilot, type CheckoutIssue, settingsCatalog, settingsCheckoutError, settingsIssueText, settingsRoleLabel, settingsStageLabel, type SettingsIssue } from "../lib/i18n/settings";
   import {
     shareActivationSummary,
     withdrawActivationSummary,
@@ -62,7 +62,9 @@
   let hostedCheckout = $state<{ slug: string; available: boolean; seatLimit: number | null } | null>(null);
   let checkoutPending = $state(false);
   let checkoutError = $state<CheckoutIssue | null>(null);
-  const notice = $derived(checkoutError && checkoutNotice(checkoutError, copy));
+  const pilot = $derived(checkoutError?.kind === "unverified" && checkoutVerificationPilot(parseUserFromToken(getToken())?.email));
+  const notice = $derived(checkoutError && checkoutNotice(checkoutError, copy, checkoutEmailVerificationLive || pilot));
+  let renewalFailed = $state(false);
   let loginFailed = $state(false);
   let loginPending = $state(false);
 
@@ -73,7 +75,17 @@
     loginFailed = false;
     try {
       // ma_hono /login/:tenant requires a fresh OIDC login_challenge for resend.
-      await login(undefined, { force: true });
+      const tab = window.open("about:blank", "_blank");
+      if (!tab) throw new Error();
+      tab.opener = null;
+      try {
+        const url = await createAccountSwitchUrl();
+        if (slug !== workspaceSlug || tab.closed) tab.close();
+        else tab.location.replace(url);
+      } catch (error) {
+        tab.close();
+        throw error;
+      }
     } catch {
       if (slug === workspaceSlug) loginFailed = true;
     } finally {
@@ -147,9 +159,18 @@
     const slug = workspaceSlug;
     if (!isAdmin || !slug || checkoutPending || loginPending) return;
     checkoutPending = true;
-    checkoutError = null;
+    renewalFailed = false;
     loginFailed = false;
     try {
+      if (checkoutError?.kind === "unverified") {
+        const previous = getToken();
+        const renewed = await renewSession({ force: true }).catch(() => null);
+        if (slug !== workspaceSlug || !isAdmin) return;
+        if (!renewed || renewed === previous || renewed !== getToken()) {
+          renewalFailed = true;
+          return;
+        }
+      }
       const response = await api.api.workspaces[":slug"].billing.checkout.$post({ param: { slug } });
       if (slug !== workspaceSlug) return;
       if (response.ok) {
@@ -359,10 +380,12 @@
   {#if isAdmin && hostedCheckout?.slug === workspaceSlug && hostedCheckout.available}
     <div class="checkout">
       <button type="button" class="primary-btn" disabled={checkoutPending || loginPending} onclick={() => void startHostedCheckout()}>
-        {checkoutPending ? copy.workspace.preparingCheckout : copy.workspace.upgradeToPaid}
+        {checkoutPending ? copy.workspace.preparingCheckout : checkoutError?.kind === "unverified" ? copy.workspace.checkoutContinue : copy.workspace.upgradeToPaid}
       </button>
       {#if notice}
         <p class="action-msg error" role="alert">{notice.message}</p>
+        {#if pilot}<p>{copy.workspace.checkoutPilot}</p>{/if}
+        {#if renewalFailed && checkoutError?.kind === "unverified"}<p role="alert">{copy.workspace.checkoutRenewFailed}</p>{/if}
         {#if notice.action}
           <button type="button" class="ghost-btn" disabled={checkoutPending || loginPending} onclick={verifyEmail}>{notice.action}</button>
           {#if loginFailed}<p class="action-msg error" role="alert">{copy.workspace.checkoutLoginFailed}</p>{/if}
