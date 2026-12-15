@@ -1118,6 +1118,36 @@ localTest("托管转写额度消耗用尽即停：余量仅够末帧时放行一
   await third.close();
 });
 
+localTest("期末取消标记写入 quota_subscription：排期置位、撤销清空、暂停排期不置位", async () => {
+  const target = await claimTarget("d40_cancel_flag");
+  const active = hostedData("sub_d40_cancel_flag", 3);
+  const end = Date.now() + 3_600_000;
+  expect((await deliver("evt_cf_create", "subscription.created", hostedAt(70), active)).status).toBe(200);
+  expect(await claimPaddlePurchase(db, "sandbox", { ...target, subscriptionId: active.id })).toBe("claimed");
+  const sourceId = new RecordId("quota_subscription", ["paddle", "sandbox", active.id]);
+  const readFlags = async () => {
+    const [row] = await db.query<[{ cancel_at_period_end?: boolean; cancel_at?: DateTime }]>(
+      "SELECT cancel_at_period_end, cancel_at FROM ONLY $id;", { id: sourceId }).collect();
+    return row;
+  };
+  expect(await readFlags()).toMatchObject({ cancel_at_period_end: false });
+  expect((await readFlags())?.cancel_at).toBeUndefined();
+  expect((await deliver("evt_cf_cancel", "subscription.updated", hostedAt(71), {
+    ...active, scheduled_change: { action: "cancel", effective_at: iso(end) },
+  })).status).toBe(200);
+  const flagged = await readFlags();
+  expect(flagged).toMatchObject({ cancel_at_period_end: true });
+  expect(flagged?.cancel_at?.toDate().getTime()).toBe(end);
+  expect((await deliver("evt_cf_uncancel", "subscription.updated", hostedAt(72), active)).status).toBe(200);
+  const cleared = await readFlags();
+  expect(cleared).toMatchObject({ cancel_at_period_end: false });
+  expect(cleared?.cancel_at).toBeUndefined();
+  expect((await deliver("evt_cf_pause", "subscription.updated", hostedAt(73), {
+    ...active, scheduled_change: { action: "pause", effective_at: iso(end) },
+  })).status).toBe(200);
+  expect(await readFlags()).toMatchObject({ cancel_at_period_end: false });
+});
+
 localTest("期末取消保留当期权益，边界到达即停用托管 AI 和转录", async () => {
   const target = await claimTarget("d40_scheduled_cancel");
   const database = "ws_d40_scheduled_cancel";

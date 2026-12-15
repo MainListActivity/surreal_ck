@@ -146,6 +146,9 @@ describe("_system native quota control-plane schema", () => {
       // 085：试用工作区自服务升级修复——manual+active 试用模板可被付费替换；
       // 纯 DEFINE FUNCTION OVERWRITE，无表结构变化。
       85,
+      // 086：期末取消标记投影修复（cancel_at_period_end/cancel_at 写入），
+      // 纯 DEFINE FUNCTION OVERWRITE。
+      86,
     ];
     expect(versions).toEqual(expected);
   });
