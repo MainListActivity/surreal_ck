@@ -91,6 +91,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Install exact Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -192,6 +193,8 @@ jobs:
           python3 scripts/deploy/prod-renewal-workflow.test.py
           bun test cloudflare/probe-worker.test.ts cloudflare/edge-proxy.rum-error.test.ts cloudflare/edge-proxy.api-perf.test.ts cloudflare/edge-proxy.metrics.test.ts
           bash scripts/ci/audit-dependencies.sh
+          git fetch -q origin "${{ github.base_ref || 'main' }}" 2>/dev/null || true
+          node scripts/ci/check-migration-rollback.mjs "origin/${{ github.base_ref || 'main' }}"
           systemd-analyze verify scripts/deploy/delivery/surreal-ck-delivery-backup.service \
             scripts/deploy/delivery/surreal-ck-delivery-backup-alert.service \
             scripts/deploy/delivery/surreal-ck-delivery-backup.timer
