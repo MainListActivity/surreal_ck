@@ -243,8 +243,9 @@
   const GRID_COLUMN_WIDTH = 160;
   const GRID_ROW_HEADER_WIDTH = 56;
   const GRID_HEADER_HEIGHT = 45;
-  const GRID_ROW_HEIGHT = 36;
-  const ADD_FIELD_WIDTH = 56;
+  let viewportWidth = $state(1440);
+  const gridRowHeight = $derived(viewportWidth <= 960 ? 40 : 36);
+  const addFieldWidth = $derived(viewportWidth <= 960 ? 72 : 56);
   const ADD_ROW_HEIGHT = 52;
 
   let columnWidths = $state<Record<string, number>>({});
@@ -252,9 +253,9 @@
   const addFieldColumn = $derived<ColumnRegular>({
     prop: "__add_field__",
     name: "",
-    size: ADD_FIELD_WIDTH,
-    minSize: ADD_FIELD_WIDTH,
-    maxSize: ADD_FIELD_WIDTH,
+    size: addFieldWidth,
+    minSize: addFieldWidth,
+    maxSize: addFieldWidth,
     pin: "colPinEnd",
     readonly: true,
     sortable: false,
@@ -371,10 +372,10 @@
   const gridViewportWidth = $derived(
     GRID_ROW_HEADER_WIDTH +
       tableView.visibleColumns.reduce((sum, col) => sum + (columnWidths[col.key] ?? GRID_COLUMN_WIDTH), 0) +
-      ADD_FIELD_WIDTH +
+      addFieldWidth +
       1,
   );
-  const gridViewportHeight = $derived(GRID_HEADER_HEIGHT + visibleGridRows * GRID_ROW_HEIGHT + 1);
+  const gridViewportHeight = $derived(GRID_HEADER_HEIGHT + visibleGridRows * gridRowHeight + 1);
   const tableStyle = $derived(`--grid-width:${gridViewportWidth}px; --grid-height:${gridViewportHeight}px; --add-row-height:${ADD_ROW_HEIGHT}px;`);
 
   let gridRef = $state<{
@@ -713,6 +714,7 @@
   }
 </script>
 
+<svelte:window bind:innerWidth={viewportWidth} />
 <div class="grid-wrap">
   <section class="grid-shell" aria-label={copy.gridView}>
     <div class="grid-table" style={tableStyle}>
@@ -732,7 +734,7 @@
           resize={true}
           useClipboard={true}
           canFocus={true}
-          rowSize={36}
+          rowSize={gridRowHeight}
           frameSize={35}
           stretch="none"
           disableVirtualX={true}
@@ -1423,5 +1425,11 @@
   .row-menu .menu-row input:disabled {
     opacity: .55;
     cursor: not-allowed;
+  }
+
+  @media (max-width: 960px) {
+    .grid-wrap { padding: 8px; }
+    /* The complete sheet already scrolls in grid-wrap. A one-pixel inner scroll range can consume the first swipe. */
+    .grid-wrap :global(revogr-viewport-scroll) { overflow-x: hidden; }
   }
 </style>

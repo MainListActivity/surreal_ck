@@ -4,7 +4,7 @@
   import QuotaToast from "./components/quota/QuotaToast.svelte";
   import { onMount } from "svelte";
   import type { InitialWorkspaces } from "./lib/initial-workspaces";
-  import JijiAssistant from "./components/JijiAssistant.svelte";
+  import AiLauncher from "./components/AiLauncher.svelte";
   import JijiSupportWidget from "./components/JijiSupportWidget.svelte";
   import { ClipboardList } from "@lucide/svelte";
   import NoWorkspaceScreen from "./screens/NoWorkspaceScreen.svelte";
@@ -384,10 +384,7 @@
         {/snippet}
       </LazyScreen>
       {#if !aiDrawerOpen}
-        <button type="button" class="ai-launcher" lang={shellLang} aria-label={shellCopy.askJiji} onclick={openAiDrawer}>
-          <JijiAssistant state="idle" size={34} />
-          <span>{shellCopy.askJiji}</span>
-        </button>
+        <AiLauncher onclick={openAiDrawer} />
       {/if}
     </div>
   {:else if route.kind === "content-reader"}
@@ -434,10 +431,7 @@
         {/snippet}
       </LazyScreen>
       {#if !aiDrawerOpen}
-        <button type="button" class="ai-launcher" lang={shellLang} aria-label={shellCopy.askJiji} onclick={openAiDrawer}>
-          <JijiAssistant state="idle" size={34} />
-          <span>{shellCopy.askJiji}</span>
-        </button>
+        <AiLauncher onclick={openAiDrawer} />
       {/if}
     </div>
   {:else}
@@ -482,20 +476,6 @@
     overflow: hidden;
   }
 
-  .app-with-ai {
-    position: relative;
-    display: flex;
-    height: 100vh;
-    min-width: 0;
-    overflow: hidden;
-    font-family: var(--font-sans);
-  }
-
-  .app-main {
-    min-width: 0;
-    flex: 1;
-  }
-
   .workspace-read-only {
     flex: none;
     position: relative;
@@ -504,31 +484,6 @@
     padding: 8px 16px;
     background: var(--surface-2);
     border-bottom: 1px solid var(--gold);
-  }
-
-  .ai-launcher {
-    position: fixed;
-    right: 22px;
-    bottom: 22px;
-    z-index: 25;
-    display: inline-flex;
-    height: 48px;
-    align-items: center;
-    justify-content: center;
-    gap: 7px;
-    padding: 0 16px 0 8px;
-    border: 1px solid color-mix(in srgb, var(--gold) 22%, transparent);
-    border-radius: var(--radius-pill);
-    background: var(--ink);
-    color: var(--ink-foreground);
-    box-shadow: 0 12px 28px rgba(22, 21, 19, .24);
-    cursor: pointer;
-    font-size: 13px;
-    font-weight: 650;
-  }
-
-  .ai-launcher:hover {
-    background: var(--ink-2);
   }
 
   .standalone {
