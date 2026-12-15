@@ -15,6 +15,7 @@ import { SurrealTrialJobStore } from "./pro-trial-job-store";
 import { ProTrialJobs } from "./pro-trial-jobs";
 import { setTrialEligibility, SurrealTrialStore } from "./pro-trial-store";
 import { ProTrialService, type TrialOffer } from "./pro-trial";
+import { runProvisioningConvergence } from "./provisioning-convergence";
 
 const enabled = process.env.RUN_LOCAL_SURREALDB_PRO_TRIAL_TESTS === "1" || Boolean(process.env.SURREAL_BINARY);
 const localTest = test.skipIf(!enabled);
@@ -118,6 +119,12 @@ localTest("原请求恢复已占用的物理库，并重试 fork 返回的 admis
     const [before] = await db.query<[Record<string, unknown>[]]>("SELECT id, started_at FROM pro_trial_claim WHERE slug = 'trial-recovery';");
     const [physicalBefore] = await db.query<[unknown[]]>("SELECT provisioning_database_id, provisioning_database_marker FROM workspace WHERE slug = 'trial-recovery';");
     resumed = true;
+    await db.query("UPDATE workspace SET provisioning_lease_until = time::now() + 1m WHERE slug = 'trial-recovery';");
+    await expect(service.start(input)).rejects.toMatchObject({ code: "trial-provisioning" });
+    await db.query("UPDATE workspace SET provisioning_lease_until = time::now() - 1s WHERE slug = 'trial-recovery';");
+    await new SurrealTrialJobStore(async () => db).enqueue(input);
+    const sweep = await runProvisioningConvergence({ systemDb: db, now: new Date(Date.now() + 31 * 60_000) });
+    expect(sweep.results).not.toContainEqual(expect.objectContaining({ slug: input.slug }));
     await expect(service.start(input)).resolves.toMatchObject({ state: "active", slug: input.slug });
     const [after, workspaces] = await db.query<[unknown[], unknown[]]>(`SELECT id, started_at FROM pro_trial_claim WHERE slug = 'trial-recovery';
       SELECT db_name, status FROM workspace WHERE slug = 'trial-recovery';`);

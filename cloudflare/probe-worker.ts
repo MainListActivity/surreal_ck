@@ -2,7 +2,7 @@
  * 生产外部拨测 worker：Cloudflare Cron Trigger 每 5 分钟一轮，独立于 origin 主机与 GitHub 控制面。
  *
  * 移植自 scripts/production-probe.py：可用性检查（app-health / runtime-version / 营销 en+zh /
- * app-asset / SurrealDB WSS 握手 / IdP discovery）与公开契约检查（11 项，每 30 分钟一轮）。
+ * app-asset / SurrealDB WSS 握手 / IdP discovery；IdP discovery 每 15 分钟）与公开契约检查（11 项，每 30 分钟一轮）。
  * 状态机语义与 python 版一致：连续两轮失败才告警、恢复发恢复通知、incident key 相同——
  * 公司 ops_alert 以 key 去重，本 worker 与 GitHub Actions 兜底拨测不会重复建 incident。
  *
@@ -303,22 +303,31 @@ export function checkWss(url: string): Promise<CheckResult> {
   });
 }
 
-export function runAvailabilityChecks(): Promise<CheckResult[]> {
-  return Promise.all([
+export function shouldRunIdpAvailabilityCheck(now: Date): boolean {
+  // Cloudflare cron 每 5 分钟一轮；IdP discovery 是公开缓存元数据，降低到每 15 分钟
+  // 可省下 Cloudflare Workers 入站请求（cache hit 也计费），故障发现上限从 5 分钟变为 15 分钟。
+  return now.getUTCMinutes() % 15 === 0;
+}
+
+export function runAvailabilityChecks(now = new Date()): Promise<CheckResult[]> {
+  const checks = [
     checkJsonEndpoint("app-health", `${APP_BASE}/health`, validateHealthPayload),
     checkJsonEndpoint("runtime-version", `${APP_BASE}/runtime-version.json`, validateRuntimePayload),
     checkMarketingPage("marketing-home-en", "/", "/"),
     checkMarketingPage("marketing-home-zh", "/zh/", "/zh/"),
     checkAppAsset(),
     checkWss(SURREAL_WS_URL),
-    // IdP discovery 提升为可用性检查：登录链断裂与站点宕机同属用户不可达。
-    checkJsonEndpoint("idp-discovery", `${IDP_BASE}/.well-known/oauth-authorization-server`, (payload) => {
+  ];
+  // IdP discovery 提升为可用性检查：登录链断裂与站点宕机同属用户不可达。
+  if (shouldRunIdpAvailabilityCheck(now)) {
+    checks.push(checkJsonEndpoint("idp-discovery", `${IDP_BASE}/.well-known/oauth-authorization-server`, (payload) => {
       const data = payload as Record<string, unknown>;
       if (data.issuer !== IDP_BASE) throw new Error(`IdP issuer 不匹配：${String(data.issuer)}`);
       const methods = data.code_challenge_methods_supported;
       if (!Array.isArray(methods) || !methods.includes("S256")) throw new Error("IdP 未声明 PKCE S256");
-    }),
-  ]);
+    }));
+  }
+  return Promise.all(checks);
 }
 
 /**

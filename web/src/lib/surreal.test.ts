@@ -332,13 +332,13 @@ describe("浏览器 adapter 的 query / liveTable 透传", () => {
 
   test("liveTable 用 Table 包裹表名并等待订阅对象，回调收到 action/value", async () => {
     const subscriptions: unknown[] = [];
-    let captured: ((msg: { action: string; value: Record<string, unknown> }) => void) | null = null;
+    let captured: ((msg: { action: string; value: unknown }) => void) | null = null;
     let unsubscribed = false;
     const rawDriver = {
       live(what: unknown) {
         subscriptions.push(what);
         return Promise.resolve({
-          subscribe(handler: (msg: { action: string; value: Record<string, unknown> }) => void) {
+          subscribe(handler: (msg: { action: string; value: unknown }) => void) {
             captured = handler;
             return () => {
               unsubscribed = true;
@@ -357,6 +357,8 @@ describe("浏览器 adapter 的 query / liveTable 透传", () => {
     expect(String(subscriptions[0])).toBe("ent_x");
     captured?.({ action: "CREATE", value: { id: "ent_x:1" } });
     expect(received).toEqual([{ action: "CREATE", value: { id: "ent_x:1" } }]);
+    captured?.({ action: "UPDATE", value: ["event-1", { id: "ent_x:1" }] });
+    expect(received[1]).toEqual({ action: "UPDATE", eventId: "event-1", value: { id: "ent_x:1" } });
 
     off();
     expect(unsubscribed).toBe(true);

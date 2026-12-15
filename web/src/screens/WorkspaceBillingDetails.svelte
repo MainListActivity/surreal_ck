@@ -297,4 +297,9 @@
   .unbound p { margin-top: 6px; }
   .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
   .actions a { text-decoration: none; }
+
+  @media (max-width: 960px) {
+    button { min-height: 40px; }
+    .card-heading { flex-wrap: wrap; }
+  }
 </style>

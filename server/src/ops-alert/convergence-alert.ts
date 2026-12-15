@@ -19,7 +19,8 @@ export type ConvergenceOpsAlertSink = (input: ConvergenceOpsAlertInput) => Promi
 export type ConvergenceOpsAlertSend = typeof sendCompanyOpsAlert;
 const MAX_ALERT_ITEMS = 20;
 
-function alertTitle(converger: ConvergenceOpsAlertInput["converger"], count: number): string {
+function alertTitle(converger: ConvergenceOpsAlertInput["converger"], count: number, blocked: number): string {
+  if (blocked > 0) return `工作区开通收敛：有 ${blocked} 个补偿无法核实归属，需运营人工处理`;
   return converger === "workspace-provisioning"
     ? `工作区开通收敛：已补偿清理 ${count} 个卡住开通`
     : `邀请开通收敛：已标记 ${count} 个可重试失败`;
@@ -33,7 +34,7 @@ export function buildConvergenceOpsAlert(input: ConvergenceOpsAlertInput): OpsAl
   return {
     key: `${input.converger}:convergence:${fingerprint}`,
     severity: "warning",
-    title: alertTitle(input.converger, input.items.length),
+    title: alertTitle(input.converger, input.items.length, input.items.filter(item => item.result === "ownership-unverified").length),
     detail: {
       converger: input.converger,
       count: input.items.length,
@@ -56,13 +57,14 @@ export function createConvergenceOpsAlertSink({
 } = {}): ConvergenceOpsAlertSink {
   const alertedObjects = new Set<string>();
   return async input => {
-    const items = input.items.filter(item => !alertedObjects.has(`${input.converger}:${item.objectKey}`));
+    const dedupeKey = (item: ConvergenceOpsAlertItem) => `${input.converger}:${item.objectKey}:${item.result}`;
+    const items = input.items.filter(item => !alertedObjects.has(dedupeKey(item)));
     if (items.length === 0) return;
     const alert = buildConvergenceOpsAlert({ ...input, items });
     if (!alert) return;
     try {
       await send(alert);
-      for (const item of items) alertedObjects.add(`${input.converger}:${item.objectKey}`);
+      for (const item of items) alertedObjects.add(dedupeKey(item));
     } catch (cause) {
       logError("[ops-alert] 收敛告警发送失败", {
         key: alert.key,

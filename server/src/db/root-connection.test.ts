@@ -131,6 +131,7 @@ class FakeSurreal {
 
   mode: FakeMode;
   probeMode: FakeMode;
+  serverVersion = "surrealdb-4.0.1";
   closed = false;
   connectCalls = 0;
   events: string[] = [];
@@ -158,6 +159,10 @@ class FakeSurreal {
     this.events.push("connect");
     if (this.mode === "fail") throw new Error("fake connect failed");
     if (this.mode === "hang") return new Promise<void>(() => {});
+  }
+
+  async version() {
+    return { version: this.serverVersion };
   }
 
   async use(): Promise<void> {
@@ -218,6 +223,96 @@ function createManager(minReconnectIntervalMs = 0) {
 }
 
 describe("root connection manager health state machine", () => {
+  test("drain replaces the scoped root only after the candidate is ready", async () => {
+    resetFakes();
+    const manager = createManager();
+    try {
+      await manager.init();
+      const original = FakeSurreal.created[0]!;
+      original.serverVersion += "+draining";
+      FakeSurreal.defaultMode = "hang";
+      await Bun.sleep(2200);
+      expect(manager.getConnection()).toBe(original as unknown as Surreal);
+      expect(original.closed).toBe(false);
+      FakeSurreal.defaultMode = "ok";
+      const deadline = Date.now() + 2500;
+      while (!original.closed && Date.now() < deadline) await Bun.sleep(20);
+      const replacement = FakeSurreal.created.at(-1)!;
+      expect(manager.getConnection()).toBe(replacement as unknown as Surreal);
+      expect(replacement.events.slice(0, 3)).toEqual(["connect", "forkSession", "use"]);
+      expect(original.closed).toBe(true);
+    } finally {
+      await manager.close();
+    }
+  }, 6000);
+
+  test("root drain keeps borrowed sessions and pending RPCs alive past its deadline", async () => {
+    resetFakes();
+    const releaseBorrow = Promise.withResolvers<void>();
+    const releaseRpc = Promise.withResolvers<void>();
+    const borrowed = Promise.withResolvers<void>();
+    let startRpc = () => Promise.resolve();
+    const manager = createRootConnectionManager({
+      drainTimeoutMs: 20,
+      createSurreal(activity) {
+        const connection = new FakeSurreal();
+        if (FakeSurreal.created.length === 1) {
+          const fork = connection.forkSession.bind(connection);
+          connection.forkSession = async () => ({
+            ...await fork(),
+            forkSession: async () => ({
+              use: async () => {},
+              query: async () => {
+                if (connection.closed) throw new Error("borrow interrupted");
+                return [];
+              },
+              closeSession: async () => { connection.events.push("borrowClosed"); },
+            }),
+          });
+          startRpc = () => activity.run(async () => {
+            await releaseRpc.promise;
+            if (connection.closed) throw new Error("RPC interrupted");
+          });
+        }
+        return connection as unknown as Surreal;
+      },
+    });
+    await manager.init();
+    const original = FakeSurreal.created[0]!;
+    const run = manager.withDatabaseSessions(async get => {
+      const session = await get("_system", env.SURREAL_NS);
+      borrowed.resolve();
+      await releaseBorrow.promise;
+      await session.query("RETURN 1");
+    });
+    const rpc = startRpc();
+    try {
+      await borrowed.promise;
+      original.serverVersion += "+draining";
+      const deadline = Date.now() + 3500;
+      while (manager.getConnection() === original as unknown as Surreal && Date.now() < deadline) {
+        await Bun.sleep(10);
+      }
+      expect(manager.getConnection()).not.toBe(original as unknown as Surreal);
+      await Bun.sleep(40);
+      expect(original.closed).toBe(false);
+      releaseBorrow.resolve();
+      await run;
+      expect(original.events).toContain("borrowClosed");
+      expect(original.closed).toBe(false);
+      releaseRpc.resolve();
+      await rpc;
+      const closingDeadline = Date.now() + 1000;
+      while (!original.closed && Date.now() < closingDeadline) await Bun.sleep(10);
+      expect(original.closed).toBe(true);
+    } finally {
+      releaseBorrow.resolve();
+      releaseRpc.resolve();
+      await Promise.allSettled([run, rpc]);
+      await manager.close();
+    }
+  }, 6000);
+
   test("连接认证后先在 root 默认选库前派生未 scoped prototype，关闭时先 detach prototype", async () => {
     resetFakes();
     const manager = createManager();

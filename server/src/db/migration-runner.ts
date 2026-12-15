@@ -27,6 +27,7 @@ export type MigrateAllWorkspacesOptions = {
   loadScripts?: () => Promise<WorkspaceTemplateScript[]>;
   engineCapabilities?: readonly string[];
   now?: Date;
+  readinessOnly?: boolean;
 };
 
 export type WorkspaceMigrationOutcome = {
@@ -302,6 +303,22 @@ export async function migrateAllWorkspaces(
         await db.use({ namespace, database: dbName });
         const startupProbe = await readStartupMigrationProbe(db);
         const fromVersion = startupProbe.version;
+        const pending = scripts.filter((script) => script.version > fromVersion);
+        const selection = selectContinuousEligibleMigrations(pending, {
+          engineCapabilities,
+          quotaMigrationState: readQuotaMigrationState(row.quota_migration_state),
+          legacyCleanupEligible:
+            dateTimeTimestamp(row.legacy_cleanup_after) > 0
+            && dateTimeTimestamp(row.legacy_cleanup_after) <= nowMs,
+        });
+        if (options.readinessOnly) {
+          if (selection.eligible.length > 0 || startupProbe.resourceTableMissing ||
+              (fromVersion >= CURRENT_USER_FUNCTION_MIGRATION_VERSION &&
+                !startupProbe.resourceIdentityDefinition?.includes("fn::current_user()"))) {
+            throw new Error(`Workspace schema is not ready: ${dbName} at version ${fromVersion}`);
+          }
+          continue;
+        }
         const repairedResourceLibrary = await repairResourceLibrarySchemaDrift(
           db,
           scripts,
@@ -311,14 +328,6 @@ export async function migrateAllWorkspaces(
         if (repairedResourceLibrary) {
           console.info("[migration]", `${dbName}: repaired missing resource library schema`);
         }
-        const pending = scripts.filter((script) => script.version > fromVersion);
-        const selection = selectContinuousEligibleMigrations(pending, {
-          engineCapabilities,
-          quotaMigrationState: readQuotaMigrationState(row.quota_migration_state),
-          legacyCleanupEligible:
-            dateTimeTimestamp(row.legacy_cleanup_after) > 0
-            && dateTimeTimestamp(row.legacy_cleanup_after) <= nowMs,
-        });
 
         for (const script of selection.eligible) {
           await db.query(await materializeWorkspaceMigrationSql(db, script));
@@ -399,6 +408,7 @@ export async function migrateAllWorkspaces(
           }
         }
       } catch (cause) {
+        if (options.readinessOnly) throw cause;
         const message = cause instanceof Error ? cause.message : String(cause);
         try {
           await db.use({ namespace, database: SYSTEM_DATABASE });

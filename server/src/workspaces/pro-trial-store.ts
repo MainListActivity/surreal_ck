@@ -74,7 +74,9 @@ IF $error = NONE {
     UPSERT $slot CONTENT { billing_account: $account.id, current_claim: $claim };
   };
   LET $row = (SELECT * FROM ONLY $claim);
-  IF $row.state != "active" AND ($row.lease_until = NONE OR $row.lease_until <= $now) {
+  LET $liveWorkspace = (SELECT VALUE id FROM workspace WHERE slug = $slug AND owner_subject = $subject
+    AND provisioning_operation = <string>$claim AND provisioning_lease_until > $now LIMIT 1)[0];
+  IF $row.state != "active" AND ($row.lease_until = NONE OR $row.lease_until <= $now) AND $liveWorkspace = NONE {
     UPDATE $claim SET lease = $lease, lease_until = $now + 10m;
   };
 };
