@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """主机静默故障巡检：磁盘/inode、单元状态与重启风暴、TLS 证书余期、origin 5xx 比例。
 
-每 5 分钟由 systemd timer 触发，只读操作（df/systemctl/journalctl/openssl s_client），
+每 5 分钟由 systemd timer 触发，只读操作（df/systemctl/journalctl/python ssl），
 不写业务数据。告警经 sck-ops-alert 公司通道写 ops_alert；同一告警 1 小时内去重，
 条件恢复时发一条 recovery 通知（info）。状态存于 state 目录 JSON。
+采集故障语义：读不到一律当作无数据（不告警不恢复），绝不当作违约；
+唯一例外是 TLS 采集连续两周期全军覆没——那是检查本身失效，单独告警。
 
 阈值（env 可覆盖）：
   磁盘/inode：warn 85% / critical 92%（DISK_WARN_PCT / DISK_CRIT_PCT）
@@ -37,8 +39,9 @@ SOURCE = "surreal-ck-host"
 TIMEOUT_SECONDS = 10
 DEDUP_SECONDS = 3600
 
-DEFAULT_UNITS = ["tikv.service", "pd.service", "surrealdb.service", "caddy.service", "surreal-ck-hono.service"]
-DEFAULT_TLS_HOSTS = ["l", "www", "o", "data", "status", "upload"]
+DEFAULT_UNITS = ["sck-tikv-pd.service", "sck-tikv-store.service", "surrealdb.service", "caddy.service", "surreal-ck-hono.service"]
+# upload.maplayer.top 无 DNS 记录（2026-12-15 实测），不在默认清单
+DEFAULT_TLS_HOSTS = ["l", "www", "o", "data", "status"]
 DEFAULT_DOMAIN = "maplayer.top"
 ORIGIN_UNIT_DEFAULT = "surreal-ck-hono.service"
 
@@ -180,27 +183,42 @@ def check_disk(df_text, emit, warn_pct=DISK_WARN_PCT, crit_pct=DISK_CRIT_PCT):
 
 
 def check_units(unit_reports, emit, restart_max=RESTART_MAX):
-    """unit_reports: {unit: {"active": str, "restarts": int}}。"""
+    """unit_reports: {unit: {"active": str 或 None, "restarts": int}}。
+    active=None 表示读不到状态（D-Bus 故障/空输出），当作无数据：不告警也不恢复，
+    与 TLS 的 None 同语义——采集故障绝不能当违约。"""
     for unit, report in sorted(unit_reports.items()):
         slug = unit.replace(".", "-").replace("@", "-")
-        active = report.get("active", "unknown")
-        emit(f"host-health:unit-{slug}", "critical", active != "active",
-             f"主机单元 {unit} 状态 {active}",
-             {"count": 0 if active != "active" else 1, "threshold": 1, "environment": "production"})
+        active = report.get("active")
+        if active is not None:
+            emit(f"host-health:unit-{slug}", "critical", active != "active",
+                 f"主机单元 {unit} 状态 {active}",
+                 {"count": 0 if active != "active" else 1, "threshold": 1, "environment": "production"})
         restarts = int(report.get("restarts", 0))
         emit(f"host-health:restart-{slug}", "critical", restarts > restart_max,
              f"主机单元 {unit} 15 分钟重启 {restarts} 次（阈值 {restart_max}）",
              {"count": restarts, "threshold": restart_max, "environment": "production"})
 
 
-def check_tls(cert_days, emit, warn_days=TLS_WARN_DAYS):
-    """cert_days: {host: 剩余天数 float 或 None}。None=取不到（网络抖动），不告警也不恢复。"""
+def check_tls(cert_days, state, emit, warn_days=TLS_WARN_DAYS):
+    """cert_days: {host: 剩余天数 float 或 None}。None=取不到（网络抖动），不告警也不恢复。
+    但配置 >=3 个主机且全部取不到、连续两个周期：采集本身失效，必须告警（防静默）。"""
+    fetched = 0
     for host, days in sorted(cert_days.items()):
         if days is None:
             continue
+        fetched += 1
         emit(f"host-health:tls-{host.replace('.', '-')}", "critical", days < warn_days,
              f"TLS 证书 {host} 剩余 {days:.1f} 天（阈值 {warn_days}）",
              {"count": int(days), "threshold": warn_days, "environment": "production"})
+    key_base = "host-health:tls-collect"
+    if len(cert_days) >= 3 and fetched == 0:
+        consecutive = state.consecutive(key_base) + 1
+    else:
+        consecutive = 0
+    state.set_consecutive(key_base, consecutive)
+    emit(key_base, "critical", consecutive >= 2,
+         f"TLS 证书采集连续 {consecutive} 周期全部失败（{len(cert_days)} 个主机无一取到，检查疑似失效）",
+         {"count": fetched, "threshold": len(cert_days), "environment": "production"})
 
 
 def parse_http_journal(journal_text):
@@ -269,10 +287,22 @@ def collect_disk():
     return run_readonly(["df", "-P", "/"]).strip() + "\n\n" + run_readonly(["df", "-iP", "/"]).strip()
 
 
-def collect_units(units, window_min=RESTART_WINDOW_MIN):
+def probe_unit_active(unit, run=subprocess.run):
+    """systemctl is-active。stdout 为空（D-Bus 断连、非零退出无输出等）返回 None=无数据；
+    非零退出但 stdout 有内容（如 inactive，rc=3）仍是真实数据。run 可注入以测试。"""
+    try:
+        result = run(["systemctl", "is-active", unit], capture_output=True, text=True,
+                     timeout=TIMEOUT_SECONDS, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = (result.stdout or "").strip()
+    return out or None
+
+
+def collect_units(units, window_min=RESTART_WINDOW_MIN, run=subprocess.run):
     reports = {}
     for unit in units:
-        active = run_readonly(["systemctl", "is-active", unit]).strip() or "unknown"
+        active = probe_unit_active(unit, run)
         journal = run_readonly(["journalctl", "-u", unit, "--since", f"-{window_min}min",
                                 "--no-pager", "-o", "cat"])
         restarts = sum(1 for line in journal.splitlines() if line.startswith("Started "))
@@ -281,7 +311,7 @@ def collect_units(units, window_min=RESTART_WINDOW_MIN):
 
 
 def parse_cert_days(not_after_text, now=None):
-    """openssl 输出 notAfter=Dec 31 23:59:59 2026 GMT → 剩余天数。"""
+    """证书 notAfter 文本（Dec 31 23:59:59 2026 GMT）→ 剩余天数。"""
     now = now or datetime.now(timezone.utc)
     text = not_after_text.strip()
     for fmt in ("%b %d %H:%M:%S %Y %Z", "%b  %d %H:%M:%S %Y %Z"):
@@ -293,22 +323,32 @@ def parse_cert_days(not_after_text, now=None):
     return None
 
 
-def collect_tls(hosts, domain, connector=None):
+def probe_cert_days(host, now=None):
+    """openssl s_client | openssl x509 -noout -enddate → 剩余天数；任何失败返回 None。
+
+    关键点：s_client 不加 -verify_return_error 时无论验签成败都输出证书 PEM，
+    因此证书过期（正是本检查的监测对象）也能量出剩余天数（负值）。
+    不能用 python ssl 验证式握手——过期证书握手即失败，会漏报成 None。"""
+    try:
+        client = subprocess.run(
+            ["openssl", "s_client", "-connect", f"{host}:443", "-servername", host],
+            input="", capture_output=True, text=True, timeout=TIMEOUT_SECONDS)
+        if "BEGIN CERTIFICATE" not in client.stdout:
+            return None
+        x509 = subprocess.run(["openssl", "x509", "-noout", "-enddate"],
+                              input=client.stdout, capture_output=True, text=True,
+                              timeout=TIMEOUT_SECONDS)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.search(r"notAfter=(.+)", x509.stdout or "")
+    return parse_cert_days(match.group(1), now=now) if match else None
+
+
+def collect_tls(hosts, domain, connector=None, now=None):
     days = {}
     for sub in hosts:
         host = f"{sub}.{domain}"
-        if connector is not None:
-            days[host] = connector(host)
-            continue
-        try:
-            result = subprocess.run(
-                ["openssl", "s_client", "-connect", f"{host}:443", "-servername", host],
-                input="", capture_output=True, text=True, timeout=TIMEOUT_SECONDS)
-        except (OSError, subprocess.SubprocessError):
-            days[host] = None
-            continue
-        match = re.search(r"notAfter=(.+)", result.stdout + result.stderr)
-        days[host] = parse_cert_days(match.group(1)) if match else None
+        days[host] = connector(host) if connector is not None else probe_cert_days(host, now=now)
     return days
 
 
@@ -357,7 +397,7 @@ def main(argv=None, *, collectors=None, now=None, opener=None, state_dir=None):
 
     check_disk(disk_text, emit, disk_warn, disk_crit)
     check_units(unit_reports, emit, restart_max)
-    check_tls(cert_days, emit, tls_days)
+    check_tls(cert_days, state, emit, tls_days)
     check_http5xx(http_journal, state, emit, http_pct)
     state.save()
     print(f"[host-health] 巡检完成 host={socket.gethostname()}", file=sys.stderr)
