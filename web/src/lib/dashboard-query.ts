@@ -1,3 +1,4 @@
+import { Decimal } from "surrealdb";
 import { currentLocale } from "./i18n/locale";
 import { dashboardQueryEn } from "./i18n/dashboard-query.en";
 import { dashboardQueryZh } from "./i18n/dashboard-query.zh";
@@ -225,8 +226,9 @@ function normalizeDashboardResult(
     return { columns, rows };
   }
   const row = rows[0] ?? {};
+  const value = row.value ?? firstScalarValue(row);
   return {
-    value: (row.value ?? firstScalarValue(row) ?? null) as string | number | boolean | null,
+    value: value instanceof Decimal ? value.toString() : value as string | number | boolean | null,
     ...(typeof displaySpec.metricLabel === "string" ? { label: displaySpec.metricLabel } : {}),
   };
 }
@@ -383,6 +385,7 @@ function assertSafeIdentifier(value: string, message: string): void {
 }
 
 function toFiniteNumber(value: unknown): number {
+  if (value instanceof Decimal) value = value.toString();
   if (typeof value === "number" && Number.isFinite(value)) return value;
   if (typeof value === "string" && value.trim()) {
     const parsed = Number(value);
