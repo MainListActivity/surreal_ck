@@ -26,7 +26,7 @@ import { findTestSubject, isExpired, type Queryable } from "../test-subjects/sto
 import { setTrialEligibility } from "../workspaces/pro-trial-store";
 import { renewSubjectTransaction } from "./renewal-transaction";
 import { computeTestSubjectPreflight, lookupSubjectsByEmail } from "../test-subjects/preflight";
-import { bestEffortDisableIdpUser, PurgeIncompleteTransientError, purgeFailedTestKitInvitation, purgeTestSubject, purgeTestWorkspace, scrubWorkspaceUserRows, type TestSubjectReaperDeps } from "../test-subjects/reaper";
+import { bestEffortDisableIdpUser, markTestSubjectPurgeFailure, markTestSubjectPurgeStep, PurgeIncompleteTransientError, purgeFailedTestKitInvitation, purgeTestSubject, purgeTestWorkspace, scrubWorkspaceUserRows, type TestSubjectPurgeStep, type TestSubjectReaperDeps } from "../test-subjects/reaper";
 import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { dateTimeTimestamp } from "../db/surreal-values";
 import { DEFAULT_TEST_SUBJECT_QUOTA_PLAN_REVISION } from "../env";
@@ -95,6 +95,12 @@ function rows(result: unknown): Record<string, unknown>[] {
 function iso(value: unknown): string | null {
   const ms = dateTimeTimestamp(value);
   return ms > 0 ? new Date(ms).toISOString() : null;
+}
+
+function maskEmail(email: string | null): string | null {
+  if (!email) return null;
+  const [local = "", domain = ""] = email.split("@");
+  return `${local.slice(0, 2)}…@${domain}`;
 }
 
 function str(args: Record<string, unknown>, name: string, required = true): string | undefined {
@@ -299,6 +305,77 @@ export class TestKitService {
     return { maxActive: this.maxActive, subjects: out, inFlight };
   }
 
+  /** 只读盘点本 agent 名下测试主体：workspace 元数据、成员索引计数与业务库表计数。
+   * 不返回业务行内容、附件字节、链接 token 或完整邮箱；供 purge 前判断是否为真实客户数据。 */
+  async inspect(actor: TestKitActor, args: Record<string, unknown>) {
+    this.authorize(actor);
+    const subject = str(args, "subject")!;
+    const db = this.systemDb();
+    const row = await findTestSubject(db, subject);
+    if (!row || row.origin !== TestKitService.originFor(actor.subject)) {
+      throw new TestKitError("not_owned", "只能盘点本 agent 经 test_kit_provision 开通的测试账号");
+    }
+    const owned = rows(await db.query(
+      `SELECT id, slug, name, db_name, status, test_expires_at FROM workspace WHERE owner_subject = $subject ORDER BY slug;`,
+      { subject },
+    ));
+    const memberships = rows(await db.query(
+      `SELECT workspace.slug AS slug, role FROM user_workspace_index WHERE subject = $subject;`,
+      { subject },
+    ));
+    const deps = await this.deps.reaperDeps();
+    const workspaces = [] as Record<string, unknown>[];
+    for (const workspace of owned) {
+      const wid = workspace.id;
+      const memberCount = Number(rows(await db.query(
+        `SELECT count() AS n FROM user_workspace_index WHERE workspace = $wid GROUP ALL;`,
+        { wid },
+      ))[0]?.n ?? 0);
+      const tableCounts = [] as { table: string; rows: number }[];
+      let inspectError: string | null = null;
+      const dbName = typeof workspace.db_name === "string" ? workspace.db_name : "";
+      if (deps.workspaceDb && dbName.length > 0) {
+        try {
+          const workspaceDb = await deps.workspaceDb(dbName);
+          const catalogResult = await workspaceDb.query(`RETURN (INFO FOR DB).tables;`);
+          const catalog = (Array.isArray(catalogResult) ? catalogResult[0] : undefined) as Record<string, unknown> | undefined;
+          const names = Object.keys(catalog ?? {}).filter((name) => /^[A-Za-z_][A-Za-z0-9_]*$/u.test(name)).sort().slice(0, 100);
+          for (const table of names) {
+            const counted = rows(await workspaceDb.query(`SELECT count() AS n FROM ${table} GROUP ALL;`));
+            tableCounts.push({ table, rows: Number(counted[0]?.n ?? 0) });
+          }
+        } catch (error) {
+          inspectError = error instanceof Error ? error.name : "NonError";
+        }
+      } else {
+        inspectError = "workspace_db_unavailable";
+      }
+      const nonemptyTables = tableCounts.filter((entry) => entry.rows > 0);
+      workspaces.push({
+        slug: workspace.slug ?? null,
+        name: workspace.name ?? null,
+        status: workspace.status ?? null,
+        testExpiresAt: iso(workspace.test_expires_at),
+        memberCount,
+        tableCount: tableCounts.length,
+        nonemptyTables: nonemptyTables.slice(0, 80),
+        totalRows: tableCounts.reduce((sum, entry) => sum + entry.rows, 0),
+        ...(inspectError ? { inspectError } : {}),
+      });
+    }
+    return {
+      subject,
+      emailMasked: maskEmail(row.email),
+      expiresAt: iso(row.expires_at),
+      origin: row.origin,
+      purgeInProgress: row.purge_in_progress === true,
+      purgeStep: row.purge_step ?? null,
+      purgeError: row.purge_error ?? null,
+      workspaces,
+      memberships: memberships.map((membership) => ({ slug: membership.slug ?? null, role: membership.role ?? null })),
+    };
+  }
+
   async addMember(actor: TestKitActor, args: Record<string, unknown>) {
     this.authorize(actor);
     const workspaceSlug = str(args, "workspaceSlug")!;
@@ -493,16 +570,16 @@ export class TestKitService {
     // 不自动过期、失败保留、重试幂等；续期事务见到即拒。老板裁决：清理一旦开始只能
     // 继续直到完成，没有中止动作，卡住就重调本方法（幂等）。purge 成功会删除主体行，
     // 标记随行消亡。
-    await db.query(
-      `UPDATE test_subject SET purge_in_progress = true WHERE subject = $subject;`,
-      { subject },
-    );
-    {
+    let purgeStep: TestSubjectPurgeStep = "mark";
+    try {
+      await markTestSubjectPurgeStep(db, subject, purgeStep);
       // 轮换语义（老板终裁 2026-12-12）：清理不再以 IdP 禁用为闸——数据清干净后登录进去
       // 也没有任何工作区可进；禁用只是末尾的尽力加分项（受限禁用路径可用才生效），
       // 失败/无来源标记一律跳过并如实返回 idpDisabled:false。
       // 先打清理标记（purgeTestSubject 末尾也会打）：中途失败也不会被对账登记回来。
       if (row.email) {
+        purgeStep = "invitation";
+        await markTestSubjectPurgeStep(db, subject, purgeStep);
         await db.query(
           `UPDATE ops_invitation SET test_kit_purged_at = time::now() WHERE idempotency_key = $key
            AND (test_kit_managed = NONE OR test_kit_managed = false OR status = "completed");`,
@@ -510,6 +587,8 @@ export class TestKitService {
         );
       }
       // 只删该账号自己拥有的 workspace；它被加入的别人的测试 workspace 只摘成员索引（purgeTestSubject）。
+      purgeStep = "workspace_purge";
+      await markTestSubjectPurgeStep(db, subject, purgeStep);
       const workspaces = rows(await db.query(`SELECT VALUE id FROM workspace WHERE owner_subject = $subject;`, { subject }));
       let workspacesPurged = 0;
       let workspacesSkipped = 0;
@@ -533,6 +612,8 @@ export class TestKitService {
       let idpDisabled = false;
       let userRowsScrubbed = 0;
       try {
+        purgeStep = "subject_purge";
+        await markTestSubjectPurgeStep(db, subject, purgeStep);
         const outcome = await purgeTestSubject(deps, subject);
         idpDisabled = outcome.idpDisabled;
         userRowsScrubbed = outcome.userRowsScrubbed;
@@ -551,6 +632,9 @@ export class TestKitService {
       }
       // 主体行删除即终结——purge_in_progress 标记随行消亡。
       return { subject, workspacesPurged, workspacesSkipped, idpDisabled, userRowsScrubbed, ...(force ? { protectedForced: true } : {}) };
+    } catch (error) {
+      await markTestSubjectPurgeFailure(db, subject, purgeStep, error).catch(() => {});
+      throw error;
     }
   }
 

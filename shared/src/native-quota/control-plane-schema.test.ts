@@ -149,6 +149,8 @@ describe("_system native quota control-plane schema", () => {
       // 086：期末取消标记投影修复（cancel_at_period_end/cancel_at 写入），
       // 纯 DEFINE FUNCTION OVERWRITE。
       86,
+      // 087：手动 purge 持久步骤与失败码，供告警和人工续跑定位。
+      87,
     ];
     expect(versions).toEqual(expected);
   });
