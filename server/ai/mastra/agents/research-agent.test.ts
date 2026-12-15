@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import type { Surreal } from "surrealdb";
+import { RecordId, type Surreal } from "surrealdb";
 import type { AiContextSnapshot } from "@surreal-ck/shared";
 import type { ResourceDTO, SearchResourcesRequest, SearchResourcesResponse } from "@surreal-ck/shared/dto";
 import { createResearchAgent, makeResearchExecutor, type ResearchAnswerModel } from "./research-agent";
+import { PLATFORM_FACET_SCOPE_QUERY } from "../../../src/research/platform-retrieval";
 import type { ContentResearchWindow } from "../../../src/research/window";
 
 const digest = createHash("sha256").update("第一条 合同自成立时生效。（CANARY-AUTHORIZED）").digest("hex");
@@ -22,6 +23,7 @@ const emptyContext: AiContextSnapshot = {
 
 function fakeContentSession(): Pick<Surreal, "query"> {
   const query = (sql: string): Promise<unknown> => {
+    if (sql === PLATFORM_FACET_SCOPE_QUERY) return Promise.resolve([[new RecordId("content_item", "i-auth")]]);
     if (sql.includes("content_search_facet")) {
       return Promise.resolve([[
         { id: "facet:a", version_id: "content_version:v-auth", public_id: "a-v1", title: "甲法", kind: "legislation", source_url: "https://example.invalid/a", version_label: "2026 修订", published_on: "2026-01-01", keyword_score: 2, item_id: "content_item:i-auth" },

@@ -2,10 +2,10 @@ import { CONTENT_READER_ERRORS, type ContentReaderError } from "@surreal-ck/shar
 import type { ContentSearchFailurePhase } from "../content/search-exchange";
 
 type TechnicalReason = "search_exchange_failed" | "reader_connect_failed" | "reader_authenticate_failed"
-  | "window_factory_unavailable" | "platform_query_failed";
+  | "window_factory_unavailable" | "platform_query_failed" | "platform_query_timeout";
 
 const technicalReasons: readonly (TechnicalReason | ContentSearchFailurePhase)[] = [
-  "search_exchange_failed", "reader_connect_failed", "reader_authenticate_failed", "window_factory_unavailable", "platform_query_failed",
+  "search_exchange_failed", "reader_connect_failed", "reader_authenticate_failed", "window_factory_unavailable", "platform_query_failed", "platform_query_timeout",
   "exchange_sessions_failed", "membership_lookup_failed", "entitlement_lookup_failed", "catalog_lookup_failed",
   "idp_exchange_failed", "projection_write_failed",
 ];

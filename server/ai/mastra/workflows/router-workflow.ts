@@ -77,6 +77,7 @@ export type AuthorizationChangedSuspend = {
   query: string;
   authorization: ResearchAuthorization;
   resourceIds: string[];
+  retryCause?: "platform_query_timeout";
 };
 
 export type ResourceCandidatesSuspend = {
@@ -366,7 +367,7 @@ const SuspendKeyFieldSchema = z.object({
 const SuspendPayloadSchema = z.discriminatedUnion("kind", [
   SuspendKeyFieldSchema.extend({
     kind: z.literal("authorization_changed"), query: z.string(), authorization: ResearchAuthorizationSchema,
-    resourceIds: z.array(z.string()),
+    resourceIds: z.array(z.string()), retryCause: z.literal("platform_query_timeout").optional(),
   }),
   SuspendKeyFieldSchema.extend({
     kind: z.literal("ambiguous"),
@@ -901,9 +902,12 @@ export function createRouterWorkflow() {
             }).catch(() => {
               // 同 executeStep：栅栏缺失时确认会被具名拒绝，不放行直写。
             });
-            runtime.onSuspend?.({ kind: "authorization_changed", runId: runtime.runId, suspendKey, query: step.taskText });
+            // Keep the same guarded suspension, but don't present a typed lookup deadline as revoked rights.
+            const cause = out.suspend.kind === "authorization_changed" && out.suspend.retryCause
+              ? { retryCause: out.suspend.retryCause } : {};
+            runtime.onSuspend?.({ kind: "authorization_changed", runId: runtime.runId, suspendKey, query: step.taskText, ...cause });
             await ctx.suspend({ suspendKey, kind: "authorization_changed", query: step.taskText,
-              authorization: out.researchAuthorization ?? step.researchAuthorization, resourceIds: step.selectedResourceIds ?? [] });
+              authorization: out.researchAuthorization ?? step.researchAuthorization, resourceIds: step.selectedResourceIds ?? [], ...cause });
             return { steps: state.steps, finalText: "" };
           }
         }

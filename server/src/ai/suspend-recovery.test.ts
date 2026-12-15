@@ -141,6 +141,21 @@ describe("loadSuspendedRunDecision", () => {
     expect(decision?.suspended).toBeUndefined();
   });
 
+  test("超时恢复只带固定原因，同一暂停键；忽略任意历史原因或私有快照字段", async () => {
+    for (const retryCause of ["platform_query_timeout", "untrusted-text"]) {
+      const session = makeSession({ status: "suspended", state: { context: { finalize: {
+        status: "suspended", suspendPayload: {
+          kind: "authorization_changed", suspendKey: "finalize#7", query: "合成检索",
+          retryCause, resourceIds: ["private-record"], authorization: { digest: "private-digest" },
+        },
+      } } } });
+      expect((await loadSuspendedRunDecision(session as never, "run-1"))?.suspended).toEqual({
+        kind: "authorization_changed", runId: "run-1", suspendKey: "finalize#7", query: "合成检索",
+        ...(retryCause === "platform_query_timeout" ? { retryCause } : {}),
+      });
+    }
+  });
+
   test("调用者不可见 / 不存在的 run：返回 undefined", async () => {
     const session = makeSession(undefined);
     expect(await loadSuspendedRunDecision(session as never, "run-x")).toBeUndefined();

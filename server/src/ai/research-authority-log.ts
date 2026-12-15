@@ -13,8 +13,8 @@ type DeliveryStage = "delivery_commit" | "delivery_recover" | "stream_authorize"
 type Trace =
   | { stage: DeliveryStage; kind: DeliveryAuthorityKind }
   | { stage: "resume_window"; kind: "transaction_conflict" | "no_claim" }
-  | { stage: "workflow_suspend"; kind: "authorization_changed" | "legacy_result_requires_new_research" }
-  | { stage: "recover_suspend"; kind: "authorization_changed" };
+  | { stage: "workflow_suspend"; kind: "authorization_changed" | "legacy_result_requires_new_research" | "platform_query_timeout" }
+  | { stage: "recover_suspend"; kind: "authorization_changed" | "platform_query_timeout" };
 
 export class ResearchDeliveryAuthorityError extends HttpError {
   constructor(readonly kind: DeliveryAuthorityKind) {

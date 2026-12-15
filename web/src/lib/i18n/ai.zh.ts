@@ -250,6 +250,7 @@ export const aiZh = {
     corpusEmpty: "平台语料当前没有可授权集合，本回答仅基于工作区私有资料（partial）。",
     corpusUnavailable: "平台语料暂不可用，本次仅检查了工作区私有资料（partial）。",
     corpusExpired: "平台授权窗口已到期，请重新开始研究；本回答仅基于工作区私有资料（partial）。",
+    corpusTimedOut: "平台资料检索超时，请重试。",
     rowAmbiguous: (count: number) => `未生成字段补全提案：目标行不唯一（命中 ${count} 条），请指定其中一条后重试。`,
     locateLimited: (count: number) => `本次行检索已达返回上限（${count} 条），结果可能不完整：统计条数或金额请改用 aggregateRecords 做全表聚合。`,
     referenceOnly: (count: number) => `有 ${count} 条平台片段仅可参考、缺少引用许可，未作为来源事实列出。`,

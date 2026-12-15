@@ -2,7 +2,7 @@ import { Surreal } from "surrealdb";
 import { contentExchangeFailure, LegalRetrievalRequestSchema, type LegalRetrievalResponse, type ContentReaderFailure, type ContentSearchExchangeSuccess } from "@surreal-ck/shared";
 import { getToken } from "./auth";
 import { getCurrentWorkspace } from "./workspace-store.svelte";
-import { createContentSearch, postContentSearch } from "./content-search";
+import { createContentSearch, postContentSearch, readLegalSearchFailure } from "./content-search";
 
 /** Every search creates a fresh caller-bound authorization window; no result cache. */
 export async function searchBrowserLegalSemantics(input: unknown): Promise<LegalRetrievalResponse> {
@@ -11,7 +11,8 @@ export async function searchBrowserLegalSemantics(input: unknown): Promise<Legal
   const token = getToken();
   if (!workspace || !token) throw new Error("legal-search-not-member");
   const response = await postContentSearch("/api/legal/search", token, JSON.stringify(request));
-  if (!response.ok || getCurrentWorkspace()?.dbName !== workspace) throw new Error("legal-search-unavailable");
+  if (getCurrentWorkspace()?.dbName !== workspace) throw new Error("legal-search-unavailable");
+  if (!response.ok) throw await readLegalSearchFailure(response);
   return await response.json() as LegalRetrievalResponse;
 }
 

@@ -1344,6 +1344,21 @@ test("LCA07 authorization_changed：页面保留操作卡，并按所选动作�
 });
 
 
+test("复核资料超时提示重试，不自动重开，点重试仅续当前轮", async () => {
+  const h = harness();
+  const sending = h.session.sendMessage("合成检索", context());
+  h.start.resolve({ runId: "run-1", streamUrl: "/stream", streamToken: "token" }); await sending;
+  h.emit({ kind: "suspend", runId: "run-1", payload: { kind: "authorization_changed", runId: "run-1",
+    query: "合成检索", retryCause: "platform_query_timeout" } });
+  expect(h.session.snapshot().messages.find(message => message.role === "assistant")?.replyParts)
+    .toEqual([{ code: "corpusTimedOut" }]);
+  expect(h.resumes).toHaveLength(0);
+  expect(h.starts).toHaveLength(1);
+  await h.session.continueResearch("id-2", "research-retry");
+  expect(h.resumes).toEqual([{ runId: "run-1", decision: { kind: "research-retry" } }]);
+  expect(h.starts).toHaveLength(1);
+});
+
 test("LCA07 已结束研究重新检索：新 run 只发送用户问题，不带历史助手文本", async () => {
   let nextRun = 0;
   const h = harness({ startChat: async () => ({ runId: `run-${++nextRun}`, streamUrl: "/stream", streamToken: "token" }) });

@@ -253,6 +253,7 @@ export type ResearchAnswerAssemblyInput = {
   registry: ResearchEvidenceRegistry;
   corpusAvailability: CorpusAvailability;
   corpusExpired?: boolean;
+  corpusTimedOut?: boolean;
   candidateRejections?: number;
   analysisText: string;
   analysisUnavailable?: boolean;
@@ -277,7 +278,9 @@ export function assembleResearchAnswer(input: ResearchAnswerAssemblyInput): { te
   ];
   const gaps: AiReplyNotice[] = [];
   if (input.corpusAvailability !== "ready") {
-    gaps.push({ code: input.corpusExpired ? "corpusExpired" : input.corpusAvailability === "empty" ? "corpusEmpty" : "corpusUnavailable" });
+    gaps.push({ code: input.corpusTimedOut ? "corpusTimedOut"
+      : input.corpusExpired ? "corpusExpired"
+      : input.corpusAvailability === "empty" ? "corpusEmpty" : "corpusUnavailable" });
   }
   if (!entries.length) gaps.push({ code: "noEvidence" });
   if (referenceOnly.length) gaps.push({ code: "referenceOnly", count: referenceOnly.length });

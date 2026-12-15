@@ -673,7 +673,9 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
       if (payload.kind === "authorization_changed") {
         state.pendingIntents = [...state.pendingIntents, { messageId, runId: event.runId, ...key, kind: "authorization_changed",
           authorizationChange: { query: payload.query, restart: payload.restart }, dismissed: false }];
-        patchMessage(messageId, { content: "", replyParts: [{ code: payload.restart ? "researchEnded" : "authorizationChanged" }] });
+        const code = payload.restart ? "researchEnded"
+          : payload.retryCause === "platform_query_timeout" ? "corpusTimedOut" : "authorizationChanged";
+        patchMessage(messageId, { content: "", replyParts: [{ code }] });
       } else if (event.payload.kind === "ambiguous-candidates" || event.payload.kind === "resource-candidates") {
         state.pendingIntents = [
           ...state.pendingIntents,

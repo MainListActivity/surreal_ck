@@ -1,9 +1,10 @@
-import { StringRecordId, type Surreal } from "surrealdb";
+import { RecordId, StringRecordId, type Surreal } from "surrealdb";
 import {
   LEGAL_CANDIDATE_LIMIT, LEGAL_RANKING_VERSION, legalQueryTerms, rankLegalCandidates,
   type LegalRankCandidate, type LegalRetrievalRequest, type LegalRetrievalResponse,
 } from "@surreal-ck/shared";
 import { createEmbeddingProfileKey, type EmbeddingProfile, type EmbeddingProvider } from "../resources/research-save";
+import { isResearchQueryTimeout } from "./retrieval-timeout";
 
 type Queryable = Pick<Surreal, "query">;
 type Row = Record<string, unknown>;
@@ -23,10 +24,15 @@ const FIELDS = `version.id AS version_id, version.public_id AS public_id, item A
  kind, jurisdiction, effective_on, procedure, issue, authority, quality`;
 // FETCH version：每行一次权限解析，字段级 PERMISSIONS（body_text 需 read）照常生效；
 // 之后 version.* 为内存字段读取，不再逐字段重复鉴权。lt/lb 为预计算小写文本。
+// 先由调用者自己的短租约读 gate（含引擎记录权限），再按 item 唯一索引收窄 facet。
+// gate ID 只是查询范围，不是授权凭据：facet 与 FETCH 仍逐条检查当前版本、动作和权限。
+export const PLATFORM_FACET_SCOPE_QUERY = `SELECT VALUE item FROM content_read_gate WITH INDEX content_read_gate_version
+ WHERE workspace_id = $token.workspace_id AND revision = $token.entitlement_revision AND status = "active"
+ TIMEOUT 2s;`;
 const FETCHED_FACETS = `(SELECT *,
  string::lowercase(version.title ?? '') AS lt,
  string::lowercase(version.body_text ?? '') AS lb
- FROM content_search_facet FETCH version)`;
+ FROM content_search_facet WITH INDEX content_search_facet_item WHERE item IN $items FETCH version)`;
 export const PLATFORM_KEYWORD_QUERY = `SELECT ${FIELDS},
  array::len(array::filter($terms, |$t| lt CONTAINS $t OR lb CONTAINS $t)) AS keyword_score
  FROM ${FETCHED_FACETS} WHERE ${FILTERS}
@@ -50,6 +56,11 @@ export const PLATFORM_SEMANTIC_FACETS_QUERY = `SELECT ${FIELDS}, 0 AS keyword_sc
 
 function rows(value: unknown): Row[] {
   return Array.isArray(value) && Array.isArray(value[0]) ? value[0] as Row[] : [];
+}
+function scopedFacetItems(value: unknown): RecordId[] {
+  const ids: unknown = Array.isArray(value) ? value[0] : null;
+  if (!Array.isArray(ids)) return [];
+  return [...new Map(ids.flatMap((item) => item instanceof RecordId ? [[String(item), item] as const] : [])).values()];
 }
 const str = (value: unknown): string => value == null ? "" : String(value);
 const num = (value: unknown): number => typeof value === "number" && Number.isFinite(value) ? value : 0;
@@ -92,8 +103,9 @@ export async function retrievePlatformCandidates(input: {
   session: Queryable; request: LegalRetrievalRequest; embeddingProvider?: EmbeddingProvider; ai?: boolean;
 }): Promise<LegalRetrievalResponse> {
   const { session, request } = input;
-  const bindings = { ...request, terms: legalQueryTerms(request.query), ai: input.ai ?? false };
-  const keywordRows = rows(await session.query(PLATFORM_KEYWORD_QUERY, bindings));
+  const scopedItems = scopedFacetItems(await session.query(PLATFORM_FACET_SCOPE_QUERY));
+  const bindings = { ...request, terms: legalQueryTerms(request.query), ai: input.ai ?? false, items: scopedItems };
+  const keywordRows = scopedItems.length > 0 ? rows(await session.query(PLATFORM_KEYWORD_QUERY, bindings)) : [];
   const candidates = new Map<string, LegalRankCandidate>();
   for (const row of keywordRows) {
     const c = candidate(row);
@@ -102,7 +114,7 @@ export async function retrievePlatformCandidates(input: {
   let capability: LegalRetrievalResponse["capability"] = "keyword";
   let indexVersion: string | null = null;
   let notice = request.mode === "keyword" ? "关键词与结构化检索。" : "语义索引未就绪，已使用同一授权范围内的关键词与结构化检索。";
-  if (request.mode === "hybrid" && input.embeddingProvider) {
+  if (scopedItems.length > 0 && request.mode === "hybrid" && input.embeddingProvider) {
     try {
       const profile = await readPlatformEmbeddingProfile(session);
       if (profile) {
@@ -130,8 +142,13 @@ export async function retrievePlatformCandidates(input: {
           notice = "关键词与语义混合检索；排序解释仅说明相关性，不构成结论性意见。";
         }
       }
-    } catch {
-      notice = "语义服务或索引暂不可用，已降级到同一授权范围内的关键词与结构化检索。";
+    } catch (error) {
+      // A confirmed keyword result is still valid if the optional semantic path timed out.
+      // With no keyword result, timeout must not masquerade as a successful empty search.
+      if (isResearchQueryTimeout(error) && candidates.size === 0) throw error;
+      notice = isResearchQueryTimeout(error)
+        ? "语义检索超时，已返回同一授权范围内的关键词结果。"
+        : "语义服务或索引暂不可用，已降级到同一授权范围内的关键词与结构化检索。";
     }
   }
   const items = rankLegalCandidates([...candidates.values()], request);
