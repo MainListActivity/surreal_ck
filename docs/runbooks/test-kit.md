@@ -35,7 +35,7 @@
 - 到期 reaper 仍只做非破坏性扫描并告警，不自动删库/删主体；破坏性动作必须由拥有者 agent 调 `test_kit_purge`，或由持 `test.manage` 的运营者在运营台「测试主体」列表点 `purge` 并逐字输入 `purge <subject>`。
 - `test-kit:` 来源主体归开出它的 agent 清理；其他 agent 会收到 `not_owned`。`native-chat-test` 等运营台手工登记的 origin 不属于任何 test-kit agent，只能由运营者在运营台处理。
 - purge 一旦开始会持久写 `purge_in_progress`、`purge_step`、`purge_error`；失败不会中止或回滚已完成步骤，重调同一 purge 入口就是幂等续跑。成功删除 `test_subject` 行后这些标记随行消亡。
-- 到期告警标题只含 subject 前 8 位、workspace slug、purge 步骤与稳定错误码，不含邮箱全文或错误正文；完整清单与运营入口在运营台。
+- 到期/卡 purge 告警标题只含 subject 前 8 位、workspace slug、purge 步骤与稳定错误码，不含邮箱全文或错误正文；完整清单与运营入口在运营台。未到期但 `purge_in_progress=true` 的主体也会列入“卡 purge”计数，避免 legacy 卡住主体因未到期而隐形。
 
 ## 受保护夹具
 

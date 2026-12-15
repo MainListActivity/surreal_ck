@@ -54,6 +54,7 @@ describe("runTestSubjectReaper（纯告警扫描）", () => {
         { id: "workspace:w1", slug: "expired-ws", owner_subject: "s1" },
       ] },
       { sql: "FROM test_subject WHERE expires_at", rows: [{ subject: "12345678-rest", purge_in_progress: true, purge_step: "workspace_purge", purge_error: "db_error" }] },
+      { sql: "FROM test_subject WHERE purge_in_progress = true", rows: [{ subject: "abcdefgh-stuck", purge_step: "subject_purge", purge_error: "Error" }] },
     ]);
     const d = deps(db, dropped);
     d.alert = async (a) => { alerts.push({ key: a.key, title: a.title }); };
@@ -62,7 +63,9 @@ describe("runTestSubjectReaper（纯告警扫描）", () => {
     expect(result).toEqual({ expiredWorkspaces: 1, expiredSubjects: 1 });
     expect(alerts.length).toBe(1);
     expect(alerts[0].key).toBe("test-subject-ttl-expired");
+    expect(alerts[0].title).toContain("卡 purge 1");
     expect(alerts[0].title).toContain("12345678 purge卡于workspace_purge:db_error");
+    expect(alerts[0].title).toContain("abcdefgh purge卡于subject_purge:Error");
     expect(alerts[0].title).toContain("expired-ws owner:s1");
     expect(alerts[0].title).not.toContain("@");
     // 零破坏断言：没有任何 DELETE、没有删库、没有禁用、没有认领写
