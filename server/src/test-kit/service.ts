@@ -341,7 +341,7 @@ export class TestKitService {
           const catalog = (Array.isArray(catalogResult) ? catalogResult[0] : undefined) as Record<string, unknown> | undefined;
           const names = Object.keys(catalog ?? {}).filter((name) => /^[A-Za-z_][A-Za-z0-9_]*$/u.test(name)).sort().slice(0, 100);
           for (const table of names) {
-            const counted = rows(await workspaceDb.query(`SELECT count() AS n FROM ${table} GROUP ALL;`));
+            const counted = rows(await workspaceDb.query(`SELECT count() AS n FROM \`${table}\` GROUP ALL;`));
             tableCounts.push({ table, rows: Number(counted[0]?.n ?? 0) });
           }
         } catch (error) {

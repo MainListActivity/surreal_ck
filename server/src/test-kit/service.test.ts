@@ -168,8 +168,8 @@ describe("test kit gates", () => {
     const workspaceDb = {
       async query(sql: string) {
         if (sql.includes("INFO FOR DB")) return [{ user: {}, item: {}, empty_table: {} }];
-        if (sql.includes("FROM user GROUP ALL")) return [[{ n: 2 }]];
-        if (sql.includes("FROM item GROUP ALL")) return [[{ n: 3 }]];
+        if (sql.includes("FROM `user` GROUP ALL")) return [[{ n: 2 }]];
+        if (sql.includes("FROM `item` GROUP ALL")) return [[{ n: 3 }]];
         return [[{ n: 0 }]];
       },
     };
