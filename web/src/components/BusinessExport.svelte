@@ -38,3 +38,25 @@
 {:else if failed}<p role="alert">{english
   ? "Export did not finish. Pause edits and retry in a desktop browser. Contact support to preserve access if it still fails."
   : "导出未完成。请暂停编辑并用桌面浏览器重试；如仍失败，请联系支持保留导出权限。"}</p>{/if}
+
+<style>
+  .ghost-btn {
+    box-sizing: border-box;
+    min-width: 44px;
+    min-height: 44px;
+    max-width: 100%;
+    padding: 8px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface);
+    color: var(--text-2);
+    font-size: 13px;
+    font-weight: 600;
+    white-space: normal;
+    cursor: pointer;
+  }
+  .ghost-btn:disabled {
+    cursor: not-allowed;
+    opacity: .55;
+  }
+</style>
