@@ -22,6 +22,8 @@ export const editorRuntimeEn = {
   schemaChanged: "The fields have changed. Review the proposed change again.",
   accessChanged: "The record was deleted or you no longer have access. Check again.",
   concurrentChange: "Someone else edited this record. Review it again before confirming.",
+  unknownMember: "another member",
+  cellConflict: (value0: string | number) => `${value0} changed this cell. Your save was blocked.`,
   correctionUnreadable: "Could not read the updated value.",
   missingRecord: (value0: string | number) => `Record not found: ${value0}`,
   unknownField: (value0: string | number) => `This record contains an unknown field: ${value0}`,

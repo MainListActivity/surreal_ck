@@ -417,6 +417,16 @@
 
   let draftCapture: ReturnType<typeof createGridDraftCapture> | undefined;
 
+  function conflictValueText(value: unknown): string {
+    if (value === null || value === undefined || value === "") return copy.unfilled;
+    if (Array.isArray(value)) return value.length ? value.map((item) => conflictValueText(item)).join(", ") : copy.unfilled;
+    if (value instanceof Date) return formatDateValue(value, undefined);
+    if (typeof value === "object") {
+      try { return JSON.stringify(value); } catch { return String(value); }
+    }
+    return String(value);
+  }
+
   async function doRefill(item: SheetDraftItem): Promise<void> {
     const rowIndex = gridSource.findIndex(
       (row) => isGridRecordRow(row) && typeof row._id === "string" && row._id === item.payload.rowId,
@@ -606,11 +616,31 @@
 
   onDestroy(() => cleanup?.());
 
-  async function handleAfterEdit() {
+  function sourceWithEditBase(
+    source: Array<Record<string, unknown>>,
+    event: RevoGridCustomEvent<unknown>,
+  ): Array<Record<string, unknown>> {
+    const detail = event.detail as { prop?: string | number; model?: Record<string, unknown> } | undefined;
+    const prop = typeof detail?.prop === "string" || typeof detail?.prop === "number" ? String(detail.prop) : null;
+    const rowId = typeof detail?.model?._id === "string" ? detail.model._id : null;
+    if (!prop || !rowId) return source;
+    const base = draftCapture?.baseFor(rowId, prop);
+    if (!base) return source;
+    return source.map((row) => {
+      if (row._id !== rowId) return row;
+      const existing = row.__baseValues && typeof row.__baseValues === "object" && !Array.isArray(row.__baseValues)
+        ? row.__baseValues as Record<string, unknown>
+        : {};
+      return { ...row, __baseValues: { ...existing, [prop]: base.value } };
+    });
+  }
+
+  async function handleAfterEdit(event: RevoGridCustomEvent<unknown>) {
     if (!canWriteEntityData) return;
     const next = await gridRef?.getWebComponent()?.getSource?.();
     if (next?.length) {
-      const ok = await runEditorMutation(() => tableView.actions.saveFromSource(next.filter((r) => !r._isGroup)));
+      const rows = sourceWithEditBase(next.filter((r) => !r._isGroup), event);
+      const ok = await runEditorMutation(() => tableView.actions.saveFromSource(rows));
       if (!ok && editorStore.saveError) {
         editorUi.clipboardStatus = { code: "pasteSaveFailed", detail: editorStore.saveError };
       }
@@ -765,6 +795,26 @@
         <span class="footer-add-label">{copy.addNewRecord}</span>
       </button>
     </div>
+    {#if editorStore.saveConflict}
+      <div class="save-conflict" role="alertdialog" aria-label={copy.saveConflictTitle(editorStore.saveConflict.actorName ?? copy.saveConflictUnknownMember)}>
+        <p class="draft-conflict-title" data-testid="save-conflict-title">
+          {copy.saveConflictTitle(editorStore.saveConflict.actorName ?? copy.saveConflictUnknownMember)}
+        </p>
+        <p class="save-conflict-field">{editorStore.saveConflict.fieldLabel}</p>
+        <div class="draft-conflict-row">
+          <span class="draft-conflict-label">{copy.saveConflictCurrent}</span>
+          <span class="draft-text" data-testid="save-conflict-current">{conflictValueText(editorStore.saveConflict.currentValue)}</span>
+        </div>
+        <div class="draft-conflict-row">
+          <span class="draft-conflict-label">{copy.saveConflictYours}</span>
+          <span class="draft-text" data-testid="save-conflict-yours">{conflictValueText(editorStore.saveConflict.attemptedValue)}</span>
+        </div>
+        <div class="draft-conflict-actions">
+          <button type="button" class="draft-refill" data-testid="save-conflict-overwrite" disabled={editorStore.saving} onclick={() => void editorStore.overwriteSaveConflict()}>{copy.saveConflictOverwrite}</button>
+          <button type="button" class="draft-discard" data-testid="save-conflict-keep" disabled={editorStore.saving} onclick={() => void editorStore.keepSaveConflict()}>{copy.saveConflictKeep}</button>
+        </div>
+      </div>
+    {/if}
     {#if sheetDrafts.length > 0}
       <aside class="draft-restore" role="status" aria-label={copy.draftRestoreTitle}>
         <p class="draft-restore-title">{copy.draftRestoreTitle}（{sheetDrafts.length}）</p>
@@ -901,6 +951,20 @@
 {/if}
 
 <style>
+  .save-conflict {
+    margin: 8px 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--warning-300, #fcd34d);
+    border-radius: 8px;
+    background: var(--warning-50, #fffbeb);
+    font-size: 13px;
+  }
+  .save-conflict-field {
+    margin: 0 0 6px;
+    color: var(--text-3, #64748b);
+    font-size: 12px;
+  }
+
   .draft-restore {
     margin: 8px 12px;
     padding: 10px 12px;

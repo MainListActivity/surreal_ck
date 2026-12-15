@@ -20,6 +20,8 @@ export const editorRuntimeZh = {
   schemaChanged: "字段结构已变化，请重新核对",
   accessChanged: "记录不存在或已无权读取，请重新核对",
   concurrentChange: "记录已被他人修改，请重新核对后再确认",
+  unknownMember: "另一位成员",
+  cellConflict: (value0: string | number) => `${value0}已修改这格，保存已阻止`,
   correctionUnreadable: "修正结果无法读取",
   missingRecord: (value0: string | number) => `记录不存在: ${value0}`,
   unknownField: (value0: string | number) => `记录包含未知字段: ${value0}`,

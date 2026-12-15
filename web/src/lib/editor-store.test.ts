@@ -59,6 +59,33 @@ function setup(opts: {
         name: opts.workbookName ?? "项目台账",
         ...(opts.workbookTemplateRef ? { template: opts.workbookTemplateRef } : {}),
       }];
+      if (/^UPDATE ONLY \$record SET/i.test(sql)) {
+        const id = String(bindings?.record);
+        const index = rows.findIndex((row) => row.id === id);
+        if (index === -1) return undefined;
+        const row = rows[index];
+        const same = (left: unknown, right: unknown) => left === right || JSON.stringify(left) === JSON.stringify(right);
+        for (const match of sql.matchAll(/([a-z][a-z0-9_]*)\s*=\s*\$e(\d+)/gi)) {
+          const [, key, bindingIndex] = match;
+          if (!same(row[key], bindings?.[`e${bindingIndex}`])) return undefined;
+        }
+        for (const match of sql.matchAll(/\(([a-z][a-z0-9_]*)\s*=\s*NONE OR\s+[a-z][a-z0-9_]*\s*=\s*NULL\)/gi)) {
+          const key = match[1];
+          if (row[key] !== undefined && row[key] !== null) return undefined;
+        }
+        const setSql = sql.split(/\sWHERE\s/i)[0]?.split(/\sRETURN\s/i)[0] ?? sql;
+        const patch: Record<string, unknown> = {};
+        for (const match of setSql.matchAll(/([a-z][a-z0-9_]*)\s*=\s*\$v(\d+)/gi)) {
+          const [, key, bindingIndex] = match;
+          patch[key] = bindings?.[`v${bindingIndex}`];
+        }
+        for (const match of setSql.matchAll(/([a-z][a-z0-9_]*)\s*=\s*NONE/gi)) {
+          patch[match[1]] = undefined;
+        }
+        rec.updates.push({ id, patch });
+        rows[index] = { ...row, ...patch, updated_by: "user:test", updated_by_name: "测试成员" };
+        return { ...rows[index] };
+      }
       return rows;
     }) as SurrealConn["query"],
     queryRaw: async (sql: string) => {
@@ -95,7 +122,15 @@ function setup(opts: {
     onChange: (snap) => snapshots.push(snap),
   });
 
-  return { store, conn, rec, snapshots };
+  return {
+    store,
+    conn,
+    rec,
+    snapshots,
+    setRows(next: Array<Record<string, unknown>>) {
+      rows.splice(0, rows.length, ...next.map((row) => ({ ...row })));
+    },
+  };
 }
 
 describe("loadWorkbook — 直连读 sheet 列表 + 首个 sheet 的行", () => {
@@ -267,6 +302,68 @@ describe("saveRows — 持久化行直连 UPDATE/CREATE", () => {
     expect(ok).toBe(false);
     expect(store.saveError).not.toBeNull();
     expect(rec.creates).toHaveLength(0);
+  });
+});
+
+describe("saveRows — 同格并发冲突用户选择", () => {
+  async function seedConflict() {
+    const fixture = setup({ rows: [{ id: "ent_items:a", name: "甲", amount: 1 }] });
+    await fixture.store.loadWorkbook("workbook:wb1");
+    fixture.setRows([{ id: "ent_items:a", name: "别人先写", amount: 1, updated_by_name: "乙" }]);
+    const ok = await fixture.store.saveRows([{
+      id: "ent_items:a",
+      values: { name: "我的值" },
+      baseValues: { name: "甲" },
+    }]);
+    expect(ok).toBe(false);
+    expect(fixture.store.saveConflict).toMatchObject({
+      recordId: "ent_items:a",
+      fieldKey: "name",
+      fieldLabel: "名称",
+      currentValue: "别人先写",
+      attemptedValue: "我的值",
+      actorName: "乙",
+    });
+    expect(fixture.rec.updates).toEqual([]);
+    return fixture;
+  }
+
+  test("冲突时暴露当前值/你的值/修改者，不写库", async () => {
+    await seedConflict();
+  });
+
+  test("saveFromSource 携带网格隐藏编辑锚点并触发冲突", async () => {
+    const { store, rec, setRows } = setup({ rows: [{ id: "ent_items:a", name: "甲", amount: 1 }] });
+    await store.loadWorkbook("workbook:wb1");
+    setRows([{ id: "ent_items:a", name: "别人先写", amount: 1, updated_by_name: "乙" }]);
+
+    const ok = await store.saveFromSource([{ _id: "ent_items:a", name: "我的值", amount: 1, __baseValues: { name: "甲" } }]);
+
+    expect(ok).toBe(false);
+    expect(store.saveConflict).toMatchObject({ currentValue: "别人先写", attemptedValue: "我的值" });
+    const update = rec.queries.find(({ sql }) => /^UPDATE ONLY \$record SET/i.test(sql));
+    expect(update?.bindings).toMatchObject({ v0: "我的值", e0: "甲" });
+    expect(update?.sql).not.toContain("__baseValues");
+  });
+
+  test("用户选择用我的值覆盖后重新提交成功", async () => {
+    const { store, rec } = await seedConflict();
+
+    const ok = await store.overwriteSaveConflict();
+
+    expect(ok).toBe(true);
+    expect(store.saveConflict).toBeNull();
+    expect(rec.updates).toEqual([{ id: "ent_items:a", patch: { name: "我的值" } }]);
+  });
+
+  test("用户选择保留当前值后重查权威行，自己的未保存值被丢弃", async () => {
+    const { store, rec } = await seedConflict();
+
+    await store.keepSaveConflict();
+
+    expect(store.saveConflict).toBeNull();
+    expect(rec.updates).toEqual([]);
+    expect(store.rows).toEqual([{ id: "ent_items:a", values: expect.objectContaining({ name: "别人先写" }) }]);
   });
 });
 

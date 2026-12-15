@@ -89,6 +89,38 @@ function runtimeHarness(
         const receipt = importReceipts.get(key);
         return receipt ? [{ ...receipt }] : [];
       }
+      if (/^UPDATE ONLY \$record SET/i.test(sql)) {
+        const id = String(bindings?.record);
+        const index = rows.findIndex((row) => row.id === id);
+        if (index === -1) return undefined;
+        const row = rows[index];
+        const same = (left: unknown, right: unknown) => left === right || JSON.stringify(left) === JSON.stringify(right);
+        for (const match of sql.matchAll(/([a-z][a-z0-9_]*)\s*=\s*\$e(\d+)/gi)) {
+          const [, key, bindingIndex] = match;
+          if (!same(row[key], bindings?.[`e${bindingIndex}`])) return undefined;
+        }
+        for (const match of sql.matchAll(/\(([a-z][a-z0-9_]*)\s*=\s*NONE OR\s+[a-z][a-z0-9_]*\s*=\s*NULL\)/gi)) {
+          const key = match[1];
+          if (row[key] !== undefined && row[key] !== null) return undefined;
+        }
+        const setSql = sql.split(/\sWHERE\s/i)[0]?.split(/\sRETURN\s/i)[0] ?? sql;
+        const patch: Record<string, unknown> = {};
+        for (const match of setSql.matchAll(/([a-z][a-z0-9_]*)\s*=\s*\$v(\d+)/gi)) {
+          const [, key, bindingIndex] = match;
+          patch[key] = bindings?.[`v${bindingIndex}`];
+        }
+        for (const match of setSql.matchAll(/([a-z][a-z0-9_]*)\s*=\s*NONE/gi)) {
+          patch[match[1]] = undefined;
+        }
+        updates.push({ id, patch });
+        rows[index] = {
+          ...row,
+          ...patch,
+          updated_by: "user:test",
+          updated_by_name: "测试成员",
+        };
+        return { ...rows[index] };
+      }
       if (/SELECT count\(\) AS total/i.test(sql)) return [{ total: rows.length }];
       if (/SELECT updated_at .*ORDER BY updated_at DESC/i.test(sql)) {
         return rows.length ? [{ updated_at: rows.at(-1)?.updated_at ?? "2026-09-22T00:00:00Z" }] : [];
@@ -276,6 +308,89 @@ describe("数据表运行时打开与记录入口", () => {
     expect(result.ok).toBe(true);
     expect(h.updates).toEqual([{ id: "ent_items:a", patch: { amount: 2 } }]);
     expect(runtime.snapshot.records[0].values).toEqual({ name: "甲", amount: 2 });
+  });
+
+  test("同格锚点失配时阻止静默覆盖，并返回当前值、尝试值和修改者", async () => {
+    const h = runtimeHarness([{ id: "ent_items:a", name: "甲", amount: 1 }]);
+    const runtime = await openDataTableRuntime({
+      conn: h.conn,
+      workbookId: "workbook:w1",
+      dataTableId: "sheet:s1",
+      query: emptyView,
+    });
+    h.setRows([{ id: "ent_items:a", name: "别人先写", amount: 1, updated_by_name: "乙" }]);
+
+    const result = await runtime.updateRecords([{
+      id: "ent_items:a",
+      values: { name: "我的值" },
+      baseValues: { name: "甲" },
+    }]);
+
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("冲突写入不应成功");
+    expect(result.error.code).toBe("conflict");
+    expect(result.error.conflict).toMatchObject({
+      recordId: "ent_items:a",
+      fieldKey: "name",
+      baseValue: "甲",
+      attemptedValue: "我的值",
+      currentValue: "别人先写",
+      actorName: "乙",
+    });
+    expect(h.updates).toEqual([]);
+    await runtime.close();
+  });
+
+  test("同格守卫只按被编辑字段比较：另一成员改不同格不产生冲突", async () => {
+    const h = runtimeHarness([{ id: "ent_items:a", name: "甲", amount: 1 }]);
+    const runtime = await openDataTableRuntime({
+      conn: h.conn,
+      workbookId: "workbook:w1",
+      dataTableId: "sheet:s1",
+      query: emptyView,
+    });
+    h.setRows([{ id: "ent_items:a", name: "甲", amount: 8, updated_by_name: "乙" }]);
+
+    const result = await runtime.updateRecords([{
+      id: "ent_items:a",
+      values: { name: "我的值" },
+      baseValues: { name: "甲" },
+    }]);
+
+    expect(result.ok).toBe(true);
+    expect(h.updates).toEqual([{ id: "ent_items:a", patch: { name: "我的值" } }]);
+    expect(runtime.snapshot.records[0].values).toMatchObject({ name: "我的值", amount: 8 });
+    await runtime.close();
+  });
+
+  test("用户明确选择覆盖后以看到的当前值为新锚点；第三人抢先写入会再次冲突", async () => {
+    const h = runtimeHarness([{ id: "ent_items:a", name: "甲", amount: 1 }]);
+    const runtime = await openDataTableRuntime({
+      conn: h.conn,
+      workbookId: "workbook:w1",
+      dataTableId: "sheet:s1",
+      query: emptyView,
+    });
+    h.setRows([{ id: "ent_items:a", name: "别人先写", amount: 1, updated_by_name: "乙" }]);
+
+    const overwrite = await runtime.updateRecords([{
+      id: "ent_items:a",
+      values: { name: "我的值" },
+      baseValues: { name: "别人先写" },
+    }]);
+    expect(overwrite.ok).toBe(true);
+    expect(h.updates).toEqual([{ id: "ent_items:a", patch: { name: "我的值" } }]);
+    expect(runtime.snapshot.records[0].values.name).toBe("我的值");
+
+    h.setRows([{ id: "ent_items:a", name: "第三人抢先", amount: 1, updated_by_name: "丙" }]);
+    const raced = await runtime.updateRecords([{
+      id: "ent_items:a",
+      values: { name: "迟到覆盖" },
+      baseValues: { name: "我的值" },
+    }]);
+    expect(raced.ok).toBe(false);
+    if (!raced.ok) expect(raced.error.conflict?.currentValue).toBe("第三人抢先");
+    await runtime.close();
   });
 
   test("排序列写回及 LIVE 更新都原地合并，直到显式刷新或重新排序", async () => {
