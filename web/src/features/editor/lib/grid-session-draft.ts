@@ -14,12 +14,20 @@
 import { currentDraftNamespace, removeDraft, saveDraft, type DraftEntry } from "../../../lib/session-draft";
 import { registerSessionPreserver } from "../../../lib/auth";
 
+export interface GridActiveEditFreeze {
+  rowId: string;
+  columnKey: string;
+  originalValue: unknown;
+}
+
 export interface GridDraftCaptureDeps {
   /** 当前 sheet（表）标识——草稿 key 的第一段。 */
   sheetId: () => string | null;
   /** 按可见行和列同时读取行标识和编辑前的值（draft 行也原样记，恢复定位不到就降级为可读文本）。 */
   cellAt: (rowIndex: number, key: string) => { rowId: string; value: unknown } | null;
   pagePath: () => string;
+  /** 活动编辑器存在期间，调用方钉住当前 source 快照，避免 LIVE 行快照重绘覆盖输入框。 */
+  onActiveChange?: (edit: GridActiveEditFreeze | null) => void;
 }
 
 interface ActiveEdit {
@@ -81,6 +89,12 @@ export function createGridDraftCapture(grid: DraftGrid, deps: GridDraftCaptureDe
     }, active.namespace);
   };
 
+  const notifyActive = () => {
+    deps.onActiveChange?.(active
+      ? { rowId: active.rowId, columnKey: active.columnKey, originalValue: active.originalValue }
+      : null);
+  };
+
   const clearActive = (submitted = false) => {
     const sheetId = active?.sheetId;
     if (active && sheetId) {
@@ -88,6 +102,7 @@ export function createGridDraftCapture(grid: DraftGrid, deps: GridDraftCaptureDe
     }
     lastSubmitted = submitted ? active : null;
     active = null;
+    notifyActive();
   };
 
   function captureCell(rowIndex: number, prop: string): ActiveEdit | null {
@@ -110,8 +125,12 @@ export function createGridDraftCapture(grid: DraftGrid, deps: GridDraftCaptureDe
     const detail = (event as CustomEvent<{ prop?: string | number; rowIndex?: number }>).detail;
     const rowIndex = typeof detail?.rowIndex === "number" ? detail.rowIndex : null;
     const prop = typeof detail?.prop === "string" || typeof detail?.prop === "number" ? String(detail.prop) : null;
-    if (rowIndex === null || prop === null) return;
+    if (rowIndex === null || prop === null) {
+      notifyActive();
+      return;
+    }
     active = captureCell(rowIndex, prop);
+    notifyActive();
   };
 
   async function refill(rowIndex: number, payload: GridCellDraftPayload): Promise<boolean> {
@@ -123,6 +142,7 @@ export function createGridDraftCapture(grid: DraftGrid, deps: GridDraftCaptureDe
       if (disposed || edit.namespace !== currentDraftNamespace() || deps.sheetId() !== edit.sheetId
         || deps.cellAt(rowIndex, edit.columnKey)?.rowId !== edit.rowId) return false;
       active = edit;
+      notifyActive();
       return true;
     });
   }
@@ -181,6 +201,7 @@ export function createGridDraftCapture(grid: DraftGrid, deps: GridDraftCaptureDe
     disposed = true;
     active = null;
     lastSubmitted = null;
+    notifyActive();
     unregisterPreserver();
     grid.removeEventListener("beforeeditstart", onBeforeEditStart);
     grid.removeEventListener("input", onInput, true);

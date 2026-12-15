@@ -36,6 +36,36 @@ test("编辑开始以原行取值，忽略空的事件值和键入的首字符�
   }
 });
 
+test("草稿捕获在活动编辑开始和结束时通知调用方钉住/释放单元格", () => {
+  const win = new Window();
+  const previous = { window: globalThis.window };
+  Object.assign(globalThis, { window: win });
+  try {
+    configureSessionDrafts("qa", "ws");
+    const grid = win.document.createElement("div");
+    const seen: unknown[] = [];
+    const { stop } = createGridDraftCapture(grid as unknown as HTMLElement, {
+      sheetId: () => "sheet",
+      pagePath: () => "/",
+      cellAt: () => ({ rowId: "row", value: "编辑开始值" }),
+      onActiveChange: (edit) => seen.push(edit),
+    });
+    grid.dispatchEvent(new win.CustomEvent("beforeeditstart", { detail: { rowIndex: 0, prop: "name" } }));
+    expect(seen).toEqual([{ rowId: "row", columnKey: "name", originalValue: "编辑开始值" }]);
+    grid.dispatchEvent(new win.Event("afteredit"));
+    expect(seen).toEqual([{ rowId: "row", columnKey: "name", originalValue: "编辑开始值" }, null]);
+    stop();
+  } finally {
+    Object.assign(globalThis, previous);
+  }
+});
+
+test("活动编辑期间保持 source 引用不变的组件契约存在", async () => {
+  const source = await Bun.file(`${import.meta.dir}/../views/GridView.svelte`).text();
+  expect(source).toContain("if (activeGridEdit && frozenGridSourceWhileEdit) return frozenGridSourceWhileEdit;");
+  expect(source).toContain("frozenGridSourceWhileEdit = gridSource;");
+});
+
 test("表单无必填和已加入字段时仍显示草稿，回填加入可用字段，已删除字段保留预览", () => {
   const values = { name: "草稿", count: 0, gone: "可复制", empty: "", none: null, list: [] };
   const available = [{ key: "name" }, { key: "count" }];
