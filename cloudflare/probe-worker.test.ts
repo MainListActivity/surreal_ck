@@ -1,9 +1,37 @@
 import { describe, expect, test } from "bun:test";
-import { applyOutcome, runChecksWithConfirmation, shouldRunIdpAvailabilityCheck } from "./probe-worker";
+import { applyOutcome, runAvailabilityChecks, runChecksWithConfirmation, shouldRunIdpAvailabilityCheck } from "./probe-worker";
 import type { CheckResult } from "./probe-worker";
 
 // 注意：probe-worker.ts 顶层引用 KVNamespace 类型；测试运行前由 tsconfig 的 workers-types 提供。
-// 这里只测纯状态机，不触网。
+// 使用纯状态机和隔离网络桩，不触网。
+
+test("真实 app-health 检查：DB 正常、断开、旧 200/down、恢复；连续失败才告警", async () => {
+  const original = { fetch: globalThis.fetch, WebSocket: globalThis.WebSocket };
+  const now = new Date("2026-12-09T19:45:00Z");
+  const healthy = { status: "ok", surrealdb: "up", quotaWorker: { ok: true } };
+  const down = { ...healthy, status: "degraded", surrealdb: "down" };
+  try {
+    Object.assign(globalThis, { WebSocket: class {
+      addEventListener(name: string, listener: () => void) { if (name === "open") queueMicrotask(listener); }
+      close() {}
+    } });
+    let incident = state() as unknown as import("./probe-worker").ProbeState;
+    for (const [status, payload, ok, open] of [
+      [200, healthy, true, false], [503, down, false, false],
+      [200, down, false, true], [200, healthy, true, false],
+    ] as const) {
+      globalThis.fetch = (async (input: string) => new URL(input).pathname === "/health"
+        ? Response.json(payload, { status }) : new Response(null, { status: 404 })) as unknown as typeof fetch;
+      const report = (await runAvailabilityChecks(now)).filter(item => item.name === "app-health");
+      expect(report.map(item => item.ok)).toEqual([ok]);
+      if (status === 503) expect(report[0]?.error).toContain("HTTP 503");
+      incident = applyOutcome(incident, report, now).state;
+      expect(incident.incidentOpen).toBe(open);
+    }
+  } finally {
+    Object.assign(globalThis, original);
+  }
+});
 
 function results(ok: boolean): CheckResult[] {
   return [{ name: "x", ok, latencyMs: 1 }];

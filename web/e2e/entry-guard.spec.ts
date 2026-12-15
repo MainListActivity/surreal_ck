@@ -168,7 +168,7 @@ for (const [status, language] of [[502, "zh"], [503, "en"]] as const) {
       if (path === "/api/health") probes++;
       if (req.method() === "POST" && path === "/api/example") writes++;
       if (offline) return route.fulfill({ status, body: "Bad Gateway" });
-      return route.fulfill({ json: path === "/api/health" ? { status: "ok" } :
+      return route.fulfill({ json: path === "/api/health" ? { status: "ok", surrealdb: "up" } :
         path === "/api/session/workspaces" ? { workspaces: [], canCreate: true } : path === "/api/pro-trial/accounts" ? [{ key: "example", name: "Example" }] :
         path === "/api/pro-trial/preview" ? {
           revision: "1", researchRate: 1, startedAt: "2026-12-14T00:00:00Z", endsAt: "2026-12-21T00:00:00Z",
@@ -213,7 +213,9 @@ test("connection refusal shares one recovery loop, ignoring aborts and non-API f
   let checks = 0;
   await page.route("**/api/health", r => {
     checks++;
-    return r.fulfill(checks === 1 ? { body: "<html>SPA</html>" } : { json: { status: "ok" } });
+    if (checks === 1) return r.fulfill({ body: "<html>SPA</html>" });
+    if (checks === 2) return r.fulfill({ json: { status: "degraded", surrealdb: "down" } });
+    return r.fulfill({ json: { status: "ok", surrealdb: "up" } });
   });
   await page.route("**/api/unreachable", r => r.abort("connectionrefused"));
   await page.route("**/other", r => r.fulfill({ status: 502 }));
@@ -231,6 +233,9 @@ test("connection refusal shares one recovery loop, ignoring aborts and non-API f
   await expect.poll(() => checks).toBe(1);
   await expect(banner).toBeVisible();
   await page.clock.fastForward(3000);
+  await expect.poll(() => checks).toBe(2);
+  await expect(banner).toBeVisible();
+  await page.clock.fastForward(5000);
   await expect(banner).toHaveCount(0);
-  expect(checks).toBe(2);
+  expect(checks).toBe(3);
 });

@@ -507,7 +507,7 @@ async function checkApiPerfRegression(env: Env): Promise<void> {
   ).bind(Number(newest.first_ts) - 7 * 24 * 3600 * 1000, Number(newest.first_ts)).all() as { results: Array<Record<string, unknown>> };
   // 探活/轮询路由（c5a6 访问日志抑制的同一集合）不纳入回归监控——流量以拨测为主，
   // 既不是真实用户负载也会让告警噪声化；采集行保留供读出。
-  const probeRoute = (r: string) => r === "/health" || r === "/api/ops/runtime-version" || r.startsWith("/internal/delivery/");
+  const probeRoute = (r: string) => r === "/health" || r === "/api/health" || r === "/api/ops/runtime-version" || r.startsWith("/internal/delivery/");
   const regressions = detectApiPerfRegression(
     decodeAggRows(recent.results).filter(r => !probeRoute(r.route)),
     decodeAggRows(baseline.results).filter(r => !probeRoute(r.route)),

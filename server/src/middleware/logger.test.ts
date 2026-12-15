@@ -98,19 +98,24 @@ test("探活路由成功不记日志、失败照记", async () => {
   try {
     const app = new Hono<AppBindings>().use("*", createRequestLogger({ aggregator }))
       .get("/health", c => c.text("ok"))
+      .get("/api/health", c => c.text("ok"))
       .get("/api/ops/runtime-version", c => c.json({ sha: "x" }))
       .get("/health-fail", c => c.text("bad", 503));
     // 探活成功：不记（既不进桶也不逐条）
     await app.request("/health");
+    await app.request("/api/health");
     await app.request("/api/ops/runtime-version");
     expect(info).not.toHaveBeenCalled();
     expect(records).toHaveLength(0);
     // 探活失败：照记（用独立路径模拟 503 落到 /health 的变体——直接测状态判定）
     const app2 = new Hono<AppBindings>().use("*", createRequestLogger({ aggregator }))
-      .get("/health", c => c.text("bad", 503));
+      .get("/health", c => c.text("bad", 503))
+      .get("/api/health", c => c.text("bad", 503));
     await app2.request("/health");
     expect(info).toHaveBeenCalledTimes(1);
     expectLastHttpLine(info, { method: "GET", path: "/health", status: 503 });
+    await app2.request("/api/health");
+    expectLastHttpLine(info, { method: "GET", path: "/api/health", status: 503 });
   } finally {
     info.mockRestore();
   }

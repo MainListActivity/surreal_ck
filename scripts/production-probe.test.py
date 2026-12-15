@@ -27,6 +27,16 @@ def result(name, ok=True, error=None):
 
 
 class ValidationTests(unittest.TestCase):
+    def test_health_down_and_recovery_over_http(self):
+        url = "https://example.invalid/health"
+        up = b'{"status":"ok","surrealdb":"up","quotaWorker":{"ok":true}}'
+        down = b'{"status":"degraded","surrealdb":"down","quotaWorker":{"ok":true}}'
+        for code, data, expected in [(200, up, True), (503, down, False), (200, down, False), (200, up, True)]:
+            response = probe.FetchResponse(code, {}, data, url)
+            with mock.patch.object(probe, "fetch", return_value=response):
+                check = probe.check_json_endpoint("app-health", url, probe.validate_health_payload)
+                self.assertEqual(check.ok, expected)
+
     def test_health_payload_contract(self):
         probe.validate_health_payload({"status": "ok", "surrealdb": "up", "quotaWorker": {"ok": True}})
         probe.validate_health_payload({

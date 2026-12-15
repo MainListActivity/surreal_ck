@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { checkRootConnection } from "../db/root-connection";
 import { checkHealthProbe } from "../db/health-probe";
+import { withDeadline } from "../db/operation-deadline";
 import { getWorkerLivenessSnapshot } from "../quota/worker-liveness";
 import type { AppBindings } from "../hono-types";
 import { env } from "../env";
@@ -17,6 +18,8 @@ export type HealthRoutesDeps = {
   checkHealthProbe?: (timeoutMs?: number) => Promise<boolean>;
   /** 生产默认读进程 env；测试注入固定结果，避免测试环境密钥清单影响连接语义。 */
   auditConfig?: () => FeatureConfigAudit;
+  /** 整体响应预算；只用于隔离测试缩短等待。 */
+  probeBudgetMs?: number;
 };
 
 /**
@@ -33,6 +36,7 @@ export function createHealthRoutes(deps: HealthRoutesDeps = {}) {
 
   // /api/health 是 /health 的别名，供只转发 /api/* 的探针使用。
   routes.on("GET", ["/health", "/api/health"], async (c) => {
+    c.header("Cache-Control", "no-store");
     // 启动等待期如实 503：db 未就绪或 boot 步骤进行中，探测连接尚未建立，
     // 不能按稳态逻辑误报——503 让发布闸与探针都按「未就绪」处理而非「已降级」。
     if (startupPhase.current !== "ready") {
@@ -42,12 +46,12 @@ export function createHealthRoutes(deps: HealthRoutesDeps = {}) {
         startupPhase: startupPhase.current,
       }, 503);
     }
-    // 并行实测两条连接：探测连接（演练目标）+ 业务 root 连接，各自 5s 预算。
-    const [probeUp, rootUp] = await Promise.all([
-      checkProbe(5000),
-      checkRoot(5000),
-    ]);
-    const surrealUp = probeUp && rootUp;
+    // 单条查询的 5s 不含断线重连。外层在发布探针 5s 超时前明确返回 503；
+    // 仅停止等待，不中断共享连接管理器的单飞重连。拒绝和超时均不暴露异常。
+    const surrealUp = await withDeadline(deps.probeBudgetMs ?? 4500, new Error("health deadline"), async () => {
+      const [probe, root] = await Promise.all([checkProbe(5000), checkRoot(5000)]);
+      return probe && root;
+    }).catch(() => false);
     // worker 存活性与 DB 可达性分开报告：控制面环路挂起/连续报错时
     // quotaWorker.ok=false 让部署验收与 QA 不再把「/health 正常」误读为
     // 「worker 正常」。配置缺陷/关闭项只按功能标识汇总，绝不输出配置值。

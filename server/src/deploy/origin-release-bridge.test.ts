@@ -19,6 +19,7 @@ import {
   stageRelease,
   waitTerminal,
   waitUntil,
+  writeStateFile,
 } from "./origin-release-harness";
 
 /** 零停机桥接：重启正式 unit 前在旁路端口拉起新发布，正式进程健康后再停桥接。 */
@@ -232,6 +233,67 @@ if [ "$n" -eq 0 ]; then printf 'active_rooms=0\n'; else printf 'active_rooms=2\n
 });
 
 describe("origin-release 同端口交接（SO_REUSEPORT）", () => {
+  // 对每个目标进程各模拟一次 DB 503、一次旧版 200/down，第三次才就绪。
+  const transient = `
+eval "$(declare -f curl | sed '1s/curl/original_curl/')"
+curl() {
+  local target marker n
+  target=$(basename "$(readlink "$ORIGIN_ROOT/current")")
+  marker="$GATE_LOG.$target.$(cat "$GATE_LOG.serving" 2>/dev/null || echo single)"
+  n=$(cat "$marker" 2>/dev/null || echo 0)
+  echo $((n + 1)) >"$marker"
+  echo "sample:$target:$n" >>"$GATE_LOG"
+  if [ "$n" = 0 ]; then return 22; fi
+  if [ "$n" = 1 ]; then
+    echo '{"status":"degraded","surrealdb":"down","last":{"status":"ok","surrealdb":"up"}}'
+    return 0
+  fi
+  original_curl "$@"
+}
+`;
+
+  t("桥接、正式进程分别等 DB 恢复，不因一次 503 回滚", async () => {
+    const h = makeHarness();
+    const id = "rel-rolling-db";
+    appendFileSync(h.prelude, transient);
+    stageRelease(h, id, { runtimeRelease: true });
+    expect(launch(h, id, { extraEnv: BRIDGE }).exitCode).toBe(0);
+    expect((await waitTerminal(h, id)).state).toBe("healthy");
+    const calls = gateCalls(h);
+    expect(countPrefix(calls, "sample:rel-old:")).toBe(3);
+    expect(countPrefix(calls, "sample:" + id + ":")).toBe(3);
+    expect(countPrefix(calls, "systemctl:restart")).toBe(1);
+  });
+
+  for (const situation of ["exclusive", "shared", "bridge-only", "wrong-sha"] as const) {
+    t("verified 后中断，恢复须容忍短抖但不能让桥接代答：" + situation, async () => {
+      const h = makeHarness();
+      const id = "rel-verified";
+      stageRelease(h, id, { runtimeRelease: true });
+      expect(launch(h, id).exitCode).toBe(0);
+      expect((await waitTerminal(h, id)).state).toBe("healthy");
+      // 保留刚才激活的 current，构造 verified 已落盘、尚未 settle 的中断现场。
+      writeStateFile(h, id, { phase: "verified", switched: "1", svc_touched: "1" });
+      if (situation !== "exclusive") writeFileSync(join(h.stateDir, "bridge.active"), SHA + "\n");
+      if (situation === "bridge-only") writeFileSync(h.gateLog + ".serving", "bridge\n");
+      appendFileSync(h.prelude, transient);
+      const options = {
+        ORIGIN_BRIDGE_HEALTH_TIMEOUT_SEC: "10",
+        T_CURL_SHA: situation === "wrong-sha" ? "f".repeat(40) : SHA,
+      };
+      expect(run(h, ["--recover", id], options).exitCode).toBe(0);
+      const ok = situation === "exclusive" || situation === "shared";
+      expect((await waitTerminal(h, id)).state).toBe(ok ? "healthy" : "rolled-back");
+      expect(currentBasename(h)).toBe(ok ? id : "rel-old");
+      const calls = gateCalls(h);
+      expect(countPrefix(calls, "sample:" + id + ":")).toBeGreaterThanOrEqual(3);
+      expect(countPrefix(calls, "systemctl:restart")).toBe(ok ? 1 : 2);
+      // 回滚目标短抖同样应等恢复；一直 down 不能记 healthy。
+      if (!ok) expect(countPrefix(calls, "sample:rel-old:")).toBe(3);
+      expect(existsSync(join(h.stateDir, "bridge.active"))).toBe(false);
+    });
+  }
+
   t("sha 载体齐备：同端口桥接（PORT=主端口、无 HOST 覆盖）→ 身份确认 → 重启 → 身份化健康 → 停桥接", async () => {
     const h = makeHarness();
     const id = "rel-sameport-ok";

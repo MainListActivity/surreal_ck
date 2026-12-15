@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createHealthRoutes } from "./health";
+import { startupPhase } from "../startup-state";
 
 function request(routes: ReturnType<typeof createHealthRoutes>) {
   return routes.request("/health");
@@ -9,6 +10,45 @@ const up = async () => true;
 const down = async () => false;
 
 describe("health route", () => {
+  for (const path of ["/health", "/api/health"]) {
+    test(path + " 禁缓存；同实例启动、断库、拒绝、卡住、恢复均如实反映", async () => {
+      let probe = up;
+      let root = up;
+      const routes = createHealthRoutes({
+        checkHealthProbe: () => probe(),
+        checkRootConnection: () => root(),
+        probeBudgetMs: 20,
+      });
+      const read = async (status: number, payload: Record<string, string>) => {
+        const response = await routes.request(path);
+        expect(response.status).toBe(status);
+        expect(response.headers.get("cache-control")).toBe("no-store");
+        const body = await response.json();
+        expect(body).toMatchObject(payload);
+        expect(JSON.stringify(body)).not.toContain("private fixture");
+      };
+      const was = startupPhase.current;
+      try {
+        startupPhase.current = "db-waiting";
+        await read(503, { status: "starting" });
+      } finally {
+        startupPhase.current = was;
+      }
+      const ready = { status: "ok", surrealdb: "up" };
+      const unavailable = { status: "degraded", surrealdb: "down" };
+      await read(200, ready);
+      probe = down;
+      await read(503, unavailable);
+      probe = up;
+      root = async () => { throw new Error("private fixture"); };
+      await read(503, unavailable);
+      root = () => new Promise<boolean>(() => {});
+      await read(503, unavailable);
+      root = up;
+      await read(200, ready);
+    });
+  }
+
   test("探测连接与业务 root 连接均为真时报告 status=ok / surrealdb=up", async () => {
     const calls: Array<number | undefined> = [];
     const routes = createHealthRoutes({
@@ -99,7 +139,9 @@ describe("health route", () => {
       }),
     });
 
-    const body = (await (await request(routes)).json()) as {
+    const response = await request(routes);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
       status: string;
       surrealdb: string;
       config: { ok: boolean; featuresMisconfigured: string[]; featuresOff: string[] };

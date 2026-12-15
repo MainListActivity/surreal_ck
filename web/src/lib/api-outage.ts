@@ -24,7 +24,8 @@ async function probe(request: typeof fetch, health: URL) {
       if (response.ok) {
         const body: unknown = await response.json();
         if (body && typeof body === "object" && "status" in body &&
-          (body.status === "ok" || (body.status === "degraded" && "surrealdb" in body && body.surrealdb === "up"))) return;
+          (body.status === "ok" || body.status === "degraded") &&
+          "surrealdb" in body && body.surrealdb === "up") return;
       }
     } catch {
       // A refused connection and a gateway error have the same recovery path.

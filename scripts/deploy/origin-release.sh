@@ -80,14 +80,15 @@ health_clock_cs() {
 # 数据面异常或真实配置缺陷。因此发布健康重新严格要求 status=ok。
 # 唯一过渡例外：D42 前的 current/rollback 目标无法区分 typesafe 主动关闭与配置缺陷；
 # 生产已按 ADR 用 UNSET 主动关闭 ai-decision-model，所以仅接受「只有 ai-decision-model」
-# 的旧版 config degraded。多任一其他功能仍失败。输出格式由 server /health 固定（紧凑 JSON）。
+# 的旧版 config degraded。多任一其他功能仍失败。只读 JSON 顶层，不误用嵌套的健康状态。
 health_body_operational() {
-  local body
-  body=$(cat) || return 1
-  grep -q '"surrealdb":"up"' <<<"$body" || return 1
-  if grep -q '"status":"ok"' <<<"$body"; then return 0; fi
-  grep -q '"status":"degraded"' <<<"$body" \
-    && grep -Fq '"config":{"ok":false,"featuresMisconfigured":["ai-decision-model"]}' <<<"$body"
+  python3 -c '
+import json, sys
+body = json.load(sys.stdin)
+legacy = (body.get("status") == "degraded" and
+          body.get("config") == {"ok": False, "featuresMisconfigured": ["ai-decision-model"]})
+sys.exit(0 if body.get("surrealdb") == "up" and (body.get("status") == "ok" or legacy) else 1)
+' 2>/dev/null
 }
 
 # healthy [url] [window-cs]：默认探测正式端口，窗口 240 秒。
@@ -133,6 +134,7 @@ healthy() {
 # x-origin-release 同时匹配目标进程，才证实它单独健康且已在组内服务。
 probe_identity_once() {
   local url=$1 want_pid=$2 want_sha=$3
+  [[ "$want_pid" =~ ^[1-9][0-9]*$ && "$want_sha" =~ ^[0-9a-f]{40}$ ]] || return 1
   local body headers pid sha
   headers=$(mktemp) || return 1
   body=$(curl -fsS --max-time 5 -D "$headers" "$url" 2>/dev/null)
@@ -861,12 +863,6 @@ release_reclaim() {
   fi
 }
 
-probe_once() {
-  local body
-  body=$(curl -fsS --max-time 5 "$health_url" 2>/dev/null) || return 1
-  printf '%s' "$body" | health_body_operational
-}
-
 cleanup_old_releases() {
   # 只清理 CI 生成的旧发布与 env 备份，保留最近 $keep 个；手工发布目录不动。清理失败不影响已健康的结果。
   ls -1dt "$root"/releases/*-ci* 2>/dev/null | tail -n +"$((keep + 1))" | while read -r old; do
@@ -967,7 +963,9 @@ start_bridge_sameport() {
   fi
   bridge_up=1
   sameport_sha=$sha
-  : >"$state_dir/bridge.active"
+  # 分离恢复进程没有原来的内存状态。记录同端口交接身份，否则恢复可能把桥接的 200
+  # 当作正式服务已就绪，并在流量只剩桥接时将它停止。
+  printf '%s\n' "$sha" >"$state_dir/bridge.active"
   # 旧二进制无 reusePort 占用主端口时桥接 bind 失败即退出：unit 死亡立刻回退旁路，不空等窗口。
   local now deadline
   now=$(health_clock_cs) || { stop_bridge; return 3; }
@@ -1483,9 +1481,9 @@ run_release() {
     active_rel=$(awk 'NR==1{print $2}' "$state_dir/active-fingerprint" 2>/dev/null) || active_rel=""
   fi
   current_rel=$(basename "$(readlink -f "$root/current" 2>/dev/null)" 2>/dev/null) || current_rel=""
-  # 服务当前不健康时不跳过：完整激活的重启是恢复手段之一（错跳过的代价远大于多一次重启）。
+  # 给原进程 30 秒消化短暂 DB 重连；持续不健康时不跳过，完整激活仍是恢复手段之一。
   if [ -n "$new_fp" ] && [ -n "$active_fp" ] && [ "$new_fp" = "$active_fp" ] \
-    && [ -n "$active_rel" ] && [ "$active_rel" = "$current_rel" ] && probe_once; then
+    && [ -n "$active_rel" ] && [ "$active_rel" = "$current_rel" ] && healthy "$health_url" 3000; then
     echo "origin skipped: fingerprint unchanged $new_fp"
     settle skipped-unchanged "origin skipped: fingerprint unchanged $new_fp"
     exit 0
@@ -1666,18 +1664,40 @@ run_release() {
   exit 0
 }
 
-# recover_flow：--recover 后的工作进程。已验证健康且 current 指向本发布则直接收敛为 healthy，
+# 恢复只复核已登记 verified 的版本，不能因单次 DB 抖动回滚，也不能让桥接代答。
+recheck_verified() {
+  if [ "$sameport_mode" = 1 ]; then
+    [[ "$sameport_sha" =~ ^[a-f0-9]{40}$ ]] || return 1
+    [ -z "$sha" ] || [ "$sha" = "$sameport_sha" ] || return 1
+    wait_identity "$health_url" main "$sameport_sha" "$bridge_health_cs" recovery-main
+  else
+    healthy
+  fi
+}
+
+# recover_flow：--recover 后的工作进程。已验证健康且 current 指向本发布则复核后收敛为 healthy，
 # 未改动主机则 failed，其余回滚到登记的 previous。
 recover_flow() {
   # 被中断的工作进程可能留下桥接 unit；终态时一并停掉。
-  if [ -f "$state_dir/bridge.active" ]; then bridge_up=1; fi
+  if [ -f "$state_dir/bridge.active" ]; then
+    bridge_up=1
+    if [ -s "$state_dir/bridge.active" ]; then
+      sameport_mode=1
+      sameport_sha=$(cat "$state_dir/bridge.active") || sameport_sha=""
+    elif [ "$phase" = verified ] && [ -n "$sha" ] \
+      && grep -q x-origin-pid "$release/server/src/routes/health.ts" 2>/dev/null; then
+      # 兼容升级前的空标记（也可能是旁路桥接）：能验身份时一律认正式进程。
+      sameport_mode=1
+      sameport_sha=$sha
+    fi
+  fi
   if ! host_changed; then
     settle failed "recovered: interrupted before any host change; nothing rolled back"
     exit 0
   fi
   if [ "$phase" = verified ] \
     && [ "$(readlink -f "$root/current" 2>/dev/null || true)" = "$(readlink -f "$release" 2>/dev/null || true)" ] \
-    && probe_once; then
+    && recheck_verified; then
     settle healthy "recovered: $release_id was verified healthy before the interruption"
     exit 0
   fi

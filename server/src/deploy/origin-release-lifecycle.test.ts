@@ -798,6 +798,19 @@ mv() {
   });
 
   describe("运行时产物指纹跳过", () => {
+    t("相同指纹遇 DB 短抖：重测后才跳过，不额外重启", async () => {
+      const h = makeHarness();
+      stageRelease(h, "rel-fp-ready");
+      expect(launch(h, "rel-fp-ready").exitCode).toBe(0);
+      expect((await waitTerminal(h, "rel-fp-ready")).state).toBe("healthy");
+      stageRelease(h, "rel-fp-retry");
+      expect(launch(h, "rel-fp-retry", { extraEnv: { T_HEALTH_READY_AT: "900" } }).exitCode).toBe(0);
+      expect((await waitTerminal(h, "rel-fp-retry")).state).toBe("skipped-unchanged");
+      expect(currentBasename(h)).toBe("rel-fp-ready");
+      expect(countPrefix(gateCalls(h), "systemctl:restart")).toBe(1);
+      expect(countPrefix(gateCalls(h), "curl:rel-fp-ready:")).toBeGreaterThanOrEqual(4);
+    });
+
     t("相同运行时产物 → skipped-unchanged：不重启、不切换、不写 env，日志输出 skipped 行", async () => {
       const h = makeHarness();
       stageRelease(h, "rel-fp-a", { target: "explicit", filtered: true });

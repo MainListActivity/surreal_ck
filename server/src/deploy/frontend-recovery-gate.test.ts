@@ -312,9 +312,11 @@ describe("frontend-recovery-gate.sh 准入门禁（只读）", () => {
 
   test("origin 健康探测 curl 失败时拒绝", async () => {
     const ctx = makeContext();
+    expect((await runGate(ctx, {})).code).toBe(0);
     const r = await runGate(ctx, { FAKE_HEALTH_RC: "22", FAKE_HEALTH_BODY: "" });
     expect(r.code).toBe(1);
     expect(r.out).toContain("origin health probe is not operational");
+    expect((await runGate(ctx, {})).code).toBe(0);
     expect(remoteCalls(ctx)).toEqual([]);
   });
 });
