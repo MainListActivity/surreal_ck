@@ -372,7 +372,7 @@ export class TestKitService {
     if (result.kind === "idp-user-disabled") throw new TestKitError("email_in_use", "该邮箱对应账号已停用，不能作为测试邀请对象");
     let memberSubject = member?.subject as string | undefined;
     if (!member) {
-      memberSubject = (result.kind === "added" ? result.idpUserId : undefined) ?? adoptableIdpUserId;
+      memberSubject = (result.kind === "added" ? result.idpUserId : undefined) ?? adoptableIdpUserId ?? undefined;
       if (!memberSubject) throw new TestKitError("email_in_use", "该邮箱不是本次复制邀请新建的用户，不能收养为测试物料");
       await db.query(
         `INSERT INTO test_subject { subject: $subject, email: $email, expires_at: $expiresAt, origin: $origin };`,
