@@ -3,7 +3,7 @@ name: Security scan
 on:
   schedule:
     # 每 12 小时一次，而不是只信单次每日 cron：覆盖短 retention artifact，并降低 schedule 抖动影响。
-    - cron: '53 */12 * * *'
+    - cron: '53 0,12 * * *'
   workflow_dispatch:
 
 permissions:
