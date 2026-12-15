@@ -1813,3 +1813,58 @@ localTest("已认领托管订阅同档续费保留原修订，不因价格映射
     product_plan_revision: new RecordId("product_plan_revision", "hosted_team_v1"),
   });
 });
+
+localTest("未知事件类型只入库不投影，重放去重且不报错", async () => {
+  const customer = {
+    id: "ctm_unknown_kind", name: "Fixture", email: "fixture@example.com", status: "active",
+  };
+  expect((await deliver("evt_unknown_kind", "customer.created", occurredAt, customer)).status).toBe(200);
+  expect((await deliver("evt_unknown_kind", "customer.created", occurredAt, customer)).status).toBe(200);
+  expect((await deliver("evt_unknown_kind_2", "price.updated", occurredAt, {
+    id: "pri_unknown", product_id: "pro_unknown", status: "active",
+  })).status).toBe(200);
+  const [events, transactions, subscriptions] = await db.query<[unknown[], unknown[], unknown[]]>(`
+    SELECT event_id, event_type FROM billing_event WHERE event_id IN ["evt_unknown_kind", "evt_unknown_kind_2"];
+    SELECT id FROM billing_transaction WHERE transaction_id = "ctm_unknown_kind";
+    SELECT id FROM billing_subscription WHERE subscription_id = "ctm_unknown_kind";
+  `).collect();
+  expect(events).toHaveLength(2);
+  expect(events.map((row) => (row as { event_type: string }).event_type).sort())
+    .toEqual(["customer.created", "price.updated"]);
+  expect(transactions).toEqual([]);
+  expect(subscriptions).toEqual([]);
+});
+
+localTest("transaction.paid 只入账不授予，completed 才开通年付权益", async () => {
+  const key = "zz_paid_vs_completed";
+  const target = await checkoutTarget(key);
+  await db.query("DEFINE DATABASE ws_zz_paid_vs_completed;").collect();
+  const token = await checkoutToken(key);
+  const transaction = annualPayment("txn_paid_first", 3, token, "team_cny_annual_once");
+  // completed 取当前时刻（与既有年付测试同一口径），paid 早 500ms 到达。
+  const completedAt = Date.now();
+  const base = completedAt - 500;
+  const plannedEnd = new Date(completedAt);
+  const paidMonth = plannedEnd.getUTCMonth();
+  plannedEnd.setUTCFullYear(plannedEnd.getUTCFullYear() + 1);
+  if (plannedEnd.getUTCMonth() !== paidMonth) plannedEnd.setUTCDate(0);
+
+  // paid 是捕获通知：落 billing_event 与交易快照，但不消耗凭证、不开通权益。
+  expect((await deliver("evt_paid_first", "transaction.paid", iso(base), {
+    ...transaction, status: "paid",
+  })).status).toBe(200);
+  expect(await quotaItems(target.workspace)).toEqual([]);
+  const [claim] = await db.query<[{ consumed_by?: unknown }]>(
+    "SELECT * FROM ONLY $id;", { id: paddleCheckoutClaimId(token) }).collect();
+  expect(claim.consumed_by).toBeUndefined();
+  const [paidSnapshot] = await db.query<[{ status: string }]>(
+    "SELECT VALUE status FROM ONLY $billing;",
+    { billing: new RecordId("billing_transaction", ["sandbox", transaction.id]) }).collect();
+  expect(paidSnapshot).toBe("paid");
+
+  // completed 到达后正常开通，时间从 completed 的发生时间起算。
+  expect((await deliver("evt_completed_after_paid", "transaction.completed", iso(completedAt), transaction)).status).toBe(200);
+  expect(await quotaItems(target.workspace)).toMatchObject([{
+    seat_quantity: 3, revision: 1, effective_until: new DateTime(plannedEnd.toISOString()),
+  }]);
+}, 15_000);
