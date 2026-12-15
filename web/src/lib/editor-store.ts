@@ -361,7 +361,8 @@ export function createEditorStore(deps: EditorDeps) {
   async function saveRows(
     rawPatches: SaveRowPatch[],
   ): Promise<boolean> {
-    if (!runtime) return false;
+    const current = runtime;
+    if (!current) return false;
     const persisted = rawPatches.filter((patch): patch is SaveRowPatch & { id: RecordIdString } => !!patch.id);
     const creates = rawPatches.filter((patch) => !patch.id);
     state.saving = true;
@@ -370,37 +371,39 @@ export function createEditorStore(deps: EditorDeps) {
     pendingConflictPatch = null;
     emit();
     try {
-      if (persisted.length) {
-        const result = await runtime.updateRecords(persisted);
-        if (!result.ok) {
-          state.saveError = result.error.message;
-          if (result.error.conflict) {
-            const conflict = result.error.conflict;
-            const sourcePatch = persisted.find((patch) => patch.id === conflict.recordId);
-            pendingConflictPatch = sourcePatch
-              ? {
-                  id: sourcePatch.id,
-                  values: { ...sourcePatch.values },
-                  ...(sourcePatch.baseValues ? { baseValues: { ...sourcePatch.baseValues } } : {}),
-                }
-              : null;
-            state.saveConflict = {
-              ...conflict,
-              fieldLabel: state.columns.find((column) => column.key === conflict.fieldKey)?.label ?? conflict.fieldKey,
-            };
+      return await current.bulk(rawPatches.length, async () => {
+        if (persisted.length) {
+          const result = await current.updateRecords(persisted);
+          if (!result.ok) {
+            state.saveError = result.error.message;
+            if (result.error.conflict) {
+              const conflict = result.error.conflict;
+              const sourcePatch = persisted.find((patch) => patch.id === conflict.recordId);
+              pendingConflictPatch = sourcePatch
+                ? {
+                    id: sourcePatch.id,
+                    values: { ...sourcePatch.values },
+                    ...(sourcePatch.baseValues ? { baseValues: { ...sourcePatch.baseValues } } : {}),
+                  }
+                : null;
+              state.saveConflict = {
+                ...conflict,
+                fieldLabel: state.columns.find((column) => column.key === conflict.fieldKey)?.label ?? conflict.fieldKey,
+              };
+            }
+            return false;
           }
-          return false;
         }
-      }
-      for (const create of creates) {
-        const result = await runtime.promoteDraft(create.values);
-        if (result.status !== "promoted") {
-          state.saveError = result.status === "failed" ? result.error.message : editorRuntime().invalidRecord;
-          return false;
+        for (const create of creates) {
+          const result = await current.promoteDraft(create.values);
+          if (result.status !== "promoted") {
+            state.saveError = result.status === "failed" ? result.error.message : editorRuntime().invalidRecord;
+            return false;
+          }
         }
-      }
-      applyRuntimeSnapshot(runtime.snapshot);
-      return true;
+        if (runtime === current) applyRuntimeSnapshot(current.snapshot);
+        return true;
+      });
     } catch (err) {
       state.saveError = String(err);
       return false;

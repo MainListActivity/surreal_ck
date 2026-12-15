@@ -1,3 +1,4 @@
+import { ImportWriteUnconfirmed } from "./import-write-ack";
 import { editorRuntime } from "./i18n/editor-runtime";
 import type { ParsedXlsxImport, ParsedXlsxSheet } from "./xlsx-import";
 import type { ImportBatchService, ImportBatchStatus } from "./import-batch";
@@ -172,7 +173,7 @@ export function createXlsxImportController(input: {
       } catch (cause) {
         const error = safeError(cause);
         let recovered: Awaited<ReturnType<ImportBatchService["load"]>> = null;
-        let verificationUnavailable = false;
+        let verificationUnavailable = cause instanceof ImportWriteUnconfirmed;
         if (input.batchService && batchId) {
           try {
             recovered = await input.batchService.load(batchId);

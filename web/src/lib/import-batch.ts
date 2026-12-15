@@ -189,20 +189,21 @@ export function createImportBatchService(conn: SurrealConn) {
     sheetName: string,
     targetSheetId: string,
     result: TemplateImportExecutionResult,
-  ): Promise<"completed" | "partial_failure"> {
+  ): Promise<"completed" | "partial_failure" | "outcome_unknown"> {
     // 重导只提交失败行。已成功行仍计入同一工作表的批次回执。
     const [successes] = await conn.query<{ count: number }>(
       `SELECT count() AS count FROM import_batch_row
         WHERE batch = $batch AND sheet_name = $sheetName AND status = "success" GROUP ALL`,
       { batch: toRecordId(batchId), sheetName },
     );
+    const uncertain = result.outcomeUnknownCount ?? 0;
     await finishSheet(batchId, sheetName, {
-      status: "completed",
+      status: uncertain ? "outcome_unknown" : "completed",
       importedCount: successes?.count ?? 0,
-      rejectedCount: result.rejected.length,
+      rejectedCount: Math.max(0, result.rejected.length - uncertain),
       targetSheetId,
     });
-    const status = result.rejected.length ? "partial_failure" : "completed";
+    const status = uncertain ? "outcome_unknown" : result.rejected.length ? "partial_failure" : "completed";
     await finish(batchId, status);
     return status;
   }

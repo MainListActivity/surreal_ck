@@ -30,7 +30,8 @@ import {
 } from "./workbook-data";
 import { recordValueToString, toRecordId } from "./record-id";
 import { quotaExceededMessage } from "./quota/presentation";
-import type { LiveMessage, SurrealConn, SurrealTransactionWriter } from "./surreal";
+import { BULK_WRITE_MIN_ROWS, withBulkWrites, type LiveMessage, type SurrealConn, type SurrealTransactionWriter } from "./surreal";
+import { isImportWriteUnconfirmed } from "./import-write-ack";
 import {
   normalizeTemplateImportRows,
   type TemplateImportMapping,
@@ -218,6 +219,10 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
   const recordTails = new Map<string, Promise<unknown>>();
   const removalPlans = new Map<string, FieldRemovalPlan & { schemaFingerprint: string }>();
   const repairPlans = new Map<string, RecordFieldRepairPlan>();
+  const unconfirmedImports = new Set<string>();
+  function bulk<T>(rows: number, run: () => Promise<T>): Promise<T> {
+    return rows >= BULK_WRITE_MIN_ROWS ? withBulkWrites(conn, run) : run();
+  }
 
   function classifyRuntimeError(cause: unknown): DataTableRuntimeError {
     const result = classifyError(cause, quotaViewer);
@@ -581,64 +586,68 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
   ): Promise<RuntimeResult<GridRow[]>> {
     const closed = ensureOpen();
     if (closed) return closed as RuntimeResult<GridRow[]>;
-    const results = await Promise.all(patches.map((patch) => runRecordMutation(patch.id, async () => {
-      const previous = records.find((record) => record.id === patch.id);
-      if (!previous) {
-        return { ok: false, error: runtimeError("not-found", editorRuntime().missingRecord(patch.id), false) } as RuntimeResult<GridRow>;
-      }
-      const unknownKeys = Object.keys(patch.values).filter((key) =>
-        !columns.some((column) => column.key === key));
-      if (unknownKeys.length) {
-        return {
-          ok: false,
-          error: runtimeError(
-            "validation",
-            editorRuntime().unknownField(unknownKeys.join(", ")),
-            false,
-            Object.fromEntries(unknownKeys.map((key) => [key, [editorRuntime().fieldNotFound]])),
-          ),
-        } as RuntimeResult<GridRow>;
-      }
-      const requested = coercePatchValues(patch.values, columns);
-      const changed = changedValues(previous.values, requested);
-      if (!Object.keys(changed).length) return { ok: true, value: previous } as RuntimeResult<GridRow>;
-      const validation = validateValues({ ...previous.values, ...changed }, columns);
-      if (Object.keys(validation).length) {
-        return {
-          ok: false,
-          error: runtimeError("validation", editorRuntime().invalidRecord, false, validation),
-        } as RuntimeResult<GridRow>;
-      }
-      const baseValues = Object.fromEntries(Object.keys(changed).map((key) => [
-        key,
-        patch.baseValues && key in patch.baseValues ? patch.baseValues[key] : previous.values[key],
-      ]));
-      try {
-        const statement = buildRecordUpdateStatement({
-          recordId: patch.id,
-          changed,
-          baseValues,
-        });
-        const result = (await conn.query<Record<string, unknown>>(statement.sql, statement.bindings)) as unknown;
-        const raw = Array.isArray(result)
-          ? result[0]
-          : result && typeof result === "object"
-            ? result as Record<string, unknown>
-            : undefined;
-        if (!raw) {
-          return await conflictAfterGuardMiss({ recordId: patch.id, changed, baseValues });
+    try {
+      const results = await bulk(patches.length, () => Promise.all(patches.map((patch) => runRecordMutation(patch.id, async () => {
+        const previous = records.find((record) => record.id === patch.id);
+        if (!previous) {
+          return { ok: false, error: runtimeError("not-found", editorRuntime().missingRecord(patch.id), false) } as RuntimeResult<GridRow>;
         }
-        const mergedRaw = { id: patch.id, ...previous.values, ...changed, ...raw };
-        const updated = recordToGrid(mergedRaw, columns);
-        integrateReturnedRecord(updated, previous);
-        return { ok: true, value: updated } as RuntimeResult<GridRow>;
-      } catch (cause) {
-        return { ok: false, error: classifyRuntimeError(cause) } as RuntimeResult<GridRow>;
-      }
-    })));
-    const failure = results.find((result) => !result.ok);
-    if (failure && !failure.ok) return failure;
-    return { ok: true, value: results.flatMap((result) => result.ok ? [result.value] : []) };
+        const unknownKeys = Object.keys(patch.values).filter((key) =>
+          !columns.some((column) => column.key === key));
+        if (unknownKeys.length) {
+          return {
+            ok: false,
+            error: runtimeError(
+              "validation",
+              editorRuntime().unknownField(unknownKeys.join(", ")),
+              false,
+              Object.fromEntries(unknownKeys.map((key) => [key, [editorRuntime().fieldNotFound]])),
+            ),
+          } as RuntimeResult<GridRow>;
+        }
+        const requested = coercePatchValues(patch.values, columns);
+        const changed = changedValues(previous.values, requested);
+        if (!Object.keys(changed).length) return { ok: true, value: previous } as RuntimeResult<GridRow>;
+        const validation = validateValues({ ...previous.values, ...changed }, columns);
+        if (Object.keys(validation).length) {
+          return {
+            ok: false,
+            error: runtimeError("validation", editorRuntime().invalidRecord, false, validation),
+          } as RuntimeResult<GridRow>;
+        }
+        const baseValues = Object.fromEntries(Object.keys(changed).map((key) => [
+          key,
+          patch.baseValues && key in patch.baseValues ? patch.baseValues[key] : previous.values[key],
+        ]));
+        try {
+          const statement = buildRecordUpdateStatement({
+            recordId: patch.id,
+            changed,
+            baseValues,
+          });
+          const result = (await conn.query<Record<string, unknown>>(statement.sql, statement.bindings)) as unknown;
+          const raw = Array.isArray(result)
+            ? result[0]
+            : result && typeof result === "object"
+              ? result as Record<string, unknown>
+              : undefined;
+          if (!raw) {
+            return await conflictAfterGuardMiss({ recordId: patch.id, changed, baseValues });
+          }
+          const mergedRaw = { id: patch.id, ...previous.values, ...changed, ...raw };
+          const updated = recordToGrid(mergedRaw, columns);
+          integrateReturnedRecord(updated, previous);
+          return { ok: true, value: updated } as RuntimeResult<GridRow>;
+        } catch (cause) {
+          return { ok: false, error: classifyRuntimeError(cause) } as RuntimeResult<GridRow>;
+        }
+      }))));
+      const failure = results.find((result) => !result.ok);
+      if (failure && !failure.ok) return failure;
+      return { ok: true, value: results.flatMap((result) => result.ok ? [result.value] : []) };
+    } catch (cause) {
+      return { ok: false, error: classifyRuntimeError(cause) };
+    }
   }
 
   async function promoteDraft(values: Record<string, unknown>): Promise<DraftPromotionResult> {
@@ -662,7 +671,11 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     });
   }
 
-  async function importCsvRows(input: ImportCsvRowsInput): Promise<ImportCsvRowsResult> {
+  function importCsvRows(input: ImportCsvRowsInput): Promise<ImportCsvRowsResult> {
+    return bulk(input.rows.length, () => writeCsvRows(input));
+  }
+
+  async function writeCsvRows(input: ImportCsvRowsInput): Promise<ImportCsvRowsResult> {
     const closed = ensureOpen();
     if (closed) {
       return {
@@ -719,14 +732,16 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     }
 
     for (const record of normalized.records) {
+      const original = input.batch && JSON.stringify([input.batch.id, input.batch.sheetName, record.rowNumber]);
       if (input.batch) {
         const receipt = await loadImportReceipt(conn, input.batch, record.rowNumber);
         if (receipt?.status === "success") {
+          if (original) unconfirmedImports.delete(original);
           importedCount += 1;
           replayedCount += 1;
           continue;
         }
-        if (receipt?.status === "outcome_unknown") {
+        if (receipt?.status === "outcome_unknown" || (original && unconfirmedImports.has(original))) {
           outcomeUnknownCount += 1;
           rejected.push({
             rowNumber: record.rowNumber,
@@ -779,6 +794,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
         }
         const runtimeFailure = classifyRuntimeError(cause);
         if (input.batch && runtimeFailure.code === "outcome-unknown") {
+          if (original) unconfirmedImports.add(original);
           outcomeUnknownCount += 1;
           await persistImportReceipt(conn, input.batch, record.rowNumber, {
             status: "outcome_unknown",
@@ -810,10 +826,10 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     const closed = ensureOpen();
     if (closed) return closed;
     try {
-      await Promise.all(ids.map((id) => runRecordMutation(String(id), async () => {
+      await bulk(ids.length, () => Promise.all(ids.map((id) => runRecordMutation(String(id), async () => {
         await conn.deleteRecord(String(id));
         records = records.filter((record) => record.id !== String(id));
-      })));
+      }))));
       emit();
       scheduleRefresh();
       return { ok: true, value: undefined };
@@ -1042,6 +1058,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     get snapshot() { return snapshot(); },
     setQuery,
     refresh,
+    bulk,
     updateRecords,
     promoteDraft,
     importCsvRows,
@@ -1421,6 +1438,8 @@ function classifyError(
     );
   }
   const message = cause instanceof Error ? cause.message : String(cause);
+  if (isImportWriteUnconfirmed(cause)) return runtimeError("outcome-unknown", editorRuntime().pendingBatch, false);
+  if (message === "bulk-live-not-quiet") return runtimeError("unavailable", editorRuntime().pendingBatch, false);
   if (/permission|not allowed|IAM/i.test(message)) {
     return runtimeError("permission-denied", describeWriteError(cause), false);
   }

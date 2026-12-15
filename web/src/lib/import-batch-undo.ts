@@ -1,7 +1,7 @@
 import { editorRuntime } from "./i18n/editor-runtime";
 import { importFingerprint } from "./import-batch";
 import { recordIdString, toRecordId } from "./record-id";
-import type { SurrealConn, SurrealTransactionWriter } from "./surreal";
+import { withBulkWrites, type SurrealConn, type SurrealTransactionWriter } from "./surreal";
 
 const SAFE_IDENTIFIER = /^[a-z][a-z0-9_]{0,62}$/;
 const PROBE_ROLLBACK = Symbol("import-undo-permission-probe");
@@ -85,7 +85,7 @@ export function createImportBatchUndoService(conn: SurrealConn) {
     if (existing) return completedResult("already_undone", existing);
 
     try {
-      return await conn.transaction(async (tx) => {
+      const execute = () => conn.transaction(async (tx) => {
         const repeated = await loadUndo(tx, batchId);
         if (repeated) return completedResult("already_undone", repeated);
         const inspected = await inspectUndo(tx, batchId);
@@ -122,6 +122,8 @@ export function createImportBatchUndoService(conn: SurrealConn) {
         });
         return completedResult("undone", receipt);
       });
+      // The preview is a deliberate rollback. Only a real undo can publish a burst of DELETE notifications.
+      return await withBulkWrites(conn, execute);
     } catch (cause) {
       if (cause instanceof ImportUndoConflict) {
         return {

@@ -1,4 +1,6 @@
 export const workbookWriteZh = {
+  bulkConnectionBusy: "连接正在恢复，本次尚未提交，请稍后再试。",
+  importUnconfirmed: "导入结果尚未确认。请核对原次记录，不要重新导入。",
   defaultNameColumn: "名称",
   dashboardTitleRequired: "默认仪表盘标题不能为空",
   invalidDashboardSlug: "默认仪表盘 slug 非法：",

@@ -2,7 +2,7 @@
   import { officeCatalog, officeError } from "../lib/i18n/office";
   import { FileSpreadsheet, X } from "@lucide/svelte";
   import { untrack } from "svelte";
-  import type { CsvWorkbookImportResult } from "../lib/workbooks";
+  import type { CsvImportCheck, CsvWorkbookImportResult } from "../lib/workbooks";
   import {
     type CsvImportField,
     type CsvImportFieldType,
@@ -28,6 +28,13 @@
   let fields = $state<CsvImportField[]>(untrack(() => parsed.fields.map((field) => ({ ...field }))));
   let importing = $state(false);
   let error = $state<string | null>(null);
+  let verify = $state<CsvImportCheck | null>(null);
+
+  async function recheckImport(): Promise<void> {
+    if (importing || !verify) return;
+    importing = true;
+    try { result = await verify(); } finally { importing = false; }
+  }
   let result = $state<CsvWorkbookImportResult | null>(null);
 
   function updateField(index: number, patch: Partial<CsvImportField>): void {
@@ -35,7 +42,7 @@
   }
 
   async function confirmImport(): Promise<void> {
-    if (importing) return;
+    if (importing || verify) return;
     error = null;
     if (!workbookName.trim()) {
       error = copy.workbookNameRequired;
@@ -52,8 +59,9 @@
         sheetLabel: workbookName,
         fields,
         rows: parsed.rows,
+        onChecking: (check) => { verify = check; },
       });
-      if (!result) error = officeError($officeCatalog.language, copy.importFailed, workbooksStore.importError);
+      if (!result && !verify) error = officeError($officeCatalog.language, copy.importFailed, workbooksStore.importError);
     } finally {
       importing = false;
     }
@@ -71,10 +79,10 @@
         <span class="file-icon"><FileSpreadsheet size={20} /></span>
         <div>
           <h2 id="csv-import-title">{result ? copy.csvImported : copy.csvImport}</h2>
-          <p>{parsed.fileName}</p>
+          <p>{result?.workbook.name ?? parsed.fileName}</p>
         </div>
       </div>
-      <button class="icon-button" type="button" aria-label={copy.closeImport} onclick={() => onclose?.()}>
+      <button class="icon-button" type="button" aria-label={copy.closeImport} disabled={importing} onclick={() => onclose?.()}>
         <X size={18} />
       </button>
     </header>
@@ -84,9 +92,9 @@
         <div class="result-counts">
           <div><strong>{result.importedCount}</strong><span>{copy.importedRows}</span></div>
           <div><strong>{result.skippedCount}</strong><span>{copy.skippedRows}</span></div>
-          <div><strong>{result.fields.length}</strong><span>{copy.detectedFields}</span></div>
+          <div><strong>{result.fieldCount ?? result.fields.length}</strong><span>{copy.detectedFields}</span></div>
         </div>
-        <div class="recognized-fields">
+        {#if result.fields.length}<div class="recognized-fields">
           <h3>{copy.fieldResults}</h3>
           <ul>
             {#each result.fields as field}
@@ -96,7 +104,7 @@
               </li>
             {/each}
           </ul>
-        </div>
+        </div>{/if}
       </div>
       <footer>
         <button class="secondary" type="button" onclick={() => onclose?.()}>{copy.viewLater}</button>
@@ -106,7 +114,7 @@
       <div class="body">
         <label class="workbook-name">
           <span>{copy.newWorkbookName}</span>
-          <input bind:value={workbookName} maxlength="80" />
+          <input bind:value={workbookName} maxlength="80" disabled={importing || !!verify} />
         </label>
 
         <section class="mapping" aria-labelledby="field-mapping-title">
@@ -121,11 +129,13 @@
                   aria-label={copy.fieldName(index + 1)}
                   value={field.label}
                   maxlength="80"
+                  disabled={importing || !!verify}
                   oninput={(event) => updateField(index, { label: event.currentTarget.value })}
                 />
                 <select
                   aria-label={copy.fieldTypeLabel(field.label)}
                   value={field.fieldType}
+                  disabled={importing || !!verify}
                   onchange={(event) => updateField(index, { fieldType: event.currentTarget.value as CsvImportFieldType })}
                 >
                   {#each typeOptions as option}<option value={option.value}>{option.label}</option>{/each}
@@ -154,10 +164,15 @@
         {#if error}<p class="error" role="alert">{error}</p>{/if}
       </div>
       <footer>
+        {#if verify}<p class="import-check-status" role="status">{importing ? copy.checkingImport : copy.importUnconfirmed}</p>{/if}
         <button class="secondary" type="button" disabled={importing} onclick={() => onclose?.()}>{copy.cancel}</button>
-        <button class="primary" type="button" disabled={importing} onclick={() => void confirmImport()}>
-          {importing ? copy.importing : copy.confirmImport}
-        </button>
+        {#if verify}
+          <button class="primary" type="button" disabled={importing} onclick={() => void recheckImport()}>{copy.recheckImport}</button>
+        {:else}
+          <button class="primary" type="button" disabled={importing} onclick={() => void confirmImport()}>
+            {importing ? copy.importing : copy.confirmImport}
+          </button>
+        {/if}
       </footer>
     {/if}
   </div>
@@ -167,7 +182,8 @@
   .csv-overlay { position: fixed; z-index: 80; inset: 0; display: grid; place-items: center; padding: 24px; background: rgb(20 28 24 / 48%); }
   .csv-dialog { display: flex; width: min(920px, 100%); max-height: min(820px, calc(100vh - 48px)); flex-direction: column; overflow: hidden; border: 1px solid var(--border); border-radius: 18px; background: var(--surface); box-shadow: 0 24px 70px rgb(20 40 30 / 24%); }
   header, footer { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; padding: 18px 22px; border-bottom: 1px solid var(--border); }
-  footer { justify-content: flex-end; gap: 10px; border-top: 1px solid var(--border); border-bottom: 0; }
+  footer { justify-content: flex-end; flex-wrap: wrap; gap: 10px; border-top: 1px solid var(--border); border-bottom: 0; }
+  .import-check-status { flex: 1 1 100%; font-size: 14px; color: var(--text-2); }
   .title-row { display: flex; align-items: center; gap: 12px; }
   .file-icon { display: grid; width: 40px; height: 40px; place-items: center; border-radius: 10px; color: var(--brand); background: var(--brand-soft); }
   h2, h3, p { margin: 0; }

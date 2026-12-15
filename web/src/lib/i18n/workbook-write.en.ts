@@ -1,6 +1,8 @@
 import type { workbookWriteZh } from "./workbook-write.zh";
 
 export const workbookWriteEn = {
+  bulkConnectionBusy: "Connecting again. Nothing was submitted; try again later.",
+  importUnconfirmed: "Import outcome pending. Check the original attempt instead of importing again.",
   defaultNameColumn: "Name",
   dashboardTitleRequired: "Enter a title for the default dashboard.",
   invalidDashboardSlug: "Invalid default dashboard slug: ",

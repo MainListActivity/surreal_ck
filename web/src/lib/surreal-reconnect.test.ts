@@ -1,5 +1,5 @@
 import { expect, mock, test } from "bun:test";
-import { createSurrealClient, type LiveMessage, type LiveTableOptions, type SurrealConn, type SurrealTransactionWriter } from "./surreal";
+import { createSurrealClient, setWorkspaceWriteLocked, type LiveMessage, type LiveTableOptions, type SurrealConn, type SurrealTransactionWriter } from "./surreal";
 import { reconnectDelay, type ReconnectEnvironment } from "./surreal-reconnect";
 
 class FakeDocument extends EventTarget {
@@ -65,6 +65,7 @@ function fixture() {
   let use = async () => {};
   let authenticate = async () => {};
   let register = async (_table: string, _signal?: AbortSignal) => {};
+  let kill = async (_table: string) => {};
 
   class FakeSocket extends EventTarget {
     draining = false;
@@ -115,7 +116,7 @@ function fixture() {
           registrations.push({ table, at: clock.now });
           this.handlers.set(table, listener);
           await register(table, options?.signal);
-          return () => { kills.push(table); };
+          return () => { kills.push(table); return kill(table); };
         }) as SurrealConn["liveTable"],
         async query<T>(sql: string) {
           if (sql.includes("session::db()")) {
@@ -152,6 +153,7 @@ function fixture() {
     setUse(fn: typeof use) { use = fn; },
     setAuthenticate(fn: typeof authenticate) { authenticate = fn; },
     setRegister(fn: typeof register) { register = fn; },
+    setKill(fn: typeof kill) { kill = fn; },
     /** 强制 session::db() 读回值（模拟引擎侧异常落库）。 */
     forceSessionDb(db: string | null) { sessionDbOverride = db; },
   };
@@ -512,4 +514,94 @@ test("invalidation during ACK cannot prove old ticket or install candidate; reco
   expect(conn.isAuthenticatedWith?.(config.rawToken)).toBe(true);
   expect(conn.isAuthenticatedWith?.(candidate)).toBe(false);
   await conn.close();
+});
+
+test("bulk writes wait for a real LIVE kill, keep write-state, then resubscribe and refresh", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  setWorkspaceWriteLocked(conn, false);
+  const control = mock(() => {});
+  const onPaused = mock(() => {});
+  const onSubscribed = mock((_resumed: boolean) => {});
+  const off = conn.liveTable("activity_event", () => {}, { onPaused, onSubscribed });
+  const lock = conn.liveTable("workspace_write_state", control);
+  await f.clock.advance(250);
+  await Promise.all([off, lock]);
+
+  let ack!: () => void;
+  f.setKill((table) => table === "activity_event"
+    ? new Promise<void>((resolve) => { ack = resolve; })
+    : Promise.reject(new Error("should-not-stop-write-state")));
+  let finish!: () => void;
+  const write = mock(() => new Promise<void>((resolve) => { finish = resolve; }));
+  const applying = conn.withBulkWrites!(write);
+  await settle();
+  expect(f.kills).toEqual(["activity_event"]);
+  expect(onPaused).toHaveBeenCalledTimes(1);
+  expect(write).not.toHaveBeenCalled();
+  f.sockets[0]!.handlers.get("workspace_write_state")!({ action: "UPDATE", value: { id: "state:current" } });
+  expect(control).toHaveBeenCalledTimes(1);
+
+  ack();
+  await settle();
+  expect(write).toHaveBeenCalledTimes(1);
+  void conn.liveTable("ent_new", () => {});
+  await f.clock.advance(5_000);
+  expect(f.registrations.map((e) => e.table)).toEqual(["activity_event", "workspace_write_state"]);
+  finish();
+  await applying;
+  await f.clock.advance(500);
+  expect(onSubscribed.mock.calls).toEqual([[false], [true]]);
+  expect(f.registrations.map((e) => e.table)).toEqual(["activity_event", "workspace_write_state", "activity_event", "ent_new"]);
+});
+
+test("bulk waits for a registering LIVE and its KILL ACK before writing", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  setWorkspaceWriteLocked(conn, false);
+  let registered!: () => void;
+  let killed!: () => void;
+  f.setRegister(() => new Promise<void>((resolve) => { registered = resolve; }));
+  f.setKill(() => new Promise<void>((resolve) => { killed = resolve; }));
+  void conn.liveTable("ent_events", () => {});
+  await f.clock.advance(0);
+  const write = mock(async () => true);
+  const applying = conn.withBulkWrites!(write);
+  await settle();
+  expect(write).not.toHaveBeenCalled();
+  registered();
+  await settle();
+  expect(f.kills).toEqual(["ent_events"]);
+  expect(write).not.toHaveBeenCalled();
+  killed();
+  expect(await applying).toBe(true);
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
+test("bulk fails closed when KILL is rejected, timed out, or workspace goes read-only", async () => {
+  for (const failure of ["rejected", "late", "read-only"] as const) {
+    const f = fixture();
+    const conn = await f.client.connectSurreal(config);
+    setWorkspaceWriteLocked(conn, false);
+    const live = conn.liveTable("activity_event", () => {});
+    await f.clock.advance(0);
+    await live;
+    let killed!: () => void;
+    f.setKill(() => failure === "rejected"
+      ? Promise.reject(new Error("KILL failed"))
+      : new Promise<void>((resolve) => { killed = resolve; }));
+    const write = mock(async () => true);
+    const result = conn.withBulkWrites!(write).catch((error: Error) => error.message);
+    await settle();
+    if (failure === "read-only") {
+      setWorkspaceWriteLocked(conn, true);
+      killed();
+      expect(await result).toBe("workspace-read-only");
+    } else {
+      if (failure === "late") await f.clock.advance(12_000);
+      expect(await result).toBe("bulk-live-not-quiet");
+      expect(conn.status).toBe("reconnecting");
+    }
+    expect(write).not.toHaveBeenCalled();
+  }
 });

@@ -26,11 +26,12 @@ import type {
   WorkbookTemplateDashboardWidget,
   WorkbookTemplateDefaultDashboard,
 } from "@surreal-ck/shared/dto";
-import { assertWorkspaceConnectionWritable, type SurrealConn } from "./surreal";
+import { assertWorkspaceConnectionWritable, BULK_WRITE_MIN_ROWS, withBulkWrites, type SurrealConn } from "./surreal";
 import { describeLoadError, describeWriteError, isWritePermissionError } from "./workbook-data";
 import { quotaExceededMessage } from "./quota/presentation";
 import { retryConflictedTransaction } from "./quota/transaction-retry";
 import { toRecordId } from "./record-id";
+import { checkImportCommit, ImportWriteUnconfirmed, isImportWriteUnconfirmed, type CsvCommitStore, type CsvCommitMarker } from "./import-write-ack";
 import { compileDashboardWidgetQuery } from "./dashboard-query";
 import {
   convertCsvImportRows,
@@ -86,18 +87,24 @@ export type WorkbooksDeps = {
   getWorkspaceQuotaView?: () => Promise<QuotaApiWorkspaceView | null>;
   /** 镜像进 runes，使组件响应式更新。纯逻辑层不依赖它。 */
   onChange?: (snapshot: WorkbooksSnapshot) => void;
+  importReadbackDelays?: number[];
+  csvCommitStore?: () => CsvCommitStore | undefined;
 };
+export type CsvImportCheck = () => Promise<CsvWorkbookImportResult | null>;
+
 export type CsvWorkbookImportInput = {
   workbookName: string;
   sheetLabel: string;
   fields: CsvImportField[];
   rows: string[][];
+  onChecking?: (check: CsvImportCheck) => void;
 };
 
 export type CsvWorkbookImportResult = {
   workbook: WorkbookRow;
   importedCount: number;
   skippedCount: number;
+  fieldCount?: number;
   fields: Array<{ label: string; fieldType: CsvImportFieldType }>;
 };
 
@@ -486,7 +493,7 @@ export function buildCreateWorkbookTransaction(
 
   const sampleSql = samples.length ? `FOR $sample IN $sampleRecords {
   LET $target = $sample.target;
-  CREATE $target CONTENT $sample.content;
+  CREATE $target CONTENT $sample.content RETURN NONE;
 };` : "";
 
   const importReceiptSql = options.importBatch?.receipts?.length ? `FOR $receipt IN $importReceipts {
@@ -639,6 +646,16 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
     workbooks: [],
   };
 
+  // Keep the same attempt across wizard reopen on this authenticated workspace connection.
+  const csvPending = new WeakMap<SurrealConn, CsvImportCheck>();
+  const csvRunning = new WeakSet<SurrealConn>();
+
+  function rememberWorkbook(workbook: WorkbookRow): WorkbookRow {
+    state.workbooks = [workbook, ...state.workbooks.filter(({ id }) => id !== workbook.id)];
+    emit();
+    return workbook;
+  }
+
   function emit(): void {
     deps.onChange?.({
       loading: state.loading,
@@ -701,32 +718,40 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
    * 「workbook 已建但无 sheet / sheet 指向不存在表」的中间态。
    * DDL/写权限由 access 类型卡死，participant 触发的权限错误翻成界面提示。
    */
+  function importCheck(original: SurrealConn, id: string) {
+    let pending: Promise<WorkbookRow | null> | undefined;
+    return () => pending ??= checkImportCommit(async () => {
+      if (deps.getConn() !== original || original.status !== "connected") return null;
+      const [row] = await original.query<Record<string, unknown>>("SELECT * FROM $wb", { wb: toRecordId(id) });
+      // 原工作簿与所有导入记录同一事务提交；原 ID 存在即可证实这一轮提交。
+      if (!row?.id || deps.getConn() !== original) return null;
+      state.importError = null;
+      return rememberWorkbook(recordToWorkbook(row));
+    }, deps.importReadbackDelays).finally(() => { pending = undefined; });
+  }
+
   async function create(
     name: string,
     options: CreateWorkbookOptions,
     errorScope: "error" | "importError" = "error",
+    onChecking?: (check: () => Promise<WorkbookRow | null>) => void,
+    beforeWrite?: (id: RecordIdString) => void,
   ): Promise<WorkbookRow | null> {
     state[errorScope] = null;
-    let workbookId: RecordIdString;
     try {
-      const conn = deps.getConn();
-      // 先探测配额模式（只读点查），再一次性构造事务；构造错误会在写入前抛出。
-      const legacyRecordQuota = await detectLegacyRecordQuota(conn);
+      const attempt = deps.getConn();
+      // 先探测配额模式，再一次性构造事务；本地校验失败不写库。
+      const legacyRecordQuota = await detectLegacyRecordQuota(attempt);
       const transaction = buildCreateWorkbookTransaction(name, { ...options, legacyRecordQuota }, deps.generateKey);
-      workbookId = transaction.workbookId;
+      const workbookId = transaction.workbookId;
       const { sql, bindings } = transaction;
-      // 入口容量预检（CV02）：模板形状先校验，配额视图可判定时提前给出
-      // 所需/缺口，不发写入；不可判定（participant 视图、账本不可信、API
-      // 不可用）照常提交事务，由引擎配额原子兜底。
+      const demand = entitySheetDemands(options);
+      // 预检只做友好提示；不可判定时始终由引擎原子执法。
       if (deps.getWorkspaceQuotaView) {
         try {
           const view = await deps.getWorkspaceQuotaView();
           if (view && "resources" in view) {
-            const verdict = evaluateEntityCapacity(
-              computeEntityCapacityNeed(entitySheetDemands(options)),
-              view.resources,
-              "ent_probe",
-            );
+            const verdict = evaluateEntityCapacity(computeEntityCapacityNeed(demand), view.resources, "ent_probe");
             if (verdict.kind === "insufficient") {
               notifyCapacityGaps(verdict.gaps);
               state[errorScope] = describeCapacityGaps(verdict.gaps);
@@ -736,16 +761,36 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
           }
         } catch { /* 配额读数不可用 → 引擎兜底 */ }
       }
-      await retryConflictedTransaction(() => {
-        assertWorkspaceConnectionWritable(conn);
-        return conn.query(sql, bindings);
-      });
+      const write = async (): Promise<WorkbookRow | null> => {
+        let submitted = false;
+        try {
+          await retryConflictedTransaction(() => {
+            assertWorkspaceConnectionWritable(attempt);
+            beforeWrite?.(workbookId);
+            submitted = true;
+            return attempt.query(sql, bindings);
+          });
+        } catch (err) {
+          if (errorScope !== "importError" || !submitted || !isImportWriteUnconfirmed(err)) throw err;
+          // 回包丢失时保留 LIVE 暂停，直到原事务被核实或只读核对超时。
+          // 否则重连先订阅，迟来的 COMMIT 仍可能把这个标签页冲掉。
+          const check = importCheck(attempt, workbookId);
+          onChecking?.(check);
+          const confirmed = await check();
+          if (confirmed) return confirmed;
+          state.importError = workbookCopy().importUnconfirmed;
+          emit();
+          if (!onChecking) throw new ImportWriteUnconfirmed(state.importError);
+          return null;
+        }
+        const templateRef = options.templateRef ? (String(options.templateRef) as RecordIdString) : undefined;
+        return rememberWorkbook({ id: workbookId, name, templateRef });
+      };
+      return await (demand.reduce((n, sheet) => n + sheet.initialRecords, 0) >= BULK_WRITE_MIN_ROWS
+        ? withBulkWrites(attempt, write) : write());
     } catch (err) {
+      if (err instanceof ImportWriteUnconfirmed) throw err;
       if (extractNativeQuotaError(err)) {
-        // 建簿事务是 DDL：产品访问模型下只有 workspace admin 能执行（participant
-        // 先撞权限错误、走下面的 describeWriteError 分支），所以按管理员口径投影
-        // 违规项，保留资源类型与用量数字。participant 视图不带 operated_table
-        // 时 projectViolation 会把违规项全部裁剪掉，文案退化成无资源类型。
         const failure = mapQuotaFailure(err, { kind: "workspace_admin" });
         state[errorScope] = failure.kind === "exceeded"
           ? quotaExceededMessage(failure.violations)
@@ -753,7 +798,8 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
         emit();
         return null;
       }
-      const message = describeWriteError(err);
+      const message = err instanceof Error && err.message === "bulk-live-not-quiet"
+        ? workbookCopy().bulkConnectionBusy : describeWriteError(err);
       const isInfraFailure = /processing event|does not exist|quota/i.test(err instanceof Error ? err.message : String(err));
       state[errorScope] = options.includesTemplateDashboard && !isWritePermissionError(err) && !isInfraFailure
         ? `${workbookCopy().dashboardCreateFailed}${message}`
@@ -763,13 +809,6 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
       emit();
       return null;
     }
-    // 事务成功 = workbook/sheet/实体表都已落库。id 与名字 JS 侧已知，无需回读拼一行
-    //（updated_at 由列表下次 load 时补全），避免依赖多语句事务的返回值索引。
-    const templateRef = options.templateRef ? (String(options.templateRef) as RecordIdString) : undefined;
-    const workbook: WorkbookRow = { id: workbookId, name, templateRef };
-    state.workbooks = [workbook, ...state.workbooks];
-    emit();
-    return workbook;
   }
 
   /** 空白工作簿：无模板引用 = 无类型（合法常态，卡片显示「空白工作簿」）。 */
@@ -797,29 +836,71 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
       return null;
     }
 
-    const converted = convertCsvImportRows(input.rows, fields);
-    const workbook = await create(workbookName, {
-      sheets: [{
-        label: input.sheetLabel.trim() || workbookName,
-        columns: fields.map((field) => ({
-          key: field.key,
-          label: field.label,
-          fieldType: field.fieldType,
-        })),
-        sampleRecords: converted.records.map((values, index) => ({
-          key: `csv-row-${index + 1}`,
-          values,
-        })),
-      }],
-    }, "importError");
-    if (!workbook) return null;
-
-    return {
-      workbook,
-      importedCount: converted.records.length,
-      skippedCount: converted.skipped.length,
-      fields: fields.map(({ label, fieldType }) => ({ label, fieldType })),
-    };
+    let conn: SurrealConn;
+    try { conn = deps.getConn(); }
+    catch {
+      state.importError = workbookCopy().bulkConnectionBusy;
+      emit();
+      return null;
+    }
+    if (csvRunning.has(conn)) return null;
+    const receipts = deps.csvCommitStore?.();
+    let outstanding = csvPending.get(conn);
+    const stored = receipts?.read();
+    if (!outstanding && stored) {
+      const { workbookId, ...counts } = stored;
+      const verify = importCheck(conn, workbookId);
+      outstanding = async () => {
+        const workbook = await verify();
+        if (!workbook) return null;
+        csvPending.delete(conn);
+        receipts?.clear(workbookId);
+        return { workbook, ...counts, fields: [] };
+      };
+      csvPending.set(conn, outstanding);
+    }
+    if (outstanding) {
+      input.onChecking?.(outstanding);
+      return outstanding();
+    }
+    csvRunning.add(conn);
+    let marker: CsvCommitMarker | undefined;
+    try {
+      const converted = convertCsvImportRows(input.rows, fields);
+      const counts = { importedCount: converted.records.length, skippedCount: converted.skipped.length, fieldCount: fields.length };
+      const withCounts = (workbook: WorkbookRow): CsvWorkbookImportResult => ({
+        workbook,
+        importedCount: counts.importedCount,
+        skippedCount: counts.skippedCount,
+        fields: fields.map(({ label, fieldType }) => ({ label, fieldType })),
+      });
+      const workbook = await create(workbookName, {
+        sheets: [{
+          label: input.sheetLabel.trim() || workbookName,
+          columns: fields.map((field) => ({ key: field.key, label: field.label, fieldType: field.fieldType })),
+          sampleRecords: converted.records.map((values, index) => ({ key: `csv-row-${index + 1}`, values })),
+        }],
+      }, "importError", (check) => {
+        const checkCsv: CsvImportCheck = async () => {
+          const recovered = await check();
+          if (recovered) {
+            csvPending.delete(conn);
+            if (marker) receipts?.clear(marker.workbookId);
+          }
+          return recovered ? withCounts(recovered) : null;
+        };
+        csvPending.set(conn, checkCsv);
+        input.onChecking?.(checkCsv);
+      }, (workbookId) => {
+        marker = { workbookId, ...counts };
+        receipts?.write(marker);
+      });
+      if (workbook) csvPending.delete(conn);
+      return workbook ? withCounts(workbook) : null;
+    } finally {
+      if (!csvPending.has(conn) && marker) receipts?.clear(marker.workbookId);
+      csvRunning.delete(conn);
+    }
   }
 
   async function importXlsxWorkbook(
