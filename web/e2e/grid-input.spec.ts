@@ -1,5 +1,10 @@
 import { expect, test } from "@playwright/test";
 
+type LiveFixtureWindow = Window & {
+  __gridRowOrderLive?: (id: string, patch: Record<string, unknown>) => void;
+  __editorStore?: { rows: Array<{ id: string; values: Record<string, unknown> }> };
+};
+
 test("中文输入法候选确认不提交单元格，随后回车提交完整文字", async ({ page }) => {
   await page.goto("/e2e/grid-input.html");
   const cell = page.getByText("原值", { exact: true });
@@ -34,6 +39,30 @@ test("多行多列剪贴板文字按原有行列粘贴", async ({ page }) => {
   });
   await expect(page.locator("revogr-data .rgRow").nth(0)).toContainText("甲备注一");
   await expect(page.locator("revogr-data .rgRow").nth(1)).toContainText("乙备注二");
+});
+
+test("LIVE 同格更新不覆盖编辑中输入，Escape 后恢复接收远端值", async ({ page }) => {
+  await page.goto("/e2e/grid-input.html?row-order");
+  const firstRow = page.locator("revogr-data .rgRow").filter({ hasText: "第 1 行" }).first();
+  await firstRow.getByText("1", { exact: true }).dblclick();
+  const editor = page.locator("revogr-edit input");
+  await expect(editor).toBeFocused();
+  await editor.fill("999");
+
+  await page.evaluate(() => {
+    (window as LiveFixtureWindow).__gridRowOrderLive?.("ent_rows:r1", { rank: 30 });
+  });
+  await expect.poll(() => page.evaluate(() => {
+    const store = (window as LiveFixtureWindow).__editorStore;
+    return store?.rows.find((row) => row.id === "ent_rows:r1")?.values.rank;
+  })).toBe(30);
+  await expect(editor).toHaveValue("999");
+  await page.waitForTimeout(200);
+  await expect(editor).toHaveValue("999");
+
+  await editor.press("Escape");
+  await expect(editor).toBeHidden();
+  await expect(firstRow).toContainText("30");
 });
 
 test("按列排序后连续编辑五行、粘贴多行，直到重新排序前行序不变", async ({ page }) => {

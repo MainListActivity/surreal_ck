@@ -11,6 +11,15 @@ export function mockGridRowOrderConnection() {
     id: `ent_rows:r${i + 1}`, row_key: `第 ${i + 1} 行`, rank: i + 1,
   }));
   let onLive: ((message: LiveMessage) => void) | undefined;
+  type LiveEmitterWindow = typeof globalThis & {
+    __gridRowOrderLive?: (id: string, patch: Record<string, unknown>) => void;
+  };
+  (globalThis as LiveEmitterWindow).__gridRowOrderLive = (id, patch) => {
+    const row = rows.find((candidate) => candidate.id === id);
+    if (!row) throw new Error(`Unknown row: ${id}`);
+    Object.assign(row, patch);
+    onLive?.({ action: "UPDATE", value: { ...row } });
+  };
   gridRowOrderConn = {
     status: "connected",
     subscribe: () => () => {},
