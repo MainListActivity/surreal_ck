@@ -32,6 +32,15 @@ const stalePaidEntitlements = `
   WHERE status = "active"
     AND current_product_entitlement.base_source_kind = "subscription"
     AND current_product_entitlement.product_plan_revision != NONE
+    AND IF current_product_entitlement.base_source_id != NONE {
+      LET $workspace = id;
+      LET $source = type::record(current_product_entitlement.base_source_id);
+      (SELECT VALUE id FROM quota_subscription_item
+        WHERE workspace = $workspace AND subscription = $source
+          AND subscription.source = "provider"
+          AND subscription.provider INSIDE ["paddle:sandbox", "paddle:production"]
+        LIMIT 1) != []
+    } ELSE { false }
     AND (SELECT VALUE id FROM quota_subscription_item
       WHERE active_workspace = $parent.id AND status = "active"
         AND product_plan_revision != NONE

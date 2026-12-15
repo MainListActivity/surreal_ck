@@ -1323,6 +1323,36 @@ localTest("签名退款与拒付只处理同工作区付款，部分退款不变
   expect(alerts.map(({ title }) => title)).toEqual(["Paddle 托管订阅部分退款", "Paddle 托管订阅拒付"]);
 });
 
+localTest("Paddle 权益对账忽略非 Paddle 来源的试用和 QA 套餐快照", async () => {
+  const store = new SurrealProductEntitlementStore(async () => queryClient, namespace);
+  const service = new ProductEntitlementService(store);
+  const countStale = () => countStalePaidEntitlements(new AbortController().signal, async () => db);
+  const initialStaleCount = await countStale();
+
+  await db.query(`
+    LET $template = SELECT * FROM ONLY product_plan_revision:hosted_team_v1;
+    CREATE product_plan_revision:pro_trial_v1 SET plan = product_plan:pro_trial, revision = 1,
+      resource_template = quota_plan_revision:trial_v4, content_template = $template.content_template,
+      ai_template = $template.ai_template, feature_template = $template.feature_template,
+      created_by_subject = "fixture", correlation_id = "fixture";
+  `).collect();
+
+  for (const [key, planKey, productRevision] of [
+    ["reconcile_pro_trial", "pro_trial", "pro_trial_v1"],
+    ["reconcile_qa_assignment", "hosted_team", "hosted_team_v1"],
+  ] as const) {
+    const { workspace } = await claimTarget(key, "manual");
+    await db.query(`UPDATE quota_subscription_item SET product_plan_revision = $product
+      WHERE active_workspace = $workspace;`, { workspace, product: new RecordId("product_plan_revision", productRevision) }).collect();
+    await service.refreshSubscriptionDriven(workspace.toString(), { correlationId: key });
+    await db.query(`UPDATE quota_subscription_item SET status = "ended" WHERE active_workspace = $workspace;`, { workspace }).collect();
+    expect(await store.currentSnapshot(workspace.toString())).toMatchObject({
+      baseSourceKind: "subscription", productPlanKey: planKey,
+    });
+    expect(await countStale()).toBe(initialStaleCount);
+  }
+});
+
 localTest("重新订阅后的全额退款和拒付回指已存在的无套餐权益快照", async () => {
   const target = await claimTarget("d40_restore_lapsed");
   await db.query("DEFINE DATABASE ws_d40_restore_lapsed;").collect();
