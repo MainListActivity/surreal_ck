@@ -92,6 +92,7 @@ function hostedSubscriptionSnapshot(data: Record<string, unknown>, checkoutPlan:
     current_period_start: validPeriod?.starts_at,
     current_period_end: validPeriod?.ends_at,
     scheduled_end_at: details.scheduled_change?.effective_at,
+    scheduled_action: details.scheduled_change?.action,
   };
 }
 
