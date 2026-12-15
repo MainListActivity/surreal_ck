@@ -360,9 +360,10 @@ async function seedBankruptcyTemplate(root: Surreal): Promise<StoredClaimsTempla
         reference_table: templateTables.creditors, reference_sheet_id: "sheet:followup_creditors",
       } : {}),
     }));
-    const ddl = columnDefs.map((column) => {
-      const { fieldName, type, assert } = buildSurrealFieldSchema(storedColumnToDTO(column));
-      return `DEFINE FIELD ${fieldName} ON TABLE ${table} TYPE ${type}${assert};`;
+    const columns = columnDefs.map(storedColumnToDTO);
+    const ddl = columns.map((column) => {
+      const { fieldName, definition } = buildSurrealFieldSchema(column, columns);
+      return `DEFINE FIELD ${fieldName} ON TABLE ${table} ${definition};`;
     });
     await root.query(`
       DEFINE TABLE ${table} SCHEMALESS ${ENTITY_TABLE_MEMBER_PERMISSIONS};
@@ -541,8 +542,8 @@ localTest("《破产财产分配测算》8 业务列可被 aggregateRecords 按�
   const tableName = "ent_dist_agg_test";
   const fieldDdl = DISTRIBUTION_SHEET_COLUMNS
     .map((column) => {
-      const schema = buildSurrealFieldSchema(column);
-      return `DEFINE FIELD IF NOT EXISTS ${schema.fieldName} ON TABLE ${tableName} TYPE ${schema.type}${schema.assert};`;
+      const schema = buildSurrealFieldSchema(column, DISTRIBUTION_SHEET_COLUMNS);
+      return `DEFINE FIELD IF NOT EXISTS ${schema.fieldName} ON TABLE ${tableName} ${schema.definition};`;
     })
     .join("\n");
   await db.query(`

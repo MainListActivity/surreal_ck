@@ -561,6 +561,8 @@ describe("数据表运行时 schema mutation", () => {
         expect(reopened.snapshot.records.find((row) => row.id === "ent_items:old")?.values.total).toBe(20);
         expect((await reopened.updateFields([...columns, { ...formula, formula: "amount / 0" }])).ok).toBe(true);
         expect(await conn.query("SELECT VALUE total FROM ent_items WHERE total != NONE")).toEqual([]);
+        expect((await reopened.updateFields([...columns, { ...formula, formula: "1 / (amount / (amount - amount))" }])).ok).toBe(true);
+        expect(await conn.query("SELECT VALUE total FROM ent_items WHERE total != NONE")).toEqual([]);
       } finally {
         await reopened.close();
       }

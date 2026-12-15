@@ -6,6 +6,8 @@ const ENTITY_FIELD_NAME = /^[a-z][a-z0-9_]{0,62}$/;
 const RESERVED_ENTITY_FIELDS = new Set(["id", "workspace", "created_by", "created_at", "updated_at"]);
 const REFERENCE_SYSTEM_TABLES = new Set(["app_user"]);
 const REFERENCE_ENTITY_TABLE = /^ent_[a-z0-9_]+$/;
+const FORMULA_MAX_LENGTH = 256;
+const FORMULA_MAX_NESTING = 16;
 
 export const GRID_FIELD_TYPE_OPTIONS = [
   { value: "text", label: "文本", icon: "textType" },
@@ -93,7 +95,7 @@ export function normalizeGridColumnDef(column: GridColumnDef): GridColumnDef {
 
   const fieldType = normalizeFieldType(column.fieldType);
   const formula = fieldType === "formula" ? column.formula?.trim() : undefined;
-  if (fieldType === "formula") parseFormula(formula);
+  if (fieldType === "formula") parseFormula(column.formula);
   const options = fieldType === "single_select"
     ? [...new Set((column.options ?? []).map((opt) => opt.trim()).filter(Boolean))].slice(0, 80)
     : undefined;
@@ -172,61 +174,95 @@ export function buildSurrealFieldSchema(
   return { fieldName: normalized.key, definition };
 }
 
-function compileFormula(column: GridColumnDef, columns: readonly GridColumnDef[]): string {
-  const { expression, references } = parseFormula(column.formula);
-  for (const key of references) {
-    const source = columns.find((candidate) => candidate.key === key);
-    if (!source || (source.fieldType !== "number" && source.fieldType !== "decimal")) {
-      throw new Error(`「${column.label}」的公式只能引用本表的数字或金额字段：${key}`);
-    }
-  }
-  const present = [...references].map((key) => `type::is_number($this.\`${key}\`)`).join(" AND ");
-  const result = present ? `(IF ${present} { ${expression} } ELSE { NONE })` : `(${expression})`;
-  return `{ LET $result = ${result}; RETURN IF $result != NONE AND math::abs($result) <= 1.7976931348623157e308f { $result } ELSE { NONE }; }`;
-}
+type FormulaOperator = "+" | "-" | "*" | "/";
+type FormulaNode =
+  | { kind: "number"; value: number }
+  | { kind: "reference"; key: string }
+  | { kind: "negate"; value: FormulaNode }
+  | { kind: "binary"; operator: FormulaOperator; left: FormulaNode; right: FormulaNode };
 
-function parseFormula(formula: string | undefined): { expression: string; references: Set<string> } {
-  const body = formula?.replace(/^=\s*/, "");
+function parseFormula(formula: string | undefined): FormulaNode {
+  if (formula && formula.length > FORMULA_MAX_LENGTH) throw new Error(`公式不能超过 ${FORMULA_MAX_LENGTH} 个字符`);
+  const body = formula?.trim().replace(/^=\s*/, "");
   if (!body) throw new Error("请输入公式，例如 1 + 2");
-  if (body.length > 256) throw new Error("公式不能超过 256 个字符");
 
   const invalid = () => new Error("公式只支持数字、字段标识、括号和 + - * /");
+  if (body.includes("--")) throw invalid();
   const tokens = body.match(/\d+(?:\.\d+)?|\.\d+|[a-z][a-z0-9_]{0,62}|[()+*/-]|[^\s]/g) ?? [];
-  const references = new Set<string>();
   let index = 0;
 
-  function arithmetic(): string {
-    let expression = operand();
-    while (["+", "-", "*", "/"].includes(tokens[index])) {
-      const operator = tokens[index++];
-      expression += ` ${operator} ${operand()}`;
+  function arithmetic(minPrecedence: number, depth: number): FormulaNode {
+    let left = operand(depth);
+    while (true) {
+      const operator = tokens[index];
+      if (operator !== "+" && operator !== "-" && operator !== "*" && operator !== "/") return left;
+      const precedence = operator === "*" || operator === "/" ? 2 : 1;
+      if (precedence < minPrecedence) return left;
+      index++;
+      left = { kind: "binary", operator, left, right: arithmetic(precedence + 1, depth) };
     }
-    return expression;
   }
 
-  function operand(): string {
+  function operand(depth: number): FormulaNode {
+    if (depth > FORMULA_MAX_NESTING) throw new Error(`公式嵌套不能超过 ${FORMULA_MAX_NESTING} 层`);
     const token = tokens[index++];
-    if (token === "+") return operand();
-    if (token === "-") return `(0f - ${operand()})`;
+    if (token === "+") return operand(depth + 1);
+    if (token === "-") return { kind: "negate", value: operand(depth + 1) };
     if (token === "(") {
-      const inner = arithmetic();
+      const inner = arithmetic(1, depth + 1);
       if (tokens[index++] !== ")") throw invalid();
-      return `(${inner})`;
+      return inner;
     }
     if (!token) throw invalid();
     if (/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(token)) {
-      return `${token.startsWith(".") ? "0" : ""}${token}f`;
+      return { kind: "number", value: Number(token) };
     }
     if (ENTITY_FIELD_NAME.test(token)) {
-      references.add(token);
-      return `(<float>$this.\`${token}\`)`;
+      return { kind: "reference", key: token };
     }
     throw invalid();
   }
 
-  const expression = arithmetic();
+  const expression = arithmetic(1, 0);
   if (index !== tokens.length) throw invalid();
-  return { expression, references };
+  return expression;
+}
+
+function compileFormula(column: GridColumnDef, columns: readonly GridColumnDef[]): string {
+  const ast = parseFormula(column.formula);
+  const references = new Set<string>();
+  const divisors: string[] = [];
+
+  function emit(node: FormulaNode): string {
+    switch (node.kind) {
+      case "number":
+        return `${node.value}f`;
+      case "reference": {
+        const source = columns.find((candidate) => candidate.key === node.key);
+        if (!source || !ENTITY_FIELD_NAME.test(source.key) || (source.fieldType !== "number" && source.fieldType !== "decimal")) {
+          throw new Error(`「${column.label}」的公式只能引用本表的数字或金额字段：${node.key}`);
+        }
+        const field = `$this.\`${source.key}\``;
+        references.add(field);
+        return `(<float>${field})`;
+      }
+      case "negate":
+        return `(0f - ${emit(node.value)})`;
+      case "binary": {
+        const left = emit(node.left);
+        const right = emit(node.right);
+        if (node.operator !== "/") return `(${left} ${node.operator} ${right})`;
+        const variable = `$divisor_${divisors.length}`;
+        divisors.push(`LET ${variable} = ${right}; IF ${variable} = 0f { RETURN NONE; };`);
+        return `(${left} / ${variable})`;
+      }
+    }
+  }
+
+  const expression = emit(ast);
+  const present = [...references].map((field) => `type::is_number(${field})`).join(" AND ");
+  const missing = present ? `IF !(${present}) { RETURN NONE; }; ` : "";
+  return `{ ${missing}${divisors.join(" ")} LET $result = ${expression}; RETURN IF math::abs($result) <= 1.7976931348623157e308f { $result } ELSE { NONE }; }`;
 }
 
 export function normalizeGridFieldConstraints(

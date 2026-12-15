@@ -164,6 +164,19 @@ describe("JJI-019 / JJI-020 公式与导出格式提示", () => {
     expect(grid).toContain('readonly: col.fieldType === "formula"');
   });
 
+  test("两处添加字段入口在打开配置之前提示权限要求", async () => {
+    const [grid, manager] = await Promise.all([
+      read("views/GridView.svelte"),
+      read("tool-panels/FieldManagerPanel.svelte"),
+    ]);
+    for (const source of [grid, manager]) {
+      expect(source).toMatch(/if \(!canWriteSharedStructure\)\s*\{\s*globalThis.alert\(copy.onlyAdminCanAddFields\);\s*return;\s*\}\s*editorUi.openNewFieldEditor\(\)/);
+    }
+    expect(editorZh.onlyAdminCanAddFields).toContain("管理员");
+    expect(editorZh.onlyAdminCanAddFields).toContain("公式列");
+    expect(editorZh.formulaFieldNote).toContain("结果为 NONE（空值，不是 0），表格显示「—」");
+  });
+
   test("工具栏与导出菜单写明可用导出格式", async () => {
     const [toolbar, menu] = await Promise.all([
       read("EditorToolbar.svelte"),

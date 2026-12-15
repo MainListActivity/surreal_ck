@@ -269,12 +269,16 @@
             "grid-add-field-header": true,
           },
           type: "button",
-          // 加列是 DDL：普通成员禁用（引擎层本就会拒，按钮态只是提示）。
           title: canWriteSharedStructure ? copy.addColumn : copy.onlyAdminCanAddFields,
-          disabled: !canWriteSharedStructure || editorStore.saving,
+          "aria-label": canWriteSharedStructure ? copy.addColumn : copy.onlyAdminCanAddFields,
+          disabled: editorStore.saving,
           onClick: (event: MouseEvent) => {
             event.preventDefault();
             event.stopPropagation();
+            if (!canWriteSharedStructure) {
+              globalThis.alert(copy.onlyAdminCanAddFields);
+              return;
+            }
             editorUi.openNewFieldEditor();
           },
         },
