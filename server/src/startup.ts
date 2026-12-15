@@ -306,17 +306,19 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   let server: ServerHandle | undefined;
   const startListening = () => {
     if (server) return;
+    // SO_REUSEPORT：发布激活时新旧进程同端口并存，内核按流分发新连接，
+    // 旧进程排空退出期间新进程已可服务——外部零 5xx 交接的应用侧前提。
+    // test 环境关闭：测试用固定端口，reusePort 会让残留进程静默分流、掩盖端口泄漏。
+    const reusePort = envName !== "test";
     server = serve({
       hostname: host,
       port,
       fetch: gatedFetch,
       websocket: app.websocket,
-      // SO_REUSEPORT：发布激活时新旧进程同端口并存，内核按流分发新连接，
-      // 旧进程排空退出期间新进程已可服务——外部零 5xx 交接的应用侧前提。
-      // test 环境关闭：测试用固定端口，reusePort 会让残留进程静默分流、掩盖端口泄漏。
-      reusePort: envName !== "test",
+      reusePort,
     });
-    console.info("[server] listening", { host, port, env: envName, backgroundWorkers });
+    // 发布运维核对口径：日志行确认本进程是否处于同端口交接能力态。
+    console.info("[server] listening", { host, port, env: envName, backgroundWorkers, reusePort });
   };
   // 监听已建立后的任何硬失败（不兼容退出、boot 步骤失败）：先停监听再抛出，
   // 进程退出之外的调用方（测试/harness）不会漏端口。
