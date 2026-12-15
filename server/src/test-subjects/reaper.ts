@@ -745,7 +745,7 @@ export async function runTestSubjectReaper(
   });
   const stuckItems = stuckOnly.map((row) => `${shortSubject(row.subject)} ${purgeState(row)}`);
   const workspaceItems = expiredWorkspaces.map((row) => `${String(row.slug)} owner:${shortSubject(row.owner_subject)}`);
-  const items = [...subjectItems, ...stuckItems, ...workspaceItems];
+  const items = [...stuckItems, ...subjectItems, ...workspaceItems];
   const shown = items.slice(0, 3).join("；");
   const remainder = items.length > 3 ? `；另 ${items.length - 3} 项见运营台` : "";
   await alert({
