@@ -87,7 +87,12 @@ for (const lang of ["en", "zh"]) {
       sessionStorage.setItem("oidc.exp", String(Date.now() / 1000 + 3600));
     });
     const posts: string[] = [];
-    await context.route("**/mock-resend", route => route.fulfill({ body: "Resend" }));
+    const resendUrl = `https://auth.example.test/email/verification/resend/ck?ui_locales=${lang === "en" ? "en-US" : "zh-CN"}`;
+    const authRequests: string[] = [];
+    await context.route(/https:\/\/(o|auth)\.example\.test\//u, route => {
+      authRequests.push(route.request().url());
+      return route.fulfill({ status: route.request().url() === resendUrl ? 200 : 404, body: "Resend" });
+    });
     await page.route("**/api/**", async route => {
       const req = route.request();
       if (!req.url().endsWith("/workspaces/example/billing/checkout")) return route.fulfill({ status: 404, json: {} });
@@ -107,9 +112,12 @@ for (const lang of ["en", "zh"]) {
     await start.click();
     await expect(box).toContainText(lang === "en" ? "Verify your email" : "结账前请先验证邮箱");
     const popup = page.waitForEvent("popup");
-    await box.getByRole("button", { name: lang === "en" ? /Resend verification email/ : /重新发送验证邮件/ }).click();
+    await box.getByRole("link", { name: lang === "en" ? /Resend verification email/ : /重新发送验证邮件/ }).click();
     const tab = await popup;
-    await expect(tab).toHaveURL(/mock-resend/);
+    await expect(tab).toHaveURL(resendUrl);
+    expect(authRequests).toEqual([resendUrl]);
+    await expect(page).toHaveURL(/en-sweep\.html\?checkout$/u);
+    expect(await page.evaluate(() => sessionStorage.getItem("oidc.access_token"))).toBe("original");
     await tab.close();
     await start.click();
     await expect(box).toContainText(lang === "en" ? "couldn’t refresh" : "无法刷新");

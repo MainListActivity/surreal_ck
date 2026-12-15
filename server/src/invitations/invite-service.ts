@@ -12,6 +12,7 @@ import { INVITE_PROVISIONING_CONFLICT, INVITE_PROVISIONING_REPAIR, INVITE_PROVIS
 import { AtomicConflictTimeout } from "../db/atomic-conflict-retry";
 import { TrialDeliveryStageError } from "../workspaces/pro-trial-delivery-stage";
 import { PROVISIONING_BUDGET_MS, ProvisioningBudget } from "../workspaces/provisioning-budget";
+import { PROVISIONING_LEASE_TTL_MS, PROVISIONING_RECOVERY_SWEEP_MS, startProvisioningHeartbeat } from "../workspaces/provisioning-lease";
 
 export class InviteError extends Error {
   constructor(
@@ -195,7 +196,7 @@ export class InviteService {
     const workspaceName = input.workspaceName ?? input.displayName;
     const cancellationToken = options?.testKit ? crypto.randomUUID() : undefined;
     const budget = new ProvisioningBudget();
-    const execution = { id: crypto.randomUUID(), deadline: new Date(Date.now() + budget.remaining()) };
+    const execution = this.newExecution(budget);
 
     const claim = await budget.run(() => this.deps.store.claim({
       recordId,
@@ -282,6 +283,7 @@ export class InviteService {
     repairing?: boolean,
     recovering?: boolean,
   ): Promise<InviteResult> {
+    const stopHeartbeat = this.heartbeat(recordId, execution, budget);
     if (cancellationToken) runningTestKitProvisions.add(input.idempotencyKey);
     const task = this.execute(actor, input, recordId, workspaceName, expiresAtMs, idp, budget, execution, cancellationToken, resumedUserId, repairing, recovering)
       .catch(async (error: unknown): Promise<typeof TIMED> => {
@@ -302,6 +304,7 @@ export class InviteService {
           ? new InviteError(code, message)
           : error;
       }).finally(() => {
+        stopHeartbeat();
         if (cancellationToken) runningTestKitProvisions.delete(input.idempotencyKey);
       });
     const raced = await Promise.race([task, sleep(this.syncWindowMs).then(() => TIMED)]);
@@ -348,7 +351,7 @@ export class InviteService {
       }
     };
     void tick();
-    const timer = setInterval(() => { void tick(); }, 60_000);
+    const timer = setInterval(() => { void tick(); }, PROVISIONING_RECOVERY_SWEEP_MS);
     return { stop() { stopped = true; clearInterval(timer); } };
   }
 
@@ -357,7 +360,7 @@ export class InviteService {
     if (!store.listRecoveries || !store.claimRecovery || !store.failRecovery) return;
     for (const recordId of await store.listRecoveries(protectedEmails)) {
       const budget = new ProvisioningBudget();
-      const execution = { id: crypto.randomUUID(), deadline: new Date(Date.now() + budget.remaining()) };
+      const execution = this.newExecution(budget);
       const claim = await store.claimRecovery(recordId, execution, protectedEmails);
       if (!claim) continue;
       const parsed = createOpsInvitationSchema.safeParse(claim.input);
@@ -373,6 +376,7 @@ export class InviteService {
           : "invite-recovery-input-unusable");
         continue;
       }
+      const stopHeartbeat = this.heartbeat(recordId, execution, budget);
       try {
         const idp = await budget.run(() => this.deps.idp());
         if (!idp) continue;
@@ -383,8 +387,25 @@ export class InviteService {
         const permanent = error instanceof InviteError && !retryableInviteFailure(error.code)
           || error instanceof IdpAdminError && error.status !== undefined && error.status < 500 && error.status !== 429;
         if (permanent) await store.failRecovery(recordId, execution, error.code);
+      } finally {
+        stopHeartbeat();
       }
     }
+  }
+
+  private newExecution(budget: ProvisioningBudget): InviteExecution {
+    const ttl = this.deps.store.renewExecution ? PROVISIONING_LEASE_TTL_MS : budget.remaining();
+    return { id: crypto.randomUUID(), deadline: new Date(Date.now() + ttl) };
+  }
+
+  private heartbeat(recordId: string, execution: InviteExecution, budget: ProvisioningBudget) {
+    const store = this.deps.store;
+    const renew = store.renewExecution?.bind(store);
+    return renew ? startProvisioningHeartbeat(signal => {
+      budget.remaining();
+      return renew(recordId, execution, signal);
+    }, error => budget.loseLease(error))
+      : () => {};
   }
 
   private async execute(
@@ -478,6 +499,7 @@ export class InviteService {
     //    subjectToken 缺省 → 跳过 scope 换发，用户激活后自行登录进入。
     let workspaceDb: string;
     let workspaceOutcome: "created" | "reused";
+    budget.remaining();
     const created = await this.deps.workspaceCreator.createWorkspace({
       operationId: recordId,
       budget,

@@ -80,15 +80,17 @@ test("未配置时不请求 Paddle；关停时取消在途请求且不产生告�
     init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
   }));
   const onError = mock(() => {});
+  const failureAlert = mock(async () => {});
   expect(startPaddleReconciliationLoop({}, { fetcher })).toBeUndefined();
   expect(startPaddleReconciliationLoop(sandbox, { fetcher })).toBeUndefined();
   expect(fetcher).not.toHaveBeenCalled();
-  const loop = startPaddleReconciliationLoop({ ...sandbox, webhookSecret: "fixture" }, { fetcher, onError });
+  const loop = startPaddleReconciliationLoop({ ...sandbox, webhookSecret: "fixture" }, { fetcher, onError, failureAlert });
   expect(fetcher).toHaveBeenCalledTimes(1);
   loop?.stop();
   expect(fetcher.mock.calls[0]?.[1].signal?.aborted).toBe(true);
   await Promise.resolve();
   expect(onError).not.toHaveBeenCalled();
+  expect(failureAlert).not.toHaveBeenCalled();
 });
 
 test("对账发现缺失时按环境汇总发出一条告警；告警外发失败不影响对账循环", async () => {
@@ -134,4 +136,45 @@ test("对账无缺失时不告警", async () => {
   });
   expect(missing).toEqual([]);
   expect(alert).not.toHaveBeenCalled();
+});
+
+test("首次对账失败向公司报告固定原因，不转发响应内容或实际凭据", async () => {
+  const failureAlert = mock(async () => {});
+  const loadRecorded = mock(async () => []);
+  const onError = mock(() => {});
+  const missingAlert = mock(async () => {});
+  const loop = startPaddleReconciliationLoop({
+    environment: "production", apiKey: "private-fixture", webhookSecret: "other-private-fixture",
+  }, {
+    fetcher: async () => Response.json({ message: "private-upstream-detail" }, { status: 401 }),
+    loadRecorded, onError, failureAlert, alert: missingAlert,
+  });
+  for (let i = 0; i < 30 && failureAlert.mock.calls.length === 0; i++) await Bun.sleep(1);
+  loop?.stop();
+  expect(failureAlert).toHaveBeenCalledTimes(1);
+  expect(failureAlert).toHaveBeenCalledWith({
+    key: "paddle-reconciliation:scan-failed:production",
+    severity: "critical",
+    title: "Paddle 通知对账未完成（上游或通知目标）",
+    detail: { environment: "production" },
+  });
+  expect(onError).toHaveBeenCalledWith("upstream_or_destination");
+  expect(loadRecorded).not.toHaveBeenCalled();
+  expect(missingAlert).not.toHaveBeenCalled();
+});
+
+test("对账失败出口抛错不会形成未处理拒绝", async () => {
+  const failureAlert = mock(async () => { throw new Error("private-alert-transport-detail"); });
+  const loop = startPaddleReconciliationLoop({ ...sandbox, webhookSecret: "fixture" }, {
+    fetcher: async () => { throw new DOMException("private-connection-detail", "TimeoutError"); },
+    onError: () => {}, failureAlert,
+  });
+  for (let i = 0; i < 30 && failureAlert.mock.calls.length === 0; i++) await Bun.sleep(1);
+  loop?.stop();
+  expect(failureAlert).toHaveBeenCalledWith({
+    key: "paddle-reconciliation:scan-failed:sandbox",
+    severity: "warning",
+    title: "Paddle 通知对账未完成（超时）",
+    detail: { environment: "sandbox" },
+  });
 });
