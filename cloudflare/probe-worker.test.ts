@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { applyOutcome, runChecksWithConfirmation } from "./probe-worker";
+import { applyOutcome, runChecksWithConfirmation, shouldRunIdpAvailabilityCheck } from "./probe-worker";
 import type { CheckResult } from "./probe-worker";
 
 // 注意：probe-worker.ts 顶层引用 KVNamespace 类型；测试运行前由 tsconfig 的 workers-types 提供。
@@ -311,5 +311,15 @@ describe("Workers 请求日用量预算巡检", () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+});
+
+
+describe("IdP availability cadence", () => {
+  test("每 15 分钟只在整刻点运行，降低公开元数据入站请求", () => {
+    expect(shouldRunIdpAvailabilityCheck(new Date("2026-12-14T15:00:00Z"))).toBe(true);
+    expect(shouldRunIdpAvailabilityCheck(new Date("2026-12-14T15:15:00Z"))).toBe(true);
+    expect(shouldRunIdpAvailabilityCheck(new Date("2026-12-14T15:05:00Z"))).toBe(false);
+    expect(shouldRunIdpAvailabilityCheck(new Date("2026-12-14T15:10:00Z"))).toBe(false);
   });
 });

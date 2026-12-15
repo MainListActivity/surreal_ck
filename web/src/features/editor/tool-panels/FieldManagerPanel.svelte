@@ -373,4 +373,10 @@
     opacity: .55;
     cursor: not-allowed;
   }
+
+  @media (max-width: 960px) {
+    .field-manager { width: 100%; }
+    .row { height: 44px; }
+    button { min-width: 40px; min-height: 40px; }
+  }
 </style>

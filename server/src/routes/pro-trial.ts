@@ -65,14 +65,25 @@ export function createProTrialRoutes(service: Pick<ProTrialService, "accounts" |
       const parsed = startSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new HttpError(400, "trial-input-invalid", "试用请求无效，时长与商品版本由服务端配置决定");
       const input = { ...parsed.data, subject: c.var.user.subject, email: c.var.user.email ?? "" };
-      if (c.req.query("mode") === "async") {
-        if (!jobs) throw new HttpError(503, "trial-jobs-unavailable", "试用任务暂不可用");
-        const accepted = await jobs.submit(input);
-        c.header("Location", `/api/pro-trial/jobs/${accepted.jobId}`);
-        c.header("Cache-Control", "no-store");
-        return c.json(accepted, 202);
+      const asyncMode = c.req.query("mode") === "async";
+      if (!jobs) {
+        if (!asyncMode) return c.json(await service.start(input));
+        throw new HttpError(503, "trial-jobs-unavailable", "试用任务暂不可用");
       }
-      return c.json(await service.start(input));
+      const accepted = await jobs.submit(input);
+      c.header("Location", `/api/pro-trial/jobs/${accepted.jobId}`);
+      c.header("Cache-Control", "no-store");
+      if (asyncMode) return c.json(accepted, 202);
+      const until = performance.now() + 5_000;
+      do {
+        const status = await jobs.status(input.subject, accepted.jobId);
+        if (status.state === "succeeded") return c.json(status.result);
+        if (status.state === "failed") {
+          throw new HttpError(status.error.status, status.error.code, status.error.message, { retryable: status.error.retryable });
+        }
+        await Bun.sleep(250);
+      } while (!c.req.raw.signal.aborted && performance.now() < until);
+      throw new HttpError(409, "trial-provisioning", "试用正在交付，请查询任务进度", accepted);
     })
     .post("/api/ops/pro-trial/configuration", requirePlatformOperator("subscription.manage"), async c => {
       const parsed = configSchema.safeParse(await c.req.json().catch(() => null));

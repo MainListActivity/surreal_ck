@@ -62,7 +62,7 @@ export type AuthClient = {
   getUserClaims(token: string): Promise<TokenUserClaims | null>;
   isAuthenticated(): boolean;
   handleCallback(currentUrl?: string): Promise<AuthCallbackResult>;
-  refresh(): Promise<string | null>;
+  refresh(options?: { force?: boolean }): Promise<string | null>;
   storeAccessToken(accessToken: string, expiresIn?: number | null): string | null;
   logout(): Promise<void>;
   switchAccount(): Promise<void>;
@@ -214,7 +214,7 @@ export function createOidcUserManagerSettings({
     },
     extraQueryParams: { audience },
     userStore: new WebStorageStateStore({ store: storage }),
-    stateStore: new WebStorageStateStore({ store: storage }),
+    stateStore: new WebStorageStateStore({ prefix: "mp.oidc-state.", store: storage }),
   };
 }
 
@@ -537,13 +537,13 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
         return { ok: false, error: callbackErrorMessage(error) };
       }
     },
-    async refresh() {
+    async refresh({ force = false } = {}) {
       const token = storage?.getItem(ACCESS_TOKEN_KEY) ?? null;
       const exp = Number(storage?.getItem(EXP_KEY));
       if (!token || !Number.isFinite(exp)) return null;
 
       const expiresAt = exp * 1000;
-      if (expiresAt - now().getTime() > REFRESH_SKEW_MS) return token;
+      if (!force && expiresAt - now().getTime() > REFRESH_SKEW_MS) return token;
 
       const epoch = renewalEpoch;
       if (pending?.epoch === epoch && pending.token === token) return pending.promise;
@@ -633,8 +633,8 @@ export function handleCallback(currentUrl?: string): Promise<AuthCallbackResult>
   return defaultAuth.handleCallback(currentUrl);
 }
 
-export function refresh(): Promise<string | null> {
-  return defaultAuth.refresh();
+export function refresh(options?: { force?: boolean }): Promise<string | null> {
+  return defaultAuth.refresh(options);
 }
 
 export function storeAccessToken(accessToken: string, expiresIn?: number | null): string | null {

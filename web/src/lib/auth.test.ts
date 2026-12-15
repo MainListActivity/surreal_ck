@@ -261,6 +261,21 @@ describe("OIDC SPA auth client", () => {
     });
   });
 
+  test("验证后主动续票，未临期也经过工作区重签", async () => {
+    const storage = memoryStorage({ "oidc.access_token": ACCESS_WITH_SUB, "oidc.exp": "1893456000" });
+    const auth = createAuthClient({
+      storage, now: () => new Date("2026-05-28T00:00:00Z"),
+      renewalEnabled: async () => true,
+      silentRenew: async () => ({ kind: "renewed", accessToken: "candidate", expiresIn: 3600, idToken: null }),
+      renewalCapture: () => ({ current: () => true, rescope: async () => ({
+        kind: "ok", accessToken: "scoped", expiresIn: 3500,
+      }) }),
+    });
+    expect(await auth.refresh()).toBe(ACCESS_WITH_SUB);
+    expect(await auth.refresh({ force: true })).toBe("scoped");
+    expect(storage.getItem("oidc.access_token")).toBe("scoped");
+  });
+
   test("token 距过期不足 5 分钟时 silent refresh——重签器 ok 后落重签票并原地更新 session", async () => {
     const storage = memoryStorage({
       "oidc.access_token": ACCESS_WITH_SUB,
@@ -557,6 +572,28 @@ describe("OIDC SPA auth client", () => {
     callback.searchParams.set("state", authorize.searchParams.get("state") ?? "");
     const { state } = await oidcClient.readSigninResponseState(callback.href);
     expect(state.data).toEqual({ returnTo: "/" });
+  });
+
+  test("生成账号切换授权请求时保留当前标签的应用令牌", async () => {
+    const expiresAt = "1893456000";
+    const storage = memoryStorage({ "oidc.access_token": ACCESS_WITH_SUB, "oidc.exp": expiresAt });
+    const settings = createOidcUserManagerSettings({
+      env: {
+        VITE_OIDC_ISSUER: "https://o.example.test/t/ck",
+        VITE_OIDC_CLIENT_ID: "web-client",
+        VITE_OIDC_REDIRECT_URI: "https://app.example.test/auth/callback",
+        VITE_OIDC_AUDIENCE: "https://auth.example.test",
+      },
+      origin: "https://app.example.test",
+      storage,
+    });
+    if (!settings) throw new Error("missing fixture settings");
+    const auth = createAuthClient({ storage, oidcClient: new OidcClient(settings) });
+
+    const authorize = new URL(await auth.createAccountSwitchUrl());
+    expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(auth.getToken()).toBe(ACCESS_WITH_SUB);
+    expect(storage.getItem("oidc.exp")).toBe(expiresAt);
   });
 
   test("JJI-021 切换账号时已在途的静默刷新不会恢复旧令牌", async () => {

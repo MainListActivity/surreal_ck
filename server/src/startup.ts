@@ -59,6 +59,7 @@ type AppLike = {
   /** Bun WS handler 由 createApp 挂载，供 Bun.serve 升级应用的 WebSocket 路由。 */
   websocket?: ReturnType<typeof createApp>["websocket"];
   startTrialJobWorker?: ReturnType<typeof createApp>["startTrialJobWorker"];
+  startInvitationRecovery?: ReturnType<typeof createApp>["startInvitationRecovery"];
 };
 
 type ServerHandle = {
@@ -98,6 +99,7 @@ export type StartServerDeps = {
     port: number;
     fetch: AppLike["fetch"];
     websocket?: AppLike["websocket"];
+    reusePort?: boolean;
   }) => ServerHandle;
   startReconcileLoop?: () => ReconcileLoopHandle;
   /** 漏斗埋点聚合心跳（任务 d70c3748）；test 环境默认不启动。 */
@@ -304,13 +306,19 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   let server: ServerHandle | undefined;
   const startListening = () => {
     if (server) return;
+    // SO_REUSEPORT：发布激活时新旧进程同端口并存，内核按流分发新连接，
+    // 旧进程排空退出期间新进程已可服务——外部零 5xx 交接的应用侧前提。
+    // test 环境关闭：测试用固定端口，reusePort 会让残留进程静默分流、掩盖端口泄漏。
+    const reusePort = envName !== "test";
     server = serve({
       hostname: host,
       port,
       fetch: gatedFetch,
       websocket: app.websocket,
+      reusePort,
     });
-    console.info("[server] listening", { host, port, env: envName, backgroundWorkers });
+    // 发布运维核对口径：日志行确认本进程是否处于同端口交接能力态。
+    console.info("[server] listening", { host, port, env: envName, backgroundWorkers, reusePort });
   };
   // 监听已建立后的任何硬失败（不兼容退出、boot 步骤失败）：先停监听再抛出，
   // 进程退出之外的调用方（测试/harness）不会漏端口。
@@ -445,6 +453,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   const handles = backgroundWorkers ? startBackgroundWorkers() : {};
   logMemoryProfile("background-workers-started", true);
   const trialJobWorker = backgroundWorkers && !selfHosted ? app.startTrialJobWorker?.() : undefined;
+  const testKitRecovery = backgroundWorkers && !selfHosted && envName !== "test" ? app.startInvitationRecovery?.() : undefined;
   const attachmentReconciliation = backgroundWorkers && envName !== "test" ? startAttachmentReconciliation() : undefined;
   const provisioningConvergence = backgroundWorkers ? startConvergence() : undefined;
   const invitationConvergence = backgroundWorkers ? startInviteConvergence() : undefined;
@@ -475,6 +484,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       const finishHttp = await drainServer(activeServer, Math.min(shutdownDrainMs, 10_000), stage);
       stage("workers");
       trialJobWorker?.stop();
+      testKitRecovery?.stop();
       attachmentReconciliation?.stop();
       provisioningConvergence?.stop();
       invitationConvergence?.stop();

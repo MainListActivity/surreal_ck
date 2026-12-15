@@ -12,7 +12,7 @@
     isWorkspaceAdmin as isWorkspaceAdminFn,
   } from "../lib/permissions.svelte";
   import type { WorkspacePage } from "../lib/route";
-  import { Lock, Trash2 } from "@lucide/svelte";
+  import { Lock, Trash2, Menu, Activity, X } from "@lucide/svelte";
   import { getCurrentWorkspace } from "../lib/workspace-store.svelte";
   import { pinWorkbook, readPinnedWorkbooks } from "../lib/workbook-home";
   import type { WorkbookRow } from "../lib/workbooks";
@@ -47,6 +47,11 @@
   const canWriteSharedStructure = $derived(canWriteSharedStructureFn());
   const canOpenAdminConsole = $derived(isWorkspaceAdminFn());
   let query = $state("");
+  let mobilePanel = $state<"navigation" | "activity" | null>(null);
+  function toggleSwitcher() {
+    if (window.matchMedia("(max-width: 960px)").matches) mobilePanel = "navigation";
+    wsPanelOpen = !wsPanelOpen;
+  }
   let wsPanelOpen = $state(false);
 
   const currentWorkspace = $derived(getCurrentWorkspace());
@@ -95,14 +100,30 @@
   }
 </script>
 
-<div class="workspace-shell">
+<svelte:window onkeydown={(event) => {
+  if (event.key === "Escape" && !event.defaultPrevented && !wsPanelOpen) mobilePanel = null;
+}} />
+
+<div class="workspace-shell" class:show-nav={mobilePanel === "navigation"} class:show-activity={page === "home" && mobilePanel === "activity"}>
+  <div class="mobile-bar">
+    <button type="button" aria-expanded={mobilePanel === "navigation"} onclick={() => (mobilePanel = mobilePanel === "navigation" ? null : "navigation")}>
+      {#if mobilePanel === "navigation"}<X size={18} />{:else}<Menu size={18} />{/if}
+      {$shellCatalog.messages.navigation}
+    </button>
+    {#if page === "home"}
+      <button type="button" aria-expanded={mobilePanel === "activity"} onclick={() => (mobilePanel = mobilePanel === "activity" ? null : "activity")}>
+        {#if mobilePanel === "activity"}<X size={18} />{:else}<Activity size={18} />{/if}
+        {$shellCatalog.messages.workspaceActivity}
+      </button>
+    {/if}
+  </div>
   <SideNav
     {page}
     {query}
     bind:wsPanelOpen
     {pinnedWorkbooks}
     allWorkbooks={workbooksStore.workbooks}
-    onnavigate={(target) => onnavigate?.(target)}
+    onnavigate={(target) => { mobilePanel = null; onnavigate?.(target); }}
     onnewdoc={() => void createBlankAndOpen()}
     onsearchchange={(q) => (query = q)}
     onpinworkbook={handlePinWorkbook}
@@ -119,7 +140,7 @@
         onpin={handlePinWorkbook}
         ontemplates={() => onnavigate?.("templates")}
         onopenaichat={() => onopenaichat?.()}
-        onworkspaceclick={() => (wsPanelOpen = !wsPanelOpen)}
+        onworkspaceclick={toggleSwitcher}
       />
     {:else if page === "docs"}
       <HomeScreen
@@ -129,7 +150,7 @@
         onpin={handlePinWorkbook}
         ontemplates={() => onnavigate?.("templates")}
         onopenaichat={() => onopenaichat?.()}
-        onworkspaceclick={() => (wsPanelOpen = !wsPanelOpen)}
+        onworkspaceclick={toggleSwitcher}
       />
     {:else if page === "templates"}
       <LazyScreen load={() => import("./TemplatesScreen.svelte")}>
@@ -226,6 +247,7 @@
 </div>
 
 <style>
+  .mobile-bar { display: none; }
   .workspace-shell {
     display: flex;
     height: 100vh;
@@ -242,5 +264,17 @@
 
   .meeting-content {
     overflow-y: auto;
+  }
+
+  @media (max-width: 960px) {
+    .workspace-shell { flex: 1; min-height: 0; flex-direction: column; }
+    .mobile-bar { display: flex; justify-content: space-between; padding: 4px 12px; background: var(--surface); border-bottom: 1px solid var(--border); }
+    .mobile-bar button { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 10px; color: var(--brand-strong); border: none; border-radius: 8px; background: transparent; }
+    .mobile-bar button[aria-expanded="true"] { background: var(--primary-light); }
+    .workspace-content { min-height: 0; }
+    .workspace-shell:not(.show-nav) :global(.side-nav),
+    .workspace-shell:not(.show-activity) :global(.activity-panel),
+    .show-nav .workspace-content, .show-activity .workspace-content { display: none; }
+    .workspace-shell :global(.side-nav), .workspace-shell :global(.activity-panel) { width: 100%; height: auto; min-height: 0; flex: 1; }
   }
 </style>
