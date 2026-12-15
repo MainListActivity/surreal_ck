@@ -20,6 +20,7 @@ import { loadPlatformContentScripts } from "@surreal-ck/shared/platform-content-
 import { verifyContentProjection } from "../content/projection-verify";
 import { fetchContentReaderCatalogTargets, fetchContentReaderTarget } from "../content/reader-projection";
 import { ProvisioningBudget } from "./provisioning-budget";
+import { PROVISIONING_LEASE_TTL_MS } from "./provisioning-lease";
 import { AtomicConflictTimeout } from "../db/atomic-conflict-retry";
 import { ProTrialObservation } from "../ops/pro-trial-observation";
 import {
@@ -166,6 +167,43 @@ describe("workspace provisioning against local SurrealDB", () => {
     getDbSession, namespace, loadTemplateScripts: async () => [], loadTemplatePackScripts: async () => [],
   };
   const conflict = () => ({ kind: "Quota", details: { code: "quota_conflict", retryable: true, details: {} } });
+
+  localTest("慢模板尚未执行完时续租，其他执行者不能接管", async () => {
+    const input = manual("template-heartbeat");
+    const system = await getDbSession("_system");
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const renewed = Promise.withResolvers<void>();
+    const creator = createWorkspaceCreator({
+      ...creatorOptions,
+      loadTemplateScripts: async () => { entered.resolve(); await resume.promise; return []; },
+      getDbSession: async (database, ns) => {
+        const db = await getDbSession(database, ns);
+        return { async query(sql, params) {
+          const result = await db.query(sql, params);
+          if (sql.includes("RETURN { renewed: true }")) renewed.resolve();
+          return result;
+        } };
+      },
+    });
+    const pending = creator.createWorkspace(input);
+    const lease = async () => {
+      const [[row]] = await system.query<[{ provisioning_lease_until: DateTime }[]]>(
+        "SELECT provisioning_lease_until FROM workspace WHERE slug = $slug;", { slug: input.slug });
+      return Date.parse(row!.provisioning_lease_until.toString());
+    };
+    try {
+      await Promise.race([entered.promise, pending]);
+      const original = await lease();
+      expect(original - Date.now()).toBeLessThanOrEqual(PROVISIONING_LEASE_TTL_MS + 1_000);
+      await Promise.race([renewed.promise, pending]);
+      expect(await lease()).toBeGreaterThan(original);
+      await expect(createWorkspaceCreator(creatorOptions).createWorkspace(input)).rejects.toThrow();
+    } finally {
+      resume.resolve();
+    }
+    await expect(pending).resolves.toMatchObject({ kind: "created" });
+  }, 35_000);
 
   localTest("同 owner/slug 的不同开通操作不能接手未完成的预留", async () => {
     const system = await getDbSession("_system");

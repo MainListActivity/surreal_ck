@@ -562,4 +562,10 @@
     font-size: 12px;
     margin: 0 14px 4px;
   }
+
+  @media (max-width: 960px) {
+    :is(button, input) { min-height: 40px; min-width: 40px; }
+    .sidebar-search { height: auto; }
+    .sidebar-userbar :global(button) { min-width: 40px; min-height: 40px; }
+  }
 </style>

@@ -737,6 +737,9 @@
   label { color: var(--text-1); font-weight: 600; }
   .verify-card { padding: 1.4rem 1.5rem; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-2); box-shadow: var(--shadow-xs); }
   .verify-card :global(input) { min-height: 40px; font-size: var(--fs-md); }
+  @media (pointer: coarse) {
+    .verify-card :global(input) { font-size: max(16px, var(--fs-md)); }
+  }
   .verify-card > :global(button.primary) { width: 100%; min-height: 40px; font-size: var(--fs-md); }
   .notice { padding: 0.7rem 0.9rem; border: 1px solid color-mix(in srgb, var(--info) 25%, transparent); border-radius: var(--radius-control); background: var(--info-bg); color: var(--info); font-size: var(--fs-sm); }
   .recording-consent { display: flex; align-items: center; justify-content: flex-start; gap: 0.6rem; padding: 0.7rem 0.85rem; border: 1px solid var(--border-dark); border-radius: var(--radius-control); background: var(--surface-2); color: var(--text-1); font-size: var(--fs-md); font-weight: 600; cursor: pointer; }

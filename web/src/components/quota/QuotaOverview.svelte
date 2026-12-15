@@ -576,4 +576,8 @@
     .quota-head { flex-direction: column; }
     .status-grid, .loading-grid, .billing-summary { grid-template-columns: 1fr; }
   }
+
+  @media (max-width: 960px) {
+    .refresh-button { min-height: 40px; }
+  }
 </style>

@@ -4,6 +4,7 @@ import { getRootDatabaseSession } from "../db/root-connection";
 import { toIsoDateTimeString, toSurrealNone } from "../db/surreal-values";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { INVITE_PROVISIONING_CONFLICT, INVITE_PROVISIONING_REPAIR, INVITE_PROVISIONING_STALE } from "../workspaces/provisioning-conflict";
+import { PROVISIONING_LEASE_TTL_SQL } from "../workspaces/provisioning-lease";
 
 type Queryable = {
   query(sql: string, params?: Record<string, unknown>): Promise<unknown>;
@@ -121,6 +122,7 @@ export type InviteRecoveryClaim = ResumedInvite & {
 };
 
 export interface InviteAuditStore {
+  renewExecution?(id: string, execution: InviteExecution, signal: AbortSignal): Promise<boolean>;
   listRecoveries?(protectedEmails: string[]): Promise<string[]>;
   claimRecovery?(id: string, execution: InviteExecution, protectedEmails: string[]): Promise<InviteRecoveryClaim | null>;
   failRecovery?(id: string, execution: InviteExecution, code: string): Promise<void>;
@@ -233,6 +235,15 @@ export class SurrealInviteAuditStore implements InviteAuditStore {
     const db = await this.openSession(database);
     // 此 store 的每次 query 只执行一条语句。
     return { query: (sql, params) => retryAtomicConflict(() => db.query(sql, params)) };
+  }
+
+  async renewExecution(recordId: string, execution: InviteExecution, signal: AbortSignal): Promise<boolean> {
+    const db = await this.openSession(this.database);
+    const [row] = rows(await executionQuery(db,
+      `UPDATE $id SET execution_until = time::now() + ${PROVISIONING_LEASE_TTL_SQL}
+       WHERE ${EXECUTION_FENCE} RETURN AFTER;`,
+      { id: new StringRecordId(recordId), execution: execution.id }, signal));
+    return row !== undefined;
   }
 
   async claim(input: InviteClaimInsert) {

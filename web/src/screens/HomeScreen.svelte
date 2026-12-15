@@ -1395,4 +1395,14 @@
     opacity: .5;
     cursor: not-allowed;
   }
+
+  @media (max-width: 960px) {
+    :is(button, input, select) { min-height: 40px; min-width: 40px; }
+    .content { padding: 20px 16px 48px; }
+    .toolbar, .controls, .ai-banner, .ai-title { flex-wrap: wrap; }
+    .ai-copy { min-width: 0; flex-basis: 190px; }
+    .quick-actions { grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 10px; }
+    .segment, .sort { height: auto; max-width: 100%; }
+    .segment { flex-wrap: wrap; }
+  }
 </style>
