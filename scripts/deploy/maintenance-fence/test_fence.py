@@ -156,7 +156,9 @@ class RewriteTests(unittest.TestCase):
 
     def test_origin_health_uses_loopback_without_redirects_or_proxy_and_checks_json(self):
         for status, payload, healthy in [(200, b'{"status":"ok","surrealdb":"up"}', True),
+                                         (503, b'{"status":"degraded","surrealdb":"down"}', False),
                                          (200, b'{"status":"ok","surrealdb":"down"}', False),
+                                         (200, b'{"status":"ok","surrealdb":"up"}', True),
                                          (200, b'', False), (302, b'{}', False)]:
             response = io.BytesIO(payload)
             response.status = status

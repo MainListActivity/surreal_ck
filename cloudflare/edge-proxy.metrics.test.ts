@@ -1,5 +1,32 @@
 import { describe, expect, test } from "bun:test";
-import { recordApiMetric, shouldFlushApiMetricImmediately, type Env } from "./edge-proxy";
+import edge, { recordApiMetric, shouldFlushApiMetricImmediately, type Env } from "./edge-proxy";
+
+test("双健康路径直通 origin 的 200→503→200，保留 no-store、交接身份和真实状态", async () => {
+  const original = globalThis.fetch;
+  const env = { ORIGIN_BASE_URL: "https://origin.invalid", EDGE_PROXY_SECRET: "fixture" } as Env;
+  try {
+    for (const path of ["/health", "/api/health"]) {
+      for (const status of [200, 503, 200]) {
+        const data = status === 200 ? { status: "ok", surrealdb: "up" } : { status: "degraded", surrealdb: "down" };
+        let target = "";
+        globalThis.fetch = (async (request: Request) => {
+          target = new URL(request.url).pathname;
+          return Response.json(data, { status, headers: {
+            "x-sck-route-template": path, "cache-control": "no-store", "x-origin-pid": "15",
+          } });
+        }) as unknown as typeof fetch;
+        const response = await edge.fetch(new Request("https://fixture.invalid" + path), env);
+        expect(target).toBe("/__surreal_ck_hono" + path);
+        expect(response.status).toBe(status);
+        expect(response.headers.get("x-origin-pid")).toBe("15");
+        expect(response.headers.get("cache-control")).toBe("no-store");
+        expect(await response.json()).toEqual(data);
+      }
+    }
+  } finally {
+    globalThis.fetch = original;
+  }
+});
 
 function fixture() {
   const batches: unknown[][] = [];

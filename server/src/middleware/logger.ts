@@ -9,7 +9,7 @@ export function markEmptyDeliveryClaim(request: Request) {
 // 纯探活路由：成功（<400）时不记访问日志——它们由 caddy/CF/拨测高频轮询，
 // 逐条记录只剩噪声（生产实证 /health 与 runtime-version 占访问日志量近半）。
 // 失败照记：探活失败正是需要看见的信号。
-const QUIET_PROBE_PATHS = new Set(["/health", "/api/ops/runtime-version"]);
+const QUIET_PROBE_PATHS = new Set(["/health", "/api/health", "/api/ops/runtime-version"]);
 
 export type HttpRouteBucket = {
   count: number;

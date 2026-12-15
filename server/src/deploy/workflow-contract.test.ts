@@ -75,6 +75,56 @@ function runCapture(cwd: string, script: string, env: Record<string, string>): {
   return { code: proc.exitCode, stdout: proc.stdout.toString() };
 }
 
+describe("发布健康门禁（真实脚本，curl 隔离）", () => {
+  for (const file of ["deploy-production.yml", "release-frontend-recovery.yml"]) {
+    test(file + " 重试启动抖动，最终通过须 HTTP 成功且库 ready", () => {
+      const verify = runsOf(load(file)).find(run => run.includes("--retry-delay 5 https://l.maplayer.top/health"));
+      const command = verify?.replace(/\\\n\s*/g, " ").split("\n").find(line => line.includes("https://l.maplayer.top/health"));
+      expect(command).toContain("--retry-all-errors");
+      expect(command).toContain("--fail");
+      expect(command).toContain("| jq");
+      for (const [code, database, expected] of [[0, "up", true], [22, "up", false], [0, "down", false], [0, "up", true]] as const) {
+        const stub = "curl() { echo '{\"status\":\"ok\",\"surrealdb\":\"" + database + "\"}'; return " + code + "; }\n";
+        expect(runIn(WORKFLOWS, stub + command) === 0).toBe(expected);
+      }
+    });
+  }
+
+  test("独立部署 Caddy 两路径转发，安装与升级不因一次 503 中止", () => {
+    const root = join(WORKFLOWS, "../..");
+    const rendered = readFileSync(join(root, "deployer/src/render.ts"), "utf8");
+    for (const path of ["/health", "/api/*"]) {
+      expect(rendered).toContain("handle " + path + " {\n    reverse_proxy server:8080");
+    }
+    const dir = mkdtempSync(join(tmpdir(), "stack-readiness-"));
+    try {
+      mkdirSync(join(dir, "web"));
+      writeFileSync(join(dir, "web/index.html"), "fixture");
+      const script = `
+tls_mode=public
+app_domain=fixture.invalid
+source deployer/scripts/stack-common.sh
+compose_images_match() { return 0; }
+sleep() { :; }
+curl() {
+  if [[ "$*" == */health ]]; then
+    if [ ! -f "$state/first" ]; then touch "$state/first"; return 22; fi
+    if [ ! -f "$state/second" ]; then touch "$state/second"; echo '{"status":"degraded","surrealdb":"down"}'; return 0; fi
+    echo '{"status":"ok","surrealdb":"up"}'
+  else
+    printf fixture
+  fi
+}
+wait_healthy 5
+test -f "$state/second"
+`;
+      expect(runCapture(root, script, { state: dir }).code).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("GitHub Actions 供应链固定", () => {
   test("所有 workflow 的第三方 uses 均固定到 40 位 commit SHA", () => {
     const files = readdirSync(WORKFLOWS).filter((name) => name.endsWith(".yml") || name.endsWith(".yaml"));

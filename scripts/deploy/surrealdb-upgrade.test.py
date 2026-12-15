@@ -582,6 +582,22 @@ class ContainerSafetyTests(unittest.TestCase):
                 patch.object(Path, "readlink", side_effect=FileNotFoundError):
             self.assertEqual(upgrade.running_surreal_pids(), [])
 
+    def test_origin_wait_retries_503_and_legacy_down_until_database_recovers(self):
+        def body(data):
+            reply = io.BytesIO(json.dumps(data).encode())
+            reply.status = 200
+            return reply
+
+        healthy = {"status": "ok", "surrealdb": "up"}
+        responses = [body(healthy), urllib.error.HTTPError("http://fixture/health", 503, "", {}, None),
+                     body({"status": "degraded", "surrealdb": "down"}), body(healthy)]
+        with patch.object(upgrade.urllib.request, "urlopen", side_effect=responses) as calls, \
+                patch.object(upgrade.time, "sleep"):
+            upgrade.wait_health("http://fixture", origin=True)
+            self.assertEqual(calls.call_count, 1)
+            upgrade.wait_health("http://fixture", origin=True)
+            self.assertEqual(calls.call_count, 4)
+
     def test_health_reports_oom_immediately_without_polling_endpoint(self):
         with patch.object(upgrade, "container_state", return_value={"Running": False, "Pid": 0, "OOMKilled": True}), \
                 patch.object(upgrade.urllib.request, "urlopen") as urlopen:
