@@ -7,7 +7,7 @@
  * 授权外候选只记 rejected 摘要（版本指针 + 稳定原因码），正文/片段绝不外泄。
  */
 import { createHash } from "node:crypto";
-import { StringRecordId, type Surreal } from "surrealdb";
+import { RecordId, StringRecordId, type Surreal } from "surrealdb";
 import { LegalRetrievalRequestSchema } from "@surreal-ck/shared";
 import { retrievePlatformCandidates } from "./platform-retrieval";
 import type { EmbeddingProvider } from "../resources/research-save";
@@ -77,6 +77,14 @@ export const PLATFORM_EVIDENCE_GATES_QUERY = `SELECT version, actions, ai_action
  FROM content_read_gate WITH INDEX content_read_gate_version
  WHERE workspace_id = $token.workspace_id AND revision = $token.entitlement_revision
  AND version IN $versions AND status = "active" TIMEOUT 2s;`;
+
+// The source's document_version is field-protected: the fork does not plan an
+// index on it for a content_reader. Scope with the permission-gated pointer index
+// first, then point-read the original rows with that same reader, never as root.
+export const PLATFORM_CITATION_SCOPE_QUERY = `SELECT VALUE citation FROM content_citation_retrieval
+ WITH INDEX content_citation_retrieval_version WHERE version = $version TIMEOUT 3s;`;
+export const PLATFORM_CITATION_ROWS_QUERY = `SELECT id, quoted_text, locator FROM $citations
+ WHERE document_version = $version ORDER BY id ASC TIMEOUT 3s;`;
 
 async function queryRows(
   session: Queryable, stage: ResearchQueryStage, sql: string, bindings?: Record<string, unknown>,
@@ -279,12 +287,14 @@ export async function retrieveAuthorizedCorpus(input: {
     }
 
     // 4b) 裁判文书：引用片段 quoted_text 只有 cite 获准才可见；无结构化引用时走 4c。
-    if (candidate.kind === "judicial_document") {
-      const citationRows = await queryRows(
-        session, "evidence_citation",
-        `SELECT local_citation_key, quoted_text, locator, raw_law_name, raw_article_label
-          FROM content_citation WHERE document_version = $version TIMEOUT 3s;`,
-        { version: new StringRecordId(candidate.versionId) },
+    if (candidate.kind === "judicial_document" && citeAllowed) {
+      const version = new StringRecordId(candidate.versionId);
+      const [scope] = await runResearchQuery("evidence_citation", () =>
+        session.query(PLATFORM_CITATION_SCOPE_QUERY, { version }));
+      const citations = Array.isArray(scope)
+        ? scope.filter((id): id is RecordId => id instanceof RecordId && id.table.name === "content_citation") : [];
+      const citationRows = citations.length === 0 ? [] : await queryRows(
+        session, "evidence_citation", PLATFORM_CITATION_ROWS_QUERY, { version, citations },
       );
       for (const citation of citationRows) {
         if (evidence.length >= RESEARCH_EVIDENCE_LIMIT) break;
