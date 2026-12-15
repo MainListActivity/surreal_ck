@@ -1,6 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { createOpsAlerter } from "../ops-alert/ops-alert";
-import { reconcilePaddleNotifications, startPaddleReconciliationLoop } from "./paddle-reconciliation";
+import { reconcilePaddleNotifications, runManualPaddleReconciliation, startPaddleReconciliationLoop } from "./paddle-reconciliation";
 
 const sandbox = { environment: "sandbox", apiKey: "fixture" } as const;
 const noStaleEntitlements = async () => 0;
@@ -244,4 +244,60 @@ test("权益指针查询失败时报告扫描未完成，不当成无漂移", as
   } finally {
     loop?.stop();
   }
+});
+
+test("手动对账：缺失事件同步返回明细并告警，权益扫描零漂移不告警", async () => {
+  const alerts: unknown[] = [];
+  const failures: unknown[] = [];
+  const loadRecorded = mock(async () => [paddleId("evt", "1")]);
+  const fetcher = mock(async (url: URL) => {
+    if (url.pathname === "/notification-settings") return page([target]);
+    return page([notice("1", "1"), notice("2", "2")]);
+  });
+  const signal = new AbortController().signal;
+  const summary = await runManualPaddleReconciliation(sandbox, signal, {
+    fetcher, now: () => now, loadRecorded,
+    countStaleEntitlements: noStaleEntitlements,
+    alert: async (a) => { alerts.push(a); },
+    failureAlert: async (a) => { failures.push(a); },
+  });
+  expect(summary.environment).toBe("sandbox");
+  expect(summary.notifications).toMatchObject({ status: "ok", alerted: true });
+  if (summary.notifications.status !== "ok") throw new Error("unexpected");
+  expect(summary.notifications.missing).toEqual([{ event_id: paddleId("evt", "2"), notification_id: paddleId("ntf", "2") }]);
+  expect(summary.entitlements).toEqual({ status: "ok", stale: 0, alerted: false });
+  expect(alerts).toHaveLength(1);
+  expect((alerts[0] as { key: string }).key).toBe("paddle-reconciliation:missing-events:sandbox");
+  expect(failures).toHaveLength(0);
+});
+
+test("手动对账：扫描失败绝不报成零漂移——失败侧告警且摘要标 failed", async () => {
+  const failures: unknown[] = [];
+  const fetcher = mock(async () => { throw new Error("upstream boom"); });
+  const signal = new AbortController().signal;
+  const summary = await runManualPaddleReconciliation(sandbox, signal, {
+    fetcher, now: () => now, loadRecorded: async () => [],
+    countStaleEntitlements: noStaleEntitlements,
+    failureAlert: async (a) => { failures.push(a); },
+  });
+  expect(summary.notifications).toMatchObject({ status: "failed", reason: "request_or_storage", alerted: true });
+  expect(failures).toHaveLength(1);
+  expect((failures[0] as { key: string }).key).toBe("paddle-reconciliation:scan-failed:sandbox");
+});
+
+test("手动对账：权益指针漂移计数告警含 trigger=manual", async () => {
+  const failures: unknown[] = [];
+  const fetcher = mock(async (url: URL) => {
+    if (url.pathname === "/notification-settings") return page([target]);
+    return page([]);
+  });
+  const signal = new AbortController().signal;
+  const summary = await runManualPaddleReconciliation(sandbox, signal, {
+    fetcher, now: () => now, loadRecorded: async () => [],
+    countStaleEntitlements: async () => 3,
+    failureAlert: async (a) => { failures.push(a); },
+  });
+  expect(summary.entitlements).toEqual({ status: "ok", stale: 3, alerted: true });
+  const staleAlert = failures.find((a) => (a as { key: string }).key === "paddle-reconciliation:stale-entitlements") as { detail: { trigger: string } } | undefined;
+  expect(staleAlert?.detail.trigger).toBe("manual");
 });
