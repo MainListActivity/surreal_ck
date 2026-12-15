@@ -261,6 +261,20 @@ export class HttpIdpAdminClient {
     throw new IdpAdminError("idp-admin-cancellation-failed", `IdP 无法撤销未激活开通（${res.status}）`, res.status);
   }
 
+  /** 按 user id 撤销未激活开通；409 invalid_state 表示已激活/不可按邀请撤销。 */
+  async cancelProvisionedUser(userId: string): Promise<"cancelled" | "not_provisioned"> {
+    const signal = AbortSignal.timeout(IDP_ADMIN_TIMEOUT_MS);
+    const tenantId = await this.resolveTenantId(signal);
+    const res = await this.admin(`/admin/tenants/${tenantId}/users/cancel-provision`, {
+      method: "POST",
+      signal,
+      body: JSON.stringify({ user_id: userId }),
+    });
+    if (res.status === 204) return "cancelled";
+    if (res.status === 409) return "not_provisioned";
+    throw new IdpAdminError("idp-admin-cancellation-failed", `IdP 无法撤销未激活开通（${res.status}）`, res.status);
+  }
+
   /**
    * 重签发激活链接（POST .../users/:userId/reissue-activation）：仅 provisioned
    * 用户可用；IdP 作废旧未消耗 token 并签发新 24h token，一次性返回

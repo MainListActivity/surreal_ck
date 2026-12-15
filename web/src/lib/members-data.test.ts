@@ -109,6 +109,16 @@ describe("addMember — 成员写入走后端 Workspace Scope endpoint", () => {
     });
   });
 
+  test("后端返回 activation_url 时原样传给界面，不改动链接", async () => {
+    const activationUrl = "https://idp.example.test/t/ck/activate-account?token=fixture";
+    const endpoint = fakeEndpoint({
+      create: async () => ({ ok: true, json: async () => ({ ok: true, activation_url: activationUrl }) }),
+    });
+
+    await expect(addMember("acme", { email: "new@example.com", isAdmin: false }, endpoint))
+      .resolves.toEqual({ ok: true, activationUrl });
+  });
+
   test("后端拒绝时返回 ok:false 和错误消息", async () => {
     const endpoint = fakeEndpoint({
       create: async () => ({

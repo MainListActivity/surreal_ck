@@ -917,7 +917,7 @@ export const meetingZh = {
     inviteCollaborators: "邀请协作者",
     workspaceMembers: "工作区成员",
     close: "关闭",
-    inviteInstructions: (name: string) => `输入对方邮箱将其加入「${name}」。新成员首次登录后自动激活。`,
+    inviteInstructions: (name: string) => `输入对方邮箱将其加入「${name}」。添加后可复制一次性邀请链接私下转发。`,
     email: "邮箱",
     displayName: "显示名称",
     optional: "可选",
@@ -930,6 +930,11 @@ export const meetingZh = {
     unnamedMember: "未命名成员",
     pending: " · 待加入",
     noMembers: "暂无成员",
+    inviteLinkTitle: "一次性邀请链接",
+    inviteLinkHint: (email: string) => `私下转发给 ${email}；24 小时内有效，仅该邮箱可激活，使用或撤销后失效。`,
+    copyLink: "复制链接",
+    copied: "已复制",
+    copyFailed: "复制失败，请手动复制",
   },
 };
 

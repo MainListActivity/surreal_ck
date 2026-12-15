@@ -552,7 +552,7 @@ function buildServer(
       "只列本 agent 经 test_kit_provision 开通的测试账号：subject、email、到期时间、所在 workspace。已清理的账号不再出现在列表里；要确认某个邮箱是否已清理，用 test_kit_status，返回 code=purged 表示已清理且该邮箱作废不可复用。",
       async () => testKitService.list(operator));
     testKitTool("test_kit_add_member", "把测试账号加入测试 workspace",
-      "入参 workspaceSlug、email、可选 isAdmin（默认 false）、displayName。被加入的 email 必须是本 agent 开的未到期测试账号；workspace 必须由本 agent 开的账号或运营登记的测试账号拥有（后者只能加普通成员）。被加入者首次登录后按邮箱绑定。",
+      "入参 workspaceSlug、email、可选 isAdmin（默认 false）、displayName。被加入的 email 通常是本 agent 开的未到期测试账号；在本 agent 自己拥有的测试 workspace 中，也可是符合邮箱规则的全新别名——复制邀请新建的 IdP 用户会登记为本 agent 的测试主体，便于 purge。既有非测试账号不会被收养。workspace 必须由本 agent 开的账号或运营登记的测试账号拥有（后者只能加既有测试账号为普通成员）。被加入者首次登录后按邮箱绑定。",
       (args) => testKitService.addMember(operator, args));
     testKitTool("test_kit_renew", "续期测试账号",
       "入参 subject。把本 agent 开的测试账号（含其名下测试 workspace）到期时间顺延 30 天；到期前可反复续期——合成监控等长效主体用它避免被 30 天回收。",

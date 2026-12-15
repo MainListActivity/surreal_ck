@@ -85,6 +85,20 @@ describe("G2 HttpIdpAdminClient (provision token)", () => {
     expect(cancel?.signal).not.toBe(provision?.signal);
   });
 
+  test("按 user id 撤销未激活邀请：请求只携带 user_id，409 映射为 not_provisioned", async () => {
+    let status = 204;
+    const { impl, log } = fakeFetch(baseHandlers({
+      "POST /admin/tenants/t-1/users/cancel-provision": () => ({ status, body: status === 409 ? { error: "invalid_state" } : null }),
+    }));
+    const client = new HttpIdpAdminClient(CONFIG, impl);
+
+    expect(await client.cancelProvisionedUser("u-1")).toBe("cancelled");
+    expect(log.at(-1)?.body).toEqual({ user_id: "u-1" });
+    expect(JSON.stringify(log.at(-1)?.body)).not.toContain("cancellation_token");
+    status = 409;
+    expect(await client.cancelProvisionedUser("u-1")).toBe("not_provisioned");
+  });
+
   test("仅对 IdP 409 invalid_state 后精确核对的已禁用账号返回 disabled", async () => {
     let status = "disabled";
     let id = "u-1";
