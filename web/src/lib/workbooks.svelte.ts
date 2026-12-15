@@ -1,7 +1,8 @@
 import type { RecordIdString } from "@surreal-ck/shared/dto";
 import { getSurreal } from "./surreal";
-import { getCurrentWorkspace } from "./workspace-store.svelte";
+import { getCurrentUser, getCurrentWorkspace } from "./workspace-store.svelte";
 import { loadWorkspaceQuota } from "./quota/client";
+import { csvCommitStore } from "./import-write-ack";
 import {
   createWorkbooksStore,
   type CreateFromTemplateOptions,
@@ -26,6 +27,12 @@ const reactive = $state<WorkbooksSnapshot>({
 
 const store = createWorkbooksStore({
   getConn: getSurreal,
+  csvCommitStore: () => {
+    const subject = getCurrentUser()?.subject;
+    const database = getCurrentWorkspace()?.dbName;
+    if (!subject || !database) return;
+    try { return csvCommitStore(globalThis.sessionStorage, subject, database); } catch { /* 隐私模式 */ }
+  },
   // CV02：建簿前按工作区配额视图预检实体表容量（所需/缺口提示）。
   // 读数不可得时返回 null，由引擎配额原子兜底。
   getWorkspaceQuotaView: async () => {

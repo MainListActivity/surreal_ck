@@ -1,5 +1,5 @@
 import { AuthenticationError, NotAllowedError } from "surrealdb";
-import type { ConnectionStatus, LiveMessage, LiveTableOptions, SurrealConn, SurrealConnectInput } from "./surreal";
+import type { ConnectionStatus, LiveMessage, LiveTableOptions, StopLiveTable, SurrealConn, SurrealConnectInput } from "./surreal";
 import { assertWorkspaceConnectionWritable, inheritWorkspaceWriteState, setWorkspaceWriteLocked } from "./surreal";
 import { closeSurrealBounded } from "./surreal-close";
 
@@ -7,6 +7,8 @@ const MAX_DELAY = 60_000;
 const LIVE_SPACING = 100;
 const DRAIN_POLL = 2_000;
 const MAX_OVERLAP_EVENTS = 4_096;
+const BULK_PAUSE_LIMIT_MS = 12_000;
+const WORKSPACE_WRITE_STATE = "workspace_write_state";
 
 export function reconnectDelay(attempt: number, random: () => number): number {
   const base = Math.min(MAX_DELAY, 1_000 * 2 ** attempt);
@@ -32,10 +34,14 @@ function browserEnvironment(): ReconnectEnvironment {
   };
 }
 
+type BulkLivePause = { depth: number; ready: Promise<void> };
+
 type Transport = {
   conn: SurrealConn;
   off: () => void;
   operations: Set<Promise<unknown>>;
+  liveTasks: Set<Promise<void>>;
+  failedLiveStop?: boolean;
   renewalPending?: boolean;
   closing?: Promise<true>;
 };
@@ -47,7 +53,8 @@ type LiveEntry = {
   attempts: number;
   due: number;
   active?: AbortController;
-  stop?: () => void;
+  stop?: StopLiveTable;
+  transport?: Transport;
   overlap?: { seen: Set<string>; count: number };
   established: boolean;
   resolve: (stop: () => void) => void;
@@ -120,6 +127,8 @@ export function createWorkspaceConnection(
   let current: Transport | undefined;
   let dialing: Transport | undefined;
   let migrating: Transport | undefined;
+  let liveMigration: Promise<void> | undefined;
+  let bulk: BulkLivePause | undefined;
   let cancelDrainPoll: (() => void) | undefined;
   let closed = false;
   let terminal = false;
@@ -193,7 +202,7 @@ export function createWorkspaceConnection(
   async function dial() {
     const conn = factory();
     inheritWorkspaceWriteState(conn, workspaceConnection);
-    const attempt: Transport = { conn, operations: new Set(), off: conn.subscribe("disconnected", () => loseConnection(attempt)) };
+    const attempt: Transport = { conn, operations: new Set(), liveTasks: new Set(), off: conn.subscribe("disconnected", () => loseConnection(attempt)) };
     dialing = attempt;
     let authenticating = false;
     const stillDialing = () => dialing === attempt && !closed && visible();
@@ -245,8 +254,9 @@ export function createWorkspaceConnection(
       if (!old || !visible()) return;
       void (async () => {
         try {
-          if (await old.conn.isDraining?.() && current === old && !old.renewalPending && !migrating) {
-            await migrate(old);
+          if (!bulk && await old.conn.isDraining?.() && current === old && !old.renewalPending && !migrating && !bulk) {
+            liveMigration = migrate(old);
+            try { await liveMigration; } finally { liveMigration = undefined; }
           }
         } catch {
           // The existing socket stays usable until a full replacement is ready.
@@ -274,12 +284,12 @@ export function createWorkspaceConnection(
   async function migrate(old: Transport) {
     const conn = factory();
     inheritWorkspaceWriteState(conn, workspaceConnection);
-    const candidate: Transport = { conn, operations: new Set(), off: conn.subscribe("disconnected", () => loseConnection(candidate)) };
+    const candidate: Transport = { conn, operations: new Set(), liveTasks: new Set(), off: conn.subscribe("disconnected", () => loseConnection(candidate)) };
     migrating = candidate;
     const token = activeToken;
-    const lives = new Map<LiveEntry, { active: AbortController; stop?: () => void; messages: LiveMessage[]; overlap: NonNullable<LiveEntry["overlap"]> }>();
+    const lives = new Map<LiveEntry, { active: AbortController; stop?: StopLiveTable; messages: LiveMessage[]; overlap: NonNullable<LiveEntry["overlap"]> }>();
     let promoted = false;
-    const valid = () => !closed && current === old && visible() && activeToken === token && !old.renewalPending && !candidate.closing;
+    const valid = () => !closed && !bulk && current === old && visible() && activeToken === token && !old.renewalPending && !candidate.closing;
     try {
       await conn.connect(input.url, { reconnect: false, pingInterval: 30_000, pongTimeout: 30_000 });
       if (!valid()) return;
@@ -289,7 +299,7 @@ export function createWorkspaceConnection(
         if (!valid()) return;
         if (!entry.stop) continue;
         const overlap = { seen: new Set<string>(), count: 0 };
-        const next = { active: new AbortController(), stop: undefined as (() => void) | undefined, messages: [] as LiveMessage[], overlap };
+        const next = { active: new AbortController(), stop: undefined as StopLiveTable | undefined, messages: [] as LiveMessage[], overlap };
         entry.overlap = overlap;
         lives.set(entry, next);
         next.stop = await conn.liveTable(entry.table, (message) => {
@@ -311,12 +321,13 @@ export function createWorkspaceConnection(
         entry.overlap = undefined;
         if (!entries.has(entry)) {
           next.active.abort();
-          next.stop?.();
+          stopOnTransport(candidate, next.stop);
           continue;
         }
         stopLive(entry);
         entry.active = next.active;
         entry.stop = next.stop;
+        entry.transport = candidate;
         for (const message of next.messages) {
           if (!message.eventId || !next.overlap.seen.delete(message.eventId)) receiveLive(entry, message);
         }
@@ -330,19 +341,88 @@ export function createWorkspaceConnection(
         for (const [entry, next] of lives) {
           entry.overlap = undefined;
           next.active.abort();
-          next.stop?.();
+          stopOnTransport(candidate, next.stop);
         }
         await retire(candidate);
       }
     }
   }
 
+  function trackLiveTask(attempt: Transport, work: Promise<unknown>) {
+    const tracked = work.then(() => {}, () => { attempt.failedLiveStop = true; });
+    attempt.liveTasks.add(tracked);
+    void tracked.then(() => attempt.liveTasks.delete(tracked));
+    return tracked;
+  }
+
+  function stopOnTransport(attempt: Transport | undefined, stop: StopLiveTable | undefined) {
+    if (!attempt || !stop) return;
+    try { return trackLiveTask(attempt, Promise.resolve(stop())); }
+    catch (error) { return trackLiveTask(attempt, Promise.reject(error)); }
+  }
+
   function stopLive(entry: LiveEntry) {
-    const active = entry.active;
-    entry.active = undefined;
-    active?.abort();
-    entry.stop?.();
-    entry.stop = undefined;
+    const { active, stop, transport } = entry;
+    entry.active = entry.stop = entry.transport = undefined;
+    // If LIVE is still registering, let register() obtain its ID and await KILL itself.
+    // Aborting before that ID exists can resolve kill() before the server creates the subscription.
+    if (stop) void stopOnTransport(transport, stop)?.then(() => active?.abort());
+  }
+
+  const muted = (entry: LiveEntry) => !!bulk && entry.table !== WORKSPACE_WRITE_STATE;
+
+  async function prepareBulk(lease: BulkLivePause) {
+    const attempt = current;
+    if (!attempt) throw unavailable();
+    // A drain handoff can temporarily own a second set of LIVE queries.
+    if (liveMigration) await liveMigration.catch(() => undefined);
+    if (bulk !== lease || current !== attempt) throw unavailable();
+
+    for (const entry of entries) {
+      if (!muted(entry)) continue;
+      const wasActive = !!entry.stop;
+      stopLive(entry);
+      if (wasActive) entry.options.onPaused?.();
+    }
+    scheduleLives();
+    // Includes registration or disposal started just before entering bulk mode.
+    while (attempt.liveTasks.size) await Promise.all(attempt.liveTasks);
+    if (bulk !== lease || current !== attempt) throw unavailable();
+    if (attempt.failedLiveStop) {
+      loseConnection(attempt);
+      throw new Error("bulk-live-not-quiet");
+    }
+  }
+
+  async function withBulkWrites<T>(run: () => Promise<T>): Promise<T> {
+    assertWorkspaceConnectionWritable(workspaceConnection);
+    if (!bulk) {
+      const lease: BulkLivePause = { depth: 0, ready: Promise.resolve() };
+      bulk = lease;
+      const attempt = current;
+      let cancelTimeout!: () => void;
+      const deadline = new Promise<never>((_, reject) => {
+        cancelTimeout = env.schedule(() => {
+          // A lost KILL ACK means LIVE may still be active. Never send the bulk write.
+          if (attempt && current === attempt) loseConnection(attempt);
+          reject(new Error("bulk-live-not-quiet"));
+        }, BULK_PAUSE_LIMIT_MS);
+      });
+      lease.ready = Promise.race([Promise.resolve().then(() => prepareBulk(lease)), deadline]).finally(cancelTimeout);
+    }
+    const lease = bulk;
+    lease.depth++;
+    try {
+      await lease.ready;
+      assertWorkspaceConnectionWritable(workspaceConnection);
+      if (!current) throw unavailable();
+      return await run();
+    } finally {
+      if (--lease.depth === 0 && bulk === lease) {
+        bulk = undefined;
+        scheduleLives();
+      }
+    }
   }
 
   function pauseLives(notify = true) {
@@ -362,22 +442,25 @@ export function createWorkspaceConnection(
     if (!current || registering || !visible()) return;
     let next: LiveEntry | undefined;
     for (const entry of entries) {
-      if (!entry.active && (!next || entry.due < next.due)) next = entry;
+      if (!muted(entry) && !entry.active && (!next || entry.due < next.due)) next = entry;
     }
     if (!next) return;
     const entry = next;
     cancelLive = env.schedule(() => {
       cancelLive = undefined;
-      if (current && visible() && entries.has(entry)) void register(entry, current);
+      const attempt = current;
+      if (attempt && visible() && entries.has(entry) && !muted(entry)) {
+        trackLiveTask(attempt, register(entry, attempt));
+      }
     }, Math.max(0, Math.max(entry.due, nextLive) - env.now()));
   }
 
   async function register(entry: LiveEntry, attempt: Transport) {
     const active = new AbortController();
-    const isCurrent = () => current === attempt && entry.active === active && !active.signal.aborted && visible();
+    const isCurrent = () => current === attempt && entry.active === active && !active.signal.aborted && visible() && !muted(entry);
     entry.active = registering = active;
     try {
-      let stop: () => void;
+      let stop: StopLiveTable;
       try {
         stop = await attempt.conn.liveTable(entry.table, (message) => {
           if (!isCurrent()) return;
@@ -386,16 +469,18 @@ export function createWorkspaceConnection(
       } catch {
         if (isCurrent()) {
           entry.active = undefined;
-          active.abort();
           entry.due = env.now() + reconnectDelay(entry.attempts++, env.random);
         }
+        active.abort();
         return;
       }
       if (!isCurrent()) {
-        stop();
+        // A completed in-flight registration must be removed before any bulk write.
+        try { await stop(); } finally { active.abort(); }
         return;
       }
       entry.stop = stop;
+      entry.transport = attempt;
       entry.attempts = 0;
       entry.due = 0;
       const resumed = entry.established;
@@ -508,6 +593,7 @@ export function createWorkspaceConnection(
       group.add(listener);
       return () => { group.delete(listener); };
     },
+    withBulkWrites,
     query: async (sql, bindings) => operation((conn) => conn.query(sql, bindings)),
     queryRaw: async (sql) => {
       assertWorkspaceConnectionWritable(workspaceConnection);

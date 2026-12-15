@@ -31,6 +31,8 @@ export type LiveMessage = {
   eventId?: string;
 };
 
+export type StopLiveTable = () => void | Promise<unknown>;
+
 export type LiveTableOptions = {
   signal?: AbortSignal;
   onSubscribed?: (resumed: boolean) => void;
@@ -83,7 +85,9 @@ export type SurrealConn = SurrealWriter & {
     table: string,
     onMessage: (message: LiveMessage & { value: T }) => void,
     options?: LiveTableOptions,
-  ): Promise<() => void>;
+  ): Promise<StopLiveTable>;
+  /** Pause this browser session’s non-control-plane LIVE before a burst of writes. */
+  withBulkWrites?<T>(run: () => Promise<T>): Promise<T>;
   /** 在 SurrealDB 事务内执行一批写入；失败时 cancel，成功时 commit。 */
   transaction<T>(run: (tx: SurrealTransactionWriter) => Promise<T>): Promise<T>;
   readTransaction<T>(run: (tx: Pick<SurrealConn, "query">) => Promise<T>): Promise<T>;
@@ -165,6 +169,13 @@ export function isWorkspaceConnectionWriteLocked(connection: object): boolean {
 
 export function assertWorkspaceConnectionWritable(connection: object): void {
   if (isWorkspaceConnectionWriteLocked(connection)) throw new Error("workspace-read-only");
+}
+
+/** Raw adapters without a workspace LIVE manager (isolated clients) have no LIVE to suspend. */
+export const BULK_WRITE_MIN_ROWS = 16;
+
+export function withBulkWrites<T>(conn: SurrealConn, run: () => Promise<T>): Promise<T> {
+  return conn.withBulkWrites ? conn.withBulkWrites(run) : run();
 }
 
 export async function queryWorkspaceWrite<T = unknown>(
@@ -279,7 +290,7 @@ export function createBrowserConn(raw: RawDriver, logOptions: BrowserQueryLogOpt
       table: string,
       onMessage: (message: LiveMessage & { value: T }) => void,
       options?: LiveTableOptions,
-    ): Promise<() => void> {
+    ): Promise<StopLiveTable> {
       return await queryLogger("LIVE SELECT * FROM type::table($table)", { table }, async () => {
         const scoped = options?.signal && raw.withSignal?.(options.signal);
         const target = new Table(table);
@@ -297,7 +308,10 @@ export function createBrowserConn(raw: RawDriver, logOptions: BrowserQueryLogOpt
           unsubscribe();
           // subscribe() 返回值只摘除本 handler；必须 kill 托管订阅，否则它在
           // 之后每次重连时仍静默重注册 LIVE，泄漏服务器查询与分发通道。
-          void subscription.kill?.().catch(() => undefined);
+          const killed = subscription.kill?.();
+          // Most cleanup sites need not wait. A bulk writer must wait for the server's KILL ACK.
+          void killed?.catch(() => undefined);
+          return killed;
         };
       });
     },

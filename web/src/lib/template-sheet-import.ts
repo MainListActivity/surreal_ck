@@ -49,6 +49,7 @@ export type TemplateImportExecutionInput = {
 
 export type TemplateImportExecutionResult = {
   importedCount: number;
+  outcomeUnknownCount?: number;
   rejected: TemplateImportRejectedRow[];
 };
 

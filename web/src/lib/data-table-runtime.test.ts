@@ -766,6 +766,18 @@ describe("数据表运行时 schema mutation", () => {
 
   test("删除字段必须先预检确认，并在同一事务清值、删 schema、更新元数据", async () => {
     const h = runtimeHarness([{ id: "ent_items:a", name: "甲", amount: 1 }]);
+    let muted = false;
+    let pauses = 0;
+    const originalTx = h.conn.transaction;
+    h.conn.withBulkWrites = async (run) => {
+      pauses++;
+      muted = true;
+      try { return await run(); } finally { muted = false; }
+    };
+    h.conn.transaction = async (run) => {
+      expect(muted).toBe(true);
+      return originalTx(run);
+    };
     const runtime = await openDataTableRuntime({
       conn: h.conn,
       workbookId: "workbook:w1",
@@ -788,6 +800,8 @@ describe("数据表运行时 schema mutation", () => {
     expect(h.txCalls.some((sql) => /REMOVE FIELD IF EXISTS amount/.test(sql))).toBe(true);
     expect(h.updates.at(-1)?.id).toBe("sheet:s1");
     expect(h.txCalls.at(-1)).toBe("COMMIT");
+    expect(pauses).toBe(1);
+    expect(muted).toBe(false);
   });
 });
 

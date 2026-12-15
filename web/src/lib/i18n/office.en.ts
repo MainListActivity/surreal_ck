@@ -1,6 +1,9 @@
 import type { OfficeMessages } from "./office.zh";
 
 export const officeEn: OfficeMessages = {
+  checkingImport: "Connection interrupted. Checking the original import…",
+  importUnconfirmed: "The original import is not yet confirmed. Check its status instead of importing again.",
+  recheckImport: "Check import result",
   title: "Office",
   unknown: "Unknown",
   connectionStatus: "Database connection status",

@@ -42,6 +42,7 @@ export async function importXlsxSheetIntoTemplate(input: {
 }): Promise<{
   importedCount: number;
   skippedCount: number;
+  outcomeUnknownCount?: number;
   rejected: TemplateImportRejectedRow[];
 }> {
   if (input.sheet.status !== "ready") {
@@ -54,7 +55,8 @@ export async function importXlsxSheetIntoTemplate(input: {
   const result = await input.importRows({ rows: input.sheet.rows, mappings });
   return {
     importedCount: result.importedCount,
-    skippedCount: result.rejected.length,
+    skippedCount: Math.max(0, result.rejected.length - (result.outcomeUnknownCount ?? 0)),
+    ...(result.outcomeUnknownCount ? { outcomeUnknownCount: result.outcomeUnknownCount } : {}),
     rejected: result.rejected,
   };
 }
