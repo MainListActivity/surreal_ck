@@ -26,6 +26,10 @@ type PrivacyRow = {
   due_at: DateTime;
   responded_at?: DateTime;
   decision?: NonNullable<PrivacyRequestView["decision"]>;
+  exit_subject?: string;
+  exit_workspace?: RecordId;
+  exit_withdrawn_at?: DateTime;
+  exit_cooling_days?: number;
   response_summary_ref?: string;
 };
 
@@ -40,13 +44,18 @@ function privacyView(row: PrivacyRow): PrivacyRequestView {
     respondedAt: row.responded_at?.toDate().toISOString() ?? null,
     decision: row.decision ?? null,
     responseSummaryRef: row.response_summary_ref ?? null,
+    ...(row.exit_subject ? { exitIntake: {
+      subject: row.exit_subject, workspace: row.exit_workspace?.toString() ?? null,
+      withdrawnAt: row.exit_withdrawn_at?.toDate().toISOString() ?? null, coolingDays: row.exit_cooling_days ?? null,
+    } } : {}),
     overdue: !row.responded_at && row.due_at.toDate().getTime() <= Date.now(),
   };
 }
 
 export async function listPrivacyRequests(db: OpsControlDb, offset: number, includeResponded: boolean) {
   const [rows] = await db.query<[PrivacyRow[]]>(`
-    SELECT id, kind, jurisdiction, original_request, received_at, due_at, responded_at, decision, response_summary_ref
+    SELECT id, kind, jurisdiction, original_request, received_at, due_at, responded_at, decision, response_summary_ref,
+        exit_subject, exit_workspace, exit_withdrawn_at, exit_cooling_days
       FROM privacy_request WHERE $includeResponded OR responded_at = NONE
       ORDER BY due_at ASC, id ASC LIMIT $limit START AT $offset TIMEOUT 15s;
   `, { includeResponded, limit: pageSize + 1, offset }).collect();
@@ -98,7 +107,7 @@ export async function recordPrivacyResponse(db: OpsControlDb, input: {
   decision: NonNullable<PrivacyRequestView["decision"]>;
   responseSummaryRef: string;
 }, actor: string) {
-  type Failure = "not_found" | "already_responded" | "invalid_date";
+  type Failure = "not_found" | "already_responded" | "invalid_date" | "intake_only";
   const results = await db.query<(PrivacyRow | Failure | undefined)[]>(`
     BEGIN TRANSACTION;
     LET $current = SELECT * FROM ONLY $id;
@@ -108,6 +117,8 @@ export async function recordPrivacyResponse(db: OpsControlDb, input: {
       IF $current.responded_at = $respondedAt AND $current.decision = $decision
         AND $current.response_summary_ref = $responseSummaryRef { $current }
       ELSE { "already_responded" };
+    } ELSE IF $current.exit_subject != NONE AND $decision = "fulfilled" {
+      "intake_only"
     } ELSE IF $respondedAt < $current.received_at OR $respondedAt > time::now() {
       "invalid_date";
     } ELSE {
