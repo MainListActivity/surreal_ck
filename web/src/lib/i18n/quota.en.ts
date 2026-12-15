@@ -125,6 +125,7 @@ export const quotaEn = {
   transcriptionQuota: "Transcription quota this billing month",
   transcriptionHours: (used: string, total: string) => `${used} hours used / ${total} hours total`,
   transcriptionExhausted: "You've used all your transcription hours for this billing month.",
+  transcriptionUnentitled: "Your current entitlement does not include hosted transcription.",
   noActions: "No AI actions in the current version",
   resourceCapacity: "Resource capacity",
   notApplied: "Not applied",

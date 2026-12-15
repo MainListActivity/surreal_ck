@@ -25,6 +25,7 @@
   let portalIssue = $state<BillingPortalIssue | null>(null);
   let transcription = $state<TranscriptionUsage | null>(null);
   let aiCredits = $state<number | null>(null);
+  let entitlementBase = $state<string | null>(null);
 
   onMount(() => {
     if (canManage) void reload();
@@ -40,8 +41,11 @@
     try {
       const response = await api.api.workspaces[":slug"]["product-entitlement"].$get({ param: { slug } }, { init: { signal } });
       if (!response.ok) return;
-      const { ai } = await response.json();
-      if (!signal.aborted && ai.ledger === "ok") aiCredits = ai.consumableAllowance;
+      const { ai, baseSource } = await response.json();
+      if (signal.aborted) return;
+      if (ai.ledger === "ok") aiCredits = ai.consumableAllowance;
+      // 权益基数来源：订阅 active 但基数为 none 即「已退款/已撤销」的用户可感知失配（修复清单⑤）。
+      if (typeof baseSource?.kind === "string") entitlementBase = baseSource.kind;
     } catch { /* 转录用量独立于 AI 账本读取。 */ }
   }
 
@@ -78,6 +82,7 @@
   {portalIssue}
   {transcription}
   {aiCredits}
+  {entitlementBase}
   onretry={reload}
   onportal={openPortal}
 />

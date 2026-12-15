@@ -401,7 +401,7 @@ localTest("待认领 → 转换试用 → 升席 → 取消，重放及乱序不
   const ai = new AiAllowanceService({ systemSession: async () => db, workspaceSession: async () => db });
   expect(await ai.entitledActions("ws_paddle_team")).toEqual([]);
   expect(await readHostedTranscriptionUsage(db, "ws_paddle_team", new Date())).toEqual({
-    usedHours: 0, totalHours: 0, exhausted: true,
+    usedHours: 0, totalHours: 0, exhausted: true, unentitled: true,
   });
   await applyPolicy(0);
   const member = new Surreal();
@@ -1018,7 +1018,7 @@ localTest("签名欠费通知保留商用快照和当月额度，跨账期不续
   const [usage] = await db.query<[number[]]>("SELECT VALUE samples FROM hosted_transcription_usage WHERE id[0] = $database;", { database }).collect();
   expect(usage).toHaveLength(1);
   clock = end + 3 * day;
-  expect(await readHostedTranscriptionUsage(db, database, new Date(clock))).toEqual({ usedHours: 0, totalHours: 0, exhausted: true });
+  expect(await readHostedTranscriptionUsage(db, database, new Date(clock))).toEqual({ usedHours: 0, totalHours: 0, exhausted: true, unentitled: true });
   expect(await transcription.take(1)).toBe(false);
   expect(await ai.entitledActions(database)).toEqual([]);
   await expect(reserve("after-grace")).rejects.toMatchObject({ code: "ai-action-not-entitled" });

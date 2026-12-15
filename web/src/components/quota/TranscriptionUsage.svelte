@@ -11,7 +11,7 @@
   <div>
     <span>{copy.transcriptionQuota}</span>
     <strong>{copy.transcriptionHours(usage.usedHours > 0 && usage.usedHours < 0.01 ? `<${hours.format(0.01)}` : hours.format(usage.usedHours), hours.format(usage.totalHours))}</strong>
-    {#if usage.exhausted}<p role="status">{copy.transcriptionExhausted}</p>{/if}
+    {#if usage.unentitled}<p role="status">{copy.transcriptionUnentitled}</p>{:else if usage.exhausted}<p role="status">{copy.transcriptionExhausted}</p>{/if}
   </div>
 {/if}
 

@@ -58,6 +58,46 @@ test("转录额度独立于账单权限显示，非托管隐藏，用尽时提�
   expect(html(billingEn, "en-US", null)).not.toContain("Transcription quota");
 });
 
+test("转录无权益时显示「不含转录」而非「已用完」，订阅 active 但权益失效时显示用户可感知状态", () => {
+  // 修复清单③：retention/无权益不是「额度用完」。
+  const unentitled = render(Details, { props: {
+    state: { kind: "forbidden" }, copy: billingZh, languageTag: "zh-CN", workspaceName: "Fixture",
+    transcription: { usedHours: 0, totalHours: 0, exhausted: true, unentitled: true },
+  } }).body.replaceAll(/<!--.*?-->/gu, "");
+  expect(unentitled).toContain("当前权益不包含托管转录额度");
+  expect(unentitled).not.toContain("转录额度已用完");
+  const unentitledEn = render(Details, { props: {
+    state: { kind: "forbidden" }, copy: billingEn, languageTag: "en-US", workspaceName: "Fixture",
+    transcription: { usedHours: 0, totalHours: 0, exhausted: true, unentitled: true },
+  } }).body.replaceAll(/<!--.*?-->/gu, "");
+  expect(unentitledEn).toContain("does not include hosted transcription");
+  expect(unentitledEn).not.toContain("used all your transcription hours");
+  // 向后兼容：旧服务端无 unentitled 字段时维持原「已用完」行为。
+  const legacy = render(Details, { props: {
+    state: { kind: "forbidden" }, copy: billingZh, languageTag: "zh-CN", workspaceName: "Fixture",
+    transcription: { usedHours: 0, totalHours: 0, exhausted: true },
+  } }).body.replaceAll(/<!--.*?-->/gu, "");
+  expect(legacy).toContain("本计费月的转录额度已用完");
+
+  // 修复清单⑤：Paddle active 但权益基数为 none（全额退款/撤销）→ 用户可感知状态，不照搬 active。
+  const active = (base: string | null, copy: typeof billingZh, tag: string) => render(Details, { props: {
+    state: { ...bound, billing: { ...bound.billing, subscription: { ...bound.billing.subscription!, status: "active" } } },
+    copy, languageTag: tag, workspaceName: "Fixture", entitlementBase: base,
+  } }).body.replaceAll(/<!--.*?-->/gu, "");
+  expect(active("none", billingZh, "zh-CN")).toContain("权益已失效（工作区只读）");
+  expect(active("none", billingEn, "en-US")).toContain("Access revoked (read-only)");
+  // 权益基数正常或未取到（null）时维持原始状态显示。
+  expect(active("subscription", billingZh, "zh-CN")).toContain("正常");
+  expect(active(null, billingZh, "zh-CN")).toContain("正常");
+  // 非 active/trialing 状态不受权益基数影响：canceled 照旧显示已取消。
+  const canceled = render(Details, { props: {
+    state: { ...bound, billing: { ...bound.billing, subscription: { ...bound.billing.subscription!, status: "canceled" } } },
+    copy: billingZh, languageTag: "zh-CN", workspaceName: "Fixture", entitlementBase: "none",
+  } }).body.replaceAll(/<!--.*?-->/gu, "");
+  expect(canceled).toContain("已取消");
+  expect(canceled).not.toContain("权益已失效");
+});
+
 test("账单组件用所选语言渲染已绑定订阅、UTC 账期与不同币种的交易", () => {
   const zh = render(Details, { props: { state: bound, copy: billingZh, languageTag: "zh-CN", workspaceName: "Fixture" } }).body;
   expect(zh).toContain("订阅与账单");
