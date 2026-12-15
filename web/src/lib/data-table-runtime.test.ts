@@ -278,6 +278,43 @@ describe("数据表运行时打开与记录入口", () => {
     expect(runtime.snapshot.records[0].values).toEqual({ name: "甲", amount: 2 });
   });
 
+  test("排序列写回及 LIVE 更新都原地合并，直到显式刷新或重新排序", async () => {
+    const a = { id: "ent_items:a" as const, name: "甲", amount: 1 };
+    const b = { id: "ent_items:b" as const, name: "乙", amount: 2 };
+    const c = { id: "ent_items:c" as const, name: "丙", amount: 3 };
+    const view: ViewParams = { ...emptyView, sorts: [{ key: "amount", direction: "asc" }] };
+    const h = runtimeHarness([a, b]);
+    let backgroundRows: (ids: string[]) => void = () => {};
+    const runtime = await openDataTableRuntime({
+      conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: view,
+      onChange(snapshot) {
+        if (snapshot.status === "ready" && snapshot.records.some((row) => row.id === c.id)) {
+          backgroundRows(snapshot.records.map((row) => row.id));
+        }
+      },
+    });
+    try {
+      const ids = () => runtime.snapshot.records.map((row) => row.id);
+      expect(await runtime.updateRecords([{ id: a.id, values: { amount: 4 } }])).toMatchObject({ ok: true });
+      expect(runtime.snapshot.records[0]).toMatchObject({ id: a.id, values: { amount: 4 } });
+      h.live?.({ action: "UPDATE", value: { ...b, amount: 0 } });
+      expect(runtime.snapshot.records[1]).toMatchObject({ id: b.id, values: { amount: 0 } });
+
+      const revalidated = new Promise<string[]>((resolve) => { backgroundRows = resolve; });
+      h.setRows([{ ...b, amount: 0 }, c, { ...a, amount: 4 }]);
+      h.live?.({ action: "CREATE", value: c });
+      expect(await revalidated).toEqual([c.id, a.id, b.id]);
+
+      await runtime.refresh();
+      expect(ids()).toEqual([b.id, c.id, a.id]);
+      h.setRows([{ ...a, amount: 4 }, c, { ...b, amount: 0 }]);
+      await runtime.setQuery({ ...view, sorts: [{ key: "amount", direction: "desc" }] });
+      expect(ids()).toEqual([a.id, c.id, b.id]);
+    } finally {
+      await runtime.close();
+    }
+  });
+
   test("patch 按 schema coerce，清空值保留到 SDK 边界，未知字段被拒绝", async () => {
     const h = runtimeHarness([{ id: "ent_items:a", name: "甲", amount: 1 }]);
     const runtime = await openDataTableRuntime({

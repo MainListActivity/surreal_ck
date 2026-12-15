@@ -16,9 +16,9 @@ const columns: GridColumnDef[] = [
 ];
 
 describe("buildSelect", () => {
-  test("无过滤时只生成参数化表名与分页", () => {
+  test("默认按创建时间、ID 排序，表名仍参数化", () => {
     const built = buildSelect("ent_items", {}, columns, { limit: 100, start: 0 });
-    expect(built.sql).toBe("SELECT * FROM type::table($tb) LIMIT 100 START 0");
+    expect(built.sql).toBe("SELECT * FROM type::table($tb) ORDER BY created_at ASC, id ASC LIMIT 100 START 0");
     expect(built.bindings).toEqual({ tb: "ent_items" });
   });
 
@@ -32,7 +32,7 @@ describe("buildSelect", () => {
     };
     const built = buildSelect("ent_items", view, columns, { limit: 50, start: 0 });
     expect(built.sql).toBe(
-      "SELECT * FROM type::table($tb) WHERE name CONTAINS $f0 OR amount >= $f1 LIMIT 50 START 0",
+      "SELECT * FROM type::table($tb) WHERE name CONTAINS $f0 OR amount >= $f1 ORDER BY created_at ASC, id ASC LIMIT 50 START 0",
     );
     expect(built.bindings).toEqual({ tb: "ent_items", f0: "李", f1: 100 });
   });
@@ -44,7 +44,17 @@ describe("buildSelect", () => {
       columns,
       { limit: 50, start: 0 },
     );
-    expect(built.sql).toBe("SELECT * FROM type::table($tb) ORDER BY status ASC LIMIT 50 START 0");
+    expect(built.sql).toBe("SELECT * FROM type::table($tb) ORDER BY status ASC, id ASC LIMIT 50 START 0");
+  });
+
+  test("多列排序保留列优先级，最后用 ID 兜底", () => {
+    const built = buildSelect(
+      "ent_items",
+      { sorts: [{ key: "amount", direction: "desc" }, { key: "status", direction: "asc" }] },
+      columns,
+      { limit: 50, start: 0 },
+    );
+    expect(built.sql).toContain("ORDER BY amount DESC, status ASC, id ASC");
   });
 
   test("reference 过滤绑定 RecordId，普通文本保持 string", () => {

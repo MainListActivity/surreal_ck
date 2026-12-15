@@ -353,17 +353,22 @@ describe("viewParams 变更 → reloadRows 重新查询", () => {
 
 describe("LIVE 推送驱动 rows", () => {
   test("CREATE/UPDATE upsert，DELETE 移除", async () => {
-    const { store, rec } = setup({ rows: [{ id: "ent_items:a", name: "甲" }] });
+    const rows = [{ id: "ent_items:a", name: "甲" }];
+    const { store, rec } = setup({ rows });
     await store.loadWorkbook("workbook:wb1");
 
     rec.live?.({ action: "UPDATE", value: { id: "ent_items:a", name: "甲改" } });
     expect(store.rows.find((r) => r.id === "ent_items:a")?.values.name).toBe("甲改");
 
-    rec.live?.({ action: "CREATE", value: { id: "ent_items:c", name: "丙" } });
+    const created = { id: "ent_items:c", name: "丙" };
+    rows.push(created);
+    rec.live?.({ action: "CREATE", value: created });
+    await Bun.sleep(50);
     expect(store.rows.map((r) => r.id)).toContain("ent_items:c");
 
     rec.live?.({ action: "DELETE", value: { id: "ent_items:a" } });
     expect(store.rows.map((r) => r.id)).not.toContain("ent_items:a");
+    store.reset();
   });
 });
 

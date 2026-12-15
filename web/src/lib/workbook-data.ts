@@ -56,7 +56,9 @@ export function buildSelect(
   const orderBy = (view.sorts ?? [])
     .filter((sort) => known.has(sort.key))
     .map((sort) => `${sort.key} ${sort.direction === "desc" ? "DESC" : "ASC"}`);
-  if (orderBy.length) sql += ` ORDER BY ${orderBy.join(", ")}`;
+  if (!orderBy.length) orderBy.push("created_at ASC");
+  orderBy.push("id ASC");
+  sql += ` ORDER BY ${orderBy.join(", ")}`;
 
   sql += ` LIMIT ${page.limit} START ${page.start}`;
   return { sql, bindings };
