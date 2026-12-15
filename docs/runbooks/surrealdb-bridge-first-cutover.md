@@ -26,7 +26,7 @@
    sudo cp -a -- /etc/surrealdb/surrealdb.env "$state/surrealdb.env"
    sudo systemctl cat surrealdb.service | sudo tee "$state/effective-unit.txt" >/dev/null
    curl -fsS --max-time 5 http://127.0.0.1:8000/capabilities |
-     jq -e 'select(.storage.backend == "tikv" and .storage.ready)' |
+     python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["storage"]["backend"] == "tikv" and d["storage"]["ready"]; print(json.dumps(d))' |
      sudo tee "$state/capabilities-before.json" >/dev/null
    printf '回退目录：%s\n' "$state"
    ```
@@ -36,10 +36,10 @@
    ```bash
    sha256sum -c SHA256SUMS
    receipt=native-quota-release-candidate.json
-   bridge_sha=$(jq -er '.source.git_sha' "$receipt")
+   bridge_sha=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["source"]["git_sha"])' "$receipt")
    [[ "$bridge_sha" == d60e4e45e7b505b182e42e0c2c8a1063e6092cb5 ]]
-   jq -e '.capability.storage_backend == "tikv"' "$receipt" >/dev/null
-   digest=$(jq -er '.image.platform_digests.arm64' "$receipt")
+   python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["capability"]["storage_backend"] == "tikv"' "$receipt"
+   digest=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image"]["platform_digests"]["arm64"])' "$receipt")
    [[ "$digest" == sha256:eb597f21d8fcd08546cccfa69ad4e137e94a4d1704744890c8ef532822a58660 ]]
    bridge_image="$repo@$digest"
    sudo skopeo copy oci-archive:native-quota-image.oci.tar \
@@ -86,8 +86,8 @@
    sudo systemctl is-active sck-tikv-pd.service sck-tikv-store.service surrealdb.service
    test "$(sudo podman inspect --format '{{.ImageName}}' surrealdb)" = "$bridge_image"
    sudo podman exec surrealdb /surreal version
-   curl -fsS http://127.0.0.1:8000/capabilities | jq -e --arg sha "$bridge_sha" \
-     'select(.storage.backend == "tikv" and .storage.ready and .build.git_sha == $sha) | {storage,build,fork}'
+   curl -fsS http://127.0.0.1:8000/capabilities |
+     python3 -c 'import json,sys; d=json.load(sys.stdin); sha=sys.argv[1]; assert d["storage"]["backend"] == "tikv" and d["storage"]["ready"] and d["build"]["git_sha"] == sha; print(json.dumps({k: d[k] for k in ("storage", "build", "fork") if k in d}))' "$bridge_sha"
    sudo podman inspect --format '{{range .Config.Env}}{{println .}}{{end}}' surrealdb |
      grep -Fx 'SURREAL_QUOTA_WRITE_FENCE_DRAIN=true'
    ```
