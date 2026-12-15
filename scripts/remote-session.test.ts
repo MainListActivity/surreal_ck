@@ -235,6 +235,56 @@ describe("db CLI with isolated mock fetch", () => {
 });
 
 
+describe("access token cache", () => {
+  it("reuses a fresh cached product token across CLI processes and refreshes only near expiry", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "sck-remote-cache-"));
+    const sessionPath = join(dir, "session.json");
+    const preloadPath = join(dir, "mock-fetch.ts");
+    const countPath = join(dir, "fetch-count");
+    try {
+      await Bun.write(sessionPath, JSON.stringify({
+        issuer: "https://idp.example.test", clientId: "mock-client", api: "https://api.example.test",
+        aud: "product", opsAud: "ops", refreshToken: "mock-old-refresh",
+      }));
+      await Bun.write(preloadPath, `
+        globalThis.fetch = async (url, init) => {
+          if (url !== "https://idp.example.test/token") throw new Error("unexpected url");
+          const form = new URLSearchParams(init.body);
+          if (form.get("grant_type") !== "refresh_token" || form.get("resource") !== "product") throw new Error("bad refresh form");
+          const count = Number(await Bun.file(${JSON.stringify(countPath)}).text().catch(() => "0")) + 1;
+          await Bun.write(${JSON.stringify(countPath)}, String(count));
+          return Response.json({ access_token: "mock-cached-access", refresh_token: "mock-new-refresh", expires_in: 3600 });
+        };
+      `);
+      const run = () => Bun.spawn([process.execPath, "--preload", preloadPath, join(import.meta.dir, "remote-session.ts"), "token"], {
+        env: { ...process.env, SCK_REMOTE_SESSION: sessionPath }, stdout: "pipe", stderr: "pipe",
+      });
+      const first = run();
+      const second = run();
+      const [firstOut, firstErr, firstCode] = await Promise.all([
+        new Response(first.stdout).text(), new Response(first.stderr).text(), first.exited,
+      ]);
+      const [secondOut, secondErr, secondCode] = await Promise.all([
+        new Response(second.stdout).text(), new Response(second.stderr).text(), second.exited,
+      ]);
+      expect(firstCode).toBe(0);
+      expect(secondCode).toBe(0);
+      expect(firstErr).toBe("");
+      expect(secondErr).toBe("");
+      expect(firstOut).toBe("mock-cached-access");
+      expect(secondOut).toBe("mock-cached-access");
+      expect(await readFile(countPath, "utf8")).toBe("1");
+      const persisted = JSON.parse(await readFile(sessionPath, "utf8"));
+      expect(persisted.refreshToken).toBe("mock-new-refresh");
+      expect(persisted.accessTokens.product.accessToken).toBe("mock-cached-access");
+      expect(Date.parse(persisted.accessTokens.product.expiresAt)).toBeGreaterThan(Date.now() + 3500_000);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+
 describe("credential request transport boundaries", () => {
   test("real local 307 never forwards the credential body", async () => {
     const { fetchWithTimeout } = await import("./remote-session");
