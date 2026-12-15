@@ -230,3 +230,58 @@ if [ "$n" -eq 0 ]; then printf 'active_rooms=0\n'; else printf 'active_rooms=2\n
     expect(countPrefix(gateCalls(h), `systemctl:restart ${SERVICE}`)).toBe(1);
   });
 });
+
+describe("origin-release 同端口交接（SO_REUSEPORT）", () => {
+  t("sha 载体齐备：同端口桥接（PORT=主端口、无 HOST 覆盖）→ 身份确认 → 重启 → 身份化健康 → 停桥接", async () => {
+    const h = makeHarness();
+    const id = "rel-sameport-ok";
+    stageRelease(h, id, { target: "explicit", filtered: true, runtimeRelease: true });
+    expect(launch(h, id, { extraEnv: BRIDGE }).exitCode).toBe(0);
+    expect((await waitTerminal(h, id)).state).toBe("healthy");
+
+    const calls = gateCalls(h);
+    const runIdx = indexOfPrefix(calls, "systemd-run:");
+    expect(runIdx).toBeGreaterThan(-1);
+    const runCall = calls[runIdx] ?? "";
+    // 同端口：绑主端口 8080（health_url 提取），绝不覆盖 HOST（须与正式 unit 同地址入组）。
+    expect(runCall).toContain("--setenv=PORT=8080");
+    expect(runCall).not.toContain("--setenv=HOST");
+    expect(runCall).toContain("--setenv=SERVER_BACKGROUND_WORKERS=off");
+    // 旁路 8081 全程未被使用。
+    expect(calls.some((c) => c.startsWith("curl-bridge:"))).toBe(false);
+    expect(calls.filter((c) => c.startsWith("systemd-run:")).length).toBe(1);
+    // 正式重启与桥接收尾次序不变。
+    const restart = indexOfPrefix(calls, `systemctl:restart ${SERVICE}`);
+    expect(restart).toBeGreaterThan(runIdx);
+    expect(lastIndexOfPrefix(calls, `systemctl:stop ${SERVICE}-bridge`)).toBeGreaterThan(restart);
+    expect(serviceState(h)).toBe("active");
+  });
+
+  t("同端口 unit 即死（旧二进制无 reusePort 占端口）：自动回退 8081 旁路完成激活", async () => {
+    const h = makeHarness();
+    const id = "rel-sameport-fallback";
+    stageRelease(h, id, { target: "explicit", filtered: true, runtimeRelease: true });
+    expect(launch(h, id, { extraEnv: { ...BRIDGE, T_BRIDGE_DEAD: "1" } }).exitCode).toBe(0);
+    expect((await waitTerminal(h, id)).state).toBe("healthy");
+
+    const calls = gateCalls(h);
+    const runs = calls.filter((c) => c.startsWith("systemd-run:"));
+    // 先尝同端口 8080，unit 死亡后回退旁路 8081，两次拉起按序。
+    expect(runs.length).toBe(2);
+    expect(runs[0]).toContain("--setenv=PORT=8080");
+    expect(runs[1]).toContain("--setenv=PORT=8081");
+    expect(indexOfPrefix(calls, "curl-bridge:")).toBeGreaterThan(-1);
+  });
+
+  t("无 sha 载体（旧发布形态）：直接旁路，不尝试同端口", async () => {
+    const h = makeHarness();
+    const id = "rel-no-sha";
+    stageRelease(h, id, { target: "explicit", filtered: true });
+    expect(launch(h, id, { extraEnv: BRIDGE }).exitCode).toBe(0);
+    expect((await waitTerminal(h, id)).state).toBe("healthy");
+
+    const runs = gateCalls(h).filter((c) => c.startsWith("systemd-run:"));
+    expect(runs.length).toBe(1);
+    expect(runs[0]).toContain("--setenv=PORT=8081");
+  });
+});

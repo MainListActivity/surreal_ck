@@ -16,7 +16,7 @@
 
   const canWriteSharedStructure = $derived(canWriteSharedStructureFn());
 
-  let collapsed = $state(false);
+  let collapsed = $state(typeof window !== "undefined" && window.matchMedia("(max-width: 960px)").matches);
   let renamingSheetId = $state<string | null>(null);
   let renameDraft = $state("");
   let committingRename = $state(false);
@@ -454,5 +454,10 @@
     color: #fff;
     font-size: 11px;
     font-weight: 700;
+  }
+
+  @media (max-width: 960px) {
+    .workbook-nav.collapsed { width: 40px; }
+    button { min-height: 40px; min-width: 40px; }
   }
 </style>

@@ -82,18 +82,51 @@ systemd-run() {
   echo "systemd-run:$*" >>"$GATE_LOG"
   if [ -n "\${T_BRIDGE_RUN_FAIL:-}" ]; then return 1; fi
   # 模拟桥接进程向 StandardOutput=append: 指定的文件写启动日志。
-  local arg out=""
+  local arg out="" port=""
   for arg in "$@"; do
-    case "$arg" in StandardOutput=append:*) out=\${arg#StandardOutput=append:} ;; esac
+    case "$arg" in
+      StandardOutput=append:*) out=\${arg#StandardOutput=append:} ;;
+      --setenv=PORT=*) port=\${arg#--setenv=PORT=} ;;
+    esac
   done
   if [ -n "$out" ]; then
     printf '%s\\n' '[server] boot step { step: "workspace-migrations" }' 'fake bridge log line' >>"$out"
+  fi
+  # 同端口桥接（非 8081）入组模拟：身份化探测此后命中桥接 pid。
+  if [ -n "$port" ] && [ "$port" != 8081 ]; then
+    echo bridge >"$GATE_LOG.serving"
   fi
   return 0
 }
 systemctl() {
   echo "systemctl:$*" >>"$GATE_LOG"
-  case "\${2:-}" in *-bridge) return 0 ;; esac
+  # show <unit> -p <Prop> --value：MainPID=身份化探测 pid 源（桥接 4401、正式 5502，虚构常量）；
+  # ActiveState=桥接死亡判定——T_BRIDGE_DEAD 注入 failed（同端口 bind 失败即退），否则 active。
+  if [ "\${1:-}" = show ]; then
+    case "$*" in
+      *ActiveState*)
+        case "\${2:-}" in
+          *-bridge)
+            if [ -n "\${T_BRIDGE_DEAD:-}" ]; then echo failed; else echo active; fi ;;
+          *) echo active ;;
+        esac
+        return 0 ;;
+    esac
+    case "\${2:-}" in
+      *-bridge) echo 4401 ;;
+      *) echo 5502 ;;
+    esac
+    return 0
+  fi
+  # 桥接 unit 的 is-active 在 T_BRIDGE_DEAD 注入下返回死亡（同端口 bind 失败即退的模拟）。
+  #  unit 名在各子命令中的位置不定（is-active --quiet <unit>），扫全参判定。
+  case "$*" in
+    *-bridge*)
+      if [ "\${1:-}" = is-active ] && [ -n "\${T_BRIDGE_DEAD:-}" ]; then
+        echo inactive; return 1
+      fi
+      return 0 ;;
+  esac
   local svc_state="\${T_ACTIVE:-active}"
   if [ -f "$GATE_LOG.unit" ]; then svc_state=$(cat "$GATE_LOG.unit"); fi
   case "\${1:-}" in
@@ -105,17 +138,36 @@ systemctl() {
       if [ "\${1:-}" = restart ] && [ -n "\${T_RESTART_FAIL_FIRST:-}" ] && [ "$(grep -c '^systemctl:restart' "$GATE_LOG")" -eq 1 ]; then
         echo inactive >"$GATE_LOG.unit"; return 1
       fi
-      echo active >"$GATE_LOG.unit"; return 0 ;;
+      echo active >"$GATE_LOG.unit"
+      # 正式 unit 重启即易主：身份化探测此后命中新 main pid。
+      echo main >"$GATE_LOG.serving"
+      return 0 ;;
     *) return 0 ;;
   esac
 }
 curl() {
-  local target
+  local target header_file="" prev=""
   target=$(readlink "\${ORIGIN_ROOT}/current" 2>/dev/null || true)
   target=\${target##*/}
   if [ -n "\${T_HEALTH_BAD_ALL:-}" ]; then return 22; fi
   case "$*" in *:8081/*) echo "curl-bridge:$target" >>"$GATE_LOG"; if [ -n "\${T_HEALTH_BAD_BRIDGE:-}" ]; then return 22; fi ;; esac
   if [ -n "\${T_HEALTH_BAD_RELEASE:-}" ] && [ "$target" = "$T_HEALTH_BAD_RELEASE" ]; then return 22; fi
+  # -D <file>：身份化探测的身份头载体。分发组命中模拟按 serving 状态文件：
+  # bridge=桥接入组（4401）、main=正式易主（5502）、缺省=旧 main（1111，不匹配任何目标）。
+  local arg
+  for arg in "$@"; do
+    if [ "$prev" = "-D" ]; then header_file="$arg"; fi
+    prev="$arg"
+  done
+  if [ -n "$header_file" ]; then
+    local serving pid=1111
+    serving=$(cat "$GATE_LOG.serving" 2>/dev/null || true)
+    case "$serving" in
+      bridge) pid=4401 ;;
+      main) pid=5502 ;;
+    esac
+    printf 'HTTP/1.1 200 OK\r\nx-origin-pid: %s\r\nx-origin-release: %s\r\n' "$pid" "\${T_CURL_SHA:-${SHA}}" >"$header_file"
+  fi
   printf '%s' '{"status":"ok","surrealdb":"up"}'
 }
 ${HEALTH_CLOCK_STUB}
@@ -269,6 +321,8 @@ export type StageOpts = {
   driftChecker?: boolean;
   /** 会议闸桩体：默认输出 active_rooms=0（无会进行）；用于验证闸拦阻/未知/越过。 */
   gateBody?: string;
+  /** true 时发布包含 server/runtime-release.json（同端口交接的 sha 载体）。 */
+  runtimeRelease?: boolean;
 };
 
 // 生成发布包与 env 增改文件，放入暂存目录（与 CI 上传位置一致）。hookBody 存在时包含 scripts/deploy/origin-pre-start.sh。
@@ -291,6 +345,10 @@ export function stageRelease(h: Harness, id: string, opts: StageOpts = {}) {
     // 会议发布闸桩：默认无会进行（激活临界点放行）；gateBody 可注入拦阻/未知行为。
     writeFileSync(join(payload, "scripts", "deploy", "meeting-deploy-gate.sh"),
       opts.gateBody ?? "#!/usr/bin/env bash\nprintf 'active_rooms=0\\n'\n");
+    if (opts.runtimeRelease) {
+      writeFileSync(join(payload, "server", "runtime-release.json"),
+        JSON.stringify({ sha: SHA, deploymentId: "1-1" }));
+    }
     if (opts.hookBody !== undefined) {
       writeFileSync(join(payload, "scripts", "deploy", "origin-pre-start.sh"), opts.hookBody);
       if (opts.checkBody !== undefined) {

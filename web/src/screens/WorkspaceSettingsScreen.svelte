@@ -942,4 +942,16 @@
       justify-content: flex-start;
     }
   }
+
+  @media (max-width: 960px) {
+    :is(button, input, select) { min-height: 40px; min-width: 40px; }
+    .workspace-settings { padding: 20px 16px; }
+    .summary-definitions summary { min-height: 40px; }
+    .summary-definitions { overflow-wrap: anywhere; }
+    .settings-section { padding: 16px; }
+    .page-head, .section-head { flex-wrap: wrap; }
+    .member-main strong, .member-main small, .checkout { white-space: normal; overflow-wrap: anywhere; }
+    .checkout { max-width: 100%; }
+    .checkout button { height: auto; white-space: normal; }
+  }
 </style>

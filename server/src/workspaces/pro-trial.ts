@@ -4,6 +4,7 @@ import { TrialDeliveryStageError } from "./pro-trial-delivery-stage";
 import type { WorkspaceCreator } from "./create-workspace";
 import { WORKSPACE_PROVISIONING_CONFLICT, WORKSPACE_PROVISIONING_REPAIR, WorkspaceProvisioningConflict } from "./provisioning-conflict";
 import { ProvisioningBudget } from "./provisioning-budget";
+import { ProvisioningLeaseLost } from "./provisioning-lease";
 
 export type TrialOffer = {
   revision: string;
@@ -114,6 +115,7 @@ export class ProTrialService {
         throw new HttpError(503, result.code, "试用尚未完成交付，请使用原请求重试");
       }
     } catch (error) {
+      if (error instanceof ProvisioningLeaseLost) throw provisioning();
       releaseLease = !(error instanceof AtomicConflictTimeout || (error instanceof TrialDeliveryStageError && error.outcome === "timeout"));
       failure = error instanceof HttpError ? error
         : error instanceof WorkspaceProvisioningConflict

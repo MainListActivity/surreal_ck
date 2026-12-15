@@ -28,6 +28,7 @@
   import RosterMeetingAdmin from "./RosterMeetingAdmin.svelte";
   import MeetingNotes from "./MeetingNotes.svelte";
   import { getSurreal } from "../../lib/surreal";
+  import { trackKeyboardViewport } from "../../lib/keyboard-viewport";
   import { getCurrentWorkspace } from "../../lib/workspace-store.svelte";
   import { loadMembers, type WorkspaceMember } from "../../lib/members-data";
   import {
@@ -620,7 +621,7 @@
       </div>
     </div>
   {:else if stage === "room" && view}
-    <div class="room" data-testid="meeting-room">
+    <div class="room" use:trackKeyboardViewport data-testid="meeting-room">
       <div class="room-bar">
         <span class="code" data-testid="meeting-code">{copy.meetingCode} {view.room?.code}</span>
         <button class="icon" onclick={copyCode} aria-label={copy.copyMeetingCode}><Copy size={14} />{copied ? copy.copied : copy.copyCode}</button>
@@ -1051,6 +1052,7 @@
   }
   .chat-form input {
     flex: 1;
+    min-width: 0;
   }
   .invite-box {
     display: flex;
@@ -1075,6 +1077,10 @@
   }
 
   /* 手机竖屏（iOS Safari / Android Chrome）：单列布局，控制条固定在底部。 */
+  @media (pointer: coarse) {
+    input { font-size: 16px; }
+  }
+
   @media (max-width: 720px) {
     .meeting {
       padding: 12px;
@@ -1095,7 +1101,7 @@
       position: fixed;
       left: 0;
       right: 0;
-      bottom: 0;
+      bottom: var(--keyboard-viewport-bottom-inset, 0px);
       padding: 10px max(10px, env(safe-area-inset-left)) calc(10px + env(safe-area-inset-bottom));
       background: var(--surface);
       border-top: 1px solid var(--border);
@@ -1108,5 +1114,9 @@
     .controls button.solid span {
       display: inline;
     }
+  }
+
+  @media (max-width: 960px) {
+    .lobby :is(button, input), .private-entry :is(summary, button) { min-width: 40px; min-height: 40px; }
   }
 </style>
