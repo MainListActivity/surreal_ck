@@ -12,6 +12,7 @@ import { SurrealQuotaControlPlaneStore } from "../quota/control-plane-store";
 import { SurrealEntitlementRefreshService } from "../quota/entitlement-refresh";
 import { SurrealQuotaLifecycleStore } from "../quota/lifecycle-store";
 import { SurrealLifecycleBoundarySweepHandler } from "../quota/lifecycle-sweep";
+import { SubscriptionEntitlementCascade } from "../quota/subscription-cascade";
 import { operatorIntentDigest, type OperatorIntentSubmission } from "../quota/subscription-lifecycle";
 import { QuotaReconciler } from "../quota/reconciler";
 import { MaterializationWorker } from "../quota/sweeps";
@@ -35,7 +36,7 @@ import { backfillUnboundPaddleProduct, inventoryUnboundPaddleProducts } from "./
 import { createHostedTranscriptionQuotaFactory, HostedTranscriptionQuota, readHostedTranscriptionUsage } from "../meeting/hosted-transcription-quota";
 import { STREAM_SAMPLE_RATE } from "../meeting/transcribe-providers";
 import { listPendingPaddleClaims } from "../ops/legal-billing";
-import { loadRecordedPaddleEventIds } from "./paddle-reconciliation";
+import { countStalePaidEntitlements, loadRecordedPaddleEventIds } from "./paddle-reconciliation";
 
 const enabled = process.env.RUN_LOCAL_SURREALDB_TESTS === "1";
 const localTest = test.skipIf(!enabled);
@@ -1320,6 +1321,89 @@ localTest("签名退款与拒付只处理同工作区付款，部分退款不变
     expect(await quotaItems(target.workspace)).toMatchObject([{ status: "ended" }]);
   }
   expect(alerts.map(({ title }) => title)).toEqual(["Paddle 托管订阅部分退款", "Paddle 托管订阅拒付"]);
+});
+
+localTest("Paddle 权益对账忽略非 Paddle 来源的试用和 QA 套餐快照", async () => {
+  const store = new SurrealProductEntitlementStore(async () => queryClient, namespace);
+  const service = new ProductEntitlementService(store);
+  const countStale = () => countStalePaidEntitlements(new AbortController().signal, async () => db);
+  const initialStaleCount = await countStale();
+
+  await db.query(`
+    LET $template = SELECT * FROM ONLY product_plan_revision:hosted_team_v1;
+    CREATE product_plan_revision:pro_trial_v1 SET plan = product_plan:pro_trial, revision = 1,
+      resource_template = quota_plan_revision:trial_v4, content_template = $template.content_template,
+      ai_template = $template.ai_template, feature_template = $template.feature_template,
+      created_by_subject = "fixture", correlation_id = "fixture";
+  `).collect();
+
+  for (const [key, planKey, productRevision] of [
+    ["reconcile_pro_trial", "pro_trial", "pro_trial_v1"],
+    ["reconcile_qa_assignment", "hosted_team", "hosted_team_v1"],
+  ] as const) {
+    const { workspace } = await claimTarget(key, "manual");
+    await db.query(`UPDATE quota_subscription_item SET product_plan_revision = $product
+      WHERE active_workspace = $workspace;`, { workspace, product: new RecordId("product_plan_revision", productRevision) }).collect();
+    await service.refreshSubscriptionDriven(workspace.toString(), { correlationId: key });
+    await db.query(`UPDATE quota_subscription_item SET status = "ended" WHERE active_workspace = $workspace;`, { workspace }).collect();
+    expect(await store.currentSnapshot(workspace.toString())).toMatchObject({
+      baseSourceKind: "subscription", productPlanKey: planKey,
+    });
+    expect(await countStale()).toBe(initialStaleCount);
+  }
+});
+
+localTest("重新订阅后的全额退款和拒付回指已存在的无套餐权益快照", async () => {
+  const target = await claimTarget("d40_restore_lapsed");
+  await db.query("DEFINE DATABASE ws_d40_restore_lapsed;").collect();
+  const store = new SurrealProductEntitlementStore(async () => queryClient, namespace);
+  const sweep = new SurrealLifecycleBoundarySweepHandler(queryClient, new SubscriptionEntitlementCascade(
+    new SurrealEntitlementRefreshService(queryClient), new ProductEntitlementService(store), { sync: async () => {} },
+  ));
+  const current = () => store.currentSnapshot(target.workspace.toString());
+  const countStale = () => countStalePaidEntitlements(new AbortController().signal, async () => db);
+  const initialStaleCount = await countStale();
+  const refresh = async () => {
+    expect(await sweep.processPage({ cursor: "workspace:d40_restore", limit: 1, fencingToken: 1 }))
+      .toMatchObject({ nextCursor: target.workspace.toString(), processed: 1, failed: 0 });
+  };
+  const subscribe = async (suffix: string) => {
+    const subscription = hostedData(`sub_d40_restore_${suffix}`, 3, "business_usd_monthly");
+    expect((await deliver(`evt_d40_restore_${suffix}`, "subscription.created", hostedAt(80), subscription)).status).toBe(200);
+    expect(await claimPaddlePurchase(db, "sandbox", { ...target, subscriptionId: subscription.id })).toBe("claimed");
+    await refresh();
+    expect(await current()).toMatchObject({ productPlanKey: "hosted_business" });
+    expect(await countStale()).toBe(initialStaleCount);
+    return subscription;
+  };
+
+  const initial = await subscribe("initial");
+  expect((await deliver("evt_d40_restore_cancel", "subscription.canceled", hostedAt(81), {
+    ...initial, status: "canceled",
+  })).status).toBe(200);
+  await refresh();
+  const lapsed = await current();
+  expect(lapsed).toMatchObject({ baseSourceKind: "none", productPlanKey: null });
+
+  for (const action of ["refund", "chargeback"] as const) {
+    const subscription = await subscribe(action);
+    await store.pointWorkspace(target.workspace.toString(), lapsed!.id);
+    expect(await current()).toMatchObject({ productPlanKey: "hosted_business" });
+    const transactionId = `txn_d40_restore_${action}`;
+    expect((await deliver(`evt_d40_restore_txn_${action}`, "transaction.completed", hostedAt(82), {
+      id: transactionId, status: "completed", subscription_id: subscription.id, customer_id: subscription.customer_id,
+    })).status).toBe(200);
+    expect((await deliver(`evt_d40_restore_revoke_${action}`, "adjustment.updated", hostedAt(83), {
+      id: `adj_d40_restore_${action}`, action, type: "full", status: "approved", transaction_id: transactionId,
+      customer_id: subscription.customer_id,
+    })).status).toBe(200);
+    if (action === "refund") {
+      expect(await countStale()).toBe(initialStaleCount + 1);
+      await refresh();
+    }
+    expect(await current()).toMatchObject({ id: lapsed!.id, baseSourceKind: "none", productPlanKey: null, aiActions: [] });
+    expect(await countStale()).toBe(initialStaleCount);
+  }
 });
 
 localTest("先收到的全额退款在签名交易通知补齐后撤权", async () => {
