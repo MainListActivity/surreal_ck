@@ -19,6 +19,7 @@ export type GridColumnDef = {
   required?: boolean;
   options?: string[];
   constraints?: GridFieldConstraints;
+  formula?: string;
   /** 仅 fieldType === "date" 有效；dayjs 格式串，例如 "YYYY-MM-DD HH:mm:ss"。 */
   dateFormat?: string;
   /** 仅 fieldType === "reference" 有效。目标表名：app_user 或 ent_xxx。建表后不可更换。 */

@@ -393,7 +393,7 @@ describe("浏览器 adapter 的 query / liveTable 透传", () => {
         return {
           async content(data: unknown) {
             calls.push({ table, data });
-            return { id: "ent_x:new", a: 1 };
+            return [{ id: "ent_x:new", a: 1 }];
           },
         };
       },

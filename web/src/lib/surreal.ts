@@ -194,7 +194,8 @@ function createWriter(raw: RawWriter, queryLogger: SurrealQueryLogger, connectio
     ): Promise<T> {
       assertWorkspaceConnectionWritable(connection);
       return await queryLogger("CREATE type::table($table) CONTENT $data", { table, data }, async () => {
-        return (await rawCreate.call(raw, new Table(table)).content(data)) as T;
+        const records = await rawCreate.call(raw, new Table(table)).content(data);
+        return (Array.isArray(records) ? records[0] : records) as T;
       });
     },
     async deleteRecord(id: string): Promise<unknown> {

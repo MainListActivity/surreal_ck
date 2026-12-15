@@ -81,6 +81,7 @@ export function prepareRecordFields(
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(values)) {
     const column = columnByKey.get(key);
+    if (column?.fieldType === "formula") continue;
     out[key] = column ? wrapRecordField(value, column) : value;
   }
   return omitNullishSurrealFields(out);

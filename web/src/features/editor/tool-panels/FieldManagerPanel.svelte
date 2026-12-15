@@ -51,9 +51,12 @@
     await runEditorMutation(() => editorStore.confirmFieldRemoval(plan.token));
   }
 
-  async function addField() {
-    if (!canWriteSharedStructure) return;
-    await runEditorMutation(() => editorStore.addField());
+  function addField() {
+    if (!canWriteSharedStructure) {
+      globalThis.alert(copy.onlyAdminCanAddFields);
+      return;
+    }
+    editorUi.openNewFieldEditor();
   }
 
   function onDragStart(event: DragEvent, key: string) {
@@ -167,7 +170,8 @@
     type="button"
     class="add-row"
     onclick={addField}
-    disabled={!canWriteSharedStructure || !editorStore.activeSheetId || editorStore.saving}
+    title={canWriteSharedStructure ? undefined : copy.onlyAdminCanAddFields}
+    disabled={!editorStore.activeSheetId || editorStore.saving}
   >
     <Plus size={14} />
     <span>{copy.addField}</span>

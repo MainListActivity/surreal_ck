@@ -12,6 +12,7 @@ export type PrivacyRequestView = {
   respondedAt: string | null;
   decision: (typeof PRIVACY_DECISIONS)[number] | null;
   responseSummaryRef: string | null;
+  exitIntake?: { subject: string; workspace: string | null; withdrawnAt: string | null; coolingDays: number | null };
   overdue: boolean;
 };
 

@@ -411,7 +411,23 @@ export class TestKitService {
           .map((row) => String(row ?? ""))
           .filter((name) => name.length > 0);
         const userRowsScrubbed = await scrubWorkspaceUserRows(deps, dbNames, subject, email);
-        return { subject, alreadyPurged: true, workspacesPurged: 0, workspacesSkipped: 0, idpDisabled, userRowsScrubbed };
+        // 补清路径（Emmy 审计缺口 2026-12-15）：老账号首次 purge 时外成员栅栏可能把
+        // 残留库 skipped（如 NONE-subject 邀请行判定收紧前的产物），而 alreadyPurged
+        // 分支此前根本不再扫描——残留库永远没人清。重复 purge 时按 owner+本 agent 来源
+        // 补扫一遍，purgeTestWorkspace 幂等：已删的不存在即返回 purged 但计数无意义——
+        // 只统计实际还存在并被处理/跳过的库。
+        let workspacesPurged = 0;
+        let workspacesSkipped = 0;
+        const residual = rows(await db.query(
+          `SELECT VALUE id FROM workspace WHERE owner_subject = $subject AND test_origin = $origin;`,
+          { subject, origin: TestKitService.originFor(actor.subject) },
+        ));
+        for (const ref of residual) {
+          const outcome = await purgeTestWorkspace(deps, String(ref));
+          if (outcome === "purged") workspacesPurged += 1;
+          else workspacesSkipped += 1;
+        }
+        return { subject, alreadyPurged: true, workspacesPurged, workspacesSkipped, idpDisabled, userRowsScrubbed };
       }
       throw new TestKitError("not_owned", "只能清理本 agent 经 test_kit_provision 开通的测试账号");
     }

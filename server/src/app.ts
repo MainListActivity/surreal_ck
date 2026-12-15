@@ -150,6 +150,7 @@ import { createOpsRunRoutes } from "./routes/ops-run";
 import { createOpsEmployeeRuntimeRoutes } from "./routes/ops-employee-runtime";
 import { createOpsPlatformOperatorsRoutes } from "./routes/ops-platform-operators";
 import { createOpsTestSubjectsRoutes } from "./routes/ops-test-subjects";
+import { createExitIntakeRoutes } from "./routes/exit-intake";
 import { createOpsLegalBillingRoutes } from "./routes/ops-legal-billing";
 import { createOpsEndpointProbeTemporaryGrantRoutes } from "./routes/ops-endpoint-probe-temporary-grant";
 import { createOpsSurrealHealthRoutes } from "./routes/ops-surreal-health";
@@ -657,6 +658,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     .route("/", createOpsRunRoutes({ service: opsRunService }))
     .route("/", createOpsPlatformOperatorsRoutes())
     .route("/", createOpsTestSubjectsRoutes({ workspaceCreator }))
+    .route("/", createExitIntakeRoutes())
     .route("/", createOpsLegalBillingRoutes())
     .route("/", createOpsEndpointProbeTemporaryGrantRoutes())
     .route("/", createOpsEmployeeRuntimeRoutes({
@@ -694,6 +696,11 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
           dropDatabase: removeRootWorkspaceDatabase,
           cancelIdpProvision: createIdpProvisionCancellation(idpAdminSource),
           disableIdpUser: createIdpDisableUser(idpAdminSource),
+          findIdpUserByEmail: async (email: string) => {
+            const idp = await idpAdminSource();
+            if (!idp) throw new Error("idp admin not configured");
+            return await idp.findUserByEmail(email);
+          },
           workspaceDb: async (dbName) => await getRootDatabaseSession(dbName),
           protectedEmails: env.TEST_KIT_PROTECTED_EMAILS,
           now: () => new Date(),

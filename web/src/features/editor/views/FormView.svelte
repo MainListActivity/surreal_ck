@@ -44,7 +44,7 @@
   // 字段总顺序：必填字段（按 columns 原顺序） + 用户加入的非必填字段（按 optionalOrder）
   // 自动剔除已不存在的列
   const fieldOrder = $derived.by(() => {
-    const cols = tableView.visibleColumns;
+    const cols = tableView.visibleColumns.filter((col) => col.fieldType !== "formula");
     const validKeys = new Set(cols.map((c) => c.key));
     const required = cols.filter((c) => c.required).map((c) => c.key);
     const optional = optionalOrder.filter((k) => validKeys.has(k) && !required.includes(k));
@@ -58,7 +58,7 @@
   );
 
   const availableColumns = $derived(
-    tableView.visibleColumns.filter((c) => !c.required && !fieldOrder.includes(c.key)),
+    tableView.visibleColumns.filter((c) => c.fieldType !== "formula" && !c.required && !fieldOrder.includes(c.key)),
   );
 
   function setOptionalOrder(next: string[]) {

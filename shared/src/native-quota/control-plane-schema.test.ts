@@ -141,6 +141,7 @@ describe("_system native quota control-plane schema", () => {
       80,
       81,
       82,
+      83, // 退出申请登记，不改变工作区和附件生命周期。
     ];
     expect(versions).toEqual(expected);
   });

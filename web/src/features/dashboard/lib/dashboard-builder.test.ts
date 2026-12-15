@@ -168,6 +168,7 @@ describe("blankBuilderDraft / builderFieldOptions — 表单初值与字段选�
     { key: "name", label: "名称", fieldType: "text" },
     { key: "amount", label: "金额", fieldType: "currency" },
     { key: "votes", label: "票数", fieldType: "number" },
+    { key: "balance", label: "余额", fieldType: "decimal" },
     { key: "created_at", label: "创建时间", fieldType: "date" },
     { key: "owner", label: "负责人", fieldType: "reference" },
     { key: "meta", label: "元数据", fieldType: "json" },
@@ -187,10 +188,10 @@ describe("blankBuilderDraft / builderFieldOptions — 表单初值与字段选�
     });
   });
 
-  test("数值指标限 number/currency；维度排除 reference/json/id；日期字段单列", () => {
+  test("数值指标含 number/currency/decimal；维度排除 reference/json/id；日期字段单列", () => {
     const options = builderFieldOptions(columns);
-    expect(options.numericFields.map((f) => f.key)).toEqual(["amount", "votes"]);
-    expect(options.dimensionFields.map((f) => f.key)).toEqual(["name", "amount", "votes", "created_at"]);
+    expect(options.numericFields.map((f) => f.key)).toEqual(["amount", "votes", "balance"]);
+    expect(options.dimensionFields.map((f) => f.key)).toEqual(["name", "amount", "votes", "balance", "created_at"]);
     expect(options.dateFields.map((f) => f.key)).toEqual(["created_at"]);
     expect(options.allFields.map((f) => f.key)).toContain("owner");
   });

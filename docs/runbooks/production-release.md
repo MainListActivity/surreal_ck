@@ -31,3 +31,12 @@
 
 - `<ORIGIN_HOST>`、`<ORIGIN_RELEASE_DIR>`、`<ORIGIN_ENV_FILE>`、`<ORIGIN_HEALTH_URL>`：从受控发布清单取值。
 - 任何远程主机身份均独立核对。陌生或变更的指纹不自动接受；排障时不把真实指纹、私钥、地址、上游配置或内网细节复制到公开日志。
+
+## 迁移的 expand-contract 规范（可回滚性）
+
+回滚只切代码不回退 schema，旧二进制永远面对更新的 schema。因此迁移写法决定回滚安全性：
+
+- **默认只允许 expand**：加表、加 `option<>`/带 `DEFAULT` 的字段、加索引、放宽约束（含移除 EVENT）
+- **contract 拆分延后**：`REMOVE`、类型收紧、必填新字段须单独成迁移，且比最后一个写旧形状的版本晚一个完整发布周期
+- **例外须留痕**：内部表+已核查无消费者的热修可在文件头写 `-- rollback-impact: reviewed <理由>`，CI 降级为警告
+- CI 门禁 `scripts/ci/check-migration-rollback.mjs`（quality-gate lint）对 PR 新增迁移机器拦截三类 contract 写法
