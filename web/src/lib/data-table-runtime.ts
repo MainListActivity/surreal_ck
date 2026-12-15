@@ -273,6 +273,9 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     if (closed) return closed as RuntimeResult<RecordFieldRepairPlan>;
     const column = columns.find((candidate) => candidate.key === input.fieldKey);
     if (!column) return { ok: false, error: runtimeError("not-found", editorRuntime().missingField(input.fieldKey), false) };
+    if (column.fieldType === "formula") {
+      return { ok: false, error: runtimeError("validation", editorRuntime().invalidCorrection, false) };
+    }
     try {
       const rows = await conn.query<Record<string, unknown>>(
         "SELECT * FROM type::table($tb) WHERE id = $record LIMIT 1",
@@ -368,6 +371,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
       return false;
     }
     if (message.action !== "CREATE" && message.action !== "UPDATE") return false;
+    if (columns.some((column) => column.fieldType === "formula" && !Object.hasOwn(message.value, column.key))) return false;
     if (index === -1) {
       // 无筛选/排序/分组且首窗未满时，新记录必然属于当前窗口，可安全追加。
       if (message.action === "CREATE" && queryDependencyKeys(query).size === 0 && records.length < PAGE.limit) {
@@ -589,7 +593,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
       rows: input.rows,
       rowNumbers: input.rowNumbers,
       mappings: input.mappings,
-      targets: columns.map((column) => ({ column })),
+      targets: columns.filter((column) => column.fieldType !== "formula").map((column) => ({ column })),
       referenceMatches,
     });
     const rejected = [...normalized.rejected];
@@ -753,6 +757,12 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
         };
       }
 
+      let schemas: ReturnType<typeof buildSurrealFieldSchema>[];
+      try {
+        schemas = normalized.map((column) => buildSurrealFieldSchema(column, normalized));
+      } catch (cause) {
+        return { ok: false, error: runtimeError("validation", cause instanceof Error ? cause.message : String(cause), false) };
+      }
       try {
         await conn.transaction(async (tx) => {
           const allRows = await tx.query<Record<string, unknown>>(`SELECT * FROM ${meta.tableName}`);
@@ -775,14 +785,13 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
             }
           }
 
-          for (const column of normalized) {
-            const schema = buildSurrealFieldSchema(column);
+          for (const schema of schemas) {
             await tx.query(
-              `DEFINE FIELD OVERWRITE ${schema.fieldName} ON TABLE ${meta.tableName} TYPE ${schema.type}${schema.assert}`,
+              `DEFINE FIELD OVERWRITE ${schema.fieldName} ON TABLE ${meta.tableName} ${schema.definition}`,
             );
           }
           for (const column of removed) {
-            await tx.query(`UPDATE ${meta.tableName} UNSET ${column.key}`);
+            if (column.fieldType !== "formula") await tx.query(`UPDATE ${meta.tableName} UNSET ${column.key}`);
             await tx.query(`REMOVE FIELD IF EXISTS ${column.key} ON TABLE ${meta.tableName}`);
           }
           await tx.updateRecord(meta.id, {
@@ -1049,7 +1058,7 @@ async function loadRuntimeMeta(
   const seen = new Set<string>();
   for (const column of columns) {
     // 既校验 DDL 标识符，也校验 field type / reference target 等持久化 schema。
-    buildSurrealFieldSchema(column);
+    buildSurrealFieldSchema(column, columns);
     if (seen.has(column.key)) throw new Error(editorRuntime().duplicateTableField(column.key));
     seen.add(column.key);
   }
@@ -1095,9 +1104,9 @@ function coercePatchValues(
   columns: GridColumnDef[],
 ): Record<string, unknown> {
   const columnByKey = new Map(columns.map((column) => [column.key, column]));
-  return Object.fromEntries(Object.entries(values).map(([key, value]) => {
+  return Object.fromEntries(Object.entries(values).flatMap(([key, value]) => {
     const column = columnByKey.get(key);
-    return [key, column ? coerceGridFieldValue(value, column) : value];
+    return column?.fieldType === "formula" ? [] : [[key, coerceGridFieldValue(value, column)]];
   }));
 }
 
@@ -1129,7 +1138,7 @@ function validateExistingRows(
   for (const column of nextColumns) {
     const previous = previousByKey.get(column.key);
     for (const row of rows) {
-      const raw = recordValueToString(row[column.key]);
+      const raw = previous?.fieldType === "formula" ? undefined : recordValueToString(row[column.key]);
       if (raw == null && !column.required) continue;
       if (previous && storageFamily(previous) !== storageFamily(column) && !strictlyMatches(raw, column)) {
         return editorRuntime().incompatibleType(column.label);
