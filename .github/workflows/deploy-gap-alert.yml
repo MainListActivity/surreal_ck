@@ -96,9 +96,19 @@ jobs:
           fi
 
           compare_status="unavailable"
+          compare_files_json="null"
           if [[ "$main_head" =~ ^[0-9a-f]{40}$ && "$release_sha" =~ ^[0-9a-f]{40}$ ]]; then
             if compare="$(gh api "repos/$GITHUB_REPOSITORY/compare/$main_head...$release_sha" 2>/dev/null)"; then
               compare_status="$(jq -r '.status // "unavailable"' <<< "$compare")"
+              # compare/base...head 在 head 落后时不带差异文件；release 落后 main 时改用
+              # 反向 compare 取 main 相对 release 的真实文件集，供运行时等价判断。
+              if [[ "$compare_status" == "behind" ]]; then
+                if reverse_compare="$(gh api "repos/$GITHUB_REPOSITORY/compare/$release_sha...$main_head" 2>/dev/null)"; then
+                  compare_files_json="$(jq -c '[.files[]?.filename]' <<< "$reverse_compare")"
+                fi
+              else
+                compare_files_json="$(jq -c '[.files[]?.filename]' <<< "$compare")"
+              fi
             fi
           fi
 
@@ -111,6 +121,7 @@ jobs:
             --main-head "$main_head" \
             --release-sha "$release_sha" \
             --compare-status "$compare_status" \
+            --compare-files-json "$compare_files_json" \
             --deploy-runs-json "$deploy_runs_json" \
             --gate-at "$GATE_AT" \
             --watcher-run "$GITHUB_RUN_ID" \
