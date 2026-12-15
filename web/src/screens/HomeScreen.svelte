@@ -26,7 +26,7 @@
   import { workbookTemplatesStore } from "../lib/workbook-templates.svelte";
   import { currentUserDisplayName, editableDisplayName } from "../lib/display-name";
   import { canWriteSharedStructure as canWriteSharedStructureFn, isWorkspaceAdmin } from "../lib/permissions.svelte";
-  import { getConnectionState, getCurrentUser, getCurrentWorkspace } from "../lib/workspace-store.svelte";
+  import { getConnectionState, getCurrentUser, getCurrentWorkspace, getWorkspaceWriteStatus } from "../lib/workspace-store.svelte";
   import { getSurreal } from "../lib/surreal";
   import {
     connectionDotPresentation,
@@ -58,6 +58,7 @@
   import { createBrowserNavigate } from "../lib/browser-navigate";
   import { localeTag } from "../lib/i18n/locale";
   import { homeCatalog, homeIssueText, type HomeIssue } from "../lib/i18n/home";
+  import { workspaceCatalog } from "../lib/i18n/workspace";
 
   const navigateInApp = createBrowserNavigate(window);
 
@@ -91,6 +92,13 @@
   ]);
 
   const canWriteSharedStructure = $derived(canWriteSharedStructureFn());
+  const writeStatus = $derived(getWorkspaceWriteStatus());
+  const structureDisabledHint = $derived({
+    checking: $workspaceCatalog.messages.writeStatusChecking,
+    unverified: $workspaceCatalog.messages.writeStatusUnverified,
+    lapsed: $workspaceCatalog.messages.hostedReadOnly,
+    writable: copy.needsAdmin,
+  }[writeStatus]);
   const canInviteMembers = $derived(isWorkspaceAdmin());
   const workspace = $derived(getCurrentWorkspace());
   const currentUser = $derived(getCurrentUser());
@@ -348,7 +356,7 @@
           <span class="qa-icon"><Plus size={21} /></span>
           <span class="qa-text">
             <strong>{creating ? copy.creating : copy.blank}</strong>
-            <small>{canWriteSharedStructure ? copy.blankHint : copy.needsAdmin}</small>
+            <small>{canWriteSharedStructure ? copy.blankHint : structureDisabledHint}</small>
           </span>
         </button>
         <button type="button" class="qa qa-seed" onclick={() => ontemplates?.()} disabled={!canWriteSharedStructure}>
@@ -374,7 +382,7 @@
           <span class="qa-icon"><Upload size={21} /></span>
           <span class="qa-text">
             <strong>{copy.importFile}</strong>
-            <small>{canWriteSharedStructure ? copy.importHint : copy.needsAdmin}</small>
+            <small>{canWriteSharedStructure ? copy.importHint : structureDisabledHint}</small>
           </span>
         </button>
       </div>

@@ -25,11 +25,19 @@ describe("CK 第六轮 · 首页建表导入入口提前说明管理员要求", 
     const button = importButton(home);
 
     expect(button).toContain("disabled={!canWriteSharedStructure}");
-    expect(button).toContain("canWriteSharedStructure ? copy.importHint : copy.needsAdmin");
+    expect(button).toContain("canWriteSharedStructure ? copy.importHint : structureDisabledHint");
     expect([homeZh.importHint, homeZh.needsAdmin]).toEqual(["Excel / CSV · 自动识别字段", "需要管理员权限"]);
     // 点击和文件变更都要提前拦住，不能落到向导里才报权限
     expect(home).toMatch(/function handleImportClick\(\) \{\s*if \(!canWriteSharedStructure\) return;/);
     expect(home).toMatch(/async function handleImportFile\(event: Event\): Promise<void> \{\s*if \(!canWriteSharedStructure\) return;/);
+  });
+
+  test("建簿与导入卡片先说明工作区写入状态，确认可写后才提示非管理员", () => {
+    const home = readScreen("HomeScreen.svelte");
+
+    expect(home).toContain("const writeStatus = $derived(getWorkspaceWriteStatus())");
+    expect(home).toMatch(/const structureDisabledHint = \$derived\(\{\s*checking: \$workspaceCatalog\.messages\.writeStatusChecking,\s*unverified: \$workspaceCatalog\.messages\.writeStatusUnverified,\s*lapsed: \$workspaceCatalog\.messages\.hostedReadOnly,\s*writable: copy\.needsAdmin,\s*\}\[writeStatus\]\)/);
+    expect(home).toContain("canWriteSharedStructure ? copy.blankHint : structureDisabledHint");
   });
 
   test("首页入口确认是建表路径：新建工作簿，不映射现有数据表", () => {
