@@ -464,6 +464,11 @@ def run_dependency_gate(command: str, cwd: Path) -> str | None:
         return "dependency-gate-timeout"
     if proc.returncode == 0:
         return None
+    # 依赖门禁脚本只输出漏洞 id/包名/CVSS；保留该 stdout 让告警可执行。
+    # stderr 不转发，避免把下载/运行时噪声或环境细节带进公开 Actions 日志。
+    stdout = proc.stdout.decode("utf-8", "replace").strip()
+    if stdout:
+        print(stdout[-4000:])
     return f"dependency-gate-exit-{proc.returncode}"
 
 
