@@ -389,7 +389,7 @@
 {/snippet}
 
 {#if layout === "page"}
-  <section class="dialog page-layout" aria-labelledby="claims-import-title" lang={localeTag(language)}>
+  <section class="dialog page-layout" aria-labelledby="claims-import-title" data-refresh-busy={busy} lang={localeTag(language)}>
     {@render content()}
   </section>
 {:else}
@@ -400,7 +400,7 @@
     aria-modal="true"
     tabindex="-1"
     use:modalDialog={{ onescape: () => !busy && onclose?.() }}
-    aria-labelledby="claims-import-title" lang={localeTag(language)}
+    aria-labelledby="claims-import-title" data-refresh-busy={busy} lang={localeTag(language)}
   >
     {@render content()}
   </div>

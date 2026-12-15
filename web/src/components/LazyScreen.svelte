@@ -1,7 +1,7 @@
 <script lang="ts" generics="T">
   import type { Snippet } from "svelte";
   import { shellCatalog } from "../lib/i18n/shell";
-  import { browserChunkRecoveryEnv, recoverFromStaleChunks } from "../lib/chunk-recovery";
+  import { requestRefresh } from "../lib/runtime-update";
 
   let { load, enabled = true, children }: {
     load: () => Promise<{ default: T }>;
@@ -15,15 +15,6 @@
     if (enabled && !request) request = load();
   });
 
-  // Vite 的 preloadError 默认会继续拒绝 import()（包括 CSS 预加载）。
-  // 只在失败的分支仍挂载时触发恢复，不拦截其他页面或语言包的预加载。
-  function recover(_node: HTMLElement, error: unknown) {
-    try {
-      void recoverFromStaleChunks(error, browserChunkRecoveryEnv()).catch(() => {});
-    } catch {
-      // 禁止访问 sessionStorage 时仍提供手动重载。
-    }
-  }
 </script>
 
 {#if request}
@@ -31,10 +22,10 @@
     <div class="load-state" role="status">{$shellCatalog.messages.loadingPage}</div>
   {:then screen}
     {@render children(screen.default)}
-  {:catch error}
-    <div class="load-state" role="alert" use:recover={error}>
+  {:catch}
+    <div class="load-state" role="alert">
       <p>{$shellCatalog.messages.pageLoadFailed}</p>
-      <button type="button" onclick={() => window.location.reload()}>{$shellCatalog.messages.reloadPage}</button>
+      <button type="button" onclick={requestRefresh}>{$shellCatalog.messages.reloadPage}</button>
     </div>
   {/await}
 {/if}

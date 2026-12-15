@@ -124,7 +124,7 @@
   }
 </script>
 
-<header class="doc-topbar">
+<header class="doc-topbar" data-refresh-busy={saving}>
   <button class="icon-btn" aria-label={copy.back} onclick={() => onback?.()}>
     <ChevronLeft size={17} />
   </button>
