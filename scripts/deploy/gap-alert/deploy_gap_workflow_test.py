@@ -27,6 +27,9 @@ class DeployGapWorkflowTest(unittest.TestCase):
         self.assertIn("--release '$FAILED_RUN' '$FAILED_SHA'", WORKFLOW)
         self.assertNotIn("--release '$GITHUB_RUN_ID' '$GATE_SHA'", WORKFLOW)
 
+    def test_gap_watcher_uses_full_checkout_so_tests_do_not_depend_on_sparse_paths(self):
+        self.assertNotIn("sparse-checkout:", WORKFLOW)
+
 
 if __name__ == "__main__":
     unittest.main()
