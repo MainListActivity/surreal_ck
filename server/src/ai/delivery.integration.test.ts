@@ -2,7 +2,7 @@ import { beforeAll, afterAll, test, expect } from "bun:test";
 import { loadPlatformContentScripts } from "@surreal-ck/shared/platform-content-schema";
 import type { ContentResearchSessionFactory } from "../research/window";
 import { Hono } from "hono";
-import { Surreal, StringRecordId } from "surrealdb";
+import { RecordId, Surreal, StringRecordId } from "surrealdb";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { createDefaultAiContextSnapshot, type ChatStreamEvent } from "@surreal-ck/shared";
 import { ChatDeliveryStore, requestDigest, authorizeDelivery, type DeliveryPlatformVerifier } from "./delivery-store";
@@ -14,6 +14,8 @@ import { createAiChatRoutes, type AiAllowanceGate } from "../routes/ai-chat";
 import { AiAllowanceService, type Queryable } from "../ai-allowance/service";
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
+import { planContentReaderExchange } from "../content/reader-exchange";
+import { fetchContentEntitlementAuthority, fetchContentReaderFactsByVersion } from "../content/reader-projection";
 
 const local = test.skipIf(process.env.RUN_LOCAL_SURREALDB_TESTS !== "1");
 const url = process.env.LOCAL_SURREAL_URL ?? "ws://127.0.0.1:18895/rpc";
@@ -236,18 +238,43 @@ local("platform evidence re-verification reads current facts: license/item/colle
   const contentRoot = new Surreal(); connections.push(contentRoot);
   await contentRoot.connect(url, { authentication: rootAuthentication, namespace: "d1_test", database: contentDb });
   for (const script of await loadPlatformContentScripts()) await contentRoot.query(script.sql);
+  const projectionPassword = crypto.randomUUID();
   await contentRoot.query(`
     CREATE content_source:s SET source_key='s', label='synthetic', base_url='https://example.invalid', status='active', allowed_actions=['publish'];
     CREATE source_license_revision:l SET source=content_source:s, revision=1, license_kind='synthetic', allowed_actions=['browse','search','read','cite','export','research','generate'], effective_from=time::now()-1h, created_by_subject='fixture';
     CREATE content_item:i SET public_id='i', kind='legislation', publication_status='published';
     CREATE content_version:v SET public_id='v', item=content_item:i, revision=1, source=content_source:s, source_url='https://example.invalid', fetched_at=time::now(), title='synthetic', body_text='synthetic body', body_sha256='fixture', source_form='full_text', evidence=[], field_issues=[], processing={}, content_kind_payload={}, created_by_subject='fixture';
     CREATE content_collection_binding:b SET item=content_item:i, collections=['core'];
-  `);
-  // _system 成员索引与权益快照用存根（夹具无 _system 库）；平台事实用真实 schema 库查询。
+    CREATE $authority SET generation=rand::uuid(), revision=1, digest='sha256:fixture', write_nonce=rand::uuid();
+    CREATE content_projection_identity:server SET active=true;
+    CREATE content_projection_credential:server SET secret_hash=crypto::argon2::generate($pass);
+  `, { authority: new RecordId("content_entitlement_authority", [db]), pass: projectionPassword });
+  const contentSync = new Surreal(); connections.push(contentSync);
+  await contentSync.connect(url, { namespace: "d1_test", database: contentDb });
+  await contentSync.signin({ namespace: "d1_test", database: contentDb, access: "content_projection_sync",
+    variables: { pass: projectionPassword } });
+  // 取真实权威代际，复用与生产 search exchange 相同的签发谓词，不能手写裸 revision。
+  const authority = await fetchContentEntitlementAuthority(contentSync, db);
+  expect(authority?.revision).toBe(1);
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const issued = planContentReaderExchange({
+    body: { contentPublicId: "v" }, subject: "member", workspaceDb: db,
+    workspaceActive: true, membership: "active", activeSubjects: ["member"],
+    subjectExpiresAtSeconds: nowSeconds + 600, nowSeconds, subjectIsContentReader: false,
+    namespace: "d1_test", database: contentDb,
+    entitlement: { revision: 1, digest: "sha256:fixture", generation: authority!.generation,
+      resolverVersion: "test", effectiveUntilSeconds: null, collections: ["core"],
+      contentActions: ["browse", "read", "cite"], aiActions: ["research"] },
+    content: await fetchContentReaderFactsByVersion(contentSync, "content_version:v"),
+  });
+  if (!issued.ok) throw new Error("fixture lease plan failed: " + issued.error);
+  const lease = issued.plan.idp;
+  expect(lease.entitlementRevision).toBe("1:" + authority!.generation);
+  // _system 成员索引与权益快照用存根；代际及平台事实走真实受限 RECORD 会话。
   const verifier = createDeliveryVerifierFactory({
     systemSession: async () => ({ query: async () => [[{ subject: "member", disabled_at: null, workspace: { id: "workspace:ws_test", status: "active" } }]] }),
     workspaceSession: async () => ({ query: async () => [[{ id: "user:member", disabled_at: null }]] }),
-    contentSession: async () => contentRoot,
+    contentSession: async () => contentSync,
     currentSnapshot: async () => ({
       id: "workspace_product_entitlement:fixture", workspaceId: "workspace:ws_test", workspaceSlug: "ws_test",
       revision: 1, digest: "sha256:fixture", summary: "fixture", resolverVersion: "test",
@@ -260,7 +287,7 @@ local("platform evidence re-verification reads current facts: license/item/colle
     rolloutGates: async () => "enabled",
   });
   const h = makeApp(async i => {
-    i.pushChunk({ streamId: i.streamId, type: "done", message: { id: "licensed", role: "assistant", content: "licensed result", context, createdAt: new Date().toISOString() }, toolCalls: [], deliveryProof: [{ authorization: { workspaceId: db, kind: "ready", revision: "1", digest: "sha256:fixture", leaseEndSeconds: Date.now()/1000+60 }, platform: [{ versionId: "content_version:v", bodySha256: "fixture", cite: true }], private: [] }] });
+    i.pushChunk({ streamId: i.streamId, type: "done", message: { id: "licensed", role: "assistant", content: "licensed result", context, createdAt: new Date().toISOString() }, toolCalls: [], deliveryProof: [{ authorization: { workspaceId: db, kind: "ready", revision: lease.entitlementRevision, digest: "sha256:fixture", leaseEndSeconds: lease.leaseEndSeconds }, platform: [{ versionId: "content_version:v", bodySha256: "fixture", cite: true }], private: [] }] });
     return { runId: i.runId, finalText: "licensed result", status: "success" };
   }, { verifier });
   const r = await h.post("/api/chat", { message: "licensed research", idempotencyKey: "licensed" }); expect(r.status).toBe(200);
@@ -286,6 +313,12 @@ local("platform evidence re-verification reads current facts: license/item/colle
     await contentRoot.query(restore);
   }
   expect((await h.post(`/api/chat/runs/${runId}/recover`)).status).toBe(200);
+  // 代际轮换与同权限续签是两回事：即使数值、摘要和逐项事实一致旧回复也不能补取。
+  await contentRoot.query("UPDATE $authority SET generation=rand::uuid();", {
+    authority: new RecordId("content_entitlement_authority", [db]),
+  });
+  expect((await h.post(`/api/chat/runs/${runId}/recover`)).status).toBe(409);
+  await expect(h.registry.get(runId)!.authorize!()).rejects.toMatchObject({ status: 409, code: "authorization_changed" });
   expect((await ledger(runId)).filter(e => e.kind === "settle")).toHaveLength(1);
   expect((await ledger(runId)).filter(e => e.kind === "reserve")).toHaveLength(1);
 });

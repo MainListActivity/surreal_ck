@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Hono } from "hono";
 import type { MiddlewareHandler } from "hono";
-import type { Surreal } from "surrealdb";
+import { QueryError, type Surreal } from "surrealdb";
 import { AI_CHAT_ACTION_KEY, createDefaultAiContextSnapshot } from "@surreal-ck/shared";
 import type { AppBindings } from "../hono-types";
 import { handleError } from "../middleware/error";
@@ -1048,6 +1048,50 @@ describe("POST /api/chat/runs/:runId/recover", () => {
     expect(body.streamToken).toBeTruthy();
     expect(body.streamUrl).toBe("/api/chat/stream?runId=run-1");
     expect(registry.resolveStreamToken({ runId: "run-1", streamToken: body.streamToken })?.ownerSubject).toBe(testUser.subject);
+  });
+
+  test("续跑窗口事务冲突只允许核对原轮，决策复原、零新轮和零扣费", async () => {
+    const { session: fenceSession, fence } = makeFenceSession();
+    const workflow = { status: "suspended", state: { suspendedPaths: { "execute-one": [0] }, context: {
+      "execute-one": { status: "suspended", suspendPayload: writeConfirmPayload, suspendedAt: 1 },
+    } } };
+    let attempts = 0;
+    const session = {
+      close: async () => {},
+      async query(sql: string, params?: Record<string, unknown>) {
+        if (sql.includes("UPDATE workflow_run SET resume_fence")) {
+          attempts++;
+          throw new QueryError({ code: -32000, message: "Transaction conflict: PRIVATE_TRACE_FIXTURE" });
+        }
+        if (sql.includes("FROM chat_delivery")) return [[{ run_id: "run-1", status: "suspended" }]];
+        if (sql.includes("FROM workflow_run")) return [[workflow]];
+        if (sql.includes("RETURN fn::current_user() != NONE")) return [true];
+        return fenceSession.query(sql, params);
+      },
+    } as unknown as Surreal;
+    const service = stubService();
+    const usage: string[] = [];
+    const app = makeApp({ deliveries, service, sessionFactory: async () => session,
+      allowance: { async reserve(){ usage.push("reserve"); return { metered: true }; },
+        async resume(){ usage.push("resume"); return { metered: true }; },
+        async finishByRun(){ usage.push("finish"); } },
+    });
+    const r = await app.request("/api/chat/runs/run-1/resume", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ runId: "run-1", decision: { kind: "write-rejected" } }),
+    });
+    expect(r.status).toBe(409);
+    const result = await r.text();
+    expect(JSON.parse(result).error.code).toBe("chat-resume-window-busy");
+    expect(result).not.toContain("PRIVATE_TRACE_FIXTURE");
+    expect(attempts).toBe(1);
+    expect(fence.status).toBe("pending");
+    const recovered = await app.request("/api/chat/runs/run-1/recover", { method: "POST" });
+    expect(recovered.status).toBe(200);
+    expect(await recovered.json()).toMatchObject({ runId: "run-1", suspended: { kind: "await-write-confirm" } });
+    expect(usage).toEqual([]);
+    expect(service.startCalls).toEqual([]);
+    expect(service.resumeCalls).toEqual([]);
   });
 
   test("跨节点续跑已受理后，旧 origin 不重挂旧执行段或返回旧卡", async () => {

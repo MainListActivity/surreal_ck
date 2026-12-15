@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { citationStatusRequestSchema } from "@surreal-ck/shared";
 import {
   assembleResearchAnswer,
   buildResearchPrompt,
@@ -9,7 +10,7 @@ import {
   type CorpusAvailability,
 } from "./research-answer";
 
-function registryWithCite() {
+function registryWithCite(entitlementRevision?: string) {
   const registry = createEvidenceRegistry(12);
   const platformHandle = registry.register({
     sourceType: "platform",
@@ -26,6 +27,7 @@ function registryWithCite() {
       bodySha256: "d".repeat(64),
       kind: "legislation",
       versionLabel: "2026 修订",
+      entitlementRevision,
     },
   })!;
   const privateHandle = registry.register({
@@ -41,6 +43,26 @@ function registryWithCite() {
   })!;
   return { registry, platformHandle, privateHandle };
 }
+
+test("真实租约代际产生可核验的引用，历史展示只携带捕获修订", () => {
+  const generation = "940f33c2-52b1-4bec-a23b-aa698fa96322";
+  const { registry, platformHandle } = registryWithCite("17:" + generation);
+  const citation = citationDTO(registry, platformHandle, 1);
+  expect(citation.platformContent).toMatchObject({ versionPublicId: "a-v1", entitlementRevision: "17" });
+  const parsed = citationStatusRequestSchema.parse({ citations: [{
+    index: citation.index, versionPublicId: citation.platformContent?.versionPublicId,
+    captureEntitlementRevision: citation.platformContent?.entitlementRevision,
+  }] });
+  expect(parsed.citations[0]?.captureEntitlementRevision).toBe("17");
+  expect(JSON.stringify(citation)).not.toContain(generation);
+});
+
+test("保留数字修订兼容；坏代际不得冒充历史引用捕获依据", () => {
+  for (const [from, to] of [["17", "17"], ["17:other", undefined], ["0", undefined], [undefined, undefined]]) {
+    const { registry, platformHandle } = registryWithCite(from);
+    expect(citationDTO(registry, platformHandle, 1).platformContent?.entitlementRevision).toBe(to);
+  }
+});
 
 describe("research evidence registry", () => {
   test("登记返回递增句柄并按来源去重", () => {

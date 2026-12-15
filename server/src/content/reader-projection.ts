@@ -117,6 +117,27 @@ export async function fetchContentReaderCatalogTargets(
   return { publishedCollectionKeys: published, targets };
 }
 
+const AUTHORITY_GENERATION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+/** 从同一授权事实库只读代际，不调和权益、不续租、不写投影。 */
+export async function fetchContentEntitlementAuthority(
+  db: ProjectionQueryClient,
+  workspaceDb: string,
+): Promise<{ generation: string; revision: number; digest: string } | null> {
+  const result = await db.query(
+    "SELECT <string>generation AS generation, revision, digest FROM $authority LIMIT 1;",
+    { authority: new RecordId("content_entitlement_authority", [workspaceDb]) },
+  );
+  const row = Array.isArray(result) && Array.isArray(result[0]) ? result[0][0] as Row | undefined : undefined;
+  const generation = row?.generation;
+  const revision = typeof row?.revision === "bigint" ? Number(row.revision) : row?.revision;
+  const digest = row?.digest;
+  if (typeof generation !== "string" || !AUTHORITY_GENERATION.test(generation)
+    || typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 1
+    || typeof digest !== "string" || !digest.startsWith("sha256:")) return null;
+  return { generation, revision, digest };
+}
+
 export type ContentReaderFacts = ContentReaderTarget & { publicId: string | null; bodySha256: string | null };
 
 /**

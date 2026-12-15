@@ -1169,6 +1169,34 @@ describe("各类续跑决定的 HTTP 应答恢复", () => {
   }
 });
 
+test("续跑事务冲突后只核对原轮，不把授权误报为变化", async () => {
+  const runId = "run-1";
+  const suspendKey = "execute-one#0";
+  const suspended = { kind: "resource-candidates", runId, suspendKey,
+    candidates: [{ id: "one", label: "资料一" }] } satisfies WorkflowSuspendedEvent;
+  const calls: string[] = [];
+  const h = harness({
+    async resumeChat(id) {
+      calls.push("resume:" + id);
+      throw Object.assign(new Error("恢复暂时忙"), { status: 409, code: "chat-resume-window-busy" });
+    },
+    async recoverChat(id) {
+      calls.push("recover:" + id);
+      return { runId: id, streamUrl: "", streamToken: "", suspended };
+    },
+  });
+  const sent = h.session.sendMessage("查找资料", context());
+  h.start.resolve({ runId, streamUrl: "/stream", streamToken: "fixture" });
+  await sent;
+  h.emit({ kind: "suspend", runId, payload: suspended });
+  await h.session.chooseCandidate("id-2", "one", suspendKey);
+  expect(calls).toEqual(["resume:" + runId, "recover:" + runId]);
+  expect(h.starts).toHaveLength(1);
+  expect(h.session.snapshot()).toMatchObject({ sending: false, regenerateMessageId: null,
+    pendingIntents: [{ kind: "resource-candidates", dismissed: false }] });
+  h.session.dispose();
+});
+
 describe("候选卡收口与重新提问", () => {
   const storageKey = "sck.ai.pending:acme";
 
