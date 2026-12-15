@@ -924,6 +924,6 @@
     .page-head, .section-head { flex-wrap: wrap; }
     .member-main strong, .member-main small, .checkout { white-space: normal; overflow-wrap: anywhere; }
     .checkout { max-width: 100%; }
-    .checkout button { height: auto; white-space: normal; }
+    .checkout :is(button, a) { height: auto; min-height: 40px; white-space: normal; }
   }
 </style>
