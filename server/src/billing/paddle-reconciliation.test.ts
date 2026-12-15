@@ -61,6 +61,25 @@ test("只读分页获取本站通知，按 7 天窗口、环境及 event_id 对�
   expect(missing).toHaveBeenCalledWith("sandbox", { event_id: paddleId("evt", "2"), notification_id: paddleId("ntf", "2") });
 });
 
+test("replay 后原通知与新通知同 event_id 并存：已入库即不误报缺失", async () => {
+  // 2026-12-15 生产漂移演练实证路径：replay 产生新 notification_id 但 event_id 不变，
+  // 对账按 event_id 匹配——本地已入库（无论哪次投递入库的）即视为无漂移。
+  const missing = mock(() => {});
+  const loadRecorded = mock(async () => [paddleId("evt", "1")]);
+  const fetcher = mock(async (url: URL) => {
+    if (url.pathname === "/notification-settings") return page([target]);
+    // 同一 event 的原始通知（ntf 1）与 replay 通知（ntf 9）同时出现在通知日志。
+    return page([notice("1", "1"), notice("1", "9")]);
+  });
+  const signal = new AbortController().signal;
+  const missingEvents = await reconcilePaddleNotifications(sandbox, signal, { fetcher, now: () => now, loadRecorded, onMissing: missing });
+  expect(missingEvents).toEqual([]);
+  expect(missing).not.toHaveBeenCalled();
+  // 同一 event_id 只核对一次（去重），且核对的是 event_id 不是 notification_id。
+  expect(loadRecorded).toHaveBeenCalledTimes(1);
+  expect(loadRecorded).toHaveBeenCalledWith("sandbox", [paddleId("evt", "1")], signal);
+});
+
 test("拒绝跨域分页及不明确的通知目标", async () => {
   const config = { ...sandbox, environment: "production" } as const;
   const signal = new AbortController().signal;
