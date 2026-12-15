@@ -73,6 +73,7 @@ test("主机执行脚本不得依赖 jq / node / podman 4+（scripts/deploy 主�
     "scripts/deploy/origin-release.sh",
     "scripts/deploy/origin-pre-start.sh",
     "scripts/deploy/origin-pre-start-check.sh",
+    "scripts/deploy/surrealdb-blue-green.sh",
   ];
   const offenders: string[] = [];
   for (const rel of hostScripts) {

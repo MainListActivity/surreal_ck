@@ -67,7 +67,7 @@
 
 ## 窗口内：按顺序执行
 
-1. 从测试方拿到停流确认；按照经现场验证的 Caddy 维护配置阻断公网数据库 HTTP / WSS（503 + Retry-After），确认没有接流；暂停所有绕过 Origin 的定时写入。停止 Origin，避免其在数据库不可用或探测期间自动启动迁移。不要直接复用备份围栏的 Caddy 改写或旗标跨重启。记录用户可见中断开始的 UTC 时间。
+1. 从测试方拿到停流确认；按照经现场验证的 Caddy 维护配置阻断公网数据库 HTTP / WSS（503 + Retry-After），确认没有接流；暂停所有绕过 Origin 的定时写入。停止 Origin，避免其在数据库不可用或探测期间自动启动迁移。不要直接复用备份围栏的 Caddy 改写或旗标跨重启。用 `changed_at=$(date -u '+%F %T')` 记录用户可见中断开始的 UTC 时间。
 2. 在保持维护模式的前提下执行：
 
    ```bash
@@ -93,7 +93,7 @@
    ```
 
    核对 capability 的存储认证状态与切换前读回相同；检查数据库本次启动日志没有迁移、存储格式、鉴权、节点注册或配额错误。用既有只读备份/运维探针确认仍经 `:8000` 访问 TiKV，不启动备份任务。
-3. 仅在数据库读回通过、且无 Origin 围栏旗标时启动 Origin。等待 `http://127.0.0.1:8080/health` 返回 `status=ok, surrealdb=up`，以 `journalctl -u surreal-ck-hono.service --since "$changed_at"` 核对本次启动无迁移租约错误，其中 `changed_at` 取本次窗口开始 UTC。**仍在维护状态时**若检查失败，进入回退，不开放流量。
+3. 仅在数据库读回通过、且无 Origin 围栏旗标时启动 Origin。等待 `http://127.0.0.1:8080/health` 返回 `status=ok, surrealdb=up`，以 `journalctl --utc -u surreal-ck-hono.service --since "$changed_at UTC"` 核对本次启动无迁移租约错误。**仍在维护状态时**若检查失败，进入回退，不开放流量。
 4. 按现场 Caddy 配置解除维护，记录结束 UTC；少量使用专用试用账号验证登录及 WSS 重连、新登记 LIVE、写入后另一标签页收到通知。对照测试工作区原生配额读回和记录数增量，删除测试记录后复核恢复基线；不运行全库 `REBUILD QUOTA`。核对公网及 Origin 健康后恢复定时写入。登记镜像摘要、前后版本、起止时间、探针结果及任何异常；Cloudflare 请求单次不超过 2,000、全天不超过 10,000。
 
 ## 回退
