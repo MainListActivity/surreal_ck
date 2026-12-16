@@ -8,9 +8,11 @@ import { SurrealProductEntitlementStore } from "../product-entitlement/store";
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { createServer } from "node:net";
+import { deepStrictEqual } from "node:assert";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Surreal, DateTime, StringRecordId } from "surrealdb";
+import { loadTemplateScripts, WORKSPACE_TEMPLATE_VERSION } from "@surreal-ck/shared/workspace-template";
+import { Surreal, DateTime, RecordId, StringRecordId, escapeIdent, jsonify } from "surrealdb";
 import { closeRootConnection, getRootDatabaseSession, initRootConnection } from "../db/root-connection";
 import { seedQuotaPlans } from "../db/quota-plan-seed";
 import { SurrealNativeQuotaClient } from "../db/native-quota/client";
@@ -167,6 +169,107 @@ describe("workspace provisioning against local SurrealDB", () => {
     getDbSession, namespace, loadTemplateScripts: async () => [], loadTemplatePackScripts: async () => [],
   };
   const conflict = () => ({ kind: "Quota", details: { code: "quota_conflict", retryable: true, details: {} } });
+
+  test.skipIf(!RUN_INTEGRATION || !testTiKV)("新库与逐条迁移的结构、数据、版本和原生配额一致", async () => {
+    const loginIds = new Set<string>();
+    const snapshot = async (serial: boolean, id = serial ? "serialtemplate" : "defaulttemplate") => {
+      const name = "ws_" + id;
+      const stats = { calls: 0, errors: 0, wallMs: 0 };
+      const creator = createWorkspaceCreator({
+        namespace, generateId: () => id,
+        async getDbSession(database, ns) {
+          const client = await getDbSession(database, ns);
+          if (database !== name) return client;
+          const session = sessions.get(name)!;
+          return { async query(sql, vars) {
+            const start = performance.now();
+            stats.calls++;
+            try {
+              return await session.query(sql, vars);
+            } catch (error) {
+              stats.errors++;
+              throw error;
+            } finally {
+              stats.wallMs += performance.now() - start;
+            }
+          } };
+        },
+        ...(serial ? { loadTemplateScripts: () => loadTemplateScripts({ oidcJwksUrl: env.OIDC_JWKS_URL }) } : {}),
+        loadTemplatePackScripts: async () => [],
+      });
+      await expect(creator.createWorkspace(manual(id))).resolves.toMatchObject({ kind: "created", dbName: name });
+      const db = sessions.get(name)!;
+      const start = performance.now();
+      for (let i = 0; i < 20; i++) await db.query("RETURN 1;");
+      console.info("[provisioning] TiKV timings", JSON.stringify({
+        serial, ...stats, meanProbeMs: (performance.now() - start) / 20,
+      }));
+      const [catalog] = await db.query<[{ tables: Record<string, string> }]>("INFO FOR DB;");
+      const tables = Object.keys(catalog.tables).sort();
+      const sql = tables.map(table => {
+        const ident = escapeIdent(table);
+        return `INFO FOR TABLE ${ident}; SELECT * FROM ${ident} ORDER BY id;`;
+      }).join("\n");
+      const rows = await db.query<unknown[]>(sql);
+      expect(rows).toHaveLength(tables.length * 2);
+      const data = tables.map((table, i) => {
+        const records = rows[i * 2 + 1] as Record<string, unknown>[];
+        if (table === "funnel_event") expect(records).toMatchObject([{ event: "first_login", day: expect.any(String), created_at: expect.any(DateTime) }]);
+        if (table === "schema_version") expect(records).toMatchObject([{ version: WORKSPACE_TEMPLATE_VERSION }]);
+        for (const row of records) {
+          // 060 的 user_first_login_funnel 由数据库分配 ID。只规范化首次登录行，
+          // 两次逐条安装和默认安装都必须恰好生成一个互不相同的合法 ID。
+          if (table === "funnel_event" && row.event === "first_login") {
+            if (!(row.id instanceof RecordId) || row.id.table.name !== table || typeof row.id.id !== "string") {
+              throw new Error("invalid first_login record ID");
+            }
+            expect(row.id.id).toMatch(/^[a-z0-9]{20}$/);
+            loginIds.add(row.id.id);
+            row.id = "generated-first-login";
+          }
+          if (table === "user") row.id = "owner";
+          if (table === "creditor_announcement_reader") {
+            expect(typeof row.secret === "string" && row.secret.length === 72).toBe(true);
+            row.secret = "generated";
+          }
+          for (const key of ["created_at", "updated_at", "published_at", "last_seen_at", "applied_at"]) {
+            if (row[key] instanceof DateTime) row[key] = "datetime";
+          }
+        }
+        // guaranteed 是引擎字段验证缓存，保留全部迁移记录与 generation。
+        const definition = rows[i * 2] as { migrations?: { guaranteed?: unknown } };
+        if (definition.migrations) delete definition.migrations.guaranteed;
+        return { table, definition, records: jsonify(records) };
+      });
+      const quota = await new SurrealNativeQuotaClient(await getDbSession("_system", namespace)).info(name);
+      expect(quota.ledger).toMatchObject({ state: "ready", usage_trusted: true });
+      expect(quota.policy).not.toBeNull();
+      return { catalog, data, policy: quota.policy, usage: quota.usage };
+    };
+    const reference = await snapshot(true);
+    const repeat = await snapshot(true, "repeattemplate");
+    expect(loginIds.size).toBe(2);
+    const compare = (actual: typeof reference) => {
+      deepStrictEqual(actual.catalog, reference.catalog);
+      deepStrictEqual(actual.policy, reference.policy);
+      deepStrictEqual(actual.usage, reference.usage);
+      deepStrictEqual(actual.data.length, reference.data.length);
+      for (const [index, table] of actual.data.entries()) {
+        const expected = reference.data[index]!;
+        deepStrictEqual(table.table, expected.table);
+        try {
+          deepStrictEqual(table.definition, expected.definition);
+          deepStrictEqual(table.records, expected.records);
+        } catch (error) {
+          console.error("模板比对失败", table.table);
+          throw error;
+        }
+      }
+    };
+    compare(repeat);
+    compare(await snapshot(false));
+    expect(loginIds.size).toBe(3);
+  }, 300_000);
 
   localTest("慢模板尚未执行完时续租，其他执行者不能接管", async () => {
     const input = manual("template-heartbeat");

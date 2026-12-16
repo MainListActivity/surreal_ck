@@ -125,7 +125,7 @@ const MAX_DB_NAME_ATTEMPTS = 5;
 const PROVISIONING_QUERY_TIMEOUT_MS = 30_000;
 const PROVISIONING_MAX_ATTEMPTS = 6;
 // 仅批处理已验证可共用事务的内置迁移；新增迁移先沿用独立执行路径。
-const LAST_BATCHABLE_TEMPLATE_VERSION = 91;
+const LAST_BATCHABLE_TEMPLATE_VERSION = 103;
 // 保留 001 的检查点先于 002：原有流程会先隐式创建 schema_version 表。
 const FIRST_BATCHABLE_TEMPLATE_VERSION = 2;
 // 084 删除 081 创建的索引，必须在索引定义已提交后单独执行。
@@ -1567,6 +1567,8 @@ async function tryCreateWorkspace({
         | { fromVersion: number; toVersion: number; elapsedMs: number }
         | undefined,
     };
+    const profile = process.env.SURREAL_TEST_KIT_TIKV === "1"
+      ? new Array<{ from: number; to: number; ms: number }>() : undefined;
     const noteSingleMigration = () => {
       chainStats.singleMigrations += 1;
       chainStats.migrations += 1;
@@ -1576,9 +1578,14 @@ async function tryCreateWorkspace({
       if (script.version <= templateVersion) continue;
       const { batch, ddlStatements, next } = planBatch(script, i);
       i = next;
+      const stepStart = performance.now();
+      const recordStep = () => profile?.push({
+        from: script.version, to: batch[batch.length - 1]!.version, ms: Math.round(performance.now() - stepStart),
+      });
       if (ddlStatements === undefined || ddlStatements > MAX_TEMPLATE_BATCH_DDL_STATEMENTS) {
         await applySingleMigration(script);
         noteSingleMigration();
+        recordStep();
         reportBatch();
         continue;
       }
@@ -1638,8 +1645,10 @@ async function tryCreateWorkspace({
       } else if (!chainStats.slowest || batchElapsed > chainStats.slowest.elapsedMs) {
         chainStats.slowest = { fromVersion: script.version, toVersion: version, elapsedMs: batchElapsed };
       }
+      recordStep();
       reportBatch();
     }
+    if (profile) console.info("[provisioning] TiKV steps", JSON.stringify(profile));
     if (chainStats.migrations > 0) {
       console.info("[pro-trial] template chain completed", {
         claim: trial?.claimId,
