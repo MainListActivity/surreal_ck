@@ -4,6 +4,8 @@ import { assertWorkspaceConnectionWritable, inheritWorkspaceWriteState, setWorks
 import { closeSurrealBounded } from "./surreal-close";
 
 const MAX_DELAY = 60_000;
+const FAST_RECONNECT_MS = 180_000;
+const RENEW_SPREAD_MS = 4_000;
 const LIVE_SPACING = 100;
 const DRAIN_POLL = 2_000;
 const MAX_OVERLAP_EVENTS = 4_096;
@@ -15,7 +17,15 @@ export function reconnectDelay(attempt: number, random: () => number): number {
   return Math.min(MAX_DELAY, Math.round(base * (0.8 + 0.4 * random())));
 }
 
+// 连接重拨与单条 LIVE 的重试分开。先设上界再采样，避免大量标签页挤在截断点。
+export function redialDelay(attempt: number, elapsed: number, random: () => number): number {
+  if (elapsed >= FAST_RECONNECT_MS) return Math.round(MAX_DELAY * (0.8 + 0.2 * random()));
+  if (attempt >= 3) return Math.round(6_000 + 4_000 * random());
+  return Math.round(1_000 * 2 ** attempt * (0.5 + random()));
+}
+
 export type ReconnectEnvironment = {
+  network?: Pick<EventTarget, "addEventListener" | "removeEventListener">;
   page?: Pick<Document, "visibilityState" | "addEventListener" | "removeEventListener">;
   now: () => number;
   random: () => number;
@@ -24,6 +34,7 @@ export type ReconnectEnvironment = {
 
 function browserEnvironment(): ReconnectEnvironment {
   return {
+    network: typeof window === "undefined" ? undefined : window,
     page: typeof document === "undefined" ? undefined : document,
     now: Date.now,
     random: Math.random,
@@ -134,6 +145,7 @@ export function createWorkspaceConnection(
   let terminal = false;
   let started = false;
   let recovering: Transport | undefined;
+  let disconnectedAt = 0;
   let reconnectAttempts = 0;
   let reconnectDue = 0;
   let cancelReconnect: (() => void) | undefined;
@@ -187,6 +199,19 @@ export function createWorkspaceConnection(
     }, Math.max(0, reconnectDue - env.now()));
   }
 
+  function backoff() {
+    const now = env.now();
+    reconnectDue = now + redialDelay(reconnectAttempts++, now - disconnectedAt, env.random);
+  }
+
+  function retryNow() {
+    if (!visible() || closed || terminal || current || dialing) return;
+    cancelReconnect?.();
+    cancelReconnect = undefined;
+    reconnectDue = env.now();
+    scheduleReconnect();
+  }
+
   function loseConnection(attempt: Transport) {
     if (current !== attempt) return;
     current = undefined;
@@ -195,7 +220,8 @@ export function createWorkspaceConnection(
     if (migrating) void retire(migrating);
     void retire(attempt);
     pauseLives();
-    reconnectDue = env.now() + reconnectDelay(reconnectAttempts++, env.random);
+    disconnectedAt = env.now();
+    backoff();
     changeStatus("reconnecting");
     scheduleReconnect();
   }
@@ -220,6 +246,9 @@ export function createWorkspaceConnection(
       } catch (error) {
         if (!started || !stillDialing() || !rejectedCredentials(error) || !input.renewRejectedToken) throw error;
         // 仅在新连接上验证续票。原票被拒时不能向业务开放连接。
+        // online 同时唤醒多个页面时，只有旧票被拒才分散发起续期。
+        await new Promise<void>((resolve) => env.schedule(resolve, Math.round(env.random() * RENEW_SPREAD_MS)));
+        if (!stillDialing()) return;
         const previous = activeToken;
         recovering = attempt;
         try { await input.renewRejectedToken(previous); }
@@ -237,7 +266,7 @@ export function createWorkspaceConnection(
         rejectReady(error);
         changeStatus("disconnected");
       } else {
-        reconnectDue = env.now() + reconnectDelay(reconnectAttempts++, env.random);
+        backoff();
         scheduleReconnect();
       }
       return;
@@ -509,7 +538,7 @@ export function createWorkspaceConnection(
 
   function visibilityChanged() {
     if (visible()) {
-      scheduleReconnect();
+      retryNow();
       scheduleLives();
       scheduleDrainPoll();
     } else {
@@ -586,6 +615,7 @@ export function createWorkspaceConnection(
       if (closing) return closing;
       closed = true;
       env.page?.removeEventListener("visibilitychange", visibilityChanged);
+      env.network?.removeEventListener("online", retryNow);
       cancelReconnect?.();
       cancelDrainPoll?.();
       const attempts = [current, dialing, migrating];
@@ -652,6 +682,7 @@ export function createWorkspaceConnection(
     conn: workspaceConnection,
     async open() {
       env.page?.addEventListener("visibilitychange", visibilityChanged);
+      env.network?.addEventListener("online", retryNow);
       if (visible()) void dial();
       await ready;
     },

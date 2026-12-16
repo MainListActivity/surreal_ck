@@ -1,6 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { createSurrealClient, setWorkspaceWriteLocked, type LiveMessage, type LiveTableOptions, type SurrealConn, type SurrealTransactionWriter } from "./surreal";
-import { reconnectDelay, type ReconnectEnvironment } from "./surreal-reconnect";
+import { redialDelay, reconnectDelay, type ReconnectEnvironment } from "./surreal-reconnect";
 
 class FakeDocument extends EventTarget {
   visibilityState: DocumentVisibilityState = "visible";
@@ -51,7 +51,7 @@ const scopedToken = (db = "workspace") => fakeJwt({ sub: "user-1", ns: "main", d
 const config = { url: "ws://test/rpc", namespace: "main", dbName: "workspace", rawToken: scopedToken() };
 const networkFailure = new Error("Socket suddenly closed");
 
-function fixture() {
+function fixture(random = () => 0.5) {
   const clock = new FakeClock();
   const page = new FakeDocument();
   const sockets: FakeSocket[] = [];
@@ -144,7 +144,7 @@ function fixture() {
       sockets.push(next);
       return next.conn;
     },
-    environment: { page, now: () => clock.now, random: () => 0.5, schedule: clock.schedule },
+    environment: { page, network: page, now: () => clock.now, random, schedule: clock.schedule },
   });
 
   return {
@@ -208,7 +208,7 @@ test("重新拨号持续退避；仅认证成功才重置计数", async () => {
   await f.clock.advance(1_000);
   expect(f.handshake).toEqual(["connect", "auth", "connect", "auth"]);
   await f.clock.advance(182_000);
-  expect(f.dials).toEqual([0, 1_000, 3_000, 7_000, 15_000, 31_000, 63_000, 123_000, 183_000]);
+  expect(f.dials).toEqual([0, 1_000, 3_000, ...Array.from({ length: 23 }, (_, i) => 7_000 + i * 8_000)]);
   expect(connected).not.toHaveBeenCalled();
   expect(conn.status).toBe("reconnecting");
 
@@ -623,8 +623,74 @@ test("断线重拨被拒后只在新连接验证并提交续票，再恢复服�
     if (f.authTokens.at(-1) === config.rawToken) throw new Error("JWT expired");
   });
   f.sockets[0].cut();
-  await f.clock.advance(1_000);
+  await f.clock.advance(3_000);
   expect(conn.isAuthenticatedWith?.(next)).toBe(true);
   expect(f.authTokens).toEqual([config.rawToken, config.rawToken, next]);
   await conn.close();
+});
+
+test("前三分钟重拨最多十秒，长故障恢复六十秒上限，始终保留抖动", () => {
+  expect(redialDelay(20, 179_999, () => 0)).toBe(6_000);
+  expect(redialDelay(20, 179_999, () => 1)).toBe(10_000);
+  expect(redialDelay(20, 180_000, () => 0)).toBe(48_000);
+  expect(redialDelay(20, 180_000, () => 1)).toBe(60_000);
+});
+
+test("回到前台、网络恢复立即重拨一次，隐藏和关闭时忽略 online", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  const online = () => f.page.dispatchEvent(new Event("online"));
+  f.sockets[0]!.cut();
+  f.page.setVisibility("hidden");
+  online();
+  await f.clock.advance(100);
+  expect(f.dials).toEqual([0]);
+  f.setConnect(async () => { throw networkFailure; });
+  f.page.setVisibility("visible");
+  await f.clock.advance(100);
+  expect(f.dials).toEqual([0, 100]);
+  f.setConnect(async () => {});
+  online();
+  online();
+  await f.clock.advance(10_000);
+  expect(f.dials).toEqual([0, 100, 200]);
+  await conn.close();
+  online();
+  await f.clock.advance(100);
+  expect(f.dials).toHaveLength(3);
+});
+
+test("50 个页面网络同时恢复，旧票全部失效也错峰续期，每页至多一次", async () => {
+  const renewals: number[] = [];
+  const next = fakeJwt({ sub: "user-1", ns: "main", db: "workspace", ac: "admin", jti: "new" });
+  await Promise.all(Array.from({ length: 50 }, async (_, index) => {
+    const f = fixture(() => (index + 0.5) / 50);
+    const conn = await f.client.connectSurreal({
+      ...config,
+      async renewRejectedToken() {
+        renewals.push(f.clock.now);
+        const pin = conn.pinRenewal!();
+        await pin.authenticate(next, pin.current);
+        pin.finish(true);
+      },
+    });
+    f.setConnect(async () => { throw networkFailure; });
+    f.sockets[0]!.cut();
+    await f.clock.advance(60_000);
+    expect(f.dials.length).toBeLessThanOrEqual(14);
+    expect(f.authTokens).toEqual([config.rawToken]);
+    f.setConnect(async () => {});
+    f.setAuthenticate(async () => {
+      if (f.authTokens.at(-1) === config.rawToken) throw new Error("JWT expired");
+    });
+    f.page.dispatchEvent(new Event("online"));
+    await f.clock.advance(15_000);
+    expect(f.dials.at(-1)).toBe(60_000);
+    expect(conn.isAuthenticatedWith?.(next)).toBe(true);
+    await conn.close();
+  }));
+  expect(renewals).toHaveLength(50);
+  for (let t = 60_000; t < 64_000; t += 1_000) {
+    expect(renewals.filter(time => time >= t && time < t + 1_000).length).toBeLessThanOrEqual(13);
+  }
 });
