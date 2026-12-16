@@ -1,4 +1,4 @@
-import { candidates, claimReserveSql, reserveEnabled, type Reserve } from "./workspace-reserve";
+import { candidates, claimReserveSql, quarantineReserve, reserveEnabled, type Reserve } from "./workspace-reserve";
 import { splitReserveTemplate } from "./reserve-template";
 import {
   loadTemplateScripts as loadTemplateScriptsDefault,
@@ -622,11 +622,12 @@ function createSurrealControlPlane(
               claimed = await reserve(slot);
               break;
             } catch (error) {
-              if (!String(error).includes("reserve-unavailable") && !isAtomicConflict(error)) throw error;
+              if (String(error).includes("reserve-unavailable")) await quarantineReserve(systemDb, slot);
+              else if (!isAtomicConflict(error)) throw error;
             }
           }
           console.info("[reserve] claim", {
-            count: available.length, fallback: !claimed, elapsedMs: Math.round(performance.now() - started),
+            slug: input.slug, count: available.length, fallback: !claimed, elapsedMs: Math.round(performance.now() - started),
           });
         }
         const result = claimed ?? await reserve();

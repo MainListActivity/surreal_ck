@@ -20,10 +20,13 @@ export type Reserve = z.infer<typeof entry>;
 type Db = CreateWorkspaceClient;
 
 export async function candidates(system: Db) {
-  const [rows] = z.tuple([z.array(entry)]).parse(await system.query(
+  const [rows] = z.tuple([z.array(z.unknown())]).parse(await system.query(
     "SELECT * FROM workspace_reserve WHERE ready AND version = $version LIMIT 3;", { version },
   ));
-  return rows;
+  return rows.flatMap(raw => {
+    const parsed = entry.safeParse(raw);
+    return parsed.success && parsed.data.ready && parsed.data.version === version ? [parsed.data] : [];
+  });
 }
 
 // 与工作区预留共用事务；物理归属、库内完成标记、版本和入口均在删登记前复核。
@@ -154,6 +157,12 @@ export async function buildOneReserve(get: CreateWorkspaceSessionFactory, namesp
   }
 }
 
+// 已恢复的库可能只有库名和物理注释相符。缺失完成标记时只撤销登记，保留现场。
+export async function quarantineReserve(system: Db, row: Reserve) {
+  await system.query(`DELETE workspace_reserve WHERE ready AND marker = $marker
+    AND db_name = $name AND physical_id = $physicalId AND version = $version;`, bindings(row));
+}
+
 export async function reconcileReserves(system: Db) {
   const [all, catalog, assigned] = z.tuple([
     z.array(entry.extend({ stale: z.boolean() })),
@@ -162,7 +171,7 @@ export async function reconcileReserves(system: Db) {
   ]).parse(await system.query(`
     SELECT *, touched < time::now() - 10m AS stale FROM workspace_reserve;
     INFO FOR NS STRUCTURE;
-    SELECT VALUE db_name FROM workspace WHERE provisioning_database_marker != NONE;
+    SELECT VALUE db_name FROM workspace WHERE string::starts_with(provisioning_database_marker ?? "", "reserve-");
   `));
   const owned = new Set(assigned);
   for (const physical of catalog.databases) {
@@ -175,6 +184,19 @@ export async function reconcileReserves(system: Db) {
     const matches = catalog.databases.some(d => d.name === row.db_name && d.id === row.physical_id && d.comment === row.marker);
     if (!matches || owned.has(row.db_name) || (row.ready && row.version < version) || (!row.ready && row.stale)) {
       await retireReserve(system, row, !row.ready && row.stale && matches);
+    } else if (row.ready && row.version === version) {
+      await system.query(`
+        BEGIN;
+        USE DB ${row.db_name};
+        LET $sealed = (SELECT VALUE version FROM ONLY type::record("schema_version", $marker));
+        LET $current = (SELECT VALUE version FROM ONLY schema_version:current);
+        USE DB _system;
+        IF $current != $version OR $sealed != $version {
+          DELETE workspace_reserve WHERE ready AND marker = $marker AND db_name = $name
+            AND physical_id = $physicalId AND version = $version;
+        };
+        COMMIT;
+      `, bindings(row));
     }
   }
 }

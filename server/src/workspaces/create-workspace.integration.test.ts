@@ -283,6 +283,7 @@ describe("workspace provisioning against local SurrealDB", () => {
     expect(await checkReserveHealth(system)).toBe(0);
     const dbName = await buildOneReserve(getDbSession, namespace);
     if (!dbName) throw new Error("reserve was not built");
+    await reconcileReserves(system);
     expect(await checkReserveHealth(system)).toBe(1);
     expect(await candidates(system)).toHaveLength(1);
     expect(await system.query("SELECT * FROM workspace WHERE db_name = $db;", { db: dbName })).toEqual([[]]);
@@ -309,13 +310,15 @@ describe("workspace provisioning against local SurrealDB", () => {
     if (!name) throw new Error("missing reserve");
     const options = { getDbSession, namespace, useReserve: true, loadTemplatePackScripts: async () => [] };
     const inputs = ["raceone", "racetwo"].map(slug => ({ ...manual(slug), subject: slug }));
+    let interrupted = 0;
     const results = await Promise.allSettled(inputs.map(input => createWorkspaceCreator({
       ...options, quotaStatementProbe: async sql => {
-        if (sql.includes(name)) throw new AtomicConflictTimeout();
+        if (sql.includes(name)) { interrupted++; throw new AtomicConflictTimeout(); }
       },
     }).createWorkspace(input)));
+    expect(interrupted).toBe(1);
     expect(results.filter(r => r.status === "fulfilled" && r.value.kind === "created")).toHaveLength(1);
-    const [rows, members] = await system.query<[{slug: string; status: string}[], unknown[]]>(
+    const [rows, members] = await sessions.get("_system")!.query<[{slug: string; status: string}[], unknown[]]>(
       "SELECT slug, status FROM workspace WHERE db_name = $name; SELECT id FROM user_workspace_index WHERE workspace.db_name = $name;", { name });
     expect(rows).toEqual([{ slug: expect.any(String), status: "provisioning" }]);
     expect(members).toEqual([]);
@@ -325,6 +328,31 @@ describe("workspace provisioning against local SurrealDB", () => {
     expect(await createWorkspaceCreator(options).createWorkspace(owner)).toMatchObject({ kind: "created", dbName: name });
     expect(await system.query("SELECT status FROM workspace WHERE db_name = $name;", { name })).toEqual([[{ status: "active" }]]);
   }, 300_000);
+
+  test.skipIf(!RUN_INTEGRATION || !testTiKV)("备用池恢复隔离孤儿、错配和缺失完成标记，淘汰旧版并限制容量", async () => {
+    const system = await getDbSession("_system", namespace);
+    const names = ["ws_000000000001", "ws_000000000002", "ws_000000000003", "ws_000000000004"];
+    for (const [index, name] of names.entries()) {
+      const marker = "reserve-" + crypto.randomUUID();
+      await system.query(`DEFINE DATABASE ${name} COMMENT $marker;`, { marker });
+      if (index === 0) continue;
+      await system.query(`
+        LET $physical = (INFO FOR NS STRUCTURE).databases[WHERE name = $name][0];
+        CREATE workspace_reserve SET db_name = $name, physical_id = $physical.id, marker = $marker,
+          version = $version, ready = true;
+      `, { name, marker: index === 1 ? "reserve-" + crypto.randomUUID() : marker,
+        version: WORKSPACE_TEMPLATE_VERSION - (index === 3 ? 1 : 0) });
+      if (index === 2) await (await getDbSession(name, namespace)).query(
+        "CREATE schema_version:current SET version = $version;", { version: WORKSPACE_TEMPLATE_VERSION });
+    }
+    expect(await buildOneReserve(getDbSession, namespace)).toBeUndefined();
+    await reconcileReserves(system);
+    expect(await candidates(system)).toEqual([]);
+    const [catalog] = await sessions.get("_system")!.query<[{databases: Record<string, string>}]>("INFO FOR NS;");
+    for (const name of names.slice(0, 3)) expect(catalog.databases).toHaveProperty(name);
+    expect(catalog.databases).not.toHaveProperty(names[3]!);
+    expect(await system.query("SELECT VALUE db_name FROM workspace_reserve;")).toEqual([[]]);
+  }, 30_000);
 
   localTest("慢模板尚未执行完时续租，其他执行者不能接管", async () => {
     const input = manual("template-heartbeat");
