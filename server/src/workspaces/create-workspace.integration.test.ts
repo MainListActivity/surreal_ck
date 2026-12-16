@@ -10,7 +10,8 @@ import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Surreal, DateTime, StringRecordId } from "surrealdb";
+import { loadTemplateScripts, WORKSPACE_TEMPLATE_VERSION } from "@surreal-ck/shared/workspace-template";
+import { Surreal, DateTime, StringRecordId, escapeIdent, jsonify } from "surrealdb";
 import { closeRootConnection, getRootDatabaseSession, initRootConnection } from "../db/root-connection";
 import { seedQuotaPlans } from "../db/quota-plan-seed";
 import { SurrealNativeQuotaClient } from "../db/native-quota/client";
@@ -167,6 +168,52 @@ describe("workspace provisioning against local SurrealDB", () => {
     getDbSession, namespace, loadTemplateScripts: async () => [], loadTemplatePackScripts: async () => [],
   };
   const conflict = () => ({ kind: "Quota", details: { code: "quota_conflict", retryable: true, details: {} } });
+
+  test.skipIf(!RUN_INTEGRATION || !testTiKV)("新库与逐条迁移的结构、数据、版本和原生配额一致", async () => {
+    const snapshot = async (serial: boolean) => {
+      const id = serial ? "serialtemplate" : "defaulttemplate";
+      const name = "ws_" + id;
+      const creator = createWorkspaceCreator({
+        namespace, getDbSession, generateId: () => id,
+        ...(serial ? { loadTemplateScripts: () => loadTemplateScripts({ oidcJwksUrl: env.OIDC_JWKS_URL }) } : {}),
+        loadTemplatePackScripts: async () => [],
+      });
+      await expect(creator.createWorkspace(manual(id))).resolves.toMatchObject({ kind: "created", dbName: name });
+      const db = sessions.get(name)!;
+      const [catalog] = await db.query<[{ tables: Record<string, string> }]>("INFO FOR DB;");
+      const tables = Object.keys(catalog.tables).sort();
+      const sql = tables.map(table => {
+        const ident = escapeIdent(table);
+        return `INFO FOR TABLE ${ident}; SELECT * FROM ${ident} ORDER BY id;`;
+      }).join("\n");
+      const rows = await db.query<unknown[]>(sql);
+      expect(rows).toHaveLength(tables.length * 2);
+      const data = tables.map((table, i) => {
+        const records = rows[i * 2 + 1] as Record<string, unknown>[];
+        if (table === "schema_version") expect(records).toMatchObject([{ version: WORKSPACE_TEMPLATE_VERSION }]);
+        for (const row of records) {
+          if (table === "user") row.id = "owner";
+          if (table === "creditor_announcement_reader") {
+            expect(typeof row.secret === "string" && row.secret.length === 72).toBe(true);
+            row.secret = "generated";
+          }
+          for (const key of ["created_at", "updated_at", "published_at", "last_seen_at", "applied_at"]) {
+            if (row[key] instanceof DateTime) row[key] = "datetime";
+          }
+        }
+        // guaranteed 是引擎字段验证缓存，保留全部迁移记录与 generation。
+        const definition = rows[i * 2] as { migrations?: { guaranteed?: unknown } };
+        if (definition.migrations) delete definition.migrations.guaranteed;
+        return { table, definition, records: jsonify(records) };
+      });
+      const quota = await new SurrealNativeQuotaClient(await getDbSession("_system", namespace)).info(name);
+      expect(quota.ledger).toMatchObject({ state: "ready", usage_trusted: true });
+      expect(quota.policy).not.toBeNull();
+      return { catalog, data, policy: quota.policy, usage: quota.usage };
+    };
+    const reference = await snapshot(true);
+    expect(await snapshot(false)).toEqual(reference);
+  }, 300_000);
 
   localTest("慢模板尚未执行完时续租，其他执行者不能接管", async () => {
     const input = manual("template-heartbeat");

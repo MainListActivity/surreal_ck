@@ -7,6 +7,7 @@ import { createServer } from "node:net";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { WORKSPACE_TEMPLATE_VERSION } from "@surreal-ck/shared/workspace-template";
 import { createOpsInvitationSchema } from "@surreal-ck/shared";
 import { DateTime, QueryError, StringRecordId, Surreal, jsonify } from "surrealdb";
 import { ensurePlatformContentSchema } from "../content/schema";
@@ -889,6 +890,12 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
           if (stage === "policy_applied") {
             await expect(task).rejects.toBeInstanceOf(AtomicConflictTimeout);
             expect(await q("SELECT VALUE provisioning_stage FROM workspace WHERE slug = $slug;", { slug: args.workspaceSlug })).toEqual([stage]);
+            const interrupted = connections.at(-1)!;
+            const [checkpoint] = await interrupted.query<[number]>("SELECT VALUE version FROM ONLY schema_version:current;");
+            expect(checkpoint).toBeGreaterThan(0);
+            expect(checkpoint).toBeLessThan(34);
+            await interrupted.close();
+            connections.pop();
             interrupt = false;
           } else {
             await expect(task).resolves.toMatchObject({ kind: "created", dbName });
@@ -912,6 +919,11 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
         ]);
         expect(await q("SELECT status, error_code, provisioning_recovery_attempts FROM $id;", { id }))
           .toEqual([{ status: "completed", provisioning_recovery_attempts: 1 }]);
+        if (stage === "policy_applied") {
+          const resumed = connections.at(-1)!;
+          expect(await resumed.query("SELECT VALUE version FROM ONLY schema_version:current;"))
+            .toEqual([WORKSPACE_TEMPLATE_VERSION]);
+        }
         const svc = kit(restarted);
         await expect(svc.status(AGENT, args)).resolves.toMatchObject({
           status: "completed", resumed: true, activationUrl: `https://auth.example/activate/${user.id}`,
