@@ -1,12 +1,17 @@
 #!/bin/bash
-# 每日备份入口（v2，不停机写围栏版）。由 surrealdb-offsite-backup.timer 触发。
+# 每日备份入口（v3，纯数据库写静止屏障版——方案 A）。由 surrealdb-offsite-backup.timer 触发。
 # 安装路径：/usr/local/sbin/sck-surrealdb-daily-backup（root:root 0755）。
 #
-# 身份模型：本脚本以 root 启动（systemd 单元），负责建立 ubuntu 可写的运行目录后，
-# 调用编排器 sck_backup_window.py（root，围栏需要 caddy/iptables/systemctl 权限）；
-# 备份进程本身经 su 以 ubuntu 运行（与 v1 一致）——凭证/私有文件属主检查与
-# scratch 产物属主均不受影响。回执三件套（backup-<UTC>.json + latest.json，
-# ubuntu 0600）由 ubuntu 侧在本脚本 --inner 分支写入，与 v1 完全相同。
+# 一致性模型（方案 A）：唯一真理点是数据库写静止屏障 ALTER SYSTEM QUIESCE WRITES——
+# 激活即拒一切新写 commit（数据库层强制，与客户端/入口无关），等在途写归零后才应答。
+# 不做任何网络层手术：不改 Caddyfile、不动 iptables、不停后端/owner、不断开连接。
+# 读取、LIVE、已有连接全程保持；写入得到数据库层明确拒绝，前端按重试处理。
+#
+# 身份模型：本脚本以 root 启动（systemd 单元），编排器 sck_backup_quiesce.py 只需
+# 数据库 root 凭证，不再需要 caddy/iptables/systemctl 权限——但 notify 目录安装
+# 与跨用户进程管理仍以 root 运行。备份进程本身经 su 以 ubuntu 运行（与 v1 一致）。
+# 回执三件套（backup-<UTC>.json + latest.json，ubuntu 0600）由 ubuntu 侧在
+# 本脚本 --inner 分支写入，与 v1 完全相同。
 #
 # --inner 分支不应被直接调用；它由 root 侧经 su 以 ubuntu 身份执行。
 # 归档发布门：offsite 备份在写出导出完成标记后必须等到 "$NOTIFY.approved"
@@ -60,18 +65,17 @@ install -d -m 0700 -o ubuntu -g ubuntu "$RUN_DIR"
 # 备份进程以 ubuntu 运行并在其中写 0640 回执；root 侧只做幂等安装，失败即入口失败（fail-closed）。
 install -d -m 2750 -o ubuntu -g ubuntu /var/lib/surrealdb-offsite-backup-receipts
 
-# 锁与 v1 同路径：防止 v1/v2 或两次运行并行。
-# 在途写终结由数据库写静止屏障（SYSTEM QUIESCE WRITES）事件驱动保证：
-# 屏障激活即拒一切新写 commit（含 hono loopback——数据库层是唯一真理点），
-# 并等在途写（含被放弃 COMMIT 的追踪保持）归零后才返回，导出一致性由此成立。
-# 固定沉降窗口算术已被 tikv WRITE_COMMIT_BOUND(50s)+ABANDONED_COMMIT_SETTLE(30s)
-# 证伪（最坏可见性 T_close+110s），不再使用。
-# 屏障 TIMEOUT 60s 到期未归零即 fail-closed（屏障保持激活、备份不执行）；
-# LEASE 900s 到期自动解除——编排器崩溃不会永久拒写。
+# 锁与 v1 同路径：防止 v1/v3 或两次运行并行。
+# 屏障参数（老板定）：
+#   TIMEOUT 30s——等在途写归零的武装窗口，超时即武装失败不备份（fail-closed）
+#   LEASE 300s——编排器崩溃时屏障自动解除的上限（单调时钟，不可复活）
+#   硬上限 20s——导出超过 20s（低于心跳老化阈值 ~25s）主动解除屏障、判失败、
+#   不上传：避免心跳栅栏老化引发的恢复噪音。measure 子命令用于事前验证导出
+#   时长余量；生产超 20s 时先优化导出（并发档位 --database-workers）。
 # 前置：生产 surrealdb 必须是带此原语的 fork 版本；否则激活必然语法错误、
-# 围栏回滚、备份不执行（fail-closed，正是要求的安全语义）。
+# 不备份（fail-closed，正是要求的安全语义）。
 exec /usr/bin/flock -n /run/lock/surrealdb-offsite-backup.lock \
-  /usr/bin/python3 -I /usr/local/sbin/sck_backup_window.py run --notify "$NOTIFY" \
+  /usr/bin/python3 -I /usr/local/sbin/sck_backup_quiesce.py run --notify "$NOTIFY" \
   --quiesce-credentials /etc/surreal-ck-backup/root-credentials.json \
-  --quiesce-endpoint "$ENDPOINT" --quiesce-timeout 60 --quiesce-lease 900 -- \
+  --endpoint "$ENDPOINT" --quiesce-timeout 30 --quiesce-lease 300 --hard-cap 20 -- \
   /bin/su -s /bin/bash ubuntu -c "/usr/local/sbin/sck-surrealdb-daily-backup --inner"

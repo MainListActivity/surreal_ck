@@ -17,7 +17,9 @@ spec.loader.exec_module(upgrade)
 
 MANIFEST = "transfer.json"
 ENDPOINT = re.compile(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})/?")
-MAX_DATABASE_WORKERS = 4
+# 8 是实测拐点：快照采集与导出都吃这个并发度，c4→c8 全量耗时近减半，
+# c16 无进一步收益（服务端饱和）。调高前确认过快照 collect 也走同一并发参数。
+MAX_DATABASE_WORKERS = 8
 
 
 def check_server(endpoint, backend, git_sha):
@@ -100,7 +102,7 @@ def viewer_inventory(endpoint, auth):
     return {"databases": info["databases"]}, bool(info["names"])
 
 
-def snapshot(endpoint, auth, *, include_counts=True, viewer_observations=None):
+def snapshot(endpoint, auth, *, include_counts=True, viewer_observations=None, workers=MAX_DATABASE_WORKERS):
     namespaces, defaults, config = root_catalog(endpoint, auth)
     if not namespaces:
         raise RuntimeError("来源没有可迁移的命名空间")
@@ -136,7 +138,7 @@ def snapshot(endpoint, auth, *, include_counts=True, viewer_observations=None):
             metadata["counts"] = upgrade.database_counts(endpoint, auth, ns, db, tables)
         return ns, db, metadata
 
-    with ThreadPoolExecutor(max_workers=MAX_DATABASE_WORKERS) as pool:
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         for ns, db, metadata in pool.map(collect, entries):
             output[ns]["databases"][db] = metadata
     return {"namespaces": output, "defaults": defaults, "config": config}
@@ -169,11 +171,11 @@ def private_workspace(path):
         raise RuntimeError("数据包目录必须由当前操作用户独占")
 
 
-def export_bundle(endpoint, auth, path, *, allow_backup_viewer=False):
+def export_bundle(endpoint, auth, path, *, allow_backup_viewer=False, workers=MAX_DATABASE_WORKERS):
     path.mkdir(mode=0o700)
     private_workspace(path)
     before = [] if allow_backup_viewer else None
-    catalog = snapshot(endpoint, auth, viewer_observations=before)
+    catalog = snapshot(endpoint, auth, viewer_observations=before, workers=workers)
 
     def export_entry(entry):
         i, (ns, db, _) = entry
@@ -186,11 +188,11 @@ def export_bundle(endpoint, auth, path, *, allow_backup_viewer=False):
             "access_key_replacements": access["replacements"],
         }
 
-    with ThreadPoolExecutor(max_workers=MAX_DATABASE_WORKERS) as pool:
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         artifacts = list(pool.map(export_entry, enumerate(databases(catalog["namespaces"]))))
     # 来源已围栏。保留导出前的完整计数供恢复核对，导出后只重查目录和可信用量。
     after = [] if allow_backup_viewer else None
-    final = snapshot(endpoint, auth, include_counts=False, viewer_observations=after)
+    final = snapshot(endpoint, auth, include_counts=False, viewer_observations=after, workers=workers)
     if final != without_counts(catalog) or before != after:
         raise RuntimeError("导出期间数据目录或配额状态发生变化")
     with upgrade.private_file(path / MANIFEST) as f:
