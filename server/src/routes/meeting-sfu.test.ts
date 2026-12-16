@@ -302,7 +302,7 @@ test.each([
     await new Promise((resolve) => client.socket.addEventListener("open", resolve, { once: true }));
     client.socket.send(JSON.stringify({ t: "speaker", i: 3, id: speaker.id }));
     client.socket.send(new Uint8Array([3, 1, 0]));
-    expect(await client.closed()).toBe(4409);
+    expect(await client.closeFrame()).toEqual({ code: 4409, reason: "meeting-transcript-service-error" });
     expect(heard).toEqual([]);
     expect(lookups).toBe(1);
     expect(warn).toHaveBeenCalledTimes(1);
@@ -321,8 +321,9 @@ test("到达转录出口时过期的帧重新查验，停权后队列中的帧�
   const app = topologyFixture(service, config, () => ({
     async prepareFrame() {
       checks += 1;
-      if (checks === 1) return () => false;
-      if (checks === 2) return () => true;
+      if (checks === 1) return { ok: true, consume: () => false };
+      if (checks === 2) return { ok: true, consume: () => true };
+      return { ok: false, reason: "monthly-limit" };
     },
     async close() {},
   }));
@@ -343,7 +344,7 @@ test("到达转录出口时过期的帧重新查验，停权后队列中的帧�
     await new Promise(resolve => client.socket.addEventListener("open", resolve, { once: true }));
     client.socket.send(JSON.stringify({ t: "speaker", i: 3, id: speaker.id }));
     for (const value of [1, 2, 3]) client.socket.send(new Uint8Array([3, value, 0]));
-    expect(await client.closed()).toBe(4409);
+    expect(await client.closeFrame()).toEqual({ code: 4409, reason: "meeting-transcript-monthly-limit" });
     expect(checks).toBe(3);
     expect(heard).toEqual([1]);
   } finally {
@@ -351,6 +352,46 @@ test("到达转录出口时过期的帧重新查验，停权后队列中的帧�
     service.close();
   }
 });
+
+test.each(["monthly-limit", "trial-ended", "occupied", "service-error", "not-entitled"] as const)(
+  "转录拒帧保留 4409，使用固定类别 %s；不转发 PCM、不结束会议",
+  async (reason) => {
+    const { service, host } = rosterTelemetryFixture();
+    const heard: number[] = [];
+    let reserves = 0;
+    const app = topologyFixture(service, config, () => ({
+      async prepareFrame() { reserves++; return { ok: false, reason }; },
+      async close() {},
+    }));
+    service.setTranscribeRouter({
+      health: new ProviderHealth(),
+      providers: [{ name: "fake", open() {
+        return { append: pcm => heard.push(pcm[0]!), end() {}, close() {} };
+      } }],
+    });
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: app.fetch, websocket });
+    try {
+      const actor = { ...host, subject: "host", workspaceAdmin: false };
+      const room = await service.create(actor, 2);
+      service.setTranscribing(actor, room.id, true);
+      const { ticket } = service.issueTranscriptTicket(actor, room.id);
+      const speaker = (await service.participants(actor, room.id)).find(person => person.role === "host")!;
+      const client = websocketProbe(server.url, "/api/meeting/sfu/transcription/stream?ticket=" + ticket);
+      await new Promise(resolve => client.socket.addEventListener("open", resolve, { once: true }));
+      client.socket.send(JSON.stringify({ t: "speaker", i: 1, id: speaker.id }));
+      client.socket.send(new Uint8Array([1, 1, 0]));
+      client.socket.send(new Uint8Array([1, 2, 0]));
+      expect(await client.closeFrame()).toEqual({ code: 4409, reason: "meeting-transcript-" + reason });
+      expect(reserves).toBe(1);
+      expect(heard).toEqual([]);
+      expect((await service.participants(actor, room.id)).length).toBeGreaterThan(0);
+      expect(service.transcript(actor, room.id, 0).segments).toEqual([]);
+    } finally {
+      server.stop(true);
+      service.close();
+    }
+  },
+);
 
 test("受控房间要求主持人与访客确认，只有受控房间派发已签名轨道录制事件", async () => {
   const tracks: string[] = [];

@@ -81,7 +81,7 @@ const inner = createMeetingSfuRoutes({
       ({ kind: "participant", scope: { db: dbName } }) as never,
     hasCurrentAdminScope: async () => false,
   } as never,
-  transcriptionQuota: () => ({ prepareFrame: async () => undefined, close: () => undefined }) as never,
+  transcriptionQuota: () => ({ prepareFrame: async () => ({ ok: false, reason: "not-entitled" }), close: async () => {} }),
 });
 // 与生产 createApp 一致的错误映射：HttpError 必须按自身状态码回答，
 // 否则路由内抛出的授权/冲突错误会全部塌缩成 500，测试观测失真。

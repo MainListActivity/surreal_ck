@@ -1050,7 +1050,7 @@ localTest("独立生命周期终止托管订阅后立即收回已准备的转录
     const quota = createHostedTranscriptionQuotaFactory({ system: async () => db, now: () => now.toDate(), ticks: () => 0 })(`ws_${key}`);
     try {
       const frame = await quota.prepareFrame(1_600);
-      expect(frame).toBeDefined();
+      expect(frame.ok).toBe(true);
       if (source === "operator") {
         const intent: OperatorIntentSubmission = {
           kind: "subscription_end", actorSubject: "operator:transcription-fixture", actorCapability: "subscription.manage",
@@ -1081,7 +1081,7 @@ localTest("独立生命周期终止托管订阅后立即收回已准备的转录
         expect(result.kind).toBe("applied");
         expect(result.workspaces.map(String)).toEqual([String(target.workspace)]);
       }
-      expect(frame?.()).toBe(false);
+      expect(frame.ok && frame.consume()).toBe(false);
       expect(await quota.take(1_600)).toBe(false);
     } finally {
       await quota.close();
@@ -1103,6 +1103,7 @@ localTest("托管转写额度消耗用尽即停：余量仅够末帧时放行一
   const [usageRows] = await db.query<[Array<{ id: RecordId; samples: number }>]>(
     "SELECT id, samples FROM hosted_transcription_usage WHERE id[0] = $database;", { database }).collect();
   expect(usageRows).toHaveLength(1);
+  await first.close();
   // hosted_team 每席 5 小时 × 3 席 = 15 小时；cap = 15 × 3600 × STREAM_SAMPLE_RATE。
   const cap = 15 * 3600 * STREAM_SAMPLE_RATE;
   await db.query("UPSERT $id SET samples = $samples;", { id: usageRows[0]!.id, samples: cap - 1_600 }).collect();
@@ -1114,12 +1115,23 @@ localTest("托管转写额度消耗用尽即停：余量仅够末帧时放行一
   expect(afterSecond[0]!.samples).toBe(cap);
   // 再一新实例：余量不足一帧 → reserve 归零 → 拒帧（SFU 侧据此 4409 即停，见 meeting-sfu.test.ts）。
   const third = factory(database);
-  expect(await third.take(1_600)).toBe(false);
+  expect(await third.prepareFrame(1_600)).toEqual({ ok: false, reason: "monthly-limit" });
+  await second.close();
   // 读回面：用尽状态对运营/用户可读。
   expect(await readHostedTranscriptionUsage(db, database, new Date())).toMatchObject({
     totalHours: 15, exhausted: true,
   });
-  await third.close();
+  await db.query("UPDATE $id SET samples = $samples;", { id: usageRows[0]!.id, samples: cap - 3_200 }).collect();
+  const holding = factory(database);
+  expect(await holding.take(1_600)).toBe(true);
+  try {
+    expect(await third.prepareFrame(1_600)).toEqual({ ok: false, reason: "occupied" });
+    await holding.close();
+    expect(await third.take(1_600)).toBe(true);
+  } finally {
+    await holding.close();
+    await third.close();
+  }
 });
 
 localTest("期末取消标记写入 quota_subscription：排期置位、撤销清空、暂停排期不置位", async () => {
@@ -1312,12 +1324,12 @@ localTest("签名退款与拒付只处理同工作区付款，部分退款不变
     }
     // 固定缓存时钟，确保测试的是通知主动失效，而非自然超时。
     const queuedFrame = await transcription.prepareFrame(1_600);
-    expect(queuedFrame).toBeDefined();
+    expect(queuedFrame.ok).toBe(true);
     expect((await deliver(`evt_${key}_revoke`, "adjustment.updated", hostedAt(34), {
       ...refund, id: `adj_${key}_revoke`, action, type: "full",
     }, undefined, handler)).status).toBe(200);
     expect(await quotaItems(target.workspace)).toMatchObject([{ status: "ended", ended_reason: action }]);
-    expect(queuedFrame?.()).toBe(false);
+    expect(queuedFrame.ok && queuedFrame.consume()).toBe(false);
     expect(await transcription.take(1)).toBe(false);
     if (action === "chargeback") {
       const newConnection = new HostedTranscriptionQuota(database, unavailable);

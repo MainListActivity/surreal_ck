@@ -4,7 +4,7 @@ import { createHostedTranscriptionQuotaFactory, HostedTranscriptionQuota, invali
 
 test("旧路径不缓存；同一连接发现托管历史后查库失败不再放行", async () => {
   const targets = [{ id: new RecordId("workspace", "fixture"), db_name: "ws_fixture" }];
-  let result: unknown[] | Error = [undefined, undefined, undefined, { targets, sources: [], history: [] }];
+  let result: unknown[] | Error = [undefined, undefined, undefined, undefined, { targets, trials: [], sources: [], history: [] }];
   const query = mock(() => ({ collect: async () => {
     if (result instanceof Error) throw result;
     return result;
@@ -12,7 +12,7 @@ test("旧路径不缓存；同一连接发现托管历史后查库失败不再�
   const quota = new HostedTranscriptionQuota("ws_fixture", async () => ({ query }));
 
   expect(await quota.take(1)).toBe(true);
-  result = [undefined, undefined, undefined, { targets, sources: [], history: [targets[0]!.id] }];
+  result = [undefined, undefined, undefined, undefined, { targets, trials: [], sources: [], history: [targets[0]!.id] }];
   expect(await quota.take(1)).toBe(false);
   result = new Error("fixture database outage");
   await expect(quota.take(1)).rejects.toThrow("fixture database outage");
@@ -40,9 +40,9 @@ function quotaFixture() {
       const history = active ? [] : targets.map(({ id }) => id);
       const barrier = hold;
       onLookup?.();
-      return { collect: async () => { await barrier; return [undefined, undefined, undefined, { targets, sources, history }]; } };
+      return { collect: async () => { await barrier; return [undefined, undefined, undefined, undefined, { targets, sources, history, trials: [] }]; } };
     }
-    return { retry: () => ({ collect: async () => sql.includes("LET $used") ? [80_000] : [] }) };
+    return { retry: () => ({ collect: async () => sql.includes("LET $used") ? [{ taken: 80_000, remaining: 288_000_000 }] : [] }) };
   }) as SurrealSession["query"];
   const factory = createHostedTranscriptionQuotaFactory({
     system: async () => ({ query }), now: () => new Date(anchor + elapsed), ticks: () => elapsed,
@@ -92,11 +92,11 @@ test("已预留的帧在派发时仍检查时限并且许可只消费一次", as
   const fixture = quotaFixture();
   const quota = fixture.factory("ws_a");
   const first = (await quota.prepareFrame(1_600))!;
-  expect(first()).toBe(true);
-  expect(first()).toBe(false);
+  expect(first.ok && first.consume()).toBe(true);
+  expect(first.ok && first.consume()).toBe(false);
   const pending = (await quota.prepareFrame(1_600))!;
   fixture.advance(100);
-  expect(pending()).toBe(false);
+  expect(pending.ok && pending.consume()).toBe(false);
 });
 
 test("拒付信号使已缓存和在途的许可都失效", async () => {

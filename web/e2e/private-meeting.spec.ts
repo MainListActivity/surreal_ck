@@ -76,6 +76,51 @@ test("延迟 provider：socket 接通后 provider 帧未到时提示仍在，到
   await expect(page.locator(".transcript-starting")).toHaveCount(0, { timeout: 3000 });
 });
 
+for (const { reason, message, retry } of [
+  { reason: "monthly-limit", message: "本月可用转录额度已用完", retry: false },
+  { reason: "trial-ended", message: "工作区试用已到期", retry: false },
+  { reason: "occupied", message: "剩余转录额度被其他连接暂时预留", retry: true },
+  { reason: "service-error", message: "暂时无法确认转录额度", retry: true },
+  { reason: "not-entitled", message: "当前工作区没有可用的转录权益", retry: false },
+  { reason: "quota", message: "未能取得转写额度", retry: false },
+]) {
+  test("转录关闭类别 " + reason + " 的真实界面和下一步", async ({ page }, testInfo) => {
+    page.on("dialog", dialog => void dialog.accept());
+    await mockSfuApi(page, {});
+    let starts = 0;
+    let stops = 0;
+    page.on("request", request => {
+      if (!request.url().endsWith("/transcription")) return;
+      if (request.method() === "POST") starts++;
+      if (request.method() === "DELETE") stops++;
+    });
+    await page.goto("/e2e/private-meeting-harness.html");
+    await page.getByRole("button", { name: "创建私有大会" }).click();
+    await page.getByRole("button", { name: "开启实时转写" }).click();
+    const count = () => page.evaluate(() => (window as never as { __transcriptSockets: unknown[] }).__transcriptSockets?.length ?? 0);
+    await expect.poll(count).toBe(1);
+    await page.evaluate(reason => {
+      const sockets = (window as never as { __transcriptSockets: { onclose: ((event: { code: number; reason: string }) => void) | null }[] }).__transcriptSockets;
+      sockets[0]!.onclose?.({ code: 4409, reason: "meeting-transcript-" + reason });
+    }, reason);
+    const notice = page.locator(".transcript-error").filter({ hasText: message });
+    await expect(notice).toContainText("会议可继续");
+    await expect(page.getByText(/已连接|connected/iu)).toBeVisible();
+    await expect(page.locator(".transcript-starting")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "重试转录" })).toHaveCount(retry ? 1 : 0);
+    if (process.env.CAPTURE_TRIAL_EVIDENCE === "1") await page.locator(".transcript").screenshot({ path: testInfo.outputPath("transcript-" + reason + ".png") });
+    expect(await count()).toBe(1);
+    if (retry) {
+      await page.getByRole("button", { name: "重试转录" }).click();
+      await expect.poll(count).toBe(2);
+      await expect(notice).toHaveCount(0);
+      await expect(page.locator(".transcript-starting")).toBeVisible();
+    }
+    expect(starts).toBe(1);
+    expect(stops).toBe(0);
+  });
+}
+
 test("断线重连复显：ticket 重试窗内提示重新出现，provider 再接通方撤", async ({ page }) => {
   page.on("dialog", (dialog) => void dialog.accept());
   await mockSfuApi(page, { transcriptionMs: () => 0 });

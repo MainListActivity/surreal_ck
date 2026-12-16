@@ -1,4 +1,3 @@
-import { apiNotice, notifyQuota } from "../quota/rejection";
 /**
  * 转写音频流：主持人浏览器与服务端之间的一条 WebSocket，多位发言人按槽位复用。
  * - 文本帧为控制消息：{t:"speaker",i,id} 声明槽位、{t:"start"|"end"|"leave",i}；
@@ -8,10 +7,21 @@ import { apiNotice, notifyQuota } from "../quota/rejection";
  */
 import { meetingZh } from "../i18n/meeting.zh";
 import type { TranscriptStreamErrorCode } from "@surreal-ck/shared/meeting-presentation";
+import { parseTranscriptAdmissionReason, TRANSCRIPT_ADMISSION_CLOSE,
+  type TranscriptAdmissionReason } from "@surreal-ck/shared/meeting-transcript-admission";
 import { SfuRequestError } from "./sfu";
 import type { TranscriptSink } from "./meeting-transcriber";
 
-export type TranscriptIssue = TranscriptStreamErrorCode | "rejected" | "stopped" | "inactive" | "quotaExceeded";
+const admissionIssues = {
+  "monthly-limit": "monthlyLimit",
+  "trial-ended": "trialEnded",
+  occupied: "allowanceOccupied",
+  "service-error": "admissionUnavailable",
+  "not-entitled": "admissionNotEntitled",
+} as const satisfies Record<TranscriptAdmissionReason, string>;
+
+export type TranscriptIssue = TranscriptStreamErrorCode | "rejected" | "stopped" | "inactive" | "quotaExceeded"
+  | typeof admissionIssues[TranscriptAdmissionReason];
 
 export type SocketOptions = {
   ticket: () => Promise<string>;
@@ -82,12 +92,12 @@ export class TranscriptSocket implements TranscriptSink {
         else if (message.t === "provider") this.options.onrecover?.();
       } catch { /* 忽略无法解析的消息 */ }
     };
-    socket.onclose = ({ code }: CloseEvent) => {
+    socket.onclose = ({ code, reason }: CloseEvent) => {
       if (this.socket === socket) this.socket = undefined;
       if (this.closed) return;
-      if (code === 4409) {
-        notifyQuota(apiNotice("meeting-transcript-quota"));
-        this.options.onerror("quotaExceeded");
+      if (code === TRANSCRIPT_ADMISSION_CLOSE) {
+        const rejected = parseTranscriptAdmissionReason(reason);
+        this.options.onerror(rejected ? admissionIssues[rejected] : "quotaExceeded");
         return;
       }
       if (code === 1008) this.options.onerror("rejected");

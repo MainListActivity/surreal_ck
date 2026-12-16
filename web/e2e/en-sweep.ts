@@ -9,6 +9,16 @@ import Quota from "../src/components/quota/QuotaOverview.svelte";
 
 const target = document.getElementById("screen")!;
 switch (location.search) {
+  case "?trial-expiry": {
+    const role = location.hash.slice(1);
+    mount((await import("../src/components/quota/TrialExpiryReminder.svelte")).default, {
+      target, props: { slug: "example", database: "ws_example", subject: role, admin: role !== "participant" },
+    });
+    const below = document.createElement("main");
+    below.textContent = "Synthetic workspace content";
+    target.append(below);
+    break;
+  }
   case "?shared-usage": mount((await import("../src/screens/WorkspaceBillingScreen.svelte")).default, {
     target, props: { slug: "example", workspaceName: "Example", canManage: location.hash !== "#participant" },
   }); break;

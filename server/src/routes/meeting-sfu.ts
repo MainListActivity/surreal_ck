@@ -1,4 +1,6 @@
 import type { TranscriptStreamErrorCode } from "@surreal-ck/shared/meeting-presentation";
+import { TRANSCRIPT_ADMISSION_CLOSE, transcriptAdmissionCloseReason,
+  type TranscriptAdmissionReason } from "@surreal-ck/shared/meeting-transcript-admission";
 import { join } from "node:path";
 import { SignalRequest, TrackSource, TrackType } from "@livekit/protocol";
 import {
@@ -501,21 +503,28 @@ export function createMeetingSfuRoutes({
               speaker.stream.audio(pcm);
               return;
             }
+            let reason: TranscriptAdmissionReason = "service-error";
             for (let attempt = 0; attempt < 2; attempt++) {
-              const permit = await quota.prepareFrame(pcm.length).catch((error: unknown) => {
+              const admission = await quota.prepareFrame(pcm.length).catch((error: unknown) => {
                 warnQuotaFailure(lease.actor.workspace, error);
-                return undefined;
+                return { ok: false, reason: "service-error" } as const;
               });
               if (closed) return;
-              if (!permit) break;
-              if (permit()) {
+              if (!service.transcriptStreamOpen(lease)) {
+                return socket.close(1000, "meeting-transcript-closed");
+              }
+              if (!admission.ok) {
+                reason = admission.reason;
+                break;
+              }
+              if (admission.consume()) {
                 speaker.stream.audio(pcm);
                 return;
               }
-              // 查询或记账期间过期的许可需要重新确认，当前帧仍未转发。
+              // Recheck a stale permit; this frame has not reached the provider.
             }
             shutdown();
-            socket.close(4409, "meeting-transcript-quota");
+            socket.close(TRANSCRIPT_ADMISSION_CLOSE, transcriptAdmissionCloseReason(reason));
           };
           if (queued >= 2 * MAX_STREAM_SPEAKERS) return socket.close(1008, "meeting-transcript-backpressure");
           queued += 1;

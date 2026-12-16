@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { HostedTranscriptionQuota } from "../meeting/hosted-transcription-quota";
 import { createServer } from "node:net";
 import { readFile, readdir } from "node:fs/promises";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
@@ -38,7 +39,7 @@ beforeAll(async () => {
   const endpoint = `http://127.0.0.1:${port}`;
   rpcUrl = `ws://127.0.0.1:${port}/rpc`;
   // Only company fork; credentials below are ephemeral local test fixtures.
-  child = Bun.spawn([process.env.SURREAL_BINARY ?? `${process.env.HOME}/.surrealdb/surreal`, "start", "--no-banner", "--log", "none", "--bind", `127.0.0.1:${port}`, "--user", "root", "--pass", "local-test", "memory"], { stdout: "ignore", stderr: "ignore" });
+  child = Bun.spawn([process.env.SURREAL_BINARY ?? `${process.env.HOME}/.surrealdb/surreal`, "start", "--no-banner", "--log", "none", "--bind", `127.0.0.1:${port}`, "--user", "root", "--pass", "local-test", process.env.SURREAL_PRO_TRIAL_TEST_DATASTORE ?? "memory"], { stdout: "ignore", stderr: "ignore" });
   for (let n = 0; n < 50; n++) { try { if ((await fetch(`${endpoint}/health`)).ok) break; } catch { /* startup */ } await Bun.sleep(100); }
   await db.connect(`${endpoint}/rpc`, { authentication: { username: "root", password: "local-test" } });
   await db.query("DEFINE NAMESPACE IF NOT EXISTS main;");
@@ -518,3 +519,54 @@ localTest("accounts isolate eligibility and revoke authority on replay", async (
   await db.query("UPDATE pro_trial_eligibility SET enabled = false WHERE billing_account = billing_account:b;");
   await expect(store.claim({ subject: "owner", accountKey: "b", name: "B", slug: "trial-b", offerRevision: offer.revision, key: "parallel" })).rejects.toMatchObject({ status: 403 });
 });
+
+localTest("试用临期与 4409 用已绑定 claim 的准确日期，不用 test-kit TTL 或旧 slug", async () => {
+  const startMs = Date.parse("2038-03-01T00:00:00.000Z");
+  const day = 86_400_000;
+  const endMs = startMs + 7 * day;
+  const endsAt = new Date(endMs).toISOString();
+  await db.query(`
+    CREATE workspace:h_reminder SET db_name = "ws_h_reminder", slug = "h-reminder",
+      name = "Synthetic", owner_subject = "h-owner", status = "active",
+      provisioning_operation = "pro_trial_claim:h_reminder", test_expires_at = $later;
+    CREATE user_workspace_index:h_owner SET subject = "h-owner", workspace = workspace:h_reminder,
+      db_name = "ws_h_reminder", role = "admin";
+    CREATE user_workspace_index:h_member SET subject = "h-member", workspace = workspace:h_reminder,
+      db_name = "ws_h_reminder", role = "participant";
+    CREATE user_workspace_index:h_disabled SET subject = "h-disabled", workspace = workspace:h_reminder,
+      db_name = "ws_h_reminder", role = "participant", disabled_at = $start;
+    CREATE pro_trial_claim:h_reminder SET billing_account = billing_account:a, subject = "h-owner",
+      name = "Synthetic", slug = "h-reminder", request_key = "h-reminder", started_at = $start,
+      ends_at = $end, offer = {}, state = "active";
+    CREATE quota_subscription:h_reminder SET billing_account = billing_account:a, source = "manual",
+      status = "trialing", revision = 1, trial_start = $start, trial_end = $end, correlation_id = "h-reminder";
+    CREATE quota_subscription_item:h_reminder SET workspace = workspace:h_reminder, subscription = quota_subscription:h_reminder,
+      plan_revision = quota_plan_revision:test, revision = 1, status = "active",
+      effective_from = $start, effective_until = $end, correlation_id = "h-reminder";
+  `, { start: new DateTime(new Date(startMs).toISOString()), end: new DateTime(endsAt),
+    later: new DateTime(new Date(endMs + 30 * day).toISOString()) });
+
+  for (const remainingMs of [7 * day, 3 * day + 1, 3 * day, day + 1, day, 1]) {
+    expect(await store.reminder("h-owner", "h-reminder", endMs - remainingMs)).toEqual({ endsAt, remainingMs });
+    expect(await store.reminder("h-member", "h-reminder", endMs - remainingMs)).toEqual({ endsAt, remainingMs });
+  }
+  for (const subject of ["another-subject", "h-disabled"]) {
+    await expect(store.reminder(subject, "h-reminder", startMs)).rejects.toMatchObject({ status: 404 });
+  }
+  let clock = endMs - 1;
+  const transcription = new HostedTranscriptionQuota("ws_h_reminder", async () => db, () => new Date(clock));
+  const last = await transcription.prepareFrame(1);
+  expect(last.ok).toBe(true);
+  clock++;
+  expect(last.ok && last.consume()).toBe(false); // permit crossing the exact deadline cannot forward PCM
+  expect(await transcription.prepareFrame(1)).toEqual({ ok: false, reason: "trial-ended" });
+  expect(await store.reminder("h-owner", "h-reminder", clock)).toBeNull();
+  expect(await store.reminder("h-owner", "h-reminder", clock + 1)).toBeNull();
+
+  await db.query("UPDATE quota_subscription:h_reminder SET status = 'active';");
+  expect(await store.reminder("h-owner", "h-reminder", endMs - day)).toBeNull();
+  await db.query("UPDATE quota_subscription:h_reminder SET status = 'trialing'; UPDATE workspace:h_reminder SET provisioning_operation = 'synthetic-kit';");
+  expect(await store.reminder("h-owner", "h-reminder", endMs - day)).toBeNull();
+  expect(await new HostedTranscriptionQuota("ws_h_reminder", async () => db, () => new Date(clock)).take(1)).toBe(true);
+  await transcription.close();
+}, 20_000);

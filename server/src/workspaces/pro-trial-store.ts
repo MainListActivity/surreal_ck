@@ -1,4 +1,4 @@
-import { StringRecordId } from "surrealdb";
+import { DateTime, StringRecordId } from "surrealdb";
 import { getRootDatabaseSession } from "../db/root-connection";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { HttpError } from "../http-error";
@@ -192,6 +192,34 @@ export class SurrealTrialStore implements TrialStore {
       }
       throw error;
     }
+  }
+
+  /** Lightweight read for the app shell. Never consult the AI ledger or test-kit TTL. */
+  async reminder(subject: string, slug: string, nowMs: number) {
+    const db = await this.getDb();
+    const result = first(await db.query(`
+      LET $workspace = SELECT id, provisioning_operation FROM ONLY workspace
+        WHERE slug = $slug AND status = "active" AND id INSIDE (SELECT VALUE workspace FROM user_workspace_index
+          WHERE subject = $subject AND disabled_at = NONE) LIMIT 1;
+      LET $claim = IF $workspace != NONE {
+        SELECT ends_at FROM ONLY pro_trial_claim WHERE slug = $slug AND state = "active"
+          AND <string>id = $workspace.provisioning_operation AND started_at <= $now AND ends_at > $now LIMIT 1
+      };
+      LET $item = IF $claim != NONE {
+        SELECT effective_until, subscription.trial_end AS trial_end FROM ONLY quota_subscription_item
+          WHERE active_workspace = $workspace.id AND effective_from <= $now
+            AND (effective_until = NONE OR effective_until > $now)
+            AND subscription.status = "trialing" AND subscription.trial_start <= $now AND subscription.trial_end > $now LIMIT 1
+      };
+      RETURN [{ accessible: $workspace != NONE, claim: $claim, item: $item }];
+    `, { subject, slug, now: new DateTime(new Date(nowMs).toISOString()) }));
+    if (result?.accessible !== true) throw new HttpError(404, "trial-workspace-not-found", "工作区不可访问");
+    const claim = result.claim as Row | undefined;
+    const item = result.item as Row | undefined;
+    if (!claim || !item) return null;
+    const until = Math.min(Date.parse(requiredDate(claim.ends_at)), Date.parse(requiredDate(item.trial_end)),
+      item.effective_until == null ? Infinity : Date.parse(requiredDate(item.effective_until)));
+    return until > nowMs ? { endsAt: new Date(until).toISOString(), remainingMs: until - nowMs } : null;
   }
 
   async status(subject: string, slug: string) {

@@ -2,6 +2,7 @@
   import { apiUnavailable, pendingRecovery } from "./lib/api-outage";
   import LazyScreen from "./components/LazyScreen.svelte";
   import QuotaToast from "./components/quota/QuotaToast.svelte";
+  import WorkspaceTrialReminder from "./components/quota/WorkspaceTrialReminder.svelte";
   import { onMount } from "svelte";
   import type { InitialWorkspaces } from "./lib/initial-workspaces";
   import AiLauncher from "./components/AiLauncher.svelte";
@@ -361,6 +362,7 @@
     <div class="app-with-ai">
       <main class="editor-shell app-main">
         {@render writeStatusBanner()}
+        <WorkspaceTrialReminder slug={r.slug} />
         <LazyScreen load={() => initialEditor ?? loadEditor()}>
           {#snippet children(EditorScreen)}
             <EditorScreen
