@@ -70,6 +70,23 @@ jobs:
           mkdir /tmp/tikv-image
           cp --parents -L /tmp/tikv-server $(ldd /tmp/tikv-server | awk '{for(i=1;i<=NF;i++) if ($i ~ /^\//) print $i}') /tmp/tikv-image
           chmod 1777 /tmp/tikv-image/tmp
+          gcc -Os -static -x c -o /tmp/tikv-image/baseload - <<'EOF'
+          #include <time.h>
+          #include <unistd.h>
+          #include <stdlib.h>
+          long long ns(clockid_t id) {
+            struct timespec t;
+            if (clock_gettime(id, &t)) exit(2);
+            return t.tv_sec * 1000000000LL + t.tv_nsec;
+          }
+          int main(void) {
+            long long start = ns(CLOCK_MONOTONIC), cpu = ns(CLOCK_PROCESS_CPUTIME_ID);
+            for (;;) {
+              long long elapsed = ns(CLOCK_MONOTONIC) - start;
+              if (ns(CLOCK_PROCESS_CPUTIME_ID) - cpu >= elapsed * 57 / 100) usleep(2000);
+            }
+          }
+          EOF
           printf 'FROM scratch\nCOPY . /\nENTRYPOINT ["/tmp/tikv-server"]\n' | docker build -t tikv-bench -f - /tmp/tikv-image
           cd server
           ../scripts/ci/tikv-drain-fixture.sh -- env RUN_LOCAL_SURREALDB_WORKSPACE_PROVISIONING_TESTS=1 SURREAL_PROVISIONING_TIKV=1 bun test ./src/workspaces/create-workspace.integration.test.ts --preload ./test/setup-env.ts -t "CPU isolation" --timeout 2100000

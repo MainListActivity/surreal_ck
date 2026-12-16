@@ -182,6 +182,13 @@ describe("workspace provisioning against local SurrealDB", () => {
       const [key, value] = line.split(" ");
       return [key!, Number(value)] as const;
     }));
+    const idle = await stats();
+    await Bun.sleep(8000);
+    console.info("BASELINE idle cores", ((await stats()).usage_usec! - idle.usage_usec!) / 8000000);
+    docker("exec", "-d", "tikv-bench", "/baseload");
+    const loaded = await stats();
+    await Bun.sleep(8000);
+    console.info("BASELINE loaded cores", ((await stats()).usage_usec! - loaded.usage_usec!) / 8000000);
     for (const [i, cores] of [1,2,2,1,1,2,2,1,1,2].entries()) {
       docker("update", "--cpus=" + cores, "tikv-bench");
       const limit = (await readFile(path + "/cpu.max", "utf8")).trim();
