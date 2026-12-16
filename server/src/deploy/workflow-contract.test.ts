@@ -845,12 +845,41 @@ describe("release-frontend-recovery.yml（前端定向恢复：锁内 barrier、
     expect(runs).toContain("wrangler@4.135.0");
   });
 
-  test("run 中校验 runtime-version.json 的 deploymentId 与 sha", () => {
-    const runs = runsOf(doc).filter((run) => run.includes("runtime-version.json"));
-    expect(runs.length).toBeGreaterThan(0);
-    const joined = runs.join("\n");
-    expect(joined).toMatch(/\.sha\s*==\s*\$sha/);
-    expect(joined).toMatch(/\.deploymentId\s*==\s*\$dep/);
+  test("生产和定向恢复共用正式域名构建身份检查，成功后才写回执", () => {
+    const steps = load("deploy-production.yml").jobs.deploy.steps as Step[];
+    const index = steps.findIndex(step => step.name === "Verify production");
+    expect(index).toBeGreaterThan(-1);
+    expect(index).toBeLessThan(steps.findIndex(step => step.name === "Write the release receipt"));
+    expect(steps[index]?.run).toContain("bash scripts/deploy/verify-pages-release.sh");
+    expect(stepNamed("Verify production").run).toContain("bash tooling/scripts/deploy/verify-pages-release.sh");
+    for (const verify of [steps[index], stepNamed("Verify production")]) {
+      expect(verify?.env.EXPECTED_DEPLOYMENT_ID).toBe("${{ github.run_id }}-${{ github.run_attempt }}");
+    }
+  });
+
+  test("Pages 旧版本、同提交旧构建和非法响应不能通过，有限重试允许晚到的正确版本", () => {
+    const probe = (responses: string[]) => {
+      const result = Bun.spawnSync(["bash", "-c", `
+        sleep() { :; }
+        curl() {
+          [[ "$*" == *"https://l.maplayer.top/runtime-version.json?"* ]] || return 1
+          IFS= read -r line && echo "$line"
+        }
+        source "$1"
+      `, "test", join(WORKFLOWS, "../../scripts/deploy/verify-pages-release.sh")], {
+        env: { ...process.env, RELEASE_SHA: "new", EXPECTED_DEPLOYMENT_ID: "10-2" },
+        stdin: Buffer.from(responses.join("\n") + "\n"),
+      });
+      return { code: result.exitCode, output: result.stdout.toString() };
+    };
+    const stale = ['{"sha":"old","deploymentId":"10-2"}', '{"sha":"new","deploymentId":"10-1"}', "invalid"];
+    const failed = probe(stale);
+    expect(failed.code).toBe(1);
+    expect(failed.output).toContain("30/30");
+    expect(failed.output).toContain("::error::");
+    const recovered = probe([...stale, '{"sha":"new","deploymentId":"10-2"}']);
+    expect(recovered.code).toBe(0);
+    expect(recovered.output).toContain("attempt 4");
   });
 
   test("任何 run 或 uses 中都不出现 ssh、scp、origin-release、systemctl", () => {
