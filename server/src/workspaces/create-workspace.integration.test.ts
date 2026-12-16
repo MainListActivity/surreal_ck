@@ -170,6 +170,33 @@ describe("workspace provisioning against local SurrealDB", () => {
   };
   const conflict = () => ({ kind: "Quota", details: { code: "quota_conflict", retryable: true, details: {} } });
 
+  test.skipIf(!RUN_INTEGRATION || !testTiKV)("CPU isolation", async () => {
+    const docker = (...args: string[]) => {
+      const result = Bun.spawnSync(["docker", ...args]);
+      expect(result.exitCode).toBe(0);
+      return result.stdout.toString().trim();
+    };
+    const pid = docker("inspect", "-f", "{{.State.Pid}}", "tikv-bench");
+    const path = "/sys/fs/cgroup" + (await readFile("/proc/" + pid + "/cgroup", "utf8")).trim().split("::")[1]!;
+    const stats = async () => Object.fromEntries((await readFile(path + "/cpu.stat", "utf8")).trim().split("\n").map(line => {
+      const [key, value] = line.split(" ");
+      return [key!, Number(value)] as const;
+    }));
+    for (const [i, cores] of [1,2,2,1,1,2,2,1,1,2].entries()) {
+      docker("update", "--cpus=" + cores, "tikv-bench");
+      const limit = (await readFile(path + "/cpu.max", "utf8")).trim();
+      expect(limit).toBe(String(cores * 100000) + " 100000");
+      const id = "cpubench" + i;
+      const creator = createWorkspaceCreator({ namespace, getDbSession, generateId: () => id, loadTemplatePackScripts: async () => [] });
+      const before = await stats();
+      const start = performance.now();
+      await expect(creator.createWorkspace(manual(id))).resolves.toMatchObject({ kind: "created", dbName: "ws_" + id });
+      const ms = Math.round(performance.now() - start);
+      const after = await stats();
+      console.info("CPU-BENCH", JSON.stringify({ id, cores, limit, ms, ...Object.fromEntries(Object.entries(after).map(([k,v]) => [k,v-before[k]!])) }));
+    }
+  }, 2100000);
+
   test.skipIf(!RUN_INTEGRATION || !testTiKV)("新库与逐条迁移的结构、数据、版本和原生配额一致", async () => {
     const loginIds = new Set<string>();
     const snapshot = async (serial: boolean, id = serial ? "serialtemplate" : "defaulttemplate") => {
