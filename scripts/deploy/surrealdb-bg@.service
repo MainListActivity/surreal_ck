@@ -13,6 +13,9 @@ ExecStart=/usr/bin/podman run --rm --name surrealdb-%i --pull=never --network=ho
   --cgroups=no-conmon --attach=stdout --log-driver=journald --log-opt=tag=surrealdb-%i \
   --memory=${SURREAL_BG_MEMORY} --memory-swap=${SURREAL_BG_MEMORY} --image-volume=ignore \
   --env-file=/etc/surrealdb/blue-green/%i.container.env \
+  --mount ${SURREAL_BG_MOUNT_TLS} --mount ${SURREAL_BG_MOUNT_LOGS} \
+  --env=SURREAL_TIKV_TLS_CA_PATH=/tls/ca.pem --env=SURREAL_TIKV_TLS_CERT_PATH=/tls/tls.pem \
+  --env=SURREAL_TIKV_TLS_KEY_PATH=/tls/tls.key \
   --env=SURREAL_QUOTA_WRITE_FENCE_DRAIN=true --env=SURREAL_TIKV_SOLE_CATALOG_WRITER=false \
   --env=SURREAL_LIVE_PEER_FORWARD=true --env=SURREAL_LIVE_PEER_ENDPOINT=http://127.0.0.1:${SURREAL_BG_PORT} \
   ${SURREAL_BG_IMAGE} start --bind 127.0.0.1:${SURREAL_BG_PORT} --no-defaults \
