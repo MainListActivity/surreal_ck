@@ -179,6 +179,9 @@ describe("workspace provisioning against local SurrealDB", () => {
       const stats = { calls: 0, errors: 0, wallMs: 0 };
       const creator = createWorkspaceCreator({
         namespace, generateId: () => id, useReserve: !serial,
+        quotaStatementProbe: async sql => {
+          if (pooled && sql.trimStart().startsWith("REBUILD QUOTA")) throw new Error("unexpected quota rebuild");
+        },
         async getDbSession(database, ns) {
           const client = await getDbSession(database, ns);
           if (database !== name) return client;
