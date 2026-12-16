@@ -39,3 +39,12 @@ test("the portal instructions use the billing screen's localized button labels",
   expect(instructions?.zh).toContain("管理订阅");
   expect(instructions?.zh).toContain("在客户门户查看收据");
 });
+
+test("the static claim page is not proof of a completed payment", async () => {
+  const page = await source("components/DirectPurchaseSuccess.astro");
+  expect(page).not.toMatch(/Payment received|已收到付款/iu);
+  expect(page).toContain("本页不确认付款状态");
+  expect(page).toContain("This page does not confirm payment");
+  expect(page).toContain("Paddle 收据");
+  expect(page).toContain("Paddle receipt");
+});
