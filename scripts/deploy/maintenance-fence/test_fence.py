@@ -68,16 +68,27 @@ class RewriteTests(unittest.TestCase):
     def test_connections_can_drain_during_the_wait_but_timeout_still_fails(self):
         pending = subprocess.CompletedProcess([], 0, "0 0 10.0.0.1:8000 198.51.100.1:50000\n", "")
         closed = subprocess.CompletedProcess([], 0, "", "")
-        with patch.object(fence, "command", side_effect=[pending] * 29 + [closed]) as command, \
+        # 每轮迭代含销毁扫描与校验扫描两次 command 调用；让校验扫描（偶数位）
+        # 前 29 次 pending、第 30 次 closed，验证排空后通过的路径。
+        scans = {"n": 0}
+
+        def draining(*args, **kwargs):
+            scans["n"] += 1
+            verify_scan = (scans["n"] % 2 == 0)
+            if verify_scan and scans["n"] >= 60:
+                return closed
+            return pending
+
+        with patch.object(fence, "command", side_effect=draining) as command, \
                 patch.object(fence.time, "sleep") as sleep:
             fence.verify_connections()
-            self.assertEqual(command.call_count, 30)
+            self.assertEqual(command.call_count, 60)
             self.assertEqual(sleep.call_count, 29)
         with patch.object(fence, "command", return_value=pending) as command, \
                 patch.object(fence.time, "sleep") as sleep:
             with self.assertRaisesRegex(RuntimeError, "connections remain"):
                 fence.verify_connections()
-            self.assertEqual(command.call_count, 30)
+            self.assertEqual(command.call_count, 60)
             self.assertEqual(sleep.call_count, 29)
 
     def test_database_is_blocked_and_hono_remains_available_only_for_acceptance(self):
@@ -126,7 +137,10 @@ class RewriteTests(unittest.TestCase):
         self.assertTrue(fence.connections_closed("0 0 [::1]:8000 [::ffff:127.0.0.1]:4000\n"))
         self.assertFalse(fence.connections_closed("0 0 10.0.0.1:8000 198.51.100.1:4000\n"))
         self.assertFalse(fence.connections_closed("0 0 [::]:8000 [2001:db8::1]:4000\n"))
-        self.assertFalse(fence.connections_closed('0 0 127.0.0.1:4000 127.0.0.1:8000 users:(("caddy",pid=1,fd=2))\n'))
+        # 快照语义：快照内的 caddy→db 连接必须消失；快照之外（reload 后按构造
+        # 只能来自环回入口）的合法保留
+        self.assertFalse(fence.connections_closed('0 0 127.0.0.1:4000 127.0.0.1:8000 users:(("caddy",pid=1,fd=2))\n', 8000, {("127.0.0.1", 4000)}))
+        self.assertTrue(fence.connections_closed('0 0 127.0.0.1:4000 127.0.0.1:8000 users:(("caddy",pid=1,fd=2))\n'))
         with self.assertRaises(RuntimeError):
             fence.connections_closed("unexpected output")
 
