@@ -521,7 +521,8 @@ export function createPaddleEventProcessor(
               LET $cutoff = IF $adjustmentEvent.occurred_at > $item.effective_from { $adjustmentEvent.occurred_at } ELSE { $item.effective_from + 1ns };
               UPDATE $item.id SET status = "ended", revision += 1,
                 effective_until = IF effective_until = NONE OR effective_until > $cutoff { $cutoff } ELSE { effective_until },
-                ended_reason = $applied.action, correlation_id = $adjustmentEvent.event_id, causation_id = $adjustmentEvent.event_id RETURN NONE;
+                ended_reason = $applied.action, correlation_id = $adjustmentEvent.event_id, causation_id = $adjustmentEvent.event_id
+              WHERE status != "ended" OR ended_reason != $applied.action RETURN NONE;
               UPDATE $item.workspace SET paddle_quota_refresh_event = $adjustmentEvent.event_id RETURN NONE;
             };
           };
