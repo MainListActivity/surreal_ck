@@ -173,13 +173,40 @@ describe("workspace provisioning against local SurrealDB", () => {
     const snapshot = async (serial: boolean) => {
       const id = serial ? "serialtemplate" : "defaulttemplate";
       const name = "ws_" + id;
+      const stats = { calls: 0, retriesOrErrors: 0, wallMs: 0, statementMs: 0, missingStats: 0 };
       const creator = createWorkspaceCreator({
-        namespace, getDbSession, generateId: () => id,
+        namespace, generateId: () => id,
+        async getDbSession(database, ns) {
+          const client = await getDbSession(database, ns);
+          if (database !== name) return client;
+          const session = sessions.get(name)!;
+          return { async query(sql, vars) {
+            const start = performance.now();
+            const responses = await session.query(sql, vars).responses();
+            stats.calls++;
+            stats.wallMs += performance.now() - start;
+            for (const response of responses) {
+              if (response.stats) stats.statementMs += Number(response.stats.duration.microseconds) / 1000;
+              else stats.missingStats++;
+            }
+            const failure = responses.find(response => !response.success);
+            if (failure) {
+              stats.retriesOrErrors++;
+              throw failure.error;
+            }
+            return responses.map(response => response.success ? response.result : undefined);
+          } };
+        },
         ...(serial ? { loadTemplateScripts: () => loadTemplateScripts({ oidcJwksUrl: env.OIDC_JWKS_URL }) } : {}),
         loadTemplatePackScripts: async () => [],
       });
       await expect(creator.createWorkspace(manual(id))).resolves.toMatchObject({ kind: "created", dbName: name });
       const db = sessions.get(name)!;
+      const start = performance.now();
+      for (let i = 0; i < 20; i++) await db.query("RETURN 1;");
+      console.info("[provisioning] TiKV timings", JSON.stringify({
+        serial, ...stats, meanProbeMs: (performance.now() - start) / 20,
+      }));
       const [catalog] = await db.query<[{ tables: Record<string, string> }]>("INFO FOR DB;");
       const tables = Object.keys(catalog.tables).sort();
       const sql = tables.map(table => {

@@ -125,7 +125,7 @@ const MAX_DB_NAME_ATTEMPTS = 5;
 const PROVISIONING_QUERY_TIMEOUT_MS = 30_000;
 const PROVISIONING_MAX_ATTEMPTS = 6;
 // 仅批处理已验证可共用事务的内置迁移；新增迁移先沿用独立执行路径。
-const LAST_BATCHABLE_TEMPLATE_VERSION = 91;
+const LAST_BATCHABLE_TEMPLATE_VERSION = 103;
 // 保留 001 的检查点先于 002：原有流程会先隐式创建 schema_version 表。
 const FIRST_BATCHABLE_TEMPLATE_VERSION = 2;
 // 084 删除 081 创建的索引，必须在索引定义已提交后单独执行。
