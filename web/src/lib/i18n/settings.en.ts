@@ -76,6 +76,8 @@ export const settingsEn = {
     members: "Members",
     memberCount: (count) => `${count} ${count === 1 ? "member" : "members"}`,
     seatsPurchased: (count) => `${count} ${count === 1 ? "seat" : "seats"} purchased`,
+    checkoutBillingAdmin: "To upgrade this workspace, contact someone who manages both the workspace and its billing account.",
+    checkoutRetry: "Could not check upgrade options. Refresh this page to try again.",
     upgradeToPaid: "Upgrade to paid",
     preparingCheckout: "Preparing checkout…",
     checkoutUnavailable: "Checkout is unavailable right now. Please try again later.",

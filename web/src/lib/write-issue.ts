@@ -141,6 +141,11 @@ const en = {
 } satisfies Record<FixedIssueCode, string>;
 
 export function writeIssueText(issue: WriteIssue, locale: "zh" | "en"): string {
+  if ("limit" in issue && issue.limit === 0) {
+    return locale === "en"
+      ? "Your plan does not allow adding this item. Keep your existing data and ask an admin to check the plan."
+      : "当前套餐不允许新增这类数据。请保留已有数据并联系管理员核对套餐。";
+  }
   if (issue.code === "record-limit") {
     const n = issue.limit?.toLocaleString(locale === "zh" ? "zh-CN" : "en-US");
     if (locale === "en") return n

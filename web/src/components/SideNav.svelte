@@ -203,6 +203,10 @@
         >
           <CreditCard size={16} />{$billingCatalog.messages.title}
         </button>
+      {:else if getCurrentWorkspace()?.role === "participant"}
+        <button type="button" class:active={page === "billing"} onclick={() => go("billing")}>
+          <Coins size={16} />{$billingCatalog.messages.sharedUsage}
+        </button>
       {/if}
       <button class:active={page === "trash"} onclick={() => go("trash")}>
         <Trash2 size={16} />{copy.trash}

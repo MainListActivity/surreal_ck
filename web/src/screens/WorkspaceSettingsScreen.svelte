@@ -61,7 +61,8 @@
   let summaryWriting = $state(false);
   let summaryMessage = $state<"shared" | "withdrawn" | null>(null);
   let summaryError = $state<SettingsIssue | null>(null);
-  let hostedCheckout = $state<{ slug: string; available: boolean; seatLimit: number | null } | null>(null);
+  let hostedCheckout = $state<{ slug: string; available: boolean; seatLimit: number | null; billingAdminRequired?: boolean } | null>(null);
+  let checkoutLoadFailed = $state(false);
   let checkoutPending = $state(false);
   let checkoutError = $state<CheckoutIssue | null>(null);
   const pilot = $derived(checkoutError?.kind === "unverified" && checkoutVerificationPilot(parseUserFromToken(getToken())?.email));
@@ -119,14 +120,19 @@
     }
   }
 
+  let checkoutRevision = 0;
   async function loadHostedCheckout(slug: string) {
+    const revision = ++checkoutRevision;
+    checkoutLoadFailed = false;
     try {
       const response = await api.api.workspaces[":slug"].billing.checkout.$get({ param: { slug } });
-      if (!response.ok) return;
+      if (!response.ok) throw new Error("checkout-unavailable");
       const status = await response.json();
-      if (slug === workspaceSlug) hostedCheckout = { slug, ...status };
+      if (slug === workspaceSlug && revision === checkoutRevision) hostedCheckout = { slug, ...status };
     } catch {
-      if (slug === workspaceSlug) hostedCheckout = null;
+      if (slug !== workspaceSlug || revision !== checkoutRevision) return;
+      hostedCheckout = null;
+      checkoutLoadFailed = true;
     }
   }
 
@@ -303,6 +309,26 @@
     </section>
   {/if}
 
+  {#if isAdmin && hostedCheckout?.slug === workspaceSlug && hostedCheckout.available}
+    <div class="checkout">
+      <button type="button" class="primary-btn" disabled={checkoutPending} onclick={() => void startHostedCheckout()}>
+        {checkoutPending ? copy.workspace.preparingCheckout : checkoutError?.kind === "unverified" ? copy.workspace.checkoutContinue : copy.workspace.upgradeToPaid}
+      </button>
+      {#if notice}
+        <p class="action-msg error" role="alert">{notice.message}</p>
+        {#if pilot && resendUrl}<p>{copy.workspace.checkoutPilot}</p>{/if}
+        {#if renewalFailed && checkoutError?.kind === "unverified"}<p role="alert">{copy.workspace.checkoutRenewFailed}</p>{/if}
+        {#if notice.action && resendUrl && !checkoutPending}
+          <a class="ghost-btn" href={resendUrl} target="_blank" rel="noopener noreferrer">{notice.action}</a>
+        {/if}
+      {/if}
+    </div>
+  {:else if isAdmin && hostedCheckout?.slug === workspaceSlug && hostedCheckout.billingAdminRequired}
+    <p class="action-msg" role="status">{copy.workspace.checkoutBillingAdmin}</p>
+  {:else if isAdmin && checkoutLoadFailed}
+    <p class="action-msg" role="status">{copy.workspace.checkoutRetry}</p>
+  {/if}
+
   <section class="settings-section" aria-label={copy.workspace.basics}>
     <div class="section-head">
       <div>
@@ -355,22 +381,6 @@
     {#key workspaceSlug}
       <QuotaOverview slug={workspaceSlug} />
     {/key}
-  {/if}
-
-  {#if isAdmin && hostedCheckout?.slug === workspaceSlug && hostedCheckout.available}
-    <div class="checkout">
-      <button type="button" class="primary-btn" disabled={checkoutPending} onclick={() => void startHostedCheckout()}>
-        {checkoutPending ? copy.workspace.preparingCheckout : checkoutError?.kind === "unverified" ? copy.workspace.checkoutContinue : copy.workspace.upgradeToPaid}
-      </button>
-      {#if notice}
-        <p class="action-msg error" role="alert">{notice.message}</p>
-        {#if pilot && resendUrl}<p>{copy.workspace.checkoutPilot}</p>{/if}
-        {#if renewalFailed && checkoutError?.kind === "unverified"}<p role="alert">{copy.workspace.checkoutRenewFailed}</p>{/if}
-        {#if notice.action && resendUrl && !checkoutPending}
-          <a class="ghost-btn" href={resendUrl} target="_blank" rel="noopener noreferrer">{notice.action}</a>
-        {/if}
-      {/if}
-    </div>
   {/if}
 
   {#if canManage}

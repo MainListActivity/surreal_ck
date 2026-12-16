@@ -86,3 +86,11 @@ test("legacy quota events explain the resource, without inventing a limit", () =
   expect(issueFromWriteCause(new Error("quota-sheets-exceeded"))).toEqual({ code: "table-limit" });
   expect(issueFromWriteCause(new Error("some custom trigger said quota-records-exceeded"))).toEqual({ code: "unknown" });
 });
+
+test("零增长上限不建议用户删除数据，也不从数值猜测过期原因", () => {
+  for (const code of ["record-limit", "field-limit", "table-limit"] as const) {
+    const text = writeIssueText({ code, limit: 0 }, "zh");
+    expect(text).toContain("保留已有数据");
+    expect(text).not.toMatch(/删除|试用到期/);
+  }
+});

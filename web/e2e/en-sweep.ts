@@ -9,6 +9,9 @@ import Quota from "../src/components/quota/QuotaOverview.svelte";
 
 const target = document.getElementById("screen")!;
 switch (location.search) {
+  case "?shared-usage": mount((await import("../src/screens/WorkspaceBillingScreen.svelte")).default, {
+    target, props: { slug: "example", workspaceName: "Example", canManage: location.hash !== "#participant" },
+  }); break;
   case "?checkout": mount((await import("../src/screens/WorkspaceSettingsScreen.svelte")).default, { target }); break;
   case "?home": mount((await import("../src/screens/HomeScreen.svelte")).default, { target }); break;
   case "?profile": mount((await import("../src/screens/ProfileScreen.svelte")).default, { target }); break;

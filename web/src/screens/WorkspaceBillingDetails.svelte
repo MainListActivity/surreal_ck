@@ -1,13 +1,20 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import TrialNotice from "../components/quota/TrialNotice.svelte";
+  import type { TrialStatus } from "../lib/quota/trial";
+  import { workspacePath } from "../lib/route";
   import TranscriptionUsage from "../components/quota/TranscriptionUsage.svelte";
   import { quotaMessages } from "../lib/i18n/quota";
   import type { TranscriptionUsage as Usage } from "../lib/transcription-usage";
   import type { BillingMessages } from "../lib/i18n/billing.zh";
   import type { BillingPortalIssue, BillingState } from "../lib/workspace-billing";
 
-  let { workspaceName, copy, languageTag, state, claimEntry, portalBusy = false, portalIssue, transcription = null, aiCredits = null, entitlementBase = null, onretry, onportal }: {
+  let { workspaceName, slug, trial, trialUnavailable = false, canManage = false, copy, languageTag, state, claimEntry, portalBusy = false, portalIssue, transcription = null, aiCredits = null, entitlementBase = null, onretry, onportal }: {
     workspaceName: string;
+    slug?: string;
+    trial?: TrialStatus | null;
+    trialUnavailable?: boolean;
+    canManage?: boolean;
     copy: BillingMessages;
     languageTag: string;
     state: BillingState;
@@ -61,15 +68,24 @@
 <section class="billing-screen" lang={languageTag} aria-label={copy.title}>
   <div class="billing-layout">
     <header class="page-head">
-      <h1>{copy.title}</h1>
+      <h1>{state.kind === "forbidden" ? copy.sharedUsage : copy.title}</h1>
       <p>{workspaceName}</p>
     </header>
 
-    {#if transcription}
-      <section class="card summary" aria-label={quotaCopy.transcriptionQuota}>
+    {#if trial}
+      <TrialNotice {trial} language={languageTag.startsWith("zh") ? "zh" : "en"} admin={canManage} />
+    {:else if trialUnavailable}
+      <p class="card message" role="status">{quotaCopy.trialError}</p>
+    {/if}
+
+    {#if transcription || aiCredits !== null}
+      <section class="card summary" aria-label={quotaCopy.aria}>
         <div>
           <span>{quotaCopy.aiCredits}</span>
           <strong>{aiCredits === null ? copy.unavailable : quotaCopy.available(number.format(aiCredits))}</strong>
+          {#if aiCredits === 0 && trial?.state !== "ended"}
+            <p role="status">{quotaCopy.aiEmpty}</p>
+          {/if}
         </div>
         <TranscriptionUsage usage={transcription} {languageTag} />
       </section>
@@ -151,7 +167,10 @@
           <h2>{copy.unbound}</h2>
           <p>{copy.planDescription}</p>
           <div class="actions">
-            <a class="primary-btn" href="https://www.maplayer.top/pricing/" target="_blank" rel="noopener noreferrer">
+            {#if canManage && slug}
+              <a class="primary-btn" href={workspacePath(slug, "admin")}>{copy.upgradeWorkspace}</a>
+            {/if}
+            <a class="secondary-btn" href="https://www.maplayer.top/pricing/" target="_blank" rel="noopener noreferrer">
               {copy.upgrade}<span class="sr-only"> ({copy.opensInNewWindow})</span>
             </a>
             {@render claimEntry?.()}

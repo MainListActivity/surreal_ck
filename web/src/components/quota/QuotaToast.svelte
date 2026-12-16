@@ -1,10 +1,11 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { quotaMessages } from "../../lib/i18n/quota";
+  import { workspacePath } from "../../lib/route";
   import { locale } from "../../lib/i18n/locale";
   import { listenQuota, quotaPresentation, type QuotaNotice } from "../../lib/quota/rejection";
 
-  let { database, admin = false }: { database?: string; admin?: boolean } = $props();
+  let { database, slug, admin = false }: { database?: string; slug?: string; admin?: boolean } = $props();
   let notice = $state<QuotaNotice | null>(null);
   let box = $state<HTMLDivElement>();
   let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -45,6 +46,9 @@
   <div bind:this={box} class="quota-toast" popover="manual" role="alert">
     <div>
       <span>{message.summary}</span>
+      {#if slug && admin && notice.reason === "capacity"}
+        <a href={workspacePath(slug, "admin")} target="_blank" rel="noopener noreferrer">{copy.checkPlan}</a>
+      {/if}
       <button class="details" type="button" aria-expanded={expanded} onclick={() => {
         expanded = !expanded;
         restartTimer();
@@ -60,6 +64,11 @@
 {/if}
 
 <style>
+  .quota-toast a {
+    color: inherit;
+    text-decoration: underline;
+    margin-inline-start: .5rem;
+  }
   .quota-toast {
     position: fixed;
     inset: 4rem 0 auto;

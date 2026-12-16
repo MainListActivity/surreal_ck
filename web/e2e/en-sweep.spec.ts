@@ -170,3 +170,47 @@ for (const lang of ["en", "zh"]) {
     expect(posts).toEqual(["Bearer original", "Bearer original", "Bearer renewed"]);
   });
 }
+
+test("共享额度：试用到期不挡管理员导出；非计费管理员不发起结账", async ({ page, context, baseURL }) => {
+  await context.addCookies([{ name: "mp_lang", value: "zh", url: baseURL! }]);
+  await page.addInitScript(() => {
+    sessionStorage.setItem("oidc.access_token", "fixture");
+    sessionStorage.setItem("oidc.exp", String(Date.now() / 1000 + 1800));
+  });
+  let writes = 0;
+  await page.route("**/api/**", route => {
+    const path = new URL(route.request().url()).pathname;
+    if (route.request().method() !== "GET") writes++;
+    if (path.endsWith("/billing/checkout")) return route.fulfill({ json: { available: false, billingAdminRequired: true } });
+    if (path.endsWith("/quota")) return route.fulfill({ json: { view: "workspace_admin", resources: [], statuses: {
+      capacity: "normal", compliance: "compliant", sync: "in_sync", service_mode: "retention",
+    } } });
+    if (path.endsWith("/pro-trial")) return route.fulfill({ json: { state: "ended", remainingSeconds: 0 } });
+    if (path.endsWith("/transcription-usage")) return route.fulfill({ json: { usage: null } });
+    return route.fulfill({ status: 503, json: {} });
+  });
+  await page.goto("/e2e/en-sweep.html?checkout#export");
+  await expect(page.getByText("试用已到期", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "导出业务数据", exact: true })).toBeEnabled();
+  await expect(page.getByText(/升级需要同时拥有工作区和计费账户管理权限/)).toBeVisible();
+  await expect(page.locator(".checkout")).toHaveCount(0);
+  expect(writes).toBe(0);
+});
+
+test("普通成员能看 AI 用完提醒，不依赖转录用量，不请求账单或展示结账入口", async ({ page, context, baseURL }) => {
+  await context.addCookies([{ name: "mp_lang", value: "zh", url: baseURL! }]);
+  let billing = 0;
+  await page.route("**/api/**", route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/product-entitlement")) return route.fulfill({ json: { ai: { ledger: "ok", consumableAllowance: 0 } } });
+    if (path.endsWith("/transcription-usage")) return route.fulfill({ json: { usage: null } });
+    if (path.endsWith("/pro-trial")) return route.fulfill({ body: "null", contentType: "application/json" });
+    if (path.includes("/billing")) billing++;
+    return route.fulfill({ status: 403, json: {} });
+  });
+  await page.goto("/e2e/en-sweep.html?shared-usage#participant");
+  await expect(page.getByText(/不能开始需要扣费的 AI 任务/)).toBeVisible();
+  await expect(page.getByRole("heading", { name: "共享额度" })).toBeVisible();
+  await expect(page.getByRole("link")).toHaveCount(0);
+  expect(billing).toBe(0);
+});

@@ -95,7 +95,11 @@ export function createPaddleCheckoutService({
       `, { slug, subject, environment }).collect();
       const target = results[2];
       if (!target || target.kind === "forbidden" || target.kind === "workspace-not-found") requireEligible(target);
-      return { available: enabled && target?.kind !== "assignment-conflict", seatLimit: target?.seatLimit ?? null };
+      return {
+        available: enabled && target?.kind === "eligible",
+        ...(target?.kind === "billing-forbidden" ? { billingAdminRequired: true } : {}),
+        seatLimit: target?.seatLimit ?? null,
+      };
     },
 
     async issue(slug: string, user: SessionUser) {
