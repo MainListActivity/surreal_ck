@@ -21,6 +21,8 @@ ENDPOINT = re.compile(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})/?")
 # 8 是实测拐点：快照采集与导出都吃这个并发度，c4→c8 全量耗时近减半，
 # c16 无进一步收益（服务端饱和）。调高前确认过快照 collect 也走同一并发参数。
 MAX_DATABASE_WORKERS = 8
+# 备份默认并发：宁可慢也不抢在线读流量（生产空闲约 3200 读/秒）；measure/迁移仍可用 MAX_DATABASE_WORKERS。
+BACKUP_WORKERS = 4
 
 
 def check_server(endpoint, backend, git_sha):
@@ -145,6 +147,67 @@ def snapshot(endpoint, auth, *, include_counts=True, viewer_observations=None, w
     return {"namespaces": output, "defaults": defaults, "config": config}
 
 
+def count_export_rows(path):
+    """从导出文件内容统计每表行数——与数据天然一致，不依赖任何在线查询。
+
+    导出按 `-- TABLE DATA: <table>` 分节，每节一个或多个 `INSERT [ {...}, ... ];`。
+    行数 = 数组顶层对象个数：扫描时跟踪字符串与括号深度，深度 1（数组层）上的
+    `{` 开一新行。SurrealQL 字符串用单双引号，反斜杠转义。
+    """
+    counts = {}
+    table = None
+    depth = 0
+    in_string = None
+    escaped = False
+    in_row = False
+    with open(path, "rb") as source:
+        for raw in source:
+            line = raw.decode("utf-8", errors="strict")
+            stripped = line.strip()
+            if stripped.startswith("-- TABLE DATA: "):
+                table = stripped[len("-- TABLE DATA: "):].strip()
+                counts.setdefault(table, 0)
+                depth = 0
+                in_row = False
+                continue
+            if stripped.startswith("--"):
+                continue
+            if table is None or "INSERT" not in stripped and depth == 0:
+                # 非数据行（DEFINE/OPTION/空行）；只有 INSERT 开始后括号深度才非零
+                if not stripped.startswith("INSERT"):
+                    continue
+            i = 0
+            if stripped.startswith("INSERT"):
+                # 找到数组起点
+                i = line.find("[")
+                if i < 0:
+                    continue
+                depth = 1
+                i += 1
+            while i < len(line):
+                ch = line[i]
+                if in_string is not None:
+                    if escaped:
+                        escaped = False
+                    elif ch == "\\":
+                        escaped = True
+                    elif ch == in_string:
+                        in_string = None
+                elif ch in ("'", '"'):
+                    in_string = ch
+                elif ch in "[{":
+                    if ch == "{" and depth == 1 and not in_row:
+                        counts[table] += 1
+                        in_row = True
+                    depth += 1
+                elif ch in "]}":
+                    depth -= 1
+                    if ch == "}" and depth == 1:
+                        in_row = False
+                i += 1
+    return counts
+
+
 def without_counts(catalog):
     return {
         **catalog,
@@ -172,8 +235,44 @@ def private_workspace(path):
         raise RuntimeError("数据包目录必须由当前操作用户独占")
 
 
-def export_bundle(endpoint, auth, path, *, allow_backup_viewer=False, workers=MAX_DATABASE_WORKERS,
+def capture_db_metadata(endpoint, auth, ns, db, ddl):
+    catalog = upgrade.sql(endpoint, auth, "INFO FOR DB;", ns, db)
+    tables = catalog["tables"]
+    return {
+        "definition": ddl,
+        "catalog": catalog,
+        "tables": table_catalog(endpoint, auth, ns, db, tables),
+        "quota": quota_state(endpoint, auth, ns, db),
+    }
+
+
+def export_db_stable(endpoint, auth, ns, db, ddl, raw, restore, attempts=3):
+    """方案 C 逐库自洽导出：元数据采集与导出之间不设全局屏障，靠「采集→导出→复核」
+    重试收敛。复核发现 DDL 漂移（迁移/建表/删表在跑）即整库重采重导；连续 attempts
+    次仍漂移则判失败——导出本身是单事务一致快照，但清单必须准确描述它，持久漂移
+    意味着无法确知清单对应哪份内容。库在导出中途被删除（归档）抛 FileNotFoundError
+    语义由调用方按 NS 复核区分。"""
+    for attempt in range(attempts):
+        # 重试前清理上一轮的半成品：private_file 排他创建，不清理会直接 FileExistsError。
+        for stale in (raw, restore,
+                      raw.with_name(raw.name + ".stderr.log"),
+                      restore.with_name(restore.name + ".import.stderr.log")):
+            stale.unlink(missing_ok=True)
+        meta = capture_db_metadata(endpoint, auth, ns, db, ddl)
+        upgrade.export_database(endpoint, auth, ns, db, raw)
+        access = upgrade.transform_export(raw, restore)
+        check = capture_db_metadata(endpoint, auth, ns, db, ddl)
+        if check == meta:
+            return meta, access
+    raise RuntimeError(f"库 {ns}/{db} 导出期间 DDL 持续漂移（迁移在跑？），无法得到自洽清单")
+
+
+def export_bundle(endpoint, auth, path, *, allow_backup_viewer=False, workers=4,
                   ready_file=None, armed_file=None, armed_timeout=300):
+    """方案 C：无全局屏障。每个库各自是单事务一致快照；行数从导出内容统计；
+    配额用量不比对（恢复时 REBUILD 从数据重建，构造性一致）。库间时间差由
+    应用层 reconciliation/refresh/saga 补偿收敛（跨库引用分析 2026-12-16）。
+    ready/armed 握手参数保留仅为兼容旧编排器调用——方案 C 不使用。"""
     phase_t0 = time.monotonic()
     phase_marks = {}
 
@@ -183,54 +282,76 @@ def export_bundle(endpoint, auth, path, *, allow_backup_viewer=False, workers=MA
 
     path.mkdir(mode=0o700)
     private_workspace(path)
-    before = [] if allow_backup_viewer else None
-    catalog = snapshot(endpoint, auth, viewer_observations=before, workers=workers)
-    phase_log("before-snapshot")
-
-    if ready_file is not None and armed_file is not None:
-        # 屏障前/屏障内握手：快照采集（本函数至此的全部工作）不消耗写暂停预算。
-        # 就绪标记告知编排器可以武装屏障；之后本进程等编排器的 armed 标记再导出——
-        # 导出绝不在屏障覆盖之外开始。快照到武装之间的 DDL 漂移由导出后目录复核
-        # 判失败（安全方向；凌晨窗口稀有事件）。
-        phase_log("ready")
-        Path(ready_file).write_text("ready\n")
-        deadline = time.monotonic() + armed_timeout
-        while not Path(armed_file).exists():
-            if time.monotonic() >= deadline:
-                raise RuntimeError("等待编排器屏障武装超时——备份不执行")
-            time.sleep(0.5)
+    # 集群级枚举：命名空间/库清单与实例配置。枚举后新建的库不进本次备份（正确语义，
+    # 下次备份覆盖）；枚举后被删的库按归档跳过并记录。
+    namespaces, defaults, config = root_catalog(endpoint, auth)
+    if not namespaces:
+        raise RuntimeError("来源没有可迁移的命名空间")
+    viewer_observations = []
+    entries = []
+    ns_definitions = {}
+    for ns, definition in sorted(namespaces.items()):
+        upgrade.identifier(ns)
+        if allow_backup_viewer and ns == "main":
+            metadata, present = viewer_inventory(endpoint, auth)
+            viewer_observations.append(present)
+        else:
+            metadata = upgrade.sql(endpoint, auth, "INFO FOR NS;", ns)
+        if any(value for key, value in metadata.items() if key != "databases"):
+            raise RuntimeError("存在需单独迁移的命名空间级定义")
+        ns_definitions[ns] = definition
+        for db, ddl in sorted(metadata["databases"].items()):
+            upgrade.identifier(db)
+            entries.append((ns, db, ddl))
+    if not entries:
+        raise RuntimeError("来源没有可迁移的数据库")
+    phase_log("enumerate")
 
     def export_entry(entry):
-        i, (ns, db, _) = entry
+        i, (ns, db, ddl) = entry
         raw = path / f"{i}.surql"
         restore = path / f"{i}.import.surql"
-        upgrade.export_database(endpoint, auth, ns, db, raw)
-        access = upgrade.transform_export(raw, restore)
-        return {
-            "sha256": upgrade.digest(restore),
-            "access_key_replacements": access["replacements"],
-        }
+        try:
+            meta, access = export_db_stable(endpoint, auth, ns, db, ddl, raw, restore)
+        except Exception as error:
+            # 库可能在枚举后被删除（归档）：复核 NS 清单确认消失则跳过记录，否则失败。
+            current = upgrade.sql(endpoint, auth, "INFO FOR NS;", ns)["databases"]
+            if db not in current:
+                return {"skipped": True, "ns": ns, "db": db, "reason": str(error)}
+            raise
+        counts = count_export_rows(restore)
+        meta["counts"] = counts
+        return {"skipped": False, "ns": ns, "db": db, "meta": meta,
+                "artifact": {
+                    "file_index": i,
+                    "sha256": upgrade.digest(restore),
+                    "access_key_replacements": access["replacements"],
+                }}
 
-    phase_log("export-start")
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        artifacts = list(pool.map(export_entry, enumerate(databases(catalog["namespaces"]))))
+        results = list(pool.map(export_entry, enumerate(entries)))
     phase_log("export-done")
-    # 来源已围栏。保留导出前的完整计数供恢复核对，导出后只重查目录和可信用量。
-    after = [] if allow_backup_viewer else None
-    final = snapshot(endpoint, auth, include_counts=False, viewer_observations=after, workers=workers)
-    phase_log("after-snapshot")
-    if final != without_counts(catalog) or before != after:
-        raise RuntimeError("导出期间数据目录或配额状态发生变化")
+
+    output = {}
+    artifacts = []
+    skipped = []
+    for result in results:
+        ns, db = result["ns"], result["db"]
+        if result["skipped"]:
+            skipped.append({"namespace": ns, "database": db, "reason": result["reason"]})
+            continue
+        output.setdefault(ns, {"definition": ns_definitions[ns], "databases": {}})
+        output[ns]["databases"][db] = result["meta"]
+    # artifacts 紧凑排列，与 catalog 的库枚举同序（pool.map 保序，跳过的库两边都剔除）；
+    # 文件名按 artifact["file_index"]（原枚举序号）取。
+    artifacts = [result["artifact"] for result in results if not result["skipped"]]
+    catalog = {"namespaces": output, "defaults": defaults, "config": config}
     with upgrade.private_file(path / MANIFEST) as f:
-        f.write(json.dumps({"version": 1, "catalog": catalog, "artifacts": artifacts}).encode())
-    # 屏障内时长 = export-start 到 after-snapshot（握手形态下 before-snapshot 在屏障外）。
-    # 无握手形态（measure/恢复演练）整段都在等效屏障内，调用方按 fence_seconds 口径解读。
-    in_barrier = None
-    if "export-start" in phase_marks and "after-snapshot" in phase_marks:
-        in_barrier = round(phase_marks["after-snapshot"] - phase_marks["export-start"], 2)
-    return {"namespaces": len(catalog["namespaces"]), "databases": len(artifacts),
-            "phase_seconds": {k: round(v, 2) for k, v in phase_marks.items()},
-            "in_barrier_seconds": in_barrier}
+        f.write(json.dumps({"version": 2, "catalog": catalog,
+                            "artifacts": artifacts, "skipped": skipped}).encode())
+    return {"namespaces": len(output), "databases": len(artifacts),
+            "skipped": len(skipped),
+            "phase_seconds": {k: round(v, 2) for k, v in phase_marks.items()}}
 
 
 def read_bundle(path):
@@ -238,7 +359,7 @@ def read_bundle(path):
     manifest = path / MANIFEST
     private_artifact(manifest)
     data = json.loads(manifest.read_text())
-    if data.get("version") != 1:
+    if data.get("version") not in (1, 2):
         raise RuntimeError("不支持的数据包版本")
     return data
 
@@ -281,8 +402,12 @@ def restore_bundle(endpoint, auth, path, allow_key_rotation):
         raise RuntimeError("数据包不完整")
     if not allow_key_rotation and any(x["access_key_replacements"] for x in artifacts):
         raise RuntimeError("数据包需要明确授权轮换现有 access 签发密钥")
-    for i, artifact in enumerate(artifacts):
-        restore = path / f"{i}.import.surql"
+    for artifact in artifacts:
+        file_index = artifact.get("file_index")
+        if file_index is None:
+            # 旧版（version 1）清单：文件按位置序号
+            file_index = artifacts.index(artifact)
+        restore = path / f"{file_index}.import.surql"
         private_artifact(restore)
         if upgrade.digest(restore) != artifact["sha256"]:
             raise RuntimeError("数据包文件校验失败")
@@ -301,10 +426,13 @@ def restore_bundle(endpoint, auth, path, allow_key_rotation):
         for ns, cfg in catalog["namespaces"].items():
             upgrade.identifier(ns)
             upgrade.sql(endpoint, auth, cfg["definition"])
-        for i, (ns, db, meta) in enumerate(entries):
+        for artifact, (ns, db, meta) in zip(artifacts, entries, strict=True):
+            file_index = artifact.get("file_index")
+            if file_index is None:
+                file_index = entries.index((ns, db, meta))
             upgrade.identifier(db)
             upgrade.sql(endpoint, auth, meta["definition"], ns)
-            upgrade.http_transfer(endpoint, auth, ns, db, path / f"{i}.import.surql", importing=True)
+            upgrade.http_transfer(endpoint, auth, ns, db, path / f"{file_index}.import.surql", importing=True)
             if meta["quota"] is not None:
                 upgrade.sql(endpoint, auth, meta["quota"]["definition"], ns, db)
                 upgrade.sql(endpoint, auth, f"REBUILD QUOTA IF NEEDED ON DATABASE {upgrade.identifier(db)};", ns, db)

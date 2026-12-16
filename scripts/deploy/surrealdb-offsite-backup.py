@@ -215,8 +215,9 @@ def main():
         raise RuntimeError("需要 fork 完整 Git SHA")
     if not re.fullmatch(r"[A-Za-z0-9_-]+:[A-Za-z0-9_/-]+", args.remote):
         raise RuntimeError("异地路径无效")
-    if args.mode == "backup" and not args.confirm_fenced_source:
-        raise RuntimeError("备份要求已有写围栏覆盖全部数据库写入者")
+    # 方案 C：备份不再要求写围栏——每库单事务一致快照，跨库时间差由应用层
+    # reconciliation/saga 补偿收敛（跨库引用分析 2026-12-16）。--confirm-fenced-source
+    # 形参保留以兼容旧 unit，不再校验。
     if args.mode == "restore":
         if args.receipt_dir is not None:
             raise RuntimeError("恢复不能写备份回执")
@@ -242,8 +243,7 @@ def main():
                                                      args.receipt_dir.resolve().is_relative_to(args.scratch.resolve())):
                     raise RuntimeError("回执不得写入备份临时目录")
                 result = transfer.export_bundle(endpoint, auth, bundle, allow_backup_viewer=registered_viewer(),
-                                                workers=args.database_workers or transfer.MAX_DATABASE_WORKERS,
-                                                ready_file=args.ready_file, armed_file=args.armed_file)
+                                                workers=args.database_workers or transfer.BACKUP_WORKERS)
                 if args.notify_export_complete:
                     # 标记写入必须是原子且不含敏感内容：恢复点一致性由导出后目录复核保证，
                     # 编排器看到标记即可解除围栏，加密与上传在围栏外完成。
