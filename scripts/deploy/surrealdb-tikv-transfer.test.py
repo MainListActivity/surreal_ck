@@ -132,6 +132,8 @@ class TransferTests(unittest.TestCase):
         statements = [call.args[2] for call in sql.call_args_list]
         self.assertIn("REMOVE CONFIG IF EXISTS DEFAULT;", statements)
         self.assertIn("REMOVE NAMESPACE `ns`;", statements)
+        remove_call = next(call for call in sql.call_args_list if call.args[2] == "REMOVE NAMESPACE `ns`;")
+        self.assertEqual(remove_call.kwargs["timeout"], transfer.upgrade.TRANSFER_TIMEOUT)
         drops = [i for i, statement in enumerate(statements) if statement == "ALTER SYSTEM DROP QUERY_TIMEOUT;"]
         restores = [i for i, statement in enumerate(statements) if statement == 'ALTER SYSTEM QUERY_TIMEOUT "30s";']
         self.assertEqual(len(drops), 2)

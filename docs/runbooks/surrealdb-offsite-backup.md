@@ -156,7 +156,7 @@ journalctl -u sck-ops-alert@surrealdb-offsite-backup.service.service -n 20
 
 ```bash
 python3 scripts/deploy/surrealdb-offsite-backup.py restore \
-  --endpoint http://127.0.0.1:<isolated-port> --backend rocksdb --git-sha <target-fork-commit> \
+  --endpoint http://127.0.0.1:<isolated-port> --backend <target-backend> --git-sha <target-fork-commit> \
   --credentials <isolated-root-json> --scratch <encrypted-private-scratch> \
   --certificate <recipient-cert> --key <private-key> \
   --rclone-config <read-only-rclone-config> --remote offsite:<bucket>/surrealdb \
