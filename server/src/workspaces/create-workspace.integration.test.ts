@@ -24,7 +24,7 @@ import { verifyContentProjection } from "../content/projection-verify";
 import { fetchContentReaderCatalogTargets, fetchContentReaderTarget } from "../content/reader-projection";
 import { ProvisioningBudget } from "./provisioning-budget";
 import { PROVISIONING_LEASE_TTL_MS } from "./provisioning-lease";
-import { AtomicConflictTimeout } from "../db/atomic-conflict-retry";
+import { AtomicConflictTimeout, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { ProTrialObservation } from "../ops/pro-trial-observation";
 import {
   createWorkspaceCreator,
@@ -186,7 +186,7 @@ describe("workspace provisioning against local SurrealDB", () => {
             const start = performance.now();
             stats.calls++;
             try {
-              return await session.query(sql, vars);
+              return serial ? await retryAtomicConflict(async () => await session.query(sql, vars)) : await session.query(sql, vars);
             } catch (error) {
               stats.errors++;
               throw error;

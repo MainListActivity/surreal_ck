@@ -425,12 +425,14 @@ export async function runProvisioningQuotaSaga(
       );
     }
 
-    // 备用库已有种子；无论首次 DEFINE 返回何种账本状态，认领必须从实际数据重建。
+    // 备用库已有种子；用 IF NEEDED 让引擎判定是否重建，随后校验可信账本。
     if (workspace.poolVersion !== undefined || !isReadyLedger(info)) {
       const rebuildStart = performance.now();
       await options.assertOwned?.(workspace);
-      await native.rebuild(workspace.dbName);
-      if (workspace.poolVersion !== undefined) console.info("[reserve] quota rebuilt", {
+      const rebuild = await native.rebuild(workspace.dbName);
+      if (workspace.poolVersion !== undefined && rebuild.operation === "rebuild_quota") console.info("[reserve] quota rebuild", {
+        changed: rebuild.changed, before: rebuild.before.ledger_state, after: rebuild.after.ledger_state,
+        engineMs: Number(rebuild.duration_ms), scanned: rebuild.scanned,
         dbName: workspace.dbName, elapsedMs: Math.round(performance.now() - rebuildStart),
       });
       await options.assertOwned?.(workspace);
