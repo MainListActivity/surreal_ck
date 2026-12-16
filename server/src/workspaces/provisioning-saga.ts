@@ -30,6 +30,7 @@ export type ProvisioningStage =
 
 export type ProvisioningWorkspaceRecord = Readonly<{
   id: StringRecordId;
+  poolVersion?: number;
   dbName: string;
   slug: string;
   name: string;
@@ -424,9 +425,16 @@ export async function runProvisioningQuotaSaga(
       );
     }
 
-    if (!isReadyLedger(info)) {
+    // 备用库已有种子；用 IF NEEDED 让引擎判定是否重建，随后校验可信账本。
+    if (workspace.poolVersion !== undefined || !isReadyLedger(info)) {
+      const rebuildStart = performance.now();
       await options.assertOwned?.(workspace);
-      await native.rebuild(workspace.dbName);
+      const rebuild = await native.rebuild(workspace.dbName);
+      if (workspace.poolVersion !== undefined && rebuild.operation === "rebuild_quota") console.info("[reserve] quota rebuild", {
+        changed: rebuild.changed, before: rebuild.before.ledger_state, after: rebuild.after.ledger_state,
+        engineMs: Number(rebuild.duration_ms), scanned: rebuild.scanned,
+        dbName: workspace.dbName, elapsedMs: Math.round(performance.now() - rebuildStart),
+      });
       await options.assertOwned?.(workspace);
       info = await native.info(workspace.dbName);
     }

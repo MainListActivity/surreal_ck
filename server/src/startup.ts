@@ -1,3 +1,4 @@
+import { reserveEnabled, startReserveWorker } from "./workspaces/workspace-reserve";
 import { drainServer } from "./http-shutdown";
 import { employeeDrainBudget, type ShutdownStage } from "./process-shutdown";
 import { createApp } from "./app";
@@ -455,6 +456,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   const trialJobWorker = backgroundWorkers && !selfHosted ? app.startTrialJobWorker?.() : undefined;
   const testKitRecovery = backgroundWorkers && !selfHosted && envName !== "test" ? app.startInvitationRecovery?.() : undefined;
   const attachmentReconciliation = backgroundWorkers && envName !== "test" ? startAttachmentReconciliation() : undefined;
+  const reserveWorker = backgroundWorkers && !selfHosted && envName !== "test" && reserveEnabled() ? startReserveWorker() : undefined;
   const provisioningConvergence = backgroundWorkers ? startConvergence() : undefined;
   const invitationConvergence = backgroundWorkers ? startInviteConvergence() : undefined;
   // 引用解析校对是可重放的派生数据，扫描全部引用需数分钟：放到监听之后由正式进程后台跑，桥接进程不跑。
@@ -486,6 +488,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       trialJobWorker?.stop();
       testKitRecovery?.stop();
       attachmentReconciliation?.stop();
+      reserveWorker?.stop();
       provisioningConvergence?.stop();
       invitationConvergence?.stop();
       reconcileLoop?.stop();

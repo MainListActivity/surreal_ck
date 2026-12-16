@@ -156,6 +156,7 @@ describe("_system native quota control-plane schema", () => {
       88,
       // 089：Paddle webhook 可靠收件箱的租约/重试处理状态。
       89,
+      90, // 新工作区备用库及空池告警。
     ];
     expect(versions).toEqual(expected);
   });

@@ -183,6 +183,7 @@ const EnvSchema = z.object({
   PLATFORM_OPERATOR_GRANTOR_SUBJECT: z.string().min(1).optional(),
 
   // 逗号分隔的可选模板包；空配置保持通用工作区，不播种垂直模板。
+  WORKSPACE_RESERVE_ENABLED: z.enum(["on", "off"]).default("on"),
   WORKSPACE_TEMPLATE_PACKS: z
     .string()
     .optional()

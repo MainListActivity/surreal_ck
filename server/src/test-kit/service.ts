@@ -75,6 +75,7 @@ type InviteRow = {
   cancelState: string | null;
   cancelError: string | null;
   createdAtMs: number;
+  completedAtMs: number;
   executionUntilMs: number;
   /** InviteService 新建 IdP 用户后立即落下的用户 id（= 本行建出的用户）。 */
   idpUserId: string | null;
@@ -190,7 +191,7 @@ function str(args: Record<string, unknown>, name: string, required = true): stri
   return value.trim();
 }
 
-const INVITE_ROW_FIELDS = "idempotency_key, operator_subject, email, status, error_code, created_at, execution_until, idp_user_id, test_kit_purged_at, test_kit_adopted_at, test_kit_managed, trial_ready, test_kit_cancel_state, test_kit_cancel_error, provisioning_recovery_attempts, provisioning_recovery_blocked";
+const INVITE_ROW_FIELDS = "idempotency_key, operator_subject, email, status, error_code, created_at, completed_at, execution_until, idp_user_id, test_kit_purged_at, test_kit_adopted_at, test_kit_managed, trial_ready, test_kit_cancel_state, test_kit_cancel_error, provisioning_recovery_attempts, provisioning_recovery_blocked";
 
 function toInviteRow(row: Record<string, unknown>): InviteRow {
   return {
@@ -202,6 +203,7 @@ function toInviteRow(row: Record<string, unknown>): InviteRow {
     cancelState: typeof row.test_kit_cancel_state === "string" ? row.test_kit_cancel_state : null,
     cancelError: typeof row.test_kit_cancel_error === "string" ? row.test_kit_cancel_error : null,
     createdAtMs: dateTimeTimestamp(row.created_at),
+    completedAtMs: dateTimeTimestamp(row.completed_at),
     executionUntilMs: dateTimeTimestamp(row.execution_until),
     idpUserId: typeof row.idp_user_id === "string" && row.idp_user_id.length > 0 ? row.idp_user_id : null,
     purged: dateTimeTimestamp(row.test_kit_purged_at) > 0,
@@ -968,8 +970,19 @@ export class TestKitService {
     if (!ours) throw new TestKitError("email_in_use", "该邮箱在身份系统已有账号，未登记为测试账号；请换一个未用过的邮箱");
     const expiresAt = this.expiry(row);
     await this.register(actor, db, result.user.id, row.email, expiresAt);
+    // 仅返回本次邀请的耗时和路径，测量失败不影响一次性链接交付。
+    const metrics: { provisioningMs?: number; fromReserve?: boolean } = {};
+    if (result.workspace && row.createdAtMs > 0 && row.completedAtMs >= row.createdAtMs) {
+      metrics.provisioningMs = row.completedAtMs - row.createdAtMs;
+      const marker = await db.query(
+        "SELECT provisioning_database_marker FROM workspace WHERE slug = $slug AND owner_subject = $owner AND status = 'active' LIMIT 1;",
+        { slug: result.workspace.slug, owner: result.user.id },
+      ).then(data => rows(data)[0]?.provisioning_database_marker).catch(() => undefined);
+      if (typeof marker === "string") metrics.fromReserve = marker.startsWith("reserve-");
+    }
     return {
       ...base,
+      ...metrics,
       ...(row.resumed ? { resumed: true } : {}),
       subject: result.user.id,
       workspace: result.workspace?.slug ?? null,
