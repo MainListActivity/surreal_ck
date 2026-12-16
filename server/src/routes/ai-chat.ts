@@ -357,6 +357,17 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
       },
     };
   }
+  async function readCompletedDelivery(
+    session: Surreal, runId: string, user: AppBindings["Variables"]["user"],
+    row: Awaited<ReturnType<ChatDeliveryStore["read"]>>,
+  ) {
+    return traceResearchDelivery("delivery_recover", runId, async () => {
+      const result = deps.deliveries!.decrypt(row, workspaceDb(user)!, user.subject);
+      await authorizeDelivery(session, result.proofs, platformVerifier(user));
+      return result.event;
+    });
+  }
+
   async function recoverRun(session: Surreal, runId: string, user: AppBindings["Variables"]["user"]):
     Promise<{ runId: string; streamUrl: string; streamToken: string; result?: Extract<ChatStreamEvent, { kind: "done" }>; suspended?: WorkflowSuspendedEvent }> {
     let row = await deps.deliveries!.read(session, runId);
@@ -377,15 +388,11 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
       }
     }
     if (row.status === "complete") {
-      const payload = await traceResearchDelivery("delivery_recover", runId, async () => {
-        const result = deps.deliveries!.decrypt(row, workspaceDb(user)!, user.subject);
-        await authorizeDelivery(session, result.proofs, platformVerifier(user));
-        return result;
-      });
+      const result = await readCompletedDelivery(session, runId, user, row);
       // Idempotent reconciliation: never reserve or call the model for a completed delivery.
       const db = workspaceDb(user);
       if (deps.allowance && db) await deps.allowance.finishByRun({ db, runId, outcome: "success" });
-      return { runId, streamUrl: `/api/chat/stream?runId=${runId}`, streamToken: "", result: payload.event };
+      return { runId, streamUrl: `/api/chat/stream?runId=${runId}`, streamToken: "", result };
     }
     if (decision?.suspended) {
       let suspended = decision.suspended;
@@ -596,6 +603,25 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
   });
 
   return new Hono<AppBindings>()
+    // 建连慢时只查原轮已持久交付的终态，不执行 recover 的重绑定、结算或写入。
+    .get("/api/chat/runs/:runId/result", requireUser(), async (c) => {
+      c.header("Cache-Control", "private, no-store");
+      const runId = c.req.param("runId");
+      if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(runId)) {
+        throw new HttpError(400, "chat-run-id-invalid", "无效的对话轮次");
+      }
+      if (!deps.deliveries) return c.body(null, 204);
+      const user = c.var.user;
+      const session = await signIn(user.rawToken);
+      try {
+        const row = await deps.deliveries.read(session, runId);
+        // “complete” 先于原轮正常收尾入库；等同轮成功终态的诊断回执，不提前触发前端的额度刷新。
+        if (row.status !== "complete" || row.run_diagnostic?.runId !== runId || row.run_diagnostic?.reason !== "success") {
+          return c.body(null, 204);
+        }
+        return c.json(await readCompletedDelivery(session, runId, user, row));
+      } finally { await closeCallerSessionQuietly(session); }
+    })
     .post("/api/chat/runs/:runId/recover", requireUser(), async (c) => {
       if (!deps.deliveries) throw new HttpError(503, "chat-recovery-unavailable", "研究恢复尚未配置");
       const session = await signIn(c.var.user.rawToken);

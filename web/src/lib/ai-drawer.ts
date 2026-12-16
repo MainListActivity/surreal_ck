@@ -46,6 +46,7 @@ export type AiDrawerChatClient = {
     idempotencyKey?: string;
   }): Promise<ChatRunStart>;
   recoverChat?(runId: string, signal?: AbortSignal): Promise<ChatRunStart>;
+  peekCompletedChat?(runId: string, signal: AbortSignal): Promise<Extract<ChatStreamEvent, { kind: "done" }> | undefined>;
   /** `suspendKey` 为本次暂停的键；缺席时服务端按持久态推导当前挂起的那次。 */
   resumeChat(runId: string, decision: ResumeDecision, suspendKey?: string, signal?: AbortSignal): Promise<ChatRunStart>;
   /**
@@ -66,6 +67,7 @@ export type AiDrawerStreamInput = {
   afterSequence: number;
   afterSegment?: string;
   onEvent: (event: ChatStreamFrame) => void;
+  onOpen?: () => void;
   onClose?: (code: number) => void;
   onIdleTimeout?: () => void;
 };
@@ -186,6 +188,8 @@ const ROUTING_HINT = { kind: "routing" } as const;
 const STREAM_TIMEOUT_MESSAGE = aiZh.runtimeMessage.timeout;
 const STREAM_RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000];
 const STREAM_RECOVERY_TIMEOUT_MS = 10_000;
+const CHAT_FIRST_CONNECT_PEEK_MS = 8_000;
+const CHAT_FIRST_CONNECT_PEEK_TIMEOUT_MS = 3_000;
 const AI_USER_MESSAGES = new Set<string>([...Object.values(aiZh.runtimeMessage), aiZh.sendProblem]);
 
 // 服务端明确证明 run 终结且无在途业务写，重生成不会与旧轮并发扣额度/并提业务动作。
@@ -428,11 +432,11 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     return continuation;
   }
 
-  function connectRun(run: ChatRunStart, messageId: string, allowRequestRetry = false): void {
-    connectContinuation(rememberRun(run.runId, messageId, allowRequestRetry), run);
+  function connectRun(run: ChatRunStart, messageId: string, allowRequestRetry = false, peekOnFirstConnect = false): void {
+    connectContinuation(rememberRun(run.runId, messageId, allowRequestRetry), run, peekOnFirstConnect);
   }
 
-  function connectContinuation(continuation: StreamContinuation, initial?: ChatRunStart): Promise<void> | void {
+  function connectContinuation(continuation: StreamContinuation, initial?: ChatRunStart, peekOnFirstConnect = false): Promise<void> | void {
     closeActiveStream();
     retryableStream = null;
     const { runId, messageId, allowRequestRetry } = continuation;
@@ -442,7 +446,7 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     }
 
     const recoverChat = options.chatClient.recoverChat;
-    let socket: { handle?: AiDrawerStreamHandle } | undefined;
+    let socket: { handle?: AiDrawerStreamHandle; cancelPeek?: () => void } | undefined;
     let cancelRetry: (() => void) | undefined;
     let cancelRecoveryTimeout: (() => void) | undefined;
     let recovery: AbortController | undefined;
@@ -458,9 +462,10 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     activeStream = stream;
 
     function closeSocket(): void {
-      const handle = socket?.handle;
+      const current = socket;
       socket = undefined;
-      handle?.close();
+      current?.cancelPeek?.();
+      current?.handle?.close();
     }
 
     function stopWithError(message: string, canRetry: boolean, code?: string): void {
@@ -541,7 +546,7 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
       }
     }
 
-    function attach(run: ChatRunStart): void {
+    function attach(run: ChatRunStart, allowPeek = false): void {
       if (run.runId !== runId) throw new Error("Unexpected chat run");
       if (run.result) {
         handleStreamEvent(run.result, messageId, allowRequestRetry);
@@ -564,14 +569,41 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
       const connection: NonNullable<typeof socket> = {};
       socket = connection;
       const isCurrentSocket = () => activeStream === stream && socket === connection;
+      const peek = options.chatClient.peekCompletedChat;
+      if (allowPeek && peek) {
+        const controller = new AbortController();
+        let stopDeadline: (() => void) | undefined;
+        const stopWait = scheduleTimeout(() => {
+          if (!isCurrentSocket() || controller.signal.aborted || globalThis.document?.visibilityState === "hidden") return;
+          stopDeadline = scheduleTimeout(() => controller.abort(), CHAT_FIRST_CONNECT_PEEK_TIMEOUT_MS);
+          void (async () => {
+            try {
+              const result = await peek(runId, controller.signal);
+              if (isCurrentSocket() && !controller.signal.aborted && result?.kind === "done" && result.runId === runId) {
+                handleStreamEvent(result, messageId, allowRequestRetry);
+              }
+            } catch { /* 原流继续。失败、不确定或尚未交付均不抢占、不重发。 */ }
+            finally { stopDeadline?.(); }
+          })();
+        }, CHAT_FIRST_CONNECT_PEEK_MS);
+        connection.cancelPeek = () => {
+          stopWait();
+          stopDeadline?.();
+          controller.abort();
+        };
+      }
       try {
         const handle = options.connectStream({
           url: run.streamUrl,
           streamToken: run.streamToken,
           afterSequence: continuation.lastSequence,
           afterSegment: continuation.segmentId,
+          onOpen() {
+            if (isCurrentSocket()) connection.cancelPeek?.();
+          },
           onEvent(event) {
             if (!isCurrentSocket() || event.runId !== runId) return;
+            connection.cancelPeek?.();
             if (typeof event.sequence === "number") {
               if (event.segmentId !== continuation.segmentId) {
                 continuation.segmentId = event.segmentId;
@@ -607,7 +639,7 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     }
 
     if (initial) {
-      attach(initial);
+      attach(initial, peekOnFirstConnect);
       emitChange();
       return;
     }
@@ -1006,7 +1038,7 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
       });
       if (!isCurrentWorkspace(generation)) return;
       retryableRequests.get(userMessage.id)!.runId = run.runId;
-      connectRun(run, assistantMessage.id, true);
+      connectRun(run, assistantMessage.id, true, true);
     } catch (error) {
       if (!isCurrentWorkspace(generation)) return;
       state.sending = false;

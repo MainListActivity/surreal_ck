@@ -6,7 +6,14 @@ import { HttpError } from "../http-error";
 import { ResearchDeliveryAuthorityError, type DeliveryAuthorityKind } from "./research-authority-log";
 
 export type DoneEvent = Extract<ChatStreamEvent, { kind: "done" }>;
-export type DeliveryRow = { run_id: string; nonce: string; request_hash: string; status: "running" | "suspended" | "complete" | "failed"; envelope?: string };
+export type DeliveryRow = {
+  run_id: string;
+  nonce: string;
+  request_hash: string;
+  status: "running" | "suspended" | "complete" | "failed";
+  envelope?: string;
+  run_diagnostic?: { runId?: unknown; reason?: unknown };
+};
 export type DeliveryPayload = { event: DoneEvent; proofs: AiDeliveryProof[] };
 type Session = Pick<Surreal, "query">;
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
