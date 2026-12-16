@@ -174,6 +174,10 @@ def main():
                              "超时/缺席即非零退出——未获放行的归档不上传、不落回执、不打印成功回执")
     parser.add_argument("--approval-timeout", type=float, default=120,
                         help="等待放行的最长秒数（默认 %(default)s）")
+    parser.add_argument("--ready-file", type=Path,
+                        help="屏障前准备（目录快照）完成后写入的就绪标记；与 --armed-file 成对使用")
+    parser.add_argument("--armed-file", type=Path,
+                        help="等待编排器写入的屏障武装标记——见到它才开始导出，导出绝不在屏障覆盖外开始")
     parser.add_argument("--database-workers", type=int, default=0,
                         help="并发导出库数（默认用脚本内建值；measure 可用来评估并发档位）")
     parser.add_argument("--confirm-isolated-target", action="store_true")
@@ -235,7 +239,8 @@ def main():
                                                      args.receipt_dir.resolve().is_relative_to(args.scratch.resolve())):
                     raise RuntimeError("回执不得写入备份临时目录")
                 result = transfer.export_bundle(endpoint, auth, bundle, allow_backup_viewer=registered_viewer(),
-                                                workers=args.database_workers or transfer.MAX_DATABASE_WORKERS)
+                                                workers=args.database_workers or transfer.MAX_DATABASE_WORKERS,
+                                                ready_file=args.ready_file, armed_file=args.armed_file)
                 if args.notify_export_complete:
                     # 标记写入必须是原子且不含敏感内容：恢复点一致性由导出后目录复核保证，
                     # 编排器看到标记即可解除围栏，加密与上传在围栏外完成。

@@ -179,19 +179,12 @@ def cmd_run(args):
     except Exception as exc:
         bail(f"canary 预热失败：{exc}")
 
-    # ---- 臂屏障 ----
-    fence_on = monotonic()
-    timing["fence_on"] = fence_on
-    try:
-        token = quiesce_arm(db, args.quiesce_timeout, args.quiesce_lease)
-    except Exception as exc:
-        bail(f"屏障激活失败（fork 过旧/第二写入者/存储异常）：{exc}")
-    print(json.dumps({"event": "armed", "token": token}, ensure_ascii=False), file=sys.stderr)
-
-    # ---- 备份子进程 ----
+    # ---- 备份子进程先起：屏障前准备（进程启动+目录快照，可达十余秒）不消耗写暂停预算 ----
     notify = args.notify
     approved_path = notify + ".approved"
-    for path in (notify, approved_path):
+    ready_path = notify + ".ready"
+    armed_path = notify + ".armed"
+    for path in (notify, approved_path, ready_path, armed_path):
         try:
             os.unlink(path)
         except FileNotFoundError:
@@ -205,6 +198,39 @@ def cmd_run(args):
         stderr=subprocess.STDOUT,
         start_new_session=True,
     )
+
+    # ---- 等就绪标记：备份进程完成屏障前准备才写。超时/早夭→不武装、零影响退出 ----
+    ready_deadline = monotonic() + args.ready_timeout
+    while not os.path.exists(ready_path):
+        if backup.poll() is not None:
+            print(json.dumps({"error": f"备份进程在就绪前退出 rc={backup.returncode}——屏障从未武装，零影响",
+                              "stage": "pre-arm"}))
+            sys.exit(2)
+        if monotonic() >= ready_deadline:
+            try:
+                os.killpg(backup.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            print(json.dumps({"error": f"备份进程 {args.ready_timeout}s 内未就绪——屏障从未武装，零影响",
+                              "stage": "pre-arm"}))
+            sys.exit(2)
+        time.sleep(0.5)
+
+    # ---- 臂屏障 ----
+    fence_on = monotonic()
+    timing["fence_on"] = fence_on
+    try:
+        token = quiesce_arm(db, args.quiesce_timeout, args.quiesce_lease)
+    except Exception as exc:
+        try:
+            os.killpg(backup.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        bail(f"屏障激活失败（fork 过旧/第二写入者/存储异常）：{exc}")
+    print(json.dumps({"event": "armed", "token": token}, ensure_ascii=False), file=sys.stderr)
+    # 武装标记：备份进程见到它才开始导出——导出绝不在屏障覆盖外开始
+    with open(armed_path, "w") as stream:
+        stream.write("armed\n")
 
     state = {"stop": False, "canary_bad": [], "canary_unknown": 0, "probes": 0}
 
@@ -323,6 +349,7 @@ def main():
     p.add_argument("--quiesce-lease", type=int, default=300)
     p.add_argument("--hard-cap", type=int, default=20)
     p.add_argument("--backup-timeout", type=int, default=1800)
+    p.add_argument("--ready-timeout", type=int, default=180)
     p.add_argument("backup_command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.backup_command and args.backup_command[0] == "--":

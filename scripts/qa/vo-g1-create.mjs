@@ -1,0 +1,10 @@
+import { login } from "./vo-drive.mjs";
+const { browser, page } = await login();
+await page.goto("https://l.maplayer.top/w/qa-d45-live2/", { waitUntil: "domcontentloaded" });
+await page.waitForTimeout(9_000);
+await page.getByText("从模板创建", { exact: false }).first().click();
+await page.waitForTimeout(3_000);
+await page.screenshot({ path: "/tmp/vo-template-picker.png" });
+const texts = await page.evaluate(() => [...document.querySelectorAll("button, [role='option'], [role='dialog'] *")].map((b) => (b.textContent || "").trim()).filter((t) => t && t.length < 40).slice(0, 50));
+console.log(JSON.stringify(texts));
+await browser.close();

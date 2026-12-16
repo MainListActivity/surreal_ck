@@ -42,7 +42,8 @@ if [ "${1:-}" = "--inner" ]; then
     --remote offsite:surreal-ck-offsite-backup/surrealdb \
     --confirm-fenced-source \
     --receipt-dir /var/lib/surrealdb-offsite-backup-receipts \
-    --notify-export-complete "$NOTIFY" --require-approval "$NOTIFY.approved" | tee "$STDOUT_JSON"
+    --notify-export-complete "$NOTIFY" --require-approval "$NOTIFY.approved" \
+    --ready-file "$NOTIFY.ready" --armed-file "$NOTIFY.armed" | tee "$STDOUT_JSON"
 
   # 回执三件套：backup-<UTC时间戳>.json + latest.json，内容为备份脚本 stdout
   # 的回执 JSON，ubuntu 0600（与 v1 相同；监控作业读此目录）。
@@ -65,6 +66,9 @@ install -d -m 0700 -o ubuntu -g ubuntu "$RUN_DIR"
 # 备份进程以 ubuntu 运行并在其中写 0640 回执；root 侧只做幂等安装，失败即入口失败（fail-closed）。
 install -d -m 2750 -o ubuntu -g ubuntu /var/lib/surrealdb-offsite-backup-receipts
 
+# 屏障前/屏障内握手：备份进程先做屏障前准备（启动+目录快照，十余秒）写 ready
+# 标记，编排器见 ready 才武装屏障并写 armed 标记，备份见 armed 才开始导出——
+# 快照采集不消耗写暂停预算，导出绝不在屏障覆盖外开始。
 # 锁与 v1 同路径：防止 v1/v3 或两次运行并行。
 # 屏障参数（老板定）：
 #   TIMEOUT 30s——等在途写归零的武装窗口，超时即武装失败不备份（fail-closed）

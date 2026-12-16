@@ -22,6 +22,7 @@ def make_args(tmp, backup_command, **overrides):
         quiesce_lease = 300
         hard_cap = 20
         backup_timeout = 30
+        ready_timeout = 30
     for key, value in overrides.items():
         setattr(Args, key, value)
     Args.backup_command = backup_command
@@ -70,7 +71,9 @@ class OrchestratorTest(unittest.TestCase):
         # 备份命令：立即写 notify，等 approved 后成功退出
         script = Path(self.tmp) / "backup.sh"
         script.write_text(
-            f"#!/bin/bash\ntouch {self.tmp}/notify\n"
+            f"#!/bin/bash\ntouch {self.tmp}/notify.ready\n"
+            f"for i in $(seq 1 30); do [ -f {self.tmp}/notify.armed ] && break; sleep 0.2; done\n"
+            f"touch {self.tmp}/notify\n"
             f"for i in $(seq 1 20); do [ -f {self.tmp}/notify.approved ] && exit 0; sleep 0.2; done\nexit 3\n")
         script.chmod(0o755)
         fake = FakeDb()
@@ -88,7 +91,9 @@ class OrchestratorTest(unittest.TestCase):
 
     def test_token_mismatch_no_approval(self):
         script = Path(self.tmp) / "backup.sh"
-        script.write_text(f"#!/bin/bash\ntouch {self.tmp}/notify\nsleep 5\n")
+        script.write_text(f"#!/bin/bash\ntouch {self.tmp}/notify.ready\n"
+            f"for i in $(seq 1 30); do [ -f {self.tmp}/notify.armed ] && break; sleep 0.2; done\n"
+            f"touch {self.tmp}/notify\nsleep 5\n")
         script.chmod(0o755)
         fake = FakeDb()
         # 第二次 arm 返回不同令牌（lease 失效/第二写入者）
@@ -109,7 +114,9 @@ class OrchestratorTest(unittest.TestCase):
 
     def test_canary_landed_no_approval(self):
         script = Path(self.tmp) / "backup.sh"
-        script.write_text(f"#!/bin/bash\ntouch {self.tmp}/notify\nsleep 5\n")
+        script.write_text(f"#!/bin/bash\ntouch {self.tmp}/notify.ready\n"
+            f"for i in $(seq 1 30); do [ -f {self.tmp}/notify.armed ] && break; sleep 0.2; done\n"
+            f"touch {self.tmp}/notify\nsleep 5\n")
         script.chmod(0o755)
         fake = FakeDb()
         with mock.patch.object(bq, "Db", return_value=fake), \
@@ -122,18 +129,23 @@ class OrchestratorTest(unittest.TestCase):
         self.assertFalse((Path(self.tmp) / "notify.approved").exists())
 
     def test_hard_cap_releases_and_kills(self):
-        # 备份永远不写 notify → 硬上限触发：解除屏障+杀进程+exit 3
+        # 备份写 ready 后永远不写 notify → 硬上限触发：解除屏障+杀进程+exit 3
+        script = Path(self.tmp) / "backup.sh"
+        script.write_text(f"#!/bin/bash\ntouch {self.tmp}/notify.ready\nsleep 60\n")
+        script.chmod(0o755)
         fake = FakeDb()
         code = self.run_orchestrator(
-            fake, make_args(self.tmp, ["/bin/sleep", "60"], hard_cap=1))
+            fake, make_args(self.tmp, ["/bin/bash", str(script)], hard_cap=1))
         self.assertEqual(code, 3)
         self.assertEqual(fake.unquiesce_calls, 1)
 
-    def test_backup_death_without_notify_fails(self):
+    def test_backup_death_before_ready_no_arm(self):
+        # 就绪前死亡→不武装、exit 2、无解除调用（屏障从未激活）
         fake = FakeDb()
         code = self.run_orchestrator(fake, make_args(self.tmp, ["/bin/false"]))
-        self.assertEqual(code, 4)
-        self.assertFalse((Path(self.tmp) / "notify.approved").exists())
+        self.assertEqual(code, 2)
+        self.assertEqual(len(fake.quiesce_calls), 0)
+        self.assertEqual(fake.unquiesce_calls, 0)
 
     def test_probe_write_classification(self):
         class RespDb:

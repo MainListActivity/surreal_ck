@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 
 
 spec = importlib.util.spec_from_file_location("upgrade", Path(__file__).with_name("surrealdb-upgrade.py"))
@@ -171,11 +172,24 @@ def private_workspace(path):
         raise RuntimeError("数据包目录必须由当前操作用户独占")
 
 
-def export_bundle(endpoint, auth, path, *, allow_backup_viewer=False, workers=MAX_DATABASE_WORKERS):
+def export_bundle(endpoint, auth, path, *, allow_backup_viewer=False, workers=MAX_DATABASE_WORKERS,
+                  ready_file=None, armed_file=None, armed_timeout=300):
     path.mkdir(mode=0o700)
     private_workspace(path)
     before = [] if allow_backup_viewer else None
     catalog = snapshot(endpoint, auth, viewer_observations=before, workers=workers)
+
+    if ready_file is not None and armed_file is not None:
+        # 屏障前/屏障内握手：快照采集（本函数至此的全部工作）不消耗写暂停预算。
+        # 就绪标记告知编排器可以武装屏障；之后本进程等编排器的 armed 标记再导出——
+        # 导出绝不在屏障覆盖之外开始。快照到武装之间的 DDL 漂移由导出后目录复核
+        # 判失败（安全方向；凌晨窗口稀有事件）。
+        Path(ready_file).write_text("ready\n")
+        deadline = time.monotonic() + armed_timeout
+        while not Path(armed_file).exists():
+            if time.monotonic() >= deadline:
+                raise RuntimeError("等待编排器屏障武装超时——备份不执行")
+            time.sleep(0.5)
 
     def export_entry(entry):
         i, (ns, db, _) = entry

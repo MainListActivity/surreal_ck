@@ -1,0 +1,12 @@
+import { chromium } from "playwright";
+const link = "https://l.maplayer.top/meeting/roster#pass=qa-d45-live2.46tNyOR0v85fS-BDYZ393MVwYVH-I5EhN50ZKQ0uP08&check_label=%E5%90%8D%E5%86%8C%E6%A0%A1%E5%AF%B9&check_mode=suffix4";
+const browser = await chromium.launch({ headless: false, args: ["--no-sandbox", "--window-position=1500,100"] });
+const ctx = browser.contexts()[0] ?? await browser.newContext({ locale: "zh-CN" });
+const page = await ctx.newPage();
+await page.goto(link, { waitUntil: "domcontentloaded" });
+await page.waitForTimeout(7000);
+const frames = page.frames().map((f) => ({ url: f.url().slice(0, 90), name: f.name() }));
+console.log("frames:", JSON.stringify(frames, null, 1));
+const iframes = await page.evaluate(() => [...document.querySelectorAll("iframe")].map((i) => ({ src: i.src.slice(0, 90), w: i.width, h: i.height, rect: i.getBoundingClientRect().toJSON?.() ?? null })));
+console.log("iframes-dom:", JSON.stringify(iframes).slice(0, 500));
+await browser.close();
