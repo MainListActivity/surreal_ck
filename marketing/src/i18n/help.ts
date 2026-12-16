@@ -187,8 +187,8 @@ export const helpTopics: readonly HelpTopic[] = [
       {
         title: { en: "Open the Paddle customer portal", zh: "打开 Paddle 客户门户" },
         body: {
-          en: "If “Manage payment methods and invoices” is available in the billing page, select it to open the Paddle customer portal in a new window. Use it to manage payment methods and view invoices. If the option is unavailable, ask your billing contact.",
-          zh: "如果账单页提供「管理付款方式与发票」，点击后可在新窗口打开 Paddle 客户门户，管理付款方式和查看发票。入口不可用时，请联系付款方。",
+          en: "In “Subscription & billing,” select “Manage subscription” or “View receipts in customer portal” to open Paddle in a new window. Use it to manage payment methods and view invoices. If neither option is available, ask your billing contact.",
+          zh: "在「订阅与账单」中点击「管理订阅」或「在客户门户查看收据」，在新窗口打开 Paddle 客户门户，管理付款方式和查看发票。如果两个入口都不可用，请联系付款方。",
         },
       },
       {

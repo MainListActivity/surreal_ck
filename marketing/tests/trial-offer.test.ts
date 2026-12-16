@@ -30,3 +30,12 @@ test("help distinguishes a private invitation handoff from delivery, and workspa
     expect(article).toContain(locale === "zh" ? "工作区管理员" : "workspace administrator");
   }
 });
+
+test("the portal instructions use the billing screen's localized button labels", () => {
+  const instructions = helpTopics.find(topic => topic.id === "hosted-billing")?.articles[1]?.body;
+  // WorkspaceBillingDetails.svelte renders manageSubscription and receipts.
+  expect(instructions?.en).toContain("Manage subscription");
+  expect(instructions?.en).toContain("View receipts in customer portal");
+  expect(instructions?.zh).toContain("管理订阅");
+  expect(instructions?.zh).toContain("在客户门户查看收据");
+});
