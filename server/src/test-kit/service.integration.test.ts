@@ -313,11 +313,48 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
       emailMasked: "op…@example.com",
       origin: "ops",
       ownership: "unowned_registry",
-      billingAccounts: [{ accountKey: `personal:${A}`, kind: "personal", status: "active", memberRole: "owner", memberStatus: "active", memberCount: 1, subscriptionCount: 0 }],
+      billingAccounts: [{ accountKey: `personal:${A}`, kind: "personal", status: "active", memberRole: "owner", memberStatus: "active", memberCount: 1, subscriptionCount: 0, billingTransactionCount: 0, billingSubscriptionCount: 0, paddleCheckoutClaimCount: 0 }],
       memberships: [{ slug: "signal-test-a", role: "admin" }],
     });
     expect(out.workspaces).toMatchObject([{ slug: "signal-test-a", name: "A", memberCount: 1 }]);
     expect(JSON.stringify(out)).not.toContain("ops-a@example.com");
+  });
+
+  localTest("native-chat-test 受控清理：只收过期登记主体，支付/认领证据先挡住，成功后保留 IdP", async () => {
+    const subject = "sub-nativepurge";
+    const email = "native+signal@example.com";
+    idpUsers.set(email, { id: subject, email, displayName: "native", status: "active" });
+    const future = new DateTime(new Date(Date.now() + DAY));
+    const past = new DateTime(new Date(Date.now() - 1000));
+    await db!.query(`
+      INSERT INTO workspace { id: workspace:nativepurge, slug: "native-purge", name: "Native purge", db_name: "ws_nativepurge", owner_subject: $subject, status: "active", test_expires_at: <datetime>$future };
+      INSERT INTO user_workspace_index { subject: $subject, email: $email, workspace: workspace:nativepurge, db_name: "ws_nativepurge", role: "admin" };
+      INSERT INTO test_subject { subject: $subject, email: $email, expires_at: <datetime>$future, origin: "native-chat-test" };
+      CREATE billing_account:nativepurge CONTENT { account_key: $accountKey, name: "Native", kind: "personal", status: "active" };
+      CREATE billing_account_member CONTENT { billing_account: billing_account:nativepurge, subject: $subject, role: "owner", status: "active" };
+      DEFINE DATABASE ws_nativepurge;
+    `, { subject, email, future, accountKey: `personal:${subject}` });
+    expect(await codeOf(kit().purgeNativeChatTest(AGENT, { subject, confirm: `purge ${subject}` }))).toBe("subject_not_expired");
+
+    await db!.query(`UPDATE test_subject SET expires_at = <datetime>$past WHERE subject = $subject;`, { subject, past });
+    await db!.query(`
+      CREATE paddle_checkout_claim CONTENT {
+        workspace: workspace:nativepurge, billing_account: billing_account:nativepurge,
+        subject: $subject, customer_id: "ctm_test", expires_at: <datetime>$future
+      };
+    `, { subject, future });
+    expect(await codeOf(kit().purgeNativeChatTest(AGENT, { subject, confirm: `purge ${subject}` }))).toBe("billing_evidence_present");
+    expect(await databases()).toContain("ws_nativepurge");
+    await db!.query(`DELETE paddle_checkout_claim WHERE billing_account = billing_account:nativepurge;`);
+
+    const out = await kit().purgeNativeChatTest(AGENT, { subject, confirm: `purge ${subject}` }) as Record<string, unknown>;
+    expect(out).toMatchObject({ subject, workspacesPurged: 1, workspacesSkipped: 0, idpDisabled: false, idpPreserved: true, idpStatus: "active" });
+    expect(await databases()).not.toContain("ws_nativepurge");
+    expect(await subjectRow(subject)).toBeUndefined();
+    expect(await q(`SELECT id FROM billing_account WHERE account_key = $key;`, { key: `personal:${subject}` })).toEqual([]);
+    expect((await fakeIdp.findUserByEmail(email))?.status).toBe("active");
+    expect(await q(`SELECT subject, action, email_domain FROM test_subject_purge_audit WHERE subject = $subject;`, { subject }))
+      .toMatchObject([{ subject, action: "idp_user_preserved", email_domain: "example.com" }]);
   });
 
   localTest("开通：登记 30 天测试主体、标记 workspace、一次性链接；同邮箱重复调用幂等", async () => {
