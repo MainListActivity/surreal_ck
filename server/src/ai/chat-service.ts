@@ -95,8 +95,10 @@ function bridgeToBus(bus: RunBus, runId: string) {
     if (!active) return;
     if (event.kind === "done") { terminalPublished = true; finalEvent = event; return; }
     if (event.kind === "error") { terminalPublished = true; finalEvent = undefined; }
-    if (event.kind === "progress") latency?.mark("firstProgressPublished");
-    else if (event.kind === "chunk" && event.text.trim()) latency?.mark("firstTextPublished");
+    if (latency) {
+      if (event.kind === "progress") latency.mark("firstProgressPublished");
+      else if (event.kind === "chunk" && typeof event.text === "string" && event.text.trim()) latency.mark("firstTextPublished");
+    }
     bus.publish(runId, event);
   };
   return {

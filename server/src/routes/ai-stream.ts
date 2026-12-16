@@ -56,8 +56,10 @@ export function attachStream(input: AttachStreamInput): AttachStreamResult {
     const terminal = event.kind === "done" || event.kind === "error";
     if (closed || (!terminal && segmentId === afterSegment && sequence <= afterSequence)) return;
     sink.send(JSON.stringify({ ...event, sequence, segmentId }));
-    if (event.kind === "progress") record.latency?.mark("firstProgressSent");
-    else if (event.kind === "chunk" && event.text.trim()) record.latency?.mark("firstTextSent");
+    if (record.latency) {
+      if (event.kind === "progress") record.latency.mark("firstProgressSent");
+      else if (event.kind === "chunk" && typeof event.text === "string" && event.text.trim()) record.latency.mark("firstTextSent");
+    }
     if (terminal) {
       closed = true;
       detach();

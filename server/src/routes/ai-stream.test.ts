@@ -53,6 +53,23 @@ describe("attachStream", () => {
     expect(f.closed).toBeDefined();
   });
 
+  test("诊断不阻塞旧形态 chunk 回放，也不将其误记为新协议首正文", () => {
+    const registry = createRunRegistry();
+    const bus = createRunBus();
+    const latency = new ChatLatency();
+    const { streamToken } = registry.register({ runId: "run-1", ownerSubject: "alice", latency });
+    bus.publish("run-1", { kind: "chunk", runId: "run-1", payload: { text: "旧帧" } } as unknown as ChatStreamEvent);
+    const f = fakeSink();
+    expect(attachStream({ runId: "run-1", streamToken, registry, bus, sink: f.sink }).ok).toBe(true);
+    expect(latency.snapshot().stages.firstTextSent).toBeUndefined();
+    bus.publish("run-1", { kind: "chunk", runId: "run-1", text: "新帧" });
+    expect(f.events()).toMatchObject([
+      { kind: "chunk", payload: { text: "旧帧" }, sequence: 1 },
+      { kind: "chunk", text: "新帧", sequence: 2 },
+    ]);
+    expect(latency.snapshot().stages.firstTextSent).toEqual(expect.any(Number));
+  });
+
   test("streamToken 不匹配（别人的 run / 伪造 token）→ 403，且不订阅任何事件", () => {
     const registry = createRunRegistry();
     const bus = createRunBus();
