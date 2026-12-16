@@ -140,6 +140,40 @@ class TransferTests(unittest.TestCase):
         self.assertLess(drops[1], statements.index("REMOVE CONFIG IF EXISTS DEFAULT;"))
         self.assertLess(statements.index("REMOVE CONFIG IF EXISTS DEFAULT;"), restores[0])
 
+    def test_restore_retries_failed_import_after_drop_and_recreate(self):
+        self.restorable_database()
+        failures = [RuntimeError("lock resolution failed"), None]
+
+        def flaky_import(endpoint, auth, ns, db, path, importing=False):
+            outcome = failures.pop(0)
+            if outcome is not None:
+                raise outcome
+
+        with (patch.object(transfer, "root_catalog", return_value=({}, {}, {})),
+              patch.object(transfer.upgrade, "sql") as sql,
+              patch.object(transfer.upgrade, "http_transfer", side_effect=flaky_import),
+              patch.object(transfer, "verify_bundle", return_value={"namespaces": 1, "databases": 1}),
+              patch.object(transfer.time, "sleep")):
+            result = transfer.restore_bundle("target", ("root", "dummy"), self.bundle, True)
+            self.assertEqual(result, {"namespaces": 1, "databases": 1})
+        statements = [call.args[2] for call in sql.call_args_list]
+        # 首次失败后 REMOVE DATABASE 重建再重导
+        self.assertIn("REMOVE DATABASE IF EXISTS `db`;", statements)
+        define_idx = [i for i, s in enumerate(statements) if s == "DEFINE DATABASE db"]
+        remove_idx = statements.index("REMOVE DATABASE IF EXISTS `db`;")
+        self.assertEqual(len(define_idx), 2)
+        self.assertLess(define_idx[0], remove_idx)
+        self.assertLess(remove_idx, define_idx[1])
+
+    def test_restore_import_failure_exhausts_retries(self):
+        self.restorable_database()
+        with (patch.object(transfer, "root_catalog", return_value=({}, {}, {})),
+              patch.object(transfer.upgrade, "sql"),
+              patch.object(transfer.upgrade, "http_transfer", side_effect=RuntimeError("persistent")),
+              patch.object(transfer.time, "sleep")):
+            with self.assertRaisesRegex(RuntimeError, "persistent"):
+                transfer.restore_bundle("target", ("root", "dummy"), self.bundle, True)
+
     def test_restore_disables_query_timeout_through_import_and_verification(self):
         self.restorable_database()
         self.manifest["catalog"]["config"] = {"QUERY_TIMEOUT": "30s"}
