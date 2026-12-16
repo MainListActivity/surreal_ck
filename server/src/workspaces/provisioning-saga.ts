@@ -425,8 +425,9 @@ export async function runProvisioningQuotaSaga(
       );
     }
 
-    // 备用库已有种子；用 IF NEEDED 让引擎判定是否重建，随后校验可信账本。
-    if (workspace.poolVersion !== undefined || !isReadyLedger(info)) {
+    // 备用库种子的初始用量由 TiKV 集成测试在写入 owner 前逐项对照。
+    // DEFINE 后已取得可信账本时，无需再排空写入并执行无变化的 REBUILD。
+    if (!isReadyLedger(info)) {
       const rebuildStart = performance.now();
       await options.assertOwned?.(workspace);
       const rebuild = await native.rebuild(workspace.dbName);
