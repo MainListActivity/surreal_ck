@@ -1567,7 +1567,7 @@ async function tryCreateWorkspace({
         | { fromVersion: number; toVersion: number; elapsedMs: number }
         | undefined,
     };
-    const profile = process.env.SURREAL_PROVISIONING_TIKV === "1"
+    const profile = process.env.SURREAL_TEST_KIT_TIKV === "1"
       ? new Array<{ from: number; to: number; ms: number }>() : undefined;
     const noteSingleMigration = () => {
       chainStats.singleMigrations += 1;
