@@ -170,8 +170,7 @@ describe("workspace provisioning against local SurrealDB", () => {
   const conflict = () => ({ kind: "Quota", details: { code: "quota_conflict", retryable: true, details: {} } });
 
   test.skipIf(!RUN_INTEGRATION || !testTiKV)("新库与逐条迁移的结构、数据、版本和原生配额一致", async () => {
-    const snapshot = async (serial: boolean) => {
-      const id = serial ? "serialtemplate" : "defaulttemplate";
+    const snapshot = async (serial: boolean, id = serial ? "serialtemplate" : "defaulttemplate") => {
       const name = "ws_" + id;
       const stats = { calls: 0, errors: 0, wallMs: 0 };
       const creator = createWorkspaceCreator({
@@ -235,6 +234,8 @@ describe("workspace provisioning against local SurrealDB", () => {
       return { catalog, data, policy: quota.policy, usage: quota.usage };
     };
     const reference = await snapshot(true);
+    const repeat = await snapshot(true, "repeattemplate");
+    expect(repeat).toEqual(reference);
     expect(await snapshot(false)).toEqual(reference);
   }, 300_000);
 
