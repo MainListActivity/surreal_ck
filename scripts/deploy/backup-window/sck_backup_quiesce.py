@@ -191,6 +191,7 @@ def cmd_run(args):
             pass
     env = dict(os.environ)
     env["NOTIFY"] = notify
+    spawn_at = monotonic()
     backup = subprocess.Popen(
         args.backup_command,
         env=env,
@@ -198,6 +199,7 @@ def cmd_run(args):
         stderr=subprocess.STDOUT,
         start_new_session=True,
     )
+    print(json.dumps({"event": "spawned", "at": spawn_at}, ensure_ascii=False), file=sys.stderr)
 
     # ---- 等就绪标记：备份进程完成屏障前准备才写。超时/早夭→不武装、零影响退出 ----
     ready_deadline = monotonic() + args.ready_timeout
@@ -216,6 +218,8 @@ def cmd_run(args):
             sys.exit(2)
         time.sleep(0.5)
 
+    print(json.dumps({"event": "ready", "at": monotonic()}, ensure_ascii=False), file=sys.stderr)
+
     # ---- 臂屏障 ----
     fence_on = monotonic()
     timing["fence_on"] = fence_on
@@ -231,6 +235,7 @@ def cmd_run(args):
     # 武装标记：备份进程见到它才开始导出——导出绝不在屏障覆盖外开始
     with open(armed_path, "w") as stream:
         stream.write("armed\n")
+    print(json.dumps({"event": "armed-file-written", "at": monotonic()}, ensure_ascii=False), file=sys.stderr)
 
     state = {"stop": False, "canary_bad": [], "canary_unknown": 0, "probes": 0}
 

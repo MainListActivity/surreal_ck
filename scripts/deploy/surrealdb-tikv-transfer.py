@@ -174,16 +174,23 @@ def private_workspace(path):
 
 def export_bundle(endpoint, auth, path, *, allow_backup_viewer=False, workers=MAX_DATABASE_WORKERS,
                   ready_file=None, armed_file=None, armed_timeout=300):
+    phase_t0 = time.monotonic()
+
+    def phase_log(phase):
+        print(f"export-bundle-phase {phase} {time.monotonic() - phase_t0:.2f}s", file=sys.stderr)
+
     path.mkdir(mode=0o700)
     private_workspace(path)
     before = [] if allow_backup_viewer else None
     catalog = snapshot(endpoint, auth, viewer_observations=before, workers=workers)
+    phase_log("before-snapshot")
 
     if ready_file is not None and armed_file is not None:
         # 屏障前/屏障内握手：快照采集（本函数至此的全部工作）不消耗写暂停预算。
         # 就绪标记告知编排器可以武装屏障；之后本进程等编排器的 armed 标记再导出——
         # 导出绝不在屏障覆盖之外开始。快照到武装之间的 DDL 漂移由导出后目录复核
         # 判失败（安全方向；凌晨窗口稀有事件）。
+        phase_log("ready")
         Path(ready_file).write_text("ready\n")
         deadline = time.monotonic() + armed_timeout
         while not Path(armed_file).exists():
@@ -202,11 +209,14 @@ def export_bundle(endpoint, auth, path, *, allow_backup_viewer=False, workers=MA
             "access_key_replacements": access["replacements"],
         }
 
+    phase_log("export-start")
     with ThreadPoolExecutor(max_workers=workers) as pool:
         artifacts = list(pool.map(export_entry, enumerate(databases(catalog["namespaces"]))))
+    phase_log("export-done")
     # 来源已围栏。保留导出前的完整计数供恢复核对，导出后只重查目录和可信用量。
     after = [] if allow_backup_viewer else None
     final = snapshot(endpoint, auth, include_counts=False, viewer_observations=after, workers=workers)
+    phase_log("after-snapshot")
     if final != without_counts(catalog) or before != after:
         raise RuntimeError("导出期间数据目录或配额状态发生变化")
     with upgrade.private_file(path / MANIFEST) as f:
