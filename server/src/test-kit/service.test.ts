@@ -80,6 +80,26 @@ describe("test kit gates", () => {
   });
 
 
+  test("preserveIdpUser is rejected for qa.maplayer.top subjects before cleanup dependencies", async () => {
+    const db = {
+      async query(sql: string) {
+        if (sql.includes("FROM ops_invitation")) return [[]];
+        if (sql.includes("FROM test_subject WHERE subject")) {
+          return [[{
+            subject: "sub-qa",
+            email: "qa-test@qa.maplayer.top",
+            expires_at: "2027-01-01T00:00:00Z",
+            origin: "test-kit:agent-arch",
+          }]];
+        }
+        return [[]];
+      },
+    };
+    const kit = service({ getSystemDb: async () => db });
+    expect(await code(kit.purge(AGENT, { subject: "sub-qa", confirm: "purge sub-qa", preserveIdpUser: true }))).toBe("preserve_idp_not_allowed");
+    expect(touched).toEqual([]);
+  });
+
   test("new copy-invite email is adopted as the agent's test subject only when the invite created the IdP user", async () => {
     const inserts: Array<Record<string, unknown> | undefined> = [];
     let memberInput: Record<string, unknown> | undefined;
@@ -162,6 +182,11 @@ describe("test kit gates", () => {
         }
         if (sql.includes("count() AS n FROM user_workspace_index")) return [[{ n: 1 }]];
         if (sql.includes("FROM user_workspace_index WHERE subject")) return [[{ slug: "kit-ws", role: "admin" }]];
+        if (sql.includes("FROM billing_account_member WHERE subject")) return [[{ billing_account: "billing_account:personal", role: "owner", status: "active" }]];
+        if (sql.includes("FROM billing_account WHERE account_key")) return [[{ id: "billing_account:personal" }]];
+        if (sql.includes("FROM billing_account WHERE id")) return [[{ account_key: "personal:sub", kind: "personal", status: "active" }]];
+        if (sql.includes("count() AS n FROM billing_account_member")) return [[{ n: 1 }]];
+        if (sql.includes("count() AS n FROM quota_subscription")) return [[{ n: 1 }]];
         return [[]];
       },
     };
@@ -187,6 +212,7 @@ describe("test kit gates", () => {
       memberships: [{ slug: "kit-ws", role: "admin" }],
     });
     expect(result.workspaces).toMatchObject([{ slug: "kit-ws", memberCount: 1, totalRows: 5, nonemptyTables: [{ table: "item", rows: 3 }, { table: "user", rows: 2 }] }]);
+    expect(result.billingAccounts).toMatchObject([{ accountKey: "personal:sub", kind: "personal", status: "active", memberRole: "owner", memberCount: 1, subscriptionCount: 1 }]);
     expect(JSON.stringify(result)).not.toContain("kit+secret@example.com");
     expect(JSON.stringify(result)).not.toContain("body");
   });

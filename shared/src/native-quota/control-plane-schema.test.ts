@@ -54,6 +54,7 @@ const immutableTables = [
   "quota_migration_inventory",
   "quota_migration_assignment",
   "quota_migration_signal",
+  "test_subject_purge_audit",
 ] as const;
 
 function tableDefinition(sql: string, table: string): string {
@@ -151,13 +152,15 @@ describe("_system native quota control-plane schema", () => {
       86,
       // 087：手动 purge 持久步骤与失败码，供告警和人工续跑定位。
       87,
+      // 088：保留 IdP 用户的 purge 例外不可变审计。
+      88,
     ];
     expect(versions).toEqual(expected);
   });
 
   test("every quota control-plane table is root-only", async () => {
     const sql = await Promise.all(
-      [4, 5, 6, 11, 13, 46, 47].map(async (version) => {
+      [4, 5, 6, 11, 13, 46, 47, 88].map(async (version) => {
         const entries = await readdir(migrationsDirectoryUrl);
         const name = entries.find((entry) => entry.startsWith(`${String(version).padStart(3, "0")}-`));
         if (!name) throw new Error(`missing migration ${version}`);
@@ -165,7 +168,7 @@ describe("_system native quota control-plane schema", () => {
       }),
     ).then((parts) => parts.join("\n"));
 
-    for (const table of quotaTables) {
+    for (const table of [...quotaTables, "test_subject_purge_audit"] as const) {
       expect(tableDefinition(sql, table)).toMatch(/\bPERMISSIONS\s+NONE\b/u);
     }
   });
@@ -205,6 +208,7 @@ describe("_system native quota control-plane schema", () => {
       readFile(new URL("005-quota-entitlement-reconciliation.surql", migrationsDirectoryUrl), "utf8"),
       readFile(new URL("006-quota-operations-observability.surql", migrationsDirectoryUrl), "utf8"),
       readFile(new URL("013-legacy-quota-migration-conductor.surql", migrationsDirectoryUrl), "utf8"),
+      readFile(new URL("088-test-subject-purge-audit.surql", migrationsDirectoryUrl), "utf8"),
     ]).then((parts) => parts.join("\n"));
 
     for (const table of immutableTables) {

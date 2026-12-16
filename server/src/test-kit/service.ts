@@ -54,7 +54,7 @@ export type TestKitDeps = Readonly<{
   members: Pick<MemberManager, "addMember">;
   getSystemDb: () => Promise<Queryable>;
   /** 身份系统按邮箱查用户（仅用于开通前查重）；查不到返回 null，不可用时抛错。 */
-  idpFindUser: (email: string) => Promise<{ id: string } | null>;
+  idpFindUser: (email: string) => Promise<{ id: string; status?: string } | null>;
   reaperDeps: () => Promise<TestSubjectReaperDeps>;
   /** 整串匹配、忽略大小写；未配置 = 自助开通关闭。 */
   emailPattern?: string;
@@ -101,6 +101,31 @@ function maskEmail(email: string | null): string | null {
   if (!email) return null;
   const [local = "", domain = ""] = email.split("@");
   return `${local.slice(0, 2)}…@${domain}`;
+}
+
+function emailDomain(email: string | null | undefined): string | null {
+  if (!email) return null;
+  const domain = email.split("@")[1]?.trim().toLowerCase();
+  return domain || null;
+}
+
+function isInternalQaDomain(domain: string | null): boolean {
+  return domain === "qa.maplayer.top";
+}
+
+function assertPreserveIdpAllowed(email: string | null): string {
+  const domain = emailDomain(email);
+  if (!domain || isInternalQaDomain(domain)) {
+    throw new TestKitError("preserve_idp_not_allowed", "保留 IdP 用户只允许用于非 qa.maplayer.top 邮箱的测试主体");
+  }
+  return domain;
+}
+
+async function hasPreserveIdpAudit(db: Queryable, subject: string): Promise<boolean> {
+  return rows(await db.query(
+    `SELECT id FROM test_subject_purge_audit WHERE subject = $subject AND action = "idp_user_preserved" LIMIT 1;`,
+    { subject },
+  )).length > 0;
 }
 
 function str(args: Record<string, unknown>, name: string, required = true): string | undefined {
@@ -309,11 +334,23 @@ export class TestKitService {
    * 不返回业务行内容、附件字节、链接 token 或完整邮箱；供 purge 前判断是否为真实客户数据。 */
   async inspect(actor: TestKitActor, args: Record<string, unknown>) {
     this.authorize(actor);
-    const subject = str(args, "subject")!;
+    let subject = str(args, "subject")!;
     const db = this.systemDb();
-    const row = await findTestSubject(db, subject);
-    if (!row || row.origin !== TestKitService.originFor(actor.subject)) {
-      throw new TestKitError("not_owned", "只能盘点本 agent 经 test_kit_provision 开通的测试账号");
+    let row = await findTestSubject(db, subject);
+    if (!row && args.includeUnowned === true && subject.length >= 8 && subject.length < 36) {
+      const matches = rows(await db.query(
+        `SELECT subject FROM test_subject WHERE string::starts_with(subject, $prefix) LIMIT 2;`,
+        { prefix: subject },
+      ));
+      if (matches.length === 1) {
+        subject = String(matches[0]?.subject);
+        row = await findTestSubject(db, subject);
+      }
+    }
+    const mine = row?.origin === TestKitService.originFor(actor.subject);
+    const unownedRegistry = row !== null && (row.origin == null || !row.origin.startsWith("test-kit:"));
+    if (!row || (!mine && !(args.includeUnowned === true && unownedRegistry))) {
+      throw new TestKitError("not_owned", "只能盘点本 agent 开的测试账号；运营登记主体须显式 includeUnowned=true");
     }
     const owned = rows(await db.query(
       `SELECT id, slug, name, db_name, status, test_expires_at FROM workspace WHERE owner_subject = $subject ORDER BY slug;`,
@@ -323,6 +360,48 @@ export class TestKitService {
       `SELECT workspace.slug AS slug, role FROM user_workspace_index WHERE subject = $subject;`,
       { subject },
     ));
+    const billingRefs = new Set<string>();
+    const billingRoles = new Map<string, { role: unknown; status: unknown }>();
+    for (const membership of rows(await db.query(
+      `SELECT billing_account, role, status FROM billing_account_member WHERE subject = $subject;`,
+      { subject },
+    ))) {
+      const ref = String(membership.billing_account ?? "");
+      if (!ref) continue;
+      billingRefs.add(ref);
+      billingRoles.set(ref, { role: membership.role, status: membership.status });
+    }
+    const personal = rows(await db.query(
+      `SELECT id FROM billing_account WHERE account_key = $key LIMIT 1;`,
+      { key: `personal:${subject}` },
+    ))[0];
+    if (personal?.id) billingRefs.add(String(personal.id));
+    const billingAccounts = [] as Record<string, unknown>[];
+    for (const ref of [...billingRefs].sort()) {
+      const account = rows(await db.query(
+        `SELECT account_key, kind, status FROM billing_account WHERE id = $bid LIMIT 1;`,
+        { bid: new StringRecordId(ref) },
+      ))[0];
+      if (!account) continue;
+      const bid = new StringRecordId(ref);
+      const memberCount = Number(rows(await db.query(
+        `SELECT count() AS n FROM billing_account_member WHERE billing_account = $bid GROUP ALL;`,
+        { bid },
+      ))[0]?.n ?? 0);
+      const subscriptionCount = Number(rows(await db.query(
+        `SELECT count() AS n FROM quota_subscription WHERE billing_account = $bid GROUP ALL;`,
+        { bid },
+      ))[0]?.n ?? 0);
+      billingAccounts.push({
+        accountKey: account.account_key ?? null,
+        kind: account.kind ?? null,
+        status: account.status ?? null,
+        memberRole: billingRoles.get(ref)?.role ?? null,
+        memberStatus: billingRoles.get(ref)?.status ?? null,
+        memberCount,
+        subscriptionCount,
+      });
+    }
     const deps = await this.deps.reaperDeps();
     const workspaces = [] as Record<string, unknown>[];
     for (const workspace of owned) {
@@ -368,11 +447,13 @@ export class TestKitService {
       emailMasked: maskEmail(row.email),
       expiresAt: iso(row.expires_at),
       origin: row.origin,
+      ownership: mine ? "agent" : "unowned_registry",
       purgeInProgress: row.purge_in_progress === true,
       purgeStep: row.purge_step ?? null,
       purgeError: row.purge_error ?? null,
       workspaces,
       memberships: memberships.map((membership) => ({ slug: membership.slug ?? null, role: membership.role ?? null })),
+      billingAccounts,
     };
   }
 
@@ -521,10 +602,16 @@ export class TestKitService {
       if (purged) {
         // 幂等返回前补一次尽力禁用（数据早已清净，禁用仅是登录卫生加分项）：
         // 受限禁用路径可用则补上，不可用/失败如实返回 idpDisabled:false，不再报错。
+        const preserveRequested = args.preserveIdpUser === true;
+        if (preserveRequested) assertPreserveIdpAllowed(typeof purged.email === "string" ? purged.email : null);
+        const preservedBefore = await hasPreserveIdpAudit(db, subject);
+        const preserveIdp = preserveRequested || preservedBefore;
         const deps = await this.deps.reaperDeps();
-        const idpDisabled = purged.status === "failed" && purged.test_kit_managed === true
-          ? purged.test_kit_cancel_state === "disabled"
-          : await bestEffortDisableIdpUser(deps, subject);
+        const idpDisabled = preserveIdp
+          ? false
+          : purged.status === "failed" && purged.test_kit_managed === true
+            ? purged.test_kit_cancel_state === "disabled"
+            : await bestEffortDisableIdpUser(deps, subject);
         // 补扫幽灵成员行（老板拍板 2026-12-12）：老账号首次 purge 时 scrub 尚未存在，
         // 成员索引行又随主体删除、成员关系不可考——只能按 workspace 表全量枚举库
         // （有界：一库一条 UPDATE，只命中该 subject/email 的行）补扫。重复补扫天然
@@ -550,7 +637,8 @@ export class TestKitService {
           if (outcome === "purged") workspacesPurged += 1;
           else workspacesSkipped += 1;
         }
-        return { subject, alreadyPurged: true, workspacesPurged, workspacesSkipped, idpDisabled, userRowsScrubbed };
+        const idpStatus = preserveIdp ? await this.idpStatusFor(email, subject) : null;
+        return { subject, alreadyPurged: true, workspacesPurged, workspacesSkipped, idpDisabled, userRowsScrubbed, ...(preserveIdp ? { idpPreserved: true, idpStatus } : {}) };
       }
       throw new TestKitError("not_owned", "只能清理本 agent 经 test_kit_provision 开通的测试账号");
     }
@@ -561,6 +649,9 @@ export class TestKitService {
     if (!force && isProtectedFixtureEmail(row.email, this.protectedEmails)) {
       throw new TestKitError("protected_fixture", "该主体属于受保护夹具；如确需销毁，必须在 confirm 之外显式传 force=true");
     }
+    const preserveRequested = args.preserveIdpUser === true;
+    const preserveDomain = preserveRequested ? assertPreserveIdpAllowed(row.email) : null;
+    const preserveIdpUser = preserveRequested || await hasPreserveIdpAudit(db, subject);
     const deps = {
       ...await this.deps.reaperDeps(),
       protectedEmails: [...this.protectedEmails],
@@ -572,6 +663,15 @@ export class TestKitService {
     // 标记随行消亡。
     let purgeStep: TestSubjectPurgeStep = "mark";
     try {
+      if (preserveRequested && preserveDomain) {
+        await db.query(
+          `INSERT IGNORE INTO test_subject_purge_audit {
+            subject: $subject, actor_subject: $actor, action: "idp_user_preserved",
+            email_domain: $domain, idempotency_key: $key
+          };`,
+          { subject, actor: actor.subject, domain: preserveDomain, key: `purge-preserve-idp:${subject}` },
+        );
+      }
       await markTestSubjectPurgeStep(db, subject, purgeStep);
       // 轮换语义（老板终裁 2026-12-12）：清理不再以 IdP 禁用为闸——数据清干净后登录进去
       // 也没有任何工作区可进；禁用只是末尾的尽力加分项（受限禁用路径可用才生效），
@@ -614,7 +714,7 @@ export class TestKitService {
       try {
         purgeStep = "subject_purge";
         await markTestSubjectPurgeStep(db, subject, purgeStep);
-        const outcome = await purgeTestSubject(deps, subject);
+        const outcome = await purgeTestSubject(deps, subject, preserveIdpUser ? { skipIdpDisable: true } : undefined);
         idpDisabled = outcome.idpDisabled;
         userRowsScrubbed = outcome.userRowsScrubbed;
       } catch (error) {
@@ -631,10 +731,21 @@ export class TestKitService {
         throw error;
       }
       // 主体行删除即终结——purge_in_progress 标记随行消亡。
-      return { subject, workspacesPurged, workspacesSkipped, idpDisabled, userRowsScrubbed, ...(force ? { protectedForced: true } : {}) };
+      const idpStatus = preserveIdpUser ? await this.idpStatusFor(row.email, subject) : null;
+      return { subject, workspacesPurged, workspacesSkipped, idpDisabled, userRowsScrubbed, ...(force ? { protectedForced: true } : {}), ...(preserveIdpUser ? { idpPreserved: true, idpStatus } : {}) };
     } catch (error) {
       await markTestSubjectPurgeFailure(db, subject, purgeStep, error).catch(() => {});
       throw error;
+    }
+  }
+
+  private async idpStatusFor(email: string | null, subject: string): Promise<string | null> {
+    if (!email) return null;
+    try {
+      const user = await this.deps.idpFindUser(email);
+      return user?.id === subject ? user.status ?? null : null;
+    } catch {
+      return null;
     }
   }
 

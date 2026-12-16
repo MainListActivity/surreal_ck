@@ -552,7 +552,7 @@ function buildServer(
       "只列本 agent 经 test_kit_provision 开通的测试账号：subject、email、到期时间、所在 workspace。已清理的账号不再出现在列表里；要确认某个邮箱是否已清理，用 test_kit_status，返回 code=purged 表示已清理且该邮箱作废不可复用。",
       async () => testKitService.list(operator));
     testKitTool("test_kit_inspect", "盘点测试账号工作区",
-      "只读。入参 subject。盘点本 agent 开的测试主体：脱敏邮箱、purge 步骤/错误、名下 workspace 元数据、成员索引计数和业务库各表行数；不返回业务行内容、附件字节、链接 token 或完整邮箱。用于 purge 前确认不是真实客户数据。",
+      "只读。入参 subject。盘点本 agent 开的测试主体：脱敏邮箱、purge 步骤/错误、名下 workspace 元数据、成员索引计数、业务库各表行数与计费账户计数；不返回业务行内容、附件字节、链接 token 或完整邮箱。运营登记等非 test-kit 来源主体不属于任何 agent，只有显式 includeUnowned=true 时才可按同一脱敏口径只读盘点；此时 subject 可给唯一前 8 位以上前缀。用于 purge 前确认不是真实客户数据。",
       (args) => testKitService.inspect(operator, args));
     testKitTool("test_kit_add_member", "把测试账号加入测试 workspace",
       "入参 workspaceSlug、email、可选 isAdmin（默认 false）、displayName。被加入的 email 通常是本 agent 开的未到期测试账号；在本 agent 自己拥有的测试 workspace 中，也可是符合邮箱规则的全新别名——复制邀请新建的 IdP 用户会登记为本 agent 的测试主体，便于 purge。既有非测试账号不会被收养。workspace 必须由本 agent 开的账号或运营登记的测试账号拥有（后者只能加既有测试账号为普通成员）。被加入者首次登录后按邮箱绑定。",
@@ -561,7 +561,7 @@ function buildServer(
       "入参 subject。把本 agent 开的测试账号（含其名下测试 workspace）到期时间顺延 30 天；到期前可反复续期——合成监控等长效主体用它避免被 30 天回收。",
       (args) => testKitService.renew(operator, args));
     testKitTool("test_kit_purge", "立即清理测试账号",
-      "不可逆：删除本 agent 开的测试账号的登记与成员索引，并整库删除它自己拥有的 workspace（它加入的别人的 workspace 保留）。入参 subject 与 confirm=\"purge <subject>\"。受保护夹具默认拒绝；确需销毁时必须额外显式传 force=true。成功返回 {subject, workspacesPurged, workspacesSkipped}；对已清理过的账号重复调用返回 {subject, alreadyPurged:true, ...}，是幂等结果不是报错。purge 开始前会打持久「清理中」标记（续期见到即拒）；中途失败的重试就是「继续清理」——直接重调本工具即可，幂等无副作用。",
+      "不可逆：删除本 agent 开的测试账号的登记与成员索引，并整库删除它自己拥有的 workspace（它加入的别人的 workspace 保留）。入参 subject 与 confirm=\"purge <subject>\"。受保护夹具默认拒绝；确需销毁时必须额外显式传 force=true。非 qa.maplayer.top 邮箱主体可显式传 preserveIdpUser=true：只保留 IdP 登录用户，数据照清，并写不可变审计。成功返回 {subject, workspacesPurged, workspacesSkipped}；对已清理过的账号重复调用返回 {subject, alreadyPurged:true, ...}，是幂等结果不是报错。purge 开始前会打持久「清理中」标记（续期见到即拒）；中途失败的重试就是「继续清理」——直接重调本工具即可，幂等无副作用。",
       (args) => testKitService.purge(operator, args));
   }
 }

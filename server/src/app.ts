@@ -687,7 +687,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
           const idp = await idpAdminSource();
           if (!idp) throw new Error("idp admin not configured");
           const user = await idp.findUserByEmail(email);
-          return user ? { id: user.id } : null;
+          return user ? { id: user.id, status: user.status } : null;
         },
         reaperDeps: async () => ({
           systemDb: {
