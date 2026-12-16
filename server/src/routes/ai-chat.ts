@@ -42,6 +42,7 @@ import type { AiDeliveryProof, ChatStreamEvent, SessionUser, WorkflowSuspendedEv
 import type { RunRecord, RunRegistry } from "../ai/run-registry";
 import { createRolloutGateChecker, type RolloutGateChecker } from "../rollout/gate-check";
 import { closeSurrealBounded } from "../db/surreal-close";
+import { chatLatency, inChatLatency, type ChatLatency } from "../ai/chat-latency";
 
 /** 用调用者 OIDC token 在 SurrealDB 上 authenticate 出一条会话（admin / participant access）。失败即抛。 */
 export type CallerSessionFactory = (rawToken: string) => Promise<Surreal>;
@@ -152,6 +153,11 @@ const resumeDecisionJson = validator("json", (value: { decision?: unknown; suspe
 export function createAiChatRoutes(deps: AiChatRoutesDeps) {
   const requireUser = deps.requireUser ?? requireOidc;
   const rolloutGates = deps.rolloutGates ?? createRolloutGateChecker();
+  const requireStartUser = requireUser();
+  const startTiming: MiddlewareHandler<AppBindings> = (c, next) => inChatLatency(() => requireStartUser(c, async () => {
+    chatLatency()?.mark("oidcVerified");
+    await next();
+  }));
 
   /**
    * LCA14：法律研究 AI 灰度开关在每次新模型调用（新 run 与暂停续跑）前强制；
@@ -253,8 +259,8 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
   function platformVerifier(user: AppBindings["Variables"]["user"]): DeliveryPlatformVerifier | undefined {
     return deps.createDeliveryVerifier?.(user);
   }
-  function registerRun(runId: string, user: AppBindings["Variables"]["user"], resume?: RunRecord["resume"]): { streamToken: string } {
-    return deps.registry.register({ runId, ownerSubject: user.subject, ownerDatabase: workspaceDb(user), resume, authorize: deps.deliveries ? () => traceResearchDelivery("stream_authorize", runId, async () => {
+  function registerRun(runId: string, user: AppBindings["Variables"]["user"], resume?: RunRecord["resume"], latency?: ChatLatency): { streamToken: string } {
+    return deps.registry.register({ runId, ownerSubject: user.subject, ownerDatabase: workspaceDb(user), resume, ...(latency ? { latency } : {}), authorize: deps.deliveries ? () => traceResearchDelivery("stream_authorize", runId, async () => {
       const session = await signIn(user.rawToken);
       try {
         const row = await deps.deliveries!.read(session, runId);
@@ -292,7 +298,7 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
     return { runId, streamUrl: `/api/chat/stream?runId=${runId}`, streamToken };
   }
 
-  function deliveryHooks(session: Surreal, runId: string, user: AppBindings["Variables"]["user"], meteredDb?: string) {
+  function deliveryHooks(session: Surreal, runId: string, user: AppBindings["Variables"]["user"], meteredDb?: string, latency?: ChatLatency) {
     // PG-1：delivery 读写记 persist 阶段——run 取消后终态落库仍须可派发。
     const persist = sessionForPhase(session, "persist");
     return {
@@ -333,7 +339,9 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
           try {
             await assertChatWritable(user);
             await boundedAwait(
-              deps.deliveries.recordRunDiagnostics(persist, runId, diag.snapshot(outcome)),
+              deps.deliveries.recordRunDiagnostics(persist, runId, {
+                ...diag.snapshot(outcome), ...(latency ? { latency: latency.snapshot() } : {}),
+              }),
               {
                 timeoutMs: diag.config.auditWriteTimeoutMs,
                 timeoutError: () => new Error("run-diagnostics-persist-timeout"),
@@ -617,7 +625,8 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
       });
       return c.json(result);
     })
-    .post("/api/chat", requireUser(), async (c) => {
+    .post("/api/chat", startTiming, async (c) => {
+      const latency = chatLatency();
       const body = await c.req.json().catch(() => null);
       const user = c.var.user;
 
@@ -656,10 +665,13 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
         ? (body.composerMode as "chat" | "resource-search")
         : undefined;
 
+      latency?.mark("requestParsed");
       // LCA14：启动 workflow（调用模型）前强制法律研究 AI 开关。
       await assertResearchAiEnabled(user);
+      latency?.mark("workspaceVerified");
 
       const session = await signIn(user.rawToken);
+      latency?.mark("callerVerified");
 
       let runId: string = crypto.randomUUID();
       // 客户端可带幂等键：同一次提交的网络重试不会重复预留/扣款。
@@ -684,10 +696,11 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
             finally { await closeCallerSessionQuietly(session); }
           }
           // Register before the first awaited reserve, so concurrent retries never start another runner.
-          registerRun(runId, user);
+          registerRun(runId, user, undefined, latency);
         } catch (error) { await closeCallerSessionQuietly(session); throw error; }
       }
 
+      latency?.mark("deliveryClaimed");
       // 计量门禁：在启动 workflow（调用模型）之前原子预留披露上限。
       let meteredDb: string | undefined;
       const gateDb = workspaceDb(user);
@@ -711,11 +724,13 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
         }
       }
 
-      const { streamToken } = registerRun(runId, user);
+      latency?.mark("allowanceReserved");
+      const { streamToken } = registerRun(runId, user, undefined, latency);
 
       try {
         const internalScope = deps.internalAiGate && gateDb
           ? await deps.internalAiGate.bind(user.subject, gateDb, runId, idempotencyKey) : undefined;
+        latency?.mark("budgetBound");
         await (deps.internalAiGate?.inRun.bind(deps.internalAiGate) ?? ((_scope, work) => work()))(internalScope, () => deps.service.startChat({
           runId,
           message,
@@ -729,7 +744,7 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
           openContentSession: deps.createContentResearchSession
             ? () => deps.createContentResearchSession!(user)
             : undefined,
-          ...(deps.deliveries ? deliveryHooks(session, runId, user, meteredDb) : { onTerminal: meteredDb ? meteredTerminalHandler(meteredDb, runId) : undefined }),
+          ...(deps.deliveries ? deliveryHooks(session, runId, user, meteredDb, latency) : { onTerminal: meteredDb ? meteredTerminalHandler(meteredDb, runId) : undefined }),
         }));
       } catch (error) {
         await setDeliveryStatus(session, runId, user, "failed").catch((cause) =>
@@ -743,6 +758,8 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
         throw error;
       }
 
+      const elapsed = latency?.mark("originResponse");
+      if (elapsed !== undefined) c.header("Server-Timing", `ai_origin;dur=${elapsed.toFixed(1)}`, { append: true });
       return c.json({ runId, streamUrl: `/api/chat/stream?runId=${runId}`, streamToken });
     });
 }

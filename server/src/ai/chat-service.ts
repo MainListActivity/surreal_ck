@@ -1,3 +1,4 @@
+import { chatLatency } from "./chat-latency";
 /**
  * 生产 AiChatService 装配（D1 簇收口）。
  *
@@ -85,6 +86,7 @@ export type CreateAiChatServiceOptions = {
 
 /** 把 router workflow runtime 事件桥接到 RunBus。返回三个 pusher + 一个 done/error 终态广播。 */
 function bridgeToBus(bus: RunBus, runId: string) {
+  const latency = chatLatency();
   let terminalPublished = false;
   let finalEvent: Extract<ChatStreamEvent, { kind: "done" }> | undefined;
   let proofs: import("@surreal-ck/shared").AiDeliveryProof[] = [];
@@ -93,6 +95,8 @@ function bridgeToBus(bus: RunBus, runId: string) {
     if (!active) return;
     if (event.kind === "done") { terminalPublished = true; finalEvent = event; return; }
     if (event.kind === "error") { terminalPublished = true; finalEvent = undefined; }
+    if (event.kind === "progress") latency?.mark("firstProgressPublished");
+    else if (event.kind === "chunk" && event.text.trim()) latency?.mark("firstTextPublished");
     bus.publish(runId, event);
   };
   return {
@@ -188,6 +192,7 @@ export function createAiChatService(options: CreateAiChatServiceOptions): AiChat
         const deadlineAt = Date.now() + maxRunMs;
         const deadline = new Promise<never>((_, reject) => { timeout = setTimeout(() => { controller.abort(); reject(new Error("chat-run-deadline")); }, maxRunMs); });
         try {
+          chatLatency()?.mark("workflowStarted");
           const result = await Promise.race([deadline, runner({
             signal: controller.signal,
             deadlineAt,

@@ -1,3 +1,4 @@
+import { timeChatDecision } from "../../../src/ai/chat-latency";
 import { z } from "zod";
 import type { AiContextSnapshot } from "@surreal-ck/shared";
 import { DecisionModelError, type DecisionCaller, type DecisionRequest } from "../../decision/model";
@@ -303,7 +304,7 @@ async function tryJevClassify(
   const started = Date.now();
   let result: Awaited<ReturnType<DecisionCaller>>;
   try {
-    result = await input.decisionModel!(buildJevClassifyRequest(input.text, input.userContext));
+    result = await timeChatDecision(() => input.decisionModel!(buildJevClassifyRequest(input.text, input.userContext)));
   } catch (error) {
     report({
       adopted: false,

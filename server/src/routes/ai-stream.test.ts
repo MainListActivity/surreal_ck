@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ChatStreamEvent, ChatStreamFrame } from "@surreal-ck/shared";
 import { createApp } from "../app";
+import { ChatLatency } from "../ai/chat-latency";
 import { createRunBus } from "../ai/run-bus";
 import { createRunRegistry } from "../ai/run-registry";
 import { attachStream, createAiStreamRoutes, type StreamSink } from "./ai-stream";
@@ -29,7 +30,8 @@ describe("attachStream", () => {
   test("streamToken 校验通过 → 回放缓存事件并接续后续；done 终态后关闭", () => {
     const registry = createRunRegistry();
     const bus = createRunBus();
-    const { streamToken } = registry.register({ runId: "run-1", ownerSubject: "alice" });
+    const latency = new ChatLatency();
+    const { streamToken } = registry.register({ runId: "run-1", ownerSubject: "alice", latency });
     bus.publish("run-1", { kind: "progress", runId: "run-1", progress: { kind: "routing", runId: "run-1" } });
 
     const f = fakeSink();
@@ -38,10 +40,12 @@ describe("attachStream", () => {
 
     // 已缓存的 progress 被回放
     expect(f.events().map((e) => e.kind)).toEqual(["progress"]);
+    expect(latency.snapshot().stages.firstProgressSent).toEqual(expect.any(Number));
 
     // 后续 chunk 接续推送
     bus.publish("run-1", { kind: "chunk", runId: "run-1", text: "嗨" });
     expect(f.events().map((e) => e.kind)).toEqual(["progress", "chunk"]);
+    expect(latency.snapshot().stages.firstTextSent).toEqual(expect.any(Number));
 
     // done → 仍推给客户端，然后关闭 WS
     bus.publish("run-1", { kind: "done", runId: "run-1", message: {} as never, toolCalls: [] });

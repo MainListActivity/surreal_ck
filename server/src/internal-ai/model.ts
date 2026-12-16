@@ -3,6 +3,7 @@ import type { AiSettings } from "../../ai/mastra/agents/model-config";
 import { buildModelConfig } from "../../ai/mastra/agents/model-config";
 import type { AttemptTicket, InternalAiGate } from "./gate";
 import { internalScope } from "./context";
+import { chatModelTiming } from "../ai/chat-latency";
 import { normalizeUsage, type Usage } from "./pricing";
 type Options = Parameters<ModelRouterLanguageModel["doStream"]>[0];
 type Result = Awaited<ReturnType<ModelRouterLanguageModel["doStream"]>>;
@@ -38,11 +39,26 @@ export class InternalBudgetModel extends ModelRouterLanguageModel {
       throw new Error("internal-ai-input-format-unavailable");
     }
     const ticket = await this.gate?.begin(this.stage, config.providerId, config.modelId, endpoint);
-    if (!ticket) return streaming ? super.doStream(effective) : super.doGenerate(effective);
+    if (!ticket) {
+      const timing = chatModelTiming(streaming);
+      if (!timing) return streaming ? super.doStream(effective) : super.doGenerate(effective);
+      if (!streaming) {
+        try { return await super.doGenerate(effective); }
+        finally { timing.returned(); }
+      }
+      const result = await super.doStream(effective);
+      timing.returned();
+      // 同流转发：不读出完整响应、不改变背压、取消仍传播到上游。
+      return { ...result, stream: result.stream.pipeThrough(new TransformStream({
+        transform(part, controller) { timing.part(part); controller.enqueue(part); },
+      })) };
+    }
     const capped = { ...effective, maxOutputTokens: Math.min(effective.maxOutputTokens ?? ticket.tariff.maxOutput, ticket.tariff.maxOutput) };
     if (!streaming) return this.generateOnce(ticket, capped);
     try {
+      const timing = chatModelTiming(true);
       const result = await super.doStream(capped);
+      timing?.returned();
       const reader = result.stream.getReader();
       let usage: Usage | null = null;
       let model: string | null = null;
@@ -62,6 +78,7 @@ export class InternalBudgetModel extends ModelRouterLanguageModel {
             const item = await reader.read();
             if (item.done) { await finish(false); controller.close(); return; }
             const part = item.value;
+            timing?.part(part);
             if (part.type === "response-metadata") { model = part.modelId ?? null; request = part.id ?? null; }
             if (part.type === "finish") usage = normalizeUsage(part.usage);
             if (part.type === "error") { failed = true; failure = "provider-error"; failureDetail = part.error; }
@@ -79,7 +96,9 @@ export class InternalBudgetModel extends ModelRouterLanguageModel {
   private async generateOnce(ticket: AttemptTicket, options: Options): Promise<Result> {
     let generated: GenerateShape;
     try {
-      generated = await super.doGenerate(options) as unknown as GenerateShape;
+      const timing = chatModelTiming(false);
+      try { generated = await super.doGenerate(options) as unknown as GenerateShape; }
+      finally { timing?.returned(); }
     } catch (error) {
       await this.gate!.finish(ticket, null, null, null, true, "provider-failed", error);
       throw new Error("internal-ai-provider-failed");

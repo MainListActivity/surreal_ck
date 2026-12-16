@@ -1,3 +1,4 @@
+import { chatLatency } from "../../../src/ai/chat-latency";
 import { isDeniedMastraToolError, RouterToolPermissionDenied } from "./surreal-permission-denial";
 import type { AiReplyNotice } from "@surreal-ck/shared/ai-reply";
 import { internalScope } from "../../../src/internal-ai/context";
@@ -183,6 +184,7 @@ export function makeAgentExecutor(agent: Agent, options: AgentExecutorOptions = 
     const diag = callerRunDiagnostics(surrealSession);
 
     // 单次 LLM 流：主轮与补充轮共用同一套工具记录、文本增量与流失败处理。
+    chatLatency()?.mark("agentContextReady");
     const runOnce = async (run: AgentRunInput): Promise<AgentRunOutcome> => {
       const observed: AiToolCallRecord[] = [];
       const inFlightToolOps = new Map<string, RunOpHandle>();

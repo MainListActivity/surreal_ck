@@ -1222,10 +1222,17 @@ describe("PG-1：终态诊断快照持久化（有界 best-effort）", () => {
     expect(Date.now() - startedAt).toBeLessThan(2000);
     expect(res.status).toBe(200);
 
+    expect(res.headers.get("server-timing")).toMatch(/^ai_origin;dur=\d+\.\d$/);
     const diagWrite = queries.find((q) => q.sql.includes("run_diagnostic"));
     expect(diagWrite).toBeDefined();
     const snapshot = diagWrite?.params?.diag as { reason?: string; inFlight?: Array<{ name: string; phase: string }> } | undefined;
     expect(snapshot?.reason).toBe("failed");
+    const timed = snapshot as typeof snapshot & { latency?: { stages: Record<string, number>; models: unknown[] } };
+    expect(timed?.latency?.stages.oidcVerified).toEqual(expect.any(Number));
+    expect(timed?.latency?.stages.callerVerified).toEqual(expect.any(Number));
+    expect(timed?.latency?.stages.allowanceReserved).toEqual(expect.any(Number));
+    expect(timed?.latency?.models).toEqual([]); // 测试服务不调用上游
+
     expect(snapshot?.inFlight?.[0]?.name).toBe("analyzeRow");
     expect(snapshot?.inFlight?.[0]?.phase).toBe("tool");
     // 脱敏自检：快照里不允许出现参数值/SQL 原文。

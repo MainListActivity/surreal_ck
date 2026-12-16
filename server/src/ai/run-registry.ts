@@ -8,6 +8,8 @@
  * MVP 单进程内存即可；多副本时改外部存储（不在 D1-04 范围）。
  */
 
+import type { ChatLatency } from "./chat-latency";
+
 export const STREAM_TOKEN_TTL_MS = 5 * 60 * 1000;
 
 type RunOwner = {
@@ -16,6 +18,7 @@ type RunOwner = {
   /** 与共享续跑窗口对应。仅在分段后的本地流已就绪时记录。 */
   resume?: { fence: string; suspendKey?: string };
   authorize?: () => Promise<void>;
+  latency?: ChatLatency;
 };
 
 export type RunRecord = RunOwner & {
