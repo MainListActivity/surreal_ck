@@ -126,8 +126,11 @@ def mapping(info, key, validate_names=True):
 def scopes(execute, workspace_limit):
     found = []
     for ns in sorted(mapping(execute('INFO FOR ROOT;'), 'namespaces')):
-        for db in sorted(mapping(execute('INFO FOR NS;', ns), 'databases')):
-            found.append((ns, db))
+        databases = mapping(execute('INFO FOR NS;', ns), 'databases')
+        active = set(execute('SELECT VALUE db_name FROM workspace WHERE status = "active";', ns, '_system')) if '_system' in databases else set()
+        for db in sorted(databases):
+            if not db.startswith('ws_') or db in active:
+                found.append((ns, db))
     required = [scope for scope in found if scope[1] in ('_system', 'platform_content')]
     workspaces = sorted((scope for scope in found if scope[1].startswith('ws_')),
                         key=lambda scope: (scope[1], scope[0]))[:workspace_limit]

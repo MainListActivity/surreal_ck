@@ -1,0 +1,239 @@
+import { WORKSPACE_TEMPLATE_VERSION as version, loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
+import { z } from "zod";
+import { withRootDatabaseSessions } from "../db/root-connection";
+import { env } from "../env";
+import { deliverCompanyOpsAlert } from "../ops-alert/ops-alert";
+import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
+import type { CreateWorkspaceClient, CreateWorkspaceSessionFactory } from "./create-workspace";
+import { installReserveTemplate } from "./reserve-template";
+
+export const RESERVE_LIMIT = 3;
+export const reserveEnabled = () => env.NODE_ENV === "production" && env.DEPLOYMENT_MODE === "saas"
+  && env.WORKSPACE_RESERVE_ENABLED === "on";
+
+const identifier = /^ws_[a-f0-9]{12}$/u;
+const entry = z.object({
+  db_name: z.string().regex(identifier), marker: z.string().regex(/^reserve-[a-f0-9-]{36}$/u),
+  physical_id: z.number().int(), version: z.number().int(), ready: z.boolean(),
+});
+export type Reserve = z.infer<typeof entry>;
+type Db = CreateWorkspaceClient;
+
+export async function candidates(system: Db) {
+  const [rows] = z.tuple([z.array(z.unknown())]).parse(await system.query(
+    "SELECT * FROM workspace_reserve WHERE ready AND version = $version LIMIT 3;", { version },
+  ));
+  return rows.flatMap(raw => {
+    const parsed = entry.safeParse(raw);
+    return parsed.success && parsed.data.ready && parsed.data.version === version ? [parsed.data] : [];
+  });
+}
+
+// 与工作区预留共用事务；物理归属、库内完成标记、版本和入口均在删登记前复核。
+export function claimReserveSql(name: string) {
+  if (!identifier.test(name)) throw new Error("invalid reserve name");
+  return `
+    LET $physical = $catalog.databases[WHERE name = $dbName][0];
+    IF $physical = NONE OR $physical.id != $physicalId OR $physical.comment != $marker {
+      THROW "reserve-unavailable";
+    };
+    LET $claimed = (DELETE workspace_reserve WHERE ready AND db_name = $dbName
+      AND physical_id = $physicalId AND marker = $marker AND version = $poolVersion RETURN BEFORE);
+    IF array::len($claimed) != 1 { THROW "reserve-unavailable"; };
+    USE DB ${name};
+    LET $info = (INFO FOR DB STRUCTURE);
+    IF array::len($info.accesses) != 0 OR array::len($info.apis) != 0 OR array::len($info.users) != 0
+      OR array::len((SELECT VALUE id FROM user LIMIT 1)) != 0
+      OR (SELECT VALUE version FROM ONLY schema_version:current) != $poolVersion {
+      THROW "reserve-unavailable";
+    };
+    LET $seal = (DELETE type::record("schema_version", $marker) WHERE version = $poolVersion RETURN BEFORE);
+    IF array::len($seal) != 1 { THROW "reserve-unavailable"; };
+    USE DB _system;
+  `;
+}
+
+const registeredGuard = `
+  LET $catalog = (INFO FOR NS STRUCTURE);
+  LET $physical = $catalog.databases[WHERE name = $name][0];
+  IF $physical = NONE OR $physical.comment != $marker OR $physical.id != $physicalId
+    OR array::len((SELECT VALUE id FROM workspace WHERE db_name = $name LIMIT 1)) != 0 {
+    THROW "reserve-ownership-lost";
+  };`;
+
+const builderGuard = `
+  LET $locked = (UPDATE workspace_reserve:builder SET ready = false
+    WHERE marker = $marker AND db_name = $name AND physical_id = $physicalId AND ready = false RETURN AFTER);
+  IF array::len($locked) != 1 { THROW "reserve-ownership-lost"; };
+  ${registeredGuard}`;
+
+function bindings(row: Reserve) {
+  return { name: row.db_name, marker: row.marker, physicalId: row.physical_id, version };
+}
+
+// 未登记或身份不一致的库只隔离，不根据名称删库；只有仍持有登记和物理身份时才能销毁。
+export async function retireReserve(system: Db, row: Reserve, staleOnly = false) {
+  const { db_name: name } = entry.parse(row);
+  await retryAtomicConflict(() => system.query(`
+    BEGIN;
+    LET $removed = (DELETE workspace_reserve WHERE marker = $marker AND db_name = $name
+      AND physical_id = $physicalId AND ready = $ready
+      AND (!$staleOnly OR touched < time::now() - 10m) RETURN BEFORE);
+    LET $physical = (INFO FOR NS STRUCTURE).databases[WHERE name = $name][0];
+    IF array::len($removed) = 1 AND $physical != NONE AND $physical.comment = $marker AND $physical.id = $physicalId
+      AND array::len((SELECT VALUE id FROM workspace WHERE db_name = $name LIMIT 1)) = 0 {
+      REMOVE DATABASE ${name};
+    };
+    COMMIT;
+  `, { ...bindings(row), ready: row.ready, staleOnly }));
+}
+
+export async function buildOneReserve(get: CreateWorkspaceSessionFactory, namespace: string, signal?: AbortSignal) {
+  const system = await get("_system", namespace);
+  const name = "ws_" + crypto.randomUUID().replaceAll("-", "").slice(0, 12);
+  const marker = "reserve-" + crypto.randomUUID();
+  const start = performance.now();
+  // 所有构建者竞争同一个固定记录。建库、物理身份和建库租约同时提交。
+  try {
+    await system.query(`
+      BEGIN;
+      IF record::exists(workspace_reserve:builder)
+        OR array::len((SELECT VALUE id FROM workspace_reserve)) >= ${RESERVE_LIMIT}
+        OR (INFO FOR NS STRUCTURE).databases[WHERE name = $name][0] != NONE
+        OR array::len((SELECT VALUE id FROM workspace WHERE db_name = $name LIMIT 1)) != 0 {
+        THROW "reserve-busy";
+      };
+      DEFINE DATABASE ${name} COMMENT $marker;
+      LET $physical = (INFO FOR NS STRUCTURE).databases[WHERE name = $name][0];
+      IF $physical.comment != $marker { THROW "reserve-ownership-lost"; };
+      CREATE ONLY workspace_reserve:builder CONTENT {
+        db_name: $name, physical_id: $physical.id, marker: $marker, version: $version, ready: false
+      };
+      COMMIT;
+    `, { name, marker, version });
+  } catch (error) {
+    if (isAtomicConflict(error) || String(error).includes("reserve-busy")) return;
+    throw error;
+  }
+  const [rows] = z.tuple([z.array(entry)]).parse(await system.query(
+    "SELECT * FROM workspace_reserve:builder WHERE marker = $marker;", { marker }));
+  const row = rows[0];
+  if (!row) throw new Error("reserve lease missing");
+  try {
+    const db = await get(name, namespace);
+    const scripts = await loadTemplateScripts();
+    const counts = await installReserveTemplate(db, scripts, async (body, n) => {
+      signal?.throwIfAborted();
+      await db.query(`
+        BEGIN;
+        USE DB _system;
+        ${builderGuard}
+        USE DB ${name};
+        UPSERT schema_version:current CONTENT { version: $n, applied_at: time::now() };
+        ${body}
+        COMMIT;
+      `, { ...bindings(row), n });
+    });
+    signal?.throwIfAborted();
+    await retryAtomicConflict(() => system.query(`
+      BEGIN;
+      ${builderGuard}
+      USE DB ${name};
+      IF (SELECT VALUE version FROM ONLY schema_version:current) != $version { THROW "reserve-version"; };
+      CREATE type::record("schema_version", $marker) SET version = $version, applied_at = time::now();
+      USE DB _system;
+      DELETE workspace_reserve:builder;
+      CREATE workspace_reserve CONTENT {
+        db_name: $name, physical_id: $physicalId, marker: $marker, version: $version, ready: true
+      };
+      UPDATE workspace_reserve_monitor:pool SET empty_since = NONE, alerted = false;
+      COMMIT;
+    `, bindings(row)));
+    console.info("[reserve] ready", { dbName: name, version, ...counts, ms: Math.round(performance.now() - start) });
+    return name;
+  } catch (error) {
+    await retireReserve(system, row);
+    throw error;
+  }
+}
+
+// 已恢复的库可能只有库名和物理注释相符。缺失完成标记时只撤销登记，保留现场。
+export async function quarantineReserve(system: Db, row: Reserve) {
+  await system.query(`DELETE workspace_reserve WHERE ready AND marker = $marker
+    AND db_name = $name AND physical_id = $physicalId AND version = $version;`, bindings(row));
+}
+
+export async function reconcileReserves(system: Db) {
+  const [all, catalog, assigned] = z.tuple([
+    z.array(entry.extend({ stale: z.boolean() })),
+    z.object({ databases: z.array(z.object({ name: z.string(), id: z.number(), comment: z.string().nullish() })) }),
+    z.array(z.string()),
+  ]).parse(await system.query(`
+    SELECT *, touched < time::now() - 10m AS stale FROM workspace_reserve;
+    INFO FOR NS STRUCTURE;
+    SELECT VALUE db_name FROM workspace WHERE string::starts_with(provisioning_database_marker ?? "", "reserve-");
+  `));
+  const owned = new Set(assigned);
+  for (const physical of catalog.databases) {
+    if (physical.comment?.startsWith("reserve-") && !owned.has(physical.name)
+      && !all.some(row => row.db_name === physical.name && row.marker === physical.comment && row.physical_id === physical.id)) {
+      console.warn("[reserve] unregistered database quarantined", { dbName: physical.name });
+    }
+  }
+  for (const row of all) {
+    const matches = catalog.databases.some(d => d.name === row.db_name && d.id === row.physical_id && d.comment === row.marker);
+    if (!matches || owned.has(row.db_name) || (row.ready && row.version < version) || (!row.ready && row.stale)) {
+      await retireReserve(system, row, !row.ready && row.stale && matches);
+    } else if (row.ready && row.version === version) {
+      await system.query(`
+        BEGIN;
+        USE DB ${row.db_name};
+        LET $sealed = (SELECT VALUE version FROM ONLY type::record("schema_version", $marker));
+        LET $current = (SELECT VALUE version FROM ONLY schema_version:current);
+        USE DB _system;
+        IF $current != $version OR $sealed != $version {
+          DELETE workspace_reserve WHERE ready AND marker = $marker AND db_name = $name
+            AND physical_id = $physicalId AND version = $version;
+        };
+        COMMIT;
+      `, bindings(row));
+    }
+  }
+}
+
+export async function checkReserveHealth(system: Db, send = deliverCompanyOpsAlert) {
+  const [count, monitor] = z.tuple([z.number(), z.array(z.object({ due: z.boolean() }))]).parse(await system.query(`
+    RETURN array::len((SELECT VALUE id FROM workspace_reserve WHERE ready AND version = $version));
+    SELECT empty_since != NONE AND empty_since <= time::now() - 30m AND !alerted AS due FROM workspace_reserve_monitor:pool;
+  `, { version }));
+  console.info("[reserve] inventory", { count, version });
+  if (!count) {
+    await system.query("UPDATE workspace_reserve_monitor:pool SET empty_since = time::now() WHERE empty_since = NONE;");
+    if (monitor[0]?.due) {
+      await send({ key: "workspace-reserve-empty", severity: "warning", title: "工作区备用池已连续为空 30 分钟", detail: { count, threshold: 30 } });
+      await system.query("UPDATE workspace_reserve_monitor:pool SET alerted = true WHERE empty_since <= time::now() - 30m;");
+    }
+  }
+  return count;
+}
+
+export function startReserveWorker() {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const tick = async () => {
+    try {
+      await withRootDatabaseSessions(async get => {
+        const system = await get("_system", env.SURREAL_NS);
+        await reconcileReserves(system);
+        const count = await checkReserveHealth(system);
+        if (count < RESERVE_LIMIT && !controller.signal.aborted) await buildOneReserve(get, env.SURREAL_NS, controller.signal);
+      });
+    } catch (error) {
+      if (!controller.signal.aborted) console.error("[reserve] refill failed", { error: error instanceof Error ? error.name : "unknown" });
+    } finally {
+      if (!controller.signal.aborted) timer = setTimeout(tick, 15_000);
+    }
+  };
+  void tick();
+  return { stop() { controller.abort(); clearTimeout(timer); } };
+}
