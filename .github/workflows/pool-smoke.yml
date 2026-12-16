@@ -67,4 +67,4 @@ jobs:
           export PD_BINARY=/tmp/pd-server TIKV_BINARY=/tmp/tikv-server FORK_BINARY=/tmp/surreal-fork-tikv
           unset GH_TOKEN
           cd server
-          ../scripts/ci/tikv-drain-fixture.sh -- env RUN_LOCAL_SURREALDB_WORKSPACE_PROVISIONING_TESTS=1 SURREAL_PROVISIONING_TIKV=1 bun test ./src/workspaces/create-workspace.integration.test.ts --preload ./test/setup-env.ts -t "新库与逐条|备用池" --timeout 540000
+          ../scripts/ci/tikv-drain-fixture.sh -- env RUN_LOCAL_SURREALDB_WORKSPACE_PROVISIONING_TESTS=1 SURREAL_PROVISIONING_TIKV=1 bun test ./src/workspaces/create-workspace.integration.test.ts --preload ./test/setup-env.ts -t "备用池" --timeout 540000

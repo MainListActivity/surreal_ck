@@ -175,6 +175,7 @@ describe("workspace provisioning against local SurrealDB", () => {
     const loginIds = new Set<string>();
     const snapshot = async (serial: boolean, id = serial ? "serialtemplate" : "defaulttemplate", pooled?: string) => {
       const name = pooled ?? "ws_" + id;
+      let seedUsage: unknown;
       const stats = { calls: 0, errors: 0, wallMs: 0 };
       const creator = createWorkspaceCreator({
         namespace, generateId: () => id, useReserve: !serial,
@@ -184,6 +185,11 @@ describe("workspace provisioning against local SurrealDB", () => {
           const session = sessions.get(name)!;
           return { async query(sql, vars) {
             const start = performance.now();
+            if (sql.includes("INSERT INTO user {")) {
+              const info = await new SurrealNativeQuotaClient(await getDbSession("_system", namespace)).info(name);
+              expect(info.ledger).toMatchObject({ state: "ready", usage_trusted: true });
+              seedUsage = info.usage;
+            }
             stats.calls++;
             try {
               return serial ? await retryAtomicConflict(async () => await session.query(sql, vars)) : await session.query(sql, vars);
@@ -245,7 +251,8 @@ describe("workspace provisioning against local SurrealDB", () => {
       const quota = await new SurrealNativeQuotaClient(await getDbSession("_system", namespace)).info(name);
       expect(quota.ledger).toMatchObject({ state: "ready", usage_trusted: true });
       expect(quota.policy).not.toBeNull();
-      return { catalog, data, policy: quota.policy, usage: quota.usage };
+      expect(seedUsage).toBeDefined();
+      return { catalog, data, seedUsage, policy: quota.policy, usage: quota.usage };
     };
     const reference = await snapshot(true);
     const repeat = await snapshot(true, "repeattemplate");
@@ -253,6 +260,7 @@ describe("workspace provisioning against local SurrealDB", () => {
     const compare = (actual: typeof reference) => {
       deepStrictEqual(actual.catalog, reference.catalog);
       deepStrictEqual(actual.policy, reference.policy);
+      deepStrictEqual(actual.seedUsage, reference.seedUsage);
       deepStrictEqual(actual.usage, reference.usage);
       deepStrictEqual(actual.data.length, reference.data.length);
       for (const [index, table] of actual.data.entries()) {
@@ -286,6 +294,37 @@ describe("workspace provisioning against local SurrealDB", () => {
     expect(loginIds.size).toBe(4);
     expect(await candidates(system)).toEqual([]);
   }, 480_000);
+
+  test.skipIf(!RUN_INTEGRATION || !testTiKV)("备用池并发认领、空池回退、配额前重启续跑和持续空池告警", async () => {
+    const system = await getDbSession("_system", namespace);
+    let alerts = 0;
+    const notify = async () => { alerts++; };
+    expect(await checkReserveHealth(system, notify)).toBe(0);
+    expect(alerts).toBe(0);
+    await system.query("UPDATE workspace_reserve_monitor:pool SET empty_since = time::now() - 31m;");
+    await checkReserveHealth(system, notify);
+    await checkReserveHealth(system, notify);
+    expect(alerts).toBe(1);
+    const name = await buildOneReserve(getDbSession, namespace);
+    if (!name) throw new Error("missing reserve");
+    const options = { getDbSession, namespace, useReserve: true, loadTemplatePackScripts: async () => [] };
+    const inputs = ["raceone", "racetwo"].map(slug => ({ ...manual(slug), subject: slug }));
+    const results = await Promise.allSettled(inputs.map(input => createWorkspaceCreator({
+      ...options, quotaStatementProbe: async sql => {
+        if (sql.includes(name)) throw new AtomicConflictTimeout();
+      },
+    }).createWorkspace(input)));
+    expect(results.filter(r => r.status === "fulfilled" && r.value.kind === "created")).toHaveLength(1);
+    const [rows, members] = await system.query<[{slug: string; status: string}[], unknown[]]>(
+      "SELECT slug, status FROM workspace WHERE db_name = $name; SELECT id FROM user_workspace_index WHERE workspace.db_name = $name;", { name });
+    expect(rows).toEqual([{ slug: expect.any(String), status: "provisioning" }]);
+    expect(members).toEqual([]);
+    expect(await candidates(system)).toEqual([]);
+    await system.query("UPDATE workspace SET provisioning_lease_until = time::now() - 1s WHERE db_name = $name;", { name });
+    const owner = inputs.find(i => i.slug === rows[0]?.slug)!;
+    expect(await createWorkspaceCreator(options).createWorkspace(owner)).toMatchObject({ kind: "created", dbName: name });
+    expect(await system.query("SELECT status FROM workspace WHERE db_name = $name;", { name })).toEqual([[{ status: "active" }]]);
+  }, 300_000);
 
   localTest("慢模板尚未执行完时续租，其他执行者不能接管", async () => {
     const input = manual("template-heartbeat");
