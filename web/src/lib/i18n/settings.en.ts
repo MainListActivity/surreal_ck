@@ -94,7 +94,7 @@ export const settingsEn = {
     seatsHintTail: "Existing members are kept. Add seats or remove members before inviting.",
     optional: "Optional",
     addMember: "Add member",
-    added: "Added",
+    added: "Member added. This does not confirm email delivery. If a new account needs an activation link, check Invite collaborators on Home.",
     updated: "Updated",
     removed: "Removed",
     confirmSelfRole: "Change your own admin permission?",

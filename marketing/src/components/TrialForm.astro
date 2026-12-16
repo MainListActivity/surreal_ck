@@ -5,6 +5,7 @@
  */
 import { TRIAL_PATH, TRIAL_SCENES } from "@surreal-ck/shared/public-entry";
 import type { Locale } from "../i18n/locales";
+import { trialOffer } from "../i18n/trial";
 
 interface Props {
   locale: Locale;
@@ -17,7 +18,7 @@ const scenes = TRIAL_SCENES[locale];
 
 const copy = {
   zh: {
-    intro: "提交后由运营人员审核，通过后可开通七日 Pro 试用。请勿填写案件资料或当事人信息。",
+    intro: `${trialOffer.zh} 请勿填写案件资料或当事人信息。`,
     organization: "机构名称",
     name: "联系人",
     contact: "联系方式（电话或邮箱）",
@@ -33,7 +34,7 @@ const copy = {
     unknown: "暂时无法确认提交结果，请重新验证后重试。",
   },
   en: {
-    intro: "Tell us about your firm and what you'd like to use Jiji for. We review every request and will contact you about early access. Please don't include client or matter information.",
+    intro: `${trialOffer.en} Tell us about your firm and what you'd like to use Jiji for. Please don't include client or matter information.`,
     organization: "Organization",
     name: "Contact person",
     contact: "Email or phone",

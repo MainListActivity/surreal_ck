@@ -1,6 +1,7 @@
 ---
 import DocumentLayout from "../../../layouts/DocumentLayout.astro";
 import { privateCloud, hosted } from "../../../i18n/price-display";
+import { trialOffer } from "../../../i18n/trial";
 import { pricingProductNode } from "../../../seo/jsonld";
 const labels: Record<string, string> = {
   "Software license": "软件授权", "Support & updates": "支持与更新",
@@ -21,6 +22,7 @@ const localize = (value: string) => value.replace(" / seat / year", " / 席 / �
     <table data-price-table="hosted"><thead><tr><th scope="col">方案</th><th scope="col">年付</th><th scope="col">月付</th></tr></thead>
       <tbody>{hosted.map(({plan, annual, monthly}) => <tr data-price-row={plan}><th scope="row">{plan}</th><td><span class="usd">{annual.usd} / 席 / 月</span><span class="cny">{localize(annual.cny)}</span></td><td><span class="usd">{monthly} / 席 / 月</span><span class="cny">不提供</span></td></tr>)}</tbody>
     </table>
+    <p>{trialOffer.zh} <a href="/zh/trial/">申请机构试用</a></p>
   </section>
   <p><a href="/pricing/" lang="en" hreflang="en">查看完整方案说明与付款入口（英文）</a></p>
 </DocumentLayout>

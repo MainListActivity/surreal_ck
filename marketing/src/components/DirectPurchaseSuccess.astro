@@ -9,9 +9,9 @@ const login = directPurchaseClaimLoginUrl(import.meta.env.PUBLIC_APP_URL || "htt
 const otherLocale = locale === "zh" ? "en" : "zh";
 const copy = {
   zh: {
-    title: "已收到付款",
-    description: "付款确认与吉吉 Workspace 工作区认领指引。",
-    next: "请使用付款邮箱登录或注册吉吉 Workspace，然后发起认领，将这笔付款绑定到你管理的工作区。",
+    title: "认领托管版付款",
+    description: "将已完成的付款绑定到吉吉 Workspace 工作区。",
+    next: "本页不确认付款状态。请先核对 Paddle 收据，再使用付款邮箱登录或注册吉吉 Workspace，通过吉吉客服提交交易编号和你管理的工作区。",
     eta: "资料齐全后，预计 1 个工作日内回复。运营完成核对后会为工作区开通套餐。",
     claim: "登录后认领",
     help: "有疑问或无法登录？",
@@ -19,9 +19,9 @@ const copy = {
     otherLanguage: "English",
   },
   en: {
-    title: "Payment received",
-    description: "Payment confirmation and workspace claiming instructions for Jiji Workspace.",
-    next: "Sign in or create a Jiji Workspace account with the email you used at checkout. Then request to link your purchase to a workspace you administer.",
+    title: "Claim a hosted plan purchase",
+    description: "How to link a completed payment to your Jiji workspace.",
+    next: "This page does not confirm payment. Check your Paddle receipt first. Sign in or create a Jiji Workspace account with the email you used at checkout, then give Jiji Support the transaction ID and the workspace you administer.",
     eta: "Expect a reply within one business day once we have your details. Our team will verify the purchase and activate the plan for your workspace.",
     claim: "Sign in to claim",
     help: "Have a question or trouble signing in?",
