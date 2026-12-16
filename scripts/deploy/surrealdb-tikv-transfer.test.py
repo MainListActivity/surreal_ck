@@ -157,6 +157,21 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(statements[-1], 'ALTER SYSTEM QUERY_TIMEOUT "30s";')
         self.assertEqual(verify.call_args.kwargs["config_override"], {"QUERY_TIMEOUT": None})
 
+    def test_verify_bundle_config_override_is_scoped_to_verification(self):
+        self.restorable_database()
+        self.manifest["catalog"]["config"] = {"QUERY_TIMEOUT": "30s"}
+        (self.bundle / transfer.MANIFEST).write_text(json.dumps(self.manifest))
+        suspended = deepcopy(self.manifest["catalog"])
+        suspended["config"] = {"QUERY_TIMEOUT": None}
+        with patch.object(transfer, "snapshot", return_value=suspended):
+            with self.assertRaisesRegex(RuntimeError, "校验失败"):
+                transfer.verify_bundle("target", ("root", "dummy"), self.bundle)
+            self.assertEqual(
+                transfer.verify_bundle("target", ("root", "dummy"), self.bundle,
+                                       config_override={"QUERY_TIMEOUT": None}),
+                {"namespaces": 1, "databases": 1},
+            )
+
     def test_unrestored_query_timeout_is_explicit_and_target_is_cleaned(self):
         self.restorable_database()
         self.manifest["catalog"]["config"] = {"QUERY_TIMEOUT": "30s"}
