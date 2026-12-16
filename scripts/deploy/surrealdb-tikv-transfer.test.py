@@ -137,25 +137,44 @@ class TransferTests(unittest.TestCase):
         drops = [i for i, statement in enumerate(statements) if statement == "ALTER SYSTEM DROP QUERY_TIMEOUT;"]
         restores = [i for i, statement in enumerate(statements) if statement == 'ALTER SYSTEM QUERY_TIMEOUT "30s";']
         self.assertEqual(len(drops), 2)
-        self.assertEqual(len(restores), 2)
-        self.assertLess(drops[0], restores[0])
-        self.assertLess(restores[0], drops[1])
+        self.assertEqual(len(restores), 1)
+        self.assertLess(drops[0], drops[1])
         self.assertLess(drops[1], statements.index("REMOVE CONFIG IF EXISTS DEFAULT;"))
-        self.assertLess(statements.index("REMOVE CONFIG IF EXISTS DEFAULT;"), restores[1])
+        self.assertLess(statements.index("REMOVE CONFIG IF EXISTS DEFAULT;"), restores[0])
 
-    def test_restore_disables_query_timeout_only_during_import(self):
+    def test_restore_disables_query_timeout_through_import_and_verification(self):
         self.restorable_database()
         self.manifest["catalog"]["config"] = {"QUERY_TIMEOUT": "30s"}
         (self.bundle / transfer.MANIFEST).write_text(json.dumps(self.manifest))
         with (patch.object(transfer, "root_catalog", return_value=({}, {}, {"QUERY_TIMEOUT": "30s"})),
               patch.object(transfer.upgrade, "sql") as sql,
               patch.object(transfer.upgrade, "http_transfer"),
-              patch.object(transfer, "verify_bundle", return_value={"namespaces": 1, "databases": 1})):
+              patch.object(transfer, "verify_bundle", return_value={"namespaces": 1, "databases": 1}) as verify):
             self.assertEqual(transfer.restore_bundle("target", ("root", "dummy"), self.bundle, True),
                              {"namespaces": 1, "databases": 1})
         statements = [call.args[2] for call in sql.call_args_list]
         self.assertEqual(statements[0], "ALTER SYSTEM DROP QUERY_TIMEOUT;")
         self.assertEqual(statements[-1], 'ALTER SYSTEM QUERY_TIMEOUT "30s";')
+        self.assertEqual(verify.call_args.kwargs["config_override"], {"QUERY_TIMEOUT": None})
+
+    def test_unrestored_query_timeout_is_explicit_and_target_is_cleaned(self):
+        self.restorable_database()
+        self.manifest["catalog"]["config"] = {"QUERY_TIMEOUT": "30s"}
+        (self.bundle / transfer.MANIFEST).write_text(json.dumps(self.manifest))
+        catalogs = [
+            ({}, {}, {"QUERY_TIMEOUT": "30s"}),
+            ({}, {}, {}),
+            ({"ns": "ddl"}, {}, {}),
+            ({}, {}, {}),
+        ]
+        with (patch.object(transfer, "root_catalog", side_effect=catalogs),
+              patch.object(transfer.upgrade, "sql") as sql,
+              patch.object(transfer.upgrade, "http_transfer"),
+              patch.object(transfer, "verify_bundle", return_value={"namespaces": 1, "databases": 1})):
+            with self.assertRaisesRegex(RuntimeError, "QUERY_TIMEOUT 配置无法还原"):
+                transfer.restore_bundle("target", ("root", "dummy"), self.bundle, True)
+        statements = [call.args[2] for call in sql.call_args_list]
+        self.assertIn("REMOVE NAMESPACE `ns`;", statements)
 
     def test_incomplete_failed_restore_cleanup_is_explicit(self):
         self.restorable_database()
