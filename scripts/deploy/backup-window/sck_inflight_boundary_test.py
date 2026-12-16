@@ -388,7 +388,7 @@ class TikvInflightBoundaryTest(unittest.TestCase):
         patches = [
             mock.patch.object(bw, "CADDYFILE", Path(tmp.name) / "Caddyfile"),
             mock.patch.object(bw, "FLAG_FILE", flag),
-            mock.patch.object(bw, "verify_connections", lambda: None),
+            mock.patch.object(bw, "verify_connections", lambda *a, **k: None),
             mock.patch.object(bw, "caddy_runtime_fenced", lambda *a, **k: True),
             mock.patch.object(bw, "firewall"),
             mock.patch.object(bw, "command"),
@@ -449,7 +449,7 @@ class TikvInflightBoundaryTest(unittest.TestCase):
         patches = [
             mock.patch.object(bw, "CADDYFILE", Path(tmp.name) / "Caddyfile"),
             mock.patch.object(bw, "FLAG_FILE", flag),
-            mock.patch.object(bw, "verify_connections", lambda: None),
+            mock.patch.object(bw, "verify_connections", lambda *a, **k: None),
             mock.patch.object(bw, "caddy_runtime_fenced", lambda *a, **k: True),
             mock.patch.object(bw, "firewall"),
             mock.patch.object(bw, "command"),
@@ -518,7 +518,7 @@ class TikvInflightBoundaryTest(unittest.TestCase):
         patches = [
             mock.patch.object(bw, "CADDYFILE", Path(tmp.name) / "Caddyfile"),
             mock.patch.object(bw, "FLAG_FILE", flag),
-            mock.patch.object(bw, "verify_connections", lambda: None),
+            mock.patch.object(bw, "verify_connections", lambda *a, **k: None),
             mock.patch.object(bw, "caddy_runtime_fenced", lambda *a, **k: True),
             mock.patch.object(bw, "firewall"),
             mock.patch.object(bw, "command"),
@@ -612,7 +612,7 @@ class TikvInflightBoundaryTest(unittest.TestCase):
         patches = [
             mock.patch.object(bw, "CADDYFILE", Path(tmp.name) / "Caddyfile"),
             mock.patch.object(bw, "FLAG_FILE", flag),
-            mock.patch.object(bw, "verify_connections", lambda: None),
+            mock.patch.object(bw, "verify_connections", lambda *a, **k: None),
             mock.patch.object(bw, "caddy_runtime_fenced", lambda *a, **k: True),
             mock.patch.object(bw, "firewall"),
             mock.patch.object(bw, "command"),
