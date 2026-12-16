@@ -1,0 +1,70 @@
+name: Reserve TiKV
+on:
+  push:
+    branches: [perf/pool-smoke-1216]
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@fa2e9d605c4eeb9fcad4c99c224cee0c6c7f3594 # v2.16.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install exact Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.11
+
+      - name: Install exact pnpm and frozen dependencies
+        run: |
+          set -euo pipefail
+          corepack enable
+          corepack prepare pnpm@10.32.1 --activate
+          test "$(pnpm --version)" = "10.32.1"
+          pnpm install --frozen-lockfile
+
+      - name: Cache pinned PD/TiKV binaries
+        id: tikv-bin-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            /tmp/pd-server
+            /tmp/tikv-server
+          key: pd-tikv-v8.5.0-linux-amd64-v1
+
+      - name: TiKV+drain 开通与 WSS 到期回归（排水配置与生产一致）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # 生产 fork 自 2026-12-05 开启 SURREAL_QUOTA_WRITE_FENCE_DRAIN=true（TiKV 后端）：
+        # 该模式下 fork 拒绝写事务内的配额策略变更，rocksdb/memory 引擎有意豁免该检查，
+        # 因此只有 TiKV 后端的集成测试能守住这条生产约束。fork 二进制提取自生产镜像
+        # receipt（与 checks 作业同源）；drain 取值在夹具脚本内与 render-surrealdb-dropin
+        # 的生产默认同源读取，配置漂移在结构上不可能发生。
+        run: |
+          set -euo pipefail
+          scripts/ci/extract-production-fork.sh /tmp/surreal-fork-tikv
+          if [ "${{ steps.tikv-bin-cache.outputs.cache-hit }}" != "true" ]; then
+            curl -sfL -o /tmp/pd.tgz "https://tiup-mirrors.pingcap.com/pd-v8.5.0-linux-amd64.tar.gz"
+            echo "40069970172f0aa14e655a2d5af09aae79c0688fedc47abdae84d7fd9ec34903  /tmp/pd.tgz" | sha256sum -c -
+            tar -xzf /tmp/pd.tgz -C /tmp pd-server
+            curl -sfL -o /tmp/tikv.tgz "https://tiup-mirrors.pingcap.com/tikv-v8.5.0-linux-amd64.tar.gz"
+            echo "bc1266b5a5a82dea39c75f93f84b2d5118b73ad5a82a3f43a370e9f4264257eb  /tmp/tikv.tgz" | sha256sum -c -
+            tar -xzf /tmp/tikv.tgz -C /tmp tikv-server
+          fi
+          # 缓存命中同样校验解压二进制 sha256——缓存投毒与供应链替换同一威胁模型
+          echo "6cfbad02195273ff9953c170c2a476e49cde958f37712a6c38b012d9749a9aac  /tmp/pd-server" | sha256sum -c -
+          echo "8db87da89a54baf8034e7dbbaca6dc0fca9ed1f2a3041e03eaabff402bebd38b  /tmp/tikv-server" | sha256sum -c -
+          chmod +x scripts/ci/tikv-drain-fixture.sh
+          export PD_BINARY=/tmp/pd-server TIKV_BINARY=/tmp/tikv-server FORK_BINARY=/tmp/surreal-fork-tikv
+          unset GH_TOKEN
+          cd server
+          ../scripts/ci/tikv-drain-fixture.sh -- env RUN_LOCAL_SURREALDB_WORKSPACE_PROVISIONING_TESTS=1 SURREAL_PROVISIONING_TIKV=1 bun test ./src/workspaces/create-workspace.integration.test.ts --preload ./test/setup-env.ts -t "新库与逐条|备用池" --timeout 540000

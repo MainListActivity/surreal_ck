@@ -1,3 +1,5 @@
+import { candidates, claimReserveSql, reserveEnabled, type Reserve } from "./workspace-reserve";
+import { splitReserveTemplate } from "./reserve-template";
 import {
   loadTemplateScripts as loadTemplateScriptsDefault,
   type WorkspaceTemplateScript,
@@ -104,6 +106,7 @@ export interface WorkspaceCreator {
 }
 
 export type CreateWorkspaceCreatorOptions = {
+  useReserve?: boolean;
   getDbSession?: CreateWorkspaceSessionFactory;
   idpTokenScopeAdapter?: IdpTokenScopeAdapter;
   loadTemplateScripts?: () => Promise<WorkspaceTemplateScript[]>;
@@ -284,7 +287,7 @@ function isDatabaseUnverified(cause: unknown): boolean {
   return errorMessage(cause).includes("workspace-provisioning-database-unverified");
 }
 
-type ProvisioningExecution = { operation: string; execution: string; trial?: ExplicitResourceSource["trial"] };
+type ProvisioningExecution = { pool: boolean; operation: string; execution: string; trial?: ExplicitResourceSource["trial"] };
 export type ProvisioningSystemWrite = (db: CreateWorkspaceClient, sql: string, vars: Record<string, unknown>) => Promise<unknown>;
 
 const TRIAL_FENCE = `
@@ -470,6 +473,7 @@ function provisioningWorkspaceFromRow(
       ? row.quota_migration_state
       : "not_started";
   return {
+    poolVersion: typeof row.provisioning_pool_version === "number" ? row.provisioning_pool_version : undefined,
     id: asRecordId(row.id, `workspace:${fallback.dbName}`),
     dbName: typeof row.db_name === "string" ? row.db_name : fallback.dbName,
     slug: typeof row.slug === "string" ? row.slug : fallback.slug,
@@ -574,14 +578,16 @@ function createSurrealControlPlane(
         );
         if (rowCount(dbNameResult) > 0) return { kind: "db-name-conflict" };
 
-        const result = await runProvisioningTransaction(systemDb,
+        const reserve = (slot?: Reserve) => runProvisioningTransaction(systemDb,
           `
             BEGIN TRANSACTION;
             ${TRIAL_FENCE}
             LET $catalog = (INFO FOR NS STRUCTURE);
-            IF $catalog.databases[WHERE name = $dbName][0] != NONE { THROW "workspace-db-conflict"; };
+            ${slot ? claimReserveSql(slot.db_name) : 'IF $catalog.databases[WHERE name = $dbName][0] != NONE { THROW "workspace-db-conflict"; };'}
             CREATE ONLY workspace CONTENT {
               db_name: $dbName,
+              ${slot ? `provisioning_database_marker: $marker, provisioning_database_id: $physicalId,
+                provisioning_pool_version: $poolVersion,` : ""}
               owner_subject: $subject,
               slug: $slug,
               name: $name,
@@ -598,7 +604,8 @@ function createSurrealControlPlane(
           `,
           {
             ...fence,
-            dbName: input.dbName,
+            dbName: slot?.db_name ?? input.dbName,
+            ...(slot ? { marker: slot.marker, physicalId: slot.physical_id, poolVersion: slot.version } : {}),
             subject: input.ownerSubject,
             slug: input.slug,
             name: input.name,
@@ -606,6 +613,23 @@ function createSurrealControlPlane(
             testOrigin: toSurrealNone(testSubjectExpiry?.origin ?? null),
           },
         );
+        const started = performance.now();
+        let claimed: unknown;
+        if (ownership.pool) {
+          const available = await candidates(systemDb);
+          for (const slot of available) {
+            try {
+              claimed = await reserve(slot);
+              break;
+            } catch (error) {
+              if (!String(error).includes("reserve-unavailable") && !isAtomicConflict(error)) throw error;
+            }
+          }
+          console.info("[reserve] claim", {
+            count: available.length, fallback: !claimed, elapsedMs: Math.round(performance.now() - started),
+          });
+        }
+        const result = claimed ?? await reserve();
         const row = transactionRow(result);
         if (!row) {
           throw new Error("workspace reserve returned no row");
@@ -1163,6 +1187,7 @@ export function createWorkspaceCreator(
 
       const budget = input.budget ?? options.createBudget?.() ?? new ProvisioningBudget();
       const ownership: ProvisioningExecution = {
+        pool: options.loadTemplateScripts === undefined && (options.useReserve ?? reserveEnabled()),
         operation: input.operationId ?? input.resourceSource.trial?.claimId ?? crypto.randomUUID(),
         execution: crypto.randomUUID(),
         trial: input.resourceSource.trial,
@@ -1499,7 +1524,26 @@ async function tryCreateWorkspace({
       legacyCleanupEligible: true,
     });
 
-    if (sagaResult.resumed) {
+    if (workspace.poolVersion !== undefined) {
+      const fromPool = workspace.poolVersion;
+      if (!selection.eligible.some(script => script.version === fromPool)) throw new Error("ineligible reserve version");
+      const { access } = splitReserveTemplate(scripts.filter(script => script.version <= fromPool));
+      const accessStarted = performance.now();
+      // 已登记配额、验证用量后才恢复入口。清除待安装标志与 ACCESS/API 原子提交。
+      await runProvisioningTransaction(workspaceDb, `
+        BEGIN TRANSACTION;
+        IF (SELECT VALUE version FROM ONLY schema_version:current) != $poolVersion { THROW "reserve-version"; };
+        ${access}
+        USE DB _system;
+        LET $updated = (UPDATE $workspace SET provisioning_pool_version = NONE
+          WHERE provisioning_pool_version = $poolVersion RETURN VALUE id);
+        IF array::len($updated) != 1 { THROW "reserve-ownership-lost"; };
+        USE DB ${provisionedDbName};
+        COMMIT TRANSACTION;
+      `, { poolVersion: fromPool }, PROVISIONING_MAX_ATTEMPTS);
+      templateVersion = fromPool;
+      console.info("[reserve] access installed", { dbName: provisionedDbName, elapsedMs: Math.round(performance.now() - accessStarted) });
+    } else if (sagaResult.resumed) {
       // 恢复点可能早于 001（schema_version 表由首个迁移创建）——表不存在即视为尚未应用任何模板。
       const checkpoint = await workspaceDb.query(READ_TEMPLATE_CHECKPOINT)
         .then(rows => firstRow(rows))

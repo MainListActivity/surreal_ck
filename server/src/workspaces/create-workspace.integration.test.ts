@@ -1,3 +1,4 @@
+import { buildOneReserve, candidates, checkReserveHealth, reconcileReserves } from "./workspace-reserve";
 import { createProTrialDelivery } from "./pro-trial-delivery";
 import { setTrialEligibility, SurrealTrialStore } from "./pro-trial-store";
 import { ProTrialService } from "./pro-trial";
@@ -172,11 +173,11 @@ describe("workspace provisioning against local SurrealDB", () => {
 
   test.skipIf(!RUN_INTEGRATION || !testTiKV)("新库与逐条迁移的结构、数据、版本和原生配额一致", async () => {
     const loginIds = new Set<string>();
-    const snapshot = async (serial: boolean, id = serial ? "serialtemplate" : "defaulttemplate") => {
-      const name = "ws_" + id;
+    const snapshot = async (serial: boolean, id = serial ? "serialtemplate" : "defaulttemplate", pooled?: string) => {
+      const name = pooled ?? "ws_" + id;
       const stats = { calls: 0, errors: 0, wallMs: 0 };
       const creator = createWorkspaceCreator({
-        namespace, generateId: () => id,
+        namespace, generateId: () => id, useReserve: !serial,
         async getDbSession(database, ns) {
           const client = await getDbSession(database, ns);
           if (database !== name) return client;
@@ -197,7 +198,7 @@ describe("workspace provisioning against local SurrealDB", () => {
         ...(serial ? { loadTemplateScripts: () => loadTemplateScripts({ oidcJwksUrl: env.OIDC_JWKS_URL }) } : {}),
         loadTemplatePackScripts: async () => [],
       });
-      await expect(creator.createWorkspace(manual(id))).resolves.toMatchObject({ kind: "created", dbName: name });
+      expect(await creator.createWorkspace(manual(id))).toMatchObject({ kind: "created", dbName: name });
       const db = sessions.get(name)!;
       const start = performance.now();
       for (let i = 0; i < 20; i++) await db.query("RETURN 1;");
@@ -269,7 +270,22 @@ describe("workspace provisioning against local SurrealDB", () => {
     compare(repeat);
     compare(await snapshot(false));
     expect(loginIds.size).toBe(3);
-  }, 300_000);
+    const system = await getDbSession("_system", namespace);
+    await reconcileReserves(system);
+    expect(await checkReserveHealth(system)).toBe(0);
+    const dbName = await buildOneReserve(getDbSession, namespace);
+    if (!dbName) throw new Error("reserve was not built");
+    expect(await checkReserveHealth(system)).toBe(1);
+    expect(await candidates(system)).toHaveLength(1);
+    expect(await system.query("SELECT * FROM workspace WHERE db_name = $db;", { db: dbName })).toEqual([[]]);
+    const db = sessions.get(dbName)!;
+    expect(await db.query("SELECT id FROM user; SELECT id FROM funnel_event;")).toEqual([[], []]);
+    const before = await new SurrealNativeQuotaClient(system).info(dbName);
+    expect(before.policy).toBeNull();
+    compare(await snapshot(false, "pooledtemplate", dbName));
+    expect(loginIds.size).toBe(4);
+    expect(await candidates(system)).toEqual([]);
+  }, 480_000);
 
   localTest("慢模板尚未执行完时续租，其他执行者不能接管", async () => {
     const input = manual("template-heartbeat");
