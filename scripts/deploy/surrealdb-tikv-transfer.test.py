@@ -108,6 +108,62 @@ class TransferTests(unittest.TestCase):
                     transfer.restore_bundle("target", ("root", "dummy"), self.bundle, True)
                 sql.assert_not_called()
 
+    def restorable_database(self):
+        database = self.manifest["catalog"]["namespaces"]["ns"]["databases"]["db"]
+        database.update({
+            "definition": "DEFINE DATABASE db",
+            "catalog": {"tables": {}},
+            "tables": {},
+            "counts": {},
+            "quota": None,
+        })
+        (self.bundle / transfer.MANIFEST).write_text(json.dumps(self.manifest))
+
+    def test_failed_import_removes_partial_target_before_reraising(self):
+        self.restorable_database()
+        self.manifest["catalog"]["config"] = {"QUERY_TIMEOUT": "30s"}
+        (self.bundle / transfer.MANIFEST).write_text(json.dumps(self.manifest))
+        catalogs = [({}, {}, {"QUERY_TIMEOUT": "30s"}), ({"ns": "ddl"}, {}, {}), ({}, {}, {})]
+        with (patch.object(transfer, "root_catalog", side_effect=catalogs),
+              patch.object(transfer.upgrade, "sql") as sql,
+              patch.object(transfer.upgrade, "http_transfer", side_effect=RuntimeError("import broke"))):
+            with self.assertRaisesRegex(RuntimeError, "import broke"):
+                transfer.restore_bundle("target", ("root", "dummy"), self.bundle, True)
+        statements = [call.args[2] for call in sql.call_args_list]
+        self.assertIn("REMOVE CONFIG IF EXISTS DEFAULT;", statements)
+        self.assertIn("REMOVE NAMESPACE `ns`;", statements)
+        drops = [i for i, statement in enumerate(statements) if statement == "ALTER SYSTEM DROP QUERY_TIMEOUT;"]
+        restores = [i for i, statement in enumerate(statements) if statement == 'ALTER SYSTEM QUERY_TIMEOUT "30s";']
+        self.assertEqual(len(drops), 2)
+        self.assertEqual(len(restores), 2)
+        self.assertLess(drops[0], restores[0])
+        self.assertLess(restores[0], drops[1])
+        self.assertLess(drops[1], statements.index("REMOVE CONFIG IF EXISTS DEFAULT;"))
+        self.assertLess(statements.index("REMOVE CONFIG IF EXISTS DEFAULT;"), restores[1])
+
+    def test_restore_disables_query_timeout_only_during_import(self):
+        self.restorable_database()
+        self.manifest["catalog"]["config"] = {"QUERY_TIMEOUT": "30s"}
+        (self.bundle / transfer.MANIFEST).write_text(json.dumps(self.manifest))
+        with (patch.object(transfer, "root_catalog", return_value=({}, {}, {"QUERY_TIMEOUT": "30s"})),
+              patch.object(transfer.upgrade, "sql") as sql,
+              patch.object(transfer.upgrade, "http_transfer"),
+              patch.object(transfer, "verify_bundle", return_value={"namespaces": 1, "databases": 1})):
+            self.assertEqual(transfer.restore_bundle("target", ("root", "dummy"), self.bundle, True),
+                             {"namespaces": 1, "databases": 1})
+        statements = [call.args[2] for call in sql.call_args_list]
+        self.assertEqual(statements[0], "ALTER SYSTEM DROP QUERY_TIMEOUT;")
+        self.assertEqual(statements[-1], 'ALTER SYSTEM QUERY_TIMEOUT "30s";')
+
+    def test_incomplete_failed_restore_cleanup_is_explicit(self):
+        self.restorable_database()
+        catalogs = [({}, {}, {}), ({"ns": "ddl"}, {}, {}), ({"ns": "ddl"}, {}, {})]
+        with (patch.object(transfer, "root_catalog", side_effect=catalogs),
+              patch.object(transfer.upgrade, "sql"),
+              patch.object(transfer.upgrade, "http_transfer", side_effect=RuntimeError("import broke"))):
+            with self.assertRaisesRegex(RuntimeError, "清理不完整"):
+                transfer.restore_bundle("target", ("root", "dummy"), self.bundle, True)
+
     def test_untrusted_quota_usage_is_rejected(self):
         quota = {"policy": {}, "ledger": {"usage_trusted": False}}
         with patch.object(transfer.upgrade, "sql", return_value=quota):
