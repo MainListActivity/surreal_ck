@@ -12,7 +12,7 @@ import { openWorkspaceBillingPortal, type BillingState } from "../lib/workspace-
 Bun.plugin({
   name: "workspace-billing-component-test",
   setup(build) {
-    build.onLoad({ filter: /\/(WorkspaceBillingDetails|TranscriptionUsage)\.svelte$/u }, ({ path }) => ({
+    build.onLoad({ filter: /\/(WorkspaceBillingDetails|TranscriptionUsage|TrialNotice)\.svelte$/u }, ({ path }) => ({
       contents: compile(readFileSync(path, "utf8"), { generate: "server", filename: path }).js.code,
       loader: "js",
     }));
@@ -283,4 +283,39 @@ test("账单历史保留恢复计费前的退款和收据入口，仅门户授�
   expect(html).not.toMatch(/txn_hidden|partially_refunded/u);
   expect(html).toContain("在客户门户查看收据");
   expect(history(false)).not.toContain("在客户门户查看收据");
+});
+
+test("到期的成员仍能核对共享额度；管理员保留工作区升级与导出指引", () => {
+  const trial = {
+    state: "ended", remainingSeconds: 0, endsAt: "2026-01-10T00:00:00Z",
+    collections: [{ key: "internal", label: "synthetic-only" }], allowance: 100,
+    retention: "private-label", reminder: false, fixture: false,
+  };
+  const renderLimit = (admin: boolean, current = trial) => render(Details, { props: {
+    canManage: admin, slug: "example", trial: current, aiCredits: 0, transcription: null,
+    state: admin ? { kind: "ready", billing: { subscription: null, transactions: [], canManageSubscription: false } }
+      : { kind: "forbidden" }, copy: billingZh, languageTag: "zh-CN", workspaceName: "Fixture",
+  } }).body.replaceAll(/<!--.*?-->/gu, "");
+  const member = renderLimit(false);
+  expect(member).toContain("试用已到期");
+  expect(member).toContain("已保存的数据仍可查看");
+  expect(member).toContain("请联系工作区管理员");
+  expect(member).not.toMatch(/synthetic-only|private-label|100|href=|升级此工作区/);
+  const admin = renderLimit(true);
+  expect(admin).toContain("导出业务数据");
+  expect(admin).toContain('href="/w/example/admin"');
+  expect(renderLimit(true, { ...trial, state: "converted" })).not.toContain("试用已到期");
+  expect(renderLimit(true, { ...trial, state: "active" })).toContain("试用已到期");
+});
+
+test("无托管转录时仍显示 AI 可用额与下一步；未知不当成耗尽", () => {
+  const renderCredits = (aiCredits: number | null) => render(Details, { props: {
+    state: { kind: "forbidden" }, copy: billingZh, languageTag: "zh-CN", workspaceName: "Fixture",
+    transcription: null, aiCredits,
+  } }).body.replaceAll(/<!--.*?-->/gu, "");
+  expect(renderCredits(0)).toContain("不能开始需要扣费的 AI 任务");
+  expect(renderCredits(0)).toContain("可用 0");
+  expect(renderCredits(3)).toContain("可用 3");
+  expect(renderCredits(3)).not.toContain("不能开始");
+  expect(renderCredits(null)).not.toMatch(/可用 0|不能开始/);
 });

@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import TrialNotice from "./TrialNotice.svelte";
+  import { loadTrialStatus, type TrialStatus } from "../../lib/quota/trial";
   import { startIdleRefresh } from "../../lib/idle-refresh";
   import {
     AlertTriangle,
@@ -49,15 +51,23 @@
   let transcription = $state<Usage | null>(null);
   const productCopy = $derived(product ? productEntitlementPresentation(product, $locale) : null);
   let productError = $state("");
-  let trial = $state<{ state: string; remainingSeconds: number; endsAt: string; allowance: number; collections: { key: string; label: string }[]; reminder: boolean; retention: string; fixture: boolean } | null>(null);
+  let trial = $state<TrialStatus | null>(null);
   let trialError = $state("");
   async function loadTrial() {
     try {
-      const response = await api.api.workspaces[":slug"]["pro-trial"].$get({ param: { slug } });
-      if (!response.ok) throw new Error(copy.trialError);
-      trial = await response.json(); trialError = "";
+      const current = await loadTrialStatus(slug, lifetime.signal);
+      if (lifetime.signal.aborted) return false;
+      const changed = trial?.state === "active" && current?.state !== trial.state;
+      trial = current;
+      trialError = "";
+      if (changed && !refreshing) void loadProduct(slug);
       return true;
-    } catch { trial = null; trialError = copy.trialError; return false; }
+    } catch {
+      if (lifetime.signal.aborted) return false;
+      trial = null;
+      trialError = copy.trialError;
+      return false;
+    }
   }
 
   const detailed = $derived<
@@ -83,15 +93,23 @@
   async function load(force: boolean) {
     if (!slug || reading) return false;
     reading = true;
-    if (force) refreshing = true;
-    else if (!view) loading = true;
+    if (force) {
+      refreshing = true;
+      void loadProduct(slug);
+    } else if (!view) loading = true;
     error = "";
     try {
-      view = await loadWorkspaceQuota(slug, force);
-      return !lifetime.signal.aborted && document.visibilityState === "visible" && await loadTrial();
-    } catch (cause) {
-      error = quotaApiErrorMessage(cause, $locale);
-      return false;
+      // Each source has its own failure state. An unreachable quota ledger is not trial expiry.
+      const [quota, trialOk, usage] = await Promise.allSettled([
+        loadWorkspaceQuota(slug, force),
+        loadTrial(),
+        loadTranscriptionUsage(slug, lifetime.signal),
+      ]);
+      if (lifetime.signal.aborted) return false;
+      view = quota.status === "fulfilled" ? quota.value : null;
+      if (quota.status === "rejected") error = quotaApiErrorMessage(quota.reason, $locale);
+      transcription = usage.status === "fulfilled" ? usage.value : null;
+      return quota.status === "fulfilled" && trialOk.status === "fulfilled" && trialOk.value && usage.status === "fulfilled";
     } finally {
       loading = false;
       refreshing = false;
@@ -103,15 +121,18 @@
     return percent === null ? 0 : Math.max(0, Math.min(percent, 100));
   }
 
+  let productRevision = 0;
   async function loadProduct(current: string) {
+    const revision = ++productRevision;
     product = null;
     productError = "";
     try {
       const response = await api.api.workspaces[":slug"]["product-entitlement"].$get({ param: { slug: current } });
-      if (!response.ok) throw new Error(copy.contentError);
-      product = await response.json() as CustomerProductEntitlementView;
-    } catch (cause) {
-      productError = $locale === "zh" && cause instanceof Error ? cause.message : copy.contentError;
+      if (!response.ok) throw new Error("entitlement-unavailable");
+      const next = await response.json() as CustomerProductEntitlementView;
+      if (revision === productRevision && !lifetime.signal.aborted) product = next;
+    } catch {
+      if (revision === productRevision && !lifetime.signal.aborted) productError = copy.contentError;
     }
   }
 
@@ -125,13 +146,7 @@
         first = false;
         void loadProduct(current);
       }
-      let usageOk = true;
-      const [ok, usage] = await Promise.all([
-        load(false),
-        loadTranscriptionUsage(current, lifetime.signal).catch(() => { usageOk = false; return null; }),
-      ]);
-      if (!lifetime.signal.aborted) transcription = usage;
-      return ok && usageOk ? "ok" : "backoff";
+      return await load(false) ? "ok" : "backoff";
     });
     return () => {
       stop();
@@ -141,17 +156,8 @@
 </script>
 
 <section class="quota-section" aria-label={copy.aria}>
-  {#if trial?.state === "active" && trial.remainingSeconds > 0}
-    <aside aria-label={copy.trialAria} class="notice">
-      <div>
-        <strong>{trial.state === "active" ? copy.trialActive : trial.state === "converted" ? copy.trialConverted : trial.state === "ended" ? copy.trialEnded : copy.trialProvisioning}</strong>
-        {#if trial.fixture}<span>{copy.trialFixture}</span>{/if}
-        <span>{copy.trialTime(trial.endsAt, formatQuotaCount(Math.ceil(trial.remainingSeconds / 3600), $locale), formatQuotaCount(trial.allowance, $locale))}</span>
-        <span>{copy.trialContent(trial.collections.map(c => trialText(c.label, $locale)).join(copy.listSeparator))}</span>
-        {#if trial.reminder}<span role="status">{copy.trialReminder}</span>{/if}
-        <span>{trialText(trial.retention, $locale)}</span>
-      </div>
-    </aside>
+  {#if trial && !loading}
+    <TrialNotice {trial} language={$locale} admin={Boolean(detailed)} details={Boolean(detailed)} />
   {:else if trialError}<p role="status">{trialError}</p>{/if}
   <header class="quota-head">
     <div>
@@ -338,6 +344,7 @@
     </details>
   {/if}
 
+  {#if view && view.view !== "participant"}
   <div class="product-entitlement">
     <div class="usage-head">
       <div>
@@ -365,6 +372,9 @@
         <article>
           <span>{copy.aiCredits}</span>
           <strong>{product.ai.ledger === "ok" && product.ai.consumableAllowance !== null ? copy.available(formatQuotaCount(product.ai.consumableAllowance, $locale)) : productCopy.aiLedger}</strong>
+          {#if product.ai.ledger === "ok" && product.ai.consumableAllowance === 0 && product.ai.actions.length}
+            <p role="status">{copy.aiEmpty}</p>
+          {/if}
           <p>{formatQuotaAiActions(product.ai.actions, $locale)}{typeof product.ai.settled === "number" ? ` · ${copy.settled(formatQuotaCount(product.ai.settled, $locale))}` : ""}</p>
           <TranscriptionUsage usage={transcription} languageTag={localeTag($locale)} />
         </article>
@@ -379,6 +389,7 @@
       <TranscriptionUsage usage={transcription} languageTag={localeTag($locale)} />
     {/if}
   </div>
+  {/if}
 </section>
 
 <style>

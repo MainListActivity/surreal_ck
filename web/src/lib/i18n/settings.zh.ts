@@ -74,6 +74,8 @@ export const settingsZh = {
     members: "成员管理",
     memberCount: (count: number) => `${count} 位成员`,
     seatsPurchased: (count: number) => `已购买 ${count} 个席位`,
+    checkoutBillingAdmin: "升级需要同时拥有工作区和计费账户管理权限。请联系计费管理员。",
+    checkoutRetry: "暂时无法确认是否可以升级，请刷新本页重试。",
     upgradeToPaid: "升级到付费",
     preparingCheckout: "准备结账…",
     checkoutUnavailable: "暂时无法发起结账，请稍后重试。",

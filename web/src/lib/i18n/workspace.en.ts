@@ -2,7 +2,7 @@ import type { WorkspaceMessages } from "./workspace.zh";
 
 export const workspaceEn = {
   switchWorkspace: "Switch workspace",
-  hostedReadOnly: "The hosted subscription has lapsed. This workspace is read-only; you can still view and export its data.",
+  hostedReadOnly: "This hosted subscription has lapsed. Saved data is read-only. Admins can export business data in workspace settings or check renewal options.",
   writeStatusChecking: "Checking workspace write access. You can still view and export data.",
   writeStatusUnverified: "Could not verify workspace write access. You can still view and export data.",
   retryWriteStatus: "Retry check",

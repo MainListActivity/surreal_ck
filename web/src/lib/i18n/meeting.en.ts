@@ -183,7 +183,7 @@ export const meetingEn: MeetingMessages = {
       rejected: "The server rejected the transcription audio stream. Reconnecting…",
       stopped: "Live transcription has stopped",
       inactive: "Live transcription is off",
-      quotaExceeded: "This workspace has used its monthly transcription allowance.",
+      quotaExceeded: "Transcription stopped because allowance was not granted. The meeting can continue. Check usage and access or contact an admin.",
       saving: "The transcript has not been saved yet. Retrying; keep this page open.",
       interrupted: "Note-taking has been interrupted. Rebuilding the recording channel; keep this page open.",
     },

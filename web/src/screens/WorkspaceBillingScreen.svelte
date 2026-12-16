@@ -4,6 +4,7 @@
   import { getWorkspaceWriteStatus } from "../lib/workspace-store.svelte";
   import { billingCatalog } from "../lib/i18n/billing";
   import { localeTag } from "../lib/i18n/locale";
+  import { loadTrialStatus, type TrialStatus } from "../lib/quota/trial";
   import { loadTranscriptionUsage, type TranscriptionUsage } from "../lib/transcription-usage";
   import {
     loadWorkspaceBilling,
@@ -24,6 +25,8 @@
   let billingState = $state<BillingState>({ kind: "loading" });
   let portalBusy = $state(false);
   let portalIssue = $state<BillingPortalIssue | null>(null);
+  let trial = $state<TrialStatus | null>(null);
+  let trialUnavailable = $state(false);
   let transcription = $state<TranscriptionUsage | null>(null);
   let aiCredits = $state<number | null>(null);
   let entitlementBase = $state<string | null>(null);
@@ -56,20 +59,36 @@
     lastWriteStatus = status;
   });
 
+  let usageRevision = 0;
   async function loadUsage() {
     const signal = lifetime.signal;
-    const usage = await loadTranscriptionUsage(slug, signal).catch(() => null);
-    if (signal.aborted || !usage) return;
-    transcription = usage;
+    const current = ++usageRevision;
+    const fresh = () => !signal.aborted && current === usageRevision;
+    // No metered transcription on some trials. Never hide the AI ledger behind that result.
+    void loadTranscriptionUsage(slug, signal).catch(() => null).then(usage => {
+      if (fresh()) transcription = usage;
+    });
+    void loadTrialStatus(slug, signal).then(value => {
+      if (!fresh()) return;
+      trial = value;
+      trialUnavailable = false;
+    }).catch(() => {
+      if (!fresh()) return;
+      trial = null;
+      trialUnavailable = true;
+    });
     try {
       const response = await api.api.workspaces[":slug"]["product-entitlement"].$get({ param: { slug } }, { init: { signal } });
-      if (!response.ok) return;
+      if (!response.ok) throw new Error("entitlement-unavailable");
       const { ai, baseSource } = await response.json();
-      if (signal.aborted) return;
-      if (ai.ledger === "ok") aiCredits = ai.consumableAllowance;
-      // 权益基数来源：订阅 active 但基数为 none 即「已退款/已撤销」的用户可感知失配（修复清单⑤）。
-      if (typeof baseSource?.kind === "string") entitlementBase = baseSource.kind;
-    } catch { /* 转录用量独立于 AI 账本读取。 */ }
+      if (!fresh()) return;
+      aiCredits = ai.ledger === "ok" ? ai.consumableAllowance : null;
+      entitlementBase = typeof baseSource?.kind === "string" ? baseSource.kind : null;
+    } catch {
+      if (!fresh()) return;
+      aiCredits = null;
+      entitlementBase = null;
+    }
   }
 
   async function reload() {
@@ -97,6 +116,10 @@
 
 <WorkspaceBillingDetails
   {workspaceName}
+  {slug}
+  {trial}
+  {trialUnavailable}
+  {canManage}
   {claimEntry}
   state={canManage ? billingState : { kind: "forbidden" }}
   copy={$billingCatalog.messages}

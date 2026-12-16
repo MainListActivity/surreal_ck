@@ -221,7 +221,9 @@
 {/if}
 
 {#key getCurrentWorkspace()?.dbName}
-  <QuotaToast database={getCurrentWorkspace()?.dbName} admin={getCurrentWorkspace()?.role === "admin"} />
+  {#key getCurrentWorkspace()?.slug}
+    <QuotaToast database={getCurrentWorkspace()?.dbName} slug={getCurrentWorkspace()?.slug} admin={getCurrentWorkspace()?.role === "admin"} />
+  {/key}
 {/key}
 
 {#snippet writeStatusBanner()}

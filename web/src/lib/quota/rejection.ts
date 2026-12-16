@@ -13,6 +13,9 @@ export function quotaText(notice: QuotaNotice, language: Locale): string {
   if (notice.reason !== "capacity") return copy.other[notice.reason];
   const first = notice.usage[0];
   if (!first) return copy.generic;
+  // 4409 covers an exhausted meter, an absent entitlement and failed admission.
+  if (first.resource === "transcript" && first.limit == null && first.current == null) return copy.transcriptionStopped;
+  if (["record", "field", "table"].includes(first.resource) && String(first.limit) === "0") return copy.zeroGrowth;
   const lines = notice.usage.map(({ resource, current, limit, needed }) => {
     const counts: string[] = [];
     if (current != null) counts.push(copy.current(String(current)));

@@ -135,3 +135,19 @@ test("配额摘要和详情随界面语言切换，多项超限逐项给出建�
     expect(quotaPresentation(seen[0]!, "zh")).toEqual(zh);
   } finally { stop(); }
 });
+
+test("转写 4409 是准入拒绝，并非必然已耗尽；AI 拒绝不承诺试用自动刷新", () => {
+  const notice = apiNotice("meeting-transcript-quota")!;
+  expect(quotaText(notice, "zh")).toContain("会议可继续");
+  expect(quotaText(notice, "zh")).not.toMatch(/已用完|已达到上限/);
+  expect(quotaText(notice, "en")).toContain("meeting can continue");
+  expect(quotaText(apiNotice("ai-allowance-insufficient")!, "zh")).toContain("已保存的数据仍可查看");
+});
+
+test("零增长保留模式的拒绝不建议删除", () => {
+  for (const limit of [0n, 0, "0"]) {
+    const notice = { reason: "capacity" as const, usage: [{ resource: "record" as const, limit }] };
+    expect(quotaText(notice, "zh")).toContain("保留已有数据");
+    expect(quotaText(notice, "en")).not.toContain("remove");
+  }
+});

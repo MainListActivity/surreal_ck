@@ -97,7 +97,7 @@ export const meetingZh = {
       rejected: "转写音频流被服务端拒绝，正在重连",
       stopped: "实时转写已停止",
       inactive: "实时转写未开启",
-      quotaExceeded: "本工作区本月的转写额度已用完。",
+      quotaExceeded: "未能取得转写额度，转写已停止，会议可继续。请查看额度和权益，或联系管理员。",
       saving: "文字记录暂未保存，正在重试；请勿关闭页面。",
       interrupted: "纪要记录已中断，正在自动重建记录通道；请勿关闭页面。",
     },

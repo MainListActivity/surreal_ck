@@ -565,12 +565,16 @@ localTest("自助签发校验工作区与计费权限，签名通知只绑定签
   await db.query('UPDATE billing_account_member SET role = "viewer" WHERE billing_account = $account;', {
     account: target.billingAccount,
   }).collect();
+  const unavailable = await checkoutApi.request("/api/workspaces/self_claim/billing/checkout");
+  expect(await unavailable.json()).toMatchObject({ available: false, billingAdminRequired: true });
   const forbidden = await issueCheckout("self_claim");
   expect(await forbidden.json()).toMatchObject({ error: { code: "paddle-checkout-billing-admin-required" } });
   await db.query('UPDATE billing_account_member SET role = "owner" WHERE billing_account = $account;', {
     account: target.billingAccount,
   }).collect();
 
+  const eligible = await checkoutApi.request("/api/workspaces/self_claim/billing/checkout");
+  expect(await eligible.json()).toMatchObject({ available: true });
   const token = await checkoutToken("self_claim");
   const data = hostedCheckoutData("sub_self_claim", 4, token);
   const signedAt = iso(Date.now());
