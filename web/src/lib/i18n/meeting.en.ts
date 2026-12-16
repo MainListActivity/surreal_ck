@@ -1008,7 +1008,7 @@ export const meetingEn: MeetingMessages = {
     inviteCollaborators: "Invite collaborators",
     workspaceMembers: "Workspace members",
     close: "Close",
-    inviteInstructions: (name) => `Enter an email address to add someone to “${name}”, then copy the one-time invitation link and share it privately.`,
+    inviteInstructions: (name) => `Enter an email address to add someone to “${name}”. If a one-time invitation link appears, copy it before closing this window and share it privately with that person.`,
     email: "Email",
     displayName: "Display name",
     optional: "Optional",

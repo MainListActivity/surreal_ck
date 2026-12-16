@@ -92,7 +92,7 @@ export const settingsZh = {
     seatsHintTail: "现有成员可保留，请增加席位或移除成员后再邀请。",
     optional: "可选",
     addMember: "添加成员",
-    added: "已添加",
+    added: "已添加成员，不代表邀请邮件已送达。新账号如需激活链接，请从首页「邀请协作者」查看是否可用。",
     updated: "已更新",
     removed: "已移除",
     confirmSelfRole: "确认修改你自己的管理员权限？",
