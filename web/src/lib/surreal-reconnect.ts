@@ -133,6 +133,7 @@ export function createWorkspaceConnection(
   let closed = false;
   let terminal = false;
   let started = false;
+  let recovering: Transport | undefined;
   let reconnectAttempts = 0;
   let reconnectDue = 0;
   let cancelReconnect: (() => void) | undefined;
@@ -214,7 +215,17 @@ export function createWorkspaceConnection(
       const violation = tokenScopeViolation(activeToken, scope);
       if (violation) throw scopeViolationError(violation, scope);
       authenticating = true;
-      await conn.authenticate(activeToken);
+      try {
+        await conn.authenticate(activeToken);
+      } catch (error) {
+        if (!started || !stillDialing() || !rejectedCredentials(error) || !input.renewRejectedToken) throw error;
+        // 仅在新连接上验证续票。原票被拒时不能向业务开放连接。
+        const previous = activeToken;
+        recovering = attempt;
+        try { await input.renewRejectedToken(previous); }
+        finally { if (recovering === attempt) recovering = undefined; }
+        if (previous === activeToken) throw error;
+      }
       if (!stillDialing()) return;
       if (conn.status !== "connected") throw unavailable();
     } catch (error) {
@@ -523,9 +534,9 @@ export function createWorkspaceConnection(
     async connect() { throw new Error("Use connectSurreal to connect a workspace"); },
     async use(what) { return transport().use(what); },
     pinRenewal() {
-      const pinned = current;
+      const pinned = current ?? recovering;
       let staged: string | undefined;
-      const live = () => !!pinned && !closed && !terminal && current === pinned;
+      const live = () => !!pinned && !closed && !terminal && (current === pinned || (recovering === pinned && dialing === pinned));
       return {
         current: live,
         finish(commit) {

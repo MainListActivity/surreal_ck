@@ -18,6 +18,7 @@ export type ConnectionStatus =
 export type SurrealConnectInput = {
   url: string;
   rawToken: string;
+  renewRejectedToken?: (previous: string) => Promise<void>;
   namespace: string;
   dbName: string;
 };

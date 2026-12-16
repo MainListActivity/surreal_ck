@@ -75,7 +75,7 @@ test("表单无必填和已加入字段时仍显示草稿，回填加入可用�
   expect(formDraftFields({}, available).keys).toEqual([]);
 });
 
-test("程序回填无 beforeeditstart：切视图保留最新值，Escape 或提交仅清本格", async () => {
+test("程序回填无 beforeeditstart：切视图保留最新值，Escape 或收到保存回执后仅清本格", async () => {
   const win = new Window();
   const previous = { window: globalThis.window, HTMLInputElement: globalThis.HTMLInputElement, Event: globalThis.Event };
   Object.assign(globalThis, { window: win, HTMLInputElement: win.HTMLInputElement, Event: win.Event });
@@ -104,6 +104,14 @@ test("程序回填无 beforeeditstart：切视图保留最新值，Escape 或提
     expect(loadDrafts().map(e => e.key)).toEqual(["sheet/row/other"]);
     await next.refill(0, { ...payload, columnKey: "other" });
     grid.dispatchEvent(new win.Event("afteredit"));
+    const pending = next.pendingDraft();
+    expect(loadDrafts()).toHaveLength(1);
+    expect(pending).toBeDefined();
+    await next.refill(0, { ...payload, columnKey: "other", text: "第二次输入" });
+    pending?.confirm();
+    expect(loadDrafts()[0]?.value).toMatchObject({ text: "第二次输入" });
+    grid.dispatchEvent(new win.Event("afteredit"));
+    next.pendingDraft()?.confirm();
     expect(loadDrafts()).toHaveLength(0);
     next.stop();
   } finally {
