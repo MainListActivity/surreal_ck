@@ -94,15 +94,29 @@ def fenced_config(original):
     if len(fallback) != 1 or fallback[0] != max(handles):
         raise RuntimeError("expected exactly one final unmatched handle")
     block = fallback[0]
+    # 直连 reverse_proxy（改造前）与 import 蓝绿上游片段（改造后）两种形态都支持；
+    # 围栏替换的是整个 handle 块，形态差异不影响替换文本。片段合法性由
+    # 备份窗口的端口解析负责（import 目标必须恰含一个 loopback reverse_proxy），
+    # 此处只校验形态：恰一条 import 且参数为绝对路径。
     proxies = [i for i, token in enumerate(items) if parents[i] == block and token.value == "reverse_proxy"]
-    if len(proxies) != 1:
-        raise RuntimeError("fallback must contain one direct database reverse_proxy")
-    proxy = proxies[0]
-    if proxy + 1 >= len(items) or items[proxy + 1].value != "127.0.0.1:8000":
-        raise RuntimeError("unexpected fallback upstream")
-    after = items[proxy + 2] if proxy + 2 < len(items) else None
-    if after and after.value != "{" and "\n" not in source[items[proxy + 1].end:after.start]:
-        raise RuntimeError("unexpected extra fallback upstream")
+    imports = [i for i, token in enumerate(items) if parents[i] == block and token.value == "import"]
+    if len(proxies) == 1 and not imports:
+        proxy = proxies[0]
+        if proxy + 1 >= len(items) or items[proxy + 1].value != "127.0.0.1:8000":
+            raise RuntimeError("unexpected fallback upstream")
+        after = items[proxy + 2] if proxy + 2 < len(items) else None
+        if after and after.value != "{" and "\n" not in source[items[proxy + 1].end:after.start]:
+            raise RuntimeError("unexpected extra fallback upstream")
+    elif len(imports) == 1 and not proxies:
+        imp = imports[0]
+        line_end = source.find("\n", items[imp].end)
+        line_end = len(source) if line_end < 0 else line_end
+        arguments = [items[i].value for i in range(imp + 1, len(items))
+                     if items[i].start < line_end]
+        if len(arguments) != 1 or not arguments[0].startswith("/"):
+            raise RuntimeError("fallback import must have exactly one absolute path")
+    else:
+        raise RuntimeError("fallback must contain one database reverse_proxy or one import")
     start = items[header(block)[0]].start
     line = source.rfind("\n", 0, start) + 1
     indent = source[line:start]
@@ -217,6 +231,78 @@ def firewall(enable):
                 raise RuntimeError("too many duplicate maintenance firewall rules")
 
 
+def _loopback_port(value):
+    match = re.fullmatch(r"(?:127\.0\.0\.1|\[::1\]):(\d+)", value)
+    return int(match.group(1)) if match else None
+
+
+def _snippet_proxy_port(path):
+    """蓝绿上游片段的数据库端口：恰一个 loopback reverse_proxy，否则拒绝。"""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError as error:
+        raise RuntimeError(f"db upstream snippet unreadable: {error}")
+    proxies = [m for m in re.finditer(r"(?m)^\s*reverse_proxy\s+(\S+)", text)]
+    if len(proxies) != 1:
+        raise RuntimeError("db upstream snippet must contain exactly one reverse_proxy")
+    port = _loopback_port(proxies[0].group(1))
+    if port is None:
+        raise RuntimeError("db upstream snippet upstream is not loopback")
+    return port
+
+
+def db_upstream_port(original):
+    """公网兜底 handle 的数据库端口：直连 8000（改造前）或 import 片段（改造后）。"""
+    source = original.decode("utf-8")
+    items = tokens(source)
+    stack, pairs, parents = [], {}, {}
+    for i, token in enumerate(items):
+        parents[i] = stack[-1] if stack else None
+        if not token.literal and token.value == "{":
+            stack.append(i)
+        elif not token.literal and token.value == "}":
+            if not stack:
+                raise RuntimeError("unbalanced Caddyfile")
+            pairs[stack.pop()] = i
+    if stack:
+        raise RuntimeError("unbalanced Caddyfile")
+
+    def header(index):
+        start = source.rfind("\n", 0, items[index].start) + 1
+        return [i for i in range(index) if items[i].start >= start]
+
+    def args(index):
+        return [items[i].value for i in header(index)]
+
+    sites = [i for i in pairs if parents[i] is None
+             and args(i) == ["data.maplayer.top"]]
+    if len(sites) != 1:
+        raise RuntimeError("expected exactly one explicit data.maplayer.top site")
+    handles = [i for i in pairs if parents[i] == sites[0] and header(i)
+               and items[header(i)[0]].value in ("handle", "handle_path")]
+    fallback = [i for i in handles if args(i) == ["handle"]]
+    if len(fallback) != 1:
+        raise RuntimeError("expected exactly one final unmatched handle")
+    block = fallback[0]
+    proxies = [i for i, token in enumerate(items) if parents[i] == block and token.value == "reverse_proxy"]
+    imports = [i for i, token in enumerate(items) if parents[i] == block and token.value == "import"]
+    if len(proxies) == 1 and not imports:
+        proxy = proxies[0]
+        if proxy + 1 >= len(items) or items[proxy + 1].value != "127.0.0.1:8000":
+            raise RuntimeError("unexpected fallback upstream")
+        return 8000
+    if len(imports) == 1 and not proxies:
+        imp = imports[0]
+        line_end = source.find("\n", items[imp].end)
+        line_end = len(source) if line_end < 0 else line_end
+        arguments = [items[i].value for i in range(imp + 1, len(items))
+                     if items[i].start < line_end]
+        if len(arguments) != 1 or not arguments[0].startswith("/"):
+            raise RuntimeError("fallback import must have exactly one absolute path")
+        return _snippet_proxy_port(arguments[0])
+    raise RuntimeError("fallback must contain one database reverse_proxy or one import")
+
+
 def endpoint(value):
     address, separator, port = value.rpartition(":")
     if not separator or not port.isdigit():
@@ -226,24 +312,67 @@ def endpoint(value):
     return mapped or parsed, int(port)
 
 
-def connections_closed(output):
+def connections_closed(output, db_port=8000, snapshot=()):
+    """快照语义与备份窗口一致：快照内（围栏 reload 前已存在、可能承载公网）
+    连接必须全部消失；快照之外的新连接按构造只能来自环回入口，合法。"""
+    wanted = set(snapshot)
+    survivors = set()
     for line in output.splitlines():
         fields = line.split()
         if len(fields) < 4 or not fields[0].isdigit() or not fields[1].isdigit():
             raise RuntimeError("unrecognized ss output")
-        _, local_port = endpoint(fields[2])
+        local, local_port = endpoint(fields[2])
         peer, peer_port = endpoint(fields[3])
-        if local_port == 8000 and not peer.is_loopback:
+        if local_port == db_port and not peer.is_loopback:
             return False
-        if peer_port == 8000 and re.search(r'\(\("caddy"[,)]', " ".join(fields[4:])):
-            return False
-    return True
+        if (peer_port == db_port and peer.is_loopback and local.is_loopback
+                and (str(local), local_port) in wanted):
+            survivors.add((str(local), local_port))
+    return not survivors
 
 
-def verify_connections():
+def caddy_db_sockets(output, db_port=8000):
+    targets = []
+    for line in output.splitlines():
+        fields = line.split()
+        if len(fields) < 4:
+            continue
+        try:
+            local, local_port = endpoint(fields[2])
+            peer, peer_port = endpoint(fields[3])
+        except (RuntimeError, ValueError):
+            continue
+        if (peer_port == db_port and peer.is_loopback and local.is_loopback
+                and re.search(r'\(\("caddy[^"]*"[,)]', " ".join(fields[4:]))):
+            targets.append((str(local), local_port))
+    return targets
+
+
+def snapshot_caddy_db_connections(db_port=8000):
+    """围栏 reload 前的 caddy→db 客户端 socket 快照；必须 reload 前取。"""
+    output = command(SS, "-Hntp", "state", "established",
+                     f"( dport = :{db_port} )").stdout
+    return set(caddy_db_sockets(output, db_port))
+
+
+def destroy_snapshot_connections(db_port, snapshot):
+    """销毁快照内仍存活的 caddy→db socket：stream_close_delay 形态下钉住的
+    公网 WS 最长存续到 delay 期满，不主动销毁 30 秒校验窗必然 fail-closed。"""
+    output = command(SS, "-Hntp", "state", "established",
+                     f"( dport = :{db_port} )").stdout
+    present = set(caddy_db_sockets(output, db_port))
+    for address, port in sorted(set(snapshot) & present):
+        command(SS, "-K", "state", "established",
+                "src", address, "sport", "=", f":{port}",
+                "dst", "127.0.0.1", "dport", "=", f":{db_port}",
+                allowed=(0, 1, 2))
+
+
+def verify_connections(db_port=8000, snapshot=()):
     for attempt in range(30):
-        output = command(SS, "-Hntp", "state", "established", "( sport = :8000 or dport = :8000 )").stdout
-        if connections_closed(output):
+        destroy_snapshot_connections(db_port, snapshot)
+        output = command(SS, "-Hntp", "state", "established", f"( sport = :{db_port} or dport = :{db_port} )").stdout
+        if connections_closed(output, db_port, snapshot):
             return
         if attempt < 29:
             time.sleep(1)
@@ -342,9 +471,11 @@ def operate(mode):
             command(SYSTEMCTL, "stop", ORIGIN, MCP)
             for service in (ORIGIN, MCP):
                 command(SYSTEMCTL, "is-active", "--quiet", service, allowed=(3,))
+            db_port = db_upstream_port(original)
+            snapshot = snapshot_caddy_db_connections(db_port)
             apply_config(candidate, (original, candidate))
             firewall(True)
-            verify_connections()
+            verify_connections(db_port, snapshot)
         else:
             origin_ready()
             apply_config(original, (original, candidate))
