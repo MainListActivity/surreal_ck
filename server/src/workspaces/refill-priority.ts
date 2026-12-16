@@ -1,0 +1,33 @@
+// 和模板并发门一样，生产只有一个正式 origin 在补池。前台不等在途 DDL，
+// 后台在下一笔事务前让行；将排队、认领、失败和续跑都计入前台请求。
+export class RefillPriority {
+  private foreground = 0;
+
+  enter() {
+    this.foreground++;
+    let released = false;
+    return () => {
+      if (!released) this.foreground--;
+      released = true;
+    };
+  }
+
+  get busy() { return this.foreground > 0; }
+
+  async wait(signal: AbortSignal | undefined, renew: () => Promise<void>, interval = 500) {
+    const started = performance.now();
+    let last = started;
+    while (this.busy) {
+      signal?.throwIfAborted();
+      await Bun.sleep(interval);
+      if (performance.now() - last >= 60_000) {
+        await renew();
+        last = performance.now();
+      }
+    }
+    signal?.throwIfAborted();
+    return Math.round(performance.now() - started);
+  }
+}
+
+export const refillPriority = new RefillPriority();
