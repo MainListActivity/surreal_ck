@@ -34,22 +34,9 @@ echo "write-fence-drain=$drain（与生产渲染默认同源）"
 
 pd_pid="" ; tikv_pid="" ; fork_pid=""
 cleanup() {
-  # PD/TiKV 的 SIGTERM 是异步的；不等待就让下一段夹具在同一 runner 上
-  # 立即启动时撞上固定 2379/2380/20160 端口。先等优雅退出，超时才 SIGKILL。
+  docker rm -f tikv-bench >/dev/null 2>&1 || true
+  tail -n 10 "$root/tikv.log" || true
   kill $fork_pid $tikv_pid $pd_pid 2>/dev/null || true
-  for pid in $fork_pid $tikv_pid $pd_pid; do
-    [ -n "$pid" ] || continue
-    for _ in $(seq 1 100); do
-      kill -0 "$pid" 2>/dev/null || break
-      state="$(ps -o stat= -p "$pid" 2>/dev/null || true)"
-      case "$state" in Z*) break ;; esac
-      sleep 0.1
-    done
-    if kill -0 "$pid" 2>/dev/null; then
-      kill -KILL "$pid" 2>/dev/null || true
-    fi
-    wait "$pid" 2>/dev/null || true
-  done
   if [ "${TIKV_FIXTURE_KEEP:-0}" = 1 ]; then
     echo "tikv fixture kept at $root" >&2
   else
@@ -90,8 +77,9 @@ block-cache-size = "64MB"
 [rocksdb.lockcf]
 block-cache-size = "32MB"
 [raftstore]
-store-pool-size = 2
-apply-pool-size = 2
+store-pool-size = 1
+store-io-pool-size = 1
+apply-pool-size = 1
 raft-election-timeout-ticks = 30
 [readpool.unified]
 min-thread-count = 1
@@ -106,7 +94,7 @@ enable-heap-profiling = false
 enable-thread-exclusive-arena = false
 TOML
 
-"$TIKV_BINARY" --pd-endpoints="127.0.0.1:2379" \
+docker run --name tikv-bench --network host --cpus=2 --user "$(id -u):$(id -g)" -v "$root:$root" tikv-bench --pd-endpoints="127.0.0.1:2379" \
   --addr="127.0.0.1:20160" --advertise-addr="127.0.0.1:20160" \
   --data-dir="$root/tikv" --config="$root/tikv.toml" >"$root/tikv.log" 2>&1 &
 tikv_pid=$!
@@ -234,6 +222,7 @@ if [ "$write_probe_ok" != true ]; then
 fi
 echo "tikv-drain-fixture ready（store Up + region leader + 写探针通过）"
 
+curl -fsS http://127.0.0.1:20180/config | python3 -c 'import sys,json; c=json.load(sys.stdin); print([(k,c[g][k]) for g,k in [("raftstore","store-pool-size"),("raftstore","apply-pool-size"),("raftstore","store-io-pool-size"),("storage","scheduler-worker-pool-size"),("server","grpc-concurrency")]])'
 set +e
 SURREAL_PROVISIONING_TIKV_HTTP="$scheme://127.0.0.1:${SQL_PORT}" \
 SURREAL_TEST_KIT_TIKV_HTTP="$scheme://127.0.0.1:${SQL_PORT}" \

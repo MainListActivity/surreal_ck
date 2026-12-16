@@ -1432,7 +1432,11 @@ async function tryCreateWorkspace({
       reservation.workspace = workspace;
       onReserved(workspace);
     },
-    assertOwned,
+    // 内置适配器在每次实际发送前（包括冲突重试）都核验归属。
+    // 仅对池命中省去紧邻的重复事务。外部适配器仍由 saga 核验。
+    assertOwned: async workspace => {
+      if (nativeQuotaClient || workspace.poolVersion === undefined) await assertOwned(workspace);
+    },
   });
 
   if (sagaResult.kind === "slug-conflict") return { kind: "slug-conflict" };

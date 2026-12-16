@@ -171,6 +171,32 @@ describe("workspace provisioning against local SurrealDB", () => {
   };
   const conflict = () => ({ kind: "Quota", details: { code: "quota_conflict", retryable: true, details: {} } });
 
+  test.skipIf(!RUN_INTEGRATION || !testTiKV)("CPU isolation", async () => {
+    const ready = new Set<string>();
+    const build = async () => {
+      const start = performance.now();
+      const name = await buildOneReserve(getDbSession, namespace);
+      if (!name) throw new Error("build failed");
+      ready.add(name);
+      console.log("BENCH-BUILD", Math.round(performance.now()-start));
+    };
+    const run = async (i: number, group: string, pool: boolean) => {
+      const start = performance.now();
+      const slug = group + "user" + i;
+      const result = await createWorkspaceCreator({getDbSession,namespace,useReserve:pool,loadTemplatePackScripts:async()=>[]}).createWorkspace({...manual(slug),subject:slug});
+      console.log("BENCH-REQUEST",slug,Math.round(performance.now()-start),result.kind,result.kind==="created"&&ready.has(result.dbName));
+    };
+    await run(1,"solo",false);
+    await Promise.all([build(),run(1,"compete",false)]);
+    await Promise.all([build(),run(2,"compete",false)]);
+    await run(2,"solo",false);
+    await build();
+    for (const n of [5,10]) {
+      if(n===10) for(let k=0;k<3;k++) await build();
+      await Promise.all(Array.from({length:n},(_,i)=>run(i,"burst"+n,true)));
+    }
+  }, 2100000);
+
   test.skipIf(!RUN_INTEGRATION || !testTiKV)("新库与逐条迁移的结构、数据、版本和原生配额一致", async () => {
     const loginIds = new Set<string>();
     const snapshot = async (serial: boolean, id = serial ? "serialtemplate" : "defaulttemplate", pooled?: string) => {
@@ -179,6 +205,9 @@ describe("workspace provisioning against local SurrealDB", () => {
       const stats = { calls: 0, errors: 0, wallMs: 0 };
       const creator = createWorkspaceCreator({
         namespace, generateId: () => id, useReserve: !serial,
+        quotaStatementProbe: async sql => {
+          if (pooled && sql.trimStart().startsWith("REBUILD QUOTA")) throw new Error("unexpected quota rebuild");
+        },
         async getDbSession(database, ns) {
           const client = await getDbSession(database, ns);
           if (database !== name) return client;
@@ -1061,3 +1090,4 @@ describe("workspace provisioning against local SurrealDB", () => {
     }
   }, 30_000);
 });
+
