@@ -173,7 +173,7 @@ describe("workspace provisioning against local SurrealDB", () => {
     const snapshot = async (serial: boolean) => {
       const id = serial ? "serialtemplate" : "defaulttemplate";
       const name = "ws_" + id;
-      const stats = { calls: 0, retriesOrErrors: 0, wallMs: 0, statementMs: 0, missingStats: 0 };
+      const stats = { calls: 0, errors: 0, wallMs: 0 };
       const creator = createWorkspaceCreator({
         namespace, generateId: () => id,
         async getDbSession(database, ns) {
@@ -182,19 +182,15 @@ describe("workspace provisioning against local SurrealDB", () => {
           const session = sessions.get(name)!;
           return { async query(sql, vars) {
             const start = performance.now();
-            const responses = await session.query(sql, vars).responses();
             stats.calls++;
-            stats.wallMs += performance.now() - start;
-            for (const response of responses) {
-              if (response.stats) stats.statementMs += Number(response.stats.duration.microseconds) / 1000;
-              else stats.missingStats++;
+            try {
+              return await session.query(sql, vars);
+            } catch (error) {
+              stats.errors++;
+              throw error;
+            } finally {
+              stats.wallMs += performance.now() - start;
             }
-            const failure = responses.find(response => !response.success);
-            if (failure) {
-              stats.retriesOrErrors++;
-              throw failure.error;
-            }
-            return responses.map(response => response.success ? response.result : undefined);
           } };
         },
         ...(serial ? { loadTemplateScripts: () => loadTemplateScripts({ oidcJwksUrl: env.OIDC_JWKS_URL }) } : {}),
