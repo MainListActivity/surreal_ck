@@ -630,7 +630,8 @@ function createSurrealControlPlane(
           });
         }
         const result = claimed ?? await reserve();
-        const row = transactionRow(result);
+        // USE DB 也会返回对象，CREATE ONLY 是提交前最后一个结果。
+        const row = transactionRow(claimed && Array.isArray(result) ? [...result].reverse() : result);
         if (!row) {
           throw new Error("workspace reserve returned no row");
         }
