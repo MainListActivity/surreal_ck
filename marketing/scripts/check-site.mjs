@@ -11,6 +11,7 @@ import { SITE_ORIGIN, htmlLang } from "../src/i18n/locales.ts";
 import { PENDING_MARKER } from "../src/legal/operator.ts";
 import { privateCloud, hosted } from "../src/i18n/price-display.ts";
 import { helpFaq } from "../src/i18n/help.ts";
+import { PRICING_JSONLD_ID } from "../src/seo/pricing-jsonld.ts";
 
 const ATTRIBUTE = /\s(?:href|src)="([^"]*)"/gu;
 const ID = /\sid="([^"]+)"/gu;
@@ -132,6 +133,7 @@ function readPage(content) {
     lang: attribute(root, "lang"),
     title: head.childNodes.find((node) => node.nodeName === "title"),
     body,
+    structuredData: head.childNodes.filter((node) => node.nodeName === "script" && attribute(node, "type") === "application/ld+json"),
     noindex: metas.some((node) => attribute(node, "name") === "robots"
       && attribute(node, "content")?.split(/[,\s]+/u).includes("noindex")),
     canonical: attribute(links.find((link) => attribute(link, "rel") === "canonical"), "href"),
@@ -347,11 +349,11 @@ function parseCny(display) {
   return match ? Number(match[1].replace(/,/gu, "")) : null;
 }
 
-function jsonldGraphs(content, route, problems) {
+function jsonldGraphs(scripts, route, problems) {
   const graphs = [];
-  for (const match of content.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/gu)) {
+  for (const script of scripts) {
     let parsed;
-    try { parsed = JSON.parse(match[1]); } catch {
+    try { parsed = JSON.parse(script.childNodes.map((node) => node.value ?? "").join("")); } catch {
       problems.push(route + " 的 JSON-LD 不是合法 JSON");
       continue;
     }
@@ -395,7 +397,7 @@ export function findSeoProblems(html, texts) {
     }
 
     // JSON-LD：可索引页必须有结构化数据。
-    const nodes = jsonldGraphs(content, route, problems);
+    const nodes = jsonldGraphs(page.structuredData, route, problems);
     const types = new Set(nodes.map((node) => node["@type"]));
     if (!page.noindex && types.size === 0) {
       problems.push(route + " 缺少 JSON-LD 结构化数据");
@@ -409,7 +411,14 @@ export function findSeoProblems(html, texts) {
       }
     }
     if (route.endsWith("/pricing/")) {
-      const product = nodes.find((node) => node["@type"] === "Product");
+      const pricingScripts = page.structuredData.filter((script) => attribute(script, "id") === PRICING_JSONLD_ID);
+      const products = nodes.filter((node) => node["@type"] === "Product");
+      const [product] = products;
+      const pricingNodes = jsonldGraphs(pricingScripts, route, problems);
+      if (pricingScripts.length !== 1 || products.length !== 1
+        || pricingNodes.length !== 1 || pricingNodes[0]?.["@type"] !== "Product") {
+        problems.push(route + " 的 Product JSON-LD 必须单独放在可按区域改写的脚本中");
+      }
       if (!product) problems.push(route + " 的 JSON-LD 缺少 Product");
       else {
         const offers = Array.isArray(product.offers) ? product.offers : [];
