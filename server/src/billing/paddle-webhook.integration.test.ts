@@ -2206,6 +2206,7 @@ localTest("webhook 队列按发生时间处理，重复投递只入库处理一�
   `).collect();
   expect(events).toHaveLength(1);
   expect(states).toHaveLength(1);
+  expect(states[0]).toMatchObject({ state: "processed", processed_at: expect.anything() });
 }, 15_000);
 
 localTest("处理成功但状态回写前崩溃的重放不重复撤权修订", async () => {

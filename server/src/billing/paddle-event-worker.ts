@@ -147,7 +147,7 @@ export class PaddleEventWorker {
       await this.processEvent(claim.environment, event, undefined, claim.checkout_claim);
       const settled = await this.settle(db, claim, {
         state: "processed",
-        processed: true,
+        processedAt: this.now(),
       });
       return settled ? "processed" : "lease_lost";
     } catch (error) {
@@ -216,7 +216,7 @@ export class PaddleEventWorker {
 
   private async settle(db: Pick<SurrealSession, "query">, claim: ClaimedEventState, outcome: Readonly<{
     state: "processed" | "failed" | "terminal_failed";
-    processed?: boolean;
+    processedAt?: DateTime;
     nextAttemptAt?: DateTime;
     errorCode?: string;
   }>): Promise<boolean> {
@@ -232,7 +232,7 @@ export class PaddleEventWorker {
           lease_owner = NONE,
           lease_expires_at = NONE,
           next_attempt_at = $nextAttemptAt,
-          processed_at = IF $processed { time::now() } ELSE { processed_at },
+          processed_at = IF $processedAt != NONE { $processedAt } ELSE { processed_at },
           last_error_code = $errorCode,
           last_error_details = IF $errorCode != NONE { { retryable: $nextAttemptAt != NONE } } ELSE { NONE }
         RETURN AFTER)[0]
@@ -244,7 +244,7 @@ export class PaddleEventWorker {
       owner: this.workerId,
       fencingToken: claim.fencing_token,
       state: outcome.state,
-      processed: outcome.processed === true,
+      processedAt: outcome.processedAt,
       nextAttemptAt: outcome.nextAttemptAt,
       errorCode: outcome.errorCode,
     }).collect();
