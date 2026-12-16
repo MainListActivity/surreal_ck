@@ -21,14 +21,6 @@ export function settingsStageLabel(stage: string, messages: SettingsMessages): s
     : messages.workspace.stages.unknown;
 }
 
-// Enable only after the IdP tenant exposes verification resend in live mode.
-export const checkoutEmailVerificationLive = false;
-
-// The test-kit pilot exposes the IdP form only. Delivery remains subject to IdP policy.
-export function checkoutVerificationPilot(email?: string): boolean {
-  return !checkoutEmailVerificationLive && /^qa-[a-z0-9-]{1,40}@qa[.]maplayer[.]top$/u.test(email ?? "");
-}
-
 export type CheckoutIssue =
   | { kind: "unverified" | "missing" | "unavailable" }
   | { kind: "other"; message: string };
@@ -47,10 +39,10 @@ export function settingsCheckoutError(status: number, body: unknown): CheckoutIs
     : { kind: "unavailable" };
 }
 
-export function checkoutNotice(issue: CheckoutIssue, { workspace }: SettingsMessages, live = checkoutEmailVerificationLive) {
+export function checkoutNotice(issue: CheckoutIssue, { workspace }: SettingsMessages, hasVerificationPage = false) {
   switch (issue.kind) {
     case "unverified":
-      return live
+      return hasVerificationPage
         ? { message: workspace.checkoutEmailUnverified, action: workspace.checkoutEmailAction }
         : { message: workspace.checkoutEmailClosed };
     case "missing": return { message: workspace.checkoutEmailClaimMissing };

@@ -480,12 +480,13 @@ const requireCheckoutUser = (): MiddlewareHandler<AppBindings> => async (c, next
   });
   await next();
 };
-function checkoutRoutes(environment: PaddleEnvironment | undefined) {
+function checkoutRoutes(environment: PaddleEnvironment | undefined, onResolveCustomer = () => {}) {
   return createPaddleCheckoutRoutes(createPaddleCheckoutService({
     environment,
     enabled: environment !== undefined,
     getDb: async () => db,
     resolveCustomer: async (email) => {
+      onResolveCustomer();
       expect(email).toBe(checkoutEmail);
       return checkoutCustomer;
     },
@@ -533,11 +534,19 @@ function hostedCheckoutData(id: string, quantity: number, token?: string) {
 }
 
 localTest("IdP 未下发邮箱验证声明时记录告警并区分结账 403", async () => {
-  await checkoutTarget("self_claim_email_contract", true);
+  const slug = "self_claim_email_contract";
+  const { workspace } = await checkoutTarget(slug, true);
+  let customerCalls = 0;
+  const dry = checkoutRoutes("sandbox", () => { customerCalls++; });
+  const path = `/api/workspaces/${slug}/billing/checkout`;
   const log = spyOn(console, "error").mockImplementation(() => undefined);
   const alert = "[paddle-checkout] IdP 未下发 email_verified claim";
   try {
-    const unverified = await issueCheckout("self_claim_email_contract", { "fixture-unverified": "1" });
+    const status = (headers?: Record<string,string>) => dry.request(path, { headers });
+    const before = await status({ "fixture-unverified": "1" });
+    expect(before.headers.get("cache-control")).toBe("no-store");
+    expect(await before.json()).toMatchObject({ available: true, emailGate: "unverified" });
+    const unverified = await issueCheckout(slug, { "fixture-unverified": "1" }, dry);
     expect(unverified.status).toBe(403);
     expect(await unverified.json()).toEqual({ error: {
       code: "paddle-checkout-email-unverified",
@@ -545,7 +554,9 @@ localTest("IdP 未下发邮箱验证声明时记录告警并区分结账 403", a
     } });
     expect(log).not.toHaveBeenCalledWith(alert);
 
-    const missing = await issueCheckout("self_claim_email_contract", { "fixture-missing-claim": "1" });
+    expect(await (await status({ "fixture-missing-claim": "1" })).json())
+      .toMatchObject({ available: true, emailGate: "missing" });
+    const missing = await issueCheckout(slug, { "fixture-missing-claim": "1" }, dry);
     expect(missing.status).toBe(403);
     expect(await missing.json()).toEqual({ error: {
       code: "paddle-checkout-email-unverified",
@@ -553,6 +564,14 @@ localTest("IdP 未下发邮箱验证声明时记录告警并区分结账 403", a
       details: { reason: "email_verified_claim_missing" },
     } });
     expect(log.mock.calls.filter(([message]) => message === alert)).toEqual([[alert]]);
+    expect(await (await status()).json()).toMatchObject({ available: true, emailGate: "verified" });
+    expect(customerCalls).toBe(0);
+    const [claims] = await db.query<[unknown[]]>(
+      "SELECT id FROM paddle_checkout_claim WHERE workspace = $workspace;", { workspace }
+    ).collect();
+    expect(claims).toHaveLength(0);
+    expect((await issueCheckout(slug, undefined, dry)).status).toBe(201);
+    expect(customerCalls).toBe(1);
   } finally {
     log.mockRestore();
   }
