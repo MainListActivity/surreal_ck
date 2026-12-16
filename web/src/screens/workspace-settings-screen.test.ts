@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { checkoutNotice, checkoutVerificationPilot, settingsCheckoutError } from "../lib/i18n/settings";
+import { checkoutNotice, settingsCheckoutError } from "../lib/i18n/settings";
 import { settingsEn } from "../lib/i18n/settings.en";
 import { settingsZh } from "../lib/i18n/settings.zh";
 import { shellZh } from "../lib/i18n/shell.zh";
@@ -14,20 +14,15 @@ function readComponent(name: string): string {
   return readFileSync(fileURLToPath(new URL(`../components/${name}`, import.meta.url)), "utf8");
 }
 
-test("试点入口限合成账号，不能按邮箱后缀子串误判", () => {
-  expect(checkoutVerificationPilot("qa-example@qa.maplayer.top")).toBe(true);
-  expect(checkoutVerificationPilot("qa-example@qa.maplayer.top.example")).toBe(false);
-  expect(checkoutVerificationPilot("customer@example.org")).toBe(false);
-  expect(checkoutVerificationPilot()).toBe(false);
-});
-
 test("结账 403 区分邮箱未验证与令牌缺少声明，并使用当前语言", () => {
   const unverified = { error: { code: "paddle-checkout-email-unverified" } };
   const missing = { error: { ...unverified.error, details: { reason: "email_verified_claim_missing" } } };
 
   const issue = settingsCheckoutError(403, unverified);
-  expect(checkoutNotice(issue, settingsZh)).toEqual({ message: "结账前需要验证登录邮箱。邮箱验证即将开放，请联系支持。" });
-  expect(checkoutNotice(issue, settingsEn)).toEqual({ message: "You need to verify your email before checkout. Email verification is coming soon. Please contact support." });
+  expect(checkoutNotice(issue, settingsZh)).toEqual({ message: "结账前需要验证登录邮箱。请联系支持。" });
+  expect(checkoutNotice(issue, settingsEn)).toEqual({ message: "You need to verify your email before checkout. Please contact support." });
+  expect(settingsZh.workspace.checkoutEmailUnverified).toContain("查看是否可以重发");
+  expect(settingsEn.workspace.checkoutEmailUnverified).toContain("check whether you can resend");
   for (const copy of [settingsZh, settingsEn]) {
     expect(checkoutNotice(issue, copy, true)).toEqual({
       message: copy.workspace.checkoutEmailUnverified, action: copy.workspace.checkoutEmailAction,

@@ -5,8 +5,8 @@
   import type { ActivationSummaryV2 } from "@surreal-ck/shared";
   import EmptyState from "../components/EmptyState.svelte";
   import QuotaOverview from "../components/quota/QuotaOverview.svelte";
-  import { getToken, parseUserFromToken, refresh as renewSession } from "../lib/auth";
-  import { emailVerificationResendUrl } from "../lib/email-verification";
+  import { getToken, login, parseUserFromToken, refresh as renewSession } from "../lib/auth";
+  import { checkoutReauthenticationPath, emailVerificationResendUrl } from "../lib/email-verification";
   import { api } from "../lib/api";
   import {
     addMember,
@@ -19,7 +19,7 @@
   import { renameWorkspace } from "../lib/workspace-meta-data";
   import { getSurreal } from "../lib/surreal";
   import { localeTag } from "../lib/i18n/locale";
-  import { checkoutNotice, checkoutEmailVerificationLive, checkoutVerificationPilot, type CheckoutIssue, settingsCatalog, settingsCheckoutError, settingsIssueText, settingsRoleLabel, settingsStageLabel, type SettingsIssue } from "../lib/i18n/settings";
+  import { checkoutNotice, type CheckoutIssue, settingsCatalog, settingsCheckoutError, settingsIssueText, settingsRoleLabel, settingsStageLabel, type SettingsIssue } from "../lib/i18n/settings";
   import {
     shareActivationSummary,
     withdrawActivationSummary,
@@ -65,10 +65,15 @@
   let checkoutLoadFailed = $state(false);
   let checkoutPending = $state(false);
   let checkoutError = $state<CheckoutIssue | null>(null);
-  const pilot = $derived(checkoutError?.kind === "unverified" && checkoutVerificationPilot(parseUserFromToken(getToken())?.email));
+  let checkoutErrorSlug = $state<string | null>(null);
+  const needsVerification = $derived(checkoutErrorSlug === workspaceSlug && checkoutError?.kind === "unverified");
+  // Linking to the verification page does not promise delivery. The IdP decides
+  // whether this signed-in account may send, only after the user opens the page.
   const resendUrl = $derived(emailVerificationResendUrl(import.meta.env.VITE_OIDC_ISSUER, localeTag(language)));
-  const notice = $derived(checkoutError && checkoutNotice(checkoutError, copy, Boolean(resendUrl) && (checkoutEmailVerificationLive || pilot)));
+  const notice = $derived(checkoutErrorSlug === workspaceSlug && checkoutError
+    ? checkoutNotice(checkoutError, copy, Boolean(resendUrl)) : null);
   let renewalFailed = $state(false);
+  let reloginPending = $state(false);
 
   const seatLimit = $derived(hostedCheckout?.slug === workspaceSlug ? hostedCheckout.seatLimit : null);
 
@@ -91,6 +96,7 @@
     if (connectionState !== "open" || !workspaceSlug || loadedSlug === workspaceSlug) return;
     loadedSlug = workspaceSlug;
     checkoutError = null;
+    checkoutErrorSlug = null;
     void refresh();
   });
 
@@ -142,11 +148,11 @@
     checkoutPending = true;
     renewalFailed = false;
     try {
-      if (checkoutError?.kind === "unverified") {
+      if (needsVerification) {
         const previous = getToken();
         const renewed = await renewSession({ force: true }).catch(() => null);
         if (slug !== workspaceSlug || !isAdmin) return;
-        if (!renewed || renewed === previous || renewed !== getToken()) {
+        if (!renewed || renewed === previous || renewed !== getToken() || parseUserFromToken(renewed)?.emailVerified !== true) {
           renewalFailed = true;
           return;
         }
@@ -158,11 +164,30 @@
         return;
       }
       const body: unknown = await response.json();
-      if (slug === workspaceSlug) checkoutError = settingsCheckoutError(response.status, body);
+      if (slug === workspaceSlug) {
+        checkoutErrorSlug = slug;
+        checkoutError = settingsCheckoutError(response.status, body);
+      }
     } catch {
-      if (slug === workspaceSlug) checkoutError = { kind: "unavailable" };
+      if (slug === workspaceSlug) {
+        checkoutErrorSlug = slug;
+        checkoutError = { kind: "unavailable" };
+      }
     } finally {
       checkoutPending = false;
+    }
+  }
+
+  async function signInForCheckout() {
+    const returnTo = checkoutReauthenticationPath(workspaceSlug, checkoutErrorSlug);
+    if (!returnTo || !needsVerification || !isAdmin || !renewalFailed || reloginPending) return;
+    reloginPending = true;
+    try {
+      // The OIDC callback receives a fixed, local workspace/settings path, not an
+      // external return URL or a payment URL. Checkout still requires a new click.
+      await login(returnTo, { force: true });
+    } catch {
+      reloginPending = false;
     }
   }
 
@@ -312,12 +337,16 @@
   {#if isAdmin && hostedCheckout?.slug === workspaceSlug && hostedCheckout.available}
     <div class="checkout">
       <button type="button" class="primary-btn" disabled={checkoutPending} onclick={() => void startHostedCheckout()}>
-        {checkoutPending ? copy.workspace.preparingCheckout : checkoutError?.kind === "unverified" ? copy.workspace.checkoutContinue : copy.workspace.upgradeToPaid}
+        {checkoutPending ? copy.workspace.preparingCheckout : needsVerification ? copy.workspace.checkoutContinue : copy.workspace.upgradeToPaid}
       </button>
       {#if notice}
         <p class="action-msg error" role="alert">{notice.message}</p>
-        {#if pilot && resendUrl}<p>{copy.workspace.checkoutPilot}</p>{/if}
-        {#if renewalFailed && checkoutError?.kind === "unverified"}<p role="alert">{copy.workspace.checkoutRenewFailed}</p>{/if}
+        {#if renewalFailed && needsVerification}
+          <p role="alert">{copy.workspace.checkoutRenewFailed}</p>
+          <button type="button" class="ghost-btn" disabled={reloginPending} onclick={() => void signInForCheckout()}>
+            {copy.workspace.checkoutReauthenticate}
+          </button>
+        {/if}
         {#if notice.action && resendUrl && !checkoutPending}
           <a class="ghost-btn" href={resendUrl} target="_blank" rel="noopener noreferrer">{notice.action}</a>
         {/if}

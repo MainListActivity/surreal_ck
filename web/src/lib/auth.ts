@@ -669,6 +669,7 @@ export function login(returnTo?: string, options?: { force?: boolean; bypassLoca
 export type TokenUserClaims = {
   subject?: string;
   email?: string;
+  emailVerified?: boolean;
   name?: string;
   oidcDisplayName?: string;
 };
@@ -677,6 +678,7 @@ function readUserClaims(payload: Record<string, unknown>): TokenUserClaims {
   const user: TokenUserClaims = {};
   if (typeof payload.sub === "string") user.subject = payload.sub;
   if (typeof payload.email === "string") user.email = payload.email;
+  if (typeof payload.email_verified === "boolean") user.emailVerified = payload.email_verified;
   if (typeof payload.name === "string") user.name = payload.name;
   if (typeof payload.display_name === "string") user.oidcDisplayName = payload.display_name;
   return user;

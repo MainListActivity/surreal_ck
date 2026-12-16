@@ -153,11 +153,16 @@ for (const lang of ["en", "zh"]) {
     await expect(box.locator(".ghost-btn")).toHaveCount(0);
     await start.click();
     await expect(box).toContainText(lang === "en" ? "Verify your email" : "结账前请先验证邮箱");
+    const verifyLink = box.getByRole("link", { name: lang === "en" ? /Open email verification/ : /打开邮箱验证页/ });
+    await expect(verifyLink).toHaveAttribute("rel", "noopener noreferrer");
+    expect(authRequests).toEqual([]);
     const popup = page.waitForEvent("popup");
-    await box.getByRole("link", { name: lang === "en" ? /Resend verification email/ : /重新发送验证邮件/ }).click();
+    await verifyLink.click();
     const tab = await popup;
     await expect(tab).toHaveURL(resendUrl);
     expect(authRequests).toEqual([resendUrl]);
+    expect(await tab.evaluate(() => ({ hasOpener: window.opener !== null, referrer: document.referrer })))
+      .toEqual({ hasOpener: false, referrer: "" });
     await expect(page).toHaveURL(/en-sweep\.html\?checkout$/u);
     expect(await page.evaluate(() => sessionStorage.getItem("oidc.access_token"))).toBe("original");
     await tab.close();
@@ -170,6 +175,49 @@ for (const lang of ["en", "zh"]) {
     expect(posts).toEqual(["Bearer original", "Bearer original", "Bearer renewed"]);
   });
 }
+
+test("verify-only opens the official verification page without prefetch, and re-login ignores an external return without replaying the POST", async ({ page, context, baseURL }) => {
+  await context.addCookies([{ name: "mp_lang", value: "zh", url: baseURL! }]);
+  await page.addInitScript(() => {
+    sessionStorage.setItem("oidc.access_token", "original");
+    sessionStorage.setItem("oidc.exp", String(Date.now() / 1000 + 3600));
+  });
+  let posts = 0;
+  let idpRequests = 0;
+  await context.route("https://auth.example.test/**", route => {
+    idpRequests++;
+    return route.abort();
+  });
+  await page.route("**/api/**", route => {
+    const req = route.request();
+    if (!req.url().endsWith("/workspaces/example/billing/checkout")) return route.fulfill({ status: 404, json: {} });
+    if (req.method() === "GET") return route.fulfill({ json: { available: true, seatLimit: 3, emailGate: "unverified" } });
+    posts++;
+    return route.fulfill({ status: 403, json: { error: { code: "paddle-checkout-email-unverified" } } });
+  });
+  await page.goto("/e2e/en-sweep.html?checkout");
+  const box = page.locator(".checkout");
+  const verifyLink = box.getByRole("link", { name: /打开邮箱验证页/ });
+  await expect(verifyLink).toHaveCount(0);
+  await box.locator(".primary-btn").click();
+  await expect(verifyLink).toHaveAttribute("href",
+    "https://auth.example.test/email/verification/resend/ck?ui_locales=zh-CN");
+  await expect(box).toContainText("查看是否可以重发");
+  expect(idpRequests).toBe(0);
+  expect(posts).toBe(1);
+  await box.getByRole("button", { name: "已验证，继续结账" }).click();
+  await expect(box).toContainText("暂时无法刷新验证状态");
+  await page.evaluate(() => {
+    const locationWithUntrustedReturn = new URL(location.href);
+    locationWithUntrustedReturn.searchParams.set("returnTo", "https://l.maplayer.top.example/w/another/admin");
+    history.replaceState(null, "", locationWithUntrustedReturn);
+  });
+  await box.getByRole("button", { name: "重新登录并返回结账" }).click();
+  const recorded = await page.evaluate(() => sessionStorage.getItem("checkout-login"));
+  expect(JSON.parse(recorded!)).toEqual({ returnTo: "/w/example/admin", options: { force: true } });
+  expect(idpRequests).toBe(0);
+  expect(posts).toBe(1);
+});
 
 test("共享额度：试用到期不挡管理员导出；非计费管理员不发起结账", async ({ page, context, baseURL }) => {
   await context.addCookies([{ name: "mp_lang", value: "zh", url: baseURL! }]);
