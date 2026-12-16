@@ -241,3 +241,41 @@ test("connection refusal shares one recovery loop, ignoring aborts and non-API f
   await expect(banner).toHaveCount(0);
   expect(checks).toBe(3);
 });
+
+test("旧页五分钟检测新发布，保留编辑直到确认刷新", async ({ page }) => {
+  await page.clock.install();
+  let sha = "a".repeat(40);
+  let requests = 0;
+  let loads = 0;
+  page.on("framenavigated", frame => { if (frame === page.mainFrame()) loads++; });
+  await page.route("**/runtime-version.json", route => {
+    requests++;
+    return route.fulfill({ json: { sha } });
+  });
+  await page.goto("/auth/login?signedOut=1&lang=zh");
+  await expect(page.locator("#app h1")).toBeVisible();
+  const banner = page.locator(".runtime-update");
+  await expect(banner).toHaveCount(0);
+  expect(requests).toBe(1);
+  await page.evaluate(() => {
+    const input = document.createElement("input");
+    input.id = "draft";
+    document.body.append(input);
+    input.focus();
+    input.value = "未保存";
+  });
+  sha = "b".repeat(40);
+  await page.clock.fastForward(300_000);
+  await expect(banner).toContainText("有新版本，刷新后生效");
+  expect(requests).toBe(2);
+  await expect(page.locator("#draft")).toBeFocused();
+  page.once("dialog", dialog => dialog.dismiss());
+  await banner.getByRole("button").click();
+  await expect(page.locator("#draft")).toHaveValue("未保存");
+  await page.clock.fastForward(300_000);
+  expect(requests).toBe(2);
+  expect(loads).toBe(1);
+  page.once("dialog", dialog => dialog.accept());
+  await banner.getByRole("button").click();
+  await expect.poll(() => loads).toBe(2);
+});
