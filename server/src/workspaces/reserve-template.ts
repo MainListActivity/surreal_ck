@@ -56,6 +56,7 @@ export async function verifyReserve(db: WorkspaceMigrationExecutionClient) {
 export async function installReserveTemplate(
   db: WorkspaceMigrationExecutionClient, scripts: readonly WorkspaceTemplateScript[],
   write: (body: string, version: number) => Promise<void>,
+  yieldToForeground: () => Promise<void>,
 ) {
   const { base } = splitReserveTemplate(scripts);
   if (base.length !== WORKSPACE_TEMPLATE_VERSION || base.some((s, i) => s.version !== i + 1)) {
@@ -63,9 +64,11 @@ export async function installReserveTemplate(
   }
   // 不使用 CONCURRENTLY；逐次提交并更新建库租约，不与在线开通争用模板槽位。
   for (const script of base) {
+    await yieldToForeground();
     const sql = await materializeWorkspaceMigrationSql(db, script);
     const body = sql.replace(/^\s*BEGIN TRANSACTION;|COMMIT TRANSACTION;\s*$/giu, "");
     await retryAtomicConflict(() => write(body, script.version), undefined, 6, 60_000);
   }
+  await yieldToForeground();
   return verifyReserve(db);
 }

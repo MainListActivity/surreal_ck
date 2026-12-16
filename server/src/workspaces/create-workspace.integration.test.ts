@@ -1,3 +1,4 @@
+import { refillPriority } from "./refill-priority";
 import { buildOneReserve, candidates, checkReserveHealth, reconcileReserves } from "./workspace-reserve";
 import { createProTrialDelivery } from "./pro-trial-delivery";
 import { setTrialEligibility, SurrealTrialStore } from "./pro-trial-store";
@@ -309,7 +310,28 @@ describe("workspace provisioning against local SurrealDB", () => {
     await checkReserveHealth(system, notify);
     await checkReserveHealth(system, notify);
     expect(alerts).toBe(1);
-    const name = await buildOneReserve(getDbSession, namespace);
+    const firstStep = Promise.withResolvers<void>();
+    let leave: (() => void) | undefined;
+    let writes = 0;
+    const building = buildOneReserve(async (database, ns) => {
+      const db = await getDbSession(database, ns);
+      if (database === "_system") return db;
+      return { async query(sql, params) {
+        const result = await db.query(sql, params);
+        if (sql.includes("UPSERT schema_version:current") && ++writes === 1) {
+          leave = refillPriority.enter();
+          firstStep.resolve();
+        }
+        return result;
+      } };
+    }, namespace);
+    try {
+      await Promise.race([firstStep.promise, building]);
+      await Bun.sleep(650);
+      expect(writes).toBe(1);
+      expect(await candidates(system)).toEqual([]);
+    } finally { leave?.(); }
+    const name = await building;
     if (!name) throw new Error("missing reserve");
     const options = { getDbSession, namespace, useReserve: true, loadTemplatePackScripts: async () => [] };
     const inputs = ["raceone", "racetwo"].map(slug => ({ ...manual(slug), subject: slug }));
