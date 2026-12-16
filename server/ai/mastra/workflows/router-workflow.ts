@@ -1,3 +1,4 @@
+import { chatLatency, inChatClassification } from "../../../src/ai/chat-latency";
 import { isSurrealPermissionDenied } from "./surreal-permission-denial";
 import { AiReplyPartSchema, type AiReplyPart } from "@surreal-ck/shared/ai-reply";
 import { createStep, createWorkflow } from "@mastra/core/workflows";
@@ -514,14 +515,16 @@ export function createRouterWorkflow() {
     execute: async ({ inputData, requestContext, setState, abortSignal }) => {
       const runtime = getRuntime(requestContext);
       runtime.pushProgress?.({ kind: "routing", runId: runtime.runId });
-      const plan = runtime.planOverride ?? await trackStepOp(runtime.surrealSession, "classify", () => classifyTask({
+      chatLatency()?.mark("classifyStarted");
+      const plan = runtime.planOverride ?? await trackStepOp(runtime.surrealSession, "classify", () => inChatClassification(() => classifyTask({
         text: inputData.text,
         llmCaller: runtime.llmCaller,
         decisionModel: runtime.decisionModel,
         userContext: runtime.userContext,
         confidenceThreshold: runtime.jevConfidenceThreshold,
         signal: abortSignal,
-      }));
+      })));
+      chatLatency()?.mark("classifyDone");
       throwIfAborted(abortSignal);
       await setState({
         originalRequest: inputData.text,
@@ -732,6 +735,7 @@ export function createRouterWorkflow() {
         taskText: planItem.taskText,
       });
 
+      chatLatency()?.mark("agentStarted");
       const executor = runtime.executors[planItem.category];
       if (!executor) {
         throw new Error(`router-workflow: 缺少 ${planItem.category} executor`);

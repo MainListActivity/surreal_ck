@@ -56,6 +56,10 @@ export function attachStream(input: AttachStreamInput): AttachStreamResult {
     const terminal = event.kind === "done" || event.kind === "error";
     if (closed || (!terminal && segmentId === afterSegment && sequence <= afterSequence)) return;
     sink.send(JSON.stringify({ ...event, sequence, segmentId }));
+    if (record.latency) {
+      if (event.kind === "progress") record.latency.mark("firstProgressSent");
+      else if (event.kind === "chunk" && typeof event.text === "string" && event.text.trim()) record.latency.mark("firstTextSent");
+    }
     if (terminal) {
       closed = true;
       detach();
@@ -102,7 +106,9 @@ export function createAiStreamRoutes(deps: AiStreamRoutesDeps) {
           const record = deps.registry.resolveStreamToken({ runId, streamToken });
           try {
             if (!record) throw new Error("stream-forbidden");
+            record.latency?.mark("streamOpened");
             await record.authorize?.();
+            record.latency?.mark("streamAuthorized");
             if (disconnected) return;
           } catch { ws.close(1008, "stream-forbidden"); return; }
           let completed = false;
