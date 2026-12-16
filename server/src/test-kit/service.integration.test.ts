@@ -162,7 +162,7 @@ function kit(invites: TestKitDeps["invites"] = inviteService(), getSystemDb: Tes
       },
     },
     getSystemDb,
-    idpFindUser: async (email) => { const u = await fakeIdp.findUserByEmail(email); return u ? { id: u.id } : null; },
+    idpFindUser: async (email) => { const u = await fakeIdp.findUserByEmail(email); return u ? { id: u.id, status: u.status } : null; },
     reaperDeps: async () => ({
       systemDb: queryClient(),
       dropDatabase: dropDatabaseOverride ?? (async (name: string) => { await db!.query(`REMOVE DATABASE IF EXISTS ${name};`); }),
@@ -280,6 +280,8 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
       INSERT INTO workspace { id: workspace:a, slug: "signal-test-a", name: "A", db_name: "ws_signal_test_a", owner_subject: "${A}", status: "active", test_expires_at: <datetime>$exp };
       INSERT INTO user_workspace_index { subject: "${A}", email: "ops-a@example.com", workspace: workspace:a, db_name: "ws_signal_test_a", role: "admin" };
       INSERT INTO test_subject { subject: "${A}", email: "ops-a@example.com", expires_at: <datetime>$exp, origin: "ops" };
+      CREATE billing_account:test_subject_a CONTENT { account_key: "personal:${A}", name: "A", kind: "personal", status: "active" };
+      CREATE billing_account_member CONTENT { billing_account: billing_account:test_subject_a, subject: "${A}", role: "owner", status: "active" };
       DEFINE DATABASE ws_signal_test_a;
     `, { exp: new DateTime(new Date(Date.now() + 20 * DAY)) });
   }, 180_000);
@@ -301,6 +303,21 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
       INSERT INTO platform_operator_capability { operator: (SELECT VALUE id FROM ONLY platform_operator WHERE subject = "agent-arch" LIMIT 1), capability: "test.provision", status: "active", granted_by_subject: "t" };
     `);
     expect((await q(`SELECT VALUE capability FROM platform_operator_capability;`)) as unknown[]).toContain("test.provision");
+  });
+
+  localTest("只读盘点运营登记主体：显式 includeUnowned 才允许，输出脱敏元数据和计数", async () => {
+    expect(await codeOf(kit().inspect(AGENT, { subject: A }))).toBe("not_owned");
+    const out = await kit().inspect(AGENT, { subject: A.slice(0, 8), includeUnowned: true }) as Record<string, unknown>;
+    expect(out).toMatchObject({
+      subject: A,
+      emailMasked: "op…@example.com",
+      origin: "ops",
+      ownership: "unowned_registry",
+      billingAccounts: [{ accountKey: `personal:${A}`, kind: "personal", status: "active", memberRole: "owner", memberStatus: "active", memberCount: 1, subscriptionCount: 0 }],
+      memberships: [{ slug: "signal-test-a", role: "admin" }],
+    });
+    expect(out.workspaces).toMatchObject([{ slug: "signal-test-a", name: "A", memberCount: 1 }]);
+    expect(JSON.stringify(out)).not.toContain("ops-a@example.com");
   });
 
   localTest("开通：登记 30 天测试主体、标记 workspace、一次性链接；同邮箱重复调用幂等", async () => {
@@ -1046,6 +1063,41 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     const out = await kit().purge(AGENT, { subject: "sub-backfill", confirm: "purge sub-backfill" });
     expect(out).toMatchObject({ alreadyPurged: true, idpDisabled: true });
     expect((await fakeIdp.findUserByEmail("kit+backfill@example.com"))?.status).toBe("disabled");
+  });
+
+  localTest("保留 IdP 用户的 purge：数据照清、IdP 不停用、审计不可变且重复 purge 不补禁用", async () => {
+    await kit().provision(AGENT, provisionArgs("keepidp"));
+    expect(await databases()).toContain("ws_kit_keepidp");
+    const out = await kit().purge(AGENT, { subject: "sub-keepidp", confirm: "purge sub-keepidp", preserveIdpUser: true }) as Record<string, unknown>;
+    expect(out).toMatchObject({ workspacesPurged: 1, idpDisabled: false, idpPreserved: true, idpStatus: "provisioned" });
+    expect(await databases()).not.toContain("ws_kit_keepidp");
+    expect(await subjectRow("sub-keepidp")).toBeUndefined();
+    expect((await fakeIdp.findUserByEmail("kit+keepidp@example.com"))?.status).toBe("provisioned");
+    const audit = await q(`SELECT subject, actor_subject, action, email_domain FROM test_subject_purge_audit WHERE subject = "sub-keepidp";`);
+    expect(audit).toMatchObject([{ subject: "sub-keepidp", actor_subject: AGENT.subject, action: "idp_user_preserved", email_domain: "example.com" }]);
+    await db!.query(
+      `INSERT IGNORE INTO test_subject_purge_audit {
+        subject: "sub-keepidp", actor_subject: "agent-other", action: "idp_user_preserved",
+        email_domain: "example.com", idempotency_key: "purge-preserve-idp:sub-keepidp"
+      };`,
+    );
+    expect(await q(`SELECT subject FROM test_subject_purge_audit WHERE subject = "sub-keepidp";`)).toHaveLength(1);
+    const again = await kit().purge(AGENT, { subject: "sub-keepidp", confirm: "purge sub-keepidp" }) as Record<string, unknown>;
+    expect(again).toMatchObject({ alreadyPurged: true, idpDisabled: false, idpPreserved: true, idpStatus: "provisioned" });
+    expect((await fakeIdp.findUserByEmail("kit+keepidp@example.com"))?.status).toBe("provisioned");
+  });
+
+  localTest("保留 IdP 审计对续跑 sticky：未再传选项也不补禁用", async () => {
+    await kit().provision(AGENT, provisionArgs("keepsticky"));
+    await db!.query(
+      `INSERT INTO test_subject_purge_audit {
+        subject: "sub-keepsticky", actor_subject: "agent-arch", action: "idp_user_preserved",
+        email_domain: "example.com", idempotency_key: "purge-preserve-idp:sub-keepsticky"
+      };`,
+    );
+    const out = await kit().purge(AGENT, { subject: "sub-keepsticky", confirm: "purge sub-keepsticky" }) as Record<string, unknown>;
+    expect(out).toMatchObject({ workspacesPurged: 1, idpDisabled: false, idpPreserved: true, idpStatus: "provisioned" });
+    expect((await fakeIdp.findUserByEmail("kit+keepsticky@example.com"))?.status).toBe("provisioned");
   });
 
   localTest("禁用失败的租户级 404 与超时形态：purge 照常完成，如实返回 idpDisabled:false", async () => {
