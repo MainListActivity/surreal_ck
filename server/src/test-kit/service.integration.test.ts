@@ -327,7 +327,14 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     const first = await kit(inviteService({ syncWindowMs: 50 })).provision(AGENT, provisionArgs("stuck")) as Record<string, unknown>;
     expect(first.status).toBe("processing");
     expect((await kit().list(AGENT)).inFlight.map((r) => r.email)).toEqual(["kit+stuck@example.com"]);
-    expect((await q(`SELECT VALUE idp_user_id FROM ops_invitation WHERE email = "kit+stuck@example.com";`))[0]).toBe("sub-stuck");
+    // processing 在 50ms 同步窗结束时返回；TiKV 冷启动下 IdP 建号和行内写回可能刚好处在窗后。
+    // 这里等的是同一后台开通任务的既有写回证据，不修改产品时序。
+    let idpUserId: unknown;
+    for (let attempt = 0; attempt < 40 && idpUserId === undefined; attempt += 1) {
+      idpUserId = (await q(`SELECT VALUE idp_user_id FROM ops_invitation WHERE email = "kit+stuck@example.com";`))[0];
+      if (idpUserId === undefined) await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    expect(idpUserId).toBe("sub-stuck");
     await db!.query(`UPDATE ops_invitation SET test_kit_managed = NONE WHERE email = "kit+stuck@example.com";`);
 
     assignBehaviour = "ok";
