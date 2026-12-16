@@ -8,6 +8,7 @@ import DocumentLayout from "../../layouts/DocumentLayout.astro";
 import PaddleCheckout from "../../components/PaddleCheckout.astro";
 
 import { privateCloud, hosted } from "../../i18n/price-display";
+import { trialOffer } from "../../i18n/trial";
 import { pricingProductNode } from "../../seo/jsonld";
 ---
 <DocumentLayout title="Pricing" locale="en" alternates={{ en: "/pricing/", zh: "/zh/pricing/" }} description="Private Cloud and hosted pricing for Jiji Workspace, including licenses, support, seats, AI credits, and refund terms." jsonld={[pricingProductNode()]}>
@@ -49,7 +50,8 @@ import { pricingProductNode } from "../../seo/jsonld";
         ))}
       </tbody>
     </table>
-    <p>Extra AI credits: $20 per 1,000, valid for the current billing period. Team includes a 14-day free trial with no card required.</p>
+    <p>Extra AI credits: $20 per 1,000, valid for the current billing period.</p>
+    <p>{trialOffer.en} <a href="/early-access/">Request early access</a></p>
   </section>
 
   <h2>Founding customers</h2>
