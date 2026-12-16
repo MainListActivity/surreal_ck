@@ -8,6 +8,7 @@ import { SurrealProductEntitlementStore } from "../product-entitlement/store";
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { createServer } from "node:net";
+import { deepStrictEqual } from "node:assert";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadTemplateScripts, WORKSPACE_TEMPLATE_VERSION } from "@surreal-ck/shared/workspace-template";
@@ -248,8 +249,25 @@ describe("workspace provisioning against local SurrealDB", () => {
     const reference = await snapshot(true);
     const repeat = await snapshot(true, "repeattemplate");
     expect(loginIds.size).toBe(2);
-    expect(repeat).toEqual(reference);
-    expect(await snapshot(false)).toEqual(reference);
+    const compare = (actual: typeof reference) => {
+      deepStrictEqual(actual.catalog, reference.catalog);
+      deepStrictEqual(actual.policy, reference.policy);
+      deepStrictEqual(actual.usage, reference.usage);
+      deepStrictEqual(actual.data.length, reference.data.length);
+      for (const [index, table] of actual.data.entries()) {
+        const expected = reference.data[index]!;
+        deepStrictEqual(table.table, expected.table);
+        try {
+          deepStrictEqual(table.definition, expected.definition);
+          deepStrictEqual(table.records, expected.records);
+        } catch (error) {
+          console.error("模板比对失败", table.table);
+          throw error;
+        }
+      }
+    };
+    compare(repeat);
+    compare(await snapshot(false));
     expect(loginIds.size).toBe(3);
   }, 300_000);
 
