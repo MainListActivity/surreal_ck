@@ -1,3 +1,4 @@
+import { refillPriority } from "./refill-priority";
 import { WORKSPACE_TEMPLATE_VERSION as version, loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { z } from "zod";
 import { withRootDatabaseSessions } from "../db/root-connection";
@@ -122,7 +123,18 @@ export async function buildOneReserve(get: CreateWorkspaceSessionFactory, namesp
   try {
     const db = await get(name, namespace);
     const scripts = await loadTemplateScripts();
+    let pausedMs = 0;
+    const yieldToForeground = async () => {
+      if (!refillPriority.busy) return;
+      const wait = await refillPriority.wait(signal, async () => {
+        await system.query(`BEGIN; ${builderGuard} COMMIT;`, bindings(row));
+        await checkReserveHealth(system);
+      });
+      pausedMs += wait;
+      console.info("[reserve] refill resumed", { dbName: name, pausedMs: wait });
+    };
     const counts = await installReserveTemplate(db, scripts, async (body, n) => {
+      await yieldToForeground();
       signal?.throwIfAborted();
       await db.query(`
         BEGIN;
@@ -133,7 +145,7 @@ export async function buildOneReserve(get: CreateWorkspaceSessionFactory, namesp
         ${body}
         COMMIT;
       `, { ...bindings(row), n });
-    });
+    }, yieldToForeground);
     signal?.throwIfAborted();
     await retryAtomicConflict(() => system.query(`
       BEGIN;
@@ -149,7 +161,7 @@ export async function buildOneReserve(get: CreateWorkspaceSessionFactory, namesp
       UPDATE workspace_reserve_monitor:pool SET empty_since = NONE, alerted = false;
       COMMIT;
     `, bindings(row)));
-    console.info("[reserve] ready", { dbName: name, version, ...counts, ms: Math.round(performance.now() - start) });
+    console.info("[reserve] ready", { dbName: name, version, ...counts, pausedMs, ms: Math.round(performance.now() - start) });
     return name;
   } catch (error) {
     await retireReserve(system, row);
@@ -226,7 +238,7 @@ export function startReserveWorker() {
         const system = await get("_system", env.SURREAL_NS);
         await reconcileReserves(system);
         const count = await checkReserveHealth(system);
-        if (count < RESERVE_LIMIT && !controller.signal.aborted) await buildOneReserve(get, env.SURREAL_NS, controller.signal);
+        if (count < RESERVE_LIMIT && !refillPriority.busy && !controller.signal.aborted) await buildOneReserve(get, env.SURREAL_NS, controller.signal);
       });
     } catch (error) {
       if (!controller.signal.aborted) console.error("[reserve] refill failed", { error: error instanceof Error ? error.name : "unknown" });

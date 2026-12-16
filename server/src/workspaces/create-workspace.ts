@@ -1,3 +1,4 @@
+import { refillPriority } from "./refill-priority";
 import { candidates, claimReserveSql, quarantineReserve, reserveEnabled, type Reserve } from "./workspace-reserve";
 import { splitReserveTemplate } from "./reserve-template";
 import {
@@ -1200,6 +1201,7 @@ export function createWorkspaceCreator(
       // 误杀。预算约束由各操作级 budget.run/budgetedClient 执行：排队等待由
       // 排队前预算兜底（超时确定性取消、等待者移出队列），拿槽后重置Deadline，
       // 模板及之后阶段按全新预算计时。
+      const leave = refillPriority.enter();
       return withDbSessions(async (openSession) => {
         const serialize = serializeProvisioningQueries();
         const getDbSession: CreateWorkspaceSessionFactory = async (database, ns) =>
@@ -1308,7 +1310,7 @@ export function createWorkspaceCreator(
         } finally {
           stopHeartbeat();
         }
-      });
+      }).finally(leave);
     },
   };
 }
