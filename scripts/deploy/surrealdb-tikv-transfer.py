@@ -175,9 +175,11 @@ def private_workspace(path):
 def export_bundle(endpoint, auth, path, *, allow_backup_viewer=False, workers=MAX_DATABASE_WORKERS,
                   ready_file=None, armed_file=None, armed_timeout=300):
     phase_t0 = time.monotonic()
+    phase_marks = {}
 
     def phase_log(phase):
-        print(f"export-bundle-phase {phase} {time.monotonic() - phase_t0:.2f}s", file=sys.stderr)
+        phase_marks[phase] = time.monotonic() - phase_t0
+        print(f"export-bundle-phase {phase} {phase_marks[phase]:.2f}s", file=sys.stderr)
 
     path.mkdir(mode=0o700)
     private_workspace(path)
@@ -221,7 +223,14 @@ def export_bundle(endpoint, auth, path, *, allow_backup_viewer=False, workers=MA
         raise RuntimeError("导出期间数据目录或配额状态发生变化")
     with upgrade.private_file(path / MANIFEST) as f:
         f.write(json.dumps({"version": 1, "catalog": catalog, "artifacts": artifacts}).encode())
-    return {"namespaces": len(catalog["namespaces"]), "databases": len(artifacts)}
+    # 屏障内时长 = export-start 到 after-snapshot（握手形态下 before-snapshot 在屏障外）。
+    # 无握手形态（measure/恢复演练）整段都在等效屏障内，调用方按 fence_seconds 口径解读。
+    in_barrier = None
+    if "export-start" in phase_marks and "after-snapshot" in phase_marks:
+        in_barrier = round(phase_marks["after-snapshot"] - phase_marks["export-start"], 2)
+    return {"namespaces": len(catalog["namespaces"]), "databases": len(artifacts),
+            "phase_seconds": {k: round(v, 2) for k, v in phase_marks.items()},
+            "in_barrier_seconds": in_barrier}
 
 
 def read_bundle(path):

@@ -202,7 +202,10 @@ def main():
             print(json.dumps({"status": "ok", "mode": "measure", "databases": result["databases"],
                               "namespaces": result["namespaces"], "workers": workers,
                               "export_seconds": round(seconds, 2), "bytes": total_bytes,
-                              "note": "export_seconds 即真实备份的屏障内时长；临时文件已删除"}))
+                              "in_barrier_seconds": result.get("in_barrier_seconds"),
+                              "phase_seconds": result.get("phase_seconds"),
+                              "note": "in_barrier_seconds 是真实备份的写暂停预测（握手后只有导出+复核在屏障内），"
+                                      "须低于硬上限 20s；export_seconds 含屏障前快照不计入。临时文件已删除"}))
         return
     for required_arg in ("git_sha", "certificate", "rclone_config", "remote"):
         if getattr(args, required_arg) is None:

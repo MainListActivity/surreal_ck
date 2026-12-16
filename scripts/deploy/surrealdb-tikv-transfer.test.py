@@ -263,8 +263,12 @@ class TransferTests(unittest.TestCase):
         exported = self.bundle / "exported"
         with (patch.object(transfer.upgrade, "request", side_effect=query) as request,
               patch.object(transfer.upgrade, "export_database", side_effect=export_database)):
-            self.assertEqual(transfer.export_bundle(endpoint, ("root", "fixture"), exported),
+            result = transfer.export_bundle(endpoint, ("root", "fixture"), exported)
+            self.assertEqual({k: result[k] for k in ("namespaces", "databases")},
                              {"namespaces": 2, "databases": 3})
+            # 阶段计时键存在即可用于 measure/排障,具体秒数不固定
+            self.assertIn("in_barrier_seconds", result)
+            self.assertIn("phase_seconds", result)
 
         def queried_databases(sql):
             return Counter((headers["surreal-ns"], headers["surreal-db"])
