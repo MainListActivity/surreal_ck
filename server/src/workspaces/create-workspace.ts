@@ -1472,6 +1472,14 @@ async function tryCreateWorkspace({
   // 排队时间不计入重试/超时预算：预算从实际进入模板阶段起算。
   budget.resetDeadline();
   const templateStarted = performance.now();
+  const steps: { from: number; to: number; ms: number }[] = [];
+  let currentStep: { from: number; to: number; started: number } | undefined;
+  const recordStep = () => {
+    if (!currentStep) return;
+    const { from, to, started } = currentStep;
+    steps.push({ from, to, ms: Math.round(performance.now() - started) });
+    currentStep = undefined;
+  };
   try {
     await assertOwned(workspace);
     const session = await getDbSession(provisionedDbName, namespace);
@@ -1567,8 +1575,6 @@ async function tryCreateWorkspace({
         | { fromVersion: number; toVersion: number; elapsedMs: number }
         | undefined,
     };
-    const profile = process.env.SURREAL_TEST_KIT_TIKV === "1"
-      ? new Array<{ from: number; to: number; ms: number }>() : undefined;
     const noteSingleMigration = () => {
       chainStats.singleMigrations += 1;
       chainStats.migrations += 1;
@@ -1578,10 +1584,7 @@ async function tryCreateWorkspace({
       if (script.version <= templateVersion) continue;
       const { batch, ddlStatements, next } = planBatch(script, i);
       i = next;
-      const stepStart = performance.now();
-      const recordStep = () => profile?.push({
-        from: script.version, to: batch[batch.length - 1]!.version, ms: Math.round(performance.now() - stepStart),
-      });
+      currentStep = { from: script.version, to: batch[batch.length - 1]!.version, started: performance.now() };
       if (ddlStatements === undefined || ddlStatements > MAX_TEMPLATE_BATCH_DDL_STATEMENTS) {
         await applySingleMigration(script);
         noteSingleMigration();
@@ -1625,6 +1628,7 @@ async function tryCreateWorkspace({
             } finally {
               console.warn("[pro-trial] template batch fallback", { ...batchLog(), batchElapsedMs });
             }
+            recordStep();
             reportBatch();
             continue;
           }
@@ -1648,7 +1652,6 @@ async function tryCreateWorkspace({
       recordStep();
       reportBatch();
     }
-    if (profile) console.info("[provisioning] TiKV steps", JSON.stringify(profile));
     if (chainStats.migrations > 0) {
       console.info("[pro-trial] template chain completed", {
         claim: trial?.claimId,
@@ -1744,9 +1747,15 @@ async function tryCreateWorkspace({
     };
   } finally {
     templateSlot.release();
+    const elapsedMs = Math.round(performance.now() - templateStarted);
+    const interrupted = currentStep !== undefined;
+    recordStep();
+    if (steps.length) console.info("[provisioning] template steps", JSON.stringify({
+      dbName: provisionedDbName, interrupted, steps,
+    }));
     console.info("[provisioning] template phase ended", {
       claim: trial?.claimId, dbName: provisionedDbName, templateVersion,
-      queueWaitMs, elapsedMs: Math.round(performance.now() - templateStarted),
+      queueWaitMs, elapsedMs,
     });
   }
 
