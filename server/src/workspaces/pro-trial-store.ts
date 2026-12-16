@@ -9,6 +9,7 @@ import { AiAllowanceService, isRetryableTxnError } from "../ai-allowance/service
 import type { TrialClaim, TrialOffer, TrialStore } from "./pro-trial";
 import type { ProvisioningBudget } from "./provisioning-budget";
 import { PROVISIONING_LEASE_TTL_SQL } from "./provisioning-lease";
+import { boundTrialClaimSql } from "./pro-trial-claim-ref";
 
 type Row = Record<string, unknown>;
 type Db = { query(sql: string, vars?: Record<string, unknown>): Promise<unknown> };
@@ -75,8 +76,10 @@ IF $error = NONE {
     UPSERT $slot CONTENT { billing_account: $account.id, current_claim: $claim };
   };
   LET $row = (SELECT * FROM ONLY $claim);
-  LET $liveWorkspace = (SELECT VALUE id FROM workspace WHERE slug = $slug AND owner_subject = $subject
-    AND provisioning_operation = <string>$claim AND provisioning_lease_until > $now LIMIT 1)[0];
+  LET $liveCandidate = (SELECT id, provisioning_operation FROM workspace WHERE slug = $slug
+    AND owner_subject = $subject AND provisioning_lease_until > $now LIMIT 1)[0];
+  LET $boundClaim = ${boundTrialClaimSql("$liveCandidate.provisioning_operation")};
+  LET $liveWorkspace = IF $boundClaim = $claim { $liveCandidate.id } ELSE { NONE };
   IF $row.state != "active" AND ($row.lease_until = NONE OR $row.lease_until <= $now) AND $liveWorkspace = NONE {
     UPDATE $claim SET lease = $lease, lease_until = $now + ${PROVISIONING_LEASE_TTL_SQL};
   };
@@ -201,9 +204,10 @@ export class SurrealTrialStore implements TrialStore {
       LET $workspace = SELECT id, provisioning_operation FROM ONLY workspace
         WHERE slug = $slug AND status = "active" AND id INSIDE (SELECT VALUE workspace FROM user_workspace_index
           WHERE subject = $subject AND disabled_at = NONE) LIMIT 1;
-      LET $claim = IF $workspace != NONE {
-        SELECT ends_at FROM ONLY pro_trial_claim WHERE slug = $slug AND state = "active"
-          AND <string>id = $workspace.provisioning_operation AND started_at <= $now AND ends_at > $now LIMIT 1
+      LET $claimId = ${boundTrialClaimSql("$workspace.provisioning_operation")};
+      LET $claim = IF $claimId != NONE {
+        SELECT ends_at FROM ONLY $claimId WHERE slug = $slug AND state = "active"
+          AND started_at <= $now AND ends_at > $now
       };
       LET $item = IF $claim != NONE {
         SELECT effective_until, subscription.trial_end AS trial_end FROM ONLY quota_subscription_item
