@@ -50,6 +50,7 @@ function harness(over: {
   }) => Promise<{ runId: string; streamUrl: string; streamToken: string }>;
   pendingStorage?: Pick<Storage, "getItem" | "setItem" | "removeItem">;
   recoverChat?: (runId: string, signal?: AbortSignal) => Promise<ChatRunStart>;
+  peekCompletedChat?: (runId: string, signal: AbortSignal) => Promise<ChatRunStart["result"]>;
   resumeChat?: (runId: string, decision: ResumeDecision, suspendKey?: string, signal?: AbortSignal) => Promise<ChatRunStart>;
   writeProposal?: (input: { runId: string; suspendKey: string; intent: unknown; values: Record<string, unknown> }) => Promise<unknown>;
 } = {}) {
@@ -67,6 +68,7 @@ function harness(over: {
   const streamCursors: number[] = [];
   const idleTimeoutListeners: Array<() => void> = [];
   const closeListeners: Array<(code: number) => void> = [];
+  const openListeners: Array<(() => void) | undefined> = [];
   const timeouts = new Map<() => void, number>();
 
   const session = createAiDrawerSession({
@@ -78,6 +80,7 @@ function harness(over: {
     },
     chatClient: {
       recoverChat: over.recoverChat,
+      peekCompletedChat: over.peekCompletedChat,
       startChat(input) {
         starts.push(input);
         if (over.startChat) return over.startChat(input);
@@ -96,6 +99,7 @@ function harness(over: {
     },
     connectStream(input) {
       streamListeners.push(input.onEvent);
+      openListeners.push(input.onOpen);
       streamCursors.push(input.afterSequence);
       if (input.onIdleTimeout) idleTimeoutListeners.push(input.onIdleTimeout);
       if (input.onClose) closeListeners.push(input.onClose);
@@ -138,6 +142,7 @@ function harness(over: {
     timeout(index = 0) {
       idleTimeoutListeners[index]?.();
     },
+    opened(index = 0) { openListeners[index]?.(); },
     disconnect(code = 1006, index = 0) {
       closeListeners[index]?.(code);
     },
@@ -1377,6 +1382,89 @@ test("LCA07 已结束研究重新检索：新 run 只发送用户问题，不带
   expect(h.session.snapshot().activeRun?.runId).toBe("run-2");
 });
 
+
+describe("首次 WS 慢建连时只查回已交付的原轮", () => {
+  const started = { runId: "run-first", streamUrl: "/stream", streamToken: "fixture" };
+  const done = (text: string) => ({ kind: "done" as const, runId: "run-first", message: assistantMessage(text), toolCalls: [] });
+  const openChat = async (peekCompletedChat: (runId: string, signal: AbortSignal) => Promise<ChatRunStart["result"]>) => {
+    const h = harness({peekCompletedChat});
+    const sending = h.session.sendMessage("合成问题", context());
+    h.start.resolve(started);
+    await sending;
+    return h;
+  };
+
+  test("8 秒仍未打开，一次只读查回完整结果；迟到的 WS 无重复正文", async () => {
+    const queried: string[] = [];
+    const h = await openChat(async (id) => { queried.push(id); return done("原轮终态"); });
+    expect(h.session.snapshot().progressHint).toBeTruthy();
+    await h.fireTimeout(8_000);
+    expect(queried).toEqual(["run-first"]);
+    expect(h.starts).toHaveLength(1);
+    expect(h.handles).toHaveLength(1);
+    expect(h.handles[0]?.closed).toBe(true);
+    expect(h.timeouts.size).toBe(0);
+    h.opened();
+    h.emit({ kind: "chunk", runId: "run-first", text: "迟到增量" });
+    h.emit(done("迟到终态"));
+    expect(h.session.snapshot().messages.map(x => x.content)).toEqual(["合成问题", "原轮终态"]);
+    expect(h.session.snapshot()).toMatchObject({ sending: false, sendError: null });
+  });
+
+  test("快连不查；不展示并发返回的 HTTP 终态，保住原 WS 的增量和工具进度", async () => {
+    const failingProbe = async () => { throw new Error("fast stream should not need peek"); };
+    const quick = await openChat(failingProbe);
+    quick.opened();
+    expect(quick.timeouts.size).toBe(0);
+    quick.emit({ kind: "chunk", runId: "run-first", text: "即时增量" });
+    expect(quick.session.snapshot().messages.at(-1)?.content).toBe("即时增量");
+
+    const response = deferred<ChatRunStart["result"]>();
+    let signal: AbortSignal | undefined;
+    const h = await openChat((_id, abort) => { signal = abort; return response.promise; });
+    await h.fireTimeout(8_000);
+    h.opened();
+    expect(signal?.aborted).toBe(true);
+    h.emit({ kind: "progress", runId: "run-first", progress: { kind: "tool-call", runId: "run-first", toolId: "synthetic-tool" } });
+    h.emit({ kind: "chunk", runId: "run-first", text: "已收到增量" });
+    response.resolve(done("HTTP 迟到"));
+    await Promise.resolve();
+    expect(h.session.snapshot().messages.at(-1)?.content).toBe("已收到增量");
+    expect(h.session.snapshot().progressHint).toMatchObject({ kind: "tool-call", toolId: "synthetic-tool" });
+    h.emit(done("WS 终态"));
+    expect(h.session.snapshot().messages.map(x => x.content)).toEqual(["合成问题", "WS 终态"]);
+  });
+
+  test.each(["not-ready", "denied", "wrong-run"] as const)("%s 保留原流且最多查一次", async (mode) => {
+    let calls = 0;
+    const h = await openChat(async () => {
+      calls++;
+      if (mode === "denied") throw new Error("no authorization");
+      return mode === "wrong-run" ? { ...done("不是原轮"), runId: "another-run" } : undefined;
+    });
+    await h.fireTimeout(8_000);
+    expect(calls).toBe(1);
+    expect(h.timeouts.size).toBe(0);
+    expect(h.session.snapshot()).toMatchObject({ sending: true, sendError: null });
+    h.opened();
+    h.emit(done("稍后交付"));
+    expect(h.session.snapshot().messages.at(-1)?.content).toBe("稍后交付");
+  });
+
+  test.each(["workspace", "timeout"] as const)("%s 取消查回，忽略迟到结果", async (reason) => {
+    const response = deferred<ChatRunStart["result"]>();
+    let signal: AbortSignal | undefined;
+    const h = await openChat((_id, abort) => { signal = abort; return response.promise; });
+    await h.fireTimeout(8_000);
+    if (reason === "workspace") h.session.syncWorkspace("other");
+    else await h.fireTimeout(3_000);
+    expect(signal?.aborted).toBe(true);
+    response.resolve(done("已取消的结果"));
+    await Promise.resolve();
+    expect(h.session.snapshot().messages.some(x => x.content === "已取消的结果")).toBe(false);
+    expect(h.starts).toHaveLength(1);
+  });
+});
 
 test("断线后自动补取已经完成的原回复，无须建立新连接", async () => {
   const values = new Map<string, string>();

@@ -720,6 +720,122 @@ describe("LCA14 legal_research_ai 灰度开关", () => {
   });
 });
 
+
+describe("GET /api/chat/runs/:runId/result", () => {
+  const runId = "4fbbac27-20a3-4cc7-a6e5-f1d974b08393";
+  const url = "/api/chat/runs/" + runId + "/result";
+  const message = {
+    id: "synthetic-final", role: "assistant" as const, content: "合成已交付结果",
+    createdAt: "2026-12-01T00:00:00.000Z", context: createDefaultAiContextSnapshot(),
+  };
+  const event = { kind: "done" as const, runId, message, toolCalls: [] };
+
+  async function fixture(initial: DeliveryRow["status"] = "running", platformEvidence = false, terminal = true) {
+    const deliveries = new ChatDeliveryStore("b".repeat(64));
+    const row: DeliveryRow = { run_id: runId, nonce: "n1", request_hash: "h1", status: initial,
+      ...(initial === "complete" && terminal ? { run_diagnostic: { runId, reason: "success" } } : {}) };
+    if (initial === "complete") await deliveries.save({
+      async query(sql, params) {
+        if (sql.includes("UPDATE chat_delivery")) row.envelope = params?.envelope as string;
+        return [[row]];
+      },
+    } as unknown as Surreal, "ws_demo", testUser.subject, { event, proofs: platformEvidence
+      ? [{ authorization: { kind: "ready", workspaceId: "ws_demo" }, platform: [], private: [] }]
+      : [] });
+
+    const service = stubService();
+    const registry = createRunRegistry();
+    const { streamToken } = registry.register({ runId, ownerSubject: testUser.subject, ownerDatabase: "ws_demo" });
+    const ledger: string[] = [];
+    const queries: string[] = [];
+    function caller(opts: { rowVisible?: boolean; active?: boolean; subject?: string; db?: string; anonymous?: boolean } = {}) {
+      return makeApp({
+        deliveries, registry, service,
+        requireUser: opts.anonymous ? "real" : () => async (c, next) => {
+          c.set("user", { ...testUser, subject: opts.subject ?? testUser.subject, raw: { ...testUser.raw, db: opts.db ?? "ws_demo" } });
+          await next();
+        },
+        sessionFactory: async () => ({
+          async close() {},
+          async query(sql: string, params: Record<string, unknown>) {
+            queries.push(sql);
+            if (sql.includes("FROM chat_delivery")) {
+              expect(sql).toContain("owner_user = fn::current_user()");
+              expect(sql).toContain("disabled_at");
+              expect(params.runId).toBe(runId);
+              return [opts.rowVisible === false ? [] : [row]];
+            }
+            if (sql.startsWith("RETURN fn::current_user()")) return [opts.active !== false];
+            throw new Error("Unexpected query in read-only result path");
+          },
+        } as unknown as Surreal),
+        allowance: {
+          async reserve() { ledger.push("reserve"); return { metered: true }; },
+          async finishByRun() { ledger.push("finish"); },
+        },
+      });
+    }
+    return {caller, streamToken, registry, ledger, service, queries};
+  }
+
+  test.each(["running", "suspended", "failed"] as const)("%s 只给 204，看不到挂起详情，不换票", async (status) => {
+    const f = await fixture(status);
+    const result = await f.caller().request(url);
+    expect(result.status).toBe(204);
+    expect(await result.text()).toBe("");
+    expect(result.headers.get("cache-control")).toBe("private, no-store");
+    expect(f.queries).toHaveLength(1);
+    expect(f.registry.resolveStreamToken({ runId, streamToken: f.streamToken })).toBeDefined();
+    expect(f.service.startCalls).toEqual([]);
+    expect(f.service.resumeCalls).toEqual([]);
+    expect(f.ledger).toEqual([]);
+  });
+
+  test("正文已落盘、原轮成功收尾尚未确认时仍为 204", async () => {
+    const f = await fixture("complete", false, false);
+    const response = await f.caller().request(url);
+    expect(response.status).toBe(204);
+    expect(await response.text()).toBe("");
+    expect(f.ledger).toEqual([]);
+  });
+
+  test("本人并发查回已提交终态，零业务写入、零新轮、零换票或额度操作", async () => {
+    const f = await fixture("complete");
+    const app = f.caller();
+    const results = await Promise.all([app.request(url), app.request(url)]);
+    expect(results.map((r) => r.status)).toEqual([200, 200]);
+    expect(results.map((r) => r.headers.get("cache-control"))).toEqual(["private, no-store", "private, no-store"]);
+    expect(await Promise.all(results.map((r) => r.json()))).toEqual([event, event]);
+    expect(f.queries).toHaveLength(4);
+    expect(f.registry.resolveStreamToken({ runId, streamToken: f.streamToken })).toBeDefined();
+    expect(f.service.startCalls).toEqual([]);
+    expect(f.service.resumeCalls).toEqual([]);
+    expect(f.ledger).toEqual([]);
+  });
+
+  test("已交付不绕过当前证据授权：复核不可用时不返回正文", async () => {
+    const f = await fixture("complete", true);
+    const response = await f.caller().request(url);
+    expect(response.status).toBe(409);
+    expect(await response.text()).not.toContain(message.content);
+    expect(f.ledger).toEqual([]);
+  });
+
+  test("未认证、他人、停用 caller 或错误库均无正文；密文绑定身份和工作区", async () => {
+    const f = await fixture("complete");
+    const cases = [
+      [{ anonymous: true }, 401], [{ rowVisible: false }, 403],
+      [{ active: false }, 409], [{ subject: "other" }, 409], [{ db: "ws_other" }, 409],
+    ] as const;
+    await Promise.all(cases.map(async ([options, status]) => {
+      const response = await f.caller(options).request(url);
+      expect(response.status).toBe(status);
+      expect(await response.text()).not.toContain(message.content);
+    }));
+    expect(f.ledger).toEqual([]);
+  });
+});
+
 describe("POST /api/chat/runs/:runId/recover", () => {
   const deliveries = new ChatDeliveryStore("a".repeat(64));
   const writeConfirmPayload = {

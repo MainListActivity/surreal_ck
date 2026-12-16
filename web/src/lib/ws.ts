@@ -28,6 +28,7 @@ export type ConnectWsInput = {
   /** 静态参数，或每次（重）连时求值的动态参数——动态形式让重连带上最新续传游标。 */
   params?: Record<string, string> | (() => Record<string, string>);
   onMessage: (message: unknown) => void;
+  onOpen?: () => void;
   /** 重连次数耗尽后回调，附带最后一次的 close code，让上层决定是否重登 / 提示。 */
   onClose?: (code: number) => void;
   /** 建连后长时间没有有效服务端事件时触发，让上层退出 loading。 */
@@ -164,6 +165,7 @@ export function connectWs(input: ConnectWsInput): WsHandle {
       if (stopped || socket !== sock) return;
       heartbeat = timers.setInterval(() => sock.send('{"type":"ping"}'), HEARTBEAT_MS);
       armIdleTimer();
+      input.onOpen?.();
     };
     sock.onmessage = (data) => { if (socket === sock) deliver(data); };
     sock.onclose = (code) => {
