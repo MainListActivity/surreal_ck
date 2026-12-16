@@ -100,6 +100,27 @@ describe("test kit gates", () => {
     expect(touched).toEqual([]);
   });
 
+  test("native-chat-test controlled purge rejects unregistered, other origins and unexpired rows before dependencies", async () => {
+    const future = new Date(Date.now() + 86400000).toISOString();
+    const past = new Date(Date.now() - 1000).toISOString();
+    const rowsBySubject: Record<string, Record<string, unknown>[]> = {
+      "sub-missing": [],
+      "sub-ops": [{ subject: "sub-ops", email: "ops@example.com", expires_at: past, origin: "ops" }],
+      "sub-fresh": [{ subject: "sub-fresh", email: "native@example.com", expires_at: future, origin: "native-chat-test" }],
+    };
+    const db = {
+      async query(sql: string, params?: Record<string, unknown>) {
+        if (sql.includes("FROM test_subject WHERE subject")) return [rowsBySubject[String(params?.subject)] ?? []];
+        return [[]];
+      },
+    };
+    const kit = service({ getSystemDb: async () => db });
+    expect(await code(kit.purgeNativeChatTest(AGENT, { subject: "sub-missing", confirm: "purge sub-missing" }))).toBe("not_registered");
+    expect(await code(kit.purgeNativeChatTest(AGENT, { subject: "sub-ops", confirm: "purge sub-ops" }))).toBe("origin_not_allowed");
+    expect(await code(kit.purgeNativeChatTest(AGENT, { subject: "sub-fresh", confirm: "purge sub-fresh" }))).toBe("subject_not_expired");
+    expect(touched).toEqual([]);
+  });
+
   test("new copy-invite email is adopted as the agent's test subject only when the invite created the IdP user", async () => {
     const inserts: Array<Record<string, unknown> | undefined> = [];
     let memberInput: Record<string, unknown> | undefined;
@@ -187,6 +208,9 @@ describe("test kit gates", () => {
         if (sql.includes("FROM billing_account WHERE id")) return [[{ account_key: "personal:sub", kind: "personal", status: "active" }]];
         if (sql.includes("count() AS n FROM billing_account_member")) return [[{ n: 1 }]];
         if (sql.includes("count() AS n FROM quota_subscription")) return [[{ n: 1 }]];
+        if (sql.includes("count() AS n FROM billing_transaction")) return [[{ n: 2 }]];
+        if (sql.includes("count() AS n FROM billing_subscription")) return [[{ n: 3 }]];
+        if (sql.includes("count() AS n FROM paddle_checkout_claim")) return [[{ n: 4 }]];
         return [[]];
       },
     };
@@ -212,7 +236,7 @@ describe("test kit gates", () => {
       memberships: [{ slug: "kit-ws", role: "admin" }],
     });
     expect(result.workspaces).toMatchObject([{ slug: "kit-ws", memberCount: 1, totalRows: 5, nonemptyTables: [{ table: "item", rows: 3 }, { table: "user", rows: 2 }] }]);
-    expect(result.billingAccounts).toMatchObject([{ accountKey: "personal:sub", kind: "personal", status: "active", memberRole: "owner", memberCount: 1, subscriptionCount: 1 }]);
+    expect(result.billingAccounts).toMatchObject([{ accountKey: "personal:sub", kind: "personal", status: "active", memberRole: "owner", memberCount: 1, subscriptionCount: 1, billingTransactionCount: 2, billingSubscriptionCount: 3, paddleCheckoutClaimCount: 4 }]);
     expect(JSON.stringify(result)).not.toContain("kit+secret@example.com");
     expect(JSON.stringify(result)).not.toContain("body");
   });

@@ -48,6 +48,7 @@ export const TEST_KIT_AI_AMOUNT = 100;
 const DAY_MS = 86_400_000;
 const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/u;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/u;
+const NATIVE_CHAT_TEST_ORIGIN = "native-chat-test";
 
 export type TestKitDeps = Readonly<{
   invites: Pick<InviteService, "provision" | "get" | "collect">;
@@ -126,6 +127,57 @@ async function hasPreserveIdpAudit(db: Queryable, subject: string): Promise<bool
     `SELECT id FROM test_subject_purge_audit WHERE subject = $subject AND action = "idp_user_preserved" LIMIT 1;`,
     { subject },
   )).length > 0;
+}
+
+async function countRows(db: Queryable, sql: string, params?: Record<string, unknown>): Promise<number> {
+  return Number(rows(await db.query(sql, params))[0]?.n ?? 0);
+}
+
+async function billingRefsForSubject(db: Queryable, subject: string): Promise<{
+  refs: Set<string>;
+  roles: Map<string, { role: unknown; status: unknown }>;
+}> {
+  const refs = new Set<string>();
+  const roles = new Map<string, { role: unknown; status: unknown }>();
+  for (const membership of rows(await db.query(
+    `SELECT billing_account, role, status FROM billing_account_member WHERE subject = $subject;`,
+    { subject },
+  ))) {
+    const ref = String(membership.billing_account ?? "");
+    if (!ref) continue;
+    refs.add(ref);
+    roles.set(ref, { role: membership.role, status: membership.status });
+  }
+  const personal = rows(await db.query(
+    `SELECT id FROM billing_account WHERE account_key = $key LIMIT 1;`,
+    { key: `personal:${subject}` },
+  ))[0];
+  if (personal?.id) refs.add(String(personal.id));
+  return { refs, roles };
+}
+
+async function paymentEvidenceCounts(db: Queryable, billingRef: string): Promise<{
+  billingTransactionCount: number;
+  billingSubscriptionCount: number;
+  paddleCheckoutClaimCount: number;
+}> {
+  const bid = new StringRecordId(billingRef);
+  const [billingTransactionCount, billingSubscriptionCount, paddleCheckoutClaimCount] = await Promise.all([
+    countRows(db, `SELECT count() AS n FROM billing_transaction WHERE quota_claim.billing_account = $bid GROUP ALL;`, { bid }),
+    countRows(db, `SELECT count() AS n FROM billing_subscription WHERE quota_claim.billing_account = $bid GROUP ALL;`, { bid }),
+    countRows(db, `SELECT count() AS n FROM paddle_checkout_claim WHERE billing_account = $bid GROUP ALL;`, { bid }),
+  ]);
+  return { billingTransactionCount, billingSubscriptionCount, paddleCheckoutClaimCount };
+}
+
+async function assertNoPaymentEvidence(db: Queryable, subject: string): Promise<void> {
+  const { refs } = await billingRefsForSubject(db, subject);
+  for (const ref of refs) {
+    const counts = await paymentEvidenceCounts(db, ref);
+    if (counts.billingTransactionCount + counts.billingSubscriptionCount + counts.paddleCheckoutClaimCount > 0) {
+      throw new TestKitError("billing_evidence_present", "该主体计费账户存在支付/认领关联记录，已停止 purge；请人工复核");
+    }
+  }
 }
 
 function str(args: Record<string, unknown>, name: string, required = true): string | undefined {
@@ -360,22 +412,7 @@ export class TestKitService {
       `SELECT workspace.slug AS slug, role FROM user_workspace_index WHERE subject = $subject;`,
       { subject },
     ));
-    const billingRefs = new Set<string>();
-    const billingRoles = new Map<string, { role: unknown; status: unknown }>();
-    for (const membership of rows(await db.query(
-      `SELECT billing_account, role, status FROM billing_account_member WHERE subject = $subject;`,
-      { subject },
-    ))) {
-      const ref = String(membership.billing_account ?? "");
-      if (!ref) continue;
-      billingRefs.add(ref);
-      billingRoles.set(ref, { role: membership.role, status: membership.status });
-    }
-    const personal = rows(await db.query(
-      `SELECT id FROM billing_account WHERE account_key = $key LIMIT 1;`,
-      { key: `personal:${subject}` },
-    ))[0];
-    if (personal?.id) billingRefs.add(String(personal.id));
+    const { refs: billingRefs, roles: billingRoles } = await billingRefsForSubject(db, subject);
     const billingAccounts = [] as Record<string, unknown>[];
     for (const ref of [...billingRefs].sort()) {
       const account = rows(await db.query(
@@ -392,6 +429,7 @@ export class TestKitService {
         `SELECT count() AS n FROM quota_subscription WHERE billing_account = $bid GROUP ALL;`,
         { bid },
       ))[0]?.n ?? 0);
+      const evidenceCounts = await paymentEvidenceCounts(db, ref);
       billingAccounts.push({
         accountKey: account.account_key ?? null,
         kind: account.kind ?? null,
@@ -400,6 +438,7 @@ export class TestKitService {
         memberStatus: billingRoles.get(ref)?.status ?? null,
         memberCount,
         subscriptionCount,
+        ...evidenceCounts,
       });
     }
     const deps = await this.deps.reaperDeps();
@@ -573,7 +612,26 @@ export class TestKitService {
     return { subject, expiresAt: next.toISOString(), note: `已续期 ${TEST_KIT_TTL_DAYS} 天（含其名下测试 workspace）；到期前可再次续期` };
   }
 
-  async purge(actor: TestKitActor, args: Record<string, unknown>) {
+  async purgeNativeChatTest(actor: TestKitActor, args: Record<string, unknown>) {
+    this.authorize(actor);
+    const subject = str(args, "subject")!;
+    if (args.confirm !== `purge ${subject}`) {
+      throw new TestKitError("confirmation_required", `不可逆：整库删除该账号自己拥有的 workspace。确认请在 confirm 原样填写「purge ${subject}」`);
+    }
+    const db = this.systemDb();
+    const row = await findTestSubject(db, subject);
+    if (!row) throw new TestKitError("not_registered", "该主体不是登记在册的测试账号");
+    if (row.origin !== NATIVE_CHAT_TEST_ORIGIN) {
+      throw new TestKitError("origin_not_allowed", "受控入口只接受 origin=native-chat-test 的测试登记主体");
+    }
+    const expiresAtMs = dateTimeTimestamp(row.expires_at);
+    if (!(expiresAtMs > 0) || expiresAtMs > this.now().getTime()) {
+      throw new TestKitError("subject_not_expired", "受控入口只接受已过期的测试登记主体");
+    }
+    return await this.purge(actor, { ...args, preserveIdpUser: true }, { controlledNativeChatTest: true, forcePreserveIdpUser: true });
+  }
+
+  async purge(actor: TestKitActor, args: Record<string, unknown>, internal?: { controlledNativeChatTest?: boolean; forcePreserveIdpUser?: boolean }) {
     this.authorize(actor);
     const subject = str(args, "subject")!;
     if (args.confirm !== `purge ${subject}`) {
@@ -642,16 +700,17 @@ export class TestKitService {
       }
       throw new TestKitError("not_owned", "只能清理本 agent 经 test_kit_provision 开通的测试账号");
     }
-    if (row.origin !== TestKitService.originFor(actor.subject)) {
+    if (internal?.controlledNativeChatTest !== true && row.origin !== TestKitService.originFor(actor.subject)) {
       throw new TestKitError("not_owned", "只能清理本 agent 经 test_kit_provision 开通的测试账号");
     }
     const force = args.force === true;
     if (!force && isProtectedFixtureEmail(row.email, this.protectedEmails)) {
       throw new TestKitError("protected_fixture", "该主体属于受保护夹具；如确需销毁，必须在 confirm 之外显式传 force=true");
     }
-    const preserveRequested = args.preserveIdpUser === true;
+    const preserveRequested = internal?.forcePreserveIdpUser === true || args.preserveIdpUser === true;
     const preserveDomain = preserveRequested ? assertPreserveIdpAllowed(row.email) : null;
     const preserveIdpUser = preserveRequested || await hasPreserveIdpAudit(db, subject);
+    if (preserveIdpUser) await assertNoPaymentEvidence(db, subject);
     const deps = {
       ...await this.deps.reaperDeps(),
       protectedEmails: [...this.protectedEmails],
