@@ -1,6 +1,6 @@
 import { referenceCache } from "./reference-cache.svelte";
 import { loginLoop } from "./login-loop";
-import { getUserClaims } from "./auth";
+import { getToken, getUserClaims, refresh } from "./auth";
 import { configureSessionDrafts } from "./session-draft";
 import { loadCurrentUser } from "./profile-data";
 import { configureRenewalCapture, invalidateRenewal } from "./auth";
@@ -44,7 +44,12 @@ export function retryWorkspaceWriteStatus(): void { writeMonitor?.retry(); }
 const state = createWorkspaceState({
   surrealUrl: import.meta.env.VITE_SURREAL_URL,
   namespace: "main",
-  connect: connectSurreal,
+  connect: (input) => connectSurreal({
+    ...input,
+    async renewRejectedToken(previous) {
+      if (previous === getToken()) await refresh({ force: true });
+    },
+  }),
   onAuthenticatedEntry: loginLoop.workspaceEntered,
   loadCurrentUser,
   onChange(snapshot) {

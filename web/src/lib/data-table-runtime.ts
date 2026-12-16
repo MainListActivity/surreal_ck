@@ -29,7 +29,7 @@ import {
 } from "./workbook-data";
 import { recordValueToString, toRecordId } from "./record-id";
 import { quotaExceededMessage } from "./quota/presentation";
-import { BULK_WRITE_MIN_ROWS, withBulkWrites, type LiveMessage, type SurrealConn, type SurrealTransactionWriter } from "./surreal";
+import { BULK_WRITE_MIN_ROWS, isWorkspaceConnectionWriteLocked, withBulkWrites, type LiveMessage, type SurrealConn, type SurrealTransactionWriter } from "./surreal";
 import { isImportWriteUnconfirmed } from "./import-write-ack";
 import { issueFromRuntime, issueFromWriteCause, writeIssueText, type WriteIssue } from "./write-issue";
 import { currentLocale } from "./i18n/locale";
@@ -626,6 +626,12 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
           patch.baseValues && key in patch.baseValues ? patch.baseValues[key] : previous.values[key],
         ]));
         try {
+          if (conn.status !== "connected" || isWorkspaceConnectionWriteLocked(conn)) {
+            const issue: WriteIssue = { code: conn.status === "connected" ? "maintenance" : "preflight-connection" };
+            return { ok: false, error: {
+              ...runtimeError("unavailable", writeIssueText(issue, currentLocale.current), true), writeIssue: issue,
+            } } as RuntimeResult<GridRow>;
+          }
           const statement = buildRecordUpdateStatement({
             recordId: patch.id,
             changed,
@@ -738,10 +744,38 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
       }
     }
 
+    // 断线只等待原连接恢复并读取回执，绝不重放未确认的事务。
+    async function readReceipt(batch: NonNullable<ImportCsvRowsInput["batch"]>, rowNumber: number) {
+      // 包括最长 60 秒中断和下一次退避。SDK 的调用失败可能早于 disconnected。
+      const deadline = Date.now() + 135_000;
+      let recovered = false;
+      while (true) {
+        try {
+          const receipt = await loadImportReceipt(conn, batch, rowNumber);
+          if (recovered) {
+            const confirmation = Date.now() + 5_000;
+            while (conn.status === "connected" && isWorkspaceConnectionWriteLocked(conn)
+              && Date.now() < confirmation && !ensureOpen()) {
+              await new Promise<void>((resolve) => setTimeout(resolve, 100));
+            }
+          }
+          if (ensureOpen()) throw new Error(editorRuntime().tableClosed);
+          return receipt;
+        } catch (error) {
+          if (!isImportWriteUnconfirmed(error) || conn.status === "disconnected" || ensureOpen()
+            || Date.now() >= deadline) throw error;
+          recovered = true;
+          do {
+            await new Promise<void>((resolve) => setTimeout(resolve, 250));
+          } while (conn.status === "reconnecting" && Date.now() < deadline && !ensureOpen());
+        }
+      }
+    }
+
     for (const record of normalized.records) {
       const original = input.batch && JSON.stringify([input.batch.id, input.batch.sheetName, record.rowNumber]);
       if (input.batch) {
-        const receipt = await loadImportReceipt(conn, input.batch, record.rowNumber);
+        const receipt = await readReceipt(input.batch, record.rowNumber);
         if (receipt?.status === "success") {
           if (original) unconfirmedImports.delete(original);
           importedCount += 1;
@@ -793,7 +827,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
         importedCount += 1;
       } catch (cause) {
         if (input.batch) {
-          const verified = await loadImportReceipt(conn, input.batch, record.rowNumber).catch(() => null);
+          const verified = await readReceipt(input.batch, record.rowNumber).catch(() => null);
           if (verified?.status === "success") {
             importedCount += 1;
             replayedCount += 1;
@@ -1456,7 +1490,7 @@ function classifyError(
   }
   const issue = issueFromWriteCause(cause);
   if (isImportWriteUnconfirmed(cause)) {
-    return { ...runtimeError("outcome-unknown", editorRuntime().pendingBatch, false), writeIssue: { code: "network" } };
+    return runtimeError("outcome-unknown", writeIssueText({ code: "unconfirmed" }, currentLocale.current), false);
   }
   // The display reason comes from a fixed catalog, never the database's message/ref.
   const code =

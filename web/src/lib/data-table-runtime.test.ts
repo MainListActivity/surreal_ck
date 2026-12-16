@@ -863,3 +863,57 @@ describe("stableImportRecordKey — id 字典序保持 CSV 行序", () => {
     expect(a1).not.toBe(c);
   });
 });
+
+test("离线拒绝单元格修改，已发送但丢失回执时只读核对且不重放", async () => {
+  const h = runtimeHarness([{ id: "ent_items:a", name: "旧值" }]);
+  const runtime = await openDataTableRuntime({
+    conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView,
+  });
+  const edit = () => runtime.updateRecords([{ id: "ent_items:a", values: { name: "新值" } }]);
+  Object.assign(h.conn, { status: "reconnecting" });
+  expect(await edit()).toMatchObject({ ok: false, error: { writeIssue: { code: "preflight-connection" } } });
+  expect(h.updates).toHaveLength(0);
+  Object.assign(h.conn, { status: "connected" });
+  const query = h.conn.query;
+  h.conn.query = async (sql, bindings) => {
+    await query(sql, bindings);
+    throw new Error("WebSocket was closed");
+  };
+  expect(await edit()).toMatchObject({ ok: false, error: { code: "outcome-unknown", retryable: false } });
+  h.conn.query = query;
+  await runtime.refresh();
+  expect(runtime.snapshot.records[0]?.values.name).toBe("新值");
+  expect(h.updates).toHaveLength(1);
+  await runtime.close();
+});
+
+test("批次中途丢失事务回执并断开，恢复后核实成功行再继续", async () => {
+  const h = runtimeHarness();
+  const runtime = await openDataTableRuntime({
+    conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView,
+  });
+  const transaction = h.conn.transaction;
+  const query = h.conn.query;
+  h.conn.query = async <T>(sql: string, bindings?: Record<string, unknown>) => {
+    if (h.conn.status === "reconnecting") throw new Error("SurrealDB connection is not available");
+    return query<T>(sql, bindings);
+  };
+  let calls = 0;
+  h.conn.transaction = async (run) => {
+    const result = await transaction(run);
+    if (++calls === 2) {
+      Object.assign(h.conn, { status: "reconnecting" });
+      setTimeout(() => Object.assign(h.conn, { status: "connected" }), 10);
+      throw new Error("WebSocket was closed");
+    }
+    return result;
+  };
+  const result = await runtime.importCsvRows({
+    rows: [["甲"], ["乙"], ["丙"]],
+    mappings: [{ sourceIndex: 0, sourceLabel: "名称", targetKey: "name", matchedBy: "field-name" }],
+    batch: { id: "import_batch:b1", sheetName: "事项" },
+  });
+  expect(result).toEqual({ importedCount: 3, rejected: [], replayedCount: 1, outcomeUnknownCount: 0 });
+  expect(calls).toBe(3);
+  await runtime.close();
+});

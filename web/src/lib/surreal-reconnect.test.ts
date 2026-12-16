@@ -605,3 +605,26 @@ test("bulk fails closed when KILL is rejected, timed out, or workspace goes read
     expect(write).not.toHaveBeenCalled();
   }
 });
+
+test("断线重拨被拒后只在新连接验证并提交续票，再恢复服务", async () => {
+  const f = fixture();
+  const next = fakeJwt({ sub: "user-1", ns: "main", db: "workspace", ac: "admin", jti: "renewed" });
+  const conn = await f.client.connectSurreal({
+    ...config,
+    async renewRejectedToken(previous) {
+      expect(previous).toBe(config.rawToken);
+      expect(conn.status).toBe("reconnecting");
+      const pin = conn.pinRenewal!();
+      await pin.authenticate(next, pin.current);
+      pin.finish(true);
+    },
+  });
+  f.setAuthenticate(async () => {
+    if (f.authTokens.at(-1) === config.rawToken) throw new Error("JWT expired");
+  });
+  f.sockets[0].cut();
+  await f.clock.advance(1_000);
+  expect(conn.isAuthenticatedWith?.(next)).toBe(true);
+  expect(f.authTokens).toEqual([config.rawToken, config.rawToken, next]);
+  await conn.close();
+});

@@ -18,7 +18,7 @@
   import { buildBrowserTitle } from "./lib/browser-title";
   import { localeTag } from "./lib/i18n/locale";
   import { claimsPortalShellCatalog, shellCatalog } from "./lib/i18n/shell";
-  import { getCurrentWorkspace, getWorkspaceWriteStatus, retryWorkspaceWriteStatus } from "./lib/workspace-store.svelte";
+  import { getConnectionState, getCurrentWorkspace, getWorkspaceWriteStatus, retryWorkspaceWriteStatus } from "./lib/workspace-store.svelte";
   import { workspaceCatalog } from "./lib/i18n/workspace";
   import { editorStore } from "./lib/editor-store.svelte";
   import { editorUi } from "./features/editor/lib/editor-ui.svelte";
@@ -228,12 +228,17 @@
 
 {#snippet writeStatusBanner()}
   {@const status = getWorkspaceWriteStatus()}
+  {@const connection = getConnectionState()}
   {#if status !== "writable"}
     {@const messages = $workspaceCatalog.messages}
     <div class="workspace-read-only">
-      <span role="status">{status === "lapsed" ? messages.hostedReadOnly
+      <span role="status">{connection === "closing" ? messages.databaseReconnecting
+        : connection === "closed" ? messages.databaseDisconnected
+        : status === "lapsed" ? messages.hostedReadOnly
         : status === "checking" ? messages.writeStatusChecking : messages.writeStatusUnverified}</span>
-      {#if status === "unverified"}
+      {#if connection === "closed"}
+        <button type="button" onclick={() => void logout()}>{shellCopy.signInAgain}</button>
+      {:else if connection === "open" && status === "unverified"}
         <button type="button" onclick={retryWorkspaceWriteStatus}>{messages.retryWriteStatus}</button>
       {/if}
     </div>
