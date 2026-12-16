@@ -431,11 +431,26 @@ def restore_bundle(endpoint, auth, path, allow_key_rotation):
             if file_index is None:
                 file_index = entries.index((ns, db, meta))
             upgrade.identifier(db)
-            upgrade.sql(endpoint, auth, meta["definition"], ns)
-            upgrade.http_transfer(endpoint, auth, ns, db, path / f"{file_index}.import.surql", importing=True)
-            if meta["quota"] is not None:
-                upgrade.sql(endpoint, auth, meta["quota"]["definition"], ns, db)
-                upgrade.sql(endpoint, auth, f"REBUILD QUOTA IF NEEDED ON DATABASE {upgrade.identifier(db)};", ns, db)
+            # 单库导入单元重试：TiKV 锁解析/事务冲突是分布式存储的常态瞬时错误，
+            # 灾难恢复不应因此整体失败。库由本流程独占新建——失败后 REMOVE 重建
+            # 是幂等前提（重导同 ID 行不会冲突翻倍）。
+            for attempt in range(3):
+                try:
+                    upgrade.sql(endpoint, auth, meta["definition"], ns)
+                    upgrade.http_transfer(endpoint, auth, ns, db, path / f"{file_index}.import.surql", importing=True)
+                    if meta["quota"] is not None:
+                        upgrade.sql(endpoint, auth, meta["quota"]["definition"], ns, db)
+                        upgrade.sql(endpoint, auth, f"REBUILD QUOTA IF NEEDED ON DATABASE {upgrade.identifier(db)};", ns, db)
+                    break
+                except Exception:
+                    upgrade.sql(endpoint, auth, f"REMOVE DATABASE IF EXISTS {upgrade.identifier(db)};", ns,
+                                timeout=upgrade.TRANSFER_TIMEOUT)
+                    if attempt == 2:
+                        raise
+                    # http_transfer 的错误日志是排他创建——重试前必须清掉上一轮残留
+                    stale = path / f"{file_index}.import.surql.import.stderr.log"
+                    stale.unlink(missing_ok=True)
+                    time.sleep(2 * (attempt + 1))
         defaults = catalog["defaults"]
         if defaults:
             definition = f"DEFINE CONFIG DEFAULT NAMESPACE {upgrade.identifier(defaults['namespace'])}"
