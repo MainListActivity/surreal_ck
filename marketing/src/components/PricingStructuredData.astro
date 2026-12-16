@@ -1,0 +1,6 @@
+---
+import { PRICING_JSONLD_ID, pricingJsonLd } from "../seo/pricing-jsonld";
+
+const json = pricingJsonLd();
+---
+<script is:inline type="application/ld+json" id={PRICING_JSONLD_ID} set:html={json}></script>

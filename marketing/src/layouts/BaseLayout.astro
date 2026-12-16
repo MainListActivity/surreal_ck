@@ -70,6 +70,7 @@ const jsonldJson = jsonld.length > 0 ? JSON.stringify({ "@context": "https://sch
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <title>{resolvedTitle}</title>
     {jsonldJson !== null && <script type="application/ld+json" set:html={jsonldJson}></script>}
+    <slot name="head" />
   </head>
   <body>
     <a class="skip-link" href="#top">{locale === "zh" ? "跳到主要内容" : "Skip to main content"}</a>

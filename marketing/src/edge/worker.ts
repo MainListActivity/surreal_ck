@@ -13,9 +13,11 @@
 import { applySecurityHeaders } from "@surreal-ck/shared/security-headers";
 import { ENGLISH_HOME_READY, languageDecision, redirectFor, regionDecision, type CfRequest } from "./routing";
 import { MARKETING_CSP_REPORT_ONLY } from "./security-policy";
+import { PRICING_JSONLD_ID, pricingJsonLd } from "../seo/pricing-jsonld";
 
 interface ElementLike {
   setAttribute(name: string, value: string): void;
+  setInnerContent(content: string, options: { html: boolean }): void;
 }
 
 interface HTMLRewriterLike {
@@ -57,9 +59,15 @@ const worker = {
     if (!(response.headers.get("content-type") ?? "").includes("text/html")) return withSecurityHeaders(response);
 
     const { region, setCookie } = regionDecision(request, url.searchParams);
-    const transformed = new HTMLRewriter()
-      .on("html", { element(element) { element.setAttribute("data-site-region", region); element.setAttribute("data-region", region); } })
-      .transform(response);
+    const rewriter = new HTMLRewriter()
+      .on("html", { element(element) { element.setAttribute("data-site-region", region); element.setAttribute("data-region", region); } });
+    if (region === "eu") {
+      // 同一个边缘区域判定驱动可见报价和机器可读报价；只替换定价节点。
+      rewriter.on(`script[type="application/ld+json"]#${PRICING_JSONLD_ID}`, {
+        element(element) { element.setInnerContent(pricingJsonLd("eu"), { html: true }); },
+      });
+    }
+    const transformed = rewriter.transform(response);
     // 同一 URL 按访客区域输出不同内容，浏览器缓存不能跨访客复用。
     const headers = new Headers(transformed.headers);
     headers.set("vary", "accept-language, cookie");
