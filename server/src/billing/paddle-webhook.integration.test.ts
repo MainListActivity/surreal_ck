@@ -2189,6 +2189,45 @@ localTest("webhook 队列按发生时间处理，重复投递只入库处理一�
   expect(states).toHaveLength(1);
 }, 15_000);
 
+localTest("处理成功但状态回写前崩溃的重放不重复撤权修订", async () => {
+  const key = "queue_replay_full_refund";
+  const target = await claimTarget(key);
+  const active = hostedData(`sub_${key}`, 3);
+  const queued = createQueuedPaddleHarness();
+  const worker = () => new PaddleEventWorker({ getDb: async () => db, processEvent: queued.processEvent, workerId: `replay-refund-${crypto.randomUUID()}` });
+  const send = (eventId: string, type: string, occurred: string, data: Record<string, unknown>) =>
+    deliver(eventId, type, occurred, data, undefined, queued.app);
+
+  expect((await send(`evt_${key}_sub`, "subscription.created", hostedAt(90), active)).status).toBe(200);
+  await drainPaddleEvents(worker());
+  expect(await claimPaddlePurchase(db, "sandbox", { ...target, subscriptionId: active.id })).toBe("claimed");
+  const transactionId = `txn_${key}`;
+  expect((await send(`evt_${key}_txn`, "transaction.completed", hostedAt(91), {
+    id: transactionId, status: "completed", subscription_id: active.id, customer_id: active.customer_id,
+  })).status).toBe(200);
+  await drainPaddleEvents(worker());
+  expect(await quotaItems(target.workspace)).toMatchObject([{ status: "active" }]);
+
+  const adjustmentEvent = `evt_${key}_full_refund`;
+  expect((await send(adjustmentEvent, "adjustment.updated", hostedAt(92), {
+    id: `adj_${key}_full`, transaction_id: transactionId, customer_id: active.customer_id,
+    status: "approved", action: "refund", type: "full",
+  })).status).toBe(200);
+  await drainPaddleEvents(worker());
+  const [revoked] = await quotaItems(target.workspace);
+  expect(revoked).toMatchObject({ status: "ended", ended_reason: "refund" });
+
+  await db.query(`
+    UPDATE billing_event_state SET state = "processing", lease_owner = "crashed-after-revocation",
+      lease_expires_at = time::now() - 1s WHERE event_id = $eventId;
+  `, { eventId: adjustmentEvent }).collect();
+  expect(await worker().runOnce()).toBe("processed");
+  const [replayed] = await quotaItems(target.workspace);
+  expect(replayed).toMatchObject({
+    status: "ended", ended_reason: "refund", revision: revoked!.revision, effective_until: revoked!.effective_until,
+  });
+}, 15_000);
+
 localTest("事件落库失败仍返回 5xx，Paddle 重发后可重新入库", async () => {
   const queued = createQueuedPaddleHarness();
   const transaction = {
