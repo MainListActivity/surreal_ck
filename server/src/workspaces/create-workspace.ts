@@ -1567,6 +1567,8 @@ async function tryCreateWorkspace({
         | { fromVersion: number; toVersion: number; elapsedMs: number }
         | undefined,
     };
+    const profile = process.env.SURREAL_PROVISIONING_TIKV === "1"
+      ? new Array<{ from: number; to: number; ms: number }>() : undefined;
     const noteSingleMigration = () => {
       chainStats.singleMigrations += 1;
       chainStats.migrations += 1;
@@ -1576,9 +1578,14 @@ async function tryCreateWorkspace({
       if (script.version <= templateVersion) continue;
       const { batch, ddlStatements, next } = planBatch(script, i);
       i = next;
+      const stepStart = performance.now();
+      const recordStep = () => profile?.push({
+        from: script.version, to: batch[batch.length - 1]!.version, ms: Math.round(performance.now() - stepStart),
+      });
       if (ddlStatements === undefined || ddlStatements > MAX_TEMPLATE_BATCH_DDL_STATEMENTS) {
         await applySingleMigration(script);
         noteSingleMigration();
+        recordStep();
         reportBatch();
         continue;
       }
@@ -1638,8 +1645,10 @@ async function tryCreateWorkspace({
       } else if (!chainStats.slowest || batchElapsed > chainStats.slowest.elapsedMs) {
         chainStats.slowest = { fromVersion: script.version, toVersion: version, elapsedMs: batchElapsed };
       }
+      recordStep();
       reportBatch();
     }
+    if (profile) console.info("[provisioning] TiKV steps", JSON.stringify(profile));
     if (chainStats.migrations > 0) {
       console.info("[pro-trial] template chain completed", {
         claim: trial?.claimId,
