@@ -4,14 +4,14 @@
  * 捕获（输入即写）：
  * - beforeeditstart 记下活动编辑的 rowId+columnKey+初始值；
  * - 编辑器内 input 事件（捕获相位）每次击键更新草稿；
- * - afteredit（提交）或 Escape（取消）即清除——保住的是「真的没提交」的内容。
+ * - afteredit 只表示编辑器关闭，确认保存或 Escape 取消才清除。
  *
  * 恢复：
  * - 回填 = setCellEdit 重开编辑器（RevoGrid 公开 API），写入草稿文本；
  *   用户审阅后按 Enter 正常提交——不做隐式提交。
  * - 行被删/表不在时回填不可达，草稿内容仍在恢复中心可读可复制。
  */
-import { currentDraftNamespace, removeDraft, saveDraft, type DraftEntry } from "../../../lib/session-draft";
+import { currentDraftNamespace, loadDrafts, removeDraft, saveDraft, type DraftEntry } from "../../../lib/session-draft";
 import { registerSessionPreserver } from "../../../lib/auth";
 
 export interface GridActiveEditFreeze {
@@ -97,7 +97,7 @@ export function createGridDraftCapture(grid: DraftGrid, deps: GridDraftCaptureDe
 
   const clearActive = (submitted = false) => {
     const sheetId = active?.sheetId;
-    if (active && sheetId) {
+    if (!submitted && active && sheetId) {
       removeDraft("grid-cell", draftKey(sheetId, active.rowId, active.columnKey), active.namespace);
     }
     lastSubmitted = submitted ? active : null;
@@ -169,6 +169,24 @@ export function createGridDraftCapture(grid: DraftGrid, deps: GridDraftCaptureDe
     }
   };
 
+  // afteredit 也可能由断线转只读触发。回执只能清掉提交当时的版本。
+  function pendingDraft() {
+    const edit = active ?? lastSubmitted;
+    if (!edit?.namespace) return;
+    const key = draftKey(edit.sheetId, edit.rowId, edit.columnKey);
+    const read = () => loadDrafts("grid-cell", edit.namespace).find((item) => item.key === key);
+    const entry = read();
+    if (!entry) return;
+    return {
+      confirm() {
+        const latest = read();
+        if (latest?.updatedAt === entry.updatedAt && JSON.stringify(latest.value) === JSON.stringify(entry.value)) {
+          removeDraft("grid-cell", key, edit.namespace);
+        }
+      },
+    };
+  }
+
   const onAfterEdit = () => {
     clearActive(true);
   };
@@ -208,7 +226,7 @@ export function createGridDraftCapture(grid: DraftGrid, deps: GridDraftCaptureDe
     grid.removeEventListener("keydown", onKeyDown, true);
     grid.removeEventListener("afteredit", onAfterEdit);
   }
-  return { refill, baseFor, stop };
+  return { refill, baseFor, pendingDraft, stop };
 }
 
 export interface GridCellDraftPayload {

@@ -485,13 +485,14 @@
     sheetDrafts = sheetDrafts.filter((x) => x !== item);
   }
 
-  $effect(() => {
+  function loadSheetDrafts() {
     const sheetId = editorStore.activeSheetId;
     draftConflict = null;
     sheetDrafts = sheetId ? loadDrafts("grid-cell")
         .map((entry) => ({ entry, payload: parseGridCellDraft(entry) }))
         .filter((x): x is SheetDraftItem => x.payload !== null && x.payload.sheetId === sheetId) : [];
-  });
+  }
+  $effect(loadSheetDrafts);
 
   onMount(() => {
     const grid = gridRef?.getWebComponent();
@@ -662,13 +663,21 @@
   }
 
   async function handleAfterEdit(event: RevoGridCustomEvent<unknown>) {
-    if (!canWriteEntityData) return;
-    const next = await gridRef?.getWebComponent()?.getSource?.();
-    if (next?.length) {
+    const pending = draftCapture?.pendingDraft();
+    let saved = false;
+    try {
+      if (!canWriteEntityData) return;
+      const next = await gridRef?.getWebComponent()?.getSource?.();
+      if (!next?.length) return;
       const rows = sourceWithEditBase(next.filter((r) => !r._isGroup), event);
-      const ok = await runEditorMutation(() => tableView.actions.saveFromSource(rows));
-      if (!ok && editorStore.saveError) {
+      saved = await runEditorMutation(() => tableView.actions.saveFromSource(rows));
+      if (!saved && editorStore.saveError) {
         editorUi.clipboardStatus = { code: "pasteSaveFailed", detail: editorStore.saveError };
+      }
+    } finally {
+      if (pending) {
+        if (saved) pending.confirm();
+        else loadSheetDrafts();
       }
     }
   }
@@ -870,7 +879,7 @@
               {#if !gridSource.some((row) => isGridRecordRow(row) && row._id === item.payload.rowId)}
                 <span class="draft-missing">{copy.draftRestoreRowMissing}</span>
               {/if}
-              <button type="button" class="draft-refill" onclick={() => void refillDraft(item)}>{copy.draftRestoreRefill}</button>
+              <button type="button" class="draft-refill" disabled={!canWriteEntityData} onclick={() => void refillDraft(item)}>{copy.draftRestoreRefill}</button>
               <button type="button" class="draft-discard" onclick={() => discardDraft(item)}>{copy.draftRestoreDiscard}</button>
             </li>
           {/each}
