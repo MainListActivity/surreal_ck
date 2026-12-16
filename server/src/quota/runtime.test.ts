@@ -35,14 +35,14 @@ function manualClock() {
 
 test.each([
   {
-    randomValues: [0, 0, 0, 0, 0],
-    firstTicks: [50, 0, 100, 150, 200],
+    randomValues: [0, 0, 0, 0, 0, 0],
+    firstTicks: [40, 80, 0, 120, 160, 200],
   },
   {
-    randomValues: [0, 0.999, 0.999, 0, 0.999],
-    firstTicks: [50, 19, 119, 150, 219],
+    randomValues: [0.999, 0.999, 0.999, 0.999, 0.999, 0.999],
+    firstTicks: [59, 99, 19, 139, 179, 219],
   },
-])("配额五环错峰启动，并按各自原有周期继续 tick（$firstTicks）", async ({
+])("配额六环错峰启动，并按各自原有周期继续 tick（$firstTicks）", async ({
   randomValues,
   firstTicks,
 }) => {
@@ -64,10 +64,11 @@ test.each([
     await clock.advanceTo(249);
     expect([...ticks]).toEqual([
       ["provider-events", [firstTicks[0]]],
-      ["operator-intents", [firstTicks[1]]],
-      ["materialization", [firstTicks[2]]],
-      ["lifecycle-boundaries", [firstTicks[3]]],
-      ["native-audit", [firstTicks[4]]],
+      ["paddle-events", [firstTicks[1]]],
+      ["operator-intents", [firstTicks[2]]],
+      ["materialization", [firstTicks[3]]],
+      ["lifecycle-boundaries", [firstTicks[4]]],
+      ["native-audit", [firstTicks[5]]],
     ]);
     const phases = [...ticks.values()].map(([at]) => at).sort((a, b) => a - b);
     for (let i = 0; i < phases.length; i++) {
@@ -78,6 +79,7 @@ test.each([
     await clock.advanceTo(120_249);
     const periods: Record<string, number> = {
       "provider-events": 250,
+      "paddle-events": 250,
       "operator-intents": 250,
       materialization: 250,
       "lifecycle-boundaries": 60_000,

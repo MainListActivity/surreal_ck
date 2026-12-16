@@ -2,7 +2,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
 import type { PaddleEnvironment } from "../billing/paddle-api";
 import { requestPaddleBillingCountryBackfill } from "../billing/paddle-billing-country";
-import { createPaddleEventStore, parsePaddleEvent } from "../billing/paddle-store";
+import { createPaddleEventInbox, parsePaddleEvent, type PaddleEvent } from "../billing/paddle-store";
 import { createPaddleWebhookMonitor } from "../billing/paddle-webhook-monitor";
 import { env } from "../env";
 import type { AppBindings } from "../hono-types";
@@ -33,13 +33,13 @@ function parseSignature(header: string, now: number) {
 export function createPaddleWebhookRoutes({
   environment = env.PADDLE_ENVIRONMENT,
   secret = env.PADDLE_WEBHOOK_SECRET,
-  persist = createPaddleEventStore(),
+  persist = createPaddleEventInbox(),
   recordOutcome = createPaddleWebhookMonitor(),
   requestBillingCountry = requestPaddleBillingCountryBackfill,
 }: {
   environment?: PaddleEnvironment;
   secret?: string;
-  persist?: ReturnType<typeof createPaddleEventStore>;
+  persist?: (environment: PaddleEnvironment, paddleEvent: PaddleEvent, signal?: AbortSignal) => Promise<{ billingCountryQueued: boolean }>;
   recordOutcome?: ReturnType<typeof createPaddleWebhookMonitor>;
   requestBillingCountry?: () => void;
 } = {}) {

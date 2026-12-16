@@ -1,0 +1,253 @@
+import { DateTime, type RecordId, type SurrealSession } from "surrealdb";
+import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
+import { getRootDatabaseSession } from "../db/root-connection";
+import { sendOpsAlert } from "../ops-alert/ops-alert";
+import { createPaddleEventProcessor, paddleEventFromStorage, type PaddleEnvironment } from "./paddle-store";
+
+type UnknownRecord = Record<string, unknown>;
+
+function isRecord(value: unknown): value is UnknownRecord {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function lastRecord(result: unknown): UnknownRecord | undefined {
+  if (!Array.isArray(result)) return undefined;
+  for (let index = result.length - 1; index >= 0; index -= 1) {
+    const value = result[index];
+    if (isRecord(value)) return value;
+  }
+  return undefined;
+}
+
+function firstRecord(result: unknown): UnknownRecord | undefined {
+  if (!Array.isArray(result)) return isRecord(result) ? result : undefined;
+  const first = result[0];
+  if (isRecord(first)) return first;
+  if (Array.isArray(first)) return first.find(isRecord);
+  return undefined;
+}
+
+function requiredString(value: unknown, field: string): string {
+  if (typeof value !== "string" || value.length === 0) throw new Error(`paddle-event-state-${field}-invalid`);
+  return value;
+}
+
+function integer(value: unknown, field: string): number {
+  if (typeof value === "number" && Number.isSafeInteger(value)) return value;
+  if (typeof value === "bigint" && value <= BigInt(Number.MAX_SAFE_INTEGER)) return Number(value);
+  throw new Error(`paddle-event-state-${field}-invalid`);
+}
+
+function addMilliseconds(value: DateTime, milliseconds: number): DateTime {
+  return DateTime.fromEpochNanoseconds(value.nanoseconds + BigInt(milliseconds) * 1_000_000n);
+}
+
+function errorCode(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  if (message.includes("Hosted workspace quota recovery is still pending")) return "hosted_write_recovery_pending";
+  if (isAtomicConflict(error)) return "transaction_conflict";
+  return error instanceof Error && error.name ? error.name : "paddle_event_processing_failed";
+}
+
+function retryable(error: unknown): boolean {
+  if (isAtomicConflict(error)) return true;
+  if (isRecord(error) && error.retryable === false) return false;
+  return true;
+}
+
+type ClaimedEventState = Readonly<{
+  id: unknown;
+  billing_event: unknown;
+  event_id: string;
+  event_type: string;
+  environment: PaddleEnvironment;
+  occurred_at: DateTime;
+  attempt_count: number;
+  fencing_token: number;
+  checkout_claim?: RecordId;
+}>;
+
+function parseClaim(row: UnknownRecord): ClaimedEventState {
+  const environment = requiredString(row.environment, "environment");
+  if (environment !== "sandbox" && environment !== "production") throw new Error("paddle-event-state-environment-invalid");
+  if (!(row.occurred_at instanceof DateTime)) throw new Error("paddle-event-state-occurred-at-invalid");
+  return {
+    id: row.id,
+    billing_event: row.billing_event,
+    event_id: requiredString(row.event_id, "event-id"),
+    event_type: requiredString(row.event_type, "event-type"),
+    environment,
+    occurred_at: row.occurred_at,
+    attempt_count: integer(row.attempt_count, "attempt-count"),
+    fencing_token: integer(row.fencing_token, "fencing-token"),
+    checkout_claim: row.checkout_claim as RecordId | undefined,
+  };
+}
+
+export type PaddleEventWorkerResult = "idle" | "processed" | "retry_scheduled" | "terminal_failed" | "lease_lost";
+
+/**
+ * Paddle webhook 的内部有序处理器。事件在 HTTP 入口已持久化；这里按 occurred_at
+ * 的全局顺序认领单条事件、带租约/fencing 执行投影；未到重试时间的最早事件会挡住后续事件，保证顺序语义。
+ */
+export class PaddleEventWorker {
+  constructor({
+    getDb = () => getRootDatabaseSession("_system"),
+    processEvent = createPaddleEventProcessor(getDb),
+    workerId = `paddle-event-worker:${crypto.randomUUID()}`,
+    leaseMs = 60_000,
+    maxAttempts = 8,
+    baseRetryMs = 1_000,
+    alert = sendOpsAlert,
+    now = () => DateTime.now(),
+  }: {
+    getDb?: () => Promise<Pick<SurrealSession, "query" | "beginTransaction">>;
+    processEvent?: ReturnType<typeof createPaddleEventProcessor>;
+    workerId?: string;
+    leaseMs?: number;
+    maxAttempts?: number;
+    baseRetryMs?: number;
+    alert?: typeof sendOpsAlert;
+    now?: () => DateTime;
+  } = {}) {
+    this.getDb = getDb;
+    this.processEvent = processEvent;
+    this.workerId = workerId;
+    this.leaseMs = leaseMs;
+    this.maxAttempts = maxAttempts;
+    this.baseRetryMs = baseRetryMs;
+    this.alert = alert;
+    this.now = now;
+  }
+
+  private readonly getDb: () => Promise<Pick<SurrealSession, "query" | "beginTransaction">>;
+  private readonly processEvent: ReturnType<typeof createPaddleEventProcessor>;
+  private readonly workerId: string;
+  private readonly leaseMs: number;
+  private readonly maxAttempts: number;
+  private readonly baseRetryMs: number;
+  private readonly alert: typeof sendOpsAlert;
+  private readonly now: () => DateTime;
+
+  async runOnce(): Promise<PaddleEventWorkerResult> {
+    const db = await this.getDb();
+    const claim = await this.claimNext(db);
+    if (!claim) return "idle";
+
+    try {
+      const eventRow = firstRecord(await db.query("SELECT * FROM ONLY $event;", { event: claim.billing_event }).collect());
+      if (!eventRow) throw new Error("paddle-event-row-missing");
+      const event = paddleEventFromStorage({
+        event_id: claim.event_id,
+        event_type: claim.event_type,
+        occurred_at: claim.occurred_at,
+        notification_id: requiredString(eventRow.notification_id, "notification-id"),
+        data: isRecord(eventRow.data) ? eventRow.data : {},
+      });
+      await this.processEvent(claim.environment, event, undefined, claim.checkout_claim);
+      const settled = await this.settle(db, claim, {
+        state: "processed",
+        processed: true,
+      });
+      return settled ? "processed" : "lease_lost";
+    } catch (error) {
+      const canRetry = retryable(error) && claim.attempt_count < this.maxAttempts;
+      const code = errorCode(error);
+      const nextAttemptAt = canRetry
+        ? addMilliseconds(this.now(), Math.min(30_000, this.baseRetryMs * 2 ** (claim.attempt_count - 1)))
+        : undefined;
+      const settled = await this.settle(db, claim, {
+        state: canRetry ? "failed" : "terminal_failed",
+        nextAttemptAt,
+        errorCode: code,
+      });
+      if (!settled) return "lease_lost";
+      if (!canRetry) {
+        await this.alert({
+          key: `paddle-webhook-event:${claim.environment}:${claim.event_id}`,
+          severity: "critical",
+          title: "Paddle webhook 内部处理最终失败",
+          detail: {
+            environment: claim.environment,
+            eventId: claim.event_id,
+            eventType: claim.event_type,
+            attempts: claim.attempt_count,
+            errorCode: code,
+          },
+        });
+        return "terminal_failed";
+      }
+      return "retry_scheduled";
+    }
+  }
+
+  private async claimNext(db: Pick<SurrealSession, "query">): Promise<ClaimedEventState | undefined> {
+    const leaseExpiresAt = addMilliseconds(this.now(), this.leaseMs);
+    const result = await retryAtomicConflict(async () => db.query(`
+      BEGIN TRANSACTION;
+      LET $candidate = (
+        SELECT * FROM billing_event_state
+        WHERE state INSIDE ["pending", "processing", "failed"]
+        ORDER BY occurred_at ASC, event_id ASC
+        LIMIT 1
+      )[0];
+      LET $actionable = $candidate != NONE AND (
+        $candidate.state = "pending"
+        OR ($candidate.state = "failed" AND $candidate.next_attempt_at != NONE AND $candidate.next_attempt_at <= time::now())
+        OR ($candidate.state = "processing"
+          AND ($candidate.lease_expires_at = NONE OR $candidate.lease_expires_at <= time::now()))
+      );
+      LET $claimed = IF !$actionable { NONE } ELSE {
+        (UPDATE $candidate.id SET
+          state = "processing",
+          attempt_count += 1,
+          fencing_token += 1,
+          lease_owner = $owner,
+          lease_expires_at = $leaseExpiresAt,
+          next_attempt_at = NONE
+        RETURN AFTER)[0]
+      };
+      RETURN $claimed;
+      COMMIT TRANSACTION;
+    `, { owner: this.workerId, leaseExpiresAt }).collect(), undefined, 3);
+    const row = lastRecord(result);
+    return row && parseClaim(row);
+  }
+
+  private async settle(db: Pick<SurrealSession, "query">, claim: ClaimedEventState, outcome: Readonly<{
+    state: "processed" | "failed" | "terminal_failed";
+    processed?: boolean;
+    nextAttemptAt?: DateTime;
+    errorCode?: string;
+  }>): Promise<boolean> {
+    const result = await db.query(`
+      BEGIN TRANSACTION;
+      LET $current = SELECT * FROM ONLY $stateId;
+      LET $settled = IF $current != NONE
+        AND $current.state = "processing"
+        AND $current.lease_owner = $owner
+        AND $current.fencing_token = $fencingToken {
+        (UPDATE $stateId SET
+          state = $state,
+          lease_owner = NONE,
+          lease_expires_at = NONE,
+          next_attempt_at = $nextAttemptAt,
+          processed_at = IF $processed { time::now() } ELSE { processed_at },
+          last_error_code = $errorCode,
+          last_error_details = IF $errorCode != NONE { { retryable: $nextAttemptAt != NONE } } ELSE { NONE }
+        RETURN AFTER)[0]
+      } ELSE { NONE };
+      RETURN $settled != NONE;
+      COMMIT TRANSACTION;
+    `, {
+      stateId: claim.id,
+      owner: this.workerId,
+      fencingToken: claim.fencing_token,
+      state: outcome.state,
+      processed: outcome.processed === true,
+      nextAttemptAt: outcome.nextAttemptAt,
+      errorCode: outcome.errorCode,
+    }).collect();
+    return Array.isArray(result) && result.some((value) => value === true);
+  }
+}
