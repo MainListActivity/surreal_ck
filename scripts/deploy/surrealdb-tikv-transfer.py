@@ -216,6 +216,28 @@ def private_artifact(path):
         raise RuntimeError("数据包文件必须由当前操作用户独占")
 
 
+def restore_query_timeout(endpoint, auth, value):
+    if not isinstance(value, str) or not value:
+        raise RuntimeError("恢复目标的 QUERY_TIMEOUT 配置无法还原")
+    # 值先经 JSON 字符串转义，再由引擎按 duration 解释；不能拼接成 SurrealQL 代码片段。
+    upgrade.sql(endpoint, auth, f"ALTER SYSTEM QUERY_TIMEOUT {json.dumps(value)};")
+
+
+def cleanup_failed_restore(endpoint, auth):
+    """把已通过空目标检查的隔离恢复目标清回空目录。"""
+    try:
+        upgrade.sql(endpoint, auth, "REMOVE CONFIG IF EXISTS DEFAULT;")
+        namespaces, _, _ = root_catalog(endpoint, auth)
+        for namespace in sorted(namespaces):
+            upgrade.sql(endpoint, auth, f"REMOVE NAMESPACE {upgrade.identifier(namespace)};",
+                        timeout=upgrade.TRANSFER_TIMEOUT)
+        namespaces, defaults, _ = root_catalog(endpoint, auth)
+        if namespaces or defaults:
+            raise RuntimeError("命名空间或默认目录仍存在")
+    except Exception as error:
+        raise RuntimeError("恢复失败后的隔离目标清理不完整；丢弃该目标") from error
+
+
 def restore_bundle(endpoint, auth, path, allow_key_rotation):
     data = read_bundle(path)
     catalog, artifacts = data["catalog"], data["artifacts"]
@@ -234,27 +256,56 @@ def restore_bundle(endpoint, auth, path, allow_key_rotation):
         raise RuntimeError("恢复目标必须为空")
     if config != catalog["config"]:
         raise RuntimeError("恢复目标的实例配置与来源不符")
-    for ns, cfg in catalog["namespaces"].items():
-        upgrade.identifier(ns)
-        upgrade.sql(endpoint, auth, cfg["definition"])
-    for i, (ns, db, meta) in enumerate(entries):
-        upgrade.identifier(db)
-        upgrade.sql(endpoint, auth, meta["definition"], ns)
-        upgrade.http_transfer(endpoint, auth, ns, db, path / f"{i}.import.surql", importing=True)
-        if meta["quota"] is not None:
-            upgrade.sql(endpoint, auth, meta["quota"]["definition"], ns, db)
-            upgrade.sql(endpoint, auth, f"REBUILD QUOTA IF NEEDED ON DATABASE {upgrade.identifier(db)};", ns, db)
-    defaults = catalog["defaults"]
-    if defaults:
-        definition = f"DEFINE CONFIG DEFAULT NAMESPACE {upgrade.identifier(defaults['namespace'])}"
-        if "database" in defaults:
-            definition += f" DATABASE {upgrade.identifier(defaults['database'])}"
-        upgrade.sql(endpoint, auth, definition + ";")
-    return verify_bundle(endpoint, auth, path)
+    query_timeout = config.get("QUERY_TIMEOUT")
+    try:
+        # HTTP /import 的多语句流共享创建时的 query deadline；大归档可能超过
+        # 该预算。大表全量计数验收同样可能超过单条语句的生产预算。隔离目标在
+        # 导入和验收窗口内解除该预算，完成验收后先还原再返回。
+        if query_timeout is not None:
+            upgrade.sql(endpoint, auth, "ALTER SYSTEM DROP QUERY_TIMEOUT;")
+        for ns, cfg in catalog["namespaces"].items():
+            upgrade.identifier(ns)
+            upgrade.sql(endpoint, auth, cfg["definition"])
+        for i, (ns, db, meta) in enumerate(entries):
+            upgrade.identifier(db)
+            upgrade.sql(endpoint, auth, meta["definition"], ns)
+            upgrade.http_transfer(endpoint, auth, ns, db, path / f"{i}.import.surql", importing=True)
+            if meta["quota"] is not None:
+                upgrade.sql(endpoint, auth, meta["quota"]["definition"], ns, db)
+                upgrade.sql(endpoint, auth, f"REBUILD QUOTA IF NEEDED ON DATABASE {upgrade.identifier(db)};", ns, db)
+        defaults = catalog["defaults"]
+        if defaults:
+            definition = f"DEFINE CONFIG DEFAULT NAMESPACE {upgrade.identifier(defaults['namespace'])}"
+            if "database" in defaults:
+                definition += f" DATABASE {upgrade.identifier(defaults['database'])}"
+            upgrade.sql(endpoint, auth, definition + ";")
+        verification_config = None
+        if query_timeout is not None:
+            verification_config = {**config, "QUERY_TIMEOUT": None}
+        result = verify_bundle(endpoint, auth, path, config_override=verification_config)
+        if query_timeout is not None:
+            restore_query_timeout(endpoint, auth, query_timeout)
+            _, _, final_config = root_catalog(endpoint, auth)
+            if final_config != config:
+                raise RuntimeError("恢复目标的 QUERY_TIMEOUT 配置无法还原")
+        return result
+    except Exception:
+        # 清理大量部分导入同样可能超过实例 query deadline；在清理窗口内再次解除，
+        # 清理结束后无论成败都尽量还原实例预算。
+        if query_timeout is not None:
+            upgrade.sql(endpoint, auth, "ALTER SYSTEM DROP QUERY_TIMEOUT;")
+        try:
+            cleanup_failed_restore(endpoint, auth)
+        finally:
+            if query_timeout is not None:
+                restore_query_timeout(endpoint, auth, query_timeout)
+        raise
 
 
-def verify_bundle(endpoint, auth, path):
+def verify_bundle(endpoint, auth, path, *, config_override=None):
     expected = read_bundle(path)["catalog"]
+    if config_override is not None:
+        expected = {**expected, "config": config_override}
     namespaces = expected["namespaces"]
     # 已生成的旧清单可能包含运行态字段，按同一规则比较。
     for _, _, metadata in databases(namespaces):

@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -85,6 +86,21 @@ def persist_receipt(directory, remote, name, size, checksum):
             os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def preserve_import_logs(scratch, bundle, object_name):
+    """在临时恢复目录销毁前保留每库 HTTP 导入明细。"""
+    preserved = []
+    for source in sorted(bundle.glob("*.import.stderr.log")):
+        if not source.is_file() or source.is_symlink():
+            continue
+        fd, target_name = tempfile.mkstemp(dir=scratch, prefix=object_name + ".", suffix="." + source.name)
+        with os.fdopen(fd, "wb") as target, source.open("rb") as stream:
+            shutil.copyfileobj(stream, target)
+        os.chmod(target_name, 0o600)
+        preserved.append(Path(target_name).name)
+    return preserved
+
 
 def archive(bundle, output, certificate):
     plaintext = bundle.parent / "backup.tar.gz"
@@ -219,7 +235,13 @@ def main():
                 if checksum != args.sha256:
                     raise RuntimeError("归档校验失败")
                 unpack(file, bundle, args.certificate, args.key)
-                result = transfer.restore_bundle(endpoint, auth, bundle, args.allow_access_key_rotation)
+                try:
+                    result = transfer.restore_bundle(endpoint, auth, bundle, args.allow_access_key_rotation)
+                except Exception as error:
+                    preserved = preserve_import_logs(args.scratch, bundle, name)
+                    if preserved:
+                        raise RuntimeError(f"{error}；导入明细已保存在 scratch：{', '.join(preserved)}") from error
+                    raise
             print(json.dumps({"status": "ok", "mode": args.mode, "object": name, "sha256": checksum,
                               "backend": args.backend, "fork_sha": args.git_sha,
                               "seconds": round(time.monotonic() - started, 2), **result}))
