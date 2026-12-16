@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import Logo from "../../components/Logo.svelte";
   import WorkspaceLanguagePicker from "../../components/WorkspaceLanguagePicker.svelte";
-  import { createAccountSwitchUrl, handleCallback, login, prepareAccountSwitch } from "../../lib/auth";
+  import { createAccountSwitchUrl, handleCallback, isSignInTemporarilyUnavailable, login, prepareAccountSwitch } from "../../lib/auth";
   import { runLoginAttempt } from "../../lib/login-loop";
   import { sanitizeReturnTo } from "../../lib/auth-embed-protocol";
   import { localeTag } from "../../lib/i18n/locale";
@@ -18,6 +18,7 @@
   const privateLoginUrl = typeof window === "undefined" ? "/auth/login" : new URL("/auth/login", window.location.origin).href;
 
   let error = $state<string | null>(null);
+  let temporarilyUnavailable = $state(false);
   let slow = $state(false);
   let switchUrl = $state<string | null>(null);
   const copy = $derived($shellCatalog.messages);
@@ -36,6 +37,7 @@
     if (inFlight) return;
     inFlight = true;
     error = null;
+    temporarilyUnavailable = false;
     slow = false;
     try {
       const allowed = await runLoginAttempt(automatic, async () => {
@@ -48,6 +50,7 @@
       if (!allowed) paused = true;
     } catch (value) {
       error = callbackErrorMessage(value);
+      temporarilyUnavailable = isSignInTemporarilyUnavailable(value);
     } finally {
       inFlight = false;
     }
@@ -89,9 +92,17 @@
     if (callback.origin !== window.location.origin || callback.pathname !== "/auth/callback") return;
 
     switchUrl = null;
-    const result = await handleCallback(callback.href);
-    if (result.ok) window.location.replace(result.returnTo);
-    else error = result.error;
+    try {
+      const result = await handleCallback(callback.href);
+      if (result.ok) window.location.replace(result.returnTo);
+      else {
+        error = result.error;
+        temporarilyUnavailable = result.temporarilyUnavailable === true;
+      }
+    } catch {
+      error = "callback_failed";
+      temporarilyUnavailable = false;
+    }
   }
 
   onMount(() => {
@@ -134,8 +145,9 @@
         <button type="button" onclick={manualSwitch}>{copy.loginPausedSwitch}</button>
       {:else if error}
         <h1>{copy.loginFailed}</h1>
-        <p class="message">{signInErrorText(error, language, copy)}</p>
+        <p class="message">{signInErrorText(error, language, copy, temporarilyUnavailable)}</p>
         <button type="button" onclick={() => void startLogin()}>{copy.retry}</button>
+        <p class="message"><a href="https://status.maplayer.top/" target="_blank" rel="noopener noreferrer">{copy.loginServiceStatus}</a></p>
         {#if switchingAccount}{@render privateWindowLogin()}{/if}
       {:else if signedOut}
         <h1>{copy.signedOut}</h1>
@@ -150,6 +162,7 @@
         {#if slow}
           <p class="message">{copy.redirectSlow}</p>
           <button type="button" onclick={() => void startLogin()}>{copy.retry}</button>
+          <p class="message"><a href="https://status.maplayer.top/" target="_blank" rel="noopener noreferrer">{copy.loginServiceStatus}</a></p>
         {/if}
       {/if}
     </section>

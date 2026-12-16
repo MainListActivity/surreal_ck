@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { OidcClient } from "oidc-client-ts";
-import { createAuthClient, invalidateRenewal, createOidcUserManagerSettings, parseUserFromToken } from "./auth";
+import { ErrorResponse, ErrorTimeout, OidcClient } from "oidc-client-ts";
+import { createAuthClient, invalidateRenewal, createOidcUserManagerSettings, isSignInTemporarilyUnavailable, parseUserFromToken } from "./auth";
 import { selectLocale } from "./i18n/locale";
 
 /** 测试用 JWT 整形（refresh 需从 access token 解 sub 锁原身份）。 */
@@ -193,6 +193,39 @@ describe("OIDC SPA auth client", () => {
     expect(storage.getItem("oidc.access_token")).toBe("opaque-access-token");
     expect(storage.getItem("oidc.id_token")).toBeNull();
     expect(storage.getItem("oidc.claims")).toBeNull();
+  });
+
+  test("OAuth 暂停提示来自固定码，而不是地址参数里的错误描述；不交换授权码", async () => {
+    let count = 0;
+    const auth = createAuthClient({ storage: memoryStorage(), userManager: {
+      async signinRedirectCallback() { count++; throw new Error("unexpected exchange"); },
+    } });
+    const path = "https://app.example.test/auth/callback?";
+    expect(await auth.handleCallback(path + "error=temporarily_unavailable&error_description=private")).toEqual({
+      ok: false, error: "private", temporarilyUnavailable: true,
+    });
+    expect(await auth.handleCallback(path + "error=access_denied&error_description=temporarily_unavailable")).toEqual({
+      ok: false, error: "temporarily_unavailable",
+    });
+    expect(count).toBe(0);
+  });
+
+  test("授权码兑换可重试错误只提示重新登录，不自动重放一次性授权码", async () => {
+    for (const error of [
+      new ErrorResponse({ error: "server_error" }), new ErrorTimeout(),
+      new Error("Service Unavailable (503): SYNTHETIC_PRIVATE_ERROR"),
+    ]) {
+      let count = 0;
+      const auth = createAuthClient({ storage: memoryStorage(), userManager: {
+        async signinRedirectCallback() { count++; throw error; },
+      } });
+      expect(await auth.handleCallback("https://app.example.test/auth/callback?code=abc&state=xyz")).toMatchObject({
+        ok: false, temporarilyUnavailable: true,
+      });
+      expect(count).toBe(1);
+    }
+    expect(isSignInTemporarilyUnavailable(new ErrorResponse({ error: "invalid_grant" }))).toBe(false);
+    expect(isSignInTemporarilyUnavailable(new Error("Bad Request (400): SYNTHETIC_PRIVATE_ERROR"))).toBe(false);
   });
 
   test("callback 缺少 code 或 state 时返回明确错误且不换 token", async () => {

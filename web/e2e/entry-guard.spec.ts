@@ -32,6 +32,7 @@ for (const [name, pattern] of [
     await page.goto(path, { waitUntil: "commit" });
     if (name === "持续失败") {
       await expect(page.getByRole("alert")).toContainText("Page failed to load");
+      await expect(page.getByRole("link", { name: /Service status/ })).toHaveAttribute("href", "https://status.maplayer.top/");
       expect(navigations).toBe(2);
       await page.getByRole("button", { name: "重新加载 / Reload" }).click();
     }
@@ -278,4 +279,20 @@ test("旧页五分钟检测新发布，保留编辑直到确认刷新", async ({
   page.once("dialog", dialog => dialog.accept());
   await banner.getByRole("button").click();
   await expect.poll(() => loads).toBe(2);
+});
+
+test("OAuth 短暂故障显示中文重试和状态页，不呈现上游详情、不换票", async ({ page }) => {
+  let tokenRequests = 0;
+  await page.route("**/api/auth/token", route => {
+    tokenRequests++;
+    return route.fulfill({ status: 503 });
+  });
+  await page.goto("/auth/callback?lang=zh&error=temporarily_unavailable&error_description=SYNTHETIC_PRIVATE_ERROR");
+  await expect(page.getByText("暂时无法完成登录。请稍后点击重试，或查看服务状态。")).toBeVisible();
+  const retry = page.getByRole("link", { name: "返回登录" });
+  await expect(retry).toHaveAttribute("href", "/auth/login");
+  await expect(retry).toHaveAttribute("referrerpolicy", "no-referrer");
+  await expect(page.getByRole("link", { name: "查看服务状态" })).toHaveAttribute("rel", "noopener noreferrer");
+  await expect(page.getByText("SYNTHETIC_PRIVATE_ERROR")).toHaveCount(0);
+  expect(tokenRequests).toBe(0);
 });
