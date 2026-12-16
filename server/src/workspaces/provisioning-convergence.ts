@@ -5,12 +5,15 @@ import { toIsoDateTimeString } from "../db/surreal-values";
 import { env } from "../env";
 import { createConvergenceOpsAlertSink, type ConvergenceOpsAlertSend, type ConvergenceOpsAlertSink } from "../ops-alert/convergence-alert";
 
+import { boundTrialClaimSql } from "./pro-trial-claim-ref";
+
 export const PROVISIONING_CONVERGENCE_STALE_MS = 30 * 60_000;
 
 const SYSTEM_DATABASE = "_system";
 // 单轮上限同时保证汇总告警 detail 不触发公司出口 4KB 截断；后台每分钟继续收敛剩余 backlog。
 const SCAN_BATCH_SIZE = 20;
-const TRIAL_JOB_OPERATION = '<string>type::record("pro_trial_claim", record::id(id))';
+const TRIAL_JOB_CLAIM = 'type::record("pro_trial_claim", record::id(id))';
+const WORKSPACE_TRIAL_CLAIM = boundTrialClaimSql("provisioning_operation");
 
 type Queryable = {
   query(sql: string, params?: Record<string, unknown>): Promise<unknown>;
@@ -103,12 +106,13 @@ export async function runProvisioningConvergence(options: {
         AND !array::len((SELECT VALUE id FROM ops_invitation
           WHERE "ops_invitation:" + <string>record::id(id) = $parent.provisioning_operation
             AND provisioning_recovery_input != NONE AND status = "processing" LIMIT 1))
-        AND provisioning_operation NOT IN (SELECT VALUE ${TRIAL_JOB_OPERATION} FROM pro_trial_job
+        AND !(string::starts_with(provisioning_operation ?? "", "pro_trial_claim:") AND (${WORKSPACE_TRIAL_CLAIM}) = NONE)
+        AND (${WORKSPACE_TRIAL_CLAIM}) NOT IN (SELECT VALUE ${TRIAL_JOB_CLAIM} FROM pro_trial_job
           WHERE state INSIDE ["queued", "running"])
         AND (created_at <= $cutoff OR array::len((SELECT VALUE id FROM ops_invitation
           WHERE "ops_invitation:" + <string>record::id(id) = $parent.provisioning_operation
             AND provisioning_recovery_failed = true AND status = "failed" LIMIT 1)) > 0
-          OR provisioning_operation IN (SELECT VALUE ${TRIAL_JOB_OPERATION} FROM pro_trial_job
+          OR (${WORKSPACE_TRIAL_CLAIM}) IN (SELECT VALUE ${TRIAL_JOB_CLAIM} FROM pro_trial_job
             WHERE state = "failed" AND subject = $parent.owner_subject AND slug = $parent.slug))
         AND (provisioning_lease_until = NONE OR provisioning_lease_until <= time::now())
       ORDER BY updated_at
@@ -209,10 +213,14 @@ async function compensateOne(
       LET $invite = (SELECT id, status, provisioning_recovery_input, provisioning_recovery_failed, idp_user_id FROM ops_invitation
         WHERE "ops_invitation:" + <string>record::id(id) = $target.provisioning_operation LIMIT 1)[0];
       LET $failedRecovery = $invite.status = "failed" AND $invite.provisioning_recovery_failed = true;
-      LET $trialJob = (SELECT state, slug, subject FROM pro_trial_job
-        WHERE ${TRIAL_JOB_OPERATION} = $target.provisioning_operation LIMIT 1)[0];
+      LET $trialClaim = ${boundTrialClaimSql("$target.provisioning_operation")};
+      LET $trialJob = IF $trialClaim != NONE {
+        LET $jobId = type::record("pro_trial_job", record::id($trialClaim));
+        SELECT state, slug, subject FROM ONLY $jobId
+      };
       LET $failedTrial = $trialJob.state = "failed" AND $trialJob.subject = $target.owner_subject AND $trialJob.slug = $target.slug;
       LET $stale = $target != NONE
+        AND !(string::starts_with($target.provisioning_operation ?? "", "pro_trial_claim:") AND $trialClaim = NONE)
         AND !($invite.status = "processing" AND $invite.provisioning_recovery_input != NONE)
         AND $trialJob.state NOT IN ["queued", "running"]
         AND ($target.created_at <= $cutoff OR $failedRecovery OR $failedTrial);
