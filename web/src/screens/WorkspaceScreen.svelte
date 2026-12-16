@@ -1,6 +1,7 @@
 <script lang="ts">
   import LazyScreen from "../components/LazyScreen.svelte";
   import SideNav from "../components/SideNav.svelte";
+  import WorkspaceTrialReminder from "../components/quota/WorkspaceTrialReminder.svelte";
   import ActivityPanel from "../components/ActivityPanel.svelte";
   import { dashboardStore } from "../features/dashboard/lib/dashboard-store.svelte";
   import HomeScreen from "./HomeScreen.svelte";
@@ -132,6 +133,9 @@
   />
 
   <div class="workspace-content" class:meeting-content={page === "meeting"}>
+    {#if page === "home" || page === "docs" || page === "dashboard"}
+      <WorkspaceTrialReminder {slug} />
+    {/if}
     {#if page === "home"}
       <HomeScreen
         {query}

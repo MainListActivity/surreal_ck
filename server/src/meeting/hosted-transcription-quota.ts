@@ -1,3 +1,4 @@
+import type { TranscriptAdmissionReason } from "@surreal-ck/shared/meeting-transcript-admission";
 import { DateTime, RecordId, type SurrealSession } from "surrealdb";
 import { isAtomicConflict } from "../db/atomic-conflict-retry";
 import { getRootDatabaseSession } from "../db/root-connection";
@@ -9,11 +10,38 @@ type QuotaSource = {
   subscription: RecordId; seat_quantity: number; start?: DateTime; end?: DateTime;
   grace_until?: DateTime; grace_deadline?: DateTime; effective_until: DateTime; hours: number;
 };
-type Credit = { id: RecordId; samples: number; cap: number };
+type Credit = { id: RecordId; samples: number; cap: number; localKey: string };
+export type TranscriptionFrameAdmission = { ok: true; consume: () => boolean }
+  | { ok: false; reason: TranscriptAdmissionReason };
+const rejectFrame = (reason: TranscriptAdmissionReason): TranscriptionFrameAdmission => ({ ok: false, reason });
+
+/** The global counter includes reservations. Only label them occupied when we can
+ * prove enough credit is still held by another live connection in this process.
+ * Consumption only reduces an entry. A new grant or a release changes its revision. */
+class LocalReservations {
+  private readonly credits = new Map<string, { outstanding: number; revision: symbol }>();
+
+  static key(id: RecordId, cap: number) { return JSON.stringify([String(id), cap]); }
+
+  inspect(key: string) { return this.credits.get(key); }
+
+  update(credit: Credit, delta: number, ownershipChanged: boolean) {
+    if (!delta) return;
+    const key = credit.localKey;
+    const current = this.credits.get(key);
+    const next = (current?.outstanding ?? 0) + delta;
+    if (next <= 0) this.credits.delete(key);
+    else if (!current || ownershipChanged) this.credits.set(key, { outstanding: next, revision: Symbol() });
+    else current.outstanding = next;
+  }
+}
 const grantSize = 5 * STREAM_SAMPLE_RATE;
 const samplesPerHour = 3600 * STREAM_SAMPLE_RATE;
 type QuotaSession = Pick<SurrealSession, "query">;
-type Quota = { kind: "legacy" | "disabled" } | { kind: "metered"; id: RecordId; cap: number; validUntil: number };
+type Quota = { kind: "legacy"; validUntil?: number }
+  | { kind: "disabled"; reason: "not-entitled" | "trial-ended" }
+  | { kind: "metered"; id: RecordId; cap: number; validUntil: number };
+const notEntitled = { kind: "disabled", reason: "not-entitled" } as const;
 type QuotaSessionFactory = () => Promise<QuotaSession>;
 const quotaSystem = () => getRootDatabaseSession("_system");
 const nowDate = () => new Date();
@@ -32,15 +60,20 @@ export function invalidateHostedTranscriptionQuotas(): void {
   revision = Symbol();
 }
 
-function quotaFromSource(workspace: string, now: Date, source: QuotaSource | undefined, previouslyHosted: boolean): Quota {
-  if (!source) return { kind: previouslyHosted ? "disabled" : "legacy" };
-  if (!source.start || !source.end) return { kind: "disabled" };
+function quotaFromSource(workspace: string, now: Date, source: QuotaSource | undefined, previouslyHosted: boolean, trialEnd?: DateTime): Quota {
+  if (!source) {
+    if (previouslyHosted) return notEntitled;
+    if (!trialEnd) return { kind: "legacy" };
+    const validUntil = trialEnd.toDate().getTime();
+    return validUntil > now.getTime() ? { kind: "legacy", validUntil } : { kind: "disabled", reason: "trial-ended" };
+  }
+  if (!source.start || !source.end) return notEntitled;
   const window = hostedMonthlyWindow(source.start.toString(), source.end.toString(), now, source.grace_until?.toDate());
-  if (!window) return { kind: "disabled" };
+  if (!window) return notEntitled;
   const validUntil = Math.min(Date.parse(window.until), source.effective_until.toDate().getTime(),
     source.grace_deadline?.toDate().getTime() ?? Infinity);
   const cap = source.hours * source.seat_quantity * samplesPerHour;
-  if (!(validUntil > now.getTime()) || !Number.isSafeInteger(cap) || cap <= 0) return { kind: "disabled" };
+  if (!(validUntil > now.getTime()) || !Number.isSafeInteger(cap) || cap <= 0) return notEntitled;
   return {
     kind: "metered",
     id: new RecordId("hosted_transcription_usage", [workspace, String(source.subscription), window.from]),
@@ -49,10 +82,13 @@ function quotaFromSource(workspace: string, now: Date, source: QuotaSource | und
 }
 
 async function currentQuotas(db: QuotaSession, workspaces: readonly string[], now: Date) {
-  const [, , , snapshot] = await db.query<[undefined, undefined, undefined, {
-    targets: { id: RecordId; db_name: string }[]; sources: (QuotaSource & { workspace: RecordId })[]; history: RecordId[];
+  const [, , , , snapshot] = await db.query<[undefined, undefined, undefined, undefined, {
+    targets: { id: RecordId; db_name: string; slug: string; provisioning_operation?: string }[];
+    sources: (QuotaSource & { workspace: RecordId })[];
+    history: RecordId[];
+    trials: { id: RecordId; slug: string; ends_at: DateTime }[];
   }]>(`
-    LET $targets = SELECT id, db_name FROM workspace WHERE db_name INSIDE $workspaces AND status = "active";
+    LET $targets = SELECT id, db_name, slug, provisioning_operation FROM workspace WHERE db_name INSIDE $workspaces AND status = "active";
     LET $sources = SELECT workspace, subscription, seat_quantity, subscription.current_period_start AS start,
       subscription.current_period_end AS end, effective_until,
       IF subscription.status = "past_due" { effective_until } ELSE { NONE } AS grace_until,
@@ -64,16 +100,24 @@ async function currentQuotas(db: QuotaSession, workspaces: readonly string[], no
         )
         AND product_plan_revision.plan.plan_key INSIDE ["hosted_team", "hosted_business"];
     LET $inactive = array::difference($targets.id, $sources.workspace);
+    LET $trialSlugs = $targets[WHERE id INSIDE $inactive
+      AND string::starts_with(provisioning_operation ?? "", "pro_trial_claim:")].slug;
     RETURN { targets: $targets, sources: $sources, history: IF $inactive.len() = 0 { [] } ELSE {
       SELECT VALUE workspace FROM quota_subscription_item WHERE workspace INSIDE $inactive
         AND fn::is_hosted_workspace_item(id) GROUP BY workspace
+    }, trials: IF $trialSlugs.len() = 0 { [] } ELSE {
+      SELECT id, slug, ends_at FROM pro_trial_claim WHERE slug INSIDE $trialSlugs AND state = "active"
     } };
   `, { workspaces, now: new DateTime(now.toISOString()) }).collect();
   const sources = new Map(snapshot.sources.map(source => [String(source.workspace), source]));
   const history = new Set(snapshot.history.map(String));
-  return new Map(snapshot.targets.map(({ id, db_name }) => {
+  const trials = new Map(snapshot.trials.map(trial => [trial.slug, trial]));
+  return new Map(snapshot.targets.map(({ id, db_name, slug, provisioning_operation }) => {
     const key = String(id);
-    return [db_name, quotaFromSource(db_name, now, sources.get(key), history.has(key))];
+    const trial = trials.get(slug);
+    // Do not bind a former workspace's claim by slug or infer expiry from test-kit TTL.
+    const trialEnd = trial && provisioning_operation === String(trial.id) ? trial.ends_at : undefined;
+    return [db_name, quotaFromSource(db_name, now, sources.get(key), history.has(key), trialEnd)];
   }));
 }
 
@@ -97,7 +141,7 @@ class TranscriptionFrameChecks {
 
   isCurrent(check: FrameCheck): boolean {
     return check.revision === revision && this.ticks() < check.deadline
-      && (check.quota?.kind !== "metered" || this.now().getTime() < check.quota.validUntil);
+      && (check.quota.kind === "disabled" || check.quota.validUntil === undefined || this.now().getTime() < check.quota.validUntil);
   }
 
   async read(workspace: string, samples: number): Promise<FrameCheck> {
@@ -124,7 +168,7 @@ class TranscriptionFrameChecks {
     const deadline = this.ticks() + maximumAgeMs;
     const quotas = await currentQuotas(db, workspaces, this.now());
     return (workspace: string): FrameCheck => ({
-      db, quota: quotas.get(workspace) ?? { kind: "disabled" }, revision: observedRevision, deadline,
+      db, quota: quotas.get(workspace) ?? notEntitled, revision: observedRevision, deadline,
     });
   }
 
@@ -165,7 +209,8 @@ export function createHostedTranscriptionQuotaFactory({
   system = quotaSystem, now = nowDate, ticks = () => performance.now(), metrics,
 }: { system?: QuotaSessionFactory; now?: () => Date; ticks?: () => number; metrics?: TranscriptionQuotaMetrics } = {}) {
   const checks = new TranscriptionFrameChecks(system, now, ticks, metrics);
-  return (workspace: string) => new HostedTranscriptionQuota(workspace, system, now, checks, metrics);
+  const reservations = new LocalReservations();
+  return (workspace: string) => new HostedTranscriptionQuota(workspace, system, now, checks, metrics, reservations);
 }
 
 export async function readHostedTranscriptionUsage(db: QuotaSession, workspace: string, now: Date) {
@@ -192,13 +237,15 @@ export class HostedTranscriptionQuota {
     private readonly now = nowDate,
     private readonly checks?: TranscriptionFrameChecks,
     private readonly metrics?: TranscriptionQuotaMetrics,
+    private readonly reservations = new LocalReservations(),
   ) {}
 
   async take(samples: number): Promise<boolean> {
-    return (await this.prepareFrame(samples))?.() ?? false;
+    const admission = await this.prepareFrame(samples);
+    return admission.ok && admission.consume();
   }
 
-  async prepareFrame(samples: number): Promise<(() => boolean) | undefined> {
+  async prepareFrame(samples: number): Promise<TranscriptionFrameAdmission> {
     if (!this.metrics) return this.preparePermit(samples);
     const started = performance.now();
     try {
@@ -209,32 +256,36 @@ export class HostedTranscriptionQuota {
   }
 
   /** 在转发 PCM 的同一同步段内消费许可，避免排队或异步预留延长旧许可。 */
-  private async preparePermit(samples: number): Promise<(() => boolean) | undefined> {
-    if (this.closed || !Number.isSafeInteger(samples) || samples <= 0 || samples > STREAM_SAMPLE_RATE) return;
+  private async preparePermit(samples: number): Promise<TranscriptionFrameAdmission> {
+    if (this.closed || !Number.isSafeInteger(samples) || samples <= 0 || samples > STREAM_SAMPLE_RATE) return rejectFrame("service-error");
     for (let attempt = 0; attempt < maximumChecksPerFrame && !this.closed; attempt++) {
       const { db, quota, check } = await this.read(samples);
-      const current = () => !this.closed && (!check || this.checks!.isCurrent(check));
-      this.hostedHistory ||= quota.kind !== "legacy";
+      const current = () => !this.closed && (check ? this.checks!.isCurrent(check)
+        : quota.kind === "disabled" || quota.validUntil === undefined || this.now().getTime() < quota.validUntil);
+      this.hostedHistory ||= quota.kind === "metered" || (quota.kind === "disabled" && quota.reason === "not-entitled");
       if (!current()) continue;
       if (this.credit && (quota?.kind !== "metered" || String(this.credit.id) !== String(quota.id)
         || this.credit.cap !== quota.cap || this.credit.samples < samples)) await this.release();
       if (!current()) continue;
-      if (quota.kind === "legacy") return this.hostedHistory ? undefined : current;
-      if (quota.kind !== "metered") return;
-      if (!this.credit) await this.reserve(db, quota, samples);
+      if (quota.kind === "legacy") return this.hostedHistory ? rejectFrame("not-entitled") : { ok: true, consume: current };
+      if (quota.kind === "disabled") return rejectFrame(quota.reason);
+      const shortage = this.credit ? undefined : await this.reserve(db, quota, samples);
+      // close() may have happened while the reserve transaction was in flight.
       if (this.closed) break;
       if (!current()) continue;
       const credit = this.credit;
-      if (!credit) return;
+      if (!credit) return rejectFrame(shortage ?? "service-error");
       let used = false;
-      return () => {
+      return { ok: true, consume: () => {
         if (used || !current() || this.credit !== credit || credit.samples < samples) return false;
         used = true;
         credit.samples -= samples;
+        this.reservations.update(credit, -samples, false);
         return true;
-      };
+      } };
     }
     await this.release();
+    return rejectFrame("service-error");
   }
 
   private async read(samples: number): Promise<{ db: QuotaSession; quota: Quota; check?: FrameCheck }> {
@@ -243,13 +294,15 @@ export class HostedTranscriptionQuota {
       return { db: check.db, quota: check.quota, check };
     }
     const db = await this.system();
-    const quota = (await currentQuotas(db, [this.workspace], this.now())).get(this.workspace) ?? { kind: "disabled" };
+    const quota = (await currentQuotas(db, [this.workspace], this.now())).get(this.workspace) ?? notEntitled;
     return { db, quota };
   }
 
   private async reserve(db: QuotaSession, { id, cap }: Extract<Quota, { kind: "metered" }>, samples: number) {
-    if (cap < samples) return;
-    const rows = await db.query<(number | undefined)[]>(`
+    if (cap < samples) return "monthly-limit";
+    const localKey = LocalReservations.key(id, cap);
+    const before = this.reservations.inspect(localKey)?.revision;
+    const rows = await db.query<({ taken: number; remaining: number } | undefined)[]>(`
         BEGIN TRANSACTION;
         LET $used = (SELECT VALUE samples FROM ONLY $id) ?? 0;
         LET $remaining = $cap - $used;
@@ -258,15 +311,21 @@ export class HostedTranscriptionQuota {
           UPSERT $id SET samples = $used + $reserved RETURN NONE;
           $reserved;
         } ELSE { 0 };
-        RETURN $taken;
+        RETURN { taken: $taken, remaining: $remaining };
         COMMIT TRANSACTION;
       `, { id, cap, samples, grantSize }).retry({ attempts: 3, retryDelay: 20, retryable: isAtomicConflict }).collect();
-    const reserved = rows.find((row) => typeof row === "number");
-    if (reserved === 0) return;
-    if (reserved === undefined || !Number.isSafeInteger(reserved) || reserved < samples) {
+    const receipt = rows.find(row => row != null);
+    if (receipt?.taken === 0 && Number.isSafeInteger(receipt.remaining) && receipt.remaining < samples) {
+      const after = this.reservations.inspect(localKey);
+      return before && after?.revision === before && after.outstanding >= samples - receipt.remaining
+        ? "occupied" : "monthly-limit";
+    }
+    const reserved = receipt?.taken;
+    if (reserved === undefined || !Number.isSafeInteger(reserved) || reserved < samples || reserved > grantSize) {
       throw new Error("转录额度预留结果无效");
     }
-    this.credit = { id, samples: reserved, cap };
+    this.credit = { id, samples: reserved, cap, localKey };
+    this.reservations.update(this.credit, reserved, true);
   }
 
   async close() {
@@ -278,6 +337,7 @@ export class HostedTranscriptionQuota {
     const credit = this.credit;
     this.credit = undefined;
     if (!credit?.samples) return;
+    this.reservations.update(credit, -credit.samples, true);
     const db = await this.system();
     await db.query("UPDATE $id SET samples -= $samples WHERE samples >= $samples RETURN NONE;", {
       id: credit.id, samples: credit.samples,

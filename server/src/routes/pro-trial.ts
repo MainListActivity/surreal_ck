@@ -33,7 +33,7 @@ export function requireTrialObserver(options: Parameters<typeof requirePlatformO
 
 const accountReadSchema = z.object({ accountKey: z.string().trim().min(1).max(200), subject: z.string().trim().min(1).max(200) }).strict();
 
-export function createProTrialRoutes(service: Pick<ProTrialService, "accounts" | "preview" | "start" | "status">, requireUser: () => MiddlewareHandler<AppBindings> = requireOidc,
+export function createProTrialRoutes(service: Pick<ProTrialService, "accounts" | "preview" | "start" | "status" | "reminder">, requireUser: () => MiddlewareHandler<AppBindings> = requireOidc,
   observation: Pick<ProTrialObservation, "configuration" | "account"> = new ProTrialObservation(), observer: () => MiddlewareHandler<AppBindings> = requireTrialObserver,
   runtimeVersion: typeof readRuntimeVersion = readRuntimeVersion,
   jobs?: Pick<ProTrialJobs, "submit" | "status">) {
@@ -51,6 +51,10 @@ export function createProTrialRoutes(service: Pick<ProTrialService, "accounts" |
     .get("/api/ops/runtime-version", observer(), async c => {
       c.header("Cache-Control", "no-store");
       return c.json(await runtimeVersion());
+    })
+    .get("/api/workspaces/:slug/pro-trial/reminder", requireUser(), async c => {
+      c.header("Cache-Control", "private, no-store");
+      return c.json(await service.reminder(c.var.user.subject, c.req.param("slug")));
     })
     .get("/api/workspaces/:slug/pro-trial", requireUser(), async c => c.json(await service.status(c.var.user.subject, c.req.param("slug"))))
     .get("/api/pro-trial/accounts", requireUser(), async c => c.json(await service.accounts(c.var.user.subject)))

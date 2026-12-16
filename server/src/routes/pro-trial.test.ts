@@ -24,7 +24,7 @@ test("异步启动返回任务位置，GET 只读；同步客户端也由持久�
   let legacyStarts = 0;
   const app = new Hono<AppBindings>().onError(handleError);
   app.route("/", createProTrialRoutes({
-    accounts: unavailable, preview: unavailable, status: unavailable,
+    accounts: unavailable, preview: unavailable, status: unavailable, reminder: unavailable,
     start: async () => {
       legacyStarts++;
       throw new HttpError(409, "trial-provisioning", "试用正在交付");
@@ -125,7 +125,7 @@ describe("controlled read-only trial routes", () => {
     },
   }));
   const unavailable = async (): Promise<never> => { throw new Error("customer/write path must not run"); };
-  const customer = { accounts: unavailable, preview: unavailable, start: unavailable, status: unavailable };
+  const customer = { accounts: unavailable, preview: unavailable, start: unavailable, status: unavailable, reminder: unavailable };
   function createApp(reader: PlatformOperatorCapabilityReader) {
     const app = new Hono<AppBindings>();
     app.onError(handleError);

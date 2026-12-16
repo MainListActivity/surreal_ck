@@ -3,11 +3,11 @@ export function websocketProbe<T>(base: URL, path: string, headers?: Record<stri
   url.protocol = "ws:";
   const socket = new WebSocket(url, { headers });
   const frames: T[] = [];
-  let closeCode: number | undefined;
+  let closeFrame: { code: number; reason: string } | undefined;
   socket.addEventListener("message", ({ data }) => {
     if (typeof data === "string") frames.push(JSON.parse(data) as T);
   });
-  socket.addEventListener("close", ({ code }) => { closeCode = code; }, { once: true });
+  socket.addEventListener("close", ({ code, reason }) => { closeFrame = { code, reason }; }, { once: true });
 
   // 测试用有界等待允许断言多个连接的投递顺序和未投递情况。
   async function wait<R>(read: () => R | undefined, timeout = 2_500): Promise<R> {
@@ -22,6 +22,7 @@ export function websocketProbe<T>(base: URL, path: string, headers?: Record<stri
   return {
     socket, frames,
     next: (index: number, timeout?: number) => wait(() => frames[index], timeout),
-    closed: () => wait(() => closeCode),
+    closed: () => wait(() => closeFrame?.code),
+    closeFrame: () => wait(() => closeFrame),
   };
 }

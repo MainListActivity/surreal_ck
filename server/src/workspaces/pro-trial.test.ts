@@ -18,8 +18,10 @@ const input = { subject: "owner", subjectToken: "local-fixture", email: "local@e
 function harness(result: CreateWorkspaceResult, acquired: { claim: TrialClaim; lease: string | null } = { claim, lease: "lease" }) {
   const calls: CreateWorkspaceInput[] = [];
   const finishes: boolean[] = [];
-  const store: TrialStore = { accounts: async () => [{ key: "test", name: "Synthetic" }], offer: async () => claim.offer,
-    claim: async () => acquired, status: async () => null, finish: async (_claim, _lease, success) => { finishes.push(success); } };
+  const store: TrialStore = {
+    reminder: async () => null, accounts: async () => [{ key: "test", name: "Synthetic" }], offer: async () => claim.offer,
+    claim: async () => acquired, status: async () => null, finish: async (_claim, _lease, success) => { finishes.push(success); },
+  };
   const service = new ProTrialService(store, { createWorkspace: async request => { calls.push(request); return result; } }, () => new Date("2026-10-01T12:00:00Z"));
   return { calls, finishes, service };
 }
@@ -116,6 +118,7 @@ describe("explicit Pro trial service", () => {
     let leaseHeld = false;
     let runs = 0;
     const store: TrialStore = {
+      reminder: async () => null,
       accounts: async () => [], offer: async () => claim.offer, status: async () => null,
       claim: async () => {
         if (leaseHeld || state === "active") return { claim: { ...claim, state }, lease: null };
@@ -162,6 +165,7 @@ describe("explicit Pro trial service", () => {
     const finished = Promise.withResolvers<boolean>();
     const query = Promise.withResolvers<unknown>();
     const store: TrialStore = {
+      reminder: async () => null,
       accounts: async () => [], offer: async () => claim.offer, status: async () => null,
       claim: async () => ({ claim, lease: "lease" }),
       finish: async (_claim, _lease, success) => { finished.resolve(success); },

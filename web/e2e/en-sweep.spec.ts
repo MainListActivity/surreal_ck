@@ -214,3 +214,75 @@ test("普通成员能看 AI 用完提醒，不依赖转录用量，不请求账�
   await expect(page.getByRole("link")).toHaveCount(0);
   expect(billing).toBe(0);
 });
+
+test("7 / 3 / 1 天内联提醒；关闭本档、刷新不重弹，升级只给结账资格为真的管理员", async ({ page, context, baseURL }, testInfo) => {
+  test.setTimeout(60_000);
+  await context.addCookies([{ name: "mp_lang", value: "zh", url: baseURL! }]);
+  const day = 86_400_000;
+  let remainingMs = 7 * day + 1;
+  let eligible = true;
+  let billingReads = 0;
+  let posts = 0;
+  await page.route("**/api/**", route => {
+    if (route.request().method() !== "GET") { posts++; return route.abort(); }
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/pro-trial/reminder")) return remainingMs > 0
+      ? route.fulfill({ json: { endsAt: "2038-03-08T00:00:00.000Z", remainingMs } })
+      : route.fulfill({ body: "null", contentType: "application/json" });
+    if (path.endsWith("/billing/checkout")) {
+      billingReads++;
+      return route.fulfill({ json: { available: eligible, billingAdminRequired: !eligible, seatLimit: null } });
+    }
+    return route.abort();
+  });
+  const query = "/e2e/en-sweep.html?trial-expiry";
+  const reload = () => Promise.all([page.waitForResponse(response => response.url().endsWith("/pro-trial/reminder")), page.reload()]);
+  const notice = page.getByRole("complementary", { name: "试用到期提醒" });
+  const dismiss = page.getByRole("button", { name: "关闭本次试用到期提醒" });
+  const upgrade = page.getByRole("link", { name: "升级此工作区" });
+  const capture = async (stem: string) => {
+    if (process.env.CAPTURE_TRIAL_EVIDENCE === "1") await notice.screenshot({ path: testInfo.outputPath(stem + ".png") });
+  };
+
+  await page.goto(query + "#admin");
+  await reload();
+  await expect(notice).toHaveCount(0);
+  expect(billingReads).toBe(0);
+  for (const days of [7, 3, 1]) {
+    remainingMs = days * day;
+    await reload();
+    await expect(notice).toContainText("试用将在 " + days + " 天内到期");
+    await expect(notice).toContainText("不会自动扣费");
+    await expect(upgrade).toHaveAttribute("href", "/w/example/admin");
+    // The banner takes layout space. It must not overlap the workspace's content.
+    const rect = await notice.boundingBox();
+    const content = await page.getByText("Synthetic workspace content").boundingBox();
+    expect(rect && content && rect.y + rect.height <= content.y).toBe(true);
+    await capture("trial-" + days + "d-admin");
+    await dismiss.click();
+    await expect(notice).toHaveCount(0);
+    const before = billingReads;
+    await reload();
+    await expect(notice).toHaveCount(0);
+    expect(billingReads).toBe(before);
+  }
+  await page.goto(query + "#participant");
+  await reload();
+  await expect(notice).toContainText("请联系工作区管理员");
+  await expect(upgrade).toHaveCount(0);
+  const before = billingReads;
+  await capture("trial-1d-participant");
+  await reload();
+  expect(billingReads).toBe(before);
+
+  eligible = false;
+  await page.goto(query + "#billing-viewer");
+  await reload();
+  await expect(notice).toContainText("请联系计费管理员");
+  await expect(upgrade).toHaveCount(0);
+  await capture("trial-1d-billing-viewer");
+  remainingMs = 0;
+  await reload();
+  await expect(notice).toHaveCount(0);
+  expect(posts).toBe(0);
+});

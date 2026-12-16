@@ -711,7 +711,14 @@
           <span class="hint">{copy.aiDisclaimer}</span>
           {#if segments.length}<button type="button" onclick={downloadTranscript}>{copy.downloadTranscript}</button>{/if}
         </header>
-        {#if transcriptError && role === "host"}<p class="transcript-error" role="alert">{transcriptError === "captureFailed" ? copy.captureFailed : feedbackCopy.transcript[transcriptError]}</p>{/if}
+        {#if transcriptError && role === "host"}
+          <p class="transcript-error" role="alert">{transcriptError === "captureFailed" ? copy.captureFailed : feedbackCopy.transcript[transcriptError]}</p>
+          {#if transcribing && (transcriptError === "allowanceOccupied" || transcriptError === "admissionUnavailable")}
+            <button type="button" onclick={() => { if (room && transcribing && !transcriptStarting) startTranscriber(room, roomId); }}>
+              {feedbackCopy.transcript.retryTranscription}
+            </button>
+          {/if}
+        {/if}
         {#if noteStatus && role === "host"}<p class="transcript-error" role="alert">{noteStatus === "saveDetailsFailed" ? copy.saveDetailsFailed : feedbackCopy.transcript[noteStatus]}</p>{/if}
         {#if noting && role === "host"}
           <details class="note-meta">
