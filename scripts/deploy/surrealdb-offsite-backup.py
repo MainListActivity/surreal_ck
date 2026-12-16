@@ -191,7 +191,7 @@ def main():
         # 下临时目录跑一次，报告总耗时/字节/每库明细，结束即删（TemporaryDirectory）。
         # 测量无屏障保护，期间若有 DDL 会令目录复核失败——这不是错误，重测即可。
         user_pass = credentials(args.credentials)
-        workers = args.database_workers or transfer.MAX_DATABASE_WORKERS
+        workers = args.database_workers or transfer.BACKUP_WORKERS
         with tempfile.TemporaryDirectory(dir=args.scratch) as temporary:
             bundle = Path(temporary) / "bundle"
             export_started = time.monotonic()
@@ -204,8 +204,8 @@ def main():
                               "export_seconds": round(seconds, 2), "bytes": total_bytes,
                               "in_barrier_seconds": result.get("in_barrier_seconds"),
                               "phase_seconds": result.get("phase_seconds"),
-                              "note": "in_barrier_seconds 是真实备份的写暂停预测（握手后只有导出+复核在屏障内），"
-                                      "须低于硬上限 20s；export_seconds 含屏障前快照不计入。临时文件已删除"}))
+                              "note": "方案 C 无屏障：export_seconds 是全量导出总耗时（读写零中断），"
+                                      "供评估在线影响与窗口安排。临时文件已删除"}))
         return
     for required_arg in ("git_sha", "certificate", "rclone_config", "remote"):
         if getattr(args, required_arg) is None:
