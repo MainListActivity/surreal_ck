@@ -73,10 +73,12 @@ def quota_state(endpoint, auth, ns, db):
         return None
     if result["ledger"]["usage_trusted"] is not True:
         raise RuntimeError("已有配额的用量账本不可信")
+    # usage 不进清单：它是实时计数值而非定义。方案 C 无屏障——采集时刻的 usage
+    # 与导出快照的行数没有可比性（写入在导出期间继续），恢复时 REBUILD 按数据
+    # 重建，正确性锚点是逐表 counts 核对而非 usage 比对。
     return {
         "definition": upgrade.sql(endpoint, auth, quota + ";", ns, db),
         "rules": result["policy"]["rules"],
-        "usage": result["usage"],
     }
 
 
@@ -147,64 +149,84 @@ def snapshot(endpoint, auth, *, include_counts=True, viewer_observations=None, w
     return {"namespaces": output, "defaults": defaults, "config": config}
 
 
+# 字符串字面量（完整、支持反斜杠转义）| 括号 | 裸引号（跨行字符串的起点）。
+# 完整字符串优先匹配；裸引号兜底——它意味着字符串在本行内没有闭合。
+_TOKEN_RE = re.compile(
+    rb'''"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'|[\[\]{}\'"]''')
+_CLOSE_RE = {
+    b"'": re.compile(rb"\\.|\'"),
+    b'"': re.compile(rb'\\.|"'),
+}
+
+
 def count_export_rows(path):
     """从导出文件内容统计每表行数——与数据天然一致，不依赖任何在线查询。
 
     导出按 `-- TABLE DATA: <table>` 分节，每节一个或多个 `INSERT [ {...}, ... ];`。
     行数 = 数组顶层对象个数：扫描时跟踪字符串与括号深度，深度 1（数组层）上的
-    `{` 开一新行。SurrealQL 字符串用单双引号，反斜杠转义。
+    `{` 开一新行。SurrealQL 字符串用单双引号，反斜杠转义，可跨行——
+    节标题与注释行只在「深度 0 且不在字符串内」时才承认，用户正文里换行后
+    以 -- 开头、或含 `-- TABLE DATA: ` 的文本不会被误判。
     """
     counts = {}
     table = None
     depth = 0
     in_string = None
-    escaped = False
     in_row = False
     with open(path, "rb") as source:
-        for raw in source:
-            line = raw.decode("utf-8", errors="strict")
-            stripped = line.strip()
-            if stripped.startswith("-- TABLE DATA: "):
-                table = stripped[len("-- TABLE DATA: "):].strip()
-                counts.setdefault(table, 0)
-                depth = 0
-                in_row = False
-                continue
-            if stripped.startswith("--"):
-                continue
-            if table is None or "INSERT" not in stripped and depth == 0:
-                # 非数据行（DEFINE/OPTION/空行）；只有 INSERT 开始后括号深度才非零
-                if not stripped.startswith("INSERT"):
+        for line in source:
+            pos = 0
+            # 行首继承状态：字符串可能跨行——先找它在本行的闭合点。
+            if in_string is not None:
+                close = None
+                for hit in _CLOSE_RE[in_string].finditer(line):
+                    if hit.group() == in_string:
+                        close = hit.end()
+                        break
+                if close is None:
+                    continue  # 整行都在字符串内
+                in_string = None
+                pos = close
+            elif depth == 0:
+                stripped = line.strip()
+                if stripped.startswith(b"-- TABLE DATA: "):
+                    table = stripped[len(b"-- TABLE DATA: "):].strip().decode("utf-8")
+                    counts.setdefault(table, 0)
+                    depth = 0
+                    in_row = False
                     continue
-            i = 0
-            if stripped.startswith("INSERT"):
-                # 找到数组起点
-                i = line.find("[")
-                if i < 0:
+                if stripped.startswith(b"--"):
                     continue
-                depth = 1
-                i += 1
-            while i < len(line):
-                ch = line[i]
-                if in_string is not None:
-                    if escaped:
-                        escaped = False
-                    elif ch == "\\":
-                        escaped = True
-                    elif ch == in_string:
-                        in_string = None
-                elif ch in ("'", '"'):
-                    in_string = ch
-                elif ch in "[{":
-                    if ch == "{" and depth == 1 and not in_row:
+                if table is None:
+                    continue
+                if stripped.startswith(b"INSERT"):
+                    bracket = line.find(b"[", pos)
+                    if bracket < 0:
+                        continue
+                    depth = 1
+                    pos = bracket + 1
+                else:
+                    continue  # 非数据行（DEFINE/OPTION/空行）
+            if table is None:
+                continue
+            for token in _TOKEN_RE.finditer(line, pos):
+                text = token.group()
+                head = text[:1]
+                if head in (b"'", b'"'):
+                    if len(text) == 1:
+                        # 裸引号：字符串开启且本行未闭合——其余内容全是字符串。
+                        in_string = text
+                        break
+                    continue  # 完整字符串：与计数无关
+                if head in (b"[", b"{"):
+                    if head == b"{" and depth == 1 and not in_row:
                         counts[table] += 1
                         in_row = True
                     depth += 1
-                elif ch in "]}":
+                else:  # ] 或 }
                     depth -= 1
-                    if ch == "}" and depth == 1:
+                    if head == b"}" and depth == 1:
                         in_row = False
-                i += 1
     return counts
 
 
@@ -248,7 +270,9 @@ def capture_db_metadata(endpoint, auth, ns, db, ddl):
 
 def export_db_stable(endpoint, auth, ns, db, ddl, raw, restore, attempts=3):
     """方案 C 逐库自洽导出：元数据采集与导出之间不设全局屏障，靠「采集→导出→复核」
-    重试收敛。复核发现 DDL 漂移（迁移/建表/删表在跑）即整库重采重导；连续 attempts
+    重试收敛。复核只比较定义类元数据（目录/表结构/配额 definition+rules）——
+    配额 usage 等实时计数值不参与（quota_state 本就只采定义）。复核发现 DDL 漂移
+    （迁移/建表/删表在跑）即整库重采重导；连续 attempts
     次仍漂移则判失败——导出本身是单事务一致快照，但清单必须准确描述它，持久漂移
     意味着无法确知清单对应哪份内容。库在导出中途被删除（归档）抛 FileNotFoundError
     语义由调用方按 NS 复核区分。"""

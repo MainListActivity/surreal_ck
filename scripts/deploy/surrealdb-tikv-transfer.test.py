@@ -347,6 +347,59 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(receipt["catalog"]["namespaces"]["empty"]["definition"],
                          "DEFINE NAMESPACE empty")
 
+
+    def test_count_export_rows_multiline_string_never_misreads_comments_or_sections(self):
+        # 用户正文可含：换行后以 -- 开头的行、-- TABLE DATA: 文本、引号与反斜杠。
+        # 它们都在字符串内——节标题/注释只在深度 0 且不在字符串时承认。
+        q = chr(34)
+        bs = chr(92)
+        body1 = "first line" + chr(10) + "-- looks-like-comment" + chr(10) + "-- TABLE DATA: injected" + chr(10) + "tail"
+        row1 = "{ id: notes:1, body: " + q + body1 + q + " }"
+        body2 = "esc " + bs + q + " quote " + bs + bs + " end"
+        row2 = "{ id: notes:2, body: " + q + body2 + q + " }"
+        content = (
+            b"-- TABLE DATA: notes\n"
+            + ("INSERT [ " + row1 + ", " + row2 + " ];\n").encode()
+            + b"-- TABLE DATA: real\n"
+            + b"INSERT [ { id: real:1 } ];\n"
+        )
+        path = self.bundle / "multiline.surql"
+        path.write_bytes(content)
+        counts = transfer.count_export_rows(path)
+        self.assertEqual(counts.get("notes"), 2)
+        self.assertEqual(counts.get("real"), 1)
+        self.assertNotIn("injected", counts, "字符串里的假节标题不得建表")
+
+    def test_count_export_rows_escaped_backslash_before_quote(self):
+        # 反斜杠转义反斜杠——其后的引号是闭合引号而非转义引号。
+        q = chr(34)
+        bs = chr(92)
+        val = q + "ends with backslash" + bs + bs + q  # "ends with backslash\\"
+        row1 = "{ id: t:1, s: " + val + " }"
+        content = (
+            b"-- TABLE DATA: t\n"
+            + ("INSERT [ " + row1 + ", { id: t:2 } ];\n").encode()
+        )
+        path = self.bundle / "escbk.surql"
+        path.write_bytes(content)
+        self.assertEqual(transfer.count_export_rows(path), {"t": 2})
+
+    def test_quota_state_excludes_usage_from_manifest(self):
+        # usage 是实时计数值——进清单会让任何导出期写入被误判为 DDL 漂移。
+        def sql(endpoint, auth, statement, ns, db=None, **kw):
+            if statement.endswith("STRUCTURE;"):
+                return {"policy": {"rules": {"r": 1}},
+                        "ledger": {"usage_trusted": True},
+                        "usage": {"tables": [{"record": {"used": 42}}]}}
+            return {"definition": "DEFINE QUOTA ..."}
+
+        with patch.object(transfer.upgrade, "sql", side_effect=sql):
+            state = transfer.quota_state("e", (), "ns", "db")
+        self.assertIsNotNone(state)
+        self.assertIn("definition", state)
+        self.assertIn("rules", state)
+        self.assertNotIn("usage", state, "usage 不得进清单——实时计数值无比对意义")
+
     def test_export_retries_per_db_ddl_drift_and_fails_when_persistent(self):
         # 采集→导出→复核之间 DDL 漂移：重采重导；连续 3 次仍漂移判失败。
         # 漂移用 tables 元数据逐次变化模拟；transform/digest 打桩隔离文件层。
