@@ -33,6 +33,12 @@ LOOPBACK_SNIPPET=${SCK_BG_LOOPBACK_SNIPPET:-/etc/caddy/db-loopback.caddy}
 CADDYFILE=${SCK_BG_CADDYFILE:-/etc/caddy/Caddyfile}
 CADDYDIR=$(dirname "$CADDYFILE")
 DRAIN_NETRC=${SCK_BG_DRAIN_NETRC:-/etc/surrealdb/drain.netrc}
+BG_TARGET=surrealdb-blue-green.target
+HONO_DROPIN_DIR=/etc/systemd/system/surreal-ck-hono.service.d
+HONO_BG_DROPIN=$HONO_DROPIN_DIR/20-blue-green.conf
+LEGACY_DROPIN_DIR=/etc/systemd/system/surrealdb.service.d
+LEGACY_GUARD_DROPIN=$LEGACY_DROPIN_DIR/50-blue-green-guard.conf
+ADOPTED_MARKER_NAME=adopted
 DRAIN_BUDGET_SEC=${SCK_BG_DRAIN_BUDGET:-120}
 STREAM_CLOSE_DELAY=${SCK_BG_STREAM_CLOSE_DELAY:-180}   # 秒；必须 > DRAIN_BUDGET_SEC
 READY_BUDGET_SEC=${SCK_BG_READY_BUDGET:-90}
@@ -156,6 +162,77 @@ check_peer_key() {
   fi
 }
 
+# ---------- origin 依赖与 legacy 启动守卫 ----------
+# 阻断分析：hono 主单元与 10-db-dependency.conf 的 Wants=surrealdb.service 不看 enabled——
+# adopt 后任何 origin 重启都会拉起旧单元（Restart=always 一直抢 8000）；整机重启时旧库可能
+# 先于 caddy 占住 8000 致 caddy 启动失败。处理：drop-in 把 hono 的 Wants/After 重置并指向
+# 中性 target（蓝绿锚点，不拉任何单元——接流色由 enable 独立自启、caddy 独立自启）；
+# legacy 加 ConditionPathExists 守卫：adopted 标记存在时拒绝启动。生产禁止 mask，不用。
+install_bg_target() {
+  # 中性锚点 target——无依赖，只为依赖改写提供稳定目标。幂等。
+  if [[ ! -f /etc/systemd/system/$BG_TARGET ]]; then
+    printf '[Unit]\nDescription=SurrealDB blue-green anchor (no dependencies)\n\n[Target]\n' \
+      > /etc/systemd/system/$BG_TARGET || fail "写 $BG_TARGET 失败"
+    note "已安装中性锚点 $BG_TARGET"
+  fi
+}
+
+hono_deps_to_bg() {
+  install_bg_target
+  mkdir -p "$HONO_DROPIN_DIR"
+  # Wants=/After= 空赋值重置列表（systemd drop-in 语义）——覆盖主单元与 10-db-dependency.conf 两处
+  printf '[Unit]\nWants=\nAfter=\nWants=%s\nAfter=%s\n' "$BG_TARGET" "$BG_TARGET" \
+    > "$HONO_BG_DROPIN" || fail "写 hono 依赖 drop-in 失败"
+  chmod 0644 "$HONO_BG_DROPIN"
+  note "hono 依赖已改写指向 $BG_TARGET（$HONO_BG_DROPIN）"
+}
+
+hono_deps_restore() {
+  rm -f "$HONO_BG_DROPIN"
+  note "hono 依赖 drop-in 已移除——恢复 legacy 原始依赖"
+}
+
+legacy_guard_on() {
+  mkdir -p "$LEGACY_DROPIN_DIR"
+  # adopted 标记存在则 legacy 拒绝启动——origin Wants 残留、误 systemctl start、开机自启全挡住
+  printf '[Unit]\nConditionPathExists=!%s/%s\n' "$STATE" "$ADOPTED_MARKER_NAME" \
+    > "$LEGACY_GUARD_DROPIN" || fail "写 legacy 守卫 drop-in 失败"
+  chmod 0644 "$LEGACY_GUARD_DROPIN"
+  systemctl daemon-reload
+  note "legacy 启动守卫已启用（$ADOPTED_MARKER_NAME 标记存在即拒启）"
+}
+
+legacy_guard_off() {
+  rm -f "$LEGACY_GUARD_DROPIN"
+  systemctl daemon-reload
+  note "legacy 启动守卫已解除"
+}
+
+# host-health 监控清单改写：DEFAULT_UNITS 写死 surrealdb.service，adopt 后误报 critical。
+# HOST_HEALTH_UNITS 环境变量可覆盖——adopt/switch/rollback 后把接流色写进 drop-in；
+# 未接流色本就不 active，静态清单含它会误报，所以只列接流色。revert 后还原。
+HOST_HEALTH_DROPIN=/etc/systemd/system/sck-host-health.service.d/20-blue-green.conf
+
+host_health_track() {
+  # $1=接流色。host-health 单元不存在则跳过（drill/未装机环境）
+  [[ -d /etc/systemd/system ]] || return 0
+  systemctl list-unit-files sck-host-health.service >/dev/null 2>&1 || return 0
+  mkdir -p "$(dirname "$HOST_HEALTH_DROPIN")"
+  printf '[Service]\nEnvironment=HOST_HEALTH_UNITS=sck-tikv-pd.service,sck-tikv-store.service,surrealdb-bg@%s.service,caddy.service,surreal-ck-hono.service\n' "$1" \
+    > "$HOST_HEALTH_DROPIN" || { note "警告: host-health drop-in 写入失败——人工核对监控清单"; return 0; }
+  chmod 0644 "$HOST_HEALTH_DROPIN"
+  systemctl daemon-reload 2>/dev/null || true
+  note "host-health 监控清单已跟踪接流色 $1"
+}
+
+host_health_restore() {
+  if [[ -f $HOST_HEALTH_DROPIN ]]; then
+    rm -f "$HOST_HEALTH_DROPIN"
+    systemctl daemon-reload 2>/dev/null || true
+    note "host-health 监控清单已还原默认"
+  fi
+}
+
 # ---------- db 探测 ----------
 wait_ready_port() {
   local port=$1 budget=${2:-$READY_BUDGET_SEC}
@@ -269,12 +346,24 @@ PY
 # ---------- prepare ----------
 cmd_prepare() {
   need_root
-  local color=${1:-}
-  [[ $color == blue || $color == green ]] || fail "用法: $0 prepare <blue|green>"
+  local color=${1:-} image_arg="" receipt_arg=""
+  shift || true
+  while [[ $# -gt 0 ]]; do
+    case $1 in
+      --image) image_arg=$2; shift 2 ;;
+      --receipt) receipt_arg=$2; shift 2 ;;
+      *) fail "未知参数: $1（用法: prepare <色> [--image repo@sha256:…] [--receipt receipt.json]）" ;;
+    esac
+  done
+  [[ $color == blue || $color == green ]] || fail "用法: $0 prepare <blue|green> [--image …] [--receipt …]"
   note "== prepare $color（不改在用服务） =="
   mkdir -p "$STATE"; chmod 700 "$STATE"
   [[ -f $CONFIGURE_PY ]] || fail "缺 surrealdb-bg-configure.py（与脚本同目录）"
-  python3 "$CONFIGURE_PY" "$color" || fail "配置生成失败"
+  if [[ -n $image_arg ]]; then
+    python3 "$CONFIGURE_PY" "$color" --image "$image_arg" || fail "配置生成失败"
+  else
+    python3 "$CONFIGURE_PY" "$color" || fail "配置生成失败"
+  fi
   check_peer_key "$BG_ENV_DIR/$color.unit.env"
   local img=""
   [[ -f $BG_ENV_DIR/$color.unit.env ]] && img=$(grep '^SURREAL_BG_IMAGE=' "$BG_ENV_DIR/$color.unit.env" | cut -d= -f2- || true)
@@ -283,6 +372,19 @@ cmd_prepare() {
   local ver
   ver=$(podman run --rm --pull=never --network=none --cgroups=disabled "$img" version 2>/dev/null | awk '{print $1}') || fail "镜像无法试运行"
   note "image version: $ver"
+  if [[ -n $receipt_arg ]]; then
+    [[ -f $receipt_arg ]] || fail "receipt 文件不存在: $receipt_arg"
+    python3 - "$receipt_arg" "$ver" <<'RCPT' || fail "receipt 与镜像不匹配——拒绝继续"
+import json, sys
+receipt = json.load(open(sys.argv[1]))
+want = receipt.get("version", "")
+got = sys.argv[2]
+if not want or want != got:
+    raise SystemExit(f"receipt version {want!r} != 镜像 version {got!r}")
+digest = receipt.get("image", {}).get("layout_index_digest") or ""
+print(f"receipt 核验 ok: version {got}" + (f"，index digest {digest[:19]}…" if digest else ""))
+RCPT
+  fi
   grep -q 'tikv://' "$BG_ENV_DIR/$color.unit.env" || note "警告: storage 非 tikv——人工核对"
   phase_mark "prepare-$color"
   note "prepare: PASS"
@@ -300,15 +402,19 @@ bg_trap_bootstrap() {
 
 # adopt 安全还原：任何阶段失败/中断都回到 legacy 形态。
 # 幂等、best-effort；每一步独立容错，目标是「legacy 在 8000 上服务 + caddy 配置还原」。
+# 确认 $STABLE_PORT 的监听进程就是 legacy 的数据库进程（而不是 caddy 反代到新色）。
+# 经 caddy 探测会误报——legacy 绑定失败时 8000 仍可能被 caddy 占着转发到新色。
+stable_is_legacy() {
+  # legacy 直占时，caddy 配置已还原为直反代 legacy——但此刻若 caddy 仍在反代新色，
+  # 本函数必须返回假。判据：8000 上没有 caddy 监听，且 legacy 单元 active。
+  systemctl is-active --quiet "$LEGACY_UNIT" || return 1
+  ! ss -ltnp 2>/dev/null | grep -E "127\.0\.0\.1:$STABLE_PORT\b" | grep -qi caddy || return 1
+  curl -fsS --max-time 3 "http://127.0.0.1:$STABLE_PORT/health" >/dev/null 2>&1
+}
+
 adopt_restore() {
-  note "退回: 开始 adopt 自动还原"
-  systemctl enable "$LEGACY_UNIT" 2>/dev/null || true
-  systemctl start "$LEGACY_UNIT" 2>/dev/null || true
-  if wait_ready_port "$STABLE_PORT" 60; then
-    note "退回: legacy 已在 $STABLE_PORT 就绪"
-  else
-    note "!! 退回: legacy 60s 未就绪——人工紧急介入"
-  fi
+  note "退回: 开始 adopt 自动还原（顺序：先还原 caddy 释放 $STABLE_PORT，再启 legacy，最后停新色）"
+  # 1. 先还原 Caddyfile 并 reload——把 8000 从 caddy 反代手里放出来，legacy 才绑得上
   if [[ -f $STATE/Caddyfile.backup ]]; then
     write_caddy_secure "$STATE/Caddyfile.backup" "$CADDYFILE" \
       && note "退回: Caddyfile 已还原（root:caddy 640 已断言）" \
@@ -319,8 +425,45 @@ adopt_restore() {
       note "!! 退回: 还原后 validate 失败——人工处理"
     fi
   fi
-  if stable_healthy; then
-    note "退回: $STABLE_PORT 健康——还原完成"
+  # 2. 解除守卫与标记、还原 hono 依赖，再启动 legacy 并核验 8000 监听者确为 legacy
+  legacy_guard_off
+  rm -f "$STATE/$ADOPTED_MARKER_NAME"
+  hono_deps_restore
+  host_health_restore
+  systemctl enable "$LEGACY_UNIT" 2>/dev/null || true
+  systemctl start "$LEGACY_UNIT" 2>/dev/null || true
+  if wait_ready_port "$STABLE_PORT" 60 && stable_is_legacy; then
+    note "退回: legacy 已在 $STABLE_PORT 就绪（监听者核验为 legacy 本体）"
+  else
+    note "!! 退回: legacy 60s 未就绪或 8000 监听者非 legacy——人工紧急介入"
+  fi
+  # 3. 停掉新色——不留两个节点同时运行（重叠期目录/写语义不保证）。
+  #    $1=drain 时（revert-legacy：caddy 已还原、客户端有处可迁）先排空再停，迁移干净；
+  #    adopt 失败路径不传——流量本就该全回 legacy，直接停。
+  if [[ ${1:-} == drain ]]; then
+    local ac="" acport=""
+    ac=$(active_color 2>/dev/null || true)
+    if [[ $ac == blue || $ac == green ]]; then
+      acport=$(color_port "$ac")
+      drain_api "$acport" POST >/dev/null 2>&1 || true
+      if wait_drained "$acport"; then
+        note "退回: $ac 已排空"
+      else
+        note "退回: $ac ${DRAIN_BUDGET_SEC}s 未排尽——残留连接随停止硬切"
+      fi
+    fi
+  fi
+  for c in blue green; do
+    if systemctl is-active --quiet "$UNIT_PREFIX@$c.service" 2>/dev/null; then
+      systemctl stop "$UNIT_PREFIX@$c.service" 2>/dev/null \
+        && note "退回: 新色 $c 已停止" \
+        || note "!! 退回: 新色 $c 停止失败——人工核对（两节点并存风险）"
+    fi
+  done
+  if stable_is_legacy; then
+    note "退回: $STABLE_PORT 健康且为 legacy 本体——还原完成"
+  elif stable_healthy; then
+    note "!! 退回: $STABLE_PORT 健康但监听者非 legacy——人工核对形态"
   else
     note "!! 退回: $STABLE_PORT 仍不健康——人工紧急介入"
   fi
@@ -435,7 +578,11 @@ PYEOF
   fi
   note "stage2 预检通过——停 legacy 并接管 $STABLE_PORT"
 
-  # 6. 停 legacy → 原子 mv 接管 → reload → 测空窗。此窗口内任何失败由 trap/adopt_restore 兜底
+  # 6. 依赖改写+legacy 守卫先行，再停 legacy → 原子 mv 接管 → reload → 测空窗
+  hono_deps_to_bg
+  touch "$STATE/$ADOPTED_MARKER_NAME"
+  legacy_guard_on
+  systemctl daemon-reload
   systemctl stop "$LEGACY_UNIT"
   systemctl disable "$LEGACY_UNIT" 2>/dev/null || true
   local t0 t1
@@ -454,6 +601,7 @@ PYEOF
   # 7. enable 只留接流色
   systemctl enable "$UNIT_PREFIX@$color.service" 2>/dev/null || true
   echo "$color" > "$STATE/active-color"
+  host_health_track "$color"
   rm -f "$STATE/adopt-in-progress"
   phase_mark adopt
   trap - ERR HUP INT TERM EXIT
@@ -469,22 +617,8 @@ cmd_revert_legacy_inner() {
   note "== revert-legacy 开始 $(date -u '+%F %T') =="
   echo in-progress > "$STATE/adopt-in-progress"   # 复用 adopt 还原语义：中断即回 legacy
   rm -f "$STATE/phase-adopt"                        # 让 adopt_restore 判定成立
-  adopt_restore
-  # caddy 已还原直反代 legacy——此时 drain 接流色，客户端经公网/环回重连即落到 legacy，可干净排空
-  local ac="" acport=""
-  ac=$(active_color 2>/dev/null || true)
-  if [[ $ac == blue || $ac == green ]]; then
-    acport=$(color_port "$ac")
-    drain_api "$acport" POST >/dev/null 2>&1 || true
-    if wait_drained "$acport"; then
-      note "退回: $ac 已排空"
-    else
-      note "退回: $ac ${DRAIN_BUDGET_SEC}s 未排尽——残留连接随停止硬切（revert 为应急路径）"
-    fi
-  fi
-  # 停掉两色、恢复 enable 状态
-  systemctl stop "$UNIT_PREFIX@blue.service" 2>/dev/null || true
-  systemctl stop "$UNIT_PREFIX@green.service" 2>/dev/null || true
+  # caddy 先还原直反代 legacy、再启 legacy——此时 drain 接流色，客户端有处可迁，干净排空后停色
+  adopt_restore drain
   systemctl disable "$UNIT_PREFIX@blue.service" 2>/dev/null || true
   systemctl disable "$UNIT_PREFIX@green.service" 2>/dev/null || true
   rm -f "$STATE/adopt-in-progress" "$STATE/active-color"
@@ -533,6 +667,7 @@ cmd_switch_inner() {
     note "警告: $old ${DRAIN_BUDGET_SEC}s 未排空——新色已接流，旧色保留运行；人工判断继续等或 rollback $old"
   fi
   echo "$color" > "$STATE/active-color"
+  host_health_track "$color"
   phase_mark "switch-done"
   rm -f "$STATE/op-in-progress"
   trap - ERR HUP INT TERM EXIT
@@ -570,6 +705,7 @@ cmd_rollback_inner() {
   wait_ready_port "$port" || fail "回退色未就绪——人工介入"
   caddy_switch_to "$port"
   echo "$color" > "$STATE/active-color"
+  host_health_track "$color"
   note "rollback: 已切回 $color——另一色排空后 stop-old"
   rm -f "$STATE/op-in-progress"
   trap - ERR HUP INT TERM EXIT
