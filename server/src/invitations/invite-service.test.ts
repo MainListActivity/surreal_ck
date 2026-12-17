@@ -1,3 +1,4 @@
+import { refillPriority } from "../workspaces/refill-priority";
 import { describe, expect, test } from "bun:test";
 import type { CreateOpsInvitation } from "@surreal-ck/shared";
 import type { CreateWorkspaceResult } from "../workspaces/create-workspace";
@@ -406,11 +407,13 @@ describe("G2 InviteService", () => {
     const { service, store } = makeService({ idp, syncWindowMs: 1 });
     const pending = service.provision(ACTOR, input());
     await started.promise;
+    expect(refillPriority.busy).toBe(true);
     expect(await pending).toMatchObject({ status: "processing", delivery: { activationUrl: null } });
     const row = store.rows.get(input().idempotencyKey)!;
     store.rows.set(row.idempotencyKey, { ...row, processingSince: new Date(Date.now() - 241_000).toISOString() });
     expect(await service.provision(ACTOR, input())).toMatchObject({ status: "processing", replayed: true });
     expect(store.markProcessingCalls).toBe(0);
+    expect(refillPriority.busy).toBe(true);
     const activationUrl = "https://idp.example.test/activate?token=fixture";
     reply.resolve(Response.json({
       user: { id: "user-1", email: input().email, status: "provisioned" },
@@ -422,6 +425,7 @@ describe("G2 InviteService", () => {
     }
     expect(await service.collect(input().idempotencyKey)).toMatchObject({ activationUrl });
     expect(await service.collect(input().idempotencyKey)).toMatchObject({ activationUrl: null });
+    expect(refillPriority.busy).toBe(false);
   });
 
   test("僵死 processing（上轮断连）→ 同参重发续跑并完成；读回首签 URL 一并下发", async () => {

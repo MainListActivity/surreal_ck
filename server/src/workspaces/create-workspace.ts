@@ -1472,6 +1472,7 @@ async function tryCreateWorkspace({
   console.info("[provisioning] saga completed", {
     slug: input.slug, dbName: provisionedDbName, resumed: sagaResult.resumed,
     elapsedMs: Math.round(performance.now() - sagaStarted),
+    ...sagaResult.timing,
   });
 
   let templateVersion = 0;

@@ -11,7 +11,21 @@ export function reportBackupVisibility() {
   }
 }
 
-export function backupActive(probe: (path: string) => boolean = path => !!statSync(path, { throwIfNoEntry: false })) {
+// 记录实际观察到的边沿，便于与主机备份起止、补池开始和 ready 时间对照。
+export function backupProbe(stat: (path: string) => boolean, report: (active: boolean) => void) {
+  let last = false;
+  return (path: string) => {
+    const active = stat(path);
+    if (last !== active) report(active);
+    last = active;
+    return active;
+  };
+}
+
+const probeDirectory = backupProbe(path => !!statSync(path, { throwIfNoEntry: false }),
+  active => console.info("[reserve] backup changed", { active }));
+
+export function backupActive(probe: (path: string) => boolean = probeDirectory) {
   try {
     return probe(directory);
   } catch {

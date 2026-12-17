@@ -38,3 +38,7 @@
 正式单元 surrealdb-offsite-backup.service 为 oneshot，可能在整个导出期间处于 activating。以 systemd 创建和回收的 /run/surreal-ck-backup 为信号，不按定时器时刻猜测，也不覆盖单元外的手工导出。在 origin 的服务账号及挂载命名空间内确认 /run 可搜索，核对启动日志 backup visibility 和主机 RuntimeDirectory、RuntimeDirectoryPreserve。目录本身 0700 不妨碍 stat 目录项。若主机未采用此配置，须由主机维护人设置 RuntimeDirectory=surreal-ck-backup、RuntimeDirectoryPreserve=no，并让 origin 可见父目录。访问报错时暂停后台，目录不可见但返回 ENOENT 时无法与未运行区分，须在真实备份期间交叉核对。补池在事务边界暂停，保留续租和空池告警，前台不等待。inventory 仅在首次、数量变化或距上次记录满十五分钟时输出。
 
 新库模板按本次开通实测耗时更新每条 DDL 的估值。初始常态 110ms，备份期间至少 260ms，另留 500ms 固定开销，每个合批预算 10 秒。不可拆的单版本独立执行，可能超过预算。客户端超时后先核对持久检查点。recovered 表示已提交，split 表示已用围栏排除迟到提交，改为两半分别提交。进度按已安装版本计算，剩余秒数仅估算模板阶段。索引异步构建后须逐批确认 ready，恢复时复查目录。查询错误按 error、durationMs 定位，SQL 中的 THROW 文本不能作为围栏丢失证据。
+
+邀请从开始执行建号任务、自助试用从开始登记申请起暂停补池，直到对应任务结束。收到 processing 后任务仍在运行，重复请求不释放原任务的计数。仅建账号的 trialReady 不占用前台开通计数。
+
+saga completed 记录五段互不重叠的耗时。reserveMs 包含候选预读和认领（claim 是其子集），sourceMs 为套餐与订阅来源，entitlementMs 为权益、投影和物理库确认，nativeMs 为原生配额核验及必要的安装与重建，writebackMs 为配额结果和阶段回写。backup changed 为 origin 观察到的运行目录状态变化，非主机的精确起止时间。用 refill started、refill resumed 和 ready 的库名关联构建，核对备份期间是否有新启动或续建。
