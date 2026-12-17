@@ -38,6 +38,8 @@ export default defineConfig({
           // 从构建图读取哈希和静态依赖，避免硬编码文件名或跨发布引用旧包。
           const files = new Set<string>();
           const loginFiles = new Set<string>();
+          const signInFiles = new Set<string>();
+          const signInStyles = new Set<string>();
           function include(file: string, target: Set<string>) {
             const chunk = bundle?.[file];
             if (!chunk || chunk.type !== "chunk" || target.has(file) || chunk.isEntry) return;
@@ -48,6 +50,16 @@ export default defineConfig({
             if (chunk.type !== "chunk") continue;
             if (chunk.moduleIds.some((id) => /\/src\/lib\/(auth|route|api)\.ts$/.test(id))) include(chunk.fileName, files);
             if (chunk.moduleIds.some((id) => id.endsWith("/src/lib/auth.ts"))) include(chunk.fileName, loginFiles);
+            if (chunk.moduleIds.some((id) => id.endsWith("/src/routes/auth/login.svelte"))) {
+              include(chunk.fileName, signInFiles);
+            }
+          }
+          // 只预取当前构建的静态文件。预取不挂载登录页，不读取用户、不开会话。
+          for (const file of signInFiles) {
+            const chunk = bundle[file];
+            if (chunk?.type === "chunk") {
+              for (const css of chunk.viteMetadata?.importedCss ?? []) signInStyles.add(css);
+            }
           }
           // 登录后的 App 和直连 SDK 在列表请求之后才会执行。提前传输这两个
           // 大模块，不递归抢占连接，也不把页面、图表或会议模块引入其他路由。
@@ -66,18 +78,30 @@ export default defineConfig({
           const marker = '<link rel="stylesheet"';
           const hints = [...files].filter((file) => !html.includes(`href="/${file}"`));
           const authHints = [...loginFiles].filter((file) => !html.includes(`href="/${file}"`));
-          if ((!hints.length && !authHints.length) || !html.includes(marker)) return;
+          const loginView = [...signInFiles].filter((file) => !loginFiles.has(file) && !html.includes(`href="/${file}"`));
+          const loginCss = [...signInStyles].filter((file) => !html.includes(`href="/${file}"`));
+          if ((!hints.length && !authHints.length && !loginView.length) || !html.includes(marker)) return;
           const script = `<script>(() => {
             const path = location.pathname;
-            let selected;
+            let selected, preloadLogin = false;
             if (path === "/auth/login" || path === "/auth/callback") {
               selected = ${JSON.stringify(authHints)};
+              preloadLogin = path === "/auth/login" && location.search === "";
             } else if (path === "/" || path.startsWith("/w/")) {
               let live = false;
               try { live = Number(sessionStorage.getItem("oidc.exp")) * 1000 > Date.now(); } catch {}
               // 只预载通用静态代码。是否有会话、是否跳转、能否兑换码仍通过原有入口判定。
               selected = live ? ${JSON.stringify(hints)} : ${JSON.stringify(authHints)};
+              preloadLogin = !live && path === "/";
             } else { return; }
+            if (preloadLogin) {
+              selected = selected.concat(${JSON.stringify(loginView)});
+              for (const file of ${JSON.stringify(loginCss)}) {
+                const link = document.createElement("link");
+                link.rel = "preload"; link.as = "style"; link.crossOrigin = ""; link.href = "/" + file;
+                document.head.append(link);
+              }
+            }
             for (const file of selected) {
               const link = document.createElement("link");
               link.rel = "modulepreload";

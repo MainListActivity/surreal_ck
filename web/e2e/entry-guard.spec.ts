@@ -156,6 +156,39 @@ test("在入口和样式前预载，登录页只预载认证客户端、不预�
   }
 });
 
+test("匿名入口只预载本次构建的登录视图，不执行、不改变回调与会话判定", async ({ page }) => {
+  // 阻塞应用入口。此时可见的提示只来自 document；不可能是挂载后动态导入的副作用。
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(entry, async route => {
+    await gate;
+    await route.continue().catch(() => undefined);
+  });
+  const runtimeCalls: string[] = [];
+  page.on("request", req => {
+    const url = new URL(req.url());
+    if (url.hostname !== "127.0.0.1" || url.pathname.startsWith("/api/")) runtimeCalls.push(url.pathname);
+  });
+  try {
+    for (const [url, expectedView] of [
+      ["/", true], ["/auth/login", true], ["/auth/callback", false],
+      ["/auth/login?signedOut=1", false], ["/auth/login?switchAccount=1", false],
+    ] as const) {
+      await page.goto(url, { waitUntil: "commit" });
+      await expect.poll(() => page.locator('link[rel="modulepreload"][href^="/assets/auth-"]').count()).toBe(1);
+      await expect(page.locator('link[rel="modulepreload"][href^="/assets/login-"]:not([href^="/assets/login-loop-"])')).toHaveCount(expectedView ? 1 : 0);
+      await expect(page.locator('link[rel="preload"][as="style"][href^="/assets/login-"]')).toHaveCount(expectedView ? 1 : 0);
+      await expect(page.locator('link[rel="modulepreload"][href*="WorkspaceScreen-"],link[rel="modulepreload"][href*="EditorScreen-"]')).toHaveCount(0);
+    }
+    // 已登录的根路由仍按原工作区逻辑，不为它下载登录表单。
+    await page.evaluate(() => sessionStorage.setItem("oidc.exp", String(Math.floor(Date.now() / 1000) + 60)));
+    await page.goto("/", { waitUntil: "commit" });
+    await expect.poll(() => page.locator('link[rel="modulepreload"][href^="/assets/App-"]').count()).toBe(1);
+    await expect(page.locator('link[rel="modulepreload"][href^="/assets/login-"]:not([href^="/assets/login-loop-"])')).toHaveCount(0);
+    expect(runtimeCalls).toEqual([]);
+  } finally { release(); }
+});
+
 test("冷启动不能用预期工作区路由或本地会话绕过名单结果", async ({ page }) => {
   await page.addInitScript(() => {
     sessionStorage.setItem("oidc.access_token", "fixture");
