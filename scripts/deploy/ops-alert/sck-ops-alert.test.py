@@ -93,6 +93,15 @@ class OpsAlertTests(unittest.TestCase):
                 "state": "rolled_back_verified",
             })
 
+    def test_pages_propagation_expiry_is_distinct_and_preserves_manual_stop(self):
+        live = alert.build_pages_guard_alert("123456", "2", "a" * 40, "propagation_timeout", NOW)
+        recovery = alert.build_pages_guard_alert("123456", "2", "a" * 40, "rollback_propagation_timeout", NOW)
+        self.assertIn("未自动回滚", live["title"])
+        self.assertIn("恢复未确认", recovery["title"])
+        self.assertEqual(live["detail"]["state"], "propagation_timeout")
+        self.assertEqual(recovery["detail"]["state"], "rollback_propagation_timeout")
+        self.assertEqual(live["key"], recovery["key"])
+
     def test_pages_guard_rejects_provider_text_wrong_destination_and_missing_company_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = Path(tmp) / "fixture.env"

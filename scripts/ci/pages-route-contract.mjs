@@ -12,7 +12,7 @@ export const PAGE_ROUTES = Object.freeze([
   { id: "home", site: "app", path: "/", surface: "app" },
   { id: "status-home", site: "status", path: "/", surface: "status" },
 ].map(route => Object.freeze(route)));
-const deadline = 10_000;
+const requestTimeout = 10_000;
 
 export async function textWithin(response, limit) {
   const reader = response.body?.getReader();
@@ -45,17 +45,18 @@ export function docSurface(html) {
 }
 
 const unstableStatus = status => status >= 500 || [403, 408, 425, 429].includes(status);
-const req = () => ({
+const req = deadline => ({
   redirect: "manual",
   cache: "no-store",
   headers: { "Cache-Control": "no-cache", Accept: "text/html", "User-Agent": "sck-pages-release SckSynth/1" },
-  signal: AbortSignal.timeout(deadline),
+  signal: deadline ? AbortSignal.any([deadline, AbortSignal.timeout(requestTimeout)])
+    : AbortSignal.timeout(requestTimeout),
 });
 
-export async function checkRoute(route, origin, { claimsMode = "claims", fetchImpl = fetch } = {}) {
+export async function checkRoute(route, origin, { claimsMode = "claims", fetchImpl = fetch, deadline } = {}) {
   const { id, site } = route;
   try {
-    const response = await fetchImpl(new URL(route.path, origin), req());
+    const response = await fetchImpl(new URL(route.path, origin), req(deadline));
     const status = response.status;
     const result = (kind, reason) => ({ id, site, kind, reason, status });
     if (unstableStatus(status) || response.headers.has("cf-mitigated")) {
@@ -82,10 +83,10 @@ export async function checkRoute(route, origin, { claimsMode = "claims", fetchIm
   }
 }
 
-export async function checkRoutes({ app, status, claimsMode, fetchImpl = fetch }) {
+export async function checkRoutes({ app, status, claimsMode, fetchImpl = fetch, deadline }) {
   const origins = { app, status };
   return Promise.all(PAGE_ROUTES.filter(r => origins[r.site])
-    .map(r => checkRoute(r, origins[r.site], { claimsMode, fetchImpl })));
+    .map(r => checkRoute(r, origins[r.site], { claimsMode, fetchImpl, deadline })));
 }
 
 export function logRoutes(phase, results) {
