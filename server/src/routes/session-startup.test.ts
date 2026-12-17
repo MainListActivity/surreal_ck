@@ -29,11 +29,12 @@ function fixture({ raw = {}, members = [alpha], switchStatus = "switched", issue
     const found = members.find(member => member.dbName === dbName && member.slug === workspaceSlug);
     return found ? { kind: "active", scope: { db: found.dbName, ac: found.role } } : { kind: "forbidden" };
   });
+  const inspectPendingInvite = mock<NonNullable<WorkspaceScopeModule["inspectPendingInvite"]>>(async () => "pending");
   const readMember = mock(async ({ dbName }: { dbName: string }): Promise<"admin" | "participant" | "removed" | "unknown"> =>
     dbName === beta.dbName ? "participant" : "admin");
   const issue = mock(async (_input: unknown) => ({ accessToken: "local-issued-scope", expiresIn: 300 }));
   const verify = mock(async (_token: string) => issueClaims);
-  const routes = createSessionRoutes({ listWorkspaces, switchWorkspace, resolveStartupChoice } as WorkspaceScopeModule,
+  const routes = createSessionRoutes({ listWorkspaces, switchWorkspace, resolveStartupChoice, inspectPendingInvite } as WorkspaceScopeModule,
     { updateUserScope: issue }, () => async (c, next) => {
       if (c.req.header("Authorization") !== "Bearer local-verified-session") return c.json({ error: "denied" }, 401);
       c.set("user", caller);
@@ -44,7 +45,7 @@ function fixture({ raw = {}, members = [alpha], switchStatus = "switched", issue
     headers: { "Content-Type": "application/json", ...(auth && { Authorization: "Bearer local-verified-session" }) },
     body: JSON.stringify(data),
   });
-  return { post, listWorkspaces, switchWorkspace, resolveStartupChoice, issue, readMember, verify, caller };
+  return { post, listWorkspaces, switchWorkspace, resolveStartupChoice, inspectPendingInvite, issue, readMember, verify, caller };
 }
 
 describe("authenticated workspace startup", () => {
@@ -167,7 +168,7 @@ describe("authenticated workspace startup", () => {
     expect(f.issue).not.toHaveBeenCalled();
   });
 
-  test("pending 待加入行免核验直接入列，名单不写数据", async () => {
+  test("待加入行用已核邮箱只读确认，不误走已绑定主体证明，名单不写数据", async () => {
     const pendingInvite = { slug: "gamma", name: "Gamma", dbName: "ws_gamma", role: "participant", lastSelectedAt: null, pending: true } as const;
     const f = fixture({ members: [alpha, pendingInvite as unknown as typeof alpha] });
     const reply = await f.post({ listOnly: true });
@@ -176,7 +177,10 @@ describe("authenticated workspace startup", () => {
     expect(body.kind).toBe("choices");
     const row = body.workspaces.find((w) => w.slug === "gamma");
     expect(row?.pending).toBe(true);
-    // 待加入行不做核验探测
+    expect(f.inspectPendingInvite).toHaveBeenCalledWith({
+      subject, email: f.caller.email, emailVerified: true, dbName: pendingInvite.dbName, workspaceSlug: pendingInvite.slug,
+    });
+    // 待加入行只用待绑定证明，不误用仅按 subject 的已绑定证明。
     expect(f.resolveStartupChoice.mock.calls.map(([input]) => input.dbName)).not.toContain("ws_gamma");
     expect(f.switchWorkspace).not.toHaveBeenCalled();
     expect(f.issue).not.toHaveBeenCalled();
@@ -195,4 +199,76 @@ describe("authenticated workspace startup", () => {
     expect(f.switchWorkspace).not.toHaveBeenCalled();
     expect(f.issue).not.toHaveBeenCalled();
   });
+});
+
+test("单行重查只读本人这一项，其他库不探测、不签票、不选库", async () => {
+  const f = fixture({ members: [alpha, beta] });
+  for (const phase of ["temporary", "inactive", "recovered"] as const) {
+    f.resolveStartupChoice.mockImplementation(async ({ dbName, workspaceSlug, subject: claimant }) => {
+      expect([dbName, workspaceSlug, claimant]).toEqual([beta.dbName, beta.slug, subject]);
+      if (phase === "temporary") throw new Error("temporary");
+      if (phase === "inactive") return { kind: "member-missing" };
+      return { kind: "active", scope: { db: beta.dbName, ac: beta.role } };
+    });
+    const response = await f.post({ recheckSlug: beta.slug });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(await response.json()).toEqual({ kind: "choices", workspaces: [
+      phase === "recovered" ? beta : { ...beta, availability: phase === "inactive" ? "inactive" : "unverifiable" },
+    ] });
+  }
+  expect(f.resolveStartupChoice).toHaveBeenCalledTimes(3);
+  expect(await (await f.post({ recheckSlug: "not-in-my-list" })).json()).toEqual({ kind: "choices", workspaces: [] });
+  expect(f.resolveStartupChoice).toHaveBeenCalledTimes(3);
+  expect(f.switchWorkspace).not.toHaveBeenCalled();
+  expect(f.issue).not.toHaveBeenCalled();
+  expect(f.verify).not.toHaveBeenCalled();
+  for (const bad of [{ recheckSlug: "" }, { recheckSlug: beta.slug, listOnly: true }, { recheckSlug: beta.slug, workspaceSlug: beta.slug }])
+    expect((await f.post(bad)).status).toBe(400);
+});
+
+test("直达时目标成员缺失，不管票有无目标 scope，都告知联系管理员而不是重试", async () => {
+  for (const raw of [{}, admin]) {
+    const f = fixture({ raw, switchStatus: "drift" });
+    f.readMember.mockImplementation(async () => "unknown");
+    f.resolveStartupChoice.mockImplementation(async () => ({ kind: "member-missing" }));
+    const response = await f.post({ workspaceSlug: alpha.slug });
+    expect(response.status).toBe(403);
+    expect((await response.json()).error.code).toBe("workspace-membership-inactive");
+    expect(f.issue).not.toHaveBeenCalled();
+  }
+});
+
+test("登记待绑定时，停用/缺失与暂态无法核验也分别显示；两种票面均不签发", async () => {
+  const pending = { ...alpha, pending: true } as const;
+  for (const state of ["member-missing", "unverifiable"] as const) {
+    for (const raw of [{}, admin]) {
+      const f = fixture({ members: [pending, beta], raw, switchStatus: "drift" });
+      f.inspectPendingInvite.mockImplementation(async () => state);
+      f.readMember.mockImplementation(async () => "removed");
+      const checked = await f.post({ recheckSlug: pending.slug });
+      expect((await checked.json()).workspaces).toEqual([{
+        ...pending, availability: state === "member-missing" ? "inactive" : "unverifiable",
+      }]);
+      expect(f.switchWorkspace).not.toHaveBeenCalled();
+      const selected = await f.post({ workspaceSlug: pending.slug });
+      expect(selected.status).toBe(state === "member-missing" ? 403 : 503);
+      expect((await selected.json()).error.code).toBe(state === "member-missing"
+        ? "workspace-membership-inactive" : "workspace-startup-membership-unavailable");
+      expect(f.issue).not.toHaveBeenCalled();
+    }
+  }
+});
+
+test("首次默认直达只有一库但该库暂时不可读，返回可单独重查的一行而不是整页错误", async () => {
+  for (const raw of [{}, admin]) {
+    const f = fixture({ raw });
+    f.readMember.mockImplementation(async () => "unknown");
+    f.switchWorkspace.mockImplementation(async () => { throw new Error("temporary store failure"); });
+    f.resolveStartupChoice.mockImplementation(async () => { throw new Error("temporary store failure"); });
+    const reply = await f.post({});
+    expect(reply.status).toBe(200);
+    expect(await reply.json()).toEqual({ kind: "choices", workspaces: [{ ...alpha, availability: "unverifiable" }] });
+    expect(f.issue).not.toHaveBeenCalled();
+  }
 });

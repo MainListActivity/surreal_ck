@@ -1,4 +1,5 @@
 <script lang="ts">
+  import InviteVerificationHint from "../components/InviteVerificationHint.svelte";
   import AccountActions from "../components/AccountActions.svelte";
   import CreateWorkspaceDialog from "../components/CreateWorkspaceDialog.svelte";
   import EmptyState from "../components/EmptyState.svelte";
@@ -39,6 +40,7 @@
     onAction={() => (dialogOpen = true)}
   >
     <AccountActions />
+    <InviteVerificationHint language={$workspaceCatalog.language} />
     {#if canCreate}
       <!-- 2A：canCreate 是部署级开关，不代表逐用户试用资格；给自助注册用户明确出口 -->
       <p class="exit-hint">

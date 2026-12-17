@@ -114,7 +114,7 @@ export function createSessionRoutes(
     .get("/api/session/workspaces", startupTiming, requireUser(), async (c) => {
       const { workspaces, canCreate } = await workspaceScope.listWorkspaces({
         subject: c.var.user.subject,
-        email: c.var.user.email,
+        email: c.var.user.raw.email_verified === true ? c.var.user.email : undefined,
       });
 
       return c.json({ workspaces, canCreate });
