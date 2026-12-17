@@ -51,7 +51,7 @@ function fakeSession(db: FakeDb) {
         });
         return [[db.users.get(id)!]];
       }
-      if (sql.startsWith("UPDATE $employee")) {
+      if (sql.startsWith("UPDATE $employee") || sql.startsWith("BEGIN TRANSACTION")) {
         const row = db.users.get(employee);
         if (!row) return [[]];
         const profile = { ...((row.virtual_profile ?? {}) as Row) };

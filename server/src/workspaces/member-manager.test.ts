@@ -61,7 +61,7 @@ class FakeDb {
     }
 
     // workspace db: update a member's is_admin by record id
-    if (normalized.startsWith("UPDATE $userRecord") && normalized.includes("is_admin")) {
+    if ((normalized.startsWith("UPDATE $userRecord") || normalized.startsWith("BEGIN TRANSACTION")) && normalized.includes("is_admin")) {
       const users = this.state.workspaceUsers.get(this.database) ?? [];
       const target = users.find((u) => recordIdMatches(u.id, params?.userRecord));
       if (target) target.is_admin = params?.isAdmin === true;
@@ -69,7 +69,7 @@ class FakeDb {
     }
 
     // workspace db: soft-remove a member by record id (write disabled_at, never DELETE)
-    if (normalized.startsWith("UPDATE $userRecord") && normalized.includes("disabled_at")) {
+    if ((normalized.startsWith("UPDATE $userRecord") || normalized.startsWith("BEGIN TRANSACTION")) && normalized.includes("disabled_at")) {
       const users = this.state.workspaceUsers.get(this.database) ?? [];
       const target = users.find((u) => recordIdMatches(u.id, params?.userRecord));
       if (target) target.disabled_at = "2026-05-23T00:00:00Z";

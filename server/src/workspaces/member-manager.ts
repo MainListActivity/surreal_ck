@@ -106,18 +106,19 @@ export function createMemberManager(options: MemberManagerOptions = {}): MemberM
     return row !== null && Reflect.get(row, "is_admin") === true;
   }
 
-  // 读目标 human member（by record id），用于 PATCH / DELETE 定位与回查 email。
+  // 读目标 human member（by record id），用于 PATCH / DELETE 定位与回查 email/subject。
   async function readTargetMember(
     workspaceDb: MemberManagerClient,
     userRecord: RecordId,
-  ): Promise<{ email: string } | null> {
+  ): Promise<{ email: string; subject: string | null } | null> {
     const result = await workspaceDb.query(
-      "SELECT email, kind FROM $userRecord WHERE kind = 'human';",
+      "SELECT email, subject, kind FROM $userRecord WHERE kind = 'human';",
       { userRecord },
     );
     const row = firstRow(result);
     const email = row ? readString(row, "email") : null;
-    return email === null ? null : { email };
+    if (email === null || row === null) return null;
+    return { email, subject: readString(row, "subject") };
   }
 
   return {
@@ -205,11 +206,21 @@ export function createMemberManager(options: MemberManagerOptions = {}): MemberM
       const role = roleFor(input.isAdmin);
 
       // ws db user 是 DDL 权限真相源，先写它；再把 _system 索引 role 拉齐到同一值。
+      // 降级在同一事务内撤销 admin JWT 主体：该主体的既有会话/LIVE 由 fork 在
+      // 提交后数秒内关闭，撤权时间之后的旧票据不能再认证（iat 检查）。升级不撤权。
       await checkWritable?.(workspace.dbName);
-      await workspaceDb.query("UPDATE $userRecord SET is_admin = $isAdmin;", {
-        userRecord,
-        isAdmin: input.isAdmin,
-      });
+      const demote = !input.isAdmin && target.subject !== null;
+      await workspaceDb.query(
+        demote
+          ? `BEGIN TRANSACTION;
+             UPDATE $userRecord SET is_admin = $isAdmin RETURN NONE;
+             auth::revoke_subject("admin", $subject);
+             COMMIT TRANSACTION;`
+          : "UPDATE $userRecord SET is_admin = $isAdmin;",
+        demote
+          ? { userRecord, isAdmin: input.isAdmin, subject: target.subject }
+          : { userRecord, isAdmin: input.isAdmin },
+      );
 
       // index 行靠 (workspace, email) 关联（subject 可能为 NONE）。
       await systemDb.query(
@@ -239,9 +250,22 @@ export function createMemberManager(options: MemberManagerOptions = {}): MemberM
       }
 
       // 软移除：只写 disabled_at，保留 user record 让历史 office_* / workflow_run /
-      // 业务记录的 $auth 归因不悬空。
+      // 业务记录的 $auth 归因不悬空。撤权与停用同一事务：participant 记录主体与
+      // admin JWT 主体一起撤销，既有会话/LIVE 由 fork 在提交后数秒内关闭，
+      // 撤权时间之前的票据不能再认证。subject 缺失的历史占位行只撤记录主体。
       await checkWritable?.(workspace.dbName);
-      await workspaceDb.query("UPDATE $userRecord SET disabled_at = time::now();", { userRecord });
+      const revokeSubject = target.subject !== null
+        ? `\n             auth::revoke_subject("admin", $subject);`
+        : "";
+      await workspaceDb.query(
+        `BEGIN TRANSACTION;
+             UPDATE $userRecord SET disabled_at = time::now() RETURN NONE;
+             auth::revoke_record($userRecord);${revokeSubject}
+             COMMIT TRANSACTION;`,
+        revokeSubject
+          ? { userRecord, subject: target.subject }
+          : { userRecord },
+      );
 
       await systemDb.query(
         "UPDATE user_workspace_index SET disabled_at = time::now() WHERE workspace = $workspace AND email = $email;",

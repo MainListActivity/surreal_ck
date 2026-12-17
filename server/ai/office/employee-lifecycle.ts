@@ -324,7 +324,13 @@ export function createEmployeeLifecycle(deps: EmployeeLifecycleDeps) {
 
       if (action === "pause") {
         if (current.status === "active") {
-          await admin.query(`UPDATE $employee SET virtual_profile.status = "paused";`, { employee });
+          await admin.query(
+            `BEGIN TRANSACTION;
+             UPDATE $employee SET virtual_profile.status = "paused" RETURN NONE;
+             auth::revoke_record($employee);
+             COMMIT TRANSACTION;`,
+            { employee },
+          );
         }
         await deps.runtime.close(database, employeeId, { deactivate: true });
         return { kind: "ok", employee: { ...current, status: "paused" }, created: false };
@@ -369,7 +375,10 @@ export function createEmployeeLifecycle(deps: EmployeeLifecycleDeps) {
       // 状态落 retired + 旋转凭证：存量短 token 在 session TTL 内自然死亡，
       // runtime 关连接并忘掉 secret，此后 SIGNIN 被 status 与 secret 双重拒绝。
       await admin.query(
-        `UPDATE $employee SET virtual_profile.status = "retired", disabled_at = time::now();`,
+        `BEGIN TRANSACTION;
+         UPDATE $employee SET virtual_profile.status = "retired", disabled_at = time::now() RETURN NONE;
+         auth::revoke_record($employee);
+         COMMIT TRANSACTION;`,
         { employee },
       );
       const root = await deps.rootSession(database);
