@@ -422,14 +422,18 @@ describe("G2 InviteService", () => {
     expect(store.markProcessingCalls).toBe(0);
     expect(priority.busy).toBe(true);
     const activationUrl = "https://idp.example.test/activate?token=fixture";
+    // 完成是异步后台任务——等 store.complete 这个明确事件，不用计次轮询碰运气
+    const completed = Promise.withResolvers<void>();
+    const origComplete = store.complete.bind(store);
+    store.complete = async (...args: Parameters<typeof origComplete>) => {
+      await origComplete(...args);
+      completed.resolve();
+    };
     reply.resolve(Response.json({
       user: { id: "user-1", email: input().email, status: "provisioned" },
       activation_url: activationUrl,
     }, { status: 201 }));
-    for (let i = 0; i < 100; i += 1) {
-      if ((await service.get(input().idempotencyKey))?.status === "completed") break;
-      await Bun.sleep(1);
-    }
+    await completed.promise;
     expect(await service.collect(input().idempotencyKey)).toMatchObject({ activationUrl });
     expect(await service.collect(input().idempotencyKey)).toMatchObject({ activationUrl: null });
     expect(priority.busy).toBe(false);
