@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Logo from "../../components/Logo.svelte";
+  import InviteVerificationHint from "../../components/InviteVerificationHint.svelte";
   import WorkspaceChoiceRows from "../../components/WorkspaceChoiceRows.svelte";
   import type { WorkspaceListItem } from "@surreal-ck/shared/dto";
   import { freshSessionToken, handleCallback } from "../../lib/auth";
@@ -246,6 +247,7 @@
         {:else if issue === "sessionExpired"}
           <a href="/auth/login" referrerpolicy="no-referrer">{copy.backToLogin}</a>
         {:else}
+          <InviteVerificationHint {language} />
           <div class="startup-choices">
             <WorkspaceChoiceRows workspaces={rows} labels={workspaceCopy} {checking} onchoose={(slug) => void choose(slug)} />
           </div>

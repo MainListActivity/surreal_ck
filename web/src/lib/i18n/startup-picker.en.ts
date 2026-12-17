@@ -11,6 +11,7 @@ export const startupPickerEn = {
   unverifiable: "Can't verify right now — tap to re-check",
   notMember: "You are no longer a member of this workspace. Contact an admin.",
   pendingJoin: "Pending invitation",
+  verifyEmailForInvites: "Verify your email before viewing workspace invitations.",
   errors: {
     listFailed: "Could not load workspaces. Please try again.",
     switchFailed: "Could not open this workspace. Please try again.",

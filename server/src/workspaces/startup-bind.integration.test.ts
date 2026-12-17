@@ -335,11 +335,15 @@ localTest("降级管理员不得沿用旧票：库内已降为成员，断言重
 
 localTest("email_verified 非 true 不按邮箱绑定：未验证邮箱证明不了受邀人持有该邮箱", async () => {
   const email = "s7@example.test";
-  await plantUnboundInvite("ws_sa", "slug-a", email);
   const deps = makeDeps("s7-sub");
   const user = makeUser("s7-sub", email, undefined, { emailVerified: false });
-  // 不用「邮箱相同」发现工作区：默认进入时与没有该邀请完全相同。
-  expect((await startWorkspaceSession({ user }, deps)).kind).toBe("empty");
+  const before = await startWorkspaceSession({ user }, deps);
+  const priorList = await startWorkspaceSession({ user, listOnly: true }, deps);
+  await plantUnboundInvite("ws_sa", "slug-a", email);
+  // 有无邮箱邀请对未验证主体的整个结果完全相同，不给出名称、数量或有无邀请信号。
+  expect(before.kind).toBe("empty");
+  expect(await startWorkspaceSession({ user }, deps)).toEqual(before);
+  expect(await startWorkspaceSession({ user, listOnly: true }, deps)).toEqual(priorList);
   const error = await expectStartupError(startWorkspaceSession({ user, workspaceSlug: "slug-a" }, deps));
   expect(error?.status).toBe(403);
   // 未写入任何绑定
