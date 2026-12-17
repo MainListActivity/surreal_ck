@@ -1,3 +1,4 @@
+import { duringWorkspaceRemoval } from "../db/workspace-removal";
 // 测试主体到期清理：到期 workspace 连库删除，到期 test_subject 摘除运营能力与残留索引。
 // 平台内容（platform_content 库与该主体写过的内容记录）不删除。
 // 幂等：重复执行对已删除的行是 no-op；单对象失败不影响其它并记录日志。
@@ -219,7 +220,6 @@ export async function teardownWorkspace(
   dbName: string,
   contentDatabase = env.CONTENT_DATABASE,
 ): Promise<void> {
-  const log = deps.log ?? defaultLog;
   await retryAtomicConflict(() => deps.systemDb.query(`
     BEGIN TRANSACTION;
     UPDATE $wid SET status = "archived" WHERE status != "archived" RETURN NONE;
@@ -232,6 +232,16 @@ export async function teardownWorkspace(
       WHERE workspace_id = $dbName AND status = "active" RETURN NONE;
     COMMIT TRANSACTION;
   `, { wid, dbName }));
+  // 归档提交后立即终止旧目录中的后台工作，直到最后删除登记为止。
+  return duringWorkspaceRemoval(dbName, () => removeArchivedWorkspace(deps, wid, dbName));
+}
+
+async function removeArchivedWorkspace(
+  deps: Pick<TestSubjectReaperDeps, "systemDb" | "dropDatabase" | "log">,
+  wid: StringRecordId,
+  dbName: string,
+) {
+  const log = deps.log ?? defaultLog;
   await deps.dropDatabase(dbName);
   // 先探测目录：缺失的可选表根本不发 DELETE（服务端报错会产生噪声日志）；
   // 缺失的必要表是控制面异常，不静默——告警后跳过（对不存在的表 DELETE 没有意义）。

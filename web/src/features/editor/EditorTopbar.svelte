@@ -12,6 +12,7 @@
   } from "../../lib/permissions.svelte";
   import { editorStore } from "../../lib/editor-store.svelte";
   import { getSurreal } from "../../lib/surreal";
+  import { getWorkspaceRecoveryNotice } from "../../lib/workspace-store.svelte";
   import { exportWorkbookCsv } from "../../lib/workbook-csv-export";
   import { editorUi } from "./lib/editor-ui.svelte";
   import { editorCollaborators, loadEditorCollaborators } from "./lib/editor-collaborators.svelte";
@@ -28,6 +29,7 @@
   // 顶栏访问级别三分支：editable（admin）/ structure-readonly（participant，数据可写）/ readonly。
   // 徽标只反映权限事实：participant 能写数据行，不得标「只读」。
   const accessLevel = $derived(editorAccessLevelFn());
+  const quietReconnect = $derived(getWorkspaceRecoveryNotice() === "quiet");
   const titleValue = $derived(editorStore.workbook?.name ?? workbookName);
   /** 队列里还有未完成的操作时不能报「已保存」（JJI-009）。 */
   const saving = $derived(editorStore.saving || editorStructure.busy);
@@ -183,7 +185,7 @@
   <span
     class="sync"
     class:error={Boolean(editorStore.saveError)}
-    class:warning={accessLevel === "readonly"}
+    class:warning={accessLevel === "readonly" && !quietReconnect}
     title={saving ? copy.savePendingHint : undefined}
   >
     {#if saving}
@@ -194,8 +196,10 @@
       <AlertCircle size={13} />{copy.saveFailed}
     {:else if editorStore.error}
       <AlertCircle size={13} />{copy.loadFailed}
-    {:else if accessLevel === "readonly"}
+    {:else if accessLevel === "readonly" && !quietReconnect}
       <WifiOff size={13} />{copy.readOnly}
+    {:else if editorStore.saveReadback}
+      <Check size={13} /><span role="status">{copy.saveReadback}</span>
     {:else}
       <Check size={13} />{copy.saved}
     {/if}

@@ -669,9 +669,9 @@ export function createWorkspaceConnection(
       assertWorkspaceConnectionWritable(workspaceConnection);
       return operation((conn) => conn.updateRecord(id, patch));
     },
-    createRecord: async (table, data) => {
+    createRecord: async (table, data, recordKey) => {
       assertWorkspaceConnectionWritable(workspaceConnection);
-      return operation((conn) => conn.createRecord(table, data));
+      return operation((conn) => conn.createRecord(table, data, recordKey));
     },
     deleteRecord: async (id) => {
       assertWorkspaceConnectionWritable(workspaceConnection);

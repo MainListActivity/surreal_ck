@@ -1,3 +1,4 @@
+import { startupTiming } from "../middleware/startup-timing";
 import { Hono } from "hono";
 import { HttpError, TokenExchangeBodyError } from "../http-error";
 import type { AppBindings } from "../hono-types";
@@ -85,7 +86,8 @@ export function createAuthRoutes(
 ): Hono<AppBindings> {
   const routes = new Hono<AppBindings>();
 
-  routes.post("/api/auth/token", async (c) => {
+  routes.post("/api/auth/token", startupTiming, async (c) => {
+    c.header("Cache-Control", "private, no-store");
     if (!options) {
       throw new HttpError(501, "oidc-token-exchange-not-configured", "OIDC token exchange is not configured");
     }

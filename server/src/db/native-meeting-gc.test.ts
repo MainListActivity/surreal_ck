@@ -1,3 +1,4 @@
+import { duringWorkspaceRemoval } from "./workspace-removal";
 import { expect, test } from "bun:test";
 import { createNativeMeetingBatchRunner, sweepNativeMeetingWorkspaces } from "./native-meeting-gc";
 
@@ -13,7 +14,7 @@ test("会议清理只调用有版本栅栏的有界批次；单库失败不阻�
     async query(sql) {
       expect(sql).toContain("status IN ['active', 'archived']");
       expect(sql).toContain("!fn::hosted_workspace_write_state(id).read_only");
-      return [["old", "busy", "unreachable", "next"]];
+      return [["old", "busy", "unreachable", "next"], ["old", "busy", "unreachable", "next"]];
     },
   }, "fixture", async (namespace, database) => {
     expect(namespace).toBe("fixture");
@@ -51,4 +52,41 @@ test("每个清理批次只在 HTTP 请求中选库；语句级错误不会被�
   token = "fixture-renewed";
   await expect(runner("fixture", "workspace_fixture")).rejects.toThrow("Meeting sweep statement failed");
   expect(requests).toBe(2);
+});
+
+test("清扫跳过快照中已删除、登记残留和无登记的库，终止在途请求，继续其他库", async () => {
+  const ran: string[] = [];
+  const failed: string[] = [];
+  await sweepNativeMeetingWorkspaces({
+    async use() {},
+    async query() {
+      await duringWorkspaceRemoval("removed", async () => {});
+      return [["missing", "removed", "running", "next"], ["orphan", "removed", "running", "next"]];
+    },
+  }, "fixture", async (_ns, database, signal) => {
+    ran.push(database);
+    if (database === "running") {
+      await duringWorkspaceRemoval(database, async () => {});
+      signal?.throwIfAborted();
+      return true;
+    }
+    return false;
+  }, name => failed.push(name));
+  expect(ran).toEqual(["running", "next"]);
+  expect(failed).toEqual([]);
+});
+
+test("删除先开始时新一轮清扫也会让行，删除失败后会重新核对目录", async () => {
+  const scans: string[] = [];
+  const sweep = () => sweepNativeMeetingWorkspaces({
+    async use() {},
+    async query() { return [["db"], ["db"]]; },
+  }, "fixture", async (_ns, db) => { scans.push(db); return false; }, () => {});
+  await expect(duringWorkspaceRemoval("db", async () => {
+    await sweep();
+    throw new Error("drop failed");
+  })).rejects.toThrow("drop failed");
+  expect(scans).toEqual([]);
+  await sweep();
+  expect(scans).toEqual(["db"]);
 });

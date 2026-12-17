@@ -3,6 +3,7 @@
   import { AlertCircle, Check, LoaderCircle, Plus } from "@lucide/svelte";
   import CreateWorkspaceDialog from "./CreateWorkspaceDialog.svelte";
   import WorkspaceLanguagePicker from "./WorkspaceLanguagePicker.svelte";
+  import WorkspaceChoiceRows from "./WorkspaceChoiceRows.svelte";
   import { localeTag } from "../lib/i18n/locale";
   import { issueText, workspaceCatalog, workspaceError } from "../lib/i18n/workspace";
   import { getConnectionState, getEnteredWorkspace } from "../lib/workspace-store.svelte";
@@ -115,32 +116,10 @@
     {/if}
 
     <div class="workspace-list">
-      {#each panel.workspaces as ws (ws.slug)}
-        {@const active = ws.dbName === current?.dbName && ws.slug === current?.slug}
-        <button
-          type="button"
-          class="workspace-row"
-          class:active
-          aria-current={active ? "true" : undefined}
-          disabled={panel.switching !== null}
-          onclick={() => void choose(ws.slug)}
-        >
-          <span class="check-mark" aria-hidden="true">
-            {#if active}<Check size={14} />{/if}
-          </span>
-          <span class="workspace-meta">
-            <strong>{ws.name}</strong>
-            <small>{ws.role === "admin" ? copy.admin : copy.member}</small>
-          </span>
-          {#if panel.switching === ws.slug}
-            <span class="spin" aria-hidden="true"><LoaderCircle size={14} /></span>
-          {/if}
-        </button>
-      {/each}
-
-      {#if panel.workspaces.length === 0}
-        <p class="empty">{copy.noWorkspace}</p>
-      {/if}
+      <WorkspaceChoiceRows workspaces={panel.workspaces} labels={copy} {current} switching={panel.switching} onchoose={(slug) => void choose(slug)}>
+        {#snippet activeMark()}<Check size={14} />{/snippet}
+        {#snippet loadingMark()}<LoaderCircle size={14} />{/snippet}
+      </WorkspaceChoiceRows>
     </div>
 
     {#if panel.canCreate}
@@ -215,7 +194,6 @@
     overflow-y: auto;
   }
 
-  .workspace-row,
   .create-row {
     display: flex;
     width: 100%;
@@ -228,54 +206,8 @@
     cursor: pointer;
   }
 
-  .workspace-row {
-    gap: 7px;
-    padding: 7px 8px;
-  }
-
-  .workspace-row:hover:not(:disabled),
   .create-row:hover {
     background: var(--bg);
-  }
-
-  .workspace-row.active {
-    background: var(--primary-light);
-    color: var(--primary);
-  }
-
-  .workspace-row:disabled {
-    cursor: wait;
-    opacity: .72;
-  }
-
-  .check-mark {
-    display: grid;
-    width: 16px;
-    flex-shrink: 0;
-    place-items: center;
-    color: var(--primary);
-  }
-
-  .workspace-meta {
-    display: flex;
-    min-width: 0;
-    flex: 1;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .workspace-meta strong {
-    overflow: hidden;
-    color: inherit;
-    font-size: 12px;
-    font-weight: 650;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .workspace-meta small {
-    color: var(--text-3);
-    font-size: 11px;
   }
 
   .create-row {
@@ -289,30 +221,14 @@
     font-weight: 650;
   }
 
-  .error,
-  .empty {
+  .error {
     margin: 0;
     padding: 7px 8px;
-    color: var(--text-3);
     font-size: 12px;
-  }
-
-  .error {
     display: flex;
     align-items: center;
     gap: 6px;
     color: var(--error);
   }
 
-  .spin {
-    display: grid;
-    place-items: center;
-    animation: spin .85s linear infinite;
-  }
-
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
 </style>

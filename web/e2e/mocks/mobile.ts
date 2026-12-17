@@ -6,3 +6,5 @@ export const addMember = () => {};
 export const removeMember = () => {};
 export const updateMemberRole = () => {};
 export const editorAccessLevel = () => "editable";
+
+export const getWorkspaceRecoveryNotice = () => "none" as const;

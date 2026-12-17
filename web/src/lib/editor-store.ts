@@ -101,6 +101,7 @@ export type EditorState = {
   error: string | null;
   saveError: string | null;
   saveIssue: WriteIssue | null;
+  saveReadback: boolean;
   saveConflict: CellSaveConflict | null;
   workbookId: RecordIdString | null;
   workbook: WorkbookMeta | null;
@@ -120,6 +121,7 @@ export type EditorSnapshot = {
   error: string | null;
   saveError: string | null;
   saveIssue: WriteIssue | null;
+  saveReadback: boolean;
   saveConflict: CellSaveConflict | null;
   workbook: WorkbookMeta | null;
   activeSheetId: RecordIdString | null;
@@ -155,6 +157,7 @@ export function createEditorStore(deps: EditorDeps) {
     error: null,
     saveError: null,
     saveIssue: null,
+    saveReadback: false,
     saveConflict: null,
     workbookId: null,
     workbook: null,
@@ -177,6 +180,7 @@ export function createEditorStore(deps: EditorDeps) {
       error: state.error,
       saveError: state.saveError,
       saveIssue: state.saveIssue,
+      saveReadback: state.saveReadback,
       saveConflict: state.saveConflict,
       workbook: state.workbook,
       activeSheetId: state.activeSheetId,
@@ -191,6 +195,7 @@ export function createEditorStore(deps: EditorDeps) {
   function clearSaveFailure(): void {
     state.saveError = null;
     state.saveIssue = null;
+    state.saveReadback = false;
   }
 
   function failSave(issue: WriteIssue, detail?: string): void {
@@ -402,6 +407,7 @@ export function createEditorStore(deps: EditorDeps) {
       return await current.bulk(rawPatches.length, async () => {
         if (persisted.length) {
           const result = await current.updateRecords(persisted);
+          if (runtime !== current) return false;
           if (!result.ok) {
             failRuntime(result.error);
             if (result.error.conflict) {
@@ -421,14 +427,17 @@ export function createEditorStore(deps: EditorDeps) {
             }
             return false;
           }
+          if (result.reconciled) state.saveReadback = true;
         }
         for (const create of creates) {
           const result = await current.promoteDraft(create.values);
+          if (runtime !== current) return false;
           if (result.status !== "promoted") {
             if (result.status === "failed") failRuntime(result.error);
             else failSave({ code: "schema" }, editorRuntime().invalidRecord);
             return false;
           }
+          if (result.reconciled) state.saveReadback = true;
         }
         if (runtime === current) applyRuntimeSnapshot(current.snapshot);
         return true;
@@ -668,6 +677,7 @@ export function createEditorStore(deps: EditorDeps) {
         failRuntime(result.error);
         return { promoted: false };
       }
+      if (result.reconciled) state.saveReadback = true;
       const promotedRow = result.record;
       const next = recordDrafts.promote(sheetId, state.rows, state.draftsBySheet, draftId, promotedRow);
       state.rows = next.rows;
@@ -699,9 +709,11 @@ export function createEditorStore(deps: EditorDeps) {
         const saved = !persistedPatches.length || await saveRows(persistedPatches);
         let failure = saved ? null : state.saveError;
         let issue = saved ? null : state.saveIssue;
+        let reconciled = state.saveReadback;
         for (const edit of draftEdits) {
           if (!sameSheet()) return false;
           await commitDraftEdit(edit.draftId, edit.values);
+          reconciled ||= state.saveReadback;
           if (!failure && state.saveError) {
             failure = state.saveError;
             issue = state.saveIssue;
@@ -710,6 +722,9 @@ export function createEditorStore(deps: EditorDeps) {
         if (!sameSheet()) return false;
         if (failure) {
           failSave(issue ?? { code: "unknown" }, failure);
+          emit();
+        } else if (reconciled) {
+          state.saveReadback = true;
           emit();
         }
         return saved && !failure;

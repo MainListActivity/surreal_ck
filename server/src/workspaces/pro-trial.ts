@@ -1,3 +1,4 @@
+import { refillPriority } from "./refill-priority";
 import { HttpError } from "../http-error";
 import { AtomicConflictTimeout, isAtomicConflict } from "../db/atomic-conflict-retry";
 import { TrialDeliveryStageError } from "./pro-trial-delivery-stage";
@@ -80,6 +81,12 @@ export class ProTrialService {
   }
 
   async deliver(input: TrialStart, onDelivery?: () => void) {
+    // 从申请登记起让补池暂停，直到交付落库。内层 creator 仍独立保护其他入口。
+    const leave = refillPriority.enter();
+    return this.deliverTrial(input, onDelivery).finally(leave);
+  }
+
+  private async deliverTrial(input: TrialStart, onDelivery?: () => void) {
     const budget = new ProvisioningBudget();
     let claimed: Awaited<ReturnType<TrialStore["claim"]>>;
     try {

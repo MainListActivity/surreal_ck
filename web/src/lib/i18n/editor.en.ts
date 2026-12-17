@@ -52,6 +52,7 @@ export const editorEn = {
   savePendingHint: "Changes are still being saved. “Saved” appears when the operation is complete.",
   saving: "Saving…",
   fieldValidationFailed: "Check the field settings and try again.",
+  saveReadback: "Checked: the current data matches your submission",
   saveFailed: "Could not save",
   loadFailed: "Could not load",
   readOnly: "Read only",

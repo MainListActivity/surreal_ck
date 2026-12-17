@@ -31,6 +31,7 @@ import { recordValueToString, toRecordId } from "./record-id";
 import { quotaExceededMessage } from "./quota/presentation";
 import { BULK_WRITE_MIN_ROWS, isWorkspaceConnectionWriteLocked, withBulkWrites, type LiveMessage, type SurrealConn, type SurrealTransactionWriter } from "./surreal";
 import { isImportWriteUnconfirmed } from "./import-write-ack";
+import { createWriteReadbackBatch } from "./workspace-write-readback";
 import { issueFromRuntime, issueFromWriteCause, writeIssueText, type WriteIssue } from "./write-issue";
 import { currentLocale } from "./i18n/locale";
 import {
@@ -85,12 +86,12 @@ export type RecordUpdatePatch = {
 };
 
 export type RuntimeResult<T = void> =
-  | { ok: true; value: T }
+  | { ok: true; value: T; reconciled?: true }
   | { ok: false; error: DataTableRuntimeError };
 
 export type DraftPromotionResult =
   | { status: "incomplete"; fieldErrors: Record<string, string[]> }
-  | { status: "promoted"; record: GridRow }
+  | { status: "promoted"; record: GridRow; reconciled?: true }
   | { status: "failed"; error: DataTableRuntimeError };
 
 export type FieldRemovalPlan = {
@@ -214,6 +215,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
   let unsubscribeLive: (() => void) | null = null;
   let liveBuffer: LiveMessage[] = [];
   let bufferingLive = true;
+  let hasSnapshot = false;
   let refreshTimer: ReturnType<typeof setTimeout> | null = null;
   let refreshPromise: Promise<void> | null = null;
   let liveRevision = 0;
@@ -223,6 +225,21 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
   const removalPlans = new Map<string, FieldRemovalPlan & { schemaFingerprint: string }>();
   const repairPlans = new Map<string, RecordFieldRepairPlan>();
   const unconfirmedImports = new Set<string>();
+  const writeReadback = new AbortController();
+
+  const checkWrite = createWriteReadbackBatch(conn, writeReadback.signal, async (ids) => {
+    // Target primary record IDs directly: do not scan the table or perform N queries.
+    const rows = await conn.query<Record<string, unknown>>(
+      "SELECT * FROM $records", { records: ids.map(toRecordId) },
+    );
+    return new Map(rows.map((row) => [String(row.id), row]));
+  });
+
+  async function readSubmittedRow(id: string, cause: unknown) {
+    if (!id.startsWith(meta.tableName + ":") || !isImportWriteUnconfirmed(cause)) return null;
+    return checkWrite(id);
+  }
+
   function bulk<T>(rows: number, run: () => Promise<T>): Promise<T> {
     return rows >= BULK_WRITE_MIN_ROWS ? withBulkWrites(conn, run) : run();
   }
@@ -441,6 +458,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
   async function refreshWindow(preserveOrder: boolean): Promise<void> {
     const closed = ensureOpen();
     if (closed || refreshPromise) return refreshPromise ?? undefined;
+    const revision = liveRevision;
     refreshPromise = (async () => {
       status = "refreshing";
       error = null;
@@ -448,11 +466,21 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
       emit();
       try {
         let fetched = await queryRecords();
+        if (hasSnapshot && revision !== liveRevision) {
+          if (!ensureOpen()) status = "ready";
+          return;
+        }
         const receivedDuringQuery = liveBuffer.length > 0;
         liveBuffer = [];
         // 若查询期间发生变化，再查一次即可取得这些变化后的权威窗口；第二次查询期间
         // 的事件继续缓冲，完成后按安全规则合并，无法证明安全则排下一次防抖刷新。
         if (receivedDuringQuery) fetched = await queryRecords();
+        if (hasSnapshot && revision !== liveRevision) {
+          if (!ensureOpen()) status = "ready";
+          return;
+        }
+        if (ensureOpen()) return;
+        hasSnapshot = true;
         records = preserveOrder ? reconcileRecordOrder(records, fetched) : fetched;
         const tail = liveBuffer;
         liveBuffer = [];
@@ -462,9 +490,19 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
           if (!applySafeLive(message)) scheduleRefresh();
         }
       } catch (cause) {
-        error = classifyRuntimeError(cause);
-        status = "error";
+        if (!ensureOpen()) {
+          if (hasSnapshot && conn.status !== "disconnected" &&
+            (revision !== liveRevision || conn.status === "reconnecting" || isImportWriteUnconfirmed(cause))) {
+            // LIVE's resume path will re-read this window; do not unmount the
+            // grid/form (an editor can still contain unsaved user input).
+            status = "ready";
+          } else {
+            error = classifyRuntimeError(cause);
+            status = "error";
+          }
+        }
       } finally {
+        bufferingLive = false;
         emit();
         refreshPromise = null;
       }
@@ -651,12 +689,24 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
           integrateReturnedRecord(updated, previous);
           return { ok: true, value: updated } as RuntimeResult<GridRow>;
         } catch (cause) {
+          const checked = await readSubmittedRow(patch.id, cause);
+          if (checked?.value) {
+            const observed = recordToGrid(checked.value, columns);
+            // Confirm the visible value, not authorship of the original COMMIT.
+            if (Object.keys(changed).every(key => sameValue(observed.values[key] ?? null, changed[key] ?? null))) {
+              integrateReturnedRecord(observed, previous);
+              return { ok: true, value: observed, reconciled: true } as RuntimeResult<GridRow>;
+            }
+          }
           return { ok: false, error: classifyRuntimeError(cause) } as RuntimeResult<GridRow>;
         }
       }))));
       const failure = results.find((result) => !result.ok);
       if (failure && !failure.ok) return failure;
-      return { ok: true, value: results.flatMap((result) => result.ok ? [result.value] : []) };
+      return {
+        ok: true, value: results.flatMap((result) => result.ok ? [result.value] : []),
+        ...(results.some((result) => result.ok && result.reconciled) ? { reconciled: true } : {}),
+      };
     } catch (cause) {
       return { ok: false, error: classifyRuntimeError(cause) };
     }
@@ -668,16 +718,24 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     const coerced = coerceValues(values, columns);
     const fieldErrors = validateValues(coerced, columns);
     if (Object.keys(fieldErrors).length) return { status: "incomplete", fieldErrors };
-    return runRecordMutation(`create:${crypto.randomUUID()}`, async () => {
+    const recordKey = `new_${crypto.randomUUID().replaceAll("-", "")}`;
+    return runRecordMutation(`create:${recordKey}`, async () => {
       try {
         const raw = await conn.createRecord<Record<string, unknown>>(
           meta.tableName,
           prepareRecordFields(coerced, columns),
+          recordKey,
         );
         const created = recordToGrid(raw, columns);
         integrateReturnedRecord(created);
         return { status: "promoted", record: created } as DraftPromotionResult;
       } catch (cause) {
+        const checked = await readSubmittedRow(`${meta.tableName}:${recordKey}`, cause);
+        if (checked?.value) {
+          const created = recordToGrid(checked.value, columns);
+          integrateReturnedRecord(created);
+          return { status: "promoted", record: created, reconciled: true } as DraftPromotionResult;
+        }
         return { status: "failed", error: classifyRuntimeError(cause) } as DraftPromotionResult;
       }
     });
@@ -873,7 +931,16 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     if (closed) return closed;
     try {
       await bulk(ids.length, () => Promise.all(ids.map((id) => runRecordMutation(String(id), async () => {
-        await conn.deleteRecord(String(id));
+        try {
+          await conn.deleteRecord(String(id));
+        } catch (cause) {
+          const checked = await readSubmittedRow(String(id), cause);
+          if (checked && !checked.value) {
+            // With row-level permissions, absence is visibility, not a deletion receipt.
+            throw new InvisibleAfterInterruptedDelete();
+          }
+          throw cause;
+        }
         records = records.filter((record) => record.id !== String(id));
       }))));
       emit();
@@ -1066,6 +1133,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     closePromise = (async () => {
       if (status === "closed") return;
       status = "closing";
+      writeReadback.abort();
       emit();
       if (refreshTimer) clearTimeout(refreshTimer);
       refreshTimer = null;
@@ -1082,6 +1150,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
   unsubscribeLive = await conn.liveTable(meta.tableName, onLive, {
     onPaused() {
       liveRevision++;
+      liveBuffer = [];
       if (refreshTimer) clearTimeout(refreshTimer);
       refreshTimer = null;
     },
@@ -1488,6 +1557,12 @@ function classifyError(
       failure,
     );
   }
+  if (cause instanceof InvisibleAfterInterruptedDelete) {
+    return {
+      ...runtimeError("outcome-unknown", writeIssueText({ code: "delete-unconfirmed" }, currentLocale.current), false),
+      writeIssue: { code: "delete-unconfirmed" },
+    };
+  }
   const issue = issueFromWriteCause(cause);
   if (isImportWriteUnconfirmed(cause)) {
     return runtimeError("outcome-unknown", writeIssueText({ code: "unconfirmed" }, currentLocale.current), false);
@@ -1508,3 +1583,4 @@ function classifyError(
 }
 
 class RuntimeConflictError extends Error {}
+class InvisibleAfterInterruptedDelete extends Error {}

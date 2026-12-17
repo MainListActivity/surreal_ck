@@ -5,6 +5,8 @@
   import WorkspaceTrialReminder from "./components/quota/WorkspaceTrialReminder.svelte";
   import { onMount } from "svelte";
   import type { InitialWorkspaces } from "./lib/initial-workspaces";
+  import type { InitialStartup } from "./lib/startup-workspace";
+  import { preloadWorkbookEdit } from "./lib/workbook-edit-preload";
   import AiLauncher from "./components/AiLauncher.svelte";
   import JijiSupportWidget from "./components/JijiSupportWidget.svelte";
   import { ClipboardList } from "@lucide/svelte";
@@ -19,7 +21,7 @@
   import { buildBrowserTitle } from "./lib/browser-title";
   import { localeTag } from "./lib/i18n/locale";
   import { claimsPortalShellCatalog, shellCatalog } from "./lib/i18n/shell";
-  import { getConnectionState, getMembershipChange, getCurrentWorkspace, getWorkspaceWriteStatus, retryWorkspaceWriteStatus } from "./lib/workspace-store.svelte";
+  import { getConnectionState, getMembershipChange, getCurrentWorkspace, getWorkspaceRecoveryNotice, getWorkspaceWriteStatus, retryWorkspaceWriteStatus } from "./lib/workspace-store.svelte";
   import { workspaceCatalog } from "./lib/i18n/workspace";
   import { editorStore } from "./lib/editor-store.svelte";
   import { editorUi } from "./features/editor/lib/editor-ui.svelte";
@@ -27,7 +29,7 @@
   import { startIdleRefresh } from "./lib/idle-refresh";
   import { billingCatalog } from "./lib/i18n/billing";
 
-  let { initialWorkspaces }: { initialWorkspaces?: InitialWorkspaces } = $props();
+  let { initialWorkspaces, initialStartup }: { initialWorkspaces?: InitialWorkspaces; initialStartup?: InitialStartup } = $props();
 
   function initialRoute(): Route {
     if (typeof window === "undefined") return { kind: "home" };
@@ -104,6 +106,9 @@
   }
 
   function openWorkbook(slug: string, workbookId: string): void {
+    // The user has chosen a workbook in the verified workspace. Warm the
+    // grid's small, late-loaded public module alongside the editor chunk.
+    preloadWorkbookEdit();
     navigateTo(editorPath(slug, workbookId));
   }
 
@@ -127,7 +132,7 @@
   const refreshSession = refresh;
 
   /** 按当前路由建立 / 复用 workspace 直连；home 落地后跳到具体 /w/:slug。 */
-  async function ensureWorkspace(initial?: InitialWorkspaces): Promise<void> {
+  async function ensureWorkspace(initial?: InitialWorkspaces, startup?: InitialStartup): Promise<void> {
     const r = route;
     if (isPublicRoute(r) || r.kind === "ops" || r.kind === "billing-quota" || r.kind === "billing-claim" || r.kind === "delivery") {
       return;
@@ -142,8 +147,8 @@
     // Never remount an active editor on recovery. Only resume an incomplete bootstrap.
     for (;;) {
       try {
-        result = await bootstrapWorkspace(slug, initial);
-        if (result.ok || result.reason !== "error" || !pendingRecovery()) break;
+        result = await bootstrapWorkspace(slug, initial, startup);
+        if (result.ok || result.reason !== "error" || result.noStartupReplay || !pendingRecovery()) break;
       } catch (error) {
         if (!pendingRecovery()) {
           wsState = "error";
@@ -154,6 +159,7 @@
       await pendingRecovery();
       if (route !== r || !isAuthenticated()) return;
       initial = undefined;
+      startup = undefined;
     }
     if (!result.ok) {
       // 账号无任何 workspace 不是连接错误：交给 NoWorkspaceScreen 引导创建 / 提示邀请。
@@ -198,7 +204,7 @@
     void (async () => {
       const token = await refreshSession();
       if (!token) return;
-      await ensureWorkspace(initialWorkspaces);
+      await ensureWorkspace(initialWorkspaces, initialStartup);
     })();
 
     const handlePopState = () => {
@@ -231,7 +237,7 @@
 {#snippet writeStatusBanner()}
   {@const status = getWorkspaceWriteStatus()}
   {@const connection = getConnectionState()}
-  {#if status !== "writable"}
+  {#if status !== "writable" && getWorkspaceRecoveryNotice() !== "quiet"}
     {@const messages = $workspaceCatalog.messages}
     <div class="workspace-read-only">
       <span role="status">{connection === "closing" ? messages.databaseReconnecting

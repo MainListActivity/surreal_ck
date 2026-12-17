@@ -8,6 +8,7 @@
   import { Plus, Link, Globe, Info } from "@lucide/svelte";
   import { canWriteEntityData as canWriteEntityDataFn } from "../../../lib/permissions.svelte";
   import { editorStore } from "../../../lib/editor-store.svelte";
+  import { getWorkspaceRecoveryNotice } from "../../../lib/workspace-store.svelte";
   import { editorUi } from "../lib/editor-ui.svelte";
   import { runEditorMutation } from "../lib/editor-structure.svelte";
   import RecordForm from "../components/RecordForm.svelte";
@@ -167,6 +168,8 @@
 
   async function submit() {
     if (!canWriteEntityData || !editorStore.activeSheetId) return;
+    const sheet = editorStore.activeSheetId;
+    const draftAtSubmit = JSON.stringify($state.snapshot(draft));
     const values: Record<string, unknown> = {};
     const nextErrors: Record<string, string> = {};
     const inputs = { ...tableView.emptyValues(), ...draft };
@@ -180,8 +183,9 @@
     if (Object.keys(nextErrors).length) return;
 
     const ok = await runEditorMutation(() => tableView.actions.saveRows([{ values }]));
-    if (ok) {
-      reset();
+    if (ok && sheet === editorStore.activeSheetId) {
+      // A delayed receipt belongs to the submitted draft, not any newer input.
+      if (JSON.stringify($state.snapshot(draft)) === draftAtSubmit) reset();
       lastSavedAt = new Date();
     }
   }
@@ -324,7 +328,7 @@
               columns={includedColumns}
               values={draft}
               errors={fieldErrors}
-              disabled={!canWriteEntityData}
+              disabled={!canWriteEntityData && getWorkspaceRecoveryNotice() === "none"}
               dense
             />
           {/if}

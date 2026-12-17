@@ -8,6 +8,7 @@ import { atomicRescopeRenewal } from "../../../web/src/lib/renewal-rescope";
 import { startMemorySurrealFork } from "../../test/memory-surreal-fork";
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
+import { createMemberRecheckReader } from "../workspaces/member-recheck";
 import { createWorkspaceScopeModule } from "../workspaces/workspace-scope";
 import { createSessionRoutes } from "./session";
 
@@ -50,14 +51,15 @@ beforeAll(async () => {
   await system.query(`
     DEFINE DATABASE ${A}; DEFINE DATABASE ${B};
     DEFINE TABLE test_subject SCHEMALESS;
+    DEFINE TABLE system_admin SCHEMALESS;
     DEFINE TABLE workspace SCHEMALESS;
     DEFINE TABLE user_workspace_index SCHEMALESS;
     DEFINE TABLE workspace_quota_runtime SCHEMALESS;
-    CREATE workspace:a SET slug = 'renew-a', db_name = '${A}', status = 'active',
+    CREATE workspace:a SET slug = 'renew-a', name = 'Renewal fixture A', db_name = '${A}', status = 'active',
       desired_entitlement = 'same', applied_entitlement = 'same',
       desired_quota_projection = 'same', applied_quota_projection = 'same';
-    CREATE workspace:b SET slug = 'renew-b', db_name = '${B}', status = 'active';
-    CREATE user_workspace_index:issuer SET subject = $subject, db_name = '${A}',
+    CREATE workspace:b SET slug = 'renew-b', name = 'Renewal fixture B', db_name = '${B}', status = 'active';
+    CREATE user_workspace_index:issuer SET subject = $subject, email = 'fixture@example.test', db_name = '${A}',
       workspace = workspace:a, role = 'admin', last_selected_at = d'2025-01-01T00:00:00Z';
     CREATE workspace_quota_runtime:a SET workspace = workspace:a, service_mode = 'standard',
       ledger_state = 'ready', usage_trusted = true, last_native_audit_at = time::now();
@@ -109,7 +111,12 @@ beforeAll(async () => {
       await duringSigning?.();
       return { accessToken, expiresIn: 300 };
     },
-  }, requireUser, { enabled: async () => enabled, verify: async (token) => (await verify(token)).raw });
+  }, requireUser, { enabled: async () => enabled, verify: async (token) => (await verify(token)).raw },
+  createMemberRecheckReader(async (database) => {
+    const db = new Map([["_system", system], [A, workspaceA], [B, workspaceB]]).get(database);
+    if (!db) throw new Error("Unrecognized isolated database");
+    return { query: async (sql, params) => await db.query(sql, params).collect() };
+  }));
   app.onError((error, c) => {
     if (error instanceof HttpError) return c.json({ error: { code: error.code } }, error.status as ContentfulStatusCode);
     return c.json({ error: { code: "fixture-internal" } }, 500);
@@ -224,5 +231,80 @@ test("membership changing during signing prevents delivery of the old role", asy
   } finally {
     duringSigning = undefined;
     await workspaceA.query("UPDATE user:issuer SET is_admin = true;").collect();
+  }
+});
+
+test("merged workspace startup verifies the actual fork before and after signing; nonmember and role race receive no ticket", async () => {
+  const token = await issue("_system", "madocs");
+  const req = (body: Record<string, string>) => app.request("/api/session/startup-workspace", {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const before = exchanges;
+  expect((await req({ workspaceSlug: "renew-b" })).status).toBe(403);
+  expect(exchanges).toBe(before);
+  const approved = await req({ workspaceSlug: "renew-a" });
+  expect(approved.status).toBe(200);
+  expect(approved.headers.get("cache-control")).toBe("private, no-store");
+  const body = await approved.json() as { target: { dbName: string }; ticket: { accessToken: string } };
+  expect(body.target.dbName).toBe(A);
+  expect((await verify(body.ticket.accessToken)).raw).toMatchObject({ db: A, ac: "admin", exp, sub: SUBJECT });
+
+  duringSigning = async () => {
+    await workspaceA.query("UPDATE user:issuer SET is_admin = false;").collect();
+    await system.query("UPDATE user_workspace_index:issuer SET role = 'participant';").collect();
+  };
+  try {
+    const changed = await req({ workspaceSlug: "renew-a" });
+    expect(changed.status).toBe(403);
+    expect(await changed.json()).toEqual({ error: { code: "workspace-forbidden" } });
+    expect(exchanges).toBe(before + 2);
+  } finally {
+    duringSigning = undefined;
+    await workspaceA.query("UPDATE user:issuer SET is_admin = true;").collect();
+    await system.query("UPDATE user_workspace_index:issuer SET role = 'admin';").collect();
+  }
+});
+
+test("fresh picker verifies both members on the real fork; removing one leaves no stale row and no exchange", async () => {
+  await system.query(`
+    UPDATE workspace:b SET desired_entitlement = 'same', applied_entitlement = 'same',
+      desired_quota_projection = 'same', applied_quota_projection = 'same';
+    CREATE workspace_quota_runtime:b SET workspace = workspace:b, service_mode = 'standard',
+      ledger_state = 'ready', usage_trusted = true, last_native_audit_at = time::now();
+    CREATE user_workspace_index:picker SET subject = $subject, db_name = '${B}',
+      workspace = workspace:b, role = 'participant';
+  `, { subject: SUBJECT }).collect();
+  await workspaceB.query("CREATE user:picker SET subject = $subject, kind = 'human', is_admin = false;", { subject: SUBJECT }).collect();
+  try {
+    const token = await issue("_system", "madocs");
+    const req = (body: object) => app.request("/api/session/startup-workspace", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const before = exchanges;
+    const firstSql = routeSql.length;
+    const opened = await req({});
+    expect(opened.status).toBe(200);
+    expect(opened.headers.get("cache-control")).toBe("private, no-store");
+    const initial = await opened.json() as { kind: string; workspaces: { slug: string }[] };
+    expect(initial.kind).toBe("choices");
+    expect(initial.workspaces.map(ws => ws.slug).sort()).toEqual(["renew-a", "renew-b"]);
+
+    // Read the picker after the local membership is no longer authorized, while the
+    // index row still exists. Absence of a database error is not itself permission.
+    await workspaceB.query("UPDATE user:picker SET disabled_at = time::now();").collect();
+    const refreshed = await req({ listOnly: true });
+    expect(refreshed.status).toBe(200);
+    const latest = await refreshed.json() as { kind: string; workspaces: { slug: string }[] };
+    expect(latest.kind).toBe("choices");
+    expect(latest.workspaces.map(ws => ws.slug)).toEqual(["renew-a"]);
+    expect(exchanges).toBe(before);
+    expect(routeSql.slice(firstSql).every(sql => /^SELECT\b/iu.test(sql))).toBe(true);
+  } finally {
+    await workspaceB.query("DELETE user:picker;").collect();
+    await system.query("DELETE user_workspace_index:picker; DELETE workspace_quota_runtime:b;").collect();
   }
 });

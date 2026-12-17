@@ -1,3 +1,4 @@
+import { refillPriority } from "../workspaces/refill-priority";
 import { createOpsInvitationSchema, type CreateOpsInvitation } from "@surreal-ck/shared";
 import { stableSha256 } from "../quota/canonical";
 import type { PlatformOperatorCapability } from "@surreal-ck/shared/native-quota";
@@ -285,6 +286,8 @@ export class InviteService {
   ): Promise<InviteResult> {
     const stopHeartbeat = this.heartbeat(recordId, execution, budget);
     if (cancellationToken) runningTestKitProvisions.add(input.idempotencyKey);
+    // 让在途补池事务在 IdP 建号期间收尾。由真实任务释放，不能随 processing 响应释放。
+    const leave = input.trialReady ? undefined : refillPriority.enter();
     const task = this.execute(actor, input, recordId, workspaceName, expiresAtMs, idp, budget, execution, cancellationToken, resumedUserId, repairing, recovering)
       .catch(async (error: unknown): Promise<typeof TIMED> => {
         const inviteCode = error instanceof InviteError ? error.code : null;
@@ -304,6 +307,7 @@ export class InviteService {
           ? new InviteError(code, message)
           : error;
       }).finally(() => {
+        leave?.();
         stopHeartbeat();
         if (cancellationToken) runningTestKitProvisions.delete(input.idempotencyKey);
       });
