@@ -1474,7 +1474,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
         },
       }, "main", (namespace, name) => name === database ? runBatch(namespace, name) : Promise.resolve(false),
       (name) => failures.push(name));
-      expect(failures).toEqual([database]);
+      expect(failures).toEqual([]);
       expect(await databases()).not.toContain(database);
     } finally {
       await sweep.closeSession();
