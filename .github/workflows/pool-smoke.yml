@@ -71,5 +71,15 @@ jobs:
           cp --parents -L /tmp/tikv-server $(ldd /tmp/tikv-server | awk '{for(i=1;i<=NF;i++) if ($i ~ /^\//) print $i}') /tmp/tikv-image
           chmod 1777 /tmp/tikv-image/tmp
           printf 'FROM scratch\nCOPY . /\nENTRYPOINT ["/tmp/tikv-server"]\n' | docker build -t tikv-bench -f - /tmp/tikv-image
+          cp -r server/src /tmp/after
+          cp -r before/server/src/. server/src/
+          echo TAIL-before
           cd server
           ../scripts/ci/tikv-drain-fixture.sh -- env RUN_LOCAL_SURREALDB_WORKSPACE_PROVISIONING_TESTS=1 SURREAL_PROVISIONING_TIKV=1 bun test ./src/workspaces/create-workspace.integration.test.ts --preload ./test/setup-env.ts -t "CPU isolation" --timeout 2100000
+
+          cd ..
+          cp -r /tmp/after/. server/src/
+          echo TAIL-after
+          cd server
+          ../scripts/ci/tikv-drain-fixture.sh -- env RUN_LOCAL_SURREALDB_WORKSPACE_PROVISIONING_TESTS=1 SURREAL_PROVISIONING_TIKV=1 bun test ./src/workspaces/create-workspace.integration.test.ts --preload ./test/setup-env.ts -t "CPU isolation" --timeout 2100000
+

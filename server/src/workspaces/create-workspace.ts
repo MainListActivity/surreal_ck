@@ -1570,21 +1570,14 @@ async function tryCreateWorkspace({
       && script.version <= LAST_BATCHABLE_TEMPLATE_VERSION
       && script.version !== REMOVE_DISTRIBUTION_INDEX_MIGRATION_VERSION
       && !isRuntimeWorkspaceMigration(script.version);
-    const applySingleMigration = async (script: WorkspaceTemplateScript, atomic = canRunAtomically(script)) => {
-      templateVersion = script.version;
+    const applySingleMigration = async (script: WorkspaceTemplateScript) => {
       const sql = await materializeWorkspaceMigrationSql(workspaceDb, script);
-      if (atomic) {
-        await runProvisioningTransaction(workspaceDb,
-          ["BEGIN TRANSACTION;", sql, WRITE_TEMPLATE_CHECKPOINT, "COMMIT TRANSACTION;"].join("\n"),
-          { version: script.version }, PROVISIONING_MAX_ATTEMPTS,
-        );
-      } else {
-        // 外部脚本不保证可包进事务；已封装整笔事务的运行时迁移可安全重试。
-        const attempts = sql.trimStart().startsWith("BEGIN TRANSACTION;") ? PROVISIONING_MAX_ATTEMPTS : 1;
-        await runProvisioningTransaction(workspaceDb, sql, undefined, attempts);
-        if (useAtomicTemplates) await waitForDefinedIndexes(session, sql);
-        await runProvisioningTransaction(workspaceDb, WRITE_TEMPLATE_CHECKPOINT, { version: script.version });
-      }
+      // 外部脚本不保证可包进事务；已封装整笔事务的运行时迁移可安全重试。
+      const attempts = sql.trimStart().startsWith("BEGIN TRANSACTION;") ? PROVISIONING_MAX_ATTEMPTS : 1;
+      await runProvisioningTransaction(workspaceDb, sql, undefined, attempts);
+      if (useAtomicTemplates) await waitForDefinedIndexes(session, sql);
+      await runProvisioningTransaction(workspaceDb, WRITE_TEMPLATE_CHECKPOINT, { version: script.version });
+      templateVersion = script.version;
     };
 
     const pending = selection.eligible.filter(script => script.version > templateVersion);
@@ -1594,6 +1587,7 @@ async function tryCreateWorkspace({
     const weights = new Map(pending.map(s => [s.version, Math.max(1, countTemplateDdl(s.sql))]));
     const planBatch = (script: WorkspaceTemplateScript, i: number) => {
       const limit = pacing.budget(backupActive());
+      // 单版本不可拆分。超过预算时独立执行，保留与合批相同的检查点和围栏。
       let ddlStatements = canBatch(script) ? weights.get(script.version)! : undefined;
       const batch = [script];
       if (ddlStatements !== undefined && ddlStatements <= limit) {
@@ -1696,7 +1690,8 @@ async function tryCreateWorkspace({
       await waitForDefinedIndexes(session, batch.map(s => s.sql).join("\n"));
       const batchElapsed = batchLog().elapsedMs;
       pacing.observe(ddlStatements, batchElapsed);
-      chainStats.batches += 1;
+      if (batch.length === 1) chainStats.singleMigrations += 1;
+      else chainStats.batches += 1;
       chainStats.migrations += batch.length;
       chainStats.ddlStatements += ddlStatements;
       if (recovered) {

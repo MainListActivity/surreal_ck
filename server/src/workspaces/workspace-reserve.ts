@@ -1,4 +1,4 @@
-import { inventoryReporter } from "./backup-activity";
+import { inventoryReporter, reportBackupVisibility } from "./backup-activity";
 import { refillPriority } from "./refill-priority";
 import { WORKSPACE_TEMPLATE_VERSION as version, loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { z } from "zod";
@@ -181,7 +181,13 @@ export async function buildOneReserve(get: CreateWorkspaceSessionFactory, namesp
     console.info("[reserve] ready", { dbName: name, version, ...counts, pausedMs, ms: Math.round(performance.now() - start) });
     return name;
   } catch (error) {
-    await retireReserve(system, row);
+    try {
+      await retireReserve(system, row);
+    } catch (cleanupError) {
+      if (!signal || signal.aborted) throw cleanupError;
+      // 暂停期间旧会话可能失效。只重新清理原在建登记，绝不重放建库事务。
+      await withRootDatabaseSessions(async fresh => retireReserve(await fresh("_system", namespace), row));
+    }
     throw error;
   }
 }
@@ -249,6 +255,7 @@ export async function checkReserveHealth(system: Db, send = deliverCompanyOpsAle
 }
 
 export function startReserveWorker() {
+  reportBackupVisibility();
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const tick = async () => {

@@ -38,3 +38,13 @@ test("备用池仅在开启配置的生产 SaaS 启用", () => {
     expect(reserveEnabled()).toBe(false);
   } finally { overrideEnv(original); }
 });
+
+test("只保留最后一次同名覆盖，保留非覆盖语句", () => {
+  const { access } = splitReserveTemplate([
+    { version: 1, name: "a", sql: "DEFINE ACCESS OVERWRITE admin OLD;\nDEFINE ACCESS IF NOT EXISTS employee X;\n" },
+    { version: 7, name: "b", sql: "DEFINE ACCESS OVERWRITE admin NEW;" },
+  ]);
+  expect(access).not.toContain("OLD");
+  expect(access).toContain("admin NEW");
+  expect(access).toContain("IF NOT EXISTS employee X");
+});

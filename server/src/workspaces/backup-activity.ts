@@ -1,11 +1,19 @@
-import { statSync } from "node:fs";
+import { accessSync, constants, statSync } from "node:fs";
 
-// v4 的 oneshot 单元从启动到退出持有第一个 RuntimeDirectory。
-// measure 必须经同样的 systemd-run 包装，不能用预计时间或进程名代替信号。
-const paths = ["/run/surreal-ck-backup", "/run/surreal-ck-backup-measure"];
+// v4 的 oneshot 单元在启动前创建运行目录，退出后删除。只查目录项，不读回执。
+const directory = "/run/surreal-ck-backup";
+export function reportBackupVisibility() {
+  try {
+    accessSync("/run", constants.X_OK);
+    console.info("[reserve] backup visibility", { searchable: true, present: !!statSync(directory, { throwIfNoEntry: false }) });
+  } catch {
+    console.error("[reserve] backup visibility", { searchable: false });
+  }
+}
+
 export function backupActive(probe: (path: string) => boolean = path => !!statSync(path, { throwIfNoEntry: false })) {
   try {
-    return paths.some(probe);
+    return probe(directory);
   } catch {
     // 无法检查时仅暂停后台，绝不阻断前台。
     return true;

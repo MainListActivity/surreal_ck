@@ -182,7 +182,7 @@ describe("workspace provisioning against local SurrealDB", () => {
         try{return await db.query(sql,vars)}catch(e){
           const kind=String(e).match(/quota admission conflicted|Transaction conflict|reserve-ownership-lost|workspace-provisioning-fence-lost|index build stopped waiting|timeout/i)?.[0]??"other";
           const key=(sql.includes("reserve-ownership-lost")?"builder":sql.includes("workspace-provisioning-fence-lost")?"workspace":"other")+"-"+kind;
-          stats[key]=(stats[key]??0)+1;throw e;
+          console.log("TAIL conflict",key,vars?.n,vars?.version,String(e).slice(0,120));stats[key]=(stats[key]??0)+1;throw e;
         }
       }};
     };

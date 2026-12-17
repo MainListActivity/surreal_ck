@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import { backupActive, inventoryReporter } from "./backup-activity";
 
-test("正式备份和单独测速运行目录分别生效，读失败不误判空闲", () => {
+test("只探测正式备份运行目录，读失败不误判空闲", () => {
   expect(backupActive(p => p === "/run/surreal-ck-backup")).toBe(true);
-  expect(backupActive(p => p === "/run/surreal-ck-backup-measure")).toBe(true);
+  expect(backupActive(p => p === "/run/surreal-ck-backup-measure")).toBe(false);
   expect(backupActive(() => false)).toBe(false);
   expect(backupActive(() => { throw new Error("EACCES"); })).toBe(true);
 });

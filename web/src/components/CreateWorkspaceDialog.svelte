@@ -49,7 +49,7 @@
   let resumed = $state(savedRequest !== null);
   let requestKey = savedRequest?.key ?? crypto.randomUUID();
   let requestRevision = savedRequest?.offerRevision;
-  let jobId = $state(savedRequest ? storage.getItem("pro-trial-pending-job") : null);
+  let jobId = $state<string | null>(null);
   onMount(() => { void loadAccounts(); });
   async function loadAccounts() {
     try {
@@ -60,7 +60,7 @@
       if (savedRequest?.offerRevision && !jobId) {
         const id = await trialJobId(savedRequest.accountKey, savedRequest.key);
         const lookup = await api.api["pro-trial"].jobs[":id"].$get({ param: { id } }, { init: { signal: dialogLifetime.signal } });
-        if (lookup.ok) jobId = id;
+        if (lookup.status !== 404) jobId = id;
       }
       if (jobId) {
         await startOrFollow();
@@ -173,7 +173,6 @@
         }),
         get: (id, signal) => api.api["pro-trial"].jobs[":id"].$get({ param: { id } }, { init: { signal } }),
         accepted: id => {
-          storage.setItem("pro-trial-pending-job", id);
           jobId = id;
         },
         progress: value => { progress = value; },
@@ -187,7 +186,6 @@
       }
       if (outcome.kind === "error") {
         const { code, detail, status } = outcome;
-        storage.removeItem("pro-trial-pending-job");
         jobId = null;
         if (code === "trial-expired") {
           storage.removeItem("pro-trial-pending-request");
@@ -210,7 +208,6 @@
         return;
       }
       pendingEnter = outcome.result.slug;
-      storage.removeItem("pro-trial-pending-job");
       jobId = null;
       storage.removeItem("pro-trial-pending-request");
       await retryEnter();
