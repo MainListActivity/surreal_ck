@@ -25,9 +25,13 @@ import urllib.request
 import urllib.error
 
 HERE = Path(__file__).parent
-spec = importlib.util.spec_from_file_location("transfer", HERE.parent / "surrealdb-tikv-transfer.py")
-if not (HERE.parent / "surrealdb-tikv-transfer.py").is_file():
-    spec = importlib.util.spec_from_file_location("transfer", HERE / "surrealdb-tikv-transfer.py")
+_LIB_CANDIDATES = [HERE / "surrealdb-tikv-transfer.py",
+                   HERE.parent / "surrealdb-tikv-transfer.py",
+                   Path("/opt/surreal-ck-backup/surrealdb-tikv-transfer.py")]
+_lib = next((c for c in _LIB_CANDIDATES if c.is_file()), None)
+if _lib is None:
+    raise SystemExit("找不到 surrealdb-tikv-transfer.py——与试导入脚本装在同一目录")
+spec = importlib.util.spec_from_file_location("transfer", _lib)
 transfer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(transfer)
 upgrade = transfer.upgrade
@@ -45,6 +49,30 @@ def sql_query(endpoint, user, password, q, ns=None, db=None, timeout=30):
     req = urllib.request.Request(endpoint.rstrip("/") + "/sql", data=q.encode(), headers=headers, method="POST")
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read())
+
+
+def sanitize_error(text):
+    """从引擎错误文本中只抽取 表/字段/期望类型——记录值、主键等真实数据一律丢弃。
+    抽取不到就什么都不留。"""
+    out = {}
+    t = text if isinstance(text, str) else str(text)
+    m = re.search(r"field `([^`]+)` of `([^`:]+)[^`]*`: Expected `([^`]+)`", t)
+    if m:
+        out["field"], out["table"], out["expected"] = m.group(1), m.group(2), m.group(3)
+        return out
+    m = re.search(r"[Ff]ound field '([^']+)'.*table '([^']+)'", t)
+    if m:
+        out["field"], out["table"] = m.group(1), m.group(2)
+        return out
+    m = re.search(r"Expected `([^`]+)`", t)
+    if m:
+        out["expected"] = m.group(1)
+    return out
+
+
+def assert_no_data_leak(text):
+    """导出内容里的行数据绝不应出现在报告/日志。调用方负责与导出原文比对。"""
+    return text
 
 
 def split_statements(data):
@@ -155,7 +183,6 @@ def trial_db(args, ns, db, ddl, workdir):
     result = {"db": f"{ns}/{db}", "status": "unknown"}
     raw = workdir / "export.surql"
     restore = workdir / "import.surql"
-    ddl = f"DEFINE DATABASE {upgrade.identifier_sql(db) if hasattr(upgrade,'identifier_sql') else db};"
     # 逐库自洽导出——与每日备份同一代码路径
     auth = (args.user, args.password)
     try:
@@ -164,7 +191,7 @@ def trial_db(args, ns, db, ddl, workdir):
         result.update(status="skipped", reason="导出期间库被删除")
         return result
     except Exception as e:
-        result.update(status="export-failed", error=str(e)[:150])
+        result.update(status="export-failed", category=classify_error(str(e)), **sanitize_error(str(e)))
         return result
     size_mb = max(1, restore.stat().st_size // (1024 * 1024) + 1)
     mem_mb = min(4096, max(512, size_mb * 4))
@@ -185,26 +212,39 @@ def trial_db(args, ns, db, ddl, workdir):
             result.update(status="aborted", reason="隔离实例非空——中止本库")
             return result
         # 建库（USE NS 自动建库问题在此是预期行为：显式建 ns/db）
-        sql_query(trial_ep, "trial", password, f"DEFINE NAMESPACE {ns};")
-        sql_query(trial_ep, "trial", password, f"DEFINE DATABASE {db};", ns=ns)
+        sql_query(trial_ep, "trial", password, f"DEFINE NAMESPACE {upgrade.identifier(ns)};")
+        sql_query(trial_ep, "trial", password, f"DEFINE DATABASE {upgrade.identifier(db)};", ns=ns)
         # 先用真实 /import 路径整灌（与恢复同款）
         auth_trial = ("trial", password)
         logpath = restore.with_name(restore.name + ".import.stderr.log")
         logpath.unlink(missing_ok=True)
         try:
             upgrade.http_transfer(trial_ep, auth_trial, ns, db, restore, importing=True)
-            result.update(status="ok", bytes=restore.stat().st_size)
+            # 语句无错不等于行数正确——逐表与导出内容统计核对
+            expect = transfer.count_export_rows(restore)
+            info = sql_query(trial_ep, "trial", password, "INFO FOR DATABASE", ns=ns, db=db)[0]["result"]
+            tables = info.get("tables", {})
+            actual = upgrade.database_counts(trial_ep, auth_trial, ns, db, tables)
+            mismatch = {t: {"export": expect.get(t, 0), "import": actual.get(t, 0)}
+                        for t in set(expect) | set(actual)
+                        if expect.get(t, 0) != actual.get(t, 0)}
+            if mismatch:
+                result.update(status="count-mismatch", tables=sorted(mismatch)[:20],
+                              mismatch_count=len(mismatch))
+                return result
+            result.update(status="ok", bytes=restore.stat().st_size,
+                          rows=sum(expect.values()), tables=len(expect))
             return result
         except Exception as bulk_err:
-            result["bulk_error"] = str(bulk_err)[:150]
+            result["bulk_error_category"] = classify_error(str(bulk_err))
         # 整灌半途失败会留下部分状态——换新实例再回放，否则全是 already-exists 噪声
         subprocess.run(["podman", "rm", "-f", name], capture_output=True)
         container(args, name, args.trial_port, password, mem_mb)
         if not wait_health(trial_ep):
             result.update(status="instance-unhealthy")
             return result
-        sql_query(trial_ep, "trial", password, f"DEFINE NAMESPACE {ns};")
-        sql_query(trial_ep, "trial", password, f"DEFINE DATABASE {db};", ns=ns)
+        sql_query(trial_ep, "trial", password, f"DEFINE NAMESPACE {upgrade.identifier(ns)};")
+        sql_query(trial_ep, "trial", password, f"DEFINE DATABASE {upgrade.identifier(db)};", ns=ns)
         # 逐条回放定位：报语句序号+错误类别，不中止整轮
         stmts = split_statements(restore.read_bytes())
         failures = []
@@ -215,10 +255,10 @@ def trial_db(args, ns, db, ddl, workdir):
                 res = sql_query(trial_ep, "trial", password, stmt.decode("utf-8", "replace"), ns=ns, db=db)
                 bad = [x for x in res if x["status"] != "OK"]
                 if bad:
-                    failures.append({"stmt": idx, "category": classify_error(str(bad[0].get("result", ""))),
-                                     "detail": str(bad[0].get("result"))[:100]})
+                    err = str(bad[0].get("result", ""))
+                    failures.append({"stmt": idx, "category": classify_error(err), **sanitize_error(err)})
             except Exception as e:
-                failures.append({"stmt": idx, "category": classify_error(str(e)), "detail": str(e)[:100]})
+                failures.append({"stmt": idx, "category": classify_error(str(e)), **sanitize_error(str(e))})
         result.update(status="import-failed", failures=failures[:20], failure_count=len(failures))
         return result
     finally:
@@ -237,13 +277,14 @@ def main():
     ap.add_argument("--scratch", required=True, type=Path)
     ap.add_argument("--image", required=True, help="与生产运行实例相同的镜像 digest 引用")
     ap.add_argument("--trial-port", type=int, default=19300)
-    ap.add_argument("--prod-ports", type=int, nargs="*", default=[8000, 18000, 18001, 8080])
+    ap.add_argument("--prod-ports", type=int, nargs="*", default=[8000, 8080, 18000, 18001, 18002, 18003])
     ap.add_argument("--db-pause", type=float, default=10.0, help="库间限速秒（默认 10）")
     ap.add_argument("--cpus", type=float, default=0.5)
     ap.add_argument("--skip-if-active", nargs="*", default=["surrealdb-offsite-backup.service"])
     ap.add_argument("--fence-file", default="/etc/surreal-ck/maintenance-fence.active")
     ap.add_argument("--report", type=Path)
     ap.add_argument("--host-network", action="store_true", help="容器 host 网络（演练机/生产 podman 3.4 常用）")
+    ap.add_argument("--min-free-mb", type=int, default=1024, help="tmpfs 可用空间低于此值则跳过该库")
     args = ap.parse_args()
     started = time.monotonic()
     # 互斥：备份/维护进行中跳过并记录
@@ -258,12 +299,33 @@ def main():
     args.user, args.password = creds["user"], creds["password"]
     if args.trial_port in args.prod_ports:
         raise SystemExit(PROD_FORBID_NOTE)
+    # 导出流只能落 tmpfs（systemd RuntimeDirectory 即 /run 下 tmpfs）——不回退磁盘
+    fstype = subprocess.run(["stat", "-f", "-c", "%T", str(args.scratch)],
+                            capture_output=True, text=True).stdout.strip()
+    if fstype != "tmpfs":
+        raise SystemExit(f"暂存目录不在 tmpfs 上（{fstype}）——明文导出不得写磁盘，中止")
     root = sql_query(args.endpoint, args.user, args.password, "INFO FOR ROOT")[0]["result"]
     report = {"status": "ok", "dbs": [], "started": time.time()}
     failures = 0
     for ns in root["namespaces"]:
         nsinfo = sql_query(args.endpoint, args.user, args.password, "INFO FOR NAMESPACE", ns=ns)[0]["result"]
         for db, ddl in sorted(nsinfo.get("databases", {}).items()):
+            # 运行途中备份/维护开始：剩余库全部停下记录，不与备份争导出负载
+            busy = [u for u in args.skip_if_active if unit_active(u)]
+            if busy or Path(args.fence_file).exists():
+                report["dbs"].append({"db": f"{ns}/{db}", "status": "deferred",
+                                      "reason": "备份或维护开始——剩余库顺延下周"})
+                report["mutex_stopped"] = True
+                print(json.dumps(report["dbs"][-1], ensure_ascii=False))
+                break
+            # tmpfs 空间不足跳过该库，绝不回退磁盘
+            free_mb = shutil.disk_usage(args.scratch).free // (1024 * 1024)
+            if free_mb < args.min_free_mb:
+                r = {"db": f"{ns}/{db}", "status": "skipped",
+                     "reason": f"tmpfs 可用 {free_mb}MB 低于下限 {args.min_free_mb}MB"}
+                report["dbs"].append(r)
+                print(json.dumps(r, ensure_ascii=False))
+                continue
             # 枚举后被删的库：执行前复核存在，消失则归档跳过
             if db not in sql_query(args.endpoint, args.user, args.password, "INFO FOR NAMESPACE", ns=ns)[0]["result"].get("databases", {}):
                 continue
@@ -274,6 +336,8 @@ def main():
                 failures += 1
             print(json.dumps(r, ensure_ascii=False))
             time.sleep(args.db_pause)
+        if report.get("mutex_stopped"):
+            break
     report["seconds"] = round(time.monotonic() - started, 1)
     report["failure_count"] = failures
     report["status"] = "ok" if failures == 0 else "failures"

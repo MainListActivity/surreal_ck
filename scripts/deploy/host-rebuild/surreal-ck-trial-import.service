@@ -1,7 +1,7 @@
 [Unit]
 # 每周试导入：逐库导出走与每日备份同一代码路径，送进同 digest 镜像的
 # 一次性隔离实例（tmpfs 存储、回环端口、一次性密码），验证「能否恢复」本身。
-# 互斥：备份或维护进行中跳过并记录。失败经 OnFailure 进现有告警链。
+# 互斥：备份或维护进行中跳过；运行途中备份开始则剩余库顺延。失败经 OnFailure 告警。
 Description=surreal-ck weekly trial import drill
 After=network-online.target
 OnFailure=sck-ops-alert@%n.service
@@ -9,17 +9,20 @@ OnFailure=sck-ops-alert@%n.service
 [Service]
 Type=oneshot
 User=root
+# 导出明文只落 tmpfs（/run 即 tmpfs），脚本校验非 tmpfs 拒绝启动、不回退磁盘
+RuntimeDirectory=sck-trial-import
+RuntimeDirectoryMode=0700
 EnvironmentFile=/etc/surreal-ck/trial-import.env
-ExecStart=/usr/local/sbin/sck-trial-import.py \
-  --endpoint http://127.0.0.1:18000 \
+# 入口走 8000（caddy loopback，蓝绿切换后始终指向接流色）；两色端口都在禁止清单
+ExecStart=/opt/surreal-ck-backup/sck-trial-import.py \
+  --endpoint http://127.0.0.1:8000 \
   --credentials /etc/surreal-ck-backup/root-credentials.json \
-  --scratch /var/lib/surreal-ck-trial-import \
+  --scratch /run/sck-trial-import \
   --image ${SURREALDB_NATIVE_QUOTA_IMAGE} \
   --trial-port 19300 \
-  --prod-ports 8000 18000 18001 8080 \
+  --prod-ports 8000 8080 18000 18001 18002 18003 \
   --db-pause 10 \
   --host-network \
   --report /var/lib/surreal-ck-trial-import/last-report.json
 TimeoutStartSec=6h
-# 资源护栏：脚本自身不占多少，但防止失控
 MemoryMax=512M
