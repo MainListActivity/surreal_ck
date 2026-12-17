@@ -70,6 +70,47 @@ class OpsAlertTests(unittest.TestCase):
                                   hostname=lambda: "fixture-host")
             return code, stderr.getvalue()
 
+    def test_pages_guard_is_company_only_exact_destination_and_deduped_per_attempt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = Path(tmp) / "fixture.env"
+            env.write_text(COMPANY_ENV + "OPS_ALERT_WEBHOOK_URL=https://never-send-to-this.invalid/\n")
+            opener = RpcOpener({"result": "fixture"}, {"result": [{"status": "OK"}]})
+            common = ["--env-file", str(env), "--deploy-state-dir", tmp, "--company-only", "--pages-guard",
+                      "123456", "2", "a" * 40, "rolled_back_verified"]
+            with patch("sys.stderr", new_callable=io.StringIO):
+                self.assertEqual(alert.main(common, now=NOW, opener=opener), 0)
+                self.assertEqual(alert.main(common, now=NOW, opener=opener), 0)
+            self.assertEqual(len(opener.requests), 2)
+            (signin, _), (report, _) = opener.requests
+            self.assertEqual(json.loads(signin.data)["params"][0]["DB"], "main")
+            self.assertEqual(report.get_header("Surreal-ns"), "company")
+            self.assertEqual(report.full_url, "https://company.example/rpc")
+            _, payload = json.loads(report.data)["params"]
+            self.assertEqual(payload["key"], "production-app-pages-guard:123456:2")
+            self.assertEqual(payload["severity"], "warning")
+            self.assertEqual(payload["detail"], {
+                "run_url": alert.RUN_URL + "123456", "attempt": "2", "target_sha": "a" * 40,
+                "state": "rolled_back_verified",
+            })
+
+    def test_pages_guard_rejects_provider_text_wrong_destination_and_missing_company_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = Path(tmp) / "fixture.env"
+            for suffix, flags, outcome, expected in [
+                ("", [], "rollback_unverified", 2),
+                ("", ["--company-only"], "provider-sensitive-content", 2),
+                ("OPS_ALERT_COMPANY_DB=other\n", ["--company-only"], "rollback_unverified", 1),
+            ]:
+                env.write_text(COMPANY_ENV + suffix)
+                opener = RpcOpener()
+                with patch("sys.stderr", new_callable=io.StringIO) as log:
+                    code = alert.main(["--env-file", str(env), "--deploy-state-dir", tmp, *flags,
+                                       "--pages-guard", "123456", "2", "b" * 40, outcome],
+                                      now=NOW, opener=opener)
+                self.assertEqual(code, expected)
+                self.assertEqual(opener.requests, [])
+                self.assertNotIn("provider-sensitive-content", log.getvalue())
+
     def test_backup_check_only_delivers_sanitized_company_incident_for_known_pairs(self):
         expected_kinds = {"surrealdb", "meeting", "monitor"}
         expected_categories = {"receipt_missing", "receipt_invalid", "receipt_stale", "object_missing", "size_mismatch",
