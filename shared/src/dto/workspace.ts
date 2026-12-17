@@ -27,6 +27,16 @@ export type SwitchWorkspaceResponse = {
   expiresIn: number | null;
 };
 
+/** 首次进入：服务端从权威列表选库，再验证目标；未选中的库不会出现在含票据的响应。 */
+export type WorkspaceStartupResponse =
+  | { kind: "empty"; canCreate: boolean }
+  | { kind: "choices"; workspaces: WorkspaceListItem[] }
+  | {
+    kind: "selected";
+    target: WorkspaceListItem;
+    ticket: Pick<SwitchWorkspaceResponse, "accessToken" | "expiresIn"> | null;
+  };
+
 /** `POST /api/workspaces` 请求体。 */
 export type CreateWorkspaceRequest = {
   name: string;

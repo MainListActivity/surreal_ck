@@ -1,0 +1,140 @@
+import type { SessionUser } from "@surreal-ck/shared";
+import type { WorkspaceListItem, WorkspaceStartupResponse } from "@surreal-ck/shared/dto";
+import { env } from "../env";
+import { HttpError } from "../http-error";
+import { OidcUpstreamError } from "../oidc/upstream-fetch";
+import type { IdpTokenScopeAdapter } from "./idp-scope-adapter";
+import type { createMemberRecheckReader } from "./member-recheck";
+import type { SurrealTokenScope, WorkspaceScopeModule } from "./workspace-scope";
+import { isWorkspaceScopeTarget } from "./workspace-scope-target";
+
+/** 没传 slug 才可选默认库。空/非法 slug 不能意外降为默认，且无任何客户端签发参数。 */
+export function readStartupTarget(body: unknown): { workspaceSlug?: string; listOnly?: true } {
+  if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(key => key !== "workspaceSlug" && key !== "listOnly")) {
+    throw new HttpError(400, "workspace-startup-target-invalid", "Invalid workspace startup selection");
+  }
+  if ("listOnly" in body) {
+    if (body.listOnly === true && !("workspaceSlug" in body)) return { listOnly: true };
+    throw new HttpError(400, "workspace-startup-target-invalid", "Cannot supply a target for a list-only request");
+  }
+  if (!("workspaceSlug" in body)) return {};
+  if (typeof body.workspaceSlug !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/u.test(body.workspaceSlug)) {
+    throw new HttpError(400, "workspace-startup-target-invalid", "Invalid workspaceSlug");
+  }
+  return { workspaceSlug: body.workspaceSlug };
+}
+
+function hasScope(raw: Record<string, unknown>, scope: SurrealTokenScope): boolean {
+  return raw.ns === env.SURREAL_NS && raw.db === scope.db && raw.ac === scope.ac
+    && Array.isArray(raw.RL) && raw.RL.length === 1 && raw.RL[0] === (scope.ac === "admin" ? "Owner" : "Editor");
+}
+
+const forbidden = () => new HttpError(403, "workspace-forbidden", "Workspace is not accessible");
+const drift = () => new HttpError(409, "workspace-user-drift", "Workspace user drift detected");
+const invalidTicket = () => new HttpError(502, "workspace-startup-token-invalid", "Invalid workspace scope token");
+
+/** 从经过 OIDC 验签的会话开始，和老流程使用同样的权威列表、切库授权、IdP 签发。 */
+export async function startWorkspaceSession({ user, workspaceSlug, listOnly }: {
+  user: SessionUser; workspaceSlug?: string; listOnly?: true;
+}, deps: {
+  workspaceScope: WorkspaceScopeModule;
+  idp: IdpTokenScopeAdapter;
+  verifyIssued: (token: string) => Promise<Record<string, unknown>>;
+  readMember: ReturnType<typeof createMemberRecheckReader>;
+  now?: () => number;
+}): Promise<WorkspaceStartupResponse> {
+  const now = deps.now ?? (() => Math.floor(Date.now() / 1000));
+  const exp = user.raw.exp;
+  if (typeof exp !== "number" || !Number.isFinite(exp) || exp <= now()) {
+    throw new HttpError(401, "oidc-claim-invalid", "Bearer token claims are invalid");
+  }
+  const assertUnexpired = () => {
+    if (exp <= now()) throw new HttpError(401, "oidc-expired", "Bearer token is expired");
+  };
+  const currentRole = async (dbName: string) => {
+    try {
+      return await deps.readMember({ subject: user.subject, dbName, namespace: env.SURREAL_NS });
+    } catch {
+      return "unknown";
+    }
+  };
+  const assertCurrentMember = async (scope: SurrealTokenScope) => {
+    const state = await currentRole(scope.db);
+    if (state === "unknown") throw new HttpError(503, "workspace-startup-membership-unavailable", "Current workspace membership could not be verified");
+    if (state !== scope.ac) throw forbidden();
+    assertUnexpired();
+  };
+  const { workspaces, canCreate } = await deps.workspaceScope.listWorkspaces({ subject: user.subject, email: user.email });
+  let target = workspaceSlug !== undefined
+    ? workspaces.find(workspace => workspace.slug === workspaceSlug)
+    : workspaces.find(workspace => workspace.dbName === user.raw.db) ?? workspaces[0];
+
+  if (listOnly || (workspaceSlug === undefined && workspaces.length > 1)) {
+    // Bounded fan-out; a picker row must pass the same live local-member proof as the selected target.
+    // Pending invites and index/role drift never appear as clickable entries.
+    const checked: Array<WorkspaceListItem | undefined> = [];
+    const slugCounts = new Map<string, number>();
+    for (const item of workspaces) slugCounts.set(item.slug, (slugCounts.get(item.slug) ?? 0) + 1);
+    let i = 0;
+    let unavailable = false;
+    await Promise.all(Array.from({ length: Math.min(4, workspaces.length) }, async () => {
+      while (i < workspaces.length) {
+        const index = i++;
+        const item = workspaces[index]!;
+        if (slugCounts.get(item.slug) !== 1 || !isWorkspaceScopeTarget(item.dbName)) continue;
+        try {
+          const proof = await deps.workspaceScope.resolveStartupChoice({
+            subject: user.subject, dbName: item.dbName, workspaceSlug: item.slug,
+          });
+          if (proof.kind === "active" && proof.scope.db === item.dbName && proof.scope.ac === item.role) checked[index] = item;
+        } catch {
+          unavailable = true;
+        }
+      }
+    }));
+    assertUnexpired();
+    if (unavailable) throw new HttpError(503, "workspace-startup-membership-unavailable", "Current workspace membership could not be verified");
+    const choices = checked.filter((item): item is WorkspaceListItem => item !== undefined);
+    if (listOnly || choices.length > 1) return { kind: "choices", workspaces: choices };
+    target = choices[0];
+  }
+
+  if (!target) {
+    if (workspaceSlug !== undefined) throw forbidden();
+    assertUnexpired();
+    return { kind: "empty", canCreate };
+  }
+  if (!isWorkspaceScopeTarget(target.dbName)) throw forbidden();
+  const oldScope = { db: target.dbName, ac: target.role };
+  if (hasScope(user.raw, oldScope)) {
+    // 已有目标票依然查本库的当前成员；不重签、不触碰 last_selected_at。
+    // Do not pass through the renewal-only admin/quota policy. The current intra-workspace
+    // ticket is not exchanged here; the existing write-state and read-only rules still apply.
+    await assertCurrentMember(oldScope);
+    return { kind: "selected", target, ticket: null };
+  }
+  const result = await deps.workspaceScope.switchWorkspace({
+    subject: user.subject, email: user.email, workspaceSlug: target.slug,
+  });
+  if (result.kind === "forbidden") throw forbidden();
+  if (result.kind === "drift" || result.scope.db !== target.dbName) throw drift();
+
+  let token;
+  let issued;
+  try {
+    token = await deps.idp.updateUserScope({ subjectToken: user.rawToken, scope: result.scope });
+    issued = await deps.verifyIssued(token.accessToken);
+  } catch (error) {
+    throw new HttpError(502, "idp-scope-exchange-failed", "IdP token scope exchange failed",
+      error instanceof OidcUpstreamError ? error.details : undefined);
+  }
+  if (!hasScope(issued, result.scope) || issued.sub !== user.subject || issued.iss !== user.raw.iss
+    || typeof issued.exp !== "number" || !Number.isFinite(issued.exp) || issued.exp <= now() || issued.exp > exp) {
+    throw invalidTicket();
+  }
+  // When the IdP call was in flight, membership might have changed. The short ticket
+  // only leaves the origin if the independently read live workspace role still agrees.
+  await assertCurrentMember(result.scope);
+  if (issued.exp <= now()) throw invalidTicket();
+  return { kind: "selected", target: { ...target, role: result.scope.ac }, ticket: token };
+}

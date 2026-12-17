@@ -86,6 +86,7 @@ export function createAuthRoutes(
   const routes = new Hono<AppBindings>();
 
   routes.post("/api/auth/token", async (c) => {
+    c.header("Cache-Control", "private, no-store");
     if (!options) {
       throw new HttpError(501, "oidc-token-exchange-not-configured", "OIDC token exchange is not configured");
     }

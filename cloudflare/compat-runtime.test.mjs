@@ -72,7 +72,12 @@ export default {
 // 本地 origin 存根：edge 代理的上游。
 const ORIGIN_STUB = `
 export default {
-  async fetch() {
+  async fetch(request) {
+    if (new URL(request.url).pathname === "/__surreal_ck_hono/api/session/startup-workspace") {
+      await request.text();
+      return Response.json({ ran: request.method === "POST", bypass: request.headers.get("cache-control") === "no-cache" },
+        { headers: { "Cache-Control": "public, max-age=600" } });
+    }
     return new Response("stub-origin-ok", { status: 200, headers: { "content-type": "text/plain" } });
   }
 }`;
@@ -206,6 +211,17 @@ async function main() {
     });
     assert.equal(r.status, 200, `status ${r.status}；workerd: ${workerdLog.slice(-400)}`);
     assert.equal(await r.text(), "stub-origin-ok");
+  });
+
+  await t.test("启动换票 POST 在生产兼容日期显式不走缓存，客户端也不可缓存", async () => {
+    const r = await fetch(`http://127.0.0.1:${EDGE_PORT}/api/session/startup-workspace`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer isolated-fixture" },
+      body: "{}",
+    });
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get("cache-control"), "private, no-store");
+    assert.deepEqual(await r.json(), { ran: true, bypass: true });
   });
 
   await t.test("edge-proxy RUM beacon 路径不抛错（无 D1 绑定时按设计降级 204）", async () => {

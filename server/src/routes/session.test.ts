@@ -33,6 +33,7 @@ function createWorkspaceScopeStub(workspaces: Awaited<ReturnType<WorkspaceScopeM
     async resolveRenewalScope() {
       return { kind: "forbidden" };
     },
+    async resolveStartupChoice() { return { kind: "forbidden" }; },
     async switchWorkspace() {
       return { kind: "forbidden" };
     },
@@ -628,6 +629,7 @@ describe("session collaboration scope", () => {
     const response = await harness.post("/api/session/switch-workspace", { workspaceSlug: "recent" });
 
     expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
     expect(harness.adapterCalls).toEqual([
       { subjectToken: "test-token", scope: { db: "ws_recent", ac: "admin" } },
     ]);

@@ -99,6 +99,8 @@ export interface WorkspaceScopeModule {
    * 不写 membership / last_selected_at——默认工作区排序不受续期影响。
    */
   resolveRenewalScope(input: CollaborationScopeInput & { dbName: string }): Promise<RenewalScopeResult>;
+  /** 登录选择器：只核对已有主体绑定和当前角色，不修改成员、不签票。 */
+  resolveStartupChoice(input: CollaborationScopeInput & { dbName: string; workspaceSlug: string }): Promise<RenewalScopeResult>;
   hasCurrentAdminScope(input: CollaborationScopeInput & { dbName: string }): Promise<boolean>;
 }
 
@@ -287,9 +289,10 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
   const getSystemDb = async () =>
     db ? await useInjectedDb(db, namespace, SYSTEM_DATABASE) : await getDbSession(SYSTEM_DATABASE, namespace);
 
-  async function resolveLiveScope(input: CollaborationScopeInput, admin: boolean, renewal = false): Promise<LiveScopeResult> {
+  async function resolveLiveScope(input: CollaborationScopeInput, admin: boolean, onlyBoundRole?: "renewal" | "startup"): Promise<LiveScopeResult> {
+    const renewal = onlyBoundRole === "renewal";
     const subject = input.subject.trim();
-    if (!subject || (renewal && !input.dbName)
+    if (!subject || (onlyBoundRole && !input.dbName)
       || (input.dbName !== undefined && !isWorkspaceScopeTarget(input.dbName))) return { kind: "forbidden" };
     const client = await getSystemDb();
     if (await isExpiredTestSubjectForScope(client, { subject })) {
@@ -319,7 +322,7 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
         );
 
     const candidates = rowsFromQueryResult(result);
-    if (renewal && candidates.length !== 1) return { kind: "forbidden" };
+    if (onlyBoundRole && candidates.length !== 1) return { kind: "forbidden" };
     const row = candidates.find(
       (candidate) => candidate.subject === subject && rowToScope(candidate) !== null,
     );
@@ -330,7 +333,7 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
     if (admin && (row.role !== "admin" || row.workspace.db_name !== input.dbName)) {
       return { kind: "forbidden" };
     }
-    if (renewal && (row.db_name !== input.dbName || row.workspace.db_name !== input.dbName || (row.role !== "admin" && row.role !== "participant"))) return { kind: "forbidden" };
+    if (onlyBoundRole && (row.db_name !== input.dbName || row.workspace.db_name !== input.dbName || (row.role !== "admin" && row.role !== "participant"))) return { kind: "forbidden" };
     if (!(await isScopeEligible(client, row, admin || (renewal && row.role === "admin"), renewal && row.role === "admin"))) {
       return { kind: "forbidden" };
     }
@@ -357,7 +360,7 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
           && (user.disabled_at === null || user.disabled_at === undefined),
       );
       if (live.length !== 1) return { kind: "member-missing" };
-      if (renewal && live[0]?.is_admin !== (row.role === "admin")) return { kind: "forbidden" };
+      if (onlyBoundRole && live[0]?.is_admin !== (row.role === "admin")) return { kind: "forbidden" };
       if (admin && live[0]?.is_admin !== true) return { kind: "forbidden" };
     } finally {
       if (db) {
@@ -575,7 +578,12 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
 
     async resolveRenewalScope(input) {
       // resolveLiveScope(_, false) 只读（纯 SELECT）且 scope 取成员真实角色。
-      return await resolveLiveScope(input, false, true);
+      return await resolveLiveScope(input, false, "renewal");
+    },
+
+    async resolveStartupChoice(input) {
+      // 作为 UI 列项与切库共用当前配额/只读资格，而不是续期专用的管理员写入阈值。
+      return await resolveLiveScope(input, false, "startup");
     },
 
     async hasCurrentAdminScope(input) {

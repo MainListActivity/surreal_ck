@@ -44,6 +44,7 @@ function httpKind(url, type) {
   const path = url.pathname;
   if (path === "/api/auth/token") return "token";
   if (path === "/api/session/workspaces") return "workspace-list";
+  if (path === "/api/session/startup-workspace") return "workspace-startup";
   if (path === "/api/session/switch-workspace") return "scope";
   if (type === "Document" && path === "/auth/callback") return "callback-document";
   if (type === "Document" && path.endsWith("/authorize")) return "authorize-document";
@@ -170,10 +171,25 @@ export async function readSample(browser, opts, hooks = {}) {
     stage = "workspace";
     if (hooks.onLogin) await hooks.onLogin(page);
     else console.error("请在刚打开的临时浏览器中手动登录本次合成账号；不要在终端输入登录信息。");
+    // Fresh multi-workspace logins may offer the authorized picker before opening
+    // any database. Single-workspace and older versions still open directly.
+    const earlyChoice = page.locator(`.workspace-startup .workspace-row[data-workspace-choice="${opts.workspace}"]:enabled:visible`);
+    const branch = await Promise.race([
+      earlyChoice.waitFor({ state: "visible", timeout: 180_000 }).then(() => "picker"),
+      page.waitForURL(url => url.origin === opts.base && url.pathname === "/w/" + opts.workspace, { timeout: 180_000 }).then(() => "direct"),
+    ]);
+    let selectedAt = null;
+    let earlyReady = null;
+    if (branch === "picker") {
+      if (page.url() !== opts.base + "/") throw new Error();
+      earlyReady = Date.now();
+      selectedAt = earlyReady;
+      await earlyChoice.click();
+    }
     await page.waitForURL(url => url.origin === opts.base && url.pathname === "/w/" + opts.workspace, { timeout: 180_000 });
     if (callback === null) throw new Error();
     inside(page, opts);
-    const ready = await workspacePicker(page, opts);
+    const ready = earlyReady ?? await workspacePicker(page, opts);
     row.workspace = measure(callback, ready);
 
     stage = "editor";
@@ -183,7 +199,11 @@ export async function readSample(browser, opts, hooks = {}) {
     const openAt = Date.now();
     await book.click();
     const cold = await editorReady(page, opts);
-    row.editor = { ...measure(openAt, cold.editAt), readMs: cold.readAt - openAt };
+    row.editor = {
+      ...measure(openAt, cold.editAt), readMs: cold.readAt - openAt,
+      callbackToEditMs: cold.editAt - callback,
+      workspaceChoiceToWorkbookMs: openAt - (selectedAt ?? ready),
+    };
 
     stage = "editorWarm";
     const warmAt = Date.now();

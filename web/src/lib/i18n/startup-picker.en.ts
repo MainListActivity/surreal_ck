@@ -1,0 +1,16 @@
+import type { startupPickerZh } from "./startup-picker.zh";
+
+export const startupPickerEn = {
+  chooseWorkspace: "Choose a workspace",
+  checkingWorkspaceChoices: "Checking which workspaces you can access…",
+  retryWorkspaceChoices: "Check workspaces again",
+  admin: "Admin",
+  member: "Member",
+  noWorkspace: "No workspaces available",
+  errors: {
+    listFailed: "Could not load workspaces. Please try again.",
+    switchFailed: "Could not open this workspace. Please try again.",
+    forbidden: "You don’t have access to this workspace.",
+    sessionExpired: "Your session has expired. Please sign in again.",
+  },
+} satisfies typeof startupPickerZh;
