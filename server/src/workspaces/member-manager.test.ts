@@ -62,7 +62,7 @@ class FakeDb {
     if (normalized.startsWith("SELECT") && normalized.includes("FROM $userRecord")) {
       const users = this.state.workspaceUsers.get(this.database) ?? [];
       const target = users.find((u) => recordIdMatches(u.id, params?.userRecord));
-      return [target ? [{ id: target.id, email: target.email, kind: target.kind, is_admin: target.is_admin, disabled_at: target.disabled_at }] : []];
+      return [target ? [{ id: target.id, subject: target.subject, email: target.email, kind: target.kind, is_admin: target.is_admin, disabled_at: target.disabled_at }] : []];
     }
 
     // workspace db: update a member's is_admin by record id
@@ -567,4 +567,27 @@ describe("MemberManager.removeMember", () => {
     expect(result).toEqual({ kind: "member-not-found" });
     expect(state.queries.find((q) => q.sql.includes("SET disabled_at"))).toBeUndefined();
   });
+});
+
+test("本库角色降低、成员移除才通知交付端；普通修改和他库无影响", async () => {
+  const state = createFakeDbState();
+  state.workspaces.set("acme", { id: "workspace:acme", dbName: "ws_acme", status: "active" });
+  state.workspaceUsers.set("ws_acme", [
+    { id: "user:owner", subject: "owner-sub", email: "o@fixture.test", is_admin: true, kind: "human", disabled_at: null },
+    { id: "user:member", subject: "member-sub", email: "m@fixture.test", is_admin: false, kind: "human", disabled_at: null },
+  ]);
+  const log: string[][] = [];
+  const manager = createMemberManager({
+    getDbSession: fakeSessionFactory(state),
+    onAccessReduced: (db, subject) => { log.push([db, subject]); },
+  });
+  const target = { callerSubject: "owner-sub", userId: "member", slug: "acme" };
+  await manager.updateMemberRole({ ...target, isAdmin: true });
+  expect(log).toEqual([]);
+  await manager.updateMemberRole({ ...target, isAdmin: false });
+  expect(log).toEqual([["ws_acme", "member-sub"]]);
+  await manager.updateMemberRole({ ...target, isAdmin: false });
+  expect(log).toHaveLength(1);
+  await manager.removeMember(target);
+  expect(log).toEqual([["ws_acme", "member-sub"], ["ws_acme", "member-sub"]]);
 });

@@ -5,7 +5,7 @@ import {
   type SurrealQueryLogger,
   type SurrealQueryLogScope,
 } from "@surreal-ck/shared/surreal-query-log";
-import { StringRecordId, Surreal, Table } from "surrealdb";
+import { eq, StringRecordId, Surreal, Table } from "surrealdb";
 import { createWorkspaceConnection, type ReconnectEnvironment } from "./surreal-reconnect";
 import { closeSurrealBounded } from "./surreal-close";
 
@@ -35,6 +35,8 @@ export type LiveMessage = {
 export type StopLiveTable = () => void | Promise<unknown>;
 
 export type LiveTableOptions = {
+  /** 仅成员变更信号：由 SDK 绑定当前主体，服务端只返回本人的记录标识。 */
+  memberSubject?: string;
   signal?: AbortSignal;
   onSubscribed?: (resumed: boolean) => void;
   onPaused?: () => void;
@@ -110,11 +112,15 @@ type RawTransaction = RawWriter & {
   cancel(): Promise<void>;
 };
 
+type LiveResult = PromiseLike<{
+  subscribe(handler: (message: { action: LiveAction; value: unknown }) => void): () => void;
+  kill?(): Promise<unknown>;
+}>;
+
 type RawLive = {
-  live(what: Table): PromiseLike<{
-    subscribe(handler: (message: { action: LiveAction; value: unknown }) => void): () => void;
-    kill?(): Promise<unknown>;
-  }>;
+  live(what: Table): LiveResult & {
+    fields(field: string): { where(filter: ReturnType<typeof eq>): LiveResult };
+  };
 };
 
 type RawDriver = RawLive & {
@@ -292,10 +298,14 @@ export function createBrowserConn(raw: RawDriver, logOptions: BrowserQueryLogOpt
       onMessage: (message: LiveMessage & { value: T }) => void,
       options?: LiveTableOptions,
     ): Promise<StopLiveTable> {
-      return await queryLogger("LIVE SELECT * FROM type::table($table)", { table }, async () => {
+      const subject = options?.memberSubject;
+      if (subject !== undefined && (table !== "user" || !subject.trim())) throw new Error("invalid-member-watch");
+      const label = subject ? "LIVE SELECT id FROM user WHERE subject = $subject" : "LIVE SELECT * FROM type::table($table)";
+      return await queryLogger(label, { table }, async () => {
         const scoped = options?.signal && raw.withSignal?.(options.signal);
         const target = new Table(table);
-        const subscription = await (scoped ? scoped.live(target) : rawLive.call(raw, target));
+        const pending = scoped ? scoped.live(target) : rawLive.call(raw, target);
+        const subscription = await (subject ? pending.fields("id").where(eq("subject", subject)) : pending);
         const unsubscribe = subscription.subscribe((message) => {
           const payload = message.value;
           // SDK 2.2 只把 LIVE 帧的 result 交给订阅回调。

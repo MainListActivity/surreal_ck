@@ -110,7 +110,9 @@ export type DeliveryPlatformVerifier = (proofs: readonly AiDeliveryProof[]) => P
 
 /** Re-verify caller RECORD session and all prompt evidence, including uncited material. */
 export async function authorizeDelivery(session: Session, proofs: readonly AiDeliveryProof[], verifyPlatform?: DeliveryPlatformVerifier): Promise<void> {
-  const current = await session.query(`RETURN fn::current_user() != NONE AND (SELECT VALUE disabled_at FROM ONLY fn::current_user()) = NONE;`);
+  const current = await session.query(`RETURN fn::current_user() != NONE
+    AND (SELECT VALUE disabled_at FROM ONLY fn::current_user()) = NONE
+    AND (session::ac() != "admin" OR fn::current_user().is_admin = true);`);
   if (!Array.isArray(current) || current[0] !== true) return deniedDelivery("caller_inactive");
   const platformProofs = proofs.filter((proof) => proof.platform.length > 0 || proof.authorization.kind === "ready");
   if (platformProofs.length > 0) {

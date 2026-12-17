@@ -19,7 +19,7 @@
   import { buildBrowserTitle } from "./lib/browser-title";
   import { localeTag } from "./lib/i18n/locale";
   import { claimsPortalShellCatalog, shellCatalog } from "./lib/i18n/shell";
-  import { getConnectionState, getCurrentWorkspace, getWorkspaceWriteStatus, retryWorkspaceWriteStatus } from "./lib/workspace-store.svelte";
+  import { getConnectionState, getMembershipChange, getCurrentWorkspace, getWorkspaceWriteStatus, retryWorkspaceWriteStatus } from "./lib/workspace-store.svelte";
   import { workspaceCatalog } from "./lib/i18n/workspace";
   import { editorStore } from "./lib/editor-store.svelte";
   import { editorUi } from "./features/editor/lib/editor-ui.svelte";
@@ -71,7 +71,7 @@
   const activeSheetName = $derived(
     editorStore.sheets.find((sheet) => sheet.id === editorStore.activeSheetId)?.label ?? null,
   );
-  const browserTitle = $derived(buildBrowserTitle({
+  const browserTitle = $derived(getMembershipChange() ? shellCopy.brand : buildBrowserTitle({
     route,
     workspaceSlug: getCurrentWorkspace()?.slug,
     workspaceName: getCurrentWorkspace()?.name,
@@ -251,7 +251,17 @@
   <title>{browserTitle}</title>
 </svelte:head>
 
-{#if route.kind === "login"}
+{#if getMembershipChange() && !isPublicRoute(route)}
+  <main class="loading" lang={shellLang} aria-live="polite">
+    {#if getMembershipChange() === "demoted"}
+      <p>{shellCopy.workspaceRoleChanged}</p>
+      <button type="button" onclick={() => window.location.reload()}>{shellCopy.reloadPage}</button>
+    {:else}
+      <p>{shellCopy.workspaceForbidden}</p>
+      <button type="button" onclick={() => window.location.replace("/")}>{shellCopy.pages.back}</button>
+    {/if}
+  </main>
+{:else if route.kind === "login"}
   <LazyScreen load={() => import("./routes/auth/login.svelte")}>
     {#snippet children(LoginRoute)}<LoginRoute />{/snippet}
   </LazyScreen>
