@@ -312,6 +312,21 @@ describe("G2 InviteService", () => {
     expect(result.workspace?.dbName).toBe("ws_abc123");
   });
 
+  test("冲突重试超时（AtomicConflictTimeout）必须落 failed，不得卡 processing", async () => {
+    // 回归：catch 曾跳过 AtomicConflictTimeout 的终态落库，行卡 processing——
+    // 重试在 execution_until 到期前全部空转 replay（employee_trigger 73 秒事故根因）。
+    const { AtomicConflictTimeout } = await import("../db/atomic-conflict-retry");
+    const store = new MemStore();
+    const { service } = makeService({ store, grantError: new AtomicConflictTimeout() });
+    // retryable 标记在 HTTP 层（集成测试断言）；服务层 InviteError 只携带 code。
+    await expect(service.provision(ACTOR, input())).rejects.toMatchObject({
+      code: "invite-provisioning-workspace-provisioning-conflict",
+    });
+    const audit = await store.byKey("invite-test-key-001");
+    expect(audit?.status).toBe("failed");
+    expect(audit?.errorCode).toBe("invite-provisioning-workspace-provisioning-conflict");
+  });
+
   test("IdP 凭证缺失 → invite-idp-not-configured（fail closed，不动任何下游）", async () => {
     const { service, calls } = makeService({ idpResult: null });
     await expect(service.provision(ACTOR, input())).rejects.toMatchObject({ code: "invite-idp-not-configured" });
