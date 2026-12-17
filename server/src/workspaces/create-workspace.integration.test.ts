@@ -172,6 +172,41 @@ describe("workspace provisioning against local SurrealDB", () => {
   };
   const conflict = () => ({ kind: "Quota", details: { code: "quota_conflict", retryable: true, details: {} } });
 
+  test.skipIf(!RUN_INTEGRATION || !testTiKV)("CPU isolation", async () => {
+    const stats: Record<string,number>={};
+    let calls=0;
+    const get: CreateWorkspaceSessionFactory=async(database,ns)=>{
+      const db=await getDbSession(database,ns);
+      return {async query(sql,vars){
+        calls++;
+        try{return await db.query(sql,vars)}catch(e){
+          const kind=String(e).match(/quota admission conflicted|Transaction conflict|reserve-ownership-lost|workspace-provisioning-fence-lost|index build stopped waiting|timeout/i)?.[0]??"other";
+          const key=(sql.includes("reserve-ownership-lost")?"builder":sql.includes("workspace-provisioning-fence-lost")?"workspace":"other")+"-"+kind;
+          stats[key]=(stats[key]??0)+1;throw e;
+        }
+      }};
+    };
+    async function run(slug:string,pool:boolean) {
+      const start=performance.now(); const c=calls;
+      const result=await createWorkspaceCreator({getDbSession:get,namespace,useReserve:pool,loadTemplatePackScripts:async()=>[],generateId:()=>slug}).createWorkspace({...manual(slug),subject:slug});
+      console.log("TAIL",slug,Math.round(performance.now()-start),result.kind,calls-c,JSON.stringify(stats));
+      expect(result.kind).toBe("created");
+    }
+    for(let i=0;i<3;i++)await run("cold"+i,false);
+    for(let i=0;i<3;i++){
+      await buildOneReserve(get,namespace);
+      await run("hit"+i,true);
+    }
+    let active=true,count=0;
+    const loading=Promise.all(["ws_cold0","ws_cold1","ws_cold2","_system"].map(async db=>{
+      while(active){
+        const res=await fetch(endpoint.replace(/^ws/,"http")+"/export",{headers:{Authorization:"Basic "+btoa("root:root"),"surreal-ns":namespace,"surreal-db":db}});
+        if(!res.ok)throw new Error("export "+res.status);
+        await res.arrayBuffer(); count++;
+      }
+    }));
+    try{await run("exporting",false)}finally{active=false;await loading;console.log("TAIL exports",count)}
+  }, 1500000);
   test.skipIf(!RUN_INTEGRATION || !testTiKV)("新库与逐条迁移的结构、数据、版本和原生配额一致", async () => {
     const loginIds = new Set<string>();
     const snapshot = async (serial: boolean, id = serial ? "serialtemplate" : "defaulttemplate", pooled?: string) => {
@@ -1086,3 +1121,4 @@ describe("workspace provisioning against local SurrealDB", () => {
     }
   }, 30_000);
 });
+
