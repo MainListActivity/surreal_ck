@@ -110,15 +110,14 @@ async function assertGuestRejected(): Promise<void> {
 async function runBackupProbe(workdir: string): Promise<{ namespaces: number; databases: number }> {
   const bundle = join(workdir, "bundle");
   const probe = join(workdir, "backup-probe.py");
-  const backupWindow = join(import.meta.dir, "../../scripts/deploy/backup-window/sck_backup_window.py");
   const transferScript = join(import.meta.dir, "../../scripts/deploy/surrealdb-tikv-transfer.py");
   await writeFile(probe, `import importlib.util
 import json
 import pathlib
 import sys
 
-endpoint, bundle, backup_window_path, transfer_path = sys.argv[1:5]
-auth = (sys.argv[5], sys.argv[6])
+endpoint, bundle, transfer_path = sys.argv[1:4]
+auth = (sys.argv[4], sys.argv[5])
 
 def load(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -126,21 +125,13 @@ def load(name, path):
     spec.loader.exec_module(module)
     return module
 
-bw = load("sck_backup_window", backup_window_path)
 transfer = load("surrealdb_tikv_transfer", transfer_path)
-bw.ensure_canary_store(endpoint, auth)
-token = bw.quiesce_writes(endpoint, auth, 5, 30)
-try:
-    probe = bw.probe_write(endpoint, auth)
-    if probe != "refused":
-        raise RuntimeError(f"写静止屏障 canary 未拒绝：{probe}")
-    result = transfer.export_bundle(endpoint, auth, pathlib.Path(bundle))
-finally:
-    bw.unquiesce_writes(endpoint, auth)
-print(json.dumps({"token": token, **result}, sort_keys=True))
+# 方案 C：备份导出无屏障——逐库单事务一致快照，探针按生产真实形态直跑。
+result = transfer.export_bundle(endpoint, auth, pathlib.Path(bundle))
+print(json.dumps(result, sort_keys=True))
 `, { mode: 0o600 });
   const child = Bun.spawn([
-    "python3", "-B", probe, httpEndpoint, bundle, backupWindow, transferScript, rootUser, rootPass,
+    "python3", "-B", probe, httpEndpoint, bundle, transferScript, rootUser, rootPass,
   ], { stdout: "pipe", stderr: "pipe" });
   const [code, stdout, stderr] = await Promise.all([
     child.exited,

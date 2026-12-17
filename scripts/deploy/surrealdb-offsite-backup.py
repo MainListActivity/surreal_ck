@@ -137,18 +137,6 @@ def credentials(path):
     return user, password
 
 
-def wait_for_approval(approval, timeout):
-    """父进程验收门：轮询等待放行文件出现，超时即抛（归档不上传、不落回执）。
-    放行文件由编排器在首尾屏障令牌相等且全程 canary 严格拒绝后写入——
-    本函数外的任何证据都不能替代它。"""
-    deadline = time.monotonic() + timeout
-    while not approval.exists():
-        if time.monotonic() >= deadline:
-            raise RuntimeError(
-                f"父进程放行超时（{timeout}s 未见 {approval}）——归档不上传")
-        time.sleep(1)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("backup", "restore", "measure"))
@@ -166,18 +154,6 @@ def main():
     parser.add_argument("--sha256")
     parser.add_argument("--key", type=Path)
     parser.add_argument("--allow-access-key-rotation", action="store_true")
-    parser.add_argument("--confirm-fenced-source", action="store_true")
-    parser.add_argument("--notify-export-complete", type=Path,
-                        help="导出与一致性复核完成后写入该标记文件；编排器据此提前解除围栏（加密/上传在围栏外继续）")
-    parser.add_argument("--require-approval", type=Path,
-                        help="归档发布必须等待的父进程放行文件：标记写入后轮询等待该文件出现，"
-                             "超时/缺席即非零退出——未获放行的归档不上传、不落回执、不打印成功回执")
-    parser.add_argument("--approval-timeout", type=float, default=120,
-                        help="等待放行的最长秒数（默认 %(default)s）")
-    parser.add_argument("--ready-file", type=Path,
-                        help="屏障前准备（目录快照）完成后写入的就绪标记；与 --armed-file 成对使用")
-    parser.add_argument("--armed-file", type=Path,
-                        help="等待编排器写入的屏障武装标记——见到它才开始导出，导出绝不在屏障覆盖外开始")
     parser.add_argument("--database-workers", type=int, default=0,
                         help="并发导出库数（默认用脚本内建值；measure 可用来评估并发档位）")
     parser.add_argument("--confirm-isolated-target", action="store_true")
@@ -215,9 +191,6 @@ def main():
         raise RuntimeError("需要 fork 完整 Git SHA")
     if not re.fullmatch(r"[A-Za-z0-9_-]+:[A-Za-z0-9_/-]+", args.remote):
         raise RuntimeError("异地路径无效")
-    # 方案 C：备份不再要求写围栏——每库单事务一致快照，跨库时间差由应用层
-    # reconciliation/saga 补偿收敛（跨库引用分析 2026-12-16）。--confirm-fenced-source
-    # 形参保留以兼容旧 unit，不再校验。
     if args.mode == "restore":
         if args.receipt_dir is not None:
             raise RuntimeError("恢复不能写备份回执")
@@ -244,17 +217,6 @@ def main():
                     raise RuntimeError("回执不得写入备份临时目录")
                 result = transfer.export_bundle(endpoint, auth, bundle, allow_backup_viewer=registered_viewer(),
                                                 workers=args.database_workers or transfer.BACKUP_WORKERS)
-                if args.notify_export_complete:
-                    # 标记写入必须是原子且不含敏感内容：恢复点一致性由导出后目录复核保证，
-                    # 编排器看到标记即可解除围栏，加密与上传在围栏外完成。
-                    marker = args.notify_export_complete
-                    with upgrade.private_file(marker) as handle:
-                        handle.write(b"export-complete\n")
-                if args.require_approval is not None:
-                    # 父进程验收门：归档一致性证据（首尾令牌相等 + 全程 canary 严格拒绝）
-                    # 由编排器核验后才写放行文件。本进程写完标记后不得自行发布——
-                    # 无放行即无上传、无回执：证据链未闭合的归档永远不到异地。
-                    wait_for_approval(args.require_approval, args.approval_timeout)
                 archive(bundle, file, args.certificate)
                 checksum = upgrade.digest(file)
                 run(*command, "copyto", str(file), destination, "--immutable")

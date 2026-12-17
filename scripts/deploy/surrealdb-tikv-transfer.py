@@ -267,12 +267,10 @@ def export_db_stable(endpoint, auth, ns, db, ddl, raw, restore, attempts=3):
     raise RuntimeError(f"库 {ns}/{db} 导出期间 DDL 持续漂移（迁移在跑？），无法得到自洽清单")
 
 
-def export_bundle(endpoint, auth, path, *, allow_backup_viewer=False, workers=4,
-                  ready_file=None, armed_file=None, armed_timeout=300):
+def export_bundle(endpoint, auth, path, *, allow_backup_viewer=False, workers=4):
     """方案 C：无全局屏障。每个库各自是单事务一致快照；行数从导出内容统计；
     配额用量不比对（恢复时 REBUILD 从数据重建，构造性一致）。库间时间差由
-    应用层 reconciliation/refresh/saga 补偿收敛（跨库引用分析 2026-12-16）。
-    ready/armed 握手参数保留仅为兼容旧编排器调用——方案 C 不使用。"""
+    应用层 reconciliation/refresh/saga 补偿收敛（跨库引用分析 2026-12-16）。"""
     phase_t0 = time.monotonic()
     phase_marks = {}
 
