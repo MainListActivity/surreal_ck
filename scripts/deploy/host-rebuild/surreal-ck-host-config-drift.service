@@ -1,0 +1,18 @@
+[Unit]
+Description=主机配置漂移检查（只报路径：白名单缺失+扫描目录未登记文件）
+OnFailure=sck-ops-alert@%n.service
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 -I /opt/surreal-ck-backup/sck-host-config-backup.py drift-check \
+  --whitelist /opt/surreal-ck-backup/host-config-whitelist.txt \
+  --scratch /var/lib/surreal-ck-backup/scratch \
+  --scan-dir /etc/surrealdb --scan-dir /etc/surreal-ck \
+  --scan-dir /etc/surreal-ck-backup --scan-dir /etc/surreal-ck-backup-monitor \
+  --scan-dir /etc/surreal-ck-host-health --scan-dir /etc/surreal-ck-cf-usage-alert \
+  --scan-dir /etc/surreal-ck-delivery --scan-dir /etc/surreal-ck-delivery-backup \
+  --scan-dir /etc/surreal-ck-entitlement-patrol --scan-dir /etc/surreal-ck-meeting-evidence-backup \
+  --scan-dir /etc/caddy --scan-dir /etc/coturn --scan-dir /etc/livekit --scan-dir /etc/sck-owner
+# /etc/systemd/system 与 /etc/sudoers.d 不整目录扫描（系统文件噪音）；
+# 这两个目录的产品文件变更依赖白名单登记+部署评审，缺口已记录操作单。
