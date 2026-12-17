@@ -9,7 +9,9 @@
   import { shellCatalog } from "../lib/i18n/shell";
 
   type SupportCatalog = Readable<{ language: Locale; messages: Pick<ShellMessages, "support"> }>;
-  let { catalog = shellCatalog, open = $bindable(false) }: { catalog?: SupportCatalog; open?: boolean } = $props();
+  let { catalog = shellCatalog, open = $bindable(false), mobileFooter = false }: {
+    catalog?: SupportCatalog; open?: boolean; mobileFooter?: boolean;
+  } = $props();
   type Message = { id: string; role: "user" | "assistant"; text: string };
   const copy = $derived($catalog.messages.support);
   const sender = createProductFeedbackSender();
@@ -75,7 +77,7 @@
     </div>
   </div>
 {:else}
-  <button type="button" class="launcher" aria-label={copy.name} onclick={() => (open = true)}>
+  <button type="button" class="launcher" class:mobile-footer={mobileFooter} aria-label={copy.name} onclick={() => (open = true)}>
     <JijiAssistant state={widgetJijiState} size={32} /><span>{copy.name}</span>
   </button>
 {/if}
@@ -101,5 +103,13 @@
   .footer button:disabled { opacity: .5; cursor: wait; }
   .error { margin: 0; color: var(--danger, #b42318); font-size: 13px; }
   @media (pointer: coarse) { input, textarea { font-size: 16px; } }
+  @media (max-width: 640px) {
+    .launcher.mobile-footer {
+      position: static;
+      display: flex;
+      margin: 0 auto;
+      margin-bottom: max(24px, env(safe-area-inset-bottom));
+    }
+  }
   @media (max-width: 480px) { .support-dialog { right: 16px; bottom: calc(16px + var(--keyboard-viewport-bottom-inset, 0px)); } }
 </style>

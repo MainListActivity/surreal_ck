@@ -9,6 +9,7 @@ import { loadFailureZh } from "./lib/i18n/load-failure.zh";
 import { loadFailureEn } from "./lib/i18n/load-failure.en";
 import { currentLocale, setPageLocale } from "./lib/i18n/locale";
 import { resolvePublicLocale } from "./lib/i18n/public-locale";
+import { isPublicRoute, parseRoute } from "./lib/route";
 import { parseRosterInvitation } from "./lib/meeting/roster-invitation";
 import { RUM_PATH, webRumRouteTemplate } from "@surreal-ck/shared/rum-constants";
 import { RUM_ERROR_PATH } from "@surreal-ck/shared/rum-constants";
@@ -97,11 +98,15 @@ async function mountDefaultRoute() {
     return;
   }
 
-  const [{ isAuthenticated, freshSessionToken }, { isPublicRoute, parseRoute }] = await Promise.all([
-    import("./lib/auth"),
-    import("./lib/route"),
-  ]);
   const route = parseRoute(pathname);
+  // 专属链接无需启动工作区。避免先下载编辑器、工作区状态和数据库客户端再加载申报表。
+  if (route.kind === "claims-portal") {
+    const { default: ClaimsPortalEntry } = await import("./screens/ClaimsPortalEntry.svelte");
+    mount(ClaimsPortalEntry, { target: root, props: { slug: route.slug, token: route.token } });
+    mounted();
+    return;
+  }
+  const { isAuthenticated, freshSessionToken } = await import("./lib/auth");
   if (!isPublicRoute(route) && !isAuthenticated()) {
     const returnTo = `${window.location.pathname}${window.location.search}${window.location.hash}`;
     window.history.replaceState(null, "", `/auth/login?returnTo=${encodeURIComponent(returnTo)}`);

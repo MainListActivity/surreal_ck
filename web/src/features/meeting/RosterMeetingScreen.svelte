@@ -13,7 +13,7 @@
   import { selectPublicLocale } from "../../lib/i18n/public-locale";
   import { onMount, untrack } from "svelte";
   import RosterMeetingPolls from "./RosterMeetingPolls.svelte";
-  import { Room, RoomEvent, Track, type RemoteTrack, type RemoteTrackPublication } from "livekit-client";
+  import type { Room, RemoteTrack, RemoteTrackPublication } from "livekit-client";
   import { createAdaptivePoller, isTerminalPollingError, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
   import {
     checkMeetingSupport,
@@ -91,6 +91,7 @@
   let stopLevel: (() => void) | undefined;
   let tracks = $state<RemoteTrack[]>([]);
   let room: Room | undefined;
+  let mediaTrack: typeof import("livekit-client").Track;
   let stopped = false;
   let poller: AdaptivePoller | undefined;
   let stream: RosterStream | undefined;
@@ -279,7 +280,7 @@
   function meterMicrophone(current: Room) {
     stopLevel?.();
     stopLevel = undefined;
-    const track = current.localParticipant.getTrackPublication(Track.Source.Microphone)?.track?.mediaStreamTrack;
+    const track = current.localParticipant.getTrackPublication(mediaTrack.Source.Microphone)?.track?.mediaStreamTrack;
     if (!track) return;
     try {
       stopLevel = watchMicLevel(track, (value) => { level = value; });
@@ -292,7 +293,7 @@
     stopLevel?.();
     stopLevel = undefined;
     const local = current.localParticipant;
-    const track = local.getTrackPublication(Track.Source.Microphone)?.track;
+    const track = local.getTrackPublication(mediaTrack.Source.Microphone)?.track;
     if (track) {
       track.stop();
       await local.unpublishTrack(track);
@@ -357,9 +358,17 @@
     return stream?.online ? stream.renewMedia(consent) : api.credentials(consent);
   }
 
+  function canJoin() {
+    return !stopped && !exit && allowJoin && session?.state === "admitted" && !needsConsent;
+  }
+
   async function join() {
+    // 核验和等候不需要媒体 SDK。慢网下载期间有可能撤回准入或开启录制，申请凭证前后都要再核对。
+    const { Room, RoomEvent, Track } = await import("livekit-client");
+    if (!canJoin()) return;
     const grant = await mediaCredentials();
-    if (stopped || exit || !allowJoin) return;
+    if (!canJoin()) return;
+    mediaTrack = Track;
     if (grant.role !== "listener") throw new Error(copy.listenerOnly);
     const current = new Room({ adaptiveStream: true, dynacast: true, reconnectPolicy: { nextRetryDelayInMs: () => null } });
     room = current;
@@ -608,7 +617,7 @@
         <p class="state live" role="status">{copy.connectedPrefix} {canSpeak ? copy.canSpeak : raised ? copy.handRaised : copy.listenOnly}</p>
         <div class="media">
           {#each tracks as track (track)}
-            {#if track.kind === Track.Kind.Video}
+            {#if track.kind === "video"}
               <video use:attach={track} autoplay playsinline aria-label={copy.meetingVideo}></video>
             {:else}
               <audio use:attach={track} autoplay></audio>
@@ -720,14 +729,14 @@
   {#if syncError}<p role="alert">{syncError}</p>{/if}
 </main>
 
-<JijiSupportWidget catalog={meetingCatalog} />
+<JijiSupportWidget mobileFooter={!session || session.state === "waiting"} catalog={meetingCatalog} />
 
 <style>
   /* 外部参会页：与债权申报门户同一视觉语言；原生控件外观来自 app.css 的 .ui-native。 */
   .roster-page { width: min(56rem, 100%); margin: 0 auto; padding: 2.5rem 1.25rem 4rem; display: grid; gap: 1rem; color: var(--text-1); }
   .roster-page.narrow { width: min(30rem, 100%); padding-top: 10vh; }
   .roster-page > :global(*) { min-width: 0; }
-  .page-head { display: grid; gap: 0.25rem; }
+  .page-head { display: grid; gap: 0.25rem; overflow-wrap: anywhere; }
   .page-head p { margin: 0; color: var(--text-2); font-size: var(--fs-md); }
   .eyebrow { color: var(--primary); font-size: var(--fs-xs); font-weight: 650; letter-spacing: 0.06em; }
   h1 { margin: 0; font-size: var(--fs-2xl); font-weight: 700; letter-spacing: -0.01em; line-height: 1.25; }

@@ -125,11 +125,15 @@ describe("外部债权人门户填报", () => {
     expect(reconcileDialog).toContain("formatClaimPrioritySummary(item)");
   });
 
-  test("未核验首屏先读取链接状态，失效链接隐藏登录表单，重新核验保留同户已录入内容", () => {
+  test("未核验首屏只允许本地填写，链接有效性核对后才可核验，失效时隐藏表单，重新核验保留同户已录入内容", () => {
     const source = compact(screen);
     expect(source).toContain('fetch(portalUrl("/status")');
     expect(source).toContain('activeStatus?.caseName || caseRecordName');
-    expect(source).toMatch(/\{#if inactiveStatus\}[^]*?\{:else if checkingStatus \|\| \(sessionToken && busy\)\}[^]*?\{:else if restoreFailed\}[^]*?\{:else\} <section class="card" aria-label="\{portalCopy\.verify\}">/u);
+    expect(source).toContain("earlyEntry = !tabSession.read();");
+    expect(source).toContain("disabled={checkingStatus || busy || (challengeRequired && !turnstileToken)");
+    expect(source).toContain("if (busy || checkingStatus || inactiveStatus || (challengeRequired && !turnstileToken)) return;");
+    expect(source).toContain("{#if checkingStatus} <p class=\"hint\" role=\"status\">{portalCopy.checkingLink}</p> {:else}");
+    expect(source).toMatch(/\{#if inactiveStatus\}[^]*?\{:else if \(checkingStatus && !earlyEntry\) \|\| \(sessionToken && busy\)\}[^]*?\{:else if restoreFailed\}[^]*?\{:else\} <section class="card" aria-label="\{portalCopy\.verify\}">/u);
     expect(source).toContain('placeholder="{portalCopy.namePlaceholder}"');
     expect(source).toContain('setInterval(() => { now = Date.now(); }, 15_000)');
     expect(source).toContain("{portalCopy.sessionReverify}");
