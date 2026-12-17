@@ -137,6 +137,7 @@ export async function buildOneReserve(get: CreateWorkspaceSessionFactory, namesp
     "SELECT * FROM workspace_reserve:builder WHERE marker = $marker;", { marker }));
   const row = rows[0];
   if (!row) throw new Error("reserve lease missing");
+  console.info("[reserve] refill started", { dbName: name, version });
   try {
     const db = await get(name, namespace);
     const scripts = await loadTemplateScripts();
