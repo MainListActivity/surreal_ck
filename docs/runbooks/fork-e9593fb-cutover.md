@@ -31,7 +31,7 @@ sudo bash /home/ubuntu/surreal_ck/scripts/deploy/sck-pre-adopt-verify.sh \
   "ghcr.io/mainlistactivity/surrealdb-native-quota@sha256:0668c92f87582e77dbc035ebd7352782f82e8e9a46d5e86f86fc803710952935"
 ```
 
-预期：第一段「安装前必须通过」全 PASS；第二段此时 FAIL 11/14/16 属预期（文件未安装）。
+预期：第一段「安装前必须通过」全 PASS；第二段（21-27）此时全部 FAIL 属预期——bg 文件尚未安装，安装后 adopt 前才要求第二段全 PASS。
 判停：第一段任何 FAIL——停止，FAIL 行发维护者，不做任何安装。
 
 ## 第 1 段：镜像导入（已由维护者完成——核对即可，不要重做）
@@ -100,7 +100,8 @@ for line in open("/etc/surrealdb/surrealdb.env"):
 user = values.get("SURREAL_USER") or values.get("SURREAL_ROOT_USER")
 pw = values.get("SURREAL_PASS") or values.get("SURREAL_ROOT_PASS")
 assert user and pw, "surrealdb.env 缺 root 凭据"
-with open("/etc/surrealdb/drain.netrc", "w") as f:
+fd = os.open("/etc/surrealdb/drain.netrc", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f:
     f.write(f"machine 127.0.0.1 login {user} password {pw}\n")
 os.chmod("/etc/surrealdb/drain.netrc", 0o600)
 print("drain.netrc 已写入 0600（值不回显）")
@@ -125,7 +126,7 @@ sudo systemctl restart surrealdb.service
 curl -fsS --max-time 4 http://127.0.0.1:8000/health && echo legacy-ok
 ```
 
-判停：旧库在 true 下不得 adopt（sole=true 期目录与集群分叉会导致行按旧 ID 孤儿化——演练已实证）；重启后 8000 不健康——还原 env 改动发维护者。
+判停：旧库在 true 下不得 adopt；重启后 8000 不健康——还原 env 改动发维护者。
 
 ## 第 3 段：prepare + adopt 前核对
 
@@ -145,40 +146,10 @@ sudo bash /home/ubuntu/surreal_ck/scripts/deploy/surrealdb-bg-update.sh prepare 
 # 引用解析到错误二进制或错误架构在这一步现形
 # 判停：版本门 ABORT——停止，输出发维护者；keep 核验失败——回第 1 段核对
 
-<<<<<<< Updated upstream
 # 3.3 adopt 前最后一次完整核对（此时第二段必须也全 PASS：
-# 02 旧单元在运行——成立；22 18000 空闲——成立，adopt 后这两个条件不再同时成立）
-sudo bash /home/ubuntu/surreal_ck/scripts/deploy/sck-pre-adopt-verify.sh
-||||||| Stash base
-# 4.3 adopt（自动含失败还原：Caddyfile.backup + reload + 拉起 legacy）
-sudo bash /home/ubuntu/surreal_ck/scripts/deploy/surrealdb-bg-update.sh adopt <色>
-# 脚本内部已用 systemd-run 脱离 SSH 会话（unit 名 sck-bg-adopt-<时间戳>），命令立即返回
-journalctl -u 'sck-bg-adopt-*' -f   # 观察；或 journalctl -u 后按实际 unit 名
-```
-
-预期输出关键行：stage1 reload 完成、8000 健康、phase 标记落盘、`adopted` marker 存在。
-中断时长预期（drill 实测，qemu 演练机数字，仅趋势，需生产复核）：秒级——公网在 stage1 reload 已切走。
-判停：日志出现 ABORT——脚本已自动还原，确认 8000 健康 `curl http://127.0.0.1:8000/health` 后排查，不要重试直到原因查明。
-
-```bash
-# 4.4 adopt 后核对脚本第二段
-sudo bash /home/ubuntu/surreal_ck/scripts/deploy/sck-pre-adopt-verify.sh
-=======
-# 4.3 adopt（自动含失败还原：Caddyfile.backup + reload + 拉起 legacy）
-sudo bash /home/ubuntu/surreal_ck/scripts/deploy/surrealdb-bg-update.sh adopt <色>
-# 脚本内部已用 systemd-run 脱离 SSH 会话（unit 名 sck-bg-adopt-<时间戳>），命令立即返回
-journalctl -u 'sck-bg-adopt-*' -f   # 观察；或 journalctl -u 后按实际 unit 名
-```
-
-预期输出关键行：stage1 reload 完成、8000 健康、phase 标记落盘、`adopted` marker 存在。
-中断时长预期（drill 实测，qemu 演练机数字，仅趋势，需生产复核）：秒级——公网在 stage1 reload 已切走。
-判停：日志出现 ABORT——脚本已自动还原，确认 8000 健康 `curl http://127.0.0.1:8000/health` 后排查，不要重试直到原因查明。
-
-```bash
-# 4.4 adopt 后核对脚本第二段
+# 02 旧单元在运行——成立；22 18000/18001 空闲——成立，adopt 后这两个条件不再同时成立）
 sudo bash /home/ubuntu/surreal_ck/scripts/deploy/sck-pre-adopt-verify.sh \
   "ghcr.io/mainlistactivity/surrealdb-native-quota@sha256:0668c92f87582e77dbc035ebd7352782f82e8e9a46d5e86f86fc803710952935"
->>>>>>> Stashed changes
 ```
 
 预期：两段全 PASS。判停：任何 FAIL——修好再 adopt，不要带病进。
@@ -233,7 +204,10 @@ sudo python3 /home/ubuntu/surreal_ck/scripts/deploy/sck-rowcount-snapshot.py dif
 # 6.1（可选，维护者另行安排，不作为 stop-old 前提——演练机已验过）
 # reboot 后确认：新色自动起（active）、surrealdb.service 被 legacy guard 挡住（inactive/failed）
 
-# 6.2 stop-old
+# 6.2 stop-old——首次 adopt 后本段不执行：没有旧色，只有已停的旧单元。
+# 旧单元 surrealdb.service 保持停止并禁用（legacy guard 拦重启）；旧镜像靠 keep 标签保留——
+# 建议保留到下一次 switch 演练完成且生产稳定一周后，由维护者另行决定清理。
+# 本段仅适用于以后 blue↔green switch 之后：
 sudo bash /home/ubuntu/surreal_ck/scripts/deploy/surrealdb-bg-update.sh stop-old <旧色>
 # stop-old 后旧色镜像必须还在（drill 用真实 podman prune -f 实证 keep 保护）：
 python3 -c "
@@ -242,8 +216,9 @@ out = subprocess.run(['podman','images','--format','{{.Id}} {{.Repository}} {{.T
 keeps=[l for l in out.splitlines() if 'keep' in l]
 print(f'keep 标签镜像 {len(keeps)} 个'); assert keeps, 'FAIL: 无 keep 镜像'
 "
-# 6.3 清理：共享 env 里的 SURREAL_LIVE_PEER_ENDPOINT 行已失效，删除（key 与 FORWARD 保留，switch 要用）
-sudo sed -i '/^SURREAL_LIVE_PEER_ENDPOINT=/d' /etc/surrealdb/surrealdb.env
+# 6.3 共享 env 的 SURREAL_LIVE_PEER_ENDPOINT 行不要删——演练机实证：删除后 legacy 再重启必挂
+# （FORWARD=true 时引擎强制要求 ENDPOINT，revert-legacy 会被这一步自己破坏）。
+# 该行对两色无效（模板按色注入覆盖），对 legacy 恒为正确值，保留无害。
 ```
 
 ## 回退总入口
@@ -251,9 +226,9 @@ sudo sed -i '/^SURREAL_LIVE_PEER_ENDPOINT=/d' /etc/surrealdb/surrealdb.env
 | 阶段 | 回退命令 |
 | --- | --- |
 | adopt 中途失败 | 自动还原（Caddyfile.backup+reload+拉起 legacy）；人工确认 8000 健康 |
-| adopt 完成后短时间内 | `revert-legacy` + 立即跑 rows diff，逐表核对（孤儿行教训：count 一致≠同一批行，**必须抽表 SELECT id 核对主键样本**） |
+| adopt 完成后短时间内 | `revert-legacy` + 立即跑 rows diff（含主键指纹，脚本自动覆盖） |
 | stop-old 后 | `rollback <色>`（镜像有 keep 标签仍在主机） |
 
-revert 后行数核对加码：除 diff 外，对核心业务表 `SELECT id FROM <表> LIMIT 50` 抽样比对前后主键集合——drill 实证过目录 ID 分歧会让 count 看起来合理但行根本不是同一批。
+revert 后行数核对：rowcount 脚本 diff 已含每表主键首尾各 50 的哈希指纹比对，指纹不一致即报差异。
 
 判停通讯：任何 ABORT、行数差异、「表消失」、主键样本不一致——停止操作，原文输出发维护者，不自行变通。
