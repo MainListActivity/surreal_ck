@@ -24,10 +24,20 @@ xv 行丢失案件已结案：演练脚本 bug——orchestrate 写基础行与 
 
 ---
 
+## 第 -1 段：安装部署文件（一条命令）
+
+```bash
+curl -fsSL "https://raw.githubusercontent.com/MainListActivity/surreal_ck/6ceb9475a544e210e34e2337e0e1b0e6744fbba0/scripts/deploy/sck-bg-install.sh" -o /tmp/sck-bg-install.sh
+sudo bash /tmp/sck-bg-install.sh 6ceb9475a544e210e34e2337e0e1b0e6744fbba0
+```
+
+装齐：主脚本/configure/核对/行数/会议门 -> /usr/local/sbin、模板单元 -> /etc/systemd/system（自动 daemon-reload + 回执）。
+以下命令路径全部是 /usr/local/sbin。以后升级版本时换最新提交 sha 重跑同一命令。
+
 ## 第 0 段：安装前核对（只读，全 PASS 才继续）
 
 ```bash
-sudo bash /home/ubuntu/surreal_ck/scripts/deploy/sck-pre-adopt-verify.sh \
+sudo bash /usr/local/sbin/sck-pre-adopt-verify.sh \
   "ghcr.io/mainlistactivity/surrealdb-native-quota@sha256:0668c92f87582e77dbc035ebd7352782f82e8e9a46d5e86f86fc803710952935"
 ```
 
@@ -132,12 +142,12 @@ curl -fsS --max-time 4 http://127.0.0.1:8000/health && echo legacy-ok
 
 ```bash
 # 3.1 preflight
-sudo bash /home/ubuntu/surreal_ck/scripts/deploy/surrealdb-bg-update.sh preflight
+sudo bash /usr/local/sbin/surrealdb-bg-update.sh preflight
 # 预期各项 ok 含 drain.netrc 0600、镜像 exists+keep、podman-auto-update.timer 停用、内存≥13G、反代恰好 1 条
 # 判停：任何 ABORT——按提示修，不要跳过
 
 # 3.2 prepare 新色
-sudo bash /home/ubuntu/surreal_ck/scripts/deploy/surrealdb-bg-update.sh prepare <色> \
+sudo bash /usr/local/sbin/surrealdb-bg-update.sh prepare <色> \
   --image ghcr.io/mainlistactivity/surrealdb-native-quota@sha256:0668c92f87582e77dbc035ebd7352782f82e8e9a46d5e86f86fc803710952935 \
   --expect-commit e9593fbbb423c16b20f7ee12c5999ea56872bc51
 # --image 不可省：首次 adopt 无既有色配置，configure 会沿用旧单元镜像引用（旧版）
@@ -148,7 +158,7 @@ sudo bash /home/ubuntu/surreal_ck/scripts/deploy/surrealdb-bg-update.sh prepare 
 
 # 3.3 adopt 前最后一次完整核对（此时第二段必须也全 PASS：
 # 02 旧单元在运行——成立；22 18000/18001 空闲——成立，adopt 后这两个条件不再同时成立）
-sudo bash /home/ubuntu/surreal_ck/scripts/deploy/sck-pre-adopt-verify.sh \
+sudo bash /usr/local/sbin/sck-pre-adopt-verify.sh \
   "ghcr.io/mainlistactivity/surrealdb-native-quota@sha256:0668c92f87582e77dbc035ebd7352782f82e8e9a46d5e86f86fc803710952935"
 ```
 
@@ -157,7 +167,7 @@ sudo bash /home/ubuntu/surreal_ck/scripts/deploy/sck-pre-adopt-verify.sh \
 ## 第 4 段：adopt（窗口内自动发生的事）
 
 ```bash
-sudo bash /home/ubuntu/surreal_ck/scripts/deploy/surrealdb-bg-update.sh adopt <色>
+sudo bash /usr/local/sbin/surrealdb-bg-update.sh adopt <色>
 # 脚本内部已 systemd-run 脱离 SSH（unit 名 sck-bg-adopt-<时间戳>），命令立即返回
 journalctl -u 'sck-bg-adopt-*' -f
 ```
@@ -188,10 +198,10 @@ grep '^HOST_HEALTH_UNITS' /etc/surreal-ck-host-health/ops-alert.env
 **行数核对流程**（第 3.3 段 adopt 前核对通过后立即做第一次）：
 
 ```bash
-sudo python3 /home/ubuntu/surreal_ck/scripts/deploy/sck-rowcount-snapshot.py snap /root/rows-before.json
+sudo python3 /usr/local/sbin/sck-rowcount-snapshot.py snap /root/rows-before.json
 # …adopt 完成后：
-sudo python3 /home/ubuntu/surreal_ck/scripts/deploy/sck-rowcount-snapshot.py snap /root/rows-after.json
-sudo python3 /home/ubuntu/surreal_ck/scripts/deploy/sck-rowcount-snapshot.py diff /root/rows-before.json /root/rows-after.json
+sudo python3 /usr/local/sbin/sck-rowcount-snapshot.py snap /root/rows-after.json
+sudo python3 /usr/local/sbin/sck-rowcount-snapshot.py diff /root/rows-before.json /root/rows-after.json
 ```
 
 怎样区分正常写入与异常：重叠窗口内有写入负载的表出现小差值正常；业务静止表差值必须为 0；「表消失」一行也不该出现——出现即发维护者，不要继续。
@@ -208,7 +218,7 @@ sudo python3 /home/ubuntu/surreal_ck/scripts/deploy/sck-rowcount-snapshot.py dif
 # 旧单元 surrealdb.service 保持停止并禁用（legacy guard 拦重启）；旧镜像靠 keep 标签保留——
 # 建议保留到下一次 switch 演练完成且生产稳定一周后，由维护者另行决定清理。
 # 本段仅适用于以后 blue↔green switch 之后：
-sudo bash /home/ubuntu/surreal_ck/scripts/deploy/surrealdb-bg-update.sh stop-old <旧色>
+sudo bash /usr/local/sbin/surrealdb-bg-update.sh stop-old <旧色>
 # stop-old 后旧色镜像必须还在（drill 用真实 podman prune -f 实证 keep 保护）：
 python3 -c "
 import subprocess

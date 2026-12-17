@@ -74,8 +74,12 @@ systemctl is-active --quiet podman-auto-update.timer 2>/dev/null && p=1
 rep "06 podman-auto-update.timer 停用" x $p
 
 # ---- 7. 镜像引用：legacy 单元引用的镜像 podman image exists ----
+# 取实际生效的 ExecStart（systemctl show 是叠层后的最终值）——不能取 systemctl cat 的第一个匹配，
+# 那是被 drop-in 覆盖前的旧配置（生产实证误报 FAIL）。
 p=0
-img=$(systemctl cat surrealdb.service 2>/dev/null | grep -oE 'ghcr\.io/[^ "]+|127\.0\.0\.1:5000/[^ "]+' | head -1)
+esline=$(systemctl show surrealdb.service -p ExecStart --value 2>/dev/null)
+img=$(echo "$esline" | grep -oE 'ghcr\.io/[a-zA-Z0-9/_.:@-]+|127\.0\.0\.1:5000/[a-zA-Z0-9/_.:@-]+' | grep '@sha256:' | head -1)
+[ -n "$img" ] || img=$(echo "$esline" | grep -oE 'ghcr\.io/[a-zA-Z0-9/_.:@-]+|127\.0\.0\.1:5000/[a-zA-Z0-9/_.:@-]+' | head -1)
 [ -n "$img" ] || p=1
 [ "$p" = 0 ] && { podman image exists "$img" 2>/dev/null || sudo podman image exists "$img" 2>/dev/null || p=1; }
 rep "07 legacy（回退）镜像引用在主机上存在" x $p

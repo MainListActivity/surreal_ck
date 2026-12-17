@@ -7,6 +7,10 @@ StartLimitIntervalSec=0
 
 [Service]
 EnvironmentFile=/etc/surrealdb/blue-green/%i.unit.env
+# 每色 SOLE 状态文件（- 前缀可选缺失）：列在 unit.env 之后所以同键覆盖后者（systemd 实证语义）。
+# 由 surrealdb-bg-update.sh sole-writer 子命令写 SURREAL_BG_SOLE_WRITER=true|false——
+# 不要手改；稳态接流色 true、切换窗口内两色都必须 false。
+EnvironmentFile=-/etc/surrealdb/blue-green/%i.sole.env
 SyslogIdentifier=surrealdb-%i
 ExecStartPre=/usr/bin/podman image exists ${SURREAL_BG_IMAGE}
 ExecStartPre=/usr/bin/podman rm -f --ignore surrealdb-%i
@@ -18,7 +22,7 @@ ExecStart=/usr/bin/podman run --rm --name surrealdb-%i --pull=never --network=ho
   --mount ${SURREAL_BG_MOUNT_TLS} --mount ${SURREAL_BG_MOUNT_LOGS} \
   --env=SURREAL_TIKV_TLS_CA_PATH=/tls/ca.pem --env=SURREAL_TIKV_TLS_CERT_PATH=/tls/tls.pem \
   --env=SURREAL_TIKV_TLS_KEY_PATH=/tls/tls.key \
-  --env=SURREAL_QUOTA_WRITE_FENCE_DRAIN=true --env=SURREAL_TIKV_SOLE_CATALOG_WRITER=false \
+  --env=SURREAL_QUOTA_WRITE_FENCE_DRAIN=true --env=SURREAL_TIKV_SOLE_CATALOG_WRITER=${SURREAL_BG_SOLE_WRITER} \
   --env=SURREAL_LIVE_PEER_FORWARD=true --env=SURREAL_LIVE_PEER_ENDPOINT=http://127.0.0.1:${SURREAL_BG_PORT} \
   ${SURREAL_BG_IMAGE} start --bind 127.0.0.1:${SURREAL_BG_PORT} --no-defaults \
   --allow-net o.maplayer.top --deny-net --allow-funcs --deny-funcs http,file \

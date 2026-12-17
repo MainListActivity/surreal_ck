@@ -162,6 +162,103 @@ check_peer_key() {
   fi
 }
 
+# ---------- SOLE_CATALOG_WRITER 正式机制 ----------
+# 生产实测（维护者测量）：SOLE=false 在有业务连接时代价很大——空闲 CPU 1.90 对 0.76 核、
+# kv_scan 3949 对 823 次/秒、25 表计数 546 对 97ms。稳态接流色必须为 true；
+# 但 true 模式跨事务复用目录缓存、另一节点的目录变更不可见——并行期 DDL 会分叉，
+# 所以切换窗口内两色都必须 false。
+# 机制：<色>.sole.env 是模板里第二个 EnvironmentFile（列在 unit.env 后，同键覆盖——systemd 实证）；
+# 翻转即改写该文件并重启单元（约 2s 服务中断，c5a6 的不重启入口落地后接进这里）。
+sole_env_file() { echo "$BG_ENV_DIR/$1.sole.env"; }
+
+sole_state() { # 按配置输出 true|false；文件缺失/无 true 行即 false（unit.env 兜底默认）
+  local f; f=$(sole_env_file "$1")
+  if [[ -f $f ]] && grep -q '^SURREAL_BG_SOLE_WRITER=true' "$f" 2>/dev/null; then echo true; else echo false; fi
+}
+
+sole_runtime() { # 运行值 true|false|unknown——podman inspect 容器实际环境，不看配置
+  local color=$1
+  systemctl is-active --quiet "$UNIT_PREFIX@$color.service" || { echo unknown; return; }
+  local v
+  v=$(podman inspect "surrealdb-$color" 2>/dev/null | python3 -c "
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    env = d[0]['Config']['Env'] or []
+    hit = [e.split('=', 1)[1] for e in env if e.startswith('SURREAL_TIKV_SOLE_CATALOG_WRITER=')]
+    print(hit[-1] if hit else 'unknown')
+except Exception:
+    print('unknown')
+")
+  case $v in true|false) echo "$v" ;; *) echo unknown ;; esac
+}
+
+sole_dropin_override() { # service.d 下有覆盖 ExecStart 的 drop-in 即返回 0（危险：机制外配置）
+  local d="/etc/systemd/system/$UNIT_PREFIX@$1.service.d"
+  [[ -d $d ]] || return 1
+  grep -q '^ExecStart=' "$d"/*.conf 2>/dev/null
+}
+
+# 一致性门：配置值与运行值不符、或存在机制外 drop-in——一律中止（维护者要求：
+# 生产曾用覆盖整条 ExecStart 的 drop-in 打 true，脚本只读 sole.env 会误判放行）。
+sole_consistency_check() { # $1=color；通过则返回 0
+  local color=$1 cfg run
+  if sole_dropin_override "$color"; then
+    fail "$color 的 $UNIT_PREFIX@$color.service.d 下存在覆盖 ExecStart 的 drop-in——机制外配置使 sole.env 失真，先按操作单迁移段收敛到 sole.env 机制"
+  fi
+  cfg=$(sole_state "$color"); run=$(sole_runtime "$color")
+  if [[ $run != unknown && $run != "$cfg" ]]; then
+    fail "$color SOLE 配置值($cfg)与运行值($run)不一致——先 sole-writer $color $cfg 重启对齐，或人工核对后改配置"
+  fi
+}
+
+# 有效值：运行中看运行值，未运行看配置值（调用前先 sole_consistency_check）
+sole_effective() {
+  local run; run=$(sole_runtime "$1")
+  [[ $run != unknown ]] && echo "$run" || sole_state "$1"
+}
+
+sole_writer_apply() { # 写文件+重启+健康确认；$1=color $2=true|false
+  local color=$1 val=$2 port f
+  port=$(color_port "$color")
+  f=$(sole_env_file "$color")
+  mkdir -p "$BG_ENV_DIR"
+  # 先以 0600 创建再写内容（netrc 同款教训：密钥/配置都不先明文落盘再改权限）
+  local tmp; tmp=$(mktemp "$BG_ENV_DIR/.sole.XXXXXX")
+  chmod 600 "$tmp"
+  printf '# 由 surrealdb-bg-update.sh sole-writer 写入，不要手改——翻转用同一子命令。\nSURREAL_BG_SOLE_WRITER=%s\n' "$val" > "$tmp"
+  chmod 644 "$tmp"
+  mv "$tmp" "$f"
+  if systemctl is-active --quiet "$UNIT_PREFIX@$color.service"; then
+    systemctl restart "$UNIT_PREFIX@$color.service"
+    if wait_ready_port "$port"; then
+      note "sole-writer $color=$val 已生效（重启后 $port 健康）"
+    else
+      fail "sole-writer $color=$val 重启后 $port 未就绪——人工介入"
+    fi
+  else
+    note "sole-writer $color=$val 已写入（单元未运行，下次启动生效）"
+  fi
+}
+
+cmd_sole_writer() {
+  need_root
+  local color=${1:-} val=${2:-}
+  [[ $color == blue || $color == green ]] || fail "用法: $0 sole-writer <blue|green> <true|false>"
+  [[ $val == true || $val == false ]] || fail "值必须为 true|false"
+  # true 只允许打在接流色上——双 sole writer 是目录分叉风险，必须挡住
+  if [[ $val == true ]]; then
+    local ac; ac=$(active_color)
+    [[ $ac == "$color" ]] || fail "拒绝: $color 不是当前接流色（$ac）——SOLE=true 只允许接流色，双写 true 有目录分叉风险"
+    local other; other=$(other_color "$color")
+    sole_consistency_check "$other"
+    if systemctl is-active --quiet "$UNIT_PREFIX@$other.service"; then
+      [[ $(sole_effective "$other") == false ]] || fail "拒绝: $other 运行值为 true——先 sole-writer $other false"
+    fi
+  fi
+  sole_writer_apply "$color" "$val"
+}
+
 # ---------- origin 依赖与 legacy 启动守卫 ----------
 # 阻断分析：hono 主单元与 10-db-dependency.conf 的 Wants=surrealdb.service 不看 enabled——
 # adopt 后任何 origin 重启都会拉起旧单元（Restart=always 一直抢 8000）；整机重启时旧库可能
@@ -362,6 +459,18 @@ if not m: raise SystemExit("object 名格式不符")
 if time.time() - calendar.timegm(tuple(int(x) for x in m.groups())) > 24*3600: raise SystemExit("超过 24h")
 print("backup receipt: ok")
 PY
+
+  # SOLE 状态报告：稳态接流色应 true、另一色 false；切换窗口内才允许双 false
+  local sb sg; sb=$(sole_state blue); sg=$(sole_state green)
+  note "sole-writer 配置: blue=$sb green=$sg"
+  # 模板变量兜底核验：unit.env 或 sole.env 至少一处定义 SURREAL_BG_SOLE_WRITER，
+  # 否则模板展开为空串、容器必起不来（旧版 configure 生成的 unit.env 没有该行）。
+  local c
+  for c in blue green; do
+    if [[ -f $BG_ENV_DIR/$c.unit.env ]] && ! grep -q '^SURREAL_BG_SOLE_WRITER=' "$BG_ENV_DIR/$c.unit.env" 2>/dev/null && [[ ! -f $(sole_env_file "$c") ]]; then
+      note "警告: $c 的 unit.env 缺 SURREAL_BG_SOLE_WRITER 且无 sole.env——模板展开将为空串，先用 sole-writer $c false 补写"
+    fi
+  done
 
   (( STREAM_CLOSE_DELAY > DRAIN_BUDGET_SEC )) || fail "stream_close_delay 必须大于排空上限"
   note "stream_close_delay: ${STREAM_CLOSE_DELAY}s > drain 上限 ${DRAIN_BUDGET_SEC}s"
@@ -720,6 +829,20 @@ cmd_revert_legacy_inner() {
   phase_done adopt || fail "adopt 未完成过——无 legacy 可回"
   [[ -f $STATE/Caddyfile.backup ]] || fail "无 Caddyfile.backup——无法还原 legacy 形态"
   note "== revert-legacy 开始 $(date -u '+%F %T') =="
+  # 并行门：revert 期间 legacy 与接流色并行——true 模式跨事务复用目录缓存，
+  # 另一节点目录变更不可见，两边都必须 false。旧单元读共享 env 的 SOLE 键；
+  # 接流色是 true 时脚本自动转 false（约 2s 重启），不留给人记。
+  local legsole
+  legsole=$(grep '^SURREAL_TIKV_SOLE_CATALOG_WRITER=' /etc/surrealdb/surrealdb.env 2>/dev/null | cut -d= -f2- | tr -d '[:space:]')
+  [[ $legsole == false ]] || fail "共享 env 的 SOLE_CATALOG_WRITER 非 false（legacy 启动会按它跑）——先改 false"
+  local ac; ac=$(active_color)
+  if [[ $ac == blue || $ac == green ]]; then
+    sole_consistency_check "$ac"
+    if [[ $(sole_effective "$ac") == true ]]; then
+      note "接流色 $ac 运行值为 true——自动转 false 再还原（重启约 2s）"
+      sole_writer_apply "$ac" false
+    fi
+  fi
   echo in-progress > "$STATE/adopt-in-progress"   # 复用 adopt 还原语义：中断即回 legacy
   rm -f "$STATE/phase-adopt"                        # 让 adopt_restore 判定成立
   # caddy 先还原直反代 legacy、再启 legacy——此时 drain 接流色，客户端有处可迁，干净排空后停色
@@ -750,6 +873,15 @@ cmd_switch_inner() {
   phase_done "prepare-$color" || fail "prepare $color 未完成"
   local ac; ac=$(active_color)
   [[ $ac == "$old" ]] || fail "当前接流色 $ac 不是预期的 $old——中止"
+  # SOLE 门（硬中止）：切换窗口内两色都必须是 false——true 模式跨事务复用目录缓存，
+  # 另一节点的目录变更不可见，并行期 DDL 会分叉。稳态接流色是 true，操作者须先
+  # sole-writer $old false（约 2s 重启）。配置与运行值不一致或存在机制外 drop-in 同样中止。
+  sole_consistency_check blue; sole_consistency_check green
+  local sb sg; sb=$(sole_effective blue); sg=$(sole_effective green)
+  [[ $sb == false && $sg == false ]] || fail "切换要求两色 SOLE_CATALOG_WRITER 都是 false（当前 blue=$sb green=$sg）——先执行 sole-writer $old false 再重试"
+  # 启动新色前再核对一次接流色的运行值（配置可能在核对后被改）
+  [[ $(sole_runtime "$old") == false ]] || fail "接流色 $old 运行值非 false——中止"
+  note "sole 门 ok: 两色均 false（含运行值）"
   note "== switch $old→$color 开始 $(date -u '+%F %T') =="
 
   systemctl start "$UNIT_PREFIX@$color.service"
@@ -758,6 +890,14 @@ cmd_switch_inner() {
     note "新色未就绪——流量未动，已停止新色退出"
     exit 1
   fi
+  # 新色起来后核对两色运行值——不符立即停新色，流量不动
+  local rold rnew; rold=$(sole_runtime "$old"); rnew=$(sole_runtime "$color")
+  if [[ $rold != false || $rnew != false ]]; then
+    systemctl stop "$UNIT_PREFIX@$color.service" 2>/dev/null || true
+    note "!! 运行值核对失败（$old=$rold $color=$rnew）——已停新色，流量未动"
+    exit 1
+  fi
+  note "两色运行值均 false——并行期安全"
   note "$color ready on $port"
   local errs; errs=$(journal_errors_this_boot "$UNIT_PREFIX@$color.service")
   (( errs == 0 )) || note "警告: 新色启动日志有 $errs 条错误关键词——人工核对"
@@ -796,6 +936,12 @@ cmd_stop_old_inner() {
   systemctl enable "$UNIT_PREFIX@$ac.service" 2>/dev/null || true
   systemctl is-enabled --quiet "$UNIT_PREFIX@$ac.service" 2>/dev/null || note "警告: enable $ac 未生效——重启后无库自启，人工核对"
   note "$color 已排空停止；enable 已切到 $ac（重启后只有接流色自启）"
+  # 稳态恢复：切换窗口结束，接流色回到 SOLE=true（生产实测 false 代价大：
+  # 空闲 CPU 1.90/0.76 核、kv_scan 3949/823 每秒）。重启约 2s 服务中断。
+  if [[ $(sole_state "$ac") == false ]]; then
+    note "恢复稳态: sole-writer $ac true（接流色重启约 2s）"
+    sole_writer_apply "$ac" true
+  fi
   rm -f "$STATE/op-in-progress"
   trap - ERR HUP INT TERM EXIT
 }
@@ -808,12 +954,28 @@ cmd_rollback_inner() {
   local color=${1:?need color-to-roll-back-to}
   local port; port=$(color_port "$color")
   note "== rollback 回 $color 开始 $(date -u '+%F %T') =="
+  # 与 switch 同一门：回滚会启动另一色形成并行，两色必须都 false。
+  # 紧急回滚不留给人记——接流色是 true 时脚本自动转 false（约 2s 重启）。
+  sole_consistency_check blue; sole_consistency_check green
+  local ac; ac=$(active_color)
+  if [[ $ac == blue || $ac == green ]] && [[ $(sole_effective "$ac") == true ]]; then
+    note "接流色 $ac 运行值为 true——自动转 false 再回滚（重启约 2s）"
+    sole_writer_apply "$ac" false
+  fi
+  [[ $(sole_effective "$color") == false ]] || fail "回退目标色 $color 有效值为 true——先 sole-writer $color false"
   systemctl start "$UNIT_PREFIX@$color.service" 2>/dev/null || true
   drain_api "$port" DELETE >/dev/null 2>&1 || true
   wait_ready_port "$port" || fail "回退色未就绪——人工介入"
   caddy_switch_to "$port"
   echo "$color" > "$STATE/active-color"
   host_health_track "$color"
+  # 被弃色排空：rollback 的完整语义含旧接流色的 drain——否则 stop-old 会因未排空拒绝，
+  # 操作者还得手工补 drain（演练实证卡住点）
+  local other; other=$(other_color "$color")
+  if systemctl is-active --quiet "$UNIT_PREFIX@$other.service"; then
+    drain_api "$(color_port "$other")" POST >/dev/null 2>&1 || note "警告: $other drain POST 失败——stop-old 前人工核对"
+    note "$other 已 drain——排空后 stop-old $other"
+  fi
   note "rollback: 已切回 $color——另一色排空后 stop-old"
   rm -f "$STATE/op-in-progress"
   trap - ERR HUP INT TERM EXIT
@@ -898,6 +1060,7 @@ launch_detached() {
 case "${1:-}" in
   preflight) cmd_preflight ;;
   prepare) shift; cmd_prepare "$@" ;;
+  sole-writer) shift; cmd_sole_writer "$@" ;;
   adopt) shift; launch_detached adopt "$@" ;;
   revert-legacy) shift; launch_detached revert_legacy "$@" ;;
   switch) shift; launch_detached switch "$@" ;;
@@ -909,5 +1072,5 @@ case "${1:-}" in
   _switch_inner) shift; cmd_switch_inner "$@" ;;
   _stop_old_inner) shift; cmd_stop_old_inner "$@" ;;
   _rollback_inner) shift; cmd_rollback_inner "$@" ;;
-  *) echo "用法: $0 preflight|prepare <色>|adopt <色>|revert-legacy|switch <色>|stop-old <色>|rollback <色>|verify" >&2; exit 2 ;;
+  *) echo "用法: $0 preflight|prepare <色>|sole-writer <色> <true|false>|adopt <色>|revert-legacy|switch <色>|stop-old <色>|rollback <色>|verify" >&2; exit 2 ;;
 esac

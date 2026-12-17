@@ -30,6 +30,20 @@ ExecStart=/usr/bin/podman run --rm --name surrealdb --pull=never --network=host 
   {IMAGE} start --bind 127.0.0.1:8000 --no-defaults tikv://127.0.0.1:32379
 """
 
+
+DROPIN_PRODUCTION_SHAPE = f"""[Service]
+ExecStartPre=/usr/bin/podman image exists {IMAGE}
+ExecStart=
+ExecStart=/usr/bin/podman run --rm --name surrealdb --pull=never --network=host \\
+  --memory=6144m --memory-swap=6144m \\
+  --env-file=/etc/surrealdb/surrealdb.env \\
+  --mount type=bind,src=/opt/host-a/surreal,dst=/tls,ro \\
+  --mount type=bind,src=/opt/host-a/logs,dst=/logs \\
+  {IMAGE} start --bind 127.0.0.1:8000 --no-defaults tikv://127.0.0.1:32379
+ExecStop=/usr/bin/podman stop -t 30 surrealdb
+TimeoutStopSec=45s
+"""
+
 SECRET_ENV = "SURREAL_USER=root\nSURREAL_PASS=topsecret-value\n"
 
 
@@ -121,6 +135,32 @@ class Tests(unittest.TestCase):
     def test_no_dropin_rejected(self):
         with self.assertRaises(ValueError):
             self.configure(dropins=[])
+
+
+    def test_production_shape_dropin_with_execstop(self):
+        # 生产实证 bug：drop-in 在 ExecStart 之后还有 ExecStop/Timeout 行，
+        # 存储正则以整个文本末尾为界会失配，prepare 直接失败。
+        dp = self.root / "99-production.conf"
+        dp.write_text(DROPIN_PRODUCTION_SHAPE.replace("/etc/surrealdb/surrealdb.env", str(self.env_src)))
+        result = self.configure(dropins=[dp])
+        self.assertIn("tikv://127.0.0.1:32379", (self.out / "blue.unit.env").read_text())
+        self.assertEqual(result["mounts"], 2)
+
+    def test_unit_env_has_sole_writer_default(self):
+        # 模板 ${SURREAL_BG_SOLE_WRITER} 展开为空串会让容器起不来——unit.env 必须兜底 false
+        self.configure()
+        text = (self.out / "blue.unit.env").read_text()
+        self.assertIn("SURREAL_BG_SOLE_WRITER=false", text)
+
+    def test_template_sole_mechanism(self):
+        # 模板：SOLE 经变量展开（不写死 false），且 sole.env 是第二个可选 EnvironmentFile
+        template = PATH.with_name("surrealdb-bg@.service").read_text()
+        self.assertIn("SURREAL_TIKV_SOLE_CATALOG_WRITER=${SURREAL_BG_SOLE_WRITER}", template)
+        self.assertIn("EnvironmentFile=-/etc/surrealdb/blue-green/%i.sole.env", template)
+        # 顺序敏感：sole.env 必须在 unit.env 之后（后者覆盖前者才成立）
+        unit_pos = template.index("%i.unit.env")
+        sole_pos = template.index("%i.sole.env")
+        self.assertLess(unit_pos, sole_pos)
 
     def test_template_references_generated_vars(self):
         # 单元模板必须引用生成器写出的挂载变量，且 TLS 容器内路径常量一致
