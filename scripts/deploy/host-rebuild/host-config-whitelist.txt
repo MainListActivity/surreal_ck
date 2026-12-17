@@ -15,6 +15,7 @@
 /etc/surreal-ck/server.env
 /etc/surreal-ck/surrealdb-upgrade.env
 /etc/surreal-ck/tikv-ingress-guard.nft
+/etc/surreal-ck/silent-renew.enabled
 # ---- 备份与监控凭证 ----
 /etc/surreal-ck-backup/offsite-backup-cert.pem
 /etc/surreal-ck-backup/rclone-rw.conf

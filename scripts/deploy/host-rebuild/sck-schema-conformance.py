@@ -18,7 +18,6 @@ import os
 from pathlib import Path
 import re
 import sys
-import tempfile
 import time
 import urllib.request
 import urllib.error
@@ -35,6 +34,11 @@ TYPE_IS = {
 def esc(name):
     if re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", name):
         return name
+    return "`" + name.replace("`", "\\`") + "`"
+
+
+def escf(name):
+    """字段名统一加反引号——用户列名可能是保留字，裸标识符会让整条合并查询失败。"""
     return "`" + name.replace("`", "\\`") + "`"
 
 
@@ -115,15 +119,14 @@ def split_field_def(defn):
     m = re.match(r"\s*DEFINE\s+FIELD\s+(?:IF\s+EXISTS\s+|OVERWRITE\s+)?(\S+)\s+ON\s+(?:TABLE\s+)?(\S+)(.*)", defn, re.S)
     if not m:
         return None
-    name, _table, rest = m.group(1), m.group(2), m.group(3)
+    name, rest = m.group(1), m.group(3)
     tm = re.search(r"\bTYPE\s+", rest)
     type_expr = None
     if tm:
         start = tm.end()
         # TYPE 表达式延伸到顶层 ASSERT/DEFAULT/VALUE/READONLY/PERMISSIONS/COMMENT/FLEXIBLE 或结尾
-        depth, end = 0, len(rest)
+        end = len(rest)
         kw = re.compile(r"\s(ASSERT|DEFAULT|VALUE|READONLY|PERMISSIONS|COMMENT|FLEXIBLE)\b")
-        pos = start
         for km in kw.finditer(rest, start):
             seg = rest[start:km.start()]
             if seg.count("<") == seg.count(">"):

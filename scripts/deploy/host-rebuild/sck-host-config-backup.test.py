@@ -226,6 +226,32 @@ def test_optional_whitelist(fx):
 
 
 
+
+def test_drift_optional_historical(fx):
+    print("漂移：可选缺失不阻塞 + 历史备份模式计数")
+    scan = fx.root / "driftscan"
+    scan.mkdir()
+    (scan / "keep.conf").write_text("x")
+    for name in ("keep.conf.bak", "a.before-2026", "b.rolledback-1", "c.new-2",
+                 "d.pre-3", "e.bak-4", "f.bak.5"):
+        (scan / name).write_text("x")
+    wl = fx.root / "wl-drift2.txt"
+    wl.write_text(f"{scan}/keep.conf\n?{scan}/optional-missing.conf\n")
+    args = ["drift-check", "--whitelist", str(wl), "--scratch", str(fx.scratch),
+            "--scan-dir", str(scan)]
+    r = run(args)
+    rep = json.loads(r.stdout.strip().splitlines()[-1])
+    check("可选缺失不影响退出码", r.returncode == 0, r.stdout[-200:])
+    check("可选缺失仍列出", rep["missing_optional"] == [f"{scan}/optional-missing.conf"])
+    check("历史模式计数 7", rep["historical_ignored"] == 7, str(rep))
+    check("无未登记", rep["unregistered"] == [])
+    # 真未登记文件仍 drift
+    (scan / "brand-new.conf").write_text("x")
+    r2 = run(args)
+    rep2 = json.loads(r2.stdout.strip().splitlines()[-1])
+    check("真未登记仍 drift", r2.returncode != 0 and rep2["unregistered"] == [f"{scan}/brand-new.conf"])
+
+
 def main():
     with tempfile.TemporaryDirectory() as td:
         fx = Fixture(td)
@@ -237,9 +263,9 @@ def main():
         test_midpack_error(fx)
         test_incomplete_archive_rejected(fx)
         test_optional_whitelist(fx)
+        test_drift_optional_historical(fx)
     print(f"\n{PASS} pass {FAIL} fail")
-    sys.exit(1 if FAIL else 0)
-
-
+    
 if __name__ == "__main__":
     main()
+    sys.exit(1 if FAIL else 0)

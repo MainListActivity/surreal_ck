@@ -87,7 +87,29 @@ cmd_base() {
   if ! command -v livekit-server >/dev/null; then
     info "livekit-server 需手动从 GitHub 发布页安装对应架构包（操作单第 7 段）"
   fi
-  info "base 完成"
+  # 服务账户必须先于配置恢复就位——restore 按名字恢复属主，查不到即报错。
+  # caddy/turnserver 由包安装创建；livekit 是手动二进制，这里显式建。
+  id -u livekit >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin livekit
+  info "base 完成（服务账户 livekit 已就位）"
+}
+
+
+# ---- 阶段 1.5：主机配置恢复（base 之后立即——tikv/db 的 env 都来自这里）----
+cmd_restore_config() {
+  load_secrets
+  [ -n "$RB_REPO_DIR" ] || die "需要 RB_REPO_DIR"
+  require_secret_env RB_BACKUP_KEY_FILE '.+' "备份解密私钥路径（与数据库备份同一证书体系）"
+  [ -n "$RB_BACKUP_REMOTE" ] || die "需要 RB_BACKUP_REMOTE"
+  local cert=${RB_HOST_CONFIG_CERT:-$RB_REPO_DIR/scripts/deploy/backup-window/backup-cert.pem}
+  [ -r "$cert" ] || die "加密证书不可读：$cert（RB_HOST_CONFIG_CERT 可覆盖）"
+  local obj=${RB_HOST_CONFIG_OBJECT:-}
+  if [ -z "$obj" ]; then
+    obj=$(rclone lsf --config "$RB_RCLONE_CONFIG" "$RB_BACKUP_REMOTE/host-config/" 2>/dev/null | sort | tail -1)
+    [ -n "$obj" ] || die "远端 host-config/ 前缀无归档"
+  fi
+  info "恢复主机配置归档 $obj → ${RB_CONFIG_DEST:-/}（属主按名字恢复，账户须已就位）"
+  python3 "$RB_REPO_DIR/scripts/deploy/host-rebuild/sck-host-config-backup.py" restore     --whitelist "$RB_REPO_DIR/scripts/deploy/host-rebuild/host-config-whitelist.txt"     --scratch "$RB_SCRATCH" --certificate "$cert" --key "$RB_BACKUP_KEY_FILE"     --rclone-config "$RB_RCLONE_CONFIG" --remote "$RB_BACKUP_REMOTE/host-config"     --object "$obj" ${RB_CONFIG_DEST:+--dest "$RB_CONFIG_DEST"} || die "主机配置恢复失败"
+  info "主机配置恢复完成"
 }
 
 # ---- 阶段 2：TiKV 集群 ----
@@ -213,7 +235,8 @@ cmd_help() {
   cat << 'EOF'
 阶段（按恢复顺序执行）：
   check-inputs   密钥与输入格式核验（只读，第一步）
-  base           基础软件包（podman/caddy/coturn/rclone/bun…）
+  base           基础软件包（podman/caddy/coturn/rclone/bun…）+ 服务账户
+  restore-config 从加密归档恢复主机配置（/etc 各件，按属主名恢复）
   tikv           TiKV+PD 安装启动（需 mTLS 证书就位）
   db             SurrealDB 蓝绿单色安装（版本门硬校验）
   restore-data   从加密异地备份恢复全部数据
@@ -226,6 +249,7 @@ EOF
 case "${1:-help}" in
   check-inputs) cmd_check_inputs ;;
   base) cmd_base ;;
+  restore-config) cmd_restore_config ;;
   tikv) cmd_tikv ;;
   db) cmd_db ;;
   restore-data) cmd_restore_data ;;

@@ -325,12 +325,22 @@ def cmd_restore(args):
         raise SystemExit(1)
 
 
+# 历史备份/切换残留文件名模式——忽略，只报数量不逐条列
+HISTORICAL_PATTERNS = (
+    ".bak", ".before-", ".pre-", ".rolledback-", ".new-",
+)
+
+def is_historical(name):
+    if name.endswith(".bak"):
+        return True
+    base = name
+    return any(tag in base for tag in HISTORICAL_PATTERNS)
+
 def cmd_drift(args):
     entries = load_whitelist(args.whitelist)
     files, missing_required, missing_optional = collect(entries)
-    missing = missing_required + missing_optional
     known = {path for path, _req in entries}
-    new_paths = []
+    new_paths, historical = [], 0
     for scan in (args.scan_dir or []):
         root = Path(scan)
         if not root.is_dir():
@@ -338,11 +348,17 @@ def cmd_drift(args):
         for p in sorted(root.rglob("*")):
             if p.is_file() or p.is_symlink():
                 s = str(p)
-                if s not in known and not any(s.startswith(k.rstrip("*")) for k in known if k.endswith("*")):
-                    new_paths.append(s)
-    print(json.dumps({"status": "ok" if not missing and not new_paths else "drift",
-                      "missing": missing, "unregistered": new_paths}))
-    if missing or new_paths:
+                if s in known or any(s.startswith(k.rstrip("*")) for k in known if k.endswith("*")):
+                    continue
+                if is_historical(p.name):
+                    historical += 1
+                    continue
+                new_paths.append(s)
+    # missing_required 影响退出码；missing_optional（标 ? 的有则备份文件）只列出不影响
+    print(json.dumps({"status": "ok" if not missing_required and not new_paths else "drift",
+                      "missing": missing_required, "missing_optional": missing_optional,
+                      "unregistered": new_paths, "historical_ignored": historical}))
+    if missing_required or new_paths:
         raise SystemExit(1)
 
 
