@@ -24,3 +24,6 @@ ExecStart=/usr/bin/podman run --rm --name surrealdb-%i --pull=never --network=ho
 ExecStop=/usr/bin/podman stop -t 30 surrealdb-%i
 TimeoutStopSec=45s
 Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

@@ -460,6 +460,7 @@ adopt_restore() {
         || note "!! 退回: 新色 $c 停止失败——人工核对（两节点并存风险）"
     fi
   done
+  rm -f "$STATE/phase-adopt" "$STATE/phase-switch-done" "$STATE/adopt-in-progress" "$STATE/interrupt-reason"
   if stable_is_legacy; then
     note "退回: $STABLE_PORT 健康且为 legacy 本体——还原完成"
   elif stable_healthy; then
@@ -503,6 +504,7 @@ cmd_adopt_inner() {
   [[ -f $CADDYFILE ]] || fail "无 Caddyfile"
   ! grep -qF "$SNIPPET" "$CADDYFILE" || fail "Caddyfile 已含 snippet import——adopt 已完成过"
   cp -a -- "$CADDYFILE" "$STATE/Caddyfile.backup"
+  rm -f "$STATE/phase-adopt" "$STATE/phase-switch-done" "$STATE/interrupt-reason"
   echo in-progress > "$STATE/adopt-in-progress"
   note "== adopt $color 开始 $(date -u '+%F %T') =="
 
@@ -598,8 +600,12 @@ PYEOF
   t1=$(date +%s%N)
   note "stable-port takeover: 空窗 $(( (t1 - t0) / 1000000 ))ms（stop legacy 后→环回代理 200）"
 
-  # 7. enable 只留接流色
-  systemctl enable "$UNIT_PREFIX@$color.service" 2>/dev/null || true
+  # 7. enable 只留接流色——另一色与 legacy 显式 disable，enable 失败即 abort（整机重启恢复依赖它）
+  systemctl enable "$UNIT_PREFIX@$color.service" 2>/dev/null || fail "enable $color 失败——重启后无库自启"
+  local other=green; [[ $color == green ]] && other=blue
+  systemctl disable "$UNIT_PREFIX@$other.service" 2>/dev/null || true
+  systemctl disable "$LEGACY_UNIT" 2>/dev/null || true
+  systemctl is-enabled --quiet "$UNIT_PREFIX@$color.service" 2>/dev/null || fail "enable $color 未生效——重启后无库自启"
   echo "$color" > "$STATE/active-color"
   host_health_track "$color"
   rm -f "$STATE/adopt-in-progress"
@@ -667,6 +673,8 @@ cmd_switch_inner() {
     note "警告: $old ${DRAIN_BUDGET_SEC}s 未排空——新色已接流，旧色保留运行；人工判断继续等或 rollback $old"
   fi
   echo "$color" > "$STATE/active-color"
+  systemctl enable "$UNIT_PREFIX@$color.service" 2>/dev/null || true
+  systemctl is-enabled --quiet "$UNIT_PREFIX@$color.service" 2>/dev/null || note "警告: enable $color 未生效——重启后接流色不自启，人工核对"
   host_health_track "$color"
   phase_mark "switch-done"
   rm -f "$STATE/op-in-progress"
@@ -687,6 +695,7 @@ cmd_stop_old_inner() {
   systemctl stop "$UNIT_PREFIX@$color.service"
   systemctl disable "$UNIT_PREFIX@$color.service" 2>/dev/null || true
   systemctl enable "$UNIT_PREFIX@$ac.service" 2>/dev/null || true
+  systemctl is-enabled --quiet "$UNIT_PREFIX@$ac.service" 2>/dev/null || note "警告: enable $ac 未生效——重启后无库自启，人工核对"
   note "$color 已排空停止；enable 已切到 $ac（重启后只有接流色自启）"
   rm -f "$STATE/op-in-progress"
   trap - ERR HUP INT TERM EXIT
@@ -745,8 +754,8 @@ cmd_verify() {
   note "enabled: blue=$be green=$ge legacy=$le"
   [[ $le == no ]] || note "警告: legacy 仍 enabled——重启会双起冲突"
   case "$ac" in
-    blue) [[ $be == yes && $ge == no ]] || note "警告: enable 状态与接流色不符" ;;
-    green) [[ $ge == yes && $be == no ]] || note "警告: enable 状态与接流色不符" ;;
+    blue) [[ $be == yes ]] || note "警告: 接流色 blue 未 enabled——重启后无库自启" ;;
+    green) [[ $ge == yes ]] || note "警告: 接流色 green 未 enabled——重启后无库自启" ;;
   esac
 
   systemctl is-active --quiet "$UNIT_PREFIX@$ac.service" && note "$UNIT_PREFIX@$ac.service: active" || fail "接流色单元非 active"
