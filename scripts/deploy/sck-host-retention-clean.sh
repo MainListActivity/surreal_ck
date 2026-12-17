@@ -1,6 +1,6 @@
 #!/bin/bash
 # sck-host-retention-clean.sh —— 生产主机磁盘保留清理（正式版）
-# 老板批准单（2026-12-17）：
+# 维护者批准单（2026-12-17）：
 #   批准：/home/ubuntu/surreal_ck/releases 保留 current+上一个成功版+最新 3 其余删；
 #         /opt/surreal-ck-delivery/releases 保留 current+上一个其余删。
 #   冻结：全部 surrealdb 镜像（67877ed98c0d 身份查清前一个不删）；tidb 遗产；旧本机备份；
@@ -14,13 +14,17 @@ APPLY=0
 # 永不执行 podman image prune：按 digest 引用的镜像没有标签，在 podman 眼里就是悬空镜像——
 # 生产已因此吃过一次亏（podman-auto-update 的 ExecStartPost prune 删掉了回退镜像）。
 WITH_SCRATCH=0
-for a in "$@"; do
-  case "$a" in
-    --with-scratch) WITH_SCRATCH=1 ;;
+ALLOW_STRAY=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --with-scratch) WITH_SCRATCH=1; shift ;;
+    --allow-stray) ALLOW_STRAY="$2"; shift 2 ;;
+    --apply) shift ;;
+    *) shift ;;
   esac
 done
 
-ACTIONS=0; SKIPPED=0; FREED=0
+ACTIONS=0; SKIPPED=0; FREED=0; FAILED=0
 note() { echo "$*"; }
 hr() { numfmt --to=iec --suffix=B "$1" 2>/dev/null || echo "${1}B"; }
 sz() { du -sb "$1" 2>/dev/null | awk '{print $1}'; }
@@ -31,7 +35,7 @@ del() { # del <描述> <路径> —— 统一删除入口（dry-run 报告 / app
   ACTIONS=$((ACTIONS+1)); FREED=$((FREED + ${s:-0}))
   if [ "$APPLY" = "1" ]; then
     note "DELETE: $desc（$(hr "${s:-0}")）"
-    rm -rf --one-file-system -- "$p" && note "  ok" || note "  !! 删除失败——跳过"
+    if rm -rf --one-file-system -- "$p"; then note "  ok"; else note "  !! 删除失败——跳过"; FAILED=$((FAILED+1)); fi
   else
     note "DRYRUN: $desc（$(hr "${s:-0}")）"
   fi
@@ -44,6 +48,19 @@ has_refs() { # has_refs <路径> 返回 0=有引用
   grep -rlE "(^|[\"' /=])${p}([\"' /:]|$)" /etc/systemd/system/ 2>/dev/null | head -1 | grep -q . && return 0
   ls -l /proc/[0-9]*/cwd /proc/[0-9]*/exe 2>/dev/null | grep -F "$p" | grep -q . && return 0
   findmnt -rn 2>/dev/null | awk '{print $2}' | grep -qxF "$p" && return 0
+  return 1
+}
+
+# stray 检查：候选目录内（除 node_modules 外）出现数据/密钥类内容即跳过——
+# 「发布产物都能重新生成」的前提曾被证伪：旧目录里发现误打包的 data/app.db 和仍在用的生产密钥 .env。
+# 命中即跳过并报告；人工核对存档后用 --allow-stray <目录名> 才删。
+stray_scan() { # stray_scan <目录> —— 返回 0=有 stray（应跳过）
+  local p="$1" hits
+  hits=$(find "$p" -path '*/node_modules' -prune -o \
+    \( -type d -name data -print \) -o \
+    \( -type f \( -name '*.db' -o -name '*.sqlite' -o -name '*.sqlite3' -o -name '.env' -o -name '.env.*' -o -name '*.pem' -o -name '*.key' \) -print \) \
+    2>/dev/null | grep -v -E '\.env\.example|\.env\.sample' | head -5)
+  [ -n "$hits" ] && { echo "$hits"; return 0; }
   return 1
 }
 
@@ -85,6 +102,14 @@ if [ -d "$RB" ]; then
       *" $b "*) note "  KEEP: $b" ;;
       *)
         if has_refs "$r"; then skip "$b（有引用——不删，人工核对）"; continue; fi
+        if [ "$b" != "$ALLOW_STRAY" ]; then
+          stray_out=$(stray_scan "$r")
+          if [ $? -eq 0 ]; then
+            skip "$b（含数据/密钥类文件——不删。人工核对存档后加 --allow-stray $b 才删）:"
+            echo "$stray_out" | sed 's/^/    stray: /'
+            continue
+          fi
+        fi
         del "release $b" "$r"; removed[$b]=1 ;;
     esac
   done
@@ -119,6 +144,14 @@ if [ -d "$DB" ]; then
       *" $b "*) note "  KEEP: $b" ;;
       *)
         if has_refs "$r"; then skip "delivery/$b（有引用——不删，人工核对）"; continue; fi
+        if [ "$b" != "$ALLOW_STRAY" ]; then
+          stray_out=$(stray_scan "$r")
+          if [ $? -eq 0 ]; then
+            skip "delivery/$b（含数据/密钥类文件——不删。人工核对后加 --allow-stray $b）:"
+            echo "$stray_out" | sed 's/^/    stray: /'
+            continue
+          fi
+        fi
         del "delivery release $b" "$r" ;;
     esac
   done
@@ -129,7 +162,7 @@ fi
 # ========== 3. podman 镜像：全部冻结（不删任何镜像，永不 image prune） ==========
 note "== podman 镜像——冻结（不删、不 prune）"
 note "  在用 eb597f21 保留；回退镜像 34b789f5/d60e4e45 已恢复并打 keep-34b789f5 / keep-d60e4e45 标签（/root/sck-db-images 归档）。"
-note "  67877ed98c0d 是索引 digest（manifest list），对应 .5 版本 34b789f5、镜像 ID c9840ca7263b——已由老板生产核实。"
+note "  67877ed98c0d 是索引 digest（manifest list），对应 .5 版本 34b789f5、镜像 ID c9840ca7263b——已由维护者生产核实。"
 note "  按 digest 引用的镜像无标签即『悬空』，任何 image prune 都会杀掉回退镜像——本脚本永不执行。"
 note "  身份核对命令: podman images --format '{{.Id}} {{.Repository}} {{.Digest}}'。"
 # ========== 4. 备份 scratch（可选） ==========
@@ -149,7 +182,7 @@ else
 fi
 
 # ========== 5. 报告不动项（仅列出） ==========
-note "== 不动项（老板批准单列外）"
+note "== 不动项（维护者批准单列外）"
 note "  /opt/sck-tikv-251*（PD/TiKV 单元在用）、tidb 遗产、旧本机备份、journald（10G 是特意设定）、/var/lib 整体"
 for d in /home/ubuntu/tidb-data/tikv-20160.bak-20260929 /home/ubuntu/tidb-deploy/tikv-20160 \
          /home/ubuntu/surreal_ck/backups/surrealdb-*; do
@@ -160,3 +193,6 @@ note ""
 mode_txt=仅演练; [ "$APPLY" = "1" ] && mode_txt=已执行
 note "# 汇总: 动作 $ACTIONS 项（$mode_txt），跳过 $SKIPPED 项，涉及体积 $(hr "$FREED")"
 [ "$APPLY" != "1" ] && note "# 确认无误后加 --apply 执行"
+# 显式退出码：删除有失败才非零（定时任务按退出码告警，不能误报）
+[ "$FAILED" -gt 0 ] && exit 1
+exit 0

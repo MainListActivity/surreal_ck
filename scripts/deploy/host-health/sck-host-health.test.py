@@ -206,6 +206,38 @@ class TlsTest(unittest.TestCase):
         self.assertAlmostEqual(hh.parse_cert_days("Dec  6 06:00:00 2026 GMT", now=NOW), -9.0, places=3)
         self.assertIsNone(hh.parse_cert_days("garbage", now=NOW))
 
+    def test_expiring_cert_negative_days_alerts(self):
+        """反例 1：证书已过期（负天数）——必须 critical，不能漏。"""
+        tls = {"data.maplayer.top": {"days": -2.5, "error": None}}
+        keys = [a["key"] for a in Harness(tls=tls).run()]
+        self.assertIn("host-health:tls-data-maplayer-top:critical", keys)
+
+    def test_handshake_failure_alerts_after_two_cycles(self):
+        """反例 2：握手失败——首周期静默（抖动容忍），连续第二周期 warning；恢复即刻通知。"""
+        tls = {"l.maplayer.top": {"days": None, "error": "handshake"}}
+        h = Harness(tls=tls)
+        self.assertEqual(h.run(), [])  # 第 1 周期不告警
+        keys = [a["key"] for a in h.run(NOW_TS + 300)]
+        self.assertIn("host-health:tls-fail-l-maplayer-top:warning", keys)
+        h.fake_ops.alerts.clear()
+        h.inputs["tls"] = {"l.maplayer.top": {"days": 80.0, "error": None}}
+        keys = [a["key"] for a in h.run(NOW_TS + 600)]
+        self.assertIn("host-health:tls-fail-l-maplayer-top:recovered", keys)
+
+    def test_dns_failure_alerts_after_two_cycles(self):
+        """反例 3：域名解析失败——同样连续 2 周期 warning；upload 子域此类情形不再静默。"""
+        tls = {"upload.maplayer.top": {"days": None, "error": "dns"}}
+        h = Harness(tls=tls)
+        self.assertEqual(h.run(), [])
+        keys = [a["key"] for a in h.run(NOW_TS + 300)]
+        self.assertIn("host-health:tls-fail-upload-maplayer-top:warning", keys)
+
+    def test_probe_cert_dns_layer(self):
+        """probe 分层实证：.invalid 保留域名必解析失败——error=dns。"""
+        result = hh.probe_cert("nonexistent-host.invalid")
+        self.assertEqual(result["error"], "dns")
+        self.assertIsNone(result["days"])
+
     def test_collect_failure_alerts_after_two_cycles(self):
         """≥3 主机全部取不到证书：首周期静默，连续第二周期告警；恢复后通知。"""
         tls_none = {h: None for h in ("l", "www", "o")}
@@ -224,15 +256,15 @@ class TlsTest(unittest.TestCase):
         self.assertIn("host-health:tls-collect:recovered", [a["key"] for a in h.fake_ops.alerts])
 
     def test_probe_cert_days_live_network(self):
-        """真实握手 l.maplayer.top：openssl s_client 时代此路径永远返回 None 的回归。"""
+        """真实握手 l.maplayer.top：openssl s_client 时代此路径永远取不到的回归。"""
         try:
-            days = hh.probe_cert_days("l.maplayer.top")
+            result = hh.probe_cert("l.maplayer.top")
         except Exception as exc:  # noqa: BLE001
             self.skipTest(f"无网络：{exc}")
-        if days is None:
-            self.skipTest("网络不可达或证书校验失败，跳过")
-        self.assertGreater(days, 1.0)
-        self.assertLess(days, 400.0)
+        if result["error"] is not None or result["days"] is None:
+            self.skipTest(f"网络不可达（{result['error']}），跳过")
+        self.assertGreater(result["days"], 1.0)
+        self.assertLess(result["days"], 400.0)
 
 
 class Http5xxTest(unittest.TestCase):
