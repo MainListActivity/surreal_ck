@@ -388,3 +388,28 @@ localTest("仅有登记、库内成员缺失：单行重查为 inactive；不同
   }
   expect(minted).toBe(0);
 });
+
+localTest("已验证的 pending 邀请仅作只读分类：有效、停用、库内缺失，不替用户绑定", async () => {
+  const email = "unbound-picker@example.test";
+  const subject = "unbound-picker-sub";
+  await plantUnboundInvite("ws_sb", "slug-b", email);
+  const scope = makeDeps(subject).workspaceScope;
+  if (!scope.inspectPendingInvite) throw new Error("missing read-only probe");
+  const input = { subject, email, emailVerified: true, dbName: "ws_sb", workspaceSlug: "slug-b" };
+  const system = await getDbSession("_system");
+  const target = await getDbSession("ws_sb");
+  const readIndex = () => system.query("SELECT subject, disabled_at, last_selected_at, role FROM user_workspace_index WHERE email = $email;", { email });
+  const readUser = () => target.query("SELECT subject, disabled_at FROM user WHERE email = $email;", { email });
+  const before = JSON.stringify(await readIndex());
+  const original = JSON.stringify(await readUser());
+  expect(await scope.inspectPendingInvite({ ...input, emailVerified: false })).toBe("unverifiable");
+  expect(await scope.inspectPendingInvite(input)).toBe("pending");
+  expect(JSON.stringify(await readUser())).toBe(original);
+  await target.query("UPDATE user SET disabled_at = time::now() WHERE email = $email;", { email });
+  const paused = JSON.stringify(await readUser());
+  expect(await scope.inspectPendingInvite(input)).toBe("member-missing");
+  expect(JSON.stringify(await readUser())).toBe(paused);
+  await target.query("DELETE user WHERE email = $email;", { email });
+  expect(await scope.inspectPendingInvite(input)).toBe("member-missing");
+  expect(JSON.stringify(await readIndex())).toBe(before);
+});

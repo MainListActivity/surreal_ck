@@ -92,6 +92,9 @@ export type RenewalScopeResult =
   | { kind: "forbidden" }
   | { kind: "member-missing" };
 
+type PendingInviteInput = { subject: string; email?: string; emailVerified: boolean; dbName: string; workspaceSlug: string };
+type PendingInviteState = "pending" | "member-missing" | "unverifiable";
+
 export interface WorkspaceScopeModule {
   getDefaultScope(input: DefaultScopeInput): Promise<DefaultScopeResult>;
   listWorkspaces(input: { subject: string; email?: string }): Promise<ListWorkspacesResult>;
@@ -104,6 +107,8 @@ export interface WorkspaceScopeModule {
   resolveRenewalScope(input: CollaborationScopeInput & { dbName: string }): Promise<RenewalScopeResult>;
   /** 登录选择器：只核对已有主体绑定和当前角色，不修改成员、不签票。 */
   resolveStartupChoice(input: CollaborationScopeInput & { dbName: string; workspaceSlug: string }): Promise<RenewalScopeResult>;
+  /** 仅供显示邀请；不授予访问、不绑定、不签票。缺实现时调用方必须视为不可核验。 */
+  inspectPendingInvite?(input: PendingInviteInput): Promise<PendingInviteState>;
   hasCurrentAdminScope(input: CollaborationScopeInput & { dbName: string }): Promise<boolean>;
 }
 
@@ -592,6 +597,53 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
     async resolveRenewalScope(input) {
       // resolveLiveScope(_, false) 只读（纯 SELECT）且 scope 取成员真实角色。
       return await resolveLiveScope(input, false, "renewal");
+    },
+
+    async inspectPendingInvite(input) {
+      const subject = input.subject.trim();
+      const email = input.email?.trim();
+      if (!subject || !email || input.emailVerified !== true || !input.workspaceSlug || !isWorkspaceScopeTarget(input.dbName)) {
+        return "unverifiable";
+      }
+      const client = await getSystemDb();
+      if (await isExpiredTestSubjectForScope(client, { subject })) return "unverifiable";
+      // 不把客户端的 db/slug 或之前读到的 pending 标签当作凭据；此刻必须恰好只有自己的一条有效邀请。
+      const result = await client.query(
+        `SELECT id, subject, email, db_name, role, workspace FROM user_workspace_index
+         WHERE db_name = $dbName AND disabled_at = NONE AND (subject = $subject OR (subject = NONE AND email = $email))
+         LIMIT 2 FETCH workspace;`,
+        { dbName: input.dbName, subject, email },
+      );
+      const rows = rowsFromQueryResult(result);
+      const row = rows[0];
+      if (rows.length !== 1 || !row || row.subject != null || row.email !== email ||
+          row.db_name !== input.dbName || row.workspace?.slug !== input.workspaceSlug || !rowToScope(row) ||
+          !(await isScopeEligible(client, row))) return "unverifiable";
+
+      const target = db ? await useInjectedDb(db, namespace, input.dbName) : await getDbSession(input.dbName, namespace);
+      try {
+        const raw = await target.query(
+          `SELECT id, subject, email, is_admin, disabled_at FROM user
+           WHERE kind = 'human' AND (subject = $subject OR email = $email) LIMIT 2;`,
+          { subject, email },
+        );
+        if (!Array.isArray(raw) || raw.length !== 1 || !Array.isArray(raw[0])) return "unverifiable";
+        const users: unknown[] = raw[0];
+        if (users.length === 0) return "member-missing";
+        const person = users[0];
+        if (users.length !== 1 || !person || typeof person !== "object" || !("id" in person) || person.id == null) {
+          return "unverifiable";
+        }
+        const bound = "subject" in person ? person.subject : undefined;
+        if (bound !== subject && !((bound == null || bound === "") && "email" in person && person.email === email)) {
+          return "unverifiable";
+        }
+        if ("disabled_at" in person && person.disabled_at != null) return "member-missing";
+        // 成员有效与角色能对齐才可显示「待加入」；此结论绝不能替代 switchWorkspace。
+        return "is_admin" in person && person.is_admin === (row.role === "admin") ? "pending" : "unverifiable";
+      } finally {
+        if (db) await useInjectedDb(client, namespace, SYSTEM_DATABASE);
+      }
     },
 
     async resolveStartupChoice(input) {
