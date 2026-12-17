@@ -8,8 +8,12 @@ type GridFixtureConn = Pick<SurrealConn, "status" | "subscribe" | "query" | "upd
 export let gridRowOrderConn: GridFixtureConn | undefined;
 
 export function mockGridRowOrderConnection() {
-  const rows = Array.from({ length: 5 }, (_, i) => ({
+  const options = new URLSearchParams(location.search);
+  const count = options.has("virtual-rows") ? 500 : 5;
+  const linked = options.has("reference-rows");
+  const rows = Array.from({ length: count }, (_, i) => ({
     id: `ent_rows:r${i + 1}`, row_key: `第 ${i + 1} 行`, rank: i + 1,
+    ...(linked ? { related: "ent_sample:one" } : {}),
   }));
   let onLive: ((message: LiveMessage) => void) | undefined;
   let status: SurrealConn["status"] = "connected";
@@ -70,6 +74,7 @@ export function mockGridRowOrderConnection() {
         id: "sheet:rows", label: "测试行序", table_name: "ent_rows", column_defs: [
           { key: "row_key", label: "行标识", field_type: "text", required: true },
           { key: "rank", label: "排序值", field_type: "number" },
+          ...(linked ? [{ key: "related", label: "关联", field_type: "reference", reference_table: "ent_sample" }] : []),
         ],
       }];
       if (sql.includes("FROM $wb")) return [{ name: "行序回归" }];

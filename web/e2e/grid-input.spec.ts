@@ -163,3 +163,70 @@ test("旧表单回执晚到，不会清掉等待期间修改的新草稿", async
   await expect(input).toBeFocused();
   await expect(input).toHaveValue("断线时改的新草稿");
 });
+
+for (const width of [375, 1440]) {
+  test(`大表只挂载可见行，保留整窗口滚动、编辑和他人实时变更（${width}px）`, async ({ page }) => {
+    await page.setViewportSize({ width, height: width === 375 ? 740 : 900 });
+    await page.goto("/e2e/grid-input.html?row-order&virtual-rows");
+    const grid = page.locator("revo-grid");
+    const rows = page.locator("revogr-data .rgRow");
+    await expect(rows.getByText("第 1 行", { exact: true })).toBeInViewport();
+    expect(await grid.evaluate(async el => (await (el as HTMLRevoGridElement).getSource()).length)).toBe(500);
+    // 冻结窗格原先会为 500 条记录挂上 1,500 个行片段。
+    expect(await rows.count()).toBeLessThan(180);
+    await grid.evaluate(el => (el as HTMLRevoGridElement).scrollToRow(499));
+    const last = rows.filter({ hasText: "第 500 行" });
+    await expect(last.getByText("第 500 行", { exact: true })).toBeInViewport();
+    await last.getByText("500", { exact: true }).dblclick();
+    const input = page.locator("revogr-edit input").first();
+    await input.fill("700");
+    await input.press("Enter");
+    await expect(last.getByText("700", { exact: true })).toBeVisible();
+    await grid.evaluate(el => (el as HTMLRevoGridElement).scrollToRow(200));
+    await expect(rows.getByText("第 201 行", { exact: true })).toBeInViewport();
+    await page.evaluate(() => {
+      (window as LiveFixtureWindow)
+        .__gridRowOrderLive?.("ent_rows:r201", { row_key: "来自另一会话" });
+    });
+    await expect(rows.getByText("来自另一会话", { exact: true })).toBeInViewport();
+    await expect(page.getByRole("button", { name: "添加新记录" })).toBeEnabled();
+    await page.setViewportSize({ width, height: 540 });
+    await expect.poll(() => rows.count()).toBeLessThan(180);
+    expect(await grid.evaluate(async el => (await (el as HTMLRevoGridElement).getSource()).length)).toBe(500);
+  });
+}
+
+test.describe("大表触屏纵向滚动", () => {
+  test.use({ viewport: { width: 375, height: 740 }, hasTouch: true, isMobile: true });
+  test("从数据单元格向上滑动会移动可见窗口", async ({ page, context, browserName }) => {
+    test.skip(browserName !== "chromium", "触屏手势注入使用 Chromium CDP");
+    await page.goto("/e2e/grid-input.html?row-order&virtual-rows");
+    const grid = page.locator("revo-grid");
+    await expect(grid.getByText("第 1 行", { exact: true })).toBeInViewport();
+    const cdp = await context.newCDPSession(page);
+    for (let step = 0; step <= 8; step++) {
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: step ? "touchMove" : "touchStart",
+        touchPoints: [{ x: 210, y: 440 - step * 30 }],
+      });
+    }
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect(grid.getByText("第 1 行", { exact: true })).not.toBeInViewport();
+    await expect.poll(() =>
+      grid.evaluate(el => [...el.querySelectorAll(".vertical-inner")].some(view => view.scrollTop > 80)),
+    ).toBe(true);
+  });
+});
+
+test("视口缩小时卸载不再渲染的引用悬浮卡", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/e2e/grid-input.html?row-order&virtual-rows&reference-rows");
+  const grid = page.locator("revo-grid");
+  const row = grid.locator("revogr-data .rgRow").filter({ hasText: "第 17 行" }).first();
+  await row.locator(".ref-cell button").first().dispatchEvent("mouseenter");
+  const card = page.locator(".ref-card[role=tooltip]");
+  await expect(card).toBeVisible();
+  await page.setViewportSize({ width: 1440, height: 240 });
+  await expect(grid.getByText("第 17 行", { exact: true })).toHaveCount(0);
+  await expect(card).toHaveCount(0);
+});
