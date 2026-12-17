@@ -298,9 +298,14 @@ export class InviteService {
           : repairing ? INVITE_PROVISIONING_REPAIR
           : inviteCode ?? (error instanceof IdpAdminError ? error.code : "invite-internal-error");
         const message = error instanceof Error ? error.message : String(error);
-        if (!(error instanceof AtomicConflictTimeout) && !(error instanceof TrialDeliveryStageError && error.outcome === "timeout")) {
-          await budget.run(signal => this.deps.store.fail(recordId, code, message, execution, signal)).catch(() => undefined);
-        }
+        // 冲突重试超时（AtomicConflictTimeout）与投递超时同样必须落 failed：
+        // 不落库行就卡在 processing，execution_until 到期前所有重试只回 replay——
+        // 客户端被告知 retryable 却空转整个租约窗口（employee_trigger 73 秒事故根因）。
+        // 超时分支的在途僵尸操作由执行栅栏（EXECUTION_FENCE）隔离：续跑 CAS 换掉
+        // execution 后僵尸写不再落地，而 saga 步骤幂等，重驱安全。
+        // 不走 budget.run：预算耗尽本身就是最常见的触发场景之一，终态落库不能再被预算挡住。
+        // 安全性由 SQL 的 EXECUTION_FENCE 保证——execution 被续跑换掉后此次写入零行生效。
+        await this.deps.store.fail(recordId, code, message, execution).catch(() => undefined);
         if (code === INVITE_PROVISIONING_REPAIR && repairing) throw new InviteError(code, PROVISIONING_REPAIR_MESSAGE);
         if (cancellationToken && !retryable && code !== INVITE_PROVISIONING_REPAIR) return TIMED;
         throw retryable || error instanceof InviteError || error instanceof IdpAdminError
