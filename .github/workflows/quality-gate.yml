@@ -73,6 +73,15 @@ jobs:
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
           echo "docs_only=$docs_only"
 
+      - name: No merge conflict markers
+        run: |
+          set -euo pipefail
+          # 冲突标记门禁：docs/ 与 scripts/ 中不得出现合并冲突残留（事故实证：stash pop 冲突被直接提交）
+          if grep -rnE '^(<{7}|>{7})( |$)|^\|{7}( |$)' docs scripts 2>/dev/null; then
+            echo "::error::docs/scripts 存在合并冲突标记残留"; exit 1
+          fi
+          echo "conflict-marker gate ok"
+
   checks:
     name: Lint, typecheck and builds
     runs-on: ubuntu-24.04

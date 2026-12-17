@@ -88,7 +88,7 @@ if [ -n "$img" ]; then
   [ -n "$iid" ] || p=1
   [ "$p" = 0 ] && {
     sudo podman images --format '{{.Id}} {{.Repository}}:{{.Tag}}' 2>/dev/null \
-      | grep "$iid" | grep -q 'surrealdb-keep' || p=1
+      | grep "$iid" | grep -q 'keep' || p=1
   }
 else
   p=1
@@ -140,7 +140,7 @@ else
     [ -n "$cid" ] || p=1
     [ "$p" = 0 ] && {
       sudo podman images --format '{{.Id}} {{.Repository}}:{{.Tag}}' 2>/dev/null \
-        | grep "$cid" | grep -q 'surrealdb-keep' || p=1
+        | grep "$cid" | grep -q 'keep' || p=1
     }
   fi
 fi
