@@ -15,8 +15,9 @@ const [port, webDir] = Bun.argv.slice(2);
 if (!binary || !port || !webDir) throw new Error("需要公司 fork 的 SURREAL_BINARY、测试端口和 Web 测试构建目录");
 const version = Bun.spawnSync([binary, "version"]);
 if (!version.success || !version.stdout.toString().includes("-native-quota.")) throw new Error("SURREAL_BINARY 必须指向公司 fork");
-const html = Bun.file(`${webDir}/index.html`);
-if (!await html.exists()) throw new Error("缺少门户测试构建产物");
+const claimsHtml = Bun.file(`${webDir}/claims-start.html`);
+const appHtml = Bun.file(`${webDir}/index.html`);
+if (!await claimsHtml.exists() || !await appHtml.exists()) throw new Error("缺少门户测试构建产物");
 
 const hostname = "127.0.0.1";
 const reserve = Bun.listen({ hostname, port: 0, socket: { data() {} } });
@@ -145,5 +146,6 @@ app.get("/__claims_fixture/records", async (c) => {
 });
 app.all("/api/*", (c) => current ? current.api.fetch(c.req.raw) : c.notFound());
 app.use("/assets/*", serveStatic({ root: webDir }));
-app.get("/claims/:slug/:token", () => new Response(html));
+app.get("/claims/:slug/:token", () => new Response(claimsHtml, { headers: { "Referrer-Policy": "no-referrer" } }));
+app.get("/meeting/roster", () => new Response(appHtml));
 Bun.serve({ hostname, port: Number(port), fetch: app.fetch });

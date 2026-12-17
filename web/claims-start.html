@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="theme-color" content="#efebe2">
+  <link rel="icon" href="data:,">
+  <title>债权申报 · 吉吉</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #efebe2; color: #221e17; font: 16px/1.5 system-ui, sans-serif; }
+    #claim-start { max-width: 760px; margin: auto; padding: clamp(16px,4vh,40px) 16px; }
+    #claim-start small { color: #266340; font-weight: 650; }
+    #claim-start h1 { margin: 4px 0 16px; font-size: 26px; }
+    #claim-start section { display: grid; gap: 12px; padding: 16px; background: white; border: 1px solid #e6dfd0; border-radius: 12px; }
+    #claim-start input, #claim-start button { padding: 8px 10px; min-height: 44px; border: 1px solid #d6ccb8; border-radius: 8px; font: inherit; color: inherit; }
+    #claim-start input { display: block; width: 100%; margin-top: 4px; background: white; }
+    #claim-start button { color: white; background: #2c7147; cursor: pointer; }
+    #claim-start :focus-visible { outline: 2px solid #2c7147; outline-offset: 2px; }
+    #claim-start p { margin: 0; }
+    #claim-start a { color: #266340; }
+    #claim-start [hidden], html:lang(en) #claim-start [lang="zh-CN"], html:lang(zh) #claim-start [lang="en"] { display: none; }
+    #claim-start .failure { display: none; }
+    #claim-start[data-load="failed"] .failure { display: block; }
+    #claim-start[data-load="failed"] .loading { display: none; }
+  </style>
+</head>
+<body>
+  <main id="claim-start">
+    <small><span lang="zh-CN">吉吉</span><span lang="en">Jiji</span></small>
+    <h1><span lang="zh-CN">债权申报</span><span lang="en">Claim filing</span></h1>
+    <!-- 不在 form 中、没有 name，只用于本页面预填，不导航、不发送、不持久化。
+         未知入口或脚本禁用时不接受输入。资格核验继续由原流程完成。 -->
+    <section id="claim-start-fields" hidden>
+      <label>
+        <span lang="zh-CN">姓名 / 名称</span><span lang="en">Name / organization</span>
+        <input data-claim-identity="name" autocomplete="name" maxlength="256">
+      </label>
+      <label>
+        <span lang="zh-CN">唯一识别码</span><span lang="en">Unique ID</span>
+        <input data-claim-identity="code" autocomplete="off" maxlength="256">
+      </label>
+      <p class="loading" role="status">
+        <span lang="zh-CN">可以先填写这两项。连接就绪并核验身份后才能继续，当前不会发送填写内容。</span>
+        <span lang="en">You can enter these two details now. They stay on this page until the connection is ready and you verify your identity.</span>
+      </p>
+    </section>
+    <p id="claim-start-resume" class="loading" hidden role="status">
+      <span lang="zh-CN">正在恢复此标签页中的申报会话…</span>
+      <span lang="en">Restoring the filing session in this tab…</span>
+    </p>
+    <p id="claim-start-invalid" hidden role="alert">
+      <span lang="zh-CN">这不是完整的专属申报链接，请联系管理人。</span>
+      <span lang="en">This filing link is incomplete. Please contact the administrator.</span>
+    </p>
+    <div class="failure" role="alert">
+      <p><span lang="zh-CN">页面加载中断，尚未发送填写内容。请检查网络后重试。</span><span lang="en">Loading was interrupted. Nothing was sent. Check your connection and try again.</span></p>
+      <button type="button" onclick="location.reload()"><span lang="zh-CN">重新加载</span><span lang="en">Reload</span></button>
+      <a href="https://status.maplayer.top/" rel="noreferrer noopener"><span lang="zh-CN">查看服务状态</span><span lang="en">Service status</span></a>
+    </div>
+    <noscript><p>请启用 JavaScript 完成申报。Enable JavaScript to complete your filing.</p></noscript>
+  </main>
+  <div id="app"></div>
+  <script>
+    (() => {
+      const supported = value => value?.toLowerCase().split("-")[0] === "en" ? "en" : value?.toLowerCase().split("-")[0] === "zh" ? "zh-CN" : undefined;
+      let saved;
+      try { saved = /(?:^|;\s*)mp_lang=(en|zh)(?:;|$)/.exec(document.cookie)?.[1]; } catch {}
+      const locale = supported(new URLSearchParams(location.search).get("lang")) || supported(saved) ||
+        (navigator.languages || []).map(supported).find(Boolean) || "zh-CN";
+      document.documentElement.lang = locale;
+      if (locale === "en") document.title = "Claim filing · Jiji";
+
+      const shell = document.getElementById("claim-start");
+      const fields = document.getElementById("claim-start-fields");
+      const path = /^\/claims\/([^/]+)\/([^/]+)\/?$/.exec(location.pathname);
+      let parts;
+      try { if (path) parts = path.slice(1).map(decodeURIComponent); } catch {}
+      document.getElementById("claim-start-invalid").hidden = !!parts;
+      if (!parts) return;
+      shell.dataset.link = "valid";
+      // 只决定是否显示预填骨架；会话是否有效仍由正式页面向服务端核验。
+      let resuming = false;
+      try { resuming = !!sessionStorage.getItem("claims-portal:session:v1:" + JSON.stringify(parts)); } catch {}
+      fields.hidden = resuming;
+      document.getElementById("claim-start-resume").hidden = !resuming;
+
+      // 输入法组合尚未落入 input.value 时，等 compositionend 再交接。
+      fields.addEventListener("compositionstart", event => { event.target.dataset.composing = ""; });
+      fields.addEventListener("compositionend", event => { delete event.target.dataset.composing; });
+      fields.addEventListener("focusout", event => { delete event.target.dataset.composing; });
+      window.addEventListener("error", event => {
+        const source = event.target.src && new URL(event.target.src);
+        if (source?.origin === location.origin && /^(?:\/assets\/claims-[^/]+\.js|\/src\/claims-start\.ts)$/.test(source.pathname)) {
+          shell.dataset.load = "failed";
+        }
+      }, true);
+    })();
+  </script>
+  <script type="module" src="/src/claims-start.ts"></script>
+</body>
+</html>

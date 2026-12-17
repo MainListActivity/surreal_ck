@@ -6,8 +6,7 @@ import type {
   ManagedCreditorAnnouncement,
   PublishedCreditorAnnouncement,
 } from "@surreal-ck/shared/creditor-announcements";
-import { apiUrl } from "./api";
-import { getToken } from "./auth";
+import { apiUrl } from "./api-url";
 
 export { apiUrl as creditorApiUrl };
 
@@ -38,7 +37,8 @@ export async function fetchPublicAnnouncementSummary(slug: string, signal: Abort
 
 export function createCreditorAnnouncementsApi(slug: string) {
   const path = `/api/workspaces/${encodeURIComponent(slug)}/creditor-announcements` as const;
-  function member<T>(suffix: string, body?: object, signal?: AbortSignal) {
+  async function member<T>(suffix: string, body?: object, signal?: AbortSignal) {
+    const { getToken } = await import("./auth");
     const token = getToken();
     if (!token) throw new Error("请先登录工作区");
     const headers = new Headers({ authorization: `Bearer ${token}` });

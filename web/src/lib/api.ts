@@ -2,6 +2,9 @@ import { checkQuotaResponse } from "./quota/rejection";
 import { hc } from "hono/client";
 import type { AppType } from "@surreal-ck/server/app-type";
 import { getToken as defaultGetToken } from "./auth";
+import { apiUrl, viteBaseUrl } from "./api-url";
+
+export { apiUrl } from "./api-url";
 
 /**
  * OIDC token 过期 / 被 SurrealDB access 拒绝时由 api client 抛出，
@@ -42,16 +45,6 @@ export type ApiClient = {
   api: ReturnType<typeof hc<AppType>>;
   authFetch: (path: `/api/${string}`, init?: RequestInit) => Promise<Response>;
 };
-
-function viteBaseUrl(): string {
-  const env = (import.meta as ImportMeta & { env?: { VITE_API_BASE_URL?: string } }).env;
-  return env?.VITE_API_BASE_URL ?? "";
-}
-
-export function apiUrl(path: `/api/${string}`, baseUrl = viteBaseUrl()): string {
-  const base = baseUrl.trim().replace(/\/+$/u, "");
-  return `${base.endsWith("/api") ? base.slice(0, -4) : base}${path}`;
-}
 
 export function createApiClient(options: ApiClientOptions = {}): ApiClient {
   const baseUrl = options.baseUrl ?? viteBaseUrl();

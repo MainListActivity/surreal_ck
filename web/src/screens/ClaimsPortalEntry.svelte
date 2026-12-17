@@ -5,14 +5,14 @@
   import QuotaToast from "../components/quota/QuotaToast.svelte";
   import ClaimsPortalScreen from "./ClaimsPortalScreen.svelte";
 
-  let { slug, token }: { slug: string; token: string } = $props();
+  let { slug, token, initialIdentity }: { slug: string; token: string; initialIdentity?: { name: string; code: string } } = $props();
 </script>
 
 {#if $apiUnavailable}
   <p role="status">{$claimsPortalShellCatalog.messages.serviceUnavailable}</p>
 {/if}
 <QuotaToast />
-<ClaimsPortalScreen {slug} {token} />
+<ClaimsPortalScreen {slug} {token} {initialIdentity} />
 <JijiSupportWidget mobileFooter catalog={claimsPortalShellCatalog} />
 
 <style>

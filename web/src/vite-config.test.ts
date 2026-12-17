@@ -40,13 +40,14 @@ describe("D2-01 vite.config SPA 骨架", () => {
     expect(config.build?.outDir ?? "dist").toBe("dist");
   });
 
-  test("构建包含主 SPA 与轻量 auth embed 两个入口", () => {
+  test("构建包含主 SPA、轻量 auth embed 和独立申报入口", () => {
     const input = config.build?.rollupOptions?.input as Record<string, string>;
-    expect(Object.keys(input).sort()).toEqual(["authEmbed", "main"]);
+    expect(Object.keys(input).sort()).toEqual(["authEmbed", "claims", "main"]);
     expect(input.authEmbed).toContain("auth/embed.html");
+    expect(input.claims).toContain("claims-start.html");
   });
 
-  test("dev dependency scan 只从新 SPA 入口开始，避免扫到 web/legacy", () => {
-    expect(config.optimizeDeps?.entries).toEqual(["index.html"]);
+  test("dev dependency scan 只从已知 HTML 入口开始，避免扫到 web/legacy", () => {
+    expect(config.optimizeDeps?.entries).toEqual(["index.html", "claims-start.html"]);
   });
 });

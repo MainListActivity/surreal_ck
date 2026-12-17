@@ -2,7 +2,9 @@ import { readFileSync } from "node:fs";
 import { expect, test } from "bun:test";
 
 test("浏览器入口在任何共享 schema 之前执行 zod-jitless", () => {
-  expect(readFileSync(new URL("./main.ts", import.meta.url), "utf8").startsWith('import "./zod-jitless";')).toBe(true);
+  for (const entry of ["main.ts", "claims-startup.ts"]) {
+    expect(readFileSync(new URL("./" + entry, import.meta.url), "utf8").startsWith('import "./zod-jitless";')).toBe(true);
+  }
 });
 
 test("zod-jitless 先执行时共享 schema 初始化不触发 eval 能力探测", async () => {

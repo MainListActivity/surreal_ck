@@ -73,6 +73,71 @@ async function records(page: Page): Promise<Records> {
 const storedSessions = (page: Page) => page.evaluate(() => Object.keys(sessionStorage)
   .filter((key) => key.startsWith("claims-portal:session:")).length);
 
+test("静态首屏早于慢分包与链接核验，接管保留两项输入、光标和中文输入法", async ({ page, portal }) => {
+  let release!: () => void;
+  const loader = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/assets/claims-startup-*.js", async route => { await loader; await route.continue(); });
+  let statusReads = 0;
+  let prematureWrites = 0;
+  page.on("request", request => {
+    if (new URL(request.url()).pathname === `${portal.apiPath}/status`) statusReads++;
+    if (new URL(request.url()).pathname.startsWith(portal.apiPath) && request.method() !== "GET") prematureWrites++;
+  });
+  try {
+    await page.goto(portal.portalPath, { waitUntil: "commit" });
+    const early = page.locator("#claim-start");
+    await expect(early.getByRole("heading", { name: "债权申报" })).toBeVisible();
+    await early.getByLabel("姓名 / 名称").fill(portal.name);
+    const code = early.getByLabel("唯一识别码");
+    await code.fill(portal.identityCode);
+    await code.evaluate((input: HTMLInputElement) => {
+      input.setSelectionRange(2, 5);
+      input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    });
+    expect(statusReads).toBe(0);
+    // 慢分包可以到达，但活动的输入法组合必须先结束，否则中文末字会丢。
+    release();
+    await page.waitForFunction(() => performance.getEntriesByType("resource")
+      .some(entry => /\/assets\/claims-startup-[^/]+\.js$/u.test(new URL(entry.name).pathname)));
+    await expect(code).toBeFocused();
+    await code.evaluate(input => input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })));
+    await expect(early).toHaveCount(0);
+    const live = page.locator("#app");
+    await expect(live.getByLabel("姓名 / 名称")).toHaveValue(portal.name);
+    const liveCode = live.getByLabel("唯一识别码");
+    await expect(liveCode).toHaveValue(portal.identityCode);
+    await expect(liveCode).toBeFocused();
+    expect(await liveCode.evaluate((input: HTMLInputElement) => [input.selectionStart, input.selectionEnd])).toEqual([2, 5]);
+    expect(prematureWrites).toBe(0);
+    await expect(openButton(page, "zh")).toBeDisabled();
+    await verifyTurnstile(page, PUBLIC_ACTION.claims);
+    const opened = await responseFor(page, "POST", `${portal.apiPath}/session`, () => openButton(page, "zh").click());
+    expect(opened.status()).toBe(200);
+    expect(prematureWrites).toBe(1);
+  } finally {
+    release();
+  }
+});
+
+test("轻入口不依赖任何外部资源，英文和脚本故障提示可读，无脚本不假装可以提交", async ({ page, browser, portal, baseURL }) => {
+  await page.route("**/assets/**", route => route.abort("failed"));
+  await page.goto(portal.portalPath + "?lang=en-US", { waitUntil: "commit" });
+  await expect(page.locator("#claim-start").getByRole("heading", { name: "Claim filing" })).toBeVisible();
+  await expect(page.getByLabel("Unique ID")).toBeEditable();
+  await expect(page.getByRole("button", { name: "Open filing" })).toHaveCount(0);
+  await expect(page.getByText("Loading was interrupted. Nothing was sent.", { exact: false })).toBeVisible();
+
+  const offlineJs = await browser.newContext({ baseURL, javaScriptEnabled: false });
+  try {
+    const noScript = await offlineJs.newPage();
+    await noScript.goto(portal.portalPath);
+    await expect(noScript.getByText(/请启用 JavaScript/u)).toBeVisible();
+    await expect(noScript.getByLabel("唯一识别码")).not.toBeVisible();
+  } finally {
+    await offlineJs.close();
+  }
+});
+
 test("同一标签页刷新从服务端恢复核验，新标签页需要核验", async ({ page, context, portal }) => {
   await openPortal(page, portal);
   const verified = page.getByRole("status").filter({ hasText: "身份已核验" });
@@ -392,14 +457,12 @@ test.describe("窄屏外部入口", () => {
     expect(workspaceChunks).toEqual([]);
   });
 
-  test("参会：核验后仅等候，不加载媒体 SDK、不申请凭证、不提前显示议题内容", async ({ page, portal }) => {
+  test("参会：核验后仅等候，不加载媒体 SDK、不申请凭证、不提前显示议题内容", async ({ page, portal: _portal }) => {
     const media: string[] = [];
     const waiting = { title: "合成会议", name: "合成参会人", meetingId: "mobile", state: "waiting", ended: false, polls: [] };
     page.on("request", (request) => {
       if (/livekit-client|\/credentials|\/sfu\//u.test(request.url())) media.push(request.url());
     });
-    const html = await page.request.get(portal.portalPath);
-    await page.route("**/meeting/roster", (route) => route.fulfill({ response: html }));
     await page.route("**/api/meeting/roster/**", (route) => {
       const path = new URL(route.request().url()).pathname;
       if (path.endsWith("/pass-status")) return route.fulfill({ json: { title: waiting.title, status: "open" } });
