@@ -6,7 +6,8 @@ import { loadCurrentUser } from "./profile-data";
 import { configureRenewalCapture, invalidateRenewal } from "./auth";
 import { atomicRescopeRenewal, workspaceClaims } from "./renewal-rescope";
 import { connectSurreal, getSurreal } from "./surreal";
-import { monitorMembership, type MembershipChange } from "./workspace-membership";
+import { monitorMembership, type CurrentMembership, type MembershipChange } from "./workspace-membership";
+import { api } from "./api";
 import { monitorWorkspaceWriteState, type WorkspaceWriteStatus } from "./workspace-write-state";
 import {
   createWorkspaceState,
@@ -126,6 +127,20 @@ export async function enterWorkspace(input: EnterWorkspaceInput): Promise<void> 
       referenceCache.reset();
       // Close the retiring proxy, not an unrelated tab or a newly entered workspace.
       void conn.close().catch(() => {});
+    }, async (signal): Promise<CurrentMembership> => {
+      const current = () => {
+        if (epoch !== entryEpoch || entered?.conn !== conn || signal.aborted) return false;
+        const token = getToken();
+        const scope = token ? workspaceClaims(token) : null;
+        return !!token && scope?.sub === user.subject && scope?.ns === "main" && scope?.db === input.dbName
+          && (scope?.ac === "admin" || scope?.ac === "participant") && conn.isAuthenticatedWith?.(token) === true;
+      };
+      if (!current()) return "unknown";
+      const response = await api.api.session["workspace-membership"].$get({}, { init: { cache: "no-store", signal } });
+      if (!response.ok || !current()) return "unknown";
+      const result: { state?: unknown } | null = await response.json().catch(() => null);
+      return current() && (result?.state === "admin" || result?.state === "participant" || result?.state === "removed")
+        ? result.state : "unknown";
     });
   }
 }

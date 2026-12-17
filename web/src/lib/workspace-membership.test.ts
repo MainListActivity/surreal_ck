@@ -1,13 +1,14 @@
 import { expect, mock, test } from "bun:test";
-import { createBrowserConn, type LiveTableOptions, type SurrealConn } from "./surreal";
-import { monitorMembership } from "./workspace-membership";
+import { createBrowserConn, type LiveMessage, type LiveTableOptions, type SurrealConn } from "./surreal";
+import { WORKSPACE_MEMBER_RECHECK } from "@surreal-ck/shared/workspace-member-recheck";
+import { monitorMembership, type CurrentMembership } from "./workspace-membership";
 
 const tick = () => Bun.sleep(0);
 type Row = { is_admin: boolean; disabled_at?: string };
 const admin = { is_admin: true };
 const member = { is_admin: false };
-function fixture(role: "admin" | "participant" = "admin") {
-  let signal!: () => void;
+function fixture(role: "admin" | "participant" = "admin", authority?: (signal: AbortSignal) => Promise<CurrentMembership>) {
+  let signal!: (message?: LiveMessage) => void;
   let disconnect!: () => void;
   let options!: LiveTableOptions;
   const onChange = mock(() => {});
@@ -15,14 +16,14 @@ function fixture(role: "admin" | "participant" = "admin") {
   const conn = {
     status: "connected", query: read,
     subscribe: (_: string, f: () => void) => { disconnect = f; return () => {}; },
-    liveTable: async (t: string, f: () => void, o: LiveTableOptions) => {
-      expect(t).toBe("user");
-      signal = f;
+    liveTable: async (t: string, f: (message: LiveMessage) => void, o: LiveTableOptions) => {
+      expect(t).toBe(authority ? WORKSPACE_MEMBER_RECHECK : "user");
+      signal = (message) => f(message ?? { action: "UPDATE", value: {} });
       options = o;
       return () => {};
     },
   };
-  const watch = monitorMembership(conn as unknown as SurrealConn, "subject-one", role, onChange);
+  const watch = monitorMembership(conn as unknown as SurrealConn, "subject-one", role, onChange, authority);
   return { read, onChange, watch, signal, disconnect, options, conn };
 }
 
@@ -92,4 +93,55 @@ test("SDK 成员监听只取 id，缺少主体或非成员表时不退化成全�
   await stop();
   await expect(conn.liveTable("user", () => {}, { memberSubject: "" })).rejects.toThrow("invalid-member-watch");
   await expect(conn.liveTable("other", () => {}, { memberSubject: "a" })).rejects.toThrow("invalid-member-watch");
+});
+
+test("提示不能直接授拒权：规范 ID 合并、未知结果无变化、仍在同一最佳状态才应用", async () => {
+  const first = "d9b49cc4-3814-40b4-8b30-534553750eab";
+  let reply!: (state: CurrentMembership) => void;
+  const authority = mock((_abort: AbortSignal) => new Promise<CurrentMembership>((resolve) => { reply = resolve; }));
+  const f = fixture("admin", authority);
+  try {
+    f.signal({ action: "UPDATE", value: { revision: "not-a-uuid", state: "removed" } });
+    expect(authority).not.toHaveBeenCalled();
+    const notice: LiveMessage = { action: "UPDATE", value: { revision: first, state: "removed" } };
+    f.signal(notice);
+    f.signal(notice);
+    expect(authority).toHaveBeenCalledTimes(1);
+    reply("unknown");
+    await tick();
+    expect(f.onChange).not.toHaveBeenCalled();
+    f.signal(notice);
+    f.signal({ action: "CREATE", value: { revision: crypto.randomUUID() } });
+    f.signal({ action: "CREATE", value: { revision: crypto.randomUUID() } });
+    expect(authority).toHaveBeenCalledTimes(1);
+  } finally { f.watch.stop(); }
+
+  const stale = fixture("admin", authority);
+  stale.signal({ action: "CREATE", value: { revision: first } });
+  stale.watch.stop();
+  reply("removed");
+  await tick();
+  expect(stale.onChange).not.toHaveBeenCalled();
+});
+
+test("已确认降级的实际权限回执而非 LIVE 字段使旧页面退出", async () => {
+  const f = fixture("admin", async () => "participant");
+  f.signal({ action: "CREATE", value: { revision: crypto.randomUUID(), state: "admin" } });
+  await tick();
+  expect(f.onChange.mock.calls).toEqual([["demoted"]]);
+  expect(f.options.signal?.aborted).toBe(true);
+});
+
+test("伪造语义和重复提醒最多触发一次本人复查：两类正常角色都不误退出", async () => {
+  for (const role of ["admin", "participant"] as const) {
+    const authority = mock(async () => role);
+    const f = fixture(role, authority);
+    try {
+      const forged: LiveMessage = { action: "UPDATE", value: { revision: crypto.randomUUID(), state: "removed" } };
+      for (let i = 0; i < 24; i++) f.signal(forged);
+      await tick();
+      expect(authority).toHaveBeenCalledTimes(1);
+      expect(f.onChange).not.toHaveBeenCalled();
+    } finally { f.watch.stop(); }
+  }
 });

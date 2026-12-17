@@ -1,11 +1,12 @@
 import { notifyDatabase } from "./quota/rejection";
+import { WORKSPACE_MEMBER_RECHECK } from "@surreal-ck/shared/workspace-member-recheck";
 import {
   createSurrealQueryLogger,
   shouldLogSurrealQueries,
   type SurrealQueryLogger,
   type SurrealQueryLogScope,
 } from "@surreal-ck/shared/surreal-query-log";
-import { eq, StringRecordId, Surreal, Table } from "surrealdb";
+import { eq, RecordId, StringRecordId, Surreal, Table } from "surrealdb";
 import { createWorkspaceConnection, type ReconnectEnvironment } from "./surreal-reconnect";
 import { closeSurrealBounded } from "./surreal-close";
 
@@ -299,13 +300,18 @@ export function createBrowserConn(raw: RawDriver, logOptions: BrowserQueryLogOpt
       options?: LiveTableOptions,
     ): Promise<StopLiveTable> {
       const subject = options?.memberSubject;
-      if (subject !== undefined && (table !== "user" || !subject.trim())) throw new Error("invalid-member-watch");
-      const label = subject ? "LIVE SELECT id FROM user WHERE subject = $subject" : "LIVE SELECT * FROM type::table($table)";
+      if ((subject !== undefined && (!subject.trim() || (table !== "user" && table !== WORKSPACE_MEMBER_RECHECK))) ||
+          (table === WORKSPACE_MEMBER_RECHECK && !subject)) throw new Error("invalid-member-watch");
+      const signalOnly = table === WORKSPACE_MEMBER_RECHECK;
+      const label = signalOnly ? "LIVE SELECT revision FROM workspace_member_recheck WHERE id = $record"
+        : subject ? "LIVE SELECT id FROM user WHERE subject = $subject" : "LIVE SELECT * FROM type::table($table)";
       return await queryLogger(label, { table }, async () => {
         const scoped = options?.signal && raw.withSignal?.(options.signal);
         const target = new Table(table);
         const pending = scoped ? scoped.live(target) : rawLive.call(raw, target);
-        const subscription = await (subject ? pending.fields("id").where(eq("subject", subject)) : pending);
+        const subscription = await (signalOnly && subject
+          ? pending.fields("revision").where(eq("id", new RecordId(WORKSPACE_MEMBER_RECHECK, subject)))
+          : subject ? pending.fields("id").where(eq("subject", subject)) : pending);
         const unsubscribe = subscription.subscribe((message) => {
           const payload = message.value;
           // SDK 2.2 只把 LIVE 帧的 result 交给订阅回调。

@@ -509,6 +509,10 @@ jobs:
             ./src/billing/workspace-billing.integration.test.ts ./src/ops/legal-billing.integration.test.ts \
             ./src/delivery/delivery-order.integration.test.ts ./src/ai/delivery.integration.test.ts \
             --preload ./test/setup-env.ts
+          # 成员撤权：本库、受保护索引、提醒同事务，验证回滚/重加与配额。
+          RUN_LOCAL_SURREALDB_MEMBER_REJOIN_TESTS=1 \
+            pnpm --filter @surreal-ck/server exec bun test ./src/workspaces/member-rejoin.integration.test.ts \
+              --preload ./test/setup-env.ts --timeout 60000
           # VER/VO 验收证据链：虚拟员工与办公室集成测试纳入质量门，防止证据腐朽（claims 教训）。
           # office-domain/daily-claims-risk/office-vertical/claims-risk-dispatcher 用 18000 共享实例；
           # employee-trigger-runtime 系列用 SURREAL_BINARY 自起独立内存库。

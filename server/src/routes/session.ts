@@ -3,6 +3,8 @@ import { env } from "../env";
 import { verifyOidcToken } from "../oidc/verify";
 import { decodeJwt } from "jose";
 import { Hono } from "hono";
+import { createMemberRecheckReader } from "../workspaces/member-recheck";
+import { isWorkspaceScopeTarget } from "../workspaces/workspace-scope-target";
 import type { MiddlewareHandler } from "hono";
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
@@ -76,10 +78,26 @@ export function createSessionRoutes(
   idpTokenScopeAdapter: IdpTokenScopeAdapter,
   requireUser: () => MiddlewareHandler<AppBindings> = requireOidc,
   renewal: RenewalOptions = {},
+  readMemberRecheck = createMemberRecheckReader(),
 ) {
   const enabled = renewal.enabled ?? renewalEnabled;
   const verify = renewal.verify ?? (async (token: string) => (await verifyOidcToken(token)).raw);
   return new Hono<AppBindings>()
+    .get("/api/session/workspace-membership", requireUser(), async (c) => {
+      // Deliberately no user-supplied subject, namespace, or workspace override.
+      const { user } = c.var;
+      const { db, ns, ac } = user.raw;
+      c.header("Cache-Control", "no-store");
+      if (ns !== env.SURREAL_NS || !isWorkspaceScopeTarget(db) || (ac !== "admin" && ac !== "participant")) {
+        return c.json({ state: "unknown" as const }, 403);
+      }
+      try {
+        return c.json({ state: await readMemberRecheck({ subject: user.subject, dbName: db, namespace: ns }) });
+      } catch {
+        console.warn("[workspace-member-recheck] reason=membership-read-unavailable");
+        return c.json({ state: "unknown" as const }, 503);
+      }
+    })
     .get("/api/session/workspaces", requireUser(), async (c) => {
       const { workspaces, canCreate } = await workspaceScope.listWorkspaces({
         subject: c.var.user.subject,
