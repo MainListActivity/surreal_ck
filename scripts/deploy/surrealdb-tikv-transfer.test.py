@@ -312,6 +312,41 @@ class TransferTests(unittest.TestCase):
             self.assertEqual(receipt["artifacts"][index]["sha256"], hashlib.sha256(dump(ns, db)).hexdigest())
             self.assertEqual(receipt["artifacts"][index]["file_index"], index)
 
+    def test_empty_namespace_is_included_in_manifest_and_count(self):
+        # 空命名空间（无数据库）必须进清单并计入 namespaces——否则恢复会丢命名空间。
+        endpoint = "http://127.0.0.1:1234"
+        database_names = {"empty": {}, "main": {"ws1": "DEFINE DATABASE ws1"}}
+
+        def query(url, sql, headers, **options):
+            ns, db = headers.get("surreal-ns"), headers.get("surreal-db")
+            if sql == b"INFO FOR ROOT;":
+                values = [{"namespaces": {n: f"DEFINE NAMESPACE {n}" for n in database_names},
+                           "users": {"root": "definition"}}]
+            elif sql == b"INFO FOR NS;":
+                values = [{"databases": database_names[ns]}]
+            elif sql == b"INFO FOR DB;":
+                values = [{"tables": {"a": "DEFINE TABLE a"}}]
+            elif sql.startswith(b"INFO FOR TABLE"):
+                values = [{"indexes": {}, "lives": {}, "migrations": {}}]
+            else:
+                values = [{"policy": None}]
+            return [{"status": "OK", "result": value} for value in values]
+
+        def export_database(endpoint, auth, ns, db, output):
+            output.write_bytes(b"-- TABLE DATA: a\nINSERT [ { id: a:1 } ];\n")
+
+        exported = self.bundle / "exported-empty-ns"
+        with (patch.object(transfer.upgrade, "request", side_effect=query),
+              patch.object(transfer.upgrade, "export_database", side_effect=export_database)):
+            result = transfer.export_bundle(endpoint, ("root", "fixture"), exported)
+        self.assertEqual(result["namespaces"], 2, "空命名空间必须计数")
+        self.assertEqual(result["databases"], 1)
+        receipt = transfer.read_bundle(exported)
+        self.assertIn("empty", receipt["catalog"]["namespaces"])
+        self.assertEqual(receipt["catalog"]["namespaces"]["empty"]["databases"], {})
+        self.assertEqual(receipt["catalog"]["namespaces"]["empty"]["definition"],
+                         "DEFINE NAMESPACE empty")
+
     def test_export_retries_per_db_ddl_drift_and_fails_when_persistent(self):
         # 采集→导出→复核之间 DDL 漂移：重采重导；连续 3 次仍漂移判失败。
         # 漂移用 tables 元数据逐次变化模拟；transform/digest 打桩隔离文件层。

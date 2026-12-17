@@ -330,7 +330,9 @@ def export_bundle(endpoint, auth, path, *, allow_backup_viewer=False, workers=4)
         results = list(pool.map(export_entry, enumerate(entries)))
     phase_log("export-done")
 
-    output = {}
+    # 空命名空间（无数据库）也必须进清单——否则恢复会丢掉它们。
+    output = {ns: {"definition": definition, "databases": {}}
+              for ns, definition in ns_definitions.items()}
     artifacts = []
     skipped = []
     for result in results:
@@ -338,7 +340,6 @@ def export_bundle(endpoint, auth, path, *, allow_backup_viewer=False, workers=4)
         if result["skipped"]:
             skipped.append({"namespace": ns, "database": db, "reason": result["reason"]})
             continue
-        output.setdefault(ns, {"definition": ns_definitions[ns], "databases": {}})
         output[ns]["databases"][db] = result["meta"]
     # artifacts 紧凑排列，与 catalog 的库枚举同序（pool.map 保序，跳过的库两边都剔除）；
     # 文件名按 artifact["file_index"]（原枚举序号）取。
