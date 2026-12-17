@@ -21,6 +21,7 @@ import BaseLayout from "../../layouts/BaseLayout.astro";
 import { breadcrumbNode, organizationNode, softwareApplicationNode } from "../../seo/jsonld";
 import {
   bankruptcyNavigation,
+  bankruptcyPaths,
   capabilityCards,
   claimRows,
   factPoints,
@@ -44,7 +45,7 @@ const iconByName = {
 
 <BaseLayout
   locale="zh"
-  alternates={{ zh: "/zh/bankruptcy/" }}
+  alternates={bankruptcyPaths}
   title="吉吉｜破产管理人与律所的债权对账与法律研究工作台"
   description="面向破产管理人与律所：破产债权表按模板结构化建簿，申报记录逐项核对，AI 法律研究与引用保存留在同一工作台。第一阶段邀请制免费试用。"
   jsonld={[organizationNode(), softwareApplicationNode("zh"), breadcrumbNode([{ name: "首页", path: "/zh/" }, { name: "破产专题", path: "/zh/bankruptcy/" }])]}
@@ -192,6 +193,7 @@ const iconByName = {
               </article>
             ))}
           </div>
+          <p class="trial-note">如需确认可用的法研资料及授权范围，<button type="button" class="button button-secondary" data-open-jiji-support>联系我们</button>。</p>
           <p class="trial-note">AI 的分析与建议仅供审查参考，不构成法律意见；是否采纳由审查人判断并负责。</p>
         </div>
       </section>
@@ -224,6 +226,7 @@ const iconByName = {
         <div><Brand locale="zh" inverted /><p>AI 原生的数据工作空间</p></div>
         <nav aria-label="页脚导航">
           <a href="/zh/">产品首页</a>
+          <a href={bankruptcyPaths.en} lang="en" hreflang="en">English</a>
           {bankruptcyNavigation.map((item) => <a href={item.href}>{item.label}</a>)}
         </nav>
         <a class="footer-login" data-login-trigger href={appUrl}>进入工作空间 <ArrowRight size={14} /></a>

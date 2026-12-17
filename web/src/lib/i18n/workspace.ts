@@ -56,8 +56,10 @@ export function trialFormat(language: Locale) {
   };
 }
 
-export function trialExclusion(value: string, messages: WorkspaceMessages): string {
-  for (const key of ["speciality", "max", "autoBilling"] as const) {
+export function trialExclusion(value: string, messages: WorkspaceMessages): string | null {
+  // Web 与 origin 分开发布；旧 origin 的过时说明不再展示。
+  if (value === workspaceZh.legacyTrialExclusion) return null;
+  for (const key of ["speciality", "autoBilling"] as const) {
     if (workspaceZh.exclusions[key] === value) return messages.exclusions[key];
   }
   return value;

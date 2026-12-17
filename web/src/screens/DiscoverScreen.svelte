@@ -20,7 +20,7 @@
    * 登录成员额外得到有依据的覆盖结论（full/partial/locked/unavailable）
    * 和至多一个下一步建议。页面不展示正文、摘要或裁判结论。
    */
-  let { onlogin }: { onlogin?: () => void } = $props();
+  let { onlogin, oncontact }: { onlogin?: () => void; oncontact: () => void } = $props();
   const copy = $derived($contentCatalog.messages.discover);
   const language = $derived($contentCatalog.language);
 
@@ -31,7 +31,6 @@
   let askError = $state<{ detail?: string; limited: boolean } | null>(null);
   let result = $state<DiscoverEvaluation | null>(null);
   let suggestionDismissed = $state(false);
-  let suggestionActed = $state<string | null>(null);
 
   const member = $derived(isAuthenticated());
   const askErrorText = $derived(askError && (
@@ -46,7 +45,6 @@
     askError = null;
     result = null;
     suggestionDismissed = false;
-    suggestionActed = null;
     try {
       const next = await askDiscover(q, member);
       result = { coverage: "unavailable", coveredCollections: [], gapCollections: [], suggestion: null, entry: { kind: "none", planKey: null }, retainedNote: "", ...next };
@@ -70,20 +68,6 @@
       planKey: result.suggestion.planKey,
       moduleKey: null,
       conversion: "dismissed",
-    });
-  }
-
-  function actOnSuggestion() {
-    const suggestion = result?.suggestion;
-    if (!suggestion) return;
-    suggestionActed = result?.entry.kind === "upgrade" ? "upgrade" : "request";
-    void sendDiscoverEvent({
-      kind: result?.entry.kind === "upgrade" ? "entry_click" : "entry_request",
-      scopeKinds: result?.scope.kinds ?? [],
-      scopeCollections: result?.suggestion?.coversCollections ?? [],
-      planKey: suggestion.planKey,
-      moduleKey: null,
-      conversion: result?.entry.kind === "upgrade" ? "clicked" : "requested",
     });
   }
 
@@ -144,20 +128,12 @@
           {#if result.gapCollections.length}
             <p>{copy.gaps(result.gapCollections.join(copy.separator))}</p>
           {/if}
-          {#if result.suggestion && !suggestionDismissed}
+          {#if !suggestionDismissed && (result.coverage === "partial" || result.coverage === "locked")}
             <div class="suggestion">
-              <p>{copy.suggestedPlan(result.suggestion.planName, result.suggestion.coversCollections.join(copy.separator))}</p>
-              {#if suggestionActed}
-                <p role="status">{copy.recorded}</p>
-              {:else if result.entry.kind === "upgrade"}
-                <button type="button" onclick={actOnSuggestion}>{copy.requestUpgrade(result.suggestion.planName)}</button>
-              {:else if result.entry.kind === "request_admin"}
-                <button type="button" onclick={actOnSuggestion}>{copy.askAdmin(result.suggestion.planName)}</button>
-              {/if}
-              <button type="button" class="ghost" onclick={dismissSuggestion}>{copy.dismiss}</button>
+              <p>{copy.licensing}</p>
+              <button type="button" onclick={oncontact}>{copy.contact}</button>
+              {#if result.suggestion}<button type="button" class="ghost" onclick={dismissSuggestion}>{copy.dismiss}</button>{/if}
             </div>
-          {:else if !result.suggestion && (result.coverage === "partial" || result.coverage === "locked")}
-            <p>{copy.noPlan}</p>
           {/if}
         </section>
       {:else}

@@ -6,6 +6,7 @@ import { issueText, trialCapacityLabel, trialExclusion, trialExpiryNotice, trial
 import { workspaceEn } from "./workspace.en";
 import { workspaceZh } from "./workspace.zh";
 import { trialText } from "./trial-text";
+import { quotaMessages } from "./quota";
 import { trialTextZh } from "./trial-text.zh";
 
 test("恢复试用仅显示开通反馈，关闭对话框不暗示取消后台任务", () => {
@@ -137,6 +138,19 @@ test("试用预览保持中文原时间、数值、标点和规则；英文格�
   expect(trialExpiryNotice(workspaceZh.expiryNotice, workspaceEn)).toBe(workspaceEn.expiryNotice);
 });
 
+test("试用后明确另购 Hosted Team，不宣传旧资源档或未承诺的能力", () => {
+  for (const [language, copy] of [["zh", workspaceZh], ["en", workspaceEn]] as const) {
+    const quota = quotaMessages[language];
+    const expiry = copy.trialExpiry(copy.expiryNotice);
+    expect(expiry).toContain("Hosted Team");
+    expect(expiry).toContain("Hosted Business");
+    expect(quota.trialAdmin).toContain("Hosted Team");
+    expect(quota.trialExpiry.contactAdmin).toContain("Hosted Team");
+    expect([expiry, quota.trialContent("fixture"), quota.trialExpiry.upgrade].join(" "))
+      .not.toMatch(/\b(?:Plus|Pro|Max)\b|API\/MCP|批量复制|bulk copying/u);
+  }
+});
+
 test("英文展示错误码对应说明或通用提示，中文继续显示服务端原文和旧回退", () => {
   const issue = trialStartIssue("trial-slug-conflict", "工作区标识已被占用");
   expect(issueText(issue, "zh", workspaceZh)).toBe("工作区标识已被占用");
@@ -154,7 +168,7 @@ test("交付中在中英文中均为进行中提示，等待超时引导使用�
   expect(issueText({ key: "trialProgressTimeout" }, "en", workspaceEn)).toContain("Try again later with the original request");
 });
 
-test("试用容量标签、不包含项和到期提醒在英文中可读，中文原文不变", () => {
+test("试用容量标签、不包含项和到期提醒在中英文中可读", () => {
   const zh = trialFormat("zh");
   const en = trialFormat("en");
   const capacity = [{ label: "实体数据表数", limit: 20 }, { label: "每张实体表字段数", limit: 50 }, { label: "每张实体表记录数", limit: 10000 }];
@@ -164,11 +178,13 @@ test("试用容量标签、不包含项和到期提醒在英文中可读，中�
     .toBe("Capacity: up to 20 entity tables, 50 fields per entity table, and 10,000 records per entity table");
   expect(trialCapacityLabel("自建数据表", workspaceEn)).toBe("自建数据表");
 
-  const excludes = Object.values(workspaceZh.exclusions);
-  expect(workspaceZh.trialExclusions(zh.clauses(excludes.map(value => trialExclusion(value, workspaceZh)))))
-    .toBe("不包含：专业模块、Max API/MCP 与批量复制、自动充值和自动转付费");
-  expect(workspaceEn.trialExclusions(en.clauses(excludes.map(value => trialExclusion(value, workspaceEn)))))
-    .toBe("Not included: specialty modules; Max API/MCP access and bulk copying; automatic top-ups and automatic conversion to a paid plan");
+  const excludes = [...Object.values(workspaceZh.exclusions), workspaceZh.legacyTrialExclusion];
+  expect(trialExclusion(workspaceZh.legacyTrialExclusion, workspaceZh)).toBeNull();
+  expect(trialExclusion(workspaceZh.legacyTrialExclusion, workspaceEn)).toBeNull();
+  expect(workspaceZh.trialExclusions(zh.clauses(excludes.map(value => trialExclusion(value, workspaceZh)).filter(value => value !== null))))
+    .toBe("不包含：专业模块、自动充值和自动转付费");
+  expect(workspaceEn.trialExclusions(en.clauses(excludes.map(value => trialExclusion(value, workspaceEn)).filter(value => value !== null))))
+    .toBe("Not included: specialty modules; automatic top-ups and automatic conversion to a paid plan");
 
   expect(workspaceZh.trialReminders(zh.list(["72", "24"])) + workspaceZh.trialSemanticSearch)
     .toBe("到期前提醒：72、24 小时。语义检索销售范围需另行获批。");

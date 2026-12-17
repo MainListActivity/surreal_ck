@@ -14,7 +14,7 @@ import type {
   QuotaServiceMode,
   QuotaSyncState,
 } from "@surreal-ck/shared/native-quota";
-import { currentLocale, displayNameFor, localeTag } from "../i18n/locale";
+import { currentLocale, displayNameFor, localeTag, type Locale } from "../i18n/locale";
 import { trialText } from "../i18n/trial-text";
 import { quotaMessages } from "../i18n/quota";
 import { QuotaApiError } from "./client";
@@ -190,8 +190,26 @@ export function syncPresentation(
   return { ...quotaMessages[language].sync[value], tone: tones[value] };
 }
 
+const LEGACY_PLAN = /^(?:(?:lawyer|律师)[ _-]*)?(?:plus|pro|max)(?:_v[0-9]+)?$/iu;
+
+export function resourcePlanLabel(name: string, key: string | null, language: Locale): string {
+  // 现售 Team 和 Business 共享历史资源模板，不能把资源名转换为商品名。
+  return LEGACY_PLAN.test(key ?? "") || LEGACY_PLAN.test(name)
+    ? quotaMessages[language].workspaceResourceRules : trialText(name, language);
+}
+
+export function productPlanLabel(name: string, key: string | null | undefined, language: Locale, nameEn?: string | null): string {
+  if (key === "hosted_team") return "Hosted Team";
+  if (key === "hosted_business") return "Hosted Business";
+  if (key === "pro_trial") return quotaMessages[language].proTrialProductPlan;
+  const label = displayNameFor(language, trialText(name, language), nameEn) ?? name;
+  return LEGACY_PLAN.test(key ?? "") || LEGACY_PLAN.test(label) || LEGACY_PLAN.test(name)
+    ? quotaMessages[language].legacyProductPlan : label;
+}
+
 type ProductEntitlementStatus = Pick<CustomerProductEntitlementView, "effectiveFrom" | "effectiveUntil"> & {
-  baseSource: Pick<CustomerProductEntitlementView["baseSource"], "planName" | "planNameEn">;
+  baseSource: Pick<CustomerProductEntitlementView["baseSource"], "planName" | "planNameEn">
+    & Partial<Pick<CustomerProductEntitlementView["baseSource"], "planKey">>;
   content: Pick<CustomerProductEntitlementView["content"], "projectionStatus" | "collections">;
   ai: Pick<CustomerProductEntitlementView["ai"], "ledger">;
   resource: Pick<CustomerProductEntitlementView["resource"], "status" | "syncState">;
@@ -206,7 +224,7 @@ export function productEntitlementPresentation(product: ProductEntitlementStatus
     : syncState;
   return {
     summary: product.content.projectionStatus === "none" ? projection : [
-      displayNameFor(language, trialText(product.baseSource.planName ?? copy.contentPlan, language), product.baseSource.planNameEn),
+      productPlanLabel(product.baseSource.planName ?? copy.contentPlan, product.baseSource.planKey, language, product.baseSource.planNameEn),
       product.content.collections.map(({ label, labelEn }) => displayNameFor(language, trialText(label, language), labelEn)).join(copy.listSeparator),
     ].join(" · "),
     projection,
