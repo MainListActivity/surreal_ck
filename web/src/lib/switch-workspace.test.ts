@@ -212,6 +212,50 @@ describe("switchWorkspace", () => {
 });
 
 describe("bootstrapWorkspace — 页面加载/刷新后建立直连", () => {
+  test("合并启动的一张同行目标票直接连库，之后的用户切库仍走老路径", async () => {
+    const identity = { sub: "member-a", iss: "local", exp: Math.floor(Date.now() / 1000) + 300 };
+    const token = jwt({ ...identity, ns: "main", db: "ws_beta", ac: "participant", RL: ["Editor"] });
+    const { switcher, calls } = setup({ getToken: () => jwt(identity) });
+    await expect(switcher.bootstrapWorkspace("beta", undefined, async () => ({
+      kind: "selected", target: workspaces[1]!, ticket: { accessToken: token, expiresIn: 299 },
+    }))).resolves.toEqual({ ok: true, slug: "beta" });
+    expect(calls.storeToken).toEqual([{ accessToken: token, expiresIn: 299 }]);
+    expect(calls.enter[0]).toMatchObject({ dbName: "ws_beta", role: "participant" });
+    expect(calls.switch).toHaveLength(0);
+  });
+
+  test("合并结果来自另一个主体、目标、作用域或更长票期均不落盘、不连库、不回退换票", async () => {
+    const identity = { sub: "member-a", iss: "local", exp: Math.floor(Date.now() / 1000) + 300 };
+    const scoped = { ...identity, ns: "main", db: "ws_beta", ac: "participant", RL: ["Editor"] };
+    for (const probe of [
+      { claims: { ...scoped, sub: "member-b" }, target: workspaces[1]! },
+      { claims: { ...scoped, db: "ws_alpha" }, target: workspaces[1]! },
+      { claims: { ...scoped, ns: "company" }, target: workspaces[1]! },
+      { claims: { ...scoped, exp: identity.exp + 1 }, target: workspaces[1]! },
+      { claims: { ...scoped, exp: identity.exp - 301 }, target: workspaces[1]! },
+      { claims: { ...scoped, RL: ["Editor", "Owner"] }, target: workspaces[1]! },
+      { claims: scoped, target: { ...workspaces[1]!, slug: "other" } },
+      { claims: scoped, target: { ...workspaces[1]!, role: "admin" as const } },
+    ]) {
+      const { switcher, calls } = setup({ getToken: () => jwt(identity) });
+      await expect(switcher.bootstrapWorkspace("beta", undefined, async () => ({
+        kind: "selected", target: probe.target, ticket: { accessToken: jwt(probe.claims), expiresIn: 299 },
+      }))).resolves.toEqual({ ok: false, reason: "forbidden", noStartupReplay: true });
+      expect(calls.storeToken).toHaveLength(0);
+      expect(calls.enter).toHaveLength(0);
+      expect(calls.switch).toHaveLength(0);
+    }
+  });
+
+  test("合并接口失败不盲目退回旧换票；空页不能替换明确指定的目标", async () => {
+    const { switcher, calls } = setup();
+    await expect(switcher.bootstrapWorkspace(undefined, undefined, async () => ({ kind: "failed", reason: "error" })))
+      .resolves.toEqual({ ok: false, reason: "error", noStartupReplay: true });
+    await expect(switcher.bootstrapWorkspace("beta", undefined, async () => ({ kind: "empty", canCreate: true })))
+      .resolves.toEqual({ ok: false, reason: "forbidden" });
+    expect(calls.switch).toHaveLength(0);
+    expect(calls.enter).toHaveLength(0);
+  });
   test("URL slug 即当前 token db：直接用现有 token enter（不 switch/refresh/navigate）", async () => {
     const { switcher, calls } = setup();
 

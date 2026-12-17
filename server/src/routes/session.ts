@@ -3,6 +3,7 @@ import { env } from "../env";
 import { verifyOidcToken } from "../oidc/verify";
 import { decodeJwt } from "jose";
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { createMemberRecheckReader } from "../workspaces/member-recheck";
 import { isWorkspaceScopeTarget } from "../workspaces/workspace-scope-target";
 import type { MiddlewareHandler } from "hono";
@@ -12,6 +13,7 @@ import { requireOidc } from "../middleware/oidc";
 import { OidcUpstreamError } from "../oidc/upstream-fetch";
 import type { IdpTokenScopeAdapter } from "../workspaces/idp-scope-adapter";
 import type { WorkspaceScopeModule } from "../workspaces/workspace-scope";
+import { readStartupTarget, startWorkspaceSession } from "../workspaces/startup-session";
 
 // Workspace selection is a lookup, never a browser-provided signing policy.
 function hasSigningOverrides(body: unknown, allowParticipant: boolean): boolean {
@@ -83,6 +85,16 @@ export function createSessionRoutes(
   const enabled = renewal.enabled ?? renewalEnabled;
   const verify = renewal.verify ?? (async (token: string) => (await verifyOidcToken(token)).raw);
   return new Hono<AppBindings>()
+    .post("/api/session/startup-workspace", async (c, next) => {
+      c.header("Cache-Control", "private, no-store");
+      await next();
+    }, requireUser(), bodyLimit({ maxSize: 256 }), async (c) => {
+      if (new URL(c.req.url).search) throw new HttpError(400, "workspace-startup-target-invalid", "Query parameters are not accepted");
+      const target = readStartupTarget(await c.req.json().catch(() => null));
+      return c.json(await startWorkspaceSession({ user: c.var.user, ...target }, {
+        workspaceScope, idp: idpTokenScopeAdapter, verifyIssued: verify, readMember: readMemberRecheck,
+      }));
+    })
     .get("/api/session/workspace-membership", requireUser(), async (c) => {
       // Deliberately no user-supplied subject, namespace, or workspace override.
       const { user } = c.var;
@@ -107,6 +119,7 @@ export function createSessionRoutes(
       return c.json({ workspaces, canCreate });
     })
     .post("/api/session/switch-workspace", requireUser(), async (c) => {
+      c.header("Cache-Control", "private, no-store");
       const body = await c.req.json().catch(() => null);
       if (hasSigningOverrides(body, false)) throw new HttpError(400, "workspace-scope-override-invalid", "Workspace scope is server-assigned");
       const workspaceSlug = typeof body?.workspaceSlug === "string" ? body.workspaceSlug.trim() : undefined;

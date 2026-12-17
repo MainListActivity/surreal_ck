@@ -1,0 +1,171 @@
+import { describe, expect, mock, test } from "bun:test";
+import type { SessionUser } from "@surreal-ck/shared";
+import { handleError } from "../middleware/error";
+import { createSessionRoutes } from "./session";
+import type { WorkspaceScopeModule } from "../workspaces/workspace-scope";
+
+const path = "/api/session/startup-workspace";
+const subject = "isolated-startup-user";
+const exp = Math.floor(Date.now() / 1000) + 300;
+const iss = "https://issuer.example.test";
+const alpha = { slug: "alpha", name: "Alpha", dbName: "ws_alpha", role: "admin", lastSelectedAt: null } as const;
+const beta = { slug: "beta", name: "Beta", dbName: "ws_beta", role: "participant", lastSelectedAt: null } as const;
+const admin = { sub: subject, iss, exp, ns: "main", db: alpha.dbName, ac: "admin", RL: ["Owner"] };
+
+function fixture({ raw = {}, members = [alpha], switchStatus = "switched", issueClaims = admin }: {
+  raw?: Record<string, unknown>;
+  members?: Array<typeof alpha | typeof beta>;
+  switchStatus?: "switched" | "forbidden" | "drift";
+  issueClaims?: Record<string, unknown>;
+} = {}) {
+  const caller: SessionUser = { subject, email: "member@example.test", rawToken: "local-verified-session", raw: { sub: subject, iss, exp, ...raw } };
+  const listWorkspaces = mock<WorkspaceScopeModule["listWorkspaces"]>(async () => ({ workspaces: members, canCreate: true }));
+  const switchWorkspace = mock<WorkspaceScopeModule["switchWorkspace"]>(async ({ workspaceSlug }) => {
+    if (switchStatus !== "switched") return { kind: switchStatus };
+    const target = workspaceSlug === beta.slug ? beta : alpha;
+    return { kind: "switched", scope: { db: target.dbName, ac: target.role } };
+  });
+  const resolveStartupChoice = mock<WorkspaceScopeModule["resolveStartupChoice"]>(async ({ dbName, workspaceSlug }) => {
+    const found = members.find(member => member.dbName === dbName && member.slug === workspaceSlug);
+    return found ? { kind: "active", scope: { db: found.dbName, ac: found.role } } : { kind: "forbidden" };
+  });
+  const readMember = mock(async ({ dbName }: { dbName: string }): Promise<"admin" | "participant" | "removed" | "unknown"> =>
+    dbName === beta.dbName ? "participant" : "admin");
+  const issue = mock(async (_input: unknown) => ({ accessToken: "local-issued-scope", expiresIn: 300 }));
+  const verify = mock(async (_token: string) => issueClaims);
+  const routes = createSessionRoutes({ listWorkspaces, switchWorkspace, resolveStartupChoice } as WorkspaceScopeModule,
+    { updateUserScope: issue }, () => async (c, next) => {
+      if (c.req.header("Authorization") !== "Bearer local-verified-session") return c.json({ error: "denied" }, 401);
+      c.set("user", caller);
+      return next();
+    }, { verify }, readMember).onError(handleError);
+  const post = (data: unknown, auth = true, suffix = "") => routes.request(path + suffix, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(auth && { Authorization: "Bearer local-verified-session" }) },
+    body: JSON.stringify(data),
+  });
+  return { post, listWorkspaces, switchWorkspace, resolveStartupChoice, issue, readMember, verify, caller };
+}
+
+describe("authenticated workspace startup", () => {
+  test("session → own list → fresh selected membership → scope and signature; no other workspace in response or cache", async () => {
+    const f = fixture();
+    const reply = await f.post({});
+    expect(reply.status).toBe(200);
+    expect(reply.headers.get("cache-control")).toBe("private, no-store");
+    expect(await reply.json()).toEqual({ kind: "selected", target: alpha, ticket: { accessToken: "local-issued-scope", expiresIn: 300 } });
+    expect(f.listWorkspaces).toHaveBeenCalledWith({ subject, email: f.caller.email });
+    expect(f.switchWorkspace).toHaveBeenCalledWith({ subject, email: f.caller.email, workspaceSlug: "alpha" });
+    expect(f.issue).toHaveBeenCalledWith({ subjectToken: f.caller.rawToken, scope: { db: alpha.dbName, ac: "admin" } });
+    expect(f.verify).toHaveBeenCalledWith("local-issued-scope");
+  });
+
+  test("explicit authorized cross-workspace participant uses verified server role and only that target", async () => {
+    const f = fixture({ members: [alpha, beta], raw: admin, issueClaims: { ...admin, db: beta.dbName, ac: "participant", RL: ["Editor"] } });
+    const reply = await f.post({ workspaceSlug: beta.slug });
+    expect(reply.status).toBe(200);
+    expect((await reply.json()).target).toEqual(beta);
+    expect(f.resolveStartupChoice).not.toHaveBeenCalled();
+    expect(f.issue).toHaveBeenCalledWith({ subjectToken: f.caller.rawToken, scope: { db: beta.dbName, ac: "participant" } });
+  });
+
+  test("already scoped: current membership verified, no new ticket on same scope", async () => {
+    const f = fixture({ raw: admin });
+    const reply = await f.post({});
+    expect(reply.status).toBe(200);
+    expect(await reply.json()).toEqual({ kind: "selected", target: alpha, ticket: null });
+    expect(f.readMember).toHaveBeenCalledWith({ subject, dbName: alpha.dbName, namespace: "main" });
+    expect(f.issue).not.toHaveBeenCalled();
+    f.readMember.mockImplementationOnce(async () => "removed");
+    expect((await f.post({})).status).toBe(403);
+    expect(f.issue).not.toHaveBeenCalled();
+  });
+
+  test("missing identity, removed workspace, stale local membership, and empty list never mint", async () => {
+    const f = fixture({ members: [] });
+    const unauthenticated = await f.post({}, false);
+    expect(unauthenticated.status).toBe(401);
+    expect(unauthenticated.headers.get("cache-control")).toBe("private, no-store");
+    expect(f.listWorkspaces).not.toHaveBeenCalled();
+    expect((await f.post({ workspaceSlug: alpha.slug })).status).toBe(403);
+    expect(await (await f.post({})).json()).toEqual({ kind: "empty", canCreate: true });
+    expect(f.switchWorkspace).not.toHaveBeenCalled();
+    expect(f.issue).not.toHaveBeenCalled();
+    for (const switchStatus of ["forbidden", "drift"] as const) {
+      const blocked = fixture({ switchStatus });
+      const reply = await blocked.post({ workspaceSlug: alpha.slug });
+      expect(reply.status).toBe(switchStatus === "forbidden" ? 403 : 409);
+      expect(reply.headers.get("cache-control")).toBe("private, no-store");
+      expect(blocked.issue).not.toHaveBeenCalled();
+    }
+  });
+
+  test("invalid or empty explicit target and caller-controlled scope fields never fall back", async () => {
+    const f = fixture();
+    for (const bad of [null, [], { workspaceSlug: "" }, { workspaceSlug: null }, { subject }, { db: alpha.dbName }, { ac: "admin" },
+      { workspaceSlug: "alpha", listOnly: true }, { listOnly: false }, { listOnly: 1 }]) {
+      expect((await f.post(bad)).status).toBe(400);
+    }
+    expect((await f.post({}, true, "?workspaceSlug=beta")).status).toBe(400);
+    expect(f.listWorkspaces).not.toHaveBeenCalled();
+    expect(f.issue).not.toHaveBeenCalled();
+  });
+
+  test("reject mismatch on subject, issuer, namespace, database, role or expiration without returning a ticket", async () => {
+    for (const patch of [
+      { sub: "other" }, { iss: "https://unrelated.example.test" }, { ns: "company" }, { db: beta.dbName },
+      { ac: "participant" }, { RL: ["Owner", "Editor"] }, { exp: exp + 1 }, { exp: exp - 500 }, { exp: null },
+    ]) {
+      const f = fixture({ issueClaims: { ...admin, ...patch } });
+      const reply = await f.post({});
+      expect(reply.status).toBe(502);
+      expect((await reply.json()).error.code).toBe("workspace-startup-token-invalid");
+    }
+  });
+
+  test("a role change while the IdP was signing prevents delivery of the stale ticket", async () => {
+    const f = fixture();
+    f.readMember.mockImplementationOnce(async () => "participant");
+    const reply = await f.post({});
+    expect(f.issue).toHaveBeenCalledTimes(1);
+    expect(reply.status).toBe(403);
+    expect(JSON.stringify(await reply.json())).not.toContain("local-issued-scope");
+  });
+
+  test("multi-workspace response returns only this subject's verified choices; no ticket or last selection write", async () => {
+    const f = fixture({ members: [alpha, beta] });
+    const reply = await f.post({});
+    expect(reply.status).toBe(200);
+    expect(reply.headers.get("cache-control")).toBe("private, no-store");
+    expect(await reply.json()).toEqual({ kind: "choices", workspaces: [alpha, beta] });
+    expect(f.resolveStartupChoice.mock.calls.map(([input]) => input)).toEqual([
+      { subject, dbName: alpha.dbName, workspaceSlug: alpha.slug },
+      { subject, dbName: beta.dbName, workspaceSlug: beta.slug },
+    ]);
+    expect(f.switchWorkspace).not.toHaveBeenCalled();
+    expect(f.issue).not.toHaveBeenCalled();
+  });
+
+  test("removed and role-drifted choices are hidden; list-only never promotes a remaining row", async () => {
+    const f = fixture({ members: [alpha, beta] });
+    f.resolveStartupChoice.mockImplementation(async ({ dbName }) => dbName === alpha.dbName
+      ? { kind: "active", scope: { db: alpha.dbName, ac: "participant" } }
+      : { kind: "active", scope: { db: beta.dbName, ac: "participant" } });
+    expect(await (await f.post({ listOnly: true })).json()).toEqual({ kind: "choices", workspaces: [beta] });
+    f.resolveStartupChoice.mockImplementation(async () => ({ kind: "member-missing" }));
+    expect(await (await f.post({ listOnly: true })).json()).toEqual({ kind: "choices", workspaces: [] });
+    expect(await (await f.post({})).json()).toEqual({ kind: "empty", canCreate: true });
+    expect(f.switchWorkspace).not.toHaveBeenCalled();
+    expect(f.issue).not.toHaveBeenCalled();
+  });
+
+  test("failed authorization read does not return even a partial stale list", async () => {
+    const f = fixture({ members: [alpha, beta] });
+    f.resolveStartupChoice.mockImplementationOnce(async () => { throw new Error("local fixture error"); });
+    const reply = await f.post({});
+    expect(reply.status).toBe(503);
+    expect((await reply.json()).error.code).toBe("workspace-startup-membership-unavailable");
+    expect(f.switchWorkspace).not.toHaveBeenCalled();
+    expect(f.issue).not.toHaveBeenCalled();
+  });
+});

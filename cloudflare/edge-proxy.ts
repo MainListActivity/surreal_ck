@@ -280,13 +280,14 @@ interface ApiMetricSample {
   release: string;
 }
 
-function stripObservabilityHeaders(response: Response): { route: string | null; release: string | null; clean: Response } {
+function stripObservabilityHeaders(response: Response, forcePrivate = false): { route: string | null; release: string | null; clean: Response } {
   const route = response.headers.get("x-sck-route-template");
   const release = response.headers.get("x-sck-release");
-  if (!route && !release) return { route: null, release: null, clean: response };
+  if (!route && !release && !forcePrivate) return { route: null, release: null, clean: response };
   const headers = new Headers(response.headers);
   headers.delete("x-sck-route-template");
   headers.delete("x-sck-release");
+  if (forcePrivate) headers.set("Cache-Control", "private, no-store");
   return {
     route,
     release,
@@ -656,6 +657,7 @@ export default {
     }
 
     const incoming = new URL(request.url);
+    const privateStartup = incoming.pathname === "/api/session/startup-workspace";
     if (incoming.pathname.startsWith("/api/meeting/sfu/signal/")) {
       return jsonError(404, "meeting-signal-private-ingress", undefined, reportEndpoint);
     }
@@ -676,6 +678,7 @@ export default {
     let meetingBody: Uint8Array<ArrayBuffer> | null = null;
     const rateResponse = (response: Response) => {
       applySecurityHeaders(response.headers, { reportEndpoint });
+      if (privateStartup) response.headers.set("Cache-Control", "private, no-store");
       const origin = request.headers.get("origin");
       if (entry?.area === "trial" && origin && origin === env.TRIAL_REQUEST_ORIGIN) {
         response.headers.set("access-control-allow-origin", origin);
@@ -738,11 +741,13 @@ export default {
           headers,
           body,
           redirect: "manual",
+          // This POST never comes from an edge cache or enters one.
+          ...(privateStartup && { cache: "no-store" as const }),
         }),
       );
       // WebSocket 升级响应不属于 API 延迟语义，跳过采集也绝不重构其响应体。
       if (proxied.status !== 101) {
-        const { route, release, clean } = stripObservabilityHeaders(proxied);
+        const { route, release, clean } = stripObservabilityHeaders(proxied, privateStartup);
         if (!isSyntheticTraffic(request)) recordApiMetric(env, ctx, {
           route: route ?? "unknown",
           method: request.method,

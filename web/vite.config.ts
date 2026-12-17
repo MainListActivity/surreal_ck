@@ -3,6 +3,7 @@ import { svelte } from "@sveltejs/vite-plugin-svelte";
 import tailwindcss from "@tailwindcss/vite";
 import { fileURLToPath } from "node:url";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { isWorkbookEditPreloadAsset, workbookEditPreloadName } from "./src/lib/workbook-edit-preload";
 
 // 开发/本地 preview 与 Pages 静态路由一致，仅重写 HTML GET。
 function claimsDocument(req: IncomingMessage, _res: ServerResponse, next: () => void) {
@@ -111,6 +112,22 @@ export default defineConfig({
             }
           })();</script>`;
           return html.replace(marker, () => script + marker);
+        },
+      },
+    },
+    {
+      name: "workbook-edit-static-hint",
+      apply: "build",
+      transformIndexHtml: {
+        order: "post",
+        handler(_html, { path, bundle }) {
+          if (path !== "/index.html" || !bundle) return;
+          const clipboard = Object.values(bundle).find(chunk => chunk.type === "chunk"
+            && isWorkbookEditPreloadAsset(`/${chunk.fileName}`)
+            && chunk.moduleIds.some(id => id.includes("/node_modules/@revolist/revogrid/")));
+          if (!clipboard) return;
+          // An inert marker: the browser fetches nothing until App opens a workbook.
+          return [{ tag: "meta", attrs: { name: workbookEditPreloadName, content: `/${clipboard.fileName}` }, injectTo: "head" }];
         },
       },
     },

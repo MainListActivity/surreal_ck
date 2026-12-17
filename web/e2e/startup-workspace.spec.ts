@@ -1,0 +1,209 @@
+import { createHash } from "node:crypto";
+import { expect, test, type Page } from "@playwright/test";
+
+// Only browser fixtures on loopback. The routing test does not use a real identity, token or API.
+const jwt = (claims: Record<string, unknown>) => [
+  Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url"),
+  Buffer.from(JSON.stringify(claims)).toString("base64url"),
+  Buffer.from("fixture").toString("base64url"),
+].join(".");
+
+for (const scenario of ["accepted", "bad state", "bad nonce"] as const) {
+  test(`local OIDC callback: ${scenario}`, async ({ page, baseURL }) => {
+    const origin = baseURL!;
+    expect(new URL(origin).hostname).toBe("127.0.0.1");
+    const exp = Math.floor(Date.now() / 1000) + 3600;
+    const identity = { sub: "local-fixture", exp, iss: origin + "/idp", aud: "isolated-startup" };
+    const accessToken = jwt(identity);
+    let callbackCommitted = false;
+    let documentsAfterCallback = 0;
+    let tokenRequests = 0;
+    let startupRequests = 0;
+    let challenge: string | null = null;
+    page.on("response", response => {
+      if (!response.request().isNavigationRequest() || response.frame() !== page.mainFrame()) return;
+      if (callbackCommitted) documentsAfterCallback++;
+      if (new URL(response.url()).pathname === "/auth/callback") callbackCommitted = true;
+    });
+    await page.route("**/api/rum/**", r => r.fulfill({ status: 204 }));
+    await page.route(origin + "/idp/authorize**", async r => {
+      const url = new URL(r.request().url());
+      challenge = url.searchParams.get("code_challenge");
+      const state = url.searchParams.get("state")!;
+      const callback = new URL("/auth/callback", origin);
+      callback.searchParams.set("code", "fixture-code");
+      callback.searchParams.set("state", scenario === "bad state" ? "unissued-state" : state);
+      await r.fulfill({ status: 302, headers: { location: callback.href } });
+    });
+    // Give this isolated sign-in a saved OIDC nonce. The existing SDK must reject a mismatch
+    // before the new startup entry or any application data can be requested.
+    await page.addInitScript(() => {
+      if (window.location.pathname !== "/auth/callback") return;
+      const pendingState = new URLSearchParams(window.location.search).get("state");
+      const key = "mp.oidc-state." + pendingState;
+      const raw = sessionStorage.getItem(key);
+      if (raw) sessionStorage.setItem(key, JSON.stringify({ ...JSON.parse(raw), nonce: "local-fixture-nonce" }));
+    });
+    await page.route(origin + "/api/auth/token", async r => {
+      tokenRequests++;
+      const form = new URLSearchParams(r.request().postData() ?? "");
+      expect(form.get("code")).toBe("fixture-code");
+      expect(createHash("sha256").update(form.get("code_verifier") ?? "").digest("base64url")).toBe(challenge);
+      const nonce = scenario === "bad nonce" ? "does-not-match" : "local-fixture-nonce";
+      await r.fulfill({ json: {
+        access_token: accessToken, id_token: jwt({ ...identity, nonce }), token_type: "Bearer",
+        scope: "openid profile email", expires_in: 3600,
+      } });
+    });
+    await page.route(origin + "/api/session/startup-workspace", async r => {
+      startupRequests++;
+      expect(r.request().headers().authorization).toBe("Bearer " + accessToken);
+      expect(r.request().postDataJSON()).toEqual({});
+      await r.fulfill({ json: { kind: "empty", canCreate: false } });
+    });
+
+    await page.goto("/", { waitUntil: "commit" });
+    await expect.poll(() => callbackCommitted).toBe(true);
+    if (scenario === "accepted") {
+      await expect(page).toHaveURL(origin + "/");
+      await expect(page.locator("main.no-workspace")).toBeVisible();
+      expect(startupRequests).toBe(1);
+      expect(documentsAfterCallback).toBe(0);
+    } else {
+      await expect(page.getByRole("link", { name: /Back to sign[- ]in|返回登录/iu })).toBeVisible();
+      await expect(page.locator("main.no-workspace,.workspace-shell,.editor-shell")).toHaveCount(0);
+      expect(startupRequests).toBe(0);
+    }
+    expect(tokenRequests).toBe(scenario === "bad state" ? 0 : 1);
+  });
+}
+
+const alpha = { slug: "preview-alpha", name: "Fixture Alpha", dbName: "ws_preview_alpha", role: "admin", lastSelectedAt: null };
+const beta = { slug: "preview-beta", name: "Fixture Beta", dbName: "ws_preview_beta", role: "participant", lastSelectedAt: null };
+
+function barrier() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(release => { resolve = release; });
+  return { promise, resolve };
+}
+
+async function prepareCallback(page: Page, origin: string) {
+  expect(new URL(origin).hostname).toBe("127.0.0.1");
+  const exp = Math.floor(Date.now() / 1000) + 3600;
+  const identity = { sub: "local-selector-fixture", exp, iss: origin + "/idp", aud: "isolated-startup" };
+  const accessToken = jwt(identity);
+  await page.route("**/api/rum/**", r => r.fulfill({ status: 204 }));
+  await page.route(origin + "/idp/authorize**", async r => {
+    const req = new URL(r.request().url());
+    const callback = new URL("/auth/callback", origin);
+    callback.searchParams.set("code", "selector-fixture-code");
+    callback.searchParams.set("state", req.searchParams.get("state")!);
+    await r.fulfill({ status: 302, headers: { location: callback.href } });
+  });
+  await page.route(origin + "/api/auth/token", r => r.fulfill({ json: {
+    access_token: accessToken, id_token: jwt(identity), expires_in: 3600, token_type: "Bearer", scope: "openid profile email",
+  } }));
+  return {
+    accessToken,
+    scoped: { accessToken: jwt({ ...identity, ns: "main", db: alpha.dbName, ac: "admin", RL: ["Owner"] }), expiresIn: 3600 },
+  };
+}
+
+test("approved picker waits for this login, never opens a socket first, and recovers the remaining authorized choices", async ({ page, baseURL }) => {
+  const origin = baseURL!;
+  await page.addInitScript(() => { Object.defineProperty(AbortSignal, "any", { value: undefined }); });
+  const identity = await prepareCallback(page, origin);
+  const first = barrier();
+  const refresh = barrier();
+  const requests: unknown[] = [];
+  const sockets: string[] = [];
+  page.on("websocket", socket => { sockets.push(new URL(socket.url()).hostname); });
+  await page.route(origin + "/api/session/startup-workspace", async r => {
+    const body = r.request().postDataJSON();
+    requests.push(body);
+    expect(r.request().headers().authorization).toBe("Bearer " + identity.accessToken);
+    if (body.listOnly) {
+      await refresh.promise;
+      await r.fulfill({ json: { kind: "choices", workspaces: [beta] } });
+    } else if (body.workspaceSlug) {
+      await r.fulfill({ status: 403, json: { error: { code: "workspace-forbidden" } } });
+    } else {
+      await first.promise;
+      await r.fulfill({ json: { kind: "choices", workspaces: [alpha, beta] } });
+    }
+  });
+
+  await page.goto("/", { waitUntil: "commit" });
+  try {
+    await expect.poll(() => requests).toEqual([{}]);
+    await expect(page.getByText(/Checking which workspaces|正在核对你可以访问/u)).toBeVisible();
+    await expect(page.locator(".workspace-row")).toHaveCount(0);
+    expect(sockets).toEqual([]);
+  } finally { first.resolve(); }
+  await expect(page.locator(".workspace-startup .workspace-row")).toHaveCount(2);
+  await expect(page.getByRole("button", { name: /Fixture Alpha/u })).toBeEnabled();
+  expect(sockets).toEqual([]);
+  await page.getByRole("button", { name: /Fixture Alpha/u }).click();
+  try {
+    await expect.poll(() => requests).toEqual([{}, { workspaceSlug: alpha.slug }, { listOnly: true }]);
+    await expect(page.getByRole("button", { name: /Fixture Alpha/u })).toHaveCount(0);
+    await expect(page.getByText(/You don’t have access|无权访问该工作区/u)).toBeVisible();
+  } finally { refresh.resolve(); }
+  await expect(page.getByRole("button", { name: /Fixture Beta/u })).toBeEnabled();
+  await expect(page.getByRole("button", { name: /Fixture Alpha/u })).toHaveCount(0);
+  await expect(page).toHaveURL(origin + "/");
+  expect(sockets).toEqual([]);
+});
+
+for (const scenario of ["single workspace", "direct workspace", "invitation or restricted root"] as const) {
+  test(`normal login direct behavior: ${scenario}`, async ({ page, baseURL }) => {
+    const origin = baseURL!;
+    const identity = await prepareCallback(page, origin);
+    const target = "/w/" + alpha.slug;
+    const invitation = "/?invitation=fixture";
+    const path = scenario === "invitation or restricted root" ? invitation : scenario === "direct workspace" ? target + "?fixture=1#anchor" : "/";
+    const requests: unknown[] = [];
+    await page.route(origin + "/api/session/startup-workspace", async r => {
+      requests.push(r.request().postDataJSON());
+      await r.fulfill({ json: { kind: "selected", target: alpha, ticket: identity.scoped } });
+    });
+    // Exercise only routing, not a database in this browser-level callback test.
+    let invitationReturn = false;
+    if (scenario === "invitation or restricted root") await page.route(origin + invitation, async r => {
+      invitationReturn = true;
+      await r.fulfill({ status: 200, contentType: "text/plain", body: "Existing invitation path" });
+    });
+
+    await page.goto("/auth/login?returnTo=" + encodeURIComponent(path), { waitUntil: "commit" });
+    if (scenario === "invitation or restricted root") {
+      await expect(page.getByText("Existing invitation path")).toBeVisible();
+      expect(invitationReturn).toBe(true);
+      expect(requests).toEqual([]);
+    } else {
+      await expect.poll(() => requests.length).toBe(1);
+      await expect(page).toHaveURL(origin + path);
+      expect(requests).toEqual(scenario === "direct workspace" ? [{ workspaceSlug: alpha.slug }] : [{}]);
+    }
+    await expect(page.locator(".workspace-startup")).toHaveCount(0);
+  });
+}
+
+test("changing the login generation while the authorization list is pending hides every old name", async ({ page, baseURL }) => {
+  const origin = baseURL!;
+  await prepareCallback(page, origin);
+  const pending = barrier();
+  let requests = 0;
+  await page.route(origin + "/api/session/startup-workspace", async r => {
+    requests++;
+    await pending.promise;
+    await r.fulfill({ json: { kind: "choices", workspaces: [alpha, beta] } });
+  });
+  await page.goto("/", { waitUntil: "commit" });
+  try {
+    await expect.poll(() => requests).toBe(1);
+    await page.evaluate(() => sessionStorage.setItem("oidc.access_token", "next-local-fixture"));
+  } finally { pending.resolve(); }
+  await expect(page.getByText(/Your session has expired|会话已过期，请重新登录/u)).toBeVisible();
+  await expect(page.locator(".workspace-row")).toHaveCount(0);
+  expect(requests).toBe(1);
+});
