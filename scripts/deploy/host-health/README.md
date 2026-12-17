@@ -11,7 +11,7 @@
 | 根分区 inode 用量 | ≥85% / ≥92% | warning / critical |
 | 单元状态（sck-tikv-pd/sck-tikv-store/surrealdb/caddy/surreal-ck-hono） | failed 或 inactive | critical |
 | 单元重启风暴 | 15 分钟内重启 > 2 次 | critical |
-| TLS 证书（l/www/o/data/status/upload.maplayer.top） | 剩余 < 14 天 | critical |
+| TLS 证书（l/www/o/data/status/delivery-upload.maplayer.top） | 剩余 < 14 天 | critical |
 | TLS 探测失败（dns/timeout/handshake/no-cert） | 单域连续 2 周期失败 | warning |
 | TLS 证书采集本身 | ≥3 主机全部取不到、连续 2 周期 | critical |
 | origin 5xx 比例 | 最近 10 分钟 > 5%，连续 2 个周期 | critical |
@@ -30,9 +30,8 @@ TLS 例外有两层：单域 dns/握手/超时失败连续 2 周期发 warning�
   但留着成本低、且能佐证采集链路活着。
 - `o` / `data` 不走代理（DNS-only），拿到的是主机 Caddy 签发的 Let's Encrypt 证书——
   这才是本检查的真正兜底对象：Caddy 自动续期失败时 14 天内必被发现。
-- `upload` 在覆盖清单内：若 DNS 不存在或握手失败，会按『探测失败连续 2 周期』warning 显性暴露——
-  这本身就是监测目的（子域理应存在）。2026-12-17 公共 DNS（1.1.1.1）实测 upload 无记录，
-  若该子域确认不上线，用 `HOST_HEALTH_TLS_HOSTS` 把它从清单去掉即可。
+- `delivery-upload` 在覆盖清单内（2026-12-17 维护者确认正确子域名，证书至 2027-03-05）：
+  若 DNS 或握手失败，会按『探测失败连续 2 周期』warning 显性暴露。
 
 ## 主机安装步骤（root，一次性）
 
