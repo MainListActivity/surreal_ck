@@ -117,15 +117,6 @@ jobs:
         with:
           python-version: "3.10"
 
-      - name: Install pinned Caddy for backup-window config validation
-        # 版本必须与生产主机 `caddy version` 一致（主机 2026-12-09 读数 v2.11.3）；
-        # 变更主机版本时同步更新版本号与 sha256。sha256 固定校验防供应链替换。
-        run: |
-          curl -sfL -o /tmp/caddy.tgz "https://github.com/caddyserver/caddy/releases/download/v2.11.3/caddy_2.11.3_linux_amd64.tar.gz"
-          echo "3894577b14657feab3624d782f64175050211e52a228a6f57b4f24f4b0d970f3  /tmp/caddy.tgz" | sha256sum -c -
-          tar -xzf /tmp/caddy.tgz -C /tmp caddy
-          /tmp/caddy version
-
       - name: Extract fork binary for pinned production release
         # 在途写边界实证必须用生产同版本 fork；提取脚本以 .env.example receipt digest
         # 为版本来源，并钉死镜像资产 sha256、解压二进制 sha256 和 version。
@@ -164,7 +155,6 @@ jobs:
       - name: Test host maintenance and backup scripts
         env:
           PYTHONDONTWRITEBYTECODE: "1"
-          CADDY_BINARY: /tmp/caddy
           SURREAL_FORK_BINARY: /tmp/surreal-fork
           PD_BINARY: /tmp/pd-server
           TIKV_BINARY: /tmp/tikv-server
@@ -186,10 +176,6 @@ jobs:
           python3 -B scripts/deploy/host-health/sck-host-health.test.py
           python3 scripts/deploy/gap-alert/evaluate_main_gap_test.py
           python3 scripts/deploy/gap-alert/deploy_gap_workflow_test.py
-          python3 -m unittest discover -s scripts/deploy/backup-window -p "*_test.py" -v
-          # TiKV 自检要求 fd 上限 ≥ 123880；runner 硬上限 65536 不可提权，
-          # 故在途写边界模块单独以 sudo 运行（root 可提硬上限；非 root 运行时该模块自动 skip）。
-          sudo -E python3 -B scripts/deploy/backup-window/sck_inflight_boundary_test.py
           python3 -m unittest discover -s scripts/deploy/maintenance-fence -p "test_fence.py" -v
           python3 scripts/production-probe.test.py
           python3 scripts/security-scan.test.py

@@ -68,25 +68,23 @@ class TransferTests(unittest.TestCase):
                 transfer.snapshot("local", (), viewer_observations=observations)
             check.assert_not_called()
 
-    def test_exemption_not_in_manifest_and_drift_aborts_export(self):
+    def test_exemption_observed_once_at_enumeration_and_not_in_manifest(self):
         catalog = {"databases": {"db": "ddl"}}
-        for before, after in ((True, True), (False, True), (True, False)):
-            out = self.bundle / f"export-{before}-{after}"
-            with (patch.object(transfer, "root_catalog", return_value=({"main": "ddl"}, {}, {})),
-                  patch.object(transfer, "viewer_inventory", side_effect=[(catalog, before), (catalog, after)]) as check,
-                  patch.object(transfer.upgrade, "sql", return_value={"tables": {}}),
-                  patch.object(transfer, "quota_state", return_value=None),
-                  patch.object(transfer.upgrade, "export_database"),
-                  patch.object(transfer.upgrade, "transform_export", return_value={"replacements": 0}),
-                  patch.object(transfer.upgrade, "digest", return_value="fixture")):
-                if before == after:
-                    transfer.export_bundle("local", (), out, allow_backup_viewer=True)
-                    self.assertNotIn("viewer", (out / transfer.MANIFEST).read_text())
-                else:
-                    with self.assertRaisesRegex(RuntimeError, "导出期间"):
-                        transfer.export_bundle("local", (), out, allow_backup_viewer=True)
-                    self.assertFalse((out / transfer.MANIFEST).exists())
-                self.assertEqual(check.call_count, 2)
+        out = self.bundle / "export-viewer"
+        def fake_transform(raw, restore):
+            restore.write_bytes(b"-- TABLE DATA: t\n")
+            return {"replacements": 0}
+        with (patch.object(transfer, "root_catalog", return_value=({"main": "ddl"}, {}, {})),
+              patch.object(transfer, "viewer_inventory", return_value=(catalog, True)) as check,
+              patch.object(transfer.upgrade, "sql", return_value={"tables": {}}),
+              patch.object(transfer, "quota_state", return_value=None),
+              patch.object(transfer.upgrade, "export_database"),
+              patch.object(transfer.upgrade, "transform_export", side_effect=fake_transform),
+              patch.object(transfer.upgrade, "digest", return_value="fixture")):
+            transfer.export_bundle("local", (), out, allow_backup_viewer=True)
+            # 方案 C 无全局复核：viewer 只在枚举时观察一次
+            self.assertEqual(check.call_count, 1)
+            self.assertNotIn("viewer", (out / transfer.MANIFEST).read_text())
 
     def test_rotation_requires_operator_acknowledgment_before_any_target_call(self):
         with patch.object(transfer, "root_catalog") as target:
@@ -141,6 +139,40 @@ class TransferTests(unittest.TestCase):
         self.assertLess(drops[0], drops[1])
         self.assertLess(drops[1], statements.index("REMOVE CONFIG IF EXISTS DEFAULT;"))
         self.assertLess(statements.index("REMOVE CONFIG IF EXISTS DEFAULT;"), restores[0])
+
+    def test_restore_retries_failed_import_after_drop_and_recreate(self):
+        self.restorable_database()
+        failures = [RuntimeError("lock resolution failed"), None]
+
+        def flaky_import(endpoint, auth, ns, db, path, importing=False):
+            outcome = failures.pop(0)
+            if outcome is not None:
+                raise outcome
+
+        with (patch.object(transfer, "root_catalog", return_value=({}, {}, {})),
+              patch.object(transfer.upgrade, "sql") as sql,
+              patch.object(transfer.upgrade, "http_transfer", side_effect=flaky_import),
+              patch.object(transfer, "verify_bundle", return_value={"namespaces": 1, "databases": 1}),
+              patch.object(transfer.time, "sleep")):
+            result = transfer.restore_bundle("target", ("root", "dummy"), self.bundle, True)
+            self.assertEqual(result, {"namespaces": 1, "databases": 1})
+        statements = [call.args[2] for call in sql.call_args_list]
+        # 首次失败后 REMOVE DATABASE 重建再重导
+        self.assertIn("REMOVE DATABASE IF EXISTS `db`;", statements)
+        define_idx = [i for i, s in enumerate(statements) if s == "DEFINE DATABASE db"]
+        remove_idx = statements.index("REMOVE DATABASE IF EXISTS `db`;")
+        self.assertEqual(len(define_idx), 2)
+        self.assertLess(define_idx[0], remove_idx)
+        self.assertLess(remove_idx, define_idx[1])
+
+    def test_restore_import_failure_exhausts_retries(self):
+        self.restorable_database()
+        with (patch.object(transfer, "root_catalog", return_value=({}, {}, {})),
+              patch.object(transfer.upgrade, "sql"),
+              patch.object(transfer.upgrade, "http_transfer", side_effect=RuntimeError("persistent")),
+              patch.object(transfer.time, "sleep")):
+            with self.assertRaisesRegex(RuntimeError, "persistent"):
+                transfer.restore_bundle("target", ("root", "dummy"), self.bundle, True)
 
     def test_restore_disables_query_timeout_through_import_and_verification(self):
         self.restorable_database()
@@ -212,7 +244,7 @@ class TransferTests(unittest.TestCase):
             self.assertEqual(transfer.upgrade.database_counts("source", ("root", "fixture"), "ns", "db", {}), {})
             request.assert_not_called()
 
-    def test_export_batches_each_database_counts_once_and_preserves_sorted_order(self):
+    def test_export_counts_derived_from_export_content_and_preserves_sorted_order(self):
         endpoint = "http://127.0.0.1:1234"
         database_names = {"z": {"b": "DEFINE DATABASE b"},
                           "a": {"z": "DEFINE DATABASE z", "a": "DEFINE DATABASE a"}}
@@ -243,15 +275,13 @@ class TransferTests(unittest.TestCase):
                     "lives": {"ephemeral": "definition"},
                     "migrations": {"generation": 27},
                 }, {}]
-            elif sql == count_sql:
-                values = [[{"count": 1}], []]
             else:
                 self.assertEqual(sql, f"INFO FOR QUOTA ON DATABASE `{db}` STRUCTURE;".encode())
                 values = [{"policy": None}]
             return [{"status": "OK", "result": value} for value in values]
 
         def dump(ns, db):
-            return f"-- {ns}/{db}\n".encode()
+            return ("-- TABLE DATA: a\n" + "INSERT [ { id: a:1 }, { id: a:2 } ];\n" + "-- TABLE DATA: z\n").encode()
 
         def export_database(endpoint, auth, ns, db, output):
             if (ns, db) == expected_order[0]:
@@ -266,47 +296,156 @@ class TransferTests(unittest.TestCase):
             result = transfer.export_bundle(endpoint, ("root", "fixture"), exported)
             self.assertEqual({k: result[k] for k in ("namespaces", "databases")},
                              {"namespaces": 2, "databases": 3})
-            # 阶段计时键存在即可用于 measure/排障,具体秒数不固定
-            self.assertIn("in_barrier_seconds", result)
             self.assertIn("phase_seconds", result)
 
-        def queried_databases(sql):
-            return Counter((headers["surreal-ns"], headers["surreal-db"])
-                           for _, body, headers in (call.args for call in request.call_args_list) if body == sql)
+        # 方案 C：counts 从导出内容统计，不再发任何在线 count 查询
+        bodies = [body for _, body, _ in (call.args for call in request.call_args_list)]
+        self.assertNotIn(count_sql, bodies)
 
-        self.assertEqual(queried_databases(count_sql), Counter(expected_order))
-        self.assertEqual(queried_databases(info_sql), Counter(expected_order * 2))
         receipt = transfer.read_bundle(exported)
         self.assertEqual([(ns, db) for ns, db, _ in transfer.databases(receipt["catalog"]["namespaces"])],
                          expected_order)
         for index, (ns, db, metadata) in enumerate(transfer.databases(receipt["catalog"]["namespaces"])):
-            self.assertEqual(metadata["counts"], {"a": 1, "z": 0})
+            self.assertEqual(metadata["counts"], {"a": 2, "z": 0})
             self.assertEqual(metadata["tables"]["a"], {"indexes": {"a_unique": "definition"}})
             self.assertEqual((exported / f"{index}.import.surql").read_bytes(), dump(ns, db))
             self.assertEqual(receipt["artifacts"][index]["sha256"], hashlib.sha256(dump(ns, db)).hexdigest())
+            self.assertEqual(receipt["artifacts"][index]["file_index"], index)
 
-    def test_export_rejects_post_export_directory_or_quota_drift(self):
-        metadata = {"definition": "DEFINE DATABASE db", "catalog": {"tables": {"sample": "DEFINE TABLE sample"}},
-                    "tables": {"sample": {}}, "quota": {"usage": {"total": 2}}}
+    def test_empty_namespace_is_included_in_manifest_and_count(self):
+        # 空命名空间（无数据库）必须进清单并计入 namespaces——否则恢复会丢命名空间。
+        endpoint = "http://127.0.0.1:1234"
+        database_names = {"empty": {}, "main": {"ws1": "DEFINE DATABASE ws1"}}
 
-        def snapshot(db):
-            return {"namespaces": {"ns": {"definition": "DEFINE NAMESPACE ns", "databases": {"db": db}}},
-                    "defaults": {}, "config": {}}
+        def query(url, sql, headers, **options):
+            ns, db = headers.get("surreal-ns"), headers.get("surreal-db")
+            if sql == b"INFO FOR ROOT;":
+                values = [{"namespaces": {n: f"DEFINE NAMESPACE {n}" for n in database_names},
+                           "users": {"root": "definition"}}]
+            elif sql == b"INFO FOR NS;":
+                values = [{"databases": database_names[ns]}]
+            elif sql == b"INFO FOR DB;":
+                values = [{"tables": {"a": "DEFINE TABLE a"}}]
+            elif sql.startswith(b"INFO FOR TABLE"):
+                values = [{"indexes": {}, "lives": {}, "migrations": {}}]
+            else:
+                values = [{"policy": None}]
+            return [{"status": "OK", "result": value} for value in values]
 
-        before = snapshot({**metadata, "counts": {"sample": 2}})
-        changes = (
-            {**metadata, "tables": {"sample": {"indexes": {"new": "definition"}}}},
-            {**metadata, "quota": {"usage": {"total": 3}}},
+        def export_database(endpoint, auth, ns, db, output):
+            output.write_bytes(b"-- TABLE DATA: a\nINSERT [ { id: a:1 } ];\n")
+
+        exported = self.bundle / "exported-empty-ns"
+        with (patch.object(transfer.upgrade, "request", side_effect=query),
+              patch.object(transfer.upgrade, "export_database", side_effect=export_database)):
+            result = transfer.export_bundle(endpoint, ("root", "fixture"), exported)
+        self.assertEqual(result["namespaces"], 2, "空命名空间必须计数")
+        self.assertEqual(result["databases"], 1)
+        receipt = transfer.read_bundle(exported)
+        self.assertIn("empty", receipt["catalog"]["namespaces"])
+        self.assertEqual(receipt["catalog"]["namespaces"]["empty"]["databases"], {})
+        self.assertEqual(receipt["catalog"]["namespaces"]["empty"]["definition"],
+                         "DEFINE NAMESPACE empty")
+
+
+    def test_count_export_rows_multiline_string_never_misreads_comments_or_sections(self):
+        # 用户正文可含：换行后以 -- 开头的行、-- TABLE DATA: 文本、引号与反斜杠。
+        # 它们都在字符串内——节标题/注释只在深度 0 且不在字符串时承认。
+        q = chr(34)
+        bs = chr(92)
+        body1 = "first line" + chr(10) + "-- looks-like-comment" + chr(10) + "-- TABLE DATA: injected" + chr(10) + "tail"
+        row1 = "{ id: notes:1, body: " + q + body1 + q + " }"
+        body2 = "esc " + bs + q + " quote " + bs + bs + " end"
+        row2 = "{ id: notes:2, body: " + q + body2 + q + " }"
+        content = (
+            b"-- TABLE DATA: notes\n"
+            + ("INSERT [ " + row1 + ", " + row2 + " ];\n").encode()
+            + b"-- TABLE DATA: real\n"
+            + b"INSERT [ { id: real:1 } ];\n"
         )
-        for index, changed in enumerate(changes):
-            exported = self.bundle / f"changed-{index}"
-            with (patch.object(transfer, "snapshot", side_effect=[before, snapshot(changed)]),
-                  patch.object(transfer.upgrade, "export_database"),
-                  patch.object(transfer.upgrade, "transform_export", return_value={"replacements": 0}),
-                  patch.object(transfer.upgrade, "digest", return_value="a" * 64)):
-                with self.assertRaisesRegex(RuntimeError, "导出期间数据目录或配额状态发生变化"):
-                    transfer.export_bundle("source", ("root", "fixture"), exported)
-            self.assertFalse((exported / transfer.MANIFEST).exists())
+        path = self.bundle / "multiline.surql"
+        path.write_bytes(content)
+        counts = transfer.count_export_rows(path)
+        self.assertEqual(counts.get("notes"), 2)
+        self.assertEqual(counts.get("real"), 1)
+        self.assertNotIn("injected", counts, "字符串里的假节标题不得建表")
+
+    def test_count_export_rows_escaped_backslash_before_quote(self):
+        # 反斜杠转义反斜杠——其后的引号是闭合引号而非转义引号。
+        q = chr(34)
+        bs = chr(92)
+        val = q + "ends with backslash" + bs + bs + q  # "ends with backslash\\"
+        row1 = "{ id: t:1, s: " + val + " }"
+        content = (
+            b"-- TABLE DATA: t\n"
+            + ("INSERT [ " + row1 + ", { id: t:2 } ];\n").encode()
+        )
+        path = self.bundle / "escbk.surql"
+        path.write_bytes(content)
+        self.assertEqual(transfer.count_export_rows(path), {"t": 2})
+
+    def test_quota_state_excludes_usage_from_manifest(self):
+        # usage 是实时计数值——进清单会让任何导出期写入被误判为 DDL 漂移。
+        def sql(endpoint, auth, statement, ns, db=None, **kw):
+            if statement.endswith("STRUCTURE;"):
+                return {"policy": {"rules": {"r": 1}},
+                        "ledger": {"usage_trusted": True},
+                        "usage": {"tables": [{"record": {"used": 42}}]}}
+            return {"definition": "DEFINE QUOTA ..."}
+
+        with patch.object(transfer.upgrade, "sql", side_effect=sql):
+            state = transfer.quota_state("e", (), "ns", "db")
+        self.assertIsNotNone(state)
+        self.assertIn("definition", state)
+        self.assertIn("rules", state)
+        self.assertNotIn("usage", state, "usage 不得进清单——实时计数值无比对意义")
+
+    def test_export_retries_per_db_ddl_drift_and_fails_when_persistent(self):
+        # 采集→导出→复核之间 DDL 漂移：重采重导；连续 3 次仍漂移判失败。
+        # 漂移用 tables 元数据逐次变化模拟；transform/digest 打桩隔离文件层。
+        catalogs = [
+            {"definition": "d", "catalog": {"tables": {"t": "v1"}}, "tables": {"t": {"v": 1}}, "quota": None},
+            {"definition": "d", "catalog": {"tables": {"t": "v2"}}, "tables": {"t": {"v": 2}}, "quota": None},
+            {"definition": "d", "catalog": {"tables": {"t": "v3"}}, "tables": {"t": {"v": 3}}, "quota": None},
+            {"definition": "d", "catalog": {"tables": {"t": "v4"}}, "tables": {"t": {"v": 4}}, "quota": None},
+            {"definition": "d", "catalog": {"tables": {"t": "v5"}}, "tables": {"t": {"v": 5}}, "quota": None},
+            {"definition": "d", "catalog": {"tables": {"t": "v6"}}, "tables": {"t": {"v": 6}}, "quota": None},
+        ]
+        out = self.bundle / "drift"
+        with (patch.object(transfer, "root_catalog", return_value=({"ns": "ddl"}, {}, {})),
+              patch.object(transfer.upgrade, "sql", return_value={"databases": {"db": "ddl"}}),
+              patch.object(transfer, "capture_db_metadata", side_effect=catalogs) as capture,
+              patch.object(transfer.upgrade, "export_database"),
+              patch.object(transfer.upgrade, "transform_export", return_value={"replacements": 0})):
+            with self.assertRaisesRegex(RuntimeError, "DDL 持续漂移"):
+                transfer.export_bundle("local", (), out)
+            # 3 次尝试 × 每次采集+复核 = 6 次 capture
+            self.assertEqual(capture.call_count, 6)
+        self.assertFalse((out / transfer.MANIFEST).exists())
+
+    def test_export_skips_database_dropped_mid_export(self):
+        # 枚举后库被删除（归档）：导出失败但 NS 复核确认消失——跳过并记录，不判失败。
+        out = self.bundle / "skipped"
+        ns_reads = iter([{"databases": {"db": "ddl"}}, {"databases": {}}])
+
+        def sql_side_effect(endpoint, auth, statement, ns=None, db=None, **kwargs):
+            if statement == "INFO FOR NS;":
+                return next(ns_reads)
+            return {"tables": {}}
+
+        def failing_export(endpoint, auth, ns, db, output):
+            raise RuntimeError("export connection broke")
+
+        with (patch.object(transfer, "root_catalog", return_value=({"ns": "ddl"}, {}, {})),
+              patch.object(transfer.upgrade, "sql", side_effect=sql_side_effect),
+              patch.object(transfer, "quota_state", return_value=None),
+              patch.object(transfer.upgrade, "export_database", side_effect=failing_export)):
+            result = transfer.export_bundle("local", (), out)
+            self.assertEqual(result["databases"], 0)
+            self.assertEqual(result["skipped"], 1)
+        receipt = transfer.read_bundle(out)
+        self.assertEqual(len(receipt["skipped"]), 1)
+        self.assertEqual(receipt["skipped"][0]["database"], "db")
 
     def test_verify_ignores_runtime_metadata_in_old_manifest_and_checks_definitions(self):
         catalog = self.manifest["catalog"]

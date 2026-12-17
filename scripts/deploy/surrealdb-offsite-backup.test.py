@@ -79,28 +79,6 @@ class RemoteDigestTests(unittest.TestCase):
                 backup.remote_digest(["rclone"], "backup:db/archive.cms")
 
 
-class ApprovalGateTests(unittest.TestCase):
-    """归档发布必须等父进程显式放行——无放行即超时失败，
-    放行出现即通过。上传与回执都在此门之后，门的两边都必须可证。"""
-
-    def test_missing_approval_times_out(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        approval = Path(directory.name) / "notify.approved"
-        started = time.monotonic()
-        with self.assertRaisesRegex(RuntimeError, "放行超时"):
-            backup.wait_for_approval(approval, 1.5)
-        self.assertGreaterEqual(time.monotonic() - started, 1.4)
-        self.assertFalse(approval.exists(), "超时路径不得意外制造放行文件")
-
-    def test_present_approval_passes_immediately(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        approval = Path(directory.name) / "notify.approved"
-        approval.write_text("7\n")
-        backup.wait_for_approval(approval, 30)  # 不应抛；抛即测试失败
-
-
 class ArchiveTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -212,7 +190,7 @@ class CommandTests(unittest.TestCase):
     def test_accepts_both_backends_for_backup_and_restore_and_defaults_to_rocksdb(self):
         checksum = "b" * 64
         modes = {
-            "backup": ["--confirm-fenced-source"],
+            "backup": [],
             "restore": ["--confirm-isolated-target", "--key", str(self.key),
                         "--object", "surrealdb-20261127T082946337568Z.cms", "--sha256", checksum],
         }
@@ -241,30 +219,6 @@ class CommandTests(unittest.TestCase):
                     self.assertEqual(receipt["backend"], expected)
                     self.assertEqual(receipt["mode"], mode)
 
-    def test_notify_export_complete_written_after_export_before_archive(self):
-        scratch = Path(self.args[self.args.index("--scratch") + 1])
-        marker = scratch / "export-complete"
-        calls = []
-        output = io.StringIO()
-        with (
-            patch.object(sys, "argv", [str(SCRIPT), "backup", *self.args,
-                                       "--confirm-fenced-source",
-                                       "--notify-export-complete", str(marker)]),
-            patch.object(backup.transfer, "check_server"),
-            patch.object(backup.transfer, "export_bundle", return_value={"databases": 1}),
-            patch.object(backup, "credentials", return_value=("fixture", "fixture")),
-            patch.object(backup, "archive", side_effect=lambda *a: calls.append("archive")),
-            patch.object(backup, "run"),
-            patch.object(backup.upgrade, "digest", return_value="c" * 64),
-            patch.object(backup, "remote_digest", return_value="c" * 64),
-            redirect_stdout(output),
-        ):
-            backup.main()
-        self.assertTrue(marker.exists())
-        self.assertEqual(marker.read_text(), "export-complete\n")
-        self.assertEqual(calls, ["archive"])
-        self.assertEqual(os.stat(marker).st_mode & 0o777, 0o600)
-
     def test_persistent_receipt_only_after_matching_readback(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -278,7 +232,7 @@ class CommandTests(unittest.TestCase):
         for readback in ("b" * 64, sha):
             with (
                 patch.object(sys, "argv", [str(SCRIPT), "backup", *self.args,
-                                           "--confirm-fenced-source", "--receipt-dir", str(dest)]),
+                                           "--receipt-dir", str(dest)]),
                 patch.object(backup.transfer, "check_server"),
                 patch.object(backup.transfer, "export_bundle", return_value={}),
                 patch.object(backup, "credentials", return_value=("fixture", "fixture")),
@@ -343,14 +297,6 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(result.stdout, "")
         self.assertIn("argument --backend: invalid choice: 'invalid-engine'", result.stderr)
 
-    def test_unconfirmed_backup_exits_nonzero_without_success_receipt(self):
-        result = subprocess.run(
-            [sys.executable, str(SCRIPT), "backup", *self.args],
-            capture_output=True, encoding="utf-8", check=False,
-        )
-        self.assertEqual(result.returncode, 1)
-        self.assertEqual(result.stdout, "")
-        self.assertEqual(result.stderr.strip(), "备份要求已有写围栏覆盖全部数据库写入者")
 
 
 if __name__ == "__main__":

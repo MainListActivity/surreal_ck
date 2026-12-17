@@ -9,7 +9,7 @@
 1. 在独立故障域创建私有对象存储，启用服务端版本/留存策略。按前缀设置 35 天保留，覆盖最近 7 天每日点及四周以上恢复点。备份使用仅允许该前缀写入和回读的凭证，恢复使用独立只读凭证。关闭公开访问。
 2. 在独立恢复环境生成专用 RSA 3072 位或更强的密钥和 X.509 证书。保留证书指纹及轮换记录。生产只持有公钥证书，私钥存入独立密码库，恢复时才经批准暂时取出。证书轮换后，旧私钥至少留到关联归档全部过期。
 3. 在已有受限运维执行环境准备 OpenSSL、rclone、Python 3.10+ 和同版公司 fork。scratch 使用 0700，放在加密磁盘上，预留可容纳数据库逻辑导出、转换副本与归档的空间。数据库凭证用 0600 JSON 文件（`user`、`password`）；rclone 配置用 0600。路径由执行用户独占。
-4. 复用现有运维定时框架，每日协调快照窗口。应用、后台作业、数据库 HTTP 与存量 WSS 的写入均须被围栏覆盖，数据库读取继续可用。写围栏机制见下文「写围栏 v2」；编排器验证围栏成立后才执行备份，`--confirm-fenced-source` 仍需显式传入。定时框架负责锁、聚合超时与恢复围栏，退出失败进入运维告警。未登记或未获生产维护窗口时，先在隔离环境执行。对有持续写入需求的部署，需另行认证在线一致快照能力。
+4. 复用现有运维定时框架每日执行。**方案 C（2026-12-16 起）：备份不需要任何写围栏**——每个库的逻辑导出是单事务一致快照，读写、LIVE、连接全程零中断，不停任何服务、不改 caddy、不动 iptables。定时框架负责锁与告警，退出失败进入运维告警。
 5. 在窗口执行下列命令。把成功 JSON 放入独立受限回执存储。失败退出码非零，或者上一个核验成功的回执距现在超过 24 小时，均通过现有健康检查告警。脚本会回读异地对象并比较 SHA-256。禁止将 scratch、凭证或 SQL 日志加入上传清单。
 
 生产 TiKV 实例使用 `--backend tikv`。脚本核对 `/capabilities` 报告的后端、认证状态和运行实例 Git SHA。回执中的 `backend` 与 `fork_sha` 记录本次操作连接的实例。省略 `--backend` 时按 RocksDB 校验。
@@ -19,10 +19,10 @@ python3 scripts/deploy/surrealdb-offsite-backup.py backup \
   --endpoint http://127.0.0.1:<port> --backend tikv --git-sha <source-fork-commit> \
   --credentials <root-json> --scratch <encrypted-private-scratch> \
   --certificate <recipient-cert> --rclone-config <private-rclone-config> \
-  --remote offsite:<bucket>/surrealdb --confirm-fenced-source
+  --remote offsite:<bucket>/surrealdb
 ```
 
-导出复用受控逻辑搬迁器。导出前采集完整的库目录、记录数和可信配额账本，逐表检查按库批量请求。目录采集和逻辑导出各最多并发 4 个库。导出后重查命名空间、库及表目录和可信配额账本，记录数在恢复时与导出前清单核对。整个窗口需要有效的写围栏，目录和配额校验只覆盖可观察的变化。遇到无法恢复的 root 或 namespace 定义、不可重建的配额状态时停止，本次执行不记成功。定义中被导出机制隐藏的 access 签名密钥需要保管原密钥或制定重签会话计划。
+导出复用受控逻辑搬迁器，并发 4 个库（宁可慢也不抢在线读流量）。**行数从导出内容本身统计**——清单与数据构造性一致；配额用量不在导出中（逻辑导出只含用户表），恢复时由 `REBUILD QUOTA IF NEEDED` 按数据重建，与恢复行严格一致。逐库执行「采集目录→导出→复核」：表级 DDL 漂移即重采重导（3 次为限），持续漂移判失败；导出期间新建的库不进本次备份（正确语义）；导出期间被删除/归档的库跳过并记入清单 `skipped`，不判失败。遇到无法恢复的 root 或 namespace 定义、不可重建的配额状态时停止，本次执行不记成功。定义中被导出机制隐藏的 access 签名密钥需要保管原密钥或制定重签会话计划。
 
 新归档先用一级 gzip 压缩，再用 CMS AES-256-GCM 加密。恢复支持压缩归档及旧的未压缩归档，回执 SHA-256 仍校验密文对象。
 
@@ -40,78 +40,27 @@ python3 scripts/deploy/surrealdb-offsite-backup.py backup \
 
 若以后经批准登记，应先安装并核对策略文件，再由运维另行授权身份；只读回 NS 的用户名称和角色，不输出原始定义。下一次已计划的备份通过才算生产放行有效。回退前先由授权运维撤销该 NS 身份，再移除登记并恢复两份原始脚本（先恢复入口，再恢复库）；否则旧规则将正确拒绝备份。不要在窗口期间改登记或身份。
 
-## 写围栏 v2（不停机，2026-12-09 起）
+## 安装与升级（方案 C，2026-12-16 起）
 
-v1 在备份窗口用 `systemctl stop` 停掉 caddy、surreal-ck-hono 与 sck-owner-*，全站约 2.5 分钟不可达（12-07 实测 19:45:00–19:47:27）。v2 改为**只栅栏写路径**：caddy 与 hono 进程不停止，读取持续服务，写请求得到明确的 `503 + Retry-After` 可重试响应。组件与测试在 `scripts/deploy/backup-window/`，hono 侧写围栏在 `server/src/db/maintenance-fence.ts`。
-
-### 栅栏要保护的不变量
-
-备份一致性要求：从逻辑导出开始到导出后一致性复核完成，数据库不得有任何写入提交。导出是逐库 HTTP `/export` 的逻辑快照，期间任何写入提交都会让归档成为跨表/跨库撕裂的混合时点——部分表反映时点 A、部分表反映时点 B、配额账本与数据各执一词，恢复后状态不可预期。post-export 复核（目录+配额账本对比）只能抓住可观察的变化：UPDATE-in-place 不产生目录或计数痕迹。因此一致性**完全依赖写围栏的真实性**，围栏必须覆盖全部写入路径，宁多勿少。
-
-### 四层围栏（写全闭、读不断）
-
-1. **hono SDK 写围栏**：标记文件 `/etc/surreal-ck/maintenance-fence.active`（root 0600）存在即激活。hono 进程内 SurrealDB SDK 的写方法（create/insert/update/upsert/delete/relate/run/gql/transaction）与含写关键字的 query 同步抛 `MaintenanceFencedError`；错误中间件统一映射 `503 + Retry-After: 120`、code `maintenance-write-fenced`，不计入 unhandled error。读查询原样通过；`fn::` 自定义函数一律按写处理（fail-closed，函数体可写）。schema-drift-cli 等主机 CLI 同样安装补丁，围栏期间的发布迁移写入会被拒绝、启动 fail-safe。
-2. **caddy 配置手术**：`data.maplayer.top` 最终 fallback 的 `reverse_proxy 127.0.0.1:8000` 替换为 `respond 503`（带 `Retry-After: 120`），`caddy validate` 通过才 reload；caddy 进程不停，匿名页面、静态站、hono API（`/api/*`）全程不受影响。
-3. **iptables/ip6tables**：非 lo TCP 8000 INPUT DROP（comment `surreal-ck-backup-window-8000`），公网直连数据库的新旧连接全部切断。
-4. **owner 服务停止**：`sck-owner-*` 不经 hono SDK 围栏，停止并记录，unfence 时恢复；不对公众服务，无用户可见影响。
-
-reload 后轮询 `ss`（30 秒上限）确认 8000 上无非 loopback 对端、无残留 caddy→8000 代理连接才视为围栏成立；hono 与备份自身的 loopback 连接合法保留。校验失败即回滚已做步骤、不执行备份（fail-closed）。
-
-### 窗口缩短
-
-`surrealdb-offsite-backup.py backup` 新增 `--notify-export-complete <路径>`：导出与一致性复核完成即写标记（0600），编排器 `sck_backup_window.py run` 看到标记立即解除围栏——CMS 加密与 R2 上传在围栏外继续。`run` 退出时输出一行 JSON 计时回执（`fence_on`/`export_done`/`unfenced`/`backup_done` 单调秒 + `backup_rc`），`unfenced - fence_on` 即用户可见写围栏时长，与 v1 的约 147s 全站停机对比。
-
-### 主机安装（root，一次性）
-
-v2 入口保持 v1 语义：备份进程以 ubuntu 运行（su，编排器 root）、fork SHA 每次从
-capabilities 实时读取、回执三件套（`backup-<UTC>.json` + `latest.json`，ubuntu 0600，
-stdout 回执原文）写入 `/var/lib/surreal-ck-backup/receipts/`、锁沿用
-`/run/lock/surrealdb-offsite-backup.lock`、notify 标记在 root 创建的
-`/run/surreal-ck-backup/`（0700 ubuntu）。四条语义由
-`scripts/deploy/backup-window/sck_daily_backup_entry_test.py` 契约定死，CI 覆盖。
-单元 `surrealdb-offsite-backup.service` 不需要改动（ExecStart 路径不变）。
+主机安装用 `scripts/deploy/backup-window/sck-backup-v4-install.sh`，payload 四件套
+（`sck-surrealdb-daily-backup`、`surrealdb-offsite-backup.py`、`surrealdb-tikv-transfer.py`、
+`surrealdb-upgrade.py`）的 sha256 内嵌强制核验。顺序：
 
 ```bash
-# 1. 三个文件（sha256 以合并后 main 为准，安装后核对）
-install -m 0755 -o root -g root scripts/deploy/backup-window/sck_backup_window.py /usr/local/sbin/sck_backup_window.py
-install -m 0755 -o root -g root scripts/deploy/backup-window/sck-surrealdb-daily-backup /usr/local/sbin/sck-surrealdb-daily-backup
-cp /opt/surreal-ck-backup/surrealdb-offsite-backup.py /opt/surreal-ck-backup/surrealdb-offsite-backup.py.bak-v2
-install -m 0755 -o root -g root scripts/deploy/surrealdb-offsite-backup.py /opt/surreal-ck-backup/surrealdb-offsite-backup.py
-# 2. 验收（不触发真实备份）
-/usr/local/sbin/sck_backup_window.py fence
-#   - curl -sk https://data.maplayer.top/ 应返回 503 且带 Retry-After: 120
-#   - curl -s https://l.maplayer.top/api/health 应仍 200（hono 读路径不受影响）
-#   - iptables -C INPUT -p tcp --dport 8000 '!' -i lo -j DROP -m comment --comment surreal-ck-backup-window-8000 应成功
-#   - ls /etc/surreal-ck/maintenance-fence.active 应存在；sck-owner-* 应已停
-/usr/local/sbin/sck_backup_window.py unfence
-#   - 上述各项全部还原；owner 服务恢复；state.json fenced=false
+sudo bash sck-backup-v4-install.sh preflight   # 只读核查（凭证 ubuntu:ubuntu 600、单元、依赖、payload）
+sudo bash sck-backup-v4-install.sh install     # 原子安装 + systemd 单元 User=ubuntu + 保留 v1 回退包
+sudo bash sck-backup-v4-install.sh measure     # 真实导出一次：报告耗时/字节，不上传，临时文件即删
+sudo systemctl start surrealdb-offsite-backup.service   # 手动首备验证
 ```
 
-回滚：`/usr/local/sbin/sck_backup_window.py unfence` 后用
-`surrealdb-offsite-backup.py.bak-v2` 覆盖回 `/opt/surreal-ck-backup/`，并恢复 v1 入口
-（v1 脚本原件应已在安装前另存）；v1 行为不依赖任何 v2 组件。
+回退：`sudo bash sck-backup-v4-install.sh rollback`——入口与 systemd 单元一并回退 v1
+（v1 需 root 停起服务，单元 User=ubuntu 下必坏，两者不可分割）。
 
-### 故障语义保证（写前登记 + 解围栏失败告警）
+历史的 v2/方案 A 围栏编排已被生产否决并删除（原因见 `scripts/deploy/backup-window/README.md`）；
+删除前生产一直运行 v1（停机约 185 秒）。本节的回执验收与告警链路不变：
 
-- **写前登记**：每一步恢复信息（flag、caddy 原字节备份路径、防火墙、owner 清单）先落 `state.json` 再执行；caddy 磁盘一旦替换，回滚必须恢复原字节——无论 validate/reload 成败。任何时刻崩溃后 `unfence` 凭状态完整恢复，且幂等可重复。
-- **解围栏失败非零退出**：备份成功但解围栏失败时入口退出非零（备份已非零则透传），触发 `OnFailure=` 告警链——写围栏残留是事故状态，不允许静默。回执含 `unfence_ok` / `unfence_error` / `early_unfence_error`（首次失败会由 finally 重试）。
-- 隔离验收在 CI：`test_a_reload_failure_restores_disk_config_bytes`、`test_b_interrupted_fence_repeated_unfence_recovers_idempotent`、`test_b2_partial_unfence_failure_keeps_state_for_retry`、`test_c_unfence_failure_exits_nonzero_even_when_backup_succeeds`。
-
-### 首跑验收（两项缺一不可）
-
-1. **服务恢复**：围栏解除后 API 写入恢复正常（登录态写一个测试行或直接观察拨测写探针从 503 恢复）、`data.maplayer.top` WSS 握手恢复 101、`/api/health` 全程 200。
-2. **R2 回执落盘**：`/var/lib/surrealdb-offsite-backup-receipts/` 出现新的 `surrealdb-…cms.receipt.json`（0640 ubuntu），内容 sha256 与 R2 对象一致；同时 `/var/lib/surreal-ck-backup/receipts/` 的 `backup-<UTC>.json` + `latest.json` 更新。两者不能互相代替。
-
-### 手动触发测量窗口（验收拨测用）
-
-安装完成后可手动触发一次真实备份供窗口测量：
-
-```bash
-systemctl start surrealdb-offsite-backup.service
-journalctl -u surrealdb-offsite-backup.service -f   # 末行 JSON 计时回执即窗口证据
-```
-
-拨测方在窗口期每 200ms 采样 `/api/health`、runtime-version 与 WSS 握手，预期：匿名页面/静态站/hono 读取零失败；data.maplayer.top 返回 503+Retry-After 而非连接拒绝。
+1. **R2 回执落盘**：`/var/lib/surrealdb-offsite-backup-receipts/` 出现新的 `surrealdb-…cms.receipt.json`（0640 ubuntu），内容 sha256 与 R2 对象一致；同时 `/var/lib/surreal-ck-backup/receipts/` 的 `backup-<UTC>.json` + `latest.json` 更新。两者不能互相代替。
+2. **在线影响**：方案 C 无围栏——备份期间读写、LIVE、连接应全程零中断；measure 的 `export_seconds` 供评估在线影响与窗口安排。
 
 ## 失败通知
 
@@ -152,6 +101,29 @@ journalctl -u sck-ops-alert@surrealdb-offsite-backup.service.service -n 20
 1. 启动同版且后端已认证的公司 fork，绑定独立主机的 loopback，使用**全新空存储**和 `--no-defaults`，以同名的临时 root 引导。只删除命名空间不等于空存储；root/system 节点注册不在命名空间内，TiKV 演练的每个来源和目标都必须重建空集群或使用从未写入的独立 keyspace。归档使用逻辑 SurrealQL，可跨认证后端恢复。异机 RocksDB 演练使用 `--backend rocksdb`，`--git-sha` 填写恢复目标运行的 Git SHA。演练实例与生产连接、身份系统、后台任务和流量隔离。TiKV 演练实例使用与生产 drop-in 相同的非敏感运行参数：`SURREAL_VM_QUANTUM=16`、`SURREAL_EXPORT_BATCH_SIZE=8`、`SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE=16777216`、明确的 `SURREAL_QUERY_TIMEOUT` / `SURREAL_TRANSACTION_TIMEOUT`，以及恢复窗口要求的 `SURREAL_QUOTA_WRITE_FENCE_DRAIN=true`。
 2. 从独立备份回执取得对象名和 SHA-256。执行下列命令。恢复入口 `surrealdb-offsite-backup.py` 与同目录的 `surrealdb-tikv-transfer.py`、`surrealdb-upgrade.py` 必须来自同一当前仓库版本；若使用主机预装副本，先同步这三个文件，不能混用旧副本。脚本完整核对密文、解密认证标签和每库 SHA-256，再向空目标写入。目标初始 `QUERY_TIMEOUT` 必须与归档目录一致；脚本只在批量导入、全量验收和失败清理窗口临时解除该预算，并在命令返回前或清理后原样还原，不要手工省略或修改。若检测到被隐藏的 access 签名密钥，只有在接受轮换并完成重签准备后才传 `--allow-access-key-rotation`。
 3. 复核 `_system` 工作区路由、代表 workspace 内容及索引、平台内容、公司库目录与记录数。抽查业务权限、OIDC/JWKS、原生配额行为和 LIVE 订阅。RECORD 会话必须做端到端验证而不能只抽查定义：在恢复目标上用一个既有 record access 用户执行真实 SIGNIN（密码或既有注册方式），并用该会话读取一行其有权读取的记录、确认其无权读取的行返回空——access 签名密钥经轮换或原密钥恢复后，只有真实登录才能把密钥链路验穿，目录与记录数对账覆盖不到这一层。写入开始后任何失败都会使命令非零退出；脚本会把已通过空目标检查的隔离目标清回空命名空间/默认目录。若清理本身报错或目标状态存疑，丢弃演练目标，保留独立证据与原归档，用新的空目标重试。正式恢复的流量切换另走批准流程。
+
+### 恢复后开放写入前的强制步骤（方案 C）
+
+方案 C 的归档是逐库一致快照，库间存在秒级时间差——恢复态等价于各库在不同时刻崩溃重启，
+收敛依赖应用层既有机制。**正式恢复（非演练）接入流量前，必须按下列顺序完成并核对：**
+
+1. **配额重建核验**：恢复脚本已对每库执行 `REBUILD QUOTA IF NEEDED`（用量从数据重建），
+   复核方式是对照恢复核验输出（verify 全量快照比对通过即含配额状态一致）。若有个别库跳过，
+   手工补 `REBUILD QUOTA IF NEEDED ON DATABASE <db>;` 并复核。
+2. **成员对账**：启动 origin 后 reconciler 自动收敛 `_system.user_workspace_index` 与各工作区
+   库内 user 表的漂移。接入流量前确认 reconciler 首轮跑完且日志无残留 drift 报告；
+   未收敛前用户可能暂时看不到自己刚加入的工作区（不丢权限，索引修复后即恢复）。
+3. **付款事件链核验**：付款事实链（provider_event_inbox → billing_event → entitlement）全部
+   在 `_system` 单库内，单库快照自洽、不丢钱。未决的 provider 事件会由 Paddle 自动重发，
+   inbox 幂等可安全重放；接入流量前核对 inbox 无积压未处理事件，必要时手工重放。
+   退款/权益收紧最多晚几十秒生效（与生产 refresh 延迟同构），属可接受范围。
+4. **开通中工作区核验**：恢复时处于 provisioning 中间态的工作区（`provisioning_stage`
+   非 completed）由 saga checkpoint 机制续跑或补偿；逐个核对 `provisioning_stage` 非
+   completed 的记录，确认续跑完成或按补偿路径清理。
+5. 以上全部完成后，才按批准流程开放写入/切流量。
+
+**导出期间被归档跳过的库**（清单 `skipped`）不在备份中——恢复后这些库不存在，
+与「备份期间它们已被删除」的生产事实一致，不属于数据丢失。
 4. 每月做一次异机全链路演练，核对备份时点、实际 RPO/RTO、访问审计和清理回执。
 
 ```bash

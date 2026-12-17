@@ -3,7 +3,9 @@
 
 事实来源是 DropInPaths 的最后一个 drop-in（systemd 层叠语义：后者覆盖前者）。
 提取镜像 digest 引用、/tls 与 /logs 挂载、env-file、内存与存储位置参数，
-写出 /etc/surrealdb/blue-green/<颜色>.unit.env 与 <颜色>.container.env。
+写出 /etc/surrealdb/blue-green/<颜色>.unit.env。**env-file 不复制内容**——unit.env 只记录
+其路径（SURREAL_BG_ENV_FILE），容器每次启动实时读取源文件：生产在 /etc/surrealdb/surrealdb.env
+调整参数（如 compaction/GC 间隔）后，任意一色重启即生效，不会因配置时快照而冻结。
 输出只含计数与 digest，不打印 ExecStart 参数值和环境变量值。"""
 
 import argparse
@@ -60,13 +62,14 @@ def parse_execstart(text: str) -> dict:
 
 
 def render_unit_env(image: str, memory: str, port: int, storage: str,
-                    mount_tls: str | None, mount_logs: str | None) -> str:
+                    mount_tls: str | None, mount_logs: str | None, env_file: str) -> str:
     lines = [
         "# 由 surrealdb-bg-configure.py 生成，不要手改——改源单元后重新生成。",
         f"SURREAL_BG_IMAGE={image}",
         f"SURREAL_BG_MEMORY={memory}",
         f"SURREAL_BG_PORT={port}",
         f"SURREAL_BG_STORAGE={storage}",
+        f"SURREAL_BG_ENV_FILE={env_file}",
     ]
     if mount_tls:
         lines.append(f"SURREAL_BG_MOUNT_TLS=type=bind,src={mount_tls},dst=/tls,ro")
@@ -94,25 +97,30 @@ def configure(color: str, *, unit: str = "surrealdb.service",
     if not parsed["storage"]:
         raise ValueError("生效配置缺少存储位置参数")
     env_src = Path(parsed["env_file"])
+    if not env_src.is_absolute() or not VALID_PATH.fullmatch(str(env_src)):
+        raise ValueError("env-file 必须是字符合规的绝对路径")
     if not env_src.is_file():
         raise ValueError(f"env-file 不存在: {env_src}")
 
     out_dir.mkdir(parents=True, exist_ok=True)
     memory = parsed["memory"] or "6144m"
     unit_env = render_unit_env(parsed["image"], memory, ports[color], parsed["storage"],
-                               parsed["mounts"]["/tls"], parsed["mounts"]["/logs"])
+                               parsed["mounts"]["/tls"], parsed["mounts"]["/logs"],
+                               str(env_src))
     write = writer or (lambda p, data, mode: (p.write_text(data), p.chmod(mode)))
     unit_path = out_dir / f"{color}.unit.env"
-    container_path = out_dir / f"{color}.container.env"
     write(unit_path, unit_env, 0o644)
-    write(container_path, env_src.read_text(encoding="utf-8"), 0o600)
+    # 旧版把 env 内容快照进 <颜色>.container.env——快照语义会让生产 env 变更不生效，
+    # 已废弃：存在即删除，避免与实时路径并存造成「到底读哪个」的歧义。
+    stale = out_dir / f"{color}.container.env"
+    if stale.exists() and writer is None:
+        stale.unlink()
     return {
         "color": color,
         "source_dropin": str(dp),
         "image_digest": parsed["image"].split("@", 1)[1][:23] + "…",
         "mounts": len(parsed["mounts"]),
         "unit_env": str(unit_path),
-        "container_env": str(container_path),
     }
 
 
@@ -129,7 +137,7 @@ def main() -> None:
         return
     print(f"{result['color']}: 来源 {Path(result['source_dropin']).name}，"
           f"digest {result['image_digest']}，挂载 {result['mounts']} 处；"
-          f"已写 {result['unit_env']} 与 {result['container_env']}（0600）")
+          f"已写 {result['unit_env']}（env-file 实时引用不复制）")
 
 
 if __name__ == "__main__":
