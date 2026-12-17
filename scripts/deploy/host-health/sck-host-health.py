@@ -40,8 +40,8 @@ TIMEOUT_SECONDS = 10
 DEDUP_SECONDS = 3600
 
 DEFAULT_UNITS = ["sck-tikv-pd.service", "sck-tikv-store.service", "surrealdb.service", "caddy.service", "surreal-ck-hono.service"]
-# upload 在覆盖清单内：若 DNS/握手失败会按失败告警显性暴露（连续 2 周期），而非静默排除
-DEFAULT_TLS_HOSTS = ["l", "www", "o", "data", "status", "upload"]
+# delivery-upload 在覆盖清单内：若 DNS/握手失败会按失败告警显性暴露（连续 2 周期），而非静默排除
+DEFAULT_TLS_HOSTS = ["l", "www", "o", "data", "status", "delivery-upload"]
 DEFAULT_DOMAIN = "maplayer.top"
 ORIGIN_UNIT_DEFAULT = "surreal-ck-hono.service"
 

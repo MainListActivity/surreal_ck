@@ -214,27 +214,56 @@ legacy_guard_off() {
 }
 
 # host-health 监控清单改写：DEFAULT_UNITS 写死 surrealdb.service，adopt 后误报 critical。
-# HOST_HEALTH_UNITS 环境变量可覆盖——adopt/switch/rollback 后把接流色写进 drop-in；
-# 未接流色本就不 active，静态清单含它会误报，所以只列接流色。revert 后还原。
-HOST_HEALTH_DROPIN=/etc/systemd/system/sck-host-health.service.d/20-blue-green.conf
+# 生产事实（2026-12-17）：host-health 从 --ops-env-file 文件读取 HOST_HEALTH_UNITS，
+# 不看进程环境变量——systemd drop-in 的 Environment= 无效。必须改文件里的这一行。
+# 原子写入（tmp+rename），属主 root:root、权限 400，其余行原样保留；revert 时按备份还原。
+HOST_HEALTH_ENV_FILE=/etc/surreal-ck-host-health/ops-alert.env
+
+host_health_units_line() {
+  printf 'HOST_HEALTH_UNITS=sck-tikv-pd.service,sck-tikv-store.service,surrealdb-bg@%s.service,caddy.service,surreal-ck-hono.service' "$1"
+}
+
+host_health_write_env() {
+  # $1=内容源文件。原子替换并断言属主权限；失败返回非零。
+  local srcf=$1 tmp
+  tmp=$(mktemp /etc/surreal-ck-host-health/.ops-alert.env.XXXXXX) || return 1
+  cat "$srcf" > "$tmp" && chmod 0400 "$tmp" && chown root:root "$tmp" \
+    && mv -f "$tmp" "$HOST_HEALTH_ENV_FILE"
+}
 
 host_health_track() {
-  # $1=接流色。host-health 单元不存在则跳过（drill/未装机环境）
-  [[ -d /etc/systemd/system ]] || return 0
-  systemctl list-unit-files sck-host-health.service >/dev/null 2>&1 || return 0
-  mkdir -p "$(dirname "$HOST_HEALTH_DROPIN")"
-  printf '[Service]\nEnvironment=HOST_HEALTH_UNITS=sck-tikv-pd.service,sck-tikv-store.service,surrealdb-bg@%s.service,caddy.service,surreal-ck-hono.service\n' "$1" \
-    > "$HOST_HEALTH_DROPIN" || { note "警告: host-health drop-in 写入失败——人工核对监控清单"; return 0; }
-  chmod 0644 "$HOST_HEALTH_DROPIN"
-  systemctl daemon-reload 2>/dev/null || true
-  note "host-health 监控清单已跟踪接流色 $1"
+  # $1=接流色。env 文件不存在则跳过（drill/未装机环境）
+  [[ -f $HOST_HEALTH_ENV_FILE ]] || return 0
+  # 首次改写前备份原文件（revert 还原凭证）；已有备份不覆盖——否则二次切换会丢原始行
+  if [[ ! -f $STATE/ops-alert-env.backup ]]; then
+    cp -p "$HOST_HEALTH_ENV_FILE" "$STATE/ops-alert-env.backup" \
+      || { note "警告: host-health env 备份失败——拒绝改写，人工核对"; return 0; }
+  fi
+  local work newline
+  work=$(mktemp) || return 0
+  newline=$(host_health_units_line "$1")
+  # 替换已有行或追加；其余内容原样
+  if grep -q '^HOST_HEALTH_UNITS=' "$HOST_HEALTH_ENV_FILE"; then
+    sed "s|^HOST_HEALTH_UNITS=.*|$newline|" "$HOST_HEALTH_ENV_FILE" > "$work"
+  else
+    cat "$HOST_HEALTH_ENV_FILE" > "$work"
+    printf '\n%s\n' "$newline" >> "$work"
+  fi
+  if host_health_write_env "$work"; then
+    note "host-health 监控清单已跟踪接流色 $1（ops-alert.env 原子改写，root:root 0400）"
+  else
+    note "警告: host-health env 写入失败——人工核对监控清单"
+  fi
+  rm -f "$work"
 }
 
 host_health_restore() {
-  if [[ -f $HOST_HEALTH_DROPIN ]]; then
-    rm -f "$HOST_HEALTH_DROPIN"
-    systemctl daemon-reload 2>/dev/null || true
-    note "host-health 监控清单已还原默认"
+  [[ -f $STATE/ops-alert-env.backup && -f $HOST_HEALTH_ENV_FILE ]] || return 0
+  if host_health_write_env "$STATE/ops-alert-env.backup"; then
+    rm -f "$STATE/ops-alert-env.backup"
+    note "host-health 监控清单已还原（ops-alert.env 备份恢复）"
+  else
+    note "警告: host-health env 还原失败——人工核对"
   fi
 }
 
