@@ -9,6 +9,7 @@
   import RecordPicker from "../../../components/RecordPicker.svelte";
   import ReferenceCell from "../components/ReferenceCell.svelte";
   import { editorStore } from "../../../lib/editor-store.svelte";
+  import { getWorkspaceRecoveryNotice } from "../../../lib/workspace-store.svelte";
   import { editorUi } from "../lib/editor-ui.svelte";
   import { canWriteEntityData as canWriteEntityDataFn, canWriteSharedStructure as canWriteSharedStructureFn } from "../../../lib/permissions.svelte";
   import { getFieldTypeIconPaths, getFieldTypeMeta } from "../lib/field-type-meta";
@@ -825,7 +826,7 @@
           disableVirtualY={true}
           hideAttribution={true}
           applyOnClose={true}
-          readonly={!canWriteEntityData}
+          readonly={!canWriteEntityData && !(activeGridEdit && getWorkspaceRecoveryNotice() !== "none")}
           style="height: 100%; width: 100%;"
           plugins={PASTE_ADD_ROWS_PLUGINS}
           on:afterfocus={handleFocus}

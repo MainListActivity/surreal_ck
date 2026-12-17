@@ -50,6 +50,7 @@ export const editorZh = {
   savePendingHint: "仍有操作在保存中，完成后才会显示「已保存」",
   saving: "保存中…",
   fieldValidationFailed: "请检查字段设置后重试。",
+  saveReadback: "重连后已核对，数据与本次提交一致",
   saveFailed: "保存失败",
   loadFailed: "加载失败",
   readOnly: "只读",

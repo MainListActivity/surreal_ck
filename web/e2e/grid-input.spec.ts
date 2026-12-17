@@ -2,7 +2,8 @@ import { expect, test } from "@playwright/test";
 
 type LiveFixtureWindow = Window & {
   __gridRowOrderLive?: (id: string, patch: Record<string, unknown>) => void;
-  __editorStore?: { rows: Array<{ id: string; values: Record<string, unknown> }> };
+  __editorStore?: { rows: Array<{ id: string; values: Record<string, unknown> }>; error: string | null; reloadRows(): Promise<void> };
+  __gridRowOrderReconnect?: (next: "connected" | "reconnecting") => void;
 };
 
 test("中文输入法候选确认不提交单元格，随后回车提交完整文字", async ({ page }) => {
@@ -94,4 +95,48 @@ test("按列排序后连续编辑五行、粘贴多行，直到重新排序前�
 
   await page.getByRole("button", { name: "重新排序" }).click();
   await expect(rowLabels).toHaveText([ids[1], ids[2], ids[3], ids[4], ids[0]]);
+});
+
+
+test("数据链路断开和补读时原单元格保持输入及光标，且不进入整页错误", async ({ page }) => {
+  await page.goto("/e2e/grid-input.html?row-order");
+  const firstRow = page.locator("revogr-data .rgRow").filter({ hasText: "第 1 行" }).first();
+  await firstRow.getByText("1", { exact: true }).dblclick();
+  const editor = page.locator("revogr-edit input");
+  await expect(editor).toBeFocused();
+  await editor.fill("999");
+  await page.evaluate(async () => {
+    const fixture = window as LiveFixtureWindow;
+    fixture.__gridRowOrderReconnect?.("reconnecting");
+    fixture.__gridRowOrderLive?.("ent_rows:r1", { rank: 30 }); // persisted without a notification
+    await fixture.__editorStore?.reloadRows();
+  });
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveValue("999");
+  expect(await page.evaluate(() => (window as LiveFixtureWindow).__editorStore?.error)).toBeNull();
+  await page.evaluate(() => (window as LiveFixtureWindow).__gridRowOrderReconnect?.("connected"));
+  await expect.poll(() => page.evaluate(() => (window as LiveFixtureWindow).__editorStore?.rows[0]?.values.rank)).toBe(30);
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveValue("999");
+  await editor.press("Escape");
+  await expect(firstRow).toContainText("30");
+});
+
+test("断线期间表单可继续填写但不可提交，复连后不会清空或移焦", async ({ page }) => {
+  await page.goto("/e2e/grid-input.html?row-order&recover=form");
+  await page.getByRole("button", { name: "填写表单" }).click();
+  const input = page.locator(".form-body input[type=text]").first();
+  await input.fill("断线前的草稿");
+  const submit = page.getByRole("button", { name: "提交记录" });
+  await expect(submit).toBeEnabled();
+  await page.evaluate(() => (window as LiveFixtureWindow).__gridRowOrderReconnect?.("reconnecting"));
+  await expect(submit).toBeDisabled();
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue("断线前的草稿");
+  await input.press("End");
+  await input.pressSequentially(" 继续填");
+  await page.evaluate(() => (window as LiveFixtureWindow).__gridRowOrderReconnect?.("connected"));
+  await expect(submit).toBeEnabled();
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue("断线前的草稿 继续填");
 });

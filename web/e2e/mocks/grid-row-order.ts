@@ -1,3 +1,4 @@
+import { CallTerminatedError } from "surrealdb";
 import type { LiveMessage, LiveTableOptions, SurrealConn } from "../../src/lib/surreal";
 
 type GridFixtureConn = Pick<SurrealConn, "status" | "subscribe" | "query" | "updateRecord"> & {
@@ -11,19 +12,35 @@ export function mockGridRowOrderConnection() {
     id: `ent_rows:r${i + 1}`, row_key: `第 ${i + 1} 行`, rank: i + 1,
   }));
   let onLive: ((message: LiveMessage) => void) | undefined;
+  let status: SurrealConn["status"] = "connected";
+  const events = new EventTarget();
+  const liveOptions = new Set<LiveTableOptions>();
   type LiveEmitterWindow = typeof globalThis & {
     __gridRowOrderLive?: (id: string, patch: Record<string, unknown>) => void;
+    __gridRowOrderReconnect?: (next: "connected" | "reconnecting") => void;
+  };
+  (globalThis as LiveEmitterWindow).__gridRowOrderReconnect = (next) => {
+    status = next;
+    events.dispatchEvent(new Event(next));
+    for (const opts of liveOptions) {
+      if (next === "connected") opts.onSubscribed?.(true);
+      else opts.onPaused?.();
+    }
   };
   (globalThis as LiveEmitterWindow).__gridRowOrderLive = (id, patch) => {
     const row = rows.find((candidate) => candidate.id === id);
     if (!row) throw new Error(`Unknown row: ${id}`);
     Object.assign(row, patch);
-    onLive?.({ action: "UPDATE", value: { ...row } });
+    if (status === "connected") onLive?.({ action: "UPDATE", value: { ...row } });
   };
   gridRowOrderConn = {
-    status: "connected",
-    subscribe: () => () => {},
+    get status() { return status; },
+    subscribe: (event, listener) => {
+      events.addEventListener(event, listener);
+      return () => events.removeEventListener(event, listener);
+    },
     query: (async (sql, bindings) => {
+      if (status !== "connected") throw new CallTerminatedError();
       if (/^UPDATE ONLY \$record SET/i.test(sql)) {
         const row = rows.find((candidate) => candidate.id === String(bindings?.record));
         if (!row) throw new Error(`Unknown row: ${String(bindings?.record)}`);
@@ -43,7 +60,7 @@ export function mockGridRowOrderConnection() {
       }
       if (sql.includes("FROM sheet")) return [{
         id: "sheet:rows", label: "测试行序", table_name: "ent_rows", column_defs: [
-          { key: "row_key", label: "行标识", field_type: "text" },
+          { key: "row_key", label: "行标识", field_type: "text", required: true },
           { key: "rank", label: "排序值", field_type: "number" },
         ],
       }];
@@ -57,8 +74,9 @@ export function mockGridRowOrderConnection() {
     }) as SurrealConn["query"],
     async liveTable(table, handler, options) {
       if (table === "ent_rows") onLive = handler;
+      if (options) liveOptions.add(options);
       options?.onSubscribed?.(false);
-      return () => {};
+      return () => { if (options) liveOptions.delete(options); };
     },
     updateRecord: (async (id, patch) => {
       const row = rows.find((candidate) => candidate.id === id);
