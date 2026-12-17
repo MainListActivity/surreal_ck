@@ -122,14 +122,16 @@ test("对账发现缺失时按环境汇总发出一条告警；告警外发失�
   const loadRecorded = mock(async () => [paddleId("evt", "1")]);
   const onMissing = mock(() => {});
   const onError = mock(() => {});
-  const logError = mock(() => {});
+  // 告警外发失败是异步事件——用 mock 就位 promise 等明确事件，不用计次轮询碰运气
+  const logged = Promise.withResolvers<void>();
+  const logError = mock(() => { logged.resolve(); });
   const send = mock(async () => { throw new Error("webhook down"); });
   const alert = mock(createOpsAlerter({ senders: [{ name: "fixture", send }], dedupeMs: 60_000, logError }));
   const loop = startPaddleReconciliationLoop(
     { ...sandbox, webhookSecret: "fixture" },
     { fetcher, now: () => now, loadRecorded, onMissing, onError, alert, countStaleEntitlements: noStaleEntitlements },
   );
-  for (let i = 0; i < 10 && logError.mock.calls.length === 0; i++) await Bun.sleep(1);
+  await logged.promise;
   loop?.stop();
   expect(onMissing).toHaveBeenCalledTimes(2);
   expect(onError).not.toHaveBeenCalled();
@@ -165,13 +167,15 @@ test("首次对账失败向公司报告固定原因，不转发响应内容或�
   const loadRecorded = mock(async () => []);
   const onError = mock(() => {});
   const missingAlert = mock(async () => {});
+  const alerted = Promise.withResolvers<void>();
+  failureAlert.mockImplementation(async () => { alerted.resolve(); });
   const loop = startPaddleReconciliationLoop({
     environment: "production", apiKey: "private-fixture", webhookSecret: "other-private-fixture",
   }, {
     fetcher: async () => Response.json({ message: "private-upstream-detail" }, { status: 401 }),
     loadRecorded, onError, failureAlert, alert: missingAlert, countStaleEntitlements: noStaleEntitlements,
   });
-  for (let i = 0; i < 30 && failureAlert.mock.calls.length === 0; i++) await Bun.sleep(1);
+  await alerted.promise;
   loop?.stop();
   expect(failureAlert).toHaveBeenCalledTimes(1);
   expect(failureAlert).toHaveBeenCalledWith({
@@ -186,12 +190,16 @@ test("首次对账失败向公司报告固定原因，不转发响应内容或�
 });
 
 test("对账失败出口抛错不会形成未处理拒绝", async () => {
-  const failureAlert = mock(async () => { throw new Error("private-alert-transport-detail"); });
+  const alerted2 = Promise.withResolvers<void>();
+  const failureAlert = mock(async () => {
+    alerted2.resolve();
+    throw new Error("private-alert-transport-detail");
+  });
   const loop = startPaddleReconciliationLoop({ ...sandbox, webhookSecret: "fixture" }, {
     fetcher: async () => { throw new DOMException("private-connection-detail", "TimeoutError"); },
     onError: () => {}, failureAlert, countStaleEntitlements: noStaleEntitlements,
   });
-  for (let i = 0; i < 30 && failureAlert.mock.calls.length === 0; i++) await Bun.sleep(1);
+  await alerted2.promise;
   loop?.stop();
   expect(failureAlert).toHaveBeenCalledWith({
     key: "paddle-reconciliation:scan-failed:sandbox",
