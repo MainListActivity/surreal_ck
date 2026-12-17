@@ -1,4 +1,4 @@
-name: W one-window anonymous login stages
+name: W one-window anonymous login stages with verified analytics guard
 on:
   push:
     branches: ["dot/w-login-stages-1217"]
@@ -29,5 +29,5 @@ jobs:
           corepack prepare pnpm@10.32.1 --activate
           pnpm install --frozen-lockfile --filter @surreal-ck/web...
           pnpm --filter @surreal-ck/web exec playwright install --with-deps --only-shell chromium
-      - name: Observe anonymous stages (one window, no retry)
+      - name: Observe anonymous stages (fixed guard, same window)
         run: node web/e2e/prod-qa/w-login-stages-once.mjs 2>/dev/null

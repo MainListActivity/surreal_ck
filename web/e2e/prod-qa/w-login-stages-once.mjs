@@ -5,9 +5,15 @@ const origin="https://l.maplayer.top";
 const issuer="https://o.maplayer.top";
 const auth="https://auth.maplayer.top";
 const allowed=new Set([origin,issuer,auth]);
-const CAP=170;
+const CAP=180;
+const PREVIOUS=19;
+const RESERVE_PER_CONTEXT=2;
+const PRIOR_RELEASE="1e659e7fa3722844383dad88227b298076c1a58a";
 const sha=/^[a-f0-9]{40}$/u;
-let attempts=0, stop=null;
+const telemetryOrigin="https://static.cloudflareinsights.com";
+const optionalBeacon=u=>u.origin===telemetryOrigin&&/^\/beacon\.min\.js(?:\/[\w-]+)?$/u.test(u.pathname);
+let attempts=PREVIOUS, reserve=RESERVE_PER_CONTEXT, stop=null;
+const atCap=()=>attempts+reserve>=CAP;
 const plan=[
   ["weak",400,50000,50000,8000],
   ["4g",80,1250000,250000,35000],
@@ -24,6 +30,7 @@ const med=a=>{const s=a.slice().sort((x,y)=>x-y); if(!s.length)return null;const
 function label(raw){
   const u=new URL(raw);
   if(u.origin===origin)return u.pathname==="/"?"app":"app_asset";
+  if(optionalBeacon(u))return "optional_analytics";
   if(u.origin===issuer)return u.pathname.endsWith("/authorize")?"issuer_authorize":"issuer_asset";
   if(u.origin===auth){
     if(u.pathname.endsWith("/authorize"))return "browser_authorize";
@@ -55,7 +62,7 @@ const quotaStop=status=>{
   if(status>=500)stop??="5xx_or_quota";
 };
 async function appVersion(){
-  if(attempts>=CAP||stop)return null;
+  if(atCap()||stop)return null;
   attempts++;
   try {
     const r=await fetch(origin+"/runtime-version.json",{redirect:"manual",cache:"no-store",signal:AbortSignal.timeout(12000)});
@@ -67,7 +74,10 @@ async function appVersion(){
 async function one(browser,n,[profile,latency,downloadThroughput,uploadThroughput,pause]){
   const context=await browser.newContext({viewport:{width:1440,height:900},locale:"zh-CN",serviceWorkers:"block"});
   let stage="setup", tick=performance.now(), utc=stamp(), error=null, count0=attempts;
-  const docs=[],waiting=new Map(),assetErrors=[],assetSlow=[];let seen=0,visible=null,pop=null;
+  const docs=[],waiting=new Map(),assetErrors=[],assetSlow=[];
+  let seen=0,visible=null,pop=null,analyticsDropped=0,appHtmlHandled=false,appModule=null;
+  let resolveBeacon;
+  const confirmedBeacons=new Promise(resolve=>{resolveBeacon=resolve;});
   const t=()=>rounded(performance.now()-tick);
   try{
     const page=await context.newPage();
@@ -80,21 +90,32 @@ async function one(browser,n,[profile,latency,downloadThroughput,uploadThroughpu
     let halt;
     const blocked=new Promise(resolve=>{halt=resolve;});
     const guard=async promise=>Promise.race([promise,blocked.then(()=>{throw Error("guard");})]);
-    cdp.on("Fetch.requestPaused", e=>{
+    cdp.on("Fetch.requestPaused", async e=>{
       const u=new URL(e.request.url);
+      const deny=reason=>cdp.send("Fetch.failRequest",{requestId:e.requestId,errorReason:reason}).catch(()=>{});
       if(u.protocol==="http:"||u.protocol==="https:"){
-        if(!allowed.has(u.origin)||e.request.method!=="GET"){stop??="outside_probe_boundary";}
-        if(attempts>=CAP)stop??="request_cap";
-        if(stop){
-          halt();
-          void cdp.send("Fetch.failRequest",{requestId:e.requestId,errorReason:"Aborted"}).catch(()=>{});
-          return;
+        // Do not send external telemetry or any other external/unsupported
+        // operation. Only the documented optional beacon can be ignored, and
+        // only if its exact GET Script src is verified in this document.
+        if(!stop&&e.request.method==="GET"&&e.resourceType==="Script"&&optionalBeacon(u)){
+          const verified=await Promise.race([confirmedBeacons,wait(3000).then(()=>new Set())]);
+          if(!stop&&verified.has(u.href)){
+            analyticsDropped++;
+            await deny("BlockedByClient");
+            return;
+          }
+          stop??="unverified_external_script";
         }
+        if(!allowed.has(u.origin)||e.request.method!=="GET"){
+          stop??=e.request.method!=="GET"?"unexpected_non_get":u.hostname==="challenges.cloudflare.com"?"unexpected_challenge":"unknown_origin";
+        }
+        if(atCap())stop??="request_cap";
+        if(stop){halt();await deny("Aborted");return;}
         attempts++;
       }
-      void cdp.send("Fetch.continueRequest",{requestId:e.requestId}).catch(()=>{});
+      await cdp.send("Fetch.continueRequest",{requestId:e.requestId}).catch(()=>{});
     });
-    page.on("websocket",()=>{stop??="outside_probe_boundary";halt();});
+    page.on("websocket",()=>{stop??="unexpected_websocket";halt();});
     cdp.on("Network.requestWillBeSent",e=>{
       const route=label(e.request.url);
       if(e.redirectResponse){
@@ -118,12 +139,27 @@ async function one(browser,n,[profile,latency,downloadThroughput,uploadThroughpu
     });
     cdp.on("Network.loadingFinished",e=>{
       const q=waiting.get(e.requestId);waiting.delete(e.requestId);
+      if(q?.route==="app"&&q.type==="Document"&&!appHtmlHandled){
+        appHtmlHandled=true;
+        void cdp.send("Network.getResponseBody",{requestId:e.requestId}).then(value=>{
+          const body=value.base64Encoded?Buffer.from(value.body,"base64").toString("utf8"):value.body;
+          const urls=new Set();
+          for(const tag of body.matchAll(/<script\b[^>]*>/giu)){
+            const source=/(?:^|\s)src\s*=\s*(['"])([^'"]+)\1/iu.exec(tag[0])?.[2];
+            if(!source)continue;
+            const u=new URL(source,origin);
+            if(/\bdata-cf-beacon\s*=/iu.test(tag[0])&&optionalBeacon(u))urls.add(u.href);
+            if(u.origin===origin&&/^\/assets\/(?:main|index)-[\w-]+\.js$/u.test(u.pathname))appModule=u.pathname;
+          }
+          resolveBeacon(urls);
+        }).catch(()=>resolveBeacon(new Set()));
+      }
       if(!q||names.has(q.route))return;
       const ms=t()-q.start_ms;
       if(ms>1500&&assetSlow.length<40)assetSlow.push({route:q.route,type:q.type,ms});
     });
     cdp.on("Network.loadingFailed",e=>{
-      const q=waiting.get(e.requestId);waiting.delete(e.requestId);if(!q||assetErrors.length>=12)return;
+      const q=waiting.get(e.requestId);waiting.delete(e.requestId);if(!q||q.route==="optional_analytics"||assetErrors.length>=12)return;
       const category=/TIME.*OUT/u.test(e.errorText)?"timeout":/CONNECTION/u.test(e.errorText)?"connection":/ABORTED/u.test(e.errorText)?"aborted":"other";
       assetErrors.push({...q,category,end_ms:t()});
     });
@@ -142,24 +178,33 @@ async function one(browser,n,[profile,latency,downloadThroughput,uploadThroughpu
   const pending=[...waiting.values()].slice(0,12);
   await context.close();
   const item={type:"sample",n,profile,utc,visible_ms:error?null:visible,pop,attempts:attempts-count0,docs,challenge_reads:seen,
-    error,pending,asset_slow:assetSlow.sort((a,b)=>b.ms-a.ms).slice(0,3),asset_errors:assetErrors};
-  record(item);return {item,pause};
+    error,observed_input_ms:visible,pending,analytics_dropped:analyticsDropped,asset_slow:assetSlow.sort((a,b)=>b.ms-a.ms).slice(0,3),asset_errors:assetErrors};
+  record(item);return {item,pause,appModule};
 }
 try{
   if(["HTTP_PROXY","HTTPS_PROXY","ALL_PROXY","http_proxy","https_proxy","all_proxy"].some(k=>process.env[k]))throw Error("proxy");
-  const release=await appVersion();if(!release)throw Error("preflight");
-  record({type:"window_start",release,utc:stamp(),cap:CAP});
+  if(atCap())throw Error("preflight");
+  record({type:"window_start",prior_release:PRIOR_RELEASE,utc:stamp(),prior_attempts:PREVIOUS,initial_reserve:reserve,cap:CAP,
+    probe:"verify_optional_web_analytics_from_the_actual_page"});
+  let appModule=null, appModuleStable=true;
   const browser=await chromium.launch({args:["--no-proxy-server"]});
   const samples=[];
   try{
     for(let i=0;i<plan.length&&!stop;i++){
-      const {item,pause}=await one(browser,i+1,plan[i]);
+      // Non-page requests can race cancellation (seen as one extra GET in a
+      // loopback negative). Charge two safety slots per new page to this cap.
+      reserve+=RESERVE_PER_CONTEXT;
+      if(atCap()){stop="request_cap";break;}
+      const {item,pause,appModule:module}=await one(browser,i+1,plan[i]);
       samples.push(item);
+      if(!module)appModuleStable=false;
+      if(appModule&&module!==appModule)appModuleStable=false;
+      appModule??=module;
       if(!stop&&pause)await wait(pause);
     }
   }finally{await browser.close();}
   const after=await appVersion();
-  record({type:"window_finish",utc:stamp(),release_consistent:after===release,attempts,stop,
+    record({type:"window_finish",utc:stamp(),app_release:after,release_consistent:after===PRIOR_RELEASE&&appModuleStable,attempts,round_attempts:attempts-PREVIOUS,browser_reserved:reserve,budget_upper_bound:attempts+reserve,stop,
     profiles:["weak","4g"].map(profile=>{
       const rows=samples.filter(s=>s.profile===profile);
       const successful=rows.filter(s=>s.visible_ms!==null);
@@ -167,5 +212,5 @@ try{
         visible_median_ms:med(successful.map(s=>s.visible_ms))};
     })
   });
-  if(samples.length!==plan.length||samples.some(s=>s.visible_ms===null)||stop||after!==release)process.exitCode=1;
+  if(samples.length!==plan.length||samples.some(s=>s.visible_ms===null)||stop||after!==PRIOR_RELEASE||!appModuleStable)process.exitCode=1;
 }catch {record({type:"preflight_or_runner_stopped",utc:stamp(),attempts,stop});process.exitCode=1;}
