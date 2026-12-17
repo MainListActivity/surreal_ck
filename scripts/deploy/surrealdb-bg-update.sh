@@ -337,6 +337,25 @@ PY
   (( STREAM_CLOSE_DELAY > DRAIN_BUDGET_SEC )) || fail "stream_close_delay 必须大于排空上限"
   note "stream_close_delay: ${STREAM_CLOSE_DELAY}s > drain 上限 ${DRAIN_BUDGET_SEC}s"
 
+  # 镜像保卫：podman-auto-update 的 ExecStartPost 会 image prune 删无标签镜像（生产事故），必须停用
+  if systemctl is-enabled --quiet podman-auto-update.timer 2>/dev/null || systemctl is-active --quiet podman-auto-update.timer 2>/dev/null; then
+    fail "podman-auto-update.timer 仍在启用/运行——它会 prune 掉回退镜像，先停用（systemctl disable --now podman-auto-update.timer）"
+  fi
+  note "podman-auto-update.timer: 已停用"
+  # 已配置各色的镜像引用逐一核验存在——当前色与回退色缺一不可
+  local envf imgref missing=0
+  for envf in "$BG_ENV_DIR"/*.unit.env; do
+    [[ -f $envf ]] || continue
+    imgref=$(grep '^SURREAL_BG_IMAGE=' "$envf" | cut -d= -f2- || true)
+    if [[ -z $imgref ]]; then note "警告: $(basename "$envf") 无镜像引用"; continue; fi
+    if podman image exists "$imgref"; then
+      note "镜像引用 ok: $(basename "$envf" .unit.env) -> ${imgref:0:32}…"
+    else
+      note "!! 镜像缺失: $(basename "$envf" .unit.env) -> $imgref"; missing=1
+    fi
+  done
+  (( missing == 0 )) || fail "有色镜像引用在主机上不存在——先从归档恢复并打 keep 标签"
+
   if [[ -f $CADDYFILE ]]; then
     local hits imp
     hits=$(grep -cE "reverse_proxy[[:space:]]+127\.0\.0\.1:$STABLE_PORT([[:space:]]|$)" "$CADDYFILE" || true)
@@ -377,6 +396,17 @@ cmd_prepare() {
   local ver
   ver=$(podman run --rm --pull=never --network=none --cgroups=disabled "$img" version 2>/dev/null | awk '{print $1}') || fail "镜像无法试运行"
   note "image version: $ver"
+  # 必须打标签：按 digest 引用的镜像没有标签，在任何 image prune（含 podman-auto-update
+  # 的 ExecStartPost）眼里就是悬空镜像——生产回退镜像曾被这样删掉。标签即保留凭证。
+  local dgst12 commitish=""
+  dgst12=$(podman image inspect "$img" --format '{{.Digest}}' 2>/dev/null | sed 's/^sha256://' | cut -c1-12 || true)
+  [[ -n $receipt_arg && -f $receipt_arg ]] && commitish=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('image',{}).get('commit','') or '')" "$receipt_arg" 2>/dev/null || true)
+  local keep_tag="localhost/surrealdb-keep:${commitish:-${dgst12:-unknown}}"
+  if [[ -n $dgst12 || -n $commitish ]]; then
+    podman tag "$img" "$keep_tag" && note "keep 标签: $keep_tag（防 prune 误删）" || fail "keep 标签打不上——拒绝继续"
+  else
+    fail "取不到镜像 digest——无法打 keep 标签，拒绝继续"
+  fi
   if [[ -n $receipt_arg ]]; then
     [[ -f $receipt_arg ]] || fail "receipt 文件不存在: $receipt_arg"
     python3 - "$receipt_arg" "$ver" <<'RCPT' || fail "receipt 与镜像不匹配——拒绝继续"
