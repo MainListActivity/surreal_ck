@@ -1,3 +1,4 @@
+import { probeServerFeatures, type ServerFeatures } from "../../src/db/server-features";
 import { createHash } from "node:crypto";
 import { StringRecordId } from "surrealdb";
 import type { EmployeeRuntime } from "./employee-runtime";
@@ -52,6 +53,8 @@ export type EmployeeLifecycleDeps = {
   /** 目标 workspace root 会话：employee_credential 读写。 */
   rootSession(database: string): Promise<Queryable>;
   runtime: Pick<EmployeeRuntime, "register" | "close">;
+  /** 数据库节点功能探测（测试注入）；默认读 fork 的 /_internal/features。 */
+  getFeatures?: () => Promise<ServerFeatures>;
   generateSecret?: () => string;
   now?: () => Date;
   /** employee access 会话时长（秒），退休时报告剩余有效窗口。 */
@@ -108,6 +111,7 @@ const EMPLOYEE_SELECT = `SELECT id, subject, display_name, kind,
   FROM $employee LIMIT 1;`;
 
 export function createEmployeeLifecycle(deps: EmployeeLifecycleDeps) {
+  const getFeatures = deps.getFeatures ?? probeServerFeatures;
   const generateSecret = deps.generateSecret ?? (() => `${crypto.randomUUID()}${crypto.randomUUID()}`);
   const now = deps.now ?? (() => new Date());
   const sessionTtlSeconds = deps.sessionTtlSeconds ?? DEFAULT_SESSION_TTL_SECONDS;
@@ -324,11 +328,16 @@ export function createEmployeeLifecycle(deps: EmployeeLifecycleDeps) {
 
       if (action === "pause") {
         if (current.status === "active") {
+          // 撤权只在执行该事务的节点声明支持时同事务调用；旧版 fork 没有
+          // auth::revoke_record，含它的事务会整体失败，员工将停不了。
+          const features = await getFeatures();
           await admin.query(
-            `BEGIN TRANSACTION;
+            features.authRevocation
+              ? `BEGIN TRANSACTION;
              UPDATE $employee SET virtual_profile.status = "paused" RETURN NONE;
              auth::revoke_record($employee);
-             COMMIT TRANSACTION;`,
+             COMMIT TRANSACTION;`
+              : `UPDATE $employee SET virtual_profile.status = "paused";`,
             { employee },
           );
         }
@@ -374,11 +383,14 @@ export function createEmployeeLifecycle(deps: EmployeeLifecycleDeps) {
 
       // 状态落 retired + 旋转凭证：存量短 token 在 session TTL 内自然死亡，
       // runtime 关连接并忘掉 secret，此后 SIGNIN 被 status 与 secret 双重拒绝。
+      const features = await getFeatures();
       await admin.query(
-        `BEGIN TRANSACTION;
+        features.authRevocation
+          ? `BEGIN TRANSACTION;
          UPDATE $employee SET virtual_profile.status = "retired", disabled_at = time::now() RETURN NONE;
          auth::revoke_record($employee);
-         COMMIT TRANSACTION;`,
+         COMMIT TRANSACTION;`
+          : `UPDATE $employee SET virtual_profile.status = "retired", disabled_at = time::now();`,
         { employee },
       );
       const root = await deps.rootSession(database);

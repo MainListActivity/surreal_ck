@@ -114,7 +114,7 @@ function fakeRuntime() {
   return { runtime, registered, closed, forgotten };
 }
 
-function fixture(options: { failCredentialWrites?: number } = {}) {
+function fixture(options: { failCredentialWrites?: number; features?: { authRevocation: boolean; catalogMode: boolean } } = {}) {
   const db: FakeDb = {
     users: new Map(),
     credentials: new Map(),
@@ -133,6 +133,7 @@ function fixture(options: { failCredentialWrites?: number } = {}) {
     generateSecret: () => `secret-${(tick += 1)}`,
     now: () => new Date("2026-09-30T00:00:00Z"),
     sessionTtlSeconds: 3600,
+    getFeatures: async () => options.features ?? { authRevocation: true, catalogMode: true },
   };
   void secrets;
   return { lifecycle: createEmployeeLifecycle(deps), db, registered, closed, forgotten };
@@ -260,5 +261,30 @@ describe("employee lifecycle transitions", () => {
     expect((await lifecycle.pause("acme", "ghost_emp", "tok")).kind).toBe("employee-not-found");
     expect((await lifecycle.pause("acme", "human1", "tok")).kind).toBe("not-employee");
     expect((await lifecycle.pause("acme", "!!bad id", "tok")).kind).toBe("employee-id-invalid");
+  });
+});
+
+describe("员工生命周期能力降级", () => {
+  test("节点不支持撤权时 pause 仍成功且不调用撤权函数", async () => {
+    const f = fixture({ features: { authRevocation: false, catalogMode: false } });
+    const created = await f.lifecycle.provision(provisionInput);
+    if (created.kind !== "ok") throw new Error("setup failed");
+    const employeeKey = created.employee.id.slice(5);
+    expect((await f.lifecycle.pause("acme", employeeKey, "tok")).kind).toBe("ok");
+    const pause = f.db.queries.find((q) => q.includes("paused"));
+    expect(pause).toBeDefined();
+    expect(pause).not.toContain("auth::revoke");
+    expect(pause).not.toContain("BEGIN TRANSACTION");
+  });
+
+  test("节点支持撤权时 pause 同事务撤销记录主体", async () => {
+    const f = fixture({ features: { authRevocation: true, catalogMode: true } });
+    const created = await f.lifecycle.provision(provisionInput);
+    if (created.kind !== "ok") throw new Error("setup failed");
+    const employeeKey = created.employee.id.slice(5);
+    expect((await f.lifecycle.pause("acme", employeeKey, "tok")).kind).toBe("ok");
+    const pause = f.db.queries.find((q) => q.includes("paused"));
+    expect(pause).toContain("auth::revoke_record($employee)");
+    expect(pause).toContain("BEGIN TRANSACTION");
   });
 });

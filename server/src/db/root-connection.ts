@@ -3,6 +3,7 @@ import { env } from "../env";
 import { retryAtomicConflict } from "./atomic-conflict-retry";
 import { instrumentSurrealQuery } from "./query-logging";
 import { closeRootSessionBounded, createRootSessionPool, withScopedRootSessions } from "./root-session-pool";
+import { resetServerFeaturesCache } from "./server-features";
 import { closeSurrealBounded, createServerSurreal } from "./surreal-close";
 
 /**
@@ -530,6 +531,8 @@ export class RootConnectionManager {
       this.pendingSessionPrototype = null;
       this.state = "connected";
       this.reconnectAttempts = 0;
+      // 新连接实例可能是另一个数据库节点（蓝绿能力不同）：功能声明缓存随连接失效。
+      resetServerFeaturesCache();
       console.info(`[surrealdb] ${this.label} connected`, { url: env.SURREAL_URL, namespace: env.SURREAL_NS });
 
       await this.pool.closeAll();

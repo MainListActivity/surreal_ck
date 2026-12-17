@@ -57,7 +57,7 @@ class FakeDb {
     if (normalized.startsWith("SELECT") && normalized.includes("FROM $userRecord")) {
       const users = this.state.workspaceUsers.get(this.database) ?? [];
       const target = users.find((u) => recordIdMatches(u.id, params?.userRecord));
-      return [target ? [{ id: target.id, email: target.email, kind: target.kind, is_admin: target.is_admin, disabled_at: target.disabled_at }] : []];
+      return [target ? [{ id: target.id, email: target.email, subject: target.subject, kind: target.kind, is_admin: target.is_admin, disabled_at: target.disabled_at }] : []];
     }
 
     // workspace db: update a member's is_admin by record id
@@ -113,7 +113,7 @@ describe("MemberManager.addMember", () => {
       { id: "user:admin", subject: "admin-sub", email: "admin@example.test", is_admin: true, kind: "human", disabled_at: null },
     ]);
 
-    const manager = createMemberManager({ getDbSession: fakeSessionFactory(state), namespace: "main" });
+    const manager = createMemberManager({ getDbSession: fakeSessionFactory(state), namespace: "main", getFeatures: async () => ({ authRevocation: true, catalogMode: true }) });
 
     const result = await manager.addMember({
       callerSubject: "admin-sub",
@@ -152,7 +152,7 @@ describe("MemberManager.addMember", () => {
       { id: "user:admin", subject: "admin-sub", email: "admin@example.test", is_admin: true, kind: "human", disabled_at: null },
     ]);
 
-    const manager = createMemberManager({ getDbSession: fakeSessionFactory(state), namespace: "main" });
+    const manager = createMemberManager({ getDbSession: fakeSessionFactory(state), namespace: "main", getFeatures: async () => ({ authRevocation: true, catalogMode: true }) });
 
     const result = await manager.addMember({
       callerSubject: "admin-sub",
@@ -177,7 +177,7 @@ describe("MemberManager.addMember", () => {
       { id: "user:member", subject: "member-sub", email: "member@example.test", is_admin: false, kind: "human", disabled_at: null },
     ]);
 
-    const manager = createMemberManager({ getDbSession: fakeSessionFactory(state), namespace: "main" });
+    const manager = createMemberManager({ getDbSession: fakeSessionFactory(state), namespace: "main", getFeatures: async () => ({ authRevocation: true, catalogMode: true }) });
 
     const result = await manager.addMember({
       callerSubject: "member-sub",
@@ -194,7 +194,7 @@ describe("MemberManager.addMember", () => {
   test("returns workspace-not-found and writes nothing when the slug has no active workspace", async () => {
     const state = createFakeDbState();
 
-    const manager = createMemberManager({ getDbSession: fakeSessionFactory(state), namespace: "main" });
+    const manager = createMemberManager({ getDbSession: fakeSessionFactory(state), namespace: "main", getFeatures: async () => ({ authRevocation: true, catalogMode: true }) });
 
     const result = await manager.addMember({
       callerSubject: "admin-sub",
@@ -218,7 +218,7 @@ describe("MemberManager.updateMemberRole", () => {
       { id: "user:member", subject: "member-sub", email: "member@example.test", is_admin: false, kind: "human", disabled_at: null },
     ]);
 
-    const manager = createMemberManager({ getDbSession: fakeSessionFactory(state), namespace: "main" });
+    const manager = createMemberManager({ getDbSession: fakeSessionFactory(state), namespace: "main", getFeatures: async () => ({ authRevocation: true, catalogMode: true }) });
 
     const result = await manager.updateMemberRole({
       callerSubject: "admin-sub",
@@ -227,7 +227,7 @@ describe("MemberManager.updateMemberRole", () => {
       isAdmin: true,
     });
 
-    expect(result).toEqual({ kind: "updated" });
+    expect(result).toEqual({ kind: "updated", forcedDisconnect: false });
 
     const userUpdate = state.queries.find((q) => q.database === "ws_acme" && q.sql.includes("UPDATE $userRecord") && q.sql.includes("is_admin"));
     expect(userUpdate).toBeDefined();
@@ -250,7 +250,7 @@ describe("MemberManager.updateMemberRole", () => {
       { id: "user:member", subject: "member-sub", email: "member@example.test", is_admin: false, kind: "human", disabled_at: null },
     ]);
 
-    const manager = createMemberManager({ getDbSession: fakeSessionFactory(state), namespace: "main" });
+    const manager = createMemberManager({ getDbSession: fakeSessionFactory(state), namespace: "main", getFeatures: async () => ({ authRevocation: true, catalogMode: true }) });
 
     const result = await manager.updateMemberRole({
       callerSubject: "member-sub",
@@ -271,7 +271,7 @@ describe("MemberManager.updateMemberRole", () => {
       { id: "user:admin", subject: "admin-sub", email: "admin@example.test", is_admin: true, kind: "human", disabled_at: null },
     ]);
 
-    const manager = createMemberManager({ getDbSession: fakeSessionFactory(state), namespace: "main" });
+    const manager = createMemberManager({ getDbSession: fakeSessionFactory(state), namespace: "main", getFeatures: async () => ({ authRevocation: true, catalogMode: true }) });
 
     const result = await manager.updateMemberRole({
       callerSubject: "admin-sub",
@@ -295,7 +295,7 @@ describe("MemberManager.removeMember", () => {
       { id: "user:member", subject: "member-sub", email: "member@example.test", is_admin: false, kind: "human", disabled_at: null },
     ]);
 
-    const manager = createMemberManager({ getDbSession: fakeSessionFactory(state), namespace: "main" });
+    const manager = createMemberManager({ getDbSession: fakeSessionFactory(state), namespace: "main", getFeatures: async () => ({ authRevocation: true, catalogMode: true }) });
 
     const result = await manager.removeMember({
       callerSubject: "admin-sub",
@@ -303,7 +303,7 @@ describe("MemberManager.removeMember", () => {
       userId: "member",
     });
 
-    expect(result).toEqual({ kind: "removed" });
+    expect(result).toEqual({ kind: "removed", forcedDisconnect: true });
 
     const userDisable = state.queries.find((q) => q.database === "ws_acme" && q.sql.includes("UPDATE $userRecord") && q.sql.includes("disabled_at"));
     expect(userDisable).toBeDefined();
@@ -325,7 +325,7 @@ describe("MemberManager.removeMember", () => {
       { id: "user:member", subject: "member-sub", email: "member@example.test", is_admin: false, kind: "human", disabled_at: null },
     ]);
 
-    const manager = createMemberManager({ getDbSession: fakeSessionFactory(state), namespace: "main" });
+    const manager = createMemberManager({ getDbSession: fakeSessionFactory(state), namespace: "main", getFeatures: async () => ({ authRevocation: true, catalogMode: true }) });
 
     const result = await manager.removeMember({
       callerSubject: "member-sub",
@@ -344,7 +344,7 @@ describe("MemberManager.removeMember", () => {
       { id: "user:admin", subject: "admin-sub", email: "admin@example.test", is_admin: true, kind: "human", disabled_at: null },
     ]);
 
-    const manager = createMemberManager({ getDbSession: fakeSessionFactory(state), namespace: "main" });
+    const manager = createMemberManager({ getDbSession: fakeSessionFactory(state), namespace: "main", getFeatures: async () => ({ authRevocation: true, catalogMode: true }) });
 
     const result = await manager.removeMember({
       callerSubject: "admin-sub",
@@ -354,5 +354,77 @@ describe("MemberManager.removeMember", () => {
 
     expect(result).toEqual({ kind: "member-not-found" });
     expect(state.queries.find((q) => q.sql.includes("SET disabled_at"))).toBeUndefined();
+  });
+});
+
+describe("MemberManager 能力降级", () => {
+  const SUPPORTED = { authRevocation: true, catalogMode: true };
+  const UNSUPPORTED = { authRevocation: false, catalogMode: false };
+
+  function seededState() {
+    const state = createFakeDbState();
+    state.workspaces.set("acme", { id: "workspace:acme", dbName: "ws_acme", status: "active" });
+    state.workspaceUsers.set("ws_acme", [
+      { id: "user:admin", subject: "admin-sub", email: "admin@example.test", is_admin: true, kind: "human", disabled_at: null },
+      { id: "user:member", subject: "member-sub", email: "member@example.test", is_admin: true, kind: "human", disabled_at: null },
+    ]);
+    return state;
+  }
+
+  test("节点支持撤权时降级同事务撤销 admin 主体并标明强制断开", async () => {
+    const state = seededState();
+    const manager = createMemberManager({
+      getDbSession: fakeSessionFactory(state),
+      namespace: "main",
+      getFeatures: async () => SUPPORTED,
+    });
+    const result = await manager.updateMemberRole({
+      callerSubject: "admin-sub",
+      slug: "acme",
+      userId: "member",
+      isAdmin: false,
+    });
+    expect(result).toEqual({ kind: "updated", forcedDisconnect: true });
+    const demote = state.queries.find((q) => q.database === "ws_acme" && q.sql.includes("UPDATE") && q.sql.includes("is_admin"));
+    expect(demote?.sql).toContain("BEGIN TRANSACTION");
+    expect(demote?.sql).toContain('auth::revoke_subject("admin", $subject)');
+  });
+
+  test("节点不支持撤权时降级走旧流程，标明未强制断开，且不调用撤权函数", async () => {
+    const state = seededState();
+    const manager = createMemberManager({
+      getDbSession: fakeSessionFactory(state),
+      namespace: "main",
+      getFeatures: async () => UNSUPPORTED,
+    });
+    const result = await manager.updateMemberRole({
+      callerSubject: "admin-sub",
+      slug: "acme",
+      userId: "member",
+      isAdmin: false,
+    });
+    expect(result).toEqual({ kind: "updated", forcedDisconnect: false });
+    const demote = state.queries.find((q) => q.database === "ws_acme" && q.sql.includes("UPDATE") && q.sql.includes("is_admin"));
+    expect(demote?.sql).not.toContain("auth::revoke");
+    expect(demote?.sql).not.toContain("BEGIN TRANSACTION");
+    expect(demote?.params?.isAdmin).toBe(false);
+  });
+
+  test("节点不支持撤权时移除仍然成功，标明未强制断开", async () => {
+    const state = seededState();
+    const manager = createMemberManager({
+      getDbSession: fakeSessionFactory(state),
+      namespace: "main",
+      getFeatures: async () => UNSUPPORTED,
+    });
+    const result = await manager.removeMember({
+      callerSubject: "admin-sub",
+      slug: "acme",
+      userId: "member",
+    });
+    expect(result).toEqual({ kind: "removed", forcedDisconnect: false });
+    const disable = state.queries.find((q) => q.database === "ws_acme" && q.sql.includes("disabled_at") && !q.sql.includes("user_workspace_index"));
+    expect(disable).toBeDefined();
+    expect(disable?.sql).not.toContain("auth::revoke");
   });
 });

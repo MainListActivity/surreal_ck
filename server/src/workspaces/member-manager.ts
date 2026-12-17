@@ -4,6 +4,7 @@ import { z } from "zod";
 import { env } from "../env";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { getRootDatabaseSession } from "../db/root-connection";
+import { probeServerFeatures, type ServerFeatures } from "../db/server-features";
 import { toStringRecordId } from "../db/surreal-values";
 
 export type MemberManagerClient = {
@@ -36,7 +37,7 @@ export type UpdateMemberRoleInput = {
 };
 
 export type UpdateMemberRoleResult =
-  | { kind: "updated" }
+  | { kind: "updated"; forcedDisconnect: boolean }
   | { kind: "forbidden" }
   | { kind: "workspace-not-found" }
   | { kind: "member-not-found" };
@@ -48,7 +49,7 @@ export type RemoveMemberInput = {
 };
 
 export type RemoveMemberResult =
-  | { kind: "removed" }
+  | { kind: "removed"; forcedDisconnect: boolean }
   | { kind: "forbidden" }
   | { kind: "workspace-not-found" }
   | { kind: "member-not-found" };
@@ -62,6 +63,8 @@ export interface MemberManager {
 export type MemberManagerOptions = {
   getDbSession?: MemberManagerSessionFactory;
   namespace?: string;
+  /** 数据库节点功能探测（测试注入）；默认读 fork 的 /_internal/features。 */
+  getFeatures?: () => Promise<ServerFeatures>;
 };
 
 const SYSTEM_DATABASE = "_system";
@@ -78,6 +81,7 @@ function roleFor(isAdmin: boolean): "admin" | "participant" {
 
 export function createMemberManager(options: MemberManagerOptions = {}): MemberManager {
   const checkWritable = options.getDbSession ? undefined : assertWorkspaceWritable;
+  const getFeatures = options.getFeatures ?? probeServerFeatures;
   const namespace = options.namespace ?? env.SURREAL_NS;
   const getDbSession = options.getDbSession ?? defaultGetDbSession;
 
@@ -206,10 +210,12 @@ export function createMemberManager(options: MemberManagerOptions = {}): MemberM
       const role = roleFor(input.isAdmin);
 
       // ws db user 是 DDL 权限真相源，先写它；再把 _system 索引 role 拉齐到同一值。
-      // 降级在同一事务内撤销 admin JWT 主体：该主体的既有会话/LIVE 由 fork 在
-      // 提交后数秒内关闭，撤权时间之后的旧票据不能再认证（iat 检查）。升级不撤权。
+      // 降级在同一事务内撤销 admin JWT 主体——只在执行该事务的节点声明支持撤权时；
+      // 旧版 fork（e9593fb/d60 回退、蓝绿旧侧）没有该函数，事务会整体失败，
+      // 此时走不含撤权的旧流程并在结果里标明未强制断开。
       await checkWritable?.(workspace.dbName);
-      const demote = !input.isAdmin && target.subject !== null;
+      const features = await getFeatures();
+      const demote = !input.isAdmin && target.subject !== null && features.authRevocation;
       await workspaceDb.query(
         demote
           ? `BEGIN TRANSACTION;
@@ -228,7 +234,7 @@ export function createMemberManager(options: MemberManagerOptions = {}): MemberM
         { role, workspace: workspace.workspaceId, email: target.email },
       );
 
-      return { kind: "updated" };
+      return { kind: "updated", forcedDisconnect: demote };
     },
 
     async removeMember(input) {
@@ -254,25 +260,34 @@ export function createMemberManager(options: MemberManagerOptions = {}): MemberM
       // admin JWT 主体一起撤销，既有会话/LIVE 由 fork 在提交后数秒内关闭，
       // 撤权时间之前的票据不能再认证。subject 缺失的历史占位行只撤记录主体。
       await checkWritable?.(workspace.dbName);
-      const revokeSubject = target.subject !== null
-        ? `\n             auth::revoke_subject("admin", $subject);`
-        : "";
-      await workspaceDb.query(
-        `BEGIN TRANSACTION;
+      const features = await getFeatures();
+      const forcedDisconnect = features.authRevocation;
+      if (forcedDisconnect) {
+        const revokeSubject = target.subject !== null
+          ? `\n             auth::revoke_subject("admin", $subject);`
+          : "";
+        await workspaceDb.query(
+          `BEGIN TRANSACTION;
              UPDATE $userRecord SET disabled_at = time::now() RETURN NONE;
              auth::revoke_record($userRecord);${revokeSubject}
              COMMIT TRANSACTION;`,
-        revokeSubject
-          ? { userRecord, subject: target.subject }
-          : { userRecord },
-      );
+          revokeSubject
+            ? { userRecord, subject: target.subject }
+            : { userRecord },
+        );
+      } else {
+        await workspaceDb.query(
+          "UPDATE $userRecord SET disabled_at = time::now();",
+          { userRecord },
+        );
+      }
 
       await systemDb.query(
         "UPDATE user_workspace_index SET disabled_at = time::now() WHERE workspace = $workspace AND email = $email;",
         { workspace: workspace.workspaceId, email: target.email },
       );
 
-      return { kind: "removed" };
+      return { kind: "removed", forcedDisconnect };
     },
   };
 }
