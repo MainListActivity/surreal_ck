@@ -1,6 +1,6 @@
 export type TrialJobProgress =
   | { stage: "quota" | "queued" | "members" | "entitlements" | "activation" }
-  | { stage: "templates"; completed: number; total: number };
+  | { stage: "templates"; completed: number; total: number; remainingSeconds?: number };
 
 export type TrialJobAccepted = { jobId: string };
 

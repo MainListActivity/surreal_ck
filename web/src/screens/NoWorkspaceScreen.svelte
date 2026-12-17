@@ -7,6 +7,9 @@
   import { workspaceCatalog } from "../lib/i18n/workspace";
   import { Plus, Info } from "@lucide/svelte";
 
+  import { parseUserFromToken, getToken } from "../lib/auth";
+  import { trialStorage } from "../lib/trial-resume";
+
   // 账号当前没有任何可用 workspace 的空状态屏。
   // 不把用户困在「无工作区」错误里——有创建权限就在这里直接走 D2-06 的创建对话框
   // （与 WorkspaceSwitcher 用的是同一个 CreateWorkspaceDialog，创建逻辑全仓一份）；
@@ -21,7 +24,8 @@
     oncreated?: () => void;
   } = $props();
 
-  let dialogOpen = $state(false);
+  const pending = trialStorage(parseUserFromToken(getToken())?.subject, localStorage, sessionStorage);
+  let dialogOpen = $state(Boolean(pending.getItem("pro-trial-pending-request")));
   const copy = $derived($workspaceCatalog.messages);
 </script>
 
@@ -47,7 +51,7 @@
     {/if}
   </EmptyState>
 
-  {#if dialogOpen}
+  {#if canCreate && dialogOpen}
     <CreateWorkspaceDialog
       onclose={() => (dialogOpen = false)}
       oncreated={() => {

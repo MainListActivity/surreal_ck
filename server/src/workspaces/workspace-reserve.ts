@@ -1,3 +1,4 @@
+import { inventoryReporter, reportBackupVisibility } from "./backup-activity";
 import { refillPriority } from "./refill-priority";
 import { WORKSPACE_TEMPLATE_VERSION as version, loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { z } from "zod";
@@ -20,10 +21,26 @@ const entry = z.object({
 export type Reserve = z.infer<typeof entry>;
 type Db = CreateWorkspaceClient;
 
+const candidateSql = "SELECT * FROM workspace_reserve WHERE ready AND version = $version LIMIT 3;";
+
+export async function reservationSnapshot(system: Db, slug: string, subject: string, dbName: string) {
+  // 同一次往返读取候选、幂等记录、测试标记和备用名称。认领事务内仍重新验证物理身份。
+  const result = await system.query(`
+    SELECT * FROM workspace WHERE slug = $slug LIMIT 1;
+    SELECT expires_at, origin FROM test_subject WHERE subject = $subject LIMIT 1;
+    SELECT VALUE id FROM workspace WHERE db_name = $dbName LIMIT 1;
+    ${candidateSql}
+  `, { version, slug, subject, dbName });
+  if (!Array.isArray(result) || result.length !== 4 || !result.every(Array.isArray)) throw new Error("invalid reservation snapshot");
+  return { existing: [result[0]], testSubjects: [result[1]], conflicts: [result[2]], slots: parseCandidates([result[3]]) };
+}
+
 export async function candidates(system: Db) {
-  const [rows] = z.tuple([z.array(z.unknown())]).parse(await system.query(
-    "SELECT * FROM workspace_reserve WHERE ready AND version = $version LIMIT 3;", { version },
-  ));
+  return parseCandidates(await system.query(candidateSql, { version }));
+}
+
+function parseCandidates(result: unknown) {
+  const [rows] = z.tuple([z.array(z.unknown())]).parse(result);
   return rows.flatMap(raw => {
     const parsed = entry.safeParse(raw);
     return parsed.success && parsed.data.ready && parsed.data.version === version ? [parsed.data] : [];
@@ -164,7 +181,13 @@ export async function buildOneReserve(get: CreateWorkspaceSessionFactory, namesp
     console.info("[reserve] ready", { dbName: name, version, ...counts, pausedMs, ms: Math.round(performance.now() - start) });
     return name;
   } catch (error) {
-    await retireReserve(system, row);
+    try {
+      await retireReserve(system, row);
+    } catch (cleanupError) {
+      if (!signal || signal.aborted) throw cleanupError;
+      // 暂停期间旧会话可能失效。只重新清理原在建登记，绝不重放建库事务。
+      await withRootDatabaseSessions(async fresh => retireReserve(await fresh("_system", namespace), row));
+    }
     throw error;
   }
 }
@@ -213,12 +236,14 @@ export async function reconcileReserves(system: Db) {
   }
 }
 
+const reportInventory = inventoryReporter(count => console.info("[reserve] inventory", { count, version }));
+
 export async function checkReserveHealth(system: Db, send = deliverCompanyOpsAlert) {
   const [count, monitor] = z.tuple([z.number(), z.array(z.object({ due: z.boolean() }))]).parse(await system.query(`
     RETURN array::len((SELECT VALUE id FROM workspace_reserve WHERE ready AND version = $version));
     SELECT empty_since != NONE AND empty_since <= time::now() - 30m AND !alerted AS due FROM workspace_reserve_monitor:pool;
   `, { version }));
-  console.info("[reserve] inventory", { count, version });
+  reportInventory(count);
   if (!count) {
     await system.query("UPDATE workspace_reserve_monitor:pool SET empty_since = time::now() WHERE empty_since = NONE;");
     if (monitor[0]?.due) {
@@ -230,13 +255,14 @@ export async function checkReserveHealth(system: Db, send = deliverCompanyOpsAle
 }
 
 export function startReserveWorker() {
+  reportBackupVisibility();
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const tick = async () => {
     try {
       await withRootDatabaseSessions(async get => {
         const system = await get("_system", env.SURREAL_NS);
-        await reconcileReserves(system);
+        if (!refillPriority.busy) await reconcileReserves(system);
         const count = await checkReserveHealth(system);
         if (count < RESERVE_LIMIT && !refillPriority.busy && !controller.signal.aborted) await buildOneReserve(get, env.SURREAL_NS, controller.signal);
       });

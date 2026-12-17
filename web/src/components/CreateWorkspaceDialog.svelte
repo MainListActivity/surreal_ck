@@ -1,7 +1,8 @@
 <script lang="ts">
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import { api, authFetch } from "../lib/api";
-  import { refresh } from "../lib/auth";
+  import { trialStorage, trialJobId } from "../lib/trial-resume";
+  import { parseUserFromToken, getToken, refresh } from "../lib/auth";
   import { onDestroy, onMount } from "svelte";
   import { switchWorkspace } from "../lib/switch-workspace.svelte";
   import { followTrialJob } from "../lib/trial-job";
@@ -32,9 +33,11 @@
   const language = $derived($workspaceCatalog.language);
   const format = $derived(trialFormat(language));
   // 保存原请求的公开字段，恢复时锁定名称/账户，避免同一幂等键改成另一请求。
+  const subject = parseUserFromToken(getToken())?.subject;
+  const storage = trialStorage(subject, localStorage, sessionStorage);
   const savedRequest = (() => {
     try {
-      const v: unknown = JSON.parse(sessionStorage.getItem("pro-trial-pending-request") ?? "null");
+      const v: unknown = JSON.parse(storage.getItem("pro-trial-pending-request") ?? "null");
       if (typeof v !== "object" || v === null || !("name" in v) || !("slug" in v) || !("accountKey" in v) || !("key" in v)) return null;
       if (typeof v.name !== "string" || typeof v.slug !== "string" || typeof v.accountKey !== "string" || typeof v.key !== "string") return null;
       const offerRevision = "offerRevision" in v && typeof v.offerRevision === "string" ? v.offerRevision : undefined;
@@ -44,16 +47,20 @@
   let requestLocked = $state(savedRequest !== null);
   // 只有恢复上次未完成的请求时才提示“正在恢复”，首次提交不提示。
   let resumed = $state(savedRequest !== null);
-  let requestKey = savedRequest?.key ?? sessionStorage.getItem("pro-trial-request-key") ?? crypto.randomUUID();
+  let requestKey = savedRequest?.key ?? crypto.randomUUID();
   let requestRevision = savedRequest?.offerRevision;
-  let jobId = $state(savedRequest ? sessionStorage.getItem("pro-trial-pending-job") : null);
-  sessionStorage.setItem("pro-trial-request-key", requestKey);
+  let jobId = $state<string | null>(null);
   onMount(() => { void loadAccounts(); });
   async function loadAccounts() {
     try {
       if (!await refresh()) {
         error = { key: "signIn" };
         return;
+      }
+      if (savedRequest?.offerRevision && !jobId) {
+        const id = await trialJobId(savedRequest.accountKey, savedRequest.key);
+        const lookup = await api.api["pro-trial"].jobs[":id"].$get({ param: { id } }, { init: { signal: dialogLifetime.signal } });
+        if (lookup.status !== 404) jobId = id;
       }
       if (jobId) {
         await startOrFollow();
@@ -148,10 +155,14 @@
         return;
       }
       if (dialogLifetime.signal.aborted) return;
+      if (subject !== parseUserFromToken(getToken())?.subject) {
+        error = { key: "sessionExpired" };
+        return;
+      }
       const original = { name: name.trim(), slug, accountKey: accountKey || savedRequest?.accountKey || "", key: requestKey };
       if (!jobId) {
         requestRevision ??= preview!.revision;
-        sessionStorage.setItem("pro-trial-pending-request", JSON.stringify({ ...original, offerRevision: requestRevision }));
+        storage.setItem("pro-trial-pending-request", JSON.stringify({ ...original, offerRevision: requestRevision }));
         requestLocked = true;
       }
       const outcome = await followTrialJob({
@@ -162,7 +173,6 @@
         }),
         get: (id, signal) => api.api["pro-trial"].jobs[":id"].$get({ param: { id } }, { init: { signal } }),
         accepted: id => {
-          sessionStorage.setItem("pro-trial-pending-job", id);
           jobId = id;
         },
         progress: value => { progress = value; },
@@ -176,24 +186,21 @@
       }
       if (outcome.kind === "error") {
         const { code, detail, status } = outcome;
-        sessionStorage.removeItem("pro-trial-pending-job");
         jobId = null;
         if (code === "trial-expired") {
-          sessionStorage.removeItem("pro-trial-pending-request");
+          storage.removeItem("pro-trial-pending-request");
           requestKey = crypto.randomUUID();
           requestRevision = undefined;
-          sessionStorage.setItem("pro-trial-request-key", requestKey);
           requestLocked = false;
           await loadPreview();
         } else if (code === "trial-offer-changed") {
           requestRevision = undefined;
-          sessionStorage.setItem("pro-trial-pending-request", JSON.stringify(original));
+          storage.setItem("pro-trial-pending-request", JSON.stringify(original));
           await loadPreview();
         }
         if (status === 400 || code === "trial-slug-conflict") {
-          sessionStorage.removeItem("pro-trial-pending-request");
+          storage.removeItem("pro-trial-pending-request");
           requestKey = crypto.randomUUID();
-          sessionStorage.setItem("pro-trial-request-key", requestKey);
           requestRevision = undefined;
           requestLocked = false;
         }
@@ -201,10 +208,8 @@
         return;
       }
       pendingEnter = outcome.result.slug;
-      sessionStorage.removeItem("pro-trial-pending-job");
       jobId = null;
-      sessionStorage.removeItem("pro-trial-request-key");
-      sessionStorage.removeItem("pro-trial-pending-request");
+      storage.removeItem("pro-trial-pending-request");
       await retryEnter();
     } catch (e) {
       if (!dialogLifetime.signal.aborted) error = workspaceError("submissionFailed", e);
@@ -299,6 +304,13 @@
 
       {#if progressText}
         <p role="status">{progressText}</p>
+        {#if progress && progress !== "queued" && progress.stage === "templates" && progress.total > 0}
+          <progress value={progress.completed} max={progress.total} aria-label={progressText}></progress>
+          {#if progress.remainingSeconds && progress.completed < progress.total}
+            <p>{copy.provisioning.estimate(format.number(Math.ceil(progress.remainingSeconds / 5) * 5))}</p>
+          {/if}
+        {/if}
+        {#if jobId}<small>{copy.provisioning.background}</small>{/if}
       {:else if errorText}
         <p class="error" role="alert">{errorText}</p>
       {/if}

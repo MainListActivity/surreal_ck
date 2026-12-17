@@ -51,12 +51,20 @@ export class ProTrialJobs {
   private async run(job: LeasedTrialJob, stopped: () => boolean) {
     let lost = false;
     let heartbeating = false;
-    let progressWrite = Promise.resolve();
+    // 进度、心跳、结束状态写同一条 job，排成单写队列。
+    let writes = Promise.resolve();
+    const enqueue = (fn: () => Promise<void>) => {
+      const next = writes.then(fn);
+      writes = next.catch(() => undefined);
+      return next;
+    };
     const canWrite = () => !stopped() && !lost;
     const heartbeat = setInterval(() => {
       if (heartbeating || !canWrite()) return;
       heartbeating = true;
-      void this.jobs.heartbeat(job).then(owned => { lost = !owned; }).catch(() => {
+      void enqueue(async () => {
+        if (canWrite()) lost = !await this.jobs.heartbeat(job);
+      }).catch(() => {
         console.warn("[pro-trial] job heartbeat failed", { job: job.id });
       }).finally(() => { heartbeating = false; });
     }, heartbeatMs);
@@ -65,10 +73,9 @@ export class ProTrialJobs {
       createWorkspace: input => this.creator.createWorkspace({
         ...input,
         onProgress: progress => {
-          progressWrite = progressWrite.catch(() => undefined).then(async () => {
+          return enqueue(async () => {
             if (canWrite()) await this.jobs.progress(job, progress);
           });
-          return progressWrite;
         },
       }),
     });
@@ -85,6 +92,8 @@ export class ProTrialJobs {
           outcome = { state: "failed", error: { status: failure.status, code: failure.code, message: failure.message, retryable } };
         }
       }
+      clearInterval(heartbeat);
+      await writes;
       if (!canWrite()) return;
       if (outcome) await this.jobs.finish(job, outcome);
       else await this.jobs.defer(job);
