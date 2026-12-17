@@ -169,6 +169,96 @@ check_peer_key() {
 # 所以切换窗口内两色都必须 false。
 # 机制：<色>.sole.env 是模板里第二个 EnvironmentFile（列在 unit.env 后，同键覆盖——systemd 实证）；
 # 翻转即改写该文件并重启单元（约 2s 服务中断，c5a6 的不重启入口落地后接进这里）。
+# ---- catalog-mode 运行时接口（c5a6 起）。与 drain 同一认证（root owner netrc）。
+# 只在 404 时判定「旧镜像无此接口」退回重启路径；401/403 说明认证错配，必须人工处理。
+catalog_mode_api() { # $1=port $2=GET|POST [$3=json-body]；stdout 出 body，且 http code 写入 stderr 不行——用 -w 合并
+  local port=$1 method=$2 body=${3:-}
+  if [[ -n $body ]]; then
+    curl --disable --noproxy '*' -sS --max-time 130 --netrc-file "$DRAIN_NETRC" \
+      -H 'Content-Type: application/json' --request "$method" --data "$body" \
+      -w '\n%{http_code}' "http://127.0.0.1:$port/_internal/catalog-mode" 2>/dev/null
+  else
+    curl --disable --noproxy '*' -sS --max-time 8 --netrc-file "$DRAIN_NETRC" \
+      --request "$method" \
+      -w '\n%{http_code}' "http://127.0.0.1:$port/_internal/catalog-mode" 2>/dev/null
+  fi
+}
+
+catalog_mode_has() { # $1=port：有接口返回 0，确定没有返回 1，不确定（认证问题等）也按没有处理但打警告
+  local port=$1 probe
+  probe=$(catalog_mode_api "$port" GET | tail -1)
+  case $probe in
+    200) return 0 ;;
+    404) return 1 ;;
+    *) note "警告: $port catalog-mode 探测 HTTP $probe（非 200/404）——按无接口退回重启路径，人工核对认证"; return 1 ;;
+  esac
+}
+
+catalog_field() { # stdin=json body（去掉末行 http code）$1=字段名
+  python3 -c '
+import json, sys
+try:
+    s = json.load(sys.stdin)
+    v = s.get(sys.argv[1])
+    print("null" if v is None else (str(v).lower() if isinstance(v, bool) else v))
+except Exception:
+    print("null")
+' "$1"
+}
+
+# 运行时切换 sole，成功（HTTP 200 且 effective 与目标一致）返回 0；409/超时/不一致非零。
+# 转 false 时另校验 drained——端点在预算耗尽后也会返回 200 快照，drained=false 不算成功。
+sole_runtime_apply() { # $1=color $2=true|false [$3=wait_ms 默认 120000]
+  local color=$1 val=$2 wait_ms=${3:-120000} port out code body eff drained
+  port=$(color_port "$color")
+  out=$(catalog_mode_api "$port" POST "{\"sole\": $val, \"wait_ms\": $wait_ms}")
+  code=$(printf '%s' "$out" | tail -1)
+  body=$(printf '%s' "$out" | sed '$d')
+  if [[ $code == 409 ]]; then
+    local ra; ra=$(printf '%s' "$body" | catalog_field retry_after_seconds)
+    note "catalog-mode $color 转 $val 被拒（409）——retry_after_seconds=$ra"
+    return 1
+  fi
+  [[ $code == 200 ]] || { note "catalog-mode $color 转 $val HTTP $code——非明确成功"; return 1; }
+  eff=$(printf '%s' "$body" | catalog_field effective)
+  [[ $eff == "$val" ]] || { note "catalog-mode $color 转 $val 后 effective=$eff——非明确成功"; return 1; }
+  if [[ $val == false ]]; then
+    drained=$(printf '%s' "$body" | catalog_field drained)
+    [[ $drained == true ]] || { note "catalog-mode $color 转 false 后 drained=$drained——旧目录事务未排空"; return 1; }
+  fi
+  return 0
+}
+
+# 对齐启动参数（只写文件不重启）——运行值已由接口翻转，重启回落启动参数，文件必须同步
+sole_env_write() { # $1=color $2=true|false
+  local color=$1 val=$2 f tmp
+  f=$(sole_env_file "$color")
+  mkdir -p "$BG_ENV_DIR"
+  tmp=$(mktemp "$BG_ENV_DIR/.sole.XXXXXX")
+  chmod 600 "$tmp"
+  printf '# 由 surrealdb-bg-update.sh sole-writer 写入，不要手改——翻转用同一子命令。\nSURREAL_BG_SOLE_WRITER=%s\n' "$val" > "$tmp"
+  chmod 644 "$tmp"
+  mv "$tmp" "$f"
+}
+
+# 统一入口：有接口走运行时翻转+文件对齐（不重启），没有退回写文件+重启
+sole_writer_apply_smart() { # $1=color $2=true|false
+  local color=$1 val=$2 port
+  port=$(color_port "$color")
+  if systemctl is-active --quiet "$UNIT_PREFIX@$color.service" && catalog_mode_has "$port"; then
+    if sole_runtime_apply "$color" "$val"; then
+      sole_env_write "$color" "$val"
+      note "catalog-mode $color=$val 运行时生效且启动参数已对齐（未重启）"
+      return 0
+    fi
+    note "catalog-mode $color 运行时转 $val 未获明确成功——中止，不碰另一色"
+    return 1
+  fi
+  # 接口不可用（旧镜像/单元未激活）——退回写文件+重启路径
+  sole_writer_apply "$color" "$val" || fail "sole-writer $color $val 未获明确成功——人工核对"
+}
+
+
 sole_env_file() { echo "$BG_ENV_DIR/$1.sole.env"; }
 
 sole_state() { # 按配置输出 true|false；文件缺失/无 true 行即 false（unit.env 兜底默认）
@@ -176,9 +266,19 @@ sole_state() { # 按配置输出 true|false；文件缺失/无 true 行即 false
   if [[ -f $f ]] && grep -q '^SURREAL_BG_SOLE_WRITER=true' "$f" 2>/dev/null; then echo true; else echo false; fi
 }
 
-sole_runtime() { # 运行值 true|false|unknown——podman inspect 容器实际环境，不看配置
+sole_runtime() { # 运行值 true|false|unknown——有 catalog-mode 接口读 effective（运行时翻转的权威值），
+  # 旧镜像退回 podman inspect 容器启动环境
   local color=$1
   systemctl is-active --quiet "$UNIT_PREFIX@$color.service" || { echo unknown; return; }
+  local port out code body eff
+  port=$(color_port "$color")
+  out=$(catalog_mode_api "$port" GET 2>/dev/null)
+  code=$(printf '%s' "$out" | tail -1)
+  if [[ $code == 200 ]]; then
+    body=$(printf '%s' "$out" | sed '$d')
+    eff=$(printf '%s' "$body" | catalog_field effective)
+    case $eff in true|false) echo "$eff"; return ;; esac
+  fi
   local v
   v=$(podman inspect "surrealdb-$color" 2>/dev/null | python3 -c "
 import json, sys
@@ -878,7 +978,20 @@ cmd_switch_inner() {
   # sole-writer $old false（约 2s 重启）。配置与运行值不一致或存在机制外 drop-in 同样中止。
   sole_consistency_check blue; sole_consistency_check green
   local sb sg; sb=$(sole_effective blue); sg=$(sole_effective green)
-  [[ $sb == false && $sg == false ]] || fail "切换要求两色 SOLE_CATALOG_WRITER 都是 false（当前 blue=$sb green=$sg）——先执行 sole-writer $old false 再重试"
+  if [[ $sg == true || $sb == true ]]; then
+    # 接流色是 true 且另一色 false：有 catalog-mode 接口就自动运行时转 false（排空旧目录
+    # 事务、不重启）；无接口维持原硬门——人工 sole-writer 重启后再来。POST 未获明确成功不起另一色。
+    local acsol; acsol=$(sole_effective "$old")
+    local othersol; othersol=$(sole_effective "$color")
+    if [[ $acsol == true && $othersol == false ]] && systemctl is-active --quiet "$UNIT_PREFIX@$old.service" && catalog_mode_has "$(color_port "$old")"; then
+      note "接流色 $old 运行值 true——经 catalog-mode 接口转 false 并等待目录事务排空（不重启）"
+      sole_runtime_apply "$old" false || fail "catalog-mode 转 false 未获明确成功——中止，未启动另一色"
+      sole_env_write "$old" false
+      note "$old catalog-mode effective=false 且 drained——启动参数已对齐"
+    else
+      fail "切换要求两色 SOLE_CATALOG_WRITER 都是 false（当前 blue=$sb green=$sg）——先执行 sole-writer $old false 再重试"
+    fi
+  fi
   # 启动新色前再核对一次接流色的运行值（配置可能在核对后被改）
   [[ $(sole_runtime "$old") == false ]] || fail "接流色 $old 运行值非 false——中止"
   note "sole 门 ok: 两色均 false（含运行值）"
@@ -939,8 +1052,20 @@ cmd_stop_old_inner() {
   # 稳态恢复：切换窗口结束，接流色回到 SOLE=true（生产实测 false 代价大：
   # 空闲 CPU 1.90/0.76 核、kv_scan 3949/823 每秒）。重启约 2s 服务中断。
   if [[ $(sole_state "$ac") == false ]]; then
-    note "恢复稳态: sole-writer $ac true（接流色重启约 2s）"
-    sole_writer_apply "$ac" true
+    # 有接口：运行时转 true（409 内建重试覆盖旧节点心跳消散期，不重启）；
+    # 无接口退回重启路径。转 true 失败不致命——运行值停 false 是安全降级，人工补即可。
+    if systemctl is-active --quiet "$UNIT_PREFIX@$ac.service" && catalog_mode_has "$(color_port "$ac")"; then
+      note "恢复稳态: catalog-mode $ac true（运行时，不重启）"
+      if sole_runtime_apply "$ac" true; then
+        sole_env_write "$ac" true
+        note "catalog-mode $ac=true 生效且启动参数已对齐"
+      else
+        note "警告: catalog-mode $ac 转 true 未获明确成功——运行值保持 false（安全降级），启动参数未改；人工核对后重试 sole-writer $ac true"
+      fi
+    else
+      note "恢复稳态: sole-writer $ac true（旧镜像无接口——接流色重启约 2s）"
+      sole_writer_apply "$ac" true
+    fi
   fi
   rm -f "$STATE/op-in-progress"
   trap - ERR HUP INT TERM EXIT
@@ -959,8 +1084,14 @@ cmd_rollback_inner() {
   sole_consistency_check blue; sole_consistency_check green
   local ac; ac=$(active_color)
   if [[ $ac == blue || $ac == green ]] && [[ $(sole_effective "$ac") == true ]]; then
-    note "接流色 $ac 运行值为 true——自动转 false 再回滚（重启约 2s）"
-    sole_writer_apply "$ac" false
+    if systemctl is-active --quiet "$UNIT_PREFIX@$ac.service" && catalog_mode_has "$(color_port "$ac")"; then
+      note "接流色 $ac 运行值为 true——经 catalog-mode 接口转 false 再回滚（不重启）"
+      sole_runtime_apply "$ac" false || fail "catalog-mode 转 false 未获明确成功——中止回滚"
+      sole_env_write "$ac" false
+    else
+      note "接流色 $ac 运行值为 true——自动转 false 再回滚（旧镜像无接口，重启约 2s）"
+      sole_writer_apply "$ac" false
+    fi
   fi
   [[ $(sole_effective "$color") == false ]] || fail "回退目标色 $color 有效值为 true——先 sole-writer $color false"
   systemctl start "$UNIT_PREFIX@$color.service" 2>/dev/null || true

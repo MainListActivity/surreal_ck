@@ -8,7 +8,11 @@
   25 表计数 546 对 97ms。稳态接流色必须 true。
 - **切换窗口两色必须都 false**：true 模式跨事务复用目录缓存，另一节点的目录变更不可见——并行期 DDL 会分叉。
 - 实现：模板第二个 EnvironmentFile `<色>.sole.env` 覆盖 unit.env 兜底（systemd 实证后者覆盖前者）；
-  `sole-writer` 子命令改写该文件并重启单元（约 2s 服务中断）。c5a6 的不重启入口落地后接进此处。
+  `sole-writer` 子命令优先走 c5a6 起的 `/_internal/catalog-mode` 运行时接口（POST 翻转即刻生效、
+  不重启）；接口 404/缺失（旧镜像）才退回改写文件+重启（约 2s 服务中断）。
+  运行时翻转后脚本立刻把 sole.env 启动参数写成同一值——接口只改内存，重启回落启动参数，
+  不对齐会在机器重启后悄悄变回。POST 未拿到明确成功（HTTP 200 且快照 effective 与目标一致、
+  转 false 还须 drained=true）脚本中止且不起另一色。
 - `sole-writer <色> true` 只允许打在接流色上（双 true 是目录分叉风险，脚本硬拒绝）。
 - switch 的 sole 门：任一色为 true 即中止；门读的是 podman inspect 容器运行值，不只是 sole.env 配置——配置与运行值不一致、或 service.d 下存在覆盖 ExecStart 的机制外 drop-in，同样中止。
 - stop-old 自动恢复：旧色停掉后接流色自动回 true（重启约 2s，演练机实证容器内 env 生效）。
