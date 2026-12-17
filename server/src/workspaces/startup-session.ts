@@ -58,10 +58,33 @@ export async function startWorkspaceSession({ user, workspaceSlug, listOnly }: {
       return "unknown";
     }
   };
+  // 待绑定邀请：登记行按 email 落在名单里但 subject 未绑（受邀未激活的常态）。
+  // 绑定必须仍走 switchWorkspace 的完整校验（邮件匹配、空 subject、配额资格、停用拒绝），
+  // 本流程不复制绑定逻辑、不放松 member-recheck「查不到就算已移除」的安全语义。
+  const bindPendingInvite = async (dbName: string): Promise<SurrealTokenScope | null> => {
+    if (!user.email) return null;
+    try {
+      const result = await deps.workspaceScope.switchWorkspace({
+        subject: user.subject, email: user.email, dbName,
+      });
+      if (result.kind === "switched" && result.scope.db === dbName) return result.scope;
+    } catch {
+      // 绑定读取失败按未绑定处理——后面的核验仍按原语义拒绝或报 unavailable
+    }
+    return null;
+  };
   const assertCurrentMember = async (scope: SurrealTokenScope) => {
-    const state = await currentRole(scope.db);
+    let state = await currentRole(scope.db);
+    let expected = scope.ac;
+    if (state !== expected) {
+      const bound = await bindPendingInvite(scope.db);
+      if (bound) {
+        expected = bound.ac;
+        state = await currentRole(scope.db);
+      }
+    }
     if (state === "unknown") throw new HttpError(503, "workspace-startup-membership-unavailable", "Current workspace membership could not be verified");
-    if (state !== scope.ac) throw forbidden();
+    if (state !== expected) throw forbidden();
     assertUnexpired();
   };
   const { workspaces, canCreate } = await deps.workspaceScope.listWorkspaces({ subject: user.subject, email: user.email });
@@ -83,9 +106,19 @@ export async function startWorkspaceSession({ user, workspaceSlug, listOnly }: {
         const item = workspaces[index]!;
         if (slugCounts.get(item.slug) !== 1 || !isWorkspaceScopeTarget(item.dbName)) continue;
         try {
-          const proof = await deps.workspaceScope.resolveStartupChoice({
+          let proof = await deps.workspaceScope.resolveStartupChoice({
             subject: user.subject, dbName: item.dbName, workspaceSlug: item.slug,
           });
+          if (proof.kind !== "active" && user.email) {
+            // 待绑定邀请不出现在选择器里用户就不知道自己被邀请了：
+            // 先走 switchWorkspace 的校验绑定，再用同一证明复核。
+            const bound = await bindPendingInvite(item.dbName);
+            if (bound) {
+              proof = await deps.workspaceScope.resolveStartupChoice({
+                subject: user.subject, dbName: item.dbName, workspaceSlug: item.slug,
+              });
+            }
+          }
           if (proof.kind === "active" && proof.scope.db === item.dbName && proof.scope.ac === item.role) checked[index] = item;
         } catch {
           unavailable = true;

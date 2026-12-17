@@ -495,7 +495,7 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
       try {
         // Query human users matching current subject or email
         const userQueryResult = await targetClient.query(
-          `SELECT id, subject, email, is_admin FROM user WHERE kind = 'human' AND (subject = $subject OR email = $email);`,
+          `SELECT id, subject, email, is_admin, disabled_at FROM user WHERE kind = 'human' AND (subject = $subject OR email = $email);`,
           { subject: input.subject, email: row.email },
         );
 
@@ -511,8 +511,11 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
           correctedRole = exactMatch.is_admin === true ? "admin" : "participant";
         } else {
           // Scenario B: Match by email and bind subject (if subject is empty)
+          // 停用行绝不绑定——撤权语义优先：绑上停用行既不恢复访问（member-recheck
+          // 仍按 disabled_at 拒绝），又污染登记，让「已停用」和「待激活」无法区分。
           const bindableMatch = workspaceUsers.find(
-            (u: any) => u.email === row.email && (u.subject === null || u.subject === undefined || u.subject === ""),
+            (u: any) => u.email === row.email && (u.subject === null || u.subject === undefined || u.subject === "")
+              && (u.disabled_at === null || u.disabled_at === undefined),
           );
 
           if (bindableMatch) {

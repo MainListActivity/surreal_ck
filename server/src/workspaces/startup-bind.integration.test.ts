@@ -1,0 +1,228 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Surreal } from "surrealdb";
+import { ensureSystemSchema } from "../db/system-schema";
+import { createMemberRecheckReader } from "./member-recheck";
+import { createWorkspaceScopeModule } from "./workspace-scope";
+import { startWorkspaceSession } from "./startup-session";
+
+// 启动流程的待绑定邀请（登记行与库内 user 的 subject 均为空）回归：
+// 真实 fork 上复现 #1046 引入的「第一次登录的受邀成员进不去」。
+const run = process.env.RUN_LOCAL_SURREALDB_STARTUP_BIND_TESTS === "1";
+const localTest = test.skipIf(!run);
+const sessions = new Map<string, Surreal>();
+let directory = "";
+let server: ReturnType<typeof Bun.spawn> | undefined;
+let endpoint = "";
+
+async function freePort(): Promise<number> {
+  return await new Promise((resolve, reject) => {
+    const listener = createServer();
+    listener.once("error", reject);
+    listener.listen(0, "127.0.0.1", () => {
+      const address = listener.address();
+      if (!address || typeof address === "string") return reject(new Error("no test port"));
+      listener.close(() => resolve(address.port));
+    });
+  });
+}
+
+async function getDbSession(database: string): Promise<Surreal> {
+  const existing = sessions.get(database);
+  if (existing) return existing;
+  const db = new Surreal();
+  await db.connect(`${endpoint}/rpc`, {
+    authentication: { username: "root", password: "root" },
+    namespace: "main",
+    database,
+  });
+  sessions.set(database, db);
+  return db;
+}
+
+const WS = ["ws_sa", "ws_sb"] as const;
+
+beforeAll(async () => {
+  if (!run) return;
+  directory = await mkdtemp(join(tmpdir(), "surreal-ck-startup-bind-"));
+  endpoint = `ws://127.0.0.1:${await freePort()}`;
+  server = Bun.spawn([
+    process.env.SURREAL_BINARY ?? "surreal", "start", "--no-banner", "--log", "none",
+    "--bind", endpoint.slice(5), "--user", "root", "--pass", "root",
+    `rocksdb:${join(directory, "data")}`,
+  ], { stdout: "ignore", stderr: "pipe" });
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const probe = Bun.spawn([process.env.SURREAL_BINARY ?? "surreal", "is-ready", "--endpoint", endpoint], {
+      stdout: "ignore", stderr: "ignore",
+    });
+    if (await probe.exited === 0) break;
+    if (attempt === 49) throw new Error("local SurrealDB did not become ready");
+    await Bun.sleep(100);
+  }
+  const bootstrap = new Surreal();
+  await bootstrap.connect(`${endpoint}/rpc`, { authentication: { username: "root", password: "root" } });
+  await bootstrap.query("DEFINE NAMESPACE IF NOT EXISTS main; USE NS main; DEFINE DATABASE IF NOT EXISTS _system; DEFINE DATABASE IF NOT EXISTS ws_sa; DEFINE DATABASE IF NOT EXISTS ws_sb;");
+  await bootstrap.close();
+
+  const system = await getDbSession("_system");
+  await ensureSystemSchema(system, { namespace: "main" });
+  for (const [i, db] of WS.entries()) {
+    const ws = String.fromCharCode(97 + i); // a / b
+    await system.query(`
+      CREATE workspace:${ws} CONTENT {
+        slug: "slug-${ws}", db_name: $db, name: $db, status: "active", owner_subject: "admin-sub",
+        desired_entitlement: resource_entitlement:one, applied_entitlement: resource_entitlement:one,
+        desired_quota_projection: quota_policy_projection:one, applied_quota_projection: quota_policy_projection:one,
+        quota_migration_state: "native_verified"
+      };
+      CREATE workspace_quota_runtime:${ws} CONTENT {
+        workspace: workspace:${ws}, sync_state: "in_sync", service_mode: "standard",
+        quota_compliance: "compliant", capacity_state: "normal", ledger_state: "ready", usage_trusted: true,
+        last_native_audit_at: time::now()
+      };
+    `, { db });
+    const session = await getDbSession(db);
+    await session.query(`
+      DEFINE TABLE user SCHEMALESS;
+      DEFINE INDEX user_email_unique ON TABLE user FIELDS email UNIQUE;
+      CREATE user:admin CONTENT {
+        email: "admin@example.test", subject: "admin-sub", kind: "human",
+        is_admin: true, disabled_at: NONE
+      };
+    `);
+  }
+}, 30000);
+
+afterAll(async () => {
+  await Promise.all([...sessions.values()].map((db) => db.close()));
+  sessions.clear();
+  server?.kill();
+  if (server) await server.exited;
+  if (directory) await rm(directory, { recursive: true, force: true });
+});
+
+/** 造一个「邀请未激活」状态：登记行与库内 user 的 subject 都为空（member-manager 对 provisioned 账号的真实写法）。 */
+async function plantUnboundInvite(db: string, wsSlug: string, email: string, admin = false) {
+  const system = await getDbSession("_system");
+  await system.query(`INSERT INTO user_workspace_index {
+    subject: NONE, email: $email, workspace: (SELECT VALUE id FROM ONLY workspace WHERE slug = $slug LIMIT 1),
+    db_name: $db, role: $role, disabled_at: NONE, joined_at: time::now()
+  };`, { email, slug: wsSlug, db, role: admin ? "admin" : "participant" });
+  await (await getDbSession(db)).query(
+    `CREATE user CONTENT { email: $email, subject: NONE, kind: "human", is_admin: $admin, disabled_at: NONE };`,
+    { email, admin },
+  );
+}
+
+async function plantBoundMembership(db: string, wsSlug: string, email: string, subject: string) {
+  const system = await getDbSession("_system");
+  await system.query(`INSERT INTO user_workspace_index {
+    subject: $subject, email: $email, workspace: (SELECT VALUE id FROM ONLY workspace WHERE slug = $slug LIMIT 1),
+    db_name: $db, role: "participant", disabled_at: NONE, joined_at: time::now()
+  };`, { email, slug: wsSlug, db, subject });
+  await (await getDbSession(db)).query(
+    `CREATE user CONTENT { email: $email, subject: $subject, kind: "human", is_admin: false, disabled_at: NONE };`,
+    { email, subject },
+  );
+}
+
+function makeDeps(subject = "x") {
+  const workspaceScope = createWorkspaceScopeModule({ getDbSession, namespace: "main" });
+  const readMember = createMemberRecheckReader(getDbSession);
+  let lastSubject = subject;
+  let lastScope: { db: string; ac: string } | undefined;
+  return {
+    workspaceScope,
+    readMember,
+    idp: {
+      updateUserScope: async ({ scope }: { scope: { db: string; ac: string } }) => { lastScope = scope; return { accessToken: "issued-token" }; },
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any,
+    verifyIssued: async () => ({ db: lastScope?.db ?? "ws_sa", ac: lastScope?.ac ?? "participant", RL: [lastScope?.ac === "admin" ? "Owner" : "Editor"], ns: "main", sub: lastSubject, iss: "i", exp: Math.floor(Date.now() / 1000) + 300 }),
+  };
+}
+
+function makeUser(subject: string, email: string, rawScope?: { db: string; ac: string }) {
+  const exp = Math.floor(Date.now() / 1000) + 600;
+  return {
+    subject, email, rawToken: "raw-token",
+    raw: {
+      exp, iss: "i", sub: subject,
+      ...(rawScope ? { ns: "main", db: rawScope.db, ac: rawScope.ac, RL: [rawScope.ac === "admin" ? "Owner" : "Editor"] } : {}),
+    },
+  };
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function expectStartupError(promise: Promise<any>) {
+  try {
+    await promise;
+    return null;
+  } catch (error) {
+    return error as { status?: number; code?: string; message?: string };
+  }
+}
+
+localTest("只有一个待绑定邀请 + 登录票已带该库：应绑定后进入，而不是 403", async () => {
+  const email = "s1@example.test";
+  await plantUnboundInvite("ws_sa", "slug-a", email);
+  const deps = makeDeps();
+  const user = makeUser("s1-sub", email, { db: "ws_sa", ac: "participant" });
+  const result = await startWorkspaceSession({ user }, deps);
+  expect(result.kind).toBe("selected");
+  // 绑定真实发生：登记行与库内 user 都按 subject 绑好
+  const system = await getDbSession("_system");
+  const rows = await system.query(
+    "SELECT subject FROM user_workspace_index WHERE email = $email AND disabled_at = NONE;", { email },
+  ) as Array<Array<{ subject?: string }>>;
+  expect(rows[0]?.[0]?.subject).toBe("s1-sub");
+  const users = await (await getDbSession("ws_sa")).query(
+    "SELECT subject FROM user WHERE email = $email;", { email },
+  ) as Array<Array<{ subject?: string }>>;
+  expect(users[0]?.[0]?.subject).toBe("s1-sub");
+});
+
+localTest("只有一个待绑定邀请 + 登录票未带该库：走切库绑定可进入", async () => {
+  const email = "s3@example.test";
+  await plantUnboundInvite("ws_sa", "slug-a", email);
+  const deps = makeDeps("s3-sub");
+  const user = makeUser("s3-sub", email);
+  const result = await startWorkspaceSession({ user }, deps);
+  expect(result.kind).toBe("selected");
+});
+
+localTest("已有一个工作区又收到新邀请：待绑定邀请应出现在选择器里", async () => {
+  const email = "s2@example.test";
+  const subject = "s2-sub";
+  await plantBoundMembership("ws_sa", "slug-a", email, subject);
+  await plantUnboundInvite("ws_sb", "slug-b", email);
+  const deps = makeDeps(subject);
+  const user = makeUser(subject, email);
+  const result = await startWorkspaceSession({ user, listOnly: true }, deps);
+  expect(result.kind).toBe("choices");
+  if (result.kind !== "choices") throw new Error("unreachable");
+  const slugs = result.workspaces.map((w) => w.slug).sort();
+  expect(slugs).toEqual(["slug-a", "slug-b"]);
+});
+
+localTest("库内用户已停用：不能借绑定获得访问，返回拒绝且不写绑定", async () => {
+  const email = "s4@example.test";
+  await plantUnboundInvite("ws_sa", "slug-a", email);
+  // 停用库内 user——撤权语义：disabled_at 置位
+  await (await getDbSession("ws_sa")).query(
+    "UPDATE user SET disabled_at = time::now() WHERE email = $email;", { email },
+  );
+  const deps = makeDeps();
+  const user = makeUser("s4-sub", email, { db: "ws_sa", ac: "participant" });
+  const error = await expectStartupError(startWorkspaceSession({ user }, deps));
+  expect(error).not.toBeNull();
+  expect([403, 503]).toContain(error?.status);
+  // 不得写入任何绑定
+  const users = await (await getDbSession("ws_sa")).query(
+    "SELECT subject FROM user WHERE email = $email;", { email },
+  ) as Array<Array<{ subject?: string }>>;
+  expect(users[0]?.[0]?.subject).toBeUndefined();
+});
