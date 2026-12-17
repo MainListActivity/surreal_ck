@@ -64,3 +64,25 @@ export function probeServerFeatures(): Promise<ServerFeatures> {
   }
   return cache;
 }
+
+/** 探测指定 SurrealDB URL 的节点功能（集成测试指向自备实例；失败按不支持）。 */
+export async function probeServerFeaturesFromUrl(surrealUrl: string): Promise<ServerFeatures> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
+  try {
+    const response = await fetch(featuresEndpoint(surrealUrl), { signal: controller.signal });
+    if (!response.ok) return UNSUPPORTED;
+    const body = (await response.json()) as Record<string, unknown>;
+    return {
+      authRevocation: body.auth_revocation === true,
+      catalogMode: body.catalog_mode === true,
+    };
+  } catch {
+    return UNSUPPORTED;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+/** 测试与自检用：不做缓存的批量判断。 */
+export const serverFeaturesUnsupported: ServerFeatures = UNSUPPORTED;

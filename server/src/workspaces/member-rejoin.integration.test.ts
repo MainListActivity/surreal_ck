@@ -7,6 +7,7 @@ import { RecordId, Surreal } from "surrealdb";
 import { ensureSystemSchema } from "../db/system-schema";
 import { createMemberManager } from "./member-manager";
 import { createWorkspaceScopeModule } from "./workspace-scope";
+import { probeServerFeaturesFromUrl } from "../db/server-features";
 
 const run = process.env.RUN_LOCAL_SURREALDB_MEMBER_REJOIN_TESTS === "1";
 const localTest = test.skipIf(!run);
@@ -97,7 +98,8 @@ afterAll(async () => {
 });
 
 localTest("remove → re-add → switch retains one index row and repairs legacy duplicate rows", async () => {
-  const manager = createMemberManager({ getDbSession, namespace: "main" });
+  const features = await probeServerFeaturesFromUrl(endpoint);
+  const manager = createMemberManager({ getDbSession, namespace: "main", getFeatures: async () => features });
   const scope = createWorkspaceScopeModule({ getDbSession, namespace: "main" });
   const input = { callerSubject: "admin-sub", slug: "abc", email: "member@example.test", isAdmin: false };
   const identity = { subject: "member-sub", email: input.email, workspaceSlug: "abc" };
@@ -109,7 +111,10 @@ localTest("remove → re-add → switch retains one index row and repairs legacy
     "SELECT id FROM user WHERE email = $email;", { email: input.email },
   ) as Array<Array<{ id: unknown }>>;
   const userId = (userRows[0]?.[0]?.id as RecordId).id as string;
-  expect(await manager.removeMember({ callerSubject: "admin-sub", slug: "abc", userId })).toEqual({ kind: "removed" });
+  const removal = await manager.removeMember({ callerSubject: "admin-sub", slug: "abc", userId });
+  expect(removal.kind).toBe("removed");
+  // 是否强制断开取决于该节点能力，与 features 声明一致即可（两版二进制矩阵都须成功）。
+  if (removal.kind === "removed") expect(removal.forcedDisconnect).toBe(features.authRevocation);
   expect(await scope.listWorkspaces(identity)).toMatchObject({ workspaces: [] });
   expect(await manager.addMember(input)).toEqual({ kind: "added" });
   expect(await scope.switchWorkspace(identity)).toEqual({ kind: "switched", scope: { db: "ws_abc", ac: "participant" } });
