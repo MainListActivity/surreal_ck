@@ -34,6 +34,17 @@ TERMINAL_NOTES = {
     "failed": {"bridge_health_failed", "release_failed"},
     "rolled-back": {"previous_restored"},
 }
+PAGES_ATTEMPT = re.compile(r"[1-9][0-9]{0,5}")
+PAGES_GUARD_OUTCOMES = {
+    "baseline_unverified": "未发布：上一个正式版本没有通过预检",
+    "publish_unconfirmed": "无法确认本次应用部署",
+    "superseded": "检测到其他部署，未覆盖其他版本",
+    "probe_unavailable": "无法确认公开页面，不自动回滚",
+    "status_unconfirmed": "独立状态页未通过检查，未回滚应用",
+    "rolled_back_verified": "公开入口异常，已自动回滚并复核",
+    "rollback_unverified": "公开入口异常，无法确认回滚",
+    "guard_error": "路由保护未完成",
+}
 UNIT = re.compile(r"[A-Za-z0-9:_.@\\-]+\.(service|timer)")
 UNIT_PROPERTIES = ("Result", "ExecMainStatus", "ExecMainExitTimestamp", "InvocationID")
 TIMEOUT_SECONDS = 10
@@ -158,6 +169,17 @@ def build_deploy_alert(run_id, sha, state_dir, now):
         "severity": "critical",
         "title": "Hono origin 生产发布失败",
         "detail": {"run_url": RUN_URL + run_id, "target_sha": sha, "state": state, "note": note},
+        "source": "surreal-ck-host",
+        "occurred_at": now.isoformat().replace("+00:00", "Z"),
+    }
+
+
+def build_pages_guard_alert(run_id, attempt, sha, outcome, now):
+    return {
+        "key": f"production-app-pages-guard:{run_id}:{attempt}",
+        "severity": "warning" if outcome in {"rolled_back_verified", "superseded", "status_unconfirmed"} else "critical",
+        "title": f"应用公开入口保护：{PAGES_GUARD_OUTCOMES[outcome]}",
+        "detail": {"run_url": RUN_URL + run_id, "attempt": attempt, "target_sha": sha, "state": outcome},
         "source": "surreal-ck-host",
         "occurred_at": now.isoformat().replace("+00:00", "Z"),
     }
@@ -298,6 +320,7 @@ def main(argv=None, now=None, opener=None, state_reader=unit_state, hostname=soc
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--unit")
     target.add_argument("--release", nargs=2, metavar=("RUN_ID", "TARGET_SHA"))
+    target.add_argument("--pages-guard", nargs=4, metavar=("RUN_ID", "ATTEMPT", "TARGET_SHA", "OUTCOME"))
     target.add_argument("--main-gap", nargs=3, metavar=("RUN_ID", "TARGET_SHA", "MINUTES"))
     target.add_argument("--backup-check", nargs=2, metavar=("KIND", "CATEGORY"),
                         help="备份巡检的固定分类；只允许 company/main，不使用 webhook 或 journal")
@@ -317,6 +340,12 @@ def main(argv=None, now=None, opener=None, state_reader=unit_state, hostname=soc
         if not args.company_only or not RUN_ID.fullmatch(run_id) or not SHA.fullmatch(sha):
             print("[ops-alert] 发布告警参数无效", file=sys.stderr)
             return 2
+    if args.pages_guard:
+        pages_run, pages_attempt, pages_sha, outcome = args.pages_guard
+        if (not args.company_only or not RUN_ID.fullmatch(pages_run) or not PAGES_ATTEMPT.fullmatch(pages_attempt)
+                or not SHA.fullmatch(pages_sha) or outcome not in PAGES_GUARD_OUTCOMES):
+            print("[ops-alert] Pages 公开入口告警参数无效", file=sys.stderr)
+            return 2
     if args.main_gap:
         gap_run_id, gap_sha, gap_minutes_text = args.main_gap
         if (not args.company_only or not RUN_ID.fullmatch(gap_run_id) or not SHA.fullmatch(gap_sha)
@@ -333,6 +362,16 @@ def main(argv=None, now=None, opener=None, state_reader=unit_state, hostname=soc
     except ValueError as error:
         print(f"[ops-alert] {error}", file=sys.stderr)
         return 1
+    if args.pages_guard:
+        if not company or (company["ns"], company["db"]) != ("company", "main"):
+            print("[ops-alert] Pages 公开入口告警仅允许已配置的 company/main 出口", file=sys.stderr)
+            return 1
+        timestamp = now or datetime.datetime.now(datetime.timezone.utc)
+        return deliver_once(
+            f"pages-guard-{pages_run}-{pages_attempt}",
+            build_pages_guard_alert(pages_run, pages_attempt, pages_sha, outcome, timestamp),
+            args.deploy_state_dir, company, timestamp, opener,
+        )
     if args.backup_check:
         if not company or (company["ns"], company["db"]) != ("company", "main"):
             print("[ops-alert] 备份巡检仅允许已配置的 company/main 出口", file=sys.stderr)

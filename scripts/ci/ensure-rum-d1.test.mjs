@@ -73,6 +73,8 @@ test("edge deploy workflow owns the diagnostic output on success and failure", (
     const fixture = path.join(dir, "scripts/ci");
     mkdirSync(fixture, { recursive: true });
     writeFileSync(path.join(fixture, "ensure-rum-d1.sh"), "exit 0\n");
+    writeFileSync(path.join(fixture, "wrangler-production.sh"),
+      readFileSync(new URL("./wrangler-production.sh", import.meta.url)));
     writeFileSync(path.join(dir, "pnpm"), `#!/bin/bash\necho '${marker} ${uid}'\necho '${marker}' >&2\nexit "$MODE"\n`, { mode: 0o700 });
     for (const mode of [0, 1]) {
       const job = spawnSync("bash", ["-e", "-c", body], {

@@ -226,6 +226,12 @@ jobs:
       - name: Check no third-party font references in build output
         run: node web/scripts/check-no-thirdparty-fonts.mjs web/dist
 
+      - name: Verify public Pages entrypoints using the production Wrangler version
+        run: |
+          node --test scripts/ci/pages-release-guard.test.mjs
+          node status/build.mjs
+          node scripts/ci/pages-route-wrangler.mjs
+
       - name: Check bundle budget
         # 首屏入口/App chunk/xlsx 拆分预算；随 checks job 并行执行，不占关键路径
         run: node scripts/ci/bundle-budget.mjs
