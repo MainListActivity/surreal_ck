@@ -1,4 +1,4 @@
-import { refillPriority } from "./refill-priority";
+import { RefillPriority, refillPriority } from "./refill-priority";
 import { describe, expect, spyOn, test } from "bun:test";
 import { Hono } from "hono";
 import { ProTrialService, type TrialClaim, type TrialStore } from "./pro-trial";
@@ -116,6 +116,7 @@ describe("explicit Pro trial service", () => {
     expect(h.calls).toHaveLength(0);
   });
   test("slow delivery responds pending without releasing its lease or starting it twice", async () => {
+    const priority = new RefillPriority();
     const deliver = Promise.withResolvers<CreateWorkspaceResult>();
     const finished = Promise.withResolvers<void>();
     let state: TrialClaim["state"] = "provisioning";
@@ -125,7 +126,7 @@ describe("explicit Pro trial service", () => {
       reminder: async () => null,
       accounts: async () => [], offer: async () => claim.offer, status: async () => null,
       claim: async () => {
-        expect(refillPriority.busy).toBe(true);
+        expect(priority.busy).toBe(true);
         if (leaseHeld || state === "active") return { claim: { ...claim, state }, lease: null };
         leaseHeld = true;
         return { claim, lease: "lease" };
@@ -142,20 +143,25 @@ describe("explicit Pro trial service", () => {
       c.set("user", { subject: "owner", rawToken: "local-fixture", raw: {} });
       await next();
     }));
-    const response = await app.request("/api/pro-trial/start", { method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ accountKey: input.accountKey, name: input.name, slug: input.slug, key: input.key, offerRevision: input.offerRevision }),
-    });
-    expect(response.status).toBe(409);
-    expect(await response.json()).toMatchObject({ error: { code: "trial-provisioning" } });
-    expect(leaseHeld).toBe(true);
-    expect(refillPriority.busy).toBe(true);
-    await expect(service.start(input)).rejects.toMatchObject({ status: 409, code: "trial-provisioning" });
-    expect(runs).toBe(1);
-    deliver.resolve({ kind: "created", slug: claim.slug, dbName: "ws_test", accessToken: null, expiresIn: null });
-    await finished.promise;
-    await expect(service.start(input)).resolves.toMatchObject({ state: "active", endsAt: claim.endsAt });
-    expect(refillPriority.busy).toBe(false);
-    expect(runs).toBe(1);
+    const enter = spyOn(refillPriority, "enter").mockImplementation(() => priority.enter());
+    try {
+      const response = await app.request("/api/pro-trial/start", { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ accountKey: input.accountKey, name: input.name, slug: input.slug, key: input.key, offerRevision: input.offerRevision }),
+      });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ error: { code: "trial-provisioning" } });
+      expect(leaseHeld).toBe(true);
+      expect(priority.busy).toBe(true);
+      await expect(service.start(input)).rejects.toMatchObject({ status: 409, code: "trial-provisioning" });
+      expect(runs).toBe(1);
+      deliver.resolve({ kind: "created", slug: claim.slug, dbName: "ws_test", accessToken: null, expiresIn: null });
+      await finished.promise;
+      await expect(service.start(input)).resolves.toMatchObject({ state: "active", endsAt: claim.endsAt });
+      expect(priority.busy).toBe(false);
+      expect(runs).toBe(1);
+    } finally {
+      enter.mockRestore();
+    }
   });
   test("HTTP rejects injected security/plan/time authority", async () => {
     const h = harness({ kind: "scope-update-failed", slug: claim.slug, dbName: "ws_test" });

@@ -207,3 +207,25 @@ test("changing the login generation while the authorization list is pending hide
   await expect(page.locator(".workspace-row")).toHaveCount(0);
   expect(requests).toBe(1);
 });
+
+test("initial membership failure stays in callback and rechecks only on explicit request", async ({ page, baseURL }) => {
+  const origin = baseURL!;
+  await prepareCallback(page, origin);
+  const requests: unknown[] = [];
+  const sockets: string[] = [];
+  page.on("websocket", socket => sockets.push(new URL(socket.url()).hostname));
+  await page.route(origin + "/api/session/startup-workspace", async r => {
+    const body = r.request().postDataJSON();
+    requests.push(body);
+    if (body.listOnly) await r.fulfill({ json: { kind: "choices", workspaces: [beta] } });
+    else await r.fulfill({ status: 503, json: { error: { code: "workspace-startup-membership-unavailable" } } });
+  });
+  await page.goto("/", { waitUntil: "commit" });
+  await expect(page.locator(".workspace-startup [role=alert]")).toBeVisible();
+  await expect(page.locator(".workspace-row")).toHaveCount(0);
+  expect(requests).toEqual([{}]);
+  await page.locator(".workspace-recheck").click();
+  await expect(page.getByRole("button", { name: /Fixture Beta/u })).toBeEnabled();
+  expect(requests).toEqual([{}, { listOnly: true }]);
+  expect(sockets).toEqual([]);
+});

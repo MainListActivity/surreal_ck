@@ -1,3 +1,4 @@
+import { startupTiming } from "../middleware/startup-timing";
 import { lstat } from "node:fs/promises";
 import { env } from "../env";
 import { verifyOidcToken } from "../oidc/verify";
@@ -85,7 +86,7 @@ export function createSessionRoutes(
   const enabled = renewal.enabled ?? renewalEnabled;
   const verify = renewal.verify ?? (async (token: string) => (await verifyOidcToken(token)).raw);
   return new Hono<AppBindings>()
-    .post("/api/session/startup-workspace", async (c, next) => {
+    .post("/api/session/startup-workspace", startupTiming, async (c, next) => {
       c.header("Cache-Control", "private, no-store");
       await next();
     }, requireUser(), bodyLimit({ maxSize: 256 }), async (c) => {
@@ -110,7 +111,7 @@ export function createSessionRoutes(
         return c.json({ state: "unknown" as const }, 503);
       }
     })
-    .get("/api/session/workspaces", requireUser(), async (c) => {
+    .get("/api/session/workspaces", startupTiming, requireUser(), async (c) => {
       const { workspaces, canCreate } = await workspaceScope.listWorkspaces({
         subject: c.var.user.subject,
         email: c.var.user.email,
