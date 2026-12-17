@@ -73,7 +73,6 @@ const isSameVersion = (observed, expected) =>
   observed?.sha === expected.sha && observed.deploymentId === expected.deploymentId;
 const isGreen = rows => rows.length > 0 && rows.every(row => row.kind === "ok");
 const appRows = rows => rows.filter(row => row.site === "app");
-const statusRows = rows => rows.filter(row => row.site === "status");
 const regressionKeys = rows => appRows(rows).filter(row => row.kind === "regression")
   .map(r => [r.id, r.reason, r.status].join(":"));
 const claimSurface = rows => {
