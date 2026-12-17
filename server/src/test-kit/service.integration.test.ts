@@ -823,14 +823,37 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
           expect(await databases()).not.toContain(dbName);
           expect(await q("SELECT id FROM workspace WHERE slug = $slug;", { slug: args.workspaceSlug })).toEqual([]);
           expect(await q("SELECT id FROM quota_subscription WHERE id = type::record('quota_subscription', $key);", { key: `provision_${dbName}` })).toEqual([]);
-          await expect(svc.status(AGENT, args)).rejects.toMatchObject({ code: INVITE_PROVISIONING_CONFLICT, retryable: true });
+          // status 有两种合法结果（时序竞争，两者都是正确行为）：
+          // a) reject conflict retryable——行仍在 failed/conflict，等原请求重试驱动续跑；
+          // b) resolve——恢复扫描已自动接管续跑，行离开 failed/conflict（processing 或更后）。
+          // 只断言不抛别的错误码；无论哪种结果，下面都用重提交证明最终恰好开通一次。
+          const probe = await svc.status(AGENT, args).then(
+            value => ({ resolved: true as const, value }),
+            (error: unknown) => ({ resolved: false as const, error }),
+          );
+          if (!probe.resolved) {
+            expect(probe.error).toMatchObject({ code: INVITE_PROVISIONING_CONFLICT, retryable: true });
+          } else {
+            expect(["processing", "completed"]).toContain(probe.value.status);
+          }
           failures = 0;
         }
-        await expect(svc.provision(AGENT, args)).resolves.toMatchObject({ status: "completed", activationUrl: expect.any(String), subject: `sub-${name}` });
+        // 重提交原请求直到完成：失败态下 provision 驱动续跑；恢复已接管时 provision 只汇报进度——
+        // 两条路殊途同归，激活链接仍只交付一次。
+        let final: Record<string, unknown> | null = null;
+        for (let i = 0; i < 100; i += 1) {
+          const current = await svc.provision(AGENT, args) as Record<string, unknown>;
+          if (current.status === "completed") { final = current; break; }
+          await Bun.sleep(300);
+        }
+        expect(final).toMatchObject({ status: "completed", activationUrl: expect.any(String), subject: `sub-${name}` });
+        // 无重复写入的硬证明：slug 对应的 workspace 恰一行、owner 恰一人、库恰一个。
+        expect(await q("SELECT id FROM workspace WHERE slug = $slug;", { slug: args.workspaceSlug })).toHaveLength(1);
+        expect(await q("SELECT id FROM workspace WHERE owner_subject = $subject;", { subject: `sub-${name}` })).toHaveLength(1);
         // 成功路径不断言精确次数：CONCURRENTLY 后台索引构建期间后续批次写入偶发
         // 真实可重试冲突是设计内行为，重试吸收即正确；注入失败次数（2/7）是下限。
         expect(attempts).toBeGreaterThanOrEqual(name === "template-once" ? 2 : 7);
-        expect(await databases()).toContain(dbName);
+        expect((await databases()).filter(name0 => name0 === dbName)).toHaveLength(1);
         expect(await svc.purge(AGENT, { subject: `sub-${name}`, confirm: `purge sub-${name}` })).toMatchObject({ workspacesPurged: 1 });
       } finally {
         await Promise.allSettled(connections.map(connection => connection.close()));
