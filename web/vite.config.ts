@@ -47,7 +47,7 @@ export default defineConfig({
           for (const chunk of Object.values(bundle)) {
             if (chunk.type !== "chunk") continue;
             if (chunk.moduleIds.some((id) => /\/src\/lib\/(auth|route|api)\.ts$/.test(id))) include(chunk.fileName, files);
-            if (chunk.moduleIds.some((id) => /\/src\/lib\/auth\.ts$/.test(id))) include(chunk.fileName, loginFiles);
+            if (chunk.moduleIds.some((id) => id.endsWith("/src/lib/auth.ts"))) include(chunk.fileName, loginFiles);
           }
           // 登录后的 App 和直连 SDK 在列表请求之后才会执行。提前传输这两个
           // 大模块，不递归抢占连接，也不把页面、图表或会议模块引入其他路由。
