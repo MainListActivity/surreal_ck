@@ -10,11 +10,12 @@
 set -u
 APPLY=0
 [ "${1:-}" = "--apply" ] && APPLY=1
-# 可选开关（默认关——未在批准单内）：--with-dangling 清 podman 悬空层；--with-scratch 清备份 scratch 48h+ 残渣
-WITH_DANGLING=0; WITH_SCRATCH=0
+# 可选开关（默认关——未在批准单内）：--with-scratch 清备份 scratch 48h+ 残渣
+# 永不执行 podman image prune：按 digest 引用的镜像没有标签，在 podman 眼里就是悬空镜像——
+# 生产已因此吃过一次亏（podman-auto-update 的 ExecStartPost prune 删掉了回退镜像）。
+WITH_SCRATCH=0
 for a in "$@"; do
   case "$a" in
-    --with-dangling) WITH_DANGLING=1 ;;
     --with-scratch) WITH_SCRATCH=1 ;;
   esac
 done
@@ -50,9 +51,16 @@ note "# 磁盘保留清理 $(date -u '+%F %T')Z  mode=$([ $APPLY = 1 ] && echo A
 
 # ========== 1. /home/ubuntu/surreal_ck/releases ==========
 RB=/home/ubuntu/surreal_ck/releases
+# current 软链接在上一级：/home/ubuntu/surreal_ck/current（生产事实）。读不到当前版本立即退出——
+# 不知道哪个版本在用就绝不能删。
 if [ -d "$RB" ]; then
   note "== releases（保留 current + 上一个成功版 + 最新 3）"
-  cur=$(readlink "$RB/current" 2>/dev/null); cur_b=$(basename "${cur:-/none}")
+  cur=$(readlink /home/ubuntu/surreal_ck/current 2>/dev/null)
+  cur_b=$(basename "${cur:-none}")
+  if [ -z "$cur" ] || [ ! -d "$RB/$cur_b" ]; then
+    note "!! 致命：/home/ubuntu/surreal_ck/current 读不到或目标不在 releases 内——退出，不删任何东西"
+    exit 1
+  fi
   mapfile -t entries < <(find "$RB" -mindepth 1 -maxdepth 1 -printf '%T@ %p\n' 2>/dev/null | sort -rn | awk '{print $2}')
   # 目录实体（排除软链接）按 mtime 新→旧
   dirs=(); links=()
@@ -118,28 +126,12 @@ else
   skip "$DB 不存在"
 fi
 
-# ========== 3. podman 镜像：全部冻结（67877ed98c0d 身份查清前不删任何 surrealdb 镜像） ==========
-note "== podman 镜像——冻结（不删）"
-note "  在用 eb597f21 / 回退引用 5ba0c62f、4873ac9d、e68a34a4 保留；"
-note "  回退脚本引用的 67877ed98c0d 是镜像 ID（config hash）不是 digest——podman images 的 Digest 列是 manifest digest，两者不同。"
-note "  查证命令: podman images --format '{{.Id}} {{.Repository}} {{.Digest}}' 中 Id 列匹配 67877ed98c0d 的行。"
-note "  身份查清并经老板批准前，任何 surrealdb 镜像不删。"
-if [ "$WITH_DANGLING" = "1" ]; then
-  dang=$(sudo podman images -f dangling=true -q 2>/dev/null | wc -l | tr -d ' ')
-  if [ "$dang" -gt 0 ]; then
-    ACTIONS=$((ACTIONS+1))
-    if [ "$APPLY" = "1" ]; then
-      note "DELETE: podman 悬空层 ${dang} 个"; sudo podman image prune -f >/dev/null 2>&1 && note "  ok" || note "  !! 失败"
-    else
-      note "DRYRUN: podman 悬空层 ${dang} 个（image prune）"
-    fi
-  else
-    note "  无悬空层"
-  fi
-else
-  note "  （悬空层清理未开——加 --with-dangling 启用）"
-fi
-
+# ========== 3. podman 镜像：全部冻结（不删任何镜像，永不 image prune） ==========
+note "== podman 镜像——冻结（不删、不 prune）"
+note "  在用 eb597f21 保留；回退镜像 34b789f5/d60e4e45 已恢复并打 keep-34b789f5 / keep-d60e4e45 标签（/root/sck-db-images 归档）。"
+note "  67877ed98c0d 是索引 digest（manifest list），对应 .5 版本 34b789f5、镜像 ID c9840ca7263b——已由老板生产核实。"
+note "  按 digest 引用的镜像无标签即『悬空』，任何 image prune 都会杀掉回退镜像——本脚本永不执行。"
+note "  身份核对命令: podman images --format '{{.Id}} {{.Repository}} {{.Digest}}'。"
 # ========== 4. 备份 scratch（可选） ==========
 if [ "$WITH_SCRATCH" = "1" ]; then
   note "== 备份 scratch 48h+ 残渣"

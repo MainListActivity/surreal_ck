@@ -1,6 +1,0 @@
-[Unit]
-Description=磁盘低于 20% 告警（sck-ops-alert）
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/sbin/sck-disk-usage-alert
