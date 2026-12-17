@@ -279,3 +279,43 @@ for (const verified of [false, true]) {
     expect(requests).toEqual([{}]);
   });
 }
+
+test("授权后首页分包不等待 App 下载，授权前无业务请求或数据库连接", async ({ page, baseURL }) => {
+  const origin = baseURL!;
+  const identity = await prepareCallback(page, origin);
+  const app = barrier();
+  const authorize = barrier();
+  const traffic: string[] = [];
+  let pending = false;
+  page.on("websocket", () => traffic.push("ws"));
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname;
+    if (/^\/assets\/(WorkspaceScreen|EditorScreen)-.*\.js$/u.test(path)) traffic.push(path.split("-")[0]!);
+    if (path.startsWith("/api/") && !path.startsWith("/api/rum/") &&
+      !["/api/auth/token", "/api/session/startup-workspace"].includes(path)) traffic.push("api");
+  });
+  await page.route(/\/assets\/App-[\w-]+\.js$/u, async route => {
+    await app.promise;
+    await route.continue();
+  });
+  await page.route(origin + "/api/session/startup-workspace", async route => {
+    if (!route.request().postDataJSON().workspaceSlug) {
+      await route.fulfill({ json: { kind: "choices", workspaces: [alpha, beta] } });
+      return;
+    }
+    pending = true;
+    await authorize.promise;
+    await route.fulfill({ json: { kind: "selected", target: alpha, ticket: identity.scoped } });
+  });
+  try {
+    await page.goto("/", { waitUntil: "commit" });
+    await page.getByRole("button", { name: /Fixture Alpha/u }).click();
+    await expect.poll(() => pending).toBe(true);
+    expect(traffic).toEqual([]);
+    authorize.resolve();
+    await expect.poll(() => traffic).toEqual(["/assets/WorkspaceScreen"]);
+  } finally {
+    authorize.resolve();
+    app.resolve();
+  }
+});

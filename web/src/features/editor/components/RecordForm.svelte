@@ -1,8 +1,8 @@
 <script lang="ts">
   import { editorCatalog } from "../../../lib/i18n/editor";
   import { fieldHints, fieldIssue } from "../../../lib/i18n/field-feedback";
-  import { SelectMenu } from "$lib/components/ui/select/index.js";
-  import RecordPicker from "../../../components/RecordPicker.svelte";
+  import LazyScreen from "../../../components/LazyScreen.svelte";
+  import RecordPicker from "../components/DeferredRecordPicker.svelte";
   import type { GridColumnDef, RecordIdString } from "@surreal-ck/shared/dto";
 
   const copy = $derived($editorCatalog.messages);
@@ -90,13 +90,17 @@
             {/each}
           </div>
         {:else}
-          <SelectMenu
-            value={String(values[col.key] ?? "")}
-            disabled={disabled}
-            options={[{ value: "", label: copy.selectOption }, ...(col.options ?? []).map((opt) => ({ value: opt, label: opt }))]}
-            ariaLabel={col.label}
-            onChange={(next) => updateText(col.key, next)}
-          />
+          <LazyScreen load={() => import("$lib/components/ui/select/select-menu.svelte")}>
+            {#snippet children(SelectMenu)}
+              <SelectMenu
+                value={String(values[col.key] ?? "")}
+                disabled={disabled}
+                options={[{ value: "", label: copy.selectOption }, ...(col.options ?? []).map((opt) => ({ value: opt, label: opt }))]}
+                ariaLabel={col.label}
+                onChange={(next) => updateText(col.key, next)}
+              />
+            {/snippet}
+          </LazyScreen>
         {/if}
       {:else if col.fieldType === "checkbox"}
         <span class="switch-row">

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, untrack } from "svelte";
   import { AlertCircle, Check, LoaderCircle, Plus } from "@lucide/svelte";
-  import CreateWorkspaceDialog from "./CreateWorkspaceDialog.svelte";
+  import LazyScreen from "./LazyScreen.svelte";
   import WorkspaceLanguagePicker from "./WorkspaceLanguagePicker.svelte";
   import InviteVerificationHint from "./InviteVerificationHint.svelte";
   import WorkspaceChoiceRows from "./WorkspaceChoiceRows.svelte";
@@ -134,7 +134,11 @@
 </section>
 
 {#if panel.dialogOpen}
-  <CreateWorkspaceDialog onclose={cancelCreate} oncreated={() => void handleCreated()} />
+  <LazyScreen load={() => import("./CreateWorkspaceDialog.svelte")}>
+    {#snippet children(CreateWorkspaceDialog)}
+      <CreateWorkspaceDialog onclose={cancelCreate} oncreated={() => void handleCreated()} />
+    {/snippet}
+  </LazyScreen>
 {/if}
 
 <style>

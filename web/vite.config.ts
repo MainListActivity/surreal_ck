@@ -39,6 +39,7 @@ export default defineConfig({
           // 从构建图读取哈希和静态依赖，避免硬编码文件名或跨发布引用旧包。
           const files = new Set<string>();
           const loginFiles = new Set<string>();
+          const connectionFiles = new Set<string>();
           const signInFiles = new Set<string>();
           const signInStyles = new Set<string>();
           function include(file: string, target: Set<string>) {
@@ -49,6 +50,10 @@ export default defineConfig({
           }
           for (const chunk of Object.values(bundle)) {
             if (chunk.type !== "chunk") continue;
+            if (chunk.moduleIds.some(id => id.includes("/node_modules/surrealdb/") && id.endsWith("/surrealdb.mjs")
+              || id.endsWith("/src/lib/workspace-store.svelte.ts") || id.endsWith("/src/lib/quota/rejection.ts"))) {
+              connectionFiles.add(chunk.fileName);
+            }
             if (chunk.moduleIds.some((id) => /\/src\/lib\/(auth|route|api)\.ts$/.test(id))) include(chunk.fileName, files);
             if (chunk.moduleIds.some((id) => id.endsWith("/src/lib/auth.ts"))) include(chunk.fileName, loginFiles);
             if (chunk.moduleIds.some((id) => id.endsWith("/src/routes/auth/login.svelte"))) {
@@ -103,9 +108,15 @@ export default defineConfig({
                 document.head.append(link);
               }
             }
-            for (const file of selected) {
+            // 仅预取当前构建的连接依赖。不给回调参数作 referrer，不执行模块。
+            const connection = path === "/auth/callback" && new URLSearchParams(location.search).has("code") ? ${JSON.stringify([...connectionFiles])} : [];
+            for (const file of selected.concat(connection)) {
               const link = document.createElement("link");
               link.rel = "modulepreload";
+              if (connection.includes(file)) {
+                link.fetchPriority = "low";
+                link.referrerPolicy = "no-referrer";
+              }
               link.crossOrigin = "";
               link.href = "/" + file;
               document.head.append(link);

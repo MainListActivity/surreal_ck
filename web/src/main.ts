@@ -94,11 +94,17 @@ function mountCallback() {
           void preload();
         },
         onready(initialStartup: InitialStartup, current: () => boolean, stale: () => void) {
+          if (!current()) { stale(); return; }
+          const route = parseRoute(window.location.pathname);
+          // 选库通过后即可加载首页静态代码。连接、业务读取仍由 App 消费本次交接后启动。
+          const workspaceScreen = route.kind === "home" || route.kind === "workspace"
+            ? import("./screens/WorkspaceScreen.svelte") : undefined;
+          void workspaceScreen?.catch(() => {});
           void preload().then(async ({ default: App }) => {
             if (!current()) { stale(); return; }
             activeRumTemplate = webRumRouteTemplate(window.location.pathname);
             await unmount(callback);
-            mount(App, { target: root, props: { initialStartup } });
+            mount(App, { target: root, props: { initialStartup, workspaceScreen } });
             mounted();
           }, (reason: unknown) => { chunkFailed(reason); }).catch(chunkFailed);
         },

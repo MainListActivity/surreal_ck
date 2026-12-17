@@ -44,18 +44,13 @@
   import type { WorkbookRow } from "../lib/workbooks";
   import AccountActions from "../components/AccountActions.svelte";
   import LazyScreen from "../components/LazyScreen.svelte";
-  import CsvImportDialog from "../components/CsvImportDialog.svelte";
   import WriteIssueNotice from "../components/WriteIssueNotice.svelte";
-  import XlsxImportDialog from "../components/XlsxImportDialog.svelte";
   import JijiAssistant from "../components/JijiAssistant.svelte";
   import { parseCsvImport, type ParsedCsvImport } from "../lib/csv-import";
   import { createCreditorAnnouncementsApi } from "../lib/creditor-announcements-api";
   import type { ParsedXlsxImport } from "../lib/xlsx-import";
   import { createXlsxParseTask } from "../lib/xlsx-parse-task";
   import { workspacePath } from "../lib/route";
-  import { caseWorkflowCatalog } from "../lib/i18n/case-workflow";
-  import { caseActionTarget, casePagePath, caseWorkflowSteps, type CaseStepAction } from "../lib/case-workflow";
-  import CaseWorkflowSteps from "../features/case/CaseWorkflowSteps.svelte";
   import { createBrowserNavigate } from "../lib/browser-navigate";
   import { localeTag } from "../lib/i18n/locale";
   import { homeCatalog, homeIssueText, type HomeIssue } from "../lib/i18n/home";
@@ -143,23 +138,6 @@
     return hasCaseData || hasBankruptcyTemplate ? progress : null;
   });
   const showCaseWorkflow = $derived(!!workspace?.slug && (!!caseOverview || hasBankruptcyTemplate));
-  const caseSteps = $derived(caseOverview ? caseWorkflowSteps(caseOverview, undefined, $caseWorkflowCatalog.messages) : []);
-  const isAdmin = $derived(workspace?.role === "admin");
-
-  function caseActionDisabled(action: CaseStepAction): boolean {
-    if (action === "announcements") return false;
-    if (action === "meeting") return !isAdmin;
-    return !canWriteSharedStructure;
-  }
-
-  function runCaseAction(action: CaseStepAction): void {
-    if (caseActionDisabled(action)) return;
-    if (!workspace?.slug) return;
-    // 债权工具都在案件工作台里以页面形态打开；会议仍进名册会议管理。
-    if (action === "meeting") navigateInApp(`${workspacePath(workspace.slug, "meeting")}?roster=1`);
-    else navigateInApp(casePagePath(workspacePath(workspace.slug, "case"), caseActionTarget(action)));
-  }
-
   // templateRef → 模板的解析：类型语义只活在 workbook_template 数据里，这里按引用查回模板，
   // 卡片展示（图标 / 强调色 / 类型名）全部由模板派生，前端不硬编码类型。
   const templateById = $derived(
@@ -345,8 +323,15 @@
               <p>{copy.caseLoading}</p>
             {/if}
           </header>
-          {#if caseSteps.length}
-            <CaseWorkflowSteps steps={caseSteps} disabled={caseActionDisabled} onaction={runCaseAction} />
+          {#if caseOverview && workspace?.slug}
+            {@const progress = caseOverview}
+            {@const slug = workspace.slug}
+            {@const isAdmin = workspace.role === "admin"}
+            <LazyScreen load={() => import("../features/case/HomeCaseSteps.svelte")}>
+              {#snippet children(HomeCaseSteps)}
+                <HomeCaseSteps caseOverview={progress} {slug} {isAdmin} {canWriteSharedStructure} />
+              {/snippet}
+            </LazyScreen>
           {/if}
         </section>
       {/if}
@@ -554,25 +539,35 @@
 </section>
 
 {#if csvImport}
-  <CsvImportDialog
-    parsed={csvImport}
-    onclose={() => {
-      workbooksStore.clearImportError();
-      csvImport = null;
-    }}
-    onopen={(workbookId) => onopen?.(workbookId)}
-  />
+  {@const parsed = csvImport}
+  <LazyScreen load={() => import("../components/CsvImportDialog.svelte")}>
+    {#snippet children(CsvImportDialog)}
+      <CsvImportDialog
+        {parsed}
+        onclose={() => {
+          workbooksStore.clearImportError();
+          csvImport = null;
+        }}
+        onopen={(workbookId) => onopen?.(workbookId)}
+      />
+    {/snippet}
+  </LazyScreen>
 {/if}
 
 {#if xlsxImport}
-  <XlsxImportDialog
-    parsed={xlsxImport}
-    onclose={() => {
-      workbooksStore.clearImportError();
-      xlsxImport = null;
-    }}
-    onopen={(workbookId) => onopen?.(workbookId)}
-  />
+  {@const parsed = xlsxImport}
+  <LazyScreen load={() => import("../components/XlsxImportDialog.svelte")}>
+    {#snippet children(XlsxImportDialog)}
+      <XlsxImportDialog
+        {parsed}
+        onclose={() => {
+          workbooksStore.clearImportError();
+          xlsxImport = null;
+        }}
+        onopen={(workbookId) => onopen?.(workbookId)}
+      />
+    {/snippet}
+  </LazyScreen>
 {/if}
 
 
