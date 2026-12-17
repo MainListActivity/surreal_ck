@@ -50,10 +50,11 @@ export type SurrealWriter = {
     id: string,
     patch: Record<string, unknown>,
   ): Promise<T>;
-  /** 在指定表 content 一条新记录。 */
+  /** 默认由数据库生成 ID；可固定记录键，以便断线后只读核对原次新增。 */
   createRecord<T = Record<string, unknown>>(
     table: string,
     data: Record<string, unknown>,
+    recordKey?: string,
   ): Promise<T>;
   /** 删除单条记录；`id` 是 RecordId 字符串，内部包成 StringRecordId。 */
   deleteRecord(id: string): Promise<unknown>;
@@ -233,10 +234,11 @@ function createWriter(raw: RawWriter, queryLogger: SurrealQueryLogger, connectio
     async createRecord<T = Record<string, unknown>>(
       table: string,
       data: Record<string, unknown>,
+      recordKey?: string,
     ): Promise<T> {
       assertWorkspaceConnectionWritable(connection);
       return await queryLogger("CREATE type::table($table) CONTENT $data", { table, data }, async () => {
-        const records = await rawCreate.call(raw, new Table(table)).content(data);
+        const records = await rawCreate.call(raw, recordKey === undefined ? new Table(table) : new RecordId(table, recordKey)).content(data);
         return (Array.isArray(records) ? records[0] : records) as T;
       });
     },

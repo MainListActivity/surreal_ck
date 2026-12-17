@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { DateTime, Surreal } from "surrealdb";
+import { CallTerminatedError, DateTime, Surreal } from "surrealdb";
 import { formatDateValue } from "@surreal-ck/shared/date-format";
 import { gridColumnToStoredDef } from "@surreal-ck/shared/field-schema";
 import type { GridColumnDef, ViewParams } from "@surreal-ck/shared/dto";
@@ -83,6 +83,10 @@ function runtimeHarness(
           table_name: "ent_items",
           column_defs: runtimeColumns,
         }];
+      }
+      if (sql === "SELECT * FROM $records") {
+        const ids = new Set((bindings?.records as unknown[] | undefined)?.map(String));
+        return rows.filter((row) => ids.has(String(row.id)));
       }
       if (/FROM import_batch_row/i.test(sql)) {
         const key = `${String(bindings?.batch)}:${String(bindings?.sheetName)}:${String(bindings?.rowNumber)}`;
@@ -915,5 +919,53 @@ test("批次中途丢失事务回执并断开，恢复后核实成功行再继�
   });
   expect(result).toEqual({ importedCount: 3, rejected: [], replayedCount: 1, outcomeUnknownCount: 0 });
   expect(calls).toBe(3);
+  await runtime.close();
+});
+
+test("网格丢掉已经保存的 ACK 时，按原行读回匹配值并提示，写入只发送一次", async () => {
+  const h = runtimeHarness([{ id: "ent_items:r1", name: "original", amount: 1 }]);
+  const runtime = await openDataTableRuntime({ conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView });
+  const query = h.conn.query.bind(h.conn);
+  let attempts = 0, checks = 0;
+  h.conn.query = (async (sql, bindings) => {
+    if (sql.startsWith("UPDATE ONLY")) {
+      attempts++;
+      await query(sql, bindings);
+      throw new CallTerminatedError();
+    }
+    if (sql === "SELECT * FROM $records") checks++;
+    return query(sql, bindings);
+  }) as SurrealConn["query"];
+  const saved = await runtime.updateRecords([{ id: "ent_items:r1", values: { name: "after" } }]);
+  expect(saved).toMatchObject({ ok: true, reconciled: true, value: [{ values: { name: "after" } }] });
+  expect(attempts).toBe(1);
+  expect(checks).toBe(1);
+  await runtime.close();
+});
+
+test("已有快照时刷新恰遇断线，保留网格并在重订阅后补快照", async () => {
+  const h = runtimeHarness([{ id: "ent_items:r1", name: "old", amount: 1 }]);
+  let paused!: () => void, resumed!: (resume: boolean) => void;
+  const live = h.conn.liveTable.bind(h.conn);
+  h.conn.liveTable = (async (table, receive, options) => {
+    paused = options!.onPaused!;
+    resumed = options!.onSubscribed!;
+    return live(table, receive, options);
+  }) as SurrealConn["liveTable"];
+  const runtime = await openDataTableRuntime({ conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView });
+  const query = h.conn.query.bind(h.conn);
+  const lost = Promise.withResolvers<never>();
+  let stale = true;
+  h.conn.query = (async (sql, bindings) => stale ? lost.promise : query(sql, bindings)) as SurrealConn["query"];
+  const refreshing = runtime.refresh();
+  paused();
+  lost.reject(new CallTerminatedError());
+  await refreshing;
+  expect(runtime.snapshot).toMatchObject({ status: "ready", error: null, records: [{ values: { name: "old" } }] });
+  stale = false;
+  await h.conn.updateRecord("ent_items:r1", { name: "during the gap" });
+  resumed(true);
+  await Bun.sleep(70);
+  expect(runtime.snapshot.records[0]?.values.name).toBe("during the gap");
   await runtime.close();
 });

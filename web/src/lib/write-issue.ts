@@ -8,7 +8,7 @@ type FixedIssueCode =
   | "quota-limit" | "quota-changed" | "quota-unavailable"
   | "add-field-denied" | "structure-denied" | "write-denied"
   | "cell-conflict" | "stale" | "schema"
-  | "network" | "preflight-connection" | "checking" | "unconfirmed"
+  | "network" | "preflight-connection" | "checking" | "unconfirmed" | "delete-unconfirmed"
   | "session" | "missing" | "maintenance" | "field-in-use" | "confirm-removal" | "unknown";
 export type WriteIssue = Readonly<{ code: FixedIssueCode }> | Readonly<{ code: ResourceIssueCode; limit?: number }>;
 export type WriteSurface = "data" | "structure";
@@ -110,6 +110,7 @@ const zh = {
   "preflight-connection": "连接尚未就绪，本次没有提交。请等待重连后再试。",
   "checking": "连接中断，正在核对原次导入。请等待，不要重新导入。",
   "unconfirmed": "保存结果仍未确认。请先核对原次结果，不要重复提交。",
+  "delete-unconfirmed": "已核对，该记录当前不可见，不能确认是否由本次删除。请勿重复提交。",
   "session": "会话已失效。请重新登录，再核对保存结果。",
   "missing": "找不到要修改的数据。请刷新后核对记录和权限。",
   "maintenance": "工作区暂时停止写入。请等待恢复后再试。",
@@ -132,6 +133,7 @@ const en = {
   "preflight-connection": "The connection is not ready. Nothing was submitted. Try after it reconnects.",
   "checking": "The connection was interrupted. Checking the original import; do not import again.",
   "unconfirmed": "The save is still unconfirmed. Check the original result without resubmitting.",
+  "delete-unconfirmed": "Checked: this record is currently not visible. The original deletion could not be confirmed. Do not submit it again.",
   "session": "The session expired. Sign in again and check the result.",
   "missing": "The data could not be found. Refresh to check the record and your access.",
   "maintenance": "Workspace writes are temporarily paused. Try again after they resume.",
