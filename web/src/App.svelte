@@ -58,6 +58,7 @@
   let wsCanCreate = $state(false);
   // 上一次已 bootstrap 的 slug；slug 不变就不重复连库。
   let bootstrappedSlug = $state<string | null>(null);
+  let supportOpen = $state(false);
   let aiDrawerOpen = $state(false);
   let aiContextOverride = $state<AiDrawerContextSnapshot | null>(null);
   const shellCopy = $derived($shellCatalog.messages);
@@ -273,7 +274,7 @@
 {:else if route.kind === "discover"}
   <LazyScreen load={() => import("./screens/DiscoverScreen.svelte")}>
     {#snippet children(DiscoverScreen)}
-      <DiscoverScreen onlogin={() => navigateTo("/auth/login")} />
+      <DiscoverScreen onlogin={() => navigateTo("/auth/login")} oncontact={() => (supportOpen = true)} />
     {/snippet}
   </LazyScreen>
 {:else if route.kind === "claims-portal"}
@@ -451,7 +452,7 @@
 {/if}
 
 {#if route.kind !== "callback" && route.kind !== "ops" && route.kind !== "observer-portal" && !(ready && isAuthenticated() && wsState === "ready" && (route.kind === "workspace" || route.kind === "editor"))}
-  <JijiSupportWidget catalog={route.kind === "claims-portal" ? claimsPortalShellCatalog : shellCatalog} />
+  <JijiSupportWidget bind:open={supportOpen} catalog={route.kind === "claims-portal" ? claimsPortalShellCatalog : shellCatalog} />
 {/if}
 
 <style>

@@ -31,12 +31,12 @@ export const workspaceEn = {
   trialScope: "Confirm what’s included in the trial",
   fixture: "Internal testing configuration. This is not a commercial offer.",
   trialWindow: (start, end) => `Seven calendar days (UTC), expected to start on ${start} and end on ${end}. The server’s confirmation determines the exact dates.`,
-  trialCollections: (collections) => `Core Pro content: ${collections}`,
+  trialCollections: (collections) => `Core trial content: ${collections}`,
   trialAllowance: (allowance, rate) => `All members share ${allowance} AI credits. Each research request can reserve up to ${rate} credits. Opening full text and citations is free of AI credit charges.`,
   trialCapacity: (capacity) => `Capacity: up to ${capacity}`,
   trialCapacityItem: (label, limit) => `${limit} ${label}`,
   trialExclusions: (exclusions) => `Not included: ${exclusions}`,
-  trialExpiry: (expiry) => `${expiry} No credit card is required, and the trial does not automatically convert to a paid plan. You can switch to Plus, Pro, or Max through a new purchase.`,
+  trialExpiry: (expiry) => `${expiry} No card is required, and the trial does not convert automatically. Where hosted plans are available, you can buy Hosted Team separately to keep collaborating after the trial. Consider Hosted Business if you need the external collaborator portal, roster-verified voting, or meeting evidence records.`,
   trialReminders: (hours) => `We’ll send reminders ${hours} hours before the trial ends.`,
   trialSemanticSearch: "Semantic search isn’t part of this offer and needs separate approval.",
   confirmScope: "I confirm what’s included and choose to start the 7-day trial",
@@ -61,7 +61,6 @@ export const workspaceEn = {
   start: "Start 7-day Pro trial",
   exclusions: {
     speciality: "specialty modules",
-    max: "Max API/MCP access and bulk copying",
     autoBilling: "automatic top-ups and automatic conversion to a paid plan",
   },
   capacityLabels: {
@@ -69,6 +68,7 @@ export const workspaceEn = {
     entityFields: "fields per entity table",
     entityRecords: "records per entity table",
   },
+  legacyTrialExclusion: "Max API/MCP access and bulk copying",
   expiryNotice: "You keep your work after the trial ends. Opening full text and asking follow-up questions uses your current permissions.",
   errors: {
     listFailed: "Could not load workspaces. Please try again.",

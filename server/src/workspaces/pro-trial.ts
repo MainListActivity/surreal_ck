@@ -61,7 +61,7 @@ export class ProTrialService {
     const offer = await this.store.offer(subject, accountKey, requestKey);
     const start = this.now();
     return { ...offer, startedAt: start.toISOString(), endsAt: new Date(start.getTime() + 7 * 86400000).toISOString(), durationDays: 7,
-      timezone: "UTC", excludes: ["专业模块", "Max API/MCP 与批量复制", "自动充值和自动转付费"],
+      timezone: "UTC", excludes: ["专业模块", "自动充值和自动转付费"],
       expiry: "到期直接进入保留模式，自己的成果保留；全文与追问按当前权限重新核验。" };
   }
 

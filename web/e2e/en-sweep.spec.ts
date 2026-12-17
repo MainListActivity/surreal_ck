@@ -57,6 +57,43 @@ for (const [screen, ready] of Object.entries(screens)) {
   });
 }
 
+for (const language of ["zh", "en"] as const) {
+  test(`discover ${language}: contact opens support without a purchase prompt or submission`, async ({ page, context, baseURL }) => {
+    await context.addCookies([{ name: "mp_lang", value: language, url: baseURL! }]);
+    await page.addInitScript(() => {
+      sessionStorage.setItem("oidc.access_token", "synthetic");
+      sessionStorage.setItem("oidc.exp", String(Date.now() / 1000 + 3600));
+    });
+    const posted: string[] = [];
+    await page.route("**/api/**", route => {
+      const path = new URL(route.request().url()).pathname;
+      if (route.request().method() === "POST") posted.push(path);
+      if (path === "/api/discover/overview") return route.fulfill({ json: {
+        aggregates: { totalItems: 0, kinds: [], jurisdictions: [], collections: [], latestPublishedOn: null },
+        examples: [],
+      } });
+      if (path === "/api/discover/evaluate") return route.fulfill({ json: {
+        scope: { kinds: ["legislation"], jurisdictions: ["CN"], collectionKeys: ["fixture"], matchedCount: 1, totalListed: 0 },
+        matchedItems: [], examples: [], coverage: "locked", coveredCollections: [], gapCollections: ["fixture"], retainedNote: "Fixture",
+        suggestion: { kind: "plan", planKey: "lawyer_pro", planName: "Lawyer Pro", coversCollections: ["fixture"], purchaseAvailable: true },
+        entry: { kind: "upgrade", planKey: "lawyer_pro" },
+      } });
+      return route.fulfill({ status: 404, body: "" });
+    });
+    await page.goto("/e2e/en-sweep.html?discover");
+    const form = page.locator("form.ask");
+    await form.locator("textarea").fill("Synthetic coverage question");
+    await form.locator("button").click();
+    const contact = page.getByRole("button", { name: language === "zh" ? "联系我们" : "Contact us", exact: true });
+    await expect(contact).toBeVisible();
+    await expect(page.locator(".coverage-card")).not.toContainText("Lawyer Pro");
+    await expect(page.locator(".coverage-card")).not.toContainText(/申请升级|Request an upgrade/);
+    await contact.click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    expect(posted).toEqual(["/api/discover/evaluate"]);
+  });
+}
+
 test("business export: participant has no control, admin gets a named download and honest feedback", async ({ page, context, baseURL }) => {
   await context.addCookies([{ name: "mp_lang", value: "zh", url: baseURL! }]);
   await page.addInitScript(() => {
@@ -287,7 +324,7 @@ test("7 / 3 / 1 天内联提醒；关闭本档、刷新不重弹，升级只给�
   const reload = () => Promise.all([page.waitForResponse(response => response.url().endsWith("/pro-trial/reminder")), page.reload()]);
   const notice = page.getByRole("complementary", { name: "试用到期提醒" });
   const dismiss = page.getByRole("button", { name: "关闭本次试用到期提醒" });
-  const upgrade = page.getByRole("link", { name: "升级此工作区" });
+  const upgrade = page.getByRole("link", { name: "查看 Hosted Team 升级选项" });
   const capture = async (stem: string) => {
     if (process.env.CAPTURE_TRIAL_EVIDENCE === "1") await notice.screenshot({ path: testInfo.outputPath(stem + ".png") });
   };

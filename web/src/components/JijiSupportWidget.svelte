@@ -9,11 +9,10 @@
   import { shellCatalog } from "../lib/i18n/shell";
 
   type SupportCatalog = Readable<{ language: Locale; messages: Pick<ShellMessages, "support"> }>;
-  let { catalog = shellCatalog }: { catalog?: SupportCatalog } = $props();
+  let { catalog = shellCatalog, open = $bindable(false) }: { catalog?: SupportCatalog; open?: boolean } = $props();
   type Message = { id: string; role: "user" | "assistant"; text: string };
   const copy = $derived($catalog.messages.support);
   const sender = createProductFeedbackSender();
-  let open = $state(false);
   let text = $state("");
   let contact = $state("");
   let sending = $state(false);

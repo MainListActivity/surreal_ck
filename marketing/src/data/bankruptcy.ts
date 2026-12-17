@@ -1,6 +1,8 @@
 import type { ProductTone } from "./product";
 import { helpPaths, helpTitle } from "../i18n/help";
 
+export const bankruptcyPaths = { zh: "/zh/bankruptcy/", en: "/bankruptcy-claims/" } as const;
+
 export const bankruptcyNavigation = [
   { label: "产品能力", href: "#capabilities" },
   { label: "上手路径", href: "#workflow" },
@@ -102,7 +104,7 @@ export const trialPoints = [
   {
     title: "第一阶段免费",
     description:
-      "当前阶段不收取费用、无需信用卡，也不会自动转为付费或自动扣款；转为正式使用需另行选择 Plus / Pro / Max 新商业来源与新周期，不沿用试用余额。",
+      "当前阶段不收取费用、无需信用卡，也不会自动转为付费或自动扣款。在托管套餐可售地区，试用后如需继续团队协作，可另购 Hosted Team；试用余额不结转。",
   },
   {
     title: "七日与共享额度",
@@ -115,8 +117,8 @@ export const trialPoints = [
       "启动前展示完整试用范围（内容、额度、容量、期限），须人工勾选确认才开始计时；交付失败可按原请求重试，不重新计时。",
   },
   {
-    title: "正式试点范围",
-    description: "Plus 面向单一业务流程，Pro 面向同一工作区内的多表协作，Max 面向需要更大表数、字段及记录容量的团队。容量、AI 额度和法律内容范围以获批方案为准。",
+    title: "试用后的托管套餐",
+    description: "Hosted Team 提供多表协作、带转录的团队会议和 AI 助手额度。Hosted Business 另含外部协作者门户、名册核验投票和会议存证。平台法律资料的授权需单独确认，不随托管套餐自动开通。",
   },
   {
     title: "反馈找邀请人",

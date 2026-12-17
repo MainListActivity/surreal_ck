@@ -1,7 +1,6 @@
 <script lang="ts">
   import { locale } from "../lib/i18n/locale";
   import { quotaMessages } from "../lib/i18n/quota";
-  import { trialText } from "../lib/i18n/trial-text";
   const copy = $derived(quotaMessages[$locale].account);
   import { startIdleRefresh } from "../lib/idle-refresh";
   import { onMount } from "svelte";
@@ -18,6 +17,7 @@
     capacityPresentation,
     formatQuotaDate,
     quotaApiErrorMessage,
+    resourcePlanLabel,
     syncPresentation,
   } from "../lib/quota/presentation";
 
@@ -114,7 +114,7 @@
                 <small>{item.workspace.slug}</small>
               </div>
               <div>
-                <strong>{item.plan_name ? trialText(item.plan_name, $locale) : copy.none}</strong>
+                <strong>{item.plan_name ? resourcePlanLabel(item.plan_name, item.plan_key, $locale) : copy.none}</strong>
                 <small>
                   {item.subscription_status ?? copy.status}
                   {#if item.subscription?.grace_until} · {copy.grace} {formatQuotaDate(item.subscription.grace_until, $locale)}

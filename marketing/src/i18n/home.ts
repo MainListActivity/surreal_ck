@@ -5,6 +5,7 @@
 import type { Locale } from "./locales";
 import type { ProductIcon, ProductTone } from "../data/product";
 import { helpPaths, helpTitle } from "./help";
+import { bankruptcyPaths } from "../data/bankruptcy";
 
 export interface HomeCopy {
   readonly meta: { readonly title: string; readonly description: string };
@@ -324,6 +325,7 @@ const en = {
   navigation: [
     { label: "Capabilities", href: "#capabilities" },
     { label: "Private Cloud", href: "#private-cloud", featured: true },
+    { label: "Bankruptcy claims", href: bankruptcyPaths.en },
     { label: "Security", href: "#security" },
     { label: "Pricing", href: "/pricing/" },
     { label: "Download", href: "#download" },

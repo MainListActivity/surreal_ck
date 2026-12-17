@@ -30,12 +30,12 @@ export const workspaceZh = {
   trialScope: "试用范围确认",
   fixture: "内部验收配置，不代表正式商业承诺。",
   trialWindow: (start: string, end: string) => `七个自然日（UTC），预计开始 ${start}，结束 ${end}。实际边界以服务端启动回执为准。`,
-  trialCollections: (collections: string) => `Pro 核心内容：${collections}`,
+  trialCollections: (collections: string) => `试用核心内容：${collections}`,
   trialAllowance: (allowance: string, rate: string) => `所有成员共享 ${allowance} AI 单位，每次研究最多预留 ${rate} 单位；打开正文和引用不扣 AI 额度。`,
   trialCapacity: (capacity: string) => `容量：${capacity}`,
   trialCapacityItem: (label: string, limit: string) => `${label} ${limit}`,
   trialExclusions: (exclusions: string) => `不包含：${exclusions}`,
-  trialExpiry: (expiry: string) => `${expiry}无需信用卡，不自动转付费。可以按新商业来源转 Plus / Pro / Max。`,
+  trialExpiry: (expiry: string) => `${expiry}无需信用卡，不自动转付费。在托管套餐可售地区，试用后如需继续团队协作，可另购 Hosted Team；需要外部协作者门户、名册核验投票或会议存证，可了解 Hosted Business。`,
   trialReminders: (hours: string) => `到期前提醒：${hours} 小时。`,
   trialSemanticSearch: "语义检索销售范围需另行获批。",
   confirmScope: "我确认范围并主动启动七日试用",
@@ -60,7 +60,6 @@ export const workspaceZh = {
   start: "开始七日 Pro 试用",
   exclusions: {
     speciality: "专业模块",
-    max: "Max API/MCP 与批量复制",
     autoBilling: "自动充值和自动转付费",
   },
   capacityLabels: {
@@ -68,6 +67,7 @@ export const workspaceZh = {
     entityFields: "每张实体表字段数",
     entityRecords: "每张实体表记录数",
   },
+  legacyTrialExclusion: "Max API/MCP 与批量复制",
   expiryNotice: "到期直接进入保留模式，自己的成果保留；全文与追问按当前权限重新核验。",
   errors: {
     listFailed: "工作区列表加载失败",
