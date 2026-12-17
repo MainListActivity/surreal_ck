@@ -1,6 +1,7 @@
 [Unit]
 Description=主机配置加密异地备份（白名单，管道明文不落盘）
 After=network-online.target
+OnFailure=sck-ops-alert@%n.service
 
 [Service]
 Type=oneshot

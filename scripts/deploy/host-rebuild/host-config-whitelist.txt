@@ -1,16 +1,21 @@
-# 主机配置备份白名单——重建必需的 A/B 类文件，逐条显式列出，不用通配符。
-# 新增文件由 drift-check 提醒后人工补充到此文件。内部细节注释见内部文档。
+# 主机配置备份白名单——逐条显式列出，不用通配符。
+# `?` 前缀=有则备份（当前生产不存在的的可选文件）；无前缀=必需（缺失即备份失败）。
+# 新增文件由 drift-check 提醒后人工补充到此文件。
+#
+# ---- 数据库层 ----
 /etc/surrealdb/surrealdb.env
 /etc/surrealdb/drain.netrc
 /etc/surrealdb/blue-green/blue.unit.env
 /etc/surrealdb/blue-green/blue.extra.env
-/etc/surrealdb/blue-green/blue.sole.env
-/etc/surrealdb/blue-green/green.unit.env
-/etc/surrealdb/blue-green/green.extra.env
-/etc/surrealdb/blue-green/green.sole.env
+?/etc/surrealdb/blue-green/blue.sole.env
+?/etc/surrealdb/blue-green/green.unit.env
+?/etc/surrealdb/blue-green/green.extra.env
+?/etc/surrealdb/blue-green/green.sole.env
+# ---- origin ----
 /etc/surreal-ck/server.env
 /etc/surreal-ck/surrealdb-upgrade.env
 /etc/surreal-ck/tikv-ingress-guard.nft
+# ---- 备份与监控凭证 ----
 /etc/surreal-ck-backup/offsite-backup-cert.pem
 /etc/surreal-ck-backup/rclone-rw.conf
 /etc/surreal-ck-backup/root-credentials.json
@@ -20,29 +25,92 @@
 /etc/surreal-ck-host-health/ops-alert.env
 /etc/surreal-ck-cf-usage-alert/ops-alert.env
 /etc/surreal-ck-cf-usage-alert/cf-usage-alert.env
+/etc/surreal-ck-entitlement-patrol/ops-alert.env
+/etc/surreal-ck-entitlement-patrol/db.env
+# ---- 交付服务 ----
 /etc/surreal-ck-delivery/service.env
 /etc/surreal-ck-delivery-backup/rclone.conf
 /etc/surreal-ck-delivery-backup/ops-alert.env
 /etc/surreal-ck-delivery-backup/recipient.pem
 /etc/surreal-ck-delivery-backup/backup.env
-/etc/surreal-ck-entitlement-patrol/ops-alert.env
-/etc/surreal-ck-entitlement-patrol/db.env
+# ---- 会议 ----
 /etc/surreal-ck-meeting-evidence-backup/rclone.conf
 /etc/surreal-ck-meeting-evidence-backup/ops-alert.env
 /etc/surreal-ck-meeting-evidence-backup/backup.env
+/etc/coturn/turnserver.conf
+/etc/coturn/shared-secret
+/etc/coturn/tls/fullchain.pem
+/etc/coturn/tls/privkey.pem
+/etc/turnserver.conf
+/etc/livekit/livekit.yaml
+/etc/livekit/livekit.env
+/etc/livekit/.secrets
+/etc/livekit/egress.yaml
+# ---- 边缘 ----
 /etc/caddy/Caddyfile
 /etc/caddy/db-upstream.caddy
 /etc/caddy/db-loopback.caddy
 /etc/caddy/surreal-ck-edge.secret
-/etc/coturn/turnserver.conf
-/etc/coturn/shared-secret
-/etc/livekit/livekit.yaml
-/etc/livekit/livekit.env
-/etc/livekit/egress.yaml
+# ---- 系统 ----
 /etc/iptables/rules.v4
 /etc/iptables/rules.v6
 /etc/containers/registries.conf
 /etc/sck-owner/backend.env
+/etc/sudoers.d/sck-origin-backup-metadata
+/etc/sudoers.d/sck-delivery-update
+/etc/sudoers.d/095-sck-agent
+/etc/sudoers.d/sck-test-subject-expiry
+# ---- 本产品 systemd 单元与 drop-in（Ubuntu systemd 目录）----
+/etc/systemd/system/surrealdb-offsite-backup.service
+/etc/systemd/system/surrealdb-offsite-backup.timer
+/etc/systemd/system/surrealdb-offsite-backup.service.d/10-ops-alert.conf
+/etc/systemd/system/surrealdb-bg@.service
+?/etc/systemd/system/surrealdb-bg@blue.service.d/20-sole-writer.conf
+/etc/systemd/system/surrealdb-blue-green.target
+/etc/systemd/system/surrealdb.service
+/etc/systemd/system/surrealdb.service.d/99-sck-tikv-251.conf
+/etc/systemd/system/surrealdb.service.d/50-blue-green-guard.conf
+/etc/systemd/system/surrealdb.service.d/90-sck-upgrade.conf
+/etc/systemd/system/surreal-ck-hono.service
+/etc/systemd/system/surreal-ck-hono.service.d/10-db-dependency.conf
+/etc/systemd/system/surreal-ck-hono.service.d/20-blue-green.conf
+/etc/systemd/system/sck-tikv-pd.service
+/etc/systemd/system/sck-tikv-store.service
+/etc/systemd/system/sck-tikv-ingress-guard.service
+/etc/systemd/system/sck-host-health.service
+/etc/systemd/system/sck-host-health.timer
+/etc/systemd/system/sck-ops-alert@.service
+/etc/systemd/system/sck-backup-monitor@.service
+/etc/systemd/system/sck-backup-monitor-freshness.timer
+/etc/systemd/system/sck-backup-monitor-integrity.timer
+/etc/systemd/system/sck-backup-monitor-alert.service
+/etc/systemd/system/sck-production-probe.service
+/etc/systemd/system/sck-production-probe.timer
+/etc/systemd/system/sck-entitlement-patrol.service
+/etc/systemd/system/sck-entitlement-patrol.timer
+/etc/systemd/system/sck-cf-usage-alert.service
+/etc/systemd/system/sck-cf-usage-alert.timer
+/etc/systemd/system/sck-owner-backend.service
+/etc/systemd/system/sck-owner-daily.service
+/etc/systemd/system/sck-owner-daily.timer
+/etc/systemd/system/sck-owner-minute.service
+/etc/systemd/system/sck-owner-minute.timer
+/etc/systemd/system/sck-company-mcp.service
+/etc/systemd/system/surreal-ck-delivery.service
+/etc/systemd/system/surreal-ck-delivery-backup.service
+/etc/systemd/system/surreal-ck-delivery-backup.timer
+/etc/systemd/system/surreal-ck-delivery-backup-alert.service
+/etc/systemd/system/surreal-ck-meeting-evidence-backup.service
+/etc/systemd/system/surreal-ck-meeting-evidence-backup.timer
+/etc/systemd/system/surreal-ck-meeting-evidence-backup-alert.service
+/etc/systemd/system/surreal-ck-meeting-evidence-backup.service.d/10-d51-no-custody-mount.conf
+/etc/systemd/system/livekit.service
+/etc/systemd/system/livekit-egress.service
+/etc/systemd/system/coturn.service.d/10-m04.conf
+/etc/systemd/system/netfilter-persistent.service.d/iptables.conf
+/etc/systemd/system/tikv-20160.service
+/etc/systemd/system/pd-2379.service
+# ---- TiKV ----
 /opt/sck-tikv-251-retry2/ca.pem
 /opt/sck-tikv-251-retry2/tikv/config.toml
 /opt/sck-tikv-251-retry2/tikv/tls.pem
@@ -56,3 +124,5 @@
 /opt/sck-tikv-251-retry2/binaries.sha256
 /opt/sck-tikv-251-retry2/units/sck-tikv-pd.service
 /opt/sck-tikv-251-retry2/units/sck-tikv-store.service
+# ---- /opt/sck-company/private：维护者逐个补充（文件清单只有主机知道，不用通配符）----
+# /opt/sck-company/private/<逐个列出>

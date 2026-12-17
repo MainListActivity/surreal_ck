@@ -159,6 +159,73 @@ def test_drift(fx):
     check("全登记后零漂移退出 0", r2.returncode == 0, r2.stdout[-120:])
 
 
+def test_midpack_error(fx):
+    print("打包中途出错（文件消失引发读取失败）")
+    # 白名单含一个打包时会被删的文件——通过符号链接+并发删除难以稳定复现，
+    # 改用不可读文件：权限 000，root 以外用户读不到。测试进程非 root 时可靠触发。
+    wl = fx.root / "wl-midpack.txt"
+    bad = fx.etc / "midpack.env"
+    bad.write_text("x")
+    os.chmod(bad, 0o000)
+    wl.write_text(fx.whitelist_text + f"{bad}\n")
+    before = set((fx.vault / "host-config").glob("*.cms")) if (fx.vault / "host-config").exists() else set()
+    r = run(["backup", "--whitelist", str(wl), "--scratch", str(fx.scratch),
+             "--certificate", str(fx.cert), "--rclone-config", str(fx.rclone),
+             "--remote", f"offsite:{fx.vault}/host-config"])
+    after = set((fx.vault / "host-config").glob("*.cms")) if (fx.vault / "host-config").exists() else set()
+    new_objs = after - before
+    if os.geteuid() == 0:
+        check("root 下跳过（000 可读）", True)
+    else:
+        check("中途出错非零退出", r.returncode != 0)
+        check("不留下新的部分对象", len(new_objs) == 0, str(new_objs))
+        check("错误信息含删除说明", "已删除" in r.stderr or "中断" in r.stderr, r.stderr[-150:])
+    os.chmod(bad, 0o600)
+
+
+def test_incomplete_archive_rejected(fx):
+    print("截断归档拒绝恢复")
+    objdir = fx.vault / "host-config"
+    objs = sorted(objdir.glob("*.cms"))
+    if not objs:
+        run(fx.backup_args())
+        objs = sorted(objdir.glob("*.cms"))
+    # 截断归档：能开始解密但缺结尾标记——手工造：取完整归档解密后截断再加密代价高，
+    # 直接验证「缺 END 标记的 tar」：构造无尾标记 tar 加密
+    import io, tarfile
+    buf = fx.root / "trunc.tar"
+    with tarfile.open(buf, "w") as tar:
+        data = b"SECRET=x\n"
+        ti = tarfile.TarInfo(str(fx.etc).lstrip("/") + "/server.env")
+        ti.size = len(data)
+        tar.addfile(ti, io.BytesIO(data))
+    trunc_cms = fx.root / "trunc.cms"
+    subprocess.run(["openssl", "cms", "-encrypt", "-binary", "-stream", "-aes-256-gcm",
+                    "-outform", "DER", "-in", str(buf), "-out", str(trunc_cms), str(fx.cert)],
+                   check=True, capture_output=True)
+    r = run(["restore", "--whitelist", str(fx.wl), "--scratch", str(fx.scratch),
+             "--certificate", str(fx.cert), "--key", str(fx.key),
+             "--object", str(trunc_cms), "--list"])
+    check("缺结尾标记拒绝", r.returncode != 0 and "结尾标记" in r.stderr, r.stderr[-150:])
+
+
+def test_optional_whitelist(fx):
+    print("必需/可选分级")
+    wl = fx.root / "wl-opt.txt"
+    wl.write_text(fx.whitelist_text + f"?{fx.etc}/not-exist-optional\n{fx.etc}/not-exist-required\n")
+    r = run(["backup", "--whitelist", str(wl), "--scratch", str(fx.scratch),
+             "--certificate", str(fx.cert), "--rclone-config", str(fx.rclone),
+             "--remote", f"offsite:{fx.vault}/host-config"])
+    check("必需缺失仍拒绝", r.returncode != 0)
+    wl2 = fx.root / "wl-opt2.txt"
+    wl2.write_text(fx.whitelist_text + f"?{fx.etc}/not-exist-optional\n")
+    r2 = run(["backup", "--whitelist", str(wl2), "--scratch", str(fx.scratch),
+              "--certificate", str(fx.cert), "--rclone-config", str(fx.rclone),
+              "--remote", f"offsite:{fx.vault}/host-config"])
+    check("可选缺失放行", r2.returncode == 0, r2.stderr[-120:])
+
+
+
 def main():
     with tempfile.TemporaryDirectory() as td:
         fx = Fixture(td)
@@ -167,6 +234,9 @@ def main():
         test_wrong_cert(fx)
         test_upload_interrupted(fx)
         test_drift(fx)
+        test_midpack_error(fx)
+        test_incomplete_archive_rejected(fx)
+        test_optional_whitelist(fx)
     print(f"\n{PASS} pass {FAIL} fail")
     sys.exit(1 if FAIL else 0)
 
