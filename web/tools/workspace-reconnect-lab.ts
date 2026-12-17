@@ -3,6 +3,7 @@
  * SURREAL_BINARY=/path/to/company/fork bun --no-env-file run web/tools/workspace-reconnect-lab.ts
  */
 import { mkdtemp, rm } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { createServer, connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +13,10 @@ import { monitorWorkspaceWriteState } from "../src/lib/workspace-write-state";
 import { openDataTableRuntime } from "../src/lib/data-table-runtime";
 
 const binary = Bun.env.SURREAL_BINARY;
+const cpus = Bun.env.LAB_DATABASE_CPUS;
+if (cpus && !/^\d+(?:,\d+)*$/.test(cpus)) throw new Error("invalid local CPU list");
+const clkTck = cpus ? Number(Bun.spawnSync(["getconf", "CLK_TCK"]).stdout.toString().trim()) : 0;
+if (cpus && !clkTck) throw new Error("cannot read CPU tick clock");
 const certPath = Bun.env.LAB_TLS_CERT;
 const keyPath = Bun.env.LAB_TLS_KEY;
 if (Boolean(certPath) !== Boolean(keyPath)) throw new Error("lab certificate and key must be supplied together");
@@ -27,7 +32,8 @@ const port = await freePort();
 const password = crypto.randomUUID();
 const upstream = `ws://127.0.0.1:${port}/rpc`;
 const dataDir = await mkdtemp(join(tmpdir(), "sck-wss-lab-"));
-const proc = Bun.spawn([binary, "start", "--no-banner", "--log", "none", "--allow-all", "--deny-net", "--deny-guests", "--bind", `127.0.0.1:${port}`, "--user", "lab", "--pass", password, `rocksdb:${join(dataDir, "db")}`],
+const prefix = cpus ? ["taskset", "-c", cpus] : [];
+const proc = Bun.spawn([...prefix, binary, "start", "--no-banner", "--log", "none", "--allow-all", "--deny-net", "--deny-guests", "--bind", `127.0.0.1:${port}`, "--user", "lab", "--pass", password, `rocksdb:${join(dataDir, "db")}`],
   {stdout:"inherit",stderr:"inherit"});
 const root = new Surreal();
 const namespace = "sck_recovery_lab", database = "isolated_reconnect";
@@ -58,6 +64,13 @@ type Peer = {
 };
 async function measure(mode:"server-close"|"reset"|"refuse-2s"|"lost-ack", size:number) {
   let refusedUntil = 0, cutAt = 0;
+  const cpuSamples: number[] = [];
+  const cpuTicks = () => {
+    const stat = readFileSync(`/proc/${proc.pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    return Number(fields[11]) + Number(fields[12]);
+  };
+  let cpuTimer: ReturnType<typeof setInterval> | undefined;
   const attempts: number[] = [];
   const accepted: number[] = [];
   const bySlot = new Map<string, number>();
@@ -247,6 +260,14 @@ async function measure(mode:"server-close"|"reset"|"refuse-2s"|"lost-ack", size:
     await root.query("DELETE lab_event:new; UPSERT lab_event:gap SET marker=0;").collect();
     // Reset or temporary refusal affect this loopback proxy and nothing else.
     cutAt=now();
+    if (cpus) {
+      let last = { at: cutAt, ticks: cpuTicks() };
+      cpuTimer = setInterval(() => {
+        const current = { at: now(), ticks: cpuTicks() };
+        cpuSamples.push(Math.max(0, (current.ticks - last.ticks) * 100_000 / (clkTck * (current.at - last.at))));
+        last = current;
+      }, 100);
+    }
     if(mode==="refuse-2s") refusedUntil=cutAt+2_000;
     if (mode === "reset") {
       for (const socket of tcpPairs.keys()) socket.resetAndDestroy();
@@ -268,11 +289,18 @@ async function measure(mode:"server-close"|"reset"|"refuse-2s"|"lost-ack", size:
       return {min:at(1 / values.length),median:at(0.5),p95:at(0.95),max:at(1)};
     };
     const peak=(times: number[], span: number) => Math.max(0, ...times.map(start => times.filter(t => t >= start && t < start + span).length));
-    console.log(JSON.stringify({mode,size,peak100ms:peak(attempts,100),peak1s:peak(attempts,1000),
+    const sortedCpu = cpuSamples.toSorted((a, b) => a - b);
+    const db = cpus ? {
+      cores: cpus.split(",").length,
+      peakCPUOneCorePct: Math.round(sortedCpu.at(-1) ?? 0),
+      p95CPUOneCorePct: Math.round(sortedCpu[Math.ceil(0.95 * sortedCpu.length) - 1] ?? 0),
+    } : undefined;
+    console.log(JSON.stringify({mode,size,db,peak100ms:peak(attempts,100),peak1s:peak(attempts,1000),
       acceptedPeak100ms:peak(accepted,100), acceptedPeak1s:peak(accepted,1000), dials:attempts.length, accepted:accepted.length,
       logicalDials:logical.length, logicalPeak100ms:peak(logical,100), logicalPeak1s:peak(logical,1000),...Object.fromEntries((["cutMs","dialMs","upgradeMs","connectedMs","authMs","readyMs","readMs","writeMs","snapshotMs","liveMs"] as const).map(key=>[key,value(key)]))}));
   } finally {
     finished = true;
+    clearInterval(cpuTimer);
     tcp.close();
     for (const [downstream, bridge] of tcpPairs) { downstream.destroy(); bridge.destroy(); }
     for (const peer of [...peers]) { peer.terminate(); peer.peer?.close(); }
