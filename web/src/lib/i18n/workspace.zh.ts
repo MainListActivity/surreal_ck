@@ -51,7 +51,9 @@ export const workspaceZh = {
   provisioning: {
     queued: "正在等待开通…",
     quota: "正在配置试用配额…",
-    templates: (completed: string, total: string) => `正在安装模板：已完成 ${completed}/${total} 批次`,
+    templates: (completed: string, total: string) => `正在安装模板：已完成 ${completed}/${total} 项迁移`,
+    estimate: (seconds: string) => `模板安装预计还需约 ${seconds} 秒，随实际进度更新。`,
+    background: "可以关闭页面。使用同一账号在此浏览器重新打开创建窗口即可继续查看。",
     members: "正在设置工作区成员…",
     entitlements: "正在发放试用权益…",
     activation: "正在激活工作区…",

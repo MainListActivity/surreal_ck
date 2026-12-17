@@ -1,6 +1,8 @@
+import { backupActive } from "./backup-activity";
+import { bisectBatch, TemplatePacing } from "./template-pacing";
 import { refillPriority } from "./refill-priority";
 import { candidates, claimReserveSql, quarantineReserve, reserveEnabled, type Reserve } from "./workspace-reserve";
-import { splitReserveTemplate } from "./reserve-template";
+import { splitReserveTemplate, withConcurrentIndexBuilds, waitForDefinedIndexes, verifyTemplateIndexes } from "./reserve-template";
 import {
   loadTemplateScripts as loadTemplateScriptsDefault,
   type WorkspaceTemplateScript,
@@ -135,7 +137,7 @@ const FIRST_BATCHABLE_TEMPLATE_VERSION = 2;
 // 084 删除 081 创建的索引，必须在索引定义已提交后单独执行。
 const REMOVE_DISTRIBUTION_INDEX_MIGRATION_VERSION = 84;
 const MAX_TEMPLATE_BATCH_MIGRATIONS = 10;
-const MAX_TEMPLATE_BATCH_DDL_STATEMENTS = 200;
+
 const READ_TEMPLATE_CHECKPOINT = "SELECT version, applied_at FROM schema_version:current;";
 const WRITE_TEMPLATE_CHECKPOINT =
   "UPSERT schema_version:current CONTENT { version: $version, applied_at: time::now() };";
@@ -161,11 +163,6 @@ function countTemplateDdl(sql: string): number {
 const DEFINE_INDEX_STATEMENT_RE = /(DEFINE\s+INDEX\b[\s\S]*?)(;)/gi;
 const INDEX_TABLE_RE = /ON\s+(?:TABLE\s+)?([A-Za-z_][\w]*)/i;
 const SEED_WRITE_RE = /\b(?:CREATE|INSERT\s+INTO|UPSERT|UPDATE|RELATE)\s+(?:ONLY\s+)?([A-Za-z_][\w]*)/gi;
-
-export function withConcurrentIndexBuilds(sql: string): string {
-  return sql.replace(DEFINE_INDEX_STATEMENT_RE, (match, head: string, semi: string) =>
-    /CONCURRENTLY\s*$/i.test(head.trimEnd()) ? match : `${head} CONCURRENTLY${semi}`);
-}
 
 export function withSelectiveConcurrentIndexBuilds<T extends { sql: string }>(scripts: readonly T[]): T[] {
   const seededTables = new Set<string>();
@@ -1523,7 +1520,10 @@ async function tryCreateWorkspace({
         return injectedControlPlane ? session.query(sql, params) : writeWorkspace(session, sql, params ?? {});
       },
     };
-    const scripts = withSelectiveConcurrentIndexBuilds(await loadScripts());
+    const source = await loadScripts();
+    const scripts = useAtomicTemplates
+      ? source.map(s => ({ ...s, sql: withConcurrentIndexBuilds(s.sql) }))
+      : withSelectiveConcurrentIndexBuilds(source);
     const selection = selectContinuousEligibleMigrations(scripts, {
       engineCapabilities,
       quotaMigrationState: workspace.quotaMigrationState,
@@ -1560,6 +1560,7 @@ async function tryCreateWorkspace({
           throw cause;
         });
       if (typeof checkpoint?.version === "number") templateVersion = checkpoint.version;
+      if (useAtomicTemplates && templateVersion >= 2) await verifyTemplateIndexes(session);
     }
 
     const canRunAtomically = (script: WorkspaceTemplateScript) => useAtomicTemplates
@@ -1579,20 +1580,25 @@ async function tryCreateWorkspace({
         // 外部脚本不保证可包进事务；已封装整笔事务的运行时迁移可安全重试。
         const attempts = sql.trimStart().startsWith("BEGIN TRANSACTION;") ? PROVISIONING_MAX_ATTEMPTS : 1;
         await runProvisioningTransaction(workspaceDb, sql, undefined, attempts);
+        if (useAtomicTemplates) await waitForDefinedIndexes(session, sql);
         await runProvisioningTransaction(workspaceDb, WRITE_TEMPLATE_CHECKPOINT, { version: script.version });
       }
     };
 
     const pending = selection.eligible.filter(script => script.version > templateVersion);
     const canBatch = (script: WorkspaceTemplateScript) => canRunAtomically(script);
+    const pacing = new TemplatePacing(backupActive());
+    const boundaries = new Set<number>();
+    const weights = new Map(pending.map(s => [s.version, Math.max(1, countTemplateDdl(s.sql))]));
     const planBatch = (script: WorkspaceTemplateScript, i: number) => {
-      let ddlStatements = canBatch(script) ? countTemplateDdl(script.sql) : undefined;
+      const limit = pacing.budget(backupActive());
+      let ddlStatements = canBatch(script) ? weights.get(script.version)! : undefined;
       const batch = [script];
-      if (ddlStatements !== undefined && ddlStatements <= MAX_TEMPLATE_BATCH_DDL_STATEMENTS) {
-        while (i < pending.length && batch.length < MAX_TEMPLATE_BATCH_MIGRATIONS && canBatch(pending[i]!)) {
+      if (ddlStatements !== undefined && ddlStatements <= limit) {
+        while (i < pending.length && !boundaries.has(i) && batch.length < MAX_TEMPLATE_BATCH_MIGRATIONS && canBatch(pending[i]!)) {
           const next = pending[i]!;
-          const nextDdl = countTemplateDdl(next.sql);
-          if (ddlStatements + nextDdl > MAX_TEMPLATE_BATCH_DDL_STATEMENTS) break;
+          const nextDdl = weights.get(next.version)!;
+          if (ddlStatements + nextDdl > limit) break;
           batch.push(next);
           ddlStatements += nextDdl;
           i++;
@@ -1600,17 +1606,13 @@ async function tryCreateWorkspace({
       }
       return { batch, ddlStatements, next: i };
     };
-    const batchEnds: number[] = [];
-    if (onProgress) {
-      for (let i = 0; i < pending.length;) {
-        const { batch, next } = planBatch(pending[i]!, i + 1);
-        batchEnds.push(batch[batch.length - 1]!.version);
-        i = next;
-      }
-    }
     const reportBatch = () => {
-      if (onProgress) reportProgress({
-        stage: "templates", completed: batchEnds.filter(end => end <= templateVersion).length, total: batchEnds.length,
+      if (!onProgress || !pending.length) return;
+      const remaining = pending.filter(s => s.version > templateVersion);
+      const ddl = remaining.reduce((sum, s) => sum + weights.get(s.version)!, 0);
+      reportProgress({
+        stage: "templates", completed: selection.eligible.length - remaining.length, total: selection.eligible.length,
+        remainingSeconds: Math.ceil(pacing.estimate(ddl) / 1000),
       });
     };
     reportBatch();
@@ -1632,12 +1634,13 @@ async function tryCreateWorkspace({
       chainStats.migrations += 1;
     };
     for (let i = 0; i < pending.length;) {
+      const startIndex = i;
       const script = pending[i++]!;
       if (script.version <= templateVersion) continue;
       const { batch, ddlStatements, next } = planBatch(script, i);
       i = next;
       currentStep = { from: script.version, to: batch[batch.length - 1]!.version, started: performance.now() };
-      if (ddlStatements === undefined || ddlStatements > MAX_TEMPLATE_BATCH_DDL_STATEMENTS) {
+      if (ddlStatements === undefined) {
         await applySingleMigration(script);
         noteSingleMigration();
         recordStep();
@@ -1666,22 +1669,19 @@ async function tryCreateWorkspace({
           { ...guard, version }, PROVISIONING_MAX_ATTEMPTS,
         );
       } catch (cause) {
-        if (isAtomicConflict(cause)) throw cause;
+        if (isAtomicConflict(cause) || isFenceLost(cause) || isDatabaseUnverified(cause)) throw cause;
         let checkpoint = await readCheckpoint();
         if (checkpoint?.version === guard.previousVersion) {
           // 客户端超时不会取消服务端事务。先更新同一检查点，阻止未结束或迟到的事务提交。
           const fenced = firstRow(await runProvisioningTransaction(workspaceDb, FENCE_TEMPLATE_BATCH, guard));
           if (fenced?.version === guard.previousVersion &&
             fenced.applied_at instanceof DateTime && !fenced.applied_at.equals(guard.previousAppliedAt)) {
-            const batchElapsedMs = batchLog().elapsedMs;
-            try {
-              for (const migration of batch) await applySingleMigration(migration, false);
-              chainStats.migrations += batch.length;
-            } finally {
-              console.warn("[pro-trial] template batch fallback", { ...batchLog(), batchElapsedMs });
-            }
+            if (!bisectBatch(startIndex, next, boundaries)) throw cause;
+            const failed = batchLog();
+            pacing.observe(ddlStatements, failed.elapsedMs);
+            console.warn("[pro-trial] template batch split", failed);
             recordStep();
-            reportBatch();
+            i = startIndex;
             continue;
           }
           checkpoint = await readCheckpoint();
@@ -1691,7 +1691,9 @@ async function tryCreateWorkspace({
         recovered = true;
       }
       if (!recovered) templateVersion = version;
+      await waitForDefinedIndexes(session, batch.map(s => s.sql).join("\n"));
       const batchElapsed = batchLog().elapsedMs;
+      pacing.observe(ddlStatements, batchElapsed);
       chainStats.batches += 1;
       chainStats.migrations += batch.length;
       chainStats.ddlStatements += ddlStatements;

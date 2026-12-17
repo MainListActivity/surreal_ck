@@ -150,3 +150,20 @@ test("私密查询在响应出错或抛异常时隐藏绑定值和错误详情",
   expect(warnings).toHaveLength(2);
   expect(JSON.stringify(warnings).includes(privateValue)).toBe(false);
 });
+
+test("长事务优先记录错误原文、耗时与最多 300 个字符的 SQL，不打印开通参数", async () => {
+  const warnings: unknown[][] = [];
+  const log = createSurrealQueryLogger({
+    enabled: true, source: "fixture", logger: { warn: (...args) => warnings.push(args), info: () => undefined },
+  });
+  const sql = "BEGIN; " + "字".repeat(400) + " reserve-ownership-lost";
+  await log(sql, { private: "sensitive" }, async () => [{ status: "ERR", result: "aborted" }]);
+  await expect(log(sql, {}, async () => { throw new Error("Cannot COMMIT: Transaction conflict"); })).rejects.toThrow();
+  for (const warning of warnings) {
+    const entry = warning[1] as Record<string, unknown>;
+    expect(Object.keys(entry).slice(0, 2)).toEqual(["error", "durationMs"]);
+    expect(entry.sql).toBe(sql.slice(0, 300));
+    expect(entry.params).toEqual({});
+  }
+  expect(warnings).toHaveLength(2);
+});

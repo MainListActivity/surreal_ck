@@ -26,3 +26,15 @@ test("暂停中关机不会继续下一笔迁移", async () => {
   leave();
   await expect(pending).rejects.toThrow("stopping");
 });
+
+test("备份期间后台等待，前台可进入和结束，备份结束才续建", async () => {
+  let backup = true;
+  const priority = new RefillPriority(() => backup);
+  const pending = priority.wait(undefined, async () => {}, 1);
+  const leave = priority.enter();
+  leave();
+  expect(priority.busy).toBe(true);
+  backup = false;
+  await pending;
+  expect(priority.busy).toBe(false);
+});

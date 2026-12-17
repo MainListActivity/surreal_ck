@@ -21,7 +21,11 @@
     oncreated?: () => void;
   } = $props();
 
-  let dialogOpen = $state(false);
+  import { parseUserFromToken, getToken } from "../lib/auth";
+  import { trialStorage } from "../lib/trial-resume";
+
+  const pending = trialStorage(parseUserFromToken(getToken())?.subject, localStorage, sessionStorage);
+  let dialogOpen = $state(Boolean(pending.getItem("pro-trial-pending-request")));
   const copy = $derived($workspaceCatalog.messages);
 </script>
 
@@ -47,7 +51,7 @@
     {/if}
   </EmptyState>
 
-  {#if dialogOpen}
+  {#if canCreate && dialogOpen}
     <CreateWorkspaceDialog
       onclose={() => (dialogOpen = false)}
       oncreated={() => {

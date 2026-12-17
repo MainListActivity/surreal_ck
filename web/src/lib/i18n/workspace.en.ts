@@ -52,7 +52,9 @@ export const workspaceEn = {
   provisioning: {
     queued: "Waiting to start setup…",
     quota: "Setting trial quotas…",
-    templates: (completed: string, total: string) => `Installing templates: ${completed}/${total} batches complete`,
+    templates: (completed: string, total: string) => `Installing templates: ${completed}/${total} migrations complete`,
+    estimate: (seconds: string) => `About ${seconds} seconds left to install templates. This estimate updates as setup progresses.`,
+    background: "You can close this page. Reopen workspace creation with the same account in this browser to check progress.",
     members: "Setting up workspace members…",
     entitlements: "Applying trial benefits…",
     activation: "Activating your workspace…",

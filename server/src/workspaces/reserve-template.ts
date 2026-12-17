@@ -36,19 +36,46 @@ export async function verifyReserve(db: WorkspaceMigrationExecutionClient) {
   if (owners.length || [catalog.accesses, catalog.users, catalog.apis].some(v => Object.keys(v).length)) {
     throw new Error("reserve database is not isolated");
   }
-  const tables = Object.keys(catalog.tables).map(name => escapeIdent(name));
+  return verifyTemplateIndexes(db, catalog.tables);
+}
+
+export async function verifyTemplateIndexes(db: WorkspaceMigrationExecutionClient, known?: Record<string, string>) {
+  const catalog = known ?? z.tuple([z.object({ tables: z.record(z.string(), z.string()) })]).parse(await db.query("INFO FOR DB;"))[0].tables;
+  const tables = Object.keys(catalog).map(name => escapeIdent(name));
   const definitions = indexSchema.parse(await db.query(tables.map(t => `INFO FOR TABLE ${t};`).join("\n")));
   if (!tables.length || definitions.length !== tables.length) throw new Error("incomplete reserve catalog");
   const probes = definitions.flatMap(({ indexes }, i) =>
     Object.keys(indexes).map(index => `INFO FOR INDEX ${escapeIdent(index)} ON TABLE ${tables[i]};`));
   if (!probes.length) throw new Error("empty reserve index catalog");
+  await waitForIndexes(db, probes);
+  return { tables: tables.length, indexes: probes.length };
+}
+
+// 新库定义索引不在写事务里等，提交后等到 ready 再开下一笔，避免并发构建互相越过写围栏。
+const DEFINE_INDEX_STATEMENT_RE = /(^DEFINE\s+INDEX\b[\s\S]*?)(;)/gim;
+export function withConcurrentIndexBuilds(sql: string): string {
+  return sql.replace(DEFINE_INDEX_STATEMENT_RE, (match, head: string, semi: string) =>
+    /CONCURRENTLY\s*$/i.test(head.trimEnd()) ? match : `${head} CONCURRENTLY${semi}`);
+}
+
+export async function waitForDefinedIndexes(db: WorkspaceMigrationExecutionClient, sql: string) {
+  const probes = new Set<string>();
+  for (const [statement] of sql.matchAll(DEFINE_INDEX_STATEMENT_RE)) {
+    const match = /^DEFINE\s+INDEX\s+(?:IF NOT EXISTS |OVERWRITE )?(\w+)\s+ON\s+(?:TABLE\s+)?(\w+)\b/iu.exec(statement);
+    if (!match) throw new Error("unrecognized template index");
+    probes.add(`INFO FOR INDEX ${escapeIdent(match[1]!)} ON TABLE ${escapeIdent(match[2]!)};`);
+  }
+  if (probes.size) await waitForIndexes(db, [...probes]);
+}
+
+async function waitForIndexes(db: WorkspaceMigrationExecutionClient, probes: string[]) {
   for (let attempt = 0; attempt < 120; attempt++) {
     const reports = reportSchema.parse(await db.query(probes.join("\n")));
     if (reports.length !== probes.length || reports.some(r => ["error", "aborted"].includes(r.building.status))) {
       throw new Error("invalid reserve index state");
     }
-    if (reports.every(r => r.building.status === "ready")) return { tables: tables.length, indexes: probes.length };
-    await Bun.sleep(500);
+    if (reports.every(r => r.building.status === "ready")) return;
+    await Bun.sleep(Math.min(500, 20 * 2 ** attempt));
   }
   throw new Error("reserve index readiness timeout");
 }
@@ -62,12 +89,13 @@ export async function installReserveTemplate(
   if (base.length !== WORKSPACE_TEMPLATE_VERSION || base.some((s, i) => s.version !== i + 1)) {
     throw new Error("reserve template version gap");
   }
-  // 不使用 CONCURRENTLY；逐次提交并更新建库租约，不与在线开通争用模板槽位。
+  // 逐次提交并更新建库租约，不与在线开通争用模板槽位。
   for (const script of base) {
     await yieldToForeground();
     const sql = await materializeWorkspaceMigrationSql(db, script);
-    const body = sql.replace(/^\s*BEGIN TRANSACTION;|COMMIT TRANSACTION;\s*$/giu, "");
+    const body = withConcurrentIndexBuilds(sql).replace(/^\s*BEGIN TRANSACTION;|COMMIT TRANSACTION;\s*$/giu, "");
     await retryAtomicConflict(() => write(body, script.version), undefined, 6, 60_000);
+    await waitForDefinedIndexes(db, body);
   }
   await yieldToForeground();
   return verifyReserve(db);

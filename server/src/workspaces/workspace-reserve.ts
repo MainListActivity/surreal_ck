@@ -1,3 +1,4 @@
+import { inventoryReporter } from "./backup-activity";
 import { refillPriority } from "./refill-priority";
 import { WORKSPACE_TEMPLATE_VERSION as version, loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { z } from "zod";
@@ -213,12 +214,14 @@ export async function reconcileReserves(system: Db) {
   }
 }
 
+const reportInventory = inventoryReporter(count => console.info("[reserve] inventory", { count, version }));
+
 export async function checkReserveHealth(system: Db, send = deliverCompanyOpsAlert) {
   const [count, monitor] = z.tuple([z.number(), z.array(z.object({ due: z.boolean() }))]).parse(await system.query(`
     RETURN array::len((SELECT VALUE id FROM workspace_reserve WHERE ready AND version = $version));
     SELECT empty_since != NONE AND empty_since <= time::now() - 30m AND !alerted AS due FROM workspace_reserve_monitor:pool;
   `, { version }));
-  console.info("[reserve] inventory", { count, version });
+  reportInventory(count);
   if (!count) {
     await system.query("UPDATE workspace_reserve_monitor:pool SET empty_since = time::now() WHERE empty_since = NONE;");
     if (monitor[0]?.due) {
@@ -236,7 +239,7 @@ export function startReserveWorker() {
     try {
       await withRootDatabaseSessions(async get => {
         const system = await get("_system", env.SURREAL_NS);
-        await reconcileReserves(system);
+        if (!refillPriority.busy) await reconcileReserves(system);
         const count = await checkReserveHealth(system);
         if (count < RESERVE_LIMIT && !refillPriority.busy && !controller.signal.aborted) await buildOneReserve(get, env.SURREAL_NS, controller.signal);
       });
