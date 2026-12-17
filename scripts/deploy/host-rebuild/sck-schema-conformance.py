@@ -90,7 +90,10 @@ def parse_type(expr):
         # 枚举字面量：引号字符串 / 数字 / true/false
         lm = re.fullmatch(r"'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\"", part)
         if lm:
-            literals.append(("string", (lm.group(1) or lm.group(2) or "").encode().decode("unicode_escape")))
+            raw_lit = lm.group(1) if lm.group(1) is not None else lm.group(2)
+            # 只处理反斜杠转义（\' \" \\ \n \t），其余字节原样——中文不被破坏
+            raw_lit = re.sub(r"\\(.)", lambda m: {"'": "'", '"': '"', "\\": "\\", "n": "\n", "t": "\t"}.get(m.group(1), m.group(1)), raw_lit)
+            literals.append(("string", raw_lit))
             continue
         if re.fullmatch(r"-?\d+", part):
             literals.append(("int", int(part)))
@@ -177,7 +180,7 @@ class Scanner:
         return out
 
 
-def scan_table(scanner, ns, db, table, fields, schemafull, counts):
+def scan_table(scanner, ns, db, table, fields, schemafull, counts, deadline=None):
     """扫一张表。类型违例用服务端 type::is_* 计数；未知/缺失字段客户端按批核对。"""
     # 1) 服务端类型检查：每字段一条 count，合并一次请求。
     # 嵌套字段（a.b）与数组元素（tags[*]）：v1 不可按列地址验证，计入 unchecked，不静默跳过。
@@ -195,7 +198,7 @@ def scan_table(scanner, ns, db, table, fields, schemafull, counts):
             continue
         if f["assert"]:
             counts["fields_unverifiable"] += 1  # TYPE 仍验证；ASSERT 只备案
-        fname = esc(f["name"])
+        fname = escf(f["name"])
         conds = []
         for k in checkers or []:
             fn = TYPE_IS.get(k)
@@ -238,12 +241,16 @@ def scan_table(scanner, ns, db, table, fields, schemafull, counts):
                     and not parse_type(f["type"])[0] and "." not in f["name"]}
     # id 游标分页：只取键名（object::keys）与必填字段的非空布尔——不读任何字段内容
     req_list = sorted(required_top)
-    proj = ", ".join(f"{esc(r)} IS NOT NONE AS nn_{i}" for i, r in enumerate(req_list))
+    proj = ", ".join(f"{escf(r)} IS NOT NONE AS nn_{i}" for i, r in enumerate(req_list))
     proj = (", " + proj) if proj else ""
     missing_counts = {}
     unknown_fields = {}
     cursor = None
+    prev_cursor = None
     while True:
+        if deadline and time.time() > deadline:
+            raise RuntimeError("time-capped-mid-table")
+        prev_cursor = cursor
         where = f" WHERE id > {cursor}" if cursor else ""
         rows = scanner.sql_ok(
             f"SELECT id, object::keys($this) AS __keys{proj} FROM {esc(table)}{where} ORDER BY id LIMIT {scanner.batch}",
@@ -260,12 +267,16 @@ def scan_table(scanner, ns, db, table, fields, schemafull, counts):
                 if req not in keys or not row.get(f"nn_{i}", False):
                     missing_counts[req] = missing_counts.get(req, 0) + 1
         counts["rows_scanned"] += len(rows)
-        rid = str(rows[-1]["id"])
-        if ":" in rid:
-            _t, _k = rid.split(":", 1)
-            cursor = f"{_t}:`{_k}`" if not re.fullmatch(r"[a-zA-Z0-9_]+", _k) else rid
-        else:
+        rid = rows[-1]["id"]
+        if prev_cursor is not None and str(rid) == str(prev_cursor):
+            raise RuntimeError(f"游标未前进（{rid}）——防死循环退出本表")
+        # 返回的 id 已是 canonical 写法（特殊主键带 ⟨⟩），原样使用——
+        # 再包反引号会变成另一个主键。数组/对象主键以结构化 JSON 返回，
+        # 直接嵌入 SurrealQL 兼容字面量（数字/字符串/数组/对象/Bool/null 子集）。
+        if isinstance(rid, str):
             cursor = rid
+        else:
+            cursor = f"{esc(table)}:{json.dumps(rid, ensure_ascii=False)}"
         if len(rows) < scanner.batch:
             break
     for fname, c in unknown_fields.items():
@@ -320,7 +331,8 @@ def main():
                             fields.append(parsed)
                     table_def = (dbinfo.get("tables") or {}).get(table, "")
                     schemafull = "SCHEMAFULL" in table_def.upper()
-                    scan_table(scanner, ns, db, table, fields, schemafull, counts)
+                    scan_table(scanner, ns, db, table, fields, schemafull, counts,
+                               deadline=report["started"] + args.max_seconds)
                 except Exception as e:
                     counts["errors"] += 1
                     counts["error_detail"] = str(e)[:150]
