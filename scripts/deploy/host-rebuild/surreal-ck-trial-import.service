@@ -25,9 +25,13 @@ ExecStart=/opt/surreal-ck-backup/sck-trial-import.py \
   --host-network \
   --report /var/lib/surreal-ck-trial-import/last-report.json \
   --state /var/lib/surreal-ck-trial-import/state.json
+# 超时告警路径：脚本内部时限（--max-runtime，默认 5.5h）先于 TimeoutStartSec 到点，
+# 以非零退出触发 OnFailure——这才是「真正的超时」告警；TimeoutStartSec 只是兜底。
 TimeoutStartSec=6h
-# 定径口径：最大单库导出体积×2（tmpfs 文件+回放内存副本）+512MB 开销。
-# RuntimeDirectory 的 tmpfs 写入计入本 cgroup，脚本按 cgroup 余量逐库复核，
-# 不足即跳过并告警——宁可跳过，不在 OOM 边缘硬灌。4G 覆盖约 1.7G 的单库导出；
-# 生产最大单库更大时，按口径调高并同步观察 skipped 告警。
+# SIGTERM 语义：脚本捕获后清理容器并以 0 退出——人工 systemctl stop 不是故障，
+# 不触发 OnFailure；若 TERM 在内部时限之后到达（systemd 超时补刀）则以非零退出。
+# 内存口径（生产 308MB 库实测校准）：导出只存单份；流式回放内存有界；
+# RuntimeDirectory 的 tmpfs 写入计入本 cgroup，脚本按 cgroup 余量逐库复核。
+# 容器内存硬顶 --max-container-mem-mb（默认 4G）：导出体积推算超出即 skipped-too-large
+# 告警跳过——不硬灌、不逐条回放几十万条。4G 服务上限覆盖约 1GB 级单库导出。
 MemoryMax=4G

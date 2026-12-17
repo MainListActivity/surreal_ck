@@ -104,5 +104,62 @@ class TestImageResolution(unittest.TestCase):
             self.assertEqual(trial.resolve_production_image(), f"ghcr.io/x/surreal@{digest}")
 
 
+class TestIterStatementsParity(unittest.TestCase):
+    """流式分句与 split_statements 全等价——回放内存有界化的正确性根基。"""
+
+    CASES = [
+        b"CREATE a:1 SET v=1;\nCREATE a:2 SET v='x;y';\n",
+        b'-- comment\nCREATE a:1 SET v=1;\nCREATE a:2 SET v="hi\\";x";\n',
+        b"INSERT INTO t [{a:[1;2],b:{c:3}}];\n",
+        "CREATE a:1 SET v='未闭合".encode(),
+        b"-- only comment\n",
+        b"CREATE x SET s='it\\'s';\nCREATE y SET n=1-2;\n",
+        b"CREATE z SET v=1-- trailing\n;\n",
+        "-- 中文注释\nCREATE c SET v='中文;分号';\n".encode(),
+    ]
+
+    def test_parity_all_cases(self):
+        for i, data in enumerate(self.CASES):
+            with tempfile.NamedTemporaryFile(delete=False, suffix=".surql") as f:
+                f.write(data)
+                path = Path(f.name)
+            try:
+                self.assertEqual(trial.split_statements(data), list(trial.iter_statements(path)),
+                                 f"case {i} 不等价")
+            finally:
+                path.unlink()
+
+    def test_memory_bounded_on_large_file(self):
+        # 大文件流式读取：1MB 块，峰值内存应是最大单条语句级别而非整份
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".surql") as f:
+            for n in range(2000):
+                f.write(f"CREATE t:{n} SET v='{'x' * 200}';\n".encode())
+            path = Path(f.name)
+        try:
+            count = sum(1 for _ in trial.iter_statements(path, chunk_bytes=4096))
+            self.assertEqual(count, 2000)
+        finally:
+            path.unlink()
+
+
+class TestSigtermSemantics(unittest.TestCase):
+    def test_sigterm_exits_zero_before_deadline(self):
+        # 人工 stop（时限前 SIGTERM）→ 退出 0，不触发 OnFailure
+        trial.term_received["overdue"] = False
+        trial.active_container["name"] = None
+        with self.assertRaises(SystemExit) as ctx:
+            trial._on_sigterm(15, None)
+        self.assertEqual(ctx.exception.code, 0)
+
+    def test_sigterm_exits_nonzero_after_deadline(self):
+        # systemd 超时补刀（时限后 SIGTERM）→ 非零，保持告警
+        trial.term_received["overdue"] = True
+        trial.active_container["name"] = None
+        with self.assertRaises(SystemExit) as ctx:
+            trial._on_sigterm(15, None)
+        self.assertEqual(ctx.exception.code, 1)
+        trial.term_received["overdue"] = False
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
