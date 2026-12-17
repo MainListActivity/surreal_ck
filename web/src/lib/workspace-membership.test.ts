@@ -1,5 +1,6 @@
 import { expect, mock, test } from "bun:test";
-import { createBrowserConn, type LiveMessage, type LiveTableOptions, type SurrealConn, WORKSPACE_MEMBER_RECHECK } from "./surreal";
+import { createBrowserConn, type LiveMessage, type LiveTableOptions, type SurrealConn } from "./surreal";
+import { WORKSPACE_MEMBER_RECHECK } from "@surreal-ck/shared/workspace-member-recheck";
 import { monitorMembership, type CurrentMembership } from "./workspace-membership";
 
 const tick = () => Bun.sleep(0);

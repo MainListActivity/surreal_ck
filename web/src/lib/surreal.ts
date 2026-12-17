@@ -1,6 +1,5 @@
 import { notifyDatabase } from "./quota/rejection";
 import { WORKSPACE_MEMBER_RECHECK } from "@surreal-ck/shared/workspace-member-recheck";
-export { WORKSPACE_MEMBER_RECHECK };
 import {
   createSurrealQueryLogger,
   shouldLogSurrealQueries,

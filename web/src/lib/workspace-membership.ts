@@ -1,5 +1,6 @@
 import { Uuid } from "surrealdb";
-import { WORKSPACE_MEMBER_RECHECK, type LiveMessage, type SurrealConn } from "./surreal";
+import type { LiveMessage, SurrealConn } from "./surreal";
+import { WORKSPACE_MEMBER_RECHECK } from "@surreal-ck/shared/workspace-member-recheck";
 
 export type MembershipChange = "removed" | "demoted";
 type Member = { is_admin?: boolean; disabled_at?: unknown };

@@ -15,6 +15,7 @@ export const api = {api:{session:{
     if (++lists === 2) { document.body.dataset.list = "waiting"; await signal("finish-list"); }
     return Response.json({workspaces:rows,canCreate:false});
   }},
+  "workspace-membership":{$get:async () => Response.json({state:"unknown"})},
   "switch-workspace":{$post:async ({json}:{json:{workspaceSlug:string}}) => Response.json({accessToken:ticket(json.workspaceSlug)})},
 }}};
 function socket(rawToken:string) {

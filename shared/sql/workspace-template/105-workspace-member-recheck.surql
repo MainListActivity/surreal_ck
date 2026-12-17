@@ -1,3 +1,4 @@
+-- rollback-impact: reviewed 105 只新增内部提醒表与其字段；回退保留 DDL，旧版不访问该表。
 -- Opaque invalidation only. Keep 104's activity/role gate on user and business rows.
 -- An already-open participant may see only its own signal after revocation.
 -- The browser must ask the Hono authority; this row never proves any permission.

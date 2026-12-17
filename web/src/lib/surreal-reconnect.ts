@@ -1,9 +1,10 @@
 import { AuthenticationError, NotAllowedError } from "surrealdb";
 import type { ConnectionStatus, LiveMessage, LiveTableOptions, StopLiveTable, SurrealConn, SurrealConnectInput } from "./surreal";
 import {
-  assertWorkspaceConnectionWritable, inheritWorkspaceWriteState, setWorkspaceWriteLocked, WORKSPACE_MEMBER_RECHECK,
+  assertWorkspaceConnectionWritable, inheritWorkspaceWriteState, setWorkspaceWriteLocked,
 } from "./surreal";
 import { closeSurrealBounded } from "./surreal-close";
+import { WORKSPACE_MEMBER_RECHECK } from "@surreal-ck/shared/workspace-member-recheck";
 
 const MAX_DELAY = 60_000;
 const FAST_RECONNECT_MS = 180_000;
