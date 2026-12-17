@@ -23,6 +23,11 @@ ExecStart=/opt/surreal-ck-backup/sck-trial-import.py \
   --prod-ports 8000 8080 18000 18001 18002 18003 \
   --db-pause 10 \
   --host-network \
-  --report /var/lib/surreal-ck-trial-import/last-report.json
+  --report /var/lib/surreal-ck-trial-import/last-report.json \
+  --state /var/lib/surreal-ck-trial-import/state.json
 TimeoutStartSec=6h
-MemoryMax=512M
+# 定径口径：最大单库导出体积×2（tmpfs 文件+回放内存副本）+512MB 开销。
+# RuntimeDirectory 的 tmpfs 写入计入本 cgroup，脚本按 cgroup 余量逐库复核，
+# 不足即跳过并告警——宁可跳过，不在 OOM 边缘硬灌。4G 覆盖约 1.7G 的单库导出；
+# 生产最大单库更大时，按口径调高并同步观察 skipped 告警。
+MemoryMax=4G

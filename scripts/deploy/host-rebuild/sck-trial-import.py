@@ -75,6 +75,21 @@ def assert_no_data_leak(text):
     return text
 
 
+def cgroup_headroom_mb():
+    """本进程所在 cgroup v2 的内存余量（MB）。systemd scope/service 的 MemoryMax 即此。
+    /sys/fs/cgroup 根目录是根 cgroup——必须按 /proc/self/cgroup 解析自己的路径。"""
+    try:
+        rel = Path("/proc/self/cgroup").read_text().strip().split(":")[-1]
+        base = Path("/sys/fs/cgroup") / rel.lstrip("/")
+        raw_max = (base / "memory.max").read_text().strip()
+        if raw_max == "max":
+            return None
+        cur = int((base / "memory.current").read_text().strip())
+        return max(0, (int(raw_max) - cur) // (1024 * 1024))
+    except Exception:
+        return None
+
+
 def split_statements(data):
     """按深度0分号切语句，字符串/注释感知。返回语句字节列表。"""
     stmts, cur, depth, in_str, i, n = [], bytearray(), 0, None, 0, len(data)
@@ -194,6 +209,20 @@ def trial_db(args, ns, db, ddl, workdir):
         result.update(status="export-failed", category=classify_error(str(e)), **sanitize_error(str(e)))
         return result
     size_mb = max(1, restore.stat().st_size // (1024 * 1024) + 1)
+    # 内存预算实测口径：tmpfs 上的导出文件 + 失败回放时整份读入内存 ≈ 体积×2，再加开销。
+    # cgroup 余量不足则本库按空间不足跳过（触发告警），不在半死状态下硬灌
+    need_mb = size_mb * 2 + 256
+    try:
+        free_now = shutil.disk_usage(args.scratch).free // (1024 * 1024)
+        headroom = cgroup_headroom_mb()
+        if headroom is not None:
+            free_now = min(free_now, max(0, headroom - 128))
+        if free_now < need_mb:
+            result.update(status="skipped",
+                          reason=f"tmpfs/cgroup 可用 {free_now}MB 低于本库需要 {need_mb}MB")
+            return result
+    except Exception:
+        pass
     mem_mb = min(4096, max(512, size_mb * 4))
     # 安全：端口非生产清单
     if args.trial_port in args.prod_ports:
@@ -283,6 +312,7 @@ def main():
     ap.add_argument("--skip-if-active", nargs="*", default=["surrealdb-offsite-backup.service"])
     ap.add_argument("--fence-file", default="/etc/surreal-ck/maintenance-fence.active")
     ap.add_argument("--report", type=Path)
+    ap.add_argument("--state", type=Path, help="每库最后测成周次的状态文件（连续两周未测告警）")
     ap.add_argument("--host-network", action="store_true", help="容器 host 网络（演练机/生产 podman 3.4 常用）")
     ap.add_argument("--min-free-mb", type=int, default=1024, help="tmpfs 可用空间低于此值则跳过该库")
     args = ap.parse_args()
@@ -318,8 +348,12 @@ def main():
                 report["mutex_stopped"] = True
                 print(json.dumps(report["dbs"][-1], ensure_ascii=False))
                 break
-            # tmpfs 空间不足跳过该库，绝不回退磁盘
+            # tmpfs 空间不足跳过该库，绝不回退磁盘。systemd 下 RuntimeDirectory 的 tmpfs
+            # 写入计入服务 cgroup——cgroup 余量比 tmpfs 容量先耗尽，取两者小值
             free_mb = shutil.disk_usage(args.scratch).free // (1024 * 1024)
+            headroom = cgroup_headroom_mb()
+            if headroom is not None:
+                free_mb = min(free_mb, max(0, headroom - 128))  # 128MB 进程余量
             if free_mb < args.min_free_mb:
                 r = {"db": f"{ns}/{db}", "status": "skipped",
                      "reason": f"tmpfs 可用 {free_mb}MB 低于下限 {args.min_free_mb}MB"}
@@ -340,12 +374,49 @@ def main():
             break
     report["seconds"] = round(time.monotonic() - started, 1)
     report["failure_count"] = failures
-    report["status"] = "ok" if failures == 0 else "failures"
+    # 未测到的库单独计数：空间不足跳过、备份开始顺延都不算测过
+    space_skips = [r["db"] for r in report["dbs"]
+                   if r["status"] == "skipped" and "tmpfs" in r.get("reason", "")]
+    report["untested_count"] = len([r for r in report["dbs"] if r["status"] in ("skipped", "deferred")])
+    report["space_skips"] = space_skips
+    # 连续两周未测同一库 → 告警。状态文件记录每库最后测过的 ISO 周。
+    week = time.strftime("%G-W%V")
+    state = {}
+    if args.state and args.state.exists():
+        try:
+            state = json.loads(args.state.read_text())
+        except Exception:
+            state = {}
+    stale = []
+    for r in report["dbs"]:
+        if r["status"] in ("ok", "import-failed", "count-mismatch"):
+            state[r["db"]] = week
+    for r in report["dbs"]:
+        if r["status"] in ("skipped", "deferred"):
+            last = state.get(r["db"])
+            if last and last != week:
+                # 上周也没测到（状态未更新到本周）且本周又未测 → 连续两周
+                stale.append(r["db"])
+            elif last is None:
+                stale.append(r["db"])  # 从未测成过
+    report["stale_untested"] = stale
+    if failures:
+        report["status"] = "failures"
+    elif report["untested_count"]:
+        report["status"] = "partial"
+    else:
+        report["status"] = "ok"
+    if args.state:
+        args.state.parent.mkdir(parents=True, exist_ok=True)
+        args.state.write_text(json.dumps(state))
     if args.report:
         args.report.write_text(json.dumps(report, ensure_ascii=False, indent=1))
     print(json.dumps({"status": report["status"], "dbs": len(report["dbs"]),
+                      "untested": report["untested_count"],
                       "failures": failures, "seconds": report["seconds"]}))
-    sys.exit(1 if failures else 0)
+    # 告警语义：导入失败、空间不足（资源配置失当）、连续两周未测 → 非零触发 OnFailure；
+    # 备份/维护顺延是设计内行为，只记录不告警
+    sys.exit(1 if (failures or space_skips or stale) else 0)
 
 
 if __name__ == "__main__":

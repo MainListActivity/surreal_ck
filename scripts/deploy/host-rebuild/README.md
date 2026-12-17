@@ -82,6 +82,15 @@ systemctl daemon-reload && systemctl enable --now surreal-ck-trial-import.timer
 journalctl -u surreal-ck-trial-import.service -n 50
 ```
 
+### 结果语义与告警
+
+- `ok`：全部库测过且导入行数一致；`partial`：有库未测（空间不足跳过或备份顺延）；`failures`：有库导入失败/行数不符
+- 触发告警（退出非零→OnFailure）：导入失败、行数不符、**空间不足跳过**（资源配置失当，必须扩 MemoryMax 或清理）、**连续两周未测成同一库**（状态文件 `state.json` 记录每库最后测成的 ISO 周）
+- 不告警只记录：备份/维护互斥导致的顺延（设计内行为）
+- systemd 侧 MemoryMax 定径口径：**最大单库导出体积×2 + 512MB**。tmpfs 写入计入服务 cgroup，
+  脚本逐库按 cgroup 真实余量复核，不足即跳过告警。演练实测：34MB 导出库在 MemoryMax=450M 下
+  正确跳过（余量 292MB < 需求 324MB），600M 下完整导入 1350 行核对一致
+
 ### 预计总时长
 
 导出是主要负载（与每日备份同源同速）。生产约 100 库：每日备份导出阶段实测耗时即基数，
