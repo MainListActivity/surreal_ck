@@ -299,12 +299,62 @@ def unit_active(unit):
     return r.stdout.strip() in ("active", "activating")
 
 
+def serving_color(snippet_paths):
+    """接流色：caddy upstream 片段指向蓝/绿哪个端口。与 bg 脚本同一判据。"""
+    for path in snippet_paths:
+        try:
+            text = Path(path).read_text()
+        except OSError:
+            continue
+        m = re.search(r"127\.0\.0\.1:(18000|18001)\b", text)
+        if m:
+            return {"18000": "blue", "18001": "green"}[m.group(1)]
+    return None
+
+
+def resolve_production_image():
+    """启动时从正在接流的生产容器读取镜像引用——不写死 digest，换版后自动跟随。
+    判据链：caddy 片段接流色 → 该色容器；读不到色但恰一个 surrealdb-* 在跑 → 它。
+    镜像取容器创建引用；能解出 manifest digest 则归一到 repo@digest（与 service 文件
+    「与生产一致」的要求同义：同一个镜像，不是同一个字符串）。"""
+    color = serving_color(["/etc/caddy/db-upstream.caddy", "/etc/caddy/db-loopback.caddy"])
+    candidates = []
+    if color:
+        candidates.append(f"surrealdb-{color}")
+    else:
+        r = subprocess.run(["podman", "ps", "--format", "{{.Names}}"], capture_output=True, text=True)
+        running = [n for n in r.stdout.split() if n.startswith("surrealdb-")]
+        if len(running) == 1:
+            candidates.append(running[0])
+    if not candidates:
+        raise SystemExit("无法确定接流容器（caddy 片段无蓝绿端口、且 surrealdb-* 运行数不是 1）——中止")
+    name = candidates[0]
+    insp = subprocess.run(["podman", "inspect", name], capture_output=True, text=True)
+    if insp.returncode != 0:
+        raise SystemExit(f"podman inspect {name} 失败——中止")
+    info = json.loads(insp.stdout)[0]
+    if info.get("State", {}).get("Running") is not True:
+        raise SystemExit(f"接流容器 {name} 不在运行——中止")
+    ref = info.get("Config", {}).get("Image") or info.get("ImageName")
+    if not ref:
+        raise SystemExit(f"{name} 读不到镜像引用——中止")
+    if "@sha256:" in ref:
+        return ref
+    # tag 引用归一到 digest（仓库内可查得到才归一，否则原样使用并告警式提示）
+    d = subprocess.run(["podman", "image", "inspect", ref, "--format", "{{.Digest}}"], capture_output=True, text=True)
+    digest = d.stdout.strip()
+    repo = ref.split(":")[0] if "/" in ref else ref
+    if d.returncode == 0 and digest.startswith("sha256:"):
+        return f"{repo}@{digest}"
+    return ref
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--endpoint", required=True)
     ap.add_argument("--credentials", required=True, type=Path)
     ap.add_argument("--scratch", required=True, type=Path)
-    ap.add_argument("--image", required=True, help="与生产运行实例相同的镜像 digest 引用")
+    ap.add_argument("--image", default="auto", help="与生产运行实例相同的镜像引用；默认 auto——启动时从正在接流的容器解析")
     ap.add_argument("--trial-port", type=int, default=19300)
     ap.add_argument("--prod-ports", type=int, nargs="*", default=[8000, 8080, 18000, 18001, 18002, 18003])
     ap.add_argument("--db-pause", type=float, default=10.0, help="库间限速秒（默认 10）")
@@ -325,6 +375,9 @@ def main():
         if args.report:
             args.report.write_text(json.dumps(out))
         return
+    if args.image == "auto":
+        args.image = resolve_production_image()
+        print(json.dumps({"image_resolved": args.image}))
     creds = json.loads(args.credentials.read_text())
     args.user, args.password = creds["user"], creds["password"]
     if args.trial_port in args.prod_ports:

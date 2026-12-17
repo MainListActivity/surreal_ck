@@ -12,13 +12,13 @@ User=root
 # 导出明文只落 tmpfs（/run 即 tmpfs），脚本校验非 tmpfs 拒绝启动、不回退磁盘
 RuntimeDirectory=sck-trial-import
 RuntimeDirectoryMode=0700
-EnvironmentFile=/etc/surreal-ck/trial-import.env
+# 镜像不写死：启动时由脚本从正在接流的容器解析（--image auto 默认），换版自动跟随
+EnvironmentFile=-/etc/surreal-ck/trial-import.env
 # 入口走 8000（caddy loopback，蓝绿切换后始终指向接流色）；两色端口都在禁止清单
 ExecStart=/opt/surreal-ck-backup/sck-trial-import.py \
   --endpoint http://127.0.0.1:8000 \
   --credentials /etc/surreal-ck-backup/root-credentials.json \
   --scratch /run/sck-trial-import \
-  --image ${SURREALDB_NATIVE_QUOTA_IMAGE} \
   --trial-port 19300 \
   --prod-ports 8000 8080 18000 18001 18002 18003 \
   --db-pause 10 \

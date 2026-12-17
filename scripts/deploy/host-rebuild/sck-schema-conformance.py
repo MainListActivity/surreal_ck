@@ -42,6 +42,21 @@ def escf(name):
     return "`" + name.replace("`", "\\`") + "`"
 
 
+def categorize_error(exc):
+    """出错类别——报告只带类别与表名，不带行数据。异常文本截断到 150 字符，
+    扫描异常来自驱动/HTTP 层（超时、连接、查询拒绝），不含行内容。"""
+    text = str(exc).lower()
+    if "timeout" in text or "timed out" in text or "deadline" in text:
+        return "timeout"
+    if "connection" in text or "refused" in text or "reset" in text or "eof" in text:
+        return "connection"
+    if "permission" in text or "forbidden" in text or "401" in text or "403" in text:
+        return "permission"
+    if "http" in text:
+        return "http-error"
+    return "other"
+
+
 def parse_type(expr):
     """解析 TYPE 表达式为 (optional, checkers, literals)。
     optional：联合含 none 或 option<…>。
@@ -305,6 +320,7 @@ def main():
     state_violations = dict(state.get("violations", {}))
 
     report = {"tables_scanned": 0, "rows_scanned": 0, "fields_unverifiable": 0, "fields_unparsed": 0,
+              "error_tables": [],
               "fields_unchecked": 0, "errors": 0, "violations_by_table": {}, "started": time.time()}
     root = scanner.sql_ok("INFO FOR ROOT")[0]
     namespaces = list(root["namespaces"].keys())
@@ -338,7 +354,11 @@ def main():
                                deadline=report["started"] + args.max_seconds)
                 except Exception as e:
                     counts["errors"] += 1
-                    counts["error_detail"] = str(e)[:150]
+                    report["error_tables"].append({
+                        "table": f"{ns}/{db}/{table}",
+                        "category": categorize_error(e),
+                        "detail": str(e)[:150],
+                    })
                 report["tables_scanned"] += 1
                 report["rows_scanned"] += counts["rows_scanned"]
                 report["errors"] += counts["errors"]
