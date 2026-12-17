@@ -38,10 +38,12 @@ PAGES_ATTEMPT = re.compile(r"[1-9][0-9]{0,5}")
 PAGES_GUARD_OUTCOMES = {
     "baseline_unverified": "未发布：上一个正式版本没有通过预检",
     "publish_unconfirmed": "无法确认本次应用部署",
+    "propagation_timeout": "正式应用版本传播等待超时，未自动回滚",
     "superseded": "检测到其他部署，未覆盖其他版本",
     "probe_unavailable": "无法确认公开页面，不自动回滚",
     "status_unconfirmed": "独立状态页未通过检查，未回滚应用",
     "rolled_back_verified": "公开入口异常，已自动回滚并复核",
+    "rollback_propagation_timeout": "已请求回滚，但正式域名传播等待超时，恢复未确认",
     "rollback_unverified": "公开入口异常，无法确认回滚",
     "guard_error": "路由保护未完成",
 }

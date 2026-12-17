@@ -294,12 +294,12 @@ jobs:
               select(.run == $run and .attempt == $attempt)
               | select(.run | test("^[1-9][0-9]{0,19}$")) | select(.attempt | test("^[1-9][0-9]{0,5}$"))
               | select(.sha | test("^[0-9a-f]{40}$"))
-              | select(.outcome | test("^(baseline_unverified|publish_unconfirmed|superseded|probe_unavailable|status_unconfirmed|rolled_back_verified|rollback_unverified|guard_error)$"))
+              | select(.outcome | test("^(baseline_unverified|publish_unconfirmed|propagation_timeout|superseded|probe_unavailable|status_unconfirmed|rolled_back_verified|rollback_propagation_timeout|rollback_unverified|guard_error)$"))
               | [.sha, .outcome] | @tsv
             ' "$receipt" 2>/dev/null)" && [[ "$row" != *$'\n'* ]] &&
             read -r pages_sha outcome <<< "$row" &&
             [[ "$FAILED_RUN" =~ ^[1-9][0-9]{0,19}$ && "$FAILED_ATTEMPT" =~ ^[1-9][0-9]{0,5}$ ]] &&
-            [[ "$pages_sha" =~ ^[0-9a-f]{40}$ && "$outcome" =~ ^(baseline_unverified|publish_unconfirmed|superseded|probe_unavailable|status_unconfirmed|rolled_back_verified|rollback_unverified|guard_error)$ ]]; then
+            [[ "$pages_sha" =~ ^[0-9a-f]{40}$ && "$outcome" =~ ^(baseline_unverified|publish_unconfirmed|propagation_timeout|superseded|probe_unavailable|status_unconfirmed|rolled_back_verified|rollback_propagation_timeout|rollback_unverified|guard_error)$ ]]; then
             ssh origin "/usr/bin/python3 /tmp/sck-ops-alert-deploy-failure.py --company-only --pages-guard '$FAILED_RUN' '$FAILED_ATTEMPT' '$pages_sha' '$outcome'"
           else
             ssh origin "/usr/bin/python3 /tmp/sck-ops-alert-deploy-failure.py --company-only --release '$FAILED_RUN' '$FAILED_SHA'"
