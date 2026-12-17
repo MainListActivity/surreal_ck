@@ -12,9 +12,13 @@
 前置门禁（缺一不可）：
 
 1. arm64 真机契约运行绿（fork-arm64-contract workflow，运行编号记录在案）
-2. 本操作单第 0 段核对脚本两段全 PASS（prepare 之后、adopt 之前再跑一次）
-3. 活跃会议房间为 0、无进行中发布（核对脚本含）
-4. 冻结窗口外
+2. SOLE 组合测试通过（true 期建库→切 false→两版本并发 DDL→同时重启，单轮完整序列）
+3. 本操作单全程走查通过（演练机，含 revert-legacy，每段实际输出在案）
+4. 本操作单第 0 段核对脚本两段全 PASS（prepare 之后、adopt 之前再跑一次）
+5. 活跃会议房间为 0、无进行中发布（核对脚本含）
+6. 冻结窗口外
+
+xv 行丢失案件已结案：演练脚本 bug——orchestrate 写基础行与 phase36 计数未传 ns/db 落到默认库 main/ws，phase46 核对显式用 xver/t，两次计数不是同一个库；引擎无责，数据自始至终完整。教训已固化：行数核对必须带显式库名口径。
 
 约定：所有命令在生产主机执行；`<色>` 为当前活跃色的对面。全程不要在任何情况下执行 `podman image prune`。
 
@@ -29,51 +33,40 @@ sudo bash /home/ubuntu/surreal_ck/scripts/deploy/sck-pre-adopt-verify.sh
 预期：第一段「安装前必须通过」全 PASS；第二段此时 FAIL 11/14/16 属预期（文件未安装）。
 判停：第一段任何 FAIL——停止，FAIL 行发维护者，不做任何安装。
 
-## 第 1 段：镜像导入 + keep 标签（事故防线）
+## 第 1 段：镜像导入（已由维护者完成——核对即可，不要重做）
+
+维护者已在生产用 `podman pull oci-archive:` 完成正式导入，实证事实：
+
+- 镜像 ID：`e3e124a5a3fb…`（arm64 config）
+- 标签：`ghcr.io/mainlistactivity/surrealdb-native-quota:keep-e9593fbb`
+- 按 repo@index digest 与按标签运行均输出 `4.0.1-native-quota.5+sha.e9593fbbb423`，aarch64
+- 回退镜像 `keep-d60e4e45`、`keep-34b789f5` 均在且能运行
+
+核对命令（只读）：
 
 ```bash
-# 1.1 传输 OCI 包到主机（本地执行）
-scp surreal-native-quota.e9593fb.oci.tar prod:/root/sck-db-images/
+# 1.1 候选镜像存在、版本与架构正确
+podman run --rm --pull=never --network=none --cgroups=disabled \
+  ghcr.io/mainlistactivity/surrealdb-native-quota:keep-e9593fbb version
+# 预期: 4.0.1-native-quota.5+sha.e9593fbbb423 for linux/arm64（或 aarch64）
+# 判停: 提交串不是 e9593fbbb423 或架构非 arm64/aarch64——停止，输出发维护者
 
-# 1.2 核对 sha256（生产）
-cd /root/sck-db-images
-echo "73072f1dc3a2da752cf419a0fb6a75169f87f6303a81ee8f9266e5f5795a28d6  surreal-native-quota.e9593fb.oci.tar" | sha256sum -c -
-```
-
-预期：`OK`。判停：不一致——重传，不导入。
-
-```bash
-# 1.3 导入并核对镜像 ID
-podman load -i surreal-native-quota.e9593fb.oci.tar
-podman image inspect sha256:e3e124a5a3fb785178a19b09f14c021378c9410c8d414e2c78b923812c1d3fd5 --format '{{.Id}}'
-```
-
-预期：输出镜像 ID 即存在。判停：inspect 失败——重传重来。
-
-```bash
-# 1.4 立即打 keep 标签（防 prune 误删——回退镜像事故防线，不可省）
-podman tag sha256:e3e124a5a3fb785178a19b09f14c021378c9410c8d414e2c78b923812c1d3fd5 localhost/surrealdb-keep:e9593fbbb423
-# 候选与回退镜像核对方式统一为：按镜像 ID 核对「存在且至少有一个 keep 标签」——
-# 生产回退镜像实际标签形态以主机为准（如 127.0.0.1:5000/…:keep-d60e4e45、ghcr.io/…:keep-34b789f5），不核对具体名字
+# 1.2 候选与回退镜像均有 keep 标签
 python3 - << 'EOF'
 import subprocess, sys
-def keep_ok(image_id):
-    out = subprocess.run(["podman", "image", "inspect", image_id, "--format", "{{json .RepoTags}}"],
-                         capture_output=True, text=True)
-    if out.returncode != 0:
-        return False, "镜像不存在"
-    tags = out.stdout.strip()
-    return ("keep" in tags), tags
-for label, iid in [("候选 e9593fb", "e3e124a5a3fb785178a19b09f14c021378c9410c8d414e2c78b923812c1d3fd5"),
-                   ("回退 34b789f5", "c9840ca7263b")]:  # 回退镜像 ID 以主机 podman images 实际为准
-    ok, tags = keep_ok(iid)
-    print(f"{label}: {'ok' if ok else 'FAIL——无 keep 标签或镜像缺失'}")
-    if not ok:
-        sys.exit(1)
+out = subprocess.run(["podman", "images", "--format", "{{.Repository}} {{.Tag}}"],
+                     capture_output=True, text=True).stdout
+keeps = [l for l in out.splitlines() if "keep" in l]
+print(f"keep 标签镜像 {len(keeps)} 个:", *keeps, sep="\n  ")
+need = ["keep-e9593fbb", "keep-d60e4e45"]
+missing = [n for n in need if not any(n in k for k in keeps)]
+if missing:
+    sys.exit(f"FAIL: 缺 {missing}")
+print("keep 标签核对 ok")
 EOF
 ```
 
-预期：两行为 ok。判停：任一缺失——按 digest 引用的镜像无标签即悬空，主机 prune 类任务会删（生产已出过一次事故）。
+预期：候选+两个回退 keep 标签齐全。判停：任一缺失——发维护者，不自行补。
 
 ## 第 2 段：peer key、drain.netrc、SOLE=false——旧单元一次重启完成
 
@@ -142,9 +135,14 @@ sudo bash /home/ubuntu/surreal_ck/scripts/deploy/surrealdb-bg-update.sh prefligh
 # 判停：任何 ABORT——按提示修，不要跳过
 
 # 3.2 prepare 新色
-sudo bash /home/ubuntu/surreal_ck/scripts/deploy/surrealdb-bg-update.sh prepare <色>
-# 预期：prepare 自动打 localhost/surrealdb-keep:<commitish> 并输出「keep 标签: …」，打不上拒绝继续
-# 判停：镜像引用不存在/keep 打不上——回第 1 段
+sudo bash /home/ubuntu/surreal_ck/scripts/deploy/surrealdb-bg-update.sh prepare <色> \
+  --image ghcr.io/mainlistactivity/surrealdb-native-quota@sha256:0668c92f87582e77dbc035ebd7352782f82e8e9a46d5e86f86fc803710952935 \
+  --expect-commit e9593fbbb423c16b20f7ee12c5999ea56872bc51
+# --image 不可省：首次 adopt 无既有色配置，configure 会沿用旧单元镜像引用（旧版）
+# 预期：版本门输出「版本门 ok: 提交 e9593fbbb423…、架构 arm64」+「keep 标签核验 ok」
+# 版本门是硬中止：用写进单元的同一个引用实跑 version，提交/架构不符即拒绝——
+# 引用解析到错误二进制或错误架构在这一步现形
+# 判停：版本门 ABORT——停止，输出发维护者；keep 核验失败——回第 1 段核对
 
 # 3.3 adopt 前最后一次完整核对（此时第二段必须也全 PASS：
 # 02 旧单元在运行——成立；22 18000 空闲——成立，adopt 后这两个条件不再同时成立）

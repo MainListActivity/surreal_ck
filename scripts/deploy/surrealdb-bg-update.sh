@@ -399,16 +399,17 @@ PY
 # ---------- prepare ----------
 cmd_prepare() {
   need_root
-  local color=${1:-} image_arg="" receipt_arg=""
+  local color=${1:-} image_arg="" receipt_arg="" expect_commit=""
   shift || true
   while [[ $# -gt 0 ]]; do
     case $1 in
       --image) image_arg=$2; shift 2 ;;
       --receipt) receipt_arg=$2; shift 2 ;;
-      *) fail "未知参数: $1（用法: prepare <色> [--image repo@sha256:…] [--receipt receipt.json]）" ;;
+      --expect-commit) expect_commit=$2; shift 2 ;;
+      *) fail "未知参数: $1（用法: prepare <色> [--image repo@sha256:…] [--receipt receipt.json] [--expect-commit sha]）" ;;
     esac
   done
-  [[ $color == blue || $color == green ]] || fail "用法: $0 prepare <blue|green> [--image …] [--receipt …]"
+  [[ $color == blue || $color == green ]] || fail "用法: $0 prepare <blue|green> [--image …] [--receipt …] [--expect-commit sha]"
   note "== prepare $color（不改在用服务） =="
   mkdir -p "$STATE"; chmod 700 "$STATE"
   [[ -f $CONFIGURE_PY ]] || fail "缺 surrealdb-bg-configure.py（与脚本同目录）"
@@ -422,20 +423,54 @@ cmd_prepare() {
   [[ -f $BG_ENV_DIR/$color.unit.env ]] && img=$(grep '^SURREAL_BG_IMAGE=' "$BG_ENV_DIR/$color.unit.env" | cut -d= -f2- || true)
   [[ -n $img ]] || fail "unit.env 无镜像引用"
   podman image exists "$img" || fail "镜像 digest 引用不存在——先导入镜像"
-  local ver
-  ver=$(podman run --rm --pull=never --network=none --cgroups=disabled "$img" version 2>/dev/null | awk '{print $1}') || fail "镜像无法试运行"
-  note "image version: $ver"
-  # 必须打标签：按 digest 引用的镜像没有标签，在任何 image prune（含 podman-auto-update
-  # 的 ExecStartPost）眼里就是悬空镜像——生产回退镜像曾被这样删掉。标签即保留凭证。
-  local dgst12 commitish=""
-  dgst12=$(podman image inspect "$img" --format '{{.Digest}}' 2>/dev/null | sed 's/^sha256://' | cut -c1-12 || true)
+  # digest 取值不依赖 --format 模板（3.4.4 上模板输出不可靠），用 python 解析完整 JSON
+  local img_digest
+  img_digest=$(podman image inspect "$img" 2>/dev/null | python3 -c "
+import json, sys
+try:
+    data = json.load(sys.stdin)
+    item = data[0] if isinstance(data, list) else data
+    print((item.get('Digest') or '').replace('sha256:', '')[:12])
+except Exception:
+    print('')
+" || true)
+  local commitish=""
   [[ -n $receipt_arg && -f $receipt_arg ]] && commitish=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('image',{}).get('commit','') or '')" "$receipt_arg" 2>/dev/null || true)
-  local keep_tag="localhost/surrealdb-keep:${commitish:-${dgst12:-unknown}}"
-  if [[ -n $dgst12 || -n $commitish ]]; then
-    podman tag "$img" "$keep_tag" && note "keep 标签: $keep_tag（防 prune 误删）" || fail "keep 标签打不上——拒绝继续"
-  else
-    fail "取不到镜像 digest——无法打 keep 标签，拒绝继续"
-  fi
+  local want_commit="${expect_commit:-$commitish}"
+  [[ -n $want_commit ]] || fail "缺候选提交——prepare 必须带 --expect-commit <sha> 或含 image.commit 的 --receipt（版本门是硬中止，无输入无法核验）"
+  # 版本门（硬中止）：用将要写进单元的同一个引用实际运行 version，
+  # 提交串必须等于候选提交、架构必须等于主机架构——多架构镜像引用解析错
+  # 或 tar 加载错乱时，这里会把错误二进制拦在门外。
+  local verline ver ver_commit ver_arch host_arch
+  verline=$(podman run --rm --pull=never --network=none --cgroups=disabled "$img" version 2>/dev/null) || fail "镜像无法试运行"
+  ver=$(echo "$verline" | awk '{print $1}')
+  note "image version: $verline"
+  ver_commit=$(echo "$verline" | grep -oE '\+sha\.[0-9a-f]{7,40}' | head -1 | sed 's/+sha\.//')
+  [[ -n $ver_commit ]] || fail "version 输出无 +sha.<commit> 提交串——无法核验，拒绝继续: $verline"
+  [[ $want_commit == "$ver_commit"* || $ver_commit == "$want_commit"* ]] || fail "版本门: 镜像提交 $ver_commit != 候选 $want_commit——引用解析到了错误的二进制，拒绝继续"
+  ver_arch=$(echo "$verline" | grep -oE 'for linux[/ ]on[/ ]?[a-z0-9_]+|for linux/[a-z0-9_]+' | head -1 | grep -oE '[a-z0-9_]+$')
+  host_arch=$(uname -m)
+  case "$host_arch:$ver_arch" in
+    aarch64:arm64|aarch64:aarch64|x86_64:x86_64|x86_64:amd64) : ;;
+    *) fail "版本门: 镜像架构 ${ver_arch:-未知} != 主机架构 $host_arch——引用解析到了错误架构，拒绝继续" ;;
+  esac
+  note "版本门 ok: 提交 $ver_commit、架构 $ver_arch（主机 $host_arch）"
+  # keep 标签核验（prepare 不打标签——导入段已按 keep-<提交> 命名打好，这里只验）：
+  # 无 keep 标签的 digest 引用镜像是悬空的，任何 image prune 都会删（生产回退镜像事故）。
+  python3 - "$img" "${want_commit:0:8}" <<'KEEPCHK' || fail "无 keep-<提交> 标签——按操作单第 1 段打好再 prepare（prepare 不代为打标签）"
+import json, subprocess, sys
+img, commit8 = sys.argv[1], sys.argv[2]
+out = subprocess.run(["podman", "image", "inspect", img], capture_output=True, text=True)
+if out.returncode != 0:
+    raise SystemExit("镜像 inspect 失败")
+data = json.loads(out.stdout)
+item = data[0] if isinstance(data, list) else data
+tags = item.get("RepoTags") or []
+want = "keep-" + commit8
+if not any(want in t for t in tags):
+    raise SystemExit(f"镜像无 {want} 标签（现有: {tags or '无'}）")
+print(f"keep 标签核验 ok: {[t for t in tags if want in t][0]}")
+KEEPCHK
   if [[ -n $receipt_arg ]]; then
     [[ -f $receipt_arg ]] || fail "receipt 文件不存在: $receipt_arg"
     python3 - "$receipt_arg" "$ver" <<'RCPT' || fail "receipt 与镜像不匹配——拒绝继续"
