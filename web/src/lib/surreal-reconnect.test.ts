@@ -205,10 +205,11 @@ test("重新拨号持续退避；仅认证成功才重置计数", async () => {
   conn.subscribe("connected", connected);
   f.sockets[0].cut();
   f.setAuthenticate(async () => { throw networkFailure; });
-  await f.clock.advance(1_000);
+  await f.clock.advance(345);
   expect(f.handshake).toEqual(["connect", "auth", "connect", "auth"]);
-  await f.clock.advance(182_000);
-  expect(f.dials).toEqual([0, 1_000, 3_000, ...Array.from({ length: 23 }, (_, i) => 7_000 + i * 8_000)]);
+  await f.clock.advance(184_000);
+  expect(f.dials.slice(0, 6)).toEqual([0, 345, 1_120, 2_070, 2_294, 5_494]);
+  expect(f.dials.slice(6).every((at, i) => at - f.dials[i + 5]! === 8_000)).toBe(true);
   expect(connected).not.toHaveBeenCalled();
   expect(conn.status).toBe("reconnecting");
 
@@ -218,7 +219,7 @@ test("重新拨号持续退避；仅认证成功才重置计数", async () => {
   expect(f.client.getSurreal()).toBe(conn);
   f.sockets.at(-1)!.cut();
   await f.clock.advance(1_000);
-  expect(f.dials.at(-1)).toBe(244_000);
+  expect(f.dials.at(-1)).toBe(244_690);
   expect(connected).toHaveBeenCalledTimes(2);
   await f.client.closeSurreal();
 });
@@ -251,7 +252,7 @@ test.each(["JWT expired", "There was a problem with authentication"])("显式鉴
   f.page.setVisibility("hidden");
   f.page.setVisibility("visible");
   await f.clock.advance(600_000);
-  expect(f.dials).toEqual([0, 1_000]);
+  expect(f.dials).toEqual([0, 345]);
   await conn.close();
 });
 
@@ -306,7 +307,7 @@ test("隐藏取消两类等待；健康连接保持，前台只拨一次并错�
   f.setRegister(async () => {});
   f.page.setVisibility("visible");
   f.page.setVisibility("visible");
-  await f.clock.advance(0);
+  await f.clock.advance(345);
   expect(f.dials).toHaveLength(2);
   expect(f.registrations).toHaveLength(5);
   await f.clock.advance(150);
@@ -348,7 +349,7 @@ test("隐藏和关闭能取消在途建连，迟到的 socket 不会认证", asy
   f.page.setVisibility("hidden");
   f.page.setVisibility("visible");
   f.setConnect(async () => {});
-  await f.clock.advance(0);
+  await f.clock.advance(345);
   expect(conn.status).toBe("connected");
   await conn.close();
   pending.resolve();
@@ -636,7 +637,7 @@ test("前三分钟重拨最多十秒，长故障恢复六十秒上限，始终�
   expect(redialDelay(20, 180_000, () => 1)).toBe(60_000);
 });
 
-test("回到前台、网络恢复立即重拨一次，隐藏和关闭时忽略 online", async () => {
+test("回到前台、网络恢复只调度一次带抖动的重拨，隐藏和关闭时忽略 online", async () => {
   const f = fixture();
   const conn = await f.client.connectSurreal(config);
   const online = () => f.page.dispatchEvent(new Event("online"));
@@ -647,13 +648,13 @@ test("回到前台、网络恢复立即重拨一次，隐藏和关闭时忽略 o
   expect(f.dials).toEqual([0]);
   f.setConnect(async () => { throw networkFailure; });
   f.page.setVisibility("visible");
-  await f.clock.advance(100);
-  expect(f.dials).toEqual([0, 100]);
+  await f.clock.advance(245);
+  expect(f.dials).toEqual([0, 345]);
   f.setConnect(async () => {});
   online();
   online();
   await f.clock.advance(10_000);
-  expect(f.dials).toEqual([0, 100, 200]);
+  expect(f.dials).toEqual([0, 345, 690]);
   await conn.close();
   online();
   await f.clock.advance(100);
@@ -677,7 +678,7 @@ test("50 个页面网络同时恢复，旧票全部失效也错峰续期，每�
     f.setConnect(async () => { throw networkFailure; });
     f.sockets[0]!.cut();
     await f.clock.advance(60_000);
-    expect(f.dials.length).toBeLessThanOrEqual(14);
+    expect(f.dials.length).toBeLessThanOrEqual(16);
     expect(f.authTokens).toEqual([config.rawToken]);
     f.setConnect(async () => {});
     f.setAuthenticate(async () => {
@@ -685,7 +686,8 @@ test("50 个页面网络同时恢复，旧票全部失效也错峰续期，每�
     });
     f.page.dispatchEvent(new Event("online"));
     await f.clock.advance(15_000);
-    expect(f.dials.at(-1)).toBe(60_000);
+    expect(f.dials.at(-1)).toBeGreaterThan(60_000);
+    expect(f.dials.at(-1)).toBeLessThanOrEqual(60_620);
     expect(conn.isAuthenticatedWith?.(next)).toBe(true);
     await conn.close();
   }));
@@ -741,5 +743,60 @@ test("仅本人权限提示留在背景旧链路；切页不会重复注册或�
   expect(registrations.map(({ table }) => table)).toEqual(["workspace_member_recheck", "entries", "entries"]);
   expect(dials).toHaveLength(1);
   expect(subscribed).toHaveBeenCalledTimes(1);
+  await conn.close();
+});
+
+test("两秒拒连后在 2.5 秒窗口内重新验票，优先复订写权限与本人撤权再补业务 LIVE", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  const seen = mock((_resumed: boolean) => {});
+  const pending = [
+    conn.liveTable("entries", () => {}, { onSubscribed: seen }),
+    conn.liveTable("workspace_member_recheck", () => {}, { memberSubject: "user-1", onSubscribed: seen }),
+    conn.liveTable("workspace_write_state", () => {}, { onSubscribed: seen }),
+  ];
+  await f.clock.advance(450);
+  await Promise.all(pending);
+  const cut = f.clock.now;
+  f.setConnect(async () => {
+    if (f.clock.now - cut < 2_000) throw networkFailure;
+  });
+  f.sockets[0]!.cut();
+  await f.clock.advance(2_500);
+  expect(f.dials.slice(1).map(t => t - cut)).toEqual([345, 1_120, 2_070]);
+  expect(conn.status).toBe("connected");
+  expect(f.registrations.slice(3).map(entry => entry.table))
+    .toEqual(["workspace_write_state", "workspace_member_recheck", "entries"]);
+  expect(seen.mock.calls).toEqual([[false], [false], [false], [true], [true], [true]]);
+  await conn.close();
+});
+
+test("没回执的重拨握手会退役，迟到的尝试不能替代新连接", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  const late = Promise.withResolvers<void>();
+  f.setConnect(() => late.promise);
+  f.sockets[0]!.cut();
+  await f.clock.advance(345);
+  f.setConnect(async () => {});
+  await f.clock.advance(4_774);
+  expect(conn.status).toBe("reconnecting");
+  await f.clock.advance(1);
+  expect(conn.status).toBe("connected");
+  late.resolve();
+  await settle();
+  expect(f.authTokens).toEqual([config.rawToken, config.rawToken]);
+  expect(f.sockets[1]!.status).toBe("disconnected");
+  await conn.close();
+});
+
+test.each([300, 800, 1_400, 2_000])("短暂停机 %dms 后连续退避恢复，不等固定重启时刻", async (pause) => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  f.setConnect(async () => { if (f.clock.now < pause) throw networkFailure; });
+  f.sockets[0]!.cut();
+  await f.clock.advance(2_500);
+  expect(conn.status).toBe("connected");
+  expect(f.dials.at(-1)).toBeLessThan(pause + 900);
   await conn.close();
 });

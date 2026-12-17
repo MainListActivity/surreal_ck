@@ -10,6 +10,12 @@ const MAX_DELAY = 60_000;
 const FAST_RECONNECT_MS = 180_000;
 const RENEW_SPREAD_MS = 4_000;
 const LIVE_SPACING = 100;
+const LIVE_RECOVERY_SPACING = 24;
+const FAST_HANDSHAKE_TIMEOUT = 4_000;
+const FIRST_REDIAL_MS = [70, 620] as const;
+const REDIAL_BACKOFF_MS = [[630, 920], [780, 1_120], [1_200, 2_000], [2_400, 4_000]] as const;
+const QUICK_RECOVERY_BUDGET = 2_350; // leave time for scoped auth, subscriptions and readback
+const MIN_BUDGETED_GAP = 160;
 const DRAIN_POLL = 2_000;
 const MAX_OVERLAP_EVENTS = 4_096;
 const BULK_PAUSE_LIMIT_MS = 12_000;
@@ -20,11 +26,21 @@ export function reconnectDelay(attempt: number, random: () => number): number {
   return Math.min(MAX_DELAY, Math.round(base * (0.8 + 0.4 * random())));
 }
 
-// 连接重拨与单条 LIVE 的重试分开。先设上界再采样，避免大量标签页挤在截断点。
+function spread(from: number, to: number, random: () => number): number {
+  return Math.round(from + (to - from) * random());
+}
+
+// Connection and individual LIVE retries have independent budgets.
 export function redialDelay(attempt: number, elapsed: number, random: () => number): number {
-  if (elapsed >= FAST_RECONNECT_MS) return Math.round(MAX_DELAY * (0.8 + 0.2 * random()));
-  if (attempt >= 3) return Math.round(6_000 + 4_000 * random());
-  return Math.round(1_000 * 2 ** attempt * (0.5 + random()));
+  if (elapsed >= FAST_RECONNECT_MS) return spread(48_000, MAX_DELAY, random);
+  if (attempt === 0) return spread(...FIRST_REDIAL_MS, random);
+  const [min, max] = REDIAL_BACKOFF_MS[attempt - 1] ?? [6_000, 10_000];
+  const remaining = QUICK_RECOVERY_BUDGET - elapsed;
+  if (remaining > MIN_BUDGETED_GAP && remaining < max) {
+    // Pick from an interval, never clamp all clients to the same instant.
+    return spread(Math.min(min, Math.round(remaining * 0.6)), remaining, random);
+  }
+  return spread(min, max, random);
 }
 
 export type ReconnectEnvironment = {
@@ -71,6 +87,7 @@ type LiveEntry = {
   transport?: Transport;
   overlap?: { seen: Set<string>; count: number };
   established: boolean;
+  restoringTransport?: boolean;
   resolve: (stop: () => void) => void;
   reject: (error: unknown) => void;
   remove: () => void;
@@ -211,12 +228,39 @@ export function createWorkspaceConnection(
     reconnectDue = now + redialDelay(reconnectAttempts++, now - disconnectedAt, env.random);
   }
 
-  function retryNow() {
+  function resumeReconnect() {
     if (!visible() || closed || terminal || current || dialing) return;
+    const now = env.now();
+    if (cancelReconnect && reconnectDue - now <= FIRST_REDIAL_MS[1]) return;
     cancelReconnect?.();
     cancelReconnect = undefined;
-    reconnectDue = env.now();
+    // Online/focus is also a herd event; never turn it into an immediate dial.
+    const wakeDelay = spread(...FIRST_REDIAL_MS, env.random);
+    reconnectDue = Math.min(reconnectDue > now ? reconnectDue : Infinity, now + wakeDelay);
     scheduleReconnect();
+  }
+
+  async function reconnectHandshake<T>(attempt: Transport, work: Promise<T>): Promise<T> {
+    if (!started) return work;
+    let expired = false;
+    let cancel = () => {};
+    const elapsed = env.now() - disconnectedAt;
+    const timeout = elapsed < FAST_HANDSHAKE_TIMEOUT ? FAST_HANDSHAKE_TIMEOUT : elapsed < 20_000 ? 8_000 : 20_000;
+    const guarded = work.finally(() => {
+      // Some transports can finish opening after their first close. Never leave
+      // that late socket running, even though it can no longer be promoted.
+      if (expired) void closeSurrealBounded(attempt.conn);
+    });
+    try {
+      return await Promise.race([guarded, new Promise<never>((_, reject) => {
+        cancel = env.schedule(() => {
+          expired = true;
+          reject(new DOMException("SurrealDB reconnect handshake timed out", "TimeoutError"));
+        }, timeout);
+      })]);
+    } finally {
+      cancel();
+    }
   }
 
   function loseConnection(attempt: Transport) {
@@ -228,6 +272,13 @@ export function createWorkspaceConnection(
     if (migrating) void retire(migrating);
     void retire(attempt);
     pauseLives();
+    for (const entry of entries) {
+      entry.restoringTransport = entry.established;
+      // A failed registration belonged to the retired socket. Give the
+      // replacement one attempt now, then keep the per-table failure backoff.
+      entry.due = 0;
+    }
+    nextLive = 0;
     disconnectedAt = env.now();
     backoff();
     changeStatus("reconnecting");
@@ -242,7 +293,7 @@ export function createWorkspaceConnection(
     let authenticating = false;
     const stillDialing = () => dialing === attempt && !closed && visible();
     try {
-      await conn.connect(input.url, { reconnect: false, pingInterval: 30_000, pongTimeout: 30_000 });
+      await reconnectHandshake(attempt, conn.connect(input.url, { reconnect: false, pingInterval: 30_000, pongTimeout: 30_000 }));
       if (!stillDialing()) return;
       // token 自带 ns/db scope；不做认证前 use()——guest 被禁用时 USE RPC 不可认证前调用。
       // 下方 scope 防线仍逐票核对 db/ac，防异库票静默切库。
@@ -250,7 +301,7 @@ export function createWorkspaceConnection(
       if (violation) throw scopeViolationError(violation, scope);
       authenticating = true;
       try {
-        await conn.authenticate(activeToken);
+        await reconnectHandshake(attempt, conn.authenticate(activeToken));
       } catch (error) {
         if (!started || !stillDialing() || !rejectedCredentials(error) || !input.renewRejectedToken) throw error;
         // 仅在新连接上验证续票。原票被拒时不能向业务开放连接。
@@ -493,9 +544,15 @@ export function createWorkspaceConnection(
     cancelLive = undefined;
     if (!current || registering) return;
     let next: LiveEntry | undefined;
+    const earliest = Math.max(env.now(), nextLive);
+    const time = (entry: LiveEntry) => Math.max(earliest, entry.due);
+    // Reconfirm write rights and the per-member revocation hint before ordinary
+    // datasets. Only reorder recovered entries that are already due.
+    const priority = (entry: LiveEntry) => !entry.restoringTransport ? 2
+      : entry.table === WORKSPACE_WRITE_STATE ? 0 : isMemberSignal(entry) ? 1 : 2;
     for (const entry of entries) {
       if (!canReceiveLive(entry) || muted(entry) || entry.active) continue;
-      if (!next || entry.due < next.due) next = entry;
+      if (!next || time(entry) < time(next) || (time(entry) === time(next) && priority(entry) < priority(next))) next = entry;
     }
     if (!next) return;
     const entry = next;
@@ -510,6 +567,7 @@ export function createWorkspaceConnection(
 
   async function register(entry: LiveEntry, attempt: Transport) {
     const active = new AbortController();
+    const restoring = entry.restoringTransport;
     const isCurrent = () => current === attempt && entry.active === active && !active.signal.aborted && canReceiveLive(entry) && !muted(entry);
     entry.active = registering = active;
     try {
@@ -538,12 +596,13 @@ export function createWorkspaceConnection(
       entry.due = 0;
       const resumed = entry.established;
       entry.established = true;
+      entry.restoringTransport = false;
       entry.resolve(entry.remove);
       entry.options.onSubscribed?.(resumed);
     } finally {
       if (registering === active) {
         registering = undefined;
-        nextLive = env.now() + LIVE_SPACING * (1 + env.random());
+        nextLive = env.now() + (restoring ? LIVE_RECOVERY_SPACING : LIVE_SPACING) * (1 + env.random());
         scheduleLives();
       }
     }
@@ -551,7 +610,7 @@ export function createWorkspaceConnection(
 
   function visibilityChanged() {
     if (visible()) {
-      retryNow();
+      resumeReconnect();
       scheduleLives();
       scheduleDrainPoll();
     } else {
@@ -635,7 +694,7 @@ export function createWorkspaceConnection(
       closed = true;
       cancelPendingWriteRetries(workspaceConnection);
       env.page?.removeEventListener("visibilitychange", visibilityChanged);
-      env.network?.removeEventListener("online", retryNow);
+      env.network?.removeEventListener("online", resumeReconnect);
       cancelReconnect?.();
       cancelDrainPoll?.();
       const attempts = [current, dialing, migrating];
@@ -669,9 +728,9 @@ export function createWorkspaceConnection(
       assertWorkspaceConnectionWritable(workspaceConnection);
       return operation((conn) => conn.updateRecord(id, patch));
     },
-    createRecord: async (table, data) => {
+    createRecord: async (table, data, recordKey) => {
       assertWorkspaceConnectionWritable(workspaceConnection);
-      return operation((conn) => conn.createRecord(table, data));
+      return operation((conn) => conn.createRecord(table, data, recordKey));
     },
     deleteRecord: async (id) => {
       assertWorkspaceConnectionWritable(workspaceConnection);
@@ -702,7 +761,7 @@ export function createWorkspaceConnection(
     conn: workspaceConnection,
     async open() {
       env.page?.addEventListener("visibilitychange", visibilityChanged);
-      env.network?.addEventListener("online", retryNow);
+      env.network?.addEventListener("online", resumeReconnect);
       if (visible()) void dial();
       await ready;
     },
