@@ -295,13 +295,13 @@ def trial_db(args, ns, db, ddl, workdir):
     # rocksdb 写入放大后峰值 ≈ 导出体积×2 的 tmpfs + 进程 ~0.75GB 常量。
     # 超出容器内存硬顶的库不硬灌：报 skipped-too-large 并告警，不逐条回放几十万条。
     tmpfs_mb = max(256, size_mb * 2)
-    mem_mb = 768 + size_mb * 2 + 512  # 进程常量 + tmpfs + 峰值余量
+    # 进程常量 512MB（surreal 进程+块缓存）+ tmpfs（计入容器 cgroup）+ 写入放大峰值余量一份
+    mem_mb = 512 + size_mb * 3
     if mem_mb > args.max_container_mem_mb:
         result.update(status="skipped-too-large",
                       reason=f"导出 {size_mb}MB 需要容器内存 {mem_mb}MB 超硬顶 {args.max_container_mem_mb}MB——跳过大库并告警",
                       size_mb=size_mb)
         return result
-    mem_mb = max(512, mem_mb)
     # tmpfs 暂存（导出单份 + 流式回放内存占用有界）+ cgroup 余量双重检查
     need_mb = size_mb + 128
     try:
@@ -559,7 +559,7 @@ def main():
             with tempfile.TemporaryDirectory(dir=args.scratch) as td:
                 r = trial_db(args, ns, db, ddl, Path(td))
             report["dbs"].append(r)
-            if r["status"] not in ("ok", "skipped"):
+            if r["status"] not in ("ok", "skipped", "skipped-too-large", "deferred"):
                 failures += 1
             print(json.dumps(r, ensure_ascii=False), flush=True)
             time.sleep(args.db_pause)
@@ -570,7 +570,7 @@ def main():
     # 未测到的库单独计数：空间不足跳过、备份开始顺延都不算测过
     space_skips = [r["db"] for r in report["dbs"]
                    if r["status"] == "skipped" and "tmpfs" in r.get("reason", "")]
-    report["untested_count"] = len([r for r in report["dbs"] if r["status"] in ("skipped", "deferred")])
+    report["untested_count"] = len([r for r in report["dbs"] if r["status"] in ("skipped", "deferred", "skipped-too-large")])
     report["space_skips"] = space_skips
     # 连续两周未测同一库 → 告警。状态文件记录每库最后测过的 ISO 周。
     week = time.strftime("%G-W%V")
@@ -585,7 +585,7 @@ def main():
         if r["status"] in ("ok", "import-failed", "count-mismatch"):
             state[r["db"]] = week
     for r in report["dbs"]:
-        if r["status"] in ("skipped", "deferred"):
+        if r["status"] in ("skipped", "deferred", "skipped-too-large"):
             last = state.get(r["db"])
             if last and last != week:
                 # 上周也没测到（状态未更新到本周）且本周又未测 → 连续两周
