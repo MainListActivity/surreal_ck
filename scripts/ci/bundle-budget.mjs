@@ -72,6 +72,15 @@ function collect(file, seen) {
 // 公开申报首包预算：HTML 已有可填写字段。不能靠 Vite 增加阻塞样式、字体或应用预加载。
 const claimDocument = readFileSync(resolve(dist, "claims-start.html"));
 const claimHtml = claimDocument.toString("utf8");
+const redirects = readFileSync(resolve(dist, "_redirects"), "utf8").split(/\r?\n/u)
+  .map(line => line.trim().split(/\s+/u));
+for (const route of ["/claims/:slug/:token", "/claims/:slug/:token/"]) {
+  const rule = redirects.find(([source]) => source === route);
+  // Pages clean URL 会另外跳转 .html，令地址栏的邀请路径失效。
+  if (rule?.length !== 3 || rule[1] !== "/claims-start" || rule[2] !== "200") {
+    failures.push("申报 Pages 规则须 200 重写至无扩展名的 /claims-start：" + route);
+  }
+}
 const claimScripts = [...claimHtml.matchAll(/<script\b[^>]*\bsrc="([^"]+)"[^>]*>/giu)];
 const claimLinks = [...claimHtml.matchAll(/<link\b[^>]*\bhref="([^"]+)"[^>]*>/giu)];
 const claimSource = claimScripts[0]?.[1];
