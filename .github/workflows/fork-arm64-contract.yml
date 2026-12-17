@@ -1,0 +1,88 @@
+# fork arm64 真机契约测试 —— 手动触发。
+# 用途：surrealdb fork 候选在真实 arm64 硬件上跑配额精确性、多核并发与冒烟。
+# 边界：不编译 Rust（测试二进制在 Release 成品里下载）、不使用任何 secret、
+# 权限只读；下载后先校验 sha256 再执行，任何校验失败即中止。
+name: fork-arm64-contract
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: 候选完整提交号（Release tag 后缀）
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-arm64-contract-${{ inputs.candidate_sha }}
+  cancel-in-progress: false
+
+jobs:
+  contract:
+    name: arm64 quota/concurrency contracts
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      RELEASE_TAG: candidate-${{ inputs.candidate_sha }}
+    steps:
+      - name: Download release binaries and checksums
+        run: |
+          set -euo pipefail
+          mkdir -p work && cd work
+          base="https://github.com/MainListActivity/surrealdb/releases/download/${RELEASE_TAG}"
+          for f in surreal-native-quota.linux-arm64.bin SHA256SUMS arm64-contract-testbins.tar.gz SHA256SUMS.arm64; do
+            curl -fsSL --retry 3 -o "$f" "$base/$f"
+          done
+          ls -la
+
+      - name: Verify sha256 before any execution
+        run: |
+          set -euo pipefail
+          cd work
+          # 发布二进制按发布方 SHA256SUMS 校验
+          grep 'surreal-native-quota.linux-arm64.bin' SHA256SUMS | sha256sum -c -
+          # 测试包先校验包内清单本身，再解包逐文件校验
+          tar xzf arm64-contract-testbins.tar.gz
+          sha256sum -c SHA256SUMS.arm64
+          echo "all checksums verified"
+
+      - name: Smoke — release binary starts and answers queries
+        run: |
+          set -euo pipefail
+          cd work
+          chmod +x surreal-native-quota.linux-arm64.bin native_quota_backends.arm64 quiesce_writes.arm64
+          ./surreal-native-quota.linux-arm64.bin version
+          ./surreal-native-quota.linux-arm64.bin start --user root --pass root \
+            --bind 127.0.0.1:18000 memory > server.log 2>&1 &
+          echo $! > srv.pid
+          for i in $(seq 1 30); do
+            curl -fsS --max-time 2 http://127.0.0.1:18000/health >/dev/null 2>&1 && break
+            sleep 1
+          done
+          auth=$(printf 'root:root' | base64)
+          out=$(curl -fsS --max-time 5 -X POST http://127.0.0.1:18000/sql \
+            -H "Authorization: Basic $auth" -H "Accept: application/json" \
+            -d "USE NS smoke DB smoke; CREATE t:1 SET v=1; SELECT * FROM t:1;")
+          echo "$out" | grep -q '"v":1' || { echo "smoke query failed"; exit 1; }
+          kill "$(cat srv.pid)" 2>/dev/null || true
+          echo "smoke passed"
+
+      - name: Quota precision contracts (memory backend)
+        run: |
+          set -euo pipefail
+          cd work
+          ./native_quota_backends.arm64 mem::quota_ --test-threads=1
+
+      - name: Multi-core concurrency contracts (write quiescence)
+        run: |
+          set -euo pipefail
+          cd work
+          # 真机多核：不限线程数，让 tokio 按核数调度
+          ./quiesce_writes.arm64 mem::
+
+      - name: Report
+        if: always()
+        run: |
+          echo "candidate=${{ inputs.candidate_sha }} runner arch: $(uname -m) cores: $(nproc)"
