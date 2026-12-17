@@ -30,13 +30,14 @@ jobs:
     steps:
       - name: Validate input and load pinned manifest
         id: pin
+        env:
+          CANDIDATE_SHA_INPUT: ${{ inputs.candidate_sha }}
         run: |
           set -euo pipefail
-          # candidate_sha 先校验为 40 位十六进制，再进入任何拼接
-          sha_input='${{ inputs.candidate_sha }}'
-          echo "$sha_input" | grep -qE '^[0-9a-f]{40}$' || { echo "candidate_sha 必须是 40 位小写 hex"; exit 1; }
-          echo "candidate_sha=$sha_input" >> "$GITHUB_OUTPUT"
-          python3 scripts/deploy/fork-arm64-manifest-read.py "$sha_input" >> "$GITHUB_OUTPUT"
+          # candidate_sha 经环境变量传入，先校验为 40 位十六进制，再进入任何拼接
+          echo "$CANDIDATE_SHA_INPUT" | grep -qE '^[0-9a-f]{40}$' || { echo "candidate_sha 必须是 40 位小写 hex"; exit 1; }
+          echo "candidate_sha=$CANDIDATE_SHA_INPUT" >> "$GITHUB_OUTPUT"
+          python3 scripts/deploy/fork-arm64-manifest-read.py "$CANDIDATE_SHA_INPUT" >> "$GITHUB_OUTPUT"
 
       - name: Download release artifacts
         run: |
