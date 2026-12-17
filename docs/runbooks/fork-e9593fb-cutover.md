@@ -27,7 +27,8 @@ xv 行丢失案件已结案：演练脚本 bug——orchestrate 写基础行与 
 ## 第 0 段：安装前核对（只读，全 PASS 才继续）
 
 ```bash
-sudo bash /home/ubuntu/surreal_ck/scripts/deploy/sck-pre-adopt-verify.sh
+sudo bash /home/ubuntu/surreal_ck/scripts/deploy/sck-pre-adopt-verify.sh \
+  "ghcr.io/mainlistactivity/surrealdb-native-quota@sha256:0668c92f87582e77dbc035ebd7352782f82e8e9a46d5e86f86fc803710952935"
 ```
 
 预期：第一段「安装前必须通过」全 PASS；第二段此时 FAIL 11/14/16 属预期（文件未安装）。
@@ -144,9 +145,40 @@ sudo bash /home/ubuntu/surreal_ck/scripts/deploy/surrealdb-bg-update.sh prepare 
 # 引用解析到错误二进制或错误架构在这一步现形
 # 判停：版本门 ABORT——停止，输出发维护者；keep 核验失败——回第 1 段核对
 
+<<<<<<< Updated upstream
 # 3.3 adopt 前最后一次完整核对（此时第二段必须也全 PASS：
 # 02 旧单元在运行——成立；22 18000 空闲——成立，adopt 后这两个条件不再同时成立）
 sudo bash /home/ubuntu/surreal_ck/scripts/deploy/sck-pre-adopt-verify.sh
+||||||| Stash base
+# 4.3 adopt（自动含失败还原：Caddyfile.backup + reload + 拉起 legacy）
+sudo bash /home/ubuntu/surreal_ck/scripts/deploy/surrealdb-bg-update.sh adopt <色>
+# 脚本内部已用 systemd-run 脱离 SSH 会话（unit 名 sck-bg-adopt-<时间戳>），命令立即返回
+journalctl -u 'sck-bg-adopt-*' -f   # 观察；或 journalctl -u 后按实际 unit 名
+```
+
+预期输出关键行：stage1 reload 完成、8000 健康、phase 标记落盘、`adopted` marker 存在。
+中断时长预期（drill 实测，qemu 演练机数字，仅趋势，需生产复核）：秒级——公网在 stage1 reload 已切走。
+判停：日志出现 ABORT——脚本已自动还原，确认 8000 健康 `curl http://127.0.0.1:8000/health` 后排查，不要重试直到原因查明。
+
+```bash
+# 4.4 adopt 后核对脚本第二段
+sudo bash /home/ubuntu/surreal_ck/scripts/deploy/sck-pre-adopt-verify.sh
+=======
+# 4.3 adopt（自动含失败还原：Caddyfile.backup + reload + 拉起 legacy）
+sudo bash /home/ubuntu/surreal_ck/scripts/deploy/surrealdb-bg-update.sh adopt <色>
+# 脚本内部已用 systemd-run 脱离 SSH 会话（unit 名 sck-bg-adopt-<时间戳>），命令立即返回
+journalctl -u 'sck-bg-adopt-*' -f   # 观察；或 journalctl -u 后按实际 unit 名
+```
+
+预期输出关键行：stage1 reload 完成、8000 健康、phase 标记落盘、`adopted` marker 存在。
+中断时长预期（drill 实测，qemu 演练机数字，仅趋势，需生产复核）：秒级——公网在 stage1 reload 已切走。
+判停：日志出现 ABORT——脚本已自动还原，确认 8000 健康 `curl http://127.0.0.1:8000/health` 后排查，不要重试直到原因查明。
+
+```bash
+# 4.4 adopt 后核对脚本第二段
+sudo bash /home/ubuntu/surreal_ck/scripts/deploy/sck-pre-adopt-verify.sh \
+  "ghcr.io/mainlistactivity/surrealdb-native-quota@sha256:0668c92f87582e77dbc035ebd7352782f82e8e9a46d5e86f86fc803710952935"
+>>>>>>> Stashed changes
 ```
 
 预期：两段全 PASS。判停：任何 FAIL——修好再 adopt，不要带病进。
