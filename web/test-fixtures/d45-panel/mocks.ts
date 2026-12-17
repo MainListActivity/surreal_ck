@@ -7,6 +7,7 @@ export const isAuthenticated = () => true, requireAuthenticatedRoute = () => tru
 // This fixture never renews tickets; production provider gates are covered by the renewal tests.
 export const configureRenewalCapture = () => {}, invalidateRenewal = () => {};
 export const refresh = async () => token, getToken = () => token;
+export const freshSessionToken = getToken;
 // The shared invitation notice reads account verification; this fixture is already verified.
 export const parseUserFromToken = () => ({ subject: "local-panel-fixture", emailVerified: true });
 export const storeAccessToken = (value:string) => token = value;
