@@ -121,7 +121,7 @@ export function createImportBatchUndoService(conn: SurrealConn) {
           batch: toRecordId(batchId),
         });
         return completedResult("undone", receipt);
-      });
+      }, { retryConflicts: true });
       // The preview is a deliberate rollback. Only a real undo can publish a burst of DELETE notifications.
       return await withBulkWrites(conn, execute);
     } catch (cause) {

@@ -233,7 +233,7 @@ export async function saveSupplementalDistribution(
       throw new CaseExecutionError("supplementalChanged");
     }
     return await insertDistributionBatch(tx, name, current.rulingId, current.rows, current.parentBatchName);
-  });
+  }, { retryConflicts: true });
 }
 
 function csv(rows: readonly (readonly unknown[])[]): string {

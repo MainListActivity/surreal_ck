@@ -339,6 +339,7 @@ export const editorZh = {
   gridView: "表格视图",
   gridEmptyHint: "这张数据表还没有记录。表内「导入文件」只能映射到已有字段，不会新建字段。要自动识别 CSV 列并新建工作簿，请到工作区首页选择「导入文件」；也可通过「从模板创建」选择「包含样例数据」。",
   addNewRecord: "添加新记录",
+  reviewPaste: "查看上次未全部保存的粘贴内容。请先核对已保存的行，不要整批重贴。",
   draftRestoreTitle: "待核对的单元格草稿",
   draftRestoreRefill: "回填",
   draftRestoreDiscard: "丢弃",

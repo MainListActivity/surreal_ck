@@ -4,7 +4,7 @@
   import type { ColumnRegular, RevoGridCustomEvent } from "@revolist/svelte-datagrid";
   import { RevoGrid } from "@revolist/svelte-datagrid";
   import type { CellTemplateProp, RowHeaders } from "@revolist/revogrid";
-  import { PASTE_ADD_ROWS_PLUGINS } from "../paste-add-rows-plugin";
+  import { PASTE_ADD_ROWS_PLUGINS, pastedText } from "../paste-add-rows-plugin";
   import { ExternalLink, Copy, ArrowUp, ArrowDown, Link, Trash2, Settings, Eye } from "@lucide/svelte";
   import RecordPicker from "../../../components/RecordPicker.svelte";
   import ReferenceCell from "../components/ReferenceCell.svelte";
@@ -18,7 +18,7 @@
   import { formatDateValue } from "@surreal-ck/shared/date-format";
   import { formatGridNumber } from "../lib/number-display";
   import { createGridDraftCapture, gridDraftConflict, parseGridCellDraft, type GridActiveEditFreeze, type GridCellDraftPayload } from "../lib/grid-session-draft";
-  import { loadDrafts, removeDraft, type DraftEntry } from "../../../lib/session-draft";
+  import { currentDraftNamespace, loadDrafts, removeDraft, type DraftEntry } from "../../../lib/session-draft";
 
   const copy = $derived($editorCatalog.messages);
 
@@ -493,21 +493,32 @@
         .filter((x): x is SheetDraftItem => x.payload !== null && x.payload.sheetId === sheetId) : [];
   }
   $effect(loadSheetDrafts);
+  // 已有行粘贴绕过单格编辑器的草稿捕获。临时保留原始输入而非整表；
+  // 成功行可能已经提交，只有手工核对，不能提供「整批重试」。
+  let failedPaste = $state<{ sheet: string; text: string } | null>(null);
+  $effect(() => {
+    if (failedPaste && failedPaste.sheet !== editorStore.activeSheetId) failedPaste = null;
+  });
 
   onMount(() => {
     const grid = gridRef?.getWebComponent();
     if (!grid) return;
     syncRowHeaders();
 
+    let pasted: { sheet: string; namespace: string | null; text: string } | undefined;
     const beforePaste = (event: Event) => {
       const detail = (event as CustomEvent<{ parsed?: unknown[][] }>).detail;
       const parsed = detail?.parsed;
+      const sheet = editorStore.activeSheetId;
+      pasted = parsed?.length && sheet ? { sheet, namespace: currentDraftNamespace(), text: pastedText(parsed) } : undefined;
       if (parsed?.length) {
         editorUi.clipboardStatus = { code: "pasteDetected", rows: parsed.length, columns: parsed[0]?.length ?? 0 };
       }
     };
 
     const afterPaste = async () => {
+      const input = pasted;
+      pasted = undefined;
       if (!canWriteEntityData) {
         editorUi.clipboardStatus = { code: "pasteReadOnly" };
         return;
@@ -526,6 +537,9 @@
           });
         }
         const ok = await runEditorMutation(() => tableView.actions.saveFromSource(next.filter((r) => !r._isGroup)));
+        if (!ok && input && input.sheet === editorStore.activeSheetId && input.namespace === currentDraftNamespace()) {
+          failedPaste = { sheet: input.sheet, text: input.text };
+        }
         editorUi.clipboardStatus = ok ? { code: "saved" } : { code: "pasteSaveFailed", detail: editorStore.saveError };
       }
     };
@@ -851,6 +865,13 @@
         </div>
       </div>
     {/if}
+    {#if failedPaste && failedPaste.sheet === editorStore.activeSheetId}
+      <details class="draft-restore">
+        <summary>{copy.reviewPaste}</summary>
+        <textarea readonly aria-label={copy.reviewPaste} rows="4" value={failedPaste.text}></textarea>
+        <button type="button" class="draft-discard" onclick={() => failedPaste = null}>{copy.draftRestoreDiscard}</button>
+      </details>
+    {/if}
     {#if sheetDrafts.length > 0}
       <aside class="draft-restore" role="status" aria-label={copy.draftRestoreTitle}>
         <p class="draft-restore-title">{copy.draftRestoreTitle}（{sheetDrafts.length}）</p>
@@ -1008,6 +1029,11 @@
     border-radius: 8px;
     background: var(--accent-50, #eef2ff);
     font-size: 13px;
+  }
+  .draft-restore textarea {
+    display: block;
+    width: 100%;
+    margin: 6px 0;
   }
   .draft-restore-title {
     margin: 0 0 6px;

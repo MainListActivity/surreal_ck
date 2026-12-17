@@ -1,4 +1,5 @@
 import { notifyDatabase } from "./quota/rejection";
+import { isRollbackConflict, retryConflictedTransaction, retryUnit, rolledBackBatch } from "./quota/transaction-retry";
 import { WORKSPACE_MEMBER_RECHECK } from "@surreal-ck/shared/workspace-member-recheck";
 import {
   createSurrealQueryLogger,
@@ -92,8 +93,11 @@ export type SurrealConn = SurrealWriter & {
   ): Promise<StopLiveTable>;
   /** Pause this browser session’s non-control-plane LIVE before a burst of writes. */
   withBulkWrites?<T>(run: () => Promise<T>): Promise<T>;
-  /** 在 SurrealDB 事务内执行一批写入；失败时 cancel，成功时 commit。 */
-  transaction<T>(run: (tx: SurrealTransactionWriter) => Promise<T>): Promise<T>;
+  /** 仅纯数据库回调可声明 retryConflicts：读写只走 tx；禁止 HTTP、UI、副作用和外部计数。 */
+  transaction<T>(
+    run: (tx: SurrealTransactionWriter) => Promise<T>,
+    options?: { retryConflicts: true },
+  ): Promise<T>;
   readTransaction<T>(run: (tx: Pick<SurrealConn, "query">) => Promise<T>): Promise<T>;
 };
 
@@ -161,8 +165,27 @@ function createBrowserQueryLogger(
 
 const writeStates = new WeakMap<object, { locked: boolean; until?: number }>();
 const connectionOwners = new WeakMap<object, object>();
+const epochs = new WeakMap<object, AbortController>();
+
+/** 换票、换连接、关库及写锁只取消等待；绝不中止已经发往数据库的写入。 */
+export function cancelPendingWriteRetries(connection: object): void {
+  const owner = connectionOwners.get(connection) ?? connection;
+  epochs.get(owner)?.abort();
+  epochs.delete(owner);
+}
+
+function runWrite<T>(connection: SurrealConn, run: () => Promise<T>, replayable = () => true) {
+  const owner = connectionOwners.get(connection) ?? connection;
+  let epoch = epochs.get(owner);
+  if (!epoch) epochs.set(owner, epoch = new AbortController());
+  return retryConflictedTransaction(run, {
+    signal: epoch.signal,
+    canRetry: () => replayable() && connection.status === "connected" && !isWorkspaceConnectionWriteLocked(connection),
+  });
+}
 
 export function setWorkspaceWriteLocked(connection: SurrealConn, locked: boolean, until?: number): void {
+  if (locked) cancelPendingWriteRetries(connection);
   writeStates.set(connection, { locked, until });
 }
 
@@ -257,7 +280,9 @@ export function createBrowserConn(raw: RawDriver, logOptions: BrowserQueryLogOpt
       throw error;
     }
   };
-  const writer = createWriter(raw, queryLogger, conn);
+  // 只包独立的记录操作，不包事务内语句。SDK 本身默认不启用 retry。
+  const writer = createWriter(raw, (sql, bindings, run) =>
+    queryLogger(sql, bindings, () => runWrite(conn, run)), conn);
   return Object.assign(conn, {
     async isDraining(): Promise<boolean> {
       const driver = raw as RawDriver & { version?: () => Promise<{ version: string }> };
@@ -267,7 +292,10 @@ export function createBrowserConn(raw: RawDriver, logOptions: BrowserQueryLogOpt
       logScope = { ...scope };
     },
     async query<T = unknown>(sql: string, bindings?: Record<string, unknown>): Promise<T[]> {
-      return await queryLogger(sql, bindings, async () => {
+      const unit = retryUnit(sql);
+      let replayable = false;
+      const execute = async () => {
+        replayable = unit === "statement";
         const query = rawQuery.call(raw, sql, bindings);
         // 显式多语句事务失败时，SDK collect() 只抛第一个错误；它可能只是
         // 回滚占位提示。保留引擎真正拒绝的语句错误，让权限/类型提示可读。
@@ -275,17 +303,21 @@ export function createBrowserConn(raw: RawDriver, logOptions: BrowserQueryLogOpt
           const responses = await query.responses();
           const failures = responses.filter((response) => !response.success);
           if (failures.length) {
-            const cause = failures.find((response) => (
+            replayable = unit === "transaction" && rolledBackBatch(responses);
+            const causes = failures.filter((response) => (
               !/not executed due to a (?:failed|cancelled) transaction/i.test(response.error.message)
             ));
-            throw (cause ?? failures[0])!.error;
+            // 出现非冲突错误（尤其超时）时，不得被另一条冲突掩盖。
+            const cause = causes.find(response => !isRollbackConflict(response.error));
+            throw (cause ?? causes[0] ?? failures[0])!.error;
           }
           const first = responses[0];
           return (first?.success ? first.result ?? [] : []) as T[];
         }
         const collected = await query.collect();
         return (collected[0] ?? []) as T[];
-      });
+      };
+      return await queryLogger(sql, bindings, unit ? () => runWrite(conn, execute, () => replayable) : execute);
     },
     async queryRaw(sql: string): Promise<unknown[]> {
       if (!writeStates.has(connectionOwners.get(conn) ?? conn)) throw new Error("workspace-read-only");
@@ -335,44 +367,62 @@ export function createBrowserConn(raw: RawDriver, logOptions: BrowserQueryLogOpt
     updateRecord: writer.updateRecord,
     createRecord: writer.createRecord,
     deleteRecord: writer.deleteRecord,
-    async transaction<T>(run: (tx: SurrealTransactionWriter) => Promise<T>): Promise<T> {
-      const checkWrite = () => assertWorkspaceConnectionWritable(conn);
-      checkWrite();
-      const tx = await rawBeginTransaction.call(raw);
-      try {
-        const txQuery = tx.query;
-        const transactionWriter: SurrealTransactionWriter = Object.assign(
-          createWriter(tx, queryLogger, conn),
-          {
-            async query<TValue = unknown>(
-              sql: string,
-              bindings?: Record<string, unknown>,
-            ): Promise<TValue[]> {
-              checkWrite();
-              return await queryLogger(sql, bindings, async () => {
-                const collected = await txQuery.call(tx, sql, bindings).collect();
-                return (collected[0] ?? []) as TValue[];
-              });
-            },
-          },
-        );
-        const result = await run(transactionWriter);
+    async transaction<T>(run: (tx: SurrealTransactionWriter) => Promise<T>, options?: { retryConflicts: true }): Promise<T> {
+      let replayable = false;
+      const execute = async () => {
+        replayable = false;
+        const checkWrite = () => assertWorkspaceConnectionWritable(conn);
         checkWrite();
+        const tx = await rawBeginTransaction.call(raw);
+        let committing = false;
+        let statementError: unknown;
+        const logStatement: SurrealQueryLogger = async (sql, bindings, operation) => {
+          try {
+            return await queryLogger(sql, bindings, operation);
+          } catch (error) {
+            statementError = error;
+            throw error;
+          }
+        };
         try {
+          const txQuery = tx.query;
+          const transactionWriter: SurrealTransactionWriter = Object.assign(
+            createWriter(tx, logStatement, conn),
+            {
+              async query<TValue = unknown>(
+                sql: string,
+                bindings?: Record<string, unknown>,
+              ): Promise<TValue[]> {
+                checkWrite();
+                return await logStatement(sql, bindings, async () => {
+                  const collected = await txQuery.call(tx, sql, bindings).collect();
+                  return (collected[0] ?? []) as TValue[];
+                });
+              },
+            },
+          );
+          const result = await run(transactionWriter);
+          checkWrite();
+          committing = true;
           await tx.commit();
-        } catch (error) {
-          notifyDatabase(error, logScope?.database);
-          throw error;
+          return result;
+        } catch (err) {
+          // COMMIT 的结构化冲突已确认整笔回滚。执行中报错则还要拿到
+          // CANCEL 成功回执，并确认错误直接来自 tx，而不是业务回调。
+          if (committing) {
+            replayable = true;
+            notifyDatabase(err, logScope?.database);
+          }
+          try {
+            await tx.cancel();
+            if (!committing) replayable = err === statementError;
+          } catch {
+            // 保留原错误；无取消回执不重放执行中的事务。
+          }
+          throw err;
         }
-        return result;
-      } catch (err) {
-        try {
-          await tx.cancel();
-        } catch {
-          // The original write error is more useful to callers than a rollback error.
-        }
-        throw err;
-      }
+      };
+      return options?.retryConflicts ? runWrite(conn, execute, () => replayable) : execute();
     },
     async readTransaction<T>(run: (tx: Pick<SurrealConn, "query">) => Promise<T>): Promise<T> {
       const tx = await rawBeginTransaction.call(raw);

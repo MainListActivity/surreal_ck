@@ -704,7 +704,7 @@ export async function advanceClaimProgressBatch(
       { ids, stage: input.stage, actor: input.actor, allowed },
     );
     if (changed.length !== ids.length) throw new Error("部分申报状态已变更，整批未推进。请刷新后重试");
-  });
+  }, { retryConflicts: true });
 }
 
 export type SupplementTemplate = { key: string; label: string; body: string };
@@ -950,7 +950,7 @@ export async function reviewClaimObjection(
       },
     );
     if (reviewed.length !== 1) throw new Error("异议已更新，请刷新后重试");
-  });
+  }, { retryConflicts: true });
 }
 
 export function canConfirmClaim(row: ReconRow, openObjectionTargets: ReadonlySet<string>): boolean {
@@ -986,7 +986,7 @@ export async function registerClaimsConfirmation(
       throw new Error("审查结论已有新版本，请刷新并重新生成《无异议债权表》");
     }
     await saveCourtRuling(tx, { ...ruling, ruling_type: "claims_confirmation", submission_ids: submissionIds });
-  });
+  }, { retryConflicts: true });
 }
 
 export function buildUndisputedClaimsCsv(rows: readonly ReconRow[]): string {
