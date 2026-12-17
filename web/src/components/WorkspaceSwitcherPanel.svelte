@@ -1,8 +1,9 @@
 <script lang="ts">
   import { onDestroy, untrack } from "svelte";
   import { AlertCircle, Check, LoaderCircle, Plus } from "@lucide/svelte";
-  import CreateWorkspaceDialog from "./CreateWorkspaceDialog.svelte";
+  import LazyScreen from "./LazyScreen.svelte";
   import WorkspaceLanguagePicker from "./WorkspaceLanguagePicker.svelte";
+  import InviteVerificationHint from "./InviteVerificationHint.svelte";
   import WorkspaceChoiceRows from "./WorkspaceChoiceRows.svelte";
   import { localeTag } from "../lib/i18n/locale";
   import { issueText, workspaceCatalog, workspaceError } from "../lib/i18n/workspace";
@@ -115,6 +116,7 @@
       <p class="error" role="alert"><AlertCircle size={14} />{errorText}</p>
     {/if}
 
+    {#if panel.open}<InviteVerificationHint {language} />{/if}
     <div class="workspace-list">
       <WorkspaceChoiceRows workspaces={panel.workspaces} labels={copy} {current} switching={panel.switching} onchoose={(slug) => void choose(slug)}>
         {#snippet activeMark()}<Check size={14} />{/snippet}
@@ -132,7 +134,11 @@
 </section>
 
 {#if panel.dialogOpen}
-  <CreateWorkspaceDialog onclose={cancelCreate} oncreated={() => void handleCreated()} />
+  <LazyScreen load={() => import("./CreateWorkspaceDialog.svelte")}>
+    {#snippet children(CreateWorkspaceDialog)}
+      <CreateWorkspaceDialog onclose={cancelCreate} oncreated={() => void handleCreated()} />
+    {/snippet}
+  </LazyScreen>
 {/if}
 
 <style>

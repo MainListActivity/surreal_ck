@@ -1,3 +1,21 @@
+<script module lang="ts">
+  import { dashboardStore } from "../features/dashboard/lib/dashboard-store.svelte";
+  import { editorUi } from "../features/editor/lib/editor-ui.svelte";
+  import { editorStore } from "../lib/editor-store.svelte";
+
+  export function editorTitleFields() {
+    return {
+      loadedWorkbookId: editorStore.workbook?.id,
+      workbookName: editorStore.workbook?.name,
+      activeSheetId: editorStore.activeSheetId,
+      sheetName: editorStore.sheets.find((sheet) => sheet.id === editorStore.activeSheetId)?.label ?? null,
+      dashboardWorkbookId: dashboardStore.workbookId,
+      dashboardTitle: dashboardStore.activePage?.title,
+      editorPageKind: editorUi.pageKind,
+    };
+  }
+</script>
+
 <script lang="ts">
   import LazyScreen from "../components/LazyScreen.svelte";
   import { localeTag } from "../lib/i18n/locale";
@@ -9,12 +27,6 @@
   import EditorToolbar from "../features/editor/EditorToolbar.svelte";
   import EditorWorkbookNav from "../features/editor/EditorWorkbookNav.svelte";
   import RightPanel from "../features/editor/RightPanel.svelte";
-  import { dashboardStore } from "../features/dashboard/lib/dashboard-store.svelte";
-  import FieldsModal from "../features/editor/modals/FieldsModal.svelte";
-  import TemplateSheetImportDialog from "../features/editor/modals/TemplateSheetImportDialog.svelte";
-  import DataCheckDialog from "../features/editor/modals/DataCheckDialog.svelte";
-  import ShareModal from "../features/editor/modals/ShareModal.svelte";
-  import { editorUi } from "../features/editor/lib/editor-ui.svelte";
   import { getTool } from "../features/editor/registries/tools";
   import { getView } from "../features/editor/registries/views";
   import { createEditorRouteController } from "../lib/editor-route-controller";
@@ -22,7 +34,6 @@
   import { referenceCache } from "../lib/reference-cache.svelte";
   import { getSurreal } from "../lib/surreal";
   import { toolPanelFocus } from "../features/editor/lib/tool-panel-focus";
-  import { editorStore } from "../lib/editor-store.svelte";
 
   const copy = $derived($editorCatalog.messages);
 
@@ -157,15 +168,22 @@
     {#if activeToolEntry}
       <div
         class="tool-overlay"
-        use:toolPanelFocus={activeToolEntry.id}
         class:has-panel={!!activeToolEntry.panel}
         role="presentation"
         style={toolOverlayStyle}
         onmousedown={(event) => event.stopPropagation()}
       >
         {#if activeToolEntry.panel}
-          {@const ToolPanel = activeToolEntry.panel}
-          <ToolPanel />
+          {@const tool = activeToolEntry}
+          {#key tool.id}
+            <LazyScreen load={activeToolEntry.panel}>
+              {#snippet children(ToolPanel)}
+                <div use:toolPanelFocus={tool.id}>
+                  <ToolPanel />
+                </div>
+              {/snippet}
+            </LazyScreen>
+          {/key}
         {:else}
           <span class="tool-overlay-text" role="status">{clipboardStatusText(editorUi.clipboardStatus, $editorCatalog)}</span>
         {/if}
@@ -176,11 +194,19 @@
   </div>
 </section>
 
-<!-- 可见性已由各 modal 内部读 editorUi 绑到 bits-ui Dialog 的 bind:open；此处无条件挂载 -->
-<FieldsModal />
-<ShareModal />
-<TemplateSheetImportDialog />
-<DataCheckDialog />
+<!-- 首次打开才加载，之后保留实例，让弹窗自己处理关闭、草稿和进行中的任务。 -->
+<LazyScreen enabled={!!editorUi.editingFieldKey} load={() => import("../features/editor/modals/FieldsModal.svelte")}>
+  {#snippet children(FieldsModal)}<FieldsModal />{/snippet}
+</LazyScreen>
+<LazyScreen enabled={!!editorUi.showShare} load={() => import("../features/editor/modals/ShareModal.svelte")}>
+  {#snippet children(ShareModal)}<ShareModal />{/snippet}
+</LazyScreen>
+<LazyScreen enabled={!!editorUi.showTemplateImport} load={() => import("../features/editor/modals/TemplateSheetImportDialog.svelte")}>
+  {#snippet children(TemplateSheetImportDialog)}<TemplateSheetImportDialog />{/snippet}
+</LazyScreen>
+<LazyScreen enabled={!!editorUi.showDataCheck} load={() => import("../features/editor/modals/DataCheckDialog.svelte")}>
+  {#snippet children(DataCheckDialog)}<DataCheckDialog />{/snippet}
+</LazyScreen>
 
 <style>
   .editor {

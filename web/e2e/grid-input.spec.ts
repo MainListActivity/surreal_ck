@@ -230,3 +230,26 @@ test("视口缩小时卸载不再渲染的引用悬浮卡", async ({ page }) => 
   await expect(grid.getByText("第 17 行", { exact: true })).toHaveCount(0);
   await expect(card).toHaveCount(0);
 });
+
+test("跨视口回来仍能打开关联选择器，修改只落在原行", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/e2e/grid-input.html?row-order&virtual-rows&reference-rows");
+  const grid = page.locator("revo-grid");
+  const row = (number: number) => grid.locator("revogr-data .rgRow")
+    .filter({ has: page.getByText(`第 ${number} 行`, { exact: true }) });
+  await expect(row(1).getByText("合成关联甲", { exact: true })).toBeInViewport();
+  await grid.evaluate(el => (el as HTMLRevoGridElement).scrollToRow(499));
+  await expect(row(500).getByText("合成关联甲", { exact: true })).toBeInViewport();
+  await expect(row(1)).toHaveCount(0);
+  await grid.evaluate(el => (el as HTMLRevoGridElement).scrollToRow(0));
+  const cell = row(1).locator(".rgCell").filter({ has: page.locator(".ref-cell") });
+  await expect(cell).toBeInViewport();
+  await cell.dblclick({ position: { x: 4, y: 5 } });
+  const option = page.getByRole("option", { name: /合成关联乙/ });
+  await expect(option).toBeVisible();
+  await option.click();
+  await expect(row(1).getByText("合成关联乙", { exact: true })).toBeInViewport();
+  await expect(row(2).getByText("合成关联甲", { exact: true })).toBeInViewport();
+  await page.evaluate(() => (window as LiveFixtureWindow).__editorStore!.reloadRows());
+  await expect(row(1).getByText("合成关联乙", { exact: true })).toBeInViewport();
+});

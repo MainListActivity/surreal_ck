@@ -117,12 +117,13 @@ async function plantUnboundInvite(db: string, wsSlug: string, email: string, adm
   );
 }
 
-async function plantBoundMembership(db: string, wsSlug: string, email: string, subject: string) {
+async function plantBoundMembership(db: string, wsSlug: string, email: string, subject: string, withUser = true) {
   const system = await getDbSession("_system");
   await system.query(`INSERT INTO user_workspace_index {
     subject: $subject, email: $email, workspace: (SELECT VALUE id FROM ONLY workspace WHERE slug = $slug LIMIT 1),
     db_name: $db, role: "participant", disabled_at: NONE, joined_at: time::now()
   };`, { email, slug: wsSlug, db, subject });
+  if (!withUser) return;
   await (await getDbSession(db)).query(
     `CREATE user CONTENT { email: $email, subject: $subject, kind: "human", is_admin: false, disabled_at: NONE };`,
     { email, subject },
@@ -334,12 +335,17 @@ localTest("降级管理员不得沿用旧票：库内已降为成员，断言重
 
 localTest("email_verified 非 true 不按邮箱绑定：未验证邮箱证明不了受邀人持有该邮箱", async () => {
   const email = "s7@example.test";
-  await plantUnboundInvite("ws_sa", "slug-a", email);
   const deps = makeDeps("s7-sub");
   const user = makeUser("s7-sub", email, undefined, { emailVerified: false });
-  const error = await expectStartupError(startWorkspaceSession({ user }, deps));
-  expect(error).not.toBeNull();
-  expect([403, 409, 503]).toContain(error?.status);
+  const before = await startWorkspaceSession({ user }, deps);
+  const priorList = await startWorkspaceSession({ user, listOnly: true }, deps);
+  await plantUnboundInvite("ws_sa", "slug-a", email);
+  // 有无邮箱邀请对未验证主体的整个结果完全相同，不给出名称、数量或有无邀请信号。
+  expect(before.kind).toBe("empty");
+  expect(await startWorkspaceSession({ user }, deps)).toEqual(before);
+  expect(await startWorkspaceSession({ user, listOnly: true }, deps)).toEqual(priorList);
+  const error = await expectStartupError(startWorkspaceSession({ user, workspaceSlug: "slug-a" }, deps));
+  expect(error?.status).toBe(403);
   // 未写入任何绑定
   const users = await (await getDbSession("ws_sa")).query(
     "SELECT subject FROM user WHERE email = $email;", { email },
@@ -347,4 +353,67 @@ localTest("email_verified 非 true 不按邮箱绑定：未验证邮箱证明不
   expect(users[0]?.[0]?.subject).toBeUndefined();
   await (await getDbSession("_system")).query("DELETE user_workspace_index WHERE email = $email;", { email });
   await (await getDbSession("ws_sa")).query("DELETE user WHERE email = $email;", { email });
+});
+
+localTest("列表只按已验证邮箱发现邀请，不影响已有主体关系", async () => {
+  const email = "picker-member@example.test";
+  const subject = "picker-bound-sub";
+  await plantBoundMembership("ws_sa", "slug-a", email, subject);
+  await plantUnboundInvite("ws_sb", "slug-b", email);
+  const deps = makeDeps(subject);
+  const session = makeUser(subject, email);
+  const list = async (verified: unknown) => {
+    const user = { ...session, raw: { ...session.raw, email_verified: verified } };
+    const response = await startWorkspaceSession({ user, listOnly: true }, deps);
+    if (response.kind !== "choices") throw new Error("expected workspace choices");
+    return response.workspaces.map((w) => ({ slug: w.slug, pending: w.pending === true })).sort((a,b) => a.slug.localeCompare(b.slug));
+  };
+  const own = { slug: "slug-a", pending: false };
+  for (const mark of [false, undefined, "true"]) {
+    expect(await list(mark)).toEqual([own]);
+  }
+  expect(await list(true)).toEqual([own, { slug: "slug-b", pending: true }]);
+});
+
+localTest("仅有登记、库内成员缺失：单行重查为 inactive；不同票面直达都不签票", async () => {
+  const email = "missing-row@example.test";
+  const subject = "missing-row-sub";
+  await plantBoundMembership("ws_sb", "slug-b", email, subject, false);
+  const deps = makeDeps(subject);
+  let minted = 0;
+  const issue = deps.idp.updateUserScope;
+  deps.idp.updateUserScope = async (input: Parameters<import("./idp-scope-adapter").IdpTokenScopeAdapter["updateUserScope"]>[0]) => { minted++; return issue(input); };
+  for (const scope of [undefined, { db: "ws_sb", ac: "participant" }]) {
+    const user = makeUser(subject, email, scope);
+    const checked = await startWorkspaceSession({ user, recheckSlug: "slug-b" }, deps);
+    expect(checked.kind === "choices" && checked.workspaces.map(row => row.availability)).toEqual(["inactive"]);
+    const missing = await expectStartupError(startWorkspaceSession({ user, workspaceSlug: "slug-b" }, deps));
+    expect(missing).toMatchObject({ status: 403, code: "workspace-membership-inactive" });
+  }
+  expect(minted).toBe(0);
+});
+
+localTest("已验证的 pending 邀请仅作只读分类：有效、停用、库内缺失，不替用户绑定", async () => {
+  const email = "unbound-picker@example.test";
+  const subject = "unbound-picker-sub";
+  await plantUnboundInvite("ws_sb", "slug-b", email);
+  const scope = makeDeps(subject).workspaceScope;
+  if (!scope.inspectPendingInvite) throw new Error("missing read-only probe");
+  const input = { subject, email, emailVerified: true, dbName: "ws_sb", workspaceSlug: "slug-b" };
+  const system = await getDbSession("_system");
+  const target = await getDbSession("ws_sb");
+  const readIndex = () => system.query("SELECT subject, disabled_at, last_selected_at, role FROM user_workspace_index WHERE email = $email;", { email });
+  const readUser = () => target.query("SELECT subject, disabled_at FROM user WHERE email = $email;", { email });
+  const before = JSON.stringify(await readIndex());
+  const original = JSON.stringify(await readUser());
+  expect(await scope.inspectPendingInvite({ ...input, emailVerified: false })).toBe("unverifiable");
+  expect(await scope.inspectPendingInvite(input)).toBe("pending");
+  expect(JSON.stringify(await readUser())).toBe(original);
+  await target.query("UPDATE user SET disabled_at = time::now() WHERE email = $email;", { email });
+  const paused = JSON.stringify(await readUser());
+  expect(await scope.inspectPendingInvite(input)).toBe("member-missing");
+  expect(JSON.stringify(await readUser())).toBe(paused);
+  await target.query("DELETE user WHERE email = $email;", { email });
+  expect(await scope.inspectPendingInvite(input)).toBe("member-missing");
+  expect(JSON.stringify(await readIndex())).toBe(before);
 });

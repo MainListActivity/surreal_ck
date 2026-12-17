@@ -2,7 +2,7 @@
 // 只替身外部依赖：IdP、建库器、产品权益与 AI 额度；登记、对账、续跑、清理与 reaper 全部真实执行。
 // 逐条复现评审场景：续跑时 IdP 报复用、跨日续跑、建出用户后失败、同步窗完成后登记失败、
 // 加入他人测试 workspace 后清理、清理后不复活、未登录成员（subject = NONE）不拖住 reaper。
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createServer } from "node:net";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -24,6 +24,7 @@ import { stableSha256 } from "../quota/canonical";
 import type { Queryable } from "../test-subjects/store";
 import { runFailedTestKitInvitationReaper } from "../test-subjects/reaper";
 import { TestKitService, type TestKitActor, type TestKitDeps } from "./service";
+import { runningTestKitProvisions, testKitInviteKey } from "./provision-state";
 import { createWorkspaceCreator } from "../workspaces/create-workspace";
 import { INVITE_PROVISIONING_CONFLICT, INVITE_PROVISIONING_REPAIR } from "../workspaces/provisioning-conflict";
 import { runProvisioningConvergence } from "../workspaces/provisioning-convergence";
@@ -48,7 +49,18 @@ let db: Surreal | undefined;
 const idpUsers = new Map<string, { id: string; email: string; displayName: string; status: string }>();
 const cancellationProofs = new Map<string, string>();
 const cancellationAttempts = new Map<string, number>();
-let assignBehaviour: "ok" | "hang" | "fail" | "conflict" = "ok";
+let assignBehaviour: "ok" | "fail" | "conflict" = "ok";
+// 只挂起当前夹具。模拟中断完成后让真实 InviteService 收尾，不能把五分钟开通租约泄漏到下一用例。
+function suspendAssignment(email: string) {
+  const entered = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const gate = { key: testKitInviteKey(email), entered, finish };
+  suspendedAssignment = gate;
+  return entered.promise;
+}
+let suspendedAssignment: {
+  key: string; entered: PromiseWithResolvers<void>; finish: PromiseWithResolvers<void>;
+} | undefined;
 let clockOffset = 0;
 
 function rows(result: unknown): Record<string, unknown>[] {
@@ -110,7 +122,12 @@ function inviteService(opts: Partial<Pick<ConstructorParameters<typeof InviteSer
     } as never,
     products: {
       async assign(actor, input) {
-        if (assignBehaviour === "hang") return await new Promise<never>(() => {});
+        const gate = suspendedAssignment;
+        if (gate && input.idempotencyKey === gate.key + ":assign") {
+          gate.entered.resolve();
+          await gate.finish.promise;
+          throw new Error("test fixture ended suspended assignment");
+        }
         if (assignBehaviour === "fail") throw new Error("entitlement backend down");
         if (assignBehaviour === "conflict") {
           const store = new SurrealProductEntitlementStore(async () => ({
@@ -298,6 +315,18 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
 
   beforeEach(() => { assignBehaviour = "ok"; clockOffset = 0; });
 
+  afterEach(async () => {
+    const gate = suspendedAssignment;
+    if (!gate) return;
+    try {
+      gate.finish.resolve();
+      // finally 先归还前台租约，再移除本键；不清空共享集合，也不等待别人的任务。
+      const until = performance.now() + 10_000;
+      while (runningTestKitProvisions.has(gate.key) && performance.now() < until) await Bun.sleep(10);
+      expect(runningTestKitProvisions.has(gate.key)).toBe(false);
+    } finally { suspendedAssignment = undefined; }
+  }, 15_000);
+
   localTest("049：test.provision 能力可写入，开通行带清理标记字段", async () => {
     await db!.query(`
       INSERT INTO platform_operator { subject: "agent-arch", display_name: "测试物料 agent", status: "active", kind: "agent" };
@@ -378,8 +407,9 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
   });
 
   localTest("旧版开通中断：超过阈值后 status 收养已建出的用户", async () => {
-    assignBehaviour = "hang";
+    const entered = suspendAssignment(provisionArgs("stuck").email);
     const first = await kit(inviteService({ syncWindowMs: 50 })).provision(AGENT, provisionArgs("stuck")) as Record<string, unknown>;
+    await entered;
     expect(first.status).toBe("processing");
     expect((await kit().list(AGENT)).inFlight.map((r) => r.email)).toEqual(["kit+stuck@example.com"]);
     // processing 在 50ms 同步窗结束时返回；TiKV 冷启动下 IdP 建号和行内写回可能刚好处在窗后。
@@ -758,8 +788,9 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
   }, 150_000);
 
   localTest("收养绝不按邮箱认领：本行没建出用户（未记 idp_user_id）时，之后别人建的同邮箱用户不会被登记", async () => {
-    assignBehaviour = "hang";
+    const entered = suspendAssignment(provisionArgs("ghost").email);
     await kit(inviteService({ syncWindowMs: 50 })).provision(AGENT, provisionArgs("ghost"));
+    await entered;
     await db!.query(`UPDATE ops_invitation SET idp_user_id = NONE, test_kit_managed = NONE WHERE email = "kit+ghost@example.com";`);
     idpUsers.set("kit+ghost@example.com", { id: "real-person", email: "kit+ghost@example.com", displayName: "x", status: "active" });
     assignBehaviour = "ok";

@@ -9,7 +9,7 @@ export type StartupOutcome =
   | { kind: "failed"; reason: "forbidden" | "refresh-failed" | "error" | "membership-inactive" };
 export type StartupHandoff = Exclude<StartupOutcome, { kind: "choices" }>;
 export type InitialStartup = (slug?: string) => Promise<StartupHandoff | undefined>;
-type StartupRequest = { workspaceSlug?: string; listOnly?: true };
+type StartupRequest = { workspaceSlug?: string; listOnly?: true; recheckSlug?: string };
 
 /** 迁移到同文档的只有工作区正常落地路径；其余交回原浏览器导航。 */
 export function startupDestination(returnTo: string, origin: string): { path: string; slug?: string } | null {
@@ -83,12 +83,13 @@ export function createStartupSession(
       const value = await reply.json() as WorkspaceStartupResponse;
       if (!current()) return failed("refresh-failed");
       if (value?.kind === "choices" && body.workspaceSlug === undefined && Array.isArray(value.workspaces)
-        && value.workspaces.every(isWorkspaceListItem) && new Set(value.workspaces.map(ws => ws.slug)).size === value.workspaces.length) return value;
-      if (value?.kind === "selected" && !body.listOnly && isWorkspaceListItem(value.target)
+        && value.workspaces.every(isWorkspaceListItem)
+        && (body.recheckSlug === undefined || value.workspaces.every(ws => ws.slug === body.recheckSlug)) && new Set(value.workspaces.map(ws => ws.slug)).size === value.workspaces.length) return value;
+      if (value?.kind === "selected" && !body.listOnly && body.recheckSlug === undefined && isWorkspaceListItem(value.target)
         && (body.workspaceSlug === undefined || value.target.slug === body.workspaceSlug)
         && (value.ticket === null || (typeof value.ticket?.accessToken === "string"
           && (value.ticket.expiresIn === null || typeof value.ticket.expiresIn === "number")))) return value;
-      if (value?.kind === "empty" && !body.listOnly && body.workspaceSlug === undefined && typeof value.canCreate === "boolean") return value;
+      if (value?.kind === "empty" && !body.listOnly && body.recheckSlug === undefined && body.workspaceSlug === undefined && typeof value.canCreate === "boolean") return value;
       return failed();
     } catch {
       // 可能已经由服务端提交成员确认/选择；本轮不得盲目换票第二次。

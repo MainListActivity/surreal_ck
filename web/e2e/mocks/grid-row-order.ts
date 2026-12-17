@@ -1,4 +1,4 @@
-import { CallTerminatedError } from "surrealdb";
+import { CallTerminatedError, RecordId, StringRecordId } from "surrealdb";
 import type { LiveMessage, LiveTableOptions, SurrealConn } from "../../src/lib/surreal";
 
 type GridFixtureConn = Pick<SurrealConn, "status" | "subscribe" | "query" | "updateRecord" | "createRecord"> & {
@@ -7,13 +7,19 @@ type GridFixtureConn = Pick<SurrealConn, "status" | "subscribe" | "query" | "upd
 
 export let gridRowOrderConn: GridFixtureConn | undefined;
 
+// SDK 用 StringRecordId 写入或绑定，实际记录读取为 RecordId；在实库中二者按值匹配。
+function sameBoundValue(current: unknown, expected: unknown) {
+  const isRef = (item: unknown) => item instanceof RecordId || item instanceof StringRecordId;
+  return isRef(current) && isRef(expected) ? String(current) === String(expected) : current === expected;
+}
+
 export function mockGridRowOrderConnection() {
   const options = new URLSearchParams(location.search);
   const count = options.has("virtual-rows") ? 500 : 5;
   const linked = options.has("reference-rows");
   const rows = Array.from({ length: count }, (_, i) => ({
     id: `ent_rows:r${i + 1}`, row_key: `第 ${i + 1} 行`, rank: i + 1,
-    ...(linked ? { related: "ent_sample:one" } : {}),
+    ...(linked ? { related: new RecordId("ent_sample", "one") } : {}),
   }));
   let onLive: ((message: LiveMessage) => void) | undefined;
   let status: SurrealConn["status"] = "connected";
@@ -58,7 +64,9 @@ export function mockGridRowOrderConnection() {
         if (!row) throw new Error(`Unknown row: ${String(bindings?.record)}`);
         for (const match of sql.matchAll(/([a-z][a-z0-9_]*)\s*=\s*\$e(\d+)/gi)) {
           const [, key, bindingIndex] = match;
-          if (row[key as keyof typeof row] !== bindings?.[`e${bindingIndex}`]) return undefined;
+          const current = row[key as keyof typeof row];
+          const expected = bindings?.[`e${bindingIndex}`];
+          if (!sameBoundValue(current, expected)) return undefined;
         }
         const setSql = sql.split(/\sWHERE\s/i)[0]?.split(/\sRETURN\s/i)[0] ?? sql;
         const patch: Record<string, unknown> = {};
@@ -80,6 +88,15 @@ export function mockGridRowOrderConnection() {
       if (sql.includes("FROM $wb")) return [{ name: "行序回归" }];
       if (sql.includes("FROM workspace_write_state")) return [{ hosted: false }];
       if (sql.includes("SELECT is_admin, disabled_at FROM user WHERE id = fn::current_user()")) return [{ is_admin: true }];
+      if (linked && bindings?.tb === "ent_sample") {
+        const choices = [
+          { id: "ent_sample:one", name: "合成关联甲" },
+          { id: "ent_sample:two", name: "合成关联乙" },
+        ];
+        const ids = Array.isArray(bindings.ids) ? new Set(bindings.ids.map(String)) : null;
+        return choices.filter((item) => (!ids || ids.has(item.id))
+          && (!bindings.q || item.name.includes(String(bindings.q))));
+      }
       if (sql.includes("FROM type::table")) {
         return [...rows].sort((a, b) => a.rank - b.rank || a.id.localeCompare(b.id)).map((row) => ({ ...row }));
       }

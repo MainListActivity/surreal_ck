@@ -6,7 +6,7 @@
   import type { CellTemplateProp, RowHeaders } from "@revolist/revogrid";
   import { PASTE_ADD_ROWS_PLUGINS, pastedText } from "../paste-add-rows-plugin";
   import { ExternalLink, Copy, ArrowUp, ArrowDown, Link, Trash2, Settings, Eye } from "@lucide/svelte";
-  import RecordPicker from "../../../components/RecordPicker.svelte";
+  import RecordPicker from "../components/DeferredRecordPicker.svelte";
   import ReferenceCell from "../components/ReferenceCell.svelte";
   import { editorStore } from "../../../lib/editor-store.svelte";
   import { getWorkspaceRecoveryNotice } from "../../../lib/workspace-store.svelte";

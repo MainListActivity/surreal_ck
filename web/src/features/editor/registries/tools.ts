@@ -1,9 +1,5 @@
 import type { EditorLabelKey } from "../../../lib/i18n/editor.zh";
 import type { Component } from "svelte";
-import FieldManagerPanel from "../tool-panels/FieldManagerPanel.svelte";
-import FilterPanel from "../tool-panels/FilterPanel.svelte";
-import SortPanel from "../tool-panels/SortPanel.svelte";
-import GroupPanel from "../tool-panels/GroupPanel.svelte";
 import { Filter, Users, ArrowDownUp, Sheet } from "@lucide/svelte";
 
 /**
@@ -18,15 +14,15 @@ export type ToolRegistration = {
   labelKey: EditorLabelKey;
   icon: Component;
   panelWidth?: number;
-  panel?: Component;
+  panel?: () => Promise<{ default: Component }>;
   command?: () => void | Promise<void>;
 };
 
 export const toolRegistry: ToolRegistration[] = [
-  { id: "filter", labelKey: "filter", icon: Filter, panel: FilterPanel, panelWidth: 640 },
-  { id: "group", labelKey: "group", icon: Users, panel: GroupPanel, panelWidth: 420 },
-  { id: "sort", labelKey: "sort", icon: ArrowDownUp, panel: SortPanel, panelWidth: 520 },
-  { id: "fields", labelKey: "fieldManager", icon: Sheet, panel: FieldManagerPanel, panelWidth: 360 },
+  { id: "filter", labelKey: "filter", icon: Filter, panel: () => import("../tool-panels/FilterPanel.svelte"), panelWidth: 640 },
+  { id: "group", labelKey: "group", icon: Users, panel: () => import("../tool-panels/GroupPanel.svelte"), panelWidth: 420 },
+  { id: "sort", labelKey: "sort", icon: ArrowDownUp, panel: () => import("../tool-panels/SortPanel.svelte"), panelWidth: 520 },
+  { id: "fields", labelKey: "fieldManager", icon: Sheet, panel: () => import("../tool-panels/FieldManagerPanel.svelte"), panelWidth: 360 },
 ];
 
 export function getTool(id: string): ToolRegistration | undefined {

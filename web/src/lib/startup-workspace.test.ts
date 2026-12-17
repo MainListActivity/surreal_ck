@@ -94,3 +94,15 @@ describe("pinned startup request", () => {
     expect(await result).toEqual({ kind: "failed", reason: "refresh-failed" });
   });
 });
+
+test("只读重查只接受目标行或空列表，不接受切库结果或别的行", async () => {
+  for (const reply of [
+    { kind: "choices", workspaces: [alpha, { ...alpha, slug: "beta" }] },
+    { kind: "choices", workspaces: [{ ...alpha, slug: "beta" }] },
+    { kind: "selected", target: alpha, ticket: null },
+    { kind: "empty", canCreate: false },
+  ]) {
+    const session = createStartupSession(() => "fixture", (async () => Response.json(reply)) as typeof fetch)!;
+    expect(await session.request({ recheckSlug: alpha.slug })).toEqual({ kind: "failed", reason: "error" });
+  }
+});

@@ -87,10 +87,10 @@ function barrier() {
   return { promise, resolve };
 }
 
-async function prepareCallback(page: Page, origin: string) {
+async function prepareCallback(page: Page, origin: string, emailVerified?: boolean) {
   expect(new URL(origin).hostname).toBe("127.0.0.1");
   const exp = Math.floor(Date.now() / 1000) + 3600;
-  const identity = { sub: "local-selector-fixture", exp, iss: origin + "/idp", aud: "isolated-startup" };
+  const identity = { sub: "local-selector-fixture", exp, iss: origin + "/idp", aud: "isolated-startup", email_verified: emailVerified };
   const accessToken = jwt(identity);
   await page.route("**/api/rum/**", r => r.fulfill({ status: 204 }));
   await page.route(origin + "/idp/authorize**", async r => {
@@ -228,4 +228,94 @@ test("initial membership failure stays in callback and rechecks only on explicit
   await expect(page.getByRole("button", { name: /Fixture Beta/u })).toBeEnabled();
   expect(requests).toEqual([{}, { listOnly: true }]);
   expect(sockets).toEqual([]);
+});
+
+test("单行重查保留健康行；失效行不能再重试，且整个过程不换票/不开库", async ({ page, baseURL }) => {
+  const origin = baseURL!;
+  await prepareCallback(page, origin);
+  const checked = barrier();
+  const requests: unknown[] = [];
+  const sockets: unknown[] = [];
+  page.on("websocket", socket => sockets.push(socket));
+  await page.route(origin + "/api/session/startup-workspace", async r => {
+    const input = r.request().postDataJSON();
+    requests.push(input);
+    if ("recheckSlug" in input) {
+      await checked.promise;
+      return r.fulfill({ json: { kind: "choices", workspaces: [{ ...beta, availability: "inactive" }] } });
+    }
+    return r.fulfill({ json: { kind: "choices", workspaces: [alpha, { ...beta, availability: "unverifiable" }] } });
+  });
+  await page.goto("/", { waitUntil: "commit" });
+  const good = page.getByRole("button", { name: /Fixture Alpha/u });
+  const bad = page.getByRole("button", { name: /Fixture Beta/u });
+  await bad.click();
+  try {
+    await expect.poll(() => requests).toEqual([{}, { recheckSlug: beta.slug }]);
+    await expect(good).toBeEnabled();
+    await expect(bad).toBeDisabled();
+  } finally { checked.resolve(); }
+  await expect(bad).toContainText(/联系管理员|Contact an admin/u);
+  await expect(bad).toBeDisabled();
+  await expect(good).toBeEnabled();
+  expect(requests).toHaveLength(2);
+  expect(sockets).toHaveLength(0);
+});
+
+for (const verified of [false, true]) {
+  test(`邀请提示只取决于本人的邮箱状态，不影响已绑定工作区：verified=${verified}`, async ({ page, baseURL }) => {
+    const origin = baseURL!;
+    await prepareCallback(page, origin, verified);
+    const requests: unknown[] = [];
+    await page.route(origin + "/api/session/startup-workspace", r => {
+      requests.push(r.request().postDataJSON());
+      return r.fulfill({ json: { kind: "choices", workspaces: [alpha] } });
+    });
+    await page.goto("/", { waitUntil: "commit" });
+    await expect(page.getByRole("button", { name: /Fixture Alpha/u })).toBeEnabled();
+    const hint = page.getByText(/请先验证邮箱，才能查看工作区邀请|Verify your email before viewing workspace invitations/u);
+    if (verified) await expect(hint).toHaveCount(0);
+    else await expect(hint).toBeVisible();
+    expect(requests).toEqual([{}]);
+  });
+}
+
+test("授权后首页分包不等待 App 下载，授权前无业务请求或数据库连接", async ({ page, baseURL }) => {
+  const origin = baseURL!;
+  const identity = await prepareCallback(page, origin);
+  const app = barrier();
+  const authorize = barrier();
+  const traffic: string[] = [];
+  let pending = false;
+  page.on("websocket", () => traffic.push("ws"));
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname;
+    if (/^\/assets\/(WorkspaceScreen|EditorScreen)-.*\.js$/u.test(path)) traffic.push(path.split("-")[0]!);
+    if (path.startsWith("/api/") && !path.startsWith("/api/rum/") &&
+      !["/api/auth/token", "/api/session/startup-workspace"].includes(path)) traffic.push("api");
+  });
+  await page.route(/\/assets\/App-[\w-]+\.js$/u, async route => {
+    await app.promise;
+    await route.continue();
+  });
+  await page.route(origin + "/api/session/startup-workspace", async route => {
+    if (!route.request().postDataJSON().workspaceSlug) {
+      await route.fulfill({ json: { kind: "choices", workspaces: [alpha, beta] } });
+      return;
+    }
+    pending = true;
+    await authorize.promise;
+    await route.fulfill({ json: { kind: "selected", target: alpha, ticket: identity.scoped } });
+  });
+  try {
+    await page.goto("/", { waitUntil: "commit" });
+    await page.getByRole("button", { name: /Fixture Alpha/u }).click();
+    await expect.poll(() => pending).toBe(true);
+    expect(traffic).toEqual([]);
+    authorize.resolve();
+    await expect.poll(() => traffic).toEqual(["/assets/WorkspaceScreen"]);
+  } finally {
+    authorize.resolve();
+    app.resolve();
+  }
 });
