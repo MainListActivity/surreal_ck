@@ -128,9 +128,11 @@ describe("HR-05 首页快捷操作与 AI 入口", () => {
     expect(home).toContain("{copy.importFile}");
     expect([homeZh.blank, homeZh.fromTemplate, homeZh.importFile]).toEqual(["空白工作簿", "从模板创建", "导入文件"]);
     expect([caseWorkflowZh.importRoster, caseWorkflowZh.issueLinks]).toEqual(["导入名册", "签发填报链接"]);
-    expect(home).toContain("caseWorkflowSteps(caseOverview, undefined, $caseWorkflowCatalog.messages)");
-    expect(home).toContain("caseActionTarget(action)");
-    expect(home).toContain("<CaseWorkflowSteps steps={caseSteps}");
+    expect(home).toContain('import("../features/case/HomeCaseSteps.svelte")');
+    const homeSteps = readFileSync(new URL("../features/case/HomeCaseSteps.svelte", import.meta.url), "utf8");
+    expect(homeSteps).toContain("caseWorkflowSteps(caseOverview, undefined, $caseWorkflowCatalog.messages)");
+    expect(homeSteps).toContain("caseActionTarget(action)");
+    expect(homeSteps).toContain("<CaseWorkflowSteps steps={caseSteps}");
     const workbench = readFileSync(new URL("../features/case/CaseWorkbenchScreen.svelte", import.meta.url), "utf8");
     expect(workbench).toContain('<ClaimsImportDialog layout="page"');
     expect(workbench).toContain('<ClaimsTokenDialog layout="page" />');

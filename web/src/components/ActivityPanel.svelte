@@ -2,7 +2,7 @@
   import { onDestroy, onMount } from "svelte";
   import { officeCatalog } from "$lib/i18n/office";
   import Avatar from "./Avatar.svelte";
-  import RiskNotificationInbox from "./RiskNotificationInbox.svelte";
+  import LazyScreen from "./LazyScreen.svelte";
   import {
     countRiskNotifications,
     watchNotificationInbox,
@@ -151,7 +151,11 @@
         </div>
       </div>
     {:else if activeTab === "notifications"}
-      <RiskNotificationInbox {slug} {onopenrecord} {onaskai} />
+      <LazyScreen load={() => import("./RiskNotificationInbox.svelte")}>
+        {#snippet children(RiskNotificationInbox)}
+          <RiskNotificationInbox {slug} {onopenrecord} {onaskai} />
+        {/snippet}
+      </LazyScreen>
     {/if}
   </div>
 </aside>

@@ -3,14 +3,13 @@
   import LazyScreen from "./components/LazyScreen.svelte";
   import QuotaToast from "./components/quota/QuotaToast.svelte";
   import WorkspaceTrialReminder from "./components/quota/WorkspaceTrialReminder.svelte";
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import type { InitialWorkspaces } from "./lib/initial-workspaces";
   import type { InitialStartup } from "./lib/startup-workspace";
   import { preloadWorkbookEdit } from "./lib/workbook-edit-preload";
   import AiLauncher from "./components/AiLauncher.svelte";
   import JijiSupportWidget from "./components/JijiSupportWidget.svelte";
   import { ClipboardList } from "@lucide/svelte";
-  import NoWorkspaceScreen from "./screens/NoWorkspaceScreen.svelte";
   import PlaceholderScreen from "./screens/PlaceholderScreen.svelte";
   import { isAuthenticated, logout, refresh, requireAuthenticatedRoute } from "./lib/auth";
   import { contentReaderPath, editorPath, isPublicRoute, parseRoute, workspacePath, type Route, type WorkspacePage } from "./lib/route";
@@ -23,13 +22,14 @@
   import { claimsPortalShellCatalog, shellCatalog } from "./lib/i18n/shell";
   import { getConnectionState, getMembershipChange, getCurrentWorkspace, getWorkspaceRecoveryNotice, getWorkspaceWriteStatus, retryWorkspaceWriteStatus } from "./lib/workspace-store.svelte";
   import { workspaceCatalog } from "./lib/i18n/workspace";
-  import { editorStore } from "./lib/editor-store.svelte";
-  import { editorUi } from "./features/editor/lib/editor-ui.svelte";
-  import { dashboardStore } from "./features/dashboard/lib/dashboard-store.svelte";
   import { startIdleRefresh } from "./lib/idle-refresh";
   import { billingCatalog } from "./lib/i18n/billing";
 
-  let { initialWorkspaces, initialStartup }: { initialWorkspaces?: InitialWorkspaces; initialStartup?: InitialStartup } = $props();
+  let { initialWorkspaces, initialStartup, workspaceScreen }: {
+    initialWorkspaces?: InitialWorkspaces;
+    initialStartup?: InitialStartup;
+    workspaceScreen?: Promise<typeof import("./screens/WorkspaceScreen.svelte")>;
+  } = $props();
 
   function initialRoute(): Route {
     if (typeof window === "undefined") return { kind: "home" };
@@ -40,8 +40,14 @@
   // 与票据刷新及连库并行，只预取本次访问的首屏。保留原 Promise，
   // 让失败在对应 UI 挂载后统一恢复，包括 Vite 发出的 CSS 预加载错误。
   const loadWorkspace = () => import("./screens/WorkspaceScreen.svelte");
-  const loadEditor = () => import("./screens/EditorScreen.svelte");
-  const initialWorkspace = bootRoute.kind === "home" || bootRoute.kind === "workspace" ? loadWorkspace() : null;
+  // 标题只在编辑器加载后读取表格状态，避免首页引入整套编辑器数据层。
+  let editorTitle = $state.raw<typeof import("./screens/EditorScreen.svelte").editorTitleFields>();
+  async function loadEditor() {
+    const screen = await import("./screens/EditorScreen.svelte");
+    editorTitle = screen.editorTitleFields;
+    return screen;
+  }
+  const initialWorkspace = bootRoute.kind === "home" || bootRoute.kind === "workspace" ? untrack(() => workspaceScreen) ?? loadWorkspace() : null;
   const initialEditor = bootRoute.kind === "editor" ? loadEditor() : null;
   void (initialWorkspace ?? initialEditor)?.catch(() => {});
 
@@ -70,20 +76,11 @@
     ? (shellLanguage === "zh" ? wsError.detail : undefined) ?? shellCopy[wsError.key]
     : null);
 
-  const activeSheetName = $derived(
-    editorStore.sheets.find((sheet) => sheet.id === editorStore.activeSheetId)?.label ?? null,
-  );
   const browserTitle = $derived(getMembershipChange() ? shellCopy.brand : buildBrowserTitle({
     route,
     workspaceSlug: getCurrentWorkspace()?.slug,
     workspaceName: getCurrentWorkspace()?.name,
-    loadedWorkbookId: editorStore.workbook?.id,
-    workbookName: editorStore.workbook?.name,
-    activeSheetId: editorStore.activeSheetId,
-    sheetName: activeSheetName,
-    dashboardWorkbookId: dashboardStore.workbookId,
-    dashboardTitle: dashboardStore.activePage?.title,
-    editorPageKind: editorUi.pageKind,
+    ...(route.kind === "editor" ? editorTitle?.() : {}),
     billingPageTitle: route.kind === "billing-claim" ? $billingCatalog.messages.claim.title : $billingCatalog.messages.title,
   }, shellCopy));
 
@@ -366,14 +363,18 @@
   {:else if wsState === "connecting" || wsState === "idle"}
     <main class="loading" lang={shellLang} aria-live="polite">{shellCopy.connectingWorkspace}</main>
   {:else if wsState === "empty"}
-    <NoWorkspaceScreen
-      canCreate={wsCanCreate}
-      oncreated={() => {
-        // 创建对话框已 enterWorkspace + navigate /w/:slug；重新同步路由并 bootstrap 进入。
-        syncRoute();
-        void ensureWorkspace();
-      }}
-    />
+    <LazyScreen load={() => import("./screens/NoWorkspaceScreen.svelte")}>
+      {#snippet children(NoWorkspaceScreen)}
+        <NoWorkspaceScreen
+          canCreate={wsCanCreate}
+          oncreated={() => {
+            // 创建对话框已 enterWorkspace + navigate /w/:slug；重新同步路由并 bootstrap 进入。
+            syncRoute();
+            void ensureWorkspace();
+          }}
+        />
+      {/snippet}
+    </LazyScreen>
   {:else if wsState === "error"}
     <main class="loading" lang={shellLang} aria-live="polite">
       <p>{wsErrorText}</p>
