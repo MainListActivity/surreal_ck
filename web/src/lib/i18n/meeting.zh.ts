@@ -876,7 +876,7 @@ export const meetingZh = {
     recordingInterrupted: "录制已中断，当前内容可能未保存。",
     recordingDisclosure: "本会议将录制音视频，并保留身份核验、入场、发言和表决记录，用于会议存证。",
     recordingConsent: "我已知情并确认进入录制会议",
-    awaitingAdmission: "您已通过身份核验。本场为「需主持人核准准入」模式，请保持此页面打开，等待主持人准入后即可参与表决与发言。",
+    awaitingAdmission: "您已通过身份核验。本场为「需主持人核准准入」模式，请保持此页面打开，主持人准入后即可查看已发布的表决议题、参与表决与发言。",
     connectedPrefix: "已连接 ·",
     canSpeak: "主持人已允许发言",
     handRaised: "已举手，等待主持人",

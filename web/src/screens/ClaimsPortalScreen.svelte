@@ -168,6 +168,15 @@
   let submission = $state<ClaimPortalSubmission | null>(null);
   let incompleteAttachmentCount = $state(0);
   let uploadUnconfirmed = $state(false);
+  let upload = $state<{ reply: boolean; controller: AbortController; checking: boolean }>();
+  let verificationSection = $state<HTMLElement>();
+  let returnPoint = $state<{ element: HTMLElement; reply: boolean }>();
+
+  function reveal(element: HTMLElement | undefined) {
+    if (!element?.isConnected) return;
+    element.focus({ preventScroll: true });
+    element.scrollIntoView({ block: "center" });
+  }
   let attachments = $state<ClaimPortalAttachment[]>([]);
   let attachmentType = $state<ClaimAttachmentType>("contract");
   let replyAttachmentType = $state<ClaimAttachmentType>("other");
@@ -549,6 +558,8 @@
     }
     busy = true;
     error = null;
+    const controller = new AbortController();
+    upload = { reply: includeInReply, controller, checking: false };
     try {
       const key = await claimUploadKey(slug, token, type, file);
       const form = new FormData();
@@ -557,6 +568,7 @@
       const res = await fetchPortal("/attachments", {
         method: "POST",
         headers: { "x-turnstile-token": writeToken, "Idempotency-Key": key },
+        signal: AbortSignal.any([pageRequest.signal, controller.signal]),
         body: form,
       });
       if (!res.ok) {
@@ -566,6 +578,7 @@
       }
       const body = await res.json() as { attachment?: ClaimPortalAttachment };
       const id = body.attachment?.id;
+      upload.checking = true;
       if (!await loadSubmission() || !confirmedClaimAttachment(id, attachments)) {
         uploadUnconfirmed = true;
         return;
@@ -575,6 +588,7 @@
     } catch {
       uploadUnconfirmed = true;
     } finally {
+      upload = undefined;
       resetWrite();
       busy = false;
     }
@@ -660,21 +674,35 @@
 {/snippet}
 
 {#snippet attachmentPicker(type: ClaimAttachmentType, reply = false)}
-  <label class="file-picker">
-    <span class="secondary">{reply ? portalCopy.chooseSupplementFile : portalCopy.chooseFile}</span>
-    <span class="hint">{reply ? portalCopy.replyUploadHint : portalCopy.uploadHint}</span>
-    <input
-      class="sr-only"
-      type="file"
-      accept={attachmentAccept}
-      disabled={busy || supplementBusy || writeBlocked || attachmentsLocked || (reply && replyAttachments.length >= 20)}
-      onchange={(event) => {
-        const input = event.currentTarget;
-        void uploadAttachment(input.files?.[0], type, reply);
-        input.value = "";
-      }}
-    />
-  </label>
+  <div class="upload-action" tabindex="-1">
+    {#if upload?.reply === reply}
+      <p role="status">{upload.checking ? portalCopy.confirmingUpload : portalCopy.uploading}</p>
+      {#if !upload.checking}
+        <button class="secondary" type="button" onclick={() => upload?.controller.abort()}>{portalCopy.cancelUpload}</button>
+      {/if}
+    {:else if writeBlocked && !sessionExpired && !busy && !supplementBusy}
+      <p class="hint">{portalCopy.verifyUpload}</p>
+      <button type="button" class="secondary" onclick={(event) => {
+        returnPoint = { element: event.currentTarget.parentElement!, reply };
+        reveal(verificationSection);
+      }}>{portalCopy.goToCheck}</button>
+    {/if}
+    <label class="file-picker">
+      <span class="secondary">{reply ? portalCopy.chooseSupplementFile : portalCopy.chooseFile}</span>
+      <span class="hint">{reply ? portalCopy.replyUploadHint : portalCopy.uploadHint}</span>
+      <input
+        class="sr-only"
+        type="file"
+        accept={attachmentAccept}
+        disabled={busy || supplementBusy || writeBlocked || attachmentsLocked || (reply && replyAttachments.length >= 20)}
+        onchange={(event) => {
+          const input = event.currentTarget;
+          void uploadAttachment(input.files?.[0], type, reply);
+          input.value = "";
+        }}
+      />
+    </label>
+  </div>
 {/snippet}
 
 <svelte:head>
@@ -817,13 +845,19 @@
       </section>
     {/if}
     {#if challengeRequired && !sessionExpired}
-      <section class="card" aria-label="{portalCopy.securityCheck}">
+      <section class="card" aria-label="{portalCopy.securityCheck}" bind:this={verificationSection} tabindex="-1">
         {#if writeBlocked}
           <p class="hint">{portalCopy.securityHint}</p>
         {:else}
           <p class="ok">{portalCopy.securityPassed}</p>
         {/if}
         <PublicTurnstile {language} copy={verificationCopy} action={PUBLIC_ACTION.claimsWrite} bind:token={writeToken} bind:reset={resetWrite} />
+        {#if !writeBlocked && returnPoint?.element.isConnected}
+          <button type="button" class="secondary" onclick={() => {
+            reveal(returnPoint?.element);
+            returnPoint = undefined;
+          }}>{returnPoint.reply ? portalCopy.returnToReply : portalCopy.returnToFiles}</button>
+        {/if}
       </section>
     {/if}
     <ClaimsPortalCasePanel {fetchPortal} currencyCode={activeStatus?.currencyCode} ownSubmissionId={submission?.id ?? null}
@@ -1201,6 +1235,8 @@
     cursor: not-allowed;
   }
   textarea { resize: vertical; line-height: 1.6; }
+  .upload-action { display: grid; gap: 8px; align-content: center; }
+  .upload-action p { margin: 0; }
   .file-picker { align-content: center; justify-items: start; }
   .file-picker .secondary { display: inline-flex; align-items: center; min-height: 40px; padding: 0 16px; border-radius: var(--radius-control); cursor: pointer; }
   .file-picker:focus-within .secondary { box-shadow: var(--focus-ring); border-color: var(--primary); }
@@ -1408,7 +1444,9 @@
     font-weight: 600;
   }
   @media (max-width: 640px) {
-    .portal { padding: 24px 12px 56px; }
+    .portal { padding: 24px 12px; overflow-wrap: anywhere; }
+    input:not([type="checkbox"]), select, textarea { font-size: max(16px, var(--fs-md)); }
+    button, .file-picker .secondary { min-height: 44px; }
     .card { padding: 18px 14px; }
     .row, .row.amounts { grid-template-columns: minmax(0, 1fr); }
     .actions { flex-direction: column-reverse; align-items: stretch; }

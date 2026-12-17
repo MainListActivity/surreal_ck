@@ -19,6 +19,8 @@
         const started = performance.timeOrigin || Date.now();
         let mounted = false, recovering = false;
         const show = state => { page.dataset.boot = state; };
+        // 公开链接弱网首屏应立即给出加载状态，不等六秒才显示。
+        if (location.pathname.startsWith("/claims/") || location.pathname === "/meeting/roster") show("slow");
         const slow = setTimeout(() => show("slow"), 6000);
         // 生产慢网曾超过 7 分钟才挂载。明确失败立即处理，无错误时给足 10 分钟。
         const timeout = setTimeout(() => recover(), 600000);
