@@ -340,7 +340,10 @@ def trial_db(args, ns, db, ddl, workdir):
         logpath = restore.with_name(restore.name + ".import.stderr.log")
         logpath.unlink(missing_ok=True)
         try:
-            upgrade.http_transfer(trial_ep, auth_trial, ns, db, restore, importing=True)
+            # 与真实恢复同款的分块导入路径（约 20MB/块、逐块确认）——大文件一次
+            # 整灌会在百 MB 级卡死（三路对照实证为服务端行为），分块是唯一的
+            # 可信恢复路径，试导入必须测同一条路。
+            upgrade.import_database_chunked(trial_ep, auth_trial, ns, db, restore)
             # 语句无错不等于行数正确——逐表与导出内容统计核对
             expect = transfer.count_export_rows(restore)
             info = sql_query(trial_ep, "trial", password, "INFO FOR DATABASE", ns=ns, db=db)[0]["result"]
@@ -513,6 +516,11 @@ def main():
                             capture_output=True, text=True).stdout.strip()
     if fstype != "tmpfs":
         raise SystemExit(f"暂存目录不在 tmpfs 上（{fstype}）——明文导出不得写磁盘，中止")
+    # 上轮残留清理：SIGTERM 等场景下 TemporaryDirectory 收尾可能被打断，
+    # tmpfs 上的明文导出不得跨轮存留——启动即清（本服务独占该目录）
+    for stale_dir in args.scratch.glob("tmp*"):
+        if stale_dir.is_dir():
+            shutil.rmtree(stale_dir, ignore_errors=True)
     try:
         initial_volumes = set(subprocess.run(["podman", "volume", "ls", "--format", "{{.Name}}"],
                                              capture_output=True, text=True, timeout=20).stdout.split())
