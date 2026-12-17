@@ -99,7 +99,7 @@ jobs:
         run: |
           set -euo pipefail
           cd work
-          ./native_quota_backends.arm64 mem::quota_ --test-threads=1 2>&1 | tee quota.out
+          RUST_MIN_STACK=16777216 ./native_quota_backends.arm64 mem::quota_ --test-threads=1 2>&1 | tee quota.out
           # 空过滤也返回成功——断言实际运行数与交叉编译清单一致
           ran=$(grep -oE 'test result: ok\. [0-9]+ passed' quota.out | grep -oE '[0-9]+' | head -1)
           [ "${ran:-0}" -ge "${{ steps.pin.outputs.quota_n }}" ] || {
@@ -110,7 +110,7 @@ jobs:
         run: |
           set -euo pipefail
           cd work
-          ./quiesce_writes.arm64 mem:: 2>&1 | tee quiesce.out
+          RUST_MIN_STACK=16777216 ./quiesce_writes.arm64 mem:: 2>&1 | tee quiesce.out
           ran=$(grep -oE 'test result: ok\. [0-9]+ passed' quiesce.out | grep -oE '[0-9]+' | head -1)
           [ "${ran:-0}" -ge "${{ steps.pin.outputs.quiesce_n }}" ] || {
             echo "::error::并发契约实跑 ${ran:-0} 个，低于清单预期 ${{ steps.pin.outputs.quiesce_n }}"; exit 1; }
