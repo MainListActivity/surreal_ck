@@ -67,18 +67,31 @@ jobs:
           cd work
           chmod +x surreal-native-quota.linux-arm64.bin native_quota_backends.arm64 quiesce_writes.arm64
           ./surreal-native-quota.linux-arm64.bin version
+          # 候选 features 无 storage-mem——用 rocksdb 临时目录
+          mkdir -p dbdata
           ./surreal-native-quota.linux-arm64.bin start --user root --pass root \
-            --bind 127.0.0.1:18000 memory > server.log 2>&1 &
+            --bind 127.0.0.1:18000 "rocksdb://$(pwd)/dbdata" > server.log 2>&1 &
           echo $! > srv.pid
+          up=0
           for i in $(seq 1 30); do
-            curl -fsS --max-time 2 http://127.0.0.1:18000/health >/dev/null 2>&1 && break
+            if ! kill -0 "$(cat srv.pid)" 2>/dev/null; then
+              echo "::error::服务器进程提前退出，server.log 末尾："
+              tail -40 server.log
+              exit 1
+            fi
+            curl -fsS --max-time 2 http://127.0.0.1:18000/health >/dev/null 2>&1 && { up=1; break; }
             sleep 1
           done
+          if [ "$up" != 1 ]; then
+            echo "::error::30 秒内健康检查未通过，server.log 末尾："
+            tail -40 server.log
+            exit 1
+          fi
           auth=$(printf 'root:root' | base64)
           out=$(curl -fsS --max-time 5 -X POST http://127.0.0.1:18000/sql \
             -H "Authorization: Basic $auth" -H "Accept: application/json" \
             -d "USE NS smoke DB smoke; CREATE t:1 SET v=1; SELECT * FROM t:1;")
-          echo "$out" | grep -q '"v":1' || { echo "smoke query failed"; exit 1; }
+          echo "$out" | grep -q '"v":1' || { echo "::error::smoke query failed——server.log 末尾："; tail -30 server.log; exit 1; }
           kill "$(cat srv.pid)" 2>/dev/null || true
           echo "smoke passed"
 
