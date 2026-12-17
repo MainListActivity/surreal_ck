@@ -1,4 +1,5 @@
-import { describe, expect, test } from "bun:test";
+import { RefillPriority, refillPriority } from "../workspaces/refill-priority";
+import { describe, expect, spyOn, test } from "bun:test";
 import type { CreateOpsInvitation } from "@surreal-ck/shared";
 import type { CreateWorkspaceResult } from "../workspaces/create-workspace";
 import type { EnsureUserResult } from "./idp-admin-client";
@@ -404,13 +405,22 @@ describe("G2 InviteService", () => {
       return reply.promise;
     }) as typeof fetch);
     const { service, store } = makeService({ idp, syncWindowMs: 1 });
+    // 其他测试可能仍持有前台计数。只跟踪本次任务的进入及其实际释放。
+    const priority = new RefillPriority();
+    const enter = spyOn(refillPriority, "enter").mockImplementationOnce(() => priority.enter());
     const pending = service.provision(ACTOR, input());
-    await started.promise;
+    try {
+      await started.promise;
+    } finally {
+      enter.mockRestore();
+    }
+    expect(priority.busy).toBe(true);
     expect(await pending).toMatchObject({ status: "processing", delivery: { activationUrl: null } });
     const row = store.rows.get(input().idempotencyKey)!;
     store.rows.set(row.idempotencyKey, { ...row, processingSince: new Date(Date.now() - 241_000).toISOString() });
     expect(await service.provision(ACTOR, input())).toMatchObject({ status: "processing", replayed: true });
     expect(store.markProcessingCalls).toBe(0);
+    expect(priority.busy).toBe(true);
     const activationUrl = "https://idp.example.test/activate?token=fixture";
     reply.resolve(Response.json({
       user: { id: "user-1", email: input().email, status: "provisioned" },
@@ -422,6 +432,7 @@ describe("G2 InviteService", () => {
     }
     expect(await service.collect(input().idempotencyKey)).toMatchObject({ activationUrl });
     expect(await service.collect(input().idempotencyKey)).toMatchObject({ activationUrl: null });
+    expect(priority.busy).toBe(false);
   });
 
   test("僵死 processing（上轮断连）→ 同参重发续跑并完成；读回首签 URL 一并下发", async () => {

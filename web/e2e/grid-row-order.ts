@@ -1,5 +1,6 @@
 import { mount } from "svelte";
 import GridView from "../src/features/editor/views/GridView.svelte";
+import FormView from "../src/features/editor/views/FormView.svelte";
 import { editorStore } from "../src/lib/editor-store.svelte";
 import { enterWorkspace } from "../src/lib/workspace-store.svelte";
 import { mockGridRowOrderConnection } from "./mocks/grid-row-order";
@@ -12,7 +13,9 @@ await editorStore.loadWorkbook("workbook:fixture");
 await editorStore.setSorts([{ key: "rank", direction: "asc" }]);
 const target = document.createElement("main");
 document.querySelector("revo-grid")?.replaceWith(target);
-mount(GridView, { target });
+const parameters = new URLSearchParams(location.search);
+if (parameters.get("recover") === "form") mount(FormView, { target });
+else mount(GridView, { target });
 
 const resort = document.createElement("button");
 resort.textContent = "重新排序";

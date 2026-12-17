@@ -479,7 +479,7 @@
             <button
               type="button"
               class="list-row"
-              style={`animation-delay:${(0.03 * i).toFixed(2)}s`}
+              style={`--workbook-intro-delay:${(0.03 * i).toFixed(2)}s`}
               onclick={() => open(wb)}
             >
               <span class="list-icon" style={`background:${presentation.soft};color:${presentation.accent}`}>
@@ -506,7 +506,7 @@
         <div class="workbook-grid">
           {#each visibleWorkbooks as wb, i (wb.id)}
             {@const presentation = presentationFor(wb)}
-            <article class="workbook-card" style={`animation-delay:${(0.04 * i).toFixed(2)}s`}>
+            <article class="workbook-card" style={`--workbook-intro-delay:${(0.04 * i).toFixed(2)}s`}>
               <button type="button" class="card-main" onclick={() => open(wb)}>
                 <div class="card-preview" style={`background:${presentation.soft}`}>
                   <div class="card-grid-bg" style={`background-image:linear-gradient(${presentation.accent} 1px,transparent 1px),linear-gradient(90deg,${presentation.accent} 1px,transparent 1px)`}></div>
@@ -637,6 +637,16 @@
   @keyframes omFadeUp {
     from { opacity: 0; transform: translateY(14px); }
     to { opacity: 1; transform: translateY(0); }
+  }
+
+  @keyframes omWorkbookFade {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+
+  @keyframes omWorkbookDecorRise {
+    from { transform: translateY(14px); }
+    to { transform: translateY(0); }
   }
 
   @keyframes omPulse {
@@ -1117,12 +1127,11 @@
     border-radius: 18px;
     background: var(--surface);
     overflow: hidden;
-    animation: omFadeUp .5s cubic-bezier(.2, .7, .2, 1) both;
-    transition: transform .2s ease, box-shadow .2s ease, border-color .2s ease;
+    animation: omWorkbookFade .5s cubic-bezier(.2, .7, .2, 1) both var(--workbook-intro-delay, 0s);
+    transition: box-shadow .2s ease, border-color .2s ease;
   }
 
   .workbook-card:hover {
-    transform: translateY(-4px);
     border-color: var(--border-dark);
     box-shadow: 0 22px 44px -22px rgba(34, 30, 23, .4);
   }
@@ -1164,6 +1173,11 @@
     border-radius: 12px;
     background: var(--surface);
     box-shadow: 0 4px 12px -4px rgba(34, 30, 23, .18);
+    transition: transform .2s ease;
+  }
+
+  .workbook-card:hover .card-kind {
+    transform: translateY(-4px);
   }
 
   .card-info {
@@ -1232,7 +1246,7 @@
     background: transparent;
     text-align: left;
     cursor: pointer;
-    animation: omFadeUp .5s cubic-bezier(.2, .7, .2, 1) both;
+    animation: omWorkbookFade .5s cubic-bezier(.2, .7, .2, 1) both var(--workbook-intro-delay, 0s);
     transition: background .15s ease;
   }
 
@@ -1242,6 +1256,29 @@
 
   .list-row:hover {
     background: var(--bg);
+  }
+
+  /* Keep the visual rise and stagger on decoration, not on the button or its
+     container. The workbook has stable hit bounds as soon as it is visible. */
+  .card-main > .card-preview,
+  .card-main > .card-info,
+  .list-row > span {
+    pointer-events: none;
+    animation: omWorkbookDecorRise .5s cubic-bezier(.2, .7, .2, 1) both var(--workbook-intro-delay, 0s);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .workbook-card,
+    .list-row,
+    .card-main > .card-preview,
+    .card-main > .card-info,
+    .list-row > span {
+      animation: none;
+    }
+
+    .workbook-card:hover .card-kind {
+      transform: none;
+    }
   }
 
   .list-icon {

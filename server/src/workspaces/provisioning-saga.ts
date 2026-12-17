@@ -149,6 +149,7 @@ export type ProvisioningSagaInput = Readonly<{
 export type ProvisioningSagaResult =
   | {
       kind: "ready_for_template";
+      timing: { reserveMs: number; sourceMs: number; entitlementMs: number; nativeMs: number; writebackMs: number };
       workspace: ProvisioningWorkspaceRecord;
       resumed: boolean;
       entitlementId: StringRecordId;
@@ -228,6 +229,7 @@ export async function runProvisioningQuotaSaga(
     };
   }
 
+  const started = performance.now();
   const reserved = await controlPlane.reserveWorkspace({
     slug: input.slug,
     name: input.name,
@@ -236,6 +238,7 @@ export async function runProvisioningQuotaSaga(
     dbName: input.dbName,
   });
   if (reserved.kind !== "reserved") return reserved;
+  const reservedAt = performance.now();
   options.onReserved?.(reserved.workspace, reserved.resumed);
 
   let workspace = reserved.workspace;
@@ -308,6 +311,7 @@ export async function runProvisioningQuotaSaga(
       trial: input.resourceSource.trial,
     });
 
+    const sourceAt = performance.now();
     const ids = options.nextIds?.() ?? {
       entitlementId: new StringRecordId(
         `resource_entitlement:${workspace.dbName}_v1`,
@@ -392,6 +396,7 @@ export async function runProvisioningQuotaSaga(
       return { kind: "db-name-conflict" };
     }
 
+    const entitlementAt = performance.now();
     // INFO-first makes a resumed operation idempotent and refuses to overwrite
     // unexpected native drift without an explicit operator action.
     await options.assertOwned?.(workspace);
@@ -465,6 +470,7 @@ export async function runProvisioningQuotaSaga(
       };
     }
 
+    const nativeAt = performance.now();
     await controlPlane.markAppliedFromNative({
       workspaceId: workspace.id,
       entitlementId: entitlement.id,
@@ -493,6 +499,13 @@ export async function runProvisioningQuotaSaga(
 
     return {
       kind: "ready_for_template",
+      timing: {
+        reserveMs: Math.round(reservedAt - started),
+        sourceMs: Math.round(sourceAt - reservedAt),
+        entitlementMs: Math.round(entitlementAt - sourceAt),
+        nativeMs: Math.round(nativeAt - entitlementAt),
+        writebackMs: Math.round(performance.now() - nativeAt),
+      },
       resumed: reserved.resumed,
       workspace: {
         ...workspace,

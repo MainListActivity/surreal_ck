@@ -1,4 +1,5 @@
 import type { InitialWorkspaces } from "./initial-workspaces";
+import type { InitialStartup } from "./startup-workspace";
 import type {
   ListWorkspacesResponse,
   SwitchWorkspaceResponse,
@@ -25,7 +26,8 @@ export type BootstrapResult =
   | { ok: true; slug: string }
   // 没有任何可用 workspace；canCreate 决定是引导创建还是提示联系管理员邀请。
   | { ok: false; reason: "none"; canCreate: boolean }
-  | { ok: false; reason: "forbidden" | "refresh-failed" | "error"; message?: string };
+  | { ok: false; reason: "forbidden" | "refresh-failed" | "error"; message?: string; noStartupReplay?: true };
+
 
 export type SwitchResponse = SwitchWorkspaceResponse;
 
@@ -49,7 +51,7 @@ export type WorkspaceSwitcher = {
    * 页面加载/刷新后，按 URL slug（或 token 当前 db / 首个 workspace）建立 SurrealDB 直连。
    * switchWorkspace 在「已在目标」时短路不连库，故进入页面必须走这里把连接拉起来。
    */
-  bootstrapWorkspace(slug?: string, initial?: InitialWorkspaces): Promise<BootstrapResult>;
+  bootstrapWorkspace(slug?: string, initial?: InitialWorkspaces, startup?: InitialStartup): Promise<BootstrapResult>;
 };
 
 const SURREAL_DB_CLAIM = "db";
@@ -178,7 +180,40 @@ export function createWorkspaceSwitcher(deps: SwitchDeps): WorkspaceSwitcher {
       return result;
     },
 
-    async bootstrapWorkspace(slug, initial) {
+    async bootstrapWorkspace(slug, initial, startup) {
+      const startupSession = await startup?.(slug);
+      if (startupSession?.kind === "failed") {
+        return { ok: false, reason: startupSession.reason, noStartupReplay: true };
+      }
+      if (startupSession?.kind === "empty") {
+        if (slug !== undefined) return { ok: false, reason: "forbidden" };
+        return { ok: false, reason: "none", canCreate: startupSession.canCreate === true };
+      }
+      if (startupSession?.kind === "selected") {
+        const { target, ticket } = startupSession;
+        const current = deps.getToken();
+        const token = ticket === null ? current : ticket?.accessToken;
+        const caller = decodeJwtPayload(current);
+        const selected = typeof token === "string" ? decodeJwtPayload(token) : null;
+        if (!target || typeof target.slug !== "string" || typeof target.dbName !== "string"
+          || typeof target.name !== "string" || (target.role !== "admin" && target.role !== "participant")
+          || (slug !== undefined && target.slug !== slug) || typeof token !== "string" || !caller || !selected || selected.ns !== "main"
+          || typeof caller.sub !== "string" || selected.sub !== caller.sub || selected.iss !== caller.iss
+          || typeof selected.exp !== "number" || typeof caller.exp !== "number" || selected.exp > caller.exp
+          || selected.exp <= Math.floor(Date.now() / 1000)
+          || !Array.isArray(selected.RL) || selected.RL.length !== 1
+          || !tokenMatchesWorkspaceScope(token, target)) {
+          return { ok: false, reason: "forbidden", noStartupReplay: true };
+        }
+        const ready = ticket === null ? token : deps.storeAccessToken(token, ticket.expiresIn);
+        if (!ready) return { ok: false, reason: "refresh-failed" };
+        try {
+          await deps.enterWorkspace({ rawToken: ready, dbName: target.dbName, role: target.role, slug: target.slug, name: target.name });
+        } catch {
+          return { ok: false, reason: "error", noStartupReplay: true };
+        }
+        return { ok: true, slug: target.slug };
+      }
       const { workspaces, canCreate } = (await initial?.()) ?? await deps.listWorkspaces();
       // 空列表：不是错误，可能是新账号。canCreate 权威来自后端 Workspace Scope Module，
       // 让 UI 决定是引导创建还是提示联系管理员邀请。

@@ -651,6 +651,9 @@ jobs:
         id: office-runtime-browser
         run: pnpm --filter @surreal-ck/web test:office-runtime-browser
 
+      - name: Test authenticated workspace startup callback in Chromium
+        run: pnpm --filter @surreal-ck/web exec playwright test --config e2e/startup-workspace.playwright.config.ts
+
       # SHADCN 验收证据链：bits-ui 交互行为（浮层/键盘/Escape/焦点陷阱/scroll-lock）纳入质量门，防止证据腐朽。
       - name: Test shadcn interactions in Chromium
         id: shadcn-interaction-browser

@@ -28,6 +28,7 @@ class FakeDb implements Queryable {
   indexRows: any[] = [];
   workspaceUserRows: Record<string, any[]> = {};
   systemAdminRowCount = 0;
+  testSubjectExpiresAt?: string;
   /** Override to fail closed in gate tests. */
   runtimeByWorkspace: Record<string, typeof GATE_ELIGIBLE_RUNTIME | null> = {};
   defaultRuntime: typeof GATE_ELIGIBLE_RUNTIME | null = GATE_ELIGIBLE_RUNTIME;
@@ -40,6 +41,10 @@ class FakeDb implements Queryable {
     this.queries.push({ sql, params });
 
     const normalizedSql = sql.trim().replace(/\s+/g, " ");
+
+    if (normalizedSql.includes("FROM test_subject")) {
+      return [this.testSubjectExpiresAt ? [{ expires_at: this.testSubjectExpiresAt }] : []];
+    }
 
     if (normalizedSql.includes("FROM system_admin")) {
       return [this.systemAdminRowCount > 0 ? ["system_admin:1"] : []];
@@ -782,5 +787,24 @@ test("续期：双向角色冲突、角色缺失、父库错配、未知管理�
     db.workspaceUserRows.ws_abc = [{ id:"user:1", subject:"synthetic", kind:"human", is_admin:actual }];
     expect(await createWorkspaceScopeModule(db).resolveRenewalScope({ subject:"synthetic", dbName:"ws_abc" })).toEqual({kind:"forbidden"});
     expect(db.queries.some(q=>/UPDATE|INSERT|CREATE|DELETE|UPSERT/i.test(q.sql))).toBe(false);
+  }
+});
+
+test("登录选择器：复用当前 quota 和绑定检查，缺资格、邀请未绑定、角色漂移或测试账户过期时不显示", async () => {
+  const input = { subject: "synthetic", dbName: "ws_abc", workspaceSlug: "abc" };
+  for (const variant of ["allowed", "role drift", "not bound", "quota blocked", "expired"] as const) {
+    const db = new FakeDb();
+    db.defaultRuntime = {
+      ...GATE_ELIGIBLE_RUNTIME, ledger_state: variant === "quota blocked" ? "dirty" : GATE_ELIGIBLE_RUNTIME.ledger_state,
+    } as typeof GATE_ELIGIBLE_RUNTIME;
+    db.indexRows = [{ id: "index:1", subject: variant === "not bound" ? null : "synthetic", db_name: "ws_abc", role: "admin",
+      workspace: { ...GATE_ELIGIBLE_WORKSPACE, db_name: "ws_abc", slug: "abc" } }];
+    db.workspaceUserRows.ws_abc = [
+      { id: "user:1", subject: "synthetic", kind: "human", is_admin: variant !== "role drift" },
+    ];
+    if (variant === "expired") db.testSubjectExpiresAt = "2000-01-01T00:00:00Z";
+    const expected = variant === "allowed" ? { kind: "active", scope: { db: "ws_abc", ac: "admin" } } : { kind: "forbidden" };
+    expect(await createWorkspaceScopeModule(db).resolveStartupChoice(input)).toEqual(expected);
+    expect(db.queries.some(q => /UPDATE|INSERT|CREATE|DELETE|UPSERT/iu.test(q.sql))).toBe(false);
   }
 });
