@@ -1,6 +1,8 @@
 import { AuthenticationError, NotAllowedError } from "surrealdb";
 import type { ConnectionStatus, LiveMessage, LiveTableOptions, StopLiveTable, SurrealConn, SurrealConnectInput } from "./surreal";
-import { assertWorkspaceConnectionWritable, inheritWorkspaceWriteState, setWorkspaceWriteLocked } from "./surreal";
+import {
+  assertWorkspaceConnectionWritable, inheritWorkspaceWriteState, setWorkspaceWriteLocked, WORKSPACE_MEMBER_RECHECK,
+} from "./surreal";
 import { closeSurrealBounded } from "./surreal-close";
 
 const MAX_DELAY = 60_000;
@@ -156,6 +158,10 @@ export function createWorkspaceConnection(
   const unavailable = () => new Error("SurrealDB connection is not available");
   const cancelled = () => new DOMException("SurrealDB connection closed", "AbortError");
   const visible = () => env.page?.visibilityState !== "hidden";
+  // Keep just the already scoped, tiny authority hint while hidden; ordinary
+  // business LIVE still pauses, and a hidden tab never dials a new transport.
+  const isMemberSignal = (entry: LiveEntry) => entry.table === WORKSPACE_MEMBER_RECHECK && !!entry.options.memberSubject;
+  const canReceiveLive = (entry: LiveEntry) => visible() || isMemberSignal(entry);
   const transport = () => {
     if (!current) throw unavailable();
     return current.conn;
@@ -343,7 +349,7 @@ export function createWorkspaceConnection(
         entry.overlap = overlap;
         lives.set(entry, next);
         next.stop = await conn.liveTable(entry.table, (message) => {
-          if (promoted && current === candidate && entry.active === next.active && visible()) {
+          if (promoted && current === candidate && entry.active === next.active && canReceiveLive(entry)) {
             if (!message.eventId || !overlap.seen.delete(message.eventId)) receiveLive(entry, message);
           } else if (!promoted && next.messages.length <= MAX_OVERLAP_EVENTS) {
             next.messages.push(message);
@@ -371,6 +377,7 @@ export function createWorkspaceConnection(
         for (const message of next.messages) {
           if (!message.eventId || !next.overlap.seen.delete(message.eventId)) receiveLive(entry, message);
         }
+        if (isMemberSignal(entry)) entry.options.onSubscribed?.(true);
       }
       await Promise.allSettled(fromOld);
       await retire(old);
@@ -465,31 +472,34 @@ export function createWorkspaceConnection(
     }
   }
 
-  function pauseLives(notify = true) {
+  function pauseLives(notify = true, retainMemberSignal = false) {
     cancelLive?.();
     cancelLive = undefined;
     for (const entry of entries) {
+      if (retainMemberSignal && isMemberSignal(entry)) continue;
       const wasActive = !!entry.stop;
+      if (registering && registering === entry.active) registering = undefined;
       stopLive(entry);
       if (notify && wasActive) entry.options.onPaused?.();
     }
-    registering = undefined;
+    if (!retainMemberSignal) registering = undefined;
   }
 
   function scheduleLives() {
     cancelLive?.();
     cancelLive = undefined;
-    if (!current || registering || !visible()) return;
+    if (!current || registering) return;
     let next: LiveEntry | undefined;
     for (const entry of entries) {
-      if (!muted(entry) && !entry.active && (!next || entry.due < next.due)) next = entry;
+      if (!canReceiveLive(entry) || muted(entry) || entry.active) continue;
+      if (!next || entry.due < next.due) next = entry;
     }
     if (!next) return;
     const entry = next;
     cancelLive = env.schedule(() => {
       cancelLive = undefined;
       const attempt = current;
-      if (attempt && visible() && entries.has(entry) && !muted(entry)) {
+      if (attempt && canReceiveLive(entry) && entries.has(entry) && !muted(entry)) {
         trackLiveTask(attempt, register(entry, attempt));
       }
     }, Math.max(0, Math.max(entry.due, nextLive) - env.now()));
@@ -497,7 +507,7 @@ export function createWorkspaceConnection(
 
   async function register(entry: LiveEntry, attempt: Transport) {
     const active = new AbortController();
-    const isCurrent = () => current === attempt && entry.active === active && !active.signal.aborted && visible() && !muted(entry);
+    const isCurrent = () => current === attempt && entry.active === active && !active.signal.aborted && canReceiveLive(entry) && !muted(entry);
     entry.active = registering = active;
     try {
       let stop: StopLiveTable;
@@ -551,7 +561,8 @@ export function createWorkspaceConnection(
         dialing = undefined;
         void retire(attempt);
       }
-      pauseLives();
+      pauseLives(true, true);
+      scheduleLives();
     }
   }
 

@@ -713,3 +713,33 @@ test("本人角色通知不中断于批量写，重新拨号和排空迁移仍�
   expect(subjects).toEqual(["fixture", "fixture", "fixture"]);
   await conn.close();
 });
+
+test("仅本人权限提示留在背景旧链路；切页不会重复注册或启动额外连接", async () => {
+  const { client, clock, sockets, page, registrations, kills, dials } = fixture();
+  const conn = await client.connectSurreal(config);
+  const memberTable = "workspace_member_recheck";
+  const memberEvents = mock(() => {});
+  const businessEvents = mock(() => {});
+  const subscribed = mock(() => {});
+  const memberReady = conn.liveTable(memberTable, memberEvents, {
+    memberSubject: "subject-one", onSubscribed: subscribed,
+  });
+  const businessReady = conn.liveTable("entries", businessEvents);
+  await clock.advance(250);
+  await Promise.all([memberReady, businessReady]);
+
+  page.setVisibility("hidden");
+  await clock.advance(250);
+  expect(kills).toEqual(["entries"]);
+  sockets[0]!.handlers.get(memberTable)?.({ action: "UPDATE", value: {} });
+  sockets[0]!.handlers.get("entries")?.({ action: "UPDATE", value: {} });
+  expect(memberEvents).toHaveBeenCalledTimes(1);
+  expect(businessEvents).not.toHaveBeenCalled();
+  page.setVisibility("visible");
+  await clock.advance(250);
+  expect(registrations.filter(({ table }) => table === memberTable)).toHaveLength(1);
+  expect(registrations.map(({ table }) => table)).toEqual(["workspace_member_recheck", "entries", "entries"]);
+  expect(dials).toHaveLength(1);
+  expect(subscribed).toHaveBeenCalledTimes(1);
+  await conn.close();
+});

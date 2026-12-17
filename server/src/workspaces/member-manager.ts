@@ -1,4 +1,7 @@
 import { assertWorkspaceWritable } from "./workspace-write-access";
+import {
+  COLLECT_EXPIRED_MEMBER_RECHECKS, MEMBER_RECHECK_READY, WRITE_MEMBER_RECHECK,
+} from "@surreal-ck/shared/workspace-member-recheck";
 import { RecordId, StringRecordId } from "surrealdb";
 import { z } from "zod";
 import { env } from "../env";
@@ -46,7 +49,7 @@ export type UpdateMemberRoleInput = {
 };
 
 export type UpdateMemberRoleResult =
-  | { kind: "updated" }
+  | { kind: "updated"; recheckRevision?: string }
   | { kind: "forbidden" }
   | { kind: "workspace-not-found" }
   | { kind: "member-not-found" };
@@ -58,7 +61,7 @@ export type RemoveMemberInput = {
 };
 
 export type RemoveMemberResult =
-  | { kind: "removed" }
+  | { kind: "removed"; recheckRevision?: string }
   | { kind: "forbidden" }
   | { kind: "workspace-not-found" }
   | { kind: "member-not-found" }
@@ -91,6 +94,62 @@ type PreparedInvitation = {
   /** 仅本工作区发起/接续的 pending invitation 才记录；用于撤销，不能靠它升级成重签发权。 */
   idpUserId: string | null;
 };
+
+const mutationOutcome = z.object({
+  kind: z.enum(["updated", "removed", "forbidden", "workspace-not-found", "member-not-found"]),
+  reduced: z.boolean(),
+  recheckRevision: z.string().optional(),
+});
+
+// Multi-DB atomic writes follow the same pattern as member admission: the
+// actor and target are checked again inside the transaction. Only touched
+// current records can create a hint, and a failed commit cannot emit one.
+export const MUTATE_MEMBER_ACCESS = `
+  BEGIN TRANSACTION;
+  LET $ws = SELECT status, db_name FROM ONLY $workspace;
+  LET $workspaceActive = $ws.status = 'active' AND $ws.db_name = $dbName;
+  USE DB $dbName;
+  LET $caller = SELECT VALUE id FROM ONLY user
+    WHERE kind = 'human' AND subject = $callerSubject AND is_admin = true AND disabled_at = NONE LIMIT 1;
+  LET $target = SELECT email, subject, disabled_at, is_admin FROM ONLY $userRecord WHERE kind = 'human';
+  LET $targetSubject = $target.subject ?? '';
+  LET $kind = IF !$workspaceActive { 'workspace-not-found' }
+    ELSE IF $caller = NONE { 'forbidden' }
+    ELSE IF $target = NONE OR $target.email != $email OR $targetSubject != $expectedSubject { 'member-not-found' }
+    ELSE IF $remove { 'removed' }
+    ELSE { 'updated' };
+  LET $valid = $kind INSIDE ['removed', 'updated'];
+  LET $changed = IF $valid AND $target.disabled_at = NONE AND ($remove OR $target.is_admin != $isAdmin) { true } ELSE { false };
+  IF $changed {
+    IF $remove {
+      UPDATE $userRecord SET disabled_at = time::now() RETURN NONE;
+    } ELSE {
+      UPDATE $userRecord SET is_admin = $isAdmin RETURN NONE;
+    };
+  };
+  LET $reduced = IF $changed AND $targetSubject != '' AND ($remove OR ($target.is_admin AND !$isAdmin)) { true } ELSE { false };
+
+  USE DB _system;
+  IF $valid {
+    IF $remove {
+      UPDATE user_workspace_index SET disabled_at = time::now()
+        WHERE workspace = $workspace AND email = $email AND disabled_at = NONE RETURN NONE;
+    } ELSE IF $target.disabled_at = NONE {
+      UPDATE user_workspace_index SET role = $role WHERE workspace = $workspace AND email = $email RETURN NONE;
+    };
+  };
+
+  USE DB $dbName;
+  ${MEMBER_RECHECK_READY}
+  LET $wake = IF $valid AND $recheckReady AND $reduced { true } ELSE { false };
+  IF $valid AND $recheckReady {
+    ${COLLECT_EXPIRED_MEMBER_RECHECKS}
+    IF $wake { ${WRITE_MEMBER_RECHECK} };
+  };
+  USE DB _system;
+  RETURN { kind: $kind, reduced: $reduced, recheckRevision: IF $wake { $revision } ELSE { NONE } };
+  COMMIT TRANSACTION;
+`;
 
 const SYSTEM_DATABASE = "_system";
 
@@ -232,6 +291,25 @@ export function createMemberManager(options: MemberManagerOptions = {}): MemberM
     };
   }
 
+  async function mutateAccess(
+    db: MemberManagerClient, workspace: WorkspaceRef, userRecord: RecordId,
+    target: NonNullable<Awaited<ReturnType<typeof readTargetMember>>>, callerSubject: string,
+    isAdmin?: boolean,
+  ) {
+    const revision = crypto.randomUUID();
+    const response = await retryAtomicConflict(() => db.query(MUTATE_MEMBER_ACCESS, {
+      workspace: workspace.workspaceId, dbName: workspace.dbName, userRecord, callerSubject,
+      email: target.email, expectedSubject: target.subject ?? "", remove: isAdmin === undefined,
+      role: roleFor(isAdmin === true), isAdmin: isAdmin === true, revision,
+    }), undefined, 5);
+    const result = mutationOutcome.parse(Array.isArray(response) ? response.find((item) => item?.kind) : undefined);
+    if (result.reduced && target.subject) {
+      options.onAccessReduced?.(workspace.dbName, target.subject);
+      if (!result.recheckRevision) console.warn("[workspace-member-recheck] reason=signal-not-ready");
+    }
+    return { kind: result.kind, ...(result.recheckRevision ? { recheckRevision: result.recheckRevision } : {}) };
+  }
+
   return {
     async addMember(input) {
       const systemDb = await getDbSession(SYSTEM_DATABASE, namespace);
@@ -311,6 +389,19 @@ export function createMemberManager(options: MemberManagerOptions = {}): MemberM
             INSERT INTO user_workspace_index { email: $email, workspace: $workspace, db_name: $dbName, role: $role${indexSubjectInsert}${indexIdpUserInsert} } RETURN NONE;
           };
         };
+        USE DB $dbName;
+        IF $result.kind = "added" {
+          ${MEMBER_RECHECK_READY}
+          IF $recheckReady {
+            LET $activeSubject = SELECT VALUE subject FROM ONLY user
+              WHERE email = $email AND kind = "human" AND disabled_at = NONE LIMIT 1;
+            IF $activeSubject != NONE {
+              DELETE type::record('workspace_member_recheck', $activeSubject) RETURN NONE;
+            };
+            ${COLLECT_EXPIRED_MEMBER_RECHECKS}
+          };
+        };
+        USE DB _system;
         RETURN $result;
         COMMIT TRANSACTION; /* redact */
       `, {
@@ -363,26 +454,10 @@ export function createMemberManager(options: MemberManagerOptions = {}): MemberM
         return { kind: "member-not-found" };
       }
 
-      const role = roleFor(input.isAdmin);
-
-      // ws db user 是 DDL 权限真相源，先写它；再把 _system 索引 role 拉齐到同一值。
       await checkWritable?.(workspace.dbName);
-      await workspaceDb.query("UPDATE $userRecord SET is_admin = $isAdmin;", {
-        userRecord,
-        isAdmin: input.isAdmin,
-      });
-
-      if (!input.isAdmin && target.admin && target.subject) {
-        options.onAccessReduced?.(workspace.dbName, target.subject);
-      }
-
-      // index 行靠 (workspace, email) 关联（subject 可能为 NONE）。
-      await systemDb.query(
-        "UPDATE user_workspace_index SET role = $role WHERE workspace = $workspace AND email = $email;",
-        { role, workspace: workspace.workspaceId, email: target.email },
-      );
-
-      return { kind: "updated" };
+      const stored = await mutateAccess(systemDb, workspace, userRecord, target, input.callerSubject, input.isAdmin);
+      if (stored.kind === "removed") throw new Error("unexpected member access outcome");
+      return { ...stored, kind: stored.kind };
     },
 
     async removeMember(input) {
@@ -414,18 +489,11 @@ export function createMemberManager(options: MemberManagerOptions = {}): MemberM
         }
       }
 
-      // 软移除：只写 disabled_at，保留 user record 让历史 office_* / workflow_run /
-      // 业务记录的 $auth 归因不悬空。
+      // The existing member record survives for historical attribution.
       await checkWritable?.(workspace.dbName);
-      await workspaceDb.query("UPDATE $userRecord SET disabled_at = time::now();", { userRecord });
-      if (target.subject) options.onAccessReduced?.(workspace.dbName, target.subject);
-
-      await systemDb.query(
-        "UPDATE user_workspace_index SET disabled_at = time::now() WHERE workspace = $workspace AND email = $email;",
-        { workspace: workspace.workspaceId, email: target.email },
-      );
-
-      return { kind: "removed" };
+      const stored = await mutateAccess(systemDb, workspace, userRecord, target, input.callerSubject);
+      if (stored.kind === "updated") throw new Error("unexpected member access outcome");
+      return { ...stored, kind: stored.kind };
     },
   };
 }
