@@ -1,3 +1,4 @@
+import type { EnterWorkspaceInput } from "./workspace-store";
 import type { InitialWorkspaces } from "./initial-workspaces";
 import type { InitialStartup } from "./startup-workspace";
 import { api, OidcExpiredError } from "./api";
@@ -65,6 +66,6 @@ export function switchWorkspace(slug: string): Promise<SwitchResult> {
   return switcher.switchWorkspace(slug);
 }
 
-export function bootstrapWorkspace(slug?: string, initial?: InitialWorkspaces, startup?: InitialStartup): Promise<BootstrapResult> {
-  return switcher.bootstrapWorkspace(slug, initial, startup);
+export function bootstrapWorkspace(slug?: string, initial?: InitialWorkspaces, startup?: InitialStartup, onConnected?: EnterWorkspaceInput["onConnected"]): Promise<BootstrapResult> {
+  return switcher.bootstrapWorkspace(slug, initial, startup, onConnected);
 }

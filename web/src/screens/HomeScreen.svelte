@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { InitialWorkbooks } from "../lib/initial-workbooks";
   import { waitUntilVisible } from "../lib/idle-refresh";
   import { onMount } from "svelte";
   import {
@@ -62,6 +63,7 @@
   // 跨 workspace 隔离靠 db 边界，列表查询不带鉴权过滤；写权限由 access 类型卡死，
   // 这里的 canWriteSharedStructure 仅做 UI 态。
   let {
+    firstBooks,
     query = "",
     onopen,
     ontemplates,
@@ -70,6 +72,7 @@
     onpin,
     pinnedIds = [],
   }: {
+    firstBooks?: InitialWorkbooks;
     query?: string;
     onopen?: (workbookId: string) => void;
     ontemplates?: () => void;
@@ -151,7 +154,7 @@
 
   onMount(() => {
     view = readWorkbookViewMode(window.localStorage);
-    void workbooksStore.load();
+    void workbooksStore.load(firstBooks);
     void workbookTemplatesStore.load();
   });
 

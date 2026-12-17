@@ -51,7 +51,7 @@ export type WorkspaceSwitcher = {
    * 页面加载/刷新后，按 URL slug（或 token 当前 db / 首个 workspace）建立 SurrealDB 直连。
    * switchWorkspace 在「已在目标」时短路不连库，故进入页面必须走这里把连接拉起来。
    */
-  bootstrapWorkspace(slug?: string, initial?: InitialWorkspaces, startup?: InitialStartup): Promise<BootstrapResult>;
+  bootstrapWorkspace(slug?: string, initial?: InitialWorkspaces, startup?: InitialStartup, onConnected?: EnterWorkspaceInput["onConnected"]): Promise<BootstrapResult>;
 };
 
 const SURREAL_DB_CLAIM = "db";
@@ -180,7 +180,7 @@ export function createWorkspaceSwitcher(deps: SwitchDeps): WorkspaceSwitcher {
       return result;
     },
 
-    async bootstrapWorkspace(slug, initial, startup) {
+    async bootstrapWorkspace(slug, initial, startup, onConnected) {
       const startupSession = await startup?.(slug);
       if (startupSession?.kind === "failed") {
         // membership-inactive 对引导流程是 forbidden 类终态：不重试、不换票。
@@ -210,7 +210,7 @@ export function createWorkspaceSwitcher(deps: SwitchDeps): WorkspaceSwitcher {
         const ready = ticket === null ? token : deps.storeAccessToken(token, ticket.expiresIn);
         if (!ready) return { ok: false, reason: "refresh-failed" };
         try {
-          await deps.enterWorkspace({ rawToken: ready, dbName: target.dbName, role: target.role, slug: target.slug, name: target.name });
+          await deps.enterWorkspace({ rawToken: ready, dbName: target.dbName, role: target.role, slug: target.slug, name: target.name, onConnected });
         } catch {
           return { ok: false, reason: "error", noStartupReplay: true };
         }

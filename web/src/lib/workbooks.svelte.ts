@@ -1,3 +1,4 @@
+import type { InitialWorkbooks } from "./initial-workbooks";
 import type { RecordIdString } from "@surreal-ck/shared/dto";
 import { getSurreal } from "./surreal";
 import { getCurrentUser, getCurrentWorkspace } from "./workspace-store.svelte";
@@ -57,7 +58,7 @@ export const workbooksStore = {
   get writeIssue() { return reactive.writeIssue; },
   get workbooks(): WorkbookRow[] { return reactive.workbooks; },
 
-  load: () => store.load(),
+  load: (initial?: InitialWorkbooks) => store.load(initial),
   clearImportError: () => store.clearImportError(),
   createBlank: (name: string, nameColumnLabel?: string) => store.createBlank(name, nameColumnLabel),
   importCsvWorkbook: (input: CsvWorkbookImportInput) => store.importCsvWorkbook(input),

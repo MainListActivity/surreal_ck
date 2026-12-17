@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { InitialWorkbooks } from "../lib/initial-workbooks";
   import LazyScreen from "../components/LazyScreen.svelte";
   import SideNav from "../components/SideNav.svelte";
   import WorkspaceTrialReminder from "../components/quota/WorkspaceTrialReminder.svelte";
@@ -24,6 +25,7 @@
   // 已迁功能（首页 workbook 列表）直接可用；未迁页面（模板/仪表盘/个人设置/
   // 回收站）给明确占位，入口不丢——这是 D2-09 删除 web/legacy/ 前的安全阀。
   let {
+    firstBooks,
     slug,
     page,
     onopenworkbook,
@@ -34,6 +36,7 @@
     onnavigate,
     onopencontent,
   }: {
+    firstBooks?: InitialWorkbooks;
     slug: string;
     page: WorkspacePage;
     onopenworkbook?: (workbookId: string) => void;
@@ -138,6 +141,7 @@
     {/if}
     {#if page === "home"}
       <HomeScreen
+        {firstBooks}
         {query}
         {pinnedIds}
         onopen={(workbookId) => onopenworkbook?.(workbookId)}

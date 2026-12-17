@@ -1,3 +1,4 @@
+import { startWorkbookRead } from "./initial-workbooks";
 import { describe, expect, test } from "bun:test";
 import type { QuotaApiWorkspaceView } from "@surreal-ck/shared/native-quota";
 import { quotaConflict, transactionFixture } from "./write-conflict.fixture";
@@ -87,6 +88,63 @@ const sampleRows = [
 ];
 
 describe("load — 直连读 workbook 列表", () => {
+  test("已认证连接立即预读，首页只消费一次，后续刷新重新读", async () => {
+    const { store, conn, rec } = setup({ workbooks: sampleRows });
+    conn.isAuthenticatedWith = token => token === "active";
+    const first = startWorkbookRead(conn, () => "active");
+    expect(rec.queries).toHaveLength(1);
+    expect(store.workbooks).toEqual([]);
+    await store.load(first);
+    expect(rec.queries).toHaveLength(1);
+    expect(store.workbooks).toHaveLength(2);
+    await store.load(first);
+    expect(rec.queries).toHaveLength(2);
+  });
+
+  test("未认证不预读，换连接、换票或失去认证不接收旧结果", async () => {
+    const { conn, rec } = setup({ workbooks: sampleRows });
+    const other = setup();
+    expect(startWorkbookRead(conn, () => "active")).toBeUndefined();
+    conn.isAuthenticatedWith = token => token === "active";
+    expect(startWorkbookRead(conn, () => null)).toBeUndefined();
+    expect(startWorkbookRead(conn, () => "wrong")).toBeUndefined();
+    expect(rec.queries).toHaveLength(0);
+    const first = startWorkbookRead(conn, () => "active");
+    await other.store.load(first);
+    expect(other.store.workbooks).toEqual([]);
+    expect(other.rec.queries).toHaveLength(1);
+    let token = "active";
+    const pending = startWorkbookRead(conn, () => token)!(conn);
+    token = "renewed";
+    expect(await pending).toBeUndefined();
+    const lost = startWorkbookRead(conn, () => "active")!(conn);
+    conn.isAuthenticatedWith = () => false;
+    expect(await lost).toBeUndefined();
+  });
+
+  test("早先的首屏响应不能覆盖较新的刷新", async () => {
+    const { store } = setup({ workbooks: sampleRows });
+    let resolve!: (rows: Record<string, unknown>[]) => void;
+    const first = store.load(() => new Promise(done => { resolve = done; }));
+    await store.load();
+    resolve([]);
+    await first;
+    expect(store.workbooks).toHaveLength(2);
+    expect(store.loading).toBe(false);
+  });
+
+  test("预读失败不阻塞进入，首页正常读取", async () => {
+    const { conn, store } = setup({ workbooks: sampleRows });
+    conn.isAuthenticatedWith = () => true;
+    const query = conn.query;
+    conn.query = async () => { throw new Error("disconnected"); };
+    const first = startWorkbookRead(conn, () => "active");
+    conn.query = query;
+    await store.load(first);
+    expect(store.error).toBeNull();
+    expect(store.workbooks).toHaveLength(2);
+  });
+
   test("SELECT FROM workbook 按 updated_at 倒序，记录裁成 WorkbookRow", async () => {
     const { store, rec } = setup({ workbooks: sampleRows });
 
