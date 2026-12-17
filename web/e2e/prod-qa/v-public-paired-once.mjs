@@ -30,8 +30,9 @@ function transport(response) {
   const cache = cached(response.headers?.['cache-control']||'');
   return {doc,protocol,pop,status:response.status,cache};
 }
-async function arm(){
- const release=await version(), siteState=await state();
+async function productState(){try{const r=await fetch(base+"/",{cache:"no-store",redirect:"error",signal:AbortSignal.timeout(12000)});if(!r.ok)return "unreadable";const html=await r.text();return html.includes("preloadLogin")&&html.includes("selected = selected.concat(")?"after":"before";}catch{return "unreadable";}}
+async function arm(phase,release){
+ const siteState=await state();
  if(!release||siteState!=='after')throw Error();
  const browser=await chromium.launch();let failed=0;
  try{for(const [device,width,height] of views)for(const [profile,latency,downloadThroughput,uploadThroughput] of profiles){
@@ -65,14 +66,14 @@ async function arm(){
     stage="policy-read-count";if(infos!==1)throw Error();
     const idpTtfb=await page.evaluate(()=>Math.round(performance.getEntriesByType("navigation")[0]?.responseStart??0));
     const sample={ms:end-start,bytes,appBytes,infos,...kindBytes,http:count,docHops:docs.length,idpTtfb};
-    samples.push(sample);console.log(JSON.stringify({phase:"after",device,profile,i:i+1,...sample,docs,assets}));
-   }catch{failed++;console.log(JSON.stringify({phase:"after",device,profile,i:i+1,failed:true,stage,infos,count,marker,docs,assets}));}
+    samples.push(sample);console.log(JSON.stringify({phase,device,profile,i:i+1,...sample,docs,assets}));
+   }catch{failed++;console.log(JSON.stringify({phase,device,profile,i:i+1,failed:true,stage,infos,count,marker,docs,assets}));}
    finally{await ctx.close();}
   }
-  if(samples.length===3)console.log(JSON.stringify({summary:true,phase:"after",release,device,profile,median:Object.fromEntries(Object.keys(samples[0]).map(k=>[k,med(samples.map(s=>s[k]))]))}));
+  if(samples.length===3)console.log(JSON.stringify({summary:true,phase,release,device,profile,median:Object.fromEntries(Object.keys(samples[0]).map(k=>[k,med(samples.map(s=>s[k]))]))}));
  }}
  finally{await browser.close();}
- if(failed||await state()!=="after")throw Error();
+ if(failed||await state()!=="after"||await productState()!==phase)throw Error();
 }
-try{if(['HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','http_proxy','https_proxy','all_proxy'].some(k=>process.env[k]))throw Error();await arm();}
+try{if(['HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','http_proxy','https_proxy','all_proxy'].some(k=>process.env[k]))throw Error();const before=await version();if(!before||await productState()!=="before")throw Error();await arm("before",before);console.log(JSON.stringify({preload:"waiting",before}));let after=null;for(let i=0;i<42;i++){await wait(60000);if(await productState()==="after"){const candidate=await version();if(candidate&&candidate!==before){after=candidate;break}}}if(!after)throw Error();await wait(90000);await arm("after",after);console.log(JSON.stringify({paired:true,before,after}));}
 catch{console.log("public-check-incomplete");process.exitCode=1;}
