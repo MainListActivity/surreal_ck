@@ -1,0 +1,33 @@
+name: T anonymous paired release probe
+on:
+  push:
+    branches: ["dot/t-public-pair-1217"]
+    paths:
+      - ".github/workflows/t-public-paired-once.yml"
+permissions:
+  contents: read
+concurrency:
+  group: dot-t-public-paired-once
+  cancel-in-progress: false
+jobs:
+  sample:
+    if: github.repository == 'MainListActivity/surreal_ck' && github.ref == 'refs/heads/dot/t-public-pair-1217'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install locked Chromium
+        run: |
+          set -euo pipefail
+          corepack enable
+          corepack prepare pnpm@10.32.1 --activate
+          pnpm install --frozen-lockfile --filter @surreal-ck/web...
+          pnpm --filter @surreal-ck/web exec playwright install --with-deps --only-shell chromium
+      - name: Pair public GET samples without any login or artifacts
+        run: node web/e2e/prod-qa/t-public-paired-once.mjs 2>/dev/null
