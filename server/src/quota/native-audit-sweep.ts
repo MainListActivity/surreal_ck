@@ -1,6 +1,7 @@
 import { DateTime, StringRecordId } from "surrealdb";
 import { toStringRecordId } from "../db/surreal-values";
 import type { NativeQuotaClient } from "../db/native-quota/client";
+import { sendCompanyOpsAlert } from "../ops-alert/ops-alert";
 import type {
   QuotaAuthorityReader,
   QuotaObservationSink,
@@ -8,6 +9,7 @@ import type {
 import type { SweepPageHandler, SweepPageResult } from "./sweeps";
 
 const DEFAULT_MAX_AUDIT_AGE_MS = 15 * 60_000;
+const UNCONVERGED_AGE_MS = 15 * 60_000;
 
 type Queryable = {
   query<T = unknown>(
@@ -34,6 +36,9 @@ function cursor(value: string | undefined): StringRecordId | undefined {
 function workspaceRows(result: unknown): Array<{
   id: StringRecordId;
   slug: string;
+  desired?: string;
+  applied?: string;
+  unconverged: boolean;
 }> {
   if (!Array.isArray(result)) return [];
   const statement = result[0];
@@ -45,7 +50,8 @@ function workspaceRows(result: unknown): Array<{
     const row = value as Record<string, unknown>;
     const id = toStringRecordId(row.id);
     return id && typeof row.slug === "string"
-      ? [{ id, slug: row.slug }]
+      ? [{ id, slug: row.slug, desired: toStringRecordId(row.desired)?.toString(),
+        applied: toStringRecordId(row.applied)?.toString(), unconverged: row.unconverged === true }]
       : [];
   });
 }
@@ -63,6 +69,7 @@ export class SurrealNativeAuditSweepHandler implements SweepPageHandler {
     private readonly options: Readonly<{
       clock?: Readonly<{ now(): DateTime }>;
       maxAuditAgeMs?: number;
+      alert?: typeof sendCompanyOpsAlert;
     }> = {},
   ) {}
 
@@ -78,7 +85,13 @@ export class SurrealNativeAuditSweepHandler implements SweepPageHandler {
     );
     const result = await this.db.query(
       `
-        SELECT id, slug
+        SELECT id, slug, desired_quota_projection AS desired,
+          applied_quota_projection AS applied,
+          desired_quota_projection.created_at <= $unconvergedBefore
+            AND (applied_quota_projection = NONE
+              OR applied_quota_projection.revision = NONE
+              OR desired_quota_projection.revision != applied_quota_projection.revision
+              OR desired_quota_projection.canonical_digest != applied_quota_projection.canonical_digest) AS unconverged
         FROM workspace
         WHERE status = "active"
           AND ($cursor = NONE OR id > $cursor)
@@ -94,6 +107,7 @@ export class SurrealNativeAuditSweepHandler implements SweepPageHandler {
       {
         cursor: cursor(input.cursor),
         cutoff,
+        unconvergedBefore: addMilliseconds(now, -UNCONVERGED_AGE_MS),
         limit: input.limit,
       },
     );
@@ -101,6 +115,14 @@ export class SurrealNativeAuditSweepHandler implements SweepPageHandler {
     let processed = 0;
     let failed = 0;
     for (const workspace of workspaces) {
+      if (workspace.unconverged && workspace.desired) {
+        await (this.options.alert ?? sendCompanyOpsAlert)({
+          key: `quota-unconverged:${workspace.desired}`,
+          severity: "warning",
+          title: "工作区原生配额未收敛",
+          detail: { slug: workspace.slug, desired: workspace.desired, applied: workspace.applied ?? null },
+        });
+      }
       try {
         const authority = await this.authority.findWorkspaceAuthority({
           slug: workspace.slug,

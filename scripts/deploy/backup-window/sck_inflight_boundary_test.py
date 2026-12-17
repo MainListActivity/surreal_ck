@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""在途写边界实证测试——生产同版本 fork（.4+sha.da48181e）+ TiKV 后端。
+"""在途写边界实证测试——生产同版本 fork（.5+sha.34b789f56a49）+ TiKV 后端。
 
 证据等级要求（用户复核 #692 后升级）：生产为 TiKV 后端 + .4 fork，
 rocksdb/.1 的实证不能作为生产证据。本文件全部用例运行于：
@@ -78,26 +78,41 @@ class TikvCluster:
         self.sql_port = free_port()
         self.procs = []
         self.logs = []
+        try:
+            self._boot(root, fork_args)
+        except BaseException:
+            # 启动失败时 addCleanup 尚未注册：必须就地回收，否则 PD/TiKV/fork
+            # 残留到后续用例抢 CPU（run 49201762329 的连锁风险）。
+            self.stop()
+            raise
+
+    def _boot(self, root, fork_args):
+        # 与 scripts/ci/tikv-drain-fixture.sh（#871）同一套就绪分级：
+        # store Up → 初始 region leader → fork /health → 端到端写探针。
+        # 单节点 PD 默认 3s lease 在 CI CPU 抢占下会自行退位切断 TSO，放大只降环境噪声。
+        (root / "pd.toml").write_text("lease = 10\n")
         self._start([
-            PD_BINARY, "--name=pd1", f"--data-dir={root}/pd",
+            PD_BINARY, "--name=pd1", f"--data-dir={root}/pd", f"--config={root}/pd.toml",
             f"--client-urls=http://127.0.0.1:{self.pd_port}",
             f"--peer-urls=http://127.0.0.1:{self.pd_peer}",
             f"--initial-cluster=pd1=http://127.0.0.1:{self.pd_peer}",
         ], "pd")
-        self._wait_http(f"http://127.0.0.1:{self.pd_port}/pd/api/v1/health", 20)
+        self._wait_http(f"http://127.0.0.1:{self.pd_port}/pd/api/v1/health", 30)
         self._start([
             TIKV_BINARY, f"--pd-endpoints=127.0.0.1:{self.pd_port}",
             f"--addr=127.0.0.1:{self.tikv_port}",
             f"--advertise-addr=127.0.0.1:{self.tikv_port}",
             f"--data-dir={root}/tikv",
         ], "tikv")
-        self._wait_store()  # store 未注册就启动 fork 会让首批写入失败（CI 抖动）
+        self._wait_store()
+        self._wait_region_leader()
         self._start([
             FORK_BINARY, "start", "--user", "root", "--pass", "root",
             "--bind", f"127.0.0.1:{self.sql_port}", "--no-defaults", "--allow-all",
             *fork_args, f"tikv://127.0.0.1:{self.pd_port}",
         ], "surreal")
-        self._wait_http(f"http://127.0.0.1:{self.sql_port}/health", 20)
+        self._wait_http(f"http://127.0.0.1:{self.sql_port}/health", 60)
+        self._write_probe()
 
     def _start(self, argv, name):
         log = open(Path(self.dir.name) / f"{name}.log", "w")
@@ -115,19 +130,58 @@ class TikvCluster:
                     pass
         return "\n".join(chunks)
 
-    def _wait_store(self, deadline=60):
+    def _pd_json(self, path):
+        url = f"http://127.0.0.1:{self.pd_port}/pd/api/v1/{path}"
+        with urllib.request.urlopen(url, timeout=2) as response:
+            return json.loads(response.read())
+
+    def _wait_store(self, deadline=120):
+        # count>=1 时 store 常仍是 Down（首个心跳未到）；必须等 state Up。
         end = time.time() + deadline
-        url = f"http://127.0.0.1:{self.pd_port}/pd/api/v1/stores"
         while time.time() < end:
             try:
-                with urllib.request.urlopen(url, timeout=2) as response:
-                    data = json.loads(response.read())
-                if data.get("count", 0) >= 1:
+                stores = self._pd_json("stores").get("stores") or []
+                if any((s.get("store") or {}).get("state_name") == "Up" for s in stores):
                     return
             except Exception:
                 pass
             time.sleep(0.5)
-        raise RuntimeError("tikv store 未在期限内注册 PD\n" + self._dump_logs())
+        raise RuntimeError("tikv store 未在期限内注册 PD 或未进入 Up\n" + self._dump_logs())
+
+    def _wait_region_leader(self, deadline=60):
+        end = time.time() + deadline
+        while time.time() < end:
+            try:
+                regions = self._pd_json("regions").get("regions") or []
+                if regions and all((r.get("leader") or {}).get("id") for r in regions):
+                    return
+            except Exception:
+                pass
+            time.sleep(0.5)
+        raise RuntimeError("tikv 初始 region 未在期限内选出 leader\n" + self._dump_logs())
+
+    def _write_probe(self, attempts=15):
+        # health 只证明 HTTP 起来；以真实写事务确认 TSO/region 可写。重试只在夹具启动，
+        # 用例本体不加，避免掩盖产品问题。探针用独立 ns 且结束即删，不污染用例数据。
+        query = ("DEFINE NAMESPACE IF NOT EXISTS fixture; USE NS fixture; "
+                 "DEFINE DATABASE IF NOT EXISTS probe; USE DB probe; "
+                 "BEGIN TRANSACTION; CREATE probe_boot:write CONTENT { at: time::now() }; "
+                 "COMMIT TRANSACTION; REMOVE NAMESPACE fixture;").encode()
+        headers = {"accept": "application/json", "Authorization": basic_auth()}
+        last = None
+        for _ in range(attempts):
+            req = urllib.request.Request(f"http://127.0.0.1:{self.sql_port}/sql",
+                                         data=query, headers=headers, method="POST")
+            try:
+                with urllib.request.urlopen(req, timeout=5) as response:
+                    body = json.loads(response.read())
+                if all(item.get("status") == "OK" for item in body):
+                    return
+                last = body
+            except Exception as error:
+                last = error
+            time.sleep(2)
+        raise RuntimeError(f"fork on TiKV 写探针在有限重试后仍失败: {last}\n" + self._dump_logs())
 
     def _wait_http(self, url, deadline):
         end = time.time() + deadline
@@ -137,7 +191,7 @@ class TikvCluster:
                     return
             except Exception:
                 time.sleep(0.4)
-        raise RuntimeError(f"not ready: {url}")
+        raise RuntimeError(f"not ready: {url}\n" + self._dump_logs())
 
     def sql(self, query, timeout=30, db=True):
         headers = {"accept": "application/json", "Authorization": basic_auth()}
@@ -194,6 +248,7 @@ class TikvCluster:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
+                proc.wait()
         for log in self.logs:
             log.close()
         self.dir.cleanup()
@@ -333,7 +388,7 @@ class TikvInflightBoundaryTest(unittest.TestCase):
         patches = [
             mock.patch.object(bw, "CADDYFILE", Path(tmp.name) / "Caddyfile"),
             mock.patch.object(bw, "FLAG_FILE", flag),
-            mock.patch.object(bw, "verify_connections", lambda: None),
+            mock.patch.object(bw, "verify_connections", lambda *a, **k: None),
             mock.patch.object(bw, "caddy_runtime_fenced", lambda *a, **k: True),
             mock.patch.object(bw, "firewall"),
             mock.patch.object(bw, "command"),
@@ -394,7 +449,7 @@ class TikvInflightBoundaryTest(unittest.TestCase):
         patches = [
             mock.patch.object(bw, "CADDYFILE", Path(tmp.name) / "Caddyfile"),
             mock.patch.object(bw, "FLAG_FILE", flag),
-            mock.patch.object(bw, "verify_connections", lambda: None),
+            mock.patch.object(bw, "verify_connections", lambda *a, **k: None),
             mock.patch.object(bw, "caddy_runtime_fenced", lambda *a, **k: True),
             mock.patch.object(bw, "firewall"),
             mock.patch.object(bw, "command"),
@@ -463,7 +518,7 @@ class TikvInflightBoundaryTest(unittest.TestCase):
         patches = [
             mock.patch.object(bw, "CADDYFILE", Path(tmp.name) / "Caddyfile"),
             mock.patch.object(bw, "FLAG_FILE", flag),
-            mock.patch.object(bw, "verify_connections", lambda: None),
+            mock.patch.object(bw, "verify_connections", lambda *a, **k: None),
             mock.patch.object(bw, "caddy_runtime_fenced", lambda *a, **k: True),
             mock.patch.object(bw, "firewall"),
             mock.patch.object(bw, "command"),
@@ -557,7 +612,7 @@ class TikvInflightBoundaryTest(unittest.TestCase):
         patches = [
             mock.patch.object(bw, "CADDYFILE", Path(tmp.name) / "Caddyfile"),
             mock.patch.object(bw, "FLAG_FILE", flag),
-            mock.patch.object(bw, "verify_connections", lambda: None),
+            mock.patch.object(bw, "verify_connections", lambda *a, **k: None),
             mock.patch.object(bw, "caddy_runtime_fenced", lambda *a, **k: True),
             mock.patch.object(bw, "firewall"),
             mock.patch.object(bw, "command"),

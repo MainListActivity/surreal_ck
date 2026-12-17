@@ -1,3 +1,4 @@
+import { editorRuntime } from "./i18n/editor-runtime";
 import type { FilterClause, GridColumnDef, ViewParams } from "@surreal-ck/shared/dto";
 import { omitNullishSurrealFields } from "@surreal-ck/shared/surreal-values";
 import { asBindable, toRecordFieldValue } from "./record-id";
@@ -55,7 +56,9 @@ export function buildSelect(
   const orderBy = (view.sorts ?? [])
     .filter((sort) => known.has(sort.key))
     .map((sort) => `${sort.key} ${sort.direction === "desc" ? "DESC" : "ASC"}`);
-  if (orderBy.length) sql += ` ORDER BY ${orderBy.join(", ")}`;
+  if (!orderBy.length) orderBy.push("created_at ASC");
+  orderBy.push("id ASC");
+  sql += ` ORDER BY ${orderBy.join(", ")}`;
 
   sql += ` LIMIT ${page.limit} START ${page.start}`;
   return { sql, bindings };
@@ -78,6 +81,7 @@ export function prepareRecordFields(
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(values)) {
     const column = columnByKey.get(key);
+    if (column?.fieldType === "formula") continue;
     out[key] = column ? wrapRecordField(value, column) : value;
   }
   return omitNullishSurrealFields(out);
@@ -87,19 +91,20 @@ export function prepareRecordFields(
 export function describeLoadError(err: unknown): string {
   const message = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
   if (/CallTerminated|connection (?:was )?closed|WebSocket|Failed to fetch|NetworkError|timed? ?out/i.test(message)) {
-    return "与数据库的连接中断，工作簿列表没有加载出来。";
+    return editorRuntime().listDisconnected;
   }
-  if (/permission|not allowed|IAM/i.test(message)) return "没有权限读取工作簿列表。";
-  return "工作簿列表加载失败。";
+  if (/permission|not allowed|IAM/i.test(message)) return editorRuntime().listDenied;
+  return editorRuntime().listFailed;
 }
 
 /** 把引擎错误归一成 UI 可读消息。 */
+export function isWritePermissionError(err: unknown): boolean {
+  return /permission|not allowed|IAM/i.test(err instanceof Error ? err.message : String(err));
+}
+
 export function describeWriteError(err: unknown): string {
-  const message = err instanceof Error ? err.message : String(err);
-  if (/permission|not allowed|IAM/i.test(message)) {
-    return "没有权限执行该操作（仅工作区管理员可修改表结构）";
-  }
-  return message;
+  if (isWritePermissionError(err)) return editorRuntime().structureDenied;
+  return err instanceof Error ? err.message : String(err);
 }
 
 function filterToSql(

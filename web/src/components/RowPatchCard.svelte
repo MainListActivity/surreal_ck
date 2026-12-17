@@ -20,6 +20,7 @@
   type Props = {
     proposal: RowPatchProposal | RecordWriteProposal;
     targetLabel?: string;
+    fieldLabels?: ReadonlyMap<string, string>;
     /** 承载该卡的会话：确认写与 resume 都经它发，写因此带上服务端栅栏键。 */
     session: AiDrawerSession;
     messageId: string;
@@ -29,7 +30,7 @@
     resume: (decision: RowPatchResumeDecision) => Promise<void>;
   };
 
-  let { proposal, targetLabel, session, messageId, suspendKey, initiallyCommitted, resume }: Props = $props();
+  let { proposal, targetLabel, fieldLabels, session, messageId, suspendKey, initiallyCommitted, resume }: Props = $props();
 
   /**
    * PG-1：确认写走服务端受栅栏端点，写与「消费该 suspend」同一事务原子完成。
@@ -91,7 +92,7 @@
               disabled={busy || cardState.writeCommitted}
               onchange={(event) => card.setAccepted(i, event.currentTarget.checked)}
             />
-            <span class="field-name">{field.field}</span>
+            <span class="field-name">{fieldLabels?.get(field.field) ?? field.field}</span>
             <span class="confidence" data-level={field.confidence}>{confidenceLabel[field.confidence]}</span>
           </label>
           <p class="values">

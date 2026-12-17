@@ -1,13 +1,20 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import TrialNotice from "../components/quota/TrialNotice.svelte";
+  import type { TrialStatus } from "../lib/quota/trial";
+  import { workspacePath } from "../lib/route";
   import TranscriptionUsage from "../components/quota/TranscriptionUsage.svelte";
   import { quotaMessages } from "../lib/i18n/quota";
   import type { TranscriptionUsage as Usage } from "../lib/transcription-usage";
   import type { BillingMessages } from "../lib/i18n/billing.zh";
   import type { BillingPortalIssue, BillingState } from "../lib/workspace-billing";
 
-  let { workspaceName, copy, languageTag, state, claimEntry, portalBusy = false, portalIssue, transcription = null, aiCredits = null, onretry, onportal }: {
+  let { workspaceName, slug, trial, trialUnavailable = false, canManage = false, copy, languageTag, state, claimEntry, portalBusy = false, portalIssue, transcription = null, aiCredits = null, entitlementBase = null, onretry, onportal }: {
     workspaceName: string;
+    slug?: string;
+    trial?: TrialStatus | null;
+    trialUnavailable?: boolean;
+    canManage?: boolean;
     copy: BillingMessages;
     languageTag: string;
     state: BillingState;
@@ -16,6 +23,7 @@
     portalIssue?: BillingPortalIssue | null;
     transcription?: Usage | null;
     aiCredits?: number | null;
+    entitlementBase?: string | null;
     onretry?: () => void;
     onportal?: () => void;
   } = $props();
@@ -30,6 +38,12 @@
 
   function label(choices: Record<string, string>, value: string | null) {
     return value && Object.hasOwn(choices, value) ? choices[value] : copy.unknown;
+  }
+
+  // 用户可感知状态（修复清单⑤）：Paddle active/trialing 但权益基数为 none（全额退款/撤销）时，
+  // 不照搬 Paddle 原始状态——客户实际已无权益、工作区只读。entitlementBase 未取到（null）时不覆盖。
+  function accessRevoked(status: string): boolean {
+    return (status === "active" || status === "trialing") && entitlementBase === "none";
   }
 
   function money(value: string | null, currency: string | null) {
@@ -54,15 +68,24 @@
 <section class="billing-screen" lang={languageTag} aria-label={copy.title}>
   <div class="billing-layout">
     <header class="page-head">
-      <h1>{copy.title}</h1>
+      <h1>{state.kind === "forbidden" ? copy.sharedUsage : copy.title}</h1>
       <p>{workspaceName}</p>
     </header>
 
-    {#if transcription}
-      <section class="card summary" aria-label={quotaCopy.transcriptionQuota}>
+    {#if trial}
+      <TrialNotice {trial} language={languageTag.startsWith("zh") ? "zh" : "en"} admin={canManage} />
+    {:else if trialUnavailable}
+      <p class="card message" role="status">{quotaCopy.trialError}</p>
+    {/if}
+
+    {#if transcription || aiCredits !== null}
+      <section class="card summary" aria-label={quotaCopy.aria}>
         <div>
           <span>{quotaCopy.aiCredits}</span>
           <strong>{aiCredits === null ? copy.unavailable : quotaCopy.available(number.format(aiCredits))}</strong>
+          {#if aiCredits === 0 && trial?.state !== "ended"}
+            <p role="status">{quotaCopy.aiEmpty}</p>
+          {/if}
         </div>
         <TranscriptionUsage usage={transcription} {languageTag} />
       </section>
@@ -96,8 +119,8 @@
             <div><dt>{copy.seats}</dt><dd>{subscription.seats === null ? copy.unavailable : number.format(subscription.seats)}</dd></div>
             <div>
               <dt>{copy.status}</dt>
-              <dd><span class="status" class:active={subscription.status === "active"}>
-                {label(copy.subscriptionStatuses, subscription.status)}
+              <dd><span class="status" class:active={subscription.status === "active" && !accessRevoked(subscription.status)}>
+                {accessRevoked(subscription.status) ? copy.accessRevoked : label(copy.subscriptionStatuses, subscription.status)}
               </span></dd>
             </div>
             <div>
@@ -139,8 +162,31 @@
           </dl>
         </section>
 
+      {:else}
+        <section class="card unbound">
+          <h2>{copy.unbound}</h2>
+          <p>{copy.planDescription}</p>
+          <div class="actions">
+            {#if canManage && slug}
+              <a class="primary-btn" href={workspacePath(slug, "admin")}>{copy.upgradeWorkspace}</a>
+            {/if}
+            <a class="secondary-btn" href="https://www.maplayer.top/pricing/" target="_blank" rel="noopener noreferrer">
+              {copy.upgrade}<span class="sr-only"> ({copy.opensInNewWindow})</span>
+            </a>
+            {@render claimEntry?.()}
+          </div>
+        </section>
+      {/if}
+      {#if subscription || transactions.length}
         <section class="card" aria-label={copy.transactions}>
-          <div class="card-heading"><h2>{copy.transactions}</h2></div>
+          <div class="card-heading">
+            <h2>{copy.transactions}</h2>
+            {#if canManageSubscription && transactions.length}
+              <button class="secondary-btn" type="button" disabled={portalBusy} onclick={onportal}>
+                {portalBusy ? copy.openingPortal : copy.receipts}
+              </button>
+            {/if}
+          </div>
           {#if transactions.length === 0}
             <p class="transactions-empty">{copy.noTransactions}</p>
           {:else}
@@ -187,17 +233,6 @@
               </table>
             </div>
           {/if}
-        </section>
-      {:else}
-        <section class="card unbound">
-          <h2>{copy.unbound}</h2>
-          <p>{copy.planDescription}</p>
-          <div class="actions">
-            <a class="primary-btn" href="https://www.maplayer.top/pricing/" target="_blank" rel="noopener noreferrer">
-              {copy.upgrade}<span class="sr-only"> ({copy.opensInNewWindow})</span>
-            </a>
-            {@render claimEntry?.()}
-          </div>
         </section>
       {/if}
     {/if}
@@ -297,4 +332,9 @@
   .unbound p { margin-top: 6px; }
   .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
   .actions a { text-decoration: none; }
+
+  @media (max-width: 960px) {
+    button { min-height: 40px; }
+    .card-heading { flex-wrap: wrap; }
+  }
 </style>

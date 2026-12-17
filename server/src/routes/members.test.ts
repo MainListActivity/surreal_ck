@@ -142,6 +142,24 @@ describe("POST /api/workspaces/:slug/members", () => {
     ]);
   });
 
+  test("passes a one-time activation URL through without transforming it", async () => {
+    const activationUrl = "https://idp.example.test/t/ck/activate-account?token=fixture";
+    const { manager } = stubManager({ add: () => ({ kind: "added", activationUrl, accountState: "new" }) });
+    const app = appWith(manager);
+
+    const response = await app.fetch(
+      new Request("http://localhost/api/workspaces/acme/members", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email: "newbie@example.test" }),
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toEqual({ ok: true, activation_url: activationUrl });
+  });
+
   test("rejects a missing or invalid email with 400 before touching the manager", async () => {
     const { manager, calls } = stubManager({});
     const app = appWith(manager);

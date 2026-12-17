@@ -1,3 +1,5 @@
+import { researchRuntime } from "./i18n/research-runtime";
+import { apiNotice, checkQuotaResponse, notifyQuota } from "./quota/rejection";
 /**
  * RR-012 资源保存确认动作的 SSE 客户端。
  *
@@ -16,6 +18,8 @@ export type ResearchSaveClientOptions = {
 export type ResearchSaveClient = {
   /** 发起一次保存动作；事件按服务端顺序回调，流结束后 resolve。HTTP 失败直接抛错。 */
   save(request: unknown, onEvent: (event: ResearchSaveEvent) => void): Promise<void>;
+  /** 断线查回：只回存在性与资源 id（服务端限定只能查自己的，键绑主体+会话）。HTTP 失败抛错。 */
+  saveStatus(input: { saveId: string; sessionId: string }): Promise<{ exists: boolean; resourceId?: string }>;
 };
 
 function parseSseBlock(block: string): ResearchSaveEvent | null {
@@ -25,7 +29,17 @@ function parseSseBlock(block: string): ResearchSaveEvent | null {
     .map((line) => line.slice("data:".length).trim());
   if (dataLines.length === 0) return null;
   try {
-    return parseResearchSaveEvent(JSON.parse(dataLines.join("\n")));
+    const raw: unknown = JSON.parse(dataLines.join("\n"));
+    const event = parseResearchSaveEvent(raw);
+    if (event?.kind === "error") {
+      // 旧版 SSE 只传 message，只认配额拒绝标记，不向提示透传正文。
+      const legacy = event.stage === "persisting"
+        ? event.message.match(/\bquota[-_](?:exceeded|(?:fields|records|sheets)-exceeded)\b/u)?.[0]
+        : undefined;
+      const exceeded = event.stage === "persisting" && /^quota exceeded(?:$|[:. ])/iu.test(event.message);
+      notifyQuota(apiNotice(raw) ?? apiNotice(exceeded ? "quota_exceeded" : legacy ?? event.message));
+    }
+    return event;
   } catch {
     return null;
   }
@@ -48,7 +62,8 @@ export function createResearchSaveClient(options: ResearchSaveClientOptions = {}
         body: JSON.stringify(request),
       });
       if (!response.ok || !response.body) {
-        throw new Error(`资源保存请求失败（${response.status}）`);
+        await checkQuotaResponse(response);
+        throw new Error(researchRuntime().saveFailed(response.status));
       }
 
       const reader = response.body.getReader();
@@ -73,6 +88,21 @@ export function createResearchSaveClient(options: ResearchSaveClientOptions = {}
         flush(decoder.decode(value, { stream: true }));
       }
       flush(decoder.decode());
+    },
+
+    async saveStatus(input) {
+      const headers: Record<string, string> = {};
+      const token = getToken();
+      if (token) headers.authorization = `Bearer ${token}`;
+      const response = await fetchImpl(`${baseUrl}/api/resources/research/save-status?saveId=${encodeURIComponent(input.saveId)}&sessionId=${encodeURIComponent(input.sessionId)}`, {
+        method: "GET",
+        headers,
+      });
+      if (!response.ok) {
+        throw new Error(researchRuntime().checkFailed(response.status));
+      }
+      const body = (await response.json()) as { exists?: boolean; resourceId?: string };
+      return { exists: body.exists === true, resourceId: typeof body.resourceId === "string" ? body.resourceId : undefined };
     },
   };
 }

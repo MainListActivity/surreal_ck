@@ -12,6 +12,7 @@ const progress = {
 };
 
 export const claimLabelsEn = {
+  identity: { ending: "ID ending in " },
   attachment: {
     contract: "Contract or agreement", statement: "Statement or claim details",
     judgment: "Court document", invoice: "Invoice or receipt", other: "Other material",

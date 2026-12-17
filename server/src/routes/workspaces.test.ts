@@ -49,6 +49,9 @@ function stubWorkspaceScope(canCreate: boolean): WorkspaceScopeModule {
     async resolveCollaborationScope() {
       return { kind: "forbidden" };
     },
+    async resolveRenewalScope() {
+      return { kind: "forbidden" };
+    },
     async switchWorkspace() {
       return { kind: "forbidden" };
     },

@@ -26,7 +26,7 @@ function fixture() {
   let response: ContentReaderDependencies["exchange"] = async () => exchange;
   const calls: string[] = [];
   const connection: ContentConnection = {
-    async connect(_url, options) { calls.push(`connect:${options.database}`); },
+    async connect(_url, options) { calls.push(options.database === undefined && options.namespace === undefined ? "connect:no-preauth-scope" : "connect:unexpected-scope"); },
     async authenticate(token) { calls.push(`authenticate:${token}`); },
     query(sql, bindings) {
       if (sql.includes("legal_article_version")) return { async collect() { return [[]]; } };
@@ -69,7 +69,7 @@ describe("independent content reader", () => {
       bodyText: "合成正文", authorizedUntilSeconds: 1_000_120,
     } });
     expect(f.calls).toEqual([
-      "connect:platform_content", "authenticate:synthetic-content-token", "query:law-2026-1",
+      "connect:no-preauth-scope", "authenticate:synthetic-content-token", "query:law-2026-1",
     ]);
     expect(JSON.stringify(result)).not.toContain("never render");
     await f.reader.close();

@@ -16,12 +16,16 @@ export type IdpUser = Readonly<{
   status: string;
 }>;
 
+export type IdpEmailDelivery = "sent" | "suppressed" | "failed";
+
 export type EnsureUserResult = Readonly<{
   user: IdpUser;
   /** true = 本次新建（activationUrl 仅此时返回）；false = 幂等复用既有用户。 */
   created: boolean;
   /** 一次性激活链接：仅新建用户返回；复用既有用户恒为 null（不重复签发）。 */
   activationUrl: string | null;
+  /** 邀请邮件投递结果；未请求邮件或 IdP 不支持该字段时为空。 */
+  emailDelivery?: IdpEmailDelivery;
 }>;
 
 export class IdpAdminError extends Error {
@@ -39,6 +43,16 @@ type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 const IDP_ADMIN_TIMEOUT_MS = 30_000;
 
 const normalizeEmail = (email: string) => email.trim().toLowerCase();
+
+async function readJsonOrNull(res: Response, signal?: AbortSignal): Promise<unknown> {
+  try {
+    return await res.json();
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error instanceof SyntaxError) return null;
+    throw error;
+  }
+}
 
 function asUser(value: unknown): IdpUser | null {
   if (!value || typeof value !== "object") return null;
@@ -58,7 +72,8 @@ function asUser(value: unknown): IdpUser | null {
  * 不缓存人类 admin session，不读取人类 admin 密码。
  *
  * 仅调用租户读取及用户开通、查询、重签发、带凭证的开通撤销。
- * admin API 无邀请邮件通道：激活交接物恒为一次性 activation_url，由运营转交。
+ * 成员邀请可请求 IdP 发送邀请邮件；邮件能力关闭、限流或投递失败时，
+ * admin API 仍返回一次性 activation_url，由邀请方复制转交。该 URL 不写入日志或埋点。
  */
 export class HttpIdpAdminClient {
   private tenantId: string | null = null;
@@ -108,8 +123,8 @@ export class HttpIdpAdminClient {
   private async findUser(email: string, signal?: AbortSignal): Promise<IdpUser | null> {
     const tenantId = await this.resolveTenantId(signal);
     const res = await this.admin(`/admin/tenants/${tenantId}/users`, { signal });
-    const body = await res.json().catch(() => null) as { users?: unknown[] } | null;
-    if (!res.ok || !Array.isArray(body?.users)) {
+    const body = res.ok ? await readJsonOrNull(res, signal) as { users?: unknown[] } | null : null;
+    if (!Array.isArray(body?.users)) {
       throw new IdpAdminError("idp-admin-user-list-failed", `IdP 用户列表不可用（${res.status}）`, res.status);
     }
     const wanted = normalizeEmail(email);
@@ -120,7 +135,7 @@ export class HttpIdpAdminClient {
     return null;
   }
 
-  async ensureUser(input: { email: string; displayName: string; cancellationToken?: string; signal?: AbortSignal }): Promise<EnsureUserResult> {
+  async ensureUser(input: { email: string; displayName: string; cancellationToken?: string; sendInvitation?: boolean; signal?: AbortSignal }): Promise<EnsureUserResult> {
     // 只有携带凭证的请求才能在响应丢失后安全撤销。
     const timeout = input.cancellationToken ? AbortSignal.timeout(IDP_ADMIN_TIMEOUT_MS) : undefined;
     const signal = timeout && input.signal ? AbortSignal.any([timeout, input.signal]) : timeout ?? input.signal;
@@ -130,7 +145,7 @@ export class HttpIdpAdminClient {
     const path = input.cancellationToken
       ? `/admin/tenants/${tenantId}/users/test-provision`
       : `/admin/tenants/${tenantId}/users`;
-    const res = await this.admin(path, {
+    const postUser = async (sendInvitation: boolean) => this.admin(path, {
       method: "POST",
       signal,
       body: JSON.stringify({
@@ -139,11 +154,22 @@ export class HttpIdpAdminClient {
         cancellation_token_hash: input.cancellationToken
           ? createHash("sha256").update(input.cancellationToken).digest("base64url")
           : undefined,
+        ...(sendInvitation ? { send_invitation: true } : {}),
       }),
     });
-    const body = await res.json().catch(() => null) as
-      | { user?: unknown; activation_url?: unknown; error?: unknown; cancellable?: unknown }
+    // test-provision 专用入口没有邮件通道；普通成员邀请先请 IdP 尝试邮件投递。
+    // 邮件关闭、租户未启用、限流或旧 IdP 拒绝服务主体发信时都发生在建号前，
+    // 因此可安全改用人工复制链接通道，不会制造半开通账号。
+    const wantEmail = input.sendInvitation === true && !input.cancellationToken;
+    let res = await postUser(wantEmail);
+    const readBody = async () => await res.json().catch(() => null) as
+      | { user?: unknown; activation_url?: unknown; error?: unknown; cancellable?: unknown; email_delivery?: unknown }
       | null;
+    let body = await readBody();
+    if (wantEmail && emailDeliveryUnavailable(res, body)) {
+      res = await postUser(false);
+      body = await readBody();
+    }
     if (res.status === 409) {
       const existing = await this.findUser(input.email, signal);
       if (!existing) {
@@ -167,6 +193,7 @@ export class HttpIdpAdminClient {
       user,
       created: true,
       activationUrl: typeof body?.activation_url === "string" ? body.activation_url : null,
+      ...(asEmailDelivery(body?.email_delivery) ? { emailDelivery: asEmailDelivery(body?.email_delivery) } : {}),
     };
   }
 
@@ -232,7 +259,7 @@ export class HttpIdpAdminClient {
     }
   }
 
-  async cancelProvision(cancellationToken: string): Promise<void> {
+  async cancelProvision(cancellationToken: string, expected?: { id: string; email: string }): Promise<void | "disabled"> {
     const signal = AbortSignal.timeout(IDP_ADMIN_TIMEOUT_MS);
     const tenantId = await this.resolveTenantId(signal);
     const res = await this.admin(`/admin/tenants/${tenantId}/users/cancel-provision`, {
@@ -240,9 +267,29 @@ export class HttpIdpAdminClient {
       signal,
       body: JSON.stringify({ cancellation_token: cancellationToken }),
     });
-    if (res.status !== 204) {
-      throw new IdpAdminError("idp-admin-cancellation-failed", `IdP 无法撤销未激活开通（${res.status}）`, res.status);
+    if (res.status === 204) return;
+    if (res.status === 409 && expected) {
+      const body = await readJsonOrNull(res, signal) as { error?: unknown } | null;
+      if (body?.error === "invalid_state") {
+        const user = await this.findUserByEmail(expected.email);
+        if (user?.id === expected.id && user.status === "disabled") return "disabled";
+      }
     }
+    throw new IdpAdminError("idp-admin-cancellation-failed", `IdP 无法撤销未激活开通（${res.status}）`, res.status);
+  }
+
+  /** 按 user id 撤销未激活开通；409 invalid_state 表示已激活/不可按邀请撤销。 */
+  async cancelProvisionedUser(userId: string): Promise<"cancelled" | "not_provisioned"> {
+    const signal = AbortSignal.timeout(IDP_ADMIN_TIMEOUT_MS);
+    const tenantId = await this.resolveTenantId(signal);
+    const res = await this.admin(`/admin/tenants/${tenantId}/users/cancel-provision`, {
+      method: "POST",
+      signal,
+      body: JSON.stringify({ user_id: userId }),
+    });
+    if (res.status === 204) return "cancelled";
+    if (res.status === 409) return "not_provisioned";
+    throw new IdpAdminError("idp-admin-cancellation-failed", `IdP 无法撤销未激活开通（${res.status}）`, res.status);
   }
 
   /**
@@ -250,15 +297,24 @@ export class HttpIdpAdminClient {
    * 用户可用；IdP 作废旧未消耗 token 并签发新 24h token，一次性返回
    * activation_url。404=用户不存在，409=已激活/已停用（调用方各自映射）。
    */
-  async reissueActivation(userId: string): Promise<{ user: IdpUser; activationUrl: string | null }> {
+  async reissueActivation(userId: string, options: { sendInvitation?: boolean } = {}): Promise<{ user: IdpUser; activationUrl: string | null; emailDelivery?: IdpEmailDelivery }> {
     const tenantId = await this.resolveTenantId();
-    const res = await this.admin(
+    const postReissue = async (sendInvitation: boolean) => this.admin(
       `/admin/tenants/${tenantId}/users/${encodeURIComponent(userId)}/reissue-activation`,
-      { method: "POST" },
+      {
+        method: "POST",
+        ...(sendInvitation ? { body: JSON.stringify({ send_invitation: true }) } : {}),
+      },
     );
-    const body = await res.json().catch(() => null) as
-      | { user?: unknown; activation_url?: unknown; error?: unknown }
+    let res = await postReissue(options.sendInvitation === true);
+    const readBody = async () => await res.json().catch(() => null) as
+      | { user?: unknown; activation_url?: unknown; error?: unknown; email_delivery?: unknown }
       | null;
+    let body = await readBody();
+    if (options.sendInvitation === true && emailDeliveryUnavailable(res, body)) {
+      res = await postReissue(false);
+      body = await readBody();
+    }
     if (res.status === 404) {
       throw new IdpAdminError("idp-admin-user-not-found", `IdP 查无用户 ${userId}`, res.status);
     }
@@ -277,8 +333,22 @@ export class HttpIdpAdminClient {
     return {
       user,
       activationUrl: typeof body?.activation_url === "string" ? body.activation_url : null,
+      ...(asEmailDelivery(body?.email_delivery) ? { emailDelivery: asEmailDelivery(body?.email_delivery) } : {}),
     };
   }
+}
+
+function asEmailDelivery(value: unknown): IdpEmailDelivery | undefined {
+  return value === "sent" || value === "suppressed" || value === "failed" ? value : undefined;
+}
+
+function emailDeliveryUnavailable(
+  res: Response,
+  body: { error?: unknown } | null,
+): boolean {
+  return (res.status === 409 && body?.error === "email_delivery_disabled")
+    || (res.status === 429 && body?.error === "email_rate_limited")
+    || (res.status === 403 && body?.error === "forbidden");
 }
 
 export const IDP_PROVISION_TOKEN_SECRET_NAME = "idp_provision_token";
@@ -319,10 +389,10 @@ export function createProvisionTokenSource(input: {
 export type IdpAdminClientSource = () => Promise<HttpIdpAdminClient | null>;
 
 export function createIdpProvisionCancellation(source: IdpAdminClientSource) {
-  return async (cancellationToken: string): Promise<void> => {
+  return async (cancellationToken: string, expected?: { id: string; email: string }): Promise<void | "disabled"> => {
     const idp = await source();
-    if (!idp) throw new Error("IdP provision token 未配置");
-    await idp.cancelProvision(cancellationToken);
+    if (!idp) throw new IdpAdminError("idp-admin-not-configured", "IdP provision token 未配置");
+    return idp.cancelProvision(cancellationToken, expected);
   };
 }
 

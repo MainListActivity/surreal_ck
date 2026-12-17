@@ -88,6 +88,14 @@ class LedgerTest(unittest.TestCase):
         self.assertFalse(self.ledger.claim_once(CANDIDATE, replace(FACTS, frozen=True), **RELEASE))
         self.assertFalse(contender(str(self.path)))
 
+    def test_unknown_gate_at_due_slot_stops_even_when_later_clear(self):
+        self.add()
+        invoked = []
+        self.assertFalse(dispatch_once(self.ledger, CANDIDATE, FACTS, lambda: invoked.append(True),
+                                       **{**RELEASE, "live_gate": "unknown"}))
+        self.assertFalse(dispatch_once(self.ledger, CANDIDATE, FACTS, lambda: invoked.append(True), **RELEASE))
+        self.assertEqual(invoked, [])
+
     def test_missing_or_replaced_ledger_does_not_recreate(self):
         self.path.unlink()
         with self.assertRaises(FileNotFoundError):

@@ -8,7 +8,7 @@ function fakeConnect(log: string[], opts: { failSigninFor?: string[] } = {}) {
   const connect = () => {
     const session = {
       async connect(url: string, options: Record<string, unknown>) {
-        log.push(`connect:${String(options.database)}`);
+        log.push(options.database === undefined && options.namespace === undefined ? "connect:no-preauth-scope" : "connect:unexpected-scope");
       },
       async signin(input: { access?: string; variables?: { subject?: string; pass?: string } }) {
         const subject = input.variables?.subject ?? "";
@@ -124,7 +124,7 @@ describe("employee runtime session registry", () => {
     });
     const session = await runtime.openSession("ws_a", "user:ve_1");
     expect(session).toBe(runtime.session("ws_a", "user:ve_1"));
-    expect(log).toEqual(["connect:ws_a", "signin:employee:ve-1"]);
+    expect(log).toEqual(["connect:no-preauth-scope", "signin:employee:ve-1"]);
     expect(rootQueries.join("")).toContain("employee_credential");
     // 已注册连接直接复用：不重新 SIGNIN，也不触发窗口失效通知
     const again = await runtime.openSession("ws_a", "user:ve_1");
@@ -165,7 +165,7 @@ function fakeSupervisedConnect(log: string[]) {
     const signins: string[] = [];
     const session = {
       async connect(_url: string, options: Record<string, unknown>) {
-        log.push(`connect:${String(options.database)}`);
+        log.push(options.database === undefined && options.namespace === undefined ? "connect:no-preauth-scope" : "connect:unexpected-scope");
       },
       async signin(input: { access?: string; variables?: { subject?: string } }) {
         signins.push(String(input.variables?.subject ?? ""));

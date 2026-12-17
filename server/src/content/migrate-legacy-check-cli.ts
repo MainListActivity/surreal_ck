@@ -6,10 +6,9 @@ import { closeSurrealBounded, createServerSurreal } from "../db/surreal-close";
 const target = createServerSurreal();
 try {
   await target.connect(env.SURREAL_URL, {
-    namespace: env.SURREAL_NS,
-    database: env.CONTENT_DATABASE,
     authentication: { username: env.SURREAL_ROOT_USER, password: env.SURREAL_ROOT_PASS },
   });
+  await target.use({ namespace: env.SURREAL_NS, database: env.CONTENT_DATABASE });
   console.log(await legacyContentMigrationCompleted(target) ? "pre-start: not-needed" : "pre-start: needed");
 } finally {
   await closeSurrealBounded(target);

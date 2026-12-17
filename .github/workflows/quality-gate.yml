@@ -21,7 +21,7 @@ permissions: {}
 #   单 job 串行 → 6 个并行 job + 聚合 job。覆盖不降级：同一批命令，只改编排。
 #   - checks：lint + typecheck + python 维护测试 + 全部 build（含 docker 镜像）
 #   - server-test（matrix 4 片）：server 单测按 scripts/ci/shard-server-tests.mjs 分片，
-#     353 个测试文件不重不漏（每片跑前自校验）；ffmpeg 依赖文件亲和片 1
+#     server 测试文件不重不漏（每片跑前自校验）；ffmpeg 依赖文件亲和片 1
 #   - web-test：web/shared/ops/marketing 单测
 #   - fork-integration：公司 fork 安装 + surql validate + 真库集成测试 + CLAIMSE2E
 #   - browser-tests：Chromium 三套件（claims portal / office runtime / shadcn）+ 制品
@@ -91,6 +91,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Install exact Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -125,37 +126,40 @@ jobs:
           tar -xzf /tmp/caddy.tgz -C /tmp caddy
           /tmp/caddy version
 
-      - name: Extract fork binary from pinned production image
-        # 在途写边界实证必须用生产同版本 fork（.4+sha.da48181e）；镜像 digest 与
-        # compose 冒烟同源（.env.example 固定注释行），缺失即失败——不允许回退旧版。
-        run: |
-          set -euo pipefail
-          line="$(grep -E '^# ghcr\.io/mainlistactivity/surrealdb-native-quota@sha256:[0-9a-f]{64}$' .env.example | head -1 || true)"
-          if [ -z "$line" ]; then
-            echo "::error::.env.example 缺少生产 fork receipt digest 记录"
-            exit 1
-          fi
-          image="${line#'# '}"
-          docker pull -q "$image" >/dev/null
-          container="$(docker create "$image")"
-          docker cp "$container:/surreal" /tmp/surreal-fork
-          docker rm "$container" >/dev/null
-          chmod +x /tmp/surreal-fork
-          /tmp/surreal-fork version
+      - name: Extract fork binary for pinned production release
+        # 在途写边界实证必须用生产同版本 fork；提取脚本以 .env.example receipt digest
+        # 为版本来源，并钉死镜像资产 sha256、解压二进制 sha256 和 version。
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci/extract-production-fork.sh /tmp/surreal-fork
+
+      - name: Cache pinned PD/TiKV binaries
+        id: tikv-bin-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            /tmp/pd-server
+            /tmp/tikv-server
+          key: pd-tikv-v8.5.0-linux-amd64-v1
 
       - name: Install pinned PD and TiKV binaries
         # 在途写边界实证的生产证据等级要求 TiKV 后端（生产为 TiKV，rocksdb 不算数）。
         # 单节点 PD+TiKV 由测试自举；二进制 sha256 固定校验防供应链替换。
         run: |
           set -euo pipefail
-          curl -sfL -o /tmp/pd.tgz "https://tiup-mirrors.pingcap.com/pd-v8.5.0-linux-amd64.tar.gz"
-          echo "40069970172f0aa14e655a2d5af09aae79c0688fedc47abdae84d7fd9ec34903  /tmp/pd.tgz" | sha256sum -c -
-          tar -xzf /tmp/pd.tgz -C /tmp pd-server
-          curl -sfL -o /tmp/tikv.tgz "https://tiup-mirrors.pingcap.com/tikv-v8.5.0-linux-amd64.tar.gz"
-          echo "bc1266b5a5a82dea39c75f93f84b2d5118b73ad5a82a3f43a370e9f4264257eb  /tmp/tikv.tgz" | sha256sum -c -
-          tar -xzf /tmp/tikv.tgz -C /tmp tikv-server
-          /tmp/pd-server --version | head -1
-          /tmp/tikv-server --version | head -1
+          if [ "${{ steps.tikv-bin-cache.outputs.cache-hit }}" != "true" ]; then
+            curl -sfL -o /tmp/pd.tgz "https://tiup-mirrors.pingcap.com/pd-v8.5.0-linux-amd64.tar.gz"
+            echo "40069970172f0aa14e655a2d5af09aae79c0688fedc47abdae84d7fd9ec34903  /tmp/pd.tgz" | sha256sum -c -
+            tar -xzf /tmp/pd.tgz -C /tmp pd-server
+            curl -sfL -o /tmp/tikv.tgz "https://tiup-mirrors.pingcap.com/tikv-v8.5.0-linux-amd64.tar.gz"
+            echo "bc1266b5a5a82dea39c75f93f84b2d5118b73ad5a82a3f43a370e9f4264257eb  /tmp/tikv.tgz" | sha256sum -c -
+            tar -xzf /tmp/tikv.tgz -C /tmp tikv-server
+          fi
+          # 缓存命中同样校验解压二进制 sha256——缓存投毒与供应链替换同一威胁模型
+          echo "6cfbad02195273ff9953c170c2a476e49cde958f37712a6c38b012d9749a9aac  /tmp/pd-server" | sha256sum -c -
+          echo "8db87da89a54baf8034e7dbbaca6dc0fca9ed1f2a3041e03eaabff402bebd38b  /tmp/tikv-server" | sha256sum -c -
+          /tmp/pd-server --version | sed -n '1p'
+          /tmp/tikv-server --version | sed -n '1p'
 
       - name: Test host maintenance and backup scripts
         env:
@@ -166,26 +170,40 @@ jobs:
           TIKV_BINARY: /tmp/tikv-server
         run: |
           python3 scripts/deploy/render-surrealdb-dropin.test.py
+          python3 scripts/deploy/surrealdb-bg-configure.test.py
           python3 scripts/deploy/surrealdb-upgrade.test.py
           python3 scripts/deploy/test_release_admission.py
-          node --test scripts/ci/manual-report-input.test.mjs scripts/ci/public-rum-reports.test.mjs scripts/ci/ensure-rum-d1.test.mjs
+          node --test scripts/ci/manual-report-input.test.mjs scripts/ci/public-rum-reports.test.mjs scripts/ci/ensure-rum-d1.test.mjs scripts/ci/worker-usage-report.test.mjs scripts/ci/edge-route-report.test.mjs
           python3 scripts/deploy/surrealdb-tikv-transfer.test.py
           python3 scripts/deploy/surrealdb-offsite-backup.test.py
           python3 scripts/deploy/delivery-state-backup.test.py
           python3 -B scripts/deploy/meeting-evidence-backup.test.py
           python3 scripts/deploy/ops-alert/sck-ops-alert.test.py
-          python3 scripts/deploy/gap-alert/evaluate_run_test.py
+          python3 -B scripts/deploy/cf-usage-alert/sck-cf-usage-alert.test.py
+          python3 -B scripts/deploy/entitlement-patrol/sck-entitlement-patrol.test.py
+          node cloudflare/compat-runtime.test.mjs
+          python3 -B scripts/deploy/synth-monitor/sck-test-subject-expiry.test.py
+          python3 -B scripts/deploy/host-health/sck-host-health.test.py
+          python3 scripts/deploy/gap-alert/evaluate_main_gap_test.py
+          python3 scripts/deploy/gap-alert/deploy_gap_workflow_test.py
           python3 -m unittest discover -s scripts/deploy/backup-window -p "*_test.py" -v
           # TiKV 自检要求 fd 上限 ≥ 123880；runner 硬上限 65536 不可提权，
           # 故在途写边界模块单独以 sudo 运行（root 可提硬上限；非 root 运行时该模块自动 skip）。
           sudo -E python3 -B scripts/deploy/backup-window/sck_inflight_boundary_test.py
           python3 -m unittest discover -s scripts/deploy/maintenance-fence -p "test_fence.py" -v
           python3 scripts/production-probe.test.py
-          bun test cloudflare/probe-worker.test.ts cloudflare/edge-proxy.rum-error.test.ts cloudflare/edge-proxy.api-perf.test.ts
+          python3 scripts/security-scan.test.py
+          python3 scripts/synth/post-login-monitor.test.py
+          python3 scripts/deploy/prod-renewal-workflow.test.py
+          bun test cloudflare/probe-worker.test.ts cloudflare/edge-proxy.rum-error.test.ts cloudflare/edge-proxy.api-perf.test.ts cloudflare/edge-proxy.metrics.test.ts
           bash scripts/ci/audit-dependencies.sh
+          git fetch -q origin "${{ github.base_ref || 'main' }}" 2>/dev/null || true
+          node scripts/ci/check-migration-rollback.mjs "origin/${{ github.base_ref || 'main' }}"
           systemd-analyze verify scripts/deploy/delivery/surreal-ck-delivery-backup.service \
             scripts/deploy/delivery/surreal-ck-delivery-backup-alert.service \
-            scripts/deploy/delivery/surreal-ck-delivery-backup.timer
+            scripts/deploy/delivery/surreal-ck-delivery-backup.timer \
+            scripts/deploy/host-health/sck-host-health.service \
+            scripts/deploy/host-health/sck-host-health.timer
 
       - name: Check read-only backup monitor with rclone v1.53.3
         run: |
@@ -306,9 +324,20 @@ jobs:
         if: matrix.shard == 1
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
 
+      - name: Install pinned LiveKit server binary
+        # 真实跨进程重启回归需要真实 LiveKit 上游（signal-only 在场链）。
+        # 单二进制、sha256 固定校验防供应链替换，与 caddy/tikv 同一钉版约定。
+        run: |
+          set -euo pipefail
+          curl -sfL -o /tmp/livekit.tgz "https://github.com/livekit/livekit/releases/download/v1.9.0/livekit_1.9.0_linux_amd64.tar.gz"
+          echo "dd6da23f3fab72cc75993ec3a6a579acee075e292a0c46d8d880698d1a397ac5  /tmp/livekit.tgz" | sha256sum -c -
+          tar -xzf /tmp/livekit.tgz -C /tmp livekit-server
+          /tmp/livekit-server --version
+
       - name: Test server shard
         env:
           RUN_DELIVERY_DRY_RUN: "1"
+          LIVEKIT_BIN: /tmp/livekit-server
         run: |
           set -euo pipefail
           cd server
@@ -496,18 +525,39 @@ jobs:
             ./ai/office/claims-risk-dispatcher.integration.test.ts ./ai/office/employee-trigger-runtime.integration.test.ts \
             ./ai/office/employee-trigger-runtime.ver04.integration.test.ts ./ai/office/employee-trigger-runtime.ver05.integration.test.ts \
             ./ai/office/employee-trigger-runtime.ver06.integration.test.ts ./ai/office/employee-trigger-runtime.ver06-shutdown-gate.integration.test.ts \
+            ./ai/office/workspace-template-reapply.integration.test.ts \
             --preload ./test/setup-env.ts
           pnpm --filter @surreal-ck/web exec bun test ./src/lib/claims-interest.integration.test.ts \
             ./src/lib/claims-reconcile.integration.test.ts ./src/lib/claims-multidim-sync.integration.test.ts \
             ./src/lib/meeting/meeting-notes.integration.test.ts ./src/lib/case-dossier-export.test.ts \
             ./src/features/observer/observer-api.integration.test.ts
+          # 运营控制台归档筛选 + keyset 翻页的真库回归（自起内存库，不依赖 18000 共享实例）：
+          # 该测试覆盖 /ops/ 配额动作验收的 archived/keyset 分页行为，必须留在质量门内防朽。
+          pnpm --filter @surreal-ck/server exec bun test ./src/quota/quota-ops-console-search.integration.test.ts \
+            --preload ./test/setup-env.ts
+          # 配额生命周期真库回归（自起内存库）：含「清空 billing account 被拒」等确定性拒绝路径。
+          # --timeout 60000：beforeAll 要跑全部 system 迁移 + 计划种子，远超默认 5s 钩子上限。
+          RUN_LOCAL_SURREALDB_QUOTA_LIFECYCLE_TESTS=1 \
+            pnpm --filter @surreal-ck/server exec bun test ./src/quota/subscription-lifecycle.integration.test.ts \
+            --preload ./test/setup-env.ts --timeout 60000
 
       - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
         with:
           node-version: "22"
           package-manager-cache: false
 
+      - name: Cache pinned PD/TiKV binaries
+        id: tikv-bin-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            /tmp/pd-server
+            /tmp/tikv-server
+          key: pd-tikv-v8.5.0-linux-amd64-v1
+
       - name: TiKV+drain 开通与 WSS 到期回归（排水配置与生产一致）
+        env:
+          GH_TOKEN: ${{ github.token }}
         # 生产 fork 自 2026-12-05 开启 SURREAL_QUOTA_WRITE_FENCE_DRAIN=true（TiKV 后端）：
         # 该模式下 fork 拒绝写事务内的配额策略变更，rocksdb/memory 引擎有意豁免该检查，
         # 因此只有 TiKV 后端的集成测试能守住这条生产约束。fork 二进制提取自生产镜像
@@ -515,21 +565,18 @@ jobs:
         # 的生产默认同源读取，配置漂移在结构上不可能发生。
         run: |
           set -euo pipefail
-          line="$(grep -E '^# ghcr\.io/mainlistactivity/surrealdb-native-quota@sha256:[0-9a-f]{64}$' .env.example | head -1)"
-          test -n "$line"
-          image="${line#'# '}"
-          docker pull -q "$image" >/dev/null
-          container="$(docker create "$image")"
-          docker cp "$container:/surreal" /tmp/surreal-fork-tikv
-          docker rm "$container" >/dev/null
-          chmod +x /tmp/surreal-fork-tikv
-          /tmp/surreal-fork-tikv version
-          curl -sfL -o /tmp/pd.tgz "https://tiup-mirrors.pingcap.com/pd-v8.5.0-linux-amd64.tar.gz"
-          echo "40069970172f0aa14e655a2d5af09aae79c0688fedc47abdae84d7fd9ec34903  /tmp/pd.tgz" | sha256sum -c -
-          tar -xzf /tmp/pd.tgz -C /tmp pd-server
-          curl -sfL -o /tmp/tikv.tgz "https://tiup-mirrors.pingcap.com/tikv-v8.5.0-linux-amd64.tar.gz"
-          echo "bc1266b5a5a82dea39c75f93f84b2d5118b73ad5a82a3f43a370e9f4264257eb  /tmp/tikv.tgz" | sha256sum -c -
-          tar -xzf /tmp/tikv.tgz -C /tmp tikv-server
+          scripts/ci/extract-production-fork.sh /tmp/surreal-fork-tikv
+          if [ "${{ steps.tikv-bin-cache.outputs.cache-hit }}" != "true" ]; then
+            curl -sfL -o /tmp/pd.tgz "https://tiup-mirrors.pingcap.com/pd-v8.5.0-linux-amd64.tar.gz"
+            echo "40069970172f0aa14e655a2d5af09aae79c0688fedc47abdae84d7fd9ec34903  /tmp/pd.tgz" | sha256sum -c -
+            tar -xzf /tmp/pd.tgz -C /tmp pd-server
+            curl -sfL -o /tmp/tikv.tgz "https://tiup-mirrors.pingcap.com/tikv-v8.5.0-linux-amd64.tar.gz"
+            echo "bc1266b5a5a82dea39c75f93f84b2d5118b73ad5a82a3f43a370e9f4264257eb  /tmp/tikv.tgz" | sha256sum -c -
+            tar -xzf /tmp/tikv.tgz -C /tmp tikv-server
+          fi
+          # 缓存命中同样校验解压二进制 sha256——缓存投毒与供应链替换同一威胁模型
+          echo "6cfbad02195273ff9953c170c2a476e49cde958f37712a6c38b012d9749a9aac  /tmp/pd-server" | sha256sum -c -
+          echo "8db87da89a54baf8034e7dbbaca6dc0fca9ed1f2a3041e03eaabff402bebd38b  /tmp/tikv-server" | sha256sum -c -
           chmod +x scripts/ci/tikv-drain-fixture.sh
           export PD_BINARY=/tmp/pd-server TIKV_BINARY=/tmp/tikv-server FORK_BINARY=/tmp/surreal-fork-tikv
           cd server
@@ -540,6 +587,15 @@ jobs:
           ../scripts/ci/tikv-drain-fixture.sh -- env \
             RUN_LOCAL_SURREALDB_TEST_SUBJECT_TESTS=1 SURREAL_TEST_KIT_TIKV=1 \
             bun test ./src/test-kit/service.integration.test.ts --preload ./test/setup-env.ts --timeout 150000
+          # 生产阶段 A 门禁：fork 以渲染器完整能力串（含 --deny-guests）启动，
+          # origin 必须从空 TiKV keyspace 完成 production 冷启动；不得只测浏览器/OIDC 路径。
+          DENY_GUESTS_COLDSTART=1 ../scripts/ci/tikv-drain-fixture.sh -- env \
+            RUN_LOCAL_SURREALDB_DENY_GUESTS_COLDSTART_TESTS=1 \
+            bun test ./src/startup-deny-guests.integration.test.ts --preload ./test/setup-env.ts --timeout 300000
+          # 启动期 db 退避等待门禁：先起 origin 后起 db 自愈 + 不兼容硬失败。
+          # fork 单进程 rocksdb 后端（生产认证后端），不经 tikv 夹具。
+          env RUN_LOCAL_STARTUP_DB_WAIT_TESTS=1 FORK_BINARY=/tmp/surreal-fork-tikv \
+            bun test ./src/startup-db-wait.integration.test.ts --preload ./test/setup-env.ts --timeout 300000
 
           node --test ../scripts/qa/wss-expiry.test.mjs
           WSS_EXPIRY_TLS=1 ../scripts/ci/tikv-drain-fixture.sh -- node ../scripts/ci/wss-expiry-fixture.mjs
@@ -617,6 +673,12 @@ jobs:
       - name: Test silent renewal negatives in Chromium
         id: silent-renew-browser
         run: pnpm --filter @surreal-ck/web test:silent-renew-browser
+
+      # 转写启动提示的组件挂载实证（dot 复核硬要求，2026-12-11）：延迟 API/延迟 provider/
+      # 断线重连三窗——提示必须真实渲染可见，不能只测状态机。
+      - name: Test private meeting transcript startup in Chromium
+        id: private-meeting-browser
+        run: pnpm --filter @surreal-ck/web test:private-meeting-browser
 
       - name: Test silent renewal against real ma_hono in Chromium
         id: silent-renew-real-idp-browser

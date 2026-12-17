@@ -64,6 +64,66 @@ describe("G2 HttpIdpAdminClient (provision token)", () => {
     expect(JSON.stringify(log)).not.toContain("password");
   });
 
+  test.each([
+    [409, "email_delivery_disabled"],
+    [429, "email_rate_limited"],
+    [403, "forbidden"],
+  ] as const)("邮件通道不可用（%i %s）时回退为可复制激活链接", async (status, error) => {
+    const success = {
+      status: 201,
+      body: {
+        user: { id: "u-1", email: "lawyer@example.com", display_name: "陈律师", status: "provisioned" },
+        activation_url: "https://o.maplayer.top/activate-account?token=MANUAL_COPY",
+      },
+    };
+    const { impl, log } = fakeFetch(baseHandlers({
+      "POST /admin/tenants/t-1/users": (req) => req.body && Reflect.get(req.body, "send_invitation") === true
+        ? { status, body: { error } }
+        : success,
+    }));
+    const client = new HttpIdpAdminClient(CONFIG, impl);
+    const result = await client.ensureUser({ email: "lawyer@example.com", displayName: "陈律师", sendInvitation: true });
+    expect(result.created).toBe(true);
+    expect(result.activationUrl).toBe("https://o.maplayer.top/activate-account?token=MANUAL_COPY");
+    const posts = log.filter((r) => r.method === "POST" && r.url === "/admin/tenants/t-1/users");
+    expect(posts).toHaveLength(2);
+    expect(posts[0]?.body).toMatchObject({ send_invitation: true });
+    expect(posts[1]?.body).not.toHaveProperty("send_invitation");
+  });
+
+  test("邮件投递失败仍使用 IdP 返回的一次性链接；重签发同样回退", async () => {
+    const { impl, log } = fakeFetch(baseHandlers({
+      "POST /admin/tenants/t-1/users": () => ({
+        status: 201,
+        body: {
+          user: { id: "u-1", email: "lawyer@example.com", display_name: "陈律师", status: "provisioned" },
+          activation_url: "https://o.maplayer.top/activate-account?token=MAIL_FAILED_COPY",
+          email_delivery: "failed",
+        },
+      }),
+      "POST /admin/tenants/t-1/users/u-1/reissue-activation": (req) => req.body && Reflect.get(req.body, "send_invitation") === true
+        ? { status: 409, body: { error: "email_delivery_disabled" } }
+        : {
+            status: 200,
+            body: {
+              user: { id: "u-1", email: "lawyer@example.com", display_name: "陈律师", status: "provisioned" },
+              activation_url: "https://o.maplayer.top/activate-account?token=REISSUE_MANUAL",
+            },
+          },
+    }));
+    const client = new HttpIdpAdminClient(CONFIG, impl);
+    const created = await client.ensureUser({ email: "lawyer@example.com", displayName: "陈律师", sendInvitation: true });
+    expect(created.activationUrl).toContain("MAIL_FAILED_COPY");
+    expect(created.emailDelivery).toBe("failed");
+    const reissued = await client.reissueActivation("u-1", { sendInvitation: true });
+    expect(reissued.activationUrl).toContain("REISSUE_MANUAL");
+    expect(reissued.emailDelivery).toBeUndefined();
+    const reissuePosts = log.filter((r) => r.url === "/admin/tenants/t-1/users/u-1/reissue-activation");
+    expect(reissuePosts).toHaveLength(2);
+    expect(reissuePosts[0]?.body).toEqual({ send_invitation: true });
+    expect(reissuePosts[1]?.body).toBeUndefined();
+  });
+
   test("带撤销证明的建号与撤销分别限定等待时长", async () => {
     const { impl, log } = fakeFetch(baseHandlers({
       // test-kit 开通（带撤销凭证）必须走专用开户入口（dot 复核终版：显式来源证明）
@@ -83,6 +143,59 @@ describe("G2 HttpIdpAdminClient (provision token)", () => {
     expect(provision?.signal).toBe(tenant?.signal);
     expect(cancel?.signal).toBeInstanceOf(AbortSignal);
     expect(cancel?.signal).not.toBe(provision?.signal);
+  });
+
+  test("按 user id 撤销未激活邀请：请求只携带 user_id，409 映射为 not_provisioned", async () => {
+    let status = 204;
+    const { impl, log } = fakeFetch(baseHandlers({
+      "POST /admin/tenants/t-1/users/cancel-provision": () => ({ status, body: status === 409 ? { error: "invalid_state" } : null }),
+    }));
+    const client = new HttpIdpAdminClient(CONFIG, impl);
+
+    expect(await client.cancelProvisionedUser("u-1")).toBe("cancelled");
+    expect(log.at(-1)?.body).toEqual({ user_id: "u-1" });
+    expect(JSON.stringify(log.at(-1)?.body)).not.toContain("cancellation_token");
+    status = 409;
+    expect(await client.cancelProvisionedUser("u-1")).toBe("not_provisioned");
+  });
+
+  test("仅对 IdP 409 invalid_state 后精确核对的已禁用账号返回 disabled", async () => {
+    let status = "disabled";
+    let id = "u-1";
+    let error = "invalid_state";
+    const email = "lawyer@example.com";
+    const { impl, log } = fakeFetch(baseHandlers({
+      "POST /admin/tenants/t-1/users/cancel-provision": () => ({ status: 409, body: { error } }),
+      "GET /admin/tenants/t-1/users": () => ({ status: 200, body: { users: [{ id, email, status }] } }),
+    }));
+    const client = new HttpIdpAdminClient(CONFIG, impl);
+    const proof = crypto.randomUUID();
+    const expected = { id, email };
+    expect(await client.cancelProvision(proof, expected)).toBe("disabled");
+    status = "active";
+    await expect(client.cancelProvision(proof, expected)).rejects.toMatchObject({ status: 409 });
+    status = "disabled";
+    id = "u-other";
+    await expect(client.cancelProvision(proof, expected)).rejects.toMatchObject({ status: 409 });
+    error = "unexpected";
+    await expect(client.cancelProvision(proof, expected)).rejects.toMatchObject({ status: 409 });
+    expect(log.at(-1)?.method).toBe("POST");
+    expect(log.some((entry) => entry.method === "PATCH")).toBe(false);
+  });
+
+  test("409 后核对用户时，响应体读取超时不被归为永久冲突", async () => {
+    const { impl } = fakeFetch(baseHandlers({
+      "POST /admin/tenants/t-1/users/cancel-provision": () => ({ status: 409, body: { error: "invalid_state" } }),
+    }));
+    const timeout = new DOMException("fixture", "TimeoutError");
+    const client = new HttpIdpAdminClient(CONFIG, async (url, init) => {
+      if (new URL(url).pathname === "/admin/tenants/t-1/users") {
+        return new Response(new ReadableStream({ start(controller) { controller.error(timeout); } }));
+      }
+      return impl(url, init);
+    });
+    await expect(client.cancelProvision(crypto.randomUUID(), { id: "u-1", email: "lawyer@example.com" }))
+      .rejects.toBe(timeout);
   });
 
   test("409 → 列表按邮箱幂等复用，不重发激活链接", async () => {

@@ -71,3 +71,38 @@ for (const [scenario, expected] of [
   await expect(workspaceRoundtrip(page, f.first, f.other, m => markers.push(m))).rejects.toThrow("D45_OUTBOUND_PANEL_SELECTED_FAILED");
   expect(markers).toEqual(["D45_OUTBOUND_PANEL_PHASE_AFTER_ROUTE","D45_OUTBOUND_PANEL_STATE_OPEN", ...expected.map(code => "D45_OUTBOUND_PANEL_" + code), "D45_OUTBOUND_PANEL_SELECTED_FAILED", "D45_FALLBACK_VERIFIED"]);
 });
+
+for (const [scenario, expected] of [
+  ["http503", "RELOAD_REJECTED"], ["cancel", "RELOAD_FAILED"],
+  ["members503", "MEMBERSHIP_STATUS_REJECTED"], ["badJSON", "MEMBERSHIP_PARSE_FAILED"],
+  ["badShape", "MEMBERSHIP_SHAPE_FAILED"],
+] as const) test("D45 restart setup: " + scenario, async ({ page }) => {
+  const f = await fixture(page, true);
+  await page.route("**/*", async route => {
+    if (route.request().isNavigationRequest()) {
+      if (scenario === "http503") return route.fulfill({ status: 503, body: "SYNTH_PRIVATE_CANARY" });
+      if (scenario === "cancel") return route.abort("aborted");
+    }
+    if (new URL(route.request().url()).pathname === "/api/session/workspaces") {
+      if (scenario === "members503") return route.fulfill({ status: 503, body: "SYNTH_PRIVATE_CANARY" });
+      if (scenario === "badJSON") return route.fulfill({ body: "SYNTH_PRIVATE_CANARY" });
+      if (scenario === "badShape") return route.fulfill({ json: { workspaces: [{name: 42}] } });
+    }
+    return route.fallback();
+  });
+  const markers: string[] = [];
+  await expect(workspaceRoundtrip(page, f.first, f.other, m => markers.push(m))).rejects.toThrow("D45_START_" + expected);
+  expect(markers).toEqual(["D45_START_" + expected]);
+  expect(f.switches).toEqual([]);
+});
+
+test("D45 remount after reload: detached trigger is panel-open failure, not generic", async ({ page }) => {
+  const f = await fixture(page, true);
+  await page.route("**/*", route => route.request().isNavigationRequest()
+    ? route.fulfill({contentType:"text/html",body:'<div>SYNTH_PRIVATE_CANARY</div><script>fetch("/api/session/workspaces")</script>'})
+    : route.fallback());
+  const markers: string[] = [];
+  await expect(workspaceRoundtrip(page, f.first, f.other, m => markers.push(m))).rejects.toThrow("D45_START_PANEL_OPEN_FAILED");
+  expect(markers).toEqual(["D45_START_PANEL_OPEN_FAILED"]);
+  expect(f.switches).toEqual([]);
+});

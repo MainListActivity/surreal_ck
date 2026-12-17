@@ -1,3 +1,4 @@
+import { editorRuntime } from "./i18n/editor-runtime";
 import type { AddWorkspaceMemberRequest } from "@surreal-ck/shared/dto";
 import { api as defaultApi } from "./api";
 import type { SurrealConn } from "./surreal";
@@ -12,7 +13,7 @@ export type WorkspaceMember = {
 
 export type AddMemberInput = AddWorkspaceMemberRequest;
 
-export type MemberWriteResult = { ok: true } | { ok: false; message: string };
+export type MemberWriteResult = { ok: true; activationUrl?: string | null } | { ok: false; message: string };
 
 export type MemberEndpointResponse = {
   ok: boolean;
@@ -116,11 +117,14 @@ function responseMessage(body: unknown, fallback: string): string {
 async function normalizeWrite(run: () => Promise<MemberEndpointResponse>): Promise<MemberWriteResult> {
   try {
     const response = await run();
-    if (response.ok) return { ok: true };
+    if (response.ok) {
+      const body = await response.json().catch(() => null) as { activation_url?: unknown } | null;
+      return typeof body?.activation_url === "string" ? { ok: true, activationUrl: body.activation_url } : { ok: true };
+    }
     const body = await response.json().catch(() => null);
     return {
       ok: false,
-      message: responseMessage(body, `请求失败${response.status ? ` (${response.status})` : ""}`),
+      message: responseMessage(body, editorRuntime().requestFailed(response.status ? ` (${response.status})` : "")),
     };
   } catch (err) {
     return { ok: false, message: err instanceof Error ? err.message : String(err) };

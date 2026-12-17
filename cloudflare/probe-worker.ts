@@ -1,14 +1,14 @@
 /**
- * 生产外部拨测 worker：Cloudflare Cron Trigger 每分钟一轮，独立于 origin 主机与 GitHub 控制面。
+ * 生产外部拨测 worker：Cloudflare Cron Trigger 每 5 分钟一轮，独立于 origin 主机与 GitHub 控制面。
  *
  * 移植自 scripts/production-probe.py：可用性检查（app-health / runtime-version / 营销 en+zh /
- * app-asset / SurrealDB WSS 握手 / IdP discovery）与公开契约检查（11 项，每 15 分钟一轮）。
+ * app-asset / SurrealDB WSS 握手 / IdP discovery；IdP discovery 每 15 分钟）与公开契约检查（11 项，每 30 分钟一轮）。
  * 状态机语义与 python 版一致：连续两轮失败才告警、恢复发恢复通知、incident key 相同——
  * 公司 ops_alert 以 key 去重，本 worker 与 GitHub Actions 兜底拨测不会重复建 incident。
  *
  * D58 起状态与运行历史存 D1（强一致，顺带解决 KV 边缘缓存导致的 deliveryAttempts 低估）：
  *   - probe_state 单行 JSON 状态机——只在语义变化时写（健康轮零写入）
- *   - probe_runs 每轮一行（1440 行/天，D1 免费写额度 10 万行/天，占比 1.4%），48h 截尾
+ *   - probe_runs 每轮一行（288 行/天，D1 免费写额度 10 万行/天，占比 0.3%），48h 截尾
  * KV 写入降为 0——KV 免费额度 1000 次/天曾被本 worker 单独打爆（2880 次/天，D58）。
  */
 
@@ -37,6 +37,8 @@ export interface Env {
   OPS_ALERT_COMPANY_ACCESS?: string;
   CLAIMS_TEMPLATE_SHA256_CREDITOR_ROSTER?: string;
   CLAIMS_TEMPLATE_SHA256_ENTERPRISE_LEDGER?: string;
+  WORKERS_BUDGET_WARNING_RATIO?: string;
+  WORKERS_BUDGET_CRITICAL_RATIO?: string;
 }
 
 const USER_AGENT = "sck-production-probe/2.0";
@@ -47,7 +49,13 @@ const IDP_BASE = "https://o.maplayer.top/t/ck";
 const ALERT_SOURCE = "surreal-ck-host";
 const INCIDENT_KEY = "production-external-probe:public-surface";
 const CONTRACT_INCIDENT_KEY = "production-external-probe:public-contract";
-const CONTRACT_INTERVAL_MS = 15 * 60 * 1000;
+const CONTRACT_INTERVAL_MS = 30 * 60 * 1000;
+// GitHub Actions schedule 自身不可信：probe worker 独立存在于 Cloudflare cron，
+// 每小时核对两仓 security-scan 最近 success；36 小时无成功即 incident。
+const SECURITY_SCAN_INTERVAL_MS = 60 * 60 * 1000;
+const SECURITY_SCAN_STALE_MS = 36 * 60 * 60 * 1000;
+const SECURITY_SCAN_REPOS = ["MainListActivity/surreal_ck", "MainListActivity/ma_hono"] as const;
+const FAILURE_CONFIRMATION_DELAY_MS = 15 * 1000;
 const RUN_RETENTION_MS = 48 * 3600 * 1000;
 const MAX_BODY_BYTES = 512 * 1024;
 const HTTP_TIMEOUT_MS = 8000;
@@ -63,7 +71,23 @@ export interface CheckResult {
   error?: string;
 }
 
-interface ProbeState {
+export interface IncidentSection {
+  consecutiveFailures: number;
+  incidentOpen: boolean;
+  incidentStartedAt: string | null;
+  firstFailureAt: string | null;
+  incidentAlert: AlertBody | null;
+  incidentAlertDelivered: boolean;
+  pendingRecoveryAlert: AlertBody | null;
+  deliveryAttempts?: Record<string, number>;
+}
+
+export interface SecurityScanWatchdogState {
+  lastRunAt: string | null;
+  repos: Record<string, IncidentSection & { lastRunAt: string | null }>;
+}
+
+export interface ProbeState {
   version: number;
   consecutiveFailures: number;
   incidentOpen: boolean;
@@ -75,21 +99,39 @@ interface ProbeState {
   deliveries: DeliveryRecord[];
   kvBudget?: KvBudgetState;
   d1Budget?: KvBudgetState;
-  contract: {
-    consecutiveFailures: number;
-    incidentOpen: boolean;
-    incidentStartedAt: string | null;
-    firstFailureAt: string | null;
-    lastRunAt: string | null;
-    incidentAlert: AlertBody | null;
-    incidentAlertDelivered: boolean;
-    pendingRecoveryAlert: AlertBody | null;
-  };
+  workersBudget?: WorkersBudgetState;
+  contract: IncidentSection & { lastRunAt: string | null };
+  securityScan: SecurityScanWatchdogState;
 }
 
 
 function truncate(text: string, limit = 300): string {
   return text.length <= limit ? text : `${text.slice(0, limit - 1)}…`;
+}
+
+function initialIncidentSection(): IncidentSection {
+  return {
+    consecutiveFailures: 0,
+    incidentOpen: false,
+    incidentStartedAt: null,
+    firstFailureAt: null,
+    incidentAlert: null,
+    incidentAlertDelivered: false,
+    pendingRecoveryAlert: null,
+  };
+}
+
+function securityScanSlug(repo: string): string {
+  return repo.split("/").pop() ?? repo;
+}
+
+function initialSecurityScanState(): SecurityScanWatchdogState {
+  return {
+    lastRunAt: null,
+    repos: Object.fromEntries(SECURITY_SCAN_REPOS.map(repo => [
+      securityScanSlug(repo), { ...initialIncidentSection(), lastRunAt: null },
+    ])),
+  };
 }
 
 function initialState(): ProbeState {
@@ -103,11 +145,28 @@ function initialState(): ProbeState {
     incidentAlertDelivered: false,
     pendingRecoveryAlert: null,
     deliveries: [],
-    contract: {
-      consecutiveFailures: 0, incidentOpen: false, incidentStartedAt: null, firstFailureAt: null, lastRunAt: null,
-      incidentAlert: null, incidentAlertDelivered: false, pendingRecoveryAlert: null,
-    },
+    contract: { ...initialIncidentSection(), lastRunAt: null },
+    securityScan: initialSecurityScanState(),
   };
+}
+
+function sanitizeIncidentSection(raw: unknown): IncidentSection {
+  const section = initialIncidentSection();
+  if (!raw || typeof raw !== "object") return section;
+  const input = raw as Record<string, unknown>;
+  if (typeof input.consecutiveFailures === "number" && input.consecutiveFailures >= 0) {
+    section.consecutiveFailures = Math.floor(input.consecutiveFailures);
+  }
+  if (input.incidentOpen === true) section.incidentOpen = true;
+  if (typeof input.incidentStartedAt === "string" && input.incidentStartedAt) section.incidentStartedAt = input.incidentStartedAt;
+  if (typeof input.firstFailureAt === "string" && input.firstFailureAt) section.firstFailureAt = input.firstFailureAt;
+  if (input.incidentAlert && typeof input.incidentAlert === "object") section.incidentAlert = input.incidentAlert as AlertBody;
+  if (input.incidentAlertDelivered === true) section.incidentAlertDelivered = true;
+  if (input.pendingRecoveryAlert && typeof input.pendingRecoveryAlert === "object") section.pendingRecoveryAlert = input.pendingRecoveryAlert as AlertBody;
+  if (input.deliveryAttempts && typeof input.deliveryAttempts === "object") {
+    section.deliveryAttempts = input.deliveryAttempts as Record<string, number>;
+  }
+  return section;
 }
 
 function sanitizeState(raw: unknown): ProbeState {
@@ -133,24 +192,27 @@ function sanitizeState(raw: unknown): ProbeState {
   if (Array.isArray(input.deliveries)) state.deliveries = input.deliveries as DeliveryRecord[];
   if (input.kvBudget && typeof input.kvBudget === "object") state.kvBudget = input.kvBudget as KvBudgetState;
   if (input.d1Budget && typeof input.d1Budget === "object") state.d1Budget = input.d1Budget as KvBudgetState;
+  if (input.workersBudget && typeof input.workersBudget === "object") state.workersBudget = input.workersBudget as WorkersBudgetState;
   const contract = input.contract as Record<string, unknown> | undefined;
   if (contract && typeof contract === "object") {
-    if (typeof contract.consecutiveFailures === "number" && contract.consecutiveFailures >= 0) {
-      state.contract.consecutiveFailures = Math.floor(contract.consecutiveFailures);
-    }
-    if (contract.incidentOpen === true) state.contract.incidentOpen = true;
-    if (typeof contract.incidentStartedAt === "string" && contract.incidentStartedAt) {
-      state.contract.incidentStartedAt = contract.incidentStartedAt;
-    }
-    if (typeof contract.firstFailureAt === "string" && contract.firstFailureAt) {
-      state.contract.firstFailureAt = contract.firstFailureAt;
-    }
-    if (contract.incidentAlert && typeof contract.incidentAlert === "object") state.contract.incidentAlert = contract.incidentAlert as AlertBody;
-    if (contract.incidentAlertDelivered === true) state.contract.incidentAlertDelivered = true;
-    if (contract.pendingRecoveryAlert && typeof contract.pendingRecoveryAlert === "object") {
-      state.contract.pendingRecoveryAlert = contract.pendingRecoveryAlert as AlertBody;
-    }
+    state.contract = { ...sanitizeIncidentSection(contract), lastRunAt: null };
     if (typeof contract.lastRunAt === "string" && contract.lastRunAt) state.contract.lastRunAt = contract.lastRunAt;
+  }
+  const securityScan = input.securityScan as Record<string, unknown> | undefined;
+  if (securityScan && typeof securityScan === "object") {
+    if (typeof securityScan.lastRunAt === "string" && securityScan.lastRunAt) state.securityScan.lastRunAt = securityScan.lastRunAt;
+    const repos = securityScan.repos as Record<string, unknown> | undefined;
+    if (repos && typeof repos === "object") {
+      for (const repo of SECURITY_SCAN_REPOS) {
+        const slug = securityScanSlug(repo);
+        const rawSection = repos[slug] as Record<string, unknown> | undefined;
+        if (!rawSection || typeof rawSection !== "object") continue;
+        state.securityScan.repos[slug] = { ...sanitizeIncidentSection(rawSection), lastRunAt: null };
+        if (typeof rawSection.lastRunAt === "string" && rawSection.lastRunAt) {
+          state.securityScan.repos[slug]!.lastRunAt = rawSection.lastRunAt;
+        }
+      }
+    }
   }
   return state;
 }
@@ -266,7 +328,7 @@ export function checkWss(url: string): Promise<CheckResult> {
       }, WSS_TIMEOUT_MS);
       try {
         // 必须带子协议：fork 服务端对无 sec-websocket-protocol 的升级连打三条
-        // deprecation warn（本拨测每分钟一轮即 4320 行/天噪声）；拨测只验证握手，
+        // deprecation warn（本拨测每 5 分钟一轮即 864 行/天噪声）；拨测只验证握手，
         // 声明 cbor 与真实客户端一致，不改变探测语义。
         const ws = new WebSocket(url, "cbor");
         try {
@@ -298,22 +360,46 @@ export function checkWss(url: string): Promise<CheckResult> {
   });
 }
 
-export function runAvailabilityChecks(): Promise<CheckResult[]> {
-  return Promise.all([
+export function shouldRunIdpAvailabilityCheck(now: Date): boolean {
+  // Cloudflare cron 每 5 分钟一轮；IdP discovery 是公开缓存元数据，降低到每 15 分钟
+  // 可省下 Cloudflare Workers 入站请求（cache hit 也计费），故障发现上限从 5 分钟变为 15 分钟。
+  return now.getUTCMinutes() % 15 === 0;
+}
+
+export function runAvailabilityChecks(now = new Date()): Promise<CheckResult[]> {
+  const checks = [
     checkJsonEndpoint("app-health", `${APP_BASE}/health`, validateHealthPayload),
     checkJsonEndpoint("runtime-version", `${APP_BASE}/runtime-version.json`, validateRuntimePayload),
     checkMarketingPage("marketing-home-en", "/", "/"),
     checkMarketingPage("marketing-home-zh", "/zh/", "/zh/"),
     checkAppAsset(),
     checkWss(SURREAL_WS_URL),
-    // IdP discovery 提升为可用性检查：登录链断裂与站点宕机同属用户不可达。
-    checkJsonEndpoint("idp-discovery", `${IDP_BASE}/.well-known/oauth-authorization-server`, (payload) => {
+  ];
+  // IdP discovery 提升为可用性检查：登录链断裂与站点宕机同属用户不可达。
+  if (shouldRunIdpAvailabilityCheck(now)) {
+    checks.push(checkJsonEndpoint("idp-discovery", `${IDP_BASE}/.well-known/oauth-authorization-server`, (payload) => {
       const data = payload as Record<string, unknown>;
       if (data.issuer !== IDP_BASE) throw new Error(`IdP issuer 不匹配：${String(data.issuer)}`);
       const methods = data.code_challenge_methods_supported;
       if (!Array.isArray(methods) || !methods.includes("S256")) throw new Error("IdP 未声明 PKCE S256");
-    }),
-  ]);
+    }));
+  }
+  return Promise.all(checks);
+}
+
+/**
+ * 低频 cron 下仍保留“连续两轮失败才告警”：失败首轮后同一次 invocation 内短延迟复核。
+ * 复核只发生在故障/抖动时；健康轮不付出额外请求。返回每一轮结果供状态机逐轮推进。
+ */
+export async function runChecksWithConfirmation(
+  runChecks: () => Promise<CheckResult[]>,
+  wait: (ms: number) => Promise<void> = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  confirmationDelayMs = FAILURE_CONFIRMATION_DELAY_MS,
+): Promise<CheckResult[][]> {
+  const first = await runChecks();
+  if (first.every(result => result.ok)) return [first];
+  await wait(confirmationDelayMs);
+  return [first, await runChecks()];
 }
 
 function contractCheck(name: string, verify: () => Promise<void>): Promise<CheckResult> {
@@ -413,6 +499,42 @@ export function runContractChecks(env: Env): Promise<CheckResult[]> {
   return Promise.all(checks);
 }
 
+/** 只读公共 GitHub API。故意不带 token：probe worker 不保存 GitHub secret；
+ * 每仓每小时 1 次，远低于未认证 60/h 限额。 */
+export async function checkSecurityScanFreshness(repo: string, now = new Date(),
+  fetcher: typeof fetch = fetch): Promise<CheckResult> {
+  const slug = securityScanSlug(repo);
+  const name = `security-scan-freshness-${slug}`;
+  const started = Date.now();
+  try {
+    const path = `/repos/${repo}/actions/workflows/security-scan.yml/runs?status=success&per_page=1`;
+    const response = await fetcher(`https://api.github.com${path}`, {
+      headers: { "User-Agent": USER_AGENT, Accept: "application/vnd.github+json" },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) throw new Error(`GitHub API HTTP ${response.status}`);
+    const payload = await response.json() as { workflow_runs?: Array<{ updated_at?: string; created_at?: string }> };
+    const run = payload.workflow_runs?.[0];
+    if (!run) throw new Error("no successful security-scan run");
+    const finishedAt = Date.parse(run.updated_at ?? run.created_at ?? "");
+    if (!Number.isFinite(finishedAt)) throw new Error("security-scan timestamp invalid");
+    const ageMs = now.getTime() - finishedAt;
+    if (ageMs > SECURITY_SCAN_STALE_MS) throw new Error("security-scan success stale");
+    return { name, ok: true, latencyMs: Date.now() - started };
+  } catch (error) {
+    return {
+      name,
+      ok: false,
+      latencyMs: Date.now() - started,
+      error: truncate(error instanceof Error ? error.message : String(error), 120),
+    };
+  }
+}
+
+export function runSecurityScanFreshnessChecks(now = new Date(), fetcher?: typeof fetch): Promise<CheckResult[]> {
+  return Promise.all(SECURITY_SCAN_REPOS.map(repo => checkSecurityScanFreshness(repo, now, fetcher ?? fetch)));
+}
+
 interface AlertBody {
   key: string;
   severity: string;
@@ -423,7 +545,8 @@ interface AlertBody {
 }
 
 function buildIncidentAlert(results: CheckResult[], consecutiveFailures: number, now: Date,
-  key = INCIDENT_KEY, title = "生产公开面外部拨测连续失败（可用性）", firstFailureAt: string | null = null): AlertBody {
+  key = INCIDENT_KEY, title = "生产公开面外部拨测连续失败（可用性）", firstFailureAt: string | null = null,
+  threshold = 2): AlertBody {
   return {
     key,
     severity: "critical",
@@ -432,7 +555,7 @@ function buildIncidentAlert(results: CheckResult[], consecutiveFailures: number,
       environment: "production",
       consecutiveFailures,
       failures: results.filter((result) => !result.ok).length,
-      threshold: 2,
+      threshold,
       // 告警可能因出口不可达排队延迟送达；首次失败时间让时间线在延迟送达后仍然为真。
       firstFailureAt: firstFailureAt ?? now.toISOString(),
     },
@@ -505,20 +628,18 @@ export interface TransitionResult {
 }
 
 /** 纯状态机：与 python 版 apply_check_outcome 同语义，可单测。 */
-export function applyOutcome(state: ProbeState, results: CheckResult[], now: Date,
+export function applySectionOutcome(target: IncidentSection, results: CheckResult[], now: Date,
   key = INCIDENT_KEY, incidentTitle = "生产公开面外部拨测连续失败（可用性）",
-  recoveryTitle = "生产公开面外部拨测已恢复（可用性）",
-  section: "availability" | "contract" = "availability"): TransitionResult {
+  recoveryTitle = "生产公开面外部拨测已恢复（可用性）", threshold = 2): AlertBody[] {
   const alerts: AlertBody[] = [];
   const allOk = results.every((result) => result.ok);
-  const target = section === "availability" ? state : state.contract;
   if (!allOk) {
     if (target.consecutiveFailures === 0) target.firstFailureAt = now.toISOString();
     target.consecutiveFailures += 1;
-    if (target.consecutiveFailures >= 2 && !target.incidentOpen) {
+    if (target.consecutiveFailures >= threshold && !target.incidentOpen) {
       target.incidentOpen = true;
       target.incidentStartedAt = now.toISOString();
-      target.incidentAlert = buildIncidentAlert(results, target.consecutiveFailures, now, key, incidentTitle, target.firstFailureAt);
+      target.incidentAlert = buildIncidentAlert(results, target.consecutiveFailures, now, key, incidentTitle, target.firstFailureAt, threshold);
       target.incidentAlertDelivered = false;
       alerts.push(target.incidentAlert);
     }
@@ -532,7 +653,15 @@ export function applyOutcome(state: ProbeState, results: CheckResult[], now: Dat
       target.incidentStartedAt = null;
     }
   }
-  return { state, alerts };
+  return alerts;
+}
+
+export function applyOutcome(state: ProbeState, results: CheckResult[], now: Date,
+  key = INCIDENT_KEY, incidentTitle = "生产公开面外部拨测连续失败（可用性）",
+  recoveryTitle = "生产公开面外部拨测已恢复（可用性）",
+  section: "availability" | "contract" = "availability"): TransitionResult {
+  const target = section === "availability" ? state : state.contract;
+  return { state, alerts: applySectionOutcome(target, results, now, key, incidentTitle, recoveryTitle) };
 }
 
 interface DeliveryRecord {
@@ -791,25 +920,246 @@ async function queryD1Writes(env: Env, today: string, now: Date): Promise<KvBudg
   return budget;
 }
 
+const WORKERS_BUDGET_DAILY_LIMIT = 100_000;
+const WORKERS_BUDGET_DEFAULT_WARNING_RATIO = 0.5;
+const WORKERS_BUDGET_DEFAULT_CRITICAL_RATIO = 0.85;
+const WORKERS_BUDGET_KEY = "production-external-probe:workers-requests-budget";
+
+type WorkersBudgetLevel = "warning" | "critical";
+
+export interface WorkersBudgetUsage {
+  date: string;
+  requests: number;
+  byScript?: Record<string, number>;
+  ok: boolean;
+  error?: string;
+}
+
+interface WorkersBudgetAlertSlot {
+  date: string;
+  alert: AlertBody;
+  delivered: boolean;
+}
+
+interface WorkersBudgetState {
+  warning?: WorkersBudgetAlertSlot;
+  critical?: WorkersBudgetAlertSlot;
+  queryFailure?: WorkersBudgetAlertSlot;
+}
+
+function ratioEnv(env: Env, key: "WORKERS_BUDGET_WARNING_RATIO" | "WORKERS_BUDGET_CRITICAL_RATIO", fallback: number): number {
+  const raw = (env[key] ?? "").trim();
+  if (!raw) return fallback;
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 && value <= 1 ? value : fallback;
+}
+
+function occurredAt(now: Date): string {
+  return now.toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+function workersBudgetAlert(today: string, level: WorkersBudgetLevel, usage: WorkersBudgetUsage, warningRatio: number, criticalRatio: number, now: Date): AlertBody {
+  const percent = Math.round(usage.requests / WORKERS_BUDGET_DAILY_LIMIT * 1000) / 10;
+  const thresholdPercent = Math.round((level === "critical" ? criticalRatio : warningRatio) * 1000) / 10;
+  const drillSuffix = warningRatio === WORKERS_BUDGET_DEFAULT_WARNING_RATIO && criticalRatio === WORKERS_BUDGET_DEFAULT_CRITICAL_RATIO
+    ? ""
+    : `:${thresholdPercent}`;
+  return {
+    key: `${WORKERS_BUDGET_KEY}:${today}:${level}${drillSuffix}`,
+    severity: level,
+    title: `Cloudflare 账户 Workers 请求达日额度 ${percent}%（${level === "critical" ? "critical" : "warning"} 阈值 ${thresholdPercent}%）`,
+    detail: {
+      environment: "production",
+      date: today,
+      requests: usage.requests,
+      dailyLimit: WORKERS_BUDGET_DAILY_LIMIT,
+      percent,
+      warningPercent: Math.round(warningRatio * 1000) / 10,
+      criticalPercent: Math.round(criticalRatio * 1000) / 10,
+      topScripts: usage.byScript ?? {},
+    },
+    source: ALERT_SOURCE,
+    occurred_at: occurredAt(now),
+  };
+}
+
+function workersBudgetQueryFailureAlert(today: string, error: string, now: Date): AlertBody {
+  return {
+    key: `${WORKERS_BUDGET_KEY}:query-failure:${today}`,
+    severity: "warning",
+    title: "Cloudflare 账户 Workers 请求日用量巡检查询失败",
+    detail: {
+      environment: "production",
+      date: today,
+      error: truncate(error, 120),
+    },
+    source: ALERT_SOURCE,
+    occurred_at: occurredAt(now),
+  };
+}
+
+function slotForDate(slot: WorkersBudgetAlertSlot | undefined, today: string, build: () => AlertBody): WorkersBudgetAlertSlot {
+  const alert = slot?.date === today ? slot.alert : undefined;
+  if (slot && alert) {
+    // 阈值演练会临时改变 key 中的阈值后缀；配置恢复后不能用旧 slot 抑制正式告警。
+    const next = build();
+    if (alert.key === next.key) return slot;
+    return { date: today, alert: next, delivered: false };
+  }
+  return { date: today, alert: build(), delivered: false };
+}
+
+async function deliverWorkersBudgetSlot(env: Env, slot: WorkersBudgetAlertSlot, send: typeof sendCompanyAlert): Promise<void> {
+  if (slot.delivered) return;
+  try {
+    await send(env, slot.alert);
+    slot.delivered = true;
+  } catch {
+    // 出口失败：slot 留在 state，下一轮 cron 用同一个幂等 key 重发。
+  }
+}
+
+/** Workers 入站请求日预算巡检。每个既有 cron tick 查询一次（GraphQL 是子请求，不增加 Workers inbound）；
+ * 状态只在告警/查询失败语义变化时写入，健康轮不额外增加 D1 状态写。 */
+export async function checkWorkersRequestBudget(
+  env: Env,
+  state: ProbeState,
+  now: Date,
+  deps: {
+    query?: typeof queryWorkersRequests;
+    send?: typeof sendCompanyAlert;
+  } = {},
+): Promise<void> {
+  const query = deps.query ?? queryWorkersRequests;
+  const send = deps.send ?? sendCompanyAlert;
+  const today = now.toISOString().slice(0, 10);
+  state.workersBudget ??= {};
+  const budgetState = state.workersBudget;
+  const usage = await query(env, today, now);
+  if (!usage.ok) {
+    budgetState.queryFailure = slotForDate(
+      budgetState.queryFailure,
+      today,
+      () => workersBudgetQueryFailureAlert(today, usage.error ?? "unknown", now),
+    );
+    await deliverWorkersBudgetSlot(env, budgetState.queryFailure, send);
+    return;
+  }
+
+  const warningRatio = ratioEnv(env, "WORKERS_BUDGET_WARNING_RATIO", WORKERS_BUDGET_DEFAULT_WARNING_RATIO);
+  const criticalRatio = ratioEnv(env, "WORKERS_BUDGET_CRITICAL_RATIO", WORKERS_BUDGET_DEFAULT_CRITICAL_RATIO);
+  const ratio = usage.requests / WORKERS_BUDGET_DAILY_LIMIT;
+  const level: WorkersBudgetLevel | null = ratio >= criticalRatio ? "critical" : ratio >= warningRatio ? "warning" : null;
+  if (level) {
+    budgetState[level] = slotForDate(
+      budgetState[level],
+      today,
+      () => workersBudgetAlert(today, level, usage, warningRatio, criticalRatio, now),
+    );
+  }
+  for (const slot of [budgetState.warning, budgetState.critical, budgetState.queryFailure]) {
+    if (slot) await deliverWorkersBudgetSlot(env, slot, send);
+  }
+}
+
+export async function queryWorkersRequests(env: Env, today: string, now: Date): Promise<WorkersBudgetUsage> {
+  const usage: WorkersBudgetUsage = { date: today, requests: -1, ok: false };
+  const token = (env.CF_ANALYTICS_TOKEN ?? "").trim();
+  const account = (env.CF_ACCOUNT_ID ?? "").trim();
+  if (!token || !account) {
+    usage.error = "CF_ANALYTICS_TOKEN/CF_ACCOUNT_ID 未配置";
+    return usage;
+  }
+  try {
+    const since = `${today}T00:00:00Z`;
+    const until = now.toISOString().replace(/\.\d{3}Z$/, "Z");
+    const query = `query ($tag: String!, $since: Time!, $until: Time!) {
+      viewer {
+        accounts(filter: { accountTag: $tag }) {
+          workersInvocationsAdaptive(limit: 1000, filter: { datetime_geq: $since, datetime_lt: $until }) {
+            dimensions { scriptName datetimeHour }
+            sum { requests }
+          }
+        }
+      }
+    }`;
+    const response = await fetch("https://api.cloudflare.com/client/v4/graphql", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ query, variables: { tag: account, since, until } }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const payload = await response.json() as {
+      data?: { viewer?: { accounts?: Array<{ workersInvocationsAdaptive?: Array<{ dimensions?: { scriptName?: string }; sum?: { requests?: number } }> }> } };
+      errors?: Array<{ message?: string }>;
+    };
+    if (!response.ok) throw new Error(`graphql HTTP ${response.status}`);
+    if (payload.errors?.length) throw new Error(`graphql: ${payload.errors[0]?.message ?? "error"}`);
+    const groups = payload.data?.viewer?.accounts?.[0]?.workersInvocationsAdaptive ?? [];
+    const totals = new Map<string, number>();
+    let requests = 0;
+    for (const group of groups) {
+      const n = typeof group.sum?.requests === "number" ? group.sum.requests : 0;
+      requests += n;
+      const script = group.dimensions?.scriptName || "unknown";
+      totals.set(script, (totals.get(script) ?? 0) + n);
+    }
+    usage.requests = requests;
+    usage.byScript = Object.fromEntries([...totals.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5));
+    usage.ok = true;
+  } catch (error) {
+    usage.error = truncate(error instanceof Error ? error.message : String(error), 120);
+  }
+  return usage;
+}
+
 async function runProbe(env: Env): Promise<void> {
   const now = new Date();
   const { state, storedJson } = await readState(env);
 
-  const availability = await runAvailabilityChecks();
+  const availabilityRounds = await runChecksWithConfirmation(runAvailabilityChecks);
+  const availability = availabilityRounds[availabilityRounds.length - 1]!;
+  const alerts: AlertBody[] = [];
+  for (const [roundIndex, round] of availabilityRounds.entries()) {
+    const result = applyOutcome(state, round, new Date(now.getTime() + roundIndex * FAILURE_CONFIRMATION_DELAY_MS));
+    alerts.push(...result.alerts);
+  }
 
-  const availabilityResult = applyOutcome(state, availability, now);
-  const alerts: AlertBody[] = [...availabilityResult.alerts];
-
-  // 契约检查每 15 分钟一轮。
+  // 契约检查每 30 分钟一轮；失败同样在本次 invocation 内短延迟复核。
   const lastContract = state.contract.lastRunAt ? Date.parse(state.contract.lastRunAt) : 0;
   let contractRun = false;
   if (now.getTime() - lastContract >= CONTRACT_INTERVAL_MS) {
     contractRun = true;
-    const contract = await runContractChecks(env);
-    const contractResult = applyOutcome(state, contract, now, CONTRACT_INCIDENT_KEY,
-      "生产公开面外部拨测连续失败（公开契约）", "生产公开面外部拨测已恢复（公开契约）", "contract");
-    alerts.push(...contractResult.alerts);
+    const contractRounds = await runChecksWithConfirmation(() => runContractChecks(env));
+    for (const [roundIndex, round] of contractRounds.entries()) {
+      const contractResult = applyOutcome(state, round, new Date(now.getTime() + roundIndex * FAILURE_CONFIRMATION_DELAY_MS), CONTRACT_INCIDENT_KEY,
+        "生产公开面外部拨测连续失败（公开契约）", "生产公开面外部拨测已恢复（公开契约）", "contract");
+      alerts.push(...contractResult.alerts);
+    }
     state.contract.lastRunAt = now.toISOString();
+  }
+
+  // security-scan schedule 新鲜度：每小时一轮。GitHub schedule 停止或扫描持续失败时，
+  // 不依赖 GitHub 自身发现；连续两个 hourly tick 失败才告警，兼顾 GitHub API 抖动和首次启用引导窗口。
+  const lastSecurityScan = state.securityScan.lastRunAt ? Date.parse(state.securityScan.lastRunAt) : 0;
+  if (now.getTime() - lastSecurityScan >= SECURITY_SCAN_INTERVAL_MS) {
+    const round = await runSecurityScanFreshnessChecks(now);
+    for (const [index, repo] of SECURITY_SCAN_REPOS.entries()) {
+      const slug = securityScanSlug(repo);
+      const sectionState = state.securityScan.repos[slug]
+        ?? (state.securityScan.repos[slug] = { ...initialIncidentSection(), lastRunAt: null });
+      const result = round[index];
+      if (!result) continue;
+      alerts.push(...applySectionOutcome(
+        sectionState,
+        [result],
+        now,
+        `security-scan-freshness:${slug}`,
+        `security-scan 36小时无成功：${slug}`,
+        `security-scan 新鲜度已恢复：${slug}`,
+      ));
+    }
+    state.securityScan.lastRunAt = now.toISOString();
   }
 
   // 出口不可达（备份窗口停 caddy、origin 宕机）时送达失败，告警对象留在 state 里
@@ -818,10 +1168,14 @@ async function runProbe(env: Env): Promise<void> {
     ...await deliverPending(env, state, state.deliveries),
     ...await deliverPending(env, state.contract, state.deliveries),
   ];
+  for (const sectionState of Object.values(state.securityScan.repos)) {
+    alertsSent.push(...await deliverPending(env, sectionState, state.deliveries));
+  }
   void alerts;
 
   await checkKvWriteBudget(env, state, now);
   await checkD1WriteBudget(env, state, now);
+  await checkWorkersRequestBudget(env, state, now);
 
   // 批量写入：运行行（每轮一条）+ 状态（仅变化时）+ 48h 截尾——单 round trip。
   const statements = [
@@ -875,8 +1229,17 @@ export default {
         incidentAlertPending: Boolean(state.incidentAlert && !state.incidentAlertDelivered),
         recoveryAlertPending: Boolean(state.pendingRecoveryAlert),
         contractAlertPending: Boolean((state.contract.incidentAlert && !state.contract.incidentAlertDelivered) || state.contract.pendingRecoveryAlert),
+        securityScan: {
+          lastRunAt: state.securityScan.lastRunAt,
+          repos: Object.fromEntries(Object.entries(state.securityScan.repos).map(([slug, section]) => [slug, {
+            consecutiveFailures: section.consecutiveFailures,
+            incidentOpen: section.incidentOpen,
+            alertPending: Boolean((section.incidentAlert && !section.incidentAlertDelivered) || section.pendingRecoveryAlert),
+          }])),
+        },
         kvBudget: state.kvBudget ?? null,
         d1Budget: state.d1Budget ?? null,
+        workersBudget: state.workersBudget ?? null,
         recentDeliveries: state.deliveries.slice(-30),
         recentRuns,
       }, { headers: { "cache-control": "no-store" } });

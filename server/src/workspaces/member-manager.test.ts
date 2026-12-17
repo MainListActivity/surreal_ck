@@ -11,6 +11,7 @@ type FakeDbState = {
   workspaces: Map<string, { id: string | RecordId | StringRecordId; dbName: string; status: string }>;
   // workspace db `user` rows: keyed by dbName, each a list of users
   workspaceUsers: Map<string, Array<{ id: string; subject: string | null; email: string; is_admin: boolean; kind: string; disabled_at: string | null }>>;
+  indexRows: Array<{ email: string; subject: string | null; idpUserId: string | null }>;
 };
 
 function createFakeDbState(): FakeDbState {
@@ -19,6 +20,7 @@ function createFakeDbState(): FakeDbState {
     requestedSessions: [],
     workspaces: new Map(),
     workspaceUsers: new Map(),
+    indexRows: [],
   };
 }
 
@@ -32,6 +34,9 @@ class FakeDb {
     this.state.queries.push({ sql, params, database: this.database });
     const normalized = sql.trim().replace(/\s+/g, " ");
 
+    if (normalized.startsWith("LET $target =") && normalized.includes("RETURN $result")) {
+      return [{ kind: "added" }];
+    }
     if (normalized.startsWith("BEGIN TRANSACTION") && normalized.includes("member_admission_revision")) {
       return [{ kind: "added" }];
     }
@@ -74,6 +79,11 @@ class FakeDb {
       const target = users.find((u) => recordIdMatches(u.id, params?.userRecord));
       if (target) target.disabled_at = "2026-05-23T00:00:00Z";
       return [[]];
+    }
+
+    if (this.database === "_system" && normalized.startsWith("SELECT subject, idp_user_id FROM user_workspace_index")) {
+      const row = this.state.indexRows.find((entry) => entry.email === params?.email);
+      return [row ? [{ subject: row.subject, idp_user_id: row.idpUserId }] : []];
     }
 
     // _system: update index role by workspace + email
@@ -145,6 +155,38 @@ describe("MemberManager.addMember", () => {
     expect(indexInsert?.params?.dbName).toBe("ws_acme");
   });
 
+  test("reinvite without displayName keeps the existing display name out of the duplicate update", async () => {
+    const state = createFakeDbState();
+    state.workspaces.set("acme", { id: "workspace:acme", dbName: "ws_acme", status: "active" });
+    state.workspaceUsers.set("ws_acme", [
+      { id: "user:admin", subject: "admin-sub", email: "admin@example.test", is_admin: true, kind: "human", disabled_at: null },
+    ]);
+    const manager = createMemberManager({ getDbSession: fakeSessionFactory(state), namespace: "main" });
+
+    await manager.addMember({ callerSubject: "admin-sub", slug: "acme", email: "member@example.test", isAdmin: false });
+
+    const write = state.queries.find((q) => q.sql.includes("INSERT INTO user {") && q.params?.email === "member@example.test");
+    expect(write?.params?.displayName).toBe("member@example.test");
+    expect(write?.sql).toContain("INSERT INTO user { email: $email, display_name: $displayName");
+    expect(write?.sql).toContain("ON DUPLICATE KEY UPDATE is_admin = $isAdmin");
+    expect(write?.sql).not.toContain("ON DUPLICATE KEY UPDATE display_name = $displayName");
+  });
+
+  test("reinvite with explicit displayName still updates the existing display name", async () => {
+    const state = createFakeDbState();
+    state.workspaces.set("acme", { id: "workspace:acme", dbName: "ws_acme", status: "active" });
+    state.workspaceUsers.set("ws_acme", [
+      { id: "user:admin", subject: "admin-sub", email: "admin@example.test", is_admin: true, kind: "human", disabled_at: null },
+    ]);
+    const manager = createMemberManager({ getDbSession: fakeSessionFactory(state), namespace: "main" });
+
+    await manager.addMember({ callerSubject: "admin-sub", slug: "acme", email: "member@example.test", displayName: " 新名字 ", isAdmin: false });
+
+    const write = state.queries.find((q) => q.sql.includes("INSERT INTO user {") && q.params?.email === "member@example.test");
+    expect(write?.params?.displayName).toBe("新名字");
+    expect(write?.sql).toContain("ON DUPLICATE KEY UPDATE display_name = $displayName, is_admin = $isAdmin");
+  });
+
   test("uses SurrealDB value helpers when _system returns a RecordId object", async () => {
     const state = createFakeDbState();
     state.workspaces.set("acme", { id: new RecordId("workspace", "acme"), dbName: "ws_acme", status: "active" });
@@ -206,6 +248,146 @@ describe("MemberManager.addMember", () => {
     expect(result).toEqual({ kind: "workspace-not-found" });
     expect(state.queries.find((q) => q.sql.includes("INSERT INTO user"))).toBeUndefined();
     expect(state.queries.find((q) => q.sql.includes("user_workspace_index"))).toBeUndefined();
+  });
+  test("provisions a new IdP user and returns the one-time activation link without logging it", async () => {
+    const state = createFakeDbState();
+    state.workspaces.set("acme", { id: "workspace:acme", dbName: "ws_acme", status: "active" });
+    state.workspaceUsers.set("ws_acme", [
+      { id: "user:admin", subject: "admin-sub", email: "admin@example.test", is_admin: true, kind: "human", disabled_at: null },
+    ]);
+    const activationUrl = "https://idp.example.test/t/ck/activate-account?token=fixture-token";
+    let ensured = 0;
+    let ensureInput: unknown;
+    const manager = createMemberManager({
+      getDbSession: fakeSessionFactory(state),
+      namespace: "main",
+      idpAdminSource: async () => ({
+        findUserByEmail: async () => null,
+        ensureUser: async (input: unknown) => {
+          ensured++;
+          ensureInput = input;
+          return {
+            created: true,
+            activationUrl,
+            user: { id: "idp-user-1", email: "newbie@example.test", displayName: "New Bie", status: "provisioned" },
+          };
+        },
+        reissueActivation: async () => { throw new Error("unexpected reissue"); },
+        cancelProvisionedUser: async () => "cancelled" as const,
+      }),
+    });
+
+    const result = await manager.addMember({
+      callerSubject: "admin-sub", slug: "acme", email: "newbie@example.test", displayName: "New Bie", isAdmin: false,
+      idpCancellationToken: "11111111-1111-4111-8111-111111111111",
+    });
+
+    expect(ensured).toBe(1);
+    expect(ensureInput).toEqual({
+      email: "newbie@example.test",
+      displayName: "New Bie",
+      sendInvitation: true,
+      cancellationToken: "11111111-1111-4111-8111-111111111111",
+    });
+    expect(result).toEqual({ kind: "added", activationUrl, accountState: "new", idpUserId: "idp-user-1" });
+    const write = state.queries.find((q) => q.sql.includes("INSERT INTO user_workspace_index"));
+    expect(write?.params?.subject).toBeUndefined();
+    expect(write?.params?.idpUserId).toBe("idp-user-1");
+    expect(write?.sql).toContain("idp_user_id: $idpUserId");
+  });
+
+  test("reissues only the workspace's own pending invitation; active users are linked without an activation URL", async () => {
+    const state = createFakeDbState();
+    state.workspaces.set("acme", { id: "workspace:acme", dbName: "ws_acme", status: "active" });
+    state.workspaceUsers.set("ws_acme", [
+      { id: "user:admin", subject: "admin-sub", email: "admin@example.test", is_admin: true, kind: "human", disabled_at: null },
+    ]);
+    state.indexRows.push({ email: "pending@example.test", subject: null, idpUserId: "idp-pending" });
+    const reissueUrl = "https://idp.example.test/t/ck/activate-account?token=reissued";
+    const reissueOptions: unknown[] = [];
+    const idp = {
+      findUserByEmail: async (email: string) => ({
+        id: email === "pending@example.test" ? "idp-pending" : "idp-active",
+        email,
+        displayName: "Fixture",
+        status: email === "pending@example.test" ? "provisioned" : "active",
+      }),
+      ensureUser: async () => { throw new Error("unexpected ensure"); },
+      reissueActivation: async (userId: string, options?: unknown) => {
+        reissueOptions.push(options);
+        return {
+          user: { id: userId, email: "pending@example.test", displayName: "Fixture", status: "provisioned" },
+          activationUrl: reissueUrl,
+        };
+      },
+      cancelProvisionedUser: async () => "cancelled" as const,
+    };
+    const manager = createMemberManager({ getDbSession: fakeSessionFactory(state), namespace: "main", idpAdminSource: async () => idp });
+
+    await expect(manager.addMember({ callerSubject: "admin-sub", slug: "acme", email: "pending@example.test", isAdmin: false }))
+      .resolves.toEqual({ kind: "added", activationUrl: reissueUrl, accountState: "existing-provisioned", idpUserId: "idp-pending" });
+    await expect(manager.addMember({ callerSubject: "admin-sub", slug: "acme", email: "active@example.test", isAdmin: false }))
+      .resolves.toEqual({ kind: "added", activationUrl: null, accountState: "existing-active" });
+    expect(reissueOptions).toEqual([{ sendInvitation: true }]);
+  });
+  test("does not reissue when ensureUser loses the creation race to another invitation", async () => {
+    const state = createFakeDbState();
+    state.workspaces.set("acme", { id: "workspace:acme", dbName: "ws_acme", status: "active" });
+    state.workspaceUsers.set("ws_acme", [
+      { id: "user:admin", subject: "admin-sub", email: "admin@example.test", is_admin: true, kind: "human", disabled_at: null },
+    ]);
+    let reissued = 0;
+    const manager = createMemberManager({
+      getDbSession: fakeSessionFactory(state),
+      namespace: "main",
+      idpAdminSource: async () => ({
+        findUserByEmail: async () => null,
+        ensureUser: async () => ({
+          created: false,
+          activationUrl: null,
+          user: { id: "idp-race-winner", email: "race@example.test", displayName: "Fixture", status: "provisioned" },
+        }),
+        reissueActivation: async () => {
+          reissued++;
+          throw new Error("must not reissue a foreign race winner");
+        },
+        cancelProvisionedUser: async () => "cancelled" as const,
+      }),
+    });
+
+    await expect(manager.addMember({ callerSubject: "admin-sub", slug: "acme", email: "race@example.test", isAdmin: false }))
+      .resolves.toEqual({ kind: "added", activationUrl: null, accountState: "existing-provisioned" });
+    expect(reissued).toBe(0);
+    const write = state.queries.find((q) => q.sql.includes("INSERT INTO user_workspace_index"));
+    expect(write?.params?.idpUserId).toBeUndefined();
+  });
+
+  test("does not reissue or claim an unrelated provisioned IdP account", async () => {
+    const state = createFakeDbState();
+    state.workspaces.set("acme", { id: "workspace:acme", dbName: "ws_acme", status: "active" });
+    state.workspaceUsers.set("ws_acme", [
+      { id: "user:admin", subject: "admin-sub", email: "admin@example.test", is_admin: true, kind: "human", disabled_at: null },
+    ]);
+    let reissued = 0;
+    const manager = createMemberManager({
+      getDbSession: fakeSessionFactory(state),
+      namespace: "main",
+      idpAdminSource: async () => ({
+        findUserByEmail: async () => ({ id: "idp-foreign", email: "pending@example.test", displayName: "Fixture", status: "provisioned" }),
+        ensureUser: async () => { throw new Error("unexpected ensure"); },
+        reissueActivation: async () => {
+          reissued++;
+          throw new Error("must not reissue foreign invitation");
+        },
+        cancelProvisionedUser: async () => "cancelled" as const,
+      }),
+    });
+
+    await expect(manager.addMember({ callerSubject: "admin-sub", slug: "acme", email: "pending@example.test", isAdmin: false }))
+      .resolves.toEqual({ kind: "added", activationUrl: null, accountState: "existing-provisioned" });
+    expect(reissued).toBe(0);
+    const write = state.queries.find((q) => q.sql.includes("INSERT INTO user_workspace_index"));
+    expect(write?.params?.idpUserId).toBeUndefined();
   });
 });
 
@@ -316,6 +498,36 @@ describe("MemberManager.removeMember", () => {
     // 历史归因所需的 user record 不被删除
     expect(state.queries.find((q) => /\bDELETE\b/.test(q.sql))).toBeUndefined();
     expect(state.workspaceUsers.get("ws_acme")?.find((u) => u.id === "user:member")?.disabled_at).not.toBeNull();
+  });
+
+  test("revokes the IdP invitation before removing a pending member", async () => {
+    const state = createFakeDbState();
+    state.workspaces.set("acme", { id: "workspace:acme", dbName: "ws_acme", status: "active" });
+    state.workspaceUsers.set("ws_acme", [
+      { id: "user:admin", subject: "admin-sub", email: "admin@example.test", is_admin: true, kind: "human", disabled_at: null },
+      { id: "user:pending", subject: null, email: "pending@example.test", is_admin: false, kind: "human", disabled_at: null },
+    ]);
+    state.indexRows.push({ email: "pending@example.test", subject: null, idpUserId: "idp-pending" });
+    const calls: string[] = [];
+    const manager = createMemberManager({
+      getDbSession: fakeSessionFactory(state),
+      namespace: "main",
+      idpAdminSource: async () => ({
+        findUserByEmail: async () => null,
+        ensureUser: async () => { throw new Error("unused"); },
+        reissueActivation: async () => { throw new Error("unused"); },
+        cancelProvisionedUser: async (userId: string) => {
+          calls.push(`cancel:${userId}`);
+          return "cancelled" as const;
+        },
+      }),
+    });
+
+    const result = await manager.removeMember({ callerSubject: "admin-sub", slug: "acme", userId: "pending" });
+
+    expect(result).toEqual({ kind: "removed" });
+    expect(calls).toEqual(["cancel:idp-pending"]);
+    expect(state.workspaceUsers.get("ws_acme")?.find((u) => u.id === "user:pending")?.disabled_at).not.toBeNull();
   });
 
   test("returns forbidden and writes nothing when the caller is not a workspace admin", async () => {

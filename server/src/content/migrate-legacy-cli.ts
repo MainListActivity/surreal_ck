@@ -10,13 +10,11 @@ const root = createServerSurreal();
 const source = createServerSurreal();
 try {
   const authentication = { username: env.SURREAL_ROOT_USER, password: env.SURREAL_ROOT_PASS };
-  await root.connect(env.SURREAL_URL, {
-    namespace: env.SURREAL_NS, database: env.CONTENT_DATABASE, authentication,
-  });
+  await root.connect(env.SURREAL_URL, { authentication });
+  await root.use({ namespace: env.SURREAL_NS, database: env.CONTENT_DATABASE });
   await ensurePlatformContentSchema(root);
-  await source.connect(env.SURREAL_URL, {
-    namespace: env.SURREAL_NS, database: "_system", authentication,
-  });
+  await source.connect(env.SURREAL_URL, { authentication });
+  await source.use({ namespace: env.SURREAL_NS, database: "_system" });
   const summary = await migrateLegacyPlatformContentIfNeeded({ source, target: root, writesFrozen: true });
   if (summary === "already-migrated") {
     console.info("[platform-content] already migrated");

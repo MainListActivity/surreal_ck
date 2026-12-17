@@ -75,6 +75,70 @@ function runCapture(cwd: string, script: string, env: Record<string, string>): {
   return { code: proc.exitCode, stdout: proc.stdout.toString() };
 }
 
+describe("发布健康门禁（真实脚本，curl 隔离）", () => {
+  for (const file of ["deploy-production.yml", "release-frontend-recovery.yml"]) {
+    test(file + " 重试启动抖动，最终通过须 HTTP 成功且库 ready", () => {
+      const verify = runsOf(load(file)).find(run => run.includes("--retry-delay 5 https://l.maplayer.top/health"));
+      const command = verify?.replace(/\\\n\s*/g, " ").split("\n").find(line => line.includes("https://l.maplayer.top/health"));
+      expect(command).toContain("--retry-all-errors");
+      expect(command).toContain("--fail");
+      expect(command).toContain("| jq");
+      for (const [code, database, expected] of [[0, "up", true], [22, "up", false], [0, "down", false], [0, "up", true]] as const) {
+        const stub = "curl() { echo '{\"status\":\"ok\",\"surrealdb\":\"" + database + "\"}'; return " + code + "; }\n";
+        expect(runIn(WORKFLOWS, stub + command) === 0).toBe(expected);
+      }
+    });
+  }
+
+  test("独立部署 Caddy 两路径转发，安装与升级不因一次 503 中止", () => {
+    const root = join(WORKFLOWS, "../..");
+    const rendered = readFileSync(join(root, "deployer/src/render.ts"), "utf8");
+    for (const path of ["/health", "/api/*"]) {
+      expect(rendered).toContain("handle " + path + " {\n    reverse_proxy server:8080");
+    }
+    const dir = mkdtempSync(join(tmpdir(), "stack-readiness-"));
+    try {
+      mkdirSync(join(dir, "web"));
+      writeFileSync(join(dir, "web/index.html"), "fixture");
+      const script = `
+tls_mode=public
+app_domain=fixture.invalid
+source deployer/scripts/stack-common.sh
+compose_images_match() { return 0; }
+sleep() { :; }
+curl() {
+  if [[ "$*" == */health ]]; then
+    if [ ! -f "$state/first" ]; then touch "$state/first"; return 22; fi
+    if [ ! -f "$state/second" ]; then touch "$state/second"; echo '{"status":"degraded","surrealdb":"down"}'; return 0; fi
+    echo '{"status":"ok","surrealdb":"up"}'
+  else
+    printf fixture
+  fi
+}
+wait_healthy 5
+test -f "$state/second"
+`;
+      expect(runCapture(root, script, { state: dir }).code).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("Compose 冒烟与 LiveKit 压测如实识别状态变化，不启动容器或发流", () => {
+    const step = runsOf(load("compose-smoke.yml")).find(run => run.includes("127.0.0.1:8080/health"));
+    expect(step).toContain('"surrealdb":"up"');
+    const loadScript = readFileSync(join(WORKFLOWS, "../../scripts/deploy/livekit/load.sh"), "utf8");
+    const probe = loadScript.replace(/\\\n\s*/g, " ").split("\n").find(line => line.includes('"$HEALTH_URL"'));
+    expect(probe).toContain("--fail");
+    for (const up of [true, false, true]) {
+      const payload = JSON.stringify(up ? { status: "ok", surrealdb: "up" } : { status: "degraded", surrealdb: "down" });
+      const stub = "HEALTH_URL=fixture; docker() { :; }; sleep() { :; }; curl() { echo '" + payload + "'; return " + (up ? 0 : 22) + "; }\n";
+      expect(runIn(WORKFLOWS, stub + step) === 0).toBe(up);
+      expect(runIn(WORKFLOWS, stub + probe) === 0).toBe(up);
+    }
+  });
+});
+
 describe("GitHub Actions 供应链固定", () => {
   test("所有 workflow 的第三方 uses 均固定到 40 位 commit SHA", () => {
     const files = readdirSync(WORKFLOWS).filter((name) => name.endsWith(".yml") || name.endsWith(".yaml"));
@@ -781,12 +845,41 @@ describe("release-frontend-recovery.yml（前端定向恢复：锁内 barrier、
     expect(runs).toContain("wrangler@4.135.0");
   });
 
-  test("run 中校验 runtime-version.json 的 deploymentId 与 sha", () => {
-    const runs = runsOf(doc).filter((run) => run.includes("runtime-version.json"));
-    expect(runs.length).toBeGreaterThan(0);
-    const joined = runs.join("\n");
-    expect(joined).toMatch(/\.sha\s*==\s*\$sha/);
-    expect(joined).toMatch(/\.deploymentId\s*==\s*\$dep/);
+  test("生产和定向恢复共用正式域名构建身份检查，成功后才写回执", () => {
+    const steps = load("deploy-production.yml").jobs.deploy.steps as Step[];
+    const index = steps.findIndex(step => step.name === "Verify production");
+    expect(index).toBeGreaterThan(-1);
+    expect(index).toBeLessThan(steps.findIndex(step => step.name === "Write the release receipt"));
+    expect(steps[index]?.run).toContain("bash scripts/deploy/verify-pages-release.sh");
+    expect(stepNamed("Verify production").run).toContain("bash tooling/scripts/deploy/verify-pages-release.sh");
+    for (const verify of [steps[index], stepNamed("Verify production")]) {
+      expect(verify?.env.EXPECTED_DEPLOYMENT_ID).toBe("${{ github.run_id }}-${{ github.run_attempt }}");
+    }
+  });
+
+  test("Pages 旧版本、同提交旧构建和非法响应不能通过，有限重试允许晚到的正确版本", () => {
+    const probe = (responses: string[]) => {
+      const result = Bun.spawnSync(["bash", "-c", `
+        sleep() { :; }
+        curl() {
+          [[ "$*" == *"https://l.maplayer.top/runtime-version.json?"* ]] || return 1
+          IFS= read -r line && echo "$line"
+        }
+        source "$1"
+      `, "test", join(WORKFLOWS, "../../scripts/deploy/verify-pages-release.sh")], {
+        env: { ...process.env, RELEASE_SHA: "new", EXPECTED_DEPLOYMENT_ID: "10-2" },
+        stdin: Buffer.from(responses.join("\n") + "\n"),
+      });
+      return { code: result.exitCode, output: result.stdout.toString() };
+    };
+    const stale = ['{"sha":"old","deploymentId":"10-2"}', '{"sha":"new","deploymentId":"10-1"}', "invalid"];
+    const failed = probe(stale);
+    expect(failed.code).toBe(1);
+    expect(failed.output).toContain("30/30");
+    expect(failed.output).toContain("::error::");
+    const recovered = probe([...stale, '{"sha":"new","deploymentId":"10-2"}']);
+    expect(recovered.code).toBe(0);
+    expect(recovered.output).toContain("attempt 4");
   });
 
   test("任何 run 或 uses 中都不出现 ssh、scp、origin-release、systemctl", () => {
@@ -979,8 +1072,8 @@ describe("production-public-surface-probe.yml（生产外部拨测）", () => {
   const doc = load("production-public-surface-probe.yml");
   const job = doc.jobs.probe;
 
-  test("每 5 分钟 schedule，且保留手动告警链路演练入口", () => {
-    expect(doc.on.schedule).toEqual([{ cron: "2/5 * * * *" }]);
+  test("每 15 分钟兜底 schedule，且保留手动告警链路演练入口", () => {
+    expect(doc.on.schedule).toEqual([{ cron: "7/15 * * * *" }]);
     expect(doc.on.workflow_dispatch.inputs.validate_alert_path?.type).toBe("boolean");
     expect(doc.on.workflow_dispatch.inputs.validate_alert_path?.default).toBe(false);
   });

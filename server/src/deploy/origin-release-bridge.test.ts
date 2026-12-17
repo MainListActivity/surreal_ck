@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   BEFORE,
@@ -18,6 +18,8 @@ import {
   serviceState,
   stageRelease,
   waitTerminal,
+  waitUntil,
+  writeStateFile,
 } from "./origin-release-harness";
 
 /** 零停机桥接：重启正式 unit 前在旁路端口拉起新发布，正式进程健康后再停桥接。 */
@@ -61,6 +63,33 @@ describe("origin-release 零停机桥接", () => {
     expect(lastIndexOfPrefix(calls, `systemctl:stop ${SERVICE}-bridge`)).toBeGreaterThan(restart);
     expect(serviceState(h)).toBe("active");
     expect(existsSync(join(h.stateDir, "bridge.active"))).toBe(false);
+  });
+
+  t("同一 release 的 PID 在桥接收尾前易主：保留锁与桥接恢复标记，不碰接手者的现场", async () => {
+    const h = makeHarness();
+    const id = "rel-bridge-lost-owner";
+    stageRelease(h, id, { target: "explicit", filtered: true });
+    // Intercept only the final bridge-settle wait on this private host.
+    appendFileSync(h.prelude, `
+eval "$(declare -f sleep | sed '1s/sleep/original_sleep/')"
+sleep() {
+  if [ "$1" = "17" ]; then
+    echo 2147483647 > "$ORIGIN_ROOT/deploy-state/lock/pid"
+    printf successor > "$ORIGIN_ENV_FILE"
+    return 0
+  fi
+  original_sleep "$@"
+}
+`);
+    expect(launch(h, id, { extraEnv: { ...BRIDGE, ORIGIN_BRIDGE_SETTLE_SEC: "17" } }).exitCode).toBe(0);
+    await waitUntil(() => readText(join(h.stateDir, id + ".log")).includes("ownership lost"), "old worker fenced");
+    expect(readText(join(h.lockDir, "release")).trim()).toBe(id);
+    expect(readText(join(h.lockDir, "pid")).trim()).toBe("2147483647");
+    expect(existsSync(join(h.stateDir, "bridge.active"))).toBe(true);
+    expect(readText(h.envFile)).toBe("successor");
+    expect(currentBasename(h)).toBe(id);
+    // Only the clean-start stop, before any bridge process is launched.
+    expect(countPrefix(gateCalls(h), `systemctl:stop ${SERVICE}-bridge`)).toBe(1);
   });
 
   t("预检确认内容迁移无需冻结 → 跳过停服与钩子，走桥接", async () => {
@@ -200,5 +229,121 @@ if [ "$n" -eq 0 ]; then printf 'active_rooms=0\n'; else printf 'active_rooms=2\n
     expect((await waitTerminal(h, id)).state).toBe("healthy");
     expect(currentBasename(h)).toBe(id);
     expect(countPrefix(gateCalls(h), `systemctl:restart ${SERVICE}`)).toBe(1);
+  });
+});
+
+describe("origin-release 同端口交接（SO_REUSEPORT）", () => {
+  // 对每个目标进程各模拟一次 DB 503、一次旧版 200/down，第三次才就绪。
+  const transient = `
+eval "$(declare -f curl | sed '1s/curl/original_curl/')"
+curl() {
+  local target marker n
+  target=$(basename "$(readlink "$ORIGIN_ROOT/current")")
+  marker="$GATE_LOG.$target.$(cat "$GATE_LOG.serving" 2>/dev/null || echo single)"
+  n=$(cat "$marker" 2>/dev/null || echo 0)
+  echo $((n + 1)) >"$marker"
+  echo "sample:$target:$n" >>"$GATE_LOG"
+  if [ "$n" = 0 ]; then return 22; fi
+  if [ "$n" = 1 ]; then
+    echo '{"status":"degraded","surrealdb":"down","last":{"status":"ok","surrealdb":"up"}}'
+    return 0
+  fi
+  original_curl "$@"
+}
+`;
+
+  t("桥接、正式进程分别等 DB 恢复，不因一次 503 回滚", async () => {
+    const h = makeHarness();
+    const id = "rel-rolling-db";
+    appendFileSync(h.prelude, transient);
+    stageRelease(h, id, { runtimeRelease: true });
+    expect(launch(h, id, { extraEnv: BRIDGE }).exitCode).toBe(0);
+    expect((await waitTerminal(h, id)).state).toBe("healthy");
+    const calls = gateCalls(h);
+    expect(countPrefix(calls, "sample:rel-old:")).toBe(3);
+    expect(countPrefix(calls, "sample:" + id + ":")).toBe(3);
+    expect(countPrefix(calls, "systemctl:restart")).toBe(1);
+  });
+
+  for (const situation of ["exclusive", "shared", "bridge-only", "wrong-sha"] as const) {
+    t("verified 后中断，恢复须容忍短抖但不能让桥接代答：" + situation, async () => {
+      const h = makeHarness();
+      const id = "rel-verified";
+      stageRelease(h, id, { runtimeRelease: true });
+      expect(launch(h, id).exitCode).toBe(0);
+      expect((await waitTerminal(h, id)).state).toBe("healthy");
+      // 保留刚才激活的 current，构造 verified 已落盘、尚未 settle 的中断现场。
+      writeStateFile(h, id, { phase: "verified", switched: "1", svc_touched: "1" });
+      if (situation !== "exclusive") writeFileSync(join(h.stateDir, "bridge.active"), SHA + "\n");
+      if (situation === "bridge-only") writeFileSync(h.gateLog + ".serving", "bridge\n");
+      appendFileSync(h.prelude, transient);
+      const options = {
+        ORIGIN_BRIDGE_HEALTH_TIMEOUT_SEC: "10",
+        T_CURL_SHA: situation === "wrong-sha" ? "f".repeat(40) : SHA,
+      };
+      expect(run(h, ["--recover", id], options).exitCode).toBe(0);
+      const ok = situation === "exclusive" || situation === "shared";
+      expect((await waitTerminal(h, id)).state).toBe(ok ? "healthy" : "rolled-back");
+      expect(currentBasename(h)).toBe(ok ? id : "rel-old");
+      const calls = gateCalls(h);
+      expect(countPrefix(calls, "sample:" + id + ":")).toBeGreaterThanOrEqual(3);
+      expect(countPrefix(calls, "systemctl:restart")).toBe(ok ? 1 : 2);
+      // 回滚目标短抖同样应等恢复；一直 down 不能记 healthy。
+      if (!ok) expect(countPrefix(calls, "sample:rel-old:")).toBe(3);
+      expect(existsSync(join(h.stateDir, "bridge.active"))).toBe(false);
+    });
+  }
+
+  t("sha 载体齐备：同端口桥接（PORT=主端口、无 HOST 覆盖）→ 身份确认 → 重启 → 身份化健康 → 停桥接", async () => {
+    const h = makeHarness();
+    const id = "rel-sameport-ok";
+    stageRelease(h, id, { target: "explicit", filtered: true, runtimeRelease: true });
+    expect(launch(h, id, { extraEnv: BRIDGE }).exitCode).toBe(0);
+    expect((await waitTerminal(h, id)).state).toBe("healthy");
+
+    const calls = gateCalls(h);
+    const runIdx = indexOfPrefix(calls, "systemd-run:");
+    expect(runIdx).toBeGreaterThan(-1);
+    const runCall = calls[runIdx] ?? "";
+    // 同端口：绑主端口 8080（health_url 提取），绝不覆盖 HOST（须与正式 unit 同地址入组）。
+    expect(runCall).toContain("--setenv=PORT=8080");
+    expect(runCall).not.toContain("--setenv=HOST");
+    expect(runCall).toContain("--setenv=SERVER_BACKGROUND_WORKERS=off");
+    // 旁路 8081 全程未被使用。
+    expect(calls.some((c) => c.startsWith("curl-bridge:"))).toBe(false);
+    expect(calls.filter((c) => c.startsWith("systemd-run:")).length).toBe(1);
+    // 正式重启与桥接收尾次序不变。
+    const restart = indexOfPrefix(calls, `systemctl:restart ${SERVICE}`);
+    expect(restart).toBeGreaterThan(runIdx);
+    expect(lastIndexOfPrefix(calls, `systemctl:stop ${SERVICE}-bridge`)).toBeGreaterThan(restart);
+    expect(serviceState(h)).toBe("active");
+  });
+
+  t("同端口 unit 即死（旧二进制无 reusePort 占端口）：自动回退 8081 旁路完成激活", async () => {
+    const h = makeHarness();
+    const id = "rel-sameport-fallback";
+    stageRelease(h, id, { target: "explicit", filtered: true, runtimeRelease: true });
+    expect(launch(h, id, { extraEnv: { ...BRIDGE, T_BRIDGE_DEAD: "1" } }).exitCode).toBe(0);
+    expect((await waitTerminal(h, id)).state).toBe("healthy");
+
+    const calls = gateCalls(h);
+    const runs = calls.filter((c) => c.startsWith("systemd-run:"));
+    // 先尝同端口 8080，unit 死亡后回退旁路 8081，两次拉起按序。
+    expect(runs.length).toBe(2);
+    expect(runs[0]).toContain("--setenv=PORT=8080");
+    expect(runs[1]).toContain("--setenv=PORT=8081");
+    expect(indexOfPrefix(calls, "curl-bridge:")).toBeGreaterThan(-1);
+  });
+
+  t("无 sha 载体（旧发布形态）：直接旁路，不尝试同端口", async () => {
+    const h = makeHarness();
+    const id = "rel-no-sha";
+    stageRelease(h, id, { target: "explicit", filtered: true });
+    expect(launch(h, id, { extraEnv: BRIDGE }).exitCode).toBe(0);
+    expect((await waitTerminal(h, id)).state).toBe("healthy");
+
+    const runs = gateCalls(h).filter((c) => c.startsWith("systemd-run:"));
+    expect(runs.length).toBe(1);
+    expect(runs[0]).toContain("--setenv=PORT=8081");
   });
 });

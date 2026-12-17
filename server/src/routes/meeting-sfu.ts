@@ -1,4 +1,6 @@
 import type { TranscriptStreamErrorCode } from "@surreal-ck/shared/meeting-presentation";
+import { TRANSCRIPT_ADMISSION_CLOSE, transcriptAdmissionCloseReason,
+  type TranscriptAdmissionReason } from "@surreal-ck/shared/meeting-transcript-admission";
 import { join } from "node:path";
 import { SignalRequest, TrackSource, TrackType } from "@livekit/protocol";
 import {
@@ -6,14 +8,15 @@ import {
   PRIVATE_MEETING_MAX_SEATS,
   selectMeetingTopology,
 } from "@surreal-ck/shared";
-import { Hono, type MiddlewareHandler } from "hono";
+import { streamSSE } from "hono/streaming";
+import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { WebhookReceiver } from "livekit-server-sdk";
 import { z } from "zod";
 import { env, type ServerEnv } from "../env";
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
-import { TranscriptionQuotaLookupError, type HostedTranscriptionQuota } from "../meeting/hosted-transcription-quota";
+import type { HostedTranscriptionQuota } from "../meeting/hosted-transcription-quota";
 import { UNNAMED_PARTICIPANT } from "../meeting/minutes";
 import { bridgeReadonlyGate } from "../meeting/bridge-gate";
 import { isSfuRoomId, PrivateMeetingSfu, type SfuActor, type SignalLease, type TranscriptStreamLease } from "../meeting/sfu";
@@ -23,6 +26,7 @@ import {
 } from "../meeting/transcribe-providers";
 import { ProviderHealth, SpeakerStream, type TranscribeRouter } from "../meeting/transcribe-stream";
 import { requireOidc } from "../middleware/oidc";
+import { sendCompanyOpsAlert } from "../ops-alert/ops-alert";
 import { introspectOidcAccessToken, type OidcTokenActivityChecker } from "../oidc/introspection";
 import type { WorkspaceScopeModule } from "../workspaces/workspace-scope";
 import { upgradeWebSocket } from "../websocket";
@@ -222,7 +226,7 @@ export function createMeetingSfuRoutes({
     streamLeases.set(c.req.raw, lease);
     await next();
   };
-  const authenticate: MiddlewareHandler<AppBindings> = async (c, next) => {
+  const verifyActor = async (c: Context<AppBindings>) => {
     requireSfu();
     const user = c.var.user;
     const { db, ac, exp, name } = user.raw;
@@ -241,6 +245,9 @@ export function createMeetingSfuRoutes({
       workspace: db, subject: user.subject, expiresAt, workspaceAdmin,
       name: typeof name === "string" && name.trim() ? name.trim().slice(0, 96) : UNNAMED_PARTICIPANT,
     });
+  };
+  const authenticate: MiddlewareHandler<AppBindings> = async (c, next) => {
+    await verifyActor(c);
     c.header("Cache-Control", "no-store");
     await next();
   };
@@ -345,8 +352,45 @@ export function createMeetingSfuRoutes({
       c.json(await requireSfu().stopDailyRecording(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")))))
     .get(`${apiPath}/rooms/:roomId/transcript`, requireUser(), authenticate, (c) => {
       const after = Number(c.req.query("after") ?? 0);
-      return c.json(requireSfu().transcript(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")),
-        Number.isSafeInteger(after) && after > 0 ? after : 0));
+      const roomId = requireRoomId(c.req.param("roomId"));
+      let cursor = Number.isSafeInteger(after) && after > 0 ? after : 0;
+      const read = () => requireSfu().transcript(actors.get(c.req.raw)!, roomId, cursor);
+      const first = read(); // 发送响应头前先校验房间权限，旧客户端及会后补读仍返回 JSON。
+      if (c.req.header("accept") !== "text/event-stream") return c.json(first);
+      const response = streamSSE(c, async (stream) => {
+        const unregister = registerStreamClose(() => stream.abort());
+        const start = Date.now();
+        let checked = start;
+        let sent = 0;
+        let previous = "";
+        let state = first;
+        try {
+          while (!stream.aborted && !stream.closed && !c.req.raw.signal.aborted) {
+            const data = JSON.stringify(state);
+            if (data !== previous || Date.now() - sent >= 5_000) {
+              await stream.writeSSE({ data });
+              sent = Date.now();
+              previous = data;
+              cursor = Math.max(cursor, state.latest);
+            }
+            await stream.sleep(750);
+            if (stream.aborted || Date.now() - start >= 90_000) break;
+            // 每次读都检查参会资格及票据过期，定期复核工作区、管理权限和 IdP 撤销。
+            if (Date.now() - checked >= 10_000) {
+              await verifyActor(c);
+              checked = Date.now();
+            }
+            state = read();
+          }
+        } catch {
+          // 复核失败即关闭，不向客户端暴露内部错误。下次连接重新鉴权。
+        } finally {
+          unregister();
+        }
+      });
+      response.headers.set("Cache-Control", "private, no-store, no-transform");
+      response.headers.set("X-Accel-Buffering", "no");
+      return response;
     })
     .post(`${apiPath}/rooms/:roomId/transcription`, requireUser(), authenticate, (c) =>
       c.json(requireSfu().setTranscribing(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")), true)))
@@ -354,6 +398,18 @@ export function createMeetingSfuRoutes({
       c.json(requireSfu().setTranscribing(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")), false)))
     .post(`${apiPath}/rooms/:roomId/transcription/ticket`, requireUser(), authenticate, (c) =>
       c.json(requireSfu().issueTranscriptTicket(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")))))
+    // 主持人端落库管线断开且自动重建无效时的告警上报：只写 ops_alert（按 room 去重），不携带任何会议内容。
+    .post(`${apiPath}/rooms/:roomId/transcription/persistence-alert`, requireUser(), authenticate, async (c) => {
+      const roomId = requireRoomId(c.req.param("roomId"));
+      const actor = actors.get(c.req.raw)!;
+      await sendCompanyOpsAlert({
+        key: `meeting-transcript-persistence:${roomId}`,
+        severity: "critical",
+        title: "会议纪要落库中断：主持人端持久化管线断开且自动重建无效",
+        detail: { room: roomId, subject: actor.subject, workspace: actor.workspace },
+      }).catch(() => undefined);
+      return c.body(null, 204);
+    })
     .get(`${apiPath}/transcription/stream`, transcriptTicket, upgradeWebSocket((c) => {
       const lease = streamLeases.get(c.req.raw)!;
       const service = requireSfu();
@@ -447,22 +503,28 @@ export function createMeetingSfuRoutes({
               speaker.stream.audio(pcm);
               return;
             }
+            let reason: TranscriptAdmissionReason = "service-error";
             for (let attempt = 0; attempt < 2; attempt++) {
-              const permit = await quota.prepareFrame(pcm.length).catch((error: unknown) => {
-                const legacy = error instanceof TranscriptionQuotaLookupError && error.allowLegacy;
-                warnQuotaFailure(lease.actor.workspace, error instanceof TranscriptionQuotaLookupError ? error.cause : error);
-                return legacy ? () => true : undefined;
+              const admission = await quota.prepareFrame(pcm.length).catch((error: unknown) => {
+                warnQuotaFailure(lease.actor.workspace, error);
+                return { ok: false, reason: "service-error" } as const;
               });
               if (closed) return;
-              if (!permit) break;
-              if (permit()) {
+              if (!service.transcriptStreamOpen(lease)) {
+                return socket.close(1000, "meeting-transcript-closed");
+              }
+              if (!admission.ok) {
+                reason = admission.reason;
+                break;
+              }
+              if (admission.consume()) {
                 speaker.stream.audio(pcm);
                 return;
               }
-              // 查询或记账期间过期的许可需要重新确认，当前帧仍未转发。
+              // Recheck a stale permit; this frame has not reached the provider.
             }
             shutdown();
-            socket.close(4409, "meeting-transcript-quota");
+            socket.close(TRANSCRIPT_ADMISSION_CLOSE, transcriptAdmissionCloseReason(reason));
           };
           if (queued >= 2 * MAX_STREAM_SPEAKERS) return socket.close(1008, "meeting-transcript-backpressure");
           queued += 1;
@@ -496,7 +558,10 @@ export function createMeetingSfuRoutes({
         const response = await fetch(signalRequests.get(c.req.raw)!.upstream, {
           signal: AbortSignal.timeout(3000), redirect: "error",
         });
-        return c.text(response.ok ? "success" : "Not available", response.ok ? 200 : 403);
+        // 授权已在 authorizeSignal 判过：上游非 2xx 里 5xx 是可恢复故障——必须可重试，
+        // 误答 403 会被客户端重连逻辑当终态；仅上游明确 4xx 才按终态拒绝。
+        if (response.ok) return c.text("success", 200);
+        return c.text("Not available", response.status >= 500 ? 503 : 403);
       } catch {
         return c.text("Not available", 503);
       }

@@ -184,7 +184,7 @@ export class AiAllowanceService {
     return typeof row?.db_name === "string" ? row.db_name : null;
   }
 
-  /** workspace db_name → 产品权益快照里的 ai_actions；无快照返回 null（遗留未计量路径）。 */
+  /** workspace db_name → 当前 AI 动作；仅已确认遗留工作区返回 null。 */
   async entitledActions(dbName: string): Promise<readonly string[] | null> {
     const gate = await this.entitlementGate(dbName);
     return gate ? gate.actions : null;
@@ -194,8 +194,8 @@ export class AiAllowanceService {
    * LCA08 读端门禁：权益动作 + 当前有效商业来源前缀（`<kind>:<sourceId>:`）。
    * plan_cycle 桶的可消费资格必须对齐当前商业来源：试用转付费后旧试用桶立即
    * 失去资格（即便 terminated_at 标记尚未落库，读端也按当前来源 fail-closed）；
-   * 快照缺失或 base_source_kind = none 时 plan_cycle 桶一律不可消费（保留模式
-   * 停止新的计量动作，不扩大访问）。购买/补偿桶不受来源更替影响。
+   * 非托管工作区必须有快照和有效商业来源；动作以当前商业来源为准，
+   * 购买/补偿桶不能绕过动作授权。
    */
   private async entitlementGate(dbName: string): Promise<{
     actions: readonly string[];
@@ -206,20 +206,25 @@ export class AiAllowanceService {
   } | null> {
     const sys = await this.deps.systemSession();
     const row = first<{
-      ai_actions?: unknown; base_kind?: unknown; base_id?: unknown; effective_from?: unknown; effective_until?: unknown;
+      snapshot?: StringRecordId;
+      commercial_history?: StringRecordId;
+      current?: { subscription: StringRecordId; status: string; effective_from: DateTime; effective_until?: DateTime; actions?: string[] };
       hosted_history?: unknown[];
       hosted?: { subscription: StringRecordId; status: string; start?: DateTime; end?: DateTime;
         grace_until?: DateTime; seats: number; allowance: number; actions: string[]; name: string };
     }>(
       await collect(
         sys,
-        `SELECT current_product_entitlement.ai_actions AS ai_actions,
-                current_product_entitlement.base_source_kind AS base_kind,
-                current_product_entitlement.base_source_id AS base_id,
-                current_product_entitlement.effective_from AS effective_from,
-                current_product_entitlement.effective_until AS effective_until,
+        `SELECT current_product_entitlement.id AS snapshot,
+                (SELECT VALUE id FROM ONLY quota_subscription_item WHERE workspace = $parent.id LIMIT 1) AS commercial_history,
+                (SELECT subscription, subscription.status AS status, effective_from, effective_until,
+                    product_plan_revision.ai_template.actions AS actions
+                  FROM ONLY quota_subscription_item WHERE active_workspace = $parent.id AND status = "active"
+                    AND effective_from <= $now AND (effective_until = NONE OR effective_until > $now)
+                    AND subscription.status INSIDE ["active", "trialing"]
+                  LIMIT 1) AS current,
                 (SELECT VALUE id FROM quota_subscription_item WHERE workspace = $parent.id AND
-                  product_plan_revision.plan.plan_key INSIDE ["hosted_team", "hosted_business"] LIMIT 1) AS hosted_history,
+                  fn::is_hosted_workspace_item(id) LIMIT 1) AS hosted_history,
                 (SELECT subscription, subscription.status AS status, subscription.current_period_start AS start,
                   subscription.current_period_end AS end, seat_quantity AS seats,
                   IF subscription.status = "past_due" { effective_until } ELSE { NONE } AS grace_until,
@@ -231,7 +236,7 @@ export class AiAllowanceService {
                     product_plan_revision.plan.plan_key INSIDE ["hosted_team", "hosted_business"] AND
                     (subscription.status = "active" OR (subscription.status = "past_due" AND subscription.grace_until > $now))
                   LIMIT 1) AS hosted
-         FROM workspace WHERE db_name = $db LIMIT 1`,
+         FROM workspace WHERE db_name = $db AND status = "active" LIMIT 1`,
         { db: dbName, now: new DateTime(new Date(this.nowMs)) },
       ),
     );
@@ -260,15 +265,17 @@ export class AiAllowanceService {
         } : {}),
       };
     }
-    if (!row || !Array.isArray(row.ai_actions)) return null;
-    const baseKind = row.base_kind;
-    const baseId = typeof row.base_id === "string" ? row.base_id : null;
+    if (row && !row.snapshot && !row.commercial_history && !row.current) return null;
+    const source = row?.current;
+    if (!row?.snapshot || !source || !Array.isArray(source.actions)) {
+      return { actions: [], planCyclePrefix: null };
+    }
     const planCyclePrefix = aiAllowancePlanPrefix({
-      kind: baseKind === "trial" || baseKind === "subscription" ? baseKind : "none", sourceId: baseId,
-      effectiveFrom: row.effective_from == null ? null : String(row.effective_from),
-      effectiveUntil: row.effective_until == null ? null : String(row.effective_until),
+      kind: source.status === "trialing" ? "trial" : "subscription", sourceId: String(source.subscription),
+      effectiveFrom: String(source.effective_from),
+      effectiveUntil: source.effective_until == null ? null : String(source.effective_until),
     }, this.nowMs);
-    return { actions: row.ai_actions.map(String), planCyclePrefix };
+    return { actions: source.actions, planCyclePrefix };
   }
 
   private async retainHostedGraceBalance(session: Queryable, gate: {
@@ -285,7 +292,7 @@ export class AiAllowanceService {
   }
 
   /**
-   * 计量门禁：权益无快照 → {metered:false}（遗留路径）；有快照但动作不在列 → not-entitled；
+   * 计量门禁：仅确认遗留工作区返回 {metered:false}；当前动作未授权 → not-entitled；
    * 无 active 费率 → unmetered；无桶可覆盖 → insufficient。成功返回预留。
    */
   async reserve(input: {

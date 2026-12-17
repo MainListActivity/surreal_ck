@@ -14,7 +14,12 @@ import { retryAtomicConflict } from "./atomic-conflict-retry";
 import { dateTimeTimestamp } from "./surreal-values";
 import { createRootSessionSource } from "./root-connection";
 import { closeRootSessionBounded } from "./root-session-pool";
-import { materializeWorkspaceMigrationSql, WORKSPACE_WRITE_STATE_MIGRATION_VERSION } from "./workspace-migration-execution";
+import {
+  buildWorkspaceRecordPermissionAlters,
+  materializeWorkspaceMigrationSql,
+  PARTICIPANT_PERMISSION_BOUNDARY_MIGRATION_VERSION,
+  WORKSPACE_WRITE_STATE_MIGRATION_VERSION,
+} from "./workspace-migration-execution";
 import { workspaceWriteStateProjectionSql } from "../workspaces/workspace-write-access";
 
 export type MigrationClient = {
@@ -27,6 +32,7 @@ export type MigrateAllWorkspacesOptions = {
   loadScripts?: () => Promise<WorkspaceTemplateScript[]>;
   engineCapabilities?: readonly string[];
   now?: Date;
+  readinessOnly?: boolean;
 };
 
 export type WorkspaceMigrationOutcome = {
@@ -44,6 +50,9 @@ export type MigrateAllWorkspacesResult = {
 
 const SYSTEM_DATABASE = "_system";
 const RESOURCE_LIBRARY_MIGRATION_VERSION = 8;
+const resourceLibraryTables = new Set([
+  "research_session", "resource_item", "resource_embedding", "workspace_embedding_profile",
+]);
 const RESOURCE_LIBRARY_PROBE = "SELECT * FROM ONLY workspace_embedding_profile:default;";
 const RESOURCE_LIBRARY_TABLE = "workspace_embedding_profile";
 const CURRENT_USER_FUNCTION_MIGRATION_VERSION = 9;
@@ -159,6 +168,12 @@ async function replayResourceLibraryMigration(
         "$1fn::workspace_writes_allowed() AND ($2)$3")
     : sql;
   await db.query(`BEGIN TRANSACTION;\n${guarded}\nCOMMIT TRANSACTION;`);
+  if (workspaceVersion >= PARTICIPANT_PERMISSION_BOUNDARY_MIGRATION_VERSION) {
+    const alters = await buildWorkspaceRecordPermissionAlters(db, resourceLibraryTables);
+    if (alters.length > 0) {
+      await db.query(`BEGIN TRANSACTION;\n${alters.join("\n")}\nCOMMIT TRANSACTION;`);
+    }
+  }
 }
 
 async function repairResourceLibrarySchemaDrift(
@@ -302,6 +317,22 @@ export async function migrateAllWorkspaces(
         await db.use({ namespace, database: dbName });
         const startupProbe = await readStartupMigrationProbe(db);
         const fromVersion = startupProbe.version;
+        const pending = scripts.filter((script) => script.version > fromVersion);
+        const selection = selectContinuousEligibleMigrations(pending, {
+          engineCapabilities,
+          quotaMigrationState: readQuotaMigrationState(row.quota_migration_state),
+          legacyCleanupEligible:
+            dateTimeTimestamp(row.legacy_cleanup_after) > 0
+            && dateTimeTimestamp(row.legacy_cleanup_after) <= nowMs,
+        });
+        if (options.readinessOnly) {
+          if (selection.eligible.length > 0 || startupProbe.resourceTableMissing ||
+              (fromVersion >= CURRENT_USER_FUNCTION_MIGRATION_VERSION &&
+                !startupProbe.resourceIdentityDefinition?.includes("fn::current_user()"))) {
+            throw new Error(`Workspace schema is not ready: ${dbName} at version ${fromVersion}`);
+          }
+          continue;
+        }
         const repairedResourceLibrary = await repairResourceLibrarySchemaDrift(
           db,
           scripts,
@@ -311,14 +342,6 @@ export async function migrateAllWorkspaces(
         if (repairedResourceLibrary) {
           console.info("[migration]", `${dbName}: repaired missing resource library schema`);
         }
-        const pending = scripts.filter((script) => script.version > fromVersion);
-        const selection = selectContinuousEligibleMigrations(pending, {
-          engineCapabilities,
-          quotaMigrationState: readQuotaMigrationState(row.quota_migration_state),
-          legacyCleanupEligible:
-            dateTimeTimestamp(row.legacy_cleanup_after) > 0
-            && dateTimeTimestamp(row.legacy_cleanup_after) <= nowMs,
-        });
 
         for (const script of selection.eligible) {
           await db.query(await materializeWorkspaceMigrationSql(db, script));
@@ -399,6 +422,7 @@ export async function migrateAllWorkspaces(
           }
         }
       } catch (cause) {
+        if (options.readinessOnly) throw cause;
         const message = cause instanceof Error ? cause.message : String(cause);
         try {
           await db.use({ namespace, database: SYSTEM_DATABASE });

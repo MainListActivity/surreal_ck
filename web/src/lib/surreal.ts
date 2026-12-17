@@ -1,3 +1,4 @@
+import { notifyDatabase } from "./quota/rejection";
 import {
   createSurrealQueryLogger,
   shouldLogSurrealQueries,
@@ -17,6 +18,7 @@ export type ConnectionStatus =
 export type SurrealConnectInput = {
   url: string;
   rawToken: string;
+  renewRejectedToken?: (previous: string) => Promise<void>;
   namespace: string;
   dbName: string;
 };
@@ -27,7 +29,10 @@ export type LiveAction = "CREATE" | "UPDATE" | "DELETE" | "KILLED";
 export type LiveMessage = {
   action: LiveAction;
   value: Record<string, unknown>;
+  eventId?: string;
 };
+
+export type StopLiveTable = () => void | Promise<unknown>;
 
 export type LiveTableOptions = {
   signal?: AbortSignal;
@@ -65,6 +70,10 @@ export type SurrealConn = SurrealWriter & {
   readonly status: ConnectionStatus;
   connect(url: string, opts?: unknown): Promise<true>;
   authenticate(token: string): Promise<unknown>;
+  isDraining?(): Promise<boolean>;
+  /** Equality only: never expose the accepted credential. */
+  isAuthenticatedWith?(token: string): boolean;
+  pinRenewal?(): { current(): boolean; finish(commit: boolean): void; authenticate(token: string, valid: () => boolean): Promise<void> };
   use(what?: { namespace?: string; database?: string }): Promise<unknown>;
   close(): Promise<true>;
   subscribe(event: string, listener: (...payload: unknown[]) => void): () => void;
@@ -77,7 +86,9 @@ export type SurrealConn = SurrealWriter & {
     table: string,
     onMessage: (message: LiveMessage & { value: T }) => void,
     options?: LiveTableOptions,
-  ): Promise<() => void>;
+  ): Promise<StopLiveTable>;
+  /** Pause this browser session’s non-control-plane LIVE before a burst of writes. */
+  withBulkWrites?<T>(run: () => Promise<T>): Promise<T>;
   /** 在 SurrealDB 事务内执行一批写入；失败时 cancel，成功时 commit。 */
   transaction<T>(run: (tx: SurrealTransactionWriter) => Promise<T>): Promise<T>;
   readTransaction<T>(run: (tx: Pick<SurrealConn, "query">) => Promise<T>): Promise<T>;
@@ -101,7 +112,7 @@ type RawTransaction = RawWriter & {
 
 type RawLive = {
   live(what: Table): PromiseLike<{
-    subscribe(handler: (message: LiveMessage) => void): () => void;
+    subscribe(handler: (message: { action: LiveAction; value: unknown }) => void): () => void;
     kill?(): Promise<unknown>;
   }>;
 };
@@ -161,6 +172,13 @@ export function assertWorkspaceConnectionWritable(connection: object): void {
   if (isWorkspaceConnectionWriteLocked(connection)) throw new Error("workspace-read-only");
 }
 
+/** Raw adapters without a workspace LIVE manager (isolated clients) have no LIVE to suspend. */
+export const BULK_WRITE_MIN_ROWS = 16;
+
+export function withBulkWrites<T>(conn: SurrealConn, run: () => Promise<T>): Promise<T> {
+  return conn.withBulkWrites ? conn.withBulkWrites(run) : run();
+}
+
 export async function queryWorkspaceWrite<T = unknown>(
   conn: SurrealConn, sql: string, bindings?: Record<string, unknown>,
 ): Promise<T[]> {
@@ -188,7 +206,8 @@ function createWriter(raw: RawWriter, queryLogger: SurrealQueryLogger, connectio
     ): Promise<T> {
       assertWorkspaceConnectionWritable(connection);
       return await queryLogger("CREATE type::table($table) CONTENT $data", { table, data }, async () => {
-        return (await rawCreate.call(raw, new Table(table)).content(data)) as T;
+        const records = await rawCreate.call(raw, new Table(table)).content(data);
+        return (Array.isArray(records) ? records[0] : records) as T;
       });
     },
     async deleteRecord(id: string): Promise<unknown> {
@@ -211,10 +230,32 @@ export function createBrowserConn(raw: RawDriver, logOptions: BrowserQueryLogOpt
   const rawLive = raw.live;
   const rawBeginTransaction = raw.beginTransaction;
   const conn = raw as unknown as SurrealConn;
+  const rawConnect = conn.connect;
+  if (rawConnect) {
+    conn.connect = (endpoint, options) => {
+      if (!/^wss?:/i.test(endpoint)) return rawConnect.call(raw, endpoint, options);
+      const url = new URL(endpoint);
+      url.searchParams.set("live_event_ids", "1");
+      return rawConnect.call(raw, url.toString(), options);
+    };
+  }
   let logScope: SurrealQueryLogScope | undefined;
-  const queryLogger = createBrowserQueryLogger(logOptions, () => logScope);
+  const logQuery = createBrowserQueryLogger(logOptions, () => logScope);
+  // query / queryRaw、SDK CRUD 和事务内语句都经过这里。提交时也可能才触发配额。
+  const queryLogger: SurrealQueryLogger = async (sql, params, run) => {
+    try {
+      return await logQuery(sql, params, run);
+    } catch (error) {
+      notifyDatabase(error, logScope?.database);
+      throw error;
+    }
+  };
   const writer = createWriter(raw, queryLogger, conn);
   return Object.assign(conn, {
+    async isDraining(): Promise<boolean> {
+      const driver = raw as RawDriver & { version?: () => Promise<{ version: string }> };
+      return /[+. ]draining$/.test((await driver.version?.())?.version ?? "");
+    },
     setQueryLogScope(scope: SurrealQueryLogScope): void {
       logScope = { ...scope };
     },
@@ -250,17 +291,28 @@ export function createBrowserConn(raw: RawDriver, logOptions: BrowserQueryLogOpt
       table: string,
       onMessage: (message: LiveMessage & { value: T }) => void,
       options?: LiveTableOptions,
-    ): Promise<() => void> {
+    ): Promise<StopLiveTable> {
       return await queryLogger("LIVE SELECT * FROM type::table($table)", { table }, async () => {
         const scoped = options?.signal && raw.withSignal?.(options.signal);
         const target = new Table(table);
         const subscription = await (scoped ? scoped.live(target) : rawLive.call(raw, target));
-        const unsubscribe = subscription.subscribe(onMessage as (message: LiveMessage) => void);
+        const unsubscribe = subscription.subscribe((message) => {
+          const payload = message.value;
+          // SDK 2.2 只把 LIVE 帧的 result 交给订阅回调。
+          if (Array.isArray(payload) && payload.length === 2 && typeof payload[0] === "string") {
+            onMessage({ ...message, eventId: payload[0], value: payload[1] as T });
+          } else {
+            onMessage({ ...message, value: payload as T });
+          }
+        });
         return () => {
           unsubscribe();
           // subscribe() 返回值只摘除本 handler；必须 kill 托管订阅，否则它在
           // 之后每次重连时仍静默重注册 LIVE，泄漏服务器查询与分发通道。
-          void subscription.kill?.().catch(() => undefined);
+          const killed = subscription.kill?.();
+          // Most cleanup sites need not wait. A bulk writer must wait for the server's KILL ACK.
+          void killed?.catch(() => undefined);
+          return killed;
         };
       });
     },
@@ -290,7 +342,12 @@ export function createBrowserConn(raw: RawDriver, logOptions: BrowserQueryLogOpt
         );
         const result = await run(transactionWriter);
         checkWrite();
-        await tx.commit();
+        try {
+          await tx.commit();
+        } catch (error) {
+          notifyDatabase(error, logScope?.database);
+          throw error;
+        }
         return result;
       } catch (err) {
         try {

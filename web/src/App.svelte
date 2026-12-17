@@ -1,41 +1,33 @@
 <script lang="ts">
+  import { apiUnavailable, pendingRecovery } from "./lib/api-outage";
+  import LazyScreen from "./components/LazyScreen.svelte";
+  import QuotaToast from "./components/quota/QuotaToast.svelte";
+  import WorkspaceTrialReminder from "./components/quota/WorkspaceTrialReminder.svelte";
   import { onMount } from "svelte";
-  import LoginRoute from "./routes/auth/login.svelte";
-  import CallbackRoute from "./routes/auth/callback.svelte";
-  import AiDrawer from "./components/AiDrawer.svelte";
-  import JijiAssistant from "./components/JijiAssistant.svelte";
+  import type { InitialWorkspaces } from "./lib/initial-workspaces";
+  import AiLauncher from "./components/AiLauncher.svelte";
   import JijiSupportWidget from "./components/JijiSupportWidget.svelte";
   import { ClipboardList } from "@lucide/svelte";
-  import EditorScreen from "./screens/EditorScreen.svelte";
-  import WorkspaceScreen from "./screens/WorkspaceScreen.svelte";
-  import ContentReaderScreen from "./screens/ContentReaderScreen.svelte";
   import NoWorkspaceScreen from "./screens/NoWorkspaceScreen.svelte";
   import PlaceholderScreen from "./screens/PlaceholderScreen.svelte";
-  import DiscoverScreen from "./screens/DiscoverScreen.svelte";
-  import ClaimsPortalScreen from "./screens/ClaimsPortalScreen.svelte";
-  import ObserverDashboardScreen from "./features/observer/ObserverDashboardScreen.svelte";
-  import PublicAnnouncementsScreen from "./screens/PublicAnnouncementsScreen.svelte";
-  import BillingQuotaScreen from "./screens/BillingQuotaScreen.svelte";
-  import BillingClaimScreen from "./screens/BillingClaimScreen.svelte";
-  import DeliveryWizardScreen from "./screens/DeliveryWizardScreen.svelte";
-  import UpgradeProbeScreen from "./screens/UpgradeProbeScreen.svelte";
   import { isAuthenticated, logout, refresh, requireAuthenticatedRoute } from "./lib/auth";
-  import { getSurreal } from "./lib/surreal";
   import { contentReaderPath, editorPath, isPublicRoute, parseRoute, workspacePath, type Route, type WorkspacePage } from "./lib/route";
   import { bootstrapWorkspace } from "./lib/switch-workspace.svelte";
   import { buildRiskReminderAiContext, type RiskNotification } from "./lib/risk-notifications";
+  import { pendingRun } from "./lib/ai-pending";
   import type { AiDrawerContextSnapshot } from "./lib/ai-drawer";
   import { buildBrowserTitle } from "./lib/browser-title";
   import { localeTag } from "./lib/i18n/locale";
   import { claimsPortalShellCatalog, shellCatalog } from "./lib/i18n/shell";
-  import { getCurrentWorkspace, getWorkspaceWriteStatus, retryWorkspaceWriteStatus } from "./lib/workspace-store.svelte";
+  import { getConnectionState, getCurrentWorkspace, getWorkspaceWriteStatus, retryWorkspaceWriteStatus } from "./lib/workspace-store.svelte";
   import { workspaceCatalog } from "./lib/i18n/workspace";
   import { editorStore } from "./lib/editor-store.svelte";
   import { editorUi } from "./features/editor/lib/editor-ui.svelte";
   import { dashboardStore } from "./features/dashboard/lib/dashboard-store.svelte";
+  import { startIdleRefresh } from "./lib/idle-refresh";
   import { billingCatalog } from "./lib/i18n/billing";
 
-  const REFRESH_INTERVAL_MS = 60_000;
+  let { initialWorkspaces }: { initialWorkspaces?: InitialWorkspaces } = $props();
 
   function initialRoute(): Route {
     if (typeof window === "undefined") return { kind: "home" };
@@ -43,6 +35,19 @@
   }
 
   const bootRoute = initialRoute();
+  // 与票据刷新及连库并行，只预取本次访问的首屏。保留原 Promise，
+  // 让失败在对应 UI 挂载后统一恢复，包括 Vite 发出的 CSS 预加载错误。
+  const loadWorkspace = () => import("./screens/WorkspaceScreen.svelte");
+  const loadEditor = () => import("./screens/EditorScreen.svelte");
+  const initialWorkspace = bootRoute.kind === "home" || bootRoute.kind === "workspace" ? loadWorkspace() : null;
+  const initialEditor = bootRoute.kind === "editor" ? loadEditor() : null;
+  void (initialWorkspace ?? initialEditor)?.catch(() => {});
+
+  function hasPendingRun(slug: string): boolean {
+    try { return Boolean(pendingRun(slug, window.sessionStorage)); }
+    catch { return false; }
+  }
+
   let route = $state<Route>(bootRoute);
   let ready = $state(isPublicRoute(bootRoute));
   // workspace 直连建立状态：进入任何业务路由前必须先 bootstrapWorkspace 把连接拉起来。
@@ -118,28 +123,10 @@
     navigateTo(`${editorPath(slug, target.workbookId, target.sheetId)}?record=${encodeURIComponent(target.recordId)}`);
   }
 
-  // 上一次已用于在线重签的 access token：silent refresh 轮换后需要重新 signin
-  // SurrealDB（scope 在 IdP 会话侧持久，换新 token 仍带 db/ac claim）。
-  let lastReauthToken: string | null = null;
-
-  async function refreshSession(): Promise<string | null> {
-    const token = await refresh();
-    if (!token || token === lastReauthToken) return token;
-    const first = lastReauthToken === null;
-    lastReauthToken = token;
-    // 首轮（连接尚未建立）不需要在线重签：建连本身会用最新 token。
-    if (!first && wsState === "ready") {
-      try {
-        await getSurreal().authenticate(token);
-      } catch {
-        // 重签失败不致命：重连层退避重拨时会用已更新的 token 快照重试。
-      }
-    }
-    return token;
-  }
+  const refreshSession = refresh;
 
   /** 按当前路由建立 / 复用 workspace 直连；home 落地后跳到具体 /w/:slug。 */
-  async function ensureWorkspace(): Promise<void> {
+  async function ensureWorkspace(initial?: InitialWorkspaces): Promise<void> {
     const r = route;
     if (isPublicRoute(r) || r.kind === "ops" || r.kind === "billing-quota" || r.kind === "billing-claim" || r.kind === "delivery") {
       return;
@@ -151,12 +138,21 @@
     wsState = "connecting";
     wsError = null;
     let result;
-    try {
-      result = await bootstrapWorkspace(slug);
-    } catch (error) {
-      wsState = "error";
-      wsError = { key: "workspaceConnectionFailed", detail: error instanceof Error ? error.message : undefined };
-      return;
+    // Never remount an active editor on recovery. Only resume an incomplete bootstrap.
+    for (;;) {
+      try {
+        result = await bootstrapWorkspace(slug, initial);
+        if (result.ok || result.reason !== "error" || !pendingRecovery()) break;
+      } catch (error) {
+        if (!pendingRecovery()) {
+          wsState = "error";
+          wsError = { key: "workspaceConnectionFailed", detail: error instanceof Error ? error.message : undefined };
+          return;
+        }
+      }
+      await pendingRecovery();
+      if (route !== r || !isAuthenticated()) return;
+      initial = undefined;
     }
     if (!result.ok) {
       // 账号无任何 workspace 不是连接错误：交给 NoWorkspaceScreen 引导创建 / 提示邀请。
@@ -201,33 +197,49 @@
     void (async () => {
       const token = await refreshSession();
       if (!token) return;
-      await ensureWorkspace();
+      await ensureWorkspace(initialWorkspaces);
     })();
 
     const handlePopState = () => {
       syncRoute();
       void ensureWorkspace();
     };
-    const refreshTimer = window.setInterval(() => {
-      void refreshSession();
-    }, REFRESH_INTERVAL_MS);
+    const stopRefresh = startIdleRefresh("session", async () => {
+      await refreshSession();
+      return "ok";
+    });
     window.addEventListener("popstate", handlePopState);
 
     return () => {
-      window.clearInterval(refreshTimer);
+      stopRefresh();
       window.removeEventListener("popstate", handlePopState);
     };
   });
 </script>
 
+{#if $apiUnavailable}
+  <div class="service-outage" role="status" lang={shellLang}>{shellCopy.serviceUnavailable}</div>
+{/if}
+
+{#key getCurrentWorkspace()?.dbName}
+  {#key getCurrentWorkspace()?.slug}
+    <QuotaToast database={getCurrentWorkspace()?.dbName} slug={getCurrentWorkspace()?.slug} admin={getCurrentWorkspace()?.role === "admin"} />
+  {/key}
+{/key}
+
 {#snippet writeStatusBanner()}
   {@const status = getWorkspaceWriteStatus()}
+  {@const connection = getConnectionState()}
   {#if status !== "writable"}
     {@const messages = $workspaceCatalog.messages}
     <div class="workspace-read-only">
-      <span role="status">{status === "lapsed" ? messages.hostedReadOnly
+      <span role="status">{connection === "closing" ? messages.databaseReconnecting
+        : connection === "closed" ? messages.databaseDisconnected
+        : status === "lapsed" ? messages.hostedReadOnly
         : status === "checking" ? messages.writeStatusChecking : messages.writeStatusUnverified}</span>
-      {#if status === "unverified"}
+      {#if connection === "closed"}
+        <button type="button" onclick={() => void logout()}>{shellCopy.signInAgain}</button>
+      {:else if connection === "open" && status === "unverified"}
         <button type="button" onclick={retryWorkspaceWriteStatus}>{messages.retryWriteStatus}</button>
       {/if}
     </div>
@@ -239,59 +251,101 @@
 </svelte:head>
 
 {#if route.kind === "login"}
-  <LoginRoute />
+  <LazyScreen load={() => import("./routes/auth/login.svelte")}>
+    {#snippet children(LoginRoute)}<LoginRoute />{/snippet}
+  </LazyScreen>
 {:else if route.kind === "callback"}
-  <CallbackRoute />
+  <LazyScreen load={() => import("./routes/auth/callback.svelte")}>
+    {#snippet children(CallbackRoute)}<CallbackRoute />{/snippet}
+  </LazyScreen>
 {:else if route.kind === "form" || route.kind === "form-success"}
   <main class="standalone">
     <PlaceholderScreen
       icon={ClipboardList}
-      title={route.kind === "form-success" ? "提交成功" : "公开表单待迁移"}
+      title={route.kind === "form-success" ? shellCopy.pages.submitted : shellCopy.pages.form}
       desc={route.kind === "form-success"
-        ? "表单已提交。公开表单发布功能正在迁移中。"
-        : "公开表单发布功能尚未迁移。如需录入数据，请登录后在工作簿内操作。"}
-      actionLabel="前往登录"
+        ? shellCopy.pages.sent
+        : shellCopy.pages.pending}
+      actionLabel={shellCopy.pages.login}
       onaction={() => navigateTo("/auth/login")}
     />
   </main>
 {:else if route.kind === "discover"}
-  <DiscoverScreen onlogin={() => navigateTo("/auth/login")} />
+  <LazyScreen load={() => import("./screens/DiscoverScreen.svelte")}>
+    {#snippet children(DiscoverScreen)}
+      <DiscoverScreen onlogin={() => navigateTo("/auth/login")} />
+    {/snippet}
+  </LazyScreen>
 {:else if route.kind === "claims-portal"}
-  {#key route.slug + "/" + route.token}
-    <ClaimsPortalScreen slug={route.slug} token={route.token} />
+  {@const r = route}
+  {#key r.slug + "/" + r.token}
+    <LazyScreen load={() => import("./screens/ClaimsPortalScreen.svelte")}>
+      {#snippet children(ClaimsPortalScreen)}
+        <ClaimsPortalScreen slug={r.slug} token={r.token} />
+      {/snippet}
+    </LazyScreen>
   {/key}
 {:else if route.kind === "public-announcements"}
-  {#key route.slug}
-    <PublicAnnouncementsScreen slug={route.slug} />
+  {@const r = route}
+  {#key r.slug}
+    <LazyScreen load={() => import("./screens/PublicAnnouncementsScreen.svelte")}>
+      {#snippet children(PublicAnnouncementsScreen)}
+        <PublicAnnouncementsScreen slug={r.slug} />
+      {/snippet}
+    </LazyScreen>
   {/key}
 {:else if route.kind === "observer-portal"}
-  {#key route.slug}
-    <ObserverDashboardScreen slug={route.slug} />
+  {@const r = route}
+  {#key r.slug}
+    <LazyScreen load={() => import("./features/observer/ObserverDashboardScreen.svelte")}>
+      {#snippet children(ObserverDashboardScreen)}
+        <ObserverDashboardScreen slug={r.slug} />
+      {/snippet}
+    </LazyScreen>
   {/key}
 {:else if route.kind === "upgrade-probe"}
-  {#key route.upgradeId}
-    <UpgradeProbeScreen id={route.upgradeId} />
+  {@const r = route}
+  {#key r.upgradeId}
+    <LazyScreen load={() => import("./screens/UpgradeProbeScreen.svelte")}>
+      {#snippet children(UpgradeProbeScreen)}
+        <UpgradeProbeScreen id={r.upgradeId} />
+      {/snippet}
+    </LazyScreen>
   {/key}
 {:else if ready && isAuthenticated()}
   {#if route.kind === "ops"}
     <main class="ops-migration">
-      <h1>运营控制台已迁移</h1>
-      <p>配额与平台运营功能已移到独立运营控制台。</p>
-      <a href="/ops/">打开独立运营控制台</a>
-      <button type="button" onclick={() => navigateTo("/")}>返回首页</button>
+      <h1>{shellCopy.pages.ops}</h1>
+      <p>{shellCopy.pages.opsDesc}</p>
+      <a href="/ops/">{shellCopy.pages.openOps}</a>
+      <button type="button" onclick={() => navigateTo("/")}>{shellCopy.pages.back}</button>
     </main>
   {:else if route.kind === "delivery"}
-    {#key route.orderId}
-      <DeliveryWizardScreen orderId={route.orderId} onback={() => navigateTo("/")} />
+    {@const r = route}
+    {#key r.orderId}
+      <LazyScreen load={() => import("./screens/DeliveryWizardScreen.svelte")}>
+        {#snippet children(DeliveryWizardScreen)}
+          <DeliveryWizardScreen orderId={r.orderId} onback={() => navigateTo("/")} />
+        {/snippet}
+      </LazyScreen>
     {/key}
   {:else if route.kind === "billing-quota"}
-    <BillingQuotaScreen
-      accountKey={route.accountKey}
-      onback={() => navigateTo("/")}
-      onopenworkspace={(slug) => navigateTo(workspacePath(slug, "admin"))}
-    />
+    {@const r = route}
+    <LazyScreen load={() => import("./screens/BillingQuotaScreen.svelte")}>
+      {#snippet children(BillingQuotaScreen)}
+        <BillingQuotaScreen
+          accountKey={r.accountKey}
+          onback={() => navigateTo("/")}
+          onopenworkspace={(slug) => navigateTo(workspacePath(slug, "admin"))}
+        />
+      {/snippet}
+    </LazyScreen>
   {:else if route.kind === "billing-claim"}
-    <BillingClaimScreen />
+    <LazyScreen load={() => import("./screens/BillingClaimScreen.svelte")}>
+      {#snippet children(BillingClaimScreen)}
+        <BillingClaimScreen />
+      {/snippet}
+    </LazyScreen>
   {:else if wsState === "connecting" || wsState === "idle"}
     <main class="loading" lang={shellLang} aria-live="polite">{shellCopy.connectingWorkspace}</main>
   {:else if wsState === "empty"}
@@ -313,65 +367,80 @@
     <div class="app-with-ai">
       <main class="editor-shell app-main">
         {@render writeStatusBanner()}
-        <EditorScreen
-          slug={r.slug}
-          workbookId={r.workbookId}
-          sheetId={r.sheetId}
-          onback={() => navigatePage(r.slug, "home")}
-          onroute={navigateTo}
-          selectedRecordId={new URLSearchParams(window.location.search).get("record")}
-        />
+        <WorkspaceTrialReminder slug={r.slug} />
+        <LazyScreen load={() => initialEditor ?? loadEditor()}>
+          {#snippet children(EditorScreen)}
+            <EditorScreen
+              slug={r.slug}
+              workbookId={r.workbookId}
+              sheetId={r.sheetId}
+              onback={() => navigatePage(r.slug, "home")}
+              onroute={navigateTo}
+              selectedRecordId={new URLSearchParams(window.location.search).get("record")}
+            />
+          {/snippet}
+        </LazyScreen>
       </main>
-      <AiDrawer
-        open={aiDrawerOpen}
-        workspaceSlug={r.slug}
-        routeScreen="editor"
-        contextOverride={aiContextOverride}
-        onclose={() => (aiDrawerOpen = false)}
-      />
+      <LazyScreen load={() => import("./components/AiDrawer.svelte")} enabled={aiDrawerOpen || hasPendingRun(r.slug)}>
+        {#snippet children(AiDrawer)}
+          <AiDrawer
+            open={aiDrawerOpen}
+            workspaceSlug={r.slug}
+            routeScreen="editor"
+            contextOverride={aiContextOverride}
+            onclose={() => (aiDrawerOpen = false)}
+          />
+        {/snippet}
+      </LazyScreen>
       {#if !aiDrawerOpen}
-        <button type="button" class="ai-launcher" lang={shellLang} aria-label={shellCopy.askJiji} onclick={openAiDrawer}>
-          <JijiAssistant state="idle" size={34} />
-          <span>{shellCopy.askJiji}</span>
-        </button>
+        <AiLauncher onclick={openAiDrawer} />
       {/if}
     </div>
   {:else if route.kind === "content-reader"}
     {@const r = route}
-    <ContentReaderScreen
-      slug={r.slug}
-      publicId={r.publicId}
-      onback={() => navigateTo(workspacePath(r.slug, "content"))}
-    />
+    <LazyScreen load={() => import("./screens/ContentReaderScreen.svelte")}>
+      {#snippet children(ContentReaderScreen)}
+        <ContentReaderScreen
+          slug={r.slug}
+          publicId={r.publicId}
+          onback={() => navigateTo(workspacePath(r.slug, "content"))}
+        />
+      {/snippet}
+    </LazyScreen>
   {:else if route.kind === "workspace"}
     {@const r = route}
     <div class="app-with-ai">
       <main class="app-main">
         {@render writeStatusBanner()}
-        <WorkspaceScreen
-          slug={r.slug}
-          page={r.page}
-          onopenworkbook={(workbookId) => openWorkbook(r.slug, workbookId)}
-          onopenaichat={openAiDrawer}
-          onopenrecord={(target) => openNotificationRecord(r.slug, target)}
-          onasknotification={askAboutNotification}
-          onopenquota={(slug) => navigatePage(slug, "admin")}
-          onnavigate={(page) => navigatePage(r.slug, page)}
-          onopencontent={(publicId) => navigateTo(contentReaderPath(r.slug, publicId))}
-        />
+        <LazyScreen load={() => initialWorkspace ?? loadWorkspace()}>
+          {#snippet children(WorkspaceScreen)}
+            <WorkspaceScreen
+              slug={r.slug}
+              page={r.page}
+              onopenworkbook={(workbookId) => openWorkbook(r.slug, workbookId)}
+              onopenaichat={openAiDrawer}
+              onopenrecord={(target) => openNotificationRecord(r.slug, target)}
+              onasknotification={askAboutNotification}
+              onopenquota={(slug) => navigatePage(slug, "admin")}
+              onnavigate={(page) => navigatePage(r.slug, page)}
+              onopencontent={(publicId) => navigateTo(contentReaderPath(r.slug, publicId))}
+            />
+          {/snippet}
+        </LazyScreen>
       </main>
-      <AiDrawer
-        open={aiDrawerOpen}
-        workspaceSlug={r.slug}
-        routeScreen={r.page === "dashboard" ? "dashboard" : "workspace"}
-        contextOverride={aiContextOverride}
-        onclose={() => (aiDrawerOpen = false)}
-      />
+      <LazyScreen load={() => import("./components/AiDrawer.svelte")} enabled={aiDrawerOpen || hasPendingRun(r.slug)}>
+        {#snippet children(AiDrawer)}
+          <AiDrawer
+            open={aiDrawerOpen}
+            workspaceSlug={r.slug}
+            routeScreen={r.page === "dashboard" ? "dashboard" : "workspace"}
+            contextOverride={aiContextOverride}
+            onclose={() => (aiDrawerOpen = false)}
+          />
+        {/snippet}
+      </LazyScreen>
       {#if !aiDrawerOpen}
-        <button type="button" class="ai-launcher" lang={shellLang} aria-label={shellCopy.askJiji} onclick={openAiDrawer}>
-          <JijiAssistant state="idle" size={34} />
-          <span>{shellCopy.askJiji}</span>
-        </button>
+        <AiLauncher onclick={openAiDrawer} />
       {/if}
     </div>
   {:else}
@@ -386,6 +455,21 @@
 {/if}
 
 <style>
+  .service-outage {
+    position: fixed;
+    inset: 12px 12px auto;
+    z-index: 11000;
+    margin: auto;
+    width: fit-content;
+    max-width: calc(100vw - 24px);
+    padding: 10px 16px;
+    border: 1px solid #efbd99;
+    border-radius: 10px;
+    background: #fff7ed;
+    color: #842d12;
+    pointer-events: none;
+  }
+
   .editor-shell,
   .standalone,
   .loading {
@@ -401,20 +485,6 @@
     overflow: hidden;
   }
 
-  .app-with-ai {
-    position: relative;
-    display: flex;
-    height: 100vh;
-    min-width: 0;
-    overflow: hidden;
-    font-family: var(--font-sans);
-  }
-
-  .app-main {
-    min-width: 0;
-    flex: 1;
-  }
-
   .workspace-read-only {
     flex: none;
     position: relative;
@@ -423,31 +493,6 @@
     padding: 8px 16px;
     background: var(--surface-2);
     border-bottom: 1px solid var(--gold);
-  }
-
-  .ai-launcher {
-    position: fixed;
-    right: 22px;
-    bottom: 22px;
-    z-index: 25;
-    display: inline-flex;
-    height: 48px;
-    align-items: center;
-    justify-content: center;
-    gap: 7px;
-    padding: 0 16px 0 8px;
-    border: 1px solid color-mix(in srgb, var(--gold) 22%, transparent);
-    border-radius: var(--radius-pill);
-    background: var(--ink);
-    color: var(--ink-foreground);
-    box-shadow: 0 12px 28px rgba(22, 21, 19, .24);
-    cursor: pointer;
-    font-size: 13px;
-    font-weight: 650;
-  }
-
-  .ai-launcher:hover {
-    background: var(--ink-2);
   }
 
   .standalone {

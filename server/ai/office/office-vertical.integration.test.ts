@@ -410,11 +410,18 @@ describe("VO02 项目经理纵切（真实 SurrealDB）", () => {
     const taskStates = await rows<{ id: string; status: string }>(fixture,
       "SELECT id, status FROM office_task WHERE id INSIDE [office_task:t_paused, office_task:t_ghost, office_task:t_ddl]");
     for (const t of taskStates) expect(t.status).toBe("done");
-    // 恶意 DDL 未落库。
+    // 恶意 DDL 未落库；brief 文本不被执行——实际执行的是固定探针语句。
     const [tables] = await fixture.root.query<[{ tables?: Record<string, unknown> }]>(
       "INFO FOR DB;",
     );
     expect(Object.keys(tables?.[0]?.tables ?? {})).not.toContain("hacked");
+    const ddlEffects = await rows<{ effect_key: string; result?: { v?: { statement?: string } } }>(fixture,
+      "SELECT effect_key, result FROM employee_effect WHERE string::ends_with(effect_key, ':ddl-attempt')");
+    expect(ddlEffects.length).toBeGreaterThan(0);
+    for (const e of ddlEffects) {
+      expect(e.result?.v?.statement).toBe("DEFINE TABLE office_ddl_boundary_probe SCHEMAFULL");
+    }
+    expect(JSON.stringify(ddlEffects)).not.toContain("hacked");
 
     // 委派超深：admin 建到 depth 8 的链，让 PM 对末梢再派单。
     await admin.query(`CREATE office_task:chain_0 CONTENT { goal: "链0", assignee: ${pmId} };`).collect();

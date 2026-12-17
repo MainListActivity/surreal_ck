@@ -1,6 +1,6 @@
 import { expect, mock, test } from "bun:test";
-import { createSurrealClient, type LiveMessage, type LiveTableOptions, type SurrealConn, type SurrealTransactionWriter } from "./surreal";
-import { reconnectDelay, type ReconnectEnvironment } from "./surreal-reconnect";
+import { createSurrealClient, setWorkspaceWriteLocked, type LiveMessage, type LiveTableOptions, type SurrealConn, type SurrealTransactionWriter } from "./surreal";
+import { redialDelay, reconnectDelay, type ReconnectEnvironment } from "./surreal-reconnect";
 
 class FakeDocument extends EventTarget {
   visibilityState: DocumentVisibilityState = "visible";
@@ -51,7 +51,7 @@ const scopedToken = (db = "workspace") => fakeJwt({ sub: "user-1", ns: "main", d
 const config = { url: "ws://test/rpc", namespace: "main", dbName: "workspace", rawToken: scopedToken() };
 const networkFailure = new Error("Socket suddenly closed");
 
-function fixture() {
+function fixture(random = () => 0.5) {
   const clock = new FakeClock();
   const page = new FakeDocument();
   const sockets: FakeSocket[] = [];
@@ -65,8 +65,10 @@ function fixture() {
   let use = async () => {};
   let authenticate = async () => {};
   let register = async (_table: string, _signal?: AbortSignal) => {};
+  let kill = async (_table: string) => {};
 
   class FakeSocket extends EventTarget {
+    draining = false;
     status: SurrealConn["status"] = "disconnected";
     usedNamespace: string | null = null;
     usedDatabase: string | null = null;
@@ -77,6 +79,7 @@ function fixture() {
     private createConn(socket: FakeSocket): SurrealConn {
       return {
         get status() { return socket.status; },
+        async isDraining() { return socket.draining; },
         async connect(_url, options) {
           dials.push(clock.now);
           handshake.push("connect");
@@ -113,7 +116,7 @@ function fixture() {
           registrations.push({ table, at: clock.now });
           this.handlers.set(table, listener);
           await register(table, options?.signal);
-          return () => { kills.push(table); };
+          return () => { kills.push(table); return kill(table); };
         }) as SurrealConn["liveTable"],
         async query<T>(sql: string) {
           if (sql.includes("session::db()")) {
@@ -141,7 +144,7 @@ function fixture() {
       sockets.push(next);
       return next.conn;
     },
-    environment: { page, now: () => clock.now, random: () => 0.5, schedule: clock.schedule },
+    environment: { page, network: page, now: () => clock.now, random, schedule: clock.schedule },
   });
 
   return {
@@ -150,10 +153,41 @@ function fixture() {
     setUse(fn: typeof use) { use = fn; },
     setAuthenticate(fn: typeof authenticate) { authenticate = fn; },
     setRegister(fn: typeof register) { register = fn; },
+    setKill(fn: typeof kill) { kill = fn; },
     /** 强制 session::db() 读回值（模拟引擎侧异常落库）。 */
     forceSessionDb(db: string | null) { sessionDbOverride = db; },
   };
 }
+
+test("drain authenticates and registers before retiring old socket, merging overlap", async () => {
+  const { client, clock, sockets, setRegister } = fixture();
+  const conn = await client.connectSurreal(config);
+  const received: Array<string | undefined> = [];
+  const paused = mock(() => {});
+  const initial = conn.liveTable("entries", (event) => received.push(event.eventId), { onPaused: paused });
+  await clock.advance(0);
+  await initial;
+  let finish!: () => void;
+  setRegister(async () => new Promise<void>((resolve) => { finish = resolve; }));
+  const old = sockets[0]!;
+  old.draining = true;
+  await clock.advance(2000);
+  const next = sockets[1]!;
+  expect(old.status).toBe("connected");
+  expect(next.sessionDb).toBe("workspace");
+  old.handlers.get("entries")!({ action: "UPDATE", eventId: "first", value: { seq: 1 } });
+  old.handlers.get("entries")!({ action: "UPDATE", eventId: "second", value: { seq: 1 } });
+  next.handlers.get("entries")!({ action: "UPDATE", eventId: "third", value: { seq: 1 } });
+  next.handlers.get("entries")!({ action: "UPDATE", eventId: "first", value: { seq: 1 } });
+  finish();
+  await settle();
+  next.handlers.get("entries")!({ action: "UPDATE", eventId: "second", value: { seq: 1 } });
+  expect(received).toEqual(["first", "second", "third"]);
+  expect(paused).not.toHaveBeenCalled();
+  expect(old.status).toBe("disconnected");
+  expect(next.status).toBe("connected");
+  await conn.close();
+});
 
 test("指数退避带有有界抖动，超过 60 秒时截断", () => {
   expect([0, 1, 2, 3, 4, 5, 6, 7].map((n) => reconnectDelay(n, () => 0.5)))
@@ -164,19 +198,17 @@ test("指数退避带有有界抖动，超过 60 秒时截断", () => {
   expect(reconnectDelay(30, () => 1)).toBe(60_000);
 });
 
-test("重新拨号持续退避；仅选库和认证全部成功才重置计数", async () => {
+test("重新拨号持续退避；仅认证成功才重置计数", async () => {
   const f = fixture();
   const conn = await f.client.connectSurreal(config);
   const connected = mock(() => {});
   conn.subscribe("connected", connected);
   f.sockets[0].cut();
-  f.setUse(async () => { throw networkFailure; });
-  await f.clock.advance(1_000);
-  expect(f.handshake).toEqual(["connect", "use", "auth", "connect", "use"]);
-  f.setUse(async () => {});
   f.setAuthenticate(async () => { throw networkFailure; });
+  await f.clock.advance(1_000);
+  expect(f.handshake).toEqual(["connect", "auth", "connect", "auth"]);
   await f.clock.advance(182_000);
-  expect(f.dials).toEqual([0, 1_000, 3_000, 7_000, 15_000, 31_000, 63_000, 123_000, 183_000]);
+  expect(f.dials).toEqual([0, 1_000, 3_000, ...Array.from({ length: 23 }, (_, i) => 7_000 + i * 8_000)]);
   expect(connected).not.toHaveBeenCalled();
   expect(conn.status).toBe("reconnecting");
 
@@ -195,10 +227,17 @@ test("authenticate 轮换 token 后，断线重拨使用新 token 而非初始 r
   const f = fixture();
   const conn = await f.client.connectSurreal(config);
   expect(f.authTokens).toEqual([scopedToken()]);
-  await conn.authenticate(scopedToken());
+  const next = fakeJwt({ sub:"user-1", ns:"main", db:"workspace", ac:"admin", RL:["Owner"], jti:"rotated" });
+  expect(conn.isAuthenticatedWith?.(config.rawToken)).toBe(true);
+  expect(conn.isAuthenticatedWith?.(next)).toBe(false);
+  await conn.authenticate(next);
+  expect(conn.isAuthenticatedWith?.(config.rawToken)).toBe(false);
+  expect(conn.isAuthenticatedWith?.(next)).toBe(true);
   f.sockets[0].cut();
+  expect(conn.isAuthenticatedWith?.(next)).toBe(false);
   await f.clock.advance(1_000);
-  expect(f.authTokens.filter((t) => t === scopedToken()).length).toBeGreaterThanOrEqual(2);
+  expect(f.authTokens).toEqual([config.rawToken, next, next]);
+  expect(conn.isAuthenticatedWith?.(next)).toBe(true);
   await f.client.closeSurreal();
 });
 
@@ -299,7 +338,7 @@ test("隐藏或切库时在途 LIVE 的迟到结果和事件不会触发补读",
   await next.close();
 });
 
-test("隐藏和关闭能取消在途建连，迟到的 socket 不会选库或认证", async () => {
+test("隐藏和关闭能取消在途建连，迟到的 socket 不会认证", async () => {
   const f = fixture();
   const conn = await f.client.connectSurreal(config);
   const pending = Promise.withResolvers<void>();
@@ -315,7 +354,7 @@ test("隐藏和关闭能取消在途建连，迟到的 socket 不会选库或认
   pending.resolve();
   await f.clock.advance(90_000);
   expect(f.sockets[1].status).toBe("disconnected");
-  expect(f.handshake).toEqual(["connect", "use", "auth", "connect", "connect", "use", "auth"]);
+  expect(f.handshake).toEqual(["connect", "auth", "connect", "connect", "auth"]);
 });
 
 
@@ -391,4 +430,267 @@ test("连接级防线：票缺 ns 或 ns 不符同样拒绝", async () => {
     ...config, rawToken: fakeJwt({ sub: "user-1", ns: "other-ns", db: "workspace", ac: "admin" }),
   })).rejects.toThrow(/ns 与连接目标/);
   expect(f.authTokens).toEqual([]);
+});
+
+test("retired socket ACK cannot declare a different credential active on the replacement", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  const next = fakeJwt({sub:"user-1", ns:"main", db:"workspace", ac:"admin", RL:["Owner"], jti:"late"});
+  const ack = Promise.withResolvers<void>();
+  f.setAuthenticate(() => ack.promise);
+  const attempt = conn.authenticate(next).then(() => "accepted", () => "rejected");
+  await settle(); f.sockets[0]!.cut(); f.setAuthenticate(async () => {});
+  await f.clock.advance(1_000); ack.resolve();
+  expect(await attempt).toBe("rejected");
+  expect(conn.isAuthenticatedWith?.(next)).toBe(false);
+  expect(conn.isAuthenticatedWith?.(config.rawToken)).toBe(true);
+  await conn.close();
+});
+
+test("late renewal ACK from retired physical socket never updates replacement snapshot", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  const pin = conn.pinRenewal!();
+  const ack = Promise.withResolvers<void>();
+  f.setAuthenticate(() => ack.promise);
+  const candidate = fakeJwt({ sub: "user-1", ns: "main", db: "workspace", ac: "admin", RL: ["Owner"], jti: "renewed" });
+  const request = pin.authenticate(candidate, () => true).catch(() => "stale");
+  await settle();
+  expect(f.authTokens.at(-1)).toBe(candidate);
+  f.sockets[0]!.cut();
+  f.setAuthenticate(async () => {});
+  await f.clock.advance(10_000);
+  ack.resolve();
+  expect(await request).toBe("stale");
+  expect(pin.current()).toBe(false);
+  f.sockets[1]!.cut();
+  await f.clock.advance(10_000);
+  expect(f.authTokens.slice(2)).toEqual([config.rawToken, config.rawToken]);
+  await conn.close();
+});
+
+test("pinned transport applies its own scope guard before engine authentication", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  await expect(conn.pinRenewal!().authenticate(scopedToken("other"), () => true)).rejects.toThrow(/scope/);
+  expect(f.authTokens).toEqual([config.rawToken]);
+  await conn.close();
+});
+
+test("same-workspace no-op is unavailable until pinned authentication is committed", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  const next = fakeJwt({sub:"user-1", ns:"main", db:"workspace", ac:"admin", RL:["Owner"], jti:"staged"});
+  const pin = conn.pinRenewal!();
+  const ack = Promise.withResolvers<void>();
+  f.setAuthenticate(() => ack.promise);
+  const pending = pin.authenticate(next, () => true);
+  await settle();
+  expect(conn.isAuthenticatedWith?.(config.rawToken)).toBe(false);
+  ack.resolve(); await pending;
+  expect(conn.isAuthenticatedWith?.(config.rawToken)).toBe(false);
+  expect(conn.isAuthenticatedWith?.(next)).toBe(false);
+  pin.finish(true);
+  expect(conn.isAuthenticatedWith?.(next)).toBe(true);
+  expect(conn.isAuthenticatedWith?.(config.rawToken)).toBe(false);
+  await conn.close();
+});
+
+test("invalidation during ACK cannot prove old ticket or install candidate; reconnect uses last committed ticket", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  const pin = conn.pinRenewal!();
+  const ack = Promise.withResolvers<void>();
+  const candidate = fakeJwt({sub:"user-1", ns:"main", db:"workspace", ac:"admin", RL:["Owner"], jti:"abandoned"});
+  let valid = true;
+  f.setAuthenticate(() => ack.promise);
+  const pending = pin.authenticate(candidate, () => valid).then(() => "accepted", () => "stale");
+  await settle(); valid = false;
+  expect(conn.isAuthenticatedWith?.(config.rawToken)).toBe(false);
+  f.setAuthenticate(async () => {}); ack.resolve();
+  expect(await pending).toBe("stale");
+  pin.finish(false);
+  await f.clock.advance(10_000);
+  expect(conn.isAuthenticatedWith?.(config.rawToken)).toBe(true);
+  expect(conn.isAuthenticatedWith?.(candidate)).toBe(false);
+  await conn.close();
+});
+
+test("bulk writes wait for a real LIVE kill, keep write-state, then resubscribe and refresh", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  setWorkspaceWriteLocked(conn, false);
+  const control = mock(() => {});
+  const onPaused = mock(() => {});
+  const onSubscribed = mock((_resumed: boolean) => {});
+  const off = conn.liveTable("activity_event", () => {}, { onPaused, onSubscribed });
+  const lock = conn.liveTable("workspace_write_state", control);
+  await f.clock.advance(250);
+  await Promise.all([off, lock]);
+
+  let ack!: () => void;
+  f.setKill((table) => table === "activity_event"
+    ? new Promise<void>((resolve) => { ack = resolve; })
+    : Promise.reject(new Error("should-not-stop-write-state")));
+  let finish!: () => void;
+  const write = mock(() => new Promise<void>((resolve) => { finish = resolve; }));
+  const applying = conn.withBulkWrites!(write);
+  await settle();
+  expect(f.kills).toEqual(["activity_event"]);
+  expect(onPaused).toHaveBeenCalledTimes(1);
+  expect(write).not.toHaveBeenCalled();
+  f.sockets[0]!.handlers.get("workspace_write_state")!({ action: "UPDATE", value: { id: "state:current" } });
+  expect(control).toHaveBeenCalledTimes(1);
+
+  ack();
+  await settle();
+  expect(write).toHaveBeenCalledTimes(1);
+  void conn.liveTable("ent_new", () => {});
+  await f.clock.advance(5_000);
+  expect(f.registrations.map((e) => e.table)).toEqual(["activity_event", "workspace_write_state"]);
+  finish();
+  await applying;
+  await f.clock.advance(500);
+  expect(onSubscribed.mock.calls).toEqual([[false], [true]]);
+  expect(f.registrations.map((e) => e.table)).toEqual(["activity_event", "workspace_write_state", "activity_event", "ent_new"]);
+});
+
+test("bulk waits for a registering LIVE and its KILL ACK before writing", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  setWorkspaceWriteLocked(conn, false);
+  let registered!: () => void;
+  let killed!: () => void;
+  f.setRegister(() => new Promise<void>((resolve) => { registered = resolve; }));
+  f.setKill(() => new Promise<void>((resolve) => { killed = resolve; }));
+  void conn.liveTable("ent_events", () => {});
+  await f.clock.advance(0);
+  const write = mock(async () => true);
+  const applying = conn.withBulkWrites!(write);
+  await settle();
+  expect(write).not.toHaveBeenCalled();
+  registered();
+  await settle();
+  expect(f.kills).toEqual(["ent_events"]);
+  expect(write).not.toHaveBeenCalled();
+  killed();
+  expect(await applying).toBe(true);
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
+test("bulk fails closed when KILL is rejected, timed out, or workspace goes read-only", async () => {
+  for (const failure of ["rejected", "late", "read-only"] as const) {
+    const f = fixture();
+    const conn = await f.client.connectSurreal(config);
+    setWorkspaceWriteLocked(conn, false);
+    const live = conn.liveTable("activity_event", () => {});
+    await f.clock.advance(0);
+    await live;
+    let killed!: () => void;
+    f.setKill(() => failure === "rejected"
+      ? Promise.reject(new Error("KILL failed"))
+      : new Promise<void>((resolve) => { killed = resolve; }));
+    const write = mock(async () => true);
+    const result = conn.withBulkWrites!(write).catch((error: Error) => error.message);
+    await settle();
+    if (failure === "read-only") {
+      setWorkspaceWriteLocked(conn, true);
+      killed();
+      expect(await result).toBe("workspace-read-only");
+    } else {
+      if (failure === "late") await f.clock.advance(12_000);
+      expect(await result).toBe("bulk-live-not-quiet");
+      expect(conn.status).toBe("reconnecting");
+    }
+    expect(write).not.toHaveBeenCalled();
+  }
+});
+
+test("断线重拨被拒后只在新连接验证并提交续票，再恢复服务", async () => {
+  const f = fixture();
+  const next = fakeJwt({ sub: "user-1", ns: "main", db: "workspace", ac: "admin", jti: "renewed" });
+  const conn = await f.client.connectSurreal({
+    ...config,
+    async renewRejectedToken(previous) {
+      expect(previous).toBe(config.rawToken);
+      expect(conn.status).toBe("reconnecting");
+      const pin = conn.pinRenewal!();
+      await pin.authenticate(next, pin.current);
+      pin.finish(true);
+    },
+  });
+  f.setAuthenticate(async () => {
+    if (f.authTokens.at(-1) === config.rawToken) throw new Error("JWT expired");
+  });
+  f.sockets[0].cut();
+  await f.clock.advance(3_000);
+  expect(conn.isAuthenticatedWith?.(next)).toBe(true);
+  expect(f.authTokens).toEqual([config.rawToken, config.rawToken, next]);
+  await conn.close();
+});
+
+test("前三分钟重拨最多十秒，长故障恢复六十秒上限，始终保留抖动", () => {
+  expect(redialDelay(20, 179_999, () => 0)).toBe(6_000);
+  expect(redialDelay(20, 179_999, () => 1)).toBe(10_000);
+  expect(redialDelay(20, 180_000, () => 0)).toBe(48_000);
+  expect(redialDelay(20, 180_000, () => 1)).toBe(60_000);
+});
+
+test("回到前台、网络恢复立即重拨一次，隐藏和关闭时忽略 online", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  const online = () => f.page.dispatchEvent(new Event("online"));
+  f.sockets[0]!.cut();
+  f.page.setVisibility("hidden");
+  online();
+  await f.clock.advance(100);
+  expect(f.dials).toEqual([0]);
+  f.setConnect(async () => { throw networkFailure; });
+  f.page.setVisibility("visible");
+  await f.clock.advance(100);
+  expect(f.dials).toEqual([0, 100]);
+  f.setConnect(async () => {});
+  online();
+  online();
+  await f.clock.advance(10_000);
+  expect(f.dials).toEqual([0, 100, 200]);
+  await conn.close();
+  online();
+  await f.clock.advance(100);
+  expect(f.dials).toHaveLength(3);
+});
+
+test("50 个页面网络同时恢复，旧票全部失效也错峰续期，每页至多一次", async () => {
+  const renewals: number[] = [];
+  const next = fakeJwt({ sub: "user-1", ns: "main", db: "workspace", ac: "admin", jti: "new" });
+  await Promise.all(Array.from({ length: 50 }, async (_, index) => {
+    const f = fixture(() => (index + 0.5) / 50);
+    const conn = await f.client.connectSurreal({
+      ...config,
+      async renewRejectedToken() {
+        renewals.push(f.clock.now);
+        const pin = conn.pinRenewal!();
+        await pin.authenticate(next, pin.current);
+        pin.finish(true);
+      },
+    });
+    f.setConnect(async () => { throw networkFailure; });
+    f.sockets[0]!.cut();
+    await f.clock.advance(60_000);
+    expect(f.dials.length).toBeLessThanOrEqual(14);
+    expect(f.authTokens).toEqual([config.rawToken]);
+    f.setConnect(async () => {});
+    f.setAuthenticate(async () => {
+      if (f.authTokens.at(-1) === config.rawToken) throw new Error("JWT expired");
+    });
+    f.page.dispatchEvent(new Event("online"));
+    await f.clock.advance(15_000);
+    expect(f.dials.at(-1)).toBe(60_000);
+    expect(conn.isAuthenticatedWith?.(next)).toBe(true);
+    await conn.close();
+  }));
+  expect(renewals).toHaveLength(50);
+  for (let t = 60_000; t < 64_000; t += 1_000) {
+    expect(renewals.filter(time => time >= t && time < t + 1_000).length).toBeLessThanOrEqual(13);
+  }
 });

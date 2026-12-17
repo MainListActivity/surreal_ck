@@ -8,7 +8,8 @@
   import { editorStore } from "../../../lib/editor-store.svelte";
   import { listReferenceTargets } from "../../../lib/reference-cache";
   import { getSurreal } from "../../../lib/surreal";
-  import { editorUi } from "../lib/editor-ui.svelte";
+  import { trackKeyboardViewport } from "../../../lib/keyboard-viewport";
+  import { editorUi, NEW_FIELD_KEY } from "../lib/editor-ui.svelte";
   import { runEditorMutation } from "../lib/editor-structure.svelte";
   import { getFieldTypeMeta } from "../lib/field-type-meta";
   import {
@@ -46,6 +47,10 @@
   let referenceTargetsLoaded = $state(false);
   const canWriteSharedStructure = $derived(canWriteSharedStructureFn());
   const fieldKey = $derived(editorUi.editingFieldKey);
+  const addingField = $derived(fieldKey === NEW_FIELD_KEY);
+  const formulaSources = $derived(editorStore.columns.filter((column) =>
+    column.key !== fieldKey && (column.fieldType === "number" || column.fieldType === "decimal")));
+  const formulaExample = "1 + 2";
   /** 用户在原字段就是 reference 时不允许换目标表，避免破坏已写入数据。 */
   const referenceTargetLocked = $derived<boolean>(
     !!editorStore.columns.find((col) => col.key === fieldKey && col.fieldType === "reference" && col.referenceTable),
@@ -54,6 +59,23 @@
   // 可见性由 editorUi.editingFieldKey 单向驱动；用户关闭（Escape / 外点 / 关闭按钮）
   // 经 onOpenChange 回流到 store，焦点陷阱 / scroll-lock / aria 交给 bits-ui Dialog。
   let open = $state(false);
+  let dialog = $state<HTMLElement | null>(null);
+  let fieldCard = $state<HTMLDivElement>();
+  $effect(() => {
+    if (dialog) return trackKeyboardViewport(dialog)?.destroy;
+  });
+  $effect(() => {
+    const panel = dialog;
+    const card = fieldCard;
+    if (!panel || !card) return;
+    const observer = new ResizeObserver(() => {
+      if (panel.style.getPropertyValue("--keyboard-viewport-height") && card.contains(document.activeElement)) {
+        document.activeElement?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+    });
+    observer.observe(card);
+    return () => observer.disconnect();
+  });
   $effect(() => {
     open = fieldKey !== null;
   });
@@ -87,7 +109,7 @@
 
   $effect(() => {
     if (fieldKey === null) return;
-    const source = editorStore.columns.find((col) => col.key === fieldKey);
+    const source = addingField ? editorStore.newField() : editorStore.columns.find((col) => col.key === fieldKey);
     if (!source) {
       editorUi.closeFieldEditor();
       return;
@@ -133,7 +155,8 @@
     }
 
     const nextColumns = editorStore.columns.map((column) => column.key === fieldKey ? updatedField : column);
-    const ok = await runEditorMutation(() => editorStore.updateFields(nextColumns));
+    const ok = await runEditorMutation(() =>
+      addingField ? editorStore.addField(updatedField) : editorStore.updateFields(nextColumns));
     if (ok) close();
   }
 
@@ -180,7 +203,7 @@
   }
 
   function hasRules(field: GridFieldDraft) {
-    return field.fieldType !== "checkbox";
+    return field.fieldType !== "checkbox" && field.fieldType !== "formula";
   }
 
   function targetGroupLabel(target: ReferenceTargetOption): string {
@@ -189,15 +212,15 @@
 </script>
 
 <Dialog.Root bind:open onOpenChange={handleOpenChange}>
-  <Dialog.Content lang={localeTag($editorCatalog.language)} class="field-modal">
+  <Dialog.Content bind:ref={dialog} closeLabel={copy.close} lang={localeTag($editorCatalog.language)} class="field-modal">
     {#if fieldDraft}
       {@const FieldTypeIcon = getFieldTypeMeta(fieldDraft.fieldType).icon}
       <Dialog.Header>
-        <Dialog.Title>{copy.fieldSettings}</Dialog.Title>
+        <Dialog.Title>{addingField ? copy.addField : copy.fieldSettings}</Dialog.Title>
         <Dialog.Description>{copy.fieldSettingsDescription}</Dialog.Description>
       </Dialog.Header>
 
-      <div class="field-card">
+      <div class="field-card" bind:this={fieldCard}>
         <div class="field-head">
           <div class="field-title">
             <span class="field-index">{copy.currentField}</span>
@@ -212,13 +235,15 @@
               {/if}
             </div>
           </div>
-          <button
-            class="danger-link"
-            onclick={removeField}
-            disabled={!canWriteSharedStructure || editorStore.columns.length <= 1 || editorStore.saving}
-          >
-            {copy.deleteField}
-          </button>
+          {#if !addingField}
+            <button
+              class="danger-link"
+              onclick={removeField}
+              disabled={!canWriteSharedStructure || editorStore.columns.length <= 1 || editorStore.saving}
+            >
+              {copy.deleteField}
+            </button>
+          {/if}
         </div>
 
         <div class="field-grid base-grid">
@@ -237,18 +262,35 @@
               options={[...fieldTypeOptions]}
               ariaLabel={copy.fieldType}
               onChange={(next) => {
-                if (fieldDraft) fieldDraft.fieldType = next as GridColumnDef["fieldType"];
+                if (!fieldDraft) return;
+                fieldDraft.fieldType = next;
+                if (next === "formula") fieldDraft.formula ??= formulaExample;
               }}
             />
-            <small class="field-note" title={copy.formulaSupport}>{copy.formulaFieldNote}</small>
           </label>
-          <div class="toggle-card">
-            <span>{copy.validation}</span>
-            <label class="switch-row">
-              <input type="checkbox" bind:checked={fieldDraft.required} />
-              <span>{copy.requiredField}</span>
+          {#if fieldDraft.fieldType === "formula"}
+            <label class="span-2">
+              <span>{copy.formula}</span>
+              <input type="text" bind:value={fieldDraft.formula} placeholder={formulaExample} />
+              <small class="field-note">{copy.formulaFieldNote}</small>
             </label>
-          </div>
+            {#if formulaSources.length}
+              <div class="span-2 field-note">
+                {copy.formulaSupport}
+                {#each formulaSources as source (source.key)}
+                  <div>{source.label} · <code>{source.key}</code></div>
+                {/each}
+              </div>
+            {/if}
+          {:else}
+            <div class="toggle-card">
+              <span>{copy.validation}</span>
+              <label class="switch-row">
+                <input type="checkbox" bind:checked={fieldDraft.required} />
+                <span>{copy.requiredField}</span>
+              </label>
+            </div>
+          {/if}
         </div>
 
         {#if hasRules(fieldDraft)}
@@ -410,10 +452,10 @@
       </div>
 
       <footer>
-        {#if editorStore.saveError}
-          <span class="modal-error">{$editorCatalog.language === "zh" ? editorStore.saveError : copy.saveFailed}</span>
-        {:else if draftError}
+        {#if draftError}
           <span class="modal-error">{draftError}</span>
+        {:else if editorStore.saveError}
+          <span class="modal-error">{$editorCatalog.language === "zh" ? editorStore.saveError : copy.saveFailed}</span>
         {/if}
         <button class="secondary-btn" onclick={close}>{copy.cancel}</button>
         <button class="primary-btn" onclick={save} disabled={!canWriteSharedStructure || editorStore.saving}>{copy.saveField}</button>
@@ -426,6 +468,9 @@
   :global(.field-modal) {
     width: min(720px, calc(100vw - 32px));
     max-width: min(720px, calc(100vw - 32px));
+    top: var(--keyboard-viewport-center, 50%);
+    max-height: calc(var(--keyboard-viewport-height, 100dvh) - 2rem);
+    grid-template-rows: auto minmax(0, 1fr) auto;
   }
 
   .field-card {
@@ -612,6 +657,10 @@
     background: var(--surface);
   }
 
+  @media (pointer: coarse) {
+    input, textarea { font-size: 16px; }
+  }
+
   input:focus,
   textarea:focus {
     border-color: #8db3ff;
@@ -675,5 +724,11 @@
     .span-2 {
       grid-column: auto;
     }
+  }
+  @media (max-width: 960px) {
+    :global(.field-modal) { max-height: calc(var(--keyboard-viewport-height, 100dvh) - 24px); overflow-y: auto; }
+    :global(.field-modal button), .switch-row { min-height: 40px; min-width: 40px; }
+    :global(.field-modal [data-slot="dialog-header"]) { padding-right: 36px; }
+    .field-card { max-height: calc(100dvh - 300px); }
   }
 </style>

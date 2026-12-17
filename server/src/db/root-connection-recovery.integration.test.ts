@@ -104,9 +104,21 @@ describe("root connection health state machine (real fork)", () => {
       closeRootConnection,
     } = await import("./root-connection");
 
+    const { initHealthProbe, closeHealthProbe, checkHealthProbe } = await import("./health-probe");
+    const { createHealthRoutes } = await import("../routes/health");
+    const routes = createHealthRoutes();
+    const assertHealth = async (up: boolean) => {
+      for (const path of ["/health", "/api/health"]) {
+        const response = await routes.request(path);
+        expect(response.status).toBe(up ? 200 : 503);
+        expect(await response.json()).toMatchObject({ status: up ? "ok" : "degraded", surrealdb: up ? "up" : "down" });
+      }
+    };
     await initRootConnection();
     try {
+      await initHealthProbe();
       // 1) 基线：/health 读数 ok，root session pool 读写路径可用。
+      await assertHealth(true);
       expect(await checkRootConnection()).toBe(true);
       const probeId = `probe_${Date.now()}`;
       const session = await getRootDatabaseSession(database, namespace);
@@ -124,6 +136,7 @@ describe("root connection health state machine (real fork)", () => {
       engine?.kill();
       if (engine) await engine.exited;
       await Bun.sleep(1_500);
+      await assertHealth(false);
       for (let i = 0; i < 3; i += 1) {
         expect(await checkRootConnection()).toBe(false);
       }
@@ -132,12 +145,13 @@ describe("root connection health state machine (real fork)", () => {
       engine = spawnEngine(port);
       await waitUntilReady();
       const recoverDeadline = Date.now() + 30_000;
-      while ((await checkRootConnection()) === false && Date.now() < recoverDeadline) {
+      while (!(await checkRootConnection() && await checkHealthProbe()) && Date.now() < recoverDeadline) {
         await Bun.sleep(500);
       }
       expect(await checkRootConnection()).toBe(true);
 
       // 4) 恢复后控制面读写路径随新连接恢复（pool 不残留旧实例会话）。
+      await assertHealth(true);
       const recoveredSession = await getRootDatabaseSession(database, namespace);
       const recoveredRead = (await recoveredSession.query(
         `SELECT note FROM type::record("root_connection_it_probe", $id);`,
@@ -149,7 +163,7 @@ describe("root connection health state machine (real fork)", () => {
         { id: probeId },
       );
     } finally {
-      await closeRootConnection();
+      await Promise.all([closeRootConnection(), closeHealthProbe()]);
     }
   }, 90_000);
 });

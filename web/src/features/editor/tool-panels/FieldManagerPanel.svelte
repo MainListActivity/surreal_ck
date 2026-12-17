@@ -32,7 +32,9 @@
     menuKey = null;
   }
 
-  function editField(key: string) {
+  function editField(key: string, event: MouseEvent) {
+    const button = event.currentTarget;
+    if (button instanceof HTMLElement) button.closest(".row")?.querySelector<HTMLElement>(".more")?.focus();
     closeMenu();
     editorUi.openFieldEditor(key);
   }
@@ -49,9 +51,12 @@
     await runEditorMutation(() => editorStore.confirmFieldRemoval(plan.token));
   }
 
-  async function addField() {
-    if (!canWriteSharedStructure) return;
-    await runEditorMutation(() => editorStore.addField());
+  function addField() {
+    if (!canWriteSharedStructure) {
+      editorStore.blockAddField();
+      return;
+    }
+    editorUi.openNewFieldEditor();
   }
 
   function onDragStart(event: DragEvent, key: string) {
@@ -144,7 +149,7 @@
 
         {#if menuKey === col.key}
           <div class="row-menu" role="menu" tabindex="-1" onmousedown={(event) => event.stopPropagation()}>
-            <button class="row-menu-item" role="menuitem" onclick={() => editField(col.key)}>
+            <button class="row-menu-item" role="menuitem" onclick={(event) => editField(col.key, event)}>
               {copy.edit}
             </button>
             <button
@@ -165,7 +170,8 @@
     type="button"
     class="add-row"
     onclick={addField}
-    disabled={!canWriteSharedStructure || !editorStore.activeSheetId || editorStore.saving}
+    title={canWriteSharedStructure ? undefined : copy.onlyAdminCanAddFields}
+    disabled={!editorStore.activeSheetId || editorStore.saving}
   >
     <Plus size={14} />
     <span>{copy.addField}</span>
@@ -370,5 +376,11 @@
   .add-row:disabled {
     opacity: .55;
     cursor: not-allowed;
+  }
+
+  @media (max-width: 960px) {
+    .field-manager { width: 100%; }
+    .row { height: 44px; }
+    button { min-width: 40px; min-height: 40px; }
   }
 </style>

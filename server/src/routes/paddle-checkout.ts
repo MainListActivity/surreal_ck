@@ -12,7 +12,7 @@ export function createPaddleCheckoutRoutes(
   return new Hono<AppBindings>()
     .get(checkoutPath, requireUser(), async (c) => {
       c.header("Cache-Control", "no-store");
-      return c.json(await service.status(c.req.param("slug"), c.var.user.subject));
+      return c.json(await service.status(c.req.param("slug"), c.var.user));
     })
     .post(checkoutPath, requireUser(), async (c) => {
       c.header("Cache-Control", "no-store");

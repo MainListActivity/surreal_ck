@@ -11,3 +11,11 @@ export class HttpError extends Error {
     this.details = details;
   }
 }
+
+/** Headers were received before the token response body failed. Never serialize this extra
+ * diagnostic into HttpError.details, which is part of the browser response contract. */
+export class TokenExchangeBodyError extends HttpError {
+  constructor(reason: "network" | "timeout" | "invalid_json" | "upstream_status", readonly receivedStatus: number) {
+    super(502, "oidc-token-exchange-failed", "OIDC token exchange failed", { reason });
+  }
+}

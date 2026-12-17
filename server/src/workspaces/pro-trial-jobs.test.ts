@@ -41,6 +41,7 @@ function harness(lease: string | null = "claim-lease") {
     defer: async () => { deferredJob.resolve(); },
   };
   const trials: TrialStore = {
+    reminder: async () => null,
     accounts: async () => [],
     offer: async () => claim.offer,
     claim: async () => ({ claim, lease }),

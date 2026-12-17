@@ -1,3 +1,4 @@
+import { apiNotice, notifyQuota } from "./rejection";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
 import { isRetryableConflict } from "surrealdb";
 
@@ -23,7 +24,10 @@ export async function retryConflictedTransaction<T>(run: () => Promise<T>): Prom
       return await run();
     } catch (error) {
       const delay = RETRY_DELAYS_MS[attempt];
-      if (delay === undefined || !isTransactionConflict(error)) throw error;
+      if (delay === undefined || !isTransactionConflict(error)) {
+        if (extractNativeQuotaError(error)?.code === "quota_conflict") notifyQuota(apiNotice("quota_conflict"));
+        throw error;
+      }
       await new Promise<void>((resolve) => setTimeout(resolve, delay * (0.9 + Math.random() * 0.2)));
     }
   }

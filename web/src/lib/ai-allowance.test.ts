@@ -33,6 +33,18 @@ describe("LCA05 AI 额度快照与展示", () => {
       { ...base, id: "ai_allowance_bucket:compensation", kind: "compensation", period_key: "independent" },
     ] });
     const snapshot = await loadAiAllowanceSnapshot(conn, { kind: "subscription", sourceId: "quota_subscription:new", effectiveFrom: from, effectiveUntil: until });
+    const { currentLocale, setPageLocale } = await import("./i18n/locale");
+    const original = currentLocale.current;
+    try {
+      const queries = [...conn.queries];
+      setPageLocale("en");
+      expect(conn.queries).toEqual(queries);
+      const english = await loadAiAllowanceSnapshot(conn, { kind: "subscription", sourceId: "quota_subscription:new", effectiveFrom: from, effectiveUntil: until });
+      expect(english).toEqual(snapshot);
+      expect(conn.queries.slice(queries.length)).toEqual(queries);
+    } finally {
+      setPageLocale(original);
+    }
     expect(snapshot.available).toBe(28); // 仅补偿。
     expect(snapshot.terminated).toBe(28);
     expect(snapshot.pending).toBe(28);
@@ -88,7 +100,10 @@ describe("LCA05 AI 额度快照与展示", () => {
     expect(snapshot.terminated).toBe(0);
     expect(snapshot.expired).toBe(15);
     expect(snapshot.entries.map((entry) => entry.kind)).toEqual(["settle", "grant"]);
-    expect(snapshot.notices[0]?.message).toBe("AI 额度已用过半");
+    expect(snapshot.notices).toEqual([{ threshold: 50 }]);
+    expect(snapshot.entries[0]).not.toHaveProperty("note");
+    expect(conn.queries.find((sql) => sql.includes("FROM ai_ledger_entry"))).not.toMatch(/\bnote\b/);
+    expect(conn.queries.find((sql) => sql.includes("FROM ai_allowance_notice"))).not.toMatch(/message|period_key/);
   });
 
   test("无费率卡时 metered=false 且 quote 为空", async () => {
@@ -101,10 +116,10 @@ describe("LCA05 AI 额度快照与展示", () => {
 
   test("账本条目方向与类别标签稳定", () => {
     expect(aiAllowanceLedgerSign("grant")).toBe("+");
-    expect(aiAllowanceLedgerSign("release")).toBe("+");
-    expect(aiAllowanceLedgerSign("reserve")).toBe("-");
+    expect(aiAllowanceLedgerSign("release")).toBe("");
+    expect(aiAllowanceLedgerSign("reserve")).toBe("");
     expect(aiAllowanceLedgerSign("settle")).toBe("-");
-    expect(aiAllowanceLedgerSign("expire")).toBe("-");
+    expect(aiAllowanceLedgerSign("expire")).toBe("");
     expect(aiAllowanceLedgerSign("writeoff")).toBe("-");
     expect(aiAllowanceLedgerKindLabels.settle).toBe("结算");
   });

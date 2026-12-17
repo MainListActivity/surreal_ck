@@ -30,6 +30,13 @@ class Connection {
   async use() {
     this.useCalls += 1;
   }
+  async forkSession() {
+    return {
+      async use() {},
+      async closeSession() {},
+      query: async () => [],
+    };
+  }
   async close() {
     this.closed = true;
   }

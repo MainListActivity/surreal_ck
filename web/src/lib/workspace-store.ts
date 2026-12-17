@@ -37,6 +37,7 @@ export type WorkspaceStateOptions = {
   namespace: string;
   connect: (input: SurrealConnectInput) => Promise<SurrealConn>;
   loadCurrentUser?: (conn: SurrealConn) => Promise<Pick<CurrentUserProfile, "displayName" | "email"> | null>;
+  onAuthenticatedEntry?: () => void;
   /** Notified after any field changes, so a reactive (runes) layer can mirror it. */
   onChange?: (snapshot: WorkspaceSnapshot) => void;
 };
@@ -106,6 +107,7 @@ export function createWorkspaceState(options: WorkspaceStateOptions): WorkspaceS
       currentWorkspace = workspace;
       const revision = ++profileRevision;
       setConnectionState("open");
+      options.onAuthenticatedEntry?.();
       void options.loadCurrentUser?.(conn).then((profile) => {
         if (!profile || revision !== profileRevision) return;
         currentUser = { ...currentUser, email: profile.email, displayName: profile.displayName };

@@ -391,6 +391,10 @@ class SafetyTests(unittest.TestCase):
         self.assertEqual(body, b"INFO FOR TABLE sample;\nSELECT count() FROM sample GROUP ALL;")
         self.assertEqual(headers["surreal-ns"], "test_ns")
         self.assertEqual(headers["surreal-db"], "test_db")
+        self.assertEqual(request.call_args.kwargs["timeout"], upgrade.TRANSFER_TIMEOUT)
+        with patch.object(upgrade, "request", return_value=[{"status": "OK", "result": None}]) as single:
+            upgrade.sql(endpoint, ("test", "fixture"), "REMOVE NAMESPACE test_ns;", timeout=upgrade.TRANSFER_TIMEOUT)
+        self.assertEqual(single.call_args.kwargs["timeout"], upgrade.TRANSFER_TIMEOUT)
 
     def test_sql_batch_rejects_any_failed_or_missing_result_without_echoing_response(self):
         success = {"status": "OK", "result": 1}
@@ -431,6 +435,18 @@ class SafetyTests(unittest.TestCase):
         for value in ({}, {"storage": {}}, {**capability(), "backend": {"name": "surrealkv"}}):
             with self.assertRaises(RuntimeError):
                 upgrade.validate_capability(value)
+
+    def test_parse_version_extracts_native_quota_five_with_build_sha(self):
+        output = "4.0.1-native-quota.5+sha.34b789f56a49 for linux on aarch64"
+        self.assertEqual(upgrade.parse_version(output), "4.0.1-native-quota.5")
+
+    def test_native_quota_five_is_steady_state_compatible_but_not_upgrade_target(self):
+        candidate = capability()
+        candidate["fork"]["release"] = "4.0.1-native-quota.5"
+        candidate["storage"]["marker"]["minimum_compatible_fork_release"] = "4.0.1-native-quota.5"
+        upgrade.validate_capability(candidate, "rocksdb", upgrade.COMPATIBLE_RELEASES)
+        with self.assertRaises(RuntimeError):
+            upgrade.validate_capability(candidate)
 
     def test_no_credentials_in_report(self):
         self.assertEqual(upgrade.redact(["surreal", "--pass", "fixture-secret", "--user=fixture"]),
@@ -569,6 +585,22 @@ class ContainerSafetyTests(unittest.TestCase):
         with patch.object(Path, "iterdir", return_value=[Path("/proc/100")]), \
                 patch.object(Path, "readlink", side_effect=FileNotFoundError):
             self.assertEqual(upgrade.running_surreal_pids(), [])
+
+    def test_origin_wait_retries_503_and_legacy_down_until_database_recovers(self):
+        def body(data):
+            reply = io.BytesIO(json.dumps(data).encode())
+            reply.status = 200
+            return reply
+
+        healthy = {"status": "ok", "surrealdb": "up"}
+        responses = [body(healthy), urllib.error.HTTPError("http://fixture/health", 503, "", {}, None),
+                     body({"status": "degraded", "surrealdb": "down"}), body(healthy)]
+        with patch.object(upgrade.urllib.request, "urlopen", side_effect=responses) as calls, \
+                patch.object(upgrade.time, "sleep"):
+            upgrade.wait_health("http://fixture", origin=True)
+            self.assertEqual(calls.call_count, 1)
+            upgrade.wait_health("http://fixture", origin=True)
+            self.assertEqual(calls.call_count, 4)
 
     def test_health_reports_oom_immediately_without_polling_endpoint(self):
         with patch.object(upgrade, "container_state", return_value={"Running": False, "Pid": 0, "OOMKilled": True}), \
@@ -711,7 +743,7 @@ class SandboxTests(unittest.TestCase):
         self.assertIn("data-native-4.0-", dropin)
         self.assertNotIn(f"{self.data}:/data", dropin)
         self.assertIn(f"-v {upgrade.RELEASES / upgrade.TARGET / 'surreal'}:/surreal-upgrade:ro", dropin)
-        self.assertTrue(dropin.endswith("--allow-all rocksdb:/data\n"))
+        self.assertTrue(dropin.endswith("--allow-net o.maplayer.top --deny-net --allow-funcs --deny-funcs http,file --allow-arbitrary-query record,system --deny-guests rocksdb:/data\n"))
         self.assertEqual(stat.S_IMODE(upgrade.DROPIN.stat().st_mode), 0o600)
         self.assertLess(self.calls.index(("systemctl", "daemon-reload")),
                         self.calls.index(("systemctl", "start", upgrade.SERVICE)))
@@ -984,6 +1016,73 @@ class AccessRotationBinaryTests(unittest.TestCase):
                     process.terminate()
                 for process in processes:
                     process.wait(timeout=20)
+
+
+class BlueGreenTests(unittest.TestCase):
+    def invoke(self, operation, color, *, ready=True, drained=True,
+               drain_status='{"draining":true,"websockets":1,"pending_live":0}'):
+        script = Path(__file__).with_name("surrealdb-blue-green.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "color").write_text("blue")
+            (root / "netrc").touch(mode=0o600)
+            commands = {
+                "switch": """case $1 in
+                    current) cat "$FIXTURE/color" ;;
+                    switch) printf '%s' "$2" >"$FIXTURE/color"; echo "$*" >>"$FIXTURE/log" ;;
+                    drained) echo "$*" >>"$FIXTURE/log"; [[ $DRAINED == true ]] ;;
+                esac""",
+                "systemctl": 'echo "$*" >>"$FIXTURE/log"',
+                "curl": """case ${!#} in
+                    */ready|*/health) [[ $READY == true ]] ;;
+                    */_internal/drain) echo "$*" >>"$FIXTURE/log"; printf '%s\n' "$DRAIN_STATUS" ;;
+                esac""",
+            }
+            for name, content in commands.items():
+                executable = root / name
+                executable.write_text("#!/usr/bin/env bash\n" + content + "\n")
+                executable.chmod(0o755)
+            env = {**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "FIXTURE": tmp,
+                   "READY": str(ready).lower(), "DRAINED": str(drained).lower(), "DRAIN_STATUS": drain_status,
+                   "SURREAL_BG_LOCK_FILE": str(root / "lock"), "SURREAL_BG_CADDY_HOOK": str(root / "switch"),
+                   "SURREAL_BG_NETRC": str(root / "netrc"), "SURREAL_BG_READY_SECONDS": "1",
+                   "SURREAL_BG_DRAIN_SECONDS": "1"}
+            result = subprocess.run(["bash", "-c", 'sleep() { SECONDS=$((SECONDS + $1)); }; source "$0"',
+                                     str(script), operation, color], env=env, capture_output=True,
+                                    text=True, timeout=8, check=False)
+            log = (root / "log").read_text() if (root / "log").exists() else ""
+            return result, log
+
+    def test_switch_starts_then_switches_and_drains_the_previous_color(self):
+        result, log = self.invoke("switch", "green")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        start, switch, drain = log.splitlines()
+        self.assertEqual(start, "start surrealdb-bg@green.service")
+        self.assertEqual(switch, "switch green http://127.0.0.1:18001")
+        self.assertIn("--request POST http://127.0.0.1:18000/_internal/drain", drain)
+
+    def test_unready_target_does_not_change_route(self):
+        result, log = self.invoke("switch", "green", ready=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("switch green", log)
+
+    def test_stop_rejects_active_and_nonempty_backend(self):
+        active, log = self.invoke("stop", "blue")
+        self.assertNotEqual(active.returncode, 0)
+        self.assertEqual(log, "")
+        nonempty, log = self.invoke("stop", "green")
+        self.assertNotEqual(nonempty.returncode, 0)
+        self.assertNotIn("stop surrealdb-bg@", log)
+
+    def test_only_valid_idle_status_reaches_the_caddy_drain_check(self):
+        idle = '{"draining":true,"websockets":0,"pending_live":0}'
+        _, log = self.invoke("stop", "green", drained=False, drain_status=idle)
+        self.assertIn("drained green http://127.0.0.1:18001", log)
+        for status in ("not JSON", '{"draining":true,"websockets":false,"pending_live":0}', '{"draining":true}'):
+            with self.subTest(status=status):
+                _, log = self.invoke("stop", "green", drain_status=status)
+                self.assertNotIn("drained green", log)
+                self.assertNotIn("stop surrealdb-bg@", log)
 
 
 if __name__ == "__main__":

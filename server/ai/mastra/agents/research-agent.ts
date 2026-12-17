@@ -19,6 +19,8 @@ import type { SearchResourcesRequest, SearchResourcesResponse, ResourceDTO } fro
 import type { SubAgentExecutor, SubAgentOutput } from "../workflows/router-workflow";
 import { type AiSettings } from "./model-config";
 import type { ContentResearchWindow } from "../../../src/research/window";
+import { logContentResearchUnavailable } from "../../../src/research/window-diagnostic";
+import { isResearchQueryTimeout, researchQueryTimeoutStage } from "../../../src/research/retrieval-timeout";
 import { outputLanguageGuidance } from "../../../src/ai/output-language";
 import type { EmbeddingProvider } from "../../../src/resources/research-save";
 import {
@@ -122,6 +124,7 @@ export function makeResearchExecutor(deps: ResearchExecutorDeps): SubAgentExecut
           ? "empty"
           : "unavailable";
       let corpusExpired = false;
+      let corpusTimedOut = false;
 
       // ── 平台语料召回 + 证据登记（库层授权 + 本地校验双层） ──
       let platformEvidence: Awaited<ReturnType<typeof retrieveAuthorizedCorpus>> = {
@@ -137,8 +140,11 @@ export function makeResearchExecutor(deps: ResearchExecutorDeps): SubAgentExecut
           platformEvidence = await retrieveAuthorizedCorpus({
             session: corpusWindow.session, query: taskText, embeddingProvider: deps.embeddingProvider,
           });
-        } catch {
-          // 检索失败按平台不可用处理：不把原始错误带进模型上下文或日志。
+        } catch (error) {
+          // A deadline is an operational failure, not positive evidence of a missing entitlement.
+          // Keep the permission boundary and do not log the query or the raw exception.
+          corpusTimedOut = isResearchQueryTimeout(error);
+          logContentResearchUnavailable(corpusTimedOut ? "platform_query_timeout" : "platform_query_failed", researchQueryTimeoutStage(error));
           platformEvidence = { evidence: [], rejected: [], candidatesSeen: 0 };
           corpusAvailability = "unavailable";
         }
@@ -147,7 +153,8 @@ export function makeResearchExecutor(deps: ResearchExecutorDeps): SubAgentExecut
       if (expectedPlatformVersionIds && !acceptAuthorizationChange
         && expectedPlatformVersionIds.some(id => !platformEvidence.evidence.some(e => e.versionPublicId === id && e.quoteAllowed))) {
         return { text: "", confirmed: {}, researchAuthorization: authorization,
-          suspend: { kind: "authorization_changed", query: taskText, authorization, resourceIds: selectedResourceIds ?? [] } };
+          suspend: { kind: "authorization_changed", query: taskText, authorization, resourceIds: selectedResourceIds ?? [],
+            ...(corpusTimedOut ? { retryCause: "platform_query_timeout" } : {}) } };
       }
       const registry = createEvidenceRegistry(RESEARCH_EVIDENCE_LIMIT);
       for (const item of platformEvidence.evidence) {
@@ -221,6 +228,7 @@ export function makeResearchExecutor(deps: ResearchExecutorDeps): SubAgentExecut
           registry,
           corpusAvailability,
           corpusExpired,
+          corpusTimedOut,
           candidateRejections: platformEvidence.rejected.length,
           analysisText: "",
           rejected: [],
@@ -258,6 +266,7 @@ export function makeResearchExecutor(deps: ResearchExecutorDeps): SubAgentExecut
         registry,
         corpusAvailability,
         corpusExpired,
+        corpusTimedOut,
         candidateRejections: platformEvidence.rejected.length,
         analysisText,
         rejected,
@@ -292,12 +301,11 @@ function buildResourceSearchContext(context: AiContextSnapshot): SearchResources
 async function openWindowQuietly(
   openContentSession?: () => Promise<ContentResearchWindow>,
 ): Promise<ContentResearchWindow> {
-  if (!openContentSession) {
-    return { kind: "unavailable", reason: "platform_error" };
-  }
+  if (!openContentSession) return { kind: "unavailable", reason: "platform_error" };
   try {
     return await openContentSession();
   } catch {
+    logContentResearchUnavailable("window_factory_unavailable");
     return { kind: "unavailable", reason: "platform_error" };
   }
 }

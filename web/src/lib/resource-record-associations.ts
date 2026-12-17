@@ -1,3 +1,4 @@
+import { editorRuntime } from "./i18n/editor-runtime";
 import { recordValueToString, toRecordId } from "./record-id";
 import type { RelatedResourceSummary } from "./research-panel";
 import type { SurrealConn } from "./surreal";
@@ -21,7 +22,7 @@ export async function linkResourceToRecord(
     { resource: toRecordId(resourceId), record: toRecordId(recordId) },
   );
   if (!links.length) {
-    throw new Error("资源关联失败：资源、记录不存在或当前用户无权操作。");
+    throw new Error(editorRuntime().linkFailed);
   }
 }
 
@@ -63,6 +64,6 @@ export async function unlinkResourceFromRecord(conn: SurrealConn, linkId: string
     link: toRecordId(linkId),
   });
   if (!removed.length) {
-    throw new Error("解除资源关联失败：关联不存在或当前用户无权操作。");
+    throw new Error(editorRuntime().unlinkFailed);
   }
 }

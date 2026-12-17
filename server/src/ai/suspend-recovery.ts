@@ -8,6 +8,7 @@
  * 决策本身仍走既有 resume 契约，不削弱显式确认语义。
  */
 import type { Surreal } from "surrealdb";
+import { logResearchAuthority } from "./research-authority-log";
 import {
   WorkflowSuspendedEventSchema,
   suspendPathKeyFromState,
@@ -68,7 +69,8 @@ function suspendedEventFromPayload(runId: string, payload: unknown, suspendKey: 
         workspaceId: String(p.workspaceId ?? ""), query: String(p.query ?? ""), resourceType: String(p.resourceType ?? "") };
     case "authorization_changed":
       // authorization/resourceIds 留在 snapshot 里供 resume 消费；事件只需呈现与继续入口。
-      return { kind: "authorization_changed", runId, suspendKey, query: String(p.query ?? "") };
+      return { kind: "authorization_changed", runId, suspendKey, query: String(p.query ?? ""),
+        ...(p.retryCause === "platform_query_timeout" ? { retryCause: p.retryCause } : {}) };
     default:
       return undefined;
   }
@@ -130,5 +132,8 @@ export async function loadSuspendedRunDecision(session: Session, runId: string):
   const suspendKey = suspendPathKeyFromState({ state: row.state });
   const event = suspendedEventFromPayload(runId, extractSuspendedPayload(row.state), suspendKey);
   const parsed = event ? WorkflowSuspendedEventSchema.safeParse(event) : undefined;
+  if (parsed?.success && parsed.data.kind === "authorization_changed") {
+    logResearchAuthority(runId, { stage: "recover_suspend", kind: parsed.data.retryCause ?? "authorization_changed" });
+  }
   return parsed?.success ? { status, resumeFence, suspended: parsed.data } : { status, resumeFence };
 }

@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { HttpError } from "../http-error";
+import { HttpError, TokenExchangeBodyError } from "../http-error";
 import type { AppBindings } from "../hono-types";
 import { env } from "../env";
 import { resolveOidcUpstreamTimeoutMs } from "../oidc/upstream-fetch";
@@ -133,14 +133,10 @@ export function createAuthRoutes(
     try {
       body = await upstream.json();
     } catch (err) {
-      throw new HttpError(502, "oidc-token-exchange-failed", "OIDC token exchange failed", {
-        reason: classifyBodyReadError(err, signal),
-      });
+      throw new TokenExchangeBodyError(classifyBodyReadError(err, signal), upstream.status);
     }
     if (body === null) {
-      throw new HttpError(502, "oidc-token-exchange-failed", "OIDC token exchange failed", {
-        reason: "invalid_json",
-      });
+      throw new TokenExchangeBodyError("invalid_json", upstream.status);
     }
 
     if (typeof body === "object" && !Array.isArray(body)) {

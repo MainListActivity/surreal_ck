@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { modalDialog } from "../../../lib/modal-dialog";
   import { localeTag } from "../../../lib/i18n/locale";
   import { editorCatalog } from "../../../lib/i18n/editor";
   import { FileUp, X } from "@lucide/svelte";
@@ -112,7 +113,8 @@
       ? template?.sheets.find((sheet) => sheet.key === sheetKey)?.columnDefs
       : undefined;
     const aliasesByKey = new Map((templateFields ?? []).map((field) => [field.key, field.aliases]));
-    return target.columns.map((column) => ({ column, aliases: aliasesByKey.get(column.key) }));
+    return target.columns.filter((column) => column.fieldType !== "formula")
+      .map((column) => ({ column, aliases: aliasesByKey.get(column.key) }));
   }
 
   function activeTargets(): TemplateImportTarget[] {
@@ -203,6 +205,7 @@
   }
 
   async function retryRejected(): Promise<void> {
+    if (csvBatchStatus === "outcome_unknown") return;
     await controller?.retryRejected();
     if (controller) view = controller.snapshot;
   }
@@ -250,7 +253,7 @@
     />
   {:else}
   <div class="overlay" role="presentation">
-    <div class="dialog" lang={localeTag($editorCatalog.language)} role="dialog" aria-modal="true" aria-labelledby="template-import-title">
+    <div class="dialog" lang={localeTag($editorCatalog.language)} role="dialog" use:modalDialog={{ onescape: close }} aria-modal="true" aria-labelledby="template-import-title">
       <header>
         <div><h2 id="template-import-title">{copy.importIntoCurrentTable}</h2><p>{copy.importNoNewStructure}</p></div>
         <button class="icon" type="button" aria-label={copy.closeImport} onclick={close}><X size={18} /></button>
@@ -285,12 +288,18 @@
           {#if undoPreview}<section class="undo-preview"><h3>{copy.previewUndo}</h3>{#if undoPreview.status === "ready"}<p>{copy.undoCountPrefix} {undoPreview.deletableCount} {copy.undoCountSuffix}</p><button class="danger" type="button" disabled={undoDisabled} onclick={() => void confirmBatchUndo()}>{undoing ? copy.undoing : copy.confirmUndo}</button>{:else if undoPreview.status === "already_undone"}<p>{copy.batchUndone}</p>{:else}<ul>{#each undoPreview.blockers as blocker}<li>{$editorCatalog.language === "zh" ? blocker.message : copy.undoPreviewFailed}</li>{/each}</ul>{/if}</section>{/if}
           {#if fileError}<p class="error" role="alert">{fileError}</p>{/if}
         {:else if view.importedCount > 0 || view.rejected.length > 0}
-          {#if csvBatchId}<p class="batch-result">{copy.batch} {csvBatchId} · {csvBatchStatus === "partial_failure" ? copy.partialFailure : csvBatchStatus === "undone" ? copy.undone : copy.resultSaved} {#if csvBatchStatus !== "undone"}<button type="button" onclick={() => void previewBatchUndo(csvBatchId)}>{copy.previewUndo}</button>{/if}</p>{/if}
+          {#if csvBatchId}<p class="batch-result">{copy.batch} {csvBatchId} · {csvBatchStatus === "outcome_unknown" ? copy.verifyReceipt : csvBatchStatus === "partial_failure" ? copy.partialFailure : csvBatchStatus === "undone" ? copy.undone : copy.resultSaved} {#if csvBatchStatus === "outcome_unknown"}<button type="button" onclick={() => void inspectBatch(csvBatchId!)}>{copy.xlsxRefreshBatch}</button>{:else if csvBatchStatus !== "undone"}<button type="button" onclick={() => void previewBatchUndo(csvBatchId)}>{copy.previewUndo}</button>{/if}</p>{/if}
+          {#if csvBatchStatus === "outcome_unknown" && selectedBatch?.id === csvBatchId}
+            <p class="batch-result" role="status">
+              {copy.successfulRecords} {selectedBatch.rows.filter((row) => row.status === "success").length}
+              · {selectedBatch.status === "outcome_unknown" || selectedBatch.status === "processing" ? copy.verifyReceipt : copy.recoveredResult}
+            </p>
+          {/if}
           {#if undoPreview}<section class="undo-preview"><h3>{copy.previewUndo}</h3>{#if undoPreview.status === "ready"}<p>{copy.undoCountPrefix} {undoPreview.deletableCount} {copy.undoCountSuffix}</p><button class="danger" type="button" disabled={undoDisabled} onclick={() => void confirmBatchUndo(csvBatchId)}>{undoing ? copy.undoing : copy.confirmUndo}</button>{:else if undoPreview.status === "already_undone"}<p>{copy.batchUndone}</p>{:else}<ul>{#each undoPreview.blockers as blocker}<li>{$editorCatalog.language === "zh" ? blocker.message : copy.undoPreviewFailed}</li>{/each}</ul>{/if}</section>{/if}
           {#if fileError}<p class="error" role="alert">{fileError}</p>{/if}
           <div class="summary" aria-live="polite">
             <div><strong>{view.importedCount}</strong><span>{copy.successfulRecords}</span></div>
-            <div><strong>{view.rejected.length}</strong><span>{copy.failedRecords}</span></div>
+            <div><strong>{view.rejected.length}</strong><span>{csvBatchStatus === "outcome_unknown" ? copy.verifyReceipt : copy.failedRecords}</span></div>
           </div>
           {#if view.rejected.length > 0}
             <section class="rejections">
@@ -355,7 +364,7 @@
         <button class="secondary" type="button" onclick={close}>{copy.close}</button>
         {#if parsed && controller && view}
           {#if view.rejected.length > 0}
-            <button class="primary" type="button" disabled={view.importing} onclick={() => void retryRejected()}>
+            <button class="primary" type="button" disabled={view.importing || csvBatchStatus === "outcome_unknown"} onclick={() => void retryRejected()}>
               {view.importing ? copy.retrying : copy.retryFailedRecords}
             </button>
           {:else if view.importedCount === 0}

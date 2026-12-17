@@ -4,7 +4,7 @@
 
 import { describe, expect, test } from "bun:test";
 import type { Queryable } from "./store";
-import { purgeTestSubject, runTestSubjectReaper, type TestSubjectReaperDeps } from "./reaper";
+import { markTestSubjectPurgeFailure, markTestSubjectPurgeStep, purgeFailureReason, purgeTestSubject, runFailedTestKitInvitationReaper, runTestSubjectReaper, type TestSubjectReaperDeps } from "./reaper";
 
 const CATALOG_TABLES = [{ name: "workspace" }];
 
@@ -53,7 +53,8 @@ describe("runTestSubjectReaper（纯告警扫描）", () => {
       { sql: "FROM workspace", rows: [
         { id: "workspace:w1", slug: "expired-ws", owner_subject: "s1" },
       ] },
-      { sql: "FROM test_subject WHERE expires_at", rows: [{ subject: "s1" }] },
+      { sql: "FROM test_subject WHERE expires_at", rows: [{ subject: "12345678-rest", purge_in_progress: true, purge_step: "workspace_purge", purge_error: "db_error" }] },
+      { sql: "FROM test_subject WHERE purge_in_progress = true", rows: [{ subject: "abcdefgh-stuck", purge_step: "subject_purge", purge_error: "Error" }] },
     ]);
     const d = deps(db, dropped);
     d.alert = async (a) => { alerts.push({ key: a.key, title: a.title }); };
@@ -62,12 +63,36 @@ describe("runTestSubjectReaper（纯告警扫描）", () => {
     expect(result).toEqual({ expiredWorkspaces: 1, expiredSubjects: 1 });
     expect(alerts.length).toBe(1);
     expect(alerts[0].key).toBe("test-subject-ttl-expired");
+    expect(alerts[0].title).toContain("卡 purge 1");
+    expect(alerts[0].title).toContain("12345678 purge卡于workspace_purge:db_error");
+    expect(alerts[0].title).toContain("abcdefgh purge卡于subject_purge:Error");
+    expect(alerts[0].title).toContain("expired-ws owner:s1");
+    expect(alerts[0].title).not.toContain("@");
     // 零破坏断言：没有任何 DELETE、没有删库、没有禁用、没有认领写
     expect(deletes).toEqual([]);
     expect(dropped).toEqual([]);
     expect(disabled).toEqual([]);
     const writes = (db as unknown as { __never?: never });
     expect(writes.__never).toBeUndefined();
+  });
+
+  test("受保护主体在到期扫描查询层跳过", async () => {
+    const { db, queries } = fakeSystemDb([]);
+    const d = deps(db, []);
+    d.protectedEmails = ["qa-synth-monitor@qa.maplayer.top"];
+    d.alert = async () => {};
+    await runTestSubjectReaper(d);
+    const scans = queries.filter((q) => q.includes("expires_at"));
+    expect(scans.length).toBeGreaterThanOrEqual(2);
+    expect(scans.every((q) => q.includes("$protectedEmails"))).toBe(true);
+  });
+
+  test("失败开通自动清理在查询层排除受保护邮箱", async () => {
+    const { db, queries } = fakeSystemDb([]);
+    const d = deps(db, []);
+    d.protectedEmails = ["qa-synth-monitor@qa.maplayer.top"];
+    await runFailedTestKitInvitationReaper(d);
+    expect(queries.some((q) => q.includes("FROM ops_invitation") && q.includes("NOT IN $protectedEmails"))).toBe(true);
   });
 
   test("开通中主体排除在清单外（查询本身带排除条件）", async () => {
@@ -81,44 +106,156 @@ describe("runTestSubjectReaper（纯告警扫描）", () => {
   });
 });
 
+describe("purge 进度定位", () => {
+  test("步骤推进清空错误，失败只落稳定错误码且不落错误正文/邮箱", async () => {
+    const writes: Array<{ sql: string; params: Record<string, unknown> }> = [];
+    const db: Queryable = {
+      async query(sql: string, params: Record<string, unknown> = {}) {
+        writes.push({ sql, params });
+        return [[]];
+      },
+    };
+    await markTestSubjectPurgeStep(db, "s1", "workspace_purge");
+    const failure = new Error("secret user someone@example.com failed");
+    (failure as Error & { code?: string }).code = "db_error";
+    await markTestSubjectPurgeFailure(db, "s1", "workspace_purge", failure);
+    expect(writes[0]!.params).toMatchObject({ subject: "s1", step: "workspace_purge" });
+    expect(writes[0]!.sql).toContain("purge_error = NONE");
+    expect(writes[1]!.params).toMatchObject({ subject: "s1", step: "workspace_purge", reason: "db_error" });
+    expect(JSON.stringify(writes)).not.toContain("someone@example.com");
+    expect(purgeFailureReason(new Error("x@example.com"))).toBe("Error");
+  });
+});
+
 describe("purgeTestSubject（手动 purge 原语）", () => {
-  test("test-kit 主体：purge 先禁用 IdP 用户再清数据；禁用失败则什么都不删", async () => {
+  test("test-kit 主体：purge 清数据后尽力禁用 IdP；禁用失败（无 user.write）不阻塞清理", async () => {
     const calls: string[] = [];
     const { db, deletes } = fakeSystemDb([
-      { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent-1" as never] },
       { sql: "SELECT email, origin FROM test_subject WHERE subject", rows: [{ email: "t@example.com", origin: "test-kit:agent-1" }] },
     ]);
     const d = deps(db, []);
     d.disableIdpUser = async (userId) => { calls.push(`disable:${userId}`); };
-    await purgeTestSubject(d, "s_kit");
+    const ok = await purgeTestSubject(d, "s_kit");
     expect(calls).toEqual(["disable:s_kit"]);
+    expect(ok.idpDisabled).toBe(true);
     expect(deletes.some((x) => x.includes("DELETE test_subject"))).toBe(true);
 
-    // 禁用抛错：fail closed——任何删除都不发生
+    // 禁用抛错（403 无 user.write / 存量无来源标记）：清理照常完成，idpDisabled=false
     const failingFixture = fakeSystemDb([
-      { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent-1" as never] },
+      { sql: "SELECT email, origin FROM test_subject WHERE subject", rows: [{ email: "t@example.com", origin: "test-kit:agent-1" }] },
     ]);
     const failing = deps(failingFixture.db, []);
     failing.disableIdpUser = async () => { throw new Error("idp 403"); };
-    await expect(purgeTestSubject(failing, "s_kit")).rejects.toThrow("idp 403");
-    expect(failingFixture.deletes.length).toBe(0);
+    const result = await purgeTestSubject(failing, "s_kit");
+    expect(result.idpDisabled).toBe(false);
+    expect(failingFixture.deletes.some((x) => x.includes("DELETE test_subject"))).toBe(true);
+    // 被清主体登录后看不到任何工作区：成员索引按主体与按邮箱两条链都被摘除
+    expect(failingFixture.deletes.some((x) => x.includes("DELETE user_workspace_index WHERE subject = $subject"))).toBe(true);
+  });
+
+  test("受保护主体默认拒绝 purge，显式 allowProtectedPurge 才放行", async () => {
+    const fixture = () => fakeSystemDb([
+      { sql: "SELECT email, origin FROM test_subject WHERE subject", rows: [{ email: "qa-synth-monitor@qa.maplayer.top", origin: "test-kit:agent-1" }] },
+    ]);
+    const blockedFixture = fixture();
+    const blocked = deps(blockedFixture.db, []);
+    blocked.protectedEmails = ["QA-Synth-Monitor@QA.MapLayer.Top"];
+    await expect(purgeTestSubject(blocked, "s_protected")).rejects.toMatchObject({ code: "protected_fixture" });
+    expect(blockedFixture.deletes).toEqual([]);
+
+    const forcedFixture = fixture();
+    const forced = deps(forcedFixture.db, []);
+    forced.protectedEmails = ["qa-synth-monitor@qa.maplayer.top"];
+    forced.allowProtectedPurge = true;
+    await purgeTestSubject(forced, "s_protected");
+    expect(forcedFixture.deletes.some((x) => x.includes("DELETE test_subject"))).toBe(true);
   });
 
   test("非 test-kit 主体：无 IdP 语义，直接清登记数据（不要求 disableIdpUser）", async () => {
     const { db, deletes } = fakeSystemDb([
-      { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["ops:manual" as never] },
+      { sql: "SELECT email, origin FROM test_subject WHERE subject", rows: [{ email: "ops@example.com", origin: "ops:manual" }] },
     ]);
     const d = deps(db, []);
     await purgeTestSubject(d, "s_ops");
     expect(deletes.some((x) => x.includes("DELETE test_subject"))).toBe(true);
   });
 
-  test("test-kit 主体未配置 disableIdpUser 时 fail closed", async () => {
+  test("test-kit 主体未配置 disableIdpUser：清理照常完成，idpDisabled=false", async () => {
     const { db, deletes } = fakeSystemDb([
-      { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent-1" as never] },
+      { sql: "SELECT email, origin FROM test_subject WHERE subject", rows: [{ email: "t@example.com", origin: "test-kit:agent-1" }] },
     ]);
     const d = deps(db, []);
-    await expect(purgeTestSubject(d, "s_kit")).rejects.toThrow(/disableIdpUser/);
-    expect(deletes.length).toBe(0);
+    const result = await purgeTestSubject(d, "s_kit");
+    expect(result.idpDisabled).toBe(false);
+    expect(deletes.some((x) => x.includes("DELETE test_subject"))).toBe(true);
+  });
+});
+
+// ---- purgeTestWorkspace 外成员栅栏：NONE-subject 残留行判定（Emmy 审计缺口 2026-12-15）----
+import { purgeTestWorkspace } from "./reaper";
+
+describe("purgeTestWorkspace 外成员栅栏", () => {
+  const WS = { id: "workspace:ws1", slug: "qa-x", db_name: "ws_x", owner_subject: "sub-owner", test_origin: "test-kit:agent", status: "active" };
+
+  function wsDeps(memberRows: unknown[], extra: Partial<TestSubjectReaperDeps> = {}) {
+    const dropped: string[] = [];
+    const { db } = fakeSystemDb([
+      { sql: "FROM user_workspace_index", rows: memberRows },
+      { sql: "FROM test_subject", rows: [{ subject: "sub-test", email: "t@qa.maplayer.top", origin: "test-kit:agent" }] },
+      { sql: "FROM workspace WHERE id", rows: [WS] },
+    ]);
+    return { deps: { ...deps(db, dropped), ...extra }, dropped };
+  }
+
+  const noneRow = (email: string) => ({ email }); // subject 缺省即 NONE
+
+  test("NONE 行邮箱在 IdP 不存在：视为可清理残留，库被删除", async () => {
+    const { deps: d, dropped } = wsDeps([noneRow("ghost@qa.maplayer.top")], {
+      findIdpUserByEmail: async () => null,
+    });
+    expect(await purgeTestWorkspace(d, WS.id)).toBe("purged");
+    expect(dropped).toEqual(["ws_x"]);
+  });
+
+  test("NONE 行邮箱在 IdP 存在该用户：仍算外部成员，跳过", async () => {
+    const { deps: d, dropped } = wsDeps([noneRow("real@qa.maplayer.top")], {
+      findIdpUserByEmail: async () => ({ id: "u1" }),
+    });
+    expect(await purgeTestWorkspace(d, WS.id)).toBe("skipped");
+    expect(dropped).toEqual([]);
+  });
+
+  test("NONE 行 IdP 查询出错：保守按外部成员，跳过", async () => {
+    const { deps: d, dropped } = wsDeps([noneRow("ghost@qa.maplayer.top")], {
+      findIdpUserByEmail: async () => { throw new Error("idp down"); },
+    });
+    expect(await purgeTestWorkspace(d, WS.id)).toBe("skipped");
+    expect(dropped).toEqual([]);
+  });
+
+  test("NONE 行未配置 IdP 查询：保守按外部成员，跳过", async () => {
+    const { deps: d, dropped } = wsDeps([noneRow("ghost@qa.maplayer.top")]);
+    expect(await purgeTestWorkspace(d, WS.id)).toBe("skipped");
+    expect(dropped).toEqual([]);
+  });
+
+  test("NONE 行邮箱属于测试物料账号：测试成员，无需 IdP 查询即清理", async () => {
+    const { deps: d, dropped } = wsDeps([noneRow("t@qa.maplayer.top")]);
+    expect(await purgeTestWorkspace(d, WS.id)).toBe("purged");
+    expect(dropped).toEqual(["ws_x"]);
+  });
+
+  test("有 subject 的真外部成员：仍然跳过（回归）", async () => {
+    const { deps: d, dropped } = wsDeps([{ subject: "sub-outsider" }], {
+      findIdpUserByEmail: async () => null,
+    });
+    expect(await purgeTestWorkspace(d, WS.id)).toBe("skipped");
+    expect(dropped).toEqual([]);
+  });
+
+  test("subject 属于测试主体：正常清理（回归）", async () => {
+    const { deps: d, dropped } = wsDeps([{ subject: "sub-test" }]);
+    expect(await purgeTestWorkspace(d, WS.id)).toBe("purged");
+    expect(dropped).toEqual(["ws_x"]);
   });
 });

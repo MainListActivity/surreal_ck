@@ -1,3 +1,4 @@
+import { meetingRuntime } from "../i18n/meeting-runtime";
 import {
   decodeWireSdp,
   encodeWireSdp,
@@ -105,7 +106,7 @@ export class BrowserMeetingEdge implements MeetingEdgeLike {
   }
 
   async createOffer(): Promise<string> {
-    if (this.role !== "offerer") throw new Error("仅发起方可创建 offer");
+    if (this.role !== "offerer") throw new Error(meetingRuntime().offerSender);
     for (const source of MEETING_SOURCES) {
       const transceiver = this.#pc.addTransceiver(kindOf(source), { direction: "sendrecv" });
       preferCodecs(transceiver, kindOf(source));
@@ -123,7 +124,7 @@ export class BrowserMeetingEdge implements MeetingEdgeLike {
   }
 
   async acceptOffer(raw: string): Promise<string> {
-    if (this.role !== "answerer") throw new Error("仅应答方可接受 offer");
+    if (this.role !== "answerer") throw new Error(meetingRuntime().offerRecipient);
     const sdp = decodeWireSdp("offer", raw);
     this.#remoteByMid = remoteSourcesByMid(sdp);
     await this.#pc.setRemoteDescription({ type: "offer", sdp });
@@ -147,7 +148,7 @@ export class BrowserMeetingEdge implements MeetingEdgeLike {
   }
 
   async acceptAnswer(raw: string): Promise<void> {
-    if (this.role !== "offerer") throw new Error("仅发起方可接受 answer");
+    if (this.role !== "offerer") throw new Error(meetingRuntime().answerRecipient);
     const sdp = decodeWireSdp("answer", raw);
     this.#remoteByMid = remoteSourcesByMid(sdp);
     await this.#pc.setRemoteDescription({ type: "answer", sdp });
@@ -242,7 +243,7 @@ export class BrowserMeetingEdge implements MeetingEdgeLike {
       });
     }
     const sdp = pc.localDescription?.sdp;
-    if (!sdp) throw new Error("本地 SDP 缺失");
+    if (!sdp) throw new Error(meetingRuntime().missingSdp);
     return sdp;
   }
 }

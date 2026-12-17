@@ -1,8 +1,10 @@
+import { supportZh } from "./support.zh";
 import { ANNOUNCEMENT_CATEGORY_LABELS } from "@surreal-ck/shared/creditor-announcements";
 import { ballotExclusionMessages } from "@surreal-ck/shared/roster-meeting-voting";
 import { REORG_GROUP_RESULT_LABELS, REORG_VOTING_GROUP_LABELS, RESOLUTION_THRESHOLD_LABELS, SECURED_ONLY_INELIGIBLE_REASON, resolutionNoticeZh, votingBasisListZh, votingDetailsZh } from "@surreal-ck/shared/roster-polls";
 
 export const meetingZh = {
+  support: supportZh,
   votingBasisList: votingBasisListZh,
   votingDetails: votingDetailsZh,
   resolutionNotice: resolutionNoticeZh,
@@ -95,8 +97,15 @@ export const meetingZh = {
       rejected: "转写音频流被服务端拒绝，正在重连",
       stopped: "实时转写已停止",
       inactive: "实时转写未开启",
-      quotaExceeded: "本工作区本月的转写额度已用完。",
+      quotaExceeded: "未能取得转写额度，转写已停止，会议可继续。请查看额度和权益，或联系管理员。",
+      monthlyLimit: "本月可用转录额度已用完，会议可继续。请等待下个计费月恢复，或请管理员核对套餐。",
+      trialEnded: "工作区试用已到期，新的发言不再转录，会议可继续。请联系工作区管理员升级。",
+      allowanceOccupied: "剩余转录额度被其他连接暂时预留，会议可继续。请等其他转录结束，再重试。",
+      admissionUnavailable: "暂时无法确认转录额度，会议可继续。请稍后重试转录。",
+      admissionNotEntitled: "当前工作区没有可用的转录权益，会议可继续。请联系管理员核对套餐。",
+      retryTranscription: "重试转录",
       saving: "文字记录暂未保存，正在重试；请勿关闭页面。",
+      interrupted: "纪要记录已中断，正在自动重建记录通道；请勿关闭页面。",
     },
     minutesDecision: { decided: "已决定", pending: "待确认" },
     minutesResponse: { answered: "已回应", partial: "部分回应", unanswered: "未回应" },
@@ -169,6 +178,18 @@ export const meetingZh = {
     deviceNotDetected: "未检测到",
   },
   announcements: {
+    publicPage: {
+      title: "债权人公告",
+      loading: "正在加载案件公告…",
+      failure: "公告暂时无法加载，请稍后再试",
+      reload: "重新加载",
+      empty: "暂无已发布的债权人公告。",
+      filter: "按公告分类筛选",
+      all: "全部",
+      print: "打印 / 导出 PDF",
+      noCategory: "当前分类下暂无已发布公告。",
+      list: "已发布公告",
+    },
     preFilled: "已预填会议决议公告草稿，请核对案名与债务人信息后保存并发布。",
     listError: "公告列表加载失败",
     progressError: "案件进度加载失败",
@@ -354,6 +375,12 @@ export const meetingZh = {
     startTeamMeeting: "发起团队会议",
     createGuestMeeting: "创建可邀请访客的会议",
     joinMeeting: "加入会议",
+  restoreTitle: "回到上次会议",
+  restoreText: (host: string, code: string) => `上次会话你在${host}会议 ${code}，页面跳转中断了连接。`,
+  restoreHost: "主持",
+  restoreGuest: "参加",
+  restoreRejoin: "重新加入",
+  restoreDismiss: "忽略",
     meetingCodePlaceholder: "输入会议号",
     join: "加入",
     activeMeetings: "进行中的会议",
@@ -481,6 +508,7 @@ export const meetingZh = {
     contextExample: "例如：讨论债权审查进度与第二次债权人会议准备；可写下会上会提到的人名、公司名和专有名词，帮助 AI 准确理解。",
     speaking: "正在说…",
     waitingForSpeech: "等待发言… 有人说话时文字会实时出现。",
+    transcriptStarting: "转写正在启动，此刻说的话可能不会记录。",
     cohostGranted: "已授权协办人共享屏幕",
     cohost: "协办人",
     chooseWorkspaceMember: "选择工作区成员",
@@ -895,7 +923,7 @@ export const meetingZh = {
     inviteCollaborators: "邀请协作者",
     workspaceMembers: "工作区成员",
     close: "关闭",
-    inviteInstructions: (name: string) => `输入对方邮箱将其加入「${name}」。新成员首次登录后自动激活。`,
+    inviteInstructions: (name: string) => `输入对方邮箱将其加入「${name}」。如果出现一次性邀请链接，请在关闭窗口前复制，私下发给对方。`,
     email: "邮箱",
     displayName: "显示名称",
     optional: "可选",
@@ -908,6 +936,11 @@ export const meetingZh = {
     unnamedMember: "未命名成员",
     pending: " · 待加入",
     noMembers: "暂无成员",
+    inviteLinkTitle: "一次性邀请链接",
+    inviteLinkHint: (email: string) => `私下转发给 ${email}；24 小时内有效，仅该邮箱可激活，使用或撤销后失效。`,
+    copyLink: "复制链接",
+    copied: "已复制",
+    copyFailed: "复制失败，请手动复制",
   },
 };
 

@@ -7,9 +7,12 @@ import type { SnapshotRecord } from "../product-entitlement/service";
 const DB = "ws_test";
 const user: SessionUser = { subject: "member", rawToken: "t", raw: { db: DB, exp: Math.floor(Date.now() / 1000) + 3600 } };
 const VERSION = "content_version:v";
+const GENERATION = "940f33c2-52b1-4bec-a23b-aa698fa96322";
+const OTHER_GENERATION = "c6260903-6b31-46bc-92e8-20d2c867e68e";
+const authority = { revision: 1, digest: "sha256:fixture", generation: GENERATION };
 
 function proof(overrides: Partial<AiDeliveryProof["authorization"]> = {}, platform = [{ versionId: VERSION, bodySha256: "sha", cite: true }]): AiDeliveryProof[] {
-  return [{ authorization: { workspaceId: DB, kind: "ready", revision: "1", digest: "sha256:fixture", ...overrides }, platform, private: [] }];
+  return [{ authorization: { workspaceId: DB, kind: "ready", revision: "1:" + GENERATION, digest: "sha256:fixture", ...overrides }, platform, private: [] }];
 }
 
 const factRow = {
@@ -33,7 +36,7 @@ function deps(overrides: Partial<DeliveryVerifierDeps> = {}, fact: unknown = fac
   return {
     systemSession: async () => ({ query: async () => [[{ subject: "member", disabled_at: null, workspace: { id: "workspace:ws", status: "active" } }]] }),
     workspaceSession: async () => ({ query: async () => [[{ id: "user:m", disabled_at: null }]] }),
-    contentSession: async () => ({ query: async () => [fact] }),
+    contentSession: async () => ({ query: async (sql) => sql.includes("FROM $authority") ? [[authority]] : [fact] }),
     currentSnapshot: async () => snap,
     rolloutGates: async () => "enabled",
     ...overrides,
@@ -50,13 +53,41 @@ test("valid facts + current snapshot recover without IdP exchange", async () => 
 
 test("authorization epoch mismatch rejects stale answers", async () => {
   for (const p of [
-    proof({ revision: "2" }),
+    proof({ revision: "1" }), // 旧式裸 revision 无法证明仍属当前代际
+    proof({ revision: "2:" + GENERATION }),
+    proof({ revision: "1:" + OTHER_GENERATION }),
+    proof({ revision: "1:not-a-uuid" }),
+    proof({ revision: undefined }),
     proof({ digest: "sha256:other" }),
     proof({ workspaceId: "ws_other" }),
     proof({ kind: "empty" }),
   ]) {
     await expect(verify(deps())(p)).rejects.toMatchObject({ status: 409, code: "authorization_changed" });
   }
+});
+
+test("ready 窗口即使没有平台引用，也需核验完整代际", async () => {
+  await verify(deps())(proof({}, []));
+  await expect(verify(deps())(proof({ revision: "1:" + OTHER_GENERATION }, []))).rejects.toMatchObject({ status: 409 });
+});
+
+test("权威行不存在、畸形或与当前快照不一致时拒绝交付", async () => {
+  for (const row of [undefined, { ...authority, generation: undefined }, { ...authority, generation: "bad" },
+    { ...authority, digest: "sha256:other" }, { ...authority, revision: 2 }]) {
+    const q = async (sql: string) => sql.includes("FROM $authority") ? [row ? [row] : []] : [factRow];
+    await expect(verify(deps({ contentSession: async () => ({ query: q }) }))(proof())).rejects.toMatchObject({ status: 409 });
+  }
+});
+
+test("事实逐项核验期间即使修订号不变，代际轮换也拒绝", async () => {
+  let reads = 0;
+  const query = async (sql: string) => {
+    if (!sql.includes("FROM $authority")) return [factRow];
+    expect(sql).toMatch(/^SELECT .* FROM \$authority/u);
+    return [[{ ...authority, generation: reads++ === 0 ? GENERATION : OTHER_GENERATION }]];
+  };
+  await expect(verify(deps({ contentSession: async () => ({ query }) }))(proof())).rejects.toMatchObject({ status: 409 });
+  expect(reads).toBe(2);
 });
 
 test("caller membership/workspace/identity failures deny", async () => {
@@ -68,11 +99,13 @@ test("caller membership/workspace/identity failures deny", async () => {
     deps({ rolloutGates: async () => "disabled" }),
     deps({}, factRow, null),
     deps({}, factRow, { ...snapshot, effectiveUntil: new Date(Date.now() - 1000).toISOString() }),
+    deps({}, factRow, { ...snapshot, effectiveUntil: "malformed" }),
   ];
   for (const d of cases) {
     await expect(verify(d)(proof())).rejects.toMatchObject({ status: 409 });
   }
   await expect(verify(deps(), { ...user, raw: {} })(proof())).rejects.toMatchObject({ status: 409 });
+  await expect(verify(deps(), { ...user, raw: { db: DB, exp: 1 } })(proof())).rejects.toMatchObject({ status: 409 });
   await expect(verify(deps(), { ...user, raw: { db: DB, ac: "content_reader", exp: Math.floor(Date.now() / 1000) + 60 } })(proof())).rejects.toMatchObject({ status: 409 });
 });
 

@@ -2,7 +2,7 @@
   import { localeTag } from "../lib/i18n/locale";
   import { meetingCatalog } from "../lib/i18n/meeting";
   import { onMount } from "svelte";
-  import { ShieldCheck, UserPlus, X } from "@lucide/svelte";
+  import { Copy, ShieldCheck, UserPlus, X } from "@lucide/svelte";
   import { deriveDisplayName } from "../lib/display-name";
   import {
     createInviteMemberController,
@@ -22,6 +22,8 @@
   const canInviteMembers = $derived(isWorkspaceAdmin());
 
   let form = $state(initialInviteMemberState());
+  let linkCopied = $state(false);
+  let copyFailed = $state(false);
 
   let dialog: HTMLDivElement | undefined = $state();
   onMount(() => {
@@ -43,7 +45,20 @@
     form.writing = true;
     form.error = null;
     form.notice = null;
+    linkCopied = false;
+    copyFailed = false;
     form = await pending;
+  }
+
+  async function copyInvitationLink() {
+    if (!form.invitationLink) return;
+    try {
+      await navigator.clipboard.writeText(form.invitationLink);
+      linkCopied = true;
+      copyFailed = false;
+    } catch {
+      copyFailed = true;
+    }
   }
 
   function roleLabel(isAdmin: boolean): string {
@@ -122,6 +137,22 @@
         <div class="status error" role="alert">{form.error}</div>
       {:else if form.notice}
         <div class="status ok" role="status">{form.notice}</div>
+      {/if}
+
+      {#if form.invitationLink && form.invitationEmail}
+        <section class="invite-link" aria-label={copy.inviteLinkTitle}>
+          <h3>{copy.inviteLinkTitle}</h3>
+          <p>{copy.inviteLinkHint(form.invitationEmail)}</p>
+          <div class="copy-row">
+            <input readonly value={form.invitationLink} aria-label={copy.inviteLinkTitle} onclick={(event) => event.currentTarget.select()} />
+            <button type="button" class="secondary" onclick={() => void copyInvitationLink()}>
+              <Copy size={14} />{linkCopied ? copy.copied : copy.copyLink}
+            </button>
+          </div>
+          {#if copyFailed}
+            <small class="copy-error">{copy.copyFailed}</small>
+          {/if}
+        </section>
       {/if}
     {:else}
       <p class="hint">{copy.adminOnly}</p>
@@ -232,6 +263,40 @@
     border-color: var(--primary);
     outline: none;
   }
+  .invite-link {
+    display: grid;
+    gap: 7px;
+    margin-top: 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--surface), var(--bg) 45%);
+  }
+  .invite-link p {
+    margin: 0;
+    color: var(--text-2);
+    font-size: 0.8rem;
+  }
+  .copy-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+  .secondary {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 36px;
+    padding: 0 10px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface);
+    color: var(--text-1);
+    cursor: pointer;
+  }
+  .copy-error {
+    color: var(--danger);
+  }
   .members {
     display: grid;
     gap: 10px;
@@ -306,5 +371,9 @@
   button:disabled {
     opacity: 0.6;
     cursor: not-allowed;
+  }
+
+  @media (max-width: 960px) {
+    :is(button, input, select) { min-height: 40px; min-width: 40px; }
   }
 </style>

@@ -136,6 +136,31 @@ describe("runRouterChat 端到端", () => {
     }]);
   });
 
+  test("流式 executor 同时返回 deltas 时只投递一次，合法的连续同文片段不丢", async () => {
+    const received: string[] = [];
+    const chunks = ["看", "看", "结果"];
+    const result = await runRouterChat({
+      mastra: makeMastra(),
+      text: "看看结果",
+      userContext: ctx,
+      surrealSession: fakeSession,
+      executors: makeExecutors({
+        "row-analysis": async ({ onDelta }) => {
+          for (const chunk of chunks) onDelta?.(chunk);
+          return { text: chunks.join(""), confirmed: {}, deltas: chunks };
+        },
+      }),
+      planOverride: [{ category: "row-analysis", taskText: "看看结果" }],
+      llmCaller: async () => "不应调用",
+      streamId: "stream-and-return",
+      pushChunk: (e) => {
+        if (e.type === "delta") received.push(e.text);
+      },
+    });
+    expect(received).toEqual(chunks);
+    expect(result.finalText).toBe("看看结果");
+  });
+
   test("单意图 navigation：聚合 streamId 上的 delta，并最后给一个 done", async () => {
     const mastra = makeMastra();
     const llm: RouterLlmCaller = async () =>

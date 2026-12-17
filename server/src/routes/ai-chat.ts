@@ -19,6 +19,7 @@ import type { OpenContentResearchSession } from "../../ai/mastra/workflows/route
 import { claimResumeWindow } from "../research/resume-window";
 import { ChatDeliveryStore, authorizeDelivery, requestDigest, type DeliveryPlatformVerifier } from "../ai/delivery-store";
 import { callerRunDiagnostics, sessionForPhase } from "../ai/caller-session";
+import { traceResearchDelivery } from "../ai/research-authority-log";
 import { boundedAwait } from "../ai/run-diagnostics";
 import { loadSuspendedRunDecision } from "../ai/suspend-recovery";
 import {
@@ -41,6 +42,7 @@ import type { AiDeliveryProof, ChatStreamEvent, SessionUser, WorkflowSuspendedEv
 import type { RunRecord, RunRegistry } from "../ai/run-registry";
 import { createRolloutGateChecker, type RolloutGateChecker } from "../rollout/gate-check";
 import { closeSurrealBounded } from "../db/surreal-close";
+import { chatLatency, inChatLatency, type ChatLatency } from "../ai/chat-latency";
 
 /** 用调用者 OIDC token 在 SurrealDB 上 authenticate 出一条会话（admin / participant access）。失败即抛。 */
 export type CallerSessionFactory = (rawToken: string) => Promise<Surreal>;
@@ -151,6 +153,11 @@ const resumeDecisionJson = validator("json", (value: { decision?: unknown; suspe
 export function createAiChatRoutes(deps: AiChatRoutesDeps) {
   const requireUser = deps.requireUser ?? requireOidc;
   const rolloutGates = deps.rolloutGates ?? createRolloutGateChecker();
+  const requireStartUser = requireUser();
+  const startTiming: MiddlewareHandler<AppBindings> = (c, next) => inChatLatency(() => requireStartUser(c, async () => {
+    chatLatency()?.mark("oidcVerified");
+    await next();
+  }));
 
   /**
    * LCA14：法律研究 AI 灰度开关在每次新模型调用（新 run 与暂停续跑）前强制；
@@ -252,8 +259,8 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
   function platformVerifier(user: AppBindings["Variables"]["user"]): DeliveryPlatformVerifier | undefined {
     return deps.createDeliveryVerifier?.(user);
   }
-  function registerRun(runId: string, user: AppBindings["Variables"]["user"], resume?: RunRecord["resume"]): { streamToken: string } {
-    return deps.registry.register({ runId, ownerSubject: user.subject, ownerDatabase: workspaceDb(user), resume, authorize: deps.deliveries ? async () => {
+  function registerRun(runId: string, user: AppBindings["Variables"]["user"], resume?: RunRecord["resume"], latency?: ChatLatency): { streamToken: string } {
+    return deps.registry.register({ runId, ownerSubject: user.subject, ownerDatabase: workspaceDb(user), resume, ...(latency ? { latency } : {}), authorize: deps.deliveries ? () => traceResearchDelivery("stream_authorize", runId, async () => {
       const session = await signIn(user.rawToken);
       try {
         const row = await deps.deliveries!.read(session, runId);
@@ -264,7 +271,7 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
           await authorizeDelivery(session, [], platformVerifier(user));
         }
       } finally { await closeCallerSessionQuietly(session); }
-    } : undefined });
+    }) : undefined });
   }
 
   function assertRunOwner(record: RunRecord, user: AppBindings["Variables"]["user"]): void {
@@ -291,15 +298,16 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
     return { runId, streamUrl: `/api/chat/stream?runId=${runId}`, streamToken };
   }
 
-  function deliveryHooks(session: Surreal, runId: string, user: AppBindings["Variables"]["user"], meteredDb?: string) {
+  function deliveryHooks(session: Surreal, runId: string, user: AppBindings["Variables"]["user"], meteredDb?: string, latency?: ChatLatency) {
     // PG-1：delivery 读写记 persist 阶段——run 取消后终态落库仍须可派发。
     const persist = sessionForPhase(session, "persist");
     return {
-      onResult: deps.deliveries ? async (event: Extract<ChatStreamEvent, { kind: "done" }>, proofs: AiDeliveryProof[]) => {
-        await authorizeDelivery(session, proofs, platformVerifier(user));
-        await assertChatWritable(user);
-        await deps.deliveries!.save(persist, workspaceDb(user)!, user.subject, { event, proofs });
-      } : undefined,
+      onResult: deps.deliveries ? (event: Extract<ChatStreamEvent, { kind: "done" }>, proofs: AiDeliveryProof[]) =>
+        traceResearchDelivery("delivery_commit", runId, async () => {
+          await authorizeDelivery(session, proofs, platformVerifier(user));
+          await assertChatWritable(user);
+          await deps.deliveries!.save(persist, workspaceDb(user)!, user.subject, { event, proofs });
+        }) : undefined,
       onTerminal: async (outcome: RunTerminalOutcome) => {
         // 终态链各环节尽力而为且失败可见：任何一步抛错不得跳过后续的
         // 账本落库 / 额度释放 / 诊断写（它们各有独立守卫，互不拖垮）。
@@ -331,7 +339,9 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
           try {
             await assertChatWritable(user);
             await boundedAwait(
-              deps.deliveries.recordRunDiagnostics(persist, runId, diag.snapshot(outcome)),
+              deps.deliveries.recordRunDiagnostics(persist, runId, {
+                ...diag.snapshot(outcome), ...(latency ? { latency: latency.snapshot() } : {}),
+              }),
               {
                 timeoutMs: diag.config.auditWriteTimeoutMs,
                 timeoutError: () => new Error("run-diagnostics-persist-timeout"),
@@ -347,11 +357,23 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
       },
     };
   }
+  async function readCompletedDelivery(
+    session: Surreal, runId: string, user: AppBindings["Variables"]["user"],
+    row: Awaited<ReturnType<ChatDeliveryStore["read"]>>,
+  ) {
+    return traceResearchDelivery("delivery_recover", runId, async () => {
+      const result = deps.deliveries!.decrypt(row, workspaceDb(user)!, user.subject);
+      await authorizeDelivery(session, result.proofs, platformVerifier(user));
+      return result.event;
+    });
+  }
+
   async function recoverRun(session: Surreal, runId: string, user: AppBindings["Variables"]["user"]):
     Promise<{ runId: string; streamUrl: string; streamToken: string; result?: Extract<ChatStreamEvent, { kind: "done" }>; suspended?: WorkflowSuspendedEvent }> {
     let row = await deps.deliveries!.read(session, runId);
     // 交付行可能落后于挂起快照或续跑窗口，即使当前进程仍缓存着旧段。
-    const decision = row.status === "running" || row.status === "suspended"
+    // failed/cancelled 也要取快照：安全重跑的证明依赖终态快照（dot 复审 #798）。
+    const decision = row.status !== "complete"
       ? await loadSuspendedRunDecision(session, runId)
       : undefined;
     // 只有持久化的执行失败才可归还预留。success 快照仍可能在保存最终回复。
@@ -366,12 +388,11 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
       }
     }
     if (row.status === "complete") {
-      const payload = deps.deliveries!.decrypt(row, workspaceDb(user)!, user.subject);
-      await authorizeDelivery(session, payload.proofs, platformVerifier(user));
+      const result = await readCompletedDelivery(session, runId, user, row);
       // Idempotent reconciliation: never reserve or call the model for a completed delivery.
       const db = workspaceDb(user);
       if (deps.allowance && db) await deps.allowance.finishByRun({ db, runId, outcome: "success" });
-      return { runId, streamUrl: `/api/chat/stream?runId=${runId}`, streamToken: "", result: payload.event };
+      return { runId, streamUrl: `/api/chat/stream?runId=${runId}`, streamToken: "", result };
     }
     if (decision?.suspended) {
       let suspended = decision.suspended;
@@ -391,7 +412,39 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
     if (decision?.status === "running" || decision?.resumeFence || row.status === "running") {
       return reattachRun(session, runId, user, { resumeFence: decision?.resumeFence });
     }
-    throw new HttpError(409, "chat-run-not-running", row.status === "suspended" ? "研究已暂停，请提交原决策继续" : "该运行已中断且未交付结果，请重新提交研究");
+    // 终态分支分两档（dot 复审 #798）：
+    // - 可证明安全重跑：workflow_run 快照存在且为 failed/cancelled 终态，
+    //   且全 run 无任何 consumed 写栅栏（无已提交业务写）——新轮不会并提同一业务动作；
+    // - 其余一切（快照缺失/成功态/存在已消费栅栏/行仍 running 但无据可查）都是
+    //   结果未知：只许核对原轮，绝不放行重生成。
+    if (decision && ["failed", "cancelled", "canceled"].includes(decision.status)) {
+      // 放行重生成需要两层证明（dot 复审 #798）：
+      // 1) 覆盖证明：本 run 至少一行栅栏——栅栏时代每次 suspend（含非写决策）都由 workflow
+      //    在 suspend 前建行，行存在即证明该轮受栅栏覆盖。栅栏部署前的旧轮没有任何行，
+      //    「查不到记录」不等于没有写过，一律只准核对原轮；
+      // 2) 无写证明：不存在 consumed_by="write-confirmed" 且 status IN (consumed, resumed)
+      //    的持久凭据（必须含 resumed——写确认续跑后状态机会推进 consumed → resumed）。
+      // 查询失败 ≠ 查无记录：读凭据出错时结果未知，只准核对原轮，绝不放行重生成。
+      type FenceRow = { status?: unknown; consumed_by?: unknown };
+      let fenceRows: FenceRow[] = [];
+      let proofQueryFailed = false;
+      try {
+        fenceRows = await session.query<[FenceRow[]]>(
+          `SELECT status, consumed_by FROM chat_write_fence WHERE run_id = $runId
+            AND owner_user = fn::current_user();`,
+          { runId },
+        ).then((r) => r?.[0] ?? []);
+      } catch {
+        proofQueryFailed = true;
+      }
+      const covered = fenceRows.length > 0;
+      const writeProof = fenceRows.some((row) =>
+        row.consumed_by === "write-confirmed" && (row.status === "consumed" || row.status === "resumed"));
+      if (covered && !writeProof && !proofQueryFailed) {
+        throw new HttpError(409, "chat-run-rerun-safe", "该运行已终结且确认无在途业务写入，可安全重新生成");
+      }
+    }
+    throw new HttpError(409, "chat-run-not-running", row.status === "suspended" ? "研究已暂停，请提交原决策继续" : "运行结果未知——请继续核对原运行，确认终结前不会重复扣费");
   }
 
   async function resumeRun(input: {
@@ -550,6 +603,25 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
   });
 
   return new Hono<AppBindings>()
+    // 建连慢时只查原轮已持久交付的终态，不执行 recover 的重绑定、结算或写入。
+    .get("/api/chat/runs/:runId/result", requireUser(), async (c) => {
+      c.header("Cache-Control", "private, no-store");
+      const runId = c.req.param("runId");
+      if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(runId)) {
+        throw new HttpError(400, "chat-run-id-invalid", "无效的对话轮次");
+      }
+      if (!deps.deliveries) return c.body(null, 204);
+      const user = c.var.user;
+      const session = await signIn(user.rawToken);
+      try {
+        const row = await deps.deliveries.read(session, runId);
+        // “complete” 先于原轮正常收尾入库；等同轮成功终态的诊断回执，不提前触发前端的额度刷新。
+        if (row.status !== "complete" || row.run_diagnostic?.runId !== runId || row.run_diagnostic?.reason !== "success") {
+          return c.body(null, 204);
+        }
+        return c.json(await readCompletedDelivery(session, runId, user, row));
+      } finally { await closeCallerSessionQuietly(session); }
+    })
     .post("/api/chat/runs/:runId/recover", requireUser(), async (c) => {
       if (!deps.deliveries) throw new HttpError(503, "chat-recovery-unavailable", "研究恢复尚未配置");
       const session = await signIn(c.var.user.rawToken);
@@ -579,7 +651,8 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
       });
       return c.json(result);
     })
-    .post("/api/chat", requireUser(), async (c) => {
+    .post("/api/chat", startTiming, async (c) => {
+      const latency = chatLatency();
       const body = await c.req.json().catch(() => null);
       const user = c.var.user;
 
@@ -618,10 +691,13 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
         ? (body.composerMode as "chat" | "resource-search")
         : undefined;
 
+      latency?.mark("requestParsed");
       // LCA14：启动 workflow（调用模型）前强制法律研究 AI 开关。
       await assertResearchAiEnabled(user);
+      latency?.mark("workspaceVerified");
 
       const session = await signIn(user.rawToken);
+      latency?.mark("callerVerified");
 
       let runId: string = crypto.randomUUID();
       // 客户端可带幂等键：同一次提交的网络重试不会重复预留/扣款。
@@ -646,10 +722,11 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
             finally { await closeCallerSessionQuietly(session); }
           }
           // Register before the first awaited reserve, so concurrent retries never start another runner.
-          registerRun(runId, user);
+          registerRun(runId, user, undefined, latency);
         } catch (error) { await closeCallerSessionQuietly(session); throw error; }
       }
 
+      latency?.mark("deliveryClaimed");
       // 计量门禁：在启动 workflow（调用模型）之前原子预留披露上限。
       let meteredDb: string | undefined;
       const gateDb = workspaceDb(user);
@@ -673,11 +750,13 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
         }
       }
 
-      const { streamToken } = registerRun(runId, user);
+      latency?.mark("allowanceReserved");
+      const { streamToken } = registerRun(runId, user, undefined, latency);
 
       try {
         const internalScope = deps.internalAiGate && gateDb
           ? await deps.internalAiGate.bind(user.subject, gateDb, runId, idempotencyKey) : undefined;
+        latency?.mark("budgetBound");
         await (deps.internalAiGate?.inRun.bind(deps.internalAiGate) ?? ((_scope, work) => work()))(internalScope, () => deps.service.startChat({
           runId,
           message,
@@ -691,7 +770,7 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
           openContentSession: deps.createContentResearchSession
             ? () => deps.createContentResearchSession!(user)
             : undefined,
-          ...(deps.deliveries ? deliveryHooks(session, runId, user, meteredDb) : { onTerminal: meteredDb ? meteredTerminalHandler(meteredDb, runId) : undefined }),
+          ...(deps.deliveries ? deliveryHooks(session, runId, user, meteredDb, latency) : { onTerminal: meteredDb ? meteredTerminalHandler(meteredDb, runId) : undefined }),
         }));
       } catch (error) {
         await setDeliveryStatus(session, runId, user, "failed").catch((cause) =>
@@ -705,6 +784,8 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
         throw error;
       }
 
+      const elapsed = latency?.mark("originResponse");
+      if (elapsed !== undefined) c.header("Server-Timing", `ai_origin;dur=${elapsed.toFixed(1)}`, { append: true });
       return c.json({ runId, streamUrl: `/api/chat/stream?runId=${runId}`, streamToken });
     });
 }

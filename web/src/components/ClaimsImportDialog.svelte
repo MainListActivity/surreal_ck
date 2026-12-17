@@ -1,7 +1,7 @@
 <script lang="ts">
   import { localeTag } from "../lib/i18n/locale";
   import { claimsImportCatalog } from "../lib/i18n/claims-import";
-  import { modalDialog } from "../lib/modal-dialog";
+  import { handleOverlayClick, modalDialog } from "../lib/modal-dialog";
   import { Download, FileSpreadsheet, Upload, X } from "@lucide/svelte";
   import {
     describeClaimsFieldSpec,
@@ -167,7 +167,7 @@
     }
     const missing = pendingSpec.required.filter((field) => columns[field] === undefined);
     if (missing.length) {
-      mappingError = `${importCopy.missingFields}${missing.map((field) => `「${fieldLabel(field)}」`).join("、")}`;
+      mappingError = importCopy.missingFields(missing.map(fieldLabel));
       return null;
     }
     mappingError = null;
@@ -236,8 +236,8 @@
     <section class="panel">
       <h3>{importCopy.requiredFields}</h3>
       <ul class="requirements">
-        <li><strong>{importCopy.roster}</strong>：{fieldRequirements(ROSTER_FIELD_SPEC)}</li>
-        <li><strong>{importCopy.ledger}</strong>：{fieldRequirements(LEDGER_FIELD_SPEC)}</li>
+        <li><strong>{importCopy.roster}</strong>{importCopy.separator}{fieldRequirements(ROSTER_FIELD_SPEC)}</li>
+        <li><strong>{importCopy.ledger}</strong>{importCopy.separator}{fieldRequirements(LEDGER_FIELD_SPEC)}</li>
       </ul>
       <p class="requirements-note">
         {importCopy.headerHint}
@@ -313,9 +313,9 @@
             {#each Object.entries(pending.choice) as [index, field] (index)}
               <tr>
                 <td>
-                  {importCopy.ordinal} {Number(index) + 1} {importCopy.column}
+                  {importCopy.column(Number(index) + 1)}
                   {#if pending.headers[Number(index)]}
-                    <em class="source-header">「{pending.headers[Number(index)]}」</em>
+                    <em class="source-header">{importCopy.quote(pending.headers[Number(index)]!)}</em>
                   {/if}
                 </td>
                 <td>
@@ -337,7 +337,7 @@
           </tbody>
         </table>
         {#if pending.detection.unmapped.length}
-          <p class="requirements-note">{importCopy.unrecognizedColumns}{pending.detection.unmapped.map((item) => `${importCopy.ordinal}${item.index + 1}${importCopy.columnQuote}${item.header}」`).join("、")}</p>
+          <p class="requirements-note">{importCopy.unrecognizedColumns(pending.detection.unmapped)}</p>
         {/if}
         {#if inferSubjectType}
           <p class="requirements-note">{importCopy.typeHint}</p>
@@ -365,7 +365,7 @@
       {#if lastResult.rejected.length}
         <ul class="rejects">
           {#each lastResult.rejected.slice(0, 20) as row}
-            <li>{importCopy.ordinal} {row.rowNumber} {importCopy.row} {fieldLabel(row.field)} · {language === "zh" ? row.reason : importCopy.rejectedRow}</li>
+            <li>{importCopy.row(row.rowNumber)} {fieldLabel(row.field)} · {language === "zh" ? row.reason : importCopy.rejectedRow}</li>
           {/each}
           {#if lastResult.rejected.length > 20}
             <li>{importCopy.morePrefix} {lastResult.rejected.length} {importCopy.rejections}</li>
@@ -389,19 +389,18 @@
 {/snippet}
 
 {#if layout === "page"}
-  <section class="dialog page-layout" aria-labelledby="claims-import-title" lang={localeTag(language)}>
+  <section class="dialog page-layout" aria-labelledby="claims-import-title" data-refresh-busy={busy} lang={localeTag(language)}>
     {@render content()}
   </section>
 {:else}
-<div class="overlay" role="presentation" onclick={() => !busy && onclose?.()}>
+<div class="overlay" role="presentation" onclick={(event) => handleOverlayClick(event, busy, onclose)}>
   <div
     class="dialog"
     role="dialog"
     aria-modal="true"
     tabindex="-1"
     use:modalDialog={{ onescape: () => !busy && onclose?.() }}
-    aria-labelledby="claims-import-title" lang={localeTag(language)}
-    onclick={(event) => event.stopPropagation()}
+    aria-labelledby="claims-import-title" data-refresh-busy={busy} lang={localeTag(language)}
   >
     {@render content()}
   </div>

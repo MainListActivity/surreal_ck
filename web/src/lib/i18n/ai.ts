@@ -1,3 +1,4 @@
+import { aiEn } from "./ai.en";
 import type { AiChatMessage } from "@surreal-ck/shared";
 import type { AiReplyNotice } from "@surreal-ck/shared/ai-reply";
 import type { AiProgressEvent } from "@surreal-ck/shared/dto";
@@ -5,7 +6,7 @@ import { messageScope } from "./locale";
 import { aiZh } from "./ai.zh";
 import type { AiMessages } from "./ai.zh";
 
-export const aiCatalog = messageScope(aiZh, () => import("./ai.en").then(({ aiEn }) => aiEn));
+export const aiCatalog = messageScope(aiZh, aiEn);
 
 export function aiRuntimeMessage(message: string, copy: AiMessages, fallback: string): string {
   for (const key of Object.keys(aiZh.runtimeMessage) as (keyof typeof aiZh.runtimeMessage)[]) {

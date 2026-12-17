@@ -1,10 +1,9 @@
 export const workspaceZh = {
-  picker: "语言",
-  chinese: "简体中文",
-  english: "English",
   switchWorkspace: "切换工作区",
-  hostedReadOnly: "托管订阅已失效。工作区目前只读，仍可查看和导出数据。",
+  hostedReadOnly: "托管订阅已失效。已保存的数据仍可查看，暂不能修改。管理员可从工作区设置导出业务数据，或核对续费方式。",
   writeStatusChecking: "正在确认工作区写入权限，暂时只能查看和导出数据。",
+  databaseReconnecting: "数据库连接中断，正在自动重连。当前数据可能已过期，暂时无法保存。",
+  databaseDisconnected: "数据库会话已断开，当前数据可能已过期。请重新登录。",
   writeStatusUnverified: "无法确认工作区写入权限。目前只能查看和导出数据。",
   retryWriteStatus: "重试检查",
   connection: (state: string) => `连接状态：${state}`,

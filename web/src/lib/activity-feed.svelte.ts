@@ -1,3 +1,4 @@
+import { activityRuntime } from "./i18n/activity-runtime";
 import { getSurreal, type LiveMessage, type SurrealConn } from "./surreal";
 import {
   aggregateActivity,
@@ -20,7 +21,7 @@ type FeedState = {
   /** 原始行（created_at DESC），LIVE CREATE 插表头；聚合在 derived 里做。 */
   rows: ActivityEventRow[];
   /** actor user id → 显示名。 */
-  users: Record<string, string>;
+  users: Record<string, string | (() => string)>;
 };
 
 function createActivityFeed() {
@@ -35,13 +36,13 @@ function createActivityFeed() {
       const rows = await conn.query<Record<string, unknown>>(
         "SELECT id, display_name, email, kind FROM user",
       );
-      const map: Record<string, string> = {};
+      const map: Record<string, string | (() => string)> = {};
       for (const r of rows) {
         const id = String(r.id);
         const name =
           (typeof r.display_name === "string" && r.display_name) ||
           (typeof r.email === "string" && r.email) ||
-          (r.kind === "virtual" ? "吉吉" : "未知用户");
+          (r.kind === "virtual" ? () => activityRuntime().assistant : () => activityRuntime().unknownUser);
         map[id] = name;
       }
       if (!signal.aborted) state.users = map;
@@ -121,8 +122,9 @@ function createActivityFeed() {
   }
 
   function actorName(item: ActivityFeedItem): string {
-    if (!item.actorId) return "系统";
-    return state.users[item.actorId] ?? item.actorId;
+    if (!item.actorId) return activityRuntime().system;
+    const name = state.users[item.actorId];
+    return typeof name === "function" ? name() : name ?? item.actorId;
   }
 
   return {

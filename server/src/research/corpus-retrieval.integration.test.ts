@@ -8,9 +8,9 @@ import { defineReaderFixture } from "../../test/define-reader-fixture";
 import { ensurePlatformContentSchema } from "../content/schema";
 import { writeContentReaderProjection } from "../content/reader-projection";
 import type { ContentReaderProjectionWrite } from "../content/reader-exchange";
-import { retrieveAuthorizedCorpus } from "./corpus-retrieval";
+import { PLATFORM_EVIDENCE_GATES_QUERY, retrieveAuthorizedCorpus } from "./corpus-retrieval";
 import { LegalRetrievalRequestSchema } from "@surreal-ck/shared";
-import { retrievePlatformCandidates, PLATFORM_HNSW_QUERY, PLATFORM_EXACT_QUERY } from "./platform-retrieval";
+import { retrievePlatformCandidates, PLATFORM_HNSW_QUERY, PLATFORM_EXACT_QUERY, PLATFORM_KEYWORD_QUERY } from "./platform-retrieval";
 import { createEmbeddingProfileKey } from "../resources/research-save";
 
 /**
@@ -65,7 +65,7 @@ localTest("授权语料检索在真实引擎上按 gate 强制授权", async () 
       CREATE content_publication_projection:b SET item=content_item:b, version=content_version:b, searchable_text='乙法', indexed_at=time::now(), publication_revision=1;
     `, { body, bodyHash: digestOf(body) });
     await root.query("UPSERT platform_content_schema_version:current CONTENT { version: 6, applied_at: time::now() };");
-    expect((await ensurePlatformContentSchema(root, { namespace: "test", database: "content" })).appliedVersions).toEqual([7, 8, 9]);
+    expect((await ensurePlatformContentSchema(root, { namespace: "test", database: "content" })).appliedVersions).toEqual([7, 8, 9, 10, 11, 12, 13]);
     await sync.connect(url, { namespace: "test", database: "content" });
     await sync.signin({ namespace: "test", database: "content", access: "content_projection_sync", variables: { pass } })
       .catch((error: unknown) => { throw new Error("fixture projection SIGNIN failed", { cause: error }); });
@@ -145,6 +145,20 @@ localTest("授权语料检索在真实引擎上按 gate 强制授权", async () 
     expect(JSON.stringify(result)).not.toContain("CANARY-DENIED");
     expect(JSON.stringify(result)).not.toContain("b-v1");
 
+    // 候选已召回后才关 gate：证据登记不能沿用先前授权，也不可拿外工作区的 gate 兜底。
+    const gatedReader = { query: ((sql: string, bindings?: Record<string, unknown>) => {
+      if (sql !== PLATFORM_EVIDENCE_GATES_QUERY) return reader.query(sql, bindings);
+      return (async () => {
+        await root.query("UPDATE content_read_gate SET status='closed' WHERE workspace_id='ws_test' AND version=content_version:a;");
+        return await reader.query(sql, bindings);
+      })();
+    }) as Surreal["query"] };
+    const changedBeforeEvidence = await retrieveAuthorizedCorpus({ session: gatedReader, query: "合同" });
+    expect(changedBeforeEvidence.candidatesSeen).toBe(1);
+    expect(changedBeforeEvidence.evidence).toEqual([]);
+    expect(changedBeforeEvidence.rejected).toEqual([{ versionPublicId: "a-v1", reason: "ai_use_denied" }]);
+    await root.query("UPDATE content_read_gate SET status='active' WHERE workspace_id='ws_test' AND version=content_version:a;");
+
     // LCA07：每次研究都建立新的 RECORD 租约会话，不缓存检索结果或复用旧证据。
     const { makeResearchExecutor } = await import("../../ai/mastra/agents/research-agent");
     const { createDefaultAiContextSnapshot } = await import("@surreal-ck/shared");
@@ -195,6 +209,57 @@ localTest("授权语料检索在真实引擎上按 gate 强制授权", async () 
     expect(windows).toBe(3);
     await root.query("UPDATE content_item:a SET publication_status='published'; UPDATE content_authorization_projection SET revision='new-revision';");
     expect((await retrievePlatformCandidates({ session: reader, request, embeddingProvider: provider })).items).toEqual([]);
+
+    // 真实 RECORD：两个已开集合都参与排序；不同来源的同正文仍合并，未开集合不进入候选。
+    await root.query(`
+      UPDATE content_authorization_projection SET revision = "1";
+      CREATE content_item:c SET public_id="c", kind="legislation", publication_status="published", current_version=content_version:c;
+      CREATE content_version:c SET public_id="c-v1", item=content_item:c, revision=1, source=content_source:s,
+        source_url="https://example.invalid/c", fetched_at=time::now(), published_on="2026-01-02", title="合成副本",
+        body_text=$body, body_sha256=$bodyHash, source_form="full_text", evidence=[], field_issues=[],
+        processing={}, content_kind_payload={}, created_by_subject="fixture";
+      CREATE content_collection_binding:c SET item=content_item:c, collections=["secondary"];
+      CREATE content_search_facet:c SET item=content_item:c, version=content_version:c, kind="legislation", jurisdiction="CN";
+      CREATE content_item:d SET public_id="d", kind="legislation", publication_status="published", current_version=content_version:d;
+      CREATE content_version:d SET public_id="d-v1", item=content_item:d, revision=1, source=content_source:s,
+        source_url="https://example.invalid/d", fetched_at=time::now(), published_on="2026-01-03", title="合成指引",
+        body_text="合同保全的模拟资料。", body_sha256=$bodyHashD, source_form="full_text", evidence=[], field_issues=[],
+        processing={}, content_kind_payload={}, created_by_subject="fixture";
+      CREATE content_collection_binding:d SET item=content_item:d, collections=["secondary"];
+      CREATE content_search_facet:d SET item=content_item:d, version=content_version:d, kind="legislation", jurisdiction="CN";
+    `, { body, bodyHash: digestOf(body), bodyHashD: digestOf("合同保全的模拟资料。") });
+    const multiCollectionScope = { ...write, collections: ["core", "secondary"] };
+    for (const key of ["a", "c", "d"]) {
+      await writeContentReaderProjection(sync, { ...multiCollectionScope, versionId: `content_version:${key}`, itemId: `content_item:${key}` });
+    }
+    const keyword = LegalRetrievalRequestSchema.parse({ query: "合同", mode: "keyword", limit: 5 });
+    const multi = await retrievePlatformCandidates({ session: reader, request: keyword });
+    expect(multi.items.map(hit => hit.publicId)).toEqual(["a-v1", "d-v1"]);
+    expect(multi.items[0]?.sources.map(source => source.publicId)).toEqual(["a-v1", "c-v1"]);
+    expect(JSON.stringify(multi)).not.toContain("b-v1");
+    expect(JSON.stringify(multi)).not.toContain("CANARY-DENIED");
+    const limited = await retrievePlatformCandidates({ session: reader, request: { ...keyword, limit: 1 } });
+    expect(limited.items.map(hit => hit.publicId)).toEqual(["a-v1"]);
+    expect(limited.items[0]?.sources).toHaveLength(2);
+
+    // Scope 看过旧 gate 后授权关闭。索引项只是性能预筛，二次真实 RECORD 权限仍拒绝旧内容。
+    let revokedBetweenReads = false;
+    const racedReader = { query: ((sql: string, bindings?: Record<string, unknown>) => {
+      if (sql !== PLATFORM_KEYWORD_QUERY) return reader.query(sql, bindings);
+      return (async () => {
+        await root.query("UPDATE content_read_gate SET status='closed' WHERE item=content_item:a;");
+        revokedBetweenReads = true;
+        return await reader.query(sql, bindings);
+      })();
+    }) as Surreal["query"] };
+    const raced = await retrievePlatformCandidates({ session: racedReader, request: keyword });
+    expect(revokedBetweenReads).toBe(true);
+    expect(raced.items.map(hit => hit.publicId)).toEqual(["c-v1", "d-v1"]);
+    expect(JSON.stringify(raced)).not.toContain("a-v1");
+
+    // 版本指针前移时，即使旧 gate 还没从 scope 消失，旧 facet 也不可复活。
+    await root.query("UPDATE content_item:c SET current_version=content_version:c_new;");
+    expect((await retrievePlatformCandidates({ session: reader, request: keyword })).items.map(hit => hit.publicId)).toEqual(["d-v1"]);
   } finally {
     await reader.close().catch(() => undefined);
     await sync.close().catch(() => undefined);

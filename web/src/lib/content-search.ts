@@ -30,7 +30,7 @@ export type LegalSearchState = "not_member" | "not_authorized" | "unavailable" |
 
 type Queryable = {
   query(sql: string, bindings?: Record<string, unknown>): { collect(): Promise<unknown[]> };
-  connect(url: string, options: { namespace: string; database: string; reconnect?: { attempts: number; retryDelayMax: number } }): Promise<unknown>;
+  connect(url: string, options: { namespace?: string; database?: string; reconnect?: { attempts: number; retryDelayMax: number } }): Promise<unknown>;
   authenticate(token: string): Promise<unknown>;
   close(): Promise<unknown>;
 };
@@ -48,6 +48,23 @@ export function postContentSearch(
     method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
     body, cache: "no-store",
   });
+}
+
+export class LegalSearchTimeoutError extends Error {
+  constructor() { super("legal-search-timeout"); }
+}
+
+export async function readLegalSearchFailure(response: Response): Promise<Error> {
+  if (response.status === 503) {
+    const value: unknown = await response.json().catch(() => null);
+    if (value && typeof value === "object" && "error" in value) {
+      const error = value.error;
+      if (error && typeof error === "object" && "code" in error && error.code === "legal-search-timeout") {
+        return new LegalSearchTimeoutError();
+      }
+    }
+  }
+  return new Error("legal-search-unavailable");
 }
 
 function rows(value: unknown[]): Record<string, unknown>[] {
@@ -109,7 +126,7 @@ export function createContentSearch(deps: {
       if (exchange.workspaceId !== currentWorkspace || expires <= now || expires > now + 900) return "unavailable";
       const next = deps.connect();
       try {
-        await next.connect(deps.surrealUrl, { namespace: exchange.namespace, database: exchange.database, reconnect: { attempts: 5, retryDelayMax: 60_000 } });
+        await next.connect(deps.surrealUrl, { reconnect: { attempts: 5, retryDelayMax: 60_000 } });
         await next.authenticate(exchange.accessToken);
         if (current !== generation || deps.workspaceDb() !== currentWorkspace) return "unavailable";
         db = next;

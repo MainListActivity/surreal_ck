@@ -28,13 +28,14 @@ export type OfficeEmployee = {
   createdAt: string;
 };
 
-export type OfficeTaskStatus = "open" | "in_progress" | "blocked" | "done" | "cancelled";
+export type OfficeTaskStatus = "open" | "in_progress" | "blocked" | "done" | "cancelled" | "failed";
 
 type OfficeTaskResult =
   | { code: "waiting" | "rejected" | "reported" }
   | { code: "inspected"; count: number }
   | { code: "structure"; status: OfficeDdlStatus }
-  | { code: "request"; action: "answered" | "rejected" | "cancelled" };
+  | { code: "request"; action: "answered" | "rejected" | "cancelled" }
+  | { code: "failed"; error: string };
 
 export type OfficeTask = {
   id: string;
@@ -47,6 +48,7 @@ export type OfficeTask = {
   dueAt: string | null;
   resultSummary: string | null;
   resultStatus?: OfficeTaskResult;
+  errorMessage: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -159,6 +161,15 @@ function parseVirtualProfile(row: OfficeRow): Record<string, unknown> {
     : {};
 }
 
+/**
+ * 名册可见性：虚拟员工按 virtual_profile.status 呈现完整生命周期（含退休），始终可见；
+ * 真人行一旦被禁用（disabled_at 非空）即从名册剔除，与成员计数 `disabled_at = NONE` 同口径。
+ */
+export function isVisibleMemberRow(row: OfficeRow): boolean {
+  if (row.kind === "virtual") return true;
+  return row.disabled_at === null || row.disabled_at === undefined;
+}
+
 export function normalizeEmployee(row: OfficeRow): OfficeEmployee {
   const profile = parseVirtualProfile(row);
   const rawStatus = text(profile.status);
@@ -179,11 +190,12 @@ export function normalizeEmployee(row: OfficeRow): OfficeEmployee {
   };
 }
 
-const TASK_STATUSES: readonly OfficeTaskStatus[] = ["open", "in_progress", "blocked", "done", "cancelled"];
+const TASK_STATUSES: readonly OfficeTaskStatus[] = ["open", "in_progress", "blocked", "done", "cancelled", "failed"];
 
 export function normalizeTask(row: OfficeRow): OfficeTask {
   const rawStatus = text(row.status);
   const result = row.result && typeof row.result === "object" ? row.result as Record<string, unknown> : null;
+  const errorMessage = result && typeof result.error === "string" && result.error.trim() ? result.error.trim() : null;
   const authoredSummary = result && (text(result.summary) || text(result.text));
   const resultStatus = result && !authoredSummary ? taskResultStatus(result, rawStatus) : undefined;
   return {
@@ -197,14 +209,18 @@ export function normalizeTask(row: OfficeRow): OfficeTask {
     parentId: idString(row.parent),
     depth: typeof row.depth === "number" && Number.isFinite(row.depth) ? row.depth : 0,
     dueAt: isoTime(row.due_at),
-    resultSummary: authoredSummary || (result ? JSON.stringify(result).slice(0, 200) : null),
+    resultSummary: authoredSummary || errorMessage || (result ? JSON.stringify(result).slice(0, 200) : null),
     ...(resultStatus ? { resultStatus } : {}),
+    errorMessage,
     createdAt: timeOrEmpty(row.created_at),
     updatedAt: timeOrEmpty(row.updated_at),
   };
 }
 
 function taskResultStatus(result: Record<string, unknown>, status: string): OfficeTaskResult | undefined {
+  if (status === "failed" && typeof result.error === "string" && result.error.trim()) {
+    return { code: "failed", error: result.error.trim() };
+  }
   if (status === "blocked" && result.waiting_on) return { code: "waiting" };
   if (Array.isArray(result.rejected) && result.rejected.length) return { code: "rejected" };
   const structure = OfficeDdlStatusSchema.safeParse(result.ddlStatus);

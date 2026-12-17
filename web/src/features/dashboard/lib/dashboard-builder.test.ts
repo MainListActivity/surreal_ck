@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { compileDashboardWidgetQuery } from "../../../lib/dashboard-query";
 import {
   blankBuilderDraft,
   builderFieldOptions,
@@ -168,6 +169,7 @@ describe("blankBuilderDraft / builderFieldOptions — 表单初值与字段选�
     { key: "name", label: "名称", fieldType: "text" },
     { key: "amount", label: "金额", fieldType: "currency" },
     { key: "votes", label: "票数", fieldType: "number" },
+    { key: "balance", label: "余额", fieldType: "decimal" },
     { key: "created_at", label: "创建时间", fieldType: "date" },
     { key: "owner", label: "负责人", fieldType: "reference" },
     { key: "meta", label: "元数据", fieldType: "json" },
@@ -187,10 +189,29 @@ describe("blankBuilderDraft / builderFieldOptions — 表单初值与字段选�
     });
   });
 
-  test("数值指标限 number/currency；维度排除 reference/json/id；日期字段单列", () => {
+  test.each([
+    ["sum", "sum"],
+    ["avg", "mean"],
+    ["min", "min"],
+    ["max", "max"],
+  ] as const)("公式列可选作 %s 指标，预览仅使用字段标识", (op, fn) => {
+    const formula = { key: "subtotal", label: "小计", fieldType: "formula", formula: "votes * 3" };
+    const fields = builderFieldOptions([...columns, formula]);
+    const selected = fields.numericFields.find((column) => column.key === formula.key);
+    expect(selected).toEqual(formula);
+    const draft = { ...barDraft, chartType: "kpi" as const, metricOp: op, metricField: selected?.key ?? "" };
+    expect(validateBuilderDraft(draft)).toBeNull();
+    const widget = widgetFromDraft(draft, { widgets: [] });
+    expect(draftFromWidget(widget).metricField).toBe(formula.key);
+    const query = compileDashboardWidgetQuery(widget);
+    expect(query.sql).toContain(`math::${fn}(subtotal)`);
+    expect(query.sql).not.toContain(formula.formula);
+  });
+
+  test("数值指标含 number/currency/decimal；维度排除 reference/json/id；日期字段单列", () => {
     const options = builderFieldOptions(columns);
-    expect(options.numericFields.map((f) => f.key)).toEqual(["amount", "votes"]);
-    expect(options.dimensionFields.map((f) => f.key)).toEqual(["name", "amount", "votes", "created_at"]);
+    expect(options.numericFields.map((f) => f.key)).toEqual(["amount", "votes", "balance"]);
+    expect(options.dimensionFields.map((f) => f.key)).toEqual(["name", "amount", "votes", "balance", "created_at"]);
     expect(options.dateFields.map((f) => f.key)).toEqual(["created_at"]);
     expect(options.allFields.map((f) => f.key)).toContain("owner");
   });

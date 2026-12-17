@@ -5,6 +5,8 @@ type DraftBuckets = Record<string, GridRow[]>;
 type DraftMutation = {
   rows: GridRow[];
   draftsBySheet: DraftBuckets;
+  /** insert 新建草稿的 id（按插入顺序）；非插入操作为空数组。 */
+  insertedIds?: RecordIdString[];
 };
 
 type DraftInsertPosition = "above" | "below" | "end";
@@ -49,7 +51,7 @@ function blankValues(columns: GridColumnDef[]): Record<string, unknown> {
 
 function valuesForDraft(source: GridRow, columns: GridColumnDef[]): Record<string, unknown> {
   return Object.fromEntries(
-    columns.map((col) => [
+    columns.filter((col) => col.fieldType !== "formula").map((col) => [
       col.key,
       source.values[col.key] ?? (col.fieldType === "checkbox" ? false : null),
     ]),
@@ -91,20 +93,21 @@ function insert(
     values: blankValues(columns),
   }));
 
+  const insertedIds = drafts.map((draft) => draft.id);
   if (position === "end" || !targetRowId) {
     const nextRows = [...rows, ...drafts];
-    return { rows: nextRows, draftsBySheet: syncBucket(sheetId, nextRows, draftsBySheet) };
+    return { rows: nextRows, draftsBySheet: syncBucket(sheetId, nextRows, draftsBySheet), insertedIds };
   }
 
   const idx = rows.findIndex((row) => row.id === targetRowId);
   if (idx === -1) {
     const nextRows = [...rows, ...drafts];
-    return { rows: nextRows, draftsBySheet: syncBucket(sheetId, nextRows, draftsBySheet) };
+    return { rows: nextRows, draftsBySheet: syncBucket(sheetId, nextRows, draftsBySheet), insertedIds };
   }
 
   const nextRows = rows.slice();
   nextRows.splice(position === "above" ? idx : idx + 1, 0, ...drafts);
-  return { rows: nextRows, draftsBySheet: syncBucket(sheetId, nextRows, draftsBySheet) };
+  return { rows: nextRows, draftsBySheet: syncBucket(sheetId, nextRows, draftsBySheet), insertedIds };
 }
 
 function duplicate(
@@ -224,12 +227,12 @@ function diffSource(
   rows: GridRow[],
   columns: GridColumnDef[],
 ): {
-  persistedPatches: Array<{ id: RecordIdString; values: Record<string, unknown> }>;
+  persistedPatches: Array<{ id: RecordIdString; values: Record<string, unknown>; baseValues?: Record<string, unknown> }>;
   draftEdits: Array<{ draftId: string; values: Record<string, unknown> }>;
 } {
-  const colKeys = columns.map((column) => column.key);
+  const colKeys = columns.filter((column) => column.fieldType !== "formula").map((column) => column.key);
   const byId = new Map(rows.map((row) => [row.id, row]));
-  const persistedPatches: Array<{ id: RecordIdString; values: Record<string, unknown> }> = [];
+  const persistedPatches: Array<{ id: RecordIdString; values: Record<string, unknown>; baseValues?: Record<string, unknown> }> = [];
   const draftEdits: Array<{ draftId: string; values: Record<string, unknown> }> = [];
 
   for (const raw of source) {
@@ -246,7 +249,15 @@ function diffSource(
     if (isDraftRowId(rawId)) {
       draftEdits.push({ draftId: rawId, values });
     } else {
-      persistedPatches.push({ id: existing.id, values });
+      const rawBaseValues = raw.__baseValues;
+      const baseValues = rawBaseValues && typeof rawBaseValues === "object" && !Array.isArray(rawBaseValues)
+        ? Object.fromEntries(Object.entries(rawBaseValues as Record<string, unknown>).filter(([key]) => colKeys.includes(key)))
+        : undefined;
+      persistedPatches.push({
+        id: existing.id,
+        values,
+        ...(baseValues && Object.keys(baseValues).length ? { baseValues } : {}),
+      });
     }
   }
 

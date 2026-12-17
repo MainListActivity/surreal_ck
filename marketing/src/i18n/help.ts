@@ -1,4 +1,5 @@
 import type { Locale } from "./locales";
+import { trialOffer } from "./trial";
 
 type Localized = Readonly<Record<Locale, string>>;
 
@@ -45,8 +46,8 @@ export const helpTopics: readonly HelpTopic[] = [
       {
         title: { en: "Set up your account and sign in", zh: "开通账号并登录" },
         body: {
-          en: "If your firm is new to Jiji, request early access and wait for our team to review it. If you’ve been invited, follow the account setup instructions you received and sign in to Jiji with the email address your workspace administrator added.",
-          zh: "如果律所首次使用吉吉，请先提交机构试用申请，等待人工审核。如果已获邀请，请按收到的指引开通账号，并用工作区管理员登记的邮箱登录吉吉。",
+          en: `Request early access for your firm. ${trialOffer.en} Before starting, check the limits shown for your workspace and the AI credits shared by your team. If you’ve been invited, ask your inviter for setup instructions and sign in with the email address they added.`,
+          zh: `请先提交机构试用申请。${trialOffer.zh}开始前请核对页面显示的工作区容量和团队共享 AI 额度。如果已获邀请，请向邀请人确认开通方式，并用对方登记的邮箱登录。`,
         },
       },
       {
@@ -59,8 +60,8 @@ export const helpTopics: readonly HelpTopic[] = [
       {
         title: { en: "Invite your team", zh: "邀请团队成员" },
         body: {
-          en: "An administrator can use “Invite collaborators” on the workspace home page or go to “Workspace settings” → “Members.” Add your colleague’s email and choose a role. Ask them to sign in with that email and select the workspace.",
-          zh: "管理员可在工作区首页点「邀请协作者」，或进入「工作区设置」→「成员管理」，填写同事的邮箱并选择角色。请同事用该邮箱登录并选择工作区。",
+          en: "To invite a new user, select “Invite collaborators” on the workspace home page as an administrator. Enter their email and choose a role. If a one-time invitation link appears, copy it before closing the dialog and share it privately with that person. Adding a member does not guarantee email delivery. For existing accounts, you can also use “Workspace settings” → “Members.”",
+          zh: "邀请新用户时，管理员在工作区首页点「邀请协作者」，填写邮箱并选择角色。如果出现一次性邀请链接，请在关闭窗口前复制，私下发给受邀人本人。添加成员不代表对方已收到邮件。对方已有账号时，也可以从「工作区设置」→「成员管理」添加。",
         },
       },
     ],
@@ -186,8 +187,8 @@ export const helpTopics: readonly HelpTopic[] = [
       {
         title: { en: "Open the Paddle customer portal", zh: "打开 Paddle 客户门户" },
         body: {
-          en: "If “Manage payment methods and invoices” is available in the billing page, select it to open the Paddle customer portal in a new window. Use it to manage payment methods and view invoices. If the option is unavailable, ask your billing contact.",
-          zh: "如果账单页提供「管理付款方式与发票」，点击后可在新窗口打开 Paddle 客户门户，管理付款方式和查看发票。入口不可用时，请联系付款方。",
+          en: "In “Subscription & billing,” select “Manage subscription” or “View receipts in customer portal” to open Paddle in a new window. Use it to manage payment methods and view invoices. If neither option is available, ask your billing contact.",
+          zh: "在「订阅与账单」中点击「管理订阅」或「在客户门户查看收据」，在新窗口打开 Paddle 客户门户，管理付款方式和查看发票。如果两个入口都不可用，请联系付款方。",
         },
       },
       {
@@ -237,8 +238,8 @@ export const helpTopics: readonly HelpTopic[] = [
       {
         title: { en: "Save the data your firm needs", zh: "保存律所需要的数据" },
         body: {
-          en: "Before leaving, open each workbook and use “Export CSV” from the editor menu. Check the downloaded tables and ask your workspace administrator for help with records you’re authorized to retain but cannot export yourself.",
-          zh: "离开服务前，请打开所需工作簿，在编辑器菜单中点「导出为 CSV」，并核对下载的数据表。如需留存有权保留但无法自行导出的记录，请联系工作区管理员。",
+          en: "For individual workbooks, use “Export CSV” in the editor. For a business archive, ask a workspace administrator to select “Export business data” in “Workspace settings.” The TAR includes shared records, worksheets, registered claim files and a SHA-256 manifest, not private chats, sealed meeting evidence or files behind external links. Stay on the page until export finishes and check the download.",
+          zh: "导出单个工作簿时，在编辑器点「导出为 CSV」。如需业务数据包，请工作区管理员在「工作区设置」点「导出业务数据」。TAR 包含共享业务记录、工作表、已登记的申报附件和 SHA-256 清单，不含私人对话、封存的会议存证及外链文件。请等导出完成再离开页面，并核对下载文件。",
         },
       },
       {

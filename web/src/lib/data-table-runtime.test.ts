@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { DateTime } from "surrealdb";
+import { DateTime, Surreal } from "surrealdb";
 import { formatDateValue } from "@surreal-ck/shared/date-format";
+import { gridColumnToStoredDef } from "@surreal-ck/shared/field-schema";
 import type { GridColumnDef, ViewParams } from "@surreal-ck/shared/dto";
-import type { LiveMessage, SurrealConn, SurrealTransactionWriter } from "./surreal";
-import { openDataTableRuntime } from "./data-table-runtime";
+import { createBrowserConn, type LiveMessage, type SurrealConn, type SurrealTransactionWriter } from "./surreal";
+import { openDataTableRuntime, stableImportRecordKey } from "./data-table-runtime";
 import type { TemplateImportMapping } from "./template-sheet-import";
 
 const columns: GridColumnDef[] = [
@@ -87,6 +88,38 @@ function runtimeHarness(
         const key = `${String(bindings?.batch)}:${String(bindings?.sheetName)}:${String(bindings?.rowNumber)}`;
         const receipt = importReceipts.get(key);
         return receipt ? [{ ...receipt }] : [];
+      }
+      if (/^UPDATE ONLY \$record SET/i.test(sql)) {
+        const id = String(bindings?.record);
+        const index = rows.findIndex((row) => row.id === id);
+        if (index === -1) return undefined;
+        const row = rows[index];
+        const same = (left: unknown, right: unknown) => left === right || JSON.stringify(left) === JSON.stringify(right);
+        for (const match of sql.matchAll(/([a-z][a-z0-9_]*)\s*=\s*\$e(\d+)/gi)) {
+          const [, key, bindingIndex] = match;
+          if (!same(row[key], bindings?.[`e${bindingIndex}`])) return undefined;
+        }
+        for (const match of sql.matchAll(/\(([a-z][a-z0-9_]*)\s*=\s*NONE OR\s+[a-z][a-z0-9_]*\s*=\s*NULL\)/gi)) {
+          const key = match[1];
+          if (row[key] !== undefined && row[key] !== null) return undefined;
+        }
+        const setSql = sql.split(/\sWHERE\s/i)[0]?.split(/\sRETURN\s/i)[0] ?? sql;
+        const patch: Record<string, unknown> = {};
+        for (const match of setSql.matchAll(/([a-z][a-z0-9_]*)\s*=\s*\$v(\d+)/gi)) {
+          const [, key, bindingIndex] = match;
+          patch[key] = bindings?.[`v${bindingIndex}`];
+        }
+        for (const match of setSql.matchAll(/([a-z][a-z0-9_]*)\s*=\s*NONE/gi)) {
+          patch[match[1]] = undefined;
+        }
+        updates.push({ id, patch });
+        rows[index] = {
+          ...row,
+          ...patch,
+          updated_by: "user:test",
+          updated_by_name: "测试成员",
+        };
+        return { ...rows[index] };
       }
       if (/SELECT count\(\) AS total/i.test(sql)) return [{ total: rows.length }];
       if (/SELECT updated_at .*ORDER BY updated_at DESC/i.test(sql)) {
@@ -277,6 +310,126 @@ describe("数据表运行时打开与记录入口", () => {
     expect(runtime.snapshot.records[0].values).toEqual({ name: "甲", amount: 2 });
   });
 
+  test("同格锚点失配时阻止静默覆盖，并返回当前值、尝试值和修改者", async () => {
+    const h = runtimeHarness([{ id: "ent_items:a", name: "甲", amount: 1 }]);
+    const runtime = await openDataTableRuntime({
+      conn: h.conn,
+      workbookId: "workbook:w1",
+      dataTableId: "sheet:s1",
+      query: emptyView,
+    });
+    h.setRows([{ id: "ent_items:a", name: "别人先写", amount: 1, updated_by_name: "乙" }]);
+
+    const result = await runtime.updateRecords([{
+      id: "ent_items:a",
+      values: { name: "我的值" },
+      baseValues: { name: "甲" },
+    }]);
+
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("冲突写入不应成功");
+    expect(result.error.code).toBe("conflict");
+    expect(result.error.conflict).toMatchObject({
+      recordId: "ent_items:a",
+      fieldKey: "name",
+      baseValue: "甲",
+      attemptedValue: "我的值",
+      currentValue: "别人先写",
+      actorName: "乙",
+    });
+    expect(h.updates).toEqual([]);
+    await runtime.close();
+  });
+
+  test("同格守卫只按被编辑字段比较：另一成员改不同格不产生冲突", async () => {
+    const h = runtimeHarness([{ id: "ent_items:a", name: "甲", amount: 1 }]);
+    const runtime = await openDataTableRuntime({
+      conn: h.conn,
+      workbookId: "workbook:w1",
+      dataTableId: "sheet:s1",
+      query: emptyView,
+    });
+    h.setRows([{ id: "ent_items:a", name: "甲", amount: 8, updated_by_name: "乙" }]);
+
+    const result = await runtime.updateRecords([{
+      id: "ent_items:a",
+      values: { name: "我的值" },
+      baseValues: { name: "甲" },
+    }]);
+
+    expect(result.ok).toBe(true);
+    expect(h.updates).toEqual([{ id: "ent_items:a", patch: { name: "我的值" } }]);
+    expect(runtime.snapshot.records[0].values).toMatchObject({ name: "我的值", amount: 8 });
+    await runtime.close();
+  });
+
+  test("用户明确选择覆盖后以看到的当前值为新锚点；第三人抢先写入会再次冲突", async () => {
+    const h = runtimeHarness([{ id: "ent_items:a", name: "甲", amount: 1 }]);
+    const runtime = await openDataTableRuntime({
+      conn: h.conn,
+      workbookId: "workbook:w1",
+      dataTableId: "sheet:s1",
+      query: emptyView,
+    });
+    h.setRows([{ id: "ent_items:a", name: "别人先写", amount: 1, updated_by_name: "乙" }]);
+
+    const overwrite = await runtime.updateRecords([{
+      id: "ent_items:a",
+      values: { name: "我的值" },
+      baseValues: { name: "别人先写" },
+    }]);
+    expect(overwrite.ok).toBe(true);
+    expect(h.updates).toEqual([{ id: "ent_items:a", patch: { name: "我的值" } }]);
+    expect(runtime.snapshot.records[0].values.name).toBe("我的值");
+
+    h.setRows([{ id: "ent_items:a", name: "第三人抢先", amount: 1, updated_by_name: "丙" }]);
+    const raced = await runtime.updateRecords([{
+      id: "ent_items:a",
+      values: { name: "迟到覆盖" },
+      baseValues: { name: "我的值" },
+    }]);
+    expect(raced.ok).toBe(false);
+    if (!raced.ok) expect(raced.error.conflict?.currentValue).toBe("第三人抢先");
+    await runtime.close();
+  });
+
+  test("排序列写回及 LIVE 更新都原地合并，直到显式刷新或重新排序", async () => {
+    const a = { id: "ent_items:a" as const, name: "甲", amount: 1 };
+    const b = { id: "ent_items:b" as const, name: "乙", amount: 2 };
+    const c = { id: "ent_items:c" as const, name: "丙", amount: 3 };
+    const view: ViewParams = { ...emptyView, sorts: [{ key: "amount", direction: "asc" }] };
+    const h = runtimeHarness([a, b]);
+    let backgroundRows: (ids: string[]) => void = () => {};
+    const runtime = await openDataTableRuntime({
+      conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: view,
+      onChange(snapshot) {
+        if (snapshot.status === "ready" && snapshot.records.some((row) => row.id === c.id)) {
+          backgroundRows(snapshot.records.map((row) => row.id));
+        }
+      },
+    });
+    try {
+      const ids = () => runtime.snapshot.records.map((row) => row.id);
+      expect(await runtime.updateRecords([{ id: a.id, values: { amount: 4 } }])).toMatchObject({ ok: true });
+      expect(runtime.snapshot.records[0]).toMatchObject({ id: a.id, values: { amount: 4 } });
+      h.live?.({ action: "UPDATE", value: { ...b, amount: 0 } });
+      expect(runtime.snapshot.records[1]).toMatchObject({ id: b.id, values: { amount: 0 } });
+
+      const revalidated = new Promise<string[]>((resolve) => { backgroundRows = resolve; });
+      h.setRows([{ ...b, amount: 0 }, c, { ...a, amount: 4 }]);
+      h.live?.({ action: "CREATE", value: c });
+      expect(await revalidated).toEqual([c.id, a.id, b.id]);
+
+      await runtime.refresh();
+      expect(ids()).toEqual([b.id, c.id, a.id]);
+      h.setRows([{ ...a, amount: 4 }, c, { ...b, amount: 0 }]);
+      await runtime.setQuery({ ...view, sorts: [{ key: "amount", direction: "desc" }] });
+      expect(ids()).toEqual([a.id, c.id, b.id]);
+    } finally {
+      await runtime.close();
+    }
+  });
+
   test("patch 按 schema coerce，清空值保留到 SDK 边界，未知字段被拒绝", async () => {
     const h = runtimeHarness([{ id: "ent_items:a", name: "甲", amount: 1 }]);
     const runtime = await openDataTableRuntime({
@@ -320,6 +473,26 @@ describe("数据表运行时打开与记录入口", () => {
     const promoted = await runtime.promoteDraft({ name: "乙", amount: 2 });
     expect(promoted.status).toBe("promoted");
     if (promoted.status === "promoted") expect(promoted.record.id).toBe("ent_items:new1");
+  });
+
+  test("原表导入的拒绝由调用方消费，不从排序队列额外抛出未处理错误", async () => {
+    const h = runtimeHarness();
+    h.conn.createRecord = async () => { throw new Error("quota-records-exceeded"); };
+    const runtime = await openDataTableRuntime({
+      conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView,
+    });
+    try {
+      const result = await runtime.importCsvRows({
+        rows: [["合成记录"]],
+        mappings: [{ sourceIndex: 0, sourceLabel: "名称", targetKey: "name", matchedBy: null }],
+      });
+      expect(result.importedCount).toBe(0);
+      expect(result.rejected).toHaveLength(1);
+      expect(result.writeIssue).toEqual({ code: "record-limit" });
+      await Bun.sleep(10); // drain queued promise rejection reporting
+    } finally {
+      await runtime.close();
+    }
   });
 
   test("原生 quota error 保留草稿语义并按 participant 裁剪全表计数", async () => {
@@ -485,6 +658,93 @@ describe("数据表运行时打开与记录入口", () => {
 });
 
 describe("数据表运行时 schema mutation", () => {
+  const formula: GridColumnDef = { key: "total", label: "合计", fieldType: "formula", formula: "=amount * (2 + .5)" };
+
+  test("公式与计算字段 DDL 一起保存，并拒绝无效表达式和非数字字段引用", async () => {
+    const h = runtimeHarness([{ id: "ent_items:old", name: "旧记录", amount: 1 }]);
+    const runtime = await openDataTableRuntime({
+      conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView,
+    });
+    try {
+      for (const expression of ["1 +", "1; RETURN 2", "name + 1", "total + 1", "other.a + 1"]) {
+        const invalid = await runtime.updateFields([...columns, { ...formula, formula: expression }]);
+        expect(invalid.ok).toBe(false);
+      }
+      expect(h.txCalls).toEqual([]);
+      expect((await runtime.updateFields([...columns, formula])).ok).toBe(true);
+      expect(h.txCalls.some((query) => query.includes("DEFINE FIELD OVERWRITE total ON TABLE ent_items TYPE option<number> COMPUTED"))).toBe(true);
+      expect(h.updates.at(-1)?.patch.column_defs).toContainEqual(gridColumnToStoredDef({ ...formula, required: false }));
+      const promoted = await runtime.promoteDraft({ name: "甲", amount: 2, total: 9000 });
+      expect(promoted.status).toBe("promoted");
+      expect(h.creates[0]?.data).toEqual({ name: "甲", amount: 2 });
+      const updated = await runtime.updateRecords([{ id: "ent_items:old", values: { amount: 3, total: 9000 } }]);
+      expect(updated.ok).toBe(true);
+      expect(h.updates.at(-1)?.patch).toEqual({ amount: 3 });
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  test.skipIf(process.env.RUN_LOCAL_SURREALDB_TESTS !== "1")("真实 SurrealDB 为旧记录、更新和新记录计算公式，可聚合且不会存储客户端覆盖值", async () => {
+    const db = new Surreal();
+    const query = db.query.bind(db);
+    const namespace = process.env.LOCAL_SURREAL_NS ?? "main";
+    const database = `formula_${Date.now().toString(36)}`;
+    await db.connect(process.env.LOCAL_SURREAL_URL ?? "ws://127.0.0.1:8000/rpc", {
+      authentication: {
+        username: process.env.LOCAL_SURREAL_ROOT_USER ?? "root",
+        password: process.env.LOCAL_SURREAL_ROOT_PASS ?? "root",
+      },
+      namespace,
+      database: "main",
+    });
+    try {
+      await db.query(`DEFINE DATABASE ${database}`).collect();
+      await db.use({ namespace, database });
+      await db.query(`
+        DEFINE TABLE sheet SCHEMALESS;
+        DEFINE TABLE ent_items SCHEMALESS;
+        DEFINE FIELD name ON ent_items TYPE string;
+        DEFINE FIELD amount ON ent_items TYPE option<number>;
+        CREATE sheet:s1 SET workbook = workbook:w1, table_name = "ent_items", column_defs = $columns;
+        CREATE ent_items:old SET name = "旧记录", amount = 4;
+        CREATE ent_items:empty SET name = "缺少金额";
+      `, { columns: columns.map(gridColumnToStoredDef) }).collect();
+      const conn = createBrowserConn(db);
+      const open = () => openDataTableRuntime({
+        conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView,
+      });
+      const runtime = await open();
+      try {
+        expect((await runtime.updateFields([...columns, formula])).ok).toBe(true);
+        const rows = await conn.query<{ id: unknown; total?: number }>("SELECT id, total FROM ent_items ORDER BY id");
+        expect(rows.map((row) => row.total ?? null)).toEqual([null, 10]);
+        expect(await conn.query("SELECT math::sum(total) AS value FROM ent_items GROUP ALL")).toEqual([{ value: 10 }]);
+        const updated = await runtime.updateRecords([{ id: "ent_items:old", values: { amount: 8, total: 9000 } }]);
+        expect(updated.ok && updated.value[0]?.values.total).toBe(20);
+        const promoted = await runtime.promoteDraft({ name: "新记录", amount: 2 });
+        expect(promoted.status === "promoted" && promoted.record.values.total).toBe(5);
+      } finally {
+        await runtime.close();
+      }
+      const reopened = await open();
+      try {
+        expect(reopened.snapshot.columns.at(-1)?.formula).toBe(formula.formula);
+        expect(reopened.snapshot.records.find((row) => row.id === "ent_items:old")?.values.total).toBe(20);
+        expect((await reopened.updateFields([...columns, { ...formula, formula: "amount / 0" }])).ok).toBe(true);
+        expect(await conn.query("SELECT VALUE total FROM ent_items WHERE total != NONE")).toEqual([]);
+        expect((await reopened.updateFields([...columns, { ...formula, formula: "1 / (amount / (amount - amount))" }])).ok).toBe(true);
+        expect(await conn.query("SELECT VALUE total FROM ent_items WHERE total != NONE")).toEqual([]);
+      } finally {
+        await reopened.close();
+      }
+    } finally {
+      await db.use({ namespace, database: "main" })
+        .then(() => query(`REMOVE DATABASE IF EXISTS ${database}`).collect())
+        .finally(() => db.close());
+    }
+  }, 10_000);
+
   test("字段 DDL 与 column_defs 更新使用同一事务", async () => {
     const h = runtimeHarness([{ id: "ent_items:a", name: "甲", amount: 1 }]);
     const runtime = await openDataTableRuntime({
@@ -526,6 +786,18 @@ describe("数据表运行时 schema mutation", () => {
 
   test("删除字段必须先预检确认，并在同一事务清值、删 schema、更新元数据", async () => {
     const h = runtimeHarness([{ id: "ent_items:a", name: "甲", amount: 1 }]);
+    let muted = false;
+    let pauses = 0;
+    const originalTx = h.conn.transaction;
+    h.conn.withBulkWrites = async (run) => {
+      pauses++;
+      muted = true;
+      try { return await run(); } finally { muted = false; }
+    };
+    h.conn.transaction = async (run) => {
+      expect(muted).toBe(true);
+      return originalTx(run);
+    };
     const runtime = await openDataTableRuntime({
       conn: h.conn,
       workbookId: "workbook:w1",
@@ -548,6 +820,8 @@ describe("数据表运行时 schema mutation", () => {
     expect(h.txCalls.some((sql) => /REMOVE FIELD IF EXISTS amount/.test(sql))).toBe(true);
     expect(h.updates.at(-1)?.id).toBe("sheet:s1");
     expect(h.txCalls.at(-1)).toBe("COMMIT");
+    expect(pauses).toBe(1);
+    expect(muted).toBe(false);
   });
 });
 
@@ -567,4 +841,79 @@ describe("数据表运行时关闭", () => {
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.code).toBe("closed");
   });
+});
+
+describe("stableImportRecordKey — id 字典序保持 CSV 行序", () => {
+  test("同批各行 key 的排序结果 == 行号顺序（含两位数行号）", () => {
+    const keys = [1, 2, 3, 10, 20, 100].map((row) => ({
+      row,
+      key: stableImportRecordKey("import_batch:b1", "事项", row),
+    }));
+    const sorted = keys.slice().sort((a, b) => (a.key < b.key ? -1 : 1)).map((x) => x.row);
+    expect(sorted).toEqual([1, 2, 3, 10, 20, 100]);
+  });
+
+  test("幂等：同输入同 key；不同行不同 key；不同批不同 key", () => {
+    const a1 = stableImportRecordKey("import_batch:b1", "事项", 5);
+    const a2 = stableImportRecordKey("import_batch:b1", "事项", 5);
+    const b = stableImportRecordKey("import_batch:b1", "事项", 6);
+    const c = stableImportRecordKey("import_batch:b2", "事项", 5);
+    expect(a1).toBe(a2);
+    expect(a1).not.toBe(b);
+    expect(a1).not.toBe(c);
+  });
+});
+
+test("离线拒绝单元格修改，已发送但丢失回执时只读核对且不重放", async () => {
+  const h = runtimeHarness([{ id: "ent_items:a", name: "旧值" }]);
+  const runtime = await openDataTableRuntime({
+    conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView,
+  });
+  const edit = () => runtime.updateRecords([{ id: "ent_items:a", values: { name: "新值" } }]);
+  Object.assign(h.conn, { status: "reconnecting" });
+  expect(await edit()).toMatchObject({ ok: false, error: { writeIssue: { code: "preflight-connection" } } });
+  expect(h.updates).toHaveLength(0);
+  Object.assign(h.conn, { status: "connected" });
+  const query = h.conn.query;
+  h.conn.query = async (sql, bindings) => {
+    await query(sql, bindings);
+    throw new Error("WebSocket was closed");
+  };
+  expect(await edit()).toMatchObject({ ok: false, error: { code: "outcome-unknown", retryable: false } });
+  h.conn.query = query;
+  await runtime.refresh();
+  expect(runtime.snapshot.records[0]?.values.name).toBe("新值");
+  expect(h.updates).toHaveLength(1);
+  await runtime.close();
+});
+
+test("批次中途丢失事务回执并断开，恢复后核实成功行再继续", async () => {
+  const h = runtimeHarness();
+  const runtime = await openDataTableRuntime({
+    conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView,
+  });
+  const transaction = h.conn.transaction;
+  const query = h.conn.query;
+  h.conn.query = async <T>(sql: string, bindings?: Record<string, unknown>) => {
+    if (h.conn.status === "reconnecting") throw new Error("SurrealDB connection is not available");
+    return query<T>(sql, bindings);
+  };
+  let calls = 0;
+  h.conn.transaction = async (run) => {
+    const result = await transaction(run);
+    if (++calls === 2) {
+      Object.assign(h.conn, { status: "reconnecting" });
+      setTimeout(() => Object.assign(h.conn, { status: "connected" }), 10);
+      throw new Error("WebSocket was closed");
+    }
+    return result;
+  };
+  const result = await runtime.importCsvRows({
+    rows: [["甲"], ["乙"], ["丙"]],
+    mappings: [{ sourceIndex: 0, sourceLabel: "名称", targetKey: "name", matchedBy: "field-name" }],
+    batch: { id: "import_batch:b1", sheetName: "事项" },
+  });
+  expect(result).toEqual({ importedCount: 3, rejected: [], replayedCount: 1, outcomeUnknownCount: 0 });
+  expect(calls).toBe(3);
+  await runtime.close();
 });

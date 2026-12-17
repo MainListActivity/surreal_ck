@@ -17,7 +17,6 @@ describe("初始状态", () => {
     expect(ui.activeTool).toBeNull();
     expect(ui.selectedRowId).toBeNull();
     expect(ui.referencePanel).toEqual({ open: false, targetId: null });
-    expect(ui.leaveConfirm).toEqual({ open: false, draftCount: 0, confirm: null });
   });
 });
 
@@ -106,15 +105,15 @@ describe("选中行 / 引用面板 / 离开确认", () => {
     expect(ui.referencePanel).toEqual({ open: false, targetId: null });
   });
 
-  test("askLeaveConfirm 暂存 confirm 回调，close 清空", () => {
-    const { ui } = setup();
-    const fn = () => {};
-    ui.askLeaveConfirm(3, fn);
-    expect(ui.leaveConfirm.open).toBe(true);
-    expect(ui.leaveConfirm.draftCount).toBe(3);
-    expect(ui.leaveConfirm.confirm).toBe(fn);
-    ui.closeLeaveConfirm();
-    expect(ui.leaveConfirm).toEqual({ open: false, draftCount: 0, confirm: null });
+  test("编辑器状态和快照均不再保留无入口的弹窗", () => {
+    const { ui, snapshots } = setup();
+    ui.closeAllPopups();
+    expect(snapshots).toHaveLength(1);
+    for (const key of ["showAdd", "leaveConfirm"]) {
+      expect(ui).not.toHaveProperty(key);
+      expect(snapshots[0]).not.toHaveProperty(key);
+    }
+    expect(ui).not.toHaveProperty("askLeaveConfirm");
   });
 });
 

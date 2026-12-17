@@ -32,6 +32,7 @@ const SCRIPT_PATH = join(import.meta.dir, "../../../scripts/deploy/origin-releas
 const scriptSrc = readFileSync(SCRIPT_PATH, "utf8");
 
 const EXTRACTED = [
+  "require_owned_lock",
   "restore_env_command",
   "restore_env",
   "target_has_revocation_filter",
@@ -158,7 +159,10 @@ created_at=
 updated_at=
 note=
 log_file=
-lock_dir="${dir}/lock-absent"
+lock_dir="${dir}/lock"
+mkdir -m 700 "$lock_dir"
+printf '%s\\n' "$$" > "$lock_dir/pid"
+printf '%s\\n' "$release_id" > "$lock_dir/release"
 svc_touched=${hostTouched}
 env_dirty=${envDirty}
 switched=${hostTouched}
@@ -726,7 +730,7 @@ describe("origin-release.sh 整段发布流：env 顺序与门禁拒绝恢复原
     });
     expect(r.exitCode).not.toBe(0);
     expect(r.currentTarget).toContain("rel-old");
-  });
+  }, 20_000); // Two complete synthetic forward/rollback probe windows on a slower runner.
 
   test("过渡兼容：D42 前版本仅 ai-decision-model config degraded 时发布可通过", () => {
     const r = runFullRelease({

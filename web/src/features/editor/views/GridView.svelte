@@ -4,6 +4,7 @@
   import type { ColumnRegular, RevoGridCustomEvent } from "@revolist/svelte-datagrid";
   import { RevoGrid } from "@revolist/svelte-datagrid";
   import type { CellTemplateProp, RowHeaders } from "@revolist/revogrid";
+  import { PASTE_ADD_ROWS_PLUGINS } from "../paste-add-rows-plugin";
   import { ExternalLink, Copy, ArrowUp, ArrowDown, Link, Trash2, Settings, Eye } from "@lucide/svelte";
   import RecordPicker from "../../../components/RecordPicker.svelte";
   import ReferenceCell from "../components/ReferenceCell.svelte";
@@ -16,6 +17,8 @@
   import type { GridColumnDef, RecordIdString } from "@surreal-ck/shared/dto";
   import { formatDateValue } from "@surreal-ck/shared/date-format";
   import { formatGridNumber } from "../lib/number-display";
+  import { createGridDraftCapture, gridDraftConflict, parseGridCellDraft, type GridActiveEditFreeze, type GridCellDraftPayload } from "../lib/grid-session-draft";
+  import { loadDrafts, removeDraft, type DraftEntry } from "../../../lib/session-draft";
 
   const copy = $derived($editorCatalog.messages);
 
@@ -203,9 +206,15 @@
     },
   });
 
+  let activeGridEdit = $state<GridActiveEditFreeze | null>(null);
+  let frozenGridSourceWhileEdit: GridSourceRow[] | null = null;
+
   /** 分组开启时按分组键插入分组分隔行，方便用户在表格内直接看见分组归属。 */
   const gridSource = $derived<GridSourceRow[]>(
     (() => {
+      // 编辑器打开期间不能把新 source 数组交给 RevoGrid：source 重设会重建编辑 overlay，
+      // 把用户尚未提交的输入重置成库值。编辑结束后下一个派生周期自然补齐 LIVE 差异。
+      if (activeGridEdit && frozenGridSourceWhileEdit) return frozenGridSourceWhileEdit;
       const rows = tableView.visibleRows.map((row) => ({ _id: row.id, ...row.values })) as GridSourceRow[];
       const out: GridSourceRow[] = [];
       let rowNumber = 0;
@@ -241,8 +250,9 @@
   const GRID_COLUMN_WIDTH = 160;
   const GRID_ROW_HEADER_WIDTH = 56;
   const GRID_HEADER_HEIGHT = 45;
-  const GRID_ROW_HEIGHT = 36;
-  const ADD_FIELD_WIDTH = 56;
+  let viewportWidth = $state(1440);
+  const gridRowHeight = $derived(viewportWidth <= 960 ? 40 : 36);
+  const addFieldWidth = $derived(viewportWidth <= 960 ? 72 : 56);
   const ADD_ROW_HEIGHT = 52;
 
   let columnWidths = $state<Record<string, number>>({});
@@ -250,9 +260,9 @@
   const addFieldColumn = $derived<ColumnRegular>({
     prop: "__add_field__",
     name: "",
-    size: ADD_FIELD_WIDTH,
-    minSize: ADD_FIELD_WIDTH,
-    maxSize: ADD_FIELD_WIDTH,
+    size: addFieldWidth,
+    minSize: addFieldWidth,
+    maxSize: addFieldWidth,
     pin: "colPinEnd",
     readonly: true,
     sortable: false,
@@ -266,13 +276,17 @@
             "grid-add-field-header": true,
           },
           type: "button",
-          // 加列是 DDL：普通成员禁用（引擎层本就会拒，按钮态只是提示）。
           title: canWriteSharedStructure ? copy.addColumn : copy.onlyAdminCanAddFields,
-          disabled: !canWriteSharedStructure || editorStore.saving,
+          "aria-label": canWriteSharedStructure ? copy.addColumn : copy.onlyAdminCanAddFields,
+          disabled: editorStore.saving,
           onClick: (event: MouseEvent) => {
             event.preventDefault();
             event.stopPropagation();
-            void runEditorMutation(() => editorStore.addField());
+            if (!canWriteSharedStructure) {
+              editorStore.blockAddField();
+              return;
+            }
+            editorUi.openNewFieldEditor();
           },
         },
         h("span", { class: { "grid-add-field-header__icon": true }, "aria-hidden": "true" }, "+"),
@@ -287,6 +301,7 @@
         const base: ColumnRegular = {
           prop: col.key,
           name: col.label,
+          readonly: col.fieldType === "formula",
           size: columnWidths[col.key] ?? GRID_COLUMN_WIDTH,
           columnTemplate: (h) =>
             h(
@@ -327,7 +342,7 @@
               const tone = index < 0 ? "none" : String(index % 5);
               return h("span", { class: { "grid-option-pill": true, [`tone-${tone}`]: true } }, raw);
             }
-            if (col.fieldType === "number" || col.fieldType === "decimal") {
+            if (col.fieldType === "number" || col.fieldType === "decimal" || col.fieldType === "formula") {
               return h("span", { class: { "grid-number-cell": true } }, formatGridNumber(raw));
             }
             return String(raw);
@@ -369,10 +384,10 @@
   const gridViewportWidth = $derived(
     GRID_ROW_HEADER_WIDTH +
       tableView.visibleColumns.reduce((sum, col) => sum + (columnWidths[col.key] ?? GRID_COLUMN_WIDTH), 0) +
-      ADD_FIELD_WIDTH +
+      addFieldWidth +
       1,
   );
-  const gridViewportHeight = $derived(GRID_HEADER_HEIGHT + visibleGridRows * GRID_ROW_HEIGHT + 1);
+  const gridViewportHeight = $derived(GRID_HEADER_HEIGHT + visibleGridRows * gridRowHeight + 1);
   const tableStyle = $derived(`--grid-width:${gridViewportWidth}px; --grid-height:${gridViewportHeight}px; --add-row-height:${ADD_ROW_HEIGHT}px;`);
 
   let gridRef = $state<{
@@ -393,6 +408,91 @@
     grid.rowHeaders = rowHeaderColumn;
     void grid.refresh?.();
   }
+
+  // 回签恢复：挂载时快照本 sheet 的未保存草稿（live 捕获的草稿不在此列——
+  // 恢复卡只呈现「上一次会话留下的」；回填重开编辑器后由捕获链继续追踪）。
+  interface SheetDraftItem {
+    entry: DraftEntry;
+    payload: GridCellDraftPayload;
+  }
+  let sheetDrafts = $state<SheetDraftItem[]>([]);
+
+  // 并行编辑冲突（老板裁决 2026-12-11）：「后到覆盖先到」不得静默——
+  // 回填前库值 ≠ 草稿锚点（进入编辑时的库值），说明离开期间这格被别人改过，
+  // 必须提示并让用户选：覆盖填入 / 保留库值丢弃草稿 / 取消。
+  let draftConflict = $state<{ item: SheetDraftItem; currentText: string } | null>(null);
+
+  let draftCapture: ReturnType<typeof createGridDraftCapture> | undefined;
+
+  function conflictValueText(value: unknown): string {
+    if (value === null || value === undefined || value === "") return copy.unfilled;
+    if (Array.isArray(value)) return value.length ? value.map((item) => conflictValueText(item)).join(", ") : copy.unfilled;
+    if (value instanceof Date) return formatDateValue(value, undefined);
+    if (typeof value === "object") {
+      try { return JSON.stringify(value); } catch { return String(value); }
+    }
+    return String(value);
+  }
+
+  async function doRefill(item: SheetDraftItem): Promise<void> {
+    const rowIndex = gridSource.findIndex(
+      (row) => isGridRecordRow(row) && typeof row._id === "string" && row._id === item.payload.rowId,
+    );
+    const reopened = await draftCapture?.refill(rowIndex, item.payload);
+    if (reopened) {
+      // 回填成功即移除恢复条目——编辑器里的内容已由 live 捕获接管。
+      sheetDrafts = sheetDrafts.filter((x) => x !== item);
+    }
+  }
+
+  async function refillDraft(item: SheetDraftItem): Promise<void> {
+    const rowIndex = gridSource.findIndex(
+      (row) => isGridRecordRow(row) && typeof row._id === "string" && row._id === item.payload.rowId,
+    );
+    const row = gridSource[rowIndex];
+    if (rowIndex >= 0 && isGridRecordRow(row)) {
+      const currentText = gridDraftConflict(item.payload.originalText, row[item.payload.columnKey]);
+      // 锚点缺失（旧草稿）或库值已变——都要提示，不得静默覆盖。
+      if (currentText !== null) {
+        draftConflict = { item, currentText };
+        return;
+      }
+    }
+    await doRefill(item);
+  }
+
+  // 冲突选择：覆盖填入草稿
+  async function conflictOverwrite(): Promise<void> {
+    const pending = draftConflict;
+    draftConflict = null;
+    if (pending) await doRefill(pending.item);
+  }
+
+  // 冲突选择：保留库值，丢弃草稿
+  function conflictKeepCurrent(): void {
+    const pending = draftConflict;
+    draftConflict = null;
+    if (pending) discardDraft(pending.item);
+  }
+
+  // 冲突选择：取消（草稿保留，恢复条目不消失）
+  function conflictCancel(): void {
+    draftConflict = null;
+  }
+
+  function discardDraft(item: SheetDraftItem): void {
+    removeDraft(item.entry.kind, item.entry.key);
+    sheetDrafts = sheetDrafts.filter((x) => x !== item);
+  }
+
+  function loadSheetDrafts() {
+    const sheetId = editorStore.activeSheetId;
+    draftConflict = null;
+    sheetDrafts = sheetId ? loadDrafts("grid-cell")
+        .map((entry) => ({ entry, payload: parseGridCellDraft(entry) }))
+        .filter((x): x is SheetDraftItem => x.payload !== null && x.payload.sheetId === sheetId) : [];
+  }
+  $effect(loadSheetDrafts);
 
   onMount(() => {
     const grid = gridRef?.getWebComponent();
@@ -415,6 +515,16 @@
       editorUi.clipboardStatus = { code: "pasteSaving" };
       const next = await grid.getSource?.();
       if (next?.length) {
+        // 粘贴溢出行：插件在内部 store 补的裸行没有 _id。此时 getSource 已捕获粘贴值，
+        // 再在 store 末尾补建同数草稿并把 id 回填给溢出行（顺序一一对应），
+        // diff 即可认领为新草稿，走既有校验/晋升通道。两阶段无竞态。
+        const overflowRows = next.filter((r) => r && r._id == null && !r._isGroup);
+        if (overflowRows.length) {
+          const ids = tableView.actions.insertBlankRows(null, overflowRows.length, "end");
+          overflowRows.forEach((row, index) => {
+            if (ids[index]) row._id = ids[index];
+          });
+        }
         const ok = await runEditorMutation(() => tableView.actions.saveFromSource(next.filter((r) => !r._isGroup)));
         editorUi.clipboardStatus = ok ? { code: "saved" } : { code: "pasteSaveFailed", detail: editorStore.saveError };
       }
@@ -490,6 +600,25 @@
       setHoveredRowHead(null);
     };
 
+    draftCapture = createGridDraftCapture(grid, {
+      sheetId: () => editorStore.activeSheetId,
+      onActiveChange: (edit) => {
+        if (edit) {
+          frozenGridSourceWhileEdit = gridSource;
+          activeGridEdit = edit;
+        } else {
+          activeGridEdit = null;
+          frozenGridSourceWhileEdit = null;
+        }
+      },
+      cellAt: (rowIndex, key) => {
+        const sourceRow = gridSource[rowIndex];
+        if (!isGridRecordRow(sourceRow)) return null;
+        return typeof sourceRow._id === "string" ? { rowId: sourceRow._id, value: sourceRow[key] } : null;
+      },
+      pagePath: () => window.location.pathname + window.location.search,
+    });
+
     grid.addEventListener("beforepasteapply", beforePaste);
     grid.addEventListener("afterpasteapply", afterPaste);
     grid.addEventListener("contextmenu", onContextMenu, true);
@@ -499,6 +628,8 @@
     document.addEventListener("mousedown", onRowMenuBackdrop, true);
 
     cleanup = () => {
+      draftCapture?.stop();
+      draftCapture = undefined;
       grid.removeEventListener("beforepasteapply", beforePaste);
       grid.removeEventListener("afterpasteapply", afterPaste);
       grid.removeEventListener("contextmenu", onContextMenu, true);
@@ -512,13 +643,41 @@
 
   onDestroy(() => cleanup?.());
 
-  async function handleAfterEdit() {
-    if (!canWriteEntityData) return;
-    const next = await gridRef?.getWebComponent()?.getSource?.();
-    if (next?.length) {
-      const ok = await runEditorMutation(() => tableView.actions.saveFromSource(next.filter((r) => !r._isGroup)));
-      if (!ok && editorStore.saveError) {
+  function sourceWithEditBase(
+    source: Array<Record<string, unknown>>,
+    event: RevoGridCustomEvent<unknown>,
+  ): Array<Record<string, unknown>> {
+    const detail = event.detail as { prop?: string | number; model?: Record<string, unknown> } | undefined;
+    const prop = typeof detail?.prop === "string" || typeof detail?.prop === "number" ? String(detail.prop) : null;
+    const rowId = typeof detail?.model?._id === "string" ? detail.model._id : null;
+    if (!prop || !rowId) return source;
+    const base = draftCapture?.baseFor(rowId, prop);
+    if (!base) return source;
+    return source.map((row) => {
+      if (row._id !== rowId) return row;
+      const existing = row.__baseValues && typeof row.__baseValues === "object" && !Array.isArray(row.__baseValues)
+        ? row.__baseValues as Record<string, unknown>
+        : {};
+      return { ...row, __baseValues: { ...existing, [prop]: base.value } };
+    });
+  }
+
+  async function handleAfterEdit(event: RevoGridCustomEvent<unknown>) {
+    const pending = draftCapture?.pendingDraft();
+    let saved = false;
+    try {
+      if (!canWriteEntityData) return;
+      const next = await gridRef?.getWebComponent()?.getSource?.();
+      if (!next?.length) return;
+      const rows = sourceWithEditBase(next.filter((r) => !r._isGroup), event);
+      saved = await runEditorMutation(() => tableView.actions.saveFromSource(rows));
+      if (!saved && editorStore.saveError) {
         editorUi.clipboardStatus = { code: "pasteSaveFailed", detail: editorStore.saveError };
+      }
+    } finally {
+      if (pending) {
+        if (saved) pending.confirm();
+        else loadSheetDrafts();
       }
     }
   }
@@ -535,6 +694,8 @@
 
   function openFieldEditor() {
     if (!editorUi.fieldMenu.fieldKey) return;
+    // 菜单项随弹窗打开即销毁，关闭后回到原表格。
+    gridRef?.getWebComponent()?.focus({ preventScroll: true });
     editorUi.openFieldEditor(editorUi.fieldMenu.fieldKey);
   }
 
@@ -623,6 +784,7 @@
   }
 </script>
 
+<svelte:window bind:innerWidth={viewportWidth} />
 <div class="grid-wrap">
   <section class="grid-shell" aria-label={copy.gridView}>
     <div class="grid-table" style={tableStyle}>
@@ -642,7 +804,7 @@
           resize={true}
           useClipboard={true}
           canFocus={true}
-          rowSize={36}
+          rowSize={gridRowHeight}
           frameSize={35}
           stretch="none"
           disableVirtualX={true}
@@ -651,6 +813,7 @@
           applyOnClose={true}
           readonly={!canWriteEntityData}
           style="height: 100%; width: 100%;"
+          plugins={PASTE_ADD_ROWS_PLUGINS}
           on:afterfocus={handleFocus}
           on:afteredit={handleAfterEdit}
           on:aftercolumnresize={handleAfterColumnResize}
@@ -668,6 +831,61 @@
         <span class="footer-add-label">{copy.addNewRecord}</span>
       </button>
     </div>
+    {#if editorStore.saveConflict}
+      <div class="save-conflict" role="alertdialog" aria-label={copy.saveConflictTitle(editorStore.saveConflict.actorName ?? copy.saveConflictUnknownMember)}>
+        <p class="draft-conflict-title" data-testid="save-conflict-title">
+          {copy.saveConflictTitle(editorStore.saveConflict.actorName ?? copy.saveConflictUnknownMember)}
+        </p>
+        <p class="save-conflict-field">{editorStore.saveConflict.fieldLabel}</p>
+        <div class="draft-conflict-row">
+          <span class="draft-conflict-label">{copy.saveConflictCurrent}</span>
+          <span class="draft-text" data-testid="save-conflict-current">{conflictValueText(editorStore.saveConflict.currentValue)}</span>
+        </div>
+        <div class="draft-conflict-row">
+          <span class="draft-conflict-label">{copy.saveConflictYours}</span>
+          <span class="draft-text" data-testid="save-conflict-yours">{conflictValueText(editorStore.saveConflict.attemptedValue)}</span>
+        </div>
+        <div class="draft-conflict-actions">
+          <button type="button" class="draft-refill" data-testid="save-conflict-overwrite" disabled={editorStore.saving} onclick={() => void editorStore.overwriteSaveConflict()}>{copy.saveConflictOverwrite}</button>
+          <button type="button" class="draft-discard" data-testid="save-conflict-keep" disabled={editorStore.saving} onclick={() => void editorStore.keepSaveConflict()}>{copy.saveConflictKeep}</button>
+        </div>
+      </div>
+    {/if}
+    {#if sheetDrafts.length > 0}
+      <aside class="draft-restore" role="status" aria-label={copy.draftRestoreTitle}>
+        <p class="draft-restore-title">{copy.draftRestoreTitle}（{sheetDrafts.length}）</p>
+        {#if draftConflict}
+          <div class="draft-conflict" role="alertdialog" aria-label={copy.draftConflictTitle}>
+            <p class="draft-conflict-title">{copy.draftConflictTitle}</p>
+            <div class="draft-conflict-row">
+              <span class="draft-conflict-label">{copy.draftConflictCurrent}</span>
+              <span class="draft-text">{draftConflict.currentText}</span>
+            </div>
+            <div class="draft-conflict-row">
+              <span class="draft-conflict-label">{copy.draftConflictYours}</span>
+              <span class="draft-text">{draftConflict.item.payload.text}</span>
+            </div>
+            <div class="draft-conflict-actions">
+              <button type="button" class="draft-refill" data-testid="draft-conflict-overwrite" onclick={() => void conflictOverwrite()}>{copy.draftConflictOverwrite}</button>
+              <button type="button" class="draft-discard" data-testid="draft-conflict-keep" onclick={conflictKeepCurrent}>{copy.draftConflictKeep}</button>
+              <button type="button" class="draft-discard" data-testid="draft-conflict-cancel" onclick={conflictCancel}>{copy.draftConflictCancel}</button>
+            </div>
+          </div>
+        {/if}
+        <ul>
+          {#each sheetDrafts as item (item.entry.key)}
+            <li class="draft-restore-item">
+              <span class="draft-text">{item.payload.text}</span>
+              {#if !gridSource.some((row) => isGridRecordRow(row) && row._id === item.payload.rowId)}
+                <span class="draft-missing">{copy.draftRestoreRowMissing}</span>
+              {/if}
+              <button type="button" class="draft-refill" disabled={!canWriteEntityData} onclick={() => void refillDraft(item)}>{copy.draftRestoreRefill}</button>
+              <button type="button" class="draft-discard" onclick={() => discardDraft(item)}>{copy.draftRestoreDiscard}</button>
+            </li>
+          {/each}
+        </ul>
+      </aside>
+    {/if}
   </section>
   </div>
 
@@ -769,6 +987,102 @@
 {/if}
 
 <style>
+  .save-conflict {
+    margin: 8px 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--warning-300, #fcd34d);
+    border-radius: 8px;
+    background: var(--warning-50, #fffbeb);
+    font-size: 13px;
+  }
+  .save-conflict-field {
+    margin: 0 0 6px;
+    color: var(--text-3, #64748b);
+    font-size: 12px;
+  }
+
+  .draft-restore {
+    margin: 8px 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--accent-300, #c7d2fe);
+    border-radius: 8px;
+    background: var(--accent-50, #eef2ff);
+    font-size: 13px;
+  }
+  .draft-restore-title {
+    margin: 0 0 6px;
+    font-weight: 600;
+  }
+  .draft-restore ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .draft-restore-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .draft-text {
+    max-width: 320px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    background: var(--surface-1, #fff);
+    border: 1px solid var(--border-200, #e2e8f0);
+    border-radius: 4px;
+    padding: 2px 6px;
+  }
+  .draft-missing {
+    color: var(--text-3, #64748b);
+    font-size: 12px;
+  }
+  .draft-refill,
+  .draft-discard {
+    border: 1px solid var(--border-200, #e2e8f0);
+    border-radius: 4px;
+    background: var(--surface-1, #fff);
+    padding: 2px 10px;
+    cursor: pointer;
+    font-size: 12px;
+  }
+  .draft-refill:hover,
+  .draft-discard:hover {
+    background: var(--surface-2, #f1f5f9);
+  }
+  .draft-conflict {
+    margin-bottom: 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--warning-300, #fcd34d);
+    border-radius: 6px;
+    background: var(--warning-50, #fffbeb);
+  }
+  .draft-conflict-title {
+    margin: 0 0 6px;
+    font-weight: 600;
+  }
+  .draft-conflict-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    margin-bottom: 4px;
+  }
+  .draft-conflict-label {
+    font-size: 12px;
+    color: var(--text-3, #64748b);
+    min-width: 72px;
+  }
+  .draft-conflict-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 6px;
+    flex-wrap: wrap;
+  }
+
   .grid-empty {
     margin: 0;
     padding: 12px 16px;
@@ -1216,5 +1530,11 @@
   .row-menu .menu-row input:disabled {
     opacity: .55;
     cursor: not-allowed;
+  }
+
+  @media (max-width: 960px) {
+    .grid-wrap { padding: 8px; }
+    /* The complete sheet already scrolls in grid-wrap. A one-pixel inner scroll range can consume the first swipe. */
+    .grid-wrap :global(revogr-viewport-scroll) { overflow-x: hidden; }
   }
 </style>

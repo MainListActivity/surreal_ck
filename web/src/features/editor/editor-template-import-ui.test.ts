@@ -18,6 +18,9 @@ describe("OIP-12 编辑器模板数据表 CSV 导入", () => {
     expect(screen).toContain("<TemplateSheetImportDialog />");
     expect(dialog).toContain("createTemplateSheetImportController");
     expect(dialog).toContain("editorStore.importCsvRows");
+    expect(dialog).toContain("copy.importNoNewStructure");
+    expect(editorZh.importNoNewStructure).toContain("映射到当前表的已有字段，不会新建字段");
+    expect(editorZh.importNoNewStructure).toContain("自动识别 CSV 列并新建工作簿，请到工作区首页选择「导入文件」");
     expect(dialog).toContain("copy.ignoreColumn");
     expect(editorZh.ignoreColumn).toBe("忽略该列");
     expect(dialog).toContain("copy.retryFailedRecords");

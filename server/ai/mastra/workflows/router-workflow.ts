@@ -1,3 +1,4 @@
+import { chatLatency, inChatClassification } from "../../../src/ai/chat-latency";
 import { isSurrealPermissionDenied } from "./surreal-permission-denial";
 import { AiReplyPartSchema, type AiReplyPart } from "@surreal-ck/shared/ai-reply";
 import { createStep, createWorkflow } from "@mastra/core/workflows";
@@ -77,6 +78,7 @@ export type AuthorizationChangedSuspend = {
   query: string;
   authorization: ResearchAuthorization;
   resourceIds: string[];
+  retryCause?: "platform_query_timeout";
 };
 
 export type ResourceCandidatesSuspend = {
@@ -366,7 +368,7 @@ const SuspendKeyFieldSchema = z.object({
 const SuspendPayloadSchema = z.discriminatedUnion("kind", [
   SuspendKeyFieldSchema.extend({
     kind: z.literal("authorization_changed"), query: z.string(), authorization: ResearchAuthorizationSchema,
-    resourceIds: z.array(z.string()),
+    resourceIds: z.array(z.string()), retryCause: z.literal("platform_query_timeout").optional(),
   }),
   SuspendKeyFieldSchema.extend({
     kind: z.literal("ambiguous"),
@@ -513,14 +515,16 @@ export function createRouterWorkflow() {
     execute: async ({ inputData, requestContext, setState, abortSignal }) => {
       const runtime = getRuntime(requestContext);
       runtime.pushProgress?.({ kind: "routing", runId: runtime.runId });
-      const plan = runtime.planOverride ?? await trackStepOp(runtime.surrealSession, "classify", () => classifyTask({
+      chatLatency()?.mark("classifyStarted");
+      const plan = runtime.planOverride ?? await trackStepOp(runtime.surrealSession, "classify", () => inChatClassification(() => classifyTask({
         text: inputData.text,
         llmCaller: runtime.llmCaller,
         decisionModel: runtime.decisionModel,
         userContext: runtime.userContext,
         confidenceThreshold: runtime.jevConfidenceThreshold,
         signal: abortSignal,
-      }));
+      })));
+      chatLatency()?.mark("classifyDone");
       throwIfAborted(abortSignal);
       await setState({
         originalRequest: inputData.text,
@@ -731,13 +735,17 @@ export function createRouterWorkflow() {
         taskText: planItem.taskText,
       });
 
+      chatLatency()?.mark("agentStarted");
       const executor = runtime.executors[planItem.category];
       if (!executor) {
         throw new Error(`router-workflow: 缺少 ${planItem.category} executor`);
       }
       const userContext = state.userContext ?? runtime.userContext;
+      // 流式 executor 同时返回完整 deltas 供存档；每一步只选择一种投递通道。
+      let streamed = false;
       const onDelta = (d: string) => {
         if (!d) return;
+        streamed = true;
         runtime.pushChunk?.({ streamId: runtime.streamId, type: "delta", text: d });
       };
 
@@ -779,13 +787,9 @@ export function createRouterWorkflow() {
       const noMatch = emptyCandidateReply(result.suspend);
       const out: SubAgentOutput = noMatch ? { text: "", replyParts: noMatch, confirmed: result.confirmed } : result;
 
-      // 非流式 executor 的 deltas 补播
-      if (!out.deltas?.length && out.text) {
-        // text 已通过返回值带回，这里不重复推
-      } else if (out.deltas?.length) {
-        for (const d of out.deltas) {
-          if (d) runtime.pushChunk?.({ streamId: runtime.streamId, type: "delta", text: d });
-        }
+      // 仅补播没有推过非空片段的 executor。不能按文本去重（模型可能合法地连续生成相同片段）。
+      if (!streamed) {
+        for (const d of out.deltas ?? []) onDelta(d);
       }
 
       if (out.researchAuthorization) (runtime.researchOutputs ??= new Map()).set(cursor, out);
@@ -902,9 +906,12 @@ export function createRouterWorkflow() {
             }).catch(() => {
               // 同 executeStep：栅栏缺失时确认会被具名拒绝，不放行直写。
             });
-            runtime.onSuspend?.({ kind: "authorization_changed", runId: runtime.runId, suspendKey, query: step.taskText });
+            // Keep the same guarded suspension, but don't present a typed lookup deadline as revoked rights.
+            const cause = out.suspend.kind === "authorization_changed" && out.suspend.retryCause
+              ? { retryCause: out.suspend.retryCause } : {};
+            runtime.onSuspend?.({ kind: "authorization_changed", runId: runtime.runId, suspendKey, query: step.taskText, ...cause });
             await ctx.suspend({ suspendKey, kind: "authorization_changed", query: step.taskText,
-              authorization: out.researchAuthorization ?? step.researchAuthorization, resourceIds: step.selectedResourceIds ?? [] });
+              authorization: out.researchAuthorization ?? step.researchAuthorization, resourceIds: step.selectedResourceIds ?? [], ...cause });
             return { steps: state.steps, finalText: "" };
           }
         }

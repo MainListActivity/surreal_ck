@@ -1,3 +1,4 @@
+import { editorRuntime } from "./i18n/editor-runtime";
 import type { ParsedXlsxImport } from "./xlsx-import";
 import type { Locale } from "./i18n/locale";
 import { SPREADSHEET_IMPORT_MAX_BYTES, spreadsheetImportSizeError } from "./spreadsheet-import-limits";
@@ -40,7 +41,7 @@ export function createXlsxParseTask(
       if (settled) return;
       settled = true;
       worker.terminate();
-      reject(new Error("XLSX 解析失败，请检查文件后重试"));
+      reject(new Error(editorRuntime(language).checkFile));
     };
     if (typeof file.size === "number" && file.size > SPREADSHEET_IMPORT_MAX_BYTES) {
       settled = true;
@@ -71,7 +72,7 @@ export function createXlsxParseTask(
       if (settled) return;
       settled = true;
       worker.terminate();
-      rejectPromise(abortError());
+      rejectPromise(abortError(language));
     },
   };
 }
@@ -80,8 +81,8 @@ function defaultWorker(): XlsxParserWorker {
   return new Worker(new URL("./xlsx-import.worker.ts", import.meta.url), { type: "module" });
 }
 
-function abortError(): Error {
-  const error = new Error("XLSX 解析已取消");
+function abortError(language?: Locale): Error {
+  const error = new Error(editorRuntime(language).parseCancelled);
   error.name = "AbortError";
   return error;
 }

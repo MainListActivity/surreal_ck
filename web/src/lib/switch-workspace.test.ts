@@ -1,3 +1,4 @@
+import { readInitialWorkspaces } from "./initial-workspaces";
 import { describe, expect, test } from "bun:test";
 import {
   createWorkspaceSwitcher,
@@ -60,6 +61,7 @@ function setup(overrides: Partial<SwitchDeps> & { switchResponses?: SwitchRespon
         calls.enter.push(input);
       }),
     getToken: overrides.getToken ?? (() => token),
+    isEntered: overrides.isEntered ?? (() => false),
     navigate: overrides.navigate ?? ((url) => calls.navigate.push(url)),
   };
 
@@ -106,8 +108,8 @@ describe("tokenMatchesWorkspaceScope", () => {
 });
 
 describe("loadWorkspaces", () => {
-  test("返回列表，并标记 token 当前 db 对应项为 current", async () => {
-    const { switcher } = setup();
+  test("返回列表，并只标记已实际进入的 db 为 current", async () => {
+    const { switcher } = setup({isEntered: (ws) => ws.slug === "alpha"});
     const result = await switcher.loadWorkspaces();
 
     expect(result.workspaces).toEqual(workspaces);
@@ -146,7 +148,7 @@ describe("switchWorkspace", () => {
   });
 
   test("已在目标 workspace 时短路：不调 switch / storeAccessToken / enter", async () => {
-    const { switcher, calls } = setup();
+    const { switcher, calls } = setup({isEntered: (ws) => ws.slug === "alpha"});
     // token 当前 db 已是 ws_alpha
     const result = await switcher.switchWorkspace("alpha");
 
@@ -224,8 +226,11 @@ describe("bootstrapWorkspace — 页面加载/刷新后建立直连", () => {
     expect(calls.navigate).toHaveLength(0);
   });
 
-  test("URL slug 与 token db 不同：走 switchWorkspace 全流程", async () => {
-    const { switcher, calls } = setup();
+  test("跨库回跳换票后用目标票连目标库，保留浏览器原地址", async () => {
+    const ticket = jwt({ ns: "main", db: "ws_beta", ac: "participant", RL: ["Editor"] });
+    const { switcher, calls } = setup({
+      switchResponses: [{ status: 200, body: { ok: true, accessToken: ticket, expiresIn: 3600 } }],
+    });
 
     const result = await switcher.bootstrapWorkspace("beta");
 
@@ -233,6 +238,8 @@ describe("bootstrapWorkspace — 页面加载/刷新后建立直连", () => {
     expect(result.slug).toBe("beta");
     expect(calls.switch).toEqual([{ workspaceSlug: "beta" }]);
     expect(calls.storeToken).toHaveLength(1);
+    expect(calls.enter[0]).toMatchObject({ rawToken: ticket, dbName: "ws_beta", role: "participant" });
+    expect(calls.navigate).toEqual([]);
     expect(calls.enter).toHaveLength(1);
   });
 
@@ -254,6 +261,7 @@ describe("bootstrapWorkspace — 页面加载/刷新后建立直连", () => {
     expect(result).toEqual({ ok: true, slug: "alpha" });
     expect(calls.switch).toEqual([{ workspaceSlug: "alpha" }]);
     expect(calls.storeToken).toHaveLength(1);
+    expect(calls.navigate).toEqual([]);
     expect(calls.enter).toHaveLength(1);
   });
 
@@ -316,5 +324,59 @@ describe("bootstrapWorkspace — 页面加载/刷新后建立直连", () => {
 
     expect(result.ok).toBe(false);
     expect(result.reason).toBe("forbidden");
+  });
+});
+
+test("failed handshake after ticket save: retry reuses ticket but really enters before navigation", async () => {
+  let attempts=0, live=false;
+  const {switcher,calls}=setup({
+    switchResponses:[{status:200,body:{ok:true,accessToken:jwt({ns:"main",db:"ws_beta",ac:"participant",RL:["Editor"]}),expiresIn:300}}],
+    enterWorkspace:async()=>{ if(++attempts===1) throw new Error("synthetic disconnect"); live=true; },
+    isEntered:(ws)=>live && ws.slug==="beta",
+  });
+  await expect(switcher.switchWorkspace("beta")).rejects.toThrow("synthetic disconnect");
+  expect((await switcher.loadWorkspaces()).currentDbName).toBeNull();
+  expect(calls.navigate).toHaveLength(0);
+  expect(await switcher.switchWorkspace("beta")).toEqual({ok:true});
+  expect(attempts).toBe(2); expect(calls.switch).toHaveLength(1);
+  expect(calls.navigate).toEqual(["/w/beta"]);
+  expect((await switcher.loadWorkspaces()).currentDbName).toBe("ws_beta");
+});
+
+describe("首屏预读与工作区隔离", () => {
+  test("只读一次，目标不同仍须换票，后续启动重新查询", async () => {
+    let lists = 0;
+    const list = async () => { lists++; return { workspaces, canCreate: false }; };
+    const { switcher, calls } = setup({ listWorkspaces: list });
+    const initial = readInitialWorkspaces(() => "fresh", list);
+    expect(lists).toBe(1);
+    expect(calls.enter).toHaveLength(0);
+    expect(await switcher.bootstrapWorkspace("beta", initial)).toEqual({ ok: true, slug: "beta" });
+    expect(lists).toBe(1);
+    expect(calls.switch).toEqual([{ workspaceSlug: "beta" }]);
+    expect(calls.enter[0]?.dbName).toBe("ws_beta");
+    await switcher.bootstrapWorkspace("alpha", initial);
+    expect(lists).toBe(2);
+  });
+
+  test("无新鲜票不发请求，预读失败仍走登录后的正常查询", async () => {
+    let requests = 0;
+    const fail = async () => { requests++; throw new Error("offline"); };
+    expect(readInitialWorkspaces(() => null, fail)).toBeUndefined();
+    expect(requests).toBe(0);
+    const { switcher } = setup();
+    expect(await switcher.bootstrapWorkspace("alpha", readInitialWorkspaces(() => "fresh", fail)))
+      .toEqual({ ok: true, slug: "alpha" });
+    expect(requests).toBe(1);
+  });
+
+  test("请求中换票丢弃旧列表，不能按旧权限连库", async () => {
+    let token = "first";
+    const initial = readInitialWorkspaces(() => token, async () => ({ workspaces, canCreate: true }));
+    const { switcher, calls } = setup({ listWorkspaces: async () => ({ workspaces: [], canCreate: false }) });
+    const result = switcher.bootstrapWorkspace("alpha", initial);
+    token = "second";
+    expect(await result).toEqual({ ok: false, reason: "none", canCreate: false });
+    expect(calls.enter).toHaveLength(0);
   });
 });

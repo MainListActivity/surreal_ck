@@ -2,13 +2,17 @@
   import { onMount } from "svelte";
   import Logo from "../../components/Logo.svelte";
   import WorkspaceLanguagePicker from "../../components/WorkspaceLanguagePicker.svelte";
-  import { createAccountSwitchUrl, handleCallback, login } from "../../lib/auth";
+  import { createAccountSwitchUrl, handleCallback, login, prepareAccountSwitch } from "../../lib/auth";
+  import { runLoginAttempt } from "../../lib/login-loop";
+  import { sanitizeReturnTo } from "../../lib/auth-embed-protocol";
   import { localeTag } from "../../lib/i18n/locale";
   import { shellCatalog, signInErrorText } from "../../lib/i18n/shell";
 
   const query = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
   const signedOut = query.get("signedOut") === "1";
-  const switchingAccount = query.get("switchAccount") === "1";
+  let switchingAccount = $state(query.get("switchAccount") === "1");
+  let paused = $state(false);
+  let inFlight = false;
   const supportsIsolatedLogin = typeof HTMLIFrameElement !== "undefined"
     && "credentialless" in HTMLIFrameElement.prototype;
   const privateLoginUrl = typeof window === "undefined" ? "/auth/login" : new URL("/auth/login", window.location.origin).href;
@@ -25,21 +29,39 @@
 
   function returnToFromLocation(): string {
     const value = new URLSearchParams(window.location.search).get("returnTo");
-    return value?.startsWith("/") ? value : "/";
+    return sanitizeReturnTo(value);
   }
 
-  async function startLogin(): Promise<void> {
+  async function startLogin(automatic = false): Promise<void> {
+    if (inFlight) return;
+    inFlight = true;
     error = null;
     slow = false;
     try {
-      if (switchingAccount) {
-        switchUrl = await createAccountSwitchUrl();
-      } else {
-        await login(returnToFromLocation());
-      }
+      const allowed = await runLoginAttempt(automatic, async () => {
+        if (switchingAccount) {
+          switchUrl = await createAccountSwitchUrl();
+        } else {
+          await login(returnToFromLocation(), paused ? { bypassLocalSession: true } : undefined);
+        }
+      });
+      if (!allowed) paused = true;
     } catch (value) {
       error = callbackErrorMessage(value);
+    } finally {
+      inFlight = false;
     }
+  }
+
+  async function manualSwitch(): Promise<void> {
+    if (inFlight) return;
+    inFlight = true;
+    try { await prepareAccountSwitch(); } finally { inFlight = false; }
+    // The callback checks this fixed same-origin parent path. Do not copy returnTo.
+    window.history.replaceState(null, "", "/auth/login?switchAccount=1");
+    switchingAccount = true;
+    paused = false;
+    if (supportsIsolatedLogin) void startLogin();
   }
 
   function mountIsolatedLogin(frame: HTMLIFrameElement, url: string) {
@@ -77,7 +99,7 @@
     const timer = window.setTimeout(() => {
       slow = true;
     }, 8000);
-    void startLogin();
+    void startLogin(true);
     return () => window.clearTimeout(timer);
   });
 </script>
@@ -105,14 +127,19 @@
   {:else}
     <section class="auth-panel" aria-live="polite">
       <div class="brand"><Logo brand={copy.brand} descriptor={copy.brandDescriptor} /></div>
-      {#if error}
+      {#if paused}
+        <h1>{copy.loginPaused}</h1>
+        <p class="message">{copy.loginPausedExplanation}</p>
+        <button type="button" onclick={() => { switchingAccount = false; void startLogin(); }}>{copy.retry}</button>
+        <button type="button" onclick={manualSwitch}>{copy.loginPausedSwitch}</button>
+      {:else if error}
         <h1>{copy.loginFailed}</h1>
         <p class="message">{signInErrorText(error, language, copy)}</p>
-        <button type="button" onclick={startLogin}>{copy.retry}</button>
+        <button type="button" onclick={() => void startLogin()}>{copy.retry}</button>
         {#if switchingAccount}{@render privateWindowLogin()}{/if}
       {:else if signedOut}
         <h1>{copy.signedOut}</h1>
-        <button type="button" onclick={startLogin}>{copy.signInAgain}</button>
+        <button type="button" onclick={() => void startLogin()}>{copy.signInAgain}</button>
         <p class="message"><a href="/auth/login?switchAccount=1">{copy.otherAccount}</a></p>
       {:else if switchingAccount && !supportsIsolatedLogin}
         <h1>{copy.accountSwitch}</h1>
@@ -122,7 +149,7 @@
         <h1>{copy.redirecting}</h1>
         {#if slow}
           <p class="message">{copy.redirectSlow}</p>
-          <button type="button" onclick={startLogin}>{copy.retry}</button>
+          <button type="button" onclick={() => void startLogin()}>{copy.retry}</button>
         {/if}
       {/if}
     </section>

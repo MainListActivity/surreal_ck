@@ -7,10 +7,13 @@
 1. hono 应用写：标记文件 `/etc/surreal-ck/maintenance-fence.active`（先于一切创建）。
    hono SDK 层写围栏在 2 秒内拾取，写方法/写语句以 MaintenanceFencedError 拒绝
    （503+Retry-After），读路径原样服务——这是不停机的关键。
-2. 浏览器直连 DB（WSS/HTTP 经 caddy → 127.0.0.1:8000）：caddy 配置把
+2. 浏览器直连 DB（WSS/HTTP 经 caddy 反代）：caddy 配置把
    data.maplayer.top 的最终数据库代理替换为 `respond 503`（带 Retry-After），
-   caddy 本身不停——匿名/静态流量零影响。caddy reload 后校验无残留 caddy→8000
-   代理连接；30 秒不清空则围栏失败、备份不执行（fail-closed）。
+   caddy 本身不停——匿名/静态流量零影响。直连 reverse_proxy 与 import 蓝绿
+   上游片段两种配置形态都支持，数据库端口从生效配置（或片段）解析。
+   reload 前取 caddy→db 连接快照，reload 后销毁快照成员并校验其全部消失
+   （快照之外的新连接按构造只能来自环回入口的本机组件，是合法读路径）；
+   30 秒不清空则围栏失败、备份不执行（fail-closed）。
 3. 直连 8000 的公网写入：IPv4/IPv6 INPUT DROP（comment 固定
    `surreal-ck-backup-window-8000`），规则同时阻断既有连接的数据包。
 4. sck-owner-* 服务（未经 SDK 写围栏覆盖的写入者）：停止并记录，unfence 时恢复。
@@ -89,10 +92,8 @@ def tokens(source):
     return result
 
 
-def fenced_config(original):
-    """把 data.maplayer.top 站点最终 handle 中的数据库 reverse_proxy 替换为
-    respond 503（带 Retry-After）。结构不符即拒绝，不猜测配置。"""
-    source = original.decode("utf-8")
+def _parse_caddyfile(source):
+    """tokens + 块配对/父级索引。结构不符即拒绝，不猜测配置。"""
     items = tokens(source)
     stack, pairs, parents = [], {}, {}
     for i, token in enumerate(items):
@@ -113,6 +114,12 @@ def fenced_config(original):
     def args(index):
         return [items[i].value for i in header(index)]
 
+    return items, pairs, parents, header, args
+
+
+def _fallback_handle(source):
+    """data.maplayer.top 站点最终未匹配 handle 的块索引与解析上下文。"""
+    items, pairs, parents, header, args = _parse_caddyfile(source)
     sites = [i for i in pairs if parents[i] is None and args(i) == [DB_SITE]]
     if len(sites) != 1:
         raise RuntimeError(f"expected exactly one explicit {DB_SITE} site")
@@ -121,14 +128,83 @@ def fenced_config(original):
     fallback = [i for i in handles if args(i) == ["handle"]]
     if len(fallback) != 1 or fallback[0] != max(handles):
         raise RuntimeError("expected exactly one final unmatched handle")
-    block = fallback[0]
+    return fallback[0], items, pairs, parents, header
+
+
+def _loopback_port(value):
+    """`127.0.0.1:PORT` 或 `[::1]:PORT` 的端口号；其他形态拒绝。"""
+    match = re.fullmatch(r"(?:127\.0\.0\.1|\[::1\]):(\d+)", value)
+    if not match:
+        return None
+    return int(match.group(1))
+
+
+def _snippet_proxy_port(path):
+    """蓝绿上游片段文件的数据库端口。文件必须恰有一行
+    `reverse_proxy 127.0.0.1:PORT`（允许 stream_close_delay 等块内指令，
+    但不允许第二个上游或任何非 loopback 上游）；其他内容即拒绝。
+
+    只认 loopback 上游是安全不变量的一部分：片段若代理到非 loopback 地址，
+    连接销毁与清空校验的语义全部失效——此时数不清，按失败处理。"""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError as error:
+        raise RuntimeError(f"db upstream snippet unreadable: {error}")
+    items, pairs, parents, header, args = _parse_caddyfile(text)
+    proxies = [i for i, token in enumerate(items) if token.value == "reverse_proxy"]
+    if len(proxies) != 1:
+        raise RuntimeError("db upstream snippet must contain exactly one reverse_proxy")
+    proxy = proxies[0]
+    if proxy + 1 >= len(items):
+        raise RuntimeError("db upstream snippet reverse_proxy missing upstream")
+    port = _loopback_port(items[proxy + 1].value)
+    if port is None:
+        raise RuntimeError("db upstream snippet upstream is not loopback")
+    return port
+
+
+def db_upstream_port(original):
+    """公网兜底 handle 当前代理的数据库端口。两种形态都支持：
+
+    改造前：handle 内直连 `reverse_proxy 127.0.0.1:8000`；
+    改造后：handle 内 `import <片段文件>`（由蓝绿切流钩子原子重写），
+    端口从片段内容解析——import 路径本身不携带端口语义，必须以片段为准。
+    结构不符即拒绝：数不清按失败处理。"""
+    source = original.decode("utf-8")
+    block, items, pairs, parents, header = _fallback_handle(source)
     proxies = [i for i, token in enumerate(items)
                if parents[i] == block and token.value == "reverse_proxy"]
-    if len(proxies) != 1:
-        raise RuntimeError("fallback must contain one direct database reverse_proxy")
-    proxy = proxies[0]
-    if proxy + 1 >= len(items) or items[proxy + 1].value != "127.0.0.1:8000":
-        raise RuntimeError("unexpected fallback upstream")
+    imports = [i for i, token in enumerate(items)
+               if parents[i] == block and token.value == "import"]
+    if len(proxies) == 1 and not imports:
+        proxy = proxies[0]
+        if proxy + 1 >= len(items):
+            raise RuntimeError("fallback reverse_proxy missing upstream")
+        if items[proxy + 1].value != "127.0.0.1:8000":
+            # 直连形态只认生产遗留的 8000：其他直连端口属未知形态，拒绝而非猜测。
+            # 蓝绿形态的颜色端口不经直连出现——走 import 片段解析。
+            raise RuntimeError("unexpected fallback upstream")
+        return 8000
+    if len(imports) == 1 and not proxies:
+        imp = imports[0]
+        line_end = source.find("\n", items[imp].end)
+        line_end = len(source) if line_end < 0 else line_end
+        arguments = [items[i].value for i in range(imp + 1, len(items))
+                     if items[i].start < line_end]
+        if len(arguments) != 1 or not arguments[0].startswith("/"):
+            raise RuntimeError("fallback import must have exactly one absolute path")
+        return _snippet_proxy_port(arguments[0])
+    raise RuntimeError("fallback must contain one database reverse_proxy or one import")
+
+
+def fenced_config(original):
+    """把 data.maplayer.top 站点最终 handle 中的数据库代理替换为
+    respond 503（带 Retry-After）。直连 reverse_proxy 与 import 片段两种
+    形态都支持——替换的是整个 handle 块，形态差异只影响端口解析。
+    结构不符即拒绝，不猜测配置。"""
+    source = original.decode("utf-8")
+    db_upstream_port(original)  # 形态与端口可解析性前置校验；端口值此处不用
+    block, items, pairs, parents, header = _fallback_handle(source)
     start = items[header(block)[0]].start
     line = source.rfind("\n", 0, start) + 1
     indent = source[line:start]
@@ -206,20 +282,30 @@ def endpoint(value):
     return mapped or parsed, int(port)
 
 
-def connections_closed(output):
-    """8000 上没有非 loopback 对端，也没有残留 caddy→8000 代理连接。
-    hono 与备份自身的 loopback 连接是读路径，合法保留。"""
+def connections_closed(output, db_port=8000, snapshot=()):
+    """db_port 上没有非 loopback 对端，且快照登记的围栏前 caddy→db 连接全部消失。
+
+    快照语义（改造后形态必须）：reload 围栏配置后，公网入口不再产生新的
+    caddy→db 上游连接——任何快照之外的新连接只能来自环回入口的本机组件
+    （hono/origin/备份自身），是合法读路径，且其写入由数据库写静止屏障
+    拒绝，不得销毁也不必等待。数不清按失败处理：快照内连接只要还有一个
+    存活即不通过。相同的四元组在窗口内被环回新连接复用概率可忽略
+    （loopback 关闭后仍有 TIME_WAIT 占住四元组），即便撞上结果也只是
+    fail-closed，安全方向。"""
+    wanted = set(snapshot)
+    survivors = set()
     for line in output.splitlines():
         fields = line.split()
         if len(fields) < 4 or not fields[0].isdigit() or not fields[1].isdigit():
             raise RuntimeError("unrecognized ss output")
-        _, local_port = endpoint(fields[2])
+        local, local_port = endpoint(fields[2])
         peer, peer_port = endpoint(fields[3])
-        if local_port == 8000 and not peer.is_loopback:
+        if local_port == db_port and not peer.is_loopback:
             return False
-        if peer_port == 8000 and re.search(r'\(\("caddy[^"]*"[,)]', " ".join(fields[4:])):
-            return False
-    return True
+        if (peer_port == db_port and peer.is_loopback and local.is_loopback
+                and (str(local), local_port) in wanted):
+            survivors.add((str(local), local_port))
+    return not survivors
 
 
 def caddy_db_sockets(output, db_port=8000):
@@ -241,20 +327,36 @@ def caddy_db_sockets(output, db_port=8000):
     return targets
 
 
-def destroy_caddy_db_connections(db_port=8000):
-    """定向销毁 caddy→127.0.0.1:db_port 的残留 socket（SOCK_DESTROY）。
+def snapshot_caddy_db_connections(db_port=8000):
+    """围栏 reload 前 caddy→loopback:db_port 客户端 socket 快照（(地址, 端口) 元组集）。
+
+    必须在公网入口围栏 reload 之前取：reload 后公网不再产生新上游，快照之外的
+    新连接按构造只可能来自环回入口（本机组件的合法读路径）。快照集是
+    「reload 前已存在、可能承载公网流量」的精确全集——销毁与清空校验都以它
+    为对象，不靠 socket 特征推断谁是公网连接。"""
+    output = command(SS, "-Hntp", "state", "established",
+                     f"( dport = :{db_port} )").stdout
+    return set(caddy_db_sockets(output, db_port))
+
+
+def destroy_caddy_db_connections(db_port=8000, snapshot=None):
+    """定向销毁快照登记的 caddy→127.0.0.1:db_port 残留 socket（SOCK_DESTROY）。
 
     为什么必须主动销毁：reload 到围栏配置后，旧配置 transport 的空闲
     keep-alive 连接与被劫持的 WS 长连不会在确定性时间内关闭（实测 caddy
-    v2.11.3：WS 约 1 秒关闭，空闲池连接 10 秒以上；生产 30 秒未清空）。
-    空闲池连接本身无害（新配置已无该上游，不会再承载请求），但 ss 无法
-    区分它与仍能写库的 WS 残留——一律销毁是唯一不放宽校验的确定性手段。
-    reload 后的新配置永不代理 db_port，这些连接的存在本身即非法，销毁安全。
+    v2.11.3：WS 约 1 秒关闭，空闲池连接 10 秒以上；生产 30 秒未清空；
+    stream_close_delay 形态下钉住的流最长可存续到 delay 期满）。这些连接
+    在 reload 前已存在、可能承载公网写——一律销毁是唯一不放宽校验的确定性
+    手段。销毁对象严格限于快照成员：reload 后新建的 caddy→db 连接按构造只能
+    来自环回入口的本机组件，是合法读路径，销毁会误伤 hono/origin/备份自身。
     仅匹配 caddy 进程持有的客户端 socket，hono loopback 读连接不受影响。
     """
+    if snapshot is None:
+        snapshot = snapshot_caddy_db_connections(db_port)
     output = command(SS, "-Hntp", "state", "established",
                      f"( dport = :{db_port} )").stdout
-    for address, port in caddy_db_sockets(output, db_port):
+    present = set(caddy_db_sockets(output, db_port))
+    for address, port in sorted(set(snapshot) & present):
         # ss -K 的退出码不可靠（无权限时报 stderr 仍退出 0）；效果由下轮
         # 扫描验证——verify_connections 的 fail-closed 语义不变。
         command(SS, "-K", "state", "established",
@@ -263,12 +365,12 @@ def destroy_caddy_db_connections(db_port=8000):
                 allowed=(0, 1, 2))
 
 
-def verify_connections():
+def verify_connections(db_port=8000, snapshot=()):
     for attempt in range(30):
-        destroy_caddy_db_connections()
+        destroy_caddy_db_connections(db_port, snapshot)
         output = command(SS, "-Hntp", "state", "established",
-                         "( sport = :8000 or dport = :8000 )").stdout
-        if connections_closed(output):
+                         f"( sport = :{db_port} or dport = :{db_port} )").stdout
+        if connections_closed(output, db_port, snapshot):
             return
         if attempt < 29:
             time.sleep(1)
@@ -755,7 +857,10 @@ def fence(state_dir, flag_file=None, settle_seconds=0, quiesce=None):
         # 2. caddy 配置替换 + validate + reload；caddy 进程本身不停。
         #    磁盘替换前先登记原字节备份路径：此后无论 validate/reload 成败，
         #    回滚都必须恢复原字节，不得把 503 配置留在磁盘上。
+        #    连接快照必须在 reload 前取（见 snapshot_caddy_db_connections）——
+        #    数据库端口从生效配置解析，直连与 import 两种形态都支持。
         original = CADDYFILE.read_bytes()
+        db_port = db_upstream_port(original)
         desired = fenced_config(original)
         if desired != original:
             backup_copy = state_dir / "Caddyfile.before"
@@ -766,7 +871,10 @@ def fence(state_dir, flag_file=None, settle_seconds=0, quiesce=None):
             atomic_write(CADDYFILE, desired)
             command(CADDY, "validate", "--adapter", "caddyfile",
                     "--config", str(CADDYFILE))
+            snapshot = snapshot_caddy_db_connections(db_port)
             command(SYSTEMCTL, "reload", "caddy")
+        else:
+            snapshot = ()
 
         # 3. 公网直连 8000 DROP（含既有连接数据包）。
         undo["firewall"] = True
@@ -782,7 +890,7 @@ def fence(state_dir, flag_file=None, settle_seconds=0, quiesce=None):
                 command(SYSTEMCTL, "stop", unit)
 
         # 5. 既有连接清空校验：不清空即围栏失败（fail-closed，不执行备份）。
-        verify_connections()
+        verify_connections(db_port, snapshot)
         closed_at = time.monotonic()  # 最后一道写入口确认关闭时刻
 
         # 6. 在途写终结：quiesce 模式激活数据库写静止屏障（事件驱动等待

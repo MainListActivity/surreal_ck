@@ -27,6 +27,15 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, (HERE / "fixtures" / "surrealdb-tikv.conf").read_text(encoding="utf-8"))
 
+    def test_exec_start_pre_reset_precedes_renderer_entries(self):
+        result = self.render()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.splitlines()
+        pre_lines = [index for index, line in enumerate(lines) if line.startswith("ExecStartPre")]
+        self.assertGreaterEqual(len(pre_lines), 2)
+        self.assertEqual(lines[pre_lines[0]], "ExecStartPre=")
+        self.assertTrue(all(lines[index] for index in pre_lines[1:]))
+
     def test_only_conmon_records_container_logs_for_each_backend(self):
         for storage, extra in (
             ("tikv://127.0.0.1:2379", {}),
@@ -57,7 +66,7 @@ class RenderTests(unittest.TestCase):
         self.assertIn("--mount type=bind,src=/opt/fixture/tls,dst=/tls,ro", result.stdout)
         self.assertIn("--mount type=bind,src=/var/log/surrealdb,dst=/logs", result.stdout)
         self.assertIn("--env SURREAL_QUOTA_WRITE_FENCE_DRAIN=false", result.stdout)
-        self.assertIn("--bind=127.0.0.1:18000 --no-defaults --allow-all tikv://pd.test:2379", result.stdout)
+        self.assertIn("--bind=127.0.0.1:18000 --no-defaults --allow-net o.maplayer.top --deny-net --allow-funcs --deny-funcs http,file --allow-arbitrary-query record,system --deny-guests tikv://pd.test:2379", result.stdout)
 
     def test_help_documents_full_quota_rebuild_before_disabling_drain(self):
         result = subprocess.run(

@@ -29,18 +29,26 @@ describe("JJI-009 工作表改名与结构变更并发不回退", () => {
   test("结构变更与写数据操作排队执行", async () => {
     const structure = await read("lib/editor-structure.svelte.ts");
     expect(structure).toContain("runEditorMutation");
-    const [grid, fields, fieldManager, addRecord, formView] = await Promise.all([
+    const [grid, fields, fieldManager, formView] = await Promise.all([
       read("views/GridView.svelte"),
       read("modals/FieldsModal.svelte"),
       read("tool-panels/FieldManagerPanel.svelte"),
-      read("modals/AddRecordModal.svelte"),
       read("views/FormView.svelte"),
     ]);
     expect(grid).toContain("runEditorMutation");
     expect(fields).toContain("runEditorMutation");
     expect(fieldManager).toContain("runEditorMutation");
-    expect(addRecord).toContain("runEditorMutation");
     expect(formView).toContain("runEditorMutation");
+  });
+
+  test("行内新增和顶栏返回不依赖弹窗", async () => {
+    const grid = await read("views/GridView.svelte");
+    const topbar = await read("EditorTopbar.svelte");
+    const screen = await read("../../screens/EditorScreen.svelte");
+    expect(grid).toContain("onclick={appendRowAtEnd}");
+    expect(grid).toContain('tableView.actions.insertBlankRows(null, 1, "end")');
+    expect(topbar).toContain("onclick={() => onback?.()}");
+    expect(screen).not.toMatch(/AddRecordModal|LeaveDraftModal/);
   });
 
   test("顶栏在队列未清空时不报「已保存」", async () => {
@@ -149,6 +157,26 @@ describe("JJI-019 / JJI-020 公式与导出格式提示", () => {
     const fields = await read("modals/FieldsModal.svelte");
     expect(fields).toContain("copy.formulaFieldNote");
     expect(fields).toContain("copy.formulaSupport");
+    expect(fields).toContain("bind:value={fieldDraft.formula}");
+    expect(fields).toContain("editorStore.addField(updatedField)");
+    const grid = await read("views/GridView.svelte");
+    expect(grid).toContain("editorUi.openNewFieldEditor()");
+    expect(grid).toContain('readonly: col.fieldType === "formula"');
+  });
+
+  test("两处添加字段入口在打开配置之前提示权限要求", async () => {
+    const [grid, manager, topbar] = await Promise.all([
+      read("views/GridView.svelte"),
+      read("tool-panels/FieldManagerPanel.svelte"),
+      read("EditorTopbar.svelte"),
+    ]);
+    for (const source of [grid, manager]) {
+      expect(source).toMatch(/if \(!canWriteSharedStructure\)\s*\{\s*editorStore\.blockAddField\(\);\s*return;\s*\}\s*editorUi.openNewFieldEditor\(\)/);
+    }
+    expect(topbar).toContain("<WriteIssueNotice issue={editorStore.saveIssue}");
+    expect(topbar).not.toContain("writeIssueText(editorStore.saveError");
+    expect(editorZh.onlyAdminCanAddFields).toContain("只有管理员能加公式列");
+    expect(editorZh.formulaFieldNote).toContain("结果为 NONE（空值，不是 0），表格显示「—」");
   });
 
   test("工具栏与导出菜单写明可用导出格式", async () => {

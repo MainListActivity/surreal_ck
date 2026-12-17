@@ -89,6 +89,22 @@ describe("system schema seed", () => {
     ]);
   });
 
+  test("082 补 083 受理结构与 084 邀请索引，启动只读核验不重放写入", async () => {
+    const db = new FakeSystemSchemaClient();
+    db.currentVersion = 82;
+    const options = { namespace: "main", readinessOnly: true };
+    await expect(ensureSystemSchema(db, options)).rejects.toThrow("System schema is not ready (version 82)");
+    expect(db.queryCalls.map(({ sql }) => sql.trim())).toEqual(["SELECT version FROM _system_schema_version:current;"]);
+    const result = await ensureSystemSchema(db, { namespace: "main" });
+    expect(result).toEqual({ fromVersion: 82, toVersion: 90, appliedVersions: [83, 84, 85, 86, 87, 88, 89, 90] });
+    expect(db.queryCalls).toHaveLength(19);
+    expect(db.queryCalls[3]?.sql).toContain("DEFINE TABLE IF NOT EXISTS exit_intake_slot SCHEMAFULL PERMISSIONS NONE");
+    expect(db.queryCalls[3]?.sql).not.toMatch(/\b(?:DELETE|REMOVE|DROP|UPDATE|UPSERT)\b/iu);
+    expect(db.queryCalls[4]?.params).toEqual({ version: 83 });
+    expect(await ensureSystemSchema(db, options)).toEqual({ fromVersion: 90, toVersion: 90, appliedVersions: [] });
+    expect(db.queryCalls.slice(19).map(({ sql }) => sql.trim())).toEqual(["SELECT version FROM _system_schema_version:current;"]);
+  });
+
   test("upgrades an existing system database through quota migrations and is restart-safe", async () => {
     const db = new FakeSystemSchemaClient();
     db.currentVersion = 3;
@@ -96,8 +112,8 @@ describe("system schema seed", () => {
 
     expect(firstRun).toEqual({
       fromVersion: 3,
-      toVersion: 79,
-      appliedVersions: Array.from({ length: 76 }, (_, index) => index + 4),
+      toVersion: 90,
+      appliedVersions: Array.from({ length: 87 }, (_, index) => index + 4),
     });
     expect(db.queryCalls.some((call) => call.sql.includes("DEFINE TABLE IF NOT EXISTS platform_operator_temporary_grant "))).toBeTrue();
     expect(db.queryCalls.some((call) => call.sql.includes("DEFINE TABLE IF NOT EXISTS platform_operator_temporary_grant_request "))).toBeTrue();
@@ -150,8 +166,8 @@ describe("system schema seed", () => {
     const secondRun = await ensureSystemSchema(db, { namespace: "main" });
 
     expect(secondRun).toEqual({
-      fromVersion: 79,
-      toVersion: 79,
+      fromVersion: 90,
+      toVersion: 90,
       appliedVersions: [],
     });
     expect(db.queryCalls.slice(callsAfterFirstRun).map((call) => call.sql.trim())).toEqual([

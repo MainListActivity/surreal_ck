@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { waitUntilVisible } from "../lib/idle-refresh";
   import { onMount } from "svelte";
   import {
     ArrowRight,
@@ -25,7 +26,7 @@
   import { workbookTemplatesStore } from "../lib/workbook-templates.svelte";
   import { currentUserDisplayName, editableDisplayName } from "../lib/display-name";
   import { canWriteSharedStructure as canWriteSharedStructureFn, isWorkspaceAdmin } from "../lib/permissions.svelte";
-  import { getConnectionState, getCurrentUser, getCurrentWorkspace } from "../lib/workspace-store.svelte";
+  import { getConnectionState, getCurrentUser, getCurrentWorkspace, getWorkspaceWriteStatus } from "../lib/workspace-store.svelte";
   import { getSurreal } from "../lib/surreal";
   import {
     connectionDotPresentation,
@@ -42,8 +43,9 @@
   } from "../lib/workbook-home";
   import type { WorkbookRow } from "../lib/workbooks";
   import AccountActions from "../components/AccountActions.svelte";
-  import InviteMemberDialog from "../components/InviteMemberDialog.svelte";
+  import LazyScreen from "../components/LazyScreen.svelte";
   import CsvImportDialog from "../components/CsvImportDialog.svelte";
+  import WriteIssueNotice from "../components/WriteIssueNotice.svelte";
   import XlsxImportDialog from "../components/XlsxImportDialog.svelte";
   import JijiAssistant from "../components/JijiAssistant.svelte";
   import { parseCsvImport, type ParsedCsvImport } from "../lib/csv-import";
@@ -57,6 +59,7 @@
   import { createBrowserNavigate } from "../lib/browser-navigate";
   import { localeTag } from "../lib/i18n/locale";
   import { homeCatalog, homeIssueText, type HomeIssue } from "../lib/i18n/home";
+  import { workspaceCatalog } from "../lib/i18n/workspace";
 
   const navigateInApp = createBrowserNavigate(window);
 
@@ -90,6 +93,13 @@
   ]);
 
   const canWriteSharedStructure = $derived(canWriteSharedStructureFn());
+  const writeStatus = $derived(getWorkspaceWriteStatus());
+  const structureDisabledHint = $derived({
+    checking: $workspaceCatalog.messages.writeStatusChecking,
+    unverified: $workspaceCatalog.messages.writeStatusUnverified,
+    lapsed: $workspaceCatalog.messages.hostedReadOnly,
+    writable: copy.needsAdmin,
+  }[writeStatus]);
   const canInviteMembers = $derived(isWorkspaceAdmin());
   const workspace = $derived(getCurrentWorkspace());
   const currentUser = $derived(getCurrentUser());
@@ -191,7 +201,7 @@
     const slug = workspace?.slug;
     if (!slug || connectionState !== "open") return;
     const request = new AbortController();
-    void createCreditorAnnouncementsApi(slug).progress(request.signal).then((progress) => {
+    void waitUntilVisible(request.signal).then(() => createCreditorAnnouncementsApi(slug).progress(request.signal)).then((progress) => {
       if (!request.signal.aborted) caseProgress = { slug, progress };
     }, () => undefined);
     return () => request.abort();
@@ -316,6 +326,9 @@
         <AccountActions />
       </div>
     </header>
+    {#if workbooksStore.writeIssue}
+      <WriteIssueNotice issue={workbooksStore.writeIssue} {language} />
+    {/if}
 
     {#if !query}
       {#if showCaseWorkflow}
@@ -347,7 +360,7 @@
           <span class="qa-icon"><Plus size={21} /></span>
           <span class="qa-text">
             <strong>{creating ? copy.creating : copy.blank}</strong>
-            <small>{canWriteSharedStructure ? copy.blankHint : copy.needsAdmin}</small>
+            <small>{canWriteSharedStructure ? copy.blankHint : structureDisabledHint}</small>
           </span>
         </button>
         <button type="button" class="qa qa-seed" onclick={() => ontemplates?.()} disabled={!canWriteSharedStructure}>
@@ -373,7 +386,7 @@
           <span class="qa-icon"><Upload size={21} /></span>
           <span class="qa-text">
             <strong>{copy.importFile}</strong>
-            <small>{canWriteSharedStructure ? copy.importHint : copy.needsAdmin}</small>
+            <small>{canWriteSharedStructure ? copy.importHint : structureDisabledHint}</small>
           </span>
         </button>
       </div>
@@ -568,7 +581,11 @@
 
 
 {#if inviteOpen}
-  <InviteMemberDialog onclose={() => (inviteOpen = false)} />
+  <LazyScreen load={() => import("../components/InviteMemberDialog.svelte")}>
+    {#snippet children(InviteMemberDialog)}
+      <InviteMemberDialog onclose={() => (inviteOpen = false)} />
+    {/snippet}
+  </LazyScreen>
 {/if}
 
 {#snippet tableMark(color: string)}
@@ -1389,5 +1406,15 @@
   .menu-popover button:disabled {
     opacity: .5;
     cursor: not-allowed;
+  }
+
+  @media (max-width: 960px) {
+    :is(button, input, select) { min-height: 40px; min-width: 40px; }
+    .content { padding: 20px 16px 48px; }
+    .toolbar, .controls, .ai-banner, .ai-title { flex-wrap: wrap; }
+    .ai-copy { min-width: 0; flex-basis: 190px; }
+    .quick-actions { grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 10px; }
+    .segment, .sort { height: auto; max-width: 100%; }
+    .segment { flex-wrap: wrap; }
   }
 </style>

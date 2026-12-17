@@ -1,3 +1,4 @@
+import { supportEn } from "./support.en";
 import { formatVotingAmount } from "@surreal-ck/shared/roster-polls";
 import { ballotExclusionMessages, reorgVotingGroupLabelsEn, resolutionThresholdLabelsEn } from "@surreal-ck/shared/roster-meeting-voting";
 import { groupedTallyText } from "./meeting-tally";
@@ -11,6 +12,7 @@ const creditors = (count: number) => `${count} ${count === 1 ? "creditor" : "cre
 const amountText = (amount: number) => `CNY ${formatVotingAmount(amount)}`;
 
 export const meetingEn: MeetingMessages = {
+  support: supportEn,
   votingBasisList: {
     describe: (matterType) => ({
       headcountBasisText: matterType === "other"
@@ -181,8 +183,15 @@ export const meetingEn: MeetingMessages = {
       rejected: "The server rejected the transcription audio stream. Reconnecting…",
       stopped: "Live transcription has stopped",
       inactive: "Live transcription is off",
-      quotaExceeded: "This workspace has used its monthly transcription allowance.",
+      quotaExceeded: "Transcription stopped because allowance was not granted. The meeting can continue. Check usage and access or contact an admin.",
+      monthlyLimit: "No transcription time is available this billing month. The meeting can continue. Wait for the next billing month or ask an admin about the plan.",
+      trialEnded: "This workspace’s trial has ended, so new speech won’t be transcribed. The meeting can continue. Ask a workspace admin about upgrading.",
+      allowanceOccupied: "Another connection temporarily reserved the remaining transcription time. The meeting can continue. Retry after the other transcription ends.",
+      admissionUnavailable: "We couldn’t verify transcription allowance right now. The meeting can continue. Try transcription again shortly.",
+      admissionNotEntitled: "This workspace does not have transcription access. The meeting can continue. Ask an admin to check the plan.",
+      retryTranscription: "Retry transcription",
       saving: "The transcript has not been saved yet. Retrying; keep this page open.",
+      interrupted: "Note-taking has been interrupted. Rebuilding the recording channel; keep this page open.",
     },
     minutesDecision: { decided: "Decided", pending: "Pending confirmation" },
     minutesResponse: { answered: "Addressed", partial: "Partially addressed", unanswered: "Not addressed" },
@@ -255,6 +264,18 @@ export const meetingEn: MeetingMessages = {
     deviceNotDetected: "Not detected",
   },
   announcements: {
+    publicPage: {
+      title: "Creditor announcements",
+      loading: "Loading announcements…",
+      failure: "Couldn’t load announcements. Try again later.",
+      reload: "Reload",
+      empty: "No creditor announcements have been published.",
+      filter: "Filter by category",
+      all: "All",
+      print: "Print / Save as PDF",
+      noCategory: "No announcements have been published in this category.",
+      list: "Published announcements",
+    },
     preFilled: "Review the case name and debtor details in the prefilled resolution notice before saving and publishing.",
     listError: "Could not load announcements. Try refreshing.",
     progressError: "Could not load case progress. Try refreshing.",
@@ -439,6 +460,12 @@ export const meetingEn: MeetingMessages = {
     startTeamMeeting: "Start team meeting",
     createGuestMeeting: "Create a meeting with guest access",
     joinMeeting: "Join meeting",
+  restoreTitle: "Return to meeting",
+  restoreText: (host: string, code: string) => `You were ${host} meeting ${code} when the page redirected.`,
+  restoreHost: "hosting",
+  restoreGuest: "attending",
+  restoreRejoin: "Rejoin",
+  restoreDismiss: "Dismiss",
     meetingCodePlaceholder: "Enter meeting code",
     join: "Join",
     activeMeetings: "Active meetings",
@@ -566,6 +593,7 @@ export const meetingEn: MeetingMessages = {
     contextExample: "For example: Review claims and prepare for the second creditors’ meeting. Include names, company names, and specialized terms to help the AI interpret the discussion.",
     speaking: "Speaking…",
     waitingForSpeech: "Waiting for someone to speak. The transcript will appear here in real time.",
+    transcriptStarting: "Transcription is starting up — anything said right now may not be recorded.",
     cohostGranted: "The co-host can now share their screen",
     cohost: "Co-host",
     chooseWorkspaceMember: "Choose a workspace member",
@@ -980,7 +1008,7 @@ export const meetingEn: MeetingMessages = {
     inviteCollaborators: "Invite collaborators",
     workspaceMembers: "Workspace members",
     close: "Close",
-    inviteInstructions: (name) => `Enter an email address to add someone to “${name}”. New members are activated when they first sign in.`,
+    inviteInstructions: (name) => `Enter an email address to add someone to “${name}”. If a one-time invitation link appears, copy it before closing this window and share it privately with that person.`,
     email: "Email",
     displayName: "Display name",
     optional: "Optional",
@@ -993,5 +1021,10 @@ export const meetingEn: MeetingMessages = {
     unnamedMember: "Unnamed member",
     pending: " · Invitation pending",
     noMembers: "No members yet",
+    inviteLinkTitle: "One-time invitation link",
+    inviteLinkHint: (email) => `Share it privately with ${email}. It expires in 24 hours, works only for that email, and becomes invalid after use or revocation.`,
+    copyLink: "Copy link",
+    copied: "Copied",
+    copyFailed: "Copy failed; copy it manually",
   },
 };

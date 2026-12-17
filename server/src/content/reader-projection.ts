@@ -117,6 +117,27 @@ export async function fetchContentReaderCatalogTargets(
   return { publishedCollectionKeys: published, targets };
 }
 
+const AUTHORITY_GENERATION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+/** 从同一授权事实库只读代际，不调和权益、不续租、不写投影。 */
+export async function fetchContentEntitlementAuthority(
+  db: ProjectionQueryClient,
+  workspaceDb: string,
+): Promise<{ generation: string; revision: number; digest: string } | null> {
+  const result = await db.query(
+    "SELECT <string>generation AS generation, revision, digest FROM $authority LIMIT 1;",
+    { authority: new RecordId("content_entitlement_authority", [workspaceDb]) },
+  );
+  const row = Array.isArray(result) && Array.isArray(result[0]) ? result[0][0] as Row | undefined : undefined;
+  const generation = row?.generation;
+  const revision = typeof row?.revision === "bigint" ? Number(row.revision) : row?.revision;
+  const digest = row?.digest;
+  if (typeof generation !== "string" || !AUTHORITY_GENERATION.test(generation)
+    || typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 1
+    || typeof digest !== "string" || !digest.startsWith("sha256:")) return null;
+  return { generation, revision, digest };
+}
+
 export type ContentReaderFacts = ContentReaderTarget & { publicId: string | null; bodySha256: string | null };
 
 /**
@@ -173,8 +194,20 @@ export async function fetchContentReaderFactsByVersion(
   };
 }
 
+// 换票与指针切换必须写同一代际行；只读取代际不能阻止并发事务提交旧投影。
 const PROJECTION_SQL = `
 BEGIN;
+LET $authority = (SELECT * FROM ONLY $authorityId);
+IF $generation = NONE {
+  IF $authority != NONE { THROW "content-entitlement-changed"; };
+} ELSE {
+  IF $authority = NONE OR <string>$authority.generation != $generation
+    OR $authority.revision != $revisionNumber OR $authority.digest != $digest {
+    THROW "content-entitlement-changed";
+  };
+  LET $touched = (UPDATE ONLY $authorityId SET write_nonce = rand::uuid() RETURN VALUE write_nonce);
+  IF $touched = NONE { THROW "content-entitlement-changed"; };
+};
 UPSERT $projectionId CONTENT {
   workspace_id: $workspaceId,
   revision: $revision,
@@ -221,6 +254,8 @@ export async function writeContentReaderProjection(
   write: ContentReaderProjectionWrite,
 ): Promise<void> {
   const params = {
+    authorityId: new RecordId("content_entitlement_authority", [write.workspaceId]),
+    generation: write.generation,
     projectionId: new RecordId("content_authorization_projection", [write.workspaceId]),
     gateId: new RecordId("content_read_gate", [write.workspaceId, write.versionId]),
     workspaceId: write.workspaceId,

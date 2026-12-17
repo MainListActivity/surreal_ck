@@ -59,6 +59,33 @@ function setup(opts: {
         name: opts.workbookName ?? "项目台账",
         ...(opts.workbookTemplateRef ? { template: opts.workbookTemplateRef } : {}),
       }];
+      if (/^UPDATE ONLY \$record SET/i.test(sql)) {
+        const id = String(bindings?.record);
+        const index = rows.findIndex((row) => row.id === id);
+        if (index === -1) return undefined;
+        const row = rows[index];
+        const same = (left: unknown, right: unknown) => left === right || JSON.stringify(left) === JSON.stringify(right);
+        for (const match of sql.matchAll(/([a-z][a-z0-9_]*)\s*=\s*\$e(\d+)/gi)) {
+          const [, key, bindingIndex] = match;
+          if (!same(row[key], bindings?.[`e${bindingIndex}`])) return undefined;
+        }
+        for (const match of sql.matchAll(/\(([a-z][a-z0-9_]*)\s*=\s*NONE OR\s+[a-z][a-z0-9_]*\s*=\s*NULL\)/gi)) {
+          const key = match[1];
+          if (row[key] !== undefined && row[key] !== null) return undefined;
+        }
+        const setSql = sql.split(/\sWHERE\s/i)[0]?.split(/\sRETURN\s/i)[0] ?? sql;
+        const patch: Record<string, unknown> = {};
+        for (const match of setSql.matchAll(/([a-z][a-z0-9_]*)\s*=\s*\$v(\d+)/gi)) {
+          const [, key, bindingIndex] = match;
+          patch[key] = bindings?.[`v${bindingIndex}`];
+        }
+        for (const match of setSql.matchAll(/([a-z][a-z0-9_]*)\s*=\s*NONE/gi)) {
+          patch[match[1]] = undefined;
+        }
+        rec.updates.push({ id, patch });
+        rows[index] = { ...row, ...patch, updated_by: "user:test", updated_by_name: "测试成员" };
+        return { ...rows[index] };
+      }
       return rows;
     }) as SurrealConn["query"],
     queryRaw: async (sql: string) => {
@@ -95,7 +122,15 @@ function setup(opts: {
     onChange: (snap) => snapshots.push(snap),
   });
 
-  return { store, conn, rec, snapshots };
+  return {
+    store,
+    conn,
+    rec,
+    snapshots,
+    setRows(next: Array<Record<string, unknown>>) {
+      rows.splice(0, rows.length, ...next.map((row) => ({ ...row })));
+    },
+  };
 }
 
 describe("loadWorkbook — 直连读 sheet 列表 + 首个 sheet 的行", () => {
@@ -118,6 +153,22 @@ describe("loadWorkbook — 直连读 sheet 列表 + 首个 sheet 的行", () => 
     expect(store.loading).toBe(false);
     expect(store.error).toBeNull();
     expect(rec.live).not.toBeNull();
+  });
+
+  test("后台刷新不再把 loading 翻成 true（不卸载已挂载编辑器树）", async () => {
+    const { store, snapshots } = setup({
+      rows: [{ id: "ent_items:a", name: "张三", amount: 100, created_at: "x" }],
+    });
+    await store.loadWorkbook("workbook:wb1");
+    snapshots.length = 0;
+
+    const pending = store.reloadRows();
+
+    expect(snapshots.length).toBeGreaterThan(0);
+    expect(snapshots.every((snapshot) => snapshot.loading === false)).toBe(true);
+    await pending;
+    expect(store.loading).toBe(false);
+    expect(snapshots.every((snapshot) => snapshot.loading === false)).toBe(true);
   });
 
   test("没有 sheet：error 提示且 rows 空", async () => {
@@ -226,7 +277,20 @@ describe("renameWorkbook / renameSheet — 结构名称直连更新", () => {
     expect(rec.updates).toHaveLength(0);
     expect(store.workbook?.name).toBe("项目台账");
     expect(store.sheets[0].label).toBe("工作表 1");
-    expect(store.saveError).toContain("没有权限");
+    expect(store.saveError).toContain("只有管理员能改表结构");
+    expect(store.saveIssue).toEqual({ code: "structure-denied" });
+  });
+
+  test("参与者从添加字段入口获得顶栏说明，不调用 DDL", async () => {
+    const { store, rec, snapshots } = setup();
+    await store.loadWorkbook("workbook:wb1");
+    const before = rec.queries.length;
+    store.blockAddField();
+    expect(rec.queries).toHaveLength(before);
+    expect(rec.transactions).toBe(0);
+    expect(snapshots.at(-1)?.saveIssue).toEqual({ code: "add-field-denied" });
+    store.reset();
+    expect(store.saveIssue).toBeNull();
   });
 });
 
@@ -251,6 +315,71 @@ describe("saveRows — 持久化行直连 UPDATE/CREATE", () => {
     expect(ok).toBe(false);
     expect(store.saveError).not.toBeNull();
     expect(rec.creates).toHaveLength(0);
+  });
+});
+
+describe("saveRows — 同格并发冲突用户选择", () => {
+  async function seedConflict() {
+    const fixture = setup({ rows: [{ id: "ent_items:a", name: "甲", amount: 1 }] });
+    await fixture.store.loadWorkbook("workbook:wb1");
+    fixture.setRows([{ id: "ent_items:a", name: "别人先写", amount: 1, updated_by_name: "乙" }]);
+    const ok = await fixture.store.saveRows([{
+      id: "ent_items:a",
+      values: { name: "我的值" },
+      baseValues: { name: "甲" },
+    }]);
+    expect(ok).toBe(false);
+    expect(fixture.store.saveConflict).toMatchObject({
+      recordId: "ent_items:a",
+      fieldKey: "name",
+      fieldLabel: "名称",
+      currentValue: "别人先写",
+      attemptedValue: "我的值",
+      actorName: "乙",
+    });
+    expect(fixture.rec.updates).toEqual([]);
+    return fixture;
+  }
+
+  test("冲突时暴露当前值/你的值/修改者，不写库", async () => {
+    await seedConflict();
+  });
+
+  test("saveFromSource 携带网格隐藏编辑锚点并触发冲突", async () => {
+    const { store, rec, setRows } = setup({ rows: [{ id: "ent_items:a", name: "甲", amount: 1 }] });
+    await store.loadWorkbook("workbook:wb1");
+    setRows([{ id: "ent_items:a", name: "别人先写", amount: 1, updated_by_name: "乙" }]);
+
+    const ok = await store.saveFromSource([{ _id: "ent_items:a", name: "我的值", amount: 1, __baseValues: { name: "甲" } }]);
+
+    expect(ok).toBe(false);
+    expect(store.saveConflict).toMatchObject({ currentValue: "别人先写", attemptedValue: "我的值" });
+    expect(store.saveIssue).toEqual({ code: "cell-conflict" });
+    const update = rec.queries.find(({ sql }) => /^UPDATE ONLY \$record SET/i.test(sql));
+    expect(update?.bindings).toMatchObject({ v0: "我的值", e0: "甲" });
+    expect(update?.sql).not.toContain("__baseValues");
+  });
+
+  test("用户选择用我的值覆盖后重新提交成功", async () => {
+    const { store, rec } = await seedConflict();
+
+    const ok = await store.overwriteSaveConflict();
+
+    expect(ok).toBe(true);
+    expect(store.saveConflict).toBeNull();
+    expect(rec.updates).toEqual([{ id: "ent_items:a", patch: { name: "我的值" } }]);
+  });
+
+  test("用户选择保留当前值后重查权威行，自己的未保存值被丢弃", async () => {
+    const { store, rec } = await seedConflict();
+    expect(store.saveError).not.toBeNull();
+
+    await store.keepSaveConflict();
+
+    expect(store.saveConflict).toBeNull();
+    expect(store.saveError).toBeNull();
+    expect(rec.updates).toEqual([]);
+    expect(store.rows).toEqual([{ id: "ent_items:a", values: expect.objectContaining({ name: "别人先写" }) }]);
   });
 });
 
@@ -308,6 +437,87 @@ describe("draft 晋升 — saveFromSource 把填齐的 draft 写库换真实 id"
   });
 });
 
+describe("粘贴溢出补行 — insertBlankRows 返回 id + 回填后 diff 认领", () => {
+  test("insertBlankRows 返回新建草稿 id（顺序与插入一致）", async () => {
+    const { store } = setup({ rows: [{ id: "ent_items:a", name: "甲" }] });
+    await store.loadWorkbook("workbook:wb1");
+
+    const ids = store.insertBlankRows(null, 2, "end");
+
+    expect(ids).toHaveLength(2);
+    expect(ids[0]).toMatch(/^__draft:/);
+    expect(store.rows.slice(-2).map((r) => r.id)).toEqual(ids);
+  });
+
+  test("溢出行回填 id 后 saveFromSource 把粘贴值晋升为真实记录", async () => {
+    const { store, rec } = setup({ rows: [{ id: "ent_items:a", name: "甲", amount: 1 }] });
+    await store.loadWorkbook("workbook:wb1");
+    // 模拟 afterPaste：grid 内部 source 末尾两行是插件补的裸行（无 _id），粘贴值已写入
+    const pasted = [
+      { _id: "ent_items:a", name: "甲", amount: 1 },
+      { name: "乙", amount: 2 },
+      { name: "丙", amount: 3 },
+    ];
+    const overflowRows = pasted.filter((r) => r._id == null);
+    const ids = store.insertBlankRows(null, overflowRows.length, "end");
+    overflowRows.forEach((row, index) => {
+      (row as Record<string, unknown>)._id = ids[index];
+    });
+
+    const ok = await store.saveFromSource(pasted as Array<Record<string, unknown>>);
+
+    expect(ok).toBe(true);
+    expect(rec.creates).toHaveLength(2);
+    expect(rec.creates[0].data).toMatchObject({ name: "乙", amount: 2 });
+    expect(rec.creates[1].data).toMatchObject({ name: "丙", amount: 3 });
+    expect(store.rows).toHaveLength(3);
+    expect(store.pendingDraftCount).toBe(0);
+  });
+
+  test("批量溢出草稿在同一 LIVE 暂停期间全部晋升，失败也不显示已保存", async () => {
+    const { store, conn, rec } = setup({ rows: [] });
+    await store.loadWorkbook("workbook:wb1");
+    const ids = store.insertBlankRows(null, 20, "end");
+    let paused = false;
+    let pauses = 0;
+    const create = conn.createRecord.bind(conn);
+    conn.withBulkWrites = async (run) => {
+      pauses++;
+      paused = true;
+      try { return await run(); } finally { paused = false; }
+    };
+    conn.createRecord = (async (table, data) => {
+      expect(paused).toBe(true);
+      if (data.amount === 5) throw new Error("synthetic write refused");
+      return create(table, data);
+    }) as SurrealConn["createRecord"];
+    const inputs = ids.map((id, i) => ({ _id: id, name: `合成 ${i}`, amount: i }));
+    expect(await store.saveFromSource(inputs)).toBe(false);
+    expect(pauses).toBe(1);
+    expect(rec.creates).toHaveLength(19);
+    expect(store.pendingDraftCount).toBe(1);
+    expect(store.saveError).toContain("先刷新核对结果");
+    expect(store.saveError).not.toContain("synthetic write refused");
+    expect(store.saveIssue).toEqual({ code: "unknown" });
+    expect(paused).toBe(false);
+  });
+
+  test("溢出行粘贴值未达必填 → 留作 draft 不丢数据", async () => {
+    const { store, rec } = setup({ rows: [] });
+    await store.loadWorkbook("workbook:wb1");
+    const pasted = [{ amount: 5 }];
+    const ids = store.insertBlankRows(null, 1, "end");
+    (pasted[0] as Record<string, unknown>)._id = ids[0];
+
+    await store.saveFromSource(pasted as Array<Record<string, unknown>>);
+
+    expect(rec.creates).toHaveLength(0);
+    expect(store.pendingDraftCount).toBe(1);
+    // 粘贴值留在 draft 里不丢
+    expect(store.rows[0].values.amount).toBe(5);
+  });
+});
+
 describe("viewParams 变更 → reloadRows 重新查询", () => {
   test("setFilters 把过滤编进 SELECT 并刷新 rows", async () => {
     const { store, rec } = setup({ rows: [{ id: "ent_items:a", name: "张三" }] });
@@ -337,17 +547,22 @@ describe("viewParams 变更 → reloadRows 重新查询", () => {
 
 describe("LIVE 推送驱动 rows", () => {
   test("CREATE/UPDATE upsert，DELETE 移除", async () => {
-    const { store, rec } = setup({ rows: [{ id: "ent_items:a", name: "甲" }] });
+    const rows = [{ id: "ent_items:a", name: "甲" }];
+    const { store, rec } = setup({ rows });
     await store.loadWorkbook("workbook:wb1");
 
     rec.live?.({ action: "UPDATE", value: { id: "ent_items:a", name: "甲改" } });
     expect(store.rows.find((r) => r.id === "ent_items:a")?.values.name).toBe("甲改");
 
-    rec.live?.({ action: "CREATE", value: { id: "ent_items:c", name: "丙" } });
+    const created = { id: "ent_items:c", name: "丙" };
+    rows.push(created);
+    rec.live?.({ action: "CREATE", value: created });
+    await Bun.sleep(50);
     expect(store.rows.map((r) => r.id)).toContain("ent_items:c");
 
     rec.live?.({ action: "DELETE", value: { id: "ent_items:a" } });
     expect(store.rows.map((r) => r.id)).not.toContain("ent_items:a");
+    store.reset();
   });
 });
 
@@ -443,7 +658,8 @@ describe("updateFields — 引擎拒绝（普通成员无 DDL 权限）", () => 
     ]);
 
     expect(ok).toBe(false);
-    expect(store.saveError).toContain("仅工作区管理员");
+    expect(store.saveError).toContain("只有管理员能改表结构");
+    expect(store.saveIssue).toEqual({ code: "structure-denied" });
     expect(store.columns.map((c) => c.key)).toEqual(["name", "amount"]);
     expect(store.rows[0].values).toEqual({ name: "张三", amount: 100 });
     expect(rec.updates).toHaveLength(0);

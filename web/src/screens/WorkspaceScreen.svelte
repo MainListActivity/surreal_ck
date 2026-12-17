@@ -1,26 +1,19 @@
 <script lang="ts">
+  import LazyScreen from "../components/LazyScreen.svelte";
   import SideNav from "../components/SideNav.svelte";
+  import WorkspaceTrialReminder from "../components/quota/WorkspaceTrialReminder.svelte";
   import ActivityPanel from "../components/ActivityPanel.svelte";
-  import DashboardScreen from "../features/dashboard/WorkbookDashboardScreen.svelte";
   import { dashboardStore } from "../features/dashboard/lib/dashboard-store.svelte";
-  import AdminConsoleScreen from "./AdminConsoleScreen.svelte";
   import HomeScreen from "./HomeScreen.svelte";
-  import OfficeScreen from "./OfficeScreen.svelte";
-  import MeetingScreen from "../features/meeting/MeetingScreen.svelte";
-  import CaseWorkbenchScreen from "../features/case/CaseWorkbenchScreen.svelte";
-  import ContentEntryScreen from "./ContentEntryScreen.svelte";
-  import TemplatesScreen from "./TemplatesScreen.svelte";
+  import { shellCatalog } from "../lib/i18n/shell";
   import PlaceholderScreen from "./PlaceholderScreen.svelte";
-  import ProfileScreen from "./ProfileScreen.svelte";
-  import WorkspaceSettingsScreen from "./WorkspaceSettingsScreen.svelte";
-  import WorkspaceBillingScreen from "./WorkspaceBillingScreen.svelte";
   import { workbooksStore } from "../lib/workbooks.svelte";
   import {
     canWriteSharedStructure as canWriteSharedStructureFn,
     isWorkspaceAdmin as isWorkspaceAdminFn,
   } from "../lib/permissions.svelte";
   import type { WorkspacePage } from "../lib/route";
-  import { Lock, Trash2 } from "@lucide/svelte";
+  import { Lock, Trash2, Menu, Activity, X } from "@lucide/svelte";
   import { getCurrentWorkspace } from "../lib/workspace-store.svelte";
   import { pinWorkbook, readPinnedWorkbooks } from "../lib/workbook-home";
   import type { WorkbookRow } from "../lib/workbooks";
@@ -55,6 +48,11 @@
   const canWriteSharedStructure = $derived(canWriteSharedStructureFn());
   const canOpenAdminConsole = $derived(isWorkspaceAdminFn());
   let query = $state("");
+  let mobilePanel = $state<"navigation" | "activity" | null>(null);
+  function toggleSwitcher() {
+    if (window.matchMedia("(max-width: 960px)").matches) mobilePanel = "navigation";
+    wsPanelOpen = !wsPanelOpen;
+  }
   let wsPanelOpen = $state(false);
 
   const currentWorkspace = $derived(getCurrentWorkspace());
@@ -103,14 +101,30 @@
   }
 </script>
 
-<div class="workspace-shell">
+<svelte:window onkeydown={(event) => {
+  if (event.key === "Escape" && !event.defaultPrevented && !wsPanelOpen) mobilePanel = null;
+}} />
+
+<div class="workspace-shell" class:show-nav={mobilePanel === "navigation"} class:show-activity={page === "home" && mobilePanel === "activity"}>
+  <div class="mobile-bar">
+    <button type="button" aria-expanded={mobilePanel === "navigation"} onclick={() => (mobilePanel = mobilePanel === "navigation" ? null : "navigation")}>
+      {#if mobilePanel === "navigation"}<X size={18} />{:else}<Menu size={18} />{/if}
+      {$shellCatalog.messages.navigation}
+    </button>
+    {#if page === "home"}
+      <button type="button" aria-expanded={mobilePanel === "activity"} onclick={() => (mobilePanel = mobilePanel === "activity" ? null : "activity")}>
+        {#if mobilePanel === "activity"}<X size={18} />{:else}<Activity size={18} />{/if}
+        {$shellCatalog.messages.workspaceActivity}
+      </button>
+    {/if}
+  </div>
   <SideNav
     {page}
     {query}
     bind:wsPanelOpen
     {pinnedWorkbooks}
     allWorkbooks={workbooksStore.workbooks}
-    onnavigate={(target) => onnavigate?.(target)}
+    onnavigate={(target) => { mobilePanel = null; onnavigate?.(target); }}
     onnewdoc={() => void createBlankAndOpen()}
     onsearchchange={(q) => (query = q)}
     onpinworkbook={handlePinWorkbook}
@@ -119,6 +133,9 @@
   />
 
   <div class="workspace-content" class:meeting-content={page === "meeting"}>
+    {#if page === "home" || page === "docs" || page === "dashboard"}
+      <WorkspaceTrialReminder {slug} />
+    {/if}
     {#if page === "home"}
       <HomeScreen
         {query}
@@ -127,7 +144,7 @@
         onpin={handlePinWorkbook}
         ontemplates={() => onnavigate?.("templates")}
         onopenaichat={() => onopenaichat?.()}
-        onworkspaceclick={() => (wsPanelOpen = !wsPanelOpen)}
+        onworkspaceclick={toggleSwitcher}
       />
     {:else if page === "docs"}
       <HomeScreen
@@ -137,53 +154,93 @@
         onpin={handlePinWorkbook}
         ontemplates={() => onnavigate?.("templates")}
         onopenaichat={() => onopenaichat?.()}
-        onworkspaceclick={() => (wsPanelOpen = !wsPanelOpen)}
+        onworkspaceclick={toggleSwitcher}
       />
     {:else if page === "templates"}
-      <TemplatesScreen
-        onopen={(workbookId) => onopenworkbook?.(workbookId)}
-        onback={goHome}
-      />
+      <LazyScreen load={() => import("./TemplatesScreen.svelte")}>
+        {#snippet children(TemplatesScreen)}
+          <TemplatesScreen
+            onopen={(workbookId) => onopenworkbook?.(workbookId)}
+            onback={goHome}
+          />
+        {/snippet}
+      </LazyScreen>
     {:else if page === "content"}
-      <ContentEntryScreen onopen={(publicId) => onopencontent?.(publicId)} />
+      <LazyScreen load={() => import("./ContentEntryScreen.svelte")}>
+        {#snippet children(ContentEntryScreen)}
+          <ContentEntryScreen onopen={(publicId) => onopencontent?.(publicId)} />
+        {/snippet}
+      </LazyScreen>
     {:else if page === "dashboard"}
-      <DashboardScreen />
+      <LazyScreen load={() => import("../features/dashboard/WorkbookDashboardScreen.svelte")}>
+        {#snippet children(DashboardScreen)}
+          <DashboardScreen />
+        {/snippet}
+      </LazyScreen>
     {:else if page === "office"}
-      <OfficeScreen {slug} />
+      <LazyScreen load={() => import("./OfficeScreen.svelte")}>
+        {#snippet children(OfficeScreen)}
+          <OfficeScreen {slug} />
+        {/snippet}
+      </LazyScreen>
     {:else if page === "meeting"}
-      <MeetingScreen />
+      <LazyScreen load={() => import("../features/meeting/MeetingScreen.svelte")}>
+        {#snippet children(MeetingScreen)}
+          <MeetingScreen />
+        {/snippet}
+      </LazyScreen>
     {:else if page === "case"}
-      <CaseWorkbenchScreen onopenworkbook={(id) => onopenworkbook?.(id)} />
+      <LazyScreen load={() => import("../features/case/CaseWorkbenchScreen.svelte")}>
+        {#snippet children(CaseWorkbenchScreen)}
+          <CaseWorkbenchScreen onopenworkbook={(id) => onopenworkbook?.(id)} />
+        {/snippet}
+      </LazyScreen>
     {:else if page === "admin"}
-      <WorkspaceSettingsScreen />
+      <LazyScreen load={() => import("./WorkspaceSettingsScreen.svelte")}>
+        {#snippet children(WorkspaceSettingsScreen)}
+          <WorkspaceSettingsScreen />
+        {/snippet}
+      </LazyScreen>
     {:else if page === "admin-console"}
       {#if canOpenAdminConsole}
-        <AdminConsoleScreen />
+        <LazyScreen load={() => import("./AdminConsoleScreen.svelte")}>
+          {#snippet children(AdminConsoleScreen)}
+            <AdminConsoleScreen />
+          {/snippet}
+        </LazyScreen>
       {:else}
         <PlaceholderScreen
           icon={Lock}
-          title="需要管理员权限"
-          desc="SQL 控制台只对当前 workspace 的管理员开放。"
-          actionLabel="返回首页"
+          title={$shellCatalog.messages.pages.admin}
+          desc={$shellCatalog.messages.pages.consoleOnly}
+          actionLabel={$shellCatalog.messages.pages.back}
           onaction={goHome}
         />
       {/if}
     {:else if page === "billing"}
       {#key `${slug}:${canOpenBilling}`}
-        <WorkspaceBillingScreen
-          {slug}
-          workspaceName={currentWorkspace?.slug === slug ? currentWorkspace.name ?? slug : slug}
-          canManage={canOpenBilling}
-        />
+        <LazyScreen load={() => import("./WorkspaceBillingScreen.svelte")}>
+          {#snippet children(WorkspaceBillingScreen)}
+            <WorkspaceBillingScreen
+              {slug}
+              workspaceName={currentWorkspace?.slug === slug ? currentWorkspace.name ?? slug : slug}
+              canManage={canOpenBilling}
+            />
+          {/snippet}
+        </LazyScreen>
       {/key}
     {:else if page === "settings"}
-      <ProfileScreen />
+      <LazyScreen load={() => import("./ProfileScreen.svelte")}>
+        {#snippet children(ProfileScreen)}
+          <ProfileScreen />
+        {/snippet}
+      </LazyScreen>
     {:else if page === "trash"}
       <PlaceholderScreen
         icon={Trash2}
-        title="回收站待迁移"
-        desc="回收站功能尚未迁移。删除的工作簿将在后续版本可在此恢复。"
-        actionLabel="返回首页"
+        title={$shellCatalog.messages.pages.trashTitle}
+        desc={$shellCatalog.messages.pages.trashDesc}
+        actionLabel={$shellCatalog.messages.pages.back}
         onaction={goHome}
       />
     {/if}
@@ -194,6 +251,7 @@
 </div>
 
 <style>
+  .mobile-bar { display: none; }
   .workspace-shell {
     display: flex;
     height: 100vh;
@@ -210,5 +268,17 @@
 
   .meeting-content {
     overflow-y: auto;
+  }
+
+  @media (max-width: 960px) {
+    .workspace-shell { flex: 1; min-height: 0; flex-direction: column; }
+    .mobile-bar { display: flex; justify-content: space-between; padding: 4px 12px; background: var(--surface); border-bottom: 1px solid var(--border); }
+    .mobile-bar button { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 10px; color: var(--brand-strong); border: none; border-radius: 8px; background: transparent; }
+    .mobile-bar button[aria-expanded="true"] { background: var(--primary-light); }
+    .workspace-content { min-height: 0; }
+    .workspace-shell:not(.show-nav) :global(.side-nav),
+    .workspace-shell:not(.show-activity) :global(.activity-panel),
+    .show-nav .workspace-content, .show-activity .workspace-content { display: none; }
+    .workspace-shell :global(.side-nav), .workspace-shell :global(.activity-panel) { width: 100%; height: auto; min-height: 0; flex: 1; }
   }
 </style>

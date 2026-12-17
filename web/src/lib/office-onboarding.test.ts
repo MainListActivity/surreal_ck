@@ -2,6 +2,7 @@ import { createApiClient, OidcExpiredError } from "./api";
 import { describe, expect, test } from "bun:test";
 import type { SurrealConn } from "./surreal";
 import {
+  buildAnalysisBrief,
   createAssignedTask,
   derivePhase,
   diagnoseStall,
@@ -9,6 +10,7 @@ import {
   officeRoleRequestKey,
   ONBOARDING_ROLES,
   resolveImport,
+  retryOfficeTask,
   saveOnboardingGoal,
   dispatchTask,
   provisionOfficeEmployee,
@@ -382,5 +384,104 @@ describe("officeApi 路由拼接（JJI-008）", () => {
     expect(officeRequestErrorMessage(404, { message: "Workspace does not exist" })).toBe("Workspace does not exist");
     expect(officeRequestErrorMessage(503, null)).toContain("办公室服务暂时不可用（HTTP 503）");
     expect(officeRequestErrorMessage(418, null)).toContain("请求失败（HTTP 418）");
+  });
+});
+
+describe("buildAnalysisBrief（结构化 DDL 提案表单预校验）", () => {
+  test("无结构变更与三种结构化 op 产出合规 brief", () => {
+    expect(buildAnalysisBrief({ table: "ent_creditors" })).toEqual({
+      ok: true,
+      brief: { analysis: { table: "ent_creditors" } },
+    });
+    expect(buildAnalysisBrief({
+      table: "ent_creditors",
+      ddl: { op: "define_field", field: "risk_level", type: "string" },
+    })).toEqual({
+      ok: true,
+      brief: {
+        analysis: {
+          table: "ent_creditors",
+          change: { op: "define_field", table: "ent_creditors", field: "risk_level", type: "string" },
+        },
+      },
+    });
+    expect(buildAnalysisBrief({
+      table: "ent_creditors",
+      ddl: { op: "define_table", table: "ent_audit_log" },
+    })).toEqual({
+      ok: true,
+      brief: {
+        analysis: {
+          table: "ent_creditors",
+          change: { op: "define_table", table: "ent_audit_log" },
+        },
+      },
+    });
+    expect(buildAnalysisBrief({
+      table: "ent_creditors",
+      ddl: { op: "define_index", index: "idx_risk", fields: ["amount", "risk_level", "amount"] },
+    })).toEqual({
+      ok: true,
+      brief: {
+        analysis: {
+          table: "ent_creditors",
+          change: { op: "define_index", table: "ent_creditors", index: "idx_risk", fields: ["amount", "risk_level"] },
+        },
+      },
+    });
+  });
+
+  test("拒绝非法表名、保留字段、非法索引以及自由文本/SQL/JSON", () => {
+    expect(buildAnalysisBrief({ table: "creditors" })).toEqual({ ok: false, errorCode: "table-invalid" });
+    expect(buildAnalysisBrief({ table: "ent_a; REMOVE TABLE user" })).toEqual({ ok: false, errorCode: "table-invalid" });
+    expect(buildAnalysisBrief({
+      table: "ent_creditors",
+      ddl: { op: "define_field", table: "user", field: "x", type: "string" },
+    })).toEqual({ ok: false, errorCode: "ddl-table-invalid" });
+    expect(buildAnalysisBrief({
+      table: "ent_creditors",
+      ddl: { op: "define_field", field: "id", type: "string" },
+    })).toEqual({ ok: false, errorCode: "ddl-field-reserved" });
+    expect(buildAnalysisBrief({
+      table: "ent_creditors",
+      ddl: { op: "define_field", field: "DEFINE FIELD x", type: "string" },
+    })).toEqual({ ok: false, errorCode: "ddl-field-invalid" });
+    expect(buildAnalysisBrief({
+      table: "ent_creditors",
+      ddl: { op: "define_index", index: "idx_x", fields: [] },
+    })).toEqual({ ok: false, errorCode: "ddl-index-fields-invalid" });
+  });
+});
+
+describe("retryOfficeTask（失败任务重试换新键）", () => {
+  test("每次重试生成不同 requestKey 并经 JSON 体 POST 到 dispatch", async () => {
+    const sent: Array<{ param: { slug: string; taskId: string }; json?: { requestKey?: string } }> = [];
+    const api = {
+      workspaces: {
+        ":slug": {
+          office: {
+            bootstrap: { $post: async () => ({ ok: true, status: 200, json: async () => ({}) }) },
+            tasks: {
+              ":taskId": {
+                dispatch: {
+                  $post: async (input: { param: { slug: string; taskId: string }; json?: { requestKey?: string } }) => {
+                    sent.push(input);
+                    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+                  },
+                },
+              },
+            },
+          },
+          employees: { $post: async () => ({ ok: true, status: 200, json: async () => ({}) }) },
+        },
+      },
+    } as ApiLike;
+    const r1 = await retryOfficeTask(api, "acme", "office_task:t1");
+    const r2 = await retryOfficeTask(api, "acme", "office_task:t1");
+    expect(r1.ok).toBe(true);
+    expect(r2.ok).toBe(true);
+    expect(r1.requestKey).not.toBe(r2.requestKey);
+    expect(sent[0]?.json?.requestKey).toBe(r1.requestKey);
+    expect(sent[1]?.json?.requestKey).toBe(r2.requestKey);
   });
 });

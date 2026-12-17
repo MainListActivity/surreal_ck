@@ -12,6 +12,7 @@ import {
 
 export type ContentReaderEntitlement = {
   revision: number;
+  generation?: string;
   digest: string;
   resolverVersion: string;
   effectiveUntilSeconds: number | null;
@@ -34,6 +35,7 @@ export type ContentReaderTarget = {
 
 export type ContentReaderProjectionWrite = {
   workspaceId: string;
+  generation?: string;
   revision: string;
   revisionNumber: number;
   digest: string;
@@ -71,6 +73,13 @@ function fail(error: ContentReaderError): { ok: false; error: ContentReaderError
   return { ok: false, error };
 }
 
+/** IdP 与平台 gate 使用完全相同的权益租约版本。交付复核不能只比数字前缀。 */
+export function formatContentReaderLeaseRevision(revisionNumber: number, generation?: string) {
+  const revision = formatEntitlementRevision(revisionNumber);
+  if (!revision.ok || !generation) return revision;
+  return { ok: true as const, entitlementRevision: revision.entitlementRevision + ":" + generation };
+}
+
 export function planContentReaderExchange(input: {
   body: unknown;
   subject: string;
@@ -103,8 +112,9 @@ export function planContentReaderExchange(input: {
   if (!entitlement || !entitlement.digest.startsWith("sha256:") || entitlement.resolverVersion.length === 0) {
     return fail("entitlement_absent");
   }
-  const revision = formatEntitlementRevision(entitlement.revision);
+  const revision = formatContentReaderLeaseRevision(entitlement.revision, entitlement.generation);
   if (!revision.ok) return fail(revision.error);
+  const leaseRevision = revision.entitlementRevision;
   const permissions = contentReaderPermissions({
     contentActions: entitlement.contentActions,
     aiActions: entitlement.aiActions,
@@ -142,13 +152,14 @@ export function planContentReaderExchange(input: {
       leaseEndSeconds: lease.leaseEndSeconds,
       idp: {
         workspaceId: input.workspaceDb,
-        entitlementRevision: revision.entitlementRevision,
+        entitlementRevision: leaseRevision,
         leaseEndSeconds: lease.leaseEndSeconds,
         database: input.database,
       },
       write: {
         workspaceId: input.workspaceDb,
-        revision: revision.entitlementRevision,
+        generation: entitlement.generation,
+        revision: leaseRevision,
         revisionNumber: entitlement.revision,
         digest: entitlement.digest,
         resolverVersion: entitlement.resolverVersion,
@@ -174,7 +185,7 @@ export function planContentReaderExchange(input: {
         namespace: input.namespace,
         database: input.database,
         workspaceId: input.workspaceDb,
-        entitlementRevision: revision.entitlementRevision,
+        entitlementRevision: leaseRevision,
         digest: entitlement.digest,
         leaseEndSeconds: lease.leaseEndSeconds,
         contentPublicId: parsed.data.contentPublicId,

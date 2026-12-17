@@ -1,0 +1,281 @@
+import { expect, test } from "@playwright/test";
+
+const entry = /\/assets\/main-[\w-]+\.js$/u;
+const path = "/auth/login?signedOut=1";
+
+for (const [name, pattern] of [
+  ["入口 404", entry],
+  ["入口连接中断", entry],
+  ["静态依赖", "preload"],
+  ["动态分包", /\/assets\/login-(?!loop-)[\w-]+\.js$/u],
+  ["持续失败", entry],
+] as const) {
+  test(name, async ({ page, request }) => {
+    let navigations = 0;
+    let refreshes = 0;
+    page.on("framenavigated", frame => {
+      if (frame === page.mainFrame()) navigations++;
+    });
+    // Vite may rename the static dependency when the module graph changes.
+    const match = pattern === "preload"
+      ? (await (await request.get(path)).text()).match(/<link rel="modulepreload"[^>]*href="(\/assets\/[\w-]+\.js)"/u)?.[1]
+      : pattern;
+    if (!match) throw new Error("Missing static module preload");
+    await page.route(match, route => {
+      if (route.request().resourceType() === "fetch") {
+        refreshes++;
+        return route.continue();
+      }
+      if (navigations > (name === "持续失败" ? 2 : 1)) return route.continue();
+      return name === "入口 404" ? route.fulfill({ status: 404 }) : route.abort("connectionclosed");
+    });
+    await page.goto(path, { waitUntil: "commit" });
+    if (name === "持续失败") {
+      await expect(page.getByRole("alert")).toContainText("Page failed to load");
+      expect(navigations).toBe(2);
+      await page.getByRole("button", { name: "重新加载 / Reload" }).click();
+    }
+    await expect(page.locator("#app h1")).toBeVisible();
+    expect(navigations).toBe(name === "持续失败" ? 3 : 2);
+    expect(refreshes).toBe(1);
+    await expect(page.locator("#boot")).toHaveCount(0);
+  });
+}
+
+test("慢网显示等待提示，最终正常挂载且不刷新", async ({ page }) => {
+  let navigations = 0;
+  page.on("framenavigated", frame => {
+    if (frame === page.mainFrame()) navigations++;
+  });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route(entry, async route => {
+    await gate;
+    await route.continue();
+  });
+  await page.goto(path, { waitUntil: "commit" });
+  await expect(page.locator("#boot .slow")).toBeVisible({ timeout: 12_000 });
+  release();
+  await expect(page.locator("#app h1")).toBeVisible();
+  expect(navigations).toBe(1);
+  await expect(page.locator("#boot")).toHaveCount(0);
+});
+
+for (const asset of ["js", "css"]) {
+  test(`挂载后路由 ${asset === "js" ? "JS 返回 Pages 的 200 HTML" : "CSS 预加载中断"}，仅确认后重载`, async ({ page }) => {
+    let navigations = 0;
+    let refreshes = 0;
+    let preloads = 0;
+    page.on("framenavigated", frame => {
+      if (frame === page.mainFrame()) navigations++;
+    });
+    await page.exposeFunction("reportPreloadFailure", () => { preloads++; });
+    await page.addInitScript(() => {
+      window.addEventListener("vite:preloadError", () => {
+        void (window as Window & { reportPreloadFailure?: () => Promise<void> }).reportPreloadFailure?.();
+      });
+    });
+    await page.route("**/api/rum/error", route => route.fulfill({ status: 204 }));
+    await page.route("**/api/discover/**", route => route.fulfill({ status: 503, json: {} }));
+    await page.route(`**/assets/DiscoverScreen-*.${asset}`, route => {
+      if (route.request().resourceType() === "fetch") {
+        refreshes++;
+      }
+      if (navigations > 1) return route.continue();
+      if (asset === "css") return route.abort("connectionclosed");
+      return route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>SPA</title>" });
+    });
+    await page.goto("/discover?qa=1#section", { waitUntil: "commit" });
+    await expect(page.locator(".runtime-update")).toBeVisible();
+    await expect(page.locator("#app [role=alert]")).toContainText(/页面资源加载失败|This page couldn’t load/);
+    await expect(page.locator("#boot")).toHaveCount(0);
+    expect(refreshes).toBe(0);
+    expect(preloads).toBeGreaterThanOrEqual(1);
+    expect(navigations).toBe(1);
+    page.once("dialog", dialog => dialog.accept());
+    await page.getByRole("button", { name: /重新加载|Reload/ }).click();
+    await expect(page.locator("main.discover h1")).toBeVisible();
+    await expect(page).toHaveURL(/\/discover\?qa=1#section$/u);
+    expect(navigations).toBe(2);
+  });
+}
+
+test("已登录冷启动在 App 分包返回前读取工作区，挂载后不重复请求", async ({ page }) => {
+  await page.addInitScript(() => {
+    sessionStorage.setItem("oidc.access_token", "fixture");
+    sessionStorage.setItem("oidc.exp", String(Math.floor(Date.now() / 1000) + 3600));
+  });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let lists = 0;
+  await page.route("**/assets/App-*.js", async (route) => {
+    await gate;
+    await route.continue();
+  });
+  await page.route("**/api/session/workspaces", (route) => {
+    lists++;
+    return route.fulfill({ json: { workspaces: [], canCreate: false } });
+  });
+  try {
+    await page.goto("/w/alpha", { waitUntil: "commit" });
+    await expect.poll(() => lists).toBe(1);
+  } finally {
+    release();
+  }
+  await expect(page.locator("main.no-workspace")).toBeVisible();
+  expect(lists).toBe(1);
+});
+
+test("工作区依赖在入口执行和样式表返回前预载，登录页不预载工作区客户端", async ({ page }) => {
+  await page.addInitScript(() => {
+    sessionStorage.setItem("oidc.exp", String(Math.floor(Date.now() / 1000) + 3600));
+  });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(/\/assets\/main-[\w-]+\.(?:js|css)$/u, async (route) => {
+    await gate;
+    await route.continue().catch(() => undefined);
+  });
+  const hints = page.locator('link[rel="modulepreload"]');
+  try {
+    await page.goto("/w/alpha/wb/test", { waitUntil: "commit" });
+    for (const chunk of ["auth", "route", "api", "App"]) {
+      await expect(hints.and(page.locator(`[href^="/assets/${chunk}-"]`))).toHaveCount(1);
+    }
+    await expect(hints.and(page.locator('[href*="EditorScreen-"], [href*="WorkspaceScreen-"]'))).toHaveCount(0);
+    await page.goto(path, { waitUntil: "commit" });
+    await expect(page.locator("#boot")).toHaveCount(1);
+    await expect(hints.and(page.locator('[href^="/assets/api-"]'))).toHaveCount(0);
+  } finally {
+    release();
+  }
+});
+
+for (const [status, language] of [[502, "zh"], [503, "en"]] as const) {
+  test(`API ${status} for 20s: stay signed in, recover bootstrap and preserve edits`, async ({ page, context, baseURL }) => {
+    await context.addCookies([{ name: "mp_lang", value: language, url: baseURL! }]);
+    await page.clock.install();
+    await page.addInitScript(() => {
+      sessionStorage.setItem("oidc.access_token", "fixture");
+      sessionStorage.setItem("oidc.exp", String(Math.floor(Date.now() / 1000) + 3600));
+    });
+    let offline = true;
+    let writes = 0;
+    let probes = 0;
+    let loads = 0;
+    page.on("framenavigated", frame => { if (frame === page.mainFrame()) loads++; });
+    await page.route("**/api/**", route => {
+      const req = route.request();
+      const path = new URL(req.url()).pathname;
+      if (path === "/api/health") probes++;
+      if (req.method() === "POST" && path === "/api/example") writes++;
+      if (offline) return route.fulfill({ status, body: "Bad Gateway" });
+      return route.fulfill({ json: path === "/api/health" ? { status: "ok", surrealdb: "up" } :
+        path === "/api/session/workspaces" ? { workspaces: [], canCreate: true } : path === "/api/pro-trial/accounts" ? [{ key: "example", name: "Example" }] :
+        path === "/api/pro-trial/preview" ? {
+          revision: "1", researchRate: 1, startedAt: "2026-12-14T00:00:00Z", endsAt: "2026-12-21T00:00:00Z",
+          allowance: 100, collections: [], capacity: [], reminderHours: [], excludes: [], expiry: "", fixture: true,
+        } : {} });
+    });
+    const path = "/w/alpha/wb/test?view=grid#row";
+    await page.goto(path);
+    const banner = page.locator(".service-outage");
+    const text = language === "zh" ? "服务暂时不可用，正在重试…" : "Service temporarily unavailable. Retrying…";
+    async function recover() {
+      await expect(banner).toHaveText(text);
+      await expect(banner).toBeVisible();
+      await page.clock.fastForward(19_999);
+      await expect(banner).toBeVisible();
+      await expect(page).toHaveURL(path);
+      await page.clock.fastForward(1);
+      offline = false;
+      await page.clock.fastForward(15_000);
+      await expect(banner).toHaveCount(0);
+      expect(await page.evaluate(() => sessionStorage.getItem("oidc.access_token"))).toBe("fixture");
+    }
+    await recover();
+    await page.locator("main.no-workspace button").first().click();
+    const draft = page.getByPlaceholder("litigation");
+    await draft.fill("draft-not-submitted");
+    offline = true;
+    const codes = await page.evaluate(() => Promise.all(["GET", "POST"].map(async method =>
+      (await fetch("/api/example", { method })).status)));
+    expect(codes).toEqual([status, status]);
+    await expect(draft).toHaveValue("draft-not-submitted");
+    await recover();
+    await expect(draft).toHaveValue("draft-not-submitted");
+    expect(writes).toBe(1);
+    expect(loads).toBe(1);
+    expect(probes).toBeGreaterThanOrEqual(2);
+  });
+}
+
+test("connection refusal shares one recovery loop, ignoring aborts and non-API failures", async ({ page }) => {
+  await page.clock.install();
+  let checks = 0;
+  await page.route("**/api/health", r => {
+    checks++;
+    if (checks === 1) return r.fulfill({ body: "<html>SPA</html>" });
+    if (checks === 2) return r.fulfill({ json: { status: "degraded", surrealdb: "down" } });
+    return r.fulfill({ json: { status: "ok", surrealdb: "up" } });
+  });
+  await page.route("**/api/unreachable", r => r.abort("connectionrefused"));
+  await page.route("**/other", r => r.fulfill({ status: 502 }));
+  await page.goto("/form");
+  await expect(page.locator(".placeholder")).toBeVisible();
+  const banner = page.locator(".service-outage");
+  await page.evaluate(async () => {
+    await fetch("/other");
+    await fetch("/api/unreachable", { signal: AbortSignal.abort() }).catch(() => {});
+  });
+  await expect(banner).toHaveCount(0);
+  await page.evaluate(() => Promise.allSettled([fetch("/api/unreachable"), fetch("/api/unreachable")]));
+  await expect(banner).toBeVisible();
+  await page.clock.fastForward(1000);
+  await expect.poll(() => checks).toBe(1);
+  await expect(banner).toBeVisible();
+  await page.clock.fastForward(3000);
+  await expect.poll(() => checks).toBe(2);
+  await expect(banner).toBeVisible();
+  await page.clock.fastForward(5000);
+  await expect(banner).toHaveCount(0);
+  expect(checks).toBe(3);
+});
+
+test("旧页五分钟检测新发布，保留编辑直到确认刷新", async ({ page }) => {
+  await page.clock.install();
+  let sha = "a".repeat(40);
+  let requests = 0;
+  let loads = 0;
+  page.on("framenavigated", frame => { if (frame === page.mainFrame()) loads++; });
+  await page.route("**/runtime-version.json", route => {
+    requests++;
+    return route.fulfill({ json: { sha } });
+  });
+  await page.goto("/auth/login?signedOut=1&lang=zh");
+  await expect(page.locator("#app h1")).toBeVisible();
+  const banner = page.locator(".runtime-update");
+  await expect(banner).toHaveCount(0);
+  expect(requests).toBe(1);
+  await page.evaluate(() => {
+    const input = document.createElement("input");
+    input.id = "draft";
+    document.body.append(input);
+    input.focus();
+    input.value = "未保存";
+  });
+  sha = "b".repeat(40);
+  await page.clock.fastForward(300_000);
+  await expect(banner).toContainText("有新版本，刷新后生效");
+  expect(requests).toBe(2);
+  await expect(page.locator("#draft")).toBeFocused();
+  page.once("dialog", dialog => dialog.dismiss());
+  await banner.getByRole("button").click();
+  await expect(page.locator("#draft")).toHaveValue("未保存");
+  await page.clock.fastForward(300_000);
+  expect(requests).toBe(2);
+  expect(loads).toBe(1);
+  page.once("dialog", dialog => dialog.accept());
+  await banner.getByRole("button").click();
+  await expect.poll(() => loads).toBe(2);
+});

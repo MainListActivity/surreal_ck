@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "audit_cutoff": "2026-12-15T05:01:24Z",
+  "git": {
+    "head_sha": "f40a5bd58008969c76277e1c656e8b44548e6d10",
+    "commits": 0
+  },
+  "runs": {
+    "cursor_id": 49467505083,
+    "retry_ids": [],
+    "permanent_gap_ids": [],
+    "scanned_count": 0
+  },
+  "artifacts": {
+    "cursor_id": 16845860147,
+    "retry_ids": [],
+    "permanent_gap_ids": [16719384933],
+    "scanned_count": 0
+  }
+}

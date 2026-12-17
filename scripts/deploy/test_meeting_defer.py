@@ -36,6 +36,14 @@ class Policy(unittest.TestCase):
         for slot in [Slot(170,180,170),Slot(99,88,200),Slot(True,100,200)]:
             self.assertIsNone(defer(self.c,slot,self.f,**self.args))
 
+    def test_no_backdated_slots_or_boolean_run_identity(self):
+        for now in (100, 110, 169):
+            self.assertIsNone(defer(self.c, self.slot, self.f, **(self.args | {"now": now})))
+        for key in ("source_attempt", "quality_attempt"):
+            fake = replace(self.f, latest=replace(self.c, **{key: True}))
+            self.assertIsNone(defer(self.c, self.slot, fake, **self.args))
+            self.assertEqual(claim(self.row, fake, now=100, enabled=True, live_gate="clear").phase, "stopped")
+
     def test_guard_evidence_at_both_boundaries(self):
         for k, vals in {
             "main_head":[None,"c"*40],"latest":[None,replace(self.c,bundle_sha256="c"*64),replace(self.c,quality_attempt=2),

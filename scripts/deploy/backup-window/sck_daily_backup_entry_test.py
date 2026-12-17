@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""v1 ↔ v2 每日备份入口等价性测试。
+"""v1 ↔ v3 每日备份入口等价性测试。
 
 v1 是主机-only 脚本（不在仓库）；本测试把用户验收的四条 v1 语义固化为对
-v2 入口（sck-surrealdb-daily-backup）的契约断言，防止回退：
+v3 入口（sck-surrealdb-daily-backup，纯屏障方案 A）的契约断言，防止回退：
 1. 备份进程以 ubuntu 运行（su），编排器以 root 运行；
 2. fork SHA 每次从 capabilities 实时读取，禁止静态 pin 文件；
 3. 回执三件套：backup-<UTC>.json + latest.json，stdout 回执原文，0600；
@@ -31,7 +31,7 @@ class EntryEquivalenceTest(unittest.TestCase):
     def test_backup_runs_as_ubuntu_via_su(self):
         self.assertIn("/bin/su -s /bin/bash ubuntu -c", self.src)
         # 编排器在 su 之外（root 身份）
-        orchestrator = self.src.index("sck_backup_window.py run")
+        orchestrator = self.src.index("sck_backup_quiesce.py run")
         su = self.src.index("/bin/su -s /bin/bash ubuntu")
         self.assertLess(orchestrator, su)
 
@@ -163,8 +163,9 @@ class QuiesceEntryTest(unittest.TestCase):
         content = self.ENTRY.read_text()
         self.assertIn("--quiesce-credentials /etc/surreal-ck-backup/root-credentials.json", content,
                       "入口未传 quiesce root 凭证——写静止屏障不会激活，在途写无终结保证")
-        self.assertIn("--quiesce-timeout 60", content, "屏障超时默认值缺失/被改")
-        self.assertIn("--quiesce-lease 900", content, "屏障租约默认值缺失/被改")
+        self.assertIn("--quiesce-timeout 30", content, "屏障超时默认值缺失/被改")
+        self.assertIn("--quiesce-lease 300", content, "屏障租约默认值缺失/被改")
+        self.assertIn("--hard-cap 20", content, "写暂停硬上限缺失/被改——超过心跳老化阈值会有恢复噪音")
 
     def test_entry_no_longer_uses_fixed_settle(self):
         content = self.ENTRY.read_text()

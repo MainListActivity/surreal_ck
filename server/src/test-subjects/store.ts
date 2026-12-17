@@ -13,6 +13,10 @@ export interface TestSubjectRow {
   email: string | null;
   expires_at: string;
   origin: string | null;
+  purge_in_progress?: boolean;
+  purge_step?: string | null;
+  purge_error?: string | null;
+  purge_updated_at?: unknown;
 }
 
 function rows(result: unknown): Record<string, unknown>[] {
@@ -25,7 +29,7 @@ export async function findTestSubject(
   subject: string,
 ): Promise<TestSubjectRow | null> {
   const result = await db.query(
-    `SELECT id, subject, email, expires_at, origin FROM test_subject WHERE subject = $subject LIMIT 1;`,
+    `SELECT id, subject, email, expires_at, origin, purge_in_progress, purge_step, purge_error, purge_updated_at FROM test_subject WHERE subject = $subject LIMIT 1;`,
     { subject },
   );
   const row = rows(result)[0];

@@ -1,3 +1,4 @@
+import { meetingRuntime } from "../i18n/meeting-runtime";
 import type { MeetingSfuRoom, RosterMeetingCommand, RosterMeetingModeration } from "@surreal-ck/shared";
 import { refresh } from "../auth";
 import type { Locale } from "../i18n/locale";
@@ -33,7 +34,7 @@ export function createRosterAdminApi(slug: string, getToken: () => Promise<strin
   const passPath = (meeting: string, id: string) => `${meetingPath(meeting)}/passes/${encodeURIComponent(id)}`;
   async function request(path: string, method?: "POST" | "PUT" | "DELETE", body?: unknown, streaming?: boolean, signal?: AbortSignal, language?: Locale) {
     const token = await getToken();
-    if (!token) throw new RosterRequestError(401, "请重新登录后再管理名册会议");
+    if (!token) throw new RosterRequestError(401, meetingRuntime().manageSignIn);
     return rosterRequest(base + path, { token, method, body, fetcher, streaming, signal, language });
   }
   async function json<T>(path: string, method?: "POST", body?: unknown, signal?: AbortSignal) {
@@ -84,7 +85,7 @@ export function createRosterAdminApi(slug: string, getToken: () => Promise<strin
       const origin = "https://meeting.invalid";
       const grant = typeof url === "string" && url.startsWith("/") && !url.startsWith("//") ? new URL(url, origin) : null;
       if (grant?.origin !== origin || grant.pathname !== `${base}${path}/download` || !grant.search || grant.hash) {
-        throw new Error("会议存证下载链接无效");
+        throw new Error(meetingRuntime().invalidDownload);
       }
       return request(`${path}/download${grant.search}`, undefined, undefined, true);
     },

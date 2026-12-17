@@ -1,4 +1,9 @@
 <script lang="ts">
+  import { locale } from "../lib/i18n/locale";
+  import { quotaMessages } from "../lib/i18n/quota";
+  import { trialText } from "../lib/i18n/trial-text";
+  const copy = $derived(quotaMessages[$locale].account);
+  import { startIdleRefresh } from "../lib/idle-refresh";
   import { onMount } from "svelte";
   import {
     ArrowLeft,
@@ -16,8 +21,6 @@
     syncPresentation,
   } from "../lib/quota/presentation";
 
-  const POLL_INTERVAL_MS = 60_000;
-
   let {
     accountKey,
     onback,
@@ -31,74 +34,75 @@
   let view = $state<QuotaApiBillingView | null>(null);
   let loading = $state(true);
   let refreshing = $state(false);
-  let error = $state("");
+  let reading = $state(false);
+  let failure = $state.raw<{ cause: unknown } | null>(null);
+  const error = $derived(failure ? quotaApiErrorMessage(failure.cause, $locale) : "");
 
-  async function load(force: boolean) {
+  async function load(force: boolean): Promise<"ok" | "backoff"> {
+    if (reading) return "ok";
+    reading = true;
     if (force) refreshing = true;
     else if (!view) loading = true;
-    error = "";
+    failure = null;
     try {
       view = await loadBillingQuota(accountKey, force);
+      return "ok";
     } catch (cause) {
-      error = quotaApiErrorMessage(cause);
+      failure = { cause };
+      return "backoff";
     } finally {
       loading = false;
       refreshing = false;
+      reading = false;
     }
   }
 
-  onMount(() => {
-    void load(false);
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void load(false);
-    }, POLL_INTERVAL_MS);
-    return () => window.clearInterval(timer);
-  });
+  onMount(() => startIdleRefresh("quota", () => load(false)));
 </script>
 
 <div class="billing-page">
   <header class="topbar">
     <button type="button" class="back" onclick={() => onback?.()}>
-      <ArrowLeft size={16} />返回工作区
+      <ArrowLeft size={16} />{copy.back}
     </button>
-    <div class="brand"><Building2 size={17} /><strong>计费账户配额</strong></div>
-    <button type="button" class="refresh" disabled={refreshing} onclick={() => void load(true)}>
-      <span class:spinning={refreshing}><RefreshCw size={14} /></span>刷新
+    <div class="brand"><Building2 size={17} /><strong>{copy.title}</strong></div>
+    <button type="button" class="refresh" disabled={reading} onclick={() => void load(true)}>
+      <span class:spinning={refreshing}><RefreshCw size={14} /></span>{copy.refresh}
     </button>
   </header>
 
   <main>
     {#if error}
       <section class="empty error">
-        <h1>无法读取计费账户</h1>
+        <h1>{copy.unavailable}</h1>
         <p>{error}</p>
-        <button type="button" onclick={() => void load(false)}>重试</button>
+        <button type="button" onclick={() => void load(false)}>{copy.retry}</button>
       </section>
     {:else if loading}
-      <section class="empty"><p>正在组合订阅与原生用量…</p></section>
+      <section class="empty"><p>{copy.loading}</p></section>
     {:else if view}
       <section class="hero">
-        <span class="eyebrow"><ShieldCheck size={13} />Billing capability</span>
+        <span class="eyebrow"><ShieldCheck size={13} />{copy.eyebrow}</span>
         <h1>{view.billing_account.name}</h1>
-        <p>{view.billing_account.account_key} · 当前账户负责 {view.workspaces.length} 个工作区的资源权益</p>
-        <small><Clock3 size={12} />汇总于 {formatQuotaDate(view.observed_at)}</small>
+        <p>{view.billing_account.account_key} · {copy.covers(view.workspaces.length)}</p>
+        <small><Clock3 size={12} />{copy.observed} {formatQuotaDate(view.observed_at, $locale)}</small>
       </section>
 
       <section class="allocation">
         <div class="section-head">
           <div>
-            <h2>工作区分配</h2>
-            <p>仅展示计划、订阅状态和聚合利用率；未加入的工作区不会泄露物理表名或逐表记录数。</p>
+            <h2>{copy.allocation}</h2>
+            <p>{copy.intro}</p>
           </div>
         </div>
 
-        <div class="table" role="table" aria-label="计费账户工作区分配">
+        <div class="table" role="table" aria-label={copy.label}>
           <div class="table-head" role="row">
-            <span>工作区</span><span>计划与订阅</span><span>容量</span><span>同步</span><span>观测</span>
+            <span>{copy.workspace}</span><span>{copy.plan}</span><span>{copy.capacity}</span><span>{copy.sync}</span><span>{copy.data}</span>
           </div>
           {#each view.workspaces as item (item.workspace.id)}
-            {@const capacity = capacityPresentation(item.utilization.capacity)}
-            {@const sync = syncPresentation(item.statuses.sync)}
+            {@const capacity = capacityPresentation(item.utilization.capacity, $locale)}
+            {@const sync = syncPresentation(item.statuses.sync, $locale)}
             <button
               type="button"
               class="table-row"
@@ -110,30 +114,30 @@
                 <small>{item.workspace.slug}</small>
               </div>
               <div>
-                <strong>{item.plan_name ?? "尚未分配"}</strong>
+                <strong>{item.plan_name ? trialText(item.plan_name, $locale) : copy.none}</strong>
                 <small>
-                  {item.subscription_status ?? "状态未知"}
-                  {#if item.subscription?.grace_until} · 宽限至 {formatQuotaDate(item.subscription.grace_until)}
-                  {:else if item.subscription?.cancel_at} · 取消于 {formatQuotaDate(item.subscription.cancel_at)}
-                  {:else if item.subscription?.current_period_end} · 周期至 {formatQuotaDate(item.subscription.current_period_end)}
+                  {item.subscription_status ?? copy.status}
+                  {#if item.subscription?.grace_until} · {copy.grace} {formatQuotaDate(item.subscription.grace_until, $locale)}
+                  {:else if item.subscription?.cancel_at} · {copy.cancel} {formatQuotaDate(item.subscription.cancel_at, $locale)}
+                  {:else if item.subscription?.current_period_end} · {copy.period} {formatQuotaDate(item.subscription.current_period_end, $locale)}
                   {/if}
                 </small>
               </div>
               <div>
                 <strong data-tone={capacity.tone}>{capacity.label}</strong>
-                <small>{item.utilization.highest_percent === null ? "暂不可确认" : `${item.utilization.highest_percent}%`}</small>
+                <small>{item.utilization.highest_percent === null ? copy.unknown : `${item.utilization.highest_percent}%`}</small>
               </div>
               <div>
                 <strong data-tone={sync.tone}>{sync.label}</strong>
-                <small>{item.statuses.ledger ?? "账本未知"}</small>
+                <small>{item.statuses.ledger ?? copy.ledger}</small>
               </div>
               <div>
-                <strong>{item.utilization.usage_trusted ? "可信" : "未知"}</strong>
-                <small>{item.utilization.stale ? "已陈旧" : "最近观测"}</small>
+                <strong>{item.utilization.usage_trusted ? copy.trusted : copy.unsure}</strong>
+                <small>{item.utilization.stale ? copy.stale : copy.recent}</small>
               </div>
             </button>
           {:else}
-            <div class="no-rows">当前账户没有 active 或 scheduled 工作区分配。</div>
+            <div class="no-rows">{copy.empty}</div>
           {/each}
         </div>
       </section>
@@ -220,5 +224,9 @@
     .table-row { grid-template-columns: 1fr 1fr; }
     .topbar { padding: 0 12px; }
     .brand strong { display: none; }
+  }
+
+  @media (max-width: 960px) {
+    button { min-height: 40px; min-width: 40px; }
   }
 </style>

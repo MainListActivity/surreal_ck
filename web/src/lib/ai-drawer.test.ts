@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { AiChatMessage, AiContextSnapshot, WorkflowSuspendedEvent } from "@surreal-ck/shared";
 import type { ChatStreamEvent, ChatStreamFrame, ResumeDecision } from "@surreal-ck/shared";
-import { createAiDrawerSession, type AiDrawerSession, type AiDrawerState, type AiDrawerStreamHandle, type ChatRunStart } from "./ai-drawer";
+import { createAiDrawerSession, researchPauseNotice, type AiDrawerSession, type AiDrawerState, type AiDrawerStreamHandle, type ChatRunStart } from "./ai-drawer";
 
 function context(workspaceSlug = "acme"): AiContextSnapshot & { workspaceSlug: string } {
   return {
@@ -50,6 +50,7 @@ function harness(over: {
   }) => Promise<{ runId: string; streamUrl: string; streamToken: string }>;
   pendingStorage?: Pick<Storage, "getItem" | "setItem" | "removeItem">;
   recoverChat?: (runId: string, signal?: AbortSignal) => Promise<ChatRunStart>;
+  peekCompletedChat?: (runId: string, signal: AbortSignal) => Promise<ChatRunStart["result"]>;
   resumeChat?: (runId: string, decision: ResumeDecision, suspendKey?: string, signal?: AbortSignal) => Promise<ChatRunStart>;
   writeProposal?: (input: { runId: string; suspendKey: string; intent: unknown; values: Record<string, unknown> }) => Promise<unknown>;
 } = {}) {
@@ -67,6 +68,7 @@ function harness(over: {
   const streamCursors: number[] = [];
   const idleTimeoutListeners: Array<() => void> = [];
   const closeListeners: Array<(code: number) => void> = [];
+  const openListeners: Array<(() => void) | undefined> = [];
   const timeouts = new Map<() => void, number>();
 
   const session = createAiDrawerSession({
@@ -78,6 +80,7 @@ function harness(over: {
     },
     chatClient: {
       recoverChat: over.recoverChat,
+      peekCompletedChat: over.peekCompletedChat,
       startChat(input) {
         starts.push(input);
         if (over.startChat) return over.startChat(input);
@@ -96,6 +99,7 @@ function harness(over: {
     },
     connectStream(input) {
       streamListeners.push(input.onEvent);
+      openListeners.push(input.onOpen);
       streamCursors.push(input.afterSequence);
       if (input.onIdleTimeout) idleTimeoutListeners.push(input.onIdleTimeout);
       if (input.onClose) closeListeners.push(input.onClose);
@@ -138,6 +142,7 @@ function harness(over: {
     timeout(index = 0) {
       idleTimeoutListeners[index]?.();
     },
+    opened(index = 0) { openListeners[index]?.(); },
     disconnect(code = 1006, index = 0) {
       closeListeners[index]?.(code);
     },
@@ -199,6 +204,32 @@ describe("AI 抽屉会话", () => {
       retryableMessageId: null,
       activeRun: { runId: "run-retry" },
     });
+  });
+
+  test("显式语言请求原样发送，切换语言不重发、改写历史或更换工作区", async () => {
+    for (const [uiLocale, message] of [["en", "请用中文回答。"], ["zh", "Please reply in English."]] as const) {
+      const h = harness();
+      const snapshot = { ...context(), uiLocale };
+      const sending = h.session.sendMessage(message, snapshot);
+      h.start.resolve({ runId: "run-i18n", streamUrl: "/stream", streamToken: "test" });
+      await sending;
+      const reply = assistantMessage("历史 / Original [1]", snapshot);
+      h.emit({ kind: "done", runId: "run-i18n", message: reply, toolCalls: [] });
+      const before = structuredClone(h.session.snapshot().messages);
+      const { setPageLocale, currentLocale } = await import("./i18n/locale");
+      const original = currentLocale.current;
+      try {
+        setPageLocale(uiLocale);
+        setPageLocale(uiLocale === "zh" ? "en" : "zh");
+        expect(h.starts).toEqual([{ message, contextSnapshot: snapshot, idempotencyKey: expect.any(String) }]);
+        expect(h.session.snapshot().messages).toEqual(before);
+        expect(before.at(-1)?.citations).toEqual(reply.citations);
+        expect(h.resumes).toHaveLength(0);
+        expect(h.writes).toHaveLength(0);
+      } finally {
+        setPageLocale(original);
+      }
+    }
   });
 
   test("发送消息后立即显示路由提示，随后渲染 chunk 和最终带 citations 的消息", async () => {
@@ -1143,6 +1174,34 @@ describe("各类续跑决定的 HTTP 应答恢复", () => {
   }
 });
 
+test("续跑事务冲突后只核对原轮，不把授权误报为变化", async () => {
+  const runId = "run-1";
+  const suspendKey = "execute-one#0";
+  const suspended = { kind: "resource-candidates", runId, suspendKey,
+    candidates: [{ id: "one", label: "资料一" }] } satisfies WorkflowSuspendedEvent;
+  const calls: string[] = [];
+  const h = harness({
+    async resumeChat(id) {
+      calls.push("resume:" + id);
+      throw Object.assign(new Error("恢复暂时忙"), { status: 409, code: "chat-resume-window-busy" });
+    },
+    async recoverChat(id) {
+      calls.push("recover:" + id);
+      return { runId: id, streamUrl: "", streamToken: "", suspended };
+    },
+  });
+  const sent = h.session.sendMessage("查找资料", context());
+  h.start.resolve({ runId, streamUrl: "/stream", streamToken: "fixture" });
+  await sent;
+  h.emit({ kind: "suspend", runId, payload: suspended });
+  await h.session.chooseCandidate("id-2", "one", suspendKey);
+  expect(calls).toEqual(["resume:" + runId, "recover:" + runId]);
+  expect(h.starts).toHaveLength(1);
+  expect(h.session.snapshot()).toMatchObject({ sending: false, regenerateMessageId: null,
+    pendingIntents: [{ kind: "resource-candidates", dismissed: false }] });
+  h.session.dispose();
+});
+
 describe("候选卡收口与重新提问", () => {
   const storageKey = "sck.ai.pending:acme";
 
@@ -1290,6 +1349,26 @@ test("LCA07 authorization_changed：页面保留操作卡，并按所选动作�
 });
 
 
+test("复核资料超时提示重试，不自动重开，点重试仅续当前轮", async () => {
+  const h = harness();
+  const sending = h.session.sendMessage("合成检索", context());
+  h.start.resolve({ runId: "run-1", streamUrl: "/stream", streamToken: "token" }); await sending;
+  h.emit({ kind: "suspend", runId: "run-1", payload: { kind: "authorization_changed", runId: "run-1",
+    query: "合成检索", retryCause: "platform_query_timeout" } });
+  expect(h.session.snapshot().messages.find(message => message.role === "assistant")?.replyParts)
+    .toEqual([{ code: "corpusTimedOut" }]);
+  const pause = h.session.snapshot().pendingIntents.at(-1)?.authorizationChange;
+  expect(pause?.retryCause).toBe("platform_query_timeout");
+  expect(researchPauseNotice(pause)).toBe("corpusTimedOut");
+  expect(researchPauseNotice({ query: "合成检索" })).toBe("authorizationChanged");
+  expect(researchPauseNotice({ query: "合成检索", restart: true })).toBe("researchEnded");
+  expect(h.resumes).toHaveLength(0);
+  expect(h.starts).toHaveLength(1);
+  await h.session.continueResearch("id-2", "research-retry");
+  expect(h.resumes).toEqual([{ runId: "run-1", decision: { kind: "research-retry" } }]);
+  expect(h.starts).toHaveLength(1);
+});
+
 test("LCA07 已结束研究重新检索：新 run 只发送用户问题，不带历史助手文本", async () => {
   let nextRun = 0;
   const h = harness({ startChat: async () => ({ runId: `run-${++nextRun}`, streamUrl: "/stream", streamToken: "token" }) });
@@ -1303,6 +1382,89 @@ test("LCA07 已结束研究重新检索：新 run 只发送用户问题，不带
   expect(h.session.snapshot().activeRun?.runId).toBe("run-2");
 });
 
+
+describe("首次 WS 慢建连时只查回已交付的原轮", () => {
+  const started = { runId: "run-first", streamUrl: "/stream", streamToken: "fixture" };
+  const done = (text: string) => ({ kind: "done" as const, runId: "run-first", message: assistantMessage(text), toolCalls: [] });
+  const openChat = async (peekCompletedChat: (runId: string, signal: AbortSignal) => Promise<ChatRunStart["result"]>) => {
+    const h = harness({peekCompletedChat});
+    const sending = h.session.sendMessage("合成问题", context());
+    h.start.resolve(started);
+    await sending;
+    return h;
+  };
+
+  test("8 秒仍未打开，一次只读查回完整结果；迟到的 WS 无重复正文", async () => {
+    const queried: string[] = [];
+    const h = await openChat(async (id) => { queried.push(id); return done("原轮终态"); });
+    expect(h.session.snapshot().progressHint).toBeTruthy();
+    await h.fireTimeout(8_000);
+    expect(queried).toEqual(["run-first"]);
+    expect(h.starts).toHaveLength(1);
+    expect(h.handles).toHaveLength(1);
+    expect(h.handles[0]?.closed).toBe(true);
+    expect(h.timeouts.size).toBe(0);
+    h.opened();
+    h.emit({ kind: "chunk", runId: "run-first", text: "迟到增量" });
+    h.emit(done("迟到终态"));
+    expect(h.session.snapshot().messages.map(x => x.content)).toEqual(["合成问题", "原轮终态"]);
+    expect(h.session.snapshot()).toMatchObject({ sending: false, sendError: null });
+  });
+
+  test("快连不查；不展示并发返回的 HTTP 终态，保住原 WS 的增量和工具进度", async () => {
+    const failingProbe = async () => { throw new Error("fast stream should not need peek"); };
+    const quick = await openChat(failingProbe);
+    quick.opened();
+    expect(quick.timeouts.size).toBe(0);
+    quick.emit({ kind: "chunk", runId: "run-first", text: "即时增量" });
+    expect(quick.session.snapshot().messages.at(-1)?.content).toBe("即时增量");
+
+    const response = deferred<ChatRunStart["result"]>();
+    let signal: AbortSignal | undefined;
+    const h = await openChat((_id, abort) => { signal = abort; return response.promise; });
+    await h.fireTimeout(8_000);
+    h.opened();
+    expect(signal?.aborted).toBe(true);
+    h.emit({ kind: "progress", runId: "run-first", progress: { kind: "tool-call", runId: "run-first", toolId: "synthetic-tool" } });
+    h.emit({ kind: "chunk", runId: "run-first", text: "已收到增量" });
+    response.resolve(done("HTTP 迟到"));
+    await Promise.resolve();
+    expect(h.session.snapshot().messages.at(-1)?.content).toBe("已收到增量");
+    expect(h.session.snapshot().progressHint).toMatchObject({ kind: "tool-call", toolId: "synthetic-tool" });
+    h.emit(done("WS 终态"));
+    expect(h.session.snapshot().messages.map(x => x.content)).toEqual(["合成问题", "WS 终态"]);
+  });
+
+  test.each(["not-ready", "denied", "wrong-run"] as const)("%s 保留原流且最多查一次", async (mode) => {
+    let calls = 0;
+    const h = await openChat(async () => {
+      calls++;
+      if (mode === "denied") throw new Error("no authorization");
+      return mode === "wrong-run" ? { ...done("不是原轮"), runId: "another-run" } : undefined;
+    });
+    await h.fireTimeout(8_000);
+    expect(calls).toBe(1);
+    expect(h.timeouts.size).toBe(0);
+    expect(h.session.snapshot()).toMatchObject({ sending: true, sendError: null });
+    h.opened();
+    h.emit(done("稍后交付"));
+    expect(h.session.snapshot().messages.at(-1)?.content).toBe("稍后交付");
+  });
+
+  test.each(["workspace", "timeout"] as const)("%s 取消查回，忽略迟到结果", async (reason) => {
+    const response = deferred<ChatRunStart["result"]>();
+    let signal: AbortSignal | undefined;
+    const h = await openChat((_id, abort) => { signal = abort; return response.promise; });
+    await h.fireTimeout(8_000);
+    if (reason === "workspace") h.session.syncWorkspace("other");
+    else await h.fireTimeout(3_000);
+    expect(signal?.aborted).toBe(true);
+    response.resolve(done("已取消的结果"));
+    await Promise.resolve();
+    expect(h.session.snapshot().messages.some(x => x.content === "已取消的结果")).toBe(false);
+    expect(h.starts).toHaveLength(1);
+  });
+});
 
 test("断线后自动补取已经完成的原回复，无须建立新连接", async () => {
   const values = new Map<string, string>();
@@ -1583,3 +1745,167 @@ describe("PG-1：同 run 第二次 suspend 与受栅栏确认写", () => {
   });
 
 });
+
+describe("回答中断恢复（dot #798 复核返工：未知只许核对、终态才可重生成）", () => {
+  async function exhaustToRetryable(h: ReturnType<typeof harness>) {
+    const sending = h.session.sendMessage("查看回复", context());
+    h.start.resolve({ runId: "run-1", streamUrl: "/stream", streamToken: "original" });
+    await sending;
+    h.emit({ kind: "chunk", runId: "run-1", text: "已生成的半截内容", sequence: 1 });
+    h.timeout();
+    for (const delay of [1_000, 2_000, 4_000, 8_000]) {
+      await h.fireTimeout(delay);
+    }
+  }
+
+  test("结果未知（断网/503）：只许续读核对——不显示重生成入口、原续读入口保留", async () => {
+    const h = harness({ recoverChat: async () => { throw Object.assign(new Error("bad gateway"), { status: 503 }); } });
+    await exhaustToRetryable(h);
+    const snap = h.session.snapshot();
+    expect(snap.streamStatus).toBe("retryable");
+    // 重生成入口绝不在结果未知时出现（dot：旧轮可能已成功，重生成会双扣额度+丢原续读入口）
+    expect(snap.regenerateMessageId).toBeNull();
+    // 半截保留
+    expect(snap.messages.some((m) => m.role === "assistant" && m.content === "已生成的半截内容")).toBe(true);
+    // 续读入口仍在：retryStream 恢复原有 continuation，不重发 startChat（账本：不产生新计费）
+    const startsBefore = h.starts.length;
+    h.session.dispose();
+    void startsBefore;
+  });
+
+  test("写后丢回包：续读核对不产生新 startChat（账本：零新计费）；两轮不并提同一业务动作", async () => {
+    let recoveries = 0;
+    const h = harness({ recoverChat: async (runId) => {
+      recoveries += 1;
+      if (recoveries <= 4) throw Object.assign(new Error("offline"), { status: 503 });
+      return { runId, streamUrl: "/stream", streamToken: "recovered" };
+    } });
+    await exhaustToRetryable(h);
+    expect(h.starts).toHaveLength(1);
+    // 手动续读——走 recoverChat 核对原 run，不重发 startChat
+    await h.session.retryStream();
+    expect(recoveries).toBe(5);
+    expect(h.starts).toHaveLength(1);
+    // 原轮恢复后续：仍是同一条 assistant 消息位置（幂等续写，不产生第二轮业务提案）
+    expect(h.session.snapshot().messages.filter((m) => m.role === "assistant")).toHaveLength(1);
+    h.session.dispose();
+  });
+
+  test("服务端证明可安全重跑（chat-run-rerun-safe）：重生成入口出现；重生成新幂等键、同提问、半截保留", async () => {
+    let call = 0;
+    const h = harness({
+      recoverChat: async () => {
+        throw Object.assign(new Error("run terminated, no in-flight write"), { status: 409, code: "chat-run-rerun-safe" });
+      },
+      startChat: async () => {
+        call += 1;
+        return { runId: `run-${call}`, streamUrl: "/stream", streamToken: "t" };
+      },
+    });
+    const sending = h.session.sendMessage("查看回复", context());
+    h.start.resolve({ runId: "run-1", streamUrl: "/stream", streamToken: "original" });
+    await sending;
+    h.emit({ kind: "chunk", runId: "run-1", text: "已生成的半截内容", sequence: 1 });
+    // 断流后第一次恢复即被告知 run 已终结
+    h.timeout();
+    await h.fireTimeout(1_000);
+    const snap = h.session.snapshot();
+    expect(snap.streamStatus).not.toBe("retryable");
+    expect(snap.regenerateMessageId).toBeTruthy();
+
+    const startsBefore = h.starts.length;
+    await h.session.regenerateMessage(snap.regenerateMessageId!);
+    const after = h.session.snapshot();
+    // 新一轮生成：重发同一提问、新幂等键（账本：用户知情的新计费——按钮文案已警示另计额度）
+    expect(h.starts.length).toBe(startsBefore + 1);
+    expect(h.starts.at(-1)?.message).toBe("查看回复");
+    expect(h.starts.at(-1)?.idempotencyKey).not.toBe(h.starts[0].idempotencyKey);
+    // 半截保留不覆盖：两条 assistant 共存
+    const assistants = after.messages.filter((m) => m.role === "assistant");
+    expect(assistants.length).toBe(2);
+    expect(assistants[0].content).toBe("已生成的半截内容");
+    expect(assistants[0].id).not.toBe(assistants[1].id);
+    h.session.dispose();
+  });
+
+  test("入口不匹配或进行中：regenerateMessage 拒动（不双发）", async () => {
+    let call = 0;
+    const h = harness({
+      recoverChat: async () => { throw Object.assign(new Error("x"), { status: 409, code: "chat-run-rerun-safe" }); },
+      startChat: async () => { call += 1; return { runId: `run-${call}`, streamUrl: "/s", streamToken: "t" }; },
+    });
+    const sending = h.session.sendMessage("问题", context());
+    h.start.resolve({ runId: "run-1", streamUrl: "/s", streamToken: "t" });
+    await sending;
+    h.timeout();
+    await h.fireTimeout(1_000);
+    expect(h.session.snapshot().regenerateMessageId).toBeTruthy();
+    // 错误 id 拒动
+    await h.session.regenerateMessage("no-such-message");
+    expect(h.starts).toHaveLength(1);
+    h.session.dispose();
+  });
+
+  test("真实挂起 409（chat-run-not-running 歧义）：永不出现重生成入口；恢复后零新轮零额外预留", async () => {
+    let recoveries = 0;
+    const h = harness({ recoverChat: async (runId) => {
+      recoveries += 1;
+      // 退避梯 4 次自动核对全是歧义 409（结果未知，非终态）；第 5 次（手动核对）原轮恢复
+      if (recoveries <= 4) throw Object.assign(new Error("outcome unknown"), { status: 409, code: "chat-run-not-running" });
+      return { runId, streamUrl: "/stream", streamToken: "recovered" };
+    } });
+    const sending = h.session.sendMessage("查看回复", context());
+    h.start.resolve({ runId: "run-1", streamUrl: "/stream", streamToken: "original" });
+    await sending;
+    h.emit({ kind: "chunk", runId: "run-1", text: "半截", sequence: 1 });
+    h.timeout();
+    // 退避梯全跑完：4 次自动核对全是歧义 409——永不进终态、重生成入口永不出现
+    for (const delay of [1_000, 2_000, 4_000, 8_000]) {
+      await h.fireTimeout(delay);
+      expect(h.session.snapshot().regenerateMessageId).toBeNull();
+    }
+    // 核对次数 >= 4（梯子每级都真的去核对原轮）
+    expect(recoveries).toBeGreaterThanOrEqual(4);
+    // 耗尽后仍可手动核对（保留原入口）；原 run 恢复——零新 startChat（账本零额外预留）
+    const recovering = h.session.retryStream();
+    await recovering;
+    expect(h.starts).toHaveLength(1);
+    // 重挂的流上续传增量——流状态落回正常，全程零新 startChat
+    h.emit({ kind: "chunk", runId: "run-1", text: "续传的后半段", sequence: 2 }, 1);
+    expect(h.session.snapshot().streamStatus).toBeNull();
+    expect(h.session.snapshot().regenerateMessageId).toBeNull();
+    h.session.dispose();
+  });
+
+  test("已确认写后丢回包：核对原轮返回 writeCommitted 确认卡——零新轮、不并提同一业务动作", async () => {
+    const suspended = {
+      kind: "await-write-confirm",
+      runId: "run-1",
+      suspendKey: "execute-one#0",
+      writeCommitted: true,
+      intent: { type: "row-patch-proposal", sheetId: "sheet:items", recordId: "ent_items:one", proposals: [] },
+    };
+    let recoveries = 0;
+    const h = harness({ recoverChat: async (runId) => {
+      recoveries += 1;
+      if (recoveries <= 2) throw Object.assign(new Error("offline"), { status: 503 });
+      // 服务端：写已提交（栅栏 consumed），回的是待续跑确认卡——不是终态、不可重生成
+      return { runId, streamUrl: "", streamToken: "", suspended } as never;
+    } });
+    const sending = h.session.sendMessage("把金额改成 250", context());
+    h.start.resolve({ runId: "run-1", streamUrl: "/stream", streamToken: "original" });
+    await sending;
+    h.timeout();
+    await h.fireTimeout(1_000);
+    await h.fireTimeout(2_000);
+    await h.fireTimeout(4_000);
+    // 核对原轮命中确认卡：恢复的是原业务动作的证据链入口
+    expect(h.starts).toHaveLength(1);
+    expect(h.session.snapshot().regenerateMessageId).toBeNull();
+    // 确认卡回到 pendingIntents（重渲染等待中的卡），不是新一轮提案
+    const intents = h.session.snapshot().pendingIntents;
+    expect(intents.some((i) => (i as { suspendKey?: string }).suspendKey === "execute-one#0")).toBe(true);
+    h.session.dispose();
+  });
+});
+

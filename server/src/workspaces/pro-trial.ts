@@ -4,6 +4,7 @@ import { TrialDeliveryStageError } from "./pro-trial-delivery-stage";
 import type { WorkspaceCreator } from "./create-workspace";
 import { WORKSPACE_PROVISIONING_CONFLICT, WORKSPACE_PROVISIONING_REPAIR, WorkspaceProvisioningConflict } from "./provisioning-conflict";
 import { ProvisioningBudget } from "./provisioning-budget";
+import { ProvisioningLeaseLost } from "./provisioning-lease";
 
 export type TrialOffer = {
   revision: string;
@@ -29,12 +30,14 @@ export type TrialClaim = {
   offer: TrialOffer;
   state: "provisioning" | "active";
 };
+export type TrialReminderStatus = { endsAt: string; remainingMs: number };
 export interface TrialStore {
 
   accounts(subject: string): Promise<{ key: string; name: string }[]>;
   offer(subject: string, accountKey: string, requestKey?: string): Promise<TrialOffer>;
   claim(input: { subject: string; accountKey: string; name: string; slug: string; key: string; offerRevision: string }, budget?: ProvisioningBudget): Promise<{ claim: TrialClaim; lease: string | null }>;
   status(subject: string, slug: string): Promise<{ state: string; remainingSeconds: number; startedAt: string; endsAt: string; allowance: number; collections: { key: string; label: string }[]; fixture: boolean; reminder: boolean; retention: string } | null>;
+  reminder(subject: string, slug: string, nowMs: number): Promise<TrialReminderStatus | null>;
   finish(claim: TrialClaim, lease: string, success: boolean, budget?: ProvisioningBudget): Promise<void>;
 }
 export type TrialStart = { subject: string; email: string; accountKey: string; name: string; slug: string; key: string; offerRevision: string };
@@ -49,6 +52,8 @@ export class ProTrialService {
     private readonly responseTimeoutMs = START_RESPONSE_TIMEOUT_MS) {}
 
   status(subject: string, slug: string) { return this.store.status(subject, slug); }
+
+  reminder(subject: string, slug: string) { return this.store.reminder(subject, slug, this.now().getTime()); }
 
   accounts(subject: string) { return this.store.accounts(subject); }
 
@@ -114,6 +119,7 @@ export class ProTrialService {
         throw new HttpError(503, result.code, "试用尚未完成交付，请使用原请求重试");
       }
     } catch (error) {
+      if (error instanceof ProvisioningLeaseLost) throw provisioning();
       releaseLease = !(error instanceof AtomicConflictTimeout || (error instanceof TrialDeliveryStageError && error.outcome === "timeout"));
       failure = error instanceof HttpError ? error
         : error instanceof WorkspaceProvisioningConflict

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { HostedTranscriptionQuota } from "../meeting/hosted-transcription-quota";
 import { createServer } from "node:net";
 import { readFile, readdir } from "node:fs/promises";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
@@ -15,6 +16,7 @@ import { SurrealTrialJobStore } from "./pro-trial-job-store";
 import { ProTrialJobs } from "./pro-trial-jobs";
 import { setTrialEligibility, SurrealTrialStore } from "./pro-trial-store";
 import { ProTrialService, type TrialOffer } from "./pro-trial";
+import { runProvisioningConvergence } from "./provisioning-convergence";
 
 const enabled = process.env.RUN_LOCAL_SURREALDB_PRO_TRIAL_TESTS === "1" || Boolean(process.env.SURREAL_BINARY);
 const localTest = test.skipIf(!enabled);
@@ -37,7 +39,7 @@ beforeAll(async () => {
   const endpoint = `http://127.0.0.1:${port}`;
   rpcUrl = `ws://127.0.0.1:${port}/rpc`;
   // Only company fork; credentials below are ephemeral local test fixtures.
-  child = Bun.spawn([process.env.SURREAL_BINARY ?? `${process.env.HOME}/.surrealdb/surreal`, "start", "--no-banner", "--log", "none", "--bind", `127.0.0.1:${port}`, "--user", "root", "--pass", "local-test", "memory"], { stdout: "ignore", stderr: "ignore" });
+  child = Bun.spawn([process.env.SURREAL_BINARY ?? `${process.env.HOME}/.surrealdb/surreal`, "start", "--no-banner", "--log", "none", "--bind", `127.0.0.1:${port}`, "--user", "root", "--pass", "local-test", process.env.SURREAL_PRO_TRIAL_TEST_DATASTORE ?? "memory"], { stdout: "ignore", stderr: "ignore" });
   for (let n = 0; n < 50; n++) { try { if ((await fetch(`${endpoint}/health`)).ok) break; } catch { /* startup */ } await Bun.sleep(100); }
   await db.connect(`${endpoint}/rpc`, { authentication: { username: "root", password: "local-test" } });
   await db.query("DEFINE NAMESPACE IF NOT EXISTS main;");
@@ -113,16 +115,70 @@ localTest("原请求恢复已占用的物理库，并重试 fork 返回的 admis
     });
     const service = new ProTrialService(recoveryStore, creator);
     const input = { subject: "owner", email: "fixture@example.invalid", accountKey: "recovery", name: "Recovery",
-      slug: "trial-recovery", key: "original", offerRevision: recoveryOffer.revision };
+      slug: "trial-recovery", key: "leading-digit", offerRevision: recoveryOffer.revision };
     await expect(service.start(input)).rejects.toMatchObject({ code: "trial-delivery-pending" });
     const [before] = await db.query<[Record<string, unknown>[]]>("SELECT id, started_at FROM pro_trial_claim WHERE slug = 'trial-recovery';");
     const [physicalBefore] = await db.query<[unknown[]]>("SELECT provisioning_database_id, provisioning_database_marker FROM workspace WHERE slug = 'trial-recovery';");
     resumed = true;
+    await db.query("UPDATE workspace SET provisioning_lease_until = time::now() + 1m WHERE slug = 'trial-recovery';");
+    await expect(service.start(input)).rejects.toMatchObject({ code: "trial-provisioning" });
+    await db.query("UPDATE workspace SET provisioning_lease_until = time::now() - 1s WHERE slug = 'trial-recovery';");
+    await new SurrealTrialJobStore(async () => db).enqueue(input);
+    const sweep = await runProvisioningConvergence({ systemDb: db, now: new Date(Date.now() + 31 * 60_000) });
+    expect(sweep.results).not.toContainEqual(expect.objectContaining({ slug: input.slug }));
+    // Even if the first scan saw a failed job, a queued retry must win the cleanup fence.
+    await db.query("UPDATE pro_trial_job SET state = 'failed' WHERE slug = $slug;", { slug: input.slug });
+    let requeued = false;
+    const guardedSweep = await runProvisioningConvergence({
+      now: new Date(Date.now() + 31 * 60_000),
+      systemDb: {
+        async query(sql, bindings) {
+          const result = await db.query(sql, bindings);
+          if (!requeued && sql.includes("SELECT id, slug, db_name, status, provisioning_stage")) {
+            await db.query("UPDATE pro_trial_job SET state = 'queued' WHERE slug = $slug;", { slug: input.slug });
+            requeued = true;
+          }
+          return result;
+        },
+      },
+    });
+    expect(requeued).toBe(true);
+    expect(guardedSweep).toMatchObject({ candidates: 1, cleaned: 0, skipped: 1, failed: 0 });
+    // Malformed claim bindings are conservative in both the scan and the delete transaction.
+    await db.query("UPDATE pro_trial_job SET state = 'failed' WHERE slug = $slug;", { slug: input.slug });
+    let poisonedBinding = false;
+    const unknownBindingSweep = await runProvisioningConvergence({
+      now: new Date(Date.now() + 31 * 60_000),
+      systemDb: {
+        async query(sql, bindings) {
+          const result = await db.query(sql, bindings);
+          if (!poisonedBinding && sql.includes("SELECT id, slug, db_name, status, provisioning_stage")) {
+            await db.query("UPDATE workspace SET provisioning_operation = 'pro_trial_claim:invalid' WHERE slug = $slug;", { slug: input.slug });
+            poisonedBinding = true;
+          }
+          return result;
+        },
+      },
+    });
+    expect(poisonedBinding).toBe(true);
+    expect(unknownBindingSweep).toMatchObject({ candidates: 1, cleaned: 0, skipped: 1, failed: 0 });
+    const resumedSweep = await runProvisioningConvergence({ systemDb: db, now: new Date(Date.now() + 31 * 60_000) });
+    expect(resumedSweep.results).not.toContainEqual(expect.objectContaining({ slug: input.slug }));
+    await db.query(`
+      UPDATE workspace SET provisioning_operation = $claimOperation WHERE slug = $slug;
+      UPDATE pro_trial_job SET state = 'queued' WHERE slug = $slug;
+    `, { slug: input.slug, claimOperation: String(before[0]?.id) });
     await expect(service.start(input)).resolves.toMatchObject({ state: "active", slug: input.slug });
     const [after, workspaces] = await db.query<[unknown[], unknown[]]>(`SELECT id, started_at FROM pro_trial_claim WHERE slug = 'trial-recovery';
       SELECT db_name, status FROM workspace WHERE slug = 'trial-recovery';`);
     expect(after).toEqual(before);
+    // This real claim hash begins with a digit. SDK/SQL may quote that key differently.
+    expect(String((after[0] as { id: unknown }).id)).toMatch(/^pro_trial_claim:⟨6[0-9a-f]{63}⟩$/);
     expect(workspaces).toEqual([{ db_name: "ws_trial_resume", status: "active" }]);
+    const observedAt = Date.now();
+    const reminder = await recoveryStore.reminder("owner", input.slug, observedAt);
+    expect(reminder).not.toBeNull();
+    expect(reminder?.remainingMs).toBe(Date.parse(reminder!.endsAt) - observedAt);
     expect(physicalBefore[0]).toMatchObject({ provisioning_database_id: expect.any(Number), provisioning_database_marker: expect.any(String) });
     expect(await db.query("SELECT provisioning_database_id, provisioning_database_marker FROM workspace WHERE slug = 'trial-recovery';")).toEqual([physicalBefore]);
     expect(ownerAttempts).toBe(2);
@@ -511,3 +567,67 @@ localTest("accounts isolate eligibility and revoke authority on replay", async (
   await db.query("UPDATE pro_trial_eligibility SET enabled = false WHERE billing_account = billing_account:b;");
   await expect(store.claim({ subject: "owner", accountKey: "b", name: "B", slug: "trial-b", offerRevision: offer.revision, key: "parallel" })).rejects.toMatchObject({ status: 403 });
 });
+
+localTest("试用临期与 4409 用已绑定 claim 的准确日期，不用 test-kit TTL 或旧 slug", async () => {
+  const startMs = Date.parse("2038-03-01T00:00:00.000Z");
+  const day = 86_400_000;
+  const endMs = startMs + 7 * day;
+  const endsAt = new Date(endMs).toISOString();
+  const claim = new StringRecordId("pro_trial_claim:" + "a".repeat(64));
+  await db.query(`
+    CREATE workspace:h_reminder SET db_name = "ws_h_reminder", slug = "h-reminder",
+      name = "Synthetic", owner_subject = "h-owner", status = "active",
+      provisioning_operation = $claimOperation, test_expires_at = $later;
+    CREATE user_workspace_index:h_owner SET subject = "h-owner", workspace = workspace:h_reminder,
+      db_name = "ws_h_reminder", role = "admin";
+    CREATE user_workspace_index:h_member SET subject = "h-member", workspace = workspace:h_reminder,
+      db_name = "ws_h_reminder", role = "participant";
+    CREATE user_workspace_index:h_disabled SET subject = "h-disabled", workspace = workspace:h_reminder,
+      db_name = "ws_h_reminder", role = "participant", disabled_at = $start;
+    CREATE $claim SET billing_account = billing_account:a, subject = "h-owner",
+      name = "Synthetic", slug = "h-reminder", request_key = "h-reminder", started_at = $start,
+      ends_at = $end, offer = {}, state = "active";
+    CREATE quota_subscription:h_reminder SET billing_account = billing_account:a, source = "manual",
+      status = "trialing", revision = 1, trial_start = $start, trial_end = $end, correlation_id = "h-reminder";
+    CREATE quota_subscription_item:h_reminder SET workspace = workspace:h_reminder, subscription = quota_subscription:h_reminder,
+      plan_revision = quota_plan_revision:test, revision = 1, status = "active",
+      effective_from = $start, effective_until = $end, correlation_id = "h-reminder";
+  `, { claim, claimOperation: String(claim), start: new DateTime(new Date(startMs).toISOString()),
+    end: new DateTime(endsAt), later: new DateTime(new Date(endMs + 30 * day).toISOString()) });
+
+  for (const remainingMs of [7 * day, 3 * day + 1, 3 * day, day + 1, day, 1]) {
+    expect(await store.reminder("h-owner", "h-reminder", endMs - remainingMs)).toEqual({ endsAt, remainingMs });
+    expect(await store.reminder("h-member", "h-reminder", endMs - remainingMs)).toEqual({ endsAt, remainingMs });
+  }
+  for (const subject of ["another-subject", "h-disabled"]) {
+    await expect(store.reminder(subject, "h-reminder", startMs)).rejects.toMatchObject({ status: 404 });
+  }
+  let clock = endMs - 1;
+  const transcription = new HostedTranscriptionQuota("ws_h_reminder", async () => db, () => new Date(clock));
+  const last = await transcription.prepareFrame(1);
+  expect(last.ok).toBe(true);
+  clock++;
+  expect(last.ok && last.consume()).toBe(false); // permit crossing the exact deadline cannot forward PCM
+  expect(await transcription.prepareFrame(1)).toEqual({ ok: false, reason: "trial-ended" });
+  expect(await store.reminder("h-owner", "h-reminder", clock)).toBeNull();
+  expect(await store.reminder("h-owner", "h-reminder", clock + 1)).toBeNull();
+
+  await db.query("UPDATE quota_subscription:h_reminder SET status = 'active';");
+  expect(await store.reminder("h-owner", "h-reminder", endMs - day)).toBeNull();
+  const otherClaim = new StringRecordId("pro_trial_claim:" + "b".repeat(64));
+  await db.query(`
+    CREATE $other SET billing_account = billing_account:b, subject = "unrelated-owner",
+      name = "Unrelated", slug = "h-not-this-workspace", request_key = "other-reminder",
+      started_at = $start, ends_at = $end, offer = {}, state = "active";
+    UPDATE quota_subscription:h_reminder SET status = "trialing";
+    UPDATE workspace:h_reminder SET provisioning_operation = $otherOperation;
+  `, { other: otherClaim, otherOperation: String(otherClaim), start: new DateTime(new Date(startMs).toISOString()),
+    end: new DateTime(endsAt) });
+  expect(await store.reminder("h-owner", "h-reminder", endMs - day)).toBeNull();
+  await db.query("UPDATE workspace:h_reminder SET provisioning_operation = 'pro_trial_claim:malformed';");
+  expect(await store.reminder("h-owner", "h-reminder", endMs - day)).toBeNull();
+  await db.query("UPDATE workspace:h_reminder SET provisioning_operation = 'synthetic-kit';");
+  expect(await store.reminder("h-owner", "h-reminder", endMs - day)).toBeNull();
+  expect(await new HostedTranscriptionQuota("ws_h_reminder", async () => db, () => new Date(clock)).take(1)).toBe(true);
+  await transcription.close();
+}, 20_000);

@@ -2,9 +2,10 @@
 """Classify the pre-upload meeting wait. Do not use for host activation rechecks.
 
 Usage: meeting-defer-sample.py -- <fixed trusted sampler argv...>
-Sampler stdout: one ASCII token (clear, occupied or unknown), optional LF.
+Sampler stdout: exactly one active_rooms=N line from meeting-deploy-gate.sh.
 Outputs: clear/deferred (exit 0), unknown (exit 1). No activation authority.
 """
+import re
 import subprocess
 import sys
 import time
@@ -18,8 +19,16 @@ def sample(argv):
         return "unknown"
     if result.returncode != 0:
         return "unknown"
-    return {b"clear": "clear", b"clear\n": "clear",
-            b"occupied": "occupied", b"occupied\n": "occupied"}.get(result.stdout, "unknown")
+    return classify_output(result.stdout)
+
+
+def classify_output(stdout):
+    # The live sampler deliberately prints BOTH gate_state=unknown and
+    # active_rooms=0 on failure. Never extract just the last line.
+    match = re.fullmatch(rb"active_rooms=(0|[1-9][0-9]{0,9})\n?", stdout)
+    if not match or int(match.group(1)) > 4294967295:
+        return "unknown"
+    return "clear" if match.group(1) == b"0" else "occupied"
 
 
 def classify(probe, *, clock=time.monotonic, sleep=time.sleep):

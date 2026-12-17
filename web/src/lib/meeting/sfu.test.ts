@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { Track } from "livekit-client";
-import { selectedMeetingSubscriptions } from "./sfu";
+import { readTranscriptStream, selectedMeetingSubscriptions } from "./sfu";
 
 test("roster screen focus accepts a co-host share but prefers the host and never selects a co-host camera", () => {
   const cohostShare = { id: "cohost-share", identity: "cohost", host: false, cohost: true, source: Track.Source.ScreenShare };
@@ -38,4 +38,18 @@ test("名册会议在桌面和手机均优先主持人共享，锁定后不随�
     expect(selectedMeetingSubscriptions(focused.filter((track) => track.id !== "host-share"), ["speaker"], policy, "screen"))
       .toEqual(new Set(audio));
   }
+});
+
+test("文字流分片跨越汉字、帧边界时不丢字，断开时忽略半帧", async () => {
+  const bytes = new TextEncoder().encode('data: {"latest":1,"text":"中文"}\n\ndata: {"latest":2}\n\ndata: {"latest":');
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+      controller.close();
+    },
+  });
+  const frames: unknown[] = [];
+  expect(await readTranscriptStream(new Response(body, { headers: { "Content-Type": "text/event-stream" } }),
+    (state) => frames.push(state))).toBe(true);
+  expect(frames).toEqual([{ latest: 1, text: "中文" }, { latest: 2 }]);
 });

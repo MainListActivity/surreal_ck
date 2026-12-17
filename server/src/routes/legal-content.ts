@@ -8,6 +8,8 @@ import type { ContentResearchSessionFactory } from "../research/window";
 import type { EmbeddingProvider } from "../resources/research-save";
 import { retrievePlatformCandidates } from "../research/platform-retrieval";
 import { createCitationStatusHandler } from "../research/citation-status";
+import { isResearchQueryTimeout, researchQueryTimeoutStage } from "../research/retrieval-timeout";
+import { logContentResearchUnavailable } from "../research/window-diagnostic";
 
 export function createLegalContentRoutes(input: Readonly<{
   requireUser?: () => MiddlewareHandler<AppBindings>;
@@ -38,9 +40,17 @@ export function createLegalContentRoutes(input: Readonly<{
     if (window.kind !== "ready") throw new HttpError(503, "content_authorization_unavailable", "内容授权暂不可用，请重新验证");
     try {
       if (window.leaseEndSeconds <= Date.now() / 1000) throw new HttpError(403, "content_session_expired", "内容会话已到期");
+      const retrievalStart = performance.now();
       const result = await retrievePlatformCandidates({ session: window.session, request: parsed.data, embeddingProvider: input.embeddingProvider });
       if (window.leaseEndSeconds <= Date.now() / 1000) throw new HttpError(403, "content_session_expired", "内容会话已到期");
+      // Own authorized response only. No query, count, identity or database details in timing.
+      c.header("Server-Timing", `legal_retrieval;dur=${(performance.now() - retrievalStart).toFixed(1)}`, { append: true });
       return c.json(result);
+    } catch (error) {
+      if (!isResearchQueryTimeout(error)) throw error;
+      logContentResearchUnavailable("platform_query_timeout", researchQueryTimeoutStage(error));
+      c.header("Retry-After", "3");
+      return c.json({ error: { code: "legal-search-timeout", message: "平台资料检索超时，请重试。" } }, 503);
     } finally { await window.close(); }
   }).post("/api/legal/citation-status", requireUser(), async (c) => {
     // LCA09：历史报告保留原文；引用逐项按当前权限返回展示状态（只回状态，不回内容）。

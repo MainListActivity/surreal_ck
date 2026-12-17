@@ -1,6 +1,7 @@
 import type { DashboardMessages } from "./dashboard.zh";
 
 export const dashboardEn = {
+  previewDuration: (ms: number) => `${ms} ms`,
   bar: "Bar chart",
   line: "Line chart",
   pie: "Pie chart",
@@ -50,7 +51,7 @@ export const dashboardEn = {
   preview: "Preview",
   save: "Save",
   add: "Add",
-  previewRowsSuffix: "rows ·",
+  previewRows: (n: number) => n === 1 ? "1 row" : `${n} rows`,
   previewFailed: "Preview failed",
   openPreview: "Select Preview",
   previewHint: "Configure the chart, then select Preview to run a read-only query.",

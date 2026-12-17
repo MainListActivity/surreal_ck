@@ -1,10 +1,8 @@
+import { settingsEn } from "./settings.en";
 import { messageScope, type Locale } from "./locale";
 import { settingsZh, type SettingsMessages } from "./settings.zh";
 
-export const settingsCatalog = messageScope(
-  settingsZh,
-  () => import("./settings.en").then(({ settingsEn }) => settingsEn),
-);
+export const settingsCatalog = messageScope(settingsZh, settingsEn);
 
 export type SettingsIssue = { key: keyof SettingsMessages["errors"]; detail?: string };
 
@@ -23,14 +21,32 @@ export function settingsStageLabel(stage: string, messages: SettingsMessages): s
     : messages.workspace.stages.unknown;
 }
 
-export function settingsCheckoutError(status: number, body: unknown, messages: SettingsMessages): string {
+export type CheckoutIssue =
+  | { kind: "unverified" | "missing" | "unavailable" }
+  | { kind: "other"; message: string };
+
+export function settingsCheckoutError(status: number, body: unknown): CheckoutIssue {
   const error = body && typeof body === "object" && "error" in body ? body.error : null;
-  if (!error || typeof error !== "object") return messages.workspace.checkoutUnavailable;
+  if (!error || typeof error !== "object") return { kind: "unavailable" };
   if (status === 403 && "code" in error && error.code === "paddle-checkout-email-unverified") {
     const details = "details" in error ? error.details : null;
     return details && typeof details === "object" && "reason" in details && details.reason === "email_verified_claim_missing"
-      ? messages.workspace.checkoutEmailClaimMissing
-      : messages.workspace.checkoutEmailUnverified;
+      ? { kind: "missing" }
+      : { kind: "unverified" };
   }
-  return "message" in error && typeof error.message === "string" ? error.message : messages.workspace.checkoutUnavailable;
+  return "message" in error && typeof error.message === "string"
+    ? { kind: "other", message: error.message }
+    : { kind: "unavailable" };
+}
+
+export function checkoutNotice(issue: CheckoutIssue, { workspace }: SettingsMessages, hasVerificationPage = false) {
+  switch (issue.kind) {
+    case "unverified":
+      return hasVerificationPage
+        ? { message: workspace.checkoutEmailUnverified, action: workspace.checkoutEmailAction }
+        : { message: workspace.checkoutEmailClosed };
+    case "missing": return { message: workspace.checkoutEmailClaimMissing };
+    case "other": return { message: issue.message };
+    case "unavailable": return { message: workspace.checkoutUnavailable };
+  }
 }

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { DateTime, jsonify, StringRecordId, Surreal } from "surrealdb";
 import { AiAllowancePlanCycleSynchronizer } from "../ai-allowance/plan-cycle";
 import { AiAllowanceService } from "../ai-allowance/service";
+import { ensurePlatformContentSchema } from "../content/schema";
 import { ProductEntitlementService, type ProductActor } from "../product-entitlement/service";
 import { SurrealProductEntitlementStore } from "../product-entitlement/store";
 import { seedQuotaPlans } from "../db/quota-plan-seed";
@@ -132,6 +133,8 @@ beforeAll(async () => {
   for (const migration of migrations) {
     await db.query(await readFile(new URL(migration, migrationsUrl), "utf8"));
   }
+  await ensurePlatformContentSchema(db, { namespace });
+  await db.use({ database });
   await seedQuotaPlans({
     namespace,
     createdBySubject: "system:test",

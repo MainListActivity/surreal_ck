@@ -1,0 +1,28 @@
+# 安装到 /etc/systemd/system/；由 sck-host-health.timer 每 5 分钟触发。
+# 凭据文件 root-only（0400 root:root），systemd 经 LoadCredential 注入，服务以静态用户 sck-health 运行。
+# 不用 DynamicUser=yes：systemd 249（Oracle 主机）下动态用户经 systemctl is-active 连不上 D-Bus，
+# 单元状态全部读不到（2026-12-15 生产实测）。静态用户无此问题。
+# SupplementaryGroups=systemd-journal：巡检需要读系统 journal（单元重启计数 + origin [http] 5xx 汇总）。
+[Unit]
+Description=Host silent-failure health checks (disk/units/TLS/origin 5xx)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=sck-health
+Group=sck-health
+SupplementaryGroups=systemd-journal
+LoadCredential=ops-alert.env:/etc/surreal-ck-host-health/ops-alert.env
+StateDirectory=surreal-ck-host-health
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 /usr/local/sbin/sck-host-health --ops-env-file ${CREDENTIALS_DIRECTORY}/ops-alert.env --state-dir /var/lib/surreal-ck-host-health
+TimeoutStartSec=120
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+LimitCORE=0

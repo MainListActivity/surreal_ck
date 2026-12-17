@@ -12,7 +12,7 @@ import { openWorkspaceBillingPortal, type BillingState } from "../lib/workspace-
 Bun.plugin({
   name: "workspace-billing-component-test",
   setup(build) {
-    build.onLoad({ filter: /\/(WorkspaceBillingDetails|TranscriptionUsage)\.svelte$/u }, ({ path }) => ({
+    build.onLoad({ filter: /\/(WorkspaceBillingDetails|TranscriptionUsage|TrialNotice)\.svelte$/u }, ({ path }) => ({
       contents: compile(readFileSync(path, "utf8"), { generate: "server", filename: path }).js.code,
       loader: "js",
     }));
@@ -56,6 +56,46 @@ test("转录额度独立于账单权限显示，非托管隐藏，用尽时提�
   expect(en).toContain("You've used all your transcription hours for this billing month.");
   expect(html(billingZh, "zh-CN", 45)).toContain("本计费月的转录额度已用完");
   expect(html(billingEn, "en-US", null)).not.toContain("Transcription quota");
+});
+
+test("转录无权益时显示「不含转录」而非「已用完」，订阅 active 但权益失效时显示用户可感知状态", () => {
+  // 修复清单③：retention/无权益不是「额度用完」。
+  const unentitled = render(Details, { props: {
+    state: { kind: "forbidden" }, copy: billingZh, languageTag: "zh-CN", workspaceName: "Fixture",
+    transcription: { usedHours: 0, totalHours: 0, exhausted: true, unentitled: true },
+  } }).body.replaceAll(/<!--.*?-->/gu, "");
+  expect(unentitled).toContain("当前权益不包含托管转录额度");
+  expect(unentitled).not.toContain("转录额度已用完");
+  const unentitledEn = render(Details, { props: {
+    state: { kind: "forbidden" }, copy: billingEn, languageTag: "en-US", workspaceName: "Fixture",
+    transcription: { usedHours: 0, totalHours: 0, exhausted: true, unentitled: true },
+  } }).body.replaceAll(/<!--.*?-->/gu, "");
+  expect(unentitledEn).toContain("does not include hosted transcription");
+  expect(unentitledEn).not.toContain("used all your transcription hours");
+  // 向后兼容：旧服务端无 unentitled 字段时维持原「已用完」行为。
+  const legacy = render(Details, { props: {
+    state: { kind: "forbidden" }, copy: billingZh, languageTag: "zh-CN", workspaceName: "Fixture",
+    transcription: { usedHours: 0, totalHours: 0, exhausted: true },
+  } }).body.replaceAll(/<!--.*?-->/gu, "");
+  expect(legacy).toContain("本计费月的转录额度已用完");
+
+  // 修复清单⑤：Paddle active 但权益基数为 none（全额退款/撤销）→ 用户可感知状态，不照搬 active。
+  const active = (base: string | null, copy: typeof billingZh, tag: string) => render(Details, { props: {
+    state: { ...bound, billing: { ...bound.billing, subscription: { ...bound.billing.subscription!, status: "active" } } },
+    copy, languageTag: tag, workspaceName: "Fixture", entitlementBase: base,
+  } }).body.replaceAll(/<!--.*?-->/gu, "");
+  expect(active("none", billingZh, "zh-CN")).toContain("权益已失效（工作区只读）");
+  expect(active("none", billingEn, "en-US")).toContain("Access revoked (read-only)");
+  // 权益基数正常或未取到（null）时维持原始状态显示。
+  expect(active("subscription", billingZh, "zh-CN")).toContain("正常");
+  expect(active(null, billingZh, "zh-CN")).toContain("正常");
+  // 非 active/trialing 状态不受权益基数影响：canceled 照旧显示已取消。
+  const canceled = render(Details, { props: {
+    state: { ...bound, billing: { ...bound.billing, subscription: { ...bound.billing.subscription!, status: "canceled" } } },
+    copy: billingZh, languageTag: "zh-CN", workspaceName: "Fixture", entitlementBase: "none",
+  } }).body.replaceAll(/<!--.*?-->/gu, "");
+  expect(canceled).toContain("已取消");
+  expect(canceled).not.toContain("权益已失效");
 });
 
 test("账单组件用所选语言渲染已绑定订阅、UTC 账期与不同币种的交易", () => {
@@ -224,4 +264,58 @@ test("账单深链接及侧栏入口接入当前工作区管理员条件", () =>
   const shell = readFileSync(new URL("./WorkspaceScreen.svelte", import.meta.url), "utf8");
   expect(shell).toContain('canOpenAdminConsole && currentWorkspace?.slug === slug');
   expect(shell).toMatch(/\{:else if page === "billing"\}[\s\S]*?<WorkspaceBillingScreen[\s\S]*?canManage=\{canOpenBilling\}/u);
+});
+
+test("账单历史保留恢复计费前的退款和收据入口，仅门户授权者可进入", () => {
+  const transactions = ["14:37", "13:51"].map((time, i) => ({
+    ...bound.billing.transactions[0]!, id: "txn_hidden_" + i, occurredAt: "2026-11-28T" + time + ":00Z",
+    status: i ? "refunded" : "partially_refunded",
+  }));
+  const history = (canManageSubscription: boolean) => render(Details, { props: {
+    copy: billingZh, languageTag: "zh-CN", workspaceName: "Fixture",
+    state: { kind: "ready", billing: { canManageSubscription, transactions,
+      subscription: { ...bound.billing.subscription, currentPeriodStart: transactions[0]!.occurredAt } } },
+  } }).body;
+  const html = history(true);
+  expect(html).toContain("账单历史");
+  expect(html).toContain("13:51:00Z");
+  expect(html).toMatch(/部分退款[\s\S]*已退款/u);
+  expect(html).not.toMatch(/txn_hidden|partially_refunded/u);
+  expect(html).toContain("在客户门户查看收据");
+  expect(history(false)).not.toContain("在客户门户查看收据");
+});
+
+test("到期的成员仍能核对共享额度；管理员保留工作区升级与导出指引", () => {
+  const trial = {
+    state: "ended", remainingSeconds: 0, endsAt: "2026-01-10T00:00:00Z",
+    collections: [{ key: "internal", label: "synthetic-only" }], allowance: 100,
+    retention: "private-label", reminder: false, fixture: false,
+  };
+  const renderLimit = (admin: boolean, current = trial) => render(Details, { props: {
+    canManage: admin, slug: "example", trial: current, aiCredits: 0, transcription: null,
+    state: admin ? { kind: "ready", billing: { subscription: null, transactions: [], canManageSubscription: false } }
+      : { kind: "forbidden" }, copy: billingZh, languageTag: "zh-CN", workspaceName: "Fixture",
+  } }).body.replaceAll(/<!--.*?-->/gu, "");
+  const member = renderLimit(false);
+  expect(member).toContain("试用已到期");
+  expect(member).toContain("已保存的数据仍可查看");
+  expect(member).toContain("请联系工作区管理员");
+  expect(member).not.toMatch(/synthetic-only|private-label|100|href=|升级此工作区/);
+  const admin = renderLimit(true);
+  expect(admin).toContain("导出业务数据");
+  expect(admin).toContain('href="/w/example/admin"');
+  expect(renderLimit(true, { ...trial, state: "converted" })).not.toContain("试用已到期");
+  expect(renderLimit(true, { ...trial, state: "active" })).toContain("试用已到期");
+});
+
+test("无托管转录时仍显示 AI 可用额与下一步；未知不当成耗尽", () => {
+  const renderCredits = (aiCredits: number | null) => render(Details, { props: {
+    state: { kind: "forbidden" }, copy: billingZh, languageTag: "zh-CN", workspaceName: "Fixture",
+    transcription: null, aiCredits,
+  } }).body.replaceAll(/<!--.*?-->/gu, "");
+  expect(renderCredits(0)).toContain("不能开始需要扣费的 AI 任务");
+  expect(renderCredits(0)).toContain("可用 0");
+  expect(renderCredits(3)).toContain("可用 3");
+  expect(renderCredits(3)).not.toContain("不能开始");
+  expect(renderCredits(null)).not.toMatch(/可用 0|不能开始/);
 });

@@ -117,6 +117,16 @@ test("content projection sync writes converge and gate a real content_reader ses
       await reader.authenticate(await issue());
       const rows = await reader.query("SELECT title, body_text FROM content_version:v;");
       expect(JSON.stringify(rows)).toContain("synthetic body");
+      const [visibleGates] = await reader.query<string[][]>("SELECT VALUE allowed_subjects FROM content_read_gate;");
+      expect(visibleGates).toHaveLength(1);
+      expect(visibleGates?.[0]).toContain("human");
+      await root.query(`
+        UPDATE content_authorization_projection
+          SET confirmed_at = time::now() - 2m, confirmed_until = time::now() - 1m
+          WHERE workspace_id = "ws_test";
+      `);
+      expect(await root.query('SELECT VALUE status FROM content_read_gate;')).toEqual([["active"]]);
+      expect(await reader.query("SELECT VALUE allowed_subjects FROM content_read_gate;")).toEqual([[]]);
     } finally { await reader.close(); }
 
     // 纯 AI 门禁：ai_use 为真但正文/元数据字段仍为空。

@@ -35,6 +35,7 @@ describe("test kit gates", () => {
     expect(await code(kit.provision(none, args()))).toBe("forbidden");
     expect(await code(kit.status(none, { email: "x" }))).toBe("forbidden");
     expect(await code(kit.list(none))).toBe("forbidden");
+    expect(await code(kit.inspect(none, { subject: "s" }))).toBe("forbidden");
     expect(await code(kit.addMember(none, { workspaceSlug: "a", email: "x" }))).toBe("forbidden");
     expect(await code(kit.purge(none, { subject: "s", confirm: "purge s" }))).toBe("forbidden");
     expect(touched).toEqual([]);
@@ -52,6 +53,215 @@ describe("test kit gates", () => {
     expect(await code(service().purge(AGENT, { subject: "sub-b" }))).toBe("confirmation_required");
     expect(await code(service().purge(AGENT, { subject: "sub-b", confirm: "purge sub-c" }))).toBe("confirmation_required");
     expect(touched).toEqual([]);
+  });
+
+  test("protected fixture purge is refused before any cleanup dependency is touched", async () => {
+    const db = {
+      async query(sql: string) {
+        if (sql.includes("FROM ops_invitation")) return [[]];
+        if (sql.includes("FROM test_subject WHERE subject")) {
+          return [[{
+            id: "test_subject:sub-protected",
+            subject: "sub-protected",
+            email: "qa-synth-monitor@qa.maplayer.top",
+            expires_at: "2027-01-01T00:00:00Z",
+            origin: "test-kit:agent-arch",
+          }]];
+        }
+        return [[]];
+      },
+    };
+    const kit = service({
+      getSystemDb: async () => db,
+      protectedEmails: ["QA-Synth-Monitor@QA.MapLayer.Top"],
+    });
+    expect(await code(kit.purge(AGENT, { subject: "sub-protected", confirm: "purge sub-protected" }))).toBe("protected_fixture");
+    expect(touched).toEqual([]);
+  });
+
+
+  test("preserveIdpUser is rejected for qa.maplayer.top subjects before cleanup dependencies", async () => {
+    const db = {
+      async query(sql: string) {
+        if (sql.includes("FROM ops_invitation")) return [[]];
+        if (sql.includes("FROM test_subject WHERE subject")) {
+          return [[{
+            subject: "sub-qa",
+            email: "qa-test@qa.maplayer.top",
+            expires_at: "2027-01-01T00:00:00Z",
+            origin: "test-kit:agent-arch",
+          }]];
+        }
+        return [[]];
+      },
+    };
+    const kit = service({ getSystemDb: async () => db });
+    expect(await code(kit.purge(AGENT, { subject: "sub-qa", confirm: "purge sub-qa", preserveIdpUser: true }))).toBe("preserve_idp_not_allowed");
+    expect(touched).toEqual([]);
+  });
+
+  test("native-chat-test controlled purge rejects unregistered, other origins and unexpired rows before dependencies", async () => {
+    const future = new Date(Date.now() + 86400000).toISOString();
+    const past = new Date(Date.now() - 1000).toISOString();
+    const rowsBySubject: Record<string, Record<string, unknown>[]> = {
+      "sub-missing": [],
+      "sub-ops": [{ subject: "sub-ops", email: "ops@example.com", expires_at: past, origin: "ops" }],
+      "sub-fresh": [{ subject: "sub-fresh", email: "native@example.com", expires_at: future, origin: "native-chat-test" }],
+    };
+    const db = {
+      async query(sql: string, params?: Record<string, unknown>) {
+        if (sql.includes("FROM test_subject WHERE subject")) return [rowsBySubject[String(params?.subject)] ?? []];
+        return [[]];
+      },
+    };
+    const kit = service({ getSystemDb: async () => db });
+    expect(await code(kit.purgeNativeChatTest(AGENT, { subject: "sub-missing", confirm: "purge sub-missing" }))).toBe("not_registered");
+    expect(await code(kit.purgeNativeChatTest(AGENT, { subject: "sub-ops", confirm: "purge sub-ops" }))).toBe("origin_not_allowed");
+    expect(await code(kit.purgeNativeChatTest(AGENT, { subject: "sub-fresh", confirm: "purge sub-fresh" }))).toBe("subject_not_expired");
+    expect(touched).toEqual([]);
+  });
+
+  test("new copy-invite email is adopted as the agent's test subject only when the invite created the IdP user", async () => {
+    const inserts: Array<Record<string, unknown> | undefined> = [];
+    let memberInput: Record<string, unknown> | undefined;
+    const future = new Date(Date.now() + 86400000).toISOString();
+    const db = {
+      async query(sql: string, params?: Record<string, unknown>) {
+        if (sql.includes("FROM workspace WHERE slug")) {
+          return [[{ id: "workspace:a", owner_subject: "sub-owner", test_expires_at: future }]];
+        }
+        if (sql.includes("FROM test_subject WHERE subject")) {
+          return [[{ id: "test_subject:owner", subject: "sub-owner", email: "kit+owner@example.com", expires_at: future, origin: "test-kit:agent-arch" }]];
+        }
+        if (sql.includes("FROM test_subject WHERE origin") && sql.includes("email != NONE")) return [[]];
+        if (sql.includes("FROM test_subject WHERE origin")) return [[]];
+        if (sql.includes("FROM user_workspace_index")) return [[]];
+        if (sql.includes("FROM ops_invitation")) return [[]];
+        if (sql.startsWith("INSERT INTO test_subject")) {
+          inserts.push(params);
+          return [[]];
+        }
+        throw new Error(`unexpected query: ${sql}`);
+      },
+    };
+    const kit = service({
+      getSystemDb: async () => db,
+      idpFindUser: async () => null,
+      members: {
+        async addMember(input: Record<string, unknown>) {
+          memberInput = input;
+          return { kind: "added", activationUrl: "https://idp.example/activate?token=fixture", accountState: "new", idpUserId: "sub-invitee" };
+        },
+      } as never,
+    });
+
+    const result = await kit.addMember(AGENT, { workspaceSlug: "kit-a", email: "kit+invitee@example.com" });
+
+    expect(result).toMatchObject({ added: true, subject: "sub-invitee" });
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0]).toMatchObject({ subject: "sub-invitee", email: "kit+invitee@example.com", origin: "test-kit:agent-arch" });
+    expect(memberInput?.idpCancellationToken).toMatch(/^[0-9a-f-]{36}$/u);
+  });
+
+  test("an existing unrelated IdP account is not adopted or invited as test material", async () => {
+    const future = new Date(Date.now() + 86400000).toISOString();
+    const db = {
+      async query(sql: string) {
+        if (sql.includes("FROM workspace WHERE slug")) {
+          return [[{ id: "workspace:a", owner_subject: "sub-owner", test_expires_at: future }]];
+        }
+        if (sql.includes("FROM test_subject WHERE subject")) {
+          return [[{ id: "test_subject:owner", subject: "sub-owner", email: "kit+owner@example.com", expires_at: future, origin: "test-kit:agent-arch" }]];
+        }
+        if (sql.includes("FROM test_subject WHERE origin") && sql.includes("email != NONE")) return [[]];
+        if (sql.includes("FROM test_subject WHERE origin")) return [[]];
+        if (sql.includes("FROM user_workspace_index")) return [[]];
+        if (sql.includes("FROM ops_invitation")) return [[]];
+        throw new Error(`unexpected query: ${sql}`);
+      },
+    };
+    let writes = 0;
+    const kit = service({
+      getSystemDb: async () => db,
+      idpFindUser: async () => ({ id: "foreign-user" }),
+      members: { async addMember() { writes++; return { kind: "added" }; } } as never,
+    });
+
+    expect(await code(kit.addMember(AGENT, { workspaceSlug: "kit-a", email: "kit+existing@example.com" }))).toBe("email_in_use");
+    expect(writes).toBe(0);
+  });
+
+  test("inspect returns masked metadata and table counts without business rows", async () => {
+    const future = new Date(Date.now() + 86400000).toISOString();
+    const systemDb = {
+      async query(sql: string) {
+        if (sql.includes("FROM test_subject WHERE subject")) {
+          return [[{ id: "test_subject:sub", subject: "sub", email: "kit+secret@example.com", expires_at: future, origin: "test-kit:agent-arch", purge_in_progress: true, purge_step: "workspace_purge", purge_error: "db_error" }]];
+        }
+        if (sql.includes("FROM workspace WHERE owner_subject")) {
+          return [[{ id: "workspace:w1", slug: "kit-ws", name: "Kit WS", db_name: "ws_kit", status: "active", test_expires_at: future }]];
+        }
+        if (sql.includes("count() AS n FROM user_workspace_index")) return [[{ n: 1 }]];
+        if (sql.includes("FROM user_workspace_index WHERE subject")) return [[{ slug: "kit-ws", role: "admin" }]];
+        if (sql.includes("FROM billing_account_member WHERE subject")) return [[{ billing_account: "billing_account:personal", role: "owner", status: "active" }]];
+        if (sql.includes("FROM billing_account WHERE account_key")) return [[{ id: "billing_account:personal" }]];
+        if (sql.includes("FROM billing_account WHERE id")) return [[{ account_key: "personal:sub", kind: "personal", status: "active" }]];
+        if (sql.includes("count() AS n FROM billing_account_member")) return [[{ n: 1 }]];
+        if (sql.includes("count() AS n FROM quota_subscription")) return [[{ n: 1 }]];
+        if (sql.includes("count() AS n FROM billing_transaction")) return [[{ n: 2 }]];
+        if (sql.includes("count() AS n FROM billing_subscription")) return [[{ n: 3 }]];
+        if (sql.includes("count() AS n FROM paddle_checkout_claim")) return [[{ n: 4 }]];
+        return [[]];
+      },
+    };
+    const workspaceDb = {
+      async query(sql: string) {
+        if (sql.includes("INFO FOR DB")) return [{ user: {}, item: {}, empty_table: {} }];
+        if (sql.includes("FROM `user` GROUP ALL")) return [[{ n: 2 }]];
+        if (sql.includes("FROM `item` GROUP ALL")) return [[{ n: 3 }]];
+        return [[{ n: 0 }]];
+      },
+    };
+    const kit = service({
+      getSystemDb: async () => systemDb,
+      reaperDeps: async () => ({ systemDb, dropDatabase: async () => {}, workspaceDb: async () => workspaceDb }),
+    });
+    const result = await kit.inspect(AGENT, { subject: "sub" }) as Record<string, unknown>;
+    expect(result).toMatchObject({
+      subject: "sub",
+      emailMasked: "ki…@example.com",
+      purgeInProgress: true,
+      purgeStep: "workspace_purge",
+      purgeError: "db_error",
+      memberships: [{ slug: "kit-ws", role: "admin" }],
+    });
+    expect(result.workspaces).toMatchObject([{ slug: "kit-ws", memberCount: 1, totalRows: 5, nonemptyTables: [{ table: "item", rows: 3 }, { table: "user", rows: 2 }] }]);
+    expect(result.billingAccounts).toMatchObject([{ accountKey: "personal:sub", kind: "personal", status: "active", memberRole: "owner", memberCount: 1, subscriptionCount: 1, billingTransactionCount: 2, billingSubscriptionCount: 3, paddleCheckoutClaimCount: 4 }]);
+    expect(JSON.stringify(result)).not.toContain("kit+secret@example.com");
+    expect(JSON.stringify(result)).not.toContain("body");
+  });
+
+  test("inspect refuses a subject owned by another agent before workspace access", async () => {
+    const future = new Date(Date.now() + 86400000).toISOString();
+    const systemDb = {
+      async query(sql: string) {
+        if (sql.includes("FROM test_subject WHERE subject")) {
+          return [[{ subject: "foreign", email: "kit+foreign@example.com", expires_at: future, origin: "test-kit:other-agent" }]];
+        }
+        throw new Error(`unexpected query: ${sql}`);
+      },
+    };
+    let workspaceAccess = 0;
+    const kit = service({
+      getSystemDb: async () => systemDb,
+      reaperDeps: async () => ({
+        systemDb,
+        dropDatabase: async () => {},
+        workspaceDb: async () => { workspaceAccess += 1; throw new Error("must not open workspace"); },
+      }),
+    });
+    expect(await code(kit.inspect(AGENT, { subject: "foreign" }))).toBe("not_owned");
+    expect(workspaceAccess).toBe(0);
   });
 
   test("rules report the enforced limits", () => {

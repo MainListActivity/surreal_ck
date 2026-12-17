@@ -28,7 +28,7 @@ import urllib.request
 SOURCE = "3.3.0-native-quota.1"
 TARGET = "4.0.1-native-quota.1"
 # 稳态（备份 / 迁移导出）接受的 fork 发布，须与 shared/src/native-quota/compatibility.ts 的 compatibleForkReleases 一致（测试会核对）
-COMPATIBLE_RELEASES = ("4.0.1-native-quota.1", "4.0.1-native-quota.2", "4.0.1-native-quota.3", "4.0.1-native-quota.4")
+COMPATIBLE_RELEASES = ("4.0.1-native-quota.1", "4.0.1-native-quota.2", "4.0.1-native-quota.3", "4.0.1-native-quota.4", "4.0.1-native-quota.5")
 CONFIRMATION = "UPGRADE 3.3 TO 4.0"
 SERVICE = "surrealdb.service"
 ORIGIN = "surreal-ck-hono.service"
@@ -225,7 +225,7 @@ def credentials():
     return user, password
 
 
-def sql_batch(endpoint, auth, statements, namespace=None, database=None):
+def sql_batch(endpoint, auth, statements, namespace=None, database=None, timeout=None):
     if not statements:
         return []
     token = base64.b64encode(":".join(auth).encode()).decode()
@@ -236,8 +236,8 @@ def sql_batch(endpoint, auth, statements, namespace=None, database=None):
         headers["surreal-db"] = database
     query = ";\n".join(statement.rstrip().removesuffix(";") for statement in statements) + ";"
     # A database's batched scans can exceed the budget of a single statement.
-    timeout = TRANSFER_TIMEOUT if len(statements) > 1 else REQUEST_TIMEOUT
-    result = request(endpoint + "/sql", query.encode(), headers, timeout=timeout)
+    request_timeout = timeout if timeout is not None else (TRANSFER_TIMEOUT if len(statements) > 1 else REQUEST_TIMEOUT)
+    result = request(endpoint + "/sql", query.encode(), headers, timeout=request_timeout)
     if not isinstance(result, list) or len(result) != len(statements) or any(
         not isinstance(entry, dict) or entry.get("status") != "OK" or "result" not in entry
         for entry in result
@@ -246,8 +246,8 @@ def sql_batch(endpoint, auth, statements, namespace=None, database=None):
     return [entry["result"] for entry in result]
 
 
-def sql(endpoint, auth, query, namespace=None, database=None):
-    return sql_batch(endpoint, auth, [query], namespace, database)[0]
+def sql(endpoint, auth, query, namespace=None, database=None, timeout=None):
+    return sql_batch(endpoint, auth, [query], namespace, database, timeout=timeout)[0]
 
 
 def identifier(name):

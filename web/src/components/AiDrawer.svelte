@@ -18,6 +18,7 @@
     buildDrawerContextSnapshot,
     buildDrawerHeaderContextHint,
     buildProposalTargetLabel,
+    buildProposalFieldLabels,
     preloadDrawerRowTitles,
   } from "../lib/ai-context-source";
   import { presentAiQuickTasks, submitAiQuickTask } from "../lib/ai-quick-tasks";
@@ -29,6 +30,7 @@
   import { editorUi } from "../features/editor/lib/editor-ui.svelte";
   import {
     createAiDrawerSession,
+    researchPauseNotice,
     type AiDrawerContextSnapshot,
     type AiDrawerState,
     type ChatRunStart,
@@ -58,8 +60,9 @@
     aiAllowanceLedgerSign,
     formatAllowanceTime,
     loadAiAllowanceSnapshot,
+    type DrawerAllowance,
   } from "../lib/ai-allowance";
-  import type { AiAllowanceSnapshot, AiChatMessage, ResourceCitationDTO, CustomerProductEntitlementView } from "@surreal-ck/shared";
+  import type { AiChatMessage, ResourceCitationDTO, CustomerProductEntitlementView } from "@surreal-ck/shared";
   import type {
     ChatStreamFrame,
     DashboardDraftIntent,
@@ -99,6 +102,7 @@
       workspaceSlug: null,
       retryableMessageId: null,
       streamStatus: null,
+      regenerateMessageId: null,
     };
   }
 
@@ -207,6 +211,7 @@
       workspaceSlug,
       question: rerunQuestionFor(drawerState.messages, message.id) ?? "",
       answerText: aiReplyText(message, copy),
+      citationReasons: copy.citationReason,
       citations: message.citations,
       statuses: statuses ?? citationStatuses,
       capturedAt: message.createdAt,
@@ -256,6 +261,11 @@
         });
         return expectJson<ChatRunStart>(res, copy.chatFailed);
       },
+      async peekCompletedChat(runId: string, signal: AbortSignal) {
+        const res = await api.api.chat.runs[":runId"].result.$get({ param: { runId } }, { init: { signal } });
+        if (res.status === 204) return;
+        return expectJson<NonNullable<ChatRunStart["result"]>>(res, copy.recoverFailed);
+      },
       async recoverChat(runId: string, signal?: AbortSignal) {
         const res = await api.api.chat.runs[":runId"].recover.$post({ param: { runId } }, { init: { signal } });
         return expectJson<ChatRunStart>(res, copy.recoverFailed);
@@ -299,6 +309,7 @@
         onMessage(message) {
           input.onEvent(message as ChatStreamFrame);
         },
+        onOpen: input.onOpen,
         onClose: input.onClose,
         onIdleTimeout: input.onIdleTimeout,
       });
@@ -314,7 +325,7 @@
   });
 
   // LCA05：共享 AI 额度只读快照——打开抽屉/切换工作区时加载，run 终态后刷新。
-  let allowance = $state<AiAllowanceSnapshot | null>(null);
+  let allowance = $state<DrawerAllowance | null>(null);
   let allowanceTimer: ReturnType<typeof setTimeout> | null = null;
   let allowanceGeneration = 0;
   async function refreshAllowance() {
@@ -577,8 +588,12 @@
 
     {#if drawerState.sendError}
       <div class="send-error-row">
+        {#if drawerState.streamStatus === "retryable"}
+          <p class="send-error interrupt-banner" role="alert">{copy.answerInterrupted}</p>
+        {/if}
         <p class="send-error header-error" role="alert">{aiRuntimeMessage(drawerState.sendError, copy, copy.sendProblem)}</p>
         {#if drawerState.streamStatus === "retryable"}
+          <!-- dot 复核 #798：断网/503 只说明结果没取到，旧轮可能已成功——只许续读核对，不显示重生成 -->
           <button type="button" class="retry-message" disabled={drawerState.sending} onclick={() => void session.retryStream()}>
             {copy.retryStream}
           </button>
@@ -589,6 +604,14 @@
             disabled={drawerState.sending}
             onclick={() => void session.retryMessage(drawerState.retryableMessageId!)}
           >{copy.recover}</button>
+        {/if}
+        {#if drawerState.regenerateMessageId}
+          <button
+            type="button"
+            class="retry-message"
+            disabled={drawerState.sending}
+            onclick={() => void session.regenerateMessage(drawerState.regenerateMessageId!)}
+          >{copy.regenerate}</button>
         {/if}
       </div>
     {/if}
@@ -696,7 +719,7 @@
                     </button>
                   </div>
                 {:else if pending.kind === "authorization_changed"}
-                  <span>{pending.authorizationChange?.restart ? copy.reply.researchEnded : copy.reply.authorizationChanged}</span>
+                  <span>{copy.reply[researchPauseNotice(pending.authorizationChange)]}</span>
                   <button type="button" onclick={() => void session.continueResearch(pending.messageId, "research-retry", pending.suspendKey)}>{copy.searchAgain}</button>
                   <button type="button" onclick={() => void session.continueResearch(pending.messageId, "research-continue-current", pending.suspendKey)}>{copy.continueResearch}</button>
                 {:else if pending.kind === "manual-research" && pending.research}
@@ -712,6 +735,7 @@
                   {#key pending.writeCommitted}
                     <RowPatchCard
                       proposal={pending.proposal}
+                      fieldLabels={buildProposalFieldLabels(pending.proposal, editorStore, copy)}
                       targetLabel={buildProposalTargetLabel(pending.proposal, editorStore, referenceCache, copy)}
                       session={session}
                       messageId={pending.messageId}
@@ -758,7 +782,7 @@
         {/if}
         {#if allowance.notices[0]}
           {@const notice = allowance.notices[0]}
-          <span class="allowance-notice">{$aiCatalog.language === "zh" ? notice.message : copy.creditNotice(notice.period_key, notice.threshold)}</span>
+          <span class="allowance-notice">{copy.creditNotice(notice.threshold)}</span>
         {/if}
       </div>
     {/if}
@@ -780,12 +804,12 @@
           </ul>
         {/if}
         {#if allowance.entries.length > 0}
+          <p class="ledger-hint">{copy.ledgerHint}</p>
           <ul class="allowance-entries">
             {#each allowance.entries as entry (entry.id)}
               <li>
                 <span class="entry-kind">{copy.ledgerKind[entry.kind]}</span>
                 <span class="entry-amount">{aiAllowanceLedgerSign(entry.kind)}{entry.amount}</span>
-                {#if entry.note}<span class="entry-note">{entry.note}</span>{/if}
                 <span class="entry-time">{formatAllowanceTime(entry.created_at, $aiCatalog.language)}</span>
               </li>
             {/each}
@@ -1278,16 +1302,25 @@
     color: var(--text-1);
   }
 
-  .allowance-entries .entry-note {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .allowance-ledger .ledger-hint {
+    margin: 6px 0;
+    line-height: 1.5;
   }
 
   .send-error {
     margin: 0;
     color: var(--error);
     font-size: 12px;
+  }
+
+  .interrupt-banner {
+    width: 100%;
+    margin: 0;
+    padding: 4px 8px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--warning, #b45309) 12%, transparent);
+    color: var(--warning, #b45309);
+    font-weight: 600;
   }
 
   .send-error-row {

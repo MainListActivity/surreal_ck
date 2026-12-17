@@ -1,7 +1,8 @@
 <script lang="ts">
+  import { apiNotice, notifyQuota } from "../lib/quota/rejection";
   import { localeTag } from "../lib/i18n/locale";
   import { claimsTokensCatalog } from "../lib/i18n/claims-tokens";
-  import { modalDialog } from "../lib/modal-dialog";
+  import { handleOverlayClick, modalDialog } from "../lib/modal-dialog";
   import { Copy, Download, Link2, X } from "@lucide/svelte";
   import { onMount } from "svelte";
   import { getToken } from "../lib/auth";
@@ -118,6 +119,7 @@
         error?: { message?: string; code?: string };
       };
       if (!res.ok) {
+        notifyQuota(apiNotice(body));
         error = (language === "zh" && body.error?.message) || tokenCopy.apiFailure(tokenCopy.issueFailed, res.status);
         return;
       }
@@ -148,6 +150,7 @@
       });
       if (!res.ok) {
         const body = await res.json().catch(() => null) as { error?: { message?: string } } | null;
+        notifyQuota(apiNotice(body));
         throw new LinkRequestError((language === "zh" && body?.error?.message) || tokenCopy.apiFailure(tokenCopy.batchFailed, res.status));
       }
       const url = URL.createObjectURL(await res.blob());
@@ -182,6 +185,7 @@
       });
       if (!res.ok) {
         const body = await res.json().catch(() => null) as { error?: { message?: string } } | null;
+        notifyQuota(apiNotice(body));
         throw new LinkRequestError((language === "zh" && body?.error?.message) || tokenCopy.apiFailure(tokenCopy.revokeFailed, res.status));
       }
       status = tokenCopy.revoked;
@@ -283,7 +287,7 @@
     {@render content()}
   </section>
 {:else}
-<div class="overlay" role="presentation" onclick={() => !busy && onclose?.()}>
+<div class="overlay" role="presentation" onclick={(event) => handleOverlayClick(event, busy, onclose)}>
   <div
     class="dialog"
     role="dialog"
@@ -291,7 +295,6 @@
     tabindex="-1"
     use:modalDialog={{ onescape: () => !busy && onclose?.() }}
     aria-labelledby="claims-token-title" lang={localeTag(language)}
-    onclick={(event) => event.stopPropagation()}
   >
     {@render content()}
   </div>

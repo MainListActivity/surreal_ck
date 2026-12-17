@@ -41,7 +41,7 @@ type ContentRow = {
 };
 
 export interface ContentConnection {
-  connect(url: string, options: { namespace: string; database: string; reconnect?: { attempts: number; retryDelayMax: number } }): Promise<unknown>;
+  connect(url: string, options: { namespace?: string; database?: string; reconnect?: { attempts: number; retryDelayMax: number } }): Promise<unknown>;
   authenticate(token: string): Promise<unknown>;
   query(sql: string, bindings: Record<string, unknown>): { collect(): Promise<unknown[]> };
   close(): Promise<unknown>;
@@ -147,8 +147,6 @@ export function createContentReader(deps: ContentReaderDependencies) {
       try {
         await next.connect(deps.surrealUrl, {
           reconnect: { attempts: 5, retryDelayMax: 60_000 },
-          namespace: exchange.namespace,
-          database: exchange.database,
         });
         await next.authenticate(exchange.accessToken);
         if (!stillCurrent() || deps.nowSeconds() >= deadline) {

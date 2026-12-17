@@ -317,3 +317,17 @@ describe("deleteDashboardPage — 直连删除", () => {
     });
   });
 });
+
+test("新建页兼容 SDK 表创建返回数组，标题和记录标识立即可用", async () => {
+  const conn = fakeConn({
+    createRecord: (async (_table: string, data: Record<string, unknown>) =>
+      [{ ...data, id: new RecordId("dashboard_page", "qa") }]) as SurrealConn["createRecord"],
+  });
+  const result = await createDashboardPage(conn, { title: "QA Overview" });
+  expect(result).toMatchObject({ ok: true, page: { id: "dashboard_page:qa", title: "QA Overview", slug: "qa-overview" } });
+});
+
+test("空结果不生成 undefined 仪表盘页", async () => {
+  const conn = fakeConn({ createRecord: (async () => []) as SurrealConn["createRecord"] });
+  expect(await createDashboardPage(conn, { title: "QA" })).toMatchObject({ ok: false, code: "targetPageMissing" });
+});

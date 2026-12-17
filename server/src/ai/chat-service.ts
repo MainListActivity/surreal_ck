@@ -1,3 +1,4 @@
+import { chatLatency } from "./chat-latency";
 /**
  * 生产 AiChatService 装配（D1 簇收口）。
  *
@@ -11,6 +12,7 @@
  *     构造在 `assemble-mastra.ts`（下一切片）。runner 作为依赖注入，便于单测不打真 LLM。
  */
 
+import { logResearchAuthority } from "./research-authority-log";
 import type { Surreal } from "surrealdb";
 import {
   createDefaultAiContextSnapshot,
@@ -84,6 +86,7 @@ export type CreateAiChatServiceOptions = {
 
 /** 把 router workflow runtime 事件桥接到 RunBus。返回三个 pusher + 一个 done/error 终态广播。 */
 function bridgeToBus(bus: RunBus, runId: string) {
+  const latency = chatLatency();
   let terminalPublished = false;
   let finalEvent: Extract<ChatStreamEvent, { kind: "done" }> | undefined;
   let proofs: import("@surreal-ck/shared").AiDeliveryProof[] = [];
@@ -92,6 +95,10 @@ function bridgeToBus(bus: RunBus, runId: string) {
     if (!active) return;
     if (event.kind === "done") { terminalPublished = true; finalEvent = event; return; }
     if (event.kind === "error") { terminalPublished = true; finalEvent = undefined; }
+    if (latency) {
+      if (event.kind === "progress") latency.mark("firstProgressPublished");
+      else if (event.kind === "chunk" && typeof event.text === "string" && event.text.trim()) latency.mark("firstTextPublished");
+    }
     bus.publish(runId, event);
   };
   return {
@@ -120,6 +127,10 @@ function bridgeToBus(bus: RunBus, runId: string) {
       emit({ kind: "progress", runId, progress: e });
     },
     onSuspend(e: WorkflowSuspendedEvent) {
+      if (active && e.kind === "authorization_changed") {
+        logResearchAuthority(runId, { stage: "workflow_suspend",
+          kind: e.restart ? "legacy_result_requires_new_research" : (e.retryCause ?? "authorization_changed") });
+      }
       emit({ kind: "suspend", runId, payload: e });
     },
     publishErrorIfNotTerminal(cause: unknown, interrupted = false) {
@@ -183,6 +194,7 @@ export function createAiChatService(options: CreateAiChatServiceOptions): AiChat
         const deadlineAt = Date.now() + maxRunMs;
         const deadline = new Promise<never>((_, reject) => { timeout = setTimeout(() => { controller.abort(); reject(new Error("chat-run-deadline")); }, maxRunMs); });
         try {
+          chatLatency()?.mark("workflowStarted");
           const result = await Promise.race([deadline, runner({
             signal: controller.signal,
             deadlineAt,

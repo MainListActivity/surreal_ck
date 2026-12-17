@@ -12,12 +12,13 @@ import {
   type Queryable,
 } from "../test-subjects/store";
 import { computeTestSubjectPreflight, lookupSubjectsByEmail } from "../test-subjects/preflight";
-import { purgeTestSubject, purgeTestWorkspace, type TestSubjectReaperDeps } from "../test-subjects/reaper";
+import { markTestSubjectPurgeFailure, markTestSubjectPurgeStep, purgeTestSubject, purgeTestWorkspace, type TestSubjectPurgeStep, type TestSubjectReaperDeps } from "../test-subjects/reaper";
 import { createIdpAdminClientFromEnv, createIdpDisableUser } from "../invitations/idp-admin-client";
 import { createPlatformSecretStore } from "../platform/secret-store";
 import type { WorkspaceCreator } from "../workspaces/create-workspace";
 import { env } from "../env";
 import { toSurrealNone, dateTimeTimestamp } from "../db/surreal-values";
+import { isProtectedFixtureEmail, normalizeProtectedEmails } from "../test-kit/protected-fixtures";
 
 const CONTENT_CAPABILITIES = [
   "content.read",
@@ -58,14 +59,25 @@ export function createOpsTestSubjectsRoutes(input: Readonly<{
   const getSystemDb = input.getSystemDb ?? (() => getRootDatabaseSession("_system"));
   const now = input.now ?? (() => new Date());
 
-  const reaperDeps = async (): Promise<TestSubjectReaperDeps> => ({
-    systemDb: await getSystemDb(),
-    dropDatabase: input.dropDatabase ?? removeRootWorkspaceDatabase,
-    disableIdpUser: createIdpDisableUser(createIdpAdminClientFromEnv({
+  const reaperDeps = async (allowProtectedPurge = false): Promise<TestSubjectReaperDeps> => {
+    const idpSource = createIdpAdminClientFromEnv({
       secretStore: createPlatformSecretStore(env.PLATFORM_SECRET_KEY),
-    })),
-    now,
-  });
+    });
+    return {
+      systemDb: await getSystemDb(),
+      dropDatabase: input.dropDatabase ?? removeRootWorkspaceDatabase,
+      protectedEmails: env.TEST_KIT_PROTECTED_EMAILS,
+      allowProtectedPurge,
+      disableIdpUser: createIdpDisableUser(idpSource),
+      findIdpUserByEmail: async (email) => {
+        const idp = await idpSource();
+        if (!idp) throw new Error("IdP provision token 未配置");
+        return idp.findUserByEmail(email);
+      },
+      workspaceDb: async (dbName) => await getRootDatabaseSession(dbName),
+      now,
+    };
+  };
 
   const routes = new Hono<AppBindings>()
     .put("/api/ops/test-subjects/:subject", requireOperator(), async (c) => {
@@ -170,7 +182,7 @@ export function createOpsTestSubjectsRoutes(input: Readonly<{
     .get("/api/ops/test-subjects", requireOperator(), async (c) => {
       const db = await getSystemDb();
       const subjects = rows(await db.query(
-        `SELECT subject, email, expires_at, origin FROM test_subject ORDER BY expires_at;`,
+        `SELECT subject, email, expires_at, origin, purge_in_progress, purge_step, purge_error, purge_updated_at FROM test_subject ORDER BY expires_at;`,
       ));
       const list = [] as Record<string, unknown>[];
       for (const row of subjects) {
@@ -184,6 +196,10 @@ export function createOpsTestSubjectsRoutes(input: Readonly<{
           expiresAt: row.expires_at,
           origin: row.origin ?? null,
           expired: isExpired({ expires_at: String(row.expires_at) }, now()),
+          purgeInProgress: row.purge_in_progress === true,
+          purgeStep: row.purge_step ?? null,
+          purgeError: row.purge_error ?? null,
+          purgeUpdatedAt: row.purge_updated_at ?? null,
           workspaces,
         });
       }
@@ -192,21 +208,37 @@ export function createOpsTestSubjectsRoutes(input: Readonly<{
     .delete("/api/ops/test-subjects/:subject", requireOperator(), async (c) => {
       const subject = c.req.param("subject").trim();
       const db = await getSystemDb();
-      const deps = await reaperDeps();
-
-      const workspaces = rows(await db.query(
-        `SELECT VALUE workspace FROM user_workspace_index WHERE subject = $subject;`,
-        { subject },
-      ));
-      let workspacesPurged = 0;
-      let workspacesSkipped = 0;
-      for (const ref of workspaces) {
-        const outcome = await purgeTestWorkspace(deps, String(ref));
-        if (outcome === "purged") workspacesPurged += 1;
-        else workspacesSkipped += 1;
+      const force = c.req.query("force") === "true";
+      const storedSubject = await findTestSubject(db, subject);
+      if (!force && isProtectedFixtureEmail(storedSubject?.email, normalizeProtectedEmails(env.TEST_KIT_PROTECTED_EMAILS))) {
+        throw new HttpError(409, "test-subject-protected-fixture", "该主体属于受保护夹具；如确需销毁，必须显式加 force=true");
       }
-      await purgeTestSubject(deps, subject);
-      return c.json({ subject, workspacesPurged, workspacesSkipped });
+      const deps = await reaperDeps(force);
+
+      let purgeStep: TestSubjectPurgeStep = "mark";
+      try {
+        await markTestSubjectPurgeStep(db, subject, purgeStep);
+        purgeStep = "workspace_purge";
+        await markTestSubjectPurgeStep(db, subject, purgeStep);
+        const workspaces = rows(await db.query(
+          `SELECT VALUE workspace FROM user_workspace_index WHERE subject = $subject;`,
+          { subject },
+        ));
+        let workspacesPurged = 0;
+        let workspacesSkipped = 0;
+        for (const ref of workspaces) {
+          const outcome = await purgeTestWorkspace(deps, String(ref));
+          if (outcome === "purged") workspacesPurged += 1;
+          else workspacesSkipped += 1;
+        }
+        purgeStep = "subject_purge";
+        await markTestSubjectPurgeStep(db, subject, purgeStep);
+        const { idpDisabled } = await purgeTestSubject(deps, subject);
+        return c.json({ subject, workspacesPurged, workspacesSkipped, idpDisabled });
+      } catch (error) {
+        await markTestSubjectPurgeFailure(db, subject, purgeStep, error).catch(() => {});
+        throw error;
+      }
     })
     .post("/api/ops/test-subjects/:subject/workspaces", requireOperator(), async (c) => {
       const subject = c.req.param("subject").trim();

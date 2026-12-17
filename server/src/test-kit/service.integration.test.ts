@@ -7,12 +7,16 @@ import { createServer } from "node:net";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { WORKSPACE_TEMPLATE_VERSION } from "@surreal-ck/shared/workspace-template";
+import { createOpsInvitationSchema } from "@surreal-ck/shared";
 import { DateTime, QueryError, StringRecordId, Surreal, jsonify } from "surrealdb";
+import { ensurePlatformContentSchema } from "../content/schema";
+import { AtomicConflictTimeout } from "../db/atomic-conflict-retry";
 
 import { createNativeMeetingBatchRunner, sweepNativeMeetingWorkspaces } from "../db/native-meeting-gc";
 import { seedQuotaPlans } from "../db/quota-plan-seed";
 import { DEFAULT_TEST_SUBJECT_QUOTA_PLAN_REVISION } from "../env";
-import { HttpIdpAdminClient } from "../invitations/idp-admin-client";
+import { HttpIdpAdminClient, IdpAdminError } from "../invitations/idp-admin-client";
 import { InviteService } from "../invitations/invite-service";
 import { SurrealInviteAuditStore } from "../invitations/invite-store";
 import { SurrealProductEntitlementStore } from "../product-entitlement/store";
@@ -22,6 +26,7 @@ import { runFailedTestKitInvitationReaper } from "../test-subjects/reaper";
 import { TestKitService, type TestKitActor, type TestKitDeps } from "./service";
 import { createWorkspaceCreator } from "../workspaces/create-workspace";
 import { INVITE_PROVISIONING_CONFLICT, INVITE_PROVISIONING_REPAIR } from "../workspaces/provisioning-conflict";
+import { runProvisioningConvergence } from "../workspaces/provisioning-convergence";
 
 const RUN_INTEGRATION = process.env.RUN_LOCAL_SURREALDB_TEST_SUBJECT_TESTS === "1";
 const localTest = test.skipIf(!RUN_INTEGRATION);
@@ -42,6 +47,7 @@ let db: Surreal | undefined;
 // ---- 外部依赖替身 ----
 const idpUsers = new Map<string, { id: string; email: string; displayName: string; status: string }>();
 const cancellationProofs = new Map<string, string>();
+const cancellationAttempts = new Map<string, number>();
 let assignBehaviour: "ok" | "hang" | "fail" | "conflict" = "ok";
 let clockOffset = 0;
 
@@ -51,6 +57,7 @@ function rows(result: unknown): Record<string, unknown>[] {
   return typeof value === "object" && value !== null ? [value as Record<string, unknown>] : [];
 }
 const q = async (sql: string, params?: Record<string, unknown>) => rows(await db!.query(sql, params));
+const wsRows = rows;
 const queryClient = (): Queryable => ({ query: async (sql, params) => await db!.query(sql, params) });
 
 const fakeIdp = {
@@ -58,7 +65,7 @@ const fakeIdp = {
     const email = input.email.toLowerCase();
     const existing = idpUsers.get(email);
     if (existing) return { user: existing, created: false, activationUrl: null };
-    const user = { id: `sub-${email.split("+")[1]!.split("@")[0]}`, email, displayName: input.displayName, status: "pending" };
+    const user = { id: `sub-${email.split("+")[1]!.split("@")[0]}`, email, displayName: input.displayName, status: "provisioned" };
     idpUsers.set(email, user);
     if (input.cancellationToken) cancellationProofs.set(input.cancellationToken, email);
     return { user, created: true, activationUrl: `https://auth.example/activate/${user.id}` };
@@ -73,8 +80,13 @@ const fakeIdp = {
     for (const u of idpUsers.values()) if (u.id === userId) { u.status = "disabled"; return; }
   },
   async cancelProvision(token: string) {
+    cancellationAttempts.set(token, (cancellationAttempts.get(token) ?? 0) + 1);
     const email = cancellationProofs.get(token);
-    if (email) idpUsers.delete(email);
+    if (email) {
+      const user = idpUsers.get(email);
+      if (user && user.status !== "provisioned") throw new IdpAdminError("idp-admin-cancellation-failed", "invalid_state", 409);
+      idpUsers.delete(email);
+    }
     cancellationProofs.delete(token);
   },
 };
@@ -130,7 +142,14 @@ function inviteService(opts: Partial<Pick<ConstructorParameters<typeof InviteSer
   });
 }
 
-function kit(invites: TestKitDeps["invites"] = inviteService(), getSystemDb: TestKitDeps["getSystemDb"] = async () => queryClient(), disableIdpUser: ((userId: string) => Promise<void>) | undefined, dropDatabaseOverride?: (name: string) => Promise<void>) {
+async function openWsDb(dbName: string): Promise<Queryable> {
+  const conn = new Surreal();
+  await conn.connect(`${endpoint}/rpc`, { authentication: { username: "root", password: "root" } });
+  await conn.use({ namespace: "main", database: dbName });
+  return { query: async (sql, params) => await conn.query(sql, params) };
+}
+
+function kit(invites: TestKitDeps["invites"] = inviteService(), getSystemDb: TestKitDeps["getSystemDb"] = async () => queryClient(), disableIdpUser: ((userId: string) => Promise<void>) | undefined, dropDatabaseOverride?: (name: string) => Promise<void>, workspaceDbOverride?: (dbName: string) => Promise<Queryable>, protectedEmails: readonly string[] = []) {
   return new TestKitService({
     invites,
     members: {
@@ -144,15 +163,18 @@ function kit(invites: TestKitDeps["invites"] = inviteService(), getSystemDb: Tes
       },
     },
     getSystemDb,
-    idpFindUser: async (email) => { const u = await fakeIdp.findUserByEmail(email); return u ? { id: u.id } : null; },
+    idpFindUser: async (email) => { const u = await fakeIdp.findUserByEmail(email); return u ? { id: u.id, status: u.status } : null; },
     reaperDeps: async () => ({
       systemDb: queryClient(),
       dropDatabase: dropDatabaseOverride ?? (async (name: string) => { await db!.query(`REMOVE DATABASE IF EXISTS ${name};`); }),
       cancelIdpProvision: fakeIdp.cancelProvision, disableIdpUser: disableIdpUser ?? fakeIdp.disableUser.bind(fakeIdp),
+      now: () => new Date(Date.now() + clockOffset),
+      workspaceDb: workspaceDbOverride ?? openWsDb,
       log: () => {},
     }),
     emailPattern: "kit[+][a-z0-9-]+@example[.]com",
     maxActive: MAX_ACTIVE,
+    protectedEmails,
     now: () => new Date(Date.now() + clockOffset),
   });
 }
@@ -161,6 +183,54 @@ const provisionArgs = (name: string) => ({ email: `kit+${name}@example.com`, dis
 const subjectRow = async (subject: string) => (await q(`SELECT origin, expires_at FROM test_subject WHERE subject = $subject;`, { subject }))[0];
 const databases = async () => Object.keys(((await q(`INFO FOR NS;`))[0]?.databases ?? {}) as Record<string, unknown>);
 const codeOf = (promise: Promise<unknown>) => promise.then(() => null, (error: { code?: string }) => error.code ?? String(error));
+
+async function interruptedWithIdpUser(name: string, actor = AGENT) {
+  const { email, workspaceSlug } = provisionArgs(name);
+  const token = crypto.randomUUID();
+  const { user } = await fakeIdp.ensureUser({ email, displayName: name, cancellationToken: token });
+  const key = `test-kit:${stableSha256(email).slice(0, 32)}`;
+  const recordId = `ops_invitation:${stableSha256(key).slice(0, 40)}`;
+  const execution = { id: crypto.randomUUID(), deadline: new Date(Date.now() + 60_000) };
+  const store = new SurrealInviteAuditStore(async () => queryClient() as never);
+  await store.claim({
+    execution, recordId, idempotencyKey: key, operatorSubject: actor.subject, authorizedCapability: "subscription.manage",
+    email, displayName: name, workspaceSlug, workspaceName: name, planKey: "trial", reason: "fixture",
+    requestDigest: stableSha256(name), testKitCancellationToken: token,
+  });
+  await store.saveActivationUrl(recordId, null, user.id, execution);
+  const id = new StringRecordId(recordId);
+  await q(`UPDATE $id SET processing_since = time::now() - 16m, execution_until = time::now() - 1s;`, { id });
+  return { id, email, token, user, workspaceSlug };
+}
+
+async function recoverySnapshot(name: string, expiredRequest = false, testKit = true) {
+  const args = provisionArgs(name);
+  const key = testKit ? `test-kit:${stableSha256(args.email).slice(0, 32)}` : `ops-${name}`;
+  const recordId = `ops_invitation:${stableSha256(key).slice(0, 40)}`;
+  const id = new StringRecordId(recordId);
+  const token = crypto.randomUUID();
+  const { user, activationUrl } = await fakeIdp.ensureUser({ ...args, cancellationToken: testKit ? token : undefined });
+  const input = {
+    ...args, workspaceName: args.displayName, planKey: "trial",
+    quotaPlanRevisionId: DEFAULT_TEST_SUBJECT_QUOTA_PLAN_REVISION,
+    aiAllowance: { amount: 100, expiresAt: new Date(Date.now() + (expiredRequest ? -DAY : DAY)).toISOString(), label: "测试物料 AI 额度" },
+    reason: "fixture", idempotencyKey: key,
+  };
+  const digest = stableSha256(JSON.stringify({
+    email: input.email, displayName: input.displayName, workspaceSlug: input.workspaceSlug, workspaceName: input.workspaceName,
+    planKey: input.planKey, productPlanRevisionId: null, quotaPlanRevisionId: input.quotaPlanRevisionId,
+    aiAllowance: testKit ? { ...input.aiAllowance, expiresAt: undefined } : input.aiAllowance, reason: input.reason,
+  }));
+  const execution = { id: crypto.randomUUID(), deadline: new Date(Date.now() + 60_000) };
+  const store = new SurrealInviteAuditStore(async () => queryClient());
+  await store.claim({
+    ...input, execution, recordId, operatorSubject: AGENT.subject, authorizedCapability: "subscription.manage",
+    requestDigest: digest, testKitCancellationToken: testKit ? token : undefined, recoveryInput: input,
+  });
+  await store.saveActivationUrl(recordId, activationUrl, user.id, execution);
+  await db!.query("UPDATE $id SET processing_since = time::now() - 16m, execution_until = time::now() - 1s;", { id });
+  return { args, input, id, recordId, token, user };
+}
 
 describe("test kit on real fork SurrealDB with the real invite service", () => {
   beforeAll(async () => {
@@ -200,6 +270,8 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     db = new Surreal();
     await db.connect(`${endpoint}/rpc`, { authentication: { username: "root", password: "root" } });
     await db.use({ namespace: "main", database: "_system" });
+    await ensurePlatformContentSchema(db, { namespace: "main" });
+    await db.use({ namespace: "main", database: "_system" });
     const migrationsUrl = new URL("../../../shared/sql/system/", import.meta.url);
     for (const migration of (await readdir(migrationsUrl)).filter((e) => /^\d{3}-.+\.surql$/u.test(e)).sort()) {
       await db.query(await readFile(new URL(migration, migrationsUrl), "utf8"));
@@ -209,6 +281,8 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
       INSERT INTO workspace { id: workspace:a, slug: "signal-test-a", name: "A", db_name: "ws_signal_test_a", owner_subject: "${A}", status: "active", test_expires_at: <datetime>$exp };
       INSERT INTO user_workspace_index { subject: "${A}", email: "ops-a@example.com", workspace: workspace:a, db_name: "ws_signal_test_a", role: "admin" };
       INSERT INTO test_subject { subject: "${A}", email: "ops-a@example.com", expires_at: <datetime>$exp, origin: "ops" };
+      CREATE billing_account:test_subject_a CONTENT { account_key: "personal:${A}", name: "A", kind: "personal", status: "active" };
+      CREATE billing_account_member CONTENT { billing_account: billing_account:test_subject_a, subject: "${A}", role: "owner", status: "active" };
       DEFINE DATABASE ws_signal_test_a;
     `, { exp: new DateTime(new Date(Date.now() + 20 * DAY)) });
   }, 180_000);
@@ -230,6 +304,58 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
       INSERT INTO platform_operator_capability { operator: (SELECT VALUE id FROM ONLY platform_operator WHERE subject = "agent-arch" LIMIT 1), capability: "test.provision", status: "active", granted_by_subject: "t" };
     `);
     expect((await q(`SELECT VALUE capability FROM platform_operator_capability;`)) as unknown[]).toContain("test.provision");
+  });
+
+  localTest("只读盘点运营登记主体：显式 includeUnowned 才允许，输出脱敏元数据和计数", async () => {
+    expect(await codeOf(kit().inspect(AGENT, { subject: A }))).toBe("not_owned");
+    const out = await kit().inspect(AGENT, { subject: A.slice(0, 8), includeUnowned: true }) as Record<string, unknown>;
+    expect(out).toMatchObject({
+      subject: A,
+      emailMasked: "op…@example.com",
+      origin: "ops",
+      ownership: "unowned_registry",
+      billingAccounts: [{ accountKey: `personal:${A}`, kind: "personal", status: "active", memberRole: "owner", memberStatus: "active", memberCount: 1, subscriptionCount: 0, billingTransactionCount: 0, billingSubscriptionCount: 0, paddleCheckoutClaimCount: 0 }],
+      memberships: [{ slug: "signal-test-a", role: "admin" }],
+    });
+    expect(out.workspaces).toMatchObject([{ slug: "signal-test-a", name: "A", memberCount: 1 }]);
+    expect(JSON.stringify(out)).not.toContain("ops-a@example.com");
+  });
+
+  localTest("native-chat-test 受控清理：只收过期登记主体，支付/认领证据先挡住，成功后保留 IdP", async () => {
+    const subject = "sub-nativepurge";
+    const email = "native+signal@example.com";
+    idpUsers.set(email, { id: subject, email, displayName: "native", status: "active" });
+    const future = new DateTime(new Date(Date.now() + DAY));
+    const past = new DateTime(new Date(Date.now() - 1000));
+    await db!.query(`
+      INSERT INTO workspace { id: workspace:nativepurge, slug: "native-purge", name: "Native purge", db_name: "ws_nativepurge", owner_subject: $subject, status: "active", test_expires_at: <datetime>$future };
+      INSERT INTO user_workspace_index { subject: $subject, email: $email, workspace: workspace:nativepurge, db_name: "ws_nativepurge", role: "admin" };
+      INSERT INTO test_subject { subject: $subject, email: $email, expires_at: <datetime>$future, origin: "native-chat-test" };
+      CREATE billing_account:nativepurge CONTENT { account_key: $accountKey, name: "Native", kind: "personal", status: "active" };
+      CREATE billing_account_member CONTENT { billing_account: billing_account:nativepurge, subject: $subject, role: "owner", status: "active" };
+      DEFINE DATABASE ws_nativepurge;
+    `, { subject, email, future, accountKey: `personal:${subject}` });
+    expect(await codeOf(kit().purgeNativeChatTest(AGENT, { subject, confirm: `purge ${subject}` }))).toBe("subject_not_expired");
+
+    await db!.query(`UPDATE test_subject SET expires_at = <datetime>$past WHERE subject = $subject;`, { subject, past });
+    await db!.query(`
+      CREATE paddle_checkout_claim CONTENT {
+        workspace: workspace:nativepurge, billing_account: billing_account:nativepurge,
+        subject: $subject, customer_id: "ctm_test", expires_at: <datetime>$future
+      };
+    `, { subject, future });
+    expect(await codeOf(kit().purgeNativeChatTest(AGENT, { subject, confirm: `purge ${subject}` }))).toBe("billing_evidence_present");
+    expect(await databases()).toContain("ws_nativepurge");
+    await db!.query(`DELETE paddle_checkout_claim WHERE billing_account = billing_account:nativepurge;`);
+
+    const out = await kit().purgeNativeChatTest(AGENT, { subject, confirm: `purge ${subject}` }) as Record<string, unknown>;
+    expect(out).toMatchObject({ subject, workspacesPurged: 1, workspacesSkipped: 0, idpDisabled: false, idpPreserved: true, idpStatus: "active" });
+    expect(await databases()).not.toContain("ws_nativepurge");
+    expect(await subjectRow(subject)).toBeUndefined();
+    expect(await q(`SELECT id FROM billing_account WHERE account_key = $key;`, { key: `personal:${subject}` })).toEqual([]);
+    expect((await fakeIdp.findUserByEmail(email))?.status).toBe("active");
+    expect(await q(`SELECT subject, action, email_domain FROM test_subject_purge_audit WHERE subject = $subject;`, { subject }))
+      .toMatchObject([{ subject, action: "idp_user_preserved", email_domain: "example.com" }]);
   });
 
   localTest("开通：登记 30 天测试主体、标记 workspace、一次性链接；同邮箱重复调用幂等", async () => {
@@ -256,7 +382,14 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     const first = await kit(inviteService({ syncWindowMs: 50 })).provision(AGENT, provisionArgs("stuck")) as Record<string, unknown>;
     expect(first.status).toBe("processing");
     expect((await kit().list(AGENT)).inFlight.map((r) => r.email)).toEqual(["kit+stuck@example.com"]);
-    expect((await q(`SELECT VALUE idp_user_id FROM ops_invitation WHERE email = "kit+stuck@example.com";`))[0]).toBe("sub-stuck");
+    // processing 在 50ms 同步窗结束时返回；TiKV 冷启动下 IdP 建号和行内写回可能刚好处在窗后。
+    // 这里等的是同一后台开通任务的既有写回证据，不修改产品时序。
+    let idpUserId: unknown;
+    for (let attempt = 0; attempt < 40 && idpUserId === undefined; attempt += 1) {
+      idpUserId = (await q(`SELECT VALUE idp_user_id FROM ops_invitation WHERE email = "kit+stuck@example.com";`))[0];
+      if (idpUserId === undefined) await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    expect(idpUserId).toBe("sub-stuck");
     await db!.query(`UPDATE ops_invitation SET test_kit_managed = NONE WHERE email = "kit+stuck@example.com";`);
 
     assignBehaviour = "ok";
@@ -319,6 +452,184 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     });
     expect(await fakeIdp.findUserByEmail(email)).toBeNull();
     expect(await kit().status(AGENT, { email })).toMatchObject({ status: "failed", activationUrl: null });
+  });
+
+  localTest("重启快照已有 IdP ID、尚无工作区：503 后持久退避，轮询和新 reaper 不会绕过", async () => {
+    const { id, email, token, user, workspaceSlug } = await interruptedWithIdpUser("cancel-after-restart");
+    const unexpected = await fakeIdp.ensureUser({ email: "kit+unrelated-cancel@example.com", displayName: "Unrelated" });
+    const disabled: string[] = [];
+    const disableIdpUser = async (subject: string) => { disabled.push(subject); await fakeIdp.disableUser(subject); };
+    const deps = {
+      systemDb: queryClient(),
+      dropDatabase: async () => { throw new Error("no workspace to remove"); },
+      cancelIdpProvision: fakeIdp.cancelProvision,
+      disableIdpUser,
+    };
+    const purge = { subject: user.id, confirm: `purge ${user.id}` };
+    expect(await codeOf(kit().purge(AGENT, purge))).toBe("cleanup_pending");
+    let failedRequests = 0;
+    await runFailedTestKitInvitationReaper({
+      ...deps,
+      cancelIdpProvision: async () => { failedRequests++; throw new IdpAdminError("idp-admin-cancellation-failed", "fixture", 503); },
+    });
+    expect(failedRequests).toBe(1);
+    expect((await q(`SELECT status, test_kit_cancel_attempt_count, test_kit_cancel_error, test_kit_cancel_next_attempt_at FROM $id;`, { id }))[0])
+      .toMatchObject({ status: "failed", test_kit_cancel_attempt_count: 1, test_kit_cancel_error: "cancel-http-503", test_kit_cancel_next_attempt_at: expect.any(String) });
+    expect(await fakeIdp.findUserByEmail(email)).toMatchObject({ status: "provisioned" });
+    clockOffset = 60_000;
+    await runFailedTestKitInvitationReaper({ ...deps, now: () => new Date(Date.now() + clockOffset) });
+    expect(await kit().status(AGENT, { email })).toMatchObject({ status: "failed", cleanupStatus: "pending" });
+    expect(cancellationAttempts.get(token)).toBeUndefined();
+    clockOffset = 3 * 60_000;
+    const restartedKit = kit(inviteService(), async () => queryClient(), disableIdpUser);
+    await Promise.all([
+      runFailedTestKitInvitationReaper({ ...deps, now: () => new Date(Date.now() + clockOffset) }),
+      restartedKit.status(AGENT, { email }),
+    ]);
+    expect(cancellationAttempts.get(token)).toBe(1);
+    expect(await restartedKit.status(AGENT, { email })).toMatchObject({ status: "failed" });
+    expect(await restartedKit.purge(AGENT, purge)).toMatchObject({ alreadyPurged: true });
+    expect(await fakeIdp.findUserByEmail(email)).toBeNull();
+    expect(await fakeIdp.findUserByEmail(unexpected.user.email)).toEqual(unexpected.user);
+    expect(await subjectRow(user.id)).toBeUndefined();
+    expect(await subjectRow(A)).toBeDefined();
+    expect(await q(`SELECT id FROM workspace WHERE slug = $workspaceSlug;`, { workspaceSlug })).toEqual([]);
+    expect(disabled).toEqual([]);
+  });
+
+  localTest("撤销活跃用户的 409 终止自动重试，显式报告且不释放未确认的名额", async () => {
+    const { id, email, token, user } = await interruptedWithIdpUser("cancel-active", OTHER_AGENT);
+    fakeIdp.setUserStatus(email, "active");
+    const deps = {
+      systemDb: queryClient(),
+      dropDatabase: async () => { throw new Error("no workspace to remove"); },
+      cancelIdpProvision: fakeIdp.cancelProvision,
+    };
+    await runFailedTestKitInvitationReaper(deps);
+    const svc = kit();
+    expect(await svc.status(OTHER_AGENT, { email })).toMatchObject({ status: "cleanup_failed", cleanupError: "cancel-http-409" });
+    expect(await codeOf(svc.purge(OTHER_AGENT, { subject: user.id, confirm: `purge ${user.id}` }))).toBe("cleanup_failed");
+    expect((await svc.list(OTHER_AGENT)).inFlight).toContainEqual(expect.objectContaining({ email, status: "cleanup_failed" }));
+    await runFailedTestKitInvitationReaper({ ...deps, now: () => new Date(Date.now() + DAY) });
+    expect(cancellationAttempts.get(token)).toBe(1);
+    expect(await fakeIdp.findUserByEmail(email)).toMatchObject({ status: "active" });
+    expect((await q(`SELECT test_kit_cancel_state, test_kit_purged_at FROM $id;`, { id }))[0]?.test_kit_cancel_state).toBe("failed");
+  });
+
+  localTest("持续返回 429 的撤销最多尝试六次", async () => {
+    const { id, email, token } = await interruptedWithIdpUser("cancel-attempt-limit", OTHER_AGENT);
+    let requests = 0;
+    const deps = {
+      systemDb: queryClient(),
+      dropDatabase: async () => { throw new Error("no workspace to remove"); },
+      cancelIdpProvision: async (proof: string) => {
+        if (proof !== token) return fakeIdp.cancelProvision(proof);
+        requests++;
+        throw new IdpAdminError("idp-admin-cancellation-failed", "fixture", 429);
+      },
+      now: () => new Date(Date.now() + clockOffset),
+    };
+    for (let sweep = 0; sweep < 7; sweep++) {
+      clockOffset = sweep * 16 * 60_000;
+      await runFailedTestKitInvitationReaper(deps);
+    }
+    expect(requests).toBe(6);
+    expect((await q(`SELECT test_kit_cancel_attempt_count, test_kit_cancel_state, test_kit_cancel_error FROM $id;`, { id }))[0])
+      .toMatchObject({ test_kit_cancel_attempt_count: 6, test_kit_cancel_state: "failed", test_kit_cancel_error: "cancel-http-429" });
+    expect(await kit().status(OTHER_AGENT, { email })).toMatchObject({ status: "cleanup_failed" });
+    expect(await fakeIdp.findUserByEmail(email)).toMatchObject({ status: "provisioned" });
+  });
+
+  localTest("历史失败已禁用主体经 409 和精确身份核对后清理，不声称撤销成功", async () => {
+    const { id, email, token, user } = await interruptedWithIdpUser("cancel-disabled");
+    fakeIdp.setUserStatus(email, "disabled");
+    await runFailedTestKitInvitationReaper({
+      systemDb: queryClient(),
+      dropDatabase: async () => { throw new Error("no workspace to remove"); },
+      cancelIdpProvision: async (proof, expected) => {
+        try {
+          await fakeIdp.cancelProvision(proof);
+        } catch (error) {
+          const target = expected && await fakeIdp.findUserByEmail(expected.email);
+          if (error instanceof IdpAdminError && error.status === 409 && target && target.id === expected?.id && target.status === "disabled") return "disabled";
+          throw error;
+        }
+      },
+    });
+    const svc = kit();
+    expect(await svc.status(AGENT, { email })).toMatchObject({ status: "failed", cleanupStatus: "idp_disabled" });
+    expect(await svc.purge(AGENT, { subject: user.id, confirm: `purge ${user.id}` })).toMatchObject({ alreadyPurged: true, idpDisabled: true });
+    expect((await svc.list(AGENT)).inFlight.map((row) => row.email)).not.toContain(email);
+    expect((await q(`SELECT test_kit_cancel_state, test_kit_cancel_error FROM $id;`, { id }))[0])
+      .toMatchObject({ test_kit_cancel_state: "disabled", test_kit_cancel_error: "cancel-http-409" });
+    expect(cancellationAttempts.get(token)).toBe(1);
+    expect(await fakeIdp.findUserByEmail(email)).toMatchObject({ status: "disabled" });
+  });
+
+  localTest("409 后身份核对遇 503、429 持久退避，恢复后确认已禁用并清理", async () => {
+    const { email, token, user } = await interruptedWithIdpUser("cancel-disabled-retry");
+    fakeIdp.setUserStatus(email, "disabled");
+    const verificationStatuses = [503, 429];
+    const client = new HttpIdpAdminClient({
+      baseUrl: "https://auth.example", provisionToken: "fixture", tenantSlug: "ck",
+    }, async (url, init) => {
+      const path = new URL(url).pathname;
+      if (path === "/admin/tenants") return Response.json({ tenants: [{ id: "t-1", slug: "ck" }] });
+      if (path === "/admin/tenants/t-1/users/cancel-provision" && init?.method === "POST") {
+        const { cancellation_token: proof } = JSON.parse(String(init.body));
+        try {
+          await fakeIdp.cancelProvision(proof);
+          return new Response(null, { status: 204 });
+        } catch (error) {
+          if (!(error instanceof IdpAdminError) || error.status !== 409) throw error;
+          return Response.json({ error: "invalid_state" }, { status: 409 });
+        }
+      }
+      if (path === "/admin/tenants/t-1/users" && init?.method === undefined) {
+        const status = verificationStatuses.shift();
+        if (status) return Response.json({}, { status });
+        return Response.json({ users: [await fakeIdp.findUserByEmail(email)] });
+      }
+      throw new Error(`Unexpected IdP request: ${path}`);
+    });
+    const deps = {
+      systemDb: queryClient(),
+      dropDatabase: async () => { throw new Error("no workspace to remove"); },
+      cancelIdpProvision: client.cancelProvision.bind(client),
+      now: () => new Date(Date.now() + clockOffset),
+    };
+    const svc = kit();
+    for (const [minute, attempts, cleanupStatus] of [[0, 1, "pending"], [1, 1, "pending"], [3, 2, "pending"], [6, 2, "pending"], [8, 3, "idp_disabled"]] as const) {
+      clockOffset = minute * 60_000;
+      await runFailedTestKitInvitationReaper(deps);
+      expect(cancellationAttempts.get(token)).toBe(attempts);
+      expect(await svc.status(AGENT, { email })).toMatchObject({
+        status: "failed", cleanupStatus,
+      });
+      expect(cancellationAttempts.get(token)).toBe(attempts);
+    }
+    expect(await svc.purge(AGENT, { subject: user.id, confirm: `purge ${user.id}` })).toMatchObject({ alreadyPurged: true, idpDisabled: true });
+    expect((await svc.list(AGENT)).inFlight.map((row) => row.email)).not.toContain(email);
+    expect(await fakeIdp.findUserByEmail(email)).toMatchObject({ status: "disabled" });
+  });
+
+  localTest("失败开通清理异常只记录错误类，不记录错误内容", async () => {
+    const { email } = await interruptedWithIdpUser("cleanup-error-class");
+    const key = `test-kit:${stableSha256(email).slice(0, 32)}`;
+    const logs: { event: string; fields: Record<string, unknown> }[] = [];
+    await runFailedTestKitInvitationReaper({
+      systemDb: {
+        async query(sql, params) {
+          if (params?.key === key) throw new TypeError("fixture details must not be logged");
+          return queryClient().query(sql, params);
+        },
+      },
+      dropDatabase: async () => { throw new Error("no workspace to remove"); },
+      cancelIdpProvision: fakeIdp.cancelProvision,
+      log: (event, fields) => logs.push({ event, fields }),
+    });
+    expect(logs.filter(({ event }) => event === "test_kit.cleanup_failed"))
+      .toEqual([{ event: "test_kit.cleanup_failed", fields: { errorClass: "TypeError" } }]);
   });
 
   localTest("旧 managed 邀请保留产物；仅经归属核验隔离后可用同一键重投", async () => {
@@ -527,7 +838,165 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     }
   }, 150_000);
 
-  localTest("建出用户后失败：自动清理后才返回 failed，邮箱作废", async () => {
+  describe("新进程从各持久阶段续跑", () => {
+    beforeAll(async () => {
+      if (RUN_INTEGRATION) await seedQuotaPlans({ getDbSession: async () => db!, namespace: "main" });
+    });
+
+    localTest.each([
+      ["no-workspace"], ["reserved"], ["entitlement_resolved"], ["policy_applied"],
+      ["template_applied"], ["owner_seeded"], ["index_ready"], ["completed"],
+    ])("%s：恢复期间旧 reaper 不抢占，激活链接只交付一次", async (stage) => {
+      const sweep = {
+        systemDb: queryClient(), dropDatabase: async () => { throw new Error("recovery must not purge"); },
+        cancelIdpProvision: async () => { throw new Error("recovery must not cancel"); }, log: () => {},
+      };
+      const suffix = stage.replaceAll("_", "-");
+      const { args, id, input, recordId, user } = await recoverySnapshot(`resume-${suffix}`);
+      const [snapshot] = await q("SELECT provisioning_recovery_input FROM $id;", { id });
+      expect(snapshot).toMatchObject({ provisioning_recovery_input: input });
+      expect(createOpsInvitationSchema.safeParse(snapshot?.provisioning_recovery_input)).toMatchObject({ success: true });
+      const dbName = `ws_resume_${stage.replaceAll("-", "_")}`;
+      const connections: Surreal[] = [];
+      let interrupt = stage === "policy_applied";
+      const creator = () => createWorkspaceCreator({
+        namespace: "main",
+        generateId: () => dbName.slice(3),
+        loadTemplatePackScripts: async () => [],
+        getDbSession: async database => {
+          if (database === "_system") return queryClient();
+          const connection = new Surreal();
+          connections.push(connection);
+          await connection.connect(`${endpoint}/rpc`, { authentication: { username: "root", password: "root" }, namespace: "main", database });
+          return { async query(sql, params) {
+            if (interrupt && sql.includes("DEFINE TABLE IF NOT EXISTS employee_trigger")) throw new AtomicConflictTimeout();
+            return await connection.query(sql, params);
+          } };
+        },
+      });
+      try {
+        let originalWorkspace: unknown;
+        if (stage === "reserved") {
+          await db!.query(`CREATE workspace CONTENT { slug: $slug, db_name: $dbName, name: $name,
+            owner_subject: $subject, status: "provisioning", provisioning_stage: "reserved",
+            provisioning_operation: $operation, provisioning_execution: "previous-process",
+            provisioning_lease_until: time::now() + 1m };`,
+          { slug: args.workspaceSlug, dbName, name: args.displayName, subject: user.id, operation: recordId });
+        } else if (stage !== "no-workspace") {
+          const task = creator().createWorkspace({
+            operationId: recordId, subject: user.id, email: user.email, slug: args.workspaceSlug, name: args.displayName,
+            resourceSource: { planKey: input.planKey, sourceKind: "manual", revisionId: input.quotaPlanRevisionId },
+          });
+          if (stage === "policy_applied") {
+            await expect(task).rejects.toBeInstanceOf(AtomicConflictTimeout);
+            expect(await q("SELECT VALUE provisioning_stage FROM workspace WHERE slug = $slug;", { slug: args.workspaceSlug })).toEqual([stage]);
+            const interrupted = connections.at(-1)!;
+            const [checkpoint] = await interrupted.query<[number]>("SELECT VALUE version FROM ONLY schema_version:current;");
+            expect(checkpoint).toBeGreaterThan(0);
+            expect(checkpoint).toBeLessThan(34);
+            await interrupted.close();
+            connections.pop();
+            interrupt = false;
+          } else {
+            await expect(task).resolves.toMatchObject({ kind: "created", dbName });
+            if (stage !== "completed") await db!.query(`UPDATE workspace SET status = "provisioning", provisioning_stage = $stage
+              WHERE slug = $slug;`, { slug: args.workspaceSlug, stage });
+          }
+        }
+        if (stage !== "no-workspace") {
+          const workspace = await q("SELECT id FROM workspace WHERE slug = $slug;", { slug: args.workspaceSlug });
+          originalWorkspace = workspace[0]?.id;
+          if (stage === "reserved") {
+            await inviteService({ workspaceCreator: creator() }).recoverInvitations();
+            expect(await q("SELECT status, provisioning_recovery_attempts FROM $id;", { id })).toEqual([{ status: "processing" }]);
+          }
+          await db!.query("UPDATE workspace SET provisioning_lease_until = time::now() - 1s WHERE slug = $slug;", { slug: args.workspaceSlug });
+        }
+        const [restarted, competing] = [inviteService({ workspaceCreator: creator() }), inviteService({ workspaceCreator: creator() })];
+        await Promise.all([
+          restarted.recoverInvitations(), competing.recoverInvitations(), runFailedTestKitInvitationReaper(sweep),
+          runProvisioningConvergence({ systemDb: queryClient(), now: new Date(Date.now() + DAY) }),
+        ]);
+        expect(await q("SELECT status, error_code, provisioning_recovery_attempts FROM $id;", { id }))
+          .toEqual([{ status: "completed", provisioning_recovery_attempts: 1 }]);
+        if (stage === "policy_applied") {
+          const resumed = connections.at(-1)!;
+          expect(await resumed.query("SELECT VALUE version FROM ONLY schema_version:current;"))
+            .toEqual([WORKSPACE_TEMPLATE_VERSION]);
+        }
+        const svc = kit(restarted);
+        await expect(svc.status(AGENT, args)).resolves.toMatchObject({
+          status: "completed", resumed: true, activationUrl: `https://auth.example/activate/${user.id}`,
+        });
+        await expect(svc.status(AGENT, args)).resolves.toMatchObject({ status: "completed", resumed: true, activationUrl: null });
+        const workspace = await q("SELECT id, status FROM workspace WHERE slug = $slug;", { slug: args.workspaceSlug });
+        expect(workspace).toEqual([{ id: originalWorkspace ?? expect.any(String), status: "active" }]);
+        await svc.purge(AGENT, { subject: user.id, confirm: `purge ${user.id}` });
+      } finally {
+        await Promise.allSettled(connections.map(connection => connection.close()));
+      }
+    }, 150_000);
+  });
+
+  localTest("普通运营邀请重启后由后台完成原请求，保留一次性交付；无效输入明确失败", async () => {
+    const ready = await recoverySnapshot("ops-recovered", false, false);
+    const expired = await recoverySnapshot("ops-expired", true, false);
+    const restarted = inviteService();
+    await restarted.recoverInvitations();
+    await expect(restarted.get(ready.input.idempotencyKey)).resolves.toMatchObject({ status: "completed", resumed: true });
+    await expect(restarted.collect(ready.input.idempotencyKey)).resolves.toMatchObject({
+      status: "completed", activationUrl: `https://auth.example/activate/${ready.user.id}`,
+    });
+    await expect(restarted.collect(ready.input.idempotencyKey)).resolves.toMatchObject({ activationUrl: null });
+    await expect(restarted.get(expired.input.idempotencyKey)).resolves.toMatchObject({ status: "failed" });
+    await expect(restarted.collect(expired.input.idempotencyKey)).resolves.toMatchObject({
+      errorCode: "invite-recovery-input-unusable", activationUrl: null,
+    });
+    expect(await fakeIdp.findUserByEmail(expired.args.email)).toMatchObject({ id: expired.user.id });
+  });
+
+  localTest("不可恢复时快速补偿；未核实归属的物理库保留并提示管理员", async () => {
+    const deps = {
+      systemDb: queryClient(), dropDatabase: async () => { throw new Error("not a provisioned workspace"); },
+      cancelIdpProvision: fakeIdp.cancelProvision, log: () => {},
+    };
+    for (const unsafe of [false, true]) {
+      const { args, recordId, user, token } = await recoverySnapshot(unsafe ? "resume-unsafe" : "resume-expired", true);
+      const dbName = unsafe ? "ws_resume_unverified" : "ws_resume_expired";
+      await db!.query(`CREATE workspace CONTENT { slug: $slug, db_name: $dbName, name: $name,
+        owner_subject: $subject, status: "provisioning", provisioning_stage: "policy_applied",
+        provisioning_operation: $operation, provisioning_execution: "previous-process",
+        provisioning_lease_until: time::now() - 1s };
+        ${unsafe ? "DEFINE DATABASE ws_resume_unverified;" : ""}`,
+      { slug: args.workspaceSlug, dbName, name: args.displayName, subject: user.id, operation: recordId });
+      await inviteService().recoverInvitations();
+      expect(await kit().status(AGENT, args)).toMatchObject({ status: "failed", cleanupStatus: "pending" });
+      await runFailedTestKitInvitationReaper(deps);
+      expect(cancellationAttempts.get(token)).toBeUndefined();
+      const alerts: unknown[] = [];
+      const result = await runProvisioningConvergence({ systemDb: queryClient(), alert: async message => { alerts.push(message); } });
+      expect(result.results).toContainEqual(expect.objectContaining({
+        slug: args.workspaceSlug, outcome: unsafe ? "skipped" : "cleaned",
+      }));
+      await runFailedTestKitInvitationReaper(deps);
+      if (unsafe) {
+        expect(alerts).toContainEqual(expect.objectContaining({ items: expect.arrayContaining([
+          expect.objectContaining({ slug: args.workspaceSlug, result: "ownership-unverified" }),
+        ]) }));
+        expect(await databases()).toContain(dbName);
+        expect(await kit().status(AGENT, args)).toMatchObject({ status: "cleanup_failed", cleanupError: "workspace-ownership-unverified" });
+        expect(cancellationAttempts.get(token)).toBeUndefined();
+      } else {
+        expect(await q("SELECT reason FROM workspace_provisioning_compensation WHERE operation = $operation;", { operation: recordId }))
+          .toEqual([{ reason: "failed-provisioning-recovery" }]);
+        expect(await kit().status(AGENT, args)).toMatchObject({ status: "failed", activationUrl: null });
+        expect(await fakeIdp.findUserByEmail(args.email)).toBeNull();
+        expect(cancellationAttempts.get(token)).toBe(1);
+      }
+    }
+  });
+
+  localTest("建出用户后失败：状态不触发清理，后台收尾后邮箱作废", async () => {
     assignBehaviour = "fail";
     const invites = inviteService();
     let unavailable = false;
@@ -545,6 +1014,12 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     });
     expect(await svc.provision(AGENT, provisionArgs("broken"))).toMatchObject({ status: "processing", activationUrl: null });
     unavailable = false;
+    expect(await svc.status(AGENT, { email: "kit+broken@example.com" })).toMatchObject({ status: "failed", cleanupStatus: "pending" });
+    expect(await fakeIdp.findUserByEmail("kit+broken@example.com")).not.toBeNull();
+    await runFailedTestKitInvitationReaper({
+      systemDb: queryClient(), dropDatabase: async (name) => { await db!.query(`REMOVE DATABASE IF EXISTS ${name};`); },
+      cancelIdpProvision: fakeIdp.cancelProvision, log: () => {},
+    });
     expect(await svc.status(AGENT, { email: "kit+broken@example.com" })).toMatchObject({ status: "failed", activationUrl: null });
     expect(await subjectRow("sub-broken")).toBeUndefined();
     expect(await fakeIdp.findUserByEmail("kit+broken@example.com")).toBeNull();
@@ -579,7 +1054,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     await runFailedTestKitInvitationReaper({ ...deps, cancelIdpProvision: async () => { throw new Error("IdP unavailable"); } });
     expect(await fakeIdp.findUserByEmail("kit+late-fail@example.com")).not.toBeNull();
     expect((await svc.list(AGENT)).inFlight).toContainEqual(expect.objectContaining({ email: "kit+late-fail@example.com" }));
-    await runFailedTestKitInvitationReaper(deps);
+    await runFailedTestKitInvitationReaper({ ...deps, now: () => new Date(Date.now() + 3 * 60_000) });
     expect(await databases()).not.toContain("ws_kit_late_fail");
     expect(await databases()).toContain("ws_signal_test_a");
     expect(await subjectRow("sub-late-fail")).toBeUndefined();
@@ -611,35 +1086,77 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     expect(await q(`SELECT * FROM user_workspace_index WHERE workspace = workspace:a AND subject = NONE;`)).toEqual([]);
   });
 
-  localTest("禁用 IdP 失败时 purge 中止且不删任何资源——轮换不留「仍能登录」的泄露主体", async () => {
+  localTest("无 user.write 也能完成 purge：禁用 403 不阻塞清理，名额释放，结果如实 idpDisabled:false", async () => {
     await kit().provision(AGENT, provisionArgs("nowrite"));
     expect(await databases()).toContain("ws_kit_nowrite");
-    // 模拟生产 2026-12-10 实证：provision 服务主体缺 user.write scope，PATCH 禁用 403
+    const before = (await kit().list(AGENT)).subjects.length;
+    // 模拟生产：provision 服务主体缺 user.write scope，PATCH 禁用 403
     const failing = kit(inviteService(), undefined, async () => { throw new Error("IdP 禁用用户失败（403）"); });
-    await expect(failing.purge(AGENT, { subject: "sub-nowrite", confirm: "purge sub-nowrite" })).rejects.toThrow("403");
-    // 安全顺序：禁用失败时 workspace 库、workspace 行、主体行、清理标记全部原样保留，授权后重试可续
-    expect(await databases()).toContain("ws_kit_nowrite");
-    expect((await q(`SELECT VALUE slug FROM workspace WHERE slug = "kit-nowrite";`))[0]).toBe("kit-nowrite");
-    expect(await subjectRow("sub-nowrite")).not.toBeNull();
-    expect((await q(`SELECT VALUE test_kit_purged_at FROM ops_invitation WHERE email = "kit+nowrite@example.com";`))[0] ?? null).toBeNull();
-    // 授权到位后重试：禁用生效 + 资源清掉，双断言成立
-    const out = await kit().purge(AGENT, { subject: "sub-nowrite", confirm: "purge sub-nowrite" });
-    expect(out).toMatchObject({ workspacesPurged: 1 });
-    expect((await fakeIdp.findUserByEmail("kit+nowrite@example.com"))?.status).toBe("disabled");
+    const denied = await failing.purge(AGENT, { subject: "sub-nowrite", confirm: "purge sub-nowrite" }) as Record<string, unknown>;
+    // 新语义（老板终裁 2026-12-12）：禁用失败不再阻塞——库、workspace 行、主体行全部清掉，
+    // 登录后没有任何工作区可进；结果如实返回 idpDisabled:false
+    expect(denied).toMatchObject({ workspacesPurged: 1, idpDisabled: false });
     expect(await databases()).not.toContain("ws_kit_nowrite");
+    expect((await q(`SELECT VALUE slug FROM workspace WHERE slug = "kit-nowrite";`))[0] ?? null).toBeNull();
+    expect(await subjectRow("sub-nowrite")).toBeUndefined();
+    // 成员索引摘除：被清主体登录后看不到任何工作区
+    expect(await q(`SELECT * FROM user_workspace_index WHERE subject = "sub-nowrite";`)).toEqual([]);
+    // 名额释放：主体行删除后 list 计数回落
+    expect((await kit().list(AGENT)).subjects.length).toBe(before - 1);
+    // 受限禁用路径可用时（健康 kit）：同一流程 idpDisabled:true
+    await kit().provision(AGENT, provisionArgs("writeok"));
+    const out = await kit().purge(AGENT, { subject: "sub-writeok", confirm: "purge sub-writeok" });
+    expect(out).toMatchObject({ workspacesPurged: 1, idpDisabled: true });
+    expect((await fakeIdp.findUserByEmail("kit+writeok@example.com"))?.status).toBe("disabled");
+    expect(await databases()).not.toContain("ws_kit_writeok");
   });
 
-  localTest("幂等 purge 路径回填禁用：历史半态主体（库已删但 IdP 仍 active）再次 purge 后禁用生效", async () => {
+  localTest("幂等 purge：重复调用返回 alreadyPurged 不报错，并尽力补禁用（可用时 idpDisabled:true）", async () => {
     await kit().provision(AGENT, provisionArgs("backfill"));
     await kit().purge(AGENT, { subject: "sub-backfill", confirm: "purge sub-backfill" });
-    // 模拟历史半态：库已删、行已清，但 IdP 账号仍是 active（#767 前的 purge 结果）
+    // 模拟历史半态：库已删、行已清，但 IdP 账号仍是 active
     fakeIdp.setUserStatus("kit+backfill@example.com", "active");
     const out = await kit().purge(AGENT, { subject: "sub-backfill", confirm: "purge sub-backfill" });
-    expect(out).toMatchObject({ alreadyPurged: true });
+    expect(out).toMatchObject({ alreadyPurged: true, idpDisabled: true });
     expect((await fakeIdp.findUserByEmail("kit+backfill@example.com"))?.status).toBe("disabled");
   });
 
-  localTest("禁用失败的租户级 404 与超时形态：purge 中止、不打清理标记、不删库", async () => {
+  localTest("保留 IdP 用户的 purge：数据照清、IdP 不停用、审计不可变且重复 purge 不补禁用", async () => {
+    await kit().provision(AGENT, provisionArgs("keepidp"));
+    expect(await databases()).toContain("ws_kit_keepidp");
+    const out = await kit().purge(AGENT, { subject: "sub-keepidp", confirm: "purge sub-keepidp", preserveIdpUser: true }) as Record<string, unknown>;
+    expect(out).toMatchObject({ workspacesPurged: 1, idpDisabled: false, idpPreserved: true, idpStatus: "provisioned" });
+    expect(await databases()).not.toContain("ws_kit_keepidp");
+    expect(await subjectRow("sub-keepidp")).toBeUndefined();
+    expect((await fakeIdp.findUserByEmail("kit+keepidp@example.com"))?.status).toBe("provisioned");
+    const audit = await q(`SELECT subject, actor_subject, action, email_domain FROM test_subject_purge_audit WHERE subject = "sub-keepidp";`);
+    expect(audit).toMatchObject([{ subject: "sub-keepidp", actor_subject: AGENT.subject, action: "idp_user_preserved", email_domain: "example.com" }]);
+    await db!.query(
+      `INSERT IGNORE INTO test_subject_purge_audit {
+        subject: "sub-keepidp", actor_subject: "agent-other", action: "idp_user_preserved",
+        email_domain: "example.com", idempotency_key: "purge-preserve-idp:sub-keepidp"
+      };`,
+    );
+    expect(await q(`SELECT subject FROM test_subject_purge_audit WHERE subject = "sub-keepidp";`)).toHaveLength(1);
+    const again = await kit().purge(AGENT, { subject: "sub-keepidp", confirm: "purge sub-keepidp" }) as Record<string, unknown>;
+    expect(again).toMatchObject({ alreadyPurged: true, idpDisabled: false, idpPreserved: true, idpStatus: "provisioned" });
+    expect((await fakeIdp.findUserByEmail("kit+keepidp@example.com"))?.status).toBe("provisioned");
+  });
+
+  localTest("保留 IdP 审计对续跑 sticky：未再传选项也不补禁用", async () => {
+    await kit().provision(AGENT, provisionArgs("keepsticky"));
+    await db!.query(
+      `INSERT INTO test_subject_purge_audit {
+        subject: "sub-keepsticky", actor_subject: "agent-arch", action: "idp_user_preserved",
+        email_domain: "example.com", idempotency_key: "purge-preserve-idp:sub-keepsticky"
+      };`,
+    );
+    const out = await kit().purge(AGENT, { subject: "sub-keepsticky", confirm: "purge sub-keepsticky" }) as Record<string, unknown>;
+    expect(out).toMatchObject({ workspacesPurged: 1, idpDisabled: false, idpPreserved: true, idpStatus: "provisioned" });
+    expect((await fakeIdp.findUserByEmail("kit+keepsticky@example.com"))?.status).toBe("provisioned");
+  });
+
+  localTest("禁用失败的租户级 404 与超时形态：purge 照常完成，如实返回 idpDisabled:false", async () => {
     for (const [tag, message] of [
       ["tenant404", "IdP 禁用用户失败（404）——响应无法解析为 user_not_found，按租户级错误处理"],
       ["timeout", "IdP 禁用用户请求超时（30s）"],
@@ -648,24 +1165,97 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
       await kit().provision(AGENT, provisionArgs(slug));
       expect(await databases()).toContain(`ws_kit_${slug}`);
       const failing = kit(inviteService(), undefined, async () => { throw new Error(message); });
-      await expect(failing.purge(AGENT, { subject: `sub-${slug}`, confirm: `purge sub-${slug}` })).rejects.toThrow();
-      // 全链断言：库、workspace 行、主体行、清理标记全部原样——两种失败形态都不前进
-      expect(await databases()).toContain(`ws_kit_${slug}`);
-      expect((await q(`SELECT VALUE slug FROM workspace WHERE slug = "kit-${slug}";`))[0]).toBe(`kit-${slug}`);
-      expect(await subjectRow(`sub-${slug}`)).not.toBeNull();
-      expect((await q(`SELECT VALUE test_kit_purged_at FROM ops_invitation WHERE email = "kit+${slug}@example.com";`))[0] ?? null).toBeNull();
-      // 用健康的 kit 收尾 purge：不占用后续用例的名额
-      await kit().purge(AGENT, { subject: `sub-${slug}`, confirm: `purge sub-${slug}` });
+      const out = await failing.purge(AGENT, { subject: `sub-${slug}`, confirm: `purge sub-${slug}` }) as Record<string, unknown>;
+      // 新语义：任何禁用失败都不阻塞清理——数据全清、如实上报
+      expect(out).toMatchObject({ workspacesPurged: 1, idpDisabled: false });
+      expect(await databases()).not.toContain(`ws_kit_${slug}`);
+      expect(await subjectRow(`sub-${slug}`)).toBeUndefined();
     }
   });
 
   
 
-  localTest("幂等 purge 路径禁用失败即报错，不返回 alreadyPurged 假成功", async () => {
+  localTest("幂等 purge 路径禁用失败也不报错：alreadyPurged + idpDisabled:false 如实返回", async () => {
     await kit().provision(AGENT, provisionArgs("backfillfail"));
     await kit().purge(AGENT, { subject: "sub-backfillfail", confirm: "purge sub-backfillfail" });
     const failing = kit(inviteService(), undefined, async () => { throw new Error("IdP 禁用用户失败（403）"); });
-    await expect(failing.purge(AGENT, { subject: "sub-backfillfail", confirm: "purge sub-backfillfail" })).rejects.toThrow("禁用失败");
+    const out = await failing.purge(AGENT, { subject: "sub-backfillfail", confirm: "purge sub-backfillfail" }) as Record<string, unknown>;
+    expect(out).toMatchObject({ alreadyPurged: true, idpDisabled: false });
+  });
+
+  localTest("purge 标记幽灵成员行：别人库内 user 行 disabled_at，成员计数不再含幽灵；单库失败不阻塞", async () => {
+    await kit().provision(AGENT, provisionArgs("ghostrow"));
+    expect(await kit().addMember(AGENT, { workspaceSlug: "signal-test-a", email: "kit+ghostrow@example.com" })).toMatchObject({ added: true });
+    // 模拟登录后：索引行按邮箱回填 subject，库内 user 行落库（owner A 与 ghost 各一）
+    await db!.query(`UPDATE user_workspace_index SET subject = "sub-ghostrow" WHERE email = "kit+ghostrow@example.com" AND workspace = workspace:a AND subject = NONE;`);
+    const wsDb = await openWsDb("ws_signal_test_a");
+    await wsDb.query(`
+      CREATE user CONTENT { email: "ops-a@example.com", subject: $aSubject, kind: "human", is_admin: true, disabled_at: NONE };
+      CREATE user CONTENT { email: "kit+ghostrow@example.com", subject: "sub-ghostrow", kind: "human", is_admin: false, disabled_at: NONE };
+    `, { aSubject: A });
+    const countActive = async () => {
+      const result = await wsDb.query(`SELECT count() FROM user WHERE kind = "human" AND disabled_at = NONE GROUP ALL;`);
+      const counted = wsRows(result);
+      return typeof counted[0]?.count === "number" ? counted[0].count : -1;
+    };
+    expect(await countActive()).toBe(2);
+
+    const out = await kit().purge(AGENT, { subject: "sub-ghostrow", confirm: "purge sub-ghostrow" });
+    expect(out).toMatchObject({ workspacesPurged: 1, workspacesSkipped: 0, userRowsScrubbed: 1 });
+    // 幽灵行已标记：ghost 行 disabled_at 落定，owner 行不受影响，计数 2→1
+    expect(await countActive()).toBe(1);
+    const ghostRows = wsRows(await wsDb.query(`SELECT disabled_at FROM user WHERE subject = "sub-ghostrow";`));
+    expect(ghostRows).toHaveLength(1);
+    expect(ghostRows[0]?.disabled_at).not.toBeNull();
+    // 行本身保留（审计），只是不再活跃
+    const ownerRows = wsRows(await wsDb.query(`SELECT disabled_at FROM user WHERE subject = $aSubject;`, { aSubject: A }));
+    expect(ownerRows[0]?.disabled_at ?? null).toBeNull();
+    // 自有库 ws_kit_ghostrow 整库删除，扫尾自然跳过（不存在 workspace 行可查）
+    expect(await databases()).not.toContain("ws_kit_ghostrow");
+
+    // 单库失败不阻塞清理：workspaceDb 抛错时 purge 照常完成，成员行保持原状（仅外观残留）
+    await kit().provision(AGENT, provisionArgs("growfail"));
+    await kit().addMember(AGENT, { workspaceSlug: "signal-test-a", email: "kit+growfail@example.com" });
+    await db!.query(`UPDATE user_workspace_index SET subject = "sub-growfail" WHERE email = "kit+growfail@example.com" AND workspace = workspace:a AND subject = NONE;`);
+    await wsDb.query(`CREATE user CONTENT { email: "kit+growfail@example.com", subject: "sub-growfail", kind: "human", is_admin: false, disabled_at: NONE };`);
+    const broken = kit(inviteService(), undefined, undefined, undefined, async () => { throw new Error("workspace db unreachable"); });
+    const out2 = await broken.purge(AGENT, { subject: "sub-growfail", confirm: "purge sub-growfail" }) as Record<string, unknown>;
+    expect(out2).toMatchObject({ workspacesPurged: 1, idpDisabled: true });
+    expect(await subjectRow("sub-growfail")).toBeUndefined();
+    expect(wsRows(await wsDb.query(`SELECT disabled_at FROM user WHERE subject = "sub-growfail" AND disabled_at = NONE;`))).toHaveLength(1);
+    // 清尾：把该行也标掉，避免影响其他测试的计数断言
+    await wsDb.query(`UPDATE user SET disabled_at = time::now() WHERE subject = "sub-growfail";`);
+  });
+
+  localTest("已 purge 补扫：重跑 purge 全量扫库标记遗留幽灵行并返回 scrubbed；无残留时 scrubbed=0", async () => {
+    // 模拟 scrub 功能之前的老 purge：成员索引随首次 purge 删除、成员关系不可考，
+    // 库内 user 行残留。这里不开成员索引、只在 owner A 的库里手工建行——
+    // 首次 purge 没有任何成员身份可捕获，userRowsScrubbed 必须是 0。
+    await kit().provision(AGENT, provisionArgs("legacyghost"));
+    const wsDb = await openWsDb("ws_signal_test_a");
+    await wsDb.query(`CREATE user CONTENT { email: "kit+legacyghost@example.com", subject: "sub-legacyghost", kind: "human", is_admin: false, disabled_at: NONE };`);
+    const countActive = async () => {
+      const counted = wsRows(await wsDb.query(`SELECT count() FROM user WHERE kind = "human" AND disabled_at = NONE GROUP ALL;`));
+      return typeof counted[0]?.count === "number" ? counted[0].count : -1;
+    };
+    const before = await countActive();
+
+    const first = await kit().purge(AGENT, { subject: "sub-legacyghost", confirm: "purge sub-legacyghost" });
+    expect(first).toMatchObject({ workspacesPurged: 1, userRowsScrubbed: 0 });
+    // 首次 purge 后残留仍在（复刻老账号现状）：计数不变
+    expect(await countActive()).toBe(before);
+
+    // 重跑 purge（alreadyPurged 路径）：全量扫库补扫，残留行被标记，计数 -1
+    const second = await kit().purge(AGENT, { subject: "sub-legacyghost", confirm: "purge sub-legacyghost" }) as Record<string, unknown>;
+    expect(second).toMatchObject({ alreadyPurged: true, userRowsScrubbed: 1 });
+    const ghostRows = wsRows(await wsDb.query(`SELECT disabled_at FROM user WHERE subject = "sub-legacyghost";`));
+    expect(ghostRows).toHaveLength(1);
+    expect(ghostRows[0]?.disabled_at).not.toBeNull();
+    expect(await countActive()).toBe(before - 1);
+
+    // 第三次：无残留，scrubbed=0——重复补扫天然幂等的实证
+    const third = await kit().purge(AGENT, { subject: "sub-legacyghost", confirm: "purge sub-legacyghost" }) as Record<string, unknown>;
+    expect(third).toMatchObject({ alreadyPurged: true, userRowsScrubbed: 0 });
   });
 
   
@@ -821,21 +1411,21 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
 
   localTest("库登记卡在两遍扫描之间（dot 复核）：收尾扫描传播暂态，主体不删、可重试收净", async () => {
     await kit().provision(AGENT, provisionArgs("late1"));
-    // 用 disableIdpUser 的第二次调用模拟「卡在两遍扫描之间登记」：
-    // 第一次在 service 第一遍扫描之前，第二次在 purgeTestSubject 收尾扫描之前——
-    // 此时第一遍早已扫完，新库只会在收尾扫描里出现。
-    let disableCalls = 0;
-    const interleavingDisable = async (userId: string) => {
-      disableCalls += 1;
-      await fakeIdp.disableUser(userId);
-      if (userId === "sub-late1" && disableCalls === 2) {
+    // 用 dropDatabase 的首次调用模拟「卡在两遍扫描之间登记」：
+    // 首个自有库进入删除流程时第一遍扫描早已完成，此时登记的新库只会在收尾扫描里出现。
+    const realDrop = async (name: string) => { await db!.query(`REMOVE DATABASE IF EXISTS ${name};`); };
+    let dropCalls = 0;
+    const interleavingDrop = async (name: string) => {
+      dropCalls += 1;
+      if (dropCalls === 1) {
         await db!.query(
           `CREATE workspace CONTENT { slug: "late1-extra", name: "late", db_name: "ws_kit_late1_extra", owner_subject: "sub-late1", status: "provisioning" };
            DEFINE DATABASE IF NOT EXISTS ws_kit_late1_extra;`,
         );
       }
+      await realDrop(name);
     };
-    const code = await codeOf(kit(undefined, undefined, interleavingDisable).purge(AGENT, { subject: "sub-late1", confirm: "purge sub-late1" }));
+    const code = await codeOf(kit(undefined, undefined, undefined, interleavingDrop).purge(AGENT, { subject: "sub-late1", confirm: "purge sub-late1" }));
     expect(code).toBe("purge_incomplete_transient");
     // 主体行与清理标记都保留——绝不能走 alreadyPurged
     expect(await q(`SELECT VALUE subject FROM test_subject WHERE subject = "sub-late1";`)).toEqual(["sub-late1"]);
@@ -890,6 +1480,83 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
       await sweep.closeSession();
       if (fixture.isValid) await fixture.closeSession();
     }
+  });
+
+  localTest("受保护夹具 purge 默认拒绝，显式 force 才清理", async () => {
+    const email = "kit+protect@example.com";
+    const svc = kit(undefined, undefined, undefined, undefined, undefined, [email]);
+    await svc.provision(AGENT, provisionArgs("protect"));
+    expect(await databases()).toContain("ws_kit_protect");
+
+    expect(await codeOf(svc.purge(AGENT, { subject: "sub-protect", confirm: "purge sub-protect" }))).toBe("protected_fixture");
+    expect(await databases()).toContain("ws_kit_protect");
+    expect(await q(`SELECT VALUE subject FROM test_subject WHERE subject = "sub-protect";`)).toEqual(["sub-protect"]);
+    expect(await q(`SELECT VALUE purge_in_progress FROM test_subject WHERE subject = "sub-protect";`)).not.toEqual([true]);
+
+    const forced = await svc.purge(AGENT, { subject: "sub-protect", confirm: "purge sub-protect", force: true });
+    expect(forced).toMatchObject({ workspacesPurged: 1, protectedForced: true });
+    expect(await databases()).not.toContain("ws_kit_protect");
+    expect(await q(`SELECT VALUE subject FROM test_subject WHERE subject = "sub-protect";`)).toEqual([]);
+  });
+
+  localTest("受保护夹具在到期扫描查询层跳过，未保护对象仍列出", async () => {
+    const protectedEmail = "kit+ttlprot@example.com";
+    const protectedSvc = kit(undefined, undefined, undefined, undefined, undefined, [protectedEmail]);
+    const plainSvc = kit();
+    await protectedSvc.provision(AGENT, provisionArgs("ttlprot"));
+    await plainSvc.provision(AGENT, provisionArgs("ttlplain"));
+    await db!.query(`
+      UPDATE test_subject SET expires_at = time::now() - 1d WHERE subject IN ["sub-ttlprot", "sub-ttlplain"];
+      UPDATE workspace SET test_expires_at = time::now() - 1d WHERE owner_subject IN ["sub-ttlprot", "sub-ttlplain"] AND test_expires_at != NONE;
+    `);
+
+    const params = { protectedEmails: [protectedEmail] };
+    const expiredSubjects = await q(
+      `SELECT VALUE subject FROM test_subject WHERE expires_at <= time::now()
+       AND (email = NONE OR string::lowercase(email) NOT IN $protectedEmails);`,
+      params,
+    );
+    expect(expiredSubjects).toContain("sub-ttlplain");
+    expect(expiredSubjects).not.toContain("sub-ttlprot");
+    const expiredWorkspaceOwners = await q(
+      `SELECT VALUE owner_subject FROM workspace
+       WHERE test_expires_at != NONE AND test_expires_at <= time::now()
+       AND owner_subject NOT IN (SELECT VALUE subject FROM test_subject
+         WHERE email != NONE AND string::lowercase(email) IN $protectedEmails);`,
+      params,
+    );
+    expect(expiredWorkspaceOwners).toContain("sub-ttlplain");
+    expect(expiredWorkspaceOwners).not.toContain("sub-ttlprot");
+
+    await plainSvc.purge(AGENT, { subject: "sub-ttlplain", confirm: "purge sub-ttlplain" });
+    await protectedSvc.purge(AGENT, { subject: "sub-ttlprot", confirm: "purge sub-ttlprot", force: true });
+  });
+
+  localTest("受保护邮箱由服务端续期：不足阈值自动延展主体与名下 workspace", async () => {
+    const email = "kit+protrenew@example.com";
+    const svc = kit(undefined, undefined, undefined, undefined, undefined, [email]);
+    await svc.provision(AGENT, provisionArgs("protrenew"));
+    await db!.query(`
+      UPDATE test_subject SET expires_at = time::now() + 2d WHERE subject = "sub-protrenew";
+      UPDATE workspace SET test_expires_at = time::now() + 2d WHERE owner_subject = "sub-protrenew";
+    `);
+    const alerts: string[] = [];
+    const { runMonitorSubjectRenewal } = await import("./monitor-renewal");
+    const out = await runMonitorSubjectRenewal({
+      systemDb: queryClient(),
+      subjects: [],
+      protectedEmails: [email],
+      alert: async (alert) => { alerts.push(alert.key); },
+      log: () => {},
+    });
+    expect(out).toMatchObject({ renewed: 1, skipped: 0, failed: 0 });
+    expect(alerts).toEqual([]);
+    const subjectExpiry = new Date((await q(`SELECT VALUE expires_at FROM test_subject WHERE subject = "sub-protrenew";`))[0] as string).getTime();
+    const workspaceExpiry = new Date((await q(`SELECT VALUE test_expires_at FROM workspace WHERE owner_subject = "sub-protrenew" LIMIT 1;`))[0] as string).getTime();
+    expect(subjectExpiry).toBeGreaterThan(Date.now() + 29 * DAY);
+    expect(workspaceExpiry).toBeGreaterThan(Date.now() + 29 * DAY);
+
+    await svc.purge(AGENT, { subject: "sub-protrenew", confirm: "purge sub-protrenew", force: true });
   });
 
   localTest("开通中计入上限；已清理与他人账号不计入", async () => {

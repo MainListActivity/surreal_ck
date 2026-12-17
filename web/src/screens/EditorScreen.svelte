@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LazyScreen from "../components/LazyScreen.svelte";
   import { localeTag } from "../lib/i18n/locale";
   import { clipboardStatusText, editorCatalog } from "../lib/i18n/editor";
   import { onMount, untrack } from "svelte";
@@ -8,11 +9,8 @@
   import EditorToolbar from "../features/editor/EditorToolbar.svelte";
   import EditorWorkbookNav from "../features/editor/EditorWorkbookNav.svelte";
   import RightPanel from "../features/editor/RightPanel.svelte";
-  import WorkbookDashboardScreen from "../features/dashboard/WorkbookDashboardScreen.svelte";
   import { dashboardStore } from "../features/dashboard/lib/dashboard-store.svelte";
-  import AddRecordModal from "../features/editor/modals/AddRecordModal.svelte";
   import FieldsModal from "../features/editor/modals/FieldsModal.svelte";
-  import LeaveDraftModal from "../features/editor/modals/LeaveDraftModal.svelte";
   import TemplateSheetImportDialog from "../features/editor/modals/TemplateSheetImportDialog.svelte";
   import DataCheckDialog from "../features/editor/modals/DataCheckDialog.svelte";
   import ShareModal from "../features/editor/modals/ShareModal.svelte";
@@ -21,6 +19,9 @@
   import { getView } from "../features/editor/registries/views";
   import { createEditorRouteController } from "../lib/editor-route-controller";
   import { editorPath, type Route } from "../lib/route";
+  import { referenceCache } from "../lib/reference-cache.svelte";
+  import { getSurreal } from "../lib/surreal";
+  import { toolPanelFocus } from "../features/editor/lib/tool-panel-focus";
   import { editorStore } from "../lib/editor-store.svelte";
 
   const copy = $derived($editorCatalog.messages);
@@ -90,6 +91,13 @@
     });
   });
 
+  $effect(() => {
+    const targets = editorStore.columns.flatMap(column =>
+      column.fieldType === "reference" && column.referenceTable ? [column.referenceTable] : [],
+    );
+    if (targets.length) return untrack(() => referenceCache.watch(getSurreal(), targets));
+  });
+
   function handleGlobalPointer(event: MouseEvent) {
     const target = event.target;
     if (
@@ -132,7 +140,11 @@
           <EmptyState icon={Grid3x3} title={copy.noData} desc={copy.noSheets} />
         </div>
       {:else if editorUi.pageKind === "dashboard"}
-        <WorkbookDashboardScreen />
+        <LazyScreen load={() => import("../features/dashboard/WorkbookDashboardScreen.svelte")}>
+          {#snippet children(WorkbookDashboardScreen)}
+            <WorkbookDashboardScreen />
+          {/snippet}
+        </LazyScreen>
       {:else}
         <EditorToolbar />
         {#if currentView}
@@ -145,6 +157,7 @@
     {#if activeToolEntry}
       <div
         class="tool-overlay"
+        use:toolPanelFocus={activeToolEntry.id}
         class:has-panel={!!activeToolEntry.panel}
         role="presentation"
         style={toolOverlayStyle}
@@ -164,10 +177,8 @@
 </section>
 
 <!-- 可见性已由各 modal 内部读 editorUi 绑到 bits-ui Dialog 的 bind:open；此处无条件挂载 -->
-<AddRecordModal />
 <FieldsModal />
 <ShareModal />
-<LeaveDraftModal />
 <TemplateSheetImportDialog />
 <DataCheckDialog />
 

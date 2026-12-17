@@ -111,3 +111,27 @@ test("工作区资料引用按原权限导出，报告原文不重写", () => {
   expect(markdown).toContain("工作区资料（按工作区权限可见）");
   expect(markdown).toContain("> 私有摘录");
 });
+
+test("英文导出保留问题、历史结果及引用原文，继续隐藏无权展示的摘录", async () => {
+  const { aiEn } = await import("./i18n/ai.en");
+  const { currentLocale, setPageLocale } = await import("./i18n/locale");
+  const original = currentLocale.current;
+  const input = {
+    workspaceSlug: null, question: "请用中文回答", answerText: "原答复 [1]",
+    citations: [platformCitation(1)], citationReasons: aiEn.citationReason,
+    exportedAt: "2026-12-12", statuses: new Map([[keyFor(), entry({})]]),
+  };
+  try {
+    setPageLocale("en");
+    const result = buildReportMarkdown(input);
+    for (const text of ["# Research report", "## References", input.question, input.answerText, "平台法条 A", "> 捕获的摘录原文"]) {
+      expect(result).toContain(text);
+    }
+    input.statuses.set(keyFor(), entry({ state: "locked", reason: "entitlement_expired", excerptDisplayable: false, fulltextOpenable: false }));
+    const locked = buildReportMarkdown(input);
+    expect(locked).toContain(aiEn.citationReason.entitlement_expired);
+    expect(locked).not.toContain("捕获的摘录原文");
+  } finally {
+    setPageLocale(original);
+  }
+});

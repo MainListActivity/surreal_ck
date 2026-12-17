@@ -16,6 +16,18 @@ test("托管工作区清理默认演练，必须显式启用删除", () => {
   expect(loadEnv({ ...requiredEnv, LEGAL_RETENTION_MODE: "enforce" }).LEGAL_RETENTION_MODE).toBe("enforce");
 });
 
+describe("loadEnv protected test fixtures", () => {
+  test("逗号分隔解析并裁剪空白；缺省与空串为未配置", () => {
+    expect(loadEnv(requiredEnv).TEST_KIT_PROTECTED_EMAILS).toBeUndefined();
+    expect(loadEnv({ ...requiredEnv, TEST_KIT_PROTECTED_EMAILS: "" }).TEST_KIT_PROTECTED_EMAILS).toBeUndefined();
+    expect(loadEnv({
+      ...requiredEnv,
+      TEST_KIT_PROTECTED_EMAILS: " qa-synth-monitor@qa.maplayer.top ,other@qa.maplayer.top ",
+    }).TEST_KIT_PROTECTED_EMAILS).toEqual(["qa-synth-monitor@qa.maplayer.top", "other@qa.maplayer.top"]);
+  });
+});
+
+
 describe("loadEnv Paddle Billing", () => {
   const sandbox = {
     PADDLE_ENVIRONMENT: "sandbox",

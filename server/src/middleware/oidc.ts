@@ -23,7 +23,7 @@ function toOidcHttpError(error: unknown): HttpError {
   return new HttpError(401, "oidc-invalid", "Invalid bearer token");
 }
 
-export function requireOidc(): MiddlewareHandler<AppBindings> {
+export function requireOidc(options?: { classifyUnavailable?: boolean }): MiddlewareHandler<AppBindings> {
   return async (c, next) => {
     const authorization = c.req.header("authorization") ?? "";
     const token = authorization.match(/^Bearer\s+(.+)$/i)?.[1];
@@ -39,6 +39,11 @@ export function requireOidc(): MiddlewareHandler<AppBindings> {
         ? error.details
         : error instanceof JWKSInvalid ? { reason: "invalid_json" } : undefined;
       if (details) console.error("[oidc] JWKS upstream request failed", details);
+      if (details && options?.classifyUnavailable) {
+        const status = details.reason === "timeout" ? 504
+          : details.reason === "upstream_status" && "upstreamStatus" in details && details.upstreamStatus === 429 ? 429 : 503;
+        throw new HttpError(status, "oidc-verification-unavailable", "Identity verification temporarily unavailable");
+      }
       throw toOidcHttpError(error);
     }
 

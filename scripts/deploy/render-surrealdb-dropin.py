@@ -16,6 +16,11 @@ DEFAULT_ENV_FILE = "/etc/surrealdb/surrealdb.env"
 DEFAULT_WRITE_FENCE_DRAIN = "true"
 IMAGE_REPOSITORY = "ghcr.io/mainlistactivity/surrealdb-native-quota"
 TIKV_UNITS = "sck-tikv-pd.service sck-tikv-store.service"
+# 不用 --allow-all：它会打开 guest、出站网络和脚本能力。服务端默认已允许普通函数与
+# arbitrary query；这里只保留 record/system 查询主体，禁用 http/file 函数族；出站网络只放行
+# IdP JWKS host（admin/participant token 验签依赖它），其余全部拒绝。
+# 裸 --deny-net 是“全部拒绝”的零值形式，后面必须紧跟另一个选项，避免把 storage 位置参数吃成网络目标。
+CAPABILITY_OPTIONS = "--allow-net o.maplayer.top --deny-net --allow-funcs --deny-funcs http,file --allow-arbitrary-query record,system --deny-guests"
 
 
 def validate_address(value: str, label: str, *, ip_only: bool = False) -> None:
@@ -97,14 +102,14 @@ def render(digest: str, storage: str, *, memory: str = DEFAULT_MEMORY, bind: str
         )
         memory_options = f"--memory={memory} --memory-swap={memory} --image-volume=ignore"
         env_file_option = f"--env-file={env_file}"
-        start_options = f"--bind={bind} --no-defaults --allow-all"
+        start_options = f"--bind={bind} --no-defaults {CAPABILITY_OPTIONS}"
         stop = "\nExecStop=\nExecStop=/usr/bin/podman stop -t 30 surrealdb\nTimeoutStopSec=45s"
     else:
         unit = image_check = stop = ""
         container_options = "--user 0 --network host"
         memory_options = f"--memory {memory} --memory-swap {memory}"
         env_file_option = f"--env-file {env_file}"
-        start_options = f"--bind {bind} --allow-all"
+        start_options = f"--bind {bind} {CAPABILITY_OPTIONS}"
 
     return Template(TEMPLATE.read_text(encoding="utf-8")).substitute(
         unit=unit, image_check=image_check, image=image, container_options=container_options,

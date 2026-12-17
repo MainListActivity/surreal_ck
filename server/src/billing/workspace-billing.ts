@@ -61,7 +61,7 @@ export async function findWorkspaceSubscription(
 
 // 以验签通知确认交易归属。同一快照版本若有冲突，按归属不明处理。
 const classifyCustomerTransactions = `
-  LET $events = SELECT data.id AS transaction_id, data.subscription_id AS subscription_id, occurred_at
+  LET $events = SELECT data.id AS transaction_id, data.subscription_id AS subscription_id, data.origin AS origin, occurred_at
     FROM billing_event
     WHERE environment = $environment AND data.customer_id = $customerId
       AND string::starts_with(event_type, "transaction.");
@@ -100,9 +100,31 @@ export async function readWorkspaceBilling(
   db: BillingSession,
   environment: PaddleEnvironment | undefined,
   subscription: BillingSubscription | undefined,
+  workspace: RecordId,
 ) {
-  if (!subscription || !environment) return { subscription: null, transactions: [] };
-  const { subscription_id: subscriptionId, customer_id: customerId } = subscription;
+  if (!environment) return { subscription: null, transactions: [] };
+  // 历史按工作区认领归属汇总。换订阅或付款人后，旧交易仍归原工作区。
+  type Binding = { subscription_id?: string; customer_id: string };
+  const [subscriptions, purchases] = await db.query<[Binding[], Binding[]]>(`
+    SELECT subscription_id, customer_id FROM billing_subscription
+    WHERE environment = $environment AND quota_claim.workspace = $workspace
+      AND customer_id != NONE AND customer_id = quota_claim.customer_id;
+    SELECT customer_id FROM billing_transaction
+    WHERE environment = $environment AND quota_claim.workspace = $workspace AND subscription_id = NONE
+      AND customer_id != NONE AND customer_id = quota_claim.customer_id;
+  `, { environment, workspace }).collect();
+  const groups = new Map<string, string[]>();
+  for (const binding of [...subscriptions, ...purchases]) {
+    const ids = groups.get(binding.customer_id) ?? [];
+    if (binding.subscription_id) ids.push(binding.subscription_id);
+    groups.set(binding.customer_id, ids);
+  }
+  const transactions = (await Promise.all([...groups].map(([customer, ids]) =>
+    readTransactions(db, environment, customer, ids, workspace)))).flat();
+  transactions.sort((a, b) => (b.occurredAt ?? "").localeCompare(a.occurredAt ?? "") || b.id.localeCompare(a.id));
+  if (!subscription) return { subscription: null, transactions };
+
+  const { subscription_id: subscriptionId } = subscription;
   type SubscriptionEvent = {
     event_id: string;
     event_type: string;
@@ -130,9 +152,6 @@ export async function readWorkspaceBilling(
       ?? (details?.event_type === "subscription.canceled" ? toIsoDateTimeString(subscription.occurred_at) : null)
     : scheduledCancellation ? toIsoDateTimeString(details?.scheduled_at) : null;
 
-  const transactions = customerId && customerId === subscription.claimed_customer_id
-    ? await readTransactions(db, environment, customerId, subscriptionId)
-    : [];
   return {
     subscription: {
       planCode: subscription.hosted_price_code ?? null,
@@ -148,22 +167,40 @@ export async function readWorkspaceBilling(
   };
 }
 
-async function readTransactions(db: BillingSession, environment: PaddleEnvironment, customerId: string, subscriptionId: string) {
+async function readTransactions(db: BillingSession, environment: PaddleEnvironment, customerId: string, subscriptions: string[], workspace: RecordId) {
   const [transactions] = await db.query<[BillingTransaction[]]>(`
     RETURN {
-      LET $subscriptions = [$subscriptionId];
       ${classifyCustomerTransactions}
-      LET $transactions = array::distinct(array::map($linked,
+      LET $methodChanges = SELECT VALUE transaction_id FROM $linked
+        WHERE origin = "subscription_payment_method_change";
+      LET $direct = SELECT VALUE id FROM billing_transaction
+        WHERE environment = $environment AND customer_id = $customerId AND subscription_id = NONE
+          AND quota_claim.workspace = $workspace AND quota_claim.customer_id = $customerId;
+      -- 首购通知可能早于订阅创建，交易本身尚无订阅号。仅接受创建通知的唯一反向关联。
+      LET $starts = SELECT data.id AS sub, data.transaction_id AS tx FROM billing_event
+        WHERE environment = $environment AND data.customer_id = $customerId
+          AND event_type = "subscription.created" AND data.transaction_id != NONE;
+      LET $initial = SELECT VALUE tx FROM $starts WHERE sub INSIDE $subscriptions;
+      LET $excluded = SELECT VALUE tx FROM $starts WHERE sub NOTINSIDE $subscriptions;
+      LET $assigned = SELECT VALUE transaction_id FROM $events WHERE subscription_id != NONE AND subscription_id != NULL;
+      LET $first = SELECT VALUE id FROM billing_transaction
+        WHERE environment = $environment AND customer_id = $customerId AND subscription_id = NONE
+          AND quota_claim = NONE AND transaction_id INSIDE $initial
+          AND transaction_id NOTINSIDE $excluded AND transaction_id NOTINSIDE $assigned;
+      LET $transactions = array::union(array::union($direct, $first), array::map($linked,
         |$event| type::record("billing_transaction", [$environment, $event.transaction_id])));
       RETURN SELECT transaction_id, status, occurred_at, currency,
         totals.grand_total AS grand_total, totals.grand_total_tax AS grand_total_tax,
         totals.total AS total, totals.tax AS tax
       FROM $transactions
-      WHERE customer_id = $customerId AND [transaction_id, occurred_at] INSIDE $linkedVersions
-        AND [transaction_id, occurred_at] NOTINSIDE $otherVersions
-      ORDER BY occurred_at DESC, transaction_id DESC LIMIT 20;
+      WHERE customer_id = $customerId AND (id INSIDE $direct OR id INSIDE $first OR (
+        [transaction_id, occurred_at] INSIDE $linkedVersions
+        AND [transaction_id, occurred_at] NOTINSIDE $otherVersions))
+        AND !(transaction_id INSIDE $methodChanges AND status != "completed"
+          AND (totals.grand_total ?? totals.total) = "0")
+      ORDER BY occurred_at DESC, transaction_id DESC;
     };
-  `, { environment, customerId, subscriptionId }).collect();
+  `, { environment, customerId, subscriptions, workspace }).collect();
 
   const refundsByTransaction = await readRefunds(db, environment, customerId, transactions.map((row) => row.transaction_id));
   return transactions.map((row) => {
@@ -252,6 +289,7 @@ export async function workspacePortalCustomer(
       ${classifyCustomerTransactions}
       LET $otherTransactions = SELECT VALUE id FROM billing_transaction
         WHERE environment = $environment AND customer_id = $customerId
+          AND status != "draft"
           AND ([transaction_id, occurred_at] NOTINSIDE $linkedVersions
             OR [transaction_id, occurred_at] INSIDE $otherVersions)
         LIMIT 1;

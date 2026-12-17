@@ -1,14 +1,18 @@
+import { reserveEnabled, startReserveWorker } from "./workspaces/workspace-reserve";
+import { drainServer } from "./http-shutdown";
+import { employeeDrainBudget, type ShutdownStage } from "./process-shutdown";
 import { createApp } from "./app";
 import { env } from "./env";
 import { startPaddleBillingCountryBackfill } from "./billing/paddle-billing-country";
 import { startPaddleChargebackAlertLoop } from "./billing/paddle-chargeback";
 import { startPaddleReconciliationLoop } from "./billing/paddle-reconciliation";
 import { startPaddleLicenseReminders } from "./delivery/license-reminders";
-import { closeRootConnection, getRootDatabaseSession, initRootConnection, removeRootWorkspaceDatabase, withRootDatabaseSessions } from "./db/root-connection";
+import { checkRootConnection, closeRootConnection, getRootDatabaseSession, initRootConnection, removeRootWorkspaceDatabase, withRootDatabaseSessions } from "./db/root-connection";
 import { closeStreamsForRestart } from "./stream-restart";
 import { flushSharedHttpLog } from "./middleware/logger";
 import { closeHealthProbe, initHealthProbe } from "./db/health-probe";
 import { ensureSystemSchema } from "./db/system-schema";
+import { withStartupMigrationLease } from "./db/startup-migration-lease";
 import { ensurePlatformContentSchema } from "./content/schema";
 import { assertLegacyContentMigrated } from "./content/migrate-legacy";
 import { reconcileCitationResolutions } from "./content/citation-resolution";
@@ -48,12 +52,15 @@ import { startAttachmentReconciliation } from "./claims-portal/attachment-reconc
 import { startProvisioningConvergence } from "./workspaces/provisioning-convergence";
 import { logMemoryProfile, memoryProfileEnabled } from "./memory-profile";
 import { startInvitationConvergence } from "./invitations/invitation-convergence";
+import { waitForStartupDb } from "./db/startup-db-wait";
+import { startupPhase } from "./startup-state";
 
 type AppLike = {
   fetch: ReturnType<typeof createApp>["fetch"];
   /** Bun WS handler 由 createApp 挂载，供 Bun.serve 升级应用的 WebSocket 路由。 */
   websocket?: ReturnType<typeof createApp>["websocket"];
   startTrialJobWorker?: ReturnType<typeof createApp>["startTrialJobWorker"];
+  startInvitationRecovery?: ReturnType<typeof createApp>["startInvitationRecovery"];
 };
 
 type ServerHandle = {
@@ -70,6 +77,8 @@ export type StartServerDeps = {
   shutdownDrainMs?: number;
   probeNativeQuotaHttp?: () => Promise<unknown>;
   initRootConnection?: () => Promise<void>;
+  /** 启动等待环内的根连接实测；test 环境默认不探测（连接层整体被 mock）。 */
+  checkRootConnection?: (timeoutMs?: number) => Promise<boolean>;
   /** /health 专用探测连接；test 环境默认不建立（探针断开即 /health 如实 down）。 */
   initHealthProbe?: () => Promise<void>;
   verifyNativeQuotaRootHandshake?: () => Promise<unknown>;
@@ -91,6 +100,7 @@ export type StartServerDeps = {
     port: number;
     fetch: AppLike["fetch"];
     websocket?: AppLike["websocket"];
+    reusePort?: boolean;
   }) => ServerHandle;
   startReconcileLoop?: () => ReconcileLoopHandle;
   /** 漏斗埋点聚合心跳（任务 d70c3748）；test 环境默认不启动。 */
@@ -111,7 +121,7 @@ export type StartServerDeps = {
 
 export type RunningServer = {
   server: ServerHandle;
-  shutdown(signal: string): Promise<void>;
+  shutdown(signal: string, stage?: (name: ShutdownStage) => void): Promise<void>;
 };
 
 export async function startServer(deps: StartServerDeps = {}): Promise<RunningServer> {
@@ -207,6 +217,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
                 secretStore: createPlatformSecretStore(env.PLATFORM_SECRET_KEY),
               })),
               cancelIdpProvision,
+              protectedEmails: env.TEST_KIT_PROTECTED_EMAILS,
             });
           } catch (cause) {
             console.error("[test-subject-reaper] sweep failed; retry next tick", {
@@ -221,11 +232,11 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
           cleaning = true;
           try { await tick(runFailedTestKitInvitationReaper); } finally { cleaning = false; }
         };
-        // 登记监控主体确定性续期（老板裁决：服务端续期，不依赖任何人或 AI）——
+        // 登记监控主体与受保护夹具确定性续期（服务端续期，不依赖任何人或 AI）——
         // 距到期不足 15 天自动续 30 天，失败走公司 ops_alert。每小时一轮。
         const monitorSubjects = env.TEST_KIT_MONITOR_SUBJECTS ?? [];
         const renewTick = async () => {
-          if (monitorSubjects.length === 0) return;
+          if (monitorSubjects.length === 0 && (env.TEST_KIT_PROTECTED_EMAILS ?? []).length === 0) return;
           try {
             await runMonitorSubjectRenewal({
               systemDb: {
@@ -234,6 +245,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
                 },
               },
               subjects: monitorSubjects,
+              protectedEmails: env.TEST_KIT_PROTECTED_EMAILS,
             });
           } catch (cause) {
             console.error("[monitor-renewal] tick failed; retry next tick", {
@@ -270,12 +282,75 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
     : undefined;
   memoryProfileTimer?.unref();
 
+  // 监听分两种路径：db 首轮即就绪（正常启动与发布激活的绝对多数）走原时序——
+  // boot 完成后才绑定端口，Caddy 被动回退到桥接的激活语义零变化；只有首轮确认
+  // db 不可达、进入退避等待时才提前监听，等待期 /health 如实 503
+  // （starting/db-unreachable），其余 API 一律 503 + Retry-After——对外是可编排
+  // 的明确信号，而不是连接拒绝、502 或挂起。
+  startupPhase.current = "booting";
+  const app = makeApp();
+  const gatedFetch: typeof app.fetch = (request, server) => {
+    if (startupPhase.current !== "ready") {
+      const path = new URL(request.url).pathname;
+      if (path !== "/health" && path !== "/api/health") {
+        return Promise.resolve(new Response(JSON.stringify({
+          error: "starting",
+          reason: startupPhase.current === "db-waiting" ? "db-unreachable" : "booting",
+        }), {
+          status: 503,
+          headers: { "content-type": "application/json", "retry-after": "5" },
+        }));
+      }
+    }
+    return app.fetch(request, server);
+  };
+  let server: ServerHandle | undefined;
+  const startListening = () => {
+    if (server) return;
+    // SO_REUSEPORT：发布激活时新旧进程同端口并存，内核按流分发新连接，
+    // 旧进程排空退出期间新进程已可服务——外部零 5xx 交接的应用侧前提。
+    // test 环境关闭：测试用固定端口，reusePort 会让残留进程静默分流、掩盖端口泄漏。
+    const reusePort = envName !== "test";
+    server = serve({
+      hostname: host,
+      port,
+      fetch: gatedFetch,
+      websocket: app.websocket,
+      reusePort,
+    });
+    // 发布运维核对口径：日志行确认本进程是否处于同端口交接能力态。
+    console.info("[server] listening", { host, port, env: envName, backgroundWorkers, reusePort });
+  };
+  // 监听已建立后的任何硬失败（不兼容退出、boot 步骤失败）：先停监听再抛出，
+  // 进程退出之外的调用方（测试/harness）不会漏端口。
+  const stopServerQuietly = () => {
+    if (!server) return;
+    try {
+      void server.stop(true);
+    } catch {
+      // stop 失败不掩盖原始启动失败。
+    }
+  };
+
+  // db 不可达不退出：指数退避原地等待（1s 起封顶 15s，无总时长上限），
+  // db 就绪后再走后续启动步骤；能力不兼容（错的版本/配额契约不符）仍硬失败退出。
   let rootConnectionAttempted = false;
   try {
-    await probeNativeQuota();
-    rootConnectionAttempted = true;
-    await initRoot();
-    await verifyNativeQuota();
+    const checkRoot = deps.checkRootConnection
+      ?? (envName === "test" ? async () => true : checkRootConnection);
+    await waitForStartupDb({
+      probe: probeNativeQuota,
+      initRoot: async () => {
+        rootConnectionAttempted = true;
+        await initRoot();
+      },
+      checkRoot,
+      verify: verifyNativeQuota,
+      beforeFirstRetry: () => {
+        startupPhase.current = "db-waiting";
+        startListening();
+      },
+    });
     logMemoryProfile("native-quota-gate", true);
   } catch (cause) {
     if (rootConnectionAttempted) {
@@ -294,8 +369,10 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
         diagnostics: cause.diagnostics,
       });
     }
+    stopServerQuietly();
     throw cause;
   }
+  startupPhase.current = "booting";
   // /health 专用探测连接：init 失败不阻塞启动（root 已证明 DB 可达），
   // 既有自动重连兜底；连接真正断开期间 /health 如实 down。
   try {
@@ -305,16 +382,43 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       message: cause instanceof Error ? cause.message : String(cause),
     });
   }
-  await bootStep("system-schema", ensureSchema);
-  await bootStep("content-schema", ensureContentSchema);
-  await bootStep("content-migrated", assertContentMigrated);
-  await bootStep("content-publisher", initPublisher);
-  await bootStep("content-reader", defineReader);
-  await bootStep("content-projection", initProjection);
-  await bootStep("seed-admins", seedAdmins);
-  await bootStep("seed-operators", seedOperators);
-  await bootStep("seed-plans", seedPlans);
-  await bootStep("workspace-migrations", migrateWorkspaces);
+  try {
+    const migrate = async () => {
+      await bootStep("system-schema", ensureSchema);
+      await bootStep("content-schema", ensureContentSchema);
+      await bootStep("content-migrated", assertContentMigrated);
+      await bootStep("content-publisher", initPublisher);
+      await bootStep("content-reader", defineReader);
+      await bootStep("content-projection", initProjection);
+      await bootStep("seed-admins", seedAdmins);
+      await bootStep("seed-operators", seedOperators);
+      await bootStep("seed-plans", seedPlans);
+      await bootStep("workspace-migrations", migrateWorkspaces);
+    };
+    if (envName === "test") {
+      await migrate();
+    } else {
+      await withRootDatabaseSessions(async (get) => withStartupMigrationLease(
+        await get("_system", env.SURREAL_NS),
+        migrate,
+        async () => {
+          await bootStep("system-schema", async () => ensureSystemSchema(
+            await get("_system", env.SURREAL_NS), { readinessOnly: true },
+          ));
+          await bootStep("content-schema", () => ensurePlatformContentSchema(undefined, { readinessOnly: true }));
+          await bootStep("content-migrated", assertContentMigrated);
+          await bootStep("workspace-migrations", () => migrateAllWorkspaces(undefined, { readinessOnly: true }));
+          await bootStep("content-publisher", deps.initContentPublisherSession
+            ?? (() => initContentPublisherSession({ readinessOnly: true })));
+          await bootStep("content-projection", deps.initContentProjectionSession
+            ?? (() => initContentProjectionSession({ readinessOnly: true })));
+        },
+      ));
+    }
+  } catch (cause) {
+    stopServerQuietly();
+    throw cause;
+  }
 
   let quotaRuntime: NativeQuotaRuntimeHandle;
   try {
@@ -331,19 +435,17 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
     console.error("[server] failed to start native quota runtime; refusing traffic", {
       message: cause instanceof Error ? cause.message : String(cause),
     });
+    stopServerQuietly();
     throw cause;
   }
 
-  const app = makeApp();
-  const server = serve({
-    hostname: host,
-    port,
-    fetch: app.fetch,
-    websocket: app.websocket,
-  });
+  // 全部 boot 步骤与 quota runtime 完成——正常路径在此绑定端口（原监听点，
+  // 语义不变）；db 等待路径已提前监听，startListening 是空操作，仅翻转开闸。
+  startListening();
+  startupPhase.current = "ready";
+  const activeServer = server as ServerHandle;
   const nativeMeetingGc = envName === "test" || !backgroundWorkers ? undefined : startNativeMeetingGc();
 
-  console.info("[server] listening", { host, port, env: envName, backgroundWorkers });
   logMemoryProfile("listening", true);
 
   const legalRetention = envName !== "test" && !selfHosted && backgroundWorkers ? startLegalRetention() : undefined;
@@ -352,7 +454,9 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   const handles = backgroundWorkers ? startBackgroundWorkers() : {};
   logMemoryProfile("background-workers-started", true);
   const trialJobWorker = backgroundWorkers && !selfHosted ? app.startTrialJobWorker?.() : undefined;
+  const testKitRecovery = backgroundWorkers && !selfHosted && envName !== "test" ? app.startInvitationRecovery?.() : undefined;
   const attachmentReconciliation = backgroundWorkers && envName !== "test" ? startAttachmentReconciliation() : undefined;
+  const reserveWorker = backgroundWorkers && !selfHosted && envName !== "test" && reserveEnabled() ? startReserveWorker() : undefined;
   const provisioningConvergence = backgroundWorkers ? startConvergence() : undefined;
   const invitationConvergence = backgroundWorkers ? startInviteConvergence() : undefined;
   // 引用解析校对是可重放的派生数据，扫描全部引用需数分钟：放到监听之后由正式进程后台跑，桥接进程不跑。
@@ -367,8 +471,9 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   const { reconcileLoop, funnelLoop, paddleReconciliation, paddleBillingCountry, testSubjectReaper, employeeReconciler } = handles;
 
   return {
-    server,
-    async shutdown(signal: string): Promise<void> {
+    server: activeServer,
+    async shutdown(signal: string, stage: (name: ShutdownStage) => void = () => {}): Promise<void> {
+      const started = performance.now();
       if (memoryProfileTimer) clearInterval(memoryProfileTimer);
       console.info("[server] shutting down", { signal });
       flushSharedHttpLog();
@@ -377,9 +482,13 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       const closedStreams = closeStreamsForRestart();
       if (closedStreams > 0) console.info("[server] streams closed for restart", { count: closedStreams });
       // 再停监听并排空在途请求，再停后台循环、关数据库连接：关停窗口内的请求不会撞上已关闭的 root。
-      await drainServer(server, shutdownDrainMs);
+      stage("http-drain");
+      const finishHttp = await drainServer(activeServer, Math.min(shutdownDrainMs, 10_000), stage);
+      stage("workers");
       trialJobWorker?.stop();
+      testKitRecovery?.stop();
       attachmentReconciliation?.stop();
+      reserveWorker?.stop();
       provisioningConvergence?.stop();
       invitationConvergence?.stop();
       reconcileLoop?.stop();
@@ -387,24 +496,39 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       paddleReconciliation?.stop();
       paddleBillingCountry?.stop();
       chargebackAlerts?.stop();
+      stage("license");
       await licenseReminders?.stop();
+      stage("meeting-gc");
       await nativeMeetingGc?.stop();
       quotaRuntime.stop();
       testSubjectReaper?.stop();
       legalRetention?.stop();
       if (backgroundWorkers) {
+        stage("leases");
         await Promise.all([
           employeeReconciler?.stop(),
-          stopEmployeeTriggerRuntime({ deadlineMs: env.EMPLOYEE_RUNTIME_SHUTDOWN_DEADLINE_MS }),
+          stopEmployeeTriggerRuntime({
+            deadlineMs: employeeDrainBudget(
+              performance.now() - started,
+              env.EMPLOYEE_RUNTIME_SHUTDOWN_DEADLINE_MS,
+              env.EMPLOYEE_SHUTDOWN_ABORT_GRACE_MS,
+            ),
+          }),
         ]);
+        stage("employees");
         await stopEmployeeRuntime();
       }
       citationReconcile?.abandon();
       contentCopyAudit?.abandon();
+      stage("publisher");
       await (deps.closeContentPublisherSession ?? closeContentPublisherSession)();
+      stage("projection");
       await (deps.closeContentProjectionSession ?? closeContentProjectionSession)();
+      stage("probe");
       await closeProbe();
+      stage("root");
       await closeRoot();
+      finishHttp?.();
     },
   };
 
@@ -512,17 +636,3 @@ type BackgroundWorkerHandles = {
   testSubjectReaper?: { stop(): void };
   employeeReconciler?: EmployeeReconcilerHandle;
 };
-
-async function drainServer(server: ServerHandle, drainMs: number): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const drained = Promise.resolve(server.stop()).then(() => true);
-  const timedOut = new Promise<false>((resolve) => {
-    timer = setTimeout(() => resolve(false), drainMs);
-  });
-  const finished = await Promise.race([drained, timedOut]);
-  clearTimeout(timer);
-  if (!finished) {
-    console.warn("[server] in-flight requests still open after drain window; closing them", { drainMs });
-    await server.stop(true);
-  }
-}

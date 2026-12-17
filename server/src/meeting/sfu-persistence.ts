@@ -4,10 +4,14 @@ import type { RosterMeetingFocus } from "@surreal-ck/shared";
 
 /**
  * 会议 SFU 控制面的磁盘持久化。授权真相只有两处：数据库（名册 pass/私有会 v2 状态）
- * 与 LiveKit 上游；快照只是「房间 ID → 会议」的索引与运营恢复态——房壳（容量/过期/
- * 房主/会议关联）、录制与转写开关、名册在场链。参与者、角色、撤权、租约一律不落盘：
- * 重启后每个人重进都按数据库实时判定重新建立内存项，判不了就 503 可重试，
- * 既不放行也不散房。
+ * 与 LiveKit 上游；快照是「房间 ID → 会议」的索引与运营恢复态——房壳（容量/过期/
+ * 房主/会议关联）、录制与转写开关、名册在场链，以及参与者授权证据。
+ *
+ * 参与者证据（身份/主体/角色/撤权/录制同意）只是索引而非授权终据：索引回答
+ * 「重启前谁曾在场、谁已被撤权」。恢复成员租约一律归零，信令对其 503 可重试，
+ * 必须经实时核验工作区权限的重新取票链复权；撤权在发生时同步落盘（原子化——
+ * 落盘失败整笔回滚、请求失败），索引中已撤权成员缺席即终态，缺证据一律不补权。
+ * 名册/bridged 房仍以数据库与 v2 链为权威，参与者证据不参与它们的准入判定。
  *
  * 快照为单文件原子替换（tmp+rename），启动即清残余 tmp；目录 0700、文件 0600，
  * 每次写入后纠正权限。结构完整校验——任何字段畸形即整个快照按没有处理。
@@ -30,6 +34,18 @@ export type PersistedSfuRoom = {
   recording?: boolean;
   recordingInterrupted?: boolean;
   recordingStopped?: boolean;
+  participants?: PersistedSfuParticipant[];
+};
+
+/** 参与者授权证据：服务端落盘的成员资格/角色/租约/录制同意主张。恢复即权威——上游在场只是活性事实，不构成授权。 */
+export type PersistedSfuParticipant = {
+  id: string;
+  subject: string;
+  name: string;
+  role: string;
+  revoked: boolean;
+  leaseUntil?: number;
+  recordingConsent?: boolean;
 };
 
 export type PersistedSfuPresence = {
@@ -81,6 +97,17 @@ export function structureValid(parsed: unknown): parsed is SfuStateSnapshot {
     if (!isBool(r.managed) || !isBool(r.locked) || !isNum(r.nextHand)) return false;
     if (!optStr(r.meetingId) || !optBool(r.bridged) || !optBool(r.transcribing) || !optBool(r.recording)
       || !optBool(r.recordingInterrupted) || !optBool(r.recordingStopped) || !optNum(r.transcriptSeq)) return false;
+    if (r.participants !== undefined) {
+      if (!Array.isArray(r.participants)) return false;
+      for (const participant of r.participants) {
+        if (typeof participant !== "object" || participant === null) return false;
+        const m = participant as Record<string, unknown>;
+        if (!isStr(m.id) || !isStr(m.subject) || !isStr(m.role) || !isBool(m.revoked)) return false;
+        if (m.leaseUntil !== undefined && !isNum(m.leaseUntil)) return false;
+        if (m.name !== undefined && typeof m.name !== "string") return false;
+        if (m.recordingConsent !== undefined && typeof m.recordingConsent !== "boolean") return false;
+      }
+    }
     if (typeof r.focus !== "object" && typeof r.focus !== "string") return false;
   }
   if (snap.presence !== undefined) {
@@ -99,15 +126,23 @@ export function structureValid(parsed: unknown): parsed is SfuStateSnapshot {
   return true;
 }
 
+/** 写盘 io 接缝：仅测试注入 writeFile/rename 层真实故障用，生产不传。 */
+export type SfuStateIo = {
+  writeFile?: typeof writeFile;
+  rename?: typeof rename;
+};
+
 export class SfuStateStore {
   private writing: Promise<void> = Promise.resolve();
   private pending?: string;
+  /** 在途写入的保留异常 Promise：writing 链为续写吞错，但撤权等调用方必须看见真实结果。 */
+  private inFlight?: Promise<void>;
 
   /**
    * readonly（桥接进程）：照常 load 供收养，但永不写盘。发布桥接期新旧进程并存，
    * 只有长期驻留的主进程是写者——桥接进程的短暂内存态随切换消亡，不覆盖主进程状态。
    */
-  constructor(private readonly directory: string, private readonly readonly = false) {}
+  constructor(private readonly directory: string, private readonly readonly = false, private readonly io: SfuStateIo = {}) {}
 
   get isReadonly(): boolean {
     return this.readonly;
@@ -163,8 +198,12 @@ export class SfuStateStore {
       return;
     }
     const serialized = this.pending;
-    if (!serialized) return this.writing;
+    // 无新内容时返回保留异常的在途写入：撤权等调用方等待的必须是「本次」真实写盘——
+    // writing 链为续写吞错，绝不能让撤权等到已吞掉异常的队列 Promise。
+    if (!serialized) return this.inFlight ?? Promise.resolve();
     this.pending = undefined;
+    const writeFileIo = this.io.writeFile ?? writeFile;
+    const renameIo = this.io.rename ?? rename;
     const write = this.writing.then(async () => {
       await mkdir(this.directory, { recursive: true });
       // 纠正已有权限：目录可能由早期版本或人工操作以宽权限创建。
@@ -181,12 +220,16 @@ export class SfuStateStore {
         return;
       }
       const tmp = `${target}.tmp`;
-      await writeFile(tmp, serialized, { mode: 0o600 });
-      await rename(tmp, target);
+      await writeFileIo(tmp, serialized, { mode: 0o600 });
+      await renameIo(tmp, target);
       await chmod(target, 0o600);
       this.lastWritten = serialized;
     });
     this.writing = write.catch(() => undefined);
+    this.inFlight = write;
+    // 写结清即解除在途记录，避免陈旧结果（尤其陈旧失败）误传给后续无关调用方。
+    const clear = () => { if (this.inFlight === write) this.inFlight = undefined; };
+    write.then(clear, clear);
     return write;
   }
 }

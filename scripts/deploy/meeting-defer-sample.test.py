@@ -30,10 +30,30 @@ class GateTest(unittest.TestCase):
             self.assertEqual(simulate(["occupied"] * 2, delay)[0], "unknown")
         self.assertEqual(simulate(["clear"]), ("clear", 0))
 
+    def test_actual_gate_contract_missing_duplicate_uncertain_and_malformed_counts(self):
+        for output in [b"active_rooms=0", b"active_rooms=0\n"]:
+            self.assertEqual(gate.classify_output(output), "clear")
+        for output in [b"active_rooms=1", b"active_rooms=20\n", b"active_rooms=4294967295"]:
+            self.assertEqual(gate.classify_output(output), "occupied")
+        for output in [b"gate_state=unknown\nactive_rooms=0\n", b"active_rooms=0\ngate_state=unknown",
+                       b"active_rooms=0\nactive_rooms=0", b"active_rooms=-1", b"active_rooms=00",
+                       b"active_rooms=1.0", b"active_rooms=4294967296", b"", b"clear", b"occupied"]:
+            self.assertEqual(gate.classify_output(output), "unknown")
+
+    def test_real_unconfigured_gate_can_never_certify_clear(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as temp:
+            sampler = path.with_name("meeting-deploy-gate.sh")
+            result = subprocess.run(["bash", str(sampler)], capture_output=True, check=True,
+                                    env={**os.environ, "ORIGIN_ENV_FILE": str(Path(temp) / "missing")})
+            self.assertEqual(result.stdout, b"gate_state=unknown\nactive_rooms=0\n")
+            self.assertEqual(gate.classify_output(result.stdout), "unknown")
+
     def test_process_contract_and_no_log_forwarding(self):
         for stdout, code, expected, expected_rc in (
-            ("clear", 0, "clear", 0), ("occupied\nclear", 0, "unknown", 1),
-            ("clear", 1, "unknown", 1), ("unknown", 0, "unknown", 1),
+            ("active_rooms=0", 0, "clear", 0), ("occupied\nclear", 0, "unknown", 1),
+            ("active_rooms=0", 1, "unknown", 1), ("unknown", 0, "unknown", 1),
             (" clear", 0, "unknown", 1), ("", 0, "unknown", 1),
         ):
             script = f"import sys; print({stdout!r}); print('fixture-private', file=sys.stderr); sys.exit({code})"

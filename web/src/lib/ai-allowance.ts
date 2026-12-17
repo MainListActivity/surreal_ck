@@ -12,26 +12,22 @@ import { localeTag, type Locale } from "./i18n/locale";
 import { aiZh, type AiMessages } from "./i18n/ai.zh";
 
 /** 账本条目对客户可读的类别名。 */
-export const aiAllowanceLedgerKindLabels: Record<AiAllowanceLedgerView["kind"], string> = {
-  grant: "授予",
-  reserve: "预留",
-  settle: "结算",
-  release: "释放返还",
-  expire: "到期失效",
-  writeoff: "过期冲销",
-};
+export const aiAllowanceLedgerKindLabels: Record<AiAllowanceLedgerView["kind"], string> = aiZh.ledgerKind;
 
-/** 账本条目对可用额度的方向：授予与释放返还为入，其余为出。 */
-export function aiAllowanceLedgerSign(kind: AiAllowanceLedgerView["kind"]): "+" | "-" {
-  return kind === "grant" || kind === "release" ? "+" : "-";
+/** 预留/释放仅在可用和冻结间移动，不是独立扣费/充值。 */
+export function aiAllowanceLedgerSign(kind: AiAllowanceLedgerView["kind"]): "+" | "-" | "" {
+  if (kind === "reserve" || kind === "release" || kind === "expire") return "";
+  return kind === "grant" ? "+" : "-";
 }
 
-/** 额度桶类别名。 */
-export const aiAllowanceBucketKindLabels: Record<AiAllowanceBucketView["kind"], string> = {
-  plan_cycle: "套餐周期",
-  purchased: "购买加量",
-  compensation: "人工补偿",
+/** 客户抽屉只读取展示所需字段。详细审计备注不进入此视图，保留原始账本不变。 */
+export type DrawerAllowance = Omit<AiAllowanceSnapshot, "entries" | "notices"> & {
+  entries: Pick<AiAllowanceLedgerView, "id" | "kind" | "amount" | "created_at">[];
+  notices: { threshold: 50 | 80 | 100 }[];
 };
+
+/** 额度桶类别名。 */
+export const aiAllowanceBucketKindLabels: Record<AiAllowanceBucketView["kind"], string> = aiZh.bucketKind;
 
 /** 账本/桶时间统一短格式（本地时区 MM-DD HH:mm）。 */
 export function formatAllowanceTime(iso: string, language: Locale = "zh"): string {
@@ -86,7 +82,7 @@ function asDateMs(value: unknown): number {
 export async function loadAiAllowanceSnapshot(
   conn: Pick<SurrealConn, "query">,
   source: AiAllowanceSource | null = null,
-): Promise<AiAllowanceSnapshot> {
+): Promise<DrawerAllowance> {
   const [rateRows, bucketRows, entryRows, noticeRows] = await Promise.all([
     conn.query<Record<string, unknown>>(
       `SELECT id, amount, revision, revision_label, tier_label FROM ai_rate_card
@@ -99,10 +95,10 @@ export async function loadAiAllowanceSnapshot(
        FROM ai_allowance_bucket ORDER BY expires_at ASC`,
     ),
     conn.query<Record<string, unknown>>(
-      `SELECT id, kind, amount, note, created_at FROM ai_ledger_entry ORDER BY created_at DESC LIMIT 20`,
+      `SELECT id, kind, amount, created_at FROM ai_ledger_entry ORDER BY created_at DESC LIMIT 20`,
     ),
     conn.query<Record<string, unknown>>(
-      `SELECT id, period_key, threshold, message, created_at FROM ai_allowance_notice ORDER BY created_at DESC LIMIT 20`,
+      `SELECT threshold, created_at FROM ai_allowance_notice ORDER BY created_at DESC LIMIT 1`,
     ),
   ]);
 
@@ -132,7 +128,7 @@ export async function loadAiAllowanceSnapshot(
   });
 
   const rate = rateRows[0];
-  const snapshot: AiAllowanceSnapshot = {
+  const snapshot: DrawerAllowance = {
     metered: rate !== undefined,
     quote: rate
       ? {
@@ -148,15 +144,10 @@ export async function loadAiAllowanceSnapshot(
       id: asString(row.id),
       kind: String(row.kind) as AiAllowanceLedgerView["kind"],
       amount: asNumber(row.amount),
-      note: typeof row.note === "string" ? row.note : "",
       created_at: asIso(row.created_at),
     })),
     notices: noticeRows.map((row) => ({
-      id: asString(row.id),
-      period_key: asString(row.period_key),
       threshold: asNumber(row.threshold) as 50 | 80 | 100,
-      message: typeof row.message === "string" ? row.message : "",
-      created_at: asIso(row.created_at),
     })),
   };
 

@@ -1,11 +1,9 @@
+import { dashboardEn } from "./dashboard.en";
 import type { DashboardBuilderMetricOp, DashboardDraftIntent } from "@surreal-ck/shared/dto";
 import { localeTag, messageScope, type Locale } from "./locale";
 import { dashboardZh, type DashboardMessages } from "./dashboard.zh";
 
-export const dashboardCatalog = messageScope(
-  dashboardZh,
-  () => import("./dashboard.en").then(({ dashboardEn }) => dashboardEn),
-);
+export const dashboardCatalog = messageScope(dashboardZh, dashboardEn);
 
 export function dashboardMetricLabel(op: DashboardBuilderMetricOp, field: string | undefined, copy: DashboardMessages): string {
   if (op === "count") return copy.recordsCount;

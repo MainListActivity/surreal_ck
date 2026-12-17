@@ -1,3 +1,4 @@
+import { notifyCapacityGaps } from "./quota/rejection";
 import {
   allocateProRataCents,
   centsToYuan,
@@ -485,6 +486,7 @@ async function checkCapacityBeforeCreate(
     "ent_probe",
   );
   if (verdict.kind === "insufficient") {
+    notifyCapacityGaps(verdict.gaps);
     throw new Error(describeCapacityGaps(verdict.gaps));
   }
 }
@@ -523,8 +525,8 @@ function buildCreateSheetsTransaction(
   specs.forEach((spec, index) => {
     const fieldDdl = spec.columns
       .map((column) => {
-        const schema = buildSurrealFieldSchema(column);
-        return `DEFINE FIELD IF NOT EXISTS ${schema.fieldName} ON TABLE ${spec.tableName} TYPE ${schema.type}${schema.assert};`;
+        const schema = buildSurrealFieldSchema(column, spec.columns);
+        return `DEFINE FIELD IF NOT EXISTS ${schema.fieldName} ON TABLE ${spec.tableName} ${schema.definition};`;
       })
       .join("\n");
     const quotaGuard = legacyRecordQuota
@@ -723,7 +725,7 @@ export async function syncClaimsToMultidimSheets(
     try {
       await conn.query(
         `BEGIN TRANSACTION;
-         DEFINE FIELD IF NOT EXISTS ${schema.fieldName} ON TABLE ${creditorsTableName} TYPE ${schema.type}${schema.assert};
+         DEFINE FIELD IF NOT EXISTS ${schema.fieldName} ON TABLE ${creditorsTableName} ${schema.definition};
          UPDATE $sheet SET column_defs += [$column] WHERE $column.key NOTINSIDE column_defs.key;
          COMMIT TRANSACTION;`,
         { sheet: toRecordId(creditorsSheetId), column: gridColumnToStoredDef(REORG_GROUP_SUMMARY_COLUMN) },
@@ -1022,6 +1024,7 @@ export async function writeDistributionSheet(
           tableName,
         );
         if (verdict.kind === "insufficient") {
+          notifyCapacityGaps(verdict.gaps);
           throw new Error(describeCapacityGaps(verdict.gaps));
         }
       }

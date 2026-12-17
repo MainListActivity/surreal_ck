@@ -21,3 +21,11 @@ test("侧栏通知保留中文标点和数量，英文随未读数更新", () =>
   expect(shellZh.unreadNotifications(0)).toBe("0 条未读");
   expect(shellEn.quotaNotificationsLabel(2)).toBe("Quota notifications, 2 unread");
 });
+
+test("公开会议随页面词典提供客服名称和反馈回执，无需等待工作区外壳", async () => {
+  const { meetingEn } = await import("./meeting.en");
+  const { meetingZh } = await import("./meeting.zh");
+  expect(meetingEn.support).toBe(shellEn.support);
+  expect(meetingZh.support).toBe(shellZh.support);
+  expect(meetingEn.support.receipt("abcdefgh1234")).not.toContain("1234");
+});

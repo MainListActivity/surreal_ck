@@ -1,4 +1,5 @@
 <script lang="ts">
+  import QuotaToast from "../../components/quota/QuotaToast.svelte";
   import { localeTag } from "../../lib/i18n/locale";
   import { meetingCatalog } from "../../lib/i18n/meeting";
   import JijiSupportWidget from "../../components/JijiSupportWidget.svelte";
@@ -105,7 +106,10 @@
         createEdge: (options) => new BrowserMeetingEdge(options),
         localTrack: (source) => media.track(source),
         randomId: randomMeetingId,
-        authorizationLeaseMs: 2400,
+        // 服务端访客租约 45 秒；客户端死线略短，保证心跳链彻底静默时
+        // 先在本地收场，而不是等到被服务端 prune 才发现。心跳随会议节拍
+        // 自适应（信令活跃 1.5s、稳态 10s），45s 预算容忍连续多次失败。
+        authorizationLeaseMs: 40_000,
         onTerminated: () => { media.stopAll(); stage = "finished"; },
       });
       grant = controller;
@@ -156,6 +160,8 @@
     };
   });
 </script>
+
+<QuotaToast />
 
 <svelte:head><title>{copy.guestMeeting}</title><meta name="referrer" content="no-referrer" /></svelte:head>
 
@@ -230,7 +236,7 @@
   </main>
 </div>
 
-<JijiSupportWidget />
+<JijiSupportWidget catalog={meetingCatalog} />
 
 <style>
   .meeting-page { min-height: 100vh; background: var(--bg); }

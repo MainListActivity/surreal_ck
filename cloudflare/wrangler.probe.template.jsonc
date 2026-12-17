@@ -3,19 +3,23 @@
   "name": "sck-production-probe",
   "main": "cloudflare/probe-worker.ts",
   "compatibility_date": "2025-01-01",
-  "workers_dev": true,
-  // 每分钟一轮：要抓 2~3 分钟级中断，拨测间隔须 ≤1 分钟。
-  // 连续两轮失败才告警，最坏检测延迟约 2 分钟 + 告警投递时间。
-  // D58：状态/历史已迁 D1（probe_state/probe_runs，与 RUM 同库不同表）——KV 写入降为 0，
-  // 每分钟 cron 只产生约 1440 行/天 D1 写入（免费额度 10 万行/天的 1.4%），调度随之恢复。
-  "triggers": { "crons": ["* * * * *"] },
+  // 公网 workers.dev 入口只暴露人工状态页/演练口，却会被扫描器持续打到；
+  // 拨测只依赖 cron，关闭公网入口后 cron 不受影响。
+  "workers_dev": false,
+  "preview_urls": false,
+  // 每 5 分钟一轮：空闲时显著压低 Workers 请求基线；失败首轮在同一次 invocation 内
+  // 15 秒后复核，仍保持“连续两轮失败才告警”，最坏检测延迟约 5 分钟 + 15 秒 + 投递时间。
+  // 每轮写一行 probe_runs（约 288 行/天，D1 免费写额度 10 万行/天的 0.3%）。
+  "triggers": { "crons": ["*/5 * * * *"] },
   "d1_databases": [
     { "binding": "PROBE_D1", "database_name": "sck-rum", "database_id": "__D1_DATABASE_ID__" }
   ],
   "vars": {
     "CF_ACCOUNT_ID": "__CF_ACCOUNT_ID__",
     "CLAIMS_TEMPLATE_SHA256_CREDITOR_ROSTER": "__SHA256_CREDITOR_ROSTER__",
-    "CLAIMS_TEMPLATE_SHA256_ENTERPRISE_LEDGER": "__SHA256_ENTERPRISE_LEDGER__"
+    "CLAIMS_TEMPLATE_SHA256_ENTERPRISE_LEDGER": "__SHA256_ENTERPRISE_LEDGER__",
+    "WORKERS_BUDGET_WARNING_RATIO": "__WORKERS_BUDGET_WARNING_RATIO__",
+    "WORKERS_BUDGET_CRITICAL_RATIO": "__WORKERS_BUDGET_CRITICAL_RATIO__"
   },
   "observability": {
     "enabled": true,

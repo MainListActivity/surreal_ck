@@ -1,15 +1,20 @@
 name: Deploy gap alert
 
-# 部署链静默漏发哨兵：main 的 Quality gate 失败/被取消时，deploy-production 的
-# origin/Cloudflare 作业按门禁结论跳过——若无人跟进，main head 永远不到生产且无告警。
-# 本 workflow 在门禁失败/取消后等待 N 分钟；只有「Hono origin 与 Cloudflare production
-# 两个 job 实际 success、且其 sha 覆盖目标 sha」才算补发——否则经受控 SSH →
-# origin sck-ops-alert 发出公司 ops_alert（一般任务）。
-# 轮询步骤的 exit 只结束本步骤，不阻止后续步骤——SSH 与通知必须由显式输出门控。
+# 部署链静默漏发哨兵。main strict 关闭后，旧 Quality gate 被后继并发取消、对应
+# Deploy production skipped 是正常路径，不是发布失败；因此本 workflow 不再按单个
+# skipped/cancelled 运行告警。每次 main push 都立即刷新 watcher，保证 N 分钟窗口
+# 从最新 main 头开始计算，而不是被 Quality gate 完成时间或 watcher 并发取消压缩。
+# 缺口判定以观察窗口结束时的当前 main 头与生产
+# /health x-origin-release 为准：只有 main 头既不是线上 release、也不是其祖先时才告警。
+# deploy-production 自身 conclusion=failure 走独立 production-origin-deploy:<run> 告警键。
+# 默认窗口 90 分钟：合并到 origin/Cloudflare 可查的历史预算约 60–80 分钟，
+# 20 分钟会把正常排队的后继 catch-up 误报成漏发；clear 可提前结束，告警必须等满窗口。
 
 on:
+  push:
+    branches: [main]
   workflow_run:
-    workflows: [Quality gate]
+    workflows: [Deploy production]
     types: [completed]
     branches: [main]
   workflow_dispatch:
@@ -32,95 +37,122 @@ on:
 permissions: {}
 
 jobs:
-  watch:
+  gap-watch:
     name: Alert when main head stays undeployed
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.event == 'push' &&
-       github.event.workflow_run.head_branch == 'main' &&
-       github.event.workflow_run.head_repository.full_name == github.repository &&
-       github.event.workflow_run.conclusion != 'success')
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 115
+    concurrency:
+      group: deploy-gap-main-watch
+      cancel-in-progress: true
     environment:
       name: production
     permissions:
       actions: read
     env:
-      GATE_SHA: ${{ github.event.workflow_run.head_sha || inputs.gate_sha }}
+      GATE_SHA: ${{ github.event.after || inputs.gate_sha }}
       GATE_RUN: ${{ github.event.workflow_run.id || inputs.gate_run }}
-      GATE_AT: ${{ github.event.workflow_run.created_at || inputs.gate_at }}
-      WAIT_MINUTES: ${{ inputs.wait_minutes || '20' }}
+      GATE_AT: ${{ github.event.head_commit.timestamp || inputs.gate_at }}
+      WAIT_MINUTES: ${{ inputs.wait_minutes || '90' }}
     steps:
       - name: Harden the runner
         uses: step-security/harden-runner@fa2e9d605c4eeb9fcad4c99c224cee0c6c7f3594 # v2.16.0
         with:
           egress-policy: audit
 
-      - name: Checkout the evaluator
+      - name: Checkout the evaluator and alert sender
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          sparse-checkout: scripts/deploy/gap-alert
           persist-credentials: false
 
-      - name: Watch for a real catch-up deploy
+      - name: Run deploy gap evaluator tests
+        run: |
+          python3 scripts/deploy/gap-alert/evaluate_main_gap_test.py
+          python3 scripts/deploy/gap-alert/deploy_gap_workflow_test.py
+          python3 scripts/deploy/ops-alert/sck-ops-alert.test.py
+
+      - name: Watch current main head against the live release
         id: watch
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # 补发判定：对每次成功的 deploy 运行取与同一 run 绑定的发布回执
-          # （evaluate-run.sh 校验回执 run 绑定、40 位 sha、completed_at 覆盖时间、
-          # 精确 systemd 激活作业——契约见脚本头注释），再做 compare 覆盖。
           deadline=$(( $(date +%s) + WAIT_MINUTES * 60 ))
-          result="false"
-          note="no successful covering deploy within ${WAIT_MINUTES}m"
-          while (( $(date +%s) < deadline )); do
-            sleep 60
-            runs_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-production.yml/runs?per_page=5" 2>/dev/null)" || {
-              result="unknown"; note="deploy runs API undecidable"; break; }
-            while IFS= read -r run_id; do
-              [ -n "$run_id" ] || continue
-              run_info="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" 2>/dev/null)" || continue
-              conclusion="$(jq -r .conclusion <<< "$run_info")"
-              [ "$conclusion" = "success" ] || continue
-              jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=20" 2>/dev/null)" || {
-                result="unknown"; note="jobs API undecidable"; break; }
-              artifacts="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts" 2>/dev/null)" || {
-                result="unknown"; note="artifacts API undecidable"; break; }
-              artifact_id="$(jq -r '[.artifacts[] | select(.name == "release-receipt" and (.expired | not))][0].id // empty' <<< "$artifacts")"
-              [ -n "$artifact_id" ] || continue
-              rm -rf /tmp/receipt.zip /tmp/receipt-dir
-              curl -sfL -H "Authorization: Bearer $GH_TOKEN" \
-                "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" \
-                -o /tmp/receipt.zip && unzip -o -q /tmp/receipt.zip -d /tmp/receipt-dir 2>/dev/null || continue
-              echo "$jobs" > /tmp/eval-jobs.json
-              deployed_sha="$(bash scripts/deploy/gap-alert/evaluate-run.sh \
-                /tmp/eval-jobs.json /tmp/receipt-dir/release-receipt.json \
-                "$run_id" "$GATE_SHA" "$GATE_AT")" || continue
-              compare="$(gh api "repos/$GITHUB_REPOSITORY/compare/$GATE_SHA...$deployed_sha" 2>/dev/null)" || {
-                result="unknown"; note="compare API undecidable"; break; }
-              merge_base="$(jq -r .merge_base_commit.sha <<< "$compare")"
-              status="$(jq -r .status <<< "$compare")"
-              if [ "$merge_base" = "$GATE_SHA" ] || [ "$status" = "identical" ] || [ "$status" = "ahead" ]; then
-                result="true"; note="caught up by deploy run $run_id (receipt sha $deployed_sha)"; break
+
+          # clear 可以提前结束；只有告警必须等满 N 分钟。这样运行时等价发布不会在
+          # runner 里空睡 90 分钟，真实运行时发布也会在 catch-up 完成后尽快清除。
+          while true; do
+            main_head=""
+            if main_json="$(gh api "repos/$GITHUB_REPOSITORY/branches/main" 2>/dev/null)"; then
+              main_head="$(jq -r '.commit.sha // empty' <<< "$main_json")"
+            fi
+
+            release_sha=""
+            if curl -fsS --max-time 15 -o /dev/null -D /tmp/deploy-gap-health.headers https://l.maplayer.top/health; then
+              release_sha="$(awk 'tolower($1) == "x-origin-release:" { print $2 }' /tmp/deploy-gap-health.headers | tr -d '\r' | tail -1)"
+            fi
+
+            compare_status="unavailable"
+            compare_files_json="null"
+            if [[ "$main_head" =~ ^[0-9a-f]{40}$ && "$release_sha" =~ ^[0-9a-f]{40}$ ]]; then
+              if compare="$(gh api "repos/$GITHUB_REPOSITORY/compare/$main_head...$release_sha" 2>/dev/null)"; then
+                compare_status="$(jq -r '.status // "unavailable"' <<< "$compare")"
+                # compare/base...head 在 head 落后时不带差异文件；release 落后 main 时改用
+                # 反向 compare 取 main 相对 release 的真实文件集，供运行时等价判断。
+                if [[ "$compare_status" == "behind" ]]; then
+                  if reverse_compare="$(gh api "repos/$GITHUB_REPOSITORY/compare/$release_sha...$main_head" 2>/dev/null)"; then
+                    compare_files_json="$(jq -c '[.files[]?.filename]' <<< "$reverse_compare")"
+                  fi
+                else
+                  compare_files_json="$(jq -c '[.files[]?.filename]' <<< "$compare")"
+                fi
               fi
-            done < <(jq -r '.workflow_runs[].id' <<< "$runs_json")
-            [ "$result" = "true" ] && break
-            [ "$result" = "unknown" ] && break
+            fi
+
+            deploy_runs_json="[]"
+            if deploy_runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-production.yml/runs?per_page=20" 2>/dev/null)"; then
+              deploy_runs_json="$(jq -c '[.workflow_runs[] | {id, head_sha, conclusion, created_at, updated_at}]' <<< "$deploy_runs")"
+            fi
+
+            python3 scripts/deploy/gap-alert/evaluate-main-gap.py \
+              --main-head "$main_head" \
+              --release-sha "$release_sha" \
+              --compare-status "$compare_status" \
+              --compare-files-json "$compare_files_json" \
+              --deploy-runs-json "$deploy_runs_json" \
+              --gate-at "$GATE_AT" \
+              --watcher-run "$GITHUB_RUN_ID" \
+              --wait-minutes "$WAIT_MINUTES" > /tmp/deploy-gap-eval.json
+
+            decision="$(jq -r .decision /tmp/deploy-gap-eval.json)"
+            echo "deploy gap decision: $decision — $(jq -r .reason /tmp/deploy-gap-eval.json)"
+            echo "main_head=$main_head release_sha=$release_sha compare=$compare_status"
+            if [[ "$decision" == "clear" || "$decision" == "deploy-failure" ]]; then
+              break
+            fi
+
+            now="$(date +%s)"
+            if (( now >= deadline )); then
+              break
+            fi
+            remaining=$(( deadline - now ))
+            sleep_secs=$(( remaining < 60 ? remaining : 60 ))
+            echo "main head not live yet; next check in ${sleep_secs}s (${remaining}s until alert window)"
+            sleep "$sleep_secs"
           done
-          echo "caught_up=$result" >> "$GITHUB_OUTPUT"
-          echo "note=$note" >> "$GITHUB_OUTPUT"
-          echo "watch result: $result — $note"
+
+          echo "decision=$decision" >> "$GITHUB_OUTPUT"
+          echo "alert_kind=$(jq -r .alert_kind /tmp/deploy-gap-eval.json)" >> "$GITHUB_OUTPUT"
+          echo "alert_run=$(jq -r .alert_run /tmp/deploy-gap-eval.json)" >> "$GITHUB_OUTPUT"
+          echo "alert_sha=$(jq -r .alert_sha /tmp/deploy-gap-eval.json)" >> "$GITHUB_OUTPUT"
+          echo "reason=$(jq -r .reason /tmp/deploy-gap-eval.json)" >> "$GITHUB_OUTPUT"
 
       - name: Record the decision
         run: |
-          echo "caught_up=${{ steps.watch.outputs.caught_up }} — ${{ steps.watch.outputs.note }}"
-          # API 不可判（unknown）与确实未补发（false）分开记录；两者都告警，
-          # 但告警文案区分原因。
+          echo "decision=${{ steps.watch.outputs.decision }} — ${{ steps.watch.outputs.reason }}"
 
       - name: Configure SSH
-        if: steps.watch.outputs.caught_up != 'true'
+        if: steps.watch.outputs.decision != 'clear'
         env:
           SSH_KEY: ${{ secrets.ORIGIN_SSH_KEY || secrets.SSH_KEY }}
           ORIGIN_KNOWN_HOSTS: ${{ vars.ORIGIN_KNOWN_HOSTS }}
@@ -149,30 +181,100 @@ jobs:
             ServerAliveInterval 15
           CFG
 
-      - name: Send ops alert for the deploy gap
-        if: steps.watch.outputs.caught_up != 'true'
+      - name: Send ops alert for the verified gap or deploy failure
+        if: steps.watch.outputs.decision != 'clear'
         id: notify
+        env:
+          ALERT_KIND: ${{ steps.watch.outputs.alert_kind }}
+          ALERT_RUN: ${{ steps.watch.outputs.alert_run }}
+          ALERT_SHA: ${{ steps.watch.outputs.alert_sha }}
         run: |
           set -euo pipefail
-          if [ "${{ steps.watch.outputs.caught_up }}" = "unknown" ]; then
-            reason="补发状态 API 不可判（按未补发处理）"
+          scp -q scripts/deploy/ops-alert/sck-ops-alert.py origin:/tmp/sck-ops-alert-gap.py
+          if [ "$ALERT_KIND" = "main-gap" ]; then
+            message="main 新提交 ${WAIT_MINUTES} 分钟未上线（watcher run $GITHUB_RUN_ID, main $ALERT_SHA）"
+            command="/usr/bin/python3 /tmp/sck-ops-alert-gap.py --company-only --main-gap '$GITHUB_RUN_ID' '$ALERT_SHA' '$WAIT_MINUTES'"
+          elif [ "$ALERT_KIND" = "release" ]; then
+            message="deploy-production job 失败（run $ALERT_RUN, sha $ALERT_SHA）"
+            command="/usr/bin/python3 /tmp/sck-ops-alert-gap.py --company-only --release '$ALERT_RUN' '$ALERT_SHA'"
           else
-            reason="观察窗口内无补发部署"
-          fi
-          message="main 质量门失败/取消后 ${reason}：origin 静默漏发（gate run $GATE_RUN, sha $GATE_SHA）。需要人工跟进：修复门禁或手动触发 deploy-production。"
-          echo "::warning::$message"
-          # sck-ops-alert --release 只收 RUN_ID TARGET_SHA 两参（sha 必须 40 位全量），
-          # 告警正文由主机侧按发布状态组装；漏发场景无终态，按 job_failed 语义送达。
-          if ! [[ "$GATE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::GATE_SHA 不是 40 位全量 sha，无法构造发布告警"
+            echo "::error::unknown alert kind $ALERT_KIND"
             exit 1
           fi
-          if ssh origin "/usr/local/sbin/sck-ops-alert --company-only --release '$GITHUB_RUN_ID' '$GATE_SHA'"; then
+          echo "::warning::$message"
+          if ssh origin "$command"; then
             echo "notify_result=sent" >> "$GITHUB_OUTPUT"
             echo "ops alert sent"
           else
-            # 通知失败与未补发分开记录：通知失败本身也是事故。
             echo "notify_result=failed" >> "$GITHUB_OUTPUT"
             echo "::error::ops alert could not be sent over SSH; deploy gap anyway: $message"
             exit 1
           fi
+
+  deploy-failure:
+    name: Alert on a real deploy-production failure
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.path == '.github/workflows/deploy-production.yml' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: production
+    permissions:
+      actions: read
+    env:
+      FAILED_RUN: ${{ github.event.workflow_run.id }}
+      FAILED_SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@fa2e9d605c4eeb9fcad4c99c224cee0c6c7f3594 # v2.16.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout the alert sender
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Configure SSH
+        env:
+          SSH_KEY: ${{ secrets.ORIGIN_SSH_KEY || secrets.SSH_KEY }}
+          ORIGIN_KNOWN_HOSTS: ${{ vars.ORIGIN_KNOWN_HOSTS }}
+          ORIGIN_HOST: ${{ vars.ORIGIN_HOST }}
+          ORIGIN_USER: ${{ vars.ORIGIN_USER }}
+        run: |
+          set -euo pipefail
+          for name in SSH_KEY ORIGIN_KNOWN_HOSTS ORIGIN_HOST ORIGIN_USER; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::$name is not configured in the production environment"
+              exit 1
+            fi
+          done
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/origin
+          chmod 600 ~/.ssh/origin
+          printf '%s\n' "$ORIGIN_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<CFG
+          Host origin
+            HostName $ORIGIN_HOST
+            User $ORIGIN_USER
+            IdentityFile ~/.ssh/origin
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            PubkeyAcceptedAlgorithms +ssh-rsa
+            ServerAliveInterval 15
+          CFG
+
+      - name: Send the real deploy failure alert
+        run: |
+          set -euo pipefail
+          if ! [[ "$FAILED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::failed deploy head sha is not a full sha"
+            exit 1
+          fi
+          scp -q scripts/deploy/ops-alert/sck-ops-alert.py origin:/tmp/sck-ops-alert-deploy-failure.py
+          ssh origin "/usr/bin/python3 /tmp/sck-ops-alert-deploy-failure.py --company-only --release '$FAILED_RUN' '$FAILED_SHA'"
+          echo "ops alert sent"

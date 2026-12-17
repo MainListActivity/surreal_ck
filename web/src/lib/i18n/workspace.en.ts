@@ -1,12 +1,11 @@
-import { workspaceZh, type WorkspaceMessages } from "./workspace.zh";
+import type { WorkspaceMessages } from "./workspace.zh";
 
 export const workspaceEn = {
-  picker: "Language",
-  chinese: workspaceZh.chinese,
-  english: "English",
   switchWorkspace: "Switch workspace",
-  hostedReadOnly: "The hosted subscription has lapsed. This workspace is read-only; you can still view and export its data.",
+  hostedReadOnly: "This hosted subscription has lapsed. Saved data is read-only. Admins can export business data in workspace settings or check renewal options.",
   writeStatusChecking: "Checking workspace write access. You can still view and export data.",
+  databaseReconnecting: "Reconnecting to the database. Data may be stale and saving is paused.",
+  databaseDisconnected: "Database session disconnected. Data may be stale. Sign in again.",
   writeStatusUnverified: "Could not verify workspace write access. You can still view and export data.",
   retryWriteStatus: "Retry check",
   connection: (state) => `Connection status: ${state}`,

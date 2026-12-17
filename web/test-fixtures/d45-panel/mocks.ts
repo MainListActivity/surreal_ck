@@ -1,0 +1,45 @@
+// Synthetic transports only. App bootstrap, switcher, workspace store and panel are real.
+const signal = (name: string) => new Promise<void>(ok => window.addEventListener(name, () => ok(), {once:true}));
+const rows = ["alpha", "beta"].map(slug => ({slug, name: slug.toUpperCase(), dbName: "ws_"+slug, role:"admin", lastSelectedAt:null}));
+const ticket = (slug:string) => "fixture."+btoa(JSON.stringify({db:"ws_"+slug, ac:"admin", RL:["Owner"]}))+".fixture";
+let token = ticket("alpha");
+export const isAuthenticated = () => true, requireAuthenticatedRoute = () => true, logout = async () => {};
+// This fixture never renews tickets; production provider gates are covered by the renewal tests.
+export const configureRenewalCapture = () => {}, invalidateRenewal = () => {};
+export const refresh = async () => token, getToken = () => token;
+export const storeAccessToken = (value:string) => token = value;
+export const getUserClaims = async () => ({}), loadCurrentUser = async () => null;
+let lists = 0, dials = 0;
+export const api = {api:{session:{
+  workspaces:{$get:async () => {
+    if (++lists === 2) { document.body.dataset.list = "waiting"; await signal("finish-list"); }
+    return Response.json({workspaces:rows,canCreate:false});
+  }},
+  "switch-workspace":{$post:async ({json}:{json:{workspaceSlug:string}}) => Response.json({accessToken:ticket(json.workspaceSlug)})},
+}}};
+function socket(rawToken:string) {
+  const events = new EventTarget();
+  const conn = {status:"connected",
+    isAuthenticatedWith:(value:string) => conn.status === "connected" && value === rawToken,
+    subscribe:(name:string, cb:EventListener) => { events.addEventListener(name, cb); return () => events.removeEventListener(name, cb); },
+    query:async () => [{hosted:false}], liveTable:async () => () => {},
+  };
+  for (const event of ["reconnecting", "connected", "disconnected"]) window.addEventListener("fixture-"+event, () => {
+    conn.status = event;
+    events.dispatchEvent(new Event(event));
+  });
+  return conn;
+}
+let current: ReturnType<typeof socket>;
+export const setWorkspaceWriteLocked = () => {};
+export const getSurreal = () => current;
+export const connectSurreal = async ({rawToken}:{rawToken:string}) => {
+  if (++dials === 1) {
+    document.body.dataset.handshake = "waiting";
+    await signal("authenticate");
+  }
+  return current = socket(rawToken);
+};
+export const OidcExpiredError = Error, editorStore = {sheets:[]}, editorUi = {}, dashboardStore = {};
+// Simulate a ticket snapshot moving ahead of the existing connection without a workspace entry.
+window.addEventListener("ticket-beta", () => token = ticket("beta"));

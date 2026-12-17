@@ -54,6 +54,7 @@ const immutableTables = [
   "quota_migration_inventory",
   "quota_migration_assignment",
   "quota_migration_signal",
+  "test_subject_purge_audit",
 ] as const;
 
 function tableDefinition(sql: string, table: string): string {
@@ -138,13 +139,31 @@ describe("_system native quota control-plane schema", () => {
       // 079：test_subject purge_in_progress 持久标记（手动 purge 与续期互斥，
       // 老板终裁零破坏 TTL）；078 租约字段随自动清理裁撤一并 REMOVE。
       79,
+      80,
+      81,
+      82,
+      83, // 退出申请登记，不改变工作区和附件生命周期。
+      84, // 成员邀请索引保留 IdP 用户 id，供撤销未激活邀请。
+      // 085：试用工作区自服务升级修复——manual+active 试用模板可被付费替换；
+      // 纯 DEFINE FUNCTION OVERWRITE，无表结构变化。
+      85,
+      // 086：期末取消标记投影修复（cancel_at_period_end/cancel_at 写入），
+      // 纯 DEFINE FUNCTION OVERWRITE。
+      86,
+      // 087：手动 purge 持久步骤与失败码，供告警和人工续跑定位。
+      87,
+      // 088：保留 IdP 用户的 purge 例外不可变审计。
+      88,
+      // 089：Paddle webhook 可靠收件箱的租约/重试处理状态。
+      89,
+      90, // 新工作区备用库及空池告警。
     ];
     expect(versions).toEqual(expected);
   });
 
   test("every quota control-plane table is root-only", async () => {
     const sql = await Promise.all(
-      [4, 5, 6, 11, 13, 46, 47].map(async (version) => {
+      [4, 5, 6, 11, 13, 46, 47, 88, 89].map(async (version) => {
         const entries = await readdir(migrationsDirectoryUrl);
         const name = entries.find((entry) => entry.startsWith(`${String(version).padStart(3, "0")}-`));
         if (!name) throw new Error(`missing migration ${version}`);
@@ -152,7 +171,7 @@ describe("_system native quota control-plane schema", () => {
       }),
     ).then((parts) => parts.join("\n"));
 
-    for (const table of quotaTables) {
+    for (const table of [...quotaTables, "test_subject_purge_audit", "billing_event_state"] as const) {
       expect(tableDefinition(sql, table)).toMatch(/\bPERMISSIONS\s+NONE\b/u);
     }
   });
@@ -192,6 +211,7 @@ describe("_system native quota control-plane schema", () => {
       readFile(new URL("005-quota-entitlement-reconciliation.surql", migrationsDirectoryUrl), "utf8"),
       readFile(new URL("006-quota-operations-observability.surql", migrationsDirectoryUrl), "utf8"),
       readFile(new URL("013-legacy-quota-migration-conductor.surql", migrationsDirectoryUrl), "utf8"),
+      readFile(new URL("088-test-subject-purge-audit.surql", migrationsDirectoryUrl), "utf8"),
     ]).then((parts) => parts.join("\n"));
 
     for (const table of immutableTables) {

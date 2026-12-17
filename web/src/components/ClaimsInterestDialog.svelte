@@ -4,7 +4,7 @@
   import { claimsInterestErrorsEn } from "../lib/i18n/claims-interest-errors.en";
   import { localeTag } from "../lib/i18n/locale";
   import { claimsInterestCatalog } from "../lib/i18n/claims-interest";
-  import { modalDialog } from "../lib/modal-dialog";
+  import { handleOverlayClick, modalDialog } from "../lib/modal-dialog";
   import { Calculator, RefreshCw, X } from "@lucide/svelte";
   import { onMount } from "svelte";
   import { DateTime } from "surrealdb";
@@ -166,7 +166,7 @@
           <label>{interestCopy.overrideRate}<input type="number" min="0" step="any" bind:value={annualRateOverride} placeholder="0.05" /></label>
         </div>
         <p class="hint">
-          {interestCopy.filedRange} {selected.interest_start ?? interestCopy.missing} {interestCopy.to} {selected.interest_end ?? interestCopy.missing}。
+          {interestCopy.filedRange(selected.interest_start ?? interestCopy.missing, selected.interest_end ?? interestCopy.missing)}
           {#if acceptanceDate}{interestCopy.acceptanceDate} {acceptanceDate} {interestCopy.acceptanceHint}{:else}{interestCopy.noAcceptanceDate}{/if}
         </p>
         <div class="interest-actions">
@@ -209,7 +209,7 @@
           </div>
         {/if}
 
-        <h3 class="history-title">{interestCopy.history}{calculations.length}）</h3>
+        <h3 class="history-title">{interestCopy.history(calculations.length)}</h3>
         {#if calculations.length === 0}
           <p class="muted">{interestCopy.emptyHistory}</p>
         {:else}
@@ -235,7 +235,7 @@
     {@render content()}
   </section>
 {:else}
-<div class="overlay" role="presentation" onclick={() => !busy && onclose?.()}>
+<div class="overlay" role="presentation" onclick={(event) => handleOverlayClick(event, busy, onclose)}>
   <div
     class="dialog"
     role="dialog"
@@ -243,7 +243,6 @@
     tabindex="-1"
     use:modalDialog={{ onescape: () => !busy && onclose?.() }}
     aria-labelledby="claims-interest-title" lang={localeTag(language)}
-    onclick={(event) => event.stopPropagation()}
   >
     {@render content()}
   </div>

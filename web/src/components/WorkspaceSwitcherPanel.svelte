@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import { AlertCircle, Check, LoaderCircle, Plus } from "@lucide/svelte";
   import CreateWorkspaceDialog from "./CreateWorkspaceDialog.svelte";
   import WorkspaceLanguagePicker from "./WorkspaceLanguagePicker.svelte";
   import { localeTag } from "../lib/i18n/locale";
   import { issueText, workspaceCatalog, workspaceError } from "../lib/i18n/workspace";
-  import { getConnectionState } from "../lib/workspace-store.svelte";
+  import { getConnectionState, getEnteredWorkspace } from "../lib/workspace-store.svelte";
   import { loadWorkspaces, switchWorkspace } from "../lib/switch-workspace.svelte";
   import {
     createSwitchWorkspacePanelController,
@@ -32,17 +32,22 @@
   const copy = $derived($workspaceCatalog.messages);
   const language = $derived($workspaceCatalog.language);
   const errorText = $derived(panel.error ? issueText(panel.error, language, copy) : "");
-  const current = $derived(
-    panel.workspaces.find((ws) => ws.dbName === panel.currentDbName) ?? null,
-  );
+  const current = $derived(getEnteredWorkspace());
+  let loadGeneration = 0;
 
   $effect(() => {
     if (panel.open !== open) panel = { ...panel, open };
   });
 
-  onMount(() => {
-    void reload();
+  // The initial membership list is already consumed by workspace bootstrap.
+  // Opening the picker is the first time this second list is needed.
+  let requested = false;
+  $effect(() => {
+    if (!open || requested) return;
+    requested = true;
+    untrack(() => void reload());
   });
+  onDestroy(() => { loadGeneration++; });
 
   function publish(next: typeof panel): void {
     panel = next;
@@ -50,22 +55,26 @@
   }
 
   async function reload(): Promise<void> {
+    const generation = ++loadGeneration;
     try {
-      publish(await controller.reload(panel));
+      const loaded = await controller.reload(panel);
+      if (generation !== loadGeneration) return;
+      // The user may have opened the panel while the membership request was pending.
+      panel = { ...panel, workspaces: loaded.workspaces, canCreate: loaded.canCreate };
     } catch (error) {
-      publish({
-        ...panel,
-        error: workspaceError("listFailed", error),
-      });
+      if (generation === loadGeneration) panel = { ...panel, error: workspaceError("listFailed", error) };
     }
   }
 
   async function choose(slug: string): Promise<void> {
     if (panel.switching) return;
+    const generation = ++loadGeneration;
     publish({ ...panel, switching: slug, error: null });
     try {
-      publish(await controller.choose(panel, slug));
+      const next = await controller.choose(panel, slug);
+      if (generation === loadGeneration) publish(next);
     } catch (error) {
+      if (generation !== loadGeneration) return;
       publish({
         ...panel,
         switching: null,
@@ -97,7 +106,7 @@
         title={connectionState}
         aria-label={copy.connection(connectionState)}
       ></span>
-      <span class="current-workspace">{current?.name ?? copy.chooseWorkspace}</span>
+      <span class="current-workspace">{current?.name || current?.slug || copy.chooseWorkspace}</span>
       {#if panel.open}<WorkspaceLanguagePicker />{/if}
     </div>
 
@@ -107,7 +116,7 @@
 
     <div class="workspace-list">
       {#each panel.workspaces as ws (ws.slug)}
-        {@const active = ws.dbName === panel.currentDbName}
+        {@const active = ws.dbName === current?.dbName && ws.slug === current?.slug}
         <button
           type="button"
           class="workspace-row"

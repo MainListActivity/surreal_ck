@@ -9,8 +9,9 @@
 import type { Surreal } from "surrealdb";
 import { closeSurrealBounded, createServerSurreal } from "../db/surreal-close";
 import type { ContentReaderError, SessionUser } from "@surreal-ck/shared";
+import { logContentResearchUnavailable } from "./window-diagnostic";
 import { env } from "../env";
-import { createContentSearchExchangeHandler } from "../content/search-exchange";
+import { ContentSearchPhaseError, createContentSearchExchangeHandler } from "../content/search-exchange";
 
 export type ContentResearchWindowReady = {
   kind: "ready";
@@ -48,26 +49,33 @@ export function createContentResearchSessionFactory(
     let exchange: Awaited<ReturnType<typeof searchExchange>>;
     try {
       exchange = await searchExchange(caller, {});
-    } catch {
+    } catch (error) {
+      logContentResearchUnavailable(error instanceof ContentSearchPhaseError ? error.reason : "search_exchange_failed");
       return { kind: "unavailable", reason: "platform_error" };
     }
     if ("ok" in exchange) {
-      // not_member/entitlement_absent/action_denied 等都归一为不可用；
-      // 具体原因不进入模型上下文，也不进入诊断日志。
-      return { kind: "unavailable", reason: exchange.ok === false ? exchange.error : "platform_error" };
+      const reason = exchange.ok === false ? exchange.error : "platform_error";
+      logContentResearchUnavailable(reason);
+      return { kind: "unavailable", reason };
     }
     if (exchange.status === "empty") return { kind: "empty" };
 
-    const session = openSession();
+    let session: ReturnType<typeof openSession> | undefined;
     try {
+      session = openSession();
       await session.connect(env.SURREAL_URL, {
         reconnect: { attempts: 5, retryDelayMax: 60_000 },
-        namespace: exchange.namespace,
-        database: exchange.database,
       });
+    } catch {
+      if (session) await closeQuietly(session);
+      logContentResearchUnavailable("reader_connect_failed");
+      return { kind: "unavailable", reason: "platform_error" };
+    }
+    try {
       await session.authenticate(exchange.accessToken);
     } catch {
       await closeQuietly(session);
+      logContentResearchUnavailable("reader_authenticate_failed");
       return { kind: "unavailable", reason: "platform_error" };
     }
     return {
@@ -78,7 +86,7 @@ export function createContentResearchSessionFactory(
       entitlementRevision: exchange.entitlementRevision,
       digest: exchange.digest,
       leaseEndSeconds: exchange.leaseEndSeconds,
-      close: () => closeQuietly(session),
+      close: closeQuietly.bind(null, session),
     } satisfies ContentResearchWindowReady;
   };
 }

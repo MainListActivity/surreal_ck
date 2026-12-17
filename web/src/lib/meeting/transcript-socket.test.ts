@@ -9,7 +9,7 @@ class FakeSocket {
   sent: (string | Uint8Array)[] = [];
   onopen: (() => void) | null = null;
   onmessage: ((event: { data: unknown }) => void) | null = null;
-  onclose: ((event: { code: number }) => void) | null = null;
+  onclose: ((event: { code: number; reason?: string }) => void) | null = null;
   constructor(readonly url: string) {}
   send(data: string | Uint8Array) { this.sent.push(data); }
   close() { this.readyState = 3; }
@@ -48,19 +48,31 @@ test("票据换地址、声明槽位、二进制帧带槽位号，服务端错�
   expect(sockets[0]!.readyState).toBe(3);
 });
 
-test("工作区月度转写额度耗尽时提示，不自动重连", async () => {
+test.each([
+  ["meeting-transcript-monthly-limit", "monthlyLimit"],
+  ["meeting-transcript-trial-ended", "trialEnded"],
+  ["meeting-transcript-occupied", "allowanceOccupied"],
+  ["meeting-transcript-service-error", "admissionUnavailable"],
+  ["meeting-transcript-not-entitled", "admissionNotEntitled"],
+  ["meeting-transcript-quota", "quotaExceeded"],
+  ["unknown", "quotaExceeded"],
+])("4409 识别固定类别 %s；旧版本和未知字段只用通用提示", async (reason, expected) => {
   let transport: FakeSocket | undefined;
+  let tickets = 0;
   const errors: string[] = [];
   const socket = new TranscriptSocket({
-    ticket: async () => "ticket",
+    ticket: async () => { tickets++; return "ticket"; },
     url: () => "wss://x",
     speakers: () => [],
     onerror: (message) => errors.push(message),
+    oninterrupt: () => errors.push("unexpected-retry"),
     socket: (url) => (transport = new FakeSocket(url)) as unknown as WebSocket,
   });
   await tick();
-  transport!.onclose?.({ code: 4409 });
-  expect(errors).toEqual(["quotaExceeded"]);
+  transport!.onclose?.({ code: 4409, reason });
+  await tick();
+  expect(errors).toEqual([expected]);
+  expect(tickets).toBe(1);
   socket.close();
 });
 

@@ -1,9 +1,12 @@
 <script lang="ts">
+  import BusinessExport from "../components/BusinessExport.svelte";
   import { onMount } from "svelte";
   import { AlertCircle, RefreshCw, Save, Share2, ShieldCheck, Trash2, UserPlus } from "@lucide/svelte";
   import type { ActivationSummaryV2 } from "@surreal-ck/shared";
   import EmptyState from "../components/EmptyState.svelte";
   import QuotaOverview from "../components/quota/QuotaOverview.svelte";
+  import { getToken, login, parseUserFromToken, refresh as renewSession } from "../lib/auth";
+  import { checkoutReauthenticationPath, emailVerificationResendUrl } from "../lib/email-verification";
   import { api } from "../lib/api";
   import {
     addMember,
@@ -16,7 +19,7 @@
   import { renameWorkspace } from "../lib/workspace-meta-data";
   import { getSurreal } from "../lib/surreal";
   import { localeTag } from "../lib/i18n/locale";
-  import { settingsCatalog, settingsCheckoutError, settingsIssueText, settingsRoleLabel, settingsStageLabel, type SettingsIssue } from "../lib/i18n/settings";
+  import { checkoutNotice, type CheckoutIssue, settingsCatalog, settingsCheckoutError, settingsIssueText, settingsRoleLabel, settingsStageLabel, type SettingsIssue } from "../lib/i18n/settings";
   import {
     shareActivationSummary,
     withdrawActivationSummary,
@@ -58,9 +61,20 @@
   let summaryWriting = $state(false);
   let summaryMessage = $state<"shared" | "withdrawn" | null>(null);
   let summaryError = $state<SettingsIssue | null>(null);
-  let hostedCheckout = $state<{ slug: string; available: boolean; seatLimit: number | null } | null>(null);
+  let hostedCheckout = $state<{ slug: string; available: boolean; seatLimit: number | null; billingAdminRequired?: boolean } | null>(null);
+  let checkoutLoadFailed = $state(false);
   let checkoutPending = $state(false);
-  let checkoutError = $state("");
+  let checkoutError = $state<CheckoutIssue | null>(null);
+  let checkoutErrorSlug = $state<string | null>(null);
+  const needsVerification = $derived(checkoutErrorSlug === workspaceSlug && checkoutError?.kind === "unverified");
+  // Linking to the verification page does not promise delivery. The IdP decides
+  // whether this signed-in account may send, only after the user opens the page.
+  const resendUrl = $derived(emailVerificationResendUrl(import.meta.env.VITE_OIDC_ISSUER, localeTag(language)));
+  const notice = $derived(checkoutErrorSlug === workspaceSlug && checkoutError
+    ? checkoutNotice(checkoutError, copy, Boolean(resendUrl)) : null);
+  let renewalFailed = $state(false);
+  let reloginPending = $state(false);
+
   const seatLimit = $derived(hostedCheckout?.slug === workspaceSlug ? hostedCheckout.seatLimit : null);
 
   const workspaceOriginalName = $derived((workspace?.name ?? "").trim());
@@ -81,7 +95,8 @@
   $effect(() => {
     if (connectionState !== "open" || !workspaceSlug || loadedSlug === workspaceSlug) return;
     loadedSlug = workspaceSlug;
-    checkoutError = "";
+    checkoutError = null;
+    checkoutErrorSlug = null;
     void refresh();
   });
 
@@ -111,14 +126,19 @@
     }
   }
 
+  let checkoutRevision = 0;
   async function loadHostedCheckout(slug: string) {
+    const revision = ++checkoutRevision;
+    checkoutLoadFailed = false;
     try {
       const response = await api.api.workspaces[":slug"].billing.checkout.$get({ param: { slug } });
-      if (!response.ok) return;
+      if (!response.ok) throw new Error("checkout-unavailable");
       const status = await response.json();
-      if (slug === workspaceSlug) hostedCheckout = { slug, ...status };
+      if (slug === workspaceSlug && revision === checkoutRevision) hostedCheckout = { slug, ...status };
     } catch {
-      if (slug === workspaceSlug) hostedCheckout = null;
+      if (slug !== workspaceSlug || revision !== checkoutRevision) return;
+      hostedCheckout = null;
+      checkoutLoadFailed = true;
     }
   }
 
@@ -126,8 +146,17 @@
     const slug = workspaceSlug;
     if (!isAdmin || !slug || checkoutPending) return;
     checkoutPending = true;
-    checkoutError = "";
+    renewalFailed = false;
     try {
+      if (needsVerification) {
+        const previous = getToken();
+        const renewed = await renewSession({ force: true }).catch(() => null);
+        if (slug !== workspaceSlug || !isAdmin) return;
+        if (!renewed || renewed === previous || renewed !== getToken() || parseUserFromToken(renewed)?.emailVerified !== true) {
+          renewalFailed = true;
+          return;
+        }
+      }
       const response = await api.api.workspaces[":slug"].billing.checkout.$post({ param: { slug } });
       if (slug !== workspaceSlug) return;
       if (response.ok) {
@@ -135,11 +164,30 @@
         return;
       }
       const body: unknown = await response.json();
-      checkoutError = settingsCheckoutError(response.status, body, copy);
+      if (slug === workspaceSlug) {
+        checkoutErrorSlug = slug;
+        checkoutError = settingsCheckoutError(response.status, body);
+      }
     } catch {
-      if (slug === workspaceSlug) checkoutError = copy.workspace.checkoutUnavailable;
+      if (slug === workspaceSlug) {
+        checkoutErrorSlug = slug;
+        checkoutError = { kind: "unavailable" };
+      }
     } finally {
       checkoutPending = false;
+    }
+  }
+
+  async function signInForCheckout() {
+    const returnTo = checkoutReauthenticationPath(workspaceSlug, checkoutErrorSlug);
+    if (!returnTo || !needsVerification || !isAdmin || !renewalFailed || reloginPending) return;
+    reloginPending = true;
+    try {
+      // The OIDC callback receives a fixed, local workspace/settings path, not an
+      // external return URL or a payment URL. Checkout still requires a new click.
+      await login(returnTo, { force: true });
+    } catch {
+      reloginPending = false;
     }
   }
 
@@ -280,6 +328,36 @@
     </button>
   </header>
 
+  {#if isAdmin && workspaceSlug}
+    <section class="settings-section">
+      {#key workspaceSlug}<BusinessExport slug={workspaceSlug} name={workspaceOriginalName} english={language === "en"} />{/key}
+    </section>
+  {/if}
+
+  {#if isAdmin && hostedCheckout?.slug === workspaceSlug && hostedCheckout.available}
+    <div class="checkout">
+      <button type="button" class="primary-btn" disabled={checkoutPending} onclick={() => void startHostedCheckout()}>
+        {checkoutPending ? copy.workspace.preparingCheckout : needsVerification ? copy.workspace.checkoutContinue : copy.workspace.upgradeToPaid}
+      </button>
+      {#if notice}
+        <p class="action-msg error" role="alert">{notice.message}</p>
+        {#if renewalFailed && needsVerification}
+          <p role="alert">{copy.workspace.checkoutRenewFailed}</p>
+          <button type="button" class="ghost-btn" disabled={reloginPending} onclick={() => void signInForCheckout()}>
+            {copy.workspace.checkoutReauthenticate}
+          </button>
+        {/if}
+        {#if notice.action && resendUrl && !checkoutPending}
+          <a class="ghost-btn" href={resendUrl} target="_blank" rel="noopener noreferrer">{notice.action}</a>
+        {/if}
+      {/if}
+    </div>
+  {:else if isAdmin && hostedCheckout?.slug === workspaceSlug && hostedCheckout.billingAdminRequired}
+    <p class="action-msg" role="status">{copy.workspace.checkoutBillingAdmin}</p>
+  {:else if isAdmin && checkoutLoadFailed}
+    <p class="action-msg" role="status">{copy.workspace.checkoutRetry}</p>
+  {/if}
+
   <section class="settings-section" aria-label={copy.workspace.basics}>
     <div class="section-head">
       <div>
@@ -329,16 +407,9 @@
   </section>
 
   {#if workspaceSlug}
-    <QuotaOverview slug={workspaceSlug} />
-  {/if}
-
-  {#if isAdmin && hostedCheckout?.slug === workspaceSlug && hostedCheckout.available}
-    <div class="section-head">
-      <button type="button" class="primary-btn" disabled={checkoutPending} onclick={() => void startHostedCheckout()}>
-        {checkoutPending ? copy.workspace.preparingCheckout : copy.workspace.upgradeToPaid}
-      </button>
-      {#if checkoutError}<p class="action-msg error" role="alert">{checkoutError}</p>{/if}
-    </div>
+    {#key workspaceSlug}
+      <QuotaOverview slug={workspaceSlug} />
+    {/key}
   {/if}
 
   {#if canManage}
@@ -368,17 +439,17 @@
         </div>
         <details class="summary-definitions">
           <summary>{copy.workspace.definitions}</summary>
-          <ul lang="zh-CN">
-            <li>{summaryPreview.progress.members.definition} · {summaryPreview.progress.members.source}</li>
-            <li>{summaryPreview.progress.workbooks.definition} · {summaryPreview.progress.workbooks.source}</li>
-            <li>{summaryPreview.progress.imports.definition} · {summaryPreview.progress.imports.source}</li>
-            <li>{summaryPreview.progress.checks.definition} · {summaryPreview.progress.checks.source}</li>
-            <li>{summaryPreview.progress.reviews.definition} · {summaryPreview.progress.reviews.source}</li>
-            <li>{summaryPreview.outcomes.firstReview.definition} · {summaryPreview.outcomes.firstReview.source}</li>
-            <li>{summaryPreview.outcomes.importQuality.definition} · {summaryPreview.outcomes.importQuality.source}</li>
-            <li>{summaryPreview.outcomes.issueResolution.definition} · {summaryPreview.outcomes.issueResolution.source}</li>
-            <li>{summaryPreview.outcomes.collaboration.definition} · {summaryPreview.outcomes.collaboration.source}</li>
-            <li>{summaryPreview.outcomes.nextWeekUpdate.definition} · {summaryPreview.outcomes.nextWeekUpdate.source}</li>
+          <ul>
+            <li>{copy.workspace.metrics.members} · {summaryPreview.progress.members.source}</li>
+            <li>{copy.workspace.metrics.workbooks} · {summaryPreview.progress.workbooks.source}</li>
+            <li>{copy.workspace.metrics.imports} · {summaryPreview.progress.imports.source}</li>
+            <li>{copy.workspace.metrics.checks} · {summaryPreview.progress.checks.source}</li>
+            <li>{copy.workspace.metrics.reviews} · {summaryPreview.progress.reviews.source}</li>
+            <li>{copy.workspace.metrics.firstReview} · {summaryPreview.outcomes.firstReview.source}</li>
+            <li>{copy.workspace.metrics.importQuality} · {summaryPreview.outcomes.importQuality.source}</li>
+            <li>{copy.workspace.metrics.issueResolution} · {summaryPreview.outcomes.issueResolution.source}</li>
+            <li>{copy.workspace.metrics.collaboration} · {summaryPreview.outcomes.collaboration.source}</li>
+            <li>{copy.workspace.metrics.nextWeekUpdate} · {summaryPreview.outcomes.nextWeekUpdate.source}</li>
           </ul>
         </details>
         <div class="summary-actions">
@@ -588,6 +659,13 @@
     border: 1px solid var(--border);
     border-radius: 12px;
     background: var(--surface);
+  }
+
+  .checkout {
+    display: grid;
+    justify-items: start;
+    gap: 10px;
+    max-width: 68ch;
   }
 
   .section-head {
@@ -881,5 +959,17 @@
     .actions-cell {
       justify-content: flex-start;
     }
+  }
+
+  @media (max-width: 960px) {
+    :is(button, input, select) { min-height: 40px; min-width: 40px; }
+    .workspace-settings { padding: 20px 16px; }
+    .summary-definitions summary { min-height: 40px; }
+    .summary-definitions { overflow-wrap: anywhere; }
+    .settings-section { padding: 16px; }
+    .page-head, .section-head { flex-wrap: wrap; }
+    .member-main strong, .member-main small, .checkout { white-space: normal; overflow-wrap: anywhere; }
+    .checkout { max-width: 100%; }
+    .checkout :is(button, a) { height: auto; min-height: 40px; white-space: normal; }
   }
 </style>

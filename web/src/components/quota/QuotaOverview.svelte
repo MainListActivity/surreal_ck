@@ -1,5 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import TrialNotice from "./TrialNotice.svelte";
+  import { loadTrialStatus, type TrialStatus } from "../../lib/quota/trial";
+  import { startIdleRefresh } from "../../lib/idle-refresh";
   import {
     AlertTriangle,
     ArrowRight,
@@ -35,7 +38,6 @@
   } from "../../lib/quota/presentation";
 
   const copy = $derived(quotaMessages[$locale]);
-  const POLL_INTERVAL_MS = 60_000;
 
   let { slug }: { slug: string } = $props();
 
@@ -43,19 +45,29 @@
   let loading = $state(true);
   let refreshing = $state(false);
   let error = $state("");
-  let loadedSlug = $state("");
+  let reading = $state(false);
+  const lifetime = new AbortController();
   let product = $state<CustomerProductEntitlementView | null>(null);
   let transcription = $state<Usage | null>(null);
   const productCopy = $derived(product ? productEntitlementPresentation(product, $locale) : null);
   let productError = $state("");
-  let trial = $state<{ state: string; remainingSeconds: number; endsAt: string; allowance: number; collections: { key: string; label: string }[]; reminder: boolean; retention: string; fixture: boolean } | null>(null);
+  let trial = $state<TrialStatus | null>(null);
   let trialError = $state("");
   async function loadTrial() {
     try {
-      const response = await api.api.workspaces[":slug"]["pro-trial"].$get({ param: { slug } });
-      if (!response.ok) throw new Error(copy.trialError);
-      trial = await response.json(); trialError = "";
-    } catch { trial = null; trialError = copy.trialError; }
+      const current = await loadTrialStatus(slug, lifetime.signal);
+      if (lifetime.signal.aborted) return false;
+      const changed = trial?.state === "active" && current?.state !== trial.state;
+      trial = current;
+      trialError = "";
+      if (changed && !refreshing) void loadProduct(slug);
+      return true;
+    } catch {
+      if (lifetime.signal.aborted) return false;
+      trial = null;
+      trialError = copy.trialError;
+      return false;
+    }
   }
 
   const detailed = $derived<
@@ -79,19 +91,29 @@
   );
 
   async function load(force: boolean) {
-    if (!slug || (force && refreshing)) return;
-    if (force) refreshing = true;
-    else if (!view) loading = true;
+    if (!slug || reading) return false;
+    reading = true;
+    if (force) {
+      refreshing = true;
+      void loadProduct(slug);
+    } else if (!view) loading = true;
     error = "";
     try {
-      view = await loadWorkspaceQuota(slug, force);
-      await loadTrial();
-      loadedSlug = slug;
-    } catch (cause) {
-      error = quotaApiErrorMessage(cause, $locale);
+      // Each source has its own failure state. An unreachable quota ledger is not trial expiry.
+      const [quota, trialOk, usage] = await Promise.allSettled([
+        loadWorkspaceQuota(slug, force),
+        loadTrial(),
+        loadTranscriptionUsage(slug, lifetime.signal),
+      ]);
+      if (lifetime.signal.aborted) return false;
+      view = quota.status === "fulfilled" ? quota.value : null;
+      if (quota.status === "rejected") error = quotaApiErrorMessage(quota.reason, $locale);
+      transcription = usage.status === "fulfilled" ? usage.value : null;
+      return quota.status === "fulfilled" && trialOk.status === "fulfilled" && trialOk.value && usage.status === "fulfilled";
     } finally {
       loading = false;
       refreshing = false;
+      reading = false;
     }
   }
 
@@ -99,72 +121,43 @@
     return percent === null ? 0 : Math.max(0, Math.min(percent, 100));
   }
 
+  let productRevision = 0;
   async function loadProduct(current: string) {
+    const revision = ++productRevision;
     product = null;
     productError = "";
     try {
       const response = await api.api.workspaces[":slug"]["product-entitlement"].$get({ param: { slug: current } });
-      if (!response.ok) throw new Error(copy.contentError);
-      product = await response.json() as CustomerProductEntitlementView;
-    } catch (cause) {
-      productError = $locale === "zh" && cause instanceof Error ? cause.message : copy.contentError;
+      if (!response.ok) throw new Error("entitlement-unavailable");
+      const next = await response.json() as CustomerProductEntitlementView;
+      if (revision === productRevision && !lifetime.signal.aborted) product = next;
+    } catch {
+      if (revision === productRevision && !lifetime.signal.aborted) productError = copy.contentError;
     }
   }
 
-  $effect(() => {
-    const current = slug;
-    const controller = new AbortController();
-    transcription = null;
-    async function refreshUsage() {
-      const usage = await loadTranscriptionUsage(current, controller.signal).catch(() => null);
-      if (!controller.signal.aborted) transcription = usage;
-    }
-    if (current) void refreshUsage();
-    const interval = window.setInterval(() => {
-      if (current && document.visibilityState === "visible") void refreshUsage();
-    }, POLL_INTERVAL_MS);
-    return () => {
-      controller.abort();
-      window.clearInterval(interval);
-    };
-  });
-
+  // WorkspaceSettingsScreen keys this component by slug.
   onMount(() => {
-    void load(false);
-    void loadProduct(slug);
-    const interval = window.setInterval(() => {
-      if (document.visibilityState === "visible") void load(false);
-    }, POLL_INTERVAL_MS);
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") void load(false);
-    };
-    document.addEventListener("visibilitychange", onVisibility);
+    const current = slug;
+    if (!current) return;
+    let first = true;
+    const stop = startIdleRefresh("quota", async () => {
+      if (first) {
+        first = false;
+        void loadProduct(current);
+      }
+      return await load(false) ? "ok" : "backoff";
+    });
     return () => {
-      window.clearInterval(interval);
-      document.removeEventListener("visibilitychange", onVisibility);
+      stop();
+      lifetime.abort();
     };
-  });
-
-  $effect(() => {
-    if (slug && slug !== loadedSlug && !loading) {
-      void load(false);
-      void loadProduct(slug);
-    }
   });
 </script>
 
 <section class="quota-section" aria-label={copy.aria}>
-  {#if trial?.state === "active" && trial.remainingSeconds > 0}
-    <aside aria-label={copy.trialAria} class="notice">
-      <div>
-        <strong>{trial.state === "active" ? copy.trialActive : trial.state === "converted" ? copy.trialConverted : trial.state === "ended" ? copy.trialEnded : copy.trialProvisioning}</strong>
-        {#if trial.fixture}<span>{copy.trialFixture}</span>{/if}
-        <span>{copy.trialTime(trial.endsAt, formatQuotaCount(Math.ceil(trial.remainingSeconds / 3600), $locale), formatQuotaCount(trial.allowance, $locale))}</span>
-        <span>{copy.trialContent(trial.collections.map(c => trialText(c.label, $locale)).join(copy.listSeparator))}</span>
-        {#if trial.reminder}<span role="status">{copy.trialReminder}</span>{/if}
-        <span>{trialText(trial.retention, $locale)}</span>
-      </div>
-    </aside>
+  {#if trial && !loading}
+    <TrialNotice {trial} language={$locale} admin={Boolean(detailed)} details={Boolean(detailed)} />
   {:else if trialError}<p role="status">{trialError}</p>{/if}
   <header class="quota-head">
     <div>
@@ -175,7 +168,7 @@
     <button
       type="button"
       class="refresh-button"
-      disabled={loading || refreshing}
+      disabled={loading || reading}
       onclick={() => void load(true)}
     >
       <span class:spinning={refreshing}><RefreshCw size={14} /></span>
@@ -206,7 +199,7 @@
     <div class="billing-summary">
       <div>
         <span>{copy.plan}</span>
-        <strong>{view.plan_name ?? copy.unassigned}</strong>
+        <strong>{view.plan_name ? trialText(view.plan_name, $locale) : copy.unassigned}</strong>
         <small>{view.subscription_status ?? copy.unknownStatus}</small>
       </div>
       <div>
@@ -227,7 +220,7 @@
         <div class="plan-icon"><Database size={19} /></div>
         <div>
           <span>{copy.applied}</span>
-          <h3>{detailed.applied?.plan_name ?? copy.noPlan}</h3>
+          <h3>{detailed.applied?.plan_name ? trialText(detailed.applied.plan_name, $locale) : copy.noPlan}</h3>
           {#if detailed.applied}
             <p>{copy.revision(formatQuotaCount(detailed.applied.plan_revision, $locale))}</p>
           {:else}
@@ -244,7 +237,7 @@
         <article class="plan-card pending">
           <div>
             <span>{copy.pending}</span>
-            <h3>{pendingChange.plan_name}</h3>
+            <h3>{trialText(pendingChange.plan_name, $locale)}</h3>
             <p>{copy.effective(formatQuotaDate(pendingChange.effective_at, $locale))}</p>
           </div>
           <Clock3 size={17} />
@@ -351,6 +344,7 @@
     </details>
   {/if}
 
+  {#if view && view.view !== "participant"}
   <div class="product-entitlement">
     <div class="usage-head">
       <div>
@@ -378,6 +372,9 @@
         <article>
           <span>{copy.aiCredits}</span>
           <strong>{product.ai.ledger === "ok" && product.ai.consumableAllowance !== null ? copy.available(formatQuotaCount(product.ai.consumableAllowance, $locale)) : productCopy.aiLedger}</strong>
+          {#if product.ai.ledger === "ok" && product.ai.consumableAllowance === 0 && product.ai.actions.length}
+            <p role="status">{copy.aiEmpty}</p>
+          {/if}
           <p>{formatQuotaAiActions(product.ai.actions, $locale)}{typeof product.ai.settled === "number" ? ` · ${copy.settled(formatQuotaCount(product.ai.settled, $locale))}` : ""}</p>
           <TranscriptionUsage usage={transcription} languageTag={localeTag($locale)} />
         </article>
@@ -392,6 +389,7 @@
       <TranscriptionUsage usage={transcription} languageTag={localeTag($locale)} />
     {/if}
   </div>
+  {/if}
 </section>
 
 <style>
@@ -588,5 +586,9 @@
   @media (max-width: 620px) {
     .quota-head { flex-direction: column; }
     .status-grid, .loading-grid, .billing-summary { grid-template-columns: 1fr; }
+  }
+
+  @media (max-width: 960px) {
+    .refresh-button { min-height: 40px; }
   }
 </style>

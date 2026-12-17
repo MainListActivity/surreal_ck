@@ -10,18 +10,23 @@
   import type { ParsedXlsxImport } from "../lib/xlsx-import";
   import { api } from "../lib/api";
   import {
+    buildAnalysisBrief,
     createAssignedTask,
     diagnoseStall,
     dispatchTask,
+    isValidDdlFieldName,
     loadBootstrapTrigger,
     loadEmployeeStatusByRole,
     loadOnboardingState,
+    OFFICE_DDL_FIELD_TYPES,
     officeApiFrom,
     provisionOfficeEmployee,
     resolveImport,
     saveOnboardingGoal,
     submitBootstrap,
     type ApiLike,
+    type OfficeDdlFieldType,
+    type OfficeDdlOpChoice,
     type OnboardingState,
     type StallDiagnosis,
   } from "../lib/office-onboarding";
@@ -59,6 +64,13 @@
   let importNotice = $state<string | null>(null);
   let analysisGoal = $state("");
   let analysisTable = $state("");
+  let ddlOp = $state<OfficeDdlOpChoice>("none");
+  let ddlTable = $state("");
+  let ddlField = $state("");
+  let ddlFieldType = $state<OfficeDdlFieldType>("string");
+  let ddlIndex = $state("");
+  let ddlIndexFieldDraft = $state("");
+  let ddlIndexFields = $state<string[]>([]);
   let fileInput = $state<HTMLInputElement | null>(null);
 
   const phase = $derived(onboard?.phase ?? "meta");
@@ -205,21 +217,72 @@
       if (!outcome.ok) error = officeError($officeCatalog.language, copy.hireFailed, outcome.message);
     });
 
+  function addIndexField(): void {
+    const candidate = ddlIndexFieldDraft.trim();
+    const check = isValidDdlFieldName(candidate);
+    if (check === "invalid") {
+      error = copy.ddlValidation["ddl-field-invalid"];
+      return;
+    }
+    if (check === "reserved") {
+      error = copy.ddlValidation["ddl-field-reserved"];
+      return;
+    }
+    if (!ddlIndexFields.includes(candidate) && ddlIndexFields.length < 8) {
+      ddlIndexFields = [...ddlIndexFields, candidate];
+    }
+    ddlIndexFieldDraft = "";
+    error = null;
+  }
+
+  function removeIndexField(name: string): void {
+    ddlIndexFields = ddlIndexFields.filter((item) => item !== name);
+  }
+
   const assignAnalysis = () =>
     run(async () => {
       if (!analystId || !analysisGoal.trim() || !analysisTable.trim()) {
         error = copy.analysisRequired;
         return;
       }
+      // 浏览器侧按 shared/office-ddl.ts 同源约束预校验表名与结构化 DDL 提案：
+      // 不接受自由文本/JSON，不合规在建行前拦截。
+      const built = buildAnalysisBrief({
+        table: analysisTable,
+        ddl: ddlOp === "none"
+          ? { op: "none" }
+          : {
+              op: ddlOp,
+              table: ddlTable,
+              field: ddlField,
+              type: ddlFieldType,
+              index: ddlIndex,
+              fields: ddlIndexFields,
+            },
+      });
+      if (!built.ok) {
+        error = copy.ddlValidation[built.errorCode];
+        return;
+      }
       const taskId = await createAssignedTask(conn, {
         assigneeId: analystId,
         goal: analysisGoal.trim(),
-        brief: { analysis: { table: analysisTable.trim() } },
+        brief: built.brief,
       });
       const dispatched = await dispatchTask(officeApi, slug, taskId);
-      if (!dispatched.ok) error = officeError($officeCatalog.language, copy.dispatchFailed, dispatched.message);
+      if (!dispatched.ok) {
+        error = officeError($officeCatalog.language, copy.dispatchFailed, dispatched.message);
+        return;
+      }
       analysisGoal = "";
       analysisTable = "";
+      ddlOp = "none";
+      ddlTable = "";
+      ddlField = "";
+      ddlFieldType = "string";
+      ddlIndex = "";
+      ddlIndexFieldDraft = "";
+      ddlIndexFields = [];
     });
 
   onDestroy(() => undefined);
@@ -294,15 +357,87 @@
       </button>
     {:else}
       <div class="fields">
-        <input bind:value={analysisGoal} placeholder={copy.analysisGoal} disabled={busy} />
-        <input bind:value={analysisTable} placeholder={copy.analysisTable} disabled={busy} />
+        <input bind:value={analysisGoal} placeholder={copy.analysisGoal} disabled={busy} data-testid="analysis-goal" />
+        <input bind:value={analysisTable} placeholder={copy.analysisTable} disabled={busy} data-testid="analysis-table" />
+        <select bind:value={ddlOp} disabled={busy} aria-label={copy.ddlProposalLabel} data-testid="analysis-ddl-op">
+          <option value="none">{copy.ddlOpNone}</option>
+          <option value="define_field">{copy.ddlOpDefineField}</option>
+          <option value="define_table">{copy.ddlOpDefineTable}</option>
+          <option value="define_index">{copy.ddlOpDefineIndex}</option>
+        </select>
         <button
           type="button"
           class="primary"
           disabled={busy || !analysisGoal.trim() || !analysisTable.trim()}
           onclick={() => void assignAnalysis()}
+          data-testid="dispatch-analysis"
         >{copy.dispatchAnalysis}</button>
       </div>
+      {#if ddlOp !== "none"}
+        <div class="fields ddl-fields" data-testid="analysis-ddl-fields">
+          <input
+            bind:value={ddlTable}
+            placeholder={analysisTable.trim() || copy.ddlTargetTable}
+            disabled={busy}
+            data-testid="analysis-ddl-table"
+          />
+          {#if ddlOp === "define_field"}
+            <input
+              bind:value={ddlField}
+              placeholder={copy.ddlFieldName}
+              disabled={busy}
+              data-testid="analysis-ddl-field"
+            />
+            <select
+              bind:value={ddlFieldType}
+              disabled={busy}
+              aria-label={copy.ddlFieldTypeLabel}
+              data-testid="analysis-ddl-type"
+            >
+              {#each OFFICE_DDL_FIELD_TYPES as fieldType (fieldType)}
+                <option value={fieldType}>{copy.ddlFieldTypes[fieldType]}</option>
+              {/each}
+            </select>
+          {:else if ddlOp === "define_index"}
+            <input
+              bind:value={ddlIndex}
+              placeholder={copy.ddlIndexName}
+              disabled={busy}
+              data-testid="analysis-ddl-index"
+            />
+            <div class="index-field-picker">
+              <input
+                bind:value={ddlIndexFieldDraft}
+                placeholder={copy.ddlIndexFieldInput}
+                disabled={busy}
+                data-testid="analysis-ddl-index-field"
+              />
+              <button
+                type="button"
+                disabled={busy || !ddlIndexFieldDraft.trim() || ddlIndexFields.length >= 8}
+                onclick={addIndexField}
+                data-testid="analysis-ddl-add-index-field"
+              >{copy.ddlAddIndexField}</button>
+            </div>
+            {#if ddlIndexFields.length > 0}
+              <div class="index-field-chips">
+                {#each ddlIndexFields as fieldName (fieldName)}
+                  <span class="chip">
+                    {fieldName}
+                    <button
+                      type="button"
+                      class="chip-remove"
+                      disabled={busy}
+                      aria-label={copy.ddlRemoveIndexField}
+                      onclick={() => removeIndexField(fieldName)}
+                    >×</button>
+                  </span>
+                {/each}
+              </div>
+            {/if}
+          {/if}
+        </div>
+      {/if}
     {/if}
     {#if error}<p class="error">{error}</p>{/if}
   </section>
@@ -327,7 +462,7 @@
   .onboarding header { display: flex; align-items: center; gap: 8px; }
   .step { margin-left: auto; font-size: 12px; opacity: 0.6; }
   .field { display: grid; gap: 6px; font-size: 13px; }
-  .field input, .fields input {
+  .field input, .fields input, .fields select {
     padding: 8px 10px;
     border-radius: 8px;
     border: 1px solid var(--border);
@@ -335,7 +470,21 @@
     color: inherit;
   }
   .actions { display: flex; gap: 10px; }
-  .fields { display: flex; gap: 8px; flex-wrap: wrap; }
+  .fields { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .ddl-fields {
+    padding-top: 6px;
+    border-top: 1px dashed var(--border);
+  }
+  .index-field-picker { display: inline-flex; gap: 6px; align-items: center; }
+  .index-field-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 3px 8px; border-radius: 999px;
+    border: 1px solid var(--border); font-size: 12px;
+  }
+  .chip-remove {
+    padding: 0 2px; border: 0; font-size: 13px; line-height: 1;
+  }
   button {
     display: inline-flex; align-items: center; gap: 6px;
     padding: 8px 14px; border-radius: 8px;

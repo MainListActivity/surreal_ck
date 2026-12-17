@@ -19,7 +19,7 @@
 
 「连接清零」≠「服务端事务已结束」（生产实证边界）：客户端断开后在途写可能在服务端继续执行。围栏生效杜绝新写之后，在途写的终结上界由 SurrealDB `--query-timeout` / `--transaction-timeout` 给出——因此**主机 drop-in 必须配置超时（默认 30s，渲染器已内置），编排器 `--settle-seconds` 必须 ≥ 超时 + 余量（当前 45 = 30 + 15）**。计时从「最后一道写入口确认关闭」（连接排空校验通过时刻）起算，**围栏步骤耗时不抵扣**；fenced=true 复用路径同样从复核通过起全程等待。运行时解析主机 drop-in 实际生效超时值校验（`effective_db_timeouts`）：读不到、缺失、为 0 或 settle 不足即 fail-closed 不备份。
 
-fork 实证（sck_inflight_boundary_test.py，**生产同版 fork .4+sha.da48181e + TiKV 后端**，CI 从生产 digest 镜像提取二进制、sha256 固定校验 PD/TiKV 二进制自举单节点集群）：
+fork 实证（sck_inflight_boundary_test.py，**生产同版 fork .5+sha.34b789f56a49 + TiKV 后端**，CI 从生产 digest 镜像提取二进制、sha256 固定校验 PD/TiKV 二进制自举单节点集群）：
 
 - HTTP /sql 与 WS 写：客户端断开后服务端取消执行，不提交（TiKV 后端）
 - 超时真实终止超时写且不提交（504 Query timeout，精确 3.0s）

@@ -3,6 +3,7 @@ ${unit}[Service]
 StandardOutput=null
 StandardError=journal
 SyslogIdentifier=surrealdb
+ExecStartPre=
 ${image_check}ExecStartPre=/usr/bin/podman rm -f --ignore surrealdb
 ExecStart=
 ExecStart=/usr/bin/podman run --rm --name surrealdb ${container_options} \

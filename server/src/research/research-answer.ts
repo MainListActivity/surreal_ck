@@ -210,6 +210,10 @@ export function validateResearchAnswer(input: {
   return { citedHandles, rejected, citations };
 }
 
+// 捕获修订号只用于历史引用展示；不能拿它代替交付授权中的完整代际。
+// 只从服务端证据登记值剥离一个格式正确的 UUID；异常格式一律无捕获依据。
+const CAPTURE_REVISION = /^([1-9][0-9]*)(?::[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})?$/iu;
+
 /** 引用快照：只含允许保留的最小字段；不含 token、全文、向量或授权外候选。 */
 export function citationDTO(registry: ResearchEvidenceRegistry, handle: number, index: number): ResourceCitationDTO {
   const entry = registry.get(handle);
@@ -230,7 +234,7 @@ export function citationDTO(registry: ResearchEvidenceRegistry, handle: number, 
         sourceKey: entry.platform.sourceKey ?? "",
         versionPublicId: entry.platform.versionPublicId,
         quoteSha256: entry.platform.quoteSha256,
-        entitlementRevision: entry.platform.entitlementRevision,
+        entitlementRevision: CAPTURE_REVISION.exec(entry.platform.entitlementRevision ?? "")?.[1],
         locator: entry.platform.locator
           ? { start: entry.platform.locator.start, end: entry.platform.locator.end, bodyDigest: entry.platform.locator.bodyDigest }
           : null,
@@ -249,6 +253,7 @@ export type ResearchAnswerAssemblyInput = {
   registry: ResearchEvidenceRegistry;
   corpusAvailability: CorpusAvailability;
   corpusExpired?: boolean;
+  corpusTimedOut?: boolean;
   candidateRejections?: number;
   analysisText: string;
   analysisUnavailable?: boolean;
@@ -273,7 +278,9 @@ export function assembleResearchAnswer(input: ResearchAnswerAssemblyInput): { te
   ];
   const gaps: AiReplyNotice[] = [];
   if (input.corpusAvailability !== "ready") {
-    gaps.push({ code: input.corpusExpired ? "corpusExpired" : input.corpusAvailability === "empty" ? "corpusEmpty" : "corpusUnavailable" });
+    gaps.push({ code: input.corpusTimedOut ? "corpusTimedOut"
+      : input.corpusExpired ? "corpusExpired"
+      : input.corpusAvailability === "empty" ? "corpusEmpty" : "corpusUnavailable" });
   }
   if (!entries.length) gaps.push({ code: "noEvidence" });
   if (referenceOnly.length) gaps.push({ code: "referenceOnly", count: referenceOnly.length });

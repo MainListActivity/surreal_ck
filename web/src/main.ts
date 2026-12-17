@@ -1,19 +1,26 @@
 import "./zod-jitless";
+import { installUpdateNotice } from "./lib/runtime-update";
 import "./app.css";
+import { monitorApi } from "./lib/api-outage";
+import { readInitialWorkspaces, type InitialWorkspaces } from "./lib/initial-workspaces";
 import { mount } from "svelte";
 import { browserChunkRecoveryEnv, recoverFromStaleChunks } from "./lib/chunk-recovery";
-import { setPageLocale } from "./lib/i18n/locale";
+import { loadFailureZh } from "./lib/i18n/load-failure.zh";
+import { loadFailureEn } from "./lib/i18n/load-failure.en";
+import { currentLocale, setPageLocale } from "./lib/i18n/locale";
 import { resolvePublicLocale } from "./lib/i18n/public-locale";
-import { parseRosterInvitation } from "./lib/meeting/roster";
+import { parseRosterInvitation } from "./lib/meeting/roster-invitation";
 import { RUM_PATH, webRumRouteTemplate } from "@surreal-ck/shared/rum-constants";
 import { RUM_ERROR_PATH } from "@surreal-ck/shared/rum-constants";
 
+// Install before dynamic clients capture fetch. Only monitor the configured API origin.
+const apiOrigin = new URL(import.meta.env.VITE_API_BASE_URL || "/", location.origin);
+window.fetch = monitorApi(window.fetch.bind(window), new URL("/api/health", apiOrigin));
+
 // 浏览器错误采集：在一切分包加载之前安装监听——chunk 加载失败本身就是重点采集对象。
-// 隐私硬约束与限流见 shared/src/rum-error-client.ts；release sha 惰性拉取（best-effort）。
-let cachedReleaseSha: string | undefined;
-void fetch("/runtime-version.json").then((r) => r.json()).then((v) => {
-  if (v && typeof v.sha === "string") cachedReleaseSha = v.sha;
-}).catch(() => undefined);
+const cachedReleaseSha = import.meta.env.SCK_RELEASE_SHA || undefined;
+document.documentElement.dataset.buildSha = cachedReleaseSha ?? "";
+installUpdateNotice(cachedReleaseSha);
 void import("@surreal-ck/shared/rum-error-client").then(({ initRumError }) => {
   const template = webRumRouteTemplate(window.location.pathname);
   initRumError({
@@ -29,17 +36,25 @@ if (!target) throw new Error("#app not found");
 const root = target;
 
 /** 入口分包加载失败时先自愈坏缓存并重载；仍失败则给出可操作的提示，而不是白屏。 */
+function mounted() {
+  window.dispatchEvent(new Event("ck:mounted"));
+}
+
 function chunkFailed(error: unknown) {
+  // 首屏由 HTML 守护统一处理，避免 link 错误与 import 拒绝各触发一次恢复。
+  const detail = error instanceof Error ? error.message.match(/https?:\/\/\S+?\.(?:js|css)\b/u)?.[0] : undefined;
+  if (!window.dispatchEvent(new CustomEvent("ck:chunk-failed", { cancelable: true, detail }))) return;
   void recoverFromStaleChunks(error, browserChunkRecoveryEnv()).then((reloading) => {
     if (reloading) return;
     const box = document.createElement("div");
     box.setAttribute("role", "alert");
     box.style.cssText = "max-width:28rem;margin:20vh auto;padding:1.5rem;font:14px/1.6 system-ui,sans-serif;text-align:center";
     const text = document.createElement("p");
-    text.textContent = "页面资源加载失败，可能是网络不稳定或系统刚刚更新。";
+    const copy = currentLocale.current === "en" ? loadFailureEn : loadFailureZh;
+    text.textContent = copy.message;
     const button = document.createElement("button");
     button.type = "button";
-    button.textContent = "重新加载";
+    button.textContent = copy.reload;
     button.onclick = () => window.location.reload();
     box.append(text, button);
     root.replaceChildren(box);
@@ -55,15 +70,15 @@ function mountLogin() {
       lang: document.documentElement.lang?.startsWith("zh") ? "zh" : "en",
     });
   }).catch(() => undefined);
-  void import("./routes/auth/login.svelte").then(({ default: LoginRoute }) => mount(LoginRoute, { target: root }), chunkFailed);
+  void import("./routes/auth/login.svelte").then(({ default: LoginRoute }) => mount(LoginRoute, { target: root })).then(mounted, chunkFailed);
 }
 
 function mountCallback() {
-  void import("./routes/auth/callback.svelte").then(({ default: CallbackRoute }) => mount(CallbackRoute, { target: root }), chunkFailed);
+  void import("./routes/auth/callback.svelte").then(({ default: CallbackRoute }) => mount(CallbackRoute, { target: root })).then(mounted, chunkFailed);
 }
 
-function mountApp() {
-  void import("./App.svelte").then(({ default: App }) => mount(App, { target: root }), chunkFailed);
+function mountApp(initialWorkspaces?: InitialWorkspaces) {
+  void import("./App.svelte").then(({ default: App }) => mount(App, { target: root, props: { initialWorkspaces } })).then(mounted, chunkFailed);
 }
 
 async function mountDefaultRoute() {
@@ -82,14 +97,25 @@ async function mountDefaultRoute() {
     return;
   }
 
-  const [{ isAuthenticated }, { isPublicRoute, parseRoute }] = await Promise.all([
+  const [{ isAuthenticated, freshSessionToken }, { isPublicRoute, parseRoute }] = await Promise.all([
     import("./lib/auth"),
     import("./lib/route"),
   ]);
-  if (!isPublicRoute(parseRoute(pathname)) && !isAuthenticated()) {
+  const route = parseRoute(pathname);
+  if (!isPublicRoute(route) && !isAuthenticated()) {
     const returnTo = `${window.location.pathname}${window.location.search}${window.location.hash}`;
     window.history.replaceState(null, "", `/auth/login?returnTo=${encodeURIComponent(returnTo)}`);
     mountLogin();
+    return;
+  }
+  // API 已在 HTML 中预载。先发起列表读取，再把 UI 分包排入同源连接池。
+  // 不等待 HTTP 响应；API 模块失败仍交给入口守护。
+  if (route.kind === "home" || route.kind === "workspace" || route.kind === "editor") {
+    const { api } = await import("./lib/api");
+    mountApp(readInitialWorkspaces(freshSessionToken, async () => {
+      const response = await api.api.session.workspaces.$get({}, { init: { priority: "high" } });
+      return response.ok ? response.json() : undefined;
+    }));
     return;
   }
   mountApp();
@@ -108,12 +134,12 @@ if (pathname === "/meeting/roster") {
     if (window.location.hash) window.location.reload();
   });
   void import("./features/meeting/RosterMeetingScreen.svelte").then(({ default: RosterMeetingScreen }) =>
-    mount(RosterMeetingScreen, { target, props: invitation }), chunkFailed);
+    mount(RosterMeetingScreen, { target, props: invitation })).then(mounted, chunkFailed);
 } else if (pathname === "/meeting/guest") {
   const token = window.location.hash.slice(1);
   window.history.replaceState(null, "", pathname + search);
   void import("./features/meeting/GuestMeetingScreen.svelte").then(({ default: GuestMeetingScreen }) =>
-    mount(GuestMeetingScreen, { target, props: { token } }), chunkFailed);
+    mount(GuestMeetingScreen, { target, props: { token } })).then(mounted, chunkFailed);
 } else {
   void mountDefaultRoute().catch(chunkFailed);
 }

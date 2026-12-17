@@ -60,31 +60,15 @@ export function selectLocale(language: Locale): void {
   setPageLocale(language);
 }
 
+// Both catalogs belong to the feature's module graph. A lazy screen can
+// render only after its translations arrive, including on a cold connection.
 export function messageScope<Messages>(
   chinese: Messages,
-  loadEnglish: () => Promise<Messages>,
+  english: NoInfer<Messages>,
   preference: Readable<Locale> = locale,
 ): Readable<{ language: Locale; messages: Messages }> {
-  const fallback: { language: Locale; messages: Messages } = { language: "zh", messages: chinese };
-  let english: Messages | undefined;
-  return derived(preference, (language, set) => {
-    if (language === "zh") {
-      set(fallback);
-      return;
-    }
-    if (english !== undefined) {
-      set({ language, messages: english });
-      return;
-    }
-
-    let active = true;
-    set(fallback);
-    void loadEnglish().then((messages) => {
-      english = messages;
-      if (active) set({ language, messages });
-    }, () => {
-      if (active) set(fallback);
-    });
-    return () => { active = false; };
-  }, fallback);
+  return derived(preference, language => ({
+    language,
+    messages: language === "en" ? english : chinese,
+  }));
 }

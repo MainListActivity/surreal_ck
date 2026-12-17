@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { checkQuotaResponse } from "../lib/quota/rejection";
   import WorkspaceLanguagePicker from "../components/WorkspaceLanguagePicker.svelte";
   import { caseMoney } from "../lib/i18n/case-money";
   import { claimLabels, claimProgressActorKey } from "../lib/i18n/claim-labels";
@@ -259,7 +260,7 @@
     return fetch(portalUrl(suffix), {
       ...init, headers, signal: init?.signal ?? pageRequest.signal,
       credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer",
-    });
+    }).then(checkQuotaResponse);
   }
 
   function forgetSession() {
@@ -980,7 +981,7 @@
         {#if lateNoticeRequired}
           <section class="warning" aria-labelledby="late-supplement-notice">
             <h2 id="late-supplement-notice">{portalCopy.lateNotice}</h2>
-            <p>{portalCopy.lateDeadline} <time datetime={effectiveFilingDeadline ?? undefined}>{effectiveFilingDeadline}</time>。</p>
+            <p>{portalCopy.lateDeadline} <time datetime={effectiveFilingDeadline ?? undefined}>{effectiveFilingDeadline}</time>{language === "en" ? "." : "。"}</p>
             <p>{portalCopy.lateNoticeBody}</p>
             {#if activeStatus?.supplementFeeStandard}<p>{portalCopy.lateFeeStandard}{activeStatus.supplementFeeStandard}</p>{/if}
             <label class="reply-attachment">
@@ -1019,7 +1020,7 @@
                     <p class="hint">{portalCopy.supplementDue}<time datetime={msg.dueAt}>{formatClaimPortalTime(msg.dueAt)}</time></p>
                   {/if}
                   {#if msg.attachmentIds?.length}
-                    <p class="hint">{portalCopy.linkedAttachments}{msg.attachmentIds.map((id) => attachmentNames.get(id) ?? id).join("、")}</p>
+                    <p class="hint">{portalCopy.linkedAttachments}{msg.attachmentIds.map((id) => attachmentNames.get(id) ?? id).join(language === "en" ? ", " : "、")}</p>
                   {/if}
                 </li>
               {/each}

@@ -7,10 +7,21 @@
  */
 import { meetingZh } from "../i18n/meeting.zh";
 import type { TranscriptStreamErrorCode } from "@surreal-ck/shared/meeting-presentation";
+import { parseTranscriptAdmissionReason, TRANSCRIPT_ADMISSION_CLOSE,
+  type TranscriptAdmissionReason } from "@surreal-ck/shared/meeting-transcript-admission";
 import { SfuRequestError } from "./sfu";
 import type { TranscriptSink } from "./meeting-transcriber";
 
-export type TranscriptIssue = TranscriptStreamErrorCode | "rejected" | "stopped" | "inactive" | "quotaExceeded";
+const admissionIssues = {
+  "monthly-limit": "monthlyLimit",
+  "trial-ended": "trialEnded",
+  occupied: "allowanceOccupied",
+  "service-error": "admissionUnavailable",
+  "not-entitled": "admissionNotEntitled",
+} as const satisfies Record<TranscriptAdmissionReason, string>;
+
+export type TranscriptIssue = TranscriptStreamErrorCode | "rejected" | "stopped" | "inactive" | "quotaExceeded"
+  | typeof admissionIssues[TranscriptAdmissionReason];
 
 export type SocketOptions = {
   ticket: () => Promise<string>;
@@ -20,6 +31,8 @@ export type SocketOptions = {
   onerror: (code: TranscriptIssue) => void;
   /** 服务端重新接通了转写提供方，之前的不可用提示可以撤下。 */
   onrecover?: () => void;
+  /** 已建立或将建立的通道中断、转入重试：提供方接通状态作废，须重新证明。 */
+  oninterrupt?: () => void;
   /** 票据换取失败且不应再重试（如转写已关闭、无权限）。 */
   fatal?: (error: unknown) => boolean;
   socket?: (url: string) => WebSocket;
@@ -55,6 +68,7 @@ export class TranscriptSocket implements TranscriptSink {
         this.options.onerror(inactive ? "inactive" : "stopped");
         return;
       }
+      this.options.oninterrupt?.();
       this.schedule();
       return;
     }
@@ -78,14 +92,16 @@ export class TranscriptSocket implements TranscriptSink {
         else if (message.t === "provider") this.options.onrecover?.();
       } catch { /* 忽略无法解析的消息 */ }
     };
-    socket.onclose = ({ code }: CloseEvent) => {
+    socket.onclose = ({ code, reason }: CloseEvent) => {
       if (this.socket === socket) this.socket = undefined;
       if (this.closed) return;
-      if (code === 4409) {
-        this.options.onerror("quotaExceeded");
+      if (code === TRANSCRIPT_ADMISSION_CLOSE) {
+        const rejected = parseTranscriptAdmissionReason(reason);
+        this.options.onerror(rejected ? admissionIssues[rejected] : "quotaExceeded");
         return;
       }
       if (code === 1008) this.options.onerror("rejected");
+      this.options.oninterrupt?.();
       this.schedule(code === 1012);
     };
   }

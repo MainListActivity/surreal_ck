@@ -1,10 +1,8 @@
+import { workspaceEn } from "./workspace.en";
 import { localeTag, messageScope, type Locale } from "./locale";
 import { workspaceZh, type WorkspaceMessages } from "./workspace.zh";
 
-export const workspaceCatalog = messageScope(
-  workspaceZh,
-  () => import("./workspace.en").then(({ workspaceEn }) => workspaceEn),
-);
+export const workspaceCatalog = messageScope(workspaceZh, workspaceEn);
 
 type WorkspaceErrorKey = keyof WorkspaceMessages["errors"];
 export type WorkspaceIssue = {

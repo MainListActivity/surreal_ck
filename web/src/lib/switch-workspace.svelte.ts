@@ -1,7 +1,8 @@
+import type { InitialWorkspaces } from "./initial-workspaces";
 import { api, OidcExpiredError } from "./api";
-import { getToken, refresh, storeAccessToken } from "./auth";
+import { invalidateRenewal, getToken, refresh, storeAccessToken } from "./auth";
 import { createBrowserNavigate } from "./browser-navigate";
-import { enterWorkspace } from "./workspace-store.svelte";
+import { isEnteredWorkspace, enterWorkspace } from "./workspace-store.svelte";
 import {
   createWorkspaceSwitcher,
   type BootstrapResult,
@@ -32,6 +33,7 @@ const switcher = createWorkspaceSwitcher({
   listWorkspaces: async () => {
     await ensureFreshSession();
     const res = await api.api.session.workspaces.$get();
+    if (!res.ok) throw new Error(`workspace list failed: ${res.status}`);
     return (await res.json()) as ListWorkspacesResponse;
   },
   requestSwitch: async (workspaceSlug) => {
@@ -48,6 +50,7 @@ const switcher = createWorkspaceSwitcher({
   },
   storeAccessToken,
   enterWorkspace,
+  isEntered: isEnteredWorkspace,
   getToken,
   navigate: browserNavigate,
 });
@@ -57,9 +60,10 @@ export function loadWorkspaces(): Promise<LoadWorkspacesResult> {
 }
 
 export function switchWorkspace(slug: string): Promise<SwitchResult> {
+  invalidateRenewal();
   return switcher.switchWorkspace(slug);
 }
 
-export function bootstrapWorkspace(slug?: string): Promise<BootstrapResult> {
-  return switcher.bootstrapWorkspace(slug);
+export function bootstrapWorkspace(slug?: string, initial?: InitialWorkspaces): Promise<BootstrapResult> {
+  return switcher.bootstrapWorkspace(slug, initial);
 }

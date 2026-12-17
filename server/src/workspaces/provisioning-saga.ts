@@ -30,6 +30,7 @@ export type ProvisioningStage =
 
 export type ProvisioningWorkspaceRecord = Readonly<{
   id: StringRecordId;
+  poolVersion?: number;
   dbName: string;
   slug: string;
   name: string;
@@ -424,9 +425,17 @@ export async function runProvisioningQuotaSaga(
       );
     }
 
+    // 备用库种子的初始用量由 TiKV 集成测试在写入 owner 前逐项对照。
+    // DEFINE 后已取得可信账本时，无需再排空写入并执行无变化的 REBUILD。
     if (!isReadyLedger(info)) {
+      const rebuildStart = performance.now();
       await options.assertOwned?.(workspace);
-      await native.rebuild(workspace.dbName);
+      const rebuild = await native.rebuild(workspace.dbName);
+      if (workspace.poolVersion !== undefined && rebuild.operation === "rebuild_quota") console.info("[reserve] quota rebuild", {
+        changed: rebuild.changed, before: rebuild.before.ledger_state, after: rebuild.after.ledger_state,
+        engineMs: Number(rebuild.duration_ms), scanned: rebuild.scanned,
+        dbName: workspace.dbName, elapsedMs: Math.round(performance.now() - rebuildStart),
+      });
       await options.assertOwned?.(workspace);
       info = await native.info(workspace.dbName);
     }

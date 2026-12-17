@@ -52,10 +52,6 @@ function switchIssue(result: Extract<SwitchResult, { ok: false }>): WorkspaceIss
   return { key: "switchFailed", detail: result.message };
 }
 
-function currentWorkspace(state: SwitchWorkspacePanelState): WorkspaceListItem | null {
-  return state.workspaces.find((ws) => ws.dbName === state.currentDbName) ?? null;
-}
-
 export function createSwitchWorkspacePanelController(deps: SwitchWorkspacePanelDeps) {
   return {
     async reload(state: SwitchWorkspacePanelState): Promise<SwitchWorkspacePanelState> {
@@ -115,10 +111,6 @@ export function createSwitchWorkspacePanelController(deps: SwitchWorkspacePanelD
       state: SwitchWorkspacePanelState,
       slug: string,
     ): Promise<SwitchWorkspacePanelState> {
-      if (currentWorkspace(state)?.slug === slug) {
-        return { ...state, open: false, switching: null, error: null };
-      }
-
       const switchingState = { ...state, switching: slug, error: null };
       const result = await deps.switchWorkspace(slug);
 

@@ -2,8 +2,8 @@ import { Surreal, type SurrealSession } from "surrealdb";
 import { env } from "../env";
 import { retryAtomicConflict } from "./atomic-conflict-retry";
 import { instrumentSurrealQuery } from "./query-logging";
-import { createRootSessionPool, withScopedRootSessions } from "./root-session-pool";
-import { closeSurrealBounded, createServerSurreal } from "./surreal-close";
+import { closeRootSessionBounded, createRootSessionPool, withScopedRootSessions } from "./root-session-pool";
+import { closeSurrealBounded, createServerSurreal, RootDrainActivity } from "./surreal-close";
 
 /**
  * root 连接状态机（生产 /health 假阴性卡死修复）。
@@ -26,7 +26,8 @@ export type RootConnectionState = "disconnected" | "connecting" | "connected";
 
 export type RootConnectionManagerOptions = {
   /** 连接工厂（测试注入假连接；生产为 createServerSurreal）。 */
-  createSurreal?: () => Surreal;
+  createSurreal?: (activity: RootDrainActivity) => Surreal;
+  drainTimeoutMs?: number;
   /** 日志/查询埋点标签（业务连接为 root，/health 专用探测连接为 health-probe）。 */
   label?: string;
   /** 单次 connect() 的超时（握手挂起时放弃并换尝试）。 */
@@ -60,6 +61,8 @@ export type ExerciseDisconnectResult =
 const DEFAULT_BACKOFF_MS = [1000, 2000, 5000, 10000, 15000] as const;
 const DEFAULT_CONNECT_TIMEOUT_MS = 3000;
 const DEFAULT_MIN_RECONNECT_INTERVAL_MS = 1000;
+const DRAIN_POLL_MS = 2000;
+const ROOT_DRAIN_TIMEOUT_MS = 30_000;
 /** worker 环路报错后的探针节流：真实查询一次根连接。 */
 const WORKER_ERROR_PROBE_THROTTLE_MS = 10_000;
 /** 退避 jitter 幅度（±20%），避免多实例同步重连。 */
@@ -109,15 +112,19 @@ export async function removeRootWorkspaceDatabase(database: string, getConnectio
   });
 }
 
-export function createRootSessionSource(getConnection: () => Surreal = getRootConnection) {
+export function createRootSessionSource(
+  getConnection?: () => Surreal,
+  getPrototype?: () => SurrealSession,
+) {
+  if (!getConnection || !getPrototype) return { newSession: (signal?: AbortSignal) => manager.borrowSession(signal) };
   return {
     async newSession(signal?: AbortSignal) {
-      // forkSession（不是 newSession）：fork 会克隆当前会话的 namespace/database/
-      // authentication state，派生出的 session 仍以 root 身份登录；newSession 派生的是
-      // 一条**未认证**的全新会话，匿名身份受 PERMISSIONS 限制看不到任何数据
-      // （SELECT 返回 [[]]），导致 listWorkspaces 等永远查不到行。
+      // fork 的原型必须是未选择 namespace/database 的会话。SDK forkSession 恢复克隆
+      // 状态时先回放 USE 再恢复认证；若原型已选库，--deny-guests 会把这次未认证 USE
+      // 拒为 Method not allowed。原型在 root 连接认证后、root 自己选库前派生，
+      // 因此这里的 fork 只恢复认证态；目标库由下方显式 use() 在认证后选择。
       const connection = getConnection();
-      const session = await connection.forkSession();
+      const session = await getPrototype().forkSession();
       const use = session.use.bind(session);
       session.use = async (scope) => {
         signal?.throwIfAborted();
@@ -150,21 +157,26 @@ export function nextBackoffDelayMs(
 }
 
 export class RootConnectionManager {
-  private readonly createSurreal: () => Surreal;
+  private readonly createSurreal: (activity: RootDrainActivity) => Surreal;
   private readonly label: string;
   private readonly connectTimeoutMs: number;
   private readonly minReconnectIntervalMs: number;
   private readonly backoffMs: readonly number[];
   private readonly now: () => number;
   private readonly random: () => number;
-  private readonly pool = createRootSessionPool(
-    createRootSessionSource(() => this.getConnection()),
-  );
+  private readonly drainTimeoutMs: number;
+  private generation?: {
+    activity: RootDrainActivity;
+    source: ReturnType<typeof createRootSessionSource>;
+    pool: ReturnType<typeof createRootSessionPool<SurrealSession>>;
+  };
 
   private connection: Surreal | null = null;
+  private sessionPrototype: SurrealSession | null = null;
   private state: RootConnectionState = "disconnected";
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private drainTimer: ReturnType<typeof setTimeout> | null = null;
   /** 单飞：同一时刻至多一个进行中的连接尝试。 */
   private inFlight: Promise<boolean> | null = null;
   private connectAbort: AbortController | null = null;
@@ -175,11 +187,13 @@ export class RootConnectionManager {
   /** 受控演练的重连抑制窗口：此前任何路径都不允许发起连接尝试。 */
   private reconnectNotBefore = 0;
   private closing = false;
+  private pendingSessionPrototype: SurrealSession | null = null;
 
   constructor(options: RootConnectionManagerOptions = {}) {
     this.createSurreal = options.createSurreal ?? createServerSurreal;
     this.label = options.label ?? "root";
     this.connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
+    this.drainTimeoutMs = options.drainTimeoutMs ?? ROOT_DRAIN_TIMEOUT_MS;
     this.minReconnectIntervalMs =
       options.minReconnectIntervalMs ?? DEFAULT_MIN_RECONNECT_INTERVAL_MS;
     this.backoffMs = options.backoffMs ?? DEFAULT_BACKOFF_MS;
@@ -191,7 +205,7 @@ export class RootConnectionManager {
     return {
       state: this.state,
       reconnectAttempts: this.reconnectAttempts,
-      poolSize: this.pool.size(),
+      poolSize: this.generation?.pool.size() ?? 0,
     };
   }
 
@@ -206,6 +220,13 @@ export class RootConnectionManager {
       throw new Error("SurrealDB root connection is not initialized");
     }
     return this.connection;
+  }
+
+  getSessionPrototype(): SurrealSession {
+    if (!this.sessionPrototype) {
+      throw new Error("SurrealDB root session prototype is not initialized");
+    }
+    return this.sessionPrototype;
   }
 
   /**
@@ -233,7 +254,40 @@ export class RootConnectionManager {
   }
 
   async getDatabaseSession(database: string, namespace = env.SURREAL_NS) {
-    return this.pool.get(database, namespace);
+    const generation = this.currentGeneration();
+    return generation.activity.run(() => generation.pool.get(database, namespace));
+  }
+
+  private currentGeneration() {
+    if (!this.generation) throw new Error("SurrealDB root connection is not initialized");
+    return this.generation;
+  }
+
+  async borrowSession(signal?: AbortSignal): Promise<SurrealSession> {
+    const { activity, source } = this.currentGeneration();
+    const release = activity.borrow();
+    try {
+      const session = await source.newSession(signal);
+      const close = session.closeSession.bind(session);
+      session.closeSession = async () => {
+        try {
+          await close();
+        } finally {
+          release();
+        }
+      };
+      return session;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
+
+  withDatabaseSessions<TResult>(
+    run: (get: (database: string, namespace: string) => Promise<SurrealSession>) => Promise<TResult>,
+  ): Promise<TResult> {
+    const { activity, source } = this.currentGeneration();
+    return activity.run(() => withScopedRootSessions(source, run));
   }
 
   /**
@@ -292,6 +346,10 @@ export class RootConnectionManager {
     this.lifecycle += 1;
     const pending = this.inFlight;
     this.connectAbort?.abort();
+    if (this.drainTimer) {
+      clearTimeout(this.drainTimer);
+      this.drainTimer = null;
+    }
 
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
@@ -299,12 +357,17 @@ export class RootConnectionManager {
     }
 
     const db = this.connection;
+    const prototype = this.sessionPrototype;
+    const generation = this.generation;
+    this.generation = undefined;
     this.connection = null;
+    this.sessionPrototype = null;
     this.state = "disconnected";
 
     // SDK 的 closeSession 会派发 detach RPC；必须先结束会话，再关底层 socket。
     // 并行关闭会让已派发的 detach 永远等不到响应，卡住整个 shutdown。
-    await this.pool.closeAll();
+    await generation?.pool.closeAll();
+    if (prototype) await closeRootSessionBounded(prototype);
     if (db) await closeSurrealBounded(db);
     await pending;
   }
@@ -439,10 +502,41 @@ export class RootConnectionManager {
     }, delay);
   }
 
-  private async connectOnce(timeoutMs: number): Promise<boolean> {
+  private scheduleDrainProbe(): void {
+    if (this.closing || this.drainTimer || typeof this.connection?.version !== "function") return;
+    this.drainTimer = setTimeout(() => {
+      this.drainTimer = null;
+      const current = this.connection;
+      void (async () => {
+        let timeout: ReturnType<typeof setTimeout> | undefined;
+        try {
+          if (!current || this.closing || this.inFlight || this.state !== "connected") return;
+          const { version } = await Promise.race([
+            current.version(),
+            new Promise<{ version: string }>((resolve) => {
+              timeout = setTimeout(() => resolve({ version: "" }), DRAIN_POLL_MS);
+            }),
+          ]);
+          if (/[+.]draining$/.test(version) && this.connection === current && !this.inFlight && !this.closing) {
+            this.inFlight = this.connectOnce(this.connectTimeoutMs, current);
+            await this.inFlight;
+          }
+        } catch {
+          // A failed drain probe is not a failed application query.
+        } finally {
+          clearTimeout(timeout);
+          this.scheduleDrainProbe();
+        }
+      })();
+    }, DRAIN_POLL_MS);
+    this.drainTimer.unref?.();
+  }
+
+  private async connectOnce(timeoutMs: number, draining?: Surreal): Promise<boolean> {
     this.lastAttemptAt = this.now();
-    this.state = "connecting";
-    const db = this.createSurreal();
+    if (!draining) this.state = "connecting";
+    const activity = new RootDrainActivity();
+    const db = this.createSurreal(activity);
     const lifecycle = this.lifecycle;
     const abort = new AbortController();
     this.connectAbort = abort;
@@ -481,11 +575,18 @@ export class RootConnectionManager {
             await db.connect(env.SURREAL_URL, {
               reconnect: false,
               authentication: rootAuthentication,
-              namespace: env.SURREAL_NS,
-              database: "_system",
             });
             if (invalidated()) throw new Error(`SurrealDB ${this.label} connection attempt cancelled`);
+            if (draining && /[+.]draining$/.test((await db.version()).version)) {
+              throw new Error("SurrealDB replacement is also draining");
+            }
+            // 在 root 默认会话选库前派生未 scoped 的原型。之后所有库会话都从该原型 fork，
+            // 避免 SDK 在 fork 恢复阶段先以未认证身份回放 USE（--deny-guests 下必失败）。
+            const sessionPrototype = await db.forkSession();
+            if (invalidated()) throw new Error(`SurrealDB ${this.label} connection attempt cancelled`);
             await db.use({ namespace: env.SURREAL_NS, database: "_system" });
+            if (invalidated()) throw new Error(`SurrealDB ${this.label} connection attempt cancelled`);
+            this.pendingSessionPrototype = sessionPrototype;
           } finally {
             // SDK 握手可能在超时/close 后迟到完成，再次关闭以免留下活连接。
             if (invalidated()) await closeCandidate();
@@ -500,19 +601,35 @@ export class RootConnectionManager {
       clearTimeout(timeout);
 
       const previousConnection = this.connection;
+      const previousPrototype = this.sessionPrototype;
+      const previousGeneration = this.generation;
       // 先切换引用再关闭旧连接：旧实例 close() 会发布 disconnected，
       // 此时身份已不等于当前连接，处理器会忽略（陈旧事件隔离）。
       this.connection = instrumentSurrealQuery(db, {
         source: `server:${this.label}`,
         initialScope: { namespace: env.SURREAL_NS, database: "_system" },
       });
+      this.sessionPrototype = this.pendingSessionPrototype;
+      const prototype = this.getSessionPrototype();
+      const source = createRootSessionSource(() => db, () => prototype);
+      this.generation = { activity, source, pool: createRootSessionPool(source) };
+      this.pendingSessionPrototype = null;
       this.state = "connected";
       this.reconnectAttempts = 0;
+      this.scheduleDrainProbe();
       console.info(`[surrealdb] ${this.label} connected`, { url: env.SURREAL_URL, namespace: env.SURREAL_NS });
 
-      await this.pool.closeAll();
-      if (previousConnection && previousConnection !== db) {
-        await closeSurrealBounded(previousConnection);
+      if (previousConnection && previousConnection !== db && previousGeneration) {
+        const timer = setTimeout(() => {
+          console.warn(`[surrealdb] ${this.label} root drain timed out; retaining active sessions and RPCs`);
+        }, this.drainTimeoutMs);
+        timer.unref?.();
+        void previousGeneration.activity.waitForIdle().then(async () => {
+          clearTimeout(timer);
+          await previousGeneration.pool.closeAll();
+          if (previousPrototype) await closeRootSessionBounded(previousPrototype);
+          await closeSurrealBounded(previousConnection);
+        });
       }
       return !this.closing && this.lifecycle === lifecycle && this.connection === db;
     } catch (error) {
@@ -560,6 +677,10 @@ export function getRootConnection(): Surreal {
   return manager.getConnection();
 }
 
+export function getRootSessionPrototype(): SurrealSession {
+  return manager.getSessionPrototype();
+}
+
 export function getStableRootConnection(): Surreal {
   return manager.getStableConnection();
 }
@@ -571,7 +692,7 @@ export function getRootDatabaseSession(database: string, namespace = env.SURREAL
 export function withRootDatabaseSessions<TResult>(
   run: (get: (database: string, namespace: string) => Promise<SurrealSession>) => Promise<TResult>,
 ): Promise<TResult> {
-  return withScopedRootSessions(createRootSessionSource(), run);
+  return manager.withDatabaseSessions(run);
 }
 
 export function checkRootConnection(timeoutMs = 5000): Promise<boolean> {

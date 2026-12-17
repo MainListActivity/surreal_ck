@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Hono } from "hono";
 import type { MiddlewareHandler } from "hono";
-import type { Surreal } from "surrealdb";
+import { QueryError, type Surreal } from "surrealdb";
 import { AI_CHAT_ACTION_KEY, createDefaultAiContextSnapshot } from "@surreal-ck/shared";
 import type { AppBindings } from "../hono-types";
 import { handleError } from "../middleware/error";
@@ -720,6 +720,122 @@ describe("LCA14 legal_research_ai 灰度开关", () => {
   });
 });
 
+
+describe("GET /api/chat/runs/:runId/result", () => {
+  const runId = "4fbbac27-20a3-4cc7-a6e5-f1d974b08393";
+  const url = "/api/chat/runs/" + runId + "/result";
+  const message = {
+    id: "synthetic-final", role: "assistant" as const, content: "合成已交付结果",
+    createdAt: "2026-12-01T00:00:00.000Z", context: createDefaultAiContextSnapshot(),
+  };
+  const event = { kind: "done" as const, runId, message, toolCalls: [] };
+
+  async function fixture(initial: DeliveryRow["status"] = "running", platformEvidence = false, terminal = true) {
+    const deliveries = new ChatDeliveryStore("b".repeat(64));
+    const row: DeliveryRow = { run_id: runId, nonce: "n1", request_hash: "h1", status: initial,
+      ...(initial === "complete" && terminal ? { run_diagnostic: { runId, reason: "success" } } : {}) };
+    if (initial === "complete") await deliveries.save({
+      async query(sql, params) {
+        if (sql.includes("UPDATE chat_delivery")) row.envelope = params?.envelope as string;
+        return [[row]];
+      },
+    } as unknown as Surreal, "ws_demo", testUser.subject, { event, proofs: platformEvidence
+      ? [{ authorization: { kind: "ready", workspaceId: "ws_demo" }, platform: [], private: [] }]
+      : [] });
+
+    const service = stubService();
+    const registry = createRunRegistry();
+    const { streamToken } = registry.register({ runId, ownerSubject: testUser.subject, ownerDatabase: "ws_demo" });
+    const ledger: string[] = [];
+    const queries: string[] = [];
+    function caller(opts: { rowVisible?: boolean; active?: boolean; subject?: string; db?: string; anonymous?: boolean } = {}) {
+      return makeApp({
+        deliveries, registry, service,
+        requireUser: opts.anonymous ? "real" : () => async (c, next) => {
+          c.set("user", { ...testUser, subject: opts.subject ?? testUser.subject, raw: { ...testUser.raw, db: opts.db ?? "ws_demo" } });
+          await next();
+        },
+        sessionFactory: async () => ({
+          async close() {},
+          async query(sql: string, params: Record<string, unknown>) {
+            queries.push(sql);
+            if (sql.includes("FROM chat_delivery")) {
+              expect(sql).toContain("owner_user = fn::current_user()");
+              expect(sql).toContain("disabled_at");
+              expect(params.runId).toBe(runId);
+              return [opts.rowVisible === false ? [] : [row]];
+            }
+            if (sql.startsWith("RETURN fn::current_user()")) return [opts.active !== false];
+            throw new Error("Unexpected query in read-only result path");
+          },
+        } as unknown as Surreal),
+        allowance: {
+          async reserve() { ledger.push("reserve"); return { metered: true }; },
+          async finishByRun() { ledger.push("finish"); },
+        },
+      });
+    }
+    return {caller, streamToken, registry, ledger, service, queries};
+  }
+
+  test.each(["running", "suspended", "failed"] as const)("%s 只给 204，看不到挂起详情，不换票", async (status) => {
+    const f = await fixture(status);
+    const result = await f.caller().request(url);
+    expect(result.status).toBe(204);
+    expect(await result.text()).toBe("");
+    expect(result.headers.get("cache-control")).toBe("private, no-store");
+    expect(f.queries).toHaveLength(1);
+    expect(f.registry.resolveStreamToken({ runId, streamToken: f.streamToken })).toBeDefined();
+    expect(f.service.startCalls).toEqual([]);
+    expect(f.service.resumeCalls).toEqual([]);
+    expect(f.ledger).toEqual([]);
+  });
+
+  test("正文已落盘、原轮成功收尾尚未确认时仍为 204", async () => {
+    const f = await fixture("complete", false, false);
+    const response = await f.caller().request(url);
+    expect(response.status).toBe(204);
+    expect(await response.text()).toBe("");
+    expect(f.ledger).toEqual([]);
+  });
+
+  test("本人并发查回已提交终态，零业务写入、零新轮、零换票或额度操作", async () => {
+    const f = await fixture("complete");
+    const app = f.caller();
+    const results = await Promise.all([app.request(url), app.request(url)]);
+    expect(results.map((r) => r.status)).toEqual([200, 200]);
+    expect(results.map((r) => r.headers.get("cache-control"))).toEqual(["private, no-store", "private, no-store"]);
+    expect(await Promise.all(results.map((r) => r.json()))).toEqual([event, event]);
+    expect(f.queries).toHaveLength(4);
+    expect(f.registry.resolveStreamToken({ runId, streamToken: f.streamToken })).toBeDefined();
+    expect(f.service.startCalls).toEqual([]);
+    expect(f.service.resumeCalls).toEqual([]);
+    expect(f.ledger).toEqual([]);
+  });
+
+  test("已交付不绕过当前证据授权：复核不可用时不返回正文", async () => {
+    const f = await fixture("complete", true);
+    const response = await f.caller().request(url);
+    expect(response.status).toBe(409);
+    expect(await response.text()).not.toContain(message.content);
+    expect(f.ledger).toEqual([]);
+  });
+
+  test("未认证、他人、停用 caller 或错误库均无正文；密文绑定身份和工作区", async () => {
+    const f = await fixture("complete");
+    const cases = [
+      [{ anonymous: true }, 401], [{ rowVisible: false }, 403],
+      [{ active: false }, 409], [{ subject: "other" }, 409], [{ db: "ws_other" }, 409],
+    ] as const;
+    await Promise.all(cases.map(async ([options, status]) => {
+      const response = await f.caller(options).request(url);
+      expect(response.status).toBe(status);
+      expect(await response.text()).not.toContain(message.content);
+    }));
+    expect(f.ledger).toEqual([]);
+  });
+});
+
 describe("POST /api/chat/runs/:runId/recover", () => {
   const deliveries = new ChatDeliveryStore("a".repeat(64));
   const writeConfirmPayload = {
@@ -784,6 +900,173 @@ describe("POST /api/chat/runs/:runId/recover", () => {
     expect(service.startCalls).toEqual([]);
     expect(service.resumeCalls).toEqual([]);
     expect(usageCalls).toEqual([]);
+  });
+
+  test("快照终态 failed 且有栅栏覆盖但无写凭据：409 chat-run-rerun-safe——服务端证明可安全重跑", async () => {
+    const base = recoverSession({
+      deliveryStatus: "failed",
+      workflowRow: { status: "failed", state: { context: {} } },
+    });
+    const inner0 = base.session;
+    const session = {
+      close: inner0.close,
+      async query(sql: string, params?: Record<string, unknown>) {
+        // 覆盖证明：研究类 suspend 的 pending 栅栏行——受栅栏覆盖但从未确认任何业务写
+        if (sql.includes("FROM chat_write_fence")) return [[{ status: "pending", consumed_by: null }]];
+        return inner0.query(sql, params);
+      },
+    } as unknown as Surreal;
+    const service = stubService();
+    const usageCalls: string[] = [];
+    const app = makeApp({
+      deliveries, service, sessionFactory: async () => session,
+      allowance: {
+        async reserve() { usageCalls.push("reserve"); return { metered: true }; },
+        async resume() { usageCalls.push("resume"); return { metered: true }; },
+        async finishByRun() { usageCalls.push("finish"); },
+      },
+    });
+    const res = await app.request("/api/chat/runs/run-1/recover", { method: "POST" });
+    expect(res.status).toBe(409);
+    const body = await res.json() as { error: { code: string } };
+    expect(body.error.code).toBe("chat-run-rerun-safe");
+    // 核对动作本身零预留零启动
+    expect(usageCalls).toEqual([]);
+    expect(service.startCalls).toEqual([]);
+  });
+
+  test("快照终态 failed 但存在 consumed 写栅栏（写已提交）：409 歧义码——绝不放行重生成", async () => {
+    const base = recoverSession({
+      deliveryStatus: "failed",
+      workflowRow: { status: "failed", state: { context: {} } },
+    });
+    const inner = base.session;
+    const session = {
+      close: inner.close,
+      async query(sql: string, params?: Record<string, unknown>) {
+        if (sql.includes("FROM chat_write_fence")) return [[{ status: "consumed", consumed_by: "write-confirmed" }]];
+        return inner.query(sql, params);
+      },
+    } as unknown as Surreal;
+    const app = makeApp({ deliveries, sessionFactory: async () => session });
+    const res = await app.request("/api/chat/runs/run-1/recover", { method: "POST" });
+    expect(res.status).toBe(409);
+    const body = await res.json() as { error: { code: string } };
+    // 结果未知档：不是 rerun-safe——写已提交，新轮会并提同一业务动作
+    expect(body.error.code).toBe("chat-run-not-running");
+  });
+
+  test("旧轮无任何栅栏记录（栅栏部署前）：查不到记录≠安全——409 歧义码，零预留零新轮", async () => {
+    const { session } = recoverSession({
+      deliveryStatus: "failed",
+      workflowRow: { status: "failed", state: { context: {} } },
+    });
+    // recoverSession 对 chat_write_fence 默认返回空集——正是「旧轮零栅栏行」的形态，
+    // 但旧轮可能写过业务数据（栅栏部署前不受覆盖），绝不可当可安全重生成。
+    const service = stubService();
+    const usageCalls: string[] = [];
+    const app = makeApp({
+      deliveries, service, sessionFactory: async () => session,
+      allowance: {
+        async reserve() { usageCalls.push("reserve"); return { metered: true }; },
+        async resume() { usageCalls.push("resume"); return { metered: true }; },
+        async finishByRun() { usageCalls.push("finish"); },
+      },
+    });
+    const res = await app.request("/api/chat/runs/run-1/recover", { method: "POST" });
+    expect(res.status).toBe(409);
+    const body = await res.json() as { error: { code: string } };
+    expect(body.error.code).toBe("chat-run-not-running");
+    expect(body.error.code).not.toBe("chat-run-rerun-safe");
+    expect(usageCalls).toEqual([]);
+    expect(service.startCalls).toEqual([]);
+  });
+
+  test("写凭据查询报错 ≠ 查无记录：409 歧义码——绝不放行重生成，零预留零新轮", async () => {
+    const base = recoverSession({
+      deliveryStatus: "failed",
+      workflowRow: { status: "failed", state: { context: {} } },
+    });
+    const inner = base.session;
+    const session = {
+      close: inner.close,
+      async query(sql: string, params?: Record<string, unknown>) {
+        if (sql.includes("FROM chat_write_fence")) throw new Error("connection lost mid-read");
+        return inner.query(sql, params);
+      },
+    } as unknown as Surreal;
+    const service = stubService();
+    const usageCalls: string[] = [];
+    const app = makeApp({
+      deliveries, service, sessionFactory: async () => session,
+      allowance: {
+        async reserve() { usageCalls.push("reserve"); return { metered: true }; },
+        async resume() { usageCalls.push("resume"); return { metered: true }; },
+        async finishByRun() { usageCalls.push("finish"); },
+      },
+    });
+    const res = await app.request("/api/chat/runs/run-1/recover", { method: "POST" });
+    expect(res.status).toBe(409);
+    const body = await res.json() as { error: { code: string } };
+    expect(body.error.code).toBe("chat-run-not-running");
+    expect(body.error.code).not.toBe("chat-run-rerun-safe");
+    expect(usageCalls).toEqual([]);
+    expect(service.startCalls).toEqual([]);
+  });
+
+  test("已确认写但栅栏已推进 resumed（续跑后失败）：409 歧义码——不误开新轮、不预留新额度", async () => {
+    const base = recoverSession({
+      deliveryStatus: "failed",
+      workflowRow: { status: "failed", state: { context: {} } },
+    });
+    const inner = base.session;
+    const session = {
+      close: inner.close,
+      async query(sql: string, params?: Record<string, unknown>) {
+        // consumed → resumed 是写确认续跑后的真实落点：只查 consumed 的实现会把这条漏掉
+        if (sql.includes("FROM chat_write_fence")) return [[{ status: "resumed", consumed_by: "write-confirmed" }]];
+        return inner.query(sql, params);
+      },
+    } as unknown as Surreal;
+    const service = stubService();
+    const usageCalls: string[] = [];
+    const app = makeApp({
+      deliveries, service, sessionFactory: async () => session,
+      allowance: {
+        async reserve() { usageCalls.push("reserve"); return { metered: true }; },
+        async resume() { usageCalls.push("resume"); return { metered: true }; },
+        async finishByRun() { usageCalls.push("finish"); },
+      },
+    });
+    const res = await app.request("/api/chat/runs/run-1/recover", { method: "POST" });
+    expect(res.status).toBe(409);
+    const body = await res.json() as { error: { code: string } };
+    expect(body.error.code).toBe("chat-run-not-running");
+    expect(body.error.code).not.toBe("chat-run-rerun-safe");
+    expect(usageCalls).toEqual([]);
+    expect(service.startCalls).toEqual([]);
+  });
+
+  test("真实挂起：交付行 suspended 但决策快照缺失——409 歧义码，零预留零新轮", async () => {
+    const { session } = recoverSession({ deliveryStatus: "suspended", workflowRow: null });
+    const service = stubService();
+    const usageCalls: string[] = [];
+    const app = makeApp({
+      deliveries, service, sessionFactory: async () => session,
+      allowance: {
+        async reserve() { usageCalls.push("reserve"); return { metered: true }; },
+        async resume() { usageCalls.push("resume"); return { metered: true }; },
+        async finishByRun() { usageCalls.push("finish"); },
+      },
+    });
+    const res = await app.request("/api/chat/runs/run-1/recover", { method: "POST" });
+    expect(res.status).toBe(409);
+    const body = await res.json() as { error: { code: string } };
+    expect(body.error.code).toBe("chat-run-not-running");
+    expect(body.error.code).not.toBe("chat-run-rerun-safe");
+    expect(usageCalls).toEqual([]);
+    expect(service.startCalls).toEqual([]);
+    expect(service.resumeCalls).toEqual([]);
   });
 
   test("suspended run：返回持久化 suspendPayload，前端据此重渲染确认卡（不连 stream、不消费决策）", async () => {
@@ -881,6 +1164,50 @@ describe("POST /api/chat/runs/:runId/recover", () => {
     expect(body.streamToken).toBeTruthy();
     expect(body.streamUrl).toBe("/api/chat/stream?runId=run-1");
     expect(registry.resolveStreamToken({ runId: "run-1", streamToken: body.streamToken })?.ownerSubject).toBe(testUser.subject);
+  });
+
+  test("续跑窗口事务冲突只允许核对原轮，决策复原、零新轮和零扣费", async () => {
+    const { session: fenceSession, fence } = makeFenceSession();
+    const workflow = { status: "suspended", state: { suspendedPaths: { "execute-one": [0] }, context: {
+      "execute-one": { status: "suspended", suspendPayload: writeConfirmPayload, suspendedAt: 1 },
+    } } };
+    let attempts = 0;
+    const session = {
+      close: async () => {},
+      async query(sql: string, params?: Record<string, unknown>) {
+        if (sql.includes("UPDATE workflow_run SET resume_fence")) {
+          attempts++;
+          throw new QueryError({ code: -32000, message: "Transaction conflict: PRIVATE_TRACE_FIXTURE" });
+        }
+        if (sql.includes("FROM chat_delivery")) return [[{ run_id: "run-1", status: "suspended" }]];
+        if (sql.includes("FROM workflow_run")) return [[workflow]];
+        if (sql.includes("RETURN fn::current_user() != NONE")) return [true];
+        return fenceSession.query(sql, params);
+      },
+    } as unknown as Surreal;
+    const service = stubService();
+    const usage: string[] = [];
+    const app = makeApp({ deliveries, service, sessionFactory: async () => session,
+      allowance: { async reserve(){ usage.push("reserve"); return { metered: true }; },
+        async resume(){ usage.push("resume"); return { metered: true }; },
+        async finishByRun(){ usage.push("finish"); } },
+    });
+    const r = await app.request("/api/chat/runs/run-1/resume", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ runId: "run-1", decision: { kind: "write-rejected" } }),
+    });
+    expect(r.status).toBe(409);
+    const result = await r.text();
+    expect(JSON.parse(result).error.code).toBe("chat-resume-window-busy");
+    expect(result).not.toContain("PRIVATE_TRACE_FIXTURE");
+    expect(attempts).toBe(1);
+    expect(fence.status).toBe("pending");
+    const recovered = await app.request("/api/chat/runs/run-1/recover", { method: "POST" });
+    expect(recovered.status).toBe(200);
+    expect(await recovered.json()).toMatchObject({ runId: "run-1", suspended: { kind: "await-write-confirm" } });
+    expect(usage).toEqual([]);
+    expect(service.startCalls).toEqual([]);
+    expect(service.resumeCalls).toEqual([]);
   });
 
   test("跨节点续跑已受理后，旧 origin 不重挂旧执行段或返回旧卡", async () => {
@@ -1011,10 +1338,17 @@ describe("PG-1：终态诊断快照持久化（有界 best-effort）", () => {
     expect(Date.now() - startedAt).toBeLessThan(2000);
     expect(res.status).toBe(200);
 
+    expect(res.headers.get("server-timing")).toMatch(/^ai_origin;dur=\d+\.\d$/);
     const diagWrite = queries.find((q) => q.sql.includes("run_diagnostic"));
     expect(diagWrite).toBeDefined();
     const snapshot = diagWrite?.params?.diag as { reason?: string; inFlight?: Array<{ name: string; phase: string }> } | undefined;
     expect(snapshot?.reason).toBe("failed");
+    const timed = snapshot as typeof snapshot & { latency?: { stages: Record<string, number>; models: unknown[] } };
+    expect(timed?.latency?.stages.oidcVerified).toEqual(expect.any(Number));
+    expect(timed?.latency?.stages.callerVerified).toEqual(expect.any(Number));
+    expect(timed?.latency?.stages.allowanceReserved).toEqual(expect.any(Number));
+    expect(timed?.latency?.models).toEqual([]); // 测试服务不调用上游
+
     expect(snapshot?.inFlight?.[0]?.name).toBe("analyzeRow");
     expect(snapshot?.inFlight?.[0]?.phase).toBe("tool");
     // 脱敏自检：快照里不允许出现参数值/SQL 原文。

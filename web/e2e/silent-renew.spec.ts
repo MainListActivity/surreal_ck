@@ -226,11 +226,11 @@ test("负例四·丢 cookie（IdP 会话失效）：error=login_required → 安
   expect(state.authorizeRequests).toBe(1);
 });
 
-test("负例五·换票上游 5xx：归 transient 网络类，留给下周期重试", async ({ page }) => {
+test("负例五·换票上游 5xx：明确归 upstream，单次兑换不自动重试", async ({ page }) => {
   state.tokenMode = "network_error";
   const result = await runInPage(page);
-  expect(result.kind).toBe("transient");
-  expect(result.reason).toContain("token_exchange");
+  expect(result).toEqual({ kind: "upstream" });
+  expect(state.tokenRequests).toBe(1);
 });
 
 test("负例六·id_token 正常但 access token 换主体：零写入、零重认证（dot 二轮）", async ({ page }) => {

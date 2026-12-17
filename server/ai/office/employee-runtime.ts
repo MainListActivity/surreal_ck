@@ -360,8 +360,6 @@ export function createEmployeeRuntime(deps: EmployeeRuntimeDeps): EmployeeRuntim
     try {
       await db.connect(deps.surrealUrl, {
         reconnect: deps.reconnect ?? DEFAULT_RECONNECT,
-        namespace: deps.namespace,
-        database: target.database,
       });
       await db.signin({
         namespace: deps.namespace,

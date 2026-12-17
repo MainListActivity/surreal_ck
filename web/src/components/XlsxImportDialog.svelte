@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { modalDialog } from "../lib/modal-dialog";
   import { editorCatalog } from "../lib/i18n/editor";
   import { localeTag } from "../lib/i18n/locale";
   import { FileSpreadsheet, X } from "@lucide/svelte";
@@ -29,7 +30,7 @@
       sheet: ParsedXlsxSheet,
       batch?: { id: string; sheetName: string },
       mappings?: TemplateImportMapping[],
-    ) => Promise<{ importedCount: number; skippedCount: number }>;
+    ) => Promise<{ importedCount: number; skippedCount: number; outcomeUnknownCount?: number }>;
   };
 
   let {
@@ -173,7 +174,9 @@
       return;
     }
     error = null;
-    await controller.confirm();
+    const run = controller.confirm();
+    view = controller.snapshot;
+    await run;
     view = controller.snapshot;
   }
 
@@ -235,16 +238,17 @@
   }
 
   function close(): void {
+    if (controller.snapshot.importing) return;
     controller.cancel();
     onclose?.();
   }
 </script>
 
 <div class="overlay" role="presentation">
-  <div class="dialog" role="dialog" lang={localeTag($editorCatalog.language)} aria-modal="true" aria-labelledby="xlsx-import-title">
+  <div class="dialog" role="dialog" use:modalDialog={{ onescape: close }} lang={localeTag($editorCatalog.language)} aria-modal="true" aria-labelledby="xlsx-import-title" data-refresh-busy={view.importing}>
     <header>
       <div class="title"><FileSpreadsheet size={20} /><div><h2 id="xlsx-import-title">{finished ? $editorCatalog.messages.xlsxImportComplete : $editorCatalog.messages.xlsxImport}</h2><p>{parsed.fileName}</p></div></div>
-      <button class="icon" type="button" aria-label={$editorCatalog.messages.xlsxCloseWizard} onclick={close}><X size={18} /></button>
+      <button class="icon" type="button" aria-label={$editorCatalog.messages.xlsxCloseWizard} disabled={view.importing} onclick={close}><X size={18} /></button>
     </header>
 
     {#if finished}

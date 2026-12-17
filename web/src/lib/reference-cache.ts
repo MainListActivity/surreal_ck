@@ -1,3 +1,4 @@
+import { editorRuntime } from "./i18n/editor-runtime";
 import type { RecordIdString, ReferenceTargetOption, ReferenceTargetPreview } from "@surreal-ck/shared/dto";
 import { isLikelyRecordId, toRecordId } from "./record-id";
 import type { SurrealConn } from "./surreal";
@@ -107,7 +108,7 @@ export async function resolveReferences(
     for (const id of tbIds) {
       const record = found.get(id);
       if (!record) {
-        out.push({ id: id as RecordIdString, table: tb, primaryLabel: "已删除的记录", missing: true, preview: [] });
+        out.push({ id: id as RecordIdString, table: tb, primaryLabel: editorRuntime().deletedRecord, missing: true, preview: [] });
         continue;
       }
       out.push({
@@ -171,14 +172,14 @@ type SheetTargetRow = {
 };
 
 /** 系统对象目标：成员引用选 user 表；displayKeys 对齐 workspace 模板的 user schema。 */
-const USER_TARGET: ReferenceTargetOption = {
+const userTarget = (): ReferenceTargetOption => ({
   table: "user",
-  label: "系统：用户",
+  label: editorRuntime().systemUser,
   displayKeys: [
-    { key: "display_name", label: "显示名", fieldType: "text" },
-    { key: "email", label: "邮箱", fieldType: "text" },
+    { key: "display_name", label: editorRuntime().displayName, fieldType: "text" },
+    { key: "email", label: editorRuntime().email, fieldType: "text" },
   ],
-};
+});
 
 /**
  * 枚举本 workspace 内可作为引用目标的表（替代 legacy 后端 `appApi.listReferenceTargets`）。
@@ -191,7 +192,7 @@ export async function listReferenceTargets(conn: SurrealConn): Promise<Reference
   const rows = await conn.query<SheetTargetRow>(
     "SELECT id, label, table_name, column_defs, workbook, workbook.name AS workbook_name, created_at FROM sheet ORDER BY created_at ASC",
   );
-  const targets: ReferenceTargetOption[] = [USER_TARGET];
+  const targets: ReferenceTargetOption[] = [userTarget()];
   for (const row of rows) {
     if (typeof row.table_name !== "string" || !row.table_name) continue;
     targets.push({

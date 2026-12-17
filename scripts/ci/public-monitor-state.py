@@ -15,10 +15,14 @@ def flag(value):
 
 
 def counter(value):
+    return counter_upto(value, 2)
+
+
+def counter_upto(value, maximum):
     if type(value) is not int or value < 0:
         raise ValueError
-    # 状态机只区分 0 / 1 / 已达两轮阈值，不暴露准确的失败次数。
-    return min(2, value)
+    # 状态机只区分 0 / 1 / 已达阈值，不暴露准确的失败次数。
+    return min(maximum, value)
 
 
 def utc(value):
@@ -27,6 +31,18 @@ def utc(value):
     if type(value) is not str or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", value):
         raise ValueError
     dt.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    return value
+
+
+def optional_iso_instant(value):
+    if value is None:
+        return None
+    if type(value) is not str or not re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})",
+        value,
+    ):
+        raise ValueError
+    dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
     return value
 
 
@@ -50,7 +66,12 @@ def project(kind, raw):
     elif kind == "synth":
         out.update(incidentDelivered=flag(raw["incidentDelivered"]),
                    consecutiveNotEnabled=counter(raw["consecutiveNotEnabled"]),
-                   notEnabledAlerted=flag(raw["notEnabledAlerted"]))
+                   notEnabledAlerted=flag(raw["notEnabledAlerted"]),
+                   # 到期时刻本身不含账号标识；保留它才能让「同一到期时刻不重复开单、
+                   # 续期顺延后恢复」跨 workflow 轮次成立。缺省兼容旧状态首轮。
+                   accountExpiryAlertedFor=optional_iso_instant(raw.get("accountExpiryAlertedFor")),
+                   expiryProbeConsecutiveUnknown=counter_upto(raw.get("expiryProbeConsecutiveUnknown", 0), 3),
+                   expiryProbeUnknownAlerted=flag(raw.get("expiryProbeUnknownAlerted", False)))
     else:
         raise ValueError
     return out

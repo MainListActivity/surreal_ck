@@ -203,6 +203,10 @@
         >
           <CreditCard size={16} />{$billingCatalog.messages.title}
         </button>
+      {:else if getCurrentWorkspace()?.role === "participant"}
+        <button type="button" class:active={page === "billing"} onclick={() => go("billing")}>
+          <Coins size={16} />{$billingCatalog.messages.sharedUsage}
+        </button>
       {/if}
       <button class:active={page === "trash"} onclick={() => go("trash")}>
         <Trash2 size={16} />{copy.trash}
@@ -561,5 +565,11 @@
     color: var(--text-3);
     font-size: 12px;
     margin: 0 14px 4px;
+  }
+
+  @media (max-width: 960px) {
+    :is(button, input) { min-height: 40px; min-width: 40px; }
+    .sidebar-search { height: auto; }
+    .sidebar-userbar :global(button) { min-width: 40px; min-height: 40px; }
   }
 </style>

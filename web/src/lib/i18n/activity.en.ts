@@ -15,3 +15,6 @@ export const activityEn: Partial<Record<string, (name: string | undefined, count
   "record.delete": (_, count) => `Deleted ${number.format(count)} ${count === 1 ? "record" : "records"}`,
   "ai.write": () => "AI wrote data",
 };
+
+export const activityFallbackEn = "Performed an action";
+export const activityRelativeEn = { now: "Just now", yesterday: "Yesterday" };

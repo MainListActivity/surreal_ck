@@ -175,8 +175,10 @@ export function setupTestAccounts({ fetchRaw, escapeHtml, isSignedIn }) {
       : subjects.map((s) => `<div class="activation-row"><strong><code>${escapeHtml(s.subject)}</code></strong>
           <span class="muted">${escapeHtml(s.email || "无邮箱")} · 到期 ${escapeHtml(s.expiresAt)}${s.expired ? "（已到期）" : ""} · ${escapeHtml(s.origin || "无来源")}</span>
           <span class="muted">工作区：${escapeHtml((s.workspaces || []).join(", ") || "无")}</span>
-          <span><button type="button" class="ghost ta-use" data-subject="${escapeHtml(s.subject)}">填入表单</button></span></div>`).join("");
+          ${s.purgeInProgress ? `<span class="warning">purge 进行中/卡住：${escapeHtml(s.purgeStep || "unknown")}${s.purgeError ? ` · ${escapeHtml(s.purgeError)}` : ""}</span>` : ""}
+          <span><button type="button" class="ghost ta-use" data-subject="${escapeHtml(s.subject)}">填入表单</button><button type="button" class="ghost ta-purge" data-subject="${escapeHtml(s.subject)}">${s.purgeInProgress ? "继续 purge" : "purge"}</button></span></div>`).join("");
     bindUseButtons($("#ta-list"));
+    bindPurgeButtons($("#ta-list"));
   }
 
   function useSubject(subject) {
@@ -190,6 +192,20 @@ export function setupTestAccounts({ fetchRaw, escapeHtml, isSignedIn }) {
 
   function bindUseButtons(container) {
     container.querySelectorAll(".ta-use").forEach((button) => button.addEventListener("click", () => useSubject(button.dataset.subject)));
+  }
+
+  function bindPurgeButtons(container) {
+    container.querySelectorAll(".ta-purge").forEach((button) => button.addEventListener("click", async () => {
+      const subject = button.dataset.subject || "";
+      const phrase = `purge ${subject}`;
+      const answer = window.prompt(`不可逆：会整库删除该测试主体自己拥有的 workspace，并摘除其成员索引/个人计费账户。已开始的 purge 会用同一按钮幂等续跑。确认请原样输入：\n${phrase}`, "");
+      if (answer !== phrase) return;
+      button.disabled = true;
+      const result = await fetchRaw(`/ops/test-subjects/${encodeURIComponent(subject)}`, { method: "DELETE" });
+      $("#ta-list-raw").innerHTML = verbatim(escapeHtml, result);
+      button.disabled = false;
+      if (result.ok) await loadList();
+    }));
   }
 
   $("#ta-refresh").addEventListener("click", () => void loadList());

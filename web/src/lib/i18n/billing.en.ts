@@ -1,9 +1,11 @@
 import type { BillingMessages } from "./billing.zh";
 
 export const billingEn: BillingMessages = {
+  sharedUsage: "Shared usage",
+  upgradeWorkspace: "Upgrade this workspace",
   title: "Subscription & billing",
   loading: "Loading billing details…",
-  forbidden: "Only admins of this workspace can view subscription and billing details.",
+  forbidden: "Only admins of this workspace can view subscription details and invoices. Ask an admin for a full export or an upgrade.",
   loadFailed: "Billing details could not be loaded. Try again.",
   retry: "Retry",
   subscription: "Current subscription",
@@ -30,8 +32,9 @@ export const billingEn: BillingMessages = {
   popupBlocked: "Your browser blocked the new window. Allow pop-ups and try again.",
   unbound: "No paid subscription is linked to this workspace",
   planDescription: "Team and Business are hosted plans billed per seat. Visit the pricing page to compare plans and billing intervals.",
-  upgrade: "View plans and upgrade",
-  transactions: "Recent transactions",
+  upgrade: "Compare plans",
+  transactions: "Billing history",
+  receipts: "View receipts in customer portal",
   noTransactions: "There are no transactions for this subscription yet.",
   amount: "Amount",
   currency: "Currency",
@@ -52,6 +55,7 @@ export const billingEn: BillingMessages = {
     business_usd_monthly: "Business (monthly)",
     business_usd_annual: "Business (annual)",
   },
+  accessRevoked: "Access revoked (read-only)",
   subscriptionStatuses: {
     active: "Active",
     trialing: "On trial",

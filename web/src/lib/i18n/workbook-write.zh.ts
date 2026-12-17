@@ -1,4 +1,6 @@
 export const workbookWriteZh = {
+  bulkConnectionBusy: "连接正在恢复，本次尚未提交，请稍后再试。",
+  importUnconfirmed: "导入结果尚未确认。请核对原次记录，不要重新导入。",
   defaultNameColumn: "名称",
   dashboardTitleRequired: "默认仪表盘标题不能为空",
   invalidDashboardSlug: "默认仪表盘 slug 非法：",
@@ -25,7 +27,6 @@ export const workbookWriteZh = {
   invalidSampleReference: "样例数据引用无法解析：",
   invalidImportedRecord: "导入成功回执无法解析目标记录：",
   listFailed: "加载工作簿列表失败",
-  noPermission: "没有权限",
   dashboardCreateFailed: "模板默认仪表盘无效，工作簿未创建：",
   sampleCreateFailed: "模板样例数据不符合字段定义，工作簿未创建：",
   workbookNameRequired: "工作簿名称不能为空",

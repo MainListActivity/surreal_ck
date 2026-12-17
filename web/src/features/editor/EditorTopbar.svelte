@@ -3,6 +3,7 @@
   import { editorCatalog } from "../../lib/i18n/editor";
   import { onMount, tick } from "svelte";
   import Avatar from "../../components/Avatar.svelte";
+  import WriteIssueNotice from "../../components/WriteIssueNotice.svelte";
   import Logo from "../../components/Logo.svelte";
   import { ChevronLeft, RefreshCw, AlertCircle, WifiOff, Check, Share, Ellipsis, Pencil, X } from "@lucide/svelte";
   import {
@@ -123,7 +124,7 @@
   }
 </script>
 
-<header class="doc-topbar">
+<header class="doc-topbar" data-refresh-busy={saving}>
   <button class="icon-btn" aria-label={copy.back} onclick={() => onback?.()}>
     <ChevronLeft size={17} />
   </button>
@@ -154,7 +155,7 @@
         <X size={13} />
       </button>
       {#if titleError}
-        <span class="title-error" role="alert">{$editorCatalog.language === "zh" ? titleError.error : copy[titleError.code]}</span>
+        <span class="title-error" role="alert">{copy[titleError.code]}</span>
       {/if}
     {:else}
       <button
@@ -187,6 +188,8 @@
   >
     {#if saving}
       <RefreshCw size={13} />{copy.saving}
+    {:else if editorStore.saveIssue}
+      <AlertCircle size={13} />
     {:else if editorStore.saveError}
       <AlertCircle size={13} />{copy.saveFailed}
     {:else if editorStore.error}
@@ -246,6 +249,9 @@
     {/if}
   </div>
 </header>
+{#if editorStore.saveIssue && !saving}
+  <WriteIssueNotice issue={editorStore.saveIssue} language={$editorCatalog.language} />
+{/if}
 
 <style>
   .doc-topbar {
@@ -458,5 +464,14 @@
 
   .menu-pop button.danger {
     color: var(--error);
+  }
+
+  @media (max-width: 960px) {
+    .doc-topbar { height: auto; flex-wrap: wrap; padding: 4px 8px; gap: 4px; }
+    .logo-btn, .divider { display: none; }
+    .doc-title { min-width: 0; flex: 1 1 65%; }
+    button { min-height: 40px; min-width: 40px; flex-shrink: 0; }
+    .title-button { flex-shrink: 1; }
+    .menu-wrap { margin-left: auto; }
   }
 </style>

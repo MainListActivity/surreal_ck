@@ -31,6 +31,16 @@ export type MeetingSnapshot = {
   local_join: string | null;
   members: MeetingMember[];
   server_unix: number;
+  /** 心跳捎带：发给本端未应答的 offer 与发给本端的 answer。字段存在时客户端不再单独轮询信令。 */
+  offers?: MeetingSdpRow[];
+  answers?: MeetingSdpRow[];
+  /** 主持人视角的等候室摘要（仅主持人快照携带），替代 guest_host status 独立轮询。 */
+  host_guests?: {
+    enabled: boolean;
+    locked: boolean;
+    expires: number | null;
+    guests: { id: string; name: string; status: "waiting" | "admitted" }[];
+  };
 };
 
 export type MeetingInvitation = {

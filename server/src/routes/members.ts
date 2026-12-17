@@ -51,10 +51,23 @@ export function createMemberRoutes(
         seatLimit: result.seatLimit, memberCount: result.memberCount,
       });
     }
-    if (result.kind !== "added") {
+    if (result.kind === "idp-unavailable") {
+      throw new HttpError(503, "member-idp-unavailable", "身份服务暂时不可用，未创建邀请");
+    }
+    if (result.kind === "idp-user-disabled") {
+      throw new HttpError(409, "member-invitee-disabled", "该邮箱对应的账号已停用，不能通过邀请链接激活");
+    }
+    if (result.kind === "forbidden" || result.kind === "workspace-not-found") {
       throw workspaceErrorToHttp(result.kind);
     }
+    if (result.kind !== "added") {
+      throw new HttpError(500, "member-add-failed", "成员邀请未能完成");
+    }
 
+    if (result.activationUrl) {
+      c.header("Cache-Control", "no-store");
+      return c.json({ ok: true, activation_url: result.activationUrl });
+    }
     return c.json({ ok: true });
   });
 
@@ -91,8 +104,14 @@ export function createMemberRoutes(
       userId,
     });
 
-    if (result.kind !== "removed") {
+    if (result.kind === "idp-unavailable") {
+      throw new HttpError(503, "member-idp-unavailable", "身份服务暂时不可用，无法确认邀请链接已撤销");
+    }
+    if (result.kind === "forbidden" || result.kind === "workspace-not-found" || result.kind === "member-not-found") {
       throw workspaceErrorToHttp(result.kind);
+    }
+    if (result.kind !== "removed") {
+      throw new HttpError(500, "member-remove-failed", "成员移除未能完成");
     }
 
     return c.json({ ok: true });

@@ -12,6 +12,7 @@ import time
 import tarfile
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -19,6 +20,37 @@ SCRIPT = Path(__file__).with_name("surrealdb-offsite-backup.py")
 spec = importlib.util.spec_from_file_location("offsite_backup", SCRIPT)
 backup = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(backup)
+
+
+class ViewerRegistrationTests(unittest.TestCase):
+    def test_absent_registration_keeps_strict_policy_and_symlink_is_not_followed(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(backup, "__file__", str(Path(directory) / "backup.py")):
+            self.assertFalse(backup.registered_viewer())
+            (Path(directory) / "backup-ns-viewer.allow").symlink_to(SCRIPT)
+            with self.assertRaises(OSError):
+                backup.registered_viewer()
+
+    def test_registration_is_one_exact_root_controlled_entry(self):
+        parent = SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=0)
+        file = SimpleNamespace(st_mode=stat.S_IFREG | 0o644, st_uid=0, st_gid=0, st_nlink=1)
+        expected = b"main:sck_claims_viewer:VIEWER\n"
+        with (patch.object(Path, "resolve", return_value=SCRIPT.absolute()),
+              patch.object(Path, "lstat", return_value=parent),
+              patch.object(os, "open", return_value=91), patch.object(os, "close"),
+              patch.object(os, "fstat", return_value=file),
+              patch.object(os, "read", return_value=expected) as read):
+            self.assertTrue(backup.registered_viewer())
+            for bad in (b"", expected * 2, expected.replace(b"main", b"other"),
+                        expected.replace(b"VIEWER", b"OWNER"), b"*"):
+                read.return_value = bad
+                with self.assertRaises(RuntimeError):
+                    backup.registered_viewer()
+            read.return_value = expected
+            for obj, field, value in ((file, "st_uid", 1000), (file, "st_gid", 1000),
+                                      (file, "st_mode", stat.S_IFREG | 0o664), (file, "st_nlink", 2),
+                                      (parent, "st_uid", 1000), (parent, "st_mode", stat.S_IFDIR | 0o777)):
+                with patch.object(obj, field, value), self.assertRaises(RuntimeError):
+                    backup.registered_viewer()
 
 
 class RemoteDigestTests(unittest.TestCase):
@@ -267,6 +299,35 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(json.loads(receipt.read_text()), dict(
             version=1, remote="backup:db/fixture", object=receipt.name.removesuffix(".receipt.json"),
             bytes=len(data), sha256=sha))
+
+    def test_failed_restore_preserves_import_detail_logs_in_scratch(self):
+        scratch = Path(self.args[self.args.index("--scratch") + 1])
+        checksum = "b" * 64
+        detail = b"HTTP 422\nquery timeout fixture"
+
+        def fail_restore(_endpoint, _auth, bundle, _rotation):
+            bundle.mkdir(exist_ok=True)
+            (bundle / "0.import.surql.import.stderr.log").write_bytes(detail)
+            raise RuntimeError("database HTTP import failed")
+
+        with (
+            patch.object(sys, "argv", [str(SCRIPT), "restore", *self.args,
+                                       "--confirm-isolated-target", "--key", str(self.key),
+                                       "--object", "surrealdb-20261127T082946337568Z.cms",
+                                       "--sha256", checksum]),
+            patch.object(backup.transfer, "check_server"),
+            patch.object(backup, "credentials", return_value=("fixture", "fixture")),
+            patch.object(backup, "run"),
+            patch.object(backup, "unpack"),
+            patch.object(backup.upgrade, "digest", return_value=checksum),
+            patch.object(backup.transfer, "restore_bundle", side_effect=fail_restore),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "导入明细已保存在 scratch"):
+                backup.main()
+        logs = list(scratch.glob("*.import.stderr.log"))
+        self.assertEqual(len(logs), 1)
+        self.assertEqual(logs[0].read_bytes(), detail)
+        self.assertEqual(stat.S_IMODE(logs[0].stat().st_mode), 0o600)
 
     def test_restore_refuses_receipt_output(self):
         with patch.object(sys, "argv", [str(SCRIPT), "restore", *self.args, "--receipt-dir", "/tmp"]):

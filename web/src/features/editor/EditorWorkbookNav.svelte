@@ -16,7 +16,7 @@
 
   const canWriteSharedStructure = $derived(canWriteSharedStructureFn());
 
-  let collapsed = $state(false);
+  let collapsed = $state(typeof window !== "undefined" && window.matchMedia("(max-width: 960px)").matches);
   let renamingSheetId = $state<string | null>(null);
   let renameDraft = $state("");
   let committingRename = $state(false);
@@ -188,7 +188,7 @@
               <Grid3x3 size={15} />
               <span>{label}</span>
               {#if renameFailure}
-                <span class="rename-badge" title={$editorCatalog.language === "zh" ? renameFailure : copy.renameTableFailed} aria-label={renameFailure}>!</span>
+                <span class="rename-badge" title={$editorCatalog.language === "zh" ? renameFailure : copy.renameTableFailed} aria-label={$editorCatalog.language === "zh" ? renameFailure : copy.renameTableFailed}>!</span>
               {/if}
               {#if canWriteSharedStructure}
                 <button
@@ -454,5 +454,10 @@
     color: #fff;
     font-size: 11px;
     font-weight: 700;
+  }
+
+  @media (max-width: 960px) {
+    .workbook-nav.collapsed { width: 40px; }
+    button { min-height: 40px; min-width: 40px; }
   }
 </style>

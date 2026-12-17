@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { mergeConfig, type Plugin } from "vite";
 import base from "../vite.config";
 
@@ -7,13 +8,34 @@ function shadcnMocks(): Plugin {
   return {
     name: "shadcn-interaction-mocks",
     enforce: "pre",
-    resolveId(source) {
+    resolveId(source, importer) {
+      if (importer?.endsWith("/MeetingScreen.svelte")) {
+        if (source === "../../lib/surreal") return "\0shadcn-surreal-mock";
+        if (source === "../../lib/meeting/v1-connection") {
+          return fileURLToPath(new URL("./mocks/keyboard-meeting.ts", import.meta.url));
+        }
+      }
+      if (importer?.endsWith("/WorkspaceSettingsScreen.svelte") &&
+          ["../lib/auth", "../lib/workspace-store.svelte", "../lib/permissions.svelte"].includes(source)) {
+        return fileURLToPath(new URL("./mocks/checkout.ts", import.meta.url));
+      }
+      if (importer && /\/(ContentReaderScreen|ContentEntryScreen|AdminConsoleScreen|HomeScreen|ProfileScreen)\.svelte$/u.test(importer)
+        && /^\.\.\/lib\/(content-reader-browser|content-search-browser|workspace-store\.svelte|permissions\.svelte|workbooks\.svelte|workbook-templates\.svelte|profile-data)$/u.test(source)) {
+        return fileURLToPath(new URL("./mocks/en-sweep.ts", import.meta.url));
+      }
       if (source === "../lib/surreal" || source === "./surreal") return "\0shadcn-surreal-mock";
       return null;
     },
     load(id) {
       if (id !== "\0shadcn-surreal-mock") return null;
-      return `export function getSurreal() {
+      return `export * from "/src/lib/surreal.ts";
+      import { connectSurreal as realConnectSurreal } from "/src/lib/surreal.ts";
+      import { gridRowOrderConn } from "/e2e/mocks/grid-row-order.ts";
+      export function connectSurreal(input) {
+        return gridRowOrderConn ? Promise.resolve(gridRowOrderConn) : realConnectSurreal(input);
+      }
+      export function getSurreal() {
+        if (gridRowOrderConn) return gridRowOrderConn;
         return {
           async query(_sql, bindings = {}) {
             const rows = window.__refRows ?? [];
@@ -37,5 +59,10 @@ function shadcnMocks(): Plugin {
 }
 
 export default mergeConfig(base, {
+  define: { "import.meta.env.VITE_OIDC_ISSUER": JSON.stringify("https://o.example.test/t/ck") },
+  // Discover the test graphs before the browser starts its fake clock.
+  // A dev-server reload would discard the in-page fetch counters.
+  optimizeDeps: { entries: ["e2e/en-sweep.html", "e2e/idle-budget.html", "e2e/shadcn-harness.html"] },
+  server: { hmr: false },
   plugins: [shadcnMocks()],
 });

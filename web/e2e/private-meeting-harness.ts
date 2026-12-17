@@ -1,0 +1,50 @@
+import { mount } from "svelte";
+import PrivateMeeting from "../src/features/meeting/PrivateMeeting.svelte";
+
+declare global {
+  interface Window {
+    __roomConnected?: number;
+    __roomInstances?: unknown[];
+    __transcriptSockets?: FakeTranscriptSocket[];
+  }
+}
+
+/** 转写流假 WebSocket：只拦截 transcription/stream URL，其余拒绝连接。
+ * 测试经 window.__transcriptSockets 驱动 open/provider 帧的时序。 */
+class FakeTranscriptSocket {
+  binaryType = "arraybuffer";
+  readyState = 0;
+  bufferedAmount = 0;
+  onmessage: ((event: MessageEvent) => void) | null = null;
+  onopen: (() => void) | null = null;
+  onclose: ((event: CloseEvent) => void) | null = null;
+  onerror: (() => void) | null = null;
+  sent: unknown[] = [];
+  constructor(readonly url: string) {
+    window.__transcriptSockets = window.__transcriptSockets ?? [];
+    window.__transcriptSockets.push(this);
+    // 连接立即算开通（readyState OPEN），但服务端帧由测试控速注入——
+    // 「通道已连、provider 未接通」正是待验证的中间态。
+    queueMicrotask(() => {
+      this.readyState = 1;
+      this.onopen?.();
+    });
+  }
+  send(frame: unknown) { this.sent.push(frame); }
+  close() { this.readyState = 3; this.onclose?.({ code: 1000 } as CloseEvent); }
+  /** 测试驱动：注入服务端 JSON 帧（{t:"provider"} / {t:"error",code}）。 */
+  deliver(frame: unknown) {
+    this.onmessage?.({ data: JSON.stringify(frame) } as MessageEvent);
+  }
+  static readonly OPEN = 1;
+  static readonly CLOSING = 2;
+  static readonly CLOSED = 3;
+  static readonly CONNECTING = 0;
+}
+
+window.WebSocket = FakeTranscriptSocket as never;
+
+mount(PrivateMeeting, {
+  target: document.getElementById("app")!,
+  props: { initialRoom: "", initialSeats: 8, maxSeats: 8, onback: () => undefined },
+});

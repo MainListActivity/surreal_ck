@@ -14,6 +14,15 @@ import { planContentReaderExchange, type ContentReaderEntitlement, type PlannedC
 import { fetchContentReaderCatalogTargets, writeContentReaderProjection } from "./reader-projection";
 import { getContentProjectionSession } from "./reader-session";
 
+export type ContentSearchFailurePhase = "exchange_sessions_failed" | "membership_lookup_failed"
+  | "entitlement_lookup_failed" | "catalog_lookup_failed" | "idp_exchange_failed" | "projection_write_failed";
+
+export class ContentSearchPhaseError extends HttpError {
+  constructor(readonly reason: ContentSearchFailurePhase) {
+    super(503, "content-search-unavailable", "授权内容检索暂不可用");
+  }
+}
+
 type Row = Record<string, unknown>;
 const rows = (value: unknown): Row[] => Array.isArray(value) && Array.isArray(value[0]) ? value[0] as Row[] : [];
 
@@ -25,9 +34,15 @@ const rows = (value: unknown): Row[] => Array.isArray(value) && Array.isArray(va
 export function createContentSearchExchangeHandler(deps: {
   /** LCA14 灰度开关检查；默认真实实现（_system 每请求新读，无缓存）。 */
   rolloutGates?: RolloutGateChecker;
+  rootSession?: (database: string, namespace: string) => Promise<{ query(sql: string, params?: Record<string, unknown>): PromiseLike<unknown> }>;
+  contentSession?: typeof getContentProjectionSession;
+  entitlementStore?: Pick<SurrealProductEntitlementStore, "contentSnapshot">;
+  idp?: ReturnType<typeof createIdpContentReaderScopeAdapter>;
 } = {}) {
-  const entitlementStore = new SurrealProductEntitlementStore();
-  const idp = createIdpContentReaderScopeAdapter();
+  const rootSession = deps.rootSession ?? getRootDatabaseSession;
+  const contentSession = deps.contentSession ?? getContentProjectionSession;
+  const entitlementStore = deps.entitlementStore ?? new SurrealProductEntitlementStore();
+  const idp = deps.idp ?? createIdpContentReaderScopeAdapter();
   const rolloutGates = deps.rolloutGates ?? createRolloutGateChecker();
   return async (caller: SessionUser, body: unknown): Promise<ContentSearchExchangeSuccess | ContentReaderFailure> => {
     if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length !== 0) {
@@ -37,11 +52,13 @@ export function createContentSearchExchangeHandler(deps: {
     const subjectExpiresAtSeconds = typeof caller.raw?.exp === "number" ? Math.floor(caller.raw.exp) : 0;
     if (!workspaceDb || caller.raw?.ac === "content_reader") return { ok: false, error: "not_member" };
 
+    let failurePhase: ContentSearchFailurePhase = "exchange_sessions_failed";
     try {
       const [system, content] = await Promise.all([
-        getRootDatabaseSession("_system", env.SURREAL_NS),
-        getContentProjectionSession(),
+        rootSession("_system", env.SURREAL_NS),
+        contentSession(),
       ]);
+      failurePhase = "membership_lookup_failed";
       const index = rows(await system.query(
         "SELECT subject, disabled_at, workspace FROM user_workspace_index WHERE db_name = $db FETCH workspace;",
         { db: workspaceDb },
@@ -50,7 +67,7 @@ export function createContentSearchExchangeHandler(deps: {
       if (!member || member.disabled_at != null) return { ok: false, error: member ? "member_removed" : "not_member" };
       const workspace = member.workspace as { id?: unknown; status?: unknown } | undefined;
       if (!workspace?.id || workspace.status !== "active") return { ok: false, error: "workspace_inactive" };
-      const workspaceSession = await getRootDatabaseSession(workspaceDb, env.SURREAL_NS);
+      const workspaceSession = await rootSession(workspaceDb, env.SURREAL_NS);
       const human = rows(await workspaceSession.query(
         `SELECT id, disabled_at FROM user WHERE kind = "human"
           AND (subject = $subject OR (subject = NONE AND email = $email));`,
@@ -58,15 +75,17 @@ export function createContentSearchExchangeHandler(deps: {
       ));
       if (!human.some((row) => row.disabled_at == null)) return { ok: false, error: "member_removed" };
 
+      failurePhase = "entitlement_lookup_failed";
       // LCA14：运营灰度开关优先于权益签发新会话；读失败由外层 catch 归一为 503。
       if (await rolloutGates(workspaceDb, "legal_content_access") === "disabled") {
         return { ok: false, error: "feature_suspended" };
       }
 
-      const snapshot = await entitlementStore.currentSnapshot(String(workspace.id));
+      const snapshot = await entitlementStore.contentSnapshot(String(workspace.id));
       if (!snapshot || !snapshot.digest.startsWith("sha256:")) return { ok: false, error: "entitlement_absent" };
       const entitlement: ContentReaderEntitlement = {
         revision: snapshot.revision,
+        generation: snapshot.generation,
         digest: snapshot.digest,
         resolverVersion: snapshot.resolverVersion,
         effectiveUntilSeconds: snapshot.effectiveUntil === null ? null : Math.floor(Date.parse(snapshot.effectiveUntil) / 1000),
@@ -83,6 +102,7 @@ export function createContentSearchExchangeHandler(deps: {
       }
       if (subjectExpiresAtSeconds <= nowSeconds) return { ok: false, error: "invalid_lifetime" };
 
+      failurePhase = "catalog_lookup_failed";
       const { targets } = await fetchContentReaderCatalogTargets(content, entitlement.collections);
       const activeSubjects = index.flatMap((row) => row.disabled_at == null && typeof row.subject === "string" ? [row.subject] : []);
       const plans: PlannedContentReaderExchange[] = [];
@@ -98,6 +118,7 @@ export function createContentSearchExchangeHandler(deps: {
       if (plans.length === 0) return { status: "empty" };
       const first = plans[0]!;
       const leaseEndSeconds = Math.min(...plans.map((plan) => plan.leaseEndSeconds));
+      failurePhase = "idp_exchange_failed";
       const issued = await idp.exchangeContentReaderScope({
         subjectToken: caller.rawToken,
         database: env.CONTENT_DATABASE,
@@ -109,6 +130,7 @@ export function createContentSearchExchangeHandler(deps: {
       if (issued.expiresIn <= 0 || issued.expiresIn > leaseEndSeconds - nowSeconds) {
         return { ok: false, error: "invalid_lifetime" };
       }
+      failurePhase = "projection_write_failed";
       for (const plan of plans) {
         await writeContentReaderProjection(content, { ...plan.write, confirmedUntilSeconds: leaseEndSeconds });
       }
@@ -119,7 +141,7 @@ export function createContentSearchExchangeHandler(deps: {
         entitlementRevision: first.idp.entitlementRevision, digest: entitlement.digest, leaseEndSeconds,
       };
     } catch {
-      throw new HttpError(503, "content-search-unavailable", "授权内容检索暂不可用");
+      throw new ContentSearchPhaseError(failurePhase);
     }
   };
 }

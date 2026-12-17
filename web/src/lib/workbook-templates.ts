@@ -1,3 +1,4 @@
+import { editorRuntime } from "./i18n/editor-runtime";
 import { storedColumnToDTO, type StoredGridFieldDef } from "@surreal-ck/shared/field-schema";
 import type {
   GridColumnDef,
@@ -258,9 +259,9 @@ export function createWorkbookTemplatesStore(deps: WorkbookTemplatesDeps) {
 
   async function saveCheckRules(templateId: string, value: unknown): Promise<WorkbookTemplateCheckRules> {
     const template = state.templates.find((candidate) => candidate.id === templateId);
-    if (!template) throw new Error("模板不存在或已被删除");
+    if (!template) throw new Error(editorRuntime().templateMissing);
     const validated = parseTemplateCheckRules(value, template.sheets);
-    if (!validated) throw new Error("检查规则不能为空");
+    if (!validated) throw new Error(editorRuntime().rulesRequired);
     await deps.getConn().updateRecord(templateId, {
       check_rules: serializeTemplateCheckRules(validated),
     });

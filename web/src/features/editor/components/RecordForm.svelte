@@ -1,6 +1,6 @@
 <script lang="ts">
   import { editorCatalog } from "../../../lib/i18n/editor";
-  import { summarizeGridField } from "@surreal-ck/shared/field-schema";
+  import { fieldHints, fieldIssue } from "../../../lib/i18n/field-feedback";
   import { SelectMenu } from "$lib/components/ui/select/index.js";
   import RecordPicker from "../../../components/RecordPicker.svelte";
   import type { GridColumnDef, RecordIdString } from "@surreal-ck/shared/dto";
@@ -55,6 +55,7 @@
       case "date": return copy.date;
       case "checkbox": return copy.checkbox;
       case "reference": return copy.reference;
+      case "formula": return copy.formula;
       default: return fieldType;
     }
   }
@@ -62,7 +63,7 @@
 
 <div class:form-grid={!dense} class:form-stack={dense}>
   {#each columns as col}
-    {@const hints = summarizeGridField(col)}
+    {@const hints = fieldHints(col, copy)}
     <label class="field" class:span-all={!dense && isLongText(col)}>
       <span class="field-label">
         <span>
@@ -72,7 +73,9 @@
         <em>{typeLabel(col.fieldType)}</em>
       </span>
 
-      {#if col.fieldType === "single_select"}
+      {#if col.fieldType === "formula"}
+        <input type="text" value={values[col.key] == null ? "" : String(values[col.key])} readonly />
+      {:else if col.fieldType === "single_select"}
         {#if (col.options?.length ?? 0) > 0 && (col.options?.length ?? 0) <= 5}
           <div class="radio-list" aria-label={col.label}>
             {#each col.options ?? [] as opt}
@@ -158,7 +161,7 @@
       {#if hints.length || errors[col.key]}
         <small class:error={Boolean(errors[col.key])}>
           {#if errors[col.key]}
-            {errors[col.key]}
+            {fieldIssue(errors[col.key], copy)}
           {:else}
             {hints.join(" / ")}
           {/if}

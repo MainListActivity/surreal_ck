@@ -202,7 +202,7 @@ function buildServer(
         (testKitOnly ? "" : "平台内容维护工具。先 get_data_contract，提交后先 inspect_batch，再由人工审阅结果决定 publish_batch。")
         + "测试物料（需 test.provision）：先 test_kit_rules 看规则，test_kit_provision 开新测试账号并拿一次性激活链接（浏览器打开设密码），"
         + "processing 时用同一 email 调 test_kit_status；test_kit_add_member 把测试账号加进测试 workspace；"
-        + "test_kit_list 查自己开的账号，用完 test_kit_purge 清理（30 天也会自动清理）。",
+        + "test_kit_list 查自己开的账号，用完 test_kit_purge 清理；到期会告警要求人工 purge，受保护夹具必须显式 force=true 才能清理。",
     },
   );
 
@@ -546,20 +546,26 @@ function buildServer(
       + "返回 status=processing 时稍后用同一 email 调 test_kit_status。",
       (args) => testKitService.provision(operator, args));
     testKitTool("test_kit_status", "查询测试账号开通进度",
-      "入参 email。开通完成后登记测试主体，并一次性收取激活链接（已收取过则为 null）；失败或中断的开通返回 failed，该邮箱作废。",
+      "入参 email。开通完成后登记测试主体，并一次性收取激活链接（已收取过则为 null）；失败或中断的开通清理后返回 failed，该邮箱作废。返回 cleanup_failed 时撤销未完成、自动重试已停止，请联系管理员。",
       (args) => testKitService.status(operator, args));
     testKitTool("test_kit_list", "列出我开的测试账号",
       "只列本 agent 经 test_kit_provision 开通的测试账号：subject、email、到期时间、所在 workspace。已清理的账号不再出现在列表里；要确认某个邮箱是否已清理，用 test_kit_status，返回 code=purged 表示已清理且该邮箱作废不可复用。",
       async () => testKitService.list(operator));
+    testKitTool("test_kit_inspect", "盘点测试账号工作区",
+      "只读。入参 subject。盘点本 agent 开的测试主体：脱敏邮箱、purge 步骤/错误、名下 workspace 元数据、成员索引计数、业务库各表行数、计费账户计数与支付/认领关联计数；不返回业务行内容、附件字节、链接 token 或完整邮箱。运营登记等非 test-kit 来源主体不属于任何 agent，只有显式 includeUnowned=true 时才可按同一脱敏口径只读盘点；此时 subject 可给唯一前 8 位以上前缀。用于 purge 前确认不是真实客户数据。",
+      (args) => testKitService.inspect(operator, args));
     testKitTool("test_kit_add_member", "把测试账号加入测试 workspace",
-      "入参 workspaceSlug、email、可选 isAdmin（默认 false）、displayName。被加入的 email 必须是本 agent 开的未到期测试账号；workspace 必须由本 agent 开的账号或运营登记的测试账号拥有（后者只能加普通成员）。被加入者首次登录后按邮箱绑定。",
+      "入参 workspaceSlug、email、可选 isAdmin（默认 false）、displayName。被加入的 email 通常是本 agent 开的未到期测试账号；在本 agent 自己拥有的测试 workspace 中，也可是符合邮箱规则的全新别名——复制邀请新建的 IdP 用户会登记为本 agent 的测试主体，便于 purge。既有非测试账号不会被收养。workspace 必须由本 agent 开的账号或运营登记的测试账号拥有（后者只能加既有测试账号为普通成员）。被加入者首次登录后按邮箱绑定。",
       (args) => testKitService.addMember(operator, args));
     testKitTool("test_kit_renew", "续期测试账号",
       "入参 subject。把本 agent 开的测试账号（含其名下测试 workspace）到期时间顺延 30 天；到期前可反复续期——合成监控等长效主体用它避免被 30 天回收。",
       (args) => testKitService.renew(operator, args));
     testKitTool("test_kit_purge", "立即清理测试账号",
-      "不可逆：删除本 agent 开的测试账号的登记与成员索引，并整库删除它自己拥有的 workspace（它加入的别人的 workspace 保留）。入参 subject 与 confirm=\"purge <subject>\"。成功返回 {subject, workspacesPurged, workspacesSkipped}；对已清理过的账号重复调用返回 {subject, alreadyPurged:true, ...}，是幂等结果不是报错。purge 开始前会打持久「清理中」标记（续期见到即拒）；中途失败的重试就是「继续清理」——直接重调本工具即可，幂等无副作用。",
+      "不可逆：删除本 agent 开的测试账号的登记与成员索引，并整库删除它自己拥有的 workspace（它加入的别人的 workspace 保留）。入参 subject 与 confirm=\"purge <subject>\"。受保护夹具默认拒绝；确需销毁时必须额外显式传 force=true。非 qa.maplayer.top 邮箱主体可显式传 preserveIdpUser=true：只保留 IdP 登录用户，数据照清，并写不可变审计。成功返回 {subject, workspacesPurged, workspacesSkipped}；对已清理过的账号重复调用返回 {subject, alreadyPurged:true, ...}，是幂等结果不是报错。purge 开始前会打持久「清理中」标记（续期见到即拒）；中途失败的重试就是「继续清理」——直接重调本工具即可，幂等无副作用。",
       (args) => testKitService.purge(operator, args));
+    testKitTool("test_kit_purge_native_chat_test", "清理过期 native-chat-test 测试主体",
+      "不可逆。受控入口只接受 origin=native-chat-test 且已过期的测试登记主体；未登记、未过期或其他来源一律拒绝。入参 subject 与 confirm=\"purge <subject>\"。数据照清但默认保留 IdP 登录用户并写不可变审计；若计费账户存在支付/认领关联记录则拒绝继续。",
+      (args) => testKitService.purgeNativeChatTest(operator, args));
   }
 }
 

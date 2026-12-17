@@ -1,17 +1,31 @@
 import { AuthenticationError, NotAllowedError } from "surrealdb";
-import type { ConnectionStatus, LiveMessage, LiveTableOptions, SurrealConn, SurrealConnectInput } from "./surreal";
+import type { ConnectionStatus, LiveMessage, LiveTableOptions, StopLiveTable, SurrealConn, SurrealConnectInput } from "./surreal";
 import { assertWorkspaceConnectionWritable, inheritWorkspaceWriteState, setWorkspaceWriteLocked } from "./surreal";
 import { closeSurrealBounded } from "./surreal-close";
 
 const MAX_DELAY = 60_000;
+const FAST_RECONNECT_MS = 180_000;
+const RENEW_SPREAD_MS = 4_000;
 const LIVE_SPACING = 100;
+const DRAIN_POLL = 2_000;
+const MAX_OVERLAP_EVENTS = 4_096;
+const BULK_PAUSE_LIMIT_MS = 12_000;
+const WORKSPACE_WRITE_STATE = "workspace_write_state";
 
 export function reconnectDelay(attempt: number, random: () => number): number {
   const base = Math.min(MAX_DELAY, 1_000 * 2 ** attempt);
   return Math.min(MAX_DELAY, Math.round(base * (0.8 + 0.4 * random())));
 }
 
+// 连接重拨与单条 LIVE 的重试分开。先设上界再采样，避免大量标签页挤在截断点。
+export function redialDelay(attempt: number, elapsed: number, random: () => number): number {
+  if (elapsed >= FAST_RECONNECT_MS) return Math.round(MAX_DELAY * (0.8 + 0.2 * random()));
+  if (attempt >= 3) return Math.round(6_000 + 4_000 * random());
+  return Math.round(1_000 * 2 ** attempt * (0.5 + random()));
+}
+
 export type ReconnectEnvironment = {
+  network?: Pick<EventTarget, "addEventListener" | "removeEventListener">;
   page?: Pick<Document, "visibilityState" | "addEventListener" | "removeEventListener">;
   now: () => number;
   random: () => number;
@@ -20,6 +34,7 @@ export type ReconnectEnvironment = {
 
 function browserEnvironment(): ReconnectEnvironment {
   return {
+    network: typeof window === "undefined" ? undefined : window,
     page: typeof document === "undefined" ? undefined : document,
     now: Date.now,
     random: Math.random,
@@ -30,9 +45,15 @@ function browserEnvironment(): ReconnectEnvironment {
   };
 }
 
+type BulkLivePause = { depth: number; ready: Promise<void> };
+
 type Transport = {
   conn: SurrealConn;
   off: () => void;
+  operations: Set<Promise<unknown>>;
+  liveTasks: Set<Promise<void>>;
+  failedLiveStop?: boolean;
+  renewalPending?: boolean;
   closing?: Promise<true>;
 };
 
@@ -43,7 +64,9 @@ type LiveEntry = {
   attempts: number;
   due: number;
   active?: AbortController;
-  stop?: () => void;
+  stop?: StopLiveTable;
+  transport?: Transport;
+  overlap?: { seen: Set<string>; count: number };
   established: boolean;
   resolve: (stop: () => void) => void;
   reject: (error: unknown) => void;
@@ -114,9 +137,15 @@ export function createWorkspaceConnection(
   let status: ConnectionStatus = "connecting";
   let current: Transport | undefined;
   let dialing: Transport | undefined;
+  let migrating: Transport | undefined;
+  let liveMigration: Promise<void> | undefined;
+  let bulk: BulkLivePause | undefined;
+  let cancelDrainPoll: (() => void) | undefined;
   let closed = false;
   let terminal = false;
   let started = false;
+  let recovering: Transport | undefined;
+  let disconnectedAt = 0;
   let reconnectAttempts = 0;
   let reconnectDue = 0;
   let cancelReconnect: (() => void) | undefined;
@@ -131,6 +160,14 @@ export function createWorkspaceConnection(
     if (!current) throw unavailable();
     return current.conn;
   };
+  function operation<T>(run: (connection: SurrealConn) => Promise<T>): Promise<T> {
+    const attempt = current;
+    if (!attempt) return Promise.reject(unavailable());
+    const result = run(attempt.conn);
+    attempt.operations.add(result);
+    void result.then(() => attempt.operations.delete(result), () => attempt.operations.delete(result));
+    return result;
+  }
   let resolveReady!: () => void;
   let rejectReady!: (error: unknown) => void;
   const ready = new Promise<void>((resolve, reject) => {
@@ -162,12 +199,29 @@ export function createWorkspaceConnection(
     }, Math.max(0, reconnectDue - env.now()));
   }
 
+  function backoff() {
+    const now = env.now();
+    reconnectDue = now + redialDelay(reconnectAttempts++, now - disconnectedAt, env.random);
+  }
+
+  function retryNow() {
+    if (!visible() || closed || terminal || current || dialing) return;
+    cancelReconnect?.();
+    cancelReconnect = undefined;
+    reconnectDue = env.now();
+    scheduleReconnect();
+  }
+
   function loseConnection(attempt: Transport) {
     if (current !== attempt) return;
     current = undefined;
+    cancelDrainPoll?.();
+    cancelDrainPoll = undefined;
+    if (migrating) void retire(migrating);
     void retire(attempt);
     pauseLives();
-    reconnectDue = env.now() + reconnectDelay(reconnectAttempts++, env.random);
+    disconnectedAt = env.now();
+    backoff();
     changeStatus("reconnecting");
     scheduleReconnect();
   }
@@ -175,19 +229,32 @@ export function createWorkspaceConnection(
   async function dial() {
     const conn = factory();
     inheritWorkspaceWriteState(conn, workspaceConnection);
-    const attempt: Transport = { conn, off: conn.subscribe("disconnected", () => loseConnection(attempt)) };
+    const attempt: Transport = { conn, operations: new Set(), liveTasks: new Set(), off: conn.subscribe("disconnected", () => loseConnection(attempt)) };
     dialing = attempt;
     let authenticating = false;
     const stillDialing = () => dialing === attempt && !closed && visible();
     try {
       await conn.connect(input.url, { reconnect: false, pingInterval: 30_000, pongTimeout: 30_000 });
       if (!stillDialing()) return;
-      await conn.use(scope);
-      if (!stillDialing()) return;
+      // token 自带 ns/db scope；不做认证前 use()——guest 被禁用时 USE RPC 不可认证前调用。
+      // 下方 scope 防线仍逐票核对 db/ac，防异库票静默切库。
       const violation = tokenScopeViolation(activeToken, scope);
       if (violation) throw scopeViolationError(violation, scope);
       authenticating = true;
-      await conn.authenticate(activeToken);
+      try {
+        await conn.authenticate(activeToken);
+      } catch (error) {
+        if (!started || !stillDialing() || !rejectedCredentials(error) || !input.renewRejectedToken) throw error;
+        // 仅在新连接上验证续票。原票被拒时不能向业务开放连接。
+        // online 同时唤醒多个页面时，只有旧票被拒才分散发起续期。
+        await new Promise<void>((resolve) => env.schedule(resolve, Math.round(env.random() * RENEW_SPREAD_MS)));
+        if (!stillDialing()) return;
+        const previous = activeToken;
+        recovering = attempt;
+        try { await input.renewRejectedToken(previous); }
+        finally { if (recovering === attempt) recovering = undefined; }
+        if (previous === activeToken) throw error;
+      }
       if (!stillDialing()) return;
       if (conn.status !== "connected") throw unavailable();
     } catch (error) {
@@ -199,7 +266,7 @@ export function createWorkspaceConnection(
         rejectReady(error);
         changeStatus("disconnected");
       } else {
-        reconnectDue = env.now() + reconnectDelay(reconnectAttempts++, env.random);
+        backoff();
         scheduleReconnect();
       }
       return;
@@ -216,14 +283,186 @@ export function createWorkspaceConnection(
     resolveReady();
     changeStatus("connected");
     scheduleLives();
+    scheduleDrainPoll();
+  }
+
+  function scheduleDrainPoll() {
+    if (cancelDrainPoll || closed || !current?.conn.isDraining || !visible()) return;
+    cancelDrainPoll = env.schedule(() => {
+      cancelDrainPoll = undefined;
+      const old = current;
+      if (!old || !visible()) return;
+      void (async () => {
+        try {
+          if (!bulk && await old.conn.isDraining?.() && current === old && !old.renewalPending && !migrating && !bulk) {
+            liveMigration = migrate(old);
+            try { await liveMigration; } finally { liveMigration = undefined; }
+          }
+        } catch {
+          // The existing socket stays usable until a full replacement is ready.
+        } finally {
+          scheduleDrainPoll();
+        }
+      })();
+    }, DRAIN_POLL);
+  }
+
+  function receiveLive(entry: LiveEntry, message: LiveMessage) {
+    const overlap = entry.overlap;
+    if (message.action !== "KILLED" && overlap && ++overlap.count <= MAX_OVERLAP_EVENTS) {
+      if (message.eventId) overlap.seen.add(message.eventId);
+    }
+    entry.receive(message);
+    if (message.action === "KILLED") {
+      stopLive(entry);
+      entry.options.onPaused?.();
+      entry.due = env.now() + reconnectDelay(entry.attempts++, env.random);
+      scheduleLives();
+    }
+  }
+
+  async function migrate(old: Transport) {
+    const conn = factory();
+    inheritWorkspaceWriteState(conn, workspaceConnection);
+    const candidate: Transport = { conn, operations: new Set(), liveTasks: new Set(), off: conn.subscribe("disconnected", () => loseConnection(candidate)) };
+    migrating = candidate;
+    const token = activeToken;
+    const lives = new Map<LiveEntry, { active: AbortController; stop?: StopLiveTable; messages: LiveMessage[]; overlap: NonNullable<LiveEntry["overlap"]> }>();
+    let promoted = false;
+    const valid = () => !closed && !bulk && current === old && visible() && activeToken === token && !old.renewalPending && !candidate.closing;
+    try {
+      await conn.connect(input.url, { reconnect: false, pingInterval: 30_000, pongTimeout: 30_000 });
+      if (!valid()) return;
+      await conn.authenticate(token);
+      if (!valid() || await conn.isDraining?.()) return;
+      for (const entry of entries) {
+        if (!valid()) return;
+        if (!entry.stop) continue;
+        const overlap = { seen: new Set<string>(), count: 0 };
+        const next = { active: new AbortController(), stop: undefined as StopLiveTable | undefined, messages: [] as LiveMessage[], overlap };
+        entry.overlap = overlap;
+        lives.set(entry, next);
+        next.stop = await conn.liveTable(entry.table, (message) => {
+          if (promoted && current === candidate && entry.active === next.active && visible()) {
+            if (!message.eventId || !overlap.seen.delete(message.eventId)) receiveLive(entry, message);
+          } else if (!promoted && next.messages.length <= MAX_OVERLAP_EVENTS) {
+            next.messages.push(message);
+          }
+        }, { signal: next.active.signal });
+      }
+      if (!valid() || conn.status !== "connected" ||
+        [...entries].some((entry) => entry.stop && !lives.has(entry)) ||
+        [...lives.values()].some(({ messages, overlap }) =>
+          overlap.count > MAX_OVERLAP_EVENTS || messages.length > MAX_OVERLAP_EVENTS || messages.some((message) => message.action === "KILLED"))) return;
+      const fromOld = [...old.operations];
+      current = candidate;
+      promoted = true;
+      for (const [entry, next] of lives) {
+        entry.overlap = undefined;
+        if (!entries.has(entry)) {
+          next.active.abort();
+          stopOnTransport(candidate, next.stop);
+          continue;
+        }
+        stopLive(entry);
+        entry.active = next.active;
+        entry.stop = next.stop;
+        entry.transport = candidate;
+        for (const message of next.messages) {
+          if (!message.eventId || !next.overlap.seen.delete(message.eventId)) receiveLive(entry, message);
+        }
+      }
+      await Promise.allSettled(fromOld);
+      await retire(old);
+      scheduleLives();
+    } finally {
+      migrating = undefined;
+      if (!promoted) {
+        for (const [entry, next] of lives) {
+          entry.overlap = undefined;
+          next.active.abort();
+          stopOnTransport(candidate, next.stop);
+        }
+        await retire(candidate);
+      }
+    }
+  }
+
+  function trackLiveTask(attempt: Transport, work: Promise<unknown>) {
+    const tracked = work.then(() => {}, () => { attempt.failedLiveStop = true; });
+    attempt.liveTasks.add(tracked);
+    void tracked.then(() => attempt.liveTasks.delete(tracked));
+    return tracked;
+  }
+
+  function stopOnTransport(attempt: Transport | undefined, stop: StopLiveTable | undefined) {
+    if (!attempt || !stop) return;
+    try { return trackLiveTask(attempt, Promise.resolve(stop())); }
+    catch (error) { return trackLiveTask(attempt, Promise.reject(error)); }
   }
 
   function stopLive(entry: LiveEntry) {
-    const active = entry.active;
-    entry.active = undefined;
-    active?.abort();
-    entry.stop?.();
-    entry.stop = undefined;
+    const { active, stop, transport } = entry;
+    entry.active = entry.stop = entry.transport = undefined;
+    // If LIVE is still registering, let register() obtain its ID and await KILL itself.
+    // Aborting before that ID exists can resolve kill() before the server creates the subscription.
+    if (stop) void stopOnTransport(transport, stop)?.then(() => active?.abort());
+  }
+
+  const muted = (entry: LiveEntry) => !!bulk && entry.table !== WORKSPACE_WRITE_STATE;
+
+  async function prepareBulk(lease: BulkLivePause) {
+    const attempt = current;
+    if (!attempt) throw unavailable();
+    // A drain handoff can temporarily own a second set of LIVE queries.
+    if (liveMigration) await liveMigration.catch(() => undefined);
+    if (bulk !== lease || current !== attempt) throw unavailable();
+
+    for (const entry of entries) {
+      if (!muted(entry)) continue;
+      const wasActive = !!entry.stop;
+      stopLive(entry);
+      if (wasActive) entry.options.onPaused?.();
+    }
+    scheduleLives();
+    // Includes registration or disposal started just before entering bulk mode.
+    while (attempt.liveTasks.size) await Promise.all(attempt.liveTasks);
+    if (bulk !== lease || current !== attempt) throw unavailable();
+    if (attempt.failedLiveStop) {
+      loseConnection(attempt);
+      throw new Error("bulk-live-not-quiet");
+    }
+  }
+
+  async function withBulkWrites<T>(run: () => Promise<T>): Promise<T> {
+    assertWorkspaceConnectionWritable(workspaceConnection);
+    if (!bulk) {
+      const lease: BulkLivePause = { depth: 0, ready: Promise.resolve() };
+      bulk = lease;
+      const attempt = current;
+      let cancelTimeout!: () => void;
+      const deadline = new Promise<never>((_, reject) => {
+        cancelTimeout = env.schedule(() => {
+          // A lost KILL ACK means LIVE may still be active. Never send the bulk write.
+          if (attempt && current === attempt) loseConnection(attempt);
+          reject(new Error("bulk-live-not-quiet"));
+        }, BULK_PAUSE_LIMIT_MS);
+      });
+      lease.ready = Promise.race([Promise.resolve().then(() => prepareBulk(lease)), deadline]).finally(cancelTimeout);
+    }
+    const lease = bulk;
+    lease.depth++;
+    try {
+      await lease.ready;
+      assertWorkspaceConnectionWritable(workspaceConnection);
+      if (!current) throw unavailable();
+      return await run();
+    } finally {
+      if (--lease.depth === 0 && bulk === lease) {
+        bulk = undefined;
+        scheduleLives();
+      }
+    }
   }
 
   function pauseLives(notify = true) {
@@ -243,46 +482,45 @@ export function createWorkspaceConnection(
     if (!current || registering || !visible()) return;
     let next: LiveEntry | undefined;
     for (const entry of entries) {
-      if (!entry.active && (!next || entry.due < next.due)) next = entry;
+      if (!muted(entry) && !entry.active && (!next || entry.due < next.due)) next = entry;
     }
     if (!next) return;
     const entry = next;
     cancelLive = env.schedule(() => {
       cancelLive = undefined;
-      if (current && visible() && entries.has(entry)) void register(entry, current);
+      const attempt = current;
+      if (attempt && visible() && entries.has(entry) && !muted(entry)) {
+        trackLiveTask(attempt, register(entry, attempt));
+      }
     }, Math.max(0, Math.max(entry.due, nextLive) - env.now()));
   }
 
   async function register(entry: LiveEntry, attempt: Transport) {
     const active = new AbortController();
-    const isCurrent = () => current === attempt && entry.active === active && !active.signal.aborted && visible();
+    const isCurrent = () => current === attempt && entry.active === active && !active.signal.aborted && visible() && !muted(entry);
     entry.active = registering = active;
     try {
-      let stop: () => void;
+      let stop: StopLiveTable;
       try {
         stop = await attempt.conn.liveTable(entry.table, (message) => {
           if (!isCurrent()) return;
-          entry.receive(message);
-          if (message.action === "KILLED") {
-            stopLive(entry);
-            entry.options.onPaused?.();
-            entry.due = env.now() + reconnectDelay(entry.attempts++, env.random);
-            scheduleLives();
-          }
+          receiveLive(entry, message);
         }, { signal: active.signal });
       } catch {
         if (isCurrent()) {
           entry.active = undefined;
-          active.abort();
           entry.due = env.now() + reconnectDelay(entry.attempts++, env.random);
         }
+        active.abort();
         return;
       }
       if (!isCurrent()) {
-        stop();
+        // A completed in-flight registration must be removed before any bulk write.
+        try { await stop(); } finally { active.abort(); }
         return;
       }
       entry.stop = stop;
+      entry.transport = attempt;
       entry.attempts = 0;
       entry.due = 0;
       const resumed = entry.established;
@@ -300,9 +538,12 @@ export function createWorkspaceConnection(
 
   function visibilityChanged() {
     if (visible()) {
-      scheduleReconnect();
+      retryNow();
       scheduleLives();
+      scheduleDrainPoll();
     } else {
+      cancelDrainPoll?.();
+      cancelDrainPoll = undefined;
       cancelReconnect?.();
       cancelReconnect = undefined;
       if (dialing) {
@@ -316,8 +557,43 @@ export function createWorkspaceConnection(
 
   const workspaceConnection: SurrealConn = {
     get status() { return status; },
+    isAuthenticatedWith(token) {
+      return !closed && !terminal && status === "connected" && current?.conn.status === "connected" && !current.renewalPending && activeToken === token;
+    },
     async connect() { throw new Error("Use connectSurreal to connect a workspace"); },
     async use(what) { return transport().use(what); },
+    pinRenewal() {
+      const pinned = current ?? recovering;
+      let staged: string | undefined;
+      const live = () => !!pinned && !closed && !terminal && (current === pinned || (recovering === pinned && dialing === pinned));
+      return {
+        current: live,
+        finish(commit) {
+          if (staged !== undefined && pinned && live()) {
+            pinned.renewalPending = false;
+            if (commit) activeToken = staged;
+            else loseConnection(pinned);
+          }
+          staged = undefined;
+        },
+        async authenticate(token, valid) {
+          if (!pinned || pinned.renewalPending || !live() || !valid()) throw cancelled();
+          const violation = tokenScopeViolation(token, scope);
+          if (violation) throw scopeViolationError(violation, scope);
+          // During engine authentication and until commit, neither ticket is proof of a safe no-op.
+          pinned.renewalPending = true;
+          try {
+            await pinned.conn.authenticate(token);
+            if (!live() || !valid()) throw cancelled();
+            staged = token;
+          } catch (error) {
+            // An interrupted ACK leaves the engine session unknown. Only retire this transport.
+            loseConnection(pinned);
+            throw error;
+          }
+        },
+      };
+    },
     async authenticate(token) {
       // 先验后换：scope 不符的票不更新快照、不发给引擎。
       const violation = tokenScopeViolation(token, scope);
@@ -328,7 +604,10 @@ export function createWorkspaceConnection(
         throw scopeViolationError(violation, scope);
       }
       // activeToken 只在引擎认证成功后更新——未验证通过的票不进快照。
-      const result = await transport().authenticate(token);
+      const pinned = current;
+      if (!pinned) throw unavailable();
+      const result = await pinned.conn.authenticate(token);
+      if (closed || current !== pinned || pinned.conn.status !== "connected") throw cancelled();
       activeToken = token;
       return result;
     },
@@ -336,8 +615,10 @@ export function createWorkspaceConnection(
       if (closing) return closing;
       closed = true;
       env.page?.removeEventListener("visibilitychange", visibilityChanged);
+      env.network?.removeEventListener("online", retryNow);
       cancelReconnect?.();
-      const attempts = [current, dialing];
+      cancelDrainPoll?.();
+      const attempts = [current, dialing, migrating];
       current = dialing = undefined;
       pauseLives(false);
       for (const entry of entries) entry.remove();
@@ -353,27 +634,28 @@ export function createWorkspaceConnection(
       group.add(listener);
       return () => { group.delete(listener); };
     },
-    query: async (sql, bindings) => transport().query(sql, bindings),
+    withBulkWrites,
+    query: async (sql, bindings) => operation((conn) => conn.query(sql, bindings)),
     queryRaw: async (sql) => {
       assertWorkspaceConnectionWritable(workspaceConnection);
-      return transport().queryRaw(sql);
+      return operation((conn) => conn.queryRaw(sql));
     },
     transaction: async (run) => {
       assertWorkspaceConnectionWritable(workspaceConnection);
-      return transport().transaction(run);
+      return operation((conn) => conn.transaction(run));
     },
-    readTransaction: async (run) => transport().readTransaction(run),
+    readTransaction: async (run) => operation((conn) => conn.readTransaction(run)),
     updateRecord: async (id, patch) => {
       assertWorkspaceConnectionWritable(workspaceConnection);
-      return transport().updateRecord(id, patch);
+      return operation((conn) => conn.updateRecord(id, patch));
     },
     createRecord: async (table, data) => {
       assertWorkspaceConnectionWritable(workspaceConnection);
-      return transport().createRecord(table, data);
+      return operation((conn) => conn.createRecord(table, data));
     },
     deleteRecord: async (id) => {
       assertWorkspaceConnectionWritable(workspaceConnection);
-      return transport().deleteRecord(id);
+      return operation((conn) => conn.deleteRecord(id));
     },
     liveTable(table, receive, options = {}) {
       if (closed || terminal || options.signal?.aborted) return Promise.reject(cancelled());
@@ -400,6 +682,7 @@ export function createWorkspaceConnection(
     conn: workspaceConnection,
     async open() {
       env.page?.addEventListener("visibilitychange", visibilityChanged);
+      env.network?.addEventListener("online", retryNow);
       if (visible()) void dial();
       await ready;
     },

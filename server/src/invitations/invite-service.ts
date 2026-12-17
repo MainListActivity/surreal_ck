@@ -1,4 +1,4 @@
-import type { CreateOpsInvitation } from "@surreal-ck/shared";
+import { createOpsInvitationSchema, type CreateOpsInvitation } from "@surreal-ck/shared";
 import { stableSha256 } from "../quota/canonical";
 import type { PlatformOperatorCapability } from "@surreal-ck/shared/native-quota";
 import type { WorkspaceCreator } from "../workspaces/create-workspace";
@@ -12,6 +12,7 @@ import { INVITE_PROVISIONING_CONFLICT, INVITE_PROVISIONING_REPAIR, INVITE_PROVIS
 import { AtomicConflictTimeout } from "../db/atomic-conflict-retry";
 import { TrialDeliveryStageError } from "../workspaces/pro-trial-delivery-stage";
 import { PROVISIONING_BUDGET_MS, ProvisioningBudget } from "../workspaces/provisioning-budget";
+import { PROVISIONING_LEASE_TTL_MS, PROVISIONING_RECOVERY_SWEEP_MS, startProvisioningHeartbeat } from "../workspaces/provisioning-lease";
 
 export class InviteError extends Error {
   constructor(
@@ -40,6 +41,7 @@ export type InviteCollect = Readonly<{
 }>;
 
 export type InviteResult = Readonly<{
+  resumed?: true;
   idempotencyKey: string;
   status: "completed" | "failed" | "processing";
   replayed: boolean;
@@ -118,6 +120,7 @@ function retryableInviteFailure(code: string | null): boolean {
 
 /** IdP 邀请 token 有效期（ma_hono provision/reissue 恒定 24h）。 */
 const ACTIVATION_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+const INVITE_RECOVERY_MAX_ATTEMPTS = 3;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -126,7 +129,11 @@ function sleep(ms: number): Promise<void> {
 function replayResult(row: InviteAuditRow): InviteResult {
   const o = row.outcome;
   const pendingCollect = row.status === "completed" && row.activationUrlPending;
-  const note = row.status === "processing"
+  const note = row.recoveryBlocked
+    ? "开通补偿无法核实归属，需联系运营人工处理；请勿重复提交"
+    : row.errorCode === "invite-recovery-identity-changed"
+      ? "身份与原开通申请不符，需联系运营核对；请勿重复提交"
+    : row.status === "processing"
     ? "开通仍在进行：轮询本端点；完成后经 collect-delivery 一次性收取激活链接"
     : pendingCollect
       ? "重放返回既有结果；激活链接尚未收取，调用 collect-delivery 一次性获取"
@@ -141,6 +148,7 @@ function replayResult(row: InviteAuditRow): InviteResult {
   return {
     idempotencyKey: row.idempotencyKey,
     status: row.status,
+    ...(row.status === "completed" && row.resumed ? { resumed: true } : {}),
     replayed: true,
     user: o ? { id: o.idpUserId, email: row.email, status: o.idpUserStatus, outcome: o.userOutcome } : null,
     workspace: o?.workspaceDb && o.workspaceOutcome
@@ -188,7 +196,7 @@ export class InviteService {
     const workspaceName = input.workspaceName ?? input.displayName;
     const cancellationToken = options?.testKit ? crypto.randomUUID() : undefined;
     const budget = new ProvisioningBudget();
-    const execution = { id: crypto.randomUUID(), deadline: new Date(Date.now() + budget.remaining()) };
+    const execution = this.newExecution(budget);
 
     const claim = await budget.run(() => this.deps.store.claim({
       recordId,
@@ -204,6 +212,7 @@ export class InviteService {
       reason: input.reason,
       requestDigest: digest,
       testKitCancellationToken: cancellationToken,
+      recoveryInput: input,
     }));
     if (claim.kind === "existing") {
       const row = claim.row;
@@ -234,7 +243,7 @@ export class InviteService {
           }
           return replayResult(current);
         }
-        return this.runWithWindow(actor, input, row.id, workspaceName, expiresAt, idp, true, budget, execution, resumed.cancellationToken, resumed.userId, row.repairWorkspace);
+        return this.runWithWindow(actor, input, row.id, workspaceName, expiresAt, idp, true, budget, execution, resumed.cancellationToken, resumed.userId, row.repairWorkspace, row.resumed);
       }
       if (row.status === "processing") {
         const startedAt = row.processingSince ?? row.createdAt;
@@ -272,9 +281,11 @@ export class InviteService {
     cancellationToken?: string,
     resumedUserId?: string,
     repairing?: boolean,
+    recovering?: boolean,
   ): Promise<InviteResult> {
+    const stopHeartbeat = this.heartbeat(recordId, execution, budget);
     if (cancellationToken) runningTestKitProvisions.add(input.idempotencyKey);
-    const task = this.execute(actor, input, recordId, workspaceName, expiresAtMs, idp, budget, execution, cancellationToken, resumedUserId, repairing)
+    const task = this.execute(actor, input, recordId, workspaceName, expiresAtMs, idp, budget, execution, cancellationToken, resumedUserId, repairing, recovering)
       .catch(async (error: unknown): Promise<typeof TIMED> => {
         const inviteCode = error instanceof InviteError ? error.code : null;
         const retryable = error instanceof WorkspaceProvisioningConflict || error instanceof AtomicConflictTimeout
@@ -293,6 +304,7 @@ export class InviteService {
           ? new InviteError(code, message)
           : error;
       }).finally(() => {
+        stopHeartbeat();
         if (cancellationToken) runningTestKitProvisions.delete(input.idempotencyKey);
       });
     const raced = await Promise.race([task, sleep(this.syncWindowMs).then(() => TIMED)]);
@@ -324,6 +336,78 @@ export class InviteService {
     return replayed ? { ...raced, replayed: true } : raced;
   }
 
+  startInvitationRecovery(protectedEmails: string[]): { stop(): void } {
+    let running = false;
+    let stopped = false;
+    const tick = async () => {
+      if (running || stopped) return;
+      running = true;
+      try {
+        await this.recoverInvitations(protectedEmails);
+      } catch (error) {
+        console.warn("[invitation-recovery] sweep failed", { errorClass: error instanceof Error ? error.constructor.name : "NonError" });
+      } finally {
+        running = false;
+      }
+    };
+    void tick();
+    const timer = setInterval(() => { void tick(); }, PROVISIONING_RECOVERY_SWEEP_MS);
+    return { stop() { stopped = true; clearInterval(timer); } };
+  }
+
+  async recoverInvitations(protectedEmails: string[] = []): Promise<void> {
+    const store = this.deps.store;
+    if (!store.listRecoveries || !store.claimRecovery || !store.failRecovery) return;
+    for (const recordId of await store.listRecoveries(protectedEmails)) {
+      const budget = new ProvisioningBudget();
+      const execution = this.newExecution(budget);
+      const claim = await store.claimRecovery(recordId, execution, protectedEmails);
+      if (!claim) continue;
+      const parsed = createOpsInvitationSchema.safeParse(claim.input);
+      const input = parsed.success ? parsed.data : null;
+      const expiresAt = input ? Date.parse(input.aiAllowance.expiresAt) : 0;
+      if (!input || expiresAt <= Date.now() || (claim.testKit && !claim.cancellationToken)
+        || claim.attempts > INVITE_RECOVERY_MAX_ATTEMPTS || recordIdFor(claim.key) !== recordId
+        || input.idempotencyKey !== claim.key
+        || (claim.testKit ? testKitInviteKey(input.email) !== claim.key : claim.key.startsWith(TEST_KIT_KEY_PREFIX))
+        || requestDigest(input, claim.testKit || undefined) !== claim.digest) {
+        await store.failRecovery(recordId, execution, claim.attempts > INVITE_RECOVERY_MAX_ATTEMPTS
+          ? claim.testKit ? "invite-recovery-attempt-limit" : INVITE_PROVISIONING_STALE
+          : "invite-recovery-input-unusable");
+        continue;
+      }
+      const stopHeartbeat = this.heartbeat(recordId, execution, budget);
+      try {
+        const idp = await budget.run(() => this.deps.idp());
+        if (!idp) continue;
+        await this.execute({ subject: claim.operator, capabilities: ["subscription.manage"] }, input,
+          recordId, input.workspaceName ?? input.displayName, expiresAt, idp, budget, execution,
+          claim.cancellationToken, claim.userId, false, true);
+      } catch (error) {
+        const permanent = error instanceof InviteError && !retryableInviteFailure(error.code)
+          || error instanceof IdpAdminError && error.status !== undefined && error.status < 500 && error.status !== 429;
+        if (permanent) await store.failRecovery(recordId, execution, error.code);
+      } finally {
+        stopHeartbeat();
+      }
+    }
+  }
+
+  private newExecution(budget: ProvisioningBudget): InviteExecution {
+    const ttl = this.deps.store.renewExecution ? PROVISIONING_LEASE_TTL_MS : budget.remaining();
+    return { id: crypto.randomUUID(), deadline: new Date(Date.now() + ttl) };
+  }
+
+  private heartbeat(recordId: string, execution: InviteExecution, budget: ProvisioningBudget) {
+    const store = this.deps.store;
+    const renew = store.renewExecution?.bind(store);
+    return renew ? startProvisioningHeartbeat(signal => {
+      budget.remaining();
+      return renew(recordId, execution, signal);
+    }, error => budget.loseLease(error))
+      : () => {};
+  }
+
   private async execute(
     actor: InviteActor,
     input: CreateOpsInvitation,
@@ -336,6 +420,7 @@ export class InviteService {
     cancellationToken?: string,
     resumedUserId?: string,
     repairing?: boolean,
+    recovering?: boolean,
   ): Promise<InviteResult> {
     // 1) IdP：建用户或幂等复用；仅新建返回一次性 activation_url。
     const ensured: EnsureUserResult = await budget.run(async signal => {
@@ -345,6 +430,13 @@ export class InviteService {
           throw new InviteError(INVITE_PROVISIONING_CONFLICT, "身份系统暂不可用，请使用原请求重试");
         });
         if (!user || user.id !== resumedUserId) throw new InviteError(INVITE_PROVISIONING_REPAIR, PROVISIONING_REPAIR_MESSAGE);
+        return { user, created: false, activationUrl: null };
+      }
+      if (recovering && !cancellationToken && resumedUserId) {
+        const user = await idp.findUserByEmail(input.email, signal);
+        if (!user || user.id !== resumedUserId) {
+          throw new InviteError("invite-recovery-identity-changed", "身份与原申请不符，需运营人工核对");
+        }
         return { user, created: false, activationUrl: null };
       }
       return idp.ensureUser({
@@ -364,11 +456,11 @@ export class InviteService {
     let activationUrl = ensured.activationUrl;
     if (cancellationToken && ensured.created) {
       await budget.run(signal => this.deps.store.saveActivationUrl(recordId, ensured.activationUrl, user.id, execution, signal));
-    } else if (activationUrl) {
-      await budget.run(signal => this.deps.store.saveActivationUrl(recordId, ensured.activationUrl, ensured.created ? user.id : undefined, execution, signal).catch(() => undefined));
     } else {
-      // 续跑/复用：IdP 不重复签发，读回上环已签发暂存的链接。
-      activationUrl = await budget.run(() => this.deps.store.storedActivationUrl(recordId).catch(() => null));
+      if (!activationUrl) activationUrl = await budget.run(() => this.deps.store.storedActivationUrl(recordId));
+      if (!cancellationToken) {
+        await budget.run(signal => this.deps.store.saveActivationUrl(recordId, activationUrl, user.id, execution, signal));
+      }
     }
 
     // trialReady：不建工作区/权益/额度——只交付「已激活可登录、零工作区」的用户，
@@ -407,6 +499,7 @@ export class InviteService {
     //    subjectToken 缺省 → 跳过 scope 换发，用户激活后自行登录进入。
     let workspaceDb: string;
     let workspaceOutcome: "created" | "reused";
+    budget.remaining();
     const created = await this.deps.workspaceCreator.createWorkspace({
       operationId: recordId,
       budget,
@@ -427,7 +520,7 @@ export class InviteService {
     } else if (created.kind === "slug-conflict") {
       const existing = await budget.run(() => this.deps.store.workspaceBySlug(input.workspaceSlug));
       if (existing && existing.status === "active" && existing.ownerSubject === user.id && existing.dbName
-        && (!repairing || existing.provisioningOperation === recordId)) {
+        && (!(repairing || recovering) || existing.provisioningOperation === recordId)) {
         workspaceDb = existing.dbName;
         workspaceOutcome = "reused";
       } else {

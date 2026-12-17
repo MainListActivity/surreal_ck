@@ -71,7 +71,9 @@ def fault(candidate, facts):
         return "invalid_identity"
     if not isinstance(facts, Evidence) or facts.certified is not True or facts.bundle_verified is not True:
         return "uncertified_or_unavailable"
-    if facts.latest != candidate or facts.main_head != candidate.sha:
+    # Python treats True == 1; validate evidence types before comparing identities.
+    if (not isinstance(facts.latest, Candidate) or not facts.latest.valid()
+            or facts.latest != candidate or facts.main_head != candidate.sha):
         return "changed_or_unknown_candidate"
     if facts.frozen is not False or facts.inflight_other is not False or facts.already_activated is not False:
         return "release_not_clear"
@@ -83,7 +85,7 @@ def defer(candidate, slot, facts, *, now, enabled, stage, outcome, original_atte
     if (enabled is not True or original_attempt is not True or stage != "before_activation"
             or outcome != "only_known_occupied_timeout" or fault(candidate, facts)
             or not isinstance(slot, Slot) or not slot.valid() or type(now) is not int
-            or now <= 0 or now >= min(slot.end, slot.deadline)):
+            or now <= 0 or now >= slot.start):
         return None
     return Row(candidate, slot, "pending", "occupied_timeout")
 

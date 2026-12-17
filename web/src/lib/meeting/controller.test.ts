@@ -17,8 +17,14 @@ test("访客失去授权心跳时主动关闭已有媒体边", async () => {
   base.setMembers([ME, HIGH]);
   const snapshot = await base.rpc.snapshot("room", ME);
   const edges: FakeEdge[] = [];
+  // 第一次心跳成功建立媒体边，第二次心跳 RPC 停滞（慢网/冻结）——
+  // 授权死线独立计时，越过预算即主动逐出并关闭已有媒体边。
+  let stalled = false;
   const controller = new MeetingController({
-    rpc: { ...base.rpc, snapshot: () => new Promise(() => undefined) },
+    rpc: {
+      ...base.rpc,
+      snapshot: () => stalled ? new Promise<never>(() => undefined) : base.rpc.snapshot("room", ME),
+    },
     fetchIce: async () => ({ direct: [], relay: [], expiresAtMs: Infinity }),
     createEdge: (options) => {
       const edge = new FakeEdge(options);
@@ -33,6 +39,8 @@ test("访客失去授权心跳时主动关闭已有媒体边", async () => {
   await controller.attach(snapshot, Date.now());
   await controller.tick();
   expect(edges).toHaveLength(1);
+  stalled = true;
+  void controller.tick();
   await Bun.sleep(75);
   expect(controller.view.phase).toBe("removed");
   expect(edges[0]?.closed).toBe(true);
@@ -377,4 +385,154 @@ test("Mesh→switching：关闭旧边、等设备释放才确认；保持房间�
   state = { ...state, topology: "mesh", generation: 2 };
   await c.tick(); expect(edges.length).toBe(2); expect(base.rpc.left).toBe(false);
   await c.leave(); expect(base.rpc.left).toBe(true);
+});
+
+test("请求预算：捎带下稳态每轮恰好一次心跳且慢速，10 分钟会议在上限内", async () => {
+  // 压缩 100 倍（fast 15ms / steady 100ms / warmup 150ms ↔ 生产 1.5s/10s/15s），真实计时器驱动。
+  // 生产等比结论：稳态 6 次/分钟/人；10 分钟三人会议 ≈ 每人 60 心跳 + 热身突发 ~10 次，
+  // 远低旧设计（每秒级双循环）——本测试用计数器断言压缩后的同比例上限。
+  const base = harness();
+  base.setMembers([ME, HIGH]);
+  const counts = { snapshot: 0, pollOffers: 0, pollAnswers: 0, postOffer: 0, other: 0 };
+  let answerRows: MeetingSdpRow[] = [];
+  const rpc = {
+    ...base.rpc,
+    snapshot: async () => ({
+      ...(await base.rpc.snapshot("room", ME)),
+      offers: [] as MeetingSdpRow[],
+      answers: answerRows.splice(0),
+    }),
+    pollOffers: async () => { counts.pollOffers++; return []; },
+    pollAnswers: async () => { counts.pollAnswers++; return []; },
+    postOffer: async (input: Parameters<MeetingRpc["postOffer"]>[0]) => {
+      counts.postOffer++;
+      const row = {
+        ...(await offerRow(ME, input.attempt)), sender_join: ME, recipient_join: input.peerJoinId,
+        nonce: input.nonce, offer_hash: input.offerHash, answer: ANSWER, answer_hash: await sha256Hex(ANSWER),
+      };
+      answerRows.push(row);
+      return {} as MeetingSdpRow;
+    },
+  };
+  const counting = new Proxy(rpc, {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver);
+      if (prop === "snapshot") return async (...args: unknown[]) => { counts.snapshot++; return (value as CallableFunction)(...args); };
+      return value;
+    },
+  });
+  const edges: FakeEdge[] = [];
+  const controller = new MeetingController({
+    rpc: counting as MeetingRpc,
+    fetchIce: async () => ({ direct: [], relay: [], expiresAtMs: Infinity }),
+    createEdge: (options) => {
+      const edge = new FakeEdge(options);
+      edges.push(edge);
+      return edge;
+    },
+    localTrack: () => null,
+    randomId: () => ME,
+    autoTick: true,
+    intervals: { fastMs: 15, steadyMs: 100, warmupMs: 150 },
+  });
+  await controller.create();
+  // 边建立：offer 投递后 answer 经捎带返回，FakeEdge 手动置连通。
+  const deadline = Date.now() + 2_000;
+  while ((!edges.length || edges[0]!.state !== "connected") && Date.now() < deadline) {
+    await Bun.sleep(20);
+    if (edges.length) edges[0]!.connect();
+  }
+  expect(edges.length).toBe(1);
+  // 稳态窗口：热身结束后 500ms（压缩）内统计——期望 5±2 次心跳，零信令轮询。
+  await Bun.sleep(200);
+  counts.snapshot = 0; counts.pollOffers = 0; counts.pollAnswers = 0;
+  await Bun.sleep(500);
+  expect(counts.snapshot).toBeGreaterThanOrEqual(3);
+  expect(counts.snapshot).toBeLessThanOrEqual(7);
+  expect(counts.pollOffers).toBe(0);
+  expect(counts.pollAnswers).toBe(0);
+  // 信令活跃期（热身内）请求密度显著高于稳态——保留媒体建立速度。
+  await controller.leave();
+});
+
+test("长时浸泡：3 小时等比心跳链全程存活，故障窗自愈，预算守得住", async () => {
+  // 手动时钟驱动 1080 次稳态心跳（生产等比 3h × 6/min），零真实等待。
+  // 覆盖「主持人长时间会议不掉线」的客户端侧：时钟推进不衰减、瞬时 RPC 失败不致命、
+  // 连续 40s 失败窗（< 45s 租约）后自动恢复、全程稳态零信令轮询。
+  const base = harness();
+  base.setMembers([ME, HIGH]);
+  const counts = { snapshot: 0, pollOffers: 0, pollAnswers: 0, failed: 0 };
+  let failUntil = -1;
+  let answerRows: MeetingSdpRow[] = [];
+  const rpc = {
+    ...base.rpc,
+    snapshot: async () => {
+      counts.snapshot++;
+      if (base.clock.now < failUntil) { counts.failed++; throw new Error("network stalled"); }
+      return {
+        ...(await base.rpc.snapshot("room", ME)),
+        offers: [] as MeetingSdpRow[],
+        answers: answerRows.splice(0),
+      };
+    },
+    pollOffers: async () => { counts.pollOffers++; return []; },
+    pollAnswers: async () => { counts.pollAnswers++; return []; },
+    postOffer: async (input: Parameters<MeetingRpc["postOffer"]>[0]) => {
+      const row = {
+        ...(await offerRow(ME, input.attempt)), sender_join: ME, recipient_join: input.peerJoinId,
+        nonce: input.nonce, offer_hash: input.offerHash, answer: ANSWER, answer_hash: await sha256Hex(ANSWER),
+      };
+      answerRows.push(row);
+      return {} as MeetingSdpRow;
+    },
+  };
+  const edges: FakeEdge[] = [];
+  const controller = new MeetingController({
+    rpc: rpc as unknown as MeetingRpc,
+    fetchIce: async () => ({ direct: [], relay: [], expiresAtMs: Infinity }),
+    createEdge: (options) => {
+      const edge = new FakeEdge(options);
+      edges.push(edge);
+      return edge;
+    },
+    localTrack: () => null,
+    randomId: () => ME,
+    now: () => base.clock.now,
+    autoTick: false,
+  });
+  await controller.create();
+  // 建边：offer 投递 → answer 捎带回收 → 连通。
+  for (let i = 0; i < 6 && (!edges.length || edges[0]!.state !== "connected"); i++) {
+    await controller.tick();
+    if (edges.length) edges[0]!.connect();
+  }
+  expect(edges.length).toBe(1);
+  expect(edges[0]!.state).toBe("connected");
+  // 推过热身期进入稳态。
+  base.clock.now += 20_000;
+  await controller.tick();
+  const warmupSnapshots = counts.snapshot;
+  // 稳态浸泡：1080 次心跳 = 生产 3 小时。中途第 500 次起注入 40s 连续失败窗。
+  let recoveryTick = -1;
+  for (let i = 1; i <= 1080; i++) {
+    base.clock.now += 10_000;
+    if (i === 500) failUntil = base.clock.now + 40_000;
+    await controller.tick();
+    if (i === 504) {
+      // 失败窗内（4 次心跳失败）控制器必须存活——成员无授权死线，瞬时故障不致命。
+      expect(controller.view.phase).toBe("live");
+    }
+    if (i >= 505 && recoveryTick < 0 && counts.snapshot - warmupSnapshots - counts.failed > 500) recoveryTick = i;
+  }
+  // 全程存活：未终止、未进 failed/removed。
+  expect(controller.view.phase).toBe("live");
+  expect(base.terminated).toEqual([]);
+  // 预算：稳态心跳 1:1（每次 tick 恰好一次 snapshot），零信令轮询。
+  expect(counts.pollOffers).toBe(0);
+  expect(counts.pollAnswers).toBe(0);
+  // 失败窗 4 次（500-503 各一次，clock 推进 10s/次，40s 窗），之后恢复——失败次数有界。
+  expect(counts.failed).toBeGreaterThanOrEqual(3);
+  expect(counts.failed).toBeLessThanOrEqual(5);
+  expect(recoveryTick).toBeGreaterThan(0);
+  await controller.leave();
 });

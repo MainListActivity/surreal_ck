@@ -1,3 +1,4 @@
+import { editorRuntime } from "./i18n/editor-runtime";
 import type {
   GridRow,
   WorkbookTemplateCheckRule,
@@ -38,11 +39,11 @@ export function parseTemplateCheckRules(
 ): WorkbookTemplateCheckRules | undefined {
   if (value == null) return undefined;
   if (!isObject(value) || typeof value.version !== "string" || !Array.isArray(value.rules)) {
-    throw new Error("模板检查规则必须包含版本与规则列表");
+    throw new Error(editorRuntime().ruleStructure);
   }
   const version = value.version.trim();
-  if (!version || version.length > 64) throw new Error("规则版本长度必须为 1–64 个字符");
-  if (value.rules.length > 100) throw new Error("单个模板最多配置 100 条检查规则");
+  if (!version || version.length > 64) throw new Error(editorRuntime().versionLength);
+  if (value.rules.length > 100) throw new Error(editorRuntime().ruleLimit);
   const sheetFields = new Map(sheets.map((sheet) => [
     sheet.key,
     new Set(sheet.columnDefs.map((field) => field.key)),
@@ -50,7 +51,7 @@ export function parseTemplateCheckRules(
   const keys = new Set<string>();
   const rules = value.rules.map((raw, index) => parseRule(raw, index, sheetFields));
   for (const rule of rules) {
-    if (keys.has(rule.key)) throw new Error(`规则标识重复: ${rule.key}`);
+    if (keys.has(rule.key)) throw new Error(editorRuntime().duplicateRule(rule.key));
     keys.add(rule.key);
   }
   return { version, rules };
@@ -98,41 +99,41 @@ function parseRule(
   sheetFields: Map<string, Set<string>>,
 ): WorkbookTemplateCheckRule {
   if (!isObject(value) || typeof value.type !== "string" || !RULE_TYPES.has(value.type)) {
-    throw new Error(`第 ${index + 1} 条规则类型不受支持`);
+    throw new Error(editorRuntime().unsupportedRule(index + 1));
   }
-  const key = requiredIdentifier(value.key, "规则标识");
-  const sheetKey = requiredIdentifier(value.sheet_key ?? value.sheetKey, "数据表标识");
+  const key = requiredIdentifier(value.key, editorRuntime().ruleId);
+  const sheetKey = requiredIdentifier(value.sheet_key ?? value.sheetKey, editorRuntime().tableId);
   const fields = sheetFields.get(sheetKey);
-  if (!fields) throw new Error(`规则 ${key} 引用了不存在的数据表 ${sheetKey}`);
-  const explanation = requiredText(value.explanation, "规则说明", 240);
+  if (!fields) throw new Error(editorRuntime().unknownTable(key, sheetKey));
+  const explanation = requiredText(value.explanation, editorRuntime().explanation, 240);
   if (value.type === "duplicate") {
     assertOnlyKeys(value, ["key", "type", "sheet_key", "sheetKey", "fields", "minimum_group_size", "minimumGroupSize", "explanation"], key);
     const rawFields = value.fields;
     if (!Array.isArray(rawFields) || rawFields.length < 1 || rawFields.length > 8) {
-      throw new Error(`规则 ${key} 的重复比较字段数量必须为 1–8`);
+      throw new Error(editorRuntime().comparisonCount(key));
     }
-    const selected = rawFields.map((field) => requiredIdentifier(field, "比较字段"));
+    const selected = rawFields.map((field) => requiredIdentifier(field, editorRuntime().comparisonField));
     selected.forEach((field) => requireField(key, field, fields));
     const minimum = Number(value.minimum_group_size ?? value.minimumGroupSize ?? 2);
     if (!Number.isInteger(minimum) || minimum < 2 || minimum > 100) {
-      throw new Error(`规则 ${key} 的候选组阈值必须为 2–100 的整数`);
+      throw new Error(editorRuntime().threshold(key));
     }
     return { key, type: "duplicate", sheetKey, fields: selected, minimumGroupSize: minimum, explanation };
   }
   if (value.type === "reference_exists") {
     assertOnlyKeys(value, ["key", "type", "sheet_key", "sheetKey", "field", "target_sheet_key", "targetSheetKey", "explanation"], key);
-    const field = requiredIdentifier(value.field, "引用字段");
+    const field = requiredIdentifier(value.field, editorRuntime().referenceField);
     requireField(key, field, fields);
-    const targetSheetKey = requiredIdentifier(value.target_sheet_key ?? value.targetSheetKey, "目标数据表标识");
-    if (!sheetFields.has(targetSheetKey)) throw new Error(`规则 ${key} 引用了不存在的目标数据表 ${targetSheetKey}`);
+    const targetSheetKey = requiredIdentifier(value.target_sheet_key ?? value.targetSheetKey, editorRuntime().targetTable);
+    if (!sheetFields.has(targetSheetKey)) throw new Error(editorRuntime().unknownTarget(key, targetSheetKey));
     return { key, type: "reference_exists", sheetKey, field, targetSheetKey, explanation };
   }
   assertOnlyKeys(value, ["key", "type", "sheet_key", "sheetKey", "left_field", "leftField", "right_field", "rightField", "explanation"], key);
-  const leftField = requiredIdentifier(value.left_field ?? value.leftField, "左侧字段");
-  const rightField = requiredIdentifier(value.right_field ?? value.rightField, "右侧字段");
+  const leftField = requiredIdentifier(value.left_field ?? value.leftField, editorRuntime().leftField);
+  const rightField = requiredIdentifier(value.right_field ?? value.rightField, editorRuntime().rightField);
   requireField(key, leftField, fields);
   requireField(key, rightField, fields);
-  if (leftField === rightField) throw new Error(`规则 ${key} 的一致性比较字段不能相同`);
+  if (leftField === rightField) throw new Error(editorRuntime().sameField(key));
   return { key, type: "consistency", sheetKey, leftField, rightField, explanation };
 }
 
@@ -156,7 +157,7 @@ function duplicateFindings(
       sheetKey: rule.sheetKey,
       recordId: record.id,
       field: rule.fields.join(","),
-      explanation: `${rule.explanation}（${records.length} 条候选，仅供核验）`,
+      explanation: editorRuntime().candidates(rule.explanation, records.length),
       evidence: { normalized: JSON.parse(groupKey), candidateCount: records.length },
       groupKey,
     })));
@@ -181,7 +182,7 @@ function referenceFindings(
       sheetKey: rule.sheetKey,
       recordId: record.id,
       field: rule.field,
-      explanation: readable ? rule.explanation : `${rule.explanation}（目标数据表不可读，无法确认是否缺失）`,
+      explanation: readable ? rule.explanation : editorRuntime().unreadable(rule.explanation),
       evidence: { reference, targetSheetKey: rule.targetSheetKey, targetReadable: readable },
     }];
   });
@@ -224,22 +225,22 @@ function referenceId(value: unknown): string | null {
 }
 
 function requiredIdentifier(value: unknown, label: string): string {
-  if (typeof value !== "string" || !IDENTIFIER.test(value)) throw new Error(`${label}必须是安全标识符`);
+  if (typeof value !== "string" || !IDENTIFIER.test(value)) throw new Error(editorRuntime().unsafeIdentifier(label));
   return value;
 }
 
 function requiredText(value: unknown, label: string, max: number): string {
-  if (typeof value !== "string" || !value.trim() || value.length > max) throw new Error(`${label}长度必须为 1–${max}`);
+  if (typeof value !== "string" || !value.trim() || value.length > max) throw new Error(editorRuntime().invalidLength(label, max));
   return value.trim();
 }
 
 function requireField(ruleKey: string, field: string, fields: Set<string>): void {
-  if (!fields.has(field)) throw new Error(`规则 ${ruleKey} 引用了不存在的字段 ${field}`);
+  if (!fields.has(field)) throw new Error(editorRuntime().unknownRuleField(ruleKey, field));
 }
 
 function assertOnlyKeys(value: Record<string, unknown>, allowed: string[], ruleKey: string): void {
   const unexpected = Object.keys(value).find((key) => !allowed.includes(key));
-  if (unexpected) throw new Error(`规则 ${ruleKey} 包含不受支持的参数 ${unexpected}`);
+  if (unexpected) throw new Error(editorRuntime().unknownParameter(ruleKey, unexpected));
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

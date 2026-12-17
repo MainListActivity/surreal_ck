@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { RecordIdRange, Surreal } from "surrealdb";
+import { RecordId, RecordIdRange, Surreal } from "surrealdb";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -44,7 +44,7 @@ const TEST_ROOT_PASSWORD = env.SURREAL_ROOT_PASS;
 
 const calls: Call[] = [];
 let markerRows: Row[] = [];
-/** schema 引导读到的当前版本；6 表示待执行 7/8/9，其中 7 会触发 facet 回填。 */
+/** schema 引导读到的当前版本；6 表示 7 起待执行，其中 7 和 13 有回填。 */
 let schemaVersion = 6;
 let schemaBootstrapCalls = 0;
 let phase: Phase = "schema";
@@ -84,8 +84,9 @@ function rowsFor(table: string): Row[] {
   return targetRows.get(table) ?? [];
 }
 
-function record(role: Role, database: string, kind: Call["kind"], extra: Partial<Call> = {}): void {
+function record(role: Role, database: string, kind: Call["kind"], extra: Partial<Call> = {}): number {
   calls.push({ role, database, kind, phase, ...extra });
+  return calls.length - 1;
 }
 
 /** 替身查询应答：schema 引导、marker、来源/目标表读取、v7 facet 回填共用同一套规则。 */
@@ -115,6 +116,30 @@ function answerQuery(role: Role, sql: string, params?: Record<string, unknown>):
   }
   if (/FROM content_publication_projection/i.test(q)) return [publishedRows];
   if (/FROM content_search_facet/i.test(q)) return [[]];
+  if (/^SELECT id, document_version FROM \$range LIMIT 64;$/i.test(q)) {
+    const range = params?.range;
+    if (role !== "content" || !(range instanceof RecordIdRange) || range.table.name !== "content_citation" || range.begin || range.end) {
+      throw new Error("invalid target citation backfill range");
+    }
+    return [rowsFor("content_citation")];
+  }
+  if (q === "INSERT IGNORE INTO content_citation_retrieval $batch;") {
+    const batch = params?.batch;
+    if (role !== "content" || !Array.isArray(batch)) throw new Error("invalid target citation backfill write");
+    for (const row of batch) {
+      if (!(row.id instanceof RecordId) || row.id.table.name !== "content_citation_retrieval"
+        || !(row.citation instanceof RecordId) || row.citation.table.name !== "content_citation"
+        || !(row.version instanceof RecordId) || row.version.table.name !== "content_version") {
+        throw new Error("invalid target citation backfill pointer");
+      }
+      if (!rowsFor(row.id.table.name).some(existing => String(existing.id) === String(row.id))) pushRow(row.id.table.name, row);
+    }
+    return [[]];
+  }
+  if (/^RETURN \{\s*source: \(SELECT VALUE count\(\) FROM content_citation GROUP ALL\)\[0\] \?\? 0,\s*lookup: \(SELECT VALUE count\(\) FROM content_citation_retrieval GROUP ALL\)\[0\] \?\? 0\s*\};$/i.test(q)) {
+    if (role !== "content") throw new Error("invalid target citation count");
+    return [{ source: rowsFor("content_citation").length, lookup: rowsFor("content_citation_retrieval").length }];
+  }
   const limit = /^SELECT \* FROM \$range LIMIT ([1-9][0-9]*);$/i.exec(q)?.[1];
   if (limit) {
     const range = params?.range;
@@ -143,15 +168,23 @@ function installSurrealSpiesOnce(): void {
     const database = String(options?.database ?? "");
     scopes.set(this, { role: roleFor(database), database });
     const authentication = options?.authentication;
-    record(roleFor(database), database, "connect", {
+    const index = record(roleFor(database), database, "connect", {
       namespace: options?.namespace,
       authPresent: Boolean(authentication),
       authUsernameMatches: authentication?.username === env.SURREAL_ROOT_USER,
       authPasswordMatches: authentication?.password === env.SURREAL_ROOT_PASS,
     });
+    connectIndexes.set(this, index);
     return undefined as never;
   });
-  spyOn(Surreal.prototype, "use").mockImplementation(async function () {
+  spyOn(Surreal.prototype, "use").mockImplementation(async function (this: object, scope?: { namespace?: string; database?: string }) {
+    const database = String(scope?.database ?? "");
+    if (!database) return undefined as never;
+    scopes.set(this, { role: roleFor(database), database });
+    const index = connectIndexes.get(this);
+    if (index !== undefined) {
+      calls[index] = { ...calls[index], role: roleFor(database), database, namespace: scope?.namespace };
+    }
     return undefined as never;
   });
   spyOn(Surreal.prototype, "query").mockImplementation(async function (this: object, sql: string, params?: Record<string, unknown>) {
@@ -193,6 +226,7 @@ function installSurrealSpiesOnce(): void {
 }
 
 const scopes = new WeakMap<object, { role: Role; database: string }>();
+const connectIndexes = new WeakMap<object, number>();
 const originalSurrealMethods = new Map<string, unknown>();
 const spiesInstalled = { value: false };
 
@@ -387,6 +421,25 @@ describe("CL02 pre-start 迁移调用链边界（真实 CLI 入口，替身 DB +
     expect(targetRows.size).toBe(0);
   });
 
+  test("v13 在检查旧库 marker 前，只在目标库补本库引文指针", async () => {
+    schemaVersion = 12;
+    markerRows = [{ source_database: "_system", verified_at: new Date(0) }];
+    const citation = new RecordId("content_citation", "existing");
+    const version = new RecordId("content_version", "existing");
+    pushRow("content_citation", { id: citation, document_version: version });
+
+    const result = await runCliEntry();
+    expect(result.ok).toBe(true);
+    expect(orderingViolations(calls)).toEqual([]);
+    expect(boundaryViolations(calls)).toEqual([]);
+    expect(calls.filter(call => call.kind === "query" && call.sql === "INSERT IGNORE INTO content_citation_retrieval $batch;"))
+      .toEqual([expect.objectContaining({ role: "content", phase: "schema" })]);
+    expect(calls.filter(call => call.role === "_system" && call.kind === "query")).toEqual([]);
+    expect(rowsFor("content_citation_retrieval")).toEqual([
+      { id: new RecordId("content_citation_retrieval", citation.id), citation, version },
+    ]);
+  });
+
   test("未验证 marker 不算完成：仍执行复制并写入新 marker", async () => {
     installCopyDataset();
     markerRows = [{ source_database: "_system", verified_at: null }];
@@ -513,7 +566,7 @@ function makeMutantFixture(): { dir: string; cli: (mutate: boolean) => string; m
       'const authentication = { username: "fixture-unapproved-principal", password: "fixture-wrong-auth" };',
     ]],
     // M10：省略 authentication
-    m10: [[", authentication,", ","]],
+    m10: [["{ authentication }", "{}"]],
     // M11：错误命名空间
     m11: [["namespace: env.SURREAL_NS", 'namespace: "fixture_wrong_namespace"']],
   };

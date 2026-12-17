@@ -1,6 +1,7 @@
 import { createTrialRequestRoutes, trialRequestCors } from "./routes/trial-request";
 import { createCspReportOpsRoutes, createCspReportRoutes } from "./routes/csp-report";
 import { createPaddleCheckoutRoutes } from "./routes/paddle-checkout";
+import { createPaddleReconciliationOpsRoutes } from "./routes/paddle-reconciliation-ops";
 import { createPaddleWebhookRoutes } from "./routes/paddle-webhook";
 import { createDeliveryOrderRoutes } from "./routes/delivery-orders";
 import { createUpgradeProbeRoutes } from "./self-host/upgrade-probe";
@@ -130,6 +131,7 @@ import { activeContentCollectionKeys } from "./content/collection-catalog";
 import { contentPublisherQuery } from "./content/publisher-session";
 import { createContentMcpRoutes } from "./ops/mcp/routes";
 import { TestKitService } from "./test-kit/service";
+import { normalizeProtectedEmails } from "./test-kit/protected-fixtures";
 import { ActivationSummaryService } from "./activation-summary/service";
 import { SurrealActivationSummaryStore } from "./activation-summary/store";
 import { createActivationSummaryRoutes } from "./routes/activation-summary";
@@ -149,6 +151,7 @@ import { createOpsRunRoutes } from "./routes/ops-run";
 import { createOpsEmployeeRuntimeRoutes } from "./routes/ops-employee-runtime";
 import { createOpsPlatformOperatorsRoutes } from "./routes/ops-platform-operators";
 import { createOpsTestSubjectsRoutes } from "./routes/ops-test-subjects";
+import { createExitIntakeRoutes } from "./routes/exit-intake";
 import { createOpsLegalBillingRoutes } from "./routes/ops-legal-billing";
 import { createOpsEndpointProbeTemporaryGrantRoutes } from "./routes/ops-endpoint-probe-temporary-grant";
 import { createOpsSurrealHealthRoutes } from "./routes/ops-surreal-health";
@@ -211,6 +214,7 @@ export type AppOptions = {
   memberManager?: MemberManager;
   oidcTokenExchange?: OidcTokenExchangeOptions;
   oidcOpsBrowserProxy?: OidcOpsBrowserProxyOptions;
+  renewal?: Parameters<typeof createSessionRoutes>[3];
   requireUser?: () => MiddlewareHandler<AppBindings>;
   /** Mastra router workflow 启动 / 续跑服务。未注入时 /api/chat 返回 501（AI 装配在后续簇接线）。 */
   aiChatService?: AiChatService;
@@ -261,6 +265,7 @@ export type AppOptions = {
     slug: string;
     callerToken: string;
     taskId: string;
+    requestKey?: string;
   }) => Promise<import("../ai/office/office-trigger-adapter").OfficeTaskDispatchResult>;
   /** LCA05 共享 AI 额度门禁；注入后 /api/chat 新 run 在启动 workflow 前原子预留。 */
   aiAllowance?: AiAllowanceService;
@@ -299,6 +304,7 @@ export type AppOptions = {
 export type AppWithWebSocket = Hono<AppBindings> & {
   websocket: typeof websocket;
   startTrialJobWorker: ProTrialJobs["startWorker"];
+  startInvitationRecovery: () => { stop(): void };
 };
 
 /**
@@ -395,7 +401,6 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
   const idpTokenScopeAdapter = options.idpTokenScopeAdapter ?? createIdpTokenScopeAdapter();
   const workspaceCreator = options.workspaceCreator ?? createWorkspaceCreator({ idpTokenScopeAdapter, deliverTrial: deliverProTrial });
   const workspaceSettingsManager = options.workspaceSettingsManager ?? createWorkspaceSettingsManager();
-  const memberManager = options.memberManager ?? createMemberManager();
   const runRegistry = options.runRegistry ?? createRunRegistry();
   const runBus = options.runBus ?? createRunBus();
   const embeddingProvider =
@@ -460,6 +465,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     baseUrl: idpBaseUrl,
     tenantSlug: idpTenantSlug,
   });
+  const memberManager = options.memberManager ?? createMemberManager({ idpAdminSource });
   const inviteService = options.inviteService ?? new InviteService({
     idp: idpAdminSource,
     workspaceCreator,
@@ -527,10 +533,11 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
   base.use("*", publicProtection.traffic);
   base.onError(handleError);
 
-  return base
+  const routes = base
     .route("/", healthRoutes)
     .route("/", createPaddleWebhookRoutes())
     .route("/", createPaddleCheckoutRoutes(undefined, options.requireUser))
+    .route("/", createPaddleReconciliationOpsRoutes())
     .route("/", createDeliveryOrderRoutes({ requireUser: options.requireUser }))
     .route("/", createUpgradeProbeRoutes(workspaceScope))
     .route("/", createTrialRequestRoutes())
@@ -540,7 +547,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
       options.oidcOpsBrowserProxy ?? createOidcOpsBrowserProxyFromEnv(),
     ))
     .route("/", createInternalIdpRoutes(workspaceScope))
-    .route("/", createSessionRoutes(workspaceScope, idpTokenScopeAdapter, options.requireUser))
+    .route("/", createSessionRoutes(workspaceScope, idpTokenScopeAdapter, options.requireUser, options.renewal))
     .route("/", createMeetingIceRoutes({ workspaceScope, requireUser: options.requireUser }))
     .route("/", createMeetingSfuRoutes({
       assertWorkspaceWritable,
@@ -653,6 +660,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     .route("/", createOpsRunRoutes({ service: opsRunService }))
     .route("/", createOpsPlatformOperatorsRoutes())
     .route("/", createOpsTestSubjectsRoutes({ workspaceCreator }))
+    .route("/", createExitIntakeRoutes())
     .route("/", createOpsLegalBillingRoutes())
     .route("/", createOpsEndpointProbeTemporaryGrantRoutes())
     .route("/", createOpsEmployeeRuntimeRoutes({
@@ -679,7 +687,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
           const idp = await idpAdminSource();
           if (!idp) throw new Error("idp admin not configured");
           const user = await idp.findUserByEmail(email);
-          return user ? { id: user.id } : null;
+          return user ? { id: user.id, status: user.status } : null;
         },
         reaperDeps: async () => ({
           systemDb: {
@@ -690,10 +698,18 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
           dropDatabase: removeRootWorkspaceDatabase,
           cancelIdpProvision: createIdpProvisionCancellation(idpAdminSource),
           disableIdpUser: createIdpDisableUser(idpAdminSource),
+          findIdpUserByEmail: async (email: string) => {
+            const idp = await idpAdminSource();
+            if (!idp) throw new Error("idp admin not configured");
+            return await idp.findUserByEmail(email);
+          },
+          workspaceDb: async (dbName) => await getRootDatabaseSession(dbName),
+          protectedEmails: env.TEST_KIT_PROTECTED_EMAILS,
           now: () => new Date(),
         }),
         emailPattern: env.TEST_KIT_EMAIL_PATTERN,
         maxActive: env.TEST_KIT_MAX_ACTIVE,
+        protectedEmails: env.TEST_KIT_PROTECTED_EMAILS,
         quotaPlanRevisionId: env.TEST_SUBJECT_QUOTA_PLAN_REVISION,
       }),
     }))
@@ -735,10 +751,14 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
         requireUser: options.requireUser,
       }),
     );
+  return {
+    routes,
+    startInvitationRecovery: () => inviteService.startInvitationRecovery([...normalizeProtectedEmails(env.TEST_KIT_PROTECTED_EMAILS)]),
+  };
 }
 
 /** 端到端类型来源：route schema 完整的 Hono，供 web 端 hc<AppType> 推导。 */
-export type AppType = ReturnType<typeof buildRoutes>;
+export type AppType = ReturnType<typeof buildRoutes>["routes"];
 
 export function createApp(options: AppOptions = {}): AppWithWebSocket {
   // /api/chat（注册 run）与 /api/chat/stream（按 streamToken 订阅）必须共用同一注册表与总线。
@@ -748,8 +768,8 @@ export function createApp(options: AppOptions = {}): AppWithWebSocket {
   const idpTokenScopeAdapter = options.idpTokenScopeAdapter ?? createIdpTokenScopeAdapter();
   const workspaceCreator = options.workspaceCreator ?? createWorkspaceCreator({ idpTokenScopeAdapter, deliverTrial: deliverProTrial });
   const trialJobs = new ProTrialJobs(new SurrealTrialJobStore(), new SurrealTrialStore(), workspaceCreator);
-  const app = buildRoutes({ ...options, runRegistry, runBus, idpTokenScopeAdapter, workspaceCreator }, aiStream, trialJobs);
+  const { routes, startInvitationRecovery } = buildRoutes({ ...options, runRegistry, runBus, idpTokenScopeAdapter, workspaceCreator }, aiStream, trialJobs);
 
   // 把 Bun WS handler 挂到 app 上，startup 透传给 Bun.serve；不改变 app 的 fetch/request 用法。
-  return Object.assign(app, { websocket, startTrialJobWorker: () => trialJobs.startWorker() }) as unknown as AppWithWebSocket;
+  return Object.assign(routes, { websocket, startTrialJobWorker: () => trialJobs.startWorker(), startInvitationRecovery }) as unknown as AppWithWebSocket;
 }
