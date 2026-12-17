@@ -11,6 +11,10 @@ export type WorkspaceListItem = {
   dbName: string;
   role: WorkspaceRole;
   lastSelectedAt: ISODateTimeString | null;
+  /** 缺省=核验通过可进入。
+   * unverifiable：该库暂时无法核验（读取失败/配额门态不确定），可单独重查；
+   * inactive：登记有效但库内用户已停用或不存在——不是成员，重试无意义。 */
+  availability?: "unverifiable" | "inactive";
 };
 
 /** `GET /api/session/workspaces` */

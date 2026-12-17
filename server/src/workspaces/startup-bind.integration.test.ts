@@ -226,3 +226,53 @@ localTest("库内用户已停用：不能借绑定获得访问，返回拒绝且
   ) as Array<Array<{ subject?: string }>>;
   expect(users[0]?.[0]?.subject).toBeUndefined();
 });
+
+localTest("单库不可用不拖垮名单：正常库照显示，故障库标 unverifiable", async () => {
+  const email = "z1@example.test";
+  const subject = "z1-sub";
+  await plantBoundMembership("ws_sa", "slug-a", email, subject);
+  // 登记一个指向不存在数据库的工作区——读取必然失败
+  const system = await getDbSession("_system");
+  await system.query(`
+    CREATE workspace:ghost CONTENT {
+      slug: "slug-ghost", db_name: "ws_ghost", name: "Ghost", status: "active", owner_subject: "admin-sub",
+      desired_entitlement: resource_entitlement:one, applied_entitlement: resource_entitlement:one,
+      desired_quota_projection: quota_policy_projection:one, applied_quota_projection: quota_policy_projection:one,
+      quota_migration_state: "native_verified"
+    };
+    INSERT INTO user_workspace_index {
+      subject: $subject, email: $email, workspace: workspace:ghost,
+      db_name: "ws_ghost", role: "participant", disabled_at: NONE, joined_at: time::now()
+    };
+  `, { subject, email });
+  const deps = makeDeps(subject);
+  const user = makeUser(subject, email);
+  const result = await startWorkspaceSession({ user, listOnly: true }, deps);
+  expect(result.kind).toBe("choices");
+  if (result.kind !== "choices") throw new Error("unreachable");
+  const good = result.workspaces.find((w) => w.slug === "slug-a");
+  const bad = result.workspaces.find((w) => w.slug === "slug-ghost");
+  expect(good?.availability).toBeUndefined();
+  expect(bad?.availability).toBe("unverifiable");
+  await system.query("DELETE workspace:ghost; DELETE user_workspace_index WHERE db_name = 'ws_ghost';");
+});
+
+localTest("登记有效但库内用户已停用：标 inactive，不拖垮其余", async () => {
+  const email = "z2@example.test";
+  const subject = "z2-sub";
+  await plantBoundMembership("ws_sa", "slug-a", email, subject);
+  await plantBoundMembership("ws_sb", "slug-b", email, subject);
+  // 停用 ws_sb 里的用户行
+  await (await getDbSession("ws_sb")).query(
+    "UPDATE user SET disabled_at = time::now() WHERE email = $email;", { email },
+  );
+  const deps = makeDeps(subject);
+  const user = makeUser(subject, email);
+  const result = await startWorkspaceSession({ user, listOnly: true }, deps);
+  expect(result.kind).toBe("choices");
+  if (result.kind !== "choices") throw new Error("unreachable");
+  const good = result.workspaces.find((w) => w.slug === "slug-a");
+  const inactive = result.workspaces.find((w) => w.slug === "slug-b");
+  expect(good?.availability).toBeUndefined();
+  expect(inactive?.availability).toBe("inactive");
+});

@@ -73,7 +73,7 @@ export async function startWorkspaceSession({ user, workspaceSlug, listOnly }: {
     }
     return null;
   };
-  const assertCurrentMember = async (scope: SurrealTokenScope) => {
+  const assertCurrentMember = async (scope: SurrealTokenScope, workspaceSlug?: string) => {
     let state = await currentRole(scope.db);
     let expected = scope.ac;
     if (state !== expected) {
@@ -83,7 +83,22 @@ export async function startWorkspaceSession({ user, workspaceSlug, listOnly }: {
         state = await currentRole(scope.db);
       }
     }
-    if (state === "unknown") throw new HttpError(503, "workspace-startup-membership-unavailable", "Current workspace membership could not be verified");
+    if (state === "unknown") {
+      // 甄别「登记有效但库内已停用/不存在」与「暂时读不出」：前者明确告知，不让用户一直重试。
+      if (workspaceSlug) {
+        try {
+          const probe = await deps.workspaceScope.resolveStartupChoice({
+            subject: user.subject, dbName: scope.db, workspaceSlug,
+          });
+          if (probe.kind === "member-missing") {
+            throw new HttpError(403, "workspace-membership-inactive", "你已不是该工作区成员，请联系管理员");
+          }
+        } catch (error) {
+          if (error instanceof HttpError) throw error;
+        }
+      }
+      throw new HttpError(503, "workspace-startup-membership-unavailable", "Current workspace membership could not be verified");
+    }
     if (state !== expected) throw forbidden();
     assertUnexpired();
   };
@@ -99,7 +114,6 @@ export async function startWorkspaceSession({ user, workspaceSlug, listOnly }: {
     const slugCounts = new Map<string, number>();
     for (const item of workspaces) slugCounts.set(item.slug, (slugCounts.get(item.slug) ?? 0) + 1);
     let i = 0;
-    let unavailable = false;
     await Promise.all(Array.from({ length: Math.min(4, workspaces.length) }, async () => {
       while (i < workspaces.length) {
         const index = i++;
@@ -119,17 +133,29 @@ export async function startWorkspaceSession({ user, workspaceSlug, listOnly }: {
               });
             }
           }
-          if (proof.kind === "active" && proof.scope.db === item.dbName && proof.scope.ac === item.role) checked[index] = item;
+          if (proof.kind === "active" && proof.scope.db === item.dbName && proof.scope.ac === item.role) {
+            checked[index] = item;
+          } else if (proof.kind === "member-missing") {
+            // 登记有效、库内用户已停用或不存在：不是暂时故障，重试无意义。
+            checked[index] = { ...item, availability: "inactive" };
+          } else {
+            // forbidden/drift：配额门态或漂移——按暂时无法核验处理，可单独重查。
+            checked[index] = { ...item, availability: "unverifiable" };
+          }
         } catch {
-          unavailable = true;
+          // 单库读取失败不拖垮整份名单：标明后可单独重查。
+          checked[index] = { ...item, availability: "unverifiable" };
         }
       }
     }));
     assertUnexpired();
-    if (unavailable) throw new HttpError(503, "workspace-startup-membership-unavailable", "Current workspace membership could not be verified");
     const choices = checked.filter((item): item is WorkspaceListItem => item !== undefined);
     if (listOnly || choices.length > 1) return { kind: "choices", workspaces: choices };
-    target = choices[0];
+    target = choices[0] && choices[0].availability === undefined ? choices[0] : undefined;
+    if (!target && choices.length === 1 && choices[0]) {
+      // 唯一工作区也无法核验/已停用：仍把状态交给前端展示，不裸 503。
+      return { kind: "choices", workspaces: choices };
+    }
   }
 
   if (!target) {
@@ -143,7 +169,7 @@ export async function startWorkspaceSession({ user, workspaceSlug, listOnly }: {
     // 已有目标票依然查本库的当前成员；不重签、不触碰 last_selected_at。
     // Do not pass through the renewal-only admin/quota policy. The current intra-workspace
     // ticket is not exchanged here; the existing write-state and read-only rules still apply.
-    await assertCurrentMember(oldScope);
+    await assertCurrentMember(oldScope, target.slug);
     return { kind: "selected", target, ticket: null };
   }
   const result = await deps.workspaceScope.switchWorkspace({
@@ -167,7 +193,7 @@ export async function startWorkspaceSession({ user, workspaceSlug, listOnly }: {
   }
   // When the IdP call was in flight, membership might have changed. The short ticket
   // only leaves the origin if the independently read live workspace role still agrees.
-  await assertCurrentMember(result.scope);
+  await assertCurrentMember(result.scope, target.slug);
   if (issued.exp <= now()) throw invalidTicket();
   return { kind: "selected", target: { ...target, role: result.scope.ac }, ticket: token };
 }
