@@ -374,7 +374,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
           before_value: plan.before, after_value: plan.after,
         });
         return { raw: { ...raw, ...updatedRaw, [plan.fieldKey]: plan.after }, alreadyConfirmed: false };
-      });
+      }, { retryConflicts: true });
       if (!outcome.raw) return { ok: false, error: runtimeError("not-found", editorRuntime().correctionUnreadable, false) };
       const record = recordToGrid(outcome.raw, columns);
       integrateReturnedRecord(record, records.find((candidate) => candidate.id === record.id));
@@ -821,7 +821,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
               targetUpdatedAt: row.updated_at,
             });
             return row;
-          });
+          }, { retryConflicts: true });
         });
         integrateReturnedRecord(recordToGrid(raw, columns));
         importedCount += 1;
@@ -965,7 +965,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
           await tx.updateRecord(meta.id, {
             column_defs: normalized.map(gridColumnToStoredDef),
           });
-        });
+        }, { retryConflicts: true });
         // UPDATE UNSET 涉及整个物理表，不能按预览中非空单元格数估算通知数量。
         await (removed.some((column) => column.fieldType !== "formula") ? withBulkWrites(conn, apply) : apply());
         columns = normalized;

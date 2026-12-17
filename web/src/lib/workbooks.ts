@@ -30,7 +30,6 @@ import { assertWorkspaceConnectionWritable, BULK_WRITE_MIN_ROWS, withBulkWrites,
 import { describeLoadError, describeWriteError, isWritePermissionError } from "./workbook-data";
 import { issueFromCapacity, issueFromWriteCause, writeIssueText, type WriteIssue } from "./write-issue";
 import { quotaExceededMessage } from "./quota/presentation";
-import { retryConflictedTransaction } from "./quota/transaction-retry";
 import { toRecordId } from "./record-id";
 import { checkImportCommit, ImportWriteUnconfirmed, isImportWriteUnconfirmed, type CsvCommitStore, type CsvCommitMarker } from "./import-write-ack";
 import { compileDashboardWidgetQuery } from "./dashboard-query";
@@ -781,12 +780,10 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
       const write = async (): Promise<WorkbookRow | null> => {
         let submitted = false;
         try {
-          await retryConflictedTransaction(() => {
-            assertWorkspaceConnectionWritable(attempt);
-            beforeWrite?.(workbookId);
-            submitted = true;
-            return attempt.query(sql, bindings);
-          });
+          assertWorkspaceConnectionWritable(attempt);
+          beforeWrite?.(workbookId);
+          submitted = true;
+          await attempt.query(sql, bindings);
         } catch (err) {
           if (errorScope !== "importError" || !submitted || !isImportWriteUnconfirmed(err)) throw err;
           // 回包丢失时保留 LIVE 暂停，直到原事务被核实或只读核对超时。

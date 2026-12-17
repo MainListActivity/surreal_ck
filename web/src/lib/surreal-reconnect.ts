@@ -1,7 +1,7 @@
 import { AuthenticationError, NotAllowedError } from "surrealdb";
 import type { ConnectionStatus, LiveMessage, LiveTableOptions, StopLiveTable, SurrealConn, SurrealConnectInput } from "./surreal";
 import {
-  assertWorkspaceConnectionWritable, inheritWorkspaceWriteState, setWorkspaceWriteLocked,
+  assertWorkspaceConnectionWritable, cancelPendingWriteRetries, inheritWorkspaceWriteState, setWorkspaceWriteLocked,
 } from "./surreal";
 import { closeSurrealBounded } from "./surreal-close";
 import { WORKSPACE_MEMBER_RECHECK } from "@surreal-ck/shared/workspace-member-recheck";
@@ -221,6 +221,7 @@ export function createWorkspaceConnection(
 
   function loseConnection(attempt: Transport) {
     if (current !== attempt) return;
+    cancelPendingWriteRetries(attempt.conn);
     current = undefined;
     cancelDrainPoll?.();
     cancelDrainPoll = undefined;
@@ -362,6 +363,7 @@ export function createWorkspaceConnection(
         [...lives.values()].some(({ messages, overlap }) =>
           overlap.count > MAX_OVERLAP_EVENTS || messages.length > MAX_OVERLAP_EVENTS || messages.some((message) => message.action === "KILLED"))) return;
       const fromOld = [...old.operations];
+      cancelPendingWriteRetries(old.conn);
       current = candidate;
       promoted = true;
       for (const [entry, next] of lives) {
@@ -573,7 +575,10 @@ export function createWorkspaceConnection(
       return !closed && !terminal && status === "connected" && current?.conn.status === "connected" && !current.renewalPending && activeToken === token;
     },
     async connect() { throw new Error("Use connectSurreal to connect a workspace"); },
-    async use(what) { return transport().use(what); },
+    async use(what) {
+      cancelPendingWriteRetries(workspaceConnection);
+      return transport().use(what);
+    },
     pinRenewal() {
       const pinned = current ?? recovering;
       let staged: string | undefined;
@@ -593,6 +598,7 @@ export function createWorkspaceConnection(
           const violation = tokenScopeViolation(token, scope);
           if (violation) throw scopeViolationError(violation, scope);
           // During engine authentication and until commit, neither ticket is proof of a safe no-op.
+          cancelPendingWriteRetries(pinned.conn);
           pinned.renewalPending = true;
           try {
             await pinned.conn.authenticate(token);
@@ -618,6 +624,7 @@ export function createWorkspaceConnection(
       // activeToken 只在引擎认证成功后更新——未验证通过的票不进快照。
       const pinned = current;
       if (!pinned) throw unavailable();
+      cancelPendingWriteRetries(pinned.conn);
       const result = await pinned.conn.authenticate(token);
       if (closed || current !== pinned || pinned.conn.status !== "connected") throw cancelled();
       activeToken = token;
@@ -626,6 +633,7 @@ export function createWorkspaceConnection(
     close() {
       if (closing) return closing;
       closed = true;
+      cancelPendingWriteRetries(workspaceConnection);
       env.page?.removeEventListener("visibilitychange", visibilityChanged);
       env.network?.removeEventListener("online", retryNow);
       cancelReconnect?.();
@@ -652,9 +660,9 @@ export function createWorkspaceConnection(
       assertWorkspaceConnectionWritable(workspaceConnection);
       return operation((conn) => conn.queryRaw(sql));
     },
-    transaction: async (run) => {
+    transaction: async (run, options) => {
       assertWorkspaceConnectionWritable(workspaceConnection);
-      return operation((conn) => conn.transaction(run));
+      return operation((conn) => conn.transaction(run, options));
     },
     readTransaction: async (run) => operation((conn) => conn.readTransaction(run)),
     updateRecord: async (id, patch) => {

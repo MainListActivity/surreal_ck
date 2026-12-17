@@ -523,7 +523,7 @@ jobs:
             ./ai/office/employee-trigger-runtime.ver06.integration.test.ts ./ai/office/employee-trigger-runtime.ver06-shutdown-gate.integration.test.ts \
             ./ai/office/workspace-template-reapply.integration.test.ts \
             --preload ./test/setup-env.ts
-          pnpm --filter @surreal-ck/web exec bun test ./src/lib/claims-interest.integration.test.ts \
+          pnpm --filter @surreal-ck/web exec bun test ./src/lib/write-conflict.integration.test.ts ./src/lib/claims-interest.integration.test.ts \
             ./src/lib/claims-reconcile.integration.test.ts ./src/lib/claims-multidim-sync.integration.test.ts \
             ./src/lib/meeting/meeting-notes.integration.test.ts ./src/lib/case-dossier-export.test.ts \
             ./src/features/observer/observer-api.integration.test.ts

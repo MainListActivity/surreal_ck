@@ -29,7 +29,7 @@ export async function startFindingProcessing(
       idempotency_key: input.idempotencyKey,
     });
     return { id: input.findingId, status: "processing" as const, alreadyApplied: false };
-  });
+  }, { retryConflicts: true });
 }
 
 export async function markFindingNotApplicable(
@@ -39,6 +39,7 @@ export async function markFindingNotApplicable(
   const reason = input.reason.trim();
   if (!reason) throw new Error(editorRuntime().notApplicable);
   if (reason.length > 500) throw new Error(editorRuntime().reasonLength);
+  const resolvedAt = new DateTime(new Date().toISOString());
   return conn.transaction(async (tx) => {
     const existing = await tx.query<{ finding?: unknown }>(
       "SELECT finding FROM data_check_finding_event WHERE idempotency_key = $key LIMIT 1",
@@ -57,12 +58,12 @@ export async function markFindingNotApplicable(
     await tx.updateRecord(input.findingId, {
       status: "not_applicable",
       resolution_reason: reason,
-      resolved_at: new DateTime(new Date().toISOString()),
+      resolved_at: resolvedAt,
     });
     await tx.createRecord("data_check_finding_event", {
       finding: toRecordId(input.findingId), kind: "marked_not_applicable",
       idempotency_key: input.idempotencyKey, reason,
     });
     return { id: input.findingId, status: "not_applicable" as const, alreadyApplied: false };
-  });
+  }, { retryConflicts: true });
 }

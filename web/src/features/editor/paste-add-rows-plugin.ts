@@ -56,4 +56,12 @@ export class PasteAddRowsPlugin {
   }
 }
 
+/** 只保留用户刚粘贴的输入。失败后供手工核对，不重放可能已部分提交的区域。 */
+export function pastedText(rows: unknown[][]): string {
+  return rows.map(row => row.map(value => {
+    const text = String(value ?? "");
+    return /[\t\n\r"]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
+  }).join("\t")).join("\n");
+}
+
 export const PASTE_ADD_ROWS_PLUGINS: unknown[] = [PasteAddRowsPlugin];

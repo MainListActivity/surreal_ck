@@ -207,7 +207,7 @@ export async function saveBankruptcyCase(
       } },
     );
     if (saved.length !== 1) throw new Error("未能保存案件主档，请确认管理员权限");
-  });
+  }, { retryConflicts: true });
 }
 
 type SnapshotMeeting = {
@@ -224,8 +224,7 @@ type SnapshotMeeting = {
   };
 };
 
-async function captureReorgSnapshot(tx: Pick<SurrealConn, "query">): Promise<ReorgConversionSnapshot> {
-  const capturedAt = new Date().toISOString();
+async function captureReorgSnapshot(tx: Pick<SurrealConn, "query">, capturedAt: string): Promise<ReorgConversionSnapshot> {
   const [roster, employees, meetings, investors] = await Promise.all([
     tx.query<{ reorg_group_summary: string }>(`SELECT reorg_group_summary FROM creditor_roster
       WHERE reorg_group_summary != NONE; /* redact */`),
@@ -302,6 +301,7 @@ export async function convertCaseToLiquidation(
   const date = dateField(ruling.ruled_at, "裁定日期");
   if (!number || number.length > 256 || !date) throw new Error("请填写裁定文号和日期");
 
+  const capturedAt = new Date().toISOString();
   await conn.transaction(async (tx) => {
     const current = await loadBankruptcyCase(tx);
     if (current?.procedure_type === "liquidation" && current.procedure_conversions?.some((conversion) =>
@@ -313,7 +313,7 @@ export async function convertCaseToLiquidation(
     }
     if (current.acceptance_date && date < current.acceptance_date) throw new Error("裁定日期应在受理日或之后");
 
-    const snapshot = rulingType === "reorg_to_liquidation" ? await captureReorgSnapshot(tx) : undefined;
+    const snapshot = rulingType === "reorg_to_liquidation" ? await captureReorgSnapshot(tx, capturedAt) : undefined;
     await saveCourtRuling(tx, { ...ruling, ruling_type: rulingType, ruling_number: number, ruled_at: date });
     const conversions: ProcedureConversion[] = [...(current.procedure_conversions ?? []), {
       from: current.procedure_type, to: "liquidation", converted_at: date, ruling_number: number,
@@ -326,7 +326,7 @@ export async function convertCaseToLiquidation(
       name: updateCaseName ? current.case_name.replace(/(?:破产)?(?:预重整|重整|和解)/gu, "破产清算") : current.case_name,
     });
     if (saved.length !== 1) throw new Error("未能保存案件主档，请确认管理员权限");
-  });
+  }, { retryConflicts: true });
 }
 
 export function listEmployeeClaims(conn: Pick<SurrealConn, "query">): Promise<EmployeeClaim[]> {
@@ -406,7 +406,7 @@ export async function syncEmployeeClaimsToRoster(conn: SurrealConn): Promise<num
       if (eligible) synced += 1;
     }
     return synced;
-  });
+  }, { retryConflicts: true });
 }
 
 export function listCourtRulings(conn: Pick<SurrealConn, "query">): Promise<CourtRuling[]> {

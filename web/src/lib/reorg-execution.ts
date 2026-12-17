@@ -143,7 +143,7 @@ export async function syncForfeitedDepositToEstateAsset(conn: Pick<SurrealConn, 
       WHERE updated_at = $updated RETURN id; /* redact */`, { id: current.id, asset: assetId, updated: current.updated_at });
     if (!saved) throw new CaseExecutionError("ledgerChanged");
     return assetId;
-  });
+  }, { retryConflicts: true });
 }
 
 export function saveReorgMilestone(conn: QueryConn, input: ReorgMilestoneInput, prior?: ReorgMilestone) {

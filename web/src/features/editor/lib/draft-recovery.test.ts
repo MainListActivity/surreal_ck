@@ -3,6 +3,14 @@ import { Window } from "happy-dom";
 import { configureSessionDrafts, loadDrafts } from "../../../lib/session-draft";
 import { createGridDraftCapture, gridDraftConflict } from "./grid-session-draft";
 import { formDraftFields } from "./form-draft-fields";
+import { pastedText } from "../paste-add-rows-plugin";
+
+test("部分写入失败：保留粘贴输入和空格，换行、引号和制表符按 TSV 引用", () => {
+  const input = [[" a ", 0, false, null], ["x\ty", "z\nw", 'r"q']];
+  const preserved = pastedText(input);
+  input[0]![0] = "被 LIVE 更新";
+  expect(preserved).toBe(' a \t0\tfalse\t\n"x\ty"\t"z\nw"\t"r""q"');
+});
 
 test("编辑开始以原行取值，忽略空的事件值和键入的首字符；只有库值变化才冲突", () => {
   const win = new Window();

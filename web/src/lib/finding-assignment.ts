@@ -57,17 +57,17 @@ export async function createFindingAssignment(conn: SurrealConn, input: {
     });
     await appendEvent(tx, assignmentId, "created", `${input.idempotencyKey}:created`, undefined);
     return mapAssignment(created);
-  });
+  }, { retryConflicts: true });
 }
 
 export async function submitFindingAssignment(conn: SurrealConn, input: {
   assignmentId: string; expectedVersion: number; note: string; resourceIds: string[]; idempotencyKey: string;
 }): Promise<FindingAssignment> {
   if (!input.note.trim()) throw new Error(editorRuntime().submitNote);
+  const now = new DateTime(new Date().toISOString());
   return mutateAssignment(conn, input.assignmentId, input.idempotencyKey, async (tx, row) => {
     assertVersion(row, input.expectedVersion);
     if (row.status !== "active" && row.status !== "returned") throw new Error(editorRuntime().submitDisabled);
-    const now = new DateTime(new Date().toISOString());
     const updated = single(await tx.updateRecord<AssignmentRow>(input.assignmentId, {
       status: "submitted", submission_note: input.note.trim(), resource_refs: input.resourceIds.map(toRecordId),
       submitted_at: now, version: input.expectedVersion + 1,
@@ -82,6 +82,7 @@ export async function reviewFindingAssignment(conn: SurrealConn, input: {
   assignmentId: string; expectedVersion: number; decision: "approve" | "return";
   reason?: string; idempotencyKey: string;
 }): Promise<FindingAssignment> {
+  const reviewedAt = new DateTime(new Date().toISOString());
   return mutateAssignment(conn, input.assignmentId, input.idempotencyKey, async (tx, row) => {
     assertVersion(row, input.expectedVersion);
     if (row.status !== "submitted") throw new Error(editorRuntime().reviewDisabled);
@@ -103,7 +104,7 @@ export async function reviewFindingAssignment(conn: SurrealConn, input: {
     const completed = input.decision === "approve";
     const updated = single(await tx.updateRecord<AssignmentRow>(input.assignmentId, {
       status: completed ? "completed" : "returned", review_reason: input.reason?.trim(),
-      reviewed_at: new DateTime(new Date().toISOString()), version: input.expectedVersion + 1,
+      reviewed_at: reviewedAt, version: input.expectedVersion + 1,
     }));
     for (const finding of findings) await updateRequired(tx, finding, completed
       ? { status: "closed" }
@@ -127,7 +128,7 @@ async function mutateAssignment(
     const rows = await tx.query<AssignmentRow>("SELECT * FROM finding_assignment WHERE id = $assignment LIMIT 1", { assignment: toRecordId(assignmentId) });
     if (!rows[0]) throw new Error(editorRuntime().missingAssignment);
     return mapAssignment(await mutate(tx, rows[0]));
-  });
+  }, { retryConflicts: true });
 }
 
 async function appendEvent(tx: SurrealTransactionWriter, assignmentId: string, kind: string, key: string, note?: string) {

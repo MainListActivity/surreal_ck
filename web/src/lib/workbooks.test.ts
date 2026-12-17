@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { QuotaApiWorkspaceView } from "@surreal-ck/shared/native-quota";
+import { quotaConflict, transactionFixture } from "./write-conflict.fixture";
 import { setWorkspaceWriteLocked, type SurrealConn } from "./surreal";
 import {
   buildCreateWorkbookTransaction,
@@ -188,14 +189,11 @@ describe("createBlank — 管理员建空白 workbook", () => {
 describe("createFromTemplate — 从业务模板建工作簿（带类型）", () => {
   test.each([true, false])("模板建簿遇到配额事务冲突后原样重试（包含样例：%s）", async (includeSampleData) => {
     const writes: Array<{ sql: string; bindings?: Record<string, unknown> }> = [];
-    const conn = {
-      async query(sql: string, bindings?: Record<string, unknown>) {
-        if (!sql.startsWith("BEGIN TRANSACTION")) return [];
-        writes.push({ sql, bindings });
-        if (writes.length === 1) throw new Error("Quota admission conflicted with another transaction");
-        return [];
-      },
-    } as unknown as SurrealConn;
+    const conn = transactionFixture((sql, bindings) => {
+      if (!sql.startsWith("BEGIN TRANSACTION")) return;
+      writes.push({ sql, bindings });
+      return writes.length === 1 ? quotaConflict() : undefined;
+    });
     let keys = 0;
     const store = createWorkbooksStore({ getConn: () => conn, generateKey: () => `fixture_${++keys}` });
     const workbook = await store.createFromTemplate({
