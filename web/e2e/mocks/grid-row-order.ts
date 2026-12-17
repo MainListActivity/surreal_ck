@@ -1,7 +1,7 @@
 import { CallTerminatedError } from "surrealdb";
 import type { LiveMessage, LiveTableOptions, SurrealConn } from "../../src/lib/surreal";
 
-type GridFixtureConn = Pick<SurrealConn, "status" | "subscribe" | "query" | "updateRecord"> & {
+type GridFixtureConn = Pick<SurrealConn, "status" | "subscribe" | "query" | "updateRecord" | "createRecord"> & {
   liveTable(table: string, handler: (message: LiveMessage) => void, options?: LiveTableOptions): Promise<() => void>;
 };
 
@@ -14,10 +14,18 @@ export function mockGridRowOrderConnection() {
   let onLive: ((message: LiveMessage) => void) | undefined;
   let status: SurrealConn["status"] = "connected";
   const events = new EventTarget();
+  let delayedCreate: (() => void) | undefined;
   const liveOptions = new Set<LiveTableOptions>();
   type LiveEmitterWindow = typeof globalThis & {
     __gridRowOrderLive?: (id: string, patch: Record<string, unknown>) => void;
     __gridRowOrderReconnect?: (next: "connected" | "reconnecting") => void;
+    __gridRowOrderSavePending?: () => boolean;
+    __gridRowOrderReleaseSave?: () => void;
+  };
+  (globalThis as LiveEmitterWindow).__gridRowOrderSavePending = () => delayedCreate !== undefined;
+  (globalThis as LiveEmitterWindow).__gridRowOrderReleaseSave = () => {
+    delayedCreate?.();
+    delayedCreate = undefined;
   };
   (globalThis as LiveEmitterWindow).__gridRowOrderReconnect = (next) => {
     status = next;
@@ -78,6 +86,18 @@ export function mockGridRowOrderConnection() {
       options?.onSubscribed?.(false);
       return () => { if (options) liveOptions.delete(options); };
     },
+    createRecord: (async (table, data, key) => {
+      if (status !== "connected") throw new CallTerminatedError();
+      const row = {
+        id: table + ":" + (key ?? "fixture_added"),
+        row_key: String(data.row_key), rank: Number(data.rank ?? 0),
+      };
+      rows.push(row);
+      if (new URLSearchParams(location.search).has("hold-save")) {
+        await new Promise<void>((resolve) => { delayedCreate = resolve; });
+      }
+      return { ...row };
+    }) as SurrealConn["createRecord"],
     updateRecord: (async (id, patch) => {
       const row = rows.find((candidate) => candidate.id === id);
       if (!row) throw new Error(`Unknown row: ${id}`);

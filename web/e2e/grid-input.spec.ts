@@ -4,6 +4,8 @@ type LiveFixtureWindow = Window & {
   __gridRowOrderLive?: (id: string, patch: Record<string, unknown>) => void;
   __editorStore?: { rows: Array<{ id: string; values: Record<string, unknown> }>; error: string | null; reloadRows(): Promise<void> };
   __gridRowOrderReconnect?: (next: "connected" | "reconnecting") => void;
+  __gridRowOrderSavePending?: () => boolean;
+  __gridRowOrderReleaseSave?: () => void;
 };
 
 test("中文输入法候选确认不提交单元格，随后回车提交完整文字", async ({ page }) => {
@@ -139,4 +141,25 @@ test("断线期间表单可继续填写但不可提交，复连后不会清空�
   await expect(submit).toBeEnabled();
   await expect(input).toBeFocused();
   await expect(input).toHaveValue("断线前的草稿 继续填");
+});
+
+test("旧表单回执晚到，不会清掉等待期间修改的新草稿", async ({ page }) => {
+  await page.goto("/e2e/grid-input.html?row-order&recover=form&hold-save");
+  await page.getByRole("button", { name: "填写表单" }).click();
+  const input = page.locator(".form-body input[type=text]").first();
+  const submit = page.getByRole("button", { name: "提交记录" });
+  await input.fill("已经提交的内容");
+  await submit.click();
+  await expect.poll(() => page.evaluate(() => (window as LiveFixtureWindow).__gridRowOrderSavePending?.())).toBe(true);
+  await expect(submit).toBeDisabled();
+  await page.evaluate(() => (window as LiveFixtureWindow).__gridRowOrderReconnect?.("reconnecting"));
+  await input.fill("断线时改的新草稿");
+  await page.evaluate(() => {
+    const fixture = window as LiveFixtureWindow;
+    fixture.__gridRowOrderReconnect?.("connected");
+    fixture.__gridRowOrderReleaseSave?.();
+  });
+  await expect(submit).toBeEnabled();
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue("断线时改的新草稿");
 });
