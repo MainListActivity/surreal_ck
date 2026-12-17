@@ -26,9 +26,9 @@ FAILED=0
 sha() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 
 # payload sha256 在打包时填入（install 强制核验）
-WANT_SHA_ENTRY="b8426659f51dadbab993630fa8a8bc476f51609e9d594c6f8c1fc0f3c8afe48a"
+WANT_SHA_ENTRY="fec66116abff1b47533fb5a92eea7c156baf868d7f6bd997f705f186a3510243"
 WANT_SHA_OFFSITE="f423c18c88e021a0d1db2675347e2ca2aa41f118245849fc88f8ac7b734f4c51"
-WANT_SHA_TRANSFER="0b990ba5d2215d6a9d9709d2ed4e9016beb5d8cff3c32f698ff457f447ec7d83"
+WANT_SHA_TRANSFER="da6f08981f512a27f23174fbd22bc82cb090ae28455fc93b122d21a9338c8ae4"
 WANT_SHA_UPGRADE="3ce7fb9aa11e78577d18a13f50c12dc4e21ce24d049b37aac47ae72d0788fb68"
 
 db_probe() {
@@ -84,8 +84,9 @@ preflight() {
   [ -f "$BACKUP_HOME/v1-backup-entry" ] && pass "v1 回退包已存在" || say "INFO  无 v1 回退包（install 将备份当前入口）"
   # 无备份在跑——用备份自身的排他 flock 判定（pgrep 会误中操作员命令行里的文件名）
   LOCKFILE="$BACKUP_HOME/scratch/.surrealdb-backup.lock"
-  mkdir -p "$BACKUP_HOME/scratch" 2>/dev/null || true
-  if flock -n "$LOCKFILE" -c 'true' 2>/dev/null; then
+  if [ ! -d "$BACKUP_HOME/scratch" ]; then
+    pass "无备份进程在跑（scratch 不存在——备份从未运行；备份运行必用 scratch）"
+  elif flock -n "$LOCKFILE" -c 'true' 2>/dev/null; then
     pass "无备份进程在跑（备份锁可获取）"
   else
     fail "备份锁被持有——备份正在运行，不得安装"
@@ -116,8 +117,11 @@ install() {
     cp -a /etc/systemd/system/surrealdb-offsite-backup.service "$BACKUP_HOME/v1-backup-unit"
     pass "当前 systemd 单元已备份为 v1 回退包"
   fi
-  mkdir -p "$BACKUP_HOME/scratch" /var/lib/surrealdb-offsite-backup-receipts
-  chown ubuntu:ubuntu "$BACKUP_HOME/scratch" /var/lib/surrealdb-offsite-backup-receipts 2>/dev/null || true
+  # receipts 也在内：v1 以 root 运行时它是 root 属主——User=ubuntu 后写不进，
+  # 会出现「归档已上传但无回执、监控误报过期」的事故形态（drill 实证 2026-12-17）。
+  mkdir -p "$BACKUP_HOME/scratch" "$BACKUP_HOME/receipts" /var/lib/surrealdb-offsite-backup-receipts
+  # chown 不吞错：root 下失败意味着更深层问题，静默会继续装出一个必坏的备份。
+  chown ubuntu:ubuntu "$BACKUP_HOME/scratch" "$BACKUP_HOME/receipts" /var/lib/surrealdb-offsite-backup-receipts
   install_file "$HERE/sck-surrealdb-daily-backup" "$SBIN/sck-surrealdb-daily-backup" root:root 0755 || exit 1
   install_file "$HERE/surrealdb-offsite-backup.py" "$OPT/surrealdb-offsite-backup.py" root:root 0755 || exit 1
   install_file "$HERE/surrealdb-tikv-transfer.py" "$OPT/surrealdb-tikv-transfer.py" root:root 0755 || exit 1
@@ -130,11 +134,23 @@ install() {
   cat > /etc/systemd/system/surrealdb-offsite-backup.service << 'UNITEOF'
 [Unit]
 Description=offsite backup (plan C, no-quiesce)
+Wants=network-online.target
+After=network-online.target
 
 [Service]
 Type=oneshot
 User=ubuntu
 Group=ubuntu
+# /run/surreal-ck-backup 由 systemd 以 ubuntu 属主创建——入口写 stdout 回执中转。
+# 没有它 ubuntu 无法在 root 属主的 /run 下建目录（生产事故形态：归档已上传但
+# tee 失败、无回执、监控误报过期）。
+RuntimeDirectory=surreal-ck-backup
+RuntimeDirectoryMode=0700
+# 超时按方案 C 实测重定：生产 measure 813MB/98 库/并发 4 导出 195s，
+# 加密+上传+回读核验叠加后给约 3 倍余量。
+TimeoutStartSec=1800
+StandardOutput=journal
+StandardError=journal
 ExecStart=/usr/local/sbin/sck-surrealdb-daily-backup
 UNITEOF
   systemctl daemon-reload

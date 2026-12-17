@@ -15,7 +15,10 @@ RUN_DIR=/run/surreal-ck-backup
 RECEIPTS=/var/lib/surreal-ck-backup/receipts
 ENDPOINT=http://127.0.0.1:8000
 
-mkdir -p "$RUN_DIR" 2>/dev/null || true
+# /run/surreal-ck-backup 正常由 systemd RuntimeDirectory 以 ubuntu 属主建好；
+# mkdir 失败必须立刻吵出来（set -e 即失败）——静默继续会在归档上传后才发现
+# tee 写不了回执：上传完成但无回执，监控误报过期。
+mkdir -p "$RUN_DIR"
 
 # fork SHA 实时读取（v1 教训：静态 pin 在 fork 升级后静默过期）。
 GIT_SHA="$(curl -fsS "$ENDPOINT/capabilities" \
