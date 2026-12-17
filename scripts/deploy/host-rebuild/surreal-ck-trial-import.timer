@@ -1,0 +1,11 @@
+[Unit]
+Description=weekly trial import drill timer
+
+[Timer]
+# 每周日 05:30 UTC：每日备份（03:xx）完成后、错开高峰
+OnCalendar=Sun *-*-* 05:30:00 UTC
+RandomizedDelaySec=900
+Persistent=true
+
+[Install]
+WantedBy=timers.target

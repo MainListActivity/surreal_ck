@@ -50,3 +50,58 @@ systemctl enable --now surreal-ck-host-config-backup.timer surreal-ck-host-confi
 - 成本：恢复一个全量副本的存储与算力；390k 行规模估 10 分钟内。
   建议频率：每周一次而非每日；每日仍用扫描预警。
 - 风险：试导入目标的凭证与网络隔离必须严格（fork 参数隔离已内建 --confirm-isolated-target）。
+
+
+## 每周试导入（sck-trial-import.py）
+
+验证「能否恢复」本身：逐库用与每日备份**同一段导出代码**（export_db_stable）导出，
+把导出流送进同镜像 digest 的一次性隔离实例（tmpfs 存储、回环独立端口、一次性密码、
+--memory/--cpus 硬限），整灌失败时换新实例逐语句回放，报出库名、语句序号和错误类别，
+整轮不中止。演练机实证：脏库报 `stmt 5 / schema-type / Couldn't coerce value for field v`，
+正常库全过。
+
+### 安全边界（硬约束）
+
+- 不碰异地归档、不要解密私钥——导出直接来自生产实例，测的是备份同格式
+- 隔离实例 tmpfs 存储不落盘，容器 `--rm` 停即消失；**运行时绝不发 REMOVE NAMESPACE**
+- 每库导完换新实例；内存上限按导出大小定（min 4096MB, max 512MB, 4×导出体积），tmpfs 取半
+- 脚本开头校验：trial 端口不在生产端口清单（默认 8000/18000/18001/8080）、实例必须为空，否则中止
+- 与备份/维护互斥：surrealdb-offsite-backup.service active 或维护栅栏文件存在即跳过并记录
+- 库间限速默认 10 秒（--db-pause）
+
+### 安装（维护者在主机执行）
+
+```bash
+install -m 755 sck-trial-import.py /usr/local/sbin/
+install -m 644 surreal-ck-trial-import.service surreal-ck-trial-import.timer /etc/systemd/system/
+# /etc/surreal-ck/trial-import.env 一行（与生产运行实例同 digest）：
+#   SURREALDB_NATIVE_QUOTA_IMAGE=ghcr.io/mainlistactivity/surrealdb-native-quota@sha256:<digest>
+install -d -m 700 /var/lib/surreal-ck-trial-import
+systemctl daemon-reload && systemctl enable --now surreal-ck-trial-import.timer
+# 先手动空跑一次确认：systemctl start surreal-ck-trial-import.service
+journalctl -u surreal-ck-trial-import.service -n 50
+```
+
+### 预计总时长
+
+导出是主要负载（与每日备份同源同速）。生产约 100 库：每日备份导出阶段实测耗时即基数，
+每库再加容器启动+导入+拆除约 10-15 秒、库间限速 10 秒——**总计 ≈ 备份导出时长 + 35~50 分钟**。
+建议排在备份完成后错峰执行（默认周日 05:30 UTC + 随机抖动）。连续失败或跳过会经
+OnFailure 进 ops 告警链；跳过（互斥）以退出码 0 + 报告 reason=skipped 记录，不告警。
+
+### 另一半：归档解密月检（维护者在持有私钥的机器执行，每月一次）
+
+主机任务不覆盖「异地归档能否下载并解开」。每月在密钥机执行（不落明文）：
+
+```bash
+obj=$(rclone lsl offsite:surreal-ck-offsite-backup/ --include 'surrealdb-*.cms'       | sort -k2 | tail -1 | awk '{print $4}')
+rclone cat "offsite:surreal-ck-offsite-backup/$obj"   | openssl cms -decrypt -binary -inform DER       -recip /path/to/backup-key.pem   | tee >(sha256sum | awk '{print $1}' > /tmp/plain.sha)   | tar -tzf - >/dev/null   && echo "PASS: $obj decrypts and tar structure complete"
+# 独立核对：从主机回执目录（只读 scp 取回）抄出该对象记录的上传 sha256，
+# 须等于 /tmp/plain.sha 的值：
+#   scp <主机>:/var/lib/surrealdb-offsite-backup-receipts/ ./receipts/
+#   python3 -c "import json,glob;print([json.load(open(f)).get('sha256') for f in glob.glob('receipts/*'+ '$obj' +'*')])"
+```
+
+通过标准：①openssl 退出 0 ②tar 能完整列出到末尾（流被截断时 tar 非零）
+③管道算出的明文 sha256 与上传时记录的独立 sha256 一致。三条全过才算可信；
+任一失败按「备份链失效」处理。明文只经管道，不落盘。
