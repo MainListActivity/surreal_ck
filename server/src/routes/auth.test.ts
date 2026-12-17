@@ -150,6 +150,7 @@ describe("POST /api/auth/token", () => {
 
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(response.headers.get("server-timing")).toMatch(/^origin;dur=\d+\.\d$/);
     expect(await response.json()).toEqual({
       access_token: "access-token-from-idp",
       token_type: "Bearer",

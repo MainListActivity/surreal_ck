@@ -53,6 +53,7 @@ describe("authenticated workspace startup", () => {
     const reply = await f.post({});
     expect(reply.status).toBe(200);
     expect(reply.headers.get("cache-control")).toBe("private, no-store");
+    expect(reply.headers.get("server-timing")).toMatch(/^origin;dur=\d+\.\d$/);
     expect(await reply.json()).toEqual({ kind: "selected", target: alpha, ticket: { accessToken: "local-issued-scope", expiresIn: 300 } });
     expect(f.listWorkspaces).toHaveBeenCalledWith({ subject, email: f.caller.email });
     expect(f.switchWorkspace).toHaveBeenCalledWith({ subject, email: f.caller.email, workspaceSlug: "alpha" });
@@ -164,6 +165,7 @@ describe("authenticated workspace startup", () => {
     f.resolveStartupChoice.mockImplementationOnce(async () => { throw new Error("local fixture error"); });
     const reply = await f.post({});
     expect(reply.status).toBe(503);
+    expect(reply.headers.get("server-timing")).toMatch(/^origin;dur=\d+\.\d$/);
     expect((await reply.json()).error.code).toBe("workspace-startup-membership-unavailable");
     expect(f.switchWorkspace).not.toHaveBeenCalled();
     expect(f.issue).not.toHaveBeenCalled();

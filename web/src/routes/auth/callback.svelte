@@ -76,6 +76,14 @@
     if (disposed) return;
     if (!current() || (result?.kind === "failed" && result.reason === "refresh-failed")) { expire(); return; }
     if (!result) { window.location.replace(landing); return; } // Older origin during rollout.
+    // 首次核验失败时不要等待整个 App 下载。仅允许显式重查当前主体的授权列表。
+    if (result.kind === "failed") {
+      rows = [];
+      issue = result.reason === "forbidden" ? "forbidden" : "listFailed";
+      picker = true;
+      verifying = false;
+      return;
+    }
     if (result.kind === "choices") {
       rows = result.workspaces;
       picker = true;
