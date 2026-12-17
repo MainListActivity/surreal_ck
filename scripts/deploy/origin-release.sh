@@ -1381,8 +1381,31 @@ console.log("origin install: summary stage=" + stage + " elapsed_ms=" + elapsedM
   fi
 }
 
+# 超时取证：pnpm/bunx 进程树、网络连接计数、原始 ndjson 尾行（去凭据）写进发布日志。
+# 凭据清洗覆盖 user:pass@、token/auth/password/secret 键值；行宽截断防噪声淹没。
+install_timeout_diagnostics() {
+  local raw_log="$1" line n host conn_total
+  echo "origin install: timeout-diagnostics begin"
+  ps -eo pid,ppid,etime,args 2>/dev/null | grep -iE "pnpm|bunx" | grep -v grep | cut -c1-160 | head -15 \
+    | while read -r line; do echo "origin install: proc $line"; done || true
+  conn_total=$(ss -tn state established 2>/dev/null | tail -n +2 | wc -l 2>/dev/null | tr -d ' ' || echo 0)
+  echo "origin install: net established_total=${conn_total:-0}"
+  ss -tn state established 2>/dev/null | tail -n +2 | awk '{print $5}' | cut -d: -f1 | sort | uniq -c | sort -rn | head -5 \
+    | while read -r n host; do echo "origin install: net peer=$host count=$n"; done || true
+  if [ -f "$raw_log" ]; then
+    # 仅 ndjson 行进入日志：非 JSON 的 stderr 碎片内容不可预知，不付印。
+    # message 字段整体剥离（可能含 registry 完整 URL），user:pass@ 与 token/auth 键值另行清洗。
+    grep '^{' "$raw_log" 2>/dev/null | tail -5 \
+      | sed -E 's/"message":"[^"]*"/"message":"***"/g; s|//[^/@:]+:[^/@]+@|//***@|g; s/(token|auth|password|secret)[=:][^,&" ]+/\1=***/gi' \
+      | cut -c1-200 | while read -r line; do echo "origin install: tail $line"; done || true
+  fi
+  echo "origin install: timeout-diagnostics end"
+}
+
 install_origin_dependencies() {
-  local install_timeout=${ORIGIN_INSTALL_TIMEOUT_SEC:-600}
+  # 单次 120s：正常 2-3s，依赖无变化时装满缓存也不过十几秒；600s 的时代曾卡满全程才发现。
+  # 超时/失败后清理半成品（node_modules 链接树可能残缺）自动重试一次，仍失败才中止。
+  local install_timeout=${ORIGIN_INSTALL_TIMEOUT_SEC:-120}
   local -a install_status=(0 0)
   local -a pnpm_args=(
     pnpm@10.32.1 install --filter=@surreal-ck/server... --fail-if-no-match
@@ -1398,14 +1421,37 @@ install_origin_dependencies() {
   echo "origin install: stage=starting-pnpm tool=pnpm@10.32.1 scope=@surreal-ck/server... cache=prefer-offline timeout_sec=$install_timeout"
   # 默认沿用发布用户的持久 pnpm store。整个安装（含 bunx 启动）共用一个截止时间。
   # timeout 不加 --foreground，信号覆盖 pnpm 与 bun 的整个进程组。
-  (cd "$release" && timeout --kill-after=30 "$install_timeout" \
-    bunx "${pnpm_args[@]}") 2>&1 | report_dependency_install || install_status=("${PIPESTATUS[@]}")
-  local install_rc=${install_status[0]}
-  if [ "$install_rc" -eq 124 ] || [ "$install_rc" -eq 137 ]; then
-    abort_forward "dependency install timed out after ${install_timeout}s"
-  elif [ "$install_rc" -ne 0 ]; then
-    abort_forward "dependency install failed (exit $install_rc)"
-  fi
+  local attempt install_rc raw_log
+  for attempt in 1 2; do
+    raw_log=$(mktemp)
+    install_status=(0 0)
+    (cd "$release" && timeout --kill-after=30 "$install_timeout"       bunx "${pnpm_args[@]}") 2>&1 | tee "$raw_log" | report_dependency_install || install_status=("${PIPESTATUS[@]}")
+    install_rc=${install_status[0]}
+    if [ "$install_rc" -eq 0 ]; then
+      rm -f "$raw_log"
+      [ "$attempt" = "2" ] && echo "origin install: retry succeeded"
+      return 0
+    fi
+    if [ "$install_rc" -eq 124 ] || [ "$install_rc" -eq 137 ]; then
+      install_timeout_diagnostics "$raw_log"
+      if [ "$attempt" = "1" ]; then
+        echo "origin install: timed out after ${install_timeout}s——清理半成品后重试一次"
+      fi
+    else
+      echo "origin install: failed exit=$install_rc（attempt $attempt）"
+      rm -f "$raw_log"
+      # 非超时失败不重试——错误本身确定，重试只会拖慢发布。
+      abort_forward "dependency install failed (exit $install_rc)"
+    fi
+    rm -f "$raw_log"
+    if [ "$attempt" = "1" ]; then
+      # 半成品清理：pnpm 的 node_modules 链接树在被打断时可能残缺，store 本身内容寻址不受影响。
+      rm -rf "$release/node_modules"
+      echo "origin install: retrying once after cleanup"
+      continue
+    fi
+    abort_forward "dependency install timed out after ${install_timeout}s (retry exhausted)"
+  done
 }
 
 # run_release：转发激活主流程，工作进程与前台入口共用。停服、切换、env 写入之前，

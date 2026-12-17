@@ -2,6 +2,8 @@
 Description=SurrealDB TiKV compute (%i)
 Wants=sck-tikv-pd.service sck-tikv-store.service
 After=sck-tikv-pd.service sck-tikv-store.service
+# TiKV 晚于本机数据库就绪是主机重启的常态——不限重试次数，5s 一次直到依赖就绪。
+StartLimitIntervalSec=0
 
 [Service]
 EnvironmentFile=/etc/surrealdb/blue-green/%i.unit.env
@@ -23,7 +25,12 @@ ExecStart=/usr/bin/podman run --rm --name surrealdb-%i --pull=never --network=ho
   --allow-arbitrary-query record,system --deny-guests ${SURREAL_BG_STORAGE}
 ExecStop=/usr/bin/podman stop -t 30 surrealdb-%i
 TimeoutStopSec=45s
-Restart=on-failure
+# 与 legacy 对齐：podman 已用 journald 驱动写日志，单元自身 stdout 丢弃避免双写。
+StandardOutput=null
+LimitNOFILE=65535
+MemoryAccounting=yes
+Restart=always
+RestartSec=5
 
 [Install]
 WantedBy=multi-user.target

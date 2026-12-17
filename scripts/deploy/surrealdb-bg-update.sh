@@ -165,8 +165,10 @@ check_peer_key() {
 # ---------- origin 依赖与 legacy 启动守卫 ----------
 # 阻断分析：hono 主单元与 10-db-dependency.conf 的 Wants=surrealdb.service 不看 enabled——
 # adopt 后任何 origin 重启都会拉起旧单元（Restart=always 一直抢 8000）；整机重启时旧库可能
-# 先于 caddy 占住 8000 致 caddy 启动失败。处理：drop-in 把 hono 的 Wants/After 重置并指向
-# 中性 target（蓝绿锚点，不拉任何单元——接流色由 enable 独立自启、caddy 独立自启）；
+# 先于 caddy 占住 8000 致 caddy 启动失败。处理：drop-in 给 hono 追加指向中性 target 的依赖
+#（systemd 249 实证空赋值不能清空 list——Wants=surrealdb.service 依然存在并会触发启动 JOB，
+# 真正挡住旧库的是 ConditionPathExists 守卫）；target 为中性锚点不拉任何单元——
+# 接流色由 enable 独立自启、caddy 独立自启；
 # legacy 加 ConditionPathExists 守卫：adopted 标记存在时拒绝启动。生产禁止 mask，不用。
 install_bg_target() {
   # 中性锚点 target——无依赖，只为依赖改写提供稳定目标。幂等。
@@ -180,8 +182,11 @@ install_bg_target() {
 hono_deps_to_bg() {
   install_bg_target
   mkdir -p "$HONO_DROPIN_DIR"
-  # Wants=/After= 空赋值重置列表（systemd drop-in 语义）——覆盖主单元与 10-db-dependency.conf 两处
-  printf '[Unit]\nWants=\nAfter=\nWants=%s\nAfter=%s\n' "$BG_TARGET" "$BG_TARGET" \
+  # systemd 249 实证：drop-in 的 Wants=/After= 空赋值不能清空已有列表，只能追加——
+  # Wants=surrealdb.service 在 adopt 后依然存在于 hono 的依赖里。真正挡住 legacy 启动的是
+  # ConditionPathExists 守卫（见 legacy_guard_on）；此处追加中性 target 的意义是 hono 启动时
+  # 拉起蓝绿锚点（配合接流色 enable 自启），而非移除旧依赖。
+  printf '[Unit]\nWants=%s\nAfter=%s\n' "$BG_TARGET" "$BG_TARGET" \
     > "$HONO_BG_DROPIN" || fail "写 hono 依赖 drop-in 失败"
   chmod 0644 "$HONO_BG_DROPIN"
   note "hono 依赖已改写指向 $BG_TARGET（$HONO_BG_DROPIN）"
@@ -757,6 +762,18 @@ cmd_verify() {
     blue) [[ $be == yes ]] || note "警告: 接流色 blue 未 enabled——重启后无库自启" ;;
     green) [[ $ge == yes ]] || note "警告: 接流色 green 未 enabled——重启后无库自启" ;;
   esac
+
+  # 守卫与标记是 legacy 不重启的唯一机制（Wants 空赋值不能清依赖，已实证）——两者必须同时在
+  if [[ -f $LEGACY_GUARD_DROPIN ]]; then
+    note "legacy 守卫 drop-in: 存在"
+  else
+    note "!! 警告: legacy 守卫 drop-in 缺失（$LEGACY_GUARD_DROPIN）——origin 重启/开机将拉起旧库抢 $STABLE_PORT"
+  fi
+  if [[ -f $STATE/$ADOPTED_MARKER_NAME ]]; then
+    note "adopted 标记: 存在"
+  else
+    note "!! 警告: adopted 标记缺失（$STATE/$ADOPTED_MARKER_NAME）——守卫形同虚设"
+  fi
 
   systemctl is-active --quiet "$UNIT_PREFIX@$ac.service" && note "$UNIT_PREFIX@$ac.service: active" || fail "接流色单元非 active"
   note "verify 完成——业务验收按验收单（两入口写入/LIVE）执行"
