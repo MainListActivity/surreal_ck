@@ -45,6 +45,14 @@ export const FAULT_PRELUDE = `timeout() {
     printf '%s\\n' "\${T_INSTALL_OUTPUT:-}"
     return "\${T_TIMEOUT_RC}"
   fi
+  if [ -n "\${T_TIMEOUT_RC_ONCE:-}" ]; then
+    local once_mark="$GATE_LOG.timeout-fired"
+    if [ ! -f "$once_mark" ]; then
+      touch "$once_mark"
+      printf '%s\\n' "\${T_INSTALL_OUTPUT:-}"
+      return "\${T_TIMEOUT_RC_ONCE}"
+    fi
+  fi
   "$@"
 }
 bunx() {

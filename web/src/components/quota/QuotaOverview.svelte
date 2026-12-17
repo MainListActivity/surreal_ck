@@ -18,9 +18,8 @@
     QuotaApiOperatorView,
     QuotaApiWorkspaceView,
   } from "@surreal-ck/shared/native-quota";
-  import { displayNameFor, locale, localeTag } from "../../lib/i18n/locale";
+  import { locale, localeTag } from "../../lib/i18n/locale";
   import { quotaMessages } from "../../lib/i18n/quota";
-  import { trialText } from "../../lib/i18n/trial-text";
   import { api } from "../../lib/api";
   import type { CustomerProductEntitlementView } from "@surreal-ck/shared";
   import { loadWorkspaceQuota } from "../../lib/quota/client";
@@ -31,6 +30,8 @@
     formatQuotaCount,
     formatQuotaDate,
     productEntitlementPresentation,
+    productPlanLabel,
+    resourcePlanLabel,
     quotaApiErrorMessage,
     quotaResourceLabel,
     statusCards,
@@ -199,7 +200,7 @@
     <div class="billing-summary">
       <div>
         <span>{copy.plan}</span>
-        <strong>{view.plan_name ? trialText(view.plan_name, $locale) : copy.unassigned}</strong>
+        <strong>{view.plan_name ? resourcePlanLabel(view.plan_name, view.plan_key, $locale) : copy.unassigned}</strong>
         <small>{view.subscription_status ?? copy.unknownStatus}</small>
       </div>
       <div>
@@ -220,7 +221,7 @@
         <div class="plan-icon"><Database size={19} /></div>
         <div>
           <span>{copy.applied}</span>
-          <h3>{detailed.applied?.plan_name ? trialText(detailed.applied.plan_name, $locale) : copy.noPlan}</h3>
+          <h3>{detailed.applied?.plan_name ? resourcePlanLabel(detailed.applied.plan_name, detailed.applied.plan_key, $locale) : copy.noPlan}</h3>
           {#if detailed.applied}
             <p>{copy.revision(formatQuotaCount(detailed.applied.plan_revision, $locale))}</p>
           {:else}
@@ -237,7 +238,7 @@
         <article class="plan-card pending">
           <div>
             <span>{copy.pending}</span>
-            <h3>{trialText(pendingChange.plan_name, $locale)}</h3>
+            <h3>{resourcePlanLabel(pendingChange.plan_name, pendingChange.plan_key, $locale)}</h3>
             <p>{copy.effective(formatQuotaDate(pendingChange.effective_at, $locale))}</p>
           </div>
           <Clock3 size={17} />
@@ -357,7 +358,7 @@
     {:else if !product || !productCopy}
       <p class="product-waiting">{copy.readingContent}</p>
     {:else}
-      {@const planNameEn = product.baseSource.planNameEn}
+      {@const { planKey, planNameEn, planName } = product.baseSource}
       <div class="product-grid">
         <article>
           <span>{copy.contentScope}</span>
@@ -366,8 +367,8 @@
         </article>
         <article>
           <span>{copy.source}</span>
-          <strong>{product.content.sources.map((source) => source.kind === "base" ? displayNameFor($locale, trialText(source.label, $locale), planNameEn) : source.label).join(copy.listSeparator) || copy.noSource}</strong>
-          <p>{displayNameFor($locale, trialText(product.baseSource.planName ?? copy.noProduct, $locale), planNameEn)}{#if product.baseSource.planRevision} · v{product.baseSource.planRevision}{/if}</p>
+          <strong>{product.content.sources.map((source) => source.kind === "base" ? productPlanLabel(source.label, planKey, $locale, planNameEn) : source.label).join(copy.listSeparator) || copy.noSource}</strong>
+          <p>{productPlanLabel(planName ?? copy.noProduct, planKey, $locale, planNameEn)}{#if product.baseSource.planRevision} · v{product.baseSource.planRevision}{/if}</p>
         </article>
         <article>
           <span>{copy.aiCredits}</span>
@@ -380,7 +381,7 @@
         </article>
         <article>
           <span>{copy.resourceCapacity}</span>
-          <strong>{product.resource.appliedPlanName ?? copy.notApplied}</strong>
+          <strong>{product.resource.appliedPlanName ? resourcePlanLabel(product.resource.appliedPlanName, product.resource.appliedPlanKey, $locale) : copy.notApplied}</strong>
           <p>{productCopy.resourceStatus}</p>
         </article>
       </div>

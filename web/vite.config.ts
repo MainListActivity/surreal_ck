@@ -2,6 +2,16 @@ import { defineConfig } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import tailwindcss from "@tailwindcss/vite";
 import { fileURLToPath } from "node:url";
+import type { IncomingMessage, ServerResponse } from "node:http";
+
+// 开发/本地 preview 与 Pages 静态路由一致，仅重写 HTML GET。
+function claimsDocument(req: IncomingMessage, _res: ServerResponse, next: () => void) {
+  if (req.method === "GET" && /^\/claims\/[^/?]+\/[^/?]+\/?(?:\?.*)?$/u.test(req.url ?? "")) {
+    const queryAt = req.url?.indexOf("?") ?? -1;
+    req.url = "/claims-start.html" + (queryAt >= 0 ? req.url?.slice(queryAt) : "");
+  }
+  next();
+}
 
 export default defineConfig({
   define: { "import.meta.env.SCK_RELEASE_SHA": JSON.stringify(process.env.SCK_RELEASE_SHA ?? "") },
@@ -12,6 +22,11 @@ export default defineConfig({
     },
   },
   plugins: [
+    {
+      name: "claims-static-document",
+      configureServer(server) { server.middlewares.use(claimsDocument); },
+      configurePreviewServer(server) { server.middlewares.use(claimsDocument); },
+    },
     {
       name: "workspace-startup-hints",
       apply: "build",
@@ -101,7 +116,7 @@ export default defineConfig({
     },
   },
   optimizeDeps: {
-    entries: ["index.html"],
+    entries: ["index.html", "claims-start.html"],
     exclude: ["@revolist/svelte-datagrid", "@revolist/revogrid"],
   },
   build: {
@@ -110,6 +125,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         main: fileURLToPath(new URL("./index.html", import.meta.url)),
+        claims: fileURLToPath(new URL("./claims-start.html", import.meta.url)),
         authEmbed: fileURLToPath(new URL("./auth/embed.html", import.meta.url)),
       },
     },

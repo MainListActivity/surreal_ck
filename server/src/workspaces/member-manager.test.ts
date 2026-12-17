@@ -37,6 +37,19 @@ class FakeDb {
     if (normalized.startsWith("LET $target =") && normalized.includes("RETURN $result")) {
       return [{ kind: "added" }];
     }
+    if (normalized.startsWith("BEGIN TRANSACTION") && normalized.includes("$expectedSubject")) {
+      const users = this.state.workspaceUsers.get(params?.dbName as string) ?? [];
+      const target = users.find((user) => recordIdMatches(user.id, params?.userRecord));
+      if (!target) return [{ kind: "member-not-found", reduced: false }];
+      const active = !target.disabled_at;
+      const removal = params?.remove === true;
+      const reduced = !!target.subject && active && (removal || (target.is_admin && params?.isAdmin === false));
+      if (active) {
+        if (removal) target.disabled_at = "2026-05-23T00:00:00Z";
+        else target.is_admin = params?.isAdmin === true;
+      }
+      return [{ kind: removal ? "removed" : "updated", reduced }];
+    }
     if (normalized.startsWith("BEGIN TRANSACTION") && normalized.includes("member_admission_revision")) {
       return [{ kind: "added" }];
     }
@@ -62,7 +75,7 @@ class FakeDb {
     if (normalized.startsWith("SELECT") && normalized.includes("FROM $userRecord")) {
       const users = this.state.workspaceUsers.get(this.database) ?? [];
       const target = users.find((u) => recordIdMatches(u.id, params?.userRecord));
-      return [target ? [{ id: target.id, email: target.email, kind: target.kind, is_admin: target.is_admin, disabled_at: target.disabled_at }] : []];
+      return [target ? [{ id: target.id, subject: target.subject, email: target.email, kind: target.kind, is_admin: target.is_admin, disabled_at: target.disabled_at }] : []];
     }
 
     // workspace db: update a member's is_admin by record id
@@ -411,7 +424,7 @@ describe("MemberManager.updateMemberRole", () => {
 
     expect(result).toEqual({ kind: "updated" });
 
-    const userUpdate = state.queries.find((q) => q.database === "ws_acme" && q.sql.includes("UPDATE $userRecord") && q.sql.includes("is_admin"));
+    const userUpdate = state.queries.find((q) => q.database === "_system" && q.sql.includes("UPDATE $userRecord SET is_admin"));
     expect(userUpdate).toBeDefined();
     expect(userUpdate?.params?.isAdmin).toBe(true);
 
@@ -487,7 +500,7 @@ describe("MemberManager.removeMember", () => {
 
     expect(result).toEqual({ kind: "removed" });
 
-    const userDisable = state.queries.find((q) => q.database === "ws_acme" && q.sql.includes("UPDATE $userRecord") && q.sql.includes("disabled_at"));
+    const userDisable = state.queries.find((q) => q.database === "_system" && q.sql.includes("UPDATE $userRecord SET disabled_at"));
     expect(userDisable).toBeDefined();
 
     const indexDisable = state.queries.find((q) => q.database === "_system" && q.sql.includes("UPDATE user_workspace_index") && q.sql.includes("disabled_at"));
@@ -496,7 +509,7 @@ describe("MemberManager.removeMember", () => {
     expect((indexDisable?.params?.workspace as StringRecordId).toString()).toBe("workspace:acme");
 
     // 历史归因所需的 user record 不被删除
-    expect(state.queries.find((q) => /\bDELETE\b/.test(q.sql))).toBeUndefined();
+    expect(state.queries.find((q) => /\bDELETE\s+(?:ONLY\s+)?(?:user\b|\$userRecord\b)/iu.test(q.sql))).toBeUndefined();
     expect(state.workspaceUsers.get("ws_acme")?.find((u) => u.id === "user:member")?.disabled_at).not.toBeNull();
   });
 
@@ -567,4 +580,64 @@ describe("MemberManager.removeMember", () => {
     expect(result).toEqual({ kind: "member-not-found" });
     expect(state.queries.find((q) => q.sql.includes("SET disabled_at"))).toBeUndefined();
   });
+});
+
+test("本库角色降低、成员移除才通知交付端；普通修改和他库无影响", async () => {
+  const state = createFakeDbState();
+  state.workspaces.set("acme", { id: "workspace:acme", dbName: "ws_acme", status: "active" });
+  state.workspaceUsers.set("ws_acme", [
+    { id: "user:owner", subject: "owner-sub", email: "o@fixture.test", is_admin: true, kind: "human", disabled_at: null },
+    { id: "user:member", subject: "member-sub", email: "m@fixture.test", is_admin: false, kind: "human", disabled_at: null },
+  ]);
+  const log: string[][] = [];
+  const manager = createMemberManager({
+    getDbSession: fakeSessionFactory(state),
+    onAccessReduced: (db, subject) => { log.push([db, subject]); },
+  });
+  const target = { callerSubject: "owner-sub", userId: "member", slug: "acme" };
+  await manager.updateMemberRole({ ...target, isAdmin: true });
+  expect(log).toEqual([]);
+  await manager.updateMemberRole({ ...target, isAdmin: false });
+  expect(log).toEqual([["ws_acme", "member-sub"]]);
+  await manager.updateMemberRole({ ...target, isAdmin: false });
+  expect(log).toHaveLength(1);
+  await manager.removeMember(target);
+  expect(log).toEqual([["ws_acme", "member-sub"], ["ws_acme", "member-sub"]]);
+});
+
+
+test("事务失败不触发进程内断流；成功回执仅在提交后交给合法调用方", async () => {
+  const state = createFakeDbState();
+  state.workspaces.set("acme", { id: "workspace:acme", dbName: "ws_acme", status: "active" });
+  state.workspaceUsers.set("ws_acme", [
+    { id: "user:admin", subject: "admin-sub", email: "owner@example.test", is_admin: true, kind: "human", disabled_at: null },
+    { id: "user:peer", subject: "peer-sub", email: "peer@example.test", is_admin: false, kind: "human", disabled_at: null },
+  ]);
+  let fail = true;
+  const writes: string[] = [];
+  const manager = createMemberManager({
+    namespace: "main",
+    onAccessReduced: () => { writes.push("after_commit"); },
+    getDbSession: async (database) => {
+      const fake = new FakeDb(database, state);
+      return { async query(sql, params) {
+        if (sql.includes("$expectedSubject")) {
+          expect(database).toBe("_system");
+          expect(sql.indexOf("BEGIN TRANSACTION")).toBeLessThan(sql.indexOf("UPDATE user_workspace_index"));
+          expect(sql.indexOf("UPDATE user_workspace_index")).toBeLessThan(sql.indexOf("UPSERT type::record('workspace_member_recheck'"));
+          expect(sql.indexOf("UPSERT type::record('workspace_member_recheck'")).toBeLessThan(sql.indexOf("COMMIT TRANSACTION"));
+          if (fail) throw new Error("isolated commit rejected");
+          writes.push("committed");
+          return [{ kind: "removed", reduced: true, recheckRevision: params?.revision }];
+        }
+        return fake.query(sql, params);
+      }};
+    },
+  });
+  const remove = () => manager.removeMember({ callerSubject: "admin-sub", slug: "acme", userId: "peer" });
+  await expect(remove()).rejects.toThrow("isolated commit rejected");
+  expect(writes).toEqual([]);
+  fail = false;
+  expect(await remove()).toEqual({ kind: "removed", recheckRevision: expect.any(String) });
+  expect(writes).toEqual(["committed", "after_commit"]);
 });

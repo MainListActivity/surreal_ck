@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mapQuotaFailure } from "@surreal-ck/shared/native-quota";
 import { createBrowserConn } from "../surreal";
 import { createResearchSaveClient } from "../research-save-client";
+import { quotaConflict } from "../write-conflict.fixture";
 import { retryConflictedTransaction } from "./transaction-retry";
 import {
   apiNotice, checkQuotaResponse, listenQuota, nativeNotice, notifyCapacityGaps,
@@ -91,7 +92,7 @@ test("瞬时冲突成功重试不提示", async () => {
   try {
     await retryConflictedTransaction(async () => {
       if (attempts++ === 0) {
-        const conflict = engine("quota_conflict", true);
+        const conflict = quotaConflict();
         notifyDatabase(conflict);
         throw conflict;
       }

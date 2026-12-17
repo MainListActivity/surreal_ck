@@ -416,14 +416,19 @@ export function createClaimsPortalRoutes(
 
   // ── 管理人：OIDC + workspace admin ────────────────────────────────────
 
+  async function checkManager(user: AppBindings["Variables"]["user"], slug: string, workspaceDb: string) {
+    assertAdminScope(user, workspaceDb);
+    // 和导出一致，按用户、工作区及当前管理员身份复核。成员变更后不沿用签发时的资格。
+    if (!await scope.hasCurrentAdminScope({ subject: user.subject, workspaceSlug: slug, dbName: workspaceDb })) {
+      throw new HttpError(403, "claims-portal-scope-mismatch", "需要目标工作区的 admin 身份");
+    }
+  }
+
   routes.post("/api/workspaces/:slug/claims-portal/workbook", requireUser(), async (c) => {
     const slug = c.req.param("slug");
     const workspaceDb = await service.resolveWorkspaceDb(slug);
-    assertAdminScope(c.var.user, workspaceDb);
+    await checkManager(c.var.user, slug, workspaceDb);
     await options.assertWorkspaceWritable?.(workspaceDb);
-    if (!await scope.hasCurrentAdminScope({ subject: c.var.user.subject, workspaceSlug: slug, dbName: workspaceDb })) {
-      throw new HttpError(403, "claims-portal-scope-mismatch", "需要目标工作区的 admin 身份");
-    }
     const caller = await (options.openCallerSession ?? createCallerSession)(c.var.user.rawToken, { logQueries: false });
     try {
       return c.json(await ensureClaimsWorkbook({ query: (sql, vars) => caller.query(sql, vars).collect() },
@@ -436,7 +441,7 @@ export function createClaimsPortalRoutes(
   routes.post("/api/workspaces/:slug/claims-portal/tokens", requireUser(), async (c) => {
     const slug = c.req.param("slug");
     const workspaceDb = await service.resolveWorkspaceDb(slug);
-    assertAdminScope(c.var.user, workspaceDb);
+    await checkManager(c.var.user, slug, workspaceDb);
     await options.assertWorkspaceWritable?.(workspaceDb);
     const body = readJsonBody(await c.req.json().catch(() => null));
     const rosterId = typeof body.rosterId === "string"
@@ -466,7 +471,7 @@ export function createClaimsPortalRoutes(
   routes.post("/api/workspaces/:slug/claims-portal/tokens:batch", requireUser(), async (c) => {
     const slug = c.req.param("slug");
     const workspaceDb = await service.resolveWorkspaceDb(slug);
-    assertAdminScope(c.var.user, workspaceDb);
+    await checkManager(c.var.user, slug, workspaceDb);
     await options.assertWorkspaceWritable?.(workspaceDb);
     const body = readJsonBody(await c.req.json().catch(() => null));
     const origin = portalLinkOrigin(c.req.header("origin"), c.req.url);
@@ -482,8 +487,9 @@ export function createClaimsPortalRoutes(
   });
 
   routes.delete("/api/workspaces/:slug/claims-portal/tokens/:tokenId", requireUser(), async (c) => {
-    const workspaceDb = await service.resolveWorkspaceDb(c.req.param("slug"));
-    assertAdminScope(c.var.user, workspaceDb);
+    const slug = c.req.param("slug");
+    const workspaceDb = await service.resolveWorkspaceDb(slug);
+    await checkManager(c.var.user, slug, workspaceDb);
     await options.assertWorkspaceWritable?.(workspaceDb);
     await service.revokeToken({ workspaceDb, tokenId: c.req.param("tokenId"), actor: c.var.user.subject });
     return c.json({ ok: true });
@@ -492,7 +498,7 @@ export function createClaimsPortalRoutes(
   routes.get("/api/workspaces/:slug/claims-portal/tokens", requireUser(), async (c) => {
     const slug = c.req.param("slug");
     const workspaceDb = await service.resolveWorkspaceDb(slug);
-    assertAdminScope(c.var.user, workspaceDb);
+    await checkManager(c.var.user, slug, workspaceDb);
     const tokens = await service.listTokens({ workspaceDb });
     return c.json({ ok: true, tokens });
   });
@@ -500,7 +506,7 @@ export function createClaimsPortalRoutes(
   routes.get("/api/workspaces/:slug/claims-portal/submissions", requireUser(), async (c) => {
     const slug = c.req.param("slug");
     const workspaceDb = await service.resolveWorkspaceDb(slug);
-    assertAdminScope(c.var.user, workspaceDb);
+    await checkManager(c.var.user, slug, workspaceDb);
     const submissions = await service.managerListSubmissions({ workspaceDb });
     return c.json({ ok: true, submissions });
   });
@@ -512,8 +518,10 @@ export function createClaimsPortalRoutes(
       const slug = c.req.param("slug");
       const attachmentId = c.req.param("attachmentId");
       const workspaceDb = await service.resolveWorkspaceDb(slug);
-      assertAdminScope(c.var.user, workspaceDb);
+      await checkManager(c.var.user, slug, workspaceDb);
       const downloaded = await service.managerDownload({ workspaceDb, attachmentId });
+      // 远端读取可能耗时，返回首字节前再次确认；无需写权限。
+      await checkManager(c.var.user, slug, workspaceDb);
       return new Response(downloaded.body, {
         status: 200,
         headers: {

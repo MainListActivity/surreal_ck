@@ -417,27 +417,33 @@ jobs:
           trap 'rm -f wrangler.deploy.jsonc' EXIT
           bash scripts/ci/ensure-rum-d1.sh
           # Wrangler can disclose resource IDs and provider error bodies on either path.
-          if pnpm dlx wrangler@4.135.0 deploy --config wrangler.deploy.jsonc >/dev/null 2>&1; then
+          if bash scripts/ci/wrangler-production.sh deploy --config wrangler.deploy.jsonc >/dev/null 2>&1; then
             echo 'stage=hono_edge_deploy status=ok'
           else
             echo '::error::stage=hono_edge_deploy status=failed'; exit 1
           fi
 
-      - name: Deploy application
+      - name: Deploy application and protect public Pages routes
+        id: app_pages
         env:
           WEB_PAGES_PROJECT: ${{ vars.WEB_PAGES_PROJECT }}
-        run: |
-          pnpm dlx wrangler@4.135.0 pages deploy web/dist \
-            --project-name "$WEB_PAGES_PROJECT" \
-            --branch main \
-            --commit-hash "$RELEASE_SHA" \
-            --commit-dirty=false
+          EXPECTED_DEPLOYMENT_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: node scripts/ci/pages-release-guard.mjs
+
+      - name: Preserve public Pages failure and recovery receipt
+        if: failure() && steps.app_pages.outcome == 'failure'
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: app-pages-guard-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/app-pages-guard.json
+          retention-days: 30
+          if-no-files-found: warn
 
       - name: Deploy marketing site
         env:
           MARKETING_PAGES_PROJECT: ${{ vars.MARKETING_PAGES_PROJECT }}
         run: |
-          pnpm dlx wrangler@4.135.0 pages deploy marketing/dist/client \
+          bash scripts/ci/wrangler-production.sh pages deploy marketing/dist/client \
             --project-name "$MARKETING_PAGES_PROJECT" \
             --branch main \
             --commit-hash "$RELEASE_SHA" \

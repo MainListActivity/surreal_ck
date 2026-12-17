@@ -73,6 +73,71 @@ async function records(page: Page): Promise<Records> {
 const storedSessions = (page: Page) => page.evaluate(() => Object.keys(sessionStorage)
   .filter((key) => key.startsWith("claims-portal:session:")).length);
 
+test("静态首屏早于慢分包与链接核验，接管保留两项输入、光标和中文输入法", async ({ page, portal }) => {
+  let release!: () => void;
+  const loader = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/assets/claims-startup-*.js", async route => { await loader; await route.continue(); });
+  let statusReads = 0;
+  let prematureWrites = 0;
+  page.on("request", request => {
+    if (new URL(request.url()).pathname === `${portal.apiPath}/status`) statusReads++;
+    if (new URL(request.url()).pathname.startsWith(portal.apiPath) && request.method() !== "GET") prematureWrites++;
+  });
+  try {
+    await page.goto(portal.portalPath, { waitUntil: "commit" });
+    const early = page.locator("#claim-start");
+    await expect(early.getByRole("heading", { name: "债权申报" })).toBeVisible();
+    await early.getByLabel("姓名 / 名称").fill(portal.name);
+    const code = early.getByLabel("唯一识别码");
+    await code.fill(portal.identityCode);
+    await code.evaluate((input: HTMLInputElement) => {
+      input.setSelectionRange(2, 5);
+      input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    });
+    expect(statusReads).toBe(0);
+    // 慢分包可以到达，但活动的输入法组合必须先结束，否则中文末字会丢。
+    release();
+    await page.waitForFunction(() => performance.getEntriesByType("resource")
+      .some(entry => /\/assets\/claims-startup-[^/]+\.js$/u.test(new URL(entry.name).pathname)));
+    await expect(code).toBeFocused();
+    await code.evaluate(input => input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })));
+    await expect(early).toHaveCount(0);
+    const live = page.locator("#app");
+    await expect(live.getByLabel("姓名 / 名称")).toHaveValue(portal.name);
+    const liveCode = live.getByLabel("唯一识别码");
+    await expect(liveCode).toHaveValue(portal.identityCode);
+    await expect(liveCode).toBeFocused();
+    expect(await liveCode.evaluate((input: HTMLInputElement) => [input.selectionStart, input.selectionEnd])).toEqual([2, 5]);
+    expect(prematureWrites).toBe(0);
+    await expect(openButton(page, "zh")).toBeDisabled();
+    await verifyTurnstile(page, PUBLIC_ACTION.claims);
+    const opened = await responseFor(page, "POST", `${portal.apiPath}/session`, () => openButton(page, "zh").click());
+    expect(opened.status()).toBe(200);
+    expect(prematureWrites).toBe(1);
+  } finally {
+    release();
+  }
+});
+
+test("轻入口不依赖任何外部资源，英文和脚本故障提示可读，无脚本不假装可以提交", async ({ page, browser, portal, baseURL }) => {
+  await page.route("**/assets/**", route => route.abort("failed"));
+  await page.goto(portal.portalPath + "?lang=en-US", { waitUntil: "commit" });
+  await expect(page.locator("#claim-start").getByRole("heading", { name: "Claim filing" })).toBeVisible();
+  await expect(page.getByLabel("Unique ID")).toBeEditable();
+  await expect(page.getByRole("button", { name: "Open filing" })).toHaveCount(0);
+  await expect(page.getByText("Loading was interrupted. Nothing was sent.", { exact: false })).toBeVisible();
+
+  const offlineJs = await browser.newContext({ baseURL, javaScriptEnabled: false });
+  try {
+    const noScript = await offlineJs.newPage();
+    await noScript.goto(portal.portalPath);
+    await expect(noScript.getByText(/请启用 JavaScript/u)).toBeVisible();
+    await expect(noScript.getByLabel("唯一识别码")).not.toBeVisible();
+  } finally {
+    await offlineJs.close();
+  }
+});
+
 test("同一标签页刷新从服务端恢复核验，新标签页需要核验", async ({ page, context, portal }) => {
   await openPortal(page, portal);
   const verified = page.getByRole("status").filter({ hasText: "身份已核验" });
@@ -309,3 +374,110 @@ for (const status of ["exhausted", "revoked"] as const) {
     expect(await records(page)).toEqual(before);
   });
 }
+
+test.describe("窄屏外部入口", () => {
+  test.use({ viewport: { width: 375, height: 740 }, isMobile: true, hasTouch: true });
+
+  for (const revoked of [false, true]) {
+    test("慢速状态检查时仅允许本地填写，" + (revoked ? "失效后不再显示表单" : "有效后保留输入"), async ({ page, portal }) => {
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      let sessions = 0;
+      page.on("request", (request) => {
+        if (request.method() === "POST" && new URL(request.url()).pathname === portal.apiPath + "/session") sessions++;
+      });
+      await page.route(portal.apiPath + "/status", async (route) => {
+        await held;
+        await route.continue();
+      }, { times: 1 });
+      try {
+        await page.goto(portal.portalPath);
+        await expect(page.getByText("正在读取申报链接状态…")).toBeVisible();
+        await page.getByLabel("姓名 / 名称").fill(portal.name);
+        await page.getByLabel("唯一识别码").fill(portal.identityCode);
+        await expect(openButton(page, "zh")).toBeDisabled();
+        await expect(page.getByRole("button", { name: /Turnstile fixture/u })).toHaveCount(0);
+        if (revoked) await expect(await page.request.post(fixturePath + "/link/revoked")).toBeOK();
+      } finally {
+        release();
+      }
+      if (revoked) {
+        await expect(page.getByRole("alert").filter({ hasText: "该专属申报链接已作废" })).toBeVisible();
+        await expect(page.getByLabel("唯一识别码")).toHaveCount(0);
+        await expect(openButton(page, "zh")).toHaveCount(0);
+      } else {
+        await verifyTurnstile(page, PUBLIC_ACTION.claims);
+        await expect(page.getByLabel("唯一识别码")).toHaveValue(portal.identityCode);
+        await expect(openButton(page, "zh")).toBeEnabled();
+      }
+      expect(sessions).toBe(0);
+    });
+  }
+
+  test("申报：上传落库但响应中断，回到验证再选原件仅一份，刷新可查进度", async ({ page, portal }) => {
+    const workspaceChunks: string[] = [];
+    page.on("request", (request) => {
+      if (/\/assets\/App-[^/]+\.js$/u.test(request.url())) workspaceChunks.push(request.url());
+    });
+    await openPortal(page, portal);
+    await page.getByLabel("债权名称（合同或事由）").fill("移动端合成账款");
+    await page.getByLabel(/本金（元，纯利息/u).fill("1250.50");
+    await expect(page.locator(".launcher")).toHaveCSS("position", "static");
+    const verify = async () => {
+      await page.getByRole("button", { name: "前往安全验证" }).tap();
+      await verifyTurnstile(page, PUBLIC_ACTION.claimsWrite);
+      await page.getByRole("button", { name: "返回附件与提交" }).tap();
+      await expect(page.locator(".upload-action")).toBeFocused();
+    };
+    const selectFile = () => page.getByLabel(/^选择并上传附件/u).setInputFiles({
+      name: "合成凭证.csv", mimeType: "text/csv", buffer: Buffer.from("item,amount\nmobile,1250.50\n"),
+    });
+    await page.route(portal.apiPath + "/attachments", async (route) => {
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      await route.abort("connectionreset");
+    }, { times: 1 });
+    await verify();
+    await selectFile();
+    await expect(page.getByText(/上传结果未确认/u)).toBeVisible();
+    expect((await records(page)).attachments).toHaveLength(1);
+    await verify();
+    await selectFile();
+    await expect(page.locator(".attachments li")).toHaveCount(1);
+    await expect(page.locator(".attachments li")).toContainText("合成凭证.csv");
+    await verify();
+    await page.getByRole("button", { name: "正式提交申报" }).tap();
+    await expect(page.getByText(/申报回执编号/u)).toBeVisible();
+    await page.reload();
+    await expect(page.getByText(/申报回执编号/u)).toBeVisible();
+    await expect(page.getByText(/申报进度/u).first()).toBeVisible();
+    expect(await records(page)).toMatchObject({ submissions: [{ status: "submitted", principal: 1250.5 }],
+      progress: [{ stage: "submitted" }], attachments: [{ file_name: "合成凭证.csv" }] });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
+    expect(workspaceChunks).toEqual([]);
+  });
+
+  test("参会：核验后仅等候，不加载媒体 SDK、不申请凭证、不提前显示议题内容", async ({ page, portal: _portal }) => {
+    const media: string[] = [];
+    const waiting = { title: "合成会议", name: "合成参会人", meetingId: "mobile", state: "waiting", ended: false, polls: [] };
+    page.on("request", (request) => {
+      if (/livekit-client|\/credentials|\/sfu\//u.test(request.url())) media.push(request.url());
+    });
+    await page.route("**/api/meeting/roster/**", (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith("/pass-status")) return route.fulfill({ json: { title: waiting.title, status: "open" } });
+      if (path.endsWith("/session") || path.endsWith("/verify")) return route.fulfill({ json: waiting });
+      return route.fulfill({ status: 409, json: { error: {} } });
+    });
+    await page.goto("/meeting/roster#pass=local-hold&check_mode=suffix4&check_label=证件号码");
+    await page.locator("input[inputmode=numeric]").fill("123456");
+    await page.locator("input[type=password]").fill("9876");
+    await page.getByRole("button", { name: "Turnstile fixture / " + PUBLIC_ACTION.roster }).tap();
+    await page.locator("form button.primary").tap();
+    await expect(page.locator(".waiting")).toContainText("主持人准入后即可查看");
+    await expect(page.locator(".launcher")).toHaveCSS("position", "static");
+    await expect(page.locator("video,audio,.statement-box")).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
+    expect(media).toEqual([]);
+  });
+});

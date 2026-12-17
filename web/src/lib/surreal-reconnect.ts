@@ -1,7 +1,10 @@
 import { AuthenticationError, NotAllowedError } from "surrealdb";
 import type { ConnectionStatus, LiveMessage, LiveTableOptions, StopLiveTable, SurrealConn, SurrealConnectInput } from "./surreal";
-import { assertWorkspaceConnectionWritable, inheritWorkspaceWriteState, setWorkspaceWriteLocked } from "./surreal";
+import {
+  assertWorkspaceConnectionWritable, cancelPendingWriteRetries, inheritWorkspaceWriteState, setWorkspaceWriteLocked,
+} from "./surreal";
 import { closeSurrealBounded } from "./surreal-close";
+import { WORKSPACE_MEMBER_RECHECK } from "@surreal-ck/shared/workspace-member-recheck";
 
 const MAX_DELAY = 60_000;
 const FAST_RECONNECT_MS = 180_000;
@@ -156,6 +159,10 @@ export function createWorkspaceConnection(
   const unavailable = () => new Error("SurrealDB connection is not available");
   const cancelled = () => new DOMException("SurrealDB connection closed", "AbortError");
   const visible = () => env.page?.visibilityState !== "hidden";
+  // Keep just the already scoped, tiny authority hint while hidden; ordinary
+  // business LIVE still pauses, and a hidden tab never dials a new transport.
+  const isMemberSignal = (entry: LiveEntry) => entry.table === WORKSPACE_MEMBER_RECHECK && !!entry.options.memberSubject;
+  const canReceiveLive = (entry: LiveEntry) => visible() || isMemberSignal(entry);
   const transport = () => {
     if (!current) throw unavailable();
     return current.conn;
@@ -214,6 +221,7 @@ export function createWorkspaceConnection(
 
   function loseConnection(attempt: Transport) {
     if (current !== attempt) return;
+    cancelPendingWriteRetries(attempt.conn);
     current = undefined;
     cancelDrainPoll?.();
     cancelDrainPoll = undefined;
@@ -343,18 +351,19 @@ export function createWorkspaceConnection(
         entry.overlap = overlap;
         lives.set(entry, next);
         next.stop = await conn.liveTable(entry.table, (message) => {
-          if (promoted && current === candidate && entry.active === next.active && visible()) {
+          if (promoted && current === candidate && entry.active === next.active && canReceiveLive(entry)) {
             if (!message.eventId || !overlap.seen.delete(message.eventId)) receiveLive(entry, message);
           } else if (!promoted && next.messages.length <= MAX_OVERLAP_EVENTS) {
             next.messages.push(message);
           }
-        }, { signal: next.active.signal });
+        }, { signal: next.active.signal, memberSubject: entry.options.memberSubject });
       }
       if (!valid() || conn.status !== "connected" ||
         [...entries].some((entry) => entry.stop && !lives.has(entry)) ||
         [...lives.values()].some(({ messages, overlap }) =>
           overlap.count > MAX_OVERLAP_EVENTS || messages.length > MAX_OVERLAP_EVENTS || messages.some((message) => message.action === "KILLED"))) return;
       const fromOld = [...old.operations];
+      cancelPendingWriteRetries(old.conn);
       current = candidate;
       promoted = true;
       for (const [entry, next] of lives) {
@@ -371,6 +380,7 @@ export function createWorkspaceConnection(
         for (const message of next.messages) {
           if (!message.eventId || !next.overlap.seen.delete(message.eventId)) receiveLive(entry, message);
         }
+        if (isMemberSignal(entry)) entry.options.onSubscribed?.(true);
       }
       await Promise.allSettled(fromOld);
       await retire(old);
@@ -409,7 +419,7 @@ export function createWorkspaceConnection(
     if (stop) void stopOnTransport(transport, stop)?.then(() => active?.abort());
   }
 
-  const muted = (entry: LiveEntry) => !!bulk && entry.table !== WORKSPACE_WRITE_STATE;
+  const muted = (entry: LiveEntry) => !!bulk && entry.table !== WORKSPACE_WRITE_STATE && !entry.options.memberSubject;
 
   async function prepareBulk(lease: BulkLivePause) {
     const attempt = current;
@@ -465,31 +475,34 @@ export function createWorkspaceConnection(
     }
   }
 
-  function pauseLives(notify = true) {
+  function pauseLives(notify = true, retainMemberSignal = false) {
     cancelLive?.();
     cancelLive = undefined;
     for (const entry of entries) {
+      if (retainMemberSignal && isMemberSignal(entry)) continue;
       const wasActive = !!entry.stop;
+      if (registering && registering === entry.active) registering = undefined;
       stopLive(entry);
       if (notify && wasActive) entry.options.onPaused?.();
     }
-    registering = undefined;
+    if (!retainMemberSignal) registering = undefined;
   }
 
   function scheduleLives() {
     cancelLive?.();
     cancelLive = undefined;
-    if (!current || registering || !visible()) return;
+    if (!current || registering) return;
     let next: LiveEntry | undefined;
     for (const entry of entries) {
-      if (!muted(entry) && !entry.active && (!next || entry.due < next.due)) next = entry;
+      if (!canReceiveLive(entry) || muted(entry) || entry.active) continue;
+      if (!next || entry.due < next.due) next = entry;
     }
     if (!next) return;
     const entry = next;
     cancelLive = env.schedule(() => {
       cancelLive = undefined;
       const attempt = current;
-      if (attempt && visible() && entries.has(entry) && !muted(entry)) {
+      if (attempt && canReceiveLive(entry) && entries.has(entry) && !muted(entry)) {
         trackLiveTask(attempt, register(entry, attempt));
       }
     }, Math.max(0, Math.max(entry.due, nextLive) - env.now()));
@@ -497,7 +510,7 @@ export function createWorkspaceConnection(
 
   async function register(entry: LiveEntry, attempt: Transport) {
     const active = new AbortController();
-    const isCurrent = () => current === attempt && entry.active === active && !active.signal.aborted && visible() && !muted(entry);
+    const isCurrent = () => current === attempt && entry.active === active && !active.signal.aborted && canReceiveLive(entry) && !muted(entry);
     entry.active = registering = active;
     try {
       let stop: StopLiveTable;
@@ -505,7 +518,7 @@ export function createWorkspaceConnection(
         stop = await attempt.conn.liveTable(entry.table, (message) => {
           if (!isCurrent()) return;
           receiveLive(entry, message);
-        }, { signal: active.signal });
+        }, { signal: active.signal, memberSubject: entry.options.memberSubject });
       } catch {
         if (isCurrent()) {
           entry.active = undefined;
@@ -551,7 +564,8 @@ export function createWorkspaceConnection(
         dialing = undefined;
         void retire(attempt);
       }
-      pauseLives();
+      pauseLives(true, true);
+      scheduleLives();
     }
   }
 
@@ -561,7 +575,10 @@ export function createWorkspaceConnection(
       return !closed && !terminal && status === "connected" && current?.conn.status === "connected" && !current.renewalPending && activeToken === token;
     },
     async connect() { throw new Error("Use connectSurreal to connect a workspace"); },
-    async use(what) { return transport().use(what); },
+    async use(what) {
+      cancelPendingWriteRetries(workspaceConnection);
+      return transport().use(what);
+    },
     pinRenewal() {
       const pinned = current ?? recovering;
       let staged: string | undefined;
@@ -581,6 +598,7 @@ export function createWorkspaceConnection(
           const violation = tokenScopeViolation(token, scope);
           if (violation) throw scopeViolationError(violation, scope);
           // During engine authentication and until commit, neither ticket is proof of a safe no-op.
+          cancelPendingWriteRetries(pinned.conn);
           pinned.renewalPending = true;
           try {
             await pinned.conn.authenticate(token);
@@ -606,6 +624,7 @@ export function createWorkspaceConnection(
       // activeToken 只在引擎认证成功后更新——未验证通过的票不进快照。
       const pinned = current;
       if (!pinned) throw unavailable();
+      cancelPendingWriteRetries(pinned.conn);
       const result = await pinned.conn.authenticate(token);
       if (closed || current !== pinned || pinned.conn.status !== "connected") throw cancelled();
       activeToken = token;
@@ -614,6 +633,7 @@ export function createWorkspaceConnection(
     close() {
       if (closing) return closing;
       closed = true;
+      cancelPendingWriteRetries(workspaceConnection);
       env.page?.removeEventListener("visibilitychange", visibilityChanged);
       env.network?.removeEventListener("online", retryNow);
       cancelReconnect?.();
@@ -640,9 +660,9 @@ export function createWorkspaceConnection(
       assertWorkspaceConnectionWritable(workspaceConnection);
       return operation((conn) => conn.queryRaw(sql));
     },
-    transaction: async (run) => {
+    transaction: async (run, options) => {
       assertWorkspaceConnectionWritable(workspaceConnection);
-      return operation((conn) => conn.transaction(run));
+      return operation((conn) => conn.transaction(run, options));
     },
     readTransaction: async (run) => operation((conn) => conn.readTransaction(run)),
     updateRecord: async (id, patch) => {

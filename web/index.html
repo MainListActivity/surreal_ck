@@ -19,6 +19,8 @@
         const started = performance.timeOrigin || Date.now();
         let mounted = false, recovering = false;
         const show = state => { page.dataset.boot = state; };
+        // 公开链接弱网首屏应立即给出加载状态，不等六秒才显示。
+        if (location.pathname.startsWith("/claims/") || location.pathname === "/meeting/roster") show("loading");
         const slow = setTimeout(() => show("slow"), 6000);
         // 生产慢网曾超过 7 分钟才挂载。明确失败立即处理，无错误时给足 10 分钟。
         const timeout = setTimeout(() => recover(), 600000);
@@ -84,7 +86,7 @@
     <style>
       #boot, #boot > * { display: none }
       [data-boot] #boot { display: block; position: fixed; inset: 30% 1rem auto; text-align: center; font: 16px/1.6 system-ui, sans-serif }
-      [data-boot="slow"] #boot .slow, [data-boot="retry"] #boot .retry, [data-boot="failed"] #boot .failed { display: block }
+      [data-boot="loading"] #boot .loading, [data-boot="slow"] #boot .slow, [data-boot="retry"] #boot .retry, [data-boot="failed"] #boot .failed { display: block }
       html:lang(en) #boot .zh { display: none }
       #boot button { padding: .6rem 1.2rem; border: 0; border-radius: .5rem; background: #226748; color: white; font: inherit; cursor: pointer }
     </style>
@@ -94,11 +96,13 @@
   </head>
   <body>
     <div id="boot">
+      <p class="loading" role="status"><span class="zh">正在加载页面…<br></span>Loading…</p>
       <p class="slow" role="status"><span class="zh">页面仍在加载，请稍候。<br></span>Still loading. Please wait.</p>
       <p class="retry" role="status"><span class="zh">加载中断，正在自动重试…<br></span>Loading interrupted. Retrying…</p>
       <div class="failed" role="alert">
         <p><span class="zh">页面加载失败，请检查网络后重试。<br></span>Page failed to load. Check your connection and try again.</p>
         <button type="button" onclick="location.reload()"><span class="zh">重新加载 / </span>Reload</button>
+        <p><a href="https://status.maplayer.top/" target="_blank" rel="noopener noreferrer"><span class="zh">查看服务状态 / </span>Service status</a></p>
       </div>
     </div>
     <div id="app"></div>

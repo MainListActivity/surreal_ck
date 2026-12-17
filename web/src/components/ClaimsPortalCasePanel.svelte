@@ -16,7 +16,7 @@
     type PublicClaimsSchedule,
     type PublicClaimsScheduleEntry,
   } from "@surreal-ck/shared/claims-portal";
-  import { downloadCsvFile } from "../lib/workbook-csv-export";
+  import { downloadFile } from "../lib/download-file";
 
   const portalCaseCopy = $derived($claimsPortalCaseCatalog.messages);
   const language = $derived($claimsPortalCaseCatalog.language);
@@ -88,10 +88,8 @@
     ]);
     const headings = [portalCaseCopy.receipt, portalCaseCopy.creditor, portalCaseCopy.identitySuffix, portalCaseCopy.natureAndPriority, portalCaseCopy.collateralSummary, money.label(portalCaseCopy.declaredAmount),
       money.label(portalCaseCopy.confirmedAmount), money.label(portalCaseCopy.rejectedAmount), portalCaseCopy.progress, portalCaseCopy.lateFiling, portalCaseCopy.lateFee];
-    downloadCsvFile({
-      fileName: portalCaseCopy.scheduleFilename,
-      content: "\uFEFF" + [headings, ...rows].map((row) => row.map(claimCsvCell).join(",")).join("\r\n"),
-    });
+    const csv = "\uFEFF" + [headings, ...rows].map((row) => row.map(claimCsvCell).join(",")).join("\r\n");
+    downloadFile(new Blob([csv], { type: "text/csv;charset=utf-8" }), portalCaseCopy.scheduleFilename);
   }
 
   async function loadSchedule() {

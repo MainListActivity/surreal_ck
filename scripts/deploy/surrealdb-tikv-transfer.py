@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 
 
 spec = importlib.util.spec_from_file_location("upgrade", Path(__file__).with_name("surrealdb-upgrade.py"))
@@ -17,7 +18,11 @@ spec.loader.exec_module(upgrade)
 
 MANIFEST = "transfer.json"
 ENDPOINT = re.compile(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})/?")
-MAX_DATABASE_WORKERS = 4
+# 8 是实测拐点：快照采集与导出都吃这个并发度，c4→c8 全量耗时近减半，
+# c16 无进一步收益（服务端饱和）。调高前确认过快照 collect 也走同一并发参数。
+MAX_DATABASE_WORKERS = 8
+# 备份默认并发：宁可慢也不抢在线读流量（生产空闲约 3200 读/秒）；measure/迁移仍可用 MAX_DATABASE_WORKERS。
+BACKUP_WORKERS = 4
 
 
 def check_server(endpoint, backend, git_sha):
@@ -68,10 +73,12 @@ def quota_state(endpoint, auth, ns, db):
         return None
     if result["ledger"]["usage_trusted"] is not True:
         raise RuntimeError("已有配额的用量账本不可信")
+    # usage 不进清单：它是实时计数值而非定义。方案 C 无屏障——采集时刻的 usage
+    # 与导出快照的行数没有可比性（写入在导出期间继续），恢复时 REBUILD 按数据
+    # 重建，正确性锚点是逐表 counts 核对而非 usage 比对。
     return {
         "definition": upgrade.sql(endpoint, auth, quota + ";", ns, db),
         "rules": result["policy"]["rules"],
-        "usage": result["usage"],
     }
 
 
@@ -100,7 +107,7 @@ def viewer_inventory(endpoint, auth):
     return {"databases": info["databases"]}, bool(info["names"])
 
 
-def snapshot(endpoint, auth, *, include_counts=True, viewer_observations=None):
+def snapshot(endpoint, auth, *, include_counts=True, viewer_observations=None, workers=MAX_DATABASE_WORKERS):
     namespaces, defaults, config = root_catalog(endpoint, auth)
     if not namespaces:
         raise RuntimeError("来源没有可迁移的命名空间")
@@ -136,10 +143,91 @@ def snapshot(endpoint, auth, *, include_counts=True, viewer_observations=None):
             metadata["counts"] = upgrade.database_counts(endpoint, auth, ns, db, tables)
         return ns, db, metadata
 
-    with ThreadPoolExecutor(max_workers=MAX_DATABASE_WORKERS) as pool:
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         for ns, db, metadata in pool.map(collect, entries):
             output[ns]["databases"][db] = metadata
     return {"namespaces": output, "defaults": defaults, "config": config}
+
+
+# 字符串字面量（完整、支持反斜杠转义）| 括号 | 裸引号（跨行字符串的起点）。
+# 完整字符串优先匹配；裸引号兜底——它意味着字符串在本行内没有闭合。
+_TOKEN_RE = re.compile(
+    rb'''"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'|[\[\]{}\'"]''')
+_CLOSE_RE = {
+    b"'": re.compile(rb"\\.|\'"),
+    b'"': re.compile(rb'\\.|"'),
+}
+
+
+def count_export_rows(path):
+    """从导出文件内容统计每表行数——与数据天然一致，不依赖任何在线查询。
+
+    导出按 `-- TABLE DATA: <table>` 分节，每节一个或多个 `INSERT [ {...}, ... ];`。
+    行数 = 数组顶层对象个数：扫描时跟踪字符串与括号深度，深度 1（数组层）上的
+    `{` 开一新行。SurrealQL 字符串用单双引号，反斜杠转义，可跨行——
+    节标题与注释行只在「深度 0 且不在字符串内」时才承认，用户正文里换行后
+    以 -- 开头、或含 `-- TABLE DATA: ` 的文本不会被误判。
+    """
+    counts = {}
+    table = None
+    depth = 0
+    in_string = None
+    in_row = False
+    with open(path, "rb") as source:
+        for line in source:
+            pos = 0
+            # 行首继承状态：字符串可能跨行——先找它在本行的闭合点。
+            if in_string is not None:
+                close = None
+                for hit in _CLOSE_RE[in_string].finditer(line):
+                    if hit.group() == in_string:
+                        close = hit.end()
+                        break
+                if close is None:
+                    continue  # 整行都在字符串内
+                in_string = None
+                pos = close
+            elif depth == 0:
+                stripped = line.strip()
+                if stripped.startswith(b"-- TABLE DATA: "):
+                    table = stripped[len(b"-- TABLE DATA: "):].strip().decode("utf-8")
+                    counts.setdefault(table, 0)
+                    depth = 0
+                    in_row = False
+                    continue
+                if stripped.startswith(b"--"):
+                    continue
+                if table is None:
+                    continue
+                if stripped.startswith(b"INSERT"):
+                    bracket = line.find(b"[", pos)
+                    if bracket < 0:
+                        continue
+                    depth = 1
+                    pos = bracket + 1
+                else:
+                    continue  # 非数据行（DEFINE/OPTION/空行）
+            if table is None:
+                continue
+            for token in _TOKEN_RE.finditer(line, pos):
+                text = token.group()
+                head = text[:1]
+                if head in (b"'", b'"'):
+                    if len(text) == 1:
+                        # 裸引号：字符串开启且本行未闭合——其余内容全是字符串。
+                        in_string = text
+                        break
+                    continue  # 完整字符串：与计数无关
+                if head in (b"[", b"{"):
+                    if head == b"{" and depth == 1 and not in_row:
+                        counts[table] += 1
+                        in_row = True
+                    depth += 1
+                else:  # ] 或 }
+                    depth -= 1
+                    if head == b"}" and depth == 1:
+                        in_row = False
+    return counts
 
 
 def without_counts(catalog):
@@ -169,33 +257,124 @@ def private_workspace(path):
         raise RuntimeError("数据包目录必须由当前操作用户独占")
 
 
-def export_bundle(endpoint, auth, path, *, allow_backup_viewer=False):
-    path.mkdir(mode=0o700)
-    private_workspace(path)
-    before = [] if allow_backup_viewer else None
-    catalog = snapshot(endpoint, auth, viewer_observations=before)
+def capture_db_metadata(endpoint, auth, ns, db, ddl):
+    catalog = upgrade.sql(endpoint, auth, "INFO FOR DB;", ns, db)
+    tables = catalog["tables"]
+    return {
+        "definition": ddl,
+        "catalog": catalog,
+        "tables": table_catalog(endpoint, auth, ns, db, tables),
+        "quota": quota_state(endpoint, auth, ns, db),
+    }
 
-    def export_entry(entry):
-        i, (ns, db, _) = entry
-        raw = path / f"{i}.surql"
-        restore = path / f"{i}.import.surql"
+
+def export_db_stable(endpoint, auth, ns, db, ddl, raw, restore, attempts=3):
+    """方案 C 逐库自洽导出：元数据采集与导出之间不设全局屏障，靠「采集→导出→复核」
+    重试收敛。复核只比较定义类元数据（目录/表结构/配额 definition+rules）——
+    配额 usage 等实时计数值不参与（quota_state 本就只采定义）。复核发现 DDL 漂移
+    （迁移/建表/删表在跑）即整库重采重导；连续 attempts
+    次仍漂移则判失败——导出本身是单事务一致快照，但清单必须准确描述它，持久漂移
+    意味着无法确知清单对应哪份内容。库在导出中途被删除（归档）抛 FileNotFoundError
+    语义由调用方按 NS 复核区分。"""
+    for attempt in range(attempts):
+        # 重试前清理上一轮的半成品：private_file 排他创建，不清理会直接 FileExistsError。
+        for stale in (raw, restore,
+                      raw.with_name(raw.name + ".stderr.log"),
+                      restore.with_name(restore.name + ".import.stderr.log")):
+            stale.unlink(missing_ok=True)
+        meta = capture_db_metadata(endpoint, auth, ns, db, ddl)
         upgrade.export_database(endpoint, auth, ns, db, raw)
         access = upgrade.transform_export(raw, restore)
-        return {
-            "sha256": upgrade.digest(restore),
-            "access_key_replacements": access["replacements"],
-        }
+        check = capture_db_metadata(endpoint, auth, ns, db, ddl)
+        if check == meta:
+            return meta, access
+    raise RuntimeError(f"库 {ns}/{db} 导出期间 DDL 持续漂移（迁移在跑？），无法得到自洽清单")
 
-    with ThreadPoolExecutor(max_workers=MAX_DATABASE_WORKERS) as pool:
-        artifacts = list(pool.map(export_entry, enumerate(databases(catalog["namespaces"]))))
-    # 来源已围栏。保留导出前的完整计数供恢复核对，导出后只重查目录和可信用量。
-    after = [] if allow_backup_viewer else None
-    final = snapshot(endpoint, auth, include_counts=False, viewer_observations=after)
-    if final != without_counts(catalog) or before != after:
-        raise RuntimeError("导出期间数据目录或配额状态发生变化")
+
+def export_bundle(endpoint, auth, path, *, allow_backup_viewer=False, workers=4):
+    """方案 C：无全局屏障。每个库各自是单事务一致快照；行数从导出内容统计；
+    配额用量不比对（恢复时 REBUILD 从数据重建，构造性一致）。库间时间差由
+    应用层 reconciliation/refresh/saga 补偿收敛（跨库引用分析 2026-12-16）。"""
+    phase_t0 = time.monotonic()
+    phase_marks = {}
+
+    def phase_log(phase):
+        phase_marks[phase] = time.monotonic() - phase_t0
+        print(f"export-bundle-phase {phase} {phase_marks[phase]:.2f}s", file=sys.stderr)
+
+    path.mkdir(mode=0o700)
+    private_workspace(path)
+    # 集群级枚举：命名空间/库清单与实例配置。枚举后新建的库不进本次备份（正确语义，
+    # 下次备份覆盖）；枚举后被删的库按归档跳过并记录。
+    namespaces, defaults, config = root_catalog(endpoint, auth)
+    if not namespaces:
+        raise RuntimeError("来源没有可迁移的命名空间")
+    viewer_observations = []
+    entries = []
+    ns_definitions = {}
+    for ns, definition in sorted(namespaces.items()):
+        upgrade.identifier(ns)
+        if allow_backup_viewer and ns == "main":
+            metadata, present = viewer_inventory(endpoint, auth)
+            viewer_observations.append(present)
+        else:
+            metadata = upgrade.sql(endpoint, auth, "INFO FOR NS;", ns)
+        if any(value for key, value in metadata.items() if key != "databases"):
+            raise RuntimeError("存在需单独迁移的命名空间级定义")
+        ns_definitions[ns] = definition
+        for db, ddl in sorted(metadata["databases"].items()):
+            upgrade.identifier(db)
+            entries.append((ns, db, ddl))
+    if not entries:
+        raise RuntimeError("来源没有可迁移的数据库")
+    phase_log("enumerate")
+
+    def export_entry(entry):
+        i, (ns, db, ddl) = entry
+        raw = path / f"{i}.surql"
+        restore = path / f"{i}.import.surql"
+        try:
+            meta, access = export_db_stable(endpoint, auth, ns, db, ddl, raw, restore)
+        except Exception as error:
+            # 库可能在枚举后被删除（归档）：复核 NS 清单确认消失则跳过记录，否则失败。
+            current = upgrade.sql(endpoint, auth, "INFO FOR NS;", ns)["databases"]
+            if db not in current:
+                return {"skipped": True, "ns": ns, "db": db, "reason": str(error)}
+            raise
+        counts = count_export_rows(restore)
+        meta["counts"] = counts
+        return {"skipped": False, "ns": ns, "db": db, "meta": meta,
+                "artifact": {
+                    "file_index": i,
+                    "sha256": upgrade.digest(restore),
+                    "access_key_replacements": access["replacements"],
+                }}
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(export_entry, enumerate(entries)))
+    phase_log("export-done")
+
+    # 空命名空间（无数据库）也必须进清单——否则恢复会丢掉它们。
+    output = {ns: {"definition": definition, "databases": {}}
+              for ns, definition in ns_definitions.items()}
+    artifacts = []
+    skipped = []
+    for result in results:
+        ns, db = result["ns"], result["db"]
+        if result["skipped"]:
+            skipped.append({"namespace": ns, "database": db, "reason": result["reason"]})
+            continue
+        output[ns]["databases"][db] = result["meta"]
+    # artifacts 紧凑排列，与 catalog 的库枚举同序（pool.map 保序，跳过的库两边都剔除）；
+    # 文件名按 artifact["file_index"]（原枚举序号）取。
+    artifacts = [result["artifact"] for result in results if not result["skipped"]]
+    catalog = {"namespaces": output, "defaults": defaults, "config": config}
     with upgrade.private_file(path / MANIFEST) as f:
-        f.write(json.dumps({"version": 1, "catalog": catalog, "artifacts": artifacts}).encode())
-    return {"namespaces": len(catalog["namespaces"]), "databases": len(artifacts)}
+        f.write(json.dumps({"version": 2, "catalog": catalog,
+                            "artifacts": artifacts, "skipped": skipped}).encode())
+    return {"namespaces": len(output), "databases": len(artifacts),
+            "skipped": len(skipped),
+            "phase_seconds": {k: round(v, 2) for k, v in phase_marks.items()}}
 
 
 def read_bundle(path):
@@ -203,7 +382,7 @@ def read_bundle(path):
     manifest = path / MANIFEST
     private_artifact(manifest)
     data = json.loads(manifest.read_text())
-    if data.get("version") != 1:
+    if data.get("version") not in (1, 2):
         raise RuntimeError("不支持的数据包版本")
     return data
 
@@ -246,8 +425,12 @@ def restore_bundle(endpoint, auth, path, allow_key_rotation):
         raise RuntimeError("数据包不完整")
     if not allow_key_rotation and any(x["access_key_replacements"] for x in artifacts):
         raise RuntimeError("数据包需要明确授权轮换现有 access 签发密钥")
-    for i, artifact in enumerate(artifacts):
-        restore = path / f"{i}.import.surql"
+    for artifact in artifacts:
+        file_index = artifact.get("file_index")
+        if file_index is None:
+            # 旧版（version 1）清单：文件按位置序号
+            file_index = artifacts.index(artifact)
+        restore = path / f"{file_index}.import.surql"
         private_artifact(restore)
         if upgrade.digest(restore) != artifact["sha256"]:
             raise RuntimeError("数据包文件校验失败")
@@ -266,13 +449,31 @@ def restore_bundle(endpoint, auth, path, allow_key_rotation):
         for ns, cfg in catalog["namespaces"].items():
             upgrade.identifier(ns)
             upgrade.sql(endpoint, auth, cfg["definition"])
-        for i, (ns, db, meta) in enumerate(entries):
+        for artifact, (ns, db, meta) in zip(artifacts, entries, strict=True):
+            file_index = artifact.get("file_index")
+            if file_index is None:
+                file_index = entries.index((ns, db, meta))
             upgrade.identifier(db)
-            upgrade.sql(endpoint, auth, meta["definition"], ns)
-            upgrade.http_transfer(endpoint, auth, ns, db, path / f"{i}.import.surql", importing=True)
-            if meta["quota"] is not None:
-                upgrade.sql(endpoint, auth, meta["quota"]["definition"], ns, db)
-                upgrade.sql(endpoint, auth, f"REBUILD QUOTA IF NEEDED ON DATABASE {upgrade.identifier(db)};", ns, db)
+            # 单库导入单元重试：TiKV 锁解析/事务冲突是分布式存储的常态瞬时错误，
+            # 灾难恢复不应因此整体失败。库由本流程独占新建——失败后 REMOVE 重建
+            # 是幂等前提（重导同 ID 行不会冲突翻倍）。
+            for attempt in range(3):
+                try:
+                    upgrade.sql(endpoint, auth, meta["definition"], ns)
+                    upgrade.http_transfer(endpoint, auth, ns, db, path / f"{file_index}.import.surql", importing=True)
+                    if meta["quota"] is not None:
+                        upgrade.sql(endpoint, auth, meta["quota"]["definition"], ns, db)
+                        upgrade.sql(endpoint, auth, f"REBUILD QUOTA IF NEEDED ON DATABASE {upgrade.identifier(db)};", ns, db)
+                    break
+                except Exception:
+                    upgrade.sql(endpoint, auth, f"REMOVE DATABASE IF EXISTS {upgrade.identifier(db)};", ns,
+                                timeout=upgrade.TRANSFER_TIMEOUT)
+                    if attempt == 2:
+                        raise
+                    # http_transfer 的错误日志是排他创建——重试前必须清掉上一轮残留
+                    stale = path / f"{file_index}.import.surql.import.stderr.log"
+                    stale.unlink(missing_ok=True)
+                    time.sleep(2 * (attempt + 1))
         defaults = catalog["defaults"]
         if defaults:
             definition = f"DEFINE CONFIG DEFAULT NAMESPACE {upgrade.identifier(defaults['namespace'])}"

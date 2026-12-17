@@ -1,77 +1,60 @@
 #!/bin/bash
-# 每日备份入口（v2，不停机写围栏版）。由 surrealdb-offsite-backup.timer 触发。
-# 安装路径：/usr/local/sbin/sck-surrealdb-daily-backup（root:root 0755）。
+# 每日备份入口（v4，方案 C：无屏障逐库一致快照）。由 surrealdb-offsite-backup.timer 触发。
+# 安装路径：/usr/local/sbin/sck-surrealdb-daily-backup（root:root 0755），
+# 全程以 ubuntu 运行（systemd 单元 User=ubuntu）——无需 root 编排，因为方案 C
+# 不做任何系统层手术：不改 Caddyfile、不动 iptables、不停服务、不断连、不建屏障。
 #
-# 身份模型：本脚本以 root 启动（systemd 单元），负责建立 ubuntu 可写的运行目录后，
-# 调用编排器 sck_backup_window.py（root，围栏需要 caddy/iptables/systemctl 权限）；
-# 备份进程本身经 su 以 ubuntu 运行（与 v1 一致）——凭证/私有文件属主检查与
-# scratch 产物属主均不受影响。回执三件套（backup-<UTC>.json + latest.json，
-# ubuntu 0600）由 ubuntu 侧在本脚本 --inner 分支写入，与 v1 完全相同。
-#
-# --inner 分支不应被直接调用；它由 root 侧经 su 以 ubuntu 身份执行。
-# 归档发布门：offsite 备份在写出导出完成标记后必须等到 "$NOTIFY.approved"
-#（root 编排器核验首尾屏障令牌相等且全程 canary 严格拒绝后才写入）才上传——
-# 无放行即无正式对象、无成功回执。
+# 一致性模型（方案 C，跨库引用分析 2026-12-16）：每个库的导出是单事务一致快照；
+# 库间时间差等价于各库在不同时刻崩溃重启的形态，由应用层既有机制收敛
+#（reconciler 修成员索引、entitlement refresh 重物化配额、provisioning saga
+# checkpoint 续跑）。行数从导出内容统计（清单与数据构造性一致）；配额用量
+# 恢复时 REBUILD 重建。读取/写入/LIVE/连接全程零中断。
 set -euo pipefail
 
 RUN_DIR=/run/surreal-ck-backup
-NOTIFY="$RUN_DIR/export-complete"
 RECEIPTS=/var/lib/surreal-ck-backup/receipts
 ENDPOINT=http://127.0.0.1:8000
 
-if [ "${1:-}" = "--inner" ]; then
-  # ---- ubuntu 侧：实时 SHA → 备份 → 回执（与 v1 语义逐条对应）----
-  # fork SHA 实时读取（v1 教训：静态 pin 在 fork 升级后静默过期，备份连续失败 5 天）。
-  GIT_SHA="$(curl -fsS "$ENDPOINT/capabilities" \
-    | python3 -c 'import sys, json; print(json.load(sys.stdin)["build"]["git_sha"])')"
+# /run/surreal-ck-backup 正常由 systemd RuntimeDirectory 以 ubuntu 属主建好；
+# mkdir 失败必须立刻吵出来（set -e 即失败）——静默继续会在归档上传后才发现
+# tee 写不了回执：上传完成但无回执，监控误报过期。
+mkdir -p "$RUN_DIR"
 
-  STDOUT_JSON="$RUN_DIR/backup-stdout.json"
-  rm -f "$STDOUT_JSON"
+# timer Persistent=true 开机补跑可能早于数据库就绪（After=surrealdb.service 只是
+# ordering 提示，db 进程起来 ≠ 可服务）。备份是每日级任务，等得起：/ready 探测
+# 上限 300 秒，超时非零退出走失败告警——宁可误报一次也不做半个备份。
+ready_deadline=$((SECONDS + 300))
+until curl -fsS -o /dev/null --max-time 5 "$ENDPOINT/ready"; do
+  if [ "$SECONDS" -ge "$ready_deadline" ]; then
+    echo "数据库 /ready 等待超过 300 秒——本次备份放弃" >&2
+    exit 1
+  fi
+  sleep 3
+done
 
-  /usr/bin/python3 -I /opt/surreal-ck-backup/surrealdb-offsite-backup.py backup \
-    --endpoint "$ENDPOINT" --backend tikv --git-sha "$GIT_SHA" \
-    --credentials /etc/surreal-ck-backup/root-credentials.json \
-    --scratch /var/lib/surreal-ck-backup/scratch \
-    --certificate /etc/surreal-ck-backup/offsite-backup-cert.pem \
-    --rclone-config /etc/surreal-ck-backup/rclone-rw.conf \
-    --remote offsite:surreal-ck-offsite-backup/surrealdb \
-    --confirm-fenced-source \
-    --receipt-dir /var/lib/surrealdb-offsite-backup-receipts \
-    --notify-export-complete "$NOTIFY" --require-approval "$NOTIFY.approved" | tee "$STDOUT_JSON"
+# fork SHA 实时读取（v1 教训：静态 pin 在 fork 升级后静默过期）。
+GIT_SHA="$(curl -fsS "$ENDPOINT/capabilities" \
+  | python3 -c 'import sys, json; print(json.load(sys.stdin)["build"]["git_sha"])')"
 
-  # 回执三件套：backup-<UTC时间戳>.json + latest.json，内容为备份脚本 stdout
-  # 的回执 JSON，ubuntu 0600（与 v1 相同；监控作业读此目录）。
-  TS="$(date -u +%Y%m%dT%H%M%SZ)"
-  TMP="$RECEIPTS/.backup-$TS.json.$$"
-  cp "$STDOUT_JSON" "$TMP"
-  chmod 0600 "$TMP"
-  mv "$TMP" "$RECEIPTS/backup-$TS.json"
-  TMPL="$RECEIPTS/.latest.json.$$"
-  cp "$STDOUT_JSON" "$TMPL"
-  chmod 0600 "$TMPL"
-  mv "$TMPL" "$RECEIPTS/latest.json"
-  exit 0
-fi
+STDOUT_JSON="$RUN_DIR/backup-stdout.json"
+rm -f "$STDOUT_JSON"
 
-# ---- root 侧：运行目录（ubuntu 0700）→ 编排器（root）→ 备份（su ubuntu）----
-# notify 标记由 ubuntu 备份进程写、root 编排器读，必须落在 ubuntu 可写的专用目录。
-install -d -m 0700 -o ubuntu -g ubuntu "$RUN_DIR"
-# 巡检回执目录（backup-monitor.md 步骤 1 的属主/权限：ubuntu:ubuntu 2750，幂等创建）。
-# 备份进程以 ubuntu 运行并在其中写 0640 回执；root 侧只做幂等安装，失败即入口失败（fail-closed）。
-install -d -m 2750 -o ubuntu -g ubuntu /var/lib/surrealdb-offsite-backup-receipts
+/usr/bin/python3 -I /opt/surreal-ck-backup/surrealdb-offsite-backup.py backup \
+  --endpoint "$ENDPOINT" --backend tikv --git-sha "$GIT_SHA" \
+  --credentials /etc/surreal-ck-backup/root-credentials.json \
+  --scratch /var/lib/surreal-ck-backup/scratch \
+  --certificate /etc/surreal-ck-backup/offsite-backup-cert.pem \
+  --rclone-config /etc/surreal-ck-backup/rclone-rw.conf \
+  --remote offsite:surreal-ck-offsite-backup/surrealdb \
+  --receipt-dir /var/lib/surrealdb-offsite-backup-receipts | tee "$STDOUT_JSON"
 
-# 锁与 v1 同路径：防止 v1/v2 或两次运行并行。
-# 在途写终结由数据库写静止屏障（SYSTEM QUIESCE WRITES）事件驱动保证：
-# 屏障激活即拒一切新写 commit（含 hono loopback——数据库层是唯一真理点），
-# 并等在途写（含被放弃 COMMIT 的追踪保持）归零后才返回，导出一致性由此成立。
-# 固定沉降窗口算术已被 tikv WRITE_COMMIT_BOUND(50s)+ABANDONED_COMMIT_SETTLE(30s)
-# 证伪（最坏可见性 T_close+110s），不再使用。
-# 屏障 TIMEOUT 60s 到期未归零即 fail-closed（屏障保持激活、备份不执行）；
-# LEASE 900s 到期自动解除——编排器崩溃不会永久拒写。
-# 前置：生产 surrealdb 必须是带此原语的 fork 版本；否则激活必然语法错误、
-# 围栏回滚、备份不执行（fail-closed，正是要求的安全语义）。
-exec /usr/bin/flock -n /run/lock/surrealdb-offsite-backup.lock \
-  /usr/bin/python3 -I /usr/local/sbin/sck_backup_window.py run --notify "$NOTIFY" \
-  --quiesce-credentials /etc/surreal-ck-backup/root-credentials.json \
-  --quiesce-endpoint "$ENDPOINT" --quiesce-timeout 60 --quiesce-lease 900 -- \
-  /bin/su -s /bin/bash ubuntu -c "/usr/local/sbin/sck-surrealdb-daily-backup --inner"
+# 回执三件套（与 v1 相同；监控作业读此目录）。
+TS="$(date -u +%Y%m%dT%H%M%SZ)"
+TMP="$RECEIPTS/.backup-$TS.json.$$"
+cp "$STDOUT_JSON" "$TMP"
+chmod 0600 "$TMP"
+mv "$TMP" "$RECEIPTS/backup-$TS.json"
+TMPL="$RECEIPTS/.latest.json.$$"
+cp "$STDOUT_JSON" "$TMPL"
+chmod 0600 "$TMPL"
+mv "$TMPL" "$RECEIPTS/latest.json"

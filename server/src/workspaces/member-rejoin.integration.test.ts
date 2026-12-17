@@ -3,7 +3,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { RecordId, Surreal } from "surrealdb";
+import { eq, RecordId, Surreal, Table } from "surrealdb";
+import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
+import { WORKSPACE_MEMBER_RECHECK } from "@surreal-ck/shared/workspace-member-recheck";
+import { createMemberRecheckReader } from "./member-recheck";
+import { SurrealNativeQuotaClient } from "../db/native-quota/client";
 import { ensureSystemSchema } from "../db/system-schema";
 import { createMemberManager } from "./member-manager";
 import { createWorkspaceScopeModule } from "./workspace-scope";
@@ -171,3 +175,92 @@ localTest("可复制邀请链接：真实 system schema 下写入 idp_user_id，
   expect(await manager.removeMember({ callerSubject: "admin-sub", slug: "abc", userId })).toEqual({ kind: "removed" });
   expect(cancellations).toEqual(["idp-integration-user"]);
 });
+
+localTest("实际跨库事务：索引或信号失败一起回滚；移除恢复、降级、重加与到期清理", async () => {
+  const manager = createMemberManager({ getDbSession, namespace: "main" });
+  const scope = createWorkspaceScopeModule({ getDbSession, namespace: "main" });
+  const verify = createMemberRecheckReader(getDbSession);
+  const input = { callerSubject: "admin-sub", slug: "abc", email: "atomic-peer@example.test", isAdmin: false };
+  const identity = { subject: "atomic-peer-sub", email: input.email, workspaceSlug: "abc" };
+  const current = () => verify({ subject: identity.subject, namespace: "main", dbName: "ws_abc" });
+  const workspace = await getDbSession("ws_abc");
+  const system = await getDbSession("_system");
+  const migration = (await loadTemplateScripts()).find(({ version }) => version === 105)!;
+  const quota = new SurrealNativeQuotaClient(workspace);
+  await quota.applyPolicy({ database: "ws_abc", rules: [{
+    rule_id: "member_fixture_tables", resource: "table", selector: { kind: "regex", pattern: "^ent_" }, limit: { kind: "finite", value: 1 },
+  }] });
+  await workspace.query("DEFINE TABLE ent_member_fixture SCHEMALESS;").collect();
+  await workspace.query(migration.sql).collect();
+  await workspace.query(migration.sql).collect(); // idempotent install; no quota slot taken
+  const usage = await quota.info("ws_abc");
+  expect(usage.policy).not.toBeNull();
+  expect(usage.usage?.table_buckets.find((rule) => rule.rule_id === "member_fixture_tables")?.used).toBe(1);
+
+  await workspace.query(`
+    DEFINE TABLE IF NOT EXISTS schema_version SCHEMALESS;
+    UPSERT schema_version:current SET version = 104;
+  `).collect();
+  await manager.addMember(input);
+  await scope.switchWorkspace(identity);
+  const rows = await workspace.query<[{ id: RecordId }[]]>("SELECT id FROM user WHERE email = $email;", { email: input.email }).collect();
+  const userId = String(rows[0]![0]!.id.id);
+  const managed = { callerSubject: input.callerSubject, slug: input.slug, userId };
+  const marker = new RecordId(WORKSPACE_MEMBER_RECHECK, identity.subject);
+  const markerRows = () => workspace.query<[unknown[]]>("SELECT revision, expires_at FROM $marker;", { marker }).collect();
+  expect(await current()).toBe("participant");
+
+  // Old origins/workspaces still enforce membership before 105; no hint is written.
+  expect(await manager.removeMember(managed)).toEqual({ kind: "removed" });
+  expect(await current()).toBe("removed");
+  expect(await markerRows()).toEqual([[]]);
+  await manager.addMember(input);
+  await scope.switchWorkspace(identity);
+  await workspace.query("UPDATE schema_version:current SET version = 105;").collect();
+
+  const live = await workspace.live(new Table(WORKSPACE_MEMBER_RECHECK)).fields("revision").where(eq("id", marker));
+  const frames: string[] = [];
+  const off = live.subscribe(({ value }) => frames.push(String(value.revision)));
+  try {
+    const reject = async (place: "index" | "hint") => {
+      const table = place === "index" ? "user_workspace_index" : WORKSPACE_MEMBER_RECHECK;
+      const connection = place === "index" ? system : workspace;
+      await connection.query(`DEFINE EVENT fixture_reject_p2 ON TABLE ${table} WHEN $event INSIDE ['UPDATE', 'CREATE']
+        THEN { THROW 'fixture-membership-denied'; };`).collect();
+      try {
+        await expect(manager.removeMember(managed)).rejects.toBeDefined();
+        await Bun.sleep(220);
+        expect(await current()).toBe("participant");
+        expect(await markerRows()).toEqual([[]]);
+        expect(frames).toEqual([]);
+      } finally { await connection.query(`REMOVE EVENT fixture_reject_p2 ON TABLE ${table};`).collect(); }
+    };
+    await reject("index");
+    await reject("hint");
+
+    const removed = await manager.removeMember(managed);
+    expect(removed).toMatchObject({ kind: "removed", recheckRevision: expect.any(String) });
+    const revision = removed.kind === "removed" ? removed.recheckRevision : undefined;
+    const firstDeadline = Date.now() + 3_000;
+    while (frames.length !== 1 && Date.now() < firstDeadline) await Bun.sleep(20);
+    expect(frames).toEqual([revision]);
+    expect(await current()).toBe("removed");
+    expect(await manager.removeMember(managed)).toEqual({ kind: "removed" });
+    await manager.addMember(input); // real rejoin clears that old revision
+    expect(await current()).toBe("participant");
+    expect(await markerRows()).toEqual([[]]);
+
+    await manager.updateMemberRole({ ...managed, isAdmin: true });
+    expect(await current()).toBe("admin");
+    expect(await markerRows()).toEqual([[]]);
+    const expired = new RecordId(WORKSPACE_MEMBER_RECHECK, "fixture-expired");
+    await workspace.query("UPSERT $expired SET revision = rand::uuid(), expires_at = time::now() - 1h;", { expired }).collect();
+    const downgraded = await manager.updateMemberRole({ ...managed, isAdmin: false });
+    expect(downgraded).toMatchObject({ kind: "updated", recheckRevision: expect.any(String) });
+    expect(await current()).toBe("participant");
+    expect(await workspace.query("SELECT id FROM $expired;", { expired }).collect()).toEqual([[]]);
+  } finally {
+    off();
+    await live.kill();
+  }
+}, 30_000);

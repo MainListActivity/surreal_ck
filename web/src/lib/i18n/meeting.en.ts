@@ -961,7 +961,7 @@ export const meetingEn: MeetingMessages = {
     recordingInterrupted: "Recording was interrupted. Current media may not be saved.",
     recordingDisclosure: "This meeting will record audio and video and keep records of identity verification, admission, statements, and voting as meeting evidence.",
     recordingConsent: "I understand and agree to join the recorded meeting",
-    awaitingAdmission: "Your identity was verified. The host must approve admission for this meeting. Keep this page open so you can vote and speak once admitted.",
+    awaitingAdmission: "Your identity was verified. The host must approve admission for this meeting. Keep this page open. Once admitted, you can view published motions, vote and speak.",
     connectedPrefix: "Connected ·",
     canSpeak: "The host has allowed you to speak",
     handRaised: "Hand raised; waiting for the host",

@@ -33,7 +33,7 @@ if (page === "editor") {
     loadWorkbook: { value: async () => {} },
   });
   mount(Editor, { target, props: { slug, workbookId: "workbook:test" } });
-} else if (page === "discover") mount(Discover, { target });
+} else if (page === "discover") mount(Discover, { target, props: { oncontact: () => {} } });
 else if (page === "account") mount(Billing, { target, props: { accountKey: "example" } });
 else if (page === "home" || page === "admin" || page === "billing" || page === "meeting") {
   mount(Workspace, { target, props: { slug, page } });

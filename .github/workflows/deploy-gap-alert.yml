@@ -225,9 +225,11 @@ jobs:
       name: production
     permissions:
       actions: read
+      contents: read
     env:
       FAILED_RUN: ${{ github.event.workflow_run.id }}
       FAILED_SHA: ${{ github.event.workflow_run.head_sha }}
+      FAILED_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
     steps:
       - name: Harden the runner
         uses: step-security/harden-runner@fa2e9d605c4eeb9fcad4c99c224cee0c6c7f3594 # v2.16.0
@@ -238,6 +240,16 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+
+      - name: Read the trusted deploy run's optional Pages failure receipt
+        id: pages_receipt
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: app-pages-guard-${{ github.event.workflow_run.run_attempt }}
+          path: ${{ runner.temp }}/app-pages-guard
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
 
       - name: Configure SSH
         env:
@@ -276,5 +288,20 @@ jobs:
             exit 1
           fi
           scp -q scripts/deploy/ops-alert/sck-ops-alert.py origin:/tmp/sck-ops-alert-deploy-failure.py
-          ssh origin "/usr/bin/python3 /tmp/sck-ops-alert-deploy-failure.py --company-only --release '$FAILED_RUN' '$FAILED_SHA'"
+          receipt="$RUNNER_TEMP/app-pages-guard/app-pages-guard.json"
+          if [[ -f "$receipt" && ! -L "$receipt" ]] &&
+            row="$(jq -er --arg run "$FAILED_RUN" --arg attempt "$FAILED_ATTEMPT" '
+              select(.run == $run and .attempt == $attempt)
+              | select(.run | test("^[1-9][0-9]{0,19}$")) | select(.attempt | test("^[1-9][0-9]{0,5}$"))
+              | select(.sha | test("^[0-9a-f]{40}$"))
+              | select(.outcome | test("^(baseline_unverified|publish_unconfirmed|propagation_timeout|superseded|probe_unavailable|status_unconfirmed|rolled_back_verified|rollback_propagation_timeout|rollback_unverified|guard_error)$"))
+              | [.sha, .outcome] | @tsv
+            ' "$receipt" 2>/dev/null)" && [[ "$row" != *$'\n'* ]] &&
+            read -r pages_sha outcome <<< "$row" &&
+            [[ "$FAILED_RUN" =~ ^[1-9][0-9]{0,19}$ && "$FAILED_ATTEMPT" =~ ^[1-9][0-9]{0,5}$ ]] &&
+            [[ "$pages_sha" =~ ^[0-9a-f]{40}$ && "$outcome" =~ ^(baseline_unverified|publish_unconfirmed|propagation_timeout|superseded|probe_unavailable|status_unconfirmed|rolled_back_verified|rollback_propagation_timeout|rollback_unverified|guard_error)$ ]]; then
+            ssh origin "/usr/bin/python3 /tmp/sck-ops-alert-deploy-failure.py --company-only --pages-guard '$FAILED_RUN' '$FAILED_ATTEMPT' '$pages_sha' '$outcome'"
+          else
+            ssh origin "/usr/bin/python3 /tmp/sck-ops-alert-deploy-failure.py --company-only --release '$FAILED_RUN' '$FAILED_SHA'"
+          fi
           echo "ops alert sent"

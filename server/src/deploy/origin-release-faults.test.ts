@@ -834,11 +834,44 @@ describe("卡死激活自愈回收（stuck worker watchdog）", () => {
     expect(log).toMatch(/origin install: stage=importing_started elapsed_ms=\d+/u);
     expect(log).toContain("retry host=registry.example.test package=@scope/stalled attempt=1 code=ETIMEDOUT");
     expect(log).toContain("pending=@scope/stalled@1.2.3");
+    expect(log).toContain("timeout-diagnostics begin");
+    expect(log).toMatch(/origin install: net established_total=\d+/u);
+    expect(log).toContain("retrying once after cleanup");
+    expect(log).toContain("retry exhausted");
     expect(log).not.toMatch(/fixture-(user|password|query|private)/u);
     expect(readText(h.envFile)).toBe(BEFORE);
     expect(currentBasename(h)).toBe("rel-old");
     expect(serviceState(h)).toBe("active");
     expect(existsSync(h.lockDir)).toBe(false);
+  });
+
+  t("e2. install 首次超时自动重试成功 → 发布通过，日志留诊断与 retry succeeded", async () => {
+    const h = makeHarness();
+    const id = "rel-ci-timeout-retry";
+    stageRelease(h, id);
+    expect(launch(h, id, { extraEnv: {
+      ORIGIN_INSTALL_TIMEOUT_SEC: "2", T_TIMEOUT_RC_ONCE: "124",
+    } }).exitCode).toBe(0);
+    const s = await waitTerminal(h, id);
+    expect(s.state).toBe("healthy");
+    // timeout 包装执行两次；首次超时不进 bunx，重试才真正执行 bunx（桩语义）。
+    expect(countPrefix(gateCalls(h), "timeout:--kill-after=30 2 bunx")).toBe(2);
+    expect(countPrefix(gateCalls(h), "bunx:pnpm@10.32.1 install")).toBe(1);
+    const log = run(h, ["--log", id]).stdout;
+    expect(log).toContain("timeout-diagnostics begin");
+    expect(log).toContain("retrying once after cleanup");
+    expect(log).toContain("retry succeeded");
+    expectNoSecrets(h, id);
+  });
+
+  t("e3. install 非超时失败不重试（立即 failed）", async () => {
+    const h = makeHarness();
+    const id = "rel-ci-install-rc1";
+    stageRelease(h, id);
+    expect(launch(h, id, { extraEnv: { T_BUNX_FAIL: "1" } }).exitCode).toBe(0);
+    const s = await waitTerminal(h, id);
+    expect(s.state).toBe("failed");
+    expect(countPrefix(gateCalls(h), "bunx:pnpm@10.32.1 install")).toBe(1);
   });
 
   t("两次新发布安装使用同一个指定 store，成功路径记录阶段耗时", async () => {

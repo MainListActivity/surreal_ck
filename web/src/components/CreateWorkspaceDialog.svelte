@@ -261,7 +261,7 @@
           <p>{copy.trialCollections(format.list(preview.collections.map(c => trialText(c.label, language))))}</p>
           <p>{copy.trialAllowance(format.number(preview.allowance), format.number(preview.researchRate))}</p>
           <p>{copy.trialCapacity(format.list(preview.capacity.map(c => copy.trialCapacityItem(trialCapacityLabel(c.label, copy), format.number(c.limit)))))}</p>
-          <p>{copy.trialExclusions(format.clauses(preview.excludes.map(value => trialExclusion(value, copy))))}</p>
+          <p>{copy.trialExclusions(format.clauses(preview.excludes.map(value => trialExclusion(value, copy)).filter(value => value !== null)))}</p>
           <p>{copy.trialExpiry(trialExpiryNotice(preview.expiry, copy))}</p>
           <p>{copy.trialReminders(format.list(preview.reminderHours.map(format.number)))}</p>
           <p>{copy.trialSemanticSearch}</p>

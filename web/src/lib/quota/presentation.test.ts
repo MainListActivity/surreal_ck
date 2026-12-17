@@ -8,6 +8,8 @@ import {
   formatQuotaDate,
   isIntentTerminal,
   productEntitlementPresentation,
+  productPlanLabel,
+  resourcePlanLabel,
   quotaApiErrorMessage,
   quotaExceededMessage,
   quotaResourceLabel,
@@ -17,6 +19,15 @@ import {
 import { QuotaApiError } from "./client";
 
 describe("quota UI presentation", () => {
+  test("旧资源名不冒充商业商品；只凭实际商品键显示现售名", () => {
+    expect(resourcePlanLabel("Max", "max", "en")).toBe("Workspace resource rules");
+    expect(resourcePlanLabel("Max", "max_v4", "zh")).toBe("工作区资源规则");
+    expect(productPlanLabel("Max", "hosted_team", "zh")).toBe("Hosted Team");
+    expect(productPlanLabel("Max", "hosted_business", "en")).toBe("Hosted Business");
+    expect(productPlanLabel("Pro", "pro", "zh")).toBe("历史套餐");
+    expect(productPlanLabel("律师 Pro", "lawyer_pro", "en")).toBe("Legacy plan");
+    expect(productPlanLabel("Pro 试用", "pro_trial", "zh")).toBe("Pro 试用");
+  });
   test("读取运营维护的英文显示名并逐项回退，中文仍用原名", () => {
     const product = {
       effectiveFrom: "2026-12-06T00:00:00.000Z",

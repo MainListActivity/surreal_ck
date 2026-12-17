@@ -70,7 +70,10 @@ function setup(behaviour: Behaviour = {}) {
   };
   const app = new Hono<AppBindings>();
   app.onError(handleError);
-  app.route("/", createClaimsPortalRoutes({ service, requireUser: () => user }));
+  app.route("/", createClaimsPortalRoutes({
+    service, requireUser: () => user,
+    workspaceScope: { async hasCurrentAdminScope({ subject }) { return subject === "user-123"; } },
+  }));
   const batch = (headers: Record<string, string> = {}) =>
     app.request("/api/workspaces/case-a/claims-portal/tokens:batch", {
       method: "POST",

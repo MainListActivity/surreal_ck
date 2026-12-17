@@ -27,6 +27,11 @@ switch (location.search) {
   case "?profile": mount((await import("../src/screens/ProfileScreen.svelte")).default, { target }); break;
   case "?editor": mount((await import("../src/features/editor/EditorToolbar.svelte")).default, { target }); break;
   case "?content": mount(ContentEntry, { target, props: { onopen: () => {} } }); break;
+  case "?discover": {
+    history.replaceState({}, "", "/discover");
+    mount((await import("../src/App.svelte")).default, { target });
+    break;
+  }
   case "?reader": mount(ContentReader, { target, props: { publicId: "a-v1", slug: "fixture", onback: () => {} } }); break;
   case "?console": mount(Console, { target }); break;
   case "?billing": mount(Billing, { target, props: { accountKey: "example" } }); break;

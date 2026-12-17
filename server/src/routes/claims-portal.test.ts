@@ -229,6 +229,7 @@ function makeMemoryStorage(putObjectError?: HttpError) {
 }
 
 function makeApp(options?: {
+  currentAdmin?: () => boolean;
   pepper?: string | null;
   attachmentConfigured?: boolean;
   checkDiskSpace?: () => Promise<number>;
@@ -275,6 +276,10 @@ function makeApp(options?: {
       service,
       protection: options?.protection,
       requireUser: () => useUser(options?.user ?? testUser),
+      workspaceScope: { async hasCurrentAdminScope(input) {
+        expect(input).toEqual({ subject: testUser.subject, workspaceSlug: "case-a", dbName: "ws_case_a" });
+        return options?.currentAdmin?.() ?? true;
+      } },
       assertWorkspaceWritable: options?.assertWorkspaceWritable,
     }),
   );
@@ -568,6 +573,36 @@ describe("claims-portal routes", () => {
     const res = await app.request("/api/workspaces/case-a/claims-portal/attachments/claim_attachment:a1/download");
     expect(res.status).toBe(403);
     expect((await res.json()).error.code).toBe("claims-portal-scope-mismatch");
+  });
+
+  test("管理人入口逐次确认当前资格，撤销后不读对象、不写入", async () => {
+    const { app, store, service } = makeApp({ currentAdmin: () => false });
+    const read = spyOn(service, "managerDownload");
+    const base = "/api/workspaces/case-a/claims-portal/";
+    for (const [method, path] of [
+      ["POST", "workbook"], ["POST", "tokens"], ["POST", "tokens:batch"],
+      ["DELETE", "tokens/example"], ["GET", "tokens"], ["GET", "submissions"],
+      ["GET", "attachments/claim_attachment:a1/download"],
+    ] as const) {
+      const response = await app.request(base + path, { method });
+      expect(response.status).toBe(403);
+      expect((await response.json()).error.code).toBe("claims-portal-scope-mismatch");
+    }
+    expect(read).not.toHaveBeenCalled();
+    expect(store.tokens).toHaveLength(0);
+  });
+
+  test("对象读取中管理员资格发生变化，不交付字节或文件名", async () => {
+    let allowed = true;
+    const { app, service } = makeApp({ currentAdmin: () => allowed });
+    spyOn(service, "managerDownload").mockImplementation(async () => {
+      allowed = false;
+      return { body: new Uint8Array([1]), byteSize: 1, fileName: "sample.txt", contentType: "text/plain" };
+    });
+    const response = await app.request("/api/workspaces/case-a/claims-portal/attachments/claim_attachment:a1/download");
+    expect(response.status).toBe(403);
+    expect(response.headers.has("content-disposition")).toBeFalse();
+    expect((await response.json()).error.code).toBe("claims-portal-scope-mismatch");
   });
 
   test("管理人下载缺附件配置 → 501", async () => {

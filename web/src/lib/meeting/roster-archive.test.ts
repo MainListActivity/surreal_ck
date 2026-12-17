@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { SECURED_ONLY_INELIGIBLE_REASON, describeDualVotingBases, evaluateBankruptcyArticle64 } from "@surreal-ck/shared/roster-polls";
 import { meetingEn } from "../i18n/meeting.en";
 import { meetingZh } from "../i18n/meeting.zh";
+import { conflict, quotaConflict, transactionFixture } from "../write-conflict.fixture";
 import type { SurrealConn } from "../surreal";
 import {
   ARCHIVE_SHEET_SPECS, archiveFields, buildRosterArchiveCsv, createMissingArchiveSheets, defaultRosterWeightField,
@@ -197,15 +198,12 @@ test("逐票明细归档表识别支持 decimal/number 权重列并支持一键�
   const queries: string[] = [];
   const definitions: Array<Record<string, unknown> | undefined> = [];
   let seq = 0;
-  const conn: Pick<SurrealConn, "query"> = {
-    async query<T>(sql: string, bindings?: Record<string, unknown>): Promise<T[]> {
-      queries.push(sql);
-      if (sql.includes("record::exists")) return [false] as unknown as T[];
-      definitions.push(bindings);
-      if (definitions.length === 1) throw new Error("Quota admission conflicted with another transaction");
-      return [] as T[];
-    },
-  };
+  const conn = transactionFixture((sql, bindings) => {
+    queries.push(sql);
+    if (sql.includes("record::exists")) return;
+    definitions.push(bindings);
+    return definitions.length === 1 ? quotaConflict() : undefined;
+  });
   const result = await createMissingArchiveSheets(
     conn,
     "workbook:w1",
@@ -240,17 +238,15 @@ test("一键创建归档多维表命中套餐配额时给出友好中文提示",
   expect(writes).toBe(1);
 });
 
-test("归档建表持续事务冲突达到四次重试后停止", async () => {
+test("归档建表持续事务冲突含首次三次后停止，业务层不二次包裹", async () => {
   let writes = 0;
-  const cause = new Error("Cannot COMMIT: Transaction conflict: fixture. This transaction can be retried");
-  const conn: Pick<SurrealConn, "query"> = {
-    async query<T>(sql: string): Promise<T[]> {
-      if (!sql.startsWith("BEGIN TRANSACTION")) return [];
-      writes++;
-      throw cause;
-    },
-  };
+  const cause = conflict();
+  const conn = transactionFixture((sql) => {
+    if (!sql.startsWith("BEGIN TRANSACTION")) return;
+    writes++;
+    return cause;
+  });
   await expect(createMissingArchiveSheets(conn, "workbook:w1", [], "sheet:roster"))
     .rejects.toMatchObject({ cause });
-  expect(writes).toBe(5);
+  expect(writes).toBe(3);
 });

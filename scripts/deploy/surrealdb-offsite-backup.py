@@ -137,55 +137,60 @@ def credentials(path):
     return user, password
 
 
-def wait_for_approval(approval, timeout):
-    """父进程验收门：轮询等待放行文件出现，超时即抛（归档不上传、不落回执）。
-    放行文件由编排器在首尾屏障令牌相等且全程 canary 严格拒绝后写入——
-    本函数外的任何证据都不能替代它。"""
-    deadline = time.monotonic() + timeout
-    while not approval.exists():
-        if time.monotonic() >= deadline:
-            raise RuntimeError(
-                f"父进程放行超时（{timeout}s 未见 {approval}）——归档不上传")
-        time.sleep(1)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("backup", "restore"))
+    parser.add_argument("mode", choices=("backup", "restore", "measure"))
     parser.add_argument("--endpoint", required=True)
     parser.add_argument("--backend", choices=("rocksdb", "tikv"), default="rocksdb",
                         help="当前实例的存储后端（默认 rocksdb）")
-    parser.add_argument("--git-sha", required=True)
+    parser.add_argument("--git-sha")
     parser.add_argument("--credentials", required=True, type=Path)
     parser.add_argument("--scratch", required=True, type=Path)
-    parser.add_argument("--certificate", required=True, type=Path)
-    parser.add_argument("--rclone-config", required=True, type=Path)
-    parser.add_argument("--remote", required=True, help="受限异地 rclone remote:bucket/prefix")
+    parser.add_argument("--certificate", type=Path)
+    parser.add_argument("--rclone-config", type=Path)
+    parser.add_argument("--remote", help="受限异地 rclone remote:bucket/prefix")
     parser.add_argument("--receipt-dir", type=Path, help="备份上传并完整回读后落盘回执；恢复不允许")
     parser.add_argument("--object")
     parser.add_argument("--sha256")
     parser.add_argument("--key", type=Path)
     parser.add_argument("--allow-access-key-rotation", action="store_true")
-    parser.add_argument("--confirm-fenced-source", action="store_true")
-    parser.add_argument("--notify-export-complete", type=Path,
-                        help="导出与一致性复核完成后写入该标记文件；编排器据此提前解除围栏（加密/上传在围栏外继续）")
-    parser.add_argument("--require-approval", type=Path,
-                        help="归档发布必须等待的父进程放行文件：标记写入后轮询等待该文件出现，"
-                             "超时/缺席即非零退出——未获放行的归档不上传、不落回执、不打印成功回执")
-    parser.add_argument("--approval-timeout", type=float, default=120,
-                        help="等待放行的最长秒数（默认 %(default)s）")
+    parser.add_argument("--database-workers", type=int, default=0,
+                        help="并发导出库数（默认用脚本内建值；measure 可用来评估并发档位）")
     parser.add_argument("--confirm-isolated-target", action="store_true")
     args = parser.parse_args()
     started = time.monotonic()
     os.umask(0o077)
     transfer.private_workspace(args.scratch)
+    if args.mode == "measure":
+        # 测量模式：不建屏障、不上传、不需要异地/加密配置——按备份完全相同的方式
+        #（export_bundle：目录快照 → 并发导出+transform → 导出后目录复核）在 scratch
+        # 下临时目录跑一次，报告总耗时/字节/每库明细，结束即删（TemporaryDirectory）。
+        # 测量无屏障保护，期间若有 DDL 会令目录复核失败——这不是错误，重测即可。
+        user_pass = credentials(args.credentials)
+        workers = args.database_workers or transfer.BACKUP_WORKERS
+        with tempfile.TemporaryDirectory(dir=args.scratch) as temporary:
+            bundle = Path(temporary) / "bundle"
+            export_started = time.monotonic()
+            result = transfer.export_bundle(args.endpoint.rstrip("/"), user_pass, bundle,
+                                            allow_backup_viewer=registered_viewer(), workers=workers)
+            seconds = time.monotonic() - export_started
+            total_bytes = sum(f.stat().st_size for f in bundle.glob("*.import.surql"))
+            print(json.dumps({"status": "ok", "mode": "measure", "databases": result["databases"],
+                              "namespaces": result["namespaces"], "workers": workers,
+                              "export_seconds": round(seconds, 2), "bytes": total_bytes,
+                              "in_barrier_seconds": result.get("in_barrier_seconds"),
+                              "phase_seconds": result.get("phase_seconds"),
+                              "note": "方案 C 无屏障：export_seconds 是全量导出总耗时（读写零中断），"
+                                      "供评估在线影响与窗口安排。临时文件已删除"}))
+        return
+    for required_arg in ("git_sha", "certificate", "rclone_config", "remote"):
+        if getattr(args, required_arg) is None:
+            raise SystemExit(f"{args.mode} 模式需要 --{required_arg.replace('_', '-')}")
     transfer.private_artifact(args.rclone_config)
     if not re.fullmatch(r"[a-f0-9]{40}", args.git_sha):
         raise RuntimeError("需要 fork 完整 Git SHA")
     if not re.fullmatch(r"[A-Za-z0-9_-]+:[A-Za-z0-9_/-]+", args.remote):
         raise RuntimeError("异地路径无效")
-    if args.mode == "backup" and not args.confirm_fenced_source:
-        raise RuntimeError("备份要求已有写围栏覆盖全部数据库写入者")
     if args.mode == "restore":
         if args.receipt_dir is not None:
             raise RuntimeError("恢复不能写备份回执")
@@ -210,18 +215,8 @@ def main():
                 if args.receipt_dir is not None and (args.receipt_dir.resolve() == args.scratch.resolve() or
                                                      args.receipt_dir.resolve().is_relative_to(args.scratch.resolve())):
                     raise RuntimeError("回执不得写入备份临时目录")
-                result = transfer.export_bundle(endpoint, auth, bundle, allow_backup_viewer=registered_viewer())
-                if args.notify_export_complete:
-                    # 标记写入必须是原子且不含敏感内容：恢复点一致性由导出后目录复核保证，
-                    # 编排器看到标记即可解除围栏，加密与上传在围栏外完成。
-                    marker = args.notify_export_complete
-                    with upgrade.private_file(marker) as handle:
-                        handle.write(b"export-complete\n")
-                if args.require_approval is not None:
-                    # 父进程验收门：归档一致性证据（首尾令牌相等 + 全程 canary 严格拒绝）
-                    # 由编排器核验后才写放行文件。本进程写完标记后不得自行发布——
-                    # 无放行即无上传、无回执：证据链未闭合的归档永远不到异地。
-                    wait_for_approval(args.require_approval, args.approval_timeout)
+                result = transfer.export_bundle(endpoint, auth, bundle, allow_backup_viewer=registered_viewer(),
+                                                workers=args.database_workers or transfer.BACKUP_WORKERS)
                 archive(bundle, file, args.certificate)
                 checksum = upgrade.digest(file)
                 run(*command, "copyto", str(file), destination, "--immutable")

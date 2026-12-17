@@ -100,17 +100,33 @@ export function createAiStreamRoutes(deps: AiStreamRoutesDeps) {
       let attached: AttachStreamResult | undefined;
       let heartbeat: ReturnType<typeof setInterval> | undefined;
       let unregisterRestart: (() => void) | undefined;
+      let stopWatching: (() => void) | undefined;
+      function detach() {
+        disconnected = true;
+        if (heartbeat) clearInterval(heartbeat);
+        unregisterRestart?.();
+        stopWatching?.();
+        if (attached?.ok) attached.detach();
+      }
 
       return {
         async onOpen(_evt, ws) {
           const record = deps.registry.resolveStreamToken({ runId, streamToken });
           try {
             if (!record) throw new Error("stream-forbidden");
+            // 先登记再等待异步授权，避免成员变更落在检查与订阅之间。
+            stopWatching = deps.registry.watchStream(record, () => {
+              detach();
+              ws.close(1008, "stream-forbidden");
+            });
             record.latency?.mark("streamOpened");
             await record.authorize?.();
             record.latency?.mark("streamAuthorized");
             if (disconnected) return;
-          } catch { ws.close(1008, "stream-forbidden"); return; }
+          } catch {
+            if (!disconnected) { detach(); ws.close(1008, "stream-forbidden"); }
+            return;
+          }
           let completed = false;
           const sink: StreamSink = {
             send: (data) => ws.send(data),
@@ -130,12 +146,7 @@ export function createAiStreamRoutes(deps: AiStreamRoutesDeps) {
             try { ws.close(code, reason); } catch { /* 已关闭 */ }
           });
         },
-        onClose() {
-          disconnected = true;
-          if (heartbeat) clearInterval(heartbeat);
-          unregisterRestart?.();
-          if (attached?.ok) attached.detach();
-        },
+        onClose: detach,
       };
     }),
   );

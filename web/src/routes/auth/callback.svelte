@@ -11,6 +11,7 @@
   } from "../../lib/auth-embed-protocol";
 
   let error = $state<string | null>(null);
+  let temporarilyUnavailable = $state(false);
   let embeddedDone = $state(false);
   let started = false;
   const copy = $derived($shellCatalog.messages);
@@ -42,21 +43,25 @@
       return;
     }
 
+    temporarilyUnavailable = result.temporarilyUnavailable === true;
     if (isFramed()) {
       postAuthEmbedMessage({
         source: "maplayer-auth",
         type: "error",
-        message: result.error,
+        message: signInErrorText(result.error, language, copy, temporarilyUnavailable),
       });
     }
-    error = result.error;
+    error = result.error || "callback_failed";
   }
 
   onMount(() => {
     // 切换账号的 PKCE 状态保存在外层登录页，由外层兑换授权码。
     if (started || handledBySwitchAccountPage()) return;
     started = true;
-    void completeLogin();
+    void completeLogin().catch(() => {
+      // A blocked browser store or unexpected SDK failure still leaves a fresh sign-in path.
+      error = "callback_failed";
+    });
   });
 </script>
 
@@ -72,8 +77,9 @@
     {:else if error}
       {#if !isFramed()}<div class="brand"><Logo brand={copy.brand} descriptor={copy.brandDescriptor} /></div>{/if}
       <h1>{copy.callbackFailed}</h1>
-      <p class="message">{signInErrorText(error, language, copy)}</p>
-      <a href="/auth/login">{copy.backToLogin}</a>
+      <p class="message">{signInErrorText(error, language, copy, temporarilyUnavailable)}</p>
+      <a href="/auth/login" referrerpolicy="no-referrer">{copy.backToLogin}</a>
+      <a href="https://status.maplayer.top/" target="_blank" rel="noopener noreferrer">{copy.loginServiceStatus}</a>
     {:else}
       <div class="brand"><Logo brand={copy.brand} descriptor={copy.brandDescriptor} /></div>
       <span class="spinner" aria-hidden="true"></span>

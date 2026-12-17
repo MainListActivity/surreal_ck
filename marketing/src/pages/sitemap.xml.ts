@@ -1,11 +1,12 @@
 import type { APIRoute } from "astro";
+import { bankruptcyPaths } from "../data/bankruptcy";
 import { ENGLISH_HOME_READY } from "../edge/routing";
 import { htmlLang, SITE_ORIGIN, type Locale } from "../i18n/locales";
 
 /**
  * 站点地图：仅收录可索引页（noindex 的结账成功页不在列）。
  * 每个 <url> 带 lastmod（构建时间）与 xhtml:link 语言互指——与页内 hreflang 同一套 alternates 表。
- * 新增页面时在 PAIRS / ZH_ONLY / EN_ONLY 登记，CI 会用构建产物核对一致性。
+ * 新增页面时在 PAIRS / EN_ONLY 登记，CI 会用构建产物核对一致性。
  */
 interface PageEntry {
   readonly alternates: Partial<Record<Locale, string>>;
@@ -18,15 +19,14 @@ const PAIRS: readonly { en: string; zh: string }[] = [
   { en: "/pricing/", zh: "/zh/pricing/" },
   { en: "/legal/terms/", zh: "/zh/terms/" },
   { en: "/legal/privacy/", zh: "/zh/privacy/" },
+  bankruptcyPaths,
 ];
-const ZH_ONLY: readonly string[] = ["/zh/bankruptcy/"];
 const EN_ONLY: readonly string[] = ["/legal/refunds/"];
 
 function entries(): readonly PageEntry[] {
   const paired = PAIRS.map(({ en, zh }) => ({ alternates: ENGLISH_HOME_READY ? { en, zh } : { zh } }));
   return [
     ...(ENGLISH_HOME_READY ? paired : paired.map(({ alternates }) => ({ alternates: { zh: alternates.zh } }))),
-    ...ZH_ONLY.map((zh) => ({ alternates: { zh } })),
     ...(ENGLISH_HOME_READY ? EN_ONLY.map((en) => ({ alternates: { en } })) : []),
   ];
 }

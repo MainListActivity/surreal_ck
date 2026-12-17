@@ -76,11 +76,22 @@ class Tests(unittest.TestCase):
         self.assertIn("SURREAL_BG_MOUNT_TLS=type=bind,src=/opt/host-a/surreal,dst=/tls,ro", text)
         self.assertIn("SURREAL_BG_MOUNT_LOGS=type=bind,src=/opt/host-a/logs,dst=/logs", text)
 
-    def test_container_env_copied_with_0600(self):
+    def test_env_file_live_reference_not_snapshot(self):
+        # 实时引用语义：unit.env 记录 env-file 路径；不生成 container.env 快照——
+        # 生产修改 /etc/surrealdb/surrealdb.env 后任意一色重启即生效。
         self.configure()
-        path = self.out / "blue.container.env"
-        self.assertEqual(path.read_text(), SECRET_ENV)
-        self.assertEqual(oct(path.stat().st_mode & 0o777), "0o600")
+        text = (self.out / "blue.unit.env").read_text()
+        self.assertIn(f"SURREAL_BG_ENV_FILE={self.env_src}", text)
+        self.assertFalse((self.out / "blue.container.env").exists(),
+                         "不得再生成 container.env 快照")
+
+    def test_stale_container_env_removed(self):
+        # 旧版快照残留必须清掉，避免与实时路径并存产生歧义
+        self.out.mkdir(parents=True, exist_ok=True)
+        stale = self.out / "blue.container.env"
+        stale.write_text("STALE=1\n")
+        self.configure()
+        self.assertFalse(stale.exists())
 
     def test_output_redacts_env_values(self):
         result = self.configure()

@@ -1,0 +1,11 @@
+{
+  "comment": "fork arm64 真机契约测试的固定清单：每个候选的 arm64 二进制与契约测试包 sha256 以此文件为准（Release 内的 SHA256SUMS 只用于防下载损坏，不作信任源）。新增候选时连同二进制一起提交。",
+  "candidates": {
+    "e9593fbbb423c16b20f7ee12c5999ea56872bc51": {
+      "release_binary_sha256": "6816bd6e5dc0f6e75f8d7501ccc9a4bda4cdb3bf46a759c134893ad4dd8b3206",
+      "contract_testbins_sha256": "9f22e9bcc457d17eb6ffed84e1273a90659d887021fd9353dcdb605052db8c33",
+      "expected_mem_quota_tests": 7,
+      "expected_mem_quiesce_tests": 1
+    }
+  }
+}

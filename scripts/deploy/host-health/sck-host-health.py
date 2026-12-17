@@ -40,8 +40,8 @@ TIMEOUT_SECONDS = 10
 DEDUP_SECONDS = 3600
 
 DEFAULT_UNITS = ["sck-tikv-pd.service", "sck-tikv-store.service", "surrealdb.service", "caddy.service", "surreal-ck-hono.service"]
-# upload.maplayer.top 无 DNS 记录（2026-12-15 实测），不在默认清单
-DEFAULT_TLS_HOSTS = ["l", "www", "o", "data", "status"]
+# delivery-upload 在覆盖清单内：若 DNS/握手失败会按失败告警显性暴露（连续 2 周期），而非静默排除
+DEFAULT_TLS_HOSTS = ["l", "www", "o", "data", "status", "delivery-upload"]
 DEFAULT_DOMAIN = "maplayer.top"
 ORIGIN_UNIT_DEFAULT = "surreal-ck-hono.service"
 
@@ -200,14 +200,37 @@ def check_units(unit_reports, emit, restart_max=RESTART_MAX):
 
 
 def check_tls(cert_days, state, emit, warn_days=TLS_WARN_DAYS):
-    """cert_days: {host: 剩余天数 float 或 None}。None=取不到（网络抖动），不告警也不恢复。
-    但配置 >=3 个主机且全部取不到、连续两个周期：采集本身失效，必须告警（防静默）。"""
+    """cert_days: {host: {"days": float|None, "error": str|None}}（兼容旧输入 float/None）。
+
+    语义三分：
+    - days 有效：余期 < 阈值即 critical（含负值=已过期）。
+    - error 非空（dns/timeout/handshake/no-cert）：对生产域这是『站点不可达』级事实，
+      但单次可能是监测侧网络抖动——连续 2 个周期才 warning（与 5xx 同节律）；恢复即刻通知。
+    - 旧式 None（采集层未分层）：不告警也不恢复，维持原『采集故障不当违约』。
+    配置 >=3 个主机且全部取不到、连续两个周期：采集本身失效，critical（防静默）。"""
     fetched = 0
-    for host, days in sorted(cert_days.items()):
+    for host, raw in sorted(cert_days.items()):
+        if isinstance(raw, dict):
+            days, error = raw.get("days"), raw.get("error")
+        else:
+            days, error = raw, None
+        slug = host.replace('.', '-')
+        key_base = f"host-health:tls-fail-{slug}"
+        if error:
+            consecutive = state.consecutive(key_base) + 1
+        else:
+            consecutive = 0
+        state.set_consecutive(key_base, consecutive)
+        # 无 error 也要 emit(breached=False)——evaluate 借此发恢复通知并清 active
+        emit(key_base, "warning", bool(error) and consecutive >= 2,
+             f"TLS 探测 {host} 失败（{error}，连续 {consecutive} 周期）——域名解析/握手层面不可达",
+             {"count": consecutive, "threshold": 2, "environment": "production"})
+        if error:
+            continue
         if days is None:
             continue
         fetched += 1
-        emit(f"host-health:tls-{host.replace('.', '-')}", "critical", days < warn_days,
+        emit(f"host-health:tls-{slug}", "critical", days < warn_days,
              f"TLS 证书 {host} 剩余 {days:.1f} 天（阈值 {warn_days}）",
              {"count": int(days), "threshold": warn_days, "environment": "production"})
     key_base = "host-health:tls-collect"
@@ -323,32 +346,46 @@ def parse_cert_days(not_after_text, now=None):
     return None
 
 
-def probe_cert_days(host, now=None):
-    """openssl s_client | openssl x509 -noout -enddate → 剩余天数；任何失败返回 None。
+def probe_cert(host, now=None):
+    """返回 {"days": float|None, "error": None|"dns"|"timeout"|"handshake"|"no-cert"}。
 
+    分层取证：先 DNS 解析（失败=dns），再 openssl s_client（超时=timeout、
+    无证书输出=handshake 或对端不是 TLS 服务）。error=None 且 days 非空才是有效测量。
     关键点：s_client 不加 -verify_return_error 时无论验签成败都输出证书 PEM，
     因此证书过期（正是本检查的监测对象）也能量出剩余天数（负值）。
-    不能用 python ssl 验证式握手——过期证书握手即失败，会漏报成 None。"""
+    不能用 python ssl 验证式握手——过期证书握手即失败，会漏报。"""
+    try:
+        socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
+    except (socket.gaierror, OSError):
+        return {"days": None, "error": "dns"}
     try:
         client = subprocess.run(
             ["openssl", "s_client", "-connect", f"{host}:443", "-servername", host],
             input="", capture_output=True, text=True, timeout=TIMEOUT_SECONDS)
-        if "BEGIN CERTIFICATE" not in client.stdout:
-            return None
+    except subprocess.TimeoutExpired:
+        return {"days": None, "error": "timeout"}
+    except (OSError, subprocess.SubprocessError):
+        return {"days": None, "error": "handshake"}
+    if "BEGIN CERTIFICATE" not in client.stdout:
+        return {"days": None, "error": "handshake"}
+    try:
         x509 = subprocess.run(["openssl", "x509", "-noout", "-enddate"],
                               input=client.stdout, capture_output=True, text=True,
                               timeout=TIMEOUT_SECONDS)
     except (OSError, subprocess.SubprocessError):
-        return None
+        return {"days": None, "error": "no-cert"}
     match = re.search(r"notAfter=(.+)", x509.stdout or "")
-    return parse_cert_days(match.group(1), now=now) if match else None
+    days = parse_cert_days(match.group(1), now=now) if match else None
+    if days is None:
+        return {"days": None, "error": "no-cert"}
+    return {"days": days, "error": None}
 
 
 def collect_tls(hosts, domain, connector=None, now=None):
     days = {}
     for sub in hosts:
         host = f"{sub}.{domain}"
-        days[host] = connector(host) if connector is not None else probe_cert_days(host, now=now)
+        days[host] = connector(host) if connector is not None else probe_cert(host, now=now)
     return days
 
 

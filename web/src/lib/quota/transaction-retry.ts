@@ -1,34 +1,81 @@
 import { apiNotice, notifyQuota } from "./rejection";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
-import { isRetryableConflict } from "surrealdb";
+import { isRetryableConflict, QueryError, ServerError } from "surrealdb";
 
-const RETRY_DELAYS_MS = [120, 280, 600, 1_200] as const;
-const CONFLICT_MESSAGE = /^(?:(?:Cannot COMMIT|There was a problem with the key-value store): )*(?:Quota admission conflicted with another transaction\b|Transaction conflict(?:$|:[\s\S]+ This transaction can be retried$))/iu;
+// 含首次最多 3 次。两次退避分别为 100–200 / 250–500ms；后台标签页的
+// timer 可能严重滞后，唤醒后还要检查墙钟。绝不超时中止正在等待回包的写入。
+const BACKOFF_MS = [100, 250] as const;
+const MAX_WINDOW_MS = 2_000;
 
-function isTransactionConflict(error: unknown): boolean {
+export function isRollbackConflict(error: unknown): boolean {
+  if (isRetryableConflict(error)) return true; // Query.TransactionConflict（code 可为 0）
+  // 不检查 cause 链或错误文案。断线/超时包装过的冲突无法证明本次写入没提交。
+  if (!(error instanceof ServerError) || error.kind !== "Quota") return false;
   const quota = extractNativeQuotaError(error);
-  if (quota) return quota.code === "quota_conflict" && quota.retryable;
-  const seen = new Set<Error>();
-  while (error instanceof Error && !seen.has(error)) {
-    if (isRetryableConflict(error) || CONFLICT_MESSAGE.test(error.message)) return true;
-    seen.add(error);
-    error = error.cause;
-  }
-  return false;
+  return quota?.code === "quota_conflict" && quota.retryable;
 }
 
-/** 仅重试已回滚的事务，退避添加抖动以减少并发建表再次碰撞。 */
-export async function retryConflictedTransaction<T>(run: () => Promise<T>): Promise<T> {
-  for (let attempt = 0; ; attempt += 1) {
+export function retryUnit(sql: string): "statement" | "transaction" | undefined {
+  // 只处理应用内生成的 DML / 单一显式事务，绝不用于控制台或任意 SQL。
+  if (/^\s*(?:CREATE|UPDATE|UPSERT|INSERT|DELETE|RELATE)\b[^;]*;?\s*(?:\/\* redact \*\/)?\s*$/i.test(sql)) return "statement";
+  const block = /^\s*BEGIN\s+TRANSACTION\s*;([\s\S]+);\s*COMMIT\s+TRANSACTION\s*;?\s*$/i.exec(sql);
+  if (block && !/\b(?:BEGIN|COMMIT|CANCEL)\b/i.test(block[1]!)) return "transaction";
+}
+
+type Response = { success: true } | { success: false; error: Error };
+
+export function rolledBackBatch(results: Response[]): boolean {
+  // BEGIN 本身成功无副作用。其后必须全为失败：冲突 + 引擎明确的未执行占位。
+  // 不用 collect() 的第一条错误猜测批次结果，混有成功/超时/取消均不重放。
+  return results.length > 1 && results.some(entry => !entry.success && isRollbackConflict(entry.error))
+    && results.every((entry, i) => entry.success ? i === 0
+      : isRollbackConflict(entry.error) || (entry.error instanceof QueryError && entry.error.isNotExecuted));
+}
+
+function wait(ms: number, signal?: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
+type RetryOptions = {
+  canRetry?: () => boolean;
+  signal?: AbortSignal;
+  now?: () => number;
+  random?: () => number;
+  sleep?: typeof wait;
+};
+
+/** 唯一重试层。每个 run 只能提交一个原子单元；未知结果由调用方原样处理。 */
+export async function retryConflictedTransaction<T>(
+  run: () => Promise<T>,
+  { canRetry, signal, now = () => performance.now(), random = Math.random, sleep = wait }: RetryOptions = {},
+): Promise<T> {
+  let deadline: number | undefined;
+  const valid = () => !signal?.aborted && (canRetry?.() ?? true);
+  for (let attempt = 0; ; attempt++) {
     try {
       return await run();
     } catch (error) {
-      const delay = RETRY_DELAYS_MS[attempt];
-      if (delay === undefined || !isTransactionConflict(error)) {
-        if (extractNativeQuotaError(error)?.code === "quota_conflict") notifyQuota(apiNotice("quota_conflict"));
-        throw error;
+      if (!isRollbackConflict(error) || !valid()) throw error;
+      deadline ??= now() + MAX_WINDOW_MS;
+      const base = BACKOFF_MS[attempt];
+      if (base !== undefined) {
+        const delay = Math.floor(base * (1 + random()));
+        if (now() + delay <= deadline) {
+          await sleep(delay, signal);
+          if (!valid()) throw error;
+          if (now() < deadline) continue;
+        }
       }
-      await new Promise<void>((resolve) => setTimeout(resolve, delay * (0.9 + Math.random() * 0.2)));
+      if (extractNativeQuotaError(error)?.code === "quota_conflict") notifyQuota(apiNotice("quota_conflict"));
+      throw error;
     }
   }
 }

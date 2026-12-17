@@ -9,7 +9,7 @@ const origin = "https://app.example";
 const entry = origin + "/assets/main-hash.js";
 const key = "ck.chunk-recovery-at";
 
-function boot(store = new Map<string, string>(), now = 1_000_000, stall = false) {
+function boot(store = new Map<string, string>(), now = 1_000_000, stall = false, pathname = "/") {
   const listeners = new Map<string, (event: object) => void>();
   const timers = new Map<number, () => void>();
   const dataset: { boot?: string } = {};
@@ -24,7 +24,7 @@ function boot(store = new Map<string, string>(), now = 1_000_000, stall = false)
   runInNewContext(code, {
     URL, sessionStorage: storage, Date: { now: () => now },
     document: { documentElement: { dataset }, getElementById: () => null },
-    location: { origin, reload: () => { reloads++; } },
+    location: { origin, pathname, reload: () => { reloads++; } },
     performance: { getEntriesByType: () => [{ name: entry }, { name: origin + "/api/me" }] },
     addEventListener: (name: string, fn: (event: object) => void) => listeners.set(name, fn),
     removeEventListener: (name: string) => listeners.delete(name),
@@ -81,6 +81,19 @@ test("只恢复同源脚本与预加载分包，和动态分包共用冷却期",
     origin, storage: a.storage, now: () => 1_020_000, resources: () => [],
     reload: () => { throw Error("重复刷新"); }, refetch: async () => {},
   })).toBe(false);
+});
+
+test("窄屏申报与名册链接立即提示加载，挂载后即撤下，不改变普通页面超时策略", () => {
+  expect(boot().dataset.boot).toBeUndefined();
+  for (const path of ["/claims/fixture/placeholder", "/meeting/roster"]) {
+    const page = boot(undefined, 1_000_000, false, path);
+    expect(page.dataset.boot).toBe("loading");
+    page.tick(6_000);
+    expect(page.dataset.boot).toBe("slow");
+    page.mount();
+    expect(page.dataset.boot).toBeUndefined();
+    expect(page.requests).toHaveLength(0);
+  }
 });
 
 test("慢网提示不触发重载，挂载后撤销计时器和监听", async () => {

@@ -170,7 +170,7 @@ PYCAP
   echo "fork capabilities: $capabilities"
 fi
 
-SURREAL_QUOTA_WRITE_FENCE_DRAIN="$drain" "$FORK_BINARY" start --no-banner --log none "${fork_tls[@]}" \
+SURREAL_QUOTA_WRITE_FENCE_DRAIN="$drain" "$FORK_BINARY" start --no-banner --log warn "${fork_tls[@]}" \
   --user root --pass root --bind "127.0.0.1:${SQL_PORT}" "${fork_capability_args[@]}" \
   "tikv://127.0.0.1:2379" >"$root/fork.log" 2>&1 &
 fork_pid=$!

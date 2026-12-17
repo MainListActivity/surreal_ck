@@ -1,0 +1,9 @@
+@import "./brand-tokens.css";
+
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text-1); font: var(--fs-md)/1.5 var(--font-sans); }
+button, input, select, textarea { font: inherit; color: inherit; }
+button:not(:disabled) { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+input[type="checkbox"], progress { accent-color: var(--primary); }
+[hidden] { display: none; }

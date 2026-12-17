@@ -15,7 +15,6 @@ import { ballotChoiceText, ballotIneligibleReasonText, rosterIdentityHintText } 
 import { meetingZh, type MeetingMessages } from "../i18n/meeting.zh";
 import { localeTag, type Locale } from "../i18n/locale";
 import { quotaExceededMessage } from "../quota/presentation";
-import { retryConflictedTransaction } from "../quota/transaction-retry";
 import type { SurrealConn } from "../surreal";
 import { describeWriteError } from "../workbook-data";
 import type { RosterPollAgenda } from "./roster-polls";
@@ -155,7 +154,7 @@ export async function createMissingArchiveSheets(
       generateKey: options.generateKey,
     });
     try {
-      await retryConflictedTransaction(() => conn.query(txn.sql, txn.bindings));
+      await conn.query(txn.sql, txn.bindings);
     } catch (err) {
       throw new Error(formatArchiveQuotaError(err), { cause: err });
     }

@@ -73,6 +73,15 @@ jobs:
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
           echo "docs_only=$docs_only"
 
+      - name: No merge conflict markers
+        run: |
+          set -euo pipefail
+          # 冲突标记门禁：docs/ 与 scripts/ 中不得出现合并冲突残留（事故实证：stash pop 冲突被直接提交）
+          if grep -rnE '^(<{7}|>{7})( |$)|^\|{7}( |$)' docs scripts 2>/dev/null; then
+            echo "::error::docs/scripts 存在合并冲突标记残留"; exit 1
+          fi
+          echo "conflict-marker gate ok"
+
   checks:
     name: Lint, typecheck and builds
     runs-on: ubuntu-24.04
@@ -117,15 +126,6 @@ jobs:
         with:
           python-version: "3.10"
 
-      - name: Install pinned Caddy for backup-window config validation
-        # 版本必须与生产主机 `caddy version` 一致（主机 2026-12-09 读数 v2.11.3）；
-        # 变更主机版本时同步更新版本号与 sha256。sha256 固定校验防供应链替换。
-        run: |
-          curl -sfL -o /tmp/caddy.tgz "https://github.com/caddyserver/caddy/releases/download/v2.11.3/caddy_2.11.3_linux_amd64.tar.gz"
-          echo "3894577b14657feab3624d782f64175050211e52a228a6f57b4f24f4b0d970f3  /tmp/caddy.tgz" | sha256sum -c -
-          tar -xzf /tmp/caddy.tgz -C /tmp caddy
-          /tmp/caddy version
-
       - name: Extract fork binary for pinned production release
         # 在途写边界实证必须用生产同版本 fork；提取脚本以 .env.example receipt digest
         # 为版本来源，并钉死镜像资产 sha256、解压二进制 sha256 和 version。
@@ -164,7 +164,6 @@ jobs:
       - name: Test host maintenance and backup scripts
         env:
           PYTHONDONTWRITEBYTECODE: "1"
-          CADDY_BINARY: /tmp/caddy
           SURREAL_FORK_BINARY: /tmp/surreal-fork
           PD_BINARY: /tmp/pd-server
           TIKV_BINARY: /tmp/tikv-server
@@ -186,10 +185,6 @@ jobs:
           python3 -B scripts/deploy/host-health/sck-host-health.test.py
           python3 scripts/deploy/gap-alert/evaluate_main_gap_test.py
           python3 scripts/deploy/gap-alert/deploy_gap_workflow_test.py
-          python3 -m unittest discover -s scripts/deploy/backup-window -p "*_test.py" -v
-          # TiKV 自检要求 fd 上限 ≥ 123880；runner 硬上限 65536 不可提权，
-          # 故在途写边界模块单独以 sudo 运行（root 可提硬上限；非 root 运行时该模块自动 skip）。
-          sudo -E python3 -B scripts/deploy/backup-window/sck_inflight_boundary_test.py
           python3 -m unittest discover -s scripts/deploy/maintenance-fence -p "test_fence.py" -v
           python3 scripts/production-probe.test.py
           python3 scripts/security-scan.test.py
@@ -239,6 +234,12 @@ jobs:
       # D59：登录前首屏/登录后壳共享同一产物，HTML/CSS/JS/SVG 中不得出现第三方字体域名
       - name: Check no third-party font references in build output
         run: node web/scripts/check-no-thirdparty-fonts.mjs web/dist
+
+      - name: Verify public Pages entrypoints using the production Wrangler version
+        run: |
+          node --test scripts/ci/pages-release-guard.test.mjs
+          node status/build.mjs
+          node scripts/ci/pages-route-wrangler.mjs
 
       - name: Check bundle budget
         # 首屏入口/App chunk/xlsx 拆分预算；随 checks job 并行执行，不占关键路径
@@ -517,6 +518,10 @@ jobs:
             ./src/billing/workspace-billing.integration.test.ts ./src/ops/legal-billing.integration.test.ts \
             ./src/delivery/delivery-order.integration.test.ts ./src/ai/delivery.integration.test.ts \
             --preload ./test/setup-env.ts
+          # 成员撤权：本库、受保护索引、提醒同事务，验证回滚/重加与配额。
+          RUN_LOCAL_SURREALDB_MEMBER_REJOIN_TESTS=1 \
+            pnpm --filter @surreal-ck/server exec bun test ./src/workspaces/member-rejoin.integration.test.ts \
+              --preload ./test/setup-env.ts --timeout 60000
           # VER/VO 验收证据链：虚拟员工与办公室集成测试纳入质量门，防止证据腐朽（claims 教训）。
           # office-domain/daily-claims-risk/office-vertical/claims-risk-dispatcher 用 18000 共享实例；
           # employee-trigger-runtime 系列用 SURREAL_BINARY 自起独立内存库。
@@ -527,7 +532,7 @@ jobs:
             ./ai/office/employee-trigger-runtime.ver06.integration.test.ts ./ai/office/employee-trigger-runtime.ver06-shutdown-gate.integration.test.ts \
             ./ai/office/workspace-template-reapply.integration.test.ts \
             --preload ./test/setup-env.ts
-          pnpm --filter @surreal-ck/web exec bun test ./src/lib/claims-interest.integration.test.ts \
+          pnpm --filter @surreal-ck/web exec bun test ./src/lib/write-conflict.integration.test.ts ./src/lib/claims-interest.integration.test.ts \
             ./src/lib/claims-reconcile.integration.test.ts ./src/lib/claims-multidim-sync.integration.test.ts \
             ./src/lib/meeting/meeting-notes.integration.test.ts ./src/lib/case-dossier-export.test.ts \
             ./src/features/observer/observer-api.integration.test.ts

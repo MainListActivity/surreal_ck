@@ -91,7 +91,7 @@ export function createMemberRoutes(
       throw workspaceErrorToHttp(result.kind);
     }
 
-    return c.json({ ok: true });
+    return c.json({ ok: true, ...(result.recheckRevision ? { recheckRevision: result.recheckRevision } : {}) });
   });
 
   routes.delete("/api/workspaces/:slug/members/:userId", requireUser(), async (c) => {
@@ -114,7 +114,7 @@ export function createMemberRoutes(
       throw new HttpError(500, "member-remove-failed", "成员移除未能完成");
     }
 
-    return c.json({ ok: true });
+    return c.json({ ok: true, ...(result.recheckRevision ? { recheckRevision: result.recheckRevision } : {}) });
   });
 
   return routes;

@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
-import { Surreal } from "surrealdb";
+import { WRITE_MEMBER_RECHECK, WORKSPACE_MEMBER_RECHECK } from "@surreal-ck/shared/workspace-member-recheck";
+import { materializeWorkspaceMigrationSql } from "@surreal-ck/server/acceptance-harness/workspace-migrations";
+import { eq, RecordId, Surreal, Table } from "surrealdb";
 import { homedir } from "node:os";
 import {
   loadRiskNotifications,
@@ -8,7 +10,8 @@ import {
   resolveRiskNotification,
   watchNotificationInbox,
 } from "./risk-notifications";
-import { createBrowserConn, createSurrealClient, type SurrealConn } from "./surreal";
+import { createBrowserConn, createSurrealClient, type LiveTableOptions, type SurrealConn } from "./surreal";
+import { monitorMembership, type MembershipChange } from "./workspace-membership";
 import { monitorWorkspaceWriteState } from "./workspace-write-state";
 
 /**
@@ -83,7 +86,7 @@ async function jwt(fixture: Fixture, sub: string, ac: "admin" | "participant"): 
   return `${header}.${payload}.${base64url(signature)}`;
 }
 
-async function setupFixture(database: string): Promise<Fixture> {
+async function setupFixture(database: string, runtimeMigrations = false): Promise<Fixture> {
   const port = 23000 + Math.floor(Math.random() * 10000);
   const password = crypto.randomUUID();
   const keys = await crypto.subtle.generateKey(
@@ -118,7 +121,10 @@ async function setupFixture(database: string): Promise<Fixture> {
     await root.use({ namespace, database });
     for (const script of await loadTemplateScripts({ oidcJwksUrl: `${issuer}/jwks` })) {
       // 本地 fork 可能未启用 jwks feature；只替换签名验证来源，保留生产 access 定义。
-      const sql = script.sql.replaceAll(
+      const prepared = runtimeMigrations
+        ? await materializeWorkspaceMigrationSql({ query: (text, params) => root.query(text, params).collect() }, script)
+        : script.sql;
+      const sql = prepared.replaceAll(
         `JWT URL "${issuer}/jwks"`,
         `JWT ALGORITHM ES256 KEY ${JSON.stringify(publicKey)}`,
       );
@@ -147,9 +153,13 @@ async function setupFixture(database: string): Promise<Fixture> {
 }
 
 /** 经可断开的真实 WebSocket 建立的 participant 浏览器连接。 */
-async function memberConn(fixture: Fixture): Promise<SurrealConn> {
+async function memberConn(fixture: Fixture, page?: { visibilityState: DocumentVisibilityState } & EventTarget): Promise<SurrealConn> {
   const client = createSurrealClient({
     factory: () => createBrowserConn(new Surreal({ websocketImpl: CuttableSocket }) as never),
+    environment: page ? {
+      page, now: Date.now, random: () => 0,
+      schedule(fn, ms) { const timer = setTimeout(fn, ms); return () => clearTimeout(timer); },
+    } : undefined,
   });
   const conn = await client.connectSurreal({
     url: fixture.url,
@@ -312,3 +322,288 @@ describe("VO03 收件箱断线重连（真实 fork + 真实 WS 中断）", () =>
     writeState.stop();
   }, 60_000);
 });
+
+test("同库真实 LIVE：只看本人的身份变更；正常降级或停用后提示重建工作区", async () => {
+  const fixture = await setupFixture("ws_member_change");
+  const member = await memberConn(fixture);
+  const admin = createBrowserConn(await adminConn(fixture) as never);
+  const changes: string[] = [];
+  const onChange = (reason: MembershipChange) => { changes.push(reason); };
+  const watches = [
+    monitorMembership(member, "member-sub", "participant", onChange),
+    monitorMembership(admin, "owner-sub", "admin", onChange),
+  ];
+  try {
+    // 同一连接的后续 LIVE 已注册，说明本人监听也已提交。
+    await Promise.all([member, admin].map(async (conn) => {
+      const stop = await conn.liveTable("user", () => {}, { memberSubject: "probe-sub" });
+      await stop();
+    }));
+    expect(changes).toEqual([]);
+    await fixture.root.query("UPDATE user:owner SET is_admin = false").collect();
+    await waitFor(async () => changes.length === 1);
+    expect(changes).toEqual(["demoted"]);
+    await fixture.root.query("UPDATE user:member SET disabled_at = time::now()").collect();
+    await waitFor(async () => changes.length === 2);
+    expect(changes).toEqual(["demoted", "removed"]);
+  } finally {
+    for (const watch of watches) watch.stop();
+  }
+}, 30_000);
+
+/** Diagnostic fixture artifacts only: neither application nor engine logging is changed. */
+async function membershipNotificationTrace(scenario: "visible" | "filter" | "background") {
+  const fixture = await setupFixture("ws_membership_trace", scenario === "filter");
+  if (scenario === "filter") {
+    // The written 104 file alone declares the function; the actual migration
+    // executor adds the SELECT predicate to user (and the other business tables).
+    const [info] = await fixture.root.query<[{ tables: { user: string } }]>("INFO FOR DB;").collect();
+    expect(info.tables.user).toContain("fn::record_member_active()");
+  }
+  const page = Object.assign(new EventTarget(), { visibilityState: "visible" as DocumentVisibilityState });
+  const member = await memberConn(fixture, page);
+  const source = createBrowserConn(fixture.root as never);
+  const event = crypto.randomUUID();
+  const marks: Array<{ stage: string; ms: number; eventId?: string }> = [];
+  const now = performance.now();
+  const mark = (stage: string, eventId?: string) => marks.push({
+    stage, ms: Math.round((performance.now() - now) * 10) / 10, ...(eventId ? { eventId } : {}),
+  });
+  const seen = (stage: string) => marks.some((mark) => mark.stage === stage);
+  const controlStop = await source.liveTable("user", ({ eventId }) => mark("source_frame", eventId), {
+    memberSubject: "member-sub",
+  });
+  const observed: SurrealConn = {
+    ...member,
+    get status() { return member.status; },
+    liveTable(table, receive, options?: LiveTableOptions) {
+      return member.liveTable(table, (message) => {
+        mark("member_frame", message.eventId);
+        receive(message);
+      }, {
+        ...options,
+        onSubscribed(resumed) {
+          mark("member_registered");
+          options?.onSubscribed?.(resumed);
+        },
+        onPaused() {
+          mark("member_paused");
+          options?.onPaused?.();
+        },
+      });
+    },
+  };
+  const watch = monitorMembership(observed, "member-sub", "participant", (reason) => mark(reason));
+  try {
+    await waitFor(async () => seen("member_registered"));
+    const ownMembership = "SELECT id FROM user WHERE id = fn::current_user() LIMIT 1;";
+    expect(await member.query(ownMembership)).toHaveLength(1);
+    if (scenario === "background") {
+      page.visibilityState = "hidden";
+      page.dispatchEvent(new Event("visibilitychange"));
+    }
+    const update = (userId: string, action: "control" | "revoke") => source.query(
+      action === "control" ? "UPDATE $userRecord SET display_name = 'unrelated' RETURN NONE;"
+        : "UPDATE $userRecord SET disabled_at = time::now() RETURN NONE;",
+      { userRecord: new RecordId("user", userId) },
+    );
+    await update("ve_pm", "control");
+    await Bun.sleep(200);
+    expect(seen("source_frame")).toBe(false);
+    expect(seen("member_frame")).toBe(false);
+    // Same parameterized soft removal used by MemberManager; database response
+    // and a separately observed outgoing root-control LIVE frame are distinct.
+    mark("remove_start");
+    await update("member", "revoke");
+    mark("remove_ack");
+    await waitFor(async () => seen("source_frame"));
+    if (scenario === "visible") await waitFor(async () => seen("removed"));
+    if (scenario === "filter" || scenario === "background") await Bun.sleep(550);
+    if (scenario === "filter") {
+      expect(await member.query(ownMembership)).toEqual([]);
+      mark("member_query_empty");
+    }
+    const sourceEvent = marks.find(({ stage }) => stage === "source_frame")?.eventId;
+    const clientEvent = marks.find(({ stage }) => stage === "member_frame")?.eventId;
+    if (scenario === "visible" && sourceEvent && clientEvent) expect(clientEvent).toBe(sourceEvent);
+    console.log("MEMBERSHIP_LIVE_TRACE", JSON.stringify({ scenario, event, marks }));
+    return marks.map(({ stage }) => stage);
+  } finally {
+    watch.stop();
+    await controlStop();
+  }
+}
+
+test("成员 LIVE 实际登记，源端发帧，目标回读；无关行不触发", async () => {
+  expect(await membershipNotificationTrace("visible")).toEqual(expect.arrayContaining([
+    "member_registered", "remove_start", "remove_ack", "source_frame", "member_frame", "removed",
+  ]));
+}, 20_000);
+
+test("真实 104 动态迁移：本人 LIVE 已登记、源端有帧，但被撤者权限过滤", async () => {
+  const stages = await membershipNotificationTrace("filter");
+  expect(stages).toEqual(expect.arrayContaining(["member_registered", "remove_ack", "source_frame", "member_query_empty"]));
+  expect(stages).not.toContain("member_frame");
+  expect(stages).not.toContain("removed");
+}, 20_000);
+
+test("诊断：旧代码隐藏标签页会主动暂停本人 LIVE，源端有帧也不能收到", async () => {
+  const stages = await membershipNotificationTrace("background");
+  expect(stages).toEqual(expect.arrayContaining(["member_registered", "member_paused", "remove_ack", "source_frame"]));
+  expect(stages).not.toContain("member_frame");
+  expect(stages).not.toContain("removed");
+}, 20_000);
+
+test("本人专用的无内容唤醒、异主体隔离、事务取消及非控制面拒写", async () => {
+  const fixture = await setupFixture("ws_membership_signal_prototype", true);
+  await fixture.root.query(`
+    CREATE user:other SET subject = 'other-sub', email = 'other@example.test',
+      kind = 'human', is_admin = false;
+  `).collect();
+  const clientFor = async (subject: string) => {
+    const conn = new Surreal();
+    opened.push(conn);
+    await conn.connect(fixture.url);
+    await conn.authenticate(await jwt(fixture, subject, "participant"));
+    return conn;
+  };
+  const [member, other, admin] = await Promise.all([
+    clientFor("member-sub"), clientFor("other-sub"), adminConn(fixture),
+  ]);
+  const target = new RecordId(WORKSPACE_MEMBER_RECHECK, "member-sub");
+  const table = new Table(WORKSPACE_MEMBER_RECHECK);
+  const [definition] = await fixture.root.query<[{ accesses: Record<string, string> }]>("INFO FOR DB;").collect();
+  const otherWorkspace = "ws_membership_elsewhere";
+  await fixture.root.query(`DEFINE DATABASE ${otherWorkspace};`).collect();
+  const alt = await fixture.root.forkSession();
+  try {
+    await alt.use({ namespace: fixture.namespace, database: otherWorkspace });
+    const files = await loadTemplateScripts();
+    for (const file of files.filter(({ version }) => version === 2 || version === 105)) await alt.query(file.sql).collect();
+    await alt.query(definition.accesses.participant!).collect();
+    await alt.query(`CREATE user:member SET subject = 'member-sub', email = 'member@example.test',
+      kind = 'human', is_admin = false;`).collect();
+  } finally { await alt.closeSession(); }
+  const elsewhere = new Surreal();
+  opened.push(elsewhere);
+  await elsewhere.connect(fixture.url);
+  await elsewhere.authenticate(await jwt({ ...fixture, database: otherWorkspace }, "member-sub", "participant"));
+
+  const [sourceLive, ownLive, otherLive, elsewhereLive] = await Promise.all([
+    fixture.root.live(table).fields("revision").where(eq("id", target)),
+    member.live(table).fields("revision").where(eq("id", target)),
+    other.live(table).fields("revision").where(eq("id", target)),
+    elsewhere.live(table).fields("revision").where(eq("id", target)),
+  ]);
+  const marks: { stage: string; at: number }[] = [];
+  const mark = (stage: string) => marks.push({ stage, at: performance.now() });
+  const seen = (stage: string) => marks.some(x => x.stage === stage);
+  const revisions: string[] = [];
+  const off = [sourceLive.subscribe(({ value }) => { mark("source_frame"); revisions.push(String(value.revision)); }),
+    ownLive.subscribe(({ value }) => { mark("own_frame"); revisions.push(String(value.revision)); }),
+    otherLive.subscribe(() => mark("other_frame")), elsewhereLive.subscribe(() => mark("other_workspace_frame"))];
+  try {
+    mark("all_registered");
+    const updateHint = "UPSERT $target SET revision = rand::uuid(), expires_at = time::now() + 2h RETURN NONE;";
+    for (const wrong of [member, other, admin]) {
+      await wrong.query(updateHint, { target }).collect().catch(() => undefined);
+    }
+    expect(await fixture.root.query("SELECT id FROM $target;", { target }).collect()).toEqual([[]]);
+    const event = crypto.randomUUID();
+    const params = { targetSubject: "member-sub", revision: event };
+    await fixture.root.query(`BEGIN TRANSACTION; ${WRITE_MEMBER_RECHECK} CANCEL TRANSACTION;`, params)
+      .collect().catch(() => undefined);
+    await Bun.sleep(330);
+    expect(marks.map(x => x.stage)).toEqual(["all_registered"]);
+    expect(await fixture.root.query("SELECT id FROM $target;", { target }).collect()).toEqual([[]]);
+    mark("remove_start");
+    await fixture.root.query(`BEGIN TRANSACTION; UPDATE user:member SET disabled_at = time::now();
+      ${WRITE_MEMBER_RECHECK} COMMIT TRANSACTION;`, params).collect();
+    mark("remove_ack");
+    await waitFor(async () => seen("source_frame") && seen("own_frame"));
+    expect(revisions).toEqual([event, event]);
+    expect(seen("other_frame")).toBe(false);
+    expect(seen("other_workspace_frame")).toBe(false);
+    const data = "SELECT id FROM $target;";
+    expect((await member.query(data, { target }).collect())[0]).toHaveLength(1);
+    expect(await other.query(data, { target }).collect()).toEqual([[]]);
+    // An actual database Owner can read reserved metadata under native
+    // system RBAC. Do not confuse client application isolation with this role.
+    expect((await admin.query(data, { target }).collect())[0]).toHaveLength(1);
+    expect(await elsewhere.query(data, { target }).collect()).toEqual([[]]);
+    expect(await other.query("SELECT id FROM workspace_member_recheck;").collect()).toEqual([[]]);
+    expect(await member.query("SELECT id FROM user WHERE id = fn::current_user();").collect()).toEqual([[]]);
+    console.log("P2_SIGNAL_PROTOTYPE", JSON.stringify({ event, stages: marks.map(({ stage, at }) => ({ stage, ms: Math.round((at-marks[0]!.at)*10)/10 })) }));
+  } finally {
+    off.forEach(stop => stop());
+    await Promise.allSettled([sourceLive.kill(), ownLive.kill(), otherLive.kill(), elsewhereLive.kill()]);
+  }
+}, 30_000);
+
+test("管理员页面只收本人提醒，真实 JWT Owner 降级或移除均可收起", async () => {
+  const fixture = await setupFixture("ws_membership_admin_signal", true);
+  await fixture.root.query(`
+    CREATE user:removed_admin SET email = 'remove-owner@example.test', subject = 'remove-owner',
+      kind = 'human', is_admin = true;
+  `).collect();
+  const subjects = ["owner-sub", "remove-owner"] as const;
+  const changes: { subject: typeof subjects[number]; reason: MembershipChange; at: number }[] = [];
+  const checks: typeof subjects[number][] = [];
+  const ready = new Set<typeof subjects[number]>();
+  const watches = await Promise.all(subjects.map(async (subject) => {
+    const proxy = createSurrealClient({ factory: () => createBrowserConn(new Surreal() as never) });
+    const direct = await proxy.connectSurreal({
+      url: fixture.url, namespace: fixture.namespace, dbName: fixture.database,
+      rawToken: await jwt(fixture, subject, "admin"),
+    });
+    opened.push(direct);
+    const conn: SurrealConn = {
+      ...direct,
+      get status() { return direct.status; },
+      liveTable(table, receive, options) {
+        return direct.liveTable(table, receive, { ...options, onSubscribed(resumed) {
+          ready.add(subject);
+          options?.onSubscribed?.(resumed);
+        }});
+      },
+    };
+    return monitorMembership(conn, subject, "admin", (reason) => changes.push({ subject, reason, at: performance.now() }),
+      async () => {
+        checks.push(subject);
+        const [[member]] = await fixture.root.query<[{ disabled_at?: unknown; is_admin: boolean }[]]>(
+          "SELECT disabled_at, is_admin FROM user WHERE subject = $subject LIMIT 1;", { subject },
+        ).collect();
+        return !member || member.disabled_at != null ? "removed" : member.is_admin ? "admin" : "participant";
+      });
+  }));
+
+  try {
+    await waitFor(async () => ready.size === 2);
+    const write = (targetSubject: string, action: string) => fixture.root.query(
+      `BEGIN TRANSACTION; ${action} ${WRITE_MEMBER_RECHECK} COMMIT TRANSACTION;`,
+      { targetSubject, revision: crypto.randomUUID() },
+    ).collect();
+    await write("member-sub", "");
+    await Bun.sleep(300);
+    expect(checks).toEqual([]);
+    expect(changes).toEqual([]);
+    const demoteStart = performance.now();
+    await write("owner-sub", "UPDATE user:owner SET is_admin = false;");
+    await waitFor(async () => changes.length === 1);
+    expect(changes[0]).toMatchObject({ subject: "owner-sub", reason: "demoted" });
+    expect(changes[0]!.at - demoteStart).toBeLessThan(10_000);
+    expect(checks).toEqual(["owner-sub"]);
+
+    const removeStart = performance.now();
+    await write("remove-owner", "UPDATE user:removed_admin SET disabled_at = time::now();");
+    await waitFor(async () => changes.length === 2);
+    expect(changes[1]).toMatchObject({ subject: "remove-owner", reason: "removed" });
+    expect(changes[1]!.at - removeStart).toBeLessThan(10_000);
+    expect(checks).toEqual(["owner-sub", "remove-owner"]);
+    console.log("P2_ADMIN_ISOLATED", {
+      unrelatedAdminChecks: 0, demotedMs: Math.round(changes[0]!.at - demoteStart), removedMs: Math.round(changes[1]!.at - removeStart),
+    });
+  } finally {
+    for (const watch of watches) watch.stop();
+  }
+}, 35_000);

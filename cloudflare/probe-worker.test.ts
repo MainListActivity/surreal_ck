@@ -1,6 +1,7 @@
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import { applyOutcome, runAvailabilityChecks, runChecksWithConfirmation, shouldRunIdpAvailabilityCheck } from "./probe-worker";
-import type { CheckResult } from "./probe-worker";
+import { applyLoginEntryOutcome, applyOutcome, checkLoginEntry, runAvailabilityChecks, runChecksWithConfirmation, shouldRunIdpAvailabilityCheck, shouldRunLoginEntryCheck } from "./probe-worker";
+import type { CheckResult, LoginEntryCheckResult, ProbeState } from "./probe-worker";
 
 // 注意：probe-worker.ts 顶层引用 KVNamespace 类型；测试运行前由 tsconfig 的 workers-types 提供。
 // 使用纯状态机和隔离网络桩，不触网。
@@ -404,5 +405,106 @@ describe("security-scan 36 小时新鲜度看门狗", () => {
     expect(alerts).toHaveLength(1);
     expect(alerts[0]?.key).toBe("security-scan-freshness:ma_hono");
     expect(alerts[0]?.detail).toMatchObject({ failures: 1, threshold: 2 });
+  });
+});
+
+describe("匿名登录入口独立拨测", () => {
+  const ray = "0123456789abcdef-SJC";
+  const document = '<html><div id="app"></div><script src="/assets/main-test.js"></script></html>';
+
+  test("D1 schema 可重复应用；登录诊断与既有状态/历史隔离", async () => {
+    const sql = await Bun.file(new URL("./probe-schema.sql", import.meta.url)).text();
+    const d1 = new Database(":memory:");
+    try {
+      d1.exec(sql);
+      d1.exec("INSERT INTO probe_runs (ts, ok, failures, contract_run, alerts_sent) VALUES (1, 1, 0, 0, '[]')");
+      d1.exec(sql);
+      d1.run("INSERT INTO probe_login_checks (ts, kind, status, cf_ray, latency_ms) VALUES (?, ?, ?, ?, ?)",
+        [2, "http_status", 503, ray, 42]);
+      expect(d1.query("SELECT kind, status FROM probe_login_checks").get()).toEqual({ kind: "http_status", status: 503 });
+      expect(d1.query("SELECT count(*) AS n FROM probe_runs").get()).toEqual({ n: 1 });
+      expect(() => d1.run("INSERT INTO probe_login_checks VALUES (3, 'raw_error', 500, NULL, 0)")).toThrow();
+    } finally {
+      d1.close();
+    }
+  });
+
+  test("每 10 分钟只查站点静态登录文档，不跟跳转或发送凭据", async () => {
+    expect([0, 5, 10, 15, 20, 25, 55].map(min =>
+      shouldRunLoginEntryCheck(new Date(Date.UTC(2026, 11, 16, 4, min))))).toEqual([false, true, false, true, false, true, true]);
+    const checked = await checkLoginEntry(async (input, init) => {
+      expect(input).toBe("https://l.maplayer.top/auth/login");
+      expect(init?.credentials).toBe("omit");
+      expect(init?.method).toBe("GET");
+      expect(init?.redirect).toBe("manual");
+      expect(new Headers(init?.headers).has("cookie")).toBe(false);
+      expect(new Headers(init?.headers).has("authorization")).toBe(false);
+      return new Response(document, { headers: { "content-type": "text/html", "cf-ray": ray } });
+    });
+    expect(checked).toMatchObject({ name: "app-login-entry", ok: true, kind: "ok", status: 200, cfRay: ray });
+  });
+
+  test("503、跳转和不合法的 200 HTML 都失败，不持久化正文/跳转位置/伪造 Ray", async () => {
+    const status503 = await checkLoginEntry(async () => new Response("SYNTHETIC_PRIVATE_BODY", {
+      status: 503, headers: { "cf-ray": ray },
+    }));
+    expect(status503).toMatchObject({ ok: false, kind: "http_status", status: 503, cfRay: ray });
+    expect(JSON.stringify(status503)).not.toContain("SYNTHETIC_PRIVATE_BODY");
+    const redirect = await checkLoginEntry(async () => new Response(null, {
+      status: 302, headers: { "cf-ray": "SYNTHETIC_INVALID_RAY", location: "https://example.invalid/private" },
+    }));
+    expect(redirect).toMatchObject({ ok: false, kind: "http_status", status: 302, cfRay: null });
+    expect(JSON.stringify(redirect)).not.toContain("SYNTHETIC_INVALID_RAY");
+    expect(JSON.stringify(redirect)).not.toContain("private");
+    const malformed = await checkLoginEntry(async () => new Response("<html>generic fallback</html>", {
+      headers: { "content-type": "text/html" },
+    }));
+    expect(malformed).toMatchObject({ ok: false, kind: "invalid_document", status: 200 });
+  });
+
+  test("仅 CSS、伪挂载点、过大响应不能替代可启动的登录文档", async () => {
+    for (const body of [
+      '<div id="app"></div><link href="/assets/main.css">',
+      '<div data-id="app"></div><script src="/assets/a.js"></script>',
+      document + "x".repeat(512 * 1024),
+    ]) {
+      const checked = await checkLoginEntry(async () => new Response(body, { headers: { "content-type": "text/html" } }));
+      expect(checked).toMatchObject({ ok: false, status: 200, kind: "invalid_document" });
+    }
+  });
+
+  test("网络中断、超时分别归类，且都不泄露原始异常", async () => {
+    const failed = await checkLoginEntry(async () => { throw new TypeError("SYNTHETIC_PRIVATE_ERROR"); });
+    expect(failed).toMatchObject({ ok: false, kind: "transport", status: null, cfRay: null });
+    const timedOut = await checkLoginEntry(async () => { throw new DOMException("SYNTHETIC_PRIVATE_ERROR", "TimeoutError"); });
+    expect(timedOut).toMatchObject({ ok: false, kind: "timeout", status: null, cfRay: null });
+    expect(JSON.stringify([failed, timedOut])).not.toContain("SYNTHETIC_PRIVATE_ERROR");
+  });
+
+  test("复核后才报公司事件；未抽样或其他页面成功不会误报恢复；新故障用新键", async () => {
+    const s = Object.assign(state(), { loginEntry: {
+      consecutiveFailures: 0, incidentOpen: false, incidentStartedAt: null, firstFailureAt: null,
+      incidentAlert: null, incidentAlertDelivered: false, pendingRecoveryAlert: null,
+    } }) as unknown as ProbeState;
+    let ts = Date.parse("2026-12-16T04:25:00Z");
+    const sample = (ok: boolean): LoginEntryCheckResult => ({
+      name: "app-login-entry", observedAt: (ts += 15000), latencyMs: 20,
+      kind: ok ? "ok" : "http_status", status: ok ? 200 : 503, cfRay: ray, ok,
+    });
+    expect(applyLoginEntryOutcome(s, [sample(false), sample(true)])).toEqual([]);
+    const failed = [sample(false), sample(false)];
+    const first = applyLoginEntryOutcome(s, failed);
+    expect(first.map(alert => alert.key)).toEqual([`production-external-probe:login-entry:${failed[0]!.observedAt}`]);
+    expect(first[0]).toMatchObject({ source: "surreal-ck-host", severity: "critical", detail: { threshold: 2 } });
+    expect(JSON.stringify(first)).not.toContain(ray); // Ray remains in the restricted diagnostic surface.
+    applyOutcome(s, results(true), new Date(ts));
+    expect(applyLoginEntryOutcome(s, [])).toEqual([]);
+    expect(s.loginEntry.incidentOpen).toBe(true);
+    expect(applyLoginEntryOutcome(s, [sample(false), sample(false)])).toEqual([]);
+    const recovered = applyLoginEntryOutcome(s, [sample(true)]);
+    expect(recovered.map(alert => alert.key)[0]).toStartWith(first[0]!.key + ":recovery:");
+    expect(applyLoginEntryOutcome(s, [sample(true)])).toEqual([]);
+    const next = applyLoginEntryOutcome(s, [sample(false), sample(false)]);
+    expect(next[0]!.key).not.toBe(first[0]!.key);
   });
 });

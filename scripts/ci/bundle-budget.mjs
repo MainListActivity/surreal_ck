@@ -69,6 +69,64 @@ function collect(file, seen) {
   }
   for (const dep of modules.get(file).imports) collect(dep, seen);
 }
+// 公开申报首包预算：HTML 已有可填写字段。不能靠 Vite 增加阻塞样式、字体或应用预加载。
+const claimDocument = readFileSync(resolve(dist, "claims-start.html"));
+const claimHtml = claimDocument.toString("utf8");
+const redirects = readFileSync(resolve(dist, "_redirects"), "utf8").split(/\r?\n/u)
+  .map(line => line.trim().split(/\s+/u));
+for (const route of ["/claims/:slug/:token", "/claims/:slug/:token/"]) {
+  const rule = redirects.find(([source]) => source === route);
+  // Pages clean URL 会另外跳转 .html，令地址栏的邀请路径失效。
+  if (rule?.length !== 3 || rule[1] !== "/claims-start" || rule[2] !== "200") {
+    failures.push("申报 Pages 规则须 200 重写至无扩展名的 /claims-start：" + route);
+  }
+}
+const claimScripts = [...claimHtml.matchAll(/<script\b[^>]*\bsrc="([^"]+)"[^>]*>/giu)];
+const claimLinks = [...claimHtml.matchAll(/<link\b[^>]*\bhref="([^"]+)"[^>]*>/giu)];
+const claimSource = claimScripts[0]?.[1];
+if (claimScripts.length !== 1 || !claimSource || !/^\/assets\/claims-[\w-]+\.js$/u.test(claimSource)
+    || !/\btype="module"/u.test(claimScripts[0][0])) {
+  failures.push("申报静态首包只能引用一个非阻塞 module 入口");
+}
+for (const [tag, ref] of claimLinks) {
+  if (ref === "data:," && /\brel="icon"/u.test(tag)) continue;
+  if (/^\/assets\/(modulepreload-polyfill|preload-helper)-[\w-]+\.js$/u.test(ref)
+      && /\brel="modulepreload"/u.test(tag)) continue;
+  failures.push("申报静态首包不允许预拉样式、字体和业务分包");
+}
+const claimStyles = [...claimHtml.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/giu)].map(match => match[1]).join("\n");
+if (/<(?:img|iframe|video|audio|object|embed)\b/iu.test(claimHtml) || /@import|@font-face|\burl\s*\(/iu.test(claimStyles)
+    || !/data-claim-identity="name"/u.test(claimHtml) || !/data-claim-identity="code"/u.test(claimHtml)) {
+  failures.push("申报静态首包应仅包含可填写输入，不加载外部媒体或样式");
+}
+check("申报 HTML (gzip)", gzipSync(claimDocument).length, 3 * 1024);
+if (claimSource?.startsWith("/assets/")) {
+  const staticModules = new Set();
+  collect(resolve(dist, "." + claimSource), staticModules);
+  let total = gzipSync(claimDocument).length;
+  for (const file of staticModules) {
+    if (!/^(claims|modulepreload-polyfill|preload-helper)-[\w-]+\.js$/u.test(basename(file))) {
+      failures.push("申报静态首包的同步 JS 不能包含业务分包：" + basename(file));
+    }
+    total += modules.get(file).gzip;
+  }
+  check("申报首包 HTML + 同步 JS (gzip)", total, 6 * 1024);
+}
+const claimHydration = assets.find(name => /^claims-startup-[\w-]+\.js$/u.test(name));
+if (!claimHydration) failures.push("缺少申报独立接管入口");
+else {
+  const portalModules = new Set();
+  collect(resolve(dist, "assets", claimHydration), portalModules);
+  let total = 0;
+  for (const file of portalModules) {
+    if (/^(App|EditorScreen|AiDrawer|MeetingScreen|WorkspaceScreen|auth|data-table-runtime|livekit-client|xlsx)-/u.test(basename(file))) {
+      failures.push("申报接管不应同步引入工作区、登录、表格、AI 或会议：" + basename(file));
+    }
+    total += modules.get(file).gzip;
+  }
+  check("申报接管同步 JS (gzip)", total, 210 * 1024);
+}
+
 function checkRoute(route, budgetKiB) {
   const screen = assets.find((f) => f.startsWith(route + "-") && f.endsWith(".js"));
   if (!screen) return failures.push("缺少独立路由分包 " + route);

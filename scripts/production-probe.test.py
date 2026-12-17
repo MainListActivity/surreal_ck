@@ -88,6 +88,25 @@ class ValidationTests(unittest.TestCase):
         with self.assertRaises(probe.ProbeError):
             probe.extract_asset_path("<html>no asset</html>")
 
+    def test_login_probe_uses_only_anonymous_html_and_fixed_failure_metadata(self):
+        url = "https://app.example.invalid/auth/login"
+        ray = "0123456789abcdef-SJC"
+        for code, headers, body, expected in (
+            (200, {"Content-Type": "text/html"}, b'<div id="app"></div><script src="/assets/a.js"></script>', None),
+            (503, {"CF-Ray": ray}, b'PRIVATE_BODY', f"http_status=503 cf_ray={ray}"),
+            (302, {"Location": "https://idp.invalid/authorize"}, b'PRIVATE_BODY', "http_status=302"),
+            (200, {"Content-Type": "text/html"}, b'PRIVATE_BODY', "invalid_document"),
+            (200, {"Content-Type": "text/html"}, b'<div id="app"></div><link href="/assets/a.css">', "invalid_document"),
+            (200, {"Content-Type": "text/html"}, b'<div data-id="app"></div><script src="/assets/a.js">', "invalid_document"),
+        ):
+            with mock.patch.object(probe, "fetch", return_value=probe.FetchResponse(code, headers, body, url)) as request:
+                actual = probe.check_login_entry("https://app.example.invalid")
+                self.assertEqual(actual.ok, expected is None)
+                self.assertEqual(actual.error, expected)
+                request.assert_called_once_with(url, accept="text/html")
+        with mock.patch.object(probe, "fetch", side_effect=probe.ProbeError("PRIVATE_BODY")):
+            self.assertEqual(probe.check_login_entry("https://app.example.invalid").error, "transport")
+
     def test_websocket_accept_rfc_vector(self):
         self.assertEqual(
             probe.websocket_accept("dGhlIHNhbXBsZSBub25jZQ=="),

@@ -87,7 +87,10 @@ describe("explicit Pro trial service", () => {
 
   test("preview is server-clocked, seven UTC days, no creation or grant", async () => {
     const h = harness({ kind: "slug-conflict" });
-    expect(await h.service.preview("owner", "test")).toMatchObject({ durationDays: 7, timezone: "UTC", endsAt: claim.endsAt, fixture: true, researchRate: 2 });
+    expect(await h.service.preview("owner", "test")).toMatchObject({
+      durationDays: 7, timezone: "UTC", endsAt: claim.endsAt, fixture: true, researchRate: 2,
+      excludes: ["专业模块", "自动充值和自动转付费"],
+    });
     expect(h.calls).toHaveLength(0); expect(h.finishes).toHaveLength(0);
   });
   test("creator receives pinned server context, not customer-selected product or duration", async () => {

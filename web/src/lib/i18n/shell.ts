@@ -6,6 +6,8 @@ import { shellZh, type ShellMessages } from "./shell.zh";
 export const shellCatalog = messageScope(shellZh, shellEn);
 export const claimsPortalShellCatalog = messageScope(shellZh, shellEn, claimsPortalLocale);
 
-export function signInErrorText(detail: string, language: Locale, copy: ShellMessages): string {
-  return language === "zh" ? detail : copy.loginError;
+export function signInErrorText(detail: string, language: Locale, copy: ShellMessages, temporary = false): string {
+  if (temporary) return copy.loginTemporarilyUnavailable;
+  // This fixed legacy message is safe; never render arbitrary upstream HTML, descriptions, or request details.
+  return language === "zh" && detail === shellZh.loginAuthorizationExpired ? copy.loginAuthorizationExpired : copy.loginError;
 }
