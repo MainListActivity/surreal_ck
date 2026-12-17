@@ -12,7 +12,7 @@ ExecStart=/usr/bin/podman run --rm --name surrealdb-%i --pull=never --network=ho
   --user=65532:65532 --cap-drop=ALL --security-opt=no-new-privileges \
   --cgroups=no-conmon --attach=stdout --log-driver=journald --log-opt=tag=surrealdb-%i \
   --memory=${SURREAL_BG_MEMORY} --memory-swap=${SURREAL_BG_MEMORY} --image-volume=ignore \
-  --env-file=${SURREAL_BG_ENV_FILE} \
+  --env-file=${SURREAL_BG_ENV_FILE} --env-file=/etc/surrealdb/blue-green/%i.extra.env \
   --mount ${SURREAL_BG_MOUNT_TLS} --mount ${SURREAL_BG_MOUNT_LOGS} \
   --env=SURREAL_TIKV_TLS_CA_PATH=/tls/ca.pem --env=SURREAL_TIKV_TLS_CERT_PATH=/tls/tls.pem \
   --env=SURREAL_TIKV_TLS_KEY_PATH=/tls/tls.key \
@@ -24,3 +24,6 @@ ExecStart=/usr/bin/podman run --rm --name surrealdb-%i --pull=never --network=ho
 ExecStop=/usr/bin/podman stop -t 30 surrealdb-%i
 TimeoutStopSec=45s
 Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
