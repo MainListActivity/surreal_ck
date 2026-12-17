@@ -298,6 +298,7 @@ describe("WorkspaceScopeModule.switchWorkspace consistency & drift", () => {
     const result = await module.switchWorkspace({
       subject: "user-123",
       workspaceSlug: "abc",
+      emailVerified: true,
     });
 
     expect(result).toEqual({
@@ -337,6 +338,7 @@ describe("WorkspaceScopeModule.switchWorkspace consistency & drift", () => {
       subject: "user-123",
       email: "ada@example.test",
       workspaceSlug: "abc",
+      emailVerified: true,
     });
 
     expect(result).toEqual({
@@ -421,6 +423,7 @@ describe("WorkspaceScopeModule disabled member filtering", () => {
     const db = new ScopedFakeDb("ws_previous");
     db.rowsByDatabase._system = [
       {
+        subject: "user-123",
         db_name: "ws_abc",
         role: "participant",
         workspace: { ...GATE_ELIGIBLE_WORKSPACE, slug: "abc", name: "ABC" },
@@ -522,6 +525,7 @@ describe("WorkspaceScopeModule disabled member filtering", () => {
         dbName: "ws_invited",
         role: "participant",
         lastSelectedAt: null,
+        pending: true,
       },
     ]);
   });

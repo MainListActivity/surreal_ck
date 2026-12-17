@@ -145,12 +145,12 @@ function makeDeps(subject = "x") {
   };
 }
 
-function makeUser(subject: string, email: string, rawScope?: { db: string; ac: string }) {
+function makeUser(subject: string, email: string, rawScope?: { db: string; ac: string }, opts?: { emailVerified?: boolean }) {
   const exp = Math.floor(Date.now() / 1000) + 600;
   return {
     subject, email, rawToken: "raw-token",
     raw: {
-      exp, iss: "i", sub: subject,
+      exp, iss: "i", sub: subject, email_verified: opts?.emailVerified ?? true,
       ...(rawScope ? { ns: "main", db: rawScope.db, ac: rawScope.ac, RL: [rawScope.ac === "admin" ? "Owner" : "Editor"] } : {}),
     },
   };
@@ -275,4 +275,76 @@ localTest("登记有效但库内用户已停用：标 inactive，不拖垮其余
   const inactive = result.workspaces.find((w) => w.slug === "slug-b");
   expect(good?.availability).toBeUndefined();
   expect(inactive?.availability).toBe("inactive");
+});
+
+localTest("listOnly 不写任何数据：登记行与库内用户逐字段不变，待加入行标 pending", async () => {
+  const email = "s5@example.test";
+  const subject = "s5-sub";
+  await plantBoundMembership("ws_sa", "slug-a", email, subject);
+  await plantUnboundInvite("ws_sb", "slug-b", email);
+  const snap = async () => {
+    const system = await getDbSession("_system");
+    const index = await system.query(
+      "SELECT subject, email, db_name, role, disabled_at, last_selected_at, joined_at FROM user_workspace_index WHERE email = $email ORDER BY db_name;",
+      { email },
+    );
+    const usersA = await (await getDbSession("ws_sa")).query("SELECT email, subject, kind, is_admin, disabled_at FROM user ORDER BY email;");
+    const usersB = await (await getDbSession("ws_sb")).query("SELECT email, subject, kind, is_admin, disabled_at FROM user ORDER BY email;");
+    return JSON.stringify([index, usersA, usersB]);
+  };
+  const before = await snap();
+  const deps = makeDeps(subject);
+  const user = makeUser(subject, email);
+  const result = await startWorkspaceSession({ user, listOnly: true }, deps);
+  expect(result.kind).toBe("choices");
+  if (result.kind !== "choices") throw new Error("unreachable");
+  const pendingRow = result.workspaces.find((w) => w.slug === "slug-b");
+  expect(pendingRow?.pending).toBe(true);
+  expect(result.workspaces.find((w) => w.slug === "slug-a")?.pending).toBeUndefined();
+  expect(await snap()).toBe(before);
+  await (await getDbSession("_system")).query("DELETE user_workspace_index WHERE email = $email;", { email });
+  await (await getDbSession("ws_sb")).query("DELETE user WHERE email = $email;", { email });
+});
+
+localTest("降级管理员不得沿用旧票：库内已降为成员，断言重签新票且角色为 participant", async () => {
+  const email = "s6@example.test";
+  const subject = "s6-sub";
+  // 登记行仍是 admin（纠正前），票面也是 admin；库内 user 已降级 is_admin=false
+  const system = await getDbSession("_system");
+  await system.query(`INSERT INTO user_workspace_index {
+    subject: $subject, email: $email, workspace: (SELECT VALUE id FROM ONLY workspace WHERE slug = 'slug-a' LIMIT 1),
+    db_name: "ws_sa", role: "admin", disabled_at: NONE, joined_at: time::now()
+  };`, { email, subject });
+  await (await getDbSession("ws_sa")).query(
+    `CREATE user CONTENT { email: $email, subject: $subject, kind: "human", is_admin: false, disabled_at: NONE };`,
+    { email, subject },
+  );
+  const deps = makeDeps(subject);
+  // 登录票带 admin scope——降级前的旧票
+  const user = makeUser(subject, email, { db: "ws_sa", ac: "admin" });
+  const result = await startWorkspaceSession({ user }, deps);
+  expect(result.kind).toBe("selected");
+  if (result.kind !== "selected") throw new Error("unreachable");
+  // 不得沿用旧票（ticket: null 意味着浏览器继续用 admin 票）
+  expect(result.ticket).not.toBeNull();
+  expect(result.target.role).toBe("participant");
+  await system.query("DELETE user_workspace_index WHERE email = $email;", { email });
+  await (await getDbSession("ws_sa")).query("DELETE user WHERE email = $email;", { email });
+});
+
+localTest("email_verified 非 true 不按邮箱绑定：未验证邮箱证明不了受邀人持有该邮箱", async () => {
+  const email = "s7@example.test";
+  await plantUnboundInvite("ws_sa", "slug-a", email);
+  const deps = makeDeps("s7-sub");
+  const user = makeUser("s7-sub", email, undefined, { emailVerified: false });
+  const error = await expectStartupError(startWorkspaceSession({ user }, deps));
+  expect(error).not.toBeNull();
+  expect([403, 409, 503]).toContain(error?.status);
+  // 未写入任何绑定
+  const users = await (await getDbSession("ws_sa")).query(
+    "SELECT subject FROM user WHERE email = $email;", { email },
+  ) as Array<Array<{ subject?: string }>>;
+  expect(users[0]?.[0]?.subject).toBeUndefined();
+  await (await getDbSession("_system")).query("DELETE user_workspace_index WHERE email = $email;", { email });
+  await (await getDbSession("ws_sa")).query("DELETE user WHERE email = $email;", { email });
 });

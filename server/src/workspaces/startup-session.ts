@@ -66,6 +66,7 @@ export async function startWorkspaceSession({ user, workspaceSlug, listOnly }: {
     try {
       const result = await deps.workspaceScope.switchWorkspace({
         subject: user.subject, email: user.email, dbName,
+        emailVerified: user.raw.email_verified === true,
       });
       if (result.kind === "switched" && result.scope.db === dbName) return result.scope;
     } catch {
@@ -73,14 +74,23 @@ export async function startWorkspaceSession({ user, workspaceSlug, listOnly }: {
     }
     return null;
   };
-  const assertCurrentMember = async (scope: SurrealTokenScope, workspaceSlug?: string) => {
+  /**
+   * 核验当前成员。返回 changed：核验过程中登记角色被纠正（如管理员已被降级），
+   * 意味着票面角色失真——调用方不得沿用旧票。
+   * allowBind: false 为严格模式（换票后复核）：不再尝试绑定，角色不一致即拒绝——
+   * 新签发后的第二次核验不能再接受角色变化，否则纠正循环可以无限放大权限。
+   */
+  const verifyCurrentMember = async (scope: SurrealTokenScope, workspaceSlug?: string, opts?: { allowBind?: boolean }): Promise<{ changed: boolean }> => {
+    const allowBind = opts?.allowBind !== false;
     let state = await currentRole(scope.db);
     let expected = scope.ac;
-    if (state !== expected) {
+    let changed = false;
+    if (state !== expected && allowBind) {
       const bound = await bindPendingInvite(scope.db);
       if (bound) {
         expected = bound.ac;
         state = await currentRole(scope.db);
+        if (bound.ac !== scope.ac) changed = true;
       }
     }
     if (state === "unknown") {
@@ -101,6 +111,7 @@ export async function startWorkspaceSession({ user, workspaceSlug, listOnly }: {
     }
     if (state !== expected) throw forbidden();
     assertUnexpired();
+    return { changed };
   };
   const { workspaces, canCreate } = await deps.workspaceScope.listWorkspaces({ subject: user.subject, email: user.email });
   let target = workspaceSlug !== undefined
@@ -120,19 +131,15 @@ export async function startWorkspaceSession({ user, workspaceSlug, listOnly }: {
         const item = workspaces[index]!;
         if (slugCounts.get(item.slug) !== 1 || !isWorkspaceScopeTarget(item.dbName)) continue;
         try {
-          let proof = await deps.workspaceScope.resolveStartupChoice({
+          // 待加入邀请只读展示——列名单不写任何数据（绑定会改写登记行和
+          // last_selected_at，打乱默认工作区顺序）；用户选中后才在切库路径绑定。
+          if (item.pending) {
+            checked[index] = item;
+            continue;
+          }
+          const proof = await deps.workspaceScope.resolveStartupChoice({
             subject: user.subject, dbName: item.dbName, workspaceSlug: item.slug,
           });
-          if (proof.kind !== "active" && user.email) {
-            // 待绑定邀请不出现在选择器里用户就不知道自己被邀请了：
-            // 先走 switchWorkspace 的校验绑定，再用同一证明复核。
-            const bound = await bindPendingInvite(item.dbName);
-            if (bound) {
-              proof = await deps.workspaceScope.resolveStartupChoice({
-                subject: user.subject, dbName: item.dbName, workspaceSlug: item.slug,
-              });
-            }
-          }
           if (proof.kind === "active" && proof.scope.db === item.dbName && proof.scope.ac === item.role) {
             checked[index] = item;
           } else if (proof.kind === "member-missing") {
@@ -151,7 +158,7 @@ export async function startWorkspaceSession({ user, workspaceSlug, listOnly }: {
     assertUnexpired();
     const choices = checked.filter((item): item is WorkspaceListItem => item !== undefined);
     if (listOnly || choices.length > 1) return { kind: "choices", workspaces: choices };
-    target = choices[0] && choices[0].availability === undefined ? choices[0] : undefined;
+    target = choices[0] && choices[0].availability === undefined && !choices[0].pending ? choices[0] : undefined;
     if (!target && choices.length === 1 && choices[0]) {
       // 唯一工作区也无法核验/已停用：仍把状态交给前端展示，不裸 503。
       return { kind: "choices", workspaces: choices };
@@ -169,11 +176,13 @@ export async function startWorkspaceSession({ user, workspaceSlug, listOnly }: {
     // 已有目标票依然查本库的当前成员；不重签、不触碰 last_selected_at。
     // Do not pass through the renewal-only admin/quota policy. The current intra-workspace
     // ticket is not exchanged here; the existing write-state and read-only rules still apply.
-    await assertCurrentMember(oldScope, target.slug);
-    return { kind: "selected", target, ticket: null };
+    const verdict = await verifyCurrentMember(oldScope, target.slug);
+    if (!verdict.changed) return { kind: "selected", target, ticket: null };
+    // 角色已纠正（如管理员被降级）：旧票角色失真，不得沿用——落到重签路径发新角色的票。
   }
   const result = await deps.workspaceScope.switchWorkspace({
     subject: user.subject, email: user.email, workspaceSlug: target.slug,
+    emailVerified: user.raw.email_verified === true,
   });
   if (result.kind === "forbidden") throw forbidden();
   if (result.kind === "drift" || result.scope.db !== target.dbName) throw drift();
@@ -193,7 +202,8 @@ export async function startWorkspaceSession({ user, workspaceSlug, listOnly }: {
   }
   // When the IdP call was in flight, membership might have changed. The short ticket
   // only leaves the origin if the independently read live workspace role still agrees.
-  await assertCurrentMember(result.scope, target.slug);
+  // 严格模式：新签发后的第二次核验不接受角色再变化（不再绑定、不再纠正）。
+  await verifyCurrentMember(result.scope, target.slug, { allowBind: false });
   if (issued.exp <= now()) throw invalidTicket();
   return { kind: "selected", target: { ...target, role: result.scope.ac }, ticket: token };
 }

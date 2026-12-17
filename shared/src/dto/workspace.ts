@@ -15,6 +15,8 @@ export type WorkspaceListItem = {
    * unverifiable：该库暂时无法核验（读取失败/配额门态不确定），可单独重查；
    * inactive：登记有效但库内用户已停用或不存在——不是成员，重试无意义。 */
   availability?: "unverifiable" | "inactive";
+  /** 待加入：登记行按邮箱落在名单、subject 未绑。只读展示，选中后才绑定。 */
+  pending?: true;
 };
 
 /** `GET /api/session/workspaces` */

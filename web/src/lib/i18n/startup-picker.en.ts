@@ -9,6 +9,7 @@ export const startupPickerEn = {
   noWorkspace: "No workspaces available",
   unverifiable: "Can't verify right now — tap to re-check",
   notMember: "You are no longer a member of this workspace. Contact an admin.",
+  pendingJoin: "Pending invitation",
   errors: {
     listFailed: "Could not load workspaces. Please try again.",
     switchFailed: "Could not open this workspace. Please try again.",

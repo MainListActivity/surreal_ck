@@ -40,6 +40,9 @@ export type SwitchWorkspaceInput = {
   email?: string;
   workspaceSlug?: string;
   dbName?: string;
+  /** IdP 激活（activateUserByInvitationToken / 邮箱验证流程）后 email_verified 才为 true。
+   * 按邮箱绑定主体时必须为 true——未验证邮箱不能证明受邀人持有该邮箱。 */
+  emailVerified?: boolean;
 };
 
 export type SwitchWorkspaceResult =
@@ -191,6 +194,9 @@ function rowToWorkspaceListItem(row: WorkspaceIndexRow): WorkspaceListItem | nul
     dbName: scope.db,
     role: scope.ac,
     lastSelectedAt: toIsoDateTimeString(row.last_selected_at),
+    // 受邀未激活的常态：登记行按 email 落名单但 subject 未绑。
+    // 名单只显示「待加入」，不写任何数据；用户选中后才走 switchWorkspace 绑定。
+    ...(row.subject === null || row.subject === undefined || row.subject === "" ? { pending: true as const } : {}),
   };
 }
 
@@ -419,7 +425,7 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
 
       const result = await client.query(
         `
-          SELECT db_name, role, last_selected_at, joined_at, workspace
+          SELECT subject, db_name, role, last_selected_at, joined_at, workspace
           FROM user_workspace_index
           WHERE ${identity.sql} AND disabled_at = NONE
           FETCH workspace;
@@ -513,7 +519,7 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
           // Scenario B: Match by email and bind subject (if subject is empty)
           // 停用行绝不绑定——撤权语义优先：绑上停用行既不恢复访问（member-recheck
           // 仍按 disabled_at 拒绝），又污染登记，让「已停用」和「待激活」无法区分。
-          const bindableMatch = workspaceUsers.find(
+          const bindableMatch = input.emailVerified === true && workspaceUsers.find(
             (u: any) => u.email === row.email && (u.subject === null || u.subject === undefined || u.subject === "")
               && (u.disabled_at === null || u.disabled_at === undefined),
           );

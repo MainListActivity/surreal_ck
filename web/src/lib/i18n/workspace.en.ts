@@ -15,6 +15,7 @@ export const workspaceEn = {
   noWorkspace: "No workspaces available",
   unverifiable: "Can't verify right now — tap to re-check",
   notMember: "You are no longer a member of this workspace. Contact an admin.",
+  pendingJoin: "Pending invitation",
   newWorkspace: "New workspace",
   noWorkspaceYet: "You don’t have a workspace yet",
   createFirst: "Create your first workspace to get started. Each workspace has its own database, with separate members and data.",

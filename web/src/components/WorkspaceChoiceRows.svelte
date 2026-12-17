@@ -4,7 +4,7 @@
 
   let { workspaces, labels, current, switching = null, onchoose, activeMark, loadingMark }: {
     workspaces: WorkspaceListItem[];
-    labels: { admin: string; member: string; noWorkspace: string; unverifiable: string; notMember: string };
+    labels: { admin: string; member: string; noWorkspace: string; unverifiable: string; notMember: string; pendingJoin: string };
     current?: { dbName: string; slug?: string } | null;
     switching?: string | null;
     onchoose: (slug: string) => void;
@@ -25,6 +25,8 @@
         <small class="state-note">{labels.notMember}</small>
       {:else if ws.availability === "unverifiable"}
         <small class="state-note">{labels.unverifiable}</small>
+      {:else if ws.pending}
+        <small class="state-note state-pending">{labels.pendingJoin}</small>
       {:else}
         <small>{ws.role === "admin" ? labels.admin : labels.member}</small>
       {/if}
@@ -53,6 +55,7 @@
   .workspace-row:hover:not(:disabled) { background: var(--bg); }
   .workspace-row.active { background: var(--primary-light); color: var(--primary); }
   .workspace-row:disabled { cursor: wait; opacity: .72; }
+  .state-pending { color: var(--primary); }
 
   .check-mark {
     display: grid;

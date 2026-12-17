@@ -220,6 +220,7 @@ describe("session workspace switch", () => {
     expect(switchInput).toEqual({
       subject: "user-123",
       email: "ada@example.test",
+      emailVerified: false,
       workspaceSlug: "recent",
     });
     expect(adapterCalls).toEqual([
