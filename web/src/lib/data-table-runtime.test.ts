@@ -397,6 +397,110 @@ describe("数据表运行时打开与记录入口", () => {
     await runtime.close();
   });
 
+  test("500 行批量回执共用一次 UI 快照，每行仍只做一次带原值保护的写入", async () => {
+    const rows = Array.from({ length: 500 }, (_, i) =>
+      ({ id: `ent_items:r${i}` as const, name: `行${i}`, amount: i }));
+    const h = runtimeHarness(rows);
+    let published = 0;
+    const runtime = await openDataTableRuntime({
+      conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView,
+      onChange: () => { published++; },
+    });
+    try {
+      published = 0;
+      const out = await runtime.updateRecords(rows.map(row => ({
+        id: row.id, values: { amount: row.amount + 1 }, baseValues: { amount: row.amount },
+      })));
+      expect(out.ok).toBe(true);
+      expect(published).toBe(1);
+      expect(h.updates.map(write => write.id).sort()).toEqual(rows.map(row => row.id).sort());
+      expect(h.calls.filter(sql => /UPDATE ONLY.* WHERE amount = \$e0/.test(sql))).toHaveLength(500);
+      expect(runtime.snapshot.records.map(row => row.values.amount)).toEqual(rows.map(row => row.amount + 1));
+      published = 0;
+      expect((await runtime.updateRecords([{ id: rows[0].id, values: { amount: 9 } }])).ok).toBe(true);
+      expect(published).toBe(1);
+    } finally { await runtime.close(); }
+  });
+
+  test("一行条件未命中不覆盖、不重放，其它已确认行仍在批次结束时公布", async () => {
+    const rows = Array.from({ length: 16 }, (_, i) =>
+      ({ id: `ent_items:r${i}` as const, name: `行${i}`, amount: i }));
+    const h = runtimeHarness(rows);
+    let published = 0;
+    const runtime = await openDataTableRuntime({
+      conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView,
+      onChange: () => { published++; },
+    });
+    try {
+      // 首行的输入基于旧值，数据库里已有新值。
+      published = 0;
+      const out = await runtime.updateRecords(rows.map((row, i) => ({
+        id: row.id, values: { amount: 100 + i }, baseValues: { amount: i === 0 ? -1 : i },
+      })));
+      expect(out).toMatchObject({ ok: false, error: { code: "conflict" } });
+      expect(published).toBe(1);
+      expect(h.updates).toHaveLength(15);
+      expect(runtime.snapshot.records.map(row => row.values.amount)).toEqual([0, ...rows.slice(1).map(r => 100 + r.amount)]);
+    } finally { await runtime.close(); }
+  });
+
+  test("批量粘贴有一条写回执丢失时，只读核对后一起公布，不重放", async () => {
+    const rows = Array.from({ length: 16 }, (_, i) =>
+      ({ id: `ent_items:r${i}` as const, name: `行${i}`, amount: i }));
+    const h = runtimeHarness(rows);
+    const orig = h.conn.query.bind(h.conn);
+    let published = 0;
+    const runtime = await openDataTableRuntime({
+      conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView,
+      onChange: () => { published++; },
+    });
+    try {
+      h.conn.query = async <T>(sql: string, bindings?: Record<string, unknown>) => {
+        const result = await orig<T>(sql, bindings);
+        if (sql.startsWith("UPDATE ONLY") && String(bindings?.record) === rows[0].id) throw new CallTerminatedError();
+        return result;
+      };
+      published = 0;
+      const out = await runtime.updateRecords(rows.map(row => ({ id: row.id, values: { amount: row.amount + 1 } })));
+      expect(out).toMatchObject({ ok: true, reconciled: true });
+      expect(h.calls.filter(sql => sql === "SELECT * FROM $records")).toHaveLength(1);
+      expect(h.updates.map(write => write.id).sort()).toEqual(rows.map(row => row.id).sort());
+      expect(runtime.snapshot.records.map(row => row.values.amount)).toEqual(rows.map(row => row.amount + 1));
+      expect(published).toBe(1);
+    } finally { await runtime.close(); }
+  });
+
+  test("批次不冻结其他人的 LIVE，也不向已关闭的表发布迟到回执", async () => {
+    const rows = Array.from({ length: 17 }, (_, i) =>
+      ({ id: `ent_items:r${i}` as const, name: `行${i}`, amount: i }));
+    const h = runtimeHarness(rows);
+    const statuses: string[] = [];
+    const runtime = await openDataTableRuntime({
+      conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView,
+      onChange: s => { statuses.push(s.status); },
+    });
+    const orig = h.conn.query.bind(h.conn);
+    let signalSent!: () => void, releaseWrites!: () => void;
+    const sent = new Promise<void>(resolve => { signalSent = resolve; });
+    const release = new Promise<void>(resolve => { releaseWrites = resolve; });
+    h.conn.query = async <T>(sql: string, bindings?: Record<string, unknown>) => {
+      if (sql.startsWith("UPDATE ONLY")) { signalSent(); await release; }
+      return orig<T>(sql, bindings);
+    };
+    try {
+      statuses.length = 0;
+      const pending = runtime.updateRecords(rows.slice(0, 16).map(row => ({ id: row.id, values: { amount: 1000 } })));
+      await sent;
+      h.live?.({ action: "UPDATE", value: { ...rows[16], amount: 77 } });
+      expect(runtime.snapshot.records[16].values.amount).toBe(77);
+      expect(statuses).toEqual(["ready"]);
+      const closing = runtime.close();
+      releaseWrites();
+      await Promise.all([pending, closing]);
+      expect(statuses).toEqual(["ready", "closing", "closed"]);
+    } finally { releaseWrites(); await runtime.close(); }
+  });
+
   test("排序列写回及 LIVE 更新都原地合并，直到显式刷新或重新排序", async () => {
     const a = { id: "ent_items:a" as const, name: "甲", amount: 1 };
     const b = { id: "ent_items:b" as const, name: "乙", amount: 2 };
@@ -705,6 +809,9 @@ describe("数据表运行时 schema mutation", () => {
     try {
       await db.query(`DEFINE DATABASE ${database}`).collect();
       await db.use({ namespace, database });
+      // 正常的行更新会写入操作者；临时库也安装实际工作区的同一函数。
+      const currentUser = new URL("../../../shared/sql/workspace-template/009-fn-current-user.surql", import.meta.url);
+      await db.query(await Bun.file(currentUser).text()).collect();
       await db.query(`
         DEFINE TABLE sheet SCHEMALESS;
         DEFINE TABLE ent_items SCHEMALESS;

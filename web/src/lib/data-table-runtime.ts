@@ -510,14 +510,14 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     return refreshPromise;
   }
 
-  function integrateReturnedRecord(record: GridRow, previous?: GridRow): void {
+  function integrateReturnedRecord(record: GridRow, previous?: GridRow, publish = emit): void {
     const dependencies = filterDependencyKeys(query);
     const safe = previous
       && records.some((item) => item.id === previous.id)
       && [...dependencies].every((key) => sameValue(previous.values[key], record.values[key]));
     if (safe) {
       records = records.map((item) => (item.id === record.id ? record : item));
-      emit();
+      publish();
     } else {
       scheduleRefresh();
     }
@@ -630,6 +630,13 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
   ): Promise<RuntimeResult<GridRow[]>> {
     const closed = ensureOpen();
     if (closed) return closed as RuntimeResult<GridRow[]>;
+    // 只合并本批本地回执的界面通知；条件写、行内顺序、LIVE、窗口刷新和只读核对各自照旧。
+    let deferPublication = patches.length >= BULK_WRITE_MIN_ROWS;
+    let hasChanges = false;
+    const publishChange = () => {
+      if (deferPublication) hasChanges = true;
+      else if (!ensureOpen()) emit();
+    };
     try {
       const results = await bulk(patches.length, () => Promise.all(patches.map((patch) => runRecordMutation(patch.id, async () => {
         const previous = records.find((record) => record.id === patch.id);
@@ -686,7 +693,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
           }
           const mergedRaw = { id: patch.id, ...previous.values, ...changed, ...raw };
           const updated = recordToGrid(mergedRaw, columns);
-          integrateReturnedRecord(updated, previous);
+          integrateReturnedRecord(updated, previous, publishChange);
           return { ok: true, value: updated } as RuntimeResult<GridRow>;
         } catch (cause) {
           const checked = await readSubmittedRow(patch.id, cause);
@@ -694,7 +701,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
             const observed = recordToGrid(checked.value, columns);
             // Confirm the visible value, not authorship of the original COMMIT.
             if (Object.keys(changed).every(key => sameValue(observed.values[key] ?? null, changed[key] ?? null))) {
-              integrateReturnedRecord(observed, previous);
+              integrateReturnedRecord(observed, previous, publishChange);
               return { ok: true, value: observed, reconciled: true } as RuntimeResult<GridRow>;
             }
           }
@@ -709,6 +716,10 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
       };
     } catch (cause) {
       return { ok: false, error: classifyRuntimeError(cause) };
+    } finally {
+      deferPublication = false;
+      // 部分失败也要公布已核实的行；不把迟到的回执发给已关闭或正在切换的数据表。
+      if (hasChanges && !ensureOpen()) emit();
     }
   }
 
