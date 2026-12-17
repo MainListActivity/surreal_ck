@@ -809,6 +809,9 @@ describe("数据表运行时 schema mutation", () => {
     try {
       await db.query(`DEFINE DATABASE ${database}`).collect();
       await db.use({ namespace, database });
+      // 正常的行更新会写入操作者；临时库也安装实际工作区的同一函数。
+      const currentUser = new URL("../../../shared/sql/workspace-template/009-fn-current-user.surql", import.meta.url);
+      await db.query(await Bun.file(currentUser).text()).collect();
       await db.query(`
         DEFINE TABLE sheet SCHEMALESS;
         DEFINE TABLE ent_items SCHEMALESS;
