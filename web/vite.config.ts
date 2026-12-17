@@ -37,16 +37,17 @@ export default defineConfig({
           // 预取首屏模块，不执行代码或发业务请求。
           // 从构建图读取哈希和静态依赖，避免硬编码文件名或跨发布引用旧包。
           const files = new Set<string>();
-          function include(file: string) {
+          const loginFiles = new Set<string>();
+          function include(file: string, target: Set<string>) {
             const chunk = bundle?.[file];
-            if (!chunk || chunk.type !== "chunk" || files.has(file) || chunk.isEntry) return;
-            files.add(file);
-            chunk.imports.forEach(include);
+            if (!chunk || chunk.type !== "chunk" || target.has(file) || chunk.isEntry) return;
+            target.add(file);
+            chunk.imports.forEach(dep => include(dep, target));
           }
           for (const chunk of Object.values(bundle)) {
-            if (chunk.type === "chunk" && chunk.moduleIds.some((id) => /\/src\/lib\/(auth|route|api)\.ts$/.test(id))) {
-              include(chunk.fileName);
-            }
+            if (chunk.type !== "chunk") continue;
+            if (chunk.moduleIds.some((id) => /\/src\/lib\/(auth|route|api)\.ts$/.test(id))) include(chunk.fileName, files);
+            if (chunk.moduleIds.some((id) => /\/src\/lib\/auth\.ts$/.test(id))) include(chunk.fileName, loginFiles);
           }
           // 登录后的 App 和直连 SDK 在列表请求之后才会执行。提前传输这两个
           // 大模块，不递归抢占连接，也不把页面、图表或会议模块引入其他路由。
@@ -64,13 +65,20 @@ export default defineConfig({
           // 在第一个样式表之前启动剩余预载，避免重复请求入口已经引用的模块。
           const marker = '<link rel="stylesheet"';
           const hints = [...files].filter((file) => !html.includes(`href="/${file}"`));
-          if (!hints.length || !html.includes(marker)) return;
+          const authHints = [...loginFiles].filter((file) => !html.includes(`href="/${file}"`));
+          if ((!hints.length && !authHints.length) || !html.includes(marker)) return;
           const script = `<script>(() => {
-            if (location.pathname !== "/" && !location.pathname.startsWith("/w/")) return;
-            try {
-              if (!(Number(sessionStorage.getItem("oidc.exp")) * 1000 > Date.now())) return;
-            } catch { return; }
-            for (const file of ${JSON.stringify(hints)}) {
+            const path = location.pathname;
+            let selected;
+            if (path === "/auth/login" || path === "/auth/callback") {
+              selected = ${JSON.stringify(authHints)};
+            } else if (path === "/" || path.startsWith("/w/")) {
+              let live = false;
+              try { live = Number(sessionStorage.getItem("oidc.exp")) * 1000 > Date.now(); } catch {}
+              // 只预载通用静态代码。是否有会话、是否跳转、能否兑换码仍通过原有入口判定。
+              selected = live ? ${JSON.stringify(hints)} : ${JSON.stringify(authHints)};
+            } else { return; }
+            for (const file of selected) {
               const link = document.createElement("link");
               link.rel = "modulepreload";
               link.crossOrigin = "";
