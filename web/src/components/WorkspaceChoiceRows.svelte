@@ -4,7 +4,7 @@
 
   let { workspaces, labels, current, switching = null, onchoose, activeMark, loadingMark }: {
     workspaces: WorkspaceListItem[];
-    labels: { admin: string; member: string; noWorkspace: string };
+    labels: { admin: string; member: string; noWorkspace: string; unverifiable: string; notMember: string; pendingJoin: string };
     current?: { dbName: string; slug?: string } | null;
     switching?: string | null;
     onchoose: (slug: string) => void;
@@ -15,12 +15,21 @@
 
 {#each workspaces as ws (ws.slug)}
   {@const active = ws.dbName === current?.dbName && ws.slug === current?.slug}
-  <button type="button" class="workspace-row" class:active data-workspace-choice={ws.slug} aria-current={active ? "true" : undefined}
-    disabled={switching !== null} onclick={() => onchoose(ws.slug)}>
+  {@const inactive = ws.availability === "inactive"}
+  <button type="button" class="workspace-row" class:active class:inactive data-workspace-choice={ws.slug} aria-current={active ? "true" : undefined}
+    disabled={switching !== null || inactive} onclick={() => onchoose(ws.slug)}>
     <span class="check-mark" aria-hidden="true">{#if active}{@render activeMark?.()}{/if}</span>
     <span class="workspace-meta">
       <strong>{ws.name}</strong>
-      <small>{ws.role === "admin" ? labels.admin : labels.member}</small>
+      {#if inactive}
+        <small class="state-note">{labels.notMember}</small>
+      {:else if ws.availability === "unverifiable"}
+        <small class="state-note">{labels.unverifiable}</small>
+      {:else if ws.pending}
+        <small class="state-note state-pending">{labels.pendingJoin}</small>
+      {:else}
+        <small>{ws.role === "admin" ? labels.admin : labels.member}</small>
+      {/if}
     </span>
     {#if switching === ws.slug}<span class="spin" aria-hidden="true">{@render loadingMark?.()}</span>{/if}
   </button>
@@ -46,6 +55,7 @@
   .workspace-row:hover:not(:disabled) { background: var(--bg); }
   .workspace-row.active { background: var(--primary-light); color: var(--primary); }
   .workspace-row:disabled { cursor: wait; opacity: .72; }
+  .state-pending { color: var(--primary); }
 
   .check-mark {
     display: grid;
@@ -73,6 +83,9 @@
   }
 
   .workspace-meta small, .empty { color: var(--text-3); }
+  .workspace-row.inactive { cursor: default; opacity: .62; }
+  .workspace-row.inactive:disabled { cursor: default; }
+  .state-note { color: var(--text-3); }
   .workspace-meta small { font-size: 11px; }
   .empty { margin: 0; padding: 7px 8px; font-size: 12px; }
 

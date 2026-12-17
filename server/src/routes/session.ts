@@ -133,6 +133,7 @@ export function createSessionRoutes(
       const result = await workspaceScope.switchWorkspace({
         subject: c.var.user.subject,
         email: c.var.user.email,
+        emailVerified: c.var.user.raw.email_verified === true,
         ...(workspaceSlug ? { workspaceSlug } : {}),
         ...(dbName ? { dbName } : {}),
       });

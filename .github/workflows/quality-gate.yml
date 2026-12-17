@@ -522,6 +522,10 @@ jobs:
           RUN_LOCAL_SURREALDB_MEMBER_REJOIN_TESTS=1 \
             pnpm --filter @surreal-ck/server exec bun test ./src/workspaces/member-rejoin.integration.test.ts \
               --preload ./test/setup-env.ts --timeout 60000
+          # 启动流程待绑定邀请（#1046 回归）：空 subject 绑定、选择器可见、停用拒绝。
+          RUN_LOCAL_SURREALDB_STARTUP_BIND_TESTS=1 \
+            pnpm --filter @surreal-ck/server exec bun test ./src/workspaces/startup-bind.integration.test.ts \
+              --preload ./test/setup-env.ts --timeout 60000
           # VER/VO 验收证据链：虚拟员工与办公室集成测试纳入质量门，防止证据腐朽（claims 教训）。
           # office-domain/daily-claims-risk/office-vertical/claims-risk-dispatcher 用 18000 共享实例；
           # employee-trigger-runtime 系列用 SURREAL_BINARY 自起独立内存库。

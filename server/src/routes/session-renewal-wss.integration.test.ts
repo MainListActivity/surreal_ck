@@ -298,9 +298,12 @@ test("fresh picker verifies both members on the real fork; removing one leaves n
     await workspaceB.query("UPDATE user:picker SET disabled_at = time::now();").collect();
     const refreshed = await req({ listOnly: true });
     expect(refreshed.status).toBe(200);
-    const latest = await refreshed.json() as { kind: string; workspaces: { slug: string }[] };
+    const latest = await refreshed.json() as { kind: string; workspaces: { slug: string; availability?: string }[] };
     expect(latest.kind).toBe("choices");
-    expect(latest.workspaces.map(ws => ws.slug)).toEqual(["renew-a"]);
+    // 新语义：停用成员不再隐藏，标明 inactive 且不写任何数据、不换票
+    expect(latest.workspaces.map(ws => ws.slug).sort()).toEqual(["renew-a", "renew-b"]);
+    expect(latest.workspaces.find(ws => ws.slug === "renew-b")?.availability).toBe("inactive");
+    expect(latest.workspaces.find(ws => ws.slug === "renew-a")?.availability).toBeUndefined();
     expect(exchanges).toBe(before);
     expect(routeSql.slice(firstSql).every(sql => /^SELECT\b/iu.test(sql))).toBe(true);
   } finally {

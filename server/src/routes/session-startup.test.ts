@@ -18,7 +18,7 @@ function fixture({ raw = {}, members = [alpha], switchStatus = "switched", issue
   switchStatus?: "switched" | "forbidden" | "drift";
   issueClaims?: Record<string, unknown>;
 } = {}) {
-  const caller: SessionUser = { subject, email: "member@example.test", rawToken: "local-verified-session", raw: { sub: subject, iss, exp, ...raw } };
+  const caller: SessionUser = { subject, email: "member@example.test", rawToken: "local-verified-session", raw: { sub: subject, iss, exp, email_verified: true, ...raw } };
   const listWorkspaces = mock<WorkspaceScopeModule["listWorkspaces"]>(async () => ({ workspaces: members, canCreate: true }));
   const switchWorkspace = mock<WorkspaceScopeModule["switchWorkspace"]>(async ({ workspaceSlug }) => {
     if (switchStatus !== "switched") return { kind: switchStatus };
@@ -56,7 +56,7 @@ describe("authenticated workspace startup", () => {
     expect(reply.headers.get("server-timing")).toMatch(/^origin;dur=\d+\.\d$/);
     expect(await reply.json()).toEqual({ kind: "selected", target: alpha, ticket: { accessToken: "local-issued-scope", expiresIn: 300 } });
     expect(f.listWorkspaces).toHaveBeenCalledWith({ subject, email: f.caller.email });
-    expect(f.switchWorkspace).toHaveBeenCalledWith({ subject, email: f.caller.email, workspaceSlug: "alpha" });
+    expect(f.switchWorkspace).toHaveBeenCalledWith({ subject, email: f.caller.email, emailVerified: true, workspaceSlug: "alpha" });
     expect(f.issue).toHaveBeenCalledWith({ subjectToken: f.caller.rawToken, scope: { db: alpha.dbName, ac: "admin" } });
     expect(f.verify).toHaveBeenCalledWith("local-issued-scope");
   });
@@ -77,7 +77,9 @@ describe("authenticated workspace startup", () => {
     expect(await reply.json()).toEqual({ kind: "selected", target: alpha, ticket: null });
     expect(f.readMember).toHaveBeenCalledWith({ subject, dbName: alpha.dbName, namespace: "main" });
     expect(f.issue).not.toHaveBeenCalled();
-    f.readMember.mockImplementationOnce(async () => "removed");
+    // 库内读不到成员且绑定复核也失败（已非成员）才拒绝
+    f.readMember.mockImplementation(async () => "removed");
+    f.switchWorkspace.mockImplementation(async () => ({ kind: "forbidden" }));
     expect((await f.post({})).status).toBe(403);
     expect(f.issue).not.toHaveBeenCalled();
   });
@@ -147,26 +149,49 @@ describe("authenticated workspace startup", () => {
     expect(f.issue).not.toHaveBeenCalled();
   });
 
-  test("removed and role-drifted choices are hidden; list-only never promotes a remaining row", async () => {
+  test("角色漂移标 unverifiable、成员缺失标 inactive，不再隐藏也不拖垮名单", async () => {
     const f = fixture({ members: [alpha, beta] });
+    // alpha 核验角色与登记角色不符（participant≠admin）→ unverifiable；beta 正常
     f.resolveStartupChoice.mockImplementation(async ({ dbName }) => dbName === alpha.dbName
       ? { kind: "active", scope: { db: alpha.dbName, ac: "participant" } }
       : { kind: "active", scope: { db: beta.dbName, ac: "participant" } });
-    expect(await (await f.post({ listOnly: true })).json()).toEqual({ kind: "choices", workspaces: [beta] });
+    const first = await (await f.post({ listOnly: true })).json();
+    expect(first.kind).toBe("choices");
+    expect(first.workspaces.find((w) => w.slug === "alpha")?.availability).toBe("unverifiable");
+    expect(first.workspaces.find((w) => w.slug === "beta")?.availability).toBeUndefined();
+    // member-missing（登记有效、库内已停用/不存在）→ inactive，仍展示
     f.resolveStartupChoice.mockImplementation(async () => ({ kind: "member-missing" }));
-    expect(await (await f.post({ listOnly: true })).json()).toEqual({ kind: "choices", workspaces: [] });
-    expect(await (await f.post({})).json()).toEqual({ kind: "empty", canCreate: true });
+    const second = await (await f.post({ listOnly: true })).json();
+    expect(second.workspaces.every((w) => w.availability === "inactive")).toBe(true);
     expect(f.switchWorkspace).not.toHaveBeenCalled();
     expect(f.issue).not.toHaveBeenCalled();
   });
 
-  test("failed authorization read does not return even a partial stale list", async () => {
+  test("pending 待加入行免核验直接入列，名单不写数据", async () => {
+    const pendingInvite = { slug: "gamma", name: "Gamma", dbName: "ws_gamma", role: "participant", lastSelectedAt: null, pending: true } as const;
+    const f = fixture({ members: [alpha, pendingInvite as unknown as typeof alpha] });
+    const reply = await f.post({ listOnly: true });
+    expect(reply.status).toBe(200);
+    const body = await reply.json();
+    expect(body.kind).toBe("choices");
+    const row = body.workspaces.find((w) => w.slug === "gamma");
+    expect(row?.pending).toBe(true);
+    // 待加入行不做核验探测
+    expect(f.resolveStartupChoice.mock.calls.map(([input]) => input.dbName)).not.toContain("ws_gamma");
+    expect(f.switchWorkspace).not.toHaveBeenCalled();
+    expect(f.issue).not.toHaveBeenCalled();
+  });
+
+  test("单库读取失败标 unverifiable 不拖垮整份名单", async () => {
     const f = fixture({ members: [alpha, beta] });
     f.resolveStartupChoice.mockImplementationOnce(async () => { throw new Error("local fixture error"); });
     const reply = await f.post({});
-    expect(reply.status).toBe(503);
+    expect(reply.status).toBe(200);
     expect(reply.headers.get("server-timing")).toMatch(/^origin;dur=\d+\.\d$/);
-    expect((await reply.json()).error.code).toBe("workspace-startup-membership-unavailable");
+    const body = await reply.json();
+    expect(body.kind).toBe("choices");
+    expect(body.workspaces.find((w) => w.slug === "alpha")?.availability).toBe("unverifiable");
+    expect(body.workspaces.find((w) => w.slug === "beta")?.availability).toBeUndefined();
     expect(f.switchWorkspace).not.toHaveBeenCalled();
     expect(f.issue).not.toHaveBeenCalled();
   });

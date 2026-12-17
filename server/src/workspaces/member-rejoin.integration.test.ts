@@ -104,7 +104,7 @@ localTest("remove → re-add → switch retains one index row and repairs legacy
   const manager = createMemberManager({ getDbSession, namespace: "main" });
   const scope = createWorkspaceScopeModule({ getDbSession, namespace: "main" });
   const input = { callerSubject: "admin-sub", slug: "abc", email: "member@example.test", isAdmin: false };
-  const identity = { subject: "member-sub", email: input.email, workspaceSlug: "abc" };
+  const identity = { subject: "member-sub", email: input.email, workspaceSlug: "abc", emailVerified: true };
   const system = await getDbSession("_system");
 
   expect(await manager.addMember(input)).toEqual({ kind: "added" });
@@ -181,7 +181,7 @@ localTest("实际跨库事务：索引或信号失败一起回滚；移除恢复
   const scope = createWorkspaceScopeModule({ getDbSession, namespace: "main" });
   const verify = createMemberRecheckReader(getDbSession);
   const input = { callerSubject: "admin-sub", slug: "abc", email: "atomic-peer@example.test", isAdmin: false };
-  const identity = { subject: "atomic-peer-sub", email: input.email, workspaceSlug: "abc" };
+  const identity = { subject: "atomic-peer-sub", email: input.email, workspaceSlug: "abc", emailVerified: true };
   const current = () => verify({ subject: identity.subject, namespace: "main", dbName: "ws_abc" });
   const workspace = await getDbSession("ws_abc");
   const system = await getDbSession("_system");
