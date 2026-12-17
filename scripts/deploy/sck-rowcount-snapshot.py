@@ -60,25 +60,25 @@ def snap(path):
     data = {}
     errors = []
     ns_rows = sql(auth, "INFO FOR ROOT;")
-    namespaces = sorted((ns_rows[0][0] or {}).get("namespaces", {}).keys()) if ns_rows and ns_rows[0] else []
+    namespaces = sorted((ns_rows[0] or {}).get("namespaces", {}).keys()) if ns_rows and ns_rows[0] else []
     for ns in namespaces:
         try:
             db_rows = namespaced(auth, ns, ns, "INFO FOR NAMESPACE;")
         except Exception as e:
             errors.append(f"{ns}: {e}")
             continue
-        dbs = sorted((db_rows[0][1] or {}).get("databases", {}).keys()) if db_rows and len(db_rows[0]) > 1 else []
+        dbs = sorted((db_rows[1] or {}).get("databases", {}).keys()) if len(db_rows) > 1 and db_rows[1] else []
         for db in dbs:
             try:
                 tb_rows = namespaced(auth, ns, db, "INFO FOR DATABASE;")
-                tables = sorted((tb_rows[0][1] or {}).get("tables", {}).keys()) if tb_rows and len(tb_rows[0]) > 1 else []
+                tables = sorted((tb_rows[1] or {}).get("tables", {}).keys()) if len(tb_rows) > 1 and tb_rows[1] else []
             except Exception as e:
                 errors.append(f"{ns}/{db}: {e}")
                 continue
             for tb in tables:
                 try:
                     r = namespaced(auth, ns, db, f"SELECT count() FROM `{tb}` GROUP ALL;")
-                    count = (r[0][1] or [{}])[0].get("count", 0) if r and len(r[0]) > 1 else 0
+                    count = (r[1] or [{}])[0].get("count", 0) if len(r) > 1 and r[1] else 0
                     data[f"{ns}/{db}/{tb}"] = count
                 except Exception as e:
                     errors.append(f"{ns}/{db}/{tb}: {str(e)[:80]}")
