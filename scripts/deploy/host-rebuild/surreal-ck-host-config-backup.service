@@ -1,0 +1,15 @@
+[Unit]
+Description=主机配置加密异地备份（白名单，管道明文不落盘）
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 -I /opt/surreal-ck-backup/sck-host-config-backup.py backup \
+  --whitelist /opt/surreal-ck-backup/host-config-whitelist.txt \
+  --scratch /var/lib/surreal-ck-backup/scratch \
+  --certificate /etc/surreal-ck-backup/offsite-backup-cert.pem \
+  --rclone-config /etc/surreal-ck-backup/rclone-rw.conf \
+  --remote offsite:surreal-ck-offsite-backup/host-config \
+  --receipt-dir /var/lib/surrealdb-offsite-backup-receipts
+# 增加接收者：重复 --certificate 即可（老板第二把钥匙）

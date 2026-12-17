@@ -1,0 +1,12 @@
+[Unit]
+Description=主机配置漂移检查（只报路径：白名单缺失+扫描目录未登记文件）
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 -I /opt/surreal-ck-backup/sck-host-config-backup.py drift-check \
+  --whitelist /opt/surreal-ck-backup/host-config-whitelist.txt \
+  --scratch /var/lib/surreal-ck-backup/scratch \
+  --scan-dir /etc/surrealdb --scan-dir /etc/surreal-ck --scan-dir /etc/caddy \
+  --scan-dir /etc/coturn --scan-dir /etc/livekit
+# 退出非零即漂移——由 ops-alert 机制告警，沿用现有备份告警链
