@@ -10,7 +10,8 @@ import { AtomicConflictTimeout } from "../db/atomic-conflict-retry";
 import { SurrealNativeQuotaClient } from "../db/native-quota/client";
 import { seedQuotaPlans } from "../db/quota-plan-seed";
 import { env } from "../env";
-import { createWorkspaceCreator, withSelectiveConcurrentIndexBuilds } from "./create-workspace";
+import { withConcurrentIndexBuilds } from "./reserve-template";
+import { createWorkspaceCreator } from "./create-workspace";
 import { runTrialDeliveryStage } from "./pro-trial-delivery-stage";
 import { SurrealTrialJobStore } from "./pro-trial-job-store";
 import { ProTrialJobs } from "./pro-trial-jobs";
@@ -379,7 +380,7 @@ localTest("异步试用任务在内部重试；耗尽后安全清理并可用同
   }
 }, 45_000);
 
-localTest("限额分批与逐版本安装等价：超时后仅降级未提交批次，已提交批次不重放", async () => {
+localTest("限额分批与逐版本安装等价：超时后仅折半未提交批次，已提交批次不重放", async () => {
   const namespace = "main";
   await seedQuotaPlans({ getDbSession: async () => db, namespace });
   const [revisions] = await db.query<[unknown[]]>("SELECT VALUE active_revision FROM quota_plan WHERE plan_key = 'trial';");
@@ -447,7 +448,7 @@ localTest("限额分批与逐版本安装等价：超时后仅降级未提交批
             if (sql.includes("UPSERT schema_version:current") && typeof bindings?.previousVersion !== "number" && typeof bindings?.version === "number") {
               singleCheckpoints.push(bindings.version);
             }
-            if (fault && scenario === "uncommitted" && !lateSubmitted && scripts[1] && sql.includes(withSelectiveConcurrentIndexBuilds(scripts)[1]!.sql)) {
+            if (fault && scenario === "uncommitted" && !lateSubmitted && scripts[1] && sql.includes(withConcurrentIndexBuilds(scripts[1]!.sql))) {
               lateSubmitted = true;
               try {
                 await workspace.query(fault.sql, fault.bindings);
@@ -492,14 +493,19 @@ localTest("限额分批与逐版本安装等价：超时后仅降级未提交批
         const first = batches[0]!;
         expect(first.previous).toBe(1);
         expect(batches.length).toBeGreaterThan(8);
-        expect(batches.filter(batch => batch.previous === first.previous)).toEqual([first]);
+        const retries = batches.slice(1).filter(batch => batch.previous === first.previous);
+        if (scenario === "committed") expect(retries).toEqual([]);
+        else {
+          expect(retries).toHaveLength(1);
+          expect(retries[0]!.end).toBeLessThanOrEqual(first.previous + Math.floor((first.end - first.previous) / 2));
+        }
         for (const batch of batches) {
           expect(batch.end - batch.previous).toBeLessThanOrEqual(10);
           expect(batch.ddl).toBeLessThanOrEqual(200);
         }
         expect(recoveryReads).toEqual([scenario === "committed" ? first.end : first.previous]);
         expect(singleCheckpoints.filter(version => first.previous < version && version <= first.end)).toEqual(
-          scenario === "committed" ? [] : scripts.slice(first.previous, first.end).map(({ version }) => version),
+          [],
         );
         expect(lateSubmitted).toBe(scenario === "uncommitted");
         expect(lateRejected).toBe(scenario === "uncommitted");

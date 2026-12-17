@@ -1,6 +1,9 @@
+import { backupActive } from "./backup-activity";
 // 和模板并发门一样，生产只有一个正式 origin 在补池。前台不等在途 DDL，
 // 后台在下一笔事务前让行；将排队、认领、失败和续跑都计入前台请求。
 export class RefillPriority {
+  constructor(private readonly paused: () => boolean = () => false) {}
+
   private foreground = 0;
 
   enter() {
@@ -12,7 +15,7 @@ export class RefillPriority {
     };
   }
 
-  get busy() { return this.foreground > 0; }
+  get busy() { return this.foreground > 0 || this.paused(); }
 
   async wait(signal: AbortSignal | undefined, renew: () => Promise<void>, interval = 500) {
     const started = performance.now();
@@ -30,4 +33,4 @@ export class RefillPriority {
   }
 }
 
-export const refillPriority = new RefillPriority();
+export const refillPriority = new RefillPriority(backupActive);
