@@ -1,7 +1,7 @@
 import { backupActive } from "./backup-activity";
 import { bisectBatch, TemplatePacing } from "./template-pacing";
 import { refillPriority } from "./refill-priority";
-import { candidates, claimReserveSql, quarantineReserve, reserveEnabled, type Reserve } from "./workspace-reserve";
+import { reservationSnapshot, claimReserveSql, quarantineReserve, reserveEnabled, type Reserve } from "./workspace-reserve";
 import { splitReserveTemplate, withConcurrentIndexBuilds, waitForDefinedIndexes, verifyTemplateIndexes } from "./reserve-template";
 import {
   loadTemplateScripts as loadTemplateScriptsDefault,
@@ -154,7 +154,7 @@ function countTemplateDdl(sql: string): number {
   return [...sql.matchAll(/^\s*(?:DEFINE|ALTER|REMOVE|REBUILD)\b/gim)].length;
 }
 
-// 绿地开通把「已有数据表」的索引构建改为 CONCURRENTLY：fork 对阻塞式 DEFINE INDEX 在语句
+// 注入的逐条对照路径保留旧策略，把「已有数据表」的索引构建改为 CONCURRENTLY：fork 对阻塞式 DEFINE INDEX 在语句
 // 提交后等待构建完成，表内有种子写入时须扫描回填（TiKV+drain 生产实测每个 ~250-400ms），
 // CONCURRENTLY 目录变更立即生效、构建转入后台，写路径自索引保证一致。空表索引保持阻塞：
 // 空表构建不必回填，阻塞成本远低于有数据表，且不为后台构建队列添压——并发开通时
@@ -559,18 +559,20 @@ function createSurrealControlPlane(
       };
 
       try {
-        const existing = await loadExistingBySlug();
+        const snapshot = ownership.pool
+          ? await reservationSnapshot(systemDb, input.slug, input.ownerSubject, input.dbName) : undefined;
+        const existing = snapshot ? firstRow(snapshot.existing) : await loadExistingBySlug();
         if (existing) return await resume(existing);
 
         // 创建者是未到期的测试主体 → workspace 带同样的到期时间，reaper 统一回收。
-        const testSubjectRows = await systemDb.query(
+        const testSubjectRows = snapshot?.testSubjects ?? await systemDb.query(
           `SELECT expires_at, origin FROM test_subject WHERE subject = $subject LIMIT 1;`,
           { subject: input.ownerSubject },
         );
         const testSubjectExpiry = (firstRow(testSubjectRows) as
           { expires_at?: string; origin?: string } | undefined) ?? null;
 
-        const dbNameResult = await systemDb.query(
+        const dbNameResult = snapshot?.conflicts ?? await systemDb.query(
           "SELECT VALUE id FROM workspace WHERE db_name = $dbName LIMIT 1;",
           { dbName: input.dbName },
         );
@@ -613,8 +615,8 @@ function createSurrealControlPlane(
         );
         const started = performance.now();
         let claimed: unknown;
-        if (ownership.pool) {
-          const available = await candidates(systemDb);
+        if (snapshot) {
+          const available = snapshot.slots;
           for (const slot of available) {
             try {
               claimed = await reserve(slot);

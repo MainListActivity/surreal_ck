@@ -21,10 +21,26 @@ const entry = z.object({
 export type Reserve = z.infer<typeof entry>;
 type Db = CreateWorkspaceClient;
 
+const candidateSql = "SELECT * FROM workspace_reserve WHERE ready AND version = $version LIMIT 3;";
+
+export async function reservationSnapshot(system: Db, slug: string, subject: string, dbName: string) {
+  // 同一次往返读取候选、幂等记录、测试标记和备用名称。认领事务内仍重新验证物理身份。
+  const result = await system.query(`
+    SELECT * FROM workspace WHERE slug = $slug LIMIT 1;
+    SELECT expires_at, origin FROM test_subject WHERE subject = $subject LIMIT 1;
+    SELECT VALUE id FROM workspace WHERE db_name = $dbName LIMIT 1;
+    ${candidateSql}
+  `, { version, slug, subject, dbName });
+  if (!Array.isArray(result) || result.length !== 4 || !result.every(Array.isArray)) throw new Error("invalid reservation snapshot");
+  return { existing: [result[0]], testSubjects: [result[1]], conflicts: [result[2]], slots: parseCandidates([result[3]]) };
+}
+
 export async function candidates(system: Db) {
-  const [rows] = z.tuple([z.array(z.unknown())]).parse(await system.query(
-    "SELECT * FROM workspace_reserve WHERE ready AND version = $version LIMIT 3;", { version },
-  ));
+  return parseCandidates(await system.query(candidateSql, { version }));
+}
+
+function parseCandidates(result: unknown) {
+  const [rows] = z.tuple([z.array(z.unknown())]).parse(result);
   return rows.flatMap(raw => {
     const parsed = entry.safeParse(raw);
     return parsed.success && parsed.data.ready && parsed.data.version === version ? [parsed.data] : [];

@@ -137,12 +137,13 @@ export function createSurrealQueryLogger(options: SurrealQueryLoggerOptions): Su
     const now = options.now ?? Date.now;
     const startedAt = now();
     const redact = sql.trimEnd().endsWith("/* redact */");
-    const base = {
+    const scope = options.getScope?.();
+    const base = () => ({
       source: options.source,
-      scope: options.getScope?.(),
-      sql: Array.from(normalizeSurrealQuery(sql)).slice(0, 300).join(""),
+      scope,
+      sql: normalizeSurrealQuery(sql).slice(0, 300),
       params: redact || /workspace-provisioning-fence-lost|reserve-ownership-lost/.test(sql) ? {} : params ?? {},
-    };
+    });
 
     try {
       const result = await run();
@@ -151,7 +152,7 @@ export function createSurrealQueryLogger(options: SurrealQueryLoggerOptions): Su
         log.warn("[surrealdb:query:error]", {
           error: (!redact && firstResponseError(response)) || "SurrealDB query returned an error status",
           durationMs: Math.round(now() - startedAt),
-          ...base,
+          ...base(),
           response: redact ? { status: response.status } : response,
         });
       }
@@ -160,7 +161,7 @@ export function createSurrealQueryLogger(options: SurrealQueryLoggerOptions): Su
       log.warn("[surrealdb:query:error]", {
         error: redact ? "SurrealDB query failed" : error instanceof Error ? error.message : String(error),
         durationMs: Math.round(now() - startedAt),
-        ...base,
+        ...base(),
         response: { status: "THROWN" } satisfies SurrealQueryErrorResponseLog,
       });
       throw error;

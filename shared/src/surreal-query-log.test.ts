@@ -157,7 +157,7 @@ test("长事务优先记录错误原文、耗时与最多 300 个字符的 SQL�
     enabled: true, source: "fixture", logger: { warn: (...args) => warnings.push(args), info: () => undefined },
   });
   const sql = "BEGIN; " + "字".repeat(400) + " reserve-ownership-lost";
-  await log(sql, { private: "sensitive" }, async () => [{ status: "ERR", result: "aborted" }]);
+  await log(sql, { private: "sensitive" }, async () => [{ status: "ERR", time: "2ms", result: "aborted" }]);
   await expect(log(sql, {}, async () => { throw new Error("Cannot COMMIT: Transaction conflict"); })).rejects.toThrow();
   for (const warning of warnings) {
     const entry = warning[1] as Record<string, unknown>;

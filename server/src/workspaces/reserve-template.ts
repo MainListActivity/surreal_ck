@@ -9,19 +9,22 @@ import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 const deferred = new Set([1, 7, 61, 70, 74, 76, 77, 78, 80, 83, 84, 88, 89, 91, 92, 96]);
 
 export function splitReserveTemplate(scripts: readonly WorkspaceTemplateScript[]) {
-  const access: string[] = [];
+  const access = new Map<string, string>();
   const base = scripts.map(script => {
     const parts = script.sql.split(/(?=^(?:DEFINE|ALTER|REMOVE|INSERT|UPSERT|DELETE|UPDATE|CREATE|RETURN)\s)/mu);
     const sql = parts.filter(part => {
       if (!/^DEFINE (?:ACCESS|API) /u.test(part)) return true;
       if (!deferred.has(script.version)) throw new Error("unreviewed reserve access migration");
-      access.push(part);
+      // 只合并已经审核的同名 OVERWRITE，保持第一次定义的顺序。
+      // IF NOT EXISTS 和非覆盖语句不参与合并。
+      const key = /^DEFINE (?:ACCESS OVERWRITE \w+|API OVERWRITE '[^']+')/u.exec(part)?.[0];
+      access.set(key ?? String(access.size), part);
       return false;
     }).join("");
     if (/\b(?:DEFINE|ALTER|REMOVE)\s+(?:ACCESS|API|USER)\b/iu.test(sql)) throw new Error("unexpected reserve access statement");
     return { ...script, sql };
   });
-  return { base, access: access.join("\n") };
+  return { base, access: [...access.values()].join("\n") };
 }
 
 const catalogSchema = z.tuple([z.object({
