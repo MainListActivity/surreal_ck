@@ -30,6 +30,7 @@
   let verifying = $state(false);
   let picker = $state(false);
   let rows = $state<WorkspaceListItem[]>([]);
+  let hiddenPendingInvites = $state(false);
   let issue = $state<"forbidden" | "switchFailed" | "listFailed" | "sessionExpired" | "membershipInactive" | null>(null);
   let handingOff = false;
   const copy = $derived($shellCatalog.messages);
@@ -86,6 +87,7 @@
     }
     if (result.kind === "choices") {
       rows = result.workspaces;
+      hiddenPendingInvites = result.hiddenPendingInvites === true;
       picker = true;
       verifying = false;
       return;
@@ -104,8 +106,10 @@
     if (disposed) return;
     if (!current() || (response?.kind === "failed" && response.reason === "refresh-failed")) { expire(); return; }
     verifying = false;
-    if (response?.kind === "choices") rows = response.workspaces;
-    else issue = previousIssue ?? "listFailed";
+    if (response?.kind === "choices") {
+      rows = response.workspaces;
+      hiddenPendingInvites = response.hiddenPendingInvites === true;
+    } else issue = previousIssue ?? "listFailed";
   }
 
   function canLoadCurrentChoices(): boolean {
@@ -217,6 +221,7 @@
           <div class="startup-choices">
             <WorkspaceChoiceRows workspaces={rows} labels={workspaceCopy} onchoose={(slug) => void choose(slug)} />
           </div>
+          {#if hiddenPendingInvites}<p class="message" role="status">{workspaceCopy.verifyEmailForPending}</p>{/if}
           {#if rows.length === 0}<button type="button" class="workspace-recheck"
             disabled={!canLoadCurrentChoices()} onclick={() => void recheckChoices()}>{workspaceCopy.retryWorkspaceChoices}</button>{/if}
         {/if}

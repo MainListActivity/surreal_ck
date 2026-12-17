@@ -122,6 +122,7 @@ export async function startWorkspaceSession({ user, workspaceSlug, listOnly }: {
     // Bounded fan-out; a picker row must pass the same live local-member proof as the selected target.
     // Pending invites and index/role drift never appear as clickable entries.
     const checked: Array<WorkspaceListItem | undefined> = [];
+    let hiddenPending = false;
     const slugCounts = new Map<string, number>();
     for (const item of workspaces) slugCounts.set(item.slug, (slugCounts.get(item.slug) ?? 0) + 1);
     let i = 0;
@@ -133,8 +134,13 @@ export async function startWorkspaceSession({ user, workspaceSlug, listOnly }: {
         try {
           // 待加入邀请只读展示——列名单不写任何数据（绑定会改写登记行和
           // last_selected_at，打乱默认工作区顺序）；用户选中后才在切库路径绑定。
+          // 邮箱未验证时不列出：工作区名称本身也是信息，未验证邮箱无权看到。
           if (item.pending) {
-            checked[index] = item;
+            if (user.raw.email_verified === true) {
+              checked[index] = item;
+            } else {
+              hiddenPending = true;
+            }
             continue;
           }
           const proof = await deps.workspaceScope.resolveStartupChoice({
@@ -157,11 +163,13 @@ export async function startWorkspaceSession({ user, workspaceSlug, listOnly }: {
     }));
     assertUnexpired();
     const choices = checked.filter((item): item is WorkspaceListItem => item !== undefined);
-    if (listOnly || choices.length > 1) return { kind: "choices", workspaces: choices };
+    if (listOnly || choices.length > 1) {
+      return { kind: "choices", workspaces: choices, ...(hiddenPending ? { hiddenPendingInvites: true as const } : {}) };
+    }
     target = choices[0] && choices[0].availability === undefined && !choices[0].pending ? choices[0] : undefined;
     if (!target && choices.length === 1 && choices[0]) {
       // 唯一工作区也无法核验/已停用：仍把状态交给前端展示，不裸 503。
-      return { kind: "choices", workspaces: choices };
+      return { kind: "choices", workspaces: choices, ...(hiddenPending ? { hiddenPendingInvites: true as const } : {}) };
     }
   }
 

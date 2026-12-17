@@ -348,3 +348,27 @@ localTest("email_verified 非 true 不按邮箱绑定：未验证邮箱证明不
   await (await getDbSession("_system")).query("DELETE user_workspace_index WHERE email = $email;", { email });
   await (await getDbSession("ws_sa")).query("DELETE user WHERE email = $email;", { email });
 });
+
+localTest("邮箱未验证：待加入项不入列不露名，响应标 hiddenPendingInvites", async () => {
+  const email = "s8@example.test";
+  const subject = "s8-sub";
+  await plantBoundMembership("ws_sa", "slug-a", email, subject);
+  await plantUnboundInvite("ws_sb", "slug-b", email);
+  const deps = makeDeps(subject);
+  const user = makeUser(subject, email, undefined, { emailVerified: false });
+  const result = await startWorkspaceSession({ user, listOnly: true }, deps);
+  expect(result.kind).toBe("choices");
+  if (result.kind !== "choices") throw new Error("unreachable");
+  // slug-b 是待加入邀请：未验证邮箱连名字都看不到
+  expect(result.workspaces.map((w) => w.slug)).not.toContain("slug-b");
+  expect(result.workspaces.map((w) => w.slug)).toContain("slug-a");
+  expect(result.hiddenPendingInvites).toBe(true);
+  // 对照：已验证用户能看到
+  const verified = await startWorkspaceSession({ user: makeUser(subject, email), listOnly: true }, deps);
+  if (verified.kind !== "choices") throw new Error("unreachable");
+  expect(verified.workspaces.map((w) => w.slug)).toContain("slug-b");
+  expect(verified.hiddenPendingInvites).toBeUndefined();
+  await (await getDbSession("_system")).query("DELETE user_workspace_index WHERE email = $email;", { email });
+  await (await getDbSession("ws_sa")).query("DELETE user WHERE email = $email;", { email });
+  await (await getDbSession("ws_sb")).query("DELETE user WHERE email = $email;", { email });
+});

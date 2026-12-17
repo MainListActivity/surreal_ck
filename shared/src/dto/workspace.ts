@@ -36,7 +36,12 @@ export type SwitchWorkspaceResponse = {
 /** 首次进入：服务端从权威列表选库，再验证目标；未选中的库不会出现在含票据的响应。 */
 export type WorkspaceStartupResponse =
   | { kind: "empty"; canCreate: boolean }
-  | { kind: "choices"; workspaces: WorkspaceListItem[] }
+  | {
+    kind: "choices";
+    workspaces: WorkspaceListItem[];
+    /** 有按邮箱落名单的待加入邀请，但登录邮箱未验证——不显示工作区名，提示先验证邮箱。 */
+    hiddenPendingInvites?: true;
+  }
   | {
     kind: "selected";
     target: WorkspaceListItem;
