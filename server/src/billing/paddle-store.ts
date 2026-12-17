@@ -151,7 +151,7 @@ function eventForStorage(event: z.infer<typeof eventSchema>) {
   return { ...event, data: { ...event.data, custom_data: customData } };
 }
 
-type PaddleEvent = {
+export type PaddleEvent = {
   event: z.infer<typeof eventSchema>;
   state?: { kind: "transaction" | "subscription"; data: z.infer<typeof stateSchema> };
 };
@@ -164,6 +164,27 @@ export function parsePaddleEvent(input: unknown): PaddleEvent | null {
   if (kind !== "transaction" && kind !== "subscription") return { event };
   const { data } = stateSchema.safeParse(event.data);
   return data ? { event, state: { kind, data } } : null;
+}
+
+
+/** 从可靠收件箱重建已验签事件；claim token 不落库，处理所需的哈希引用由状态行单独传入。 */
+export function paddleEventFromStorage(row: Readonly<{
+  event_id: string;
+  event_type: string;
+  occurred_at: DateTime;
+  notification_id: string;
+  data: Record<string, unknown>;
+}>): PaddleEvent {
+  const event: z.infer<typeof eventSchema> = {
+    event_id: row.event_id,
+    event_type: row.event_type,
+    occurred_at: row.occurred_at,
+    notification_id: row.notification_id,
+    data: object.parse(row.data),
+  };
+  const [kind] = event.event_type.split(".");
+  if (kind !== "transaction" && kind !== "subscription") return { event };
+  return { event, state: { kind, data: stateSchema.parse(event.data) } };
 }
 
 export type PaddleReview = { purchaseId: string; reason: PaddleLiveReviewReason; eventId: string };
@@ -239,7 +260,7 @@ async function markPendingClaimAlert(
   return results.find(detail => detail?.transactionId);
 }
 
-export function createPaddleEventStore(
+export function createPaddleEventProcessor(
   getDb: () => Promise<Pick<SurrealSession, "query" | "beginTransaction">> = () => getRootDatabaseSession("_system"),
   {
     liveAutoProvision = env.PADDLE_LIVE_AUTO_PROVISION, alert = sendOpsAlert, alertPendingClaim = sendCompanyOpsAlert,
@@ -252,7 +273,7 @@ export function createPaddleEventStore(
     alertChargeback?: typeof deliverCompanyOpsAlert;
   } = {},
 ) {
-  return async (environment: PaddleEnvironment, paddleEvent: PaddleEvent, signal?: AbortSignal) => {
+  return async (environment: PaddleEnvironment, paddleEvent: PaddleEvent, signal?: AbortSignal, checkoutClaimOverride?: RecordId, persistEvent = false) => {
     const { event, state } = paddleEvent;
     const table = state?.kind === "transaction" ? "billing_transaction" : "billing_subscription";
     const data = state?.data;
@@ -272,7 +293,7 @@ export function createPaddleEventStore(
       ? hostedAdjustmentSchema.safeParse(event.data).data : undefined;
     const live = hostedEnvironment === "production";
     const projectsSubscription = hostedEnvironment !== undefined && state?.kind === "subscription";
-    const tokenId = paddleCheckoutClaimId(data?.custom_data?.workspace_claim_token);
+    const tokenId = checkoutClaimOverride ?? paddleCheckoutClaimId(data?.custom_data?.workspace_claim_token);
     const liveSubscription = live && projectsSubscription ? checkPaddleLivePrice(event.data, "subscription", tokenId !== undefined) : undefined;
     const liveBindingPrice = liveSubscription?.candidate ? checkPaddleLivePrice(event.data, "subscription", false, false) : undefined;
     const initialId = live && event.event_type === "subscription.created" ? initialTransactionId.safeParse(event.data.transaction_id).data : undefined;
@@ -333,7 +354,10 @@ export function createPaddleEventStore(
       const tx = await db.beginTransaction();
       try {
         const results = await tx.query<(Outcome | undefined)[]>(`
-      LET $inserted = (INSERT IGNORE INTO billing_event $event RETURN VALUE id);
+      // worker 重试时 inbox 已持久化事件；同步兼容入口仍在同一事务内插入并保留 INSERT IGNORE 闸门。
+      LET $inserted = IF $persistEvent {
+        (INSERT IGNORE INTO billing_event $event RETURN VALUE id)
+      } ELSE { [true] };
       LET $previousPayment = IF $hostedPayment {
         SELECT customer_id, subscription_id, latest_event_id FROM ONLY $stateId;
       };
@@ -497,7 +521,8 @@ export function createPaddleEventStore(
               LET $cutoff = IF $adjustmentEvent.occurred_at > $item.effective_from { $adjustmentEvent.occurred_at } ELSE { $item.effective_from + 1ns };
               UPDATE $item.id SET status = "ended", revision += 1,
                 effective_until = IF effective_until = NONE OR effective_until > $cutoff { $cutoff } ELSE { effective_until },
-                ended_reason = $applied.action, correlation_id = $adjustmentEvent.event_id, causation_id = $adjustmentEvent.event_id RETURN NONE;
+                ended_reason = $applied.action, correlation_id = $adjustmentEvent.event_id, causation_id = $adjustmentEvent.event_id
+              WHERE status != "ended" OR ended_reason != $applied.action RETURN NONE;
               UPDATE $item.workspace SET paddle_quota_refresh_event = $adjustmentEvent.event_id RETURN NONE;
             };
           };
@@ -519,7 +544,7 @@ export function createPaddleEventStore(
       environment, adjustment, hostedPayment: hostedEnvironment !== undefined && state?.kind === "transaction",
       inheritsCountry: state?.kind === "subscription", projectsSubscription,
       transaction: state?.kind === "transaction", annual, tokenId, licenseRenewal,
-      live, liveCheckout, liveProof, livePaymentId,
+      live, liveCheckout, liveProof, livePaymentId, persistEvent,
       planRevision: new RecordId("quota_plan_revision", MAX_V4_REVISION_KEY),
       ...deliveryPaymentFacts({ environment, eventType: event.event_type, data: event.data, billingCountry, customData: data?.custom_data }),
         }).signal(signal).collect();
@@ -564,5 +589,84 @@ export function createPaddleEventStore(
       });
     }
     return { billingCountryQueued: lookupAt !== undefined };
+  };
+}
+
+
+type PaddleEventIngestResult = Readonly<{ accepted: boolean; billingCountryQueued: boolean }>;
+
+/** 验签后的可靠收件箱：只持久化脱敏事件与待处理状态，不做任何权益投影。 */
+export function createPaddleEventInbox(
+  getDb: () => Promise<Pick<SurrealSession, "query" | "beginTransaction">> = () => getRootDatabaseSession("_system"),
+): (environment: PaddleEnvironment, paddleEvent: PaddleEvent, signal?: AbortSignal) => Promise<PaddleEventIngestResult> {
+  return async (environment, paddleEvent, signal) => {
+    const { event, state } = paddleEvent;
+    const payment = (event.event_type === "transaction.paid" && state?.data.status === "paid")
+      || (event.event_type === "transaction.completed" && state?.data.status === "completed") ? state.data : undefined;
+    const billingCountry = payment && embeddedBillingCountry(payment);
+    const lookupAt = payment && ((payment.customer_id && payment.address_id) || (billingCountry && payment.subscription_id))
+      ? new DateTime() : undefined;
+    const checkoutClaim = paddleCheckoutClaimId(state?.data.custom_data?.workspace_claim_token);
+    const db = await getDb();
+    const accepted = await retryAtomicConflict(async () => {
+      const tx = await db.beginTransaction();
+      try {
+        const results = await tx.query<unknown[]>(`
+          LET $existing = (SELECT id FROM billing_event WHERE event_id = $eventId LIMIT 1)[0];
+          IF $existing = NONE {
+            INSERT IGNORE INTO billing_event $event RETURN NONE;
+          };
+          LET $billing = (SELECT id FROM billing_event WHERE event_id = $eventId LIMIT 1)[0];
+          IF $billing = NONE { THROW "paddle-event-persist-failed"; };
+          INSERT IGNORE INTO billing_event_state {
+            id: $stateId,
+            billing_event: $billing.id,
+            event_id: $eventId,
+            event_type: $eventType,
+            environment: $environment,
+            occurred_at: $occurredAt,
+            state: "pending",
+            attempt_count: 0,
+            fencing_token: 0,
+            checkout_claim: $checkoutClaim
+          } RETURN NONE;
+          RETURN $existing = NONE;
+        `, {
+          eventId: event.event_id,
+          eventType: event.event_type,
+          environment,
+          occurredAt: event.occurred_at,
+          event: { ...eventForStorage(event), environment, billing_country_lookup_at: lookupAt },
+          stateId: new RecordId("billing_event_state", [environment, event.event_id]),
+          checkoutClaim,
+        }).signal(signal).collect();
+        await tx.commit();
+        const accepted = results.find((value) => typeof value === "boolean");
+        if (typeof accepted !== "boolean") throw new Error("paddle-event-inbox-result-invalid");
+        return accepted;
+      } catch (error) {
+        await tx.cancel().catch(() => undefined);
+        throw error;
+      }
+    }, undefined, 4);
+    return { accepted, billingCountryQueued: lookupAt !== undefined };
+  };
+}
+
+/** 兼容调用方的同步入口：入库后立即处理；生产 webhook 使用 inbox，由后台 worker 处理。 */
+export function createPaddleEventStore(
+  getDb: () => Promise<Pick<SurrealSession, "query" | "beginTransaction">> = () => getRootDatabaseSession("_system"),
+  deps: Parameters<typeof createPaddleEventProcessor>[1] = {},
+): (environment: PaddleEnvironment, paddleEvent: PaddleEvent, signal?: AbortSignal) => Promise<{ billingCountryQueued: boolean }> {
+  const process = createPaddleEventProcessor(getDb, deps);
+  return async (environment, paddleEvent, signal) => {
+    await process(environment, paddleEvent, signal, undefined, true);
+    const { event, state } = paddleEvent;
+    const payment = (event.event_type === "transaction.paid" && state?.data.status === "paid")
+      || (event.event_type === "transaction.completed" && state?.data.status === "completed") ? state.data : undefined;
+    const billingCountry = payment && embeddedBillingCountry(payment);
+    return {
+      billingCountryQueued: Boolean(payment && ((payment.customer_id && payment.address_id) || (billingCountry && payment.subscription_id))),
+    };
   };
 }

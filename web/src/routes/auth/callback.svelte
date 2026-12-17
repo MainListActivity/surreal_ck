@@ -51,7 +51,7 @@
         message: signInErrorText(result.error, language, copy, temporarilyUnavailable),
       });
     }
-    error = result.error;
+    error = result.error || "callback_failed";
   }
 
   onMount(() => {

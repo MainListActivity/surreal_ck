@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { languageDecision, prefersChinese, redirectFor, regionDecision } from "../src/edge/routing";
 import worker from "../src/edge/worker";
+import { PRICING_JSONLD_ID, pricingJsonLd } from "../src/seo/pricing-jsonld";
 
 describe("边缘跳转", () => {
   test("旧中文路径永久跳转到 /zh/，保留查询串", () => {
@@ -129,5 +130,65 @@ describe("首页语言跳转", () => {
     expect(languageDecision("/", "", "en-US", null, true)).toEqual({ redirect: null, setCookie: null });
     expect(languageDecision("/pricing/", "", "zh-CN", null, true)).toEqual({ redirect: null, setCookie: null });
     expect(languageDecision("/", "", "zh-CN", null, false)).toEqual({ redirect: null, setCookie: null });
+  });
+});
+
+describe("价格页结构化数据与所选区域一致", () => {
+  const breadcrumb = '{"@context":"https://schema.org","@graph":[{"@type":"BreadcrumbList"}]}';
+  const unregionalized = '<script type="application/ld+json">' + breadcrumb + '</script>';
+  const product = '<script type="application/ld+json" id="' + PRICING_JSONLD_ID + '">' + pricingJsonLd() + '</script>';
+  const assets = {
+    fetch: async () => new Response('<html><head>' + unregionalized + product + '</head><body>Fixture</body></html>', {
+      headers: { "content-type": "text/html; charset=utf-8" },
+    }),
+  };
+
+  async function readPricing(path: string, country: string, cookie?: string) {
+    const request = Object.assign(new Request("https://www.maplayer.top" + path, { headers: cookie ? { cookie } : {} }), { cf: { country } });
+    const response = await worker.fetch(request, { ASSETS: assets });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("private, no-cache");
+    expect(response.headers.get("vary")).toContain("cookie");
+    const html = await response.text();
+    expect(html).toContain(unregionalized);
+    const match = html.match(/<script type="application\/ld\+json" id="pricing-product-jsonld">([\s\S]*?)<\/script>/u);
+    expect(match).not.toBeNull();
+    const payload = JSON.parse(match![1]!);
+    expect(payload["@context"]).toBe("https://schema.org");
+    const [item] = payload["@graph"];
+    expect(item["@type"]).toBe("Product");
+    return { html, offers: item.offers as Array<{ price: number; priceCurrency: string; availability: string; name: string }> };
+  }
+
+  test.each(["/pricing/", "/zh/pricing/"])("%s 欧盟不输出托管报价，仅列页面显示的 EUR 私有云授权", async (path) => {
+    const { html, offers } = await readPricing(path + "?region=eu", "US", "mp_region=cn");
+    expect(html).toContain('data-site-region="eu"');
+    expect(offers).toEqual([{
+      "@type": "Offer",
+      name: "Private Cloud software license",
+      url: "https://www.maplayer.top/pricing/",
+      availability: "https://schema.org/PreOrder",
+      price: 6900,
+      priceCurrency: "EUR",
+    }]);
+    expect(html).not.toContain("schema.org/InStock");
+  });
+
+  test("地理位置和偏好 cookie 的区域判定也同步改变结构化数据", async () => {
+    const euGeo = await readPricing("/pricing/", "DE");
+    const euCookie = await readPricing("/zh/pricing/", "CN", "mp_region=eu");
+    expect(euGeo.offers).toEqual(euCookie.offers);
+    expect(euGeo.offers).toHaveLength(1);
+    const usOverride = await readPricing("/pricing/?region=us", "DE", "mp_region=eu");
+    expect(usOverride.html).toContain('data-site-region="us"');
+    const cnOverride = await readPricing("/zh/pricing/?region=cn", "DE", "mp_region=eu");
+    expect(cnOverride.html).toContain('data-site-region="cn"');
+    const intl = await readPricing("/pricing/?region=intl", "DE");
+    for (const { offers } of [usOverride, cnOverride, intl]) {
+      expect(offers.map(({ priceCurrency, price }) => [priceCurrency, price])).toEqual([
+        ["USD", 6900], ["USD", 39], ["USD", 79], ["CNY", 29800], ["CNY", 1680], ["CNY", 3280],
+      ]);
+      expect(offers.filter(o => o.availability === "https://schema.org/InStock")).toHaveLength(4);
+    }
   });
 });

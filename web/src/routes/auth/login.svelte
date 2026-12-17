@@ -49,7 +49,7 @@
       });
       if (!allowed) paused = true;
     } catch (value) {
-      error = callbackErrorMessage(value);
+      error = callbackErrorMessage(value) || "login_failed";
       temporarilyUnavailable = isSignInTemporarilyUnavailable(value);
     } finally {
       inFlight = false;
@@ -96,7 +96,7 @@
       const result = await handleCallback(callback.href);
       if (result.ok) window.location.replace(result.returnTo);
       else {
-        error = result.error;
+        error = result.error || "callback_failed";
         temporarilyUnavailable = result.temporarilyUnavailable === true;
       }
     } catch {
@@ -161,7 +161,9 @@
         <h1>{copy.redirecting}</h1>
         {#if slow}
           <p class="message">{copy.redirectSlow}</p>
-          <button type="button" onclick={() => void startLogin()}>{copy.retry}</button>
+          <!-- A pending SDK operation holds inFlight. Reload only this GET document;
+               the per-tab redirect breaker survives, and the callback is never replayed. -->
+          <button type="button" onclick={() => window.location.reload()}>{copy.retry}</button>
           <p class="message"><a href="https://status.maplayer.top/" target="_blank" rel="noopener noreferrer">{copy.loginServiceStatus}</a></p>
         {/if}
       {/if}

@@ -96,6 +96,8 @@ class ValidationTests(unittest.TestCase):
             (503, {"CF-Ray": ray}, b'PRIVATE_BODY', f"http_status=503 cf_ray={ray}"),
             (302, {"Location": "https://idp.invalid/authorize"}, b'PRIVATE_BODY', "http_status=302"),
             (200, {"Content-Type": "text/html"}, b'PRIVATE_BODY', "invalid_document"),
+            (200, {"Content-Type": "text/html"}, b'<div id="app"></div><link href="/assets/a.css">', "invalid_document"),
+            (200, {"Content-Type": "text/html"}, b'<div data-id="app"></div><script src="/assets/a.js">', "invalid_document"),
         ):
             with mock.patch.object(probe, "fetch", return_value=probe.FetchResponse(code, headers, body, url)) as request:
                 actual = probe.check_login_entry("https://app.example.invalid")

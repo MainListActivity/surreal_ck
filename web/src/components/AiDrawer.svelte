@@ -261,6 +261,11 @@
         });
         return expectJson<ChatRunStart>(res, copy.chatFailed);
       },
+      async peekCompletedChat(runId: string, signal: AbortSignal) {
+        const res = await api.api.chat.runs[":runId"].result.$get({ param: { runId } }, { init: { signal } });
+        if (res.status === 204) return;
+        return expectJson<NonNullable<ChatRunStart["result"]>>(res, copy.recoverFailed);
+      },
       async recoverChat(runId: string, signal?: AbortSignal) {
         const res = await api.api.chat.runs[":runId"].recover.$post({ param: { runId } }, { init: { signal } });
         return expectJson<ChatRunStart>(res, copy.recoverFailed);
@@ -304,6 +309,7 @@
         onMessage(message) {
           input.onEvent(message as ChatStreamFrame);
         },
+        onOpen: input.onOpen,
         onClose: input.onClose,
         onIdleTimeout: input.onIdleTimeout,
       });

@@ -1,3 +1,6 @@
+import { refillPriority } from "./refill-priority";
+import { candidates, claimReserveSql, quarantineReserve, reserveEnabled, type Reserve } from "./workspace-reserve";
+import { splitReserveTemplate } from "./reserve-template";
 import {
   loadTemplateScripts as loadTemplateScriptsDefault,
   type WorkspaceTemplateScript,
@@ -104,6 +107,7 @@ export interface WorkspaceCreator {
 }
 
 export type CreateWorkspaceCreatorOptions = {
+  useReserve?: boolean;
   getDbSession?: CreateWorkspaceSessionFactory;
   idpTokenScopeAdapter?: IdpTokenScopeAdapter;
   loadTemplateScripts?: () => Promise<WorkspaceTemplateScript[]>;
@@ -125,7 +129,7 @@ const MAX_DB_NAME_ATTEMPTS = 5;
 const PROVISIONING_QUERY_TIMEOUT_MS = 30_000;
 const PROVISIONING_MAX_ATTEMPTS = 6;
 // 仅批处理已验证可共用事务的内置迁移；新增迁移先沿用独立执行路径。
-const LAST_BATCHABLE_TEMPLATE_VERSION = 91;
+const LAST_BATCHABLE_TEMPLATE_VERSION = 103;
 // 保留 001 的检查点先于 002：原有流程会先隐式创建 schema_version 表。
 const FIRST_BATCHABLE_TEMPLATE_VERSION = 2;
 // 084 删除 081 创建的索引，必须在索引定义已提交后单独执行。
@@ -284,7 +288,7 @@ function isDatabaseUnverified(cause: unknown): boolean {
   return errorMessage(cause).includes("workspace-provisioning-database-unverified");
 }
 
-type ProvisioningExecution = { operation: string; execution: string; trial?: ExplicitResourceSource["trial"] };
+type ProvisioningExecution = { pool: boolean; operation: string; execution: string; trial?: ExplicitResourceSource["trial"] };
 export type ProvisioningSystemWrite = (db: CreateWorkspaceClient, sql: string, vars: Record<string, unknown>) => Promise<unknown>;
 
 const TRIAL_FENCE = `
@@ -470,6 +474,7 @@ function provisioningWorkspaceFromRow(
       ? row.quota_migration_state
       : "not_started";
   return {
+    poolVersion: typeof row.provisioning_pool_version === "number" ? row.provisioning_pool_version : undefined,
     id: asRecordId(row.id, `workspace:${fallback.dbName}`),
     dbName: typeof row.db_name === "string" ? row.db_name : fallback.dbName,
     slug: typeof row.slug === "string" ? row.slug : fallback.slug,
@@ -574,14 +579,16 @@ function createSurrealControlPlane(
         );
         if (rowCount(dbNameResult) > 0) return { kind: "db-name-conflict" };
 
-        const result = await runProvisioningTransaction(systemDb,
+        const reserve = (slot?: Reserve) => runProvisioningTransaction(systemDb,
           `
             BEGIN TRANSACTION;
             ${TRIAL_FENCE}
             LET $catalog = (INFO FOR NS STRUCTURE);
-            IF $catalog.databases[WHERE name = $dbName][0] != NONE { THROW "workspace-db-conflict"; };
+            ${slot ? claimReserveSql(slot.db_name) : 'IF $catalog.databases[WHERE name = $dbName][0] != NONE { THROW "workspace-db-conflict"; };'}
             CREATE ONLY workspace CONTENT {
               db_name: $dbName,
+              ${slot ? `provisioning_database_marker: $marker, provisioning_database_id: $physicalId,
+                provisioning_pool_version: $poolVersion,` : ""}
               owner_subject: $subject,
               slug: $slug,
               name: $name,
@@ -598,7 +605,8 @@ function createSurrealControlPlane(
           `,
           {
             ...fence,
-            dbName: input.dbName,
+            dbName: slot?.db_name ?? input.dbName,
+            ...(slot ? { marker: slot.marker, physicalId: slot.physical_id, poolVersion: slot.version } : {}),
             subject: input.ownerSubject,
             slug: input.slug,
             name: input.name,
@@ -606,7 +614,26 @@ function createSurrealControlPlane(
             testOrigin: toSurrealNone(testSubjectExpiry?.origin ?? null),
           },
         );
-        const row = transactionRow(result);
+        const started = performance.now();
+        let claimed: unknown;
+        if (ownership.pool) {
+          const available = await candidates(systemDb);
+          for (const slot of available) {
+            try {
+              claimed = await reserve(slot);
+              break;
+            } catch (error) {
+              if (String(error).includes("reserve-unavailable")) await quarantineReserve(systemDb, slot);
+              else if (!isAtomicConflict(error)) throw error;
+            }
+          }
+          console.info("[reserve] claim", {
+            slug: input.slug, count: available.length, fallback: !claimed, elapsedMs: Math.round(performance.now() - started),
+          });
+        }
+        const result = claimed ?? await reserve();
+        // USE DB 也会返回对象，CREATE ONLY 是提交前最后一个结果。
+        const row = transactionRow(claimed && Array.isArray(result) ? [...result].reverse() : result);
         if (!row) {
           throw new Error("workspace reserve returned no row");
         }
@@ -1163,6 +1190,7 @@ export function createWorkspaceCreator(
 
       const budget = input.budget ?? options.createBudget?.() ?? new ProvisioningBudget();
       const ownership: ProvisioningExecution = {
+        pool: options.loadTemplateScripts === undefined && (options.useReserve ?? reserveEnabled()),
         operation: input.operationId ?? input.resourceSource.trial?.claimId ?? crypto.randomUUID(),
         execution: crypto.randomUUID(),
         trial: input.resourceSource.trial,
@@ -1173,6 +1201,7 @@ export function createWorkspaceCreator(
       // 误杀。预算约束由各操作级 budget.run/budgetedClient 执行：排队等待由
       // 排队前预算兜底（超时确定性取消、等待者移出队列），拿槽后重置Deadline，
       // 模板及之后阶段按全新预算计时。
+      const leave = refillPriority.enter();
       return withDbSessions(async (openSession) => {
         const serialize = serializeProvisioningQueries();
         const getDbSession: CreateWorkspaceSessionFactory = async (database, ns) =>
@@ -1281,7 +1310,7 @@ export function createWorkspaceCreator(
         } finally {
           stopHeartbeat();
         }
-      });
+      }).finally(leave);
     },
   };
 }
@@ -1405,7 +1434,11 @@ async function tryCreateWorkspace({
       reservation.workspace = workspace;
       onReserved(workspace);
     },
-    assertOwned,
+    // 内置适配器在每次实际发送前（包括冲突重试）都核验归属。
+    // 仅对池命中省去紧邻的重复事务。外部适配器仍由 saga 核验。
+    assertOwned: async workspace => {
+      if (nativeQuotaClient || workspace.poolVersion === undefined) await assertOwned(workspace);
+    },
   });
 
   if (sagaResult.kind === "slug-conflict") return { kind: "slug-conflict" };
@@ -1472,6 +1505,14 @@ async function tryCreateWorkspace({
   // 排队时间不计入重试/超时预算：预算从实际进入模板阶段起算。
   budget.resetDeadline();
   const templateStarted = performance.now();
+  const steps: { from: number; to: number; ms: number }[] = [];
+  let currentStep: { from: number; to: number; started: number } | undefined;
+  const recordStep = () => {
+    if (!currentStep) return;
+    const { from, to, started } = currentStep;
+    steps.push({ from, to, ms: Math.round(performance.now() - started) });
+    currentStep = undefined;
+  };
   try {
     await assertOwned(workspace);
     const session = await getDbSession(provisionedDbName, namespace);
@@ -1491,7 +1532,26 @@ async function tryCreateWorkspace({
       legacyCleanupEligible: true,
     });
 
-    if (sagaResult.resumed) {
+    if (workspace.poolVersion !== undefined) {
+      const fromPool = workspace.poolVersion;
+      if (!selection.eligible.some(script => script.version === fromPool)) throw new Error("ineligible reserve version");
+      const { access } = splitReserveTemplate(scripts.filter(script => script.version <= fromPool));
+      const accessStarted = performance.now();
+      // 已登记配额、验证用量后才恢复入口。清除待安装标志与 ACCESS/API 原子提交。
+      await runProvisioningTransaction(workspaceDb, `
+        BEGIN TRANSACTION;
+        IF (SELECT VALUE version FROM ONLY schema_version:current) != $poolVersion { THROW "reserve-version"; };
+        ${access}
+        USE DB _system;
+        LET $updated = (UPDATE $workspace SET provisioning_pool_version = NONE
+          WHERE provisioning_pool_version = $poolVersion RETURN VALUE id);
+        IF array::len($updated) != 1 { THROW "reserve-ownership-lost"; };
+        USE DB ${provisionedDbName};
+        COMMIT TRANSACTION;
+      `, { poolVersion: fromPool }, PROVISIONING_MAX_ATTEMPTS);
+      templateVersion = fromPool;
+      console.info("[reserve] access installed", { dbName: provisionedDbName, elapsedMs: Math.round(performance.now() - accessStarted) });
+    } else if (sagaResult.resumed) {
       // 恢复点可能早于 001（schema_version 表由首个迁移创建）——表不存在即视为尚未应用任何模板。
       const checkpoint = await workspaceDb.query(READ_TEMPLATE_CHECKPOINT)
         .then(rows => firstRow(rows))
@@ -1576,9 +1636,11 @@ async function tryCreateWorkspace({
       if (script.version <= templateVersion) continue;
       const { batch, ddlStatements, next } = planBatch(script, i);
       i = next;
+      currentStep = { from: script.version, to: batch[batch.length - 1]!.version, started: performance.now() };
       if (ddlStatements === undefined || ddlStatements > MAX_TEMPLATE_BATCH_DDL_STATEMENTS) {
         await applySingleMigration(script);
         noteSingleMigration();
+        recordStep();
         reportBatch();
         continue;
       }
@@ -1618,6 +1680,7 @@ async function tryCreateWorkspace({
             } finally {
               console.warn("[pro-trial] template batch fallback", { ...batchLog(), batchElapsedMs });
             }
+            recordStep();
             reportBatch();
             continue;
           }
@@ -1638,6 +1701,7 @@ async function tryCreateWorkspace({
       } else if (!chainStats.slowest || batchElapsed > chainStats.slowest.elapsedMs) {
         chainStats.slowest = { fromVersion: script.version, toVersion: version, elapsedMs: batchElapsed };
       }
+      recordStep();
       reportBatch();
     }
     if (chainStats.migrations > 0) {
@@ -1735,9 +1799,15 @@ async function tryCreateWorkspace({
     };
   } finally {
     templateSlot.release();
+    const elapsedMs = Math.round(performance.now() - templateStarted);
+    const interrupted = currentStep !== undefined;
+    recordStep();
+    if (steps.length) console.info("[provisioning] template steps", JSON.stringify({
+      dbName: provisionedDbName, interrupted, steps,
+    }));
     console.info("[provisioning] template phase ended", {
       claim: trial?.claimId, dbName: provisionedDbName, templateVersion,
-      queueWaitMs, elapsedMs: Math.round(performance.now() - templateStarted),
+      queueWaitMs, elapsedMs,
     });
   }
 

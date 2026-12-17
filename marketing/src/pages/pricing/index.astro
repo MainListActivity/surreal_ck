@@ -8,9 +8,11 @@ import DocumentLayout from "../../layouts/DocumentLayout.astro";
 import PaddleCheckout from "../../components/PaddleCheckout.astro";
 
 import { privateCloud, hosted } from "../../i18n/price-display";
-import { pricingProductNode } from "../../seo/jsonld";
+import { trialOffer } from "../../i18n/trial";
+import PricingStructuredData from "../../components/PricingStructuredData.astro";
 ---
-<DocumentLayout title="Pricing" locale="en" alternates={{ en: "/pricing/", zh: "/zh/pricing/" }} description="Private Cloud and hosted pricing for Jiji Workspace, including licenses, support, seats, AI credits, and refund terms." jsonld={[pricingProductNode()]}>
+<DocumentLayout title="Pricing" locale="en" alternates={{ en: "/pricing/", zh: "/zh/pricing/" }} description="Private Cloud and hosted pricing for Jiji Workspace, including licenses, support, seats, AI credits, and refund terms.">
+  <PricingStructuredData slot="head" />
   <p>Run Jiji in your own cloud account with a one-time license.{" "}<span class="hosted">Or let us host it for you with per-seat pricing.</span> <span class="excludes-tax">Prices exclude sales tax and VAT, which our reseller Paddle calculates at checkout.</span><span class="cny">Prices in CNY include tax.</span></p>
   <p class="status">Early access: the web app has an English setting, though some workflows and content still appear in Chinese. Private Cloud automated delivery is in development. We will not charge for anything before it is available to you.</p>
 
@@ -49,7 +51,8 @@ import { pricingProductNode } from "../../seo/jsonld";
         ))}
       </tbody>
     </table>
-    <p>Extra AI credits: $20 per 1,000, valid for the current billing period. Team includes a 14-day free trial with no card required.</p>
+    <p>Extra AI credits: $20 per 1,000, valid for the current billing period.</p>
+    <p>{trialOffer.en} <a href="/early-access/">Request early access</a></p>
   </section>
 
   <h2>Founding customers</h2>

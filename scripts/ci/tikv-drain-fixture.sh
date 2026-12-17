@@ -34,7 +34,22 @@ echo "write-fence-drain=$drain（与生产渲染默认同源）"
 
 pd_pid="" ; tikv_pid="" ; fork_pid=""
 cleanup() {
+  # PD/TiKV 的 SIGTERM 是异步的；不等待就让下一段夹具在同一 runner 上
+  # 立即启动时撞上固定 2379/2380/20160 端口。先等优雅退出，超时才 SIGKILL。
   kill $fork_pid $tikv_pid $pd_pid 2>/dev/null || true
+  for pid in $fork_pid $tikv_pid $pd_pid; do
+    [ -n "$pid" ] || continue
+    for _ in $(seq 1 100); do
+      kill -0 "$pid" 2>/dev/null || break
+      state="$(ps -o stat= -p "$pid" 2>/dev/null || true)"
+      case "$state" in Z*) break ;; esac
+      sleep 0.1
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+      kill -KILL "$pid" 2>/dev/null || true
+    fi
+    wait "$pid" 2>/dev/null || true
+  done
   if [ "${TIKV_FIXTURE_KEEP:-0}" = 1 ]; then
     echo "tikv fixture kept at $root" >&2
   else

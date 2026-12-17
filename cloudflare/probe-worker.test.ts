@@ -462,6 +462,17 @@ describe("匿名登录入口独立拨测", () => {
     expect(malformed).toMatchObject({ ok: false, kind: "invalid_document", status: 200 });
   });
 
+  test("仅 CSS、伪挂载点、过大响应不能替代可启动的登录文档", async () => {
+    for (const body of [
+      '<div id="app"></div><link href="/assets/main.css">',
+      '<div data-id="app"></div><script src="/assets/a.js"></script>',
+      document + "x".repeat(512 * 1024),
+    ]) {
+      const checked = await checkLoginEntry(async () => new Response(body, { headers: { "content-type": "text/html" } }));
+      expect(checked).toMatchObject({ ok: false, status: 200, kind: "invalid_document" });
+    }
+  });
+
   test("网络中断、超时分别归类，且都不泄露原始异常", async () => {
     const failed = await checkLoginEntry(async () => { throw new TypeError("SYNTHETIC_PRIVATE_ERROR"); });
     expect(failed).toMatchObject({ ok: false, kind: "transport", status: null, cfRay: null });

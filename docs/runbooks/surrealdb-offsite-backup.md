@@ -149,14 +149,14 @@ journalctl -u sck-ops-alert@surrealdb-offsite-backup.service.service -n 20
 
 ## 恢复与演练
 
-1. 启动同版且后端已认证的公司 fork，绑定独立主机的 loopback，使用空存储和 `--no-defaults`，以同名的临时 root 引导。归档使用逻辑 SurrealQL，可跨认证后端恢复。异机 RocksDB 演练使用 `--backend rocksdb`，`--git-sha` 填写恢复目标运行的 Git SHA。演练实例与生产连接、身份系统、后台任务和流量隔离。
-2. 从独立备份回执取得对象名和 SHA-256。执行下列命令。脚本完整核对密文、解密认证标签和每库 SHA-256，再向空目标写入。若检测到被隐藏的 access 签名密钥，只有在接受轮换并完成重签准备后才传 `--allow-access-key-rotation`。
-3. 复核 `_system` 工作区路由、代表 workspace 内容及索引、平台内容、公司库目录与记录数。抽查业务权限、OIDC/JWKS 和原生配额行为。RECORD 会话必须做端到端验证而不能只抽查定义：在恢复目标上用一个既有 record access 用户执行真实 SIGNIN（密码或既有注册方式），并用该会话读取一行其有权读取的记录、确认其无权读取的行返回空——access 签名密钥经轮换或原密钥恢复后，只有真实登录才能把密钥链路验穿，目录与记录数对账覆盖不到这一层。失败时丢弃演练目标，保留独立证据与原归档，用新的空目标重试。正式恢复的流量切换另走批准流程。
+1. 启动同版且后端已认证的公司 fork，绑定独立主机的 loopback，使用**全新空存储**和 `--no-defaults`，以同名的临时 root 引导。只删除命名空间不等于空存储；root/system 节点注册不在命名空间内，TiKV 演练的每个来源和目标都必须重建空集群或使用从未写入的独立 keyspace。归档使用逻辑 SurrealQL，可跨认证后端恢复。异机 RocksDB 演练使用 `--backend rocksdb`，`--git-sha` 填写恢复目标运行的 Git SHA。演练实例与生产连接、身份系统、后台任务和流量隔离。TiKV 演练实例使用与生产 drop-in 相同的非敏感运行参数：`SURREAL_VM_QUANTUM=16`、`SURREAL_EXPORT_BATCH_SIZE=8`、`SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE=16777216`、明确的 `SURREAL_QUERY_TIMEOUT` / `SURREAL_TRANSACTION_TIMEOUT`，以及恢复窗口要求的 `SURREAL_QUOTA_WRITE_FENCE_DRAIN=true`。
+2. 从独立备份回执取得对象名和 SHA-256。执行下列命令。恢复入口 `surrealdb-offsite-backup.py` 与同目录的 `surrealdb-tikv-transfer.py`、`surrealdb-upgrade.py` 必须来自同一当前仓库版本；若使用主机预装副本，先同步这三个文件，不能混用旧副本。脚本完整核对密文、解密认证标签和每库 SHA-256，再向空目标写入。目标初始 `QUERY_TIMEOUT` 必须与归档目录一致；脚本只在批量导入、全量验收和失败清理窗口临时解除该预算，并在命令返回前或清理后原样还原，不要手工省略或修改。若检测到被隐藏的 access 签名密钥，只有在接受轮换并完成重签准备后才传 `--allow-access-key-rotation`。
+3. 复核 `_system` 工作区路由、代表 workspace 内容及索引、平台内容、公司库目录与记录数。抽查业务权限、OIDC/JWKS、原生配额行为和 LIVE 订阅。RECORD 会话必须做端到端验证而不能只抽查定义：在恢复目标上用一个既有 record access 用户执行真实 SIGNIN（密码或既有注册方式），并用该会话读取一行其有权读取的记录、确认其无权读取的行返回空——access 签名密钥经轮换或原密钥恢复后，只有真实登录才能把密钥链路验穿，目录与记录数对账覆盖不到这一层。写入开始后任何失败都会使命令非零退出；脚本会把已通过空目标检查的隔离目标清回空命名空间/默认目录。若清理本身报错或目标状态存疑，丢弃演练目标，保留独立证据与原归档，用新的空目标重试。正式恢复的流量切换另走批准流程。
 4. 每月做一次异机全链路演练，核对备份时点、实际 RPO/RTO、访问审计和清理回执。
 
 ```bash
 python3 scripts/deploy/surrealdb-offsite-backup.py restore \
-  --endpoint http://127.0.0.1:<isolated-port> --backend rocksdb --git-sha <target-fork-commit> \
+  --endpoint http://127.0.0.1:<isolated-port> --backend <target-backend> --git-sha <target-fork-commit> \
   --credentials <isolated-root-json> --scratch <encrypted-private-scratch> \
   --certificate <recipient-cert> --key <private-key> \
   --rclone-config <read-only-rclone-config> --remote offsite:<bucket>/surrealdb \
@@ -181,7 +181,7 @@ python3 scripts/deploy/surrealdb-offsite-backup.py restore \
 ### RPO、RTO 与每日调度
 
 - 本次验证的恢复点对应归档标识 `2026-11-27T12:18:36.061943Z`，恢复后与该围栏快照的记录数及关键定义对账零差异。日常 RPO 目标为 ≤ 24 小时，待每日连续归档后按相邻成功回执的恢复点间隔实测。
-- 实测全库恢复 RTO 为 227.52 秒，涵盖从 R2 拉取、校验、解密、导入及全库对账，达到 ≤ 4 小时目标。本次为隔离恢复计时，业务流量切换另行计时。
+- 实测全库恢复 RTO 为 227.52 秒，涵盖从 R2 拉取、校验、解密、导入及全库对账，达到 ≤ 4 小时目标。本次为隔离恢复计时，业务流量切换另行计时。该实测的恢复目标后端是 RocksDB，不代表 TiKV 恢复目标；TiKV 恢复耗时取决于逻辑导出字节数、行/事务形状、索引与目标 CPU/架构，不能由 TiKV 物理体积直接换算。
 - 2026-11-27/28 已获老板授权在 VPS 部署并启用每日自动备份调度：`/usr/local/sbin/sck-surrealdb-daily-backup`（`flock` 互斥锁 + 自动写围栏与 `EXIT trap` 恢复）、`/usr/local/sbin/sck-surrealdb-backup-check`（校验 `latest.json` 状态与 `< 26h` 新鲜度，实测 `{"ok": true}`）、`surrealdb-offsite-backup.timer`（每日 `19:45:00 UTC`，已 `enabled/active waiting`），并通过 `surreal-ck-operations` PR `#2324` / `0.13.88` PR `#2325` 登记至 `landscape/company-landscape.json`。
 
 ## 隔离演练记录（合成数据）

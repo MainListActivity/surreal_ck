@@ -293,9 +293,10 @@ def check_login_entry(app_base_url: str) -> CheckResult:
     try:
         require_200(response, name)
         html = decode_text(response)
-        if "text/html" not in header_value(response.headers, "content-type").lower() or ('id="app"' not in html and "id='app'" not in html):
+        mount = re.search(r"""<div\b[^>]*\sid=["']app["']""", html, re.I)
+        entry = re.search(r"""<script\b[^>]*\ssrc=["']/assets/[^"'?#\s]+\.js["']""", html, re.I)
+        if "text/html" not in header_value(response.headers, "content-type").lower() or not (mount and entry):
             raise ProbeError("invalid_document")
-        extract_asset_path(html)
     except (ProbeError, UnicodeDecodeError):
         return CheckResult(name, False, elapsed_ms(started), f"invalid_document{suffix}")
     return CheckResult(name, True, elapsed_ms(started))

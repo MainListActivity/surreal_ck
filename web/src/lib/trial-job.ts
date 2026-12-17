@@ -1,7 +1,7 @@
 import { waitUntilVisible } from "./idle-refresh";
 import type { TrialJobAccepted, TrialJobProgress, TrialJobResult, TrialJobStatus } from "@surreal-ck/shared/pro-trial-job";
 
-const retryPolicy = { initialDelayMs: 3_000, maxDelayMs: 30_000, timeoutMs: 12 * 60_000 };
+const retryPolicy = { initialDelayMs: 1_000, maxDelayMs: 30_000, timeoutMs: 12 * 60_000 };
 
 type Failure = { kind: "error"; status: number; code: string; detail?: string };
 type Outcome = Failure | { kind: "success"; result: TrialJobResult } | { kind: "timeout" };
@@ -37,7 +37,7 @@ export async function followTrialJob(options: {
   accepted: (id: string) => void;
   progress: (value: TrialJobProgress | "queued") => void;
   cancellation: AbortSignal;
-}, policy = retryPolicy): Promise<Outcome> {
+}, policy = retryPolicy, wait = pause): Promise<Outcome> {
   const deadline = AbortSignal.timeout(policy.timeoutMs);
   const signal = AbortSignal.any([options.cancellation, deadline]);
   let id = options.jobId;
@@ -64,12 +64,13 @@ export async function followTrialJob(options: {
         const job = await response.json() as TrialJobStatus;
         if (job.state === "succeeded") return { kind: "success", result: job.result };
         if (job.state === "failed") return { kind: "error", status: job.error.status, code: job.error.code, detail: job.error.message };
+        delay = policy.initialDelayMs;
         options.progress(job.state === "queued" ? "queued" : job.progress);
       } else if (response.status < 500) {
         return await httpFailure(response);
       }
-      await pause(delay, signal);
-      delay = Math.min(delay * 2, policy.maxDelayMs);
+      await wait(delay, signal);
+      if (!response.ok) delay = Math.min(delay * 2, policy.maxDelayMs);
     }
   } catch (error) {
     options.cancellation.throwIfAborted();

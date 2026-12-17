@@ -923,7 +923,7 @@ export const meetingZh = {
     inviteCollaborators: "邀请协作者",
     workspaceMembers: "工作区成员",
     close: "关闭",
-    inviteInstructions: (name: string) => `输入对方邮箱将其加入「${name}」。添加后可复制一次性邀请链接私下转发。`,
+    inviteInstructions: (name: string) => `输入对方邮箱将其加入「${name}」。如果出现一次性邀请链接，请在关闭窗口前复制，私下发给对方。`,
     email: "邮箱",
     displayName: "显示名称",
     optional: "可选",

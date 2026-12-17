@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -86,6 +87,21 @@ def persist_receipt(directory, remote, name, size, checksum):
     finally:
         os.close(fd)
 
+
+def preserve_import_logs(scratch, bundle, object_name):
+    """在临时恢复目录销毁前保留每库 HTTP 导入明细。"""
+    preserved = []
+    for source in sorted(bundle.glob("*.import.stderr.log")):
+        if not source.is_file() or source.is_symlink():
+            continue
+        fd, target_name = tempfile.mkstemp(dir=scratch, prefix=object_name + ".", suffix="." + source.name)
+        with os.fdopen(fd, "wb") as target, source.open("rb") as stream:
+            shutil.copyfileobj(stream, target)
+        os.chmod(target_name, 0o600)
+        preserved.append(Path(target_name).name)
+    return preserved
+
+
 def archive(bundle, output, certificate):
     plaintext = bundle.parent / "backup.tar.gz"
     with tarfile.open(plaintext, "w:gz", compresslevel=1) as tar:
@@ -135,16 +151,16 @@ def wait_for_approval(approval, timeout):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("backup", "restore"))
+    parser.add_argument("mode", choices=("backup", "restore", "measure"))
     parser.add_argument("--endpoint", required=True)
     parser.add_argument("--backend", choices=("rocksdb", "tikv"), default="rocksdb",
                         help="当前实例的存储后端（默认 rocksdb）")
-    parser.add_argument("--git-sha", required=True)
+    parser.add_argument("--git-sha")
     parser.add_argument("--credentials", required=True, type=Path)
     parser.add_argument("--scratch", required=True, type=Path)
-    parser.add_argument("--certificate", required=True, type=Path)
-    parser.add_argument("--rclone-config", required=True, type=Path)
-    parser.add_argument("--remote", required=True, help="受限异地 rclone remote:bucket/prefix")
+    parser.add_argument("--certificate", type=Path)
+    parser.add_argument("--rclone-config", type=Path)
+    parser.add_argument("--remote", help="受限异地 rclone remote:bucket/prefix")
     parser.add_argument("--receipt-dir", type=Path, help="备份上传并完整回读后落盘回执；恢复不允许")
     parser.add_argument("--object")
     parser.add_argument("--sha256")
@@ -158,11 +174,42 @@ def main():
                              "超时/缺席即非零退出——未获放行的归档不上传、不落回执、不打印成功回执")
     parser.add_argument("--approval-timeout", type=float, default=120,
                         help="等待放行的最长秒数（默认 %(default)s）")
+    parser.add_argument("--ready-file", type=Path,
+                        help="屏障前准备（目录快照）完成后写入的就绪标记；与 --armed-file 成对使用")
+    parser.add_argument("--armed-file", type=Path,
+                        help="等待编排器写入的屏障武装标记——见到它才开始导出，导出绝不在屏障覆盖外开始")
+    parser.add_argument("--database-workers", type=int, default=0,
+                        help="并发导出库数（默认用脚本内建值；measure 可用来评估并发档位）")
     parser.add_argument("--confirm-isolated-target", action="store_true")
     args = parser.parse_args()
     started = time.monotonic()
     os.umask(0o077)
     transfer.private_workspace(args.scratch)
+    if args.mode == "measure":
+        # 测量模式：不建屏障、不上传、不需要异地/加密配置——按备份完全相同的方式
+        #（export_bundle：目录快照 → 并发导出+transform → 导出后目录复核）在 scratch
+        # 下临时目录跑一次，报告总耗时/字节/每库明细，结束即删（TemporaryDirectory）。
+        # 测量无屏障保护，期间若有 DDL 会令目录复核失败——这不是错误，重测即可。
+        user_pass = credentials(args.credentials)
+        workers = args.database_workers or transfer.MAX_DATABASE_WORKERS
+        with tempfile.TemporaryDirectory(dir=args.scratch) as temporary:
+            bundle = Path(temporary) / "bundle"
+            export_started = time.monotonic()
+            result = transfer.export_bundle(args.endpoint.rstrip("/"), user_pass, bundle,
+                                            allow_backup_viewer=registered_viewer(), workers=workers)
+            seconds = time.monotonic() - export_started
+            total_bytes = sum(f.stat().st_size for f in bundle.glob("*.import.surql"))
+            print(json.dumps({"status": "ok", "mode": "measure", "databases": result["databases"],
+                              "namespaces": result["namespaces"], "workers": workers,
+                              "export_seconds": round(seconds, 2), "bytes": total_bytes,
+                              "in_barrier_seconds": result.get("in_barrier_seconds"),
+                              "phase_seconds": result.get("phase_seconds"),
+                              "note": "in_barrier_seconds 是真实备份的写暂停预测（握手后只有导出+复核在屏障内），"
+                                      "须低于硬上限 20s；export_seconds 含屏障前快照不计入。临时文件已删除"}))
+        return
+    for required_arg in ("git_sha", "certificate", "rclone_config", "remote"):
+        if getattr(args, required_arg) is None:
+            raise SystemExit(f"{args.mode} 模式需要 --{required_arg.replace('_', '-')}")
     transfer.private_artifact(args.rclone_config)
     if not re.fullmatch(r"[a-f0-9]{40}", args.git_sha):
         raise RuntimeError("需要 fork 完整 Git SHA")
@@ -194,7 +241,9 @@ def main():
                 if args.receipt_dir is not None and (args.receipt_dir.resolve() == args.scratch.resolve() or
                                                      args.receipt_dir.resolve().is_relative_to(args.scratch.resolve())):
                     raise RuntimeError("回执不得写入备份临时目录")
-                result = transfer.export_bundle(endpoint, auth, bundle, allow_backup_viewer=registered_viewer())
+                result = transfer.export_bundle(endpoint, auth, bundle, allow_backup_viewer=registered_viewer(),
+                                                workers=args.database_workers or transfer.MAX_DATABASE_WORKERS,
+                                                ready_file=args.ready_file, armed_file=args.armed_file)
                 if args.notify_export_complete:
                     # 标记写入必须是原子且不含敏感内容：恢复点一致性由导出后目录复核保证，
                     # 编排器看到标记即可解除围栏，加密与上传在围栏外完成。
@@ -219,7 +268,13 @@ def main():
                 if checksum != args.sha256:
                     raise RuntimeError("归档校验失败")
                 unpack(file, bundle, args.certificate, args.key)
-                result = transfer.restore_bundle(endpoint, auth, bundle, args.allow_access_key_rotation)
+                try:
+                    result = transfer.restore_bundle(endpoint, auth, bundle, args.allow_access_key_rotation)
+                except Exception as error:
+                    preserved = preserve_import_logs(args.scratch, bundle, name)
+                    if preserved:
+                        raise RuntimeError(f"{error}；导入明细已保存在 scratch：{', '.join(preserved)}") from error
+                    raise
             print(json.dumps({"status": "ok", "mode": args.mode, "object": name, "sha256": checksum,
                               "backend": args.backend, "fork_sha": args.git_sha,
                               "seconds": round(time.monotonic() - started, 2), **result}))

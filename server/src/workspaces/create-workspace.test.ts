@@ -1,4 +1,4 @@
-import { describe, expect, mock, test } from "bun:test";
+import { describe, expect, mock, spyOn, test } from "bun:test";
 import { loadTemplateScripts, type WorkspaceTemplateScript } from "@surreal-ck/shared/workspace-template";
 import type { TemplatePackScript } from "@surreal-ck/shared/template-packs";
 import { NATIVE_QUOTA_EXPECTED_CONTRACT, type NativeQuotaInfo } from "@surreal-ck/shared/native-quota";
@@ -484,6 +484,27 @@ describe("createWorkspace lifecycle", () => {
     expect(calls).toEqual([]);
     // Physical db retained for retry after policy applied
     expect(state.physicalDbNames.has("ws_abcdef123456")).toBe(true);
+  });
+
+  test("模板分步日志仅记录版本区间和耗时，单次开通聚合一行", async () => {
+    const state = createFakeDbState();
+    const creator = createWorkspaceCreator({
+      getDbSession: fakeSessionFactory(state), idpTokenScopeAdapter: recordingIdpAdapter().adapter,
+      loadTemplateScripts: async () => templateScripts, controlPlane: createMockControlPlane(state),
+      nativeQuotaClient: createMockNative(), generateId: () => "abcdef123456", namespace: "main",
+    });
+    const log = spyOn(console, "info");
+    try {
+      expect((await creator.createWorkspace(baseInput())).kind).toBe("created");
+      const lines = log.mock.calls.filter(([label]) => label === "[provisioning] template steps");
+      expect(lines).toHaveLength(1);
+      expect(JSON.parse(String(lines[0]![1]))).toEqual({
+        dbName: "ws_abcdef123456", interrupted: false,
+        steps: templateScripts.map(({ version }) => ({ from: version, to: version, ms: expect.any(Number) })),
+      });
+    } finally {
+      log.mockRestore();
+    }
   });
 
   test("provisions with native policy before templates, then issues scope only when active", async () => {

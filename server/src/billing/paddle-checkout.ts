@@ -72,6 +72,15 @@ function requireEligible(target: CheckoutTarget | undefined) {
   }
 }
 
+function assessCheckoutEmail(user: SessionUser) {
+  if (!Object.hasOwn(user.raw, "email_verified")) return { state: "missing" } as const;
+  const email = user.email?.trim().toLowerCase();
+  if (user.raw.email_verified !== true || !email || !z.email().safeParse(email).success) {
+    return { state: "unverified" } as const;
+  }
+  return { state: "verified", email } as const;
+}
+
 export function createPaddleCheckoutService({
   environment = paddleHostedEnvironment(),
   enabled = Boolean(environment && env.PADDLE_API_KEY && env.PADDLE_WEBHOOK_SECRET),
@@ -87,16 +96,18 @@ export function createPaddleCheckoutService({
   getDb?: () => Promise<Pick<SurrealSession, "query">>;
 } = {}) {
   return {
-    async status(slug: string, subject: string) {
+    async status(slug: string, user: SessionUser) {
       const db = await getDb();
       const results = await db.query<[undefined, undefined, (CheckoutTarget & { seatLimit?: number })?]>(`
         ${targetQuery}
         RETURN object::extend($target, { seatLimit: IF $workspace != NONE { fn::workspace_paid_seat_limit($workspace) } ELSE { NONE } });
-      `, { slug, subject, environment }).collect();
+      `, { slug, subject: user.subject, environment }).collect();
       const target = results[2];
       if (!target || target.kind === "forbidden" || target.kind === "workspace-not-found") requireEligible(target);
+      const available = enabled && target?.kind === "eligible";
       return {
-        available: enabled && target?.kind === "eligible",
+        available,
+        ...(available ? { emailGate: assessCheckoutEmail(user).state } : {}),
         ...(target?.kind === "billing-forbidden" ? { billingAdminRequired: true } : {}),
         seatLimit: target?.seatLimit ?? null,
       };
@@ -111,16 +122,17 @@ export function createPaddleCheckoutService({
       ).collect();
       requireEligible(results[2]);
 
-      if (!Object.hasOwn(user.raw, "email_verified")) {
+      const emailGate = assessCheckoutEmail(user);
+      if (emailGate.state === "missing") {
         console.error("[paddle-checkout] IdP 未下发 email_verified claim");
         throw new HttpError(403, "paddle-checkout-email-unverified", "登录令牌缺少邮箱验证声明，请联系支持。", {
           reason: "email_verified_claim_missing",
         });
       }
-      const email = user.email?.trim().toLowerCase();
-      if (user.raw.email_verified !== true || !z.email().safeParse(email).success || !email) {
+      if (emailGate.state === "unverified") {
         throw new HttpError(403, "paddle-checkout-email-unverified", "请先验证登录邮箱，再发起结账。");
       }
+      const { email } = emailGate;
       const customer = await resolveCustomer(email).then((id) => customerId.parse(id)).catch(() => {
         throw new HttpError(502, "paddle-checkout-customer-unavailable", "暂时无法准备 Paddle 客户资料，请稍后重试或联系运营。");
       });

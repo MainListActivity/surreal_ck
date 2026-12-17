@@ -335,7 +335,17 @@ function returnToFromState(state: unknown): string {
 /** Classifies only known OAuth/service failures; callers show fixed localized copy, not error descriptions. */
 export function isSignInTemporarilyUnavailable(value: unknown): boolean {
   if (value instanceof ErrorTimeout) return true;
-  const code = value instanceof ErrorResponse ? value.error : typeof value === "string" ? value : null;
+  const code: unknown = value instanceof ErrorResponse ? value.error : typeof value === "string" ? value : null;
+  // oidc-client-ts passes the API's nested 502 error object through at runtime,
+  // even though its declared OAuth error is a string. Never use the upstream message.
+  if (typeof code === "object" && code !== null && "code" in code && code.code === "oidc-token-exchange-failed") {
+    const details = "details" in code ? code.details : null;
+    if (!details || typeof details !== "object" || !("reason" in details)) return false;
+    if (details.reason === "timeout" || details.reason === "network" || details.reason === "invalid_json") return true;
+    const status = "upstreamStatus" in details ? details.upstreamStatus : null;
+    return details.reason === "upstream_status" && typeof status === "number" && Number.isInteger(status)
+      && (status === 429 || (status >= 500 && status <= 599));
+  }
   if (code === "server_error" || code === "temporarily_unavailable") return true;
   // oidc-client-ts 3.x wraps non-OAuth JSON HTTP responses as "Status Text (503): <body>".
   // Match only the status syntax, never surface the message/body.
@@ -684,6 +694,7 @@ export function login(returnTo?: string, options?: { force?: boolean; bypassLoca
 export type TokenUserClaims = {
   subject?: string;
   email?: string;
+  emailVerified?: boolean;
   name?: string;
   oidcDisplayName?: string;
 };
@@ -692,6 +703,7 @@ function readUserClaims(payload: Record<string, unknown>): TokenUserClaims {
   const user: TokenUserClaims = {};
   if (typeof payload.sub === "string") user.subject = payload.sub;
   if (typeof payload.email === "string") user.email = payload.email;
+  if (typeof payload.email_verified === "boolean") user.emailVerified = payload.email_verified;
   if (typeof payload.name === "string") user.name = payload.name;
   if (typeof payload.display_name === "string") user.oidcDisplayName = payload.display_name;
   return user;

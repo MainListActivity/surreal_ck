@@ -88,6 +88,95 @@ class FencedConfigTest(unittest.TestCase):
             bw.fenced_config(b'data.maplayer.top {\n    respond <<EOF\nhi\nEOF\n}\n')
 
 
+class BlueGreenFormTest(unittest.TestCase):
+    """改造后形态：公网兜底 handle 走 import 片段，端口从片段内容解析。"""
+
+    BG_CADDY = """data.maplayer.top {
+    handle /__company_owner/* {
+        reverse_proxy 127.0.0.1:9001
+    }
+    handle {
+        import %s
+    }
+}
+:8000 {
+    bind 127.0.0.1
+    import %s
+}
+"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.snippet = Path(self.tmp.name) / "db-upstream.caddy"
+
+    def write_snippet(self, text):
+        self.snippet.write_text(text)
+        return str(self.snippet)
+
+    def test_import_form_port_from_snippet(self):
+        path = self.write_snippet("reverse_proxy 127.0.0.1:18000\n")
+        config = (self.BG_CADDY % (path, path)).encode()
+        self.assertEqual(bw.db_upstream_port(config), 18000)
+
+    def test_import_form_fenced(self):
+        path = self.write_snippet("reverse_proxy 127.0.0.1:18001\n")
+        config = (self.BG_CADDY % (path, path)).encode()
+        fenced = bw.fenced_config(config)
+        self.assertIn(b'respond "database backup maintenance window" 503', fenced)
+        self.assertNotIn(b"import", fenced.split(b"respond")[0].split(b"handle")[-1])
+        # 环回站点的 import 不受影响——备份自身与 hono 环回读路径保持可用
+        self.assertIn(b"import", fenced)
+
+    def test_legacy_form_port_8000(self):
+        config = b"""data.maplayer.top {
+    handle {
+        reverse_proxy 127.0.0.1:8000
+    }
+}
+"""
+        self.assertEqual(bw.db_upstream_port(config), 8000)
+
+    def test_snippet_missing_rejected(self):
+        config = (self.BG_CADDY % ("/nonexistent/x.caddy", "/nonexistent/x.caddy")).encode()
+        with self.assertRaises(RuntimeError):
+            bw.db_upstream_port(config)
+
+    def test_snippet_two_proxies_rejected(self):
+        path = self.write_snippet("reverse_proxy 127.0.0.1:18000\nreverse_proxy 127.0.0.1:18001\n")
+        config = (self.BG_CADDY % (path, path)).encode()
+        with self.assertRaises(RuntimeError):
+            bw.db_upstream_port(config)
+
+    def test_snippet_non_loopback_rejected(self):
+        path = self.write_snippet("reverse_proxy 10.0.0.5:18000\n")
+        config = (self.BG_CADDY % (path, path)).encode()
+        with self.assertRaises(RuntimeError):
+            bw.db_upstream_port(config)
+
+    def test_import_and_proxy_mixed_rejected(self):
+        path = self.write_snippet("reverse_proxy 127.0.0.1:18000\n")
+        config = ("""data.maplayer.top {
+    handle {
+        reverse_proxy 127.0.0.1:8000
+        import %s
+    }
+}
+""" % path).encode()
+        with self.assertRaises(RuntimeError):
+            bw.db_upstream_port(config)
+
+    def test_import_relative_path_rejected(self):
+        config = b"""data.maplayer.top {
+    handle {
+        import db-upstream.caddy
+    }
+}
+"""
+        with self.assertRaises(RuntimeError):
+            bw.db_upstream_port(config)
+
+
 class ConnectionsClosedTest(unittest.TestCase):
     def test_loopback_only_passes(self):
         # hono loopback 连接合法保留
@@ -98,9 +187,23 @@ class ConnectionsClosedTest(unittest.TestCase):
         output = "0 0 127.0.0.1:8000 203.0.113.9:54321\n"
         self.assertFalse(bw.connections_closed(output))
 
-    def test_caddy_proxy_fails(self):
+    def test_snapshot_member_fails(self):
+        # 快照登记的围栏前连接仍存活即不通过（数不清按失败处理的精确全集）
         output = '0 0 127.0.0.1:44000 127.0.0.1:8000 users:(("caddy",pid=1,fd=2))\n'
-        self.assertFalse(bw.connections_closed(output))
+        self.assertFalse(bw.connections_closed(output, 8000, {("127.0.0.1", 44000)}))
+
+    def test_post_reload_loopback_passes(self):
+        # 快照之外的 caddy→db 连接按构造只能来自环回入口（reload 后公网不再
+        # 产生新上游），是合法读路径——不销毁也不等待
+        output = '0 0 127.0.0.1:44000 127.0.0.1:8000 users:(("caddy",pid=1,fd=2))\n'
+        self.assertTrue(bw.connections_closed(output, 8000, {("127.0.0.1", 44001)}))
+        self.assertTrue(bw.connections_closed(output, 8000, ()))
+
+    def test_snapshot_member_on_color_port_fails(self):
+        # 蓝绿形态：端口参数化到颜色端口，快照语义一致
+        output = '0 0 127.0.0.1:44000 127.0.0.1:18000 users:(("caddy",pid=1,fd=2))\n'
+        self.assertFalse(bw.connections_closed(output, 18000, {("127.0.0.1", 44000)}))
+        self.assertTrue(bw.connections_closed(output, 18000, ()))
 
     def test_hono_loopback_outbound_passes(self):
         output = '0 0 127.0.0.1:44000 127.0.0.1:8000 users:(("bun",pid=1,fd=2))\n'
@@ -132,7 +235,7 @@ class FenceUnfenceTest(unittest.TestCase):
         self.patches = [
             mock.patch.object(bw, "CADDYFILE", Path(self.tmp.name) / "Caddyfile"),
             mock.patch.object(bw, "FLAG_FILE", self.flag),
-            mock.patch.object(bw, "verify_connections", lambda: None),
+            mock.patch.object(bw, "verify_connections", lambda *a, **k: None),
             mock.patch.object(bw, "caddy_runtime_fenced", lambda *a, **k: True),
             mock.patch.object(bw, "firewall"),
             mock.patch.object(bw, "command"),
@@ -248,7 +351,7 @@ class UnfenceIsolationTest(unittest.TestCase):
         self.patches = [
             mock.patch.object(bw, "CADDYFILE", Path(self.tmp.name) / "Caddyfile"),
             mock.patch.object(bw, "FLAG_FILE", self.flag),
-            mock.patch.object(bw, "verify_connections", lambda: None),
+            mock.patch.object(bw, "verify_connections", lambda *a, **k: None),
             mock.patch.object(bw, "caddy_runtime_fenced", lambda *a, **k: True),
             mock.patch.object(bw, "firewall"),
             mock.patch.object(bw, "command"),
@@ -1127,7 +1230,7 @@ class SettleWindowTest(unittest.TestCase):
         self.patches = [
             mock.patch.object(bw, "CADDYFILE", Path(self.tmp.name) / "Caddyfile"),
             mock.patch.object(bw, "FLAG_FILE", self.flag),
-            mock.patch.object(bw, "verify_connections", lambda: None),
+            mock.patch.object(bw, "verify_connections", lambda *a, **k: None),
             mock.patch.object(bw, "caddy_runtime_fenced", lambda *a, **k: True),
             mock.patch.object(bw, "firewall"),
             mock.patch.object(bw, "command"),
@@ -1171,7 +1274,7 @@ class SettleWindowTest(unittest.TestCase):
         bw.command.side_effect = slow_command
         closed_marker = [None]
         original_verify = bw.verify_connections
-        bw.verify_connections = lambda: closed_marker.__setitem__(0, self.clock[0])
+        bw.verify_connections = lambda *a, **k: closed_marker.__setitem__(0, self.clock[0])
         try:
             bw.fence(self.state_dir, settle_seconds=45)
         finally:
@@ -1439,7 +1542,7 @@ class QuiesceOrchestrationTest(unittest.TestCase):
         self.patches = [
             mock.patch.object(bw, "CADDYFILE", Path(self.tmp.name) / "Caddyfile"),
             mock.patch.object(bw, "FLAG_FILE", self.flag),
-            mock.patch.object(bw, "verify_connections", lambda: None),
+            mock.patch.object(bw, "verify_connections", lambda *a, **k: None),
             mock.patch.object(bw, "caddy_runtime_fenced", lambda *a, **k: True),
             mock.patch.object(bw, "firewall"),
             mock.patch.object(bw, "command"),

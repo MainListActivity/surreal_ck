@@ -371,16 +371,30 @@ export async function checkLoginEntry(fetcher: typeof fetch = fetch): Promise<Lo
       void response.body?.cancel().catch(() => undefined);
       return result("invalid_document");
     }
-    const body = await response.arrayBuffer();
-    if (body.byteLength > MAX_BODY_BYTES) return result("invalid_document");
-    try {
-      const html = decodeText(body);
-      if (!/\bid=["']app["']/i.test(html)) return result("invalid_document");
-      extractAssetPath(html);
-    } catch {
-      return result("invalid_document");
+    const reader = response.body?.getReader();
+    if (!reader) return result("invalid_document");
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    let size = 0;
+    let html = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (!done) size += value.byteLength;
+      if (size > MAX_BODY_BYTES) {
+        void reader.cancel().catch(() => undefined);
+        return result("invalid_document");
+      }
+      try {
+        html += decoder.decode(value, { stream: !done });
+      } catch {
+        void reader.cancel().catch(() => undefined);
+        return result("invalid_document");
+      }
+      if (done) break;
     }
-    return result("ok");
+    // A stylesheet or a data-id in a fallback error page is not a bootable entry.
+    const mount = /<div\b[^>]*\sid=["']app["']/i.test(html);
+    const entry = /<script\b[^>]*\ssrc=["']\/assets\/[^"'?#\s]+\.js["']/i.test(html);
+    return result(mount && entry ? "ok" : "invalid_document");
   } catch (error) {
     return result(signal.aborted || (error instanceof Error && error.name === "TimeoutError") ? "timeout" : "transport");
   }
@@ -410,12 +424,12 @@ async function recordLoginEntryChecks(env: Env, results: LoginEntryCheckResult[]
   for (const { observedAt, ok, kind, status, cfRay, latencyMs } of results) {
     if (!ok) console.warn("[login-entry-probe]", { at: new Date(observedAt).toISOString(), kind, status, cfRay, latencyMs });
   }
-  const statements = results.map((r) => env.PROBE_D1.prepare(
-    "INSERT OR IGNORE INTO probe_login_checks (ts, kind, status, cf_ray, latency_ms) VALUES (?, ?, ?, ?, ?)",
-  ).bind(r.observedAt, r.kind, r.status, r.cfRay, r.latencyMs));
-  // Retain one week. No extra database call for pruning.
-  statements.push(env.PROBE_D1.prepare("DELETE FROM probe_login_checks WHERE ts < ?").bind(now.getTime() - LOGIN_RETENTION_MS));
   try {
+    const statements = results.map((r) => env.PROBE_D1.prepare(
+      "INSERT OR IGNORE INTO probe_login_checks (ts, kind, status, cf_ray, latency_ms) VALUES (?, ?, ?, ?, ?)",
+    ).bind(r.observedAt, r.kind, r.status, r.cfRay, r.latencyMs));
+    // Retain one week. No extra database call for pruning.
+    statements.push(env.PROBE_D1.prepare("DELETE FROM probe_login_checks WHERE ts < ?").bind(now.getTime() - LOGIN_RETENTION_MS));
     await env.PROBE_D1.batch(statements);
   } catch {
     // A diagnostic failure must not block the existing probe or delivery state.
@@ -1320,7 +1334,9 @@ async function runProbe(env: Env, scheduledAt: Date): Promise<void> {
 
 export default {
   async scheduled(event: { scheduledTime: number }, env: Env, ctx: { waitUntil(promise: Promise<unknown>): void }): Promise<void> {
-    ctx.waitUntil(runProbe(env, new Date(event.scheduledTime)).catch(() => undefined));
+    ctx.waitUntil(runProbe(env, new Date(event.scheduledTime)).catch(() => {
+      console.warn("[production-probe]", { kind: "probe_run_failed" });
+    }));
   },
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);

@@ -296,3 +296,15 @@ test("OAuth 短暂故障显示中文重试和状态页，不呈现上游详情�
   await expect(page.getByText("SYNTHETIC_PRIVATE_ERROR")).toHaveCount(0);
   expect(tokenRequests).toBe(0);
 });
+
+test("空错误描述不应卡在登录中；英文重试不自动重放回调", async ({ page }) => {
+  const requests: string[] = [];
+  await page.route("**/api/auth/token", route => {
+    requests.push(route.request().method());
+    return route.abort();
+  });
+  await page.goto("/auth/callback?lang=en&error=server_error&error_description=");
+  await expect(page.getByText("Sign-in is temporarily unavailable. Try again in a moment or check service status.")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Check service status" })).toHaveAttribute("href", "https://status.maplayer.top/");
+  expect(requests).toEqual([]);
+});

@@ -24,7 +24,7 @@ spec.loader.exec_module(probe)
 class FakeExecutor:
     def __init__(self):
         self.calls = []
-        self.databases = {'main': ['_system', 'platform_content', 'ignored'] + [f'ws_{n}' for n in range(7)],
+        self.databases = {'main': ['_system', 'platform_content', 'ignored', 'ws_000reserve'] + [f'ws_{n}' for n in range(7)],
                           'another': ['ws_00']}
         self.rows = [{'id': 'data:one', 'name': 'private-row-value', 'created': '2026-01-01'}]
         self.info = {'fields': {'name': 'DEFINE FIELD name ON data TYPE none | string PERMISSIONS FULL',
@@ -39,6 +39,8 @@ class FakeExecutor:
             return {'namespaces': {ns: f'DEFINE NAMESPACE {ns}' for ns in self.databases}}
         if statement == 'INFO FOR NS;':
             return {'databases': {db: f'DEFINE DATABASE {db}' for db in self.databases[namespace]}}
+        if statement.startswith('SELECT VALUE db_name'):
+            return [f'ws_{n}' for n in range(7)]
         if statement == 'INFO FOR DB;':
             return {'tables': {'data': 'DEFINE TABLE data SCHEMAFULL',
                                'view': 'DEFINE TABLE view AS\nSELECT * FROM data GROUP ALL;'}}
@@ -187,14 +189,14 @@ class ProbeTests(unittest.TestCase):
         self.assertTrue(report['complete'])
         self.assertEqual(report['scopes'], [{'ns': 'main', 'db': '_system'},
                          {'ns': 'main', 'db': 'platform_content'}, {'ns': 'main', 'db': 'ws_0'},
-                         {'ns': 'another', 'db': 'ws_00'}, {'ns': 'main', 'db': 'ws_1'},
-                         {'ns': 'main', 'db': 'ws_2'}, {'ns': 'main', 'db': 'ws_3'}])
+                         {'ns': 'main', 'db': 'ws_1'},
+                         {'ns': 'main', 'db': 'ws_2'}, {'ns': 'main', 'db': 'ws_3'}, {'ns': 'main', 'db': 'ws_4'}])
         self.assertEqual(len(report['entries']), 21)
         for entry in report['entries']:
             self.assertEqual(len(entry['samples_ms']), 5)
             self.assertEqual(entry['status'], 'ok')
             self.assertEqual(entry['table'], 'data')
-        self.assertEqual(len([s for s, _, _ in execute.calls if s.startswith('SELECT')]), 105)
+        self.assertEqual(len([s for s, _, _ in execute.calls if s.startswith('SELECT')]), 106)
         self.assertTrue(all(s.startswith(('INFO FOR ', 'SELECT ')) for s, _, _ in execute.calls))
         self.assertTrue(any('WITH INDEX `by_name` WHERE `name` = ' in s for s, _, _ in execute.calls))
         self.assertNotIn('private-row-value', json.dumps(report))

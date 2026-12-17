@@ -1,5 +1,6 @@
 import { DateTime } from "surrealdb";
 import { settleHostedWorkspaceWriteRecovery } from "../billing/hosted-write-recovery";
+import { PaddleEventWorker } from "../billing/paddle-event-worker";
 import {
   getRootDatabaseSession,
   getStableRootConnection,
@@ -68,6 +69,7 @@ function livenessOf(loop: string) {
  */
 const HEARTBEAT_RECORD_IDS: Readonly<Record<string, string>> = Object.freeze({
   "provider-events": "provider_events",
+  "paddle-events": "paddle_events",
   "operator-intents": "operator_intents",
   "materialization": "materialization",
   "lifecycle-boundaries": "boundary_sweep",
@@ -222,6 +224,10 @@ export function startNativeQuotaRuntime(
     ),
     `${workerId}:native-audit`,
   );
+  const paddleEvents = new PaddleEventWorker({
+    getDb: async () => db,
+    workerId: `${workerId}:paddle-events`,
+  });
   const heartbeat = new WorkerHeartbeatWriter(db, workerId);
   const loopError = (loop: string) => (error: unknown) => {
     reportLoopError(loop, error);
@@ -229,16 +235,25 @@ export function startNativeQuotaRuntime(
     // 报错可能意味着连接半开：节流探针兜底触发重连。
     probeRootConnectionAfterWorkerError();
   };
-  // 五环周期都是 250ms 的倍数；每个 50ms 相位窗口只在启动时抖动一次。
+  // 六环周期都是 250ms 的倍数；约 40ms 相位窗口只在启动时抖动一次。
   const loops: QuotaLoopHandle[] = [
     startLoop({
       name: "provider-events",
       runOnce: () => lifecycle.processNextProviderEvent(),
       intervalMs: EVENT_INTERVAL_MS,
-      startOffsetMs: 50,
+      startOffsetMs: 40,
       startJitterMs: START_JITTER_MS,
       onError: loopError("provider-events"),
       onSuccess: () => heartbeat.write("provider-events", "success"),
+    }),
+    startLoop({
+      name: "paddle-events",
+      runOnce: () => paddleEvents.runOnce(),
+      intervalMs: EVENT_INTERVAL_MS,
+      startOffsetMs: 80,
+      startJitterMs: START_JITTER_MS,
+      onError: loopError("paddle-events"),
+      onSuccess: () => heartbeat.write("paddle-events", "success"),
     }),
     startLoop({
       name: "operator-intents",
@@ -253,7 +268,7 @@ export function startNativeQuotaRuntime(
       name: "materialization",
       runOnce: () => materializationWorker.runOnce(),
       intervalMs: MATERIALIZATION_INTERVAL_MS,
-      startOffsetMs: 100,
+      startOffsetMs: 120,
       startJitterMs: START_JITTER_MS,
       onError: loopError("materialization"),
       onSuccess: () => heartbeat.write("materialization", "success"),
@@ -271,7 +286,7 @@ export function startNativeQuotaRuntime(
         return result;
       },
       intervalMs: BOUNDARY_INTERVAL_MS,
-      startOffsetMs: 150,
+      startOffsetMs: 160,
       startJitterMs: START_JITTER_MS,
       onError: loopError("lifecycle-boundaries"),
       onSuccess: () => heartbeat.write("lifecycle-boundaries", "success"),

@@ -391,6 +391,10 @@ class SafetyTests(unittest.TestCase):
         self.assertEqual(body, b"INFO FOR TABLE sample;\nSELECT count() FROM sample GROUP ALL;")
         self.assertEqual(headers["surreal-ns"], "test_ns")
         self.assertEqual(headers["surreal-db"], "test_db")
+        self.assertEqual(request.call_args.kwargs["timeout"], upgrade.TRANSFER_TIMEOUT)
+        with patch.object(upgrade, "request", return_value=[{"status": "OK", "result": None}]) as single:
+            upgrade.sql(endpoint, ("test", "fixture"), "REMOVE NAMESPACE test_ns;", timeout=upgrade.TRANSFER_TIMEOUT)
+        self.assertEqual(single.call_args.kwargs["timeout"], upgrade.TRANSFER_TIMEOUT)
 
     def test_sql_batch_rejects_any_failed_or_missing_result_without_echoing_response(self):
         success = {"status": "OK", "result": 1}

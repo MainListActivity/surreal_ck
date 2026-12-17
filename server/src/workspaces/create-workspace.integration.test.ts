@@ -1,3 +1,5 @@
+import { refillPriority } from "./refill-priority";
+import { buildOneReserve, candidates, checkReserveHealth, reconcileReserves } from "./workspace-reserve";
 import { createProTrialDelivery } from "./pro-trial-delivery";
 import { setTrialEligibility, SurrealTrialStore } from "./pro-trial-store";
 import { ProTrialService } from "./pro-trial";
@@ -8,9 +10,11 @@ import { SurrealProductEntitlementStore } from "../product-entitlement/store";
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { createServer } from "node:net";
+import { deepStrictEqual } from "node:assert";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Surreal, DateTime, StringRecordId } from "surrealdb";
+import { loadTemplateScripts, WORKSPACE_TEMPLATE_VERSION } from "@surreal-ck/shared/workspace-template";
+import { Surreal, DateTime, RecordId, StringRecordId, escapeIdent, jsonify } from "surrealdb";
 import { closeRootConnection, getRootDatabaseSession, initRootConnection } from "../db/root-connection";
 import { seedQuotaPlans } from "../db/quota-plan-seed";
 import { SurrealNativeQuotaClient } from "../db/native-quota/client";
@@ -21,7 +25,7 @@ import { verifyContentProjection } from "../content/projection-verify";
 import { fetchContentReaderCatalogTargets, fetchContentReaderTarget } from "../content/reader-projection";
 import { ProvisioningBudget } from "./provisioning-budget";
 import { PROVISIONING_LEASE_TTL_MS } from "./provisioning-lease";
-import { AtomicConflictTimeout } from "../db/atomic-conflict-retry";
+import { AtomicConflictTimeout, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { ProTrialObservation } from "../ops/pro-trial-observation";
 import {
   createWorkspaceCreator,
@@ -167,6 +171,213 @@ describe("workspace provisioning against local SurrealDB", () => {
     getDbSession, namespace, loadTemplateScripts: async () => [], loadTemplatePackScripts: async () => [],
   };
   const conflict = () => ({ kind: "Quota", details: { code: "quota_conflict", retryable: true, details: {} } });
+
+  test.skipIf(!RUN_INTEGRATION || !testTiKV)("新库与逐条迁移的结构、数据、版本和原生配额一致", async () => {
+    const loginIds = new Set<string>();
+    const snapshot = async (serial: boolean, id = serial ? "serialtemplate" : "defaulttemplate", pooled?: string) => {
+      const name = pooled ?? "ws_" + id;
+      let seedUsage: unknown;
+      const stats = { calls: 0, errors: 0, wallMs: 0 };
+      const creator = createWorkspaceCreator({
+        namespace, generateId: () => id, useReserve: !serial,
+        quotaStatementProbe: async sql => {
+          if (pooled && sql.trimStart().startsWith("REBUILD QUOTA")) throw new Error("unexpected quota rebuild");
+        },
+        async getDbSession(database, ns) {
+          const client = await getDbSession(database, ns);
+          if (database !== name) return client;
+          const session = sessions.get(name)!;
+          return { async query(sql, vars) {
+            const start = performance.now();
+            if (sql.includes("INSERT INTO user {")) {
+              const info = await new SurrealNativeQuotaClient(await getDbSession("_system", namespace)).info(name);
+              expect(info.ledger).toMatchObject({ state: "ready", usage_trusted: true });
+              seedUsage = info.usage;
+            }
+            stats.calls++;
+            try {
+              return serial ? await retryAtomicConflict(async () => await session.query(sql, vars)) : await session.query(sql, vars);
+            } catch (error) {
+              stats.errors++;
+              throw error;
+            } finally {
+              stats.wallMs += performance.now() - start;
+            }
+          } };
+        },
+        ...(serial ? { loadTemplateScripts: () => loadTemplateScripts({ oidcJwksUrl: env.OIDC_JWKS_URL }) } : {}),
+        loadTemplatePackScripts: async () => [],
+      });
+      expect(await creator.createWorkspace(manual(id))).toMatchObject({ kind: "created", dbName: name });
+      const db = sessions.get(name)!;
+      const start = performance.now();
+      for (let i = 0; i < 20; i++) await db.query("RETURN 1;");
+      console.info("[provisioning] TiKV timings", JSON.stringify({
+        serial, ...stats, meanProbeMs: (performance.now() - start) / 20,
+      }));
+      const [catalog] = await db.query<[{ tables: Record<string, string> }]>("INFO FOR DB;");
+      const tables = Object.keys(catalog.tables).sort();
+      const sql = tables.map(table => {
+        const ident = escapeIdent(table);
+        return `INFO FOR TABLE ${ident}; SELECT * FROM ${ident} ORDER BY id;`;
+      }).join("\n");
+      const rows = await db.query<unknown[]>(sql);
+      expect(rows).toHaveLength(tables.length * 2);
+      const data = tables.map((table, i) => {
+        const records = rows[i * 2 + 1] as Record<string, unknown>[];
+        if (table === "funnel_event") expect(records).toMatchObject([{ event: "first_login", day: expect.any(String), created_at: expect.any(DateTime) }]);
+        if (table === "schema_version") expect(records).toMatchObject([{ version: WORKSPACE_TEMPLATE_VERSION }]);
+        for (const row of records) {
+          // 060 的 user_first_login_funnel 由数据库分配 ID。只规范化首次登录行，
+          // 两次逐条安装和默认安装都必须恰好生成一个互不相同的合法 ID。
+          if (table === "funnel_event" && row.event === "first_login") {
+            if (!(row.id instanceof RecordId) || row.id.table.name !== table || typeof row.id.id !== "string") {
+              throw new Error("invalid first_login record ID");
+            }
+            expect(row.id.id).toMatch(/^[a-z0-9]{20}$/);
+            loginIds.add(row.id.id);
+            row.id = "generated-first-login";
+          }
+          if (table === "user") row.id = "owner";
+          if (table === "creditor_announcement_reader") {
+            expect(typeof row.secret === "string" && row.secret.length === 72).toBe(true);
+            row.secret = "generated";
+          }
+          for (const key of ["created_at", "updated_at", "published_at", "last_seen_at", "applied_at"]) {
+            if (row[key] instanceof DateTime) row[key] = "datetime";
+          }
+        }
+        // guaranteed 是引擎字段验证缓存，保留全部迁移记录与 generation。
+        const definition = rows[i * 2] as { migrations?: { guaranteed?: unknown } };
+        if (definition.migrations) delete definition.migrations.guaranteed;
+        return { table, definition, records: jsonify(records) };
+      });
+      const quota = await new SurrealNativeQuotaClient(await getDbSession("_system", namespace)).info(name);
+      expect(quota.ledger).toMatchObject({ state: "ready", usage_trusted: true });
+      expect(quota.policy).not.toBeNull();
+      expect(seedUsage).toBeDefined();
+      return { catalog, data, seedUsage, policy: quota.policy, usage: quota.usage };
+    };
+    const reference = await snapshot(true);
+    const repeat = await snapshot(true, "repeattemplate");
+    expect(loginIds.size).toBe(2);
+    const compare = (actual: typeof reference) => {
+      deepStrictEqual(actual.catalog, reference.catalog);
+      deepStrictEqual(actual.policy, reference.policy);
+      deepStrictEqual(actual.seedUsage, reference.seedUsage);
+      deepStrictEqual(actual.usage, reference.usage);
+      deepStrictEqual(actual.data.length, reference.data.length);
+      for (const [index, table] of actual.data.entries()) {
+        const expected = reference.data[index]!;
+        deepStrictEqual(table.table, expected.table);
+        try {
+          deepStrictEqual(table.definition, expected.definition);
+          deepStrictEqual(table.records, expected.records);
+        } catch (error) {
+          console.error("模板比对失败", table.table);
+          throw error;
+        }
+      }
+    };
+    compare(repeat);
+    compare(await snapshot(false));
+    expect(loginIds.size).toBe(3);
+    const system = await getDbSession("_system", namespace);
+    await reconcileReserves(system);
+    expect(await checkReserveHealth(system)).toBe(0);
+    const dbName = await buildOneReserve(getDbSession, namespace);
+    if (!dbName) throw new Error("reserve was not built");
+    await reconcileReserves(system);
+    expect(await checkReserveHealth(system)).toBe(1);
+    expect(await candidates(system)).toHaveLength(1);
+    expect(await system.query("SELECT * FROM workspace WHERE db_name = $db;", { db: dbName })).toEqual([[]]);
+    const db = sessions.get(dbName)!;
+    expect(await db.query("SELECT id FROM user; SELECT id FROM funnel_event;")).toEqual([[], []]);
+    const before = await new SurrealNativeQuotaClient(system).info(dbName);
+    expect(before.policy).toBeNull();
+    compare(await snapshot(false, "pooledtemplate", dbName));
+    expect(loginIds.size).toBe(4);
+    expect(await candidates(system)).toEqual([]);
+  }, 480_000);
+
+  test.skipIf(!RUN_INTEGRATION || !testTiKV)("备用池并发认领、空池回退、配额前重启续跑和持续空池告警", async () => {
+    const system = await getDbSession("_system", namespace);
+    let alerts = 0;
+    const notify = async () => { alerts++; };
+    expect(await checkReserveHealth(system, notify)).toBe(0);
+    expect(alerts).toBe(0);
+    await system.query("UPDATE workspace_reserve_monitor:pool SET empty_since = time::now() - 31m;");
+    await checkReserveHealth(system, notify);
+    await checkReserveHealth(system, notify);
+    expect(alerts).toBe(1);
+    const firstStep = Promise.withResolvers<void>();
+    let leave: (() => void) | undefined;
+    let writes = 0;
+    const building = buildOneReserve(async (database, ns) => {
+      const db = await getDbSession(database, ns);
+      if (database === "_system") return db;
+      return { async query(sql, params) {
+        const result = await db.query(sql, params);
+        if (sql.includes("UPSERT schema_version:current") && ++writes === 1) {
+          leave = refillPriority.enter();
+          firstStep.resolve();
+        }
+        return result;
+      } };
+    }, namespace);
+    try {
+      await Promise.race([firstStep.promise, building]);
+      await Bun.sleep(650);
+      expect(writes).toBe(1);
+      expect(await candidates(system)).toEqual([]);
+    } finally { leave?.(); }
+    const name = await building;
+    if (!name) throw new Error("missing reserve");
+    const options = { getDbSession, namespace, useReserve: true, loadTemplatePackScripts: async () => [] };
+    const inputs = ["raceone", "racetwo"].map(slug => ({ ...manual(slug), subject: slug }));
+    let interrupted = 0;
+    const results = await Promise.allSettled(inputs.map(input => createWorkspaceCreator({
+      ...options, quotaStatementProbe: async sql => {
+        if (sql.includes(name)) { interrupted++; throw new AtomicConflictTimeout(); }
+      },
+    }).createWorkspace(input)));
+    expect(interrupted).toBe(1);
+    expect(results.filter(r => r.status === "fulfilled" && r.value.kind === "created")).toHaveLength(1);
+    const [rows, members] = await sessions.get("_system")!.query<[{slug: string; status: string}[], unknown[]]>(
+      "SELECT slug, status FROM workspace WHERE db_name = $name; SELECT id FROM user_workspace_index WHERE workspace.db_name = $name;", { name });
+    expect(rows).toEqual([{ slug: expect.any(String), status: "provisioning" }]);
+    expect(members).toEqual([]);
+    expect(await candidates(system)).toEqual([]);
+    await system.query("UPDATE workspace SET provisioning_lease_until = time::now() - 1s WHERE db_name = $name;", { name });
+    const owner = inputs.find(i => i.slug === rows[0]?.slug)!;
+    expect(await createWorkspaceCreator(options).createWorkspace(owner)).toMatchObject({ kind: "created", dbName: name });
+    expect(await system.query("SELECT status FROM workspace WHERE db_name = $name;", { name })).toEqual([[{ status: "active" }]]);
+  }, 300_000);
+
+  test.skipIf(!RUN_INTEGRATION || !testTiKV)("备用池恢复隔离孤儿、错配和缺失完成标记，淘汰旧版并限制容量", async () => {
+    const system = await getDbSession("_system", namespace);
+    const names = ["ws_000000000001", "ws_000000000002", "ws_000000000003", "ws_000000000004"];
+    for (const [index, name] of names.entries()) {
+      const marker = "reserve-" + crypto.randomUUID();
+      await system.query(`DEFINE DATABASE ${name} COMMENT $marker;`, { marker });
+      if (index === 0) continue;
+      await system.query(`
+        LET $physical = (INFO FOR NS STRUCTURE).databases[WHERE name = $name][0];
+        CREATE workspace_reserve SET db_name = $name, physical_id = $physical.id, marker = $marker,
+          version = $version, ready = true;
+      `, { name, marker: index === 1 ? "reserve-" + crypto.randomUUID() : marker,
+        version: WORKSPACE_TEMPLATE_VERSION - (index === 3 ? 1 : 0) });
+      if (index === 2) await (await getDbSession(name, namespace)).query(
+        "CREATE schema_version:current SET version = $version;", { version: WORKSPACE_TEMPLATE_VERSION });
+    }
+    expect(await buildOneReserve(getDbSession, namespace)).toBeUndefined();
+    await reconcileReserves(system);
+    expect(await candidates(system)).toEqual([]);
+    const [catalog] = await sessions.get("_system")!.query<[{databases: Record<string, string>}]>("INFO FOR NS;");
+    for (const name of names.slice(0, 3)) expect(catalog.databases).toHaveProperty(name);
+    expect(catalog.databases).not.toHaveProperty(names[3]!);
+    expect(await system.query("SELECT VALUE db_name FROM workspace_reserve;")).toEqual([[]]);
+  }, 30_000);
 
   localTest("慢模板尚未执行完时续租，其他执行者不能接管", async () => {
     const input = manual("template-heartbeat");

@@ -228,6 +228,24 @@ describe("OIDC SPA auth client", () => {
     expect(isSignInTemporarilyUnavailable(new Error("Bad Request (400): SYNTHETIC_PRIVATE_ERROR"))).toBe(false);
   });
 
+  test("嵌套的本站换票 502 只按有界原因提示可重试，不把上游拒绝当作服务波动", () => {
+    const exchange = (details: unknown, code = "oidc-token-exchange-failed") => {
+      // Reproduce the SDK constructor's actual JSON input rather than relying on its declared string type.
+      const response = JSON.parse(JSON.stringify({ error: { code, message: "SYNTHETIC_PRIVATE_ERROR", details } }));
+      return isSignInTemporarilyUnavailable(new ErrorResponse(response));
+    };
+    for (const reason of ["timeout", "network", "invalid_json"]) expect(exchange({ reason })).toBe(true);
+    for (const upstreamStatus of [429, 500, 502, 503, 599]) {
+      expect(exchange({ reason: "upstream_status", upstreamStatus })).toBe(true);
+    }
+    for (const upstreamStatus of [400, 401, 403, 600, 500.5, "503", null]) {
+      expect(exchange({ reason: "upstream_status", upstreamStatus })).toBe(false);
+    }
+    expect(exchange({ reason: "network" }, "unrelated")).toBe(false);
+    expect(exchange({ reason: "unknown" })).toBe(false);
+    expect(exchange(null)).toBe(false);
+  });
+
   test("callback 缺少 code 或 state 时返回明确错误且不换 token", async () => {
     let exchangeCalled = false;
     const auth = createAuthClient({

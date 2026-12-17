@@ -31,7 +31,8 @@ import { claimPaddlePurchase } from "./paddle-claim";
 import { dispatchPaddleChargebackAlerts } from "./paddle-chargeback";
 import { paddleHostedEnvironment, type PaddleEnvironment } from "./paddle-api";
 import { createPaddleCheckoutService, paddleCheckoutClaimId } from "./paddle-checkout";
-import { createPaddleEventStore } from "./paddle-store";
+import { PaddleEventWorker } from "./paddle-event-worker";
+import { createPaddleEventInbox, createPaddleEventProcessor, createPaddleEventStore } from "./paddle-store";
 import { backfillUnboundPaddleProduct, inventoryUnboundPaddleProducts } from "./paddle-product-backfill";
 import { createHostedTranscriptionQuotaFactory, HostedTranscriptionQuota, readHostedTranscriptionUsage } from "../meeting/hosted-transcription-quota";
 import { STREAM_SAMPLE_RATE } from "../meeting/transcribe-providers";
@@ -479,12 +480,13 @@ const requireCheckoutUser = (): MiddlewareHandler<AppBindings> => async (c, next
   });
   await next();
 };
-function checkoutRoutes(environment: PaddleEnvironment | undefined) {
+function checkoutRoutes(environment: PaddleEnvironment | undefined, onResolveCustomer = () => {}) {
   return createPaddleCheckoutRoutes(createPaddleCheckoutService({
     environment,
     enabled: environment !== undefined,
     getDb: async () => db,
     resolveCustomer: async (email) => {
+      onResolveCustomer();
       expect(email).toBe(checkoutEmail);
       return checkoutCustomer;
     },
@@ -532,11 +534,19 @@ function hostedCheckoutData(id: string, quantity: number, token?: string) {
 }
 
 localTest("IdP 未下发邮箱验证声明时记录告警并区分结账 403", async () => {
-  await checkoutTarget("self_claim_email_contract", true);
+  const slug = "self_claim_email_contract";
+  const { workspace } = await checkoutTarget(slug, true);
+  let customerCalls = 0;
+  const dry = checkoutRoutes("sandbox", () => { customerCalls++; });
+  const path = `/api/workspaces/${slug}/billing/checkout`;
   const log = spyOn(console, "error").mockImplementation(() => undefined);
   const alert = "[paddle-checkout] IdP 未下发 email_verified claim";
   try {
-    const unverified = await issueCheckout("self_claim_email_contract", { "fixture-unverified": "1" });
+    const status = (headers?: Record<string,string>) => dry.request(path, { headers });
+    const before = await status({ "fixture-unverified": "1" });
+    expect(before.headers.get("cache-control")).toBe("no-store");
+    expect(await before.json()).toMatchObject({ available: true, emailGate: "unverified" });
+    const unverified = await issueCheckout(slug, { "fixture-unverified": "1" }, dry);
     expect(unverified.status).toBe(403);
     expect(await unverified.json()).toEqual({ error: {
       code: "paddle-checkout-email-unverified",
@@ -544,7 +554,9 @@ localTest("IdP 未下发邮箱验证声明时记录告警并区分结账 403", a
     } });
     expect(log).not.toHaveBeenCalledWith(alert);
 
-    const missing = await issueCheckout("self_claim_email_contract", { "fixture-missing-claim": "1" });
+    expect(await (await status({ "fixture-missing-claim": "1" })).json())
+      .toMatchObject({ available: true, emailGate: "missing" });
+    const missing = await issueCheckout(slug, { "fixture-missing-claim": "1" }, dry);
     expect(missing.status).toBe(403);
     expect(await missing.json()).toEqual({ error: {
       code: "paddle-checkout-email-unverified",
@@ -552,6 +564,14 @@ localTest("IdP 未下发邮箱验证声明时记录告警并区分结账 403", a
       details: { reason: "email_verified_claim_missing" },
     } });
     expect(log.mock.calls.filter(([message]) => message === alert)).toEqual([[alert]]);
+    expect(await (await status()).json()).toMatchObject({ available: true, emailGate: "verified" });
+    expect(customerCalls).toBe(0);
+    const [claims] = await db.query<[unknown[]]>(
+      "SELECT id FROM paddle_checkout_claim WHERE workspace = $workspace;", { workspace }
+    ).collect();
+    expect(claims).toHaveLength(0);
+    expect((await issueCheckout(slug, undefined, dry)).status).toBe(201);
+    expect(customerCalls).toBe(1);
   } finally {
     log.mockRestore();
   }
@@ -2026,3 +2046,293 @@ localTest("非试用计划的 manual+active 分配仍判 assignment-conflict", a
   expect(issued.status).toBe(409);
   expect(((await issued.json()) as { error?: { code?: string } }).error?.code).toBe("paddle-checkout-assignment-conflict");
 }, 15_000);
+
+
+function createQueuedPaddleHarness(processEvent?: ReturnType<typeof createPaddleEventProcessor>) {
+  const realProcess = createPaddleEventProcessor(async () => db, {
+    alertAdjustment: async () => {},
+    alertChargeback: async () => {},
+    alertPendingClaim: async () => {},
+    alert: async () => {},
+  });
+  const inbox = createPaddleEventInbox(async () => db);
+  return {
+    app: createPaddleWebhookRoutes({ environment: "sandbox", secret, persist: inbox }),
+    processEvent: processEvent ?? realProcess,
+  };
+}
+
+async function drainPaddleEvents(worker: PaddleEventWorker, maxRuns = 30) {
+  for (let run = 0; run < maxRuns; run += 1) {
+    const result = await worker.runOnce();
+    if (result === "idle") return;
+    if (result === "terminal_failed") throw new Error("paddle event terminal failure in fixture");
+    if (result === "retry_scheduled") {
+      await db.query('UPDATE billing_event_state SET next_attempt_at = time::now() - 1ms WHERE state = "failed";').collect();
+    }
+  }
+  throw new Error("paddle event queue did not drain");
+}
+
+localTest("webhook 并发恢复先落库回 200，内部 worker 退避恢复写权限且结果一致", async () => {
+  const key = "queued_write_state";
+  const database = "ws_queued_write_state";
+  const target = await claimTarget(key);
+  const active = hostedData("sub_queued_write_state", 3);
+  const payment = { id: "txn_queued_write_state000000", status: "completed", customer_id: target.customerId, subscription_id: active.id };
+  const queued = createQueuedPaddleHarness();
+  const send = (eventId: string, type: string, occurred: string, data: Record<string, unknown>) =>
+    deliver(eventId, type, occurred, data, undefined, queued.app);
+  const root = await db.forkSession();
+  try {
+    await db.query(`DEFINE DATABASE ${database};`).collect();
+    await root.use({ namespace, database });
+    const script = (await loadTemplateScripts()).find(({ version }) => version === 92)!;
+    await root.query(script.sql).collect();
+    const native = new SurrealNativeQuotaClient(queryClient);
+    const authority = new SurrealQuotaControlPlaneStore(queryClient);
+    const materializer = new MaterializationWorker(authority, new QuotaReconciler(authority, native), "queued-fixture-recovery");
+    const refresh = new SurrealEntitlementRefreshService(queryClient);
+    const applyQuota = async (event: string) => {
+      await refresh.refreshWorkspace({
+        workspace: target.workspace, at: DateTime.now(), operationKind: "provider_update",
+        actorKind: "provider", correlationId: event, causationId: event,
+      });
+      expect(await materializer.runOnce(target.workspace)).toMatchObject({ kind: "processed", reconcile: { kind: "succeeded" } });
+    };
+    const read = () => root.query("RETURN fn::workspace_writes_allowed();").collect();
+    const worker = () => new PaddleEventWorker({ getDb: async () => db, processEvent: queued.processEvent, workerId: "queued-write-state" });
+
+    expect((await send("evt_qws_create", "subscription.created", hostedAt(10), active)).status).toBe(200);
+    expect((await db.query<[unknown[]]>('SELECT * FROM billing_subscription WHERE subscription_id = "sub_queued_write_state";').collect())[0]).toHaveLength(0);
+    await drainPaddleEvents(worker());
+    expect(await claimPaddlePurchase(db, "sandbox", { ...target, subscriptionId: active.id })).toBe("claimed");
+    await applyQuota("queued-active-quota");
+    expect(await read()).toEqual([true]);
+
+    expect((await send("evt_qws_pause", "subscription.paused", hostedAt(11), { ...active, status: "paused" })).status).toBe(200);
+    await drainPaddleEvents(worker());
+    await applyQuota("queued-paused-quota");
+    expect(await read()).toEqual([false]);
+
+    await db.query(`UPDATE workspace_quota_runtime SET lease_owner = "periodic-worker",
+      lease_expires_at = time::now() + 1m WHERE workspace = $workspace;`, target).collect();
+    const burst = await Promise.all([
+      send("evt_qws_resumed", "subscription.resumed", hostedAt(12), active),
+      send("evt_qws_updated", "subscription.updated", hostedAt(13), active),
+      send("evt_qws_paid", "transaction.completed", hostedAt(14), payment),
+    ]);
+    expect(burst.map((response) => response.status)).toEqual([200, 200, 200]);
+    expect(await read()).toEqual([false]);
+    expect(await worker().runOnce()).toBe("retry_scheduled");
+    expect(await read()).toEqual([false]);
+
+    await db.query("UPDATE workspace_quota_runtime SET lease_expires_at = time::now() - 1s WHERE workspace = $workspace;", target).collect();
+    await db.query('UPDATE billing_event_state SET next_attempt_at = time::now() - 1ms WHERE event_id = "evt_qws_resumed";').collect();
+    await drainPaddleEvents(worker());
+    expect(await read()).toEqual([true]);
+    const [states] = await db.query<[string[]]>(`
+      SELECT VALUE state FROM billing_event_state WHERE event_id INSIDE ["evt_qws_resumed", "evt_qws_updated", "evt_qws_paid"] ORDER BY event_id;
+    `).collect();
+    expect(states).toEqual(["processed", "processed", "processed"]);
+  } finally {
+    await root.closeSession();
+  }
+}, 20_000);
+
+localTest("webhook 队列用哈希引用重放 checkout claim，原文 token 不落库", async () => {
+  const target = await checkoutTarget("queued_self_claim", true);
+  const token = await checkoutToken("queued_self_claim");
+  const data = hostedCheckoutData("sub_queued_self_claim", 4, token);
+  const queued = createQueuedPaddleHarness();
+  expect((await deliver("evt_queued_self_claim", "subscription.created", iso(Date.now()), data, undefined, queued.app)).status).toBe(200);
+  const [stored, states] = await db.query<[Record<string, unknown>[], [{ checkout_claim?: RecordId }?] ]>(`
+    SELECT VALUE data.custom_data FROM billing_event WHERE event_id = "evt_queued_self_claim";
+    SELECT checkout_claim FROM billing_event_state WHERE event_id = "evt_queued_self_claim";
+  `).collect();
+  expect(stored).toHaveLength(1);
+  expect(stored[0]).not.toHaveProperty("workspace_claim_token");
+  expect(String(states[0]?.checkout_claim)).toBe(String(paddleCheckoutClaimId(token)));
+
+  const worker = new PaddleEventWorker({ getDb: async () => db, processEvent: queued.processEvent, workerId: "queued-self-claim" });
+  expect(await worker.runOnce()).toBe("processed");
+  const bound = await subscriptionSnapshot(data.id);
+  expect(bound).toMatchObject({ quota_state: "claimed", quota_claim: {
+    claimed_by_subject: checkoutSubject, customer_id: checkoutCustomer,
+  } });
+  expect(String(bound.quota_claim?.workspace)).toBe(String(target.workspace));
+  expect((await quotaItems(target.workspace)).find((item) => item.status === "active")).toMatchObject({ seat_quantity: 4 });
+
+  // 处理事务已提交、状态回写前崩溃时，接管者会重放同一事件；投影必须保持幂等。
+  await db.query(`
+    UPDATE billing_event_state SET state = "processing", lease_owner = "crashed-after-projection",
+      lease_expires_at = time::now() - 1s WHERE event_id = "evt_queued_self_claim";
+  `).collect();
+  expect(await new PaddleEventWorker({ getDb: async () => db, processEvent: queued.processEvent, workerId: "replacement-after-projection" }).runOnce()).toBe("processed");
+  expect((await quotaItems(target.workspace)).filter((item) => item.status === "active")).toHaveLength(1);
+  expect((await quotaItems(target.workspace)).find((item) => item.status === "active")).toMatchObject({ seat_quantity: 4 });
+}, 15_000);
+
+localTest("webhook 队列按发生时间处理，重复投递只入库处理一次，乱序不回退快照", async () => {
+  const calls: string[] = [];
+  const real = createPaddleEventProcessor(async () => db, {
+    alertAdjustment: async () => {}, alertChargeback: async () => {}, alertPendingClaim: async () => {}, alert: async () => {},
+  });
+  const observing = (async (environment: PaddleEnvironment, event: Parameters<typeof real>[1], signal?: AbortSignal) => {
+    calls.push(event.event.event_id);
+    return await real(environment, event, signal);
+  }) as typeof real;
+  const queued = createQueuedPaddleHarness(observing);
+  const transaction = {
+    id: "txn_queue_order", status: "completed", customer_id: "ctm_queue_order", currency_code: "EUR",
+    details: { totals: { total: "100" } }, custom_data: { plan_code: "pc_license_eur" },
+  };
+  const latest = { ...transaction, status: "ready" };
+  const responses = await Promise.all([
+    deliver("evt_queue_latest", "transaction.updated", "2026-12-03T00:00:03Z", latest, undefined, queued.app),
+    deliver("evt_queue_oldest", "transaction.ready", "2026-12-03T00:00:01Z", transaction, undefined, queued.app),
+    deliver("evt_queue_dup", "transaction.completed", "2026-12-03T00:00:02Z", transaction, undefined, queued.app),
+    deliver("evt_queue_dup", "transaction.completed", "2026-12-03T00:00:02Z", transaction, undefined, queued.app),
+  ]);
+  expect(responses.map((response) => response.status)).toEqual([200, 200, 200, 200]);
+  const worker = new PaddleEventWorker({ getDb: async () => db, processEvent: queued.processEvent, workerId: "queue-order" });
+  await drainPaddleEvents(worker);
+  expect(calls).toEqual(["evt_queue_oldest", "evt_queue_dup", "evt_queue_latest"]);
+  const [snapshots] = await db.query<[[{ status?: string }?] ]>('SELECT status FROM billing_transaction WHERE transaction_id = "txn_queue_order";').collect();
+  expect(snapshots[0]?.status).toBe("ready");
+  const [events, states] = await db.query<[unknown[], unknown[]]>(`
+    SELECT * FROM billing_event WHERE event_id = "evt_queue_dup";
+    SELECT * FROM billing_event_state WHERE event_id = "evt_queue_dup";
+  `).collect();
+  expect(events).toHaveLength(1);
+  expect(states).toHaveLength(1);
+  expect(states[0]).toMatchObject({ state: "processed", processed_at: expect.anything() });
+}, 15_000);
+
+localTest("处理成功但状态回写前崩溃的重放不重复撤权修订", async () => {
+  const key = "queue_replay_full_refund";
+  const target = await claimTarget(key);
+  const active = hostedData(`sub_${key}`, 3);
+  const queued = createQueuedPaddleHarness();
+  const worker = () => new PaddleEventWorker({ getDb: async () => db, processEvent: queued.processEvent, workerId: `replay-refund-${crypto.randomUUID()}` });
+  const send = (eventId: string, type: string, occurred: string, data: Record<string, unknown>) =>
+    deliver(eventId, type, occurred, data, undefined, queued.app);
+
+  expect((await send(`evt_${key}_sub`, "subscription.created", hostedAt(90), active)).status).toBe(200);
+  await drainPaddleEvents(worker());
+  expect(await claimPaddlePurchase(db, "sandbox", { ...target, subscriptionId: active.id })).toBe("claimed");
+  const transactionId = `txn_${key}`;
+  expect((await send(`evt_${key}_txn`, "transaction.completed", hostedAt(91), {
+    id: transactionId, status: "completed", subscription_id: active.id, customer_id: active.customer_id,
+  })).status).toBe(200);
+  await drainPaddleEvents(worker());
+  expect(await quotaItems(target.workspace)).toMatchObject([{ status: "active" }]);
+
+  const adjustmentEvent = `evt_${key}_full_refund`;
+  expect((await send(adjustmentEvent, "adjustment.updated", hostedAt(92), {
+    id: `adj_${key}_full`, transaction_id: transactionId, customer_id: active.customer_id,
+    status: "approved", action: "refund", type: "full",
+  })).status).toBe(200);
+  await drainPaddleEvents(worker());
+  const [revoked] = await quotaItems(target.workspace);
+  expect(revoked).toMatchObject({ status: "ended", ended_reason: "refund" });
+
+  await db.query(`
+    UPDATE billing_event_state SET state = "processing", lease_owner = "crashed-after-revocation",
+      lease_expires_at = time::now() - 1s WHERE event_id = $eventId;
+  `, { eventId: adjustmentEvent }).collect();
+  expect(await worker().runOnce()).toBe("processed");
+  const [replayed] = await quotaItems(target.workspace);
+  expect(replayed).toMatchObject({
+    status: "ended", ended_reason: "refund", revision: revoked!.revision, effective_until: revoked!.effective_until,
+  });
+}, 15_000);
+
+localTest("事件落库失败仍返回 5xx，Paddle 重发后可重新入库", async () => {
+  const queued = createQueuedPaddleHarness();
+  const transaction = {
+    id: "txn_queue_insert_retry", status: "completed", customer_id: "ctm_queue_insert", currency_code: "EUR",
+    details: { totals: { total: "100" } }, custom_data: { plan_code: "pc_license_eur" },
+  };
+  const send = () => deliver("evt_queue_insert_retry", "transaction.completed", "2026-12-03T00:00:06Z", transaction, undefined, queued.app);
+  await db.query(`
+    DEFINE EVENT paddle_queue_insert_failure ON TABLE billing_event WHEN $after.event_id = "evt_queue_insert_retry"
+    THEN { THROW "fixture inbox write failure"; };
+  `).collect();
+  try {
+    expect((await send()).status).toBe(500);
+    const [events, states] = await db.query<[unknown[], unknown[]]>(`
+      SELECT * FROM billing_event WHERE event_id = "evt_queue_insert_retry";
+      SELECT * FROM billing_event_state WHERE event_id = "evt_queue_insert_retry";
+    `).collect();
+    expect(events).toHaveLength(0);
+    expect(states).toHaveLength(0);
+  } finally {
+    await db.query("REMOVE EVENT paddle_queue_insert_failure ON TABLE billing_event;").collect();
+  }
+  expect((await send()).status).toBe(200);
+  const worker = new PaddleEventWorker({ getDb: async () => db, processEvent: queued.processEvent, workerId: "insert-retry-worker" });
+  expect(await worker.runOnce()).toBe("processed");
+}, 15_000);
+
+localTest("处理中重启由过期租约接管，冲突内部退避重试且终失败发 critical 告警", async () => {
+  const queued = createQueuedPaddleHarness();
+  const transaction = {
+    id: "txn_queue_restart", status: "completed", customer_id: "ctm_queue_restart", currency_code: "EUR",
+    details: { totals: { total: "100" } }, custom_data: { plan_code: "pc_license_eur" },
+  };
+  expect((await deliver("evt_queue_restart", "transaction.completed", "2026-12-03T00:00:04Z", transaction, undefined, queued.app)).status).toBe(200);
+  await db.query(`
+    UPDATE billing_event_state SET state = "processing", lease_owner = "crashed-worker", attempt_count = 1,
+      fencing_token = 7, lease_expires_at = time::now() - 1s WHERE event_id = "evt_queue_restart";
+  `).collect();
+  const recovered = new PaddleEventWorker({ getDb: async () => db, processEvent: queued.processEvent, workerId: "replacement-worker" });
+  expect(await recovered.runOnce()).toBe("processed");
+
+  let conflictAttempts = 0;
+  const conflictThenSuccess = (async (...args: Parameters<typeof queued.processEvent>) => {
+    conflictAttempts += 1;
+    if (conflictAttempts === 1) throw new Error("Transaction conflict: fixture. This transaction can be retried");
+    return await queued.processEvent(...args);
+  }) as typeof queued.processEvent;
+  expect((await deliver("evt_queue_conflict", "transaction.completed", "2026-12-03T00:00:05Z", {
+    ...transaction, id: "txn_queue_conflict",
+  }, undefined, queued.app)).status).toBe(200);
+  const conflicting = new PaddleEventWorker({
+    getDb: async () => db, processEvent: conflictThenSuccess, workerId: "conflict-worker", maxAttempts: 2, baseRetryMs: 1,
+  });
+  expect(await conflicting.runOnce()).toBe("retry_scheduled");
+  await db.query('UPDATE billing_event_state SET next_attempt_at = time::now() - 1ms WHERE event_id = "evt_queue_conflict";').collect();
+  expect(await conflicting.runOnce()).toBe("processed");
+  expect(conflictAttempts).toBe(2);
+
+  const alerts: OpsAlert[] = [];
+  let attempts = 0;
+  const alwaysFail = (async () => {
+    attempts += 1;
+    throw new Error("fixture permanent processing failure");
+  }) as typeof queued.processEvent;
+  expect((await deliver("evt_queue_retry", "transaction.completed", "2026-12-03T00:00:06Z", {
+    ...transaction, id: "txn_queue_retry",
+  }, undefined, queued.app)).status).toBe(200);
+  const retrying = new PaddleEventWorker({
+    getDb: async () => db, processEvent: alwaysFail, workerId: "retry-worker", maxAttempts: 2, baseRetryMs: 1,
+    alert: async (alert) => { alerts.push(alert); },
+  });
+  expect(await retrying.runOnce()).toBe("retry_scheduled");
+  const [failed] = await db.query<[[{ next_attempt_at?: DateTime; attempt_count: number }?] ]>(
+    'SELECT next_attempt_at, attempt_count FROM billing_event_state WHERE event_id = "evt_queue_retry";',
+  ).collect();
+  expect(failed[0]).toMatchObject({ attempt_count: 1 });
+  expect(failed[0]?.next_attempt_at).toBeInstanceOf(DateTime);
+  await db.query('UPDATE billing_event_state SET next_attempt_at = time::now() - 1ms WHERE event_id = "evt_queue_retry";').collect();
+  expect(await retrying.runOnce()).toBe("terminal_failed");
+  expect(attempts).toBe(2);
+  expect(alerts).toEqual([expect.objectContaining({
+    key: "paddle-webhook-event:sandbox:evt_queue_retry",
+    severity: "critical",
+    title: "Paddle webhook 内部处理最终失败",
+  })]);
+  expect(JSON.stringify(alerts[0]?.detail)).not.toContain("ctm_queue_restart");
+}, 15_000);
+

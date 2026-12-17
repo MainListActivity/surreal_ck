@@ -1,6 +1,7 @@
-import { isAuthenticated, login } from "./lib/auth";
+import { isAuthenticated, isSignInTemporarilyUnavailable, login } from "./lib/auth";
 import { runLoginAttempt } from "./lib/login-loop";
-import { shellCatalog } from "./lib/i18n/shell";
+import { get } from "svelte/store";
+import { shellCatalog, signInErrorText } from "./lib/i18n/shell";
 import {
   isFramed,
   postAuthEmbedMessage,
@@ -35,10 +36,11 @@ async function main(): Promise<void> {
       window.location.replace("/auth/login?returnTo=" + encodeURIComponent(returnTo));
     }
   } catch (error) {
+    const { language, messages } = get(shellCatalog);
     postAuthEmbedMessage({
       source: "maplayer-auth",
       type: "error",
-      message: error instanceof Error ? error.message : String(error),
+      message: signInErrorText("", language, messages, isSignInTemporarilyUnavailable(error)),
     });
   }
 }
