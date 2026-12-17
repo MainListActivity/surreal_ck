@@ -6,7 +6,7 @@
   import { claimsPortalErrorText, inactiveLinkText, type ClaimsPortalHttpError } from "../lib/i18n/claims-portal-errors";
   import { claimsPortalLocale, resolveClaimsPortalLocale } from "../lib/i18n/claims-portal-locale";
   import { claimsPortalCatalog } from "../lib/i18n/claims-portal";
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { ExternalLink, Megaphone } from "@lucide/svelte";
   import type { CreditorAnnouncementSummary } from "@surreal-ck/shared/creditor-announcements";
   import ClaimsPortalCasePanel from "../components/ClaimsPortalCasePanel.svelte";
@@ -67,14 +67,14 @@
   let resetWrite = $state<() => void>(() => {});
   const challengeRequired = import.meta.env.PROD || !!import.meta.env.VITE_TURNSTILE_SITEKEY;
 
-  let { slug, token }: { slug: string; token: string } = $props();
+  let { slug, token, initialIdentity }: { slug: string; token: string; initialIdentity?: { name: string; code: string } } = $props();
 
   let announcement = $state<CreditorAnnouncementSummary | null>(null);
   let workspaceName = $state("");
   let caseRecordName = $state<string | null>(null);
   let status = $state<ClaimPortalTokenStatus>();
   let checkingStatus = $state(true);
-  let earlyEntry = $state(false);
+  const earlyEntry = untrack(() => !claimsPortalTabSession(slug, token).read());
   const activeStatus = $derived(status?.tokenStatus === "active" ? status : undefined);
   const money = $derived(caseMoney(language, activeStatus?.currencyCode));
   const inactiveStatus = $derived(status && status.tokenStatus !== "active" ? status : undefined);
@@ -85,8 +85,6 @@
     void fetchPublicAnnouncementSummary(slug, initialAnnouncement.signal).then((summary) => {
       if (!initialAnnouncement.signal.aborted) announcement = summary;
     }).catch(() => undefined);
-    // 首次打开可边等链接检查边在本机填表。旧会话先恢复，避免显示无用的身份表单。
-    earlyEntry = !tabSession.read();
     void refreshStatus().then(async () => {
       if (pageRequest.signal.aborted || inactiveStatus) return;
       sessionToken = tabSession.read();
@@ -157,8 +155,9 @@
     : claimsPortalErrorText(language, error));
   type FeedbackKind = "savedInTab" | "draftSaved" | "filingUpdated" | "filingSubmitted" | "draftRestored";
   let feedback = $state<{ kind: FeedbackKind; at: string | null | undefined } | null>(null);
-  let name = $state("");
-  let identityCode = $state("");
+  // 静态入口只交接一次，不同步回 props；接管后的输入仍由原表单管理。
+  let name = $state(untrack(() => initialIdentity?.name ?? ""));
+  let identityCode = $state(untrack(() => initialIdentity?.code ?? ""));
   let nextItemKey = 0;
   let items = $state<ClaimItemForm[]>([itemForm()]);
   let interestStart = $state("");
@@ -774,11 +773,11 @@
       {/if}
       <label>
         {portalCopy.creditorName}
-        <input bind:value={name} placeholder="{portalCopy.namePlaceholder}" autocomplete="name" disabled={busy} />
+        <input data-claim-identity="name" bind:value={name} placeholder="{portalCopy.namePlaceholder}" autocomplete="name" disabled={busy} />
       </label>
       <label>
         {portalCopy.identityCode}
-        <input bind:value={identityCode} placeholder="{portalCopy.identityPlaceholder}" autocomplete="off" disabled={busy} />
+        <input data-claim-identity="code" bind:value={identityCode} placeholder="{portalCopy.identityPlaceholder}" autocomplete="off" disabled={busy} />
       </label>
       {#if checkingStatus}
         <p class="hint" role="status">{portalCopy.checkingLink}</p>

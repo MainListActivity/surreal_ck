@@ -129,7 +129,7 @@ describe("外部债权人门户填报", () => {
     const source = compact(screen);
     expect(source).toContain('fetch(portalUrl("/status")');
     expect(source).toContain('activeStatus?.caseName || caseRecordName');
-    expect(source).toContain("earlyEntry = !tabSession.read();");
+    expect(source).toContain("earlyEntry = untrack(() => !claimsPortalTabSession(slug, token).read());");
     expect(source).toContain("disabled={checkingStatus || busy || (challengeRequired && !turnstileToken)");
     expect(source).toContain("if (busy || checkingStatus || inactiveStatus || (challengeRequired && !turnstileToken)) return;");
     expect(source).toContain("{#if checkingStatus} <p class=\"hint\" role=\"status\">{portalCopy.checkingLink}</p> {:else}");

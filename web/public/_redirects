@@ -7,3 +7,7 @@
 # Static copy of https://o.maplayer.top/t/ck/.well-known/openid-configuration (issuer stays o.maplayer.top).
 /.well-known/oauth-authorization-server/api/ops/mcp  /oauth-authorization-server.json  200
 /.well-known/oauth-authorization-server  /oauth-authorization-server.json  200
+
+# 只匹配专属申报路径；同站本地资源代理，原 URL 留在地址栏。
+/claims/:slug/:token  /claims-start.html  200
+/claims/:slug/:token/  /claims-start.html  200
