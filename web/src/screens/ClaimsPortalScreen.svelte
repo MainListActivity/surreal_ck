@@ -74,6 +74,7 @@
   let caseRecordName = $state<string | null>(null);
   let status = $state<ClaimPortalTokenStatus>();
   let checkingStatus = $state(true);
+  let earlyEntry = $state(false);
   const activeStatus = $derived(status?.tokenStatus === "active" ? status : undefined);
   const money = $derived(caseMoney(language, activeStatus?.currencyCode));
   const inactiveStatus = $derived(status && status.tokenStatus !== "active" ? status : undefined);
@@ -84,6 +85,8 @@
     void fetchPublicAnnouncementSummary(slug, initialAnnouncement.signal).then((summary) => {
       if (!initialAnnouncement.signal.aborted) announcement = summary;
     }).catch(() => undefined);
+    // 首次打开可边等链接检查边在本机填表。旧会话先恢复，避免显示无用的身份表单。
+    earlyEntry = !tabSession.read();
     void refreshStatus().then(async () => {
       if (pageRequest.signal.aborted || inactiveStatus) return;
       sessionToken = tabSession.read();
@@ -754,7 +757,7 @@
       <section class="warning" role="alert" lang={localeTag(language)}>
         <strong>{inactiveLinkText(language, inactiveStatus)}</strong>
       </section>
-    {:else if checkingStatus || (sessionToken && busy)}
+    {:else if (checkingStatus && !earlyEntry) || (sessionToken && busy)}
       <p role="status">{portalCopy.checkingLink}</p>
     {:else if restoreFailed}
       <section class="warning" role="alert">
@@ -777,9 +780,13 @@
         {portalCopy.identityCode}
         <input bind:value={identityCode} placeholder="{portalCopy.identityPlaceholder}" autocomplete="off" disabled={busy} />
       </label>
-      <p class="hint">{portalCopy.openHint}</p>
-      <PublicTurnstile {language} copy={verificationCopy} action={PUBLIC_ACTION.claims} bind:token={turnstileToken} bind:reset={resetTurnstile} />
-      <button type="button" class="primary" disabled={busy || (challengeRequired && !turnstileToken) || !name.trim() || !identityCode.trim()} onclick={() => void openSession()}>
+      {#if checkingStatus}
+        <p class="hint" role="status">{portalCopy.checkingLink}</p>
+      {:else}
+        <p class="hint">{portalCopy.openHint}</p>
+        <PublicTurnstile {language} copy={verificationCopy} action={PUBLIC_ACTION.claims} bind:token={turnstileToken} bind:reset={resetTurnstile} />
+      {/if}
+      <button type="button" class="primary" disabled={checkingStatus || busy || (challengeRequired && !turnstileToken) || !name.trim() || !identityCode.trim()} onclick={() => void openSession()}>
         {busy ? portalCopy.verifying : portalCopy.openFiling}
       </button>
     </section>

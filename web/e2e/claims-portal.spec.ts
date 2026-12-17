@@ -313,6 +313,42 @@ for (const status of ["exhausted", "revoked"] as const) {
 test.describe("窄屏外部入口", () => {
   test.use({ viewport: { width: 375, height: 740 }, isMobile: true, hasTouch: true });
 
+  for (const revoked of [false, true]) {
+    test("慢速状态检查时仅允许本地填写，" + (revoked ? "失效后不再显示表单" : "有效后保留输入"), async ({ page, portal }) => {
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      let sessions = 0;
+      page.on("request", (request) => {
+        if (request.method() === "POST" && new URL(request.url()).pathname === portal.apiPath + "/session") sessions++;
+      });
+      await page.route(portal.apiPath + "/status", async (route) => {
+        await held;
+        await route.continue();
+      }, { times: 1 });
+      try {
+        await page.goto(portal.portalPath);
+        await expect(page.getByText("正在读取申报链接状态…")).toBeVisible();
+        await page.getByLabel("姓名 / 名称").fill(portal.name);
+        await page.getByLabel("唯一识别码").fill(portal.identityCode);
+        await expect(openButton(page, "zh")).toBeDisabled();
+        await expect(page.getByRole("button", { name: /Turnstile fixture/u })).toHaveCount(0);
+        if (revoked) await expect(await page.request.post(fixturePath + "/link/revoked")).toBeOK();
+      } finally {
+        release();
+      }
+      if (revoked) {
+        await expect(page.getByRole("alert").filter({ hasText: "该专属申报链接已作废" })).toBeVisible();
+        await expect(page.getByLabel("唯一识别码")).toHaveCount(0);
+        await expect(openButton(page, "zh")).toHaveCount(0);
+      } else {
+        await verifyTurnstile(page, PUBLIC_ACTION.claims);
+        await expect(page.getByLabel("唯一识别码")).toHaveValue(portal.identityCode);
+        await expect(openButton(page, "zh")).toBeEnabled();
+      }
+      expect(sessions).toBe(0);
+    });
+  }
+
   test("申报：上传落库但响应中断，回到验证再选原件仅一份，刷新可查进度", async ({ page, portal }) => {
     const workspaceChunks: string[] = [];
     page.on("request", (request) => {
