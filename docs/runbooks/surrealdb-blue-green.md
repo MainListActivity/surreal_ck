@@ -20,7 +20,7 @@
 
 ### 主机脚本
 
-安装 `scripts/deploy/surrealdb-bg@.service` 到 systemd 的单元目录，按蓝/绿分别填写 `/etc/surrealdb/blue-green/<色>.unit.env` 中的 `SURREAL_BG_IMAGE`（已验证 receipt 的 digest 引用）、`SURREAL_BG_MEMORY`（例如 `6144m`）、`SURREAL_BG_PORT`（蓝 18000、绿 18001）和 `SURREAL_BG_STORAGE`（沿用 TiKV endpoint）。用只可由部署服务读取的 `<色>.container.env` 沿用现有容器配置；两色 `SURREAL_LIVE_PEER_KEY` 必须相同，用 32 字节随机值的 64 位十六进制编码，不提交、不输出。此版本只接受本机 IPv4 环回地址作为 peer。执行 `systemctl daemon-reload`。
+安装 `scripts/deploy/surrealdb-bg@.service` 到 systemd 的单元目录，按蓝/绿分别填写 `/etc/surrealdb/blue-green/<色>.unit.env` 中的 `SURREAL_BG_IMAGE`（已验证 receipt 的 digest 引用）、`SURREAL_BG_MEMORY`（例如 `6144m`）、`SURREAL_BG_PORT`（蓝 18000、绿 18001）和 `SURREAL_BG_STORAGE`（沿用 TiKV endpoint）。容器 env **不复制快照**：`SURREAL_BG_ENV_FILE` 记录源 env-file 路径（`/etc/surrealdb/surrealdb.env`），两色容器每次启动实时读取——生产在该文件调整参数（如 compaction/GC 间隔）后任意一色重启即生效。`SURREAL_LIVE_PEER_KEY` 等值即写在该源文件；两色 `SURREAL_LIVE_PEER_KEY` 必须相同，用 32 字节随机值的 64 位十六进制编码，不提交、不输出。此版本只接受本机 IPv4 环回地址作为 peer。执行 `systemctl daemon-reload`。
 
 用模式为 `0600` 的 `/etc/surrealdb/drain.netrc` 为 `127.0.0.1` 配置 root drain 凭据。脚本用 `python3`、`curl`、`flock`、`systemctl`，默认钩子为 `/usr/local/sbin/surrealdb-caddy-switch`；可用 `SURREAL_BG_CADDY_HOOK` 指定可信的绝对路径。钩子须支持：
 
