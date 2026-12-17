@@ -11,10 +11,17 @@ export type AuthSession = {
   expiresAt: number;
 };
 
+type AuthLoginOptions = {
+  force?: boolean;
+  bypassLocalSession?: boolean;
+  preferCkInteractiveEndpoint?: boolean;
+};
+
 type AuthClientOptions = {
   storage?: Storage;
   now?: () => Date;
   userManager?: AuthUserManager;
+  interactiveRedirectManager?: () => Pick<AuthUserManager, "signinRedirect"> | undefined;
   oidcClient?: Pick<OidcClient, "createSigninRequest">;
   currentPath?: () => string;
   navigate?: (url: string) => void;
@@ -69,7 +76,7 @@ export type AuthClient = {
   prepareAccountSwitch(): Promise<void>;
   createAccountSwitchUrl(): Promise<string>;
   requireAuthenticatedRoute(path?: string): boolean;
-  login(returnTo?: string, options?: { force?: boolean; bypassLocalSession?: boolean }): Promise<void>;
+  login(returnTo?: string, options?: AuthLoginOptions): Promise<void>;
 };
 
 export type AuthCallbackResult =
@@ -88,7 +95,7 @@ type AuthUser = {
 type AuthUserManager = {
   getUser?(): Promise<AuthUser | null>;
   removeUser?(): Promise<void>;
-  signinRedirect?(args?: Pick<SigninRedirectArgs, "state" | "ui_locales">): Promise<void>;
+  signinRedirect?(args?: Pick<SigninRedirectArgs, "state" | "ui_locales" | "prompt">): Promise<void>;
   signinRedirectCallback?(url?: string): Promise<AuthUser>;
   signinSilent?(args?: Pick<SigninSilentArgs, "ui_locales">): Promise<AuthUser | null>;
   signoutRedirect?(args?: Pick<SignoutRedirectArgs, "id_token_hint">): Promise<void>;
@@ -134,6 +141,7 @@ type ViteEnv = Partial<{
 }>;
 
 let browserManager: UserManager | undefined;
+let browserInteractiveManager: UserManager | undefined;
 
 function browserStorage(): Storage | undefined {
   return typeof window === "undefined" ? undefined : window.sessionStorage;
@@ -216,6 +224,54 @@ export function createOidcUserManagerSettings({
     userStore: new WebStorageStateStore({ store: storage }),
     stateStore: new WebStorageStateStore({ prefix: "mp.oidc-state.", store: storage }),
   };
+}
+
+const CK_APP_ORIGIN = "https://l.maplayer.top";
+const CK_ISSUER = "https://o.maplayer.top/t/ck";
+const CK_AUTH_DOMAIN = "https://auth.maplayer.top";
+
+/**
+ * Only the published ck app's ordinary top-level sign-in may use the existing
+ * browser endpoint directly. All OAuth parameters and stored state are still
+ * created by the SDK, and the regular manager still processes the callback.
+ */
+export function createCkInteractiveRedirectSettings(args: {
+  env: ViteEnv;
+  origin: string;
+  storage: Storage;
+  topLevel: boolean;
+}): UserManagerSettings | undefined {
+  if (!args.topLevel || args.origin !== CK_APP_ORIGIN) return undefined;
+  const settings = createOidcUserManagerSettings(args);
+  if (
+    !settings?.metadata ||
+    settings.authority !== CK_ISSUER ||
+    settings.redirect_uri !== CK_APP_ORIGIN + "/auth/callback" ||
+    settings.metadata.token_endpoint !== CK_APP_ORIGIN + "/api/auth/token" ||
+    args.env.VITE_OIDC_AUDIENCE !== CK_AUTH_DOMAIN
+  ) return undefined;
+
+  return {
+    ...settings,
+    metadata: {
+      ...settings.metadata,
+      authorization_endpoint: CK_AUTH_DOMAIN + "/api/t/ck/authorize",
+    },
+  };
+}
+
+function createBrowserInteractiveRedirectManager(): UserManager | undefined {
+  if (typeof window === "undefined" || window.self !== window.top) return undefined;
+  if (browserInteractiveManager) return browserInteractiveManager;
+  const settings = createCkInteractiveRedirectSettings({
+    env: viteEnv(),
+    origin: browserOrigin(),
+    storage: window.sessionStorage,
+    topLevel: true,
+  });
+  if (!settings) return undefined;
+  browserInteractiveManager = new UserManager(settings);
+  return browserInteractiveManager;
 }
 
 function createBrowserUserManager(): UserManager | undefined {
@@ -409,6 +465,8 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
   const storage = options.storage ?? browserStorage();
   const now = options.now ?? (() => new Date());
   const userManager = options.userManager ?? createBrowserUserManager();
+  const interactiveRedirectManager = options.interactiveRedirectManager ??
+    (options.userManager === undefined ? createBrowserInteractiveRedirectManager : undefined);
   const currentPath = options.currentPath ?? browserPath;
   const navigate = options.navigate ?? browserNavigate;
   let sessionEnding = false;
@@ -622,14 +680,17 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
       navigate(loginUrl(path));
       return false;
     },
-    async login(returnTo = currentPath(), { force, bypassLocalSession } = {}) {
+    async login(returnTo = currentPath(), { force, bypassLocalSession, preferCkInteractiveEndpoint } = {}) {
       const dest = sanitizeReturnTo(returnTo);
       if (!force && !bypassLocalSession && isCurrentAuthenticated()) {
         navigate(dest);
         return;
       }
-      if (!userManager?.signinRedirect) throw new Error("OIDC client is not configured");
-      await userManager.signinRedirect({ state: { returnTo: dest }, ui_locales: localeTag(get(locale)), ...(force && { prompt: "login" }) });
+      const redirectManager = preferCkInteractiveEndpoint && !force && !bypassLocalSession
+        ? (interactiveRedirectManager?.() ?? userManager)
+        : userManager;
+      if (!redirectManager?.signinRedirect) throw new Error("OIDC client is not configured");
+      await redirectManager.signinRedirect({ state: { returnTo: dest }, ui_locales: localeTag(get(locale)), ...(force && { prompt: "login" }) });
     },
   };
 }
@@ -686,7 +747,7 @@ export function requireAuthenticatedRoute(path?: string): boolean {
   return defaultAuth.requireAuthenticatedRoute(path);
 }
 
-export function login(returnTo?: string, options?: { force?: boolean; bypassLocalSession?: boolean }): Promise<void> {
+export function login(returnTo?: string, options?: AuthLoginOptions): Promise<void> {
   return defaultAuth.login(returnTo, options);
 }
 

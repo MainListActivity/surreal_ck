@@ -44,7 +44,12 @@
         if (switchingAccount) {
           switchUrl = await createAccountSwitchUrl();
         } else {
-          await login(returnToFromLocation(), paused ? { bypassLocalSession: true } : undefined);
+          await login(returnToFromLocation(), {
+            bypassLocalSession: paused,
+            // Normal first opening can skip the issuer compatibility redirect.
+            // An explicit retry still follows the established entry.
+            preferCkInteractiveEndpoint: automatic && !paused,
+          });
         }
       });
       if (!allowed) paused = true;
