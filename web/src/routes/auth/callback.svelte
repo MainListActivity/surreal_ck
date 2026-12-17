@@ -30,7 +30,7 @@
   let verifying = $state(false);
   let picker = $state(false);
   let rows = $state<WorkspaceListItem[]>([]);
-  let issue = $state<"forbidden" | "switchFailed" | "listFailed" | "sessionExpired" | null>(null);
+  let issue = $state<"forbidden" | "switchFailed" | "listFailed" | "sessionExpired" | "membershipInactive" | null>(null);
   let handingOff = false;
   const copy = $derived($shellCatalog.messages);
   const language = $derived($shellCatalog.language);
@@ -79,7 +79,7 @@
     // 首次核验失败时不要等待整个 App 下载。仅允许显式重查当前主体的授权列表。
     if (result.kind === "failed") {
       rows = [];
-      issue = result.reason === "forbidden" ? "forbidden" : "listFailed";
+      issue = result.reason === "forbidden" ? "forbidden" : result.reason === "membership-inactive" ? "membershipInactive" : "listFailed";
       picker = true;
       verifying = false;
       return;

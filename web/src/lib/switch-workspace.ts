@@ -183,7 +183,9 @@ export function createWorkspaceSwitcher(deps: SwitchDeps): WorkspaceSwitcher {
     async bootstrapWorkspace(slug, initial, startup) {
       const startupSession = await startup?.(slug);
       if (startupSession?.kind === "failed") {
-        return { ok: false, reason: startupSession.reason, noStartupReplay: true };
+        // membership-inactive 对引导流程是 forbidden 类终态：不重试、不换票。
+        const reason = startupSession.reason === "membership-inactive" ? "forbidden" : startupSession.reason;
+        return { ok: false, reason, noStartupReplay: true };
       }
       if (startupSession?.kind === "empty") {
         if (slug !== undefined) return { ok: false, reason: "forbidden" };

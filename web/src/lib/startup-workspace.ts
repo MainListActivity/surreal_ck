@@ -6,7 +6,7 @@ import { parseRoute } from "./route";
 const startupPath = "/api/session/startup-workspace";
 export type StartupOutcome =
   | WorkspaceStartupResponse
-  | { kind: "failed"; reason: "forbidden" | "refresh-failed" | "error" };
+  | { kind: "failed"; reason: "forbidden" | "refresh-failed" | "error" | "membership-inactive" };
 export type StartupHandoff = Exclude<StartupOutcome, { kind: "choices" }>;
 export type InitialStartup = (slug?: string) => Promise<StartupHandoff | undefined>;
 type StartupRequest = { workspaceSlug?: string; listOnly?: true };
@@ -72,7 +72,12 @@ export function createStartupSession(
       });
       if (!current()) return failed("refresh-failed");
       if (reply.status === 401) return failed("refresh-failed");
-      if (reply.status === 403 || reply.status === 409) return failed("forbidden");
+      if (reply.status === 403 || reply.status === 409) {
+        // 登记有效但库内已停用/不存在：服务端给出明确码，前端不再建议重试。
+        const code = await reply.clone().json().then((body) => body?.error?.code).catch(() => undefined);
+        if (code === "workspace-membership-inactive") return failed("membership-inactive");
+        return failed("forbidden");
+      }
       if (reply.status === 404) return; // 只在未装载合并路由（旧源站）时沿用原路径。
       if (!reply.ok) return failed();
       const value = await reply.json() as WorkspaceStartupResponse;
