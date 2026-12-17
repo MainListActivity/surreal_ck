@@ -281,7 +281,9 @@ localTest("--deny-guests 下 origin 冷启动、桥接、会议网关、交付�
     progress("backup:start");
     const receipt = await runBackupProbe(workdir);
     progress("backup:done");
-    expect(receipt.namespaces).toBeGreaterThanOrEqual(2);
+    // 方案 C：环境本就一个命名空间（main）——历史上 >= 2 的断言能过，
+    // 是因为旧探针的 canary 围栏脚手架会 DEFINE 第二个命名空间；方案 C 无 canary。
+    expect(receipt.namespaces).toBeGreaterThanOrEqual(1);
     expect(receipt.databases).toBeGreaterThanOrEqual(4);
   } finally {
     await rm(workdir, { recursive: true, force: true });
