@@ -14,6 +14,13 @@ await editorStore.setSorts([{ key: "rank", direction: "asc" }]);
 const target = document.createElement("main");
 document.querySelector("revo-grid")?.replaceWith(target);
 const parameters = new URLSearchParams(location.search);
+// 引用选择器的浮层使用应用真实的 Tailwind z-index；不模拟层叠顺序。
+if (parameters.has("reference-rows")) await import("../src/app.css");
+if (parameters.has("virtual-rows")) {
+  // 与工作区编辑器相同，滚动视口有实际高度。
+  Object.assign(target.style, { height: "100dvh", display: "flex", flexDirection: "column", minHeight: "0" });
+  document.body.style.margin = "0";
+}
 if (parameters.get("recover") === "form") mount(FormView, { target });
 else mount(GridView, { target });
 

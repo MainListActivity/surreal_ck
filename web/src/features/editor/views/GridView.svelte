@@ -363,13 +363,21 @@
                 : [];
             if (!ids.length) return "";
             // 通过 ref 在挂载后把 ReferenceCell（展示目标记录展示值）挂进 host 元素。
+            let release: (() => void) | undefined;
             return h("div", {
               class: { "grid-reference-cell-host": true },
               ref: (el: HTMLElement | null) => {
-                if (!el) return;
+                if (!el) { release?.(); return; }
                 const host = el as HTMLElement & { __refDispose?: () => void };
                 host.__refDispose?.();
-                host.__refDispose = mountReferenceCellInto(el, ids, col.referenceDisplayKey);
+                const unmountCell = mountReferenceCellInto(host, ids, col.referenceDisplayKey);
+                // 复用或移出视口都要卸载；旧 vnode 的迟到回调不能卸载新记录的组件。
+                release = () => {
+                  if (host.__refDispose !== release) return;
+                  delete host.__refDispose;
+                  unmountCell();
+                };
+                host.__refDispose = release;
               },
             });
           };
@@ -388,7 +396,13 @@
       addFieldWidth +
       1,
   );
-  const gridViewportHeight = $derived(GRID_HEADER_HEIGHT + visibleGridRows * gridRowHeight + 1);
+  // 保留全部已授权行及其下标，用于选择、分组、写入和 LIVE。大表只渲染视口附近的行。
+  let hostContent = $state<DOMRectReadOnly>();
+  const windowRows = $derived(gridSource.length > 64);
+  const sheetHeight = $derived(GRID_HEADER_HEIGHT + visibleGridRows * gridRowHeight + 1);
+  const gridViewportHeight = $derived(windowRows
+    ? Math.min(sheetHeight, Math.max(GRID_HEADER_HEIGHT + 3 * gridRowHeight, (hostContent?.height ?? 480) - ADD_ROW_HEIGHT))
+    : sheetHeight);
   const tableStyle = $derived(`--grid-width:${gridViewportWidth}px; --grid-height:${gridViewportHeight}px; --add-row-height:${ADD_ROW_HEIGHT}px;`);
 
   let gridRef = $state<{
@@ -800,7 +814,7 @@
 </script>
 
 <svelte:window bind:innerWidth={viewportWidth} />
-<div class="grid-wrap">
+<div class="grid-wrap" class:windowed={windowRows} bind:contentRect={hostContent}>
   <section class="grid-shell" aria-label={copy.gridView}>
     <div class="grid-table" style={tableStyle}>
       <div class="grid-card">
@@ -820,10 +834,10 @@
           useClipboard={true}
           canFocus={true}
           rowSize={gridRowHeight}
-          frameSize={35}
+          frameSize={windowRows ? 4 : 35}
           stretch="none"
           disableVirtualX={true}
-          disableVirtualY={true}
+          disableVirtualY={!windowRows}
           hideAttribution={true}
           applyOnClose={true}
           readonly={!canWriteEntityData && !(activeGridEdit && getWorkspaceRecoveryNotice() !== "none")}
@@ -1212,7 +1226,7 @@
     overflow: hidden;
   }
 
-  :global(.grid-card revo-grid revogr-scroll-virtual.vertical),
+  .grid-wrap:not(.windowed) :global(.grid-card revo-grid revogr-scroll-virtual.vertical),
   :global(.grid-card revo-grid revogr-scroll-virtual.horizontal) {
     display: none !important;
     width: 0 !important;
