@@ -1,0 +1,9 @@
+[Unit]
+Description=磁盘告警每 10 分钟
+
+[Timer]
+OnCalendar=*:0/10
+Persistent=true
+
+[Install]
+WantedBy=timers.target

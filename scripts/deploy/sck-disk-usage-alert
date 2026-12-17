@@ -1,0 +1,34 @@
+#!/bin/bash
+# sck-disk-usage-alert —— 磁盘低于 20% 告警，走 sck-ops-alert 机制（只发公司系统）
+# 每 10 分钟由 timer 触发；24h 内最多报一次（flock+时间戳防抖）；恢复后自然静默。
+# 用法: 直接执行（建议由 sck-disk-usage-alert.timer 驱动）
+set -u
+
+pct=$(df --output=pcent / 2>/dev/null | tail -1 | tr -dc '0-9')
+[ -z "$pct" ] && exit 0
+[ "$pct" -lt 80 ] && exit 0   # 已用 < 80%（剩余 > 20%）静默
+
+lock=/run/sck-disk-alert.lock
+exec 9>"$lock" 2>/dev/null || exit 0
+flock -n 9 || exit 0
+
+stamp=/run/sck-disk-alert.last
+now=$(date +%s)
+if [ -f "$stamp" ] && [ $(( now - $(cat "$stamp" 2>/dev/null || echo 0) )) -lt 86400 ]; then
+  exit 0   # 24h 内已报过
+fi
+echo "$now" > "$stamp" 2>/dev/null || true
+
+avail=$(df --output=avail -h / 2>/dev/null | tail -1 | tr -d ' ')
+msg="生产主机磁盘剩余不足 20%：根盘已用 ${pct}%（剩 ${avail}）——清理方案见 sck-host-retention-clean.sh"
+
+# 告警出口：与现有 sck-ops-alert 机制一致，只发公司系统
+if [ -x /usr/local/sbin/sck-ops-alert ]; then
+  printf '%s' "$msg" | /usr/local/sbin/sck-ops-alert disk-usage >/dev/null 2>&1 || true
+elif [ -x /opt/surreal-ck-backup/ops-alert ]; then
+  printf '%s' "$msg" | /opt/surreal-ck-backup/ops-alert disk-usage >/dev/null 2>&1 || true
+else
+  echo "sck-disk-usage-alert: $msg" | systemd-cat -t sck-disk-alert -p warning 2>/dev/null \
+    || echo "sck-disk-usage-alert: $msg"
+fi
+exit 0
