@@ -1,14 +1,17 @@
 # fork arm64 真机契约测试 —— 手动触发。
 # 用途：surrealdb fork 候选在真实 arm64 硬件上跑配额精确性、多核并发与冒烟。
 # 边界：不编译 Rust（测试二进制在 Release 成品里下载）、不使用任何 secret、
-# 权限只读；下载后先校验 sha256 再执行，任何校验失败即中止。
+# 权限只读。信任源是仓库里的 scripts/deploy/fork-arm64-contract-manifest.json——
+# Release 内 SHA256SUMS 只防下载损坏，不作信任依据。
+# 过滤条件匹配 0 个测试时 Rust 测试程序也返回成功——两处测试都断言实际运行数
+# 与交叉编译时的 --list 清单一致（记录在 manifest），低于预期即失败。
 name: fork-arm64-contract
 
 on:
   workflow_dispatch:
     inputs:
       candidate_sha:
-        description: 候选完整提交号（Release tag 后缀）
+        description: 候选完整提交号（40 位 hex，Release tag 后缀）
         required: true
         type: string
 
@@ -16,7 +19,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: fork-arm64-contract-${{ inputs.candidate_sha }}
+  group: fork-arm64-contract
   cancel-in-progress: false
 
 jobs:
@@ -24,29 +27,35 @@ jobs:
     name: arm64 quota/concurrency contracts
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
-    env:
-      RELEASE_TAG: candidate-${{ inputs.candidate_sha }}
     steps:
-      - name: Download release binaries and checksums
+      - name: Validate input and load pinned manifest
+        id: pin
+        run: |
+          set -euo pipefail
+          # candidate_sha 先校验为 40 位十六进制，再进入任何拼接
+          sha_input='${{ inputs.candidate_sha }}'
+          echo "$sha_input" | grep -qE '^[0-9a-f]{40}$' || { echo "candidate_sha 必须是 40 位小写 hex"; exit 1; }
+          echo "candidate_sha=$sha_input" >> "$GITHUB_OUTPUT"
+          python3 scripts/deploy/fork-arm64-manifest-read.py "$sha_input" >> "$GITHUB_OUTPUT"
+
+      - name: Download release artifacts
         run: |
           set -euo pipefail
           mkdir -p work && cd work
-          base="https://github.com/MainListActivity/surrealdb/releases/download/${RELEASE_TAG}"
-          for f in surreal-native-quota.linux-arm64.bin SHA256SUMS arm64-contract-testbins.tar.gz SHA256SUMS.arm64; do
+          base="https://github.com/MainListActivity/surrealdb/releases/download/candidate-${{ steps.pin.outputs.candidate_sha }}"
+          for f in surreal-native-quota.linux-arm64.bin arm64-contract-testbins.tar.gz; do
             curl -fsSL --retry 3 -o "$f" "$base/$f"
           done
-          ls -la
 
-      - name: Verify sha256 before any execution
+      - name: Verify sha256 against repo-pinned manifest
         run: |
           set -euo pipefail
           cd work
-          # 发布二进制按发布方 SHA256SUMS 校验
-          grep 'surreal-native-quota.linux-arm64.bin' SHA256SUMS | sha256sum -c -
-          # 测试包先校验包内清单本身，再解包逐文件校验
+          echo "${{ steps.pin.outputs.release_bin_sha256 }}  surreal-native-quota.linux-arm64.bin" | sha256sum -c -
+          echo "${{ steps.pin.outputs.testbins_sha256 }}  arm64-contract-testbins.tar.gz" | sha256sum -c -
           tar xzf arm64-contract-testbins.tar.gz
           sha256sum -c SHA256SUMS.arm64
-          echo "all checksums verified"
+          echo "all checksums verified against repo manifest"
 
       - name: Smoke — release binary starts and answers queries
         run: |
@@ -73,16 +82,24 @@ jobs:
         run: |
           set -euo pipefail
           cd work
-          ./native_quota_backends.arm64 mem::quota_ --test-threads=1
+          ./native_quota_backends.arm64 mem::quota_ --test-threads=1 2>&1 | tee quota.out
+          # 空过滤也返回成功——断言实际运行数与交叉编译清单一致
+          ran=$(grep -oE 'test result: ok\. [0-9]+ passed' quota.out | grep -oE '[0-9]+' | head -1)
+          [ "${ran:-0}" -ge "${{ steps.pin.outputs.quota_n }}" ] || {
+            echo "::error::quota 契约实跑 ${ran:-0} 个，低于清单预期 ${{ steps.pin.outputs.quota_n }}"; exit 1; }
+          echo "quota contracts ran: $ran"
 
       - name: Multi-core concurrency contracts (write quiescence)
         run: |
           set -euo pipefail
           cd work
-          # 真机多核：不限线程数，让 tokio 按核数调度
-          ./quiesce_writes.arm64 mem::
+          ./quiesce_writes.arm64 mem:: 2>&1 | tee quiesce.out
+          ran=$(grep -oE 'test result: ok\. [0-9]+ passed' quiesce.out | grep -oE '[0-9]+' | head -1)
+          [ "${ran:-0}" -ge "${{ steps.pin.outputs.quiesce_n }}" ] || {
+            echo "::error::并发契约实跑 ${ran:-0} 个，低于清单预期 ${{ steps.pin.outputs.quiesce_n }}"; exit 1; }
+          echo "quiesce contracts ran: $ran"
 
       - name: Report
         if: always()
         run: |
-          echo "candidate=${{ inputs.candidate_sha }} runner arch: $(uname -m) cores: $(nproc)"
+          echo "runner arch: $(uname -m) cores: $(nproc)"
