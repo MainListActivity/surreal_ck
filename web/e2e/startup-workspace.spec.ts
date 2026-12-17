@@ -229,3 +229,35 @@ test("initial membership failure stays in callback and rechecks only on explicit
   expect(requests).toEqual([{}, { listOnly: true }]);
   expect(sockets).toEqual([]);
 });
+
+test("单行重查保留健康行；失效行不能再重试，且整个过程不换票/不开库", async ({ page, baseURL }) => {
+  const origin = baseURL!;
+  await prepareCallback(page, origin);
+  const checked = barrier();
+  const requests: unknown[] = [];
+  const sockets: unknown[] = [];
+  page.on("websocket", socket => sockets.push(socket));
+  await page.route(origin + "/api/session/startup-workspace", async r => {
+    const input = r.request().postDataJSON();
+    requests.push(input);
+    if ("recheckSlug" in input) {
+      await checked.promise;
+      return r.fulfill({ json: { kind: "choices", workspaces: [{ ...beta, availability: "inactive" }] } });
+    }
+    return r.fulfill({ json: { kind: "choices", workspaces: [alpha, { ...beta, availability: "unverifiable" }] } });
+  });
+  await page.goto("/", { waitUntil: "commit" });
+  const good = page.getByRole("button", { name: /Fixture Alpha/u });
+  const bad = page.getByRole("button", { name: /Fixture Beta/u });
+  await bad.click();
+  try {
+    await expect.poll(() => requests).toEqual([{}, { recheckSlug: beta.slug }]);
+    await expect(good).toBeEnabled();
+    await expect(bad).toBeDisabled();
+  } finally { checked.resolve(); }
+  await expect(bad).toContainText(/联系管理员|Contact an admin/u);
+  await expect(bad).toBeDisabled();
+  await expect(good).toBeEnabled();
+  expect(requests).toHaveLength(2);
+  expect(sockets).toHaveLength(0);
+});

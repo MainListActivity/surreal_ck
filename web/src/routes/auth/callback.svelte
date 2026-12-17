@@ -27,6 +27,13 @@
   let disposed = false;
   let startup: ReturnType<typeof createStartupSession>;
   let landing = "";
+  let rowSession: ReturnType<typeof createStartupSession>;
+  let checking = $state<string | null>(null);
+  function cancelRow(): void {
+    rowSession?.cancel();
+    rowSession = undefined;
+    checking = null;
+  }
   let verifying = $state(false);
   let picker = $state(false);
   let rows = $state<WorkspaceListItem[]>([]);
@@ -40,6 +47,7 @@
   const current = () => !disposed && startup?.current() === true && path() === landing;
 
   function expire(): void {
+    cancelRow();
     startup?.cancel();
     rows = [];
     picker = true;
@@ -93,8 +101,9 @@
     handoff(result, destination.slug);
   }
 
-  async function recheckChoices(previousIssue?: "forbidden" | "switchFailed"): Promise<void> {
+  async function recheckChoices(previousIssue?: "forbidden" | "switchFailed" | "membershipInactive"): Promise<void> {
     if (!startup || !current()) { expire(); return; }
+    cancelRow();
     rows = [];
     verifying = true;
     issue = previousIssue ?? null;
@@ -108,12 +117,33 @@
     else issue = previousIssue ?? "listFailed";
   }
 
+  async function recheckRow(slug: string): Promise<void> {
+    if (checking === slug) return;
+    if (!current()) { expire(); return; }
+    // 可随时改选健康库；取消上一项只读请求不触及选择/换票。
+    cancelRow();
+    const scoped = createStartupSession(freshSessionToken);
+    if (!scoped) { expire(); return; }
+    checking = slug;
+    rowSession = scoped;
+    const result = await scoped.request({ recheckSlug: slug });
+    if (rowSession !== scoped || disposed) return;
+    cancelRow();
+    if (!current() || (result?.kind === "failed" && result.reason === "refresh-failed")) { expire(); return; }
+    if (result?.kind !== "choices") return; // 暂态失败保留该行及明确的重查入口。
+    const item = result.workspaces[0];
+    rows = item ? rows.map(row => row.slug === slug ? item : row) : rows.filter(row => row.slug !== slug);
+  }
+
   function canLoadCurrentChoices(): boolean {
     return !verifying && !handingOff && issue !== "sessionExpired";
   }
 
   async function choose(slug: string): Promise<void> {
-    if (verifying || !rows.some(row => row.slug === slug)) return;
+    const row = rows.find(item => item.slug === slug);
+    if (verifying || !row || row.availability === "inactive") return;
+    if (row.availability === "unverifiable") { await recheckRow(slug); return; }
+    cancelRow();
     if (!startup || !current()) { expire(); return; }
     rows = [];
     verifying = true;
@@ -127,7 +157,8 @@
       handoff(response, slug);
       return;
     }
-    await recheckChoices(response?.kind === "failed" && response.reason === "forbidden" ? "forbidden" : "switchFailed");
+    await recheckChoices(response?.kind === "failed" && response.reason === "membership-inactive" ? "membershipInactive"
+      : response?.kind === "failed" && response.reason === "forbidden" ? "forbidden" : "switchFailed");
   }
 
   function handledBySwitchAccountPage(): boolean {
@@ -181,6 +212,7 @@
     document.addEventListener("visibilitychange", checkGeneration);
     return () => {
       disposed = true;
+      cancelRow();
       startup?.cancel();
       window.removeEventListener("storage", checkGeneration);
       window.removeEventListener("popstate", checkGeneration);
@@ -215,10 +247,10 @@
           <a href="/auth/login" referrerpolicy="no-referrer">{copy.backToLogin}</a>
         {:else}
           <div class="startup-choices">
-            <WorkspaceChoiceRows workspaces={rows} labels={workspaceCopy} onchoose={(slug) => void choose(slug)} />
+            <WorkspaceChoiceRows workspaces={rows} labels={workspaceCopy} {checking} onchoose={(slug) => void choose(slug)} />
           </div>
           {#if rows.length === 0}<button type="button" class="workspace-recheck"
-            disabled={!canLoadCurrentChoices()} onclick={() => void recheckChoices()}>{workspaceCopy.retryWorkspaceChoices}</button>{/if}
+            disabled={!canLoadCurrentChoices()} onclick={() => void recheckChoices()}>{issue === "membershipInactive" ? workspaceCopy.otherWorkspaces : workspaceCopy.retryWorkspaceChoices}</button>{/if}
         {/if}
       </div>
     {:else}

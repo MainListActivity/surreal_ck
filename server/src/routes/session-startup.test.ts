@@ -196,3 +196,41 @@ describe("authenticated workspace startup", () => {
     expect(f.issue).not.toHaveBeenCalled();
   });
 });
+
+test("单行重查只读本人这一项，其他库不探测、不签票、不选库", async () => {
+  const f = fixture({ members: [alpha, beta] });
+  for (const phase of ["temporary", "inactive", "recovered"] as const) {
+    f.resolveStartupChoice.mockImplementation(async ({ dbName, workspaceSlug, subject: claimant }) => {
+      expect([dbName, workspaceSlug, claimant]).toEqual([beta.dbName, beta.slug, subject]);
+      if (phase === "temporary") throw new Error("temporary");
+      if (phase === "inactive") return { kind: "member-missing" };
+      return { kind: "active", scope: { db: beta.dbName, ac: beta.role } };
+    });
+    const response = await f.post({ recheckSlug: beta.slug });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(await response.json()).toEqual({ kind: "choices", workspaces: [
+      phase === "recovered" ? beta : { ...beta, availability: phase === "inactive" ? "inactive" : "unverifiable" },
+    ] });
+  }
+  expect(f.resolveStartupChoice).toHaveBeenCalledTimes(3);
+  expect(await (await f.post({ recheckSlug: "not-in-my-list" })).json()).toEqual({ kind: "choices", workspaces: [] });
+  expect(f.resolveStartupChoice).toHaveBeenCalledTimes(3);
+  expect(f.switchWorkspace).not.toHaveBeenCalled();
+  expect(f.issue).not.toHaveBeenCalled();
+  expect(f.verify).not.toHaveBeenCalled();
+  for (const bad of [{ recheckSlug: "" }, { recheckSlug: beta.slug, listOnly: true }, { recheckSlug: beta.slug, workspaceSlug: beta.slug }])
+    expect((await f.post(bad)).status).toBe(400);
+});
+
+test("直达时目标成员缺失，不管票有无目标 scope，都告知联系管理员而不是重试", async () => {
+  for (const raw of [{}, admin]) {
+    const f = fixture({ raw, switchStatus: "drift" });
+    f.readMember.mockImplementation(async () => "unknown");
+    f.resolveStartupChoice.mockImplementation(async () => ({ kind: "member-missing" }));
+    const response = await f.post({ workspaceSlug: alpha.slug });
+    expect(response.status).toBe(403);
+    expect((await response.json()).error.code).toBe("workspace-membership-inactive");
+    expect(f.issue).not.toHaveBeenCalled();
+  }
+});

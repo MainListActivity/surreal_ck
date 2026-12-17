@@ -796,7 +796,7 @@ test("续期：双向角色冲突、角色缺失、父库错配、未知管理�
 
 test("登录选择器：复用当前 quota 和绑定检查，缺资格、邀请未绑定、角色漂移或测试账户过期时不显示", async () => {
   const input = { subject: "synthetic", dbName: "ws_abc", workspaceSlug: "abc" };
-  for (const variant of ["allowed", "role drift", "not bound", "quota blocked", "expired"] as const) {
+  for (const variant of ["allowed", "role drift", "not bound", "quota blocked", "expired", "ambiguous local rows"] as const) {
     const db = new FakeDb();
     db.defaultRuntime = {
       ...GATE_ELIGIBLE_RUNTIME, ledger_state: variant === "quota blocked" ? "dirty" : GATE_ELIGIBLE_RUNTIME.ledger_state,
@@ -806,6 +806,7 @@ test("登录选择器：复用当前 quota 和绑定检查，缺资格、邀请�
     db.workspaceUserRows.ws_abc = [
       { id: "user:1", subject: "synthetic", kind: "human", is_admin: variant !== "role drift" },
     ];
+    if (variant === "ambiguous local rows") db.workspaceUserRows.ws_abc!.push({ id: "user:2", subject: "synthetic", kind: "human", is_admin: true });
     if (variant === "expired") db.testSubjectExpiresAt = "2000-01-01T00:00:00Z";
     const expected = variant === "allowed" ? { kind: "active", scope: { db: "ws_abc", ac: "admin" } } : { kind: "forbidden" };
     expect(await createWorkspaceScopeModule(db).resolveStartupChoice(input)).toEqual(expected);

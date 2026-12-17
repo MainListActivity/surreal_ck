@@ -115,6 +115,27 @@ describe("session workspace list", () => {
     expect(await response.json()).toEqual({ canCreate: true, workspaces: [] });
   });
 
+  test("旧名单入口只传递经核验的邮箱，subject 始终可用", async () => {
+    for (const verified of [false, undefined, "true", true]) {
+      const scope = createWorkspaceScopeStub({ canCreate: false, workspaces: [] });
+      const calls: Array<Parameters<WorkspaceScopeModule["listWorkspaces"]>[0]> = [];
+      scope.listWorkspaces = async (identity) => {
+        calls.push(identity);
+        return { canCreate: false, workspaces: [] };
+      };
+      const requireUser: MiddlewareHandler<AppBindings> = async (c, next) => {
+        c.set("user", { ...testUser, raw: { email_verified: verified } });
+        await next();
+      };
+      const app = createApp({ workspaceScope: scope, requireUser: () => requireUser });
+      const response = await app.request("/api/session/workspaces");
+      expect(response.status).toBe(200);
+      expect(calls.length).toBe(1);
+      expect(calls[0]?.subject).toBe(testUser.subject);
+      expect(calls[0]?.email).toBe(verified === true ? testUser.email : undefined);
+    }
+  });
+
   test("requires OIDC before listing workspaces", async () => {
     let listCalled = false;
     const app = createApp({

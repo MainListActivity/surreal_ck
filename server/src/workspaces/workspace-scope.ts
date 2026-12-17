@@ -365,6 +365,9 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
           && user.kind === "human"
           && (user.disabled_at === null || user.disabled_at === undefined),
       );
+      // 只有确实读到了空结果，才告知成员已经失效；坏响应或重复记录是无法核验。
+      if (onlyBoundRole === "startup" && (!Array.isArray(userResult) || !Array.isArray(userResult[0])
+        || live.length !== users.length || live.length > 1)) return { kind: "forbidden" };
       if (live.length !== 1) return { kind: "member-missing" };
       if (onlyBoundRole && live[0]?.is_admin !== (row.role === "admin")) return { kind: "forbidden" };
       if (admin && live[0]?.is_admin !== true) return { kind: "forbidden" };
@@ -514,6 +517,7 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
         const exactMatch = workspaceUsers.find((u: any) => u.subject === input.subject);
 
         if (exactMatch) {
+          if (exactMatch.disabled_at != null) return { kind: "drift" };
           correctedRole = exactMatch.is_admin === true ? "admin" : "participant";
         } else {
           // Scenario B: Match by email and bind subject (if subject is empty)

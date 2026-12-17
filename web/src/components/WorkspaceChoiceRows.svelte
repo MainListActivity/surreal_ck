@@ -2,11 +2,12 @@
   import type { Snippet } from "svelte";
   import type { WorkspaceListItem } from "@surreal-ck/shared/dto";
 
-  let { workspaces, labels, current, switching = null, onchoose, activeMark, loadingMark }: {
+  let { workspaces, labels, current, switching = null, checking = null, onchoose, activeMark, loadingMark }: {
     workspaces: WorkspaceListItem[];
     labels: { admin: string; member: string; noWorkspace: string; unverifiable: string; notMember: string; pendingJoin: string };
     current?: { dbName: string; slug?: string } | null;
     switching?: string | null;
+    checking?: string | null;
     onchoose: (slug: string) => void;
     activeMark?: Snippet;
     loadingMark?: Snippet;
@@ -17,7 +18,7 @@
   {@const active = ws.dbName === current?.dbName && ws.slug === current?.slug}
   {@const inactive = ws.availability === "inactive"}
   <button type="button" class="workspace-row" class:active class:inactive data-workspace-choice={ws.slug} aria-current={active ? "true" : undefined}
-    disabled={switching !== null || inactive} onclick={() => onchoose(ws.slug)}>
+    disabled={switching !== null || checking === ws.slug || inactive} aria-busy={checking === ws.slug} onclick={() => onchoose(ws.slug)}>
     <span class="check-mark" aria-hidden="true">{#if active}{@render activeMark?.()}{/if}</span>
     <span class="workspace-meta">
       <strong>{ws.name}</strong>

@@ -3,6 +3,7 @@ import type { startupPickerZh } from "./startup-picker.zh";
 export const startupPickerEn = {
   chooseWorkspace: "Choose a workspace",
   checkingWorkspaceChoices: "Checking which workspaces you can access…",
+  otherWorkspaces: "View other workspaces",
   retryWorkspaceChoices: "Check workspaces again",
   admin: "Admin",
   member: "Member",

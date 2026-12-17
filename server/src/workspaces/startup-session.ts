@@ -9,9 +9,15 @@ import type { SurrealTokenScope, WorkspaceScopeModule } from "./workspace-scope"
 import { isWorkspaceScopeTarget } from "./workspace-scope-target";
 
 /** 没传 slug 才可选默认库。空/非法 slug 不能意外降为默认，且无任何客户端签发参数。 */
-export function readStartupTarget(body: unknown): { workspaceSlug?: string; listOnly?: true } {
-  if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(key => key !== "workspaceSlug" && key !== "listOnly")) {
+export function readStartupTarget(body: unknown): { workspaceSlug?: string; listOnly?: true; recheckSlug?: string } {
+  if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(key => key !== "workspaceSlug" && key !== "listOnly" && key !== "recheckSlug")) {
     throw new HttpError(400, "workspace-startup-target-invalid", "Invalid workspace startup selection");
+  }
+  if ("recheckSlug" in body) {
+    if (Object.keys(body).length !== 1 || typeof body.recheckSlug !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/u.test(body.recheckSlug)) {
+      throw new HttpError(400, "workspace-startup-target-invalid", "Invalid single-row recheck");
+    }
+    return { recheckSlug: body.recheckSlug };
   }
   if ("listOnly" in body) {
     if (body.listOnly === true && !("workspaceSlug" in body)) return { listOnly: true };
@@ -34,8 +40,8 @@ const drift = () => new HttpError(409, "workspace-user-drift", "Workspace user d
 const invalidTicket = () => new HttpError(502, "workspace-startup-token-invalid", "Invalid workspace scope token");
 
 /** 从经过 OIDC 验签的会话开始，和老流程使用同样的权威列表、切库授权、IdP 签发。 */
-export async function startWorkspaceSession({ user, workspaceSlug, listOnly }: {
-  user: SessionUser; workspaceSlug?: string; listOnly?: true;
+export async function startWorkspaceSession({ user, workspaceSlug, listOnly, recheckSlug }: {
+  user: SessionUser; workspaceSlug?: string; listOnly?: true; recheckSlug?: string;
 }, deps: {
   workspaceScope: WorkspaceScopeModule;
   idp: IdpTokenScopeAdapter;
@@ -113,14 +119,14 @@ export async function startWorkspaceSession({ user, workspaceSlug, listOnly }: {
     assertUnexpired();
     return { changed };
   };
-  const { workspaces, canCreate } = await deps.workspaceScope.listWorkspaces({ subject: user.subject, email: user.email });
+  const { workspaces, canCreate } = await deps.workspaceScope.listWorkspaces({ subject: user.subject, email: user.raw.email_verified === true ? user.email : undefined });
   let target = workspaceSlug !== undefined
     ? workspaces.find(workspace => workspace.slug === workspaceSlug)
     : workspaces.find(workspace => workspace.dbName === user.raw.db) ?? workspaces[0];
 
-  if (listOnly || (workspaceSlug === undefined && workspaces.length > 1)) {
+  if (listOnly || recheckSlug !== undefined || (workspaceSlug === undefined && workspaces.length > 1)) {
     // Bounded fan-out; a picker row must pass the same live local-member proof as the selected target.
-    // Pending invites and index/role drift never appear as clickable entries.
+    // A row recheck reads the current subject’s index first, touches only the selected database, and never enters it.
     const checked: Array<WorkspaceListItem | undefined> = [];
     const slugCounts = new Map<string, number>();
     for (const item of workspaces) slugCounts.set(item.slug, (slugCounts.get(item.slug) ?? 0) + 1);
@@ -129,6 +135,7 @@ export async function startWorkspaceSession({ user, workspaceSlug, listOnly }: {
       while (i < workspaces.length) {
         const index = i++;
         const item = workspaces[index]!;
+        if (recheckSlug !== undefined && item.slug !== recheckSlug) continue;
         if (slugCounts.get(item.slug) !== 1 || !isWorkspaceScopeTarget(item.dbName)) continue;
         try {
           // 待加入邀请只读展示——列名单不写任何数据（绑定会改写登记行和
@@ -157,7 +164,7 @@ export async function startWorkspaceSession({ user, workspaceSlug, listOnly }: {
     }));
     assertUnexpired();
     const choices = checked.filter((item): item is WorkspaceListItem => item !== undefined);
-    if (listOnly || choices.length > 1) return { kind: "choices", workspaces: choices };
+    if (listOnly || recheckSlug !== undefined || choices.length > 1) return { kind: "choices", workspaces: choices };
     target = choices[0] && choices[0].availability === undefined && !choices[0].pending ? choices[0] : undefined;
     if (!target && choices.length === 1 && choices[0]) {
       // 唯一工作区也无法核验/已停用：仍把状态交给前端展示，不裸 503。
@@ -185,7 +192,18 @@ export async function startWorkspaceSession({ user, workspaceSlug, listOnly }: {
     emailVerified: user.raw.email_verified === true,
   });
   if (result.kind === "forbidden") throw forbidden();
-  if (result.kind === "drift" || result.scope.db !== target.dbName) throw drift();
+  if (result.kind === "drift") {
+    // 无目标票的直达与已带票的直达使用同一终态分类；不为已停用/缺失成员签发票据。
+    if (!target.pending) {
+      const proof = await deps.workspaceScope.resolveStartupChoice({
+        subject: user.subject, dbName: target.dbName, workspaceSlug: target.slug,
+      }).catch(() => null);
+      if (!proof) throw new HttpError(503, "workspace-startup-membership-unavailable", "Current workspace membership could not be verified");
+      if (proof.kind === "member-missing") throw new HttpError(403, "workspace-membership-inactive", "你已不是该工作区成员，请联系管理员");
+    }
+    throw drift();
+  }
+  if (result.scope.db !== target.dbName) throw drift();
 
   let token;
   let issued;

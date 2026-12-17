@@ -1,6 +1,7 @@
 export const startupPickerZh = {
   chooseWorkspace: "选择工作区",
   checkingWorkspaceChoices: "正在核对你可以访问的工作区…",
+  otherWorkspaces: "查看其他工作区",
   retryWorkspaceChoices: "重新核对工作区",
   admin: "管理员",
   member: "成员",
