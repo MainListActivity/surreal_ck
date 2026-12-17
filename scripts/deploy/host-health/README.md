@@ -11,14 +11,16 @@
 | 根分区 inode 用量 | ≥85% / ≥92% | warning / critical |
 | 单元状态（sck-tikv-pd/sck-tikv-store/surrealdb/caddy/surreal-ck-hono） | failed 或 inactive | critical |
 | 单元重启风暴 | 15 分钟内重启 > 2 次 | critical |
-| TLS 证书（l/www/o/data/status.maplayer.top） | 剩余 < 14 天 | critical |
+| TLS 证书（l/www/o/data/status/upload.maplayer.top） | 剩余 < 14 天 | critical |
+| TLS 探测失败（dns/timeout/handshake/no-cert） | 单域连续 2 周期失败 | warning |
 | TLS 证书采集本身 | ≥3 主机全部取不到、连续 2 周期 | critical |
 | origin 5xx 比例 | 最近 10 分钟 > 5%，连续 2 个周期 | critical |
 
 去重与恢复：同一告警 key 1 小时内只发一次；条件恢复时发一条 `已恢复`（info）。
 5xx 需要连续两个周期（防抖动）；升级（warning→critical）不受去重阻塞。
-采集故障一律当作无数据（不告警不恢复），绝不当作违约——is-active 空输出/D-Bus 断连、
-证书取不到都属于此类；唯一例外是 TLS 采集连续两周期全部失败（检查本身失效）单独告警。
+采集故障一律当作无数据（不告警不恢复），绝不当作违约——is-active 空输出/D-Bus 断连属于此类。
+TLS 例外有两层：单域 dns/握手/超时失败连续 2 周期发 warning（对生产域这是站点不可达级事实，
+但单次可能是监测侧抖动，故按 5xx 同节律连 2 周期）；全部主机连续两周期取不到（检查本身失效）critical。
 阈值均可用 env 覆盖（见下），演练调阈值即用它。
 
 ### TLS 证书的监测对象（2026-12-15 实测）
@@ -28,7 +30,9 @@
   但留着成本低、且能佐证采集链路活着。
 - `o` / `data` 不走代理（DNS-only），拿到的是主机 Caddy 签发的 Let's Encrypt 证书——
   这才是本检查的真正兜底对象：Caddy 自动续期失败时 14 天内必被发现。
-- `upload` 无 DNS 记录（不存在这个子域），已从默认清单移除。
+- `upload` 在覆盖清单内：若 DNS 不存在或握手失败，会按『探测失败连续 2 周期』warning 显性暴露——
+  这本身就是监测目的（子域理应存在）。2026-12-17 公共 DNS（1.1.1.1）实测 upload 无记录，
+  若该子域确认不上线，用 `HOST_HEALTH_TLS_HOSTS` 把它从清单去掉即可。
 
 ## 主机安装步骤（root，一次性）
 
