@@ -162,6 +162,59 @@ check_peer_key() {
   fi
 }
 
+# ---------- SOLE_CATALOG_WRITER 正式机制 ----------
+# 生产实测（维护者测量）：SOLE=false 在有业务连接时代价很大——空闲 CPU 1.90 对 0.76 核、
+# kv_scan 3949 对 823 次/秒、25 表计数 546 对 97ms。稳态接流色必须为 true；
+# 但两版本并发 DDL 只在双写 false 下安全，所以切换窗口内两色都必须 false。
+# 机制：<色>.sole.env 是模板里第二个 EnvironmentFile（列在 unit.env 后，同键覆盖——systemd 实证）；
+# 翻转即改写该文件并重启单元（约 2s 服务中断，c5a6 的不重启入口落地后接进这里）。
+sole_env_file() { echo "$BG_ENV_DIR/$1.sole.env"; }
+
+sole_state() { # 按配置输出 true|false；文件缺失/无 true 行即 false（unit.env 兜底默认）
+  local f; f=$(sole_env_file "$1")
+  if [[ -f $f ]] && grep -q '^SURREAL_BG_SOLE_WRITER=true' "$f" 2>/dev/null; then echo true; else echo false; fi
+}
+
+sole_writer_apply() { # 写文件+重启+健康确认；$1=color $2=true|false
+  local color=$1 val=$2 port f
+  port=$(color_port "$color")
+  f=$(sole_env_file "$color")
+  mkdir -p "$BG_ENV_DIR"
+  # 先以 0600 创建再写内容（netrc 同款教训：密钥/配置都不先明文落盘再改权限）
+  local tmp; tmp=$(mktemp "$BG_ENV_DIR/.sole.XXXXXX")
+  chmod 600 "$tmp"
+  printf '# 由 surrealdb-bg-update.sh sole-writer 写入，不要手改——翻转用同一子命令。\nSURREAL_BG_SOLE_WRITER=%s\n' "$val" > "$tmp"
+  chmod 644 "$tmp"
+  mv "$tmp" "$f"
+  if systemctl is-active --quiet "$UNIT_PREFIX@$color.service"; then
+    systemctl restart "$UNIT_PREFIX@$color.service"
+    if wait_ready_port "$port"; then
+      note "sole-writer $color=$val 已生效（重启后 $port 健康）"
+    else
+      fail "sole-writer $color=$val 重启后 $port 未就绪——人工介入"
+    fi
+  else
+    note "sole-writer $color=$val 已写入（单元未运行，下次启动生效）"
+  fi
+}
+
+cmd_sole_writer() {
+  need_root
+  local color=${1:-} val=${2:-}
+  [[ $color == blue || $color == green ]] || fail "用法: $0 sole-writer <blue|green> <true|false>"
+  [[ $val == true || $val == false ]] || fail "值必须为 true|false"
+  # true 只允许打在接流色上——双 sole writer 是目录分叉风险，必须挡住
+  if [[ $val == true ]]; then
+    local ac; ac=$(active_color)
+    [[ $ac == "$color" ]] || fail "拒绝: $color 不是当前接流色（$ac）——SOLE=true 只允许接流色，双写 true 有目录分叉风险"
+    local other; other=$(other_color "$color")
+    if systemctl is-active --quiet "$UNIT_PREFIX@$other.service"; then
+      [[ $(sole_state "$other") == false ]] || fail "拒绝: $other 运行中且配置为 true——先 sole-writer $other false"
+    fi
+  fi
+  sole_writer_apply "$color" "$val"
+}
+
 # ---------- origin 依赖与 legacy 启动守卫 ----------
 # 阻断分析：hono 主单元与 10-db-dependency.conf 的 Wants=surrealdb.service 不看 enabled——
 # adopt 后任何 origin 重启都会拉起旧单元（Restart=always 一直抢 8000）；整机重启时旧库可能
@@ -362,6 +415,18 @@ if not m: raise SystemExit("object 名格式不符")
 if time.time() - calendar.timegm(tuple(int(x) for x in m.groups())) > 24*3600: raise SystemExit("超过 24h")
 print("backup receipt: ok")
 PY
+
+  # SOLE 状态报告：稳态接流色应 true、另一色 false；切换窗口内才允许双 false
+  local sb sg; sb=$(sole_state blue); sg=$(sole_state green)
+  note "sole-writer 配置: blue=$sb green=$sg"
+  # 模板变量兜底核验：unit.env 或 sole.env 至少一处定义 SURREAL_BG_SOLE_WRITER，
+  # 否则模板展开为空串、容器必起不来（旧版 configure 生成的 unit.env 没有该行）。
+  local c
+  for c in blue green; do
+    if [[ -f $BG_ENV_DIR/$c.unit.env ]] && ! grep -q '^SURREAL_BG_SOLE_WRITER=' "$BG_ENV_DIR/$c.unit.env" 2>/dev/null && [[ ! -f $(sole_env_file "$c") ]]; then
+      note "警告: $c 的 unit.env 缺 SURREAL_BG_SOLE_WRITER 且无 sole.env——模板展开将为空串，先用 sole-writer $c false 补写"
+    fi
+  done
 
   (( STREAM_CLOSE_DELAY > DRAIN_BUDGET_SEC )) || fail "stream_close_delay 必须大于排空上限"
   note "stream_close_delay: ${STREAM_CLOSE_DELAY}s > drain 上限 ${DRAIN_BUDGET_SEC}s"
@@ -750,6 +815,11 @@ cmd_switch_inner() {
   phase_done "prepare-$color" || fail "prepare $color 未完成"
   local ac; ac=$(active_color)
   [[ $ac == "$old" ]] || fail "当前接流色 $ac 不是预期的 $old——中止"
+  # SOLE 门（硬中止）：切换窗口内两色都必须是 false——并发 DDL 只在双写 false 下安全。
+  # 稳态接流色是 true，操作者须先 sole-writer $old false（约 2s 重启）。
+  local sb sg; sb=$(sole_state blue); sg=$(sole_state green)
+  [[ $sb == false && $sg == false ]] || fail "切换要求两色 SOLE_CATALOG_WRITER 都是 false（当前 blue=$sb green=$sg）——先执行 sole-writer $old false 再重试"
+  note "sole 门 ok: 两色均 false"
   note "== switch $old→$color 开始 $(date -u '+%F %T') =="
 
   systemctl start "$UNIT_PREFIX@$color.service"
@@ -796,6 +866,12 @@ cmd_stop_old_inner() {
   systemctl enable "$UNIT_PREFIX@$ac.service" 2>/dev/null || true
   systemctl is-enabled --quiet "$UNIT_PREFIX@$ac.service" 2>/dev/null || note "警告: enable $ac 未生效——重启后无库自启，人工核对"
   note "$color 已排空停止；enable 已切到 $ac（重启后只有接流色自启）"
+  # 稳态恢复：切换窗口结束，接流色回到 SOLE=true（生产实测 false 代价大：
+  # 空闲 CPU 1.90/0.76 核、kv_scan 3949/823 每秒）。重启约 2s 服务中断。
+  if [[ $(sole_state "$ac") == false ]]; then
+    note "恢复稳态: sole-writer $ac true（接流色重启约 2s）"
+    sole_writer_apply "$ac" true
+  fi
   rm -f "$STATE/op-in-progress"
   trap - ERR HUP INT TERM EXIT
 }
@@ -898,6 +974,7 @@ launch_detached() {
 case "${1:-}" in
   preflight) cmd_preflight ;;
   prepare) shift; cmd_prepare "$@" ;;
+  sole-writer) shift; cmd_sole_writer "$@" ;;
   adopt) shift; launch_detached adopt "$@" ;;
   revert-legacy) shift; launch_detached revert_legacy "$@" ;;
   switch) shift; launch_detached switch "$@" ;;
@@ -909,5 +986,5 @@ case "${1:-}" in
   _switch_inner) shift; cmd_switch_inner "$@" ;;
   _stop_old_inner) shift; cmd_stop_old_inner "$@" ;;
   _rollback_inner) shift; cmd_rollback_inner "$@" ;;
-  *) echo "用法: $0 preflight|prepare <色>|adopt <色>|revert-legacy|switch <色>|stop-old <色>|rollback <色>|verify" >&2; exit 2 ;;
+  *) echo "用法: $0 preflight|prepare <色>|sole-writer <色> <true|false>|adopt <色>|revert-legacy|switch <色>|stop-old <色>|rollback <色>|verify" >&2; exit 2 ;;
 esac

@@ -57,7 +57,9 @@ def parse_execstart(text: str) -> dict:
         mounts.setdefault(dst, src)
     env_match = ENVFILE_RE.search(flat)
     memory_match = MEMORY_RE.search(flat)
-    storage_match = re.search(r"\bstart\s+.*?\s(tikv://[^\s]+|rocksdb:/data|surrealkv:/data)\s*$", flat)
+    # 行尾匹配必须按行（re.M）：生产 drop-in 在 ExecStart 之后还有 ExecStop 等行，
+    # 用整个文本末尾($不带 re.M)会失配导致 prepare 直接失败（生产实证）。
+    storage_match = re.search(r"\bstart\s+.*?\s(tikv://[^\s]+|rocksdb:/data|surrealkv:/data)[ \t]*$", flat, re.M)
     return {
         "image": images[0],
         "image_ref_count": len(images),
@@ -111,6 +113,9 @@ def render_unit_env(image: str, memory: str, port: int, storage: str,
         f"SURREAL_BG_PORT={port}",
         f"SURREAL_BG_STORAGE={storage}",
         f"SURREAL_BG_ENV_FILE={env_file}",
+        # 兜底默认 false——sole.env 缺失时模板变量不为空串（空串会让引擎启动失败）。
+        # 运行期翻转由 <色>.sole.env 覆盖本行，不要改这里。
+        "SURREAL_BG_SOLE_WRITER=false",
     ]
     if mount_tls:
         lines.append(f"SURREAL_BG_MOUNT_TLS=type=bind,src={mount_tls},dst=/tls,ro")

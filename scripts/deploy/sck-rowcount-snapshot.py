@@ -35,8 +35,9 @@ def host_env(path):
     return values
 
 
-def sql(auth, query, timeout=30):
-    """返回 (results, errors)：逐语句保留 OK 结果与 ERR 原文，不静默吞错。"""
+def sql_parts(auth, query, timeout=30):
+    """返回保序 parts 列表：[{"ok":True,"result":...} | {"ok":False,"error":...}]。
+    批处理按位置对齐结果， ERR 必须占位——丢弃会让后续语句的结果错位（静默记错行数）。"""
     token = base64.b64encode(":".join(auth).encode()).decode()
     req = urllib.request.Request(
         ENDPOINT + "/sql", data=query.encode(),
@@ -44,13 +45,19 @@ def sql(auth, query, timeout=30):
         method="POST")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         payload = json.loads(resp.read())
-    results, errors = [], []
+    parts = []
     for part in payload:
         if part.get("status") == "OK":
-            results.append(part.get("result"))
+            parts.append({"ok": True, "result": part.get("result")})
         else:
-            errors.append(str(part.get("result") or part.get("status") or part)[:200])
-    return results, errors
+            parts.append({"ok": False, "error": str(part.get("result") or part.get("status") or part)[:200]})
+    return parts
+
+
+def sql(auth, query, timeout=30):
+    """返回 (results, errors)——只用于单语句或不要求位置对齐的探测。"""
+    parts = sql_parts(auth, query, timeout)
+    return [p["result"] for p in parts if p["ok"]], [p["error"] for p in parts if not p["ok"]]
 
 
 def quote(name):
@@ -87,30 +94,58 @@ def snap(path):
             except Exception as e:
                 errors.append(f"{ns}/{db}: {str(e)[:120]}")
                 continue
-            for tb in tables:
-                key = f"{ns}/{db}/{tb}"
+            # 读库前复查它仍存在（维护者要求）：USE 带 DB 会自动建库（executor.rs 实证），
+            # 若库在列库后被删，这里必须跳过而不是重建一个空库。
+            try:
+                recheck, rc_errs = sql(auth, f"USE NS {quote(ns)}; INFO FOR NAMESPACE;")
+                errors += [f"{ns}/{db} 复查: {e}" for e in rc_errs]
+                still = sorted((recheck[1] or {}).get("databases", {}).keys()) if len(recheck) > 1 and recheck[1] else []
+                if db not in still:
+                    errors.append(f"{ns}/{db}: 读前复查时已不存在——跳过（避免 USE 重建已删除的库）")
+                    continue
+            except Exception as e:
+                errors.append(f"{ns}/{db} 复查失败: {str(e)[:120]}——跳过")
+                continue
+            # 按库合并批：每批 25 张表（每表 count+正序键+倒序键 3 语句，一批 76 语句一次往返）。
+            # 生产实证逐表一发要约两万次请求；合并后 6900 表规模约 2.5 分钟。
+            BATCH = 25
+            for batch_start in range(0, len(tables), BATCH):
+                batch = tables[batch_start:batch_start + BATCH]
+                stmts = [f"USE NS {quote(ns)} DB {quote(db)};"]
+                for tb in batch:
+                    stmts.append(f"SELECT count() FROM {quote(tb)} GROUP ALL;")
+                    stmts.append(f"SELECT id FROM {quote(tb)} ORDER BY id ASC LIMIT 50;")
+                    stmts.append(f"SELECT id FROM {quote(tb)} ORDER BY id DESC LIMIT 50;")
                 try:
-                    r, qerrs = sql(auth,
-                        f"USE NS {quote(ns)} DB {quote(db)}; SELECT count() FROM {quote(tb)} GROUP ALL;",
-                        timeout=60)
-                    errors += [f"{key}: {e}" for e in qerrs]
-                    count = (r[1] or [{}])[0].get("count", 0) if len(r) > 1 and r[1] else 0
-                    counts[key] = count
-                    # 主键首尾各 50 的哈希指纹——不存 ID 原文
-                    fparts = []
-                    for direction in ("ASC", "DESC"):
-                        try:
-                            kr, kerrs = sql(auth,
-                                f"USE NS {quote(ns)} DB {quote(db)}; SELECT id FROM {quote(tb)} ORDER BY id {direction} LIMIT 50;",
-                                timeout=60)
-                            errors += [f"{key} keys-{direction}: {e}" for e in kerrs]
-                            rows = kr[1] if len(kr) > 1 and kr[1] else []
-                            fparts.append("".join(str(x.get("id", "")) for x in rows if isinstance(x, dict)))
-                        except Exception as e:
-                            errors.append(f"{key} keys-{direction}: {str(e)[:120]}")
-                    keyhashes[key] = hashlib.sha256("|".join(fparts).encode()).hexdigest()
+                    parts = sql_parts(auth, " ".join(stmts), timeout=300)
                 except Exception as e:
-                    errors.append(f"{key}: {str(e)[:120]}")
+                    for tb in batch:
+                        errors.append(f"{ns}/{db}/{tb}: {str(e)[:120]}")
+                    continue
+                if len(parts) != 1 + 3 * len(batch):
+                    for tb in batch:
+                        errors.append(f"{ns}/{db}/{tb}: 批返回 {len(parts)} 段 != 预期 {1 + 3 * len(batch)}——结果无法对齐，整批记错")
+                    continue
+                if not parts[0]["ok"]:
+                    for tb in batch:
+                        errors.append(f"{ns}/{db}/{tb}: USE 失败 {parts[0]['error']}")
+                    continue
+                for i, tb in enumerate(batch):
+                    key = f"{ns}/{db}/{tb}"
+                    cpart, apart, dpart = parts[1 + 3 * i], parts[2 + 3 * i], parts[3 + 3 * i]
+                    if not cpart["ok"]:
+                        errors.append(f"{key}: {cpart['error']}")
+                        continue
+                    crows = cpart["result"] or []
+                    counts[key] = crows[0].get("count", 0) if crows and isinstance(crows[0], dict) else 0
+                    fparts = []
+                    for direction, p in (("ASC", apart), ("DESC", dpart)):
+                        if not p["ok"]:
+                            errors.append(f"{key} keys-{direction}: {p['error']}")
+                            continue
+                        rows = p["result"] or []
+                        fparts.append("".join(str(x.get("id", "")) for x in rows if isinstance(x, dict)))
+                    keyhashes[key] = hashlib.sha256("|".join(fparts).encode()).hexdigest()
     result = {"counts": counts, "keyhashes": keyhashes, "errors": errors}
     with open(path, "w") as f:
         json.dump(result, f, indent=1, sort_keys=True)
