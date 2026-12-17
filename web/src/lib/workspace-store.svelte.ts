@@ -6,6 +6,7 @@ import { loadCurrentUser } from "./profile-data";
 import { configureRenewalCapture, invalidateRenewal } from "./auth";
 import { atomicRescopeRenewal, workspaceClaims } from "./renewal-rescope";
 import { connectSurreal, getSurreal } from "./surreal";
+import { monitorMembership, type MembershipChange } from "./workspace-membership";
 import { monitorWorkspaceWriteState, type WorkspaceWriteStatus } from "./workspace-write-state";
 import {
   createWorkspaceState,
@@ -29,6 +30,10 @@ const reactive = $state<{
   currentWorkspace: null,
   connectionState: "closed",
 });
+
+let membershipChange = $state<MembershipChange | null>(null);
+let memberMonitor: ReturnType<typeof monitorMembership> | undefined;
+export function getMembershipChange() { return membershipChange; }
 
 let writeStatus = $state<WorkspaceWriteStatus>("checking");
 let writeMonitor: ReturnType<typeof monitorWorkspaceWriteState> | undefined;
@@ -95,6 +100,7 @@ export async function enterWorkspace(input: EnterWorkspaceInput): Promise<void> 
   const epoch = ++entryEpoch;
   entered = null;
   const assertCurrent = () => { if (epoch !== entryEpoch) throw new DOMException("Workspace entry superseded", "AbortError"); };
+  memberMonitor?.stop();
   writeMonitor?.stop();
   writeStatus = "checking";
   // 先用登录身份显示默认名，连接建立后再读取工作区昵称。
@@ -109,6 +115,19 @@ export async function enterWorkspace(input: EnterWorkspaceInput): Promise<void> 
   assertCurrent();
   if (getSurreal() !== conn || conn.status !== "connected") throw new Error("Workspace connection unavailable");
   entered = {conn, dbName: input.dbName, slug: input.slug};
+  membershipChange = null;
+  if (user?.subject && (input.role === "admin" || input.role === "participant")) {
+    memberMonitor = monitorMembership(conn, user.subject, input.role, (reason) => {
+      if (epoch !== entryEpoch || entered?.conn !== conn) return;
+      entered = null;
+      membershipChange = reason;
+      invalidateRenewal();
+      writeMonitor?.stop();
+      referenceCache.reset();
+      // Close the retiring proxy, not an unrelated tab or a newly entered workspace.
+      void conn.close().catch(() => {});
+    });
+  }
 }
 
 export function setCurrentUserDisplayName(displayName: string | null): void {
@@ -124,7 +143,7 @@ export function getCurrentUser(): CurrentUser | null {
 }
 
 export function getCurrentWorkspace(): CurrentWorkspace | null {
-  return reactive.currentWorkspace;
+  return membershipChange ? null : reactive.currentWorkspace;
 }
 
 export function getConnectionState(): ConnectionState {

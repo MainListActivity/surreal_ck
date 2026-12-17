@@ -348,7 +348,7 @@ export function createWorkspaceConnection(
           } else if (!promoted && next.messages.length <= MAX_OVERLAP_EVENTS) {
             next.messages.push(message);
           }
-        }, { signal: next.active.signal });
+        }, { signal: next.active.signal, memberSubject: entry.options.memberSubject });
       }
       if (!valid() || conn.status !== "connected" ||
         [...entries].some((entry) => entry.stop && !lives.has(entry)) ||
@@ -409,7 +409,7 @@ export function createWorkspaceConnection(
     if (stop) void stopOnTransport(transport, stop)?.then(() => active?.abort());
   }
 
-  const muted = (entry: LiveEntry) => !!bulk && entry.table !== WORKSPACE_WRITE_STATE;
+  const muted = (entry: LiveEntry) => !!bulk && entry.table !== WORKSPACE_WRITE_STATE && !entry.options.memberSubject;
 
   async function prepareBulk(lease: BulkLivePause) {
     const attempt = current;
@@ -505,7 +505,7 @@ export function createWorkspaceConnection(
         stop = await attempt.conn.liveTable(entry.table, (message) => {
           if (!isCurrent()) return;
           receiveLive(entry, message);
-        }, { signal: active.signal });
+        }, { signal: active.signal, memberSubject: entry.options.memberSubject });
       } catch {
         if (isCurrent()) {
           entry.active = undefined;

@@ -77,6 +77,7 @@ type MemberInviteIdpClient = Pick<
 
 export type MemberManagerOptions = {
   getDbSession?: MemberManagerSessionFactory;
+  onAccessReduced?: (dbName: string, subject: string) => void;
   namespace?: string;
   idpAdminSource?: () => Promise<MemberInviteIdpClient | null>;
 };
@@ -219,14 +220,16 @@ export function createMemberManager(options: MemberManagerOptions = {}): MemberM
   async function readTargetMember(
     workspaceDb: MemberManagerClient,
     userRecord: RecordId,
-  ): Promise<{ email: string } | null> {
+  ): Promise<{ email: string; subject: string | null; admin: boolean } | null> {
     const result = await workspaceDb.query(
-      "SELECT email, kind FROM $userRecord WHERE kind = 'human';",
+      "SELECT email, kind, subject, is_admin FROM $userRecord WHERE kind = 'human';",
       { userRecord },
     );
     const row = firstRow(result);
     const email = row ? readString(row, "email") : null;
-    return email === null ? null : { email };
+    return !row || email === null ? null : {
+      email, subject: readString(row, "subject"), admin: row.is_admin === true,
+    };
   }
 
   return {
@@ -369,6 +372,10 @@ export function createMemberManager(options: MemberManagerOptions = {}): MemberM
         isAdmin: input.isAdmin,
       });
 
+      if (!input.isAdmin && target.admin && target.subject) {
+        options.onAccessReduced?.(workspace.dbName, target.subject);
+      }
+
       // index 行靠 (workspace, email) 关联（subject 可能为 NONE）。
       await systemDb.query(
         "UPDATE user_workspace_index SET role = $role WHERE workspace = $workspace AND email = $email;",
@@ -411,6 +418,7 @@ export function createMemberManager(options: MemberManagerOptions = {}): MemberM
       // 业务记录的 $auth 归因不悬空。
       await checkWritable?.(workspace.dbName);
       await workspaceDb.query("UPDATE $userRecord SET disabled_at = time::now();", { userRecord });
+      if (target.subject) options.onAccessReduced?.(workspace.dbName, target.subject);
 
       await systemDb.query(
         "UPDATE user_workspace_index SET disabled_at = time::now() WHERE workspace = $workspace AND email = $email;",

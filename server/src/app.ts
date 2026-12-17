@@ -465,7 +465,9 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     baseUrl: idpBaseUrl,
     tenantSlug: idpTenantSlug,
   });
-  const memberManager = options.memberManager ?? createMemberManager({ idpAdminSource });
+  const memberManager = options.memberManager ?? createMemberManager({
+    idpAdminSource, onAccessReduced: runRegistry.disconnectMember,
+  });
   const inviteService = options.inviteService ?? new InviteService({
     idp: idpAdminSource,
     workspaceCreator,

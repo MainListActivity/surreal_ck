@@ -75,6 +75,7 @@ export const shellEn = {
   enteringWorkspace: "Opening your workspace…",
   checkingSession: "Checking your sign-in status.",
   workspaceConnectionFailed: "Could not connect to your workspace.",
+  workspaceRoleChanged: "You are now a member. Your previous connection was closed. Reload the workspace to continue.",
   workspaceForbidden: "You don’t have access to this workspace.",
   sessionExpired: "Your session has expired. Please sign in again.",
   searchWorkbooks: "Search workbooks",

@@ -228,3 +228,36 @@ test("WS closed while authorization is pending does not attach late or send cach
     expect(socket.readyState).toBe(WebSocket.CLOSED);
   } finally { release(); socket.close(); server.stop(true); }
 });
+
+test("成员撤权只关本库本人已连接的 AI 流，不取消或删除运行记录", async () => {
+  const registry = createRunRegistry();
+  const bus = createRunBus();
+  const runId = "membership";
+  const { streamToken } = registry.register({ runId, ownerSubject: "one", ownerDatabase: "test" });
+  const routes = createAiStreamRoutes({ registry, bus });
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: routes.fetch, websocket });
+  const url = new URL("ws://127.0.0.1:" + server.port + "/api/chat/stream");
+  url.searchParams.set("runId", runId);
+  url.searchParams.set("streamToken", streamToken);
+  const socket = new WebSocket(url.toString());
+  const received: string[] = [];
+  try {
+    const code = await new Promise<number>((resolve, reject) => {
+      socket.onerror = () => reject(new Error("local WS failed"));
+      socket.onclose = event => resolve(event.code);
+      socket.onmessage = event => {
+        received.push(JSON.parse(event.data).text);
+        registry.disconnectMember("test", "one");
+        bus.publish(runId, { kind: "chunk", runId, text: "after" });
+      };
+      socket.onopen = () => {
+        registry.disconnectMember("other", "one");
+        registry.disconnectMember("test", "other");
+        bus.publish(runId, { kind: "chunk", runId, text: "before" });
+      };
+    });
+    expect(code).toBe(1008);
+    expect(received).toEqual(["before"]);
+    expect(registry.get(runId)?.ownerSubject).toBe("one");
+  } finally { socket.close(); server.stop(true); }
+});

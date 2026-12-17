@@ -9,6 +9,7 @@ import {
   watchNotificationInbox,
 } from "./risk-notifications";
 import { createBrowserConn, createSurrealClient, type SurrealConn } from "./surreal";
+import { monitorMembership, type MembershipChange } from "./workspace-membership";
 import { monitorWorkspaceWriteState } from "./workspace-write-state";
 
 /**
@@ -312,3 +313,31 @@ describe("VO03 收件箱断线重连（真实 fork + 真实 WS 中断）", () =>
     writeState.stop();
   }, 60_000);
 });
+
+test("同库真实 LIVE：只看本人的身份变更；正常降级或停用后提示重建工作区", async () => {
+  const fixture = await setupFixture("ws_member_change");
+  const member = await memberConn(fixture);
+  const admin = createBrowserConn(await adminConn(fixture) as never);
+  const changes: string[] = [];
+  const onChange = (reason: MembershipChange) => { changes.push(reason); };
+  const watches = [
+    monitorMembership(member, "member-sub", "participant", onChange),
+    monitorMembership(admin, "owner-sub", "admin", onChange),
+  ];
+  try {
+    // 同一连接的后续 LIVE 已注册，说明本人监听也已提交。
+    await Promise.all([member, admin].map(async (conn) => {
+      const stop = await conn.liveTable("user", () => {}, { memberSubject: "probe-sub" });
+      await stop();
+    }));
+    expect(changes).toEqual([]);
+    await fixture.root.query("UPDATE user:owner SET is_admin = false").collect();
+    await waitFor(async () => changes.length === 1);
+    expect(changes).toEqual(["demoted"]);
+    await fixture.root.query("UPDATE user:member SET disabled_at = time::now()").collect();
+    await waitFor(async () => changes.length === 2);
+    expect(changes).toEqual(["demoted", "removed"]);
+  } finally {
+    for (const watch of watches) watch.stop();
+  }
+}, 30_000);

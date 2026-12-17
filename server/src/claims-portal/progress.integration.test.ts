@@ -435,7 +435,11 @@ forkTest("门户接口保存多笔草稿、上传多格式、重新提交并锁�
     CREATE creditor_roster:own SET name = "测试债权人", identity_code = "OWN", subject_type = "enterprise";
   `).collect();
   const mint = await service.mintToken({ workspaceDb: database, slug: "case-a", createdBy: "admin", rosterId });
-  const app = createClaimsPortalRoutes({ service, requireUser: () => async (c, next) => {
+  const app = createClaimsPortalRoutes({ service, workspaceScope: {
+    async hasCurrentAdminScope({ subject, dbName }) {
+      return dbName === database && subject === "admin";
+    },
+  }, requireUser: () => async (c, next) => {
     const token = c.req.header("authorization")?.slice("Bearer ".length);
     if (!token) throw new HttpError(401, "oidc-missing", "请登录");
     const { payload } = await verify(token);
@@ -747,6 +751,9 @@ forkTest("批量 CSV、换发、独立作废和真实配额回滚", async () => 
   `).collect();
   const app = createClaimsPortalRoutes({
     service,
+    workspaceScope: { async hasCurrentAdminScope({ subject, dbName }) {
+      return dbName === database && subject === "fixture-admin";
+    } },
     requireUser: () => async (c, next) => {
       c.set("user", { subject: "fixture-admin", email: "admin@example.test", raw: { db: database, ac: "admin" }, rawToken: "fixture" });
       await next();
@@ -1047,6 +1054,7 @@ forkTest("079：门户互查白名单、双向异议、收款账户隔离与法�
   await expect(confirm(["claim_submission:s0"])).rejects.toThrow("only published undisputed submissions");
   await service.revokeToken({ workspaceDb: database, tokenId: first.tokenId, actor: "管理人" });
   expect((await first.call("/claims-schedule")).status).toBe(401);
+  expect((await first.call("/submission", "PUT", { principal: 100 })).status).toBe(401);
 }, 30_000);
 
 forkTest("079：业务成员可读，已停用成员和名册会议网关不能读取案件资料", async () => {

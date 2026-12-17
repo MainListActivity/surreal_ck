@@ -64,7 +64,7 @@ function fixture(random = () => 0.5) {
   let connect = async () => {};
   let use = async () => {};
   let authenticate = async () => {};
-  let register = async (_table: string, _signal?: AbortSignal) => {};
+  let register = async (_table: string, _signal?: AbortSignal, _subject?: string) => {};
   let kill = async (_table: string) => {};
 
   class FakeSocket extends EventTarget {
@@ -115,7 +115,7 @@ function fixture(random = () => 0.5) {
         liveTable: (async (table: string, listener: (message: LiveMessage) => void, options?: LiveTableOptions) => {
           registrations.push({ table, at: clock.now });
           this.handlers.set(table, listener);
-          await register(table, options?.signal);
+          await register(table, options?.signal, options?.memberSubject);
           return () => { kills.push(table); return kill(table); };
         }) as SurrealConn["liveTable"],
         async query<T>(sql: string) {
@@ -693,4 +693,23 @@ test("50 个页面网络同时恢复，旧票全部失效也错峰续期，每�
   for (let t = 60_000; t < 64_000; t += 1_000) {
     expect(renewals.filter(time => time >= t && time < t + 1_000).length).toBeLessThanOrEqual(13);
   }
+});
+
+
+test("本人角色通知不中断于批量写，重新拨号和排空迁移仍限制为同一主体", async () => {
+  const f = fixture();
+  const subjects: Array<string | undefined> = [];
+  f.setRegister(async (_, _signal, subject) => { subjects.push(subject); });
+  const conn = await f.client.connectSurreal(config);
+  setWorkspaceWriteLocked(conn, false);
+  const ready = conn.liveTable("user", () => {}, {memberSubject: "fixture"});
+  await f.clock.advance(100);
+  await ready;
+  await conn.withBulkWrites!(async () => { expect(f.kills).toHaveLength(0); });
+  f.sockets[0]!.cut();
+  await f.clock.advance(3_000);
+  f.sockets[1]!.draining = true;
+  await f.clock.advance(3_000);
+  expect(subjects).toEqual(["fixture", "fixture", "fixture"]);
+  await conn.close();
 });
