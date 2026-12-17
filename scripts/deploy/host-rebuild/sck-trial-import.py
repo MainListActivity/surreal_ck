@@ -9,6 +9,7 @@
 - 资源限死：--cpus/--memory 硬限，内存按导出大小伸缩；逐库限速
 """
 import argparse
+import atexit
 import base64
 import signal
 import importlib.util
@@ -239,25 +240,115 @@ def classify_error(text):
     return "other"
 
 
-def container(args, name, port, password, mem_mb, tmpfs_mb):
-    """起一次性隔离实例（tmpfs 存储、回环、资源限死）。"""
+def container(args, name, port, password):
+    """起一次性隔离实例（tikv 后端、回环、资源限死）。
+    数据全部落在本次运行的临时 tikv 集群（其自身存于 tmpfs）——rocksdb 后端
+    在累计约 130MB 导入量处存在服务端死锁（三路对照+磁盘/tmpfs 双环境实证），
+    且生产恢复路径本来就是 TiKV，演练必须测同一个后端。"""
     subprocess.run(["podman", "rm", "-f", name], capture_output=True)
     cmd = ["podman", "run", "--rm", "-d", "--name", name,
-           "--network", "host" if args.host_network else "bridge",
-           "--memory", f"{mem_mb}m", "--memory-swap", f"{mem_mb}m", "--cpus", str(args.cpus)]
-    if not args.host_network:
-        cmd += ["-p", f"127.0.0.1:{port}:8000"]
-    # 存储走容器内 tmpfs，不落磁盘，容器消失即消失。tmpfs 给内存上限的一半，
-    # 余量留给进程本身；rocksdb 实际用量远小于导出体积。
-    cmd += ["--tmpfs", f"/data:rw,size={tmpfs_mb}m"]
+           "--network", "host",
+           "--memory", f"{args.instance_mem_mb}m", "--memory-swap", f"{args.instance_mem_mb}m",
+           "--cpus", str(args.cpus)]
     # 镜像声明 VOLUME /logs——不显式覆盖则每次起容器泄漏一个匿名卷（生产已积累 30 个）
     cmd += ["--tmpfs", "/logs:rw,size=16m"]
-    cmd += [args.image, "start", "rocksdb:///data/db", "--log", "warn", "--no-banner",
-            "--bind", f"127.0.0.1:{port}" if args.host_network else "0.0.0.0:8000",
+    cmd += [args.image, "start", f"tikv://127.0.0.1:{args.pd_port}", "--log", "warn", "--no-banner",
+            "--bind", f"127.0.0.1:{port}",
             "--no-defaults", "--user", "trial", "--pass", password]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
         raise RuntimeError(f"隔离实例启动失败：{r.stderr[-200:]}")
+
+
+def start_tikv_cluster(args):
+    """起本次运行独享的临时 pd+tikv——二进制直接跑在服务 cgroup 里（天然受
+    MemoryMax/CPU 约束、随服务停止被 cgroup 清理），数据目录在 scratch tmpfs，
+    回环端口，结束即删，不落持久盘。任何一步失败都杀掉已起的部分并中止。
+
+    不用容器镜像的原因：docker hub 未认证拉取有限流，演练机不能依赖外网配额；
+    二进制由安装一次性放置在 /opt（与主机 TiKV 同一供应模式）。"""
+    for binary in (args.pd_bin, args.tikv_bin):
+        if not Path(binary).is_file():
+            raise SystemExit(f"找不到 {binary}——安装时应放置 TiKV 二进制（见 README）")
+    cluster_dir = Path(args.scratch) / f"tikv-cluster-{os.getpid()}"
+    cluster_dir.mkdir(mode=0o700)
+    procs = []
+    try:
+        pd_log = open(cluster_dir / "pd.log", "wb")
+        pd_proc = subprocess.Popen(
+            [args.pd_bin, "--name", "trial-pd", "--data-dir", str(cluster_dir / "pd"),
+             "--client-urls", f"http://127.0.0.1:{args.pd_port}",
+             "--peer-urls", "http://127.0.0.1:24380",
+             "--advertise-client-urls", f"http://127.0.0.1:{args.pd_port}",
+             "--advertise-peer-urls", "http://127.0.0.1:24380",
+             "--initial-cluster", "trial-pd=http://127.0.0.1:24380"],
+            stdout=pd_log, stderr=subprocess.STDOUT)
+        procs.append(pd_proc)
+        deadline = time.monotonic() + 60
+        up = False
+        while time.monotonic() < deadline:
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{args.pd_port}/pd/api/v1/members", timeout=3) as resp:
+                    if resp.status == 200:
+                        up = True
+                        break
+            except Exception:
+                pass
+            time.sleep(1)
+        if not up:
+            raise RuntimeError("pd 60 秒未就绪")
+        # tikv 块缓存默认按整机内存比例配置——演练集群必须写死小口径，
+        # 否则按主机内存（数十 GB）预留缓存会挤爆服务 cgroup。
+        tikv_conf = cluster_dir / "tikv.toml"
+        tikv_conf.write_text("[storage.block-cache]\ncapacity = \"256MB\"\n")
+        kv_log = open(cluster_dir / "tikv.log", "wb")
+        kv_proc = subprocess.Popen(
+            [args.tikv_bin,
+             "--addr", "127.0.0.1:24160", "--advertise-addr", "127.0.0.1:24160",
+             "--status-addr", "127.0.0.1:24180",
+             "--pd-endpoints", f"127.0.0.1:{args.pd_port}",
+             "--data-dir", str(cluster_dir / "tikv"),
+             "--config", str(tikv_conf)],
+            stdout=kv_log, stderr=subprocess.STDOUT)
+        procs.append(kv_proc)
+        deadline = time.monotonic() + 90
+        up = False
+        while time.monotonic() < deadline:
+            if kv_proc.poll() is not None:
+                raise RuntimeError(f"tikv 进程退出 rc={kv_proc.returncode}——日志 {cluster_dir}/tikv.log")
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{args.pd_port}/pd/api/v1/stores", timeout=3) as resp:
+                    stores = json.loads(resp.read()).get("stores", [])
+                    if stores:
+                        up = True
+                        break
+            except Exception:
+                pass
+            time.sleep(2)
+        if not up:
+            raise RuntimeError("tikv store 90 秒未注册")
+    except Exception:
+        for proc in procs:
+            proc.kill()
+        shutil.rmtree(cluster_dir, ignore_errors=True)
+        raise
+    return {"procs": procs, "dir": cluster_dir}
+
+
+def stop_tikv_cluster(cluster):
+    for proc in cluster["procs"]:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    for proc in cluster["procs"]:
+        try:
+            proc.wait(timeout=10)
+        except Exception:
+            pass
+    shutil.rmtree(cluster["dir"], ignore_errors=True)
+
+
 
 
 def wait_health(url, timeout=60):
@@ -291,15 +382,12 @@ def trial_db(args, ns, db, ddl, workdir):
     size_mb = max(1, restore.stat().st_size // (1024 * 1024) + 1)
     # 导出只留一份：restore 生成后 raw 即删——tmpfs 不存双份（曾 308+308MB 双占）
     raw.unlink(missing_ok=True)
-    # 内存口径（生产 308MB 库实测校准）：容器 tmpfs 计入容器自身 cgroup——
-    # rocksdb 写入放大后峰值 ≈ 导出体积×2 的 tmpfs + 进程 ~0.75GB 常量。
-    # 超出容器内存硬顶的库不硬灌：报 skipped-too-large 并告警，不逐条回放几十万条。
-    tmpfs_mb = max(256, size_mb * 2)
-    # 进程常量 512MB（surreal 进程+块缓存）+ tmpfs（计入容器 cgroup）+ 写入放大峰值余量一份
-    mem_mb = 512 + size_mb * 3
-    if mem_mb > args.max_container_mem_mb:
+    # 容量口径（tikv 架构后）：数据全部落在共享 tikv 集群的 tmpfs——按导出体积
+    # 两倍余量估计（不压缩数据 + WAL/副本开销；实例侧因分块导入内存有界，不再随库膨胀）。
+    # 超容量的库不硬灌：报 skipped-too-large 并告警，不逐条回放几十万条。
+    if size_mb * 2 > args.tikv_tmpfs_mb:
         result.update(status="skipped-too-large",
-                      reason=f"导出 {size_mb}MB 需要容器内存 {mem_mb}MB 超硬顶 {args.max_container_mem_mb}MB——跳过大库并告警",
+                      reason=f"导出 {size_mb}MB 两倍余量超 tikv tmpfs {args.tikv_tmpfs_mb}MB——跳过大库并告警",
                       size_mb=size_mb)
         return result
     # tmpfs 暂存（导出单份 + 流式回放内存占用有界）+ cgroup 余量双重检查
@@ -320,7 +408,7 @@ def trial_db(args, ns, db, ddl, workdir):
         raise RuntimeError(PROD_FORBID_NOTE)
     password = secrets.token_hex(16)
     name = f"sck-trial-{os.getpid()}"
-    container(args, name, args.trial_port, password, mem_mb, tmpfs_mb)
+    container(args, name, args.trial_port, password)
     active_container["name"] = name
     trial_ep = f"http://127.0.0.1:{args.trial_port}"
     try:
@@ -363,7 +451,7 @@ def trial_db(args, ns, db, ddl, workdir):
             result["bulk_error_category"] = classify_error(str(bulk_err))
         # 整灌半途失败会留下部分状态——换新实例再回放，否则全是 already-exists 噪声
         subprocess.run(["podman", "rm", "-f", name], capture_output=True)
-        container(args, name, args.trial_port, password, mem_mb, tmpfs_mb)
+        container(args, name, args.trial_port, password)
         if not wait_health(trial_ep):
             result.update(status="instance-unhealthy")
             return result
@@ -393,12 +481,22 @@ def trial_db(args, ns, db, ddl, workdir):
                       note="已定位部分失败" if truncated else "全部语句已回放")
         return result
     finally:
+        # 集群跨库共享——停实例前清掉本库命名空间，给下一库留「空实例」。
+        # 清不干净不遮掩：下一实例的空实例检查会中止并报出，不会误判数据。
+        try:
+            leftover = sql_query(trial_ep, "trial", password, "INFO FOR ROOT", timeout=15)[0]["result"]
+            for left_ns in leftover.get("namespaces", {}):
+                sql_query(trial_ep, "trial", password,
+                          f"REMOVE NAMESPACE IF EXISTS {upgrade.identifier(left_ns)};", timeout=60)
+        except Exception:
+            pass
         subprocess.run(["podman", "rm", "-f", name], capture_output=True)
         active_container["name"] = None
 
 
-# 运行中的隔离容器名——SIGTERM 处理器据此清理。全程只有一个（逐库换实例）。
+# 运行中的容器名——SIGTERM 处理器据此全部清理（隔离实例+pd+tikv）。
 active_container = {"name": None}
+active_containers = []
 # SIGTERM 到达时间（monotonic）；None=未收到。内部超时判定用。
 term_received = {"at": None}
 
@@ -409,8 +507,11 @@ def _on_sigterm(signum, frame):
     真正的超时由内部时限（--max-runtime，早于 systemd TimeoutStartSec）先行以非零退出；
     若 SIGTERM 到达时已超过内部时限，说明是 systemd 超时补刀——以非零退出保持告警。"""
     term_received["at"] = time.monotonic()
+    victims = list(active_containers)
     if active_container["name"]:
-        subprocess.run(["podman", "rm", "-f", active_container["name"]], capture_output=True)
+        victims.append(active_container["name"])
+    for victim in victims:
+        subprocess.run(["podman", "rm", "-f", victim], capture_output=True)
     # 是否已过内部时限由调用处写入的字典判断——处理器内不读 args（作用域），
     # 用 elapsed 上限近似：超过 max_runtime 的 stop 视为超时补刀。
     sys.exit(1 if term_received.get("overdue") else 0)
@@ -487,6 +588,13 @@ def main():
     ap.add_argument("--state", type=Path, help="每库最后测成周次的状态文件（连续两周未测告警）")
     ap.add_argument("--host-network", action="store_true", help="容器 host 网络（演练机/生产 podman 3.4 常用）")
     ap.add_argument("--min-free-mb", type=int, default=1024, help="tmpfs 可用空间低于此值则跳过该库")
+    ap.add_argument("--pd-bin", default="/opt/surreal-ck-backup/tikv-bin/pd-server")
+    ap.add_argument("--tikv-bin", default="/opt/surreal-ck-backup/tikv-bin/tikv-server")
+    ap.add_argument("--pd-port", type=int, default=24379, help="临时 pd client 端口（回环）")
+    ap.add_argument("--tikv-tmpfs-mb", type=int, default=6144, help="tikv 数据 tmpfs 上限（MB）")
+    ap.add_argument("--tikv-mem-mb", type=int, default=1536)
+    ap.add_argument("--pd-mem-mb", type=int, default=256)
+    ap.add_argument("--instance-mem-mb", type=int, default=768, help="隔离实例固定内存（分块导入内存有界）")
     ap.add_argument("--max-container-mem-mb", type=int, default=4096,
                     help="单库隔离容器内存硬顶（MB）；超出即 skipped-too-large 告警，不硬灌")
     ap.add_argument("--max-runtime", type=int, default=19800,
@@ -526,6 +634,11 @@ def main():
                                              capture_output=True, text=True, timeout=20).stdout.split())
     except Exception:
         initial_volumes = set()
+    # 临时 TiKV 集群（rocksdb 有累计 ~130MB 服务端死锁且非生产路径）——
+    # 起不来则整轮无法测：中止并非零退出（OnFailure 告警）。
+    cluster = start_tikv_cluster(args)
+    print(json.dumps({"tikv_cluster": "up", "dir": str(cluster["dir"])}), flush=True)
+    atexit.register(stop_tikv_cluster, cluster)
     root = sql_query(args.endpoint, args.user, args.password, "INFO FOR ROOT")[0]["result"]
     report = {"status": "ok", "dbs": [], "started": time.time()}
     failures = 0
