@@ -20,6 +20,18 @@ ENDPOINT=http://127.0.0.1:8000
 # tee 写不了回执：上传完成但无回执，监控误报过期。
 mkdir -p "$RUN_DIR"
 
+# timer Persistent=true 开机补跑可能早于数据库就绪（After=surrealdb.service 只是
+# ordering 提示，db 进程起来 ≠ 可服务）。备份是每日级任务，等得起：/ready 探测
+# 上限 300 秒，超时非零退出走失败告警——宁可误报一次也不做半个备份。
+ready_deadline=$((SECONDS + 300))
+until curl -fsS -o /dev/null --max-time 5 "$ENDPOINT/ready"; do
+  if [ "$SECONDS" -ge "$ready_deadline" ]; then
+    echo "数据库 /ready 等待超过 300 秒——本次备份放弃" >&2
+    exit 1
+  fi
+  sleep 3
+done
+
 # fork SHA 实时读取（v1 教训：静态 pin 在 fork 升级后静默过期）。
 GIT_SHA="$(curl -fsS "$ENDPOINT/capabilities" \
   | python3 -c 'import sys, json; print(json.load(sys.stdin)["build"]["git_sha"])')"

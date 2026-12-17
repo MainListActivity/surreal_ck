@@ -26,7 +26,7 @@ FAILED=0
 sha() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 
 # payload sha256 在打包时填入（install 强制核验）
-WANT_SHA_ENTRY="fec66116abff1b47533fb5a92eea7c156baf868d7f6bd997f705f186a3510243"
+WANT_SHA_ENTRY="51f6f9018875b3551cef108a770cc23b08f0d37f0bce27ae4efa0254e516e080"
 WANT_SHA_OFFSITE="f423c18c88e021a0d1db2675347e2ca2aa41f118245849fc88f8ac7b734f4c51"
 WANT_SHA_TRANSFER="da6f08981f512a27f23174fbd22bc82cb090ae28455fc93b122d21a9338c8ae4"
 WANT_SHA_UPGRADE="3ce7fb9aa11e78577d18a13f50c12dc4e21ce24d049b37aac47ae72d0788fb68"
@@ -117,6 +117,15 @@ install() {
     cp -a /etc/systemd/system/surrealdb-offsite-backup.service "$BACKUP_HOME/v1-backup-unit"
     pass "当前 systemd 单元已备份为 v1 回退包"
   fi
+  # payload 三件套也必须进回退包：v1 入口传 --confirm-fenced-source 等已删除参数，
+  # 只回退入口不回退 payload 必然报错（生产装机实证 2026-12-17）。
+  if [ ! -d "$BACKUP_HOME/v1-payloads" ] && [ -d "$OPT" ]; then
+    mkdir -p "$BACKUP_HOME/v1-payloads"
+    for f in surrealdb-offsite-backup.py surrealdb-tikv-transfer.py surrealdb-upgrade.py; do
+      [ -f "$OPT/$f" ] && cp -a "$OPT/$f" "$BACKUP_HOME/v1-payloads/$f"
+    done
+    pass "当前 payload 三件套已备份为 v1 回退包"
+  fi
   # receipts 也在内：v1 以 root 运行时它是 root 属主——User=ubuntu 后写不进，
   # 会出现「归档已上传但无回执、监控误报过期」的事故形态（drill 实证 2026-12-17）。
   mkdir -p "$BACKUP_HOME/scratch" "$BACKUP_HOME/receipts" /var/lib/surrealdb-offsite-backup-receipts
@@ -136,6 +145,8 @@ install() {
 Description=offsite backup (plan C, no-quiesce)
 Wants=network-online.target
 After=network-online.target
+# timer Persistent=true 开机补跑可能早于数据库就绪—— ordering 依赖 + 入口 /ready 等待双保险
+After=surrealdb.service
 
 [Service]
 Type=oneshot
@@ -169,6 +180,14 @@ rollback() {
   [ -f "$BACKUP_HOME/v1-backup-entry" ] || { fail "无 v1 回退包"; exit 1; }
   cp -a "$BACKUP_HOME/v1-backup-entry" "$SBIN/sck-surrealdb-daily-backup"
   pass "入口已回退 v1"
+  if [ -d "$BACKUP_HOME/v1-payloads" ]; then
+    for f in surrealdb-offsite-backup.py surrealdb-tikv-transfer.py surrealdb-upgrade.py; do
+      [ -f "$BACKUP_HOME/v1-payloads/$f" ] && cp -a "$BACKUP_HOME/v1-payloads/$f" "$OPT/$f"
+    done
+    pass "payload 三件套已回退 v1（v1 入口的 --confirm-fenced-source 等参数只有旧脚本认识）"
+  else
+    fail "无 v1 payload 回退包——入口回了 v1 但脚本还是方案 C 版，v1 必坏，须手工核对"
+  fi
   if [ -f "$BACKUP_HOME/v1-backup-unit" ]; then
     cp -a "$BACKUP_HOME/v1-backup-unit" /etc/systemd/system/surrealdb-offsite-backup.service
     systemctl daemon-reload
