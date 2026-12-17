@@ -65,7 +65,7 @@ echo "== wrangler deploy"
 pnpm dlx wrangler@4.135.0 deploy --config "${config}"
 
 echo "== 只读验收：secret 名称存在性与 probe_state.workersBudget"
-# 只输出布尔存在性，不输出 secret 值；workers.dev 关闭后，这里是生产巡检状态的唯一 CI 读回口。
+# 只输出布尔存在性，不输出 secret 值；workers.dev 关闭。登录历史只读最近 30 分钟采样数，不写 Ray 或逐条数据。
 secrets_file="$(mktemp)"
 state_file="$(mktemp)"
 trap 'rm -f "${config}" "${secrets_file}" "${state_file}"' EXIT
@@ -89,7 +89,7 @@ cat > "${tmpconfig_readback}" <<EOC
 }
 EOC
 pnpm dlx wrangler@4.135.0 d1 execute sck-rum --remote --config "${tmpconfig_readback}" --yes --json \
-  --command "SELECT json FROM probe_state WHERE id = 1" > "${state_file}"
+  --command "SELECT json, (SELECT COUNT(*) FROM probe_login_checks WHERE ts > 1000 * unixepoch('now', '-30 minutes')) AS recent_login_samples FROM probe_state WHERE id = 1" > "${state_file}"
 rm -f "${tmpconfig_readback}"
 node - "${state_file}" <<'NODE'
 const fs = require("node:fs");
@@ -101,6 +101,7 @@ if (typeof text !== "string") {
 }
 const state = JSON.parse(text);
 console.log("probe_state_readback status=success");
+console.log(`probe_login_recent_samples=${Number(rows[0].results[0].recent_login_samples)}`);
 console.log(`probe_state_workers_budget=${JSON.stringify(state.workersBudget ?? null)}`);
 console.log(`probe_state_kv_budget_ok=${state.kvBudget?.ok ?? null} d1_budget_ok=${state.d1Budget?.ok ?? null}`);
 NODE

@@ -10,9 +10,12 @@ test("英文目录包含标识和客服，并只展示反馈短号", () => {
   expect(shellZh.support.name).toBe("吉吉客服");
 });
 
-test("登录壳保留中文错误原文；英文只显示通用的重试提示", () => {
+test("登录壳只展示已知文案，临时失败给出重试和服务状态", () => {
   expect(signInErrorText("授权已过期", "zh", shellZh)).toBe("授权已过期");
   expect(signInErrorText("授权已过期", "en", shellEn)).toBe("Could not sign in. Please try again.");
+  expect(signInErrorText("SYNTHETIC_PRIVATE_ERROR", "zh", shellZh)).toBe(shellZh.loginError);
+  expect(signInErrorText("SYNTHETIC_PRIVATE_ERROR", "zh", shellZh, true)).toBe(shellZh.loginTemporarilyUnavailable);
+  expect(signInErrorText("SYNTHETIC_PRIVATE_ERROR", "en", shellEn, true)).toBe(shellEn.loginTemporarilyUnavailable);
 });
 
 test("侧栏通知保留中文标点和数量，英文随未读数更新", () => {

@@ -1,5 +1,5 @@
 import { sanitizeReturnTo } from "./auth-embed-protocol";
-import { OidcClient, UserManager, WebStorageStateStore } from "oidc-client-ts";
+import { ErrorResponse, ErrorTimeout, OidcClient, UserManager, WebStorageStateStore } from "oidc-client-ts";
 import type { SigninRedirectArgs, SigninSilentArgs, SignoutRedirectArgs, User, UserManagerSettings } from "oidc-client-ts";
 import { get } from "svelte/store";
 import { silentRenewal, type SilentRenewalOutcome } from "./silent-renew";
@@ -74,7 +74,7 @@ export type AuthClient = {
 
 export type AuthCallbackResult =
   | { ok: true; returnTo: string }
-  | { ok: false; error: string };
+  | { ok: false; error: string; temporarilyUnavailable?: true };
 
 type AuthUser = {
   access_token?: string;
@@ -332,6 +332,26 @@ function returnToFromState(state: unknown): string {
   return sanitizeReturnTo(typeof returnTo === "string" ? returnTo : null);
 }
 
+/** Classifies only known OAuth/service failures; callers show fixed localized copy, not error descriptions. */
+export function isSignInTemporarilyUnavailable(value: unknown): boolean {
+  if (value instanceof ErrorTimeout) return true;
+  const code: unknown = value instanceof ErrorResponse ? value.error : typeof value === "string" ? value : null;
+  // oidc-client-ts passes the API's nested 502 error object through at runtime,
+  // even though its declared OAuth error is a string. Never use the upstream message.
+  if (typeof code === "object" && code !== null && "code" in code && code.code === "oidc-token-exchange-failed") {
+    const details = "details" in code ? code.details : null;
+    if (!details || typeof details !== "object" || !("reason" in details)) return false;
+    if (details.reason === "timeout" || details.reason === "network" || details.reason === "invalid_json") return true;
+    const status = "upstreamStatus" in details ? details.upstreamStatus : null;
+    return details.reason === "upstream_status" && typeof status === "number" && Number.isInteger(status)
+      && (status === 429 || (status >= 500 && status <= 599));
+  }
+  if (code === "server_error" || code === "temporarily_unavailable") return true;
+  // oidc-client-ts 3.x wraps non-OAuth JSON HTTP responses as "Status Text (503): <body>".
+  // Match only the status syntax, never surface the message/body.
+  return value instanceof Error && /^[^()\r\n]*\(5[0-9]{2}\)(?::|$)/.test(value.message);
+}
+
 function callbackErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -509,6 +529,7 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
         return {
           ok: false,
           error: url.searchParams.get("error_description") ?? callbackError,
+          ...(isSignInTemporarilyUnavailable(callbackError) ? { temporarilyUnavailable: true as const } : {}),
         };
       }
 
@@ -534,7 +555,11 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
         return { ok: true, returnTo: returnToFromState(user.state) };
       } catch (error) {
         clearStoredSession(storage);
-        return { ok: false, error: callbackErrorMessage(error) };
+        return {
+          ok: false,
+          error: callbackErrorMessage(error),
+          ...(isSignInTemporarilyUnavailable(error) ? { temporarilyUnavailable: true as const } : {}),
+        };
       }
     },
     async refresh({ force = false } = {}) {

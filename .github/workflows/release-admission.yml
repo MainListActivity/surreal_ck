@@ -24,17 +24,21 @@ jobs:
           set -euo pipefail
           prod="$GITHUB_REPOSITORY/.github/workflows/deploy-production.yml@refs/heads/main"
           manual="$GITHUB_REPOSITORY/.github/workflows/deploy-origin-manual.yml@refs/heads/main"
+          probe="$GITHUB_REPOSITORY/.github/workflows/deploy-probe-worker.yml@refs/heads/main"
           [[ "$GITHUB_REPOSITORY" == MainListActivity/surreal_ck && "$GITHUB_REF" == refs/heads/main ]]
           [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
           case "$GITHUB_EVENT_NAME:$GITHUB_WORKFLOW_REF" in
             "workflow_dispatch:$manual") ;; # 包括经批准回滚到 main 的祖先；后续仍须核对精确 SHA 的质量门。
-            "workflow_dispatch:$prod") [[ "$RELEASE_SHA" == "$GITHUB_SHA" ]] ;;
-            "workflow_run:$prod")
+            "workflow_dispatch:$prod" | "workflow_dispatch:$probe") [[ "$RELEASE_SHA" == "$GITHUB_SHA" ]] ;;
+            "workflow_run:$prod" | "workflow_run:$probe")
               jq -e --arg repo "$GITHUB_REPOSITORY" '
                 .workflow_run | .event == "push" and .head_branch == "main" and
                 .head_repository.full_name == $repo and (.head_sha | test("^[0-9a-f]{40}$")) and
                 .path == ".github/workflows/quality-gate.yml" and .conclusion == "success"
-              ' "$GITHUB_EVENT_PATH" >/dev/null ;;
+              ' "$GITHUB_EVENT_PATH" >/dev/null
+              if [[ "$GITHUB_WORKFLOW_REF" == "$probe" ]]; then
+                [[ "$RELEASE_SHA" == "$(jq -er '.workflow_run.head_sha' "$GITHUB_EVENT_PATH")" ]]
+              fi ;;
             *) exit 1 ;;
           esac
 

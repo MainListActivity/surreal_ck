@@ -277,6 +277,31 @@ def check_app_asset(app_base_url: str) -> CheckResult:
     return CheckResult(name, True, elapsed_ms(started))
 
 
+def check_login_entry(app_base_url: str) -> CheckResult:
+    # Anonymous document only: no redirects, credentials, IdP request, or HTML in diagnostics.
+    name = "app-login-entry"
+    started = time.monotonic()
+    try:
+        response = fetch(join_url(app_base_url, "/auth/login"), accept="text/html")
+    except (ProbeError, OSError) as error:
+        detail = "timeout" if isinstance(error, TimeoutError) or isinstance(error.__cause__, TimeoutError) else "transport"
+        return CheckResult(name, False, elapsed_ms(started), detail)
+    ray = header_value(response.headers, "cf-ray")
+    suffix = f" cf_ray={ray}" if re.fullmatch(r"[0-9a-f]{16,32}(?:-[A-Z]{3})?", ray) else ""
+    if response.status != 200:
+        return CheckResult(name, False, elapsed_ms(started), f"http_status={response.status}{suffix}")
+    try:
+        require_200(response, name)
+        html = decode_text(response)
+        mount = re.search(r"""<div\b[^>]*\sid=["']app["']""", html, re.I)
+        entry = re.search(r"""<script\b[^>]*\ssrc=["']/assets/[^"'?#\s]+\.js["']""", html, re.I)
+        if "text/html" not in header_value(response.headers, "content-type").lower() or not (mount and entry):
+            raise ProbeError("invalid_document")
+    except (ProbeError, UnicodeDecodeError):
+        return CheckResult(name, False, elapsed_ms(started), f"invalid_document{suffix}")
+    return CheckResult(name, True, elapsed_ms(started))
+
+
 def websocket_accept(key: str) -> str:
     digest = hashlib.sha1((key + WEBSOCKET_GUID).encode("ascii")).digest()
     return base64.b64encode(digest).decode("ascii")
@@ -630,6 +655,7 @@ def run_checks(targets: ProbeTargets) -> list[CheckResult]:
         check_marketing_page("marketing-home-en", targets.marketing_base_url, "/", "/"),
         check_marketing_page("marketing-home-zh", targets.marketing_base_url, "/zh/", "/zh/"),
         check_app_asset(targets.app_base_url),
+        check_login_entry(targets.app_base_url),
         check_wss(targets.surreal_ws_url),
     ]
 

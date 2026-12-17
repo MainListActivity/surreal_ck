@@ -2,7 +2,8 @@
  * 生产外部拨测 worker：Cloudflare Cron Trigger 每 5 分钟一轮，独立于 origin 主机与 GitHub 控制面。
  *
  * 移植自 scripts/production-probe.py：可用性检查（app-health / runtime-version / 营销 en+zh /
- * app-asset / SurrealDB WSS 握手 / IdP discovery；IdP discovery 每 15 分钟）与公开契约检查（11 项，每 30 分钟一轮）。
+ * app-asset / SurrealDB WSS 握手 / IdP discovery；IdP discovery 每 15 分钟）与公开契约检查（每 30 分钟一轮）。
+ * 登录 HTML 每 10 分钟独立检查，漏采样的时段不会把登录 incident 误判为恢复。
  * 状态机语义与 python 版一致：连续两轮失败才告警、恢复发恢复通知、incident key 相同——
  * 公司 ops_alert 以 key 去重，本 worker 与 GitHub Actions 兜底拨测不会重复建 incident。
  *
@@ -48,6 +49,10 @@ const SURREAL_WS_URL = "wss://data.maplayer.top/rpc";
 const IDP_BASE = "https://o.maplayer.top/t/ck";
 const ALERT_SOURCE = "surreal-ck-host";
 const INCIDENT_KEY = "production-external-probe:public-surface";
+const LOGIN_INCIDENT_KEY = "production-external-probe:login-entry";
+const LOGIN_ENTRY_URL = `${APP_BASE}/auth/login`;
+const LOGIN_RETENTION_MS = 7 * 24 * 3600 * 1000;
+const CF_RAY_PATTERN = /^[0-9a-f]{16,32}(?:-[A-Z]{3})?$/;
 const CONTRACT_INCIDENT_KEY = "production-external-probe:public-contract";
 const CONTRACT_INTERVAL_MS = 30 * 60 * 1000;
 // GitHub Actions schedule 自身不可信：probe worker 独立存在于 Cloudflare cron，
@@ -69,6 +74,15 @@ export interface CheckResult {
   ok: boolean;
   latencyMs: number;
   error?: string;
+}
+
+type LoginEntryKind = "ok" | "http_status" | "transport" | "timeout" | "invalid_document";
+export interface LoginEntryCheckResult extends CheckResult {
+  name: "app-login-entry";
+  observedAt: number;
+  kind: LoginEntryKind;
+  status: number | null;
+  cfRay: string | null;
 }
 
 export interface IncidentSection {
@@ -100,6 +114,7 @@ export interface ProbeState {
   kvBudget?: KvBudgetState;
   d1Budget?: KvBudgetState;
   workersBudget?: WorkersBudgetState;
+  loginEntry: IncidentSection;
   contract: IncidentSection & { lastRunAt: string | null };
   securityScan: SecurityScanWatchdogState;
 }
@@ -145,6 +160,7 @@ function initialState(): ProbeState {
     incidentAlertDelivered: false,
     pendingRecoveryAlert: null,
     deliveries: [],
+    loginEntry: initialIncidentSection(),
     contract: { ...initialIncidentSection(), lastRunAt: null },
     securityScan: initialSecurityScanState(),
   };
@@ -193,6 +209,7 @@ function sanitizeState(raw: unknown): ProbeState {
   if (input.kvBudget && typeof input.kvBudget === "object") state.kvBudget = input.kvBudget as KvBudgetState;
   if (input.d1Budget && typeof input.d1Budget === "object") state.d1Budget = input.d1Budget as KvBudgetState;
   if (input.workersBudget && typeof input.workersBudget === "object") state.workersBudget = input.workersBudget as WorkersBudgetState;
+  state.loginEntry = sanitizeIncidentSection(input.loginEntry);
   const contract = input.contract as Record<string, unknown> | undefined;
   if (contract && typeof contract === "object") {
     state.contract = { ...sanitizeIncidentSection(contract), lastRunAt: null };
@@ -316,6 +333,110 @@ async function checkAppAsset(): Promise<CheckResult> {
   });
 }
 
+export function shouldRunLoginEntryCheck(scheduledAt: Date): boolean {
+  // Every other scheduled 5-minute tick; use the scheduled timestamp, not a delayed execution's wall clock.
+  return scheduledAt.getUTCMinutes() % 10 === 5;
+}
+
+export async function checkLoginEntry(fetcher: typeof fetch = fetch): Promise<LoginEntryCheckResult> {
+  const observedAt = Date.now();
+  const signal = AbortSignal.timeout(HTTP_TIMEOUT_MS);
+  let status: number | null = null;
+  let cfRay: string | null = null;
+  const result = (kind: LoginEntryKind): LoginEntryCheckResult => ({
+    name: "app-login-entry",
+    ok: kind === "ok",
+    observedAt,
+    kind,
+    status,
+    cfRay,
+    latencyMs: Math.max(0, Date.now() - observedAt),
+  });
+  try {
+    const response = await fetcher(LOGIN_ENTRY_URL, {
+      method: "GET",
+      headers: { "User-Agent": USER_AGENT, Accept: "text/html" },
+      credentials: "omit",
+      redirect: "manual",
+      signal,
+    });
+    status = response.status >= 100 && response.status <= 599 ? response.status : null;
+    const ray = response.headers.get("cf-ray") ?? "";
+    if (CF_RAY_PATTERN.test(ray)) cfRay = ray;
+    if (status !== 200) {
+      void response.body?.cancel().catch(() => undefined);
+      return result("http_status");
+    }
+    if (!response.headers.get("content-type")?.toLowerCase().includes("text/html")) {
+      void response.body?.cancel().catch(() => undefined);
+      return result("invalid_document");
+    }
+    const reader = response.body?.getReader();
+    if (!reader) return result("invalid_document");
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    let size = 0;
+    let html = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (!done) size += value.byteLength;
+      if (size > MAX_BODY_BYTES) {
+        void reader.cancel().catch(() => undefined);
+        return result("invalid_document");
+      }
+      try {
+        html += decoder.decode(value, { stream: !done });
+      } catch {
+        void reader.cancel().catch(() => undefined);
+        return result("invalid_document");
+      }
+      if (done) break;
+    }
+    // A stylesheet or a data-id in a fallback error page is not a bootable entry.
+    const mount = /<div\b[^>]*\sid=["']app["']/i.test(html);
+    const entry = /<script\b[^>]*\ssrc=["']\/assets\/[^"'?#\s]+\.js["']/i.test(html);
+    return result(mount && entry ? "ok" : "invalid_document");
+  } catch (error) {
+    return result(signal.aborted || (error instanceof Error && error.name === "TimeoutError") ? "timeout" : "transport");
+  }
+}
+
+export function applyLoginEntryOutcome(state: ProbeState, results: LoginEntryCheckResult[]): AlertBody[] {
+  return results.flatMap((result) => {
+    const now = new Date(result.observedAt);
+    const section = state.loginEntry;
+    // One durable incident key for this episode, not one task per failed request or a key reused after recovery.
+    const key = section.incidentAlert?.key && section.incidentOpen
+      ? section.incidentAlert.key
+      : `${LOGIN_INCIDENT_KEY}:${Date.parse(section.firstFailureAt ?? now.toISOString())}`;
+    return applySectionOutcome(
+      section,
+      [result],
+      now,
+      key,
+      "生产登录页外部拨测复核失败",
+      "生产登录页外部拨测已恢复",
+    );
+  });
+}
+
+async function recordLoginEntryChecks(env: Env, results: LoginEntryCheckResult[], now: Date): Promise<void> {
+  if (!results.length) return;
+  for (const { observedAt, ok, kind, status, cfRay, latencyMs } of results) {
+    if (!ok) console.warn("[login-entry-probe]", { at: new Date(observedAt).toISOString(), kind, status, cfRay, latencyMs });
+  }
+  try {
+    const statements = results.map((r) => env.PROBE_D1.prepare(
+      "INSERT OR IGNORE INTO probe_login_checks (ts, kind, status, cf_ray, latency_ms) VALUES (?, ?, ?, ?, ?)",
+    ).bind(r.observedAt, r.kind, r.status, r.cfRay, r.latencyMs));
+    // Retain one week. No extra database call for pruning.
+    statements.push(env.PROBE_D1.prepare("DELETE FROM probe_login_checks WHERE ts < ?").bind(now.getTime() - LOGIN_RETENTION_MS));
+    await env.PROBE_D1.batch(statements);
+  } catch {
+    // A diagnostic failure must not block the existing probe or delivery state.
+    console.warn("[login-entry-probe]", { kind: "history_write_failed" });
+  }
+}
+
 export function checkWss(url: string): Promise<CheckResult> {
   return timed("surreal-wss", async () => {
     await new Promise<void>((resolve, reject) => {
@@ -391,11 +512,11 @@ export function runAvailabilityChecks(now = new Date()): Promise<CheckResult[]> 
  * 低频 cron 下仍保留“连续两轮失败才告警”：失败首轮后同一次 invocation 内短延迟复核。
  * 复核只发生在故障/抖动时；健康轮不付出额外请求。返回每一轮结果供状态机逐轮推进。
  */
-export async function runChecksWithConfirmation(
-  runChecks: () => Promise<CheckResult[]>,
+export async function runChecksWithConfirmation<T extends CheckResult>(
+  runChecks: () => Promise<T[]>,
   wait: (ms: number) => Promise<void> = ms => new Promise(resolve => setTimeout(resolve, ms)),
   confirmationDelayMs = FAILURE_CONFIRMATION_DELAY_MS,
-): Promise<CheckResult[][]> {
+): Promise<T[][]> {
   const first = await runChecks();
   if (first.every(result => result.ok)) return [first];
   await wait(confirmationDelayMs);
@@ -1113,11 +1234,18 @@ export async function queryWorkersRequests(env: Env, today: string, now: Date): 
   return usage;
 }
 
-async function runProbe(env: Env): Promise<void> {
+async function runProbe(env: Env, scheduledAt: Date): Promise<void> {
   const now = new Date();
   const { state, storedJson } = await readState(env);
 
-  const availabilityRounds = await runChecksWithConfirmation(runAvailabilityChecks);
+  const [availabilityRounds, loginRounds] = await Promise.all([
+    runChecksWithConfirmation(() => runAvailabilityChecks(scheduledAt)),
+    shouldRunLoginEntryCheck(scheduledAt)
+      ? runChecksWithConfirmation(async () => [await checkLoginEntry()])
+      : Promise.resolve([]),
+  ]);
+  const login = loginRounds.flat();
+  applyLoginEntryOutcome(state, login);
   const availability = availabilityRounds[availabilityRounds.length - 1]!;
   const alerts: AlertBody[] = [];
   for (const [roundIndex, round] of availabilityRounds.entries()) {
@@ -1171,6 +1299,10 @@ async function runProbe(env: Env): Promise<void> {
   for (const sectionState of Object.values(state.securityScan.repos)) {
     alertsSent.push(...await deliverPending(env, sectionState, state.deliveries));
   }
+  const loginAlertsSent = await deliverPending(env, state.loginEntry, state.deliveries);
+  alertsSent.push(...loginAlertsSent);
+  // The bounded delivery log already saved the attempt count. Retain counters only for pending events.
+  for (const key of loginAlertsSent) delete state.loginEntry.deliveryAttempts?.[key];
   void alerts;
 
   await checkKvWriteBudget(env, state, now);
@@ -1197,11 +1329,14 @@ async function runProbe(env: Env): Promise<void> {
     ).bind(newJson, now.getTime()));
   }
   await env.PROBE_D1.batch(statements);
+  await recordLoginEntryChecks(env, login, now);
 }
 
 export default {
-  async scheduled(_event: unknown, env: Env, ctx: { waitUntil(promise: Promise<unknown>): void }): Promise<void> {
-    ctx.waitUntil(runProbe(env).catch(() => undefined));
+  async scheduled(event: { scheduledTime: number }, env: Env, ctx: { waitUntil(promise: Promise<unknown>): void }): Promise<void> {
+    ctx.waitUntil(runProbe(env, new Date(event.scheduledTime)).catch(() => {
+      console.warn("[production-probe]", { kind: "probe_run_failed" });
+    }));
   },
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -1221,6 +1356,11 @@ export default {
         lastProbeAt: recentRuns.length ? recentRuns[recentRuns.length - 1].at : null,
         consecutiveFailures: state.consecutiveFailures,
         incidentOpen: state.incidentOpen,
+        loginEntry: {
+          consecutiveFailures: state.loginEntry.consecutiveFailures,
+          incidentOpen: state.loginEntry.incidentOpen,
+          alertPending: Boolean((state.loginEntry.incidentAlert && !state.loginEntry.incidentAlertDelivered) || state.loginEntry.pendingRecoveryAlert),
+        },
         contract: {
           consecutiveFailures: state.contract.consecutiveFailures,
           incidentOpen: state.contract.incidentOpen,

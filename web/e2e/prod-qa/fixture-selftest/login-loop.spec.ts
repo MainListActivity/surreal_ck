@@ -17,7 +17,11 @@ test.beforeAll(async () => {
       load(id) {
         if(id === "\0fixture-entry") return `import { mount } from "svelte";import Login from ${JSON.stringify(route)};mount(Login,{target:document.body});`;
         if(id === "\0fixture-oidc") return `
-          export async function login(){location.assign("/synthetic-idp");}
+          export function isSignInTemporarilyUnavailable(){return false;}
+          export async function login(){
+            if(location.search.includes("slow=1"))return new Promise(()=>{});
+            location.assign("/synthetic-idp");
+          }
           export async function prepareAccountSwitch(){sessionStorage.setItem("fixture-switch-cleaned","1");}
           export async function createAccountSwitchUrl(){return location.origin+"/synthetic-switch";}
           export async function handleCallback(){return {ok:false,error:"unused"};}`;
@@ -53,4 +57,29 @@ test("real LoginRoute, same tab: three redirects, sticky fourth, manual retry an
     await expect(page.locator("iframe")).toHaveAttribute("src","http://fixture.invalid/synthetic-switch");
   } else {await expect(page.locator("input[type=url]")).toBeVisible();}
   expect(attempts).toBe(4);
+});
+
+test("pending redirect: manual retry reloads the login document without replaying a callback", async ({ page }) => {
+  const login = "http://fixture.invalid/auth/login?slow=1&lang=zh";
+  let loads = 0;
+  const other: string[] = [];
+  await page.route("**/*", route => {
+    const url = route.request().url();
+    if (url === "http://fixture.invalid/fixture.js") return route.fulfill({ contentType: "text/javascript", body: js });
+    if (url === login) {
+      loads++;
+      return route.fulfill({ contentType: "text/html", body: '<body><script type="module" src="/fixture.js"></script></body>' });
+    }
+    if (route.request().resourceType() !== "image") other.push(url);
+    return route.abort();
+  });
+  await page.goto(login);
+  const retry = page.getByRole("button", { name: "重试" });
+  await expect(retry).toBeVisible({ timeout: 12_000 });
+  await expect(page.getByRole("link", { name: "查看服务状态" })).toHaveAttribute("rel", "noopener noreferrer");
+  expect(loads).toBe(1);
+  await retry.click();
+  await expect.poll(() => loads).toBe(2);
+  await expect(page).toHaveURL(login);
+  expect(other).toEqual([]);
 });
