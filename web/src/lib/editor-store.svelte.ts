@@ -41,6 +41,7 @@ const reactive = $state<EditorSnapshot>({
   error: null,
   saveError: null,
   saveIssue: null,
+  saveReadback: false,
   saveConflict: null,
   workbook: null,
   activeSheetId: null,
@@ -63,6 +64,7 @@ const store = createEditorStore({
     reactive.error = snapshot.error;
     reactive.saveError = snapshot.saveError;
     reactive.saveIssue = snapshot.saveIssue;
+    reactive.saveReadback = snapshot.saveReadback;
     reactive.saveConflict = snapshot.saveConflict;
     reactive.workbook = snapshot.workbook;
     reactive.activeSheetId = snapshot.activeSheetId;
@@ -111,6 +113,7 @@ export const editorStore = {
   get error(): string | null { return reactive.error; },
   get saveError(): string | null { return reactive.saveError; },
   get saveIssue() { return reactive.saveIssue; },
+  get saveReadback(): boolean { return reactive.saveReadback; },
   blockAddField: () => store.blockAddField(),
   get saveConflict() { return reactive.saveConflict; },
   get workbook(): WorkbookMeta | null { return reactive.workbook; },

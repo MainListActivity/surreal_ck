@@ -3,7 +3,7 @@ import { installUpdateNotice } from "./lib/runtime-update";
 import "./app.css";
 import { monitorApi } from "./lib/api-outage";
 import { readInitialWorkspaces, type InitialWorkspaces } from "./lib/initial-workspaces";
-import { mount } from "svelte";
+import { mount, unmount } from "svelte";
 import { browserChunkRecoveryEnv, recoverFromStaleChunks } from "./lib/chunk-recovery";
 import { loadFailureZh } from "./lib/i18n/load-failure.zh";
 import { loadFailureEn } from "./lib/i18n/load-failure.en";
@@ -13,6 +13,7 @@ import { isPublicRoute, parseRoute } from "./lib/route";
 import { parseRosterInvitation } from "./lib/meeting/roster-invitation";
 import { RUM_PATH, webRumRouteTemplate } from "@surreal-ck/shared/rum-constants";
 import { RUM_ERROR_PATH } from "@surreal-ck/shared/rum-constants";
+import type { InitialStartup } from "./lib/startup-workspace";
 
 // Install before dynamic clients capture fetch. Only monitor the configured API origin.
 const apiOrigin = new URL(import.meta.env.VITE_API_BASE_URL || "/", location.origin);
@@ -20,13 +21,13 @@ window.fetch = monitorApi(window.fetch.bind(window), new URL("/api/health", apiO
 
 // 浏览器错误采集：在一切分包加载之前安装监听——chunk 加载失败本身就是重点采集对象。
 const cachedReleaseSha = import.meta.env.SCK_RELEASE_SHA || undefined;
+let activeRumTemplate = webRumRouteTemplate(window.location.pathname);
 document.documentElement.dataset.buildSha = cachedReleaseSha ?? "";
 installUpdateNotice(cachedReleaseSha);
 void import("@surreal-ck/shared/rum-error-client").then(({ initRumError }) => {
-  const template = webRumRouteTemplate(window.location.pathname);
   initRumError({
     endpoint: `${window.location.origin}${RUM_ERROR_PATH}`,
-    pathTemplate: template,
+    get pathTemplate() { return activeRumTemplate; },
     lang: document.documentElement.lang?.startsWith("zh") ? "zh" : "en",
     releaseSha: () => cachedReleaseSha,
   });
@@ -75,7 +76,35 @@ function mountLogin() {
 }
 
 function mountCallback() {
-  void import("./routes/auth/callback.svelte").then(({ default: CallbackRoute }) => mount(CallbackRoute, { target: root })).then(mounted, chunkFailed);
+  void import("./routes/auth/callback.svelte").then(({ default: CallbackRoute }) => {
+    let application: ReturnType<typeof load> | undefined;
+    function load() { return import("./App.svelte"); }
+    function preload() {
+      if (!application) {
+        application = load();
+        void application.catch(() => {});
+      }
+      return application;
+    }
+    const callback = mount(CallbackRoute, {
+      target: root,
+      props: {
+        onprepare(path: string) {
+          activeRumTemplate = webRumRouteTemplate(new URL(path, window.location.origin).pathname);
+          void preload();
+        },
+        onready(initialStartup: InitialStartup, current: () => boolean, stale: () => void) {
+          void preload().then(async ({ default: App }) => {
+            if (!current()) { stale(); return; }
+            activeRumTemplate = webRumRouteTemplate(window.location.pathname);
+            await unmount(callback);
+            mount(App, { target: root, props: { initialStartup } });
+            mounted();
+          }, (reason: unknown) => { chunkFailed(reason); }).catch(chunkFailed);
+        },
+      },
+    });
+  }).then(mounted, chunkFailed);
 }
 
 function mountApp(initialWorkspaces?: InitialWorkspaces) {

@@ -9,6 +9,7 @@ import { connectSurreal, getSurreal } from "./surreal";
 import { monitorMembership, type CurrentMembership, type MembershipChange } from "./workspace-membership";
 import { api } from "./api";
 import { monitorWorkspaceWriteState, type WorkspaceWriteStatus } from "./workspace-write-state";
+import { createWorkspaceRecoveryNotice, type WorkspaceRecoveryNotice } from "./workspace-recovery-notice";
 import {
   createWorkspaceState,
   type ConnectionState,
@@ -37,6 +38,9 @@ let memberMonitor: ReturnType<typeof monitorMembership> | undefined;
 export function getMembershipChange() { return membershipChange; }
 
 let writeStatus = $state<WorkspaceWriteStatus>("checking");
+let recoveryNotice = $state<WorkspaceRecoveryNotice>("none");
+const reconnectNotice = createWorkspaceRecoveryNotice((notice) => { recoveryNotice = notice; });
+export function getWorkspaceRecoveryNotice(): WorkspaceRecoveryNotice { return recoveryNotice; }
 let writeMonitor: ReturnType<typeof monitorWorkspaceWriteState> | undefined;
 
 export function isWorkspaceWriteLocked(): boolean {
@@ -62,6 +66,7 @@ const state = createWorkspaceState({
     reactive.currentUser = snapshot.currentUser;
     reactive.currentWorkspace = snapshot.currentWorkspace;
     reactive.connectionState = snapshot.connectionState;
+    reconnectNotice.update(snapshot.connectionState, writeStatus);
     // 草稿命名空间绑定用户+工作区（P0 保全链）；换账号在此清除他人草稿。
     const subject = snapshot.currentUser?.subject;
     const dbName = snapshot.currentWorkspace?.dbName;
@@ -98,6 +103,7 @@ export function isEnteredWorkspace(target: {slug: string; dbName: string}, token
 
 export async function enterWorkspace(input: EnterWorkspaceInput): Promise<void> {
   invalidateRenewal();
+  reconnectNotice.reset();
   const epoch = ++entryEpoch;
   entered = null;
   const assertCurrent = () => { if (epoch !== entryEpoch) throw new DOMException("Workspace entry superseded", "AbortError"); };
@@ -111,7 +117,10 @@ export async function enterWorkspace(input: EnterWorkspaceInput): Promise<void> 
   assertCurrent();
   referenceCache.reset();
   const conn = getSurreal();
-  writeMonitor = monitorWorkspaceWriteState(conn, (status) => { writeStatus = status; });
+  writeMonitor = monitorWorkspaceWriteState(conn, (status) => {
+    writeStatus = status;
+    reconnectNotice.update(reactive.connectionState, status);
+  });
   await writeMonitor.ready;
   assertCurrent();
   if (getSurreal() !== conn || conn.status !== "connected") throw new Error("Workspace connection unavailable");

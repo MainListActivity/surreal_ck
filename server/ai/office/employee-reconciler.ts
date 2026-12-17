@@ -1,6 +1,7 @@
+import { onWorkspaceRemoval, workspaceRemoving } from "../../src/db/workspace-removal";
 import { Table, type Surreal, type SurrealSession } from "surrealdb";
 import { withDeadline } from "../../src/db/operation-deadline";
-import { createRootSessionSource, getRootConnection } from "../../src/db/root-connection";
+import { createRootSessionSource, getRootConnection, getRootDatabaseSession } from "../../src/db/root-connection";
 import { env } from "../../src/env";
 import {
   CLAIMS_RISK_EMPLOYEE_ID,
@@ -25,6 +26,7 @@ type Pending = {
 
 type Workspace = {
   watch?: Watch;
+  opening?: AbortController;
   attachAt: number;
   retryAt: number;
   pending: Pending;
@@ -111,7 +113,8 @@ export function createEmployeeReconciler<Connection>(deps: {
   runtime: Pick<EmployeeTriggerRuntime, "reconcile" | "enqueue">;
   connection: () => Connection | undefined;
   listDatabases: () => Promise<string[]>;
-  watch: (connection: Connection, database: string, wake: (event: Wake) => void, options: { live: boolean }) => Promise<Watch>;
+  registered?: (database: string) => Promise<boolean>;
+  watch: (connection: Connection, database: string, wake: (event: Wake) => void, options: { live: boolean; signal: AbortSignal }) => Promise<Watch>;
   concurrency?: number;
   /** LIVE 订阅总数上限；溢出的工作区降级为轮询。0 表示全部轮询（降级开关）。 */
   maxLiveSubscriptions?: number;
@@ -141,10 +144,21 @@ export function createEmployeeReconciler<Connection>(deps: {
   let stopped = false;
 
   async function dropWatch(workspace: Workspace): Promise<void> {
+    workspace.opening?.abort();
     const watch = workspace.watch;
     workspace.watch = undefined;
     await watch?.close();
   }
+
+  // 即使目录查询正在返回旧快照，删除也必须使该轮快照中的库失效。
+  let refreshing: Set<string> | undefined;
+  const unsubscribe = onWorkspaceRemoval(database => {
+    refreshing?.add(database);
+    const workspace = workspaces.get(database);
+    if (!workspace) return;
+    workspaces.delete(database);
+    void dropWatch(workspace).catch(() => undefined);
+  });
 
   async function sync() {
     const current = deps.connection();
@@ -158,6 +172,7 @@ export function createEmployeeReconciler<Connection>(deps: {
     if (current === undefined || stopped) return;
     if (now() >= nextCatalogAt) {
       nextCatalogAt = now() + catalogIntervalMs;
+      refreshing = new Set();
       try {
         const active = new Set(await deps.listDatabases());
         for (const [database, workspace] of workspaces) {
@@ -177,6 +192,7 @@ export function createEmployeeReconciler<Connection>(deps: {
         if (ordered.length <= maxLive) overflowWarned = false;
         const liveSet = new Set(ordered.slice(0, maxLive));
         for (const database of active) {
+          if (refreshing.has(database) || workspaceRemoving(database)) continue;
           const liveMode = liveSet.has(database);
           const existing = workspaces.get(database);
           if (existing) {
@@ -196,25 +212,44 @@ export function createEmployeeReconciler<Connection>(deps: {
         }
       } catch {
         report("catalog", "_system");
+      } finally {
+        refreshing = undefined;
       }
     }
     if (now() < nextAttachAt || stopped || deps.connection() !== current) return;
     for (const [database, workspace] of workspaces) {
       if (workspace.attachAt > now() || workspace.watch?.alive()) continue;
       await dropWatch(workspace);
+      if (workspaces.get(database) !== workspace || stopped) continue;
       nextAttachAt = now() + attachIntervalMs;
+      const opening = new AbortController();
+      workspace.opening = opening;
       try {
+        // 首次连接和每次重订都读登记。生产 root.use 还会在删库锁内核对物理目录。
+        if (deps.registered && !await deps.registered(database)) {
+          workspaces.delete(database);
+          continue;
+        }
+        if (opening.signal.aborted || stopped) continue;
         // 先设全量补读，再订阅，避免覆盖注册后、补读前到达的通知。
         mergeFullRead(workspace.pending);
-        workspace.watch = await deps.watch(
-          current, database, (wake) => onWake(workspace.pending, wake), { live: workspace.liveMode },
+        const watch = await deps.watch(
+          current, database, (wake) => onWake(workspace.pending, wake), { live: workspace.liveMode, signal: opening.signal },
         );
+        if (opening.signal.aborted || stopped) {
+          await watch.close();
+          continue;
+        }
+        workspace.watch = watch;
         workspace.retryAt = -Infinity;
         workspace.failures = 0;
       } catch {
+        if (opening.signal.aborted || stopped) continue;
         workspace.failures += 1;
         workspace.attachAt = now() + subscribeBackoffMs(workspace.failures);
         report("subscribe", database);
+      } finally {
+        workspace.opening = undefined;
       }
       break;
     }
@@ -225,15 +260,27 @@ export function createEmployeeReconciler<Connection>(deps: {
     workspace.pending = { office: new Set(), triggers: false, claims: false };
     const current = () => !stopped && workspace.watch === watch && watch.alive();
     try {
+      if (Number.isFinite(workspace.retryAt) && deps.registered) {
+        const registered = await deps.registered(database);
+        if (!current()) return;
+        if (!registered) {
+          workspaces.delete(database);
+          await dropWatch(workspace);
+          return;
+        }
+        workspace.retryAt = -Infinity;
+      }
       if (pending.claims) {
         workspace.claimsEnabled = await claimsRiskEnabled(watch.root);
         pending.claims = false;
       }
+      if (!current()) return;
       if (pending.triggers || [...workspace.triggerTimes.values()].some((at) => at <= now())) {
         // 到期前再读权威状态，续租或已收尾的触发无需开员工会话。
         workspace.triggerTimes = await readEmployeeReconcileTimes(watch.root);
         pending.triggers = false;
       }
+      if (!current()) return;
       const officeCandidates = new Set(
         pending.office === "all" || pending.office.size > 0
           ? await findOfficeReconcileCandidates(watch.root, database, pending.office === "all" ? undefined : pending.office)
@@ -315,6 +362,7 @@ export function createEmployeeReconciler<Connection>(deps: {
     },
     async stop() {
       stopped = true;
+      unsubscribe();
       await syncing;
       await Promise.allSettled([...workspaces.values()].map(dropWatch));
       workspaces.clear();
@@ -367,8 +415,19 @@ export function startEmployeeReconciler(): EmployeeReconcilerHandle {
       counts.catalog += 1;
       return listActiveWorkspaceDatabases();
     },
+    registered(database) {
+      return withDeadline(10_000, new Error("employee-registration-timeout"), async signal => {
+        const system = await getRootDatabaseSession("_system");
+        signal.throwIfAborted();
+        const [rows] = await system.query<[unknown[]]>(
+          "SELECT VALUE id FROM workspace WHERE db_name = $database AND status = 'active' LIMIT 1;", { database },
+        );
+        return rows.length === 1;
+      });
+    },
     watch(connection, database, wake, options) {
-      return withDeadline(10_000, new Error("employee-live-open-timeout"), async (signal) => {
+      return withDeadline(10_000, new Error("employee-live-open-timeout"), async (timeout) => {
+        const signal = AbortSignal.any([timeout, options.signal]);
         const root = await createRootSessionSource(() => connection).newSession(signal);
         const closeSession = () => withDeadline(
           1_000, new Error("employee-live-session-close-timeout"), () => root.closeSession(),

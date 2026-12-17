@@ -127,7 +127,7 @@ test("已登录冷启动在 App 分包返回前读取工作区，挂载后不重
   expect(lists).toBe(1);
 });
 
-test("工作区依赖在入口执行和样式表返回前预载，登录页不预载工作区客户端", async ({ page }) => {
+test("在入口和样式前预载，登录页只预载认证客户端、不预载工作区客户端", async ({ page }) => {
   await page.addInitScript(() => {
     sessionStorage.setItem("oidc.exp", String(Math.floor(Date.now() / 1000) + 3600));
   });
@@ -141,15 +141,84 @@ test("工作区依赖在入口执行和样式表返回前预载，登录页不�
   try {
     await page.goto("/w/alpha/wb/test", { waitUntil: "commit" });
     for (const chunk of ["auth", "route", "api", "App"]) {
-      await expect(hints.and(page.locator(`[href^="/assets/${chunk}-"]`))).toHaveCount(1);
+      // "api-url" may become a separate dependency; count only the requested hashed file.
+      const file = new RegExp(`^/assets/${chunk}-[\\w-]{8}\\.js$`, "u");
+      await expect.poll(() => hints.evaluateAll(nodes => nodes.map(node => node.getAttribute("href")))
+        .then(hrefs => hrefs.filter(value => value && file.test(value)).length)).toBe(1);
     }
     await expect(hints.and(page.locator('[href*="EditorScreen-"], [href*="WorkspaceScreen-"]'))).toHaveCount(0);
     await page.goto(path, { waitUntil: "commit" });
     await expect(page.locator("#boot")).toHaveCount(1);
-    await expect(hints.and(page.locator('[href^="/assets/api-"]'))).toHaveCount(0);
+    await expect(hints.and(page.locator('[href^="/assets/api-"], [href^="/assets/App-"]'))).toHaveCount(0);
+    await expect(hints.and(page.locator('[href^="/assets/auth-"]'))).toHaveCount(1);
   } finally {
     release();
   }
+});
+
+test("匿名入口只预载本次构建的登录视图，不执行、不改变回调与会话判定", async ({ page }) => {
+  // 阻塞应用入口。此时可见的提示只来自 document；不可能是挂载后动态导入的副作用。
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(entry, async route => {
+    await gate;
+    await route.continue().catch(() => undefined);
+  });
+  const runtimeCalls: string[] = [];
+  page.on("request", req => {
+    const url = new URL(req.url());
+    if (url.hostname !== "127.0.0.1" || url.pathname.startsWith("/api/")) runtimeCalls.push(url.pathname);
+  });
+  try {
+    for (const [url, expectedView] of [
+      ["/", true], ["/auth/login", true], ["/auth/callback", false],
+      ["/auth/login?signedOut=1", false], ["/auth/login?switchAccount=1", false],
+    ] as const) {
+      await page.goto(url, { waitUntil: "commit" });
+      await expect.poll(() => page.locator('link[rel="modulepreload"][href^="/assets/auth-"]').count()).toBe(1);
+      await expect(page.locator('link[rel="modulepreload"][href^="/assets/login-"]:not([href^="/assets/login-loop-"])')).toHaveCount(expectedView ? 1 : 0);
+      await expect(page.locator('link[rel="preload"][as="style"][href^="/assets/login-"]')).toHaveCount(expectedView ? 1 : 0);
+      await expect(page.locator('link[rel="modulepreload"][href*="WorkspaceScreen-"],link[rel="modulepreload"][href*="EditorScreen-"]')).toHaveCount(0);
+    }
+    // 已登录的根路由仍按原工作区逻辑，不为它下载登录表单。
+    await page.evaluate(() => sessionStorage.setItem("oidc.exp", String(Math.floor(Date.now() / 1000) + 60)));
+    await page.goto("/", { waitUntil: "commit" });
+    await expect.poll(() => page.locator('link[rel="modulepreload"][href^="/assets/App-"]').count()).toBe(1);
+    await expect(page.locator('link[rel="modulepreload"][href^="/assets/login-"]:not([href^="/assets/login-loop-"])')).toHaveCount(0);
+    expect(runtimeCalls).toEqual([]);
+  } finally { release(); }
+});
+
+test("冷启动不能用预期工作区路由或本地会话绕过名单结果", async ({ page }) => {
+  await page.addInitScript(() => {
+    sessionStorage.setItem("oidc.access_token", "fixture");
+    sessionStorage.setItem("oidc.exp", String(Math.floor(Date.now() / 1000) + 3600));
+  });
+  let resolveList!: () => void;
+  const pending = new Promise<void>(resolve => { resolveList = resolve; });
+  let dataSockets = 0;
+  let scopeExchanges = 0;
+  page.on("websocket", () => { dataSockets++; });
+  await page.route("**/api/session/workspaces", async route => {
+    await pending;
+    return route.fulfill({ json: {
+      workspaces: [{ slug: "available", dbName: "ws_available", name: "Available", role: "admin" }],
+      canCreate: false,
+    } });
+  });
+  await page.route("**/api/session/switch-workspace", route => {
+    scopeExchanges++;
+    return route.fulfill({ status: 403, json: {} });
+  });
+  try {
+    await page.goto("/w/not-authorized/wb/test", { waitUntil: "commit" });
+    await expect(page.locator("main.loading")).toBeVisible();
+    await expect(page.locator(".editor-shell,.workspace-shell,revo-grid")).toHaveCount(0);
+  } finally { resolveList(); }
+  await expect(page.locator("main.loading")).toContainText(/无权访问|access to this workspace/iu);
+  await expect(page.locator(".editor-shell,.workspace-shell,revo-grid")).toHaveCount(0);
+  expect(scopeExchanges).toBe(0);
+  expect(dataSockets).toBe(0);
 });
 
 for (const [status, language] of [[502, "zh"], [503, "en"]] as const) {

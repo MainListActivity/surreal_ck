@@ -3,6 +3,7 @@ import { svelte } from "@sveltejs/vite-plugin-svelte";
 import tailwindcss from "@tailwindcss/vite";
 import { fileURLToPath } from "node:url";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { isWorkbookEditPreloadAsset, workbookEditPreloadName } from "./src/lib/workbook-edit-preload";
 
 // 开发/本地 preview 与 Pages 静态路由一致，仅重写 HTML GET。
 function claimsDocument(req: IncomingMessage, _res: ServerResponse, next: () => void) {
@@ -37,15 +38,28 @@ export default defineConfig({
           // 预取首屏模块，不执行代码或发业务请求。
           // 从构建图读取哈希和静态依赖，避免硬编码文件名或跨发布引用旧包。
           const files = new Set<string>();
-          function include(file: string) {
+          const loginFiles = new Set<string>();
+          const signInFiles = new Set<string>();
+          const signInStyles = new Set<string>();
+          function include(file: string, target: Set<string>) {
             const chunk = bundle?.[file];
-            if (!chunk || chunk.type !== "chunk" || files.has(file) || chunk.isEntry) return;
-            files.add(file);
-            chunk.imports.forEach(include);
+            if (!chunk || chunk.type !== "chunk" || target.has(file) || chunk.isEntry) return;
+            target.add(file);
+            chunk.imports.forEach(dep => include(dep, target));
           }
           for (const chunk of Object.values(bundle)) {
-            if (chunk.type === "chunk" && chunk.moduleIds.some((id) => /\/src\/lib\/(auth|route|api)\.ts$/.test(id))) {
-              include(chunk.fileName);
+            if (chunk.type !== "chunk") continue;
+            if (chunk.moduleIds.some((id) => /\/src\/lib\/(auth|route|api)\.ts$/.test(id))) include(chunk.fileName, files);
+            if (chunk.moduleIds.some((id) => id.endsWith("/src/lib/auth.ts"))) include(chunk.fileName, loginFiles);
+            if (chunk.moduleIds.some((id) => id.endsWith("/src/routes/auth/login.svelte"))) {
+              include(chunk.fileName, signInFiles);
+            }
+          }
+          // 只预取当前构建的静态文件。预取不挂载登录页，不读取用户、不开会话。
+          for (const file of signInFiles) {
+            const chunk = bundle[file];
+            if (chunk?.type === "chunk") {
+              for (const css of chunk.viteMetadata?.importedCss ?? []) signInStyles.add(css);
             }
           }
           // 登录后的 App 和直连 SDK 在列表请求之后才会执行。提前传输这两个
@@ -64,13 +78,32 @@ export default defineConfig({
           // 在第一个样式表之前启动剩余预载，避免重复请求入口已经引用的模块。
           const marker = '<link rel="stylesheet"';
           const hints = [...files].filter((file) => !html.includes(`href="/${file}"`));
-          if (!hints.length || !html.includes(marker)) return;
+          const authHints = [...loginFiles].filter((file) => !html.includes(`href="/${file}"`));
+          const loginView = [...signInFiles].filter((file) => !loginFiles.has(file) && !html.includes(`href="/${file}"`));
+          const loginCss = [...signInStyles].filter((file) => !html.includes(`href="/${file}"`));
+          if ((!hints.length && !authHints.length && !loginView.length) || !html.includes(marker)) return;
           const script = `<script>(() => {
-            if (location.pathname !== "/" && !location.pathname.startsWith("/w/")) return;
-            try {
-              if (!(Number(sessionStorage.getItem("oidc.exp")) * 1000 > Date.now())) return;
-            } catch { return; }
-            for (const file of ${JSON.stringify(hints)}) {
+            const path = location.pathname;
+            let selected, preloadLogin = false;
+            if (path === "/auth/login" || path === "/auth/callback") {
+              selected = ${JSON.stringify(authHints)};
+              preloadLogin = path === "/auth/login" && location.search === "";
+            } else if (path === "/" || path.startsWith("/w/")) {
+              let live = false;
+              try { live = Number(sessionStorage.getItem("oidc.exp")) * 1000 > Date.now(); } catch {}
+              // 只预载通用静态代码。是否有会话、是否跳转、能否兑换码仍通过原有入口判定。
+              selected = live ? ${JSON.stringify(hints)} : ${JSON.stringify(authHints)};
+              preloadLogin = !live && path === "/";
+            } else { return; }
+            if (preloadLogin) {
+              selected = selected.concat(${JSON.stringify(loginView)});
+              for (const file of ${JSON.stringify(loginCss)}) {
+                const link = document.createElement("link");
+                link.rel = "preload"; link.as = "style"; link.crossOrigin = ""; link.href = "/" + file;
+                document.head.append(link);
+              }
+            }
+            for (const file of selected) {
               const link = document.createElement("link");
               link.rel = "modulepreload";
               link.crossOrigin = "";
@@ -79,6 +112,22 @@ export default defineConfig({
             }
           })();</script>`;
           return html.replace(marker, () => script + marker);
+        },
+      },
+    },
+    {
+      name: "workbook-edit-static-hint",
+      apply: "build",
+      transformIndexHtml: {
+        order: "post",
+        handler(_html, { path, bundle }) {
+          if (path !== "/index.html" || !bundle) return;
+          const clipboard = Object.values(bundle).find(chunk => chunk.type === "chunk"
+            && isWorkbookEditPreloadAsset(`/${chunk.fileName}`)
+            && chunk.moduleIds.some(id => id.includes("/node_modules/@revolist/revogrid/")));
+          if (!clipboard) return;
+          // An inert marker: the browser fetches nothing until App opens a workbook.
+          return [{ tag: "meta", attrs: { name: workbookEditPreloadName, content: `/${clipboard.fileName}` }, injectTo: "head" }];
         },
       },
     },

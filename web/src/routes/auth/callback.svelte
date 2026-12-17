@@ -1,21 +1,134 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Logo from "../../components/Logo.svelte";
-  import { handleCallback } from "../../lib/auth";
+  import WorkspaceChoiceRows from "../../components/WorkspaceChoiceRows.svelte";
+  import type { WorkspaceListItem } from "@surreal-ck/shared/dto";
+  import { freshSessionToken, handleCallback } from "../../lib/auth";
   import { localeTag } from "../../lib/i18n/locale";
   import { shellCatalog, signInErrorText } from "../../lib/i18n/shell";
+  import { startupPickerCopy } from "../../lib/i18n/startup-picker";
+  import { workspacePath } from "../../lib/route";
+  import { createStartupSession, startupDestination, type InitialStartup, type StartupHandoff } from "../../lib/startup-workspace";
   import {
     isFramed,
     postAuthEmbedMessage,
     sanitizeReturnTo,
   } from "../../lib/auth-embed-protocol";
 
+  let { onprepare, onready }: {
+    onprepare?: (path: string) => void;
+    onready?: (startup: InitialStartup, current: () => boolean, stale: () => void) => void;
+  } = $props();
+
   let error = $state<string | null>(null);
   let temporarilyUnavailable = $state(false);
   let embeddedDone = $state(false);
   let started = false;
+  let disposed = false;
+  let startup: ReturnType<typeof createStartupSession>;
+  let landing = "";
+  let verifying = $state(false);
+  let picker = $state(false);
+  let rows = $state<WorkspaceListItem[]>([]);
+  let issue = $state<"forbidden" | "switchFailed" | "listFailed" | "sessionExpired" | null>(null);
+  let handingOff = false;
   const copy = $derived($shellCatalog.messages);
   const language = $derived($shellCatalog.language);
+  const workspaceCopy = $derived(startupPickerCopy[language]);
+
+  const path = () => window.location.pathname + window.location.search + window.location.hash;
+  const current = () => !disposed && startup?.current() === true && path() === landing;
+
+  function expire(): void {
+    startup?.cancel();
+    rows = [];
+    picker = true;
+    verifying = false;
+    issue = "sessionExpired";
+  }
+
+  function checkGeneration(): void {
+    if (startup && !handingOff && !disposed && !current()) expire();
+  }
+
+  function handoff(result: StartupHandoff, slug?: string): void {
+    if (!startup || !onready || !current()) { expire(); return; }
+    handingOff = true;
+    // Store no scoped ticket in the callback; App consumes it only on this exact route.
+    const finalPath = landing;
+    onready(startup.handoff(result, slug, () => path() === finalPath), current, expire);
+  }
+
+  async function start(returnTo: string): Promise<void> {
+    // The in-app route can mount this view without the top-level handoff. Keep
+    // its original redirect; only the full callback entry owns startup.
+    if (!onprepare || !onready) { window.location.replace(returnTo); return; }
+    const destination = startupDestination(returnTo, window.location.origin);
+    startup = destination ? createStartupSession(freshSessionToken) : undefined;
+    if (!destination || !startup) { window.location.replace(returnTo); return; }
+    // Do not carry the OIDC code, state or a referrer into the application request.
+    landing = destination.path;
+    window.history.replaceState(null, "", landing);
+    verifying = true;
+    const pending = startup.request(destination.slug === undefined ? {} : { workspaceSlug: destination.slug });
+    onprepare(landing);
+    const result = await pending;
+    if (disposed) return;
+    if (!current() || (result?.kind === "failed" && result.reason === "refresh-failed")) { expire(); return; }
+    if (!result) { window.location.replace(landing); return; } // Older origin during rollout.
+    // 首次核验失败时不要等待整个 App 下载。仅允许显式重查当前主体的授权列表。
+    if (result.kind === "failed") {
+      rows = [];
+      issue = result.reason === "forbidden" ? "forbidden" : "listFailed";
+      picker = true;
+      verifying = false;
+      return;
+    }
+    if (result.kind === "choices") {
+      rows = result.workspaces;
+      picker = true;
+      verifying = false;
+      return;
+    }
+    handoff(result, destination.slug);
+  }
+
+  async function recheckChoices(previousIssue?: "forbidden" | "switchFailed"): Promise<void> {
+    if (!startup || !current()) { expire(); return; }
+    rows = [];
+    verifying = true;
+    issue = previousIssue ?? null;
+    // Recheck only. Never retry an ambiguous scope request and never auto-open
+    // another workspace if the chosen member disappeared while we were signing.
+    const response = await startup.request({ listOnly: true });
+    if (disposed) return;
+    if (!current() || (response?.kind === "failed" && response.reason === "refresh-failed")) { expire(); return; }
+    verifying = false;
+    if (response?.kind === "choices") rows = response.workspaces;
+    else issue = previousIssue ?? "listFailed";
+  }
+
+  function canLoadCurrentChoices(): boolean {
+    return !verifying && !handingOff && issue !== "sessionExpired";
+  }
+
+  async function choose(slug: string): Promise<void> {
+    if (verifying || !rows.some(row => row.slug === slug)) return;
+    if (!startup || !current()) { expire(); return; }
+    rows = [];
+    verifying = true;
+    issue = null;
+    const response = await startup.request({ workspaceSlug: slug });
+    if (disposed) return;
+    if (!current() || (response?.kind === "failed" && response.reason === "refresh-failed")) { expire(); return; }
+    if (response?.kind === "selected") {
+      landing = workspacePath(slug);
+      window.history.replaceState(null, "", landing);
+      handoff(response, slug);
+      return;
+    }
+    await recheckChoices(response?.kind === "failed" && response.reason === "forbidden" ? "forbidden" : "switchFailed");
+  }
 
   function handledBySwitchAccountPage(): boolean {
     if (!("credentialless" in window) || !window.credentialless || !isFramed()) return false;
@@ -29,6 +142,7 @@
 
   async function completeLogin(): Promise<void> {
     const result = await handleCallback(window.location.href);
+    if (disposed) return;
     if (result.ok) {
       if (isFramed()) {
         postAuthEmbedMessage({
@@ -39,7 +153,7 @@
         embeddedDone = true;
         return;
       }
-      window.location.replace(result.returnTo);
+      await start(result.returnTo);
       return;
     }
 
@@ -60,8 +174,18 @@
     started = true;
     void completeLogin().catch(() => {
       // A blocked browser store or unexpected SDK failure still leaves a fresh sign-in path.
-      error = "callback_failed";
+      if (!disposed) error = "callback_failed";
     });
+    window.addEventListener("storage", checkGeneration);
+    window.addEventListener("popstate", checkGeneration);
+    document.addEventListener("visibilitychange", checkGeneration);
+    return () => {
+      disposed = true;
+      startup?.cancel();
+      window.removeEventListener("storage", checkGeneration);
+      window.removeEventListener("popstate", checkGeneration);
+      document.removeEventListener("visibilitychange", checkGeneration);
+    };
   });
 </script>
 
@@ -80,10 +204,27 @@
       <p class="message">{signInErrorText(error, language, copy, temporarilyUnavailable)}</p>
       <a href="/auth/login" referrerpolicy="no-referrer">{copy.backToLogin}</a>
       <a href="https://status.maplayer.top/" target="_blank" rel="noopener noreferrer">{copy.loginServiceStatus}</a>
+    {:else if picker}
+      <div class="brand"><Logo brand={copy.brand} descriptor={copy.brandDescriptor} /></div>
+      <h1>{workspaceCopy.chooseWorkspace}</h1>
+      <div class="workspace-startup" aria-busy={verifying}>
+        {#if issue}<p class="message" role="alert">{workspaceCopy.errors[issue]}</p>{/if}
+        {#if verifying}
+          <p class="message" role="status">{workspaceCopy.checkingWorkspaceChoices}</p>
+        {:else if issue === "sessionExpired"}
+          <a href="/auth/login" referrerpolicy="no-referrer">{copy.backToLogin}</a>
+        {:else}
+          <div class="startup-choices">
+            <WorkspaceChoiceRows workspaces={rows} labels={workspaceCopy} onchoose={(slug) => void choose(slug)} />
+          </div>
+          {#if rows.length === 0}<button type="button" class="workspace-recheck"
+            disabled={!canLoadCurrentChoices()} onclick={() => void recheckChoices()}>{workspaceCopy.retryWorkspaceChoices}</button>{/if}
+        {/if}
+      </div>
     {:else}
       <div class="brand"><Logo brand={copy.brand} descriptor={copy.brandDescriptor} /></div>
       <span class="spinner" aria-hidden="true"></span>
-      <h1>{copy.callbackEntering}</h1>
+      <h1>{verifying ? workspaceCopy.checkingWorkspaceChoices : copy.callbackEntering}</h1>
     {/if}
   </section>
 </main>
@@ -177,6 +318,25 @@
     color: #5c5447;
     font-size: 0.875rem;
     line-height: 1.6;
+  }
+
+  .startup-choices {
+    margin-top: 1rem;
+    max-height: 16rem;
+    overflow: auto;
+    --text-2: #221e17;
+    --text-3: #5c5447;
+    --bg: #efebe2;
+  }
+
+  .workspace-recheck {
+    margin-top: .75rem;
+    padding: .45rem .7rem;
+    color: #221e17;
+    border: 1px solid #d1c7b5;
+    border-radius: 7px;
+    background: transparent;
+    cursor: pointer;
   }
 
   a {

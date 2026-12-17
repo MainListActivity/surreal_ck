@@ -201,6 +201,8 @@ describe("runProvisioningQuotaSaga", () => {
 
     expect(result.kind).toBe("ready_for_template");
     if (result.kind !== "ready_for_template") throw new Error("expected ready");
+    expect(Object.keys(result.timing)).toEqual(["reserveMs", "sourceMs", "entitlementMs", "nativeMs", "writebackMs"]);
+    for (const ms of Object.values(result.timing)) expect(ms).toBeGreaterThanOrEqual(0);
     expect(result.workspace.quotaMigrationState).toBe("native_verified");
     expect(cp.stages.some((s) => s.includes("policy_applied") && s.includes("native_verified"))).toBe(
       true,

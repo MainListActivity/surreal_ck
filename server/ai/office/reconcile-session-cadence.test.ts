@@ -1,3 +1,4 @@
+import { duringWorkspaceRemoval } from "../../src/db/workspace-removal";
 import { expect, test } from "bun:test";
 import { createEmployeeReconciler } from "./employee-reconciler";
 import type { EmployeeTarget, TriggerDelivery, TriggerSession } from "./employee-trigger-runtime";
@@ -26,6 +27,7 @@ function fixture(databases = ["ws_work", "ws_idle"], options: { maxLiveSubscript
     ...options,
     now: () => time,
     connection: () => connection,
+    async registered(database) { return known.has(database); },
     async listDatabases() {
       queries.system += 1;
       return [...known];
@@ -281,4 +283,56 @@ test("reconciler.wake：失败信号立即唤醒对账且重复 wake 幂等去�
   await f.tick(1_000);
   expect(f.reconciled).toEqual([]);
   await f.stop();
+});
+
+test("清理直接取消既有监听、待重试和迟到唤醒，无需等下一轮目录", async () => {
+  const f = fixture(["ws_work", "ws_idle"]);
+  try {
+    f.failSubscribe.add("ws_idle");
+    await f.tick();
+    await f.tick();
+    expect(f.errors).toEqual(["subscribe/ws_idle"]);
+    await duringWorkspaceRemoval("ws_work", async () => { expect(f.closed).toEqual(["ws_work"]); });
+    await duringWorkspaceRemoval("ws_idle", async () => {});
+    f.wake("ws_work", { kind: "employee" });
+    await f.tick(25_000);
+    expect(f.watched).toHaveLength(2);
+    expect(f.errors).toHaveLength(1);
+  } finally { await f.stop(); }
+});
+
+test("未收到本进程删除事件，退避到期后仍须查登记，不能 USE 旧快照中的库", async () => {
+  const f = fixture(["ws_dead"]);
+  try {
+    f.failSubscribe.add("ws_dead");
+    await f.tick();
+    f.known.delete("ws_dead");
+    await f.tick(12_000);
+    expect(f.watched).toHaveLength(1);
+    expect(f.errors).toHaveLength(1);
+  } finally { await f.stop(); }
+});
+
+test("删除与订阅建立竞态，迟到连接必须关闭，不能再补读", async () => {
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  let closed = false;
+  const c = createEmployeeReconciler({
+    connection: () => true, listDatabases: async () => ["ws_race"],
+    runtime: { reconcile: async () => { throw new Error(); }, enqueue: async () => { throw new Error(); } },
+    async watch(_connection, _database, _wake, options) {
+      started.resolve();
+      await finish.promise;
+      expect(options.signal.aborted).toBe(true);
+      return { root: { query: async () => { throw new Error(); } }, alive: () => true, async close() { closed = true; } };
+    },
+  });
+  const ticking = c.tick();
+  await started.promise;
+  await duringWorkspaceRemoval("ws_race", async () => {});
+  finish.resolve();
+  await ticking;
+  expect(closed).toBe(true);
+  expect(c.stats().subscribed).toBe(0);
+  await c.stop();
 });

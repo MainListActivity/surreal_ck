@@ -1,3 +1,4 @@
+import { onWorkspaceRemoval } from "./workspace-removal";
 import { env } from "../env";
 import { createRootSessionSource } from "./root-connection";
 import { closeRootSessionBounded } from "./root-session-pool";
@@ -30,7 +31,7 @@ export function createNativeMeetingBatchRunner(
   url.search = "";
   url.hash = "";
 
-  return async (namespace: string, database: string): Promise<boolean> => {
+  return async (namespace: string, database: string, cancel?: AbortSignal): Promise<boolean> => {
     const token = getAccessToken();
     if (!token) throw new Error("Missing root session access token");
 
@@ -38,7 +39,7 @@ export function createNativeMeetingBatchRunner(
     const response = await fetcher(url, {
       method: "POST",
       redirect: "error",
-      signal: AbortSignal.timeout(SWEEP_INTERVAL_MS),
+      signal: cancel ? AbortSignal.any([cancel, AbortSignal.timeout(SWEEP_INTERVAL_MS)]) : AbortSignal.timeout(SWEEP_INTERVAL_MS),
       headers: {
         authorization: `Bearer ${token}`,
         "surreal-ns": namespace,
@@ -65,25 +66,41 @@ export async function sweepNativeMeetingWorkspaces(
   onError: (database: string) => void,
   shouldContinue = () => true,
 ): Promise<void> {
-  await session.use({ namespace, database: "_system" });
-  // 保留失效工作区的会议记录；清理仅在恢复可写后继续。
-  const result = await session.query(`SELECT VALUE db_name FROM workspace
-    WHERE status IN ['active', 'archived'] AND !fn::hosted_workspace_write_state(id).read_only;`);
-  const databases = Array.isArray(result) ? result[0] : undefined;
-  if (!Array.isArray(databases)) return;
-  let swept = 0;
-  for (const database of databases) {
-    if (!shouldContinue()) return;
-    if (typeof database !== "string") continue;
-    try {
-      for (let i = 0; i < MAX_BATCHES_PER_WORKSPACE && shouldContinue(); i += 1) {
-        if (!await runBatch(namespace, database)) break;
+  // 先监听再取快照，覆盖列举期间已完成的删除。每轮结束即释放，不保留历史库名。
+  const removed = new Set<string>();
+  let current: { database: string; controller: AbortController } | undefined;
+  const unsubscribe = onWorkspaceRemoval(database => {
+    removed.add(database);
+    if (current?.database === database) current.controller.abort();
+  });
+  try {
+    await session.use({ namespace, database: "_system" });
+    // 保留失效工作区的会议记录；清理仅在恢复可写后继续。
+    const result = await session.query(`SELECT VALUE db_name FROM workspace
+      WHERE status IN ['active', 'archived'] AND !fn::hosted_workspace_write_state(id).read_only;
+      RETURN object::keys((INFO FOR NS).databases);`);
+    const databases = Array.isArray(result) ? result[0] : undefined;
+    if (!Array.isArray(result) || !Array.isArray(databases) || !Array.isArray(result[1])) throw new Error("invalid meeting sweep catalog");
+    const physical = new Set<unknown>(result[1]);
+    let swept = 0;
+    for (const database of databases) {
+      if (!shouldContinue()) return;
+      if (typeof database !== "string" || removed.has(database) || !physical.has(database)) continue;
+      current = { database, controller: new AbortController() };
+      try {
+        for (let i = 0; i < MAX_BATCHES_PER_WORKSPACE && shouldContinue(); i += 1) {
+          if (removed.has(database) || !await runBatch(namespace, database, current.controller.signal)) break;
+        }
+      } catch {
+        if (!removed.has(database)) onError(database);
+      } finally {
+        current = undefined;
       }
-    } catch {
-      onError(database);
+      swept += 1;
+      if (swept % 16 === 0) Bun.gc(true); // 首轮全量 sweep 的短命对象按批释放，避免随工作区数叠峰。
     }
-    swept += 1;
-    if (swept % 16 === 0) Bun.gc(true); // 首轮全量 sweep 的短命对象按批释放，避免随工作区数叠峰。
+  } finally {
+    unsubscribe();
   }
 }
 
