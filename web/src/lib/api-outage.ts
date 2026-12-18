@@ -1,3 +1,4 @@
+import { tokenStart } from "./startup-rum";
 import { writable } from "svelte/store";
 import { waitUntilVisible } from "./idle-refresh";
 
@@ -50,6 +51,7 @@ export function monitorApi(request: typeof fetch, health: URL): typeof fetch {
       return request(input, init);
     }
     try {
+      if (url.pathname === "/api/auth/token") tokenStart();
       const response = await request(input, init);
       if (response.status === 502 || response.status === 503) unavailable();
       return response;

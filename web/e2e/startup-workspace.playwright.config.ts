@@ -15,6 +15,7 @@ export default defineConfig({
     url: baseURL,
     timeout: 120_000,
     env: {
+      SCK_RELEASE_SHA: "a".repeat(40),
       VITE_OIDC_ISSUER: baseURL + "/idp",
       VITE_OIDC_AUDIENCE: "isolated-startup",
       VITE_OIDC_CLIENT_ID: "isolated-startup",

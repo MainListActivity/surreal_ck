@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { cellsReady } from "../../../lib/startup-rum";
   import { editorCatalog } from "../../../lib/i18n/editor";
   import { mount, onDestroy, onMount, unmount } from "svelte";
   import type { ColumnRegular, RevoGridCustomEvent } from "@revolist/svelte-datagrid";
@@ -139,6 +140,12 @@
     _isGroup?: boolean;
     _rowNumber?: number | null;
   };
+
+  function editableCell(cell: HTMLElement) {
+    const row = gridSource[Number(cell.getAttribute("data-rgrow"))];
+    const column = tableView.visibleColumns[Number(cell.getAttribute("data-rgcol"))];
+    return canWriteEntityData && isGridRecordRow(row) && !!column && column.fieldType !== "formula";
+  }
 
   function isGridRecordRow(row: GridSourceRow | undefined): boolean {
     return !!row && !row._isGroup;
@@ -817,7 +824,7 @@
 <div class="grid-wrap" class:windowed={windowRows} bind:contentRect={hostContent}>
   <section class="grid-shell" aria-label={copy.gridView}>
     <div class="grid-table" style={tableStyle}>
-      <div class="grid-card">
+      <div class="grid-card" use:cellsReady={editableCell}>
         {#if gridSource.length === 0}
           <p class="grid-empty" role="status">
             {copy.gridEmptyHint}

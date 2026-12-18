@@ -333,7 +333,7 @@ test("授权后首页分包不等待 App 下载，授权前无业务请求或数
     const path = new URL(request.url()).pathname;
     if (/^\/assets\/(WorkspaceScreen|EditorScreen)-.*\.js$/u.test(path)) traffic.push(path.split("-")[0]!);
     if (path.startsWith("/api/") && !path.startsWith("/api/rum/") &&
-      !["/api/auth/token", "/api/session/startup-workspace"].includes(path)) traffic.push("api");
+      !["/api/rum", "/api/auth/token", "/api/session/startup-workspace"].includes(path)) traffic.push("api");
   });
   await page.route(/\/assets\/App-[\w-]+\.js$/u, async route => {
     await app.promise;
@@ -391,4 +391,37 @@ test("回调界面分包阻塞时已换票，挂载后只消费一次结果", as
   await expect(page.getByRole("button", { name: /Fixture Alpha/u })).toBeVisible();
   expect(exchanges).toBe(1);
   expect(checks).toBe(1);
+});
+
+test.describe("回调业务计时", () => {
+  test.use({ userAgent: "SckSynth/1" });
+  for (const optOut of [false, true]) {
+    test(optOut ? "GPC 阻止采集" : "只发送固定模板和时长，不传回调、工作区或凭据", async ({ page, baseURL }) => {
+      const origin = baseURL!;
+      const rows: string[] = [];
+      await page.addInitScript(block => {
+        Object.defineProperty(navigator, "globalPrivacyControl", { value: block });
+      }, optOut);
+      await prepareCallback(page, origin);
+      await page.route(origin + "/api/session/startup-workspace", route =>
+        route.fulfill({ json: { kind: "choices", workspaces: [alpha, beta] } }));
+      await page.route(origin + "/api/rum", async route => {
+        const req = route.request();
+        const row = req.postDataJSON();
+        if (row.metric) {
+          const headers = await req.allHeaders();
+          expect(headers.cookie ?? headers.authorization ?? headers.referer).toBeUndefined();
+          expect(row).toEqual({ metric: expect.any(String), path: "/auth/callback", value: expect.any(Number), release: "a".repeat(40) });
+          rows.push(row.metric);
+        }
+        await route.fulfill({ status: 204 });
+      });
+      await page.goto("/", { waitUntil: "commit" });
+      await page.getByRole("button", { name: /Fixture Alpha/u }).click({trial:true});
+      if (optOut) {
+        await page.waitForLoadState("networkidle");
+        expect(rows).toEqual([]);
+      } else await expect.poll(() => rows).toEqual(["TOKEN_START", "PICKER_READY"]);
+    });
+  }
 });

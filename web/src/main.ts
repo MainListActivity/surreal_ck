@@ -1,4 +1,5 @@
 import "./zod-jitless";
+import { beginStartup } from "./lib/startup-rum";
 import { installUpdateNotice } from "./lib/runtime-update";
 import "./app.css";
 import { monitorApi } from "./lib/api-outage";
@@ -22,6 +23,7 @@ window.fetch = monitorApi(window.fetch.bind(window), new URL("/api/health", apiO
 // 浏览器错误采集：在一切分包加载之前安装监听——chunk 加载失败本身就是重点采集对象。
 const cachedReleaseSha = import.meta.env.SCK_RELEASE_SHA || undefined;
 let activeRumTemplate = webRumRouteTemplate(window.location.pathname);
+beginStartup(activeRumTemplate, cachedReleaseSha);
 document.documentElement.dataset.buildSha = cachedReleaseSha ?? "";
 installUpdateNotice(cachedReleaseSha);
 void import("@surreal-ck/shared/rum-error-client").then(({ initRumError }) => {

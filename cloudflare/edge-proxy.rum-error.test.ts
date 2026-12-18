@@ -139,3 +139,31 @@ describe("RUM 路径枚举的采集边界", () => {
     }
   });
 });
+
+test("启动里程碑只存固定投影；模板、版本、时长、退出采集与合成隔离", async () => {
+  const d1 = fakeD1();
+  const env = envBase(d1) as never;
+  const base = { metric: "BOOK_COLD", value: 60, release: "b".repeat(40), path: "/w/:slug" };
+  const send = (patch: Record<string, unknown>, headers: Record<string,string> = {}) =>
+    worker.fetch(new Request("https://l.maplayer.top/api/rum", {
+      method: "POST", body: JSON.stringify({ ...base, ...patch }), headers,
+    }), env);
+  for (const extra of [{ id: 1 }, { user: "x" }, { workspace: "x" }, { session: "x" }, { url: "x" },
+    { path: "/w/private" }, { path: "/app" }, { release: "arbitrary" }, { release: "0".repeat(41) },
+    { metric: "unknown" }, { value: -1 }, { value: 1.2 }, { value: 600001 }, { country: "ZZ" }]) {
+    expect((await send(extra)).status).toBe(422);
+  }
+  await send({}, { dnt: "1" });
+  await send({}, { "sec-gpc": "1" });
+  expect(d1.inserts).toHaveLength(0);
+  for (const [metric,path] of Object.entries({
+    PICKER_READY: "/auth/callback", TOKEN_START: "/auth/callback", CELL_EDITABLE: "/w/:slug/wb/:workbookId",
+    BOOK_HOT: "/w/:slug", BOOK_COLD: "/w/:slug",
+  })) {
+    for (const syn of [0,1]) {
+      expect((await send({metric,path}, { "user-agent": syn ? "SckSynth/1" : "ordinary" })).status).toBe(204);
+      expect(d1.inserts.at(-1)).toEqual([expect.stringContaining("syn, lang, device, network, country"),expect.any(Number),metric,60,path,base.release,syn]);
+    }
+  }
+  expect(d1.inserts).toHaveLength(10);
+});
