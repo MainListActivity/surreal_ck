@@ -1,0 +1,35 @@
+name: W2 one-window direct browser sign-in observation
+on:
+  push:
+    branches: ["dot/w2-authorization-production-check"]
+    paths:
+      - ".github/workflows/w2-authorization-production-once.yml"
+permissions:
+  contents: read
+concurrency:
+  group: dot-w2-authorization-production-once
+  cancel-in-progress: false
+jobs:
+  sample:
+    if: github.repository == 'MainListActivity/surreal_ck' && github.ref == 'refs/heads/dot/w2-authorization-production-check'
+    runs-on: ubuntu-24.04
+    env:
+      W_TAIL_CLOSE_UTC: "2026-12-18T01:01:31Z"
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install locked Chromium
+        run: |
+          set -euo pipefail
+          corepack enable
+          corepack prepare pnpm@10.32.1 --activate
+          pnpm install --frozen-lockfile --filter @surreal-ck/web...
+          pnpm --filter @surreal-ck/web exec playwright install --with-deps --only-shell chromium
+      - name: Observe five anonymous Chromium authorization chains
+        run: node web/e2e/prod-qa/w2-authorization-production-once.mjs "$W_TAIL_CLOSE_UTC" 2>/dev/null
