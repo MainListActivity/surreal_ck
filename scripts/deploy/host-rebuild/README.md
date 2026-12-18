@@ -55,19 +55,24 @@ systemctl enable --now surreal-ck-host-config-backup.timer surreal-ck-host-confi
 ## 每周试导入（sck-trial-import.py）
 
 验证「能否恢复」本身：逐库用与每日备份**同一段导出代码**（export_db_stable）导出，
-把导出流送进同镜像 digest 的一次性隔离实例（tmpfs 存储、回环独立端口、一次性密码、
---memory/--cpus 硬限），整灌失败时换新实例逐语句回放，报出库名、语句序号和错误类别，
-整轮不中止。演练机实证：脏库报 `stmt 5 / schema-type / Couldn't coerce value for field v`，
-正常库全过。
+把导出流经**与生产恢复同一的分块导入路径**（import_database_chunked，约 20MB/块逐块确认）
+送进同镜像 digest 的一次性隔离实例（回环独立端口、一次性密码、--memory/--cpus 硬限）。
+实例后端是**每次运行独享的临时 TiKV 集群**——rocksdb 在累计约 130MB 导入量处有服务端
+死锁（三路对照+磁盘/tmpfs 双环境实证，fork 复现见 surrealdb/repro-import-stall/），
+而生产恢复本来就是 TiKV：演练必须测同一个后端。集群 pd/tikv 二进制直接跑在服务 cgroup
+（天然受 MemoryMax/CPU 约束、随服务停止被 cgroup 清理），数据目录在 RuntimeDirectory
+tmpfs，结束即删，不落持久盘。整灌失败时换新实例逐语句回放，报出库名、语句序号和错误类别，
+整轮不中止。
 
 ### 安全边界（硬约束）
 
 - 不碰异地归档、不要解密私钥——导出直接来自生产实例，测的是备份同格式
-- 隔离实例 tmpfs 存储不落盘，容器 `--rm` 停即消失；**运行时绝不发 REMOVE NAMESPACE**
-- 每库导完换新实例——REMOVE NAMESPACE 被禁即无法证明清空，12s 固定开销换零误清风险
-- 容器内存口径（生产 308MB 库实测）：`512MB 进程常量 + 导出体积×3`（tmpfs 计入容器 cgroup，
-  rocksdb 写入放大峰值）；超 `--max-container-mem-mb`（默认 4096）的大库报 **skipped-too-large**
-  并告警——不硬灌、不逐条回放几十万条
+- 隔离实例不落盘：TiKV 集群数据目录在 scratch tmpfs（systemd RuntimeDirectory），进程随服务
+  cgroup 消亡，明文永不写持久盘；REMOVE NAMESPACE 只发给临时集群自己——它是库间清场手段，
+  下一实例的「必须为空」检查独立复核，清不干净会中止报出而不是误判
+- 容量口径：数据全部在 tikv tmpfs（导出体积 1-2 倍）+ pd/tikv 进程约 1GB——导出两倍余量超
+  `--tikv-tmpfs-mb`（默认 6144）的库报 **skipped-too-large** 并告警——不硬灌、不逐条回放几十万条。
+  实例进程内存固定小口径（`--instance-mem-mb` 默认 768）：分块导入内存有界，不再随库膨胀
 - 脚本开头校验：trial 端口不在生产端口清单（默认 8000/18000/18001/8080）、实例必须为空，否则中止
 - 与备份/维护互斥：surrealdb-offsite-backup.service active 或维护栅栏文件存在即跳过并记录
 - 库间限速默认 10 秒（--db-pause）
@@ -78,6 +83,11 @@ systemctl enable --now surreal-ck-host-config-backup.timer surreal-ck-host-confi
 install -m 755 sck-trial-import.py /opt/surreal-ck-backup/
 install -m 644 surreal-ck-trial-import.service surreal-ck-trial-import.timer /etc/systemd/system/
 install -d -m 700 /var/lib/surreal-ck-trial-import
+# TiKV 二进制（演练必备）：从 pingcap 发布取主机架构的 pd-server/tikv-server——
+#   https://download.pingcap.org/tidb-community-server-v8.5.6-linux-amd64.tar.gz （x86_64）
+#   arm64 机换 -linux-arm64.tar.gz；只需包内 bin/pd-server 与 bin/tikv-server 两个文件
+install -d -m 755 /opt/surreal-ck-backup/tikv-bin
+install -m 755 pd-server tikv-server /opt/surreal-ck-backup/tikv-bin/
 systemctl daemon-reload && systemctl enable --now surreal-ck-trial-import.timer
 # 先手动空跑一次确认：systemctl start surreal-ck-trial-import.service
 journalctl -u surreal-ck-trial-import.service -n 50
