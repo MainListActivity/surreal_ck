@@ -1,6 +1,8 @@
 import { RUM_DEFAULT_SAMPLE_RATE, RUM_PATH, type RumRouteTemplate } from "@surreal-ck/shared/rum-constants";
 import type { StartupMetric } from "@surreal-ck/shared/rum";
 
+import { entry, onTokenStart } from "./startup-clock";
+
 let enabled = false;
 let callback = false;
 let home = false;
@@ -9,22 +11,21 @@ let release = "";
 const sent = new Set<StartupMetric>();
 
 // Each observation belongs to one foreground document. No identity, URLs or storage.
-export function beginStartup(path: RumRouteTemplate, build?: string) {
+function beginStartup(path: RumRouteTemplate, build?: string) {
   if (!build || !/^[a-f0-9]{40}$/.test(build) || window.top !== window || document.hidden) return;
   if (navigator.doNotTrack === "1" || navigator.doNotTrack === "yes"
     || (navigator as Navigator & { globalPrivacyControl?: boolean }).globalPrivacyControl) return;
   if (Math.random() >= RUM_DEFAULT_SAMPLE_RATE && !/SckSynth\/\d/.test(navigator.userAgent)) return;
   release = build;
   callback = path === "/auth/callback";
-  home = callback || path === "/app" || path === "/w/:slug" || (path === "/w/:slug/:page" && location.pathname.endsWith("/home"));
+  home = callback || path === "/app" || path === "/w/:slug" || path === "/w/:slug/:page";
   if (path.startsWith("/w/:slug/wb/")) start = 0;
   enabled = true;
-  document.addEventListener("visibilitychange", () => { if (document.hidden) enabled = false; }, { once: true });
 }
 
-function emit(metric: StartupMetric, path: RumRouteTemplate, from = 0) {
-  if (!enabled || document.hidden || sent.has(metric)) return;
-  const value = Math.round(performance.now() - from);
+function emit(metric: StartupMetric, path: RumRouteTemplate, from = 0, end = performance.now()) {
+  if (!entry || !enabled || document.hidden || sent.has(metric)) return;
+  const value = Math.round(end - from);
   if (value < 0 || value > 600000) return;
   sent.add(metric);
   // Defer network work until after the user request/paint.
@@ -36,8 +37,9 @@ function emit(metric: StartupMetric, path: RumRouteTemplate, from = 0) {
   }, 0);
 }
 
-export function tokenStart() {
-  if (callback) emit("TOKEN_START", "/auth/callback");
+if (entry) {
+  beginStartup(entry, import.meta.env.SCK_RELEASE_SHA);
+  if (enabled && callback) onTokenStart(ms => emit("TOKEN_START", "/auth/callback", 0, ms));
 }
 
 export function openingBook() {
@@ -45,7 +47,7 @@ export function openingBook() {
 }
 
 export function readyWhen(node: HTMLElement, selector: string, accept: (el: HTMLElement) => boolean, done: () => void) {
-  if (!enabled) return;
+  if (!entry || !enabled) return;
   let frame = 0;
   const check = () => {
     frame = 0;

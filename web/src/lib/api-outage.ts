@@ -1,4 +1,4 @@
-import { tokenStart } from "./startup-rum";
+import { tokenStart } from "./startup-clock";
 import { writable } from "svelte/store";
 import { waitUntilVisible } from "./idle-refresh";
 
