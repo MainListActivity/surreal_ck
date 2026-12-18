@@ -8,6 +8,9 @@ export const isAuthenticated = () => true, requireAuthenticatedRoute = () => tru
 export const configureRenewalCapture = () => {}, invalidateRenewal = () => {};
 export const refresh = async () => token, getToken = () => token;
 export const freshSessionToken = getToken;
+export const snapshotKey = "fixture.books";
+export const hasBooks = () => false;
+export function clearBooks() { sessionStorage.removeItem(snapshotKey); }
 // The shared invitation notice reads account verification; this fixture is already verified.
 export const parseUserFromToken = () => ({ subject: "local-panel-fixture", emailVerified: true });
 export const storeAccessToken = (value:string) => token = value;
