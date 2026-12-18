@@ -76,6 +76,13 @@ function mountLogin() {
 }
 
 function mountCallback() {
+  // 顶层回调不等待选择器的脚本和样式。嵌入页仍在挂载后判断是否由父页换票。
+  const href = window.location.href;
+  const exchange = window.self === window.top
+    ? import("./lib/auth").then(({ handleCallback }) => handleCallback(href))
+    : undefined;
+  // 界面分包可能更晚才就绪。保留原 Promise 的失败结果交给组件处理。
+  void exchange?.catch(() => {});
   void import("./routes/auth/callback.svelte").then(({ default: CallbackRoute }) => {
     let application: ReturnType<typeof load> | undefined;
     function load() { return import("./App.svelte"); }
@@ -89,6 +96,7 @@ function mountCallback() {
     const callback = mount(CallbackRoute, {
       target: root,
       props: {
+        exchange,
         onprepare(path: string) {
           activeRumTemplate = webRumRouteTemplate(new URL(path, window.location.origin).pathname);
           void preload();

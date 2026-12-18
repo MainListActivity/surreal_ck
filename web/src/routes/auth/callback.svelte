@@ -16,7 +16,8 @@
     sanitizeReturnTo,
   } from "../../lib/auth-embed-protocol";
 
-  let { onprepare, onready }: {
+  let { exchange, onprepare, onready }: {
+    exchange?: ReturnType<typeof handleCallback>;
     onprepare?: (path: string) => void;
     onready?: (startup: InitialStartup, current: () => boolean, stale: () => void) => void;
   } = $props();
@@ -174,7 +175,7 @@
   }
 
   async function completeLogin(): Promise<void> {
-    const result = await handleCallback(window.location.href);
+    const result = await (exchange ?? handleCallback(window.location.href));
     if (disposed) return;
     if (result.ok) {
       if (isFramed()) {

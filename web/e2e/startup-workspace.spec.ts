@@ -319,3 +319,35 @@ test("授权后首页分包不等待 App 下载，授权前无业务请求或数
     app.resolve();
   }
 });
+
+test("回调界面分包阻塞时已换票，挂载后只消费一次结果", async ({ page, baseURL }) => {
+  const origin = baseURL!;
+  await prepareCallback(page, origin);
+  const view = barrier();
+  let blocked = false;
+  let exchanges = 0;
+  let checks = 0;
+  page.on("request", request => {
+    if (request.url() === origin + "/api/auth/token") exchanges++;
+  });
+  await page.route(/\/assets\/callback-[\w-]+\.js$/u, async route => {
+    blocked = true;
+    await view.promise;
+    await route.continue();
+  });
+  await page.route(origin + "/api/session/startup-workspace", async route => {
+    checks++;
+    await route.fulfill({ json: { kind: "choices", workspaces: [alpha, beta] } });
+  });
+  try {
+    await page.goto("/", { waitUntil: "commit" });
+    await expect.poll(() => blocked).toBe(true);
+    await expect.poll(() => exchanges).toBe(1);
+    expect(checks).toBe(0);
+  } finally {
+    view.resolve();
+  }
+  await expect(page.getByRole("button", { name: /Fixture Alpha/u })).toBeVisible();
+  expect(exchanges).toBe(1);
+  expect(checks).toBe(1);
+});
