@@ -150,79 +150,7 @@ def split_statements(data):
     return out
 
 
-def iter_statements(path, chunk_bytes=1024 * 1024):
-    """split_statements 的流式版本：增量状态机，深度0分号产出语句。
-    内存占用稳定在「最大单条语句」级别而不是整份导出。与 split_statements 同语义：
-    字符串/转义/行注释感知，产出时剥离前导注释与空行。"""
-    cur = bytearray()
-    depth = 0
-    in_str = None
-    in_line_comment = False
-    escape_next = False
-    pending_dash = False
-
-    def emit(body):
-        lines = [ln for ln in body.split(b"\n") if ln.strip() and not ln.strip().startswith(b"--")]
-        out = b"\n".join(lines).strip()
-        return out if out else None
-
-    def feed(ch):
-        """返回产出的语句或 None。"""
-        nonlocal depth, in_str, in_line_comment, escape_next, pending_dash
-        if in_line_comment:
-            cur.append(ch[0])
-            if ch == b"\n":
-                in_line_comment = False
-            return None
-        if in_str:
-            cur.append(ch[0])
-            if escape_next:
-                escape_next = False
-            elif ch == b"\\":
-                escape_next = True
-            elif ch == in_str:
-                in_str = None
-            return None
-        if pending_dash:
-            # 上一字符是 '-'，看当前字符是否凑成 '--'
-            if ch == b"-":
-                cur.append(ch[0])
-                in_line_comment = True
-                pending_dash = False
-                return None
-            pending_dash = False
-            # 单个 '-' 是普通字符，继续按一般逻辑处理当前字符
-        if ch == b"-":
-            pending_dash = True
-            cur.append(ch[0])
-            return None
-        if ch in (b"'", b'"'):
-            in_str = ch
-            cur.append(ch[0])
-            return None
-        if ch in (b"[", b"{"):
-            depth += 1
-        elif ch in (b"]", b"}"):
-            depth -= 1
-        if ch == b";" and depth == 0:
-            body = emit(bytes(cur).strip())
-            cur.clear()
-            return body
-        cur.append(ch[0])
-        return None
-
-    with open(path, "rb") as f:
-        while True:
-            chunk = f.read(chunk_bytes)
-            if not chunk:
-                break
-            for ch_int in chunk:
-                out = feed(bytes((ch_int,)))
-                if out:
-                    yield out
-    out = emit(bytes(cur).strip())
-    if out:
-        yield out
+iter_statements = upgrade.iter_statements
 
 
 def classify_error(text):
@@ -352,6 +280,115 @@ def stop_tikv_cluster(cluster):
 
 
 
+def export_row_hashes(path):
+    """导出流的逐行内容指纹：{表: 行哈希排序列表}。INSERT 数组按深度拆行，
+    表名取行内 id 字段前缀。行字节原样哈希——任何内容腐蚀（删行/改字节）
+    都会改变集合，而行数核对发现不了。"""
+    import hashlib
+    tables = {}
+    for stmt in iter_statements(path):
+        # 导出注释粘附在语句前——跳过前导空白/行注释/块注释再判关键字
+        m = re.match(rb"(?:\s|--[^\n]*\n|//[^\n]*\n|/\*.*?\*/)*INSERT\b", stmt, re.DOTALL)
+        if not m:
+            continue
+        # 拆数组层：找第一个 [ ，逐深度拆顶层对象
+        rows = split_insert_rows(stmt)
+        for row in rows:
+            table = row_table_key(row)
+            tables.setdefault(table, []).append(hashlib.sha256(row).hexdigest())
+    return {t: sorted(h) for t, h in tables.items()}
+
+
+def split_insert_rows(stmt):
+    """INSERT 语句的数组元素按深度 1 拆行——字符串/标识符感知（与 iter_statements 同词法）。"""
+    rows = []
+    depth = 0
+    in_str = None
+    in_backtick = False
+    escape = False
+    cur = bytearray()
+    started = False
+    i = 0
+    angle_open = "⟨".encode()
+    angle_close = "⟩".encode()
+    in_angle = False
+    while i < len(stmt):
+        ch = stmt[i:i+1]
+        if in_angle:
+            cur += ch
+            if stmt[i:i+3] == angle_close:
+                cur += stmt[i+1:i+3]
+                i += 3
+                in_angle = False
+                continue
+            i += 1
+            continue
+        if in_backtick:
+            cur += ch
+            if ch == b"`":
+                in_backtick = False
+            i += 1
+            continue
+        if in_str:
+            cur += ch
+            if escape:
+                escape = False
+            elif ch == b"\\":
+                escape = True
+            elif ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if stmt[i:i+3] == angle_open:
+            in_angle = True
+            cur += stmt[i:i+3]
+            i += 3
+            continue
+        if ch in (b"'", b'"'):
+            in_str = ch
+            cur += ch
+            i += 1
+            continue
+        if ch == b"`":
+            in_backtick = True
+            cur += ch
+            i += 1
+            continue
+        if ch in (b"[", b"{"):
+            depth += 1
+            if depth == 2:
+                started = True
+                cur = bytearray()
+            if depth >= 2:
+                cur += ch
+            i += 1
+            continue
+        if ch in (b"]", b"}"):
+            if depth == 2 and started:
+                cur += ch
+                rows.append(bytes(cur))
+                started = False
+                cur = bytearray()
+                depth -= 1
+                i += 1
+                continue
+            depth -= 1
+            if depth >= 2:
+                cur += ch
+            i += 1
+            continue
+        if depth >= 2 and started:
+            cur += ch
+        i += 1
+    return rows
+
+
+def row_table_key(row):
+    """行对象 id 字段的表前缀：id: table:xxx / id: ⟨table:xxx⟩ / id: `table`:xxx。"""
+    m = re.search(rb"id\s*:\s*(?:" + "⟨".encode() + rb")?`?([A-Za-z0-9_]+)", row[:200])
+    return m.group(1).decode() if m else "?"
+
+
 def wipe_namespaces(trial_ep, password):
     """清掉临时集群里全部命名空间——只发给它自己，是库间清场的唯一手段。"""
     leftover = sql_query(trial_ep, "trial", password, "INFO FOR ROOT", timeout=15)[0]["result"]
@@ -474,6 +511,29 @@ def trial_db(args, ns, db, ddl, workdir):
                 result.update(status="count-mismatch", tables=sorted(mismatch)[:20],
                               mismatch_count=len(mismatch))
                 return result
+            # 内容级核对：行数不变而内容腐蚀（分词器曾删字节）行数核对发现不了。
+            # 恢复后重新导出，按表逐行哈希比对——内容必须逐字节等价。
+            reexport = workdir / "reexport.surql"
+            reexport_raw = workdir / "reexport-raw.surql"
+            try:
+                transfer.export_db_stable(trial_ep, auth_trial, ns, db, ddl, reexport_raw, reexport)
+                src_hashes = export_row_hashes(restore)
+                dst_hashes = export_row_hashes(reexport)
+                content_mismatch = {}
+                for t in sorted(set(src_hashes) | set(dst_hashes)):
+                    if src_hashes.get(t) != dst_hashes.get(t):
+                        content_mismatch[t] = {"source_rows": len(src_hashes.get(t, [])),
+                                               "restored_rows": len(dst_hashes.get(t, []))}
+                if content_mismatch:
+                    result.update(status="content-mismatch",
+                                  tables=sorted(content_mismatch)[:20],
+                                  detail={t: content_mismatch[t] for t in sorted(content_mismatch)[:5]})
+                    return result
+                result["content_verified"] = True
+            finally:
+                # 重导出与导出同量级——核对完即删，tmpfs 不留第二份
+                reexport.unlink(missing_ok=True)
+                reexport_raw.unlink(missing_ok=True)
             result.update(status="ok", bytes=restore.stat().st_size,
                           rows=sum(expect.values()), tables=len(expect))
             return result
