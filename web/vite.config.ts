@@ -41,6 +41,8 @@ export default defineConfig({
           const loginFiles = new Set<string>();
           const signInFiles = new Set<string>();
           const signInStyles = new Set<string>();
+          const connection = new Set<string>();
+          const list = new Set<string>();
           function include(file: string, target: Set<string>) {
             const chunk = bundle?.[file];
             if (!chunk || chunk.type !== "chunk" || target.has(file) || chunk.isEntry) return;
@@ -49,6 +51,9 @@ export default defineConfig({
           }
           for (const chunk of Object.values(bundle)) {
             if (chunk.type !== "chunk") continue;
+            if (chunk.moduleIds.some(id => id.includes("/node_modules/surrealdb/") || id.endsWith("/src/lib/quota/rejection.ts"))) connection.add(chunk.fileName);
+            if (chunk.moduleIds.some(id => id.endsWith("/src/lib/surreal.ts"))) connection.add(chunk.fileName);
+            if (chunk.moduleIds.some(id => id.endsWith("/src/lib/workbook-list.ts"))) list.add(chunk.fileName);
             if (chunk.moduleIds.some((id) => /\/src\/lib\/(auth|route|api)\.ts$/.test(id))) include(chunk.fileName, files);
             if (chunk.moduleIds.some((id) => id.endsWith("/src/lib/auth.ts"))) include(chunk.fileName, loginFiles);
             if (chunk.moduleIds.some((id) => id.endsWith("/src/routes/auth/login.svelte"))) {
@@ -107,11 +112,18 @@ export default defineConfig({
               const link = document.createElement("link");
               link.rel = "modulepreload";
               link.crossOrigin = "";
+              if (preloadLogin) link.fetchPriority = "high";
               link.href = "/" + file;
               document.head.append(link);
             }
+            // 登录页只暖同源、带内容哈希的连接模块缓存。跨 IdP 导航继续下载，不执行脚本。
+            if (preloadLogin && window.self === window.top) {
+              for (const file of ${JSON.stringify([...connection])}) {
+                fetch("/" + file, { priority: "low", keepalive: true }).catch(() => {});
+              }
+            }
           })();</script>`;
-          return html.replace(marker, () => script + marker);
+          return html.replace(marker, () => `<meta name="workbook-list-preload" content="${[...list].join(" ")}">` + script + marker);
         },
       },
     },
@@ -174,14 +186,34 @@ export default defineConfig({
     rollupOptions: {
       output: {
         codeSplitting: {
-          // 合并选择器的碎片请求，避免把共享依赖的整棵子树拉入回调页。
+          // 合并选择器和工作簿首页的碎片请求，避免把共享依赖的整棵子树拉入回调页。
           groups: [{
+            name: "workspace-actions",
+            test: /\/src\/components\/(AccountActions|WriteIssueNotice)\.svelte(?:\?|$)/,
+            includeDependenciesRecursively: false,
+          }, {
+            name: "support-widget",
+            test: /\/src\/(lib\/keyboard-viewport\.ts|components\/(JijiSupportWidget|quota\/QuotaToast)\.svelte(?:\?|$))/,
+            includeDependenciesRecursively: false,
+          }, {
+            name: "workbook-list",
+            test: /\/src\/lib\/(workbook-list|workbooks\.svelte|workbook-templates\.svelte|creditor-announcements-api|i18n\/workbook-write\.(zh|en))\.ts$/,
+            includeDependenciesRecursively: false,
+          }, {
+            name: "workspace-connection",
+            test: /\/(?:shared\/src\/(?:surreal-query-log|workspace-member-recheck)|src\/lib\/(?:surreal|surreal-reconnect|surreal-close|record-id|reference-(cache(?:\.svelte)?|updates)|quota\/transaction-retry))\.ts$/,
+            includeDependenciesRecursively: false,
+          }, {
+            name: "workspace-icons",
+            test: /\/@lucide\/svelte\/dist\/icons\/(arrow-left-right|building-2|circle-alert|clipboard-list|clock|log-out|pin|plus|refresh-cw|search|x)\.svelte$/,
+            includeDependenciesRecursively: false,
+          }, {
             name: "picker-rows",
             test: /\/src\/(components\/(InviteVerificationHint|WorkspaceChoiceRows)\.svelte|lib\/i18n\/startup-picker(?:\.(?:en|zh))?\.ts)(?:\?|$)/,
             includeDependenciesRecursively: false,
           }, {
             name: "workspace-request",
-            test: /\/(?:src\/lib\/api-url|(?:shared\/src|src\/lib)\/workspace-request-observation)\.ts$/,
+            test: /\/(?:src\/lib\/(?:api-url|workspace-read-request)|(?:shared\/src|src\/lib)\/workspace-request-observation)\.ts$/,
             includeDependenciesRecursively: false,
           }],
         },

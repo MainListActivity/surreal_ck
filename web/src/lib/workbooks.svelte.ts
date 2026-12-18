@@ -1,17 +1,19 @@
+import { describeLoadError } from "./workbook-data";
+import { createWorkbookList } from "./workbook-list";
 import type { InitialWorkbooks } from "./initial-workbooks";
 import type { RecordIdString } from "@surreal-ck/shared/dto";
 import { getSurreal } from "./surreal";
 import { getCurrentUser, getCurrentWorkspace } from "./workspace-store.svelte";
 import { loadWorkspaceQuota } from "./quota/client";
 import { csvCommitStore } from "./import-write-ack";
-import {
-  createWorkbooksStore,
-  type CreateFromTemplateOptions,
-  type CsvWorkbookImportInput,
-  type XlsxWorkbookImportInput,
-  type TemplateForCreate,
-  type WorkbookRow,
-  type WorkbooksSnapshot,
+import type {
+  WorkbooksDeps,
+  CreateFromTemplateOptions,
+  CsvWorkbookImportInput,
+  XlsxWorkbookImportInput,
+  TemplateForCreate,
+  WorkbookRow,
+  WorkbooksSnapshot,
 } from "./workbooks";
 
 /**
@@ -27,7 +29,7 @@ const reactive = $state<WorkbooksSnapshot>({
   workbooks: [],
 });
 
-const store = createWorkbooksStore({
+const deps: WorkbooksDeps = {
   getConn: getSurreal,
   csvCommitStore: () => {
     const subject = getCurrentUser()?.subject;
@@ -49,7 +51,32 @@ const store = createWorkbooksStore({
     reactive.writeIssue = snapshot.writeIssue;
     reactive.workbooks = snapshot.workbooks;
   },
-});
+};
+const store = createWorkbookList(deps);
+
+// 写入模块与首屏读取共享列表及错误状态。加载期间发生切库时，不能把旧操作发到新库。
+let writer: ReturnType<typeof import("./workbooks").createWorkbooksStore> | undefined;
+type Writer = NonNullable<typeof writer>;
+async function write<T>(action: (store: Writer) => Promise<T>, failure: T, field: "error" | "importError" = "error"): Promise<T> {
+  const workspace = getCurrentWorkspace();
+  const subject = getCurrentUser()?.subject;
+  if (!workspace) return failure;
+  try {
+    const connection = getSurreal();
+    if (!writer) {
+      const { createWorkbooksStore } = await import("./workbooks");
+      if (workspace !== getCurrentWorkspace() || subject !== getCurrentUser()?.subject || connection !== getSurreal()) return failure;
+      writer ??= createWorkbooksStore(deps, store);
+    }
+  } catch (error) {
+    if (workspace === getCurrentWorkspace() && subject === getCurrentUser()?.subject) {
+      store.state[field] = describeLoadError(error);
+      store.emit();
+    }
+    return failure;
+  }
+  return action(writer);
+}
 
 export const workbooksStore = {
   get loading(): boolean { return reactive.loading; },
@@ -60,13 +87,13 @@ export const workbooksStore = {
 
   load: (initial?: InitialWorkbooks) => store.load(initial),
   clearImportError: () => store.clearImportError(),
-  createBlank: (name: string, nameColumnLabel?: string) => store.createBlank(name, nameColumnLabel),
-  importCsvWorkbook: (input: CsvWorkbookImportInput) => store.importCsvWorkbook(input),
-  importXlsxWorkbook: (input: XlsxWorkbookImportInput) => store.importXlsxWorkbook(input),
+  createBlank: (name: string, nameColumnLabel?: string) => write(w => w.createBlank(name, nameColumnLabel), null),
+  importCsvWorkbook: (input: CsvWorkbookImportInput) => write(w => w.importCsvWorkbook(input), null, "importError"),
+  importXlsxWorkbook: (input: XlsxWorkbookImportInput) => write(w => w.importXlsxWorkbook(input), null, "importError"),
   createFromTemplate: (
     template: TemplateForCreate,
     name?: string,
     options?: CreateFromTemplateOptions,
-  ) => store.createFromTemplate(template, name, options),
-  rename: (id: RecordIdString | string, name: string) => store.rename(id, name),
+  ) => write(w => w.createFromTemplate(template, name, options), null),
+  rename: (id: RecordIdString | string, name: string) => write(w => w.rename(id, name), false),
 };

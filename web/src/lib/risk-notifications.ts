@@ -1,5 +1,5 @@
 import { officeRiskType, type OfficeRiskType } from "./office-data";
-import type { AiContextSnapshot, RecordIdString } from "@surreal-ck/shared";
+export { buildRiskReminderAiContext } from "./risk-reminder-context";
 import type { SurrealConn } from "./surreal";
 import { recordValueToString, toRecordId } from "./record-id";
 import { api as defaultHcApi } from "./api";
@@ -230,27 +230,6 @@ export async function resolveRiskNotification(
   const message = resolution.trim();
   if (!message) throw new Error("处理说明不能为空");
   await conn.updateRecord(id, { resolution: message, resolved_at: resolvedAt });
-}
-
-export function buildRiskReminderAiContext(notification: RiskNotification): AiContextSnapshot {
-  return {
-    route: { screen: "notification", workbookId: notification.workbookId },
-    workbook: {
-      id: notification.workbookId as RecordIdString,
-      name: notification.workbookName,
-    },
-    sheet: null,
-    selectedRow: {
-      id: notification.recordId as RecordIdString,
-      label: notification.title,
-      visibleValues: {
-        ...notification.matchedFields,
-        rule: notification.rule,
-        checked_at: notification.checkedAt,
-      },
-    },
-    contextHint: `${notification.workbookName} / ${notification.title}`,
-  };
 }
 
 export async function resolveRiskNotificationTarget(

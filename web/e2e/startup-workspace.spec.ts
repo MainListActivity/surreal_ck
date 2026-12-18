@@ -117,17 +117,27 @@ test("回调到选择器可点的 HTML、JS 和 CSS 不超过 102 KiB gzip", asy
   await page.route(origin + "/api/session/startup-workspace", route =>
     route.fulfill({ json: { kind: "choices", workspaces: [alpha, beta] } }));
   const assets = new Set<string>();
+  const warm = new Set<string>();
   let callback = false;
   page.on("request", request => {
     const url = new URL(request.url());
     if (url.origin !== origin) return;
     if (url.pathname === "/auth/callback" && request.isNavigationRequest()) callback = true;
+    if (!callback && request.resourceType() === "fetch" && url.pathname.startsWith("/assets/")) warm.add(url.pathname);
     // 按发起而非完成统计，包含动态导入和还在排队的预载，不靠文件名猜依赖。
     if (callback && /\.(?:m?js|css)$/u.test(url.pathname)) assets.add(url.pathname);
   });
   await page.goto("/", { waitUntil: "commit" });
   await page.getByRole("button", { name: /Fixture Alpha/u }).click({ trial: true });
+  // 跨登录导航的低优先级预取单独限额，不能靠挪到跳转前掩盖资源增长。
+  expect(warm.size).toBe(3);
+  const warmBytes = [...warm].reduce((total, path) =>
+    total + gzipSync(readFileSync(new URL("../dist/startup-e2e" + path, import.meta.url))).length, 0);
+  console.log("Login warmup gzip bytes", warmBytes);
+  expect(warmBytes).toBeLessThanOrEqual(108 * 1024);
   expect(callback).toBe(true);
+  await expect(page.locator('link[rel="modulepreload"][fetchpriority="low"][href^="/assets/workbook-list-"]')).toHaveCount(1);
+  expect([...assets].some(file => /\/(workbooks|csv-import|xlsx-parse-task|dashboard-store|ActivityPanel)-/.test(file))).toBe(false);
   expect([...assets].some(file => file.endsWith(".js"))).toBe(true);
   expect([...assets].some(file => file.endsWith(".css"))).toBe(true);
   // 包含整份入口，移到内联的代码也计入。每个文件按独立 HTTP gzip 响应计算。
@@ -136,6 +146,7 @@ test("回调到选择器可点的 HTML、JS 和 CSS 不超过 102 KiB gzip", asy
     return { file, bytes };
   });
   const total = sizes.reduce((sum, item) => sum + item.bytes, 0);
+  console.log("Callback gzip bytes", total);
   expect(total, JSON.stringify(sizes.sort((a, b) => b.bytes - a.bytes))).toBeLessThanOrEqual(102 * 1024);
 });
 
