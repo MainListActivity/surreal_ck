@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 type LiveFixtureWindow = Window & {
   __gridRowOrderLive?: (id: string, patch: Record<string, unknown>) => void;
-  __editorStore?: { rows: Array<{ id: string; values: Record<string, unknown> }>; error: string | null; reloadRows(): Promise<void> };
+  __editorStore?: { rows: Array<{ id: string; values: Record<string, unknown> }>; error: string | null; reloadRows(): Promise<void>; reset(): void };
   __gridRowOrderReconnect?: (next: "connected" | "reconnecting") => void;
   __gridRowOrderSavePending?: () => boolean;
   __gridRowOrderReleaseSave?: () => void;
@@ -66,6 +66,26 @@ test("LIVE 同格更新不覆盖编辑中输入，Escape 后恢复接收远端�
   await editor.press("Escape");
   await expect(editor).toBeHidden();
   await expect(firstRow).toContainText("30");
+});
+
+test("500 行快照按引用更新：旧快照不变，实时新值可见，离开后清空", async ({ page }) => {
+  await page.goto("/e2e/grid-input.html?row-order&virtual-rows");
+  const first = page.locator("revogr-data .rgRow").filter({ hasText: "第 1 行" }).first();
+  await expect(first.getByText("1", { exact: true })).toBeVisible();
+  const prior = await page.evaluateHandle(() => (window as LiveFixtureWindow).__editorStore!.rows);
+  await first.getByText("1", { exact: true }).dblclick();
+  const input = page.locator("revogr-edit input");
+  await input.fill("51");
+  await input.press("Enter");
+  await expect.poll(() => page.evaluate(() => (window as LiveFixtureWindow).__editorStore!.rows[0]?.values.rank)).toBe(51);
+  await expect(first.getByText("51", { exact: true })).toBeVisible();
+  await page.evaluate(() => (window as LiveFixtureWindow).__gridRowOrderLive!("ent_rows:r1", { rank: 52 }));
+  await expect(first.getByText("52", { exact: true })).toBeVisible();
+  expect(await prior.evaluate(rows => rows[0]?.values.rank)).toBe(1);
+  await page.evaluate(() => (window as LiveFixtureWindow).__editorStore!.reset());
+  await expect(first).toHaveCount(0);
+  expect(await page.evaluate(() => (window as LiveFixtureWindow).__editorStore!.rows.length)).toBe(0);
+  await prior.dispose();
 });
 
 test("按列排序后连续编辑五行、粘贴多行，直到重新排序前行序不变", async ({ page }) => {

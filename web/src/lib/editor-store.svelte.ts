@@ -35,7 +35,10 @@ export type { SheetMeta } from "./editor-store";
  *
  * 这是后续所有组件迁移的唯一 seam：组件只 import `editorStore`，不直接碰数据层。
  */
-const reactive = $state<EditorSnapshot>({
+// 每个权威快照整批替换行数组，不在组件中原地编辑记录。单格确认时只订阅
+// 这个快照引用，避免为窗口中的每个单元格反复建立深层代理和响应依赖。
+let publishedRows = $state.raw<EditorSnapshot["rows"]>([]);
+const reactive = $state<Omit<EditorSnapshot, "rows">>({
   loading: false,
   saving: false,
   error: null,
@@ -47,7 +50,6 @@ const reactive = $state<EditorSnapshot>({
   activeSheetId: null,
   sheets: [],
   columns: [],
-  rows: [],
   viewParams: { filters: [], filterMode: "and", sorts: [], hiddenFields: [], groupBy: null },
   draftsBySheet: {},
 });
@@ -70,7 +72,7 @@ const store = createEditorStore({
     reactive.activeSheetId = snapshot.activeSheetId;
     reactive.sheets = snapshot.sheets;
     reactive.columns = snapshot.columns;
-    reactive.rows = snapshot.rows;
+    publishedRows = snapshot.rows;
     reactive.viewParams = snapshot.viewParams;
     reactive.draftsBySheet = snapshot.draftsBySheet;
   },
@@ -84,7 +86,7 @@ function pendingDraftCount(): number {
 function tableViewAdapter(): TableViewAdapter {
   const visibleColumns = visibleColumnsFrom(reactive.columns, reactive.viewParams.hiddenFields);
   return {
-    visibleRows: visibleRowsFrom(reactive.rows),
+    visibleRows: visibleRowsFrom(publishedRows),
     visibleColumns,
     renderers: deriveRenderers(visibleColumns),
     actions: {
@@ -120,7 +122,7 @@ export const editorStore = {
   get activeSheetId(): RecordIdString | null { return reactive.activeSheetId; },
   get sheets(): SheetMeta[] { return reactive.sheets; },
   get columns(): GridColumnDef[] { return reactive.columns; },
-  get rows() { return reactive.rows; },
+  get rows() { return publishedRows; },
   get viewParams(): ViewParams { return reactive.viewParams; },
   get visibleColumns(): GridColumnDef[] {
     return visibleColumnsFrom(reactive.columns, reactive.viewParams.hiddenFields);
