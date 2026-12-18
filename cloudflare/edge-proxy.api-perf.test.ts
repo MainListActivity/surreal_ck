@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { decidePerfAlertActions, detectApiPerfRegression, histogramPercentile } from "./edge-proxy";
+import { decidePerfAlertActions, detectApiPerfRegression, histogramPercentile, longRequestRoute } from "./edge-proxy";
 
 const BOUNDS = [10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000];
 
@@ -116,5 +116,16 @@ describe("decidePerfAlertActions（二次确认）", () => {
     expect(r1.fire).toEqual([]);
     const r2 = decidePerfAlertActions(["fp1"], new Map([["fp1", 720000]]), 900000, 1620000);
     expect(r2.fire).toEqual(["fp1"]);
+  });
+});
+
+describe("longRequestRoute（长请求路由判定）", () => {
+  test("MCP 精确路径与子路径豁免 p95", () => {
+    expect(longRequestRoute("/api/ops/mcp")).toBe(true);
+    expect(longRequestRoute("/api/ops/mcp/messages")).toBe(true);
+  });
+  test("普通 API 路由不算长请求", () => {
+    expect(longRequestRoute("/api/auth/token")).toBe(false);
+    expect(longRequestRoute("/api/ops/runtime-version")).toBe(false);
   });
 });

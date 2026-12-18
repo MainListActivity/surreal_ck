@@ -464,6 +464,11 @@ interface PerfRegression {
 }
 
 // 纯函数便于单测：newest release 的近窗口聚合行 vs 同路由基线聚合行，判定 p95/5xx 回归。
+/** 长请求路由判定（MCP 工具调用/流式）：p95 回归豁免、5xx 回归保留。 */
+export function longRequestRoute(route: string): boolean {
+  return route === "/api/ops/mcp" || route.startsWith("/api/ops/mcp/");
+}
+
 export function detectApiPerfRegression(
   rows: AggRow[],
   baselineRows: AggRow[],
@@ -562,11 +567,15 @@ async function checkApiPerfRegression(env: Env): Promise<void> {
   // 探活/轮询路由（c5a6 访问日志抑制的同一集合）不纳入回归监控——流量以拨测为主，
   // 既不是真实用户负载也会让告警噪声化；采集行保留供读出。
   const probeRoute = (r: string) => r === "/health" || r === "/api/health" || r === "/api/ops/runtime-version" || r.startsWith("/internal/delivery/");
+  // 长请求路由（工具调用/流式）：延迟尾部天然双峰——中位数 100-250ms 但每分钟
+  // 都有笔数超 2.5s 的慢调用（生产 7 天实测），p95 落点随负载混合波动，
+  // 稀疏基线下 2× 比较没有统计意义，每次发布必误报。p95 回归豁免，5xx 保留——
+  // 流式断裂/错误率抬升仍是该路由最该知道的回归。
   const regressions = detectApiPerfRegression(
     decodeAggRows(recent.results).filter(r => !probeRoute(r.route)),
     decodeAggRows(baseline.results).filter(r => !probeRoute(r.route)),
     newest.release,
-  );
+  ).filter((reg) => !(reg.kind === "p95" && longRequestRoute(reg.route)));
 
   // 二次确认：首轮命中只登记 api_perf_alert_pending，次轮（窗口与首轮严格不重叠）
   // 再命中才发送。分钟级维护毛刺（TiKV 重启、蓝绿切换抖动）最多污染一轮即被滤掉。
