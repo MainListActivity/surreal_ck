@@ -465,17 +465,44 @@ class SafetyTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "digest-pinned"):
             upgrade.validate_image("ghcr.io/mainlistactivity/surrealdb-native-quota:latest")
 
-    def test_import_sets_compatibility_three_before_http_upload(self):
-        with patch.object(upgrade, "sql") as sql, patch.object(upgrade, "http_transfer") as transfer:
+    def test_import_sets_compatibility_three_before_chunked_upload(self):
+        # 分块导入是唯一恢复路径：import_database 必须走 import_database_chunked
+        # （一次性整灌在百 MB 级触发服务端死锁），COMPATIBILITY 3 仍须先于上传。
+        with patch.object(upgrade, "sql") as sql, patch.object(upgrade, "import_database_chunked") as chunked:
             args = ("http://127.0.0.1:19000", ("test", "secret"), "main", "_system", Path("/backup/main--_system.surql"))
 
             def upload(*values, **kwargs):
                 self.assertEqual(sql.call_count, 3)
                 self.assertEqual(sql.call_args.args[2:], ("ALTER DATABASE COMPATIBILITY 3;", "main", "_system"))
 
-            transfer.side_effect = upload
+            chunked.side_effect = upload
             upgrade.import_database(*args)
-            transfer.assert_called_once_with(*args, importing=True)
+            chunked.assert_called_once_with(*args)
+
+    def test_chunked_import_prefixes_exactly_one_option_import_per_chunk(self):
+        # /import 流要求且仅要求首条是 OPTION IMPORT——导出流里的全部剥掉、
+        # 每块由 flush 前缀恰好一条；断点续传跳过已完成语句。
+        import tempfile
+        nl = bytes([10])
+        body = (b"OPTION IMPORT;" + nl + b"DEFINE TABLE a SCHEMAFULL;" + nl +
+                (b"INSERT INTO a [{id: a:1}];" + nl) * 3)
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "in.surql"
+            src.write_bytes(body)
+            sent = []
+
+            def fake_transfer(endpoint, auth, ns, db, part, importing=False):
+                sent.append(Path(part).read_bytes())
+
+            with patch.object(upgrade, "http_transfer", side_effect=fake_transfer):
+                result = upgrade.import_database_chunked(
+                    "http://127.0.0.1:19000", ("t", "s"), "main", "db", src, chunk_bytes=60)
+            self.assertTrue(result["chunks"] >= 2)
+            for payload in sent:
+                self.assertEqual(payload.count(b"OPTION IMPORT"), 1)
+                self.assertTrue(payload.startswith(b"OPTION IMPORT;" + bytes([10])))
+            # 断点状态：已完成语句数 = 流内非 OPTION IMPORT 语句总数
+            self.assertEqual(result["statements"], 4)
 
     def test_check_has_no_host_writes(self):
         with patch.object(upgrade, "inspect", return_value=({"version": upgrade.SOURCE}, [], None, "local")), \
