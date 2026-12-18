@@ -21,6 +21,8 @@ export const api = {api:{session:{
   "workspace-membership":{$get:async () => Response.json({state:"unknown"})},
   "switch-workspace":{$post:async ({json}:{json:{workspaceSlug:string}}) => Response.json({accessToken:ticket(json.workspaceSlug)})},
 }}};
+// Same synthetic wait/counter, now behind the typed list call site.
+export const readWorkspaceList = async () => (await api.api.session.workspaces.$get()).json();
 function socket(rawToken:string) {
   const events = new EventTarget();
   const conn = {status:"connected",
