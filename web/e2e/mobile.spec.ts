@@ -126,3 +126,79 @@ for (const lang of ["en", "zh"]) for (const width of [375, 768]) {
     }
   });
 }
+
+
+test("meeting lobby lazily loads roster administration for admins only", async ({ page, context, baseURL }) => {
+  test.setTimeout(45_000);
+  const base = baseURL!;
+  await context.addCookies([
+    { name: "mp_lang", value: "en", url: base },
+    { name: "fixture_roster_role", value: "admin", url: base },
+  ]);
+  await page.addInitScript(() => {
+    sessionStorage.setItem("oidc.access_token", "local-roster-browser-fixture");
+    sessionStorage.setItem("oidc.exp", String(Math.floor(Date.now() / 1000) + 3600));
+  });
+  let listRequests = 0;
+  let moduleRequests = 0;
+  const pageErrors: string[] = [];
+  page.on("pageerror", error => pageErrors.push(error.message));
+  await fixtures(page, base);
+  await page.route("**/api/workspaces/fixture/roster-meetings", route => {
+    expect(route.request().method()).toBe("GET");
+    listRequests++;
+    return route.fulfill({ json: { meetings: [] } });
+  });
+  let release: () => void = () => {};
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route(url => /^\/assets\/RosterMeetingAdmin-[A-Za-z0-9_-]+\.js$/u.test(url.pathname), async route => {
+    moduleRequests++;
+    await held;
+    return route.continue();
+  });
+
+  const lobby = page.locator(screens.meeting).first();
+  const entry = page.getByTestId("meeting-roster-admin");
+  const pending = page.getByTestId("roster-loading");
+  const panel = page.locator(".roster-admin");
+  const back = { name: "Back to meetings", exact: true } as const;
+  try {
+    await page.goto("/e2e/mobile.html?meeting");
+    // Keep the lobby readiness assertion the same as the mobile layout matrix.
+    await expect(lobby).toBeVisible();
+    await expect(entry).toBeEnabled();
+    expect(moduleRequests).toBe(0);
+
+    await entry.click();
+    await expect(pending).toBeVisible();
+    await expect.poll(() => moduleRequests).toBe(1);
+    await pending.getByRole("button", back).click();
+    await expect(lobby).toBeVisible();
+    await expect(panel).toHaveCount(0);
+
+    release();
+    await entry.click();
+    // This is the eventually available optional admin panel, not the cold lobby timing gate.
+    await expect(panel).toBeVisible({ timeout: 15_000 });
+    await expect.poll(() => listRequests).toBeGreaterThanOrEqual(2);
+    await panel.getByRole("button", back).click();
+    await expect(lobby).toBeVisible();
+
+    await entry.click();
+    await expect(panel).toBeVisible();
+    await expect.poll(() => listRequests).toBeGreaterThanOrEqual(3);
+    await panel.getByRole("button", back).click();
+    await expect(lobby).toBeVisible();
+
+    const beforeParticipant = { listRequests, moduleRequests };
+    await context.addCookies([{ name: "fixture_roster_role", value: "participant", url: base }]);
+    await page.goto("/e2e/mobile.html?meeting");
+    await expect(lobby).toBeVisible();
+    await expect(entry).toHaveCount(0);
+    await expect(panel).toHaveCount(0);
+    expect({ listRequests, moduleRequests }).toEqual(beforeParticipant);
+    expect(pageErrors).toEqual([]);
+  } finally {
+    release();
+  }
+});

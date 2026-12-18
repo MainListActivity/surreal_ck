@@ -4,6 +4,7 @@
   import { currentDraftNamespace, loadDrafts } from "../../lib/session-draft";
   import { clearMeetingPresenceDrafts as clearPresenceDrafts, saveMeetingPresence } from "../../lib/meeting-presence-draft";
   import { meetingZh } from "../../lib/i18n/meeting.zh";
+  import { shellCatalog } from "../../lib/i18n/shell";
   import { onDestroy, onMount } from "svelte";
   import {
     Copy,
@@ -25,7 +26,6 @@
   import type PrivateMeetingView from "./PrivateMeeting.svelte";
   import { LEGACY_MEETING_MESH_LIMIT } from "@surreal-ck/shared/meeting-sfu";
   import GuestHostPanel from "./GuestHostPanel.svelte";
-  import RosterMeetingAdmin from "./RosterMeetingAdmin.svelte";
   import MeetingNotes from "./MeetingNotes.svelte";
   import { getSurreal } from "../../lib/surreal";
   import { trackKeyboardViewport } from "../../lib/keyboard-viewport";
@@ -62,6 +62,7 @@
 
   const copy = $derived($meetingCatalog.messages.meetingScreen);
   const feedbackCopy = $derived($meetingCatalog.messages.feedback);
+  const rosterCopy = $derived($meetingCatalog.messages.rosterMeetingAdmin);
 
   // M-05 浏览器会议：工作区内部成员免安装入会，与原生 App 共用 V1 网状房间。
   // 设备默认关闭，只在用户点击后申请权限；任何终态都立即 stop 全部本地轨道。
@@ -185,6 +186,11 @@
       return;
     }
     rosterOpen = true;
+  }
+
+  function closeRoster(): void {
+    rosterOpen = false;
+    rosterHostRoom = "";
   }
 
   function returnToTeamMeeting(): void {
@@ -488,9 +494,20 @@
     <PrivateMeeting initialRoom={sfuInitialRoom} initialSeats={LEGACY_MEETING_MESH_LIMIT} maxSeats={sfuMaxSeats} onback={returnToTeamMeeting} />
   {:else if rosterOpen && workspace?.role === "admin" && workspace.slug}
     {#key workspace.slug}
-      <RosterMeetingAdmin slug={workspace.slug} onhost={(room, title) => { rosterHostTitle = title; void openPrivateMeeting(room); }}
-        onend={(room) => { if (room === rosterHostRoom) rosterHostRoom = ""; }}
-        onback={() => { rosterOpen = false; rosterHostRoom = ""; }} />
+      {#await import("./RosterMeetingAdmin.svelte")}
+        <div class="card" data-testid="roster-loading">
+          <p role="status">{$shellCatalog.messages.loadingPage}</p>
+          <button type="button" onclick={closeRoster}>{rosterCopy.back}</button>
+        </div>
+      {:then { default: RosterMeetingAdmin }}
+        <RosterMeetingAdmin slug={workspace.slug} onhost={(room, title) => { rosterHostTitle = title; void openPrivateMeeting(room); }}
+          onend={(room) => { if (room === rosterHostRoom) rosterHostRoom = ""; }} onback={closeRoster} />
+      {:catch}
+        <div class="card">
+          <p role="alert">{rosterCopy.actionFailed}</p>
+          <button type="button" onclick={closeRoster}>{rosterCopy.back}</button>
+        </div>
+      {/await}
       {#if rosterHostRoom && PrivateMeeting}
         {#key rosterHostRoom}
           <PrivateMeeting initialRoom={rosterHostRoom} initialSeats={LEGACY_MEETING_MESH_LIMIT} maxSeats={sfuMaxSeats}
