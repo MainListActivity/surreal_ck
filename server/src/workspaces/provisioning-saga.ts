@@ -401,6 +401,15 @@ export async function runProvisioningQuotaSaga(
     // unexpected native drift without an explicit operator action.
     await options.assertOwned?.(workspace);
     let info = await native.info(workspace.dbName);
+    // A previous process may have committed the rebuild fence before a policy
+    // was installed. DEFINE is also a write and cannot cross that fence.
+    if (info.ledger.state === "rebuilding" && !info.policy) {
+      await options.assertOwned?.(workspace);
+      await native.rebuild(workspace.dbName);
+      await options.assertOwned?.(workspace);
+      info = await native.info(workspace.dbName);
+      if (!isReadyLedger(info)) throw new Error("provisioning-ledger-not-ready");
+    }
     const initialDigest = info.policy
       ? canonicalNativePolicyDigest(info.policy.rules)
       : undefined;

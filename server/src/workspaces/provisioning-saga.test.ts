@@ -175,6 +175,30 @@ describe("runProvisioningQuotaSaga", () => {
     expect(result.kind).toBe("no-resource-source");
   });
 
+  test("中断后无策略且账本 rebuilding 时，先重建再定义并复核", async () => {
+    const native = nativeMatching();
+    const read = native.info.bind(native);
+    const apply = native.applyPolicy.bind(native);
+    const rebuild = native.rebuild.bind(native);
+    const calls: string[] = [];
+    native.info = async database => {
+      calls.push("info");
+      const ready = await read(database);
+      if (!calls.includes("rebuild")) return { ...ready, policy: null, usage: null,
+        ledger: { ...ready.ledger, state: "rebuilding", usage_trusted: false } };
+      if (!calls.includes("define")) return { ...ready, policy: null };
+      return { ...ready, latest_change: { operation_id: "op", action: "define_quota", actor: "test", generation: 1, changed_at: ready.observed_at } };
+    };
+    native.applyPolicy = input => { calls.push("define"); return apply(input); };
+    native.rebuild = database => { calls.push("rebuild"); return rebuild(database); };
+    const result = await runProvisioningQuotaSaga(controlPlane(), native, {
+      subject: "user-1", email: "a@b.c", name: "Test", slug: "test", dbName: "ws_test",
+      resourceSource: { planKey: "trial", sourceKind: "trial" },
+    }, { now: new DateTime("2026-07-26T00:00:00.000Z") });
+    expect(calls).toEqual(["info", "rebuild", "info", "define", "info"]);
+    expect(result.kind).toBe("ready_for_template");
+  });
+
   test("applies native policy and marks native_verified before templates", async () => {
     const cp = controlPlane();
     const result = await runProvisioningQuotaSaga(

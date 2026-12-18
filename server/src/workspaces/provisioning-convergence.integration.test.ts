@@ -232,6 +232,44 @@ describe("provisioning convergence against local SurrealDB", () => {
     ]]);
   }, 20_000);
 
+  localTest("账本围栏阻止删除时独立重建，失败按库退避，随后完整重验并原子补偿", async () => {
+    const slug = "converge-rebuild";
+    const { dbName } = await createActiveWorkspace(slug, "converge_rebuild");
+    const system = await systemDb();
+    await system.query(`UPDATE workspace SET status = "provisioning", provisioning_stage = "entitlement_resolved",
+      provisioning_lease_until = NONE WHERE slug = $slug;`, { slug });
+    let blocked = true;
+    let rebuilds = 0;
+    let checks = 0;
+    const failures = new Map<string, { count: number; until: number }>();
+    const systemDbProbe = {
+      async query(sql: string, params?: Record<string, unknown>) {
+        if (sql.includes("convergence-unverified")) checks++;
+        if (blocked && sql.includes("REMOVE DATABASE")) {
+          throw new Error("Database quota usage is not writable while its ledger is rebuilding");
+        }
+        if (sql.startsWith("REBUILD")) {
+          expect(sql).toBe(`REBUILD QUOTA IF NEEDED ON DATABASE ${dbName};`);
+          if (++rebuilds === 1) throw new Error("scan failed");
+          blocked = false;
+        }
+        return await system.query(sql, params);
+      },
+    };
+    const now = Date.now() + 31 * 60_000;
+    const tick = (minute: number) => runProvisioningConvergence({
+      systemDb: systemDbProbe, failures, now: new Date(now + minute * 60_000),
+    });
+    expect((await tick(0)).failed).toBe(1);
+    expect(await databaseNames()).toContain(dbName);
+    expect((await tick(1)).candidates).toBe(0);
+    expect((await tick(2)).cleaned).toBe(1);
+    expect(checks).toBe(5);
+    expect(rebuilds).toBe(2);
+    expect(failures.size).toBe(0);
+    expect(await databaseNames()).not.toContain(dbName);
+  }, 20_000);
+
   localTest("现代 ownership 标记匹配的卡住开通按原 operation 补偿", async () => {
     const slug = "converge-owned";
     const { input, workspace, dbName } = await createActiveWorkspace(slug, "converge_owned");

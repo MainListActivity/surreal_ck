@@ -921,6 +921,12 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
       const svc = kit(inviteService({ workspaceCreator: createWorkspaceCreator({
         namespace: "main",
         generateId: () => dbName.slice(3),
+        quotaStatementProbe: async () => {
+          const [row] = await q("SELECT provisioning_operation, test_origin, test_expires_at FROM workspace WHERE slug = $slug;", { slug: args.workspaceSlug });
+          expect(row?.provisioning_operation).toBe("ops_invitation:" + stableSha256(testKitInviteKey(args.email)).slice(0, 40));
+          expect(row?.test_origin).toBe("test-kit:" + AGENT.subject);
+          expect(row?.test_expires_at).toBeDefined();
+        },
         loadTemplatePackScripts: async () => [],
         getDbSession: async database => {
           if (database === "_system") return queryClient();
