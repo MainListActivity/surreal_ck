@@ -26,6 +26,7 @@ import { findTestSubject, isExpired, type Queryable } from "../test-subjects/sto
 import { setTrialEligibility } from "../workspaces/pro-trial-store";
 import { renewSubjectTransaction } from "./renewal-transaction";
 import { computeTestSubjectPreflight, lookupSubjectsByEmail } from "../test-subjects/preflight";
+import { purgeResidueAlertsEnabled } from "../test-subjects/purge-residue-patrol";
 import { bestEffortDisableIdpUser, markTestSubjectPurgeFailure, markTestSubjectPurgeStep, PurgeIncompleteTransientError, purgeFailedTestKitInvitation, purgeTestSubject, purgeTestWorkspace, scrubWorkspaceUserRows, type TestSubjectPurgeStep, type TestSubjectReaperDeps } from "../test-subjects/reaper";
 import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { dateTimeTimestamp } from "../db/surreal-values";
@@ -263,6 +264,7 @@ export class TestKitService {
       maxActive: this.maxActive,
       ttlDays: TEST_KIT_TTL_DAYS,
       defaultTtlHours: DEFAULT_TTL_HOURS,
+      purgeResidueAlertsMode: purgeResidueAlertsEnabled(process.env.TEST_KIT_PURGE_RESIDUE_ALERTS) ? "on" as const : "off" as const,
       expirySweepMode: this.deps.expirySweepRequested ? "requested" : "off", // requested still requires the exact approved hold fingerprint
       minTtlHours: 1,
       plan: "trial",
