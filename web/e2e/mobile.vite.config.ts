@@ -18,4 +18,22 @@ const fixtures: Plugin = {
     return null;
   },
 };
-export default mergeConfig({ plugins: [fixtures] }, { ...base, optimizeDeps: { entries: ["e2e/mobile.html"], include: ["livekit-client", "marked"] } });
+const config = mergeConfig({ plugins: [fixtures] }, {
+  ...base,
+  optimizeDeps: { entries: ["e2e/mobile.html"], include: ["livekit-client", "marked"] },
+});
+
+export default {
+  ...config,
+  // Production-mode fixture bundle: same UI modules and lazy chunks, only the
+  // isolated browser fixture entry and its transport mocks are substituted.
+  build: {
+    ...config.build,
+    outDir: fileURLToPath(new URL("../node_modules/.cache/playwright-mobile-dist/", import.meta.url)),
+    reportCompressedSize: false,
+    rollupOptions: {
+      ...config.build?.rollupOptions,
+      input: { mobile: fileURLToPath(new URL("./mobile.html", import.meta.url)) },
+    },
+  },
+};
