@@ -285,6 +285,13 @@ const API_PERF_REGRESSION_FLOOR_MS = 500;
 const API_PERF_5XX_RATE_THRESHOLD = 0.05;
 const API_PERF_MIN_SAMPLES = 5;
 const API_PERF_5XX_MIN_SAMPLES = 10;
+// 回归判定用非重叠短窗 + 连续两轮确认：12 分钟窗小于 15 分钟 cron 间隔，
+// 相邻两次评估的数据严格不重叠——分钟级的维护毛刺（TiKV 重启、切换抖动）
+// 最多污染一轮即被滤掉，真回归持续存在必然两轮都中。
+// 代价：真回归告警延迟升到 ~30-45 分钟；评估窗口相应从 30 延到 45 分钟，
+// 保证发布后第三轮 cron 仍能完成确认。
+const API_PERF_CURRENT_WINDOW_MS = 12 * 60 * 1000;
+const API_PERF_EVAL_WINDOW_MS = 45 * 60 * 1000;
 
 interface ApiMetricSample {
   route: string;
@@ -492,6 +499,36 @@ export function detectApiPerfRegression(
   return out;
 }
 
+export interface PerfAlertDecision {
+  fire: string[];
+  upsert: Array<{ fp: string; windowEnd: number }>;
+  reset: string[];
+}
+
+/** 纯函数便于单测：本轮命中指纹 × 待确认状态 → 发哪些/登记哪些/清除哪些。
+ * windowStart 是本轮评估窗口起点；pending.window_end <= windowStart 即两轮数据严格不重叠，
+ * 连续命中才进 fire。本轮未命中的 pending 一律 reset——回归消失即重新计轮。 */
+export function decidePerfAlertActions(
+  hits: string[],
+  pendings: Map<string, number>,
+  windowStart: number,
+  now: number,
+): PerfAlertDecision {
+  const fire: string[] = [];
+  const upsert: Array<{ fp: string; windowEnd: number }> = [];
+  const hitSet = new Set(hits);
+  for (const fp of hits) {
+    const pendingEnd = pendings.get(fp);
+    if (pendingEnd !== undefined && pendingEnd <= windowStart) {
+      fire.push(fp);
+    } else {
+      upsert.push({ fp, windowEnd: now });
+    }
+  }
+  const reset = [...pendings.keys()].filter((fp) => !hitSet.has(fp) || fire.includes(fp));
+  return { fire, upsert, reset };
+}
+
 function decodeAggRows(results: Array<Record<string, unknown>>): AggRow[] {
   return results.map((r) => ({
     route: String(r.route),
@@ -507,17 +544,18 @@ async function checkApiPerfRegression(env: Env): Promise<void> {
   if (!env.RUM_D1) return;
   if (!(env.OPS_ALERT_COMPANY_URL ?? "").trim() || !(env.OPS_ALERT_COMPANY_KEY ?? "").trim()) return;
   const now = Date.now();
-  // 最新 release 的首次出现必须落在近 30 分钟内——即「发布后 30 分钟窗口」语义；
-  // 否则本次 cron 不评估（发布已超过窗口期，回归监控让位于 spike 告警）。
+  // 最新 release 的首次出现必须落在评估窗口内——否则本次 cron 不评估
+  // （发布已超过窗口期，回归监控让位于 spike 告警）。
   const relRows = await env.RUM_D1.prepare(
     "SELECT release, MIN(minute_ts) AS first_ts FROM api_metrics_minute GROUP BY release ORDER BY first_ts DESC LIMIT 1",
   ).all() as { results: Array<{ release: string; first_ts: number }> };
   const newest = relRows.results[0];
-  if (!newest || Number(newest.first_ts) < now - 30 * 60 * 1000) return;
+  if (!newest || Number(newest.first_ts) < now - API_PERF_EVAL_WINDOW_MS) return;
   const cols = "route, release, count, err4xx, err5xx, b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10";
+  const windowStart = now - API_PERF_CURRENT_WINDOW_MS;
   const recent = await env.RUM_D1.prepare(
     `SELECT ${cols} FROM api_metrics_minute WHERE minute_ts > ?`,
-  ).bind(now - 30 * 60 * 1000).all() as { results: Array<Record<string, unknown>> };
+  ).bind(windowStart).all() as { results: Array<Record<string, unknown>> };
   const baseline = await env.RUM_D1.prepare(
     `SELECT ${cols} FROM api_metrics_minute WHERE minute_ts > ? AND minute_ts < ?`,
   ).bind(Number(newest.first_ts) - 7 * 24 * 3600 * 1000, Number(newest.first_ts)).all() as { results: Array<Record<string, unknown>> };
@@ -529,9 +567,33 @@ async function checkApiPerfRegression(env: Env): Promise<void> {
     decodeAggRows(baseline.results).filter(r => !probeRoute(r.route)),
     newest.release,
   );
-  for (const reg of regressions) {
+
+  // 二次确认：首轮命中只登记 api_perf_alert_pending，次轮（窗口与首轮严格不重叠）
+  // 再命中才发送。分钟级维护毛刺（TiKV 重启、蓝绿切换抖动）最多污染一轮即被滤掉。
+  const byFp = new Map(regressions.map((reg) => [`api-perf:${reg.kind}:${reg.route}:${reg.release}`, reg]));
+  const pendingRows = await env.RUM_D1.prepare(
+    "SELECT fp, window_end FROM api_perf_alert_pending WHERE release = ?",
+  ).bind(newest.release).all() as { results: Array<{ fp: string; window_end: number }> };
+  const pendings = new Map(pendingRows.results.map((r) => [String(r.fp), Number(r.window_end)]));
+  const decision = decidePerfAlertActions([...byFp.keys()], pendings, windowStart, now);
+  for (const fp of decision.reset) {
+    await env.RUM_D1.prepare("DELETE FROM api_perf_alert_pending WHERE fp = ?").bind(fp).run();
+  }
+  for (const u of decision.upsert) {
+    await env.RUM_D1.prepare(
+      "INSERT INTO api_perf_alert_pending (fp, release, first_seen_at, window_end) VALUES (?, ?, ?, ?) "
+      + "ON CONFLICT(fp) DO UPDATE SET window_end = excluded.window_end",
+    ).bind(u.fp, newest.release, now, u.windowEnd).run();
+  }
+  // 评估窗口过后遗留的 pending（回归只出现一轮便消失/发布老去）无意义，顺手清扫。
+  await env.RUM_D1.prepare(
+    "DELETE FROM api_perf_alert_pending WHERE first_seen_at < ?",
+  ).bind(now - 2 * 3600 * 1000).run();
+
+  for (const fp of decision.fire) {
+    const reg = byFp.get(fp);
+    if (!reg) continue;
     // 重发语义与 spike 告警一致：first_attempt 登记后 delivered_at 为 NULL 即每轮原样重发，key 稳定幂等。
-    const fp = `api-perf:${reg.kind}:${reg.route}:${reg.release}`;
     try {
       await env.RUM_D1.prepare(
         "INSERT OR IGNORE INTO api_perf_alert_delivery (fp, first_attempt_at) VALUES (?, ?)",
