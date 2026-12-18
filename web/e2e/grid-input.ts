@@ -1,6 +1,11 @@
 import { defineCustomElements } from "@revolist/revogrid/loader";
 import { createGridDraftCapture } from "../src/features/editor/lib/grid-session-draft";
 
+if (new URLSearchParams(location.search).has("refresh-notice")) {
+  const { installUpdateNotice } = await import("../src/lib/runtime-update");
+  installUpdateNotice(undefined);
+}
+
 if (new URLSearchParams(location.search).has("row-order")) {
   await import("./grid-row-order");
 } else {

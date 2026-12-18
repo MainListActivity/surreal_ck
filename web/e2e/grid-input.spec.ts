@@ -273,3 +273,39 @@ test("跨视口回来仍能打开关联选择器，修改只落在原行", async
   await page.evaluate(() => (window as LiveFixtureWindow).__editorStore!.reloadRows());
   await expect(row(1).getByText("合成关联乙", { exact: true })).toBeInViewport();
 });
+
+
+for (const method of ["mouse", "touch"] as const) {
+  test.describe(`版本提示和正在编辑的单元格（${method}）`, () => {
+    test.use({ hasTouch: method === "touch" });
+
+    test("取消刷新不提交草稿，保留焦点和选区", async ({ page }) => {
+      let navigations = 0;
+      let confirmations = 0;
+      page.on("request", request => {
+        if (request.isNavigationRequest() && request.frame() === page.mainFrame()) navigations++;
+      });
+      page.on("dialog", async dialog => {
+        if (dialog.type() === "confirm") confirmations++;
+        await dialog.dismiss();
+      });
+      await page.goto("/e2e/grid-input.html?refresh-notice");
+      const cell = page.getByText("原值", { exact: true });
+      await cell.dblclick();
+      const editor = page.locator("revogr-edit input");
+      await editor.fill("尚未保存的修改");
+      await editor.evaluate(el => (el as HTMLInputElement).setSelectionRange(1, 3));
+      await page.evaluate(() => window.dispatchEvent(new Event("vite:preloadError")));
+      const refresh = page.locator(".runtime-update button");
+      if (method === "touch") await refresh.tap();
+      else await refresh.click();
+      expect(confirmations).toBe(1);
+      expect(navigations).toBe(1);
+      await expect(editor).toBeFocused();
+      await expect(editor).toHaveValue("尚未保存的修改");
+      expect(await editor.evaluate(el => [(el as HTMLInputElement).selectionStart, (el as HTMLInputElement).selectionEnd])).toEqual([1, 3]);
+      await editor.press("Escape");
+      await expect(cell).toBeVisible();
+    });
+  });
+}
