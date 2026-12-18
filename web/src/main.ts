@@ -65,7 +65,7 @@ function chunkFailed(error: unknown) {
   });
 }
 
-function mountLogin() {
+function mountLogin(attempt?: Promise<boolean>) {
   // RUM：登录前首屏性能采集（隐私约束与采样见 shared/rum-client；后续可扩到登录后）。
   void import("@surreal-ck/shared/rum-client").then(({ initRum }) => {
     initRum({
@@ -74,7 +74,7 @@ function mountLogin() {
       lang: document.documentElement.lang?.startsWith("zh") ? "zh" : "en",
     });
   }).catch(() => undefined);
-  void import("./routes/auth/login.svelte").then(({ default: LoginRoute }) => mount(LoginRoute, { target: root })).then(mounted, chunkFailed);
+  void import("./routes/auth/login.svelte").then(({ default: LoginRoute }) => mount(LoginRoute, { target: root, props: { attempt } })).then(mounted, chunkFailed);
 }
 
 function mountCallback() {
@@ -166,11 +166,16 @@ async function mountDefaultRoute() {
     mounted();
     return;
   }
-  const { isAuthenticated, freshSessionToken, hasBooks } = await import("./lib/auth");
+  const { isAuthenticated, freshSessionToken, hasBooks, beginHomeLogin } = await import("./lib/auth");
   if (!isPublicRoute(route) && !isAuthenticated()) {
     const returnTo = `${window.location.pathname}${window.location.search}${window.location.hash}`;
     window.history.replaceState(null, "", `/auth/login?returnTo=${encodeURIComponent(returnTo)}`);
-    mountLogin();
+    const attempt = returnTo === "/" && window.self === window.top
+      ? beginHomeLogin()
+      : undefined;
+    // 登录界面加载前也可能失败，原 Promise 交由界面展示错误。
+    void attempt?.catch(() => {});
+    mountLogin(attempt);
     return;
   }
   // API 已在 HTML 中预载。先发起列表读取，再把 UI 分包排入同源连接池。

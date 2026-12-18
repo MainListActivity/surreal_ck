@@ -1,8 +1,8 @@
 import {
   NativeQuotaViolationSchema,
-  type NativeQuotaResource,
   type NativeQuotaViolation,
-} from "./contracts";
+} from "./error-contracts";
+import type { NativeQuotaResource } from "./contracts";
 import { extractNativeQuotaError } from "./errors";
 
 type QuotaFailureRetry = "never" | "once_if_idempotent" | "after_refresh";

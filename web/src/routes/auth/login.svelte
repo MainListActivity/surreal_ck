@@ -8,6 +8,7 @@
   import { localeTag } from "../../lib/i18n/locale";
   import { shellCatalog, signInErrorText } from "../../lib/i18n/shell";
 
+  let { attempt }: { attempt?: Promise<boolean> } = $props();
   const query = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
   const signedOut = query.get("signedOut") === "1";
   let switchingAccount = $state(query.get("switchAccount") === "1");
@@ -40,7 +41,7 @@
     temporarilyUnavailable = false;
     slow = false;
     try {
-      const allowed = await runLoginAttempt(automatic, async () => {
+      const allowed = await ((automatic && attempt) || runLoginAttempt(automatic, async () => {
         if (switchingAccount) {
           switchUrl = await createAccountSwitchUrl();
         } else {
@@ -51,7 +52,7 @@
             preferCkInteractiveEndpoint: automatic && !paused,
           });
         }
-      });
+      }));
       if (!allowed) paused = true;
     } catch (value) {
       error = callbackErrorMessage(value) || "login_failed";

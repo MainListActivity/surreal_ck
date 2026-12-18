@@ -1,5 +1,7 @@
 import { quotaNotice } from "../i18n/quota-notice";
-import { extractNativeQuotaError, mapQuotaFailure, type NativeQuotaResource, type QuotaFailure } from "@surreal-ck/shared/native-quota";
+import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota/errors";
+import { mapQuotaFailure } from "@surreal-ck/shared/native-quota/failures";
+import type { NativeQuotaResource, QuotaFailure } from "@surreal-ck/shared/native-quota";
 import type { Locale } from "../i18n/locale";
 
 type Resource = NativeQuotaResource | "storage" | "ai" | "seat" | "transcript";

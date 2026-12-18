@@ -5,6 +5,7 @@ import {
   extractNativeQuotaError,
   NATIVE_QUOTA_EXPECTED_CONTRACT,
   NativeQuotaInfoSchema,
+  NativeQuotaViolationSchema,
   NativeQuotaOperationResultSchema,
   validateNativeQuotaCapability,
 } from ".";
@@ -352,4 +353,19 @@ describe("native quota query DTOs", () => {
       scanned: { table: 3, field: 12, record: 100 },
     });
   });
+});
+
+test("quota violation rejects unsafe counters and preserves signed deltas on both wire integer types", () => {
+  const valid = {
+    resource: "field", table: "book", rule_ids: ["limit"],
+    limit: 0, current: 0n, projected: 2n ** 64n, over_by: 1, delta: -1n,
+  };
+  expect(NativeQuotaViolationSchema.parse(valid)).toEqual(valid);
+  expect(NativeQuotaViolationSchema.safeParse({ ...valid, delta: -1 }).success).toBe(true);
+  for (const invalid of [
+    { limit: -1n }, { current: -1 }, { projected: 0.5 }, { over_by: "1" },
+    { delta: Number.MAX_SAFE_INTEGER + 1 }, { resource: "unknown" }, { table: "" }, { rule_ids: [""] },
+  ]) {
+    expect(NativeQuotaViolationSchema.safeParse({ ...valid, ...invalid }).success).toBe(false);
+  }
 });

@@ -1,7 +1,7 @@
 import {
   NativeQuotaErrorEnvelopeSchema,
   type NativeQuotaErrorEnvelope,
-} from "./contracts";
+} from "./error-contracts";
 
 type StructuredServerError = {
   kind?: unknown;
