@@ -47,10 +47,10 @@
   import LazyScreen from "../components/LazyScreen.svelte";
   import WriteIssueNotice from "../components/WriteIssueNotice.svelte";
   import JijiAssistant from "../components/JijiAssistant.svelte";
-  import { parseCsvImport, type ParsedCsvImport } from "../lib/csv-import";
+  import type { ParsedCsvImport } from "../lib/csv-import";
   import { createCreditorAnnouncementsApi } from "../lib/creditor-announcements-api";
   import type { ParsedXlsxImport } from "../lib/xlsx-import";
-  import { createXlsxParseTask } from "../lib/xlsx-parse-task";
+  import type { createXlsxParseTask } from "../lib/xlsx-parse-task";
   import { workspacePath } from "../lib/route";
   import { createBrowserNavigate } from "../lib/browser-navigate";
   import { localeTag } from "../lib/i18n/locale";
@@ -222,13 +222,13 @@
     try {
       if (/\.(?:xlsx|xls)$/iu.test(file.name)) {
         importStatus = { key: "parsingExcel" };
-        xlsxParseTask = createXlsxParseTask(file);
+        xlsxParseTask = (await import("../lib/xlsx-parse-task")).createXlsxParseTask(file);
         xlsxImport = await xlsxParseTask.promise;
         importStatus = null;
         return;
       }
       const source = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
-      csvImport = parseCsvImport(source, file.name);
+      csvImport = (await import("../lib/csv-import")).parseCsvImport(source, file.name);
     } catch (error) {
       if (error instanceof Error && error.name === "AbortError") {
         importStatus = null;

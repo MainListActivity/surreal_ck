@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { templateColumnDefs, templateSheetsForCreate } from "../lib/workbook-templates";
   import { onMount } from "svelte";
   import {
     FileQuestion,
@@ -10,11 +11,7 @@
     type Icon as IconType,
   } from "@lucide/svelte";
   import { workbooksStore } from "../lib/workbooks.svelte";
-  import {
-    workbookTemplatesStore,
-    templateColumnDefs,
-    templateSheetsForCreate,
-  } from "../lib/workbook-templates.svelte";
+  import { workbookTemplatesStore } from "../lib/workbook-templates.svelte";
   import { canWriteSharedStructure as canWriteSharedStructureFn } from "../lib/permissions.svelte";
   import type { WorkbookTemplate } from "@surreal-ck/shared/dto";
   import TemplateCheckRulesDialog from "../components/TemplateCheckRulesDialog.svelte";

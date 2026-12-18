@@ -3,8 +3,6 @@
   import LazyScreen from "../components/LazyScreen.svelte";
   import SideNav from "../components/SideNav.svelte";
   import WorkspaceTrialReminder from "../components/quota/WorkspaceTrialReminder.svelte";
-  import ActivityPanel from "../components/ActivityPanel.svelte";
-  import { dashboardStore } from "../features/dashboard/lib/dashboard-store.svelte";
   import HomeScreen from "./HomeScreen.svelte";
   import { shellCatalog } from "../lib/i18n/shell";
   import PlaceholderScreen from "./PlaceholderScreen.svelte";
@@ -80,12 +78,6 @@
     if (!dbName) return;
     pinnedIds = pinWorkbook(localStorage, dbName, id);
   }
-
-  $effect(() => {
-    if (page === "dashboard") {
-      void dashboardStore.open({});
-    }
-  });
 
   function goHome() {
     onnavigate?.("home");
@@ -178,7 +170,7 @@
     {:else if page === "dashboard"}
       <LazyScreen load={() => import("../features/dashboard/WorkbookDashboardScreen.svelte")}>
         {#snippet children(DashboardScreen)}
-          <DashboardScreen />
+          <DashboardScreen workspaceScope />
         {/snippet}
       </LazyScreen>
     {:else if page === "office"}
@@ -250,7 +242,11 @@
     {/if}
   </div>
   {#if page === "home"}
-    <ActivityPanel {slug} {onopenrecord} onaskai={onasknotification} />
+    <LazyScreen load={() => import("../components/ActivityPanel.svelte")}>
+      {#snippet children(ActivityPanel)}
+        <ActivityPanel {slug} {onopenrecord} onaskai={onasknotification} />
+      {/snippet}
+    </LazyScreen>
   {/if}
 </div>
 

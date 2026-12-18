@@ -1,3 +1,4 @@
+import { createWorkbookList } from "./workbook-list";
 import { startWorkbookRead } from "./initial-workbooks";
 import { describe, expect, test } from "bun:test";
 import type { QuotaApiWorkspaceView } from "@surreal-ck/shared/native-quota";
@@ -86,6 +87,21 @@ const sampleRows = [
   { id: "workbook:wb1", name: "事项台账", template: "workbook_template:case", updated_at: "2026-05-20" },
   { id: "workbook:wb2", name: "财务汇总", updated_at: "2026-05-19" },
 ];
+
+test("按需挂载写入后沿用列表，不重复读库，重命名和新建同时更新列表", async () => {
+  const { conn, rec } = setup({ workbooks: sampleRows });
+  const deps = { getConn: () => conn };
+  const list = createWorkbookList(deps);
+  await list.load();
+  const writer = createWorkbooksStore(deps, list);
+  expect(writer.workbooks).toBe(list.state.workbooks);
+  expect(rec.queries).toHaveLength(1);
+  expect(await writer.rename("workbook:wb2", "改名")).toBe(true);
+  expect(list.state.workbooks[1]?.name).toBe("改名");
+  const created = await writer.createBlank("新建");
+  expect(created).not.toBeNull();
+  expect(list.state.workbooks[0]).toEqual(created);
+});
 
 describe("load — 直连读 workbook 列表", () => {
   test("已认证连接立即预读，首页只消费一次，后续刷新重新读", async () => {

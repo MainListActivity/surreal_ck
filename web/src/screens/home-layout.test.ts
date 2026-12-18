@@ -45,9 +45,9 @@ describe("HR-01 workspace 首页布局骨架", () => {
     expectDeclaration(shell, "display", "flex");
     expectDeclaration(shell, "height", "100vh");
 
-    expect(workspace).toMatch(/import ActivityPanel from "\.\.\/components\/ActivityPanel\.svelte";/);
+    expect(workspace).not.toContain("import ActivityPanel from");
     expect(workspace).toMatch(
-      /\{#if page === "home"\}\s*<ActivityPanel \{slug\} \{onopenrecord\} onaskai=\{onasknotification\} \/>\s*\{\/if\}/,
+      /\{#if page === "home"\}\s*<LazyScreen load=\{\(\) => import\("\.\.\/components\/ActivityPanel\.svelte"\)\}>\s*\{#snippet children\(ActivityPanel\)\}\s*<ActivityPanel \{slug\} \{onopenrecord\} onaskai=\{onasknotification\} \/>\s*\{\/snippet\}\s*<\/LazyScreen>\s*\{\/if\}/,
     );
     expect(workspace.match(/<ActivityPanel/g)).toHaveLength(1);
 

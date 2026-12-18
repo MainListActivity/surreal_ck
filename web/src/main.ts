@@ -84,6 +84,19 @@ function mountCallback() {
   // 界面分包可能更晚才就绪。保留原 Promise 的失败结果交给组件处理。
   void exchange?.catch(() => {});
   void import("./routes/auth/callback.svelte").then(({ default: CallbackRoute }) => {
+    // 先发换票并取齐选择器，剩余带宽预载首页读取模块，不运行模块或连接数据库。
+    if (exchange) {
+      const files = document.querySelector<HTMLMetaElement>('meta[name="workbook-list-preload"]')?.content;
+      for (const file of files?.split(" ") ?? []) {
+        if (!/^assets\/workbook-list-[\w-]+\.js$/.test(file)) continue;
+        const link = document.createElement("link");
+        link.rel = "modulepreload";
+        link.crossOrigin = "";
+        link.fetchPriority = "low";
+        link.href = "/" + file;
+        document.head.append(link);
+      }
+    }
     let application: ReturnType<typeof load> | undefined;
     function load() { return import("./App.svelte"); }
     function preload() {

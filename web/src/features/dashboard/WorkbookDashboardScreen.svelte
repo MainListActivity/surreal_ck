@@ -11,6 +11,11 @@
   import { dashboardStore } from "./lib/dashboard-store.svelte";
   import { getDashboardWidget } from "./registries/widgets";
 
+  let { workspaceScope = false }: { workspaceScope?: boolean } = $props();
+  $effect(() => {
+    if (workspaceScope) void dashboardStore.open({});
+  });
+
   const copy = $derived($dashboardCatalog.messages);
 
   type ModalState = { mode: "create" } | { mode: "edit"; widget: DashboardWidget };

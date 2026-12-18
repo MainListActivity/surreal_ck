@@ -15,7 +15,8 @@
   import { freshSessionToken, isAuthenticated, logout, refresh, requireAuthenticatedRoute } from "./lib/auth";
   import { contentReaderPath, editorPath, isPublicRoute, parseRoute, workspacePath, type Route, type WorkspacePage } from "./lib/route";
   import { bootstrapWorkspace } from "./lib/switch-workspace.svelte";
-  import { buildRiskReminderAiContext, type RiskNotification } from "./lib/risk-notifications";
+  import { buildRiskReminderAiContext } from "./lib/risk-reminder-context";
+  import type { RiskNotification } from "./lib/risk-notifications";
   import { pendingRun } from "./lib/ai-pending";
   import type { AiDrawerContextSnapshot } from "./lib/ai-drawer";
   import { buildBrowserTitle } from "./lib/browser-title";

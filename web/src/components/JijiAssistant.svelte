@@ -1,5 +1,9 @@
 <script lang="ts">
-  import { aiCatalog } from "../lib/i18n/ai";
+  import { messageScope } from "../lib/i18n/locale";
+  import { jijiZh } from "../lib/i18n/jiji.zh";
+  import { jijiEn } from "../lib/i18n/jiji.en";
+
+  const aiCatalog = messageScope(jijiZh, jijiEn);
 
   const copy = $derived($aiCatalog.messages);
   export type JijiState = "idle" | "listening" | "thinking" | "analyzing" | "done" | "error" | "sleeping";

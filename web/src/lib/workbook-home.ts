@@ -1,6 +1,7 @@
 import type { WorkbookTemplate } from "@surreal-ck/shared/dto";
 import type { SurrealConn } from "./surreal";
-import { filterWorkbooksByQuery, type WorkbookRow } from "./workbooks";
+import { filterWorkbooksByQuery } from "./workbook-list";
+import type { WorkbookRow } from "./workbooks";
 import type { ConnectionState } from "./workspace-store";
 import { homeZh, type HomeMessages } from "./i18n/home.zh";
 import { localeTag, type Locale } from "./i18n/locale";
