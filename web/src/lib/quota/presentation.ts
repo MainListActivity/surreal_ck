@@ -3,7 +3,6 @@ import { quotaOperationsZh as quotaOpsCopy } from "../i18n/quota-operations.zh";
 import type { CustomerProductEntitlementView } from "@surreal-ck/shared";
 import type {
   PlatformOperatorCapability,
-  QuotaApiCount,
   QuotaApiResource,
   QuotaApiStatuses,
   QuotaCapacityState,
@@ -14,10 +13,10 @@ import type {
   QuotaServiceMode,
   QuotaSyncState,
 } from "@surreal-ck/shared/native-quota";
-import { currentLocale, displayNameFor, localeTag, type Locale } from "../i18n/locale";
+import { currentLocale, displayNameFor, type Locale } from "../i18n/locale";
 import { trialText } from "../i18n/trial-text";
 import { quotaMessages } from "../i18n/quota";
-import { QuotaApiError } from "./client";
+export { formatQuotaCount, formatQuotaDate, quotaApiErrorMessage } from "./notice";
 
 export type QuotaTone =
   | "neutral"
@@ -277,42 +276,6 @@ export function statusCards(statuses: QuotaApiStatuses, language = currentLocale
     { key: "sync", title: copy.syncTitle, ...syncPresentation(statuses.sync, language) },
     { key: "service", title: copy.serviceTitle, ...serviceModePresentation(statuses.service_mode, language) },
   ] as const;
-}
-
-export function formatQuotaCount(value: QuotaApiCount | null, language = currentLocale.current): string {
-  if (value === null) return quotaMessages[language].unknownCount;
-  const number = typeof value === "string" ? Number(value) : value;
-  if (Number.isSafeInteger(number)) {
-    return new Intl.NumberFormat(localeTag(language)).format(number);
-  }
-  return String(value);
-}
-
-export function formatQuotaDate(value: string | null, language = currentLocale.current): string {
-  if (!value) return quotaMessages[language].unobserved;
-  const date = new Date(value);
-  if (Number.isNaN(date.valueOf())) return quotaMessages[language].invalidDate;
-  return new Intl.DateTimeFormat(localeTag(language), {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(date);
-}
-
-export function quotaApiErrorMessage(error: unknown, language = currentLocale.current): string {
-  const copy = quotaMessages[language];
-  if (!(error instanceof QuotaApiError)) {
-    return language === "en" ? copy.genericError : error instanceof Error ? error.message : String(error);
-  }
-  if (error.status === 429) return copy.rateLimit;
-  if (error.status === 404) return copy.notFound;
-  if (error.status === 403) return copy.forbidden;
-  if (error.code.includes("preflight")) {
-    return copy.preflight;
-  }
-  return (language === "zh" && error.message) || copy.genericError;
 }
 
 export function quotaResourceLabel(resource: Pick<QuotaApiResource, "label" | "key">, language = currentLocale.current): string {
