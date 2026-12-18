@@ -184,13 +184,19 @@ catalog_mode_api() { # $1=port $2=GET|POST [$3=json-body]；stdout 出 body，�
   fi
 }
 
-catalog_mode_has() { # $1=port：有接口返回 0，确定没有返回 1，不确定（认证问题等）也按没有处理但打警告
+catalog_mode_has() { # $1=port：有接口返回 0，确定没有返回 1，不确定（认证问题等）也按没有处理但打警告。
+  # REQUIRE_RUNTIME=1 时语义收紧：只要不是 200（含 404、鉴权异常、超时 000）一律硬中止——
+  # 要求免重启的场景下，探测结果不明确就退回重启违背操作者意图，宁停勿猜。
   local port=$1 probe
   probe=$(catalog_mode_api "$port" GET | tail -1)
   case $probe in
     200) return 0 ;;
-    404) return 1 ;;
-    *) note "警告: $port catalog-mode 探测 HTTP $probe（非 200/404）——按无接口退回重启路径，人工核对认证"; return 1 ;;
+    *)
+      if [[ ${REQUIRE_RUNTIME:-0} == 1 ]]; then
+        fail "$port catalog-mode 探测 HTTP $probe（非 200）——--require-runtime 开启：探测不明确/无接口即中止，不退回重启"
+      fi
+      [[ $probe == 404 ]] || note "警告: $port catalog-mode 探测 HTTP $probe（非 200/404）——按无接口退回重启路径，人工核对认证"
+      return 1 ;;
   esac
 }
 
@@ -1191,6 +1197,18 @@ launch_detached() {
   note "跟踪: tail -f $log；完成后跑 verify"
 }
 
+# --require-runtime 全局开关：sole-writer/switch/stop-old/rollback 通用。
+# 解析后从参数剥离并导出——launch_detached 重新执行本脚本时经环境继承。
+ARGS=()
+for a in "$@"; do
+  if [[ $a == --require-runtime ]]; then
+    export REQUIRE_RUNTIME=1
+  else
+    ARGS+=("$a")
+  fi
+done
+set -- "${ARGS[@]}"
+
 case "${1:-}" in
   preflight) cmd_preflight ;;
   prepare) shift; cmd_prepare "$@" ;;
@@ -1206,5 +1224,5 @@ case "${1:-}" in
   _switch_inner) shift; cmd_switch_inner "$@" ;;
   _stop_old_inner) shift; cmd_stop_old_inner "$@" ;;
   _rollback_inner) shift; cmd_rollback_inner "$@" ;;
-  *) echo "用法: $0 preflight|prepare <色>|sole-writer <色> <true|false>|adopt <色>|revert-legacy|switch <色>|stop-old <色>|rollback <色>|verify" >&2; exit 2 ;;
+  *) echo "用法: $0 preflight|prepare <色>|sole-writer <色> <true|false>|adopt <色>|revert-legacy|switch <色>|stop-old <色>|rollback <色>|verify [--require-runtime]" >&2; exit 2 ;;
 esac

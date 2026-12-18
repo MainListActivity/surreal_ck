@@ -39,7 +39,10 @@ green（fcb44d9）停止留作回退；9MB/15MB 单值写读成功，17MB 被预
 122f3dde（#1074，14:20 +0800）早于 catalog-mode 运行时路径合入（#1053，15:08 +0800），
 脚本里根本没有接口调用代码。**部署脚本版本与机制版本的错位本身就是故障源**——
 切换前核对安装回执 commit 是否包含所需机制，应成为 preflight 的一部分。
-重装 9e62dc8d 后手工 sole-writer 亦走 smart 分派，下次切换两段均可免重启。
+重装 9e62dc8d 后 switch/stop-old/rollback 已走接口；手工 sole-writer 子命令走 smart
+分派是后续提交（#1102）才生效的——9e62dc8d 不含此修复。生产装上含 #1102 的提交后
+必须实测一次再纳入依赖：选一个不影响服务的 false→false 或接流色 true 翻转，
+确认 journal 出现「运行时生效且启动参数已对齐（未重启）」且无容器重启记录。
 
 **配置一致性实证**：SURREAL_TIKV_MUTATION_SIZE_LIMIT=16777216 在切换前加入共享 env-file
 （v3 默认 8MiB 会把 15MB 单值打回——升级前不换二进制行为就退化的典型）；旧版 fcb44d9
@@ -100,7 +103,15 @@ sudo bash /usr/local/sbin/surrealdb-bg-update.sh preflight
 # 输出含 sole-writer 配置: blue=X green=Y——稳态预期：接流色 true、另一色 false
 sudo python3 /usr/local/sbin/sck-rowcount-snapshot.py snap /root/rows-pre-switch.json
 # 快照必须 0 错误退出，否则先解决再切
+# 核对主机实际安装的提交：cat /var/lib/surrealdb-blue-green/install-receipt.json
+# 与预期 commit 逐字一致——v3 夜的两次重启根因就是脚本版本与机制版本错位
+# （回执 122f3dde 无 catalog-mode 代码而二进制有接口）。要求免重启时还需确认
+# 回执提交包含手工 sole-writer smart 分派修复（见 v3 上线记录）。
 ```
+
+要求免重启的切换：sole-writer 与 switch 加 `--require-runtime`——开启后 catalog-mode
+探测只要不是 200（含 404、鉴权异常、超时）一律硬中止，不再退回重启路径。
+探测不明确就重启违背免重启意图，宁停勿猜。
 
 窗口条件照旧：活跃会议房间 0、无进行中发布、冻结窗口外、备份回执新鲜。
 
