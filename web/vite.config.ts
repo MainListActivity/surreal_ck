@@ -197,7 +197,7 @@ export default defineConfig({
             includeDependenciesRecursively: false,
           }, {
             name: "workbook-list",
-            test: /\/src\/lib\/(workbook-list|workbooks\.svelte|workbook-templates\.svelte|creditor-announcements-api|i18n\/workbook-write\.(zh|en))\.ts$/,
+            test: /\/src\/lib\/(workbook-list|workbooks\.svelte|workbook-templates\.svelte|i18n\/workbook-write\.(zh|en))\.ts$/,
             includeDependenciesRecursively: false,
           }, {
             name: "workspace-connection",
