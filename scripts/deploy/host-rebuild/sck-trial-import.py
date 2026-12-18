@@ -248,10 +248,32 @@ def start_tikv_cluster(args):
             time.sleep(1)
         if not up:
             raise RuntimeError("pd 60 秒未就绪")
-        # tikv 块缓存默认按整机内存比例配置——演练集群必须写死小口径，
-        # 否则按主机内存（数十 GB）预留缓存会挤爆服务 cgroup。
+        # tikv 内存必须逐项写死小口径——只限 block-cache 不够：memtable 才是大户
+        # （默认 write-buffer-size 128MB × max-write-buffer-number 5 × default/write
+        # 两个 CF 即 1.28GB，加 block-cache/raftdb/运行时开销，生产实测 RSS 2.42GB
+        # 被 cgroup OOM 杀掉）。按下列口径理论峰值：block-cache 256MB + memtable
+        # （default 96 + write 96 + lock 32 + raftdb 32）+ 运行时开销 ≈ 700MB 级。
         tikv_conf = cluster_dir / "tikv.toml"
-        tikv_conf.write_text("[storage]\nreserve-space = \"128MB\"\n[storage.block-cache]\ncapacity = \"256MB\"\n")
+        tikv_conf.write_text(
+            "[storage]\n"
+            "reserve-space = \"128MB\"\n"
+            "[storage.block-cache]\n"
+            "capacity = \"256MB\"\n"
+            "[rocksdb]\n"
+            "max-open-files = 1024\n"
+            "[rocksdb.defaultcf]\n"
+            "write-buffer-size = \"32MB\"\n"
+            "max-write-buffer-number = 3\n"
+            "[rocksdb.writecf]\n"
+            "write-buffer-size = \"32MB\"\n"
+            "max-write-buffer-number = 3\n"
+            "[rocksdb.lockcf]\n"
+            "write-buffer-size = \"16MB\"\n"
+            "max-write-buffer-number = 2\n"
+            "[raftdb.defaultcf]\n"
+            "write-buffer-size = \"16MB\"\n"
+            "max-write-buffer-number = 2\n"
+        )
         kv_log = open(cluster_dir / "tikv.log", "wb")
         kv_proc = subprocess.Popen(
             [args.tikv_bin,
@@ -763,7 +785,32 @@ def main():
     if not wait_health(trial_ep0, timeout=90):
         raise SystemExit("共享隔离实例 90 秒未就绪——中止整轮")
     root = sql_query(args.endpoint, args.user, args.password, "INFO FOR ROOT")[0]["result"]
+    # 上轮被 OOM/SIGKILL 杀掉时报告文件停在 incomplete——启动即指出上轮停在哪个库，
+    # 否则中断轮次在 journal/报告里完全不可见（生产实证：OOM 后 last-report 是上一轮）
+    if args.report and args.report.exists():
+        try:
+            prev = json.loads(args.report.read_text())
+            if prev.get("incomplete"):
+                last = (prev.get("dbs") or [{}])[-1]
+                print(json.dumps({"previous_run": "interrupted-incomplete",
+                                  "last_db": last.get("db"), "last_status": last.get("status"),
+                                  "dbs_done": len(prev.get("dbs") or [])}, ensure_ascii=False), flush=True)
+        except Exception:
+            pass
     report = {"status": "ok", "dbs": [], "started": time.time()}
+
+    def save_progress():
+        """每库结果落盘——进程被杀后报告文件仍精确反映停在哪个库。
+        终态写盘时 incomplete 键消失（见文件尾部）。"""
+        if not args.report:
+            return
+        snap = dict(report)
+        snap["incomplete"] = True
+        snap["progress_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        try:
+            args.report.write_text(json.dumps(snap, ensure_ascii=False, indent=1))
+        except Exception:
+            pass
     failures = 0
     space_rebuild_tried = False
     term_received["overdue"] = False
@@ -777,6 +824,7 @@ def main():
                                       "reason": "内部时限到——超时告警"})
                 report["timeout"] = True
                 print(json.dumps(report["dbs"][-1], ensure_ascii=False), flush=True)
+                save_progress()
                 break
             # 运行途中备份/维护开始：剩余库全部停下记录，不与备份争导出负载
             busy = [u for u in args.skip_if_active if unit_active(u)]
@@ -785,6 +833,7 @@ def main():
                                       "reason": "备份或维护开始——剩余库顺延下周"})
                 report["mutex_stopped"] = True
                 print(json.dumps(report["dbs"][-1], ensure_ascii=False), flush=True)
+                save_progress()
                 break
             # tmpfs 空间不足跳过该库，绝不回退磁盘。systemd 下 RuntimeDirectory 的 tmpfs
             # 写入计入服务 cgroup——cgroup 余量比 tmpfs 容量先耗尽，取两者小值
@@ -808,6 +857,7 @@ def main():
                          "reason": f"tmpfs 可用 {free_mb}MB 低于下限 {args.min_free_mb}MB（重建后仍不足）"}
                     report["dbs"].append(r)
                     print(json.dumps(r, ensure_ascii=False), flush=True)
+                    save_progress()
                     continue
             # 枚举后被删的库：执行前复核存在，消失则归档跳过
             if db not in sql_query(args.endpoint, args.user, args.password, "INFO FOR NAMESPACE", ns=ns)[0]["result"].get("databases", {}):
@@ -818,6 +868,7 @@ def main():
             if r["status"] not in ("ok", "skipped", "skipped-too-large", "deferred"):
                 failures += 1
             print(json.dumps(r, ensure_ascii=False), flush=True)
+            save_progress()
             # 失败库的部分写入占住 TiKV/tmpfs——逻辑删除不可靠归还，整套重建
             # 是唯一确定的彻底清场；一库失败绝不允许拖垮整轮（生产实证 94 库连坐）
             if r["status"] not in ("ok", "skipped", "skipped-too-large", "deferred"):
