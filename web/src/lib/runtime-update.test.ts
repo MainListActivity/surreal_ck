@@ -60,3 +60,37 @@ test("分包失败时编辑仍保留，取消刷新或导入中不能重载", ()
     expect(input.value).toBe("未提交");
   } finally { Object.assign(globalThis, previous); }
 });
+
+for (const chunkFirst of [true, false]) {
+  test(`旧页两种通知竞态都保留分包失败原因和未提交草稿：${chunkFirst ? "分包先失败" : "版本先变化"}`, async () => {
+    const win = new Window();
+    const previous = { window: globalThis.window, document: globalThis.document, fetch: globalThis.fetch };
+    let release!: (value: Response) => void;
+    let reloads = 0;
+    const probe = new Promise<Response>(resolve => { release = resolve; });
+    Object.assign(globalThis, { window: win, document: win.document, fetch: () => probe });
+    try {
+      const input = win.document.createElement("input");
+      input.value = "未提交的合成值";
+      win.document.body.append(input);
+      input.focus();
+      win.confirm = () => false;
+      win.location.reload = () => { reloads++; };
+      installUpdateNotice(sha);
+      const failure = () => win.dispatchEvent(new win.Event("vite:preloadError"));
+      if (chunkFirst) failure();
+      release(Response.json({ sha: "b".repeat(40) }));
+      await flush();
+      if (!chunkFirst) {
+        expect(win.document.querySelector(".runtime-update")?.textContent).toContain("有新版本");
+        failure();
+      }
+      expect(win.document.querySelectorAll(".runtime-update")).toHaveLength(1);
+      expect(win.document.querySelector(".runtime-update")?.textContent).toContain("页面资源加载失败");
+      expect(win.document.activeElement).toBe(input);
+      win.document.querySelector("button")!.click();
+      expect(reloads).toBe(0);
+      expect(input.value).toBe("未提交的合成值");
+    } finally { Object.assign(globalThis, previous); }
+  });
+}

@@ -66,9 +66,12 @@ export function installUpdateNotice(sha: string | undefined) {
   button.onclick = requestRefresh;
   notice.append(message, button);
 
+  let failedToLoad = false;
   function show(failed: boolean) {
+    // 版本探测可能晚于旧分包的 404；已知加载故障不能降级成普通的版本通知。
+    failedToLoad ||= failed;
     const en = document.documentElement.lang.startsWith("en");
-    message.textContent = failed
+    message.textContent = failedToLoad
       ? (en ? "Page resources failed to load. Refresh to retry." : "页面资源加载失败，请刷新重试")
       : (en ? "A new version is available. Refresh to update." : "有新版本，刷新后生效");
     button.textContent = en ? "Refresh" : "刷新";
