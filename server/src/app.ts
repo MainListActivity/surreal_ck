@@ -49,6 +49,7 @@ import { createObserverPortalRoutes } from "./routes/observer-portal";
 import { createCreditorAnnouncementRoutes } from "./routes/creditor-announcements";
 import { createPublicAnnouncementReader } from "./creditor-announcements/public-reader";
 import { createSessionRoutes } from "./routes/session";
+import { createWorkspaceSelectionReceiptRoutes } from "./routes/workspace-selection-receipts";
 import { createMeetingIceRoutes } from "./routes/meeting-ice";
 import { createMeetingSfuRoutes, createPrivateMeetingSfu } from "./routes/meeting-sfu";
 import { dailyRecording, finalizeDaily } from "./meeting/evidence-daily";
@@ -550,6 +551,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     ))
     .route("/", createInternalIdpRoutes(workspaceScope))
     .route("/", createSessionRoutes(workspaceScope, idpTokenScopeAdapter, options.requireUser, options.renewal))
+    .route("/", createWorkspaceSelectionReceiptRoutes({ requireUser: options.requireUser }))
     .route("/", createMeetingIceRoutes({ workspaceScope, requireUser: options.requireUser }))
     .route("/", createMeetingSfuRoutes({
       assertWorkspaceWritable,
