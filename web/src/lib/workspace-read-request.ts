@@ -50,7 +50,7 @@ export async function workspaceRequest<T>(opts: {
       guard();
       controller = new AbortController();
       observation = opts.observe();
-      const replaceable = n === 0 && opts.intent !== "single-attempt";
+      const replaceable = n === 0 && (opts.intent === "list-get" || opts.intent === "startup-read");
       const stage = async <V>(work: Promise<V>, replace: boolean): Promise<V | typeof retry> => {
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {

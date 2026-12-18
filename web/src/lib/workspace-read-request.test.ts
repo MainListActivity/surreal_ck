@@ -44,6 +44,12 @@ test("one deadline even if both transmissions stall; no replacement for unsafe i
   }));
 });
 
+test("runtime intent not explicitly classified as read-only is not replayed", async () => {
+  const b = fixture("unknown-runtime-intent" as ReadIntent, stalled, {}, { firstMs: 10, totalMs: 50 });
+  await expect(b.run).rejects.toThrow();
+  expect(b.signals).toHaveLength(1); expect(b.ends).toEqual(["deadline"]);
+});
+
 test("do not replace an aborted operation or issue a new fetch for a different identity", async () => {
   for (const cause of ["unmount", "session"] as const) {
     const c = new AbortController(); let current = true;
