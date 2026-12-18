@@ -1,4 +1,4 @@
-import { officeRiskType, type OfficeRiskType } from "./office-data";
+import { officeRiskType, type OfficeRiskType } from "./office-risk-type";
 export { buildRiskReminderAiContext } from "./risk-reminder-context";
 import type { SurrealConn } from "./surreal";
 import { recordValueToString, toRecordId } from "./record-id";

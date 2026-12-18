@@ -1,3 +1,5 @@
+import { officeRiskType, type OfficeRiskType } from "./office-risk-type";
+export { officeRiskType, type OfficeRiskType } from "./office-risk-type";
 import { DateTime } from "surrealdb";
 import { OfficeDdlStatusSchema, type OfficeDdlStatus } from "@surreal-ck/shared/office-ddl";
 import { recordValueToString } from "./record-id";
@@ -74,17 +76,6 @@ export type OfficeReport = {
 };
 
 export type OfficeNotificationPurpose = "claims-risk" | "office-request" | "info";
-export type OfficeRiskType = "missing-material" | "due-within-seven-days" | "amount-anomaly" | "statutory-deadline";
-
-export function officeRiskType(value: unknown): OfficeRiskType | null {
-  switch (value) {
-    case "missing-material":
-    case "due-within-seven-days":
-    case "amount-anomaly":
-    case "statutory-deadline": return value;
-    default: return null;
-  }
-}
 
 export type OfficeNotification = {
   id: string;
