@@ -105,38 +105,86 @@ class TestImageResolution(unittest.TestCase):
 
 
 class TestIterStatementsParity(unittest.TestCase):
-    """流式分句与 split_statements 全等价——回放内存有界化的正确性根基。"""
+    """逐字节保留分句：产出拼接与原文逐字节一致——这是回放/分块不腐蚀数据的根基。
+    覆盖维护者指出的四类真实损坏（--行、空行、⟨⟩ ID 单引号、反引号分号）+ 随机模糊。"""
 
     CASES = [
         b"CREATE a:1 SET v=1;\nCREATE a:2 SET v='x;y';\n",
+        # 用例1：字符串里换行后以 -- 开头的行绝不可删
+        "INSERT INTO x [{v: 'line1\n-- not a comment\nline3'}];\n".encode(),
+        # 用例2：字符串里的空行绝不可删
+        "INSERT INTO x [{v: 'a\n\nb'}];\n".encode(),
+        # 用例3：⟨⟩ 记录 ID 里的单引号不是字符串开头
+        "INSERT INTO x [{id: ⟨it's;x⟩, v: 1}];\n".encode(),
+        # 用例4：反引号标识符里的分号不可切
+        "DEFINE TABLE `a;b` SCHEMAFULL;\n".encode(),
         b'-- comment\nCREATE a:1 SET v=1;\nCREATE a:2 SET v="hi\\";x";\n',
         b"INSERT INTO t [{a:[1;2],b:{c:3}}];\n",
         "CREATE a:1 SET v='未闭合".encode(),
         b"-- only comment\n",
         b"CREATE x SET s='it\\'s';\nCREATE y SET n=1-2;\n",
-        b"CREATE z SET v=1-- trailing\n;\n",
         "-- 中文注释\nCREATE c SET v='中文;分号';\n".encode(),
+        b"/* block ; comment */\nCREATE b SET v=1;\n",
     ]
 
-    def test_parity_all_cases(self):
+    def split(self, data):
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".surql") as f:
+            f.write(data)
+            path = Path(f.name)
+        try:
+            return list(trial.iter_statements(path))
+        finally:
+            path.unlink()
+
+    def test_rejoin_byte_identical_all_cases(self):
         for i, data in enumerate(self.CASES):
-            with tempfile.NamedTemporaryFile(delete=False, suffix=".surql") as f:
-                f.write(data)
-                path = Path(f.name)
-            try:
-                self.assertEqual(trial.split_statements(data), list(trial.iter_statements(path)),
-                                 f"case {i} 不等价")
-            finally:
-                path.unlink()
+            parts = self.split(data)
+            self.assertEqual(b"".join(parts), data, f"case {i} 拼接不逐字节一致")
+
+    def test_no_split_inside_strings_or_ids(self):
+        # 用例3/4 必须各自完整落在同一条里
+        data = "INSERT INTO x [{id: ⟨it's;x⟩, v: 1}];\n".encode()
+        parts = [p for p in self.split(data) if p.strip().rstrip(b";").strip()]
+        self.assertEqual(len([p for p in parts if b"INSERT" in p]), 1)
+        data = "DEFINE TABLE `a;b` SCHEMAFULL;\n".encode()
+        parts = [p for p in self.split(data) if b"DEFINE" in p]
+        self.assertEqual(len(parts), 1)
+
+    def test_fuzz_rejoin_byte_identical(self):
+        import random
+        rng = random.Random(20261218)
+        for round_no in range(200):
+            pieces = []
+            for _ in range(rng.randint(1, 5)):
+                kind = rng.choice(["sq", "dq", "angleid", "backtick", "comment", "plain"])
+                if kind == "sq":
+                    inner = "".join(rng.choice("ab;-\n") for _ in range(rng.randint(0, 10)))
+                    pieces.append("INSERT INTO t [{v: '%s'}];\n" % inner)
+                elif kind == "dq":
+                    inner = "".join(rng.choice("ab;-'") for _ in range(rng.randint(0, 8)))
+                    pieces.append('INSERT INTO t [{v: "%s"}];\n' % inner)
+                elif kind == "angleid":
+                    inner = "".join(rng.choice("ab;'`-") for _ in range(rng.randint(1, 6)))
+                    pieces.append("INSERT INTO t [{id: ⟨%s⟩, v: 1}];\n" % inner)
+                elif kind == "backtick":
+                    inner = "".join(rng.choice("ab;- ") for _ in range(rng.randint(1, 5)))
+                    pieces.append("DEFINE TABLE `%s` SCHEMAFULL;\n" % inner)
+                elif kind == "comment":
+                    pieces.append("-- c;omment 'x'\n")
+                else:
+                    pieces.append("INSERT INTO t [{v: %d}];\n" % rng.randint(0, 99))
+            doc = "".join(pieces).encode()
+            parts = self.split(doc)
+            self.assertEqual(b"".join(parts), doc, f"fuzz round {round_no} 不逐字节一致")
 
     def test_memory_bounded_on_large_file(self):
-        # 大文件流式读取：1MB 块，峰值内存应是最大单条语句级别而非整份
+        # 大文件流式读取：峰值内存是最大单条语句级而非整份；非空白语句数准确
         with tempfile.NamedTemporaryFile(delete=False, suffix=".surql") as f:
             for n in range(2000):
                 f.write(f"CREATE t:{n} SET v='{'x' * 200}';\n".encode())
             path = Path(f.name)
         try:
-            count = sum(1 for _ in trial.iter_statements(path, chunk_bytes=4096))
+            count = sum(1 for s in trial.iter_statements(path, chunk_bytes=4096) if s.strip().rstrip(b";").strip())
             self.assertEqual(count, 2000)
         finally:
             path.unlink()

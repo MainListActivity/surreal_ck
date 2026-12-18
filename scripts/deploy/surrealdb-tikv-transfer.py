@@ -460,9 +460,16 @@ def restore_bundle(endpoint, auth, path, allow_key_rotation):
             for attempt in range(3):
                 try:
                     upgrade.sql(endpoint, auth, meta["definition"], ns)
-                    upgrade.import_database_chunked(
-                        endpoint, auth, ns, db, path / f"{file_index}.import.surql",
-                        state_path=path / f"{file_index}.import.chunked-state.json")
+                    # 分块开关（默认整灌）：SCK_CHUNKED_IMPORT=1 才走分块路径。
+                    # 分词器逐字节保留重写+模糊锁定前，分块曾因删字节腐蚀数据——
+                    # 修复实证前生产恢复保守整灌；大文件死锁是 rocksdb 特有，
+                    # TiKV 整灌无此问题。
+                    if os.environ.get("SCK_CHUNKED_IMPORT") == "1":
+                        upgrade.import_database_chunked(
+                            endpoint, auth, ns, db, path / f"{file_index}.import.surql",
+                            state_path=path / f"{file_index}.import.chunked-state.json")
+                    else:
+                        upgrade.http_transfer(endpoint, auth, ns, db, path / f"{file_index}.import.surql", importing=True)
                     if meta["quota"] is not None:
                         upgrade.sql(endpoint, auth, meta["quota"]["definition"], ns, db)
                         upgrade.sql(endpoint, auth, f"REBUILD QUOTA IF NEEDED ON DATABASE {upgrade.identifier(db)};", ns, db)

@@ -507,7 +507,7 @@ class TransferTests(unittest.TestCase):
 
         def request(url, sql, headers, **options):
             if sql == b"INFO FOR ROOT;":
-                namespaces = {"ns": "DEFINE NAMESPACE ns"} if upload.called else {}
+                namespaces = {"ns": "DEFINE NAMESPACE ns"} if (upload.called or chunked.called) else {}
                 result = {"users": {"root": "definition"}, "namespaces": namespaces}
             else:
                 result = replies[sql]
@@ -515,15 +515,25 @@ class TransferTests(unittest.TestCase):
 
         endpoint, auth = "http://127.0.0.1:1234", ("root", "fixture")
         with (patch.object(transfer.upgrade, "http_transfer") as upload,
+              patch.object(transfer.upgrade, "import_database_chunked") as chunked,
               patch.object(transfer.upgrade, "request", side_effect=request)):
             self.assertEqual(transfer.restore_bundle(endpoint, auth, self.bundle, False),
                              {"namespaces": 1, "databases": 1})
-            # 分块恢复路径：http_transfer 每块一调、路径是临时分块文件——
-            # 断言次数与端点/库/模式，不断言临时路径（用后即删）。
+            # 默认整灌（分词器修复实证前的保守默认）：http_transfer 直调一次、
+            # 分块路径不触发；断言次数与端点/库/模式，不断言临时路径。
             upload.assert_called_once()
+            chunked.assert_not_called()
             cargs, ckwargs = upload.call_args
             assert cargs[:4] == (endpoint, auth, "ns", "db"), cargs
             assert ckwargs.get("importing") is True
+            # SCK_CHUNKED_IMPORT=1 才走分块路径
+            import os as _os
+            upload.reset_mock()
+            with patch.dict(_os.environ, {"SCK_CHUNKED_IMPORT": "1"}):
+                self.assertEqual(transfer.restore_bundle(endpoint, auth, self.bundle, False),
+                                 {"namespaces": 1, "databases": 1})
+            chunked.assert_called_once()
+            upload.assert_not_called()
             for section in ("fields", "indexes", "events"):
                 with self.subTest(section=section), patch.dict(target_info, {section: {}}):
                     with self.assertRaisesRegex(RuntimeError, "目录定义.*校验失败"):

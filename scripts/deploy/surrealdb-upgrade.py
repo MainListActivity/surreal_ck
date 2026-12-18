@@ -799,75 +799,120 @@ def export_database(endpoint, auth, namespace, database, output):
 
 
 def iter_statements(path, chunk_bytes=1024 * 1024):
-    """按深度0分号流式切语句（字符串/转义/行注释感知），内存占用稳定在最大单条语句级。
-    产出时剥离前导注释与空行——与导出文件的注释粘附兼容。"""
-    cur = bytearray()
+    """逐字节保留的流式分句：全部产出块拼接后与原文件逐字节一致——不删注释、
+    不删空行、不改写任何字节。分号只在深度 0 且不在字符串/标识符/注释内时切分。
+
+    词法（导出格式实证对齐）：
+    - 单引号/双引号字符串，\\ 转义下一个字节
+    - 反引号标识符：`a;b` 整体是标识符
+    - ⟨⟩ 记录 ID 括号（UTF-8 三字节）：内部一律字面，含引号分号
+    - -- 与 // 行注释、/* */ 块注释——内容原样保留在语句流里，只影响分号判定
+    每条产出含其终止分号；文件末尾无分号的余量作为最后一条产出。"""
+    angle_open = "⟨".encode("utf-8")
+    angle_close = "⟩".encode("utf-8")
+    buf = bytearray()
+    start = 0        # 当前语句在 buf 里的起始偏移
+    pos = 0          # 扫描位置
     depth = 0
-    in_str = None
-    in_line_comment = False
-    escape_next = False
-    pending_dash = False
+    state = "normal"  # normal | sq | dq | backtick | angle | line_comment | block_comment
+    escape = False
 
-    def emit(body):
-        lines = [ln for ln in body.split(b"\n") if ln.strip() and not ln.strip().startswith(b"--")]
-        out = b"\n".join(lines).strip()
-        return out if out else None
-
-    def feed(ch):
-        nonlocal depth, in_str, in_line_comment, escape_next, pending_dash
-        if in_line_comment:
-            cur.append(ch[0])
-            if ch == b"\n":
-                in_line_comment = False
-            return None
-        if in_str:
-            cur.append(ch[0])
-            if escape_next:
-                escape_next = False
-            elif ch == b"\\":
-                escape_next = True
-            elif ch == in_str:
-                in_str = None
-            return None
-        if pending_dash:
-            if ch == b"-":
-                cur.append(ch[0])
-                in_line_comment = True
-                pending_dash = False
-                return None
-            pending_dash = False
-        if ch == b"-":
-            pending_dash = True
-            cur.append(ch[0])
-            return None
-        if ch in (b"'", b'"'):
-            in_str = ch
-            cur.append(ch[0])
-            return None
-        if ch in (b"[", b"{"):
-            depth += 1
-        elif ch in (b"]", b"}"):
-            depth -= 1
-        if ch == b";" and depth == 0:
-            body = emit(bytes(cur).strip())
-            cur.clear()
-            return body
-        cur.append(ch[0])
-        return None
+    def scan(eof):
+        """扫描 buf[pos:]，返回（语句列表, 扫描到的安全位置）。非 eof 时末尾留 3 字节 lookahead。"""
+        nonlocal pos, depth, state, escape, start
+        out = []
+        limit = len(buf) if eof else max(pos, len(buf) - 3)
+        while pos < limit:
+            ch = buf[pos]
+            if state in ("sq", "dq"):
+                if escape:
+                    escape = False
+                elif ch == 0x5C:  # backslash
+                    escape = True
+                elif (state == "sq" and ch == 0x27) or (state == "dq" and ch == 0x22):
+                    state = "normal"
+                pos += 1
+                continue
+            if state == "backtick":
+                if ch == 0x60:
+                    state = "normal"
+                pos += 1
+                continue
+            if state == "angle":
+                if buf[pos:pos + 3] == angle_close:
+                    state = "normal"
+                    pos += 3
+                else:
+                    pos += 1
+                continue
+            if state == "line_comment":
+                if ch == 0x0A:
+                    state = "normal"
+                pos += 1
+                continue
+            if state == "block_comment":
+                if ch == 0x2A and pos + 1 < len(buf) and buf[pos + 1] == 0x2F:
+                    state = "normal"
+                    pos += 2
+                else:
+                    pos += 1
+                continue
+            # normal
+            if buf[pos:pos + 3] == angle_open:
+                state = "angle"
+                pos += 3
+                continue
+            if ch == 0x27:
+                state = "sq"
+                pos += 1
+                continue
+            if ch == 0x22:
+                state = "dq"
+                pos += 1
+                continue
+            if ch == 0x60:
+                state = "backtick"
+                pos += 1
+                continue
+            if ch == 0x2D and pos + 1 < len(buf) and buf[pos + 1] == 0x2D:
+                state = "line_comment"
+                pos += 2
+                continue
+            if ch == 0x2F and pos + 1 < len(buf) and buf[pos + 1] == 0x2F:
+                state = "line_comment"
+                pos += 2
+                continue
+            if ch == 0x2F and pos + 1 < len(buf) and buf[pos + 1] == 0x2A:
+                state = "block_comment"
+                pos += 2
+                continue
+            if ch in (0x5B, 0x7B):  # [ {
+                depth += 1
+            elif ch in (0x5D, 0x7D):  # ] }
+                depth -= 1
+            if ch == 0x3B and depth == 0:  # ;
+                out.append(bytes(buf[start:pos + 1]))
+                start = pos + 1
+            pos += 1
+        return out
 
     with open(path, "rb") as f:
         while True:
             chunk = f.read(chunk_bytes)
             if not chunk:
                 break
-            for ch_int in chunk:
-                out = feed(bytes((ch_int,)))
-                if out:
-                    yield out
-    out = emit(bytes(cur).strip())
-    if out:
-        yield out
-
+            buf += chunk
+            for stmt in scan(eof=False):
+                yield stmt
+            # 已产出部分丢弃，控制内存
+            if start > 0:
+                del buf[:start]
+                pos -= start
+                start = 0
+    for stmt in scan(eof=True):
+        yield stmt
+    if start < len(buf):
+        yield bytes(buf[start:])
 
 def import_database_chunked(endpoint, auth, namespace, database, source,
                             chunk_bytes=20 * 1024 * 1024, state_path=None, progress=None):
@@ -906,7 +951,14 @@ def import_database_chunked(endpoint, auth, namespace, database, source,
     for stmt in stmts:
         # /import 流要求且只要求首条是 OPTION IMPORT——流内再出现即 400。
         # 逐块统一由 flush_chunk 前缀恰好一条，流里的全部剥掉。
-        if stmt == b"OPTION IMPORT":
+        # 逐字节保留分句后语句带原始空白、前导注释与分号——剥掉前导
+        # 空白/行注释/块注释再归一化比对（注释与语句同处一个产出块）。
+        stripped = re.sub(rb"^(?:\s|--[^\n]*\n|//[^\n]*\n|/\*.*?\*/)*", b"", stmt, flags=re.DOTALL)
+        if stripped.strip().rstrip(b";").strip() == b"OPTION IMPORT":
+            continue
+        # 纯空白碎片（只出现在文件末尾）不计数不发送——index 只跟踪真实语句，
+        # 分词确定性保证断点续传一致
+        if not stmt.strip():
             continue
         if index < done_stmts:
             index += 1
@@ -921,7 +973,8 @@ def import_database_chunked(endpoint, auth, namespace, database, source,
             if progress:
                 progress({"chunk": chunk_index, "stmts": done_stmts})
             pending = bytearray()
-        pending += stmt + b";\n"
+        # 语句字节原样拼接（含终止分号与原始空白）——内容与源导出逐字节一致
+        pending += stmt
         index += 1
     if pending:
         flush_chunk(bytes(pending), chunk_index)
