@@ -1,4 +1,5 @@
 import { workspaceRoute, WORKSPACE_END_PATH } from "@surreal-ck/shared/workspace-request-observation";
+import { sampleWorkspaceForward } from "./workspace-forward-stages";
 import { handleWorkspaceEnd } from "./workspace-request-observation";
 import {
   EDGE_IP_HEADER, MEETING_GUEST_MAX_BYTES, ROSTER_VERIFY_DENIED, ROSTER_VERIFY_MAX_BYTES,
@@ -635,6 +636,7 @@ export default {
       await env.RUM_D1.prepare("DELETE FROM api_metrics WHERE ts < ?").bind(Date.now() - API_METRICS_RETENTION_MS).run();
       await env.RUM_D1.prepare("DELETE FROM api_metrics_minute WHERE minute_ts < ?").bind(Date.now() - API_METRICS_RETENTION_MS).run();
       await env.RUM_D1.prepare("DELETE FROM workspace_request_ends WHERE day < ?").bind(Math.floor(Date.now() / 86400000) - 6).run();
+      await env.RUM_D1.prepare("DELETE FROM workspace_forward_stages WHERE minute_ts < ?").bind((Math.floor(Date.now() / 86400000) - 6) * 86400000).run();
       const countRows = await env.RUM_D1.prepare("SELECT COUNT(*) AS n FROM rum_vital").all();
       const n = Number((countRows.results[0] as { n?: number } | undefined)?.n ?? 0);
       if (n > RUM_MAX_ROWS) {
@@ -655,12 +657,17 @@ export default {
   },
 
   async fetch(request: Request, env: Env, ctx?: { waitUntil(promise: Promise<unknown>): void }): Promise<Response> {
+    const incoming = new URL(request.url);
+    const timingRoute = workspaceRoute(incoming.pathname, request.method);
+    const entered = timingRoute ? Date.now() : 0;
+    const sample = timingRoute && incoming.origin === "https://l.maplayer.top" && !incoming.search
+      && request.headers.get("dnt") !== "1" && request.headers.get("sec-gpc") !== "1" && !isSyntheticTraffic(request)
+      ? sampleWorkspaceForward(timingRoute, env, ctx, entered) : undefined;
     const reportEndpoint = cspReportEndpoint(request);
     if (!env.ORIGIN_BASE_URL || !env.EDGE_PROXY_SECRET) {
       return jsonError(500, "edge-proxy-not-configured", undefined, reportEndpoint);
     }
 
-    const incoming = new URL(request.url);
     const privateStartup = incoming.pathname === "/api/session/startup-workspace";
     if (incoming.pathname.startsWith("/api/meeting/sfu/signal/")) {
       return jsonError(404, "meeting-signal-private-ingress", undefined, reportEndpoint);
@@ -740,20 +747,21 @@ export default {
     try {
       // Keep Upgrade intact: Cloudflare Workers can pass the WebSocket handshake
       // through to the Bun/Hono origin using the ordinary fetch API.
-      const proxied = await fetch(
-        new Request(origin, {
+      const upstream = new Request(origin, {
           method: request.method,
           headers,
           body,
           redirect: "manual",
           // This POST never comes from an edge cache or enters one.
           ...(privateStartup && { cache: "no-store" as const }),
-        }),
-      );
+        });
+      sample?.forward(Date.now()); // 紧邻 fetch；流式体在调用后仍可在上传中
+      const proxied = await fetch(upstream);
+      sample?.finish("upstream_headers", Date.now());
       // WebSocket 升级响应不属于 API 延迟语义，跳过采集也绝不重构其响应体。
       if (proxied.status !== 101) {
         const elapsed = Math.max(0, Date.now() - startedAt);
-        const targeted = workspaceRoute(incoming.pathname, request.method) !== undefined;
+        const targeted = timingRoute !== undefined;
         const { route, release, clean } = stripObservabilityHeaders(proxied, privateStartup, targeted ? elapsed : undefined);
         if (!isSyntheticTraffic(request)) recordApiMetric(env, ctx, {
           route: route ?? "unknown",
@@ -766,6 +774,7 @@ export default {
       }
       return proxied;
     } catch {
+      sample?.finish("upstream_failed", Date.now());
       // origin 连接级失败（拒绝/重置/超时）：无响应头可用，路由模板拿不到归
       // /*unreachable——宕机时 5xx 率与延迟在回归监控中可见（否则发布把 origin
       // 打挂时监控恰好失明）。
@@ -777,7 +786,7 @@ export default {
         release: "unknown",
       });
       const response = rateResponse(jsonError(502, "hono-origin-unreachable", undefined, reportEndpoint));
-      if (workspaceRoute(incoming.pathname, request.method)) response.headers.append("Server-Timing", `edge_upstream_fail;dur=${Math.max(0, Date.now() - startedAt)}`);
+      if (timingRoute) response.headers.append("Server-Timing", `edge_upstream_fail;dur=${Math.max(0, Date.now() - startedAt)}`);
       return response;
     }
   },

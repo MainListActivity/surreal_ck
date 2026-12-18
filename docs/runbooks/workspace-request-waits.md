@@ -8,6 +8,12 @@ Cloudflare 499 表示下游在边缘完成响应前断开。未登记原因的�
 * phase 区分等响应头和 startup 已见头但在读正文；后者不能拿来解释“没收到头”。长短只记四档。只保留最近 7 个 UTC 日期，不用地址、账号、URL、令牌或逐请求 ID。DNT/GPC 不报，最多四条/页面，只在异常时发；新端点限流，断网、关页、浏览器丢弃和限量会漏报。不能把浏览器小计除以边缘 499 总数当成精确占比。
 * creditor-announcements/progress 是一次 JSON 读取，不是 SSE。页面和工作区变更会中止请求，单列，不计入选库。
 
+**区分在 Worker 内等在哪里。** UTC 2026-12-18 00:00 至 12-25 00:00（硬截止，逾期零写）。只对上面三条、无 query、非 DNT/GPC 和非已标识合成流量抽 1/4；每 isolate 每分钟最多 2 次抽中，再经既有限频绑定按固定键批准。入站、紧邻调用上游 fetch、收到上游头或上游抛错分别登记自己的 `ctx.waitUntil`，不等前一条计数，不等限频或 D1 才转发，不缓存或读取请求体。按入站 UTC 分钟×路由×阶段×固定耗时档汇总；硬截止后已有每日清理保留 7 个 UTC 日期，不增 Cron。按两天 922 个边缘请求估算平均约 346 次 upsert/天（3×1/4×922÷2；实际取决于抽样、失败和限频，非账户硬上界）。
+
+`entered` 不是浏览器发出、边缘首次收到 TCP 或 Worker 被调度前的时间；`upstream_fetch_called` 是 Worker 开始转发，不是源站已收齐 POST。请求体按原逻辑边读边转发；拿到头前这段还可能包含上传、上游连接、排队或应用处理。各阶段可能单独丢失，不能拿差额当 499 数，分钟表也不能与 CF 总数作差归因。
+
+异常唯一匹配的同源 PerformanceResourceTiming 给出 `connect_band`（connectEnd−connectStart）和 `start_band`（requestStart−资源开始，不代表上传完毕）。无匹配/跨页/被中止未登记=missing，重叠或多匹配=ambiguous，字段为零或无可用端点=hidden，两端均有效且相同=zero（可能复用或精度舍入，不能证明复用）。无计时不填 0；这些区间不是纯浏览器→边缘 RTT。导引浏览器另给对应实测毫秒，不收完整网址或关联 ID。
+
 维护者只读查询（不要公开小样本地区标签、原始日志、账号或票据）：
 
 ```sql
@@ -20,6 +26,13 @@ GROUP BY route;
 SELECT date(day * 86400,'unixepoch') AS utc_day, route, reason, phase, wait_band, sum(n) AS observations
 FROM workspace_request_ends WHERE day >= CAST(unixepoch('now')/86400 AS INTEGER)-1
 GROUP BY day,route,reason,phase,wait_band;
+
+SELECT route,stage,band,sum(n) AS observations
+FROM workspace_forward_stages WHERE minute_ts >= (unixepoch('now')-172800)*1000
+GROUP BY route,stage,band;
+
+SELECT route,connect_band,start_band,sum(n) AS observations FROM workspace_request_ends
+WHERE day >= CAST(unixepoch('now')/86400 AS INTEGER)-1 GROUP BY route,connect_band,start_band;
 ```
 
 不同地点各用本地可见 Chromium，从仓库根运行 `node web/e2e/perf/workspace-hops.mjs --guided-test-kit`。只普通登录一次、使用自己获批的合成工作区，不在 CI 中跑身份模式，不保存浏览器状态、截图、响应体或 HAR。结束后按 test-kit 规则清理。匿名 `--public` 只在全新浏览器读一次普通未登录响应，不读业务数据，不代替选库。输出仅有 UTC 开始、固定路由类别、状态、边缘机房缩写和阶段毫秒；没有头就是 null。两地只有匿名证据时，真实跨区选库必须标为未验证。

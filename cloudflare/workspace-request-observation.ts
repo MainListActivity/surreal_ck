@@ -38,8 +38,8 @@ export async function handleWorkspaceEnd(request: Request, env: Env): Promise<Re
     try {
       if (!(await env.PUBLIC_ENTRY_LIMIT.limit({ key: "rum:workspace_end" })).success) return reply(429);
       await env.RUM_D1.prepare(
-        "INSERT INTO workspace_request_ends(day,route,reason,phase,wait_band,n) VALUES (?,?,?,?,?,1) ON CONFLICT(day,route,reason,phase,wait_band) DO UPDATE SET n=n+1",
-      ).bind(Math.floor(minute / 1440), event.route, event.reason, event.phase, event.wait).run();
+        "INSERT INTO workspace_request_ends(day,route,reason,phase,wait_band,connect_band,start_band,n) VALUES (?,?,?,?,?,?,?,1) ON CONFLICT(day,route,reason,phase,wait_band,connect_band,start_band) DO UPDATE SET n=n+1",
+      ).bind(Math.floor(minute / 1440), event.route, event.reason, event.phase, event.wait, event.cn ?? "missing", event.rs ?? "missing").run();
     } catch { return reply(503); } // 计数可能漏记，调用方不重试，也不影响业务。
     return reply(204);
   } catch { return reply(400); } finally { reader.releaseLock(); }

@@ -90,6 +90,12 @@ CREATE INDEX IF NOT EXISTS idx_api_metrics_minute_release_ts ON api_metrics_minu
 -- 浏览器主动结束/未分类网络失败的小计，不等于 Cloudflare 499；只保留最近 7 个 UTC 日期。
 CREATE TABLE IF NOT EXISTS workspace_request_ends (
   day INTEGER NOT NULL, route TEXT NOT NULL, reason TEXT NOT NULL, phase TEXT NOT NULL,
-  wait_band TEXT NOT NULL, n INTEGER NOT NULL,
-  PRIMARY KEY(day, route, reason, phase, wait_band)
+  wait_band TEXT NOT NULL, connect_band TEXT NOT NULL, start_band TEXT NOT NULL, n INTEGER NOT NULL,
+  PRIMARY KEY(day, route, reason, phase, wait_band, connect_band, start_band)
+) WITHOUT ROWID;
+
+-- 短窗分母（同一次抽样，异步且可能丢失），不含 URL/身份/关联 ID。
+CREATE TABLE IF NOT EXISTS workspace_forward_stages (
+  minute_ts INTEGER NOT NULL, route TEXT NOT NULL, stage TEXT NOT NULL, band TEXT NOT NULL, n INTEGER NOT NULL,
+  PRIMARY KEY(minute_ts, route, stage, band)
 ) WITHOUT ROWID;

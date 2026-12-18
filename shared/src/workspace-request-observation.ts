@@ -15,13 +15,17 @@ export const END_REASONS = ["deadline", "superseded", "session_changed", "route_
 export type EndReason = (typeof END_REASONS)[number];
 export type EndPhase = "before_headers" | "after_headers";
 export type WaitBand = "lt1" | "1to5" | "5to14" | "ge14";
-export type WorkspaceEnd = { route: WorkspaceRoute; reason: EndReason; phase: EndPhase; wait: WaitBand };
+const RT_BANDS = ["missing", "ambiguous", "hidden", "zero", "lt1", "1to5", "5to14", "ge14"] as const;
+export type RtBand = (typeof RT_BANDS)[number];
+export type WorkspaceEnd = { route: WorkspaceRoute; reason: EndReason; phase: EndPhase; wait: WaitBand; cn?: RtBand; rs?: RtBand };
 export function waitBand(ms: number): WaitBand {
   return ms < 1000 ? "lt1" : ms < 5000 ? "1to5" : ms < 14000 ? "5to14" : "ge14";
 }
 export function isWorkspaceEnd(value: unknown): value is WorkspaceEnd {
-  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 4) return false;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj);
+  if (keys.length !== 4 && !(keys.length === 6 && RT_BANDS.includes(obj.cn as RtBand) && RT_BANDS.includes(obj.rs as RtBand))) return false;
   return (obj.route === "startup" || obj.route === "switch" || obj.route === "list")
     && END_REASONS.some(reason => reason === obj.reason)
     && (obj.phase === "before_headers" || obj.phase === "after_headers")

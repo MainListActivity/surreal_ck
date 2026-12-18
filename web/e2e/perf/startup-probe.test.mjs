@@ -101,3 +101,16 @@ test("选库分段探针收到头和中止分开；不输出请求体、URL、Ra
   assert.equal(rows[1].originHandlerMs, null); assert.equal(rows[1].observation, "browser_cancelled");
   assert.doesNotMatch(JSON.stringify(rows), /NOT-PUBLIC|never-publish|https:/u);
 });
+
+test("浏览器 Resource Timing 缺失、跨页、双匹配、复用形态与真正慢建连分开", async()=>{
+  const { browserResourceHops } = await import("./workspace-hops.mjs");
+  const row={route:"startup",utc:"2026-12-18T00:00:01.000Z"};
+  const entry={initiatorType:"fetch",name:"https://l.maplayer.top/api/session/startup-workspace",startTime:1000,connectStart:1100,connectEnd:2300,requestStart:2600};
+  const page=(entries,origin="https://l.maplayer.top")=>({evaluate:async(fn,arg)=>{const {runInNewContext}=await import("node:vm");return JSON.parse(JSON.stringify(runInNewContext("("+fn.toString()+")(input)",{input:arg,location:{origin},performance:{timeOrigin:Date.parse("2026-12-18"),getEntriesByName:()=>entries}})));}});
+  let x=await browserResourceHops(page([entry]),row); assert.equal(x.resourceConnectMs,1200); assert.equal(x.requestStartAfterResourceMs,1600);
+  x=await browserResourceHops(page([{...entry,connectEnd:1100}]),row); assert.equal(x.connectionEvidence,"zero_or_reused");
+  x=await browserResourceHops(page([{...entry,connectStart:0,connectEnd:0,requestStart:0}]),row); assert.equal(x.resourceConnectMs,null); assert.equal(x.requestStartAfterResourceMs,null);
+  assert.equal((await browserResourceHops(page([entry,entry]),row)).resourceMatch,"ambiguous");
+  assert.equal((await browserResourceHops(page([]),row)).resourceMatch,"missing");
+  assert.equal((await browserResourceHops(page([entry],"https://else.invalid"),row)).resourceMatch,"missing");
+});

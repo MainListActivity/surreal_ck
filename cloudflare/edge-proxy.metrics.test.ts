@@ -152,8 +152,32 @@ test("中止统计只写已登记枚举及 UTC 日；同源、隐私、大小、
     const n = sql.query("SELECT route,reason,phase,wait_band,n FROM workspace_request_ends").all();
     expect(n).toEqual([{ route: "startup", reason: "deadline", phase: "before_headers", wait_band: "ge14", n: 2 }]);
     const day = Math.floor(Date.now() / 86400000);
-    sql.prepare("INSERT INTO workspace_request_ends VALUES(?, 'list','unknown','before_headers','lt1',1)").run(day - 7);
+    sql.prepare("INSERT INTO workspace_request_ends VALUES(?, 'list','unknown','before_headers','lt1','missing','missing',1)").run(day - 7);
     sql.prepare("DELETE FROM workspace_request_ends WHERE day < ?").run(day - 6);
     expect(sql.query("SELECT sum(n) AS n FROM workspace_request_ends").get()).toEqual({ n: 2 });
   } finally { sql.close(); }
+});
+
+test("上下游未完成/上游慢也留 entered/forward；共享采样、非阻塞 waitUntil、限频隐私和截止", async () => {
+  const { sampleWorkspaceForward, FORWARD_SAMPLE_START: t, FORWARD_SAMPLE_END: cutoff } = await import("./workspace-forward-stages");
+  const { Database } = await import("bun:sqlite"); const db = new Database(":memory:");
+  db.exec(await Bun.file("cloudflare/rum-schema.sql").text());
+  let admit!: (x: {success:boolean}) => void, limitCalls=0;
+  const env = { RUM_D1: { prepare: (s:string) => ({ bind: (...v:(number|string)[]) => ({ run: async()=>db.prepare(s).run(...v) }) }) },
+    PUBLIC_ENTRY_LIMIT: { limit: ({key}:{key:string}) => { if(key!=="rum:workspace_forward_stage") throw Error(); limitCalls++; return new Promise(resolve=>{admit=resolve;}); } } } as unknown as Env;
+  const tasks:Promise<unknown>[]=[]; const ctx={waitUntil(p:Promise<unknown>){tasks.push(p);}};
+  const read=()=>db.query("SELECT stage,band,n FROM workspace_forward_stages ORDER BY stage").all();
+  try {
+    expect(sampleWorkspaceForward("startup",env,ctx,t-1,()=>0)).toBeUndefined();
+    expect(sampleWorkspaceForward("startup",env,ctx,cutoff,()=>0)).toBeUndefined();
+    expect(sampleWorkspaceForward("startup",env,ctx,t,()=>.25)).toBeUndefined();
+    const s=sampleWorkspaceForward("startup",env,ctx,t,()=>0)!;
+    s.forward(t+350); s.forward(t+457); // 模拟浏览器/上游断开，没有响应头。限频未返回时转发也不被阻塞。
+    expect(tasks.length).toBe(2); expect(read()).toEqual([]); await Promise.resolve(); expect(limitCalls).toBe(1);
+    admit({success:true}); await Promise.all(tasks); expect(read()).toEqual([{stage:"entered",band:"point",n:1},{stage:"upstream_fetch_called",band:"le500ms",n:1}]);
+    s.finish("upstream_headers",t+16350); s.finish("upstream_failed",t+18000); await Promise.all(tasks);
+    expect(read().at(-1)).toEqual({stage:"upstream_headers",band:"gt15s",n:1});
+    const denied=sampleWorkspaceForward("switch",env,ctx,t,()=>0)!; denied.forward(t); denied.finish("upstream_failed",t+32); await Promise.resolve();admit({success:false}); await Promise.all(tasks);
+    expect(read().length).toBe(3); expect(sampleWorkspaceForward("list",env,ctx,t,()=>0)).toBeUndefined();
+  } finally { db.close(); }
 });
