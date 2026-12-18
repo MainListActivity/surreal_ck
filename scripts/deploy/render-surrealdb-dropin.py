@@ -84,6 +84,9 @@ def render(digest: str, storage: str, *, memory: str = DEFAULT_MEMORY, bind: str
             "--env SURREAL_VM_QUANTUM=16",
             "--env SURREAL_EXPORT_BATCH_SIZE=8",
             "--env SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE=16777216",
+            # 写入侧消息上限与读取侧对齐：单 mutation 超 4MB 即「commit outcome unknown」
+            # （演练机因果实证）——大值库恢复与日常大字段写入都依赖此项。
+            "--env SURREAL_TIKV_GRPC_MAX_ENCODING_MESSAGE_SIZE=16777216",
         ])
     # 超时是备份写围栏沉降窗口的上界依据：围栏生效后新写被杜绝，在途写由超时
     # 终结，超时+余量之外不可能再有提交落地。0 = 禁用（仅限明确无备份围栏场景）。

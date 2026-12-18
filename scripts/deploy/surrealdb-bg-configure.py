@@ -164,7 +164,13 @@ def configure(color: str, *, unit: str = "surrealdb.service",
     write(unit_path, unit_env, 0o644)
     # drop-in 显式 --env 全量携带——逐项有着落：模板控制变量由模板接管（计数报告），
     # 其余全部写入 extra.env（ podman 命令行里排在共享 env-file 之后，保持 legacy 覆盖语义）。
-    extra_content, overridden = render_extra_env(parsed["envs"])
+    # ENCODING 是恢复链与日常大值写入的必需项（<4MB 单 mutation 写入必失败）。
+    # 老 drop-in 缺它时携带机制不会凭空产生——按 render 模板值兜底注入，
+    # 生产实证该缺陷前补齐；drop-in 里显式存在时以显式值为准（携带语义不变）。
+    carry_envs = dict(parsed["envs"])
+    if parsed["storage"].startswith("tikv://"):
+        carry_envs.setdefault("SURREAL_TIKV_GRPC_MAX_ENCODING_MESSAGE_SIZE", "16777216")
+    extra_content, overridden = render_extra_env(carry_envs)
     extra_path = out_dir / f"{color}.extra.env"
     write(extra_path, extra_content, 0o644)
     # 旧版把 env 内容快照进 <颜色>.container.env——快照语义会让生产 env 变更不生效，
