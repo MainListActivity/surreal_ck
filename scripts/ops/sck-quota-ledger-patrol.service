@@ -1,0 +1,22 @@
+[Unit]
+Description=Read-only quota ledger stuck patrol
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+LoadCredential=db.env:/etc/surreal-ck-quota-patrol/db.env
+LoadCredential=ops-alert.env:/etc/surreal-ck-quota-patrol/ops-alert.env
+StateDirectory=surreal-ck-quota-patrol
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -I -B /usr/local/sbin/sck-quota-ledger-patrol --db-env ${CREDENTIALS_DIRECTORY}/db.env --ops-env ${CREDENTIALS_DIRECTORY}/ops-alert.env --state-dir /var/lib/surreal-ck-quota-patrol
+TimeoutStartSec=150
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+LimitCORE=0
