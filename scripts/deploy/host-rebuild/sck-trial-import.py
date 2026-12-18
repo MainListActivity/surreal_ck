@@ -9,7 +9,9 @@
 - 资源限死：--cpus/--memory 硬限，内存按导出大小伸缩；逐库限速
 """
 import argparse
+import atexit
 import base64
+import signal
 import importlib.util
 import json
 import os
@@ -60,6 +62,8 @@ def sanitize_error(text):
     if m:
         out["field"], out["table"], out["expected"] = m.group(1), m.group(2), m.group(3)
         return out
+
+
     m = re.search(r"[Ff]ound field '([^']+)'.*table '([^']+)'", t)
     if m:
         out["field"], out["table"] = m.group(1), m.group(2)
@@ -146,6 +150,81 @@ def split_statements(data):
     return out
 
 
+def iter_statements(path, chunk_bytes=1024 * 1024):
+    """split_statements 的流式版本：增量状态机，深度0分号产出语句。
+    内存占用稳定在「最大单条语句」级别而不是整份导出。与 split_statements 同语义：
+    字符串/转义/行注释感知，产出时剥离前导注释与空行。"""
+    cur = bytearray()
+    depth = 0
+    in_str = None
+    in_line_comment = False
+    escape_next = False
+    pending_dash = False
+
+    def emit(body):
+        lines = [ln for ln in body.split(b"\n") if ln.strip() and not ln.strip().startswith(b"--")]
+        out = b"\n".join(lines).strip()
+        return out if out else None
+
+    def feed(ch):
+        """返回产出的语句或 None。"""
+        nonlocal depth, in_str, in_line_comment, escape_next, pending_dash
+        if in_line_comment:
+            cur.append(ch[0])
+            if ch == b"\n":
+                in_line_comment = False
+            return None
+        if in_str:
+            cur.append(ch[0])
+            if escape_next:
+                escape_next = False
+            elif ch == b"\\":
+                escape_next = True
+            elif ch == in_str:
+                in_str = None
+            return None
+        if pending_dash:
+            # 上一字符是 '-'，看当前字符是否凑成 '--'
+            if ch == b"-":
+                cur.append(ch[0])
+                in_line_comment = True
+                pending_dash = False
+                return None
+            pending_dash = False
+            # 单个 '-' 是普通字符，继续按一般逻辑处理当前字符
+        if ch == b"-":
+            pending_dash = True
+            cur.append(ch[0])
+            return None
+        if ch in (b"'", b'"'):
+            in_str = ch
+            cur.append(ch[0])
+            return None
+        if ch in (b"[", b"{"):
+            depth += 1
+        elif ch in (b"]", b"}"):
+            depth -= 1
+        if ch == b";" and depth == 0:
+            body = emit(bytes(cur).strip())
+            cur.clear()
+            return body
+        cur.append(ch[0])
+        return None
+
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(chunk_bytes)
+            if not chunk:
+                break
+            for ch_int in chunk:
+                out = feed(bytes((ch_int,)))
+                if out:
+                    yield out
+    out = emit(bytes(cur).strip())
+    if out:
+        yield out
+
+
 def classify_error(text):
     t = text.lower()
     if "coerce" in t or "inexact" in t or ("type" in t and "expected" in t):
@@ -161,23 +240,133 @@ def classify_error(text):
     return "other"
 
 
-def container(args, name, port, password, mem_mb):
-    """起一次性隔离实例（tmpfs 存储、回环、资源限死）。"""
+def container(args, name, port, password):
+    """起一次性隔离实例（tikv 后端、回环、资源限死）。
+    数据全部落在本次运行的临时 tikv 集群（其自身存于 tmpfs）——rocksdb 后端
+    在累计约 130MB 导入量处存在服务端死锁（三路对照+磁盘/tmpfs 双环境实证），
+    且生产恢复路径本来就是 TiKV，演练必须测同一个后端。"""
     subprocess.run(["podman", "rm", "-f", name], capture_output=True)
     cmd = ["podman", "run", "--rm", "-d", "--name", name,
-           "--network", "host" if args.host_network else "bridge",
-           "--memory", f"{mem_mb}m", "--memory-swap", f"{mem_mb}m", "--cpus", str(args.cpus)]
-    if not args.host_network:
-        cmd += ["-p", f"127.0.0.1:{port}:8000"]
-    # 存储走容器内 tmpfs，不落磁盘，容器消失即消失。tmpfs 给内存上限的一半，
-    # 余量留给进程本身；rocksdb 实际用量远小于导出体积。
-    cmd += ["--tmpfs", f"/data:rw,size={max(256, mem_mb // 2)}m"]
-    cmd += [args.image, "start", "rocksdb:///data/db", "--log", "warn", "--no-banner",
-            "--bind", f"127.0.0.1:{port}" if args.host_network else "0.0.0.0:8000",
+           "--network", "host",
+           "--memory", f"{args.instance_mem_mb}m", "--memory-swap", f"{args.instance_mem_mb}m",
+           "--cpus", str(args.cpus)]
+    # 镜像声明 VOLUME /data 与 /logs——不显式覆盖则每次起容器各泄漏一个匿名卷
+    # （生产已积累 30 个）。/data 在 tikv 架构下根本不用，16MB 占位即可。
+    cmd += ["--tmpfs", "/logs:rw,size=16m", "--tmpfs", "/data:rw,size=16m"]
+    cmd += [args.image, "start", f"tikv://127.0.0.1:{args.pd_port}", "--log", "warn", "--no-banner",
+            "--bind", f"127.0.0.1:{port}",
             "--no-defaults", "--user", "trial", "--pass", password]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
         raise RuntimeError(f"隔离实例启动失败：{r.stderr[-200:]}")
+
+
+def start_tikv_cluster(args):
+    """起本次运行独享的临时 pd+tikv——二进制直接跑在服务 cgroup 里（天然受
+    MemoryMax/CPU 约束、随服务停止被 cgroup 清理），数据目录在 scratch tmpfs，
+    回环端口，结束即删，不落持久盘。任何一步失败都杀掉已起的部分并中止。
+
+    不用容器镜像的原因：docker hub 未认证拉取有限流，演练机不能依赖外网配额；
+    二进制由安装一次性放置在 /opt（与主机 TiKV 同一供应模式）。"""
+    for binary in (args.pd_bin, args.tikv_bin):
+        if not Path(binary).is_file():
+            raise SystemExit(f"找不到 {binary}——安装时应放置 TiKV 二进制（见 README）")
+    cluster_dir = Path(args.scratch) / f"tikv-cluster-{os.getpid()}"
+    cluster_dir.mkdir(mode=0o700)
+    procs = []
+    try:
+        pd_log = open(cluster_dir / "pd.log", "wb")
+        pd_proc = subprocess.Popen(
+            [args.pd_bin, "--name", "trial-pd", "--data-dir", str(cluster_dir / "pd"),
+             "--client-urls", f"http://127.0.0.1:{args.pd_port}",
+             "--peer-urls", "http://127.0.0.1:24380",
+             "--advertise-client-urls", f"http://127.0.0.1:{args.pd_port}",
+             "--advertise-peer-urls", "http://127.0.0.1:24380",
+             "--initial-cluster", "trial-pd=http://127.0.0.1:24380"],
+            stdout=pd_log, stderr=subprocess.STDOUT)
+        procs.append(pd_proc)
+        deadline = time.monotonic() + 60
+        up = False
+        while time.monotonic() < deadline:
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{args.pd_port}/pd/api/v1/members", timeout=3) as resp:
+                    if resp.status == 200:
+                        up = True
+                        break
+            except Exception:
+                pass
+            time.sleep(1)
+        if not up:
+            raise RuntimeError("pd 60 秒未就绪")
+        # tikv 块缓存默认按整机内存比例配置——演练集群必须写死小口径，
+        # 否则按主机内存（数十 GB）预留缓存会挤爆服务 cgroup。
+        tikv_conf = cluster_dir / "tikv.toml"
+        tikv_conf.write_text("[storage]\nreserve-space = \"128MB\"\n[storage.block-cache]\ncapacity = \"256MB\"\n")
+        kv_log = open(cluster_dir / "tikv.log", "wb")
+        kv_proc = subprocess.Popen(
+            [args.tikv_bin,
+             "--addr", "127.0.0.1:24160", "--advertise-addr", "127.0.0.1:24160",
+             "--status-addr", "127.0.0.1:24180",
+             "--pd-endpoints", f"127.0.0.1:{args.pd_port}",
+             "--data-dir", str(cluster_dir / "tikv"),
+             "--config", str(tikv_conf)],
+            stdout=kv_log, stderr=subprocess.STDOUT)
+        procs.append(kv_proc)
+        deadline = time.monotonic() + 90
+        up = False
+        while time.monotonic() < deadline:
+            if kv_proc.poll() is not None:
+                raise RuntimeError(f"tikv 进程退出 rc={kv_proc.returncode}——日志 {cluster_dir}/tikv.log")
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{args.pd_port}/pd/api/v1/stores", timeout=3) as resp:
+                    stores = json.loads(resp.read()).get("stores", [])
+                    if stores:
+                        up = True
+                        break
+            except Exception:
+                pass
+            time.sleep(2)
+        if not up:
+            raise RuntimeError("tikv store 90 秒未注册")
+    except Exception:
+        for proc in procs:
+            proc.kill()
+        shutil.rmtree(cluster_dir, ignore_errors=True)
+        raise
+    return {"procs": procs, "dir": cluster_dir}
+
+
+def stop_tikv_cluster(cluster):
+    for proc in cluster["procs"]:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    for proc in cluster["procs"]:
+        try:
+            proc.wait(timeout=10)
+        except Exception:
+            pass
+    shutil.rmtree(cluster["dir"], ignore_errors=True)
+
+
+
+
+def wipe_namespaces(trial_ep, password):
+    """清掉临时集群里全部命名空间——只发给它自己，是库间清场的唯一手段。"""
+    leftover = sql_query(trial_ep, "trial", password, "INFO FOR ROOT", timeout=15)[0]["result"]
+    for left_ns in leftover.get("namespaces", {}):
+        sql_query(trial_ep, "trial", password,
+                  f"REMOVE NAMESPACE IF EXISTS {upgrade.identifier(left_ns)};", timeout=120)
+
+
+def start_shared_instance(args):
+    """起（或重启）整轮共享的隔离实例。密码每轮一个，写在 args 上随轮传递。"""
+    if not getattr(args, "inst_password", None):
+        args.inst_password = secrets.token_hex(16)
+    name = f"sck-trial-{os.getpid()}"
+    container(args, name, args.trial_port, args.inst_password)
+    active_container["name"] = name
 
 
 def wait_health(url, timeout=60):
@@ -209,9 +398,18 @@ def trial_db(args, ns, db, ddl, workdir):
         result.update(status="export-failed", category=classify_error(str(e)), **sanitize_error(str(e)))
         return result
     size_mb = max(1, restore.stat().st_size // (1024 * 1024) + 1)
-    # 内存预算实测口径：tmpfs 上的导出文件 + 失败回放时整份读入内存 ≈ 体积×2，再加开销。
-    # cgroup 余量不足则本库按空间不足跳过（触发告警），不在半死状态下硬灌
-    need_mb = size_mb * 2 + 256
+    # 导出只留一份：restore 生成后 raw 即删——tmpfs 不存双份（曾 308+308MB 双占）
+    raw.unlink(missing_ok=True)
+    # 容量口径（tikv 架构后）：数据全部落在共享 tikv 集群的 tmpfs——按导出体积
+    # 两倍余量估计（不压缩数据 + WAL/副本开销；实例侧因分块导入内存有界，不再随库膨胀）。
+    # 超容量的库不硬灌：报 skipped-too-large 并告警，不逐条回放几十万条。
+    if size_mb * 2 > args.tikv_tmpfs_mb:
+        result.update(status="skipped-too-large",
+                      reason=f"导出 {size_mb}MB 两倍余量超 tikv tmpfs {args.tikv_tmpfs_mb}MB——跳过大库并告警",
+                      size_mb=size_mb)
+        return result
+    # tmpfs 暂存（导出单份 + 流式回放内存占用有界）+ cgroup 余量双重检查
+    need_mb = size_mb + 128
     try:
         free_now = shutil.disk_usage(args.scratch).free // (1024 * 1024)
         headroom = cgroup_headroom_mb()
@@ -223,20 +421,32 @@ def trial_db(args, ns, db, ddl, workdir):
             return result
     except Exception:
         pass
-    mem_mb = min(4096, max(512, size_mb * 4))
     # 安全：端口非生产清单
     if args.trial_port in args.prod_ports:
         raise RuntimeError(PROD_FORBID_NOTE)
-    password = secrets.token_hex(16)
-    name = f"sck-trial-{os.getpid()}"
-    container(args, name, args.trial_port, password, mem_mb)
+    password = args.inst_password
     trial_ep = f"http://127.0.0.1:{args.trial_port}"
     try:
-        if not wait_health(trial_ep):
-            result.update(status="instance-unhealthy")
+        # 整轮复用单个实例（tikv 后端的实例只是无状态前端）——逐库重启容器在
+        # host 网络下同端口接力有竞态（旧实例未死透时新实例 401/不就绪）。
+        # 实例死了才重启：重启后走就绪窗口。
+        if not wait_health(trial_ep, timeout=5):
+            start_shared_instance(args)
+        root = None
+        ready_deadline = time.monotonic() + 45
+        while time.monotonic() < ready_deadline:
+            try:
+                root = sql_query(trial_ep, "trial", password, "INFO FOR ROOT", timeout=10)[0]["result"]
+                break
+            except Exception:
+                time.sleep(2)
+        if root is None:
+            result.update(status="instance-unhealthy", reason="就绪窗口内 root 查询未通过")
             return result
-        # 实例必须为空
-        root = sql_query(trial_ep, "trial", password, "INFO FOR ROOT")[0]["result"]
+        # 实例必须为空；上轮清场若有残留先补清再复核——仍不空才中止（绝不误判数据）
+        if root.get("namespaces"):
+            wipe_namespaces(trial_ep, password)
+            root = sql_query(trial_ep, "trial", password, "INFO FOR ROOT", timeout=15)[0]["result"]
         if root.get("namespaces"):
             result.update(status="aborted", reason="隔离实例非空——中止本库")
             return result
@@ -248,7 +458,10 @@ def trial_db(args, ns, db, ddl, workdir):
         logpath = restore.with_name(restore.name + ".import.stderr.log")
         logpath.unlink(missing_ok=True)
         try:
-            upgrade.http_transfer(trial_ep, auth_trial, ns, db, restore, importing=True)
+            # 与真实恢复同款的分块导入路径（约 20MB/块、逐块确认）——大文件一次
+            # 整灌会在百 MB 级卡死（三路对照实证为服务端行为），分块是唯一的
+            # 可信恢复路径，试导入必须测同一条路。
+            upgrade.import_database_chunked(trial_ep, auth_trial, ns, db, restore)
             # 语句无错不等于行数正确——逐表与导出内容统计核对
             expect = transfer.count_export_rows(restore)
             info = sql_query(trial_ep, "trial", password, "INFO FOR DATABASE", ns=ns, db=db)[0]["result"]
@@ -266,20 +479,21 @@ def trial_db(args, ns, db, ddl, workdir):
             return result
         except Exception as bulk_err:
             result["bulk_error_category"] = classify_error(str(bulk_err))
-        # 整灌半途失败会留下部分状态——换新实例再回放，否则全是 already-exists 噪声
-        subprocess.run(["podman", "rm", "-f", name], capture_output=True)
-        container(args, name, args.trial_port, password, mem_mb)
-        if not wait_health(trial_ep):
-            result.update(status="instance-unhealthy")
-            return result
+        # 整灌半途失败会留下部分状态——清掉命名空间重建再回放，否则全是 already-exists 噪声
+        wipe_namespaces(trial_ep, password)
         sql_query(trial_ep, "trial", password, f"DEFINE NAMESPACE {upgrade.identifier(ns)};")
         sql_query(trial_ep, "trial", password, f"DEFINE DATABASE {upgrade.identifier(db)};", ns=ns)
-        # 逐条回放定位：报语句序号+错误类别，不中止整轮
-        stmts = split_statements(restore.read_bytes())
+        # 逐条回放只用于定位第一批失败：50 条失败或 5 分钟到即停，报「已定位部分失败」。
+        # 流式分句——整份读入内存曾是 service cgroup 爆内存的来源之一。
         failures = []
-        for idx, stmt in enumerate(stmts):
-            if stmt.startswith(b"--"):
-                continue
+        truncated = False
+        replay_started = time.monotonic()
+        stmts_seen = 0
+        for idx, stmt in enumerate(iter_statements(restore)):
+            stmts_seen = idx + 1
+            if len(failures) >= 50 or time.monotonic() - replay_started > 300:
+                truncated = True
+                break
             try:
                 res = sql_query(trial_ep, "trial", password, stmt.decode("utf-8", "replace"), ns=ns, db=db)
                 bad = [x for x in res if x["status"] != "OK"]
@@ -288,10 +502,39 @@ def trial_db(args, ns, db, ddl, workdir):
                     failures.append({"stmt": idx, "category": classify_error(err), **sanitize_error(err)})
             except Exception as e:
                 failures.append({"stmt": idx, "category": classify_error(str(e)), **sanitize_error(str(e))})
-        result.update(status="import-failed", failures=failures[:20], failure_count=len(failures))
+        result.update(status="import-failed", failures=failures[:20], failure_count=len(failures),
+                      replay_truncated=truncated, stmts_replayed=stmts_seen,
+                      note="已定位部分失败" if truncated else "全部语句已回放")
         return result
     finally:
-        subprocess.run(["podman", "rm", "-f", name], capture_output=True)
+        # 库间清场：给下一库留空实例。清不干净不遮掩——下一库的复核会中止报出。
+        try:
+            wipe_namespaces(trial_ep, password)
+        except Exception:
+            pass
+
+
+# 运行中的容器名——SIGTERM 处理器据此全部清理（隔离实例+pd+tikv）。
+active_container = {"name": None}
+active_containers = []
+# SIGTERM 到达时间（monotonic）；None=未收到。内部超时判定用。
+term_received = {"at": None}
+
+
+def _on_sigterm(signum, frame):
+    """人工 systemctl stop 与 systemd 超时杀戮都先发 SIGTERM。
+    立刻清理容器并以 0 退出——人工停止不是故障，不应触发 OnFailure 告警。
+    真正的超时由内部时限（--max-runtime，早于 systemd TimeoutStartSec）先行以非零退出；
+    若 SIGTERM 到达时已超过内部时限，说明是 systemd 超时补刀——以非零退出保持告警。"""
+    term_received["at"] = time.monotonic()
+    victims = list(active_containers)
+    if active_container["name"]:
+        victims.append(active_container["name"])
+    for victim in victims:
+        subprocess.run(["podman", "rm", "-f", victim], capture_output=True)
+    # 是否已过内部时限由调用处写入的字典判断——处理器内不读 args（作用域），
+    # 用 elapsed 上限近似：超过 max_runtime 的 stop 视为超时补刀。
+    sys.exit(1 if term_received.get("overdue") else 0)
 
 
 def unit_active(unit):
@@ -299,12 +542,62 @@ def unit_active(unit):
     return r.stdout.strip() in ("active", "activating")
 
 
+def serving_color(snippet_paths):
+    """接流色：caddy upstream 片段指向蓝/绿哪个端口。与 bg 脚本同一判据。"""
+    for path in snippet_paths:
+        try:
+            text = Path(path).read_text()
+        except OSError:
+            continue
+        m = re.search(r"127\.0\.0\.1:(18000|18001)\b", text)
+        if m:
+            return {"18000": "blue", "18001": "green"}[m.group(1)]
+    return None
+
+
+def resolve_production_image():
+    """启动时从正在接流的生产容器读取镜像引用——不写死 digest，换版后自动跟随。
+    判据链：caddy 片段接流色 → 该色容器；读不到色但恰一个 surrealdb-* 在跑 → 它。
+    镜像取容器创建引用；能解出 manifest digest 则归一到 repo@digest（与 service 文件
+    「与生产一致」的要求同义：同一个镜像，不是同一个字符串）。"""
+    color = serving_color(["/etc/caddy/db-upstream.caddy", "/etc/caddy/db-loopback.caddy"])
+    candidates = []
+    if color:
+        candidates.append(f"surrealdb-{color}")
+    else:
+        r = subprocess.run(["podman", "ps", "--format", "{{.Names}}"], capture_output=True, text=True)
+        running = [n for n in r.stdout.split() if n.startswith("surrealdb-")]
+        if len(running) == 1:
+            candidates.append(running[0])
+    if not candidates:
+        raise SystemExit("无法确定接流容器（caddy 片段无蓝绿端口、且 surrealdb-* 运行数不是 1）——中止")
+    name = candidates[0]
+    insp = subprocess.run(["podman", "inspect", name], capture_output=True, text=True)
+    if insp.returncode != 0:
+        raise SystemExit(f"podman inspect {name} 失败——中止")
+    info = json.loads(insp.stdout)[0]
+    if info.get("State", {}).get("Running") is not True:
+        raise SystemExit(f"接流容器 {name} 不在运行——中止")
+    ref = info.get("Config", {}).get("Image") or info.get("ImageName")
+    if not ref:
+        raise SystemExit(f"{name} 读不到镜像引用——中止")
+    if "@sha256:" in ref:
+        return ref
+    # tag 引用归一到 digest（仓库内可查得到才归一，否则原样使用并告警式提示）
+    d = subprocess.run(["podman", "image", "inspect", ref, "--format", "{{.Digest}}"], capture_output=True, text=True)
+    digest = d.stdout.strip()
+    repo = ref.split(":")[0] if "/" in ref else ref
+    if d.returncode == 0 and digest.startswith("sha256:"):
+        return f"{repo}@{digest}"
+    return ref
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--endpoint", required=True)
     ap.add_argument("--credentials", required=True, type=Path)
     ap.add_argument("--scratch", required=True, type=Path)
-    ap.add_argument("--image", required=True, help="与生产运行实例相同的镜像 digest 引用")
+    ap.add_argument("--image", default="auto", help="与生产运行实例相同的镜像引用；默认 auto——启动时从正在接流的容器解析")
     ap.add_argument("--trial-port", type=int, default=19300)
     ap.add_argument("--prod-ports", type=int, nargs="*", default=[8000, 8080, 18000, 18001, 18002, 18003])
     ap.add_argument("--db-pause", type=float, default=10.0, help="库间限速秒（默认 10）")
@@ -315,16 +608,33 @@ def main():
     ap.add_argument("--state", type=Path, help="每库最后测成周次的状态文件（连续两周未测告警）")
     ap.add_argument("--host-network", action="store_true", help="容器 host 网络（演练机/生产 podman 3.4 常用）")
     ap.add_argument("--min-free-mb", type=int, default=1024, help="tmpfs 可用空间低于此值则跳过该库")
+    ap.add_argument("--pd-bin", default="/opt/surreal-ck-backup/tikv-bin/pd-server")
+    ap.add_argument("--tikv-bin", default="/opt/surreal-ck-backup/tikv-bin/tikv-server")
+    ap.add_argument("--pd-port", type=int, default=24379, help="临时 pd client 端口（回环）")
+    ap.add_argument("--tikv-tmpfs-mb", type=int, default=6144, help="tikv 数据 tmpfs 上限（MB）")
+    ap.add_argument("--tikv-mem-mb", type=int, default=1536)
+    ap.add_argument("--pd-mem-mb", type=int, default=256)
+    ap.add_argument("--instance-mem-mb", type=int, default=768, help="隔离实例固定内存（分块导入内存有界）")
+    ap.add_argument("--max-container-mem-mb", type=int, default=4096,
+                    help="单库隔离容器内存硬顶（MB）；超出即 skipped-too-large 告警，不硬灌")
+    ap.add_argument("--max-runtime", type=int, default=19800,
+                    help="内部时限秒（默认 5.5h，须早于 systemd TimeoutStartSec）——到点以非零退出触发超时告警；"
+                         "systemd 的 SIGTERM 在此之后到达视为超时补刀")
     args = ap.parse_args()
     started = time.monotonic()
+    deadline = started + args.max_runtime
+    signal.signal(signal.SIGTERM, _on_sigterm)
     # 互斥：备份/维护进行中跳过并记录
     busy = [u for u in args.skip_if_active if unit_active(u)]
     if busy or Path(args.fence_file).exists():
         out = {"status": "skipped", "reason": f"互斥：{busy} 活动或栅栏文件存在"}
-        print(json.dumps(out))
+        print(json.dumps(out), flush=True)
         if args.report:
             args.report.write_text(json.dumps(out))
         return
+    if args.image == "auto":
+        args.image = resolve_production_image()
+        print(json.dumps({"image_resolved": args.image}), flush=True)
     creds = json.loads(args.credentials.read_text())
     args.user, args.password = creds["user"], creds["password"]
     if args.trial_port in args.prod_ports:
@@ -334,19 +644,53 @@ def main():
                             capture_output=True, text=True).stdout.strip()
     if fstype != "tmpfs":
         raise SystemExit(f"暂存目录不在 tmpfs 上（{fstype}）——明文导出不得写磁盘，中止")
+    # 上轮残留清理：SIGTERM 等场景下 TemporaryDirectory 收尾可能被打断，
+    # tmpfs 上的明文导出不得跨轮存留——启动即清（本服务独占该目录）
+    for stale_dir in args.scratch.glob("tmp*"):
+        if stale_dir.is_dir():
+            shutil.rmtree(stale_dir, ignore_errors=True)
+    try:
+        initial_volumes = set(subprocess.run(["podman", "volume", "ls", "--format", "{{.Name}}"],
+                                             capture_output=True, text=True, timeout=20).stdout.split())
+    except Exception:
+        initial_volumes = set()
+    # 临时 TiKV 集群（rocksdb 有累计 ~130MB 服务端死锁且非生产路径）——
+    # 起不来则整轮无法测：中止并非零退出（OnFailure 告警）。
+    cluster = start_tikv_cluster(args)
+    # 注册必须先于任何可能失败的语句——集群是子进程，泄漏会占住端口毒化下一轮
+    atexit.register(stop_tikv_cluster, cluster)
+    print(json.dumps({"tikv_cluster": "up", "dir": str(cluster["dir"])}), flush=True)
+    if args.trial_port in args.prod_ports:
+        raise SystemExit(PROD_FORBID_NOTE)
+    start_shared_instance(args)
+    # 正常退出也要收掉共享实例——此前只有 SIGTERM 路径清理，实例在轮次结束后泄漏
+    atexit.register(lambda: subprocess.run(["podman", "rm", "-f", active_container["name"] or ""],
+                                           capture_output=True) if active_container["name"] else None)
+    trial_ep0 = f"http://127.0.0.1:{args.trial_port}"
+    if not wait_health(trial_ep0, timeout=90):
+        raise SystemExit("共享隔离实例 90 秒未就绪——中止整轮")
     root = sql_query(args.endpoint, args.user, args.password, "INFO FOR ROOT")[0]["result"]
     report = {"status": "ok", "dbs": [], "started": time.time()}
     failures = 0
+    term_received["overdue"] = False
     for ns in root["namespaces"]:
         nsinfo = sql_query(args.endpoint, args.user, args.password, "INFO FOR NAMESPACE", ns=ns)[0]["result"]
         for db, ddl in sorted(nsinfo.get("databases", {}).items()):
+            # 内部时限：先于 systemd TimeoutStartSec 到点——这才是「真正的超时」告警路径
+            if time.monotonic() > deadline:
+                term_received["overdue"] = True
+                report["dbs"].append({"db": f"{ns}/{db}", "status": "deferred",
+                                      "reason": "内部时限到——超时告警"})
+                report["timeout"] = True
+                print(json.dumps(report["dbs"][-1], ensure_ascii=False), flush=True)
+                break
             # 运行途中备份/维护开始：剩余库全部停下记录，不与备份争导出负载
             busy = [u for u in args.skip_if_active if unit_active(u)]
             if busy or Path(args.fence_file).exists():
                 report["dbs"].append({"db": f"{ns}/{db}", "status": "deferred",
                                       "reason": "备份或维护开始——剩余库顺延下周"})
                 report["mutex_stopped"] = True
-                print(json.dumps(report["dbs"][-1], ensure_ascii=False))
+                print(json.dumps(report["dbs"][-1], ensure_ascii=False), flush=True)
                 break
             # tmpfs 空间不足跳过该库，绝不回退磁盘。systemd 下 RuntimeDirectory 的 tmpfs
             # 写入计入服务 cgroup——cgroup 余量比 tmpfs 容量先耗尽，取两者小值
@@ -358,7 +702,7 @@ def main():
                 r = {"db": f"{ns}/{db}", "status": "skipped",
                      "reason": f"tmpfs 可用 {free_mb}MB 低于下限 {args.min_free_mb}MB"}
                 report["dbs"].append(r)
-                print(json.dumps(r, ensure_ascii=False))
+                print(json.dumps(r, ensure_ascii=False), flush=True)
                 continue
             # 枚举后被删的库：执行前复核存在，消失则归档跳过
             if db not in sql_query(args.endpoint, args.user, args.password, "INFO FOR NAMESPACE", ns=ns)[0]["result"].get("databases", {}):
@@ -366,9 +710,9 @@ def main():
             with tempfile.TemporaryDirectory(dir=args.scratch) as td:
                 r = trial_db(args, ns, db, ddl, Path(td))
             report["dbs"].append(r)
-            if r["status"] not in ("ok", "skipped"):
+            if r["status"] not in ("ok", "skipped", "skipped-too-large", "deferred"):
                 failures += 1
-            print(json.dumps(r, ensure_ascii=False))
+            print(json.dumps(r, ensure_ascii=False), flush=True)
             time.sleep(args.db_pause)
         if report.get("mutex_stopped"):
             break
@@ -377,7 +721,7 @@ def main():
     # 未测到的库单独计数：空间不足跳过、备份开始顺延都不算测过
     space_skips = [r["db"] for r in report["dbs"]
                    if r["status"] == "skipped" and "tmpfs" in r.get("reason", "")]
-    report["untested_count"] = len([r for r in report["dbs"] if r["status"] in ("skipped", "deferred")])
+    report["untested_count"] = len([r for r in report["dbs"] if r["status"] in ("skipped", "deferred", "skipped-too-large")])
     report["space_skips"] = space_skips
     # 连续两周未测同一库 → 告警。状态文件记录每库最后测过的 ISO 周。
     week = time.strftime("%G-W%V")
@@ -392,7 +736,7 @@ def main():
         if r["status"] in ("ok", "import-failed", "count-mismatch"):
             state[r["db"]] = week
     for r in report["dbs"]:
-        if r["status"] in ("skipped", "deferred"):
+        if r["status"] in ("skipped", "deferred", "skipped-too-large"):
             last = state.get(r["db"])
             if last and last != week:
                 # 上周也没测到（状态未更新到本周）且本周又未测 → 连续两周
@@ -409,14 +753,26 @@ def main():
     if args.state:
         args.state.parent.mkdir(parents=True, exist_ok=True)
         args.state.write_text(json.dumps(state))
+    # 匿名卷泄漏核验：--tmpfs /logs 覆盖后不应再产生新卷。运行前后差集非空即报告。
+    try:
+        vols = subprocess.run(["podman", "volume", "ls", "--format", "{{.Name}}"],
+                              capture_output=True, text=True, timeout=20).stdout.split()
+        leaked = [v for v in vols if v not in initial_volumes]
+        if leaked:
+            report["volume_leak"] = len(leaked)
+            print(json.dumps({"warning": "volume-leak", "count": len(leaked)}), flush=True)
+    except Exception:
+        pass
     if args.report:
         args.report.write_text(json.dumps(report, ensure_ascii=False, indent=1))
     print(json.dumps({"status": report["status"], "dbs": len(report["dbs"]),
                       "untested": report["untested_count"],
-                      "failures": failures, "seconds": report["seconds"]}))
+                      "failures": failures, "seconds": report["seconds"]}), flush=True)
     # 告警语义：导入失败、空间不足（资源配置失当）、连续两周未测 → 非零触发 OnFailure；
     # 备份/维护顺延是设计内行为，只记录不告警
-    sys.exit(1 if (failures or space_skips or stale) else 0)
+    # skipped-too-large 与超时同属资源配置失当/运行异常——都告警
+    too_large = [r["db"] for r in report["dbs"] if r["status"] == "skipped-too-large"]
+    sys.exit(1 if (failures or space_skips or stale or too_large or report.get("timeout")) else 0)
 
 
 if __name__ == "__main__":

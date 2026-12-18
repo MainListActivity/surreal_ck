@@ -111,6 +111,8 @@ def main():
                         walk(i)
             walk(rep)
             check("扫描 errors 总数为 0", errors_total == 0, f"errors={errors_total} blob={blob[:300]}")
+            check("报告带 error_tables 数组（出错表必须具名）", isinstance(rep.get("error_tables"), list), blob[:200])
+            check("errors==0 时 error_tables 为空", rep.get("error_tables") == [], blob[:200])
             check("检出类型违反 v", '"type-mismatch"' in blob and '"v"' in blob, blob[:300])
             check("检出中文枚举违反 st", '"st"' in blob, blob[:300])
             check("note NONE 合法不误报 missing", '"note"' not in blob or "missing" not in blob, blob[:300])

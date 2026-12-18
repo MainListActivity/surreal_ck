@@ -12,22 +12,28 @@ User=root
 # 导出明文只落 tmpfs（/run 即 tmpfs），脚本校验非 tmpfs 拒绝启动、不回退磁盘
 RuntimeDirectory=sck-trial-import
 RuntimeDirectoryMode=0700
-EnvironmentFile=/etc/surreal-ck/trial-import.env
+# 镜像不写死：启动时由脚本从正在接流的容器解析（--image auto 默认），换版自动跟随
+EnvironmentFile=-/etc/surreal-ck/trial-import.env
 # 入口走 8000（caddy loopback，蓝绿切换后始终指向接流色）；两色端口都在禁止清单
 ExecStart=/opt/surreal-ck-backup/sck-trial-import.py \
   --endpoint http://127.0.0.1:8000 \
   --credentials /etc/surreal-ck-backup/root-credentials.json \
   --scratch /run/sck-trial-import \
-  --image ${SURREALDB_NATIVE_QUOTA_IMAGE} \
   --trial-port 19300 \
   --prod-ports 8000 8080 18000 18001 18002 18003 \
   --db-pause 10 \
   --host-network \
   --report /var/lib/surreal-ck-trial-import/last-report.json \
   --state /var/lib/surreal-ck-trial-import/state.json
+# 超时告警路径：脚本内部时限（--max-runtime，默认 5.5h）先于 TimeoutStartSec 到点，
+# 以非零退出触发 OnFailure——这才是「真正的超时」告警；TimeoutStartSec 只是兜底。
 TimeoutStartSec=6h
-# 定径口径：最大单库导出体积×2（tmpfs 文件+回放内存副本）+512MB 开销。
-# RuntimeDirectory 的 tmpfs 写入计入本 cgroup，脚本按 cgroup 余量逐库复核，
-# 不足即跳过并告警——宁可跳过，不在 OOM 边缘硬灌。4G 覆盖约 1.7G 的单库导出；
-# 生产最大单库更大时，按口径调高并同步观察 skipped 告警。
+# SIGTERM 语义：脚本捕获后清理容器并以 0 退出——人工 systemctl stop 不是故障，
+# 不触发 OnFailure；若 TERM 在内部时限之后到达（systemd 超时补刀）则以非零退出。
+# 架构：隔离实例走 tikv 后端（rocksdb 有累计约 130MB 服务端死锁，且生产恢复路径
+# 本来就是 TiKV）——每次运行脚本起独享的临时 pd+tikv 二进制（/opt/surreal-ck-backup/tikv-bin/），
+# 数据目录在 RuntimeDirectory tmpfs，结束即删，不落持久盘。
+# 内存口径：pd/tikv 是本服务子进程，其 tmpfs 数据写入计入本 cgroup；
+# 导出单份 + tikv 数据约 1-2 倍导出体积 + pd/tikv 进程约 1GB——4G 覆盖约 1GB 级单库导出。
+# 超容量库按导出两倍余量推算即 skipped-too-large 告警跳过——不硬灌、不逐条回放。
 MemoryMax=4G

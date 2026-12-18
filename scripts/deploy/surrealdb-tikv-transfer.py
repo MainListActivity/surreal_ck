@@ -460,7 +460,9 @@ def restore_bundle(endpoint, auth, path, allow_key_rotation):
             for attempt in range(3):
                 try:
                     upgrade.sql(endpoint, auth, meta["definition"], ns)
-                    upgrade.http_transfer(endpoint, auth, ns, db, path / f"{file_index}.import.surql", importing=True)
+                    upgrade.import_database_chunked(
+                        endpoint, auth, ns, db, path / f"{file_index}.import.surql",
+                        state_path=path / f"{file_index}.import.chunked-state.json")
                     if meta["quota"] is not None:
                         upgrade.sql(endpoint, auth, meta["quota"]["definition"], ns, db)
                         upgrade.sql(endpoint, auth, f"REBUILD QUOTA IF NEEDED ON DATABASE {upgrade.identifier(db)};", ns, db)
@@ -473,6 +475,7 @@ def restore_bundle(endpoint, auth, path, allow_key_rotation):
                     # http_transfer 的错误日志是排他创建——重试前必须清掉上一轮残留
                     stale = path / f"{file_index}.import.surql.import.stderr.log"
                     stale.unlink(missing_ok=True)
+                    (path / f"{file_index}.import.chunked-state.json").unlink(missing_ok=True)
                     time.sleep(2 * (attempt + 1))
         defaults = catalog["defaults"]
         if defaults:

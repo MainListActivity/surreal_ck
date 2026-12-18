@@ -798,11 +798,148 @@ def export_database(endpoint, auth, namespace, database, output):
     http_transfer(endpoint, auth, namespace, database, output)
 
 
+def iter_statements(path, chunk_bytes=1024 * 1024):
+    """按深度0分号流式切语句（字符串/转义/行注释感知），内存占用稳定在最大单条语句级。
+    产出时剥离前导注释与空行——与导出文件的注释粘附兼容。"""
+    cur = bytearray()
+    depth = 0
+    in_str = None
+    in_line_comment = False
+    escape_next = False
+    pending_dash = False
+
+    def emit(body):
+        lines = [ln for ln in body.split(b"\n") if ln.strip() and not ln.strip().startswith(b"--")]
+        out = b"\n".join(lines).strip()
+        return out if out else None
+
+    def feed(ch):
+        nonlocal depth, in_str, in_line_comment, escape_next, pending_dash
+        if in_line_comment:
+            cur.append(ch[0])
+            if ch == b"\n":
+                in_line_comment = False
+            return None
+        if in_str:
+            cur.append(ch[0])
+            if escape_next:
+                escape_next = False
+            elif ch == b"\\":
+                escape_next = True
+            elif ch == in_str:
+                in_str = None
+            return None
+        if pending_dash:
+            if ch == b"-":
+                cur.append(ch[0])
+                in_line_comment = True
+                pending_dash = False
+                return None
+            pending_dash = False
+        if ch == b"-":
+            pending_dash = True
+            cur.append(ch[0])
+            return None
+        if ch in (b"'", b'"'):
+            in_str = ch
+            cur.append(ch[0])
+            return None
+        if ch in (b"[", b"{"):
+            depth += 1
+        elif ch in (b"]", b"}"):
+            depth -= 1
+        if ch == b";" and depth == 0:
+            body = emit(bytes(cur).strip())
+            cur.clear()
+            return body
+        cur.append(ch[0])
+        return None
+
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(chunk_bytes)
+            if not chunk:
+                break
+            for ch_int in chunk:
+                out = feed(bytes((ch_int,)))
+                if out:
+                    yield out
+    out = emit(bytes(cur).strip())
+    if out:
+        yield out
+
+
+def import_database_chunked(endpoint, auth, namespace, database, source,
+                            chunk_bytes=20 * 1024 * 1024, state_path=None, progress=None):
+    """分块导入：按语句边界切 ~20MB 一块，保持文件原序（DEFINE 在前、数据在后），
+    每块独立 /import 并确认成功；失败可凭 state 文件从断点续传。
+
+    背景：单发 300MB 级 /import 会死锁（132MB 处 TCP 冻结、线程全睡、CPU 零消耗，
+    34MB 则正常）——真实恢复不能依赖一次传完。分块后每块独立事务规模有界。
+    state 文件记录已确认完成的语句数；续传时按语句计数跳过前段（语句边界对齐，精确无重叠）。
+    """
+    source = Path(source)
+    done_stmts = 0
+    if state_path is not None and Path(state_path).exists():
+        try:
+            done_stmts = json.loads(Path(state_path).read_text()).get("done_stmts", 0)
+        except Exception:
+            done_stmts = 0
+    total = source.stat().st_size
+    chunk_dir = source.parent
+    stmts = iter_statements(source)
+    index = 0
+    chunk_index = 0
+    pending = bytearray()
+    started = time.time()
+
+    def flush_chunk(body, seq):
+        part = chunk_dir / f".chunked-import-{os.getpid()}-{seq}.surql"
+        part.write_bytes(b"OPTION IMPORT;\n" + body)
+        try:
+            http_transfer(endpoint, auth, namespace, database, part, importing=True)
+        finally:
+            part.unlink(missing_ok=True)
+            # http_transfer 的错误日志排他创建——逐块清掉避免影响下一块
+            chunk_dir.joinpath(part.name + ".import.stderr.log").unlink(missing_ok=True)
+
+    for stmt in stmts:
+        # /import 流要求且只要求首条是 OPTION IMPORT——流内再出现即 400。
+        # 逐块统一由 flush_chunk 前缀恰好一条，流里的全部剥掉。
+        if stmt == b"OPTION IMPORT":
+            continue
+        if index < done_stmts:
+            index += 1
+            continue
+        # 单条语句超块容：单独成块（必须能进，否则永远卡死——报错而非静默）
+        if len(pending) + len(stmt) + 2 > chunk_bytes and pending:
+            flush_chunk(bytes(pending), chunk_index)
+            chunk_index += 1
+            done_stmts = index
+            if state_path is not None:
+                Path(state_path).write_text(json.dumps({"done_stmts": done_stmts, "size": total}))
+            if progress:
+                progress({"chunk": chunk_index, "stmts": done_stmts})
+            pending = bytearray()
+        pending += stmt + b";\n"
+        index += 1
+    if pending:
+        flush_chunk(bytes(pending), chunk_index)
+        chunk_index += 1
+        done_stmts = index
+        if state_path is not None:
+            Path(state_path).write_text(json.dumps({"done_stmts": done_stmts, "size": total}))
+    if state_path is not None:
+        # 全部完成——状态文件留档供耗时/断点审计，调用方决定是否删
+        Path(state_path).write_text(json.dumps({"done_stmts": done_stmts, "size": total, "completed": True}))
+    return {"chunks": chunk_index, "statements": done_stmts, "seconds": round(time.time() - started, 1)}
+
+
 def import_database(endpoint, auth, namespace, database, source):
     sql(endpoint, auth, f"DEFINE NAMESPACE IF NOT EXISTS {identifier(namespace)};")
     sql(endpoint, auth, f"DEFINE DATABASE IF NOT EXISTS {identifier(database)};", namespace)
     sql(endpoint, auth, "ALTER DATABASE COMPATIBILITY 3;", namespace, database)
-    http_transfer(endpoint, auth, namespace, database, source, importing=True)
+    import_database_chunked(endpoint, auth, namespace, database, source)
 
 
 def restore_unit(backup):

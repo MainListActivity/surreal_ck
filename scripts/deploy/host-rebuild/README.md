@@ -55,16 +55,24 @@ systemctl enable --now surreal-ck-host-config-backup.timer surreal-ck-host-confi
 ## 每周试导入（sck-trial-import.py）
 
 验证「能否恢复」本身：逐库用与每日备份**同一段导出代码**（export_db_stable）导出，
-把导出流送进同镜像 digest 的一次性隔离实例（tmpfs 存储、回环独立端口、一次性密码、
---memory/--cpus 硬限），整灌失败时换新实例逐语句回放，报出库名、语句序号和错误类别，
-整轮不中止。演练机实证：脏库报 `stmt 5 / schema-type / Couldn't coerce value for field v`，
-正常库全过。
+把导出流经**与生产恢复同一的分块导入路径**（import_database_chunked，约 20MB/块逐块确认）
+送进同镜像 digest 的一次性隔离实例（回环独立端口、一次性密码、--memory/--cpus 硬限）。
+实例后端是**每次运行独享的临时 TiKV 集群**——rocksdb 在累计约 130MB 导入量处有服务端
+死锁（三路对照+磁盘/tmpfs 双环境实证，fork 复现见 surrealdb/repro-import-stall/），
+而生产恢复本来就是 TiKV：演练必须测同一个后端。集群 pd/tikv 二进制直接跑在服务 cgroup
+（天然受 MemoryMax/CPU 约束、随服务停止被 cgroup 清理），数据目录在 RuntimeDirectory
+tmpfs，结束即删，不落持久盘。整灌失败时换新实例逐语句回放，报出库名、语句序号和错误类别，
+整轮不中止。
 
 ### 安全边界（硬约束）
 
 - 不碰异地归档、不要解密私钥——导出直接来自生产实例，测的是备份同格式
-- 隔离实例 tmpfs 存储不落盘，容器 `--rm` 停即消失；**运行时绝不发 REMOVE NAMESPACE**
-- 每库导完换新实例；内存上限按导出大小定（min 4096MB, max 512MB, 4×导出体积），tmpfs 取半
+- 隔离实例不落盘：TiKV 集群数据目录在 scratch tmpfs（systemd RuntimeDirectory），进程随服务
+  cgroup 消亡，明文永不写持久盘；REMOVE NAMESPACE 只发给临时集群自己——它是库间清场手段，
+  下一实例的「必须为空」检查独立复核，清不干净会中止报出而不是误判
+- 容量口径：数据全部在 tikv tmpfs（导出体积 1-2 倍）+ pd/tikv 进程约 1GB——导出两倍余量超
+  `--tikv-tmpfs-mb`（默认 6144）的库报 **skipped-too-large** 并告警——不硬灌、不逐条回放几十万条。
+  实例进程内存固定小口径（`--instance-mem-mb` 默认 768）：分块导入内存有界，不再随库膨胀
 - 脚本开头校验：trial 端口不在生产端口清单（默认 8000/18000/18001/8080）、实例必须为空，否则中止
 - 与备份/维护互斥：surrealdb-offsite-backup.service active 或维护栅栏文件存在即跳过并记录
 - 库间限速默认 10 秒（--db-pause）
@@ -72,20 +80,40 @@ systemctl enable --now surreal-ck-host-config-backup.timer surreal-ck-host-confi
 ### 安装（维护者在主机执行）
 
 ```bash
-install -m 755 sck-trial-import.py /usr/local/sbin/
+install -m 755 sck-trial-import.py /opt/surreal-ck-backup/
 install -m 644 surreal-ck-trial-import.service surreal-ck-trial-import.timer /etc/systemd/system/
-# /etc/surreal-ck/trial-import.env 一行（与生产运行实例同 digest）：
-#   SURREALDB_NATIVE_QUOTA_IMAGE=ghcr.io/mainlistactivity/surrealdb-native-quota@sha256:<digest>
 install -d -m 700 /var/lib/surreal-ck-trial-import
+# TiKV 二进制（演练必备）：从 pingcap 发布取主机架构的 pd-server/tikv-server——
+#   https://download.pingcap.org/tidb-community-server-v8.5.6-linux-amd64.tar.gz （x86_64）
+#   arm64 机换 -linux-arm64.tar.gz；只需包内 bin/pd-server 与 bin/tikv-server 两个文件
+install -d -m 755 /opt/surreal-ck-backup/tikv-bin
+install -m 755 pd-server tikv-server /opt/surreal-ck-backup/tikv-bin/
 systemctl daemon-reload && systemctl enable --now surreal-ck-trial-import.timer
 # 先手动空跑一次确认：systemctl start surreal-ck-trial-import.service
 journalctl -u surreal-ck-trial-import.service -n 50
 ```
 
+镜像不写死：`--image auto`（默认）启动时从正在接流的容器解析——caddy 片段判接流色
+（与 bg 脚本同一判据），恰一个 surrealdb-* 运行作兜底；tag 引用归一到 repo@digest。
+换版自动跟随，`/etc/surreal-ck/trial-import.env` 不再需要 digest（文件可留空或删）。
+
+### 运行语义（七点返修后）
+
+- **stdout 逐行刷新**：每库结果一行 JSON 即出即见，`journalctl -fu` 可看进度
+- **回放封顶**：整灌失败后的逐条回放只用于定位第一批失败——50 条失败或 5 分钟即停，
+  报 `replay_truncated` 与「已定位部分失败」，不再几十万条空跑
+- **导出单份**：restore 生成即删 raw，tmpfs 不同时存两份（曾 308+308MB 双占）
+- **卷泄漏清零**：`--tmpfs /logs` 覆盖镜像声明卷，运行结束核验卷清单差集，泄漏即报告
+- **流式回放**：分句逐块读取，内存占用为最大单条语句级而非整份导出
+- **暂存残留**：启动即清上轮 tmp* 残留（SIGTERM 中途场景）
+- **SIGTERM 语义**：捕获后清理容器以 0 退出——**人工 systemctl stop 不触发 OnFailure 告警**；
+  真正的超时走内部时限 `--max-runtime`（默认 5.5h，须早于 TimeoutStartSec）到点非零退出；
+  时限后到达的 SIGTERM 视为 systemd 超时补刀同样非零
+
 ### 结果语义与告警
 
 - `ok`：全部库测过且导入行数一致；`partial`：有库未测（空间不足跳过或备份顺延）；`failures`：有库导入失败/行数不符
-- 触发告警（退出非零→OnFailure）：导入失败、行数不符、**空间不足跳过**（资源配置失当，必须扩 MemoryMax 或清理）、**连续两周未测成同一库**（状态文件 `state.json` 记录每库最后测成的 ISO 周）
+- 触发告警（退出非零→OnFailure）：导入失败、行数不符、**skipped-too-large**（大库超容器内存硬顶——扩 `--max-container-mem-mb` 或接受该库不覆盖）、**空间不足跳过**（资源配置失当，必须扩 MemoryMax 或清理）、**连续两周未测成同一库**（状态文件 `state.json` 记录每库最后测成的 ISO 周）、**内部时限到**
 - 不告警只记录：备份/维护互斥导致的顺延（设计内行为）
 - systemd 侧 MemoryMax 定径口径：**最大单库导出体积×2 + 512MB**。tmpfs 写入计入服务 cgroup，
   脚本逐库按 cgroup 真实余量复核，不足即跳过告警。演练实测：34MB 导出库在 MemoryMax=450M 下

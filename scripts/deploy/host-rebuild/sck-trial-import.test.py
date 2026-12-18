@@ -132,3 +132,4 @@ check("出现 mutex_stopped 或 deferred", "mutex_stopped" in r5.stdout or "defe
 
 print(f"\n{passed} pass / {failed} fail")
 sys.exit(1 if failed else 0)
+
