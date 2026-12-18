@@ -77,6 +77,7 @@ export const workspaceZh = {
   errors: {
     listFailed: "工作区列表加载失败",
     switchFailed: "切换失败",
+    selectionUnknown: "暂时无法确认工作区是否已切换，请重新选择。",
     forbidden: "无权访问该工作区",
     sessionExpired: "会话已过期，请重新登录",
     signIn: "请先登录",

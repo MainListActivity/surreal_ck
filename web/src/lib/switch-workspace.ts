@@ -6,6 +6,7 @@ import type {
   WorkspaceListItem,
 } from "@surreal-ck/shared/dto";
 import type { EnterWorkspaceInput } from "./workspace-store";
+import { WorkspaceSelectionUnconfirmed } from "./workspace-selection-receipt";
 
 export type { ListWorkspacesResponse, WorkspaceListItem };
 
@@ -19,14 +20,14 @@ export type LoadWorkspacesResult = {
 
 export type SwitchResult =
   | { ok: true; noop?: boolean }
-  | { ok: false; reason: "forbidden" | "refresh-failed" | "error"; message?: string };
+  | { ok: false; reason: "forbidden" | "refresh-failed" | "error" | "result-unknown"; message?: string };
 
 /** 页面加载/刷新后建立直连的结果；ok 时带最终进入的 slug。 */
 export type BootstrapResult =
   | { ok: true; slug: string }
   // 没有任何可用 workspace；canCreate 决定是引导创建还是提示联系管理员邀请。
   | { ok: false; reason: "none"; canCreate: boolean }
-  | { ok: false; reason: "forbidden" | "refresh-failed" | "error"; message?: string; noStartupReplay?: true };
+  | { ok: false; reason: "forbidden" | "refresh-failed" | "error" | "result-unknown"; message?: string; noStartupReplay?: true };
 
 
 export type SwitchResponse = SwitchWorkspaceResponse;
@@ -121,6 +122,7 @@ export function createWorkspaceSwitcher(deps: SwitchDeps): WorkspaceSwitcher {
     try {
       switched = await deps.requestSwitch(target.slug);
     } catch (error) {
+      if (error instanceof WorkspaceSelectionUnconfirmed) return { ok: false, reason: "result-unknown" };
       if (errorStatus(error) === 401) return { ok: false, reason: "refresh-failed" };
       if (errorStatus(error) === 403) return { ok: false, reason: "forbidden" };
       return {

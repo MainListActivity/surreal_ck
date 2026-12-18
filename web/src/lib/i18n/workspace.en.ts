@@ -78,6 +78,7 @@ export const workspaceEn = {
   errors: {
     listFailed: "Could not load workspaces. Please try again.",
     switchFailed: "Could not switch workspaces. Please try again.",
+    selectionUnknown: "Could not confirm the workspace switch. Choose a workspace again.",
     forbidden: "You don’t have access to this workspace.",
     sessionExpired: "Your session has expired. Please sign in again.",
     signIn: "Please sign in first.",

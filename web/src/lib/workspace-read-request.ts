@@ -1,7 +1,7 @@
 import type { EndReason } from "@surreal-ck/shared/workspace-request-observation";
 
 type Observation = { headers(): void; end(reason: EndReason): void; finish(): void };
-export type ReadIntent = "list-get" | "startup-read" | "single-attempt";
+export type ReadIntent = "list-get" | "startup-read" | "single-attempt" | "selection-receipt";
 
 // 有业务副作用的 {} / workspaceSlug 永远不属于只读重发。验证实际发出的 JSON，
 // 而不是相信上层调用者对对象的描述（包括今后可能新增的选项）。
@@ -15,7 +15,8 @@ const abortError = () => new DOMException("Workspace request stopped", "AbortErr
 
 /** Replace a read only if headers or a successful response body stall at their
  * respective 5s checks. The single 15s lifetime includes both attempts and
- * parsing. A fresh fetch does not guarantee a fresh socket.
+ * parsing. The only write-aware caller owns the negotiated v1 receipt URL
+ * and immutable envelope. A fresh fetch does not guarantee a fresh socket.
  */
 export async function workspaceRequest<T>(opts: {
   intent: ReadIntent; send(signal: AbortSignal): Promise<Response>; read(reply: Response): Promise<T>;
@@ -50,7 +51,7 @@ export async function workspaceRequest<T>(opts: {
       guard();
       controller = new AbortController();
       observation = opts.observe();
-      const replaceable = n === 0 && (opts.intent === "list-get" || opts.intent === "startup-read");
+      const replaceable = n === 0 && (opts.intent === "list-get" || opts.intent === "startup-read" || opts.intent === "selection-receipt");
       const stage = async <V>(work: Promise<V>, replace: boolean): Promise<V | typeof retry> => {
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {

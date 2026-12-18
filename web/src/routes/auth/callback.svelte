@@ -41,7 +41,7 @@
   let verifying = $state(false);
   let picker = $state(false);
   let rows = $state<WorkspaceListItem[]>([]);
-  let issue = $state<"forbidden" | "switchFailed" | "listFailed" | "sessionExpired" | "membershipInactive" | null>(null);
+  let issue = $state<"forbidden" | "switchFailed" | "selectionUnknown" | "listFailed" | "sessionExpired" | "membershipInactive" | null>(null);
   let handingOff = false;
   const copy = $derived($shellCatalog.messages);
   const language = $derived($shellCatalog.language);
@@ -92,7 +92,8 @@
     // 首次核验失败时不要等待整个 App 下载。仅允许显式重查当前主体的授权列表。
     if (result.kind === "failed") {
       rows = [];
-      issue = result.reason === "forbidden" ? "forbidden" : result.reason === "membership-inactive" ? "membershipInactive" : "listFailed";
+      issue = result.reason === "forbidden" ? "forbidden" : result.reason === "membership-inactive" ? "membershipInactive"
+        : result.reason === "result-unknown" ? "selectionUnknown" : "listFailed";
       picker = true;
       verifying = false;
       return;
@@ -106,7 +107,7 @@
     handoff(result, destination.slug);
   }
 
-  async function recheckChoices(previousIssue?: "forbidden" | "switchFailed" | "membershipInactive"): Promise<void> {
+  async function recheckChoices(previousIssue?: "forbidden" | "switchFailed" | "selectionUnknown" | "membershipInactive"): Promise<void> {
     if (!startup || !current()) { expire(); return; }
     cancelRow();
     rows = [];
@@ -165,7 +166,8 @@
       return;
     }
     await recheckChoices(response?.kind === "failed" && response.reason === "membership-inactive" ? "membershipInactive"
-      : response?.kind === "failed" && response.reason === "forbidden" ? "forbidden" : "switchFailed");
+      : response?.kind === "failed" && response.reason === "forbidden" ? "forbidden"
+      : response?.kind === "failed" && response.reason === "result-unknown" ? "selectionUnknown" : "switchFailed");
   }
 
   function handledBySwitchAccountPage(): boolean {
