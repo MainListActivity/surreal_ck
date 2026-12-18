@@ -119,6 +119,13 @@ export function createWorkspaceSelectionReceiptRoutes(options: {
         ? c.json({ kind: "selected", target: targetRow, ticket }, 200)
         : c.json({ ok: true, ...ticket }, 200);
     })
+    // Same credential and edge/origin route as the actual proof. The check
+    // never accepts a member selector and never touches the receipt database.
+    .get(proofPath, noStoreBeforeAuth(), requireHook(), c => {
+      if (!hosted || new URL(c.req.url).search) return c.notFound();
+      c.header("X-Workspace-Scope-Receipt-Protocol", WORKSPACE_SCOPE_RECEIPT_V1);
+      return c.body(null, 204);
+    })
     .post(proofPath, noStoreBeforeAuth(), requireHook(), bodyLimit({ maxSize: 512 }), async c => {
       if (!hosted || new URL(c.req.url).search) return c.notFound();
       const payload = readSelectionAuthorityRequest(await c.req.json().catch(() => null));
