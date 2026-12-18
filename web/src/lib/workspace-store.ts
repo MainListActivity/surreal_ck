@@ -18,6 +18,7 @@ export type CurrentWorkspace = {
 };
 
 export type EnterWorkspaceInput = {
+  onConnected?: (connection: SurrealConn) => void;
   rawToken: string;
   dbName: string;
   user?: CurrentUser;

@@ -216,11 +216,12 @@ describe("bootstrapWorkspace — 页面加载/刷新后建立直连", () => {
     const identity = { sub: "member-a", iss: "local", exp: Math.floor(Date.now() / 1000) + 300 };
     const token = jwt({ ...identity, ns: "main", db: "ws_beta", ac: "participant", RL: ["Editor"] });
     const { switcher, calls } = setup({ getToken: () => jwt(identity) });
+    const onConnected = () => {};
     await expect(switcher.bootstrapWorkspace("beta", undefined, async () => ({
       kind: "selected", target: workspaces[1]!, ticket: { accessToken: token, expiresIn: 299 },
-    }))).resolves.toEqual({ ok: true, slug: "beta" });
+    }), onConnected)).resolves.toEqual({ ok: true, slug: "beta" });
     expect(calls.storeToken).toEqual([{ accessToken: token, expiresIn: 299 }]);
-    expect(calls.enter[0]).toMatchObject({ dbName: "ws_beta", role: "participant" });
+    expect(calls.enter[0]).toMatchObject({ dbName: "ws_beta", role: "participant", onConnected });
     expect(calls.switch).toHaveLength(0);
   });
 

@@ -117,6 +117,8 @@ export async function enterWorkspace(input: EnterWorkspaceInput): Promise<void> 
   assertCurrent();
   referenceCache.reset();
   const conn = getSurreal();
+  // 此时登录票与数据库 scope 已验证。只读请求可与写入状态确认并发，页面仍须等 ready。
+  input.onConnected?.(conn);
   writeMonitor = monitorWorkspaceWriteState(conn, (status) => {
     writeStatus = status;
     reconnectNotice.update(reactive.connectionState, status);

@@ -1,3 +1,4 @@
+import { readWorkbooks, type InitialWorkbooks } from "./initial-workbooks";
 import { editorRuntime } from "./i18n/editor-runtime";
 import { notifyCapacityGaps } from "./quota/rejection";
 import { currentLocale } from "./i18n/locale";
@@ -675,17 +676,22 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
     });
   }
 
-  async function load(): Promise<void> {
+  let loadRevision = 0;
+  async function load(initial?: InitialWorkbooks): Promise<void> {
+    const revision = ++loadRevision;
     trackIssueScope();
     state.loading = true;
     state.error = null;
     emit();
     try {
-      const records = await deps
-        .getConn()
-        .query<Record<string, unknown>>("SELECT * FROM workbook ORDER BY updated_at DESC");
+      const conn = deps.getConn();
+      const early = initial && await initial(conn);
+      if (revision !== loadRevision || (initial && conn !== deps.getConn())) return;
+      const records = early ?? await readWorkbooks(conn);
+      if (revision !== loadRevision || (initial && conn !== deps.getConn())) return;
       state.workbooks = records.map(recordToWorkbook);
     } catch (err) {
+      if (revision !== loadRevision) return;
       // 连接终止发生在页面卸载/重连交错中（未登录首访跳转登录页是常态路径）：
       // 在途查询随连接关闭而终止不是加载失败，不进 console 噪声；错误态照常落，
       // 真在会话中途断连时界面仍如实呈现。
@@ -694,8 +700,10 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
       }
       state.error = describeLoadError(err);
     } finally {
-      state.loading = false;
-      emit();
+      if (revision === loadRevision) {
+        state.loading = false;
+        emit();
+      }
     }
   }
 

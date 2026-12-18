@@ -11,7 +11,8 @@
   import JijiSupportWidget from "./components/JijiSupportWidget.svelte";
   import { ClipboardList } from "@lucide/svelte";
   import PlaceholderScreen from "./screens/PlaceholderScreen.svelte";
-  import { isAuthenticated, logout, refresh, requireAuthenticatedRoute } from "./lib/auth";
+  import { startWorkbookRead, type InitialWorkbooks } from "./lib/initial-workbooks";
+  import { freshSessionToken, isAuthenticated, logout, refresh, requireAuthenticatedRoute } from "./lib/auth";
   import { contentReaderPath, editorPath, isPublicRoute, parseRoute, workspacePath, type Route, type WorkspacePage } from "./lib/route";
   import { bootstrapWorkspace } from "./lib/switch-workspace.svelte";
   import { buildRiskReminderAiContext, type RiskNotification } from "./lib/risk-notifications";
@@ -66,6 +67,7 @@
   let wsCanCreate = $state(false);
   // 上一次已 bootstrap 的 slug；slug 不变就不重复连库。
   let bootstrappedSlug = $state<string | null>(null);
+  let firstBooks = $state.raw<InitialWorkbooks>();
   let supportOpen = $state(false);
   let aiDrawerOpen = $state(false);
   let aiContextOverride = $state<AiDrawerContextSnapshot | null>(null);
@@ -140,11 +142,15 @@
 
     wsState = "connecting";
     wsError = null;
+    const home = r.kind === "home" || (r.kind === "workspace" && r.page === "home");
+    let incoming: InitialWorkbooks | undefined;
     let result;
     // Never remount an active editor on recovery. Only resume an incomplete bootstrap.
     for (;;) {
       try {
-        result = await bootstrapWorkspace(slug, initial, startup);
+        result = await bootstrapWorkspace(slug, initial, startup, home && startup ? (conn) => {
+          incoming = startWorkbookRead(conn, freshSessionToken);
+        } : undefined);
         if (result.ok || result.reason !== "error" || result.noStartupReplay || !pendingRecovery()) break;
       } catch (error) {
         if (!pendingRecovery()) {
@@ -175,6 +181,7 @@
       return;
     }
 
+    firstBooks = incoming;
     bootstrappedSlug = result.slug;
     wsState = "ready";
 
@@ -433,6 +440,7 @@
         <LazyScreen load={() => initialWorkspace ?? loadWorkspace()}>
           {#snippet children(WorkspaceScreen)}
             <WorkspaceScreen
+              {firstBooks}
               slug={r.slug}
               page={r.page}
               onopenworkbook={(workbookId) => openWorkbook(r.slug, workbookId)}

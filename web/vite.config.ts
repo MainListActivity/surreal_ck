@@ -133,12 +133,12 @@ export default defineConfig({
         order: "post",
         handler(_html, { path, bundle }) {
           if (path !== "/index.html" || !bundle) return;
-          const clipboard = Object.values(bundle).find(chunk => chunk.type === "chunk"
+          const modules = Object.values(bundle).filter(chunk => chunk.type === "chunk"
             && isWorkbookEditPreloadAsset(`/${chunk.fileName}`)
             && chunk.moduleIds.some(id => id.includes("/node_modules/@revolist/revogrid/")));
-          if (!clipboard) return;
+          if (!modules.length) return;
           // An inert marker: the browser fetches nothing until App opens a workbook.
-          return [{ tag: "meta", attrs: { name: workbookEditPreloadName, content: `/${clipboard.fileName}` }, injectTo: "head" }];
+          return [{ tag: "meta", attrs: { name: workbookEditPreloadName, content: modules.map(chunk => `/${chunk.fileName}`).join(" ") }, injectTo: "head" }];
         },
       },
     },

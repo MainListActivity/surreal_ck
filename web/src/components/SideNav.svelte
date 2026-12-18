@@ -59,7 +59,8 @@
     const db = workspace?.dbName;
     if (!db || templatesLoadedFor === db) return;
     templatesLoadedFor = db;
-    void workbookTemplatesStore.load();
+    // 首页和文档页由 HomeScreen 自己加载，避免同一列表并发传两次。
+    if (page !== "home" && page !== "docs") void workbookTemplatesStore.load();
   });
   const user = $derived(getCurrentUser());
   const workspace = $derived(getCurrentWorkspace());
