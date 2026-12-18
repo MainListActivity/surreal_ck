@@ -1,7 +1,11 @@
-import { expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createMemberManager } from "./member-manager";
 import { appProof, connect, deny, digest, fixture, getDbSession, local, namespace, params, prepare, readReplay, slug, state, systemName } from "./w5-selection-receipt-prototype.fixture";
+import { startLocalW5Fixture, stopLocalW5Fixture } from "./w5-selection-receipt-prototype.fixture";
 import { crossRunner, pairedProof } from "./w5-selection-receipt-prototype.cross";
+
+beforeAll(startLocalW5Fixture, 30_000);
+afterAll(stopLocalW5Fixture);
 
 const localTest = test.skipIf(!local);
 const crossTest = test.skipIf(!local || !crossRunner);

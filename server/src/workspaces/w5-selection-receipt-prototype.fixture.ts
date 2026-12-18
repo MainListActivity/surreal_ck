@@ -1,4 +1,3 @@
-import { afterAll, beforeAll } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -54,7 +53,7 @@ async function getDbSession(database: string) {
   return db;
 }
 
-beforeAll(async () => {
+async function startLocalW5Fixture() {
   if (!local) return;
   directory = await mkdtemp(join(tmpdir(), "w5-receipt-proof-"));
   // CI supplies its own disposable TiKV+fork process; never accept a non-loopback address.
@@ -75,7 +74,8 @@ beforeAll(async () => {
   }
   const setup = await connect();
   try {
-    await setup.query(`DEFINE NAMESPACE ${namespace}; USE NS ${namespace}; DEFINE DATABASE IF NOT EXISTS _system; DEFINE DATABASE IF NOT EXISTS ${workspaceName};`).collect();
+    await setup.query(`REMOVE NAMESPACE IF EXISTS ${namespace}; DEFINE NAMESPACE ${namespace}; USE NS ${namespace};
+      DEFINE DATABASE IF NOT EXISTS _system; DEFINE DATABASE IF NOT EXISTS ${workspaceName};`).collect();
   } finally {
     await setup.close();
   }
@@ -99,6 +99,7 @@ beforeAll(async () => {
   await target.query(`
     DEFINE TABLE user SCHEMALESS;
     DEFINE INDEX w5_fixture_email ON user FIELDS email UNIQUE;
+    DEFINE FIELD updated_at ON user TYPE datetime VALUE time::now();
     DEFINE TABLE schema_version SCHEMALESS;
     CREATE schema_version:current SET version = 105;
     CREATE user:owner CONTENT { subject: 'owner-proof', email: 'owner@example.test', kind: 'human', is_admin: true };
@@ -106,14 +107,18 @@ beforeAll(async () => {
   const v105 = (await loadTemplateScripts()).find(({ version }) => version === 105);
   if (!v105) throw new Error("migration 105 missing");
   await target.query(v105.sql).collect();
-}, 30_000);
-
-afterAll(async () => {
+}
+async function stopLocalW5Fixture() {
   await Promise.all([...sessions.values()].map(db => db.close()));
-  engine?.kill();
-  if (engine) await engine.exited;
+  sessions.clear();
+  if (engine) {
+    engine.kill();
+    await engine.exited;
+    engine = undefined;
+  }
   if (directory) await rm(directory, { recursive: true, force: true });
-});
+  directory = "";
+}
 
 type Input = Readonly<{
   // 测试中由夹具提供；将来只能来自每次请求独立验证后的服务端身份。
@@ -179,7 +184,12 @@ const currentAuthority = `
 const matchesReceipt = `$bound AND $authorized AND $record != NONE AND $record.binding = $binding
   AND $record.expires_at > $now AND $record.authority = $revision`;
 
-function params(input: Input, permitPending: boolean) {
+type ProofParams = {
+  dbName: string; workspace: RecordId; requestedSlug: string; actor: string; role: Role;
+  email: string; emailVerified: boolean; permitPending: boolean; sourceEnds: string;
+  binding: string; receipt: RecordId; operationNonce: string;
+};
+function params(input: Input, permitPending: boolean): ProofParams {
   if (!/^[0-9a-f-]{36}$/.test(input.requestId)) throw new Error("non-fixture request id");
   return {
     dbName: workspaceName, workspace, requestedSlug: input.requestedSlug,
@@ -281,5 +291,5 @@ async function state(input: Input) {
   return { indexes, people, receipts };
 }
 
-export { appProof, connect, deny, digest, fixture, getDbSession, local, namespace, params, prepare, readReplay, slug, state, systemName, workspaceName };
+export { appProof, connect, deny, digest, fixture, getDbSession, local, namespace, params, prepare, readReplay, slug, startLocalW5Fixture, state, stopLocalW5Fixture, systemName, workspaceName };
 export type { Input };

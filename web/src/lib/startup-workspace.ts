@@ -1,5 +1,6 @@
 import type { EndReason } from "@surreal-ck/shared/workspace-request-observation";
 import { startupIntent, workspaceRequest } from "./workspace-read-request";
+import { requestWorkspaceSelectionReceipt, selectionUnconfirmedStatus, WorkspaceSelectionUnconfirmed, workspaceSelectionDeadline } from "./workspace-selection-receipt";
 import { observeWorkspaceRequest } from "./workspace-request-observation";
 import type { WorkspaceListItem, WorkspaceStartupResponse } from "@surreal-ck/shared/dto";
 import { apiUrl } from "./api-url";
@@ -9,7 +10,7 @@ import { parseRoute } from "./route";
 const startupPath = "/api/session/startup-workspace";
 export type StartupOutcome =
   | WorkspaceStartupResponse
-  | { kind: "failed"; reason: "forbidden" | "refresh-failed" | "error" | "membership-inactive" };
+  | { kind: "failed"; reason: "forbidden" | "refresh-failed" | "error" | "membership-inactive" | "result-unknown" };
 export type StartupHandoff = Exclude<StartupOutcome, { kind: "choices" }>;
 export type InitialStartup = (slug?: string) => Promise<StartupHandoff | undefined>;
 type StartupRequest = { workspaceSlug?: string; listOnly?: true; recheckSlug?: string };
@@ -63,7 +64,38 @@ export function createStartupSession(
     if (pending) return failed();
     pending = true;
     const json = JSON.stringify(body);
+    const remaining = workspaceSelectionDeadline();
+    const decode = async (reply: Response, versioned: boolean): Promise<StartupOutcome | undefined> => {
+      if (!current()) return failed("refresh-failed");
+      if (reply.status === 401) return failed("refresh-failed");
+      if (versioned && selectionUnconfirmedStatus(reply.status)) return failed("result-unknown");
+      if (reply.status === 403 || (!versioned && reply.status === 409)) {
+        const code = await reply.clone().json().then((body) => body?.error?.code).catch(() => undefined);
+        if (code === "workspace-membership-inactive") return failed("membership-inactive");
+        return failed("forbidden");
+      }
+      if (!versioned && reply.status === 404) return; // Old Origin only, before any versioned write.
+      if (!reply.ok) return failed();
+      const value = await reply.json() as WorkspaceStartupResponse;
+      if (!current()) return failed("refresh-failed");
+      if (value?.kind === "choices" && !versioned && body.workspaceSlug === undefined && Array.isArray(value.workspaces)
+        && value.workspaces.every(isWorkspaceListItem)
+        && (body.recheckSlug === undefined || value.workspaces.every(ws => ws.slug === body.recheckSlug)) && new Set(value.workspaces.map(ws => ws.slug)).size === value.workspaces.length) return value;
+      if (value?.kind === "selected" && !body.listOnly && body.recheckSlug === undefined && isWorkspaceListItem(value.target)
+        && (body.workspaceSlug === undefined || value.target.slug === body.workspaceSlug)
+        && (value.ticket === null || (typeof value.ticket?.accessToken === "string"
+          && (value.ticket.expiresIn === null || typeof value.ticket.expiresIn === "number")))) return value;
+      if (value?.kind === "empty" && !versioned && !body.listOnly && body.recheckSlug === undefined && body.workspaceSlug === undefined && typeof value.canCreate === "boolean") return value;
+      return failed();
+    };
     try {
+      if (body.workspaceSlug !== undefined && body.listOnly === undefined && body.recheckSlug === undefined) {
+        const alternative = await requestWorkspaceSelectionReceipt({
+          kind: "startup", slug: body.workspaceSlug, token, current, remaining, fetcher,
+          signal: cancel.signal, decode: reply => decode(reply, true),
+        });
+        if (alternative.available) return alternative.value;
+      }
       return await workspaceRequest({
         intent: startupIntent(json), current, signal: cancel.signal, cancelReason: () => cancelReason, observe: () => observe("startup"),
         send: signal => fetcher(apiUrl(startupPath), {
@@ -71,32 +103,10 @@ export function createStartupSession(
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
           body: json, signal,
         }),
-        read: async (reply): Promise<StartupOutcome | undefined> => {
-          if (!current()) return failed("refresh-failed");
-          if (reply.status === 401) return failed("refresh-failed");
-          if (reply.status === 403 || reply.status === 409) {
-            // 登记有效但库内已停用/不存在：服务端给出明确码，前端不再建议重试。
-            const code = await reply.clone().json().then((body) => body?.error?.code).catch(() => undefined);
-            if (code === "workspace-membership-inactive") return failed("membership-inactive");
-            return failed("forbidden");
-          }
-          if (reply.status === 404) return; // 只在未装载合并路由（旧源站）时沿用原路径。
-          if (!reply.ok) return failed();
-          const value = await reply.json() as WorkspaceStartupResponse;
-          if (!current()) return failed("refresh-failed");
-          if (value?.kind === "choices" && body.workspaceSlug === undefined && Array.isArray(value.workspaces)
-            && value.workspaces.every(isWorkspaceListItem)
-            && (body.recheckSlug === undefined || value.workspaces.every(ws => ws.slug === body.recheckSlug)) && new Set(value.workspaces.map(ws => ws.slug)).size === value.workspaces.length) return value;
-          if (value?.kind === "selected" && !body.listOnly && body.recheckSlug === undefined && isWorkspaceListItem(value.target)
-            && (body.workspaceSlug === undefined || value.target.slug === body.workspaceSlug)
-            && (value.ticket === null || (typeof value.ticket?.accessToken === "string"
-              && (value.ticket.expiresIn === null || typeof value.ticket.expiresIn === "number")))) return value;
-          if (value?.kind === "empty" && !body.listOnly && body.recheckSlug === undefined && body.workspaceSlug === undefined && typeof value.canCreate === "boolean") return value;
-          return failed();
-        },
-      });
-    } catch {
-      return current() ? failed() : failed("refresh-failed");
+        read: reply => decode(reply, false),
+      }, { firstMs: 5_000, totalMs: remaining() });
+    } catch (error) {
+      return current() ? failed(error instanceof WorkspaceSelectionUnconfirmed ? "result-unknown" : "error") : failed("refresh-failed");
     } finally {
       pending = false;
     }
