@@ -161,11 +161,8 @@ async function mountDefaultRoute() {
   // API 已在 HTML 中预载。先发起列表读取，再把 UI 分包排入同源连接池。
   // 不等待 HTTP 响应；API 模块失败仍交给入口守护。
   if (route.kind === "home" || route.kind === "workspace" || route.kind === "editor") {
-    const { api } = await import("./lib/api");
-    mountApp(readInitialWorkspaces(freshSessionToken, async () => {
-      const response = await api.api.session.workspaces.$get({}, { init: { priority: "high" } });
-      return response.ok ? response.json() : undefined;
-    }));
+    const { readWorkspaceList } = await import("./lib/api");
+    mountApp(readInitialWorkspaces(freshSessionToken, () => readWorkspaceList("high")));
     return;
   }
   mountApp();

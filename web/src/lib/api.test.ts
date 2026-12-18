@@ -69,3 +69,19 @@ describe("API client", () => {
     expect(new Headers(calls[0]?.init?.headers).get("Authorization")).toBe("Bearer raw.jwt");
   });
 });
+
+test("专用名单 GET 固定原身份、无 Cookie、禁缓存、只接受当前登录态的结果", async () => {
+  let token: string | null = "original-fixture";
+  const payload = {workspaces: [], canCreate: false};
+  const ok = fakeFetch(() => Response.json(payload));
+  const client = createApiClient({baseUrl, getToken: () => token, fetch: ok.fetchImpl});
+  expect(await client.readWorkspaceList("high")).toEqual(payload);
+  expect(ok.calls[0]?.url).toBe("http://api.test/api/session/workspaces");
+  expect(ok.calls[0]?.init).toMatchObject({method:"GET", priority:"high", credentials:"omit", cache:"no-store", redirect:"error"});
+  expect(new Headers(ok.calls[0]?.init?.headers).get("Authorization")).toBe("Bearer original-fixture");
+  const headers = Promise.withResolvers<Response>();
+  const old = createApiClient({baseUrl, getToken: () => token, fetch: (() => headers.promise) as typeof fetch}).readWorkspaceList();
+  token = "new-fixture"; headers.resolve(Response.json(payload)); await expect(old).rejects.toThrow();
+  token = null; await expect(client.readWorkspaceList()).rejects.toBeInstanceOf(OidcExpiredError);
+  expect(ok.calls).toHaveLength(1);
+});
