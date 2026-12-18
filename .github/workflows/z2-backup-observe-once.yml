@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      PROBE_MODE: preflight
+      PROBE_MODE: window
     steps:
       - name: Anonymous fixed public surfaces; no checkout, credentials or artifacts
         shell: python
