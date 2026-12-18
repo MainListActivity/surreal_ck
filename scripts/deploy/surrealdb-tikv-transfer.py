@@ -168,65 +168,71 @@ def count_export_rows(path):
     节标题与注释行只在「深度 0 且不在字符串内」时才承认，用户正文里换行后
     以 -- 开头、或含 `-- TABLE DATA: ` 的文本不会被误判。
     """
+    with open(path, "rb") as source:
+        return count_export_rows_stream(source)
+
+
+def count_export_rows_stream(lines):
+    """[`count_export_rows`] 的流式变体：逐行读取任何二进制行迭代器，
+    用于备份可恢复演练这类明文不落盘的管道场景。语义与扫描逻辑完全相同。"""
     counts = {}
     table = None
     depth = 0
     in_string = None
     in_row = False
-    with open(path, "rb") as source:
-        for line in source:
-            pos = 0
-            # 行首继承状态：字符串可能跨行——先找它在本行的闭合点。
-            if in_string is not None:
-                close = None
-                for hit in _CLOSE_RE[in_string].finditer(line):
-                    if hit.group() == in_string:
-                        close = hit.end()
-                        break
-                if close is None:
-                    continue  # 整行都在字符串内
-                in_string = None
-                pos = close
-            elif depth == 0:
-                stripped = line.strip()
-                if stripped.startswith(b"-- TABLE DATA: "):
-                    table = stripped[len(b"-- TABLE DATA: "):].strip().decode("utf-8")
-                    counts.setdefault(table, 0)
-                    depth = 0
-                    in_row = False
-                    continue
-                if stripped.startswith(b"--"):
-                    continue
-                if table is None:
-                    continue
-                if stripped.startswith(b"INSERT"):
-                    bracket = line.find(b"[", pos)
-                    if bracket < 0:
-                        continue
-                    depth = 1
-                    pos = bracket + 1
-                else:
-                    continue  # 非数据行（DEFINE/OPTION/空行）
+    for line in lines:
+        pos = 0
+        # 行首继承状态：字符串可能跨行——先找它在本行的闭合点。
+        if in_string is not None:
+            close = None
+            for hit in _CLOSE_RE[in_string].finditer(line):
+                if hit.group() == in_string:
+                    close = hit.end()
+                    break
+            if close is None:
+                continue  # 整行都在字符串内
+            in_string = None
+            pos = close
+        elif depth == 0:
+            stripped = line.strip()
+            if stripped.startswith(b"-- TABLE DATA: "):
+                table = stripped[len(b"-- TABLE DATA: "):].strip().decode("utf-8")
+                counts.setdefault(table, 0)
+                depth = 0
+                in_row = False
+                continue
+            if stripped.startswith(b"--"):
+                continue
             if table is None:
                 continue
-            for token in _TOKEN_RE.finditer(line, pos):
-                text = token.group()
-                head = text[:1]
-                if head in (b"'", b'"'):
-                    if len(text) == 1:
-                        # 裸引号：字符串开启且本行未闭合——其余内容全是字符串。
-                        in_string = text
-                        break
-                    continue  # 完整字符串：与计数无关
-                if head in (b"[", b"{"):
-                    if head == b"{" and depth == 1 and not in_row:
-                        counts[table] += 1
-                        in_row = True
-                    depth += 1
-                else:  # ] 或 }
-                    depth -= 1
-                    if head == b"}" and depth == 1:
-                        in_row = False
+            if stripped.startswith(b"INSERT"):
+                bracket = line.find(b"[", pos)
+                if bracket < 0:
+                    continue
+                depth = 1
+                pos = bracket + 1
+            else:
+                continue  # 非数据行（DEFINE/OPTION/空行）
+        if table is None:
+            continue
+        for token in _TOKEN_RE.finditer(line, pos):
+            text = token.group()
+            head = text[:1]
+            if head in (b"'", b'"'):
+                if len(text) == 1:
+                    # 裸引号：字符串开启且本行未闭合——其余内容全是字符串。
+                    in_string = text
+                    break
+                continue  # 完整字符串：与计数无关
+            if head in (b"[", b"{"):
+                if head == b"{" and depth == 1 and not in_row:
+                    counts[table] += 1
+                    in_row = True
+                depth += 1
+            else:  # ] 或 }
+                depth -= 1
+                if head == b"}" and depth == 1:
+                    in_row = False
     return counts
 
 
