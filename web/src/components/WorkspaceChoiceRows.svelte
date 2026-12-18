@@ -17,7 +17,7 @@
 {#each workspaces as ws (ws.slug)}
   {@const active = ws.dbName === current?.dbName && ws.slug === current?.slug}
   {@const inactive = ws.availability === "inactive"}
-  <button type="button" class="workspace-row" class:active class:inactive data-workspace-choice={ws.slug} aria-current={active ? "true" : undefined}
+  <button type="button" class="workspace-row" class:active class:inactive data-workspace-choice={ws.slug} data-available={!ws.availability} aria-current={active ? "true" : undefined}
     disabled={switching !== null || checking === ws.slug || inactive} aria-busy={checking === ws.slug} onclick={() => onchoose(ws.slug)}>
     <span class="check-mark" aria-hidden="true">{#if active}{@render activeMark?.()}{/if}</span>
     <span class="workspace-meta">

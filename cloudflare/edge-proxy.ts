@@ -6,7 +6,7 @@ import {
   ROSTER_VERIFY_PATH, publicEntry, publicRateLimited,
 } from "@surreal-ck/shared/public-entry";
 import { applySecurityHeaders } from "@surreal-ck/shared/security-headers";
-import { expandBeacon, RUM_PATH, rumBeaconSchema } from "@surreal-ck/shared/rum";
+import { expandBeacon, RUM_PATH, rumBeaconSchema, startupBeaconSchema } from "@surreal-ck/shared/rum";
 import { RUM_ERROR_PATH, rumErrorBeaconSchema } from "@surreal-ck/shared/rum-error";
 
 type RateLimit = { limit(options: { key: string }): Promise<{ success: boolean }> };
@@ -130,6 +130,17 @@ async function handleRumBeacon(request: Request, env: Env, reportEndpoint: strin
     parsed = JSON.parse(text);
   } catch {
     return new Response(null, { status: 400, headers });
+  }
+  if (parsed && typeof parsed === "object" && Object.hasOwn(parsed, "metric")) {
+    const validated = startupBeaconSchema.safeParse(parsed);
+    if (!validated.success) return new Response(null, { status: 422, headers });
+    const { metric, value, path, release } = validated.data;
+    try {
+      await env.RUM_D1.prepare(
+        "INSERT INTO rum_vital (ts, metric, value, path, release, syn, lang, device, network, country) VALUES (?, ?, ?, ?, ?, ?, '', '', '', '')",
+      ).bind(Date.now(), metric, value, path, release, isSyntheticTraffic(request) ? 1 : 0).run();
+    } catch { /* best effort, never retry an observation */ }
+    return new Response(null, { status: 204, headers });
   }
   const result = rumBeaconSchema.safeParse(parsed);
   if (!result.success) {

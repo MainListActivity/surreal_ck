@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { pickerReady } from "../../lib/startup-rum";
   import { onMount } from "svelte";
   import Logo from "../../components/Logo.svelte";
   import InviteVerificationHint from "../../components/InviteVerificationHint.svelte";
@@ -255,7 +256,7 @@
           <a href="/auth/login" referrerpolicy="no-referrer">{copy.backToLogin}</a>
         {:else}
           <InviteVerificationHint {language} />
-          <div class="startup-choices">
+          <div class="startup-choices" use:pickerReady>
             <WorkspaceChoiceRows workspaces={rows} labels={workspaceCopy} {checking} onchoose={(slug) => void choose(slug)} />
           </div>
           {#if rows.length === 0}<button type="button" class="workspace-recheck"

@@ -11,7 +11,7 @@ const marker = "SYNTHETIC_PROVIDER_DIAGNOSTIC";
 const script = fileURLToPath(new URL("./ensure-rum-d1.sh", import.meta.url));
 const config = '{\n  "name": "surreal-ck-hono-edge",\n  "main": "cloudflare/edge-proxy.ts"\n}\n';
 
-for (const mode of ["existing", "create", "create-failure", "schema-failure", "pragma-invalid", "alter-failure"]) {
+for (const mode of ["existing", "upgrade", "create", "create-failure", "schema-failure", "pragma-invalid", "alter-failure"]) {
   test(`RUM bootstrap projects no IDs or provider error text (${mode})`, () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "rum-d1-test-"));
     try {
@@ -26,12 +26,15 @@ case "$*" in
   *"PRAGMA table_info"*)
     if [[ "$MODE" == pragma-invalid ]]; then
       echo '${marker}'
+    elif [[ "$MODE" == upgrade ]]; then
+      echo '[{"success":true,"results":[{"name":"syn"}]}]'
     elif [[ "$MODE" == alter-failure ]]; then
       echo '[{"success":true,"results":[{"name":"id"}]}]'
     else
-      echo '[{"success":true,"results":[{"name":"syn"}]}]'
+      echo '[{"success":true,"results":[{"name":"syn"},{"name":"release"}]}]'
     fi ;;
   *"ALTER TABLE"*)
+    if [[ "$MODE" == upgrade && "$*" == *"ALTER TABLE rum_vital ADD COLUMN release TEXT" ]]; then touch added; exit 0; fi
     echo '${marker} ${uid}' >&2; exit 1 ;;
   *"d1 execute"*)
     echo '${marker} ${uid}'; echo '${marker}' >&2
@@ -48,7 +51,8 @@ esac
       const log = job.stdout + job.stderr;
       assert.doesNotMatch(log, new RegExp(`${uid}|${marker}`));
       const rendered = readFileSync(path.join(dir, "wrangler.deploy.jsonc"), "utf8");
-      if (mode === "existing" || mode === "create") {
+      if (mode === "existing" || mode === "create" || mode === "upgrade") {
+        if (mode === "upgrade") assert.equal(readFileSync(path.join(dir, "added"), "utf8"), "");
         assert.match(log, /RUM D1 bootstrap ok/);
         assert.equal(JSON.parse(rendered).d1_databases[0].database_id, uid);
       } else {

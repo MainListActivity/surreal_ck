@@ -172,7 +172,7 @@ jobs:
           python3 scripts/deploy/surrealdb-bg-configure.test.py
           python3 scripts/deploy/surrealdb-upgrade.test.py
           python3 scripts/deploy/test_release_admission.py
-          node --test scripts/ci/manual-report-input.test.mjs scripts/ci/public-rum-reports.test.mjs scripts/ci/ensure-rum-d1.test.mjs scripts/ci/worker-usage-report.test.mjs scripts/ci/edge-route-report.test.mjs
+          node --test scripts/ci/startup-rum.test.mjs scripts/ci/manual-report-input.test.mjs scripts/ci/public-rum-reports.test.mjs scripts/ci/ensure-rum-d1.test.mjs scripts/ci/worker-usage-report.test.mjs scripts/ci/edge-route-report.test.mjs
           python3 scripts/deploy/surrealdb-tikv-transfer.test.py
           python3 scripts/deploy/surrealdb-offsite-backup.test.py
           python3 scripts/deploy/delivery-state-backup.test.py
@@ -183,6 +183,7 @@ jobs:
           node cloudflare/compat-runtime.test.mjs
           python3 -B scripts/deploy/synth-monitor/sck-test-subject-expiry.test.py
           python3 -B scripts/deploy/host-health/sck-host-health.test.py
+          python3 -B scripts/deploy/host-rebuild/sck-trial-import.unit.test.py
           python3 -B scripts/deploy/sck-podman-volume-clean.test.py
           python3 scripts/deploy/gap-alert/evaluate_main_gap_test.py
           python3 scripts/deploy/gap-alert/deploy_gap_workflow_test.py
@@ -195,11 +196,15 @@ jobs:
           bash scripts/ci/audit-dependencies.sh
           git fetch -q origin "${{ github.base_ref || 'main' }}" 2>/dev/null || true
           node scripts/ci/check-migration-rollback.mjs "origin/${{ github.base_ref || 'main' }}"
+          sudo mkdir -p /opt/surreal-ck-backup
+          sudo cp scripts/deploy/host-rebuild/sck-trial-import.py /opt/surreal-ck-backup/
+          sudo chmod +x /opt/surreal-ck-backup/sck-trial-import.py
           systemd-analyze verify scripts/deploy/delivery/surreal-ck-delivery-backup.service \
             scripts/deploy/delivery/surreal-ck-delivery-backup-alert.service \
             scripts/deploy/delivery/surreal-ck-delivery-backup.timer \
             scripts/deploy/host-health/sck-host-health.service \
-            scripts/deploy/host-health/sck-host-health.timer
+            scripts/deploy/host-health/sck-host-health.timer \
+            scripts/deploy/host-rebuild/surreal-ck-trial-import.service
 
       - name: Check read-only backup monitor with rclone v1.53.3
         run: |

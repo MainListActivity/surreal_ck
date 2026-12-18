@@ -41,3 +41,8 @@ jobs:
           fi
           echo "stage=rum_report status=ok"
           cat "$RUNNER_TEMP/report.txt"
+      - name: Startup milestones by UTC day and release
+        env:
+          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node scripts/ci/startup-rum.mjs

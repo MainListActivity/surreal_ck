@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { booksReady, openingBook } from "./lib/startup-rum";
   import { apiUnavailable, pendingRecovery } from "./lib/api-outage";
   import { getSurreal } from "./lib/surreal";
   import { reopen, saveBooks, type BookLink } from "./lib/reopen";
@@ -418,10 +419,11 @@
     </LazyScreen>
   {:else if wsState === "connecting" || wsState === "idle"}
     {#if preview.length && (route.kind === "home" || (route.kind === "workspace" && route.page === "home"))}
-      <main class="book-preview" lang={shellLang}>
+      <main class="book-preview" use:booksReady lang={shellLang}>
         <p role="status">{shellCopy.connectingWorkspace}</p>
         {#each preview as book}
           <button class="list-row" aria-pressed={requested === book.id} onclick={() => {
+            openingBook();
             requested = book.id;
             preloadWorkbookEdit();
             void loadEditor().catch(() => {});
@@ -505,7 +507,7 @@
               {firstBooks}
               slug={r.slug}
               page={r.page}
-              onopenworkbook={(workbookId) => openWorkbook(r.slug, workbookId)}
+              onopenworkbook={(workbookId) => { openingBook(); openWorkbook(r.slug, workbookId); }}
               onopenaichat={openAiDrawer}
               onopenrecord={(target) => openNotificationRecord(r.slug, target)}
               onasknotification={askAboutNotification}
