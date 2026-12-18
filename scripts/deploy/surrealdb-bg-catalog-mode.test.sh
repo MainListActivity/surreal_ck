@@ -68,6 +68,26 @@ kill $MPID2 2>/dev/null; sleep 0.3
 FB=0; sole_writer_apply_smart green false 2>/dev/null   # green 接口不可达→无接口
 [[ $FB -eq 1 ]]; check "旧镜像无接口→回退重启路径" $?
 
+echo "== cmd_sole_writer 手工子命令走 smart 分派"
+# 手工 sole-writer 必须与 switch/stop-old 同路——v3 上线夜实证：接口在两色都在，
+# 重启纯粹因为脚本没接 smart。桩掉 smart/普通两条路，验证分派目标。
+SMART=0; FB2=0
+sole_writer_apply_smart() { SMART=1; return 0; }
+sole_writer_apply() { FB2=1; return 0; }
+need_root() { :; }
+active_color() { echo blue; }
+other_color() { echo green; }
+sole_consistency_check() { :; }
+sole_effective() { echo false; }
+cmd_sole_writer blue false
+[[ $SMART -eq 1 && $FB2 -eq 0 ]]; check "sole-writer blue false → smart（不直接重启）" $?
+SMART=0; FB2=0
+cmd_sole_writer blue true
+[[ $SMART -eq 1 && $FB2 -eq 0 ]]; check "sole-writer blue true → smart" $?
+SMART=0
+( cmd_sole_writer green true ) 2>/dev/null; rc=$?
+[[ $rc -ne 0 && $SMART -eq 0 ]]; check "非接流色 true 仍被硬拒绝（分叉门不松动）" $?
+
 echo ""
 echo "$pass pass / $failcount fail"
 exit $(( failcount > 0 ))

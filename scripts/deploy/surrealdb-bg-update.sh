@@ -356,7 +356,10 @@ cmd_sole_writer() {
       [[ $(sole_effective "$other") == false ]] || fail "拒绝: $other 运行值为 true——先 sole-writer $other false"
     fi
   fi
-  sole_writer_apply "$color" "$val"
+  # 手工翻转与 switch/stop-old 同路：接口在就运行时生效免重启，接口缺失才退回重启。
+  # 生产实证（v3 上线夜）：装 #1053 之前脚本的主机两段都走了重启，origin 断连约 3 秒——
+  # 不是二进制缺接口，是脚本不知道接口存在。
+  sole_writer_apply_smart "$color" "$val"
 }
 
 # ---------- origin 依赖与 legacy 启动守卫 ----------

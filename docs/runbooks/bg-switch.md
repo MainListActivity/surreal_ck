@@ -26,6 +26,26 @@
 - TiKV 侧 `raft-entry-max-size` 必须不小于这个值（生产 32MB，留有 raft 开销余量）；
   调大 surreal 侧而不调 raft-entry，大值会在 raft 层被拒，故障形态更难读。
 
+## v3（075ceac3）上线记录（2026-12-18，实证案例）
+
+步骤按本操作单：rows 快照 → prepare blue（v3 镜像）→ 接流色 green 转 false → switch →
+verify → stop-old（自动恢复 blue=true）→ 快照对比。结果：blue 接流并独占写入，
+green（fcb44d9）停止留作回退；9MB/15MB 单值写读成功，17MB 被预检拒绝且报错写明
+大小与上限（预检语义正确的实证）；行数快照对比无漂移。
+
+**两次重启的原因（教训）**：green 转 false（21:32:52）与 stop-old 恢复 blue=true（21:38）都走了
+重启路径，origin 断连约 3 秒（21:32:52–55）。不是二进制缺接口——fcb44d9 与 v3 都有
+`/_internal/catalog-mode`（候选复验 features 与演练双重实证）；原因是主机部署脚本安装回执
+122f3dde（#1074，14:20 +0800）早于 catalog-mode 运行时路径合入（#1053，15:08 +0800），
+脚本里根本没有接口调用代码。**部署脚本版本与机制版本的错位本身就是故障源**——
+切换前核对安装回执 commit 是否包含所需机制，应成为 preflight 的一部分。
+重装 9e62dc8d 后手工 sole-writer 亦走 smart 分派，下次切换两段均可免重启。
+
+**配置一致性实证**：SURREAL_TIKV_MUTATION_SIZE_LIMIT=16777216 在切换前加入共享 env-file
+（v3 默认 8MiB 会把 15MB 单值打回——升级前不换二进制行为就退化的典型）；旧版 fcb44d9
+忽略未知变量，共存无害。SHA256SUMS 覆盖度缺陷（5→19 行）由 c5a6 不重编译重发清单修复，
+复核逐行一致后才放行——证据链完整性是上生产的前置门，不是事后补票。
+
 ## 第 0 段：安装/升级部署文件（一条命令）
 
 ```bash
