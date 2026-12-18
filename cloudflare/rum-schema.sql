@@ -68,6 +68,14 @@ CREATE TABLE IF NOT EXISTS api_perf_alert_delivery (
   delivered_at INTEGER
 );
 
+-- API 回归二次确认的待确认状态：首轮命中只登记，次轮（窗口严格不重叠）再命中才发。
+CREATE TABLE IF NOT EXISTS api_perf_alert_pending (
+  fp TEXT PRIMARY KEY,
+  release TEXT NOT NULL,
+  first_seen_at INTEGER NOT NULL,
+  window_end INTEGER NOT NULL
+);
+
 -- 按分钟×路由×release 聚合的 API 指标（D58 少写改造：写入上限与流量无关，
 -- 每 isolate 每分钟每路由至多一行 upsert；替代按请求写行的 api_metrics）。
 -- 延迟分布用固定边界直方图（b0..b10 对应 ≤10/25/50/100/250/500/1000/2500/5000/10000/>10000ms），
