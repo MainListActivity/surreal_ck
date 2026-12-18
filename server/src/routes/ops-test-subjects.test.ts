@@ -156,6 +156,24 @@ describe("PUT /api/ops/test-subjects/:subject", () => {
   });
 });
 
+describe("只读到期清单", () => {
+  const href="/api/ops/test-material/expiry-preview";
+  const request={method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({protectedSlugs:"qa-shared-probe"})};
+  test("只允许已有 test.manage 的人工运营读取；授权的预览不进行写入", async()=>{
+    let dbCalls=0; const {db,writes}=fakeDb();
+    for(const kind of ["agent","human"] as const){
+      const app=createOpsTestSubjectsRoutes({getSystemDb:async()=>{dbCalls++;return db;},previewIdp:async()=>{throw Error("unexpected");},
+        requireOperator:()=>async(c,next)=>{c.set("platformOperator",{subject:"operator",kind,capabilities:["test.manage"]});await next();}});
+      const result=await app.request(href,request);
+      if(kind==="agent") {expect(result.status).toBe(403);expect(dbCalls).toBe(0);}
+      else {expect(result.status).toBe(200);expect(result.headers.get("cache-control")).toBe("no-store");expect(await result.json()).toMatchObject({dryRun:true,rows:[]});}
+    }
+    const anon=createOpsTestSubjectsRoutes({requireOperator:deny(),getSystemDb:async()=>{throw Error("unexpected");}});
+    expect((await anon.request(href, request)).status).toBe(403);
+    expect(dbCalls).toBe(1);expect(writes).toEqual([]);
+  });
+});
+
 describe("GET /api/ops/test-subjects", () => {
   test("列出主体与关联 workspace", async () => {
     const { db } = fakeDb([

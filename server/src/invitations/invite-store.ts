@@ -79,6 +79,7 @@ export type InviteAuditRow = Readonly<{
 export type InviteClaimInsert = Readonly<{
   execution: InviteExecution;
   testKitCancellationToken?: string;
+  testKitTtlHours?: number;
   recoveryInput?: CreateOpsInvitation;
   recordId: string;
   idempotencyKey: string;
@@ -256,7 +257,7 @@ export class SurrealInviteAuditStore implements InviteAuditStore {
           plan_key: $plan, reason: $reason, request_digest: $digest,
           status: "processing", activation_url_issued: false, created_at: time::now(),
           processing_since: time::now(), execution: $execution, execution_until: $deadline, test_kit_managed: $testKit,
-          test_kit_cancellation_token: $testKitCancellationToken,
+          test_kit_cancellation_token: $testKitCancellationToken, test_kit_ttl_hours: $testKitTtlHours,
           provisioning_recovery_input: $recoveryInput
         };`,
         {
@@ -275,6 +276,7 @@ export class SurrealInviteAuditStore implements InviteAuditStore {
           digest: input.requestDigest,
           testKit: input.testKitCancellationToken ? true : undefined,
           testKitCancellationToken: input.testKitCancellationToken,
+          testKitTtlHours: input.testKitCancellationToken ? input.testKitTtlHours : undefined,
           recoveryInput: input.recoveryInput,
         },
       );

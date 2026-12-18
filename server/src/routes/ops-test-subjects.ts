@@ -17,6 +17,7 @@ import { createIdpAdminClientFromEnv, createIdpDisableUser } from "../invitation
 import { createPlatformSecretStore } from "../platform/secret-store";
 import type { WorkspaceCreator } from "../workspaces/create-workspace";
 import { env } from "../env";
+import { previewExpiry, parseExpiryHolds } from "../test-kit/expiry-plan";
 import { toSurrealNone, dateTimeTimestamp } from "../db/surreal-values";
 import { isProtectedFixtureEmail, normalizeProtectedEmails } from "../test-kit/protected-fixtures";
 
@@ -52,6 +53,7 @@ export function createOpsTestSubjectsRoutes(input: Readonly<{
   now?: () => Date;
   /** 代办开通 createWorkspace（app.ts 注入真实 creator；测试注入替身）。 */
   workspaceCreator?: WorkspaceCreator;
+  previewIdp?: (subject: string) => Promise<boolean>;
   /** 测试 workspace 的容量修订，缺省取服务端配置。 */
   quotaPlanRevisionId?: string;
 }> = {}) {
@@ -80,6 +82,28 @@ export function createOpsTestSubjectsRoutes(input: Readonly<{
   };
 
   const routes = new Hono<AppBindings>()
+    .post("/api/ops/test-material/expiry-preview", requireOperator(), async (c) => {
+      c.header("Cache-Control", "no-store");
+      if (c.get("platformOperator")?.kind!=="human") throw new HttpError(403,"expiry-preview-human-only","仅限人工运营核对");
+      const body = await c.req.json().catch(() => null);
+      if (!body || typeof body.protectedSlugs !== "string" || body.protectedSlugs.length > 8192)
+        throw new HttpError(400,"expiry-preview-invalid","请填写本轮保留的合成工作区名");
+      let protectedSlugs: string[];
+      try {protectedSlugs = parseExpiryHolds([env.TEST_KIT_EXPIRY_PROTECTED_SLUGS,body.protectedSlugs].filter(Boolean).join(","));}
+      catch {throw new HttpError(400,"expiry-preview-invalid","保留名单格式无效");}
+      if (!protectedSlugs.length) throw new HttpError(400,"expiry-preview-no-holds","请先提供共享夹具的保留名单");
+      const source = createIdpAdminClientFromEnv({ secretStore: createPlatformSecretStore(env.PLATFORM_SECRET_KEY) });
+      let client: Awaited<ReturnType<typeof source>> | undefined;
+      const verify = input.previewIdp ?? (async (subject:string) => {
+        if (client === undefined) client=await source();
+        if (!client) throw new Error("expiry_preview_unavailable");
+        return client.testKitExpiry(subject);
+      });
+      return c.json(await previewExpiry({ db: await getSystemDb(), now:now(), wsDb:getRootDatabaseSession, protectedSlugs,
+        protectedSubjects:env.TEST_KIT_MONITOR_SUBJECTS ?? [], protectedEmails:env.TEST_KIT_PROTECTED_EMAILS ?? [],
+        idp: async (s,write) => { if (write) throw new Error("expiry_preview_unavailable"); return verify(s); },
+      }));
+    })
     .put("/api/ops/test-subjects/:subject", requireOperator(), async (c) => {
       const subject = c.req.param("subject").trim();
       if (!subject) throw new HttpError(400, "test-subject-subject-required", "subject is required");

@@ -2,6 +2,8 @@
 // 只替身外部依赖：IdP、建库器、产品权益与 AI 额度；登记、对账、续跑、清理与 reaper 全部真实执行。
 // 逐条复现评审场景：续跑时 IdP 报复用、跨日续跑、建出用户后失败、同步窗完成后登记失败、
 // 加入他人测试 workspace 后清理、清理后不复活、未登录成员（subject = NONE）不拖住 reaper。
+import { classify, previewExpiry, protectionFingerprint, type ExpiryDeps } from "./expiry-plan";
+import { runDailyTestKitExpiry } from "./expiry-job";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createServer } from "node:net";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
@@ -387,7 +389,85 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
       .toMatchObject([{ subject, action: "idp_user_preserved", email_domain: "example.com" }]);
   });
 
-  localTest("开通：登记 30 天测试主体、标记 workspace、一次性链接；同邮箱重复调用幂等", async () => {
+  localTest("跨 agent 到期：关闭零副作用、受保护/真实成员跳过、租约和公司告警", async () => {
+    const start=new Date(Date.now()+10*DAY);
+    const ids=["expiry-a","expiry-b","expiry-protected","expiry-unmarked","expiry-mixed","expiry-fails"];
+    const marker=new Set(ids.filter(k=>k!=="expiry-unmarked"));
+    let activeCalls:string[]=[]; const alarms:string[]=[]; const drops:string[]=[];
+    const shard = async (name:string):Promise<Queryable> => ({query:async(sql,params)=>{
+      const session=await db!.forkSession();
+      try {await session.use({namespace:"main",database:name}); return await session.query(sql,params);}
+      finally {await session.closeSession();}
+    }});
+    for (const [i,s] of ids.entries()) {
+      const slug=s==="expiry-protected" ? "qa-shared-hold" : "qa-"+s;
+      const origin="test-kit:agent-"+String(i%2), name="ws_fixture_expiry_"+i;
+      await db!.query("DEFINE DATABASE "+name+";");
+      await (await shard(name)).query('DEFINE TABLE user SCHEMALESS; CREATE user:owner SET subject=$s, kind="human";',{s});
+      await db!.query(`INSERT INTO test_subject {subject:$s,email:$email,origin:$origin,expires_at:time::now()-1h};
+        CREATE workspace CONTENT {slug:$slug,name:"synthetic",db_name:$name,owner_subject:$s,status:"active",test_origin:$origin,test_expires_at:time::now()-1h};
+        INSERT INTO user_workspace_index {subject:$s,email:$email,workspace:(SELECT VALUE id FROM ONLY workspace WHERE slug=$slug LIMIT 1),db_name:$name,role:"admin"};`,
+        {s,origin,slug,name,email:"qa-"+s+"@qa.maplayer.top"});
+    }
+    await db!.query(`INSERT INTO user_workspace_index {subject:"other", workspace:(SELECT VALUE id FROM ONLY workspace WHERE slug="qa-expiry-mixed" LIMIT 1),
+      db_name:"ws_fixture_expiry_4",role:"participant"};`);
+    await (await shard("ws_fixture_expiry_4")).query('CREATE user:unknown SET subject="real-not-tagged";');
+    const d: ExpiryDeps = {db:queryClient(), wsDb:shard,
+      now:start, protectedSubjects:[],protectedEmails:[],protectedSlugs:["qa-shared-hold"],idp:async(s,w)=>{if(w) activeCalls.push(s);
+        if(w && s==="expiry-fails") throw new Error("unavailable");return marker.has(s);}};
+    const job={...d, enabled:false,dropDatabase:async(s:string)=>{if(!/^ws_fixture_expiry_\d+$/.test(s)) throw Error("unexpected test scope"); await db!.query("REMOVE DATABASE "+s+";"); drops.push(s);},alert:async(a:{key:string})=>{alarms.push(a.key);}};
+    expect(await runDailyTestKitExpiry(job)).toEqual({state:"off"});
+    // Exercise both absence and presence of the legacy optional reference table.
+    expect(await classify(d,"expiry-a")).toMatchObject({mode:"eligible"});
+    await db!.query("DEFINE TABLE IF NOT EXISTS quota_lifecycle_intent SCHEMALESS;");
+    await db!.query(`CREATE quota_lifecycle_intent:fixture SET workspaces=(SELECT VALUE id FROM workspace WHERE slug IN ['qa-expiry-a','qa-expiry-b']);`);
+    expect(await classify(d,"expiry-a")).toMatchObject({mode:"held",reason:"shared_quota_lifecycle"});
+    await db!.query("DELETE quota_lifecycle_intent:fixture;");
+    await db!.query(`CREATE paddle_checkout_claim:fixture SET workspace=(SELECT VALUE id FROM ONLY workspace WHERE slug="qa-expiry-a" LIMIT 1),
+      billing_account=billing_account:other,subject="another",customer_id="test-fixture",expires_at=time::now()+1d;`);
+    expect(await classify(d,"expiry-a")).toMatchObject({mode:"held",reason:"linked_billing_evidence"});
+    await db!.query("DELETE paddle_checkout_claim:fixture;");
+    const plan=await previewExpiry(d);
+    expect(plan.rows.filter(r=>r.mode==="eligible").map(r=>r.subject)).toEqual(["expiry-a","expiry-b","expiry-fails"]);
+    expect(plan.rows.find(r=>r.subject==="expiry-protected")?.reason).toBe("protected_fixture");
+    expect(plan.rows.find(r=>r.subject==="expiry-unmarked")?.reason).toBe("idp_source_not_verified");
+    expect(plan.rows.find(r=>r.subject==="expiry-mixed")?.mode).toBe("held");
+    expect((await classify(d,"expiry-a")).mode).toBe("eligible");
+    expect(plan.protectionSha256).toBe(protectionFingerprint(d));
+    expect(plan.protectionSha256).not.toBe(protectionFingerprint({...d,protectedSlugs:[]}));
+    expect(JSON.stringify(plan)).not.toContain("@");expect(alarms).toEqual([]);expect(drops).toEqual([]);expect(activeCalls).toEqual([]);
+    expect(await q("SELECT id FROM test_kit_expiry_day;")).toEqual([]);
+    const pair=await Promise.all([runDailyTestKitExpiry({...job,enabled:true}),runDailyTestKitExpiry({...job,enabled:true})]);
+    expect(pair.filter(x=>x.state==="already_ran")).toHaveLength(1);
+    expect(pair.find(x=>x.state==="finished")).toMatchObject({processed:2,failed:1});expect(activeCalls).toEqual(["expiry-a","expiry-b","expiry-fails"]);
+    expect(drops).toEqual(["ws_fixture_expiry_0","ws_fixture_expiry_1"]);expect(alarms).toHaveLength(1);
+    expect(await q('SELECT id FROM test_subject WHERE subject IN ["expiry-a","expiry-b"];')).toEqual([]);
+    expect(await q('SELECT id FROM test_subject WHERE subject="expiry-fails" AND expiry_claim!=NONE;')).toHaveLength(1);
+    expect(await runDailyTestKitExpiry({...job,enabled:true})).toEqual({state:"already_ran"});
+    activeCalls=[]; const tomorrow:ExpiryDeps={...d,now:new Date(start.getTime()+DAY),idp:async(s,w)=>{if(w)activeCalls.push(s);return marker.has(s);}};
+    expect(await runDailyTestKitExpiry({...job,...tomorrow,enabled:true})).toMatchObject({processed:1,failed:0});
+    expect(activeCalls).toEqual(["expiry-fails"]);
+    expect(await databases()).not.toContain("ws_fixture_expiry_0");expect(await databases()).toContain("ws_fixture_expiry_4");
+    // An independent database models the legacy optional field; never alter the shared fixture's schema.
+    const separate=await db!.forkSession();
+    try {
+      await db!.query("DEFINE DATABASE expiry_test_legacy;");
+      await separate.use({namespace:"main",database:"expiry_test_legacy"});
+      const migrationsUrl=new URL("../../../shared/sql/system/",import.meta.url);
+      for (const file of (await readdir(migrationsUrl)).filter(f=>/^\d{3}-.+\.surql$/.test(f)).sort())
+        await separate.query(await readFile(new URL(file,migrationsUrl),"utf8"));
+      await separate.query("DEFINE FIELD OVERWRITE expires_at ON test_subject TYPE option<datetime>;");
+      await separate.query(`INSERT INTO test_subject {subject:"expiry-legacy", email:"qa-expiry-legacy@qa.maplayer.top", origin:"test-kit:legacy-agent"};`);
+      marker.add("expiry-legacy");
+      const isolated:ExpiryDeps={...tomorrow,db:{query:async(sql,p)=>await separate.query(sql,p)}};
+      expect(await classify(isolated,"expiry-legacy")).toMatchObject({mode:"eligible",basis:"legacy_7d"});
+      expect(rows(await separate.query('SELECT expires_at FROM test_subject WHERE subject="expiry-legacy";'))[0]?.expires_at).toBeUndefined();
+      expect(await runDailyTestKitExpiry({...job,...isolated,enabled:true})).toMatchObject({failed:0,processed:1});
+      expect(rows(await separate.query('SELECT id FROM test_subject WHERE subject="expiry-legacy";'))).toEqual([]);
+    } finally { await separate.closeSession(); await db!.query("REMOVE DATABASE IF EXISTS expiry_test_legacy;"); }
+  }, 60_000);
+
+  localTest("开通：登记 48 小时测试主体、标记 workspace、一次性链接；同邮箱重复调用幂等", async () => {
     const invites = inviteService();
     const out = await kit({
       provision: invites.provision.bind(invites),
@@ -400,10 +480,24 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     }).provision(AGENT, provisionArgs("b"));
     expect(out).toMatchObject({ status: "completed", subject: "sub-b", activationUrl: "https://auth.example/activate/sub-b" });
     expect((await subjectRow("sub-b"))?.origin).toBe("test-kit:agent-arch");
+    const [opened] = await q(`SELECT created_at, test_kit_ttl_hours FROM ops_invitation WHERE email = "kit+b@example.com";`);
+    expect(opened?.test_kit_ttl_hours).toBe(48);
+    expect(Date.parse(String((await subjectRow("sub-b"))?.expires_at)) - Date.parse(String(opened?.created_at))).toBe(2 * DAY);
     expect((await q(`SELECT test_origin FROM workspace WHERE slug = "kit-b";`))[0]?.test_origin).toBe("test-kit:agent-arch");
     const again = await kit().provision(AGENT, provisionArgs("b")) as Record<string, unknown>;
     expect(again).toMatchObject({ status: "completed", subject: "sub-b", activationUrl: null });
     expect(await q(`SELECT * FROM ops_invitation WHERE email = "kit+b@example.com";`)).toHaveLength(1);
+  });
+
+  localTest("指定短 TTL 重试不能延长；主体与工作区同一到期时间", async () => {
+    await kit().provision(AGENT, {...provisionArgs("short"),ttlHours:3});
+    await kit().provision(AGENT, {...provisionArgs("short"),ttlHours:48});
+    const [opened]=await q(`SELECT created_at, test_kit_ttl_hours FROM ops_invitation WHERE email="kit+short@example.com";`);
+    expect(opened?.test_kit_ttl_hours).toBe(3);
+    const until=Date.parse(String((await subjectRow("sub-short"))?.expires_at));
+    expect(until-Date.parse(String(opened?.created_at))).toBe(3*3600000);
+    const [ws]=await q(`SELECT test_expires_at FROM workspace WHERE slug="kit-short";`);
+    expect(Date.parse(String(ws?.test_expires_at))).toBe(until);
   });
 
   localTest("旧版开通中断：超过阈值后 status 收养已建出的用户", async () => {
@@ -420,7 +514,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
       if (idpUserId === undefined) await new Promise((resolve) => setTimeout(resolve, 50));
     }
     expect(idpUserId).toBe("sub-stuck");
-    await db!.query(`UPDATE ops_invitation SET test_kit_managed = NONE WHERE email = "kit+stuck@example.com";`);
+    await db!.query(`UPDATE ops_invitation SET test_kit_managed = NONE, test_kit_ttl_hours = NONE WHERE email = "kit+stuck@example.com";`);
 
     assignBehaviour = "ok";
     clockOffset = 2 * DAY;

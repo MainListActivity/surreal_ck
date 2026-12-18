@@ -1,7 +1,24 @@
 // 入参校验与授权门（不触库）。开通/续跑/对账/清理流程在 service.integration.test.ts 里
 // 用真实 SurrealDB 与真实 InviteService 覆盖（RUN_LOCAL_SURREALDB_TEST_SUBJECT_TESTS=1）。
 import { describe, expect, test } from "bun:test";
-import { TestKitError, TestKitService, type TestKitDeps } from "./service";
+import { provisionTtlHours, TestKitError, TestKitService, type TestKitDeps } from "./service";
+
+import { age, parseExpiryHolds, protectionFingerprint } from "./expiry-plan";
+test("七天只用于缺失期限；不改明确的旧期限；缺足证据不是到期", () => {
+  const t="2026-01-01T00:00:00Z", ms=Date.parse(t);
+  expect(age(undefined,t)).toEqual({at:ms+7*86400000,basis:"legacy_7d"});
+  expect(age("2026-01-31T00:00:00Z",t)).toEqual({at:ms+30*86400000,basis:"explicit"});
+  expect(age("invalid",t).basis).toBe("unknown");expect(age(null,null).basis).toBe("unknown");
+  const base={protectedEmails:[],protectedSubjects:[],protectedSlugs:parseExpiryHolds("qa-alpha,qa-beta")};
+  expect(protectionFingerprint(base)).toBe(protectionFingerprint({...base,protectedSlugs:parseExpiryHolds("qa-beta,qa-alpha,qa-alpha")}));
+  expect(protectionFingerprint(base)).not.toBe(protectionFingerprint({...base,protectedSlugs:["qa-alpha"]}));
+  expect(()=>parseExpiryHolds("invalid@domain.test")).toThrow();
+});
+test("TTL 默认 48 小时，只接受 1 至 48 的整数", () => {
+  expect(provisionTtlHours(undefined)).toBe(48);
+  expect(provisionTtlHours(1)).toBe(1);
+  for (const value of [0,49,1.5,"2",null,NaN]) expect(()=>provisionTtlHours(value)).toThrow(TestKitError);
+});
 
 const AGENT = { subject: "agent-arch", kind: "agent", capabilities: ["test.provision"] };
 let touched: string[] = [];
@@ -265,7 +282,7 @@ describe("test kit gates", () => {
   });
 
   test("rules report the enforced limits", () => {
-    expect(service({ maxActive: 3 }).rules(AGENT)).toMatchObject({ enabled: true, maxActive: 3, ttlDays: 30, plan: "trial", aiAllowance: 100, origin: "test-kit:agent-arch" });
+    expect(service({ maxActive: 3 }).rules(AGENT)).toMatchObject({ enabled: true, maxActive: 3, ttlDays: 2, defaultTtlHours: 48, plan: "trial", aiAllowance: 100, origin: "test-kit:agent-arch" });
     expect(service({ emailPattern: undefined }).rules(AGENT).enabled).toBe(false);
   });
 });

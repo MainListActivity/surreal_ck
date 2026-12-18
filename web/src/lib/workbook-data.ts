@@ -1,4 +1,4 @@
-import { editorRuntime } from "./i18n/editor-runtime";
+import { workbookRead } from "./i18n/workbook-read";
 import type { FilterClause, GridColumnDef, ViewParams } from "@surreal-ck/shared/dto";
 import { omitNullishSurrealFields } from "@surreal-ck/shared/surreal-values";
 import { asBindable, toRecordFieldValue } from "./record-id";
@@ -91,10 +91,10 @@ export function prepareRecordFields(
 export function describeLoadError(err: unknown): string {
   const message = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
   if (/CallTerminated|connection (?:was )?closed|WebSocket|Failed to fetch|NetworkError|timed? ?out/i.test(message)) {
-    return editorRuntime().listDisconnected;
+    return workbookRead().listDisconnected;
   }
-  if (/permission|not allowed|IAM/i.test(message)) return editorRuntime().listDenied;
-  return editorRuntime().listFailed;
+  if (/permission|not allowed|IAM/i.test(message)) return workbookRead().listDenied;
+  return workbookRead().listFailed;
 }
 
 /** 把引擎错误归一成 UI 可读消息。 */
@@ -103,7 +103,7 @@ export function isWritePermissionError(err: unknown): boolean {
 }
 
 export function describeWriteError(err: unknown): string {
-  if (isWritePermissionError(err)) return editorRuntime().structureDenied;
+  if (isWritePermissionError(err)) return workbookRead().structureDenied;
   return err instanceof Error ? err.message : String(err);
 }
 

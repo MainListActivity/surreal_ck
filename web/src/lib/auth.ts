@@ -101,6 +101,16 @@ type AuthUserManager = {
   signoutRedirect?(args?: Pick<SignoutRedirectArgs, "id_token_hint">): Promise<void>;
 };
 
+export const snapshotKey = "workspace.books.v1";
+
+export function clearBooks(storage?: Storage) {
+  try { (storage ?? sessionStorage).removeItem(snapshotKey); } catch { /* unavailable */ }
+}
+
+export function hasBooks(): boolean {
+  try { return !!sessionStorage.getItem(snapshotKey); } catch { return false; }
+}
+
 const ACCESS_TOKEN_KEY = "oidc.access_token";
 const EXP_KEY = "oidc.exp";
 const LEGACY_ID_TOKEN_KEY = "oidc.id_token";
@@ -300,6 +310,7 @@ function isAuthRoute(path: string): boolean {
 }
 
 function clearStoredSession(storage: Storage | undefined): void {
+  if (storage) clearBooks(storage);
   storage?.removeItem(ACCESS_TOKEN_KEY);
   storage?.removeItem(EXP_KEY);
   storage?.removeItem(LEGACY_ID_TOKEN_KEY);

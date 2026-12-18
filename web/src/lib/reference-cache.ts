@@ -1,4 +1,4 @@
-import { editorRuntime } from "./i18n/editor-runtime";
+import { workbookRead } from "./i18n/workbook-read";
 import type { RecordIdString, ReferenceTargetOption, ReferenceTargetPreview } from "@surreal-ck/shared/dto";
 import { isLikelyRecordId, toRecordId } from "./record-id";
 import type { SurrealConn } from "./surreal";
@@ -108,7 +108,7 @@ export async function resolveReferences(
     for (const id of tbIds) {
       const record = found.get(id);
       if (!record) {
-        out.push({ id: id as RecordIdString, table: tb, primaryLabel: editorRuntime().deletedRecord, missing: true, preview: [] });
+        out.push({ id: id as RecordIdString, table: tb, primaryLabel: workbookRead().deletedRecord, missing: true, preview: [] });
         continue;
       }
       out.push({
@@ -174,10 +174,10 @@ type SheetTargetRow = {
 /** 系统对象目标：成员引用选 user 表；displayKeys 对齐 workspace 模板的 user schema。 */
 const userTarget = (): ReferenceTargetOption => ({
   table: "user",
-  label: editorRuntime().systemUser,
+  label: workbookRead().systemUser,
   displayKeys: [
-    { key: "display_name", label: editorRuntime().displayName, fieldType: "text" },
-    { key: "email", label: editorRuntime().email, fieldType: "text" },
+    { key: "display_name", label: workbookRead().displayName, fieldType: "text" },
+    { key: "email", label: workbookRead().email, fieldType: "text" },
   ],
 });
 

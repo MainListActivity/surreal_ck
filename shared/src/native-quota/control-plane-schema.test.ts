@@ -157,13 +157,14 @@ describe("_system native quota control-plane schema", () => {
       // 089：Paddle webhook 可靠收件箱的租约/重试处理状态。
       89,
       90, // 新工作区备用库及空池告警。
+      91, // test-kit 新开户期限与仅 root 可操作的到期认领。
     ];
     expect(versions).toEqual(expected);
   });
 
   test("every quota control-plane table is root-only", async () => {
     const sql = await Promise.all(
-      [4, 5, 6, 11, 13, 46, 47, 88, 89].map(async (version) => {
+      [4, 5, 6, 11, 13, 46, 47, 88, 89, 91].map(async (version) => {
         const entries = await readdir(migrationsDirectoryUrl);
         const name = entries.find((entry) => entry.startsWith(`${String(version).padStart(3, "0")}-`));
         if (!name) throw new Error(`missing migration ${version}`);
@@ -171,7 +172,7 @@ describe("_system native quota control-plane schema", () => {
       }),
     ).then((parts) => parts.join("\n"));
 
-    for (const table of [...quotaTables, "test_subject_purge_audit", "billing_event_state"] as const) {
+    for (const table of [...quotaTables, "test_subject_purge_audit", "billing_event_state", "test_kit_expiry_day"] as const) {
       expect(tableDefinition(sql, table)).toMatch(/\bPERMISSIONS\s+NONE\b/u);
     }
   });

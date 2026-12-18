@@ -1,5 +1,7 @@
 <script lang="ts">
   import { apiUnavailable, pendingRecovery } from "./lib/api-outage";
+  import { getSurreal } from "./lib/surreal";
+  import { reopen, saveBooks, type BookLink } from "./lib/reopen";
   import LazyScreen from "./components/LazyScreen.svelte";
   import QuotaToast from "./components/quota/QuotaToast.svelte";
   import WorkspaceTrialReminder from "./components/quota/WorkspaceTrialReminder.svelte";
@@ -62,6 +64,8 @@
   let ready = $state(isPublicRoute(bootRoute));
   // workspace 直连建立状态：进入任何业务路由前必须先 bootstrapWorkspace 把连接拉起来。
   // "empty" = 账号还没有任何 workspace（区别于真正的连接错误），由 NoWorkspaceScreen 接管。
+  let preview = $state.raw<BookLink[]>([]);
+  let requested = $state<string>();
   let wsState = $state<"idle" | "connecting" | "ready" | "error" | "empty">("idle");
   let wsError = $state<{ key: "workspaceForbidden" | "sessionExpired" | "workspaceConnectionFailed"; detail?: string } | null>(null);
   // 空状态下是否允许创建（来自后端 listWorkspaces 的 canCreate）。
@@ -141,15 +145,32 @@
     const slug = r.kind === "workspace" || r.kind === "editor" || r.kind === "content-reader" ? r.slug : undefined;
     if (slug && slug === bootstrappedSlug && wsState === "ready") return;
 
+    preview = [];
+    requested = undefined;
     wsState = "connecting";
     wsError = null;
     const home = r.kind === "home" || (r.kind === "workspace" && r.page === "home");
     let incoming: InitialWorkbooks | undefined;
+    const ticket = freshSessionToken();
+    if (home && !initial && !startup && !bootstrappedSlug) {
+      const saved = await reopen(slug, freshSessionToken);
+      if (route !== r || !isAuthenticated()) return;
+      if (slug && saved?.denied) {
+        wsState = "error";
+        wsError = { key: "workspaceForbidden" };
+        return;
+      }
+      const target = saved?.target;
+      if (target && saved.links && ticket === freshSessionToken()) {
+        preview = saved.links;
+        initial = async () => ticket === freshSessionToken() ? { workspaces: [target], canCreate: false } : undefined;
+      }
+    }
     let result;
     // Never remount an active editor on recovery. Only resume an incomplete bootstrap.
     for (;;) {
       try {
-        result = await bootstrapWorkspace(slug, initial, startup, home && startup ? (conn) => {
+        result = await bootstrapWorkspace(slug, initial, startup, home && (startup || initial) ? (conn) => {
           incoming = startWorkbookRead(conn, freshSessionToken);
         } : undefined);
         if (result.ok || result.reason !== "error" || result.noStartupReplay || !pendingRecovery()) break;
@@ -160,6 +181,7 @@
           return;
         }
       }
+      preview = [];
       await pendingRecovery();
       if (route !== r || !isAuthenticated()) return;
       initial = undefined;
@@ -182,9 +204,35 @@
       return;
     }
 
-    firstBooks = incoming;
+    if (route !== r) return;
+    const read = incoming;
+    const readyToken = freshSessionToken();
+    const selectedSlug = result.slug;
+    firstBooks = read && (async conn => {
+      const rows = await read(conn);
+      if (rows && readyToken && readyToken === freshSessionToken() && !getMembershipChange()) {
+        saveBooks(readyToken, selectedSlug, rows);
+      }
+      return rows;
+    });
+    let open: string | undefined;
+    if (preview.length && firstBooks) {
+      const active = getSurreal();
+      const rows = await firstBooks(active);
+      if (route !== r || getMembershipChange()) return;
+      if (readyToken !== freshSessionToken()) {
+        preview = [];
+        wsState = "error";
+        wsError = { key: "sessionExpired" };
+        return;
+      }
+      firstBooks = rows ? async conn => conn === active && readyToken === freshSessionToken() ? rows : undefined : undefined;
+      if (requested && rows?.some(row => String(row.id) === requested)) open = requested;
+    }
+    preview = [];
     bootstrappedSlug = result.slug;
     wsState = "ready";
+    if (open) return openWorkbook(result.slug, open);
 
     // 根路径 / 缺 slug：连上后跳到具体 workspace URL，让地址栏可分享。
     if (r.kind === "home") {
@@ -369,7 +417,20 @@
       {/snippet}
     </LazyScreen>
   {:else if wsState === "connecting" || wsState === "idle"}
-    <main class="loading" lang={shellLang} aria-live="polite">{shellCopy.connectingWorkspace}</main>
+    {#if preview.length && (route.kind === "home" || (route.kind === "workspace" && route.page === "home"))}
+      <main class="book-preview" lang={shellLang}>
+        <p role="status">{shellCopy.connectingWorkspace}</p>
+        {#each preview as book}
+          <button class="list-row" aria-pressed={requested === book.id} onclick={() => {
+            requested = book.id;
+            preloadWorkbookEdit();
+            void loadEditor().catch(() => {});
+          }}>{book.name}</button>
+        {/each}
+      </main>
+    {:else}
+      <main class="loading" lang={shellLang} aria-live="polite">{shellCopy.connectingWorkspace}</main>
+    {/if}
   {:else if wsState === "empty"}
     <LazyScreen load={() => import("./screens/NoWorkspaceScreen.svelte")}>
       {#snippet children(NoWorkspaceScreen)}
@@ -482,6 +543,10 @@
 {/if}
 
 <style>
+  .book-preview { max-width: 900px; margin: auto; padding: 24px; }
+  .book-preview button { width: 100%; text-align: start; padding: 14px; border: none; background: transparent; color: inherit; cursor: pointer; overflow-wrap: anywhere; }
+  .book-preview button:hover, .book-preview button[aria-pressed="true"] { background: #80808022; }
+
   .service-outage {
     position: fixed;
     inset: 12px 12px auto;

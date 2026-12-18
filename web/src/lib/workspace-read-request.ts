@@ -10,12 +10,12 @@ export function startupIntent(json: string): ReadIntent {
   return "single-attempt";
 }
 
-const retry = Symbol("read still waiting for first headers");
+const retry = Symbol("first workspace read stalled");
 const abortError = () => new DOMException("Workspace request stopped", "AbortError");
 
-/** At 5s replace a *read* still waiting for headers, not a response/body/error.
- * The single 15s lifetime includes both attempts and parsing. A fresh fetch is
- * not a promise of a fresh socket: HTTP/2 and HTTP/3 pooling belongs to the UA.
+/** Replace a read only if headers or a successful response body stall at their
+ * respective 5s checks. The single 15s lifetime includes both attempts and
+ * parsing. A fresh fetch does not guarantee a fresh socket.
  */
 export async function workspaceRequest<T>(opts: {
   intent: ReadIntent; send(signal: AbortSignal): Promise<Response>; read(reply: Response): Promise<T>;
@@ -50,30 +50,44 @@ export async function workspaceRequest<T>(opts: {
       guard();
       controller = new AbortController();
       observation = opts.observe();
-      let timer: ReturnType<typeof setTimeout> | undefined;
+      const replaceable = n === 0 && (opts.intent === "list-get" || opts.intent === "startup-read");
+      const stage = async <V>(work: Promise<V>, replace: boolean): Promise<V | typeof retry> => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const candidates: Promise<V | typeof retry>[] = [work, stopPromise];
+          if (replace) candidates.push(new Promise(resolve => {
+            timer = setTimeout(() => resolve(retry), limits.firstMs);
+          }));
+          const result = await Promise.race(candidates);
+          guard();
+          return result;
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+      const abandon = () => {
+        observation?.end("read_retry");
+        controller?.abort();
+      };
       try {
-        const response = opts.send(controller.signal);
-        const candidates: Promise<Response | typeof retry>[] = [response, stopPromise];
-        if (n === 0 && opts.intent !== "single-attempt") candidates.push(new Promise(resolve => {
-          timer = setTimeout(() => resolve(retry), limits.firstMs);
-        }));
-        const reply = await Promise.race(candidates);
-        clearTimeout(timer); // Headers (including 4xx/5xx) end eligibility before parsing starts.
-        guard();
+        const reply = await stage(opts.send(controller.signal), replaceable);
         if (reply === retry) {
-          observation.end("read_retry");
-          controller.abort();
+          abandon();
           continue;
         }
         observation.headers();
-        const value = await Promise.race([opts.read(reply), stopPromise]);
-        guard();
-        return value;
+        // A known HTTP failure is authoritative even when its error body stalls.
+        const result = await stage(opts.read(reply).then(value => ({ value })), replaceable && reply.ok && reply.body !== null);
+        if (result === retry) {
+          abandon();
+          continue;
+        }
+        return result.value;
       } catch (e) {
         if (!stopped && e instanceof TypeError) observation.end("unknown");
         throw e;
       } finally {
-        clearTimeout(timer); observation.finish();
+        observation.finish();
       }
     }
   } finally {

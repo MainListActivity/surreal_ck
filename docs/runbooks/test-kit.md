@@ -7,15 +7,24 @@
 | 工具 | 作用 |
 | --- | --- |
 | `test_kit_rules` | 只读。是否启用、邮箱正则、每个 agent 未到期上限、有效期、套餐、AI 额度。连接器授权后先调它。 |
-| `test_kit_provision` | `email`、`displayName`、`workspaceSlug`、可选 `workspaceName`。一个邮箱 = 一个账号：同一 email 重复调用是幂等的（只返回现状）。新建 IdP 用户 + trial workspace（默认 `trial_v4`，20 表 / 每表 24 物理字段 / 每表 5,000 记录）+ 100 AI 额度，登记为 30 天到期的测试主体（origin=`test-kit:<agent subject>`），一次性返回激活链接。 |
+| `test_kit_provision` | `email`、`displayName`、`workspaceSlug`、可选 `workspaceName`。一个邮箱 = 一个账号：同一 email 重复调用是幂等的（只返回现状）。新建 IdP 用户 + trial workspace（默认 `trial_v4`，20 表 / 每表 24 物理字段 / 每表 5,000 记录）+ 100 AI 额度，登记为默认 48 小时到期的测试主体（可选 ttlHours：1–48 整数小时，只能缩短）（origin=`test-kit:<agent subject>`），一次性返回激活链接。 |
 | `test_kit_status` | `email`。开通慢于同步窗时轮询；完成后登记测试主体并一次性收取激活链接。开通失败或中断时，清理完成后返回 `failed`，该邮箱作废；撤销失败且已停止重试时返回 `cleanup_failed`，需联系管理员。 |
 | `test_kit_list` | 只列本 agent 开的测试账号与开通中的邮箱；顺带补登记已完成但未轮询的开通。 |
 | `test_kit_inspect` | `subject`。只读盘点本 agent 开的测试主体：脱敏邮箱、purge 步骤/错误、名下 workspace 元数据、成员索引计数、业务库各表行数、计费账户计数与支付/认领关联计数；不返回业务行内容、附件字节、链接 token 或完整邮箱。`native-chat-test` 等非 `test-kit:` 运营登记主体不属于任何 agent，必须显式 `includeUnowned=true` 才按同一脱敏口径只读盘点；此时 `subject` 可给唯一前 8 位以上前缀。用于 purge 前判断是否只是合成数据。 |
 | `test_kit_add_member` | `workspaceSlug`、`email`、可选 `isAdmin`/`displayName`。被加者必须是本 agent 开的未到期测试账号；workspace 必须由本 agent 开的账号（可加管理员）或运营登记的测试账号（只能加普通成员）拥有，其他 agent 的账号不能碰。首次登录按邮箱绑定。 |
-| `test_kit_purge` | `subject`、`confirm="purge <subject>"`；受保护夹具还需显式 `force=true`。非 `qa.maplayer.top` 邮箱主体可显式 `preserveIdpUser=true`：数据照清但保留 IdP 登录用户，并写不可变 `test_subject_purge_audit`（只含 subject、agent、动作和邮箱域）；重复 purge 见到该审计后不会再补禁用；结果带只读 `idpStatus` 供核对。立即清理本 agent 开的测试账号：整库删除它自己拥有的 workspace；它加入的别人的 workspace 摘成员索引，并把库内它的 user 行标记 disabled_at（行保留作审计，成员计数不再含幽灵）。重复 purge（alreadyPurged 幂等路径）会按 workspace 表全量枚举库补扫遗留幽灵行（老账号首次 purge 时成员关系已不可考），返回 `userRowsScrubbed` 计数——0 即无残留的实证。到期后 reaper 只发人工清理告警，不做破坏性清理。成功返回 `{subject, workspacesPurged, workspacesSkipped}`；对已清理过的账号重复调用返回 `{subject, alreadyPurged:true, ...}` 幂等结果。已清理的账号不再出现在 test_kit_list 里；要确认某个邮箱是否已清理，用 test_kit_status，返回 code=purged 表示已清理且该邮箱作废不可复用。 |
+| `test_kit_purge` | `subject`、`confirm="purge <subject>"`；受保护夹具还需显式 `force=true`。非 `qa.maplayer.top` 邮箱主体可显式 `preserveIdpUser=true`：数据照清但保留 IdP 登录用户，并写不可变 `test_subject_purge_audit`（只含 subject、agent、动作和邮箱域）；重复 purge 见到该审计后不会再补禁用；结果带只读 `idpStatus` 供核对。立即清理本 agent 开的测试账号：整库删除它自己拥有的 workspace；它加入的别人的 workspace 摘成员索引，并把库内它的 user 行标记 disabled_at（行保留作审计，成员计数不再含幽灵）。重复 purge（alreadyPurged 幂等路径）会按 workspace 表全量枚举库补扫遗留幽灵行（老账号首次 purge 时成员关系已不可考），返回 `userRowsScrubbed` 计数——0 即无残留的实证。默认状态下到期只发人工清理告警，不做破坏性清理。成功返回 `{subject, workspacesPurged, workspacesSkipped}`；对已清理过的账号重复调用返回 `{subject, alreadyPurged:true, ...}` 幂等结果。已清理的账号不再出现在 test_kit_list 里；要确认某个邮箱是否已清理，用 test_kit_status，返回 code=purged 表示已清理且该邮箱作废不可复用。 |
 | `test_kit_purge_native_chat_test` | `subject`、`confirm="purge <subject>"`。受控入口只接受 `origin=native-chat-test` 且已过期的测试登记主体；未登记、未过期或其他来源拒绝。数据照清但默认保留 IdP 登录用户并写不可变审计；计费账户存在支付/认领关联记录时拒绝继续。 |
 
 激活：在浏览器打开激活链接自行设置密码（建议存进 agent 自己的密码库）。任何接口都不收发明文密码。
+
+## 到期清理：先预览再开启
+
+1. 默认关闭。现网可只读核 `test_kit_rules.expirySweepMode=off`；`requested` 也须持久化保留名单指纹相符才执行。只读核验时 **不设置** `TEST_KIT_EXPIRY_MODE`。未设置及未知值不开新定时器、不认领、不停用/删除，也不发送本作业的告警。原有告警、失败开户撤销、保护夹具续期不变。
+2. 人类运营员用已有 `test.manage` 控制台进入「测试账号」→填入已约定保留的合成工作区名（逗号分隔，不保存），点一次「预览到期清理（只读）」。原会话发只读 `POST /api/ops/test-material/expiry-preview`，禁止缓存；普通 agent 不能访问。不取出 token，不调会对账的 `test_kit_list`。
+3. 只复制预览框 `asOf / dryRun / protectionSha256 / rows`：`eligible` 当时可处理；`not_due` 未到期；`held` 需保留或人工复核。无邮箱、业务内容、密钥。读取失败、超过 500 条都不能报空。审核后由负责人单独确认；部署不是启用。
+4. 新开户默认 48 小时，可以缩至 1–48 整数小时。已有明确到期时间（包括旧的 30 天）不缩短，缺少期限、有可信登记时间时才按七天。老版主体的 created_at 可能在更新后变晚：因此只会推迟回收，不反推更早的日期；日期缺失则保留给人工。迁移不覆盖旧字段、不批量重写存量。孤库或归属不明、真实或无法确认的成员、共享计费、支付/隐私保全、保护夹具和进行中的人工清理都不自动动。R2 对象不删除；普通 agent 跨归属依然 not_owned。
+5. 原点根据 `TEST_KIT_EXPIRY_PROTECTED_SLUGS` 加上现有的邮箱/主体保护名单判断。上线期间先不要配置开启；批准后把同一份已审保留名单交给主机管理员设置，并将预览返回的 `protectionSha256` 设置为普通变量 `TEST_KIT_EXPIRY_APPROVED_HOLDS_SHA256`。实际任务必须复算匹配同一份保留名单（含已有邮箱/主体保护）；名单为空、更改或漏项均停止并告警，不认领物料。
+6. **仅在负责人确认后**，由主机运营者把 origin `TEST_KIT_EXPIRY_MODE=approved` 随正常发布激活。没有新增 secret、Cloudflare Cron 或对用户开放的全局 purge。按 UTC 日持久认领，蓝绿并存只执行一次。每个主体先重新核对保护、期限、来源和成员，锁住续期、归档，再对合成 IdP 用户执行限定的条件停用。失败发公司 ops_alert；已认领未完成的下日重审。运行开始两小时仍无完成回执时也向公司告警；如数据库本体已删而目录清理中断，归属证据不足则转人工，不推断完成或强删。关闭变量并重新激活可停止后续轮次；已清理的不回滚。附件原件遵守现有保全约定。
 
 ## 边界
 
@@ -24,17 +33,17 @@
 - 身份系统里已有该邮箱 → 开通前直接拒绝。正常开通后的手动或到期清理不删除 IdP 用户；失败清理会按凭证撤销本次未激活的 IdP 用户。每次开通都用新别名。
 - 邮箱已出现在产品成员索引或测试主体登记里 → 直接拒绝，不开通。
 - 每个 agent「未到期 + 开通中」测试账号 ≤ `TEST_KIT_MAX_ACTIVE`（默认 10）。上限按调用时读数判断，并发开通可能略超，是软上限。
-- 到期时间锚定开通行的创建时刻（+30 天）；补登记、续跑都不会延长。
+- 到期时间锚定首次开通行的创建时刻（新行 +ttlHours，已有显式期限保留）；补登记、续跑都不会延长。
 - 明确回滚的事务冲突会自动重试。失败或中断的开通不续跑：后台清理只使用该行记录的用户 ID 和开通撤销凭证，不按邮箱认领账号。清理完成前状态仍为 processing，不需要调用方手动清理。
 - 撤销操作对网络错误、429 和 5xx 指数退避（2 分钟起，上限 15 分钟，最多 6 次）；状态轮询不会绕过退避。永久错误或耗尽次数进入 `cleanup_failed`，仍保留名额等待管理员处理。历史已禁用账号经 IdP 拒绝撤销并按原账号核实后，仅标记业务清理完成并释放名额，不视为撤销成功。超过 15 分钟的中断开通也由 reaper 清理，但不会中断仍在运行的任务。没有撤销凭证的历史开通行仍按原来的测试主体登记与到期清理流程处理。
 - 预加入但从未登录的成员索引（subject = NONE）：邮箱属于测试物料账号（来自 IdP，运营手填的不算）时 reaper 视为测试成员；该账号被清理/到期时一并摘除（仅限测试 workspace），并给开通行打清理标记。
 - 一个邮箱只属于先开通它的 agent；其他 agent 用同一邮箱一律 `not_owned`。
-- 套餐固定 trial，额度固定 100，有效期固定 30 天；不能登记、清理他人主体，不能操作非测试 workspace。
+- 套餐固定 trial，额度固定 100，默认有效期 48 小时，可在开通时缩短；不能登记、清理他人主体，不能操作非测试 workspace。
 - 能力 `test.provision` 只经 `PLATFORM_OPERATOR_TEST_AGENTS` 授给 kind=agent 主体；写进 `PLATFORM_OPERATOR_CAPABILITIES` 会让启动 seed 失败。已登记为 human 的 subject 不能被改成测试 agent。
 
 ## 到期与卡住清理
 
-- 到期 reaper 仍只做非破坏性扫描并告警，不自动删库/删主体；破坏性动作必须由拥有者 agent 调 `test_kit_purge`，或由持 `test.manage` 的运营者在运营台「测试主体」列表点 `purge` 并逐字输入 `purge <subject>`。
+- 默认到期 reaper 只做非破坏性扫描并告警，不自动删库/删主体。未单独批准新清理作业时，破坏性动作必须由拥有者 agent 调 `test_kit_purge`，或由持 `test.manage` 的运营者在运营台「测试主体」列表点 `purge` 并逐字输入 `purge <subject>`。
 - `test-kit:` 来源主体归开出它的 agent 清理；其他 agent 会收到 `not_owned`。`native-chat-test` 等运营台手工登记的 origin 不属于任何 test-kit agent，只能由运营者在运营台处理。
 - purge 一旦开始会持久写 `purge_in_progress`、`purge_step`、`purge_error`；失败不会中止或回滚已完成步骤，重调同一 purge 入口就是幂等续跑。成功删除 `test_subject` 行后这些标记随行消亡。
 - 到期/卡 purge 告警标题只含 subject 前 8 位、workspace slug、purge 步骤与稳定错误码，不含邮箱全文或错误正文；完整清单与运营入口在运营台。未到期但 `purge_in_progress=true` 的主体也会列入“卡 purge”计数，避免 legacy 卡住主体因未到期而隐形。

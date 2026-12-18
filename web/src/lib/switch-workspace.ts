@@ -66,7 +66,7 @@ function decodeBase64UrlJson(value: string): unknown {
   return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
 }
 
-function decodeJwtPayload(token: string | null): Record<string, unknown> | null {
+export function decodeJwtPayload(token: string | null): Record<string, unknown> | null {
   const payload = token?.split(".")[1];
   if (!payload) return null;
   try {
@@ -244,6 +244,7 @@ export function createWorkspaceSwitcher(deps: SwitchDeps): WorkspaceSwitcher {
           role: target.role,
           slug: target.slug,
           name: target.name,
+          onConnected,
         });
         return { ok: true, slug: target.slug };
       }
