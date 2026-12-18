@@ -16,9 +16,10 @@
     sanitizeReturnTo,
   } from "../../lib/auth-embed-protocol";
 
-  let { exchange, onprepare, onready }: {
+  let { exchange, onprepare, onselect, onready }: {
     exchange?: ReturnType<typeof handleCallback>;
     onprepare?: (path: string) => void;
+    onselect?: () => void;
     onready?: (startup: InitialStartup, current: () => boolean, stale: () => void) => void;
   } = $props();
 
@@ -151,7 +152,9 @@
     rows = [];
     verifying = true;
     issue = null;
-    const response = await startup.request({ workspaceSlug: slug });
+    const pending = startup.request({ workspaceSlug: slug });
+    onselect?.();
+    const response = await pending;
     if (disposed) return;
     if (!current() || (response?.kind === "failed" && response.reason === "refresh-failed")) { expire(); return; }
     if (response?.kind === "selected") {

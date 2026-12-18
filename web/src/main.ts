@@ -99,8 +99,10 @@ function mountCallback() {
         exchange,
         onprepare(path: string) {
           activeRumTemplate = webRumRouteTemplate(new URL(path, window.location.origin).pathname);
-          void preload();
+          // 根路径可能只展示选择器，等用户选库再与选库请求并行加载 App。
+          if (path !== "/") void preload();
         },
+        onselect() { void preload(); },
         onready(initialStartup: InitialStartup, current: () => boolean, stale: () => void) {
           if (!current()) { stale(); return; }
           const route = parseRoute(window.location.pathname);
