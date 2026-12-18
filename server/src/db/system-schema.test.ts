@@ -96,13 +96,16 @@ describe("system schema seed", () => {
     await expect(ensureSystemSchema(db, options)).rejects.toThrow("System schema is not ready (version 82)");
     expect(db.queryCalls.map(({ sql }) => sql.trim())).toEqual(["SELECT version FROM _system_schema_version:current;"]);
     const result = await ensureSystemSchema(db, { namespace: "main" });
-    expect(result).toEqual({ fromVersion: 82, toVersion: 90, appliedVersions: [83, 84, 85, 86, 87, 88, 89, 90] });
-    expect(db.queryCalls).toHaveLength(19);
+    expect(result).toEqual({ fromVersion: 82, toVersion: 91, appliedVersions: [83, 84, 85, 86, 87, 88, 89, 90, 91] });
+    expect(db.queryCalls).toHaveLength(21);
     expect(db.queryCalls[3]?.sql).toContain("DEFINE TABLE IF NOT EXISTS exit_intake_slot SCHEMAFULL PERMISSIONS NONE");
     expect(db.queryCalls[3]?.sql).not.toMatch(/\b(?:DELETE|REMOVE|DROP|UPDATE|UPSERT)\b/iu);
     expect(db.queryCalls[4]?.params).toEqual({ version: 83 });
-    expect(await ensureSystemSchema(db, options)).toEqual({ fromVersion: 90, toVersion: 90, appliedVersions: [] });
-    expect(db.queryCalls.slice(19).map(({ sql }) => sql.trim())).toEqual(["SELECT version FROM _system_schema_version:current;"]);
+    expect(db.queryCalls[19]?.sql).toContain("DEFINE TABLE IF NOT EXISTS test_kit_expiry_day SCHEMAFULL PERMISSIONS NONE");
+    expect(db.queryCalls[19]?.sql).not.toMatch(/\b(?:DELETE|REMOVE|DROP|UPDATE|UPSERT)\b/iu);
+    expect(db.queryCalls[20]?.params).toEqual({ version: 91 });
+    expect(await ensureSystemSchema(db, options)).toEqual({ fromVersion: 91, toVersion: 91, appliedVersions: [] });
+    expect(db.queryCalls.slice(21).map(({ sql }) => sql.trim())).toEqual(["SELECT version FROM _system_schema_version:current;"]);
   });
 
   test("upgrades an existing system database through quota migrations and is restart-safe", async () => {
@@ -112,8 +115,8 @@ describe("system schema seed", () => {
 
     expect(firstRun).toEqual({
       fromVersion: 3,
-      toVersion: 90,
-      appliedVersions: Array.from({ length: 87 }, (_, index) => index + 4),
+      toVersion: 91,
+      appliedVersions: Array.from({ length: 88 }, (_, index) => index + 4),
     });
     expect(db.queryCalls.some((call) => call.sql.includes("DEFINE TABLE IF NOT EXISTS platform_operator_temporary_grant "))).toBeTrue();
     expect(db.queryCalls.some((call) => call.sql.includes("DEFINE TABLE IF NOT EXISTS platform_operator_temporary_grant_request "))).toBeTrue();
@@ -166,8 +169,8 @@ describe("system schema seed", () => {
     const secondRun = await ensureSystemSchema(db, { namespace: "main" });
 
     expect(secondRun).toEqual({
-      fromVersion: 90,
-      toVersion: 90,
+      fromVersion: 91,
+      toVersion: 91,
       appliedVersions: [],
     });
     expect(db.queryCalls.slice(callsAfterFirstRun).map((call) => call.sql.trim())).toEqual([

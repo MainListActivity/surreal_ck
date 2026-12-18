@@ -48,11 +48,11 @@ async function schemas(db: Surreal) {
     query: async (sql: string, params?: Record<string, unknown>) => db.query(sql, params).collect(),
   };
   const system = await ensureSystemSchema(client, { namespace: "main" });
-  expect(system.toVersion).toBe(90);
+  expect(system.toVersion).toBe(91);
   const [intake] = await db.query<[{ fields: Record<string, string> }]>("INFO FOR TABLE exit_intake_slot;").collect();
   expect(intake.fields.latest).toContain("record<privacy_request>");
   expect(await ensureSystemSchema(client, { namespace: "main", readinessOnly: true }))
-    .toEqual({ fromVersion: 90, toVersion: 90, appliedVersions: [] });
+    .toEqual({ fromVersion: 91, toVersion: 91, appliedVersions: [] });
   for (const database of ["platform_content", "ws_upgrade"]) {
     await db.query(`DEFINE DATABASE IF NOT EXISTS ${database};`);
     await db.use({ namespace: "main", database });
