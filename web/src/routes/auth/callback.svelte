@@ -30,8 +30,8 @@
   let landing = "";
   let rowSession: ReturnType<typeof createStartupSession>;
   let checking = $state<string | null>(null);
-  function cancelRow(): void {
-    rowSession?.cancel();
+  function cancelRow(reason: "superseded" | "session_changed" | "route_changed" | "caller_abort" | "unmounted" = "superseded"): void {
+    rowSession?.cancel(reason);
     rowSession = undefined;
     checking = null;
   }
@@ -48,8 +48,9 @@
   const current = () => !disposed && startup?.current() === true && path() === landing;
 
   function expire(): void {
-    cancelRow();
-    startup?.cancel();
+    const reason = startup && !startup.current() ? "session_changed" : path() !== landing ? "route_changed" : "caller_abort";
+    cancelRow(reason);
+    startup?.cancel(reason);
     rows = [];
     picker = true;
     verifying = false;
@@ -213,8 +214,8 @@
     document.addEventListener("visibilitychange", checkGeneration);
     return () => {
       disposed = true;
-      cancelRow();
-      startup?.cancel();
+      cancelRow("unmounted");
+      startup?.cancel("unmounted");
       window.removeEventListener("storage", checkGeneration);
       window.removeEventListener("popstate", checkGeneration);
       document.removeEventListener("visibilitychange", checkGeneration);

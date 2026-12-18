@@ -86,3 +86,10 @@ CREATE TABLE IF NOT EXISTS api_metrics_minute (
 );
 CREATE INDEX IF NOT EXISTS idx_api_metrics_minute_ts ON api_metrics_minute(minute_ts);
 CREATE INDEX IF NOT EXISTS idx_api_metrics_minute_release_ts ON api_metrics_minute(release, minute_ts);
+
+-- 浏览器主动结束/未分类网络失败的小计，不等于 Cloudflare 499；只保留最近 7 个 UTC 日期。
+CREATE TABLE IF NOT EXISTS workspace_request_ends (
+  day INTEGER NOT NULL, route TEXT NOT NULL, reason TEXT NOT NULL, phase TEXT NOT NULL,
+  wait_band TEXT NOT NULL, n INTEGER NOT NULL,
+  PRIMARY KEY(day, route, reason, phase, wait_band)
+) WITHOUT ROWID;

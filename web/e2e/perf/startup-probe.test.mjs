@@ -75,3 +75,29 @@ test("production mode cannot accept an automated login hook", async () => {
   assert.deepEqual(await readSample(browser, opts, { onLogin() {} }),
     { ok: false, failedStage: "configuration-or-browser" });
 });
+
+test("选库分段探针收到头和中止分开；不输出请求体、URL、Ray ID 或无响应时的虚构耗时", async () => {
+  const { watchHops } = await import("./workspace-hops.mjs");
+  const events = new EventEmitter(), rows = [];
+  const tracker = watchHops(events, r => rows.push(r));
+  function start(id, path) {
+    events.emit("Network.requestWillBeSent", { requestId: id, wallTime: 10, timestamp: 10, request: {
+      method: "POST", url: "https://l.maplayer.top" + path, postData: "NOT-PUBLIC", headers: { authorization: "NOT-PUBLIC" },
+    } });
+  }
+  start("never-publish", "/api/session/startup-workspace");
+  events.emit("Network.responseReceived", { requestId: "never-publish", timestamp: 11, response: { status: 200,
+    headers: { "Set-Cookie": "NOT-PUBLIC", "cf-ray": "NOT-PUBLIC-SEA", "server-timing": "origin;dur=500.9, edge_upstream;dur=610" },
+    timing: { connectStart: 0, connectEnd: 29, sslStart: 4, sslEnd: 29, sendEnd: 40, receiveHeadersStart: 975 },
+  } });
+  events.emit("Network.loadingFinished", { requestId: "never-publish", timestamp: 11.1 });
+  start("other", "/api/session/startup-workspace");
+  events.emit("Network.loadingFailed", { requestId: "other", timestamp: 25, canceled: true, errorText: "NOT-PUBLIC" });
+  start("no", "/api/private/path?NOT-PUBLIC");
+  assert.equal(tracker.completed(), 2); assert.equal(tracker.pending(), 0);
+  assert.equal(rows[0].edgeColo, "SEA"); assert.equal(rows[0].originHandlerMs, 500.9);
+  assert.equal(rows[0].edgeUpstreamHeadersMs, 610); assert.equal(rows[0].sendToFirstByteMs, 935);
+  assert.equal(rows[1].elapsedMs, 15000); assert.equal(rows[1].edgeColo, null);
+  assert.equal(rows[1].originHandlerMs, null); assert.equal(rows[1].observation, "browser_cancelled");
+  assert.doesNotMatch(JSON.stringify(rows), /NOT-PUBLIC|never-publish|https:/u);
+});

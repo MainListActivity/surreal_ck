@@ -1,3 +1,4 @@
+import { observeListOrSwitch } from "./workspace-request-observation";
 import { checkQuotaResponse } from "./quota/rejection";
 import { hc } from "hono/client";
 import type { AppType } from "@surreal-ck/server/app-type";
@@ -60,7 +61,17 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
       if (token) headers.set("Authorization", `Bearer ${token}`);
     }
 
-    const res = await baseFetch(input, { ...init, headers });
+    const observation = observeListOrSwitch(input, init);
+    let res: Response;
+    try {
+      res = await baseFetch(input, { ...init, headers });
+    } catch (error) {
+      const signal = init.signal ?? (input instanceof Request ? input.signal : undefined);
+      observation?.end(signal?.aborted ? "caller_abort" : "unknown");
+      throw error;
+    } finally {
+      observation?.finish();
+    }
     if (res.status === 401) {
       throw new OidcExpiredError(401);
     }

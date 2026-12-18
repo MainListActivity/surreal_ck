@@ -1,3 +1,5 @@
+import { workspaceRoute, WORKSPACE_END_PATH } from "@surreal-ck/shared/workspace-request-observation";
+import { handleWorkspaceEnd } from "./workspace-request-observation";
 import {
   EDGE_IP_HEADER, MEETING_GUEST_MAX_BYTES, ROSTER_VERIFY_DENIED, ROSTER_VERIFY_MAX_BYTES,
   ROSTER_VERIFY_PATH, publicEntry, publicRateLimited,
@@ -264,7 +266,7 @@ const SPIKE_CHUNKLOAD_THRESHOLD = 3;
 
 // ---- 按路由 API 延迟/错误率采集（发布回归监控）----
 // 隐私与成本约束：只记路由模板（hono 注册模式，非具体 URL）、方法、状态码、TTFB 延迟、release sha；
-// 不记 query/body/用户/工作区标识/IP。每个代理请求一行 D1 写入——写入频率已在 PR 声明。
+// 不记 query/body/用户/工作区标识/IP。当前写分钟直方图，旧逐请求表只作历史对照。
 const API_METRICS_RETENTION_MS = 7 * 24 * 3600 * 1000;
 const API_PERF_REGRESSION_RATIO = 2;
 const API_PERF_REGRESSION_FLOOR_MS = 500;
@@ -280,13 +282,14 @@ interface ApiMetricSample {
   release: string;
 }
 
-function stripObservabilityHeaders(response: Response, forcePrivate = false): { route: string | null; release: string | null; clean: Response } {
+function stripObservabilityHeaders(response: Response, forcePrivate = false, upstreamMs?: number): { route: string | null; release: string | null; clean: Response } {
   const route = response.headers.get("x-sck-route-template");
   const release = response.headers.get("x-sck-release");
-  if (!route && !release && !forcePrivate) return { route: null, release: null, clean: response };
+  if (!route && !release && !forcePrivate && upstreamMs === undefined) return { route: null, release: null, clean: response };
   const headers = new Headers(response.headers);
   headers.delete("x-sck-route-template");
   headers.delete("x-sck-release");
+  if (upstreamMs !== undefined) headers.append("Server-Timing", `edge_upstream;dur=${upstreamMs}`);
   if (forcePrivate) headers.set("Cache-Control", "private, no-store");
   return {
     route,
@@ -631,6 +634,7 @@ export default {
       await env.RUM_D1.prepare("DELETE FROM rum_error WHERE ts < ?").bind(cutoff).run();
       await env.RUM_D1.prepare("DELETE FROM api_metrics WHERE ts < ?").bind(Date.now() - API_METRICS_RETENTION_MS).run();
       await env.RUM_D1.prepare("DELETE FROM api_metrics_minute WHERE minute_ts < ?").bind(Date.now() - API_METRICS_RETENTION_MS).run();
+      await env.RUM_D1.prepare("DELETE FROM workspace_request_ends WHERE day < ?").bind(Math.floor(Date.now() / 86400000) - 6).run();
       const countRows = await env.RUM_D1.prepare("SELECT COUNT(*) AS n FROM rum_vital").all();
       const n = Number((countRows.results[0] as { n?: number } | undefined)?.n ?? 0);
       if (n > RUM_MAX_ROWS) {
@@ -665,6 +669,7 @@ export default {
     // RUM 性能采集上报：第一方端点，隐私硬约束见 shared/src/rum.ts。
     // 校验 strict schema（多余字段即拒）；DNT/GPC 服务端二次检查；
     // 国家码仅取自 cf 对象（不落 IP/UA）；写入 Analytics Engine 后即弃请求体。
+    if (incoming.pathname === WORKSPACE_END_PATH) return handleWorkspaceEnd(request, env);
     if (incoming.pathname === RUM_PATH) {
       return handleRumBeacon(request, env, reportEndpoint);
     }
@@ -747,12 +752,14 @@ export default {
       );
       // WebSocket 升级响应不属于 API 延迟语义，跳过采集也绝不重构其响应体。
       if (proxied.status !== 101) {
-        const { route, release, clean } = stripObservabilityHeaders(proxied, privateStartup);
+        const elapsed = Math.max(0, Date.now() - startedAt);
+        const targeted = workspaceRoute(incoming.pathname, request.method) !== undefined;
+        const { route, release, clean } = stripObservabilityHeaders(proxied, privateStartup, targeted ? elapsed : undefined);
         if (!isSyntheticTraffic(request)) recordApiMetric(env, ctx, {
           route: route ?? "unknown",
           method: request.method,
           status: proxied.status,
-          latencyMs: Date.now() - startedAt,
+          latencyMs: elapsed,
           release: release ?? "unknown",
         });
         return clean;
@@ -769,7 +776,9 @@ export default {
         latencyMs: Date.now() - startedAt,
         release: "unknown",
       });
-      return rateResponse(jsonError(502, "hono-origin-unreachable", undefined, reportEndpoint));
+      const response = rateResponse(jsonError(502, "hono-origin-unreachable", undefined, reportEndpoint));
+      if (workspaceRoute(incoming.pathname, request.method)) response.headers.append("Server-Timing", `edge_upstream_fail;dur=${Math.max(0, Date.now() - startedAt)}`);
+      return response;
     }
   },
 };

@@ -1,0 +1,25 @@
+# 选库等待和 499 的读法
+
+Cloudflare 499 表示下游在边缘完成响应前断开。未登记原因的过去样本不能补分为主动取消或超时。应用的 origin 收到并返回过 200 与浏览器没收到头可以同时成立；不同地区或请求要对齐 UTC 窗口、路由和版本。
+
+* 三个确切方法和路径：POST startup-workspace、POST switch-workspace、GET session/workspaces。收到响应才会有 `Server-Timing: origin;dur=…, edge_upstream;dur=…`；后者是 Worker 发起上游 fetch 到**收到响应头**，并非纯 origin 时间。上游 fetch 失败标为 `edge_upstream_fail`，无 origin 响应不补零。浏览器测到的其余时间含客户端排队、接入、返回路径，不能直接归因给网络；两只秒表的差含上游链路、代理和进入应用处理前的排队，不能拆作数据库等待。无响应头要另对边缘/源站日志，不能反推。
+* D58 之后使用 `api_metrics_minute`，不再写旧 `api_metrics` 原始表；不恢复逐请求写。前者按分钟×路由×版本汇总状态和到头时间（非响应体耗时）；冷 isolate 未刷尾分钟、采集失败及排除合成流量会少计。源站不可达既有桶为 `/*unreachable`。它不是 Cloudflare 下游 499 计数。
+* `workspace_request_ends` 是浏览器观察到的结束原因，不是对边缘 499 的逐笔匹配。受理任务实际开始后：`deadline` 是 15 秒截止；`superseded` 为改选取消单行只读复核；`session_changed`、`route_changed`、`unmounted` 为已知生命周期取消；`pagehide_pending` 只表示离开时未完成（含可恢复的页面）；其他无法识别的失败/中止保留 `unknown/caller_abort`。记录首个观察，不重复发。客户端阻止的双击根本没有网络请求，不是 499。列表和旧的切换发起处不使用 startup 的 15 秒截止。
+* phase 区分等响应头和 startup 已见头但在读正文；后者不能拿来解释“没收到头”。长短只记四档。只保留最近 7 个 UTC 日期，不用地址、账号、URL、令牌或逐请求 ID。DNT/GPC 不报，最多四条/页面，只在异常时发；新端点限流，断网、关页、浏览器丢弃和限量会漏报。不能把浏览器小计除以边缘 499 总数当成精确占比。
+* creditor-announcements/progress 是一次 JSON 读取，不是 SSE。页面和工作区变更会中止请求，单列，不计入选库。
+
+维护者只读查询（不要公开小样本地区标签、原始日志、账号或票据）：
+
+```sql
+SELECT route, sum(count) AS n, sum(b8+b9+b10) AS over_2500ms,
+       datetime(max(minute_ts)/1000,'unixepoch') AS last_utc
+FROM api_metrics_minute WHERE minute_ts >= (unixepoch('now')-172800)*1000
+  AND route IN ('/api/session/startup-workspace','/api/session/switch-workspace','/api/session/workspaces')
+GROUP BY route;
+
+SELECT date(day * 86400,'unixepoch') AS utc_day, route, reason, phase, wait_band, sum(n) AS observations
+FROM workspace_request_ends WHERE day >= CAST(unixepoch('now')/86400 AS INTEGER)-1
+GROUP BY day,route,reason,phase,wait_band;
+```
+
+不同地点各用本地可见 Chromium，从仓库根运行 `node web/e2e/perf/workspace-hops.mjs --guided-test-kit`。只普通登录一次、使用自己获批的合成工作区，不在 CI 中跑身份模式，不保存浏览器状态、截图、响应体或 HAR。结束后按 test-kit 规则清理。匿名 `--public` 只在全新浏览器读一次普通未登录响应，不读业务数据，不代替选库。输出仅有 UTC 开始、固定路由类别、状态、边缘机房缩写和阶段毫秒；没有头就是 null。两地只有匿名证据时，真实跨区选库必须标为未验证。
