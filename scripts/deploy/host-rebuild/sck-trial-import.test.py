@@ -13,7 +13,7 @@ import tempfile
 
 HERE = Path(__file__).parent
 SCRIPT = HERE / "sck-trial-import.py"
-IMAGE = "127.0.0.1:5000/surrealdb-native-quota@sha256:0668c92f87582e77dbc035ebd7352782f82e8e9a46d5e86f86fc803710952935"
+IMAGE = os.environ.get("TRIAL_IMPORT_TEST_IMAGE", "localhost/c5a6-candidate:fcb44d9b")
 CREDS = "/tmp/rb-creds.json"
 SENTINEL = "ZW5jb2RlLXNlbnRpbmVsLW5vLWxlYWstNzM0MQ"
 
@@ -23,6 +23,9 @@ def check(name, cond, detail=""):
     if cond: passed += 1; print(f"  PASS {name}")
     else: failed += 1; print(f"  FAIL {name} {detail}")
 
+PD_BIN = os.environ.get("PD_BINARY", "/tmp/tikv-bin/pd-server")
+TIKV_BIN = os.environ.get("TIKV_BINARY", "/tmp/tikv-bin/tikv-server")
+
 def base_args(scratch, report, extra=()):
     return [sys.executable, str(SCRIPT),
             "--endpoint", "http://127.0.0.1:18001", "--credentials", CREDS,
@@ -30,6 +33,7 @@ def base_args(scratch, report, extra=()):
             "--trial-port", "19300", "--db-pause", "1",
             "--skip-if-active", "nonexistent.service",
             "--fence-file", "/nonexistent-fence", "--host-network",
+            "--pd-bin", PD_BIN, "--tikv-bin", TIKV_BIN,
             "--report", str(report)] + list(extra)
 
 def run(args, env_extra=None, timeout=600):
@@ -61,9 +65,9 @@ r = run(base_args(TMPFS, report))
 out_all = r.stdout + r.stderr + (report.read_text() if report.exists() else "")
 check("特征字符串不出现在 stdout/stderr/报告", SENTINEL not in out_all)
 check("脏库被检出 import-failed", '"import-failed"' in r.stdout)
-check("报出语句序号", '"stmt"' in r.stdout)
 check("报出错误类别 schema-type 或 schema-unknown-field",
       "schema-type" in r.stdout or "schema-unknown-field" in r.stdout)
+check("报出脱敏错误 detail", '"detail"' in r.stdout)
 check("正常库 ws 仍然 ok", '"main/ws", "status": "ok"' in r.stdout.replace('\\"', '"') or '"status": "ok"' in r.stdout)
 # 清理植入
 sql18001("REMOVE TABLE leakt;", db="dirtydb")
@@ -103,11 +107,24 @@ def degraded(endpoint, auth, ns, db, tables):
 ti.upgrade.database_counts = degraded
 import argparse
 args = argparse.Namespace(endpoint="http://127.0.0.1:18001", user="root", password="root",
-                          trial_port=19310, prod_ports=[8000], cpus=0.5, host_network=True, image=IMAGE)
-with tempfile.TemporaryDirectory(dir=TMPFS) as td:
-    res = ti.trial_db(args, "main", "ws", "DEFINE DATABASE ws;", Path(td))
-check("注入行数差异 → count-mismatch", res["status"] == "count-mismatch", res["status"])
-check("差异不含行数据只有表名", "tables" in res and all(isinstance(t, str) for t in res.get("tables", [])))
+                          trial_port=19310, prod_ports=[8000], cpus=0.5, host_network=True, image=IMAGE,
+                          scratch=TMPFS, tikv_tmpfs_mb=6144, inst_password="test-instance-pw",
+                          instance_mem_mb=768, pd_port=24379,
+                          pd_bin=PD_BIN, tikv_bin=TIKV_BIN)
+# tikv 架构后 trial_db 依赖共享集群+实例——in-process 调用须自举（bit-rot 修复：
+# 旧岩石块时代无此依赖，架构转换时本节从未更新）
+cluster = ti.start_tikv_cluster(args)
+try:
+    ti.start_shared_instance(args)
+    deadline_ok = ti.wait_health(f"http://127.0.0.1:{args.trial_port}", timeout=90)
+    check("in-process 共享实例就绪", deadline_ok)
+    with tempfile.TemporaryDirectory(dir=TMPFS) as td:
+        res = ti.trial_db(args, "main", "ws", "DEFINE DATABASE ws;", Path(td))
+    check("注入行数差异 → count-mismatch", res["status"] == "count-mismatch", res["status"])
+    check("差异不含行数据只有表名", "tables" in res and all(isinstance(t, str) for t in res.get("tables", [])))
+finally:
+    subprocess.run(["podman", "rm", "-f", ti.active_container["name"] or ""], capture_output=True)
+    ti.stop_tikv_cluster(cluster)
 ti.upgrade.database_counts = orig
 
 print("== 5) 备份中途开始 → 剩余库停止")

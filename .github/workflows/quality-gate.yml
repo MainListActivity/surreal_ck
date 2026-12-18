@@ -183,6 +183,7 @@ jobs:
           node cloudflare/compat-runtime.test.mjs
           python3 -B scripts/deploy/synth-monitor/sck-test-subject-expiry.test.py
           python3 -B scripts/deploy/host-health/sck-host-health.test.py
+          python3 -B scripts/deploy/host-rebuild/sck-trial-import.unit.test.py
           python3 scripts/deploy/gap-alert/evaluate_main_gap_test.py
           python3 scripts/deploy/gap-alert/deploy_gap_workflow_test.py
           python3 -m unittest discover -s scripts/deploy/maintenance-fence -p "test_fence.py" -v
@@ -198,7 +199,8 @@ jobs:
             scripts/deploy/delivery/surreal-ck-delivery-backup-alert.service \
             scripts/deploy/delivery/surreal-ck-delivery-backup.timer \
             scripts/deploy/host-health/sck-host-health.service \
-            scripts/deploy/host-health/sck-host-health.timer
+            scripts/deploy/host-health/sck-host-health.timer \
+            scripts/deploy/host-rebuild/surreal-ck-trial-import.service
 
       - name: Check read-only backup monitor with rclone v1.53.3
         run: |
