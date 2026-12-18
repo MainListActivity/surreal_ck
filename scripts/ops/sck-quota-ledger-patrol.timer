@@ -1,0 +1,11 @@
+[Unit]
+Description=Quota ledger stuck patrol every 5 minutes
+
+[Timer]
+OnCalendar=*-*-* *:0/5:00 UTC
+AccuracySec=30s
+Persistent=true
+Unit=sck-quota-ledger-patrol.service
+
+[Install]
+WantedBy=timers.target
