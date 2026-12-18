@@ -213,7 +213,7 @@ export default defineConfig({
             includeDependenciesRecursively: false,
           }, {
             name: "workspace-request",
-            test: /\/(?:src\/lib\/(?:api-url|startup-workspace|workspace-read-request)|(?:shared\/src|src\/lib)\/workspace-request-observation)\.ts$/,
+            test: /\/(?:src\/lib\/(?:api-url|startup-workspace|auth-embed-protocol|workspace-read-request)|(?:shared\/src|src\/lib)\/workspace-request-observation)\.ts$/,
             includeDependenciesRecursively: false,
           }],
         },
