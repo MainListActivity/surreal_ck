@@ -74,6 +74,17 @@ def sanitize_error(text):
     return out
 
 
+def sanitize_detail(text, limit=300):
+    """错误原文脱敏：反引号/单双引号包裹的内容（可能含记录值、键、表名外数据）
+    一律置换为占位，保留错误结构（类别、数字、技术 token）。截断防爆报告。"""
+    t = text if isinstance(text, str) else str(text)
+    t = re.sub(r"`[^`]*`", "`‹…›`", t)
+    t = re.sub(r"'[^']*'", "'‹…›'", t)
+    t = re.sub(r'"[^"]*"', '"‹…›"', t)
+    t = re.sub(r"\s+", " ", t).strip()
+    return t[:limit]
+
+
 def assert_no_data_leak(text):
     """导出内容里的行数据绝不应出现在报告/日志。调用方负责与导出原文比对。"""
     return text
@@ -181,6 +192,17 @@ def container(args, name, port, password):
     # 镜像声明 VOLUME /data 与 /logs——不显式覆盖则每次起容器各泄漏一个匿名卷
     # （生产已积累 30 个）。/data 在 tikv 架构下根本不用，16MB 占位即可。
     cmd += ["--tmpfs", "/logs:rw,size=16m", "--tmpfs", "/data:rw,size=16m"]
+    # 与生产 drop-in 相同的非敏感运行参数（native-quota-release-cutover runbook 记载）——
+    # 缺 GRPC_MAX_DECODING 时 tikv 客户端 4MB 上限会让含大值的库导出/重导出失败
+    # （生产实证 company/main 单值 5.7MB），演练必须测生产同参数路径。
+    # encoding 同样必须提：单值 >4MB 的写入经单个 mutation 提交，encoding
+    # 超限即「commit outcome unknown」（演练机因果实证 4194304 失败/16MB 成功）。
+    # 注意：生产 drop-in 模板只见 decoding——encoding 是否在生产 env-file 里
+    # 设置未知，若未设则生产恢复路径对 >4MB 单值库同样不可恢复（已报维护者）。
+    cmd += ["--env", "SURREAL_VM_QUANTUM=16",
+            "--env", "SURREAL_EXPORT_BATCH_SIZE=8",
+            "--env", "SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE=16777216",
+            "--env", "SURREAL_TIKV_GRPC_MAX_ENCODING_MESSAGE_SIZE=16777216"]
     cmd += [args.image, "start", f"tikv://127.0.0.1:{args.pd_port}", "--log", "warn", "--no-banner",
             "--bind", f"127.0.0.1:{port}",
             "--no-defaults", "--user", "trial", "--pass", password]
@@ -406,6 +428,24 @@ def start_shared_instance(args):
     active_container["name"] = name
 
 
+def rebuild_tikv(args, cluster_holder):
+    """整套重建 tikv 集群+共享实例。用途：a) 失败库的部分写入占住 tmpfs——
+    TiKV 删除只是逻辑标记，rocksdb compaction 不保证及时归还空间，唯一确定的
+    彻底清场是重建；b) 库前空间低于下限时的自愈（一次），避免一库失败拖垮整轮。
+    成本约 10 秒级，远低于库间 db_pause 轮次。"""
+    trial_ep = f"http://127.0.0.1:{args.trial_port}"
+    subprocess.run(["podman", "rm", "-f", active_container["name"] or ""],
+                   capture_output=True)
+    active_container["name"] = None
+    if cluster_holder.get("cluster"):
+        stop_tikv_cluster(cluster_holder["cluster"])
+    cluster_holder["cluster"] = start_tikv_cluster(args)
+    start_shared_instance(args)
+    if not wait_health(trial_ep, timeout=90):
+        raise SystemExit("重建后共享隔离实例 90 秒未就绪——中止整轮")
+    print(json.dumps({"tikv_cluster": "rebuilt"}), flush=True)
+
+
 def wait_health(url, timeout=60):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -538,34 +578,26 @@ def trial_db(args, ns, db, ddl, workdir):
                           rows=sum(expect.values()), tables=len(expect))
             return result
         except Exception as bulk_err:
+            # 不逐条回放——大库回放几十万条语句是之前 82 分钟轮次的来源之一。
+            # 报告带脱敏错误原文：http_transfer 的 RuntimeError 刻意不含细节
+            # （stderr 日志受保护），从日志提取服务端错误行再脱敏。
             result["bulk_error_category"] = classify_error(str(bulk_err))
-        # 整灌半途失败会留下部分状态——清掉命名空间重建再回放，否则全是 already-exists 噪声
-        wipe_namespaces(trial_ep, password)
-        sql_query(trial_ep, "trial", password, f"DEFINE NAMESPACE {upgrade.identifier(ns)};")
-        sql_query(trial_ep, "trial", password, f"DEFINE DATABASE {upgrade.identifier(db)};", ns=ns)
-        # 逐条回放只用于定位第一批失败：50 条失败或 5 分钟到即停，报「已定位部分失败」。
-        # 流式分句——整份读入内存曾是 service cgroup 爆内存的来源之一。
-        failures = []
-        truncated = False
-        replay_started = time.monotonic()
-        stmts_seen = 0
-        for idx, stmt in enumerate(iter_statements(restore)):
-            stmts_seen = idx + 1
-            if len(failures) >= 50 or time.monotonic() - replay_started > 300:
-                truncated = True
+            detail = sanitize_detail(str(bulk_err))
+            raw_log = ""
+            for logcand in sorted(restore.parent.glob("*.import.stderr.log")):
+                try:
+                    # 服务端错误行通常在末尾——取最后 1500 字符脱敏
+                    raw_log = logcand.read_text(errors="replace")[-1500:]
+                    detail = sanitize_detail(raw_log)
+                except Exception:
+                    pass
                 break
-            try:
-                res = sql_query(trial_ep, "trial", password, stmt.decode("utf-8", "replace"), ns=ns, db=db)
-                bad = [x for x in res if x["status"] != "OK"]
-                if bad:
-                    err = str(bad[0].get("result", ""))
-                    failures.append({"stmt": idx, "category": classify_error(err), **sanitize_error(err)})
-            except Exception as e:
-                failures.append({"stmt": idx, "category": classify_error(str(e)), **sanitize_error(str(e))})
-        result.update(status="import-failed", failures=failures[:20], failure_count=len(failures),
-                      replay_truncated=truncated, stmts_replayed=stmts_seen,
-                      note="已定位部分失败" if truncated else "全部语句已回放")
-        return result
+            result.update(status="import-failed", detail=detail)
+            # schema 类定位信息（field/table/expected）是结构元数据不是行数据——
+            # 从原文提取结构化字段，与脱敏原文互补（dirtydb 实证：否则只剩占位符）
+            result.update(sanitize_error(raw_log or str(bulk_err)))
+            result["bulk_error_category"] = classify_error(raw_log or str(bulk_err))
+            return result
     finally:
         # 库间清场：给下一库留空实例。清不干净不遮掩——下一库的复核会中止报出。
         try:
@@ -716,10 +748,11 @@ def main():
         initial_volumes = set()
     # 临时 TiKV 集群（rocksdb 有累计 ~130MB 服务端死锁且非生产路径）——
     # 起不来则整轮无法测：中止并非零退出（OnFailure 告警）。
-    cluster = start_tikv_cluster(args)
-    # 注册必须先于任何可能失败的语句——集群是子进程，泄漏会占住端口毒化下一轮
-    atexit.register(stop_tikv_cluster, cluster)
-    print(json.dumps({"tikv_cluster": "up", "dir": str(cluster["dir"])}), flush=True)
+    cluster_holder = {"cluster": start_tikv_cluster(args)}
+    # 注册必须先于任何可能失败的语句——集群是子进程，泄漏会占住端口毒化下一轮；
+    # holder 模式：重建后 atexit 停的是当前集群而非初始引用
+    atexit.register(lambda: stop_tikv_cluster(cluster_holder["cluster"]) if cluster_holder.get("cluster") else None)
+    print(json.dumps({"tikv_cluster": "up", "dir": str(cluster_holder["cluster"]["dir"])}), flush=True)
     if args.trial_port in args.prod_ports:
         raise SystemExit(PROD_FORBID_NOTE)
     start_shared_instance(args)
@@ -732,6 +765,7 @@ def main():
     root = sql_query(args.endpoint, args.user, args.password, "INFO FOR ROOT")[0]["result"]
     report = {"status": "ok", "dbs": [], "started": time.time()}
     failures = 0
+    space_rebuild_tried = False
     term_received["overdue"] = False
     for ns in root["namespaces"]:
         nsinfo = sql_query(args.endpoint, args.user, args.password, "INFO FOR NAMESPACE", ns=ns)[0]["result"]
@@ -759,11 +793,22 @@ def main():
             if headroom is not None:
                 free_mb = min(free_mb, max(0, headroom - 128))  # 128MB 进程余量
             if free_mb < args.min_free_mb:
-                r = {"db": f"{ns}/{db}", "status": "skipped",
-                     "reason": f"tmpfs 可用 {free_mb}MB 低于下限 {args.min_free_mb}MB"}
-                report["dbs"].append(r)
-                print(json.dumps(r, ensure_ascii=False), flush=True)
-                continue
+                # 先整套重建自愈一次——多数占用是前序库写入的 TiKV 数据
+                # （删除只是逻辑标记，compaction 不保证归还），重建是唯一确定的清场
+                if not space_rebuild_tried:
+                    space_rebuild_tried = True
+                    print(json.dumps({"tikv_cluster": "rebuild-for-space", "free_mb": free_mb}), flush=True)
+                    rebuild_tikv(args, cluster_holder)
+                    free_mb = shutil.disk_usage(args.scratch).free // (1024 * 1024)
+                    headroom = cgroup_headroom_mb()
+                    if headroom is not None:
+                        free_mb = min(free_mb, max(0, headroom - 128))
+                if free_mb < args.min_free_mb:
+                    r = {"db": f"{ns}/{db}", "status": "skipped",
+                         "reason": f"tmpfs 可用 {free_mb}MB 低于下限 {args.min_free_mb}MB（重建后仍不足）"}
+                    report["dbs"].append(r)
+                    print(json.dumps(r, ensure_ascii=False), flush=True)
+                    continue
             # 枚举后被删的库：执行前复核存在，消失则归档跳过
             if db not in sql_query(args.endpoint, args.user, args.password, "INFO FOR NAMESPACE", ns=ns)[0]["result"].get("databases", {}):
                 continue
@@ -773,6 +818,16 @@ def main():
             if r["status"] not in ("ok", "skipped", "skipped-too-large", "deferred"):
                 failures += 1
             print(json.dumps(r, ensure_ascii=False), flush=True)
+            # 失败库的部分写入占住 TiKV/tmpfs——逻辑删除不可靠归还，整套重建
+            # 是唯一确定的彻底清场；一库失败绝不允许拖垮整轮（生产实证 94 库连坐）
+            if r["status"] not in ("ok", "skipped", "skipped-too-large", "deferred"):
+                try:
+                    rebuild_tikv(args, cluster_holder)
+                    space_rebuild_tried = False  # 失败重建已清场——空间自愈机会复位
+                except SystemExit:
+                    raise
+                except Exception as rb_err:
+                    print(json.dumps({"warning": "rebuild-failed", "detail": str(rb_err)[:200]}), flush=True)
             time.sleep(args.db_pause)
         if report.get("mutex_stopped"):
             break

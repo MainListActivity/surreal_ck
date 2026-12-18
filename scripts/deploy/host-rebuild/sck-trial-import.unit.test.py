@@ -211,3 +211,46 @@ class TestSigtermSemantics(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class TestSanitizeDetail(unittest.TestCase):
+    """错误原文脱敏：引号内容全置换，结构保留。"""
+
+    def test_quoted_content_redacted(self):
+        out = trial.sanitize_detail("transaction failed for key 'secret-value-123' in table `users`")
+        self.assertNotIn("secret-value-123", out)
+        self.assertNotIn("users", out)
+        self.assertIn("transaction failed", out)
+
+    def test_grpc_error_structure_kept(self):
+        out = trial.sanitize_detail("decoded message length too large: found 5727920 bytes, the limit is: 4194304 bytes")
+        self.assertIn("5727920", out)
+        self.assertIn("4194304", out)
+
+    def test_truncated_at_limit(self):
+        out = trial.sanitize_detail("x" * 500)
+        self.assertLessEqual(len(out), 300)
+
+
+class TestContainerGrpcEnvs(unittest.TestCase):
+    """隔离实例必须携带生产对齐的 gRPC 上限——缺失则 >4MB 单值库不可恢复。"""
+
+    def test_container_carries_grpc_limits(self):
+        import subprocess as sp
+        captured = {}
+
+        def fake_run(cmd, **kw):
+            captured["cmd"] = cmd
+
+            class R:
+                returncode = 0
+                stderr = ""
+            return R()
+
+        args = type("A", (), {"instance_mem_mb": 768, "cpus": 0.5,
+                              "pd_port": 24379, "image": "img"})()
+        with unittest.mock.patch.object(trial.subprocess, "run", side_effect=fake_run):
+            trial.container(args, "n", 19300, "pw")
+        cmd = captured["cmd"]
+        self.assertIn("SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE=16777216", cmd)
+        self.assertIn("SURREAL_TIKV_GRPC_MAX_ENCODING_MESSAGE_SIZE=16777216", cmd)

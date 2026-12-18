@@ -941,12 +941,25 @@ def import_database_chunked(endpoint, auth, namespace, database, source,
     def flush_chunk(body, seq):
         part = chunk_dir / f".chunked-import-{os.getpid()}-{seq}.surql"
         part.write_bytes(b"OPTION IMPORT;\n" + body)
+        logname = chunk_dir / (part.name + ".import.stderr.log")
         try:
-            http_transfer(endpoint, auth, namespace, database, part, importing=True)
+            try:
+                http_transfer(endpoint, auth, namespace, database, part, importing=True)
+            except Exception:
+                # 失败块的服务端错误日志是定位唯一素材——保留到源文件旁
+                # （调用方脱敏提取后决定去向），不要随清理消失
+                if logname.exists():
+                    preserved = chunk_dir / (source.name + ".import.stderr.log")
+                    try:
+                        preserved.unlink(missing_ok=True)
+                        logname.rename(preserved)
+                    except Exception:
+                        pass
+                raise
         finally:
             part.unlink(missing_ok=True)
             # http_transfer 的错误日志排他创建——逐块清掉避免影响下一块
-            chunk_dir.joinpath(part.name + ".import.stderr.log").unlink(missing_ok=True)
+            logname.unlink(missing_ok=True)
 
     for stmt in stmts:
         # /import 流要求且只要求首条是 OPTION IMPORT——流内再出现即 400。
