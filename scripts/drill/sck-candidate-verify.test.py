@@ -110,5 +110,55 @@ class TestCandidateVerify(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
 
 
+class TestNewConfigCoverage(unittest.TestCase):
+    """新增配置项覆盖检查：假二进制=含 clap 连写 blob 的文本文件（strings 可读）。"""
+
+    def make_bin(self, directory, name, blob):
+        path = Path(directory) / name
+        path.write_text("#!/bin/sh\n# blob filler\n" + blob + "\n")
+        path.chmod(0o755)
+        return str(path)
+
+    def run_nc(self, cand, base, env_text):
+        import subprocess as sp
+        d = tempfile.mkdtemp()
+        envf = Path(d) / "prod.env"
+        envf.write_text(env_text)
+        # 直接调用脚本的函数级逻辑太重——走整脚本最低成本路径不可行（需全套资产），
+        # 改为直接 import 模块调 check_new_config。
+        sys.path.insert(0, str(HERE))
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("verify", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.RESULTS.clear()
+        return mod.check_new_config(cand, base, str(envf)), [r for r in mod.RESULTS]
+
+    def test_mutation_detected_and_missing_fails(self):
+        d = tempfile.mkdtemp()
+        base = self.make_bin(d, "base", "tikv_keyspacetikv_gc_enabledtikv_sole_catalog_writeru")
+        cand = self.make_bin(d, "cand", "tikv_keyspacetikv_mutation_size_limittikv_gc_enabledtikv_sole_catalog_writeru")
+        ok, results = self.run_nc(cand, base, "SURREAL_TIKV_GC_ENABLED=1\n")
+        self.assertFalse(ok)
+        item, _, reason = results[-1]
+        self.assertEqual(item, "new_config")
+        self.assertIn("SURREAL_TIKV_MUTATION_SIZE_LIMIT", reason)
+
+    def test_mutation_present_passes(self):
+        d = tempfile.mkdtemp()
+        base = self.make_bin(d, "base", "tikv_keyspacetikv_gc_enabledtikv_sole_catalog_writeru")
+        cand = self.make_bin(d, "cand", "tikv_keyspacetikv_mutation_size_limittikv_gc_enabledtikv_sole_catalog_writeru")
+        ok, _ = self.run_nc(cand, base, "SURREAL_TIKV_MUTATION_SIZE_LIMIT=16777216\n")
+        self.assertTrue(ok)
+
+    def test_glue_artifact_not_flagged(self):
+        # sole_catalog_writer 后的粘合尾巴（u/nextword）不应误报
+        d = tempfile.mkdtemp()
+        base = self.make_bin(d, "base", "tikv_sole_catalog_writerxyzabc")
+        cand = self.make_bin(d, "cand", "tikv_sole_catalog_writeru")
+        ok, results = self.run_nc(cand, base, "")
+        self.assertTrue(ok, str(results))
+
+
 if __name__ == "__main__":
     unittest.main()

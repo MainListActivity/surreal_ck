@@ -12,6 +12,10 @@
                    auth_revocation/catalog_mode/fix_environment_config 全 true，version 含 release+短 sha
 8. tikv_scheme     （运行时）tikv://  scheme 被接受——进程不报不支持的后端，
                    失败只能是 PD 连接层（证明编译进 tikv backend）
+9. new_config     （可选）候选相对基线二进制新增的 SURREAL_* 配置项，必须都在
+                   生产 env 文件里有对应值——v3 的 MUTATION_SIZE_LIMIT  default 8MiB
+                   差点把生产 15MB 单值打回，此项就是那个教训的固化。
+                   需 --baseline-binary 与 --prod-env；不给则跳过不算失败。
 
 用法：
   python3 sck-candidate-verify.py --assets <目录或tar> [--expect-sha <40hex>] [--skip-runtime]
@@ -189,6 +193,93 @@ def check_static(assets, expect_sha):
     return ok_all
 
 
+def help_env_vars(binary):
+    """提取二进制引入的配置项对应的 env 变量名集合（大写 SURREAL_ 形式）。
+
+    三条证据通道并集（实证缺一不可）：
+    - `start --help` 文本里的 SURREAL_ 字面量（普通 clap env 绑定）
+    - 二进制 strings 里的 SURREAL_ 字面量（代码内 env::var 直读）
+    - clap flag id 连写 blob 的切分：fork 的 tikv 配置族 env 名由 clap 运行时拼出，
+      二进制里既不在 help 也不是字面量（实证：ENCODING/MUTATION 都搜不到全名），
+      但 flag id（如 tikv_mutation_size_limit）存在于连写 blob——
+      按 `tikv` 前缀切分还原，映射为 SURREAL_<FLAG大写>。
+      切分伪影在基线/候选 diff 中相互抵消；残留伪影最多导致多查一项生产 env。
+    """
+    import re
+    try:
+        out = subprocess.run([binary, "start", "--help"], capture_output=True, text=True, timeout=30)
+        text = out.stdout + out.stderr
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise RuntimeError(f"help 执行失败: {e}")
+    names = set(re.findall(r"SURREAL_[A-Z0-9_]+", text))
+    try:
+        raw = subprocess.run(["strings", binary], capture_output=True, text=True, timeout=120).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        raw = ""
+    names |= set(re.findall(r"SURREAL_[A-Z0-9_]+", raw))
+    for blob in re.findall(r"tikv_[a-z0-9_]{4,}", raw):
+        for piece in re.split(r"(?=tikv_)", blob):
+            if re.fullmatch(r"tikv_[a-z0-9_]+", piece or ""):
+                names.add("SURREAL_" + piece.upper())
+    return names
+
+
+def binary_raw_strings(binary):
+    try:
+        return subprocess.run(["strings", binary], capture_output=True, text=True, timeout=120).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def truly_new(token, baseline_raw):
+    """token 在基线二进制里完全不存在才算新增——连写 blob 的粘合伪影通过
+    逐级截到最后一个下划线边界消解：若任一截短形态是基线 strings 的子串，
+    说明真身 flag 在基线已存在，差异只是粘合尾巴。"""
+    cur = token
+    while len(cur) > 12:
+        if cur in baseline_raw:
+            return False
+        idx = cur.rfind("_")
+        if idx < 8:
+            break
+        cur = cur[:idx]
+    return True
+
+
+def check_new_config(cand_binary, baseline_binary, prod_env):
+    """候选引入的新配置项都要在生产配置里有对应值。"""
+    try:
+        cand = help_env_vars(cand_binary)
+        base = help_env_vars(baseline_binary)
+    except RuntimeError as e:
+        report("new_config", False, str(e))
+        return False
+    baseline_raw = binary_raw_strings(baseline_binary)
+    # 范围限定 SURREAL_TIKV_ 存储族——生产关键的写入/存储行为都在这个族里
+    # （8MiB mutation 预检事故就在此族）；诊断类开关（如 VM_LEAF）不配值无生产影响，
+    # 且 strings 连写粘合无法可靠还原其全名，纳入只会制造噪声。
+    new_vars = sorted(v for v in (cand - base)
+                      if v.startswith("SURREAL_TIKV_")
+                      and truly_new(v, baseline_raw)
+                      and truly_new(v.lower().replace("surreal_", "", 1), baseline_raw))
+    if not new_vars:
+        report("new_config", True, "候选无新增配置项")
+        return True
+    prod_text = open(prod_env).read()
+    missing = [v for v in new_vars if not re_search_var(prod_text, v)]
+    ok = not missing
+    report("new_config", ok,
+           f"新增 {len(new_vars)} 项全部在生产配置有值" if ok else
+           f"新增项 {missing} 在生产 env 无对应值（全部新增: {new_vars}）")
+    return ok
+
+
+def re_search_var(text, var):
+    import re
+    return re.search(rf"^{re.escape(var)}\s*=", text, re.M) is not None or \
+        re.search(rf"^export\s+{re.escape(var)}\s*=", text, re.M) is not None
+
+
 def start_instance(binary, port, storage, log):
     proc = subprocess.Popen([binary, "start", "--user", "root", "--pass", "root",
                              "--bind", f"127.0.0.1:{port}", storage],
@@ -280,6 +371,8 @@ def main():
     ap.add_argument("--assets", required=True, help="候选资产目录或 tar/tar.gz")
     ap.add_argument("--expect-sha", default=None, help="期望的 40hex 提交")
     ap.add_argument("--skip-runtime", action="store_true", help="只做静态核对，不起实例")
+    ap.add_argument("--baseline-binary", default=None, help="基线（生产现役）二进制路径")
+    ap.add_argument("--prod-env", default=None, help="生产共享 env 文件路径")
     args = ap.parse_args()
 
     src = Path(args.assets)
@@ -300,6 +393,31 @@ def main():
         receipt = json.loads((assets / "native-quota-release-candidate.json").read_text()) \
             if (assets / "native-quota-release-candidate.json").is_file() else None
         ok = check_static(assets, args.expect_sha)
+        if args.baseline_binary and args.prod_env:
+            tmpd = Path(tempfile.mkdtemp(prefix="cand-bin-"))
+            try:
+                tgz = assets / "surreal-native-quota.linux-amd64.tgz"
+                binfb = assets / "surreal-native-quota.linux-amd64.bin"
+                if tgz.is_file():
+                    with tarfile.open(tgz) as tf:
+                        tf.extractall(tmpd, filter="data")
+                    cb = next(tmpd.rglob("surreal*"), None)
+                    cand_bin = str(cb) if cb else None
+                elif binfb.is_file():
+                    cand_bin = str(tmpd / "surreal")
+                    shutil.copy(binfb, cand_bin)
+                else:
+                    cand_bin = None
+                if cand_bin and os.path.isfile(cand_bin):
+                    os.chmod(cand_bin, 0o755)
+                    ok = check_new_config(cand_bin, args.baseline_binary, args.prod_env) and ok
+                else:
+                    report("new_config", False, "候选 amd64 二进制缺失")
+                    ok = False
+            finally:
+                shutil.rmtree(tmpd, ignore_errors=True)
+        else:
+            report("new_config", True, "未提供 --baseline-binary/--prod-env，跳过（不算失败）")
         if not args.skip_runtime and receipt is not None:
             ok = check_runtime(assets, receipt) and ok
         elif not args.skip_runtime:
