@@ -195,9 +195,14 @@ def container(args, name, port, password):
     # 与生产 drop-in 相同的非敏感运行参数（native-quota-release-cutover runbook 记载）——
     # 缺 GRPC_MAX_DECODING 时 tikv 客户端 4MB 上限会让含大值的库导出/重导出失败
     # （生产实证 company/main 单值 5.7MB），演练必须测生产同参数路径。
+    # encoding 同样必须提：单值 >4MB 的写入经单个 mutation 提交，encoding
+    # 超限即「commit outcome unknown」（演练机因果实证 4194304 失败/16MB 成功）。
+    # 注意：生产 drop-in 模板只见 decoding——encoding 是否在生产 env-file 里
+    # 设置未知，若未设则生产恢复路径对 >4MB 单值库同样不可恢复（已报维护者）。
     cmd += ["--env", "SURREAL_VM_QUANTUM=16",
             "--env", "SURREAL_EXPORT_BATCH_SIZE=8",
-            "--env", "SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE=16777216"]
+            "--env", "SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE=16777216",
+            "--env", "SURREAL_TIKV_GRPC_MAX_ENCODING_MESSAGE_SIZE=16777216"]
     cmd += [args.image, "start", f"tikv://127.0.0.1:{args.pd_port}", "--log", "warn", "--no-banner",
             "--bind", f"127.0.0.1:{port}",
             "--no-defaults", "--user", "trial", "--pass", password]
