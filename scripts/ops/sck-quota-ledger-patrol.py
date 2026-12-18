@@ -118,10 +118,9 @@ def alerts(confirmed, now):
                 "database": f"main/{db}",
                 "ledger": {"state": info["state"], "usage_trusted": info["usage_trusted"]},
                 "first_seen": info["first_seen"],
-                "recovery": f"REBUILD QUOTA ON DATABASE `{db}`;",
-                "note": "人工核对后执行恢复语句；本巡检只读不自动修复。"
-                        "注意：fcb44d9 演练实证——卡死态下 REBUILD 本身被 quota_ledger_unavailable "
-                        "拒绝，恢复可能依赖新版本引擎的接管逻辑，执行前先核对版本行为",
+                "recovery": "现版 fcb44d9 不能用 REBUILD 恢复；测试库按开通失败清理，正式库联系数据库负责人",
+                "note": "drill 实证：卡死态下 REBUILD/REDEFINE 均被 quota_ledger_unavailable 拒绝。"
+                        "本巡检只读不自动修复；恢复路径待数据库负责人给出现版手工方案",
             },
             "occurred_at": now.isoformat().replace("+00:00", "Z"),
         }

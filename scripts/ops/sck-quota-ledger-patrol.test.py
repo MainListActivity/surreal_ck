@@ -96,8 +96,7 @@ class AlertTest(unittest.TestCase):
         self.assertEqual(len(result), 1)
         alert = result[0]
         self.assertEqual(alert["severity"], "warning")
-        self.assertEqual(alert["detail"]["recovery"],
-                         "REBUILD QUOTA ON DATABASE `ws_48347b78c83a`;")
+        self.assertIn("不能用 REBUILD 恢复", alert["detail"]["recovery"])
         self.assertIn("ws_48347b78c83a", alert["title"])
         self.assertEqual(alert["key"], "quota-ledger-stuck:ws_48347b78c83a:2026-12-18")
 
