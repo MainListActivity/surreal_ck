@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { ErrorResponse, ErrorTimeout, OidcClient } from "oidc-client-ts";
-import { createAuthClient, invalidateRenewal, createOidcUserManagerSettings, isSignInTemporarilyUnavailable, parseUserFromToken } from "./auth";
+import { createAuthClient, createCkInteractiveRedirectSettings, invalidateRenewal, createOidcUserManagerSettings, isSignInTemporarilyUnavailable, parseUserFromToken } from "./auth";
 import { selectLocale } from "./i18n/locale";
 
 /** 测试用 JWT 整形（refresh 需从 access token 解 sub 锁原身份）。 */
@@ -67,6 +67,107 @@ describe("OIDC SPA auth client", () => {
     expect(settings?.requestTimeoutInSeconds).toBe(15);
     expect(settings?.loadUserInfo).toBe(false);
     expect(settings?.client_secret).toBeUndefined();
+  });
+
+  describe("published ck top-level sign-in", () => {
+    const origin = "https://l.maplayer.top";
+    const issuer = "https://o.maplayer.top/t/ck";
+    const env = {
+      VITE_API_BASE_URL: "/",
+      VITE_OIDC_AUDIENCE: "https://auth.maplayer.top",
+      VITE_OIDC_CLIENT_ID: "fixture-public-client",
+      VITE_OIDC_ISSUER: issuer,
+      VITE_OIDC_REDIRECT_URI: origin + "/auth/callback",
+    };
+
+    test("only the authorization endpoint changes and the original SDK reads the same state and PKCE verifier", async () => {
+      const input = { env, origin, storage: memoryStorage() };
+      const regular = createOidcUserManagerSettings(input)!;
+      const foreground = createCkInteractiveRedirectSettings({ ...input, topLevel: true })!;
+      expect(foreground.metadata).toEqual({
+        ...regular.metadata,
+        authorization_endpoint: "https://auth.maplayer.top/api/t/ck/authorize",
+      });
+      expect(regular.metadata?.authorization_endpoint).toBe(issuer + "/authorize");
+      expect(foreground.authority).toBe(regular.authority);
+      expect(foreground.client_id).toBe(regular.client_id);
+      expect(foreground.redirect_uri).toBe(regular.redirect_uri);
+      expect(foreground.silent_redirect_uri).toBe(regular.silent_redirect_uri);
+      expect(foreground.client_secret).toBeUndefined();
+
+      const originalClient = new OidcClient(regular);
+      const directClient = new OidcClient(foreground);
+      const request = await directClient.createSigninRequest({
+        request_type: "si:r", state: { returnTo: "/workspace" }, ui_locales: "zh-CN", nonce: "fixture-optional-nonce",
+      });
+      const actual = new URL(request.url);
+      expect(actual.origin + actual.pathname).toBe("https://auth.maplayer.top/api/t/ck/authorize");
+      expect(actual.searchParams.get("scope")).toBe(regular.scope);
+      expect(actual.searchParams.get("code_challenge_method")).toBe("S256");
+      expect(actual.searchParams.get("nonce")).toBe("fixture-optional-nonce");
+      expect(actual.searchParams.get("ui_locales")).toBe("zh-CN");
+      expect(actual.searchParams.get("audience")).toBe(env.VITE_OIDC_AUDIENCE);
+      const callback = new URL(env.VITE_OIDC_REDIRECT_URI);
+      callback.searchParams.set("state", actual.searchParams.get("state")!);
+      callback.searchParams.set("code", "fixture-only");
+      const { state } = await originalClient.readSigninResponseState(callback.href, true);
+      expect(state.authority).toBe(issuer);
+      expect(state.data).toEqual({ returnTo: "/workspace" });
+      expect(state.nonce).toBe("fixture-optional-nonce");
+      const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(state.code_verifier));
+      expect(actual.searchParams.get("code_challenge")).toBe(Buffer.from(hash).toString("base64url"));
+      await expect(originalClient.readSigninResponseState(callback.href, true)).rejects.toThrow();
+    });
+
+    test("embedding, other app origins, tenants, callbacks, audiences and external token proxies keep the old entry", () => {
+      const input = { env, origin, storage: memoryStorage(), topLevel: true };
+      const alternatives = [
+        { ...input, topLevel: false },
+        { ...input, origin: "http://l.maplayer.top" },
+        { ...input, origin: "https://self-hosted.example.test" },
+        { ...input, env: { ...env, VITE_OIDC_ISSUER: "https://o.maplayer.top/t/company" } },
+        { ...input, env: { ...env, VITE_OIDC_ISSUER: "https://idp.example.test" } },
+        { ...input, env: { ...env, VITE_OIDC_REDIRECT_URI: "https://l.maplayer.top/silent-callback.html" } },
+        { ...input, env: { ...env, VITE_OIDC_AUDIENCE: "https://other.example.test" } },
+        { ...input, env: { ...env, VITE_API_BASE_URL: "https://api.example.test" } },
+        { ...input, env: { ...env, VITE_OIDC_CLIENT_ID: "" } },
+      ];
+      for (const alternativesInput of alternatives) {
+        expect(createCkInteractiveRedirectSettings(alternativesInput)).toBeUndefined();
+      }
+    });
+
+    test("ordinary login uses the selected manager; recovery and forced login retain the original one", async () => {
+      const calls: string[] = [];
+      const auth = createAuthClient({
+        storage: memoryStorage(),
+        userManager: { async signinRedirect(args) { calls.push("legacy:" + (args?.prompt ?? "normal")); } },
+        interactiveRedirectManager: () => ({
+          async signinRedirect(args) {
+            expect(args?.state).toEqual({ returnTo: "/workspace" });
+            calls.push("direct");
+          },
+        }),
+      });
+      await auth.login("/workspace", { preferCkInteractiveEndpoint: true });
+      await auth.login("/workspace");
+      await auth.login("/workspace", { preferCkInteractiveEndpoint: true, force: true });
+      await auth.login("/workspace", { preferCkInteractiveEndpoint: true, bypassLocalSession: true });
+      expect(calls).toEqual(["direct", "legacy:normal", "legacy:login", "legacy:normal"]);
+    });
+
+    test("a direct sign-in start error is not followed by a second automatic authorization request", async () => {
+      let fallbackCalls = 0;
+      const auth = createAuthClient({
+        storage: memoryStorage(),
+        userManager: { async signinRedirect() { fallbackCalls++; } },
+        interactiveRedirectManager: () => ({
+          async signinRedirect() { throw new Error("fixture start offline"); },
+        }),
+      });
+      await expect(auth.login("/workspace", { preferCkInteractiveEndpoint: true })).rejects.toThrow("fixture start offline");
+      expect(fallbackCalls).toBe(0);
+    });
   });
 
   test("从 sessionStorage 恢复 access token 和过期时间", () => {
