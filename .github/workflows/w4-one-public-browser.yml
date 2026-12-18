@@ -1,0 +1,53 @@
+name: W4 one-shot public workspace transport control
+on:
+  push:
+    branches: ["dot/w4-one-public-browser-1218"]
+    paths: [".github/workflows/w4-one-public-browser.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: dot-w4-one-public-browser-1218
+  cancel-in-progress: false
+jobs:
+  sample:
+    if: github.run_attempt == 1 && github.repository == 'MainListActivity/surreal_ck' && github.ref == 'refs/heads/dot/w4-one-public-browser-1218'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install locked Chromium
+        run: |
+          set -euo pipefail
+          corepack enable
+          corepack prepare pnpm@10.32.1 --activate
+          pnpm install --frozen-lockfile --filter @surreal-ck/web...
+          pnpm --filter @surreal-ck/web exec playwright install --with-deps --only-shell chromium
+      - name: One unauthenticated Chromium read, no credentials or artifacts
+        env:
+          DEADLINE: "2026-12-18T02:25:00.056Z"
+        run: |
+          set -euo pipefail
+          if [ "$(date -u +%s)" -ge "$(date -ud "$DEADLINE" +%s)" ]; then echo 'window expired, no sample'; exit 1; fi
+          cat > web/e2e/perf/.w4-once.mjs <<'JS'
+          import { chromium } from '@playwright/test';
+          import { watchHops,browserResourceHops } from './workspace-hops.mjs';
+          let browser;try {
+            browser=await chromium.launch({headless:true});
+            const context=await browser.newContext({serviceWorkers:'block'}),page=await context.newPage();
+            const d=await context.newCDPSession(page),rows=[];watchHops(d,r=>rows.push(r));await d.send('Network.enable',{maxPostDataSize:0});
+            const doc=await page.goto('https://l.maplayer.top/runtime-version.json',{waitUntil:'domcontentloaded',timeout:30000});
+            if(doc?.status()!==200)throw Error('document');
+            const ver=await doc.json();if(!/^[a-f0-9]{40}$/.test(ver.sha)||!/^\d+-\d+$/.test(ver.deploymentId))throw Error('version');
+            console.log(JSON.stringify({stage:'runtime_version',sha:ver.sha,deploy:ver.deploymentId}));
+            await page.evaluate(async()=>{const r=await fetch('/api/session/workspaces',{credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'});await r.arrayBuffer();if(r.status!==401)throw Error('control');});
+            await page.waitForTimeout(120);if(rows.length!==1||rows[0].status!==401)throw Error('missing_sample');
+            console.log(JSON.stringify({mode:'anonymous-control',...rows[0],...await browserResourceHops(page,rows[0])}));
+          }catch{console.log('{"observation":"probe_incomplete"}');process.exitCode=1;}finally{if(browser)await browser.close();}
+          JS
+          node web/e2e/perf/.w4-once.mjs 2>/dev/null
