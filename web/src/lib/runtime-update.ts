@@ -63,6 +63,11 @@ export function installUpdateNotice(sha: string | undefined) {
   const button = document.createElement("button");
   button.type = "button";
   button.onmousedown = event => event.preventDefault();
+  // 网格在 document 的 mouseup/touchend 上结束外部编辑。不要让提示按钮
+  // 在确认刷新前提交或丢弃草稿；保留触屏合成 click、键盘及原生确认。
+  for (const type of ["mouseup", "touchend"] as const) {
+    button.addEventListener(type, event => event.stopPropagation(), { passive: true });
+  }
   button.onclick = requestRefresh;
   notice.append(message, button);
 
