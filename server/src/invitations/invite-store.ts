@@ -197,7 +197,9 @@ function parseOutcome(row: Row): InviteOutcome | null {
 
 function parseRow(row: Row): InviteAuditRow {
   return {
-    id: String(row.id),
+    // Numeric-leading hex keys can be rendered with identifier delimiters by
+    // the SDK. The saga stores the operation as a string, not a record value.
+    id: String(row.id).replace(/^ops_invitation:⟨([0-9a-f]{40})⟩$/u, "ops_invitation:$1"),
     idempotencyKey: String(row.idempotency_key),
     operatorSubject: String(row.operator_subject),
     email: String(row.email),

@@ -1,3 +1,4 @@
+import { compensateWithLedgerRecovery } from "./provisioning-ledger";
 import { DateTime, StringRecordId } from "surrealdb";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { getRootDatabaseSession } from "../db/root-connection";
@@ -89,19 +90,25 @@ export async function runProvisioningConvergence(options: {
   staleAfterMs?: number;
   contentDatabase?: string;
   batchSize?: number;
+  failures?: Map<string, { count: number; until: number }>;
   alert?: ConvergenceOpsAlertSink;
 }): Promise<ProvisioningConvergenceSummary> {
   const now = options.now ?? new Date();
   const staleAfterMs = options.staleAfterMs ?? PROVISIONING_CONVERGENCE_STALE_MS;
   const cutoff = new DateTime(new Date(now.getTime() - staleAfterMs));
   const batchSize = Math.max(1, Math.min(options.batchSize ?? SCAN_BATCH_SIZE, SCAN_BATCH_SIZE));
+  const excluded: StringRecordId[] = [];
+  for (const [id, failure] of options.failures ?? []) {
+    if (failure.until > now.getTime()) excluded.push(new StringRecordId(id));
+    else if (now.getTime() - failure.until > 3600000) options.failures?.delete(id);
+  }
   const rows = firstArray(await retryAtomicConflict(() => options.systemDb.query(
     `
       SELECT id, slug, db_name, status, provisioning_stage, provisioning_operation,
         provisioning_database_id, provisioning_database_marker, provisioning_lease_until,
         created_at, updated_at
       FROM workspace
-      WHERE status INSIDE ["provisioning", "provisioning_error"]
+      WHERE id NOT IN $excluded AND status INSIDE ["provisioning", "provisioning_error"]
         AND (provisioning_stage = NONE OR provisioning_stage != "completed")
         AND !array::len((SELECT VALUE id FROM ops_invitation
           WHERE "ops_invitation:" + <string>record::id(id) = $parent.provisioning_operation
@@ -118,7 +125,7 @@ export async function runProvisioningConvergence(options: {
       ORDER BY updated_at
       LIMIT ${batchSize};
     `,
-    { cutoff },
+    { cutoff, excluded },
   )));
 
   const summary: ProvisioningConvergenceSummary = {
@@ -162,7 +169,11 @@ export async function runProvisioningConvergence(options: {
     );
     if (result.outcome === "cleaned") summary.cleaned += 1;
     if (result.outcome === "skipped") summary.skipped += 1;
-    if (result.outcome === "failed") summary.failed += 1;
+    if (result.outcome === "failed") {
+      summary.failed += 1;
+      const count = Math.min(6, (options.failures?.get(workspace)?.count ?? 0) + 1);
+      options.failures?.set(workspace, { count, until: now.getTime() + Math.min(60, 2 ** count) * 60_000 });
+    } else options.failures?.delete(workspace);
     summary.results.push(result);
   }
   const items = summary.results.filter(result => result.outcome === "cleaned" || result.reason === "ownership-unverified").map(result => ({
@@ -202,8 +213,16 @@ async function compensateOne(
     ? row.provisioning_operation
     : "legacy-provisioning";
 
-  await retryAtomicConflict(() => options.systemDb.query(
-    `
+  const params = {
+    workspace,
+    cutoff,
+    slug: String(row.slug ?? ""),
+    dbName,
+    operation,
+    execution,
+    subscription: new StringRecordId(`quota_subscription:provision_${dbName}`),
+  };
+  const guards = `
       BEGIN TRANSACTION;
       USE DB ${SYSTEM_DATABASE};
       LET $target = (SELECT * FROM ONLY $workspace);
@@ -240,11 +259,15 @@ async function compensateOne(
       LET $foreignMember = (SELECT id FROM user_workspace_index
         WHERE workspace = $workspace AND subject != $target.owner_subject LIMIT 1)[0];
       IF !$incomplete OR !$stale OR !$leaseExpired { THROW "workspace-provisioning-convergence-not-stale"; };
-      IF !$ownsPhysical OR $foreignMember != NONE OR ($failedRecovery AND
+      IF $target.db_name != $dbName OR !$ownsPhysical OR $foreignMember != NONE OR ($failedRecovery AND
         ($invite.idp_user_id = NONE OR $invite.idp_user_id != $target.owner_subject)) {
         THROW "workspace-provisioning-convergence-unverified";
-      };
-
+      };`;
+  await compensateWithLedgerRecovery(options.systemDb, dbName,
+    () => options.systemDb.query(`${guards}
+      IF $db = NONE OR $target.provisioning_database_marker = NONE { THROW "workspace-provisioning-convergence-unverified"; };
+      COMMIT TRANSACTION;`, params),
+    () => retryAtomicConflict(() => options.systemDb.query(`${guards}
       LET $compensation = (CREATE ONLY workspace_provisioning_compensation CONTENT {
         workspace: $workspace,
         operation: $operation,
@@ -273,17 +296,8 @@ async function compensateOne(
         WHERE provisioning_recovery_blocked = "workspace-ownership-unverified";
       };
       COMMIT TRANSACTION;
-    `,
-    {
-      workspace,
-      cutoff,
-      slug: String(row.slug ?? ""),
-      dbName,
-      operation,
-      execution,
-      subscription: new StringRecordId(`quota_subscription:provision_${dbName}`),
-    },
-  ), undefined, 4, 8_000);
+    `, params), undefined, 4, 8_000),
+  );
 }
 
 export function startProvisioningConvergence(options: {
@@ -297,6 +311,8 @@ export function startProvisioningConvergence(options: {
   const log = options.log ?? ((event, fields) => console.info(`[provisioning-convergence] ${event}`, fields));
   const getDb = options.systemDb ?? (() => getRootDatabaseSession(SYSTEM_DATABASE));
   const alert = createConvergenceOpsAlertSink(options.alert === undefined ? {} : { send: options.alert });
+  // Process-local cooldown only. Restarting origin permits an immediate repair.
+  const failures = new Map<string, { count: number; until: number }>();
   let stopped = false;
   let running = false;
   const tick = async () => {
@@ -306,6 +322,7 @@ export function startProvisioningConvergence(options: {
       const summary = await runProvisioningConvergence({
         systemDb: await getDb(),
         staleAfterMs: options.staleAfterMs,
+        failures,
         alert,
       });
       if (summary.cleaned || summary.failed || summary.skipped) log("sweep", {

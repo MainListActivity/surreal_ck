@@ -1,3 +1,4 @@
+import { compensateWithLedgerRecovery } from "./provisioning-ledger";
 import { backupActive } from "./backup-activity";
 import { bisectBatch, TemplatePacing } from "./template-pacing";
 import { refillPriority } from "./refill-priority";
@@ -373,31 +374,34 @@ async function compensateProvisioningConflict(
 ) {
   const { dbName } = workspace;
   if (!/^ws_[a-z0-9_]+$/u.test(dbName)) throw new Error("invalid provisioning database name");
-  await runProvisioningTransaction(systemDb, `
-    BEGIN TRANSACTION;
-    ${WORKSPACE_FENCE}
-    ${PHYSICAL_OWNERSHIP}
-    IF $ownsPhysical {
-      LET $compensation = (CREATE ONLY workspace_provisioning_compensation CONTENT {
-        workspace: $workspace, operation: $operation, execution: $execution, reason: "transaction-conflict"
-      });
-      UPDATE $workspace SET provisioning_compensation = $compensation.id;
-      REMOVE DATABASE ${dbName};
-      DELETE user_workspace_index WHERE workspace = $workspace;
-      DELETE quota_policy_projection WHERE workspace = $workspace;
-      DELETE resource_entitlement WHERE workspace = $workspace;
-      DELETE workspace_quota_runtime WHERE workspace = $workspace;
-      DELETE quota_subscription_item WHERE workspace = $workspace;
-      DELETE $subscription;
-      DELETE $workspace;
-    };
-    COMMIT TRANSACTION;
-  `, {
-    ...fenceParams(ownership),
-    workspace: workspace.id,
-    dbName,
-    subscription: new StringRecordId(`quota_subscription:provision_${dbName}`),
-  });
+  await compensateWithLedgerRecovery(systemDb, dbName,
+    () => assertProvisioningOwnership(systemDb, workspace, ownership),
+    () => runProvisioningTransaction(systemDb, `
+        BEGIN TRANSACTION;
+        ${WORKSPACE_FENCE}
+        ${PHYSICAL_OWNERSHIP}
+        IF $ownsPhysical {
+          LET $compensation = (CREATE ONLY workspace_provisioning_compensation CONTENT {
+            workspace: $workspace, operation: $operation, execution: $execution, reason: "transaction-conflict"
+          });
+          UPDATE $workspace SET provisioning_compensation = $compensation.id;
+          REMOVE DATABASE ${dbName};
+          DELETE user_workspace_index WHERE workspace = $workspace;
+          DELETE quota_policy_projection WHERE workspace = $workspace;
+          DELETE resource_entitlement WHERE workspace = $workspace;
+          DELETE workspace_quota_runtime WHERE workspace = $workspace;
+          DELETE quota_subscription_item WHERE workspace = $workspace;
+          DELETE $subscription;
+          DELETE $workspace;
+        };
+        COMMIT TRANSACTION;
+      `, {
+        ...fenceParams(ownership),
+        workspace: workspace.id,
+        dbName,
+        subscription: new StringRecordId(`quota_subscription:provision_${dbName}`),
+      }),
+  );
 }
 
 type ProvisioningReservation = {
@@ -578,12 +582,19 @@ function createSurrealControlPlane(
         );
         if (rowCount(dbNameResult) > 0) return { kind: "db-name-conflict" };
 
+        // A managed invitation creates test_subject only after the saga succeeds.
+        // Bind to the persisted invitation and IdP owner, never to an email prefix.
+        const invite = /^ops_invitation:[a-f0-9]{40}$/u.test(ownership.operation)
+          ? new StringRecordId(ownership.operation) : undefined;
         const reserve = (slot?: Reserve) => runProvisioningTransaction(systemDb,
           `
             BEGIN TRANSACTION;
             ${TRIAL_FENCE}
             LET $catalog = (INFO FOR NS STRUCTURE);
             ${slot ? claimReserveSql(slot.db_name) : 'IF $catalog.databases[WHERE name = $dbName][0] != NONE { THROW "workspace-db-conflict"; };'}
+            ${invite ? `LET $qa = (SELECT created_at, test_kit_ttl_hours, operator_subject FROM $invite WHERE test_kit_managed = true
+              AND test_kit_purged_at = NONE AND test_kit_adopted_at = NONE
+              AND idp_user_id = $subject AND workspace_slug = $slug)[0];` : ""}
             CREATE ONLY workspace CONTENT {
               db_name: $dbName,
               ${slot ? `provisioning_database_marker: $marker, provisioning_database_id: $physicalId,
@@ -597,8 +608,8 @@ function createSurrealControlPlane(
               provisioning_execution: $execution,
               provisioning_lease_until: time::now() + ${PROVISIONING_LEASE_TTL_SQL},
               quota_migration_state: "not_started",
-              test_expires_at: $testExpiresAt,
-              test_origin: $testOrigin
+              test_expires_at: ${invite ? "IF $qa != NONE { $qa.created_at + duration::from_millis(($qa.test_kit_ttl_hours ?? 48) * 3600000) } ELSE { $testExpiresAt }" : "$testExpiresAt"},
+              test_origin: ${invite ? 'IF $qa != NONE { "test-kit:" + $qa.operator_subject } ELSE { $testOrigin }' : "$testOrigin"}
             };
             COMMIT TRANSACTION;
           `,
@@ -609,6 +620,7 @@ function createSurrealControlPlane(
             subject: input.ownerSubject,
             slug: input.slug,
             name: input.name,
+            ...(invite ? { invite } : {}),
             testExpiresAt: toSurrealNone(testSubjectExpiry?.expires_at ?? null),
             testOrigin: toSurrealNone(testSubjectExpiry?.origin ?? null),
           },
