@@ -94,3 +94,25 @@ for (const chunkFirst of [true, false]) {
     } finally { Object.assign(globalThis, previous); }
   });
 }
+
+test("回调分包的失败提示立即可用，版本请求只在挂载后启动一次", async () => {
+  const win = new Window({ url: "https://app.invalid/auth/callback" });
+  const previous = { window: globalThis.window, document: globalThis.document, fetch: globalThis.fetch };
+  let requests = 0;
+  Object.assign(globalThis, {
+    window: win, document: win.document,
+    fetch: async () => { requests++; return Response.json({ sha: "b".repeat(40) }); },
+  });
+  try {
+    installUpdateNotice(sha);
+    win.dispatchEvent(new win.Event("vite:preloadError"));
+    expect(win.document.querySelector(".runtime-update")?.textContent).toContain("页面资源加载失败");
+    await flush();
+    expect(requests).toBe(0);
+    win.dispatchEvent(new win.Event("ck:mounted"));
+    win.dispatchEvent(new win.Event("ck:mounted"));
+    await flush();
+    expect(requests).toBe(1);
+    expect(win.document.querySelector(".runtime-update")?.textContent).toContain("页面资源加载失败");
+  } finally { Object.assign(globalThis, previous); }
+});

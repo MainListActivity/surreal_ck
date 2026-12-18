@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { gzipSync } from "node:zlib";
 import { expect, test, type Page } from "@playwright/test";
 
 // Only browser fixtures on loopback. The routing test does not use a real identity, token or API.
@@ -108,6 +110,34 @@ async function prepareCallback(page: Page, origin: string, emailVerified?: boole
     scoped: { accessToken: jwt({ ...identity, ns: "main", db: alpha.dbName, ac: "admin", RL: ["Owner"] }), expiresIn: 3600 },
   };
 }
+
+test("回调到选择器可点的 HTML、JS 和 CSS 不超过 102 KiB gzip", async ({ page, baseURL }) => {
+  const origin = baseURL!;
+  await prepareCallback(page, origin);
+  await page.route(origin + "/api/session/startup-workspace", route =>
+    route.fulfill({ json: { kind: "choices", workspaces: [alpha, beta] } }));
+  const assets = new Set<string>();
+  let callback = false;
+  page.on("request", request => {
+    const url = new URL(request.url());
+    if (url.origin !== origin) return;
+    if (url.pathname === "/auth/callback" && request.isNavigationRequest()) callback = true;
+    // 按发起而非完成统计，包含动态导入和还在排队的预载，不靠文件名猜依赖。
+    if (callback && /\.(?:m?js|css)$/u.test(url.pathname)) assets.add(url.pathname);
+  });
+  await page.goto("/", { waitUntil: "commit" });
+  await page.getByRole("button", { name: /Fixture Alpha/u }).click({ trial: true });
+  expect(callback).toBe(true);
+  expect([...assets].some(file => file.endsWith(".js"))).toBe(true);
+  expect([...assets].some(file => file.endsWith(".css"))).toBe(true);
+  // 包含整份入口，移到内联的代码也计入。每个文件按独立 HTTP gzip 响应计算。
+  const sizes = ["/index.html", ...assets].map(file => {
+    const bytes = gzipSync(readFileSync(new URL("../dist/startup-e2e" + file, import.meta.url))).length;
+    return { file, bytes };
+  });
+  const total = sizes.reduce((sum, item) => sum + item.bytes, 0);
+  expect(total, JSON.stringify(sizes.sort((a, b) => b.bytes - a.bytes))).toBeLessThanOrEqual(102 * 1024);
+});
 
 test("approved picker waits for this login, never opens a socket first, and recovers the remaining authorized choices", async ({ page, baseURL }) => {
   const origin = baseURL!;

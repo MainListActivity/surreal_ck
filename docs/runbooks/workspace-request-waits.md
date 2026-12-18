@@ -4,7 +4,7 @@ Cloudflare 499 表示下游在边缘完成响应前断开。未登记原因的�
 
 * 三个确切方法和路径：POST startup-workspace、POST switch-workspace、GET session/workspaces。收到响应才会有 `Server-Timing: origin;dur=…, edge_upstream;dur=…`；后者是 Worker 发起上游 fetch 到**收到响应头**，并非纯 origin 时间。上游 fetch 失败标为 `edge_upstream_fail`，无 origin 响应不补零。浏览器测到的其余时间含客户端排队、接入、返回路径，不能直接归因给网络；两只秒表的差含上游链路、代理和进入应用处理前的排队，不能拆作数据库等待。无响应头要另对边缘/源站日志，不能反推。
 * D58 之后使用 `api_metrics_minute`，不再写旧 `api_metrics` 原始表；不恢复逐请求写。前者按分钟×路由×版本汇总状态和到头时间（非响应体耗时）；冷 isolate 未刷尾分钟、采集失败及排除合成流量会少计。源站不可达既有桶为 `/*unreachable`。它不是 Cloudflare 下游 499 计数。
-* `workspace_request_ends` 是浏览器观察到的结束原因，不是对边缘 499 的逐笔匹配。受理任务实际开始后：`deadline` 是 15 秒截止；`superseded` 为改选取消单行只读复核；`session_changed`、`route_changed`、`unmounted` 为已知生命周期取消；`pagehide_pending` 只表示离开时未完成（含可恢复的页面）；其他无法识别的失败/中止保留 `unknown/caller_abort`。记录首个观察，不重复发。客户端阻止的双击根本没有网络请求，不是 499。列表和旧的切换发起处不使用 startup 的 15 秒截止。
+* `workspace_request_ends` 是浏览器观察到的结束原因，不是对边缘 499 的逐笔匹配。受理任务实际开始后：`deadline` 是 15 秒截止；`superseded` 为改选取消单行只读复核；`session_changed`、`route_changed`、`unmounted` 为已知生命周期取消；`pagehide_pending` 只表示离开时未完成（含可恢复的页面）；其他无法识别的失败/中止保留 `unknown/caller_abort`。记录首个观察，不重复发。客户端阻止的双击根本没有网络请求，不是 499。X3 后，名单读取与启动共享 15 秒预算；旧 switch POST 仍不使用 startup 截止。
 * phase 区分等响应头和 startup 已见头但在读正文；后者不能拿来解释“没收到头”。长短只记四档。只保留最近 7 个 UTC 日期，不用地址、账号、URL、令牌或逐请求 ID。DNT/GPC 不报，最多四条/页面，只在异常时发；新端点限流，断网、关页、浏览器丢弃和限量会漏报。不能把浏览器小计除以边缘 499 总数当成精确占比。
 * creditor-announcements/progress 是一次 JSON 读取，不是 SSE。页面和工作区变更会中止请求，单列，不计入选库。
 
@@ -36,3 +36,13 @@ WHERE day >= CAST(unixepoch('now')/86400 AS INTEGER)-1 GROUP BY route,connect_ba
 ```
 
 不同地点各用本地可见 Chromium，从仓库根运行 `node web/e2e/perf/workspace-hops.mjs --guided-test-kit`。只普通登录一次、使用自己获批的合成工作区，不在 CI 中跑身份模式，不保存浏览器状态、截图、响应体或 HAR。结束后按 test-kit 规则清理。匿名 `--public` 只在全新浏览器读一次普通未登录响应，不读业务数据，不代替选库。输出仅有 UTC 开始、固定路由类别、状态、边缘机房缩写和阶段毫秒；没有头就是 null。两地只有匿名证据时，真实跨区选库必须标为未验证。
+
+### 无响应头时的窄重发（X3）
+
+列表 GET 和 `startup-workspace` 的两种显式只读请求（仅 `listOnly:true` 或仅有效的 `recheckSlug`）在 5 秒仍未收到响应头时可取消原 fetch，再发一次新的 fetch；共享 15 秒期限，含正文读取。第二次仍无响应时不能承诺 5 秒成功。浏览器自己选择连接，新请求不保证新建 TCP/TLS；两次走同一故障链路仍可能超时。已收到任何响应头、即时网络错误、身份或页面变化、主动取消都不是重发信号。不缓存工作区资料或票据。
+
+`read_retry` 表示为了重发只读请求而主动取消；与 deadline / 页面离开分开统计。不能把客户端每条取消对应为一次边缘 499。旧版列表 GET 没有显式 15 秒期限，新列表 GET 采用与启动请求一致的总期限。
+
+普通启动（包括空 JSON 和显式选库）与旧 switch POST 不重发：条件绑定可变更库内成员和登记、角色纠正，选择记录会更新 `last_selected_at`，且 IdP 的 scope 调用可另签一张票。即便原票带库也不能在前端推定本次无副作用。如果要重发写操作，需覆盖跨进程只执行一次、签发后丢响应的恢复、两次间撤权再核验等完整契约；不能仅加请求 ID 或进程内缓存。OIDC 换票 POST 不在范围内。
+
+本地隔离浏览器对照（须先安装 Playwright Chromium，可设 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`）：从仓库根运行 `bun web/e2e/perf/workspace-read-retry.local.mjs`。两种网络故障均只在 loopback 模拟；单发控制组和重发组用同一 15 秒期限，报告请求次数、边缘收到数、耗时及合成结果，不访问生产。

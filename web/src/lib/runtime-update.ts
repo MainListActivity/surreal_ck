@@ -88,8 +88,14 @@ export function installUpdateNotice(sha: string | undefined) {
   window.addEventListener("unhandledrejection", ({ reason }) => {
     if (/failed to fetch dynamically imported module|importing a module script failed|error loading dynamically imported module/i.test(String(reason))) show(true);
   });
-  watchRelease(sha, document, async () => {
+  const start = () => watchRelease(sha, document, async () => {
     const response = await fetch("/runtime-version.json", { cache: "no-store", signal: AbortSignal.timeout(8000) });
     return response.ok ? response.json() : null;
   }, () => show(false));
+  if (window.location.pathname === "/auth/callback") {
+    // 保持分包错误监听立即生效，首次版本探测不占用换票和选择器的连接。
+    window.addEventListener("ck:mounted", start, { once: true });
+  } else {
+    start();
+  }
 }
