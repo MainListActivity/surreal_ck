@@ -1,3 +1,5 @@
+import { Agent, request as httpRequest } from "node:http";
+import { closeConnectionAfterResponse } from "./http-shutdown";
 import { afterEach, describe, expect, test } from "bun:test";
 import { startServer } from "./startup";
 import { startupPhase } from "./startup-state";
@@ -306,6 +308,84 @@ describe("server startup", () => {
     await expect(running.shutdown("SIGTERM")).rejects.toThrow("Forced HTTP shutdown failed");
   });
 
+  test("排空时旧 keep-alive 上的在途写只提交一次，完整应答后关闭该连接", async () => {
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let commits = 0;
+    let port = 0;
+    const remotePorts: number[] = [];
+    const running = await startServer({
+      ...minimalDeps(), backgroundWorkers: false, shutdownDrainMs: 500,
+      closeRootConnection: async () => {},
+      createApp: () => ({
+        async fetch(request) {
+          if (request.method === "POST") {
+            entered.resolve();
+            await release.promise;
+            commits++;
+            const headers = new Headers({ "content-type": "text/plain" });
+            headers.append("set-cookie", "a=1; Path=/");
+            headers.append("set-cookie", "b=2; Path=/");
+            return new Response("ack", { status: 201, headers });
+          }
+          return new Response("ready");
+        },
+      }),
+      serve(options) {
+        const server = Bun.serve({
+          hostname: "127.0.0.1", port: 0,
+          fetch(req, listener) {
+            const peer = listener.requestIP(req);
+            if (peer) remotePorts.push(peer.port);
+            return options.fetch(req, listener);
+          },
+        });
+        port = server.port!;
+        return server;
+      },
+    });
+    const call = (method: "GET" | "POST") => new Promise<{
+      status?: number; connection?: string; cookies?: string[]; body: string;
+    }>((resolve, reject) => {
+      const req = httpRequest({ hostname: "127.0.0.1", port, method, agent }, (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (piece: string) => { body += piece; });
+        res.on("error", reject);
+        res.on("end", () => resolve({ status: res.statusCode, body, connection: res.headers.connection,
+          cookies: res.headers["set-cookie"] }));
+      });
+      req.once("error", reject);
+      req.setTimeout(2000, () => req.destroy(new Error("local test timeout")));
+      req.end();
+    });
+    let stopped: Promise<void> | undefined;
+    try {
+      expect((await call("GET")).connection).not.toBe("close");
+      const reply = call("POST");
+      await entered.promise;
+      stopped = running.shutdown("SIGTERM");
+      release.resolve();
+      const received = await reply;
+      expect(received).toMatchObject({ status: 201, body: "ack", connection: "close", cookies: ["a=1; Path=/", "b=2; Path=/"] });
+      expect(commits).toBe(1);
+      expect(remotePorts).toHaveLength(2);
+      expect(new Set(remotePorts).size).toBe(1);
+      await stopped;
+    } finally {
+      release.resolve();
+      agent.destroy();
+      await (stopped ?? running.shutdown("SIGTERM"));
+    }
+  });
+
+  test("只读响应头的重定向在排空时保留状态与目标，不重新执行处理函数", () => {
+    const response = closeConnectionAfterResponse(Response.redirect("http://127.0.0.1/fixture", 307));
+    expect(response.status).toBe(307);
+    expect(response.headers.get("location")).toBe("http://127.0.0.1/fixture");
+    expect(response.headers.get("connection")).toBe("close");
+  });
   test("backgroundWorkers=false（发布桥接进程）只服务 HTTP，不启动任何后台循环", async () => {
     const calls: string[] = [];
     const running = await startServer({
