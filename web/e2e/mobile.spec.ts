@@ -151,7 +151,7 @@ test("meeting lobby lazily loads roster administration for admins only", async (
   });
   let release: () => void = () => {};
   const held = new Promise<void>(resolve => { release = resolve; });
-  await page.route("**/features/meeting/RosterMeetingAdmin.svelte*", async route => {
+  await page.route(url => /^\/assets\/RosterMeetingAdmin-[A-Za-z0-9_-]+\.js$/u.test(url.pathname), async route => {
     moduleRequests++;
     await held;
     return route.continue();
