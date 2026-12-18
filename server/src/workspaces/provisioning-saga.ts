@@ -1,3 +1,4 @@
+import { WORKSPACE_QUOTA_DEFINITION_FAILED } from "./provisioning-conflict";
 import {
   NATIVE_QUOTA_EXPECTED_CONTRACT,
   type ProductQuotaRule,
@@ -31,6 +32,7 @@ export type ProvisioningStage =
 export type ProvisioningWorkspaceRecord = Readonly<{
   id: StringRecordId;
   poolVersion?: number;
+  discardOnly?: boolean;
   dbName: string;
   slug: string;
   name: string;
@@ -242,6 +244,12 @@ export async function runProvisioningQuotaSaga(
   options.onReserved?.(reserved.workspace, reserved.resumed);
 
   let workspace = reserved.workspace;
+  const failedDefinition = (): ProvisioningSagaResult => ({
+    kind: "provisioning_error", code: WORKSPACE_QUOTA_DEFINITION_FAILED,
+    message: "工作区配额配置失败，请重新开通。",
+    workspaceId: workspace.id.toString(), dbName: workspace.dbName,
+  });
+  if (workspace.discardOnly) return failedDefinition();
   const plan = await controlPlane.loadPlan(
     input.resourceSource.planKey,
     input.resourceSource.trial?.resourceRevisionId ?? input.resourceSource.revisionId,
@@ -401,26 +409,29 @@ export async function runProvisioningQuotaSaga(
     // unexpected native drift without an explicit operator action.
     await options.assertOwned?.(workspace);
     let info = await native.info(workspace.dbName);
-    // A previous process may have committed the rebuild fence before a policy
-    // was installed. DEFINE is also a write and cannot cross that fence.
-    if (info.ledger.state === "rebuilding" && !info.policy) {
-      await options.assertOwned?.(workspace);
-      await native.rebuild(workspace.dbName);
-      await options.assertOwned?.(workspace);
-      info = await native.info(workspace.dbName);
-      if (!isReadyLedger(info)) throw new Error("provisioning-ledger-not-ready");
-    }
+    // A killed DEFINE can leave a committed fence. Never resume that database:
+    // the owner must compensate it, even if a policy is already visible.
+    if (info.ledger.state === "rebuilding") return failedDefinition();
     const initialDigest = info.policy
       ? canonicalNativePolicyDigest(info.policy.rules)
       : undefined;
     if (!info.policy) {
       await options.assertOwned?.(workspace);
-      const applied = await native.applyPolicy({
-        database: workspace.dbName,
-        rules: compiled.projection.rules,
-      });
+      let applied;
+      try {
+        applied = await native.applyPolicy({
+          database: workspace.dbName,
+          rules: compiled.projection.rules,
+        });
+      } catch (cause) {
+        console.error("[provisioning] DEFINE QUOTA failed", {
+          dbName: workspace.dbName, error: cause instanceof Error ? cause.message.slice(0, 300) : "unknown",
+        });
+        return failedDefinition();
+      }
       await options.assertOwned?.(workspace);
       info = await native.info(workspace.dbName);
+      if (info.ledger.state === "rebuilding") return failedDefinition();
       // 读回的最新变更必须是本次写入自己：operation_id 或 generation 不符说明写入与
       // 读回之间有并发写介入（换轮后旧轮迟到写入的典型形态）。抛出后由续跑收敛——
       // INFO-first 幂等会在重投时按 digest 决定跳过或拒绝，不会重复定义。

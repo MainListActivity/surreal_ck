@@ -175,28 +175,21 @@ describe("runProvisioningQuotaSaga", () => {
     expect(result.kind).toBe("no-resource-source");
   });
 
-  test("中断后无策略且账本 rebuilding 时，先重建再定义并复核", async () => {
-    const native = nativeMatching();
-    const read = native.info.bind(native);
-    const apply = native.applyPolicy.bind(native);
-    const rebuild = native.rebuild.bind(native);
-    const calls: string[] = [];
-    native.info = async database => {
-      calls.push("info");
-      const ready = await read(database);
-      if (!calls.includes("rebuild")) return { ...ready, policy: null, usage: null,
-        ledger: { ...ready.ledger, state: "rebuilding", usage_trusted: false } };
-      if (!calls.includes("define")) return { ...ready, policy: null };
-      return { ...ready, latest_change: { operation_id: "op", action: "define_quota", actor: "test", generation: 1, changed_at: ready.observed_at } };
-    };
-    native.applyPolicy = input => { calls.push("define"); return apply(input); };
-    native.rebuild = database => { calls.push("rebuild"); return rebuild(database); };
-    const result = await runProvisioningQuotaSaga(controlPlane(), native, {
-      subject: "user-1", email: "a@b.c", name: "Test", slug: "test", dbName: "ws_test",
-      resourceSource: { planKey: "trial", sourceKind: "trial" },
-    }, { now: new DateTime("2026-07-26T00:00:00.000Z") });
-    expect(calls).toEqual(["info", "rebuild", "info", "define", "info"]);
-    expect(result.kind).toBe("ready_for_template");
+  test("中断后只要账本仍在 rebuilding 就失败清理，不重建、不再 DEFINE", async () => {
+    for (const hasPolicy of [false, true]) {
+      const native = nativeMatching();
+      const ready = await native.info("ws_test");
+      native.info = async () => ({ ...ready, policy: hasPolicy ? ready.policy : null, usage: null,
+        ledger: { ...ready.ledger, state: "rebuilding", usage_trusted: false } });
+      let writes = 0;
+      native.applyPolicy = native.rebuild = async () => { writes++; throw new Error("unexpected write"); };
+      const result = await runProvisioningQuotaSaga(controlPlane(), native, {
+        subject: "user-1", email: "a@b.c", name: "Test", slug: "test", dbName: "ws_test",
+        resourceSource: { planKey: "trial", sourceKind: "trial" },
+      }, { now: new DateTime("2026-07-26T00:00:00.000Z") });
+      expect(result).toMatchObject({ kind: "provisioning_error", code: "workspace-quota-definition-failed" });
+      expect(writes).toBe(0);
+    }
   });
 
   test("applies native policy and marks native_verified before templates", async () => {

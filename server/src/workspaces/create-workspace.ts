@@ -1,3 +1,4 @@
+import { withProvisioningGate } from "./provisioning-write-gate";
 import { compensateWithLedgerRecovery } from "./provisioning-ledger";
 import { backupActive } from "./backup-activity";
 import { bisectBatch, TemplatePacing } from "./template-pacing";
@@ -38,7 +39,7 @@ import {
   type ProvisioningWorkspaceRecord,
 } from "./provisioning-saga";
 import { evaluateWorkspaceScopeGate } from "./scope-gate";
-import { PROVISIONING_REPAIR_MESSAGE, WORKSPACE_PROVISIONING_REPAIR, WorkspaceProvisioningConflict } from "./provisioning-conflict";
+import { WORKSPACE_QUOTA_DEFINITION_FAILED, PROVISIONING_REPAIR_MESSAGE, WORKSPACE_PROVISIONING_REPAIR, WorkspaceProvisioningConflict } from "./provisioning-conflict";
 import { ProvisioningBudget } from "./provisioning-budget";
 import { PROVISIONING_LEASE_TTL_SQL, serializeProvisioningQueries, startProvisioningHeartbeat } from "./provisioning-lease";
 import { runTrialDeliveryStage, trialStageQuery, TrialDeliveryStageError } from "./pro-trial-delivery-stage";
@@ -367,13 +368,25 @@ function unknownOutcome(cause: unknown): boolean {
   return cause instanceof AtomicConflictTimeout || (cause instanceof TrialDeliveryStageError && cause.outcome === "timeout");
 }
 
-async function compensateProvisioningConflict(
+async function compensateProvisioning(
   systemDb: CreateWorkspaceClient,
   workspace: ProvisioningWorkspaceRecord,
   ownership: ProvisioningExecution,
+  reason: "transaction-conflict" | "quota-definition-failed",
 ) {
   const { dbName } = workspace;
   if (!/^ws_[a-z0-9_]+$/u.test(dbName)) throw new Error("invalid provisioning database name");
+  if (reason === "quota-definition-failed") {
+    // An origin restart between unblocking REMOVE and deleting the database
+    // must never resume the now writable workspace.
+    await runProvisioningTransaction(systemDb, `
+      BEGIN TRANSACTION;
+      ${WORKSPACE_FENCE}
+      ${PHYSICAL_OWNERSHIP}
+      IF !$ownsPhysical { THROW "workspace-provisioning-database-unverified"; };
+      UPDATE $workspace SET status = "provisioning_error", provisioning_error_code = $errorCode;
+      COMMIT TRANSACTION;`, { ...fenceParams(ownership), workspace: workspace.id, errorCode: WORKSPACE_QUOTA_DEFINITION_FAILED });
+  }
   await compensateWithLedgerRecovery(systemDb, dbName,
     () => assertProvisioningOwnership(systemDb, workspace, ownership),
     () => runProvisioningTransaction(systemDb, `
@@ -382,7 +395,7 @@ async function compensateProvisioningConflict(
         ${PHYSICAL_OWNERSHIP}
         IF $ownsPhysical {
           LET $compensation = (CREATE ONLY workspace_provisioning_compensation CONTENT {
-            workspace: $workspace, operation: $operation, execution: $execution, reason: "transaction-conflict"
+            workspace: $workspace, operation: $operation, execution: $execution, reason: $reason, db_name: $dbName
           });
           UPDATE $workspace SET provisioning_compensation = $compensation.id;
           REMOVE DATABASE ${dbName};
@@ -398,7 +411,7 @@ async function compensateProvisioningConflict(
       `, {
         ...fenceParams(ownership),
         workspace: workspace.id,
-        dbName,
+        dbName, reason,
         subscription: new StringRecordId(`quota_subscription:provision_${dbName}`),
       }),
   );
@@ -475,6 +488,7 @@ function provisioningWorkspaceFromRow(
       ? row.quota_migration_state
       : "not_started";
   return {
+    discardOnly: row.provisioning_error_code === WORKSPACE_QUOTA_DEFINITION_FAILED,
     poolVersion: typeof row.provisioning_pool_version === "number" ? row.provisioning_pool_version : undefined,
     id: asRecordId(row.id, `workspace:${fallback.dbName}`),
     dbName: typeof row.db_name === "string" ? row.db_name : fallback.dbName,
@@ -1253,7 +1267,18 @@ export function createWorkspaceCreator(
             target = undefined;
             const dbName = makeWorkspaceDbName(generateId());
             const reservation: ProvisioningReservation = {};
+            let compensation: Promise<void> | undefined;
+            const discardFailedDatabase = () => {
+              const workspace = reservation.workspace;
+              if (!workspace || options.controlPlane) return Promise.resolve();
+              // A timed-out DEFINE can exhaust the caller deadline. Use the
+              // original session and a fresh cleanup timeout, retaining all
+              // execution, trial and physical-id guards. Never reuse this DB.
+              stopHeartbeat();
+              return compensation ??= compensateProvisioning(session, workspace, ownership, "quota-definition-failed");
+            };
             const result = await tryCreateWorkspace({
+              discardFailedDatabase,
               systemDb,
               getDbSession,
               namespace,
@@ -1298,7 +1323,7 @@ export function createWorkspaceCreator(
                       `, { dbName: workspace.dbName });
                     }
                   }
-                  await compensateProvisioningConflict(systemDb, workspace, ownership);
+                  await compensateProvisioning(systemDb, workspace, ownership, "transaction-conflict");
                 } catch (error) {
                   if (!isFenceLost(error) && !isDatabaseUnverified(error)) throw error;
                 }
@@ -1307,6 +1332,12 @@ export function createWorkspaceCreator(
               throw new WorkspaceProvisioningConflict(cause);
             });
 
+            if (reservation.workspace && !options.controlPlane && result.kind === "provisioning_error"
+                && result.code === WORKSPACE_QUOTA_DEFINITION_FAILED) {
+              // An interrupted process can also leave a rebuilding ledger on entry.
+              await (compensation ?? withProvisioningGate(session, "quota", discardFailedDatabase));
+              return result;
+            }
             if (reservation.workspace && !options.controlPlane && result.kind !== "created" && result.kind !== "scope-update-failed") {
               await releaseProvisioningExecution(systemDb, reservation.workspace, ownership);
             }
@@ -1327,6 +1358,7 @@ export function createWorkspaceCreator(
 }
 
 type TryCreateWorkspaceInput = {
+  discardFailedDatabase: () => Promise<void>;
   onReserved: (workspace: ProvisioningWorkspaceRecord) => void;
   onActivated: () => void;
   systemDb: CreateWorkspaceClient;
@@ -1352,6 +1384,7 @@ type TryCreateWorkspaceResult =
   | { kind: "db-name-conflict" };
 
 async function tryCreateWorkspace({
+  discardFailedDatabase,
   systemDb,
   getDbSession,
   namespace,
@@ -1396,7 +1429,7 @@ async function tryCreateWorkspace({
         // fork 写栅栏排空模式（SURREAL_QUOTA_WRITE_FENCE_DRAIN，生产开启）拒绝写事务内的
         // 配额策略变更与 REBUILD——所有权核验与配额语句无法同事务原子化。拆成两步：
         // 先在写事务内核验围栏与物理归属（不含配额语句），再裸发配额语句。DEFINE/REBUILD
-        // 幂等，且 fork 在排空模式下对顶层配额语句自带独立栅栏与排空；saga 在每次调用后
+        // 可能分段提交。DEFINE 绝不重发。fork 在排空模式下对顶层配额语句自带独立栅栏与排空；saga 在每次调用后
         // 重新 assertOwned 并读回 digest/generation 核对，覆盖两步之间的让渡窗口。
         // INFO 同为裸发：保持「每次配额调用前重新核验归属」的既有节奏且形状一致。
         // 核验必须在每次重试尝试内重新执行：租约可能在两次尝试之间让渡，越过核验的
@@ -1407,14 +1440,25 @@ async function tryCreateWorkspace({
           }
           await quotaStatementProbe?.(sql);
           return systemDb.query(sql, params) as Promise<T>;
-        }, undefined, undefined,
+        }, undefined, sql.startsWith("DEFINE QUOTA") ? 1 : undefined,
           Math.min(PROVISIONING_QUERY_TIMEOUT_MS, systemDb.budget?.remaining() ?? Infinity)) as Promise<T>;
       },
     });
+  const guarded = <T>(kind: "quota" | "batch", run: () => Promise<T>) =>
+    injectedControlPlane ? run() : withProvisioningGate(systemDb, kind, run);
   const native: NativeQuotaClient = {
     info: database => budget.run(() => quotaClient.info(database)),
-    applyPolicy: args => budget.run(() => quotaClient.applyPolicy(args)),
-    rebuild: database => budget.run(() => quotaClient.rebuild(database)),
+    applyPolicy: args => guarded("quota", async () => {
+      try {
+        return await budget.run(() => quotaClient.applyPolicy(args));
+      } catch (error) {
+        // Hold the quota gate through #1090 compensation, including the
+        // standalone unblock step if REMOVE DATABASE itself hits the fence.
+        await discardFailedDatabase();
+        throw error;
+      }
+    }),
+    rebuild: database => guarded("quota", () => budget.run(() => quotaClient.rebuild(database))),
   };
   const assertOwned = async (workspace: ProvisioningWorkspaceRecord) => {
     if (!injectedControlPlane) await assertProvisioningOwnership(systemDb, workspace, ownership);
@@ -1553,7 +1597,7 @@ async function tryCreateWorkspace({
       const { access } = splitReserveTemplate(scripts.filter(script => script.version <= fromPool));
       const accessStarted = performance.now();
       // 已登记配额、验证用量后才恢复入口。清除待安装标志与 ACCESS/API 原子提交。
-      await runProvisioningTransaction(workspaceDb, `
+      await guarded("batch", () => runProvisioningTransaction(workspaceDb, `
         BEGIN TRANSACTION;
         IF (SELECT VALUE version FROM ONLY schema_version:current) != $poolVersion { THROW "reserve-version"; };
         ${access}
@@ -1563,7 +1607,7 @@ async function tryCreateWorkspace({
         IF array::len($updated) != 1 { THROW "reserve-ownership-lost"; };
         USE DB ${provisionedDbName};
         COMMIT TRANSACTION;
-      `, { poolVersion: fromPool }, PROVISIONING_MAX_ATTEMPTS);
+      `, { poolVersion: fromPool }, PROVISIONING_MAX_ATTEMPTS));
       templateVersion = fromPool;
       console.info("[reserve] access installed", { dbName: provisionedDbName, elapsedMs: Math.round(performance.now() - accessStarted) });
     } else if (sagaResult.resumed) {
@@ -1650,7 +1694,7 @@ async function tryCreateWorkspace({
       i = next;
       currentStep = { from: script.version, to: batch[batch.length - 1]!.version, started: performance.now() };
       if (ddlStatements === undefined) {
-        await applySingleMigration(script);
+        await guarded("batch", () => applySingleMigration(script));
         noteSingleMigration();
         recordStep();
         reportBatch();
@@ -1671,36 +1715,40 @@ async function tryCreateWorkspace({
         elapsedMs: Math.round(performance.now() - startedAt),
       });
       let recovered = false;
-      try {
-        await runProvisioningTransaction(workspaceDb,
-          ["BEGIN TRANSACTION;", REQUIRE_TEMPLATE_CHECKPOINT, ...batch.map(({ sql }) => sql),
-            WRITE_TEMPLATE_CHECKPOINT, "COMMIT TRANSACTION;"].join("\n"),
-          { ...guard, version }, PROVISIONING_MAX_ATTEMPTS,
-        );
-      } catch (cause) {
-        if (isAtomicConflict(cause) || isFenceLost(cause) || isDatabaseUnverified(cause)) throw cause;
-        let checkpoint = await readCheckpoint();
-        if (checkpoint?.version === guard.previousVersion) {
-          // 客户端超时不会取消服务端事务。先更新同一检查点，阻止未结束或迟到的事务提交。
-          const fenced = firstRow(await runProvisioningTransaction(workspaceDb, FENCE_TEMPLATE_BATCH, guard));
-          if (fenced?.version === guard.previousVersion &&
-            fenced.applied_at instanceof DateTime && !fenced.applied_at.equals(guard.previousAppliedAt)) {
-            if (!bisectBatch(startIndex, next, boundaries)) throw cause;
-            const failed = batchLog();
-            pacing.observe(ddlStatements, failed.elapsedMs);
-            console.warn("[pro-trial] template batch split", failed);
-            recordStep();
-            i = startIndex;
-            continue;
+      const completed = await guarded("batch", async () => {
+        try {
+          await runProvisioningTransaction(workspaceDb,
+            ["BEGIN TRANSACTION;", REQUIRE_TEMPLATE_CHECKPOINT, ...batch.map(({ sql }) => sql),
+              WRITE_TEMPLATE_CHECKPOINT, "COMMIT TRANSACTION;"].join("\n"),
+            { ...guard, version }, PROVISIONING_MAX_ATTEMPTS,
+          );
+        } catch (cause) {
+          if (isAtomicConflict(cause) || isFenceLost(cause) || isDatabaseUnverified(cause)) throw cause;
+          let checkpoint = await readCheckpoint();
+          if (checkpoint?.version === guard.previousVersion) {
+            // 客户端超时不会取消服务端事务。先更新同一检查点，阻止未结束或迟到的事务提交。
+            const fenced = firstRow(await runProvisioningTransaction(workspaceDb, FENCE_TEMPLATE_BATCH, guard));
+            if (fenced?.version === guard.previousVersion &&
+              fenced.applied_at instanceof DateTime && !fenced.applied_at.equals(guard.previousAppliedAt)) {
+              if (!bisectBatch(startIndex, next, boundaries)) throw cause;
+              const failed = batchLog();
+              pacing.observe(ddlStatements, failed.elapsedMs);
+              console.warn("[pro-trial] template batch split", failed);
+              recordStep();
+              i = startIndex;
+              return false;
+            }
+            checkpoint = await readCheckpoint();
           }
-          checkpoint = await readCheckpoint();
+          if (typeof checkpoint?.version !== "number" || checkpoint.version < version) throw cause;
+          templateVersion = checkpoint.version;
+          recovered = true;
         }
-        if (typeof checkpoint?.version !== "number" || checkpoint.version < version) throw cause;
-        templateVersion = checkpoint.version;
-        recovered = true;
-      }
-      if (!recovered) templateVersion = version;
-      await waitForDefinedIndexes(session, batch.map(s => s.sql).join("\n"));
+        if (!recovered) templateVersion = version;
+        await waitForDefinedIndexes(session, batch.map(s => s.sql).join("\n"));
+        return true;
+      });
+      if (!completed) continue;
       const batchElapsed = batchLog().elapsedMs;
       pacing.observe(ddlStatements, batchElapsed);
       if (batch.length === 1) chainStats.singleMigrations += 1;
@@ -1764,7 +1812,7 @@ async function tryCreateWorkspace({
 
     const packScripts = await loadPackScripts();
     for (const script of packScripts) {
-      await workspaceDb.query(script.sql);
+      await guarded("batch", () => workspaceDb.query(script.sql));
     }
 
     reportProgress({ stage: "members" });

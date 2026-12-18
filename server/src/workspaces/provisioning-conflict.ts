@@ -1,3 +1,4 @@
+export const WORKSPACE_QUOTA_DEFINITION_FAILED = "workspace-quota-definition-failed";
 export const WORKSPACE_PROVISIONING_CONFLICT = "workspace-provisioning-conflict";
 export const INVITE_PROVISIONING_CONFLICT = `invite-provisioning-${WORKSPACE_PROVISIONING_CONFLICT}`;
 export const WORKSPACE_PROVISIONING_REPAIR = "workspace-provisioning-repair-required";

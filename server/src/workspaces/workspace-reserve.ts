@@ -1,3 +1,4 @@
+import { withProvisioningGate } from "./provisioning-write-gate";
 import { inventoryReporter, reportBackupVisibility } from "./backup-activity";
 import { refillPriority } from "./refill-priority";
 import { WORKSPACE_TEMPLATE_VERSION as version, loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
@@ -7,7 +8,7 @@ import { env } from "../env";
 import { deliverCompanyOpsAlert } from "../ops-alert/ops-alert";
 import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import type { CreateWorkspaceClient, CreateWorkspaceSessionFactory } from "./create-workspace";
-import { installReserveTemplate } from "./reserve-template";
+import { installReserveTemplate, waitForDefinedIndexes } from "./reserve-template";
 
 export const RESERVE_LIMIT = 3;
 export const reserveEnabled = () => env.NODE_ENV === "production" && env.DEPLOYMENT_MODE === "saas"
@@ -154,15 +155,18 @@ export async function buildOneReserve(get: CreateWorkspaceSessionFactory, namesp
     const counts = await installReserveTemplate(db, scripts, async (body, n) => {
       await yieldToForeground();
       signal?.throwIfAborted();
-      await db.query(`
-        BEGIN;
-        USE DB _system;
-        ${builderGuard}
-        USE DB ${name};
-        UPSERT schema_version:current CONTENT { version: $n, applied_at: time::now() };
-        ${body}
-        COMMIT;
-      `, { ...bindings(row), n });
+      await withProvisioningGate(system, "batch", async () => {
+        await retryAtomicConflict(() => db.query(`
+          BEGIN;
+          USE DB _system;
+          ${builderGuard}
+          USE DB ${name};
+          UPSERT schema_version:current CONTENT { version: $n, applied_at: time::now() };
+          ${body}
+          COMMIT;
+        `, { ...bindings(row), n }), undefined, 6, 60_000);
+        await waitForDefinedIndexes(db, body);
+      });
     }, yieldToForeground);
     signal?.throwIfAborted();
     await retryAtomicConflict(() => system.query(`

@@ -100,6 +100,14 @@ describe("explicit Pro trial service", () => {
     expect(h.calls[0]?.resourceSource.trial).toMatchObject({ billingAccountId: claim.accountId, startsAt: claim.startedAt, endsAt: claim.endsAt, productRevisionId: claim.offer.productRevision });
     expect(h.finishes).toEqual([true]);
   });
+  test("配额定义失败后释放试用租约并提示重新开通，不自动重发", async () => {
+    const code = "workspace-quota-definition-failed";
+    const message = "工作区配额配置失败，请重新开通。";
+    const h = harness({ kind: "provisioning_error", code, message, slug: claim.slug, dbName: "ws_test" });
+    await expect(h.service.start(input)).rejects.toMatchObject({ status: 503, code, message });
+    expect(h.finishes).toEqual([false]);
+    expect(h.calls).toHaveLength(1);
+  });
   test("failed delivery releases only execution lease; no active declaration", async () => {
     const h = harness({ kind: "provisioning_error", code: "content-not-ready", message: "synthetic", slug: claim.slug, dbName: "ws_test" });
     await expect(h.service.start(input)).rejects.toMatchObject({ status: 503 });
