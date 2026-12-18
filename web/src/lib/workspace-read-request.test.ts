@@ -4,13 +4,16 @@ import { startupIntent, workspaceRequest, type ReadIntent } from "./workspace-re
 const limits = { firstMs: 20, totalMs: 200 };
 function fixture(intent: ReadIntent, send: (signal: AbortSignal, n: number) => Promise<Response>,
   cfg: Partial<Pick<Parameters<typeof workspaceRequest>[0], "signal" | "current">> = {}, time = limits) {
-  const ends: string[] = [], signals: AbortSignal[] = [];
+  const ends: string[] = [], phases: string[] = [], signals: AbortSignal[] = [];
   const run = workspaceRequest({
     intent, current: () => true, ...cfg,
-    observe: () => ({ headers() {}, end: r => { ends.push(r); }, finish() {} }),
+    observe: () => {
+      let phase = "before_headers";
+      return { headers() { phase = "after_headers"; }, end(r) { ends.push(r); phases.push(phase); }, finish() {} };
+    },
     send: s => { signals.push(s); return send(s, signals.length); }, read: async r => [r.status, await r.text()],
   }, time);
-  return { run, ends, signals };
+  return { run, ends, phases, signals };
 }
 const stalled = () => new Promise<Response>(() => {});
 
@@ -41,6 +44,12 @@ test("one deadline even if both transmissions stall; no replacement for unsafe i
   }));
 });
 
+test("runtime intent not explicitly classified as read-only is not replayed", async () => {
+  const b = fixture("unknown-runtime-intent" as ReadIntent, stalled, {}, { firstMs: 10, totalMs: 50 });
+  await expect(b.run).rejects.toThrow();
+  expect(b.signals).toHaveLength(1); expect(b.ends).toEqual(["deadline"]);
+});
+
 test("do not replace an aborted operation or issue a new fetch for a different identity", async () => {
   for (const cause of ["unmount", "session"] as const) {
     const c = new AbortController(); let current = true;
@@ -51,15 +60,50 @@ test("do not replace an aborted operation or issue a new fetch for a different i
   }
 });
 
-test("known errors, immediate network failures and received headers with a slow body never retry", async () => {
-  for (const status of [401, 403, 429, 503]) {
+function partial(signal: AbortSignal, status = 200) {
+  return new Response(new ReadableStream({
+    start(c) {
+      c.enqueue(new TextEncoder().encode("partial body"));
+      signal.addEventListener("abort", () => c.error(new DOMException("Stopped", "AbortError")), { once: true });
+    },
+  }), { status });
+}
+
+test("a successful partial response body is abandoned once, with after_headers telemetry", async () => {
+  const b = fixture("list-get", async (signal, n) => n === 1 ? partial(signal) : new Response("second"));
+  expect(await b.run).toEqual([200, "second"]);
+  expect(b.ends).toEqual(["read_retry"]); expect(b.phases).toEqual(["after_headers"]);
+  expect(b.signals).toHaveLength(2); expect(b.signals[0]?.aborted).toBe(true);
+});
+
+test("one deadline for two partial bodies; never retry a mutating operation after headers", async () => {
+  await Promise.all((["startup-read", "single-attempt"] as const).map(async intent => {
+    const b = fixture(intent, async signal => partial(signal), {}, { firstMs: 25, totalMs: 100 });
+    await expect(b.run).rejects.toThrow();
+    expect(b.signals).toHaveLength(intent === "startup-read" ? 2 : 1);
+    expect(b.ends).toEqual(intent === "startup-read" ? ["read_retry", "deadline"] : ["deadline"]);
+  }));
+});
+
+test("session or page cancellation during a partial body is not a retry", async () => {
+  for (const cause of ["unmount", "session"] as const) {
+    const c = new AbortController(); let current = true;
+    const b = fixture("startup-read", async signal => partial(signal), { signal: c.signal, current: () => current });
+    await Promise.resolve(); // send() has already started this attempt.
+    if (cause === "unmount") c.abort(); else current = false;
+    await expect(b.run).rejects.toThrow(); expect(b.signals).toHaveLength(1);
+    expect(b.ends).toEqual([cause === "unmount" ? "caller_abort" : "session_changed"]);
+  }
+});
+
+test("no retry for known business errors even with a slow error body, or for immediate network errors", async () => {
+  for (const status of [401, 403, 409, 429, 503]) {
     const b = fixture("list-get", async () => new Response("", { status }));
     expect(await b.run).toEqual([status, ""]); expect(b.signals).toHaveLength(1);
   }
   const error = fixture("list-get", async () => { throw new TypeError("isolated network"); });
   await expect(error.run).rejects.toThrow(); expect(error.signals).toHaveLength(1);
-  const slow = fixture("list-get", async signal => new Response(new ReadableStream({
-    start(c) { signal.addEventListener("abort", () => c.error(new Error("stopped"))); },
-  })), {}, { firstMs: 10, totalMs: 100 });
+  const slow = fixture("list-get", async signal => partial(signal, 403), {}, { firstMs: 10, totalMs: 100 });
   await expect(slow.run).rejects.toThrow(); expect(slow.signals).toHaveLength(1); expect(slow.ends).toEqual(["deadline"]);
+  expect(slow.phases).toEqual(["after_headers"]);
 });
