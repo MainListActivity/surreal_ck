@@ -33,4 +33,4 @@ pnpm --filter @surreal-ck/ops build
 
 ## 测试物料自助（test_kit_*）
 
-持 `test.provision` 的 agent（经 `PLATFORM_OPERATOR_TEST_AGENTS` 登记）通过同一 `/api/ops/mcp` 连接器自助开通测试账号：`test_kit_rules`（只读，先调）→ `test_kit_provision`（新 IdP 用户 + trial workspace + 100 AI 额度，登记 30 天到期测试主体，一次性返回激活链接）→ 必要时 `test_kit_status` 收尾；`test_kit_add_member` 把测试账号加入测试 workspace；`test_kit_list` / `test_kit_purge` 管理自己开的账号。邮箱须匹配 `TEST_KIT_EMAIL_PATTERN`，未配置即关闭。接口不经手密码。详见 `docs/runbooks/test-kit.md`。
+持 `test.provision` 的 agent（经 `PLATFORM_OPERATOR_TEST_AGENTS` 登记）通过同一 `/api/ops/mcp` 连接器自助开通测试账号：`test_kit_rules`（只读，先调）→ `test_kit_provision`（新 IdP 用户 + trial workspace + 100 AI 额度，登记默认 48 小时到期测试主体（可用 ttlHours 缩短），一次性返回激活链接）→ 必要时 `test_kit_status` 收尾；`test_kit_add_member` 把测试账号加入测试 workspace；`test_kit_list` / `test_kit_purge` 管理自己开的账号。邮箱须匹配 `TEST_KIT_EMAIL_PATTERN`，未配置即关闭。接口不经手密码。详见 `docs/runbooks/test-kit.md`。

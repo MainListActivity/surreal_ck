@@ -388,7 +388,7 @@ describe("platform content MCP", () => {
     })).json()) as { result?: { isError?: boolean; structuredContent?: { enabled?: boolean; error?: { code?: string } } } };
 
     const scoped = appFor("test.provision");
-    expect((await tool(scoped, "test_kit_rules")).result?.structuredContent).toMatchObject({ enabled: true, maxActive: 10, ttlDays: 30 });
+    expect((await tool(scoped, "test_kit_rules")).result?.structuredContent).toMatchObject({ enabled: true, maxActive: 10, ttlDays: 2, expirySweepMode: "off" });
     expect((await tool(scoped, "search_content")).result?.structuredContent?.error?.code).toBe("out_of_scope");
     expect((await tool(appFor(undefined), "test_kit_rules")).result?.structuredContent?.error?.code).toBe("forbidden");
     expect((await tool(appFor("content.read"), "test_kit_rules")).result?.structuredContent?.error?.code).toBe("forbidden");

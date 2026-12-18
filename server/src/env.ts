@@ -127,6 +127,9 @@ const EnvSchema = z.object({
   TEST_KIT_EMAIL_PATTERN: z.preprocess(value => value === "" ? undefined : value, z.string().min(1).optional()),
   /** 每个 agent 同时持有的未到期测试账号上限，默认 10。 */
   TEST_KIT_MAX_ACTIVE: z.coerce.number().int().min(1).max(50).default(10),
+  TEST_KIT_EXPIRY_APPROVED_HOLDS_SHA256: z.string().optional(), // must match the operator's reviewed preview; not a secret
+  TEST_KIT_EXPIRY_PROTECTED_SLUGS: z.string().optional(), // operator-confirmed persistent fixtures; no default for apply
+  TEST_KIT_EXPIRY_MODE: z.string().optional(), // only exact approved enables the daily destructive sweep
   TEST_SUBJECT_REAPER_INTERVAL_SEC: z.coerce.number().int().min(60).default(6 * 3600),
   /** 受保护测试夹具邮箱（逗号分隔，忽略大小写）：purge 默认拒绝，服务端自动续期。 */
   TEST_KIT_PROTECTED_EMAILS: z.preprocess(

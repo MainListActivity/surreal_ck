@@ -30,6 +30,9 @@ import { startLegalRetention } from "./db/legal-retention";
 import { assertSelfHostedLicense } from "./self-host/license";
 import { runFailedTestKitInvitationReaper, runTestSubjectReaper, type TestSubjectReaperDeps } from "./test-subjects/reaper";
 import { runMonitorSubjectRenewal } from "./test-kit/monitor-renewal";
+import { runDailyTestKitExpiry } from "./test-kit/expiry-job";
+import { parseExpiryHolds, protectionFingerprint } from "./test-kit/expiry-plan";
+import { deliverCompanyOpsAlert } from "./ops-alert/ops-alert";
 import { createIdpAdminClientFromEnv, createIdpDisableUser, createIdpProvisionCancellation } from "./invitations/idp-admin-client";
 import { createPlatformSecretStore } from "./platform/secret-store";
 import { startFunnelLoop, type FunnelLoopHandle } from "./funnel/loop";
@@ -253,6 +256,30 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
             });
           }
         };
+        // 不在旧的 6h 告警扫描里执行删除。未批准：无定时器、无计数、无认领、无 IdP 请求。
+        let busyExpiry = false;
+        const daily = async () => {
+          if (stopped || busyExpiry || env.TEST_KIT_EXPIRY_MODE !== "approved") return;
+          busyExpiry = true;
+          try {
+            const protectedSlugs=parseExpiryHolds(env.TEST_KIT_EXPIRY_PROTECTED_SLUGS);
+            const protectedEmails=env.TEST_KIT_PROTECTED_EMAILS ?? [],protectedSubjects=env.TEST_KIT_MONITOR_SUBJECTS ?? [];
+            if (!protectedSlugs.length || protectionFingerprint({protectedSlugs,protectedEmails,protectedSubjects})!==env.TEST_KIT_EXPIRY_APPROVED_HOLDS_SHA256)
+              throw new Error("expiry_protection_not_reviewed");
+            const source=createIdpAdminClientFromEnv({secretStore:createPlatformSecretStore(env.PLATFORM_SECRET_KEY)});
+            const idp=await source();
+            await runDailyTestKitExpiry({enabled:true,now:new Date(),db:await getRootDatabaseSession("_system"),wsDb:getRootDatabaseSession,
+              dropDatabase:removeRootWorkspaceDatabase,protectedSlugs,protectedEmails,protectedSubjects,
+              idp:async (id,write)=>{if (!idp) throw new Error("idp_unavailable");return idp.testKitExpiry(id,write);}});
+          } catch {
+            try { await deliverCompanyOpsAlert({key:"test-kit-expiry-v1:"+new Date().toISOString().slice(0,10),
+              title:"测试物料到期清理或其告警未完成",severity:"warning",detail:{count:1,kind:"processing"}}); }
+            catch { console.error("[test-kit-expiry] company alarm unavailable"); }
+          } finally { busyExpiry=false; }
+        };
+        // Aligned to UTC day by durable DB claim, not process lifetime. Hourly check also catches a missed midnight.
+        const dailyTimer=env.TEST_KIT_EXPIRY_MODE==="approved" ? setInterval(()=>{void daily();},3600000) : undefined;
+        if (dailyTimer) void daily();
         expire();
         void cleanup();
         void renewTick();
@@ -265,6 +292,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
           clearInterval(timer);
           clearInterval(cleanupTimer);
           clearInterval(renewTimer);
+          if (dailyTimer) clearInterval(dailyTimer);
         } };
       });
   const startConvergence = deps.startProvisioningConvergence

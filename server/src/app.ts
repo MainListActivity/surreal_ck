@@ -711,6 +711,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
         }),
         emailPattern: env.TEST_KIT_EMAIL_PATTERN,
         maxActive: env.TEST_KIT_MAX_ACTIVE,
+        expirySweepRequested: env.TEST_KIT_EXPIRY_MODE === "approved",
         protectedEmails: env.TEST_KIT_PROTECTED_EMAILS,
         quotaPlanRevisionId: env.TEST_SUBJECT_QUOTA_PLAN_REVISION,
       }),

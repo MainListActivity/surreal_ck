@@ -197,6 +197,19 @@ export class HttpIdpAdminClient {
     };
   }
 
+  /** Exact provenance endpoint for expiry jobs; never uses the generic user writer. */
+  async testKitExpiry(userId: string, write = false): Promise<boolean> {
+    const signal = AbortSignal.timeout(IDP_ADMIN_TIMEOUT_MS);
+    const tenant = await this.resolveTenantId(signal);
+    const res = await this.admin(`/admin/tenants/${encodeURIComponent(tenant)}/users/${encodeURIComponent(userId)}/test-kit-expiry`,
+      {method: write ? "POST" : "GET", signal, redirect:"error"});
+    if (!res.ok) throw new Error("idp_test_kit_expiry_unavailable");
+    const body = await readJsonOrNull(res, signal) as {eligible?: unknown; disabled?: unknown} | null;
+    const value = write ? body?.disabled : body?.eligible;
+    if (typeof value !== "boolean") throw new Error("idp_test_kit_expiry_invalid");
+    return value;
+  }
+
   /**
    * 禁用用户：先 user.read 列表按 id 核对——已 disabled 幂等成功（无需写权）；
    * active/provisioned 才 PATCH {status:"disabled"}。refresh 路径查账号状态，

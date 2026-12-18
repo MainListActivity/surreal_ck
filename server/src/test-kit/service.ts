@@ -43,7 +43,17 @@ export class TestKitError extends Error {
 
 export type TestKitActor = Readonly<{ subject: string; kind?: string; capabilities: readonly string[] }>;
 
-export const TEST_KIT_TTL_DAYS = 30;
+export const TEST_KIT_TTL_DAYS = 2;
+const LEGACY_TTL_DAYS = 30;
+const DEFAULT_TTL_HOURS = TEST_KIT_TTL_DAYS * 24;
+
+export function provisionTtlHours(value: unknown): number {
+  if (value === undefined) return DEFAULT_TTL_HOURS;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > DEFAULT_TTL_HOURS) {
+    throw new TestKitError("invalid_request", "ttlHours 必须为 1 至 48 的整数，只能缩短有效期");
+  }
+  return value;
+}
 export const TEST_KIT_AI_AMOUNT = 100;
 const DAY_MS = 86_400_000;
 const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/u;
@@ -60,6 +70,7 @@ export type TestKitDeps = Readonly<{
   /** 整串匹配、忽略大小写；未配置 = 自助开通关闭。 */
   emailPattern?: string;
   maxActive?: number;
+  expirySweepRequested?: boolean;
   /** 受保护夹具邮箱（忽略大小写）；purge 默认拒绝，显式 force=true 才允许。 */
   protectedEmails?: readonly string[];
   quotaPlanRevisionId?: string;
@@ -75,6 +86,7 @@ type InviteRow = {
   cancelState: string | null;
   cancelError: string | null;
   createdAtMs: number;
+  ttlHours: number | null;
   completedAtMs: number;
   executionUntilMs: number;
   /** InviteService 新建 IdP 用户后立即落下的用户 id（= 本行建出的用户）。 */
@@ -191,7 +203,7 @@ function str(args: Record<string, unknown>, name: string, required = true): stri
   return value.trim();
 }
 
-const INVITE_ROW_FIELDS = "idempotency_key, operator_subject, email, status, error_code, created_at, completed_at, execution_until, idp_user_id, test_kit_purged_at, test_kit_adopted_at, test_kit_managed, trial_ready, test_kit_cancel_state, test_kit_cancel_error, provisioning_recovery_attempts, provisioning_recovery_blocked";
+const INVITE_ROW_FIELDS = "idempotency_key, operator_subject, email, status, error_code, created_at, test_kit_ttl_hours, completed_at, execution_until, idp_user_id, test_kit_purged_at, test_kit_adopted_at, test_kit_managed, trial_ready, test_kit_cancel_state, test_kit_cancel_error, provisioning_recovery_attempts, provisioning_recovery_blocked";
 
 function toInviteRow(row: Record<string, unknown>): InviteRow {
   return {
@@ -203,6 +215,7 @@ function toInviteRow(row: Record<string, unknown>): InviteRow {
     cancelState: typeof row.test_kit_cancel_state === "string" ? row.test_kit_cancel_state : null,
     cancelError: typeof row.test_kit_cancel_error === "string" ? row.test_kit_cancel_error : null,
     createdAtMs: dateTimeTimestamp(row.created_at),
+    ttlHours: typeof row.test_kit_ttl_hours === "number" ? row.test_kit_ttl_hours : null,
     completedAtMs: dateTimeTimestamp(row.completed_at),
     executionUntilMs: dateTimeTimestamp(row.execution_until),
     idpUserId: typeof row.idp_user_id === "string" && row.idp_user_id.length > 0 ? row.idp_user_id : null,
@@ -249,6 +262,9 @@ export class TestKitService {
       emailPattern: this.emailRe ? this.deps.emailPattern : null,
       maxActive: this.maxActive,
       ttlDays: TEST_KIT_TTL_DAYS,
+      defaultTtlHours: DEFAULT_TTL_HOURS,
+      expirySweepMode: this.deps.expirySweepRequested ? "requested" : "off", // requested still requires the exact approved hold fingerprint
+      minTtlHours: 1,
       plan: "trial",
       aiAllowance: TEST_KIT_AI_AMOUNT,
       origin: TestKitService.originFor(actor.subject),
@@ -259,6 +275,7 @@ export class TestKitService {
 
   async provision(actor: TestKitActor, args: Record<string, unknown>) {
     this.authorize(actor);
+    const ttlHours = provisionTtlHours(args.ttlHours);
     const emailRe = this.requireEnabled();
     const email = str(args, "email")!.toLowerCase();
     if (!EMAIL_RE.test(email) || !emailRe.test(email)) {
@@ -311,7 +328,7 @@ export class TestKitService {
       quotaPlanRevisionId: this.deps.quotaPlanRevisionId ?? DEFAULT_TEST_SUBJECT_QUOTA_PLAN_REVISION,
       aiAllowance: {
         amount: TEST_KIT_AI_AMOUNT,
-        expiresAt: new Date((existing?.createdAtMs || this.now().getTime()) + (TEST_KIT_TTL_DAYS + 1) * DAY_MS).toISOString(),
+        expiresAt: new Date((existing?.createdAtMs || this.now().getTime()) + ((existing?.ttlHours ?? ttlHours) / 24 + 1) * DAY_MS).toISOString(),
         label: "测试物料 AI 额度",
       },
       reason: `test-kit: agent ${actor.subject} 自助开通测试账号`,
@@ -323,7 +340,7 @@ export class TestKitService {
     try {
       // 代办开通内部的权益分配以 subscription.manage 执行；对外能力仍只有 test.provision，
       // 输入已收窄到 trial/小额度/受限邮箱，审计行 operator_subject 记为该 agent。
-      result = await this.deps.invites.provision({ subject: actor.subject, capabilities: ["subscription.manage"] }, input, { testKit: true });
+      result = await this.deps.invites.provision({ subject: actor.subject, capabilities: ["subscription.manage"] }, input, { testKit: true, ttlHours });
     } catch (error) {
       if (error instanceof InviteError && error.code === INVITE_PROVISIONING_CONFLICT) {
         throw new TestKitError(error.code, error.message, true);
@@ -597,7 +614,7 @@ export class TestKitService {
     ))[0];
     if (!row) throw new TestKitError("not_found", "该主体不是登记在册的测试账号");
     if (row.origin !== mine) throw new TestKitError("not_owned", "只能续期本 agent 开的测试账号");
-    const next = new Date(this.now().getTime() + TEST_KIT_TTL_DAYS * DAY_MS);
+    const next = new Date(Math.max(dateTimeTimestamp(row.expires_at), this.now().getTime() + TEST_KIT_TTL_DAYS * DAY_MS));
     // 与手动 purge 互斥（老板终裁 2026-12-11）：手动 purge 开始前打持久
     // purge_in_progress 标记（不自动过期、失败保留、重试幂等）；续期单事务内
     // 条件 UPDATE 见到标记即拒。无租约无代际——标记本身即全部互斥语义。
@@ -1011,7 +1028,8 @@ export class TestKitService {
 
   private expiry(row: InviteRow): Date {
     // 到期锚定开通行创建时刻：补登记、收养都不延长寿命；已过期的直接交给下一轮 reaper。
-    return new Date((row.createdAtMs || this.now().getTime()) + TEST_KIT_TTL_DAYS * DAY_MS);
+    // 旧开通没有 ttl_hours，保留已承诺的 30 天。重复调用、收养和重启均使用第一次落盘的时长。
+    return new Date((row.createdAtMs || this.now().getTime()) + (row.ttlHours ?? LEGACY_TTL_DAYS * 24) * DAY_MS / 24);
   }
 
   /** 本 agent 的开通行里，已结束（或中断）、未清理、尚未登记的：补登记。 */
