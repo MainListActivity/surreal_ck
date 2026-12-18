@@ -9,6 +9,7 @@
 // 运行：node --test cloudflare/compat-runtime.test.mjs
 
 import assert from "node:assert/strict";
+import { forwardCancelFixture } from "./workspace-forward-cancel.test.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -234,6 +235,9 @@ async function main() {
     // 求值、分发、JSON 处理全程不抛错（5xx 才算失败）。
     assert.ok(r.status < 500, `status ${r.status}`);
   });
+
+  await t.test("真实 workerd：客户端中止流式 POST 后、上游无响应头时，后台仍可写入两个早期阶段", () =>
+    forwardCancelFixture({ dir, root: REPO, capnp, spawn, waitReady, compatDate: COMPAT_DATE }));
 
   await t.test("probe-worker 打包产物在 workerd 求值，fetch 分发不抛错", async () => {
     const r = await fetch(`http://127.0.0.1:${PROBE_PORT}/probe-drill`, { method: "POST" });

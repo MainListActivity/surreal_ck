@@ -119,7 +119,7 @@ export function createSessionRoutes(
 
       return c.json({ workspaces, canCreate });
     })
-    .post("/api/session/switch-workspace", requireUser(), async (c) => {
+    .post("/api/session/switch-workspace", startupTiming, requireUser(), async (c) => {
       c.header("Cache-Control", "private, no-store");
       const body = await c.req.json().catch(() => null);
       if (hasSigningOverrides(body, false)) throw new HttpError(400, "workspace-scope-override-invalid", "Workspace scope is server-assigned");

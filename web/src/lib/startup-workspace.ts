@@ -1,3 +1,5 @@
+import type { EndReason } from "@surreal-ck/shared/workspace-request-observation";
+import { observeWorkspaceRequest } from "./workspace-request-observation";
 import type { WorkspaceListItem, WorkspaceStartupResponse } from "@surreal-ck/shared/dto";
 import { apiUrl } from "./api-url";
 import { sanitizeReturnTo } from "./auth-embed-protocol";
@@ -45,10 +47,12 @@ function isWorkspaceListItem(item: unknown): item is WorkspaceListItem {
 export function createStartupSession(
   readToken: () => string | null,
   fetcher: typeof fetch = globalThis.fetch,
+  observe = observeWorkspaceRequest,
 ) {
   const token = readToken();
   if (!token) return;
   const cancel = new AbortController();
+  let cancelReason: EndReason = "caller_abort";
   let pending = false;
   const sameSession = () => readToken() === token;
   const current = () => !cancel.signal.aborted && sameSession();
@@ -60,9 +64,11 @@ export function createStartupSession(
     // Keep the sign-in path usable without newer AbortSignal.timeout/any
     // helpers. The same lifetime cancels a retained response and its body read.
     const requestController = new AbortController();
-    const abort = () => requestController.abort();
+    const observation = observe("startup");
+    const stop = (reason: EndReason) => { requestController.abort(); observation.end(reason); };
+    const abort = () => stop(cancelReason);
     cancel.signal.addEventListener("abort", abort, { once: true });
-    const deadline = globalThis.setTimeout(abort, 15_000);
+    const deadline = globalThis.setTimeout(() => stop("deadline"), 15_000);
     try {
       const reply = await fetcher(apiUrl(startupPath), {
         method: "POST", cache: "no-store", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", priority: "high",
@@ -70,6 +76,7 @@ export function createStartupSession(
         body: JSON.stringify(body),
         signal: requestController.signal,
       });
+      observation.headers();
       if (!current()) return failed("refresh-failed");
       if (reply.status === 401) return failed("refresh-failed");
       if (reply.status === 403 || reply.status === 409) {
@@ -91,10 +98,13 @@ export function createStartupSession(
           && (value.ticket.expiresIn === null || typeof value.ticket.expiresIn === "number")))) return value;
       if (value?.kind === "empty" && !body.listOnly && body.recheckSlug === undefined && body.workspaceSlug === undefined && typeof value.canCreate === "boolean") return value;
       return failed();
-    } catch {
+    } catch (error) {
+      // 只把无响应/断流记为未知网络；解析应用 JSON 失败不是传输取消。
+      if (error instanceof TypeError && !requestController.signal.aborted) observation.end("unknown");
       // 可能已经由服务端提交成员确认/选择；本轮不得盲目换票第二次。
       return current() ? failed() : failed("refresh-failed");
     } finally {
+      observation.finish();
       globalThis.clearTimeout(deadline);
       cancel.signal.removeEventListener("abort", abort);
       pending = false;
@@ -104,7 +114,7 @@ export function createStartupSession(
   return {
     current,
     request,
-    cancel: () => cancel.abort(),
+    cancel: (reason: "caller_abort" | "superseded" | "session_changed" | "route_changed" | "unmounted" = "caller_abort") => { cancelReason = reason; cancel.abort(); },
     /** Permit the verified result only on its original login and exact route. */
     handoff(outcome: StartupHandoff, expectedSlug: string | undefined, sameRoute: () => boolean): InitialStartup {
       let next: StartupHandoff | undefined = outcome;

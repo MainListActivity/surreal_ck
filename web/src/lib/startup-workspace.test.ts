@@ -106,3 +106,44 @@ test("只读重查只接受目标行或空列表，不接受切库结果或别�
     expect(await session.request({ recheckSlug: alpha.slug })).toEqual({ kind: "failed", reason: "error" });
   }
 });
+
+test("实际 15 秒截止只记一次且不重放；响应前、读正文时各按真实阶段入档", async () => {
+  const { observeWorkspaceRequest } = await import("./workspace-request-observation");
+  const group = await Promise.all([false, true].map(async gotHeaders => {
+    const ends: import("@surreal-ck/shared/workspace-request-observation").WorkspaceEnd[] = [];
+    let calls = 0;
+    const fetcher = (_: RequestInfo | URL, opts?: RequestInit) => {
+      calls++;
+      const signal = opts!.signal!;
+      if (!gotHeaders) return new Promise<Response>((_, reject) => {
+        signal.addEventListener("abort", () => reject(new DOMException("Synthetic", "AbortError")), { once: true });
+      });
+      return Promise.resolve(new Response(new ReadableStream({
+        start(controller) { signal.addEventListener("abort", () => controller.error(new DOMException("Synthetic", "AbortError")), { once: true }); },
+      })));
+    };
+    const session = createStartupSession(() => "synthetic", fetcher as typeof fetch,
+      route => observeWorkspaceRequest(route, e => ends.push(e)))!;
+    expect(await session.request({})).toEqual({ kind: "failed", reason: "error" });
+    session.cancel("unmounted");
+    return { calls, ends };
+  }));
+  expect(group[0]?.calls).toBe(1); expect(group[1]?.calls).toBe(1);
+  expect(group[0]?.ends).toEqual([{ route: "startup", reason: "deadline", phase: "before_headers", wait: "ge14" }]);
+  expect(group[1]?.ends).toEqual([{ route: "startup", reason: "deadline", phase: "after_headers", wait: "ge14" }]);
+}, 22_000);
+
+test("实际取消只读单行复核，重复点击未发请求，不伪记为 deadline", async () => {
+  const { observeWorkspaceRequest } = await import("./workspace-request-observation");
+  const ends: import("@surreal-ck/shared/workspace-request-observation").WorkspaceEnd[] = [];
+  let calls = 0;
+  const session = createStartupSession(() => "synthetic", ((_: RequestInfo | URL, init?: RequestInit) => {
+    calls++;
+    return new Promise<Response>((_, reject) => init!.signal!.addEventListener("abort", () => reject(new DOMException("Synthetic", "AbortError"))));
+  }) as typeof fetch, route => observeWorkspaceRequest(route, e => ends.push(e)))!;
+  const pending = session.request({ recheckSlug: "qa-fixture" });
+  expect(await session.request({ recheckSlug: "qa-fixture" })).toEqual({ kind: "failed", reason: "error" });
+  expect(ends).toHaveLength(0); expect(calls).toBe(1);
+  session.cancel("superseded"); await pending;
+  expect(ends).toEqual([{ route: "startup", reason: "superseded", phase: "before_headers", wait: "lt1" }]);
+});
