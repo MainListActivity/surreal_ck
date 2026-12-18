@@ -29,6 +29,7 @@ import { startNativeMeetingGc } from "./db/native-meeting-gc";
 import { startLegalRetention } from "./db/legal-retention";
 import { assertSelfHostedLicense } from "./self-host/license";
 import { runFailedTestKitInvitationReaper, runTestSubjectReaper, type TestSubjectReaperDeps } from "./test-subjects/reaper";
+import { purgeResidueAlertsEnabled, runPurgeResiduePatrol } from "./test-subjects/purge-residue-patrol";
 import { runMonitorSubjectRenewal } from "./test-kit/monitor-renewal";
 import { runDailyTestKitExpiry } from "./test-kit/expiry-job";
 import { parseExpiryHolds, protectionFingerprint } from "./test-kit/expiry-plan";
@@ -228,7 +229,10 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
             });
           }
         };
-        const expire = () => { void tick(runTestSubjectReaper); };
+        const expire = () => {
+          void tick(runTestSubjectReaper);
+          if (purgeResidueAlertsEnabled(process.env.TEST_KIT_PURGE_RESIDUE_ALERTS)) void tick(runPurgeResiduePatrol);
+        };
         let cleaning = false;
         const cleanup = async () => {
           if (cleaning) return;
