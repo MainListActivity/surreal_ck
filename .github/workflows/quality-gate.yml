@@ -237,7 +237,7 @@ jobs:
 
       - name: Verify public Pages entrypoints using the production Wrangler version
         run: |
-          node --test scripts/ci/pages-release-guard.test.mjs
+          node --test scripts/ci/pages-release-guard.test.mjs scripts/ci/retain-pages-assets.test.mjs
           node status/build.mjs
           node scripts/ci/pages-route-wrangler.mjs
 

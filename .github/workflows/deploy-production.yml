@@ -411,6 +411,23 @@ jobs:
           PUBLIC_PADDLE_PRICE_MAP: ${{ vars.PUBLIC_PADDLE_PRICE_MAP }}
         run: bash scripts/ci/build-production-sites.sh
 
+      - name: Carry forward immutable chunks from verified Web releases
+        timeout-minutes: 4
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SKIP_PREVIOUS_CHUNKS: ${{ vars.SKIP_PREVIOUS_CHUNKS }}
+          CLOUDFLARE_API_TOKEN: ""
+        run: node scripts/ci/retain-pages-assets.mjs
+
+      - name: Archive only this Web build for open tabs
+        continue-on-error: true
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: app-chunks-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/app-chunks/
+          retention-days: 2
+          if-no-files-found: error
+
       - name: Deploy Hono edge proxy
         # ensure-rum-d1：幂等创建 D1 + 注入 database_id + 应用 schema（CF token 权限不足会明确报错，见阻塞项）
         run: |
