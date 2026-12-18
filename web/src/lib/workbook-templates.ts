@@ -1,3 +1,4 @@
+import { workbookRead } from "./i18n/workbook-read";
 import { editorRuntime } from "./i18n/editor-runtime";
 import { storedColumnToDTO, type StoredGridFieldDef } from "@surreal-ck/shared/field-schema";
 import type {
@@ -259,7 +260,7 @@ export function createWorkbookTemplatesStore(deps: WorkbookTemplatesDeps) {
 
   async function saveCheckRules(templateId: string, value: unknown): Promise<WorkbookTemplateCheckRules> {
     const template = state.templates.find((candidate) => candidate.id === templateId);
-    if (!template) throw new Error(editorRuntime().templateMissing);
+    if (!template) throw new Error(workbookRead().templateMissing);
     const validated = parseTemplateCheckRules(value, template.sheets);
     if (!validated) throw new Error(editorRuntime().rulesRequired);
     await deps.getConn().updateRecord(templateId, {

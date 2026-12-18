@@ -1,5 +1,5 @@
 import type { WorkbookTemplate } from "@surreal-ck/shared/dto";
-import { editorRuntime } from "./i18n/editor-runtime";
+import { workbookRead } from "./i18n/workbook-read";
 import { getCurrentWorkspace } from "./workspace-store.svelte";
 import { getSurreal } from "./surreal";
 import type { WorkbookTemplatesSnapshot } from "./workbook-templates";
@@ -59,7 +59,7 @@ export const workbookTemplatesStore = {
   byKey: (key: string) => reactive.templates.find(template => template.key === key),
   async saveCheckRules(templateId: string, value: unknown) {
     // 只有已加载的模板可编辑，保存时不再等待分包。
-    if (!store || owner !== getCurrentWorkspace()) throw new Error(editorRuntime().templateMissing);
+    if (!store || owner !== getCurrentWorkspace()) throw new Error(workbookRead().templateMissing);
     return store.saveCheckRules(templateId, value);
   },
 };

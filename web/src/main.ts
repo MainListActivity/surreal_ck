@@ -164,7 +164,7 @@ async function mountDefaultRoute() {
     mounted();
     return;
   }
-  const { isAuthenticated, freshSessionToken } = await import("./lib/auth");
+  const { isAuthenticated, freshSessionToken, hasBooks } = await import("./lib/auth");
   if (!isPublicRoute(route) && !isAuthenticated()) {
     const returnTo = `${window.location.pathname}${window.location.search}${window.location.hash}`;
     window.history.replaceState(null, "", `/auth/login?returnTo=${encodeURIComponent(returnTo)}`);
@@ -174,6 +174,7 @@ async function mountDefaultRoute() {
   // API 已在 HTML 中预载。先发起列表读取，再把 UI 分包排入同源连接池。
   // 不等待 HTTP 响应；API 模块失败仍交给入口守护。
   if (route.kind === "home" || route.kind === "workspace" || route.kind === "editor") {
+    if ((route.kind === "home" || (route.kind === "workspace" && route.page === "home")) && hasBooks()) return mountApp();
     const { readWorkspaceList } = await import("./lib/api");
     mountApp(readInitialWorkspaces(freshSessionToken, () => readWorkspaceList("high")));
     return;

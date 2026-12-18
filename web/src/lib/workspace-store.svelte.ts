@@ -1,3 +1,4 @@
+import { clearBooks } from "./auth";
 import { referenceCache } from "./reference-cache.svelte";
 import { loginLoop } from "./login-loop";
 import { getToken, getUserClaims, refresh } from "./auth";
@@ -133,6 +134,7 @@ export async function enterWorkspace(input: EnterWorkspaceInput): Promise<void> 
       if (epoch !== entryEpoch || entered?.conn !== conn) return;
       entered = null;
       membershipChange = reason;
+      clearBooks();
       invalidateRenewal();
       writeMonitor?.stop();
       referenceCache.reset();

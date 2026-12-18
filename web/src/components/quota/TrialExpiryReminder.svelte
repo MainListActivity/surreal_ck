@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { locale, localeTag } from "../../lib/i18n/locale";
-  import { quotaMessages } from "../../lib/i18n/quota";
+  import { quotaNotice } from "../../lib/i18n/quota-notice";
   import { workspacePath } from "../../lib/route";
   import { canUpgradeWorkspace, loadTrialReminder } from "../../lib/quota/trial";
   import { dismissTrialReminder, nextTrialCheck, trialReminderBand, trialReminderDismissed,
@@ -13,7 +13,7 @@
   let controller: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const key = $derived(trialReminderKey(subject, database));
-  const copy = $derived(quotaMessages[$locale].trialExpiry);
+  const copy = $derived(quotaNotice[$locale].trialExpiry);
 
   function storage() {
     try { return window.localStorage; } catch { return undefined; }

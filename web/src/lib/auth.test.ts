@@ -634,6 +634,7 @@ describe("OIDC SPA auth client", () => {
 
   test("JJI-021 logout 先清理本地与 OIDC 会话，再请求 IdP 退出", async () => {
     const storage = memoryStorage({
+      "workspace.books.v1": "previous",
       "oidc.access_token": "access-token",
       "oidc.id_token": "legacy-id-token",
       "oidc.exp": "1893456000",
@@ -648,6 +649,7 @@ describe("OIDC SPA auth client", () => {
         },
         async removeUser() {
           expect(storage.getItem("oidc.access_token")).toBeNull();
+          expect(storage.getItem("workspace.books.v1")).toBeNull();
           calls.push("local");
         },
         async signoutRedirect(args) {

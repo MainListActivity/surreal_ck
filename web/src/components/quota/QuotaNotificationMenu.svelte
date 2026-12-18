@@ -12,7 +12,7 @@
     formatQuotaCount,
     formatQuotaDate,
     quotaApiErrorMessage,
-  } from "../../lib/quota/presentation";
+  } from "../../lib/quota/notice";
 
   let {
     onopenquota,

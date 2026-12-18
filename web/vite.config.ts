@@ -201,7 +201,7 @@ export default defineConfig({
             includeDependenciesRecursively: false,
           }, {
             name: "workspace-connection",
-            test: /\/(?:shared\/src\/(?:surreal-query-log|workspace-member-recheck)|src\/lib\/(?:surreal|surreal-reconnect|surreal-close|record-id|reference-(cache(?:\.svelte)?|updates)|quota\/transaction-retry))\.ts$/,
+            test: /\/(?:shared\/src\/(?:surreal-query-log|workspace-member-recheck)|src\/lib\/(?:i18n\/workbook-read(?:\.(?:zh|en))?|surreal|surreal-reconnect|surreal-close|record-id|reference-(cache(?:\.svelte)?|updates)|quota\/transaction-retry))\.ts$/,
             includeDependenciesRecursively: false,
           }, {
             name: "workspace-icons",
@@ -213,7 +213,7 @@ export default defineConfig({
             includeDependenciesRecursively: false,
           }, {
             name: "workspace-request",
-            test: /\/(?:src\/lib\/(?:api-url|workspace-read-request)|(?:shared\/src|src\/lib)\/workspace-request-observation)\.ts$/,
+            test: /\/(?:src\/lib\/(?:api-url|startup-workspace|workspace-read-request)|(?:shared\/src|src\/lib)\/workspace-request-observation)\.ts$/,
             includeDependenciesRecursively: false,
           }],
         },

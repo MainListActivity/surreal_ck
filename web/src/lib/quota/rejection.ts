@@ -1,4 +1,4 @@
-import { quotaMessages } from "../i18n/quota";
+import { quotaNotice } from "../i18n/quota-notice";
 import { extractNativeQuotaError, mapQuotaFailure, type NativeQuotaResource, type QuotaFailure } from "@surreal-ck/shared/native-quota";
 import type { Locale } from "../i18n/locale";
 
@@ -9,7 +9,7 @@ type Reason = "capacity" | "refresh" | "wait" | "admin" | "temporaryStorage" | "
 export type QuotaNotice = { reason: Reason; usage: Usage[] };
 
 export function quotaText(notice: QuotaNotice, language: Locale): string {
-  const copy = quotaMessages[language].rejection;
+  const copy = quotaNotice[language].rejection;
   if (notice.reason !== "capacity") return copy.other[notice.reason];
   const first = notice.usage[0];
   if (!first) return copy.generic;
@@ -28,7 +28,7 @@ export function quotaText(notice: QuotaNotice, language: Locale): string {
 }
 
 export function quotaPresentation(notice: QuotaNotice, language: Locale) {
-  const copy = quotaMessages[language].rejection;
+  const copy = quotaNotice[language].rejection;
   const summary = quotaText({ ...notice, usage: notice.usage.slice(0, 1) }, language);
   const details = new Set<string>();
   for (const usage of notice.usage.slice(1)) {

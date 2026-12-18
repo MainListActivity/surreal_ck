@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { quotaMessages } from "../../lib/i18n/quota";
+  import { quotaNotice } from "../../lib/i18n/quota-notice";
   import { workspacePath } from "../../lib/route";
   import { locale } from "../../lib/i18n/locale";
   import { listenQuota, quotaPresentation, type QuotaNotice } from "../../lib/quota/rejection";
@@ -11,7 +11,7 @@
   let timeout: ReturnType<typeof setTimeout> | undefined;
 
   let expanded = $state(false);
-  const copy = $derived(quotaMessages[$locale].rejection);
+  const copy = $derived(quotaNotice[$locale].rejection);
 
   function restartTimer() {
     clearTimeout(timeout);
