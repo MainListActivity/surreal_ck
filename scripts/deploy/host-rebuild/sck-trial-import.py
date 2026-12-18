@@ -351,6 +351,23 @@ def stop_tikv_cluster(cluster):
 
 
 
+def wipe_namespaces(trial_ep, password):
+    """清掉临时集群里全部命名空间——只发给它自己，是库间清场的唯一手段。"""
+    leftover = sql_query(trial_ep, "trial", password, "INFO FOR ROOT", timeout=15)[0]["result"]
+    for left_ns in leftover.get("namespaces", {}):
+        sql_query(trial_ep, "trial", password,
+                  f"REMOVE NAMESPACE IF EXISTS {upgrade.identifier(left_ns)};", timeout=120)
+
+
+def start_shared_instance(args):
+    """起（或重启）整轮共享的隔离实例。密码每轮一个，写在 args 上随轮传递。"""
+    if not getattr(args, "inst_password", None):
+        args.inst_password = secrets.token_hex(16)
+    name = f"sck-trial-{os.getpid()}"
+    container(args, name, args.trial_port, args.inst_password)
+    active_container["name"] = name
+
+
 def wait_health(url, timeout=60):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -406,17 +423,14 @@ def trial_db(args, ns, db, ddl, workdir):
     # 安全：端口非生产清单
     if args.trial_port in args.prod_ports:
         raise RuntimeError(PROD_FORBID_NOTE)
-    password = secrets.token_hex(16)
-    name = f"sck-trial-{os.getpid()}"
-    container(args, name, args.trial_port, password)
-    active_container["name"] = name
+    password = args.inst_password
     trial_ep = f"http://127.0.0.1:{args.trial_port}"
     try:
-        if not wait_health(trial_ep):
-            result.update(status="instance-unhealthy")
-            return result
-        # tikv 后端首次引导有 region bootstrap 延迟——health 先 200，root 用户事务
-        # 几秒后才可见；401/5xx 在就绪窗口内重试，超窗才判不健康。
+        # 整轮复用单个实例（tikv 后端的实例只是无状态前端）——逐库重启容器在
+        # host 网络下同端口接力有竞态（旧实例未死透时新实例 401/不就绪）。
+        # 实例死了才重启：重启后走就绪窗口。
+        if not wait_health(trial_ep, timeout=5):
+            start_shared_instance(args)
         root = None
         ready_deadline = time.monotonic() + 45
         while time.monotonic() < ready_deadline:
@@ -428,6 +442,10 @@ def trial_db(args, ns, db, ddl, workdir):
         if root is None:
             result.update(status="instance-unhealthy", reason="就绪窗口内 root 查询未通过")
             return result
+        # 实例必须为空；上轮清场若有残留先补清再复核——仍不空才中止（绝不误判数据）
+        if root.get("namespaces"):
+            wipe_namespaces(trial_ep, password)
+            root = sql_query(trial_ep, "trial", password, "INFO FOR ROOT", timeout=15)[0]["result"]
         if root.get("namespaces"):
             result.update(status="aborted", reason="隔离实例非空——中止本库")
             return result
@@ -460,12 +478,8 @@ def trial_db(args, ns, db, ddl, workdir):
             return result
         except Exception as bulk_err:
             result["bulk_error_category"] = classify_error(str(bulk_err))
-        # 整灌半途失败会留下部分状态——换新实例再回放，否则全是 already-exists 噪声
-        subprocess.run(["podman", "rm", "-f", name], capture_output=True)
-        container(args, name, args.trial_port, password)
-        if not wait_health(trial_ep):
-            result.update(status="instance-unhealthy")
-            return result
+        # 整灌半途失败会留下部分状态——清掉命名空间重建再回放，否则全是 already-exists 噪声
+        wipe_namespaces(trial_ep, password)
         sql_query(trial_ep, "trial", password, f"DEFINE NAMESPACE {upgrade.identifier(ns)};")
         sql_query(trial_ep, "trial", password, f"DEFINE DATABASE {upgrade.identifier(db)};", ns=ns)
         # 逐条回放只用于定位第一批失败：50 条失败或 5 分钟到即停，报「已定位部分失败」。
@@ -492,17 +506,11 @@ def trial_db(args, ns, db, ddl, workdir):
                       note="已定位部分失败" if truncated else "全部语句已回放")
         return result
     finally:
-        # 集群跨库共享——停实例前清掉本库命名空间，给下一库留「空实例」。
-        # 清不干净不遮掩：下一实例的空实例检查会中止并报出，不会误判数据。
+        # 库间清场：给下一库留空实例。清不干净不遮掩——下一库的复核会中止报出。
         try:
-            leftover = sql_query(trial_ep, "trial", password, "INFO FOR ROOT", timeout=15)[0]["result"]
-            for left_ns in leftover.get("namespaces", {}):
-                sql_query(trial_ep, "trial", password,
-                          f"REMOVE NAMESPACE IF EXISTS {upgrade.identifier(left_ns)};", timeout=60)
+            wipe_namespaces(trial_ep, password)
         except Exception:
             pass
-        subprocess.run(["podman", "rm", "-f", name], capture_output=True)
-        active_container["name"] = None
 
 
 # 运行中的容器名——SIGTERM 处理器据此全部清理（隔离实例+pd+tikv）。
@@ -651,6 +659,15 @@ def main():
     # 注册必须先于任何可能失败的语句——集群是子进程，泄漏会占住端口毒化下一轮
     atexit.register(stop_tikv_cluster, cluster)
     print(json.dumps({"tikv_cluster": "up", "dir": str(cluster["dir"])}), flush=True)
+    if args.trial_port in args.prod_ports:
+        raise SystemExit(PROD_FORBID_NOTE)
+    start_shared_instance(args)
+    # 正常退出也要收掉共享实例——此前只有 SIGTERM 路径清理，实例在轮次结束后泄漏
+    atexit.register(lambda: subprocess.run(["podman", "rm", "-f", active_container["name"] or ""],
+                                           capture_output=True) if active_container["name"] else None)
+    trial_ep0 = f"http://127.0.0.1:{args.trial_port}"
+    if not wait_health(trial_ep0, timeout=90):
+        raise SystemExit("共享隔离实例 90 秒未就绪——中止整轮")
     root = sql_query(args.endpoint, args.user, args.password, "INFO FOR ROOT")[0]["result"]
     report = {"status": "ok", "dbs": [], "started": time.time()}
     failures = 0
