@@ -904,7 +904,7 @@ settle() {
 }
 
 # 桥接进程以新发布目录（非 current）启动，端口与后台循环开关经进程环境覆盖（bun --env-file 不覆盖已有变量）。
-# systemd-run 失败返回 2（调用方退回停服重启路径）；桥接健康失败返回 1（新发布本身不可用）。
+# systemd-run 失败返回 2（保留仍在服务的正式 unit，中止发布）；桥接健康失败返回 1（新发布本身不可用）。
 start_bridge() {
   set_phase bridge "starting $bridge_unit from $release on port $bridge_port"
   require_owned_lock
@@ -920,7 +920,7 @@ start_bridge() {
     --setenv=HOST=127.0.0.1 --setenv=PORT="$bridge_port" --setenv=SERVER_BACKGROUND_WORKERS=off \
     --setenv=MEETING_SFU_STATE_READONLY=1 \
     "$bun_bin" run --env-file="$env_file" "$release/server/src/index.ts"; then
-    echo "bridge: systemd-run $bridge_unit failed; falling back to stop-and-restart" >&2
+    echo "bridge: systemd-run $bridge_unit failed; no replacement listener" >&2
     return 2
   fi
   bridge_up=1
@@ -937,7 +937,7 @@ start_bridge() {
 # 同端口桥接：桥接与正式 unit 同绑主端口（reusePort），内核按流分发新连接。
 # 返回 0=桥接在组健康（调用方进入同端口模式，正式健康检查须用 wait_identity）；
 # 返回 3=同端口不可用（无 sha 载体 / 旧二进制无 reusePort / 分发组不成立），调用方回退 8081 旁路；
-# 返回 2=systemd-run 本身失败（旁路同样起不来，调用方退回停服重启路径）。
+# 返回 2=systemd-run 本身失败（不再尝试旁路，不冒险重启唯一监听者）。
 start_bridge_sameport() {
   local sha
   sha=$(grep -o '"sha": *"[a-f0-9]\{40\}"' "$release/server/runtime-release.json" 2>/dev/null | grep -o '[a-f0-9]\{40\}' | head -1)
@@ -958,7 +958,7 @@ start_bridge_sameport() {
     --setenv=PORT="$main_port" --setenv=SERVER_BACKGROUND_WORKERS=off \
     --setenv=MEETING_SFU_STATE_READONLY=1 \
     "$bun_bin" run --env-file="$env_file" "$release/server/src/index.ts"; then
-    echo "bridge: systemd-run $bridge_unit failed; falling back to stop-and-restart" >&2
+    echo "bridge: systemd-run $bridge_unit failed; no replacement listener" >&2
     return 2
   fi
   bridge_up=1
@@ -1637,18 +1637,23 @@ run_release() {
       bridge_rc=0
       start_bridge || bridge_rc=$?
     fi
-    if [ "$bridge_rc" -eq 1 ]; then
-      # 正式 unit 未被停止或切换（门禁未冻结）：只恢复 env，旧进程继续服务，不做回滚重启。
+    if [ "$bridge_rc" -ne 0 ]; then
+      # 此分支只在正常旧 unit 尚活跃且没有冻结钩子时进入。没有确认接替者时，
+      # 即使 systemd-run 命令本身失败，也不能继续 point_to / restart 唯一的监听者。
       if [ "$env_dirty" = 1 ]; then
         phase=env-restore
         restore_env
         env_dirty=0
       fi
-      settle failed "bridge health check failed; $service kept serving ${previous:-the running release}; no service change" bridge_health_failed
+      if [ "$bridge_rc" -eq 1 ]; then
+        settle failed "bridge health check failed; $service kept serving ${previous:-the running release}; no service change" bridge_health_failed
+      else
+        # 使用现有部署告警白名单的 release_failed；状态的 note 区分启动与健康失败。
+        settle failed "bridge launch failed; $service kept serving ${previous:-the running release}; no service change" release_failed
+      fi
       exit 1
-    elif [ "$bridge_rc" -eq 0 ]; then
-      main_health_cs=$bridge_health_cs
     fi
+    main_health_cs=$bridge_health_cs
   fi
 
 

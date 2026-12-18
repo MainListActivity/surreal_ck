@@ -150,19 +150,43 @@ sleep() {
     expect(runCall).toContain("bridge.log");
   });
 
-  t("systemd-run 不可用 → 退回直接重启路径并正常完成", async () => {
+  t("没有确认替代监听者不能重启：同端口或旁路 unit 创建失败均原样保留旧版", async () => {
+    for (const runtimeRelease of [true, false]) {
+      const h = makeHarness();
+      const id = runtimeRelease ? "rel-norun-sameport" : "rel-norun-sideport";
+      const staged = stageRelease(h, id, { runtimeRelease });
+      expect(launch(h, id, { extraEnv: { ...BRIDGE, T_BRIDGE_RUN_FAIL: "1" } }).exitCode).toBe(0);
+      const terminal = await waitTerminal(h, id);
+      expect(terminal.state).toBe("failed");
+      expect(terminal.note).toContain("bridge launch failed");
+      expect(readText(join(h.stateDir, `${id}.state`))).toContain("alert_note=release_failed\n");
+      expect(currentBasename(h)).toBe("rel-old");
+      expect(serviceState(h)).toBe("active");
+      expect(readText(h.envFile)).toBe(BEFORE);
+      expect(existsSync(staged.envPath)).toBe(false);
+      expect(existsSync(join(h.stateDir, "bridge.active"))).toBe(false);
+      const calls = gateCalls(h);
+      expect(countPrefix(calls, "systemd-run:")).toBe(1);
+      expect(calls).not.toContain(`systemctl:stop ${SERVICE}`);
+      expect(calls).not.toContain(`systemctl:restart ${SERVICE}`);
+    }
+  });
+
+  t("已有回滚目标、正式 unit 原已停：恢复服务不依赖启动桥接", async () => {
     const h = makeHarness();
-    const id = "rel-bridge-norun";
-    stageRelease(h, id, { target: "explicit", filtered: true });
-    expect(launch(h, id, { extraEnv: { ...BRIDGE, T_BRIDGE_RUN_FAIL: "1" } }).exitCode).toBe(0);
+    const id = "rel-main-inactive";
+    stageRelease(h, id, { runtimeRelease: true });
+    expect(launch(h, id, { extraEnv: { ...BRIDGE, T_ACTIVE: "inactive", T_BRIDGE_RUN_FAIL: "1" } }).exitCode).toBe(0);
     expect((await waitTerminal(h, id)).state).toBe("healthy");
+    expect(currentBasename(h)).toBe(id);
     const calls = gateCalls(h);
-    expect(countPrefix(calls, "curl-bridge:")).toBe(0);
+    expect(countPrefix(calls, "systemd-run:")).toBe(0);
     expect(countPrefix(calls, `systemctl:restart ${SERVICE}`)).toBe(1);
   });
 
   t("生产终态调用公司告警；发送失败不改变发布结果", async () => {
     for (const [runId, state, note, extraEnv] of [
+      ["125", "failed", "release_failed", { T_BRIDGE_RUN_FAIL: "1" }],
       ["123", "failed", "bridge_health_failed", { T_HEALTH_BAD_BRIDGE: "1", ORIGIN_BRIDGE_HEALTH_TIMEOUT_SEC: "5" }],
       ["124", "rolled-back", "previous_restored", { T_HEALTH_BAD_RELEASE: `${SHA.slice(0, 7)}-ci124` }],
     ] as const) {

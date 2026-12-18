@@ -1,5 +1,5 @@
 import { reserveEnabled, startReserveWorker } from "./workspaces/workspace-reserve";
-import { drainServer } from "./http-shutdown";
+import { closeConnectionAfterResponse, drainServer } from "./http-shutdown";
 import { employeeDrainBudget, type ShutdownStage } from "./process-shutdown";
 import { createApp } from "./app";
 import { env } from "./env";
@@ -289,7 +289,10 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   // 的明确信号，而不是连接拒绝、502 或挂起。
   startupPhase.current = "booting";
   const app = makeApp();
-  const gatedFetch: typeof app.fetch = (request, server) => {
+  // 私有 HTTP/1.1 上游可能仍复用已与旧 PID 建立的 socket。stop() 只停新连接，
+  // 不足以令反代放弃这些旧 keep-alive；在写回应答时才判断，以覆盖 SIGTERM 前已开始的请求。
+  let drainingHttp = false;
+  const gatedFetch: typeof app.fetch = async (request, server) => {
     if (startupPhase.current !== "ready") {
       const path = new URL(request.url).pathname;
       if (path !== "/health" && path !== "/api/health") {
@@ -302,7 +305,11 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
         }));
       }
     }
-    return app.fetch(request, server);
+    const response = await app.fetch(request, server);
+    // Bun WebSocket 升级路径可能不返回 Response；101/已升级流仍由原注册表关闭。
+    return drainingHttp && response && response.status >= 200
+      ? closeConnectionAfterResponse(response)
+      : response;
   };
   let server: ServerHandle | undefined;
   const startListening = () => {
@@ -473,6 +480,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   return {
     server: activeServer,
     async shutdown(signal: string, stage: (name: ShutdownStage) => void = () => {}): Promise<void> {
+      drainingHttp = true;
       const started = performance.now();
       if (memoryProfileTimer) clearInterval(memoryProfileTimer);
       console.info("[server] shutting down", { signal });
