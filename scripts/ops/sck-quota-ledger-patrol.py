@@ -118,9 +118,12 @@ def alerts(confirmed, now):
                 "database": f"main/{db}",
                 "ledger": {"state": info["state"], "usage_trusted": info["usage_trusted"]},
                 "first_seen": info["first_seen"],
-                "recovery": "现版 fcb44d9 不能用 REBUILD 恢复；测试库按开通失败清理，正式库联系数据库负责人",
-                "note": "drill 实证：卡死态下 REBUILD/REDEFINE 均被 quota_ledger_unavailable 拒绝。"
-                        "本巡检只读不自动修复；恢复路径待数据库负责人给出现版手工方案",
+                "recovery": "新开一个 root 会话，同一条 query 里只 USE NS main;（不选 database），"
+                        "然后 REBUILD QUOTA ON DATABASE `<db>`;。不能用已经选了 database 的会话；"
+                        "大库超时就原样再跑一次。",
+                "note": "drill 实证（fcb44d9，2M 行 kill -9 中断形态）：选了 database 的会话执行 REBUILD "
+                        "被围栏预检 quota_ledger_unavailable 拒绝；USE NS-only 会话可恢复。"
+                        "本巡检只读不自动修复。",
             },
             "occurred_at": now.isoformat().replace("+00:00", "Z"),
         }
