@@ -212,8 +212,14 @@ export default defineConfig({
             test: /\/src\/(components\/(InviteVerificationHint|WorkspaceChoiceRows)\.svelte|lib\/i18n\/startup-picker(?:\.(?:en|zh))?\.ts)(?:\?|$)/,
             includeDependenciesRecursively: false,
           }, {
+            // The public claims entry shares URL construction, not the
+            // workspace client. Mixing them can pull SPA side effects into it.
+            name: "public-api-url",
+            test: /\/src\/lib\/api-url\.ts$/,
+            includeDependenciesRecursively: false,
+          }, {
             name: "workspace-request",
-            test: /\/(?:src\/lib\/(?:api-url|startup-workspace|auth-embed-protocol|workspace-read-request)|(?:shared\/src|src\/lib)\/workspace-request-observation)\.ts$/,
+            test: /\/(?:src\/lib\/(?:startup-workspace|auth-embed-protocol|workspace-read-request|workspace-selection-receipt)|(?:shared\/src|src\/lib)\/workspace-request-observation)\.ts$/,
             includeDependenciesRecursively: false,
           }],
         },

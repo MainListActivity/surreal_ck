@@ -49,6 +49,7 @@ function applyLoaded(
 function switchIssue(result: Extract<SwitchResult, { ok: false }>): WorkspaceIssue {
   if (result.reason === "forbidden") return { key: "forbidden" };
   if (result.reason === "refresh-failed") return { key: "sessionExpired" };
+  if (result.reason === "result-unknown") return { key: "selectionUnknown" };
   return { key: "switchFailed", detail: result.message };
 }
 

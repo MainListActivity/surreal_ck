@@ -328,12 +328,20 @@ test("授权后首页分包不等待 App 下载，授权前无业务请求或数
   const authorize = barrier();
   const traffic: string[] = [];
   let pending = false;
+  let readiness = 0;
   page.on("websocket", () => traffic.push("ws"));
   page.on("request", request => {
     const path = new URL(request.url()).pathname;
     if (/^\/assets\/(WorkspaceScreen|EditorScreen)-.*\.js$/u.test(path)) traffic.push(path.split("-")[0]!);
+    if (path === "/api/session/workspace-selection-receipts/v1/status" && request.method() === "GET") return;
     if (path.startsWith("/api/") && !path.startsWith("/api/rum/") &&
       !["/api/rum", "/api/auth/token", "/api/session/startup-workspace"].includes(path)) traffic.push("api");
+  });
+  await page.route(origin + "/api/session/workspace-selection-receipts/v1/status", async route => {
+    readiness++;
+    expect(route.request().method()).toBe("GET");
+    expect(route.request().headers()["x-workspace-selection-slug"]).toBe(alpha.slug);
+    await route.fulfill({ status: 404 }); // Old Origin, before any versioned mutation.
   });
   await page.route(/\/assets\/App-[\w-]+\.js$/u, async route => {
     await app.promise;
@@ -353,6 +361,7 @@ test("授权后首页分包不等待 App 下载，授权前无业务请求或数
     await page.getByRole("button", { name: /Fixture Alpha/u }).click();
     await expect.poll(() => pending).toBe(true);
     expect(traffic).toEqual([]);
+    expect(readiness).toBe(1);
     authorize.resolve();
     await expect.poll(() => traffic).toEqual(["/assets/WorkspaceScreen"]);
   } finally {
@@ -424,4 +433,34 @@ test.describe("回调业务计时", () => {
       } else await expect.poll(() => rows).toEqual(["TOKEN_START", "PICKER_READY"]);
     });
   }
+});
+
+test("已发送新版选库但结果不明：只重查名单，不回落到旧写入路径", async ({ page, baseURL }) => {
+  const origin = baseURL!;
+  await prepareCallback(page, origin);
+  const legacy: unknown[] = [];
+  let calls = 0;
+  await page.route(origin + "/api/session/startup-workspace", route => {
+    const body: unknown = route.request().postDataJSON();
+    legacy.push(body);
+    return route.fulfill({ json: { kind: "choices", workspaces: [alpha, beta] } });
+  });
+  const prefix = origin + "/api/session/workspace-selection-receipts/v1";
+  await page.route(prefix + "/status", route => route.fulfill({
+    json: { protocol: "workspace-scope-receipt/v1", allowed: true },
+  }));
+  await page.route(prefix + "/startup", route => {
+    calls++;
+    const input = route.request().postDataJSON() as Record<string, unknown>;
+    expect(input.workspaceSlug).toBe(alpha.slug);
+    expect(String(input.requestId).length).toBe(36);
+    expect(String(input.proof).length).toBe(43);
+    return route.fulfill({ status: 409, json: { error: { code: "workspace-selection-result-unknown" } } });
+  });
+  await page.goto("/", { waitUntil: "commit" });
+  await page.getByRole("button", { name: /Fixture Alpha/u }).click();
+  await expect(page.getByText(/暂时无法确认工作区是否已切换|Could not confirm the workspace switch/u)).toBeVisible();
+  await expect(page.getByRole("button", { name: /Fixture Alpha/u })).toBeVisible();
+  expect(calls).toBe(1);
+  expect(legacy).toEqual([{}, { listOnly: true }]);
 });

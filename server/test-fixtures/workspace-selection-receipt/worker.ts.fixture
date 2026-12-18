@@ -1,0 +1,92 @@
+// Test-only isolated Workerd entry. The runner resolves @w5-idp to a separate
+// pinned ma_hono checkout; this entry is never imported by the production app.
+import { Hono } from "hono";
+import { createWorkspaceScopeReceiptRuntime, mountWorkspaceScopeReceiptRoutes } from "@w5-idp/app/workspace-scope-receipts";
+import { MemoryClientRepository } from "@w5-idp/adapters/db/memory/memory-client-repository";
+import { MemoryUserRepository } from "@w5-idp/adapters/db/memory/memory-user-repository";
+import { MemoryAccessTokenClaimsRepository } from "@w5-idp/adapters/db/memory/memory-access-token-claims-repository";
+import type { Client } from "@w5-idp/domain/clients/types";
+import type { SigningKeyMaterial } from "@w5-idp/domain/keys/types";
+import { issueScopeToken } from "@w5-idp/domain/tokens/token-service";
+import { sha256Base64Url } from "@w5-idp/lib/hash";
+
+interface Bindings {
+  WORKSPACE_SCOPE_RECEIPT_DB: D1Database;
+  WORKSPACE_SCOPE_RECEIPT_KEK: { get(): Promise<string> };
+  IDENTITY_DUMMY: D1Database;
+  ORIGIN: Fetcher;
+  FIXTURE: string;
+}
+const tenantId = "workspace-receipt-local-wire";
+const clientId = "synthetic-wire-client";
+const clientSecret = "synthetic-wire-client-only";
+const originAuth = "Bearer local-wire-proof-only";
+const appOrigin = "https://l.scope.example.test";
+const oidcHost = "o.scope.example.test";
+const issuer = `https://${oidcHost}/t/ck`;
+const stamp = "2026-01-01T00:00:00.000Z";
+let mints = 0, replays = 0;
+let instance: Promise<Hono> | undefined;
+
+async function setup(bindings: Bindings) {
+  const fixture = JSON.parse(bindings.FIXTURE) as {
+    source: SigningKeyMaterial; current: SigningKeyMaterial; actor: string; email: string; namespace: string;
+  };
+  const client: Client = {
+    id: "wire-client-row", tenantId, clientId, clientName: "Fixture",
+    applicationType: "web", grantTypes: ["authorization_code"], redirectUris: [`${appOrigin}/callback`],
+    responseTypes: ["code"], tokenEndpointAuthMethod: "client_secret_basic", clientSecretHash: await sha256Base64Url(clientSecret),
+    trustLevel: "first_party_trusted", consentPolicy: "skip", clientProfile: "spa", accessTokenAudience: appOrigin,
+    claimHookUrl: `${appOrigin}/api/internal/idp/default-scope`,
+    claimHookAuthHeaderName: "Authorization", claimHookAuthHeaderValue: originAuth,
+  };
+  const clients = new MemoryClientRepository([client]);
+  const users = new MemoryUserRepository({ users: [{
+    id: fixture.actor, tenantId, email: fixture.email, emailVerified: true, username: null,
+    displayName: "Fixture", kind: "human", status: "active", createdAt: stamp, updatedAt: stamp,
+  }] });
+  const claims = new MemoryAccessTokenClaimsRepository();
+  await claims.createMany([{
+    id: "local-ns", clientId: client.id, tenantId, claimName: "ns", sourceType: "fixed", fixedValue: fixture.namespace,
+    userField: null, hookField: null, createdAt: stamp, updatedAt: stamp,
+  }, {
+    id: "local-email-verified", clientId: client.id, tenantId, claimName: "email_verified", sourceType: "user_field", fixedValue: null,
+    userField: "email_verified", hookField: null, createdAt: stamp, updatedAt: stamp,
+  }, {
+    id: "local-ac", clientId: client.id, tenantId, claimName: "ac", sourceType: "hook", fixedValue: null,
+    userField: null, hookField: "ac", createdAt: stamp, updatedAt: stamp,
+  }]);
+  const runtime = createWorkspaceScopeReceiptRuntime({
+    env: { ...bindings, WORKSPACE_SCOPE_RECEIPT_MODE: "enabled", WORKSPACE_SCOPE_RECEIPT_CLIENT_ID: clientId },
+    platformRoot: "scope.example.test", identityDb: bindings.IDENTITY_DUMMY, clients,
+    revocations: { isRevoked: async () => false },
+    transport: (url, init) => bindings.ORIGIN.fetch(url, init),
+  });
+  const app = new Hono();
+  app.get("/fixture-counts", c => c.json({ mints, replays }));
+  mountWorkspaceScopeReceiptRoutes(app, {
+    runtime, oidcHost, resolveTenant: async () => tenantId,
+    record: outcome => { if (outcome === "replayed") replays++; },
+    issue: (_c, request, workspaceReceipt, claimHookFetcher) => issueScopeToken({
+      accessTokenClaimsRepository: claims, clientRepository: clients, userRepository: users,
+      issuerContext: {
+        tenant: { id: tenantId, slug: "ck", displayName: "Fixture", status: "active", issuers: [] },
+        issuer, issuerPathPrefix: "/t/ck", source: "platform_path", requestHost: oidcHost,
+      },
+      signer: {
+        async ensureActiveSigningKeyMaterial() { mints++; return fixture.current; },
+        async loadActiveSigningKeyMaterial() { return fixture.current; },
+        async listVerificationKeys() { return [fixture.source.key, fixture.current.key]; },
+      },
+      request, workspaceReceipt, claimHookFetcher,
+    }),
+  });
+  return app;
+}
+
+export default {
+  async fetch(request: Request, bindings: Bindings) {
+    instance ??= setup(bindings);
+    return (await instance).fetch(request);
+  },
+};
