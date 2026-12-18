@@ -1,10 +1,9 @@
 import type { EnterWorkspaceInput } from "./workspace-store";
 import type { InitialWorkspaces } from "./initial-workspaces";
 import type { InitialStartup } from "./startup-workspace";
-import { apiUrl, OidcExpiredError, readWorkspaceList } from "./api";
+import { api, OidcExpiredError, readWorkspaceList } from "./api";
 import { requestWorkspaceSelectionReceipt, selectionUnconfirmedStatus, WorkspaceSelectionUnconfirmed, workspaceSelectionDeadline } from "./workspace-selection-receipt";
 import { workspaceRequest } from "./workspace-read-request";
-import { observeWorkspaceRequest } from "./workspace-request-observation";
 import { checkQuotaResponse } from "./quota/rejection";
 import { invalidateRenewal, getToken, refresh, storeAccessToken } from "./auth";
 import { createBrowserNavigate } from "./browser-navigate";
@@ -45,35 +44,34 @@ const switcher = createWorkspaceSwitcher({
     if (!token) throw new OidcExpiredError(401);
     const current = () => getToken() === token;
     const remaining = workspaceSelectionDeadline();
-    const decode = async (reply: Response): Promise<SwitchResponse> => {
-      if (reply.status === 401) throw new OidcExpiredError(401);
-      const res = await checkQuotaResponse(reply);
+    const decode = async (res: Response, strict: boolean): Promise<SwitchResponse> => {
+      if (res.status === 401) throw new OidcExpiredError(401);
       if (!res.ok) {
         const err = new Error(`switch-workspace failed: ${res.status}`) as Error & { status: number };
         err.status = res.status;
         throw err;
       }
       const value = await res.json() as SwitchResponse;
-      if (!value || typeof value.accessToken !== "string" || !value.accessToken
-        || (value.expiresIn !== null && typeof value.expiresIn !== "number")) throw new Error("Invalid workspace selection response");
+      if (strict && (!value || typeof value.accessToken !== "string" || !value.accessToken
+        || (value.expiresIn !== null && typeof value.expiresIn !== "number"))) throw new Error("Invalid workspace selection response");
       return value;
     };
     const versioned = await requestWorkspaceSelectionReceipt({
       kind: "switch", slug: workspaceSlug, token, current, remaining,
       decode: async response => {
         if (selectionUnconfirmedStatus(response.status)) throw new WorkspaceSelectionUnconfirmed();
-        return decode(response);
+        return decode(await checkQuotaResponse(response), true);
       },
     });
     if (versioned.available) return versioned.value;
     return workspaceRequest({
-      intent: "single-attempt", current, observe: () => observeWorkspaceRequest("switch"),
-      send: signal => fetch(apiUrl("/api/session/switch-workspace"), {
-        method: "POST", cache: "no-store", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ workspaceSlug }), signal,
-      }),
-      read: decode,
+      // The typed client already owns ordinary switch auth, metrics and
+      // quota handling. Use it only before starting any v1 mutation.
+      intent: "single-attempt", current, observe: () => ({ headers() {}, end() {}, finish() {} }),
+      send: signal => api.api.session["switch-workspace"].$post({
+        json: { workspaceSlug },
+      }, { init: { signal, cache: "no-store", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer" } }),
+      read: response => decode(response, false),
     }, { firstMs: 5_000, totalMs: remaining() });
   },
   storeAccessToken,
