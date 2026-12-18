@@ -583,15 +583,20 @@ def trial_db(args, ns, db, ddl, workdir):
             # （stderr 日志受保护），从日志提取服务端错误行再脱敏。
             result["bulk_error_category"] = classify_error(str(bulk_err))
             detail = sanitize_detail(str(bulk_err))
+            raw_log = ""
             for logcand in sorted(restore.parent.glob("*.import.stderr.log")):
                 try:
-                    logtext = logcand.read_text(errors="replace")
                     # 服务端错误行通常在末尾——取最后 1500 字符脱敏
-                    detail = sanitize_detail(logtext[-1500:])
+                    raw_log = logcand.read_text(errors="replace")[-1500:]
+                    detail = sanitize_detail(raw_log)
                 except Exception:
                     pass
                 break
             result.update(status="import-failed", detail=detail)
+            # schema 类定位信息（field/table/expected）是结构元数据不是行数据——
+            # 从原文提取结构化字段，与脱敏原文互补（dirtydb 实证：否则只剩占位符）
+            result.update(sanitize_error(raw_log or str(bulk_err)))
+            result["bulk_error_category"] = classify_error(raw_log or str(bulk_err))
             return result
     finally:
         # 库间清场：给下一库留空实例。清不干净不遮掩——下一库的复核会中止报出。
