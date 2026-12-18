@@ -250,8 +250,9 @@ def container(args, name, port, password):
            "--network", "host",
            "--memory", f"{args.instance_mem_mb}m", "--memory-swap", f"{args.instance_mem_mb}m",
            "--cpus", str(args.cpus)]
-    # 镜像声明 VOLUME /logs——不显式覆盖则每次起容器泄漏一个匿名卷（生产已积累 30 个）
-    cmd += ["--tmpfs", "/logs:rw,size=16m"]
+    # 镜像声明 VOLUME /data 与 /logs——不显式覆盖则每次起容器各泄漏一个匿名卷
+    # （生产已积累 30 个）。/data 在 tikv 架构下根本不用，16MB 占位即可。
+    cmd += ["--tmpfs", "/logs:rw,size=16m", "--tmpfs", "/data:rw,size=16m"]
     cmd += [args.image, "start", f"tikv://127.0.0.1:{args.pd_port}", "--log", "warn", "--no-banner",
             "--bind", f"127.0.0.1:{port}",
             "--no-defaults", "--user", "trial", "--pass", password]
