@@ -300,7 +300,7 @@ def start_tikv_cluster(args):
         # tikv 块缓存默认按整机内存比例配置——演练集群必须写死小口径，
         # 否则按主机内存（数十 GB）预留缓存会挤爆服务 cgroup。
         tikv_conf = cluster_dir / "tikv.toml"
-        tikv_conf.write_text("[storage.block-cache]\ncapacity = \"256MB\"\n")
+        tikv_conf.write_text("[storage]\nreserve-space = \"128MB\"\n[storage.block-cache]\ncapacity = \"256MB\"\n")
         kv_log = open(cluster_dir / "tikv.log", "wb")
         kv_proc = subprocess.Popen(
             [args.tikv_bin,
@@ -415,8 +415,19 @@ def trial_db(args, ns, db, ddl, workdir):
         if not wait_health(trial_ep):
             result.update(status="instance-unhealthy")
             return result
-        # 实例必须为空
-        root = sql_query(trial_ep, "trial", password, "INFO FOR ROOT")[0]["result"]
+        # tikv 后端首次引导有 region bootstrap 延迟——health 先 200，root 用户事务
+        # 几秒后才可见；401/5xx 在就绪窗口内重试，超窗才判不健康。
+        root = None
+        ready_deadline = time.monotonic() + 45
+        while time.monotonic() < ready_deadline:
+            try:
+                root = sql_query(trial_ep, "trial", password, "INFO FOR ROOT", timeout=10)[0]["result"]
+                break
+            except Exception:
+                time.sleep(2)
+        if root is None:
+            result.update(status="instance-unhealthy", reason="就绪窗口内 root 查询未通过")
+            return result
         if root.get("namespaces"):
             result.update(status="aborted", reason="隔离实例非空——中止本库")
             return result
@@ -637,8 +648,9 @@ def main():
     # 临时 TiKV 集群（rocksdb 有累计 ~130MB 服务端死锁且非生产路径）——
     # 起不来则整轮无法测：中止并非零退出（OnFailure 告警）。
     cluster = start_tikv_cluster(args)
-    print(json.dumps({"tikv_cluster": "up", "dir": str(cluster["dir"])}), flush=True)
+    # 注册必须先于任何可能失败的语句——集群是子进程，泄漏会占住端口毒化下一轮
     atexit.register(stop_tikv_cluster, cluster)
+    print(json.dumps({"tikv_cluster": "up", "dir": str(cluster["dir"])}), flush=True)
     root = sql_query(args.endpoint, args.user, args.password, "INFO FOR ROOT")[0]["result"]
     report = {"status": "ok", "dbs": [], "started": time.time()}
     failures = 0

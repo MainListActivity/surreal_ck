@@ -30,8 +30,10 @@ ExecStart=/opt/surreal-ck-backup/sck-trial-import.py \
 TimeoutStartSec=6h
 # SIGTERM 语义：脚本捕获后清理容器并以 0 退出——人工 systemctl stop 不是故障，
 # 不触发 OnFailure；若 TERM 在内部时限之后到达（systemd 超时补刀）则以非零退出。
-# 内存口径（生产 308MB 库实测校准）：导出只存单份；流式回放内存有界；
-# RuntimeDirectory 的 tmpfs 写入计入本 cgroup，脚本按 cgroup 余量逐库复核。
-# 容器内存硬顶 --max-container-mem-mb（默认 4G）：导出体积推算超出即 skipped-too-large
-# 告警跳过——不硬灌、不逐条回放几十万条。4G 服务上限覆盖约 1GB 级单库导出。
+# 架构：隔离实例走 tikv 后端（rocksdb 有累计约 130MB 服务端死锁，且生产恢复路径
+# 本来就是 TiKV）——每次运行脚本起独享的临时 pd+tikv 二进制（/opt/surreal-ck-backup/tikv-bin/），
+# 数据目录在 RuntimeDirectory tmpfs，结束即删，不落持久盘。
+# 内存口径：pd/tikv 是本服务子进程，其 tmpfs 数据写入计入本 cgroup；
+# 导出单份 + tikv 数据约 1-2 倍导出体积 + pd/tikv 进程约 1GB——4G 覆盖约 1GB 级单库导出。
+# 超容量库按导出两倍余量推算即 skipped-too-large 告警跳过——不硬灌、不逐条回放。
 MemoryMax=4G
