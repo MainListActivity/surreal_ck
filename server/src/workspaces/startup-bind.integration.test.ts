@@ -440,5 +440,30 @@ localTest("重复只读名单及单行核验：未绑定邀请、现有成员、
       expect(result.kind).toBe("choices");
     }
   }));
+  // Exercise the shipped client against this real server service: the first
+  // recheck has *already returned from the DB*, but the transport withholds
+  // its headers. Abort cannot undo that completed service execution.
+  const { workspaceRequest } = await import("../../../web/src/lib/workspace-read-request");
+  const executions: number[] = [], headersToClient: number[] = [];
+  let calls = 0;
+  const checked = await workspaceRequest({
+    intent: "startup-read", current: () => true,
+    observe: () => ({headers() {}, end() {}, finish() {}}),
+    send: async signal => {
+      const n = ++calls;
+      if (n === 2) expect(executions).toEqual([1]);
+      const result = await startWorkspaceSession({user, recheckSlug:"slug-b"}, deps);
+      executions.push(n);
+      if (n === 1) return new Promise<Response>((_, reject) => {
+        if (signal.aborted) return reject(new Error("aborted"));
+        signal.addEventListener("abort", () => reject(new Error("aborted")), {once:true});
+      });
+      headersToClient.push(n);
+      return Response.json(result);
+    },
+    read: async r => r.json() as Promise<{kind: string}>,
+  }, {firstMs: 1000, totalMs: 6000});
+  expect(checked.kind).toBe("choices");
+  expect(executions).toEqual([1, 2]); expect(headersToClient).toEqual([2]);
   expect(await snapshot()).toBe(before); expect(switches).toBe(0); expect(issued).toBe(0);
 });
