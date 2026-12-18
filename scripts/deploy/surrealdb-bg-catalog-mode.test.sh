@@ -68,6 +68,49 @@ kill $MPID2 2>/dev/null; sleep 0.3
 FB=0; sole_writer_apply_smart green false 2>/dev/null   # green 接口不可达→无接口
 [[ $FB -eq 1 ]]; check "旧镜像无接口→回退重启路径" $?
 
+echo "== cmd_sole_writer 手工子命令走 smart 分派"
+# 手工 sole-writer 必须与 switch/stop-old 同路——v3 上线夜实证：接口在两色都在，
+# 重启纯粹因为脚本没接 smart。桩掉 smart/普通两条路，验证分派目标。
+SMART=0; FB2=0
+sole_writer_apply_smart() { SMART=1; return 0; }
+sole_writer_apply() { FB2=1; return 0; }
+need_root() { :; }
+active_color() { echo blue; }
+other_color() { echo green; }
+sole_consistency_check() { :; }
+sole_effective() { echo false; }
+cmd_sole_writer blue false
+[[ $SMART -eq 1 && $FB2 -eq 0 ]]; check "sole-writer blue false → smart（不直接重启）" $?
+SMART=0; FB2=0
+cmd_sole_writer blue true
+[[ $SMART -eq 1 && $FB2 -eq 0 ]]; check "sole-writer blue true → smart" $?
+SMART=0
+( cmd_sole_writer green true ) 2>/dev/null; rc=$?
+[[ $rc -ne 0 && $SMART -eq 0 ]]; check "非接流色 true 仍被硬拒绝（分叉门不松动）" $?
+
+# cmd_sole_writer 段把 smart/apply 桩掉了——重载真函数再测 smart 内部分支
+source <(sed '/^case "\${1:-}" in/,$d' /home/ubuntu/repos/surreal-ck/scripts/deploy/surrealdb-bg-update.sh)
+FB=0; sole_writer_apply() { FB=1; return 0; }
+set +e  # 重载会带进 set -eEuo pipefail——测试要捕非零返回，必须再关掉
+
+echo "== --require-runtime 探测非 200 硬中止"
+# dot 评审：鉴权异常/超时不明确就退回重启违背免重启意图——开启后宁停勿猜。
+# green(19409) mock 已停（上面 kill 过），探测为 000。
+REQUIRE_RUNTIME=1
+FB=0
+( sole_writer_apply_smart green false ) 2>/dev/null; rc=$?
+[[ $rc -ne 0 && $FB -eq 0 ]]; check "require-runtime+探测000 → 中止且不回退重启" $?
+# 404 语义也含在内：非 200 一律中止。blue(19401) 正常在——用 404 mock 太重，
+# 直接验证 catalog_mode_has 对 200 仍放行、非 200 拒绝：
+catalog_mode_has 19401; check "require-runtime 下 200 仍识别有接口" $?
+# fail 与 return 1 在退出码上都是 1，无法区分——按 stderr 文案区分：
+# require-runtime 中止文案带开关名；退回语义文案带「退回重启路径」。
+out=$( catalog_mode_has 19499 2>&1 ); rc=$?
+[[ $rc -ne 0 && $out == *--require-runtime* ]]; check "require-runtime 下不可达 → fail 硬中止文案" $?
+unset REQUIRE_RUNTIME
+( catalog_mode_has 19499 ) 2>/dev/null; rc=$?
+[[ $rc -eq 1 ]]; check "关闭后恢复退回语义（return 1 不中止）" $?
+
 echo ""
 echo "$pass pass / $failcount fail"
 exit $(( failcount > 0 ))
