@@ -17,10 +17,10 @@ export async function renewSubjectTransaction(
   try {
     await db.query(
       `BEGIN TRANSACTION;
-       LET $updated = (UPDATE test_subject SET expires_at = $next
+       LET $updated = (UPDATE test_subject SET expires_at = IF expires_at > $next THEN expires_at ELSE $next END
          WHERE subject = $subject AND purge_in_progress != true);
        IF array::len($updated) = 0 THEN THROW "renew_claim_blocked" END;
-       UPDATE workspace SET test_expires_at = $next
+       UPDATE workspace SET test_expires_at = IF test_expires_at > $next THEN test_expires_at ELSE $next END
          WHERE owner_subject = $subject AND test_expires_at != NONE;
        COMMIT TRANSACTION;`,
       { subject, next },

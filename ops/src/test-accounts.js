@@ -102,6 +102,9 @@ export function testAccountsMarkup() {
           <div class="panel-heading"><div><h2>测试主体</h2><p class="muted activation-help">需要 test.manage 能力。到期后由清理任务删除单成员测试工作区及该主体的成员索引、个人计费账户。</p></div><button id="ta-refresh" class="ghost">刷新</button></div>
           <div id="ta-list" class="activation-list"><div class="empty-state">登录后加载。</div></div>
           <div id="ta-list-raw"></div>
+          <label>本轮额外保留的合成工作区（逗号分隔，不保存）<input id="ta-expiry-holds" type="text" autocomplete="off" maxlength="8192"></label>
+          <button type="button" class="ghost" id="ta-expiry-preview">预览到期清理（只读）</button>
+          <div id="ta-expiry-result" aria-live="polite"></div>
           <form id="ta-lookup-form" class="source-form">
             <label class="wide">按邮箱查找 subject（只读，查工作区成员索引与测试主体登记）<input name="email" type="email" required placeholder="member@example.com" autocomplete="off" /></label>
             <div class="form-actions wide"><button type="submit">查找</button></div>
@@ -158,6 +161,14 @@ export function setupTestAccounts({ fetchRaw, escapeHtml, isSignedIn }) {
     $("#ta-register").disabled = !gate.allowed;
     $("#ta-register-status").textContent = gate.reason;
   };
+
+  $("#ta-expiry-preview")?.addEventListener("click", async (event) => {
+    if (!isSignedIn()) return;
+    const button=event.currentTarget; button.disabled=true;
+    const panel=$("#ta-expiry-result"); panel.textContent="正在核对测试物料，不会停用或删除……";
+    try { panel.innerHTML=verbatim(escapeHtml, await fetchRaw("/ops/test-material/expiry-preview", {method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({protectedSlugs:$("#ta-expiry-holds").value})})); }
+    catch { panel.textContent="核对未完成，没有执行清理。"; } finally {button.disabled=false;}
+  });
 
   async function loadList() {
     if (!isSignedIn()) return;

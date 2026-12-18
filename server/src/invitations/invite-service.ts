@@ -177,7 +177,7 @@ export class InviteService {
     this.staleProcessingMs = deps.staleProcessingMs ?? PROVISIONING_BUDGET_MS;
   }
 
-  async provision(actor: InviteActor, input: CreateOpsInvitation, options?: { testKit: true }): Promise<InviteResult> {
+  async provision(actor: InviteActor, input: CreateOpsInvitation, options?: { testKit: true; ttlHours?: number }): Promise<InviteResult> {
     if (options?.testKit
       ? input.idempotencyKey !== testKitInviteKey(input.email)
       : input.idempotencyKey.startsWith(TEST_KIT_KEY_PREFIX)) {
@@ -213,6 +213,7 @@ export class InviteService {
       reason: input.reason,
       requestDigest: digest,
       testKitCancellationToken: cancellationToken,
+      testKitTtlHours: options?.ttlHours,
       recoveryInput: input,
     }));
     if (claim.kind === "existing") {
