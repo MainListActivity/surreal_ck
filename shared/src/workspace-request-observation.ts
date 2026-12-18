@@ -11,7 +11,7 @@ export function workspaceRoute(path: string, method: string): WorkspaceRoute | u
   if (method === "POST" && path === WORKSPACE_PATHS.switch) return "switch";
   if (method === "GET" && path === WORKSPACE_PATHS.list) return "list";
 }
-export const END_REASONS = ["deadline", "superseded", "session_changed", "route_changed", "unmounted", "pagehide_pending", "caller_abort", "unknown"] as const;
+export const END_REASONS = ["read_retry", "deadline", "superseded", "session_changed", "route_changed", "unmounted", "pagehide_pending", "caller_abort", "unknown"] as const;
 export type EndReason = (typeof END_REASONS)[number];
 export type EndPhase = "before_headers" | "after_headers";
 export type WaitBand = "lt1" | "1to5" | "5to14" | "ge14";

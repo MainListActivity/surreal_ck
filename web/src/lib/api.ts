@@ -1,4 +1,6 @@
-import { observeListOrSwitch } from "./workspace-request-observation";
+import type { ListWorkspacesResponse } from "@surreal-ck/shared/dto";
+import { workspaceRequest } from "./workspace-read-request";
+import { observeWorkspaceRequest, observeListOrSwitch } from "./workspace-request-observation";
 import { checkQuotaResponse } from "./quota/rejection";
 import { hc } from "hono/client";
 import type { AppType } from "@surreal-ck/server/app-type";
@@ -42,6 +44,7 @@ function isPublicPath(url: string): boolean {
 }
 
 export type ApiClient = {
+  readWorkspaceList(priority?: RequestPriority): Promise<ListWorkspacesResponse>;
   /** hono/client 实例，端到端类型来自 server 的 AppType。 */
   api: ReturnType<typeof hc<AppType>>;
   authFetch: (path: `/api/${string}`, init?: RequestInit) => Promise<Response>;
@@ -80,10 +83,30 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
 
   const api = hc<AppType>(baseUrl, { fetch: authedFetch });
 
-  return { api, authFetch: (path, init) => authedFetch(apiUrl(path, baseUrl), init) };
+  // Typed operation: retry policy never sees arbitrary URLs or generic POSTs.
+  const readWorkspaceList = async (priority?: RequestPriority) => {
+    const token = getToken();
+    if (!token) throw new OidcExpiredError();
+    return workspaceRequest({
+      intent: "list-get", current: () => getToken() === token, observe: () => observeWorkspaceRequest("list"),
+      send: signal => baseFetch(apiUrl("/api/session/workspaces", baseUrl), {
+        method: "GET", headers: { Authorization: `Bearer ${token}` }, credentials: "omit",
+        cache: "no-store", redirect: "error", referrerPolicy: "no-referrer", priority, signal,
+      }),
+      read: async reply => {
+        if (reply.status === 401) throw new OidcExpiredError();
+        const checked = await checkQuotaResponse(reply);
+        if (!checked.ok) throw new Error(`workspace list failed: ${checked.status}`);
+        return checked.json() as Promise<ListWorkspacesResponse>;
+      },
+    });
+  };
+  return { api, readWorkspaceList, authFetch: (path, init) => authedFetch(apiUrl(path, baseUrl), init) };
 }
 
 const defaultClient = createApiClient();
 
 export const api = defaultClient.api;
 export const authFetch = defaultClient.authFetch;
+
+export const readWorkspaceList = defaultClient.readWorkspaceList;

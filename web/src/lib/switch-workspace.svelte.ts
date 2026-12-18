@@ -1,14 +1,13 @@
 import type { EnterWorkspaceInput } from "./workspace-store";
 import type { InitialWorkspaces } from "./initial-workspaces";
 import type { InitialStartup } from "./startup-workspace";
-import { api, OidcExpiredError } from "./api";
+import { api, OidcExpiredError, readWorkspaceList } from "./api";
 import { invalidateRenewal, getToken, refresh, storeAccessToken } from "./auth";
 import { createBrowserNavigate } from "./browser-navigate";
 import { isEnteredWorkspace, enterWorkspace } from "./workspace-store.svelte";
 import {
   createWorkspaceSwitcher,
   type BootstrapResult,
-  type ListWorkspacesResponse,
   type LoadWorkspacesResult,
   type SwitchResponse,
   type SwitchResult,
@@ -34,9 +33,7 @@ async function ensureFreshSession(): Promise<void> {
 const switcher = createWorkspaceSwitcher({
   listWorkspaces: async () => {
     await ensureFreshSession();
-    const res = await api.api.session.workspaces.$get();
-    if (!res.ok) throw new Error(`workspace list failed: ${res.status}`);
-    return (await res.json()) as ListWorkspacesResponse;
+    return readWorkspaceList();
   },
   requestSwitch: async (workspaceSlug) => {
     await ensureFreshSession();

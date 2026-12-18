@@ -417,3 +417,53 @@ localTest("已验证的 pending 邀请仅作只读分类：有效、停用、库
   expect(await scope.inspectPendingInvite(input)).toBe("member-missing");
   expect(JSON.stringify(await readIndex())).toBe(before);
 });
+
+localTest("重复只读名单及单行核验：未绑定邀请、现有成员、选择时间和出票调用均不变", async () => {
+  const email = "double-read@example.test", subject = "double-read-sub";
+  await plantBoundMembership("ws_sa", "slug-a", email, subject);
+  await plantUnboundInvite("ws_sb", "slug-b", email);
+  const system = await getDbSession("_system"), target = await getDbSession("ws_sb");
+  const snapshot = async () => JSON.stringify([
+    await system.query("SELECT subject, last_selected_at, role FROM user_workspace_index WHERE email=$email ORDER BY db_name;", {email}),
+    await target.query("SELECT subject, disabled_at FROM user WHERE email=$email;", {email}),
+  ]);
+  const deps = makeDeps(subject), user = makeUser(subject, email), before = await snapshot();
+  let switches = 0, issued = 0;
+  const original = deps.workspaceScope.switchWorkspace.bind(deps.workspaceScope);
+  deps.workspaceScope.switchWorkspace = async input => { switches++; return original(input); };
+  deps.idp.updateUserScope = async () => { issued++; throw new Error("unexpected mint"); };
+  await Promise.all([0, 1].map(async () => {
+    const list = await deps.workspaceScope.listWorkspaces({subject, email});
+    expect(list.workspaces.length).toBeGreaterThan(0);
+    for (const mode of [{listOnly:true as const}, {recheckSlug:"slug-b"}]) {
+      const result = await startWorkspaceSession({user, ...mode}, deps);
+      expect(result.kind).toBe("choices");
+    }
+  }));
+  // Exercise the shipped client against this real server service: the first
+  // recheck has *already returned from the DB*, but the transport withholds
+  // its headers. Abort cannot undo that completed service execution.
+  const { workspaceRequest } = await import("../../../web/src/lib/workspace-read-request");
+  const executions: number[] = [], headersToClient: number[] = [];
+  let calls = 0;
+  const checked = await workspaceRequest({
+    intent: "startup-read", current: () => true,
+    observe: () => ({headers() {}, end() {}, finish() {}}),
+    send: async signal => {
+      const n = ++calls;
+      if (n === 2) expect(executions).toEqual([1]);
+      const result = await startWorkspaceSession({user, recheckSlug:"slug-b"}, deps);
+      executions.push(n);
+      if (n === 1) return new Promise<Response>((_, reject) => {
+        if (signal.aborted) return reject(new Error("aborted"));
+        signal.addEventListener("abort", () => reject(new Error("aborted")), {once:true});
+      });
+      headersToClient.push(n);
+      return Response.json(result);
+    },
+    read: async r => r.json() as Promise<{kind: string}>,
+  }, {firstMs: 1000, totalMs: 6000});
+  expect(checked.kind).toBe("choices");
+  expect(executions).toEqual([1, 2]); expect(headersToClient).toEqual([2]);
+  expect(await snapshot()).toBe(before); expect(switches).toBe(0); expect(issued).toBe(0);
+});

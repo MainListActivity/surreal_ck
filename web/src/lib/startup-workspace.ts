@@ -1,4 +1,5 @@
 import type { EndReason } from "@surreal-ck/shared/workspace-request-observation";
+import { startupIntent, workspaceRequest } from "./workspace-read-request";
 import { observeWorkspaceRequest } from "./workspace-request-observation";
 import type { WorkspaceListItem, WorkspaceStartupResponse } from "@surreal-ck/shared/dto";
 import { apiUrl } from "./api-url";
@@ -61,52 +62,42 @@ export function createStartupSession(
     if (!current()) return failed("refresh-failed");
     if (pending) return failed();
     pending = true;
-    // Keep the sign-in path usable without newer AbortSignal.timeout/any
-    // helpers. The same lifetime cancels a retained response and its body read.
-    const requestController = new AbortController();
-    const observation = observe("startup");
-    const stop = (reason: EndReason) => { requestController.abort(); observation.end(reason); };
-    const abort = () => stop(cancelReason);
-    cancel.signal.addEventListener("abort", abort, { once: true });
-    const deadline = globalThis.setTimeout(() => stop("deadline"), 15_000);
+    const json = JSON.stringify(body);
     try {
-      const reply = await fetcher(apiUrl(startupPath), {
-        method: "POST", cache: "no-store", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", priority: "high",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify(body),
-        signal: requestController.signal,
+      return await workspaceRequest({
+        intent: startupIntent(json), current, signal: cancel.signal, cancelReason: () => cancelReason, observe: () => observe("startup"),
+        send: signal => fetcher(apiUrl(startupPath), {
+          method: "POST", cache: "no-store", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", priority: "high",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: json, signal,
+        }),
+        read: async (reply): Promise<StartupOutcome | undefined> => {
+          if (!current()) return failed("refresh-failed");
+          if (reply.status === 401) return failed("refresh-failed");
+          if (reply.status === 403 || reply.status === 409) {
+            // 登记有效但库内已停用/不存在：服务端给出明确码，前端不再建议重试。
+            const code = await reply.clone().json().then((body) => body?.error?.code).catch(() => undefined);
+            if (code === "workspace-membership-inactive") return failed("membership-inactive");
+            return failed("forbidden");
+          }
+          if (reply.status === 404) return; // 只在未装载合并路由（旧源站）时沿用原路径。
+          if (!reply.ok) return failed();
+          const value = await reply.json() as WorkspaceStartupResponse;
+          if (!current()) return failed("refresh-failed");
+          if (value?.kind === "choices" && body.workspaceSlug === undefined && Array.isArray(value.workspaces)
+            && value.workspaces.every(isWorkspaceListItem)
+            && (body.recheckSlug === undefined || value.workspaces.every(ws => ws.slug === body.recheckSlug)) && new Set(value.workspaces.map(ws => ws.slug)).size === value.workspaces.length) return value;
+          if (value?.kind === "selected" && !body.listOnly && body.recheckSlug === undefined && isWorkspaceListItem(value.target)
+            && (body.workspaceSlug === undefined || value.target.slug === body.workspaceSlug)
+            && (value.ticket === null || (typeof value.ticket?.accessToken === "string"
+              && (value.ticket.expiresIn === null || typeof value.ticket.expiresIn === "number")))) return value;
+          if (value?.kind === "empty" && !body.listOnly && body.recheckSlug === undefined && body.workspaceSlug === undefined && typeof value.canCreate === "boolean") return value;
+          return failed();
+        },
       });
-      observation.headers();
-      if (!current()) return failed("refresh-failed");
-      if (reply.status === 401) return failed("refresh-failed");
-      if (reply.status === 403 || reply.status === 409) {
-        // 登记有效但库内已停用/不存在：服务端给出明确码，前端不再建议重试。
-        const code = await reply.clone().json().then((body) => body?.error?.code).catch(() => undefined);
-        if (code === "workspace-membership-inactive") return failed("membership-inactive");
-        return failed("forbidden");
-      }
-      if (reply.status === 404) return; // 只在未装载合并路由（旧源站）时沿用原路径。
-      if (!reply.ok) return failed();
-      const value = await reply.json() as WorkspaceStartupResponse;
-      if (!current()) return failed("refresh-failed");
-      if (value?.kind === "choices" && body.workspaceSlug === undefined && Array.isArray(value.workspaces)
-        && value.workspaces.every(isWorkspaceListItem)
-        && (body.recheckSlug === undefined || value.workspaces.every(ws => ws.slug === body.recheckSlug)) && new Set(value.workspaces.map(ws => ws.slug)).size === value.workspaces.length) return value;
-      if (value?.kind === "selected" && !body.listOnly && body.recheckSlug === undefined && isWorkspaceListItem(value.target)
-        && (body.workspaceSlug === undefined || value.target.slug === body.workspaceSlug)
-        && (value.ticket === null || (typeof value.ticket?.accessToken === "string"
-          && (value.ticket.expiresIn === null || typeof value.ticket.expiresIn === "number")))) return value;
-      if (value?.kind === "empty" && !body.listOnly && body.recheckSlug === undefined && body.workspaceSlug === undefined && typeof value.canCreate === "boolean") return value;
-      return failed();
-    } catch (error) {
-      // 只把无响应/断流记为未知网络；解析应用 JSON 失败不是传输取消。
-      if (error instanceof TypeError && !requestController.signal.aborted) observation.end("unknown");
-      // 可能已经由服务端提交成员确认/选择；本轮不得盲目换票第二次。
+    } catch {
       return current() ? failed() : failed("refresh-failed");
     } finally {
-      observation.finish();
-      globalThis.clearTimeout(deadline);
-      cancel.signal.removeEventListener("abort", abort);
       pending = false;
     }
   };
