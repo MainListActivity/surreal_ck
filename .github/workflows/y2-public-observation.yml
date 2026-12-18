@@ -1,25 +1,67 @@
-name: Y2 anonymous release observation
+name: Y2 held anonymous Chromium
 on:
   push:
     branches: [dot/y2-1218-public-observation]
 permissions: {}
 jobs:
-  anonymous:
+  held:
     runs-on: ubuntu-24.04
-    timeout-minutes: 51
+    timeout-minutes: 39
     steps:
-      - name: Read public assets and health without credentials
+      - name: Establish a visible anonymous old document
         shell: bash
         run: |
-          node --input-type=module <<'ANONYMOUS'
-          const site='https://l.maplayer.top', sleep=ms=>new Promise(r=>setTimeout(r,ms)), old='9f9145254ebd3ad8b76049672cca9733340de1b1';const sh=s=>/^[a-f0-9]{40}$/.test(s??'')?s.slice(0,8):null;let oldAsset,oldWorkbook,cycles=0,newBoth=0;
-          async function pinWorkbook(entry){if(!/^\/assets\/main-[a-zA-Z0-9_-]+\.js$/.test(entry))return;const get=async p=>{const r=await fetch(site+p,{credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(12000)});return r.ok&&/javascript/i.test(r.headers.get('content-type')??'')?await r.text():''};const a=await get(entry);const app=/(?:\.\/|assets\/)(App-[a-zA-Z0-9_-]+\.js)"/.exec(a)?.[1];if(!app)return;const js=await get('/assets/'+app);const wb=/(?:\.\/|assets\/)(EditorScreen-[a-zA-Z0-9_-]+\.js)"/.exec(js)?.[1];if(wb)oldWorkbook='/assets/'+wb}
-          async function fetchOne(kind,p){const start=Date.now(),item={ts:new Date(start).toISOString(),kind,status:null,elapsed:null,sha:null,ok:false};try{const res=await fetch(site+p,{credentials:'omit',redirect:'error',cache:'no-store',headers:{'Cache-Control':'no-cache'},signal:AbortSignal.timeout(12000)});item.status=res.status;item.elapsed=Date.now()-start;item.colo=/-([A-Z]{3})$/.exec(res.headers.get('cf-ray')??'')?.[1]??null;
-          if(kind==='health'){const x=await res.json();item.sha=sh(res.headers.get('x-origin-release'));item.ok=res.ok&&x.status==='ok'&&x.surrealdb==='up'&&!!item.sha}
-          if(kind==='version'){const x=await res.json();item.sha=sh(x.sha);item.ok=res.ok&&!!item.sha}
-          if(kind==='document'){const html=await res.text();if(!oldAsset){const url=/<script\b[^>]*\bsrc="(\/assets\/[A-Za-z0-9._-]+\.js)"/i.exec(html)?.[1];if(url){oldAsset=url;try{await pinWorkbook(url)}catch{}}}item.ok=res.ok&&!!oldAsset&&html.includes('id="app"')}
-          if(kind==='old-asset'||kind==='old-workbook-chunk'){const t=res.headers.get('content-type')??'';item.ok=res.ok&&/javascript/.test(t);item.mime=item.ok?'js':/html/.test(t)?'html':'other';await res.body?.cancel()}
-          } catch(e){item.error=e?.name==='TimeoutError'?'deadline':e?.name==='SyntaxError'?'protocol':'transport';item.elapsed=Date.now()-start}console.log(JSON.stringify(item));return item}
-          while(cycles<120){const then=Date.now();let tasks=[fetchOne('version','/runtime-version.json'),fetchOne('health','/api/health')];if(cycles%4===0)tasks.push(fetchOne('document','/discover'));if(cycles%4===1&&oldAsset)tasks.push(fetchOne('old-asset',oldAsset));if(cycles%4===3&&oldWorkbook)tasks.push(fetchOne('old-workbook-chunk',oldWorkbook));const [v,h]=await Promise.all(tasks);cycles++;if(v.ok&&h.ok&&v.sha===h.sha&&v.sha!==old.slice(0,8))newBoth++;else newBoth=0;if(newBoth>=10)break;await sleep(Math.max(3000,25000-(Date.now()-then)))}
-          console.log(JSON.stringify({done:true,cycles,newBoth}))
+          set -eu
+          command -v google-chrome >/dev/null
+          cat > "$RUNNER_TEMP/y2-public.mjs" <<'ANONYMOUS'
+          import {spawn} from 'node:child_process';
+          import {mkdtempSync,readFileSync,writeFileSync,existsSync} from 'node:fs';
+          import {join} from 'node:path';import {tmpdir} from 'node:os';
+          const site='https://l.maplayer.top',old='9fff209b',root=process.env.RUNNER_TEMP??tmpdir(),flag=k=>join(root,'y2-view-'+k),delay=ms=>new Promise(ok=>setTimeout(ok,ms));
+          const info=(kind,x={})=>console.log(JSON.stringify({utc:new Date().toISOString(),kind,...x}));
+          const profile=mkdtempSync(join(root,'y2-ephemeral-profile-')),proc=spawn(process.env.CHROME_BIN||'google-chrome',['--headless=new','--disable-background-networking','--no-default-browser-check','--no-first-run','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{stdio:'ignore'});
+          let sock,armed=false,cursor=0,navigations=0,status404=0,status499=0,status502=0,assetMismatch=0,transport=0,versionReq=0,version200=0,versionFail=0;const colo=new Set(),pending=new Map(),net=new Map(),started=Date.now(),localDev=join(profile,'DevToolsActivePort');
+          async function call(method,params={}){const id=++cursor;const a=new Promise((res,rej)=>{const t=setTimeout(()=>{pending.delete(id);rej(Error('cdp_deadline'))},13000);pending.set(id,{ok:v=>{clearTimeout(t);res(v)},no:()=>{clearTimeout(t);rej(Error('cdp_error'))}})});sock.send(JSON.stringify({id,method,params}));return a}
+          const waitOpen=ws=>new Promise((res,rej)=>{ws.addEventListener('open',res,{once:true});ws.addEventListener('error',()=>rej(Error('cdp_open')),{once:true})});
+          const hostPath=u=>{try{const x=new URL(u);return x.origin===site?x.pathname:null}catch{return null}};
+          const loc=x=>{const p=hostPath(x);if(p==='/runtime-version.json')return 'version';if(p?.startsWith('/assets/'))return 'asset';if(p?.startsWith('/api/'))return 'api';return 'other'};
+          const data=async expression=>{const q=await call('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(q.exceptionDetails)throw Error('view_unavailable');return q.result?.value};
+          const current="(()=>({own:location.pathname==='/discover'&&location.origin==="+JSON.stringify(site)+",v:document.documentElement.dataset.buildSha||'',mount:!!document.querySelector('#app')?.children.length,visible:document.visibilityState==='visible',notice:(()=>{const m=document.querySelector('.runtime-update span')?.textContent??'';return /有新版本|new version/i.test(m)?'new-version':/页面资源加载失败|resources failed/i.test(m)?'asset-error':'none'})()}))()";
+          try{
+           for(let i=0;i<120&&!existsSync(localDev);i++)await delay(200);if(!existsSync(localDev))throw Error('chrome_unavailable');const port=Number(readFileSync(localDev,'utf8').split('\n')[0]);if(!Number.isInteger(port)||port<1024||port>65535)throw Error('cdp_port');
+           const tg=(await(await fetch('http://127.0.0.1:'+port+'/json/list')).json()).find(t=>t.type==='page'&&t.url==='about:blank');const dst=new URL(tg.webSocketDebuggerUrl);if(dst.protocol!=='ws:'||dst.hostname!=='127.0.0.1'||Number(dst.port)!==port)throw Error('cdp_scope');sock=new WebSocket(dst);await waitOpen(sock);
+           sock.addEventListener('message',ev=>{const e=JSON.parse(ev.data);if(e.id){const c=pending.get(e.id);if(c){pending.delete(e.id);e.error?c.no():c.ok(e.result)}return};const a=e.params??{};
+           if(e.method==='Fetch.requestPaused'){const path=hostPath(a.request.url),allowed=path!==null&&['GET','HEAD'].includes(a.request.method)&& (['/discover','/runtime-version.json','/favicon.svg','/'].includes(path)||path.startsWith('/assets/')||path.startsWith('/api/discover'));void call(allowed?'Fetch.continueRequest':'Fetch.failRequest',allowed?{requestId:a.requestId}:{requestId:a.requestId,errorReason:'BlockedByClient'}).catch(()=>{});return}
+           if(e.method==='Page.frameNavigated'&&armed&&!a.frame?.parentId)navigations++;
+           if(e.method==='Network.requestWillBeSent'){const k=loc(a.request.url);if(k!=='other'){net.set(a.requestId,k);if(k==='version')versionReq++}}
+           if(e.method==='Network.responseReceived'){const k=net.get(a.requestId);if(!k)return;const r=a.response,s=r.status;if(k==='version'&&s===200)version200++;const ray=Object.entries(r.headers??{}).find(([k])=>k.toLowerCase()==='cf-ray')?.[1];const c=/-([A-Z]{3})$/.exec(String(ray??''))?.[1];if(c)colo.add(c);
+           if(armed){if(s===404)status404++;if(s===499)status499++;if(s===502)status502++;if(k==='asset'&&s===200&&hostPath(r.url)?.endsWith('.js')&&!/javascript|ecmascript/i.test(r.mimeType??''))assetMismatch++}}
+           if(e.method==='Network.loadingFailed'){const k=net.get(a.requestId);if(k==='version')versionFail++;if(armed&&(k==='asset'||k==='version')&&a.blockedReason===undefined&&a.errorText!=='net::ERR_BLOCKED_BY_CLIENT')transport++;net.delete(a.requestId)}
+           if(e.method==='Network.loadingFinished')net.delete(a.requestId)});
+           await Promise.all([call('Network.enable'),call('Page.enable'),call('Runtime.enable'),call('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]})]);await call('Page.navigate',{url:site+'/discover'});
+           let view;for(let i=0;i<100;i++){try{view=await data(current)}catch{}if(view?.own&&view.mount&&typeof view.v==='string'&&view.v.startsWith(old))break;await delay(500)}
+           if(!view?.own||!view.mount||!view.v.startsWith(old)||!view.visible)throw Error('old_page_not_ready');
+           armed=true;info('baseline',{old:old,mounted:true,visible:true,region:[...colo].sort()});writeFileSync(flag('ready'),'ready');
+           for(let i=0;i<206;i++){await delay(10000);view=await data(current);if(view.notice!=='none'||!view.own)break}
+           const latest=await data("(async()=>{try{const r=await fetch('/runtime-version.json',{cache:'no-store',credentials:'omit',redirect:'error',signal:AbortSignal.timeout(8000)});const v=(await r.json()).sha;return /^[a-f0-9]{40}$/.test(v)?v.slice(0,8):null}catch{return null}})()");
+           info('terminal',{old,observed:latest,note:view.notice,retainedOriginalApp:view.own&&view.mount&&view.v.startsWith(old),newTopDocuments:navigations,resourceOrApi404:status404,resourceOrApi499:status499,resourceOrApi502:status502,wrongJsMime:assetMismatch,noHttpAssetOrVersion:transport,runtimeVersionAttempts:versionReq,runtimeVersion200:version200,runtimeVersionFailed:versionFail,region:[...colo].sort(),elapsedMs:Date.now()-started});
+           writeFileSync(flag('done'),'done');
+          }catch(e){info('stop',{category:['chrome_unavailable','cdp_scope','cdp_port','cdp_open','cdp_deadline','cdp_error','view_unavailable','old_page_not_ready'].includes(e.message)?e.message:'unexpected'});writeFileSync(flag('failed'),'failed');process.exitCode=1}finally{try{sock?.close()}catch{}try{proc.kill('SIGTERM')}catch{}}
           ANONYMOUS
+          node "$RUNNER_TEMP/y2-public.mjs" >"$RUNNER_TEMP/y2-public-results" 2>/dev/null &
+          for i in $(seq 1 90); do
+            if test -f "$RUNNER_TEMP/y2-view-ready"; then cat "$RUNNER_TEMP/y2-public-results"; exit 0; fi
+            if test -f "$RUNNER_TEMP/y2-view-failed"; then cat "$RUNNER_TEMP/y2-public-results"; exit 1; fi
+            sleep 1
+          done
+          echo baseline_timed_out; exit 1
+      - name: Observe the original document across the genuine release
+        shell: bash
+        run: |
+          set -eu
+          for i in $(seq 1 218); do
+            if test -f "$RUNNER_TEMP/y2-view-done"; then cat "$RUNNER_TEMP/y2-public-results"; exit 0; fi
+            if test -f "$RUNNER_TEMP/y2-view-failed"; then cat "$RUNNER_TEMP/y2-public-results"; exit 1; fi
+            sleep 10
+          done
+          cat "$RUNNER_TEMP/y2-public-results"; echo observer_timed_out; exit 1
