@@ -114,6 +114,26 @@ class Tests(unittest.TestCase):
         text = (self.out / "green.extra.env").read_text()
         self.assertIn("SURREAL_TIKV_GRPC_MAX_ENCODING_MESSAGE_SIZE=16777216", text)
 
+    def test_mutation_limit_injected_when_dropin_lacks_it(self):
+        # v3 引入的单 mutation 预检默认 8MiB——不注入会把生产 15MB 级单值写入打回；
+        # 必须与 ENCODING 上限同值兜底（16777216）。
+        self.configure("green")
+        text = (self.out / "green.extra.env").read_text()
+        self.assertIn("SURREAL_TIKV_MUTATION_SIZE_LIMIT=16777216", text)
+
+    def test_mutation_limit_explicit_dropin_value_wins(self):
+        custom = DROPIN_99.replace(
+            "--env-file=/etc/surrealdb/surrealdb.env",
+            "--env-file=/etc/surrealdb/surrealdb.env \\\n"
+            "  --env SURREAL_TIKV_MUTATION_SIZE_LIMIT=33554432 \\",
+        )
+        assert "MUTATION_SIZE_LIMIT=33554432" in custom
+        self.d99.write_text(custom.replace("/etc/surrealdb/surrealdb.env", str(self.env_src)))
+        self.configure()
+        text = (self.out / "blue.extra.env").read_text()
+        self.assertIn("SURREAL_TIKV_MUTATION_SIZE_LIMIT=33554432", text)
+        self.assertNotIn("MUTATION_SIZE_LIMIT=16777216", text)
+
     def test_encoding_explicit_dropin_value_wins(self):
         # drop-in 显式存在时以显式值为准——注入只兜底不覆盖。
         custom = DROPIN_99.replace(
@@ -126,7 +146,7 @@ class Tests(unittest.TestCase):
         self.configure()
         text = (self.out / "blue.extra.env").read_text()
         self.assertIn("SURREAL_TIKV_GRPC_MAX_ENCODING_MESSAGE_SIZE=33554432", text)
-        self.assertNotIn("=16777216", text)
+        self.assertNotIn("MAX_ENCODING_MESSAGE_SIZE=16777216", text)
 
     def test_output_redacts_env_values(self):
         result = self.configure()

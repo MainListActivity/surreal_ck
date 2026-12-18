@@ -17,6 +17,15 @@
 - switch 的 sole 门：任一色为 true 即中止；门读的是 podman inspect 容器运行值，不只是 sole.env 配置——配置与运行值不一致、或 service.d 下存在覆盖 ExecStart 的机制外 drop-in，同样中止。
 - stop-old 自动恢复：旧色停掉后接流色自动回 true（重启约 2s，演练机实证容器内 env 生效）。
 
+## 配置一致性约束（大值写入三件套）
+
+- `SURREAL_TIKV_GRPC_MAX_ENCODING_MESSAGE_SIZE` 与 `SURREAL_TIKV_MUTATION_SIZE_LIMIT` 必须同值，
+  生产为 16777216（16MiB）：前者是 gRPC 编码上限，后者是 v3 引入的单 mutation 预检（默认 8MiB，
+  不设会把 15MB 级单值写入打回——v3 上线前实测发现的回归点）。configure 生成器对两项都按
+  16777216 兜底注入；共享 env-file 或 drop-in 显式值优先，但两值必须保持一致，只改一个是隐性故障。
+- TiKV 侧 `raft-entry-max-size` 必须不小于这个值（生产 32MB，留有 raft 开销余量）；
+  调大 surreal 侧而不调 raft-entry，大值会在 raft 层被拒，故障形态更难读。
+
 ## 第 0 段：安装/升级部署文件（一条命令）
 
 ```bash

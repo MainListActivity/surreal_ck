@@ -167,9 +167,13 @@ def configure(color: str, *, unit: str = "surrealdb.service",
     # ENCODING 是恢复链与日常大值写入的必需项（<4MB 单 mutation 写入必失败）。
     # 老 drop-in 缺它时携带机制不会凭空产生——按 render 模板值兜底注入，
     # 生产实证该缺陷前补齐；drop-in 里显式存在时以显式值为准（携带语义不变）。
+    # MUTATION_SIZE_LIMIT 同理：v3 引入的单 mutation 预检默认 8MiB，不设会把
+    # 生产 15MB 级单值写入打回——它必须和 gRPC ENCODING 上限一致，
+    # TiKV raft-entry-max-size 不小于它（见 docs/runbooks/bg-switch.md 配置一致性约束）。
     carry_envs = dict(parsed["envs"])
     if parsed["storage"].startswith("tikv://"):
         carry_envs.setdefault("SURREAL_TIKV_GRPC_MAX_ENCODING_MESSAGE_SIZE", "16777216")
+        carry_envs.setdefault("SURREAL_TIKV_MUTATION_SIZE_LIMIT", "16777216")
     extra_content, overridden = render_extra_env(carry_envs)
     extra_path = out_dir / f"{color}.extra.env"
     write(extra_path, extra_content, 0o644)
