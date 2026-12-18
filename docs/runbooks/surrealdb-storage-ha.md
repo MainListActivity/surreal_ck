@@ -25,6 +25,8 @@ SurrealDB 蓝绿切换只覆盖计算节点，不覆盖 TiKV/PD。当前单机�
 - 60 秒判停线不适用启动恢复阶段：TiKV 已 active 且在加载时，回退只会重来一遍同样的启动。判停应改为「进程死亡/退出码异常/启动日志停止推进超过 5 分钟」才回退。
 - 缩短路径的候选方向（待复盘结论）：raftstore/apply 池并行度、grpc-concurrency、lock cleanup 在重启后的扫描节奏。
 
+**raft-log-gc 与三副本的互斥警告**：2026-12-18 的 raft-engine 瘦身把 `raft-log-gc-size-limit` 压到 8MiB、`raft-log-gc-count-limit` 压到 4096、`purge-threshold` 压到 512MiB——这套值只在**单节点**成立（压缩只删已 applied+persisted 的条目，单节点没有 follower 需要追日志）。扩成三副本前必须把 `raft-log-gc-size-limit` 调回 192MiB 级、`count-limit` 调回十万级，否则落后或重加入的 follower 会因日志已被压缩而频繁走 snapshot 全量拷贝；purge-threshold 也要随三副本的活水规模重新评估。
+
 ## 落地与滚动升级准入
 
 1. 按目标云机器的实际故障域给 TiKV 标记拓扑并设置 placement；从 PD 确认所有 region 都有 3 个健康投票副本，且不共故障域。三个 PD endpoint 都交给运维；确认两色的 TiKV 客户端能从剩余 PD 建立/恢复连接。
