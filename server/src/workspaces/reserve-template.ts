@@ -2,7 +2,6 @@ import { escapeIdent } from "surrealdb";
 import { z } from "zod";
 import { WORKSPACE_TEMPLATE_VERSION, type WorkspaceTemplateScript } from "@surreal-ck/shared/workspace-template";
 import { materializeWorkspaceMigrationSql, type WorkspaceMigrationExecutionClient } from "../db/workspace-migration-execution";
-import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 
 // 只分离已审核过的顶层语句。迁移文件按约定顶层关键字顶格，嵌套语句缩进。
 // 遇到新增入口定义先拒绝预建，普通逐步开通仍可用。
@@ -97,8 +96,7 @@ export async function installReserveTemplate(
     await yieldToForeground();
     const sql = await materializeWorkspaceMigrationSql(db, script);
     const body = withConcurrentIndexBuilds(sql).replace(/^\s*BEGIN TRANSACTION;|COMMIT TRANSACTION;\s*$/giu, "");
-    await retryAtomicConflict(() => write(body, script.version), undefined, 6, 60_000);
-    await waitForDefinedIndexes(db, body);
+    await write(body, script.version);
   }
   await yieldToForeground();
   return verifyReserve(db);

@@ -1,3 +1,4 @@
+import { withProvisioningGate } from "./provisioning-write-gate";
 import { refillPriority } from "./refill-priority";
 import { buildOneReserve, candidates, checkReserveHealth, reconcileReserves } from "./workspace-reserve";
 import { createProTrialDelivery } from "./pro-trial-delivery";
@@ -171,6 +172,158 @@ describe("workspace provisioning against local SurrealDB", () => {
     getDbSession, namespace, loadTemplateScripts: async () => [], loadTemplatePackScripts: async () => [],
   };
   const conflict = () => ({ kind: "Quota", details: { code: "quota_conflict", retryable: true, details: {} } });
+
+  localTest("不同库的模板批量写入与 DEFINE 不重叠，后续模板不能插队", async () => {
+    const system = await getDbSession("_system");
+    const order: string[] = [];
+    const entered = Promise.withResolvers<void>();
+    const written = Promise.withResolvers<void>();
+    const defining = Promise.withResolvers<void>();
+    const proceed = Promise.withResolvers<void>();
+    const first = createWorkspaceCreator({
+      ...creatorOptions,
+      loadTemplateScripts: async () => [{
+        version: 1, name: "001-writer.surql", sql: "INSERT INTO gate_batch [{n: 1}, {n: 2}]; SLEEP 350ms;",
+      }],
+      async getDbSession(database, ns) {
+        const db = await getDbSession(database, ns);
+        return { async query(sql, params) {
+          if (!sql.includes("INSERT INTO gate_batch")) return db.query(sql, params);
+          order.push("batch");
+          entered.resolve();
+          await written.promise;
+          const result = await db.query(sql, params);
+          order.push("committed");
+          return result;
+        } };
+      },
+    }).createWorkspace(manual("drain-writer"));
+    await Promise.race([entered.promise, first]);
+    const second = createWorkspaceCreator({
+      ...creatorOptions, quotaStatementProbe: async sql => {
+        if (!sql.startsWith("DEFINE QUOTA")) return;
+        order.push("define");
+        defining.resolve();
+        await proceed.promise;
+      },
+    }).createWorkspace(manual("drain-reader"));
+    try {
+      for (let i = 0; i < 100; i++) {
+        const [rows] = await system.query<[unknown[]]>("SELECT id FROM provisioning_write_gate WHERE holder != NONE;");
+        if (rows.length) break;
+        await Bun.sleep(50);
+      }
+      expect(await system.query("SELECT VALUE array::len(batches) FROM provisioning_write_gate WHERE holder != NONE;")).toEqual([[1]]);
+      expect(order).toEqual(["batch"]);
+      written.resolve();
+      await Promise.race([defining.promise, second]);
+      expect(order).toEqual(["batch", "committed", "define"]);
+      const third = withProvisioningGate(system, "batch", async () => { order.push("next"); });
+      await Bun.sleep(220);
+      expect(order).not.toContain("next");
+      proceed.resolve();
+      await third;
+    } finally {
+      written.resolve();
+      proceed.resolve();
+    }
+    expect((await first).kind).toBe("created");
+    expect((await second).kind).toBe("created");
+    expect(order.at(-1)).toBe("next");
+  }, 30_000);
+
+  localTest("失败清理中断后重启只继续清理，不能在同库重发 DEFINE", async () => {
+    const input = manual("drain-restart");
+    const system = await getDbSession("_system");
+    const options = {
+      ...creatorOptions, generateId: () => "drainrestart",
+      quotaStatementProbe: async (sql: string) => {
+        if (sql.startsWith("DEFINE QUOTA")) throw conflict();
+      },
+    };
+    const first = createWorkspaceCreator({
+      ...options,
+      async getDbSession(database, ns) {
+        const db = await getDbSession(database, ns);
+        return { async query(sql, params) {
+          if (sql.includes("REMOVE DATABASE ws_drainrestart")) throw new Error("interrupted-cleanup");
+          return db.query(sql, params);
+        } };
+      },
+    });
+    await expect(first.createWorkspace(input)).rejects.toThrow("interrupted-cleanup");
+    expect(await system.query(`
+      UPDATE workspace SET provisioning_lease_until = time::now() - 1s
+        WHERE slug = $slug RETURN VALUE provisioning_error_code;`, { slug: input.slug }))
+      .toEqual([["workspace-quota-definition-failed"]]);
+    let calls = 0;
+    const resumed = createWorkspaceCreator({ ...options, quotaStatementProbe: async () => { calls++; } });
+    expect(await resumed.createWorkspace(input)).toMatchObject({
+      kind: "provisioning_error", code: "workspace-quota-definition-failed",
+    });
+    expect(calls).toBe(0);
+    expect(await system.query("SELECT id FROM workspace WHERE slug = $slug;", { slug: input.slug })).toEqual([[]]);
+  }, 15_000);
+
+  // For the real drain reproduction start fcb44d9 on disposable TiKV with
+  // SURREAL_QUOTA_WRITE_FENCE_DRAIN=true --transaction-timeout 30s and opt in.
+  const drainRepro = testTiKV && process.env.SURREAL_PROVISIONING_DRAIN_REPRO === "1";
+  localTest("DEFINE 超时只发一次，保留测试标记，补偿物理库和索引后允许重新开通", async () => {
+    const system = await getDbSession("_system");
+    const input = { ...manual("drain-failed"), subject: "drain-probe" };
+    const dbName = "ws_drainfailed";
+    await system.query("CREATE test_subject SET subject = $subject, expires_at = time::now() + 1h, origin = 'test-kit:probe';",
+      { subject: input.subject });
+    let attempts = 0;
+    let marker: unknown;
+    let writing: Promise<unknown> | undefined;
+    let ledger: unknown;
+    let deletes = 0;
+    const creator = createWorkspaceCreator({
+      ...creatorOptions, generateId: () => dbName.slice(3),
+      async getDbSession(database, ns) {
+        const db = await getDbSession(database, ns);
+        return { async query(sql, params) {
+          if (sql.includes("REMOVE DATABASE " + dbName)) {
+            if (drainRepro && !deletes) ledger = (await new SurrealNativeQuotaClient(system).info(dbName)).ledger;
+            deletes++;
+          }
+          if (!sql.startsWith("DEFINE QUOTA")) return db.query(sql, params);
+          attempts++;
+          marker = await system.query("SELECT VALUE test_origin FROM workspace WHERE db_name = $name;", { name: dbName });
+          if (!drainRepro) throw new AtomicConflictTimeout();
+          // Simulate an unrelated writer outside the app's admission gate.
+          await system.query("DEFINE DATABASE IF NOT EXISTS external_writer;");
+          const writer = await getDbSession("external_writer", namespace);
+          writing = writer.query("BEGIN; INSERT INTO busy [{n: 1}, {n: 2}]; SLEEP 45s; COMMIT;").then(() => "writer committed", (e: unknown) => String(e));
+          await Bun.sleep(150);
+          return db.query(sql, params);
+        } };
+      },
+    });
+    const result = await creator.createWorkspace(input);
+    if (drainRepro) expect(await writing).toMatch(/timed out|timeout/i);
+    expect(result).toMatchObject({ kind: "provisioning_error", code: "workspace-quota-definition-failed" });
+    expect(attempts).toBe(1);
+    expect(marker).toEqual([["test-kit:probe"]]);
+    if (drainRepro) expect(ledger).toMatchObject({ state: "rebuilding", usage_trusted: false });
+    expect(deletes).toBe(drainRepro ? 2 : 1);
+    const [catalog, events] = await system.query<[{ databases: Record<string, unknown> }, {workspace: unknown}[]]>(
+      "INFO FOR NS; SELECT workspace FROM workspace_provisioning_compensation WHERE db_name = $name AND reason = 'quota-definition-failed';",
+      { name: dbName });
+    expect(catalog.databases).not.toHaveProperty(dbName);
+    expect(events).toHaveLength(1);
+    expect(await system.query(`
+      SELECT id FROM workspace WHERE slug = $slug;
+      SELECT id FROM user_workspace_index WHERE workspace = $workspace;
+      SELECT id FROM quota_policy_projection WHERE workspace = $workspace;
+      SELECT id FROM resource_entitlement WHERE workspace = $workspace;
+      SELECT id FROM workspace_quota_runtime WHERE workspace = $workspace;
+      SELECT id FROM quota_subscription_item WHERE workspace = $workspace;
+      SELECT id FROM quota_subscription:provision_ws_drainfailed;
+    `, { slug: input.slug, workspace: events[0]!.workspace })).toEqual([[], [], [], [], [], [], []]);
+    expect(await createWorkspaceCreator(creatorOptions).createWorkspace(input)).toMatchObject({ kind: "created" });
+  }, 60_000);
 
   test.skipIf(!RUN_INTEGRATION || !testTiKV)("新库与逐条迁移的结构、数据、版本和原生配额一致", async () => {
     const loginIds = new Set<string>();
