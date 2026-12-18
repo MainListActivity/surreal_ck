@@ -68,7 +68,7 @@ $WRANGLER d1 execute "$DB_NAME" --remote --file cloudflare/rum-schema.sql --conf
 echo "== schema applied"
 
 # 增量列迁移（SQLite 无 ADD COLUMN IF NOT EXISTS）：缺列才 ALTER，duplicate 之外的真错误仍失败。
-for pair in "rum_vital syn" "rum_error syn"; do
+for pair in "rum_vital syn" "rum_error syn" "rum_vital release"; do
   tbl="${pair% *}"; col="${pair#* }"
   cols_json="$($WRANGLER d1 execute "$DB_NAME" --remote --config "$CONFIG_OUT" --yes --json     --command "PRAGMA table_info($tbl)" 2>/dev/null)" || fallback "pragma $tbl 查询失败"
   has_col="$(printf '%s' "$cols_json" | node -e "
@@ -79,7 +79,9 @@ for pair in "rum_vital syn" "rum_error syn"; do
     process.stdout.write(rows[0].results.some(c => c.name === '$col') ? 'yes' : 'no');
   " 2>/dev/null)" || fallback "schema_inspection_failed"
   if [ "$has_col" = no ]; then
-    $WRANGLER d1 execute "$DB_NAME" --remote --config "$CONFIG_OUT" --yes --command "ALTER TABLE $tbl ADD COLUMN $col INTEGER NOT NULL DEFAULT 0" >/dev/null 2>&1 || fallback "schema_alter_failed"
+    definition="INTEGER NOT NULL DEFAULT 0"
+    if [[ "$col" == release ]]; then definition=TEXT; fi
+    $WRANGLER d1 execute "$DB_NAME" --remote --config "$CONFIG_OUT" --yes --command "ALTER TABLE $tbl ADD COLUMN $col $definition" >/dev/null 2>&1 || fallback "schema_alter_failed"
     echo "== migrated $tbl.$col"
   fi
 done

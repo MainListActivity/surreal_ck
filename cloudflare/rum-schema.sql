@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS rum_vital (
   device TEXT NOT NULL,
   network TEXT NOT NULL,
   country TEXT NOT NULL,
+  release TEXT,
   syn INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_rum_vital_ts ON rum_vital(ts);

@@ -70,3 +70,20 @@ export function expandBeacon(beacon: RumBeacon, country: string): RumDataPoint[]
 
 /** 隐私守卫：客户端上报允许出现的全部键（含嵌套）——测试锁定，新增字段必须过评审。 */
 export const RUM_ALLOWED_PAYLOAD_KEYS = ["v", "p", "l", "t", "n", "m", "m.LCP", "m.INP", "m.CLS", "m.FCP", "m.TTFB"] as const;
+
+// 独立于 Web Vitals。仅开放固定的指标/路径组合，不接受语言、设备或其他维度。
+export const startupRoutes = {
+  TOKEN_START: "/auth/callback",
+  PICKER_READY: "/auth/callback",
+  BOOK_COLD: "/w/:slug",
+  BOOK_HOT: "/w/:slug",
+  CELL_EDITABLE: "/w/:slug/wb/:workbookId",
+} as const;
+export type StartupMetric = keyof typeof startupRoutes;
+
+export const startupBeaconSchema = z.object({
+  metric: z.enum(Object.keys(startupRoutes) as [StartupMetric, ...StartupMetric[]]),
+  value: metricValue.int(),
+  path: z.enum(RUM_ROUTE_TEMPLATES),
+  release: z.string().length(40).regex(/^[a-f0-9]{40}$/),
+}).strict().refine(row => startupRoutes[row.metric] === row.path);

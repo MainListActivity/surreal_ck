@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { booksReady } from "../lib/startup-rum";
   import type { InitialWorkbooks } from "../lib/initial-workbooks";
   import { waitUntilVisible } from "../lib/idle-refresh";
   import { onMount } from "svelte";
@@ -398,7 +399,7 @@
       </button>
     </section>
 
-    <section class="workbook-section" aria-label={copy.workbooks}>
+    <section class="workbook-section" use:booksReady aria-label={copy.workbooks}>
       <div class="toolbar">
         <div class="section-title">
           <h2>{copy.workbooks}</h2>
