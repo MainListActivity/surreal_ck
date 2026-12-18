@@ -171,7 +171,7 @@ export async function pairedProof(label: string, mode: "restart" | BrowserMode) 
           expect(rows[1]?.result.body.ticketDigest === rows[0]?.result.body.ticketDigest).toBe(true);
           expect(rows[1]?.readback).toEqual(winner);
         }
-        expect(await control({ action: "audit" })).toEqual({ total: 1, finished: 1 });
+        expect(await control<{ total: number; finished: number }>({ action: "audit" })).toEqual({ total: 1, finished: 1 });
         console.info(JSON.stringify({ ...observation, edgeEntries: calls, signatures: rows.at(-1)?.result.body.signingCalls,
           bindCommits: rows.filter(row => row.result.outcome.kind === "first").length }));
       } finally {
@@ -189,7 +189,7 @@ export async function pairedProof(label: string, mode: "restart" | BrowserMode) 
     expect(first).toMatchObject({ status: 200, outcome: { kind: "first" }, body: { receiptSource: "minted", signingCalls: 1 } });
     const committed = await state(input);
     expect(committed.receipts).toHaveLength(1);
-    expect(await control({ action: "audit" })).toEqual({ total: 1, finished: 1 });
+    expect(await control<{ total: number; finished: number }>({ action: "audit" })).toEqual({ total: 1, finished: 1 });
 
     ({ port } = await control<{ port: number }>({ action: "restart" }));
     const b = await connect(systemName);
@@ -199,7 +199,7 @@ export async function pairedProof(label: string, mode: "restart" | BrowserMode) 
       expect(replay?.body.ticketDigest === first?.body.ticketDigest).toBe(true);
       expect(replay?.outcome.receipt.operation_id === first?.outcome.receipt.operation_id).toBe(true);
       expect(await state(input)).toEqual(committed);
-      expect(await control({ action: "audit" })).toEqual({ total: 1, finished: 1 });
+      expect(await control<{ total: number; finished: number }>({ action: "audit" })).toEqual({ total: 1, finished: 1 });
       expect(checks).toBeGreaterThanOrEqual(4);
 
       const manager = createMemberManager({ getDbSession, namespace });
@@ -210,7 +210,7 @@ export async function pairedProof(label: string, mode: "restart" | BrowserMode) 
       const denied = await callIdp(port, oldOperation);
       expect(denied.status).toBe(400);
       expect(denied.body.signingCalls).toBe(0);
-      expect(await control({ action: "audit" })).toEqual({ total: 1, finished: 1 });
+      expect(await control<{ total: number; finished: number }>({ action: "audit" })).toEqual({ total: 1, finished: 1 });
     } finally { await b.close(); }
   } finally {
     try {

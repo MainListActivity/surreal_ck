@@ -207,7 +207,7 @@ async function appProof(input: Input, permitPending: boolean) {
   const scope = switchProof();
   const member = await scope.resolveStartupChoice(args);
   if (member.kind === "active") return member.scope.ac === input.role;
-  return permitPending && await scope.inspectPendingInvite({ ...args, email: input.email, emailVerified: input.emailVerified }) === "pending";
+  return permitPending && await scope.inspectPendingInvite?.({ ...args, email: input.email, emailVerified: input.emailVerified }) === "pending";
 }
 
 async function readReplay(db: Surreal, input: Input): Promise<Outcome> {
