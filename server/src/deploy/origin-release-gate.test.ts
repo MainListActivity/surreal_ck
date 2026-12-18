@@ -563,8 +563,18 @@ bun() {
   printf '%s\\n' "\${T_CHECKER_OUT:-grant_revocations=0}"
 }
 sudo() { echo "sudo:$*" >>"$GATE_LOG"; [ "\${1:-}" = "-n" ] && shift; "$@"; }
+# 替身只接受本测试的瞬时桥；成功用例不能依赖宿主是否拥有 systemd-run。
+systemd-run() {
+  case " $* " in *" --unit=fixture-svc-bridge "*) ;; *) return 1 ;; esac
+  echo "systemd-run:fixture-svc-bridge" >>"$GATE_LOG"
+  return 0
+}
 systemctl() {
   echo "systemctl:$*" >>"$GATE_LOG"
+  # 清理桥不是停止主服务。主机状态始终只由主 unit 的命令更新。
+  if [ "\${2:-}" = fixture-svc-bridge ]; then
+    case "\${1:-}" in stop|reset-failed) return 0 ;; *) return 1 ;; esac
+  fi
   case "\${1:-}" in
     is-active) local s; s=$(command cat "$GATE_UNIT"); echo "$s"; [ "$s" = active ] ;;
     stop) if [ -n "\${T_STOP_FAIL:-}" ]; then return 1; fi; echo inactive >"$GATE_UNIT"; return 0 ;;
@@ -572,7 +582,11 @@ systemctl() {
     *) return 0 ;;
   esac
 }
-curl() { printf '%s' "\${T_HEALTH_BODY:-}"; }
+curl() {
+  # 此组测试故障注入针对主 unit 健康，不应在更早的桥接探测被吞掉。
+  if [ "\${*: -1}" = "$ORIGIN_BRIDGE_HEALTH_URL" ]; then printf '%s' '{"status":"ok","surrealdb":"up"}'; return 0; fi
+  printf '%s' "\${T_HEALTH_BODY:-}"
+}
 ${HEALTH_CLOCK_STUB}
 journalctl() { :; }
 mv() { if [ "\${1:-}" = "-T" ]; then shift; [ -L "\$2" ] && command rm -f "\$2"; fi; command mv -f "$@"; }
@@ -600,6 +614,8 @@ cat() {
       ORIGIN_ROOT: root,
       ORIGIN_ENV_FILE: envFile,
       ORIGIN_SERVICE: "fixture-svc",
+      ORIGIN_BRIDGE_HEALTH_URL: "http://127.0.0.1:19081/health",
+      ORIGIN_BRIDGE_HEALTH_TIMEOUT_SEC: "4", // 模拟时钟，主探测超时后仍走真实回滚逻辑。
       ORIGIN_BUN_BIN: "bun",
       ORIGIN_KEEP_RELEASES: "8",
       REVOCATION_GATE_DRAIN_SEC: "0",
@@ -717,6 +733,8 @@ describe("origin-release.sh 整段发布流：env 顺序与门禁拒绝恢复原
     expect(r.envAfter).toBe("BASE_KEY=keep\nREVIEW_FIXTURE=after\n");
     expect(r.currentTarget).toContain("lca10-ci7");
     expect(r.calls.some((c) => c === "systemctl:restart fixture-svc")).toBe(true);
+    expect(r.calls).toContain("systemd-run:fixture-svc-bridge");
+    expect(r.unit).toBe("active");
     // 对照：正向重启时 env 已是增改后的内容（证明 ENVSNAP 仪器有效，非恒为激活前内容）。
     expect(r.calls.filter((c) => c.startsWith("ENVSNAP:"))).toEqual(["ENVSNAP:restart:BASE_KEY=keep|REVIEW_FIXTURE=after|"]);
   });
@@ -729,6 +747,8 @@ describe("origin-release.sh 整段发布流：env 顺序与门禁拒绝恢复原
       healthyBody: '{"status":"degraded","surrealdb":"up","config":{"ok":false,"featuresMisconfigured":["meeting-turn"],"featuresOff":[]}}',
     });
     expect(r.exitCode).not.toBe(0);
+    expect(r.calls).toContain("systemd-run:fixture-svc-bridge");
+    expect(r.calls).toContain("systemctl:restart fixture-svc");
     expect(r.currentTarget).toContain("rel-old");
   }, 20_000); // Two complete synthetic forward/rollback probe windows on a slower runner.
 
