@@ -19,11 +19,32 @@ SurrealDB 蓝绿切换只覆盖计算节点，不覆盖 TiKV/PD。当前单机�
 | green 恢复写入 | 再 ~2 分钟 | 心跳 fence 30 秒失效后需重新记录心跳；恢复撞上 60 秒 cadence 的 lock cleanup 全键空间扫描（冷缓存下单次 244 秒）与重试风暴 |
 | **全程不可用** | **约 5 分钟** | 演练机小数据量测不出此值，本表以生产实测为准 |
 
+## raft-engine 瘦身后的一秒级重启（2026-12-18 生产二次实测）
+
+当日下午应用 raft-engine 瘦身配置（`raft-log-gc-size-limit` 8MiB、`raft-log-gc-count-limit` 4096、
+`purge-threshold` 512MiB、`graceful-shutdown-timeout` 0s）后的生产实测：
+
+| 阶段 | 第一次重启（仍含 9G 历史日志） | 第二次重启（瘦身完成后） |
+| --- | --- | --- |
+| 停止 | 20.6s（旧进程按旧配置） | **0.4s** |
+| raft 回放 | 113.5s | **185ms** |
+| 健康恢复总计 | 164.5s | **0.9s** |
+| green 写入恢复 | 30 秒内 | 立即，0 个 ERROR |
+
+purge 在启动后 2 秒内执行（"purged 70 expired log files"），raft-engine 从 9097MB 降到
+652MB 后稳定。**此后维护性重启 TiKV 是一秒级操作。**
+
+**注意**：若 raft-engine 因故再涨到 G 级，瘦身后的首次重启仍要按字节回放（生产约 55MB/s）。
+重启前检查：`sudo du -sm /var/lib/private/sck-tikv-store-retry2/raft-engine`——结果在
+几百 MB 以内则重启是一秒级；若异常涨到 G 级，按上面的 3-5 分钟窗口规划。
+
 教训与判停修正：
 
 - 不要用演练机的秒级恢复外推生产；维护窗口按 **5-10 分钟**不可用规划。
 - 60 秒判停线不适用启动恢复阶段：TiKV 已 active 且在加载时，回退只会重来一遍同样的启动。判停应改为「进程死亡/退出码异常/启动日志停止推进超过 5 分钟」才回退。
 - 缩短路径的候选方向（待复盘结论）：raftstore/apply 池并行度、grpc-concurrency、lock cleanup 在重启后的扫描节奏。
+
+**raft-log-gc 与三副本的互斥警告**：2026-12-18 的 raft-engine 瘦身把 `raft-log-gc-size-limit` 压到 8MiB、`raft-log-gc-count-limit` 压到 4096、`purge-threshold` 压到 512MiB——这套值只在**单节点**成立（压缩只删已 applied+persisted 的条目，单节点没有 follower 需要追日志）。扩成三副本前必须把 `raft-log-gc-size-limit` 调回 192MiB 级、`count-limit` 调回十万级，否则落后或重加入的 follower 会因日志已被压缩而频繁走 snapshot 全量拷贝；purge-threshold 也要随三副本的活水规模重新评估。
 
 ## 落地与滚动升级准入
 
