@@ -518,7 +518,12 @@ class TransferTests(unittest.TestCase):
               patch.object(transfer.upgrade, "request", side_effect=request)):
             self.assertEqual(transfer.restore_bundle(endpoint, auth, self.bundle, False),
                              {"namespaces": 1, "databases": 1})
-            upload.assert_called_once_with(endpoint, auth, "ns", "db", self.dump, importing=True)
+            # 分块恢复路径：http_transfer 每块一调、路径是临时分块文件——
+            # 断言次数与端点/库/模式，不断言临时路径（用后即删）。
+            upload.assert_called_once()
+            cargs, ckwargs = upload.call_args
+            assert cargs[:4] == (endpoint, auth, "ns", "db"), cargs
+            assert ckwargs.get("importing") is True
             for section in ("fields", "indexes", "events"):
                 with self.subTest(section=section), patch.dict(target_info, {section: {}}):
                     with self.assertRaisesRegex(RuntimeError, "目录定义.*校验失败"):
