@@ -107,6 +107,27 @@ class Tests(unittest.TestCase):
         self.configure()
         self.assertFalse(stale.exists())
 
+    def test_encoding_injected_when_dropin_lacks_it(self):
+        # 生产实证：老 drop-in 只有 DECODING 没有 ENCODING——携带机制不会凭空产生，
+        # 必须由生成器按 render 模板值兜底注入，否则大值恢复与写入必失败。
+        self.configure("green")
+        text = (self.out / "green.extra.env").read_text()
+        self.assertIn("SURREAL_TIKV_GRPC_MAX_ENCODING_MESSAGE_SIZE=16777216", text)
+
+    def test_encoding_explicit_dropin_value_wins(self):
+        # drop-in 显式存在时以显式值为准——注入只兜底不覆盖。
+        custom = DROPIN_99.replace(
+            "--env-file=/etc/surrealdb/surrealdb.env",
+            "--env-file=/etc/surrealdb/surrealdb.env \\\n"
+            "  --env SURREAL_TIKV_GRPC_MAX_ENCODING_MESSAGE_SIZE=33554432 \\",
+        )
+        assert "MAX_ENCODING_MESSAGE_SIZE=33554432" in custom
+        self.d99.write_text(custom.replace("/etc/surrealdb/surrealdb.env", str(self.env_src)))
+        self.configure()
+        text = (self.out / "blue.extra.env").read_text()
+        self.assertIn("SURREAL_TIKV_GRPC_MAX_ENCODING_MESSAGE_SIZE=33554432", text)
+        self.assertNotIn("=16777216", text)
+
     def test_output_redacts_env_values(self):
         result = self.configure()
         rendered = str(result)
