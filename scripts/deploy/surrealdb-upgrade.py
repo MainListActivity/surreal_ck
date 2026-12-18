@@ -951,8 +951,10 @@ def import_database_chunked(endpoint, auth, namespace, database, source,
     for stmt in stmts:
         # /import 流要求且只要求首条是 OPTION IMPORT——流内再出现即 400。
         # 逐块统一由 flush_chunk 前缀恰好一条，流里的全部剥掉。
-        # 逐字节保留分句后语句带原始空白与分号——归一化再比对。
-        if stmt.strip().rstrip(b";").strip() == b"OPTION IMPORT":
+        # 逐字节保留分句后语句带原始空白、前导注释与分号——剥掉前导
+        # 空白/行注释/块注释再归一化比对（注释与语句同处一个产出块）。
+        stripped = re.sub(rb"^(?:\s|--[^\n]*\n|//[^\n]*\n|/\*.*?\*/)*", b"", stmt, flags=re.DOTALL)
+        if stripped.strip().rstrip(b";").strip() == b"OPTION IMPORT":
             continue
         # 纯空白碎片（只出现在文件末尾）不计数不发送——index 只跟踪真实语句，
         # 分词确定性保证断点续传一致
