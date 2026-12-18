@@ -1,0 +1,25 @@
+name: Y2 anonymous release observation
+on:
+  push:
+    branches: [dot/y2-1218-public-observation]
+permissions: {}
+jobs:
+  anonymous:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 51
+    steps:
+      - name: Read public assets and health without credentials
+        shell: bash
+        run: |
+          node --input-type=module <<'ANONYMOUS'
+          const site='https://l.maplayer.top', sleep=ms=>new Promise(r=>setTimeout(r,ms)), old='9f9145254ebd3ad8b76049672cca9733340de1b1';const sh=s=>/^[a-f0-9]{40}$/.test(s??'')?s.slice(0,8):null;let oldAsset,oldWorkbook,cycles=0,newBoth=0;
+          async function pinWorkbook(entry){if(!/^\/assets\/main-[a-zA-Z0-9_-]+\.js$/.test(entry))return;const get=async p=>{const r=await fetch(site+p,{credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(12000)});return r.ok&&/javascript/i.test(r.headers.get('content-type')??'')?await r.text():''};const a=await get(entry);const app=/(?:\.\/|assets\/)(App-[a-zA-Z0-9_-]+\.js)"/.exec(a)?.[1];if(!app)return;const js=await get('/assets/'+app);const wb=/(?:\.\/|assets\/)(EditorScreen-[a-zA-Z0-9_-]+\.js)"/.exec(js)?.[1];if(wb)oldWorkbook='/assets/'+wb}
+          async function fetchOne(kind,p){const start=Date.now(),item={ts:new Date(start).toISOString(),kind,status:null,elapsed:null,sha:null,ok:false};try{const res=await fetch(site+p,{credentials:'omit',redirect:'error',cache:'no-store',headers:{'Cache-Control':'no-cache'},signal:AbortSignal.timeout(12000)});item.status=res.status;item.elapsed=Date.now()-start;item.colo=/-([A-Z]{3})$/.exec(res.headers.get('cf-ray')??'')?.[1]??null;
+          if(kind==='health'){const x=await res.json();item.sha=sh(res.headers.get('x-origin-release'));item.ok=res.ok&&x.status==='ok'&&x.surrealdb==='up'&&!!item.sha}
+          if(kind==='version'){const x=await res.json();item.sha=sh(x.sha);item.ok=res.ok&&!!item.sha}
+          if(kind==='document'){const html=await res.text();if(!oldAsset){const url=/<script\b[^>]*\bsrc="(\/assets\/[A-Za-z0-9._-]+\.js)"/i.exec(html)?.[1];if(url){oldAsset=url;try{await pinWorkbook(url)}catch{}}}item.ok=res.ok&&!!oldAsset&&html.includes('id="app"')}
+          if(kind==='old-asset'||kind==='old-workbook-chunk'){const t=res.headers.get('content-type')??'';item.ok=res.ok&&/javascript/.test(t);item.mime=item.ok?'js':/html/.test(t)?'html':'other';await res.body?.cancel()}
+          } catch(e){item.error=e?.name==='TimeoutError'?'deadline':e?.name==='SyntaxError'?'protocol':'transport';item.elapsed=Date.now()-start}console.log(JSON.stringify(item));return item}
+          while(cycles<120){const then=Date.now();let tasks=[fetchOne('version','/runtime-version.json'),fetchOne('health','/api/health')];if(cycles%4===0)tasks.push(fetchOne('document','/discover'));if(cycles%4===1&&oldAsset)tasks.push(fetchOne('old-asset',oldAsset));if(cycles%4===3&&oldWorkbook)tasks.push(fetchOne('old-workbook-chunk',oldWorkbook));const [v,h]=await Promise.all(tasks);cycles++;if(v.ok&&h.ok&&v.sha===h.sha&&v.sha!==old.slice(0,8))newBoth++;else newBoth=0;if(newBoth>=10)break;await sleep(Math.max(3000,25000-(Date.now()-then)))}
+          console.log(JSON.stringify({done:true,cycles,newBoth}))
+          ANONYMOUS
