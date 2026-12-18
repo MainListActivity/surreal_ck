@@ -5,7 +5,6 @@ const SafeIntegerSchema = z
   .int()
   .min(Number.MIN_SAFE_INTEGER)
   .max(Number.MAX_SAFE_INTEGER);
-const IntSchema = z.union([SafeIntegerSchema, z.bigint()]);
 const UIntSchema = z.union([
   SafeIntegerSchema.nonnegative(),
   z.bigint().nonnegative(),
@@ -218,21 +217,4 @@ export const NativeQuotaOperationResultSchema = z.discriminatedUnion("operation"
 ]);
 export type NativeQuotaOperationResult = z.infer<typeof NativeQuotaOperationResultSchema>;
 
-export const NativeQuotaViolationSchema = z.object({
-  resource: NativeQuotaResourceSchema,
-  table: z.string().min(1),
-  rule_ids: z.array(z.string().min(1)),
-  limit: UIntSchema,
-  current: UIntSchema,
-  delta: IntSchema,
-  projected: UIntSchema,
-  over_by: UIntSchema,
-});
-export type NativeQuotaViolation = z.infer<typeof NativeQuotaViolationSchema>;
-
-export const NativeQuotaErrorEnvelopeSchema = z.object({
-  code: z.string().min(1),
-  retryable: z.boolean(),
-  details: z.record(z.string(), z.unknown()),
-});
-export type NativeQuotaErrorEnvelope = z.infer<typeof NativeQuotaErrorEnvelopeSchema>;
+export * from "./error-contracts";

@@ -464,3 +464,31 @@ test("已发送新版选库但结果不明：只重查名单，不回落到旧�
   expect(calls).toBe(1);
   expect(legacy).toEqual([{}, { listOnly: true }]);
 });
+
+test("首页跳转不等待登录界面，界面随后挂载不会重复发起登录", async ({ page, baseURL }) => {
+  const ui = barrier();
+  const redirect = barrier();
+  let attempts = 0;
+  await page.route("**/assets/login-*.js", async route => {
+    await ui.promise;
+    await route.continue();
+  });
+  await page.route(baseURL + "/idp/authorize**", async route => {
+    attempts++;
+    await redirect.promise;
+    await route.fulfill({ status: 204 });
+  });
+  try {
+    await page.goto("/", { waitUntil: "commit" });
+    await expect.poll(() => attempts).toBe(1);
+    redirect.resolve();
+    ui.resolve();
+    await page.waitForSelector("#app > *", { state: "attached" });
+    expect(attempts).toBe(1);
+    const tries = await page.evaluate(() => sessionStorage.getItem("ck.auth.auto-redirect.v1"));
+    expect(JSON.parse(tries ?? "[]")).toHaveLength(1);
+  } finally {
+    ui.resolve();
+    redirect.resolve();
+  }
+});

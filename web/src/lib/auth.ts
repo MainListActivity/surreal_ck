@@ -1,3 +1,4 @@
+import { runLoginAttempt } from "./login-loop";
 import { sanitizeReturnTo } from "./auth-embed-protocol";
 import { ErrorResponse, ErrorTimeout, OidcClient, UserManager, WebStorageStateStore } from "oidc-client-ts";
 import type { SigninRedirectArgs, SigninSilentArgs, SignoutRedirectArgs, User, UserManagerSettings } from "oidc-client-ts";
@@ -785,4 +786,9 @@ function readUserClaims(payload: Record<string, unknown>): TokenUserClaims {
 export function parseUserFromToken(token: string | null | undefined): TokenUserClaims | null {
   const payload = decodeJwtPayload(token ?? undefined);
   return payload ? readUserClaims(payload) : null;
+}
+
+// 普通首页首访无需等登录界面渲染。仍与登录页共用同一自动跳转次数限制。
+export function beginHomeLogin() {
+  return runLoginAttempt(true, () => login("/", { preferCkInteractiveEndpoint: true }));
 }

@@ -1,4 +1,6 @@
-import { extractNativeQuotaError, mapQuotaFailure, type CapacityGap, type QuotaFailure, type QuotaFailureViewer } from "@surreal-ck/shared/native-quota";
+import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota/errors";
+import { mapQuotaFailure } from "@surreal-ck/shared/native-quota/failures";
+import type { CapacityGap, QuotaFailure, QuotaFailureViewer } from "@surreal-ck/shared/native-quota";
 import { isRetryableConflict } from "surrealdb";
 import type { DataTableRuntimeError } from "./data-table-runtime";
 import { isImportWriteUnconfirmed } from "./import-write-ack";

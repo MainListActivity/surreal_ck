@@ -1,5 +1,5 @@
 import { apiNotice, notifyQuota } from "./rejection";
-import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
+import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota/errors";
 import { isRetryableConflict, QueryError, ServerError } from "surrealdb";
 
 // 含首次最多 3 次。两次退避分别为 100–200 / 250–500ms；后台标签页的

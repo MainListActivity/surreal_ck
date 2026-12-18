@@ -100,7 +100,7 @@ export default defineConfig({
               selected = live ? ${JSON.stringify(hints)} : ${JSON.stringify(authHints)};
               preloadLogin = !live && path === "/";
             } else { return; }
-            if (preloadLogin) {
+            if (preloadLogin && path !== "/") {
               selected = selected.concat(${JSON.stringify(loginView)});
               for (const file of ${JSON.stringify(loginCss)}) {
                 const link = document.createElement("link");
