@@ -104,24 +104,28 @@ def check_catalog_mode(port, auth, opener=urllib.request.urlopen):
 
 # 生产实证：未登录探测返回的 401（/api/ops/mcp、/api/meeting/roster/session 等）
 # 每隔几分钟一条，切换前后都有——不剔除会把真实中断窗口淹没。三层分桶：
-# 4xx client error 只计数；DB 相关（[surrealdb]/[quota] 等）按秒聚合；其余错误只计数。
+# 4xx client error 只计数；DB 相关按秒聚合；其余错误只计数。
+# DB 相关按前缀判（生产日志实证）：[surrealdb 开头含子标签 [surrealdb:query:error]，
+# [quota] 开头。信号词不止 \berror\b——[quota] runtime loop failed 没有独立 error
+# 单词，failed / ConnectionUnavailable 同样是信号。
 CLIENT_4XX = re.compile(r"\[http\].*client error.*\b4\d{2}\b", re.I)
-DB_ERROR = re.compile(r"\[(surrealdb|quota|db|database|tikv|kv)\]", re.I)
+DB_PREFIX = re.compile(r"^\[(surrealdb|quota)\b", re.I)
+ERROR_SIGNAL = re.compile(r"\berror\b|failed|connectionunavailable", re.I)
 
 
-def collect_origin_errors(unit, since, runner=subprocess.run, error_regex=r"(?i)\berror\b"):
+def collect_origin_errors(unit, since, runner=subprocess.run, error_regex=None):
     """返回 {"db": Counter, "client4xx": int, "other": int}。"""
     proc = runner(["journalctl", "-u", unit, "--since", since, "--no-pager", "-o", "short-iso"],
                   capture_output=True, text=True, timeout=120)
     if proc.returncode != 0:
         raise RuntimeError(f"journalctl rc={proc.returncode}: {(proc.stderr or '')[:120]}")
-    pattern = re.compile(error_regex)
+    pattern = re.compile(error_regex) if error_regex else ERROR_SIGNAL
     db_stamps = []
     client4xx = 0
     other = 0
     for line in proc.stdout.splitlines():
         # short-iso: 2026-12-18T21:32:52+0000 host unit[pid]: msg
-        match = re.match(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})\S*\s+\S+\s+\S+?:?\s*(.*)$", line)
+        match = re.match(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})\S*\s+\S+\s+\S+\s+(.*)$", line)
         if not match:
             continue
         message = match.group(2)
@@ -129,7 +133,7 @@ def collect_origin_errors(unit, since, runner=subprocess.run, error_regex=r"(?i)
             continue
         if CLIENT_4XX.search(message):
             client4xx += 1
-        elif DB_ERROR.search(message):
+        elif DB_PREFIX.match(message) or "health-probe connection failed" in message.lower():
             db_stamps.append(match.group(1))
         else:
             other += 1

@@ -223,6 +223,40 @@ class ErrorAggTest(unittest.TestCase):
         result = psc.collect_origin_errors("u", "ts", runner=lambda *a, **k: self.proc(out))
         self.assertIn("最长连续 2 秒", psc.summarize_seconds(result))
 
+    def test_real_switch_night_fragments(self):
+        # 2026-12-18 v3 切换夜真实日志形态（ID 已去）：21:32:52–55 的中断窗口里
+        # 这两类占多数，旧分类会把它们漏进「未归类」——
+        # [surrealdb:query:error] 前缀带子标签；[quota] 行没有独立 error 单词，failed 才是信号
+        lines = []
+        # 21:32:52 起始秒：query:error 洪水（断连期间每个请求一条）
+        for _ in range(20):
+            lines.append("2026-12-18T21:32:52+0000 host hono[1]: [surrealdb:query:error] "
+                         "{\"error\":\"You must be connected to a SurrealDB instance to run this query\"}")
+        for _ in range(15):
+            lines.append("2026-12-18T21:32:53+0000 host hono[1]: [surrealdb:query:error] "
+                         "{\"error\":\"You must be connected to a SurrealDB instance to run this query\"}")
+        # quota runtime loop：无独立 error 单词，failed + ConnectionUnavailableError 是信号
+        for sec in ("53", "54"):
+            lines.append(f"2026-12-18T21:32:{sec}+0000 host hono[1]: [quota] runtime loop failed; "
+                         "next tick will retry {\"errorName\":\"ConnectionUnavailableError\"}")
+        lines.append("2026-12-18T21:32:54+0000 host hono[1]: [surrealdb] root connection failed")
+        lines.append("2026-12-18T21:32:55+0000 host hono[1]: [surrealdb] health-probe connection failed")
+        lines.append("2026-12-18T21:32:55+0000 host hono[1]: [surrealdb:query:error] {\"error\":\"x\"}")
+        # 噪声：401 探测 + 无关错误——不得进窗口
+        lines.append("2026-12-18T21:32:53+0000 host hono[1]: [http] client error status 401 /api/ops/mcp")
+        lines.append("2026-12-18T21:40:00+0000 host hono[1]: [http] client error status 401 /api/meeting/roster/session")
+        lines.append("2026-12-18T21:33:30+0000 host hono[1]: [http] error unrelated noise")
+        out = "\n".join(lines) + "\n"
+        result = psc.collect_origin_errors("u", "ts", runner=lambda *a, **k: self.proc(out))
+        # 20+15 条 query:error + 2 条 quota failed + root connection failed + health-probe + 末尾 1 条 = 40
+        self.assertEqual(sum(result["db"].values()), 40)
+        self.assertEqual(result["client4xx"], 2)
+        self.assertEqual(result["other"], 1)
+        summary = psc.summarize_seconds(result)
+        self.assertIn("首秒 2026-12-18T21:32:52", summary)
+        self.assertIn("末秒 2026-12-18T21:32:55", summary)
+        self.assertIn("最长连续 4 秒", summary)
+
     def test_empty(self):
         result = {"db": psc.Counter(), "client4xx": 3, "other": 1}
         summary = psc.summarize_seconds(result)
