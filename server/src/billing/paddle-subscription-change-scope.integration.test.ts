@@ -154,6 +154,8 @@ test.skipIf(!enabled)("真实 fork：授权、重新报价、并发确认只发�
     const item = input.items[0];
     if (url.pathname.endsWith("/preview")) return Response.json({ data: {
       ...makeSubscription(item.price_id, item.quantity),
+      // The provider preview contract omits the subscription id; GET and apply keep it.
+      id: undefined,
       immediate_transaction: { details: { totals: { currency_code: "USD", grand_total: immediate, credit_to_balance: "0" } } },
       next_transaction: { details: { totals: { currency_code: "USD", grand_total: "30000", credit_to_balance: "0" } } },
       recurring_transaction_details: { totals: { currency_code: "USD", total: "30000" } },
