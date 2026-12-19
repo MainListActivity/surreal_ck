@@ -114,9 +114,9 @@ class Cases(unittest.TestCase):
     def test_mount_table_skips_irrelevant_namespace_pseudo_filesystems(self):
         # snapd exposes an nsfs row whose fsroot is mnt:[...], not a path.
         # It is outside both lookup chains and must not poison root/data checks.
-        root = "1 0 8:1 / / rw - ext4 /dev/test rw\\n"
-        nsfs = "99 1 0:8 mnt:[4026532578] /run/snapd/ns/lxd.mnt rw - nsfs nsfs rw\\n"
-        bad_other = "100 1 0:9 mnt:[4026532579] /run/irrelevant rw - ext4 /dev/other rw\\n"
+        root = "1 0 8:1 / / rw - ext4 /dev/test rw\n"
+        nsfs = "99 1 0:8 mnt:[4026532578] /run/snapd/ns/lxd.mnt rw - nsfs nsfs rw\n"
+        bad_other = "100 1 0:9 mnt:[4026532579] /run/irrelevant rw - ext4 /dev/other rw\n"
         with tempfile.TemporaryDirectory() as tmp:
             proc = Path(tmp)
             (proc/"mountinfo").write_text(root + nsfs + bad_other)
