@@ -19,20 +19,23 @@ const price = z.object({
   billing_cycle: z.object({ interval: z.enum(["month", "year"]), frequency: z.literal(1) }),
   quantity: z.object({ minimum: z.int().positive(), maximum: z.int().positive() }),
 });
-const subscription = z.object({
-  id: subId, customer_id: custId, status: z.literal("active"), collection_mode: z.literal("automatic"),
+const subscriptionProof = z.object({
+  customer_id: custId, status: z.literal("active"), collection_mode: z.literal("automatic"),
   currency_code: z.literal("USD"), updated_at: instant, next_billed_at: instant,
   scheduled_change: z.null(),
   current_billing_period: z.object({ starts_at: instant, ends_at: instant }),
   items: z.tuple([z.object({ quantity: z.int(), recurring: z.literal(true), price })]),
 });
+const subscription = subscriptionProof.extend({ id: subId });
 const customer = z.object({ id: custId, email: z.email(), status: z.literal("active") });
 const quoteTerms = z.object({
   details: z.object({ totals: z.object({
     currency_code: z.literal("USD"), grand_total: minorUnits, credit_to_balance: minorUnits,
   }) }),
 }).nullable();
-const preview = subscription.extend({
+// Paddle's preview response is not the subscription entity: the scoped URL identifies the subscription.
+const preview = subscriptionProof.extend({
+  id: subId.optional(),
   immediate_transaction: quoteTerms,
   next_transaction: quoteTerms,
   recurring_transaction_details: z.object({
@@ -52,8 +55,8 @@ const unavailable = () => new HttpError(503, "paddle-change-unavailable", "暂�
 const notEligible = () => new HttpError(409, "paddle-change-ineligible", "当前订阅不能从此处变更。");
 const quoteMismatch = () => new HttpError(409, "paddle-change-preview-mismatch", "Paddle 返回的报价不一致，请重新核对。");
 
-function validateSubscription(row: z.infer<typeof subscription>, scope: SandboxPaddleScope) {
-  if (row.id !== scope.subId || row.customer_id !== scope.customerId) throw notEligible();
+function validateSubscriptionProof(row: z.infer<typeof subscriptionProof>, scope: SandboxPaddleScope) {
+  if (row.customer_id !== scope.customerId) throw notEligible();
   const now = scope.now.getTime();
   const start = Date.parse(row.current_billing_period.starts_at);
   const end = Date.parse(row.current_billing_period.ends_at);
@@ -62,6 +65,11 @@ function validateSubscription(row: z.infer<typeof subscription>, scope: SandboxP
   const accepted = checkPaddleLivePrice(row, "subscription", false, false);
   if (!accepted.price) throw notEligible();
   return accepted.price;
+}
+
+function validateSubscription(row: z.infer<typeof subscription>, scope: SandboxPaddleScope) {
+  if (row.id !== scope.subId) throw notEligible();
+  return validateSubscriptionProof(row, scope);
 }
 
 export type ApplyOutcome = "accepted" | "payment_declined" | "permission_denied" | "unknown";
@@ -137,7 +145,8 @@ export function createSandboxSubscriptionClient({
         || catalogPrice.unit_price.amount !== after.unit_price.amount || catalogPrice.billing_cycle.interval !== after.billing_cycle.interval
         || target.seats < catalogPrice.quantity.minimum || target.seats > catalogPrice.quantity.maximum) throw notEligible();
       const data = await request("/subscriptions", scope.subId, scope.signal, preview, immediateChangeBody(target));
-      const confirmed = validateSubscription(data, scope);
+      if ((data.id !== undefined && data.id !== scope.subId) || data.customer_id !== scope.customerId) throw quoteMismatch();
+      const confirmed = validateSubscriptionProof(data, scope);
       if (confirmed.priceId !== target.priceId || confirmed.planCode !== target.planCode || confirmed.quantity !== target.seats
         || data.next_billed_at !== current.nextBilledAt) throw quoteMismatch();
       return {
