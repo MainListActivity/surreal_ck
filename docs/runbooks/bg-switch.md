@@ -43,6 +43,8 @@ green（fcb44d9）停止留作回退；9MB/15MB 单值写读成功，17MB 被预
 分派是后续提交（#1102）才生效的——9e62dc8d 不含此修复。生产装上含 #1102 的提交后
 必须实测一次再纳入依赖：选一个不影响服务的 false→false 或接流色 true 翻转，
 确认 journal 出现「运行时生效且启动参数已对齐（未重启）」且无容器重启记录。
+**已在生产验证**（dba0b983，2026-12-18）：`sole-writer blue true --require-runtime` 输出
+「运行时生效且启动参数已对齐（未重启）」，容器 StartedAt 前后不变。
 
 **配置一致性实证**：SURREAL_TIKV_MUTATION_SIZE_LIMIT=16777216 在切换前加入共享 env-file
 （v3 默认 8MiB 会把 15MB 单值打回——升级前不换二进制行为就退化的典型）；旧版 fcb44d9
@@ -152,9 +154,13 @@ sudo bash /usr/local/sbin/surrealdb-bg-update.sh stop-old <旧色>
 ## 第 6 段：切换后核对
 
 ```bash
-sudo python3 /usr/local/sbin/sck-rowcount-snapshot.py snap /root/rows-post-switch.json
-sudo python3 /usr/local/sbin/sck-rowcount-snapshot.py diff /root/rows-pre-switch.json /root/rows-post-switch.json
-# 正常写入的表会有差值；其余表行数与主键指纹必须一致
+sudo python3 /usr/local/sbin/sck-post-switch-check.py \
+  --since "<切换开始时刻，如 2026-12-18 21:30:00>" \
+  --rows-pre /root/rows-pre-switch.json
+# 四段：S1 verify+接流色 catalog-mode effective（必须 true）；S2 origin error 按秒聚合
+# （量化中断窗口，信息段）；S3 大值探针 1/9/15MB 写读一致、17MB 必须被预检拒绝；
+# S4 rows 快照 diff。任一 FAIL 即非零退出。凭据从 /etc/surrealdb/surrealdb.env 读，不回显。
+# 正常写入的表在 diff 里有差值属预期；其余表行数与主键指纹必须一致——判读在人。
 ```
 
 ## 判停与回退

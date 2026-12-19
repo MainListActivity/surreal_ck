@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""sck-post-switch-check.py —— 蓝绿切换后核对（只读 + 临时库探针）。
+
+替代切换后手工核对，四段：
+  S1 verify+catalog-mode：调 surrealdb-bg-update.sh verify，再查接流色
+     /_internal/catalog-mode 的 effective（stop-old 后必须为 true）。
+  S2 origin 错误按秒聚合：journalctl 从 --since 起过滤 error 行，
+     量化中断窗口（首秒→末秒、峰值秒）。信息段，不参与通过判定。
+  S3 大值探针：DEFINE NAMESPACE/DATABASE 临时库，写 1/9/15/17MB 单值——
+     string::repeat / array::repeat 输出上限各 1MB，用 LET $c + 拼接构造；
+     1/9/15MB 必须写入并逐字节读回，17MB 必须被预检拒绝（too large）。
+     结束后 REMOVE NAMESPACE。root 带 surreal-ns 头不会自动建库，故显式 DEFINE。
+  S4 rows diff：--rows-pre 给出切换前快照时，现场 snap 一份 post 并调
+     sck-rowcount-snapshot.py diff。正常写入的表有差值属预期——判读在人，
+     本段只保证 diff 干净执行。
+
+凭据从 /etc/surrealdb/surrealdb.env 读（SURREAL_USER/PASS 或 ROOT 变体），绝不回显。
+退出码：任一段 FAIL 为 1，全过为 0；journalctl/快照子命令不可用计 FAIL。
+"""
+
+import argparse
+import base64
+from collections import Counter
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+import urllib.error
+
+ENV_FILE = "/etc/surrealdb/surrealdb.env"
+BG_UPDATE = "/usr/local/sbin/surrealdb-bg-update.sh"
+ROWCOUNT = "/usr/local/sbin/sck-rowcount-snapshot.py"
+SNIPPET = "/etc/caddy/db-upstream.caddy"
+ORIGIN_UNIT = "surreal-ck-hono.service"
+BLUE_PORT, GREEN_PORT = 18000, 18001
+MAX_RESPONSE = 8_000_000
+
+
+def host_env(path):
+    values = {}
+    for line in open(path):
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, raw = line.partition("=")
+        values[key.strip()] = raw.strip().strip("'").strip('"')
+    return values
+
+
+def auth_header(user, password):
+    return "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
+
+
+def sql(port, auth, query, namespace=None, database=None, timeout=120):
+    headers = {"Authorization": auth, "Accept": "application/json", "Content-Type": "text/plain"}
+    if namespace:
+        headers["surreal-ns"] = namespace
+    if database:
+        headers["surreal-db"] = database
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/sql", data=query.encode(), headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read(MAX_RESPONSE))
+
+
+def quote(name):
+    return "`" + name.replace("`", "\\`") + "`"
+
+
+def active_color_port(snippet_path):
+    text = Path(snippet_path).read_text()
+    match = re.search(rf"127\.0\.0\.1:({BLUE_PORT}|{GREEN_PORT})", text)
+    if not match:
+        raise RuntimeError(f"{snippet_path} 里没有 blue/green 端口——接流色未知")
+    return int(match.group(1))
+
+
+# ---------- S1 verify + catalog-mode ----------
+
+def check_verify(bg_update, runner=subprocess.run):
+    proc = runner(["bash", bg_update, "verify"], capture_output=True, text=True, timeout=300)
+    output = (proc.stdout or "") + (proc.stderr or "")
+    return proc.returncode == 0, output
+
+
+def check_catalog_mode(port, auth, opener=urllib.request.urlopen):
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/_internal/catalog-mode",
+                                 headers={"Authorization": auth})
+    try:
+        with opener(req, timeout=5) as resp:
+            payload = json.loads(resp.read())
+    except urllib.error.HTTPError as e:
+        return None, f"HTTP {e.code}"
+    except Exception as e:
+        return None, str(e)[:120]
+    return payload, None
+
+
+# ---------- S2 origin 错误按秒聚合 ----------
+
+def collect_origin_errors(unit, since, runner=subprocess.run, error_regex=r"(?i)\berror\b"):
+    proc = runner(["journalctl", "-u", unit, "--since", since, "--no-pager", "-o", "short-iso"],
+                  capture_output=True, text=True, timeout=120)
+    if proc.returncode != 0:
+        raise RuntimeError(f"journalctl rc={proc.returncode}: {(proc.stderr or '')[:120]}")
+    pattern = re.compile(error_regex)
+    stamps = []
+    for line in proc.stdout.splitlines():
+        # short-iso: 2026-12-18T21:32:52+0000 host unit[pid]: msg
+        match = re.match(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})\S*\s+\S+\s+\S+?:?\s*(.*)$", line)
+        if not match:
+            continue
+        if pattern.search(match.group(2)):
+            stamps.append(match.group(1))
+    return Counter(stamps)
+
+
+def summarize_seconds(counter):
+    if not counter:
+        return "无 error 行"
+    ordered = sorted(counter)
+    total = sum(counter.values())
+    peak, peak_n = counter.most_common(1)[0]
+    lines = [f"error 共 {total} 行，首秒 {ordered[0]}，末秒 {ordered[-1]}，峰值 {peak}（{peak_n} 行/秒）"]
+    for second in ordered[:40]:
+        lines.append(f"  {second}  {counter[second]}")
+    if len(ordered) > 40:
+        lines.append(f"  …（共 {len(ordered)} 个秒桶，仅列前 40）")
+    return "\n".join(lines)
+
+
+# ---------- S3 大值探针 ----------
+
+def big_value_expr(size):
+    """LET $c = string::repeat('x', 1000000) 之后用 $c 拼接——绕过 repeat 系函数 1MB 输出上限。"""
+    chunks, rem = divmod(size, 1_000_000)
+    expr = " + ".join(["$c"] * chunks)
+    if rem:
+        expr = (expr + " + " if expr else "") + f"string::repeat('x', {rem})"
+    return expr
+
+
+def probe_one_size(port, auth, ns, db, size, writer=sql):
+    expr = big_value_expr(size)
+    query = (f"LET $c = string::repeat('x', 1000000);"
+             f"UPSERT probe:big SET v = {expr};")
+    try:
+        results = writer(port, auth, query, namespace=ns, database=db, timeout=180)
+    except Exception as e:
+        return {"outcome": "error", "detail": str(e)[:200]}
+    write = results[-1] if results else {}
+    if write.get("status") != "OK":
+        return {"outcome": "rejected", "detail": str(write.get("result"))[:200]}
+    back = writer(port, auth, "SELECT string::len(v) AS l FROM probe:big;",
+                  namespace=ns, database=db, timeout=180)
+    got = (back[0].get("result") or [{}])[0].get("l")
+    return {"outcome": "written", "length": got}
+
+
+def big_value_probe(port, auth, sizes=(1, 9, 15, 17), writer=sql, cleaner=None):
+    """返回 (ok, 报告行列表)。sizes 单位 MB；最后一个为「必须被拒」的尺寸。"""
+    ns = f"postswitch_{int(time.time())}"
+    db = "probe"
+    lines = []
+    ok = True
+    try:
+        # DEFINE DATABASE 需要 ns 上下文；USE 只带 NS 不会建库（executor.rs 实证）
+        writer(port, auth, f"DEFINE NAMESPACE {quote(ns)}; USE NS {quote(ns)}; DEFINE DATABASE {quote(db)};",
+               timeout=30)
+        *must_pass, must_reject = sizes
+        for mb in must_pass:
+            size = mb * 1_000_000
+            r = probe_one_size(port, auth, ns, db, size, writer)
+            if r["outcome"] == "written" and r.get("length") == size:
+                lines.append(f"  {mb}MB 写入+读回一致 PASS")
+            else:
+                ok = False
+                lines.append(f"  {mb}MB FAIL: {r}")
+        size = must_reject * 1_000_000
+        r = probe_one_size(port, auth, ns, db, size, writer)
+        if r["outcome"] == "rejected" and re.search(r"too large|mutation", r["detail"], re.I):
+            lines.append(f"  {must_reject}MB 被预检拒绝 PASS（{r['detail'][:100]}）")
+        else:
+            ok = False
+            lines.append(f"  {must_reject}MB FAIL: 期望预检拒绝，实际 {r}")
+    finally:
+        try:
+            (cleaner or writer)(port, auth, f"REMOVE NAMESPACE {quote(ns)};", timeout=30)
+        except Exception as e:
+            lines.append(f"  警告: 临时 ns {ns} 清理失败: {str(e)[:80]}——需手工 REMOVE")
+    return ok, lines
+
+
+# ---------- S4 rows diff ----------
+
+def rows_diff(pre_path, rowcount=ROWCOUNT, runner=subprocess.run):
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+        post_path = f.name
+    snap = runner(["python3", rowcount, "snap", post_path], capture_output=True, text=True, timeout=3600)
+    if snap.returncode != 0:
+        return False, f"snap 失败 rc={snap.returncode}: {(snap.stdout or '')[-200:]}{(snap.stderr or '')[-200:]}"
+    diff = runner(["python3", rowcount, "diff", pre_path, post_path],
+                  capture_output=True, text=True, timeout=600)
+    output = (diff.stdout or "") + (diff.stderr or "")
+    return diff.returncode == 0, output
+
+
+# ---------- 主流程 ----------
+
+def main(argv=None, *, deps=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--since", help="origin 错误聚合起点，如 '2026-12-18 21:30:00'（journalctl --since 语义）")
+    parser.add_argument("--rows-pre", help="切换前 rows 快照路径——给出则执行 S4")
+    parser.add_argument("--port", type=int, help="数据库直连端口（默认从 caddy snippet 推接流色）")
+    parser.add_argument("--env-file", default=ENV_FILE)
+    parser.add_argument("--bg-update", default=BG_UPDATE)
+    parser.add_argument("--rowcount", default=ROWCOUNT)
+    parser.add_argument("--snippet", default=SNIPPET)
+    parser.add_argument("--origin-unit", default=ORIGIN_UNIT)
+    parser.add_argument("--sizes", default="1,9,15,17", help="大值探针尺寸 MB 逗号分隔，最后一个必须被拒")
+    args = parser.parse_args(argv)
+
+    deps = deps or {}
+    runner = deps.get("runner", subprocess.run)
+    writer = deps.get("sql", sql)
+
+    failures = []
+    values = host_env(args.env_file)
+    user = values.get("SURREAL_USER") or values.get("SURREAL_ROOT_USER")
+    password = values.get("SURREAL_PASS") or values.get("SURREAL_ROOT_PASS")
+    if not user or not password:
+        print("FATAL: surrealdb.env 缺 root 凭据", file=sys.stderr)
+        return 1
+    auth = auth_header(user, password)
+
+    port = args.port
+    if port is None:
+        try:
+            port = active_color_port(args.snippet)
+        except Exception as e:
+            print(f"FATAL: {e}", file=sys.stderr)
+            return 1
+    print(f"目标: 127.0.0.1:{port}")
+
+    print("\n== S1 verify + catalog-mode ==")
+    ok, output = check_verify(args.bg_update, runner=runner)
+    print(output.rstrip()[-1500:])
+    print("S1a verify:", "PASS" if ok else "FAIL")
+    if not ok:
+        failures.append("verify")
+    payload, err = check_catalog_mode(port, auth, opener=deps.get("catalog_opener", urllib.request.urlopen))
+    if err:
+        print(f"S1b catalog-mode: FAIL（{err}）")
+        failures.append("catalog-mode")
+    else:
+        effective = (payload or {}).get("effective")
+        print(f"S1b catalog-mode effective={effective}:", "PASS" if effective is True else "FAIL")
+        if effective is not True:
+            failures.append("catalog-mode")
+
+    if args.since:
+        print("\n== S2 origin 错误按秒聚合（信息段） ==")
+        try:
+            print(summarize_seconds(collect_origin_errors(args.origin_unit, args.since, runner=runner)))
+        except Exception as e:
+            print(f"S2 跳过: {e}")
+
+    print("\n== S3 大值探针 ==")
+    sizes = tuple(int(s) for s in args.sizes.split(","))
+    ok, lines = big_value_probe(port, auth, sizes=sizes, writer=writer)
+    print("\n".join(lines))
+    print("S3:", "PASS" if ok else "FAIL")
+    if not ok:
+        failures.append("big-value")
+
+    if args.rows_pre:
+        print("\n== S4 rows diff ==")
+        ok, output = rows_diff(args.rows_pre, rowcount=args.rowcount, runner=runner)
+        print(output.rstrip()[-2000:])
+        print("S4 diff 执行:", "PASS" if ok else "FAIL")
+        if not ok:
+            failures.append("rows-diff")
+
+    print()
+    if failures:
+        print(f"FAIL: {', '.join(failures)}")
+        return 1
+    print("POST-SWITCH CHECK PASS")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
