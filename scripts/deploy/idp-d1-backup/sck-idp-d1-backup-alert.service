@@ -1,0 +1,17 @@
+[Unit]
+Description=Report failed Surreal CK IdP D1 backup to company ops_alert
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+LoadCredential=ops-alert.env:/etc/sck-idp-d1-backup/ops-alert.env
+ExecStart=/usr/bin/python3 /usr/local/sbin/sck-ops-alert --env-file ${CREDENTIALS_DIRECTORY}/ops-alert.env --backup-check idp-d1 backup_failed --company-only
+TimeoutStartSec=30s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+LimitCORE=0
