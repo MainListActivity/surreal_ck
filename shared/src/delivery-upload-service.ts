@@ -9,6 +9,20 @@ import {
 } from "./delivery-order";
 
 /** 交付服务调用的订单控制面客户端；交付服务只持 Bearer 交付应用凭证，没有数据库账号。 */
+export class DeliveryControlUnavailableError extends Error {
+  readonly status = 503;
+  readonly retryAfterMs: number;
+
+  constructor(retryAfter: string | null) {
+    super("订单控制面暂时不可用");
+    this.name = "DeliveryControlUnavailableError";
+    const seconds = Number(retryAfter);
+    this.retryAfterMs = Number.isFinite(seconds) && seconds >= 0
+      ? Math.min(120_000, Math.max(1_000, Math.round(seconds * 1_000)))
+      : 5_000;
+  }
+}
+
 export type DeliveryControlClient = {
   hasActiveLease(): Promise<boolean>;
   claim(input?: { preflightOnly?: boolean; orderId?: string }): Promise<DeliveryLease | null>;
@@ -40,7 +54,7 @@ export function createDeliveryControlClient(options: {
       redirect: "error",
       signal: AbortSignal.timeout(10_000),
     });
-    if (!response.ok) throw new Error(`订单控制面返回 ${response.status}`);
+    if (response.status === 503) throw new DeliveryControlUnavailableError(response.headers.get("Retry-After"));\n    if (!response.ok) throw new Error(`订单控制面返回 ${response.status}`);
     return response.json() as Promise<DeliveryControlResponses[K]>;
   };
   return {
