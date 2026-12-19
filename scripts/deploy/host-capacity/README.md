@@ -45,9 +45,22 @@ sudo systemctl enable --now sck-host-capacity.timer
 systemctl list-timers --all sck-host-capacity.timer --utc
 ```
 
-脚本可执行位是 0755，采样进程为 systemd DynamicUser，不是 root；无需加入 docker/podman/systemd-journal 组。只读汇总命令不写文件，不必关停服务。数据目录 0700，日常从主机以有该目录读取权限的身份执行；以下 sudo 仅用于访问私有样本目录，不给采样服务特权。不要把本机记录提交仓库。
+脚本可执行位是 0755，采样进程为 systemd DynamicUser，不是 root；无需加入 docker/podman/systemd-journal 组。只读汇总命令不写文件，不必关停服务。数据目录 0700，日常从主机以有该目录读取权限的身份执行；以下 sudo 只让 systemd manager 启动临时 unit。报表进程使用与采样相同的 DynamicUser，没有 root、capabilities 或网络；不加 ACL、不把样本目录改成组/全员可读。manager 会准备/映射 StateDirectory；汇总程序本身不创建、改权限、截断或重写样本。空目录返回 0/1440，直接指定不存在的目录会显式报错，二者都不是 0 负载。不要把本机记录提交仓库。
 
 ## 安装读回与 24h 交接
+
+在当前 shell 定义这个只读命令（交接后可重新定义）：
+
+```sh
+capacity_summary() {
+  sudo systemd-run --quiet --wait --pipe --collect \
+    -p DynamicUser=yes -p User=sck-host-capacity \
+    -p StateDirectory=sck-host-capacity -p StateDirectoryMode=0700 \
+    -p ReadOnlyPaths=/var/lib/sck-host-capacity -p NoNewPrivileges=yes \
+    -p CapabilityBoundingSet= -p ProtectSystem=strict -p PrivateNetwork=yes \
+    /usr/local/sbin/sck-host-capacity summary "$@"
+}
+```
 
 等两个相邻分钟，再执行：
 
@@ -55,7 +68,7 @@ systemctl list-timers --all sck-host-capacity.timer --utc
 date -u +%FT%TZ
 systemctl show sck-host-capacity.timer -p ActiveState -p LastTriggerUSec -p NextElapseUSecRealtime
 systemctl show sck-host-capacity.service -p Result -p ExecMainStatus -p User -p DynamicUser
-sudo /usr/local/sbin/sck-host-capacity summary --last-24h |
+capacity_summary --last-24h |
  jq '{startUtc,endUtcExclusive,sampled,missing,corrupt,duplicates,rootDataFilesystem,qualityCounts,
       fields:(.metrics|with_entries(select(.key|test("^(cpu_busy_cores|cpu_iowait_pct|mem_available_bytes|data_used_pct|root_used_pct|(surrealdb|tikv|origin)_(rss_bytes|cpu_cores))$")))|map_values(.n))}'
 ```
@@ -65,9 +78,9 @@ sudo /usr/local/sbin/sck-host-capacity summary --last-24h |
 从第一条样本 UTC 时刻起满 24 小时（建议多等 2 分钟）：
 
 ```sh
-sudo /usr/local/sbin/sck-host-capacity summary --last-24h
+capacity_summary --last-24h
 # 自然日，替换成确实采满的 UTC 日期：
-sudo /usr/local/sbin/sck-host-capacity summary --date YYYY-MM-DD
+capacity_summary --date YYYY-MM-DD
 ```
 
 交回第一条摘要命令的完整 JSON；如只交日历日，首次安装日可能不足 1440 点。区间左闭右开；last-24h 取当前分钟之前的完整 1440 个分钟槽。先核 expected=1440、sampled/missing、各指标 n、qualityCounts、corrupt/duplicates 及挂载状态。5 分钟峰只在**五个连续有效分钟**内找平均值，起止是第一/末次采样的 UTC 时刻；P95 是有效分钟最近秩分位，max 是分钟样本最大；可用内存、可用磁盘及 swap 可用量另外输出 P05/min，并用最低五分钟平均标出真正危险的窗口。不是瞬时 spike，也不把负载最高、内存最低和 I/O 等待最高的不同时间假设成同一个峰。记录滚动保留今天与过去 13 个 UTC 日期；本任务拥有的日志与小型计数检查点合计限制 64 MiB（含 128 KiB 预留）。碰限先删最旧整日日志，不抹今天；当天已满则失败，随后报告显示缺样。停机不补造历史。

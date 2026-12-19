@@ -249,6 +249,11 @@ def locked(directory, write):
 
 def persist(directory, now, sampler, cap=CAP):
     # Caller-owned private systemd StateDirectory; never remove other names.
+    # DynamicUser StateDirectory may be a systemd-owned symlink under /var/lib/private.
+    directory = directory.resolve(strict=True)
+    perms = directory.stat()
+    if perms.st_uid != os.geteuid() or perms.st_mode & 0o022:
+        raise PermissionError("sampling directory must be user-owned and private to the writer")
     with locked(directory, True):
         stamp = dt.datetime.fromtimestamp(now,UTC).date()
         dest = directory/(stamp.isoformat()+".jsonl")
@@ -324,6 +329,7 @@ def describe(values, low=False):
 def report(directory, start, minutes):
     first = start//60
     rows, corrupt, duplicates = {}, 0, 0
+    directory = directory.resolve(strict=True)
     with locked(directory, False):
         for p in files(directory):
             if not iso(start)[:10] <= p.stem <= iso(start+60*minutes-1)[:10]:

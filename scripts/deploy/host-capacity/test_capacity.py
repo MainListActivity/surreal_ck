@@ -180,6 +180,14 @@ class Cases(unittest.TestCase):
             self.assertEqual((cpu["p95"],cpu["max"],cpu["peak5"]["mean"]),(1.0,4.0,4.0))
             self.assertNotEqual(mem["peak5"]["firstSampleUtc"],cpu["peak5"]["firstSampleUtc"])
             self.assertEqual(F["report"](path,t+600*60,1440)["missing"],600)
+    def test_private_statedirectory_symlink_and_untrusted_writable_destination(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); actual=root/"private"; actual.mkdir(mode=0o700)
+            alias=root/"state"; alias.symlink_to(actual,target_is_directory=True)
+            write_row(alias,T,{"load1":1}); self.assertEqual(F["report"](alias,T,1)["sampled"],1)
+            actual.chmod(0o777)
+            with self.assertRaises(PermissionError): write_row(alias,T+60)
+            self.assertEqual(F["report"](alias,T,2)["sampled"],1)
     def test_integrity_manifest_and_modes(self):
         for line in (HERE/"SHA256SUMS").read_text().splitlines():
             digest,name=line.split()
