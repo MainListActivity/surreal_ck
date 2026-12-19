@@ -30,11 +30,17 @@ const financials = {
   next_transaction: { details: { totals: { grand_total: "32337", credit_to_balance: "0", currency_code: "USD" } } },
   recurring_transaction_details: { totals: { total: "32337", currency_code: "USD" } },
 };
+// Paddle's documented preview is not the subscription entity and normally has no subscription id.
+const providerPreview = (seats = 3) => ({
+  ...providerSub([providerItem("business_usd_monthly", businessPrice, "9900", seats)]),
+  id: undefined,
+  ...financials,
+});
 const target = { planCode: "business_usd_monthly", priceId: businessPrice, seats: 3, proration: "prorated_immediately" as const };
 
 function fixture({ subscription = providerSub(), customer = { id: customerId, email, status: "active" },
   price = providerItem("business_usd_monthly", businessPrice, "9900", 3).price,
-  preview = { ...providerSub([providerItem("business_usd_monthly", businessPrice, "9900", 3)]), ...financials },
+  preview = providerPreview(),
 }: { subscription?: ReturnType<typeof providerSub>; customer?: { id: string; email: string; status: string };
   price?: ReturnType<typeof providerItem>["price"]; preview?: unknown;
 } = {}) {
@@ -91,6 +97,7 @@ test("不同客户、现有附加项、非当期状态和即将续费的订阅�
   for (const sample of [
     { customer: { id: customerId, email: "qa-other@qa.maplayer.top", status: "active" } },
     { subscription: { ...providerSub(), customer_id: `ctm_${"e".repeat(26)}` } },
+    { subscription: { ...providerSub(), id: undefined } },
     { subscription: { ...providerSub(), status: "past_due" } },
     { subscription: { ...providerSub(), next_billed_at: "2026-12-19T10:25:00Z" } },
     { subscription: { ...providerSub(), scheduled_change: { action: "cancel" } } },
@@ -111,14 +118,28 @@ test("不认可未知报价、过期/错价、无效席位或改变计费周期�
   expect(calls.some((call) => call.method === "PATCH")).toBe(false);
 
   for (const preview of [
-    { ...providerSub([providerItem("business_usd_monthly", businessPrice, "9900", 4)]), ...financials },
-    { ...providerSub([providerItem("business_usd_monthly", businessPrice, "9900", 3)]), ...financials,
+    providerPreview(4),
+    { ...providerPreview(), id: `sub_${"f".repeat(26)}` },
+    { ...providerPreview(), customer_id: `ctm_${"e".repeat(26)}` },
+    { ...providerPreview(), customer_id: undefined },
+    { ...providerPreview(),
       immediate_transaction: { details: { totals: { grand_total: "0", credit_to_balance: "0", currency_code: "EUR" } } } },
   ]) {
     const mismatch = fixture({ preview });
     const state = await mismatch.reader.read(scope);
     await expect(mismatch.reader.preview(scope, state, target)).rejects.toMatchObject({ code: "paddle-change-preview-mismatch" });
   }
+});
+
+test("预览带可选订阅 ID 时仍须与同一已核对的订阅一致，更新响应没有 ID 则只能待核对", async () => {
+  const { reader } = fixture({ preview: { ...providerPreview(), id: subId } });
+  const current = await reader.read(scope);
+  expect((await reader.preview(scope, current, target)).immediateDueMinor).toBe("5449");
+
+  const providerGateway = createSandboxSubscriptionClient({ environment: "sandbox", apiKey: sandboxKey,
+    fetcher: async () => Response.json({ data: { ...providerSub([providerItem("business_usd_monthly", businessPrice, "9900", 3)]), id: undefined } }),
+  });
+  expect(await providerGateway.apply(scope, current, target)).toBe("unknown");
 });
 
 test("只发一次合法升级 PATCH，并要求扣款失败不改订阅；运输结果未知不自动重试", async () => {
