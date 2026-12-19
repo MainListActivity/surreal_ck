@@ -170,9 +170,12 @@ def configure(color: str, *, unit: str = "surrealdb.service",
     # MUTATION_SIZE_LIMIT 同理：v3 引入的单 mutation 预检默认 8MiB，不设会把
     # 生产 15MB 级单值写入打回——它必须和 gRPC ENCODING 上限一致，
     # TiKV raft-entry-max-size 不小于它（见 docs/runbooks/bg-switch.md 配置一致性约束）。
+    # DECODING 同理：UPSERT 大值有读旧值路径、大值读回也走 decode——默认 4MiB 时
+    # 9MB 读回即 gRPC decode 失败（演练机实证）；生产两色 extra.env 本就有显式值。
     carry_envs = dict(parsed["envs"])
     if parsed["storage"].startswith("tikv://"):
         carry_envs.setdefault("SURREAL_TIKV_GRPC_MAX_ENCODING_MESSAGE_SIZE", "16777216")
+        carry_envs.setdefault("SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE", "16777216")
         carry_envs.setdefault("SURREAL_TIKV_MUTATION_SIZE_LIMIT", "16777216")
     extra_content, overridden = render_extra_env(carry_envs)
     extra_path = out_dir / f"{color}.extra.env"
