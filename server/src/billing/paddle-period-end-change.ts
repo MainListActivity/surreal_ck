@@ -98,10 +98,6 @@ function targetMatches(snapshot: SandboxPaddleSnapshot, pending: Pending) {
     && snapshot.priceId === pending.target_price && snapshot.seats === pending.target_seats;
 }
 
-function isReduction(current: SandboxPaddleSnapshot, target: SandboxPaddleTarget) {
-  return target.seats < current.seats || target.planCode !== current.planCode;
-}
-
 function dueError(error: unknown) {
   return error instanceof Error ? error.message.slice(0, 200) : "provider_error";
 }
