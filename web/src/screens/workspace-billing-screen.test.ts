@@ -123,6 +123,15 @@ test("账单组件用所选语言渲染已绑定订阅、UTC 账期与不同币�
   expect(en).not.toContain("查看套餐并升级");
 });
 
+test("沙盒变更入口缺省不渲染；只有服务端允许且当前仍是管理员才显示", () => {
+  const changeEntry = createRawSnippet(() => ({ render: () => "<button>Sandbox scoped proof</button>" }));
+  const props = { copy: billingZh, languageTag: "zh-CN", workspaceName: "Fixture", changeEntry };
+  const permitted = { ...bound, billing: { ...bound.billing, canChangeSandboxSubscription: true as const } };
+  expect(render(Details, { props: { ...props, state: bound, canManage: true } }).body).not.toContain("Sandbox scoped proof");
+  expect(render(Details, { props: { ...props, state: permitted, canManage: false } }).body).not.toContain("Sandbox scoped proof");
+  expect(render(Details, { props: { ...props, state: permitted, canManage: true } }).body).toContain("Sandbox scoped proof");
+});
+
 test("未绑定显示套餐说明、营销价格入口及认领插槽，受限时不渲染任何账单操作", () => {
   const props = {
     copy: billingEn, languageTag: "en-US", workspaceName: "Fixture",

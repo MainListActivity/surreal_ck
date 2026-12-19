@@ -12,6 +12,7 @@
     type BillingPortalIssue,
     type BillingState,
   } from "../lib/workspace-billing";
+  import SandboxBillingChange from "./SandboxBillingChange.svelte";
   import WorkspaceBillingDetails from "./WorkspaceBillingDetails.svelte";
 
   let { slug, workspaceName, canManage, claimEntry }: {
@@ -101,6 +102,16 @@
     }
   }
 
+  async function reloadAfterSandboxChange() {
+    void loadUsage();
+    try {
+      const result = await loadWorkspaceBilling(slug, lifetime.signal);
+      if (!lifetime.signal.aborted && result.kind !== "error") billingState = result;
+    } catch {
+      // Leave the current page in place. The sandbox change receipt remains visible independently.
+    }
+  }
+
   async function openPortal() {
     if (portalBusy) return;
     portalBusy = true;
@@ -131,4 +142,13 @@
   {entitlementBase}
   onretry={reload}
   onportal={openPortal}
-/>
+>
+  {#snippet changeEntry()}
+    {#if billingState.kind === "ready" && billingState.billing.subscription}
+      <SandboxBillingChange {slug} copy={$billingCatalog.messages}
+        languageTag={localeTag($billingCatalog.language)}
+        periodEnd={billingState.billing.subscription.currentPeriodEnd} onapplied={reloadAfterSandboxChange}
+      />
+    {/if}
+  {/snippet}
+</WorkspaceBillingDetails>

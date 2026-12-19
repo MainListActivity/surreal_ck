@@ -1,4 +1,6 @@
 import { Hono, type MiddlewareHandler } from "hono";
+import { createSandboxSubscriptionChanges, sandboxChangeConfigured, sandboxChangeConfirm } from "../billing/paddle-subscription-change";
+import { sandboxChangeRequest } from "../billing/paddle-subscription-change-plan";
 import { createPaddlePortalSession } from "../billing/paddle-portal";
 import {
   authorizeWorkspaceBilling,
@@ -26,11 +28,15 @@ export function createWorkspaceBillingRoutes({
 }: {
   requireUser?: () => MiddlewareHandler<AppBindings>;
   getDb?: BillingSessionFactory;
-  config?: Pick<ServerEnv, "PADDLE_ENVIRONMENT" | "PADDLE_API_KEY">;
+  config?: Pick<ServerEnv, "PADDLE_ENVIRONMENT" | "PADDLE_API_KEY">
+    & Partial<Pick<ServerEnv, "PADDLE_SANDBOX_CHANGE_QA_SCOPE" | "TEST_KIT_PROTECTED_EMAILS">>;
   fetcher?: Parameters<typeof createPaddlePortalSession>[1];
 } = {}) {
   const { PADDLE_ENVIRONMENT: environment, PADDLE_API_KEY: apiKey } = config;
   const path = "/api/workspaces/:slug/billing";
+  const changeConfig = { ...config, PADDLE_SANDBOX_CHANGE_QA_SCOPE: config.PADDLE_SANDBOX_CHANGE_QA_SCOPE ?? "off",
+    TEST_KIT_PROTECTED_EMAILS: config.TEST_KIT_PROTECTED_EMAILS ?? [] };
+  const changes = createSandboxSubscriptionChanges({ config: changeConfig, getDb, fetcher });
   return new Hono<AppBindings>()
     .get(path, noStore, requireUser(), async (c) => {
       const { subject } = c.var.user;
@@ -40,7 +46,23 @@ export function createWorkspaceBillingRoutes({
         readWorkspaceBilling(system, environment, subscription, workspace),
         subscription && environment && workspacePortalCustomer(system, workspace, environment, subscription, subject, isOwner),
       ]);
-      return c.json({ ...billing, canManageSubscription: !!portalCustomer });
+      const canChangeSandboxSubscription = isOwner && !!portalCustomer && billing.subscription?.status === "active"
+        && !billing.subscription.scheduledCancellation && sandboxChangeConfigured(changeConfig, c.req.param("slug"), c.var.user);
+      return c.json({ ...billing, canManageSubscription: !!portalCustomer,
+        ...(canChangeSandboxSubscription ? { canChangeSandboxSubscription: true as const } : {}),
+      });
+    })
+    .get(`${path}/sandbox-change`, noStore, requireUser(), async (c) =>
+      c.json(await changes.state(c.req.param("slug"), c.var.user, c.req.raw.signal)))
+    .post(`${path}/sandbox-change/preview`, noStore, requireUser(), async (c) => {
+      const { data: requested } = sandboxChangeRequest.safeParse(await c.req.json().catch(() => null));
+      if (!requested) throw new HttpError(400, "paddle-change-invalid-request", "每次只能选择一个套餐或调整席位数。");
+      return c.json(await changes.preview(c.req.param("slug"), c.var.user, requested, c.req.raw.signal));
+    })
+    .post(`${path}/sandbox-change/confirm`, noStore, requireUser(), async (c) => {
+      const { data: confirmation } = sandboxChangeConfirm.safeParse(await c.req.json().catch(() => null));
+      if (!confirmation) throw new HttpError(400, "paddle-change-invalid-request", "请先核对金额再确认。");
+      return c.json(await changes.confirm(c.req.param("slug"), c.var.user, confirmation.quoteId, c.req.raw.signal));
     })
     .post(`${path}/portal-session`, noStore, requireUser(), async (c) => {
       const { subject } = c.var.user;

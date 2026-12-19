@@ -52,7 +52,7 @@ async function schemas(db: Surreal) {
   const [intake] = await db.query<[{ fields: Record<string, string> }]>("INFO FOR TABLE exit_intake_slot;").collect();
   expect(intake.fields.latest).toContain("record<privacy_request>");
   expect(await ensureSystemSchema(client, { namespace: "main", readinessOnly: true }))
-    .toEqual({ fromVersion: 94, toVersion: 94, appliedVersions: [] });
+    .toEqual({ fromVersion: 95, toVersion: 95, appliedVersions: [] });
   for (const database of ["platform_content", "ws_upgrade"]) {
     await db.query(`DEFINE DATABASE IF NOT EXISTS ${database};`);
     await db.use({ namespace: "main", database });
