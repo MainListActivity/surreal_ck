@@ -32,6 +32,7 @@ import {
 import { SurrealNativeAuditSweepHandler } from "./native-audit-sweep";
 import { SurrealQuotaOperatorMaintenance } from "./operator-maintenance";
 import { getWorkerLivenessSnapshot } from "./worker-liveness";
+import { QuotaLoopErrorAggregator } from "./loop-error-aggregator";
 
 const EVENT_INTERVAL_MS = 250;
 const MATERIALIZATION_INTERVAL_MS = 250;
@@ -43,13 +44,6 @@ const HEARTBEAT_THROTTLE_MS = 5_000;
 const HEARTBEAT_ERROR_THROTTLE_MS = 1_000;
 
 export type NativeQuotaRuntimeHandle = Readonly<{ stop(): void }>;
-
-function reportLoopError(loop: string, error: unknown): void {
-  console.error("[quota] runtime loop failed; next tick will retry", {
-    loop,
-    errorName: error instanceof Error ? error.name : typeof error,
-  });
-}
 
 function epochMsToDateTime(epochMs: number | null): DateTime | undefined {
   return epochMs === null
@@ -159,6 +153,7 @@ export function startNativeQuotaRuntime(
 ): NativeQuotaRuntimeHandle {
   const db = getStableRootConnection();
   const workerId = `quota:${process.pid}:${crypto.randomUUID()}`;
+  const loopErrorAggregator = new QuotaLoopErrorAggregator();
   const controlStore = new SurrealQuotaControlPlaneStore(db);
   const lifecycleStore = new SurrealQuotaLifecycleStore(db);
   // LCA08：native 刷新完成后由级联重算产品权益快照并同步 AI 周期额度。
@@ -180,9 +175,9 @@ export function startNativeQuotaRuntime(
     `${workerId}:materialization`,
   );
   const wakeMaterialization = () => {
-    void materializationWorker.runOnce().catch((error) =>
-      reportLoopError("materialization-wake", error)
-    );
+    void materializationWorker.runOnce().catch((error) => {
+      loopErrorAggregator.failure("materialization-wake", error);
+    });
   };
   const authorityReader = new SurrealQuotaAuthorityReader({ db });
   const observations = new QuotaObservationService(
@@ -230,10 +225,14 @@ export function startNativeQuotaRuntime(
   });
   const heartbeat = new WorkerHeartbeatWriter(db, workerId);
   const loopError = (loop: string) => (error: unknown) => {
-    reportLoopError(loop, error);
+    loopErrorAggregator.failure(loop, error);
     heartbeat.write(loop, "error");
     // 报错可能意味着连接半开：节流探针兜底触发重连。
     probeRootConnectionAfterWorkerError();
+  };
+  const loopSuccess = (loop: string) => () => {
+    loopErrorAggregator.recovered(loop);
+    heartbeat.write(loop, "success");
   };
   // 六环周期都是 250ms 的倍数；约 40ms 相位窗口只在启动时抖动一次。
   const loops: QuotaLoopHandle[] = [
@@ -244,7 +243,7 @@ export function startNativeQuotaRuntime(
       startOffsetMs: 40,
       startJitterMs: START_JITTER_MS,
       onError: loopError("provider-events"),
-      onSuccess: () => heartbeat.write("provider-events", "success"),
+      onSuccess: loopSuccess("provider-events"),
     }),
     startLoop({
       name: "paddle-events",
@@ -253,7 +252,7 @@ export function startNativeQuotaRuntime(
       startOffsetMs: 80,
       startJitterMs: START_JITTER_MS,
       onError: loopError("paddle-events"),
-      onSuccess: () => heartbeat.write("paddle-events", "success"),
+      onSuccess: loopSuccess("paddle-events"),
     }),
     startLoop({
       name: "operator-intents",
@@ -262,7 +261,7 @@ export function startNativeQuotaRuntime(
       startOffsetMs: 0,
       startJitterMs: START_JITTER_MS,
       onError: loopError("operator-intents"),
-      onSuccess: () => heartbeat.write("operator-intents", "success"),
+      onSuccess: loopSuccess("operator-intents"),
     }),
     startLoop({
       name: "materialization",
@@ -271,7 +270,7 @@ export function startNativeQuotaRuntime(
       startOffsetMs: 120,
       startJitterMs: START_JITTER_MS,
       onError: loopError("materialization"),
-      onSuccess: () => heartbeat.write("materialization", "success"),
+      onSuccess: loopSuccess("materialization"),
     }),
     startLoop({
       name: "lifecycle-boundaries",
@@ -289,7 +288,7 @@ export function startNativeQuotaRuntime(
       startOffsetMs: 160,
       startJitterMs: START_JITTER_MS,
       onError: loopError("lifecycle-boundaries"),
-      onSuccess: () => heartbeat.write("lifecycle-boundaries", "success"),
+      onSuccess: loopSuccess("lifecycle-boundaries"),
     }),
     startLoop({
       name: "native-audit",
@@ -298,7 +297,7 @@ export function startNativeQuotaRuntime(
       startOffsetMs: 200,
       startJitterMs: START_JITTER_MS,
       onError: loopError("native-audit"),
-      onSuccess: () => heartbeat.write("native-audit", "success"),
+      onSuccess: loopSuccess("native-audit"),
     }),
   ];
   return Object.freeze({
