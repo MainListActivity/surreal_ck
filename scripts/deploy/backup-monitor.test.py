@@ -17,6 +17,7 @@ spec.loader.exec_module(m)
 NOW = dt.datetime(2026, 12, 9, 10, 0, tzinfo=m.UTC)
 PAYLOAD = b"ciphertext" * 120000
 DIGEST = hashlib.sha256(PAYLOAD).hexdigest()
+SOURCE = "1" * 64
 
 
 class Tests(unittest.TestCase):
@@ -25,7 +26,7 @@ class Tests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.addCleanup(os.umask, os.umask(0o077))
         self.root = Path(temp.name).resolve()
-        self.paths = {name: self.root / name for name in ("db", "meeting", "scratch", "config", "alert")}
+        self.paths = {name: self.root / name for name in ("db", "meeting", "idp-d1", "scratch", "config", "alert")}
         for name, path in self.paths.items():
             if name in ("config", "alert"):
                 path.touch(mode=0o600)
@@ -36,11 +37,16 @@ class Tests(unittest.TestCase):
     def receipt(self, kind, when):
         if kind == "surrealdb":
             obj = when.strftime("surrealdb-%Y%m%dT%H%M%S%fZ.cms")
+        elif kind == "idp-d1":
+            obj = when.strftime("idp-d1-%Y%m%dT%H%M%SZ.sql.age")
         else:
             obj = when.strftime("meeting-evidence-%Y%m%dT%H%M%SZ-") + "a" * 32 + ".tar"
         path = self.paths["db" if kind == "surrealdb" else kind] / (obj + ".receipt.json")
-        path.write_text(json.dumps(dict(version=1, remote=f"writer:bucket/{m.PREFIXES[kind]}",
-                                        object=obj, bytes=len(PAYLOAD), sha256=DIGEST)))
+        record = dict(version=1, remote=f"writer:bucket/{m.PREFIXES[kind]}",
+                      object=obj, bytes=len(PAYLOAD), sha256=DIGEST)
+        if kind == "idp-d1":
+            record.update(stage="verified_remote", source_sha256=SOURCE)
+        path.write_text(json.dumps(record))
         if kind == "surrealdb":
             path.chmod(0o640)
         return obj
@@ -132,8 +138,27 @@ class Tests(unittest.TestCase):
                 self.assertEqual(rc, 10 if categories else 0)
                 self.assertFalse(list(self.paths["scratch"].iterdir()))
 
+    def test_idp_d1_requires_fresh_receipt_from_configured_source(self):
+        with patch.object(m, "IDP_DIR", self.paths["idp-d1"]), patch.dict(
+            os.environ, {"IDP_D1_MONITOR_REMOTE": "reader:bucket/idp-d1",
+                         "IDP_D1_SOURCE_SHA256": SOURCE},
+        ):
+            self.assertEqual(self.run_monitor("freshness", self.listing)[1],
+                             [("idp-d1", "receipt_missing")])
+            old = self.receipt("idp-d1", NOW - dt.timedelta(hours=27))
+            self.assertEqual(self.run_monitor("freshness", self.listing)[1],
+                             [("idp-d1", "receipt_stale")])
+            (self.paths["idp-d1"] / (old + ".receipt.json")).unlink()
+            self.receipt("idp-d1", NOW - dt.timedelta(hours=1))
+            self.assertIn("kind=idp-d1 check=freshness status=ok",
+                          self.run_monitor("freshness", self.listing)[2])
+            with patch.dict(os.environ, {"IDP_D1_SOURCE_SHA256": "2" * 64}):
+                self.assertEqual(self.run_monitor("freshness", self.listing)[1],
+                                 [("idp-d1", "receipt_invalid")])
+
     @unittest.skipUnless(os.environ.get("BACKUP_MONITOR_TEST_LEGACY") == "1", "exact binary in compatibility CI")
     def test_pinned_rclone_reads_real_fixture_and_rejects_missing(self):
+        self.objects["idp-d1"] = self.receipt("idp-d1", NOW - dt.timedelta(hours=2))
         for kind, prefix in m.PREFIXES.items():
             folder = self.root / "backend" / "bucket" / prefix
             folder.mkdir(parents=True)
@@ -141,7 +166,10 @@ class Tests(unittest.TestCase):
             (folder / "decoy").write_bytes(b"ignored")
         self.paths["config"].write_text(f"[reader]\ntype=alias\nremote={self.root / 'backend'}\n")
         self.assertTrue(m.rclone(self.paths["config"], "version").startswith(b"rclone v1.53.3"))
-        with patch.object(m, "alert", return_value=True) as alerts:
+        with patch.object(m, "alert", return_value=True) as alerts, patch.object(
+                m, "IDP_DIR", self.paths["idp-d1"]), patch.dict(
+                os.environ, {"IDP_D1_MONITOR_REMOTE": "reader:bucket/idp-d1",
+                             "IDP_D1_SOURCE_SHA256": SOURCE}):
             self.assertEqual(self.invoke("freshness"), 0)
             self.assertEqual(self.invoke("integrity"), 0)
             self.assertFalse(alerts.called)

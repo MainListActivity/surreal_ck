@@ -1,0 +1,53 @@
+name: Synthetic IdP backup pair
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/idp-backup-pair-drill.yml'
+      - 'scripts/deploy/idp-d1-backup/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/idp-backup-pair-drill.yml'
+      - 'scripts/deploy/idp-d1-backup/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  local-pair:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          path: origin
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: MainListActivity/ma_hono
+          ref: 56748cb7690a3ca934d31d71d5881b0b8f1cdf89
+          path: ma_hono
+          persist-credentials: false
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda
+        with:
+          version: 10.17.1
+      - name: Install locked tools on this ephemeral runner
+        run: |
+          sudo apt-get -qq update && sudo apt-get -y -qq install age
+          cd ma_hono && pnpm install --frozen-lockfile
+      - name: Restore a matching pair, reject a mismatch and sign in twice offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          install -d -m 700 "$RUNNER_TEMP/pair-private"
+          export TMPDIR="$RUNNER_TEMP/pair-private" PYTHONDONTWRITEBYTECODE=1
+          export MA_HONO_ROOT="$GITHUB_WORKSPACE/ma_hono"
+          cd origin
+          DIR=scripts/deploy/idp-d1-backup
+          python3 -m unittest discover -s "$DIR" -p 'test_*.py'
+          node "$DIR/build-local.mjs" "$TMPDIR/bundle"
+          node "$DIR/paired-drill.mjs" "$(command -v age)" "$TMPDIR/bundle/index.js"

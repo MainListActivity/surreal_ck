@@ -15,11 +15,13 @@ UTC = dt.timezone.utc
 MAX_AGE = dt.timedelta(hours=26)
 CHUNK = 1024 * 1024
 ALERT = "/usr/local/sbin/sck-ops-alert"
+IDP_DIR = Path("/var/lib/sck-idp-d1-backup")
 OBJECTS = {
+    "idp-d1": re.compile(r"idp-d1-([0-9]{8}T[0-9]{6}Z)\.sql\.age"),
     "surrealdb": re.compile(r"surrealdb-([0-9]{8}T[0-9]{12}Z)\.cms"),
     "meeting": re.compile(r"meeting-evidence-([0-9]{8}T[0-9]{6}Z)-[a-f0-9]{32}\.tar"),
 }
-PREFIXES = {"surrealdb": "surrealdb", "meeting": "meeting-evidence"}
+PREFIXES = {"idp-d1": "idp-d1", "surrealdb": "surrealdb", "meeting": "meeting-evidence"}
 SUFFIX = ".receipt.json"
 OBJECT_SHA = re.compile(r"[0-9a-f]{64}")
 SAFE_READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -73,6 +75,9 @@ def latest_receipt(directory, kind, remote, now):
                 or data["bytes"] <= 0 or not OBJECT_SHA.fullmatch(data.get("sha256", ""))
                 or not re.fullmatch(r"[A-Za-z0-9_-]+:" + re.escape(remote.split(":", 1)[1]),
                                     data.get("remote", ""))):
+            raise Failed("receipt_invalid")
+        if kind == "idp-d1" and (data.get("stage") != "verified_remote" or
+                data.get("source_sha256") != os.environ.get("IDP_D1_SOURCE_SHA256")):
             raise Failed("receipt_invalid")
         if now - when > MAX_AGE:
             raise Failed("receipt_stale")
@@ -152,6 +157,8 @@ def check_digest(config, destination, scratch, size, expected):
 
 
 def check(args, kind, directory, remote, now):
+    if kind == "idp-d1" and not OBJECT_SHA.fullmatch(os.getenv("IDP_D1_SOURCE_SHA256", "")):
+        raise Failed("config_invalid")
     if not re.fullmatch(r"[A-Za-z0-9_-]+:[a-z0-9][a-z0-9.-]*/" + PREFIXES[kind], remote):
         raise Failed("config_invalid")
     obj, size, sha = latest_receipt(directory, kind, remote, now)
@@ -201,10 +208,13 @@ def main(argv=None, now=None):
         common_failure = "config_invalid"
     except Failed as problem:
         common_failure = str(problem)
-    for kind, directory, remote in (
+    targets = [
         ("surrealdb", args.db_receipts, args.db_remote),
         ("meeting", args.meeting_receipts, args.meeting_remote),
-    ):
+    ]
+    if "IDP_D1_MONITOR_REMOTE" in os.environ or "IDP_D1_SOURCE_SHA256" in os.environ:
+        targets.append(("idp-d1", IDP_DIR, os.getenv("IDP_D1_MONITOR_REMOTE", "")))
+    for kind, directory, remote in targets:
         label = f"backup-monitor kind={kind} check={args.mode}"
         try:
             if common_failure:
