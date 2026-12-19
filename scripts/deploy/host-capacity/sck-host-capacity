@@ -73,9 +73,14 @@ class Mount(NamedTuple):
         # Namespace clones have different mount IDs, but the same backing view.
         return self.dev, self.fsroot, self.kind
 
-def mount_table(proc, path):
+def mount_is_relevant(point, targets):
+    # Only mount points on the root/data lookup chains are security-sensitive.
+    return not targets or any(point == target or point in target.parents for target in targets)
+
+def mount_table(proc, path, relevant_paths=()):
     table = collections.defaultdict(list)
     ids = set()
+    targets = tuple(Path(p) for p in relevant_paths)
     # mountinfo can contain non-UTF8 Linux pathnames. Never print the raw table.
     with (proc/path).open(encoding="utf-8", errors="surrogateescape") as f:
         text = f.read(4*1024**2+1)
@@ -84,11 +89,22 @@ def mount_table(proc, path):
     for line in text.split("\n")[:-1]:
         before, after = line.split(" - ", 1)
         fields, fs = before.split(), after.split()
+        if len(fields) < 6 or len(fs) < 3:
+            raise ValueError("invalid mountinfo")
         ident, parent = map(int, fields[:2])
         dev = tuple(map(int, fields[2].split(":")))
         fsroot, point = mount_unescape(fields[3]), Path(mount_unescape(fields[4]))
-        if (len(fields)<6 or len(fs)<3 or len(dev)!=2 or min(dev)<0 or ident in ids or
+        relevant = mount_is_relevant(point, targets)
+        # Linux may expose namespace pseudo-filesystems (for example snapd's
+        # nsfs mount) whose fsroot is not a path. They cannot affect the root
+        # or data lookup chain, so ignore them instead of rejecting the table.
+        if not relevant and (fs[0] == "nsfs" or not fsroot.startswith("/") or
+                             not point.is_absolute() or ".." in point.parts):
+            continue
+        if (len(dev) != 2 or min(dev) < 0 or ident in ids or
                 not point.is_absolute() or ".." in point.parts or not fsroot.startswith("/")):
+            if not relevant:
+                continue
             raise ValueError("invalid mountinfo")
         ids.add(ident)
         table[point].append(Mount(ident,parent,dev,fsroot,point,fs[0]))
@@ -145,12 +161,13 @@ def disks(data_path, expected_mount, proc, metrics, quality):
     # PID 1 sees the real host mount hierarchy, not the transient /var/lib/private
     # overlay created for this unit. No setns, new bind, or extra capabilities.
     try:
-        host = mount_table(proc, "1/mountinfo")
+        targets = (Path("/"), Path(data_path), Path(expected_mount))
+        host = mount_table(proc, "1/mountinfo", targets)
     except (OSError,ValueError,IndexError):
         quality["mounts"] = "host_mountinfo_unavailable"
         return None
     try:
-        local = mount_table(proc, "self/mountinfo")
+        local = mount_table(proc, "self/mountinfo", targets)
     except (OSError,ValueError,IndexError):
         quality["mounts"] = "sampler_mountinfo_unavailable"
         return None

@@ -111,6 +111,20 @@ class Cases(unittest.TestCase):
                     self.assertEqual(m["root_used_bytes"],600)
                     self.assertEqual("data_used_bytes" in m,reason is None)
 
+    def test_mount_table_skips_irrelevant_namespace_pseudo_filesystems(self):
+        # snapd exposes an nsfs row whose fsroot is mnt:[...], not a path.
+        # It is outside both lookup chains and must not poison root/data checks.
+        root = "1 0 8:1 / / rw - ext4 /dev/test rw\n"
+        nsfs = "99 1 0:8 mnt:[4026532578] /run/snapd/ns/lxd.mnt rw - nsfs nsfs rw\n"
+        bad_other = "100 1 0:9 mnt:[4026532579] /run/irrelevant rw - ext4 /dev/other rw\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            (proc/"mountinfo").write_text(root + nsfs + bad_other)
+            table = F["mount_table"](proc,"mountinfo",(Path("/"),))
+            self.assertEqual(F["visible_mount"](table,Path("/")).ident,1)
+            self.assertNotIn(Path("/run/snapd/ns/lxd.mnt"),table)
+            self.assertNotIn(Path("/run/irrelevant"),table)
+
     def test_mount_overlay_hides_old_child_regardless_of_text_order(self):
         root = "1 0 8:1 / / rw - ext4 /dev/test rw\n"
         inner = "2 1 8:2 / /var rw - ext4 /dev/test2 rw\n"
@@ -144,7 +158,7 @@ class Cases(unittest.TestCase):
 
     def test_disk_usage_uses_verified_fd_mount_and_backing_device(self):
         proc = Path("/proc")
-        mount = F["visible_mount"](F["mount_table"](proc,"self/mountinfo"),Path("/"))
+        mount = F["visible_mount"](F["mount_table"](proc,"self/mountinfo",(Path("/"),)),Path("/"))
         self.assertGreater(F["disk_usage"](mount,proc)["total_bytes"],0)
         with self.assertRaises(F["MountChanged"]):
             F["disk_usage"](mount._replace(ident=mount.ident+1),proc)
