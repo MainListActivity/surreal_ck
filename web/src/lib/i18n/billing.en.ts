@@ -28,7 +28,7 @@ export const billingEn: BillingMessages = {
   opensInNewWindow: "Opens in a new window",
   portalFailed: "The Paddle customer portal could not be opened. Try again.",
   portalPermission: "The Paddle customer portal could not be opened. Ask your service administrator to check the Paddle API key's customer_portal_session.write permission.",
-  portalUnavailable: "The Paddle customer portal is unavailable for this workspace. Contact the billing contact to manage payments and invoices.",
+  portalUnavailable: "The Paddle customer portal is unavailable for this workspace. Contact your billing contact to change or cancel your subscription, update payment details, or get invoices.",
   popupBlocked: "Your browser blocked the new window. Allow pop-ups and try again.",
   unbound: "No paid subscription is linked to this workspace",
   planDescription: "Team and Business are hosted plans billed per seat. Visit the pricing page to compare plans and billing intervals.",

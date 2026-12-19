@@ -26,7 +26,7 @@ export const billingZh = {
   opensInNewWindow: "在新窗口中打开",
   portalFailed: "暂时无法打开 Paddle 客户门户，请重试。",
   portalPermission: "无法打开 Paddle 客户门户。请联系服务管理员，检查 Paddle API 密钥的 customer_portal_session.write 权限。",
-  portalUnavailable: "当前工作区无法打开 Paddle 客户门户。请联系付款方管理付款方式和发票。",
+  portalUnavailable: "当前工作区无法打开 Paddle 客户门户。如需变更或取消订阅、更新付款方式或获取发票，请联系付款方。",
   popupBlocked: "浏览器阻止了新窗口，请允许弹出窗口后重试。",
   unbound: "此工作区尚未绑定付费订阅",
   planDescription: "Team 和 Business 是按席位计费的托管套餐。可在价格页比较套餐和计费周期。",

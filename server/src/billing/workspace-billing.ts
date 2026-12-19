@@ -287,13 +287,56 @@ export async function workspacePortalCustomer(
           AND subscription_id NOTINSIDE $subscriptions LIMIT 1;
       IF $subscriptions = [] OR $otherSubscriptions != [] { RETURN false; };
       ${classifyCustomerTransactions}
-      LET $otherTransactions = SELECT VALUE id FROM billing_transaction
-        WHERE environment = $environment AND customer_id = $customerId
-          AND status != "draft"
+      LET $unlinked = SELECT transaction_id, status, quota_claim, subscription_id, occurred_at FROM billing_transaction
+        WHERE environment = $environment AND customer_id = $customerId AND status != "draft"
           AND ([transaction_id, occurred_at] NOTINSIDE $linkedVersions
             OR [transaction_id, occurred_at] INSIDE $otherVersions)
-        LIMIT 1;
-      RETURN $otherTransactions = [];
+        LIMIT 17;
+      -- Only a checkout affirmatively attributed to this workspace is safe in the customer-wide portal.
+      -- 'ready' alone is not abandonment or proof. Keep unknown, historical paid and ambiguous items blocked.
+      IF $unlinked = [] { RETURN true; };
+      IF array::len($unlinked) > 16 { RETURN false; };
+      LET $checkoutEvents = SELECT id, event_id, occurred_at, data.id AS transaction_id, data.customer_id AS customer_id,
+        data.subscription_id AS subscription_id, data.status AS status, data.origin AS origin,
+        data.collection_mode AS collection_mode
+        FROM billing_event WHERE environment = $environment AND data.id INSIDE $unlinked.transaction_id
+          AND string::starts_with(event_type, "transaction.") LIMIT 129;
+      IF array::len($checkoutEvents) > 128 { RETURN false; };
+      FOR $attempt IN $unlinked {
+        IF $attempt.status != "ready" OR $attempt.quota_claim != NONE OR $attempt.subscription_id != NONE {
+          RETURN false;
+        };
+        LET $history = (SELECT * FROM $checkoutEvents WHERE transaction_id = $attempt.transaction_id);
+        IF array::len($history) > 32 { RETURN false; };
+        LET $current = (SELECT VALUE id FROM $history WHERE status = "ready" AND occurred_at = $attempt.occurred_at LIMIT 1);
+        IF $current = [] { RETURN false; };
+        FOR $event IN $history {
+          IF $event.status NOTINSIDE ["draft", "ready"]
+            OR $event.occurred_at > $attempt.occurred_at
+            OR ($event.customer_id ?? $customerId) != $customerId
+            OR ($event.subscription_id ?? "") != "" {
+            RETURN false;
+          };
+          LET $stateId = type::record("billing_event_state", [$environment, $event.event_id]);
+          LET $state = SELECT billing_event, checkout_claim, state FROM ONLY $stateId;
+          IF $event.status = "ready" {
+            IF $event.origin != "web" OR $event.collection_mode != "automatic" OR $event.customer_id != $customerId
+              OR $state.state != "processed" OR $state.billing_event != $event.id OR $state.checkout_claim = NONE {
+              RETURN false;
+            };
+          };
+          IF $state.checkout_claim != NONE {
+            LET $claim = SELECT workspace, billing_account, customer_id, environment, issued_at, expires_at, consumed_by
+              FROM ONLY $state.checkout_claim;
+            IF $claim = NONE OR $claim.workspace != $workspace OR $claim.billing_account != $billingAccount
+              OR $claim.customer_id != $customerId OR $claim.environment != $environment OR $claim.consumed_by != NONE
+              OR $event.occurred_at < $claim.issued_at OR $event.occurred_at >= $claim.expires_at {
+              RETURN false;
+            };
+          };
+        };
+      };
+      RETURN true;
     };
   `, { environment, workspace, customerId, billingAccount, subject, isOwner }).collect();
   return eligible ? customerId : null;

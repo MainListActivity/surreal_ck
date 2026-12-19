@@ -10,7 +10,9 @@ import { STREAM_SAMPLE_RATE } from "../meeting/transcribe-providers";
 import { createHostedTranscriptionUsageRoutes } from "../routes/hosted-transcription-usage";
 import { createPaddleWebhookRoutes, PADDLE_WEBHOOK_PATH } from "../routes/paddle-webhook";
 import { createWorkspaceBillingRoutes } from "../routes/workspace-billing";
-import { createPaddleEventStore, parsePaddleEvent, type PaddleEnvironment } from "./paddle-store";
+import { createPaddleCheckoutService } from "./paddle-checkout";
+import { PaddleEventWorker } from "./paddle-event-worker";
+import { createPaddleEventInbox, createPaddleEventStore, parsePaddleEvent, type PaddleEnvironment } from "./paddle-store";
 
 const enabled = process.env.RUN_LOCAL_SURREALDB_TESTS === "1";
 const localTest = enabled ? test : test.skip;
@@ -318,6 +320,112 @@ localTest("工作区管理员没有该账单账户权限时只能查看；认领
       UPDATE billing_account_member SET status = 'active' WHERE billing_account = $account AND subject = 'admin';
     `, { binding, customerId, account }).collect();
   }
+});
+
+localTest("真实签发的本库结账回执可证明待付款归属；未知或冲突仍不发门户会话", async () => {
+  const workspace = await addWorkspace("portalretry");
+  await addWorkspace("portalretryother");
+  const fixtureCustomer = `ctm_${"b".repeat(26)}`;
+  const fixtureSub = `sub_${"b".repeat(26)}`;
+  const getSystem = () => getDb("_system");
+  const checkout = createPaddleCheckoutService({
+    environment: "sandbox", enabled: true, getDb: getSystem, resolveCustomer: async () => fixtureCustomer,
+  });
+  const user = { subject: "owner", email: "owner@example.test", raw: { email_verified: true }, rawToken: "fixture" };
+  async function issue(slug: string) {
+    const { checkoutUrl } = await checkout.issue(slug, user);
+    const token = new URLSearchParams(new URL(checkoutUrl).hash.slice(1)).get("workspace_checkout");
+    if (!token) throw new Error("missing fixture checkout receipt");
+    return token;
+  }
+  const legitimate = await issue("portalretry");
+  const other = await issue("portalretryother");
+  const { checkoutUrl: otherAccountUrl } = await checkout.issue("portalretry", {
+    ...user, subject: "admin", email: "admin@example.test",
+  });
+  const otherAccount = new URLSearchParams(new URL(otherAccountUrl).hash.slice(1)).get("workspace_checkout");
+  if (!otherAccount) throw new Error("missing fixture checkout receipt");
+  const secret = "fixture-portal-scope";
+  const intake = createPaddleWebhookRoutes({ environment: "sandbox", secret, persist: createPaddleEventInbox(getSystem) });
+  const worker = new PaddleEventWorker({ getDb: getSystem });
+  const db = await getSystem();
+  const [account] = await db.query<[RecordId]>(
+    "SELECT VALUE id FROM ONLY billing_account WHERE account_key = 'personal:owner' LIMIT 1;",
+  ).collect();
+  await deliver("evt_portalretry_subscription", "subscription.updated", { ...subscription, id: fixtureSub, customer_id: fixtureCustomer });
+  await db.update(new RecordId("billing_subscription", ["sandbox", fixtureSub])).merge({
+    quota_claim: { workspace, billing_account: account, customer_id: fixtureCustomer, claimed_by_subject: user.subject, claimed_at: DateTime.now() },
+  });
+  let portalCalls = 0;
+  const fixtureRoutes = createWorkspaceBillingRoutes({
+    getDb,
+    config: { PADDLE_ENVIRONMENT: "sandbox", PADDLE_API_KEY: apiKey },
+    requireUser: () => async (c, next) => {
+      c.set("user", user);
+      await next();
+    },
+    fetcher: async () => {
+      portalCalls++;
+      return Response.json({
+        data: { customer_id: fixtureCustomer, urls: {
+          general: { overview: "https://sandbox-customer-portal.paddle.com/cpl_fixture?token=test" },
+        } },
+      }, { status: 201 });
+    },
+  });
+  const fixtureApp = new Hono<AppBindings>().onError(handleError).route("/", fixtureRoutes);
+  const billing = () => fixtureApp.request("/api/workspaces/portalretry/billing");
+  const portal = () => fixtureApp.request("/api/workspaces/portalretry/billing/portal-session", { method: "POST" });
+
+  async function notify(name: string, claim?: string, overrides: Record<string, unknown> = {}, type = "transaction.ready",
+    occurredAt = new Date().toISOString()) {
+    const eventId = `evt_portalretry_${name}_${randomUUID()}`;
+    const data = {
+      ...transaction("txn_" + name, null), customer_id: fixtureCustomer, status: "ready",
+      origin: "web", collection_mode: "automatic",
+      ...(claim ? { custom_data: { workspace_claim_token: claim } } : {}),
+      ...overrides,
+    };
+    const body = JSON.stringify({ event_id: eventId, notification_id: "ntf_" + eventId, event_type: type, occurred_at: occurredAt, data });
+    const ts = Math.floor(Date.now() / 1000);
+    const digest = createHmac("sha256", secret).update(`${ts}:${body}`).digest("hex");
+    const result = await intake.request(PADDLE_WEBHOOK_PATH, {
+      method: "POST", body, headers: { "Paddle-Signature": `ts=${ts};h1=${digest}`, "Content-Type": "application/json" },
+    });
+    expect(result.status).toBe(200);
+    expect(await worker.runOnce()).toBe("processed");
+    return { occurredAt, record: new RecordId("billing_transaction", ["sandbox", data.id]) };
+  }
+
+  await notify("portal_own", undefined, { status: "draft" }, "transaction.created");
+  const own = await notify("portal_own", legitimate, {}, "transaction.updated");
+  await notify("portal_own", legitimate, {}, "transaction.ready", own.occurredAt);
+  expect(await (await billing()).json()).toMatchObject({ canManageSubscription: true, transactions: [] });
+  expect((await portal()).status).toBe(200);
+  expect(portalCalls).toBe(1);
+
+  for (const [name, claim, overrides, at] of [
+    ["portal_unknown", undefined, {}, undefined],
+    ["portal_other", other, {}, undefined],
+    ["portal_other_account", otherAccount, {}, undefined],
+    ["portal_paid_without_sub", legitimate, { status: "paid" }, undefined],
+    ["portal_invoice", legitimate, { collection_mode: "manual", origin: "api" }, undefined],
+    ["portal_before_claim", legitimate, {}, "2026-11-01T00:00:00.000Z"],
+    ["portal_expired_claim", legitimate, {}, new Date(Date.now() + 3_600_000).toISOString()],
+    ["portal_canceled_unknown", undefined, { status: "canceled" }, undefined],
+  ] as const) {
+    const { record } = await notify(name, claim, overrides, "transaction.updated", at);
+    expect(await (await billing()).json()).toMatchObject({ canManageSubscription: false, transactions: [] });
+    expect((await portal()).status).toBe(403);
+    expect(portalCalls).toBe(1);
+    await db.delete(record);
+  }
+
+  const first = await notify("portal_conflict", legitimate);
+  await notify("portal_conflict", other, { subscription_id: "sub_other_fixture" }, "transaction.updated", first.occurredAt);
+  expect(await (await billing()).json()).toMatchObject({ canManageSubscription: false, transactions: [] });
+  expect((await portal()).status).toBe(403);
+  expect(portalCalls).toBe(1);
 });
 
 localTest("同一客户的其他订阅付款及同时间冲突不得出现在交易列表，门户拒绝跨归属", async () => {
