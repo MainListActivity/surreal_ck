@@ -48,7 +48,7 @@ export type SandboxPaddleSnapshot = Readonly<{ planCode: string; priceId: string
 export type SandboxPaddleTarget = Readonly<{
   planCode: string; priceId: string; seats: number;
   /** Caller derives this from approved server-side policy. It must not be populated from user input. */
-  proration: "prorated_immediately";
+  proration: "prorated_immediately" | "do_not_bill";
 }>;
 
 const unavailable = () => new HttpError(503, "paddle-change-unavailable", "暂时无法核对沙盒订阅。");
@@ -77,7 +77,7 @@ export type ApplyOutcome = "accepted" | "payment_declined" | "permission_denied"
 function immediateChangeBody(target: SandboxPaddleTarget) {
   return {
     items: [{ price_id: target.priceId, quantity: target.seats }],
-    proration_billing_mode: "prorated_immediately", on_payment_failure: "prevent_change",
+    proration_billing_mode: target.proration, on_payment_failure: "prevent_change",
   };
 }
 
@@ -190,6 +190,42 @@ export function createSandboxSubscriptionClient({
       } catch {
         return "unknown";
       }
+    /** Apply an approved period-end reduction without a proration charge. The caller only invokes this at the period boundary. */
+    async applyPeriodEnd(scope: SandboxPaddleScope, current: SandboxPaddleSnapshot, target: SandboxPaddleTarget): Promise<ApplyOutcome> {
+      assertScope(scope);
+      const sameInterval = target.planCode.endsWith("_monthly") === current.planCode.endsWith("_monthly");
+      const reduction = target.seats <= current.seats && (target.seats < current.seats || target.planCode !== current.planCode);
+      const businessToTeam = /^business_usd_(monthly|annual)$/u.test(current.planCode)
+        && /^team_usd_(monthly|annual)$/u.test(target.planCode)
+        && current.planCode.endsWith(target.planCode.slice("team_usd".length));
+      if ((!reduction && !businessToTeam) || !sameInterval || !Number.isInteger(target.seats)
+        || target.seats < 3 || target.seats > 100 || !priceId.safeParse(target.priceId).success
+        || target.proration !== "do_not_bill") return "permission_denied";
+      const url = new URL("/subscriptions/" + scope.subId, PADDLE_API_ORIGINS.sandbox);
+      try {
+        const response = await fetcher(url, {
+          method: "PATCH",
+          headers: { Authorization: `Bearer ${apiKey}`, "Paddle-Version": "1", "Content-Type": "application/json" },
+          redirect: "error", signal: AbortSignal.timeout(14_000),
+          body: JSON.stringify(immediateChangeBody(target)),
+        });
+        if (response.status === 401 || response.status === 403) return "permission_denied";
+        const body = await response.json().catch(() => undefined);
+        if (response.status === 400) {
+          const code = z.object({ error: z.object({ type: z.literal("request_error"), code: z.string() }) })
+            .safeParse(body).data?.error.code;
+          if (code === "subscription_payment_declined" || code === "subscription_missing_payment_method_cannot_update") return "payment_declined";
+        }
+        if (response.status !== 200) return "unknown";
+        const parsed = z.object({ data: subscription }).safeParse(body);
+        if (!parsed.success) return "unknown";
+        const accepted = validateSubscription(parsed.data.data, scope);
+        return accepted.priceId === target.priceId && accepted.planCode === target.planCode && accepted.quantity === target.seats
+          ? "accepted" : "unknown";
+      } catch {
+        return "unknown";
+      }
+    },
     },
   };
 }
