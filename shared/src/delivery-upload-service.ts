@@ -54,7 +54,8 @@ export function createDeliveryControlClient(options: {
       redirect: "error",
       signal: AbortSignal.timeout(10_000),
     });
-    if (response.status === 503) throw new DeliveryControlUnavailableError(response.headers.get("Retry-After"));\n    if (!response.ok) throw new Error(`订单控制面返回 ${response.status}`);
+    if (response.status === 503) throw new DeliveryControlUnavailableError(response.headers.get("Retry-After"));
+    if (!response.ok) throw new Error(`订单控制面返回 ${response.status}`);
     return response.json() as Promise<DeliveryControlResponses[K]>;
   };
   return {
