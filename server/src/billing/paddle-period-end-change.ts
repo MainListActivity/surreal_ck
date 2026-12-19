@@ -90,8 +90,8 @@ type Pending = {
   last_error?: string;
 };
 
-function dbScope(ctx: Awaited<ReturnType<typeof authorizeSandboxSubscriptionChange>>) {
-  return { workspace: ctx.workspace, subject: ctx.subject, subId: ctx.subId, customerId: ctx.customerId };
+function dbScope(ctx: Awaited<ReturnType<typeof authorizeSandboxSubscriptionChange>>, subject: string) {
+  return { workspace: ctx.workspace, subject, subId: ctx.subId, customerId: ctx.customerId };
 }
 
 function targetMatches(snapshot: SandboxPaddleSnapshot, pending: Pending) {
@@ -185,7 +185,7 @@ export function createPaddlePeriodEndChanges({
   return {
     async state(slug: string, user: SessionUser, signal: AbortSignal) {
       const { ctx } = await authorize(slug, user, signal);
-      const row = await readPaddlePeriodEndChange(ctx.system, dbScope(ctx));
+      const row = await readPaddlePeriodEndChange(ctx.system, dbScope(ctx, user.subject));
       return {
         state: row?.state ?? null,
         targetPlan: row?.target_plan ?? null,
