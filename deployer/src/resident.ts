@@ -76,7 +76,7 @@ export async function runDeliveryLoop(options: {
         delayMs = idleMs;
         idleMs = Math.min(maxPollMs, idleMs * 2);
       }
-    } catch {
+    } catch (error) {
       if (!options.abortStage.aborted) {
         // 连续失败（如备份围栏/控制面 outage）：首次错误保持快轮询以捕捉瞬时抖动，
         // 其后按 idle 同样节奏退避；错误日志 60 秒窗口合并，避免每秒刷屏淹没真实告警。
@@ -88,6 +88,13 @@ export async function runDeliveryLoop(options: {
         if (lastErrored) {
           delayMs = idleMs;
           idleMs = Math.min(maxPollMs, idleMs * 2);
+        }
+        const retryAfterMs = error && typeof error === "object" && "retryAfterMs" in error
+          && typeof error.retryAfterMs === "number" && Number.isFinite(error.retryAfterMs)
+          ? error.retryAfterMs : undefined;
+        if (retryAfterMs !== undefined) {
+          delayMs = Math.max(delayMs, retryAfterMs);
+          idleMs = Math.max(idleMs, retryAfterMs);
         }
         lastErrored = true;
       }

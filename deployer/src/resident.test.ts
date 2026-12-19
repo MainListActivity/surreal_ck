@@ -8,7 +8,7 @@ import { DeliveryCredentialVault } from "@surreal-ck/shared/delivery-credential-
 import {
   DELIVERY_MAX_CIPHERTEXT_BYTES, deliveryControlPaths, deliveryUploadPaths, type DeliveryLease,
 } from "@surreal-ck/shared/delivery-order";
-import { createDeliveryUploadHandler } from "@surreal-ck/shared/delivery-upload-service";
+import { createDeliveryControlClient, createDeliveryUploadHandler } from "@surreal-ck/shared/delivery-upload-service";
 import { authorization, clouds, grants, leaseToken, orderId, orderToken, output } from "./cloud/fixtures";
 import { planFor } from "./cloud/plan";
 import { runDeliveryLoop, uploadRateLimit } from "./resident";
@@ -100,6 +100,41 @@ test("连续 stage 错误指数退避并在 60 秒窗口内合并错误日志", 
   expect(delays[1]!).toBeLessThan(3_000);
   expect(delays[3]!).toBeGreaterThan(delays[1]!);
   expect(delays[5]!).toBeGreaterThan(delays[3]!);
+});
+
+test("控制面 503 按 Retry-After 退避并继续轮询，而不是终止常驻服务", async () => {
+  const stop = new AbortController();
+  const delays: number[] = [];
+  let calls = 0;
+  let errors = 0;
+  const control = createDeliveryControlClient({
+    baseUrl: "https://delivery.example",
+    token,
+    fetch: async () => {
+      calls++;
+      return new Response(null, { status: 503, headers: { "Retry-After": "5" } });
+    },
+  });
+  await runDeliveryLoop({
+    runStage: async () => {
+      await control.claim();
+      return false;
+    },
+    sweep: async () => {},
+    stop: stop.signal,
+    abortStage: stop.signal,
+    onStageError: () => { errors++; },
+    onSweepError: () => {},
+    wait: async ms => {
+      delays.push(ms);
+      if (delays.length >= 3) stop.abort();
+    },
+  });
+  expect(calls).toBe(3);
+  expect(errors).toBe(1);
+  expect(delays[0]!).toBeGreaterThanOrEqual(4_000);
+  expect(delays[1]!).toBeGreaterThanOrEqual(4_000);
+  expect(delays[2]!).toBeGreaterThanOrEqual(8_000);
 });
 
 test("上传校验来源、过期及一次性票据，拒绝超长流和明文", async () => {
