@@ -19,6 +19,36 @@ if sys.argv[1] == "payload":
         for i in range(60000):
             memory[i] = i % 256
         time.sleep(.025)
+elif sys.argv[1] == "mount-sample":
+    mode, state = sys.argv[2], Path(sys.argv[3])
+    samples = list(state.glob("*.jsonl"))
+    if len(samples)!=1:
+        sys.exit("expected one real sampler row")
+    record = json.loads(samples[0].read_text())
+    q, m = record["quality"], record["metrics"]
+    same, used = record["rootDataSameFilesystem"], "data_used_pct" in m
+    expected = {
+        "private":(True,True,None),
+        "unexpected-bind":(None,False,"data:mount_mismatch"),
+        "expected-bind":(True,True,None),
+        "separate":(False,True,None),
+        "detached":(None,False,"data:mount_mismatch"),
+        "no-host":(None,False,"mounts:host_mountinfo_unavailable"),
+    }[mode]
+    reason = (f"mounts:{q['mounts']}" if "mounts" in q else f"data:{q['data']}" if "data" in q else None)
+    if (same,used,reason)!=expected or ("root_used_pct" in m)!=(mode!="no-host"):
+        sys.exit(f"wrong disk classification {mode}: same={same} data={used} quality={reason}")
+    if mode == "private":
+        f = runpy.run_path(str(Path(__file__).with_name("sck-host-capacity")))
+        target = Path(os.environ["SCK_CAPACITY_DATA_PATH"])
+        proc = Path("/proc")
+        host = f["visible_mount"](f["mount_table"](proc,"1/mountinfo"),target)
+        local = f["visible_mount"](f["mount_table"](proc,"self/mountinfo"),target)
+        if (host.point!=Path("/") or local.point==host.point or os.access(target,os.X_OK) or
+                m["data_used_pct"]!=m["root_used_pct"]):
+            sys.exit(f"fixture did not reproduce a masked private path: hostRoot={host.point == Path('/')} "
+                     f"localViewDiffers={local.point != host.point} searchable={os.access(target,os.X_OK)}")
+    print(f"isolation=github-hosted sampler={mode} nonroot=true same={same} dataMetricPresent={used} quality={reason}")
 elif sys.argv[1] in ("seed", "report"):
     path = Path(sys.argv[2])
     exe = str(Path(__file__).with_name("sck-host-capacity"))

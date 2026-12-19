@@ -78,22 +78,78 @@ class Cases(unittest.TestCase):
             gs["surrealdb"].add("/new-unmatched")
             self.assertNotIn("surrealdb",F["processes"](proc,gs,4096)[0])
 
-    def test_data_mount_shared_separate_and_vanished(self):
-        from types import SimpleNamespace
-        sf=SimpleNamespace(f_blocks=100,f_bfree=40,f_bavail=35,f_frsize=10)
-        base="1 0 8:1 / / rw - ext4 /dev/test rw\n"
-        data="3 1 8:2 / /mnt/db\\040disk rw - ext4 /dev/fake rw\n"
-        with patch("os.statvfs",return_value=sf):
-            for path,expected,info,same,missing in [
-                ("/var/lib/data","/",base,True,False),
-                ("/mnt/db disk/app","/mnt/db disk",base+data,False,False),
-                ("/mnt/db disk/app","/mnt/db disk",base,None,True),
-                ("/mnt/db disk/app","/",base+data,None,True)]:
+    def test_data_mount_host_view_ignores_only_sampler_private_mount(self):
+        root = "1 0 8:1 / / rw - ext4 /dev/test rw\n"
+        private = "2 1 0:8 / /var/lib/private rw - tmpfs tmpfs rw\n"
+        state = "3 2 8:1 /var/lib/private/cap /var/lib/private/cap rw - ext4 /dev/test rw\n"
+        data = "4 1 8:2 / /mnt/db\\040disk rw - ext4 /dev/fake rw\n"
+        same_device_bind = "5 1 8:1 /some/root /var/lib/private rw - ext4 /dev/test rw\n"
+        shadow = "6 4 8:2 /different /mnt/db\\040disk rw - ext4 /dev/fake rw\n"
+        path = "/var/lib/private/tikv-store"
+        named = "/mnt/db disk"
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(G,disk_usage=lambda mount,proc:{"used_bytes":600}):
+            proc = Path(tmp)
+            (proc/"1").mkdir()
+            (proc/"self").mkdir()
+            for data_path,expected,host,local,same,reason in [
+                (path,"/",root,root+private+state,True,None),
+                (path,"/",root+same_device_bind,root+same_device_bind,None,"mount_mismatch"),
+                (path,"/var/lib/private",root+same_device_bind,root+same_device_bind,True,None),
+                (path,"/var/lib/private",root+same_device_bind,root+private,None,"namespace_mount_mismatch"),
+                (path,"/var/lib/private",root,root+private,None,"mount_mismatch"),
+                (named+"/app",named,root+data,root+data,False,None),
+                (named+"/app",named,root,root,None,"mount_mismatch"),
+                (named+"/app",named,root+data,root+data+shadow,None,"namespace_mount_mismatch"),
+                (named+"/app",named,root+data,root,None,"namespace_mount_mismatch"),
+            ]:
+                with self.subTest(host=host,local=local,expected=expected):
+                    (proc/"1/mountinfo").write_text(host)
+                    (proc/"self/mountinfo").write_text(local)
+                    m,q={},{}
+                    self.assertIs(F["disks"](data_path,expected,proc,m,q),same)
+                    self.assertEqual(q.get("data"),reason)
+                    self.assertEqual(m["root_used_bytes"],600)
+                    self.assertEqual("data_used_bytes" in m,reason is None)
+
+    def test_mount_overlay_hides_old_child_regardless_of_text_order(self):
+        root = "1 0 8:1 / / rw - ext4 /dev/test rw\n"
+        inner = "2 1 8:2 / /var rw - ext4 /dev/test2 rw\n"
+        hidden = "3 2 8:3 / /var/lib/data rw - ext4 /dev/test3 rw\n"
+        top = "4 2 8:4 / /var rw - ext4 /dev/test4 rw\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            (proc/"mountinfo").write_text(top+hidden+root+inner)
+            table = F["mount_table"](proc,"mountinfo")
+            self.assertEqual(F["visible_mount"](table,Path("/var/lib/data/app")).ident,4)
+
+    def test_unreadable_or_invalid_host_view_never_falls_back(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(G,disk_usage=lambda *_:self.fail("no usable view")):
+            proc = Path(tmp)
+            (proc/"self").mkdir()
+            (proc/"1").mkdir()
+            local = "1 0 8:1 / / rw - ext4 /dev/test rw\n"
+            (proc/"self/mountinfo").write_text(local)
+            for unavailable in (None, "", "broken", "2 1 8:1 / /var rw - ext4 /dev/test rw\n"):
+                if unavailable is not None:
+                    (proc/"1/mountinfo").write_text(unavailable)
                 m,q={},{}
-                self.assertIs(F["disks"](path,expected,info,m,q),same)
-                self.assertEqual("data" in q,missing)
-                self.assertEqual(m["root_used_bytes"],600)
-                self.assertEqual("data_used_bytes" in m,not missing)
+                self.assertIsNone(F["disks"]("/var/lib/data","/",proc,m,q))
+                self.assertEqual(m,{})
+                self.assertEqual(q,{"mounts":"host_mountinfo_unavailable"})
+            (proc/"1/mountinfo").write_text(local)
+            (proc/"self/mountinfo").unlink()
+            m,q={},{}
+            self.assertIsNone(F["disks"]("/var/lib/data","/",proc,m,q))
+            self.assertEqual(q,{"mounts":"sampler_mountinfo_unavailable"})
+
+    def test_disk_usage_uses_verified_fd_mount_and_backing_device(self):
+        proc = Path("/proc")
+        mount = F["visible_mount"](F["mount_table"](proc,"self/mountinfo"),Path("/"))
+        self.assertGreater(F["disk_usage"](mount,proc)["total_bytes"],0)
+        with self.assertRaises(F["MountChanged"]):
+            F["disk_usage"](mount._replace(ident=mount.ident+1),proc)
+        with self.assertRaises(F["MountChanged"]):
+            F["disk_usage"](mount._replace(dev=(mount.dev[0]+1,mount.dev[1])),proc)
 
     def test_realistic_raw_deltas_gap_reboot_and_process_turnover(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -101,6 +157,7 @@ class Cases(unittest.TestCase):
             (p/"sys/kernel/random").mkdir(parents=True)
             boot=p/"sys/kernel/random/boot_id"; boot.write_text("b1")
             (p/"self").mkdir(); (p/"self/mountinfo").write_text("1 0 8:1 / / rw - ext4 fake rw\n")
+            (p/"1").mkdir(); (p/"1/mountinfo").write_text((p/"self/mountinfo").read_text())
             (p/"loadavg").write_text("0.5 0.1 0.2")
             (p/"meminfo").write_text("MemTotal: 24000 kB\nMemAvailable: 12000 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n")
             stat=p/"stat"
@@ -189,6 +246,26 @@ class Cases(unittest.TestCase):
             actual.chmod(0o777)
             with self.assertRaises(PermissionError): write_row(alias,T+60)
             self.assertEqual(F["report"](alias,T,2)["sampled"],1)
+    def test_explicit_upgrade_window_omits_previous_minutes_and_keeps_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d=Path(tmp)
+            start="2026-12-18T23:59Z"
+            t=F["utc_minute"](start)
+            self.assertEqual(F["iso"](t),"2026-12-18T23:59:00Z")
+            for i in (-2,-1,0,1):
+                write_row(d,t+i*60,{"data_used_pct":50} if i>=0 else {})
+            before=snapshot(d)
+            command=[sys.executable,"-I","-B",str(HERE/"sck-host-capacity"),"--state",tmp,"summary"]
+            r=json.loads(subprocess.check_output(command+["--from-minute",start,"--minutes","2"]))
+            self.assertEqual((r["sampled"],r["expected"],r["missing"],r["metrics"]["data_used_pct"]["n"]),(2,2,0,2))
+            self.assertEqual(r["endUtcExclusive"],"2026-12-19T00:01:00Z")
+            for options in (["--from-minute",start,"--minutes","0"],
+                            ["--from-minute","2026-12-18T23:59+00:00"],
+                            ["--from-minute","2099-12-18T23:59Z"],
+                            ["--last-24h","--minutes","2"]):
+                self.assertEqual(subprocess.run(command+options,capture_output=True).returncode,2)
+            self.assertEqual(snapshot(d),before)
+
     def test_integrity_manifest_and_modes(self):
         for line in (HERE/"SHA256SUMS").read_text().splitlines():
             digest,name=line.split()

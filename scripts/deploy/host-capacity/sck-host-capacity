@@ -13,6 +13,7 @@ import re
 import stat
 import sys
 import time
+from typing import NamedTuple
 
 UTC = dt.timezone.utc
 PROC = Path("/proc")
@@ -60,33 +61,122 @@ def host_pct(cur, prev):
 def mount_unescape(s):
     return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), s)
 
-def disks(data_path, expected_mount, mountinfo, metrics, quality):
-    # Resolve the TiKV data path ON INSTALLATION, not by traversing private DB directories.
-    # /proc/self/mountinfo reports this unit's actual mount namespace.
-    mounts = {}
-    for line in mountinfo.splitlines():
-        b = line.split()
-        mounts[Path(mount_unescape(b[4]))] = b[2]
-    path, expected = Path(data_path), Path(expected_mount)
-    actual = next((p for p in (path, *path.parents) if p in mounts), None)
-    same = None
-    for label, mount in (("root", Path("/")), ("data", expected)):
-        if label == "data" and (actual != expected or expected not in mounts):
-            quality["data"] = "mount_mismatch"
-            continue
+class Mount(NamedTuple):
+    ident: int
+    parent: int
+    dev: tuple[int, int]
+    fsroot: str
+    point: Path
+    kind: str
+
+    def view(self):
+        # Namespace clones have different mount IDs, but the same backing view.
+        return self.dev, self.fsroot, self.kind
+
+def mount_table(proc, path):
+    table = collections.defaultdict(list)
+    ids = set()
+    # mountinfo can contain non-UTF8 Linux pathnames. Never print the raw table.
+    with (proc/path).open(encoding="utf-8", errors="surrogateescape") as f:
+        text = f.read(4*1024**2+1)
+    if len(text) > 4*1024**2 or not text.endswith("\n"):
+        raise ValueError("incomplete mountinfo")
+    for line in text.split("\n")[:-1]:
+        before, after = line.split(" - ", 1)
+        fields, fs = before.split(), after.split()
+        ident, parent = map(int, fields[:2])
+        dev = tuple(map(int, fields[2].split(":")))
+        fsroot, point = mount_unescape(fields[3]), Path(mount_unescape(fields[4]))
+        if (len(fields)<6 or len(fs)<3 or len(dev)!=2 or min(dev)<0 or ident in ids or
+                not point.is_absolute() or ".." in point.parts or not fsroot.startswith("/")):
+            raise ValueError("invalid mountinfo")
+        ids.add(ident)
+        table[point].append(Mount(ident,parent,dev,fsroot,point,fs[0]))
+    if Path("/") not in table:
+        raise ValueError("root mount missing")
+    return table
+
+def visible_mount(table, path):
+    # Follow parent IDs from /; a deeper mount hidden behind an overmount
+    # is not visible. A bind mount on the same st_dev still counts as a mount.
+    current = None
+    for point in reversed((path,*path.parents)):
+        stack = table.get(point, ())
+        if current is None:
+            ids = {m.ident for m in stack}
+            links = [m for m in stack if m.parent not in ids or m.parent == m.ident]
+            if not links:
+                raise ValueError("no visible root")
+        else:
+            links = [m for m in stack if m.parent == current.ident]
+        seen = set()
+        while links:
+            if len(links)!=1 or links[0].ident in seen:
+                raise ValueError("ambiguous mount stack")
+            current = links[0]
+            seen.add(current.ident)
+            links = [m for m in stack if m.parent == current.ident and m.ident != current.ident]
+    return current
+
+class MountChanged(ValueError):
+    pass
+
+def disk_usage(mount, proc):
+    # O_PATH only pins the verified, visible mount root. Neither here nor in
+    # mount resolution do we open, list, or traverse the private TiKV data path.
+    fd = os.open(mount.point, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = (proc/"self/fdinfo"/str(fd)).read_text()
+        mnt_id = re.search(r"^mnt_id:\s*(\d+)$", info, re.M)
+        device = os.fstat(fd).st_dev
+        if (not mnt_id or int(mnt_id[1]) != mount.ident or
+                (os.major(device),os.minor(device)) != mount.dev):
+            raise MountChanged()
+        s = os.fstatvfs(fd)
+    finally:
+        os.close(fd)
+    used, avail = (s.f_blocks-s.f_bfree)*s.f_frsize, s.f_bavail*s.f_frsize
+    if not s.f_blocks or (used+avail) <= 0:
+        raise ValueError("statvfs unavailable")
+    return {"total_bytes":s.f_blocks*s.f_frsize,"used_bytes":used,
+            "avail_bytes":avail,"used_pct":round(100*used/(used+avail),3)}
+
+def disks(data_path, expected_mount, proc, metrics, quality):
+    # PID 1 sees the real host mount hierarchy, not the transient /var/lib/private
+    # overlay created for this unit. No setns, new bind, or extra capabilities.
+    try:
+        host = mount_table(proc, "1/mountinfo")
+    except (OSError,ValueError,IndexError):
+        quality["mounts"] = "host_mountinfo_unavailable"
+        return None
+    try:
+        local = mount_table(proc, "self/mountinfo")
+    except (OSError,ValueError,IndexError):
+        quality["mounts"] = "sampler_mountinfo_unavailable"
+        return None
+    found, cache = {}, {}
+    for label, path, target in (("root",Path("/"),Path("/")),
+                                ("data",Path(data_path),Path(expected_mount))):
         try:
-            s = os.statvfs(mount)
-            used, avail = (s.f_blocks-s.f_bfree)*s.f_frsize, s.f_bavail*s.f_frsize
-            if not s.f_blocks or (used+avail) <= 0:
-                raise ValueError()
-            for k,v in (("total_bytes", s.f_blocks*s.f_frsize),("used_bytes",used),
-                        ("avail_bytes",avail),("used_pct",round(100*used/(used+avail),3))):
-                metrics[f"{label}_{k}"] = v
-            if label == "data":
-                same = mounts.get(Path("/")) == mounts.get(mount)
+            actual = visible_mount(host,path)
+            if actual.point != target:
+                quality[label] = "mount_mismatch"
+                continue
+            observed = visible_mount(local,target)
+            if observed.point != target or observed.view() != actual.view():
+                quality[label] = "namespace_mount_mismatch"
+                continue
+            if observed not in cache:
+                cache[observed] = disk_usage(observed,proc)
+            metrics.update({f"{label}_{k}":v for k,v in cache[observed].items()})
+            found[label] = actual
+        except MountChanged:
+            quality[label] = "namespace_mount_mismatch"
         except (OSError,ValueError):
             quality[label] = "statvfs_unavailable"
-    return same
+    if len(found)==2:
+        return (found["root"].dev,found["root"].kind)==(found["data"].dev,found["data"].kind)
+    return None
 
 def active_units(root=Path("/sys/fs/cgroup")):
     # No D-Bus, systemctl, process environments, privileged runtime or socket.
@@ -214,11 +304,7 @@ def collect(prev, data_path, expected_mount, now, mono, proc=PROC):
             q["mem"] = "incomplete"
     except (ValueError,IndexError,OSError):
         q["load_mem"] = "unavailable"
-    same = None
-    try:
-        same = disks(data_path, expected_mount, (proc/"self/mountinfo").read_text(), m, q)
-    except (ValueError,IndexError,OSError):
-        q["mounts"] = "unavailable"
+    same = disks(data_path, expected_mount, proc, m, q)
     try:
         groups = active_units()
         procs, pq = processes(proc, groups, os.sysconf("SC_PAGE_SIZE"))
@@ -374,6 +460,14 @@ def report(directory, start, minutes):
                 sampled=len(rows),missing=minutes-len(rows),coveragePct=round(100*len(rows)/minutes,2),
                 corrupt=corrupt,duplicates=duplicates,qualityCounts=issues,rootDataFilesystem=same,metrics=metrics)
 
+def utc_minute(value):
+    try:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z", value):
+            raise ValueError()
+        return int(dt.datetime.strptime(value,"%Y-%m-%dT%H:%MZ").replace(tzinfo=UTC).timestamp())
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected UTC YYYY-MM-DDTHH:MMZ") from None
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--state",type=Path,default=STATE)
@@ -385,11 +479,21 @@ def main():
     g = summary.add_mutually_exclusive_group(required=True)
     g.add_argument("--date",type=dt.date.fromisoformat)
     g.add_argument("--last-24h",action="store_true")
+    g.add_argument("--from-minute",type=utc_minute,help="explicit UTC start (YYYY-MM-DDTHH:MMZ)")
+    summary.add_argument("--minutes",type=int,help="window, only with --from-minute; 1–1440 (default 1440)")
     args = p.parse_args()
     now = int(time.time())
     if args.op == "summary":
-        start = int(dt.datetime.combine(args.date,dt.time(),tzinfo=UTC).timestamp()) if args.date else now//60*60-86400
-        print(json.dumps(report(args.state,start,1440),indent=2))
+        if args.minutes is not None and (args.from_minute is None or not 1 <= args.minutes <= 1440):
+            p.error("--minutes requires --from-minute and a value from 1 to 1440")
+        minutes = args.minutes if args.minutes is not None else 1440
+        if args.from_minute is not None:
+            start = args.from_minute
+            if start+minutes*60 > now//60*60:
+                p.error("the requested UTC window is not complete")
+        else:
+            start = int(dt.datetime.combine(args.date,dt.time(),tzinfo=UTC).timestamp()) if args.date else now//60*60-86400
+        print(json.dumps(report(args.state,start,minutes),indent=2))
     else:
         if os.geteuid() == 0:
             p.error("sample must run without root")

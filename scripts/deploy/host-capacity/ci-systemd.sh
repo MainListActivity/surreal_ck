@@ -5,9 +5,23 @@ set -euo pipefail
 src=$(cd "$(dirname "$0")" && pwd)
 d=$(sudo mktemp -d /run/sck-capacity-ci.XXXXXXXX)
 unit=sck-capacity-fixture-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}
+m=$(sudo mktemp -d /var/lib/sck-capacity-mounted.XXXXXXXX)
+sample_units=()
 cleanup() {
+  for u in "${sample_units[@]}"; do
+    sudo systemctl stop "$u.service" >/dev/null 2>&1 || true
+    sudo systemctl clean --what=state "$u.service" >/dev/null 2>&1 || true
+    sudo rm -f -- "/run/systemd/system/$u.service"
+  done
+  sudo systemctl daemon-reload
+  sudo systemctl stop "$unit-store.service" >/dev/null 2>&1 || true
+  sudo systemctl clean --what=state "$unit-store.service" >/dev/null 2>&1 || true
+  for mp in separate same-device; do
+    if mountpoint -q "$m/$mp"; then sudo umount -- "$m/$mp"; fi
+  done
+  sudo rmdir -- "$m/source" "$m/same-device" "$m/separate" "$m"
   for role in surrealdb tikv origin; do sudo systemctl stop "$unit-$role.service" >/dev/null 2>&1 || true; done
-  sudo rm -f -- "$d/sck-host-capacity" "$d/systemd-fixture.py"
+  sudo rm -f -- "$d/sck-host-capacity" "$d/systemd-fixture.py" "$d/mount.env"
   sudo rmdir -- "$d"
 }
 trap cleanup EXIT
@@ -35,3 +49,47 @@ sudo systemd-run --quiet --pipe --wait --collect "${hard[@]}" "${persist[@]}" \
 sudo systemd-run --quiet --pipe --wait --collect "${hard[@]}" "${persist[@]}" \
   -p "ReadOnlyPaths=/var/lib/$state" \
   /usr/bin/python3 -I -B "$d/systemd-fixture.py" report "/var/lib/$state"
+
+
+# Actively exercise the complete sampler unit, including its StateDirectory:
+# the lightweight reader fixture above does not reproduce its /var/lib/private view.
+sudo chmod 0755 "$m"
+sudo mkdir -- "$m/source" "$m/same-device" "$m/separate"
+sudo mount --bind "$m/source" "$m/same-device"
+sudo mount -t tmpfs -o size=8M,mode=0755,nodev,nosuid,noexec tmpfs "$m/separate"
+sudo systemd-run --quiet --unit="$unit-store" "${hard[@]}" \
+    -p User=sck-cap-test-store -p StateDirectory="$unit-store" -p StateDirectoryMode=0700 \
+    -p Type=exec -p RuntimeMaxSec=120 /usr/bin/sleep 120
+other_private="/var/lib/private/$unit-store"
+test "$(sudo findmnt -n --raw -T "$other_private" -o TARGET)" = /
+run_mount_sample() {
+  local mode=$1 path=$2 expected=$3 u installed
+  u="$unit-$mode"
+  sample_units+=("$u")
+  installed="/run/systemd/system/$u.service"
+  printf 'SCK_CAPACITY_DATA_PATH=%s\nSCK_CAPACITY_DATA_MOUNT=%s\n' "$path" "$expected" |
+    sudo tee "$d/mount.env" >/dev/null
+  sed -e 's/^User=.*/User=sck-cap-test-sampler/' \
+      -e "s|^StateDirectory=.*|StateDirectory=$u|" \
+      -e "s|^EnvironmentFile=.*|EnvironmentFile=$d/mount.env|" \
+      -e "s|/usr/local/sbin/sck-host-capacity sample|$d/sck-host-capacity --state /var/lib/$u sample|" \
+      "$src/sck-host-capacity.service" | sudo tee "$installed" >/dev/null
+  printf 'ExecStartPost=/usr/bin/python3 -I -B %s/systemd-fixture.py mount-sample %s /var/lib/%s\n' "$d" "$mode" "$u" |
+    sudo tee -a "$installed" >/dev/null
+  if [[ $mode == no-host ]]; then
+    printf 'InaccessiblePaths=/proc/1/mountinfo\n' | sudo tee -a "$installed" >/dev/null
+  fi
+  sudo systemctl daemon-reload
+  if ! sudo systemctl start "$u.service"; then
+    sudo journalctl --no-pager -o cat -u "$u.service"
+    return 1
+  fi
+  sudo journalctl --no-pager -o cat -u "$u.service" | grep '^isolation=github-hosted sampler='
+}
+run_mount_sample private "$other_private" /
+run_mount_sample unexpected-bind "$m/same-device" /
+run_mount_sample expected-bind "$m/same-device" "$m/same-device"
+run_mount_sample separate "$m/separate" "$m/separate"
+sudo umount -- "$m/separate"
+run_mount_sample detached "$m/separate" "$m/separate"
+run_mount_sample no-host "$other_private" /
