@@ -104,6 +104,60 @@ class ProbeTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertTrue(any("17MB FAIL" in l for l in lines))
 
+    def test_upsert_has_return_none(self):
+        # dot 复审①：不带 RETURN NONE 时 fork 返回整条大记录，响应超 8MB 读取上限会被误判失败
+        captured = []
+
+        def writer(port, auth, query, namespace=None, database=None, timeout=120):
+            captured.append(query)
+            if "UPSERT" in query:
+                return [{"status": "OK", "result": None}, {"status": "OK", "result": None}]
+            if "string::len" in query:
+                return [{"status": "OK", "result": [{"l": 1_000_000}]}]
+            return [{"status": "OK", "result": None}]
+
+        psc.probe_one_size(1, "Basic x", "ns", "db", 1_000_000, writer=writer)
+        upsert = [q for q in captured if "UPSERT" in q][0]
+        self.assertIn("RETURN NONE", upsert)
+
+    def test_cleanup_failure_fails_with_ns_name(self):
+        # dot 复审③：REMOVE NAMESPACE 失败必须判 FAIL 并打印残留 ns 名
+        original = psc.probe_one_size
+        psc.probe_one_size = lambda *a, **k: (
+            {"outcome": "written", "length": a[4]} if a[4] <= 15_000_000
+            else {"outcome": "rejected", "detail": "MutationTooLarge"})
+
+        def bad_cleaner(port, auth, query, namespace=None, database=None, timeout=30):
+            raise RuntimeError("connection reset")
+
+        try:
+            ok, lines = psc.big_value_probe(1, "Basic x", writer=fake_writer_factory([], 0)[0],
+                                            cleaner=bad_cleaner)
+        finally:
+            psc.probe_one_size = original
+        self.assertFalse(ok)
+        hit = [l for l in lines if "清理 FAIL" in l]
+        self.assertTrue(hit, lines)
+        self.assertIn("postswitch_", hit[0])
+
+    def test_cleanup_err_status_fails(self):
+        # 清理语句返回 ERR 状态（非异常）同样判 FAIL
+        original = psc.probe_one_size
+        psc.probe_one_size = lambda *a, **k: (
+            {"outcome": "written", "length": a[4]} if a[4] <= 15_000_000
+            else {"outcome": "rejected", "detail": "MutationTooLarge"})
+
+        def err_cleaner(port, auth, query, namespace=None, database=None, timeout=30):
+            return [{"status": "ERR", "result": "ns in use"}]
+
+        try:
+            ok, lines = psc.big_value_probe(1, "Basic x", writer=fake_writer_factory([], 0)[0],
+                                            cleaner=err_cleaner)
+        finally:
+            psc.probe_one_size = original
+        self.assertFalse(ok)
+        self.assertTrue(any("清理 FAIL" in l for l in lines))
+
     def test_namespace_cleaned_up(self):
         writer, calls = fake_writer_factory([], 0)
         original = psc.probe_one_size
@@ -188,6 +242,46 @@ class MainTest(unittest.TestCase):
                 self.assertEqual(rc, 0)
             finally:
                 psc.big_value_probe = original_probe
+
+    def test_precheck_failure_never_touches_db(self):
+        # dot 复审②：S1 前置失败时不得执行探针写入——writer 一次都不能被调
+        class Proc:
+            def __init__(self, rc=0, out=""):
+                self.returncode, self.stdout, self.stderr = rc, out, ""
+
+        def runner(cmd, **kw):
+            if "verify" in cmd:
+                return Proc(1, "verify failed\n")
+            return Proc(0, "")
+
+        db_calls = []
+
+        def writer(*a, **k):
+            db_calls.append(a)
+
+        import io as _io
+        opener_body = _io.BytesIO(json.dumps({"effective": True}).encode())
+
+        class FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return opener_body.getvalue()
+
+        with tempfile.TemporaryDirectory() as td:
+            env = Path(td) / "db.env"
+            env.write_text("SURREAL_USER=u\nSURREAL_PASS=p\n")
+            snippet = Path(td) / "snip.caddy"
+            snippet.write_text("reverse_proxy 127.0.0.1:18001\n")
+            rc = psc.main(["--env-file", str(env), "--snippet", str(snippet)],
+                          deps={"runner": runner, "sql": writer,
+                                "catalog_opener": lambda *a, **k: FakeResp()})
+        self.assertEqual(rc, 1)
+        self.assertEqual(db_calls, [], "前置失败时探针不应碰数据库")
 
     def test_missing_credentials_fails_fast(self):
         with tempfile.TemporaryDirectory() as td:

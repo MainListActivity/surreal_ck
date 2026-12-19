@@ -147,7 +147,7 @@ def big_value_expr(size):
 def probe_one_size(port, auth, ns, db, size, writer=sql):
     expr = big_value_expr(size)
     query = (f"LET $c = string::repeat('x', 1000000);"
-             f"UPSERT probe:big SET v = {expr};")
+             f"UPSERT probe:big SET v = {expr} RETURN NONE;")
     try:
         results = writer(port, auth, query, namespace=ns, database=db, timeout=180)
     except Exception as e:
@@ -155,10 +155,18 @@ def probe_one_size(port, auth, ns, db, size, writer=sql):
     write = results[-1] if results else {}
     if write.get("status") != "OK":
         return {"outcome": "rejected", "detail": str(write.get("result"))[:200]}
-    back = writer(port, auth, "SELECT string::len(v) AS l FROM probe:big;",
-                  namespace=ns, database=db, timeout=180)
-    got = (back[0].get("result") or [{}])[0].get("l")
-    return {"outcome": "written", "length": got}
+    try:
+        back = writer(port, auth, "SELECT string::len(v) AS l FROM probe:big;",
+                      namespace=ns, database=db, timeout=180)
+    except Exception as e:
+        return {"outcome": "error", "detail": f"读回异常: {str(e)[:160]}"}
+    head = back[0] if back else {}
+    if head.get("status") != "OK":
+        return {"outcome": "error", "detail": f"读回失败: {str(head.get('result'))[:160]}"}
+    rows = head.get("result") or []
+    if not rows or not isinstance(rows[0], dict):
+        return {"outcome": "error", "detail": f"读回结果异常: {str(rows)[:160]}"}
+    return {"outcome": "written", "length": rows[0].get("l")}
 
 
 def big_value_probe(port, auth, sizes=(1, 9, 15, 17), writer=sql, cleaner=None):
@@ -167,6 +175,7 @@ def big_value_probe(port, auth, sizes=(1, 9, 15, 17), writer=sql, cleaner=None):
     db = "probe"
     lines = []
     ok = True
+    cleanup_ok = True
     try:
         # DEFINE DATABASE 需要 ns 上下文；USE 只带 NS 不会建库（executor.rs 实证）
         writer(port, auth, f"DEFINE NAMESPACE {quote(ns)}; USE NS {quote(ns)}; DEFINE DATABASE {quote(db)};",
@@ -189,9 +198,15 @@ def big_value_probe(port, auth, sizes=(1, 9, 15, 17), writer=sql, cleaner=None):
             lines.append(f"  {must_reject}MB FAIL: 期望预检拒绝，实际 {r}")
     finally:
         try:
-            (cleaner or writer)(port, auth, f"REMOVE NAMESPACE {quote(ns)};", timeout=30)
+            results = (cleaner or writer)(port, auth, f"REMOVE NAMESPACE {quote(ns)};", timeout=30)
+            if any(r.get("status") != "OK" for r in results if isinstance(r, dict)):
+                cleanup_ok = False
         except Exception as e:
-            lines.append(f"  警告: 临时 ns {ns} 清理失败: {str(e)[:80]}——需手工 REMOVE")
+            cleanup_ok = False
+            lines.append(f"  清理异常: {str(e)[:80]}")
+        if not cleanup_ok:
+            ok = False
+            lines.append(f"  清理 FAIL: 临时 ns `{ns}` 可能残留——人工核对后 REMOVE NAMESPACE `{ns}`;")
     return ok, lines
 
 
@@ -269,21 +284,25 @@ def main(argv=None, *, deps=None):
         except Exception as e:
             print(f"S2 跳过: {e}")
 
-    print("\n== S3 大值探针 ==")
-    sizes = tuple(int(s) for s in args.sizes.split(","))
-    ok, lines = big_value_probe(port, auth, sizes=sizes, writer=writer)
-    print("\n".join(lines))
-    print("S3:", "PASS" if ok else "FAIL")
-    if not ok:
-        failures.append("big-value")
-
-    if args.rows_pre:
-        print("\n== S4 rows diff ==")
-        ok, output = rows_diff(args.rows_pre, rowcount=args.rowcount, runner=runner)
-        print(output.rstrip()[-2000:])
-        print("S4 diff 执行:", "PASS" if ok else "FAIL")
+    # 前置（S1）不通过就不碰数据库——探针的写入库行为会掩盖/加重待查的异常状态
+    if failures:
+        print("\n前置检查未通过——跳过 S3/S4，不碰数据库")
+    else:
+        print("\n== S3 大值探针 ==")
+        sizes = tuple(int(s) for s in args.sizes.split(","))
+        ok, lines = big_value_probe(port, auth, sizes=sizes, writer=writer)
+        print("\n".join(lines))
+        print("S3:", "PASS" if ok else "FAIL")
         if not ok:
-            failures.append("rows-diff")
+            failures.append("big-value")
+
+        if args.rows_pre:
+            print("\n== S4 rows diff ==")
+            ok, output = rows_diff(args.rows_pre, rowcount=args.rowcount, runner=runner)
+            print(output.rstrip()[-2000:])
+            print("S4 diff 执行:", "PASS" if ok else "FAIL")
+            if not ok:
+                failures.append("rows-diff")
 
     print()
     if failures:

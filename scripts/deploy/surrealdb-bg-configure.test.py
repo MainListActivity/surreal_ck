@@ -114,6 +114,13 @@ class Tests(unittest.TestCase):
         text = (self.out / "green.extra.env").read_text()
         self.assertIn("SURREAL_TIKV_GRPC_MAX_ENCODING_MESSAGE_SIZE=16777216", text)
 
+    def test_decoding_injected_when_dropin_lacks_it(self):
+        # UPSERT 大值有读旧值路径、大值读回走 decode——默认 4MiB 时 9MB 读回即
+        # gRPC decode 失败（演练机实证）；必须与 ENCODING/MUTATION 同值兜底。
+        self.configure("green")
+        text = (self.out / "green.extra.env").read_text()
+        self.assertIn("SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE=16777216", text)
+
     def test_mutation_limit_injected_when_dropin_lacks_it(self):
         # v3 引入的单 mutation 预检默认 8MiB——不注入会把生产 15MB 级单值写入打回；
         # 必须与 ENCODING 上限同值兜底（16777216）。
