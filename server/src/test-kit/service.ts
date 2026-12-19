@@ -27,7 +27,7 @@ import { setTrialEligibility } from "../workspaces/pro-trial-store";
 import { renewSubjectTransaction } from "./renewal-transaction";
 import { computeTestSubjectPreflight, lookupSubjectsByEmail } from "../test-subjects/preflight";
 import { purgeResidueAlertsEnabled } from "../test-subjects/purge-residue-patrol";
-import { bestEffortDisableIdpUser, markTestSubjectPurgeFailure, markTestSubjectPurgeStep, PurgeIncompleteTransientError, purgeFailedTestKitInvitation, purgeTestSubject, purgeTestWorkspace, scrubWorkspaceUserRows, type TestSubjectPurgeStep, type TestSubjectReaperDeps } from "../test-subjects/reaper";
+import { bestEffortDisableIdpUser, preflightLegacyPurgeWorkspaces, PurgeIncompleteTransientError, purgeFailedTestKitInvitation, purgeTestSubject, purgeTestWorkspace, scrubWorkspaceUserRows, type TestSubjectReaperDeps } from "../test-subjects/reaper";
 import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { dateTimeTimestamp } from "../db/surreal-values";
 import { DEFAULT_TEST_SUBJECT_QUOTA_PLAN_REVISION } from "../env";
@@ -686,36 +686,27 @@ export class TestKitService {
         const preservedBefore = await hasPreserveIdpAudit(db, subject);
         const preserveIdp = preserveRequested || preservedBefore;
         const deps = await this.deps.reaperDeps();
-        const idpDisabled = preserveIdp
-          ? false
-          : purged.status === "failed" && purged.test_kit_managed === true
-            ? purged.test_kit_cancel_state === "disabled"
-            : await bestEffortDisableIdpUser(deps, subject);
-        // 补扫幽灵成员行（老板拍板 2026-12-12）：老账号首次 purge 时 scrub 尚未存在，
-        // 成员索引行又随主体删除、成员关系不可考——只能按 workspace 表全量枚举库
-        // （有界：一库一条 UPDATE，只命中该 subject/email 的行）补扫。重复补扫天然
-        // 幂等：行已标记则 WHERE 命中为零，scrubbed=0 即无残留的实证。
-        const email = typeof purged.email === "string" && purged.email.length > 0 ? purged.email.toLowerCase() : null;
-        const dbNames = rows(await db.query(`SELECT VALUE db_name FROM workspace;`))
-          .map((row) => String(row ?? ""))
-          .filter((name) => name.length > 0);
-        const userRowsScrubbed = await scrubWorkspaceUserRows(deps, dbNames, subject, email);
-        // 补清路径（Emmy 审计缺口 2026-12-15）：老账号首次 purge 时外成员栅栏可能把
-        // 残留库 skipped（如 NONE-subject 邀请行判定收紧前的产物），而 alreadyPurged
-        // 分支此前根本不再扫描——残留库永远没人清。重复 purge 时按 owner+本 agent 来源
-        // 补扫一遍，purgeTestWorkspace 幂等：已删的不存在即返回 purged 但计数无意义——
-        // 只统计实际还存在并被处理/跳过的库。
-        let workspacesPurged = 0;
-        let workspacesSkipped = 0;
+        // 旧回执只授权原 agent 补扫同来源残库；遇阻时不禁用 IdP、不改任何成员或标记。
         const residual = rows(await db.query(
-          `SELECT VALUE id FROM workspace WHERE owner_subject = $subject AND test_origin = $origin;`,
+          `SELECT VALUE id FROM workspace WHERE owner_subject=$subject AND test_origin=$origin LIMIT 65;`,
           { subject, origin: TestKitService.originFor(actor.subject) },
-        ));
-        for (const ref of residual) {
-          const outcome = await purgeTestWorkspace(deps, String(ref));
-          if (outcome === "purged") workspacesPurged += 1;
-          else workspacesSkipped += 1;
+        )).map(String);
+        const holds=await preflightLegacyPurgeWorkspaces(deps,residual);
+        if(holds.length) return {subject,alreadyPurged:true,workspacesPurged:0,workspacesSkipped:holds.length,
+          skipReason:holds[0],idpDisabled:false,userRowsScrubbed:0};
+        let workspacesPurged=0;
+        for(const ref of residual){
+          const outcome=await purgeTestWorkspace(deps,ref);
+          if(outcome!=="purged") return {subject,alreadyPurged:true,workspacesPurged,workspacesSkipped:1,
+            skipReason:outcome==="transient"?"transient":"workspace_changed",idpDisabled:false,userRowsScrubbed:0};
+          workspacesPurged++;
         }
+        const workspacesSkipped=0;
+        const idpDisabled=preserveIdp?false:purged.status==="failed"&&purged.test_kit_managed===true
+          ? purged.test_kit_cancel_state==="disabled" : await bestEffortDisableIdpUser(deps,subject);
+        const email=typeof purged.email==="string"&&purged.email.length>0 ? purged.email.toLowerCase():null;
+        const dbNames=rows(await db.query(`SELECT VALUE db_name FROM workspace;`)).map(String).filter(Boolean);
+        const userRowsScrubbed=await scrubWorkspaceUserRows(deps,dbNames,subject,email);
         const idpStatus = preserveIdp ? await this.idpStatusFor(email, subject) : null;
         return { subject, alreadyPurged: true, workspacesPurged, workspacesSkipped, idpDisabled, userRowsScrubbed, ...(preserveIdp ? { idpPreserved: true, idpStatus } : {}) };
       }
@@ -737,84 +728,19 @@ export class TestKitService {
       protectedEmails: [...this.protectedEmails],
       allowProtectedPurge: force,
     };
-    // 持久「清理中」标记（老板终裁 2026-12-11）：purge 的第一步就打 purge_in_progress——
-    // 不自动过期、失败保留、重试幂等；续期事务见到即拒。老板裁决：清理一旦开始只能
-    // 继续直到完成，没有中止动作，卡住就重调本方法（幂等）。purge 成功会删除主体行，
-    // 标记随行消亡。
-    let purgeStep: TestSubjectPurgeStep = "mark";
     try {
-      if (preserveRequested && preserveDomain) {
-        await db.query(
-          `INSERT IGNORE INTO test_subject_purge_audit {
-            subject: $subject, actor_subject: $actor, action: "idp_user_preserved",
-            email_domain: $domain, idempotency_key: $key
-          };`,
-          { subject, actor: actor.subject, domain: preserveDomain, key: `purge-preserve-idp:${subject}` },
-        );
-      }
-      await markTestSubjectPurgeStep(db, subject, purgeStep);
-      // 轮换语义（老板终裁 2026-12-12）：清理不再以 IdP 禁用为闸——数据清干净后登录进去
-      // 也没有任何工作区可进；禁用只是末尾的尽力加分项（受限禁用路径可用才生效），
-      // 失败/无来源标记一律跳过并如实返回 idpDisabled:false。
-      // 先打清理标记（purgeTestSubject 末尾也会打）：中途失败也不会被对账登记回来。
-      if (row.email) {
-        purgeStep = "invitation";
-        await markTestSubjectPurgeStep(db, subject, purgeStep);
-        await db.query(
-          `UPDATE ops_invitation SET test_kit_purged_at = time::now() WHERE idempotency_key = $key
-           AND (test_kit_managed = NONE OR test_kit_managed = false OR status = "completed");`,
-          { key: testKitInviteKey(row.email) },
-        );
-      }
-      // 只删该账号自己拥有的 workspace；它被加入的别人的测试 workspace 只摘成员索引（purgeTestSubject）。
-      purgeStep = "workspace_purge";
-      await markTestSubjectPurgeStep(db, subject, purgeStep);
-      const workspaces = rows(await db.query(`SELECT VALUE id FROM workspace WHERE owner_subject = $subject;`, { subject }));
-      let workspacesPurged = 0;
-      let workspacesSkipped = 0;
-      let transient = 0;
-      for (const ref of workspaces) {
-        const outcome = await purgeTestWorkspace(deps, String(ref));
-        if (outcome === "purged") workspacesPurged += 1;
-        else if (outcome === "transient") transient += 1;
-        else workspacesSkipped += 1;
-      }
-      // 暂态跳过即未完成（dot 复核）：provisioning 库随后会转 active——
-      // 主体行与清理标记必须保留，报可重试错误而不是完成；重调本方法即为继续清理。
-      if (transient > 0) {
-        throw new TestKitError(
-          "purge_incomplete_transient",
-          `${transient} 个 workspace 仍在 provisioning/provisioning_error 暂态，清理未完成；`
-          + "主体与清理标记保留，待其转 active 后重调清理（幂等）即可收净",
-          true,
-        );
-      }
-      let idpDisabled = false;
-      let userRowsScrubbed = 0;
-      try {
-        purgeStep = "subject_purge";
-        await markTestSubjectPurgeStep(db, subject, purgeStep);
-        const outcome = await purgeTestSubject(deps, subject, preserveIdpUser ? { skipIdpDisable: true } : undefined);
-        idpDisabled = outcome.idpDisabled;
-        userRowsScrubbed = outcome.userRowsScrubbed;
-      } catch (error) {
-        // 收尾第二遍扫描命中暂态（卡在两遍扫描之间登记的库）：同第一遍口径——
-        // 主体与清理标记保留，报可重试错误而不是完成。
-        if (error instanceof PurgeIncompleteTransientError) {
-          throw new TestKitError(
-            "purge_incomplete_transient",
-            `${error.transientCount} 个 workspace 在收尾扫描时仍在 provisioning/provisioning_error 暂态，清理未完成；`
-            + "主体与清理标记保留，待其转 active 后重调清理（幂等）即可收净",
-            true,
-          );
-        }
-        throw error;
-      }
-      // 主体行删除即终结——purge_in_progress 标记随行消亡。
-      const idpStatus = preserveIdpUser ? await this.idpStatusFor(row.email, subject) : null;
-      return { subject, workspacesPurged, workspacesSkipped, idpDisabled, userRowsScrubbed, ...(force ? { protectedForced: true } : {}), ...(preserveIdpUser ? { idpPreserved: true, idpStatus } : {}) };
-    } catch (error) {
-      await markTestSubjectPurgeFailure(db, subject, purgeStep, error).catch(() => {});
+      const result=await purgeTestSubject(deps,subject,{
+        skipIdpDisable:preserveIdpUser,
+        ...(preserveRequested&&preserveDomain ? {preserveAudit:{actor:actor.subject,domain:preserveDomain}} : {}),
+      });
+      if(result.skipReason==="transient") throw new TestKitError(
+        "purge_incomplete_transient","存在开通中的工作区；未改标记、登记或工作区，待开通完成后重试",true);
+      const idpStatus=preserveIdpUser&&!result.skipReason ? await this.idpStatusFor(row.email,subject) : null;
+      return {subject,...result,...(force&&!result.skipReason?{protectedForced:true}:{}),
+        ...(preserveIdpUser?{idpPreserved:true,idpStatus}:{})};
+    } catch(error) {
+      if(error instanceof PurgeIncompleteTransientError) throw new TestKitError(
+        "purge_incomplete_transient","清理中发现暂态工作区，保留登记与清单，未写完成回执；待开通完成后重试",true);
       throw error;
     }
   }
@@ -1072,6 +998,7 @@ export class TestKitService {
   private async register(actor: TestKitActor, db: Queryable, subject: string, email: string, expiresAt: Date): Promise<void> {
     const origin = TestKitService.originFor(actor.subject);
     const existing = await findTestSubject(db, subject);
+    if (existing?.purge_in_progress) throw new TestKitError("purge_in_progress", "清理进行中，不补登记", true);
     if (existing && existing.origin !== origin) throw new TestKitError("not_owned", "该账号已由他处登记为测试主体");
     const preflight = await computeTestSubjectPreflight(db, subject);
     if (!existing) {

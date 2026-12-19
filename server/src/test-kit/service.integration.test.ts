@@ -1539,19 +1539,156 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     expect(await codeOf(kit().renew(AGENT, { subject: "sub-order2" }))).toBe("not_found");
   });
 
-  localTest("暂态跳过不报完成（dot 复核）：provisioning → 续期被拒 → 转 active → 再清理收净", async () => {
+  localTest("有外部成员：一批两库全部保留，邀请与登记按原值不动",async()=>{
+    await kit().provision(AGENT,provisionArgs("whole-foreign"));
+    const subject="sub-whole-foreign";
+    await db!.query(`
+      DEFINE DATABASE IF NOT EXISTS ws_kit_foreign_second;
+      CREATE workspace:foreign_second SET slug="kit-foreign-second",name="Foreign-safe",owner_subject=$subject,db_name="ws_kit_foreign_second",status="active";
+      CREATE user_workspace_index:built_fixture SET db_name="ws_kit_foreign_second",workspace=workspace:foreign_second,
+        subject="fixture-outside-this-kit",role="participant";
+    `,{subject});
+    const before=await q(`SELECT * FROM test_subject WHERE subject=$subject;`,{subject});
+    const beforeInvite=await q(`SELECT * FROM ops_invitation WHERE idp_user_id=$subject;`,{subject});
+    const out=await kit().purge(AGENT,{subject,confirm:`purge ${subject}`});
+    expect(out).toMatchObject({workspacesPurged:0,workspacesSkipped:1,skipReason:"foreign_members",idpDisabled:false});
+    expect(await databases()).toContain("ws_kit_whole_foreign");
+    expect(await databases()).toContain("ws_kit_foreign_second");
+    expect(await q(`SELECT * FROM test_subject WHERE subject=$subject;`,{subject})).toEqual(before);
+    expect(await q(`SELECT * FROM ops_invitation WHERE idp_user_id=$subject;`,{subject})).toEqual(beforeInvite);
+    expect(await q(`SELECT VALUE status FROM workspace WHERE owner_subject=$subject ORDER BY status;`,{subject})).toEqual(["active","active"]);
+    await db!.query("DELETE user_workspace_index:built_fixture;");
+    const finish=await kit().purge(AGENT,{subject,confirm:`purge ${subject}`});
+    expect(finish).toMatchObject({workspacesPurged:2,workspacesSkipped:0});
+    expect(await q(`SELECT id FROM test_subject WHERE subject=$subject;`,{subject})).toEqual([]);
+  });
+
+  localTest("预检后有外部成员加入：数据库事务拒绝认领，邀请与登记零写", async()=>{
+    await kit().provision(AGENT,provisionArgs("claim-race"));
+    const subject="sub-claim-race", base=queryClient();
+    const {purgeTestSubject}=await import("../test-subjects/reaper");
+    let raced=false, dropped=false;
+    const result=await codeOf(purgeTestSubject({
+      systemDb:{query:async(sql,params)=>{
+        if(!raced&&sql.includes("LET $indexes=")){
+          raced=true;
+          await db!.query(`CREATE user_workspace_index:race_a SET subject="foreign-after-read",db_name="ws_kit_claim_race",
+            workspace=(SELECT VALUE id FROM ONLY workspace WHERE owner_subject=$subject LIMIT 1),role="participant";`,{subject});
+        }
+        return base.query(sql,params);
+      }},
+      dropDatabase:async()=>{dropped=true;},log:()=>{},
+    },subject));
+    expect(raced).toBe(true);
+    expect(result).not.toBeNull();
+    expect(dropped).toBe(false);
+    expect(await q(`SELECT id FROM test_subject WHERE subject=$subject AND (purge_manifest!=NONE OR purge_in_progress=true);`,{subject})).toEqual([]);
+    expect(await q(`SELECT id FROM ops_invitation WHERE idp_user_id=$subject AND test_kit_purged_at!=NONE;`,{subject})).toEqual([]);
+    await db!.query("DELETE user_workspace_index:race_a;");
+    await kit().purge(AGENT,{subject,confirm:`purge ${subject}`});
+  });
+
+
+  localTest("失败邀请没有登记：认领前新增外部成员，拒绝后仍不补登记、不标完成", async()=>{
+    const input=provisionArgs("failed-claim-race");
+    await kit().provision(AGENT,input);
+    const subject="sub-failed-claim-race",key=testKitInviteKey(input.email),base=queryClient();
+    await db!.query(`UPDATE ops_invitation SET status="failed",error_code="isolated-failure",
+      test_kit_cancellation_token="only-a-fixture" WHERE idempotency_key=$key;
+      DELETE test_subject WHERE subject=$subject;`,{key,subject});
+    const before=await q("SELECT * FROM ops_invitation WHERE idempotency_key=$key;",{key});
+    let raced=false,dropped=false,cancelled=false;
+    const {purgeFailedTestKitInvitation}=await import("../test-subjects/reaper");
+    const out=await purgeFailedTestKitInvitation({
+      systemDb:{query:async(sql,params)=>{
+        if(!raced&&sql.includes("LET $indexes=")){
+          raced=true;
+          await db!.query(`CREATE user_workspace_index:failed_claim_race SET subject="foreign-after-read",db_name="ws_kit_failed_claim_race",
+            workspace=(SELECT VALUE id FROM ONLY workspace WHERE owner_subject=$subject LIMIT 1),role="participant";`,{subject});
+        }
+        return base.query(sql,params);
+      }},
+      dropDatabase:async()=>{dropped=true;},cancelIdpProvision:async()=>{cancelled=true;return "cancelled";},log:()=>{},
+    },key).then(()=>null,(error:unknown)=>error instanceof Error?error.message:String(error));
+    try {
+      expect(raced).toBe(true);
+      expect(String(out)).toContain("purge_preflight_changed");
+      expect(dropped).toBe(false);
+      expect(cancelled).toBe(false);
+      expect(await q("SELECT id FROM test_subject WHERE subject=$subject;",{subject})).toEqual([]);
+      expect(await q("SELECT * FROM ops_invitation WHERE idempotency_key=$key;",{key})).toEqual(before);
+      expect(await databases()).toContain("ws_kit_failed_claim_race");
+    }finally{
+      await db!.query("DELETE user_workspace_index:failed_claim_race; DELETE ops_invitation WHERE idempotency_key=$key;",{key});
+    }
+  });
+
+  localTest("回执关联的物理库或索引仍存在、目录行缺失，不判完成也不拆未核属的库",async()=>{
+    const input=provisionArgs("receipt-orphan");
+    await kit().provision(AGENT,input);
+    const subject="sub-receipt-orphan",key=testKitInviteKey(input.email);
+    await db!.query("DEFINE DATABASE IF NOT EXISTS ws_unknown_receipt_orphan; UPDATE ops_invitation SET workspace_db='ws_unknown_receipt_orphan' WHERE idempotency_key=$key;",{key});
+    const before=await q("SELECT * FROM test_subject WHERE subject=$subject;",{subject});
+    const app=kit();
+    const out=await app.purge(AGENT,{subject,confirm:`purge ${subject}`});
+    expect(out).toMatchObject({workspacesPurged:0,workspacesSkipped:0,skipReason:"receipt_unverified",idpDisabled:false});
+    expect(await q("SELECT * FROM test_subject WHERE subject=$subject;",{subject})).toEqual(before);
+    expect(await q("SELECT id FROM ops_invitation WHERE idempotency_key=$key AND test_kit_purged_at=NONE;",{key})).toHaveLength(1);
+    expect(await databases()).toContain("ws_unknown_receipt_orphan");
+    expect(await databases()).toContain("ws_kit_receipt_orphan");
+    await db!.query("REMOVE DATABASE ws_unknown_receipt_orphan; UPDATE ops_invitation SET workspace_db='ws_kit_receipt_orphan' WHERE idempotency_key=$key;",{key});
+    expect(await app.purge(AGENT,{subject,confirm:`purge ${subject}`})).toMatchObject({workspacesPurged:1});
+  });
+
+  localTest("物理拆库没有成功时保持登记和原始清单，且不写邀请完成回执",async()=>{
+    await kit().provision(AGENT,provisionArgs("physical-proof"));
+    const subject="sub-physical-proof";
+    const initial=await q(`SELECT VALUE test_kit_purged_at FROM ops_invitation WHERE idp_user_id=$subject;`,{subject});
+    const fakeDrop=async()=>{};
+    await expect(await codeOf(kit(undefined,undefined,undefined,fakeDrop).purge(AGENT,{subject,confirm:`purge ${subject}`})))
+      .not.toBeNull();
+    expect(await databases()).toContain("ws_kit_physical_proof");
+    const retained=(await q(`SELECT purge_in_progress,purge_manifest,purge_attempt FROM test_subject WHERE subject=$subject;`,{subject}))[0];
+    expect(retained).toMatchObject({purge_in_progress:true,purge_manifest:[expect.objectContaining({database:"ws_kit_physical_proof"})]});
+    expect(await q(`SELECT VALUE test_kit_purged_at FROM ops_invitation WHERE idp_user_id=$subject;`,{subject})).toEqual(initial);
+    const out=await kit().purge(AGENT,{subject,confirm:`purge ${subject}`});
+    expect(out).toMatchObject({workspacesPurged:1,workspacesSkipped:0});
+    expect(await databases()).not.toContain("ws_kit_physical_proof");
+  });
+
+  localTest("最终登记删除被拒时邀请完成标记同事务回滚；解除后按原清单续跑", async()=>{
+    await kit().provision(AGENT,provisionArgs("atomic-finish"));
+    const subject="sub-atomic-finish";
+    await q(`DEFINE EVENT purge_finish_fixture ON TABLE test_subject
+      WHEN $event="DELETE" AND $before.subject="sub-atomic-finish" THEN { THROW "finish-fixture"; };`);
+    const go=()=>kit().purge(AGENT,{subject,confirm:`purge ${subject}`});
+    try {
+      expect(await codeOf(go())).not.toBeNull();
+      expect(await databases()).not.toContain("ws_kit_atomic_finish");
+      expect(await q(`SELECT VALUE purge_in_progress FROM test_subject WHERE subject=$subject;`,{subject})).toEqual([true]);
+      expect(await q(`SELECT id FROM ops_invitation WHERE idp_user_id=$subject AND test_kit_purged_at!=NONE;`,{subject})).toEqual([]);
+    } finally {
+      await q("REMOVE EVENT purge_finish_fixture ON TABLE test_subject;");
+    }
+    await go();
+    expect(await q(`SELECT id FROM test_subject WHERE subject=$subject;`,{subject})).toEqual([]);
+    expect(await q(`SELECT id FROM ops_invitation WHERE idp_user_id=$subject AND test_kit_purged_at!=NONE;`,{subject})).toHaveLength(1);
+  });
+
+
+  localTest("暂态跳过不报完成（dot 复核）：初始 provisioning 时零写入，转 active 后再清理", async () => {
     await kit().provision(AGENT, provisionArgs("transient1"));
     // 把名下 workspace 打成 provisioning 暂态（模拟开通未完成）
     await db!.query(`UPDATE workspace SET status = "provisioning" WHERE owner_subject = "sub-transient1";`);
     // 首次清理：遇暂态 → 可重试错误，不报完成
     const code = await codeOf(kit().purge(AGENT, { subject: "sub-transient1", confirm: "purge sub-transient1" }));
     expect(code).toBe("purge_incomplete_transient");
-    // 主体行与清理标记都保留——续期见到标记仍被拒
+    // 已登记主体不变，不写清理标记或邀请完成时间
     const subjectAlive = await q(`SELECT VALUE subject FROM test_subject WHERE subject = "sub-transient1";`);
     expect(subjectAlive).toEqual(["sub-transient1"]);
     const mark = await q(`SELECT VALUE purge_in_progress FROM test_subject WHERE subject = "sub-transient1";`);
-    expect(mark).toEqual([true]);
-    expect(await codeOf(kit().renew(AGENT, { subject: "sub-transient1" }))).toBe("purge_in_progress");
+    expect(mark).not.toContain(true);
+    expect(await q(`SELECT id FROM ops_invitation WHERE idp_user_id="sub-transient1" AND test_kit_purged_at!=NONE;`)).toEqual([]);
     // 库此时仍在（未删）
     expect(await databases()).toContain("ws_kit_transient1");
     // 转 active 后再清理：库和主体都删净

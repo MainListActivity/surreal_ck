@@ -22,10 +22,17 @@ function fakeDb(seed: { sql: string; rows?: Record<string, unknown>[] }[] = []) 
   const tables = new Map<string, Record<string, unknown>[]>();
   const db: Queryable = {
     async query(sql: string, params: Record<string, unknown> = {}) {
+      if (sql.trimStart().startsWith("BEGIN")) {writes.push({sql,params});return [[]];}
       for (const rule of seed) {
         if (sql.includes(rule.sql)) return [rule.rows ?? []];
       }
-      if (/^(INSERT|UPDATE|DELETE|CREATE|REMOVE)/.test(sql.trim())) {
+      if (sql.startsWith("RETURN (INFO FOR NS)") || sql.startsWith("RETURN array::len((SELECT id FROM user_workspace_index"))
+        return [true];
+      if(sql.includes("UPDATE $rid SET purge_attempt_until")) {
+        writes.push({sql,params});
+        return [[{id:"test_subject:fixture"}]];
+      }
+      if (/^(BEGIN|INSERT|UPDATE|DELETE|CREATE|REMOVE)/.test(sql.trim())) {
         writes.push({ sql, params });
         // test_subject upsert 后 findTestSubject 读回
         if (sql.includes("INSERT INTO test_subject")) {
@@ -192,10 +199,10 @@ describe("GET /api/ops/test-subjects", () => {
 describe("DELETE /api/ops/test-subjects/:subject", () => {
   test("清除 workspace 与 operator 并删除 test_subject", async () => {
     const { db, writes } = fakeDb([
-      { sql: "SELECT subject, email, origin FROM test_subject", rows: [{ subject: "s1" }] },
-      { sql: "SELECT subject, email FROM user_workspace_index", rows: [{ subject: "s1" }] },
-      { sql: "VALUE workspace FROM user_workspace_index", rows: [{ workspace: "workspace:w1" }] },
-      { sql: "FROM workspace WHERE id", rows: [{ id: "workspace:w1", slug: "w1", db_name: "db1", owner_subject: "s1", test_origin: null }] },
+      { sql: "FROM test_subject", rows: [{ id:"test_subject:s1",subject: "s1" }] },
+      { sql: "FROM user_workspace_index WHERE workspace =", rows: [{ id:"test_subject:s1",subject: "s1" }] },
+      { sql: "SELECT id, db_name FROM workspace WHERE owner_subject", rows: [{ id: "workspace:w1", db_name: "ws_unit_test" }] },
+      { sql: "FROM workspace WHERE id", rows: [{ id: "workspace:w1", slug: "w1", db_name: "ws_unit_test", owner_subject: "s1", test_origin: null }] },
     ]);
     const dropped: string[] = [];
     const app = createOpsTestSubjectsRoutes({
@@ -205,17 +212,17 @@ describe("DELETE /api/ops/test-subjects/:subject", () => {
     });
     const res = await app.request("/api/ops/test-subjects/s1", { method: "DELETE" });
     expect(res.status).toBe(200);
-    expect(dropped).toEqual(["db1"]);
+    expect(dropped).toEqual(["ws_unit_test"]);
     expect(writes.some((w) => w.sql.includes("DELETE workspace WHERE id"))).toBe(true);
-    expect(writes.some((w) => w.sql.includes("DELETE test_subject"))).toBe(true);
+    expect(writes.some((w) => w.sql.includes("DELETE $rid"))).toBe(true);
   });
 
-  test("含非测试成员的 workspace 跳过不删", async () => {
-    const { db } = fakeDb([
-      { sql: "SELECT subject, email, origin FROM test_subject", rows: [{ subject: "s1" }] },
-      { sql: "SELECT subject, email FROM user_workspace_index", rows: [{ subject: "s1" }, { subject: "normal_user" }] },
-      { sql: "VALUE workspace FROM user_workspace_index", rows: [{ workspace: "workspace:w1" }] },
-      { sql: "FROM workspace WHERE id", rows: [{ id: "workspace:w1", slug: "w1", db_name: "db1", owner_subject: "s1", test_origin: null }] },
+  test("含非测试成员的 workspace 跳过，全程零写", async () => {
+    const { db,writes } = fakeDb([
+      { sql: "FROM test_subject", rows: [{ id:"test_subject:s1",subject: "s1" }] },
+      { sql: "FROM user_workspace_index WHERE workspace =", rows: [{ id:"test_subject:s1",subject: "s1" }, { subject: "normal_user" }] },
+      { sql: "SELECT id, db_name FROM workspace WHERE owner_subject", rows: [{ id: "workspace:w1", db_name: "ws_unit_test" }] },
+      { sql: "FROM workspace WHERE id", rows: [{ id: "workspace:w1", slug: "w1", db_name: "ws_unit_test", owner_subject: "s1", test_origin: null }] },
     ]);
     const dropped: string[] = [];
     const app = createOpsTestSubjectsRoutes({
@@ -224,17 +231,18 @@ describe("DELETE /api/ops/test-subjects/:subject", () => {
       dropDatabase: async (name) => { dropped.push(name); },
     });
     const res = await app.request("/api/ops/test-subjects/s1", { method: "DELETE" });
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(409);
     const body = await res.json();
-    expect(body.workspacesSkipped).toBe(1);
+    expect(body).toMatchObject({workspacesSkipped:1,workspacesPurged:0,skipReason:"foreign_members"});
     expect(dropped).toEqual([]);
+    expect(writes).toEqual([]);
   });
   test("受保护夹具默认 409，显式 force=true 才删除", async () => {
     const previous = env.TEST_KIT_PROTECTED_EMAILS;
     overrideEnv({ TEST_KIT_PROTECTED_EMAILS: ["qa-synth-monitor@qa.maplayer.top"] });
     try {
       const fixture = () => fakeDb([
-        { sql: "FROM test_subject WHERE subject", rows: [{ subject: "s-protected", email: "qa-synth-monitor@qa.maplayer.top", expires_at: FUTURE, origin: "test-kit:agent-1" }] },
+        { sql: "FROM test_subject", rows: [{ id:"test_subject:s-protected",subject: "s-protected", email: "qa-synth-monitor@qa.maplayer.top", expires_at: FUTURE, origin: "test-kit:agent-1" }] },
       ]);
       const blockedFixture = fixture();
       const blockedDropped: string[] = [];
@@ -257,7 +265,7 @@ describe("DELETE /api/ops/test-subjects/:subject", () => {
       });
       const forced = await forcedApp.request("/api/ops/test-subjects/s-protected?force=true", { method: "DELETE" });
       expect(forced.status).toBe(200);
-      expect(forcedFixture.writes.some((w) => w.sql.includes("DELETE test_subject"))).toBe(true);
+      expect(forcedFixture.writes.some((w) => w.sql.includes("DELETE $rid"))).toBe(true);
     } finally {
       overrideEnv({ TEST_KIT_PROTECTED_EMAILS: previous });
     }

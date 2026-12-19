@@ -7,7 +7,7 @@ import { DateTime, StringRecordId } from "surrealdb";
 import type { Queryable } from "./store";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { IdpAdminError } from "../invitations/idp-admin-client";
-import { runningTestKitProvisions, TEST_KIT_STALE_MS } from "../test-kit/provision-state";
+import { runningTestKitProvisions, TEST_KIT_STALE_MS, testKitInviteKey } from "../test-kit/provision-state";
 import { INVITE_PROVISIONING_CONFLICT, INVITE_PROVISIONING_REPAIR } from "../workspaces/provisioning-conflict";
 import { sendCompanyOpsAlert } from "../ops-alert/ops-alert";
 import { env } from "../env";
@@ -111,6 +111,7 @@ export interface TestSubjectReaperDeps {
 
 interface ExpiredWorkspaceRow {
   id: string;
+  hosted_retention_hold?: boolean;
   slug: string;
   db_name: string;
   owner_subject: string;
@@ -123,71 +124,80 @@ function firstArray(result: unknown): Record<string, unknown>[] {
   return result[0] as Record<string, unknown>[];
 }
 
-/**
- * 删除一个测试 workspace：安全栅栏 → REMOVE DATABASE → 清理 _system 引用行 → 删 workspace 行。
- * 若 workspace 存在任何「不在未到期 test_subject」的成员，跳过并告警。
- */
-export async function purgeTestWorkspace(
-  deps: TestSubjectReaperDeps,
-  workspaceId: string,
-): Promise<"purged" | "skipped" | "transient"> {
-  const log = deps.log ?? defaultLog;
+export type WorkspacePurgeHold = "foreign_members" | "retention" | "transient";
+function checkedRows(result: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(result) || result.length !== 1 || !Array.isArray(result[0])
+      || result[0].some((row: unknown) => !row || typeof row !== "object" || Array.isArray(row))) {
+    throw new Error("purge_preflight_unavailable");
+  }
+  return result[0] as Record<string, unknown>[];
+}
 
+/** 只读预检；全批通过后才允许认领；实际拆除前再查。 */
+async function inspectWorkspacePurge(deps: TestSubjectReaperDeps, workspaceId: string, pendingKitOwner?: string):
+Promise<{ row?: ExpiredWorkspaceRow; hold?: WorkspacePurgeHold; members?:Record<string,unknown>[] }> {
   const wid = new StringRecordId(workspaceId);
-  const members = firstArray(await deps.systemDb.query(
-    `SELECT subject, email FROM user_workspace_index WHERE workspace = $wid;`,
+  const found = checkedRows(await deps.systemDb.query(
+    `SELECT id, slug, db_name, owner_subject, test_origin, status, hosted_retention_hold FROM workspace WHERE id = $wid LIMIT 1;`,
     { wid },
+  ))[0];
+  if (!found) return {};
+  const row = found as unknown as ExpiredWorkspaceRow;
+  if (row.status === "provisioning" || row.status === "provisioning_error") return { row, hold: "transient" };
+  if (found.hosted_retention_hold === true || checkedRows(await deps.systemDb.query(
+    `SELECT id FROM privacy_request WHERE exit_workspace = $wid LIMIT 1;`, { wid },
+  )).length) return { row, hold: "retention" };
+  const members = checkedRows(await deps.systemDb.query(
+    `SELECT id, subject, email, idp_user_id, role FROM user_workspace_index WHERE workspace = $wid;`,{ wid },
   ));
-  const testRows = firstArray(await deps.systemDb.query(
-    `SELECT subject, email, origin FROM test_subject;`,
-  ));
-  const testSubjects = new Set(testRows.map((row) => String(row.subject)));
-  // 只信任测试物料自助开出的账号邮箱（来自 IdP）；运营登记时手填的邮箱不参与 NONE 行判定。
-  const testEmails = new Set(testRows
-    .filter((row) => typeof row.origin === "string" && row.origin.startsWith("test-kit:"))
-    .map((row) => typeof row.email === "string" ? row.email.toLowerCase() : "")
-    .filter((email) => email.length > 0));
-  // 预加入未登录的成员索引 subject 为 NONE：其邮箱属于测试物料账号时同样视为测试成员；
-  // 邮箱连 IdP 用户都不是（邀请发出后账号被删/从未开出）时视为可清理残留（Emmy 审计
-  // 缺口 2026-12-15：owner 已 purge 的工作区里 NONE 行永远把它们算成 foreignMembers，
-  // 库只能靠人工 teardown）。IdP 查询缺失/出错一律按外部成员保守处理。
-  const foreignMembers: string[] = [];
-  for (const row of members) {
-    if (typeof row.subject === "string") {
-      if (!testSubjects.has(row.subject)) foreignMembers.push(String(row.subject));
+  const testRows = checkedRows(await deps.systemDb.query(`SELECT subject, email, origin FROM test_subject;`));
+  const protectedEmails=normalizeProtectedEmails(deps.protectedEmails);
+  const testSubjects=new Set(testRows.map(r=>String(r.subject)));
+  if (pendingKitOwner && row.owner_subject===pendingKitOwner) testSubjects.add(pendingKitOwner);
+  const protectedSubjects=new Set(testRows.filter(r=>isProtectedFixtureEmail(r.email,protectedEmails)).map(r=>String(r.subject)));
+  const testEmails=new Set(testRows.filter(r=>typeof r.origin==="string"&&r.origin.startsWith("test-kit:"))
+    .map(r=>typeof r.email==="string"?r.email.toLowerCase():"").filter(Boolean));
+  for (const member of members) {
+    if (typeof member.subject==="string") {
+      if (protectedSubjects.has(member.subject) && !(deps.allowProtectedPurge && member.subject===row.owner_subject))
+        return {row,hold:"retention"};
+      if (!testSubjects.has(member.subject)) return {row,hold:"foreign_members"};
       continue;
     }
-    const email = typeof row.email === "string" ? row.email.toLowerCase() : "";
-    if (email.length > 0 && testEmails.has(email)) continue;
-    if (email.length > 0 && deps.findIdpUserByEmail) {
-      try {
-        if ((await deps.findIdpUserByEmail(email)) == null) continue;
-      } catch {
-        // 查询失败保守按外部成员
-      }
+    const email=typeof member.email==="string"?member.email.toLowerCase():"";
+    if (email && isProtectedFixtureEmail(email,protectedEmails)) return {row,hold:"retention"};
+    if (email && testEmails.has(email)) continue;
+    if (email && deps.findIdpUserByEmail) {
+      try { if ((await deps.findIdpUserByEmail(email))==null) continue; }
+      catch { /* 查不清就保留。 */ }
     }
-    foreignMembers.push(String(row.subject ?? row.email ?? ""));
+    return {row,hold:"foreign_members"};
   }
+  return {row,members};
+}
 
-  const [workspace] = firstArray(await deps.systemDb.query(
-    `SELECT id, slug, db_name, owner_subject, test_origin, status FROM workspace WHERE id = $wid;`,
-    { wid },
-  )) as unknown as ExpiredWorkspaceRow[];
-  if (workspace === undefined) return "purged";
-  // 暂态跳过（dot 复核 2026-12-11）：provisioning/provisioning_error 与「有外部成员、
-  // 刻意保留」必须分开——暂态库随后会转 active，若当跳过处理并删掉主体行，
-  // 转 active 后再清走 alreadyPurged，遗留库永远没人清。调用方对 transient
-  // 必须保留主体与清理标记、可重试，不得报完成。
-  if (workspace.status === "provisioning" || workspace.status === "provisioning_error") {
-    return "transient";
+export async function preflightLegacyPurgeWorkspaces(deps: TestSubjectReaperDeps, refs: string[]) {
+  if (refs.length>64) throw new Error("purge_manifest_unavailable");
+  const blocked: WorkspacePurgeHold[]=[];
+  for (const ref of refs) {
+    const {hold}=await inspectWorkspacePurge(deps,ref);
+    if (hold) blocked.push(hold);
   }
+  return blocked;
+}
 
-  if (foreignMembers.length > 0) {
-    log("workspace.skip_foreign_members", {
-      slug: workspace.slug,
-      db_name: workspace.db_name,
-      foreignMemberCount: foreignMembers.length,
-    });
+/** 删除一个经核对的测试库；物理拆除与 _system 回执不是同一事务。 */
+export async function purgeTestWorkspace(deps: TestSubjectReaperDeps, workspaceId: string,
+  expected?: {database:string;owner:string}): Promise<"purged"|"skipped"|"transient"> {
+  const log=deps.log??defaultLog;
+  const wid=new StringRecordId(workspaceId);
+  const {row:workspace,hold}=await inspectWorkspacePurge(deps,workspaceId);
+  if (!workspace) return "purged";
+  if (expected && (workspace.db_name!==expected.database || workspace.owner_subject!==expected.owner))
+    throw new Error("purge_workspace_identity_changed");
+  if (hold==="transient") return "transient";
+  if (hold) {
+    log(hold==="foreign_members"?"workspace.skip_foreign_members":"workspace.skip_retention",{reason:hold});
     return "skipped";
   }
 
@@ -200,7 +210,7 @@ export async function purgeTestWorkspace(
     { wid },
   );
 
-  await teardownWorkspace(deps, wid, workspace.db_name);
+  await teardownWorkspace(deps, wid, workspace.db_name, env.CONTENT_DATABASE, "verify-test-purge");
 
   log("workspace.purged", {
     slug: workspace.slug,
@@ -219,6 +229,7 @@ export async function teardownWorkspace(
   wid: StringRecordId,
   dbName: string,
   contentDatabase = env.CONTENT_DATABASE,
+  verification?: "verify-test-purge",
 ): Promise<void> {
   await retryAtomicConflict(() => deps.systemDb.query(`
     BEGIN TRANSACTION;
@@ -233,16 +244,22 @@ export async function teardownWorkspace(
     COMMIT TRANSACTION;
   `, { wid, dbName }));
   // 归档提交后立即终止旧目录中的后台工作，直到最后删除登记为止。
-  return duringWorkspaceRemoval(dbName, () => removeArchivedWorkspace(deps, wid, dbName));
+  return duringWorkspaceRemoval(dbName, () => removeArchivedWorkspace(deps, wid, dbName, verification));
 }
 
 async function removeArchivedWorkspace(
   deps: Pick<TestSubjectReaperDeps, "systemDb" | "dropDatabase" | "log">,
   wid: StringRecordId,
   dbName: string,
+  verification?: "verify-test-purge",
 ) {
   const log = deps.log ?? defaultLog;
   await deps.dropDatabase(dbName);
+  // 已有 hosted retention / 到期任务共用拆库工具，但不改变其流程。
+  if (verification === "verify-test-purge") {
+    const gone = await deps.systemDb.query(`RETURN (INFO FOR NS).databases[$dbName] = NONE;`, { dbName });
+    if (!Array.isArray(gone) || gone[0] !== true) throw new Error("purge_database_still_present");
+  }
   // 先探测目录：缺失的可选表根本不发 DELETE（服务端报错会产生噪声日志）；
   // 缺失的必要表是控制面异常，不静默——告警后跳过（对不存在的表 DELETE 没有意义）。
   const catalogResult = await deps.systemDb.query(`RETURN (INFO FOR DB).tables;`);
@@ -272,6 +289,15 @@ async function removeArchivedWorkspace(
       continue;
     }
     await deps.systemDb.query(`DELETE ${table} WHERE ${field} = $dbName;`, { dbName });
+  }
+  if (verification === "verify-test-purge") {
+    const clean = await deps.systemDb.query(
+      `RETURN array::len((SELECT id FROM user_workspace_index WHERE workspace=$wid OR db_name=$dbName LIMIT 1))=0;`,
+      { wid, dbName },
+    );
+    if (!Array.isArray(clean) || clean[0] !== true) throw new Error("purge_workspace_index_still_present");
+    await deps.systemDb.query(`DELETE workspace WHERE id=$wid AND status='archived' AND db_name=$dbName;`, { wid, dbName });
+    return;
   }
   await deps.systemDb.query(`DELETE workspace WHERE id = $wid;`, { wid });
 }
@@ -339,135 +365,230 @@ export async function scrubWorkspaceUserRows(
   return scrubbed;
 }
 
-export async function purgeTestSubject(
-  deps: TestSubjectReaperDeps,
-  subject: string,
-  options?: { skipIdpDisable: true },
-): Promise<{ idpDisabled: boolean; userRowsScrubbed: number }> {
-  const log = deps.log ?? defaultLog;
-  const own = firstArray(await deps.systemDb.query(
-    `SELECT email, origin FROM test_subject WHERE subject = $subject LIMIT 1;`,
-    { subject },
-  ))[0];
-  if (!deps.allowProtectedPurge && isProtectedFixtureEmail(own?.email, normalizeProtectedEmails(deps.protectedEmails))) {
-    throw new ProtectedFixtureError();
-  }
-  const kitOrigin = own?.origin;
-  // 测试物料自助开出的账号：它自己拥有的 workspace 一并清理（含收养后后台执行迟到建出、
-  // 从未被标记到期的库）。有外部成员的照常跳过。
-  if (typeof kitOrigin === "string" && kitOrigin.startsWith("test-kit:")) {
-    const owned = firstArray(await deps.systemDb.query(
-      `SELECT VALUE id FROM workspace WHERE owner_subject = $subject;`,
-      { subject },
-    )) as unknown[];
-    // 第二遍扫描同样传播暂态（dot 复核）：第一遍之后登记进来的 provisioning 库
-    // 会在这里出现——忽略它会删掉主体行，遗留库转 active 后 alreadyPurged 永不清理。
-    let transient = 0;
-    for (const ref of owned) {
-      if (await purgeTestWorkspace(deps, String(ref)) === "transient") transient += 1;
-    }
-    if (transient > 0) throw new PurgeIncompleteTransientError(transient);
-  }
-  const ownEmail = own && typeof own.email === "string" && own.email.length > 0 ? own.email.toLowerCase() : null;
-  // 幽灵行清理的原料：摘索引前先记下主体在哪些库里有成员身份。自有库随后整库删除，
-  // 扫尾时按 workspace 行是否还在自然跳过。
-  const memberWorkspaceRefs = new Set(firstArray(await deps.systemDb.query(
-    `SELECT VALUE workspace FROM user_workspace_index WHERE subject = $subject;`,
-    { subject },
-  )).map((ref) => String(ref)));
-  if (ownEmail) {
-    for (const ref of firstArray(await deps.systemDb.query(
-      `SELECT VALUE workspace FROM user_workspace_index WHERE subject = NONE AND email != NONE AND string::lowercase(email) = $email;`,
-      { email: ownEmail },
-    ))) memberWorkspaceRefs.add(String(ref));
-  }
-  await deps.systemDb.query(
-    `DELETE platform_operator_capability
-     WHERE operator IN (SELECT VALUE id FROM platform_operator WHERE subject = $subject);`,
-    { subject },
-  );
-  await deps.systemDb.query(`DELETE platform_operator WHERE subject = $subject;`, { subject });
-  await deps.systemDb.query(`DELETE user_workspace_index WHERE subject = $subject;`, { subject });
-  // 测试物料自助开出的账号（邮箱来自 IdP）：摘除它在测试 workspace 里预加入但从未登录的成员索引
-  // （subject = NONE），并给它的开通行打清理标记，之后的对账不会把它重新登记回来。
-  if (own && typeof own.origin === "string" && own.origin.startsWith("test-kit:") && ownEmail) {
-    await deps.systemDb.query(
-      `DELETE user_workspace_index WHERE subject = NONE AND email != NONE AND string::lowercase(email) = $email AND workspace.test_expires_at != NONE;`,
-      { email: ownEmail },
-    );
-  }
-
-  // 幽灵成员行清理：主体在别人 workspace 库内留下的 user 行标 disabled_at，
-  // 成员计数（disabled_at = NONE）不再含幽灵，行本身保留作审计。自有库已整库
-  // 删除，按 workspace 行缺失自然跳过。
-  const scrubDbNames: string[] = [];
-  for (const ref of memberWorkspaceRefs) {
-    const dbName = firstArray(await deps.systemDb.query(
-      `SELECT VALUE db_name FROM workspace WHERE id = $wid LIMIT 1;`,
-      { wid: new StringRecordId(ref) },
-    ))[0] as unknown;
-    if (typeof dbName === "string" && dbName.length > 0) scrubDbNames.push(dbName);
-  }
-  const userRowsScrubbed = await scrubWorkspaceUserRows(deps, scrubDbNames, subject, ownEmail);
-
-  // 计费残留：测试 workspace 走 manual 来源会留下
-  // billing_account(account_key=personal:<subject>) + member + quota_subscription(+item)。
-  // 若该 billing_account 有非测试主体成员则跳过并告警（共享账户不可删）。
-  const testSubjects = new Set(deps.testSubjects ?? firstArray(await deps.systemDb.query(
-    `SELECT subject FROM test_subject;`,
-  )).map((row) => String(row.subject ?? "")).filter((v) => v.length > 0));
-  const billingRows = firstArray(await deps.systemDb.query(
-    `SELECT id FROM billing_account WHERE account_key = $key;`,
-    { key: `personal:${subject}` },
-  ));
-  for (const billingRow of billingRows) {
-    const billingId = String(billingRow.id);
-    const memberRows = firstArray(await deps.systemDb.query(
-      `SELECT subject FROM billing_account_member WHERE billing_account = $bid;`,
-      { bid: new StringRecordId(billingId) },
-    ));
-    const memberSubjects = memberRows
-      .map((row) => String(row.subject ?? ""))
-      .filter((s) => s.length > 0);
-    const foreign = memberSubjects.filter((s) => s !== subject && !testSubjects.has(s));
-    if (foreign.length > 0) {
-      log("billing.skip_foreign_member", { billing_account: billingId, foreign });
-      continue;
-    }
-    await deps.systemDb.query(
-      `DELETE quota_subscription_item
-       WHERE subscription IN (SELECT VALUE id FROM quota_subscription WHERE billing_account = $bid);`,
-      { bid: new StringRecordId(billingId) },
-    );
-    await deps.systemDb.query(
-      `DELETE quota_subscription WHERE billing_account = $bid;`,
-      { bid: new StringRecordId(billingId) },
-    );
-    await deps.systemDb.query(
-      `DELETE billing_account_member WHERE billing_account = $bid;`,
-      { bid: new StringRecordId(billingId) },
-    );
-    await deps.systemDb.query(`DELETE billing_account WHERE id = $bid;`, { bid: new StringRecordId(billingId) });
-    log("billing.purged", { billing_account: billingId, subject });
-  }
-
-  if (own && typeof own.origin === "string" && own.origin.startsWith("test-kit:")
-    && typeof own.email === "string" && own.email.length > 0) {
-    await deps.systemDb.query(
-      `UPDATE ops_invitation SET test_kit_purged_at = time::now()
-       WHERE string::starts_with(idempotency_key, "test-kit:") AND email = $email
-         AND (test_kit_managed = NONE OR test_kit_managed = false OR status = "completed") AND test_kit_purged_at = NONE;`,
-      { email: own.email.toLowerCase() },
-    );
-  }
-  await deps.systemDb.query(`DELETE test_subject WHERE subject = $subject;`, { subject });
-  log("subject.purged", { subject });
-  // 数据清理完成后才尝试 IdP 禁用：它只是登录卫生的加分项，不再是清不掉就整体不前进的闸。
-  const idpDisabled = !options?.skipIdpDisable && typeof kitOrigin === "string" && kitOrigin.startsWith("test-kit:")
-    ? await bestEffortDisableIdpUser(deps, subject)
-    : false;
-  return { idpDisabled, userRowsScrubbed };
+type PurgeTarget={ref:string;database:string};
+type FailedInvitationEnrollment={key:string; actor:string; email:string; receiptRef:string; workspaceSlug:string};
+type PurgeOptions = {skipIdpDisable?:boolean; preserveAudit?:{actor:string;domain:string}; failedInvite?:FailedInvitationEnrollment};
+export type TestSubjectPurgeResult = {
+  workspacesPurged:number; workspacesSkipped:number; idpDisabled:boolean; userRowsScrubbed:number;
+  skipReason?: WorkspacePurgeHold | "billing_hold" | "subject_retention" | "legacy_claim_unverified" | "competing_claim" | "receipt_unverified";
+};
+const lease="time::now() + 180s";
+const claimed="purge_attempt=$attempt AND purge_in_progress=true AND expiry_claim=NONE";
+function purgeManifest(value:unknown):PurgeTarget[] {
+  if (!Array.isArray(value)||value.length>64) throw new Error("purge_manifest_unavailable");
+  const list=value.map((entry:unknown)=>{
+    const r=entry as Partial<PurgeTarget>|null;
+    if (!r || typeof r.ref!=="string" || !r.ref.startsWith("workspace:")
+        || typeof r.database!=="string" || !/^ws_[a-zA-Z0-9_]{1,120}$/u.test(r.database))
+      throw new Error("purge_manifest_unavailable");
+    return {ref:r.ref,database:r.database};
+  });
+  if(new Set(list.map(r=>r.ref)).size!==list.length||new Set(list.map(r=>r.database)).size!==list.length)
+    throw new Error("purge_manifest_unavailable");
+  return list.sort((a,b)=>a.ref.localeCompare(b.ref));
 }
+
+/** 拆库不是回执事务的一部分。持久清单保留到最后；拆除不全时不得落「已清理」。 */
+export async function purgeTestSubject(deps:TestSubjectReaperDeps, subject:string,
+  options:PurgeOptions={}):Promise<TestSubjectPurgeResult> {
+  const log=deps.log??defaultLog, db=deps.systemDb;
+  const skip=(reason:NonNullable<TestSubjectPurgeResult["skipReason"]>, workspaceCount=0):TestSubjectPurgeResult=>{
+    log("subject.purge_held",{reason,workspaceCount});
+    return {workspacesPurged:0,workspacesSkipped:workspaceCount,idpDisabled:false,userRowsScrubbed:0,skipReason:reason};
+  };
+  const registered=checkedRows(await db.query(
+    `SELECT id, email, origin, expiry_claim, purge_in_progress, purge_manifest FROM test_subject WHERE subject=$subject LIMIT 1;`,{subject},
+  ))[0];
+  const failed=options.failedInvite;
+  if(!registered&&!failed) throw new Error("purge_subject_not_registered");
+  const enrollment=registered?undefined:failed;
+  const own:Record<string,unknown>=registered??{id:new StringRecordId("test_subject:purge_"+crypto.randomUUID().replaceAll("-","")),origin:"test-kit:"+enrollment!.actor,email:enrollment!.email};
+  if(failed&&(own.origin!=="test-kit:"+failed.actor||own.email!==failed.email)) return skip("receipt_unverified");
+  if(!deps.allowProtectedPurge&&isProtectedFixtureEmail(own.email,normalizeProtectedEmails(deps.protectedEmails)))
+    throw new ProtectedFixtureError();
+  if(own.expiry_claim!=null) return skip("competing_claim");
+  if(own.purge_in_progress===true&&own.purge_manifest==null) return skip("legacy_claim_unverified");
+  const owned=purgeManifest(checkedRows(await db.query(
+    `SELECT id, db_name FROM workspace WHERE owner_subject=$subject LIMIT 65;`,{subject},
+  )).map(r=>({ref:String(r.id),database:r.db_name})));
+  const held:WorkspacePurgeHold[]=[];
+  const workspaceSnapshot:ExpiredWorkspaceRow[]=[];
+  const indexSnapshot:Record<string,unknown>[]=[];
+  for(const target of owned){
+    const {row,hold,members}=await inspectWorkspacePurge(deps,target.ref,enrollment?subject:undefined);
+    if(!row||row.owner_subject!==subject||row.db_name!==target.database) throw new Error("purge_workspace_identity_changed");
+    if(failed&&row.slug!==failed.workspaceSlug) return skip("receipt_unverified");
+    if(hold) held.push(hold);
+    else {workspaceSnapshot.push(row);indexSnapshot.push(...(members??[]));}
+  }
+  if(held.length) return skip(held[0]!,held.length);
+  if(checkedRows(await db.query(`SELECT id FROM privacy_request WHERE exit_subject=$subject LIMIT 1;`,{subject})).length ||
+     checkedRows(await db.query(`SELECT id FROM platform_operator WHERE subject=$subject AND kind!="agent" LIMIT 1;`,{subject})).length)
+    return skip("subject_retention");
+  const accounts=checkedRows(await db.query(`SELECT id FROM billing_account WHERE account_key=$personal LIMIT 2;`,{personal:"personal:"+subject}));
+  if(accounts.length>1) return skip("billing_hold");
+  const bids=accounts.map(x=>x.id);
+  const billMembers="array::len((SELECT id FROM billing_account_member WHERE billing_account IN $bids AND (subject=NONE OR subject!=$subject) LIMIT 1))>0";
+  if(bids.length&&checkedRows(await db.query(
+    `SELECT id FROM billing_account_member WHERE billing_account IN $bids AND (subject=NONE OR subject!=$subject) LIMIT 1;`,{bids,subject},
+  )).length) return skip("billing_hold");
+
+  const kit=typeof own.origin==="string"&&own.origin.startsWith("test-kit:");
+  const email=typeof own.email==="string"?own.email.trim().toLowerCase():undefined;
+  const actor=kit ? String(own.origin).slice(9) : undefined;
+  if(kit&&(!email||!actor)) return skip("receipt_unverified");
+  const inviteKey=kit&&email ? testKitInviteKey(email) : undefined;
+  const receiptSql="SELECT id, idp_user_id, operator_subject, email, status, test_kit_managed, workspace_slug, workspace_db, repair_workspace, test_kit_purged_at, test_kit_cancel_state FROM ops_invitation WHERE idempotency_key=$inviteKey LIMIT 2";
+  const receipt=inviteKey ? checkedRows(await db.query(receiptSql,{inviteKey})) : [];
+  if(receipt.length>1||receipt.some(x=>x.idp_user_id!==subject || x.operator_subject!==actor
+      || typeof x.email!=="string" || x.email.toLowerCase()!==email || x.status==="processing")) return skip("receipt_unverified");
+  if(failed&&(failed.key!==inviteKey||receipt.length!==1||String(receipt[0]!.id)!==failed.receiptRef
+      ||receipt[0]!.status!=="failed"||receipt[0]!.test_kit_managed!==true||receipt[0]!.workspace_slug!==failed.workspaceSlug
+      ||receipt[0]!.repair_workspace!=null||receipt[0]!.test_kit_purged_at!=null||receipt[0]!.test_kit_cancel_state!=null))
+    return skip("receipt_unverified");
+
+  const prior=own.purge_manifest==null?[]:purgeManifest(own.purge_manifest);
+  const joined=new Map(prior.map(x=>[x.ref,x]));
+  for(const w of owned){
+    const before=joined.get(w.ref);
+    if(before&&before.database!==w.database) throw new Error("purge_workspace_identity_changed");
+    joined.set(w.ref,w);
+  }
+  const plan=purgeManifest([...joined.values()]);
+  const wids=plan.map(x=>new StringRecordId(x.ref)), names=plan.map(x=>x.database);
+  const receiptDb=receipt[0]?.workspace_db;
+  if(receiptDb!=null&&(typeof receiptDb!=="string"||!/^ws_[a-zA-Z0-9_]{1,120}$/u.test(receiptDb))) return skip("receipt_unverified");
+  const untrackedDb=typeof receiptDb==="string"&&!names.includes(receiptDb)?receiptDb:undefined;
+  const untrackedSql="(INFO FOR NS).databases[$untrackedDb]!=NONE OR array::len((SELECT id FROM user_workspace_index WHERE db_name=$untrackedDb LIMIT 1))>0";
+  if(untrackedDb) {
+    const missing=await db.query(`RETURN NOT (${untrackedSql});`,{untrackedDb});
+    if(!Array.isArray(missing)||missing[0]!==true) return skip("receipt_unverified");
+  }
+  const params={
+    subject, rid:own.id, attempt:crypto.randomUUID(), origin:own.origin??undefined,
+    old:own.purge_manifest??undefined, oldOwned:owned.map(x=>new StringRecordId(x.ref)),
+    plan, wids, names, bids, workspaceSnapshot,indexSnapshot, personal:"personal:"+subject,
+    email, kit, actor, inviteKey, receipt, untrackedDb, enroll:enrollment!==undefined, ...(options.preserveAudit?
+      {preserveActor:options.preserveAudit.actor,domain:options.preserveAudit.domain}:{}),
+  };
+  // 同一事务比较原始范围和登记；保全审计也必须在全量预检通过后写。
+  await retryAtomicConflict(()=>db.query(`BEGIN;
+    LET $owned=(SELECT VALUE id FROM workspace WHERE owner_subject=$subject LIMIT 65);
+    IF array::len(array::difference($owned,$oldOwned))!=0 { THROW 'purge_workspace_set_changed'; };
+    LET $current=(SELECT id, slug, db_name, owner_subject, test_origin, status, hosted_retention_hold FROM workspace WHERE id IN $oldOwned);
+    LET $indexes=(SELECT id, subject, email, idp_user_id, role FROM user_workspace_index WHERE workspace IN $oldOwned);
+    IF array::len(array::difference($current,$workspaceSnapshot))!=0 OR array::len(array::difference($indexes,$indexSnapshot))!=0
+      { THROW 'purge_preflight_changed'; };
+    IF ${billMembers} OR array::len((SELECT id FROM privacy_request WHERE exit_subject=$subject OR exit_workspace IN $oldOwned LIMIT 1))>0
+      OR array::len((SELECT id FROM platform_operator WHERE subject=$subject AND kind!="agent" LIMIT 1))>0
+      { THROW 'purge_preflight_changed'; };
+    IF $kit {
+      LET $currentReceipt=(${receiptSql});
+      IF array::len(array::difference($currentReceipt,$receipt))!=0 { THROW 'purge_receipt_changed'; };
+    };
+    IF $untrackedDb!=NONE AND (${untrackedSql}) { THROW 'purge_receipt_database_untracked'; };
+    IF $enroll {
+      IF array::len((SELECT id FROM test_subject WHERE subject=$subject LIMIT 1))!=0 { THROW 'purge_competing_claim'; };
+      CREATE $rid CONTENT {subject:$subject,email:$email,origin:$origin,expires_at:time::now()} RETURN NONE;
+    };
+    LET $got=(UPDATE $rid SET purge_in_progress=true,purge_manifest=$plan,purge_attempt=$attempt,
+      purge_attempt_until=${lease},purge_step="workspace_purge",purge_error=NONE,purge_updated_at=time::now()
+      WHERE subject=$subject AND origin=$origin AND purge_manifest=$old AND expiry_claim=NONE
+        AND (purge_attempt=NONE OR purge_attempt_until<=time::now()) RETURN id);
+    IF array::len($got)!=1 { THROW 'purge_competing_claim'; };
+    ${options.preserveAudit ? "INSERT IGNORE INTO test_subject_purge_audit { subject:$subject, actor_subject:$preserveActor, action:'idp_user_preserved', email_domain:$domain, idempotency_key:string::concat('purge-preserve-idp:', $subject) };" : ""}
+    COMMIT;`,params));
+  let step:TestSubjectPurgeStep="workspace_purge";
+  async function extend() {
+    const result=checkedRows(await db.query(
+      `UPDATE $rid SET purge_attempt_until=${lease},purge_step=$step,purge_updated_at=time::now()
+        WHERE ${claimed} AND purge_attempt_until>time::now() RETURN id;`,{...params,step}));
+    if(result.length!==1) throw new Error("purge_competing_claim");
+  }
+  try {
+    let workspacesPurged=0;
+    for(const w of owned){
+      await extend();
+      const outcome=await purgeTestWorkspace({...deps,dropDatabase:async name=>{
+        await extend();
+        const current=await inspectWorkspacePurge(deps,w.ref);
+        if(name!==w.database || current.hold || current.row?.db_name!==name || current.row.owner_subject!==subject)
+          throw new Error("purge_workspace_held_after_claim");
+        await deps.dropDatabase(name);
+      }},w.ref,{database:w.database,owner:subject});
+      if(outcome==="transient") throw new PurgeIncompleteTransientError(1);
+      if(outcome!=="purged") throw new Error("purge_workspace_held_after_claim");
+      workspacesPurged++;
+    }
+    step="subject_purge";
+    const late=checkedRows(await db.query(`SELECT status FROM workspace WHERE owner_subject=$subject LIMIT 65;`,{subject}));
+    if(late.length) {
+      const transient=late.filter(x=>x.status==="provisioning"||x.status==="provisioning_error").length;
+      if(transient) throw new PurgeIncompleteTransientError(transient);
+      throw new Error("purge_workspace_set_changed");
+    }
+    await extend();
+    const linked=checkedRows(await db.query(
+      `SELECT db_name FROM user_workspace_index WHERE subject=$subject OR
+        ($email!=NONE AND subject=NONE AND email!=NONE AND string::lowercase(email)=$email) LIMIT 501;`,params,
+    ));
+    if(linked.length>500) throw new Error("purge_index_inventory_limit");
+    const outside=[...new Set(linked.map(r=>r.db_name).filter((v):v is string=>typeof v==="string"&&!names.includes(v)))];
+    const userRowsScrubbed=await scrubWorkspaceUserRows(deps,outside,subject,params.email??null);
+    await extend();
+
+    await retryAtomicConflict(()=>db.query(`BEGIN;
+      IF array::len((SELECT id FROM test_subject WHERE id=$rid AND ${claimed} AND purge_attempt_until>time::now() LIMIT 1))!=1
+        { THROW 'purge_competing_claim'; };
+      IF array::len((SELECT id FROM workspace WHERE owner_subject=$subject OR id IN $wids LIMIT 1))>0
+        { THROW 'purge_workspace_still_present'; };
+      LET $catalog=(INFO FOR NS).databases;
+      FOR $database IN $names { IF $catalog[$database]!=NONE { THROW 'purge_database_still_present'; }; };
+      IF $untrackedDb!=NONE AND (${untrackedSql}) { THROW 'purge_receipt_database_untracked'; };
+      IF array::len((SELECT id FROM user_workspace_index WHERE workspace IN $wids OR db_name IN $names LIMIT 1))>0
+        { THROW 'purge_workspace_index_still_present'; };
+      IF ${billMembers} OR array::len((SELECT id FROM billing_account WHERE account_key=$personal AND id NOT IN $bids LIMIT 1))>0
+        { THROW 'purge_billing_changed'; };
+      IF array::len((SELECT id FROM privacy_request WHERE exit_subject=$subject OR exit_workspace IN $wids LIMIT 1))>0
+        OR array::len((SELECT id FROM platform_operator WHERE subject=$subject AND kind!="agent" LIMIT 1))>0
+        { THROW 'purge_retention_changed'; };
+      DELETE platform_operator_capability WHERE operator IN (SELECT VALUE id FROM platform_operator WHERE subject=$subject);
+      DELETE platform_operator WHERE subject=$subject;
+      DELETE user_workspace_index WHERE subject=$subject OR
+        ($kit AND $email!=NONE AND subject=NONE AND email!=NONE AND string::lowercase(email)=$email AND workspace.test_expires_at!=NONE);
+      IF array::len((SELECT id FROM user_workspace_index WHERE subject=$subject OR workspace IN $wids OR db_name IN $names OR
+          ($kit AND $email!=NONE AND subject=NONE AND email!=NONE AND string::lowercase(email)=$email AND workspace.test_expires_at!=NONE) LIMIT 1))>0
+        { THROW 'purge_subject_index_still_present'; };
+      DELETE quota_subscription_item WHERE subscription IN (SELECT VALUE id FROM quota_subscription WHERE billing_account IN $bids);
+      DELETE quota_subscription WHERE billing_account IN $bids;
+      DELETE billing_account_member WHERE billing_account IN $bids;
+      DELETE billing_account WHERE id IN $bids AND account_key=$personal;
+      IF $kit AND $email!=NONE {
+        LET $currentReceipt=(${receiptSql});
+        IF array::len(array::difference($currentReceipt,$receipt))!=0 { THROW 'purge_receipt_changed'; };
+        UPDATE ops_invitation SET test_kit_purged_at=time::now()
+          WHERE idempotency_key=$inviteKey AND idp_user_id=$subject AND operator_subject=$actor
+            AND string::lowercase(email)=$email
+            AND (test_kit_managed=NONE OR test_kit_managed=false OR status='completed') AND test_kit_purged_at=NONE;
+      };
+      LET $removed=(DELETE $rid WHERE ${claimed} RETURN BEFORE);
+      IF array::len($removed)!=1 { THROW 'purge_subject_not_removed'; };
+      COMMIT;`,params));
+
+    log("subject.purged",{workspaceCount:workspacesPurged});
+    const preserve=options.skipIdpDisable || await db.query(
+      `SELECT id FROM test_subject_purge_audit WHERE subject=$subject AND action='idp_user_preserved' LIMIT 1;`,{subject},
+    ).then(r=>checkedRows(r).length>0).catch(()=>true);
+    const idpDisabled=!preserve&&params.kit ? await bestEffortDisableIdpUser(deps,subject):false;
+    return {workspacesPurged,workspacesSkipped:0,idpDisabled,userRowsScrubbed};
+  } catch(error) {
+    await db.query(`UPDATE $rid SET purge_step=$step,purge_error=$reason,purge_updated_at=time::now(),
+      purge_attempt=NONE,purge_attempt_until=NONE WHERE ${claimed};`,
+      {...params,step,reason:purgeFailureReason(error)}).catch(()=>{});
+    throw error;
+  }
+}
+
 
 const failedInvitationCleanups = new Map<string, Promise<boolean>>();
 const CANCEL_MAX_ATTEMPTS = 6;
@@ -526,7 +647,6 @@ async function purgeFailedTestKitInvitationOnce(deps: TestSubjectReaperDeps, key
   if (!deps.cancelIdpProvision || typeof row.test_kit_cancellation_token !== "string") return defer("missing_cancellation_token");
   if (typeof row.idp_user_id === "string") {
     const subject = row.idp_user_id;
-    const origin = `test-kit:${String(row.operator_subject)}`;
     const workspaces = firstArray(await db.query(
       `SELECT id, slug, provisioning_operation FROM workspace WHERE owner_subject = $subject;`,
       { subject },
@@ -536,26 +656,13 @@ async function purgeFailedTestKitInvitationOnce(deps: TestSubjectReaperDeps, key
       return defer("foreign_workspace_present");
     }
 
-    // 只使用本行持久化的 IdP id；不按邮箱认领，不能覆盖已有主体归属。
-    await db.query(
-      `INSERT INTO test_subject { subject: $subject, email: $email, origin: $origin, expires_at: time::now() }
-       ON DUPLICATE KEY UPDATE updated_at = time::now();`,
-      { subject, email: row.email, origin },
-    );
-    const [registered] = firstArray(await db.query(
-      `SELECT origin, email FROM test_subject WHERE subject = $subject LIMIT 1;`,
-      { subject },
-    ));
-    if (registered?.origin !== origin || registered.email !== row.email) return defer("test_subject_mismatch");
-    const cleanupDeps = {
-      ...deps,
-      systemDb: db,
-    };
-    for (const workspace of workspaces) {
-      if (await purgeTestWorkspace(cleanupDeps, String(workspace.id)) !== "purged") return defer("workspace_purge_incomplete");
-    }
+    if(typeof row.operator_subject!=="string"||typeof row.email!=="string"||typeof row.workspace_slug!=="string") return defer("receipt_unverified");
     try {
-      await purgeTestSubject(cleanupDeps, subject, { skipIdpDisable: true });
+      // 需要补登记时，登记与全量重验和 purge 认领在同一事务；遇阻不补登记、不取消 IdP。
+      const r=await purgeTestSubject({...deps,systemDb:db},subject,{skipIdpDisable:true,failedInvite:{
+        key,actor:row.operator_subject,email:row.email,receiptRef:String(row.id),workspaceSlug:row.workspace_slug,
+      }});
+      if(r.skipReason) return defer(r.skipReason);
     } catch (error) {
       // 收尾扫描遇暂态 = 清理未完成——返回 false 让对账下轮重试，不前进
       if (error instanceof PurgeIncompleteTransientError) return false;

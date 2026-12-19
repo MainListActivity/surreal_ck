@@ -14,7 +14,9 @@ function fakeSystemDb(rules: Array<{ sql: string; rows: unknown[] }>) {
   const db: Queryable = {
     async query(sql: string, _params: Record<string, unknown> = {}) {
       queries.push(sql);
-      if (sql.trimStart().startsWith("DELETE")) deletes.push(sql);
+      if (sql.trimStart().startsWith("DELETE") || sql.includes("DELETE $rid")) deletes.push(sql);
+      if(sql.includes("UPDATE $rid SET purge_attempt_until")) return [[{id:"test_subject:fixture"}]];
+      if(sql.startsWith("RETURN (INFO FOR NS)") || sql.startsWith("RETURN array::len((SELECT id FROM user_workspace_index")) return [true];
       if (sql.includes("INFO FOR DB")) return [CATALOG_TABLES];
       for (const rule of rules) {
         if (sql.includes(rule.sql)) return [rule.rows];
@@ -131,31 +133,31 @@ describe("purgeTestSubject（手动 purge 原语）", () => {
   test("test-kit 主体：purge 清数据后尽力禁用 IdP；禁用失败（无 user.write）不阻塞清理", async () => {
     const calls: string[] = [];
     const { db, deletes } = fakeSystemDb([
-      { sql: "SELECT email, origin FROM test_subject WHERE subject", rows: [{ email: "t@example.com", origin: "test-kit:agent-1" }] },
+      { sql: "SELECT id, email, origin, expiry_claim, purge_in_progress, purge_manifest FROM test_subject", rows: [{ email: "t@example.com", origin: "test-kit:agent-1" }] },
     ]);
     const d = deps(db, []);
     d.disableIdpUser = async (userId) => { calls.push(`disable:${userId}`); };
     const ok = await purgeTestSubject(d, "s_kit");
     expect(calls).toEqual(["disable:s_kit"]);
     expect(ok.idpDisabled).toBe(true);
-    expect(deletes.some((x) => x.includes("DELETE test_subject"))).toBe(true);
+    expect(deletes.some((x) => x.includes("DELETE $rid"))).toBe(true);
 
     // 禁用抛错（403 无 user.write / 存量无来源标记）：清理照常完成，idpDisabled=false
     const failingFixture = fakeSystemDb([
-      { sql: "SELECT email, origin FROM test_subject WHERE subject", rows: [{ email: "t@example.com", origin: "test-kit:agent-1" }] },
+      { sql: "SELECT id, email, origin, expiry_claim, purge_in_progress, purge_manifest FROM test_subject", rows: [{ email: "t@example.com", origin: "test-kit:agent-1" }] },
     ]);
     const failing = deps(failingFixture.db, []);
     failing.disableIdpUser = async () => { throw new Error("idp 403"); };
     const result = await purgeTestSubject(failing, "s_kit");
     expect(result.idpDisabled).toBe(false);
-    expect(failingFixture.deletes.some((x) => x.includes("DELETE test_subject"))).toBe(true);
+    expect(failingFixture.deletes.some((x) => x.includes("DELETE $rid"))).toBe(true);
     // 被清主体登录后看不到任何工作区：成员索引按主体与按邮箱两条链都被摘除
-    expect(failingFixture.deletes.some((x) => x.includes("DELETE user_workspace_index WHERE subject = $subject"))).toBe(true);
+    expect(failingFixture.deletes.some((x) => x.includes("DELETE user_workspace_index WHERE subject=$subject"))).toBe(true);
   });
 
   test("受保护主体默认拒绝 purge，显式 allowProtectedPurge 才放行", async () => {
     const fixture = () => fakeSystemDb([
-      { sql: "SELECT email, origin FROM test_subject WHERE subject", rows: [{ email: "qa-synth-monitor@qa.maplayer.top", origin: "test-kit:agent-1" }] },
+      { sql: "SELECT id, email, origin, expiry_claim, purge_in_progress, purge_manifest FROM test_subject", rows: [{ email: "qa-synth-monitor@qa.maplayer.top", origin: "test-kit:agent-1" }] },
     ]);
     const blockedFixture = fixture();
     const blocked = deps(blockedFixture.db, []);
@@ -168,26 +170,26 @@ describe("purgeTestSubject（手动 purge 原语）", () => {
     forced.protectedEmails = ["qa-synth-monitor@qa.maplayer.top"];
     forced.allowProtectedPurge = true;
     await purgeTestSubject(forced, "s_protected");
-    expect(forcedFixture.deletes.some((x) => x.includes("DELETE test_subject"))).toBe(true);
+    expect(forcedFixture.deletes.some((x) => x.includes("DELETE $rid"))).toBe(true);
   });
 
   test("非 test-kit 主体：无 IdP 语义，直接清登记数据（不要求 disableIdpUser）", async () => {
     const { db, deletes } = fakeSystemDb([
-      { sql: "SELECT email, origin FROM test_subject WHERE subject", rows: [{ email: "ops@example.com", origin: "ops:manual" }] },
+      { sql: "SELECT id, email, origin, expiry_claim, purge_in_progress, purge_manifest FROM test_subject", rows: [{ email: "ops@example.com", origin: "ops:manual" }] },
     ]);
     const d = deps(db, []);
     await purgeTestSubject(d, "s_ops");
-    expect(deletes.some((x) => x.includes("DELETE test_subject"))).toBe(true);
+    expect(deletes.some((x) => x.includes("DELETE $rid"))).toBe(true);
   });
 
   test("test-kit 主体未配置 disableIdpUser：清理照常完成，idpDisabled=false", async () => {
     const { db, deletes } = fakeSystemDb([
-      { sql: "SELECT email, origin FROM test_subject WHERE subject", rows: [{ email: "t@example.com", origin: "test-kit:agent-1" }] },
+      { sql: "SELECT id, email, origin, expiry_claim, purge_in_progress, purge_manifest FROM test_subject", rows: [{ email: "t@example.com", origin: "test-kit:agent-1" }] },
     ]);
     const d = deps(db, []);
     const result = await purgeTestSubject(d, "s_kit");
     expect(result.idpDisabled).toBe(false);
-    expect(deletes.some((x) => x.includes("DELETE test_subject"))).toBe(true);
+    expect(deletes.some((x) => x.includes("DELETE $rid"))).toBe(true);
   });
 });
 
