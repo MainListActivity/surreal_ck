@@ -24,6 +24,11 @@ test("require shape, valid UTC, bilingual text and a future update", () => {
   assert.throws(()=>render({updated,notices:[],debug:true}));
 });
 test("publish and close", () => {
-  for (const state of ["monitoring","maintenance","investigating"]) assert.match(page({state}),/Next update/);
+  for (const state of ["monitoring","maintenance","investigating","drill"]) assert.match(page({state}),/Next update/);
   assert.doesNotMatch(page({state:"resolved",next:null}),/Next update/);
+});
+
+test("演练有独立标签，不报告服务故障", () => {
+  assert.match(page({state:"drill"}), /演练 \/ Drill/);
+  assert.doesNotMatch(page({state:"drill"}), /Maintenance|Investigating/);
 });
