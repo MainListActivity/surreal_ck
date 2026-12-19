@@ -1,12 +1,4 @@
 {
-  "updated": "2026-12-19T12:47:24Z",
-  "notices": [
-    {
-      "state": "drill",
-      "at": "2026-12-19T12:47:24Z",
-      "next": "2026-12-19T14:05:00Z",
-      "zh": "仅演练公告的发布与撤回，不影响服务，无需操作。本次演练最迟于 14:05 UTC 结束；如届时仍可见，仅表示公告正在撤下。",
-      "en": "This is a status-page publishing and withdrawal drill. It does not affect service and no action is needed. The drill ends by 14:05 UTC; if this notice is still visible then, its removal is in progress."
-    }
-  ]
+  "updated": "2026-12-19T13:18:45Z",
+  "notices": []
 }
