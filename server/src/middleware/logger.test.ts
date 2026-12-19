@@ -92,6 +92,52 @@ test("成功请求进聚合桶、错误逐条即记、空 claim 不记", async (
   }
 });
 
+test("交付控制面将数据库连接或超时映射为可退避 503", async () => {
+  const store = new DeliveryOrderStore("sandbox");
+  const unavailable = () => Object.assign(new Error("SurrealDB connection is not available"), {
+    name: "ConnectionUnavailableError",
+  });
+  const claim = spyOn(store, "claim").mockRejectedValue(unavailable());
+  const upgradeClaim = spyOn(store, "claimUpgrade").mockRejectedValue(unavailable());
+  const licenseRenewal = spyOn(store, "claimLicenseRenewal").mockRejectedValue(unavailable());
+  const token = "c".repeat(64);
+  const app = new Hono<AppBindings>().onError(handleError).route("/", createDeliveryOrderRoutes({
+    store,
+    uploadUrl: "https://upload.example",
+    controlTokenSha256: createHash("sha256").update(token).digest("hex"),
+  }));
+  const request = (path: string) => app.request(path, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: "{}",
+  });
+  try {
+    for (const path of [
+      deliveryControlPaths.claim,
+      deliveryControlPaths.upgradeClaim,
+      deliveryControlPaths.claimLicenseRenewal,
+    ]) {
+      const response = await request(path);
+      expect(response.status).toBe(503);
+      expect(response.headers.get("Retry-After")).toBe("5");
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      expect(await response.json()).toEqual({
+        error: {
+          code: "delivery-database-unavailable",
+          message: "交付数据库暂时不可用，请稍后重试",
+        },
+      });
+    }
+    expect(claim).toHaveBeenCalledTimes(1);
+    expect(upgradeClaim).toHaveBeenCalledTimes(1);
+    expect(licenseRenewal).toHaveBeenCalledTimes(1);
+  } finally {
+    claim.mockRestore();
+    upgradeClaim.mockRestore();
+    licenseRenewal.mockRestore();
+  }
+});
+
 test("探活路由成功不记日志、失败照记", async () => {
   const info = spyOn(console, "info").mockImplementation(() => undefined);
   const { records, aggregator } = testAggregator();
