@@ -42,8 +42,8 @@ elif sys.argv[1] == "mount-sample":
         f = runpy.run_path(str(Path(__file__).with_name("sck-host-capacity")))
         target = Path(os.environ["SCK_CAPACITY_DATA_PATH"])
         proc = Path("/proc")
-        host = f["visible_mount"](f["mount_table"](proc,"1/mountinfo"),target)
-        local = f["visible_mount"](f["mount_table"](proc,"self/mountinfo"),target)
+        host = f["visible_mount"](f["mount_table"](proc,"1/mountinfo",(Path("/"),target)),target)
+        local = f["visible_mount"](f["mount_table"](proc,"self/mountinfo",(Path("/"),target)),target)
         if (host.point!=Path("/") or local.point==host.point or os.access(target,os.X_OK) or
                 m["data_used_pct"]!=m["root_used_pct"]):
             sys.exit(f"fixture did not reproduce a masked private path: hostRoot={host.point == Path('/')} "
