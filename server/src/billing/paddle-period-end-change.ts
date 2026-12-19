@@ -27,7 +27,6 @@ export const periodEndChangeRequest = sandboxChangeRequest;
 const MAX_ATTEMPTS = 3;
 const RETRY_MS = [60_000, 5 * 60_000, 15 * 60_000] as const;
 const LOOP_MS = 5 * 60_000;
-const dueWindowMs = 60 * 60_000;
 const noPending = () => new HttpError(409, "paddle-change-no-pending", "没有可撤回的期末变更。");
 
 function changeId(subscriptionId: string) {
