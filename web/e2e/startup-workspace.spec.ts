@@ -129,12 +129,8 @@ test("回调到选择器可点的 HTML、JS 和 CSS 不超过 102 KiB gzip", asy
   });
   await page.goto("/", { waitUntil: "commit" });
   await page.getByRole("button", { name: /Fixture Alpha/u }).click({ trial: true });
-  // 跨登录导航的低优先级预取单独限额，不能靠挪到跳转前掩盖资源增长。
-  expect(warm.size).toBe(3);
-  const warmBytes = [...warm].reduce((total, path) =>
-    total + gzipSync(readFileSync(new URL("../dist/startup-e2e" + path, import.meta.url))).length, 0);
-  console.log("Login warmup gzip bytes", warmBytes);
-  expect(warmBytes).toBeLessThanOrEqual(108 * 1024);
+  // 匿名首页必须先去登录；别把进库连接分包挪到跨导航的 keepalive 预取。
+  expect([...warm]).toEqual([]);
   expect(callback).toBe(true);
   await expect(page.locator('link[rel="modulepreload"][fetchpriority="low"][href^="/assets/workbook-list-"]')).toHaveCount(1);
   expect([...assets].some(file => /\/(workbooks|csv-import|xlsx-parse-task|dashboard-store|ActivityPanel)-/.test(file))).toBe(false);
@@ -148,6 +144,26 @@ test("回调到选择器可点的 HTML、JS 和 CSS 不超过 102 KiB gzip", asy
   const total = sizes.reduce((sum, item) => sum + item.bytes, 0);
   console.log("Callback gzip bytes", total);
   expect(total, JSON.stringify(sizes.sort((a, b) => b.bytes - a.bytes))).toBeLessThanOrEqual(102 * 1024);
+});
+
+test("explicit login still warms only static same-origin assets", async ({ page, baseURL }) => {
+  const origin = baseURL!;
+  const warm = new Set<string>();
+  let crossOriginAsset = false;
+  page.on("request", request => {
+    const url = new URL(request.url());
+    if (request.resourceType() !== "fetch" || !url.pathname.startsWith("/assets/")) return;
+    if (url.origin !== origin) crossOriginAsset = true;
+    else warm.add(url.pathname);
+  });
+  await page.route(origin + "/idp/authorize**", r => r.fulfill({ status: 200, contentType: "text/html", body: "<title>Test IdP</title>" }));
+  await page.goto("/auth/login", { waitUntil: "commit" });
+  await expect.poll(() => warm.size).toBe(3);
+  expect([...warm].every(path => /^\/assets\/[\w.-]+-[\w-]{8}\.js$/u.test(path))).toBe(true);
+  expect(crossOriginAsset).toBe(false);
+  const bytes = [...warm].reduce((sum, path) =>
+    sum + gzipSync(readFileSync(new URL("../dist/startup-e2e" + path, import.meta.url))).length, 0);
+  expect(bytes).toBeLessThanOrEqual(108 * 1024);
 });
 
 test("approved picker waits for this login, never opens a socket first, and recovers the remaining authorized choices", async ({ page, baseURL }) => {

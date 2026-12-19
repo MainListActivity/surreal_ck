@@ -116,8 +116,9 @@ export default defineConfig({
               link.href = "/" + file;
               document.head.append(link);
             }
-            // 登录页只暖同源、带内容哈希的连接模块缓存。跨 IdP 导航继续下载，不执行脚本。
-            if (preloadLogin && window.self === window.top) {
+            // 手动停留的登录页可预暖同源静态分包。匿名首页马上离站，不能让
+            // 跨导航的低优先级预取抢占 OIDC 带宽；返站后仍走原构建图。
+            if (preloadLogin && path !== "/" && window.self === window.top) {
               for (const file of ${JSON.stringify([...connection])}) {
                 fetch("/" + file, { priority: "low", keepalive: true }).catch(() => {});
               }
