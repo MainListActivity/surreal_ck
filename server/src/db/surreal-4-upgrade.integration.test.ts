@@ -48,7 +48,7 @@ async function schemas(db: Surreal) {
     query: async (sql: string, params?: Record<string, unknown>) => db.query(sql, params).collect(),
   };
   const system = await ensureSystemSchema(client, { namespace: "main" });
-  expect(system.toVersion).toBe(94);
+  expect(system.toVersion).toBe(95);
   const [intake] = await db.query<[{ fields: Record<string, string> }]>("INFO FOR TABLE exit_intake_slot;").collect();
   expect(intake.fields.latest).toContain("record<privacy_request>");
   expect(await ensureSystemSchema(client, { namespace: "main", readinessOnly: true }))
