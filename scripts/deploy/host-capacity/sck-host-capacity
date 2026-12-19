@@ -1,0 +1,407 @@
+#!/usr/bin/env python3
+"""Local Linux minute samples. Python 3.10+, stdlib; no network or credentials."""
+import argparse
+import collections
+import contextlib
+import datetime as dt
+import fcntl
+import json
+import math
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+import time
+
+UTC = dt.timezone.utc
+PROC = Path("/proc")
+UNITS = {"surrealdb": ("surrealdb-bg@blue.service", "surrealdb-bg@green.service", "surrealdb.service"),
+         "tikv": ("sck-tikv-store.service",), "origin": ("surreal-ck-hono.service",)}
+COMM = {"surrealdb": {"surreal", "surrealdb"}, "tikv": {"tikv-server"}, "origin": {"bun", "node"}}
+CPU = "user nice system idle iowait irq softirq steal guest guest_nice".split()
+DAYS, CAP, MAX_LINE = 14, 64 * 1024**2, 4096
+STATE = Path("/var/lib/sck-host-capacity")
+DAYFILE = re.compile(r"^\d{4}-\d{2}-\d{2}\.jsonl$")
+MEM = {"MemTotal": "mem_total_bytes", "MemAvailable": "mem_available_bytes",
+       "SwapTotal": "swap_total_bytes", "SwapFree": "swap_free_bytes"}
+BASE = ["cpu_" + x + "_pct" for x in CPU] + ["cpu_busy_pct", "cpu_busy_cores", "logical_cpus",
+        "load1", "load5", "load15", *MEM.values(), "swap_used_bytes"]
+for disk in ("root", "data"):
+    BASE += [disk + "_" + k for k in ("total_bytes", "used_bytes", "avail_bytes", "used_pct")]
+for name in UNITS:
+    BASE += [name + "_rss_bytes", name + "_cpu_cores"]
+
+def iso(ts):
+    return dt.datetime.fromtimestamp(ts, UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+def dumps(obj):
+    return json.dumps(obj, separators=(",", ":"), allow_nan=False)
+
+def host_cpu(proc):
+    lines = (proc / "stat").read_text().splitlines()
+    counts = list(map(int, lines[0].split()[1:11]))
+    n = sum(bool(re.match(r"^cpu\d+ ", line)) for line in lines)
+    if lines[0].split()[0] != "cpu" or len(counts) != 10 or not n:
+        raise ValueError("incomplete cpu counters")
+    counts[0] -= counts[8]  # guest is already included in user; likewise nice.
+    counts[1] -= counts[9]
+    return counts, n
+
+def host_pct(cur, prev):
+    d = [a-b for a,b in zip(cur, prev)]
+    if min(d) < 0 or sum(d) == 0:
+        return {}
+    vals = dict(zip(CPU, [100*v/sum(d) for v in d]))
+    result = {"cpu_" + k + "_pct": round(v, 3) for k,v in vals.items()}
+    result["cpu_busy_pct"] = round(sum(v for k,v in vals.items() if k not in ("idle","iowait","steal")), 3)
+    return result
+
+def mount_unescape(s):
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), s)
+
+def disks(data_path, expected_mount, mountinfo, metrics, quality):
+    # Resolve the TiKV data path ON INSTALLATION, not by traversing private DB directories.
+    # /proc/self/mountinfo reports this unit's actual mount namespace.
+    mounts = {}
+    for line in mountinfo.splitlines():
+        b = line.split()
+        mounts[Path(mount_unescape(b[4]))] = b[2]
+    path, expected = Path(data_path), Path(expected_mount)
+    actual = next((p for p in (path, *path.parents) if p in mounts), None)
+    same = None
+    for label, mount in (("root", Path("/")), ("data", expected)):
+        if label == "data" and (actual != expected or expected not in mounts):
+            quality["data"] = "mount_mismatch"
+            continue
+        try:
+            s = os.statvfs(mount)
+            used, avail = (s.f_blocks-s.f_bfree)*s.f_frsize, s.f_bavail*s.f_frsize
+            if not s.f_blocks or (used+avail) <= 0:
+                raise ValueError()
+            for k,v in (("total_bytes", s.f_blocks*s.f_frsize),("used_bytes",used),
+                        ("avail_bytes",avail),("used_pct",round(100*used/(used+avail),3))):
+                metrics[f"{label}_{k}"] = v
+            if label == "data":
+                same = mounts.get(Path("/")) == mounts.get(mount)
+        except (OSError,ValueError):
+            quality[label] = "statvfs_unavailable"
+    return same
+
+def active_units(root=Path("/sys/fs/cgroup")):
+    # No D-Bus, systemctl, process environments, privileged runtime or socket.
+    # All production services use the system slice, including template sub-slices.
+    # Enumerate slice nodes only; never recursively scan arbitrary service subtrees.
+    groups = {k:set() for k in UNITS}
+    unknown = {k:None for k in UNITS}
+    roles = {name:role for role,names in UNITS.items() for name in names}
+    if not (root/"cgroup.controllers").is_file(): return unknown
+    todo = [root/"system.slice"]
+    scanned = 0
+    try:
+        while todo:
+            parent = todo.pop()
+            scanned += 1
+            if scanned>128: return unknown
+            for entry in os.scandir(parent):
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+                child=Path(entry.path)
+                if entry.name.endswith(".slice"):
+                    todo.append(child)
+                if entry.name in roles:
+                    role=roles[entry.name]
+                    try:
+                        ev=dict(line.split() for line in (child/"cgroup.events").read_text().splitlines())
+                        value=ev.get("populated")
+                        if value=="1" and groups[role] is not None:
+                            groups[role].add("/"+str(child.relative_to(root)))
+                        elif value not in ("0","1"):
+                            groups[role]=None
+                    except (OSError,ValueError):
+                        groups[role]=None
+        return groups
+    except OSError:
+        return unknown
+
+def pstat(path):
+    s = path.read_text()
+    end = s.rindex(")")
+    f = s[end+2:].split()  # state (field 3) is f[0]; handles spaces and ')' in comm
+    return (s[s.index("(")+1:end], int(f[1]), int(f[19]), int(f[11])+int(f[12]), int(f[21]))
+
+def processes(proc, groups, pagesize):
+    # Read numeric kernel fields, never argv, environment or the Podman socket.
+    # --cgroups=no-conmon: the payload can live outside the unit cgroup, but its
+    # conmon ancestor stays in the service unit. Never match a global name alone.
+    found = {role: {} for role in UNITS}
+    matched = collections.defaultdict(set)
+    parents, cgs = {}, {}
+    admitted = {p for g in groups.values() if g for p in g}
+    def anchor(pid):
+        seen = set()
+        while pid > 1 and pid not in seen and len(seen) < 64:
+            seen.add(pid)
+            if pid not in cgs:
+                cs = (proc/str(pid)/"cgroup").read_text().splitlines()
+                cgs[pid] = next((s[3:] for s in cs if s.startswith("0::")), "")
+            p = cgs[pid]
+            for g in admitted:
+                if p == g or p.startswith(g + "/"):
+                    return g
+            if pid not in parents:
+                parents[pid] = pstat(proc/str(pid)/"stat")[1]
+            pid = parents[pid]
+        return None
+    for entry in proc.iterdir():
+        if not entry.name.isdecimal():
+            continue
+        try:
+            name, ppid, start, ticks, rss = pstat(entry/"stat")
+            role = next((k for k,v in COMM.items() if name in v), None)
+            if not role or not groups[role]:
+                continue
+            pid = int(entry.name)
+            parents[pid] = ppid
+            g = anchor(pid)
+            if g not in groups[role] or rss < 0:
+                continue
+            # PID reuse during discovery must not misattribute another process.
+            n2, _, s2, ticks, rss = pstat(entry/"stat")
+            if n2 != name or s2 != start or rss < 0:
+                continue
+            found[role][f"{pid}:{start}"] = (ticks, rss*pagesize)
+            matched[role].add(g)
+        except (OSError, StopIteration, ValueError, IndexError):
+            continue
+    result, quality = {}, {}
+    for role,g in groups.items():
+        if g and matched[role] == g and len(found[role]) <= 64:
+            result[role] = found[role]
+        else:
+            quality[role] = ("unit_state_unknown" if g is None else
+                             "no_populated_unit" if not g else "workload_unattributed")
+    return result, quality
+
+def collect(prev, data_path, expected_mount, now, mono, proc=PROC):
+    q, m, raw = {}, {}, {}
+    boot = (proc/"sys/kernel/random/boot_id").read_text().strip()
+    elapsed = mono - prev.get("mono",mono)
+    ok = (boot == prev.get("boot") and now//60 == prev.get("minute",-2)+1 and 45 <= elapsed <= 75)
+    if not ok:
+        q["interval"] = "first_restart_or_gap"
+    try:
+        raw["cpu"], n = host_cpu(proc)
+        m["logical_cpus"] = n
+        if ok and prev.get("n") == n and prev.get("cpu"):
+            pct = host_pct(raw["cpu"], prev["cpu"])
+            if pct:
+                m.update(pct)
+                m["cpu_busy_cores"] = round(n*m["cpu_busy_pct"]/100,4)
+            else:
+                q["cpu"] = "counter_reset"
+    except (ValueError,IndexError,OSError):
+        q["cpu"] = "unavailable"
+    try:
+        m.update(zip(("load1","load5","load15"), map(float,(proc/"loadavg").read_text().split()[:3])))
+        for line in (proc/"meminfo").read_text().splitlines():
+            k,v = line.split(":",1)
+            if k in MEM and v.split()[1:] == ["kB"]:
+                m[MEM[k]] = int(v.split()[0])*1024
+        if set(MEM.values()) <= m.keys():
+            m["swap_used_bytes"] = m["swap_total_bytes"] - m["swap_free_bytes"]
+        else:
+            q["mem"] = "incomplete"
+    except (ValueError,IndexError,OSError):
+        q["load_mem"] = "unavailable"
+    same = None
+    try:
+        same = disks(data_path, expected_mount, (proc/"self/mountinfo").read_text(), m, q)
+    except (ValueError,IndexError,OSError):
+        q["mounts"] = "unavailable"
+    try:
+        groups = active_units()
+        procs, pq = processes(proc, groups, os.sysconf("SC_PAGE_SIZE"))
+        q.update(pq)
+        raw["procs"] = {}
+        for role, samples in procs.items():
+            m[role+"_rss_bytes"] = sum(rss for ticks,rss in samples.values())
+            ticks = {key: val[0] for key,val in samples.items()}
+            raw["procs"][role] = ticks
+            old = prev.get("procs",{}).get(role,{})
+            if ok and ticks.keys() == old.keys() and all(ticks[k] >= old[k] for k in ticks):
+                m[role+"_cpu_cores"] = round(sum(ticks[k]-old[k] for k in ticks)/os.sysconf("SC_CLK_TCK")/elapsed,4)
+            elif ok:
+                q[role] = "process_set_changed"
+    except OSError:
+        q["services"] = "unit_observation_unavailable"
+    # Round down to a UTC minute for grouping; 'at' also keeps the real second.
+    record = dict(v=1, at=now, metrics=m, quality=q, rootDataSameFilesystem=same)
+    raw.update(boot=boot, mono=mono, minute=now//60, n=m.get("logical_cpus"))
+    return record, raw
+
+def files(directory):
+    result = []
+    for p in directory.iterdir():
+        if DAYFILE.fullmatch(p.name):
+            dt.date.fromisoformat(p.stem)
+            if not stat.S_ISREG(p.lstat().st_mode):
+                raise ValueError("unexpected sample file type")
+            result.append(p)
+    return sorted(result)
+
+@contextlib.contextmanager
+def locked(directory, write):
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
+        yield
+    finally:
+        os.close(fd)
+
+def persist(directory, now, sampler, cap=CAP):
+    # Caller-owned private systemd StateDirectory; never remove other names.
+    # DynamicUser StateDirectory may be a systemd-owned symlink under /var/lib/private.
+    directory = directory.resolve(strict=True)
+    perms = directory.stat()
+    if perms.st_uid != os.geteuid() or perms.st_mode & 0o022:
+        raise PermissionError("sampling directory must be user-owned and private to the writer")
+    with locked(directory, True):
+        stamp = dt.datetime.fromtimestamp(now,UTC).date()
+        dest = directory/(stamp.isoformat()+".jsonl")
+        days = files(directory)
+        if days and days[-1] > dest:
+            raise ValueError("clock moved backwards across midnight")
+        for p in days[:]:
+            if (stamp-dt.date.fromisoformat(p.stem)).days >= DAYS:
+                p.unlink()
+                days.remove(p)
+        state = directory/"previous.json"
+        try:
+            prev = json.loads(state.read_text())
+        except (FileNotFoundError, ValueError):
+            prev = {}
+        # Duplicate suppression uses the actual journal, not just the checkpoint:
+        # if we died after appending but before replacing previous.json, no duplicates.
+        if dest.exists():
+            with dest.open("rb+") as f:
+                f.seek(0,2)
+                size = f.tell()
+                f.seek(max(0,size-MAX_LINE*2))
+                tail = f.read()
+                if tail and not tail.endswith(b"\n"):
+                    cut = tail.rfind(b"\n")+1
+                    if not cut and size > len(tail):
+                        raise ValueError("unexpected journal tail")
+                    f.truncate(size-len(tail)+cut)
+                    tail = tail[:cut]
+                if tail and json.loads(tail.splitlines()[-1])["at"]//60 >= now//60:
+                    return False
+        record, raw = sampler(prev)
+        line = (dumps(record)+"\n").encode()
+        cp = dumps(raw).encode()
+        # Reserved budget includes previous + staging checkpoint plus block rounding.
+        reserve = 128*1024
+        if len(line)>MAX_LINE or len(cp)>32*1024:
+            raise ValueError("record budget exceeded")
+        size = sum(p.stat().st_size for p in days)
+        while size + len(line) + reserve > cap and days and days[0] != dest:
+            p = days.pop(0)
+            size -= p.stat().st_size
+            p.unlink()
+        if size + len(line) + reserve > cap:
+            raise ValueError("daily storage cap; refusing unbounded write")
+        with dest.open("ab") as f:
+            f.write(line)
+        tmp = directory/".previous.tmp"
+        tmp.write_bytes(cp)
+        os.replace(tmp,state)
+        return True
+
+def describe(values, low=False):
+    # The sample at HH:MM represents the minute observation ending at that point.
+    if not values:
+        return dict(n=0,p95=None,max=None,peak5=None)
+    ordered = sorted(x for _,x in values)
+    peak = None
+    for i in range(4,len(values)):
+        last = values[i][0]
+        if last-values[i-4][0] != 4:
+            continue
+        mean = sum(x for _,x in values[i-4:i+1])/5
+        if peak is None or (mean < peak[0] if low else mean > peak[0]):
+            peak = (mean,last)
+    ret = dict(n=len(values),p95=ordered[math.ceil(.95*len(ordered))-1],max=ordered[-1],
+               peak5=None if peak is None else dict(firstSampleUtc=iso((peak[1]-4)*60),
+                         lastSampleUtc=iso(peak[1]*60),mean=round(peak[0],4)))
+    if low:
+        ret.update(min=ordered[0],p05=ordered[math.ceil(.05*len(ordered))-1])
+    return ret
+
+def report(directory, start, minutes):
+    first = start//60
+    rows, corrupt, duplicates = {}, 0, 0
+    directory = directory.resolve(strict=True)
+    with locked(directory, False):
+        for p in files(directory):
+            if not iso(start)[:10] <= p.stem <= iso(start+60*minutes-1)[:10]:
+                continue
+            with p.open("rb") as f:
+                for line in f:
+                    try:
+                        r = json.loads(line)
+                        slot = r["at"]//60
+                        if not (r["v"] == 1 and iso(r["at"])[:10] == p.stem and
+                                isinstance(r["quality"],dict) and isinstance(r["metrics"],dict) and
+                                all(type(x) in (float,int) and math.isfinite(x) for x in r["metrics"].values())
+                                and r["rootDataSameFilesystem"] in (None,True,False)):
+                            raise ValueError()
+                    except (ValueError,TypeError,KeyError,OverflowError):
+                        corrupt += 1
+                        continue
+                    if first <= slot < first+minutes:
+                        if slot in rows:
+                            duplicates += 1
+                        rows[slot] = r
+    sequence = sorted(rows.items())
+    metrics = {k: describe([(s,r["metrics"][k]) for s,r in sequence if k in r["metrics"]],
+                          low=k in ("mem_available_bytes","root_avail_bytes","data_avail_bytes","swap_free_bytes"))
+               for k in BASE}
+    issues = collections.Counter(k+":"+v for r in rows.values() for k,v in r["quality"].items())
+    same = collections.Counter("unknown" if r["rootDataSameFilesystem"] is None else
+             "same" if r["rootDataSameFilesystem"] else "separate" for r in rows.values())
+    return dict(startUtc=iso(start),endUtcExclusive=iso(start+minutes*60),expected=minutes,
+                sampled=len(rows),missing=minutes-len(rows),coveragePct=round(100*len(rows)/minutes,2),
+                corrupt=corrupt,duplicates=duplicates,qualityCounts=issues,rootDataFilesystem=same,metrics=metrics)
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--state",type=Path,default=STATE)
+    sub = p.add_subparsers(dest="op",required=True)
+    sample = sub.add_parser("sample")
+    sample.add_argument("--data-path",default=os.environ.get("SCK_CAPACITY_DATA_PATH"))
+    sample.add_argument("--data-mount",default=os.environ.get("SCK_CAPACITY_DATA_MOUNT"))
+    summary = sub.add_parser("summary")
+    g = summary.add_mutually_exclusive_group(required=True)
+    g.add_argument("--date",type=dt.date.fromisoformat)
+    g.add_argument("--last-24h",action="store_true")
+    args = p.parse_args()
+    now = int(time.time())
+    if args.op == "summary":
+        start = int(dt.datetime.combine(args.date,dt.time(),tzinfo=UTC).timestamp()) if args.date else now//60*60-86400
+        print(json.dumps(report(args.state,start,1440),indent=2))
+    else:
+        if os.geteuid() == 0:
+            p.error("sample must run without root")
+        for value in (args.data_path,args.data_mount):
+            if not value or not Path(value).is_absolute() or ".." in Path(value).parts:
+                p.error("absolute, canonical --data-path and --data-mount are required")
+        os.umask(0o077)
+        persist(args.state,now,lambda prev: collect(prev,args.data_path,args.data_mount,now,
+                                                    time.clock_gettime(time.CLOCK_BOOTTIME)))
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, RuntimeError) as e:
+        sys.exit("host-capacity: "+str(e))

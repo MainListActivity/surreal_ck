@@ -1,0 +1,12 @@
+[Unit]
+Description=每分钟写一条本机容量记录（UTC）
+
+[Timer]
+OnCalendar=*-*-* *:*:00 UTC
+AccuracySec=1s
+RandomizedDelaySec=0
+Persistent=false
+Unit=sck-host-capacity.service
+
+[Install]
+WantedBy=timers.target
