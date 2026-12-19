@@ -6,6 +6,7 @@ const labels = new Map([
   ["monitoring", "观察中 / Monitoring"],
   ["resolved", "已恢复 / Resolved"],
   ["maintenance", "维护公告 / Maintenance"],
+  ["drill", "演练 / Drill"],
 ]);
 
 function check(ok) {
