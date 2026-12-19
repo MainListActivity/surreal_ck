@@ -51,8 +51,9 @@ UNIT = re.compile(r"[A-Za-z0-9:_.@\\-]+\.(service|timer)")
 UNIT_PROPERTIES = ("Result", "ExecMainStatus", "ExecMainExitTimestamp", "InvocationID")
 TIMEOUT_SECONDS = 10
 
-BACKUP_KINDS = {"surrealdb": "数据库", "meeting": "会议存证", "monitor": "巡检器"}
+BACKUP_KINDS = {"idp-d1": "身份库 D1", "surrealdb": "数据库", "meeting": "会议存证", "monitor": "巡检器"}
 BACKUP_CATEGORIES = {
+    "backup_failed": "备份任务失败",
     "receipt_missing": "缺少回执", "receipt_invalid": "回执无效", "receipt_stale": "回执过期",
     "object_missing": "缺少对象", "size_mismatch": "大小不符", "digest_mismatch": "摘要不符",
     "remote_unavailable": "远端不可用", "config_invalid": "配置无效", "monitor_failed": "巡检失败",
