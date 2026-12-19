@@ -102,30 +102,76 @@ def check_catalog_mode(port, auth, opener=urllib.request.urlopen):
 
 # ---------- S2 origin 错误按秒聚合 ----------
 
+# 生产实证：未登录探测返回的 401（/api/ops/mcp、/api/meeting/roster/session 等）
+# 每隔几分钟一条，切换前后都有——不剔除会把真实中断窗口淹没。三层分桶：
+# 4xx client error 只计数；DB 相关（[surrealdb]/[quota] 等）按秒聚合；其余错误只计数。
+CLIENT_4XX = re.compile(r"\[http\].*client error.*\b4\d{2}\b", re.I)
+DB_ERROR = re.compile(r"\[(surrealdb|quota|db|database|tikv|kv)\]", re.I)
+
+
 def collect_origin_errors(unit, since, runner=subprocess.run, error_regex=r"(?i)\berror\b"):
+    """返回 {"db": Counter, "client4xx": int, "other": int}。"""
     proc = runner(["journalctl", "-u", unit, "--since", since, "--no-pager", "-o", "short-iso"],
                   capture_output=True, text=True, timeout=120)
     if proc.returncode != 0:
         raise RuntimeError(f"journalctl rc={proc.returncode}: {(proc.stderr or '')[:120]}")
     pattern = re.compile(error_regex)
-    stamps = []
+    db_stamps = []
+    client4xx = 0
+    other = 0
     for line in proc.stdout.splitlines():
         # short-iso: 2026-12-18T21:32:52+0000 host unit[pid]: msg
         match = re.match(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})\S*\s+\S+\s+\S+?:?\s*(.*)$", line)
         if not match:
             continue
-        if pattern.search(match.group(2)):
-            stamps.append(match.group(1))
-    return Counter(stamps)
+        message = match.group(2)
+        if not pattern.search(message):
+            continue
+        if CLIENT_4XX.search(message):
+            client4xx += 1
+        elif DB_ERROR.search(message):
+            db_stamps.append(match.group(1))
+        else:
+            other += 1
+    return {"db": Counter(db_stamps), "client4xx": client4xx, "other": other}
 
 
-def summarize_seconds(counter):
+def longest_streak(ordered_seconds):
+    """最长连续秒数——相邻秒差 1 计为连续。输入排序后的秒戳字符串列表（ISO 前缀即可比较，
+    但连续性要按 epoch 判，这里用 datetime 解析）。"""
+    from datetime import datetime as dt
+    epochs = []
+    for s in ordered_seconds:
+        try:
+            epochs.append(dt.strptime(s, "%Y-%m-%dT%H:%M:%S").timestamp())
+        except ValueError:
+            return None
+    if not epochs:
+        return 0
+    best = run = 1
+    for prev, cur in zip(epochs, epochs[1:]):
+        run = run + 1 if cur - prev == 1 else 1
+        best = max(best, run)
+    return best
+
+
+def summarize_seconds(result):
+    """result 为 collect_origin_errors 的返回。兼容 bare Counter（按全 DB 桶处理）。"""
+    if isinstance(result, Counter):
+        result = {"db": result, "client4xx": 0, "other": 0}
+    counter = result["db"]
+    lines = [f"4xx client error {result['client4xx']} 行（未登录探测噪声，已剔除）；"
+             f"其他 error {result['other']} 行（未归类，不计入窗口）"]
     if not counter:
-        return "无 error 行"
+        lines.append("DB 相关 error：无——无中断窗口")
+        return "\n".join(lines)
     ordered = sorted(counter)
     total = sum(counter.values())
     peak, peak_n = counter.most_common(1)[0]
-    lines = [f"error 共 {total} 行，首秒 {ordered[0]}，末秒 {ordered[-1]}，峰值 {peak}（{peak_n} 行/秒）"]
+    streak = longest_streak(ordered)
+    streak_text = f"，最长连续 {streak} 秒" if streak is not None else ""
+    lines.append(f"DB 相关 error 共 {total} 行，首秒 {ordered[0]}，末秒 {ordered[-1]}{streak_text}，"
+                 f"峰值 {peak}（{peak_n} 行/秒）")
     for second in ordered[:40]:
         lines.append(f"  {second}  {counter[second]}")
     if len(ordered) > 40:

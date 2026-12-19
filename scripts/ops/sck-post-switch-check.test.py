@@ -172,24 +172,62 @@ class ProbeTest(unittest.TestCase):
 
 
 class ErrorAggTest(unittest.TestCase):
-    def test_counter_by_second(self):
+    @staticmethod
+    def proc(stdout):
         class Proc:
             returncode = 0
-            stdout = ("2026-12-18T21:32:52+0000 host hono[1]: error connect fail\n"
-                      "2026-12-18T21:32:52+0000 host hono[1]: error retry\n"
-                      "2026-12-18T21:32:53+0000 host hono[1]: info fine\n"
-                      "2026-12-18T21:32:55+0000 host hono[1]: error again\n")
             stderr = ""
+        Proc.stdout = stdout
+        return Proc()
 
-        counter = psc.collect_origin_errors("u", "ts", runner=lambda *a, **k: Proc())
-        self.assertEqual(counter["2026-12-18T21:32:52"], 2)
-        self.assertEqual(counter["2026-12-18T21:32:55"], 1)
-        summary = psc.summarize_seconds(counter)
+    def test_db_errors_aggregated_by_second(self):
+        out = ("2026-12-18T21:32:52+0000 host hono[1]: [surrealdb] error connect fail\n"
+               "2026-12-18T21:32:52+0000 host hono[1]: [surrealdb] error retry\n"
+               "2026-12-18T21:32:53+0000 host hono[1]: [surrealdb] info fine\n"
+               "2026-12-18T21:32:53+0000 host hono[1]: [quota] error fence stale\n"
+               "2026-12-18T21:32:54+0000 host hono[1]: [quota] error again\n"
+               "2026-12-18T21:32:55+0000 host hono[1]: [surrealdb] error tail\n")
+        result = psc.collect_origin_errors("u", "ts", runner=lambda *a, **k: self.proc(out))
+        self.assertEqual(result["db"]["2026-12-18T21:32:52"], 2)
+        self.assertEqual(result["db"]["2026-12-18T21:32:55"], 1)
+        summary = psc.summarize_seconds(result)
         self.assertIn("首秒 2026-12-18T21:32:52", summary)
         self.assertIn("末秒 2026-12-18T21:32:55", summary)
+        # 52→53→54→55 连续 4 秒
+        self.assertIn("最长连续 4 秒", summary)
+
+    def test_client_4xx_excluded_from_window(self):
+        # 生产实证：未登录探测 401 每隔几分钟一条，不剔除会淹没真实中断窗口
+        out = ("2026-12-18T21:32:52+0000 host hono[1]: [http] client error status 401 /api/ops/mcp\n"
+               "2026-12-18T21:35:00+0000 host hono[1]: [http] client error status 404 /api/meeting/roster/session\n"
+               "2026-12-18T21:32:53+0000 host hono[1]: [surrealdb] error real outage\n")
+        result = psc.collect_origin_errors("u", "ts", runner=lambda *a, **k: self.proc(out))
+        self.assertEqual(result["client4xx"], 2)
+        self.assertEqual(sum(result["db"].values()), 1)
+        summary = psc.summarize_seconds(result)
+        self.assertIn("4xx client error 2 行", summary)
+        # 窗口只覆盖真实的 DB 错误秒，不被 21:35 的 401 拉长
+        self.assertIn("末秒 2026-12-18T21:32:53", summary)
+
+    def test_unclassified_counted_not_windowed(self):
+        out = ("2026-12-18T21:32:52+0000 host hono[1]: [http] error something else\n"
+               "2026-12-18T21:32:53+0000 host hono[1]: [surrealdb] error real\n")
+        result = psc.collect_origin_errors("u", "ts", runner=lambda *a, **k: self.proc(out))
+        self.assertEqual(result["other"], 1)
+        self.assertEqual(sum(result["db"].values()), 1)
+
+    def test_streak_breaks_on_gap(self):
+        out = ("2026-12-18T21:32:52+0000 host hono[1]: [surrealdb] error a\n"
+               "2026-12-18T21:32:53+0000 host hono[1]: [surrealdb] error b\n"
+               "2026-12-18T21:32:59+0000 host hono[1]: [surrealdb] error c\n")
+        result = psc.collect_origin_errors("u", "ts", runner=lambda *a, **k: self.proc(out))
+        self.assertIn("最长连续 2 秒", psc.summarize_seconds(result))
 
     def test_empty(self):
-        self.assertEqual(psc.summarize_seconds({}), "无 error 行")
+        result = {"db": psc.Counter(), "client4xx": 3, "other": 1}
+        summary = psc.summarize_seconds(result)
+        self.assertIn("无中断窗口", summary)
+        self.assertIn("4xx client error 3 行", summary)
 
 
 class SnippetTest(unittest.TestCase):
