@@ -6,6 +6,7 @@ DEFINE FIELD IF NOT EXISTS environment ON paddle_period_end_change TYPE string A
 DEFINE FIELD IF NOT EXISTS workspace ON paddle_period_end_change TYPE record<workspace>;
 DEFINE FIELD IF NOT EXISTS subject ON paddle_period_end_change TYPE string;
 DEFINE FIELD IF NOT EXISTS customer_id ON paddle_period_end_change TYPE string ASSERT string::starts_with($value, "ctm_");
+DEFINE FIELD IF NOT EXISTS verified_email ON paddle_period_end_change TYPE string ASSERT string::ends_with($value, "@qa.maplayer.top");
 DEFINE FIELD IF NOT EXISTS old_plan ON paddle_period_end_change TYPE string;
 DEFINE FIELD IF NOT EXISTS old_price ON paddle_period_end_change TYPE string;
 DEFINE FIELD IF NOT EXISTS old_seats ON paddle_period_end_change TYPE int ASSERT $value >= 3 AND $value <= 100;
