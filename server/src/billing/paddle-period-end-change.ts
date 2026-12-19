@@ -75,6 +75,7 @@ type Pending = {
   workspace: RecordId;
   subject: string;
   customer_id: string;
+  verified_email: string;
   old_plan: string;
   old_price: string;
   old_seats: number;
@@ -119,7 +120,7 @@ export async function schedulePaddlePeriodEndChange(
     };
     UPSERT $id CONTENT {
       subscription_id: $subscription_id, environment: $environment, workspace: $workspace, subject: $subject,
-      customer_id: $customer_id, old_plan: $old_plan, old_price: $old_price, old_seats: $old_seats,
+      customer_id: $customer_id, verified_email: $verified_email, old_plan: $old_plan, old_price: $old_price, old_seats: $old_seats,
       target_plan: $target_plan, target_price: $target_price, target_seats: $target_seats,
       effective_at: $effective_at, requested_by: $requested_by, state: "pending", attempts: 0,
       next_attempt_at: NONE, last_attempt_at: NONE, applied_at: NONE, canceled_at: NONE,
@@ -209,7 +210,7 @@ export function createPaddlePeriodEndChanges({
       }
       const scheduled = await schedulePaddlePeriodEndChange(ctx.system, {
         subscription_id: ctx.subId, environment: config.PADDLE_ENVIRONMENT!, workspace: ctx.workspace,
-        subject: user.subject, customer_id: ctx.customerId, old_plan: current.planCode, old_price: current.priceId,
+        subject: user.subject, customer_id: ctx.customerId, verified_email: ctx.email, old_plan: current.planCode, old_price: current.priceId,
         old_seats: current.seats, target_plan: target.planCode, target_price: priceId, target_seats: target.seats,
         effective_at: new DateTime(effectiveAt), requested_by: user.subject,
       });
@@ -252,7 +253,7 @@ export async function runPaddlePeriodEndChangeSweep({
     let outcome: ApplyOutcome = "unknown";
     try {
       const provider: SandboxPaddleScope = {
-        subId: row.subscription_id, customerId: row.customer_id, verifiedQaEmail: "qa-scheduler@qa.maplayer.top",
+        subId: row.subscription_id, customerId: row.customer_id, verifiedQaEmail: row.verified_email,
         now: now(), signal: AbortSignal.timeout(20_000),
       };
       const client = createSandboxSubscriptionClient({ environment: config.environment, apiKey: config.apiKey, fetcher });
