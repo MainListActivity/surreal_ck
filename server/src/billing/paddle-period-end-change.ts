@@ -112,7 +112,7 @@ export async function schedulePaddlePeriodEndChange(
   pending: Omit<Pending, "id" | "state" | "attempts">,
 ) {
   const id = changeId(pending.subscription_id);
-  const [result] = await retryAtomicConflict(() => db.query<[boolean]>(`
+  const result = await retryAtomicConflict(() => db.query<[boolean]>(`
     BEGIN TRANSACTION;
     LET $old = SELECT * FROM ONLY $id;
     IF $old != NONE AND ($old.workspace != $workspace OR $old.subject != $subject OR $old.customer_id != $customer_id) {
@@ -129,7 +129,7 @@ export async function schedulePaddlePeriodEndChange(
     COMMIT TRANSACTION;
     RETURN true;
   `, { id, ...pending, workspace: pending.workspace, subject: pending.subject, customer_id: pending.customer_id }), undefined, 3);
-  return result === true;
+  return result.includes(true);
 }
 
 export async function cancelPaddlePeriodEndChange(db: System, scope: {
