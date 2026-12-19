@@ -33,10 +33,6 @@ function changeId(subscriptionId: string) {
   return new RecordId("paddle_period_end_change", subscriptionId);
 }
 
-function samePlanPeriod(plan: string, other: string) {
-  return plan.endsWith("_monthly") === other.endsWith("_monthly");
-}
-
 function parseTarget(current: { planCode: string; seats: number }, input: z.infer<typeof periodEndChangeRequest>) {
   const tier = /^(team|business)_usd_(monthly|annual)$/u.exec(current.planCode);
   if (!tier || !Number.isInteger(current.seats) || current.seats < 3 || current.seats > 100) {
