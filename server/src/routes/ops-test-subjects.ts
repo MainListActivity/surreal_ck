@@ -12,7 +12,7 @@ import {
   type Queryable,
 } from "../test-subjects/store";
 import { computeTestSubjectPreflight, lookupSubjectsByEmail } from "../test-subjects/preflight";
-import { markTestSubjectPurgeFailure, markTestSubjectPurgeStep, purgeTestSubject, purgeTestWorkspace, type TestSubjectPurgeStep, type TestSubjectReaperDeps } from "../test-subjects/reaper";
+import { purgeTestSubject, type TestSubjectReaperDeps } from "../test-subjects/reaper";
 import { createIdpAdminClientFromEnv, createIdpDisableUser } from "../invitations/idp-admin-client";
 import { createPlatformSecretStore } from "../platform/secret-store";
 import type { WorkspaceCreator } from "../workspaces/create-workspace";
@@ -234,35 +234,12 @@ export function createOpsTestSubjectsRoutes(input: Readonly<{
       const db = await getSystemDb();
       const force = c.req.query("force") === "true";
       const storedSubject = await findTestSubject(db, subject);
-      if (!force && isProtectedFixtureEmail(storedSubject?.email, normalizeProtectedEmails(env.TEST_KIT_PROTECTED_EMAILS))) {
+      if(!storedSubject) throw new HttpError(404,"test-subject-not-found","没有登记，不执行清理");
+      if (!force && isProtectedFixtureEmail(storedSubject.email, normalizeProtectedEmails(env.TEST_KIT_PROTECTED_EMAILS))) {
         throw new HttpError(409, "test-subject-protected-fixture", "该主体属于受保护夹具；如确需销毁，必须显式加 force=true");
       }
-      const deps = await reaperDeps(force);
-
-      let purgeStep: TestSubjectPurgeStep = "mark";
-      try {
-        await markTestSubjectPurgeStep(db, subject, purgeStep);
-        purgeStep = "workspace_purge";
-        await markTestSubjectPurgeStep(db, subject, purgeStep);
-        const workspaces = rows(await db.query(
-          `SELECT VALUE workspace FROM user_workspace_index WHERE subject = $subject;`,
-          { subject },
-        ));
-        let workspacesPurged = 0;
-        let workspacesSkipped = 0;
-        for (const ref of workspaces) {
-          const outcome = await purgeTestWorkspace(deps, String(ref));
-          if (outcome === "purged") workspacesPurged += 1;
-          else workspacesSkipped += 1;
-        }
-        purgeStep = "subject_purge";
-        await markTestSubjectPurgeStep(db, subject, purgeStep);
-        const { idpDisabled } = await purgeTestSubject(deps, subject);
-        return c.json({ subject, workspacesPurged, workspacesSkipped, idpDisabled });
-      } catch (error) {
-        await markTestSubjectPurgeFailure(db, subject, purgeStep, error).catch(() => {});
-        throw error;
-      }
+      const result=await purgeTestSubject(await reaperDeps(force),subject);
+      return c.json({subject,...result},result.skipReason ? 409 : 200);
     })
     .post("/api/ops/test-subjects/:subject/workspaces", requireOperator(), async (c) => {
       const subject = c.req.param("subject").trim();
@@ -271,6 +248,7 @@ export function createOpsTestSubjectsRoutes(input: Readonly<{
       if (stored === null) {
         throw new HttpError(404, "test-subject-not-found", "该 subject 不是测试主体");
       }
+      if (stored.purge_in_progress) throw new HttpError(409,"test-subject-purge-in-progress","该主体正在清理，不创建工作区");
       if (isExpired(stored, now())) {
         throw new HttpError(409, "test-subject-expired", "测试主体已到期，不能新建 workspace");
       }

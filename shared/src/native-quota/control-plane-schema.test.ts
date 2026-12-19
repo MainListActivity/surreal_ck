@@ -160,6 +160,7 @@ describe("_system native quota control-plane schema", () => {
       91, // test-kit 新开户期限与仅 root 可操作的到期认领。
       92, // 选库回执及成员代际，私有的附加结构。
       93, // 配额与模板写入互斥。
+      94, // purge 物理库清单与续跑认领。
     ];
     expect(versions).toEqual(expected);
   });
