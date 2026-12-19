@@ -183,6 +183,8 @@ jobs:
           node cloudflare/compat-runtime.test.mjs
           python3 -B scripts/deploy/synth-monitor/sck-test-subject-expiry.test.py
           python3 -B scripts/deploy/host-health/sck-host-health.test.py
+          python3 -B scripts/deploy/host-capacity/test_capacity.py
+          bash scripts/deploy/host-capacity/ci-systemd.sh
           python3 -B scripts/deploy/host-rebuild/sck-trial-import.unit.test.py
           python3 -B scripts/deploy/sck-podman-volume-clean.test.py
           python3 -B scripts/ops/sck-backup-restore-drill.test.py
