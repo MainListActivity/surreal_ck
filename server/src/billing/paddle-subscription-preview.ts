@@ -190,6 +190,7 @@ export function createSandboxSubscriptionClient({
       } catch {
         return "unknown";
       }
+    },
     /** Apply an approved period-end reduction without a proration charge. The caller only invokes this at the period boundary. */
     async applyPeriodEnd(scope: SandboxPaddleScope, current: SandboxPaddleSnapshot, target: SandboxPaddleTarget): Promise<ApplyOutcome> {
       assertScope(scope);
@@ -225,7 +226,6 @@ export function createSandboxSubscriptionClient({
       } catch {
         return "unknown";
       }
-    },
     },
   };
 }
