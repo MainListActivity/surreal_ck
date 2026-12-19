@@ -113,7 +113,11 @@
               </button>
             {/if}
           </div>
-          {#if portalIssue}<p class="portal-error" role="alert">{copy[portalIssue]}</p>{/if}
+          {#if portalIssue}
+            <p class="portal-error" role="alert">{copy[portalIssue]}</p>
+          {:else if !canManageSubscription}
+            <p class="portal-note">{copy.portalUnavailable}</p>
+          {/if}
           <dl class="summary">
             <div><dt>{copy.plan}</dt><dd>{label(copy.plans, subscription.planCode)}</dd></div>
             <div><dt>{copy.seats}</dt><dd>{subscription.seats === null ? copy.unavailable : number.format(subscription.seats)}</dd></div>
@@ -328,7 +332,9 @@
 
   .message, .transactions-empty, .unbound { padding: 20px 22px; }
   .transactions-empty { border-top: 1px solid var(--border); }
-  .portal-error { padding: 0 22px 16px; color: var(--error); }
+  .portal-error, .portal-note { padding: 0 22px 16px; }
+  .portal-error { color: var(--error); }
+  .portal-note { color: var(--text-2); }
   .unbound p { margin-top: 6px; }
   .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
   .actions a { text-decoration: none; }

@@ -22,7 +22,9 @@ Webhook 在同一事务复核工作区及计费账户权限、通知的 customer
 
 「订阅与账单」只向仍在任的工作区管理员开放。「管理订阅」还要求操作者是工作区所有者或订阅认领所用计费账户的有效 owner/admin。服务端只使用当前 `PADDLE_ENVIRONMENT` 已认领且与账单快照一致的客户；如果该客户还有不能确认属于此工作区的订阅或交易，则不开放整个客户门户。部署需给当前环境的 Paddle API 密钥配置 `customer_portal_session.write` 权限。每次点击都创建新会话，不缓存会话链接。[Paddle 客户门户会话](https://developer.paddle.com/api-reference/customer-portals/create-customer-portal-session)
 
-付款方式及取消由 Paddle 门户管理。Paddle 的公开门户文档不提供通用的自助换席或换档操作；经 Paddle 其他渠道确认的修改仍通过签名 `subscription.updated` 更新席位及套餐权益，应用不提供自建换档表单。[Paddle 客户门户](https://developer.paddle.com/concepts/customer-portal) · [Paddle 换档指南](https://developer.paddle.com/build/subscriptions/replace-products-prices-upgrade-downgrade)
+重开结账可留下一条尚未付款的 `ready` 交易。只有验签收件箱和原认领记录能证明它属于当前工作区、同一计费账户、客户和环境，且为自动结账、事件在凭证的有效时间内、没有冲突时，才允许进入客户门户。缺失或被清理的来源记录、未知归属、手工发票、已付款的未认领交易和冲突仍阻断；不把待付款当成付费或加入工作区交易历史，不影响权益投影。无法打开门户时，联系付款方办理。
+
+付款方式及取消由 Paddle 门户管理。Paddle 的换档与数量调整依赖该环境启用并配置 Product Collections；应用不提供自己实现的换档表单，也不把 Paddle 的通用能力等同于本环境已开放。Paddle 确认的实际变更仍通过签名 `subscription.updated` 更新。用供应商明确的生效时间区分立即变更和期末变更；不能仅凭下期计费就判断权益何时变动。[Paddle 客户门户](https://developer.paddle.com/concepts/sell/customer-portal/) · [Paddle 自助换档配置](https://developer.paddle.com/build/subscriptions/customer-portal-upgrades-downgrades/)
 
 ## 席位与有效期
 

@@ -205,6 +205,17 @@ test("加载和门户失败提供双语提示，空交易不渲染空表格", ()
   expect(portalFailure).not.toContain("<table");
 });
 
+test("门户未授权时双语解释该找谁办理，不显示任何交易归属或管理按钮", () => {
+  for (const [copy, languageTag] of [[billingZh, "zh-CN"], [billingEn, "en-US"]] as const) {
+    const html = render(Details, { props: {
+      copy, languageTag, workspaceName: "Fixture",
+      state: { kind: "ready", billing: { ...bound.billing, canManageSubscription: false } },
+    } }).body;
+    expect(html).toContain(copy.portalUnavailable);
+    expect(html).not.toContain(copy.manageSubscription);
+  }
+});
+
 test("点击时同步打开窗口并切断 opener，每次使用新会话", async () => {
   const popup = { opener: {}, location: { replace: mock() }, close: mock(), closed: false };
   const open = mock(() => popup);
