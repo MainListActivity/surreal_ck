@@ -165,12 +165,13 @@ jobs:
         env:
           ALL_SECRETS: ${{ toJSON(secrets) }}
           PADDLE_ENVIRONMENT: ${{ vars.PADDLE_ENVIRONMENT }}
+          PADDLE_SANDBOX_CHANGE_QA_SCOPE: ${{ vars.PADDLE_SANDBOX_CHANGE_QA_SCOPE }}
           ORIGIN_ENV_PADDLE_LIVE_AUTO_PROVISION: ${{ vars.ORIGIN_ENV_PADDLE_LIVE_AUTO_PROVISION }}
         run: |
           set -euo pipefail
           umask 077
           # ORIGIN_ENV_<NAME> secrets become <NAME>=<value> in the origin server.env.
-          jq -r 'to_entries[] | select(.key != "ORIGIN_ENV_PADDLE_LIVE_AUTO_PROVISION") | select(.key | startswith("ORIGIN_ENV_")) | "\(.key | ltrimstr("ORIGIN_ENV_"))=\(.value)"' \
+          jq -r 'to_entries[] | select(.key != "ORIGIN_ENV_PADDLE_LIVE_AUTO_PROVISION" and .key != "ORIGIN_ENV_PADDLE_SANDBOX_CHANGE_QA_SCOPE") | select(.key | startswith("ORIGIN_ENV_")) | "\(.key | ltrimstr("ORIGIN_ENV_"))=\(.value)"' \
             <<<"$ALL_SECRETS" > env.additions
           if ! jq -e '[to_entries[] | select(.key | startswith("ORIGIN_ENV_")) | .value | select(contains("\n"))] | length == 0' \
             <<<"$ALL_SECRETS" >/dev/null; then
@@ -199,6 +200,11 @@ jobs:
               exit 1
               ;;
           esac
+          if [[ "${PADDLE_SANDBOX_CHANGE_QA_SCOPE:-off}" != off && ! "$PADDLE_SANDBOX_CHANGE_QA_SCOPE" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}:qa-[a-z0-9][a-z0-9-]{0,59}$ ]]; then
+            echo "::error::PADDLE_SANDBOX_CHANGE_QA_SCOPE must be off or a QA subject UUID and workspace slug"
+            exit 1
+          fi
+          printf 'PADDLE_SANDBOX_CHANGE_QA_SCOPE=%s\n' "${PADDLE_SANDBOX_CHANGE_QA_SCOPE:-off}" >> env.additions
           echo "stage=origin_bundle status=prepared"
           # Non-secret, release-local metadata rolls back with the artifact, never server.env.
           mkdir -p runtime-metadata/server

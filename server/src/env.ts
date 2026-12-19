@@ -40,6 +40,10 @@ const EnvSchema = z.object({
   LEGAL_RETENTION_MODE: z.enum(["dry-run", "enforce"]).default("dry-run"),
 
   PADDLE_ENVIRONMENT: z.preprocess(emptyEnvValue, z.enum(["sandbox", "production"]).optional()),
+  PADDLE_SANDBOX_CHANGE_QA_SCOPE: z.preprocess(emptyEnvValue, z.union([
+    z.literal("off"),
+    z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}:qa-[a-z0-9][a-z0-9-]{0,59}$/u),
+  ]).default("off")),
   PADDLE_API_KEY: z.preprocess(emptyEnvValue, z.string().optional()),
   PADDLE_WEBHOOK_SECRET: z.preprocess(emptyEnvValue, z.string().optional()),
   PADDLE_LIVE_AUTO_PROVISION: z.preprocess((value) => value === "" ? undefined : value, z.enum(["on", "off"]).default("off")),

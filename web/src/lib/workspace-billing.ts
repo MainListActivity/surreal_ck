@@ -1,6 +1,6 @@
 import type { ApiError } from "@surreal-ck/shared";
 import type { InferResponseType } from "hono/client";
-import { api } from "./api";
+import { api, authFetch } from "./api";
 
 const endpoint = api.api.workspaces[":slug"].billing;
 
@@ -59,4 +59,42 @@ export async function openWorkspaceBillingPortal(
   } finally {
     if (!navigated) popup.close();
   }
+}
+
+export type SandboxBillingRequest = { kind: "plan"; tier: "business" } | { kind: "seats"; seats: number };
+export type SandboxBillingState = "accepted" | "dispatching" | "unknown" | "applied" | "payment_declined" | "permission_denied" | null;
+export type SandboxBillingQuote = {
+  quoteId: string; expiresAt: string; effective: "immediately"; currency: "USD";
+  planCode: string; seats: number; dueNowMinor: string; nextDueMinor: string; recurringMinor: string; nextBilledAt: string;
+};
+
+export const sandboxBillingPath = (slug: string): `/api/${string}` =>
+  `/api/workspaces/${encodeURIComponent(slug)}/billing/sandbox-change`;
+
+export class SandboxBillingIssue extends Error {
+  constructor(readonly code: string) { super(code); }
+}
+
+async function readSandboxReply<T>(response: Response): Promise<T> {
+  const body = await response.json().catch(() => null);
+  if (!response.ok || body === null || typeof body !== "object") {
+    throw new SandboxBillingIssue(typeof body?.error?.code === "string" ? body.error.code : "unknown");
+  }
+  return body as T;
+}
+
+export async function readSandboxBillingChange(slug: string, signal: AbortSignal) {
+  return readSandboxReply<{ state: SandboxBillingState; activePlan: string; seats: number }>(
+    await authFetch(sandboxBillingPath(slug), { signal, cache: "no-store" }),
+  );
+}
+export async function quoteSandboxBillingChange(slug: string, signal: AbortSignal, requested: SandboxBillingRequest) {
+  return readSandboxReply<SandboxBillingQuote>(await authFetch(`${sandboxBillingPath(slug)}/preview`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(requested), cache: "no-store", signal,
+  }));
+}
+export async function confirmSandboxBillingChange(slug: string, signal: AbortSignal, quoteId: string) {
+  return readSandboxReply<{ state: SandboxBillingState }>(await authFetch(`${sandboxBillingPath(slug)}/confirm`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ quoteId, confirm: true }), cache: "no-store", signal,
+  }));
 }

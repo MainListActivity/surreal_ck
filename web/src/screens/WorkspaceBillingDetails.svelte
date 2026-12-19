@@ -9,7 +9,7 @@
   import type { BillingMessages } from "../lib/i18n/billing.zh";
   import type { BillingPortalIssue, BillingState } from "../lib/workspace-billing";
 
-  let { workspaceName, slug, trial, trialUnavailable = false, canManage = false, copy, languageTag, state, claimEntry, portalBusy = false, portalIssue, transcription = null, aiCredits = null, entitlementBase = null, onretry, onportal }: {
+  let { workspaceName, slug, trial, trialUnavailable = false, canManage = false, copy, languageTag, state, claimEntry, portalBusy = false, portalIssue, transcription = null, aiCredits = null, entitlementBase = null, changeEntry, onretry, onportal }: {
     workspaceName: string;
     slug?: string;
     trial?: TrialStatus | null;
@@ -24,6 +24,7 @@
     transcription?: Usage | null;
     aiCredits?: number | null;
     entitlementBase?: string | null;
+    changeEntry?: Snippet;
     onretry?: () => void;
     onportal?: () => void;
   } = $props();
@@ -164,6 +165,9 @@
               </div>
             {/if}
           </dl>
+          {#if canManage && state.billing.canChangeSandboxSubscription}
+            {@render changeEntry?.()}
+          {/if}
         </section>
 
       {:else}

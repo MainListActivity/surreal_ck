@@ -34,6 +34,7 @@ type BillingSubscription = {
   billing_account: RecordId;
   status: string;
   hosted_price_code?: string;
+  hosted_price_id?: string;
   seat_quantity?: number;
   current_period_start?: DateTime;
   current_period_end?: DateTime;
@@ -50,7 +51,7 @@ export async function findWorkspaceSubscription(
   const [subscription] = await db.query<[BillingSubscription | undefined]>(`
     SELECT subscription_id, customer_id, quota_claim.customer_id AS claimed_customer_id,
       quota_claim.billing_account AS billing_account, status,
-      hosted_price_code, seat_quantity, current_period_start, current_period_end, latest_event_id,
+      hosted_price_code, hosted_price_id, seat_quantity, current_period_start, current_period_end, latest_event_id,
       occurred_at, (status != "canceled") AS ongoing
     FROM ONLY billing_subscription
     WHERE environment = $environment AND quota_claim.workspace = $workspace

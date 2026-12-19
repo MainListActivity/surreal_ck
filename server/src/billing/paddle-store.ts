@@ -452,6 +452,11 @@ export function createPaddleEventProcessor(
         };
         $review;
       };
+      IF $sandboxFinalCancellation {
+        LET $attempt = type::record("paddle_sandbox_change_attempt", $snapshot.subscription_id);
+        DELETE $attempt WHERE $stateId.status = "canceled" AND $stateId.latest_event_id = $event.event_id
+          AND $stateId.customer_id = customer_id AND $stateId.quota_claim.workspace = workspace RETURN NONE;
+      };
       LET $adjustments = IF $inserted = [] { [] } ELSE IF $adjustment != NONE {
         LET $previous = SELECT VALUE id FROM ONLY billing_event
           WHERE environment = $environment AND event_id != $event.event_id
@@ -541,7 +546,8 @@ export function createPaddleEventProcessor(
       }; /* redact */
     `, {
       event: { ...eventForStorage(event), environment, billing_country_lookup_at: lookupAt }, stateId, snapshot, billingCountry,
-      environment, adjustment, hostedPayment: hostedEnvironment !== undefined && state?.kind === "transaction",
+      environment, adjustment, sandboxFinalCancellation: environment === "sandbox" && event.event_type === "subscription.canceled" && data?.status === "canceled",
+      hostedPayment: hostedEnvironment !== undefined && state?.kind === "transaction",
       inheritsCountry: state?.kind === "subscription", projectsSubscription,
       transaction: state?.kind === "transaction", annual, tokenId, licenseRenewal,
       live, liveCheckout, liveProof, livePaymentId, persistEvent,

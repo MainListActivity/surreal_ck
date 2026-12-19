@@ -161,6 +161,7 @@ describe("_system native quota control-plane schema", () => {
       92, // 选库回执及成员代际，私有的附加结构。
       93, // 配额与模板写入互斥。
       94, // purge 物理库清单与续跑认领。
+      95, // Paddle 沙盒订阅变更的一次性提交回执。
     ];
     expect(versions).toEqual(expected);
   });
