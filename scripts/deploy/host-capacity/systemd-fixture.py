@@ -43,7 +43,11 @@ else:
     g=f["active_units"].__globals__
     g["UNITS"]={role:(sys.argv[1]+"-"+role+".service",) for role in g["COMM"]}
     grp=f["active_units"]()
-    if not all(grp.values()): sys.exit("fixture cgroups unavailable")
+    if not all(grp.values()):
+        print("synthetic group result:",{k:"unavailable" if v is None else len(v) for k,v in grp.items()},
+              "v2:",Path("/sys/fs/cgroup/cgroup.controllers").is_file(),
+              "system.slice:",Path("/sys/fs/cgroup/system.slice").is_dir(),file=sys.stderr)
+        sys.exit("fixture cgroups unavailable")
     p=Path("/proc")
     def ticks():
         found,quality=f["processes"](p,grp,os.sysconf("SC_PAGE_SIZE"))

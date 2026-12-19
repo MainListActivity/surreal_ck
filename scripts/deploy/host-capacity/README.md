@@ -45,7 +45,7 @@ sudo systemctl enable --now sck-host-capacity.timer
 systemctl list-timers --all sck-host-capacity.timer --utc
 ```
 
-脚本可执行位是 0755，采样进程为 systemd DynamicUser，不是 root；无需加入 docker/podman/systemd-journal 组。只读汇总命令不写文件，不必关停服务。数据目录 0700，日常从主机以有该目录读取权限的身份执行；以下 sudo 只让 systemd manager 启动临时 unit。报表进程使用与采样相同的 DynamicUser，没有 root、capabilities 或网络；不加 ACL、不把样本目录改成组/全员可读。manager 会准备/映射 StateDirectory；汇总程序本身不创建、改权限、截断或重写样本。空目录返回 0/1440，直接指定不存在的目录会显式报错，二者都不是 0 负载。不要把本机记录提交仓库。
+脚本可执行位是 0755，采样进程为 systemd DynamicUser，不是 root；无需加入 docker/podman/systemd-journal 组。采样直接读取 system.slice 下只读 cgroup v2 populated 状态，不调用 systemctl/DBus。只读汇总命令不写文件，不必关停服务。数据目录 0700，日常从主机以有该目录读取权限的身份执行；以下 sudo 只让 systemd manager 启动临时 unit。报表进程使用与采样相同的 DynamicUser，没有 root、capabilities 或网络；不加 ACL、不把样本目录改成组/全员可读。manager 会准备/映射 StateDirectory；汇总程序本身不创建、改权限、截断或重写样本。空目录返回 0/1440，直接指定不存在的目录会显式报错，二者都不是 0 负载。不要把本机记录提交仓库。
 
 ## 安装读回与 24h 交接
 
@@ -73,7 +73,7 @@ capacity_summary --last-24h |
       fields:(.metrics|with_entries(select(.key|test("^(cpu_busy_cores|cpu_iowait_pct|mem_available_bytes|data_used_pct|root_used_pct|(surrealdb|tikv|origin)_(rss_bytes|cpu_cores))$")))|map_values(.n))}'
 ```
 
-期望 timer active / 每分钟；service success/0、DynamicUser=yes（oneshot 采完 inactive 正常）。在第三个完整分钟后，sampled≥2，首份 CPU delta 可缺一次，之后 3 个服务的 RSS 和 CPU 有数、两盘有数、corrupt/duplicates=0；rootDataFilesystem 说明 same 或 separate。当 root/data 同盘时不相加；若应为独立盘但呈 same，请停止并复核。若出现 unit_state_unknown、workload_unattributed、mount_mismatch 或大量缺样，不要把它们当零：核对当前生效的 unit、cgroup v2、DynamicUser 可见 /proc 和实际挂载，**不要**放宽保护或给容器 socket/凭据。库的蓝绿两色同时 active 时两者都应计入。系统刚启动、服务换色/重启、计数倒退或漏采时，缺失的 CPU 比率不会跨间隔摊平。
+期望 timer active / 每分钟；service success/0、DynamicUser=yes（oneshot 采完 inactive 正常）。在第三个完整分钟后，sampled≥2，首份 CPU delta 可缺一次，之后 3 个服务的 RSS 和 CPU 有数、两盘有数、corrupt/duplicates=0；rootDataFilesystem 说明 same 或 separate。当 root/data 同盘时不相加；若应为独立盘但呈 same，请停止并复核。若出现 unit_state_unknown、no_populated_unit、workload_unattributed、mount_mismatch 或大量缺样，不要把它们当零：核对当前生效的 unit、cgroup v2、DynamicUser 可见 /proc 和实际挂载，**不要**放宽保护或给容器 socket/凭据。库的蓝绿两色同时 active 时两者都应计入。系统刚启动、服务换色/重启、计数倒退或漏采时，缺失的 CPU 比率不会跨间隔摊平。
 
 从第一条样本 UTC 时刻起满 24 小时（建议多等 2 分钟）：
 

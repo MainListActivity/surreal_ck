@@ -49,18 +49,19 @@ class Cases(unittest.TestCase):
             self.assertEqual(F["host_pct"]([21]*10,[21]*10),{})
 
     def test_unit_controlgroup_selection_missing_and_transition(self):
-        u=F["UNITS"]
-        role="surrealdb"
-        def data(bad=False):
-            return "\n\n".join(
-                "Id="+x+"\nLoadState="+("loaded" if x.endswith("green.service") else "not-found")+
-                "\nActiveState="+("active" if x.endswith("green.service") else "inactive")+
-                "\nControlGroup="+("/foo" if x.endswith("green.service") and not bad else "")
-                for v in u.values() for x in v)
-        for val,expected in [(data(),{"/foo"}),(data(True),None),("",None)]:
-            with patch("subprocess.run",return_value=subprocess.CompletedProcess([],4,stdout=val)):
-                self.assertEqual(F["active_units"]()[role],expected)
-
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            self.assertTrue(all(v is None for v in F["active_units"](root).values()))
+            (root/"cgroup.controllers").touch(); base=root/"system.slice"
+            blue=base/"system-surrealdb-bg.slice"/"surrealdb-bg@blue.service"
+            green=blue.with_name("surrealdb-bg@green.service")
+            for c,populated in [(blue,"0"),(green,"1")]:
+                c.mkdir(parents=True); (c/"cgroup.events").write_text("populated "+populated+"\n")
+            groups=F["active_units"](root)
+            self.assertEqual(groups["surrealdb"],{"/"+str(green.relative_to(root))})
+            self.assertEqual(groups["origin"],set())
+            (blue/"cgroup.events").unlink()
+            self.assertIsNone(F["active_units"](root)["surrealdb"])
     def test_blue_green_payload_not_wrapper_and_no_name_only_match(self):
         with tempfile.TemporaryDirectory() as tmp:
             proc=Path(tmp)
@@ -73,7 +74,7 @@ class Cases(unittest.TestCase):
             ps(proc,31,"odd) (name",1,111,999,"/not-inspected")
             found,q=F["processes"](proc,gs,4096)
             self.assertEqual(sum(v[1] for v in found["surrealdb"].values()),16384)
-            self.assertEqual(q["tikv"],"no_active_unit")
+            self.assertEqual(q["tikv"],"no_populated_unit")
             gs["surrealdb"].add("/new-unmatched")
             self.assertNotIn("surrealdb",F["processes"](proc,gs,4096)[0])
 
