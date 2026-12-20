@@ -59,7 +59,9 @@ test("Paddle 提前 webhook 只保留账单快照，不在 effective_at 前降�
   const sql = await readFile(new URL("../../../shared/sql/system/097-paddle-period-end-webhook-deferral.surql", import.meta.url), "utf8");
   expect(sql).toContain('state INSIDE ["pending", "executing", "retryable", "applied"]');
   expect(sql).toContain("$periodEnd.effective_at > $now");
-  expect(sql).toContain("AND $snapshot.hosted_price_code = $periodEnd.target_plan");
+  expect(sql).toContain("$snapshot.hosted_price_code = $periodEnd.target_plan");
+  expect(sql).toContain("$snapshot.seat_quantity = $periodEnd.target_seats");
+  expect(sql).toContain("OR");
   expect(sql).toContain("RETURN NONE;");
 });
 
