@@ -455,7 +455,7 @@ export async function runPaddlePeriodEndChangeSweep({
     const [marked] = await db.query<[DateTime | undefined]>(
       "SELECT VALUE effective_projection_at FROM ONLY $id;", { id: row.id },
     ).collect();
-    if (!marked?.effective_projection_at) throw new Error("paddle-period-end-projection-marker-not-written");
+    if (!marked) throw new Error("paddle-period-end-projection-marker-not-written");
   };
 
   const reprojectionFailure = async (row: Pending, error: unknown) => {
