@@ -85,7 +85,13 @@ async function createBlankWorkbook(
 
 async function installBankruptcyAndIssueLink(
   page: Page,
-): Promise<{ issued: boolean; reason?: string }> {
+  db: SurrealDbLike,
+): Promise<{
+  issued: boolean;
+  reason?: string;
+  workbookId?: string;
+  workbookName?: string;
+}> {
   await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}`, {
     waitUntil: "domcontentloaded",
     timeout: 180_000,
@@ -179,7 +185,19 @@ async function installBankruptcyAndIssueLink(
     .locator(".once code")
     .first()
     .waitFor({ state: "visible", timeout: 60_000 });
-  return { issued: true };
+  const [templateBooks] = await db.query<
+    Array<Array<{ id?: unknown; name?: unknown }>>
+  >(
+    "SELECT id, name FROM workbook WHERE template != NONE ORDER BY updated_at DESC;",
+  );
+  const templateBook = templateBooks?.[0];
+  return {
+    issued: true,
+    workbookId:
+      typeof templateBook?.id === "string" ? templateBook.id : undefined,
+    workbookName:
+      typeof templateBook?.name === "string" ? templateBook.name : undefined,
+  };
 }
 
 test("workbook trash deep acceptance: old writes and active creditor link blocker", async ({
@@ -219,8 +237,12 @@ test("workbook trash deep acceptance: old writes and active creditor link blocke
     );
     expect(Number(count?.[0]?.count ?? 0)).toBeGreaterThanOrEqual(2);
 
-    const link = await installBankruptcyAndIssueLink(page);
+    const link = await installBankruptcyAndIssueLink(page, db);
     expect(link.issued, link.reason ?? "未签发申报链接").toBe(true);
+    if (link.workbookId && !created.includes(link.workbookId))
+      created.push(link.workbookId);
+    if (!link.workbookName)
+      throw new Error("WORKBOOK_TRASH_DEEP_TEMPLATE_WORKBOOK_NOT_FOUND");
     await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}`, {
       waitUntil: "domcontentloaded",
       timeout: 180_000,
