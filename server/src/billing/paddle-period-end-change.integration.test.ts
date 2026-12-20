@@ -469,10 +469,9 @@ localTest("applied 到期后没有新 webhook 也会补投影，重复 sweep 不
   `, { workspace: ids.workspace }).collect();
   expect(projected).toMatchObject({ plan: "hosted_team", seats: 3 });
   const firstRevision = projected?.revision;
-  const [storedRows] = await db.query<[{ effective_projection_at?: DateTime }[]]>(
+  const [marker] = await db.query<[{ effective_projection_at?: DateTime } | undefined]>(
     "SELECT effective_projection_at FROM ONLY $id;", { id: row.id },
   ).collect();
-  const marker = Array.isArray(storedRows) ? storedRows[0] : storedRows;
   expect(marker?.effective_projection_at).toBeInstanceOf(DateTime);
   await runSweep(() => afterEffective, provider);
   const [repeat] = await db.query<[{ plan?: string; seats?: number; revision?: number } | undefined]>(`
@@ -658,10 +657,33 @@ async function seedScopedBillingFixture(key: string, planCode: keyof typeof pric
       quota_claim: { workspace: $workspace, billing_account: $billingAccount, customer_id: $customer, claimed_by_subject: $subject },
       status: "active", hosted_price_code: $plan, hosted_price_id: $price, seat_quantity: $seats, latest_event_id: $eventId
     };
-    UPDATE $quota MERGE { status: "active", provider: "paddle:sandbox", provider_customer_id: $customer, provider_subscription_id: $subscription };
+    UPDATE $quota MERGE {
+      billing_account: $billingAccount, status: "active", provider: "paddle:sandbox",
+      provider_customer_id: $customer, provider_subscription_id: $subscription
+    };
   `, {
     billing, quota, workspace: ids.workspace, billingAccount: ids.billingAccount, customer: initial.customer_id,
     subject, plan: planCode, price: priceIds[planCode], seats, eventId: initialEvent.event.event_id, subscription: initial.id,
+  }).collect();
+  const [itemRows] = await db.query<[RecordId[]]>(`
+    SELECT VALUE id FROM quota_subscription_item
+      WHERE active_workspace = $workspace LIMIT 1;
+  `, { workspace: ids.workspace }).collect();
+  const itemId = itemRows?.[0];
+  if (!itemId) throw new Error("period-end fixture missing quota_subscription_item");
+  await db.query(`
+    UPDATE $item MERGE {
+      subscription: $quota, workspace: $workspace,
+      plan_revision: $planRevision, product_plan_revision: $productRevision,
+      status: "active", revision: 1, seat_quantity: $seats,
+      effective_from: $effectiveFrom, effective_until: $effectiveUntil
+    };
+  `, {
+    item: itemId, quota, workspace: ids.workspace,
+    planRevision: new RecordId("quota_plan_revision", MAX_V4_REVISION_KEY),
+    productRevision: new RecordId("product_plan_revision", planCode === "business_usd_monthly" ? "hosted_business_v1" : "hosted_team_v1"),
+    seats, effectiveFrom: asDateTime(new Date(initial.current_billing_period.starts_at)),
+    effectiveUntil: asDateTime(new Date(initial.current_billing_period.ends_at)),
   }).collect();
   return { ids, subject, email, origin, expiresAt, clock, initial, eventStore, workspaceSession };
 }
