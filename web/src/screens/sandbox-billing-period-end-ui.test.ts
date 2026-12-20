@@ -23,8 +23,12 @@ describe("Paddle sandbox period-end billing UI", () => {
     expect(screen).toContain("periodEndEnabled");
     expect(screen).toContain("schedulePeriodEnd");
     expect(screen).toContain("cancelPeriodEnd");
+    expect(screen).toContain("periodEndChange?.inFlight");
+    expect(screen).toContain("periodEndDraft");
+    expect(screen).toContain("periodEndNeedsRefresh");
     expect(screen).toContain("paddle-change-period-end-pending");
     expect(screen).toContain("paddle-change-seats-in-use");
+    expect(screen).toContain("paddle-change-period-end-pending");
     expect(screen).toContain("@media (max-width: 420px)");
     expect(screen).toContain('type="button"');
     expect(billingZh.periodEnd.scheduleTeam).toBe("预约降到 Team");
