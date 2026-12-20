@@ -135,10 +135,10 @@ async function revokeFirstActiveToken(row: ReturnType<Page["locator"]>, page: Pa
 async function closeCreatedMeeting(page: Page, baseUrl: string, slug: string): Promise<boolean> {
   await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}/meeting?roster=1`, { waitUntil: "domcontentloaded", timeout: 120_000 }).catch(() => undefined);
   const item = page.locator("button.meeting-item").filter({ hasText: FICTIONAL_MEETING_TITLE }).first();
-  if (!(await item.isVisible({ timeout: 20_000 }).catch(() => false))) return false;
+  if (!(await item.waitFor({ state: "visible", timeout: 20_000 }).then(() => true, () => false))) return false;
   await item.click().catch(() => undefined);
   const endBtn = page.getByRole("button", { name: /结束全体会议|结束会议|End meeting|End for everyone/i }).first();
-  if (!(await endBtn.isVisible({ timeout: 15_000 }).catch(() => false))) return false;
+  if (!(await endBtn.waitFor({ state: "visible", timeout: 15_000 }).then(() => true, () => false))) return false;
   page.once("dialog", (dialog) => { void dialog.accept(); });
   await endBtn.click();
   await item.locator(".status-chip").filter({ hasText: /已结束|Ended/i }).waitFor({ state: "visible", timeout: 30_000 }).catch(() => undefined);
@@ -269,7 +269,8 @@ test("trial scope production acceptance", async ({ browser }, testInfo) => {
       await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}`, { waitUntil: "domcontentloaded", timeout: 120_000 });
       await homeReady.first().waitFor({ state: "visible", timeout: 120_000 });
       const entryAfter = page.locator("a.case-open, nav.main-nav button").filter({ hasText: /案件办理|Case/i }).first();
-      const visibleAfter = await entryAfter.isVisible({ timeout: 30_000 }).catch(() => false);
+      // Playwright 的 isVisible() 会忽略 timeout 参数；必须用 waitFor 等 workbookTemplatesStore / caseProgress 返回。
+      const visibleAfter = await entryAfter.waitFor({ state: "visible", timeout: 60_000 }).then(() => true, () => false);
       const enabledAfter = visibleAfter && await entryAfter.isEnabled().catch(() => false);
       if (visibleAfter && enabledAfter) {
         await entryAfter.click();
@@ -288,7 +289,8 @@ test("trial scope production acceptance", async ({ browser }, testInfo) => {
     if (caseEntered) {
       issueStart = allHttpIssues.length;
       await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}/case?step=case`, { waitUntil: "domcontentloaded", timeout: 180_000 });
-      // 无 caseRecord 时 case-workflow 回退 legacy 步骤，BankruptcyCasePanel 初始处于折叠态。
+      // 先等左栏步骤按钮落定，避免 resolveCaseStep([], "case") 先挂载展开面板又切回 legacy 折叠面板导致 detached。
+      await page.locator("nav.steps-col button.step-select, .locked").first().waitFor({ state: "visible", timeout: 120_000 });
       const anyPanelOrLocked = page.locator("details.case, .locked");
       await anyPanelOrLocked.first().waitFor({ state: "visible", timeout: 120_000 });
       if (!(await page.locator("details.case").first().isVisible().catch(() => false))) {
@@ -319,7 +321,7 @@ test("trial scope production acceptance", async ({ browser }, testInfo) => {
             const emptyText = sanitizeText(await openPanel.locator("p.empty").first().innerText().catch(() => ""), secrets);
             await mark("建立虚构案件主档", "不符", issueStart, emptyText ? `未出现可用的「建立主档」按钮（${emptyText}）` : "未出现可用的「建立主档」按钮");
           } else {
-            await createBtn.click();
+            await createBtn.click({ timeout: 30_000 });
             const form = openPanel.locator("form.form").first();
             await form.waitFor({ state: "visible", timeout: 30_000 });
             await form.getByLabel(/案件名称|Case name/i).fill(FICTIONAL_CASE_NAME);
