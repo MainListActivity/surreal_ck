@@ -47,7 +47,7 @@ test("执行时间与权益生效时间分离，T-35 分钟是不可逆截止，
 
 test("距离账期结束不足两小时但仍在硬截止前时立即执行，不能延到权益生效时间", () => {
   const effectiveAt = new Date("2027-01-19T08:30:00Z");
-  const now = new Date("2027-01-19T05:00:00Z");
+  const now = new Date("2027-01-19T07:00:00Z");
   const window = periodEndExecutionWindow(effectiveAt, now);
   expect(window.executeAt).toEqual(now);
   expect(window.canExecute).toBe(true);
