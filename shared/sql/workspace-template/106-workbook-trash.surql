@@ -74,7 +74,7 @@ DEFINE EVENT OVERWRITE workbook_trash_lifecycle_guard ON TABLE workbook
       };
       LET $open_meeting = SELECT VALUE id FROM roster_meeting
         WHERE status = "open"
-          AND (ends_at > time::now() OR (ends_at = NONE AND updated_at > time::now() - 30d))
+          AND ends_at > time::now()
           AND roster_sheet.workbook = $after.id LIMIT 1;
       IF array::len($open_meeting) > 0 {
         THROW "workbook:open-meeting-blocks-trash:请先结束会议或填写结束时间";
