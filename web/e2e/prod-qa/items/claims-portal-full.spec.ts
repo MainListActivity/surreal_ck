@@ -87,8 +87,10 @@ const FICTIONAL_ROSTER_CSV = [
 
 async function ensureFictionalCase(page: Page, baseUrl: string, slug: string): Promise<{ ok: boolean; reason: string }> {
   await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}/case?step=case`, { waitUntil: "domcontentloaded", timeout: 180_000 });
-  // 当工作区尚无 caseRecord 时，case-workflow 会回退到 legacy 步骤（无 "case"），
-  // CaseWorkbenchScreen 在 step="roster" 渲染折叠的 <details class="case">（没有 open 属性）。
+  // 必须先等左栏步骤按钮渲染（表示 loadCaseWorkflowDetails/progress 已落定），
+  // 否则 resolveCaseStep([], "case") 会先渲染展开的 <details class="case" open>，
+  // 等 details 返回 caseRecord=null 后立即切到 step="roster" 卸载原面板导致元素 detached。
+  await page.locator("nav.steps-col button.step-select, .locked").first().waitFor({ state: "visible", timeout: 120_000 });
   const anyPanelOrLocked = page.locator("details.case, .locked");
   await anyPanelOrLocked.first().waitFor({ state: "visible", timeout: 120_000 });
   if (!(await page.locator("details.case").first().isVisible().catch(() => false))) {
@@ -119,7 +121,7 @@ async function ensureFictionalCase(page: Page, baseUrl: string, slug: string): P
     const emptyText = sanitizeText(await openPanel.locator("p.empty").first().innerText().catch(() => ""));
     return { ok: false, reason: emptyText ? `未能建立主档（${emptyText}，可能缺少管理员权限）` : "未能找到可用的建立主档入口（可能缺少管理员权限）" };
   }
-  await createBtn.click();
+  await createBtn.click({ timeout: 30_000 });
   const form = openPanel.locator("form.form").first();
   await form.waitFor({ state: "visible", timeout: 30_000 });
   await form.getByLabel(/案件名称|Case name/i).fill(FICTIONAL_CASE_NAME);
