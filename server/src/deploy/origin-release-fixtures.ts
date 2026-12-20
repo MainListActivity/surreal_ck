@@ -99,5 +99,5 @@ export function writeTrialTree(base: string, compat: TrialCompat) {
   writeFileSync(join(base, "server", "src", "app.ts"), app);
   // 会议发布闸桩：默认无会进行（激活临界点放行）；需要拦阻/未知语义的用例在其后覆写。
   mkdirSync(join(base, "scripts", "deploy"), { recursive: true });
-  writeFileSync(join(base, "scripts", "deploy", "meeting-deploy-gate.sh"), "#!/usr/bin/env bash\nprintf 'active_rooms=0\\n'\n");
+  writeFileSync(join(base, "scripts", "deploy", "meeting-deploy-gate.sh"), "#!/usr/bin/env bash\nprintf 'active_rooms=0\\nactive_p2p_rooms=0\\ngate_state=ok\\n'\n");
 }
