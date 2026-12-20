@@ -1,21 +1,46 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { untrack } from "svelte";
   import { ArchiveRestore, Lock, RefreshCw } from "@lucide/svelte";
   import { shellCatalog } from "../lib/i18n/shell";
   import { workbooksStore } from "../lib/workbooks.svelte";
   import { isWorkspaceAdmin } from "../lib/permissions.svelte";
+  import { getConnectionState, getCurrentWorkspace } from "../lib/workspace-store.svelte";
 
   let loading = $state(true);
   let restoring = $state<string | null>(null);
+  let loadedForDb = $state("");
   const admin = $derived(isWorkspaceAdmin());
   const copy = $derived($shellCatalog.messages.pages);
+  const connectionState = $derived(getConnectionState());
+  const workspaceDb = $derived(getCurrentWorkspace()?.dbName ?? "");
 
-  onMount(() => {
+  async function refreshTrash() {
     if (!admin) {
       loading = false;
       return;
     }
-    void workbooksStore.listTrash().finally(() => { loading = false; });
+    const targetDb = workspaceDb;
+    loading = true;
+    try {
+      await workbooksStore.listTrash();
+      if (workspaceDb === targetDb && !workbooksStore.error) loadedForDb = targetDb;
+    } finally {
+      loading = false;
+    }
+  }
+
+  $effect(() => {
+    if (!admin) {
+      loading = false;
+      return;
+    }
+    const db = workspaceDb;
+    const connected = connectionState === "open";
+    if (!db || !connected) return;
+    untrack(() => {
+      if (loadedForDb === db) return;
+      void refreshTrash();
+    });
   });
 
   async function restore(id: string) {
@@ -38,13 +63,18 @@
       <h1 id="trash-title">{copy.trashTitle}</h1>
       <p>{copy.trashDesc}</p>
     </div>
-    {#if admin}<button class="refresh" type="button" onclick={() => void workbooksStore.listTrash()} aria-label={$shellCatalog.messages.refreshNotifications}><RefreshCw size={16} /></button>{/if}
+    {#if admin}<button class="refresh" type="button" disabled={loading} onclick={() => void refreshTrash()} aria-label={$shellCatalog.messages.refreshNotifications}><RefreshCw size={16} /></button>{/if}
   </header>
 
   {#if !admin}
     <div class="empty"><Lock size={20} /><p>{copy.trashAdminOnly}</p></div>
   {:else if loading}
     <div class="empty"><RefreshCw class="spin" size={20} /><p>{$shellCatalog.messages.loadingPage}</p></div>
+  {:else if workbooksStore.error}
+    <div class="empty error" role="alert">
+      <p>{workbooksStore.error}</p>
+      <button class="refresh" type="button" onclick={() => void refreshTrash()}>{$shellCatalog.messages.retry}</button>
+    </div>
   {:else if workbooksStore.trashWorkbooks.length === 0}
     <div class="empty"><ArchiveRestore size={20} /><p>{copy.trashEmpty}</p></div>
   {:else}

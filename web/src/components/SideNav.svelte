@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import Avatar from "./Avatar.svelte";
   import Logo from "./Logo.svelte";
   import QuotaNotificationMenu from "./quota/QuotaNotificationMenu.svelte";
@@ -8,7 +9,7 @@
   import { currentUserDisplayName } from "../lib/display-name";
   import { localeTag } from "../lib/i18n/locale";
   import { shellCatalog } from "../lib/i18n/shell";
-  import { getCurrentUser, getCurrentWorkspace } from "../lib/workspace-store.svelte";
+  import { getConnectionState, getCurrentUser, getCurrentWorkspace } from "../lib/workspace-store.svelte";
   import {
     canWriteSharedStructure as canWriteSharedStructureFn,
     isWorkspaceAdmin as isWorkspaceAdminFn,
@@ -53,14 +54,15 @@
   const canOpenAdminConsole = $derived(isWorkspaceAdminFn());
   // 只有装了破产债权模板的工作区才是案件工作区，才显示「案件办理」。
   const hasCaseTemplate = $derived(workbookTemplatesStore.templates.some(({ key }) => key === "bankruptcy-claims"));
-  // 直接打开子页面时首页没挂载，模板列表需要在这里按工作区补读一次。
-  let templatesLoadedFor = "";
+  const connectionState = $derived(getConnectionState());
+  // 与 HomeScreen 共享按 dbName 去重的 controller，连接恢复或此前失败后自动重读。
   $effect(() => {
     const db = workspace?.dbName;
-    if (!db || templatesLoadedFor === db) return;
-    templatesLoadedFor = db;
-    // 首页和文档页由 HomeScreen 自己加载，避免同一列表并发传两次。
-    if (page !== "home" && page !== "docs") void workbookTemplatesStore.load();
+    const connected = connectionState === "open";
+    if (!db || !connected) return;
+    // 用 untrack 调用 ensureLoaded，避免错误态变化重新触发 effect 造成死循环；
+    // 断连恢复（connected 从 false -> true）或切库时会重新执行。
+    untrack(() => { void workbookTemplatesStore.ensureLoaded(); });
   });
   const user = $derived(getCurrentUser());
   const workspace = $derived(getCurrentWorkspace());
@@ -119,6 +121,10 @@
       {#if hasCaseTemplate}
         <button class:active={page === "case"} onclick={() => go("case")}>
           <Scale size={16} />{copy.cases}
+        </button>
+      {:else if workbookTemplatesStore.error && !workbookTemplatesStore.loading}
+        <button type="button" onclick={() => void workbookTemplatesStore.load({ force: true })}>
+          <Scale size={16} />{copy.retryTemplates}
         </button>
       {/if}
       <button class:active={page === "dashboard"} onclick={() => go("dashboard")}>

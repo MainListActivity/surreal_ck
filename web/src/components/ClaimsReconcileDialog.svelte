@@ -6,7 +6,8 @@
   import { claimsReviewCatalog } from "../lib/i18n/claims-review";
   import { modalDialog } from "../lib/modal-dialog";
   import { Calculator, Download, FileSpreadsheet, GitCompareArrows, RefreshCw, Send, X } from "@lucide/svelte";
-  import { onMount } from "svelte";
+  import { untrack } from "svelte";
+  import { getConnectionState, getCurrentWorkspace } from "../lib/workspace-store.svelte";
   import { DateTime } from "surrealdb";
   import { roundCents } from "@surreal-ck/shared/claims-interest";
   import {
@@ -75,6 +76,9 @@
 
   let busy = $state(false);
   let error = $state<string | null>(null);
+  let loadedForDb = $state("");
+  const connectionState = $derived(getConnectionState());
+  const workspaceDb = $derived(getCurrentWorkspace()?.dbName ?? "");
   let rows = $state<ReconRow[]>([]);
   let findings = $state<ReconFinding[]>([]);
   let supplements = $state<ClaimSupplement[]>([]);
@@ -420,11 +424,13 @@
   }
 
   async function reload(preserveDecision = false) {
+    const targetDb = workspaceDb;
     busy = true;
     error = null;
     try {
       const db = getSurreal();
       const data = await loadReconciliation(db);
+      if (workspaceDb === targetDb) loadedForDb = targetDb;
       rows = data.rows;
       currencyCode = data.currencyCode;
       findings = data.findings;
@@ -680,25 +686,33 @@
     }
   }
 
-  onMount(async () => {
-    try {
-      const me = await loadCurrentUser(getSurreal());
-      if (me) {
-        actorName = me.displayName && !me.displayName.includes("@") ? me.displayName : claimLabels.zh.roles.administrator;
-        isAdmin = me.isAdmin;
-        currentUserId = me.id;
-      }
-    } catch {
-      // actor 解析失败不阻塞加载，落库仍记录「管理人」。
-    }
-    await reload();
-    if (isAdmin) {
-      try {
-        supplementTemplates = await loadSupplementTemplates(getSurreal());
-      } catch (cause) {
-        error = language === "zh" ? (cause instanceof Error ? cause.message : String(cause)) : reviewCopy.operationFailed;
-      }
-    }
+  $effect(() => {
+    const db = workspaceDb;
+    const connected = connectionState === "open";
+    if (!db || !connected) return;
+    untrack(() => {
+      if (loadedForDb === db || busy) return;
+      void (async () => {
+        try {
+          const me = await loadCurrentUser(getSurreal());
+          if (me) {
+            actorName = me.displayName && !me.displayName.includes("@") ? me.displayName : claimLabels.zh.roles.administrator;
+            isAdmin = me.isAdmin;
+            currentUserId = me.id;
+          }
+        } catch {
+          // actor 解析失败不阻塞加载，落库仍记录「管理人」。
+        }
+        await reload();
+        if (isAdmin && loadedForDb === db) {
+          try {
+            supplementTemplates = await loadSupplementTemplates(getSurreal());
+          } catch (cause) {
+            error = language === "zh" ? (cause instanceof Error ? cause.message : String(cause)) : reviewCopy.operationFailed;
+          }
+        }
+      })();
+    });
   });
 </script>
 

@@ -22,8 +22,9 @@
   } from "../lib/claims-excel-import";
   import { getSurreal } from "../lib/surreal";
   import { listLedgerSheets, readSheetAsCsv, type LedgerSheetOption } from "../lib/claims-sheet-source";
-  import { onMount } from "svelte";
+  import { untrack } from "svelte";
   import { workbooksStore } from "../lib/workbooks.svelte";
+  import { getConnectionState, getCurrentWorkspace } from "../lib/workspace-store.svelte";
 
   const importCopy = $derived($claimsImportCatalog.messages);
   const language = $derived($claimsImportCatalog.language);
@@ -66,15 +67,29 @@
   let mappingError = $state<string | null>(null);
   let ledgerSheets = $state<LedgerSheetOption[]>([]);
   let sourceSheetId = $state("");
+  let sheetsLoadedForDb = $state("");
+  let sheetsLoading = $state(false);
+  const connectionState = $derived(getConnectionState());
+  const workspaceDb = $derived(getCurrentWorkspace()?.dbName ?? "");
 
-  onMount(() => {
-    // 台账表列表只用于「从台账表带入名册」；读取失败时保留文件导入，不打断弹窗。
-    listLedgerSheets(getSurreal())
-      .then((sheets) => {
-        ledgerSheets = sheets;
-        sourceSheetId = sheets.find((sheet) => /债权人/u.test(sheet.label))?.id ?? sheets[0]?.id ?? "";
-      })
-      .catch((cause: unknown) => console.warn(importCopy.listFailed, cause));
+  $effect(() => {
+    const db = workspaceDb;
+    const connected = connectionState === "open";
+    if (!db || !connected) return;
+    untrack(() => {
+      if (sheetsLoadedForDb === db || sheetsLoading) return;
+      sheetsLoading = true;
+      // 台账表列表只用于「从台账表带入名册」；读取失败时保留文件导入，不打断弹窗，并在连接恢复后重试。
+      listLedgerSheets(getSurreal())
+        .then((sheets) => {
+          if (workspaceDb !== db) return;
+          ledgerSheets = sheets;
+          sourceSheetId = sheets.find((sheet) => /债权人/u.test(sheet.label))?.id ?? sheets[0]?.id ?? "";
+          sheetsLoadedForDb = db;
+        })
+        .catch((cause: unknown) => console.warn(importCopy.listFailed, cause))
+        .finally(() => { sheetsLoading = false; });
+    });
   });
 
   function fieldLabel(key: string) {

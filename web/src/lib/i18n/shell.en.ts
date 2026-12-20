@@ -94,6 +94,7 @@ export const shellEn = {
   navigation: "Navigation",
   home: "Home",
   cases: "Casework",
+  retryTemplates: "Retry loading templates",
   dashboard: "Dashboard",
   office: "Office",
   meetings: "Meetings",

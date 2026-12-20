@@ -282,3 +282,193 @@ export function createWorkbookTemplatesStore(deps: WorkbookTemplatesDeps) {
     saveCheckRules,
   };
 }
+
+export type WorkbookTemplatesControllerSnapshot = WorkbookTemplatesSnapshot & {
+  loadedDb: string | null;
+};
+
+export type WorkbookTemplatesControllerDeps = {
+  getWorkspaceDb: () => string | null;
+  loadStoreFactory: () => Promise<typeof createWorkbookTemplatesStore>;
+  getConn: () => SurrealConn;
+  onChange?: (snapshot: WorkbookTemplatesControllerSnapshot) => void;
+  retryDelaysMs?: readonly number[];
+  schedule?: (callback: () => void, delayMs: number) => () => void;
+};
+
+const DEFAULT_TEMPLATE_RETRY_DELAYS_MS = [400, 1200] as const;
+
+function defaultSchedule(callback: () => void, delayMs: number): () => void {
+  const timer = setTimeout(callback, delayMs);
+  return () => clearTimeout(timer);
+}
+
+/**
+ * 统计指定模板当前活跃的工作簿数量（排除回收站），用于模板页重复安装提示。
+ */
+export function countInstalledWorkbooksForTemplate(
+  workbooks: ReadonlyArray<{ templateRef?: string; lifecycle?: string }>,
+  templateId: string,
+): number {
+  let count = 0;
+  for (const wb of workbooks) {
+    if (wb.lifecycle !== "trash" && wb.templateRef === templateId) count += 1;
+  }
+  return count;
+}
+
+/**
+ * 按 workspace dbName（而非 Proxy/对象引用）管理模板读取、并发去重、
+ * 有限自动重试与切库清理，避免冷启动异步刷新时静默丢弃模板快照。
+ */
+export function createWorkbookTemplatesController(deps: WorkbookTemplatesControllerDeps) {
+  const retryDelays = deps.retryDelaysMs ?? DEFAULT_TEMPLATE_RETRY_DELAYS_MS;
+  const schedule = deps.schedule ?? defaultSchedule;
+
+  const state: WorkbookTemplatesControllerSnapshot = {
+    loading: false,
+    error: null,
+    templates: [],
+    loadedDb: null,
+  };
+
+  let ownerDb: string | null = null;
+  let store: ReturnType<typeof createWorkbookTemplatesStore> | undefined;
+  let loadRevision = 0;
+  let retryAttempt = 0;
+  let cancelRetry: (() => void) | undefined;
+  let inFlight: { db: string; promise: Promise<void> } | null = null;
+
+  function emit(): void {
+    deps.onChange?.({
+      loading: state.loading,
+      error: state.error,
+      templates: state.templates,
+      loadedDb: state.loadedDb,
+    });
+  }
+
+  function clearRetryTimer(): void {
+    if (!cancelRetry) return;
+    const cancel = cancelRetry;
+    cancelRetry = undefined;
+    cancel();
+  }
+
+  function syncOwner(dbName: string | null): boolean {
+    if (dbName === ownerDb) return false;
+    clearRetryTimer();
+    ownerDb = dbName;
+    store = undefined;
+    inFlight = null;
+    retryAttempt = 0;
+    loadRevision += 1;
+    state.loading = false;
+    state.error = null;
+    state.templates = [];
+    state.loadedDb = null;
+    emit();
+    return true;
+  }
+
+  function scheduleRetry(dbName: string): void {
+    if (retryAttempt >= retryDelays.length) return;
+    const delay = retryDelays[retryAttempt];
+    retryAttempt += 1;
+    clearRetryTimer();
+    cancelRetry = schedule(() => {
+      cancelRetry = undefined;
+      if (deps.getWorkspaceDb() !== dbName) return;
+      void runLoad(dbName, true);
+    }, delay);
+  }
+
+  async function runLoad(dbName: string, isRetry: boolean): Promise<void> {
+    if (!isRetry) {
+      clearRetryTimer();
+      retryAttempt = 0;
+    }
+    const revision = ++loadRevision;
+    state.loading = true;
+    state.error = null;
+    emit();
+
+    let task: Promise<void> | undefined;
+    task = (async () => {
+      try {
+        const factory = await deps.loadStoreFactory();
+        if (revision !== loadRevision || deps.getWorkspaceDb() !== dbName) return;
+        store ??= factory({
+          getConn: deps.getConn,
+          onChange(snapshot) {
+            if (revision !== loadRevision || deps.getWorkspaceDb() !== dbName) return;
+            state.loading = snapshot.loading;
+            state.error = snapshot.error;
+            if (!snapshot.error) state.templates = snapshot.templates;
+            emit();
+          },
+        });
+        await store.load();
+        if (revision !== loadRevision || deps.getWorkspaceDb() !== dbName) return;
+        if (store.error) {
+          state.loadedDb = null;
+          state.error = store.error;
+          state.loading = false;
+          emit();
+          scheduleRetry(dbName);
+        } else {
+          state.loadedDb = dbName;
+          state.error = null;
+          state.templates = store.templates;
+          state.loading = false;
+          retryAttempt = 0;
+          emit();
+        }
+      } catch (err) {
+        if (revision !== loadRevision || deps.getWorkspaceDb() !== dbName) return;
+        state.loadedDb = null;
+        state.error = String(err);
+        state.loading = false;
+        emit();
+        scheduleRetry(dbName);
+      } finally {
+        if (task && inFlight?.promise === task) inFlight = null;
+      }
+    })();
+
+    inFlight = { db: dbName, promise: task };
+    return task;
+  }
+
+  async function load(options: { force?: boolean } = {}): Promise<void> {
+    const dbName = deps.getWorkspaceDb();
+    syncOwner(dbName);
+    if (!dbName) return;
+    if (!options.force && inFlight && inFlight.db === dbName) return inFlight.promise;
+    return runLoad(dbName, false);
+  }
+
+  async function ensureLoaded(): Promise<void> {
+    const dbName = deps.getWorkspaceDb();
+    syncOwner(dbName);
+    if (!dbName) return;
+    if (state.loadedDb === dbName && !state.error) return;
+    if (inFlight && inFlight.db === dbName) return inFlight.promise;
+    return runLoad(dbName, false);
+  }
+
+  return {
+    get loading(): boolean { return state.loading; },
+    get error(): string | null { return state.error; },
+    get templates(): WorkbookTemplate[] { return state.templates; },
+    get loadedDb(): string | null { return state.loadedDb; },
+    load,
+    ensureLoaded,
+    byKey: (key: string) => state.templates.find((tpl) => tpl.key === key),
+    async saveCheckRules(templateId: string, value: unknown) {
+      const dbName = deps.getWorkspaceDb();
+      if (!store || !dbName || ownerDb !== dbName) throw new Error(workbookRead().templateMissing);
+      return store.saveCheckRules(templateId, value);
+    },
+  };
+}

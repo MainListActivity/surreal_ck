@@ -13,6 +13,7 @@
   import { caseExecutionCatalog } from "../lib/i18n/case-execution";
   import { caseMoney } from "../lib/i18n/case-money";
   import { getSurreal, type SurrealConn } from "../lib/surreal";
+  import { getConnectionState, getCurrentWorkspace } from "../lib/workspace-store.svelte";
 
   let { canEdit, revision = 0, onupdated }: { canEdit: boolean; revision?: number; onupdated?: () => void } = $props();
   const { messages, language } = $derived($caseExecutionCatalog);
@@ -77,11 +78,20 @@
     }
   }
 
-  let loadedRevision: number | undefined;
+  let loadedKey = $state<string>();
+  const connectionState = $derived(getConnectionState());
+  const workspaceDb = $derived(getCurrentWorkspace()?.dbName ?? "");
   $effect(() => {
-    if (busy || loadedRevision === revision) return;
-    loadedRevision = revision;
-    untrack(() => { void run(reload, "loadFailed"); });
+    const key = `${workspaceDb}:${revision}`;
+    const connected = connectionState === "open";
+    if (!workspaceDb || !connected) return;
+    untrack(() => {
+      if (busy || loadedKey === key) return;
+      void run(async (conn) => {
+        await reload(conn);
+        if (workspaceDb === key.slice(0, key.lastIndexOf(":"))) loadedKey = key;
+      }, "loadFailed");
+    });
   });
 
   function editAsset(row?: EstateAsset) {

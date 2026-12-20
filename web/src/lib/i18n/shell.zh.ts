@@ -93,6 +93,7 @@ export const shellZh = {
   navigation: "导航",
   home: "首页",
   cases: "案件办理",
+  retryTemplates: "重试加载模板",
   dashboard: "仪表盘",
   office: "办公室",
   meetings: "会议",

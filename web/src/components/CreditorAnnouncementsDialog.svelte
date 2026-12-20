@@ -1,7 +1,8 @@
 <script lang="ts">
   import { meetingCatalog } from "../lib/i18n/meeting";
   import { localeTag } from "../lib/i18n/locale";
-  import { onMount } from "svelte";
+  import { untrack } from "svelte";
+  import { getConnectionState, getCurrentWorkspace } from "../lib/workspace-store.svelte";
   import { Copy, ExternalLink, Megaphone, Pin, Plus, RefreshCw, X } from "@lucide/svelte";
   import {
     ANNOUNCEMENT_CATEGORIES,
@@ -53,6 +54,9 @@
   let saving = $state(false);
   let listError = $state("");
   let progressError = $state("");
+  let loadedForDb = $state("");
+  const connectionState = $derived(getConnectionState());
+  const workspaceDb = $derived(getCurrentWorkspace()?.dbName ?? "");
   let error = $state("");
   let notice = $state<keyof typeof feedback | "">("");
   const feedback = $derived({ preFilled: copy.preFilled, saved: copy.saved, revised: copy.revised, copied: copy.copied,
@@ -92,11 +96,13 @@
   let appliedInitialDraft = false;
 
   async function load(selectSaved = false) {
+    const targetDb = workspaceDb;
     if (!saving) loading = true;
     listError = "";
     progressError = "";
     const [list, latest] = await Promise.allSettled([api.list(), layout === "page" ? null : api.progress()]);
     if (list.status === "fulfilled") {
+      if (workspaceDb === targetDb) loadedForDb = targetDb;
       rows = list.value;
       if (initialDraft && !appliedInitialDraft) {
         appliedInitialDraft = true;
@@ -170,7 +176,15 @@
     if (!dirty || window.confirm(copy.confirmRefresh)) void load(true);
   }
 
-  onMount(() => void load(true));
+  $effect(() => {
+    const db = workspaceDb;
+    const connected = connectionState === "open";
+    if (!db || !connected) return;
+    untrack(() => {
+      if (loadedForDb === db || dirty || saving) return;
+      void load(true);
+    });
+  });
 </script>
 
 {#snippet announcementsBody()}

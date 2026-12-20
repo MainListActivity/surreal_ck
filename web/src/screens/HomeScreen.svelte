@@ -2,7 +2,7 @@
   import { booksReady } from "../lib/startup-rum";
   import type { InitialWorkbooks } from "../lib/initial-workbooks";
   import { waitUntilVisible } from "../lib/idle-refresh";
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import {
     ArrowRight,
     Calculator,
@@ -117,6 +117,10 @@
   let inviteOpen = $state(false);
   let memberMetric = $state<HomeWorkspaceMetric | null>(null);
   let caseProgress = $state<{ slug: string; progress: CreditorCaseProgress } | null>(null);
+  let caseProgressRetry = $state(0);
+  let caseProgressSlug = "";
+  let workbooksLoadedForDb = $state("");
+  let usedFirstBooks = false;
 
   const greeting = $derived(homeGreetingForDate(new Date(), copy));
   const connectionDot = $derived(connectionDotPresentation(connectionState, copy));
@@ -157,8 +161,22 @@
 
   onMount(() => {
     view = readWorkbookViewMode(window.localStorage);
-    void workbooksStore.load(firstBooks);
-    void workbookTemplatesStore.load();
+  });
+
+  $effect(() => {
+    const db = workspace?.dbName;
+    const connected = connectionState === "open";
+    if (!db || !connected) return;
+    untrack(() => {
+      void workbookTemplatesStore.ensureLoaded();
+      if (workbooksLoadedForDb !== db || workbooksStore.error) {
+        const initial = !usedFirstBooks ? firstBooks : undefined;
+        usedFirstBooks = true;
+        void workbooksStore.load(initial).then(() => {
+          if (workspace?.dbName === db && !workbooksStore.error) workbooksLoadedForDb = db;
+        });
+      }
+    });
   });
 
   $effect(() => {
@@ -184,11 +202,26 @@
   $effect(() => {
     const slug = workspace?.slug;
     if (!slug || connectionState !== "open") return;
+    if (caseProgressSlug !== slug) {
+      caseProgressSlug = slug;
+      untrack(() => { caseProgressRetry = 0; });
+    }
+    const retryCount = caseProgressRetry;
     const request = new AbortController();
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
     void waitUntilVisible(request.signal).then(() => createCreditorAnnouncementsApi(slug).progress(request.signal)).then((progress) => {
       if (!request.signal.aborted) caseProgress = { slug, progress };
-    }, () => undefined);
-    return () => request.abort();
+    }, () => {
+      if (!request.signal.aborted && retryCount < 1) {
+        retryTimer = setTimeout(() => {
+          if (!request.signal.aborted && connectionState === "open") caseProgressRetry += 1;
+        }, 1500);
+      }
+    });
+    return () => {
+      clearTimeout(retryTimer);
+      request.abort();
+    };
   });
 
   async function handleCreateBlank() {
@@ -340,6 +373,11 @@
             </LazyScreen>
           {/if}
         </section>
+      {:else if workbookTemplatesStore.error && !workbookTemplatesStore.loading}
+        <div class="inline-note" role="alert">
+          <span>{copy.templates.homeLoadFailed}</span>
+          <button type="button" class="retry-btn" onclick={() => void workbookTemplatesStore.load({ force: true })}>{copy.retry}</button>
+        </div>
       {/if}
       <div class="quick-actions">
         <button

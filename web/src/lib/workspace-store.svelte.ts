@@ -52,6 +52,9 @@ export function getWorkspaceWriteStatus(): WorkspaceWriteStatus { return writeSt
 
 export function retryWorkspaceWriteStatus(): void { writeMonitor?.retry(); }
 
+let lastRawUser: CurrentUser | null = null;
+let lastRawWorkspace: CurrentWorkspace | null = null;
+
 const state = createWorkspaceState({
   surrealUrl: import.meta.env.VITE_SURREAL_URL,
   namespace: "main",
@@ -64,8 +67,16 @@ const state = createWorkspaceState({
   onAuthenticatedEntry: loginLoop.workspaceEntered,
   loadCurrentUser,
   onChange(snapshot) {
-    reactive.currentUser = snapshot.currentUser;
-    reactive.currentWorkspace = snapshot.currentWorkspace;
+    // 仅在原始对象引用变化时写回 $state，避免 loadCurrentUser / connectionState
+    // 变动时重新包装同一 workspace 对象，导致 Svelte 5 生成新的 Proxy 引用。
+    if (snapshot.currentUser !== lastRawUser) {
+      lastRawUser = snapshot.currentUser;
+      reactive.currentUser = snapshot.currentUser;
+    }
+    if (snapshot.currentWorkspace !== lastRawWorkspace) {
+      lastRawWorkspace = snapshot.currentWorkspace;
+      reactive.currentWorkspace = snapshot.currentWorkspace;
+    }
     reactive.connectionState = snapshot.connectionState;
     reconnectNotice.update(snapshot.connectionState, writeStatus);
     // 草稿命名空间绑定用户+工作区（P0 保全链）；换账号在此清除他人草稿。

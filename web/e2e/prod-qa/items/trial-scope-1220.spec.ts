@@ -253,12 +253,57 @@ test("trial scope production acceptance", async ({ browser }, testInfo) => {
           } else if (!(await bankruptcyBtn.isEnabled().catch(() => false))) {
             await mark("安装破产案件模板", "不符", issueStart, "破产案件模板按钮被禁用（可能为套餐或权限限制）");
           } else {
+            page.once("dialog", (dialog) => { void dialog.accept(); });
             await bankruptcyBtn.click();
             await page.waitForURL((url) => !url.pathname.endsWith("/templates"), { timeout: 120_000 });
             templateInstalled = true;
             await mark("安装破产案件模板", "通过", issueStart, "已安装破产案件模板并离开模板页");
           }
         }
+      }
+    }
+
+    // 2.1b 若存在多装的重复破产债权管理台账，通过产品「删除」按钮移入回收站并核对 Trash
+    if (templateInstalled) {
+      issueStart = allHttpIssues.length;
+      try {
+        await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}`, { waitUntil: "domcontentloaded", timeout: 120_000 });
+        await homeReady.first().waitFor({ state: "visible", timeout: 120_000 });
+        const gridBtn = page.getByRole("button", { name: /网格视图|Grid view/i }).first();
+        if (await gridBtn.isVisible().catch(() => false)) await gridBtn.click().catch(() => undefined);
+        const dupCards = page.locator("article.workbook-card").filter({ hasText: /破产债权管理台账|Bankruptcy claims register/i });
+        await page.locator("article.workbook-card, .empty-state").first().waitFor({ state: "visible", timeout: 60_000 }).catch(() => undefined);
+        let dupCount = await dupCards.count();
+        let moved = 0;
+        while (dupCount > 1 && moved < 10) {
+          const target = dupCards.last();
+          await target.hover();
+          await target.locator("button.more-trigger").focus();
+          const deleteItem = target.getByRole("menuitem", { name: /删除|Delete/i }).first();
+          await deleteItem.waitFor({ state: "visible", timeout: 10_000 });
+          page.once("dialog", (dialog) => { void dialog.accept(); });
+          await deleteItem.click();
+          await expect(dupCards).toHaveCount(dupCount - 1, { timeout: 60_000 });
+          moved += 1;
+          dupCount -= 1;
+        }
+        if (moved === 0) {
+          await mark("清理多余重复模板工作簿（移入回收站）", "通过", issueStart, `当前共 ${dupCount} 个破产债权管理台账，无需清理`);
+        } else {
+          await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}/trash`, { waitUntil: "domcontentloaded", timeout: 120_000 });
+          const trashEntry = page.locator(".trash-screen ul li").filter({ hasText: /破产债权管理台账|Bankruptcy claims register/i }).first();
+          const visibleInTrash = await trashEntry.waitFor({ state: "visible", timeout: 60_000 }).then(() => true, () => false);
+          await mark(
+            "清理多余重复模板工作簿（移入回收站）",
+            visibleInTrash ? "通过" : "不符",
+            issueStart,
+            visibleInTrash
+              ? `已通过产品删除按钮移入回收站 ${moved} 个重复台账，保留 ${dupCount} 个，回收站可见`
+              : `已移入回收站 ${moved} 个重复台账，但回收站页面未在 60s 内看到记录`,
+          );
+        }
+      } catch (err) {
+        await mark("清理多余重复模板工作簿（移入回收站）", "不符", issueStart, `清理重复台账失败：${err instanceof Error ? err.message : String(err)}`);
       }
     }
 
@@ -306,7 +351,7 @@ test("trial scope production acceptance", async ({ browser }, testInfo) => {
           await openPanel.waitFor({ state: "visible", timeout: 30_000 });
         }
         const caseReady = openPanel
-          .locator("button:has-text('建立主档'), button:has-text('编辑主档'), dl.facts, p.empty, p.error[role='alert']")
+          .locator("button:has-text('建立主档'), button:has-text('编辑主档'), button:has-text('Create case record'), button:has-text('Edit case record'), dl.facts, p.empty, p.error[role='alert']")
           .or(page.locator(".locked"));
         await caseReady.first().waitFor({ state: "visible", timeout: 120_000 });
         if (await openPanel.locator("p.error[role='alert']").first().isVisible().catch(() => false)) {
@@ -316,7 +361,7 @@ test("trial scope production acceptance", async ({ browser }, testInfo) => {
           caseCreated = true;
           await mark("建立虚构案件主档", "通过", issueStart, "工作区已存在案件主档");
         } else {
-          const createBtn = openPanel.getByRole("button", { name: /建立主档|New case/i }).first();
+          const createBtn = openPanel.getByRole("button", { name: /建立主档|Create case record|New case/i }).first();
           if (!(await createBtn.isVisible().catch(() => false)) || !(await createBtn.isEnabled().catch(() => false))) {
             const emptyText = sanitizeText(await openPanel.locator("p.empty").first().innerText().catch(() => ""), secrets);
             await mark("建立虚构案件主档", "不符", issueStart, emptyText ? `未出现可用的「建立主档」按钮（${emptyText}）` : "未出现可用的「建立主档」按钮");
@@ -329,7 +374,7 @@ test("trial scope production acceptance", async ({ browser }, testInfo) => {
             await form.getByLabel(/管理人|Administrator/i).fill(FICTIONAL_ADMIN);
             await form.getByLabel(/裁定受理日|Acceptance date/i).fill("2026-01-15");
             await form.getByLabel(/申报截止日|Filing deadline/i).fill("2026-12-31");
-            await form.getByRole("button", { name: /保存主档|Save case/i }).click();
+            await form.getByRole("button", { name: /保存主档|Save case record|Save case/i }).click();
             const saved = await openPanel.locator("dl.facts").first().waitFor({ state: "visible", timeout: 60_000 }).then(() => true, () => false);
             caseCreated = saved;
             await mark("建立虚构案件主档", saved ? "通过" : "不符", issueStart, saved ? "已创建虚构案件主档" : "提交后未显示案件主档详情");
