@@ -17,6 +17,7 @@ export type PeriodEndErrorKey =
   | "noPending"
   | "pending"
   | "immediatePending"
+  | "readFailed"
   | "generic";
 
 export function periodEndControls(input: {
@@ -47,6 +48,7 @@ export function periodEndErrorKey(code: string): PeriodEndErrorKey {
     case "paddle-change-members-unavailable": return "membersUnavailable";
     case "paddle-change-period-end-pending": return "pending";
     case "paddle-change-immediate-pending": return "immediatePending";
+    case "period-end-read-failed": return "readFailed";
     case "paddle-change-conflict": return "conflict";
     case "paddle-change-cancel-window-closed": return "windowClosed";
     case "paddle-change-provider-mismatch": return "providerMismatch";
