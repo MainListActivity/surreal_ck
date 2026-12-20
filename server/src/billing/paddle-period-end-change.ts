@@ -104,6 +104,7 @@ type Pending = {
   provider_applied_at?: DateTime;
   updated_at?: DateTime;
   effective_projection_at?: DateTime;
+  change_history?: unknown[];
 };
 
 function targetMatches(snapshot: SandboxPaddleSnapshot, pending: Pending) {
@@ -145,8 +146,32 @@ export async function schedulePaddlePeriodEndChange(
       };
       -- Once the provider call has been claimed, a new booking must not overwrite
       -- the in-flight row (RETURN false is not a transaction abort on all fork versions).
-      IF $old != NONE AND $old.state INSIDE ["executing", "applied"] {
+      IF $old != NONE AND $old.state = "executing" {
         THROW "paddle-period-end-change-conflict";
+      };
+      -- A completed projection is an auditable predecessor and may be replaced;
+      -- an applied row that is still pending effective projection must be finished first.
+      IF $old != NONE AND $old.state = "applied"
+        AND ($old.effective_at > time::now() OR $old.effective_projection_at = NONE) {
+        THROW "paddle-period-end-change-conflict";
+      };
+      LET $history = IF $old != NONE AND $old.state = "applied" {
+        array::append($old.change_history ?? [], {
+          state: $old.state,
+          old_plan: $old.old_plan,
+          old_price: $old.old_price,
+          old_seats: $old.old_seats,
+          target_plan: $old.target_plan,
+          target_price: $old.target_price,
+          target_seats: $old.target_seats,
+          effective_at: $old.effective_at,
+          applied_at: $old.applied_at,
+          provider_applied_at: $old.provider_applied_at,
+          effective_projection_at: $old.effective_projection_at,
+          recorded_at: time::now()
+        })
+      } ELSE {
+        $old.change_history ?? []
       };
       UPSERT $id CONTENT {
         subscription_id: $subscription_id, environment: $environment, workspace: $workspace, subject: $subject,
@@ -155,7 +180,7 @@ export async function schedulePaddlePeriodEndChange(
         effective_at: $effective_at, execute_at: $execute_at, cancel_deadline_at: $cancel_deadline_at,
         requested_by: $requested_by, state: "pending", attempts: 0,
         next_attempt_at: NONE, last_attempt_at: NONE, applied_at: NONE, provider_applied_at: NONE, canceled_at: NONE,
-        last_error: NONE, effective_projection_at: NONE,
+        last_error: NONE, effective_projection_at: NONE, change_history: $history,
         created_at: ($old.created_at ?? time::now()), updated_at: time::now()
       } RETURN NONE;
       COMMIT TRANSACTION;
@@ -353,18 +378,27 @@ export async function runPaddlePeriodEndChangeSweep({
 
   const reprojectWhenEffective = async (row: Pending) => {
     await db.query(`
-      LET $billing = SELECT VALUE id FROM ONLY billing_subscription
+      LET $billing = SELECT * FROM ONLY billing_subscription
         WHERE subscription_id = $subscription_id LIMIT 1;
-      IF $billing != [] {
-        LET $plan = type::record("quota_plan_revision", $plan_key);
-        fn::project_paddle_period_end_due($billing[0], $plan);
+      IF $billing = NONE {
+        THROW "paddle-period-end-subscription-missing";
       };
+      LET $plan = type::record("quota_plan_revision", $plan_key);
+      fn::project_paddle_period_end_due($billing.id, $plan);
       RETURN NONE;
     `, { subscription_id: row.subscription_id, plan_key: MAX_V4_REVISION_KEY }).collect();
     await db.query(`
       UPDATE $id SET effective_projection_at = time::now(), updated_at = time::now()
         WHERE id = $id AND state = "applied" AND effective_at <= $now;
     `, { id: row.id, now: clock }).collect();
+  };
+
+  const reprojectionFailure = async (row: Pending, error: unknown) => {
+    const detail = String(error);
+    const reason = detail.includes("paddle-period-end-subscription-missing")
+      ? "effective-reprojection-subscription-missing"
+      : `effective-reprojection-${dueError(error)}`;
+    await alertFailure(alert, row, reason, "critical");
   };
 
   const markRetryOrFailure = async (row: Pending, reason: string) => {
@@ -402,7 +436,11 @@ export async function runPaddlePeriodEndChangeSweep({
         if (stored?.length) {
           applied++;
           if (row.effective_at && millis(row.effective_at) <= clock.getTime()) {
-            await reprojectWhenEffective(row);
+            try {
+              await reprojectWhenEffective(row);
+            } catch (error) {
+              await reprojectionFailure(row, error);
+            }
           }
         }
         return;
@@ -449,8 +487,8 @@ export async function runPaddlePeriodEndChangeSweep({
   for (const row of dueApplied ?? []) {
     try {
       await reprojectWhenEffective(row);
-    } catch {
-      await alertFailure(alert, row, "effective-reprojection-failed", "critical");
+    } catch (error) {
+      await reprojectionFailure(row, error);
     }
   }
 
@@ -498,6 +536,7 @@ export async function runPaddlePeriodEndChangeSweep({
 
     let outcome: ApplyOutcome = "unknown";
     let reason = "provider-not-verified";
+    let providerResultUnknown = false;
     try {
       // Recheck current membership before every provider PATCH; a new member
       // must never be silently pushed below the scheduled seat count.
@@ -524,6 +563,7 @@ export async function runPaddlePeriodEndChangeSweep({
           const after = await client.read(observed.provider);
           if (!targetMatches(after, active)) {
             outcome = "unknown";
+            providerResultUnknown = true;
             reason = "provider-readback-mismatch";
           }
         } else if (outcome === "unknown") {
@@ -531,6 +571,8 @@ export async function runPaddlePeriodEndChangeSweep({
           if (targetMatches(after, active)) {
             outcome = "accepted";
             reason = "readback-target";
+          } else {
+            providerResultUnknown = true;
           }
         }
       } else {
@@ -538,6 +580,7 @@ export async function runPaddlePeriodEndChangeSweep({
       }
     } catch (error) {
       outcome = "unknown";
+      providerResultUnknown = true;
       reason = dueError(error);
     }
 
@@ -549,7 +592,13 @@ export async function runPaddlePeriodEndChangeSweep({
         `, { id: active.id }).collect();
         if (stored?.length) {
           applied++;
-          if (millis(active.effective_at) <= clock.getTime()) await reprojectWhenEffective(active);
+          if (millis(active.effective_at) <= clock.getTime()) {
+            try {
+              await reprojectWhenEffective(active);
+            } catch (error) {
+              await reprojectionFailure(active, error);
+            }
+          }
         }
       } catch {
         // The row stays executing and will be recovered by reading Paddle first.
@@ -558,6 +607,12 @@ export async function runPaddlePeriodEndChangeSweep({
       continue;
     }
 
+    if (providerResultUnknown && active.attempts >= MAX_ATTEMPTS) {
+      // A third PATCH/readback with an unknown result must remain recoverable:
+      // the next sweep reads Paddle before deciding, rather than claiming failed.
+      await alertFailure(alert, active, "provider-result-unknown-retained-executing", "critical");
+      continue;
+    }
     await markRetryOrFailure(active, reason);
   }
   return { scanned: rows?.length ?? 0, applied, failed, missed };
