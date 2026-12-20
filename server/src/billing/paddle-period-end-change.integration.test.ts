@@ -552,4 +552,13 @@ localTest("第三次 PATCH 超时且读回失败时，提前到达的目标 webh
       WHERE active_workspace = $workspace AND status = "active";
   `, { workspace: ids.workspace }).collect();
   expect(unchanged[0]?.plan).toBe("hosted_business");
+
+  // The provider target was observed before effective_at, so the fallback
+  // projection may switch only once the application-owned effective time arrives.
+  await runSweep(() => new Date(clock0.getTime() + 2 * 60 * 60_000), failingFetcher);
+  const [afterEffective] = await db.query<[Array<{ plan?: string }>]>(`
+    SELECT VALUE { plan: product_plan_revision.plan.plan_key } FROM ONLY quota_subscription_item
+      WHERE active_workspace = $workspace AND status = "active";
+  `, { workspace: ids.workspace }).collect();
+  expect(afterEffective[0]?.plan).toBe("hosted_team");
 });
