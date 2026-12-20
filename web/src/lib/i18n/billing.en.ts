@@ -70,6 +70,7 @@ export const billingEn: BillingMessages = {
     cancel: "Cancel scheduled change",
     confirm: "Review this end-of-period change. Nothing is scheduled until you confirm.",
     confirmCancelRule: "You can cancel it until 35 minutes before it takes effect.",
+    confirmDetails: "Your current access stays unchanged and there is no refund; the next bill uses the target plan and seats.",
     confirmButton: "Confirm schedule",
     back: "Back to edit",
     refresh: "Re-read status",
