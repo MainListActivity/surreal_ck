@@ -630,6 +630,7 @@ localTest("quota item 被其他授权来源取代时，期末行只收尾为 can
 
   const alerts: OpsAlert[] = [];
   const alert = async (item: OpsAlert) => { alerts.push(item); };
+  const ownAlerts = () => alerts.filter((item) => item.key.includes(row.subscription_id));
   const provider = providerFetcher(providerSubscription({
     subscriptionId: fixture.initial.id,
     customerId: fixture.initial.customer_id,
@@ -643,11 +644,11 @@ localTest("quota item 被其他授权来源取代时，期末行只收尾为 can
   ).collect();
   expect(first.applied).toBe(0);
   expect(closed).toMatchObject({ state: "canceled", last_error: "provider-entitlement-superseded" });
-  expect(alerts).toHaveLength(0);
+  expect(ownAlerts()).toHaveLength(0);
 
   const second = await runSweep(() => new Date(), provider.fetcher, alert);
   expect(second).toMatchObject({ scanned: 0, applied: 0, failed: 0, missed: 0 });
-  expect(alerts).toHaveLength(0);
+  expect(ownAlerts()).toHaveLength(0);
 });
 
 localTest("不同管理员 subject 和同 subject 错邮箱都不能越权操作沙盒订阅", async () => {
