@@ -1,21 +1,28 @@
 #!/usr/bin/env python3
 """每日安全扫描：OSV 依赖门禁、增量 git/Actions 日志与 artifact 的 gitleaks 扫描。
 
-安全约束：gitleaks 始终 --redact=100；脚本解析 raw report 后立即删除，日志与输出只含
-file/commit/rule_id 和计数，不输出命中值、secret、URL 或 ops_alert 凭证。
+安全约束：git/Actions 日志扫描使用 --redact=100；artifact 扫描为核对锁定 RevoGrid
+包源码误报短暂使用 --redact=0 报告，解析后无论正常、异常或超时均在 finally 中
+立即删除原始报告，日志与输出只含 file/commit/rule_id 和计数，不输出命中值、
+secret、URL 或 ops_alert 凭证。
 """
 from __future__ import annotations
 
 import argparse
 import base64
 import datetime as dt
+import hashlib
+import hmac
+import io
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.error
@@ -206,10 +213,10 @@ def save_state(token: str, repo: str, root: Path, state: dict, state_file: Path 
 def run_gitleaks(gitleaks: str, argv: list[str], report: Path, timeout: int = 1800, redact: int = 100) -> list[dict]:
     cmd = [gitleaks, *argv, f"--redact={redact}", "--no-banner", "--no-color", "--log-level", "error",
            "--report-format", "json", "--report-path", str(report)]
-    proc = run_quiet(cmd, timeout=timeout)
-    if proc.returncode not in (0, 1):
-        raise ScanError(f"gitleaks-exit-{proc.returncode}")
     try:
+        proc = run_quiet(cmd, timeout=timeout)
+        if proc.returncode not in (0, 1):
+            raise ScanError(f"gitleaks-exit-{proc.returncode}")
         if not report.exists() or not report.read_text(encoding="utf-8").strip():
             return []
         rows = json.loads(report.read_text(encoding="utf-8"))
@@ -223,34 +230,158 @@ def run_gitleaks(gitleaks: str, argv: list[str], report: Path, timeout: int = 18
             pass
 
 
-REVOGRID_ARTIFACT_RE = re.compile(r"(?:^|[!/])revogr-(?:data_4|attribution_7)\.entry-[^/]+\.js$")
-REVOGRID_SOURCE_FILES = {
-    "revogr-data_4": ("standalone/revogr-data.js",),
-    "revogr-attribution_7": ("standalone/revogr-attribution.js",),
-}
+REVOGRID_ARTIFACT_RE = re.compile(r"(?:^|[!/])((?:revogr-[a-z0-9_-]+|revo-grid)\.entry)-[A-Za-z0-9_-]+\.js$")
+REVOGRID_VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+_-]*$")
+REVOGRID_SRI_RE = re.compile(r"^(sha512|sha384|sha256)-([A-Za-z0-9+/=]+)$")
+REVOGRID_MAX_TARBALL_BYTES = 20 * 1024 * 1024
+_REVOGRID_DIST_ESM_CACHE: dict[tuple[str, str, str], dict[str, bytes] | None] = {}
+
+
+def clear_revogrid_cache() -> None:
+    _REVOGRID_DIST_ESM_CACHE.clear()
+
+
+def read_locked_revogrid(repo_root: Path) -> tuple[str, str] | None:
+    """从 pnpm-lock.yaml 的 packages 段读出唯一的 @revolist/revogrid 版本与 integrity。"""
+    try:
+        lock_text = (repo_root / "pnpm-lock.yaml").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    in_packages = False
+    matches: list[tuple[str, str]] = []
+    lines = lock_text.splitlines()
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if not in_packages:
+            if re.match(r"^packages:\s*$", line):
+                in_packages = True
+            index += 1
+            continue
+        if line and not line[0].isspace() and not line.startswith("#"):
+            break
+        header = re.match(r"^  ['\"]?@revolist/revogrid@([^'\":\s]+)['\"]?:\s*$", line)
+        if header:
+            version = header.group(1)
+            block_lines: list[str] = []
+            index += 1
+            while index < len(lines):
+                nxt = lines[index]
+                if nxt and not nxt.startswith("    ") and not nxt.startswith("#"):
+                    break
+                block_lines.append(nxt)
+                index += 1
+            if not REVOGRID_VERSION_RE.fullmatch(version):
+                return None
+            block = "\n".join(block_lines)
+            integrity_match = re.search(r"(?:integrity:\s*['\"]?)(sha(?:512|384|256)-[A-Za-z0-9+/=]+)", block)
+            if not integrity_match:
+                return None
+            matches.append((version, integrity_match.group(1)))
+            continue
+        index += 1
+    if len(matches) != 1:
+        return None
+    return matches[0]
+
+
+def verify_sri_integrity(data: bytes, integrity: str) -> bool:
+    matched = REVOGRID_SRI_RE.fullmatch(integrity.strip())
+    if not matched:
+        return False
+    algo, b64_digest = matched.group(1), matched.group(2)
+    try:
+        expected = base64.b64decode(b64_digest, validate=True)
+        actual = hashlib.new(algo, data).digest()
+    except (ValueError, TypeError):
+        return False
+    return hmac.compare_digest(actual, expected)
+
+
+def _fetch_revogrid_tarball(version: str, timeout: int = 60, max_bytes: int = REVOGRID_MAX_TARBALL_BYTES) -> bytes:
+    """只下载锁文件指定版本的 npm tarball 到内存，不运行依赖安装或任何包内脚本。"""
+    if not REVOGRID_VERSION_RE.fullmatch(version):
+        raise ScanError("revogrid-version-invalid")
+    encoded_version = urllib.parse.quote(version, safe=".-+_")
+    url = f"https://registry.npmjs.org/@revolist/revogrid/-/revogrid-{encoded_version}.tgz"
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if resp.status != 200:
+                raise ScanError(f"revogrid-http-{resp.status}")
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise ScanError("revogrid-tarball-too-large")
+                chunks.append(chunk)
+            return b"".join(chunks)
+    except ScanError:
+        raise
+    except (OSError, urllib.error.URLError, TimeoutError) as error:
+        raise ScanError(f"revogrid-download-{type(error).__name__}") from error
+
+
+def _extract_dist_esm_entries(tgz_bytes: bytes) -> dict[str, bytes] | None:
+    """在内存中仅提取 package/dist/esm/<basename>.js 成员字节，不落盘解包。"""
+    entries: dict[str, bytes] = {}
+    try:
+        with tarfile.open(fileobj=io.BytesIO(tgz_bytes), mode="r:gz") as archive:
+            for member in archive.getmembers():
+                if not member.isfile():
+                    continue
+                normalized = posixpath.normpath(member.name)
+                if not normalized.startswith("package/dist/esm/") or not normalized.endswith(".js"):
+                    continue
+                basename = normalized[len("package/dist/esm/"):]
+                if not basename or "/" in basename or basename in (".", ".."):
+                    continue
+                stream = archive.extractfile(member)
+                if stream is None:
+                    continue
+                entries[basename] = stream.read()
+    except (tarfile.TarError, OSError, EOFError, ValueError):
+        return None
+    return entries
+
+
+def _load_revogrid_dist_esm(repo_root: Path) -> dict[str, bytes] | None:
+    locked = read_locked_revogrid(repo_root)
+    if locked is None:
+        return None
+    version, integrity = locked
+    cache_key = (str(repo_root.resolve()), version, integrity)
+    if cache_key in _REVOGRID_DIST_ESM_CACHE:
+        return _REVOGRID_DIST_ESM_CACHE[cache_key]
+    try:
+        tgz_bytes = _fetch_revogrid_tarball(version)
+    except ScanError:
+        _REVOGRID_DIST_ESM_CACHE[cache_key] = None
+        return None
+    if not verify_sri_integrity(tgz_bytes, integrity):
+        _REVOGRID_DIST_ESM_CACHE[cache_key] = None
+        return None
+    entries = _extract_dist_esm_entries(tgz_bytes)
+    _REVOGRID_DIST_ESM_CACHE[cache_key] = entries
+    return entries
 
 
 def _revogrid_source_for_artifact(file_name: str, repo_root: Path) -> list[bytes] | None:
-    if not REVOGRID_ARTIFACT_RE.search(file_name):
+    matched = REVOGRID_ARTIFACT_RE.search(file_name)
+    if not matched:
         return None
-    stem = "revogr-data_4" if "revogr-data_4.entry-" in file_name else "revogr-attribution_7"
-    contents: list[bytes] = []
-    package_root = repo_root / "node_modules" / "@revolist" / "revogrid"
-    try:
-        lock_text = (repo_root / "pnpm-lock.yaml").read_text(encoding="utf-8")
-        if not re.search(r"(?m)^\s*'@revolist/revogrid@4\.21\.4':\s*$", lock_text):
-            return None
-        package_json = json.loads((package_root / "package.json").read_text(encoding="utf-8"))
-        if not re.fullmatch(r"4\.21\.4", str(package_json.get("version") or "")):
-            return None
-        for relative in REVOGRID_SOURCE_FILES[stem]:
-            path = package_root / relative
-            if not path.is_file():
-                return None
-            contents.append(path.read_bytes())
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError, KeyError):
+    target_name = f"{matched.group(1)}.js"
+    entries = _load_revogrid_dist_esm(repo_root)
+    if not entries:
         return None
-    return contents
+    source = entries.get(target_name)
+    if source is None:
+        return None
+    return [source]
 
 
 def _revogrid_generated_finding(row: dict, repo_root: Path | None) -> bool:

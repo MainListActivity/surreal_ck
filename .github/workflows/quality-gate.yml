@@ -196,7 +196,7 @@ jobs:
           python3 scripts/deploy/gap-alert/deploy_gap_workflow_test.py
           python3 -m unittest discover -s scripts/deploy/maintenance-fence -p "test_fence.py" -v
           python3 scripts/production-probe.test.py
-          python3 scripts/security-scan.test.py
+          SECURITY_SCAN_REQUIRE_REAL_PACKAGE=1 python3 scripts/security-scan.test.py -v
           python3 scripts/synth/post-login-monitor.test.py
           python3 scripts/deploy/prod-renewal-workflow.test.py
           bun test cloudflare/probe-worker.test.ts cloudflare/edge-proxy.rum-error.test.ts cloudflare/edge-proxy.api-perf.test.ts cloudflare/edge-proxy.metrics.test.ts
