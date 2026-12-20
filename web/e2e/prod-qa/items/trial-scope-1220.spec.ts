@@ -369,11 +369,11 @@ test("trial scope production acceptance", async ({ browser }, testInfo) => {
             await createBtn.click({ timeout: 30_000 });
             const form = openPanel.locator("form.form").first();
             await form.waitFor({ state: "visible", timeout: 30_000 });
-            await form.getByLabel(/案件名称|Case name/i).fill(FICTIONAL_CASE_NAME);
-            await form.getByLabel(/债务人|Debtor/i).fill(FICTIONAL_DEBTOR);
-            await form.getByLabel(/管理人|Administrator/i).fill(FICTIONAL_ADMIN);
-            await form.getByLabel(/裁定受理日|Acceptance date/i).fill("2026-01-15");
-            await form.getByLabel(/申报截止日|Filing deadline/i).fill("2026-12-31");
+            await form.getByRole("textbox", { name: /^(?:案件名称|Case name)$/i }).fill(FICTIONAL_CASE_NAME);
+            await form.getByRole("textbox", { name: /^(?:债务人|Debtor)$/i }).fill(FICTIONAL_DEBTOR);
+            await form.getByRole("textbox", { name: /^(?:管理人|Administrator)$/i }).fill(FICTIONAL_ADMIN);
+            await form.getByLabel(/^(?:裁定受理日|Acceptance date)$/i).fill("2026-01-15");
+            await form.getByLabel(/^(?:申报截止日|Filing deadline)$/i).fill("2026-12-31");
             await form.getByRole("button", { name: /保存主档|Save case record|Save case/i }).click();
             const saved = await openPanel.locator("dl.facts").first().waitFor({ state: "visible", timeout: 60_000 }).then(() => true, () => false);
             caseCreated = saved;

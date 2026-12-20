@@ -164,12 +164,12 @@ async function ensureFictionalCase(page: Page, baseUrl: string, slug: string): P
   await createBtn.click({ timeout: 30_000 });
   const form = openPanel.locator("form.form").first();
   await form.waitFor({ state: "visible", timeout: 30_000 });
-  await form.getByLabel(/案件名称|Case name/i).fill(FICTIONAL_CASE_NAME);
-  await form.getByLabel(/债务人|Debtor/i).fill(FICTIONAL_DEBTOR);
-  await form.getByLabel(/管理人|Administrator/i).fill(FICTIONAL_ADMIN);
-  await form.getByLabel(/裁定受理日|Acceptance date/i).fill("2026-01-15");
-  await form.getByLabel(/申报截止日|Filing deadline/i).fill("2026-12-31");
-  await form.getByLabel(/逾期补充申报审查费标准|Late supplemental filing review fee/i).fill(FICTIONAL_FEE_STANDARD);
+  await form.getByRole("textbox", { name: /^(?:案件名称|Case name)$/i }).fill(FICTIONAL_CASE_NAME);
+  await form.getByRole("textbox", { name: /^(?:债务人|Debtor)$/i }).fill(FICTIONAL_DEBTOR);
+  await form.getByRole("textbox", { name: /^(?:管理人|Administrator)$/i }).fill(FICTIONAL_ADMIN);
+  await form.getByLabel(/^(?:裁定受理日|Acceptance date)$/i).fill("2026-01-15");
+  await form.getByLabel(/^(?:申报截止日|Filing deadline)$/i).fill("2026-12-31");
+  await form.getByRole("textbox", { name: /逾期补充申报审查费标准|Late supplemental filing review fee/i }).fill(FICTIONAL_FEE_STANDARD);
   await form.getByRole("button", { name: /保存主档|Save case record|Save case/i }).click();
   await openPanel.locator("dl.facts").first().waitFor({ state: "visible", timeout: 60_000 });
   return { ok: true, reason: "已建立虚构案件主档" };
