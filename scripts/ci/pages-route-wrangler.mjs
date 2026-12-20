@@ -68,6 +68,16 @@ try {
   logRoutes("local", results);
   assert(results.every(r => r.kind === "ok"), "Built Pages routes violated the HTTP contract");
 
+  // 缺失分包必须返回 404，绝不能回退到 SPA index.html 或携带长期缓存头。
+  for (const missingPath of ["/assets/missing-chunk-00000000.js", "/ops/assets/missing-chunk-00000000.js"]) {
+    const res = await fetch(new URL(missingPath, app), { redirect: "manual", signal: AbortSignal.timeout(10_000) });
+    const body = await res.text();
+    const cc = (res.headers.get("cache-control") ?? "").toLowerCase();
+    assert.equal(res.status, 404, `Expected 404 for ${missingPath}, got ${res.status}`);
+    assert.equal(/id=["']app["']/iu.test(body), false, `${missingPath} fell back to SPA HTML`);
+    assert.equal(/immutable|max-age=(?:[1-9]\d{2,})/iu.test(cc), false, `${missingPath} must not be long-cached: ${cc}`);
+  }
+
   const broken = join(scratch, "a70e8e58");
   cpSync(appDir, broken, { recursive: true });
   const redirects = join(broken, "_redirects");

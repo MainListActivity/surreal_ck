@@ -116,3 +116,32 @@ test("回调分包的失败提示立即可用，版本请求只在挂载后启�
     expect(win.document.querySelector(".runtime-update")?.textContent).toContain("页面资源加载失败");
   } finally { Object.assign(globalThis, previous); }
 });
+
+test("检测到 data-unsaved=true 时提示先保存，取消不刷新，确认后才刷新", () => {
+  const win = new Window();
+  const previous = { window: globalThis.window, document: globalThis.document };
+  Object.assign(globalThis, { window: win, document: win.document });
+  try {
+    const messages: string[] = [];
+    let allow = false;
+    let reloads = 0;
+    win.confirm = (msg) => { messages.push(String(msg)); return allow; };
+    win.location.reload = () => { reloads++; };
+    const editor = win.document.createElement("header");
+    editor.dataset.unsaved = "true";
+    win.document.body.append(editor);
+
+    installUpdateNotice(undefined);
+    win.dispatchEvent(new win.Event("vite:preloadError"));
+    expect(win.document.querySelector(".runtime-update")?.textContent).toContain("检测到未保存的内容");
+
+    const button = win.document.querySelector("button")!;
+    button.click();
+    expect(reloads).toBe(0);
+    expect(messages[0]).toContain("检测到当前页面有未保存的内容");
+
+    allow = true;
+    button.click();
+    expect(reloads).toBe(1);
+  } finally { Object.assign(globalThis, previous); }
+});

@@ -14,6 +14,7 @@ export type ChunkRecoveryEnv = {
   refetch: (url: string) => Promise<unknown>;
   reload: () => void;
   now: () => number;
+  canAutoReload?: () => boolean;
 };
 
 export function staleAssetUrls(origin: string, resources: readonly string[], error: unknown): string[] {
@@ -30,6 +31,7 @@ export function staleAssetUrls(origin: string, resources: readonly string[], err
 
 /** 返回 true 表示已安排重载；false 表示近期已尝试过，应提示用户。 */
 export async function recoverFromStaleChunks(error: unknown, env: ChunkRecoveryEnv): Promise<boolean> {
+  if (env.canAutoReload && !env.canAutoReload()) return false;
   const last = Number(env.storage.getItem(STORAGE_KEY) ?? 0);
   if (Number.isFinite(last) && env.now() - last < RETRY_WINDOW_MS) return false;
   env.storage.setItem(STORAGE_KEY, String(env.now()));
@@ -46,5 +48,6 @@ export function browserChunkRecoveryEnv(): ChunkRecoveryEnv {
     refetch: (url) => fetch(url, { cache: "reload", credentials: "same-origin" }),
     reload: () => window.location.reload(),
     now: Date.now,
+    canAutoReload: () => !document.querySelector('[data-refresh-busy="true"], [data-unsaved="true"]'),
   };
 }

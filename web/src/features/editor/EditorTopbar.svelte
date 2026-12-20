@@ -126,7 +126,7 @@
   }
 </script>
 
-<header class="doc-topbar" data-refresh-busy={saving}>
+<header class="doc-topbar" data-refresh-busy={saving} data-unsaved={editorStore.pendingDraftCount > 0 ? "true" : undefined}>
   <button class="icon-btn" aria-label={copy.back} onclick={() => onback?.()}>
     <ChevronLeft size={17} />
   </button>
