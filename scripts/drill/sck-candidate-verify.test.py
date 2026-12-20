@@ -159,6 +159,69 @@ class TestNewConfigCoverage(unittest.TestCase):
         ok, results = self.run_nc(cand, base, "")
         self.assertTrue(ok, str(results))
 
+    # ---- .rodata 相邻字面量粘合：v3 / v4 两种形态都不应误报 ----
+    # 取自 v3 (075ceac3) 与 v4 (f8110cd6) amd64 二进制的真实 strings 片段。
+    V3_RODATA = ("ic\xfa\xd5W\x002\xc9\x0c3\xdf\xbd]\x89*mtikv_api_versionolder_fork_binar"
+                 "policy-generatiobaseline_artifacnd")
+    V4_RODATA = ("ic\xfa\xd5W\x002\xc9\x0c3\xdf\xbd]\x89*mtikv_api_versionapplication/vnd."
+                 "older_fork_binardurable_sessionspolicy-generatiobaseline_artifacnd")
+    CLAP_V3 = ("tracing::span::activetikv_keyspacetikv_request_timeouttikv_async_committikv_gc_enabled"
+               "tikv_health_probetikv_sole_catalog_writeru")
+    CLAP_V4 = CLAP_V3[:-1]
+
+    def nc(self, cand_blob, base_blob, env_text):
+        d = tempfile.mkdtemp()
+        cand = self.make_bin(d, "cand", cand_blob)
+        base = self.make_bin(d, "base", base_blob)
+        ok, results = self.run_nc(cand, base, env_text)
+        return ok, results[-1]
+
+    def test_v4_rodata_glue_against_v3_baseline_not_flagged(self):
+        ok, res = self.nc(self.CLAP_V4 + " " + self.V4_RODATA,
+                          self.CLAP_V3 + " " + self.V3_RODATA, "")
+        self.assertTrue(ok, str(res))
+        self.assertIn("候选无新增配置项", res[2])
+        self.assertNotIn("SURREAL_TIKV_API_VERSIONAPPLICATION", res[2].split("忽略")[0])
+
+    def test_v3_rodata_glue_against_v4_baseline_not_flagged(self):
+        ok, res = self.nc(self.CLAP_V3 + " " + self.V3_RODATA,
+                          self.CLAP_V4 + " " + self.V4_RODATA, "")
+        self.assertTrue(ok, str(res))
+        self.assertIn("候选无新增配置项", res[2])
+
+    def test_genuine_new_key_still_fails_when_absent_from_prod_env(self):
+        # 同一对 v3/v4 粘合形态下，候选 clap blob 里真新增 tikv_quota_limit，生产 env 没给值
+        cand = self.CLAP_V4.replace("tikv_gc_enabled", "tikv_quota_limittikv_gc_enabled")
+        ok, res = self.nc(cand + " " + self.V4_RODATA,
+                          self.CLAP_V3 + " " + self.V3_RODATA,
+                          "SURREAL_TIKV_MUTATION_SIZE_LIMIT=\nSURREAL_TIKV_SOLE_CATALOG_WRITER=\n")
+        self.assertFalse(ok, str(res))
+        self.assertIn("SURREAL_TIKV_QUOTA_LIMIT", res[2])
+        self.assertIn("在生产 env 无对应值", res[2])
+
+    def test_genuine_new_key_passes_when_present_in_prod_env(self):
+        cand = self.CLAP_V4.replace("tikv_gc_enabled", "tikv_quota_limittikv_gc_enabled")
+        ok, res = self.nc(cand + " " + self.V4_RODATA,
+                          self.CLAP_V3 + " " + self.V3_RODATA,
+                          "SURREAL_TIKV_QUOTA_LIMIT=100\n")
+        self.assertTrue(ok, str(res))
+        self.assertIn("新增 1 项全部在生产配置有值", res[2])
+
+    def test_genuine_new_standalone_key_glued_to_neighbour_still_fails(self):
+        # 真新增键本身也被相邻字面量粘住时，仍要报出来（宁可多报不可漏报）
+        ok, res = self.nc(self.CLAP_V4 + " " + self.V4_RODATA + " tikv_brand_new_flagapplication/vnd.",
+                          self.CLAP_V3 + " " + self.V3_RODATA, "")
+        self.assertFalse(ok, str(res))
+        self.assertIn("SURREAL_TIKV_BRAND_NEW_FLAG", res[2])
+
+    def test_genuine_new_key_extending_existing_clap_key_still_fails(self):
+        # tikv_gc_enabled 在 clap blob 里后面紧跟 tikv_health_probe，这不是粘合；
+        # 候选新增 tikv_gc_enabled2 不能被当成 tikv_gc_enabled 的粘合尾巴
+        ok, res = self.nc(self.CLAP_V4 + " tikv_gc_enabled2 " + self.V4_RODATA,
+                          self.CLAP_V3 + " " + self.V3_RODATA, "")
+        self.assertFalse(ok, str(res))
+        self.assertIn("SURREAL_TIKV_GC_ENABLED2", res[2])
+
 
 if __name__ == "__main__":
     unittest.main()

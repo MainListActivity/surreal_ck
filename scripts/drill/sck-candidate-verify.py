@@ -204,6 +204,10 @@ def help_env_vars(binary):
       但 flag id（如 tikv_mutation_size_limit）存在于连写 blob——
       按 `tikv` 前缀切分还原，映射为 SURREAL_<FLAG大写>。
       切分伪影在基线/候选 diff 中相互抵消；残留伪影最多导致多查一项生产 env。
+    .rodata 里相邻字符串字面量没有分隔符，strings 会把它们连成一串：若 tikv_* 名字后面
+    紧跟的字面量以 [a-z0-9_] 开头，就会粘出 tikv_api_versionapplication 这类伪键
+    （v3 形态 tikv_api_versionolder_fork_binar…，v4 形态 tikv_api_versionapplication/vnd.…）。
+    这类伪键由 glued_literal_prefix 结合基线对照识别，见 check_new_config。
     """
     import re
     try:
@@ -246,6 +250,31 @@ def truly_new(token, baseline_raw):
     return True
 
 
+def glued_literal_prefix(token, baseline_raw):
+    """识别「键名 + 相邻字面量粘合尾巴」的伪键，返回被粘合的真身键名；否则返回 None。
+
+    token 为小写 tikv_* 片段。strings 输出里字面量之间没有边界，所以只能借助基线对照：
+    若 token 的某个前缀 P 在基线 strings 中出现，且基线里紧跟 P 的字符
+      - 是键名字符 [a-z0-9_]（说明基线里 P 后面也粘着别的字面量），
+      - 与候选 token 中紧跟 P 的字符不同（两边粘的是不同的相邻字面量，P 才是共同的真身），
+      - 且不是下一个 tikv_ 键的开头（clap 连写 blob 里键与键本来就首尾相连，不算粘合），
+    同时粘合尾巴不以 '_' 开头（'_' 开头更像 tikv_x -> tikv_x_y 这样的真新增键），
+    则 token 视为 P 的粘合伪影。
+    """
+    import re
+    for k in range(len(token) - 1, len("tikv_"), -1):
+        prefix = token[:k]
+        if prefix.endswith("_") or token[k] == "_":
+            continue
+        for m in re.finditer(re.escape(prefix), baseline_raw):
+            rest = baseline_raw[m.end():]
+            nxt = rest[:1]
+            if (nxt and re.fullmatch(r"[a-z0-9_]", nxt) and nxt != token[k]
+                    and not rest.startswith("tikv_")):
+                return prefix
+    return None
+
+
 def check_new_config(cand_binary, baseline_binary, prod_env):
     """候选引入的新配置项都要在生产配置里有对应值。"""
     try:
@@ -258,19 +287,30 @@ def check_new_config(cand_binary, baseline_binary, prod_env):
     # 范围限定 SURREAL_TIKV_ 存储族——生产关键的写入/存储行为都在这个族里
     # （8MiB mutation 预检事故就在此族）；诊断类开关（如 VM_LEAF）不配值无生产影响，
     # 且 strings 连写粘合无法可靠还原其全名，纳入只会制造噪声。
-    new_vars = sorted(v for v in (cand - base)
-                      if v.startswith("SURREAL_TIKV_")
-                      and truly_new(v, baseline_raw)
-                      and truly_new(v.lower().replace("surreal_", "", 1), baseline_raw))
+    glued = {}
+    new_vars = []
+    for v in sorted(cand - base):
+        if not v.startswith("SURREAL_TIKV_"):
+            continue
+        low = v.lower().replace("surreal_", "", 1)
+        if not (truly_new(v, baseline_raw) and truly_new(low, baseline_raw)):
+            continue
+        prefix = glued_literal_prefix(low, baseline_raw)
+        if prefix is not None:
+            glued[v] = prefix
+            continue
+        new_vars.append(v)
+    glued_note = ("；忽略相邻字面量粘合伪影 "
+                  + ", ".join(f"{k}→{p}" for k, p in sorted(glued.items()))) if glued else ""
     if not new_vars:
-        report("new_config", True, "候选无新增配置项")
+        report("new_config", True, "候选无新增配置项" + glued_note)
         return True
     prod_text = open(prod_env).read()
     missing = [v for v in new_vars if not re_search_var(prod_text, v)]
     ok = not missing
     report("new_config", ok,
-           f"新增 {len(new_vars)} 项全部在生产配置有值" if ok else
-           f"新增项 {missing} 在生产 env 无对应值（全部新增: {new_vars}）")
+           (f"新增 {len(new_vars)} 项全部在生产配置有值" if ok else
+           f"新增项 {missing} 在生产 env 无对应值（全部新增: {new_vars}）") + glued_note)
     return ok
 
 
