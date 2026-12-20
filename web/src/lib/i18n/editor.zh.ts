@@ -306,6 +306,7 @@ export const editorZh = {
   addSort: "添加排序",
   appLinkCopied: (arg1: string | number) => `已复制 App 链接：${arg1}`,
   browserLinkCopied: (arg1: string | number) => `已复制浏览器链接：${arg1}`,
+  copyLinkFailed: "复制失败，请手动复制下方链接",
   availableFields: "可添加字段",
   requiredFieldsAlreadyAdded: "必填字段已强制纳入",
   optionalFieldsAlreadyAdded: "所有非必填字段都已添加至表单",
