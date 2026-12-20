@@ -60,8 +60,8 @@ export const helpTopics: readonly HelpTopic[] = [
       {
         title: { en: "Invite your team", zh: "邀请团队成员" },
         body: {
-          en: "As an administrator, open “Invite collaborators,” enter the email and choose a role. Tell the invitee to sign in with that same email. If no message arrives, copy the one-time invitation link shown in the dialog before closing it and share it privately with that person. The invitee can also sign in first and open the workspace switcher. For an existing account, use “Workspace settings” → “Members.”",
-          zh: "管理员打开「邀请协作者」，填写邮箱并选择角色。请受邀人使用同一个邮箱登录。如果收不到邮件，请在关闭窗口前复制对话框中显示的一次性邀请链接，私下发给受邀人本人；也可以让对方先登录，再从工作区切换器查看邀请。已有账号可从「工作区设置」→「成员管理」添加。",
+          en: "As an administrator, open “Invite collaborators,” enter the email and choose a role. Tell the invitee to sign in with that same email. The one-time link shown after the invite is valid for 24 hours, works only for that email, and becomes invalid after use or revocation. Copy it before closing the dialog and share it privately with that person because the dialog does not provide a later retrieval button. If the email does not arrive, issue a new invitation from “Invite collaborators” when the member row allows it; otherwise contact the workspace administrator or Jiji Support. The invitee can also sign in first and open the workspace switcher. For an existing account, use “Workspace settings” → “Members.”",
+          zh: "管理员打开「邀请协作者」，填写邮箱并选择角色。请受邀人使用同一个邮箱登录。邀请后显示的一次性链接有效期为 24 小时，仅该邮箱可用，使用或撤销后失效。请在关闭对话框前复制链接，因为关闭后没有再次取回链接的按钮。收不到邮件时，若成员行允许，可从「邀请协作者」重新签发；否则联系工作区管理员或吉吉客服，把链接私下发给受邀人本人。也可以让对方先登录，再从工作区切换器查看邀请。已有账号可从「工作区设置」→「成员管理」添加。",
         },
       },
     ],
@@ -103,8 +103,8 @@ export const helpTopics: readonly HelpTopic[] = [
       {
         title: { en: "Issue links from the creditor roster", zh: "按债权人名册签发链接" },
         body: {
-          en: "As a workspace administrator, open “Case handling” and import the creditor roster. In “Submission links” (填报链接), choose the recipients and issue links. Save the batch CSV when it downloads, then send each creditor their own link privately.",
-          zh: "使用工作区管理员账号进入「案件办理」，先导入债权人名册。再到「填报链接」选中债权人并签发。批量签发后保存本次下载的 CSV，私下把专属链接逐一发给本人。",
+          en: "Only a workspace administrator can see “Case handling.” Open it and import the creditor roster as XLSX or UTF-8 CSV. The roster requires Name and Unique ID. Organizational creditors also need a contact person and contact details. Review the column mapping and row errors, then open “Submission links,” select recipients, and issue links. Save the batch CSV when it downloads and send each creditor their own link privately. Jiji does not send these filing links for you. If “Case handling” is missing, the bankruptcy template or your role is not enabled, so ask a workspace administrator rather than looking for a public link.",
+          zh: "只有工作区管理员能看到「案件办理」。进入后用 XLSX 或 UTF-8 CSV 导入债权人名册，必填列是「名称」和「唯一识别码」；企业债权人还要填写「对接联系人」和「联系方式」。确认列映射并处理行号错误后，打开「填报链接」选中债权人并签发。批量签发后保存下载的 CSV，再把每人的专属链接私下逐一发送。吉吉不会代替管理员发送申报链接。如果看不到「案件办理」，说明破产模板或你的角色尚未启用，请联系工作区管理员，不要寻找公开链接。",
         },
       },
       {
@@ -138,15 +138,15 @@ export const helpTopics: readonly HelpTopic[] = [
       {
         title: { en: "Set up a roster-verified meeting", zh: "设置名册核验会议" },
         body: {
-          en: "If roster meetings are enabled, an administrator can open “Manage creditors’ meetings” under “Meetings,” select the roster for the case, and choose how to admit attendees. Issue individual invitations and send each attendee their link and access code privately.",
-          zh: "工作区启用名册会议后，管理员可在「会议」打开「管理债权人会议」，选择本案名册并设定准入方式。签发个人参会凭证后，私下向每位参会人发送各自的链接和访问码。",
+          en: "Roster meetings are an add-on service. If the feature is not enabled, an administrator cannot turn it on from the page and must ask Jiji Support to enable the meeting service. Once enabled, open “Meetings” → “Manage creditors’ meetings,” select the case roster, choose the admission method, create the meeting and issue individual passes. Send each attendee their link and access code privately.",
+          zh: "名册会议属于需单独开通的能力。未启用时，管理员不能在页面自行打开，需联系吉吉客服申请开通。启用后，进入「会议」→「管理债权人会议」，选择本案名册和准入方式，创建会议并签发个人参会凭证，再把每人的链接和访问码私下发送。",
         },
       },
       {
         title: { en: "Verify attendees and manage the floor", zh: "核验参会人并管理发言" },
         body: {
-          en: "Attendees open their links in a browser, enter the access code and requested roster details, and acknowledge the recording notice before entry. If you use a waiting room, admit attendees individually. Use the raised-hand queue to grant speaking access or revoke an invitation when needed.",
-          zh: "参会人用浏览器打开自己的链接，输入访问码和要求校对的名册信息，入场前确认录制告知。如设有等候室，请逐位准入。主持人可通过举手队列授权发言，也可按需吊销参会凭证。",
+          en: "Attendees open their links in a browser, enter the access code and requested roster details, and acknowledge the recording notice before entry. In the host console, create a poll, choose the applicable groups and start voting. The console shows group totals and individual ballots. If you use a waiting room, admit attendees individually. After the meeting ends, open the evidence section and download the meeting evidence package once it is sealed.",
+          zh: "参会人用浏览器打开自己的链接，输入访问码和要求校对的名册信息，入场前确认录制告知。主持人在控制台创建表决，选择适用的分组并点击「发起表决」；控制台显示分组统计和逐票明细。若设有等候室，请逐位准入。会议结束后进入存证区域，待存证封存后下载会议存证包。",
         },
       },
     ],

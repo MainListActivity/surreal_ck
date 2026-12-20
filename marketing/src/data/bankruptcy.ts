@@ -69,30 +69,30 @@ export const claimRows: ReadonlyArray<{
 }> = [
   { name: "示例·恒信建材", nature: "普通债权", declared: "¥ 1,860,000", confirmed: "待审定", status: "待审查", tone: "sand" },
   { name: "示例·瑞丰设备", nature: "有财产担保", declared: "¥ 3,420,000", confirmed: "¥ 3,420,000", status: "已确认", tone: "green" },
-  { name: "示例·员工工资组", nature: "劳动债权", declared: "¥ 640,000", confirmed: "待审定", status: "待补材料", tone: "orange" },
+  { name: "示例·员工工资组", nature: "职工债权", declared: "¥ 640,000", confirmed: "待审定", status: "待补材料", tone: "orange" },
   { name: "示例·税务申报", nature: "税款债权", declared: "¥ 512,300", confirmed: "¥ 512,300", status: "已确认", tone: "green" },
 ];
 
 export const onboardingSteps = [
   {
     number: "01",
-    title: "邀请人开通",
-    description: "工作区与成员账号由邀请人创建并开通，无需自助注册。",
+    title: "名册与申报",
+    description: "导入债权人名册，按名册签发填报链接，收集申报和附件。",
   },
   {
     number: "02",
-    title: "建簿",
-    description: "用破产债权管理模板一键建簿（可选样例数据），或把存量申报 Excel 直接导入。",
+    title: "审查核对",
+    description: "对照申报、账面和附件逐项核对，审查结论由具备权限的人员确认。",
   },
   {
     number: "03",
-    title: "债权核对",
-    description: "按审查状态逐项推进，AI 行分析提案经确认后写回，每步保留操作人。",
+    title: "债权表与异议",
+    description: "维护债权性质、申报金额和审定金额，记录补正与异议处理进度。",
   },
   {
     number: "04",
-    title: "AI 研究与报告",
-    description: "法律研究问题、结论与引用保存到资料库，形成可回溯的研究记录。",
+    title: "会议表决",
+    description: "启用名册会议后发起表决，查看分组统计并在会议结束后导出会议存证。",
   },
 ] as const;
 
@@ -118,7 +118,7 @@ export const trialPoints = [
   },
   {
     title: "试用后的托管套餐",
-    description: "Hosted Team 提供多表协作、带转录的团队会议和 AI 助手额度。Hosted Business 另含外部协作者门户、名册核验投票和会议存证。平台法律资料的授权需单独确认，不随托管套餐自动开通。",
+    description: "七日 Pro 试用本身不包含 Hosted Business 功能。试用后可另购 Hosted Team 继续协作；Hosted Business 才包含外部协作者门户、名册核验投票和会议存证。平台法律资料的授权需单独确认，不随托管套餐自动开通。",
   },
   {
     title: "反馈找邀请人",
