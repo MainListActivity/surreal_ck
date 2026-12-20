@@ -23,13 +23,28 @@ type System = Pick<SurrealSession, "query">;
 type Config = Pick<ServerEnv, "PADDLE_ENVIRONMENT" | "PADDLE_API_KEY" | "PADDLE_SANDBOX_CHANGE_QA_SCOPE" | "TEST_KIT_PROTECTED_EMAILS">;
 
 export const periodEndChangeRequest = sandboxChangeRequest;
+export const PERIOD_END_EXECUTION_LEAD_MS = 2 * 60 * 60 * 1_000;
+export const PERIOD_END_CANCEL_GUARD_MS = 35 * 60 * 1_000;
+export const PERIOD_END_PROVIDER_SAFETY_MS = 30 * 60 * 1_000;
 const MAX_ATTEMPTS = 3;
 const RETRY_MS = [60_000, 5 * 60_000, 15 * 60_000] as const;
 const LOOP_MS = 5 * 60_000;
 const noPending = () => new HttpError(409, "paddle-change-no-pending", "没有可撤回的期末变更。");
 
+export function periodEndExecutionWindow(effectiveAt: Date, now: Date) {
+  const effectiveMs = effectiveAt.getTime();
+  const nowMs = now.getTime();
+  const executeAt = new Date(Math.max(nowMs, effectiveMs - PERIOD_END_EXECUTION_LEAD_MS));
+  const cancelDeadlineAt = new Date(effectiveMs - PERIOD_END_CANCEL_GUARD_MS);
+  return { executeAt, cancelDeadlineAt, canExecute: nowMs < cancelDeadlineAt.getTime(), providerSafe: effectiveMs - nowMs > PERIOD_END_PROVIDER_SAFETY_MS };
+}
+
 function changeId(subscriptionId: string) {
   return new RecordId("paddle_period_end_change", subscriptionId);
+}
+
+function millis(value: DateTime | Date) {
+  return value instanceof Date ? value.getTime() : value.toDate().getTime();
 }
 
 export function parsePeriodEndTarget(current: { planCode: string; seats: number }, input: z.infer<typeof periodEndChangeRequest>) {
@@ -77,11 +92,14 @@ type Pending = {
   target_price: string;
   target_seats: number;
   effective_at: DateTime;
+  execute_at: DateTime;
+  cancel_deadline_at: DateTime;
   requested_by: string;
-  state: "pending" | "executing" | "retryable" | "applied" | "canceled" | "failed";
+  state: "pending" | "executing" | "retryable" | "applied" | "canceled" | "failed" | "missed";
   attempts: number;
   next_attempt_at?: DateTime;
   last_error?: string;
+  provider_applied_at?: DateTime;
 };
 
 function targetMatches(snapshot: SandboxPaddleSnapshot, pending: Pending) {
@@ -89,8 +107,23 @@ function targetMatches(snapshot: SandboxPaddleSnapshot, pending: Pending) {
     && snapshot.priceId === pending.target_price && snapshot.seats === pending.target_seats;
 }
 
+function oldMatches(snapshot: SandboxPaddleSnapshot, pending: Pending) {
+  return snapshot.planCode === pending.old_plan
+    && snapshot.priceId === pending.old_price && snapshot.seats === pending.old_seats;
+}
+
 function dueError(error: unknown) {
-  return error instanceof Error ? error.message.slice(0, 200) : "provider_error";
+  if (error instanceof HttpError) return error.code;
+  return error instanceof Error ? error.name : "provider_error";
+}
+
+async function alertFailure(alert: (alert: OpsAlert) => Promise<void>, row: Pending, reason: string, severity: OpsAlert["severity"] = "critical") {
+  await alert({
+    key: `paddle-period-end-change:${row.subscription_id}:${reason}`,
+    severity,
+    title: "Paddle 期末降档或减席未生效，需人工对账",
+    detail: { environment: row.environment, attempts: row.attempts, reason },
+  }).catch(() => undefined);
 }
 
 export async function schedulePaddlePeriodEndChange(
@@ -104,12 +137,16 @@ export async function schedulePaddlePeriodEndChange(
     IF $old != NONE AND ($old.workspace != $workspace OR $old.subject != $subject OR $old.customer_id != $customer_id) {
       RETURN false;
     };
+    IF $old != NONE AND $old.state = "applied" AND $old.effective_at > time::now() {
+      RETURN false;
+    };
     UPSERT $id CONTENT {
       subscription_id: $subscription_id, environment: $environment, workspace: $workspace, subject: $subject,
       customer_id: $customer_id, verified_email: $verified_email, old_plan: $old_plan, old_price: $old_price, old_seats: $old_seats,
       target_plan: $target_plan, target_price: $target_price, target_seats: $target_seats,
-      effective_at: $effective_at, requested_by: $requested_by, state: "pending", attempts: 0,
-      next_attempt_at: NONE, last_attempt_at: NONE, applied_at: NONE, canceled_at: NONE,
+      effective_at: $effective_at, execute_at: $execute_at, cancel_deadline_at: $cancel_deadline_at,
+      requested_by: $requested_by, state: "pending", attempts: 0,
+      next_attempt_at: NONE, last_attempt_at: NONE, applied_at: NONE, provider_applied_at: NONE, canceled_at: NONE,
       last_error: NONE, created_at: ($old.created_at ?? time::now()), updated_at: time::now()
     } RETURN NONE;
     COMMIT TRANSACTION;
@@ -119,13 +156,15 @@ export async function schedulePaddlePeriodEndChange(
 }
 
 export async function cancelPaddlePeriodEndChange(db: System, scope: {
-  subscriptionId: string; workspace: RecordId; subject: string;
+  subscriptionId: string; workspace: RecordId; subject: string; now?: Date;
 }) {
   const [rows] = await db.query<[RecordId[]]>(`
     UPDATE $id SET state = "canceled", canceled_at = time::now(), updated_at = time::now()
-      WHERE state = "pending" AND workspace = $workspace AND subject = $subject
+      WHERE state INSIDE ["pending", "retryable"]
+        AND workspace = $workspace AND subject = $subject
+        AND cancel_deadline_at > $now AND effective_at > $now
       RETURN VALUE id;
-  `, { id: changeId(scope.subscriptionId), workspace: scope.workspace, subject: scope.subject }).collect();
+  `, { id: changeId(scope.subscriptionId), workspace: scope.workspace, subject: scope.subject, now: scope.now ?? new Date() }).collect();
   return rows?.length === 1;
 }
 
@@ -134,8 +173,7 @@ export async function readPaddlePeriodEndChange(db: System, scope: {
 }) {
   const [row] = await db.query<[Pending | undefined]>(`
     SELECT * FROM ONLY $id
-      WHERE workspace = $workspace AND subject = $subject
-        AND state INSIDE ["pending", "executing", "retryable"];
+      WHERE workspace = $workspace AND subject = $subject;
   `, { id: changeId(scope.subscriptionId), workspace: scope.workspace, subject: scope.subject }).collect();
   return row;
 }
@@ -174,12 +212,18 @@ export function createPaddlePeriodEndChanges({
       const row = await readPaddlePeriodEndChange(ctx.system, {
         subscriptionId: ctx.subId, workspace: ctx.workspace, subject: user.subject,
       });
+      const nowDate = now();
+      const deadline = row?.cancel_deadline_at ? millis(row.cancel_deadline_at) : 0;
       return {
         state: row?.state ?? null,
         targetPlan: row?.target_plan ?? null,
         targetSeats: row?.target_seats ?? null,
         effectiveAt: row ? toIsoDateTimeString(row.effective_at) : null,
-        cancelable: row?.state === "pending",
+        executeAt: row ? toIsoDateTimeString(row.execute_at) : null,
+        cancelDeadlineAt: row ? toIsoDateTimeString(row.cancel_deadline_at) : null,
+        providerAppliedAt: row?.provider_applied_at ? toIsoDateTimeString(row.provider_applied_at) : null,
+        cancelable: Boolean(row && ["pending", "retryable", "applied"].includes(row.state)
+          && nowDate.getTime() < deadline && millis(row.effective_at) > nowDate.getTime()),
       };
     },
 
@@ -193,22 +237,61 @@ export function createPaddlePeriodEndChanges({
       }
       const priceId = target.planCode === current.planCode ? current.priceId : await findTargetPrice(ctx.system, target.planCode);
       const effectiveAt = new Date(current.nextBilledAt);
-      if (!Number.isFinite(effectiveAt.getTime()) || effectiveAt.getTime() <= now().getTime()) {
-        throw new HttpError(409, "paddle-change-period-ended", "当前账期已结束，请重新读取订阅后再试。");
+      const nowDate = now();
+      const window = periodEndExecutionWindow(effectiveAt, nowDate);
+      if (!Number.isFinite(effectiveAt.getTime()) || !window.providerSafe || !window.canExecute) {
+        throw new HttpError(409, "paddle-change-period-ended", "距离账期结束不足安全窗口，不能预约期末变更。");
       }
       const scheduled = await schedulePaddlePeriodEndChange(ctx.system, {
         subscription_id: ctx.subId, environment: config.PADDLE_ENVIRONMENT!, workspace: ctx.workspace,
         subject: user.subject, customer_id: ctx.customerId, verified_email: ctx.email, old_plan: current.planCode, old_price: current.priceId,
         old_seats: current.seats, target_plan: target.planCode, target_price: priceId, target_seats: target.seats,
-        effective_at: new DateTime(effectiveAt), requested_by: user.subject,
+        effective_at: new DateTime(effectiveAt), execute_at: new DateTime(window.executeAt),
+        cancel_deadline_at: new DateTime(window.cancelDeadlineAt), requested_by: user.subject,
       });
       if (!scheduled) throw new HttpError(409, "paddle-change-conflict", "订阅状态已变化，请重新读取后再试。");
-      return { state: "pending" as const, effectiveAt: effectiveAt.toISOString(), planCode: target.planCode, seats: target.seats };
+      return {
+        state: "pending" as const, effectiveAt: effectiveAt.toISOString(), executeAt: window.executeAt.toISOString(),
+        cancelDeadlineAt: window.cancelDeadlineAt.toISOString(), planCode: target.planCode, seats: target.seats,
+      };
     },
 
     async cancel(slug: string, user: SessionUser, signal: AbortSignal) {
-      const { ctx } = await authorize(slug, user, signal);
-      if (!await cancelPaddlePeriodEndChange(ctx.system, { subscriptionId: ctx.subId, workspace: ctx.workspace, subject: user.subject })) throw noPending();
+      const { ctx, provider } = await authorize(slug, user, signal);
+      const scope = { subscriptionId: ctx.subId, workspace: ctx.workspace, subject: user.subject };
+      const row = await readPaddlePeriodEndChange(ctx.system, scope);
+      if (!row || !["pending", "retryable", "applied"].includes(row.state)) throw noPending();
+      const nowDate = now();
+      if (millis(row.cancel_deadline_at) <= nowDate.getTime() || millis(row.effective_at) <= nowDate.getTime()) {
+        throw new HttpError(409, "paddle-change-cancel-window-closed", "已过撤回截止时间，不能撤回期末变更。");
+      }
+      if (row.state === "pending" || row.state === "retryable") {
+        if (!await cancelPaddlePeriodEndChange(ctx.system, { ...scope, now: nowDate })) throw noPending();
+        return { state: "canceled" as const };
+      }
+      const current = await client.read(provider);
+      if (oldMatches(current, row)) {
+        const [canceled] = await ctx.system.query<[RecordId[]]>(`
+          UPDATE $id SET state = "canceled", canceled_at = time::now(), updated_at = time::now()
+            WHERE state = "applied" AND workspace = $workspace AND subject = $subject
+              AND effective_at > $now AND cancel_deadline_at > $now RETURN VALUE id;
+        `, { id: changeId(ctx.subId), workspace: ctx.workspace, subject: user.subject, now: nowDate }).collect();
+        if (!canceled?.length) throw noPending();
+        return { state: "canceled" as const };
+      }
+      if (!targetMatches(current, row)) throw new HttpError(409, "paddle-change-provider-mismatch", "Paddle 当前状态与期末变更记录不一致，已停止撤回。");
+      const outcome = await client.restorePeriodEnd(provider, current, {
+        planCode: row.old_plan, priceId: row.old_price, seats: row.old_seats, proration: "do_not_bill",
+      });
+      if (outcome !== "accepted") throw new HttpError(503, "paddle-change-cancel-unverified", "撤回未能核对 Paddle 状态，请稍后重试。");
+      const readback = await client.read(provider);
+      if (!readback || !oldMatches(readback, row)) throw new HttpError(503, "paddle-change-cancel-unverified", "撤回未能核对 Paddle 状态，请稍后重试。");
+      const [canceled] = await ctx.system.query<[RecordId[]]>(`
+        UPDATE $id SET state = "canceled", canceled_at = time::now(), updated_at = time::now()
+          WHERE state = "applied" AND workspace = $workspace AND subject = $subject
+            AND effective_at > $now AND cancel_deadline_at > $now RETURN VALUE id;
+      `, { id: changeId(ctx.subId), workspace: ctx.workspace, subject: user.subject, now: nowDate }).collect();
+      if (!canceled?.length) throw new HttpError(409, "paddle-change-cancel-race", "期末变更状态已变化，请重新读取。");
       return { state: "canceled" as const };
     },
   };
@@ -220,54 +303,88 @@ export async function runPaddlePeriodEndChangeSweep({
   config: { environment?: PaddleEnvironment; apiKey?: string }; getDb?: () => Promise<System>; fetcher?: PaddleFetcher;
   now?: () => Date; alert?: (alert: OpsAlert) => Promise<void>;
 }) {
-  if (config.environment !== "sandbox" || !config.apiKey?.startsWith("pdl_sdbx_apikey_")) return { scanned: 0, applied: 0, failed: 0 };
+  if (config.environment !== "sandbox" || !config.apiKey?.startsWith("pdl_sdbx_apikey_")) return { scanned: 0, applied: 0, failed: 0, missed: 0 };
   const db = await getDb();
+  const clock = now();
+  const [expired] = await db.query<[Pending[]]>(`
+    SELECT * FROM paddle_period_end_change
+      WHERE state INSIDE ["pending", "retryable"]
+        AND (cancel_deadline_at <= $now OR effective_at <= $now);
+  `, { now: clock }).collect();
+  let missed = 0;
+  for (const row of expired ?? []) {
+    const [marked] = await db.query<[RecordId[]]>(`
+      UPDATE $id SET state = "missed", last_error = "execution-window-missed", updated_at = time::now()
+        WHERE state INSIDE ["pending", "retryable"]
+          AND (cancel_deadline_at <= $now OR effective_at <= $now)
+        RETURN VALUE id;
+    `, { id: row.id, now: clock }).collect();
+    if (marked?.length) {
+      missed++;
+      await alertFailure(alert, row, "execution-window-missed");
+    }
+  }
   const [rows] = await db.query<[Pending[]]>(`
     SELECT * FROM paddle_period_end_change
-      WHERE state INSIDE ["pending", "retryable"] AND effective_at <= time::now()
-        AND (next_attempt_at = NONE OR next_attempt_at <= time::now()) AND attempts < $max
+      WHERE state INSIDE ["pending", "retryable"] AND execute_at <= $now AND cancel_deadline_at > $now
+        AND (next_attempt_at = NONE OR next_attempt_at <= $now) AND attempts < $max
       LIMIT 20;
-  `, { max: MAX_ATTEMPTS }).collect();
+  `, { now: clock, max: MAX_ATTEMPTS }).collect();
   let applied = 0, failed = 0;
   for (const row of rows ?? []) {
     const [claimed] = await db.query<[Pending[]]>(`
       UPDATE $id SET state = "executing", attempts = attempts + 1,
-        last_attempt_at = time::now(), updated_at = time::now()
-        WHERE state INSIDE ["pending", "retryable"] AND effective_at <= time::now()
-          AND (next_attempt_at = NONE OR next_attempt_at <= time::now()) AND attempts < $max
+        last_attempt_at = time::now(), updated_at: time::now()
+        WHERE state INSIDE ["pending", "retryable"] AND execute_at <= $now AND cancel_deadline_at > $now
+          AND (next_attempt_at = NONE OR next_attempt_at <= $now) AND attempts < $max
       RETURN AFTER;
-    `, { id: row.id, max: MAX_ATTEMPTS }).collect();
+    `, { id: row.id, max: MAX_ATTEMPTS, now: clock }).collect();
     if (!claimed?.[0]) continue;
     let outcome: ApplyOutcome = "unknown";
+    let reason = "provider-not-verified";
     try {
       const provider: SandboxPaddleScope = {
         subId: row.subscription_id, customerId: row.customer_id, verifiedQaEmail: row.verified_email,
-        now: now(), signal: AbortSignal.timeout(20_000),
+        now: clock, signal: AbortSignal.timeout(20_000),
       };
       const client = createSandboxSubscriptionClient({ environment: config.environment, apiKey: config.apiKey, fetcher });
-      const current = await client.readPeriodEnd(provider);
+      const current = await client.read(provider);
       if (targetMatches(current, row)) {
         outcome = "accepted";
-      } else if (current.planCode !== row.old_plan || current.priceId !== row.old_price || current.seats !== row.old_seats) {
-        outcome = "unknown";
-      } else {
+      } else if (oldMatches(current, row)) {
         outcome = await client.applyPeriodEnd(provider, current, {
           planCode: row.target_plan, priceId: row.target_price, seats: row.target_seats, proration: "do_not_bill",
         });
-        if (outcome === "unknown") {
-          const after = await client.readPeriodEnd(provider);
-          if (targetMatches(after, row)) outcome = "accepted";
+        reason = outcome === "accepted" ? "applied" : "provider-apply-" + outcome;
+        if (outcome === "accepted") {
+          const after = await client.read(provider);
+          if (!targetMatches(after, row)) {
+            outcome = "unknown";
+            reason = "provider-readback-mismatch";
+          }
+        } else if (outcome === "unknown") {
+          const after = await client.read(provider);
+          if (targetMatches(after, row)) {
+            outcome = "accepted";
+            reason = "readback-target";
+          }
         }
+      } else if (current.status === "past_due") {
+        outcome = "unknown";
+        reason = "paddle-change-past-due";
+      } else {
+        outcome = "unknown";
+        reason = "provider-state-mismatch";
       }
     } catch (error) {
       outcome = "unknown";
-      console.error("[paddle-period-end] provider/read failed", { reason: dueError(error) });
+      reason = dueError(error);
     }
     const next = now();
     if (outcome === "accepted") {
       await db.query(`
-        UPDATE $id SET state = "applied", applied_at = time::now(), updated_at = time::now(), last_error = NONE
-          WHERE state = "executing";
+        UPDATE $id SET state = "applied", applied_at = time::now(), provider_applied_at = time::now(),
+          updated_at = time::now(), last_error = NONE WHERE state = "executing";
       `, { id: row.id }).catch(() => undefined);
       applied++;
       continue;
@@ -275,22 +392,17 @@ export async function runPaddlePeriodEndChangeSweep({
     if (row.attempts >= MAX_ATTEMPTS) {
       await db.query(`
         UPDATE $id SET state = "failed", last_error = $error, updated_at = time::now() WHERE state = "executing";
-      `, { id: row.id, error: "Paddle period-end change could not be verified" }).catch(() => undefined);
-      await alert({
-        key: "paddle-period-end-change-failed:" + row.subscription_id,
-        severity: "critical",
-        title: "Paddle 期末降档或减席失败，需人工对账",
-        detail: { environment: row.environment, attempts: row.attempts },
-      }).catch(() => undefined);
+      `, { id: row.id, error: reason }).catch(() => undefined);
+      await alertFailure(alert, row, reason);
       failed++;
     } else {
       await db.query(`
         UPDATE $id SET state = "retryable", next_attempt_at = $next, last_error = $error, updated_at = time::now()
           WHERE state = "executing";
-      `, { id: row.id, next: new DateTime(next.getTime() + RETRY_MS[Math.min(row.attempts - 1, RETRY_MS.length - 1)]), error: "Paddle period-end update not yet verified" }).catch(() => undefined);
+      `, { id: row.id, next: new DateTime(next.getTime() + RETRY_MS[Math.min(row.attempts - 1, RETRY_MS.length - 1)]), error: reason }).catch(() => undefined);
     }
   }
-  return { scanned: rows?.length ?? 0, applied, failed };
+  return { scanned: rows?.length ?? 0, applied, failed, missed };
 }
 
 export function startPaddlePeriodEndChangeLoop(config: { environment?: PaddleEnvironment; apiKey?: string }, deps: {
