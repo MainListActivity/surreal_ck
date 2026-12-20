@@ -28,3 +28,43 @@ test("non-whitelisted artifact fails closed", async () => {
   await writeFile(join(dir, "trace.zip"), Buffer.from([1, 2, 3]));
   await assert.rejects(exec(process.execPath, [script, dir]));
 });
+
+test("missing artifact directory reports clear message without raw ENOENT stack", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "claims-portal-"));
+  const missing = join(dir, "does-not-exist");
+  let stderr = "";
+  let code = 0;
+  try {
+    await exec(process.execPath, [script, missing]);
+  } catch (error) {
+    code = error.code ?? 1;
+    stderr = String(error.stderr ?? "");
+  }
+  assert.equal(code, 1);
+  assert.match(stderr, /artifact directory does not exist/);
+  assert.doesNotMatch(stderr, /ENOENT: no such file or directory, scandir/);
+});
+
+test("empty artifact directory reports clear message", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "claims-portal-"));
+  let stderr = "";
+  let code = 0;
+  try {
+    await exec(process.execPath, [script, dir]);
+  } catch (error) {
+    code = error.code ?? 1;
+    stderr = String(error.stderr ?? "");
+  }
+  assert.equal(code, 1);
+  assert.match(stderr, /artifact directory is empty/);
+});
+
+test("credential values in summary fail closed", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "claims-portal-"));
+  await writeFile(join(dir, "summary.json"), '{"note":"synthetic-secret-value"}');
+  await assert.rejects(
+    exec(process.execPath, [script, dir], {
+      env: { ...process.env, QA_PORTAL_PASSWORD: "synthetic-secret-value" },
+    }),
+  );
+});
