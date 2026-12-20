@@ -539,7 +539,10 @@ describe("workspace provisioning against local SurrealDB", () => {
 
   test.skipIf(!RUN_INTEGRATION || !testTiKV)("备用池恢复隔离孤儿、错配和缺失完成标记，淘汰旧版并限制容量", async () => {
     const system = await getDbSession("_system", namespace);
-    const names = ["ws_000000000001", "ws_000000000002", "ws_000000000003", "ws_000000000004"];
+    const names = [
+      "ws_000000000001", "ws_000000000002", "ws_000000000003",
+      "ws_000000000004", "ws_000000000005", "ws_000000000006",
+    ];
     for (const [index, name] of names.entries()) {
       const marker = "reserve-" + crypto.randomUUID();
       await system.query(`DEFINE DATABASE ${name} COMMENT $marker;`, { marker });
@@ -550,14 +553,14 @@ describe("workspace provisioning against local SurrealDB", () => {
           version = $version, ready = true;
       `, { name, marker: index === 1 ? "reserve-" + crypto.randomUUID() : marker,
         version: WORKSPACE_TEMPLATE_VERSION - (index === 3 ? 1 : 0) });
-      if (index === 2) await (await getDbSession(name, namespace)).query(
+      if (index >= 2 && index !== 3) await (await getDbSession(name, namespace)).query(
         "CREATE schema_version:current SET version = $version;", { version: WORKSPACE_TEMPLATE_VERSION });
     }
     expect(await buildOneReserve(getDbSession, namespace)).toBeUndefined();
     await reconcileReserves(system);
     expect(await candidates(system)).toEqual([]);
     const [catalog] = await sessions.get("_system")!.query<[{databases: Record<string, string>}]>("INFO FOR NS;");
-    for (const name of names.slice(0, 3)) expect(catalog.databases).toHaveProperty(name);
+    for (const name of [...names.slice(0, 3), ...names.slice(4)]) expect(catalog.databases).toHaveProperty(name);
     expect(catalog.databases).not.toHaveProperty(names[3]!);
     expect(await system.query("SELECT VALUE db_name FROM workspace_reserve;")).toEqual([[]]);
   }, 30_000);
