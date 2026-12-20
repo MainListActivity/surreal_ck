@@ -70,23 +70,29 @@ export function createSandboxSubscriptionChanges({
     target_plan: string;
     old_seats: number;
     target_seats: number;
+    effective_at?: DateTime;
+    effective_projection_at?: DateTime;
   };
 
   async function rejectIfPeriodEndChangePending(system: ChangeContext["ctx"]["system"], scope: ChangeScope) {
+    // The subscription id is the ownership boundary. Do not filter by the
+    // current caller's subject: an applied row awaiting effective projection
+    // must block an immediate change even if the owner/session changed.
     const [row] = await system.query<[PeriodEndChangeGuard | undefined]>(
-      `SELECT state, old_plan, target_plan, old_seats, target_seats FROM ONLY $id
-        WHERE workspace = $workspace AND subject = $subject AND customer_id = $customerId
-          AND (
-            state INSIDE ["pending", "executing", "retryable"]
-            OR (state = "applied" AND effective_at > $now)
-          );`,
-      { id: new RecordId("paddle_period_end_change", scope.subId), workspace: scope.workspace,
-        subject: scope.subject, customerId: scope.customerId, now: new DateTime(now()) },
+      `SELECT state, old_plan, target_plan, old_seats, target_seats,
+          effective_at, effective_projection_at FROM ONLY $id;`,
+      { id: new RecordId("paddle_period_end_change", scope.subId) },
     ).collect();
     // A no-op historical row carries no plan/seat change and must not block an
-    // unrelated immediate operation. Only the dimensions that actually change
-    // participate in this conflict guard.
-    if (row && (row.target_plan !== row.old_plan || row.target_seats !== row.old_seats)) {
+    // unrelated immediate operation. An applied row without its effective
+    // projection is still in-flight, including after effective_at.
+    const pending = row && (
+      row.state INSIDE ["pending", "executing", "retryable"]
+      || (row.state === "applied"
+        && (row.effective_at === undefined || row.effective_at > new DateTime(now())
+          || row.effective_projection_at === undefined))
+    );
+    if (pending && row && (row.target_plan !== row.old_plan || row.target_seats !== row.old_seats)) {
       throw new HttpError(409, "paddle-change-period-end-pending", "已有期末套餐或席位变更待生效，请先完成或撤回。");
     }
   }
