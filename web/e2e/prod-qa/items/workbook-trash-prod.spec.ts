@@ -24,6 +24,13 @@ function requireProductionConfig(): void {
     throw new Error("WORKBOOK_TRASH_BLOCKED_NO_CREDENTIALS");
 }
 
+function blankWorkbookButton(page: Page) {
+  return page
+    .locator("button.card-main")
+    .filter({ hasText: /空白工作簿|Blank workbook/ })
+    .first();
+}
+
 async function login(
   page: Page,
   email: string,
