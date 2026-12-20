@@ -4,7 +4,6 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>吉吉</title>
-    <!-- 必须在 Vite 生成的入口和 modulepreload 之前执行，不能依赖任何分包。 -->
     <script>
       (() => {
         const key = "ck.chunk-recovery-at";
@@ -15,21 +14,19 @@
             page.lang = "en";
             document.title = "Jiji";
           }
-        } catch { /* Keep bilingual recovery when preferences are unavailable. */ }
+        } catch {}
         const started = performance.timeOrigin || Date.now();
         let mounted = false, recovering = false;
         const show = state => { page.dataset.boot = state; };
-        // 公开链接弱网首屏应立即给出加载状态，不等六秒才显示。
         if (location.pathname.startsWith("/claims/") || location.pathname === "/meeting/roster") show("loading");
         const slow = setTimeout(() => show("slow"), 6000);
-        // 生产慢网曾超过 7 分钟才挂载。明确失败立即处理，无错误时给足 10 分钟。
         const timeout = setTimeout(() => recover(), 600000);
 
         function asset(value) {
           try {
             const url = new URL(value);
             if (url.origin === location.origin && url.pathname.startsWith("/assets/")) return url.href;
-          } catch { /* 非资源地址 */ }
+          } catch {}
         }
 
         function recover(failed) {
@@ -39,7 +36,6 @@
           clearTimeout(timeout);
           try {
             const last = Number(sessionStorage.getItem(key));
-            // 用启动时刻判断，避免重载后的第二次长超时又触发一次重载。
             if (last && last <= Date.now() && started - last < 60000) return show("failed");
             sessionStorage.setItem(key, String(Date.now()));
           } catch { return show("failed"); }
@@ -56,7 +52,6 @@
             try { sessionStorage.setItem(key, String(Date.now())); } catch { return show("failed"); }
             location.reload();
           }
-          // 断网时刷新缓存本身也可能挂起。
           const limit = setTimeout(reload, 8000);
           Promise.allSettled([...urls].map(url => fetch(url, { cache: "reload" }))).then(reload);
         }
