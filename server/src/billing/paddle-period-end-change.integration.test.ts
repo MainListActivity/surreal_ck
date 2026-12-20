@@ -629,7 +629,10 @@ async function seedScopedBillingFixture(key: string, planCode: keyof typeof pric
     { subject },
   ).collect();
   const clock = new Date();
-  const initial = providerSubscription({ subscriptionId: `sub_${crypto.randomUUID().replaceAll("-", "").slice(0, 26)}`, planCode, seats, clock });
+  // Each scoped fixture gets a unique customer so workspacePortalCustomer's
+  // customer-wide isolation check cannot see another test's subscription.
+  const customerId = `ctm_${crypto.randomUUID().replaceAll("-", "").slice(0, 26)}`;
+  const initial = providerSubscription({ customerId, subscriptionId: `sub_${crypto.randomUUID().replaceAll("-", "").slice(0, 26)}`, planCode, seats, clock });
   const eventStore = createPaddleEventStore(async () => db, { alert: async () => {} });
   const initialEvent = {
     event: {
