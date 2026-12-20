@@ -209,9 +209,11 @@
           <Coins size={16} />{$billingCatalog.messages.sharedUsage}
         </button>
       {/if}
-      <button class:active={page === "trash"} onclick={() => go("trash")}>
-        <Trash2 size={16} />{copy.trash}
-      </button>
+      {#if canOpenAdminConsole}
+        <button class:active={page === "trash"} onclick={() => go("trash")}>
+          <Trash2 size={16} />{copy.trash}
+        </button>
+      {/if}
     </div>
   </div>
 
