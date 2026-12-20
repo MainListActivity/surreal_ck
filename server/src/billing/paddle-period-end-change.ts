@@ -265,11 +265,24 @@ export function createPaddlePeriodEndChanges({
       if (millis(row.cancel_deadline_at) <= nowDate.getTime() || millis(row.effective_at) <= nowDate.getTime()) {
         throw new HttpError(409, "paddle-change-cancel-window-closed", "已过撤回截止时间，不能撤回期末变更。");
       }
+      const current = await client.read(provider);
       if (row.state === "pending" || row.state === "retryable") {
+        if (targetMatches(current, row)) {
+          const outcome = await client.restorePeriodEnd(provider, current, {
+            planCode: row.old_plan, priceId: row.old_price, seats: row.old_seats, proration: "do_not_bill",
+          });
+          if (outcome !== "accepted") throw new HttpError(503, "paddle-change-cancel-unverified", "撤回未能核对 Paddle 状态，请稍后重试。");
+          const readback = await client.read(provider);
+          if (!oldMatches(readback, row)) throw new HttpError(503, "paddle-change-cancel-unverified", "撤回未能核对 Paddle 状态，请稍后重试。");
+        } else if (!oldMatches(current, row)) {
+          throw new HttpError(409, "paddle-change-provider-mismatch", "Paddle 当前状态与期末变更记录不一致，已停止撤回。");
+        }
         if (!await cancelPaddlePeriodEndChange(ctx.system, { ...scope, now: nowDate })) throw noPending();
         return { state: "canceled" as const };
       }
-      const current = await client.read(provider);
+      if (!oldMatches(current, row) && !targetMatches(current, row)) {
+        throw new HttpError(409, "paddle-change-provider-mismatch", "Paddle 当前状态与期末变更记录不一致，已停止撤回。");
+      }
       if (oldMatches(current, row)) {
         const [canceled] = await ctx.system.query<[RecordId[]]>(`
           UPDATE $id SET state = "canceled", canceled_at = time::now(), updated_at = time::now()
@@ -279,13 +292,12 @@ export function createPaddlePeriodEndChanges({
         if (!canceled?.length) throw noPending();
         return { state: "canceled" as const };
       }
-      if (!targetMatches(current, row)) throw new HttpError(409, "paddle-change-provider-mismatch", "Paddle 当前状态与期末变更记录不一致，已停止撤回。");
       const outcome = await client.restorePeriodEnd(provider, current, {
         planCode: row.old_plan, priceId: row.old_price, seats: row.old_seats, proration: "do_not_bill",
       });
       if (outcome !== "accepted") throw new HttpError(503, "paddle-change-cancel-unverified", "撤回未能核对 Paddle 状态，请稍后重试。");
       const readback = await client.read(provider);
-      if (!readback || !oldMatches(readback, row)) throw new HttpError(503, "paddle-change-cancel-unverified", "撤回未能核对 Paddle 状态，请稍后重试。");
+      if (!oldMatches(readback, row)) throw new HttpError(503, "paddle-change-cancel-unverified", "撤回未能核对 Paddle 状态，请稍后重试。");
       const [canceled] = await ctx.system.query<[RecordId[]]>(`
         UPDATE $id SET state = "canceled", canceled_at = time::now(), updated_at = time::now()
           WHERE state = "applied" AND workspace = $workspace AND subject = $subject
