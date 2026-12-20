@@ -41,6 +41,7 @@
   let periodEndChecked = $state(false);
   let periodEndErrorCode = $state<string | null>(null);
   let periodEndNeedsRefresh = $state(false);
+  let periodEndRefreshNotice = $state<string | null>(null);
   let periodEndDraft = $state<SandboxPeriodEndRequest | null>(null);
 
   const periodEndAvailability = $derived(periodEndControls({
@@ -87,6 +88,8 @@
       return;
     }
     periodEndLoading = true;
+    const refreshNotice = periodEndRefreshNotice;
+    periodEndRefreshNotice = null;
     periodEndErrorCode = null;
     periodEndNeedsRefresh = false;
     try {
@@ -94,13 +97,14 @@
       periodEndChange = next;
       periodEndChecked = true;
       periodEndNeedsRefresh = false;
+      periodEndErrorCode = refreshNotice;
       if (next.inFlight) periodEndDraft = null;
       if (next.effectiveProjectionAt) void refresh();
     } catch (error) {
       if (!controller.signal.aborted) {
         periodEndChecked = false;
         periodEndNeedsRefresh = true;
-        periodEndErrorCode = error instanceof SandboxBillingIssue ? error.code : "unknown";
+        periodEndErrorCode = "period-end-read-failed";
       }
     } finally {
       if (!controller.signal.aborted) periodEndLoading = false;
@@ -133,7 +137,7 @@
       if (controller.signal.aborted) return;
       if (error instanceof SandboxBillingIssue && error.code === "paddle-change-pending") declinedOrPending = "unknown";
       else if (error instanceof SandboxBillingIssue && (error.code === "paddle-change-period-end-pending" || error.code === "paddle-change-immediate-pending")) {
-        periodEndErrorCode = error.code;
+        periodEndRefreshNotice = error.code;
         void refreshPeriodEnd();
       } else uiError = "quoteFailed";
     } finally { loading = false; }
