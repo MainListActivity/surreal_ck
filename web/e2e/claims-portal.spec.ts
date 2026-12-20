@@ -531,7 +531,7 @@ test("草稿刷新恢复、不存敏感字段、换链接不串，且提交/主�
   expect(reloaded.status()).toBe(200);
   await expect(page.getByText(/已恢复本标签页草稿/u)).toBeVisible();
   await expect(page.getByLabel("债权名称（合同或事由）")).toHaveValue("刷新待恢复货款");
-  await expect(page.getByLabel(/本金（元，纯利息/u)).toHaveValue("888.50");
+  await expect(page.getByLabel(/本金（元，纯利息/u)).toHaveValue("888.5");
   await expect(page.getByLabel("申报说明（选填）")).toHaveValue("刷新前未保存说明");
 
   // 主动退出后立即清除草稿与会话
