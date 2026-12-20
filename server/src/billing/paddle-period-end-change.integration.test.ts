@@ -882,6 +882,7 @@ localTest("期末 pending 时立即变更 preview/confirm 都返回 409，且不
       const item = body.items?.[0];
       const snapshot = providerSubscription({
         subscriptionId: fixture.initial.id,
+        customerId: fixture.initial.customer_id,
         planCode: "business_usd_monthly",
         seats: item?.quantity ?? 5,
         clock: fixture.clock,
