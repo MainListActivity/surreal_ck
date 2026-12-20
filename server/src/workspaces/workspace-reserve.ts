@@ -10,7 +10,10 @@ import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-ret
 import type { CreateWorkspaceClient, CreateWorkspaceSessionFactory } from "./create-workspace";
 import { installReserveTemplate, waitForDefinedIndexes } from "./reserve-template";
 
-export const RESERVE_LIMIT = 3;
+/** 备用池目标与低水位是发布契约，调整前需经过容量评估。 */
+export const RESERVE_LIMIT = 5;
+export const RESERVE_LOW_WATERMARK = 2;
+export const RESERVE_RETRY_INTERVAL_MS = 15_000;
 export const reserveEnabled = () => env.NODE_ENV === "production" && env.DEPLOYMENT_MODE === "saas"
   && env.WORKSPACE_RESERVE_ENABLED === "on";
 
@@ -22,7 +25,12 @@ const entry = z.object({
 export type Reserve = z.infer<typeof entry>;
 type Db = CreateWorkspaceClient;
 
-const candidateSql = "SELECT * FROM workspace_reserve WHERE ready AND version = $version LIMIT 3;";
+const candidateSql = `SELECT * FROM workspace_reserve WHERE ready AND version = $version LIMIT ${RESERVE_LIMIT};`;
+
+/** 只有降到低水位才开启连续补池，补到目标后关闭本轮补池。 */
+export function shouldRefillReserve(count: number, refillActive: boolean) {
+  return (refillActive || count <= RESERVE_LOW_WATERMARK) && count < RESERVE_LIMIT;
+}
 
 export async function reservationSnapshot(system: Db, slug: string, subject: string, dbName: string) {
   // 同一次往返读取候选、幂等记录、测试标记和备用名称。认领事务内仍重新验证物理身份。
@@ -259,22 +267,83 @@ export async function checkReserveHealth(system: Db, send = deliverCompanyOpsAle
   return count;
 }
 
+export const REFILL_FAILURE_ALERT_INTERVAL_MS = 30 * 60_000;
+
+export class RefillFailureNotifier {
+  private active = false;
+  private lastAlertAt = Number.NEGATIVE_INFINITY;
+
+  constructor(private readonly send = deliverCompanyOpsAlert) {}
+
+  async failure(error: unknown, now = Date.now()) {
+    const errorName = error instanceof Error ? error.name : "unknown";
+    console.error("[reserve] refill failed", { error: errorName, retryInMs: RESERVE_RETRY_INTERVAL_MS });
+    if (this.active && now - this.lastAlertAt < REFILL_FAILURE_ALERT_INTERVAL_MS) return;
+    this.active = true;
+    this.lastAlertAt = now;
+    await this.send({
+      key: "workspace-reserve-refill-failed",
+      severity: "critical",
+      title: "工作区备用池补充失败，将自动重试",
+      detail: { error: errorName, retryInMs: RESERVE_RETRY_INTERVAL_MS },
+    });
+  }
+
+  async recovered(now = Date.now()) {
+    if (!this.active) return;
+    this.active = false;
+    this.lastAlertAt = now;
+    await this.send({
+      key: "workspace-reserve-refill-recovered",
+      severity: "info",
+      title: "工作区备用池补充已恢复",
+      detail: { retryInMs: RESERVE_RETRY_INTERVAL_MS },
+    });
+  }
+}
+
 export function startReserveWorker() {
   reportBackupVisibility();
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  // 目标从 3 提到 5 后，首次启动必须把旧池补到新目标；之后才由低水位触发。
+  let refillActive = true;
+  const failureNotifier = new RefillFailureNotifier();
   const tick = async () => {
     try {
+      let built = false;
       await withRootDatabaseSessions(async get => {
         const system = await get("_system", env.SURREAL_NS);
         if (!refillPriority.busy) await reconcileReserves(system);
         const count = await checkReserveHealth(system);
-        if (count < RESERVE_LIMIT && !refillPriority.busy && !controller.signal.aborted) await buildOneReserve(get, env.SURREAL_NS, controller.signal);
+        if (count <= RESERVE_LOW_WATERMARK) refillActive = true;
+        if (count >= RESERVE_LIMIT) refillActive = false;
+        if (shouldRefillReserve(count, refillActive) && !refillPriority.busy && !controller.signal.aborted) {
+          built = Boolean(await buildOneReserve(get, env.SURREAL_NS, controller.signal));
+        }
       });
+      if (built) {
+        try {
+          await failureNotifier.recovered();
+        } catch (alertError) {
+          console.error("[reserve] refill recovery alert failed", {
+            error: alertError instanceof Error ? alertError.name : "unknown",
+          });
+        }
+      }
     } catch (error) {
-      if (!controller.signal.aborted) console.error("[reserve] refill failed", { error: error instanceof Error ? error.name : "unknown" });
+      if (!controller.signal.aborted) {
+        try {
+          await failureNotifier.failure(error);
+        } catch (alertError) {
+          // 告警出口故障不能阻断下一轮自动重试；公司告警出口本身另行排查。
+          console.error("[reserve] refill failure alert failed", {
+            error: alertError instanceof Error ? alertError.name : "unknown",
+          });
+        }
+      }
     } finally {
-      if (!controller.signal.aborted) timer = setTimeout(tick, 15_000);
+      if (!controller.signal.aborted) timer = setTimeout(tick, RESERVE_RETRY_INTERVAL_MS);
     }
   };
   void tick();

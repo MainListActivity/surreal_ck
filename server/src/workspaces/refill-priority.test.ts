@@ -38,3 +38,23 @@ test("备份期间后台等待，前台可进入和结束，备份结束才续�
   await pending;
   expect(priority.busy).toBe(false);
 });
+
+test("前台持续繁忙达到暂停上限后，补池继续推进", async () => {
+  const priority = new RefillPriority();
+  const leave = priority.enter();
+  try {
+    await expect(priority.wait(undefined, async () => {}, 1, 0)).resolves.toBeGreaterThanOrEqual(0);
+  } finally {
+    leave();
+  }
+});
+
+test("备份仍然不会被前台暂停上限打断", async () => {
+  let backup = true;
+  const priority = new RefillPriority(() => backup);
+  const controller = new AbortController();
+  const pending = priority.wait(controller.signal, async () => {}, 1, 0);
+  setTimeout(() => controller.abort(new Error("stopping backup wait")), 5);
+  await expect(pending).rejects.toThrow("stopping backup wait");
+  backup = false;
+});

@@ -17,11 +17,25 @@ export class RefillPriority {
 
   get busy() { return this.foreground > 0 || this.paused(); }
 
-  async wait(signal: AbortSignal | undefined, renew: () => Promise<void>, interval = 500) {
+  async wait(
+    signal: AbortSignal | undefined,
+    renew: () => Promise<void>,
+    interval = 500,
+    maxForegroundPauseMs = REFILL_FOREGROUND_PAUSE_MAX_MS,
+  ) {
     const started = performance.now();
     let last = started;
     while (this.busy) {
       signal?.throwIfAborted();
+      // 正式备份期间不能强行开始下一笔补池。备份结束后，若前台持续繁忙，
+      // 也不能无限饿死后台，达到上限就让出一个事务边界继续补池。
+      if (!this.paused() && this.foreground > 0 && performance.now() - started >= maxForegroundPauseMs) {
+        console.warn("[reserve] foreground pause cap reached", {
+          pausedMs: Math.round(performance.now() - started),
+          maxForegroundPauseMs,
+        });
+        break;
+      }
       await Bun.sleep(interval);
       if (performance.now() - last >= 60_000) {
         await renew();
@@ -32,5 +46,8 @@ export class RefillPriority {
     return Math.round(performance.now() - started);
   }
 }
+
+/** 前台请求连续占用时，后台补池最多等待五分钟。 */
+export const REFILL_FOREGROUND_PAUSE_MAX_MS = 5 * 60_000;
 
 export const refillPriority = new RefillPriority(backupActive);
