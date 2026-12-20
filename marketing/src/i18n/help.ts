@@ -60,8 +60,8 @@ export const helpTopics: readonly HelpTopic[] = [
       {
         title: { en: "Invite your team", zh: "邀请团队成员" },
         body: {
-          en: "To invite a new user, select “Invite collaborators” on the workspace home page as an administrator. Enter their email and choose a role. If a one-time invitation link appears, copy it before closing the dialog and share it privately with that person. Adding a member does not guarantee email delivery. For existing accounts, you can also use “Workspace settings” → “Members.”",
-          zh: "邀请新用户时，管理员在工作区首页点「邀请协作者」，填写邮箱并选择角色。如果出现一次性邀请链接，请在关闭窗口前复制，私下发给受邀人本人。添加成员不代表对方已收到邮件。对方已有账号时，也可以从「工作区设置」→「成员管理」添加。",
+          en: "As an administrator, open “Invite collaborators,” enter the email and choose a role. Tell the invitee to sign in with that same email. If no message arrives, copy the one-time invitation link shown in the dialog before closing it and share it privately with that person. The invitee can also sign in first and open the workspace switcher. For an existing account, use “Workspace settings” → “Members.”",
+          zh: "管理员打开「邀请协作者」，填写邮箱并选择角色。请受邀人使用同一个邮箱登录。如果收不到邮件，请在关闭窗口前复制对话框中显示的一次性邀请链接，私下发给受邀人本人；也可以让对方先登录，再从工作区切换器查看邀请。已有账号可从「工作区设置」→「成员管理」添加。",
         },
       },
     ],

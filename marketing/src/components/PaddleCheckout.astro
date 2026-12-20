@@ -20,6 +20,7 @@ const regions = regionIds.map((region) => ({
   })),
 }));
 const hasCheckout = regions.some(({ offers }) => offers.some(({ priceId }) => priceId));
+const showSandboxCheckout = !live && new URL(Astro.request.url).searchParams.get("sandbox_checkout") === "1";
 ---
 
 <p role="status" data-workspace-checkout-status hidden></p>
@@ -44,7 +45,7 @@ const hasCheckout = regions.some(({ offers }) => offers.some(({ priceId }) => pr
 </section>
 
 {checkout && hasCheckout && (
-  <section aria-labelledby="checkout-title" data-paddle-token={checkout.token} data-paddle-environment={checkout.environment} hidden={live}>
+  <section aria-labelledby="checkout-title" data-paddle-token={checkout.token} data-paddle-environment={checkout.environment} hidden={!showSandboxCheckout}>
     <h2 id="checkout-title">{live ? "Workspace checkout" : "Try checkout"}</h2>
     {regions.map(({ region, offers }) => (
       <div class={`checkout-region checkout-${region}`}>

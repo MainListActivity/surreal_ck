@@ -376,6 +376,7 @@ const year = new Date().getFullYear();
           {t.navigation.map((item) => <a href={item.href}>{item.label}</a>)}
           <a href="#workflow">{t.footer.workflowLink}</a>
           {t.footer.legalLinks.map((link) => <a href={link.href}>{link.label}</a>)}
+          <a href={locale === "zh" ? "/zh/terms/" : "/legal/terms/"}>{t.footer.operatorLink}</a>
           {showLanguageLink && <a href={t.footer.languageLink.href} hreflang={t.footer.languageLink.lang} lang={t.footer.languageLink.lang}>{t.footer.languageLink.label}</a>}
         </nav>
         <a class="footer-login" data-login-trigger href={appUrl}>{t.footer.enter} <ArrowRight size={14} /></a>

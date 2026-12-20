@@ -74,7 +74,7 @@ const copy = {
     <p>
       {copy.privacy}{" "}<a href={copy.privacyLink.href}>{copy.privacyLink.label}</a>
     </p>
-    <div data-turnstile></div>
+    <details class="security-check"><summary>{locale === "zh" ? "提交时完成人机验证" : "Complete the security check when you submit"}</summary><div data-turnstile></div></details>
     <button type="submit" disabled>{copy.submit}</button>
     <p role="status" aria-live="polite" data-result></p>
   </form>
@@ -199,4 +199,10 @@ const copy = {
   button:disabled { opacity: .6; }
   [data-result] { overflow-wrap: anywhere; }
   input[aria-invalid], fieldset[aria-invalid] { border-color: #c0492b; }
+</style>
+
+<style>
+  .security-check { margin-block: 1rem; }
+  .security-check summary { color: var(--text-2); font-size: .9rem; cursor: pointer; }
+  .security-check [data-turnstile] { margin-top: .6rem; }
 </style>
