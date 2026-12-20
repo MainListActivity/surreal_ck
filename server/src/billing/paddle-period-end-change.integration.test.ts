@@ -838,6 +838,7 @@ localTest("只减席预约期间的加席 webhook 立即生效，不被目标减
   });
   const added = providerSubscription({
     subscriptionId: fixture.initial.id,
+    customerId: fixture.initial.customer_id,
     planCode: "business_usd_monthly",
     seats: 5,
     clock: fixture.clock,
