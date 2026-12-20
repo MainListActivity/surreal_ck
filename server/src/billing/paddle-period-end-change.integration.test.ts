@@ -299,9 +299,9 @@ localTest("连续三次 provider 失败达到上限并告警，首次失败不�
   let now = clock0;
   await runSweep(() => now, provider.fetcher, collectAlert);
   now = new Date(clock0.getTime() + 61_000);
-  await runSweep(() => now, provider.fetcher, async (alert) => { alerts.push(alert); });
+  await runSweep(() => now, provider.fetcher, collectAlert);
   now = new Date(clock0.getTime() + 361_000);
-  await runSweep(() => now, provider.fetcher, async (alert) => { alerts.push(alert); });
+  await runSweep(() => now, provider.fetcher, collectAlert);
   const [stored] = await db.query<[{ state: string; attempts: number; last_error?: string } | undefined]>(
     "SELECT state, attempts, last_error FROM ONLY $id;", { id: row.id },
   ).collect();
