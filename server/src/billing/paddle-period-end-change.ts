@@ -363,7 +363,7 @@ export async function runPaddlePeriodEndChangeSweep({
     `, { subscription_id: row.subscription_id, plan_key: MAX_V4_REVISION_KEY }).collect();
     await db.query(`
       UPDATE $id SET effective_projection_at = time::now(), updated_at = time::now()
-        WHERE state = "applied" AND effective_at <= $now;
+        WHERE id = $id AND state = "applied" AND effective_at <= $now;
     `, { id: row.id, now: clock }).collect();
   };
 
