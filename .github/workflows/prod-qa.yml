@@ -35,6 +35,7 @@ on:
           - "mcp-oauth"
           - "claims-vertical-573"
           - "claims-portal-full"
+          - "trial-scope-1220"
           - "ver-vo-579"
       enable_write:
         description: "显式允许写操作项（QA 工作区内写业务数据/消耗额度）"
@@ -104,6 +105,7 @@ jobs:
             all-readonly) echo "files=e2e/prod-qa/items/anon-i18n-577.spec.ts e2e/prod-qa/items/anon-a11y.spec.ts e2e/prod-qa/items/anon-seo-meta.spec.ts e2e/prod-qa/items/d45-workspace-switcher.spec.ts e2e/prod-qa/items/record-picker-580.spec.ts e2e/prod-qa/items/vo04-office-page.spec.ts e2e/prod-qa/items/ops-quota-readonly.spec.ts e2e/prod-qa/items/mcp-oauth.spec.ts e2e/prod-qa/items/claims-vertical-573.spec.ts e2e/prod-qa/items/ver-vo-579.spec.ts e2e/prod-qa/items/anon-silent-callback-leak.spec.ts" >> "$GITHUB_OUTPUT" ;;
             all-including-write) echo "files=e2e/prod-qa/items/" >> "$GITHUB_OUTPUT" ;;
             claims-portal-full) echo "files=e2e/prod-qa/items/claims-portal-full.spec.ts" >> "$GITHUB_OUTPUT" ;;
+            trial-scope-1220) echo "files=e2e/prod-qa/items/trial-scope-1220.spec.ts" >> "$GITHUB_OUTPUT" ;;
             *) echo "files=e2e/prod-qa/items/${ITEM}.spec.ts" >> "$GITHUB_OUTPUT" ;;
           esac
       - name: Require explicit D45 production selection
@@ -126,6 +128,13 @@ jobs:
         run: |
           test "$GITHUB_REF" = refs/heads/main || { echo 'CLAIMS_PORTAL_BLOCKED_NOT_MAIN'; exit 1; }
           test "$QA_BASE_URL" = https://l.maplayer.top || { echo 'CLAIMS_PORTAL_BLOCKED_UNTRUSTED_TARGET'; exit 1; }
+      - name: Require trial scope production selection
+        if: inputs.item == 'trial-scope-1220'
+        env:
+          QA_BASE_URL: ${{ inputs.base_url }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main || { echo 'TRIAL_SCOPE_BLOCKED_NOT_MAIN'; exit 1; }
+          test "$QA_BASE_URL" = https://l.maplayer.top || { echo 'TRIAL_SCOPE_BLOCKED_UNTRUSTED_TARGET'; exit 1; }
       - name: Run QA acceptance
         env:
           ITEM: ${{ inputs.item }}
@@ -141,6 +150,9 @@ jobs:
           QA_OPS_EMAIL: ${{ secrets.QA_OPS_EMAIL }}
           QA_OPS_PASSWORD: ${{ secrets.QA_OPS_PASSWORD }}
           QA_CREDITOR_TOKEN: ${{ secrets.QA_CREDITOR_TOKEN }}
+          QA_TRIAL_PORTAL_EMAIL: ${{ inputs.item == 'trial-scope-1220' && secrets.QA_TRIAL_PORTAL_EMAIL || '' }}
+          QA_TRIAL_PORTAL_PASSWORD: ${{ inputs.item == 'trial-scope-1220' && secrets.QA_TRIAL_PORTAL_PASSWORD || '' }}
+          QA_TRIAL_PORTAL_WORKSPACE_SLUG: ${{ inputs.item == 'trial-scope-1220' && vars.QA_TRIAL_PORTAL_WORKSPACE_SLUG || '' }}
           QA_PORTAL_EMAIL: ${{ inputs.item == 'claims-portal-full' && secrets.QA_PORTAL_EMAIL || '' }}
           QA_PORTAL_PASSWORD: ${{ inputs.item == 'claims-portal-full' && secrets.QA_PORTAL_PASSWORD || '' }}
           QA_PORTAL_WORKSPACE_SLUG: ${{ inputs.item == 'claims-portal-full' && vars.QA_PORTAL_WORKSPACE_SLUG || '' }}
