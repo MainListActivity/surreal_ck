@@ -801,6 +801,40 @@ localTest("期末 pending 时立即变更 preview/confirm 都返回 409，且不
   expect(providerWrites).toBe(0);
 });
 
+localTest("到期且尚未补投影的 applied 记录仍拦截立即变更", async () => {
+  const key = `applied_unprojected_guard_${crypto.randomUUID().slice(0, 8)}`;
+  const fixture = await seedScopedBillingFixture(key, "business_usd_monthly", 4);
+  await seedChange({
+    subscriptionId: fixture.initial.id,
+    key,
+    clock: fixture.clock,
+    state: "applied",
+    effectiveOffsetMs: -60_000,
+    oldPlan: "business_usd_monthly",
+    targetPlan: "team_usd_monthly",
+    oldPrice: priceIds.business_usd_monthly,
+    targetPrice: priceIds.team_usd_monthly,
+    oldSeats: 4,
+    targetSeats: 3,
+    effectiveProjection: false,
+  });
+  const user = { subject: fixture.subject, email: fixture.email, raw: { email_verified: true }, rawToken: "fixture" };
+  const service = createSandboxSubscriptionChanges({
+    config: {
+      PADDLE_ENVIRONMENT: "sandbox",
+      PADDLE_API_KEY: "pdl_sdbx_apikey_fixture",
+      PADDLE_SANDBOX_CHANGE_QA_SCOPE: `${fixture.subject}:${key}`,
+      TEST_KIT_PROTECTED_EMAILS: [],
+    },
+    fetcher: async () => { throw new Error("provider must not be called"); },
+    getDb: async (database: string) => database === fixture.ids.database
+      ? fixture.workspaceSession
+      : db,
+  });
+  await expect(service.preview(key, user, { kind: "seats", seats: 5 }, new AbortController().signal))
+    .rejects.toMatchObject({ status: 409, code: "paddle-change-period-end-pending" });
+});
+
 localTest("人工授权取代的席位在期末兜底投影时保持不变", async () => {
   const key = `manual_replacement_${crypto.randomUUID().slice(0, 8)}`;
   const fixture = await seedScopedBillingFixture(key, "business_usd_monthly", 4);
