@@ -127,19 +127,46 @@ test("claims portal full acceptance", async ({ browser }, testInfo) => {
       } else {
         await fromTemplateBtn.click();
         await page.locator("section.templates h1").waitFor({ state: "visible", timeout: 60_000 });
-        const templateOutcome = page.locator("button.use-template, .state.error, .state").first();
+        // 等待模板加载态消失，避免把“加载模板中…”误判为“未找到破产案件模板”。
+        const loadingState = page.locator("section.templates .state").filter({ hasText: /加载模板中|Loading templates/i }).first();
+        await loadingState.waitFor({ state: "hidden", timeout: 60_000 }).catch(() => undefined);
+        const templateOutcome = page.locator("button.use-template, .state.error, section.templates .state").first();
         await templateOutcome.waitFor({ state: "visible", timeout: 60_000 });
-        const bankruptcyBtn = page.locator("button.use-template").filter({ hasText: /破产|bankruptcy/i }).first();
-        if (await bankruptcyBtn.isVisible().catch(() => false)) {
-          if (await bankruptcyBtn.isEnabled().catch(() => false)) {
-            await bankruptcyBtn.click();
-            await page.waitForURL((url) => !url.pathname.endsWith("/templates"), { timeout: 120_000 });
-            checks.push({ name: "安装破产案件模板", result: "通过", reason: "已从模板创建并离开模板页" });
-          } else {
-            checks.push({ name: "安装破产案件模板", result: "未测及", reason: "破产案件模板按钮不可用" });
-          }
+        const templateError = page.locator("section.templates .state.error").first();
+        if (await templateError.isVisible().catch(() => false)) {
+          checks.push({
+            name: "安装破产案件模板",
+            result: "不符",
+            reason: `模板加载失败：${sanitizeText(await templateError.innerText().catch(() => ""))}`,
+          });
         } else {
-          checks.push({ name: "安装破产案件模板", result: "不符", reason: "模板列表中未找到破产案件模板" });
+          const bankruptcyBtn = page.locator("button.use-template").filter({ hasText: /破产|bankruptcy/i }).first();
+          if (await bankruptcyBtn.isVisible().catch(() => false)) {
+            if (await bankruptcyBtn.isEnabled().catch(() => false)) {
+              const sampleRadio = page.locator('section.templates input[type="radio"][name="sample-data"]').first();
+              if (await sampleRadio.isVisible().catch(() => false) && await sampleRadio.isEnabled().catch(() => false)) {
+                await sampleRadio.check().catch(() => undefined);
+              }
+              await bankruptcyBtn.click();
+              await page.waitForURL((url) => !url.pathname.endsWith("/templates"), { timeout: 120_000 });
+              checks.push({ name: "安装破产案件模板", result: "通过", reason: "已从模板创建并离开模板页" });
+            } else {
+              checks.push({ name: "安装破产案件模板", result: "未测及", reason: "破产案件模板按钮不可用" });
+            }
+          } else {
+            const count = await page.locator("button.use-template").count();
+            const labels = (await page.locator("button.use-template strong").allInnerTexts())
+              .map((text) => sanitizeText(text))
+              .slice(0, 8)
+              .join("、");
+            checks.push({
+              name: "安装破产案件模板",
+              result: count === 0 ? "未测及" : "不符",
+              reason: count === 0
+                ? "模板列表为空（当前工作区尚未配置任何模板）"
+                : `模板列表中未找到破产案件模板（共 ${count} 项：${labels}）`,
+            });
+          }
         }
       }
     }
