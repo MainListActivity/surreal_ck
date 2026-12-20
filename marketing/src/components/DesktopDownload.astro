@@ -7,12 +7,44 @@ import type { Locale } from "../i18n/locales";
 interface Props {
   locale: Locale;
   webUrl: string;
+  /** 精简版：只说明网页版可直接在浏览器使用，并保留桌面客户端发布页入口。 */
+  compact?: boolean;
 }
 
-const { locale, webUrl } = Astro.props;
+const { locale, webUrl, compact = false } = Astro.props;
+const compactCopy = {
+  zh: {
+    title: "浏览器直接使用，无需安装",
+    intro: `吉吉网页版可直接在浏览器中打开使用，无需安装桌面客户端。桌面客户端目前仅为测试版（${desktopRelease.version}），安装包未经 Apple 公证，下载后请对照发布页的 ${desktopRelease.checksumFile} 校验。`,
+    release: "查看桌面客户端发布页",
+  },
+  en: {
+    title: "Use it in your browser, no installation needed",
+    intro: `The Jiji web app runs directly in your browser, with no desktop client to install. The desktop client is currently a pre-release (${desktopRelease.version}); its installer is not notarized by Apple, so verify it against the ${desktopRelease.checksumFile} file on the release page.`,
+    release: "View desktop client releases",
+  },
+} as const;
+const c = compactCopy[locale];
 const t = chromeCopy[locale].download;
 ---
 
+{compact ? (
+  <section id="download" class="desktop-download compact" aria-labelledby="download-title">
+    <div class="container download-compact">
+      <div>
+        <p class="eyebrow">{t.eyebrow}</p>
+        <h2 id="download-title">{c.title}</h2>
+        <p>{c.intro}</p>
+      </div>
+      <div class="download-actions">
+        <a class="button button-primary" data-login-trigger href={webUrl}><Globe size={15} /> {t.webButton}</a>
+        <a class="download-history" href={desktopRelease.releasesUrl} target="_blank" rel="noopener noreferrer">
+          {c.release} <ArrowUpRight size={13} />
+        </a>
+      </div>
+    </div>
+  </section>
+) : (
 <section id="download" class="desktop-download" aria-labelledby="download-title">
   <div class="container download-inner">
     <div class="download-intro">
@@ -48,6 +80,7 @@ const t = chromeCopy[locale].download;
     </div>
   </div>
 </section>
+)}
 
 <style>
   .desktop-download {
@@ -165,6 +198,47 @@ const t = chromeCopy[locale].download;
     color: var(--text-2);
     font-size: 12px;
     line-height: 1.75;
+  }
+
+  .desktop-download.compact {
+    padding: 64px 0;
+  }
+
+  .download-compact {
+    display: grid;
+    grid-template-columns: 1.4fr .6fr;
+    gap: 40px;
+    align-items: center;
+  }
+
+  .download-compact h2 {
+    margin: 14px 0 0;
+    font-family: var(--font-serif);
+    font-size: clamp(24px, 2.6vw, 32px);
+    font-weight: 600;
+    line-height: 1.25;
+  }
+
+  .download-compact p:not(.eyebrow) {
+    margin: 14px 0 0;
+    color: var(--text-2);
+    font-size: 13px;
+    line-height: 1.85;
+  }
+
+  .download-compact .download-actions {
+    margin-top: 0;
+    align-items: center;
+    justify-content: flex-end;
+  }
+
+  .download-compact .download-history {
+    margin-top: 0;
+  }
+
+  @media (max-width: 920px) {
+    .download-compact { grid-template-columns: 1fr; gap: 24px; }
+    .download-compact .download-actions { justify-content: flex-start; }
   }
 
   @media (max-width: 920px) {
