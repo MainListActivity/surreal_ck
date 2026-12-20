@@ -713,20 +713,58 @@ jobs:
         env:
           MA_HONO_REPO: ${{ github.workspace }}/ma_hono
 
-      - name: Upload office runtime traces
+      - name: Prepare office runtime artifacts
+        if: ${{ !cancelled() && (steps.office-runtime-browser.outcome == 'success' || steps.office-runtime-browser.outcome == 'failure') }}
+        env:
+          TEST_OUTCOME: ${{ steps.office-runtime-browser.outcome }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/office-runtime-artifacts"
+          mkdir -p "$out"
+          if [ "$TEST_OUTCOME" = "success" ]; then
+            find web/test-results/office-runtime -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' \) -print0 |
+              while IFS= read -r -d '' file; do
+                rel="${file#web/test-results/office-runtime/}"
+                mkdir -p "$out/$(dirname "$rel")"
+                cp "$file" "$out/$rel"
+              done
+          else
+            cp -R web/test-results/office-runtime/. "$out/"
+          fi
+
+      - name: Upload office runtime artifacts
         if: ${{ !cancelled() && (steps.office-runtime-browser.outcome == 'success' || steps.office-runtime-browser.outcome == 'failure') }}
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: office-runtime-browser
-          path: web/test-results/office-runtime/
+          path: ${{ runner.temp }}/office-runtime-artifacts/
           retention-days: 14
 
-      - name: Upload claims portal screenshots and traces
+      - name: Prepare claims portal artifacts
+        if: ${{ !cancelled() && (steps.claims-browser.outcome == 'success' || steps.claims-browser.outcome == 'failure') }}
+        env:
+          TEST_OUTCOME: ${{ steps.claims-browser.outcome }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/claims-portal-artifacts"
+          mkdir -p "$out"
+          if [ "$TEST_OUTCOME" = "success" ]; then
+            find web/test-results/claims-portal -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' \) -print0 |
+              while IFS= read -r -d '' file; do
+                rel="${file#web/test-results/claims-portal/}"
+                mkdir -p "$out/$(dirname "$rel")"
+                cp "$file" "$out/$rel"
+              done
+          else
+            cp -R web/test-results/claims-portal/. "$out/"
+          fi
+
+      - name: Upload claims portal artifacts
         if: ${{ !cancelled() && (steps.claims-browser.outcome == 'success' || steps.claims-browser.outcome == 'failure') }}
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: claims-portal-browser
-          path: web/test-results/claims-portal/
+          path: ${{ runner.temp }}/claims-portal-artifacts/
           retention-days: 14
 
   quality:

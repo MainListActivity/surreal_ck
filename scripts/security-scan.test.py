@@ -53,6 +53,37 @@ class SecurityScanTest(unittest.TestCase):
         row = {"Match": "claim_access_token=fixture url=https://l.maplayer.top", "Sec" + "ret": "fixture"}
         self.assertFalse(MODULE.suppress_finding(row))
 
+    def _revogrid_fixture(self):
+        root = Path(tempfile.mkdtemp())
+        package = root / "node_modules" / "@revolist" / "revogrid" / "standalone"
+        package.mkdir(parents=True)
+        (root / "pnpm-lock.yaml").write_text("  '@revolist/revogrid@4.21.4':\n    resolution: {}\n", encoding="utf-8")
+        (package.parent / "package.json").write_text(json.dumps({"version": "4.21.4"}), encoding="utf-8")
+        (package / "revogr-data.js").write_text("const marker = 'component-render-marker-123';", encoding="utf-8")
+        (package / "revogr-attribution.js").write_text("const marker = 'attribution-marker-456';", encoding="utf-8")
+        return root
+
+    def test_revogrid_package_value_is_suppressed(self):
+        root = self._revogrid_fixture()
+        row = {"RuleID": "generic-api-key", "File": "input.zip!assets/revogr-data_4.entry-hash.js", "Secret": "component-render-marker-123", "Match": "redacted"}
+        self.assertTrue(MODULE.suppress_finding(row, root))
+
+    def test_revogrid_file_mixed_with_unknown_value_still_alerts(self):
+        root = self._revogrid_fixture()
+        row = {"RuleID": "generic-api-key", "File": "input.zip!assets/revogr-data_4.entry-hash.js", "Secret": "made-up-secret-not-in-package", "Match": "redacted"}
+        self.assertFalse(MODULE.suppress_finding(row, root))
+
+    def test_revogrid_value_in_other_file_still_alerts(self):
+        root = self._revogrid_fixture()
+        row = {"RuleID": "generic-api-key", "File": "input.zip!assets/app.entry-hash.js", "Secret": "component-render-marker-123", "Match": "redacted"}
+        self.assertFalse(MODULE.suppress_finding(row, root))
+
+    def test_revogrid_unreadable_package_source_still_alerts(self):
+        root = self._revogrid_fixture()
+        (root / "node_modules" / "@revolist" / "revogrid" / "standalone" / "revogr-data.js").unlink()
+        row = {"RuleID": "generic-api-key", "File": "input.zip!assets/revogr-data_4.entry-hash.js", "Secret": "component-render-marker-123", "Match": "redacted"}
+        self.assertFalse(MODULE.suppress_finding(row, root))
+
     def test_retry_ids_are_bounded_sorted_ints(self):
         section = {"retry_ids": ["3", "1", "bad", 2, 2]}
         self.assertEqual(MODULE.retry_entries(section), [1, 2, 3])

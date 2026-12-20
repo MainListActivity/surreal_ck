@@ -203,8 +203,8 @@ def save_state(token: str, repo: str, root: Path, state: dict, state_file: Path 
         raise ScanError(f"state-write-http-{status}")
 
 
-def run_gitleaks(gitleaks: str, argv: list[str], report: Path, timeout: int = 1800) -> list[dict]:
-    cmd = [gitleaks, *argv, "--redact=100", "--no-banner", "--no-color", "--log-level", "error",
+def run_gitleaks(gitleaks: str, argv: list[str], report: Path, timeout: int = 1800, redact: int = 100) -> list[dict]:
+    cmd = [gitleaks, *argv, f"--redact={redact}", "--no-banner", "--no-color", "--log-level", "error",
            "--report-format", "json", "--report-path", str(report)]
     proc = run_quiet(cmd, timeout=timeout)
     if proc.returncode not in (0, 1):
@@ -223,7 +223,53 @@ def run_gitleaks(gitleaks: str, argv: list[str], report: Path, timeout: int = 18
             pass
 
 
-def suppress_finding(row: dict) -> bool:
+REVOGRID_ARTIFACT_RE = re.compile(r"(?:^|[!/])revogr-(?:data_4|attribution_7)\.entry-[^/]+\.js$")
+REVOGRID_SOURCE_FILES = {
+    "revogr-data_4": ("standalone/revogr-data.js",),
+    "revogr-attribution_7": ("standalone/revogr-attribution.js",),
+}
+
+
+def _revogrid_source_for_artifact(file_name: str, repo_root: Path) -> list[bytes] | None:
+    if not REVOGRID_ARTIFACT_RE.search(file_name):
+        return None
+    stem = "revogr-data_4" if "revogr-data_4.entry-" in file_name else "revogr-attribution_7"
+    contents: list[bytes] = []
+    package_root = repo_root / "node_modules" / "@revolist" / "revogrid"
+    try:
+        lock_text = (repo_root / "pnpm-lock.yaml").read_text(encoding="utf-8")
+        if not re.search(r"(?m)^\s*'@revolist/revogrid@4\.21\.4':\s*$", lock_text):
+            return None
+        package_json = json.loads((package_root / "package.json").read_text(encoding="utf-8"))
+        if not re.fullmatch(r"4\.21\.4", str(package_json.get("version") or "")):
+            return None
+        for relative in REVOGRID_SOURCE_FILES[stem]:
+            path = package_root / relative
+            if not path.is_file():
+                return None
+            contents.append(path.read_bytes())
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, KeyError):
+        return None
+    return contents
+
+
+def _revogrid_generated_finding(row: dict, repo_root: Path | None) -> bool:
+    """Only allow a generic-api-key when the exact value is in the locked package source.
+
+    Artifact scans use an unredacted report only in memory. The raw report is deleted by
+    run_gitleaks immediately, and public_finding never serializes Secret or Match.
+    """
+    if repo_root is None or str(row.get("RuleID") or "") != "generic-api-key":
+        return False
+    sources = _revogrid_source_for_artifact(str(row.get("File") or ""), repo_root)
+    secret = str(row.get("Secret") or "")
+    if not sources or not secret or secret.startswith("<REDACTED"):
+        return False
+    needle = secret.encode("utf-8")
+    return any(needle in source for source in sources)
+
+
+def suppress_finding(row: dict, package_root: Path | None = None) -> bool:
     """只抑制人工确认的公开值/本地 fixture/摘要/标识符形态。
 
     `--redact=100` 下 report 不含 secret 原值，因此这里只允许基于 rule、文件类型和
@@ -231,6 +277,8 @@ def suppress_finding(row: dict) -> bool:
     """
     match = str(row.get("Match") or "")
     file_name = str(row.get("File") or "")
+    if _revogrid_generated_finding(row, package_root):
+        return True
     if "PUBLIC_PADDLE_CLIENT_TOKEN" in match:
         return True
     if "claim_access_token" in match and ("127.0.0.1" in match or "localhost" in match):
@@ -273,13 +321,14 @@ def scan_git(root: Path, gitleaks: str, state: dict, work: Path, deadline: float
     return findings, {"head_sha": head, "commits": count}
 
 
-def scan_zip(gitleaks: str, zip_path: Path, fallback_commit: str, work: Path, deadline: float) -> list[dict]:
+def scan_zip(gitleaks: str, zip_path: Path, fallback_commit: str, work: Path, deadline: float,
+             package_root: Path | None = None) -> list[dict]:
     scan_dir = work / "scan-input"
     scan_dir.mkdir()
     stable = scan_dir / "input.zip"
     shutil.move(str(zip_path), stable)
-    rows = run_gitleaks(gitleaks, ["dir", "--max-archive-depth", "3", str(scan_dir)], work / "dir-report.json", timeout=max(1, min(1800, int(deadline - time.monotonic()))))
-    return [public_finding(row, fallback_commit) for row in rows if not suppress_finding(row)]
+    rows = run_gitleaks(gitleaks, ["dir", "--max-archive-depth", "3", str(scan_dir)], work / "dir-report.json", timeout=max(1, min(1800, int(deadline - time.monotonic()))), redact=0 if package_root else 100)
+    return [public_finding(row, fallback_commit) for row in rows if not suppress_finding(row, package_root)]
 
 
 def list_new_runs(token: str, repo: str, cursor_id: int) -> list[dict]:
@@ -338,7 +387,8 @@ def retry_entries(section: dict) -> list[int]:
     return sorted(set(values))[:1000]
 
 
-def process_runs(token: str, repo: str, gitleaks: str, state: dict, root_tmp: Path, deadline: float) -> tuple[list[dict], list[str], dict]:
+def process_runs(token: str, repo: str, gitleaks: str, state: dict, root_tmp: Path, deadline: float,
+                 _package_root: Path | None = None) -> tuple[list[dict], list[str], dict]:
     section = dict(state.get("runs") or {})
     cursor = int(section.get("cursor_id") or 0)
     permanent = {int(x) for x in section.get("permanent_gap_ids") or [] if str(x).isdigit()}
@@ -402,7 +452,8 @@ def process_runs(token: str, repo: str, gitleaks: str, state: dict, root_tmp: Pa
     return findings, errors, section
 
 
-def process_artifacts(token: str, repo: str, gitleaks: str, state: dict, root_tmp: Path, deadline: float) -> tuple[list[dict], list[str], dict]:
+def process_artifacts(token: str, repo: str, gitleaks: str, state: dict, root_tmp: Path, deadline: float,
+                      package_root: Path | None = None) -> tuple[list[dict], list[str], dict]:
     section = dict(state.get("artifacts") or {})
     cursor = int(section.get("cursor_id") or 0)
     permanent = {int(x) for x in section.get("permanent_gap_ids") or [] if str(x).isdigit()}
@@ -439,7 +490,7 @@ def process_artifacts(token: str, repo: str, gitleaks: str, state: dict, root_tm
         commit = str(run_info.get("head_sha") or "unknown")
         try:
             download_zip(token, f"{API}/repos/{repo}/actions/artifacts/{aid}/zip", zip_path)
-            found = scan_zip(gitleaks, zip_path, commit, item_tmp, deadline)
+            found = scan_zip(gitleaks, zip_path, commit, item_tmp, deadline, package_root)
             findings.extend(found)
             retries.discard(aid)
             scanned_max = max(scanned_max, aid)
@@ -580,7 +631,7 @@ def main_inner() -> int:
             errors.append(f"git:{error}")
         for kind, processor in (("runs", process_runs), ("artifacts", process_artifacts)):
             try:
-                found, item_errors, section = processor(token, args.repo, args.gitleaks, state, tmp, deadline)
+                found, item_errors, section = processor(token, args.repo, args.gitleaks, state, tmp, deadline, root if kind == "artifacts" else None)
                 findings.extend(found)
                 errors.extend(item_errors)
                 state[kind] = section
