@@ -8,26 +8,32 @@ import type { createMemberRecheckReader } from "./member-recheck";
 import type { SurrealTokenScope, WorkspaceScopeModule } from "./workspace-scope";
 import { isWorkspaceScopeTarget } from "./workspace-scope-target";
 
-/** 没传 slug 才可选默认库。空/非法 slug 不能意外降为默认，且无任何客户端签发参数。 */
+/** 没传 slug 才可选默认库。空/非法 slug 不能意外降为默认。
+ * 未知字段一律忽略（新旧页面前后兼容），只读取 workspaceSlug/listOnly/recheckSlug 三个白名单字段，
+ * 这三个字段的类型与格式校验不变；权限、身份和工作区授权始终只来自服务端验签会话，不读取任何客户端附带字段。 */
 export function readStartupTarget(body: unknown): { workspaceSlug?: string; listOnly?: true; recheckSlug?: string } {
-  if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(key => key !== "workspaceSlug" && key !== "listOnly" && key !== "recheckSlug")) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
     throw new HttpError(400, "workspace-startup-target-invalid", "Invalid workspace startup selection");
   }
-  if ("recheckSlug" in body) {
-    if (Object.keys(body).length !== 1 || typeof body.recheckSlug !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/u.test(body.recheckSlug)) {
+  const input = body as Record<string, unknown>;
+  if (Object.hasOwn(input, "recheckSlug")) {
+    const recheckSlug = input.recheckSlug;
+    if (Object.hasOwn(input, "workspaceSlug") || Object.hasOwn(input, "listOnly")
+      || typeof recheckSlug !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/u.test(recheckSlug)) {
       throw new HttpError(400, "workspace-startup-target-invalid", "Invalid single-row recheck");
     }
-    return { recheckSlug: body.recheckSlug };
+    return { recheckSlug };
   }
-  if ("listOnly" in body) {
-    if (body.listOnly === true && !("workspaceSlug" in body)) return { listOnly: true };
+  if (Object.hasOwn(input, "listOnly")) {
+    if (input.listOnly === true && !Object.hasOwn(input, "workspaceSlug")) return { listOnly: true };
     throw new HttpError(400, "workspace-startup-target-invalid", "Cannot supply a target for a list-only request");
   }
-  if (!("workspaceSlug" in body)) return {};
-  if (typeof body.workspaceSlug !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/u.test(body.workspaceSlug)) {
+  if (!Object.hasOwn(input, "workspaceSlug")) return {};
+  const workspaceSlug = input.workspaceSlug;
+  if (typeof workspaceSlug !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/u.test(workspaceSlug)) {
     throw new HttpError(400, "workspace-startup-target-invalid", "Invalid workspaceSlug");
   }
-  return { workspaceSlug: body.workspaceSlug };
+  return { workspaceSlug };
 }
 
 function hasScope(raw: Record<string, unknown>, scope: SurrealTokenScope): boolean {
