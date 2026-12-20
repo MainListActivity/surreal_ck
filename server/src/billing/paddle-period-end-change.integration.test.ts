@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { DateTime, RecordId, StringRecordId, Surreal } from "surrealdb";
 import { seedQuotaPlans } from "../db/quota-plan-seed";
 import { ensureSystemSchema } from "../db/system-schema";
-import { createPaddleEventStore } from "./paddle-store";
+import { createPaddleEventStore, type PaddleEvent } from "./paddle-store";
 import { claimPaddlePurchase } from "./paddle-claim";
 import {
   runPaddlePeriodEndChangeSweep,
