@@ -579,6 +579,7 @@ localTest("第三次 PATCH 超时且读回失败时，提前到达的目标 webh
     SELECT VALUE { plan: product_plan_revision.plan.plan_key, seats: seat_quantity } FROM ONLY quota_subscription_item
       WHERE active_workspace = $workspace AND status = "active";
   `, { workspace: ids.workspace }).collect();
-  expect(afterEffective).toMatchObject({ plan: "hosted_team", seats: 3 });
+  // A failed readback leaves the result unknown: do not project or claim the target.
+  expect(afterEffective).toMatchObject({ plan: "hosted_business", seats: 4 });
 });
 // Quality-gate marker: real-fork coverage is opt-in via RUN_LOCAL_SURREALDB_TESTS=1.
