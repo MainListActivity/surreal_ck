@@ -1,4 +1,5 @@
 -- 097 reprojects Paddle quota from 086's current projection and defers only plan/seat changes.
+-- rollback-impact: reviewed change_history is optional and ignored by older readers; removing it is safe after this feature is retired.
 -- Cancellation, pause and past_due state updates remain authoritative immediately.
 DEFINE FIELD IF NOT EXISTS scheduled_action ON TABLE billing_subscription TYPE option<string>;
 DEFINE FIELD IF NOT EXISTS effective_projection_at ON TABLE paddle_period_end_change TYPE option<datetime>;
