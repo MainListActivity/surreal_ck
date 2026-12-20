@@ -882,7 +882,7 @@ localTest("提前取消只收尾一次，重复取消 webhook 不产生重复告
   }
   const [items] = await db.query<[{ revision?: number; status?: string }[]]>(`
     SELECT revision, status FROM quota_subscription_item
-      WHERE active_workspace = $workspace LIMIT 1;
+      WHERE workspace = $workspace LIMIT 1;
   `, { workspace: fixture.ids.workspace }).collect();
   const canceledItem = Array.isArray(items) ? items[0] : items;
   expect(canceledItem?.status).toBe("ended");
