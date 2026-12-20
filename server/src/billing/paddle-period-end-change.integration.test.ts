@@ -469,10 +469,10 @@ localTest("applied 到期后没有新 webhook 也会补投影，重复 sweep 不
   `, { workspace: ids.workspace }).collect();
   expect(projected).toMatchObject({ plan: "hosted_team", seats: 3 });
   const firstRevision = projected?.revision;
-  const [stored] = await db.query<[{ effective_projection_at?: DateTime } | undefined]>(
+  const [storedRows] = await db.query<[{ effective_projection_at?: DateTime }[]]>(
     "SELECT effective_projection_at FROM ONLY $id;", { id: row.id },
   ).collect();
-  expect(stored?.effective_projection_at).toBeInstanceOf(DateTime);
+  expect(storedRows?.[0]?.effective_projection_at).toBeInstanceOf(DateTime);
   await runSweep(() => afterEffective, provider);
   const [repeat] = await db.query<[{ plan?: string; seats?: number; revision?: number } | undefined]>(`
     SELECT VALUE { plan: product_plan_revision.plan.plan_key, seats: seat_quantity, revision: revision } FROM ONLY quota_subscription_item
