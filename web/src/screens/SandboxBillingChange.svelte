@@ -2,12 +2,27 @@
   import { onDestroy } from "svelte";
   import type { BillingMessages } from "../lib/i18n/billing.zh";
   import {
-    confirmSandboxBillingChange, quoteSandboxBillingChange, readSandboxBillingChange, SandboxBillingIssue,
-    type SandboxBillingQuote, type SandboxBillingRequest, type SandboxBillingState,
+    cancelSandboxPeriodEndChange,
+    confirmSandboxBillingChange,
+    quoteSandboxBillingChange,
+    readSandboxBillingChange,
+    readSandboxPeriodEndChange,
+    scheduleSandboxPeriodEndChange,
+    SandboxBillingIssue,
+    type SandboxBillingQuote,
+    type SandboxBillingRequest,
+    type SandboxBillingState,
+    type SandboxPeriodEndChange,
+    type SandboxPeriodEndRequest,
   } from "../lib/workspace-billing";
 
-  let { slug, copy, languageTag, periodEnd, onapplied }: {
-    slug: string; copy: BillingMessages; languageTag: string; periodEnd: string | null; onapplied?: () => void;
+  let { slug, copy, languageTag, currentPeriodEnd, periodEndEnabled, onapplied }: {
+    slug: string;
+    copy: BillingMessages;
+    languageTag: string;
+    currentPeriodEnd: string | null;
+    periodEndEnabled: boolean;
+    onapplied?: () => void;
   } = $props();
   const controller = new AbortController();
   onDestroy(() => controller.abort());
@@ -19,15 +34,70 @@
   let seats = $state<number | undefined>(undefined);
   let quote = $state<SandboxBillingQuote | null>(null);
   let uiError = $state<keyof typeof copy.change | null>(null);
+  let periodEndChange = $state<SandboxPeriodEndChange | null>(null);
+  let periodEndSeats = $state<number | undefined>(undefined);
+  let periodEndLoading = $state(false);
+  let periodEndChecked = $state(false);
+  let periodEndErrorCode = $state<string | null>(null);
 
-  const canPrepare = $derived(current && !loading && !quote
-    && declinedOrPending !== "accepted" && declinedOrPending !== "dispatching" && declinedOrPending !== "unknown");
+  const periodEndInFlight = $derived(periodEndChange !== null && periodEndChange.state !== null
+    && ["pending", "executing", "retryable", "applied"].includes(periodEndChange.state));
+  const canPrepare = $derived(current && !loading && !quote && periodEndChecked && !periodEndLoading
+    && !periodEndInFlight && declinedOrPending !== "accepted" && declinedOrPending !== "dispatching" && declinedOrPending !== "unknown");
   const dateFormat = $derived(new Intl.DateTimeFormat(languageTag, { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }));
   function money(minor: string) {
     if (!/^\d{1,18}$/u.test(minor)) return "—";
     const n = BigInt(minor);
     return new Intl.NumberFormat(languageTag, { style: "currency", currency: "USD", currencyDisplay: "code" })
       .formatToParts(n / 100n).map((p) => p.type === "fraction" ? String(n % 100n).padStart(2, "0") : p.value).join("");
+  }
+  function formatDate(value: string | null) {
+    if (!value) return copy.unavailable;
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? copy.unavailable : dateFormat.format(date) + " UTC";
+  }
+  function periodEndStateCopy(state: Exclude<SandboxPeriodEndChange["state"], null>) {
+    switch (state) {
+      case "pending": return copy.periodEnd.states.pending;
+      case "executing": return copy.periodEnd.states.executing;
+      case "retryable": return copy.periodEnd.states.retryable;
+      case "applied": return copy.periodEnd.states.applied;
+      case "failed": return copy.periodEnd.states.failed;
+      case "missed": return copy.periodEnd.states.missed;
+      case "canceled": return copy.periodEnd.states.canceled;
+    }
+  }
+  function periodEndErrorMessage(code: string | null) {
+    switch (code) {
+      case "paddle-change-unavailable": return copy.periodEnd.errors.unavailable;
+      case "paddle-change-period-ended": return copy.periodEnd.errors.periodEnded;
+      case "paddle-change-seats-in-use": return copy.periodEnd.errors.seatsInUse;
+      case "paddle-change-conflict": return copy.periodEnd.errors.conflict;
+      case "paddle-change-cancel-window-closed": return copy.periodEnd.errors.windowClosed;
+      case "paddle-change-provider-mismatch": return copy.periodEnd.errors.providerMismatch;
+      case "paddle-change-no-pending": return copy.periodEnd.errors.noPending;
+      default: return code ? copy.periodEnd.errors.generic : null;
+    }
+  }
+
+  async function refreshPeriodEnd() {
+    if (!periodEndEnabled) {
+      periodEndChecked = true;
+      return;
+    }
+    periodEndLoading = true;
+    periodEndErrorCode = null;
+    try {
+      periodEndChange = await readSandboxPeriodEndChange(slug, controller.signal);
+      periodEndChecked = true;
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        periodEndChecked = false;
+        periodEndErrorCode = error instanceof SandboxBillingIssue ? error.code : "unknown";
+      }
+    } finally {
+      if (!controller.signal.aborted) periodEndLoading = false;
+    }
   }
 
   async function refresh() {
@@ -41,6 +111,7 @@
       declinedOrPending = result.state;
       if (newlyApplied) onapplied?.();
       seats = Math.min(result.seats + 1, 100);
+      periodEndSeats = Math.max(3, result.seats - 1);
     } catch {
       if (!controller.signal.aborted) uiError = "missing";
     } finally { loading = false; }
@@ -54,8 +125,45 @@
     catch (error) {
       if (controller.signal.aborted) return;
       if (error instanceof SandboxBillingIssue && error.code === "paddle-change-pending") declinedOrPending = "unknown";
+      else if (error instanceof SandboxBillingIssue && error.code === "paddle-change-period-end-pending") periodEndErrorCode = error.code;
       else uiError = "quoteFailed";
     } finally { loading = false; }
+  }
+
+  async function schedulePeriodEnd(request: SandboxPeriodEndRequest) {
+    if (!periodEndEnabled || periodEndLoading || !periodEndChecked || periodEndInFlight) return;
+    periodEndLoading = true;
+    periodEndErrorCode = null;
+    try {
+      const result = await scheduleSandboxPeriodEndChange(slug, controller.signal, request);
+      periodEndChange = {
+        state: result.state, targetPlan: result.planCode, targetSeats: result.seats,
+        effectiveAt: result.effectiveAt, executeAt: result.executeAt, cancelDeadlineAt: result.cancelDeadlineAt,
+        providerAppliedAt: null, cancelable: true,
+      };
+      periodEndChecked = true;
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        periodEndErrorCode = error instanceof SandboxBillingIssue ? error.code : "unknown";
+        periodEndChecked = true;
+      }
+    } finally {
+      if (!controller.signal.aborted) periodEndLoading = false;
+    }
+  }
+
+  async function cancelPeriodEnd() {
+    if (!periodEndChange?.cancelable || periodEndLoading) return;
+    periodEndLoading = true;
+    periodEndErrorCode = null;
+    try {
+      await cancelSandboxPeriodEndChange(slug, controller.signal);
+      await refreshPeriodEnd();
+    } catch (error) {
+      if (!controller.signal.aborted) periodEndErrorCode = error instanceof SandboxBillingIssue ? error.code : "unknown";
+    } finally {
+      if (!controller.signal.aborted) periodEndLoading = false;
+    }
   }
 
   async function confirm() {
@@ -74,18 +182,20 @@
       declinedOrPending = result.state;
     } catch (error) {
       if (controller.signal.aborted) return;
-      if (error instanceof SandboxBillingIssue && error.code === "paddle-change-refresh-required") {
-        uiError = "quoteExpired";
-      } else {
-        // On a lost response we must not send a second confirmation.
-        declinedOrPending = "unknown";
-      }
+      if (error instanceof SandboxBillingIssue && error.code === "paddle-change-refresh-required") uiError = "quoteExpired";
+      else declinedOrPending = "unknown";
     } finally { loading = false; }
   }
 </script>
 
 <section class="sandbox-change" aria-label={copy.change.title}>
-  <button type="button" class="change-button" onclick={() => { open = !open; if (open && !current) void refresh(); }}>
+  <button type="button" class="change-button" onclick={() => {
+    open = !open;
+    if (open) {
+      if (!current) void refresh();
+      if (periodEndEnabled) void refreshPeriodEnd();
+    }
+  }}>
     {copy.change.title}
   </button>
   {#if open}
@@ -126,9 +236,47 @@
         </div>
       {/if}
       {#if loading}<p role="status">{copy.change.loading}</p>{/if}
-      <p>{copy.change.reductionOff}
-        {#if periodEnd}{copy.change.currentPeriodEnd} <time datetime={periodEnd}>{dateFormat.format(new Date(periodEnd))} UTC</time>.{/if}
-      </p>
+
+      {#if periodEndEnabled}
+        <section class="period-end" aria-label={copy.periodEnd.title}>
+          <h3>{copy.periodEnd.title}</h3>
+          {#if periodEndLoading}<p role="status">{copy.periodEnd.loading}</p>{/if}
+          {#if periodEndErrorCode}<p role="alert">{periodEndErrorMessage(periodEndErrorCode)}</p>{/if}
+          {#if periodEndInFlight && periodEndChange?.state}
+            <p role="status">{periodEndStateCopy(periodEndChange.state)}</p>
+            <dl aria-label={copy.periodEnd.target}>
+              <dt>{copy.periodEnd.target}</dt>
+              <dd>{periodEndChange.targetPlan ? (copy.plans[periodEndChange.targetPlan as keyof typeof copy.plans] ?? periodEndChange.targetPlan) : copy.unavailable}
+                · {periodEndChange.targetSeats ?? copy.unavailable} {copy.seats}</dd>
+              <dt>{copy.periodEnd.effectiveAt}</dt><dd>{formatDate(periodEndChange.effectiveAt)}</dd>
+              <dt>{copy.periodEnd.executeAt}</dt><dd>{formatDate(periodEndChange.executeAt)}</dd>
+              <dt>{copy.periodEnd.cancelDeadlineAt}</dt><dd>{formatDate(periodEndChange.cancelDeadlineAt)}</dd>
+            </dl>
+            {#if periodEndChange.cancelable}
+              <button type="button" class="change-button" onclick={cancelPeriodEnd} disabled={periodEndLoading}>{copy.periodEnd.cancel}</button>
+            {/if}
+          {:else}
+            {#if periodEndChange?.state === "canceled"}<p role="status">{copy.periodEnd.canceled}</p>{/if}
+            <div class="period-end-actions">
+              {#if current?.activePlan.startsWith("business_")}
+                <button type="button" class="change-button" onclick={() => schedulePeriodEnd({ kind: "plan", tier: "team" })}
+                  disabled={!periodEndChecked || periodEndLoading}>{copy.periodEnd.scheduleTeam}</button>
+              {/if}
+              {#if current && current.seats > 3}
+                <label for="period-end-seats">{copy.change.newSeats}</label>
+                <input id="period-end-seats" type="number" min="3" max={current.seats - 1} step="1" bind:value={periodEndSeats} />
+                <button type="button" class="change-button"
+                  disabled={!periodEndChecked || periodEndLoading || typeof periodEndSeats !== "number"
+                    || !Number.isInteger(periodEndSeats) || periodEndSeats < 3 || periodEndSeats >= current.seats}
+                  onclick={() => typeof periodEndSeats === "number" && schedulePeriodEnd({ kind: "seats", seats: periodEndSeats })}>{copy.periodEnd.scheduleSeats}</button>
+              {/if}
+            </div>
+          {/if}
+          <p>{copy.periodEnd.periodEnds} <time datetime={currentPeriodEnd ?? undefined}>{formatDate(currentPeriodEnd)}</time></p>
+        </section>
+      {:else}
+        <p>{copy.periodEnd.unavailable}</p>
+      {/if}
     </div>
   {/if}
 </section>
@@ -139,7 +287,15 @@
   .change-body p, .change-body dl { margin: 0; }
   .change-body dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 10px; }
   .change-body dd { margin: 0; }
-  .change-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .change-actions input { width: 78px; font: inherit; color: var(--text-1); background: var(--bg); }
+  .change-actions, .period-end-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .period-end { border-top: 1px solid var(--border); padding-top: 12px; display: grid; gap: 10px; }
+  .period-end h3 { margin: 0; font-size: 1rem; }
+  .change-actions input, .period-end-actions input { width: 78px; min-width: 0; font: inherit; color: var(--text-1); background: var(--bg); }
   .change-button { border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text-1); padding: 5px 9px; }
+  @media (max-width: 420px) {
+    .sandbox-change { margin-inline: 14px; }
+    .change-actions, .period-end-actions { align-items: stretch; }
+    .change-actions .change-button, .period-end-actions .change-button { flex: 1 1 100%; }
+    .change-actions input, .period-end-actions input { width: 100%; }
+  }
 </style>
