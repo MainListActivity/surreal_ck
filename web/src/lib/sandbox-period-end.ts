@@ -19,11 +19,6 @@ export type PeriodEndErrorKey =
   | "immediatePending"
   | "generic";
 
-export function periodEndInFlight(state: PeriodEndState, effectiveProjectionAt: string | null) {
-  return state === "pending" || state === "executing" || state === "retryable"
-    || (state === "applied" && !effectiveProjectionAt);
-}
-
 export function periodEndControls(input: {
   enabled: boolean;
   checked: boolean;
