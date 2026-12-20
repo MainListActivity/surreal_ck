@@ -426,7 +426,7 @@ export async function runPaddlePeriodEndChangeSweep({
           last_error = "provider-entitlement-superseded", updated_at = time::now()
           WHERE state = "applied" AND effective_at <= $now;
       `, { id: row.id, now: clock }).collect();
-      const [marked] = await db.query<[{ state?: string } | undefined]>(
+      const [marked] = await db.query<[string | undefined]>(
         "SELECT VALUE state FROM ONLY $id;", { id: row.id },
       ).collect();
       if (marked !== "canceled") throw new Error("paddle-period-end-superseded-marker-not-written");
@@ -439,8 +439,8 @@ export async function runPaddlePeriodEndChangeSweep({
         UPDATE $id SET state = "canceled", canceled_at = time::now(), updated_at = time::now()
           WHERE state = "applied" AND effective_at <= $now;
       `, { id: row.id, now: clock }).collect();
-      const [marked] = await db.query<[{ state?: string } | undefined]>(
-        "SELECT state FROM ONLY $id;", { id: row.id },
+      const [marked] = await db.query<[string | undefined]>(
+        "SELECT VALUE state FROM ONLY $id;", { id: row.id },
       ).collect();
       if (marked !== "canceled") throw new Error("paddle-period-end-canceled-marker-not-written");
       return;
@@ -452,7 +452,7 @@ export async function runPaddlePeriodEndChangeSweep({
       UPDATE $id SET effective_projection_at = time::now(), updated_at = time::now()
         WHERE state = "applied" AND effective_at <= $now;
     `, { id: row.id, now: clock }).collect();
-    const [marked] = await db.query<[{ effective_projection_at?: DateTime } | undefined]>(
+    const [marked] = await db.query<[DateTime | undefined]>(
       "SELECT VALUE effective_projection_at FROM ONLY $id;", { id: row.id },
     ).collect();
     if (!marked?.effective_projection_at) throw new Error("paddle-period-end-projection-marker-not-written");
