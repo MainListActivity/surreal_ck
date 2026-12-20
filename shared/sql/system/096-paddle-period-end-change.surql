@@ -13,14 +13,14 @@ DEFINE FIELD IF NOT EXISTS old_seats ON paddle_period_end_change TYPE int ASSERT
 DEFINE FIELD IF NOT EXISTS target_plan ON paddle_period_end_change TYPE string;
 DEFINE FIELD IF NOT EXISTS target_price ON paddle_period_end_change TYPE string;
 DEFINE FIELD IF NOT EXISTS target_seats ON paddle_period_end_change TYPE int ASSERT $value >= 3 AND $value <= 100;
-DEFINE FIELD IF NOT EXISTS effective_at ON paddle_period_end_change TYPE datetime;
+DEFINE FIELD IF NOT EXISTS effective_at ON paddle_period_end_change TYPE datetime;\nDEFINE FIELD IF NOT EXISTS execute_at ON paddle_period_end_change TYPE datetime;\nDEFINE FIELD IF NOT EXISTS cancel_deadline_at ON paddle_period_end_change TYPE datetime;
 DEFINE FIELD IF NOT EXISTS requested_by ON paddle_period_end_change TYPE string;
 DEFINE FIELD IF NOT EXISTS state ON paddle_period_end_change TYPE string
-  ASSERT $value INSIDE ["pending", "executing", "retryable", "applied", "canceled", "failed"];
+  ASSERT $value INSIDE ["pending", "executing", "retryable", "applied", "canceled", "failed", "missed"];
 DEFINE FIELD IF NOT EXISTS attempts ON paddle_period_end_change TYPE int ASSERT $value >= 0 AND $value <= 3;
 DEFINE FIELD IF NOT EXISTS next_attempt_at ON paddle_period_end_change TYPE option<datetime>;
 DEFINE FIELD IF NOT EXISTS last_attempt_at ON paddle_period_end_change TYPE option<datetime>;
-DEFINE FIELD IF NOT EXISTS applied_at ON paddle_period_end_change TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS applied_at ON paddle_period_end_change TYPE option<datetime>;\nDEFINE FIELD IF NOT EXISTS provider_applied_at ON paddle_period_end_change TYPE option<datetime>;
 DEFINE FIELD IF NOT EXISTS canceled_at ON paddle_period_end_change TYPE option<datetime>;
 DEFINE FIELD IF NOT EXISTS last_error ON paddle_period_end_change TYPE option<string>;
 DEFINE FIELD IF NOT EXISTS created_at ON paddle_period_end_change TYPE datetime;
