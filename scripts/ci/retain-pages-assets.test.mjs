@@ -169,3 +169,185 @@ test("no overwrite or partial import of conflicting, mutable, oversized or non-b
   assert.throws(() => mergeAssets(future, target, { now }));
   assert.equal(existsSync(join(target, "a-12345678.js")), false);
 });
+
+// ---- ENOBUFS regression, loud failure, and 72h pruning ----
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { GH_MAX_BUFFER, ghRunner, listSuccessfulRuns } from "./retain-pages-assets.mjs";
+
+const script = fileURLToPath(new URL("./retain-pages-assets.mjs", import.meta.url));
+
+function bigRunsPayload(bytes) {
+  const runs = [];
+  let size = 0;
+  for (let i = 0; size < bytes; i++) {
+    const r = { ...run, id: 1000 + i, run_attempt: 1, padding: "x".repeat(2000) };
+    runs.push(r);
+    size += JSON.stringify(r).length;
+  }
+  return JSON.stringify({ total_count: runs.length, workflow_runs: runs });
+}
+
+// Fake `gh` on PATH: serves a large runs listing and optional artifacts per scenario.
+function fakeGh(t, { runsJson, artifacts = {}, downloads = {}, failRuns = false }) {
+  const bin = temp(t);
+  const data = temp(t);
+  writeFileSync(join(data, "runs.json"), runsJson);
+  writeFileSync(join(data, "artifacts.json"), JSON.stringify(artifacts));
+  writeFileSync(join(data, "downloads.json"), JSON.stringify(downloads));
+  const impl = `#!/usr/bin/env node
+const fs = require("node:fs"); const path = require("node:path");
+const data = ${JSON.stringify(data)};
+const args = process.argv.slice(2);
+if (args[0] === "api" && args[1].includes("/runs?")) {
+  if (${failRuns}) { process.stderr.write("HTTP 502\\n"); process.exit(1); }
+  const page = Number(new URLSearchParams(args[1].split("?")[1]).get("page") || 1);
+  const body = JSON.parse(fs.readFileSync(path.join(data, "runs.json"), "utf8"));
+  process.stdout.write(JSON.stringify({ workflow_runs: page === 1 ? body.workflow_runs : [] }));
+} else if (args[0] === "api" && args[1].endsWith("/artifacts")) {
+  const id = args[1].split("/runs/")[1].split("/")[0];
+  const map = JSON.parse(fs.readFileSync(path.join(data, "artifacts.json"), "utf8"));
+  process.stdout.write(JSON.stringify({ artifacts: (map[id] || []).map(name => ({ name, expired: false })) }));
+} else if (args[0] === "run" && args[1] === "download") {
+  const id = args[2]; const dir = args[args.length - 1];
+  const map = JSON.parse(fs.readFileSync(path.join(data, "downloads.json"), "utf8"));
+  if (!map[id]) { process.stderr.write("no artifact\\n"); process.exit(1); }
+  for (const [name, content] of Object.entries(map[id])) fs.writeFileSync(path.join(dir, name), content);
+} else { process.stderr.write("unexpected gh " + args.join(" ") + "\\n"); process.exit(2); }
+`;
+  writeFileSync(join(bin, "gh"), impl);
+  chmodSync(join(bin, "gh"), 0o755);
+  return bin;
+}
+
+function runScript(t, bin, env = {}) {
+  const cwd = temp(t);
+  mkdirSync(join(cwd, "web/dist/assets"), { recursive: true });
+  writeFileSync(join(cwd, "web/dist/assets/main-new11111.js"), "new");
+  const runnerTemp = temp(t);
+  const res = spawnSync(process.execPath, [script], {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, PATH: bin + ":" + process.env.PATH, RUNNER_TEMP: runnerTemp, GITHUB_REPOSITORY: repo, SKIP_PREVIOUS_CHUNKS: "", ...env },
+  });
+  return { ...res, archive: join(runnerTemp, "app-chunks"), assets: join(cwd, "web/dist/assets") };
+}
+
+test("gh runner reads a >1.5 MiB stdout response without ENOBUFS", () => {
+  const payload = bigRunsPayload(1.6 * 1024 * 1024);
+  assert.ok(Buffer.byteLength(payload) > 1.5 * 1024 * 1024);
+  assert.ok(GH_MAX_BUFFER >= 32 * 1024 * 1024);
+  const payloadFile = join(tmpdir(), `payload-${process.pid}.json`);
+  writeFileSync(payloadFile, payload);
+  const emit = ["-e", `process.stdout.write(require("node:fs").readFileSync(${JSON.stringify(payloadFile)}, "utf8"))`];
+  // Default 1 MiB buffer fails, proving the payload size is a real regression case.
+  assert.throws(() => ghRunner(emit, { exec: (_cmd, args, opts) => {
+    const { maxBuffer: _maxBuffer, ...rest } = opts;
+    const r = spawnSync(process.execPath, args, rest);
+    if (r.error) throw r.error;
+    return r.stdout;
+  } }), error => error.code === "ENOBUFS");
+  const out = ghRunner(emit, { exec: (_cmd, args, opts) => {
+    const r = spawnSync(process.execPath, args, opts);
+    if (r.error) throw r.error;
+    return r.stdout;
+  } });
+  assert.equal(JSON.parse(out).workflow_runs.length, JSON.parse(payload).workflow_runs.length);
+});
+
+test("CLI carries forward chunks when the runs listing exceeds 1 MiB", t => {
+  const realNow = Date.now();
+  const prev = { ...run, id: 21, run_attempt: 1, created_at: new Date(realNow - HOUR).toISOString() };
+  const big = JSON.parse(bigRunsPayload(1.6 * 1024 * 1024));
+  big.workflow_runs.unshift(prev);
+  const bin = fakeGh(t, {
+    runsJson: JSON.stringify(big),
+    artifacts: { 21: ["app-chunks-1"] },
+    downloads: { 21: {
+      "Old-aaaaaaaa.js": "old",
+      [MANIFEST_FILE]: JSON.stringify({ version: 1, files: { "Old-aaaaaaaa.js": realNow - 2 * HOUR } }),
+    } },
+  });
+  assert.ok(Buffer.byteLength(JSON.stringify(big)) > 1024 * 1024);
+  const res = runScript(t, bin);
+  assert.equal(res.status, 0, res.stderr);
+  assert.doesNotMatch(res.stdout + res.stderr, /history unavailable|retention failed/);
+  assert.match(res.stdout, /Previous Web run 21 added 1 chunks/);
+  assert.equal(existsSync(join(res.assets, "Old-aaaaaaaa.js")), true);
+  const manifest = JSON.parse(readFileSync(join(res.archive, MANIFEST_FILE), "utf8"));
+  assert.equal(manifest.files["Old-aaaaaaaa.js"], realNow - 2 * HOUR);
+});
+
+test("CLI fails the deploy when history cannot be fetched", t => {
+  const bin = fakeGh(t, { runsJson: JSON.stringify({ workflow_runs: [] }), failRuns: true });
+  const res = runScript(t, bin);
+  assert.notEqual(res.status, 0);
+  assert.match(res.stderr, /::error::Web asset retention failed/);
+});
+
+test("CLI fails when a previous artifact download fails or its manifest is corrupt", t => {
+  const realNow = Date.now();
+  const prev = { ...run, id: 31, run_attempt: 1, created_at: new Date(realNow - HOUR).toISOString() };
+  const runsJson = JSON.stringify({ workflow_runs: [prev] });
+  const missing = runScript(t, fakeGh(t, { runsJson, artifacts: { 31: ["app-chunks-1"] }, downloads: {} }));
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /Unable to retain Web chunks from run 31/);
+
+  const corrupt = runScript(t, fakeGh(t, {
+    runsJson, artifacts: { 31: ["app-chunks-1"] },
+    downloads: { 31: { "Old-aaaaaaaa.js": "old", [MANIFEST_FILE]: "{not json" } },
+  }));
+  assert.notEqual(corrupt.status, 0);
+  assert.match(corrupt.stderr, /Unable to retain Web chunks from run 31/);
+
+  const none = runScript(t, fakeGh(t, { runsJson, artifacts: {}, downloads: {} }));
+  assert.notEqual(none.status, 0);
+  assert.match(none.stderr, /No chunk artifact found/);
+});
+
+test("CLI succeeds with no prior successful run in 72h, and when explicitly skipped", t => {
+  const bin = fakeGh(t, { runsJson: JSON.stringify({ workflow_runs: [] }) });
+  const res = runScript(t, bin);
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /Archived 1 Web chunks/);
+  const skipped = runScript(t, fakeGh(t, { runsJson: "{}", failRuns: true }), { SKIP_PREVIOUS_CHUNKS: "true" });
+  assert.equal(skipped.status, 0, skipped.stderr);
+});
+
+test("run listing paginates until the 72h window is covered", () => {
+  const pages = [];
+  const mk = (i, ageH) => ({ ...run, id: i, created_at: new Date(now - ageH * HOUR).toISOString() });
+  const all = listSuccessfulRuns(repo, (...args) => {
+    const page = Number(new URLSearchParams(args[1].split("?")[1]).get("page"));
+    pages.push(page);
+    if (page === 1) return JSON.stringify({ workflow_runs: Array.from({ length: 100 }, (_, i) => mk(i + 1, 1)) });
+    if (page === 2) return JSON.stringify({ workflow_runs: [...Array.from({ length: 10 }, (_, i) => mk(200 + i, 70)), mk(300, 80)] });
+    throw new Error("unexpected page");
+  }, now);
+  assert.deepEqual(pages, [1, 2]);
+  assert.equal(all.length, 111);
+});
+
+test(">72h chunks are pruned from the published directory and from the next manifest", t => {
+  const target = temp(t);
+  writeFileSync(join(target, "main-new11111.js"), "new");
+  const src = temp(t);
+  writeFileSync(join(src, "Keep-aaaaaaaa.js"), "keep");
+  writeFileSync(join(src, "Edge-bbbbbbbb.js"), "edge");
+  writeFileSync(join(src, "Gone-cccccccc.js"), "gone");
+  writeFileSync(join(src, MANIFEST_FILE), JSON.stringify({ version: 1, files: {
+    "Keep-aaaaaaaa.js": now - 71 * HOUR,
+    "Edge-bbbbbbbb.js": now - RETENTION_MS,
+    "Gone-cccccccc.js": now - RETENTION_MS - 1,
+  } }));
+  const timestamps = seedCurrentBuild(target, now);
+  const res = mergeAssets(src, target, { now, timestamps });
+  assert.equal(res.expired, 1);
+  assert.deepEqual(readdirSync(target).sort(), ["Edge-bbbbbbbb.js", "Keep-aaaaaaaa.js", "main-new11111.js"]);
+  const archiveDir = temp(t);
+  writeArchive(target, archiveDir, timestamps, now);
+  assert.deepEqual(readdirSync(archiveDir).sort(), ["Edge-bbbbbbbb.js", "Keep-aaaaaaaa.js", "main-new11111.js", MANIFEST_FILE]);
+  const manifest = JSON.parse(readFileSync(join(archiveDir, MANIFEST_FILE), "utf8"));
+  assert.equal("Gone-cccccccc.js" in manifest.files, false);
+});

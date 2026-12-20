@@ -15,6 +15,10 @@ export const MAX_RETAINED_BYTES = 100 * 1024 * 1024;
 export const MAX_SINGLE_FILE_BYTES = 25 * 1024 * 1024;
 export const MAX_LEGACY_RUNS = 30;
 export const MANIFEST_FILE = "manifest.json";
+// Node's execFileSync defaults to a 1 MiB stdout buffer; 100 workflow runs already exceed it (ENOBUFS).
+export const GH_MAX_BUFFER = 32 * 1024 * 1024;
+export const RUNS_PER_PAGE = 100;
+export const MAX_RUN_PAGES = 10;
 export const CHUNK_PATTERN = /^[\w.-]+-[\w-]{8}\.(?:js|css)$/;
 
 function readManifest(directory, now) {
@@ -136,6 +140,37 @@ export function trustedRuns(runs, repo, now = Date.now(), retentionMs = RETENTIO
     .slice(0, MAX_LEGACY_RUNS);
 }
 
+export function ghRunner(args, options = {}) {
+  const { deadline = Infinity, exec = execFileSync } = options;
+  if (Date.now() >= deadline) throw new Error("history deadline");
+  return exec("gh", args, {
+    timeout: 15_000,
+    encoding: "utf8",
+    maxBuffer: GH_MAX_BUFFER,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+// Only the fields trustedRuns() inspects, so each page stays far below any buffer limit.
+const RUN_FIELDS = "{workflow_runs: [.workflow_runs[] | {id, run_attempt, path, event, conclusion, "
+  + "head_branch, created_at, repository: {full_name: .repository.full_name}, "
+  + "head_repository: {full_name: .head_repository.full_name}}]}";
+
+export function listSuccessfulRuns(repo, gh, now = Date.now(), retentionMs = RETENTION_MS) {
+  const all = [];
+  for (let page = 1; page <= MAX_RUN_PAGES; page++) {
+    const body = gh("api", "repos/" + repo + "/actions/workflows/deploy-production.yml/runs?branch=main&status=success"
+      + "&per_page=" + RUNS_PER_PAGE + "&page=" + page, "--jq", RUN_FIELDS);
+    const runs = JSON.parse(body).workflow_runs;
+    if (!Array.isArray(runs)) throw new Error("unexpected workflow runs response");
+    all.push(...runs);
+    // Runs are newest first: stop once this page reaches past the 72h window or is the last page.
+    const oldest = runs.length ? Date.parse(runs.at(-1).created_at) : NaN;
+    if (runs.length < RUNS_PER_PAGE || !(oldest >= now - retentionMs)) return all;
+  }
+  throw new Error("workflow run history exceeds " + MAX_RUN_PAGES + " pages within the retention window");
+}
+
 export function retain(target, repo, gh, options = {}) {
   const {
     now = Date.now(),
@@ -145,11 +180,13 @@ export function retain(target, repo, gh, options = {}) {
     maxFileBytes = MAX_SINGLE_FILE_BYTES,
     timestamps = seedCurrentBuild(target, now),
   } = options;
-  const runs = gh("api", "repos/" + repo + "/actions/workflows/deploy-production.yml/runs?branch=main&status=success&per_page=100");
+  const runs = listSuccessfulRuns(repo, gh, now, retentionMs);
   let totalAdded = 0;
   let totalExpired = 0;
   let totalEvicted = 0;
-  for (const run of trustedRuns(JSON.parse(runs).workflow_runs, repo, now, retentionMs)) {
+  const candidates = trustedRuns(runs, repo, now, retentionMs);
+  let restored = false;
+  for (const run of candidates) {
     const prefix = "repos/" + repo + "/actions/runs/" + run.id;
     const name = "app-chunks-" + run.run_attempt;
     const dir = mkdtempSync(join(tmpdir(), "app-chunks-"));
@@ -168,15 +205,20 @@ export function retain(target, repo, gh, options = {}) {
         "Previous Web run %d added %d chunks (expired=%d, evicted=%d, manifest=%s)",
         run.id, result.added, result.expired, result.evictedByCap, result.hasManifest,
       );
+      restored = true;
       // A manifest-bearing artifact already carries the rolling 72h window up to that run.
       if (result.hasManifest) break;
-    } catch {
-      console.warn("::warning::Unable to retain Web chunks from run " + run.id);
+    } catch (error) {
+      // Fail the deploy: continuing would publish without the previous chunks.
+      throw new Error("Unable to retain Web chunks from run " + run.id + ": " + (error?.message ?? error), { cause: error });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   }
-  return { added: totalAdded, expired: totalExpired, evictedByCap: totalEvicted, timestamps };
+  if (candidates.length > 0 && !restored) {
+    throw new Error("No chunk artifact found in " + candidates.length + " successful production run(s) within 72h");
+  }
+  return { added: totalAdded, expired: totalExpired, evictedByCap: totalEvicted, timestamps, candidates: candidates.length };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -185,15 +227,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const archive = join(process.env.RUNNER_TEMP, "app-chunks");
   const timestamps = seedCurrentBuild(assets, now);
   if (process.env.SKIP_PREVIOUS_CHUNKS !== "true") {
+    const deadline = Date.now() + 90_000;
     try {
-      const deadline = Date.now() + 90_000;
-      retain(assets, process.env.GITHUB_REPOSITORY, (...args) => {
-        if (Date.now() >= deadline) throw new Error("history deadline");
-        return execFileSync("gh", args, { timeout: 15_000, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-      }, { now, timestamps });
-    } catch {
-      // History service failure must not strand an already activated origin.
-      console.warn("::warning::Web asset history unavailable");
+      const result = retain(assets, process.env.GITHUB_REPOSITORY,
+        (...args) => ghRunner(args, { deadline }), { now, timestamps });
+      console.log("Retained %d previous Web chunks from %d candidate run(s) (expired=%d, evicted=%d)",
+        result.added, result.candidates, result.expired, result.evictedByCap);
+    } catch (error) {
+      // Retention failure must fail the deploy instead of silently publishing without old chunks.
+      console.error("::error::Web asset retention failed: " + (error?.message ?? error));
+      if (error?.stderr) console.error(String(error.stderr).trim());
+      process.exitCode = 1;
     }
   }
   const archived = writeArchive(assets, archive, timestamps, now);
