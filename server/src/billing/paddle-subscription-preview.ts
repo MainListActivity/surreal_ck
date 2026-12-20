@@ -20,7 +20,7 @@ const price = z.object({
   quantity: z.object({ minimum: z.int().positive(), maximum: z.int().positive() }),
 });
 const subscriptionProof = z.object({
-  customer_id: custId, status: z.literal("active"), collection_mode: z.literal("automatic"),
+  customer_id: custId, status: z.enum(["active", "past_due", "paused", "canceled", "trialing"]), collection_mode: z.literal("automatic"),
   currency_code: z.literal("USD"), updated_at: instant, next_billed_at: instant,
   scheduled_change: z.null(),
   current_billing_period: z.object({ starts_at: instant, ends_at: instant }),
@@ -58,18 +58,15 @@ const quoteMismatch = () => new HttpError(409, "paddle-change-preview-mismatch",
 function validateSubscriptionProof(
   row: z.infer<typeof subscriptionProof>,
   scope: SandboxPaddleScope,
-  allowPeriodBoundary = false,
 ) {
   if (row.customer_id !== scope.customerId) throw notEligible();
+  if (row.status === "past_due") throw new HttpError(409, "paddle-change-past-due", "Paddle 订阅处于逾期状态，未执行期末变更。");
+  if (row.status !== "active") throw notEligible();
   const now = scope.now.getTime();
   const start = Date.parse(row.current_billing_period.starts_at);
   const end = Date.parse(row.current_billing_period.ends_at);
   const next = Date.parse(row.next_billed_at);
-  const boundaryGraceMs = 10 * 60 * 1_000;
-  if (!Number.isFinite(now) || start > now
-    || (allowPeriodBoundary
-      ? end < now - boundaryGraceMs || next < now - boundaryGraceMs
-      : end <= now || next - now <= 30 * 60 * 1_000)) throw notEligible();
+  if (!Number.isFinite(now) || start > now || end <= now || next - now <= 30 * 60 * 1_000) throw notEligible();
   const accepted = checkPaddleLivePrice(row, "subscription", false, false);
   if (!accepted.price) throw notEligible();
   return accepted.price;
@@ -78,10 +75,9 @@ function validateSubscriptionProof(
 function validateSubscription(
   row: z.infer<typeof subscription>,
   scope: SandboxPaddleScope,
-  allowPeriodBoundary = false,
 ) {
   if (row.id !== scope.subId) throw notEligible();
-  return validateSubscriptionProof(row, scope, allowPeriodBoundary);
+  return validateSubscriptionProof(row, scope);
 }
 
 export type ApplyOutcome = "accepted" | "payment_declined" | "permission_denied" | "unknown";
@@ -140,18 +136,6 @@ export function createSandboxSubscriptionClient({
       ]);
       if (owner.id !== scope.customerId || owner.email.toLowerCase() !== scope.verifiedQaEmail) throw notEligible();
       const accepted = validateSubscription(row, scope);
-      return { planCode: accepted.planCode, priceId: accepted.priceId, seats: accepted.quantity,
-        providerRevision: row.updated_at, nextBilledAt: row.next_billed_at };
-    },
-    /** Boundary read used only by the server-owned end-of-period sweep; it never serves a user request. */
-    async readPeriodEnd(scope: SandboxPaddleScope): Promise<SandboxPaddleSnapshot> {
-      assertScope(scope);
-      const [row, owner] = await Promise.all([
-        request("/subscriptions", scope.subId, scope.signal, subscription),
-        request("/customers", scope.customerId, scope.signal, customer),
-      ]);
-      if (owner.id !== scope.customerId || owner.email.toLowerCase() !== scope.verifiedQaEmail) throw notEligible();
-      const accepted = validateSubscription(row, scope, true);
       return { planCode: accepted.planCode, priceId: accepted.priceId, seats: accepted.quantity,
         providerRevision: row.updated_at, nextBilledAt: row.next_billed_at };
     },
@@ -244,7 +228,38 @@ export function createSandboxSubscriptionClient({
         if (response.status !== 200) return "unknown";
         const parsed = z.object({ data: subscription }).safeParse(body);
         if (!parsed.success) return "unknown";
-        const accepted = validateSubscription(parsed.data.data, scope, true);
+        const accepted = validateSubscription(parsed.data.data, scope);
+        return accepted.priceId === target.priceId && accepted.planCode === target.planCode && accepted.quantity === target.seats
+          ? "accepted" : "unknown";
+      } catch {
+        return "unknown";
+      }
+    },
+    /** Restore a period-end reduction before the cancellation deadline, then require a strict provider readback. */
+    async restorePeriodEnd(scope: SandboxPaddleScope, current: SandboxPaddleSnapshot, target: SandboxPaddleTarget): Promise<ApplyOutcome> {
+      assertScope(scope);
+      const sameInterval = target.planCode.endsWith("_monthly") === current.planCode.endsWith("_monthly");
+      if (!sameInterval || !Number.isInteger(target.seats) || target.seats < 3 || target.seats > 100
+        || !priceId.safeParse(target.priceId).success || target.proration !== "do_not_bill") return "permission_denied";
+      const url = new URL("/subscriptions/" + scope.subId, PADDLE_API_ORIGINS.sandbox);
+      try {
+        const response = await fetcher(url, {
+          method: "PATCH",
+          headers: { Authorization: `Bearer ${apiKey}`, "Paddle-Version": "1", "Content-Type": "application/json" },
+          redirect: "error", signal: AbortSignal.timeout(14_000),
+          body: JSON.stringify(immediateChangeBody(target)),
+        });
+        if (response.status === 401 || response.status === 403) return "permission_denied";
+        const body = await response.json().catch(() => undefined);
+        if (response.status === 400) {
+          const code = z.object({ error: z.object({ type: z.literal("request_error"), code: z.string() }) })
+            .safeParse(body).data?.error.code;
+          if (code === "subscription_payment_declined" || code === "subscription_missing_payment_method_cannot_update") return "payment_declined";
+        }
+        if (response.status !== 200) return "unknown";
+        const parsed = z.object({ data: subscription }).safeParse(body);
+        if (!parsed.success) return "unknown";
+        const accepted = validateSubscription(parsed.data.data, scope);
         return accepted.priceId === target.priceId && accepted.planCode === target.planCode && accepted.quantity === target.seats
           ? "accepted" : "unknown";
       } catch {
