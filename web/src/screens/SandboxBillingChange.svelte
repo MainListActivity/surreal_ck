@@ -43,10 +43,9 @@
   let periodEndNeedsRefresh = $state(false);
   let periodEndDraft = $state<SandboxPeriodEndRequest | null>(null);
 
-  const periodEndInFlight = $derived(periodEndChange?.inFlight === true);
   const periodEndAvailability = $derived(periodEndControls({
     enabled: periodEndEnabled, checked: periodEndChecked, needsRefresh: periodEndNeedsRefresh,
-    inFlight: periodEndInFlight, cancelable: periodEndChange?.cancelable === true,
+    inFlight: periodEndChange?.inFlight === true, cancelable: periodEndChange?.cancelable === true,
   }));
   const periodEndUnverified = $derived(periodEndAvailability.unverified);
   const canPrepare = $derived(current && !loading && !quote && !periodEndUnverified && !periodEndLoading
@@ -139,7 +138,7 @@
   }
 
   async function schedulePeriodEnd(request: SandboxPeriodEndRequest) {
-    if (!periodEndEnabled || periodEndLoading || !periodEndChecked || periodEndInFlight) return;
+    if (!periodEndEnabled || periodEndLoading || !periodEndChecked || periodEndChange?.inFlight === true) return;
     periodEndLoading = true;
     periodEndErrorCode = null;
     periodEndNeedsRefresh = false;
@@ -292,7 +291,7 @@
                 <button type="button" class="change-button" onclick={clearPeriodEndDraft} disabled={periodEndLoading}>{copy.periodEnd.back}</button>
               </div>
             </div>
-          {:else if periodEndInFlight && periodEndChange?.state}
+          {:else if periodEndChange?.inFlight === true && periodEndChange.state}
             <p role="status">{periodEndStateCopy(periodEndChange.state)}</p>
             <dl aria-label={copy.periodEnd.target}>
               <dt>{copy.periodEnd.target}</dt>
