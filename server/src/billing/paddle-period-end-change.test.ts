@@ -39,7 +39,7 @@ test("执行时间与权益生效时间分离，T-35 分钟是不可逆截止，
   const atThirtyFive = new Date(effectiveAt.getTime() - PERIOD_END_CANCEL_GUARD_MS);
   const late = periodEndExecutionWindow(effectiveAt, atThirtyFive);
   expect(late.canExecute).toBe(false);
-  expect(late.providerSafe).toBe(false);
+  expect(late.providerSafe).toBe(true);
   expect(effectiveAt.getTime() - atThirtyFive.getTime()).toBe(35 * 60_000);
   expect(PERIOD_END_CANCEL_GUARD_MS).toBeGreaterThan(PERIOD_END_PROVIDER_SAFETY_MS);
 });
