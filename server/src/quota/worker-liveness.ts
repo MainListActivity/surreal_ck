@@ -104,6 +104,23 @@ export function recordWorkerLoopTimeout(loop: string): void {
   stats.timeouts += 1;
 }
 
+/**
+ * 记录一次软看门狗超时告警：递增 timeouts/consecutiveErrors 让 /health 暴露失活，
+ * 但保持 inflight = true，直到该轮次真正结束才由 endWorkerLoopTick 释放。
+ */
+export function markWorkerLoopTickTimeout(
+  loop: string,
+  error: unknown,
+  seq?: number,
+): void {
+  const stats = registry.get(loop);
+  if (!stats || (seq !== undefined && seq !== stats.ticks)) return;
+  stats.timeouts += 1;
+  stats.consecutiveErrors += 1;
+  stats.lastError = error instanceof Error ? error.name : String(typeof error);
+  stats.lastErrorAt = Date.now();
+}
+
 function describeAge(at: number | null, now: number): number | null {
   return at === null ? null : Math.max(0, (now - at) / 1000);
 }

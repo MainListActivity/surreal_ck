@@ -9,7 +9,7 @@ import { QuotaReconciler } from "./reconciler";
 import {
   beginWorkerLoopTick,
   endWorkerLoopTick,
-  recordWorkerLoopTimeout,
+  markWorkerLoopTickTimeout,
   registerWorkerLoop,
   skipWorkerLoopTick,
 } from "./worker-liveness";
@@ -342,19 +342,24 @@ export function quotaLoopErrorBackoffMs(
 export function startQuotaLoop(input: Readonly<{
   /** 环路名：liveness 记账与 /health 暴露的稳定标识。 */
   name: string;
-  runOnce(): Promise<unknown>;
+  /** 单轮任务；接收当前轮次的 AbortSignal，供支持取消的 I/O 在硬超时时主动退出。 */
+  runOnce(signal: AbortSignal): Promise<unknown>;
   intervalMs: number;
   /** 首个 tick 的相位偏移；之后仍按 intervalMs 调度。 */
   startOffsetMs?: number;
   /** 首个 tick 额外延迟的随机上界（不含），只取样一次。 */
   startJitterMs?: number;
-  /** 单次 runOnce 看门狗超时；挂起的查询按错误记账，环路继续心跳。 */
+  /** 单次 runOnce 软看门狗超时：只告警记账，不提前放行下一轮以免重叠。 */
   tickTimeoutMs?: number;
+  /** 单次 runOnce 硬取消超时（默认 tickTimeoutMs * 3；传 0 或 Infinity 关闭）。 */
+  abortTimeoutMs?: number;
   setInterval?: (handler: () => void, ms: number) => unknown;
   clearInterval?: (handle: unknown) => void;
   setTimeout?: (handler: () => void, ms: number) => unknown;
   clearTimeout?: (handle: unknown) => void;
   onError?: (error: unknown) => void;
+  /** 硬取消触发回调（仍等待原轮次真正结束后才允许下一轮）。 */
+  onAbort?: (error: Error) => void;
   /** runOnce 正常落地（含 idle）后回调：持久化成功心跳。 */
   onSuccess?: () => void;
   /** 测试注入：时钟与随机源（启动抖动及错误退避用）。 */
@@ -363,11 +368,18 @@ export function startQuotaLoop(input: Readonly<{
 }>): QuotaLoopHandle {
   registerWorkerLoop(input.name, input.intervalMs);
   const tickTimeoutMs = input.tickTimeoutMs ?? DEFAULT_TICK_TIMEOUT_MS;
+  const abortTimeoutMs = input.abortTimeoutMs ?? tickTimeoutMs * 3;
   const now = input.now ?? Date.now;
   const random = input.random ?? Math.random;
+  const setTimeoutFn = input.setTimeout ?? setTimeout;
+  const clearTimeoutFn =
+    input.clearTimeout
+    ?? ((handle) => clearTimeout(handle as Parameters<typeof clearTimeout>[0]));
+  let stopped = false;
   let inflight = false;
   let consecutiveFailures = 0;
   let notBefore = 0;
+  let clearActiveTickTimers: (() => void) | undefined;
 
   const settle = (failed: boolean) => {
     if (!failed) {
@@ -380,7 +392,8 @@ export function startQuotaLoop(input: Readonly<{
   };
 
   const runTick = () => {
-    // 防重入：上一 tick 未落地（含挂起查询）时不叠加新查询，避免请求堆积。
+    if (stopped) return;
+    // 严格防重入：上一 tick 真正落地前不启动下一轮，避免超时后重叠运行。
     if (inflight) {
       skipWorkerLoopTick(input.name);
       return;
@@ -392,43 +405,76 @@ export function startQuotaLoop(input: Readonly<{
     }
     inflight = true;
     const seq = beginWorkerLoopTick(input.name);
-    const started = Promise.resolve(input.runOnce());
-    let watchdogTimer: ReturnType<typeof setTimeout> | undefined;
-    const watchdog = new Promise<never>((_, reject) => {
-      watchdogTimer = setTimeout(
-        () => reject(new Error("quota_loop_tick_timeout")),
-        tickTimeoutMs,
-      );
-    });
-    void Promise.race([started, watchdog])
-      .catch((error) => {
-        if (
-          error instanceof Error
-          && error.message === "quota_loop_tick_timeout"
-        ) {
-          recordWorkerLoopTimeout(input.name);
-          // 挂起的 tick 按超时结算：失活可见，环路自身继续推进。
-          endWorkerLoopTick(input.name, error, seq);
-        }
-        throw error;
-      })
-      .then(
-        () => settle(false),
-        (error) => {
-          settle(true);
-          input.onError?.(error);
-        },
-      )
-      .finally(() => {
-        inflight = false;
-        if (watchdogTimer) clearTimeout(watchdogTimer);
-      });
+    const tickAbort = new AbortController();
+    let settled = false;
+    let watchdogTimer: unknown;
+    let abortTimer: unknown;
+
+    const clearTimers = () => {
+      if (watchdogTimer !== undefined) {
+        clearTimeoutFn(watchdogTimer);
+        watchdogTimer = undefined;
+      }
+      if (abortTimer !== undefined) {
+        clearTimeoutFn(abortTimer);
+        abortTimer = undefined;
+      }
+    };
+    clearActiveTickTimers = clearTimers;
+
+    const scheduleWatchdog = () => {
+      if (stopped || settled || !(tickTimeoutMs > 0 && Number.isFinite(tickTimeoutMs))) return;
+      watchdogTimer = setTimeoutFn(() => {
+        watchdogTimer = undefined;
+        if (stopped || settled) return;
+        const timeoutError = new Error("quota_loop_tick_timeout");
+        // 仅告警与标记失活，绝不提前清 inflight。
+        markWorkerLoopTickTimeout(input.name, timeoutError, seq);
+        input.onError?.(timeoutError);
+        scheduleWatchdog();
+      }, tickTimeoutMs);
+    };
+    scheduleWatchdog();
+
+    if (abortTimeoutMs > 0 && Number.isFinite(abortTimeoutMs)) {
+      abortTimer = setTimeoutFn(() => {
+        abortTimer = undefined;
+        if (stopped || settled) return;
+        const abortError = new Error("quota_loop_tick_aborted");
+        tickAbort.abort(abortError);
+        input.onAbort?.(abortError);
+        input.onError?.(abortError);
+      }, abortTimeoutMs);
+    }
+
+    let started: Promise<unknown>;
+    try {
+      started = Promise.resolve(input.runOnce(tickAbort.signal));
+    } catch (error) {
+      started = Promise.reject(error);
+    }
+
     void started
-      .then(() => {
-        endWorkerLoopTick(input.name, undefined, seq);
-        input.onSuccess?.();
-      })
-      .catch((error) => endWorkerLoopTick(input.name, error, seq));
+      .then(
+        () => {
+          settled = true;
+          clearTimers();
+          if (clearActiveTickTimers === clearTimers) clearActiveTickTimers = undefined;
+          inflight = false;
+          endWorkerLoopTick(input.name, undefined, seq);
+          settle(false);
+          if (!stopped) input.onSuccess?.();
+        },
+        (error) => {
+          settled = true;
+          clearTimers();
+          if (clearActiveTickTimers === clearTimers) clearActiveTickTimers = undefined;
+          inflight = false;
+          endWorkerLoopTick(input.name, error, seq);
+          settle(true);
+          if (!stopped) input.onError?.(error);
+        },
+      );
   };
   const setIntervalFn =
     input.setInterval ?? ((handler, milliseconds) => setInterval(handler, milliseconds));
@@ -445,14 +491,17 @@ export function startQuotaLoop(input: Readonly<{
   const startDelayMs = (input.startOffsetMs ?? 0)
     + (startJitterMs > 0 ? Math.floor(random() * startJitterMs) : 0);
   if (startDelayMs > 0) {
-    const setTimeoutFn = input.setTimeout ?? setTimeout;
-    const clearTimeoutFn =
-      input.clearTimeout
-      ?? ((handle) => clearTimeout(handle as Parameters<typeof clearTimeout>[0]));
     const timer = setTimeoutFn(start, startDelayMs);
     cancelScheduledTick = () => clearTimeoutFn(timer);
   } else {
     start();
   }
-  return Object.freeze({ stop: () => cancelScheduledTick() });
+  return Object.freeze({
+    stop: () => {
+      stopped = true;
+      cancelScheduledTick();
+      clearActiveTickTimers?.();
+      clearActiveTickTimers = undefined;
+    },
+  });
 }
