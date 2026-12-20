@@ -12,7 +12,6 @@ import {
 import { recurringHostedPrices } from "./paddle-live-payment";
 import { PaddleEventWorker } from "./paddle-event-worker";
 import { createSandboxSubscriptionChanges } from "./paddle-subscription-change";
-import { authorizeSandboxSubscriptionChange } from "./paddle-subscription-change-scope";
 import type { PaddleFetcher } from "./paddle-api";
 import type { OpsAlert } from "../ops-alert/ops-alert";
 
