@@ -19,7 +19,7 @@ function parseUsd(display: string): number {
 }
 
 function parseAnnualUsd(display: string): number {
-  const matches = display.match(/\$[\\d,]+(?:\\.\\d+)?/gu) ?? [];
+  const matches = display.match(/\$[\d,]+(?:\.\d+)?/gu) ?? [];
   return parseUsd(matches.at(-1) ?? display);
 }
 
