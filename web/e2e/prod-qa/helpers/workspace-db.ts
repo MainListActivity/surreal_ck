@@ -1,6 +1,6 @@
 // prod-qa 数据库直连辅助：先进入目标工作区并等待目标库票据，再严格按 connect -> authenticate -> use 建连。
 import type { Page } from "@playwright/test";
-import { StringRecordId, Surreal } from "surrealdb";
+import { RecordId, Surreal } from "surrealdb";
 import { extractWorkspaceSlugFromUrl, formatRecordId, isSafeEntityTableName, isSafeWorkbookId } from "./claims-import";
 
 export interface SurrealDbLike {
@@ -169,10 +169,11 @@ export async function openAuthenticatedWorkspaceDb<T extends SurrealDbLike = Sur
 }
 
 export async function deleteWorkbookExact(db: SurrealDbLike, workbookId: string): Promise<void> {
-  if (!isSafeWorkbookId(workbookId)) {
+  const normalizedId = formatRecordId(workbookId);
+  if (!isSafeWorkbookId(normalizedId)) {
     throw new Error(`非法工作簿 ID 格式：${workbookId}`);
   }
-  const workbookRecordId = new StringRecordId(workbookId);
+  const workbookRecordId = new RecordId("workbook", normalizedId.slice("workbook:".length));
   const [sheetRows] = await db.query<[Array<{ id?: unknown; table_name?: unknown }>]>(
     "SELECT id, table_name FROM sheet WHERE workbook = $workbookId;",
     { workbookId: workbookRecordId },

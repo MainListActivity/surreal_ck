@@ -1,14 +1,17 @@
 // fixture 自检：claims-vertical-573 受保护工作区拦截、URL 解析、精确工作簿 ID 归属与失败清理保证。
 import { expect, test } from "@playwright/test";
+import { RecordId } from "surrealdb";
 import {
   extractWorkbookIdFromUrl,
   extractWorkspaceSlugFromUrl,
+  formatRecordId,
   isProtectedMonitorWorkspace,
   isSafeEntityTableName,
   resolveExactCreatedWorkbookId,
 } from "../helpers/claims-import";
 import { QaCleanup } from "../helpers/roles";
 import {
+  deleteWorkbookExact,
   openAuthenticatedWorkspaceDb,
   type SurrealDbLike,
   verifyOneOffCleanupPostcondition,
@@ -254,4 +257,51 @@ test("fixture: 一次性清理前后核对严格校验 ID、名称与其余工�
     targetWorkbookId: "workbook:9e2164216dbf538d",
     othersBefore,
   })).toThrow(/快照发生变化/);
+});
+
+test("fixture: 真实 SurrealDB RecordId 角括号序列化可正常规范化并用于精确删除", async () => {
+  const targetRid = new RecordId("workbook", "9e2164216dbf538d");
+  expect(targetRid.toString()).toBe("workbook:⟨9e2164216dbf538d⟩");
+  expect(formatRecordId(targetRid)).toBe("workbook:9e2164216dbf538d");
+  expect(formatRecordId("workbook:`9e2164216dbf538d`")).toBe("workbook:9e2164216dbf538d");
+  expect(extractWorkbookIdFromUrl("https://l.maplayer.top/w/demo/wb/workbook%3A%E2%9F%A89e2164216dbf538d%E2%9F%A9")).toBe("workbook:9e2164216dbf538d");
+
+  const { target, othersBefore } = verifyOneOffCleanupPrecondition({
+    workbooks: [
+      { id: new RecordId("workbook", "keep_a"), name: "Monitor A" },
+      { id: new RecordId("workbook", "keep_b"), name: "Monitor B" },
+      { id: targetRid, name: "qa-claims-fixture" },
+    ],
+    sheets: [
+      { id: new RecordId("sheet", "s1"), workbook: targetRid, table_name: "ent_t1" },
+    ],
+    targetWorkbookId: "workbook:9e2164216dbf538d",
+    targetWorkbookName: "qa-claims-fixture",
+    expectedOtherCount: 2,
+  });
+  expect(target.id).toBe("workbook:9e2164216dbf538d");
+  expect(target.sheets).toEqual([{ id: "sheet:s1", tableName: "ent_t1" }]);
+  expect(othersBefore.map((w) => w.id)).toEqual(["workbook:keep_a", "workbook:keep_b"]);
+
+  const boundIds: unknown[] = [];
+  const fakeDb: SurrealDbLike = {
+    async connect() {},
+    async authenticate() {},
+    async use() {},
+    async close() {},
+    async query<T extends unknown[] = unknown[]>(sql: string, bindings?: Record<string, unknown>) {
+      if (bindings && "workbookId" in bindings) boundIds.push(bindings.workbookId);
+      if (sql.includes("FROM sheet WHERE")) return [[{ id: new RecordId("sheet", "s1"), table_name: "ent_t1" }]] as unknown as T;
+      if (sql.includes("SELECT id FROM $workbookId")) return [[]] as unknown as T;
+      return [[]] as unknown as T;
+    },
+  };
+  await deleteWorkbookExact(fakeDb, "workbook:9e2164216dbf538d");
+  expect(boundIds.length).toBeGreaterThanOrEqual(4);
+  for (const bound of boundIds) {
+    expect(bound).toBeInstanceOf(RecordId);
+    const rid = bound as RecordId;
+    expect(rid.table.name).toBe("workbook");
+    expect(rid.id).toBe("9e2164216dbf538d");
+  }
 });

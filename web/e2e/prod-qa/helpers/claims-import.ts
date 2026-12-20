@@ -4,6 +4,7 @@ export const PROTECTED_MONITOR_WORKSPACES: ReadonlySet<string> = new Set([
 ]);
 
 const WORKBOOK_ID_RE = /^workbook:[A-Za-z0-9_]+$/;
+const QUOTED_SIMPLE_RECORD_ID_RE = /^([A-Za-z0-9_]+):(?:⟨([A-Za-z0-9_]+)⟩|`([A-Za-z0-9_]+)`)$/u;
 const ENTITY_TABLE_RE = /^ent_[A-Za-z0-9_]+$/;
 
 export function isProtectedMonitorWorkspace(slug: string | null | undefined): boolean {
@@ -42,7 +43,8 @@ export function extractWorkbookIdFromUrl(rawUrl: string): string | null {
   } catch {
     return null;
   }
-  return WORKBOOK_ID_RE.test(decoded) ? decoded : null;
+  const normalized = formatRecordId(decoded);
+  return WORKBOOK_ID_RE.test(normalized) ? normalized : null;
 }
 
 export function isSafeWorkbookId(value: string): boolean {
@@ -54,11 +56,14 @@ export function isSafeEntityTableName(value: string): boolean {
 }
 
 export function formatRecordId(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (value && typeof value === "object" && "toString" in value && typeof value.toString === "function") {
-    return value.toString();
+  let raw = "";
+  if (typeof value === "string") raw = value;
+  else if (value && typeof value === "object" && "toString" in value && typeof value.toString === "function") {
+    raw = value.toString();
   }
-  return "";
+  const match = QUOTED_SIMPLE_RECORD_ID_RE.exec(raw);
+  if (!match) return raw;
+  return `${match[1]}:${match[2] ?? match[3]}`;
 }
 
 /**
