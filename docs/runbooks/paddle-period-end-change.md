@@ -13,6 +13,25 @@
 - 生效前 35 分钟仍可撤回。尚未执行时只取消本地 pending；若 Paddle 已提前改成目标，则先 PATCH 回旧套餐/席位、再严格读回旧状态，确认后才标记 `canceled`。撤回遇到未知结果保持原状态并告警/返回可重试错误。硬截止后不可撤回，不能通过恢复 PATCH 绕过。
 - 权益的最终切换时间是 `effective_at`，不是执行时间。回执/状态接口同时返回 `executeAt`、`effectiveAt`、`cancelDeadlineAt`、`providerAppliedAt` 及真实状态。
 
+## 收尾状态与人工处理
+
+执行器和回调可能在不同顺序到达，以下状态是终态语义，不能只按“是否有目标套餐”推断：
+
+- **`superseded`（已被其他授权取代）**：重新读取权益项发现该项已不再归属此 Paddle 订阅（例如转为人工/合同授权或更换付款方）。不写目标套餐、不设置 `effective_projection_at`，也不重试或发 critical。记录取代原因和当前授权来源；人工对账目录中的订阅、权益项来源及当前授权后即可关闭记录。
+- **`canceled`（已取消）**：在执行或生效前订阅/计划被取消或暂停，且权益项已结束。正常收尾，不写目标套餐、不设置 `effective_projection_at`，不因 item-missing 发 critical。人工只需核对 Paddle 的取消/暂停状态、取消时间和本地权益终止时间，确认没有遗留 pending/executing 后关闭记录。
+- **`review_required`（需要人工复核）**：真实的投影或读回无法判定安全结果，例如 provider 状态不一致、读回缺失或归属无法可靠确认。禁止写目标套餐/席位，禁止设置 `effective_projection_at`，保留记录和告警供人工处理；不得自动把它改成 `failed` 或继续重试掩盖不确定性。人工按订阅号核对 Paddle 当前 items/status/付款状态、权益项 source/active、事件 ID 顺序及本地 pending 记录，确认安全后由人工决定补投影、撤销或结束。
+- **`failed` / `missed`**：分别表示重试耗尽/执行失败或错过安全窗口。两者均不得声称已降档；保留当前权益，人工按同样的 Paddle 读回与本地权益对账。只有确认供应商和本地状态一致后才能关闭告警，不能直接重放未知结果的写请求。
+
+### 告警对账
+
+每条告警应能用订阅号、变更记录 ID 和时间窗口关联到一条本地记录。人工处理顺序：
+
+1. 读取该订阅的 Paddle `status`、`items`、`next_billed_at`、相关 webhook/event ID，并读取本地 pending/effective projection 与权益项 `source`、状态、席位。
+2. 先判定是否已被其他授权取代或已取消；对应 `superseded`/`canceled` 正常收尾，不重复告警。
+3. 若仍归属本订阅且 provider 已切换，核对本地权益是否应等到 `effective_at`；若读回不确定，保持 `review_required`，不得写目标或完成标记。
+4. 记录处理结论、读回时间和事件 ID。只有读回证明 provider、本地权益与变更状态一致后，才关闭原告警。
+5. 检查同一变更是否已有相同签名告警；重试、重复 webhook 或重复 sweep 不应制造新的告警。对账结果应保留“告警数、变更数、未闭环数”，未闭环项继续人工跟进。
+
 ## QA 范围
 
 通过 `PADDLE_SANDBOX_CHANGE_QA_SCOPE=<subject>:<workspace-slug>` 打开单个 QA 工作区，环境必须是 sandbox、邮箱必须是已验证的 `@qa.maplayer.top`，且账号不能是受保护夹具。时间注入只能放在测试依赖（`now`）中，生产启动没有时间注入或测试后门。
