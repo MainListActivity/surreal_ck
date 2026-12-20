@@ -108,7 +108,7 @@ localTest("工作簿回收站在 fork 上阻止未归属运行、系统工作簿
       deleted_at = time::now(), deleted_by = user:owner, trash_expires_at = time::now() + 1d,
       trash_operation_id = 'claim-1', trash_fingerprint = 'claim-fp';`), "active-claim-link");
     await query("UPDATE claim_access_token:active SET status = 'revoked';");
-    await query(`CREATE roster_meeting:open SET title = '进行中的会议', scheduled_at = time::now(),
+    await query(`CREATE roster_meeting:open SET title = '进行中的会议', scheduled_at = time::now(), ends_at = time::now() + 2h,
       roster_sheet = sheet:claims_fixture, display_field = 'name', admission = 'direct', created_by = 'owner';`);
     await expectRejected(() => query(`UPDATE workbook:claims_fixture SET lifecycle = 'trash', lifecycle_revision = 1,
       deleted_at = time::now(), deleted_by = user:owner, trash_expires_at = time::now() + 1d,
@@ -116,6 +116,13 @@ localTest("工作簿回收站在 fork 上阻止未归属运行、系统工作簿
 
     // 同一 revision 的并发操作只有一个可以提交，第二个因围栏条件失败。
     await query("UPDATE roster_meeting:open SET status = 'closed';");
+    // 普通线上会议按自己的 expires_at 判断。已过期的未知归属会议不应永久阻止回收站。
+    await query(`CREATE workbook:expired_room_fixture SET name = '已过期会议工作簿';
+      CREATE meeting_v2_room:expired SET revision = 1, state = {}, expires_at = time::now() - 1h;`);
+    await query(`UPDATE workbook:expired_room_fixture SET lifecycle = 'trash', lifecycle_revision = 1,
+      deleted_at = time::now(), deleted_by = user:owner, trash_expires_at = time::now() + 1d,
+      trash_operation_id = 'expired-room', trash_fingerprint = 'expired-room';`);
+    expect((await query("SELECT VALUE lifecycle FROM workbook:expired_room_fixture;"))[0]).toEqual(["trash"]);
     const concurrentUpdate = `UPDATE workbook:claims_fixture SET lifecycle = 'trash', lifecycle_revision = 1,
       deleted_at = time::now(), deleted_by = user:owner, trash_expires_at = time::now() + 1d,
       trash_operation_id = 'concurrent', trash_fingerprint = 'concurrent';`;
