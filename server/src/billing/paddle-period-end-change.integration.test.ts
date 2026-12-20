@@ -101,6 +101,7 @@ async function seedChange(options: ChangeOptions) {
     ...(lastAttemptAt ? { last_attempt_at: asDateTime(lastAttemptAt) } : {}),
     created_at: asDateTime(new Date(options.clock.getTime() - 10_000)),
     ...(options.effectiveProjection ? { effective_projection_at: asDateTime(effectiveAt) } : {}),
+    change_history: [],
     updated_at: asDateTime(updatedAt),
   };
   await db.query(`CREATE $id CONTENT $row;`, { id: rowId(options.subscriptionId), row });
