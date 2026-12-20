@@ -33,7 +33,7 @@ function changeId(subscriptionId: string) {
   return new RecordId("paddle_period_end_change", subscriptionId);
 }
 
-function parseTarget(current: { planCode: string; seats: number }, input: z.infer<typeof periodEndChangeRequest>) {
+export function parsePeriodEndTarget(current: { planCode: string; seats: number }, input: z.infer<typeof periodEndChangeRequest>) {
   const tier = /^(team|business)_usd_(monthly|annual)$/u.exec(current.planCode);
   if (!tier || !Number.isInteger(current.seats) || current.seats < 3 || current.seats > 100) {
     throw new HttpError(409, "paddle-change-ineligible", "当前订阅不能办理期末变更。");
@@ -189,7 +189,7 @@ export function createPaddlePeriodEndChanges({
     async schedule(slug: string, user: SessionUser, input: z.infer<typeof periodEndChangeRequest>, signal: AbortSignal) {
       const { ctx, provider } = await authorize(slug, user, signal);
       const current = await client.read(provider);
-      const target = parseTarget(current, input);
+      const target = parsePeriodEndTarget(current, input);
       const members = await countActiveMembers(ctx.system, ctx.workspace);
       if (target.seats < members) {
         throw new HttpError(409, "paddle-change-seats-in-use", "目标席位数不能低于当前有效成员数。");
