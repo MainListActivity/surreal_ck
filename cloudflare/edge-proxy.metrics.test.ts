@@ -114,7 +114,9 @@ test("三个方法/路径只追加上游响应头秒表，不改正文、缓存�
     }
     globalThis.fetch = (async () => { throw new Error("offline"); }) as unknown as typeof fetch;
     const error = await edge.fetch(new Request("https://fixture.invalid/api/session/workspaces"), env);
-    expect(error.status).toBe(502);
+    expect(error.status).toBe(503);
+    expect(error.headers.get("retry-after")).toBe("1");
+    expect(await error.json()).toEqual({ error: { code: "hono-origin-unreachable" } });
     expect(error.headers.get("server-timing")).toMatch(/^edge_upstream_fail;dur=\d+$/);
   } finally { globalThis.fetch = original; }
 });

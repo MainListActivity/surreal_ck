@@ -3,6 +3,8 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { loadMeetingAvailability, meetingAvailabilityNotice, MEETING_DISABLED_REASON, CHECKING_AVAILABILITY, type MeetingAvailabilityProbes } from "./availability";
 import { MeetingRpcError } from "./rpc";
+import { SfuRequestError } from "./sfu";
+import { RosterRequestError } from "./roster";
 import { createMeetingV2Rpc, fetchGuestIce, meetingV2Capability } from "./v2";
 
 const ok = async () => "meeting_v1";
@@ -98,5 +100,29 @@ describe("会议入口能力预检（JJI-015）", () => {
     expect(meetingZh.privateMeeting.backToTeamMeeting).toBe("返回团队内部会议");
     expect(privateMeeting).toContain("copy.continueInTeamMeeting");
     expect(meetingZh.privateMeeting.continueInTeamMeeting).toContain("继续文字合议");
+  });
+
+  test("边缘切换期 503 hono-origin-unreachable 记为 unknown，普通 503 仍记为 disabled", async () => {
+    const fetcher = spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      Response.json({ error: { code: "hono-origin-unreachable" } }, { status: 503 }),
+    );
+    try {
+      const value = await loadMeetingAvailability(probes({
+        guest: meetingV2Capability,
+        sfu: async () => { throw new SfuRequestError(503, "unavailable", "hono-origin-unreachable"); },
+        roster: async () => { throw new RosterRequestError(503, "unavailable", "hono-origin-unreachable"); },
+      }));
+      expect(value).toMatchObject({ guest: "unknown", sfu: "unknown", roster: "unknown" });
+    } finally {
+      fetcher.mockRestore();
+    }
+    const disabled = await loadMeetingAvailability(probes({
+      guest: async () => { throw new MeetingRpcError("unavailable", 503); },
+      sfu: async () => { throw new SfuRequestError(503, "disabled"); },
+      roster: status503,
+    }));
+    expect(disabled).toMatchObject({ guest: "disabled", sfu: "disabled", roster: "disabled" });
+    const privateMeeting = readFileSync(new URL("../../features/meeting/PrivateMeeting.svelte", import.meta.url), "utf8");
+    expect(privateMeeting).toContain('cause.code !== "hono-origin-unreachable"');
   });
 });
