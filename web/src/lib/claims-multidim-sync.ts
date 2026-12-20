@@ -14,7 +14,7 @@ import {
 } from "@surreal-ck/shared/claims-distribution";
 import { CLAIM_ATTACHMENT_LABELS, type ClaimItemDecision } from "@surreal-ck/shared/claims-portal";
 import type { GridColumnDef } from "@surreal-ck/shared/dto";
-import { ENTITY_TABLE_MEMBER_PERMISSIONS } from "@surreal-ck/shared/entity-table-permissions";
+import { buildEntityTableMemberPermissions } from "@surreal-ck/shared/entity-table-permissions";
 import { buildSurrealFieldSchema, gridColumnToStoredDef } from "@surreal-ck/shared/field-schema";
 import {
   computeEntityCapacityNeed,
@@ -534,7 +534,7 @@ function buildCreateSheetsTransaction(
       : "";
     const tplKeyClause = spec.templateSheetKey ? `, template_sheet_key: $tplKey${index}` : "";
     statements.push(`DEFINE TABLE IF NOT EXISTS ${spec.tableName} SCHEMALESS CHANGEFEED 7d
-  ${ENTITY_TABLE_MEMBER_PERMISSIONS};
+  ${buildEntityTableMemberPermissions(spec.tableName)};
 DEFINE FIELD IF NOT EXISTS created_at ON TABLE ${spec.tableName} TYPE datetime VALUE time::now() READONLY;
 DEFINE FIELD IF NOT EXISTS updated_at ON TABLE ${spec.tableName} TYPE datetime VALUE time::now();
 ${fieldDdl}

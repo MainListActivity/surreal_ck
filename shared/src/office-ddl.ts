@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ENTITY_TABLE_MEMBER_PERMISSIONS } from "./entity-table-permissions";
+import { buildEntityTableMemberPermissions } from "./entity-table-permissions";
 
 const name = z.string().regex(/^[a-z][a-z0-9_]{0,62}$/);
 const table = name.refine((value) => /^ent_[a-z0-9_]+$/.test(value), "仅允许 ent_ 业务表");
@@ -29,7 +29,7 @@ export function normalizeOfficeDdl(value: unknown): OfficeDdlChange {
 export function compileOfficeDdl(value: unknown): string {
   const change = normalizeOfficeDdl(value);
   if (change.op === "define_table") {
-    return `DEFINE TABLE ${change.table} SCHEMAFULL ${ENTITY_TABLE_MEMBER_PERMISSIONS};`;
+    return `DEFINE TABLE ${change.table} SCHEMAFULL ${buildEntityTableMemberPermissions(change.table)};`;
   }
   if (change.op === "define_field") {
     return `DEFINE FIELD ${change.field} ON TABLE ${change.table} TYPE option<${change.type}>;`;

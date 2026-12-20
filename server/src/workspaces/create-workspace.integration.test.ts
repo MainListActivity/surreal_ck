@@ -453,6 +453,36 @@ describe("workspace provisioning against local SurrealDB", () => {
     expect(await candidates(system)).toEqual([]);
   }, 480_000);
 
+  test.skipIf(!RUN_INTEGRATION || !testTiKV)("真实开通路径先提交 106 字段迁移，再完成 107 workbook 索引", async () => {
+    let id = "";
+    let result: Awaited<ReturnType<ReturnType<typeof createWorkspaceCreator>["createWorkspace"]>> | undefined;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      id = `lifecycle${Date.now().toString(36)}${attempt}`;
+      const creator = createWorkspaceCreator({
+        namespace,
+        generateId: () => id,
+        getDbSession,
+        loadTemplateScripts: () => loadTemplateScripts({ oidcJwksUrl: env.OIDC_JWKS_URL }),
+        loadTemplatePackScripts: async () => [],
+      });
+      try {
+        result = await creator.createWorkspace(manual(id));
+        if (result.kind === "created") break;
+      } catch (error) {
+        if (attempt === 1) throw error;
+      }
+    }
+    expect(result).toMatchObject({ kind: "created", dbName: `ws_${id}` });
+    const db = sessions.get(`ws_${id}`);
+    if (!db) throw new Error("provisioned workspace session missing");
+    const [indexInfo] = await db.query<[{ building?: { status?: string } }]>(
+      "INFO FOR INDEX workbook_lifecycle ON TABLE workbook;",
+    );
+    expect(indexInfo.building?.status).toBe("ready");
+    const [version] = await db.query<[number]>("SELECT VALUE version FROM ONLY schema_version:current;");
+    expect(version).toBe(WORKSPACE_TEMPLATE_VERSION);
+  }, 180_000);
+
   test.skipIf(!RUN_INTEGRATION || !testTiKV)("备用池并发认领、空池回退、配额前重启续跑和持续空池告警", async () => {
     const system = await getDbSession("_system", namespace);
     let alerts = 0;
