@@ -110,14 +110,14 @@ export const helpTopics: readonly HelpTopic[] = [
       {
         title: { en: "Manage access and follow up", zh: "管理链接和跟进申报" },
         body: {
-          en: "Creditors verify their roster details from their link and can submit claims and attachments without a workspace account. Revoke or reissue a link if needed. The old link and its session lose access. Use the follow-up view (门户催办) to find outstanding submissions, request additional material, and review replies.",
+          en: "Creditors verify their roster details from their link and can submit claims and attachments without a workspace account. Revoke or reissue a link if needed. The old link and its session lose access. Use the “Creditor follow-up” view to find outstanding submissions, request additional material, and review replies.",
           zh: "债权人从专属链接核验名册信息后，可提交申报和附件，无需工作区账号。需要时可作废或换发，旧链接及其会话将失效。在「门户催办」筛查待提交或待补正的申报，发出补正要求并查看回复。",
         },
       },
       {
         title: { en: "Publish a decision and download correspondence", zh: "发布审查结论并导出往来" },
         body: {
-          en: "Review the submission and supporting material, then publish the reviewed decision from the case review page. Creditors see published versions. Internal notes stay in the case workspace. Use “Export this creditor’s correspondence” (导出此人往来) or “Export all case correspondence” (导出全案往来) for CSV copies.",
+          en: "Review the submission and supporting material, then publish the reviewed decision from the case review page. Creditors see published versions. Internal notes stay in the case workspace. Use “Export this creditor’s correspondence” or “Export all case correspondence” for CSV copies.",
           zh: "审核申报和材料后，在审查对账页面发布审查结论。债权人可查看已发布版本，内部笔记保留在案件工作区。需要留档时，可用「导出此人往来」或「导出全案往来」下载 CSV。",
         },
       },
