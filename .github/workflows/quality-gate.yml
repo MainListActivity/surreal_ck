@@ -174,7 +174,7 @@ jobs:
           python3 scripts/deploy/surrealdb-bg-configure.test.py
           python3 scripts/deploy/surrealdb-upgrade.test.py
           python3 scripts/deploy/test_release_admission.py
-          node --test scripts/ci/startup-rum.test.mjs scripts/ci/manual-report-input.test.mjs scripts/ci/public-rum-reports.test.mjs scripts/ci/ensure-rum-d1.test.mjs scripts/ci/worker-usage-report.test.mjs scripts/ci/edge-route-report.test.mjs
+          node --test scripts/ci/startup-rum.test.mjs scripts/ci/manual-report-input.test.mjs scripts/ci/public-rum-reports.test.mjs scripts/ci/ensure-rum-d1.test.mjs scripts/ci/worker-usage-report.test.mjs scripts/ci/edge-route-report.test.mjs scripts/ci/check-migration-compat.test.mjs
           python3 scripts/deploy/surrealdb-tikv-transfer.test.py
           python3 scripts/deploy/surrealdb-offsite-backup.test.py
           python3 scripts/deploy/delivery-state-backup.test.py
@@ -204,7 +204,7 @@ jobs:
           bun test cloudflare/probe-worker.test.ts cloudflare/edge-proxy.rum-error.test.ts cloudflare/edge-proxy.api-perf.test.ts cloudflare/edge-proxy.metrics.test.ts
           bash scripts/ci/audit-dependencies.sh
           git fetch -q origin "${{ github.base_ref || 'main' }}" 2>/dev/null || true
-          node scripts/ci/check-migration-rollback.mjs "origin/${{ github.base_ref || 'main' }}"
+          node scripts/ci/check-migration-compat.mjs "origin/${{ github.base_ref || 'main' }}"
           sudo mkdir -p /opt/surreal-ck-backup
           sudo cp scripts/deploy/host-rebuild/sck-trial-import.py /opt/surreal-ck-backup/
           sudo chmod +x /opt/surreal-ck-backup/sck-trial-import.py
@@ -425,6 +425,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Install exact Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -466,6 +467,11 @@ jobs:
           echo "RUN_LOCAL_SURREALDB_TEST_SUBJECT_TESTS=1" >> "$GITHUB_ENV"
           # 执行债权台账检索和追问的真实数据库回归。
           echo "RUN_LOCAL_SURREALDB_ROW_ANALYSIS_TOOLS_TESTS=1" >> "$GITHUB_ENV"
+
+      - name: Check new migrations against seeded existing data on company fork
+        run: |
+          git fetch -q origin "${{ github.base_ref || 'main' }}" 2>/dev/null || true
+          node scripts/ci/check-migration-existing-data.mjs "origin/${{ github.base_ref || 'main' }}"
 
       - name: 债权整链离线回归（CLAIMSE2E）
         id: claimse2e

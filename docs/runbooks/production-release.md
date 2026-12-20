@@ -45,14 +45,14 @@
 - `<ORIGIN_HOST>`、`<ORIGIN_RELEASE_DIR>`、`<ORIGIN_ENV_FILE>`、`<ORIGIN_HEALTH_URL>`：从受控发布清单取值。
 - 任何远程主机身份均独立核对。陌生或变更的指纹不自动接受；排障时不把真实指纹、私钥、地址、上游配置或内网细节复制到公开日志。
 
-## 迁移的 expand-contract 规范（可回滚性）
+## 迁移的 expand-contract 规范（旧页面兼容与可回滚性）
 
-回滚只切代码不回退 schema，旧二进制永远面对更新的 schema。因此迁移写法决定回滚安全性：
+发布新版本时，用户浏览器里仍开着旧页面直连数据库，且数据库迁移前向执行不可回退。凡是会让旧页面报错或让已有数据升级失败的改动，必须拆成两步完成：
 
-- **默认只允许 expand**：加表、加 `option<>`/带 `DEFAULT` 的字段、加索引、放宽约束（含移除 EVENT）
-- **contract 拆分延后**：`REMOVE`、类型收紧、必填新字段须单独成迁移，且比最后一个写旧形状的版本晚一个完整发布周期
-- **例外须留痕**：内部表+已核查无消费者的热修可在文件头写 `-- rollback-impact: reviewed <理由>`，CI 降级为警告
-- CI 门禁 `scripts/ci/check-migration-rollback.mjs`（quality-gate lint）对 PR 新增迁移机器拦截三类 contract 写法
+1. **第一步（Expand，兼容旧页面与旧数据）**：先新增新表、新字段（`option<...>`，或 `DEFAULT` + `MIGRATE EXISTING ROWS AS <名称> USING <默认值>` 回填既有行）、新索引或新函数（如 `fn::xxx_v2`）；保留旧表、旧字段、旧类型、旧权限和旧函数参数不变，必要时应用层双写，发布并等待所有旧页面完成刷新/更新。
+2. **第二步（Contract，清理旧结构）**：确认线上旧页面全部切换完毕（至少间隔一个完整发布周期）后，再单独提交新迁移删除旧对象、收紧 `ASSERT`/权限或清理过渡字段，并在该迁移文件顶部写明结构化例外注释：
+   `-- migration-compat-exception: reason=<清理原因及确认旧页面已下线的依据> | prior-step=<对应的第一步 PR/迁移版本>`
+- **CI 双重门禁**：`checks` 作业运行 `scripts/ci/check-migration-compat.mjs`，对 PR 新增的 `shared/sql/**/*.surql` 静态拦截删对象、改字段类型、已有表无默认值必填字段、收紧 `ASSERT`/表权限、改自定义函数参数、以及已有 `SCHEMAFULL` 表缺 `MIGRATE EXISTING ROWS` 的非空字段（拒绝空跳过标记，例外会在日志中显式列出）；`fork-integration` 作业运行 `scripts/ci/check-migration-existing-data.mjs`，在公司 SurrealDB fork 上写入代表性旧数据后实跑新增迁移，兜底拦截静态无法判定的旧数据升级失败。
 
 ### 已打开页面的旧分包
 
