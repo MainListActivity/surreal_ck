@@ -780,6 +780,7 @@ async function seedScopedBillingFixture(key: string, planCode: keyof typeof pric
   const quota = new RecordId("quota_subscription", ["paddle", "sandbox", initial.id]);
   await db.query(`
     UPDATE $billing MERGE {
+      customer_id: $customer,
       quota_claim: { workspace: $workspace, billing_account: $billingAccount, customer_id: $customer, claimed_by_subject: $subject },
       status: "active", hosted_price_code: $plan, hosted_price_id: $price, seat_quantity: $seats, latest_event_id: $eventId
     };
