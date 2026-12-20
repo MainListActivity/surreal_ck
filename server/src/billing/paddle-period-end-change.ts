@@ -14,7 +14,6 @@ import {
   createSandboxSubscriptionClient,
   type SandboxPaddleScope,
   type SandboxPaddleSnapshot,
-  type SandboxPaddleTarget,
   type ApplyOutcome,
 } from "./paddle-subscription-preview";
 import type { PaddleEnvironment, PaddleFetcher } from "./paddle-api";
@@ -156,9 +155,9 @@ async function countActiveMembers(system: System, workspace: RecordId) {
 }
 
 export function createPaddlePeriodEndChanges({
-  config = env, getDb = getRootDatabaseSession, fetcher, now = () => new Date(), alert = sendCompanyOpsAlert,
+  config = env, getDb = getRootDatabaseSession, fetcher, now = () => new Date(),
 }: {
-  config?: Config; getDb?: BillingSessionFactory; fetcher?: PaddleFetcher; now?: () => Date; alert?: (alert: OpsAlert) => Promise<void>;
+  config?: Config; getDb?: BillingSessionFactory; fetcher?: PaddleFetcher; now?: () => Date;
 } = {}) {
   const client = createSandboxSubscriptionClient({ environment: config.PADDLE_ENVIRONMENT, apiKey: config.PADDLE_API_KEY, fetcher });
 
