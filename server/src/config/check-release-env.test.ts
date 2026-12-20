@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   CLOUDFLARE_TURNSTILE_TEST_SECRETS,
@@ -7,7 +8,10 @@ import {
   isCloudflareTurnstileTestKey,
 } from "@surreal-ck/shared/public-entry";
 import {
+  TURNSTILE_TEST_SECRETS,
+  TURNSTILE_TEST_SITEKEYS,
   forbiddenTurnstileTestEnvKeys,
+  isTurnstileTestKey,
   missingReleaseEnvKeys,
   releaseEnvKeysFromContexts,
   releaseEnvKeysFromEnvironment,
@@ -81,6 +85,56 @@ describe("release env gate", () => {
     expect(isCloudflareTurnstileTestKey("gate-placeholder")).toBe(false);
     expect(isCloudflareTurnstileTestKey("0x4AAAAAAA_real_production_key")).toBe(false);
     expect(forbiddenTurnstileTestEnvKeys({ VITE_TURNSTILE_SITEKEY: "gate-placeholder" })).toEqual([]);
+  });
+
+  test("内联 Turnstile 测试密钥清单与判定函数与 @surreal-ck/shared/public-entry 完全一致", () => {
+    expect([...TURNSTILE_TEST_SITEKEYS]).toEqual([...CLOUDFLARE_TURNSTILE_TEST_SITEKEYS]);
+    expect([...TURNSTILE_TEST_SECRETS]).toEqual([...CLOUDFLARE_TURNSTILE_TEST_SECRETS]);
+    const samples = [
+      undefined,
+      "",
+      "   ",
+      "gate-placeholder",
+      "0x4AAAAAAA_real_production_key",
+      "1x00000000000000000000aa",
+      "  2X0000000000000000000000000000000aa  ",
+      "3x00000000000000000000FF",
+      ...CLOUDFLARE_TURNSTILE_TEST_SITEKEYS,
+      ...CLOUDFLARE_TURNSTILE_TEST_SECRETS,
+    ];
+    for (const sample of samples) {
+      expect(isTurnstileTestKey(sample)).toBe(isCloudflareTurnstileTestKey(sample));
+    }
+  });
+
+  test("模拟 deploy-production sparse-checkout（无 node_modules）仍可独立执行", () => {
+    const srcDir = resolve(import.meta.dir);
+    const isolatedDir = mkdtempSync(join(tmpdir(), "check-release-env-"));
+    try {
+      copyFileSync(join(srcDir, "check-release-env.ts"), join(isolatedDir, "check-release-env.ts"));
+      copyFileSync(join(srcDir, "feature-config.ts"), join(isolatedDir, "feature-config.ts"));
+      const baseEnv: Record<string, string> = {
+        PATH: process.env.PATH ?? "",
+        ...secretsFor(requiredReleaseEnvKeys()),
+        PADDLE_ENVIRONMENT: "production",
+        ORIGIN_ENV_PADDLE_LIVE_AUTO_PROVISION: "off",
+      };
+      const ok = Bun.spawnSync(["bun", "check-release-env.ts"], { cwd: isolatedDir, env: baseEnv });
+      expect(ok.exitCode).toBe(0);
+      expect(ok.stdout.toString()).toContain("production release env contract ok");
+
+      const testSecret = CLOUDFLARE_TURNSTILE_TEST_SECRETS[0];
+      const bad = Bun.spawnSync(["bun", "check-release-env.ts"], {
+        cwd: isolatedDir,
+        env: { ...baseEnv, ORIGIN_ENV_TURNSTILE_SECRET: testSecret },
+      });
+      expect(bad.exitCode).toBe(1);
+      const err = bad.stderr.toString();
+      expect(err).toContain("ORIGIN_ENV_TURNSTILE_SECRET");
+      expect(err).not.toContain(testSecret);
+    } finally {
+      rmSync(isolatedDir, { recursive: true, force: true });
+    }
   });
 
   test("build-production-sites.sh 与 check-release-env.ts CLI 均拒绝官方测试密钥且不回显值", () => {
