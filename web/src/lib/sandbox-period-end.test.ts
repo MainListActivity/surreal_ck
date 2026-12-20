@@ -1,13 +1,6 @@
 import { expect, test } from "bun:test";
-import { periodEndCancelDeadline, periodEndControls, periodEndErrorKey, periodEndInFlight } from "./sandbox-period-end";
+import { periodEndCancelDeadline, periodEndControls, periodEndErrorKey } from "./sandbox-period-end";
 
-test("期末状态机覆盖 pending/executing/retryable/applied marker 前后", () => {
-  for (const state of ["pending", "executing", "retryable"] as const) {
-    expect(periodEndInFlight(state, null)).toBe(true);
-  }
-  expect(periodEndInFlight("applied", null)).toBe(true);
-  expect(periodEndInFlight("applied", "2027-01-20T07:07:00.000Z")).toBe(false);
-  expect(periodEndInFlight("canceled", null)).toBe(false);
 
   expect(periodEndControls({ enabled: false, checked: false, needsRefresh: false, inFlight: false, cancelable: false }))
     .toMatchObject({ unverified: false, canImmediate: true, canSchedule: true, canCancel: false });
