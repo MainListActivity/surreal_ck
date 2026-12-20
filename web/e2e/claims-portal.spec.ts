@@ -696,7 +696,7 @@ test("官方测试密钥完成核验后：必填星号、逾期未缴费与收�
   expect(reopened.status()).toBe(200);
   await expect(page.locator("#transfer-provenance-title")).toHaveText("债权转让溯源记录");
   await expect(page.getByText(new RegExp(`${next.name}.*受让自.*${next.originalCreditorName}`, "u"))).toBeVisible();
-  await expect(page.getByText(/通知日期 2026-08-01.*转让金额 500\.00 元/u)).toBeVisible();
+  await expect(page.getByText(/通知日期 2026-08-01.*转让金额\s*[¥￥]\s*500\.00/u)).toBeVisible();
   await expect(page.getByText("备注：全部债权转让")).toBeVisible();
   await expect(page.getByText("逾期补充申报（第 56 条） · 审查费状态：已缴")).toBeVisible();
 });
@@ -723,7 +723,7 @@ test("官方测试密钥 + 真实 fork 网关：名册会议渲染并计入临�
   await expect(page.getByText(/未核定无财产担保债权额/u)).toHaveCount(0);
 
   await page.getByRole("button", { name: "填写表决", exact: true }).click();
-  await page.getByLabel("选择选项", { exact: true }).selectOption("approve");
+  await page.locator("section.polls select").first().selectOption("approve");
   const voted = await responseFor(page, "POST", `/api/meeting/roster/polls/${encodeURIComponent(meeting.pollId)}/vote`, () =>
     page.getByRole("button", { name: /提交表决|确认提交|提交/u }).click());
   expect(voted.status()).toBe(200);

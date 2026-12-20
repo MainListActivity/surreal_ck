@@ -355,6 +355,7 @@ app.post("/__claims_fixture/provisional-voting", async (c) => {
 app.all("/api/*", (c) => {
   if (!current) return c.notFound();
   const url = new URL(c.req.url);
+  if (url.pathname === "/api/meeting/roster/stream") return c.body(null, 426);
   if (url.pathname.startsWith("/api/meeting/roster/") && c.req.header("origin") === `http://${hostname}:${port}`) {
     const headers = new Headers(c.req.raw.headers);
     headers.set("origin", rosterOrigin);
