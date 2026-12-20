@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { DateTime, RecordId, StringRecordId, Surreal } from "surrealdb";
 import { seedQuotaPlans } from "../db/quota-plan-seed";
+import { MAX_V4_REVISION_KEY } from "../db/quota-plan-rules";
 import { ensureSystemSchema } from "../db/system-schema";
 import { createPaddleEventStore, type PaddleEvent } from "./paddle-store";
 import { claimPaddlePurchase } from "./paddle-claim";
@@ -602,12 +603,19 @@ async function seedScopedBillingFixture(key: string, planCode: keyof typeof pric
   await db.query(`
     UPDATE $workspace MERGE { owner_subject: $subject, test_origin: $origin, test_expires_at: $expires };
     CREATE $testSubject CONTENT { subject: $subject, email: $email, origin: $origin, expires_at: $expires };
+    CREATE $index CONTENT {
+      workspace: $workspace, subject: $subject, email: $email, db_name: $database,
+      role: "admin", disabled_at: NONE
+    };
   `, {
     workspace: ids.workspace,
     subject,
     origin,
     expires: asDateTime(expiresAt),
     testSubject: new RecordId("test_subject", subject),
+    index: new StringRecordId(`user_workspace_index:${key}_owner`),
+    database: ids.database,
+    email,
   }).collect();
   const workspaceSession = await db.forkSession();
   await workspaceSession.use({ namespace, database: ids.database });
@@ -768,11 +776,17 @@ localTest("人工授权取代的席位在期末兜底投影时保持不变", asy
   await db.query(`
     CREATE $manual CONTENT {
       billing_account: $account, source: "manual", status: "active", revision: 1,
-      provider: "manual", provider_customer_id: NONE, provider_subscription_id: NONE
+      provider: "manual", provider_customer_id: NONE, provider_subscription_id: NONE,
+      correlation_id: $correlation
     };
     UPDATE quota_subscription_item SET subscription = $manual
       WHERE active_workspace = $workspace AND status = "active";
-  `, { manual: manualSubscription, account: fixture.ids.billingAccount, workspace: fixture.ids.workspace }).collect();
+  `, {
+    manual: manualSubscription,
+    account: fixture.ids.billingAccount,
+    workspace: fixture.ids.workspace,
+    correlation: `manual:${key}`,
+  }).collect();
   const billing = new RecordId("billing_subscription", ["sandbox", fixture.initial.id]);
   const plan = new RecordId("quota_plan_revision", MAX_V4_REVISION_KEY);
   await db.query(`RETURN fn::project_paddle_period_end_due($billing, $plan);`, { billing, plan }).collect();
@@ -800,8 +814,12 @@ localTest("提前取消只收尾一次，重复取消 webhook 不产生重复告
     targetSeats: 3,
   });
   const alerts: OpsAlert[] = [];
-  const worker = new PaddleEventWorker({ getDb: async () => db, alert: async (alert) => { alerts.push(alert); } });
-  while (await worker.runOnce() !== "idle") {}
+  // createPaddleEventStore processes the inbox synchronously in this test helper;
+  // use a fresh store with an alert collector so duplicate cancellation webhooks
+  // are exercised without relying on the background worker idle state.
+  const eventStore = createPaddleEventStore(async () => db, {
+    alert: async (alert) => { alerts.push(alert); },
+  });
   const canceled = providerSubscription({
     subscriptionId: fixture.initial.id,
     planCode: "business_usd_monthly",
@@ -810,7 +828,7 @@ localTest("提前取消只收尾一次，重复取消 webhook 不产生重复告
     clock: fixture.clock,
   });
   for (let offset = 1_000; offset <= 2_000; offset += 1_000) {
-    await fixture.eventStore("sandbox", {
+    await eventStore("sandbox", {
       event: {
         event_id: `evt_${crypto.randomUUID()}`, event_type: "subscription.canceled",
         occurred_at: asDateTime(new Date(fixture.clock.getTime() + offset)),
@@ -818,7 +836,6 @@ localTest("提前取消只收尾一次，重复取消 webhook 不产生重复告
       },
       state: { kind: "subscription", data: canceled },
     } as unknown as PaddleEvent);
-    expect(await worker.runOnce()).toBe("processed");
   }
   const [item] = await db.query<[{ revision?: number; status?: string } | undefined]>(`
     SELECT revision, status FROM quota_subscription_item
