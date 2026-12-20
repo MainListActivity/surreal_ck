@@ -152,7 +152,7 @@
       const result = await scheduleSandboxPeriodEndChange(slug, controller.signal, request);
       periodEndChange = {
         state: result.state, inFlight: true, targetPlan: result.planCode, targetSeats: result.seats,
-        effectiveAt: result.effectiveAt, executeAt: result.executeAt, cancelDeadlineAt: result.cancelDeadlineAt,
+        effectiveAt: result.effectiveAt, cancelDeadlineAt: result.cancelDeadlineAt,
         effectiveProjectionAt: null, providerAppliedAt: null, cancelable: true,
       };
       periodEndDraft = null;
