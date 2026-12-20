@@ -59,7 +59,12 @@ async function captureViewportShots(page: Page, screenshots: string[]): Promise<
 }
 
 async function waitForWorkspaceHome(page: Page, slug: string): Promise<void> {
-  const ready = page.locator("button.workspace-title, button.qa-seed, a.case-open");
+  // HomeScreen 初始阶段 writeStatus 为 "checking"，button.qa-seed 会短暂禁用；
+  // 必须等到 a.case-open 出现、qa-seed 可用，或写入权限检查进入终态文案后再继续。
+  const settledHint = page.locator("button.qa-brand small").filter({
+    hasText: /需要管理员权限|Admin permission required|托管订阅已失效|hosted subscription has lapsed|无法确认工作区写入权限|Could not verify workspace write access/i,
+  });
+  const ready = page.locator("a.case-open, button.qa-seed:not([disabled])").or(settledHint);
   const notFound = page.getByText(/没有可用的工作区|无权访问|不存在|No workspace/i);
   await Promise.race([
     ready.first().waitFor({ state: "visible", timeout: 120_000 }),
@@ -82,17 +87,37 @@ const FICTIONAL_ROSTER_CSV = [
 
 async function ensureFictionalCase(page: Page, baseUrl: string, slug: string): Promise<{ ok: boolean; reason: string }> {
   await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}/case?step=case`, { waitUntil: "domcontentloaded", timeout: 180_000 });
-  // CaseWorkbenchScreen 在无主档时会在顶部额外渲染一个折叠的 BankruptcyCasePanel，
-  // 必须限定在 details.case[open] 内定位，否则 .first() 会命中隐藏按钮导致超时。
-  const openPanel = page.locator("details.case[open]");
-  const caseReady = openPanel.locator("button:has-text('建立主档'), button:has-text('编辑主档'), dl.facts").or(page.locator(".locked"));
+  // 当工作区尚无 caseRecord 时，case-workflow 会回退到 legacy 步骤（无 "case"），
+  // CaseWorkbenchScreen 在 step="roster" 渲染折叠的 <details class="case">（没有 open 属性）。
+  const anyPanelOrLocked = page.locator("details.case, .locked");
+  await anyPanelOrLocked.first().waitFor({ state: "visible", timeout: 120_000 });
+  if (!(await page.locator("details.case").first().isVisible().catch(() => false))) {
+    const lockedText = sanitizeText(await page.locator(".locked").first().innerText().catch(() => ""));
+    return { ok: false, reason: lockedText ? `案件页受限：${lockedText}` : "案件页未显示主档面板" };
+  }
+  const openPanel = page.locator("details.case[open]").first();
+  if (!(await openPanel.isVisible().catch(() => false))) {
+    const firstPanel = page.locator("details.case").first();
+    if ((await firstPanel.getAttribute("open")) === null) {
+      await firstPanel.locator("summary").first().click();
+    }
+    await openPanel.waitFor({ state: "visible", timeout: 30_000 });
+  }
+  const caseReady = openPanel
+    .locator("button:has-text('建立主档'), button:has-text('编辑主档'), dl.facts, p.empty, p.error[role='alert']")
+    .or(page.locator(".locked"));
   await caseReady.first().waitFor({ state: "visible", timeout: 120_000 });
+  if (await openPanel.locator("p.error[role='alert']").first().isVisible().catch(() => false)) {
+    const errText = sanitizeText(await openPanel.locator("p.error[role='alert']").first().innerText().catch(() => ""));
+    return { ok: false, reason: `读取案件主档失败：${errText || "未知错误"}` };
+  }
   if (await openPanel.locator("dl.facts").first().isVisible().catch(() => false)) {
     return { ok: true, reason: "工作区已存在案件主档" };
   }
   const createBtn = openPanel.getByRole("button", { name: /建立主档|New case/i }).first();
   if (!(await createBtn.isVisible().catch(() => false)) || !(await createBtn.isEnabled().catch(() => false))) {
-    return { ok: false, reason: "未能找到可用的建立主档入口（可能缺少管理员权限）" };
+    const emptyText = sanitizeText(await openPanel.locator("p.empty").first().innerText().catch(() => ""));
+    return { ok: false, reason: emptyText ? `未能建立主档（${emptyText}，可能缺少管理员权限）` : "未能找到可用的建立主档入口（可能缺少管理员权限）" };
   }
   await createBtn.click();
   const form = openPanel.locator("form.form").first();
@@ -190,6 +215,9 @@ test("claims portal full acceptance", async ({ browser }, testInfo) => {
 
   page.on("requestfailed", (request) => failedRequests.push(`${request.method()} ${safePath(request.url())}`));
   page.on("response", (response) => {
+    if (response.status() >= 400) {
+      failedRequests.push(`${response.request().method()} ${safePath(response.url())} (${response.status()})`);
+    }
     const elapsed = response.request().timing().responseEnd;
     if (elapsed > 5000) slowRequests.push(`${response.request().method()} ${safePath(response.url())} ${Math.round(elapsed)}ms`);
   });
