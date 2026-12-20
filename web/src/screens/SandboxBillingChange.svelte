@@ -302,8 +302,11 @@
             {#if periodEndChange?.state === "applied" && periodEndChange.effectiveProjectionAt}
               <p role="status">{copy.periodEnd.appliedAt} {formatDate(periodEndChange.effectiveProjectionAt)}</p>
             {/if}
-            {#if periodEndChange?.state === "failed" || periodEndChange?.state === "missed"}
-              <p role="alert">{periodEndStateCopy(periodEndChange.state)}</p>
+            {#if periodEndChange?.state === "failed"}
+              <p role="alert">{copy.periodEnd.states.failed}</p>
+            {/if}
+            {#if periodEndChange?.state === "missed"}
+              <p role="alert">{copy.periodEnd.states.missed}</p>
             {/if}
             <div class="period-end-actions">
               {#if current?.activePlan.startsWith("business_")}
