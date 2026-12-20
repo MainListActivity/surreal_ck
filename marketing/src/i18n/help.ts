@@ -103,8 +103,16 @@ export const helpTopics: readonly HelpTopic[] = [
       {
         title: { en: "Issue links from the creditor roster", zh: "按债权人名册签发链接" },
         body: {
-          en: "Only a workspace administrator can see “Case handling.” Open it and import the creditor roster as XLSX or UTF-8 CSV. The roster requires Name and Unique ID. Organizational creditors also need a contact person and contact details. Review the column mapping and row errors, then open “Submission links,” select recipients, and issue links. Save the batch CSV when it downloads and send each creditor their own link privately. Jiji does not send these filing links for you. If “Case handling” is missing, the bankruptcy template or your role is not enabled, so ask a workspace administrator rather than looking for a public link.",
-          zh: "只有工作区管理员能看到「案件办理」。进入后用 XLSX 或 UTF-8 CSV 导入债权人名册，必填列是「名称」和「唯一识别码」；企业债权人还要填写「对接联系人」和「联系方式」。确认列映射并处理行号错误后，打开「填报链接」选中债权人并签发。批量签发后保存下载的 CSV，再把每人的专属链接私下逐一发送。吉吉不会代替管理员发送申报链接。如果看不到「案件办理」，说明破产模板或你的角色尚未启用，请联系工作区管理员，不要寻找公开链接。",
+          en: "Only a workspace administrator can see “Case handling.” Open it and import the creditor roster as XLSX or UTF-8 CSV. The roster requires Name and Unique ID. Review the column mapping and row errors, then open “Submission links,” select recipients, and issue links. Save the batch CSV when it downloads and send each creditor their own link privately. Jiji does not send these filing links for you. If “Case handling” is missing, the bankruptcy template or your role is not enabled, so ask a workspace administrator rather than looking for a public link.",
+          zh: "只有工作区管理员能看到「案件办理」。进入后用 XLSX 或 UTF-8 CSV 导入债权人名册，必填列是「名称」和「唯一识别码」。确认列映射并处理行号错误后，打开「填报链接」选中债权人并签发。批量签发后保存下载的 CSV，再把每人的专属链接私下逐一发送。吉吉不会代替管理员发送申报链接。如果看不到「案件办理」，说明破产模板或你的角色尚未启用，请联系工作区管理员，不要寻找公开链接。",
+        },
+      },
+      {
+        // web/src/lib/claims-excel-import.ts（ROSTER_EXPECTED_HEADERS、validateRosterRows、inferSubjectType）、shared/sql/workspace-template/050-claims-reconciliation.surql、web/src/components/ClaimsImportDialog.svelte、docs/claims-reconciliation/excel-templates.md。
+        title: { en: "Fill in the Unique ID and optional roster columns", zh: "填写「唯一识别码」与名册选填列" },
+        body: {
+          en: "“Unique ID” is the identifier the creditor later enters, together with the roster name, to verify identity from the filing link, so use the same value the creditor knows. The template's example rows use a unified social credit code for an organization and an 18-digit resident ID number for an individual. Import does not run an ID or credit-code checksum: any non-empty value is accepted, up to 128 characters. The value must be unique: a row whose ID repeats an earlier row in the same file, or matches a row already in the roster, is rejected with its row number. If the ID column was stored as a number or in scientific notation and may have lost digits, that row is rejected, so set the column to text before exporting. Besides the two required columns, the roster template has three columns. “Entity type” is optional and takes the Chinese values for organization or individual; if the column is missing, the type is inferred from the ID and name. “Contact person” is required for organization rows and optional for individuals. “Contact details” is optional. The import dialog in “Case handling” shows the field requirements and offers “Download roster template.”",
+          zh: "「唯一识别码」就是债权人之后从专属链接核验身份时，与名册「名称」一起填写的识别码，请填写债权人本人知道的同一个值。模板示例行中，企业填统一社会信用代码，个人填 18 位居民身份证号。导入时不做证件号或信用代码的校验算法：只要非空即可，最长 128 个字符。识别码必须唯一：与本文件中前面的行重复，或与名册中已有的行相同，该行都会被拒绝并提示行号。如果识别码列在表格中被存为数值或科学计数法、可能已丢失位数，该行也会被拒绝，请先把该列设为文本格式再导出。除两个必填列外，名册模板还有三列：「主体类型」选填，填「企业」或「个人」，缺少该列时按识别码和名称推断；「对接联系人」企业行必填，个人行可不填；「联系方式」选填。「案件办理」的导入界面会列出字段要求，并提供「下载名册模板」。",
         },
       },
       {
@@ -240,6 +248,14 @@ export const helpTopics: readonly HelpTopic[] = [
         body: {
           en: "For individual workbooks, use “Export CSV” in the editor. For a business archive, ask a workspace administrator to select “Export business data” in “Workspace settings.” The TAR includes shared records, worksheets, registered claim files and a SHA-256 manifest, not private chats, sealed meeting evidence or files behind external links. Stay on the page until export finishes and check the download.",
           zh: "导出单个工作簿时，在编辑器点「导出为 CSV」。如需业务数据包，请工作区管理员在「工作区设置」点「导出业务数据」。TAR 包含共享业务记录、工作表、已登记的申报附件和 SHA-256 清单，不含私人对话、封存的会议存证及外链文件。请等导出完成再离开页面，并核对下载文件。",
+        },
+      },
+      {
+        // server/src/workspaces/business-export.ts（BUSINESS_TABLES 与 manifest excluded）、server/src/routes/claims-portal.ts（business-export 管理员校验）、server/src/routes/meeting-roster.ts（evidence 下载与管理员校验）、server/src/meeting/evidence-archive.ts。
+        title: { en: "Checklist before you leave", zh: "离开前的归档清单" },
+        body: {
+          en: "Before you leave, download two kinds of files separately. (1) Business data package: a workspace administrator opens “Workspace settings” and selects “Export business data” to download one workspace.tar. It contains the shared business records, registered worksheets (including meeting archive worksheets), registered claim attachments and a SHA-256 manifest. It does not contain sealed meeting evidence packages. (2) Meeting evidence packages, one per meeting: for each roster meeting, a workspace administrator opens the meeting in “Meetings” → “Manage creditors’ meetings” and selects “Download evidence package” in the evidence section after the evidence is sealed, which downloads that meeting’s meeting-evidence.tar. Repeat this for every meeting you need to keep. Then open each downloaded file and check it against the manifest.",
+          zh: "离开前请分别下载两类文件。（1）业务数据包：由工作区管理员在「工作区设置」点「导出业务数据」，下载一个 workspace.tar，内含共享业务记录、已登记的工作表（包括会议归档工作表）、已登记的申报附件和 SHA-256 清单；其中不包含封存的会议存证包。（2）会议存证包（逐场下载）：每场名册会议由工作区管理员进入「会议」→「管理债权人会议」，打开该场会议，待存证封存后在存证区域点「下载存证包」，下载该场会议的 meeting-evidence.tar；需要留存的每场会议都要分别下载。下载后请逐个打开文件，并对照清单核对。",
         },
       },
       {
