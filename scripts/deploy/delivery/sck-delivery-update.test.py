@@ -3,6 +3,7 @@ from pathlib import Path
 import runpy
 import subprocess
 from tempfile import TemporaryDirectory
+import textwrap
 import unittest
 from unittest.mock import Mock, patch
 
@@ -187,6 +188,122 @@ class UpdateTest(unittest.TestCase):
         self.assertEqual(self.run_update(), "already-current")
         self.assertEqual(self.restarts, [RELEASE])
         self.assertFalse(self.fence.exists())
+
+
+class DeliverySkipWhenOriginUnchangedTest(unittest.TestCase):
+    ROOT = Path(__file__).resolve().parents[3]
+    SHA = "aabbccd" + "0" * 33
+    REL = "aabbccd-ci35"
+
+    def extract_delivery_step_script(self):
+        wf = (self.ROOT / ".github/workflows/deploy-origin.yml").read_text(encoding="utf-8")
+        self.assertIn("id: origin_activate", wf)
+        block = wf.split("\n      - name: Update delivery service after origin verification\n", 1)[1]
+        self.assertIn("ORIGIN_STATE: ${{ steps.origin_activate.outputs.origin_state }}", block.split("        run: |\n", 1)[0])
+        body = block.split("        run: |\n", 1)[1].split("\n      - name: ", 1)[0]
+        return textwrap.dedent(body)
+
+    def run_origin_release_ci(self, remote_state):
+        script = self.ROOT / "scripts/deploy/origin-release-ci.sh"
+        with TemporaryDirectory() as temp:
+            tmp = Path(temp)
+            gh_output = tmp / "github_output"
+            gh_output.write_text("", encoding="utf-8")
+            fake_ssh = tmp / "ssh"
+            fake_ssh.write_text(f"""#!/bin/sh
+case "$*" in
+  *--status*) printf 'state={remote_state}\\n' ;;
+  *--public-log*) ;;
+  *"rm -f"*) ;;
+  *) exit 1 ;;
+esac
+""", encoding="utf-8")
+            fake_ssh.chmod(0o700)
+            env = {
+                "PATH": f"{tmp}:{os.defpath}",
+                "GITHUB_OUTPUT": str(gh_output),
+                "ORIGIN_WATCH_DEADLINE_SEC": "10",
+                "ORIGIN_WATCH_INTERVAL_SEC": "1",
+            }
+            proc = subprocess.run(
+                [
+                    "bash",
+                    str(script),
+                    self.REL,
+                    f"/tmp/surreal_ck-{self.REL}.tar.gz",
+                    f"/tmp/surreal_ck-env-{self.REL}",
+                    self.SHA,
+                    "refs/heads/main",
+                    "dep-1",
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            return proc, gh_output.read_text(encoding="utf-8")
+
+    def run_delivery_step(self, origin_state, ssh_output="", release_id=None):
+        script = self.extract_delivery_step_script()
+        rel = release_id or self.REL
+        with TemporaryDirectory() as temp:
+            tmp = Path(temp)
+            marker = tmp / "ssh_called"
+            fake_ssh = tmp / "ssh"
+            fake_ssh.write_text(
+                f"#!/bin/sh\ntouch '{marker}'\nprintf '%s\\n' '{ssh_output}'\n",
+                encoding="utf-8",
+            )
+            fake_ssh.chmod(0o700)
+            env = {
+                "PATH": f"{tmp}:{os.defpath}",
+                "RELEASE_ID": rel,
+            }
+            if origin_state is not None:
+                env["ORIGIN_STATE"] = origin_state
+            proc = subprocess.run(
+                ["bash", "-c", script],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            return proc, marker.exists()
+
+    def test_origin_release_ci_exports_origin_state(self):
+        for expected in ("healthy", "skipped-unchanged"):
+            with self.subTest(state=expected):
+                proc, output = self.run_origin_release_ci(expected)
+                self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+                self.assertIn(f"origin_state={expected}\n", output)
+
+    def test_skips_delivery_update_without_warning_when_origin_unchanged(self):
+        proc, called = self.run_delivery_step("skipped-unchanged", f"{self.REL} update-failed")
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertFalse(called, "ssh must not run when origin activation was skipped")
+        self.assertIn("skipped", proc.stdout)
+        self.assertIn("runtime fingerprint unchanged", proc.stdout)
+        self.assertNotIn("::warning::", proc.stdout + proc.stderr)
+
+    def test_warns_on_genuine_failures_when_origin_healthy_or_unknown(self):
+        cases = (
+            ("healthy", f"{self.REL} update-failed", f"::warning::delivery update {self.REL} update-failed"),
+            ("", f"{self.REL} rolled-back", f"::warning::delivery update {self.REL} rolled-back"),
+            (None, "", f"::warning::delivery update {self.REL} unavailable"),
+        )
+        for origin_state, ssh_output, expected_warning in cases:
+            with self.subTest(origin_state=origin_state, ssh_output=ssh_output):
+                proc, called = self.run_delivery_step(origin_state, ssh_output)
+                self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+                self.assertTrue(called)
+                self.assertIn(expected_warning, proc.stdout)
+
+    def test_healthy_update_succeeds_without_warning(self):
+        proc, called = self.run_delivery_step("healthy", f"{self.REL} updated")
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertTrue(called)
+        self.assertIn(f"delivery update {self.REL} updated", proc.stdout)
+        self.assertNotIn("::warning::", proc.stdout + proc.stderr)
 
 
 if __name__ == "__main__":

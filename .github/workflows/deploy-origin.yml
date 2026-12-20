@@ -242,6 +242,7 @@ jobs:
           echo "stage=origin_upload status=ok"
 
       - name: Activate release on origin (detached worker, bounded watch)
+        id: origin_activate
         env:
           MEETING_OVERRIDE: ${{ inputs.meeting_override }}
         run: |
@@ -258,8 +259,14 @@ jobs:
       - name: Update delivery service after origin verification
         continue-on-error: true
         timeout-minutes: 5
+        env:
+          ORIGIN_STATE: ${{ steps.origin_activate.outputs.origin_state }}
         run: |
           set -euo pipefail
+          if [ "${ORIGIN_STATE:-}" = "skipped-unchanged" ]; then
+            printf 'delivery update %s skipped: origin activation skipped (runtime fingerprint unchanged; previous release remains active)\n' "$RELEASE_ID"
+            exit 0
+          fi
           if ! [[ "$RELEASE_ID" =~ ^[0-9a-f]{7}-ci[0-9]+$ ]]; then
             printf '::warning::delivery update invalid-release\n'
             exit 0
