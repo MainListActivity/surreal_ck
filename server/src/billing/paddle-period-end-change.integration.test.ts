@@ -875,6 +875,12 @@ localTest("期末 pending 时立即变更 preview/confirm 都返回 409，且不
       if (url.pathname.startsWith("/customers/")) {
         return Response.json({ data: { id: fixture.initial.customer_id, email: fixture.email, status: "active" } });
       }
+      if (url.pathname.startsWith("/prices/")) {
+        // preview() first reads the target catalog price; return the same validated
+        // price object as the seeded subscription so this fixture reaches the
+        // period-end guard rather than failing the catalog adapter.
+        return Response.json({ data: fixture.initial.items[0].price });
+      }
       return Response.json({ data: fixture.initial });
     }
     const body = JSON.parse(String(init.body ?? "{}")) as { items?: [{ price_id?: string; quantity?: number }] };
@@ -1045,10 +1051,12 @@ localTest("提前取消只收尾一次，重复取消 webhook 不产生重复告
     } as unknown as PaddleEvent);
   }
   await drainPaddleEvents(async (item) => { alerts.push(item); });
+  const source = new RecordId("quota_subscription", ["paddle", "sandbox", fixture.initial.id]);
   const [items] = await db.query<[{ revision?: number; status?: string }[]]>(`
     SELECT revision, status FROM quota_subscription_item
-      WHERE workspace = $workspace LIMIT 1;
-  `, { workspace: fixture.ids.workspace }).collect();
+      WHERE active_workspace = $workspace AND subscription = $source
+      ORDER BY effective_from DESC LIMIT 1;
+  `, { workspace: fixture.ids.workspace, source }).collect();
   const canceledItem = Array.isArray(items) ? items[0] : items;
   expect(canceledItem?.status).toBe("ended");
   expect(canceledItem?.revision).toBe(2);
