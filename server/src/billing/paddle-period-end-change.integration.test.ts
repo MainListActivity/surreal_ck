@@ -6,6 +6,7 @@ import { ensureSystemSchema } from "../db/system-schema";
 import { createPaddleEventStore, type PaddleEvent } from "./paddle-store";
 import { claimPaddlePurchase } from "./paddle-claim";
 import {
+  periodEndChangeInFlight,
   runPaddlePeriodEndChangeSweep,
   schedulePaddlePeriodEndChange,
 } from "./paddle-period-end-change";
@@ -454,6 +455,11 @@ localTest("applied 到期后没有新 webhook 也会补投影，重复 sweep 不
   });
   const earlyTarget = providerSubscription({ subscriptionId, planCode: "team_usd_monthly", seats: 4, clock: clock0 });
   await eventStore("sandbox", event(new Date(clock0.getTime() + 1_000), earlyTarget as unknown as Record<string, unknown>));
+  const [beforeState] = await db.query<[{ state?: string; effective_projection_at?: DateTime } | undefined]>(
+    "SELECT state, effective_projection_at FROM ONLY $id;", { id: row.id },
+  ).collect();
+  expect(beforeState?.state).toBe("applied");
+  expect(periodEndChangeInFlight(beforeState ?? {})).toBe(true);
   const [before] = await db.query<[{ plan?: string; seats?: number; revision?: number } | undefined]>(`
     SELECT VALUE { plan: product_plan_revision.plan.plan_key, seats: seat_quantity, revision: revision } FROM ONLY quota_subscription_item
       WHERE active_workspace = $workspace AND status = "active";
@@ -475,6 +481,11 @@ localTest("applied 到期后没有新 webhook 也会补投影，重复 sweep 不
     "SELECT VALUE effective_projection_at FROM ONLY $id;", { id: row.id },
   ).collect();
   expect(marker).toBeInstanceOf(DateTime);
+  const [afterState] = await db.query<[{ state?: string; effective_projection_at?: DateTime } | undefined]>(
+    "SELECT state, effective_projection_at FROM ONLY $id;", { id: row.id },
+  ).collect();
+  expect(afterState?.state).toBe("applied");
+  expect(periodEndChangeInFlight(afterState ?? {})).toBe(false);
   const firstAlertCount = alerts.length;
   await runSweep(() => afterEffective, provider, collectAlert);
   expect(alerts).toHaveLength(firstAlertCount);
