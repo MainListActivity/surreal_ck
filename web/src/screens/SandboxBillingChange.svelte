@@ -312,7 +312,7 @@
           {:else}
             {#if periodEndChange?.state === "canceled"}<p role="status">{copy.periodEnd.canceled}</p>{/if}
             {#if periodEndChange?.state === "applied" && periodEndChange.effectiveProjectionAt}
-              <p role="status">{copy.periodEnd.appliedAt} {formatDate(periodEndChange.effectiveAt)}</p>
+              <p role="status">{copy.periodEnd.appliedAt.replace("{time}", () => formatDate(periodEndChange?.effectiveAt ?? null))}</p>
             {/if}
             {#if periodEndChange?.state === "failed"}
               <p role="alert">{copy.periodEnd.states.failed}</p>
@@ -354,12 +354,15 @@
   .period-end { border-top: 1px solid var(--border); padding-top: 12px; display: grid; gap: 10px; }
   .period-end h3 { margin: 0; font-size: 1rem; }
   .period-end-confirm { border: 1px solid var(--border); border-radius: 6px; padding: 10px; display: grid; gap: 8px; }
-  .change-actions input, .period-end-actions input { width: 78px; min-width: 0; font: inherit; color: var(--text-1); background: var(--bg); }
-  .change-button { border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text-1); padding: 5px 9px; }
+  .change-actions input, .period-end-actions input { width: 78px; min-width: 0; min-height: 32px; box-sizing: border-box; border: 1px solid var(--border); border-radius: 6px; padding: 5px 9px; font: inherit; color: var(--text-1); background: var(--bg); }
+  .change-button { border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text-1); padding: 5px 9px; cursor: pointer; }
+  .change-button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .period-end > .change-button { justify-self: start; }
   @media (max-width: 420px) {
     .sandbox-change { margin-inline: 14px; }
     .change-actions, .period-end-actions { align-items: stretch; }
-    .change-actions .change-button, .period-end-actions .change-button { flex: 1 1 100%; }
-    .change-actions input, .period-end-actions input { width: 100%; }
+    .change-actions .change-button, .period-end-actions .change-button { flex: 1 1 100%; min-height: 40px; }
+    .period-end > .change-button { justify-self: stretch; min-height: 40px; }
+    .change-actions input, .period-end-actions input { width: 100%; min-height: 40px; }
   }
 </style>
