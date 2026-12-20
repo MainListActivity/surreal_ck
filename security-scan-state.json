@@ -1,29 +1,32 @@
 {
   "artifacts": {
-    "cursor_id": 17355910727,
+    "cursor_id": 17378419501,
     "permanent_gap_ids": [
       16719384933
     ],
     "retry_ids": [],
-    "scanned_count": 908
+    "scanned_count": 1054
   },
   "audit_cutoff": "2026-12-15T05:01:24Z",
   "git": {
-    "commits": 3,
-    "head_sha": "a44211418c780239c50cda3bbf4048b1623c884e"
+    "commits": 46,
+    "head_sha": "66162ddc65cbdf8397aba1ab624e6c4147caecd7"
   },
   "runs": {
-    "cursor_id": 50600267175,
-    "permanent_gap_ids": [],
-    "retry_ids": [
-      50598222784,
-      50599475801,
-      50600267116,
-      50600267121,
-      50600271131
+    "cursor_id": 50656004304,
+    "permanent_gap_ids": [
+      50649086088
     ],
-    "scanned_count": 2011
+    "retry_ids": [
+      50654464624,
+      50655991788,
+      50655991824,
+      50657090766,
+      50657098446,
+      50657180261
+    ],
+    "scanned_count": 2318
   },
-  "updated_at": "2026-12-20T08:13:10Z",
+  "updated_at": "2026-12-20T17:41:31Z",
   "version": 1
 }
