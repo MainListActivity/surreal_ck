@@ -2,12 +2,13 @@
   import { apiNotice, notifyQuota } from "../lib/quota/rejection";
   import { localeTag } from "../lib/i18n/locale";
   import { claimsTokensCatalog } from "../lib/i18n/claims-tokens";
+  import { shellCatalog } from "../lib/i18n/shell";
   import { handleOverlayClick, modalDialog } from "../lib/modal-dialog";
   import { Copy, Download, Link2, X } from "@lucide/svelte";
-  import { onMount } from "svelte";
+  import { untrack } from "svelte";
   import { getToken } from "../lib/auth";
   import { getSurreal } from "../lib/surreal";
-  import { getCurrentWorkspace } from "../lib/workspace-store.svelte";
+  import { getConnectionState, getCurrentWorkspace } from "../lib/workspace-store.svelte";
   import { claimsPortalPath } from "../lib/route";
 
   const tokenCopy = $derived($claimsTokensCatalog.messages);
@@ -31,6 +32,7 @@
 
   let busy = $state(false);
   let error = $state<string | null>(null);
+  let loadedForDb = $state("");
   let roster = $state<RosterRow[]>([]);
   let tokens = $state<TokenRow[]>([]);
   let lastPlaintext = $state<string | null>(null);
@@ -40,6 +42,7 @@
   let status = $state("");
 
   const workspace = $derived(getCurrentWorkspace());
+  const connectionState = $derived(getConnectionState());
   const tokenEndpoint = $derived(workspace?.slug
     ? `${apiBase()}/api/workspaces/${encodeURIComponent(workspace.slug)}/claims-portal/tokens`
     : "");
@@ -84,10 +87,12 @@
   }
 
   async function refresh() {
+    const targetDb = workspace?.dbName ?? "";
     busy = true;
     error = null;
     try {
       await Promise.all([loadRoster(), loadTokens()]);
+      if ((workspace?.dbName ?? "") === targetDb) loadedForDb = targetDb;
     } catch (cause) {
       error = cause instanceof Error && (language === "zh" || cause instanceof LinkRequestError) ? cause.message : tokenCopy.loadError;
     } finally {
@@ -209,8 +214,14 @@
     return tokens.find((item) => item.rosterId === rosterId);
   }
 
-  onMount(() => {
-    void refresh();
+  $effect(() => {
+    const db = workspace?.dbName ?? "";
+    const connected = connectionState === "open";
+    if (!db || !connected) return;
+    untrack(() => {
+      if (loadedForDb === db || busy) return;
+      void refresh();
+    });
   });
 </script>
 
@@ -246,7 +257,10 @@
     {/if}
 
     {#if error}
-      <div class="status error" role="alert">{error}</div>
+      <div class="status error" role="alert">
+        <span>{error}</span>
+        <button type="button" class="secondary" disabled={busy} onclick={() => void refresh()}>{$shellCatalog.messages.retry}</button>
+      </div>
     {/if}
     {#if status}<p role="status">{status}</p>{/if}
     <button type="button" class="secondary" disabled={busy || selectedIds.length === 0 || selectedIds.length > 500} onclick={() => void downloadBatch()}>

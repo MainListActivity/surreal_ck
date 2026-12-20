@@ -85,6 +85,46 @@ const FICTIONAL_ROSTER_CSV = [
   "个人,王虚构,ID-QA-PORTAL-0003,,测试联络03",
 ].join("\n") + "\n";
 
+async function cleanupDuplicateBankruptcyWorkbooks(
+  page: Page,
+  baseUrl: string,
+  slug: string,
+): Promise<{ moved: number; verifiedInTrash: boolean; detail: string }> {
+  await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}`, { waitUntil: "domcontentloaded", timeout: 180_000 });
+  await waitForWorkspaceHome(page, slug);
+  // 切换网格视图以确保卡片上的「更多操作」菜单可用
+  const gridBtn = page.getByRole("button", { name: /网格视图|Grid view/i }).first();
+  if (await gridBtn.isVisible().catch(() => false)) await gridBtn.click().catch(() => undefined);
+  const dupCards = page.locator("article.workbook-card").filter({ hasText: /破产债权管理台账|Bankruptcy claims register/i });
+  await page.locator("article.workbook-card, .empty-state").first().waitFor({ state: "visible", timeout: 60_000 }).catch(() => undefined);
+  let count = await dupCards.count();
+  let moved = 0;
+  while (count > 1 && moved < 10) {
+    const target = dupCards.last();
+    await target.hover();
+    const trigger = target.locator("button.more-trigger");
+    await trigger.focus();
+    const deleteItem = target.getByRole("menuitem", { name: /删除|Delete/i }).first();
+    await deleteItem.waitFor({ state: "visible", timeout: 10_000 });
+    page.once("dialog", (dialog) => { void dialog.accept(); });
+    await deleteItem.click();
+    await expect(dupCards).toHaveCount(count - 1, { timeout: 60_000 });
+    moved += 1;
+    count -= 1;
+  }
+  if (moved === 0) return { moved: 0, verifiedInTrash: true, detail: `当前共 ${count} 个破产债权管理台账，无需清理` };
+  await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}/trash`, { waitUntil: "domcontentloaded", timeout: 120_000 });
+  const trashEntry = page.locator(".trash-screen ul li").filter({ hasText: /破产债权管理台账|Bankruptcy claims register/i }).first();
+  const verifiedInTrash = await trashEntry.waitFor({ state: "visible", timeout: 60_000 }).then(() => true, () => false);
+  return {
+    moved,
+    verifiedInTrash,
+    detail: verifiedInTrash
+      ? `已通过产品删除按钮移入回收站 ${moved} 个重复台账，保留 ${count} 个，回收站可见`
+      : `已移入回收站 ${moved} 个重复台账，但回收站页面未在 60s 内看到记录`,
+  };
+}
+
 async function ensureFictionalCase(page: Page, baseUrl: string, slug: string): Promise<{ ok: boolean; reason: string }> {
   await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}/case?step=case`, { waitUntil: "domcontentloaded", timeout: 180_000 });
   // 必须先等左栏步骤按钮渲染（表示 loadCaseWorkflowDetails/progress 已落定），
@@ -106,7 +146,7 @@ async function ensureFictionalCase(page: Page, baseUrl: string, slug: string): P
     await openPanel.waitFor({ state: "visible", timeout: 30_000 });
   }
   const caseReady = openPanel
-    .locator("button:has-text('建立主档'), button:has-text('编辑主档'), dl.facts, p.empty, p.error[role='alert']")
+    .locator("button:has-text('建立主档'), button:has-text('编辑主档'), button:has-text('Create case record'), button:has-text('Edit case record'), dl.facts, p.empty, p.error[role='alert']")
     .or(page.locator(".locked"));
   await caseReady.first().waitFor({ state: "visible", timeout: 120_000 });
   if (await openPanel.locator("p.error[role='alert']").first().isVisible().catch(() => false)) {
@@ -116,7 +156,7 @@ async function ensureFictionalCase(page: Page, baseUrl: string, slug: string): P
   if (await openPanel.locator("dl.facts").first().isVisible().catch(() => false)) {
     return { ok: true, reason: "工作区已存在案件主档" };
   }
-  const createBtn = openPanel.getByRole("button", { name: /建立主档|New case/i }).first();
+  const createBtn = openPanel.getByRole("button", { name: /建立主档|Create case record|New case/i }).first();
   if (!(await createBtn.isVisible().catch(() => false)) || !(await createBtn.isEnabled().catch(() => false))) {
     const emptyText = sanitizeText(await openPanel.locator("p.empty").first().innerText().catch(() => ""));
     return { ok: false, reason: emptyText ? `未能建立主档（${emptyText}，可能缺少管理员权限）` : "未能找到可用的建立主档入口（可能缺少管理员权限）" };
@@ -130,7 +170,7 @@ async function ensureFictionalCase(page: Page, baseUrl: string, slug: string): P
   await form.getByLabel(/裁定受理日|Acceptance date/i).fill("2026-01-15");
   await form.getByLabel(/申报截止日|Filing deadline/i).fill("2026-12-31");
   await form.getByLabel(/逾期补充申报审查费标准|Late supplemental filing review fee/i).fill(FICTIONAL_FEE_STANDARD);
-  await form.getByRole("button", { name: /保存主档|Save case/i }).click();
+  await form.getByRole("button", { name: /保存主档|Save case record|Save case/i }).click();
   await openPanel.locator("dl.facts").first().waitFor({ state: "visible", timeout: 60_000 });
   return { ok: true, reason: "已建立虚构案件主档" };
 }
@@ -264,6 +304,7 @@ test("claims portal full acceptance", async ({ browser }, testInfo) => {
               if (await sampleRadio.isVisible().catch(() => false) && await sampleRadio.isEnabled().catch(() => false)) {
                 await sampleRadio.check().catch(() => undefined);
               }
+              page.once("dialog", (dialog) => { void dialog.accept(); });
               await bankruptcyBtn.click();
               await page.waitForURL((url) => !url.pathname.endsWith("/templates"), { timeout: 120_000 });
               checks.push({ name: "安装破产案件模板", result: "通过", reason: "已从模板创建并离开模板页" });
@@ -287,6 +328,18 @@ test("claims portal full acceptance", async ({ browser }, testInfo) => {
         }
       }
     }
+
+    // 1.5 若存在多装的重复破产债权管理台账，通过产品「删除」按钮移入回收站并核对 Trash
+    const dupCleanup = await cleanupDuplicateBankruptcyWorkbooks(page, baseUrl, slug).catch((err) => ({
+      moved: 0,
+      verifiedInTrash: false,
+      detail: `清理重复台账失败：${sanitizeText(err instanceof Error ? err.message : String(err))}`,
+    }));
+    checks.push({
+      name: "清理多余重复模板工作簿（移入回收站）",
+      result: dupCleanup.verifiedInTrash ? "通过" : "不符",
+      reason: dupCleanup.detail,
+    });
 
     // 2. 幂等准备虚构案件主档与 2-3 条虚构债权人名册，再进入申报链接管理
     const casePrep = await ensureFictionalCase(page, baseUrl, slug);

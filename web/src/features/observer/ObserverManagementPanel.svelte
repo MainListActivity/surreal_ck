@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
+  import { getConnectionState, getCurrentWorkspace } from "../../lib/workspace-store.svelte";
   import {
     OBSERVER_ROLES, OBSERVER_TIME_ZONE, observerPortalPath, type ObserverPublishResult, type ObserverRole,
   } from "@surreal-ck/shared/observer-portal";
@@ -28,6 +29,9 @@
   let generatedAt = $state<string | null>(null);
   let loading = $state(true);
   let loadError = $state(false);
+  let loadedForDb = $state("");
+  const connectionState = $derived(getConnectionState());
+  const workspaceDb = $derived(getCurrentWorkspace()?.dbName ?? "");
   let asOf = $state(Date.now());
   let action = $state<"issue" | "revoke" | "publish" | null>(null);
   let actionError = $state<"issueUnconfirmed" | "invalidExpiry" | "manageError" | null>(null);
@@ -40,11 +44,21 @@
 
   onMount(() => {
     active = true;
-    void reload();
     return () => { active = false; };
   });
 
+  $effect(() => {
+    const db = workspaceDb;
+    const connected = connectionState === "open";
+    if (!db || !connected) return;
+    untrack(() => {
+      if (loadedForDb === db) return;
+      void reload();
+    });
+  });
+
   async function reload() {
+    const targetDb = workspaceDb;
     loading = true;
     loadError = false;
     try {
@@ -54,6 +68,7 @@
       rows = links;
       generatedAt = timestamp;
       asOf = Date.now();
+      if (workspaceDb === targetDb) loadedForDb = targetDb;
       if (auditFor && !auditLoading) await readHistory(auditFor, 0);
     } catch {
       if (active) loadError = true;

@@ -15,8 +15,8 @@ export const searchBrowserLegalSemantics = async () => ({ items: [], capability:
 export const getConnectionState = () => "open";
 export const getCurrentUser = () => ({ displayName: "Example" });
 export const canWriteSharedStructure = () => true;
-export const workbooksStore = { workbooks: [], load: async () => {} };
-export const workbookTemplatesStore = { templates: [], load: async () => {} };
+export const workbooksStore = { workbooks: [], trashWorkbooks: [], loading: false, error: null, load: async () => {}, listTrash: async () => [] };
+export const workbookTemplatesStore = { templates: [], loading: false, error: null, loadedDb: null, load: async () => {}, ensureLoaded: async () => {} };
 export const setCurrentUserDisplayName = () => {};
 export const loadCurrentUser = async () => ({ displayName: "Example", isAdmin: true });
 export const saveDisplayName = async () => {};

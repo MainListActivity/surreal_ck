@@ -60,18 +60,18 @@ const store = createWorkbookList(deps);
 let writer: ReturnType<typeof import("./workbooks").createWorkbooksStore> | undefined;
 type Writer = NonNullable<typeof writer>;
 async function write<T>(action: (store: Writer) => Promise<T>, failure: T, field: "error" | "importError" = "error"): Promise<T> {
-  const workspace = getCurrentWorkspace();
+  const workspaceDb = getCurrentWorkspace()?.dbName;
   const subject = getCurrentUser()?.subject;
-  if (!workspace) return failure;
+  if (!workspaceDb) return failure;
   try {
     const connection = getSurreal();
     if (!writer) {
       const { createWorkbooksStore } = await import("./workbooks");
-      if (workspace !== getCurrentWorkspace() || subject !== getCurrentUser()?.subject || connection !== getSurreal()) return failure;
+      if (workspaceDb !== getCurrentWorkspace()?.dbName || subject !== getCurrentUser()?.subject || connection !== getSurreal()) return failure;
       writer ??= createWorkbooksStore(deps, store);
     }
   } catch (error) {
-    if (workspace === getCurrentWorkspace() && subject === getCurrentUser()?.subject) {
+    if (workspaceDb === getCurrentWorkspace()?.dbName && subject === getCurrentUser()?.subject) {
       store.state[field] = describeLoadError(error);
       store.emit();
     }

@@ -4,9 +4,11 @@
   import { claimsInterestErrorsEn } from "../lib/i18n/claims-interest-errors.en";
   import { localeTag } from "../lib/i18n/locale";
   import { claimsInterestCatalog } from "../lib/i18n/claims-interest";
+  import { shellCatalog } from "../lib/i18n/shell";
   import { handleOverlayClick, modalDialog } from "../lib/modal-dialog";
   import { Calculator, RefreshCw, X } from "@lucide/svelte";
-  import { onMount } from "svelte";
+  import { untrack } from "svelte";
+  import { getConnectionState, getCurrentWorkspace } from "../lib/workspace-store.svelte";
   import { DateTime } from "surrealdb";
   import { claimIdentityHint, claimReceiptNo } from "@surreal-ck/shared/claims-portal";
   import { loadBankruptcyCase } from "../lib/bankruptcy-case";
@@ -31,6 +33,9 @@
 
   let busy = $state(false);
   let error = $state<string | null>(null);
+  let loadedForDb = $state("");
+  const connectionState = $derived(getConnectionState());
+  const workspaceDb = $derived(getCurrentWorkspace()?.dbName ?? "");
   let submissions = $state<ClaimSubmissionListItem[]>([]);
   let selected = $state<ClaimSubmissionListItem | null>(null);
   let calculations = $state<InterestCalculationRow[]>([]);
@@ -95,20 +100,33 @@
     }
   }
 
-  onMount(async () => {
+  async function loadSubmissions() {
+    const targetDb = workspaceDb;
     busy = true;
     error = null;
     try {
       const db = getSurreal();
       const [records, caseRecord] = await Promise.all([listClaimSubmissions(db), loadBankruptcyCase(db)]);
+      if (workspaceDb !== targetDb) return;
       submissions = records;
       acceptanceDate = caseRecord?.acceptance_date ?? null;
       currencyCode = caseRecord?.currency_code;
+      loadedForDb = targetDb;
     } catch (cause) {
       error = language === "zh" ? (cause instanceof Error ? cause.message : String(cause)) : interestCopy.operationFailed;
     } finally {
       busy = false;
     }
+  }
+
+  $effect(() => {
+    const db = workspaceDb;
+    const connected = connectionState === "open";
+    if (!db || !connected) return;
+    untrack(() => {
+      if (loadedForDb === db || busy) return;
+      void loadSubmissions();
+    });
   });
 </script>
 
@@ -226,7 +244,10 @@
     {/if}
 
     {#if error}
-      <div class="status error" role="alert">{error}</div>
+      <div class="status error" role="alert">
+        <span>{error}</span>
+        <button type="button" class="link" disabled={busy} onclick={() => void loadSubmissions()}>{$shellCatalog.messages.retry}</button>
+      </div>
     {/if}
 {/snippet}
 

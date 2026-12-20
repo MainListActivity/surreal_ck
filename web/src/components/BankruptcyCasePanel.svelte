@@ -11,7 +11,7 @@
   import { claimLabels, localizedClaimIdentityHint } from "../lib/i18n/claim-labels";
   import { localeTag } from "../lib/i18n/locale";
   import { bankruptcyCaseCatalog } from "../lib/i18n/bankruptcy-case";
-  import { onMount } from "svelte";
+  import { untrack } from "svelte";
   import {
     listCourtRulings,
     listEmployeeClaims,
@@ -31,7 +31,7 @@
   } from "../lib/bankruptcy-case";
   import { getSurreal } from "../lib/surreal";
   import { ensureClaimsWorkbook } from "../lib/claims-excel-import";
-  import { getCurrentWorkspace } from "../lib/workspace-store.svelte";
+  import { getConnectionState, getCurrentWorkspace } from "../lib/workspace-store.svelte";
 
   const recordCopy = $derived($bankruptcyCaseCatalog.messages);
   const language = $derived($bankruptcyCaseCatalog.language);
@@ -51,6 +51,11 @@
   let ready = $state(false);
   let busy = $state(false);
   let error = $state("");
+  let isOpen = $state(untrack(() => expanded));
+  let prevExpanded = untrack(() => expanded);
+  const connectionState = $derived(getConnectionState());
+  const workspaceDb = $derived(getCurrentWorkspace()?.dbName ?? "");
+  let loadedForDb = $state("");
   let syncNotice = $state("");
   let caseDraft = $state<BankruptcyCaseInput | null>(null);
   let convertedAt = $state("");
@@ -77,12 +82,63 @@
   ] as const);
 
   async function load() {
+    const targetDb = workspaceDb;
     const conn = getSurreal();
-    [caseRecord, employees, rulings] = await Promise.all([loadBankruptcyCase(conn), listEmployeeClaims(conn), listCourtRulings(conn)]);
+    const [nextCase, nextEmployees, nextRulings] = await Promise.all([
+      loadBankruptcyCase(conn),
+      listEmployeeClaims(conn),
+      listCourtRulings(conn),
+    ]);
+    if (workspaceDb !== targetDb) return;
+    caseRecord = nextCase;
+    employees = nextEmployees;
+    rulings = nextRulings;
     ready = true;
+    loadedForDb = targetDb;
   }
 
-  onMount(() => { if (expanded) void run(load, recordCopy.loadFailed); });
+  $effect(() => {
+    if (expanded !== prevExpanded) {
+      prevExpanded = expanded;
+      if (expanded) isOpen = true;
+    }
+  });
+
+  $effect(() => {
+    const db = workspaceDb;
+    untrack(() => {
+      if (loadedForDb && loadedForDb !== db) {
+        ready = false;
+        loadedForDb = "";
+        error = "";
+      }
+    });
+  });
+
+  $effect(() => {
+    const open = isOpen;
+    const db = workspaceDb;
+    const connected = connectionState === "open";
+    if (!open || !db || !connected) return;
+    // 用 untrack 读取 loadedForDb/busy，避免请求失败后因 busy 切换造成死循环重试；
+    // 断连恢复（connected 从 false -> true）或切库时自动重新触发，失败时保留一次 500ms 自动重试。
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let cancelled = false;
+    untrack(() => {
+      if (loadedForDb === db || busy) return;
+      void run(load, recordCopy.loadFailed).then(() => {
+        if (cancelled || workspaceDb !== db || loadedForDb === db) return;
+        retryTimer = setTimeout(() => {
+          if (cancelled || workspaceDb !== db || loadedForDb === db || connectionState !== "open" || !isOpen) return;
+          void run(load, recordCopy.loadFailed);
+        }, 500);
+      });
+    });
+    return () => {
+      cancelled = true;
+      clearTimeout(retryTimer);
+    };
+  });
 
   async function run(operation: () => Promise<void>, failure: string) {
     if (busy) return;
@@ -250,8 +306,8 @@
   {/if}
 {/snippet}
 
-<details class="case" open={expanded} ontoggle={(event) => {
-  if (event.currentTarget.open && !ready) void run(load, recordCopy.loadFailed);
+<details class="case" open={isOpen} ontoggle={(event) => {
+  isOpen = event.currentTarget.open;
 }}>
   <summary>{section === "case" ? recordCopy.caseRecord : section === "employees" ? recordCopy.employeePublicity
     : section === "rulings" ? recordCopy.courtRulings : recordCopy.title}</summary>
@@ -299,7 +355,7 @@
             <div class="wide"><dt>{recordCopy.lateFee}</dt><dd>{caseRecord.supplement_fee_standard || recordCopy.missing}</dd></div>
           </dl>
         {:else}
-          <p>{recordCopy.emptyCase}</p>
+          <p class="empty">{recordCopy.emptyCase}</p>
         {/if}
         {#if caseRecord?.procedure_conversions?.length}
           <ul>
@@ -356,7 +412,7 @@
             </table>
           </div>
         {:else}
-          <p>{recordCopy.emptyEmployees}</p>
+          <p class="empty">{recordCopy.emptyEmployees}</p>
         {/if}
       </section>
       {/if}
@@ -390,7 +446,7 @@
             {#if row.summary}<p>{row.summary}</p>{/if}
           </article>
         {:else}
-          <p>{recordCopy.emptyRulings}</p>
+          <p class="empty">{recordCopy.emptyRulings}</p>
         {/each}
       </section>
       {/if}

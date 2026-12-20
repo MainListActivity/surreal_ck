@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { untrack } from "svelte";
   import { bankruptcyCalendarDate } from "@surreal-ck/shared/bankruptcy-deadlines";
   import type { DateTime } from "surrealdb";
   import { reorgConversionHistory } from "./BankruptcyCasePanel.svelte";
@@ -15,6 +15,7 @@
   import { caseExecutionCatalog } from "../lib/i18n/case-execution";
   import { caseMoney } from "../lib/i18n/case-money";
   import { getSurreal, type SurrealConn } from "../lib/surreal";
+  import { getConnectionState, getCurrentWorkspace } from "../lib/workspace-store.svelte";
 
   let { canEdit, closeout = false, conversions = [], currencyCode, onconvert, onupdated }: {
     canEdit: boolean;
@@ -60,7 +61,22 @@
     }
   }
 
-  onMount(() => { void run(reload); });
+  const connectionState = $derived(getConnectionState());
+  const workspaceDb = $derived(getCurrentWorkspace()?.dbName ?? "");
+  let loadedForDb = $state("");
+
+  $effect(() => {
+    const db = workspaceDb;
+    const connected = connectionState === "open";
+    if (!db || !connected) return;
+    untrack(() => {
+      if (busy || loadedForDb === db) return;
+      void run(async (conn) => {
+        await reload(conn);
+        if (workspaceDb === db) loadedForDb = db;
+      });
+    });
+  });
 
   function editInvestor(prior?: ReorgInvestor) {
     investor = { prior, data: {

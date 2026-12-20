@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { templateColumnDefs, templateSheetsForCreate } from "../lib/workbook-templates";
-  import { onMount } from "svelte";
+  import { untrack } from "svelte";
+  import { countInstalledWorkbooksForTemplate, templateColumnDefs, templateSheetsForCreate } from "../lib/workbook-templates";
+  import { getConnectionState, getCurrentWorkspace } from "../lib/workspace-store.svelte";
   import {
     FileQuestion,
     Landmark,
@@ -30,6 +31,9 @@
   } = $props();
 
   const canWriteSharedStructure = $derived(canWriteSharedStructureFn());
+  const connectionState = $derived(getConnectionState());
+  const workspaceDb = $derived(getCurrentWorkspace()?.dbName ?? "");
+  let workbooksLoadedForDb = $state("");
   let creatingKey = $state<string | null>(null);
   let includeSampleData = $state(true);
   const language = $derived($homeCatalog.language);
@@ -56,12 +60,27 @@
     return (name && ICONS[name]) || FileQuestion;
   }
 
-  onMount(() => {
-    void workbookTemplatesStore.load();
+  $effect(() => {
+    const db = workspaceDb;
+    const connected = connectionState === "open";
+    if (!db || !connected) return;
+    untrack(() => {
+      void workbookTemplatesStore.ensureLoaded();
+      if (workbooksLoadedForDb !== db || workbooksStore.error) {
+        void workbooksStore.load().then(() => {
+          if (workspaceDb === db && !workbooksStore.error) workbooksLoadedForDb = db;
+        });
+      }
+    });
   });
 
   async function createFrom(template: WorkbookTemplate) {
     if (creatingKey || !canWriteSharedStructure) return;
+    const installedCount = countInstalledWorkbooksForTemplate(workbooksStore.workbooks, template.id);
+    if (installedCount > 0) {
+      const label = displayNameFor(language, template.label, template.labelEn) || template.key;
+      if (!window.confirm(copy.duplicateConfirm(label, installedCount))) return;
+    }
     creatingKey = template.key;
     createIssue = null;
     try {
@@ -111,7 +130,10 @@
     {#if workbookTemplatesStore.loading}
       <div class="state">{copy.loading}</div>
     {:else if workbookTemplatesStore.error}
-      <div class="state error">{language === "zh" ? workbookTemplatesStore.error : copy.loadFailed}</div>
+      <div class="state error" role="alert">
+        <p>{language === "zh" ? workbookTemplatesStore.error : copy.loadFailed}</p>
+        <button type="button" class="back" onclick={() => void workbookTemplatesStore.load({ force: true })}>{$homeCatalog.messages.retry}</button>
+      </div>
     {:else if workbookTemplatesStore.templates.length === 0}
       <div class="state">{copy.none}</div>
     {:else}
@@ -119,10 +141,12 @@
         {#each workbookTemplatesStore.templates as tpl (tpl.id)}
           {@const Ico = iconFor(tpl.icon)}
           {@const description = displayNameFor(language, tpl.description, tpl.descriptionEn)}
+          {@const installedCount = countInstalledWorkbooksForTemplate(workbooksStore.workbooks, tpl.id)}
           <article class="card">
             <button class="use-template" type="button" onclick={() => createFrom(tpl)} disabled={!!creatingKey || !canWriteSharedStructure}>
               <span class="badge" style={`background:${tpl.accent ?? "#8C8472"}1A;color:${tpl.accent ?? "#6F6859"}`}><Ico size={22} /></span>
               <strong>{displayNameFor(language, tpl.label, tpl.labelEn)}</strong>
+              {#if installedCount > 0}<span class="installed-tag">{copy.alreadyInstalled(installedCount)}</span>{/if}
               {#if description}<small>{description}</small>{/if}
               <span class="action">{creatingKey === tpl.key ? copy.creating : (canWriteSharedStructure ? copy.use : copy.needsAdmin)}</span>
             </button>
@@ -318,5 +342,16 @@
 
   .state.error {
     color: var(--error);
+  }
+
+  .installed-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--primary-light);
+    color: var(--primary);
+    font-size: 11px;
+    font-weight: 600;
   }
 </style>

@@ -1,65 +1,42 @@
 import type { WorkbookTemplate } from "@surreal-ck/shared/dto";
-import { workbookRead } from "./i18n/workbook-read";
 import { getCurrentWorkspace } from "./workspace-store.svelte";
 import { getSurreal } from "./surreal";
-import type { WorkbookTemplatesSnapshot } from "./workbook-templates";
+import {
+  createWorkbookTemplatesController,
+  type WorkbookTemplatesControllerSnapshot,
+} from "./workbook-templates";
 
 /**
- * Reactive mirror of the pure {@link createWorkbookTemplatesStore}. 纯逻辑层持有真实状态并
- * emit 快照，这里把它转入 Svelte 5 runes，供首页 / 模板选择页响应式更新。
+ * Reactive mirror of the pure {@link createWorkbookTemplatesController}.
+ * 按 workspace dbName 追踪归属、去重与重试，避免 Proxy 对象引用变化丢弃快照。
  */
-const reactive = $state<WorkbookTemplatesSnapshot>({
+const reactive = $state<WorkbookTemplatesControllerSnapshot>({
   loading: false,
   error: null,
   templates: [],
+  loadedDb: null,
 });
 
-let owner: ReturnType<typeof getCurrentWorkspace>;
-let store: ReturnType<typeof import("./workbook-templates").createWorkbookTemplatesStore> | undefined;
-async function load() {
-  const workspace = getCurrentWorkspace();
-  if (workspace !== owner) {
-    owner = workspace;
-    store = undefined;
-    reactive.templates = [];
-  }
-  reactive.error = null;
-  reactive.loading = true;
-  try {
-    await loadForWorkspace(workspace);
-  } catch (error) {
-    if (workspace === getCurrentWorkspace()) {
-      reactive.error = String(error);
-      reactive.loading = false;
-    }
-  }
-}
-
-async function loadForWorkspace(workspace: ReturnType<typeof getCurrentWorkspace>) {
-  const { createWorkbookTemplatesStore } = await import("./workbook-templates");
-  if (workspace !== getCurrentWorkspace()) return;
-  store ??= createWorkbookTemplatesStore({
-    getConn: getSurreal,
-    onChange(snapshot) {
-      if (workspace !== getCurrentWorkspace()) return;
-      reactive.loading = snapshot.loading;
-      reactive.error = snapshot.error;
-      reactive.templates = snapshot.templates;
-    },
-  });
-  await store.load();
-}
+const controller = createWorkbookTemplatesController({
+  getWorkspaceDb: () => getCurrentWorkspace()?.dbName ?? null,
+  getConn: getSurreal,
+  loadStoreFactory: async () => (await import("./workbook-templates")).createWorkbookTemplatesStore,
+  onChange(snapshot) {
+    reactive.loading = snapshot.loading;
+    reactive.error = snapshot.error;
+    reactive.templates = snapshot.templates;
+    reactive.loadedDb = snapshot.loadedDb;
+  },
+});
 
 export const workbookTemplatesStore = {
   get loading(): boolean { return reactive.loading; },
   get error(): string | null { return reactive.error; },
   get templates(): WorkbookTemplate[] { return reactive.templates; },
+  get loadedDb(): string | null { return reactive.loadedDb; },
 
-  load,
-  byKey: (key: string) => reactive.templates.find(template => template.key === key),
-  async saveCheckRules(templateId: string, value: unknown) {
-    // 只有已加载的模板可编辑，保存时不再等待分包。
-    if (!store || owner !== getCurrentWorkspace()) throw new Error(workbookRead().templateMissing);
-    return store.saveCheckRules(templateId, value);
-  },
+  load: (options?: { force?: boolean }) => controller.load(options),
+  ensureLoaded: () => controller.ensureLoaded(),
+  byKey: (key: string) => reactive.templates.find((template) => template.key === key),
+  saveCheckRules: (templateId: string, value: unknown) => controller.saveCheckRules(templateId, value),
 };

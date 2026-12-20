@@ -17,6 +17,7 @@
   import { caseMoney } from "../lib/i18n/case-money";
   import { getSurreal, type SurrealConn } from "../lib/surreal";
   import { downloadCsvFile } from "../lib/workbook-csv-export";
+  import { getConnectionState, getCurrentWorkspace } from "../lib/workspace-store.svelte";
 
   let { canEdit, slug, mode = "both", rulingRevision = 0, onupdated }: {
     canEdit: boolean;
@@ -156,9 +157,21 @@
     return () => { active = false; };
   });
 
+  const connectionState = $derived(getConnectionState());
+  const workspaceDb = $derived(getCurrentWorkspace()?.dbName ?? "");
+  let loadedKey = $state<string>();
+
   $effect(() => {
-    void rulingRevision;
-    untrack(() => { void run(reload, "loadFailed"); });
+    const key = `${workspaceDb}:${rulingRevision}`;
+    const connected = connectionState === "open";
+    if (!workspaceDb || !connected) return;
+    untrack(() => {
+      if (busy || loadedKey === key) return;
+      void run(async (conn) => {
+        await reload(conn);
+        if (workspaceDb === key.slice(0, key.lastIndexOf(":"))) loadedKey = key;
+      }, "loadFailed");
+    });
   });
 
   function writeSheet() {
