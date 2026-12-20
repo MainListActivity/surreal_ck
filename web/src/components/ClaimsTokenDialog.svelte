@@ -31,6 +31,7 @@
   };
 
   let busy = $state(false);
+  let loadingList = $state(false);
   let error = $state<string | null>(null);
   let loadedForDb = $state("");
   let roster = $state<RosterRow[]>([]);
@@ -40,12 +41,18 @@
   let lastRosterId = $state<string | null>(null);
   let selectedIds = $state<string[]>([]);
   let status = $state("");
+  let refreshSeq = 0;
+  let activeRefreshDb = "";
 
   const workspace = $derived(getCurrentWorkspace());
+  const currentDb = $derived(workspace?.dbName ?? "");
   const connectionState = $derived(getConnectionState());
   const tokenEndpoint = $derived(workspace?.slug
     ? `${apiBase()}/api/workspaces/${encodeURIComponent(workspace.slug)}/claims-portal/tokens`
     : "");
+  const isInitialLoading = $derived(
+    !error && roster.length === 0 && (loadingList || !currentDb || loadedForDb !== currentDb),
+  );
 
   class LinkRequestError extends Error {}
 
@@ -59,22 +66,22 @@
     return "";
   }
 
-  async function loadRoster() {
+  async function loadRoster(): Promise<RosterRow[]> {
     const db = getSurreal();
     const rows = await db.query<{ id: unknown; name?: unknown; identity_code?: unknown }>(
       `SELECT id, name, identity_code FROM creditor_roster
         WHERE employee_claim_id = NONE AND transfer_identity_pending != true ORDER BY name ASC;`,
     );
-    roster = (rows ?? []).flatMap((row) => {
+    return (rows ?? []).flatMap((row) => {
       const id = recordId(row.id);
       if (!id || typeof row.name !== "string" || typeof row.identity_code !== "string") return [];
       return [{ id, name: row.name, identity_code: row.identity_code }];
     });
   }
 
-  async function loadTokens() {
+  async function loadTokens(): Promise<TokenRow[]> {
     const bearer = getToken();
-    if (!tokenEndpoint || !bearer) return;
+    if (!tokenEndpoint || !bearer) return [];
     const res = await fetch(tokenEndpoint, {
       headers: { Authorization: `Bearer ${bearer}` },
     });
@@ -83,25 +90,40 @@
       throw new LinkRequestError((language === "zh" && body?.error?.message) || tokenCopy.apiFailure(tokenCopy.loadFailed, res.status));
     }
     const body = await res.json() as { tokens?: TokenRow[] };
-    tokens = body.tokens ?? [];
+    return body.tokens ?? [];
   }
 
   async function refresh() {
     const targetDb = workspace?.dbName ?? "";
+    if (!targetDb) return;
+    const seq = ++refreshSeq;
+    activeRefreshDb = targetDb;
     busy = true;
+    loadingList = true;
     error = null;
     try {
-      await Promise.all([loadRoster(), loadTokens()]);
-      if ((workspace?.dbName ?? "") === targetDb) loadedForDb = targetDb;
+      const [nextRoster, nextTokens] = await Promise.all([loadRoster(), loadTokens()]);
+      if (seq === refreshSeq && (workspace?.dbName ?? "") === targetDb) {
+        roster = nextRoster;
+        tokens = nextTokens;
+        loadedForDb = targetDb;
+      }
     } catch (cause) {
-      error = cause instanceof Error && (language === "zh" || cause instanceof LinkRequestError) ? cause.message : tokenCopy.loadError;
+      if (seq === refreshSeq && (workspace?.dbName ?? "") === targetDb) {
+        error = cause instanceof Error && (language === "zh" || cause instanceof LinkRequestError) ? cause.message : tokenCopy.loadError;
+      }
     } finally {
-      busy = false;
+      if (seq === refreshSeq) {
+        activeRefreshDb = "";
+        loadingList = false;
+        busy = false;
+      }
     }
   }
 
   async function mint(rosterId: string) {
     const slug = workspace?.slug;
+    const targetDb = workspace?.dbName ?? "";
     const bearer = getToken();
     if (!slug || !tokenEndpoint || !bearer || busy) return;
     busy = true;
@@ -130,7 +152,8 @@
       }
       lastPlaintext = body.tokenPlaintext ?? null;
       lastPath = body.portalPath ?? (body.tokenPlaintext ? claimsPortalPath(slug, body.tokenPlaintext) : null);
-      await loadTokens();
+      const nextTokens = await loadTokens();
+      if ((workspace?.dbName ?? "") === targetDb) tokens = nextTokens;
     } catch (cause) {
       error = cause instanceof Error && (language === "zh" || cause instanceof LinkRequestError) ? cause.message : tokenCopy.issueError;
     } finally {
@@ -139,6 +162,7 @@
   }
 
   async function downloadBatch() {
+    const targetDb = workspace?.dbName ?? "";
     const bearer = getToken();
     if (busy || !tokenEndpoint || !bearer || selectedIds.length === 0 || selectedIds.length > 500) return;
     busy = true;
@@ -166,7 +190,8 @@
       URL.revokeObjectURL(url);
       selectedIds = [];
       status = tokenCopy.downloadStarted;
-      await loadTokens();
+      const nextTokens = await loadTokens();
+      if ((workspace?.dbName ?? "") === targetDb) tokens = nextTokens;
     } catch (cause) {
       error = cause instanceof Error && (language === "zh" || cause instanceof LinkRequestError) ? cause.message : tokenCopy.batchError;
     } finally {
@@ -175,6 +200,7 @@
   }
 
   async function revoke(existing: TokenRow) {
+    const targetDb = workspace?.dbName ?? "";
     const bearer = getToken();
     if (busy || !tokenEndpoint || !bearer || !window.confirm(tokenCopy.confirmRevoke)) return;
     busy = true;
@@ -194,7 +220,8 @@
         throw new LinkRequestError((language === "zh" && body?.error?.message) || tokenCopy.apiFailure(tokenCopy.revokeFailed, res.status));
       }
       status = tokenCopy.revoked;
-      await loadTokens();
+      const nextTokens = await loadTokens();
+      if ((workspace?.dbName ?? "") === targetDb) tokens = nextTokens;
     } catch (cause) {
       error = cause instanceof Error && (language === "zh" || cause instanceof LinkRequestError) ? cause.message : tokenCopy.revokeError;
     } finally {
@@ -217,8 +244,25 @@
   $effect(() => {
     const db = workspace?.dbName ?? "";
     const connected = connectionState === "open";
-    if (!db || !connected) return;
     untrack(() => {
+      if (loadedForDb && loadedForDb !== db) {
+        roster = [];
+        tokens = [];
+        selectedIds = [];
+        lastPlaintext = null;
+        lastPath = null;
+        lastRosterId = null;
+        status = "";
+        error = null;
+        loadedForDb = "";
+      }
+      if (activeRefreshDb && activeRefreshDb !== db) {
+        refreshSeq += 1;
+        activeRefreshDb = "";
+        loadingList = false;
+        busy = false;
+      }
+      if (!db || !connected) return;
       if (loadedForDb === db || busy) return;
       void refresh();
     });
@@ -267,32 +311,36 @@
       <Download size={14} />{tokenCopy.batchCount(selectedIds.length, 500)}
     </button>
 
-    <div class="list">
-      {#each roster as row}
-        {@const existing = tokenForRoster(row.id)}
-        <div class="row">
-          <div>
-            <label>
-              <input type="checkbox" bind:group={selectedIds} value={row.id} disabled={busy} />
-              <strong>{row.name}</strong>
-            </label>
-            <small>{row.identity_code}</small>
-            {#if existing}
-              <span class="badge">{existing.status}{existing.openedAt ? tokenCopy.opened : ""}</span>
-            {/if}
+    <div class="list" aria-busy={loadingList || busy}>
+      {#if isInitialLoading}
+        <p class="loading" role="status">{tokenCopy.loadingRoster}</p>
+      {:else if roster.length > 0}
+        {#each roster as row (row.id)}
+          {@const existing = tokenForRoster(row.id)}
+          <div class="row">
+            <div>
+              <label>
+                <input type="checkbox" bind:group={selectedIds} value={row.id} disabled={busy} />
+                <strong>{row.name}</strong>
+              </label>
+              <small>{row.identity_code}</small>
+              {#if existing}
+                <span class="badge">{existing.status}{existing.openedAt ? tokenCopy.opened : ""}</span>
+              {/if}
+            </div>
+            <div class="actions">
+              {#if existing?.status === "active"}
+                <button type="button" class="secondary" disabled={busy} onclick={() => void revoke(existing)}>{tokenCopy.revoke}</button>
+              {/if}
+              <button type="button" class="primary" disabled={busy} onclick={() => void mint(row.id)}>
+                {existing?.status === "active" ? tokenCopy.reissue : tokenCopy.issue}
+              </button>
+            </div>
           </div>
-          <div class="actions">
-            {#if existing?.status === "active"}
-              <button type="button" class="secondary" disabled={busy} onclick={() => void revoke(existing)}>{tokenCopy.revoke}</button>
-            {/if}
-            <button type="button" class="primary" disabled={busy} onclick={() => void mint(row.id)}>
-              {existing?.status === "active" ? tokenCopy.reissue : tokenCopy.issue}
-            </button>
-          </div>
-        </div>
-      {:else}
+        {/each}
+      {:else if !error}
         <p class="empty">{tokenCopy.emptyRoster}</p>
-      {/each}
+      {/if}
     </div>
 {/snippet}
 
@@ -403,6 +451,7 @@
     font-size: 0.75rem;
     color: var(--primary);
   }
+  .loading,
   .empty {
     color: var(--text-2);
   }

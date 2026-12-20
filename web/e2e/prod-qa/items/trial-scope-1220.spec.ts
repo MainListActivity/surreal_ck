@@ -123,6 +123,29 @@ async function saveArtifacts(checks: Check[], httpIssues: HttpIssue[], screensho
   await fs.writeFile(`${ARTIFACT_DIR}/summary.json`, JSON.stringify({ checks, httpIssues, screenshots }, null, 2));
 }
 
+async function waitForTokenListSettled(page: Page, timeout = 60_000): Promise<"rows" | "empty" | "error"> {
+  const settled = page.locator(
+    ".list .row button.primary:not([disabled]), .list .empty, .status.error[role='alert']",
+  );
+  await settled.first().waitFor({ state: "visible", timeout });
+  await page.locator(".list .loading").waitFor({ state: "hidden", timeout });
+  if (await page.locator(".status.error[role='alert']").first().isVisible().catch(() => false)) {
+    return "error";
+  }
+  return (await page.locator(".list .row").count()) > 0 ? "rows" : "empty";
+}
+
+async function openFilingLinksPanel(page: Page, baseUrl: string, slug: string): Promise<boolean> {
+  await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}/case?step=collect`, { waitUntil: "domcontentloaded", timeout: 180_000 });
+  await page.locator("#claims-token-title, .locked, .panel-col .view-tabs").first().waitFor({ state: "visible", timeout: 120_000 });
+  const filingTab = page.getByRole("tab", { name: /申报链接|filing links/i }).first();
+  if (await filingTab.isVisible().catch(() => false) && await filingTab.getAttribute("aria-selected") !== "true") {
+    await filingTab.click();
+    await page.locator("#claims-token-title, .locked").first().waitFor({ state: "visible", timeout: 60_000 });
+  }
+  return page.locator("#claims-token-title").first().isVisible().catch(() => false);
+}
+
 async function revokeFirstActiveToken(row: ReturnType<Page["locator"]>, page: Page): Promise<boolean> {
   const revokeBtn = row.getByRole("button", { name: /作废|revoke/i }).first();
   if (!(await revokeBtn.isVisible().catch(() => false))) return false;
@@ -389,17 +412,13 @@ test("trial scope production acceptance", async ({ browser }, testInfo) => {
     let rosterReady = false;
     if (caseCreated) {
       issueStart = allHttpIssues.length;
-      await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}/case?step=collect`, { waitUntil: "domcontentloaded", timeout: 180_000 });
-      await page.locator("#claims-token-title, .locked, .panel-col .view-tabs").first().waitFor({ state: "visible", timeout: 120_000 });
-      const filingTab = page.getByRole("tab", { name: /申报链接|filing links/i }).first();
-      if (await filingTab.isVisible().catch(() => false) && await filingTab.getAttribute("aria-selected") !== "true") {
-        await filingTab.click();
-        await page.locator("#claims-token-title, .locked").first().waitFor({ state: "visible", timeout: 60_000 });
-      }
-      const existingCount = await page.locator("#claims-token-title").first().isVisible().catch(() => false)
-        ? (await page.locator(".list .row, .list .empty").first().waitFor({ state: "visible", timeout: 60_000 }).catch(() => undefined), await page.locator(".list .row").count())
-        : 0;
-      if (existingCount >= 2) {
+      const collectOpened = await openFilingLinksPanel(page, baseUrl, slug);
+      const existingState = collectOpened ? await waitForTokenListSettled(page) : "empty";
+      const existingCount = existingState === "rows" ? await page.locator(".list .row").count() : 0;
+      if (existingState === "error") {
+        const errText = sanitizeText(await page.locator(".status.error[role='alert']").first().innerText().catch(() => ""), secrets);
+        await mark("导入 2 条虚构债权人", "不符", issueStart, `读取债权人名册失败：${errText || "未知错误"}`);
+      } else if (existingCount >= 2) {
         rosterReady = true;
         await mark("导入 2 条虚构债权人", "通过", issueStart, `名册已存在 ${existingCount} 条记录`);
       } else {
@@ -431,51 +450,51 @@ test("trial scope production acceptance", async ({ browser }, testInfo) => {
     // 2.4 签发申报链接并在未登录窗口打开（随即作废）
     if (rosterReady) {
       issueStart = allHttpIssues.length;
-      await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}/case?step=collect`, { waitUntil: "domcontentloaded", timeout: 180_000 });
-      await page.locator("#claims-token-title, .locked, .panel-col .view-tabs").first().waitFor({ state: "visible", timeout: 120_000 });
-      const filingTab = page.getByRole("tab", { name: /申报链接|filing links/i }).first();
-      if (await filingTab.isVisible().catch(() => false) && await filingTab.getAttribute("aria-selected") !== "true") {
-        await filingTab.click();
-        await page.locator("#claims-token-title, .locked").first().waitFor({ state: "visible", timeout: 60_000 });
-      }
-      if (!(await page.locator("#claims-token-title").first().isVisible().catch(() => false))) {
+      if (!(await openFilingLinksPanel(page, baseUrl, slug))) {
         await mark("签发申报链接并在未登录窗口打开", "不符", issueStart, "无法打开申报链接管理页");
       } else {
-        await page.locator(".list .row, .list .empty").first().waitFor({ state: "visible", timeout: 60_000 });
-        const firstRow = page.locator(".list .row").first();
-        const issueBtn = firstRow.locator("button.primary").first();
-        if (!(await issueBtn.isVisible().catch(() => false)) || !(await issueBtn.isEnabled().catch(() => false))) {
-          await mark("签发申报链接并在未登录窗口打开", "不符", issueStart, "签发申报链接按钮不可用");
+        const listState = await waitForTokenListSettled(page);
+        if (listState === "error") {
+          const errText = sanitizeText(await page.locator(".status.error[role='alert']").first().innerText().catch(() => ""), secrets);
+          await mark("签发申报链接并在未登录窗口打开", "不符", issueStart, `加载债权人名册与链接失败：${errText || "未知错误"}`);
+        } else if (listState === "empty") {
+          await mark("签发申报链接并在未登录窗口打开", "不符", issueStart, "债权人名册为空，无法签发申报链接");
         } else {
-          await issueBtn.click();
-          const onceCode = page.locator(".once code").first();
-          const mintedOk = await onceCode.waitFor({ state: "visible", timeout: 60_000 }).then(() => true, () => false);
-          if (!mintedOk) {
-            await mark("签发申报链接并在未登录窗口打开", "不符", issueStart, "点击签发后未展示申报链接");
+          const firstRow = page.locator(".list .row").first();
+          const issueBtn = firstRow.locator("button.primary").first();
+          if (!(await issueBtn.isVisible().catch(() => false)) || !(await issueBtn.isEnabled().catch(() => false))) {
+            await mark("签发申报链接并在未登录窗口打开", "不符", issueStart, "签发申报链接按钮不可用");
           } else {
-            const rawLink = (await onceCode.innerText()).trim();
-            const parsed = new URL(rawLink, baseUrl);
-            mintedRow = firstRow;
-            mintedPortalPath = parsed.pathname;
+            await issueBtn.click();
+            const onceCode = page.locator(".once code").first();
+            const mintedOk = await onceCode.waitFor({ state: "visible", timeout: 60_000 }).then(() => true, () => false);
+            if (!mintedOk) {
+              await mark("签发申报链接并在未登录窗口打开", "不符", issueStart, "点击签发后未展示申报链接");
+            } else {
+              const rawLink = (await onceCode.innerText()).trim();
+              const parsed = new URL(rawLink, baseUrl);
+              mintedRow = firstRow;
+              mintedPortalPath = parsed.pathname;
 
-            portalContext = await browser.newContext({ locale: "zh-CN", viewport: { width: 1440, height: 900 } });
-            const portalPage = await portalContext.newPage();
-            await portalPage.goto(`${baseUrl}${mintedPortalPath}`, { waitUntil: "domcontentloaded", timeout: 120_000 });
-            await portalPage.locator('input[data-claim-identity="name"], section.warning[role="alert"]').first().waitFor({ state: "visible", timeout: 60_000 });
-            const nameInputVisible = await portalPage.locator('input[data-claim-identity="name"]').first().isVisible().catch(() => false);
-            await mark(
-              "签发申报链接并在未登录窗口打开",
-              nameInputVisible ? "通过" : "不符",
-              issueStart,
-              nameInputVisible ? "未登录窗口正常展示身份核验表单（未绕过 Turnstile）" : "未登录窗口未显示身份核验表单",
-              portalPage,
-            );
-
-            tokenRevoked = await revokeFirstActiveToken(mintedRow, page);
-            if (tokenRevoked) {
+              portalContext = await browser.newContext({ locale: "zh-CN", viewport: { width: 1440, height: 900 } });
+              const portalPage = await portalContext.newPage();
               await portalPage.goto(`${baseUrl}${mintedPortalPath}`, { waitUntil: "domcontentloaded", timeout: 120_000 });
-              const alert = portalPage.locator('section.warning[role="alert"]').first();
-              await alert.waitFor({ state: "visible", timeout: 60_000 }).catch(() => undefined);
+              await portalPage.locator('input[data-claim-identity="name"], section.warning[role="alert"]').first().waitFor({ state: "visible", timeout: 60_000 });
+              const nameInputVisible = await portalPage.locator('input[data-claim-identity="name"]').first().isVisible().catch(() => false);
+              await mark(
+                "签发申报链接并在未登录窗口打开",
+                nameInputVisible ? "通过" : "不符",
+                issueStart,
+                nameInputVisible ? "未登录窗口正常展示身份核验表单（未绕过 Turnstile）" : "未登录窗口未显示身份核验表单",
+                portalPage,
+              );
+
+              tokenRevoked = await revokeFirstActiveToken(mintedRow, page);
+              if (tokenRevoked) {
+                await portalPage.goto(`${baseUrl}${mintedPortalPath}`, { waitUntil: "domcontentloaded", timeout: 120_000 });
+                const alert = portalPage.locator('section.warning[role="alert"]').first();
+                await alert.waitFor({ state: "visible", timeout: 60_000 }).catch(() => undefined);
+              }
             }
           }
         }

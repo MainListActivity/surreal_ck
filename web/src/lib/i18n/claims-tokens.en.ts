@@ -18,6 +18,7 @@ export const claimsTokensEn = {
   revoke: "Revoke",
   reissue: "Reissue",
   issue: "Issue link",
+  loadingRoster: "Loading creditor roster and links…",
   emptyRoster: "The roster is empty. Import the creditor roster under Roster and ledger import.",
   batchCount: (selected: number, limit: number) => `Issue links and download CSV (${selected} / ${limit} selected)`,
   apiFailure: (prefix: string, status: number) => `${prefix}${status})`,

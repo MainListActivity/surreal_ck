@@ -16,6 +16,7 @@ export const claimsTokensZh = {
   revoke: "作废",
   reissue: "重新生成",
   issue: "生成链接",
+  loadingRoster: "正在加载债权人名册与链接…",
   emptyRoster: "名册为空。请先通过「债权对账导入」导入债权人名册。",
   batchCount: (selected: number, limit: number) => `批量生成并下载 CSV（已选 ${selected} / ${limit}）`,
   apiFailure: (prefix: string, status: number) => `${prefix}${status}）`,

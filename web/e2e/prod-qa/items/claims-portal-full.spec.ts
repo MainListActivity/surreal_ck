@@ -175,7 +175,7 @@ async function ensureFictionalCase(page: Page, baseUrl: string, slug: string): P
   return { ok: true, reason: "已建立虚构案件主档" };
 }
 
-async function ensureFictionalRoster(page: Page, baseUrl: string, slug: string): Promise<{ count: number; imported: boolean; reason: string }> {
+async function openFilingLinksPanel(page: Page, baseUrl: string, slug: string): Promise<boolean> {
   await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}/case?step=collect`, { waitUntil: "domcontentloaded", timeout: 180_000 });
   const ready = page.locator("#claims-token-title, .locked, .panel-col .view-tabs");
   await ready.first().waitFor({ state: "visible", timeout: 120_000 });
@@ -185,11 +185,31 @@ async function ensureFictionalRoster(page: Page, baseUrl: string, slug: string):
     if (selected !== "true") await filingTab.click();
     await page.locator("#claims-token-title, .locked").first().waitFor({ state: "visible", timeout: 60_000 });
   }
-  if (!(await page.locator("#claims-token-title").first().isVisible().catch(() => false))) {
+  return page.locator("#claims-token-title").first().isVisible().catch(() => false);
+}
+
+async function waitForTokenListSettled(page: Page, timeout = 60_000): Promise<"rows" | "empty" | "error"> {
+  const settled = page.locator(
+    ".list .row button.primary:not([disabled]), .list .empty, .status.error[role='alert']",
+  );
+  await settled.first().waitFor({ state: "visible", timeout });
+  await page.locator(".list .loading").waitFor({ state: "hidden", timeout });
+  if (await page.locator(".status.error[role='alert']").first().isVisible().catch(() => false)) {
+    return "error";
+  }
+  return (await page.locator(".list .row").count()) > 0 ? "rows" : "empty";
+}
+
+async function ensureFictionalRoster(page: Page, baseUrl: string, slug: string): Promise<{ count: number; imported: boolean; reason: string }> {
+  if (!(await openFilingLinksPanel(page, baseUrl, slug))) {
     return { count: 0, imported: false, reason: "无法打开申报链接管理页" };
   }
-  await page.locator(".list .row, .list .empty").first().waitFor({ state: "visible", timeout: 60_000 });
-  const existing = await page.locator(".list .row").count();
+  const initialState = await waitForTokenListSettled(page);
+  if (initialState === "error") {
+    const errText = sanitizeText(await page.locator(".status.error[role='alert']").first().innerText().catch(() => ""));
+    return { count: 0, imported: false, reason: `读取债权人名册失败：${errText || "未知错误"}` };
+  }
+  const existing = initialState === "rows" ? await page.locator(".list .row").count() : 0;
   if (existing >= 2) {
     return { count: existing, imported: false, reason: `工作区已有 ${existing} 条债权人名册记录` };
   }
@@ -216,10 +236,15 @@ async function ensureFictionalRoster(page: Page, baseUrl: string, slug: string):
     return { count: existing, imported: false, reason: `导入虚构债权人失败：${statusText}` };
   }
 
-  await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}/case?step=collect`, { waitUntil: "domcontentloaded", timeout: 180_000 });
-  await page.locator("#claims-token-title").first().waitFor({ state: "visible", timeout: 60_000 });
-  await page.locator(".list .row, .list .empty").first().waitFor({ state: "visible", timeout: 60_000 });
-  const afterCount = await page.locator(".list .row").count();
+  if (!(await openFilingLinksPanel(page, baseUrl, slug))) {
+    return { count: existing, imported: true, reason: "导入后无法重新打开申报链接管理页" };
+  }
+  const afterState = await waitForTokenListSettled(page);
+  if (afterState === "error") {
+    const errText = sanitizeText(await page.locator(".status.error[role='alert']").first().innerText().catch(() => ""));
+    return { count: existing, imported: true, reason: `导入后读取债权人名册失败：${errText || "未知错误"}` };
+  }
+  const afterCount = afterState === "rows" ? await page.locator(".list .row").count() : 0;
   return { count: afterCount, imported: true, reason: `已导入虚构债权人，当前共 ${afterCount} 条` };
 }
 
@@ -361,9 +386,9 @@ test("claims portal full acceptance", async ({ browser }, testInfo) => {
     let usingRealLink = false;
 
     if (await tokenTitle.isVisible().catch(() => false)) {
-      await page.locator(".list .row, .list .empty").first().waitFor({ state: "visible", timeout: 60_000 });
-      const firstRow = page.locator(".list .row").first();
-      if (await firstRow.isVisible().catch(() => false)) {
+      const listState = await waitForTokenListSettled(page);
+      if (listState === "rows") {
+        const firstRow = page.locator(".list .row").first();
         const issueBtn = firstRow.locator("button.primary").first();
         if (await issueBtn.isEnabled().catch(() => false)) {
           await issueBtn.click();
