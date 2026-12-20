@@ -7,9 +7,14 @@ DEFINE FIELD IF NOT EXISTS change_history ON TABLE paddle_period_end_change TYPE
 
 DEFINE FUNCTION OVERWRITE fn::project_paddle_quota($billing: record<billing_subscription | billing_transaction>, $plan: record<quota_plan_revision>, $liveAutoClaim: bool) -> option<string> {
   LET $snapshot = SELECT * FROM ONLY $billing;
-  LET $periodEnd = IF record::tb($billing) = "billing_subscription" {
-    SELECT * FROM ONLY paddle_period_end_change
-      WHERE subscription_id = $snapshot.subscription_id LIMIT 1;
+  LET $periodEndId = IF record::tb($billing) = "billing_subscription" {
+    SELECT VALUE id FROM paddle_period_end_change
+      WHERE subscription_id = $snapshot.subscription_id
+        AND state INSIDE ["pending", "executing", "retryable", "applied"]
+      LIMIT 1;
+  } ELSE { [] };
+  LET $periodEnd = IF array::len($periodEndId) > 0 {
+    SELECT * FROM ONLY $periodEndId[0];
   } ELSE { NONE };
   IF $snapshot.latest_event_id = NONE {
     RETURN NONE;
@@ -39,7 +44,7 @@ DEFINE FUNCTION OVERWRITE fn::project_paddle_quota($billing: record<billing_subs
   LET $source = type::record("quota_subscription", ["paddle", $snapshot.environment, $providerId]);
   LET $existing = SELECT * FROM ONLY $source;
   LET $current = SELECT * FROM ONLY quota_subscription_item WHERE active_workspace = $workspace LIMIT 1;
-  LET $ownsItem = $current.subscription = $source;
+  LET $ownsItem = $current != NONE AND $current.subscription = $source;
   LET $now = time::now();
   LET $eventId = $snapshot.latest_event_id;
   LET $status = IF $annual {
@@ -51,7 +56,7 @@ DEFINE FUNCTION OVERWRITE fn::project_paddle_quota($billing: record<billing_subs
   -- Paddle may report the target plan/seat before the application-owned effective_at.
   -- Keep the current entitlement item until the effective timestamp, while allowing
   -- cancellation, pause and past_due state updates below to proceed normally.
-  LET $deferPlanSeat = $status = "active"
+  LET $deferPlanSeat = $status INSIDE ["active", "past_due"]
     AND $periodEnd != NONE
     AND $periodEnd.state INSIDE ["pending", "executing", "retryable", "applied"]
     AND $periodEnd.effective_at > $now
