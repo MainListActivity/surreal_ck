@@ -81,6 +81,10 @@ const iconByName = {
             面向破产管理人与律所：破产债权表按模板结构化建簿，申报记录逐项核对，<br class="wide-only" />
             AI 法律研究的结论与引用留在同一处，随时回溯出处。
           </p>
+          <p class="hero-trial-scope">
+            七日 Pro 试用提供有限容量的工作区和团队共享的 AI 研究额度；不包含 Hosted Business 功能，即外部协作者门户、名册核验投票和会议存证。
+            <a href="#trial">查看试用说明</a> · <a href="/zh/pricing/">查看价格</a>
+          </p>
           <div class="hero-actions">
             <a class="button button-primary" href="/zh/trial/">申请机构试用 <ArrowRight size={15} /></a>
             <a class="button button-secondary" href="#capabilities">看看能做什么</a>
@@ -193,12 +197,13 @@ const iconByName = {
               </article>
             ))}
           </div>
+          <p class="trial-note">托管套餐的价格与席位要求见 <a href="/zh/pricing/">价格页</a>。</p>
           <p class="trial-note">如需确认可用的法研资料及授权范围，<button type="button" class="button button-secondary" data-open-jiji-support>联系我们</button>。</p>
           <p class="trial-note">AI 的分析与建议仅供审查参考，不构成法律意见；是否采纳由审查人判断并负责。</p>
         </div>
       </section>
 
-      <DesktopDownload locale="zh" webUrl={appUrl} />
+      <DesktopDownload locale="zh" webUrl={appUrl} compact />
 
       <section class="facts">
         <div class="container facts-grid">
@@ -392,6 +397,22 @@ const iconByName = {
     color: var(--text-2);
     font-size: 15px;
     line-height: 1.9;
+  }
+
+  .hero-trial-scope {
+    max-width: 720px;
+    margin: 14px auto 0;
+    color: var(--text-2);
+    font-size: 12px;
+    line-height: 1.8;
+  }
+
+  .hero-trial-scope a,
+  .trial-note a {
+    color: var(--primary);
+    font-weight: 700;
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
 
   .hero-actions {
