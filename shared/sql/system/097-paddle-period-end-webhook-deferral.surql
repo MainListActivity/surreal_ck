@@ -395,5 +395,31 @@ DEFINE FUNCTION OVERWRITE fn::project_paddle_period_end_due($billing: record<bil
   IF $pending = NONE OR $pending.effective_at > time::now() {
     RETURN NONE;
   };
-  RETURN fn::project_paddle_quota($billing, $plan, false);
+
+  -- The provider snapshot may have arrived with only one half of the target
+  -- (for example, plan changed before the seat quantity).  At effective_at the
+  -- application-owned pending row is authoritative for both fields.  Resolve the
+  -- target catalog record and project it atomically, rather than waiting for a
+  -- second Paddle webhook that may never arrive.
+  LET $targetPrice = SELECT * FROM ONLY paddle_hosted_product_price
+    WHERE record::id(id)[0] = $billing.environment
+      AND price_code = $pending.target_plan LIMIT 1;
+  IF $targetPrice = NONE OR $targetPrice.product_revision = NONE {
+    THROW "paddle-period-end-target-price-missing";
+  };
+  LET $item = SELECT * FROM ONLY quota_subscription_item
+    WHERE active_workspace = $pending.workspace AND status = "active" LIMIT 1;
+  IF $item = NONE {
+    THROW "paddle-period-end-item-missing";
+  };
+  LET $state = fn::project_paddle_quota($billing, $plan, false);
+  UPDATE $item.id SET
+    product_plan_revision = $targetPrice.product_revision,
+    seat_quantity = $pending.target_seats,
+    revision += 1,
+    paddle_entitlement_changed_at = time::now(),
+    paddle_entitlement_change_event = $billing.latest_event_id,
+    correlation_id = $billing.latest_event_id,
+    causation_id = $billing.latest_event_id;
+  RETURN $state;
 } PERMISSIONS NONE;
