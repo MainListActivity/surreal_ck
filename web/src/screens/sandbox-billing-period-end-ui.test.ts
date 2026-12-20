@@ -27,6 +27,13 @@ describe("Paddle sandbox period-end billing UI", () => {
     expect(screen).toContain("periodEndDraft");
     expect(screen).toContain("periodEndNeedsRefresh");
     expect(screen).toContain("paddle-change-period-end-pending");
+    for (const code of ["paddle-change-unavailable", "paddle-change-period-ended", "paddle-change-seats-in-use",
+      "paddle-change-conflict", "paddle-change-cancel-window-closed", "paddle-change-provider-mismatch", "paddle-change-no-pending"]) {
+      expect(screen).toContain(code);
+    }
+    for (const label of ["confirmButton", "back", "cancel", "refresh", "scheduleTeam", "scheduleSeats"]) {
+      expect(screen).toContain(`copy.periodEnd.${label}`);
+    }
     expect(screen).toContain("paddle-change-seats-in-use");
     expect(screen).toContain("paddle-change-period-end-pending");
     expect(screen).toContain("@media (max-width: 420px)");
