@@ -189,7 +189,7 @@ function providerSubscription(options: {
   };
 }
 
-function providerFetcher(initial: ReturnType<typeof providerSubscription>, mode: "success" | "fail" = "success") {
+function providerFetcher(initial: ReturnType<typeof providerSubscription>, mode: "success" | "fail" | "permission_denied" = "success") {
   let current = initial;
   let patchCalls = 0;
   const fetcher: PaddleFetcher = async (url, init) => {
@@ -201,6 +201,11 @@ function providerFetcher(initial: ReturnType<typeof providerSubscription>, mode:
     }
     if (init.method === "PATCH") {
       patchCalls += 1;
+      if (mode === "permission_denied") {
+        return new Response(JSON.stringify({ error: { code: "permission_denied" } }), {
+          status: 403, headers: { "content-type": "application/json" },
+        });
+      }
       if (mode === "fail") return new Response("provider unavailable", { status: 503 });
       const body = JSON.parse(String(init.body)) as { items?: [{ price_id?: string; quantity?: number }] };
       const item = body.items?.[0];
@@ -284,7 +289,7 @@ localTest("连续三次 provider 失败达到上限并告警，首次失败不�
   const subscriptionId = `sub_${crypto.randomUUID().replaceAll("-", "").slice(0, 26)}`;
   const row = await seedChange({ subscriptionId, key, clock: clock0, executeOffsetMs: -60_000 });
   const alerts: OpsAlert[] = [];
-  const provider = providerFetcher(providerSubscription({ subscriptionId, planCode: "business_usd_monthly", seats: 4, clock: clock0 }), "fail");
+  const provider = providerFetcher(providerSubscription({ subscriptionId, planCode: "business_usd_monthly", seats: 4, clock: clock0 }), "permission_denied");
   let now = clock0;
   await runSweep(() => now, provider.fetcher, async (alert) => { alerts.push(alert); });
   now = new Date(clock0.getTime() + 61_000);
