@@ -65,8 +65,10 @@ DEFINE FUNCTION OVERWRITE fn::project_paddle_quota($billing: record<billing_subs
     -- entitlement until effective_at; cancellation/pause handling above remains
     -- immediate and authoritative.
     AND (
-      $snapshot.hosted_price_code = $periodEnd.target_plan
-      OR $snapshot.seat_quantity = $periodEnd.target_seats
+      ($periodEnd.target_plan != $periodEnd.old_plan
+        AND $snapshot.hosted_price_code = $periodEnd.target_plan)
+      OR ($periodEnd.target_seats != $periodEnd.old_seats
+        AND $snapshot.seat_quantity = $periodEnd.target_seats)
     );
 
   IF $status INSIDE ["paused", "canceled"] {
