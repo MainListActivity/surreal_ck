@@ -1047,12 +1047,17 @@ class AccessRotationBinaryTests(unittest.TestCase):
 
 class BlueGreenTests(unittest.TestCase):
     def invoke(self, operation, color, *, ready=True, drained=True,
-               drain_status='{"draining":true,"websockets":1,"pending_live":0}'):
+               drain_status='{"draining":true,"websockets":1,"pending_live":0}',
+               gate_output="active_rooms=0\nactive_p2p_rooms=0\ngate_state=ok\n",
+               meeting_override=False):
         script = Path(__file__).with_name("surrealdb-blue-green.sh")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "color").write_text("blue")
             (root / "netrc").touch(mode=0o600)
+            gate = root / "meeting-deploy-gate.sh"
+            gate.write_text("#!/usr/bin/env bash\nprintf %b " + repr(gate_output) + "\n")
+            gate.chmod(0o755)
             commands = {
                 "switch": """case $1 in
                     current) cat "$FIXTURE/color" ;;
@@ -1073,7 +1078,8 @@ class BlueGreenTests(unittest.TestCase):
                    "READY": str(ready).lower(), "DRAINED": str(drained).lower(), "DRAIN_STATUS": drain_status,
                    "SURREAL_BG_LOCK_FILE": str(root / "lock"), "SURREAL_BG_CADDY_HOOK": str(root / "switch"),
                    "SURREAL_BG_NETRC": str(root / "netrc"), "SURREAL_BG_READY_SECONDS": "1",
-                   "SURREAL_BG_DRAIN_SECONDS": "1"}
+                   "SURREAL_BG_DRAIN_SECONDS": "1", "SURREAL_BG_MEETING_GATE": str(gate),
+                   **({"SURREAL_BG_MEETING_OVERRIDE": "1"} if meeting_override else {})}
             result = subprocess.run(["bash", "-c", 'sleep() { SECONDS=$((SECONDS + $1)); }; source "$0"',
                                      str(script), operation, color], env=env, capture_output=True,
                                     text=True, timeout=8, check=False)
@@ -1110,6 +1116,27 @@ class BlueGreenTests(unittest.TestCase):
                 _, log = self.invoke("stop", "green", drain_status=status)
                 self.assertNotIn("drained green", log)
                 self.assertNotIn("stop surrealdb-bg@", log)
+
+
+    def test_switch_blocks_on_active_sfu_or_p2p_or_unknown_and_allows_override(self):
+        for label, out, expected in [
+            ("sfu_active", "active_rooms=2\nactive_p2p_rooms=0\ngate_state=ok\n", "SFU=2"),
+            ("p2p_active", "active_rooms=0\nactive_p2p_rooms=3\ngate_state=ok\n", "直连 P2P=3"),
+            ("p2p_unknown", "active_rooms=0\np2p_state=unknown\ngate_state=unknown\n", "直连 P2P=未知"),
+            ("sfu_unknown", "sfu_state=unknown\nactive_p2p_rooms=0\ngate_state=unknown\n", "SFU=未知"),
+        ]:
+            with self.subTest(label=label):
+                res, log = self.invoke("switch", "green", gate_output=out)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn(expected, res.stderr)
+                self.assertNotIn("switch green", log)
+        res, log = self.invoke(
+            "switch", "green",
+            gate_output="active_rooms=0\nactive_p2p_rooms=2\ngate_state=ok\n",
+            meeting_override=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("switch green", log)
 
 
 if __name__ == "__main__":

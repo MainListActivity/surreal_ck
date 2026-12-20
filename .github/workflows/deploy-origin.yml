@@ -106,47 +106,29 @@ jobs:
           sparse-checkout: scripts/deploy
           persist-credentials: false
 
-      - name: Meeting deploy gate (hold while meetings are in progress)
-        env:
-          MEETING_OVERRIDE: ${{ inputs.meeting_override }}
+      - name: Meeting activity check (advisory)
         run: |
           set -euo pipefail
-          # 有进行中会议时延后发布。证据来自 LiveKit RoomService 实时清点，
-          # 独立于应用进程内存：数不到（不可达/未配置/认证失败/条目无效）一律按未知阻塞，
-          # 「数不到」不等于「没有会议」。激活临界点（停旧进程前）由 origin-release.sh 复验，
-          # 采样到切换的几秒残余窗口由会议重连机制兜底。紧急越过经手动派发 meeting_override。
-          # 覆盖范围仅 SFU 房间（ck-meeting-），纯 Mesh 不在范围内。
-          if [ "$MEETING_OVERRIDE" = "true" ]; then
-            echo "::warning::meeting deploy gate overridden by dispatch input"
-            exit 0
-          fi
+          # 普通 origin 发布走 SO_REUSEPORT 零停机桥接（不中断 SFU 或直连 P2P 会议），
+          # 此处仅提示当前 SFU 与直连 P2P 进行中会议数量，不阻塞普通发布。
+          # 仅输出脱敏数量；任一项查询失败显示「未知」，绝不当成 0。
+          # 数据库蓝绿切换或停服冻结路径仍由各自脚本严格要求数量为 0 或人工确认。
           scp -q scripts/deploy/meeting-deploy-gate.sh origin:/tmp/meeting-deploy-gate.sh
-          held=0
-          for attempt in $(seq 1 25); do
-            result="$(ssh -o BatchMode=yes -o ConnectTimeout=20 origin 'bash /tmp/meeting-deploy-gate.sh' 2>/dev/null || echo gate_state=unknown)"
-            if grep -q '^gate_state=unknown' <<<"$result"; then
-              echo "::error::meeting gate state unknown (LiveKit unreachable, env unconfigured, or host unreachable); investigate or dispatch with meeting_override"
-              exit 1
-            fi
-            # 与主机侧同一契约：唯一合法整行才算证据，畸形/缺行/重复行一律 unknown。
-            if [ "$(grep -cE '^active_rooms=[0-9]+$' <<<"$result" || true)" != "1" ]; then
-              echo "::error::meeting gate output malformed (no single valid count line); investigate or dispatch with meeting_override"
-              exit 1
-            fi
-            count="$(grep -oE '^active_rooms=[0-9]+$' <<<"$result" | cut -d= -f2)"
-            count="${count:-0}"
-            if [ "$count" = "0" ]; then
-              echo "meeting gate clear after ${held}s hold"
-              exit 0
-            fi
-            if [ "$attempt" -eq 25 ]; then
-              echo "::error::meeting gate held for 25 minutes with ${count} active room(s); retry after meetings end or dispatch with meeting_override"
-              exit 1
-            fi
-            echo "meeting gate: ${count} active room(s), holding (attempt ${attempt}/25)"
-            held=$((held + 60))
-            sleep 60
-          done
+          result="$(ssh -o BatchMode=yes -o ConnectTimeout=20 origin 'bash /tmp/meeting-deploy-gate.sh' 2>/dev/null || printf 'sfu_state=unknown\np2p_state=unknown\ngate_state=unknown\n')"
+          sfu_display="未知"
+          if ! grep -q '^sfu_state=unknown$' <<<"$result" && [ "$(grep -cE '^active_rooms=[0-9]+$' <<<"$result" || true)" = "1" ]; then
+            sfu_display="$(grep -oE '^active_rooms=[0-9]+$' <<<"$result" | cut -d= -f2)"
+          fi
+          p2p_display="未知"
+          if ! grep -q '^p2p_state=unknown$' <<<"$result" && [ "$(grep -cE '^active_p2p_rooms=[0-9]+$' <<<"$result" || true)" = "1" ]; then
+            p2p_display="$(grep -oE '^active_p2p_rooms=[0-9]+$' <<<"$result" | cut -d= -f2)"
+          fi
+          echo "meeting check (advisory): sfu=${sfu_display}, p2p=${p2p_display}"
+          if [ "$sfu_display" = "未知" ] || [ "$p2p_display" = "未知" ]; then
+            echo "::warning::meeting activity check (advisory): sfu=${sfu_display}, p2p=${p2p_display} (ordinary zero-downtime origin release continues)"
+          elif [ "$sfu_display" != "0" ] || [ "$p2p_display" != "0" ]; then
+            echo "::notice::meeting activity check (advisory): sfu=${sfu_display}, p2p=${p2p_display} active meeting(s) (ordinary zero-downtime origin release continues)"
+          fi
 
       - name: Checkout the CI-approved commit
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
