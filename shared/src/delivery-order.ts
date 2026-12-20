@@ -49,7 +49,7 @@ export function isMainlandRegion(region: string): boolean {
 const domainName = z.string().max(253).toLowerCase()
   .regex(/^(?:[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?\.)+[a-z](?:[a-z\d-]{0,61}[a-z\d])$/u);
 
-export const deliveryCloud = z.strictObject({
+export const deliveryCloud = z.object({
   provider: cloudProvider,
   region: z.string(),
   size: z.enum(["S", "M", "L"]),
@@ -241,9 +241,9 @@ export type DeliveryControlResponses = {
 
 // Web 交付向导调用的客户接口（登录用户）。
 export const DELIVERY_ORDER_API = "/api/delivery/orders";
-export const deliveryBindRequest = z.strictObject({ country: z.string().regex(/^[A-Z]{2}$/u).optional() });
-export const deliveryConfigureRequest = z.strictObject({ cloud: deliveryCloud });
-export const deliveryRecoverRequest = z.strictObject({ mode: z.enum(["retry", "rollback"]) });
+export const deliveryBindRequest = z.object({ country: z.string().regex(/^[A-Z]{2}$/u).optional() });
+export const deliveryConfigureRequest = z.object({ cloud: deliveryCloud });
+export const deliveryRecoverRequest = z.object({ mode: z.enum(["retry", "rollback"]) });
 
 /** 交付服务的凭证上传入口，浏览器直接提交 age 密文，主应用不经手。 */
 export const deliveryUploadPaths = {

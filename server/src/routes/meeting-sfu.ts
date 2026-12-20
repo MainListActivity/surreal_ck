@@ -35,7 +35,7 @@ import { registerStreamClose } from "../stream-restart";
 const apiPath = "/api/meeting/sfu";
 const rtcPath = `${MEETING_SFU_SIGNAL_PATH}/rtc`;
 const webhookPath = "/internal/meeting/sfu/livekit-webhook";
-const newRoom = z.strictObject({
+const newRoom = z.object({
   mode: z.enum(["daily", "controlled"]).default("daily"),
   seats: z.number().int().positive(),
   large: z.boolean().default(false),
@@ -154,8 +154,8 @@ const AUDIO_WINDOW_MS = 10_000;
 const AUDIO_WINDOW_BYTES = STREAM_SAMPLE_RATE * 2 * 15;
 const MAX_STREAM_SPEAKERS = 64;
 const streamControl = z.discriminatedUnion("t", [
-  z.strictObject({ t: z.literal("speaker"), i: z.number().int().min(0).max(MAX_STREAM_SPEAKERS - 1), id: z.string().min(1).max(256) }),
-  z.strictObject({ t: z.enum(["start", "end", "leave"]), i: z.number().int().min(0).max(MAX_STREAM_SPEAKERS - 1) }),
+  z.object({ t: z.literal("speaker"), i: z.number().int().min(0).max(MAX_STREAM_SPEAKERS - 1), id: z.string().min(1).max(256) }),
+  z.object({ t: z.enum(["start", "end", "leave"]), i: z.number().int().min(0).max(MAX_STREAM_SPEAKERS - 1) }),
 ]);
 
 function validate<T>(schema: z.ZodType<T>, value: unknown): T {
@@ -538,7 +538,7 @@ export function createMeetingSfuRoutes({
     }), (c) => c.text("WebSocket required", 426))
     .post(`${apiPath}/rooms/:roomId/credentials`, requireUser(), bodyLimit({ maxSize: 256 }), authenticate, async (c) => {
       const actor = actors.get(c.req.raw)!;
-      const consent = z.strictObject({ consent: z.literal(true) }).safeParse(await c.req.json().catch(() => null)).success;
+      const consent = z.object({ consent: z.literal(true) }).safeParse(await c.req.json().catch(() => null)).success;
       return c.json(await requireSfu().credentials(actor, requireRoomId(c.req.param("roomId")), consent));
     })
     .post(`${apiPath}/rooms/:roomId/participants/:identity/stop-publishing`, requireUser(), authenticate, async (c) => {
