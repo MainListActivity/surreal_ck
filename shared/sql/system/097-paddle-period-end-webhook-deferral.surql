@@ -425,7 +425,9 @@ DEFINE FUNCTION OVERWRITE fn::project_paddle_period_end_due($billing: record<bil
   LET $item = SELECT * FROM ONLY quota_subscription_item
     WHERE active_workspace = $pending.workspace AND status = "active" LIMIT 1;
   IF $item = NONE OR $item.subscription != $source {
-    RETURN "review_required";
+    -- A different authorized source owns the current item. The old period-end
+    -- row is superseded, not an authorization/data-integrity review failure.
+    RETURN "superseded";
   };
   LET $state = fn::project_paddle_quota($billing, $plan, false);
   IF $state = "review_required" OR $state = NONE {
