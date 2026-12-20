@@ -158,6 +158,13 @@ export async function schedulePaddlePeriodEndChange(
       LET $history = IF $old != NONE AND $old.state = "applied" {
         array::append($old.change_history ?? [], {
           state: $old.state,
+          workspace: $old.workspace,
+          subject: $old.subject,
+          customer_id: $old.customer_id,
+          requested_by: $old.requested_by,
+          requested_at: $old.created_at,
+          execute_at: $old.execute_at,
+          cancel_deadline_at: $old.cancel_deadline_at,
           old_plan: $old.old_plan,
           old_price: $old.old_price,
           old_seats: $old.old_seats,
@@ -610,6 +617,10 @@ export async function runPaddlePeriodEndChangeSweep({
     if (providerResultUnknown && active.attempts >= MAX_ATTEMPTS) {
       // A third PATCH/readback with an unknown result must remain recoverable:
       // the next sweep reads Paddle before deciding, rather than claiming failed.
+      await db.query(`
+        UPDATE $id SET last_error = $error, updated_at = time::now()
+          WHERE state = "executing";
+      `, { id: active.id, error: reason }).collect().catch(() => undefined);
       await alertFailure(alert, active, "provider-result-unknown-retained-executing", "critical");
       continue;
     }
