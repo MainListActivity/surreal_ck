@@ -370,8 +370,9 @@ export async function runPaddlePeriodEndChangeSweep({
   let applied = 0;
   let failed = 0;
 
-  const retryAt = (attempts: number) => new DateTime(now().getTime()
-    + RETRY_MS[Math.min(Math.max(attempts - 1, 0), RETRY_MS.length - 1)]!);
+  const retryAt = (attempts: number) => new DateTime(new Date(
+    now().getTime() + RETRY_MS[Math.min(Math.max(attempts - 1, 0), RETRY_MS.length - 1)]!,
+  ));
 
   const providerState = async (row: Pending) => {
     const provider: SandboxPaddleScope = {
