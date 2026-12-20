@@ -152,9 +152,11 @@ jobs:
           QA_CREDITOR_TOKEN: ${{ secrets.QA_CREDITOR_TOKEN }}
           QA_TRIAL_PORTAL_EMAIL: ${{ inputs.item == 'trial-scope-1220' && secrets.QA_TRIAL_PORTAL_EMAIL || '' }}
           QA_TRIAL_PORTAL_PASSWORD: ${{ inputs.item == 'trial-scope-1220' && secrets.QA_TRIAL_PORTAL_PASSWORD || '' }}
-          QA_TRIAL_PORTAL_WORKSPACE_SLUG: ${{ inputs.item == 'trial-scope-1220' && vars.QA_TRIAL_PORTAL_WORKSPACE_SLUG || '' }}
+          QA_TRIAL_PORTAL_WORKSPACE_SLUG: ${{ inputs.item == 'trial-scope-1220' && (secrets.QA_TRIAL_PORTAL_WORKSPACE_SLUG || vars.QA_TRIAL_PORTAL_WORKSPACE_SLUG) || '' }}
           QA_PORTAL_EMAIL: ${{ inputs.item == 'claims-portal-full' && secrets.QA_PORTAL_EMAIL || '' }}
           QA_PORTAL_PASSWORD: ${{ inputs.item == 'claims-portal-full' && secrets.QA_PORTAL_PASSWORD || '' }}
+          QA_TRIAL_PORTAL_EMAIL: ${{ inputs.item == 'trial-scope-1220' && secrets.QA_TRIAL_PORTAL_EMAIL || '' }}
+          QA_TRIAL_PORTAL_PASSWORD: ${{ inputs.item == 'trial-scope-1220' && secrets.QA_TRIAL_PORTAL_PASSWORD || '' }}
           QA_PORTAL_WORKSPACE_SLUG: ${{ inputs.item == 'claims-portal-full' && vars.QA_PORTAL_WORKSPACE_SLUG || '' }}
           QA_ENABLE_WRITE: ${{ inputs.enable_write && '1' || '0' }}
         run: |
@@ -193,6 +195,8 @@ jobs:
           QA_OPS_PASSWORD: ${{ secrets.QA_OPS_PASSWORD }}
           QA_PORTAL_EMAIL: ${{ inputs.item == 'claims-portal-full' && secrets.QA_PORTAL_EMAIL || '' }}
           QA_PORTAL_PASSWORD: ${{ inputs.item == 'claims-portal-full' && secrets.QA_PORTAL_PASSWORD || '' }}
+          QA_TRIAL_PORTAL_EMAIL: ${{ inputs.item == 'trial-scope-1220' && secrets.QA_TRIAL_PORTAL_EMAIL || '' }}
+          QA_TRIAL_PORTAL_PASSWORD: ${{ inputs.item == 'trial-scope-1220' && secrets.QA_TRIAL_PORTAL_PASSWORD || '' }}
           SCRUB_DRILL_INJECT: ${{ (inputs.scrub_fail_drill == true) && '1' || '0' }}
         run: python3 scripts/synth/post-login-monitor.py --stage-verify artifact-staging
       - name: Guard claims portal artifacts
