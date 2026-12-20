@@ -257,6 +257,9 @@
             {/if}
           {:else}
             {#if periodEndChange?.state === "canceled"}<p role="status">{copy.periodEnd.canceled}</p>{/if}
+            {#if periodEndChange?.state === "failed" || periodEndChange?.state === "missed"}
+              <p role="alert">{periodEndStateCopy(periodEndChange.state)}</p>
+            {/if}
             <div class="period-end-actions">
               {#if current?.activePlan.startsWith("business_")}
                 <button type="button" class="change-button" onclick={() => schedulePeriodEnd({ kind: "plan", tier: "team" })}
