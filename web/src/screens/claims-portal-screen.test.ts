@@ -164,6 +164,7 @@ describe("外部债权人门户填报", () => {
     const meeting = compact(read("../features/meeting/RosterMeetingScreen.svelte"));
     expect(source).toContain("portalCopy.lateFeePaymentMethod");
     expect(source).toContain("portalCopy.lateFeeContactManager");
+    expect(source).not.toContain("lateFeePaymentMethod} {activeStatus?.supplementFeeStandard");
     expect(source).toContain('data-claim-identity="name"');
     expect(source).toContain('data-claim-identity="code"');
     expect(source.match(/class="required-mark"/g)?.length).toBeGreaterThanOrEqual(2);

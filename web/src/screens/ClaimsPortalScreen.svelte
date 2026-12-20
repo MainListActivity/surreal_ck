@@ -1027,10 +1027,8 @@
             <p>{portalCopy.lateNoticeBody}</p>
             {#if activeStatus?.supplementFeeStandard}
               <p>{portalCopy.lateFeeStandard}{activeStatus.supplementFeeStandard}</p>
-              <p class="hint">{portalCopy.lateFeePaymentMethod} {activeStatus.supplementFeeStandard}</p>
-            {:else}
-              <p class="hint">{portalCopy.lateFeePaymentMethod} {portalCopy.lateFeeContactManager}</p>
             {/if}
+            <p class="hint">{portalCopy.lateFeePaymentMethod} {portalCopy.lateFeeContactManager}</p>
             <label class="reply-attachment">
               <input type="checkbox" required bind:checked={lateSupplementAcknowledged} disabled={formLocked} />
               {portalCopy.acknowledgeLate}
