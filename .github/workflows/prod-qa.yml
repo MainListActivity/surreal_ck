@@ -155,8 +155,6 @@ jobs:
           QA_TRIAL_PORTAL_WORKSPACE_SLUG: ${{ inputs.item == 'trial-scope-1220' && (secrets.QA_TRIAL_PORTAL_WORKSPACE_SLUG || vars.QA_TRIAL_PORTAL_WORKSPACE_SLUG) || '' }}
           QA_PORTAL_EMAIL: ${{ inputs.item == 'claims-portal-full' && secrets.QA_PORTAL_EMAIL || '' }}
           QA_PORTAL_PASSWORD: ${{ inputs.item == 'claims-portal-full' && secrets.QA_PORTAL_PASSWORD || '' }}
-          QA_TRIAL_PORTAL_EMAIL: ${{ inputs.item == 'trial-scope-1220' && secrets.QA_TRIAL_PORTAL_EMAIL || '' }}
-          QA_TRIAL_PORTAL_PASSWORD: ${{ inputs.item == 'trial-scope-1220' && secrets.QA_TRIAL_PORTAL_PASSWORD || '' }}
           QA_PORTAL_WORKSPACE_SLUG: ${{ inputs.item == 'claims-portal-full' && vars.QA_PORTAL_WORKSPACE_SLUG || '' }}
           QA_ENABLE_WRITE: ${{ inputs.enable_write && '1' || '0' }}
         run: |
