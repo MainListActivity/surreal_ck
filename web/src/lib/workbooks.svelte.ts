@@ -27,6 +27,7 @@ const reactive = $state<WorkbooksSnapshot>({
   importError: null,
   writeIssue: null,
   workbooks: [],
+  trashWorkbooks: [],
 });
 
 const deps: WorkbooksDeps = {
@@ -50,6 +51,7 @@ const deps: WorkbooksDeps = {
     reactive.importError = snapshot.importError;
     reactive.writeIssue = snapshot.writeIssue;
     reactive.workbooks = snapshot.workbooks;
+    reactive.trashWorkbooks = snapshot.trashWorkbooks;
   },
 };
 const store = createWorkbookList(deps);
@@ -84,6 +86,7 @@ export const workbooksStore = {
   get importError(): string | null { return reactive.importError; },
   get writeIssue() { return reactive.writeIssue; },
   get workbooks(): WorkbookRow[] { return reactive.workbooks; },
+  get trashWorkbooks(): WorkbookRow[] { return reactive.trashWorkbooks; },
 
   load: (initial?: InitialWorkbooks) => store.load(initial),
   clearImportError: () => store.clearImportError(),
@@ -96,4 +99,7 @@ export const workbooksStore = {
     options?: CreateFromTemplateOptions,
   ) => write(w => w.createFromTemplate(template, name, options), null),
   rename: (id: RecordIdString | string, name: string) => write(w => w.rename(id, name), false),
+  listTrash: () => write(w => w.listTrash(), []),
+  trash: (id: RecordIdString | string) => write(w => w.trash(id), false),
+  restore: (id: RecordIdString | string) => write(w => w.restore(id), false),
 };

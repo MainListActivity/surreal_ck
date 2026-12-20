@@ -4,6 +4,7 @@
   import SideNav from "../components/SideNav.svelte";
   import WorkspaceTrialReminder from "../components/quota/WorkspaceTrialReminder.svelte";
   import HomeScreen from "./HomeScreen.svelte";
+  import TrashScreen from "./TrashScreen.svelte";
   import { shellCatalog } from "../lib/i18n/shell";
   import PlaceholderScreen from "./PlaceholderScreen.svelte";
   import { workbooksStore } from "../lib/workbooks.svelte";
@@ -12,7 +13,7 @@
     isWorkspaceAdmin as isWorkspaceAdminFn,
   } from "../lib/permissions.svelte";
   import type { WorkspacePage } from "../lib/route";
-  import { Lock, Trash2, Menu, Activity, X } from "@lucide/svelte";
+  import { Lock, Menu, Activity, X } from "@lucide/svelte";
   import { getCurrentWorkspace } from "../lib/workspace-store.svelte";
   import { pinWorkbook, readPinnedWorkbooks } from "../lib/workbook-home";
   import type { WorkbookRow } from "../lib/workbooks";
@@ -94,6 +95,13 @@
     if (wb) onopenworkbook?.(wb.id);
     else onnavigate?.("home");
   }
+
+  async function moveToTrash(workbook: WorkbookRow) {
+    if (!canOpenAdminConsole) return;
+    if (!window.confirm($shellCatalog.messages.pages.trashMoveConfirm(workbook.name))) return;
+    const ok = await workbooksStore.trash(workbook.id);
+    if (!ok) window.alert($shellCatalog.messages.pages.trashMoveFailed);
+  }
 </script>
 
 <svelte:window onkeydown={(event) => {
@@ -138,6 +146,7 @@
         {pinnedIds}
         onopen={(workbookId) => onopenworkbook?.(workbookId)}
         onpin={handlePinWorkbook}
+        ontrash={(workbook) => void moveToTrash(workbook)}
         ontemplates={() => onnavigate?.("templates")}
         onopenaichat={() => onopenaichat?.()}
         onworkspaceclick={toggleSwitcher}
@@ -148,6 +157,7 @@
         {pinnedIds}
         onopen={(workbookId) => onopenworkbook?.(workbookId)}
         onpin={handlePinWorkbook}
+        ontrash={(workbook) => void moveToTrash(workbook)}
         ontemplates={() => onnavigate?.("templates")}
         onopenaichat={() => onopenaichat?.()}
         onworkspaceclick={toggleSwitcher}
@@ -232,13 +242,7 @@
         {/snippet}
       </LazyScreen>
     {:else if page === "trash"}
-      <PlaceholderScreen
-        icon={Trash2}
-        title={$shellCatalog.messages.pages.trashTitle}
-        desc={$shellCatalog.messages.pages.trashDesc}
-        actionLabel={$shellCatalog.messages.pages.back}
-        onaction={goHome}
-      />
+      <TrashScreen />
     {/if}
   </div>
   {#if page === "home"}
