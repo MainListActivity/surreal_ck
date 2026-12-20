@@ -33,6 +33,7 @@ import { runFailedTestKitInvitationReaper, runTestSubjectReaper, type TestSubjec
 import { purgeResidueAlertsEnabled, runPurgeResiduePatrol } from "./test-subjects/purge-residue-patrol";
 import { runMonitorSubjectRenewal } from "./test-kit/monitor-renewal";
 import { runDailyTestKitExpiry } from "./test-kit/expiry-job";
+import { createTestKitTimerGuard } from "./test-kit/timer-guard";
 import { parseExpiryHolds, protectionFingerprint } from "./test-kit/expiry-plan";
 import { deliverCompanyOpsAlert } from "./ops-alert/ops-alert";
 import { createIdpAdminClientFromEnv, createIdpDisableUser, createIdpProvisionCancellation } from "./invitations/idp-admin-client";
@@ -233,9 +234,14 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
             });
           }
         };
+        const sharedTimerGuard = createTestKitTimerGuard((event, fields) => {
+          console.info("[test-kit-reaper] timer guard", { event, ...fields });
+        });
         const expire = () => {
-          void tick(runTestSubjectReaper);
-          if (purgeResidueAlertsEnabled(process.env.TEST_KIT_PURGE_RESIDUE_ALERTS)) void tick(runPurgeResiduePatrol);
+          void sharedTimerGuard.run("expiry", async () => {
+            await tick(runTestSubjectReaper);
+            if (purgeResidueAlertsEnabled(process.env.TEST_KIT_PURGE_RESIDUE_ALERTS)) await tick(runPurgeResiduePatrol);
+          });
         };
         let cleaning = false;
         const cleanup = async () => {
@@ -248,21 +254,23 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
         const monitorSubjects = env.TEST_KIT_MONITOR_SUBJECTS ?? [];
         const renewTick = async () => {
           if (monitorSubjects.length === 0 && (env.TEST_KIT_PROTECTED_EMAILS ?? []).length === 0) return;
-          try {
-            await runMonitorSubjectRenewal({
-              systemDb: {
-                async query(sql, params) {
-                  return (await getRootDatabaseSession("_system")).query(sql, params);
+          await sharedTimerGuard.run("monitor-renewal", async () => {
+            try {
+              await runMonitorSubjectRenewal({
+                systemDb: {
+                  async query(sql, params) {
+                    return (await getRootDatabaseSession("_system")).query(sql, params);
+                  },
                 },
-              },
-              subjects: monitorSubjects,
-              protectedEmails: env.TEST_KIT_PROTECTED_EMAILS,
-            });
-          } catch (cause) {
-            console.error("[monitor-renewal] tick failed; retry next tick", {
-              message: cause instanceof Error ? cause.message : String(cause),
-            });
-          }
+                subjects: monitorSubjects,
+                protectedEmails: env.TEST_KIT_PROTECTED_EMAILS,
+              });
+            } catch (cause) {
+              console.error("[monitor-renewal] tick failed; retry next tick", {
+                message: cause instanceof Error ? cause.message : String(cause),
+              });
+            }
+          });
         };
         // 不在旧的 6h 告警扫描里执行删除。未批准：无定时器、无计数、无认领、无 IdP 请求。
         let busyExpiry = false;

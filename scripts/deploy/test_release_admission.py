@@ -162,5 +162,206 @@ esac
         self.assertEqual(output, "")
 
 
+class ConcurrencyAndResolveRelease(unittest.TestCase):
+    def extract_resolve_script(self):
+        prod = (WF / "deploy-production.yml").read_text()
+        block = prod.split("\n      - name: Resolve the release commit", 1)[1]
+        script = block.split("        run: |\n", 1)[1].split("\n\n  release-admission:", 1)[0]
+        return textwrap.dedent(script)
+
+    def test_concurrency_configuration_contract(self):
+        qg = (WF / "quality-gate.yml").read_text()
+        qg_conc = qg.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("group: quality-gate-${{ github.event.pull_request.number || github.ref }}", qg_conc)
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", qg_conc)
+
+        prod = (WF / "deploy-production.yml").read_text()
+        prod_conc = prod.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("group: production-release", prod_conc)
+        self.assertIn("cancel-in-progress: false", prod_conc)
+
+    @staticmethod
+    def simulate_github_concurrency(events, cancel_in_progress):
+        """Model GitHub Actions default concurrency: 1 running + at most 1 pending."""
+        running = None
+        pending = None
+        completed = []
+        cancelled = []
+
+        for item in events:
+            if running is None:
+                running = item
+            elif cancel_in_progress:
+                cancelled.append((running, "in_progress"))
+                if pending is not None:
+                    cancelled.append((pending, "pending"))
+                    pending = None
+                running = item
+            else:
+                if pending is not None:
+                    cancelled.append((pending, "pending"))
+                pending = item
+
+        while running is not None:
+            completed.append(running)
+            running = pending
+            pending = None
+
+        return completed, cancelled
+
+    def test_consecutive_merge_simulations(self):
+        completed, cancelled = self.simulate_github_concurrency(["C1", "C2"], cancel_in_progress=False)
+        self.assertEqual(completed, ["C1", "C2"])
+        self.assertEqual(cancelled, [])
+
+        completed, cancelled = self.simulate_github_concurrency(["C1", "C2", "C3"], cancel_in_progress=False)
+        self.assertEqual(completed, ["C1", "C3"])
+        self.assertEqual(cancelled, [("C2", "pending")])
+
+        completed, cancelled = self.simulate_github_concurrency(["P1", "P2", "P3"], cancel_in_progress=True)
+        self.assertEqual(completed, ["P3"])
+        self.assertEqual(cancelled, [("P1", "in_progress"), ("P2", "in_progress")])
+
+    def invoke_resolve(
+        self,
+        *,
+        event_name="workflow_run",
+        trigger_sha="1" * 40,
+        main_sha="3" * 40,
+        latest_runs=None,
+        head_run=None,
+        compare_map=None,
+        live_sha=None,
+        health_unreachable=False,
+    ):
+        script = self.extract_resolve_script()
+        compare_map = compare_map or {}
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            out_file = tmp / "github_output"
+            out_file.write_text("")
+            gh_state = tmp / "gh_state.json"
+            gh_state.write_text(json.dumps({
+                "main_sha": main_sha,
+                "latest_runs": latest_runs or [],
+                "head_run": head_run or [],
+                "compare_map": compare_map,
+            }))
+            gh = tmp / "gh"
+            gh.write_text(textwrap.dedent("""\
+                #!/usr/bin/env python3
+                import json, os, sys
+                state = json.load(open(os.environ["GH_STATE"]))
+                url = sys.argv[2]
+                if url.endswith("/branches/main"):
+                    print(state["main_sha"])
+                elif "/compare/" in url:
+                    pair = url.split("/compare/", 1)[1]
+                    print(state["compare_map"].get(pair, "diverged"))
+                elif "status=success" in url:
+                    print(json.dumps({"workflow_runs": state["latest_runs"]}))
+                elif "head_sha=" in url:
+                    print(json.dumps({"workflow_runs": state["head_run"]}))
+                else:
+                    sys.exit(1)
+            """))
+            gh.chmod(0o700)
+            curl = tmp / "curl"
+            if health_unreachable:
+                curl.write_text("#!/bin/sh\nexit 7\n")
+            elif live_sha:
+                curl.write_text(f"#!/bin/sh\nprintf 'HTTP/2 200\\r\\nx-origin-release: {live_sha}\\r\\n\\r\\n'\n")
+            else:
+                curl.write_text("#!/bin/sh\nprintf 'HTTP/2 200\\r\\n\\r\\n'\n")
+            curl.chmod(0o700)
+            env = {
+                "PATH": f"{tmp}:{os.defpath}",
+                "GH_STATE": str(gh_state),
+                "GITHUB_REPOSITORY": REPO,
+                "GITHUB_OUTPUT": str(out_file),
+                "TRIGGER_SHA": trigger_sha,
+                "EVENT_NAME": event_name,
+            }
+            proc = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=False)
+            output = out_file.read_text()
+            return proc, output
+
+    def make_run(self, sha, conclusion="success"):
+        return dict(
+            head_sha=sha,
+            head_repository={"full_name": REPO},
+            event="push",
+            head_branch="main",
+            status="completed",
+            path=".github/workflows/quality-gate.yml",
+            conclusion=conclusion,
+        )
+
+    def test_resolve_catches_up_to_certified_main_head(self):
+        c1, c2 = "1" * 40, "2" * 40
+        proc, output = self.invoke_resolve(
+            trigger_sha=c1,
+            main_sha=c2,
+            head_run=[self.make_run(c2)],
+            compare_map={f"{c1}...{c2}": "ahead"},
+            live_sha=c1,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(f"release_sha={c2}", output)
+
+    def test_resolve_catches_up_to_latest_certified_when_main_is_uncertified(self):
+        c1, c3, c4 = "1" * 40, "3" * 40, "4" * 40
+        proc, output = self.invoke_resolve(
+            trigger_sha=c1,
+            main_sha=c4,
+            head_run=[],
+            latest_runs=[self.make_run(c3)],
+            compare_map={
+                f"{c1}...{c4}": "ahead",
+                f"{c1}...{c3}": "ahead",
+                f"main...{c3}": "behind",
+            },
+            live_sha=c1,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(f"release_sha={c3}", output)
+
+    def test_resolve_refuses_to_regress_live_version(self):
+        c1, c3 = "1" * 40, "3" * 40
+        proc, _ = self.invoke_resolve(
+            trigger_sha=c1,
+            main_sha=c3,
+            head_run=[],
+            latest_runs=[],
+            compare_map={f"{c3}...{c1}": "behind"},
+            live_sha=c3,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("refusing to regress production", proc.stderr)
+
+    def test_resolve_allows_release_when_health_unreachable(self):
+        c1 = "1" * 40
+        proc, output = self.invoke_resolve(
+            trigger_sha=c1,
+            main_sha=c1,
+            health_unreachable=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(f"release_sha={c1}", output)
+
+    def test_resolve_manual_dispatch_binds_exact_sha(self):
+        c1, c2 = "1" * 40, "2" * 40
+        proc, output = self.invoke_resolve(
+            event_name="workflow_dispatch",
+            trigger_sha=c1,
+            main_sha=c2,
+            head_run=[self.make_run(c2)],
+            compare_map={f"{c1}...{c2}": "ahead"},
+            live_sha=c2,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(f"release_sha={c1}", output)
+
+
 if __name__ == "__main__":
     unittest.main()

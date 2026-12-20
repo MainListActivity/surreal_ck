@@ -98,3 +98,50 @@ export async function confirmSandboxBillingChange(slug: string, signal: AbortSig
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ quoteId, confirm: true }), cache: "no-store", signal,
   }));
 }
+
+export type SandboxPeriodEndState = "pending" | "executing" | "retryable" | "applied" | "canceled" | "failed" | "missed" | null;
+export type SandboxPeriodEndChange = {
+  state: SandboxPeriodEndState;
+  inFlight: boolean;
+  targetPlan: string | null;
+  targetSeats: number | null;
+  effectiveAt: string | null;
+  cancelDeadlineAt: string | null;
+  effectiveProjectionAt: string | null;
+  providerAppliedAt: string | null;
+  cancelable: boolean;
+};
+export type SandboxPeriodEndRequest =
+  | { kind: "plan"; tier: "team" }
+  | { kind: "seats"; seats: number };
+
+export const sandboxPeriodEndPath = (slug: string): `/api/${string}` =>
+  `${sandboxBillingPath(slug)}/period-end`;
+
+export async function readSandboxPeriodEndChange(slug: string, signal: AbortSignal) {
+  return readSandboxReply<SandboxPeriodEndChange>(await authFetch(sandboxPeriodEndPath(slug), {
+    signal, cache: "no-store",
+  }));
+}
+
+export async function scheduleSandboxPeriodEndChange(
+  slug: string,
+  signal: AbortSignal,
+  requested: SandboxPeriodEndRequest,
+) {
+  return readSandboxReply<{
+    state: Exclude<SandboxPeriodEndState, null>;
+    effectiveAt: string;
+    cancelDeadlineAt: string;
+    planCode: string;
+    seats: number;
+  }>(await authFetch(`${sandboxPeriodEndPath(slug)}/schedule`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(requested), cache: "no-store", signal,
+  }));
+}
+
+export async function cancelSandboxPeriodEndChange(slug: string, signal: AbortSignal) {
+  return readSandboxReply<{ state: "canceled" }>(await authFetch(sandboxPeriodEndPath(slug), {
+    method: "DELETE", cache: "no-store", signal,
+  }));
+}

@@ -1,7 +1,17 @@
 import { readFile } from "node:fs/promises";
 import { expect, test } from "bun:test";
 import { HttpError } from "../http-error";
-import { parsePeriodEndTarget, periodEndChangeRequest, periodEndExecutionWindow, PERIOD_END_CANCEL_GUARD_MS, PERIOD_END_EXECUTION_LEAD_MS, PERIOD_END_PROVIDER_SAFETY_MS } from "./paddle-period-end-change";
+import { parsePeriodEndTarget, periodEndChangeInFlight, periodEndChangeRequest, periodEndExecutionWindow, PERIOD_END_CANCEL_GUARD_MS, PERIOD_END_EXECUTION_LEAD_MS, PERIOD_END_PROVIDER_SAFETY_MS } from "./paddle-period-end-change";
+
+test("期末 state 的 inFlight 只由未完成状态或缺失投影 marker 决定", () => {
+  for (const state of ["pending", "executing", "retryable"]) {
+    expect(periodEndChangeInFlight({ state })).toBe(true);
+  }
+  expect(periodEndChangeInFlight({ state: "applied" })).toBe(true);
+  expect(periodEndChangeInFlight({ state: "applied", effective_projection_at: new Date() as never })).toBe(false);
+  expect(periodEndChangeInFlight({ state: "canceled" })).toBe(false);
+  expect(periodEndChangeInFlight({ state: "failed" })).toBe(false);
+});
 
 test("期末策略只接受 Business 降 Team 或减席", () => {
   expect(parsePeriodEndTarget(
