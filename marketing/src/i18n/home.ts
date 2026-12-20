@@ -257,7 +257,7 @@ const zh = {
     browseAll: "登录后浏览全部模板",
     featured: { name: "破产债权管理", meta: "债权人表 · 债权申报 · AI 逐项核对 · 法律研究", href: "/zh/bankruptcy/", badge: "专题介绍", tag: "专题", noLogin: "无需登录" },
     cards: [
-      { number: "01", name: "采购与供应商管理", meta: "订单跟踪 · 到货验收 · 对账结算", tone: "green" },
+      { number: "01", name: "破产案件协作", meta: "债权申报 · 债权表 · 会议表决", tone: "green" },
       { number: "02", name: "项目交付管理", meta: "任务进度 · 团队协作 · 风险跟踪", tone: "orange" },
       { number: "03", name: "客户与线索管理", meta: "客户档案 · 跟进记录 · 转化分析", tone: "purple" },
       { number: "04", name: "研究资料库", meta: "文档归档 · 重点摘录 · 关联记录", tone: "sand" },
