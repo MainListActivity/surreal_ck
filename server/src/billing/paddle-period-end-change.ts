@@ -416,19 +416,21 @@ export async function runPaddlePeriodEndChangeSweep({
     if (projection?.state === "canceled") {
       // A provider cancellation/pause before the application-owned effective_at
       // is a normal terminal outcome, not a failed period-end change.
-      await db.query(`
+      const [marked] = await db.query<[RecordId[]]>(`
         UPDATE $id SET state = "canceled", canceled_at = time::now(), updated_at = time::now()
-          WHERE id = $id AND state = "applied" AND effective_at <= $now;
+          WHERE state = "applied" AND effective_at <= $now RETURN VALUE id;
       `, { id: row.id, now: clock }).collect();
+      if (!marked?.length) throw new Error("paddle-period-end-canceled-marker-not-written");
       return;
     }
     if (projection?.state !== "claimed") {
       throw new Error(`paddle-period-end-projection-${projection?.state ?? "unknown"}`);
     }
-    await db.query(`
+    const [marked] = await db.query<[RecordId[]]>(`
       UPDATE $id SET effective_projection_at = time::now(), updated_at = time::now()
-        WHERE id = $id AND state = "applied" AND effective_at <= $now;
+        WHERE state = "applied" AND effective_at <= $now RETURN VALUE id;
     `, { id: row.id, now: clock }).collect();
+    if (!marked?.length) throw new Error("paddle-period-end-projection-marker-not-written");
   };
 
   const reprojectionFailure = async (row: Pending, error: unknown) => {
