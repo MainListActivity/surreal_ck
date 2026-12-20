@@ -24,6 +24,13 @@ function requireProductionConfig(): void {
     throw new Error("WORKBOOK_TRASH_BLOCKED_NO_CREDENTIALS");
 }
 
+function blankWorkbookButton(page: Page) {
+  return page
+    .locator("button.card-main")
+    .filter({ hasText: /空白工作簿|Blank workbook/ })
+    .first();
+}
+
 async function login(
   page: Page,
   email: string,
@@ -77,9 +84,7 @@ test("workbook trash: admin lifecycle, member boundary, blockers and old-page wr
     db = opened.db;
 
     // 只通过页面创建本轮工作簿，名称带唯一测试标记，避免触碰其他物料。
-    await adminPage
-      .getByRole("button", { name: /空白工作簿|Blank workbook/ })
-      .click();
+    await blankWorkbookButton(adminPage).click();
     await expect(adminPage.locator(".grid-footer")).toBeVisible({
       timeout: 60_000,
     });
@@ -200,9 +205,7 @@ test("workbook trash: admin lifecycle, member boundary, blockers and old-page wr
     await adminPage.goto(`${baseUrl}/w/${encodeURIComponent(slug)}`, {
       waitUntil: "domcontentloaded",
     });
-    await adminPage
-      .getByRole("button", { name: /空白工作簿|Blank workbook/ })
-      .click();
+    await blankWorkbookButton(adminPage).click();
     await expect(adminPage.locator(".grid-footer")).toBeVisible({
       timeout: 60_000,
     });
