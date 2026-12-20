@@ -106,7 +106,8 @@ describe("authenticated workspace startup", () => {
 
   test("invalid or empty explicit target and caller-controlled scope fields never fall back", async () => {
     const f = fixture();
-    for (const bad of [null, [], { workspaceSlug: "" }, { workspaceSlug: null }, { subject }, { db: alpha.dbName }, { ac: "admin" },
+    // 未知字段（含 subject/db/ac 等客户端附带字段）不再因此返回 400，而是被忽略，见下方前后兼容用例。
+    for (const bad of [null, [], { workspaceSlug: "" }, { workspaceSlug: null },
       { workspaceSlug: "alpha", listOnly: true }, { listOnly: false }, { listOnly: 1 }]) {
       expect((await f.post(bad)).status).toBe(400);
     }
@@ -271,4 +272,82 @@ test("首次默认直达只有一库但该库暂时不可读，返回可单独�
     expect(await reply.json()).toEqual({ kind: "choices", workspaces: [{ ...alpha, availability: "unverifiable" }] });
     expect(f.issue).not.toHaveBeenCalled();
   }
+});
+
+describe("startup-workspace ignores unknown request fields (forward/backward compatibility)", () => {
+  const extras: Array<Record<string, unknown>> = [
+    { futureHint: "v2" },
+    { role: "owner" },
+    { roles: ["admin"] },
+    { userId: "other-user" },
+    { subject: "other-subject" },
+    { permissions: ["*"] },
+    { isAdmin: true },
+    { tenantId: "other-tenant" },
+    { workspaceRole: "admin" },
+    {
+      futureHint: "v2", role: "owner", roles: ["admin"], userId: "other-user", subject: "other-subject",
+      permissions: ["*"], isAdmin: true, tenantId: "other-tenant", workspaceRole: "admin", db: beta.dbName, ac: "admin",
+    },
+  ];
+  const calls = (f: ReturnType<typeof fixture>) => [
+    f.listWorkspaces.mock.calls, f.switchWorkspace.mock.calls, f.resolveStartupChoice.mock.calls,
+    f.issue.mock.calls, f.readMember.mock.calls, f.verify.mock.calls,
+  ].map(list => JSON.stringify(list));
+
+  type Case = { name: string; make: () => ReturnType<typeof fixture>; body: Record<string, unknown>; status: number };
+  const cases: Case[] = [
+    { name: "default selection of the single authorized workspace", make: () => fixture(), body: {}, status: 200 },
+    {
+      name: "explicit authorized participant workspace uses the server-side role",
+      make: () => fixture({ members: [alpha, beta], raw: admin, issueClaims: { ...admin, db: beta.dbName, ac: "participant", RL: ["Editor"] } }),
+      body: { workspaceSlug: beta.slug }, status: 200,
+    },
+    { name: "list-only request", make: () => fixture({ members: [alpha, beta] }), body: { listOnly: true }, status: 200 },
+    { name: "single-row recheck", make: () => fixture({ members: [alpha, beta] }), body: { recheckSlug: beta.slug }, status: 200 },
+    { name: "explicit workspace not in the caller's list is forbidden", make: () => fixture(), body: { workspaceSlug: "gamma" }, status: 403 },
+    { name: "switch refused as forbidden", make: () => fixture({ switchStatus: "forbidden" }), body: { workspaceSlug: alpha.slug }, status: 403 },
+    { name: "switch refused as drift", make: () => fixture({ switchStatus: "drift" }), body: { workspaceSlug: alpha.slug }, status: 409 },
+    { name: "empty membership list", make: () => fixture({ members: [] }), body: {}, status: 200 },
+  ];
+
+  for (const c of cases) {
+    test(`${c.name}: extra role/user/permission fields give the identical status, body and authorization calls`, async () => {
+      const base = c.make();
+      const baseReply = await base.post(c.body);
+      const baseBody = await baseReply.text();
+      expect(baseReply.status).toBe(c.status);
+      const baseCalls = calls(base);
+      for (const extra of extras) {
+        const f = c.make();
+        const reply = await f.post({ ...c.body, ...extra });
+        expect(reply.status).toBe(baseReply.status);
+        expect(await reply.text()).toBe(baseBody);
+        expect(reply.headers.get("cache-control")).toBe(baseReply.headers.get("cache-control"));
+        expect(calls(f)).toEqual(baseCalls);
+        // 附带的 subject 不会替换会话主体
+        for (const [arg] of f.listWorkspaces.mock.calls) expect(arg.subject).toBe(subject);
+        for (const [arg] of f.switchWorkspace.mock.calls) expect(arg.subject).toBe(subject);
+      }
+    });
+  }
+
+  test("unknown-only body still requires authentication before any lookup", async () => {
+    const f = fixture();
+    expect((await f.post({ role: "owner", subject: "other-subject" }, false)).status).toBe(401);
+    expect(f.listWorkspaces).not.toHaveBeenCalled();
+  });
+
+  test("malformed JSON, non-object bodies, invalid known fields and query strings are still rejected", async () => {
+    const f = fixture();
+    for (const bad of [null, [], "alpha", 3, { workspaceSlug: "", role: "owner" }, { listOnly: false, isAdmin: true },
+      { recheckSlug: "beta", listOnly: true, permissions: ["*"] }]) {
+      expect((await f.post(bad)).status).toBe(400);
+    }
+    const malformed = await f.post(undefined);
+    expect(malformed.status).toBe(400);
+    expect((await f.post({ role: "owner" }, true, "?workspaceSlug=beta")).status).toBe(400);
+    expect(f.listWorkspaces).not.toHaveBeenCalled();
+    expect(f.issue).not.toHaveBeenCalled();
+  });
 });
