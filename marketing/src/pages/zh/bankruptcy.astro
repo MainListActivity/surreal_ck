@@ -193,6 +193,7 @@ const iconByName = {
               </article>
             ))}
           </div>
+          <p class="trial-note">托管套餐的价格与席位要求见 <a href="/zh/pricing/">价格页</a>。</p>
           <p class="trial-note">如需确认可用的法研资料及授权范围，<button type="button" class="button button-secondary" data-open-jiji-support>联系我们</button>。</p>
           <p class="trial-note">AI 的分析与建议仅供审查参考，不构成法律意见；是否采纳由审查人判断并负责。</p>
         </div>
@@ -779,6 +780,13 @@ const iconByName = {
     color: var(--text-2);
     font-size: 12px;
     line-height: 1.85;
+  }
+
+  .trial-note a {
+    color: var(--primary);
+    font-weight: 700;
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
 
   .trial-note {
