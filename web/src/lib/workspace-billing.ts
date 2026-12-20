@@ -106,7 +106,6 @@ export type SandboxPeriodEndChange = {
   targetPlan: string | null;
   targetSeats: number | null;
   effectiveAt: string | null;
-  executeAt: string | null;
   cancelDeadlineAt: string | null;
   effectiveProjectionAt: string | null;
   providerAppliedAt: string | null;
@@ -133,7 +132,6 @@ export async function scheduleSandboxPeriodEndChange(
   return readSandboxReply<{
     state: Exclude<SandboxPeriodEndState, null>;
     effectiveAt: string;
-    executeAt: string;
     cancelDeadlineAt: string;
     planCode: string;
     seats: number;
