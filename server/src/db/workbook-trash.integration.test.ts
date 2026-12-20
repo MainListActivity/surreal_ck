@@ -10,6 +10,41 @@ import { ENTITY_TABLE_MEMBER_PERMISSIONS } from "@surreal-ck/shared/entity-table
 
 const localTest = test.skipIf(process.env.RUN_LOCAL_SURREALDB_TESTS !== "1");
 
+localTest("106 迁移兼容旧工作簿：多行存量完成字段回填，旧页面读写仍可用", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "ck-workbook-trash-legacy-"));
+  const fork = startMemorySurrealFork(process.env.SURREAL_BINARY ?? "surreal", {
+    allowAll: true,
+    storage: `rocksdb:${join(directory, "data")}`,
+  });
+  try {
+    await fork.ready();
+    const db = await fork.connect({ namespace: "main", database: "workbook_trash_legacy" });
+    const query = (sql: string, params?: Record<string, unknown>) => db.query(sql, params).collect();
+    const scripts = await loadTemplateScripts({ oidcJwksUrl: "https://issuer.example.test/jwks" });
+    for (const migration of scripts.filter(({ version }) => version < 106)) {
+      await query(await materializeWorkspaceMigrationSql({ query }, migration));
+    }
+    await query(`CREATE workbook:legacy_1 SET name = '旧一';
+      CREATE workbook:legacy_2 SET name = '旧二';
+      CREATE workbook:legacy_3 SET name = '旧三';`);
+    const migration = scripts.find(({ version }) => version === 106);
+    if (!migration) throw new Error("migration 106 missing");
+    await query(await materializeWorkspaceMigrationSql({ query }, migration));
+    const rows = (await query("SELECT id, lifecycle_revision, lifecycle FROM workbook ORDER BY id;"))[0] as Array<{
+      lifecycle_revision?: number;
+      lifecycle?: string;
+    }>;
+    expect(rows).toHaveLength(3);
+    expect(rows.every((row) => row.lifecycle_revision === 0 && row.lifecycle === "active")).toBe(true);
+    // 旧页面只更新 name，不发送 lifecycle 字段，仍然可以正常写入。
+    await query("UPDATE workbook:legacy_2 SET name = '旧二（改名）';");
+    expect((await query("SELECT VALUE name FROM workbook:legacy_2;"))[0]).toEqual(["旧二（改名）"]);
+  } finally {
+    await fork.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 60_000);
+
 localTest("工作簿回收站在 fork 上阻止未归属运行、系统工作簿和直连写入，并可无损恢复", async () => {
   const directory = await mkdtemp(join(tmpdir(), "ck-workbook-trash-"));
   const fork = startMemorySurrealFork(process.env.SURREAL_BINARY ?? "surreal", {

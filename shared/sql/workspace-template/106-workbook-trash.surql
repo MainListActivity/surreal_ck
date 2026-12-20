@@ -1,7 +1,8 @@
 -- 工作簿回收站第一期：只改变生命周期，不删除任何业务数据或对象。
 -- 缺省 lifecycle 视为 active，保证旧工作区与旧客户端兼容。
 DEFINE FIELD IF NOT EXISTS lifecycle ON TABLE workbook TYPE option<string> DEFAULT "active"
-  ASSERT $value = NONE OR $value INSIDE ["active", "trash"];
+  ASSERT $value = NONE OR $value INSIDE ["active", "trash"]
+  MIGRATE EXISTING ROWS AS lifecycle_106 USING "active";
 DEFINE FIELD IF NOT EXISTS deleted_at ON TABLE workbook TYPE option<datetime>;
 DEFINE FIELD IF NOT EXISTS deleted_by ON TABLE workbook TYPE option<record<user>>;
 DEFINE FIELD IF NOT EXISTS trash_expires_at ON TABLE workbook TYPE option<datetime>;
@@ -10,7 +11,8 @@ DEFINE FIELD IF NOT EXISTS trash_operation_id ON TABLE workbook TYPE option<stri
 DEFINE FIELD IF NOT EXISTS trash_fingerprint ON TABLE workbook TYPE option<string>
   ASSERT $value = NONE OR string::len($value) INSIDE 1..=256;
 DEFINE FIELD IF NOT EXISTS lifecycle_revision ON TABLE workbook TYPE int DEFAULT 0
-  ASSERT $value >= 0;
+  ASSERT $value >= 0
+  MIGRATE EXISTING ROWS AS lifecycle_revision_106 USING 0;
 DEFINE INDEX IF NOT EXISTS workbook_lifecycle ON TABLE workbook COLUMNS lifecycle;
 
 DEFINE FIELD IF NOT EXISTS workbook ON TABLE workflow_run TYPE option<record<workbook>>;
