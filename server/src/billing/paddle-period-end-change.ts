@@ -405,7 +405,9 @@ export async function runPaddlePeriodEndChangeSweep({
   };
 
   const reprojectWhenEffective = async (row: Pending) => {
-    const [projection] = await db.query<[{ state?: string } | undefined]>(
+    // This query has four statements; the projection object is the last
+    // result set, not the first LET/IF result.
+    const projectionResults = await db.query<[{ state?: string } | undefined]>(
       `
         LET $billing = SELECT * FROM ONLY billing_subscription
           WHERE subscription_id = $subscription_id LIMIT 1;
@@ -415,6 +417,21 @@ export async function runPaddlePeriodEndChangeSweep({
         LET $plan = type::record("quota_plan_revision", $plan_key);
         RETURN { state: fn::project_paddle_period_end_due($billing.id, $plan) };
       `, { subscription_id: row.subscription_id, plan_key: MAX_V4_REVISION_KEY }).collect();
+    const projection = projectionResults.at(-1);
+    if (projection?.state === "superseded") {
+      // Another authorized source now owns this entitlement. Close the old
+      // period-end row without retrying or raising a critical alert.
+      await db.query(`
+        UPDATE $id SET state = "canceled", canceled_at = time::now(),
+          last_error = "provider-entitlement-superseded", updated_at = time::now()
+          WHERE state = "applied" AND effective_at <= $now;
+      `, { id: row.id, now: clock }).collect();
+      const [marked] = await db.query<[{ state?: string } | undefined]>(
+        "SELECT state FROM ONLY $id;", { id: row.id },
+      ).collect();
+      if (marked?.state !== "canceled") throw new Error("paddle-period-end-superseded-marker-not-written");
+      return;
+    }
     if (projection?.state === "canceled") {
       // A provider cancellation/pause before the application-owned effective_at
       // is a normal terminal outcome, not a failed period-end change.
