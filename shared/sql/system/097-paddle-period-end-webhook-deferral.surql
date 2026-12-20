@@ -401,6 +401,14 @@ DEFINE FUNCTION OVERWRITE fn::project_paddle_period_end_due($billing: record<bil
     RETURN NONE;
   };
 
+  -- A real provider cancellation or pause supersedes a local period-end
+  -- reduction.  Finish the local row without alarming or writing the target.
+  LET $snapshot = SELECT * FROM ONLY $billing;
+  IF $snapshot.status INSIDE ["canceled", "paused"] {
+    RETURN "canceled";
+  };
+  LET $source = type::record("quota_subscription", ["paddle", $billing.environment, $billing.subscription_id]);
+
   -- The provider snapshot may have arrived with only one half of the target
   -- (for example, plan changed before the seat quantity).  At effective_at the
   -- application-owned pending row is authoritative for both fields.  Resolve the
@@ -414,11 +422,20 @@ DEFINE FUNCTION OVERWRITE fn::project_paddle_period_end_due($billing: record<bil
   };
   LET $item = SELECT * FROM ONLY quota_subscription_item
     WHERE active_workspace = $pending.workspace AND status = "active" LIMIT 1;
-  IF $item = NONE {
-    THROW "paddle-period-end-item-missing";
+  IF $item = NONE OR $item.subscription != $source {
+    RETURN "review_required";
   };
   LET $state = fn::project_paddle_quota($billing, $plan, false);
-  UPDATE $item.id SET
+  IF $state = "review_required" OR $state = NONE {
+    RETURN $state;
+  };
+  -- Re-read the item after the projection. A different authorized subscription
+  -- may have replaced it while the provider snapshot was being materialized.
+  LET $refreshed = SELECT * FROM ONLY $item.id;
+  IF $refreshed = NONE OR $refreshed.status != "active" OR $refreshed.subscription != $source {
+    RETURN "review_required";
+  };
+  UPDATE $refreshed.id SET
     product_plan_revision = $targetPrice.product_revision,
     seat_quantity = $pending.target_seats,
     revision += 1,
@@ -426,5 +443,5 @@ DEFINE FUNCTION OVERWRITE fn::project_paddle_period_end_due($billing: record<bil
     paddle_entitlement_change_event = $billing.latest_event_id,
     correlation_id = $billing.latest_event_id,
     causation_id = $billing.latest_event_id;
-  RETURN $state;
+  RETURN "claimed";
 } PERMISSIONS NONE;
