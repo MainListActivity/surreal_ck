@@ -439,7 +439,7 @@ localTest("applied 到期后没有新 webhook 也会补投影，重复 sweep 不
     subscriptionId,
   })).toBe("claimed");
   const row = await seedChange({
-    subscriptionId, key, clock: clock0, state: "applied", effectiveOffsetMs: 60 * 60_000,
+    subscriptionId, key, clock: clock0, state: "applied", effectiveOffsetMs: 3_000,
     oldPlan: "business_usd_monthly", targetPlan: "team_usd_monthly",
     oldPrice: priceIds.business_usd_monthly, targetPrice: priceIds.team_usd_monthly,
   });
@@ -451,7 +451,8 @@ localTest("applied 到期后没有新 webhook 也会补投影，重复 sweep 不
   `, { workspace: ids.workspace }).collect();
   expect(before).toMatchObject({ plan: "hosted_business", seats: 4 });
   const provider = providerFetcher(earlyTarget).fetcher;
-  const afterEffective = new Date(clock0.getTime() + 2 * 60 * 60_000);
+  await new Promise((resolve) => setTimeout(resolve, 3_500));
+  const afterEffective = new Date();
   await runSweep(() => afterEffective, provider);
   const [projected] = await db.query<[{ plan?: string; seats?: number; revision?: number } | undefined]>(`
     SELECT VALUE { plan: product_plan_revision.plan.plan_key, seats: seat_quantity, revision: revision } FROM ONLY quota_subscription_item
@@ -531,7 +532,7 @@ localTest("第三次 PATCH 超时且读回失败时，提前到达的目标 webh
     subscriptionId,
   })).toBe("claimed");
   const row = await seedChange({
-    subscriptionId, key, clock: clock0, attempts: 2, effectiveOffsetMs: 60 * 60_000,
+    subscriptionId, key, clock: clock0, attempts: 2, effectiveOffsetMs: 3_000,
     oldPlan: "business_usd_monthly", targetPlan: "team_usd_monthly",
     oldPrice: priceIds.business_usd_monthly, targetPrice: priceIds.team_usd_monthly,
   });
@@ -556,7 +557,7 @@ localTest("第三次 PATCH 超时且读回失败时，提前到达的目标 webh
     return Response.json({ data: initial });
   };
   const alerts: OpsAlert[] = [];
-  await runSweep(() => new Date(clock0.getTime() + 2_000), failingFetcher, async (alert) => { alerts.push(alert); });
+  await runSweep(() => new Date(clock0.getTime() + 500), failingFetcher, async (alert) => { alerts.push(alert); });
   expect(patchCalls).toBe(1);
   const [after] = await db.query<[{ state: string; attempts: number } | undefined]>(
     "SELECT state, attempts FROM ONLY $id;", { id: row.id },
@@ -572,7 +573,8 @@ localTest("第三次 PATCH 超时且读回失败时，提前到达的目标 webh
 
   // The provider target was observed before effective_at, so the fallback
   // projection may switch only once the application-owned effective time arrives.
-  await runSweep(() => new Date(clock0.getTime() + 2 * 60 * 60_000), failingFetcher);
+  await new Promise((resolve) => setTimeout(resolve, 3_500));
+  await runSweep(() => new Date(), failingFetcher);
   const [afterEffective] = await db.query<[{ plan?: string; seats?: number } | undefined]>(`
     SELECT VALUE { plan: product_plan_revision.plan.plan_key, seats: seat_quantity } FROM ONLY quota_subscription_item
       WHERE active_workspace = $workspace AND status = "active";
