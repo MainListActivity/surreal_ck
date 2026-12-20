@@ -24,7 +24,17 @@ declare global {
   }
 }
 
-const checkoutError = "Checkout could not be opened. Please try again or request early access.";\n\nexport function paymentCompleteMessage(language: string): string {\n  return language.toLowerCase().startsWith("zh")\n    ? "付款已完成，正在开通，通常很快完成。请回工作区设置查看开通状态。过一段时间仍未开通，请联系支持。不要重复付款。"\n    : "Payment complete. Activation is in progress and usually completes soon. Return to workspace settings to check activation. If it still has not activated after some time, contact support. Do not pay again.";\n}\n\nfunction currentPaymentCompleteMessage(): string {\n  return paymentCompleteMessage(document.documentElement.lang);\n}
+const checkoutError = "Checkout could not be opened. Please try again or request early access.";
+
+export function paymentCompleteMessage(language: string): string {
+  return language.toLowerCase().startsWith("zh")
+    ? "付款已完成，正在开通，通常很快完成。请回工作区设置查看开通状态。过一段时间仍未开通，请联系支持。不要重复付款。"
+    : "Payment complete. Activation is in progress and usually completes soon. Return to workspace settings to check activation. If it still has not activated after some time, contact support. Do not pay again.";
+}
+
+function currentPaymentCompleteMessage(): string {
+  return paymentCompleteMessage(document.documentElement.lang);
+}
 
 function loadPaddle(token: string, onEvent: (name: string) => void, settings?: OverlaySettings): Promise<PaddleV2> {
   return new Promise((resolve, reject) => {
