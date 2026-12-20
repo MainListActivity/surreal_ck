@@ -230,7 +230,7 @@
           <tbody>
             {#each filtered as entry (entry.submissionId)}
               <tr>
-                <td>{entry.creditorName}<small>{entry.receiptNo}{entry.identityHint ? ` · ${entry.identityHint}` : ""}</small></td>
+                <td>{entry.creditorName}{#if entry.isOwnSubmission && transfers.at(-1)}<small>{portalCaseCopy.transferMarker} · {transfers.at(-1)?.originalCreditorName}</small>{/if}<small>{entry.receiptNo}{entry.identityHint ? ` · ${entry.identityHint}` : ""}</small></td>
                 <td>{entry.claimNatures.map((nature) => labels.nature[nature]).join(language === "zh" ? "、" : ", ")}</td>
                 <td>{entry.collateralSummary ?? "—"}</td>
                 <td class="num">{money.format(entry.declaredTotal)}</td>

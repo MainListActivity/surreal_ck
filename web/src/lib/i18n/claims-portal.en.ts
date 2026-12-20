@@ -114,6 +114,8 @@ export const claimsPortalEn = {
   lateDeadline: "The filing deadline (Beijing time) was",
   lateNoticeBody: "A late claim may be filed before the final distribution of the bankruptcy estate. Previous distributions will not be repeated, and the creditor filing late bears the cost of reviewing and confirming the supplemental claim.",
   lateFeeStandard: "Review fee standard:",
+  lateFeePaymentMethod: "Review fee arrangements:",
+  lateFeeContactManager: "No payment arrangements were provided. Please contact the case administrator.",
   acknowledgeLate: "I understand this is a late supplemental filing under Article 56 and that I am responsible for the review costs",
   cancelAmend: "Cancel changes",
   saveDraft: "Save draft",

@@ -18,6 +18,7 @@ export const claimsPortalCaseEn = {
   payoutFailed: "Could not save the payout account. Try again.",
   transferTrail: "Claim transfer history",
   transferredFrom: "Transferred from",
+  transferMarker: "Claim transfer",
   noticeDate: "Notice date",
   transferAmount: "· Transfer amount",
   note: "Note:",

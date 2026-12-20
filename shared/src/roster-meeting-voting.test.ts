@@ -50,6 +50,10 @@ test("清算区分有金额、零权重和未核定口径，可用已保存设�
   expect(unapproved.basis).toBe("unapproved");
   expect(unapproved.votingWeight).toBe(0);
   expect(formatVoterStandingZh(unapproved)).toContain("第 59 条第 2 款");
+  expect(formatVoterStandingZh({ threshold: "special", basis: "amount", votingWeight: 400, groupSummary: {}, usedTemporaryWeight: true }))
+    .toContain("临时表决权");
+  expect(formatVoterStandingEn({ threshold: "special", basis: "amount", votingWeight: 400, groupSummary: {}, usedTemporaryWeight: true }))
+    .toContain("Temporary voting right");
   expect(describeVoterStanding({ procedureType: "reorganization", votingSettings: { threshold: "special" } }).threshold).toBe("special");
 });
 

@@ -324,6 +324,8 @@ export type VoterStanding = {
   basis: "headcount" | "amount" | "unapproved" | "secured_only";
   votingWeight: number;
   groupSummary: ReorgVotingShares;
+  /** Article 59 temporary amount was used for this voting weight. */
+  usedTemporaryWeight?: boolean;
 };
 
 export type BallotExclusion = "secured_only" | "unapproved" | "no_weight" | "no_group_shares";
@@ -398,6 +400,7 @@ export function describeVoterStanding(input: {
       basis: "amount",
       votingWeight: fixed4ToNumber(input.caseClaim.unsecuredWeight),
       groupSummary,
+      usedTemporaryWeight: input.caseClaim.usedTemporaryWeight,
     };
   }
   const votingWeight = input.hasWeightField === false ? 0 : fixed4ToNumber(scaledVotingAmount(input.votingWeight));
@@ -405,7 +408,7 @@ export function describeVoterStanding(input: {
 }
 
 /** 原始法律回执的中文口径。 */
-export function formatVoterStandingZh({ threshold, basis, votingWeight, groupSummary }: VoterStanding): string {
+export function formatVoterStandingZh({ threshold, basis, votingWeight, groupSummary, usedTemporaryWeight }: VoterStanding): string {
   const modeLabel = RESOLUTION_THRESHOLD_LABELS[threshold];
   const groupedShares = REORG_VOTING_GROUP_KEYS.flatMap((key) => {
     const share = groupSummary[key];
@@ -421,7 +424,10 @@ export function formatVoterStandingZh({ threshold, basis, votingWeight, groupSum
   const shareText = threshold === "reorganization_grouped"
     ? groupedShares.length ? `本户有效表决权份额：${groupedShares.join("；")}` : "本户未登记有效分组表决权份额"
     : weightText;
-  return `${modeLabel}。${shareText}。`;
+  const temporary = usedTemporaryWeight
+    ? "临时表决权（按《企业破产法》第 59 条核定金额）"
+    : undefined;
+  return `${modeLabel}。${temporary ? `${temporary}。` : ""}${shareText}。`;
 }
 
 export const resolutionThresholdLabelsEn: Record<ResolutionThresholdKind, string> = {
@@ -435,7 +441,7 @@ export const reorgVotingGroupLabelsEn: Record<ReorgVotingGroupKey, string> = {
   ordinary: "Ordinary unsecured claims", small_ordinary: "Small ordinary unsecured claims", equity: "Capital contributors",
 };
 
-export function formatVoterStandingEn({ threshold, basis, votingWeight, groupSummary }: VoterStanding): string {
+export function formatVoterStandingEn({ threshold, basis, votingWeight, groupSummary, usedTemporaryWeight }: VoterStanding): string {
   const amount = new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 });
   let detail: string;
   if (threshold === "reorganization_grouped") {
@@ -453,7 +459,10 @@ export function formatVoterStandingEn({ threshold, basis, votingWeight, groupSum
   } else {
     detail = `Eligible unsecured voting weight: ${amount.format(votingWeight)}`;
   }
-  return `${resolutionThresholdLabelsEn[threshold]}. ${detail}`;
+  const temporary = usedTemporaryWeight
+    ? "Temporary voting right (amount determined under Article 59)"
+    : undefined;
+  return `${resolutionThresholdLabelsEn[threshold]}. ${temporary ? `${temporary}. ` : ""}${detail}`;
 }
 
 export function resolveRowCaseClaim(

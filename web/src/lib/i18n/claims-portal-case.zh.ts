@@ -16,6 +16,7 @@ export const claimsPortalCaseZh = {
   payoutFailed: "收款账户未能保存，请重试",
   transferTrail: "债权转让溯源记录",
   transferredFrom: "受让自",
+  transferMarker: "债权转让",
   noticeDate: "通知日期",
   transferAmount: "· 转让金额",
   note: "备注：",
