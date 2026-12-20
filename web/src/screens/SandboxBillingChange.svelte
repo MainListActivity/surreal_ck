@@ -298,7 +298,6 @@
               <dd>{periodEndChange.targetPlan ? (copy.plans[periodEndChange.targetPlan as keyof typeof copy.plans] ?? periodEndChange.targetPlan) : copy.unavailable}
                 · {periodEndChange.targetSeats ?? copy.unavailable} {copy.seats}</dd>
               <dt>{copy.periodEnd.effectiveAt}</dt><dd>{formatDate(periodEndChange.effectiveAt)}</dd>
-              <dt>{copy.periodEnd.executeAt}</dt><dd>{formatDate(periodEndChange.executeAt)}</dd>
               <dt>{copy.periodEnd.cancelDeadlineAt}</dt><dd>{formatDate(periodEndChange.cancelDeadlineAt)}</dd>
             </dl>
             {#if periodEndChange.cancelable}
