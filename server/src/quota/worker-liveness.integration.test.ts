@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DateTime, Surreal, StringRecordId } from "surrealdb";
 import { seedQuotaPlans } from "../db/quota-plan-seed";
+import { ensurePlatformContentSchema } from "../content/schema";
 import { SurrealQuotaLifecycleStore } from "./lifecycle-store";
 import { QuotaLifecycleCoordinator } from "./subscription-lifecycle";
 
@@ -198,6 +199,9 @@ describe("quota worker liveness (real fork)", () => {
       });
       await seed.use({ namespace, database });
       await applyMigrations(seed);
+      await seed.query("DEFINE DATABASE IF NOT EXISTS ws_acme;");
+      await ensurePlatformContentSchema(seed, { namespace });
+      await seed.use({ namespace, database });
       await seedFixture(seed);
       await seedQuotaPlans({
         namespace,
