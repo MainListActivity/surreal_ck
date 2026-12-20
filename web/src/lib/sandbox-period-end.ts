@@ -16,6 +16,7 @@ export type PeriodEndErrorKey =
   | "cancelRace"
   | "noPending"
   | "pending"
+  | "immediatePending"
   | "generic";
 
 export function periodEndInFlight(state: PeriodEndState, effectiveProjectionAt: string | null) {
@@ -50,6 +51,7 @@ export function periodEndErrorKey(code: string): PeriodEndErrorKey {
     case "paddle-change-seats-in-use": return "seatsInUse";
     case "paddle-change-members-unavailable": return "membersUnavailable";
     case "paddle-change-period-end-pending": return "pending";
+    case "paddle-change-immediate-pending": return "immediatePending";
     case "paddle-change-conflict": return "conflict";
     case "paddle-change-cancel-window-closed": return "windowClosed";
     case "paddle-change-provider-mismatch": return "providerMismatch";
