@@ -384,3 +384,172 @@ localTest("执行前重新核对成员数，目标席位不足时不调用 Paddl
   ).collect();
   expect(state[0]?.state).not.toBe("applied");
 });
+
+
+localTest("applied 到期后没有新 webhook 也会补投影，重复 sweep 不重复改权益", async () => {
+  const key = `due_projection_${crypto.randomUUID().slice(0, 8)}`;
+  const clock0 = new Date();
+  const ids = await seedWorkspace(key);
+  const subscriptionId = `sub_${crypto.randomUUID().replaceAll("-", "").slice(0, 26)}`;
+  const eventStore = createPaddleEventStore(async () => db, { alert: async () => {} });
+  const event = (occurredAt: Date, data: Record<string, unknown>) => ({
+    event: {
+      event_id: `evt_${crypto.randomUUID()}`, event_type: "subscription.updated",
+      occurred_at: asDateTime(occurredAt), notification_id: `ntf_${crypto.randomUUID()}`, data,
+    },
+    state: { kind: "subscription", data },
+  }) as unknown as PaddleEvent;
+  const initial = providerSubscription({ subscriptionId, planCode: "business_usd_monthly", seats: 4, clock: clock0 });
+  await db.query(`
+    CREATE $business CONTENT { price_code: "business_usd_monthly", product_revision: product_plan_revision:hosted_business_v1 };
+    CREATE $team CONTENT { price_code: "team_usd_monthly", product_revision: product_plan_revision:hosted_team_v1 };
+  `, {
+    business: new RecordId("paddle_hosted_product_price", ["sandbox", priceIds.business_usd_monthly]),
+    team: new RecordId("paddle_hosted_product_price", ["sandbox", priceIds.team_usd_monthly]),
+  });
+  await eventStore("sandbox", event(new Date(clock0.getTime() - 5_000), initial as unknown as Record<string, unknown>));
+  expect(await claimPaddlePurchase(db, "sandbox", {
+    customerId: initial.customer_id,
+    workspace: ids.workspace,
+    billingAccount: ids.billingAccount,
+    actorSubject: `subject:${key}`,
+    subscriptionId,
+  })).toBe("claimed");
+  const row = await seedChange({
+    subscriptionId, key, clock: clock0, state: "applied", effectiveOffsetMs: 60 * 60_000,
+    oldPlan: "business_usd_monthly", targetPlan: "team_usd_monthly",
+    oldPrice: priceIds.business_usd_monthly, targetPrice: priceIds.team_usd_monthly,
+  });
+  const earlyTarget = providerSubscription({ subscriptionId, planCode: "team_usd_monthly", seats: 4, clock: clock0 });
+  await eventStore("sandbox", event(new Date(clock0.getTime() + 1_000), earlyTarget as unknown as Record<string, unknown>));
+  const [before] = await db.query<[Array<{ plan?: string; revision?: number }>]>(`
+    SELECT VALUE { plan: product_plan_revision.plan.plan_key, revision } FROM ONLY quota_subscription_item
+      WHERE active_workspace = $workspace AND status = "active";
+  `, { workspace: ids.workspace }).collect();
+  expect(before[0]?.plan).toBe("hosted_business");
+  const provider = providerFetcher(earlyTarget).fetcher;
+  const afterEffective = new Date(clock0.getTime() + 2 * 60 * 60_000);
+  await runSweep(() => afterEffective, provider);
+  const [projected] = await db.query<[Array<{ plan?: string; revision?: number }>]>(`
+    SELECT VALUE { plan: product_plan_revision.plan.plan_key, revision } FROM ONLY quota_subscription_item
+      WHERE active_workspace = $workspace AND status = "active";
+  `, { workspace: ids.workspace }).collect();
+  expect(projected[0]?.plan).toBe("hosted_team");
+  const firstRevision = projected[0]?.revision;
+  const [stored] = await db.query<[Array<{ effective_projection_at?: DateTime }>]>(
+    "SELECT effective_projection_at FROM ONLY $id;", { id: row.id },
+  ).collect();
+  expect(stored[0]?.effective_projection_at).toBeInstanceOf(DateTime);
+  await runSweep(() => afterEffective, provider);
+  const [repeat] = await db.query<[Array<{ plan?: string; revision?: number }>]>(`
+    SELECT VALUE { plan: product_plan_revision.plan.plan_key, revision } FROM ONLY quota_subscription_item
+      WHERE active_workspace = $workspace AND status = "active";
+  `, { workspace: ids.workspace }).collect();
+  expect(repeat[0]).toMatchObject({ plan: "hosted_team", revision: firstRevision });
+});
+
+localTest("首轮期末变更生效后，下一账期仍可预约新的席位调整", async () => {
+  const key = `next_cycle_${crypto.randomUUID().slice(0, 8)}`;
+  const clock = new Date();
+  await seedWorkspace(key);
+  const subscriptionId = `sub_${crypto.randomUUID().replaceAll("-", "").slice(0, 26)}`;
+  await seedChange({
+    subscriptionId, key, clock, state: "applied", effectiveOffsetMs: -60_000,
+    oldPlan: "team_usd_monthly", targetPlan: "team_usd_monthly",
+    oldPrice: priceIds.team_usd_monthly, targetPrice: priceIds.team_usd_monthly,
+    oldSeats: 4, targetSeats: 3,
+  });
+  const nextEffective = new Date(clock.getTime() + 24 * 60 * 60_000);
+  const scheduled = await schedulePaddlePeriodEndChange(db, {
+    subscription_id: subscriptionId,
+    environment: "sandbox",
+    workspace: workspaceId(key),
+    subject: `subject:${key}`,
+    customer_id: "ctm_ffffffffffffffffffffffffff",
+    verified_email: "fixture@qa.maplayer.top",
+    old_plan: "team_usd_monthly",
+    old_price: priceIds.team_usd_monthly,
+    old_seats: 3,
+    target_plan: "team_usd_monthly",
+    target_price: priceIds.team_usd_monthly,
+    target_seats: 3,
+    effective_at: asDateTime(nextEffective),
+    execute_at: asDateTime(new Date(clock.getTime() + 22 * 60 * 60_000)),
+    cancel_deadline_at: asDateTime(new Date(nextEffective.getTime() - 35 * 60_000)),
+    requested_by: `subject:${key}`,
+  });
+  expect(scheduled).toBe(true);
+  const [row] = await db.query<[Array<{ state: string; target_seats: number }>]>(
+    "SELECT state, target_seats FROM ONLY $id;", { id: rowId(subscriptionId) },
+  ).collect();
+  expect(row[0]).toMatchObject({ state: "pending", target_seats: 3 });
+});
+
+localTest("第三次 PATCH 超时且读回失败时，提前到达的目标 webhook 仍不能提前切权益", async () => {
+  const key = `unknown_third_${crypto.randomUUID().slice(0, 8)}`;
+  const clock0 = new Date();
+  const ids = await seedWorkspace(key);
+  const subscriptionId = `sub_${crypto.randomUUID().replaceAll("-", "").slice(0, 26)}`;
+  const eventStore = createPaddleEventStore(async () => db, { alert: async () => {} });
+  const event = (occurredAt: Date, data: Record<string, unknown>) => ({
+    event: {
+      event_id: `evt_${crypto.randomUUID()}`, event_type: "subscription.updated",
+      occurred_at: asDateTime(occurredAt), notification_id: `ntf_${crypto.randomUUID()}`, data,
+    },
+    state: { kind: "subscription", data },
+  }) as unknown as PaddleEvent;
+  await db.query(`
+    CREATE $business CONTENT { price_code: "business_usd_monthly", product_revision: product_plan_revision:hosted_business_v1 };
+    CREATE $team CONTENT { price_code: "team_usd_monthly", product_revision: product_plan_revision:hosted_team_v1 };
+  `, {
+    business: new RecordId("paddle_hosted_product_price", ["sandbox", priceIds.business_usd_monthly]),
+    team: new RecordId("paddle_hosted_product_price", ["sandbox", priceIds.team_usd_monthly]),
+  });
+  const initial = providerSubscription({ subscriptionId, planCode: "business_usd_monthly", seats: 4, clock: clock0 });
+  await eventStore("sandbox", event(new Date(clock0.getTime() - 5_000), initial as unknown as Record<string, unknown>));
+  expect(await claimPaddlePurchase(db, "sandbox", {
+    customerId: initial.customer_id,
+    workspace: ids.workspace,
+    billingAccount: ids.billingAccount,
+    actorSubject: `subject:${key}`,
+    subscriptionId,
+  })).toBe("claimed");
+  const row = await seedChange({
+    subscriptionId, key, clock: clock0, attempts: 2, effectiveOffsetMs: 60 * 60_000,
+    oldPlan: "business_usd_monthly", targetPlan: "team_usd_monthly",
+    oldPrice: priceIds.business_usd_monthly, targetPrice: priceIds.team_usd_monthly,
+  });
+  const earlyTarget = providerSubscription({ subscriptionId, planCode: "team_usd_monthly", seats: 4, clock: clock0 });
+  await eventStore("sandbox", event(new Date(clock0.getTime() + 1_000), earlyTarget as unknown as Record<string, unknown>));
+  const [before] = await db.query<[Array<{ plan?: string }>]>(`
+    SELECT VALUE { plan: product_plan_revision.plan.plan_key } FROM ONLY quota_subscription_item
+      WHERE active_workspace = $workspace AND status = "active";
+  `, { workspace: ids.workspace }).collect();
+  expect(before[0]?.plan).toBe("hosted_business");
+  let patchCalls = 0;
+  const failingFetcher: PaddleFetcher = async (url, init) => {
+    if (url.pathname.endsWith(`/customers/${initial.customer_id}`)) {
+      return Response.json({ data: { id: initial.customer_id, email: "fixture@qa.maplayer.top", status: "active" } });
+    }
+    if (!url.pathname.endsWith(`/subscriptions/${initial.id}`)) return new Response("not found", { status: 404 });
+    if (init.method === "PATCH") {
+      patchCalls += 1;
+      return new Response("provider timeout", { status: 504 });
+    }
+    if (patchCalls > 0) throw new Error("provider readback timeout");
+    return Response.json({ data: initial });
+  };
+  const alerts: OpsAlert[] = [];
+  await runSweep(() => new Date(clock0.getTime() + 2_000), failingFetcher, async (alert) => { alerts.push(alert); });
+  expect(patchCalls).toBe(1);
+  const [after] = await db.query<[Array<{ state: string; attempts: number }>]>(
+    "SELECT state, attempts FROM ONLY $id;", { id: row.id },
+  ).collect();
+  expect(after[0]).toMatchObject({ state: "failed", attempts: 3 });
+  expect(alerts.length).toBeGreaterThanOrEqual(1);
+  const [unchanged] = await db.query<[Array<{ plan?: string }>]>(`
+    SELECT VALUE { plan: product_plan_revision.plan.plan_key } FROM ONLY quota_subscription_item
+      WHERE active_workspace = $workspace AND status = "active";
+  `, { workspace: ids.workspace }).collect();
+  expect(unchanged[0]?.plan).toBe("hosted_business");
+});
