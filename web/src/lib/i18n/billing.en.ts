@@ -65,7 +65,6 @@ export const billingEn: BillingMessages = {
     scheduleSeats: "Schedule seat reduction",
     target: "Scheduled target",
     effectiveAt: "Effective at",
-    executeAt: "Execution check",
     cancelDeadlineAt: "Cancel by",
     cancel: "Cancel scheduled change",
     confirm: "Review this end-of-period change. Nothing is scheduled until you confirm.",
