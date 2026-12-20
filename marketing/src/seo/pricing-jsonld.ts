@@ -18,6 +18,11 @@ function parseUsd(display: string): number {
   return parsed.amount;
 }
 
+function parseAnnualUsd(display: string): number {
+  const matches = display.match(/\$[\\d,]+(?:\\.\\d+)?/gu) ?? [];
+  return parseUsd(matches.at(-1) ?? display);
+}
+
 export const PRICING_JSONLD_ID = "pricing-product-jsonld";
 
 export function pricingJsonLd(view: "default" | "eu" = "default"): string {
@@ -51,8 +56,8 @@ function pricingProductNode(view: "default" | "eu"): JsonObject {
   for (const plan of hosted) {
     offers.push({
       "@type": "Offer",
-      name: `Hosted ${plan.plan} plan (per seat per month, billed annually)`,
-      price: parseUsd(plan.annual.usd),
+      name: `Hosted ${plan.plan} plan (per seat per year, billed annually)`,
+      price: parseAnnualUsd(plan.annual.usd),
       priceCurrency: "USD",
       url: `${SITE_ORIGIN}/pricing/`,
       availability: "https://schema.org/InStock",
