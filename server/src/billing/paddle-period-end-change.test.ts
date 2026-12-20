@@ -58,7 +58,7 @@ test("距离账期结束不足两小时但仍在硬截止前时立即执行，�
 test("Paddle 提前 webhook 只保留账单快照，不在 effective_at 前降低本地权益", async () => {
   const sql = await readFile(new URL("../../../shared/sql/system/097-paddle-period-end-webhook-deferral.surql", import.meta.url), "utf8");
   expect(sql).toContain('state INSIDE ["pending", "executing", "retryable", "applied"]');
-  expect(sql).toContain("$periodEnd.effective_at > time::now()");
+  expect(sql).toContain("$periodEnd.effective_at > $now");
   expect(sql).toContain("AND $snapshot.hosted_price_code = $periodEnd.target_plan");
   expect(sql).toContain("RETURN NONE;");
 });
@@ -73,7 +73,7 @@ test("097 以 086 的最新投影为底，取消/暂停先于延后权益判定"
   expect(sql).toContain('$current.plan_revision.template_kind = "trial"');
   expect(sql).toContain("LET $deferPlanSeat =");
   expect(sql).toContain("fn::project_paddle_period_end_due");
-  expect(sql.indexOf('IF $status INSIDE ["paused", "canceled"]')).toBeLessThan(sql.indexOf("LET $deferPlanSeat ="));
+  expect(sql.indexOf('IF $status INSIDE ["paused", "canceled"]')).toBeLessThan(sql.indexOf("IF $deferPlanSeat {"));
   expect(sql).not.toContain("IF $deferPlanSeat {\\n    RETURN NONE;");
 });
 
