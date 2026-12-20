@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
 """security-scan.py 离线单元测试；不触网、不输出任何测试 secret。"""
+import base64
+import hashlib
 import importlib.util
+import io
+import json
 import os
 from pathlib import Path
+import re
+import subprocess
+import tarfile
+import tempfile
+import threading
 import unittest
 from unittest import mock
-import json
-import threading
-import tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 HERE = Path(__file__).resolve().parent
@@ -18,6 +24,12 @@ SPEC.loader.exec_module(MODULE)
 
 
 class SecurityScanTest(unittest.TestCase):
+    def setUp(self):
+        MODULE.clear_revogrid_cache()
+
+    def tearDown(self):
+        MODULE.clear_revogrid_cache()
+
     def test_public_finding_only_file_commit_rule(self):
         row = {
             "File": "input.zip!trace.network",
@@ -52,6 +64,250 @@ class SecurityScanTest(unittest.TestCase):
     def test_claim_fixture_without_localhost_is_not_suppressed(self):
         row = {"Match": "claim_access_token=fixture url=https://l.maplayer.top", "Sec" + "ret": "fixture"}
         self.assertFalse(MODULE.suppress_finding(row))
+
+    def test_legacy_suppression_matches_between_redacted_and_unredacted(self):
+        pairs = [
+            (
+                "secret contains PUBLIC_PADDLE_CLIENT_TOKEN",
+                {"Match": "api_key=val_PUBLIC_PADDLE_CLIENT_TOKEN_123", "Sec" + "ret": "val_PUBLIC_PADDLE_CLIENT_TOKEN_123"},
+                {"Match": "api_key=REDACTED", "Sec" + "ret": "REDACTED"},
+                False,
+            ),
+            (
+                "secret contains localhost/127.0.0.1 with non-local URL",
+                {"Match": "claim_access_token=tok_127.0.0.1 url=https://l.maplayer.top", "Sec" + "ret": "tok_127.0.0.1"},
+                {"Match": "claim_access_token=REDACTED url=https://l.maplayer.top", "Sec" + "ret": "REDACTED"},
+                False,
+            ),
+            (
+                "secret contains digest phrase",
+                {"Match": "api_key=key SHA-256 digest: abcdef", "Sec" + "ret": "key SHA-256 digest: abcdef"},
+                {"Match": "api_key=REDACTED", "Sec" + "ret": "REDACTED"},
+                False,
+            ),
+            (
+                "secret contains id label",
+                {"Match": "api_key=my_client_id_value", "Sec" + "ret": "my_client_id_value"},
+                {"Match": "api_key=REDACTED", "Sec" + "ret": "REDACTED"},
+                False,
+            ),
+            (
+                "legitimate PUBLIC_PADDLE_CLIENT_TOKEN assignment",
+                {"Match": "PUBLIC_PADDLE_CLIENT_TOKEN=live_public", "Sec" + "ret": "live_public"},
+                {"Match": "PUBLIC_PADDLE_CLIENT_TOKEN=REDACTED", "Sec" + "ret": "REDACTED"},
+                True,
+            ),
+            (
+                "legitimate localhost claim fixture",
+                {"Match": "claim_access_token=fixture url=http://127.0.0.1:18763", "Sec" + "ret": "fixture"},
+                {"Match": "claim_access_token=REDACTED url=http://127.0.0.1:18763", "Sec" + "ret": "REDACTED"},
+                True,
+            ),
+        ]
+        for label, unredacted, redacted, expected in pairs:
+            with self.subTest(case=label):
+                got_unredacted = MODULE.suppress_finding(unredacted)
+                got_redacted = MODULE.suppress_finding(redacted)
+                self.assertEqual(got_unredacted, got_redacted)
+                self.assertEqual(got_unredacted, expected)
+
+    def _build_revogrid_tgz(self, files: dict[str, bytes]) -> tuple[bytes, str]:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            for member_name, content in files.items():
+                info = tarfile.TarInfo(name=member_name)
+                info.size = len(content)
+                tf.addfile(info, io.BytesIO(content))
+        data = buf.getvalue()
+        integrity = "sha512-" + base64.b64encode(hashlib.sha512(data).digest()).decode("ascii")
+        return data, integrity
+
+    def _revogrid_fixture(self, version: str = "4.21.4", files: dict[str, bytes] | None = None,
+                          integrity_override: str | None = None, extra_packages: str = ""):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        if files is None:
+            files = {
+                "package/dist/esm/revogr-data_4.entry.js": b"const marker = 'component-render-marker-123';",
+                "package/dist/esm/revogr-attribution_7.entry.js": b"const marker = 'attribution-marker-456';",
+            }
+        tgz, computed_integrity = self._build_revogrid_tgz(files)
+        integrity = integrity_override if integrity_override is not None else computed_integrity
+        lock_content = (
+            "lockfileVersion: '9.0'\n"
+            "\n"
+            "packages:\n"
+            f"  '@revolist/revogrid@{version}':\n"
+            f"    resolution: {{integrity: {integrity}}}\n"
+            f"{extra_packages}"
+            "\n"
+            "snapshots:\n"
+            f"  '@revolist/revogrid@{version}': {{}}\n"
+        )
+        (root / "pnpm-lock.yaml").write_text(lock_content, encoding="utf-8")
+        return root, tgz
+
+    def test_revogrid_package_value_is_suppressed(self):
+        root, tgz = self._revogrid_fixture()
+        row = {"RuleID": "generic-api-key", "File": "input.zip!assets/revogr-data_4.entry-hash.js", "Secret": "component-render-marker-123", "Match": "redacted"}
+        with mock.patch.object(MODULE, "_fetch_revogrid_tarball", return_value=tgz) as fetcher:
+            self.assertTrue(MODULE.suppress_finding(row, root))
+            self.assertEqual(fetcher.call_args.args[0], "4.21.4")
+
+    def test_revogrid_dynamic_version_and_entry_filename(self):
+        files = {
+            "package/dist/esm/revogr-custom_9.entry.js": b"h('div',{key:'fixture-dynamic-key-9876543210'});",
+        }
+        root, tgz = self._revogrid_fixture(version="9.8.7", files=files)
+        row = {"RuleID": "generic-api-key", "File": "input.zip!revogr-custom_9.entry-AbCd1234.js", "Secret": "fixture-dynamic-key-9876543210", "Match": "redacted"}
+        with mock.patch.object(MODULE, "_fetch_revogrid_tarball", return_value=tgz) as fetcher:
+            self.assertTrue(MODULE.suppress_finding(row, root))
+            self.assertEqual(fetcher.call_args.args[0], "9.8.7")
+
+    def test_revogrid_file_mixed_with_unknown_value_still_alerts(self):
+        root, tgz = self._revogrid_fixture()
+        row = {"RuleID": "generic-api-key", "File": "input.zip!assets/revogr-data_4.entry-hash.js", "Secret": "made-up-secret-not-in-package", "Match": "redacted"}
+        with mock.patch.object(MODULE, "_fetch_revogrid_tarball", return_value=tgz):
+            self.assertFalse(MODULE.suppress_finding(row, root))
+
+    def test_revogrid_value_in_other_file_still_alerts(self):
+        root, tgz = self._revogrid_fixture()
+        row = {"RuleID": "generic-api-key", "File": "input.zip!assets/app.entry-hash.js", "Secret": "component-render-marker-123", "Match": "redacted"}
+        with mock.patch.object(MODULE, "_fetch_revogrid_tarball", return_value=tgz):
+            self.assertFalse(MODULE.suppress_finding(row, root))
+
+    def test_revogrid_integrity_mismatch_still_alerts(self):
+        root, tgz = self._revogrid_fixture()
+        tampered = tgz + b"tampered"
+        row = {"RuleID": "generic-api-key", "File": "input.zip!assets/revogr-data_4.entry-hash.js", "Secret": "component-render-marker-123", "Match": "redacted"}
+        with mock.patch.object(MODULE, "_fetch_revogrid_tarball", return_value=tampered):
+            self.assertFalse(MODULE.suppress_finding(row, root))
+
+    def test_revogrid_download_failure_still_alerts(self):
+        root, _tgz = self._revogrid_fixture()
+        row = {"RuleID": "generic-api-key", "File": "input.zip!assets/revogr-data_4.entry-hash.js", "Secret": "component-render-marker-123", "Match": "redacted"}
+        with mock.patch.object(MODULE, "_fetch_revogrid_tarball", side_effect=MODULE.ScanError("revogrid-http-503")):
+            self.assertFalse(MODULE.suppress_finding(row, root))
+
+    def test_revogrid_missing_dist_esm_file_still_alerts(self):
+        files = {"package/standalone/revogr-data.js": b"const marker = 'component-render-marker-123';"}
+        root, tgz = self._revogrid_fixture(files=files)
+        row = {"RuleID": "generic-api-key", "File": "input.zip!assets/revogr-data_4.entry-hash.js", "Secret": "component-render-marker-123", "Match": "redacted"}
+        with mock.patch.object(MODULE, "_fetch_revogrid_tarball", return_value=tgz):
+            self.assertFalse(MODULE.suppress_finding(row, root))
+
+    def test_revogrid_lockfile_missing_or_multiple_versions_still_alerts(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        missing_root = Path(tmp.name)
+        (missing_root / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\npackages:\n  foo@1.0.0:\n    resolution: {}\n", encoding="utf-8")
+        self.assertIsNone(MODULE.read_locked_revogrid(missing_root))
+
+        dup_root, _tgz = self._revogrid_fixture(
+            extra_packages="  '@revolist/revogrid@4.22.0':\n    resolution: {integrity: sha512-AAAA}\n"
+        )
+        self.assertIsNone(MODULE.read_locked_revogrid(dup_root))
+
+    def test_revogrid_real_installed_package_dist_esm_keys(self):
+        candidates = [
+            HERE.parent / "web" / "node_modules" / "@revolist" / "revogrid",
+            HERE.parent / "node_modules" / "@revolist" / "revogrid",
+        ]
+        override = os.environ.get("SECURITY_SCAN_REVOGRID_DIR", "").strip()
+        if override:
+            candidates.insert(0, Path(override))
+        package_dir = next((p for p in candidates if (p / "dist" / "esm").is_dir() and (p / "package.json").is_file()), None)
+        if package_dir is None:
+            if os.environ.get("SECURITY_SCAN_REQUIRE_REAL_PACKAGE") == "1":
+                self.fail("installed @revolist/revogrid package is required but missing")
+            self.skipTest("installed @revolist/revogrid not present")
+        pkg_version = str(json.loads((package_dir / "package.json").read_text(encoding="utf-8"))["version"])
+        esm_dir = package_dir / "dist" / "esm"
+        files: dict[str, bytes] = {}
+        for entry in sorted(esm_dir.glob("*.entry.js")):
+            files[f"package/dist/esm/{entry.name}"] = entry.read_bytes()
+        self.assertIn("package/dist/esm/revogr-data_4.entry.js", files)
+        self.assertIn("package/dist/esm/revogr-attribution_7.entry.js", files)
+        root, tgz = self._revogrid_fixture(version=pkg_version, files=files)
+        with mock.patch.object(MODULE, "_fetch_revogrid_tarball", return_value=tgz):
+            for entry_name, artifact_name in (
+                ("revogr-data_4.entry.js", "input.zip!revogr-data_4.entry-CEaenxAI.js"),
+                ("revogr-attribution_7.entry.js", "input.zip!revogr-attribution_7.entry-CJdrUlEZ.js"),
+            ):
+                text = files[f"package/dist/esm/{entry_name}"].decode("utf-8")
+                keys = re.findall(r"key:\s*'([0-9a-f]{40})'", text)
+                self.assertGreater(len(keys), 0, f"expected real key markers in {entry_name}")
+                for key_value in keys:
+                    row = {"RuleID": "generic-api-key", "File": artifact_name, "Secret": key_value, "Match": "redacted"}
+                    self.assertTrue(MODULE.suppress_finding(row, root), f"real key in {entry_name} must be suppressed")
+                other_row = {"RuleID": "generic-api-key", "File": "input.zip!app.entry-CEaenxAI.js", "Secret": keys[0], "Match": "redacted"}
+                self.assertFalse(MODULE.suppress_finding(other_row, root), "real package key in unrelated file must alert")
+                bogus_row = {"RuleID": "generic-api-key", "File": artifact_name, "Secret": "synthetic-unknown-value-99999", "Match": "redacted"}
+                self.assertFalse(MODULE.suppress_finding(bogus_row, root), "unknown value in revogrid file must alert")
+
+    def test_run_gitleaks_deletes_unredacted_report_on_success_error_and_timeout(self):
+        sentinel = "synthetic-unredacted-marker-do-not-leak"
+        with tempfile.TemporaryDirectory() as tmp:
+            # 正常路径（returncode=1，发现命中）
+            ok_report = Path(tmp) / "ok.json"
+            def fake_ok(argv, cwd=None, timeout=300):
+                ok_report.write_text(json.dumps([{"RuleID": "generic-api-key", "File": "a.js", "Secret": sentinel, "Match": sentinel}]), encoding="utf-8")
+                return subprocess.CompletedProcess(argv, 1, b"", b"")
+            with mock.patch.object(MODULE, "run_quiet", side_effect=fake_ok):
+                rows = MODULE.run_gitleaks("gitleaks", ["dir", "."], ok_report, redact=0)
+            self.assertEqual(len(rows), 1)
+            self.assertFalse(ok_report.exists())
+
+            # 异常退出路径（returncode=2）
+            err_report = Path(tmp) / "err.json"
+            def fake_err(argv, cwd=None, timeout=300):
+                err_report.write_text(sentinel, encoding="utf-8")
+                return subprocess.CompletedProcess(argv, 2, sentinel.encode(), sentinel.encode())
+            with mock.patch.object(MODULE, "run_quiet", side_effect=fake_err):
+                with self.assertRaises(MODULE.ScanError) as ctx:
+                    MODULE.run_gitleaks("gitleaks", ["dir", "."], err_report, redact=0)
+            self.assertEqual(str(ctx.exception), "gitleaks-exit-2")
+            self.assertNotIn(sentinel, str(ctx.exception))
+            self.assertFalse(err_report.exists())
+
+            # 坏 JSON 路径
+            bad_report = Path(tmp) / "bad.json"
+            def fake_bad(argv, cwd=None, timeout=300):
+                bad_report.write_text("{broken " + sentinel, encoding="utf-8")
+                return subprocess.CompletedProcess(argv, 1, b"", b"")
+            with mock.patch.object(MODULE, "run_quiet", side_effect=fake_bad):
+                with self.assertRaises(MODULE.ScanError) as ctx_bad:
+                    MODULE.run_gitleaks("gitleaks", ["dir", "."], bad_report, redact=0)
+            self.assertEqual(str(ctx_bad.exception), "gitleaks-report-invalid")
+            self.assertNotIn(sentinel, str(ctx_bad.exception))
+            self.assertFalse(bad_report.exists())
+
+            # 超时路径
+            timeout_report = Path(tmp) / "timeout.json"
+            def fake_timeout(argv, cwd=None, timeout=300):
+                timeout_report.write_text(sentinel, encoding="utf-8")
+                raise MODULE.ScanError(f"command-timeout-{timeout}")
+            with mock.patch.object(MODULE, "run_quiet", side_effect=fake_timeout):
+                with self.assertRaises(MODULE.ScanError) as ctx_to:
+                    MODULE.run_gitleaks("gitleaks", ["dir", "."], timeout_report, timeout=7, redact=0)
+            self.assertEqual(str(ctx_to.exception), "command-timeout-7")
+            self.assertNotIn(sentinel, str(ctx_to.exception))
+            self.assertFalse(timeout_report.exists())
+
+    def test_scan_zip_never_exposes_secret_or_match_in_output(self):
+        sentinel = "synthetic-zip-marker-never-print"
+        root, _tgz = self._revogrid_fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            zip_path = work / "artifact.zip"
+            zip_path.write_bytes(b"zip")
+            raw_row = {"RuleID": "generic-api-key", "File": "input.zip!app.js", "Commit": "deadbeef", "Secret": sentinel, "Match": sentinel}
+            with mock.patch.object(MODULE, "run_gitleaks", return_value=[raw_row]), \
+                 mock.patch.object(MODULE, "_fetch_revogrid_tarball", side_effect=AssertionError("unrelated file must not fetch tarball")):
+                findings = MODULE.scan_zip("gitleaks", zip_path, "fallback", work, 9999999999, root)
+        self.assertEqual(findings, [{"file": "input.zip!app.js", "commit": "deadbeef", "rule_id": "generic-api-key"}])
+        self.assertNotIn(sentinel, json.dumps(findings))
 
     def test_retry_ids_are_bounded_sorted_ints(self):
         section = {"retry_ids": ["3", "1", "bad", 2, 2]}
