@@ -23,6 +23,7 @@
   import { TranscriptSocket, type TranscriptIssue } from "../../lib/meeting/transcript-socket";
   import { transcriptToText } from "../../lib/meeting/transcript-text";
   import { MeetingNoteRecorder } from "../../lib/meeting/meeting-note-recorder";
+  import { createMeetingLeaveGuard, refreshBusyAttribute } from "../../lib/meeting/meeting-refresh-guard";
   import {
     defaultNoteTitle, openMeetingNote, requestMinutes, saveUtterances, updateMeetingNote, MEETING_TIME_ZONE, type MeetingNoteParticipant,
   } from "../../lib/meeting/meeting-notes";
@@ -85,6 +86,17 @@
   let noteWatchdog: ReturnType<typeof setInterval> | undefined;
   let persistenceAlerted = false;
   let noteContext = $state("");
+  // 刷新保护：会议或转写进行中时禁止更新提示栏直接刷新；还有没写入的会议记录时，关闭或刷新页面前提醒。
+  const leaveGuard = createMeetingLeaveGuard(typeof window === "undefined" ? undefined : window);
+  const noteRecorders = new Set<MeetingNoteRecorder>();
+  const pendingRecorders = $state(new Set<MeetingNoteRecorder>());
+  let noteMetaSaving = $state(false);
+  let savedNoteMeta = $state<{ title: string; context: string }>();
+  const refreshBusy = $derived(status !== "idle" || transcribing || transcriptStarting);
+  const noteMetaDirty = $derived(noting && !!savedNoteMeta
+    && (noteTitle !== savedNoteMeta.title || noteContext !== savedNoteMeta.context));
+  const notesUnwritten = $derived(pendingRecorders.size > 0 || noteMetaSaving || noteMetaDirty);
+  $effect(() => { leaveGuard.set(notesUnwritten); });
 
   let room: Room | undefined;
   let destroyed = false;
@@ -207,9 +219,11 @@
     const conn = getSurreal();
     const kind = rosterManaged ? "roster" : "private";
     noteTitle ||= meetingTitle.trim() || defaultNoteTitle(kind, new Date(), $meetingCatalog.messages.notesExport, $meetingCatalog.language);
-    recorder = new MeetingNoteRecorder({
+    let recorderCreated: MeetingNoteRecorder | undefined;
+    recorderCreated = recorder = new MeetingNoteRecorder({
       room: id, kind, title: noteTitle,
       onstatus: (message) => { noteStatus = message; },
+      onpending: (pending) => { if (recorderCreated) trackRecorder(recorderCreated, pending); },
       store: {
         open: (input) => openMeetingNote(conn, input),
         save: (room, list) => saveUtterances(conn, room, list),
@@ -219,15 +233,56 @@
     });
     recorder.participants(noteParticipants());
     recorder.start();
+    noteRecorders.add(recorder);
+    savedNoteMeta = { title: noteTitle, context: noteContext };
     noting = true;
   }
 
   async function saveNoteMeta() {
     const current = recorder;
     if (!current || !roomId) return;
+    const draft = { title: noteTitle, context: noteContext };
+    noteMetaSaving = true;
     await current.flush();
     await updateMeetingNote(getSurreal(), roomId, { title: noteTitle.trim() || defaultNoteTitle(rosterManaged ? "roster" : "private", new Date(), $meetingCatalog.messages.notesExport, $meetingCatalog.language), context: noteContext })
-      .then(() => { noteStatus = ""; }, () => { noteStatus = "saveDetailsFailed"; });
+      .then(() => { noteStatus = ""; savedNoteMeta = draft; }, () => { noteStatus = "saveDetailsFailed"; })
+      .finally(() => { noteMetaSaving = false; });
+  }
+
+  /** 登记记录器的未写入状态；已交出的记录器写完后从跟踪集合移除。 */
+  function trackRecorder(target: MeetingNoteRecorder, pending: boolean) {
+    if (pending) pendingRecorders.add(target);
+    else {
+      pendingRecorders.delete(target);
+      if (recorder !== target) noteRecorders.delete(target);
+    }
+  }
+
+  /**
+   * 交出记录器（停止转写、结束会议、离开或组件卸载）后继续跟踪：
+   * 仍有没写入的记录就保持离开提醒，并定时重试写入，写完即解除。
+   */
+  function releaseRecorder(target: MeetingNoteRecorder) {
+    if (target.unwritten) {
+      pendingRecorders.add(target);
+      scheduleReleasedRetry();
+    } else {
+      pendingRecorders.delete(target);
+      noteRecorders.delete(target);
+    }
+  }
+
+  let releasedRetry: ReturnType<typeof setTimeout> | undefined;
+  function scheduleReleasedRetry() {
+    if (releasedRetry || destroyed) return;
+    releasedRetry = setTimeout(() => {
+      releasedRetry = undefined;
+      const released = [...noteRecorders].filter((item) => item !== recorder && pendingRecorders.has(item));
+      if (!released.length) return;
+      void Promise.all(released.map((item) => item.flush())).finally(() => {
+        if (released.some((item) => pendingRecorders.has(item))) scheduleReleasedRetry();
+      });
+    }, 5_000);
   }
 
   /** 停止转写或结束会议：取回最后的定稿、写完记录并请求生成纪要。 */
@@ -236,13 +291,17 @@
     if (!current) return;
     recorder = undefined;
     noting = false;
-    // 还有人「正在说」时，最后一句的定稿通常在几秒内到达，稍等再取。
-    if (liveLines.length) await new Promise((resolve) => setTimeout(resolve, 4_000));
-    const last = await meetingSfuApi.transcript(id, transcriptSeq).catch(() => undefined);
-    if (last) current.add(last.segments);
-    const result = await current.finish();
-    if (result === "requested") feedback = copy.minutesRequested;
-    else if (result === "failed") error = copy.minutesRequestFailed;
+    try {
+      // 还有人「正在说」时，最后一句的定稿通常在几秒内到达，稍等再取。
+      if (liveLines.length) await new Promise((resolve) => setTimeout(resolve, 4_000));
+      const last = await meetingSfuApi.transcript(id, transcriptSeq).catch(() => undefined);
+      if (last) current.add(last.segments);
+      const result = await current.finish();
+      if (result === "requested") feedback = copy.minutesRequested;
+      else if (result === "failed") error = copy.minutesRequestFailed;
+    } finally {
+      releaseRecorder(current);
+    }
   }
 
   function startTranscriber(current: Room, id: string) {
@@ -528,8 +587,11 @@
     transcribing = false;
     transcriptStarting = false;
     // 主持人离开但未结束会议：写完已收到的发言，回来续记时沿用同一份记录。
-    if (recorder) void recorder.flush();
-    recorder = undefined;
+    if (recorder) {
+      const released = recorder;
+      recorder = undefined;
+      void released.flush().finally(() => releaseRecorder(released));
+    }
     noting = false;
     const current = room;
     room = undefined;
@@ -540,7 +602,13 @@
     void current?.disconnect(true).catch(() => undefined);
   }
 
-  onDestroy(() => { destroyed = true; disconnect(); });
+  onDestroy(() => {
+    destroyed = true;
+    disconnect();
+    if (releasedRetry) clearTimeout(releasedRetry);
+    releasedRetry = undefined;
+    leaveGuard.dispose();
+  });
 
   async function run(action: () => Promise<unknown>) {
     if (busy) return;
@@ -611,7 +679,7 @@
 
 <svelte:window ononline={() => void refreshLease()} onpagehide={disconnect} />
 
-<div class="ui-native private-meeting" data-testid="private-meeting">
+<div class="ui-native private-meeting" data-testid="private-meeting" data-refresh-busy={refreshBusyAttribute(refreshBusy)}>
   <header>
     <h2>{rosterManaged ? copy.hostConsole : copy.privateMeeting}</h2>
     <button onclick={() => { disconnect(); onback(); }}>{rosterManaged ? copy.closeHostConsole : copy.backToTeamMeeting}</button>

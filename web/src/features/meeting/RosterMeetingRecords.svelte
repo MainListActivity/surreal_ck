@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ballotChoiceText, meetingCatalog, tallyText } from "../../lib/i18n/meeting";
   import { onMount } from "svelte";
+  import { createMeetingLeaveGuard, refreshBusyAttribute } from "../../lib/meeting/meeting-refresh-guard";
   import { formatBeijingTime } from "@surreal-ck/shared/date-format";
   import { isEntityWorkbookTable } from "@surreal-ck/shared/workbook-system-specs";
   import {
@@ -125,6 +126,11 @@
     || (saved?.ballotSheet ?? "") !== ballotSheet
     || savedWeightField !== weightField,
   );
+
+  // 归档设置、表决统计口径或线下表决补录有未保存的修改，或正在保存：关闭或刷新页面前提醒。
+  const leaveGuard = createMeetingLeaveGuard(typeof window === "undefined" ? undefined : window);
+  const recordsUnsaved = $derived(dirty || JSON.stringify(votingSettings) !== savedVotingSettings || offlineForm !== null);
+  $effect(() => { leaveGuard.set(recordsUnsaved || archiveBusy || offlineSaving); });
 
   function inputBasis(value: number, whole = false) {
     if (!Number.isFinite(value) || value < 0) return undefined;
@@ -485,11 +491,12 @@
     }
     void loadConfig();
     void loadProcedure();
-    return () => { disposed = true; poller?.destroy(); };
+    return () => { disposed = true; poller?.destroy(); leaveGuard.dispose(); };
   });
 </script>
 
-<section class="ui-native records" aria-label={copy.votingAndArchive}>
+<section class="ui-native records" aria-label={copy.votingAndArchive}
+  data-refresh-busy={refreshBusyAttribute(archiveBusy || offlineSaving)}>
   <h3>{copy.voting}</h3>
   {#if meeting.status === "open"}
     <form onsubmit={createPoll}>

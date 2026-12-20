@@ -19,6 +19,8 @@ export type RecorderOptions = {
   store: RecorderStore;
   /** 保存状态提示；空串表示恢复正常。 */
   onstatus: (code: "" | "saving") => void;
+  /** 还有没写入的记录（队列、在途写入、写失败待重试、名单未同步）时为 true，变化时通知。 */
+  onpending?: (pending: boolean) => void;
   now?: () => Date;
 };
 
@@ -37,6 +39,9 @@ export class MeetingNoteRecorder {
   private peopleKey = "";
   private syncedPeople = "";
   private failed = false;
+  private finishing = false;
+  private writing = false;
+  private reportedPending = false;
 
   constructor(private readonly options: RecorderOptions) {}
 
@@ -74,6 +79,7 @@ export class MeetingNoteRecorder {
       }
     }
     this.peopleKey = keyOf([...this.people.values()]);
+    this.report();
   }
 
   add(segments: readonly UtteranceInput[]): void {
@@ -83,11 +89,25 @@ export class MeetingNoteRecorder {
       this.queue.push(segment);
       if (segment.speakerId) this.participants([{ id: segment.speakerId, name: segment.speaker, role: "speaker" }]);
     }
+    this.report();
     void this.flush();
   }
 
   get pending(): number {
     return this.queue.length;
+  }
+
+  /** 仍有没写入数据库的会议记录：待写发言、在途写入、写失败尚未重试成功、参会人名单未同步或正在收尾。 */
+  get unwritten(): boolean {
+    return this.queue.length > 0 || this.writing || this.failed || this.finishing
+      || (this.peopleKey !== "" && this.peopleKey !== this.syncedPeople);
+  }
+
+  private report(): void {
+    const pending = this.unwritten;
+    if (pending === this.reportedPending) return;
+    this.reportedPending = pending;
+    this.options.onpending?.(pending);
   }
 
   /** 把队列写入数据库；并发调用合并为一次。 */
@@ -97,6 +117,8 @@ export class MeetingNoteRecorder {
   }
 
   private async drain(): Promise<void> {
+    this.writing = true;
+    this.report();
     try {
       await this.ensure();
       while (this.queue.length) {
@@ -115,11 +137,25 @@ export class MeetingNoteRecorder {
     } catch {
       this.failed = true;
       this.options.onstatus("saving");
+    } finally {
+      this.writing = false;
+      this.report();
     }
   }
 
   /** 会议结束或停止转写：写完剩余发言、记下结束时间，再请服务端生成纪要。 */
   async finish(): Promise<"requested" | "empty" | "failed"> {
+    this.finishing = true;
+    this.report();
+    try {
+      return await this.complete();
+    } finally {
+      this.finishing = false;
+      this.report();
+    }
+  }
+
+  private async complete(): Promise<"requested" | "empty" | "failed"> {
     await this.flush();
     if (this.queue.length || !this.opened) return "failed";
     try {
