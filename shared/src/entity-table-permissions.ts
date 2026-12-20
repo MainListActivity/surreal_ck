@@ -16,6 +16,14 @@ export const ENTITY_TABLE_MEMBER_PERMISSION_WHERE =
   "fn::current_user() != NONE AND fn::current_user().disabled_at = NONE";
 
 /** 新建实体表 DEFINE TABLE 尾部携带的 PERMISSIONS 子句。 */
+export function buildEntityTableMemberPermissions(tableName: string): string {
+  if (!isSafeSheetTableName(tableName)) throw new Error(`invalid entity table name: ${tableName}`);
+  const active = `fn::entity_workbook_is_active("${tableName}")`;
+  return `PERMISSIONS FOR select WHERE ${active} AND ${ENTITY_TABLE_MEMBER_PERMISSION_WHERE}
+  FOR create, update, delete WHERE fn::workspace_writes_allowed() AND ${active} AND ${ENTITY_TABLE_MEMBER_PERMISSION_WHERE}`;
+}
+
+/** 保留给无法插入表名的旧测试/调用点；新建表必须调用 buildEntityTableMemberPermissions。 */
 export const ENTITY_TABLE_MEMBER_PERMISSIONS =
   `PERMISSIONS FOR select WHERE ${ENTITY_TABLE_MEMBER_PERMISSION_WHERE}
   FOR create, update, delete WHERE fn::workspace_writes_allowed() AND ${ENTITY_TABLE_MEMBER_PERMISSION_WHERE}`;

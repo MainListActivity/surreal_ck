@@ -1,0 +1,69 @@
+import { expect, test } from "bun:test";
+import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
+import { rm, mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { startMemorySurrealFork } from "../../test/memory-surreal-fork";
+import { RecordId } from "surrealdb";
+import { materializeWorkspaceMigrationSql } from "./workspace-migration-execution";
+import { ENTITY_TABLE_MEMBER_PERMISSIONS } from "@surreal-ck/shared/entity-table-permissions";
+
+const localTest = test.skipIf(process.env.RUN_LOCAL_SURREALDB_TESTS !== "1");
+
+localTest("工作簿回收站在 fork 上阻止未归属运行、系统工作簿和直连写入，并可无损恢复", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "ck-workbook-trash-"));
+  const fork = startMemorySurrealFork(process.env.SURREAL_BINARY ?? "surreal", {
+    allowAll: true,
+    storage: `rocksdb:${join(directory, "data")}`,
+  });
+  try {
+    await fork.ready();
+    const db = await fork.connect({ namespace: "main", database: "workbook_trash" });
+    const query = (sql: string, params?: Record<string, unknown>) => db.query(sql, params).collect();
+    for (const migration of await loadTemplateScripts({ oidcJwksUrl: "https://issuer.example.test/jwks" })) {
+      await query(await materializeWorkspaceMigrationSql({ query }, migration));
+    }
+    await query(`
+      DEFINE TABLE ent_trash_fixture SCHEMALESS ${ENTITY_TABLE_MEMBER_PERMISSIONS};
+      DEFINE EVENT OVERWRITE workbook_trash_write_guard ON TABLE ent_trash_fixture
+        WHEN $event IN ["CREATE", "UPDATE", "DELETE"] THEN {
+          LET $binding = SELECT VALUE workbook FROM sheet WHERE table_name = "ent_trash_fixture" LIMIT 1;
+          IF array::len($binding) > 0 AND !fn::workbook_is_active($binding[0]) { THROW "workbook:trash-read-only"; };
+        };
+      CREATE user:owner SET email = 'owner@example.test', subject = 'owner', kind = 'human', is_admin = true;
+      CREATE workbook:trash_fixture SET name = '可恢复工作簿';
+      CREATE sheet:trash_fixture SET workbook = workbook:trash_fixture, label = '数据', table_name = 'ent_trash_fixture';
+      CREATE ent_trash_fixture:row SET value = 'keep';
+    `);
+
+    const expectRejected = async (operation: () => Promise<unknown>, code: string) => {
+      try { await operation(); throw new Error("expected rejection"); }
+      catch (error) { if (!String(error).includes(code)) throw error; }
+    };
+    await query("ALTER TABLE workflow_run PERMISSIONS FULL; CREATE workflow_run:unknown SET kind = 'router', workflow_name = 'fixture', run_id = 'unknown', owner_user = user:owner, state = {}, status = 'running';");
+    await expectRejected(() => query(`UPDATE workbook:trash_fixture SET lifecycle = 'trash', lifecycle_revision = 1,
+      deleted_at = time::now(), deleted_by = user:owner, trash_expires_at = time::now() + 1d,
+      trash_operation_id = 'op-1', trash_fingerprint = 'fp-1';`), "running-workflow");
+    await query("UPDATE workflow_run SET status = 'done';");
+    await query(`UPDATE workbook:trash_fixture SET lifecycle = 'trash', lifecycle_revision = 1,
+      deleted_at = time::now(), deleted_by = user:owner, trash_expires_at = time::now() + 1d,
+      trash_operation_id = 'op-1', trash_fingerprint = 'fp-1';`);
+    await expectRejected(() => query("CREATE ent_trash_fixture:blocked SET value = 'nope';"), "trash-read-only");
+    await expectRejected(() => query("DELETE workbook:trash_fixture;"), "delete-forbidden");
+    expect(await query("SELECT VALUE id FROM workbook:trash_fixture;")).toEqual([[new RecordId("workbook", "trash_fixture")]]);
+
+    await query(`UPDATE workbook:trash_fixture SET lifecycle = 'active', lifecycle_revision = 2,
+      deleted_at = NONE, deleted_by = NONE, trash_expires_at = NONE,
+      trash_operation_id = 'op-2', trash_fingerprint = 'fp-2';`);
+    expect(await query("SELECT VALUE value FROM ent_trash_fixture:row;")).toEqual([["keep"]]);
+    await query("CREATE ent_trash_fixture:restored SET value = 'ok';");
+
+    await query("CREATE workbook:claims_reconciliation SET name = '系统';");
+    await expectRejected(() => query(`UPDATE workbook:claims_reconciliation SET lifecycle = 'trash', lifecycle_revision = 1,
+      deleted_at = time::now(), deleted_by = user:owner, trash_expires_at = time::now() + 1d,
+      trash_operation_id = 'sys-1', trash_fingerprint = 'sys-fp';`), "system-workbook");
+  } finally {
+    await fork.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 60_000);

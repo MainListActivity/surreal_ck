@@ -106,6 +106,18 @@ describe("materializeWorkspaceMigrationSql", () => {
     expect(sql).not.toContain("ent_bad");
   });
 
+  test("materializes workbook trash guards for every safe sheet table", async () => {
+    const sql = await materializeWorkspaceMigrationSql(
+      { async query() { return [["ent_claims", "qa_materials", "bad name; DROP TABLE user"]]; } },
+      { version: 106, name: "106-workbook-trash.surql", sql: "-- marker" },
+    );
+    expect(sql).toContain("fn::workbook_is_active");
+    expect(sql).toContain("ON TABLE ent_claims");
+    expect(sql).toContain("ON TABLE qa_materials");
+    expect(sql).not.toContain("bad name");
+    expect(sql).not.toContain("DROP TABLE user");
+  });
+
   describe("entity member permissions (043)", () => {
     const script = { version: 43, name: "043-entity-member-permissions.surql", sql: "-- marker" };
 

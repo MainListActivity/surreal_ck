@@ -1,6 +1,6 @@
 import { StringRecordId } from "surrealdb";
 import type { GridColumnDef } from "./dto";
-import { ENTITY_TABLE_MEMBER_PERMISSIONS } from "./entity-table-permissions";
+import { buildEntityTableMemberPermissions } from "./entity-table-permissions";
 import { buildSurrealFieldSchema, gridColumnToStoredDef } from "./field-schema";
 import { buildRecordQuotaGuardSurql } from "./resource-quota";
 import type { ArchiveKind } from "./workbook-system-specs";
@@ -39,7 +39,7 @@ export function buildCreateArchiveSheetsTransaction(
       ? ""
       : buildRecordQuotaGuardSurql({ tableName: item.tableName, sheetId: new StringRecordId(item.sheetId) });
     return `DEFINE TABLE IF NOT EXISTS ${item.tableName} SCHEMALESS CHANGEFEED 7d
-  ${ENTITY_TABLE_MEMBER_PERMISSIONS};
+  ${buildEntityTableMemberPermissions(item.tableName)};
 DEFINE FIELD IF NOT EXISTS created_at ON TABLE ${item.tableName} TYPE datetime VALUE time::now() READONLY;
 DEFINE FIELD IF NOT EXISTS updated_at ON TABLE ${item.tableName} TYPE datetime VALUE time::now();
 ${fieldDdl}

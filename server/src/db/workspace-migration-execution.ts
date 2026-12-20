@@ -21,6 +21,7 @@ const RECORD_UPDATE_ACTIVITY_MIGRATION_VERSION = 29;
 const ENTITY_MEMBER_PERMISSIONS_MIGRATION_VERSION = 43;
 const ROSTER_MEETING_GATEWAY_MIGRATION_VERSION = 74;
 const SYSTEM_WORKBOOK_MIGRATION_VERSION = 89;
+export const WORKBOOK_TRASH_MIGRATION_VERSION = 106;
 export const WORKSPACE_WRITE_STATE_MIGRATION_VERSION = 92;
 export const PARTICIPANT_PERMISSION_BOUNDARY_MIGRATION_VERSION = 104;
 const runtimeMigrationVersions = new Set([
@@ -32,6 +33,7 @@ const runtimeMigrationVersions = new Set([
   SYSTEM_WORKBOOK_MIGRATION_VERSION,
   WORKSPACE_WRITE_STATE_MIGRATION_VERSION,
   PARTICIPANT_PERMISSION_BOUNDARY_MIGRATION_VERSION,
+  WORKBOOK_TRASH_MIGRATION_VERSION,
 ]);
 
 export function isRuntimeWorkspaceMigration(version: number): boolean {
@@ -163,6 +165,17 @@ function hasCustomTablePermissions(definition: string): boolean {
   return !/^PERMISSIONS\s+NONE\s*$/i.test(definition.slice(index).trim());
 }
 
+function buildWorkbookTrashEntityGuards(tableNames: readonly string[]): string {
+  return tableNames.map((tableName) => `DEFINE EVENT OVERWRITE workbook_trash_write_guard ON TABLE ${escapeIdent(tableName)}
+  WHEN $event IN ["CREATE", "UPDATE", "DELETE"]
+  THEN {
+    LET $binding = SELECT VALUE workbook FROM sheet WHERE table_name = "${tableName}" LIMIT 1;
+    IF array::len($binding) > 0 AND !fn::workbook_is_active($binding[0]) {
+      THROW "workbook:trash-read-only";
+    };
+  };`).join("\n");
+}
+
 /**
  * Materialize migrations whose DDL needs runtime identifiers. All ordinary
  * migrations return their checked-in SQL unchanged.
@@ -185,6 +198,11 @@ export async function materializeWorkspaceMigrationSql(
   }
   if (script.version === SYSTEM_WORKBOOK_MIGRATION_VERSION) {
     return restrictGateway(db, script.sql, new Set(["sheet", "workbook"]), "IF session::ac() = 'system_workbook' { false } ELSE");
+  }
+  if (script.version === WORKBOOK_TRASH_MIGRATION_VERSION) {
+    const rawTableNames = stringRows(await db.query("SELECT VALUE table_name FROM sheet;"));
+    const tableNames = [...new Set(rawTableNames)].filter(isSafeSheetTableName).sort();
+    return `${script.sql}\n${buildWorkbookTrashEntityGuards(tableNames)}`;
   }
   const rawTableNames = stringRows(
     await db.query("SELECT VALUE table_name FROM sheet;"),
