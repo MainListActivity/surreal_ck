@@ -778,6 +778,14 @@ localTest("期末 pending 时立即变更 preview/confirm 都返回 409，且不
       ? fixture.workspaceSession
       : db,
   });
+  const [fixtureDiagnostic] = await db.query<[unknown]>(\`
+    RETURN {
+      billing: (SELECT VALUE { status, customer_id, claimed_customer: quota_claim.customer_id, workspace: quota_claim.workspace, account: quota_claim.billing_account } FROM billing_subscription WHERE quota_claim.workspace = $workspace LIMIT 1)[0],
+      quota: (SELECT VALUE { status, account: billing_account, provider, customer: provider_customer_id } FROM quota_subscription WHERE provider_subscription_id = $subscription LIMIT 1)[0],
+      items: SELECT VALUE { workspace, active_workspace, subscription, status, effective_from, effective_until } FROM quota_subscription_item WHERE workspace = $workspace
+    };
+  \`, { workspace: fixture.ids.workspace, subscription: fixture.initial.id }).collect();
+  console.log("[period-end-fixture]", JSON.stringify(fixtureDiagnostic));
   const signal = new AbortController().signal;
   const quote = await service.preview(key, user, { kind: "seats", seats: 5 }, signal);
   await seedChange({
