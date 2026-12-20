@@ -235,6 +235,19 @@ async function countActiveMembers(system: System, workspace: RecordId) {
   return count;
 }
 
+async function rejectIfImmediateChangeInFlight(system: System, scope: {
+  subscriptionId: string; workspace: RecordId; subject: string; customerId: string;
+}) {
+  const [row] = await system.query<[{ state?: string } | undefined]>(
+    `SELECT state FROM ONLY $id
+      WHERE workspace = $workspace AND subject = $subject AND customer_id = $customerId
+        AND state INSIDE ["dispatching", "accepted", "unknown"];`,
+    { id: new RecordId("paddle_sandbox_change_attempt", scope.subscriptionId), workspace: scope.workspace,
+      subject: scope.subject, customerId: scope.customerId },
+  ).collect();
+  if (row) throw new HttpError(409, "paddle-change-immediate-pending", "立即套餐或席位变更正在核对，请先完成或等待结果。");
+}
+
 export function createPaddlePeriodEndChanges({
   config = env, getDb = getRootDatabaseSession, fetcher, now = () => new Date(),
 }: {
@@ -276,6 +289,9 @@ export function createPaddlePeriodEndChanges({
 
     async schedule(slug: string, user: SessionUser, input: z.infer<typeof periodEndChangeRequest>, signal: AbortSignal) {
       const { ctx, provider } = await authorize(slug, user, signal);
+      await rejectIfImmediateChangeInFlight(ctx.system, {
+        subscriptionId: ctx.subId, workspace: ctx.workspace, subject: user.subject, customerId: ctx.customerId,
+      });
       const current = await client.read(provider);
       const target = parsePeriodEndTarget(current, input);
       const members = await countActiveMembers(ctx.system, ctx.workspace);
@@ -387,16 +403,28 @@ export async function runPaddlePeriodEndChangeSweep({
   };
 
   const reprojectWhenEffective = async (row: Pending) => {
-    await db.query(`
-      LET $billing = SELECT * FROM ONLY billing_subscription
-        WHERE subscription_id = $subscription_id LIMIT 1;
-      IF $billing = NONE {
-        THROW "paddle-period-end-subscription-missing";
-      };
-      LET $plan = type::record("quota_plan_revision", $plan_key);
-      fn::project_paddle_period_end_due($billing.id, $plan);
-      RETURN NONE;
-    `, { subscription_id: row.subscription_id, plan_key: MAX_V4_REVISION_KEY }).collect();
+    const [projection] = await db.query<[{ state?: string } | undefined]>(
+      `
+        LET $billing = SELECT * FROM ONLY billing_subscription
+          WHERE subscription_id = $subscription_id LIMIT 1;
+        IF $billing = NONE {
+          THROW "paddle-period-end-subscription-missing";
+        };
+        LET $plan = type::record("quota_plan_revision", $plan_key);
+        RETURN { state: fn::project_paddle_period_end_due($billing.id, $plan) };
+      `, { subscription_id: row.subscription_id, plan_key: MAX_V4_REVISION_KEY }).collect();
+    if (projection?.state === "canceled") {
+      // A provider cancellation/pause before the application-owned effective_at
+      // is a normal terminal outcome, not a failed period-end change.
+      await db.query(`
+        UPDATE $id SET state = "canceled", canceled_at = time::now(), updated_at = time::now()
+          WHERE id = $id AND state = "applied" AND effective_at <= $now;
+      `, { id: row.id, now: clock }).collect();
+      return;
+    }
+    if (projection?.state !== "claimed") {
+      throw new Error(`paddle-period-end-projection-${projection?.state ?? "unknown"}`);
+    }
     await db.query(`
       UPDATE $id SET effective_projection_at = time::now(), updated_at = time::now()
         WHERE id = $id AND state = "applied" AND effective_at <= $now;
