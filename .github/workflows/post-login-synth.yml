@@ -186,6 +186,7 @@ jobs:
           QA_LOGIN_EMAIL: ${{ secrets.QA_LOGIN_EMAIL }}
           QA_LOGIN_PASSWORD: ${{ secrets.QA_LOGIN_PASSWORD }}
           QA_WORKSPACE_SLUG: ${{ vars.QA_WORKSPACE_SLUG }}
+          QA_SYNTH_WORKBOOK_NAME: ${{ vars.QA_SYNTH_WORKBOOK_NAME }}
           SYNTH_TRIGGER: ${{ github.event_name }}
         run: |
           if [ "${{ inputs.drill_fail == true || github.event.inputs.drill_fail == 'true' }}" = "true" ]; then

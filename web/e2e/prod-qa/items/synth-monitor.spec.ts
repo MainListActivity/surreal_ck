@@ -8,6 +8,10 @@ import { collectConsoleErrors, loginWithPassword } from "../helpers/auth";
 import { hasLoginCredentials, qaEnv } from "../helpers/env";
 import { test } from "../helpers/session";
 import { gotoConfiguredWorkspace } from "../helpers/workspace";
+import {
+  matchExactWorkbookIndex,
+  resolveSynthWorkbookName,
+} from "../helpers/synth-workbook";
 
 const LOCALE = process.env.QA_LOCALE === "en" ? "en" : "zh";
 test.use({ locale: LOCALE === "en" ? "en-US" : "zh-CN" });
@@ -123,18 +127,31 @@ test(`synth: 登录后写读删全链路（${LOCALE}）`, async ({ page }, testI
   await page.waitForTimeout(3_000);
   const gridStepStart = Date.now();
 
-  // 打开首个工作簿；没有则创建空白工作簿（首次运行后该工作簿留在 QA 工作区复用，
-  // 每天只写删一行——不积累污染）。创建路径本身也是被监控的产品能力。
-  const workbookEntry = page
-    .locator('[data-testid*="workbook"], .workbook-card, .doc-card, a[href*="workbook"], a[href*="/wb/"]')
-    .first();
-  await page.waitForTimeout(4_000);
-  if ((await workbookEntry.count()) === 0) {
-    const createBlank = page.locator("button.qa-brand");
-    await expect(createBlank, "首页应有「新建空白工作簿」按钮").toBeVisible({ timeout: 15_000 });
-    await createBlank.click();
+  // 只打开巡检自己固定的工作簿（默认 Untitled workbook，可通过 QA_SYNTH_WORKBOOK_NAME 覆盖）。
+  // 绝不盲点首个卡片，防止其他测试遗留工作簿被误打开；找不到或重名时直接明确报错。
+  const targetWorkbookName = resolveSynthWorkbookName(process.env.QA_SYNTH_WORKBOOK_NAME);
+  const workbookCards = page.locator(".workbook-card, .doc-card, [data-testid*=\"workbook\"]");
+  await expect(
+    workbookCards.first(),
+    `工作区首页应加载工作簿列表以定位固定巡检工作簿「${targetWorkbookName}」`,
+  ).toBeVisible({ timeout: 20_000 });
+  const cardCount = await workbookCards.count();
+  const cardNames: string[] = [];
+  for (let i = 0; i < cardCount; i += 1) {
+    const card = workbookCards.nth(i);
+    const heading = card.locator("h3").first();
+    const label = (await heading.count()) > 0
+      ? ((await heading.getAttribute("title")) ?? (await heading.innerText()))
+      : await card.innerText();
+    cardNames.push(label.trim());
+  }
+  const targetIndex = matchExactWorkbookIndex(cardNames, targetWorkbookName);
+  const targetCard = workbookCards.nth(targetIndex);
+  const cardMain = targetCard.locator("button.card-main");
+  if ((await cardMain.count()) > 0) {
+    await cardMain.first().click();
   } else {
-    await workbookEntry.click();
+    await targetCard.click();
   }
 
   // 网格出现：锚定网格底部「添加新记录」按钮（它在网格挂载后才渲染）。
@@ -143,6 +160,11 @@ test(`synth: 登录后写读删全链路（${LOCALE}）`, async ({ page }, testI
   const gridShell = page.locator(".grid-shell");
   const addRow = page.locator("button.grid-footer");
   await expect(addRow, "工作簿打开后应渲染网格（底部「添加新记录」按钮可见）").toBeVisible({ timeout: 30_000 });
+  const openedTitle = page.locator("strong button").first();
+  await expect(
+    openedTitle,
+    `打开的工作簿标题必须精确匹配固定巡检工作簿「${targetWorkbookName}」`,
+  ).toHaveText(targetWorkbookName, { timeout: 10_000 });
   recordStep("homeToGrid", gridStepStart, STEP_BUDGET_MS.homeToGrid);
   await shot(page, testInfo, `01-grid-opened-${LOCALE}.png`);
 

@@ -3,10 +3,12 @@
 // 每次运行都会在 company/main ops_alert 产生真实告警/事故任务。
 import { writeFile } from "node:fs/promises";
 import { expect } from "@playwright/test";
-import { Surreal } from "surrealdb";
+import type { Surreal } from "surrealdb";
 import { suspendPathKeyFromState } from "@surreal-ck/shared/chat-write-fence";
 import { qaEnv } from "../helpers/env";
 import { skipUnlessWrite, test } from "../helpers/session";
+import { gotoConfiguredWorkspace } from "../helpers/workspace";
+import { openAuthenticatedWorkspaceDb } from "../helpers/workspace-db";
 
 type WorkflowRunRow = {
   status?: unknown;
@@ -14,15 +16,6 @@ type WorkflowRunRow = {
   terminal_alerted_at?: unknown;
   terminal_alert_delivered_at?: unknown;
 };
-
-function decodeJwtPayload(token: string): Record<string, unknown> {
-  const part = token.split(".")[1];
-  if (!part) throw new Error("QA access token 不是 JWT");
-  const base64 = part.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(part.length / 4) * 4, "=");
-  const parsed = JSON.parse(Buffer.from(base64, "base64").toString("utf8")) as unknown;
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("QA access token claims 形状错误");
-  return parsed as Record<string, unknown>;
-}
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -58,14 +51,6 @@ async function readRun(db: Surreal, runId: string): Promise<WorkflowRunRow | und
   return rows[0]?.[0];
 }
 
-function assertTrustedSurrealUrl(raw: string): string {
-  const url = new URL(raw);
-  if (url.protocol !== "wss:" || url.hostname !== "data.maplayer.top" || url.pathname !== "/rpc") {
-    throw new Error("QA_SURREAL_URL 不是可信生产 SurrealDB /rpc 端点，停止以避免票据外发");
-  }
-  return url.toString();
-}
-
 function iso(value: unknown): string | null {
   if (value instanceof Date) return value.toISOString();
   if (typeof value === "string") return value;
@@ -94,27 +79,18 @@ test.beforeEach(() => skipUnlessWrite());
 test("ai-terminal-alert: QA 工作区制造 failed 终态并核验恰好一次告警认领", async ({ authedPage }, testInfo) => {
   test.setTimeout(300_000);
   const env = qaEnv();
-  // GitHub repo/environment variables 对 qa-acceptance 不一定可见；端点本身是公开拓扑，
-  // 仍经 assertTrustedSurrealUrl 固定校验，避免把 QA 票据发往调用方可控地址。
-  const surrealUrl = assertTrustedSurrealUrl(process.env.QA_SURREAL_URL || "wss://data.maplayer.top/rpc");
-  await authedPage.waitForTimeout(2_000);
+  // 登录后先进入目标工作区，等待票据里的 db 变为目标库（避免拿到 _system 票据），
+  // 并严格按 connect -> authenticate -> use 顺序连接生产 SurrealDB。
+  await gotoConfiguredWorkspace(authedPage);
+  const { db, token, database } = await openAuthenticatedWorkspaceDb(authedPage, {
+    baseUrl: env.baseUrl,
+    targetSlug: env.workspaceSlug,
+  });
 
-  const token = await authedPage.evaluate(() => sessionStorage.getItem("oidc.access_token"));
-  if (!token) throw new Error("登录后会话存储无 oidc.access_token");
-  const claims = decodeJwtPayload(token);
-  // workspace scope token 只携带 db/ac；生产 namespace 固定为 main，连接前显式核验。
-  const namespace = typeof claims.ns === "string" && claims.ns ? claims.ns : "main";
-  const database = typeof claims.db === "string" ? claims.db : "";
-  if (namespace !== "main" || !database) throw new Error("QA access token 缺少生产 workspace db 绑定");
-
-  const db = new Surreal();
   const fixtureSuffix = Date.now().toString(36);
   const createdRows: unknown[] = [];
   let runId = "";
   try {
-    await db.connect(surrealUrl, { reconnect: false });
-    await db.use({ namespace, database });
-    await db.authenticate(token);
 
     // 终态认领依赖 099 迁移真正落到该 workspace。若旧配额门阻断连续迁移，
     // 只验应用哈希会造成假绿预期；这里先读 schema 事实，缺失时在任何 AI 告警前失败。

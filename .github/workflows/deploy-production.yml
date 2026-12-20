@@ -68,6 +68,46 @@ jobs:
                   .path == ".github/workflows/quality-gate.yml" and .conclusion == "success"
                 ' >/dev/null; then
               selected="$candidate"
+            else
+              # 若 main 头尚未通过检查，仍追赶到最近一次已认证的 main 提交（且严格 ahead 于触发点）。
+              latest_certified="$(
+                gh api "repos/$GITHUB_REPOSITORY/actions/workflows/quality-gate.yml/runs?branch=main&event=push&status=success&per_page=10" |
+                  jq -r --arg repo "$GITHUB_REPOSITORY" '
+                    [ .workflow_runs[]?
+                      | select(
+                          .head_repository.full_name == $repo and
+                          .event == "push" and
+                          .head_branch == "main" and
+                          .status == "completed" and
+                          .path == ".github/workflows/quality-gate.yml" and
+                          .conclusion == "success" and
+                          (.head_sha | test("^[0-9a-f]{40}$"))
+                        )
+                      | .head_sha ][0] // empty
+                  ' || true
+              )"
+              if [[ -n "$latest_certified" && "$latest_certified" != "$TRIGGER_SHA" ]]; then
+                ahead_rel="$(gh api "repos/$GITHUB_REPOSITORY/compare/$TRIGGER_SHA...$latest_certified" --jq .status || true)"
+                main_rel="$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$latest_certified" --jq .status || true)"
+                if [[ "$ahead_rel" == ahead && ( "$main_rel" == behind || "$main_rel" == identical ) ]]; then
+                  selected="$latest_certified"
+                fi
+              fi
+            fi
+            # 防倒退闸门：仅在只读探针拿到合法线上版本时阻止将生产退回更旧提交；探针不可达不阻塞恢复发布。
+            live_sha="$(
+              { curl -fsSI --max-time 5 https://l.maplayer.top/health 2>/dev/null || true; } |
+                { grep -i '^x-origin-release:' || true; } |
+                head -n1 |
+                awk '{print $2}' |
+                tr -d '\r'
+            )"
+            if [[ "$live_sha" =~ ^[0-9a-f]{40}$ && "$live_sha" != "$selected" ]]; then
+              live_rel="$(gh api "repos/$GITHUB_REPOSITORY/compare/$live_sha...$selected" --jq .status)"
+              if [[ "$live_rel" == behind ]]; then
+                echo "::error::refusing to regress production from $live_sha to older $selected" >&2
+                exit 1
+              fi
             fi
           fi
           printf 'release_sha=%s\n' "$selected" >> "$GITHUB_OUTPUT"

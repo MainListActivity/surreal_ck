@@ -4,81 +4,19 @@
 //  c) 债权人门户有效 token 只读核验（QA_CREDITOR_TOKEN secret，缺失则 skip）
 // 写操作部分默认关闭，需 QA_ENABLE_WRITE=1；token 核验为只读。
 import { expect, test } from "@playwright/test";
-import { StringRecordId, Surreal } from "surrealdb";
+import type { Surreal } from "surrealdb";
 import {
   extractWorkbookIdFromUrl,
   extractWorkspaceSlugFromUrl,
   formatRecordId,
   isProtectedMonitorWorkspace,
-  isSafeEntityTableName,
   resolveExactCreatedWorkbookId,
 } from "../helpers/claims-import";
 import { qaEnv } from "../helpers/env";
 import { QaCleanup, loginRole, roleCredentials, roleEnvNames } from "../helpers/roles";
 import { skipUnlessWrite } from "../helpers/session";
 import { gotoConfiguredWorkspace } from "../helpers/workspace";
-
-function decodeJwtPayload(token: string): Record<string, unknown> {
-  const part = token.split(".")[1];
-  if (!part) throw new Error("QA access token 不是 JWT");
-  const base64 = part.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(part.length / 4) * 4, "=");
-  const parsed = JSON.parse(Buffer.from(base64, "base64").toString("utf8")) as unknown;
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("QA access token claims 形状错误");
-  }
-  return parsed as Record<string, unknown>;
-}
-
-function assertTrustedSurrealUrl(raw: string): string {
-  const url = new URL(raw);
-  if (url.protocol !== "wss:" || url.hostname !== "data.maplayer.top" || url.pathname !== "/rpc") {
-    throw new Error("QA_SURREAL_URL 不是可信生产 SurrealDB /rpc 端点，停止以避免票据外发");
-  }
-  return url.toString();
-}
-
-async function openWorkspaceDb(page: import("@playwright/test").Page): Promise<Surreal> {
-  const surrealUrl = assertTrustedSurrealUrl(process.env.QA_SURREAL_URL || "wss://data.maplayer.top/rpc");
-  const token = await page.evaluate(() => sessionStorage.getItem("oidc.access_token"));
-  if (!token) throw new Error("登录后会话存储无 oidc.access_token");
-  const claims = decodeJwtPayload(token);
-  const namespace = typeof claims.ns === "string" && claims.ns ? claims.ns : "main";
-  const database = typeof claims.db === "string" ? claims.db : "";
-  if (namespace !== "main" || !database) {
-    throw new Error("QA access token 缺少生产 workspace db 绑定");
-  }
-  const db = new Surreal();
-  await db.connect(surrealUrl, { reconnect: false });
-  await db.use({ namespace, database });
-  await db.authenticate(token);
-  return db;
-}
-
-async function deleteCreatedWorkbookExact(db: Surreal, workbookId: string): Promise<void> {
-  const workbookRecordId = new StringRecordId(workbookId);
-  const [sheetRows] = await db.query<[Array<{ id?: unknown; table_name?: unknown }>]>(
-    "SELECT id, table_name FROM sheet WHERE workbook = $workbookId;",
-    { workbookId: workbookRecordId },
-  );
-  for (const row of sheetRows ?? []) {
-    const tableName = typeof row.table_name === "string" ? row.table_name : "";
-    if (!tableName) continue;
-    if (!isSafeEntityTableName(tableName)) {
-      throw new Error(`异常实体表名，拒绝删除：${tableName}`);
-    }
-    await db.query(`REMOVE TABLE IF EXISTS ${tableName};`);
-  }
-  await db.query("DELETE sheet WHERE workbook = $workbookId;", { workbookId: workbookRecordId });
-  await db.query("DELETE dashboard_page WHERE workbook = $workbookId;", { workbookId: workbookRecordId });
-  await db.query("DELETE $workbookId;", { workbookId: workbookRecordId });
-  const [remaining] = await db.query<[Array<{ id?: unknown }>]>(
-    "SELECT id FROM $workbookId;",
-    { workbookId: workbookRecordId },
-  );
-  if ((remaining ?? []).length > 0) {
-    throw new Error(`工作簿 ${workbookId} 删除后仍存在`);
-  }
-}
+import { deleteWorkbookExact, openAuthenticatedWorkspaceDb } from "../helpers/workspace-db";
 
 test("claims-token: 债权人门户有效 token 只读核验", async ({ browser }) => {
   const token = process.env.QA_CREDITOR_TOKEN;
@@ -150,8 +88,13 @@ test("claims-import: 中文表头多 sheet xlsx 导入闭环", async ({ browser 
       return;
     }
 
-    // 上传前建立数据库连接、记录已有工作簿 ID 快照，并提前登记精确清理。
-    db = await openWorkspaceDb(page);
+    const targetSlug = activeSlug || configuredSlug;
+    // 上传前进入目标工作区并等待目标库票据，按 connect -> authenticate -> use 建连，记录快照并提前登记精确清理。
+    const opened = await openAuthenticatedWorkspaceDb(page, {
+      baseUrl: qaEnv().baseUrl,
+      targetSlug: targetSlug || undefined,
+    });
+    db = opened.db;
     const [existingRows] = await db.query<[Array<{ id?: unknown }>]>(
       "SELECT id FROM workbook;",
     );
@@ -159,7 +102,10 @@ test("claims-import: 中文表头多 sheet xlsx 导入闭环", async ({ browser 
       (existingRows ?? []).map((row) => formatRecordId(row.id)).filter(Boolean),
     );
     cleanup.register("精确删除本次创建的 QA 工作簿", async () => {
-      const cleanupDb = db ?? await openWorkspaceDb(page);
+      const cleanupDb = db ?? (await openAuthenticatedWorkspaceDb(page, {
+        baseUrl: qaEnv().baseUrl,
+        targetSlug: targetSlug || undefined,
+      })).db;
       db = cleanupDb;
       let exactNameCandidateIds: string[] = [];
       if (!createdWorkbookId) {
@@ -175,7 +121,7 @@ test("claims-import: 中文表头多 sheet xlsx 导入闭环", async ({ browser 
         exactNameCandidateIds,
       });
       if (!targetWorkbookId) return;
-      await deleteCreatedWorkbookExact(cleanupDb, targetWorkbookId);
+      await deleteWorkbookExact(cleanupDb, targetWorkbookId);
     });
 
     // 找到导入入口：工作区内「导入」按钮

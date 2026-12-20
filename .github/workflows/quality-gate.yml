@@ -9,7 +9,9 @@ on:
 
 concurrency:
   group: quality-gate-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # main 上不取消正在运行的检查（GitHub 默认保留 1 个 running + 1 个最新 pending）；
+  # PR 分支仍立即取消旧检查以节省机器。
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
