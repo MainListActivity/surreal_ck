@@ -1,11 +1,5 @@
 import { editorZh, type EditorMessages } from "../../../lib/i18n/editor.zh";
 
-/**
- * 顶栏右侧菜单项注册表。
- *
- * 除导出外所有 action 仍是 noop：点击仅关闭菜单。导出由调用方注入 handler，
- * 使本模块不依赖 editor store，可在纯 bun 测试中直接构造。
- */
 export type MenuItem = {
   id: string;
   label: string;
@@ -17,9 +11,48 @@ export type MenuItem = {
 
 export type MenuHandlers = {
   exportCsv: () => void | Promise<void>;
+  copyLink?: () => void | Promise<void>;
 };
 
-const noop = () => {};
+export type CopyLinkEnvironment = {
+  href: string;
+  writeText?: (value: string) => Promise<void>;
+  prompt?: (message: string, defaultValue?: string) => string | null;
+  alert?: (message: string) => void;
+};
+
+export function workbookPageUrl(href: string): string {
+  const url = new URL(href);
+  url.search = "";
+  url.hash = "";
+  return url.toString();
+}
+
+export async function copyCurrentWorkbookLink(
+  copy: EditorMessages = editorZh,
+  environment: CopyLinkEnvironment = {
+    href: globalThis.location?.href ?? "",
+    writeText: globalThis.navigator?.clipboard?.writeText
+      ? (value) => globalThis.navigator.clipboard.writeText(value)
+      : undefined,
+    prompt: globalThis.prompt,
+    alert: globalThis.alert,
+  },
+): Promise<void> {
+  const link = workbookPageUrl(environment.href);
+  try {
+    if (!environment.writeText) throw new Error("clipboard-unavailable");
+    await environment.writeText(link);
+    environment.alert?.(copy.browserLinkCopied(link));
+  } catch {
+    const message = copy.copyLinkFailed;
+    if (environment.prompt) {
+      environment.prompt(message, link);
+    } else {
+      environment.alert?.(`${message}\n${link}`);
+    }
+  }
+}
 
 export function buildMenuRegistry(handlers: MenuHandlers, copy: EditorMessages = editorZh): MenuItem[] {
   return [
@@ -29,9 +62,10 @@ export function buildMenuRegistry(handlers: MenuHandlers, copy: EditorMessages =
       hint: copy.exportCsvHint,
       action: handlers.exportCsv,
     },
-    { id: "print", label: copy.print, action: noop },
-    { id: "copyLink", label: copy.copyLink, action: noop },
-    { id: "history", label: copy.versionHistory, action: noop },
-    { id: "delete", label: copy.deleteWorkbook, danger: true, action: noop },
+    {
+      id: "copyLink",
+      label: copy.copyLink,
+      action: handlers.copyLink ?? (() => copyCurrentWorkbookLink(copy)),
+    },
   ];
 }
