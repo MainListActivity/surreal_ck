@@ -283,17 +283,19 @@ test("trial scope production acceptance", async ({ browser }, testInfo) => {
     if (caseEntered) {
       issueStart = allHttpIssues.length;
       await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}/case?step=case`, { waitUntil: "domcontentloaded", timeout: 180_000 });
-      await page.locator("button:has-text('建立主档'), button:has-text('编辑主档'), dl.facts, .locked").first().waitFor({ state: "visible", timeout: 120_000 });
-      if (await page.locator("dl.facts").first().isVisible().catch(() => false)) {
+      const openPanel = page.locator("details.case[open]");
+      const caseReady = openPanel.locator("button:has-text('建立主档'), button:has-text('编辑主档'), dl.facts").or(page.locator(".locked"));
+      await caseReady.first().waitFor({ state: "visible", timeout: 120_000 });
+      if (await openPanel.locator("dl.facts").first().isVisible().catch(() => false)) {
         caseCreated = true;
         await mark("建立虚构案件主档", "通过", issueStart, "工作区已存在案件主档");
       } else {
-        const createBtn = page.getByRole("button", { name: /建立主档|New case/i }).first();
+        const createBtn = openPanel.getByRole("button", { name: /建立主档|New case/i }).first();
         if (!(await createBtn.isVisible().catch(() => false)) || !(await createBtn.isEnabled().catch(() => false))) {
           await mark("建立虚构案件主档", "不符", issueStart, "未出现可用的「建立主档」按钮");
         } else {
           await createBtn.click();
-          const form = page.locator("form.form").first();
+          const form = openPanel.locator("form.form").first();
           await form.waitFor({ state: "visible", timeout: 30_000 });
           await form.getByLabel(/案件名称|Case name/i).fill(FICTIONAL_CASE_NAME);
           await form.getByLabel(/债务人|Debtor/i).fill(FICTIONAL_DEBTOR);
@@ -301,7 +303,7 @@ test("trial scope production acceptance", async ({ browser }, testInfo) => {
           await form.getByLabel(/裁定受理日|Acceptance date/i).fill("2026-01-15");
           await form.getByLabel(/申报截止日|Filing deadline/i).fill("2026-12-31");
           await form.getByRole("button", { name: /保存主档|Save case/i }).click();
-          const saved = await page.locator("dl.facts").first().waitFor({ state: "visible", timeout: 60_000 }).then(() => true, () => false);
+          const saved = await openPanel.locator("dl.facts").first().waitFor({ state: "visible", timeout: 60_000 }).then(() => true, () => false);
           caseCreated = saved;
           await mark("建立虚构案件主档", saved ? "通过" : "不符", issueStart, saved ? "已创建虚构案件主档" : "提交后未显示案件主档详情");
         }
