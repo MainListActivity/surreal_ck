@@ -3,7 +3,7 @@ import { DateTime, RecordId, type SurrealSession } from "surrealdb";
 import { z } from "zod";
 import { HttpError } from "../http-error";
 import { getRootDatabaseSession } from "../db/root-connection";
-import { dateTimeTimestamp, toIsoDateTimeString } from "../db/surreal-values";
+import { toIsoDateTimeString } from "../db/surreal-values";
 import { sendCompanyOpsAlert, type OpsAlert } from "../ops-alert/ops-alert";
 import { env, type ServerEnv } from "../env";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
