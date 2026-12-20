@@ -55,21 +55,33 @@ const unavailable = () => new HttpError(503, "paddle-change-unavailable", "暂�
 const notEligible = () => new HttpError(409, "paddle-change-ineligible", "当前订阅不能从此处变更。");
 const quoteMismatch = () => new HttpError(409, "paddle-change-preview-mismatch", "Paddle 返回的报价不一致，请重新核对。");
 
-function validateSubscriptionProof(row: z.infer<typeof subscriptionProof>, scope: SandboxPaddleScope) {
+function validateSubscriptionProof(
+  row: z.infer<typeof subscriptionProof>,
+  scope: SandboxPaddleScope,
+  allowPeriodBoundary = false,
+) {
   if (row.customer_id !== scope.customerId) throw notEligible();
   const now = scope.now.getTime();
   const start = Date.parse(row.current_billing_period.starts_at);
   const end = Date.parse(row.current_billing_period.ends_at);
   const next = Date.parse(row.next_billed_at);
-  if (!Number.isFinite(now) || start > now || end <= now || next - now <= 30 * 60 * 1_000) throw notEligible();
+  const boundaryGraceMs = 10 * 60 * 1_000;
+  if (!Number.isFinite(now) || start > now
+    || (allowPeriodBoundary
+      ? end < now - boundaryGraceMs || next < now - boundaryGraceMs
+      : end <= now || next - now <= 30 * 60 * 1_000)) throw notEligible();
   const accepted = checkPaddleLivePrice(row, "subscription", false, false);
   if (!accepted.price) throw notEligible();
   return accepted.price;
 }
 
-function validateSubscription(row: z.infer<typeof subscription>, scope: SandboxPaddleScope) {
+function validateSubscription(
+  row: z.infer<typeof subscription>,
+  scope: SandboxPaddleScope,
+  allowPeriodBoundary = false,
+) {
   if (row.id !== scope.subId) throw notEligible();
-  return validateSubscriptionProof(row, scope);
+  return validateSubscriptionProof(row, scope, allowPeriodBoundary);
 }
 
 export type ApplyOutcome = "accepted" | "payment_declined" | "permission_denied" | "unknown";
@@ -128,6 +140,18 @@ export function createSandboxSubscriptionClient({
       ]);
       if (owner.id !== scope.customerId || owner.email.toLowerCase() !== scope.verifiedQaEmail) throw notEligible();
       const accepted = validateSubscription(row, scope);
+      return { planCode: accepted.planCode, priceId: accepted.priceId, seats: accepted.quantity,
+        providerRevision: row.updated_at, nextBilledAt: row.next_billed_at };
+    },
+    /** Boundary read used only by the server-owned end-of-period sweep; it never serves a user request. */
+    async readPeriodEnd(scope: SandboxPaddleScope): Promise<SandboxPaddleSnapshot> {
+      assertScope(scope);
+      const [row, owner] = await Promise.all([
+        request("/subscriptions", scope.subId, scope.signal, subscription),
+        request("/customers", scope.customerId, scope.signal, customer),
+      ]);
+      if (owner.id !== scope.customerId || owner.email.toLowerCase() !== scope.verifiedQaEmail) throw notEligible();
+      const accepted = validateSubscription(row, scope, true);
       return { planCode: accepted.planCode, priceId: accepted.priceId, seats: accepted.quantity,
         providerRevision: row.updated_at, nextBilledAt: row.next_billed_at };
     },
@@ -220,7 +244,7 @@ export function createSandboxSubscriptionClient({
         if (response.status !== 200) return "unknown";
         const parsed = z.object({ data: subscription }).safeParse(body);
         if (!parsed.success) return "unknown";
-        const accepted = validateSubscription(parsed.data.data, scope);
+        const accepted = validateSubscription(parsed.data.data, scope, true);
         return accepted.priceId === target.priceId && accepted.planCode === target.planCode && accepted.quantity === target.seats
           ? "accepted" : "unknown";
       } catch {
