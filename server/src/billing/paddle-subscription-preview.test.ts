@@ -168,3 +168,36 @@ test("只发一次合法升级 PATCH，并要求扣款失败不改订阅；运�
     expect(writes).toBe(1);
   }
 });
+
+
+test("期末读回允许边界时间但仍检查归属，PATCH 使用 do_not_bill", async () => {
+  const boundaryScope = { ...scope, now: new Date(endsAt) };
+  const calls: { method: string; body: unknown }[] = [];
+  const client = createSandboxSubscriptionClient({
+    environment: "sandbox", apiKey: sandboxKey,
+    fetcher: async (url, init) => {
+      calls.push({ method: init.method ?? "", body: init.body ? JSON.parse(String(init.body)) : undefined });
+      if (url.pathname === `/subscriptions/${subId}`) {
+        if (init.method === "PATCH") {
+          return Response.json({ data: providerSub([providerItem("team_usd_monthly", teamPrice, "4900", 3)]) });
+        }
+        return Response.json({ data: providerSub() });
+      }
+      if (url.pathname === `/customers/${customerId}`) return Response.json({ data: { id: customerId, email, status: "active" } });
+      return new Response("unexpected", { status: 499 });
+    },
+  });
+  const current = await client.readPeriodEnd(boundaryScope);
+  expect(current.planCode).toBe("team_usd_monthly");
+  expect(await client.applyPeriodEnd(boundaryScope, current, {
+    planCode: "team_usd_monthly", priceId: teamPrice, seats: 3, proration: "do_not_bill",
+  })).toBe("accepted");
+  expect(calls.at(-1)).toEqual({
+    method: "PATCH",
+    body: {
+      items: [{ price_id: teamPrice, quantity: 3 }],
+      proration_billing_mode: "do_not_bill",
+      on_payment_failure: "prevent_change",
+    },
+  });
+});
