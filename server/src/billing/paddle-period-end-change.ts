@@ -84,10 +84,6 @@ type Pending = {
   last_error?: string;
 };
 
-function dbScope(ctx: Awaited<ReturnType<typeof authorizeSandboxSubscriptionChange>>, subject: string) {
-  return { workspace: ctx.workspace, subject, subId: ctx.subId, customerId: ctx.customerId };
-}
-
 function targetMatches(snapshot: SandboxPaddleSnapshot, pending: Pending) {
   return snapshot.planCode === pending.target_plan
     && snapshot.priceId === pending.target_price && snapshot.seats === pending.target_seats;
@@ -175,7 +171,9 @@ export function createPaddlePeriodEndChanges({
   return {
     async state(slug: string, user: SessionUser, signal: AbortSignal) {
       const { ctx } = await authorize(slug, user, signal);
-      const row = await readPaddlePeriodEndChange(ctx.system, dbScope(ctx, user.subject));
+      const row = await readPaddlePeriodEndChange(ctx.system, {
+        subscriptionId: ctx.subId, workspace: ctx.workspace, subject: user.subject,
+      });
       return {
         state: row?.state ?? null,
         targetPlan: row?.target_plan ?? null,
@@ -247,7 +245,7 @@ export async function runPaddlePeriodEndChangeSweep({
         now: now(), signal: AbortSignal.timeout(20_000),
       };
       const client = createSandboxSubscriptionClient({ environment: config.environment, apiKey: config.apiKey, fetcher });
-      const current = await client.read(provider);
+      const current = await client.readPeriodEnd(provider);
       if (targetMatches(current, row)) {
         outcome = "accepted";
       } else if (current.planCode !== row.old_plan || current.priceId !== row.old_price || current.seats !== row.old_seats) {
@@ -257,7 +255,7 @@ export async function runPaddlePeriodEndChangeSweep({
           planCode: row.target_plan, priceId: row.target_price, seats: row.target_seats, proration: "do_not_bill",
         });
         if (outcome === "unknown") {
-          const after = await client.read(provider);
+          const after = await client.readPeriodEnd(provider);
           if (targetMatches(after, row)) outcome = "accepted";
         }
       }
