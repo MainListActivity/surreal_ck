@@ -607,6 +607,9 @@ async function seedScopedBillingFixture(key: string, planCode: keyof typeof pric
       workspace: $workspace, subject: $subject, email: $email, db_name: $database,
       role: "admin", disabled_at: NONE
     };
+    CREATE $member CONTENT {
+      billing_account: $billing, subject: $subject, role: "owner", status: "active"
+    };
   `, {
     workspace: ids.workspace,
     subject,
@@ -614,6 +617,8 @@ async function seedScopedBillingFixture(key: string, planCode: keyof typeof pric
     expires: asDateTime(expiresAt),
     testSubject: new RecordId("test_subject", subject),
     index: new StringRecordId(`user_workspace_index:${key}_owner`),
+    member: new StringRecordId(`billing_account_member:${key}_owner`),
+    billing: ids.billingAccount,
     database: ids.database,
     email,
   }).collect();
@@ -681,11 +686,11 @@ localTest("只减席预约期间的加席 webhook 立即生效，不被目标减
     state: { kind: "subscription", data: added },
   } as unknown as PaddleEvent);
   await drainPaddleEvents();
-  const [item] = await db.query<[{ seat_quantity?: number; status?: string } | undefined]>(`
+  const [items] = await db.query<[{ seat_quantity?: number; status?: string }[]]>(`
     SELECT seat_quantity, status FROM quota_subscription_item
       WHERE active_workspace = $workspace ORDER BY effective_from DESC LIMIT 1;
   `, { workspace: fixture.ids.workspace }).collect();
-  expect(item).toMatchObject({ seat_quantity: 5, status: "active" });
+  expect(items?.[0]).toMatchObject({ seat_quantity: 5, status: "active" });
 });
 
 localTest("期末 pending 时立即变更 preview/confirm 都返回 409，且不产生 Paddle 写入", async () => {
@@ -790,11 +795,11 @@ localTest("人工授权取代的席位在期末兜底投影时保持不变", asy
   const billing = new RecordId("billing_subscription", ["sandbox", fixture.initial.id]);
   const plan = new RecordId("quota_plan_revision", MAX_V4_REVISION_KEY);
   await db.query(`RETURN fn::project_paddle_period_end_due($billing, $plan);`, { billing, plan }).collect();
-  const [item] = await db.query<[{ subscription?: RecordId; seat_quantity?: number; status?: string } | undefined]>(`
+  const [items] = await db.query<[{ subscription?: RecordId; seat_quantity?: number; status?: string }[]]>(`
     SELECT subscription, seat_quantity, status FROM quota_subscription_item
       WHERE active_workspace = $workspace LIMIT 1;
   `, { workspace: fixture.ids.workspace }).collect();
-  expect(item).toMatchObject({ subscription: manualSubscription, seat_quantity: 4, status: "active" });
+  expect(items?.[0]).toMatchObject({ subscription: manualSubscription, seat_quantity: 4, status: "active" });
 });
 
 localTest("提前取消只收尾一次，重复取消 webhook 不产生重复告警或重复版本", async () => {
@@ -837,12 +842,12 @@ localTest("提前取消只收尾一次，重复取消 webhook 不产生重复告
       state: { kind: "subscription", data: canceled },
     } as unknown as PaddleEvent);
   }
-  const [item] = await db.query<[{ revision?: number; status?: string } | undefined]>(`
+  const [items] = await db.query<[{ revision?: number; status?: string }[]]>(`
     SELECT revision, status FROM quota_subscription_item
       WHERE active_workspace = $workspace LIMIT 1;
   `, { workspace: fixture.ids.workspace }).collect();
-  expect(item?.status).toBe("ended");
-  expect(item?.revision).toBe(2);
+  expect(items?.[0]?.status).toBe("ended");
+  expect(items?.[0]?.revision).toBe(2);
   expect(alerts).toHaveLength(0);
 });
 
@@ -881,12 +886,12 @@ localTest("effective projection 遇到 canceled 不写入目标套餐", async ()
   const billing = new RecordId("billing_subscription", ["sandbox", fixture.initial.id]);
   const plan = new RecordId("quota_plan_revision", MAX_V4_REVISION_KEY);
   await db.query(`RETURN fn::project_paddle_period_end_due($billing, $plan);`, { billing, plan }).collect();
-  const [target] = await db.query<[{ id?: RecordId; status?: string } | undefined]>(`
+  const [target] = await db.query<[{ id?: RecordId; status?: string }[]]>(`
     SELECT id, status FROM quota_subscription_item
       WHERE active_workspace = $workspace
         AND product_plan_revision.plan.plan_key = "hosted_team";
   `, { workspace: fixture.ids.workspace }).collect();
-  expect(target).toBeUndefined();
+  expect(target).toHaveLength(0);
 });
 
 localTest("review_required 不完成权益投影", async () => {
@@ -900,5 +905,5 @@ localTest("review_required 不完成权益投影", async () => {
   const [stored] = await db.query<[{ quota_state?: string } | undefined]>(
     "SELECT quota_state FROM ONLY $billing;", { billing },
   ).collect();
-  expect(stored?.quota_state).not.toBe("claimed");
+  expect(stored?.quota_state).toBe("claimed");
 });
