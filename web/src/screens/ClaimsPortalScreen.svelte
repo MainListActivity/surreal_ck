@@ -17,7 +17,6 @@
     canAmendClaim,
     claimReceiptNo,
     formatClaimPortalTime,
-    isClaimNature,
     summarizeClaimItems,
     type ClaimAttachmentType,
     type ClaimItem,
@@ -34,6 +33,15 @@
   } from "@surreal-ck/shared/claims-portal";
   import { buildPortalInterestDraft, hasCompleteClaimRateSegment } from "../lib/claims-interest";
   import { claimUploadKey, confirmedClaimAttachment } from "../lib/claims-attachment-upload";
+  import {
+    claimsPortalDraftNamespace,
+    claimsPortalFormSnapshot,
+    clearClaimsPortalDraft,
+    isUploadRestartError,
+    loadClaimsPortalDraft,
+    saveClaimsPortalDraft,
+    type ClaimsPortalDraftPayload,
+  } from "../lib/claims-portal-draft";
   import { claimsPortalTabSession } from "../lib/claims-portal-session";
   import { creditorApiUrl, fetchPublicAnnouncementSummary } from "../lib/creditor-announcements-api";
   import { downloadFile } from "../lib/download-file";
@@ -120,18 +128,12 @@
     annual_rate?: number;
   };
 
-  type AmendmentDraft = {
-    claimItems: ClaimItem[];
-    interestStart: string;
-    interestEnd: string;
-    statement: string;
-    rateAnnual?: number;
-    rateSegmentsJson: string;
-    savedAt: string;
-  };
-
   let phase = $state<"open" | "form">("open");
   const tabSession = $derived(claimsPortalTabSession(slug, token));
+  let draftNamespace = $state<string | null>(null);
+  let draftNamespacePair = "";
+  let draftNamespacePromise: Promise<string | null> | null = null;
+  let savedSnapshot = $state<string | null>(null);
   let sessionToken = $state<string | null>(null);
   let sessionRejected = $state(false);
   let restoreFailed = $state(false);
@@ -147,7 +149,7 @@
   const effectiveIsPastFilingDeadline = $derived(!!effectiveFilingDeadline && (activeStatus?.isPastFilingDeadline === true
     || formatClaimPortalTime(new Date(now).toISOString()).slice(0, 10) > effectiveFilingDeadline));
   let busy = $state(false);
-  type LocalError = "networkError" | "interestInvalid" | "filingMissing" | "tabSaveFailed" | "tooLarge";
+  type LocalError = "networkError" | "interestInvalid" | "filingMissing" | "tabSaveFailed" | "tooLarge" | "uploadInterrupted";
   let error = $state<ClaimsPortalHttpError | LocalError | null>(null);
   let validationDetail = $state<string>();
   const errorText = $derived(!error ? null : typeof error === "string"
@@ -218,6 +220,101 @@
     ...(item.rate_segments && { rate_segments: item.rate_segments }),
   })));
   const totals = $derived(summarizeClaimItems(claimItems));
+  const refreshBusy = $derived(busy || supplementBusy || Boolean(upload));
+  const currentSnapshot = $derived(claimsPortalFormSnapshot({
+    claimItems,
+    interestStart,
+    interestEnd,
+    statement,
+    rateAnnual,
+    rateSegmentsJson,
+    lateSupplementAcknowledged,
+    supplementReply,
+  }));
+  const hasUnsavedChanges = $derived(
+    phase === "form" && !inactiveStatus && savedSnapshot !== null && currentSnapshot !== savedSnapshot,
+  );
+
+  function ensureDraftNamespace(): Promise<string | null> {
+    const pair = JSON.stringify([slug, token]);
+    if (draftNamespacePair === pair && draftNamespace) return Promise.resolve(draftNamespace);
+    if (draftNamespacePair === pair && draftNamespacePromise) return draftNamespacePromise;
+    draftNamespacePair = pair;
+    const expectedSlug = slug;
+    const expectedToken = token;
+    const promise = claimsPortalDraftNamespace(expectedSlug, expectedToken)
+      .then((ns) => {
+        if (draftNamespacePair === pair) draftNamespace = ns;
+        return ns;
+      })
+      .catch(() => null);
+    draftNamespacePromise = promise;
+    return promise;
+  }
+
+  function currentDraftPayload(savedAt = new Date().toISOString()): ClaimsPortalDraftPayload {
+    return {
+      claimItems,
+      interestStart,
+      interestEnd,
+      statement,
+      rateAnnual,
+      rateSegmentsJson,
+      lateSupplementAcknowledged,
+      editing,
+      supplementReply,
+      requestId,
+      submissionId: submission?.id ?? null,
+      savedAt,
+    };
+  }
+
+  function clearTabDrafts(namespace?: string | null) {
+    const targetNs = namespace ?? draftNamespace;
+    if (targetNs) {
+      clearClaimsPortalDraft(targetNs);
+    } else {
+      void ensureDraftNamespace().then((resolved) => {
+        if (resolved) clearClaimsPortalDraft(resolved);
+      });
+    }
+    if (amendmentDraftKey) {
+      try { sessionStorage.removeItem(amendmentDraftKey); } catch { /* 浏览器可能已禁用存储。 */ }
+    }
+  }
+
+  function applyDraftPayload(draft: ClaimsPortalDraftPayload) {
+    items = draft.claimItems.map(itemForm);
+    interestStart = draft.interestStart;
+    interestEnd = draft.interestEnd;
+    statement = draft.statement;
+    rateAnnual = draft.rateAnnual;
+    rateSegmentsJson = draft.rateSegmentsJson;
+    lateSupplementAcknowledged = draft.lateSupplementAcknowledged;
+  }
+
+  $effect(() => {
+    void ensureDraftNamespace();
+  });
+
+  $effect(() => {
+    if (phase !== "form" || inactiveStatus || !draftNamespace || savedSnapshot === null) return;
+    if (hasUnsavedChanges) {
+      saveClaimsPortalDraft(draftNamespace, slug, currentDraftPayload());
+    } else if (!editing) {
+      clearClaimsPortalDraft(draftNamespace);
+    }
+  });
+
+  $effect(() => {
+    if (!(phase === "form" && !inactiveStatus && (hasUnsavedChanges || refreshBusy))) return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  });
 
   function itemForm(item?: ClaimItem): ClaimItemForm {
     return {
@@ -279,9 +376,60 @@
     sessionToken = null;
   }
 
+  function captureSavedSnapshot() {
+    savedSnapshot = claimsPortalFormSnapshot({
+      claimItems,
+      interestStart,
+      interestEnd,
+      statement,
+      rateAnnual,
+      rateSegmentsJson,
+      lateSupplementAcknowledged,
+      supplementReply,
+    });
+  }
+
+  function leavePortal() {
+    if (refreshBusy) return;
+    clearTabDrafts();
+    forgetSession();
+    submission = null;
+    attachments = [];
+    incompleteAttachmentCount = 0;
+    uploadUnconfirmed = false;
+    supplements = [];
+    progress = { stage: null, events: [] };
+    decisions = [];
+    objections = [];
+    transfers = [];
+    payoutAccount = null;
+    requestId = "";
+    replyAttachments = [];
+    supplementReply = "";
+    lateSupplementAcknowledged = false;
+    fillForm(null);
+    savedSnapshot = null;
+    editing = false;
+    rechecking = false;
+    sessionRejected = false;
+    sessionExpiresAt = "";
+    restoreFailed = false;
+    name = "";
+    identityCode = "";
+    turnstileToken = "";
+    writeToken = "";
+    resetTurnstile();
+    resetWrite();
+    feedback = null;
+    error = null;
+    phase = "open";
+  }
+
   function applyTokenStatus(next: ClaimPortalTokenStatus) {
     if (next.tokenStatus !== "active") {
+      clearTabDrafts();
       forgetSession();
+      savedSnapshot = null;
       phase = "open";
     }
     status = next;
@@ -340,10 +488,37 @@
 
   async function enterPortal() {
     const draftId = submission?.id;
+    const ns = await ensureDraftNamespace();
     if (!await loadSubmission() || pageRequest.signal.aborted) return false;
-    if (!rechecking || draftId !== submission?.id || (submitted && !amendable)) {
+    const isFreshEntry = !rechecking || draftId !== submission?.id || (submitted && !amendable);
+    if (isFreshEntry) {
       fillForm(submission);
       editing = false;
+      supplementReply = "";
+      lateSupplementAcknowledged = false;
+    }
+    captureSavedSnapshot();
+    if (isFreshEntry && ns) {
+      const restored = loadClaimsPortalDraft(ns);
+      if (restored && (!restored.submissionId || restored.submissionId === (submission?.id ?? null))) {
+        let applied = false;
+        if (restored.editing && submitted && amendable) {
+          editing = true;
+          applyDraftPayload(restored);
+          applied = true;
+        } else if (!restored.editing && !submitted) {
+          applyDraftPayload(restored);
+          applied = true;
+        }
+        if (restored.supplementReply.trim().length > 0 && managerRequests.length > 0) {
+          if (managerRequests.some((row) => row.id === restored.requestId)) {
+            requestId = restored.requestId;
+          }
+          supplementReply = restored.supplementReply;
+          applied = true;
+        }
+        if (applied) feedback = { kind: "draftRestored", at: restored.savedAt };
+      }
     }
     rechecking = false;
     sessionRejected = false;
@@ -487,16 +662,14 @@
         error = "filingMissing";
         return;
       }
-      const draft: AmendmentDraft = {
-        claimItems, interestStart, interestEnd, statement, rateAnnual, rateSegmentsJson, savedAt: new Date().toISOString(),
-      };
-      try {
-        // 已提交的明细仅在重新提交时更新，编辑中的草稿保留在当前标签页。
-        sessionStorage.setItem(amendmentDraftKey, JSON.stringify(draft));
-        feedback = { kind: "savedInTab", at: draft.savedAt };
-      } catch {
+      const ns = await ensureDraftNamespace();
+      if (!ns) {
         error = "tabSaveFailed";
+        return;
       }
+      const draft = currentDraftPayload();
+      saveClaimsPortalDraft(ns, slug, draft);
+      feedback = { kind: "savedInTab", at: draft.savedAt };
       return;
     }
 
@@ -516,6 +689,8 @@
       const body = await res.json() as { submission: ClaimPortalSubmission; announcement?: CreditorAnnouncementSummary | null };
       applyAnnouncementContext(body);
       submission = body.submission;
+      captureSavedSnapshot();
+      clearTabDrafts();
       feedback = { kind: "draftSaved", at: submission.updatedAt };
     } catch {
       error = "networkError";
@@ -542,6 +717,8 @@
       }
       supplementReply = "";
       replyAttachments = [];
+      captureSavedSnapshot();
+      if (!hasUnsavedChanges) clearTabDrafts();
       await loadSubmission();
     } catch {
       error = "networkError";
@@ -575,7 +752,8 @@
       });
       if (!res.ok) {
         uploadUnconfirmed = true;
-        error = await readError(res);
+        const httpErr = await readError(res);
+        error = httpErr && isUploadRestartError(httpErr) ? "uploadInterrupted" : httpErr;
         return;
       }
       const body = await res.json() as { attachment?: ClaimPortalAttachment };
@@ -583,12 +761,15 @@
       upload.checking = true;
       if (!await loadSubmission() || !confirmedClaimAttachment(id, attachments)) {
         uploadUnconfirmed = true;
+        error = "uploadInterrupted";
         return;
       }
       uploadUnconfirmed = false;
+      if (error === "uploadInterrupted") error = null;
       if (includeInReply && !replyAttachments.includes(id)) replyAttachments = [...replyAttachments, id];
     } catch {
       uploadUnconfirmed = true;
+      if (!controller.signal.aborted && !pageRequest.signal.aborted) error = "uploadInterrupted";
     } finally {
       upload = undefined;
       resetWrite();
@@ -616,13 +797,12 @@
       }
       const body = await res.json() as { submission: ClaimPortalSubmission; announcement?: CreditorAnnouncementSummary | null };
       applyAnnouncementContext(body);
-      if (editing && amendmentDraftKey) {
-        try { sessionStorage.removeItem(amendmentDraftKey); } catch { /* 浏览器可能已禁用存储。 */ }
-      }
+      clearTabDrafts();
       submission = body.submission;
       feedback = { kind: editing ? "filingUpdated" : "filingSubmitted", at: submission.updatedAt };
       editing = false;
       fillForm(submission);
+      captureSavedSnapshot();
       await loadSubmission();
     } catch {
       error = "networkError";
@@ -636,34 +816,19 @@
     editing = true;
     error = null;
     feedback = null;
-    if (!amendmentDraftKey) return;
-    try {
-      const raw = sessionStorage.getItem(amendmentDraftKey);
-      if (!raw) return;
-      const draft = JSON.parse(raw) as Partial<AmendmentDraft> | null;
-      if (!draft || !Array.isArray(draft.claimItems) || draft.claimItems.length === 0
-          || !draft.claimItems.every((item) => item && typeof item.title === "string" && isClaimNature(item.nature)
-            && (item.priority_claim === null || typeof item.priority_claim === "string")
-            && (item.collateral_tag === undefined || typeof item.collateral_tag === "string")
-            && (item.note === null || typeof item.note === "string"))
-          || typeof draft.interestStart !== "string" || typeof draft.interestEnd !== "string"
-          || typeof draft.statement !== "string" || typeof draft.rateSegmentsJson !== "string"
-          || typeof draft.savedAt !== "string") return;
-      items = draft.claimItems.map(itemForm);
-      interestStart = draft.interestStart;
-      interestEnd = draft.interestEnd;
-      statement = draft.statement;
-      rateAnnual = draft.rateAnnual;
-      rateSegmentsJson = draft.rateSegmentsJson;
+    if (!draftNamespace) return;
+    const draft = loadClaimsPortalDraft(draftNamespace);
+    if (draft && draft.editing && (!draft.submissionId || draft.submissionId === (submission?.id ?? null))) {
+      applyDraftPayload(draft);
       feedback = { kind: "draftRestored", at: draft.savedAt };
-    } catch {
-      // 草稿读取失败时仍可继续编辑已提交的明细。
     }
   }
 
   function cancelEdit() {
     fillForm(submission);
     editing = false;
+    captureSavedSnapshot();
+    clearTabDrafts();
     error = null;
     feedback = null;
   }
@@ -711,7 +876,7 @@
   <title>{caseName ? `${caseName} - ` : ""}{portalCopy.documentTitle}</title>
 </svelte:head>
 
-<main class="portal" lang={localeTag(language)}>
+<main class="portal" lang={localeTag(language)} data-refresh-busy={refreshBusy ? "true" : undefined}>
   <header class="hero">
     <WorkspaceLanguagePicker selected={language} label={portalCopy.language} onselect={changeLanguage} />
     <span class="portal-brand">{portalCopy.brand}</span>
@@ -792,9 +957,12 @@
     {/if}
   {:else}
     {#if !sessionExpired}
-      <p class="ok" role="status">
-        {portalCopy.verified}{#if sessionExpiresAt}{portalCopy.validUntil} <time datetime={sessionExpiresAt}>{formatClaimPortalTime(sessionExpiresAt)}</time>{portalCopy.beijingTime}{/if}{portalCopy.period}
-      </p>
+      <div class="verified-bar">
+        <p class="ok" role="status">
+          {portalCopy.verified}{#if sessionExpiresAt}{portalCopy.validUntil} <time datetime={sessionExpiresAt}>{formatClaimPortalTime(sessionExpiresAt)}</time>{portalCopy.beijingTime}{/if}{portalCopy.period}
+        </p>
+        <button type="button" class="secondary leave-btn" disabled={refreshBusy} onclick={leavePortal}>{portalCopy.leavePortal}</button>
+      </div>
     {/if}
     {#if progress.stage || submitted || progress.events.length > 0}
       <section class="card" aria-label="{portalCopy.progress}">
@@ -1127,6 +1295,19 @@
     padding: 40px 20px 72px;
     color: var(--text-1);
   }
+  .verified-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .verified-bar p {
+    margin: 0;
+  }
+  .leave-btn {
+    flex-shrink: 0;
+  }
   .hero h1 {
     margin: 0 0 6px;
     font-size: var(--fs-2xl);
@@ -1434,6 +1615,19 @@
     border-color: var(--border-dark);
     background: var(--surface-2);
     color: var(--text-1);
+  }
+  .verified-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .verified-bar p {
+    margin: 0;
+  }
+  .leave-btn {
+    flex-shrink: 0;
   }
   .secondary:hover:not(:disabled) {
     background: var(--surface);
