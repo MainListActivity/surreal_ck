@@ -21,6 +21,39 @@ export const ROSTER_VERIFY_DENIED = { code: "meeting-roster-denied", message: "�
 export const EDGE_IP_HEADER = "x-surreal-ck-client-ip";
 export const PUBLIC_LIMIT_SECONDS = 60;
 
+/**
+ * Cloudflare 官方 Turnstile 测试密钥（仅用于本地/CI，严禁进入生产）。
+ * 参考：https://developers.cloudflare.com/turnstile/troubleshooting/testing/
+ */
+export const CLOUDFLARE_TURNSTILE_TEST_SITEKEYS = [
+  "1x00000000000000000000AA",
+  "2x00000000000000000000AB",
+  "1x00000000000000000000BB",
+  "2x00000000000000000000BB",
+  "3x00000000000000000000FF",
+] as const;
+
+export const CLOUDFLARE_TURNSTILE_TEST_SECRETS = [
+  "1x0000000000000000000000000000000AA",
+  "2x0000000000000000000000000000000AA",
+  "3x0000000000000000000000000000000AA",
+] as const;
+
+const CLOUDFLARE_TURNSTILE_TEST_KEY_SET = new Set<string>([
+  ...CLOUDFLARE_TURNSTILE_TEST_SITEKEYS,
+  ...CLOUDFLARE_TURNSTILE_TEST_SECRETS,
+].map((value) => value.toUpperCase()));
+
+const CLOUDFLARE_TURNSTILE_TEST_KEY_RE = /^[123]x0{18,}(?:AA|AB|BB|FF)$/iu;
+
+export function isCloudflareTurnstileTestKey(value: string | undefined): boolean {
+  if (!value) return false;
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  return CLOUDFLARE_TURNSTILE_TEST_KEY_SET.has(trimmed.toUpperCase())
+    || CLOUDFLARE_TURNSTILE_TEST_KEY_RE.test(trimmed);
+}
+
 export function publicEntry(path: string) {
   const claims = /^\/api\/claims-portal\/([^/]+)\/([^/]+)\//u.exec(path);
   if (claims) return { area: "claims", target: claims[2] ?? "" } as const;

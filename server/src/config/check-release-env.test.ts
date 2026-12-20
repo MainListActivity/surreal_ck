@@ -1,5 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { missingReleaseEnvKeys, releaseEnvKeysFromContexts, releaseEnvKeysFromEnvironment } from "./check-release-env";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import {
+  CLOUDFLARE_TURNSTILE_TEST_SECRETS,
+  CLOUDFLARE_TURNSTILE_TEST_SITEKEYS,
+  isCloudflareTurnstileTestKey,
+} from "@surreal-ck/shared/public-entry";
+import {
+  forbiddenTurnstileTestEnvKeys,
+  missingReleaseEnvKeys,
+  releaseEnvKeysFromContexts,
+  releaseEnvKeysFromEnvironment,
+} from "./check-release-env";
 import { requiredReleaseEnvKeys } from "./feature-config";
 
 function secretsFor(keys: readonly string[]): Record<string, string> {
@@ -53,5 +65,88 @@ describe("release env gate", () => {
     expect(missingReleaseEnvKeys(releaseEnvKeysFromContexts(secrets, vars))).toEqual([]);
     delete secrets.ORIGIN_ENV_MEETING_GOOGLE_SA_JSON;
     expect(missingReleaseEnvKeys(releaseEnvKeysFromContexts(secrets, vars))).toEqual(["MEETING_GOOGLE_SA_JSON|MEETING_OPENAI_API_KEY"]);
+  });
+
+  test("阻断所有 Cloudflare Turnstile 官方测试密钥进入生产发布环境", () => {
+    for (const secret of CLOUDFLARE_TURNSTILE_TEST_SECRETS) {
+      expect(isCloudflareTurnstileTestKey(secret)).toBe(true);
+      expect(forbiddenTurnstileTestEnvKeys({ ORIGIN_ENV_TURNSTILE_SECRET: secret })).toEqual(["ORIGIN_ENV_TURNSTILE_SECRET"]);
+      expect(forbiddenTurnstileTestEnvKeys({ TURNSTILE_SECRET: secret })).toEqual(["TURNSTILE_SECRET"]);
+    }
+    for (const sitekey of CLOUDFLARE_TURNSTILE_TEST_SITEKEYS) {
+      expect(isCloudflareTurnstileTestKey(sitekey)).toBe(true);
+      expect(forbiddenTurnstileTestEnvKeys({ VITE_TURNSTILE_SITEKEY: sitekey })).toEqual(["VITE_TURNSTILE_SITEKEY"]);
+      expect(forbiddenTurnstileTestEnvKeys({ PUBLIC_TURNSTILE_SITEKEY: sitekey })).toEqual(["PUBLIC_TURNSTILE_SITEKEY"]);
+    }
+    expect(isCloudflareTurnstileTestKey("gate-placeholder")).toBe(false);
+    expect(isCloudflareTurnstileTestKey("0x4AAAAAAA_real_production_key")).toBe(false);
+    expect(forbiddenTurnstileTestEnvKeys({ VITE_TURNSTILE_SITEKEY: "gate-placeholder" })).toEqual([]);
+  });
+
+  test("build-production-sites.sh 与 check-release-env.ts CLI 均拒绝官方测试密钥且不回显值", () => {
+    const repoRoot = resolve(import.meta.dir, "../../..");
+    const script = join(repoRoot, "scripts/ci/build-production-sites.sh");
+    const testSitekey = CLOUDFLARE_TURNSTILE_TEST_SITEKEYS[0];
+    const buildGuard = Bun.spawnSync(["bash", script], {
+      cwd: repoRoot,
+      env: { ...process.env, VITE_TURNSTILE_SITEKEY: testSitekey, PUBLIC_TURNSTILE_SITEKEY: "gate-placeholder" },
+    });
+    expect(buildGuard.exitCode).toBe(1);
+    const buildErr = buildGuard.stderr.toString();
+    expect(buildErr).toContain("VITE_TURNSTILE_SITEKEY");
+    expect(buildErr).not.toContain(testSitekey);
+
+    const testSecret = CLOUDFLARE_TURNSTILE_TEST_SECRETS[0];
+    const all = requiredReleaseEnvKeys();
+    const envVars: Record<string, string> = {
+      ...secretsFor(all),
+      PADDLE_ENVIRONMENT: "production",
+      ORIGIN_ENV_PADDLE_LIVE_AUTO_PROVISION: "off",
+      ORIGIN_ENV_TURNSTILE_SECRET: testSecret,
+    };
+    const cliGuard = Bun.spawnSync(["bun", "server/src/config/check-release-env.ts"], {
+      cwd: repoRoot,
+      env: { PATH: process.env.PATH ?? "", ...envVars },
+    });
+    expect(cliGuard.exitCode).toBe(1);
+    const cliErr = cliGuard.stderr.toString();
+    expect(cliErr).toContain("ORIGIN_ENV_TURNSTILE_SECRET");
+    expect(cliErr).not.toContain(testSecret);
+  });
+
+  test("生产配置、部署脚本与前端生产入口中不得出现 Cloudflare Turnstile 测试密钥", () => {
+    const repoRoot = resolve(import.meta.dir, "../../..");
+    const testKeys = [...CLOUDFLARE_TURNSTILE_TEST_SITEKEYS, ...CLOUDFLARE_TURNSTILE_TEST_SECRETS];
+    const targets = [
+      ".env.example",
+      ".github/workflows/deploy-production.yml",
+      ".github/workflows/release-frontend-recovery.yml",
+      "web/vite.config.ts",
+      "scripts/deploy",
+      "marketing",
+    ];
+    const scanFiles = (targetPath: string): string[] => {
+      const full = join(repoRoot, targetPath);
+      const st = statSync(full);
+      if (st.isFile()) return [full];
+      const out: string[] = [];
+      for (const entry of readdirSync(full, { withFileTypes: true })) {
+        if (entry.name === "node_modules" || entry.name === "dist" || entry.name === ".astro") continue;
+        const child = join(targetPath, entry.name);
+        if (entry.isDirectory()) out.push(...scanFiles(child));
+        else if (/\.(?:ts|tsx|js|mjs|cjs|astro|json|ya?ml|sh|py|env|example|toml)$/iu.test(entry.name)) out.push(join(repoRoot, child));
+      }
+      return out;
+    };
+    const hits: string[] = [];
+    for (const target of targets) {
+      for (const file of scanFiles(target)) {
+        const content = readFileSync(file, "utf8");
+        if (testKeys.some((key) => content.toUpperCase().includes(key.toUpperCase()))) {
+          hits.push(file.slice(repoRoot.length + 1));
+        }
+      }
+    }
+    expect(hits).toEqual([]);
   });
 });

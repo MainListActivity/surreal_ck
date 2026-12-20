@@ -1,4 +1,22 @@
+import { isCloudflareTurnstileTestKey } from "@surreal-ck/shared/public-entry";
 import { PRODUCTION_FEATURE_CONFIG_RULES, requiredReleaseEnvKeys } from "./feature-config";
+
+const TURNSTILE_ENV_KEYS = [
+  "ORIGIN_ENV_TURNSTILE_SECRET",
+  "TURNSTILE_SECRET",
+  "VITE_TURNSTILE_SITEKEY",
+  "PUBLIC_TURNSTILE_SITEKEY",
+] as const;
+
+/** 仅返回命中 Cloudflare 官方测试密钥的环境变量名，绝不回显密钥值。 */
+export function forbiddenTurnstileTestEnvKeys(values: Record<string, unknown>): string[] {
+  const hits: string[] = [];
+  for (const key of TURNSTILE_ENV_KEYS) {
+    const value = values[key];
+    if (typeof value === "string" && isCloudflareTurnstileTestKey(value)) hits.push(key);
+  }
+  return hits;
+}
 
 function configured(value: unknown): boolean {
   return typeof value === "string" && value.trim() !== "" && value !== "UNSET";
@@ -37,6 +55,11 @@ export function missingReleaseEnvKeys(available: ReadonlySet<string>): string[] 
 }
 
 if (import.meta.main) {
+  const testKeys = forbiddenTurnstileTestEnvKeys(process.env);
+  if (testKeys.length) {
+    console.error(`production release env must not use Cloudflare Turnstile test keys: ${testKeys.join(", ")}`);
+    process.exit(1);
+  }
   const available = releaseEnvKeysFromEnvironment(process.env);
   const missing = missingReleaseEnvKeys(available);
   if (missing.length) {
