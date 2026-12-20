@@ -82,17 +82,20 @@ const FICTIONAL_ROSTER_CSV = [
 
 async function ensureFictionalCase(page: Page, baseUrl: string, slug: string): Promise<{ ok: boolean; reason: string }> {
   await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}/case?step=case`, { waitUntil: "domcontentloaded", timeout: 180_000 });
-  const caseReady = page.locator("button:has-text('建立主档'), button:has-text('编辑主档'), dl.facts, .locked");
+  // CaseWorkbenchScreen 在无主档时会在顶部额外渲染一个折叠的 BankruptcyCasePanel，
+  // 必须限定在 details.case[open] 内定位，否则 .first() 会命中隐藏按钮导致超时。
+  const openPanel = page.locator("details.case[open]");
+  const caseReady = openPanel.locator("button:has-text('建立主档'), button:has-text('编辑主档'), dl.facts").or(page.locator(".locked"));
   await caseReady.first().waitFor({ state: "visible", timeout: 120_000 });
-  if (await page.locator("dl.facts").first().isVisible().catch(() => false)) {
+  if (await openPanel.locator("dl.facts").first().isVisible().catch(() => false)) {
     return { ok: true, reason: "工作区已存在案件主档" };
   }
-  const createBtn = page.getByRole("button", { name: /建立主档|New case/i }).first();
+  const createBtn = openPanel.getByRole("button", { name: /建立主档|New case/i }).first();
   if (!(await createBtn.isVisible().catch(() => false)) || !(await createBtn.isEnabled().catch(() => false))) {
     return { ok: false, reason: "未能找到可用的建立主档入口（可能缺少管理员权限）" };
   }
   await createBtn.click();
-  const form = page.locator("form.form").first();
+  const form = openPanel.locator("form.form").first();
   await form.waitFor({ state: "visible", timeout: 30_000 });
   await form.getByLabel(/案件名称|Case name/i).fill(FICTIONAL_CASE_NAME);
   await form.getByLabel(/债务人|Debtor/i).fill(FICTIONAL_DEBTOR);
@@ -101,7 +104,7 @@ async function ensureFictionalCase(page: Page, baseUrl: string, slug: string): P
   await form.getByLabel(/申报截止日|Filing deadline/i).fill("2026-12-31");
   await form.getByLabel(/逾期补充申报审查费标准|Late supplemental filing review fee/i).fill(FICTIONAL_FEE_STANDARD);
   await form.getByRole("button", { name: /保存主档|Save case/i }).click();
-  await page.locator("dl.facts").first().waitFor({ state: "visible", timeout: 60_000 });
+  await openPanel.locator("dl.facts").first().waitFor({ state: "visible", timeout: 60_000 });
   return { ok: true, reason: "已建立虚构案件主档" };
 }
 
