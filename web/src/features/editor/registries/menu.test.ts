@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { buildMenuRegistry, copyCurrentWorkbookLink, workbookPageUrl } from "./menu";
+import { editorZh } from "../../../lib/i18n/editor.zh";
 
 const handlers = { exportCsv: () => {} };
 
@@ -35,9 +36,7 @@ describe("menuRegistry — 顶栏菜单注册表", () => {
     let copied = "";
     const notices: string[] = [];
     await copyCurrentWorkbookLink(
-      {
-        ...((await import("../../../lib/i18n/editor.zh")).editorZh),
-      },
+      editorZh,
       {
         href: "https://www.maplayer.top/workbooks/wb-123?tab=grid#row-4",
         writeText: async (value) => { copied = value; },
@@ -52,9 +51,7 @@ describe("menuRegistry — 顶栏菜单注册表", () => {
     let promptMessage = "";
     let promptValue = "";
     await copyCurrentWorkbookLink(
-      {
-        ...((await import("../../../lib/i18n/editor.zh")).editorZh),
-      },
+      editorZh,
       {
         href: "https://www.maplayer.top/workbooks/wb-123?tab=grid#row-4",
         writeText: async () => { throw new Error("clipboard-denied"); },
