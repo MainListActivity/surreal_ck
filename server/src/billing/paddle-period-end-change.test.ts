@@ -105,6 +105,7 @@ test("完成且已重投影的旧记录可重新预约并保留审计历史", as
   const source = await readFile(new URL("./paddle-period-end-change.ts", import.meta.url), "utf8");
   expect(source).toContain('AND ($old.effective_at > time::now() OR $old.effective_projection_at = NONE)');
   expect(source).toContain('array::append($old.change_history ?? []');
+  expect(source).toContain('requested_by: $old.requested_by');
   expect(source).toContain('change_history: $history');
 });
 
