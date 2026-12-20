@@ -63,7 +63,6 @@ export const billingZh = {
     scheduleSeats: "预约减席",
     target: "预约目标",
     effectiveAt: "生效时间",
-    executeAt: "执行核对",
     cancelDeadlineAt: "撤回截止",
     cancel: "撤回期末预约",
     confirm: "请确认这次期末变更。确认后才会写入预约记录。",
