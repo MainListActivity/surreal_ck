@@ -41,7 +41,7 @@ export async function copyCurrentWorkbookLink(
 ): Promise<void> {
   const link = workbookPageUrl(environment.href);
   try {
-    if (!environment.writeText) throw new Error("clipboard-unavailable");
+    if (!environment.writeText) throw new Error();
     await environment.writeText(link);
     environment.alert?.(copy.browserLinkCopied(link));
   } catch {
