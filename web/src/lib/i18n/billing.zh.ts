@@ -97,6 +97,7 @@ export const billingZh = {
       membersUnavailable: "暂时无法核对当前席位使用情况，请稍后重试。",
       pending: "已有期末套餐或席位变更待生效，请先完成或撤回。",
       immediatePending: "已有立即变更正在核对，请先重新读取结果。",
+      readFailed: "暂时无法读取期末变更状态，请重新读取状态。",
       conflict: "订阅状态已变化，请重新读取后再试。",
       windowClosed: "已过撤回截止时间，不能撤回期末变更。",
       providerMismatch: "当前订阅状态与预约不一致，撤回已停止，请联系管理员。",
