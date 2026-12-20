@@ -100,8 +100,14 @@ localTest("工作簿回收站在 fork 上阻止未归属运行、系统工作簿
 
     // 进行中的名册会议按所属工作簿阻止移入回收站。
     await query(`CREATE workbook:claims_fixture SET name = '债权申报';
-      DEFINE TABLE IF NOT EXISTS ent_claims SCHEMALESS;
-      CREATE sheet:claims_fixture SET workbook = workbook:claims_fixture, label = '名册', table_name = 'ent_claims';`);
+      REMOVE EVENT sheet_binding_guard ON TABLE sheet;
+      CREATE sheet:claims_fixture SET workbook = workbook:claims_fixture, label = '名册', table_name = 'creditor_roster';
+      CREATE creditor_roster:row SET subject_type = 'individual', name = '虚构债权人', identity_code = 'TEST-001';
+      CREATE claim_access_token:active SET roster_id = creditor_roster:row, token_hash = 'hash-test-active', status = 'active';`);
+    await expectRejected(() => query(`UPDATE workbook:claims_fixture SET lifecycle = 'trash', lifecycle_revision = 1,
+      deleted_at = time::now(), deleted_by = user:owner, trash_expires_at = time::now() + 1d,
+      trash_operation_id = 'claim-1', trash_fingerprint = 'claim-fp';`), "active-claim-link");
+    await query("UPDATE claim_access_token:active SET status = 'revoked';");
     await query(`CREATE roster_meeting:open SET title = '进行中的会议', scheduled_at = time::now(),
       roster_sheet = sheet:claims_fixture, display_field = 'name', admission = 'direct', created_by = 'owner';`);
     await expectRejected(() => query(`UPDATE workbook:claims_fixture SET lifecycle = 'trash', lifecycle_revision = 1,
