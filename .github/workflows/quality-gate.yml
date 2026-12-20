@@ -201,7 +201,7 @@ jobs:
           SECURITY_SCAN_REQUIRE_REAL_PACKAGE=1 python3 scripts/security-scan.test.py -v
           python3 scripts/synth/post-login-monitor.test.py
           python3 scripts/deploy/prod-renewal-workflow.test.py
-          bun test cloudflare/probe-worker.test.ts cloudflare/edge-proxy.rum-error.test.ts cloudflare/edge-proxy.api-perf.test.ts cloudflare/edge-proxy.metrics.test.ts
+          bun test cloudflare/probe-worker.test.ts cloudflare/edge-proxy.rum-error.test.ts cloudflare/edge-proxy.api-perf.test.ts cloudflare/edge-proxy.metrics.test.ts cloudflare/edge-proxy.retry.test.ts
           bash scripts/ci/audit-dependencies.sh
           git fetch -q origin "${{ github.base_ref || 'main' }}" 2>/dev/null || true
           node scripts/ci/check-migration-compat.mjs "origin/${{ github.base_ref || 'main' }}"
