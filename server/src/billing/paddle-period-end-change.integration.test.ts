@@ -1041,6 +1041,7 @@ localTest("提前取消只收尾一次，重复取消 webhook 不产生重复告
       state: { kind: "subscription", data: canceled },
     } as unknown as PaddleEvent);
   }
+  await drainPaddleEvents(async (item) => { alerts.push(item); });
   const [items] = await db.query<[{ revision?: number; status?: string }[]]>(`
     SELECT revision, status FROM quota_subscription_item
       WHERE workspace = $workspace LIMIT 1;
