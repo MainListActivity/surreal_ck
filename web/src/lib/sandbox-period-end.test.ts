@@ -22,6 +22,7 @@ test("所有后端错误码映射到客户可读分类，未知结果归 generic
     "paddle-change-members-unavailable": "membersUnavailable",
     "paddle-change-period-end-pending": "pending",
     "paddle-change-immediate-pending": "immediatePending",
+    "period-end-read-failed": "readFailed",
     "paddle-change-conflict": "conflict",
     "paddle-change-cancel-window-closed": "windowClosed",
     "paddle-change-provider-mismatch": "providerMismatch",
