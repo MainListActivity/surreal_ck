@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { periodEndCancelDeadline, periodEndControls, periodEndErrorKey } from "./sandbox-period-end";
 
-
+test("期末操作可用性只依赖后端 inFlight 与读回可信度", () => {
   expect(periodEndControls({ enabled: false, checked: false, needsRefresh: false, inFlight: false, cancelable: false }))
     .toMatchObject({ unverified: false, canImmediate: true, canSchedule: true, canCancel: false });
   expect(periodEndControls({ enabled: true, checked: false, needsRefresh: true, inFlight: false, cancelable: true }))
