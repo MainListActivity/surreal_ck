@@ -34,6 +34,7 @@ on:
           - "ops-quota-readonly"
           - "mcp-oauth"
           - "claims-vertical-573"
+          - "claims-portal-full"
           - "cleanup-qa-claims-fixture"
           - "ver-vo-579"
       enable_write:
@@ -68,6 +69,8 @@ jobs:
           node-version: "22"
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
+      - name: Test claims portal artifact guard
+        run: node --test scripts/ci/claims-portal-artifact-guard.test.mjs
       - run: cd web && npx playwright install --with-deps chromium
       - name: Run fixture self-tests
         run: cd web && node_modules/.bin/playwright test --config e2e/prod-qa/playwright.config.ts fixture-selftest
@@ -102,6 +105,7 @@ jobs:
             fixture-and-anon) echo "files=e2e/prod-qa/items/anon-i18n-577.spec.ts e2e/prod-qa/items/anon-seo-meta.spec.ts" >> "$GITHUB_OUTPUT" ;;
             all-readonly) echo "files=e2e/prod-qa/items/anon-i18n-577.spec.ts e2e/prod-qa/items/anon-a11y.spec.ts e2e/prod-qa/items/anon-seo-meta.spec.ts e2e/prod-qa/items/d45-workspace-switcher.spec.ts e2e/prod-qa/items/record-picker-580.spec.ts e2e/prod-qa/items/vo04-office-page.spec.ts e2e/prod-qa/items/ops-quota-readonly.spec.ts e2e/prod-qa/items/mcp-oauth.spec.ts e2e/prod-qa/items/claims-vertical-573.spec.ts e2e/prod-qa/items/ver-vo-579.spec.ts e2e/prod-qa/items/anon-silent-callback-leak.spec.ts" >> "$GITHUB_OUTPUT" ;;
             all-including-write) echo "files=e2e/prod-qa/items/" >> "$GITHUB_OUTPUT" ;;
+            claims-portal-full) echo "files=e2e/prod-qa/items/claims-portal-full.spec.ts" >> "$GITHUB_OUTPUT" ;;
             *) echo "files=e2e/prod-qa/items/${ITEM}.spec.ts" >> "$GITHUB_OUTPUT" ;;
           esac
       - name: Require explicit D45 production selection
@@ -117,6 +121,13 @@ jobs:
           test "$QA_BASE_URL" = https://l.maplayer.top || { echo 'D45_BLOCKED_UNTRUSTED_TARGET'; exit 1; }
           test -n "$QA_WORKSPACE_SLUG" && test "$QA_WORKSPACE_SLUG" != "$QA_D45_SECOND_SLUG" &&
             [[ "$QA_D45_SECOND_SLUG" =~ ^(qa|kit)-d45-[a-z0-9-]{1,40}$ ]] || { echo 'D45_BLOCKED_CONFIGURE_TWO_QA_WORKSPACES'; exit 1; }
+      - name: Require claims portal production selection
+        if: inputs.item == 'claims-portal-full'
+        env:
+          QA_BASE_URL: ${{ inputs.base_url }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main || { echo 'CLAIMS_PORTAL_BLOCKED_NOT_MAIN'; exit 1; }
+          test "$QA_BASE_URL" = https://l.maplayer.top || { echo 'CLAIMS_PORTAL_BLOCKED_UNTRUSTED_TARGET'; exit 1; }
       - name: Run QA acceptance
         env:
           ITEM: ${{ inputs.item }}
@@ -132,6 +143,9 @@ jobs:
           QA_OPS_EMAIL: ${{ secrets.QA_OPS_EMAIL }}
           QA_OPS_PASSWORD: ${{ secrets.QA_OPS_PASSWORD }}
           QA_CREDITOR_TOKEN: ${{ secrets.QA_CREDITOR_TOKEN }}
+          QA_PORTAL_EMAIL: ${{ inputs.item == 'claims-portal-full' && secrets.QA_PORTAL_EMAIL || '' }}
+          QA_PORTAL_PASSWORD: ${{ inputs.item == 'claims-portal-full' && secrets.QA_PORTAL_PASSWORD || '' }}
+          QA_PORTAL_WORKSPACE_SLUG: ${{ inputs.item == 'claims-portal-full' && vars.QA_PORTAL_WORKSPACE_SLUG || '' }}
           QA_ENABLE_WRITE: ${{ inputs.enable_write && '1' || '0' }}
         run: |
           # 公开仓库：Actions 日志对任何人可读——playwright 输出（错误上下文、locator 解析
@@ -169,9 +183,22 @@ jobs:
           QA_OPS_PASSWORD: ${{ secrets.QA_OPS_PASSWORD }}
           SCRUB_DRILL_INJECT: ${{ (inputs.scrub_fail_drill == true) && '1' || '0' }}
         run: python3 scripts/synth/post-login-monitor.py --stage-verify artifact-staging
+      - name: Guard claims portal artifacts
+        id: guard
+        if: ${{ always() && inputs.item == 'claims-portal-full' && steps.scrub.outcome == 'success' }}
+        env:
+          QA_PORTAL_EMAIL: ${{ secrets.QA_PORTAL_EMAIL }}
+          QA_PORTAL_PASSWORD: ${{ secrets.QA_PORTAL_PASSWORD }}
+        run: node scripts/ci/claims-portal-artifact-guard.mjs artifact-staging/claims-portal-full
       # 脱敏验证不过=零上传（steps.scrub.outcome 非 success 即闸下）；只传白名单 staging。
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: ${{ always() && inputs.item != 'd45-workspace-roundtrip' && steps.scrub.outcome == 'success' }}
+        if: ${{ always() && inputs.item == 'claims-portal-full' && steps.scrub.outcome == 'success' && steps.guard.outcome == 'success' }}
+        with:
+          name: qa-results-${{ inputs.item }}
+          path: artifact-staging/claims-portal-full/
+          retention-days: 30
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ always() && inputs.item != 'd45-workspace-roundtrip' && inputs.item != 'claims-portal-full' && steps.scrub.outcome == 'success' }}
         with:
           name: qa-results-${{ inputs.item }}
           path: artifact-staging/
