@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { serveStatic } from "hono/bun";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { DateTime, RecordId, StringRecordId, Surreal, Table } from "surrealdb";
 import { assembleCaseClaims, buildRosterMeetingVoting, type CaseClaimDecisionRow, type CaseClaimSubmissionRow, type RosterVotingRow } from "@surreal-ck/shared/roster-meeting-voting";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
@@ -29,9 +30,21 @@ const reserve = Bun.listen({ hostname, port: 0, socket: { data() {} } });
 const dbPort = reserve.port;
 reserve.stop(true);
 const password = crypto.randomUUID();
-const fork = Bun.spawn([binary, "start", "--log", "none", "--bind", `${hostname}:${dbPort}`,
+const { privateKey, publicKey } = await generateKeyPair("ES256");
+const publicJwk = await exportJWK(publicKey);
+const jwks = Bun.serve({
+  hostname,
+  port: 0,
+  fetch: () => Response.json({ keys: [{ ...publicJwk, kid: "fixture", use: "sig", alg: "ES256" }] }),
+});
+const issuer = `http://${hostname}:${jwks.port}`;
+
+const fork = Bun.spawn([binary, "start", "--allow-all", "--log", "none", "--bind", `${hostname}:${dbPort}`,
   "--user", "fixture", "--pass", password, "memory"], { stdout: "ignore", stderr: "ignore" });
-process.once("exit", () => fork.kill());
+process.once("exit", () => {
+  fork.kill();
+  jwks.stop(true);
+});
 process.once("SIGINT", () => process.exit(0));
 process.once("SIGTERM", () => process.exit(0));
 
@@ -51,8 +64,42 @@ const slug = "claims-browser-fixture";
 const dbUrl = `ws://${hostname}:${dbPort}/rpc`;
 const db = new Surreal();
 await db.connect(dbUrl, { namespace: "main", database: workspaceDb, authentication: { username: "fixture", password } });
-for (const { sql } of await loadTemplateScripts({ oidcJwksUrl: `http://${hostname}:1/fixture-jwks` })) await db.query(sql).collect();
-await db.query('CREATE bankruptcy_case:current SET case_name = "浏览器回归案件";').collect();
+for (const { sql } of await loadTemplateScripts({ oidcJwksUrl: `${issuer}/jwks` })) await db.query(sql).collect();
+await db.query(`
+  CREATE bankruptcy_case:current SET case_name = "浏览器回归案件";
+  CREATE user:admin SET kind = "human", subject = "admin", email = "admin@fixture.test", is_admin = true;
+`).collect();
+
+const adminToken = await new SignJWT({
+  ns: "main",
+  db: workspaceDb,
+  ac: "admin",
+  RL: ["Owner"],
+  email: "admin@fixture.test",
+})
+  .setSubject("admin")
+  .setIssuer(issuer)
+  .setIssuedAt()
+  .setExpirationTime("1h")
+  .setProtectedHeader({ alg: "ES256", kid: "fixture" })
+  .sign(privateKey);
+const adminDb = new Surreal();
+await adminDb.connect(dbUrl);
+await adminDb.authenticate(adminToken);
+await adminDb.use({ namespace: "main", database: workspaceDb });
+
+const sysWorkbookProof = crypto.randomUUID();
+await db.query("UPSERT system_workbook:origin SET verifier = crypto::sha256($proof) RETURN NONE;", { proof: sysWorkbookProof }).collect();
+const sysWorkbookDb = new Surreal();
+await sysWorkbookDb.connect(dbUrl, { namespace: "main", database: workspaceDb });
+await sysWorkbookDb.signin({ namespace: "main", database: workspaceDb, access: "system_workbook", variables: { proof: sysWorkbookProof } });
+const provisionalWorkbookId = new RecordId("workbook", "claims_reconciliation");
+const provisionalSheetId = new RecordId("sheet", "provisional_roster");
+await sysWorkbookDb.query(`
+  CREATE $workbook SET name = "债权对账";
+  CREATE $sheet SET workbook = $workbook, label = "债权人名册", table_name = "creditor_roster",
+    column_defs = [{ key: "name" }, { key: "identity_code" }];
+`, { workbook: provisionalWorkbookId, sheet: provisionalSheetId }).collect();
 
 const rosterOrigin = "https://roster-fixture.invalid";
 const rosterPepper = crypto.randomUUID() + "-" + crypto.randomUUID();
@@ -61,7 +108,11 @@ const rosterGateway = new RosterMeetingGateway(() => rosterPepper, {
   namespace: "main",
   credentialSession: async () => db,
 });
-process.once("exit", () => rosterGateway.close());
+process.once("exit", () => {
+  rosterGateway.close();
+  void adminDb.close();
+  void sysWorkbookDb.close();
+});
 
 // 官方公开测试值。官方 dummy 回执省略 action，且 hostname 固定为 example.com。
 const testSecret = "1x0000000000000000000000000000000AA";
@@ -209,17 +260,17 @@ app.post("/__claims_fixture/transfer", async (c) => {
   const transferAmount = typeof row.principal === "number" ? row.principal : 0;
   const transfereeName = "受让方测试有限公司";
   const newCode = `TRANSFER-${crypto.randomUUID().slice(0, 8)}`;
-  await db.query(`
+  await adminDb.query(`
     CREATE claim_transfer_record SET
       roster_id = $roster,
       submission_id = $submission,
       original_creditor_name = $origName,
       transferee_name = $transfereeName,
+      transferee_identity_code = $newCode,
       transfer_amount = $amount,
       notice_date = "2026-08-01",
       note = "全部债权转让";
-    UPDATE $roster SET name = $transfereeName, identity_code = $newCode, transfer_identity_pending = false;
-  `, { roster: current.roster, submission: row.id, origName: current.name, transfereeName, amount: transferAmount, newCode }).collect();
+  `, { roster: current.roster, submission: row.id, origName: current.name, transfereeName, newCode, amount: transferAmount }).collect();
   const renewed = await current.service.mintToken({ workspaceDb, slug, rosterId: String(current.roster), createdBy: "fixture-administrator" });
   return c.json({
     portalPath: renewed.portalPath,
@@ -238,16 +289,11 @@ app.post("/__claims_fixture/provisional-voting", async (c) => {
     new TextEncoder().encode(JSON.stringify(["roster_meeting_gateway", "main", workspaceDb])),
   ));
   const proofHex = Array.from(proof, (b) => b.toString(16).padStart(2, "0")).join("");
-  const workbookId = new RecordId("workbook", "provisional_claims");
-  const sheetId = new RecordId("sheet", "provisional_roster");
   const submissionId = new RecordId("claim_submission", `prov_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`);
   const decisionId = new RecordId("claim_decision", `prov_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`);
   await db.query(`
     UPSERT roster_meeting_gateway:origin SET verifier = crypto::sha256($proof) RETURN NONE;
     UPSERT bankruptcy_case:current SET case_name = "临时表决权测试案件", procedure_type = "liquidation";
-    UPSERT $workbook SET name = "临时表决权测试工作簿";
-    UPSERT $sheet SET workbook = $workbook, label = "债权人名册", table_name = "creditor_roster",
-      column_defs = [{ key: "name" }, { key: "identity_code" }];
     CREATE $submission SET roster_id = $roster, identity_code = $identityCode, status = "submitted",
       portal_stage = "decision_published", principal = 500000,
       claim_items = [{ title: "争议货款", nature: "ordinary", principal: 500000 }];
@@ -257,8 +303,6 @@ app.post("/__claims_fixture/provisional-voting", async (c) => {
       temporary_voting_note = "法院裁定临时确定";
   `, {
     proof: proofHex,
-    workbook: workbookId,
-    sheet: sheetId,
     submission: submissionId,
     decision: decisionId,
     roster: current.roster,
@@ -269,7 +313,7 @@ app.post("/__claims_fixture/provisional-voting", async (c) => {
     title: "临时表决权测试会议",
     scheduled_at: new Date(Date.now() - 60_000).toISOString(),
     ends_at: new Date(Date.now() + 2 * 3_600_000).toISOString(),
-    sheet_id: String(sheetId),
+    sheet_id: String(provisionalSheetId),
     display_field: "name",
     admission: "direct",
   });
