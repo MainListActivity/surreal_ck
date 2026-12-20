@@ -90,10 +90,28 @@ test("执行器使用原子 claim 后的 attempts，并回收 executing 与未�
 
 test("执行中的预约必须 THROW 终止事务，不能由 RETURN false 继续 UPSERT", async () => {
   const source = await readFile(new URL("./paddle-period-end-change.ts", import.meta.url), "utf8");
-  expect(source).toContain('state INSIDE ["executing", "applied"]');
+  expect(source).toContain('state = "executing"');
+  expect(source).toContain('state = "applied"');
+  expect(source).toContain('$old.effective_projection_at = NONE');
   expect(source).toContain('THROW "paddle-period-end-change-conflict"');
   const guard = source.indexOf('THROW "paddle-period-end-change-conflict"');
   const upsert = source.indexOf("UPSERT $id CONTENT", guard);
   expect(guard).toBeGreaterThanOrEqual(0);
   expect(upsert).toBeGreaterThan(guard);
+});
+
+
+test("完成且已重投影的旧记录可重新预约并保留审计历史", async () => {
+  const source = await readFile(new URL("./paddle-period-end-change.ts", import.meta.url), "utf8");
+  expect(source).toContain('AND ($old.effective_at > time::now() OR $old.effective_projection_at = NONE)');
+  expect(source).toContain('array::append($old.change_history ?? []');
+  expect(source).toContain('change_history: $history');
+});
+
+test("重投影缺失订阅发出固定类别告警，第三次未知结果保留 executing", async () => {
+  const source = await readFile(new URL("./paddle-period-end-change.ts", import.meta.url), "utf8");
+  expect(source).toContain('paddle-period-end-subscription-missing');
+  expect(source).toContain('effective-reprojection-subscription-missing');
+  expect(source).toContain('provider-result-unknown-retained-executing');
+  expect(source).toContain('providerResultUnknown && active.attempts >= MAX_ATTEMPTS');
 });
