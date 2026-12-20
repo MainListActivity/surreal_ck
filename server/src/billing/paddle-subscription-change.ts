@@ -1,5 +1,5 @@
 import type { SessionUser } from "@surreal-ck/shared";
-import { DateTime, RecordId, type RecordId as RecordIdType } from "surrealdb";
+import { DateTime, RecordId } from "surrealdb";
 import { z } from "zod";
 import { HttpError } from "../http-error";
 import { getRootDatabaseSession } from "../db/root-connection";
