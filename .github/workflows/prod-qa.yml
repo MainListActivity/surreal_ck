@@ -179,6 +179,8 @@ jobs:
           QA_MEMBER_PASSWORD: ${{ secrets.QA_MEMBER_PASSWORD }}
           QA_OPS_EMAIL: ${{ secrets.QA_OPS_EMAIL }}
           QA_OPS_PASSWORD: ${{ secrets.QA_OPS_PASSWORD }}
+          QA_PORTAL_EMAIL: ${{ inputs.item == 'claims-portal-full' && secrets.QA_PORTAL_EMAIL || '' }}
+          QA_PORTAL_PASSWORD: ${{ inputs.item == 'claims-portal-full' && secrets.QA_PORTAL_PASSWORD || '' }}
           SCRUB_DRILL_INJECT: ${{ (inputs.scrub_fail_drill == true) && '1' || '0' }}
         run: python3 scripts/synth/post-login-monitor.py --stage-verify artifact-staging
       - name: Guard claims portal artifacts
@@ -187,13 +189,13 @@ jobs:
         env:
           QA_PORTAL_EMAIL: ${{ secrets.QA_PORTAL_EMAIL }}
           QA_PORTAL_PASSWORD: ${{ secrets.QA_PORTAL_PASSWORD }}
-        run: node scripts/ci/claims-portal-artifact-guard.mjs artifact-staging/claims-portal-full
+        run: node scripts/ci/claims-portal-artifact-guard.mjs artifact-staging/e2e/prod-qa/test-results/claims-portal-full
       # 脱敏验证不过=零上传（steps.scrub.outcome 非 success 即闸下）；只传白名单 staging。
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ always() && inputs.item == 'claims-portal-full' && steps.scrub.outcome == 'success' && steps.guard.outcome == 'success' }}
         with:
           name: qa-results-${{ inputs.item }}
-          path: artifact-staging/claims-portal-full/
+          path: artifact-staging/e2e/prod-qa/test-results/claims-portal-full/
           retention-days: 30
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ always() && inputs.item != 'd45-workspace-roundtrip' && inputs.item != 'claims-portal-full' && steps.scrub.outcome == 'success' }}

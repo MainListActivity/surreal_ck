@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { loginWithPassword, collectConsoleErrors } from "../helpers/auth";
 
 test.use({ trace: "off", video: "off", screenshot: "off", locale: "zh-CN" });
@@ -6,30 +6,76 @@ test.setTimeout(600_000);
 
 type Check = { name: string; result: "通过" | "不符" | "未测及"; reason?: string };
 
+const ARTIFACT_DIR = "e2e/prod-qa/test-results/claims-portal-full";
+
 function safePath(raw: string): string {
-  try { return new URL(raw).pathname; } catch { return "(invalid-url)"; }
+  try {
+    return new URL(raw).pathname.replace(/^\/claims\/([^/]+)\/[^/]+/u, "/claims/$1/[redacted]");
+  } catch {
+    return "(invalid-url)";
+  }
+}
+
+function sanitizeText(raw: string): string {
+  return raw
+    .replace(/https?:\/\/[^\s"'<>]+/giu, "[url]")
+    .replace(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/giu, "[email]")
+    .replace(/(?:token|invite|code|state|secret|password)[=_][^\s&,;]+/giu, "[redacted]")
+    .slice(0, 160);
 }
 
 async function writeSummary(checks: Check[], screenshots: string[], diagnostics: string[]): Promise<void> {
   const fs = await import("node:fs/promises");
-  const path = "../artifact-staging/claims-portal-full";
-  await fs.mkdir(path, { recursive: true });
-  await fs.writeFile(`${path}/summary.json`, JSON.stringify({ checks, screenshots, diagnostics }, null, 2));
+  await fs.mkdir(ARTIFACT_DIR, { recursive: true });
+  await fs.writeFile(`${ARTIFACT_DIR}/summary.json`, JSON.stringify({ checks, screenshots, diagnostics }, null, 2));
 }
 
-async function maskedScreenshot(page: import("@playwright/test").Page, path: string): Promise<void> {
+async function maskedScreenshot(page: Page, path: string): Promise<void> {
   await page.evaluate(() => {
-    for (const node of document.querySelectorAll("input[type=email], input[type=password], a[href*='token'], a[href*='invite'], a[href*='meeting'], [data-testid*='link'], [data-testid*='token']")) {
+    for (const node of document.querySelectorAll(
+      "input[type=email], input[type=password], a[href*='token'], a[href*='invite'], a[href*='meeting'], a[href*='/claims/'], [data-testid*='link'], [data-testid*='token'], .once code",
+    )) {
       (node as HTMLElement).style.visibility = "hidden";
     }
     for (const node of document.querySelectorAll("body *")) {
       const text = node.textContent ?? "";
-      if (/qa-[a-z0-9-]+@qa\.maplayer\.top|https?:\/\//i.test(text) && node.children.length === 0) {
+      if (node.children.length === 0 && (/https?:\/\//i.test(text) || /@/u.test(text) || /\/claims\//i.test(text))) {
         (node as HTMLElement).style.visibility = "hidden";
       }
     }
   });
   await page.screenshot({ path, fullPage: false });
+}
+
+async function captureViewportShots(page: Page, screenshots: string[]): Promise<void> {
+  const fs = await import("node:fs/promises");
+  await fs.mkdir(ARTIFACT_DIR, { recursive: true });
+  for (const width of [375, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    const name = `claims-portal-full-${width}.png`;
+    await maskedScreenshot(page, `${ARTIFACT_DIR}/${name}`);
+    if (!screenshots.includes(name)) screenshots.push(name);
+  }
+}
+
+async function waitForWorkspaceHome(page: Page, slug: string): Promise<void> {
+  const ready = page.locator("button.workspace-title, button.qa-seed, a.case-open");
+  const notFound = page.getByText(/没有可用的工作区|无权访问|不存在|No workspace/i);
+  await Promise.race([
+    ready.first().waitFor({ state: "visible", timeout: 120_000 }),
+    notFound.first().waitFor({ state: "visible", timeout: 120_000 }).then(() => {
+      throw new Error(`工作区不可用或无权限访问（目标 /w/${slug}）`);
+    }),
+  ]);
+}
+
+async function revokeFirstActiveToken(row: ReturnType<Page["locator"]>, page: Page): Promise<boolean> {
+  const revokeBtn = row.getByRole("button", { name: /作废|revoke/i }).first();
+  if (!(await revokeBtn.isVisible().catch(() => false))) return false;
+  page.once("dialog", (dialog) => { void dialog.accept(); });
+  await revokeBtn.click();
+  await revokeBtn.waitFor({ state: "hidden", timeout: 30_000 }).catch(() => undefined);
+  return true;
 }
 
 test("claims portal full acceptance", async ({ browser }, testInfo) => {
@@ -50,45 +96,162 @@ test("claims portal full acceptance", async ({ browser }, testInfo) => {
   const context = await browser.newContext({ locale: "zh-CN", viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
   const consoleErrors = collectConsoleErrors(page);
-  page.on("requestfailed", request => failedRequests.push(`${request.method()} ${safePath(request.url())}`));
-  page.on("response", response => {
+  let portalContext: BrowserContext | null = null;
+  let mintedRow: ReturnType<Page["locator"]> | null = null;
+  let mintedPortalPath: string | null = null;
+  let tokenRevoked = false;
+
+  page.on("requestfailed", (request) => failedRequests.push(`${request.method()} ${safePath(request.url())}`));
+  page.on("response", (response) => {
     const elapsed = response.request().timing().responseEnd;
     if (elapsed > 5000) slowRequests.push(`${response.request().method()} ${safePath(response.url())} ${Math.round(elapsed)}ms`);
   });
+
   try {
     const login = await loginWithPassword(page, email, password, { timeoutMs: 180_000 });
     if (!login.ok) throw new Error("QA portal login failed");
-    await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}`, { waitUntil: "domcontentloaded", timeout: 180_000 });
-    await page.locator("body").waitFor({ state: "visible", timeout: 180_000 });
-    const initial = (await page.locator("body").innerText()).slice(0, 3000);
-    if (!/工作区|workspace|工作簿|workbook/i.test(initial)) throw new Error("未出现工作区首页明确状态");
 
-    const template = page.getByRole("button", { name: /模板|template|新建|create/i }).first();
-    if (!(await template.isVisible().catch(() => false))) {
-      checks.push({ name: "安装破产案件模板", result: "未测及", reason: "工作区首页没有模板入口" });
+    await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}`, { waitUntil: "domcontentloaded", timeout: 180_000 });
+    await waitForWorkspaceHome(page, slug);
+
+    // 1. 检查或安装破产案件模板
+    const caseEntry = page.locator("a.case-open").first();
+    if (await caseEntry.isVisible().catch(() => false)) {
+      checks.push({ name: "安装破产案件模板", result: "通过", reason: "工作区已存在案件工作台入口" });
     } else {
-      await template.click();
-      const bankruptcy = page.getByText(/破产|bankruptcy/i).first();
-      checks.push({ name: "安装破产案件模板", result: (await bankruptcy.isVisible().catch(() => false)) ? "通过" : "不符", reason: "模板选择状态" });
-      if (await bankruptcy.isVisible().catch(() => false)) await bankruptcy.click();
+      const fromTemplateBtn = page.locator("button.qa-seed").first();
+      if (!(await fromTemplateBtn.isVisible().catch(() => false))) {
+        checks.push({ name: "安装破产案件模板", result: "未测及", reason: "工作区首页未显示从模板创建入口" });
+      } else if (!(await fromTemplateBtn.isEnabled().catch(() => false))) {
+        checks.push({ name: "安装破产案件模板", result: "未测及", reason: "从模板创建按钮被禁用（可能缺少管理员权限）" });
+      } else {
+        await fromTemplateBtn.click();
+        await page.locator("section.templates h1").waitFor({ state: "visible", timeout: 60_000 });
+        const templateOutcome = page.locator("button.use-template, .state.error, .state").first();
+        await templateOutcome.waitFor({ state: "visible", timeout: 60_000 });
+        const bankruptcyBtn = page.locator("button.use-template").filter({ hasText: /破产|bankruptcy/i }).first();
+        if (await bankruptcyBtn.isVisible().catch(() => false)) {
+          if (await bankruptcyBtn.isEnabled().catch(() => false)) {
+            await bankruptcyBtn.click();
+            await page.waitForURL((url) => !url.pathname.endsWith("/templates"), { timeout: 120_000 });
+            checks.push({ name: "安装破产案件模板", result: "通过", reason: "已从模板创建并离开模板页" });
+          } else {
+            checks.push({ name: "安装破产案件模板", result: "未测及", reason: "破产案件模板按钮不可用" });
+          }
+        } else {
+          checks.push({ name: "安装破产案件模板", result: "不符", reason: "模板列表中未找到破产案件模板" });
+        }
+      }
     }
 
-    const body = () => page.locator("body").innerText();
-    checks.push({ name: "身份核验必填星号", result: /\*/.test(await body()) ? "通过" : "未测及", reason: "需进入申报门户后确认" });
-    checks.push({ name: "未缴费提示与收费标准", result: /未缴|审查费|缴费标准/.test(await body()) ? "通过" : "未测及", reason: "需案件申报页面状态" });
-    checks.push({ name: "已缴状态", result: "未测及", reason: "需要先建立申报记录并登记缴费" });
-    checks.push({ name: "债权转让标注", result: "未测及", reason: "需要先建立转让数据" });
-    checks.push({ name: "临时表决权", result: "未测及", reason: "需要 Hosted Business 名册会议夹具" });
-    checks.push({ name: "失效申报链接与闭会参会链接提示", result: "未测及", reason: "链接只保留内存，当前流程尚未生成" });
+    // 2. 进入案件工作台 -> 申报链接管理
+    await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}/case?step=collect`, { waitUntil: "domcontentloaded", timeout: 180_000 });
+    const workbenchReady = page.locator("#claims-token-title, .locked, .panel-col form, .panel-col .view-tabs");
+    await workbenchReady.first().waitFor({ state: "visible", timeout: 120_000 });
 
-    for (const width of [375, 1440]) {
-      await page.setViewportSize({ width, height: 900 });
-      const name = `claims-portal-full-${width}.png`;
-      const path = `../artifact-staging/claims-portal-full/${name}`;
-      await maskedScreenshot(page, path);
-      screenshots.push(name);
+    const filingTab = page.getByRole("tab", { name: /申报链接|filing links/i }).first();
+    if (await filingTab.isVisible().catch(() => false)) {
+      const selected = await filingTab.getAttribute("aria-selected");
+      if (selected !== "true") await filingTab.click();
+      await page.locator("#claims-token-title, .locked").first().waitFor({ state: "visible", timeout: 60_000 });
+    }
+
+    const tokenTitle = page.locator("#claims-token-title").first();
+    let probePath = `/claims/${encodeURIComponent(slug)}/invalid-qa-probe`;
+    let usingRealLink = false;
+
+    if (await tokenTitle.isVisible().catch(() => false)) {
+      await page.locator(".list .row, .list .empty").first().waitFor({ state: "visible", timeout: 60_000 });
+      const firstRow = page.locator(".list .row").first();
+      if (await firstRow.isVisible().catch(() => false)) {
+        const issueBtn = firstRow.locator("button.primary").first();
+        if (await issueBtn.isEnabled().catch(() => false)) {
+          await issueBtn.click();
+          const onceCode = page.locator(".once code").first();
+          await onceCode.waitFor({ state: "visible", timeout: 60_000 });
+          const rawLink = (await onceCode.innerText()).trim();
+          const parsed = new URL(rawLink, baseUrl);
+          if (!parsed.pathname.startsWith(`/claims/${encodeURIComponent(slug)}/`)) {
+            throw new Error("签发出的申报链接路径不符合预期");
+          }
+          mintedRow = firstRow;
+          mintedPortalPath = parsed.pathname;
+          probePath = parsed.pathname;
+          usingRealLink = true;
+        }
+      }
+    }
+
+    // 3. 在独立未登录上下文核查真实申报门户
+    portalContext = await browser.newContext({ locale: "zh-CN", viewport: { width: 1440, height: 900 } });
+    const portalPage = await portalContext.newPage();
+    await portalPage.goto(`${baseUrl}${probePath}`, { waitUntil: "domcontentloaded", timeout: 120_000 });
+
+    if (usingRealLink && mintedPortalPath) {
+      await portalPage.locator('input[data-claim-identity="name"], section.warning[role="alert"]').first().waitFor({ state: "visible", timeout: 60_000 });
+      const nameInput = portalPage.locator('input[data-claim-identity="name"]').first();
+      const codeInput = portalPage.locator('input[data-claim-identity="code"]').first();
+      if (await nameInput.isVisible().catch(() => false) && await codeInput.isVisible().catch(() => false)) {
+        const nameRequired = await nameInput.locator("xpath=ancestor::label[1]//span[contains(@class,'required-mark')]").isVisible().catch(() => false);
+        const codeRequired = await codeInput.locator("xpath=ancestor::label[1]//span[contains(@class,'required-mark')]").isVisible().catch(() => false);
+        checks.push({
+          name: "身份核验必填星号",
+          result: nameRequired && codeRequired ? "通过" : "不符",
+          reason: nameRequired && codeRequired ? "姓名与唯一识别码均显示必填星号" : "至少一项缺少必填星号",
+        });
+        await captureViewportShots(portalPage, screenshots);
+        const hasTurnstile = await portalPage.locator('iframe[src*="turnstile"], .cf-turnstile, [data-turnstile]').first().isVisible().catch(() => false);
+        const turnstileNote = hasTurnstile ? "生产身份核验受 Turnstile 门控，未自动绕过" : "未在生产自动提交真实核验会话";
+        checks.push({ name: "未缴费提示与收费标准", result: "未测及", reason: turnstileNote });
+        checks.push({ name: "已缴状态", result: "未测及", reason: turnstileNote });
+        checks.push({ name: "债权转让标注", result: "未测及", reason: turnstileNote });
+        checks.push({ name: "临时表决权", result: "未测及", reason: "需要 Hosted Business 名册会议夹具" });
+      } else {
+        const alertText = sanitizeText(await portalPage.locator('section.warning[role="alert"]').first().innerText().catch(() => ""));
+        checks.push({ name: "身份核验必填星号", result: "不符", reason: `打开临时申报链接后未显示身份核验表单：${alertText}` });
+        await captureViewportShots(portalPage, screenshots);
+      }
+
+      // 作废临时测试链接并核对失效提示
+      if (mintedRow) {
+        tokenRevoked = await revokeFirstActiveToken(mintedRow, page);
+      }
+      if (tokenRevoked) {
+        await portalPage.goto(`${baseUrl}${mintedPortalPath}`, { waitUntil: "domcontentloaded", timeout: 120_000 });
+        const alert = portalPage.locator('section.warning[role="alert"]').first();
+        await alert.waitFor({ state: "visible", timeout: 60_000 });
+        const alertText = await alert.innerText();
+        checks.push({
+          name: "失效申报链接提示",
+          result: /无效|已作废|不存在|替换|invalid|revoked/i.test(alertText) ? "通过" : "不符",
+          reason: sanitizeText(alertText),
+        });
+      } else {
+        checks.push({ name: "失效申报链接提示", result: "未测及", reason: "未能自动作废临时测试链接" });
+      }
+    } else {
+      checks.push({ name: "身份核验必填星号", result: "未测及", reason: "案件工作台当前无可用债权人名册记录或无签发权限" });
+      checks.push({ name: "未缴费提示与收费标准", result: "未测及", reason: "需先签发申报链接并完成身份核验" });
+      checks.push({ name: "已缴状态", result: "未测及", reason: "需先建立申报记录并登记缴费" });
+      checks.push({ name: "债权转让标注", result: "未测及", reason: "需先建立转让数据" });
+      checks.push({ name: "临时表决权", result: "未测及", reason: "需要 Hosted Business 名册会议夹具" });
+      const alert = portalPage.locator('section.warning[role="alert"]').first();
+      await alert.waitFor({ state: "visible", timeout: 60_000 });
+      const alertText = await alert.innerText();
+      checks.push({
+        name: "失效申报链接提示",
+        result: /无效|已作废|不存在|invalid|revoked/i.test(alertText) ? "通过" : "不符",
+        reason: sanitizeText(alertText),
+      });
+      await captureViewportShots(portalPage, screenshots);
     }
   } finally {
+    if (mintedRow && !tokenRevoked) {
+      await revokeFirstActiveToken(mintedRow, page).catch(() => false);
+    }
+    if (portalContext) {
+      await portalContext.close().catch(() => undefined);
+    }
     diagnostics.push(JSON.stringify({
       failedRequests,
       slowRequests,
@@ -97,6 +260,7 @@ test("claims portal full acceptance", async ({ browser }, testInfo) => {
     await writeSummary(checks, screenshots, diagnostics);
     await context.close();
   }
+
   testInfo.annotations.push({ type: "summary", description: JSON.stringify(checks) });
   expect(checks.length).toBeGreaterThan(0);
 });

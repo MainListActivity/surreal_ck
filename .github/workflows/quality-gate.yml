@@ -183,6 +183,7 @@ jobs:
           python3 -B scripts/deploy/cf-usage-alert/sck-cf-usage-alert.test.py
           python3 -B scripts/deploy/entitlement-patrol/sck-entitlement-patrol.test.py
           node cloudflare/compat-runtime.test.mjs
+          node --test scripts/ci/claims-portal-artifact-guard.test.mjs
           python3 -B scripts/deploy/synth-monitor/sck-test-subject-expiry.test.py
           python3 -B scripts/deploy/host-health/sck-host-health.test.py
           python3 -B scripts/deploy/host-capacity/test_capacity.py
