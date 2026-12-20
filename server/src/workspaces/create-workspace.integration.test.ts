@@ -479,8 +479,8 @@ describe("workspace provisioning against local SurrealDB", () => {
       "INFO FOR INDEX workbook_lifecycle ON TABLE workbook;",
     );
     expect(indexInfo.building?.status).toBe("ready");
-    const [version] = await db.query<[{ version?: number }]>("SELECT VALUE version FROM ONLY schema_version:current;");
-    expect(version.version).toBe(WORKSPACE_TEMPLATE_VERSION);
+    const [version] = await db.query<[number]>("SELECT VALUE version FROM ONLY schema_version:current;");
+    expect(version).toBe(WORKSPACE_TEMPLATE_VERSION);
   }, 180_000);
 
   test.skipIf(!RUN_INTEGRATION || !testTiKV)("备用池并发认领、空池回退、配额前重启续跑和持续空池告警", async () => {
