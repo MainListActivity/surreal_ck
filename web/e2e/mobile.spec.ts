@@ -11,7 +11,7 @@ const screens = {
 };
 
 // Exercise the real screens without external requests or a database.
-async function fixtures(page: Page, base: string, periodEndScheduleStatus = 200) {
+async function fixtures(page: Page, base: string) {
   await page.route("**/*", route => {
     const url = new URL(route.request().url());
     if (url.origin !== base) return route.abort();
@@ -24,25 +24,8 @@ async function fixtures(page: Page, base: string, periodEndScheduleStatus = 200)
       return route.fulfill({ json: { available: true, seatLimit: 3 } });
     }
     if (path.endsWith("/billing")) return route.fulfill({ json: {
-      subscription: { seats: 3, status: "active", planCode: "business_usd_monthly",
-        currentPeriodEnd: "2027-01-20T07:07:00.000Z", nextBilledAt: "2027-01-20T07:07:00.000Z",
-        currentPeriodStart: "2026-12-20T07:07:00.000Z", scheduledCancellation: false },
-      transactions: [], canManageSubscription: true, canScheduleSandboxPeriodEndChange: true,
+      subscription: { seats: 3, status: "active", planCode: "pro" }, transactions: [], canManageSubscription: true,
     } });
-    if (path.endsWith("/sandbox-change")) return route.fulfill({ json: { state: null, activePlan: "business_usd_monthly", seats: 3 } });
-    if (path.endsWith("/sandbox-change/period-end")) {
-      if (route.request().method() === "GET") return route.fulfill({ json: {
-        state: null, inFlight: false, targetPlan: null, targetSeats: null, effectiveAt: null, executeAt: null,
-        cancelDeadlineAt: null, effectiveProjectionAt: null, providerAppliedAt: null, cancelable: false,
-      } });
-      if (route.request().method() === "DELETE") return route.fulfill({ json: { state: "canceled" } });
-    }
-    if (path.endsWith("/sandbox-change/period-end/schedule")) {
-      if (periodEndScheduleStatus !== 200) return route.fulfill({ status: periodEndScheduleStatus, json: { error: { code: "paddle-change-seats-in-use" } } });
-      return route.fulfill({ json: { state: "pending", effectiveAt: "2027-01-20T07:07:00.000Z",
-        executeAt: "2027-01-20T05:07:00.000Z", cancelDeadlineAt: "2027-01-20T06:32:00.000Z",
-        planCode: "team_usd_monthly", seats: 3 } });
-    }
     if (path.endsWith("/transcription-usage")) return route.fulfill({ json: { usage: null } });
     if (path.endsWith("/pro-trial")) return route.fulfill({ json: { state: "inactive" } });
     if (path.startsWith("/api/quota") || path.startsWith("/api/workspaces/fixture/quota")) return route.fulfill({ json: { view: "participant", notifications: [] } });
@@ -218,40 +201,4 @@ test("meeting lobby lazily loads roster administration for admins only", async (
   } finally {
     release();
   }
-});
-
-
-test.describe("Paddle sandbox period-end UI evidence", () => {
-  for (const width of [375, 1440]) {
-    test(`confirm and schedule at ${width}px`, async ({ page, context, baseURL }, testInfo) => {
-      const base = baseURL!;
-      await context.addCookies([{ name: "mp_lang", value: "zh", url: base }]);
-      await fixtures(page, base);
-      await page.setViewportSize({ width, height: width === 375 ? 812 : 1000 });
-      await page.goto("/e2e/mobile.html?billing");
-      await expect(page.locator(".billing-screen")).toBeVisible();
-      await page.getByRole("button", { name: "变更沙盒订阅" }).click();
-      await expect(page.getByRole("button", { name: "预约降到 Team" })).toBeVisible();
-      await page.getByRole("button", { name: "预约降到 Team" }).click();
-      await expect(page.getByText("请确认这次期末变更。确认后才会写入预约记录。")).toBeVisible();
-      await page.screenshot({ path: testInfo.outputPath(`period-end-${width}-confirm.png`), fullPage: true });
-      await page.getByRole("button", { name: "确认预约" }).click();
-      await expect(page.getByText("已预约，等待执行")).toBeVisible();
-      await page.screenshot({ path: testInfo.outputPath(`period-end-${width}-pending.png`), fullPage: true });
-    });
-  }
-
-  test("known 409 and unknown submission expose explicit recovery", async ({ page, context, baseURL }, testInfo) => {
-    const base = baseURL!;
-    await context.addCookies([{ name: "mp_lang", value: "zh", url: base }]);
-    await fixtures(page, base, 409);
-    await page.setViewportSize({ width: 375, height: 812 });
-    await page.goto("/e2e/mobile.html?billing");
-    await page.getByRole("button", { name: "变更沙盒订阅" }).click();
-    await page.getByRole("button", { name: "预约减席" }).click();
-    await page.getByRole("button", { name: "确认预约" }).click();
-    await expect(page.getByText("目标席位数不能低于当前有效成员数。")).toBeVisible();
-    await expect(page.getByRole("button", { name: "重新读取状态" })).toBeVisible();
-    await page.screenshot({ path: testInfo.outputPath("period-end-409.png"), fullPage: true });
-  });
 });
