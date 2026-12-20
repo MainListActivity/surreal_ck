@@ -162,6 +162,7 @@ describe("_system native quota control-plane schema", () => {
       93, // 配额与模板写入互斥。
       94, // purge 物理库清单与续跑认领。
       95, // Paddle 沙盒订阅变更的一次性提交回执。
+      96, // Paddle 沙盒期末降档/减席的应用侧 pending 计划。
     ];
     expect(versions).toEqual(expected);
   });
