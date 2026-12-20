@@ -12,6 +12,7 @@
   import { localeTag } from "../../lib/i18n/locale";
   import { selectPublicLocale } from "../../lib/i18n/public-locale";
   import { onMount, untrack } from "svelte";
+  import { refreshBusyAttribute } from "../../lib/meeting/meeting-refresh-guard";
   import RosterMeetingPolls from "./RosterMeetingPolls.svelte";
   import type { Room, RemoteTrack, RemoteTrackPublication } from "livekit-client";
   import { createAdaptivePoller, isTerminalPollingError, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
@@ -573,7 +574,9 @@
   <title>{title}{attendeeLabel ? ` · ${attendeeLabel}` : ""}</title>
 </svelte:head>
 
-<main lang={localeTag($meetingCatalog.language)} class="ui-native roster-page" class:narrow={!session && !!pass}>
+<main lang={localeTag($meetingCatalog.language)} data-refresh-busy={refreshBusyAttribute(
+    !!session && !exit && !session.ended && (session.state === "admitted" || !!session.transcribing))}
+    class="ui-native roster-page" class:narrow={!session && !!pass}>
   <header class="page-head">
     <span class="eyebrow">{copy.pageTitle}</span>
     <WorkspaceLanguagePicker onselect={selectPublicLocale} />

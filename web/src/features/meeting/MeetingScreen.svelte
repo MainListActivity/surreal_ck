@@ -6,6 +6,7 @@
   import { meetingZh } from "../../lib/i18n/meeting.zh";
   import { shellCatalog } from "../../lib/i18n/shell";
   import { onDestroy, onMount } from "svelte";
+  import { refreshBusyAttribute } from "../../lib/meeting/meeting-refresh-guard";
   import {
     Copy,
     LogIn,
@@ -478,7 +479,7 @@
   });
 </script>
 
-<section class="meeting" data-testid="meeting-screen">
+<section class="meeting" data-testid="meeting-screen" data-refresh-busy={refreshBusyAttribute(stage === "room")}>
   {#if support.kind === "in-app"}
     <div class="notice-card" data-testid="meeting-in-app">
       <h2>{copy.openSystemBrowser}</h2>

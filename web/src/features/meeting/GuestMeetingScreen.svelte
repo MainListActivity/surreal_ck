@@ -18,6 +18,7 @@
   let resetTurnstile = $state<() => void>(() => {});
   const challengeRequired = import.meta.env.PROD || !!import.meta.env.VITE_TURNSTILE_SITEKEY;
   import { onMount, untrack } from "svelte";
+  import { refreshBusyAttribute } from "../../lib/meeting/meeting-refresh-guard";
   import { createAdaptivePoller, isTerminalPollingError, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
   import { checkMeetingSupport, readMeetingSupportEnv } from "../../lib/meeting/browser-support";
   import { MeetingController, type MeetingView } from "../../lib/meeting/controller";
@@ -166,7 +167,7 @@
 <svelte:head><title>{copy.guestMeeting}</title><meta name="referrer" content="no-referrer" /></svelte:head>
 
 <div class="meeting-page">
-  <main lang={localeTag($meetingCatalog.language)} class="meeting-shell" class:narrow={stage === "form" || stage === "waiting" || stage === "finished"}>
+  <main lang={localeTag($meetingCatalog.language)} data-refresh-busy={refreshBusyAttribute(stage === "live")} class="meeting-shell" class:narrow={stage === "form" || stage === "waiting" || stage === "finished"}>
     <header class="meeting-head">
       <span class="eyebrow">{copy.pageTitle}</span>
       <WorkspaceLanguagePicker onselect={selectPublicLocale} />

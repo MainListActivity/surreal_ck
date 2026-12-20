@@ -3,6 +3,7 @@
   import { localeTag } from "../../lib/i18n/locale";
   import { meetingZh } from "../../lib/i18n/meeting.zh";
   import { onDestroy, onMount } from "svelte";
+  import { createMeetingLeaveGuard, refreshBusyAttribute } from "../../lib/meeting/meeting-refresh-guard";
   import { getSurreal } from "../../lib/surreal";
   import { downloadFile } from "../../lib/download-file";
   import {
@@ -28,6 +29,11 @@
   let draftContext = $state("");
   let timer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
+  // 正在编辑且改过的会议记录名称或背景说明尚未保存：关闭或刷新页面前提醒；保存中禁止更新提示栏直接刷新。
+  const leaveGuard = createMeetingLeaveGuard(typeof window === "undefined" ? undefined : window);
+  const metaDirty = $derived(editing && !!detail && selected === detail.room
+    && (draftTitle !== detail.title || draftContext !== (detail.context ?? "")));
+  $effect(() => { leaveGuard.set(metaDirty || busy); });
 
   function when(date: Date): string {
     return date.toLocaleString(localeTag($meetingCatalog.language), { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false, timeZone: MEETING_TIME_ZONE });
@@ -111,6 +117,7 @@
 
   onMount(() => { void refreshList(); });
   onDestroy(() => {
+    leaveGuard.dispose();
     disposed = true;
     if (timer) clearTimeout(timer);
   });
@@ -122,7 +129,7 @@
   {/each}
 {/snippet}
 
-<section class="card meeting-notes" lang={localeTag($meetingCatalog.language)} aria-labelledby="meeting-notes-title" data-testid="meeting-notes">
+<section class="card meeting-notes" lang={localeTag($meetingCatalog.language)} aria-labelledby="meeting-notes-title" data-testid="meeting-notes" data-refresh-busy={refreshBusyAttribute(busy)}>
   <header>
     <h2 id="meeting-notes-title">{copy.meetingRecords}</h2>
     <p>{copy.recordsIntro}</p>
