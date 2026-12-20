@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { expect, test } from "bun:test";
 import { HttpError } from "../http-error";
 import { parsePeriodEndTarget, periodEndChangeRequest, periodEndExecutionWindow, PERIOD_END_CANCEL_GUARD_MS, PERIOD_END_EXECUTION_LEAD_MS, PERIOD_END_PROVIDER_SAFETY_MS } from "./paddle-period-end-change";
@@ -51,4 +52,13 @@ test("距离账期结束不足两小时但仍在硬截止前时立即执行，�
   expect(window.executeAt).toEqual(now);
   expect(window.canExecute).toBe(true);
   expect(window.providerSafe).toBe(true);
+});
+
+
+test("Paddle 提前 webhook 只保留账单快照，不在 effective_at 前降低本地权益", async () => {
+  const sql = await readFile(new URL("../../../shared/sql/system/097-paddle-period-end-webhook-deferral.surql", import.meta.url), "utf8");
+  expect(sql).toContain('state INSIDE ["pending", "executing", "retryable", "applied"]');
+  expect(sql).toContain("$periodEnd.effective_at > time::now()");
+  expect(sql).toContain("AND $snapshot.hosted_price_code = $periodEnd.target_plan");
+  expect(sql).toContain("RETURN NONE;");
 });
