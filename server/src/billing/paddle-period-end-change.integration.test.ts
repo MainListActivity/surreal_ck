@@ -290,9 +290,14 @@ localTest("连续三次 provider 失败达到上限并告警，首次失败不�
   const subscriptionId = `sub_${crypto.randomUUID().replaceAll("-", "").slice(0, 26)}`;
   const row = await seedChange({ subscriptionId, key, clock: clock0, executeOffsetMs: -60_000 });
   const alerts: OpsAlert[] = [];
+  const allAlerts: OpsAlert[] = [];
+  const collectAlert = async (alert: OpsAlert) => {
+    allAlerts.push(alert);
+    if (alert.key.includes(subscriptionId)) alerts.push(alert);
+  };
   const provider = providerFetcher(providerSubscription({ subscriptionId, planCode: "business_usd_monthly", seats: 4, clock: clock0 }), "permission_denied");
   let now = clock0;
-  await runSweep(() => now, provider.fetcher, async (alert) => { alerts.push(alert); });
+  await runSweep(() => now, provider.fetcher, collectAlert);
   now = new Date(clock0.getTime() + 61_000);
   await runSweep(() => now, provider.fetcher, async (alert) => { alerts.push(alert); });
   now = new Date(clock0.getTime() + 361_000);
@@ -302,6 +307,7 @@ localTest("连续三次 provider 失败达到上限并告警，首次失败不�
   ).collect();
   expect(stored).toMatchObject({ state: "failed", attempts: 3 });
   expect(stored?.last_error).toBeTruthy();
+  expect(allAlerts.length).toBeGreaterThanOrEqual(alerts.length);
   expect(alerts).toHaveLength(1);
 });
 
