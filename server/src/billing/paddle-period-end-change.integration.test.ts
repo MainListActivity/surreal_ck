@@ -1054,7 +1054,7 @@ localTest("提前取消只收尾一次，重复取消 webhook 不产生重复告
   const source = new RecordId("quota_subscription", ["paddle", "sandbox", fixture.initial.id]);
   const [items] = await db.query<[{ revision?: number; status?: string }[]]>(`
     SELECT revision, status FROM quota_subscription_item
-      WHERE active_workspace = $workspace AND subscription = $source
+      WHERE workspace = $workspace AND subscription = $source
       ORDER BY effective_from DESC LIMIT 1;
   `, { workspace: fixture.ids.workspace, source }).collect();
   const canceledItem = Array.isArray(items) ? items[0] : items;
