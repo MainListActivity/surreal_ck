@@ -1,5 +1,6 @@
 import { Hono, type MiddlewareHandler } from "hono";
 import { createSandboxSubscriptionChanges, sandboxChangeConfigured, sandboxChangeConfirm } from "../billing/paddle-subscription-change";
+import { createPaddlePeriodEndChanges, periodEndChangeRequest } from "../billing/paddle-period-end-change";
 import { sandboxChangeRequest } from "../billing/paddle-subscription-change-plan";
 import { createPaddlePortalSession } from "../billing/paddle-portal";
 import {
@@ -37,6 +38,7 @@ export function createWorkspaceBillingRoutes({
   const changeConfig = { ...config, PADDLE_SANDBOX_CHANGE_QA_SCOPE: config.PADDLE_SANDBOX_CHANGE_QA_SCOPE ?? "off",
     TEST_KIT_PROTECTED_EMAILS: config.TEST_KIT_PROTECTED_EMAILS ?? [] };
   const changes = createSandboxSubscriptionChanges({ config: changeConfig, getDb, fetcher });
+  const periodEndChanges = createPaddlePeriodEndChanges({ config: changeConfig, getDb, fetcher });
   return new Hono<AppBindings>()
     .get(path, noStore, requireUser(), async (c) => {
       const { subject } = c.var.user;
@@ -49,7 +51,7 @@ export function createWorkspaceBillingRoutes({
       const canChangeSandboxSubscription = isOwner && !!portalCustomer && billing.subscription?.status === "active"
         && !billing.subscription.scheduledCancellation && sandboxChangeConfigured(changeConfig, c.req.param("slug"), c.var.user);
       return c.json({ ...billing, canManageSubscription: !!portalCustomer,
-        ...(canChangeSandboxSubscription ? { canChangeSandboxSubscription: true as const } : {}),
+        ...(canChangeSandboxSubscription ? { canChangeSandboxSubscription: true as const, canScheduleSandboxPeriodEndChange: true as const } : {}),
       });
     })
     .get(`${path}/sandbox-change`, noStore, requireUser(), async (c) =>
@@ -64,6 +66,15 @@ export function createWorkspaceBillingRoutes({
       if (!confirmation) throw new HttpError(400, "paddle-change-invalid-request", "请先核对金额再确认。");
       return c.json(await changes.confirm(c.req.param("slug"), c.var.user, confirmation.quoteId, c.req.raw.signal));
     })
+    .get(`${path}/sandbox-change/period-end`, noStore, requireUser(), async (c) =>
+      c.json(await periodEndChanges.state(c.req.param("slug"), c.var.user, c.req.raw.signal)))
+    .post(`${path}/sandbox-change/period-end/schedule`, noStore, requireUser(), async (c) => {
+      const { data: requested } = periodEndChangeRequest.safeParse(await c.req.json().catch(() => null));
+      if (!requested) throw new HttpError(400, "paddle-change-invalid-request", "每次只能预约一个套餐或调整席位数。");
+      return c.json(await periodEndChanges.schedule(c.req.param("slug"), c.var.user, requested, c.req.raw.signal));
+    })
+    .delete(`${path}/sandbox-change/period-end`, noStore, requireUser(), async (c) =>
+      c.json(await periodEndChanges.cancel(c.req.param("slug"), c.var.user, c.req.raw.signal)))
     .post(`${path}/portal-session`, noStore, requireUser(), async (c) => {
       const { subject } = c.var.user;
       const { system, workspace, isOwner } = await authorizeWorkspaceBilling(getDb, c.req.param("slug"), subject);

@@ -6,6 +6,7 @@ import { env } from "./env";
 import { startPaddleBillingCountryBackfill } from "./billing/paddle-billing-country";
 import { startPaddleChargebackAlertLoop } from "./billing/paddle-chargeback";
 import { startPaddleReconciliationLoop } from "./billing/paddle-reconciliation";
+import { startPaddlePeriodEndChangeLoop } from "./billing/paddle-period-end-change";
 import { startPaddleLicenseReminders } from "./delivery/license-reminders";
 import { checkRootConnection, closeRootConnection, getRootDatabaseSession, initRootConnection, removeRootWorkspaceDatabase, withRootDatabaseSessions } from "./db/root-connection";
 import { closeStreamsForRestart } from "./stream-restart";
@@ -111,6 +112,7 @@ export type StartServerDeps = {
   startFunnelLoop?: () => FunnelLoopHandle;
   startPaddleReconciliation?: () => ReturnType<typeof startPaddleReconciliationLoop>;
   startPaddleBillingCountry?: () => ReturnType<typeof startPaddleBillingCountryBackfill>;
+  startPaddlePeriodEndChange?: () => ReturnType<typeof startPaddlePeriodEndChangeLoop>;
   startQuotaRuntime?: () => NativeQuotaRuntimeHandle;
   /** 办公室触发恢复与每日债权提醒；test 环境默认不启动。 */
   startEmployeeReconciler?: () => EmployeeReconcilerHandle;
@@ -194,6 +196,8 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
     }));
   const startPaddleBillingCountry = deps.startPaddleBillingCountry ?? (() => envName === "test" ? undefined
     : startPaddleBillingCountryBackfill({ environment: env.PADDLE_ENVIRONMENT, apiKey: env.PADDLE_API_KEY }));
+  const startPaddlePeriodEndChange = deps.startPaddlePeriodEndChange ?? (() => envName === "test" || selfHosted ? undefined
+    : startPaddlePeriodEndChangeLoop({ environment: env.PADDLE_ENVIRONMENT, apiKey: env.PADDLE_API_KEY }));
   const startQuota = deps.startQuotaRuntime
     ?? (envName === "test"
       ? () => ({ stop() {} })
@@ -507,7 +511,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       await verifyContentCopy();
     })
     : undefined;
-  const { reconcileLoop, funnelLoop, paddleReconciliation, paddleBillingCountry, testSubjectReaper, employeeReconciler } = handles;
+  const { reconcileLoop, funnelLoop, paddleReconciliation, paddleBillingCountry, paddlePeriodEndChange, testSubjectReaper, employeeReconciler } = handles;
 
   return {
     server: activeServer,
@@ -535,6 +539,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       funnelLoop?.stop();
       paddleReconciliation?.stop();
       paddleBillingCountry?.stop();
+      paddlePeriodEndChange?.stop();
       chargebackAlerts?.stop();
       stage("license");
       await licenseReminders?.stop();
@@ -622,6 +627,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   function startBackgroundWorkers(): BackgroundWorkerHandles {
     const paddleReconciliation = startPaddleReconciliation();
     const paddleBillingCountry = startPaddleBillingCountry();
+    const paddlePeriodEndChange = startPaddlePeriodEndChange();
     // 校对心跳不阻塞 boot：启动失败只告警，server 照常对外服务（下次重启再试）。
     let reconcileLoop: ReconcileLoopHandle | undefined;
     try {
@@ -664,7 +670,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
     // active 员工的孤儿触发；失败不阻塞对外服务，进度经运维端点可观测。
     void startEmployeeSupervision();
 
-    return { reconcileLoop, funnelLoop, paddleReconciliation, paddleBillingCountry, testSubjectReaper, employeeReconciler };
+    return { reconcileLoop, funnelLoop, paddleReconciliation, paddleBillingCountry, paddlePeriodEndChange, testSubjectReaper, employeeReconciler };
   }
 }
 
@@ -673,6 +679,7 @@ type BackgroundWorkerHandles = {
   funnelLoop?: FunnelLoopHandle;
   paddleReconciliation?: ReturnType<typeof startPaddleReconciliationLoop>;
   paddleBillingCountry?: ReturnType<typeof startPaddleBillingCountryBackfill>;
+  paddlePeriodEndChange?: ReturnType<typeof startPaddlePeriodEndChangeLoop>;
   testSubjectReaper?: { stop(): void };
   employeeReconciler?: EmployeeReconcilerHandle;
 };

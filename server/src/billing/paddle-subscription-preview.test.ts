@@ -168,3 +168,43 @@ test("只发一次合法升级 PATCH，并要求扣款失败不改订阅；运�
     expect(writes).toBe(1);
   }
 });
+
+
+test("期末执行与截止前恢复都严格读回，PATCH 使用 do_not_bill", async () => {
+  let active = "business";
+  const calls: { method: string; body: unknown }[] = [];
+  const client = createSandboxSubscriptionClient({
+    environment: "sandbox", apiKey: sandboxKey,
+    fetcher: async (url, init) => {
+      calls.push({ method: init.method ?? "", body: init.body ? JSON.parse(String(init.body)) : undefined });
+      if (url.pathname === `/subscriptions/${subId}`) {
+        if (init.method === "PATCH") {
+          const body = JSON.parse(String(init.body));
+          active = body.items[0].price_id === teamPrice ? "team" : "business";
+        }
+        return Response.json({ data: providerSub([providerItem(
+          active === "business" ? "business_usd_monthly" : "team_usd_monthly",
+          active === "business" ? businessPrice : teamPrice,
+          active === "business" ? "9900" : "4900", 3,
+        )]) });
+      }
+      if (url.pathname === `/customers/${customerId}`) return Response.json({ data: { id: customerId, email, status: "active" } });
+      return new Response("unexpected", { status: 499 });
+    },
+  });
+  const current = await client.read(scope);
+  expect(current.planCode).toBe("business_usd_monthly");
+  expect(await client.applyPeriodEnd(scope, current, {
+    planCode: "team_usd_monthly", priceId: teamPrice, seats: 3, proration: "do_not_bill",
+  })).toBe("accepted");
+  const reduced = await client.read(scope);
+  expect(reduced.planCode).toBe("team_usd_monthly");
+  expect(await client.restorePeriodEnd(scope, reduced, {
+    planCode: current.planCode, priceId: current.priceId, seats: current.seats, proration: "do_not_bill",
+  })).toBe("accepted");
+  expect((await client.read(scope)).planCode).toBe("business_usd_monthly");
+  expect(calls.filter((call) => call.method === "PATCH").map((call) => call.body)).toEqual([
+    { items: [{ price_id: teamPrice, quantity: 3 }], proration_billing_mode: "do_not_bill", on_payment_failure: "prevent_change" },
+    { items: [{ price_id: businessPrice, quantity: 3 }], proration_billing_mode: "do_not_bill", on_payment_failure: "prevent_change" },
+  ]);
+});
