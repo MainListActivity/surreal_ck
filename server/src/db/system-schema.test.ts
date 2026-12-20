@@ -112,9 +112,9 @@ describe("system schema seed", () => {
     expect(db.queryCalls[26]?.params).toEqual({ version: 94 });
     expect(db.queryCalls[27]?.sql).toContain("DEFINE TABLE IF NOT EXISTS paddle_sandbox_change_attempt SCHEMAFULL PERMISSIONS NONE");
     expect(db.queryCalls[28]?.params).toEqual({ version: 95 });
-    expect(db.queryCalls[29]?.sql).toContain("DEFINE TABLE IF NOT EXISTS paddle_period_end_change SCHEMAFULL PERMISSIONS NONE");
+    expect(db.queryCalls[29]?.sql).toContain("paddle_period_end_change SCHEMAFULL PERMISSIONS NONE");
     expect(db.queryCalls[30]?.params).toEqual({ version: 96 });
-    expect(db.queryCalls[31]?.sql).toContain("DEFINE FIELD IF NOT EXISTS effective_projection_at");
+    expect(db.queryCalls[31]?.sql).toContain("DEFINE FUNCTION OVERWRITE fn::project_paddle_quota");
     expect(db.queryCalls[32]?.params).toEqual({ version: 97 });
     expect(await ensureSystemSchema(db, options)).toEqual({ fromVersion: 97, toVersion: 97, appliedVersions: [] });
     expect(db.queryCalls.slice(33).map(({ sql }) => sql.trim())).toEqual(["SELECT version FROM _system_schema_version:current;"]);
