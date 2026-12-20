@@ -721,14 +721,14 @@ jobs:
           set -euo pipefail
           out="$RUNNER_TEMP/office-runtime-artifacts"
           mkdir -p "$out"
-          if [ "$TEST_OUTCOME" = "success" ]; then
+          if [ "$TEST_OUTCOME" = "success" ] && [ -d web/test-results/office-runtime ]; then
             find web/test-results/office-runtime -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' \) -print0 |
               while IFS= read -r -d '' file; do
                 rel="${file#web/test-results/office-runtime/}"
                 mkdir -p "$out/$(dirname "$rel")"
                 cp "$file" "$out/$rel"
               done
-          else
+          elif [ -d web/test-results/office-runtime ]; then
             cp -R web/test-results/office-runtime/. "$out/"
           fi
 
@@ -748,14 +748,14 @@ jobs:
           set -euo pipefail
           out="$RUNNER_TEMP/claims-portal-artifacts"
           mkdir -p "$out"
-          if [ "$TEST_OUTCOME" = "success" ]; then
+          if [ "$TEST_OUTCOME" = "success" ] && [ -d web/test-results/claims-portal ]; then
             find web/test-results/claims-portal -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' \) -print0 |
               while IFS= read -r -d '' file; do
                 rel="${file#web/test-results/claims-portal/}"
                 mkdir -p "$out/$(dirname "$rel")"
                 cp "$file" "$out/$rel"
               done
-          else
+          elif [ -d web/test-results/claims-portal ]; then
             cp -R web/test-results/claims-portal/. "$out/"
           fi
 
