@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import type { Context, MiddlewareHandler } from "hono";
-import { EDGE_IP_HEADER, PUBLIC_ACTION, PUBLIC_LIMIT_SECONDS, publicEntry, publicRateLimited } from "@surreal-ck/shared/public-entry";
+import { EDGE_IP_HEADER, isCloudflareTurnstileTestKey, PUBLIC_ACTION, PUBLIC_LIMIT_SECONDS, publicEntry, publicRateLimited } from "@surreal-ck/shared/public-entry";
 import { env } from "../env";
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
@@ -81,7 +81,11 @@ export function createPublicProtection(options: {
   now?: () => number;
 } = {}) {
   const enabled = options.enabled ?? (env.NODE_ENV === "production" || !!env.TURNSTILE_SECRET || !!env.TRIAL_REQUEST_ORIGIN);
-  const verify = options.verify ?? createSiteverify(env.TURNSTILE_SECRET,
+  const prodTestSecret = env.NODE_ENV === "production" && isCloudflareTurnstileTestKey(env.TURNSTILE_SECRET);
+  if (prodTestSecret) {
+    console.error("[public-entry] Refusing Cloudflare Turnstile test secret in production");
+  }
+  const verify = options.verify ?? createSiteverify(prodTestSecret ? undefined : env.TURNSTILE_SECRET,
     (env.TURNSTILE_HOSTNAMES ?? "").split(",").map(host => host.trim()).filter(host =>
       !!host && (env.NODE_ENV !== "production" || !["localhost", "127.0.0.1", "::1"].includes(host))));
   const ip = options.source ?? publicClientIp;

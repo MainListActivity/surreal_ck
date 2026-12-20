@@ -624,3 +624,108 @@ for (const [locale, expectedMsg] of [
     await expect(page.locator(".attachments li")).toHaveCount(1);
   });
 }
+
+test("官方测试密钥完成核验后：必填星号、逾期未缴费与收费标准、已缴状态、债权转让标注全部正确", async ({ page, portal }) => {
+  const late = await page.request.post(`${fixturePath}/late-fee`);
+  await expect(late).toBeOK();
+  const { feeStandard } = await late.json() as { feeStandard: string };
+
+  // 1. 人机验证前必填星号
+  await page.goto(portal.portalPath);
+  const nameInput = page.locator('input[data-claim-identity="name"]');
+  const codeInput = page.locator('input[data-claim-identity="code"]');
+  await expect(nameInput).toBeVisible();
+  await expect(codeInput).toBeVisible();
+  await expect(nameInput.locator("xpath=ancestor::label[1]//span[contains(@class,'required-mark')]")).toBeVisible();
+  await expect(codeInput.locator("xpath=ancestor::label[1]//span[contains(@class,'required-mark')]")).toBeVisible();
+
+  // 2. 通过 Cloudflare 官方测试密钥进入门户，检查逾期未缴费事前告知与收费标准
+  await fillIdentity(page, portal, "zh");
+  const opened = await responseFor(page, "POST", `${portal.apiPath}/session`, () => openButton(page, "zh").click());
+  expect(opened.status()).toBe(200);
+  await expect(page.getByText("《企业破产法》第 56 条逾期补充申报事前告知")).toBeVisible();
+  await expect(page.getByText(`审查费标准：${feeStandard}`)).toBeVisible();
+  await expect(page.getByText(/审查费办理：/u)).toBeVisible();
+
+  await page.getByLabel("债权名称（合同或事由）").fill("逾期审查费测试货款");
+  await page.getByLabel(/本金（元，纯利息/u).fill("500");
+  await verifyTurnstile(page, PUBLIC_ACTION.claimsWrite);
+  const attached = await responseFor(page, "POST", `${portal.apiPath}/attachments`, () =>
+    page.getByLabel(/^选择并上传附件/u).setInputFiles({
+      name: "late-fee-evidence.csv", mimeType: "text/csv", buffer: Buffer.from("item,amount\nlate,500\n"),
+    }));
+  expect(attached.status()).toBe(200);
+  await verifyTurnstile(page, PUBLIC_ACTION.claimsWrite);
+  const submit = page.getByRole("button", { name: "正式提交申报" });
+  await expect(submit).toBeDisabled();
+  await page.getByLabel(/我已知悉本次申报属第 56 条逾期补充申报/u).check();
+  await expect(submit).toBeEnabled();
+  const submitted = await responseFor(page, "POST", `${portal.apiPath}/submission/submit`, () => submit.click());
+  expect(submitted.status()).toBe(200);
+
+  await expect(page.getByText("逾期补充申报（第 56 条） · 审查费状态：未缴")).toBeVisible();
+  await expect(page.getByText(/审查费办理：/u)).toBeVisible();
+  await page.getByText("全案《债权表》核查与异议（破产法第 58 条）").click();
+  const scheduleTable = page.getByRole("table", { name: "全案债权表" });
+  await expect(scheduleTable.getByText("未缴", { exact: true })).toBeVisible();
+
+  // 3. 登记已缴后刷新，确认显示已缴状态与回单说明，且不再提示未缴办理方式
+  const paid = await page.request.post(`${fixturePath}/fee-paid`);
+  await expect(paid).toBeOK();
+  await page.reload();
+  await expect(page.getByText("逾期补充申报（第 56 条） · 审查费状态：已缴")).toBeVisible();
+  await expect(page.getByText("已核对银行缴费回单")).toBeVisible();
+  await expect(page.getByText(/审查费办理：/u)).toHaveCount(0);
+  await page.getByText("全案《债权表》核查与异议（破产法第 58 条）").click();
+  await expect(scheduleTable.getByText("已缴", { exact: true })).toBeVisible();
+
+  // 4. 登记债权转让：旧链接提示因转让作废，新链接显示转让溯源标注并保留已缴状态
+  const transferred = await page.request.post(`${fixturePath}/transfer`);
+  await expect(transferred).toBeOK();
+  const next = await transferred.json() as {
+    portalPath: string; apiPath: string; name: string; identityCode: string; originalCreditorName: string; transferAmount: number;
+  };
+  await page.reload();
+  await expect(page.getByRole("alert").filter({ hasText: "该专属申报链接已因债权转让作废" })).toBeVisible();
+
+  await page.goto(next.portalPath);
+  await page.getByLabel("姓名 / 名称").fill(next.name);
+  await page.getByLabel("唯一识别码").fill(next.identityCode);
+  await verifyTurnstile(page, PUBLIC_ACTION.claims);
+  const reopened = await responseFor(page, "POST", `${next.apiPath}/session`, () => openButton(page, "zh").click());
+  expect(reopened.status()).toBe(200);
+  await expect(page.locator("#transfer-provenance-title")).toHaveText("债权转让溯源记录");
+  await expect(page.getByText(new RegExp(`${next.name}.*受让自.*${next.originalCreditorName}`, "u"))).toBeVisible();
+  await expect(page.getByText(/通知日期 2026-08-01.*转让金额\s*[¥￥]\s*500\.00/u)).toBeVisible();
+  await expect(page.getByText("备注：全部债权转让")).toBeVisible();
+  await expect(page.getByText("逾期补充申报（第 56 条） · 审查费状态：已缴")).toBeVisible();
+});
+
+test("官方测试密钥 + 真实 fork 网关：名册会议渲染并计入临时表决权（第 59 条）", async ({ page, portal: _portal }) => {
+  const setup = await page.request.post(`${fixturePath}/provisional-voting`);
+  await expect(setup).toBeOK();
+  const meeting = await setup.json() as {
+    meetingPath: string; code: string; name: string; meetingId: string; pollId: string;
+    weightBasis: string; temporaryWeightCount: number;
+  };
+  expect(meeting.weightBasis).toBe("case_approved_with_temporary");
+  expect(meeting.temporaryWeightCount).toBe(1);
+
+  await page.goto(meeting.meetingPath);
+  await page.getByLabel(/访问码/u).fill(meeting.code);
+  await verifyTurnstile(page, PUBLIC_ACTION.roster);
+  const verified = await responseFor(page, "POST", "/api/meeting/roster/verify", () =>
+    page.getByRole("button", { name: "核验并参会", exact: true }).click());
+  expect(verified.status()).toBe(200);
+
+  await expect(page.getByText(/临时表决权（按《企业破产法》第 59 条核定金额）/u)).toBeVisible();
+  await expect(page.getByText(/本户无财产担保债权表决权金额 200,000 元/u)).toBeVisible();
+  await expect(page.getByText(/未核定无财产担保债权额/u)).toHaveCount(0);
+
+  await page.getByRole("button", { name: "填写表决", exact: true }).click();
+  await page.locator("section.polls select").first().selectOption("approve");
+  const voted = await responseFor(page, "POST", `/api/meeting/roster/polls/${encodeURIComponent(meeting.pollId)}/vote`, () =>
+    page.getByRole("button", { name: "确认提交", exact: true }).click());
+  expect(voted.status()).toBe(200);
+  await expect(page.getByText(/VOT-/u)).toBeVisible();
+});

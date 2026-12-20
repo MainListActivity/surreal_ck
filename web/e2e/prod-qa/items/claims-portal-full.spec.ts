@@ -69,6 +69,90 @@ async function waitForWorkspaceHome(page: Page, slug: string): Promise<void> {
   ]);
 }
 
+const FICTIONAL_CASE_NAME = "虚构测试破产案件（门户巡检）";
+const FICTIONAL_DEBTOR = "虚构债务人示例有限公司";
+const FICTIONAL_ADMIN = "虚构管理人示例事务所";
+const FICTIONAL_FEE_STANDARD = "虚构测试收费标准：按补充申报金额分段计收";
+const FICTIONAL_ROSTER_CSV = [
+  "主体类型,名称,唯一识别码,对接联系人,联系方式",
+  "企业,虚构债权人甲有限公司,91000000MA0QA0011X,张测试,测试联络01",
+  "企业,虚构债权人乙有限公司,91000000MA0QA0022Y,李测试,测试联络02",
+  "个人,王虚构,ID-QA-PORTAL-0003,,测试联络03",
+].join("\n") + "\n";
+
+async function ensureFictionalCase(page: Page, baseUrl: string, slug: string): Promise<{ ok: boolean; reason: string }> {
+  await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}/case?step=case`, { waitUntil: "domcontentloaded", timeout: 180_000 });
+  const caseReady = page.locator("button:has-text('建立主档'), button:has-text('编辑主档'), dl.facts, .locked");
+  await caseReady.first().waitFor({ state: "visible", timeout: 120_000 });
+  if (await page.locator("dl.facts").first().isVisible().catch(() => false)) {
+    return { ok: true, reason: "工作区已存在案件主档" };
+  }
+  const createBtn = page.getByRole("button", { name: /建立主档|New case/i }).first();
+  if (!(await createBtn.isVisible().catch(() => false)) || !(await createBtn.isEnabled().catch(() => false))) {
+    return { ok: false, reason: "未能找到可用的建立主档入口（可能缺少管理员权限）" };
+  }
+  await createBtn.click();
+  const form = page.locator("form.form").first();
+  await form.waitFor({ state: "visible", timeout: 30_000 });
+  await form.getByLabel(/案件名称|Case name/i).fill(FICTIONAL_CASE_NAME);
+  await form.getByLabel(/债务人|Debtor/i).fill(FICTIONAL_DEBTOR);
+  await form.getByLabel(/管理人|Administrator/i).fill(FICTIONAL_ADMIN);
+  await form.getByLabel(/裁定受理日|Acceptance date/i).fill("2026-01-15");
+  await form.getByLabel(/申报截止日|Filing deadline/i).fill("2026-12-31");
+  await form.getByLabel(/逾期补充申报审查费标准|Late supplemental filing review fee/i).fill(FICTIONAL_FEE_STANDARD);
+  await form.getByRole("button", { name: /保存主档|Save case/i }).click();
+  await page.locator("dl.facts").first().waitFor({ state: "visible", timeout: 60_000 });
+  return { ok: true, reason: "已建立虚构案件主档" };
+}
+
+async function ensureFictionalRoster(page: Page, baseUrl: string, slug: string): Promise<{ count: number; imported: boolean; reason: string }> {
+  await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}/case?step=collect`, { waitUntil: "domcontentloaded", timeout: 180_000 });
+  const ready = page.locator("#claims-token-title, .locked, .panel-col .view-tabs");
+  await ready.first().waitFor({ state: "visible", timeout: 120_000 });
+  const filingTab = page.getByRole("tab", { name: /申报链接|filing links/i }).first();
+  if (await filingTab.isVisible().catch(() => false)) {
+    const selected = await filingTab.getAttribute("aria-selected");
+    if (selected !== "true") await filingTab.click();
+    await page.locator("#claims-token-title, .locked").first().waitFor({ state: "visible", timeout: 60_000 });
+  }
+  if (!(await page.locator("#claims-token-title").first().isVisible().catch(() => false))) {
+    return { count: 0, imported: false, reason: "无法打开申报链接管理页" };
+  }
+  await page.locator(".list .row, .list .empty").first().waitFor({ state: "visible", timeout: 60_000 });
+  const existing = await page.locator(".list .row").count();
+  if (existing >= 2) {
+    return { count: existing, imported: false, reason: `工作区已有 ${existing} 条债权人名册记录` };
+  }
+
+  await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}/case?step=roster`, { waitUntil: "domcontentloaded", timeout: 180_000 });
+  const importReady = page.locator("#claims-import-title, .locked");
+  await importReady.first().waitFor({ state: "visible", timeout: 120_000 });
+  if (!(await page.locator("#claims-import-title").first().isVisible().catch(() => false))) {
+    return { count: existing, imported: false, reason: "无法打开名册与账面导入页" };
+  }
+  const fileInput = page.locator("input.file-input").first();
+  await fileInput.setInputFiles({
+    name: "qa-fictional-roster.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from(FICTIONAL_ROSTER_CSV, "utf8"),
+  });
+  const confirmBtn = page.getByRole("button", { name: /确认映射并导入|Confirm mapping and import/i }).first();
+  await confirmBtn.waitFor({ state: "visible", timeout: 30_000 });
+  await confirmBtn.click();
+  const outcome = page.locator(".status").first();
+  await outcome.waitFor({ state: "visible", timeout: 60_000 });
+  const statusText = sanitizeText(await outcome.innerText().catch(() => ""));
+  if (await page.locator(".status.error").first().isVisible().catch(() => false)) {
+    return { count: existing, imported: false, reason: `导入虚构债权人失败：${statusText}` };
+  }
+
+  await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}/case?step=collect`, { waitUntil: "domcontentloaded", timeout: 180_000 });
+  await page.locator("#claims-token-title").first().waitFor({ state: "visible", timeout: 60_000 });
+  await page.locator(".list .row, .list .empty").first().waitFor({ state: "visible", timeout: 60_000 });
+  const afterCount = await page.locator(".list .row").count();
+  return { count: afterCount, imported: true, reason: `已导入虚构债权人，当前共 ${afterCount} 条` };
+}
+
 async function revokeFirstActiveToken(row: ReturnType<Page["locator"]>, page: Page): Promise<boolean> {
   const revokeBtn = row.getByRole("button", { name: /作废|revoke/i }).first();
   if (!(await revokeBtn.isVisible().catch(() => false))) return false;
@@ -171,17 +255,20 @@ test("claims portal full acceptance", async ({ browser }, testInfo) => {
       }
     }
 
-    // 2. 进入案件工作台 -> 申报链接管理
-    await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}/case?step=collect`, { waitUntil: "domcontentloaded", timeout: 180_000 });
-    const workbenchReady = page.locator("#claims-token-title, .locked, .panel-col form, .panel-col .view-tabs");
-    await workbenchReady.first().waitFor({ state: "visible", timeout: 120_000 });
+    // 2. 幂等准备虚构案件主档与 2-3 条虚构债权人名册，再进入申报链接管理
+    const casePrep = await ensureFictionalCase(page, baseUrl, slug);
+    checks.push({
+      name: "虚构案件主档准备",
+      result: casePrep.ok ? "通过" : "未测及",
+      reason: casePrep.reason,
+    });
 
-    const filingTab = page.getByRole("tab", { name: /申报链接|filing links/i }).first();
-    if (await filingTab.isVisible().catch(() => false)) {
-      const selected = await filingTab.getAttribute("aria-selected");
-      if (selected !== "true") await filingTab.click();
-      await page.locator("#claims-token-title, .locked").first().waitFor({ state: "visible", timeout: 60_000 });
-    }
+    const rosterPrep = await ensureFictionalRoster(page, baseUrl, slug);
+    checks.push({
+      name: "虚构债权人名册导入",
+      result: rosterPrep.count >= 2 ? "通过" : "不符",
+      reason: rosterPrep.reason,
+    });
 
     const tokenTitle = page.locator("#claims-token-title").first();
     let probePath = `/claims/${encodeURIComponent(slug)}/invalid-qa-probe`;
@@ -209,7 +296,7 @@ test("claims portal full acceptance", async ({ browser }, testInfo) => {
       }
     }
 
-    // 3. 在独立未登录上下文核查真实申报门户
+    // 3. 在独立未登录上下文核查真实申报门户（仅核查人机验证之前可见内容，不绕过 Turnstile）
     portalContext = await browser.newContext({ locale: "zh-CN", viewport: { width: 1440, height: 900 } });
     const portalPage = await portalContext.newPage();
     await portalPage.goto(`${baseUrl}${probePath}`, { waitUntil: "domcontentloaded", timeout: 120_000 });
@@ -219,20 +306,51 @@ test("claims portal full acceptance", async ({ browser }, testInfo) => {
       const nameInput = portalPage.locator('input[data-claim-identity="name"]').first();
       const codeInput = portalPage.locator('input[data-claim-identity="code"]').first();
       if (await nameInput.isVisible().catch(() => false) && await codeInput.isVisible().catch(() => false)) {
+        const headingText = sanitizeText((await portalPage.locator("header.hero h1").first().innerText().catch(() => "")).trim());
         const nameRequired = await nameInput.locator("xpath=ancestor::label[1]//span[contains(@class,'required-mark')]").isVisible().catch(() => false);
         const codeRequired = await codeInput.locator("xpath=ancestor::label[1]//span[contains(@class,'required-mark')]").isVisible().catch(() => false);
+        checks.push({
+          name: "人机验证前案件标题",
+          result: headingText.length > 0 ? "通过" : "不符",
+          reason: headingText.length > 0 ? `标题正常显示：${headingText}` : "未渲染案件标题",
+        });
         checks.push({
           name: "身份核验必填星号",
           result: nameRequired && codeRequired ? "通过" : "不符",
           reason: nameRequired && codeRequired ? "姓名与唯一识别码均显示必填星号" : "至少一项缺少必填星号",
         });
+
+        await nameInput.fill("虚构债权人甲有限公司");
+        await codeInput.fill("91000000MA0QA0011X");
+        const openBtn = portalPage.getByRole("button", { name: /进入申报|Open filing/i }).first();
+        const openDisabled = await openBtn.isDisabled().catch(() => false);
+        // Turnstile 现代版本可能使用 closed Shadow DOM，检查脚本标签、hidden response input、iframe 或非空容器。
+        const turnstileState = await portalPage.evaluate(() => {
+          const hasScript = Boolean(document.querySelector('script[src*="challenges.cloudflare.com/turnstile"]'));
+          const hasInput = Boolean(document.querySelector('input[name="cf-turnstile-response"]'));
+          const hasIframe = Boolean(document.querySelector('iframe[src*="turnstile"], iframe[src*="challenges.cloudflare.com"], .cf-turnstile'));
+          const hasWidgetSlot = Array.from(document.querySelectorAll('section[aria-label] div'))
+            .some((el) => el.childElementCount > 0 && el.closest("section")?.getAttribute("aria-label")?.match(/核验身份|Verify identity/i));
+          return { hasScript, hasInput, hasIframe, hasWidgetSlot };
+        });
+        const turnstilePresent = turnstileState.hasScript || turnstileState.hasInput || turnstileState.hasIframe || turnstileState.hasWidgetSlot;
+        checks.push({
+          name: "人机验证前门控状态",
+          result: openDisabled && turnstilePresent ? "通过" : "不符",
+          reason: openDisabled && turnstilePresent
+            ? "未完成 Turnstile 时进入申报按钮保持禁用且已挂载人机验证"
+            : `openDisabled=${openDisabled}, turnstile=${JSON.stringify(turnstileState)}`,
+        });
+
+        // 清空虚构输入后再拍打码截图，避免无关表单值进入产物。
+        await nameInput.fill("");
+        await codeInput.fill("");
         await captureViewportShots(portalPage, screenshots);
-        const hasTurnstile = await portalPage.locator('iframe[src*="turnstile"], .cf-turnstile, [data-turnstile]').first().isVisible().catch(() => false);
-        const turnstileNote = hasTurnstile ? "生产身份核验受 Turnstile 门控，未自动绕过" : "未在生产自动提交真实核验会话";
+        const turnstileNote = turnstilePresent ? "生产身份核验受 Turnstile 门控，未自动绕过（已在 CI 用官方测试密钥实测）" : "未在生产自动提交真实核验会话";
         checks.push({ name: "未缴费提示与收费标准", result: "未测及", reason: turnstileNote });
         checks.push({ name: "已缴状态", result: "未测及", reason: turnstileNote });
         checks.push({ name: "债权转让标注", result: "未测及", reason: turnstileNote });
-        checks.push({ name: "临时表决权", result: "未测及", reason: "需要 Hosted Business 名册会议夹具" });
+        checks.push({ name: "临时表决权", result: "未测及", reason: "需要 Hosted Business 名册会议夹具（已在 CI 实测）" });
       } else {
         const alertText = sanitizeText(await portalPage.locator('section.warning[role="alert"]').first().innerText().catch(() => ""));
         checks.push({ name: "身份核验必填星号", result: "不符", reason: `打开临时申报链接后未显示身份核验表单：${alertText}` });

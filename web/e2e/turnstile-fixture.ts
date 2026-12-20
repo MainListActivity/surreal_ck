@@ -36,6 +36,9 @@ export async function installTurnstileFixture(context: BrowserContext, origin: s
   });
 }
 
-export function verifyTurnstile(page: Page, action: typeof PUBLIC_ACTION.claims | typeof PUBLIC_ACTION.claimsWrite) {
+export function verifyTurnstile(
+  page: Page,
+  action: typeof PUBLIC_ACTION.claims | typeof PUBLIC_ACTION.claimsWrite | typeof PUBLIC_ACTION.roster,
+) {
   return page.getByRole("button", { name: `Turnstile fixture / ${action}`, exact: true }).click();
 }

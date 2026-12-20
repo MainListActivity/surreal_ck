@@ -1,7 +1,16 @@
 import { expect, mock, test } from "bun:test";
 import { Hono } from "hono";
-import { CSP_REPORT_PATH, MEETING_GUEST_MAX_BYTES, PUBLIC_ACTION, ROSTER_VERIFY_DENIED, ROSTER_VERIFY_MAX_BYTES, TRIAL_PATH } from "@surreal-ck/shared/public-entry";
+import {
+  CLOUDFLARE_TURNSTILE_TEST_SECRETS,
+  CSP_REPORT_PATH,
+  MEETING_GUEST_MAX_BYTES,
+  PUBLIC_ACTION,
+  ROSTER_VERIFY_DENIED,
+  ROSTER_VERIFY_MAX_BYTES,
+  TRIAL_PATH,
+} from "@surreal-ck/shared/public-entry";
 import edge from "../../../cloudflare/edge-proxy";
+import { overrideEnv } from "../env";
 import { HttpError } from "../http-error";
 import { handleError } from "../middleware/error";
 import { createTrialRequestRoutes, trialRequestCors } from "../routes/trial-request";
@@ -301,4 +310,26 @@ test("试用申请仅在通过校验后转发，联系人放入联系字段", as
   expect((await submit(english)).status).toBe(202);
   expect(sent.at(-1)?.page).toBe("https://www.example/early-access/");
   expect((await submit({ ...english, scenes: ["Anything else"], requestKey: crypto.randomUUID() })).status).toBe(400);
+});
+
+test("生产运行期拒绝 Cloudflare Turnstile 官方测试密钥（fail-closed）", async () => {
+  const errSpy = mock(() => {});
+  const originalError = console.error;
+  console.error = errSpy;
+  overrideEnv({
+    NODE_ENV: "production",
+    TURNSTILE_SECRET: CLOUDFLARE_TURNSTILE_TEST_SECRETS[0],
+    TURNSTILE_HOSTNAMES: "app.example",
+  });
+  try {
+    const protection = createPublicProtection({ source: () => "192.0.2.1" });
+    const app = new Hono().onError(handleError).post("/verify", async (c) =>
+      await protection.challenge(c, PUBLIC_ACTION.claims, "target", "XXXX.DUMMY.TOKEN.test",
+        () => new HttpError(401, "denied", "denied")) ?? c.json({ ok: true }));
+    expect((await app.request("/verify", { method: "POST" })).status).toBe(401);
+    expect(errSpy).toHaveBeenCalled();
+  } finally {
+    console.error = originalError;
+    overrideEnv({ NODE_ENV: "test", TURNSTILE_SECRET: undefined, TURNSTILE_HOSTNAMES: undefined });
+  }
 });

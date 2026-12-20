@@ -15,6 +15,16 @@
 # 质量门用非机密占位值（只验证构建可过）；部署用生产真值。
 set -euo pipefail
 
+# 阻断 Cloudflare 官方 Turnstile 测试密钥进入任何生产构建产物（仅打印变量名，不回显值）。
+for key_name in VITE_TURNSTILE_SITEKEY PUBLIC_TURNSTILE_SITEKEY; do
+  key_val="${!key_name:-}"
+  key_upper="$(printf '%s' "$key_val" | tr '[:lower:]' '[:upper:]')"
+  if [[ -n "$key_upper" ]] && [[ "$key_upper" =~ ^[123]X0{18,}(AA|AB|BB|FF)$ ]]; then
+    echo "::error::$key_name must not use a Cloudflare Turnstile test key in production builds" >&2
+    exit 1
+  fi
+done
+
 # marketing 后处理（subset-pages-postbuild.mjs）用 Playwright 渲染 zh 页面做
 # 字体归属——构建链的一部分，浏览器依赖必须在链内安装，不允许由调用方另写一步
 # （今天的事故正是「一处装一处不装」）。
