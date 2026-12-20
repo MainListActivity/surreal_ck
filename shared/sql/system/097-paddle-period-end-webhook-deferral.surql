@@ -1,4 +1,10 @@
--- Application-owned execution window metadata.\nDEFINE FIELD IF NOT EXISTS execute_at ON paddle_period_end_change TYPE datetime;\nDEFINE FIELD IF NOT EXISTS cancel_deadline_at ON paddle_period_end_change TYPE datetime;\nDEFINE FIELD IF NOT EXISTS provider_applied_at ON paddle_period_end_change TYPE option<datetime>;\nDEFINE FIELD OVERWRITE state ON paddle_period_end_change TYPE string ASSERT $value INSIDE ["pending", "executing", "retryable", "applied", "canceled", "failed", "missed"];\n\nDEFINE FIELD IF NOT EXISTS hosted_price_id ON TABLE billing_subscription TYPE option<string>;
+-- Application-owned execution window metadata.
+DEFINE FIELD IF NOT EXISTS execute_at ON paddle_period_end_change TYPE datetime;
+DEFINE FIELD IF NOT EXISTS cancel_deadline_at ON paddle_period_end_change TYPE datetime;
+DEFINE FIELD IF NOT EXISTS provider_applied_at ON paddle_period_end_change TYPE option<datetime>;
+DEFINE FIELD OVERWRITE state ON paddle_period_end_change TYPE string ASSERT $value INSIDE ["pending", "executing", "retryable", "applied", "canceled", "failed", "missed"];
+
+DEFINE FIELD IF NOT EXISTS hosted_price_id ON TABLE billing_subscription TYPE option<string>;
 DEFINE FIELD IF NOT EXISTS hosted_price_id ON TABLE billing_transaction TYPE option<string>;
 DEFINE FIELD IF NOT EXISTS live_binding_issue ON TABLE billing_subscription TYPE option<"plan_mismatch" | "currency_mismatch" | "amount_mismatch" | "payment_mismatch" | "account_limit">;
 DEFINE FIELD OVERWRITE auto_review_reason ON TABLE billing_subscription TYPE option<"plan_mismatch" | "currency_mismatch" | "amount_mismatch" | "payment_mismatch" | "account_limit" | "product_mapping_missing">;
