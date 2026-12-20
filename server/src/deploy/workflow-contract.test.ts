@@ -206,7 +206,9 @@ describe("deploy-origin.yml（workflow_call 发布核心）", () => {
     expect(update?.name).toBe("Update delivery service after origin verification");
     expect(update?.if).toBeUndefined();
     expect(update?.["continue-on-error"]).toBe(true);
-    expect(update?.env).toBeUndefined();
+    expect(update?.env).toEqual({
+      ORIGIN_STATE: "${{ steps.origin_activate.outputs.origin_state }}",
+    });
     expect(steps[activate + 3]?.name).toBe("Remove SSH key");
     const root = mkdtempSync(join(tmpdir(), "delivery-update-workflow-"));
     try {
