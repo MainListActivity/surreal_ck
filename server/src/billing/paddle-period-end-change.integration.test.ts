@@ -9,6 +9,8 @@ import {
   schedulePaddlePeriodEndChange,
 } from "./paddle-period-end-change";
 import { recurringHostedPrices } from "./paddle-live-payment";
+import { PaddleEventWorker } from "./paddle-event-worker";
+import { createSandboxSubscriptionChanges } from "./paddle-subscription-change";
 import type { PaddleFetcher } from "./paddle-api";
 import type { OpsAlert } from "../ops-alert/ops-alert";
 
@@ -589,3 +591,297 @@ localTest("第三次 PATCH 超时且读回失败时，提前到达的目标 webh
   expect(afterEffective).toMatchObject({ plan: "hosted_business", seats: 4 });
 });
 // Quality-gate marker: real-fork coverage is opt-in via RUN_LOCAL_SURREALDB_TESTS=1.
+
+
+async function seedScopedBillingFixture(key: string, planCode: keyof typeof priceIds = "business_usd_monthly", seats = 4) {
+  const ids = await seedWorkspace(key);
+  const subject = \`subject:\${key}\`;
+  const email = \`\${key}@qa.maplayer.top\`;
+  const origin = \`test-kit:\${key}\`;
+  const expiresAt = new Date(Date.now() + 24 * 60 * 60_000);
+  await db.query(\`
+    UPDATE $workspace MERGE { owner_subject: $subject, test_origin: $origin, test_expires_at: $expires };
+    CREATE $testSubject CONTENT { subject: $subject, email: $email, origin: $origin, expires_at: $expires };
+  \`, {
+    workspace: ids.workspace,
+    subject,
+    origin,
+    expires: asDateTime(expiresAt),
+    testSubject: new RecordId("test_subject", subject),
+  }).collect();
+  const workspaceSession = await db.forkSession();
+  await workspaceSession.use({ namespace, database: ids.database });
+  await workspaceSession.query(
+    \`CREATE user CONTENT { subject: $subject, kind: "human", is_admin: true, disabled_at: NONE };\`,
+    { subject },
+  ).collect();
+  const clock = new Date();
+  const initial = providerSubscription({ subscriptionId: \`sub_\${crypto.randomUUID().replaceAll("-", "").slice(0, 26)}\`, planCode, seats, clock });
+  const eventStore = createPaddleEventStore(async () => db, { alert: async () => {} });
+  const initialEvent = {
+    event: {
+      event_id: \`evt_\${crypto.randomUUID()}\`, event_type: "subscription.updated",
+      occurred_at: asDateTime(new Date(clock.getTime() - 5_000)),
+      notification_id: \`ntf_\${crypto.randomUUID()}\`, data: initial,
+    },
+    state: { kind: "subscription", data: initial },
+  } as unknown as PaddleEvent;
+  await eventStore("sandbox", initialEvent);
+  expect(await claimPaddlePurchase(db, "sandbox", {
+    customerId: initial.customer_id,
+    workspace: ids.workspace,
+    billingAccount: ids.billingAccount,
+    actorSubject: subject,
+    subscriptionId: initial.id,
+  })).toBe("claimed");
+  return { ids, subject, email, origin, expiresAt, clock, initial, eventStore, workspaceSession };
+}
+
+async function drainPaddleEvents(alert: (item: OpsAlert) => Promise<void> = async () => {}) {
+  const worker = new PaddleEventWorker({ getDb: async () => db, alert });
+  for (let count = 0; count < 24; count += 1) {
+    if (await worker.runOnce() === "idle") break;
+  }
+}
+
+localTest("只减席预约期间的加席 webhook 立即生效，不被目标减席延迟条件吞掉", async () => {
+  const key = \`seat_add_during_pending_\${crypto.randomUUID().slice(0, 8)}\`;
+  const fixture = await seedScopedBillingFixture(key, "business_usd_monthly", 4);
+  const pending = await seedChange({
+    subscriptionId: fixture.initial.id,
+    key,
+    clock: fixture.clock,
+    oldPlan: "business_usd_monthly",
+    targetPlan: "business_usd_monthly",
+    oldPrice: priceIds.business_usd_monthly,
+    targetPrice: priceIds.business_usd_monthly,
+    oldSeats: 4,
+    targetSeats: 3,
+  });
+  const added = providerSubscription({
+    subscriptionId: fixture.initial.id,
+    planCode: "business_usd_monthly",
+    seats: 5,
+    clock: fixture.clock,
+  });
+  await fixture.eventStore("sandbox", {
+    event: {
+      event_id: \`evt_\${crypto.randomUUID()}\`, event_type: "subscription.updated",
+      occurred_at: asDateTime(new Date(fixture.clock.getTime() + 1_000)),
+      notification_id: \`ntf_\${crypto.randomUUID()}\`, data: added,
+    },
+    state: { kind: "subscription", data: added },
+  } as unknown as PaddleEvent);
+  await drainPaddleEvents();
+  const [item] = await db.query<[{ seat_quantity?: number; status?: string } | undefined]>(\`
+    SELECT seat_quantity, status FROM quota_subscription_item
+      WHERE active_workspace = $workspace ORDER BY effective_from DESC LIMIT 1;
+  \`, { workspace: fixture.ids.workspace }).collect();
+  expect(item).toMatchObject({ seat_quantity: 5, status: "active" });
+});
+
+localTest("期末 pending 时立即变更 preview/confirm 都返回 409，且不产生 Paddle 写入", async () => {
+  const key = \`pending_immediate_\${crypto.randomUUID().slice(0, 8)}\`;
+  const fixture = await seedScopedBillingFixture(key, "business_usd_monthly", 4);
+  const user = { subject: fixture.subject, email: fixture.email, raw: { email_verified: true }, rawToken: "fixture" };
+  const config = {
+    PADDLE_ENVIRONMENT: "sandbox" as const,
+    PADDLE_API_KEY: "pdl_sdbx_apikey_fixture",
+    PADDLE_SANDBOX_CHANGE_QA_SCOPE: \`\${fixture.subject}:\${key}\`,
+    TEST_KIT_PROTECTED_EMAILS: [] as string[],
+  };
+  let providerWrites = 0;
+  const fakeGateway: PaddleFetcher = async (url, init) => {
+    if (init.method === "GET") {
+      if (url.pathname.startsWith("/customers/")) {
+        return Response.json({ data: { id: fixture.initial.customer_id, email: fixture.email, status: "active" } });
+      }
+      return Response.json({ data: fixture.initial });
+    }
+    const body = JSON.parse(String(init.body ?? "{}")) as { items?: [{ price_id?: string; quantity?: number }] };
+    if (url.pathname.endsWith("/preview")) {
+      const item = body.items?.[0];
+      const snapshot = providerSubscription({
+        subscriptionId: fixture.initial.id,
+        planCode: "business_usd_monthly",
+        seats: item?.quantity ?? 5,
+        clock: fixture.clock,
+      });
+      return Response.json({
+        data: {
+          ...snapshot,
+          id: undefined,
+          immediate_transaction: { details: { totals: { currency_code: "USD", grand_total: "76", credit_to_balance: "0" } } },
+          next_transaction: { details: { totals: { currency_code: "USD", grand_total: "30000", credit_to_balance: "0" } } },
+          recurring_transaction_details: { totals: { currency_code: "USD", total: "30000" } },
+        },
+      });
+    }
+    providerWrites += 1;
+    return Response.json({ data: fixture.initial });
+  };
+  const service = createSandboxSubscriptionChanges({
+    config,
+    fetcher: fakeGateway,
+    getDb: async (database: string) => database === fixture.ids.database
+      ? fixture.workspaceSession
+      : db,
+  });
+  const signal = new AbortController().signal;
+  const quote = await service.preview(key, user, { kind: "seats", seats: 5 }, signal);
+  await seedChange({
+    subscriptionId: fixture.initial.id,
+    key,
+    clock: fixture.clock,
+    oldPlan: "business_usd_monthly",
+    targetPlan: "business_usd_monthly",
+    oldPrice: priceIds.business_usd_monthly,
+    targetPrice: priceIds.business_usd_monthly,
+    oldSeats: 4,
+    targetSeats: 3,
+  });
+  await expect(service.preview(key, user, { kind: "seats", seats: 5 }, signal))
+    .rejects.toMatchObject({ status: 409 });
+  await expect(service.confirm(key, user, quote.quoteId, signal))
+    .rejects.toMatchObject({ status: 409 });
+  expect(providerWrites).toBe(0);
+});
+
+localTest("人工授权取代的席位在期末兜底投影时保持不变", async () => {
+  const key = \`manual_replacement_\${crypto.randomUUID().slice(0, 8)}\`;
+  const fixture = await seedScopedBillingFixture(key, "business_usd_monthly", 4);
+  await seedChange({
+    subscriptionId: fixture.initial.id,
+    key,
+    clock: fixture.clock,
+    state: "applied",
+    effectiveOffsetMs: -60_000,
+    oldPlan: "business_usd_monthly",
+    targetPlan: "team_usd_monthly",
+    oldPrice: priceIds.business_usd_monthly,
+    targetPrice: priceIds.team_usd_monthly,
+    oldSeats: 4,
+    targetSeats: 3,
+    effectiveProjection: false,
+  });
+  const manualSubscription = new RecordId("quota_subscription", ["manual", key]);
+  await db.query(\`
+    CREATE $manual CONTENT {
+      billing_account: $account, source: "manual", status: "active", revision: 1,
+      provider: "manual", provider_customer_id: NONE, provider_subscription_id: NONE
+    };
+    UPDATE quota_subscription_item SET subscription = $manual
+      WHERE active_workspace = $workspace AND status = "active";
+  \`, { manual: manualSubscription, account: fixture.ids.billingAccount, workspace: fixture.ids.workspace }).collect();
+  const billing = new RecordId("billing_subscription", ["sandbox", fixture.initial.id]);
+  const plan = new RecordId("quota_plan_revision", MAX_V4_REVISION_KEY);
+  await db.query(\`RETURN fn::project_paddle_period_end_due($billing, $plan);\`, { billing, plan }).collect();
+  const [item] = await db.query<[{ subscription?: RecordId; seat_quantity?: number; status?: string } | undefined]>(\`
+    SELECT subscription, seat_quantity, status FROM quota_subscription_item
+      WHERE active_workspace = $workspace LIMIT 1;
+  \`, { workspace: fixture.ids.workspace }).collect();
+  expect(item).toMatchObject({ subscription: manualSubscription, seat_quantity: 4, status: "active" });
+});
+
+localTest("提前取消只收尾一次，重复取消 webhook 不产生重复告警或重复版本", async () => {
+  const key = \`early_cancel_\${crypto.randomUUID().slice(0, 8)}\`;
+  const fixture = await seedScopedBillingFixture(key, "business_usd_monthly", 4);
+  await seedChange({
+    subscriptionId: fixture.initial.id,
+    key,
+    clock: fixture.clock,
+    state: "pending",
+    effectiveOffsetMs: 60 * 60_000,
+    oldPlan: "business_usd_monthly",
+    targetPlan: "team_usd_monthly",
+    oldPrice: priceIds.business_usd_monthly,
+    targetPrice: priceIds.team_usd_monthly,
+    oldSeats: 4,
+    targetSeats: 3,
+  });
+  const alerts: OpsAlert[] = [];
+  const worker = new PaddleEventWorker({ getDb: async () => db, alert: async (alert) => { alerts.push(alert); } });
+  while (await worker.runOnce() !== "idle") {}
+  const canceled = providerSubscription({
+    subscriptionId: fixture.initial.id,
+    planCode: "business_usd_monthly",
+    seats: 4,
+    status: "canceled",
+    clock: fixture.clock,
+  });
+  for (let offset = 1_000; offset <= 2_000; offset += 1_000) {
+    await fixture.eventStore("sandbox", {
+      event: {
+        event_id: \`evt_\${crypto.randomUUID()}\`, event_type: "subscription.canceled",
+        occurred_at: asDateTime(new Date(fixture.clock.getTime() + offset)),
+        notification_id: \`ntf_\${crypto.randomUUID()}\`, data: canceled,
+      },
+      state: { kind: "subscription", data: canceled },
+    } as unknown as PaddleEvent);
+    expect(await worker.runOnce()).toBe("processed");
+  }
+  const [item] = await db.query<[{ revision?: number; status?: string } | undefined]>(\`
+    SELECT revision, status FROM quota_subscription_item
+      WHERE active_workspace = $workspace LIMIT 1;
+  \`, { workspace: fixture.ids.workspace }).collect();
+  expect(item?.status).toBe("ended");
+  expect(item?.revision).toBe(2);
+  expect(alerts).toHaveLength(0);
+});
+
+localTest("effective projection 遇到 canceled 不写入目标套餐", async () => {
+  const key = \`canceled_projection_\${crypto.randomUUID().slice(0, 8)}\`;
+  const fixture = await seedScopedBillingFixture(key, "business_usd_monthly", 4);
+  await seedChange({
+    subscriptionId: fixture.initial.id,
+    key,
+    clock: fixture.clock,
+    state: "applied",
+    effectiveOffsetMs: -60_000,
+    oldPlan: "business_usd_monthly",
+    targetPlan: "team_usd_monthly",
+    oldPrice: priceIds.business_usd_monthly,
+    targetPrice: priceIds.team_usd_monthly,
+    oldSeats: 4,
+    targetSeats: 3,
+  });
+  const canceled = providerSubscription({
+    subscriptionId: fixture.initial.id,
+    planCode: "business_usd_monthly",
+    seats: 4,
+    status: "canceled",
+    clock: fixture.clock,
+  });
+  await fixture.eventStore("sandbox", {
+    event: {
+      event_id: \`evt_\${crypto.randomUUID()}\`, event_type: "subscription.canceled",
+      occurred_at: asDateTime(new Date(fixture.clock.getTime() + 1_000)),
+      notification_id: \`ntf_\${crypto.randomUUID()}\`, data: canceled,
+    },
+    state: { kind: "subscription", data: canceled },
+  } as unknown as PaddleEvent);
+  await drainPaddleEvents();
+  const billing = new RecordId("billing_subscription", ["sandbox", fixture.initial.id]);
+  const plan = new RecordId("quota_plan_revision", MAX_V4_REVISION_KEY);
+  await db.query(\`RETURN fn::project_paddle_period_end_due($billing, $plan);\`, { billing, plan }).collect();
+  const [target] = await db.query<[{ id?: RecordId; status?: string } | undefined]>(\`
+    SELECT id, status FROM quota_subscription_item
+      WHERE active_workspace = $workspace
+        AND product_plan_revision.plan.plan_key = "hosted_team";
+  \`, { workspace: fixture.ids.workspace }).collect();
+  expect(target).toBeUndefined();
+});
+
+localTest("review_required 不完成权益投影", async () => {
+  const key = \`review_required_\${crypto.randomUUID().slice(0, 8)}\`;
+  const fixture = await seedScopedBillingFixture(key, "business_usd_monthly", 4);
+  const billing = new RecordId("billing_subscription", ["sandbox", fixture.initial.id]);
+  await db.query(\`UPDATE $billing SET customer_id = "ctm_wrong_customer";\`, { billing }).collect();
+  const plan = new RecordId("quota_plan_revision", MAX_V4_REVISION_KEY);
+  const [result] = await db.query<[string]>(\`RETURN fn::project_paddle_quota($billing, $plan, false);\`, { billing, plan }).collect();
+  expect(result).toBe("review_required");
+  const [stored] = await db.query<[{ quota_state?: string } | undefined]>(
+    "SELECT quota_state FROM ONLY $billing;", { billing },
+  ).collect();
+  expect(stored?.quota_state).not.toBe("claimed");
+});
