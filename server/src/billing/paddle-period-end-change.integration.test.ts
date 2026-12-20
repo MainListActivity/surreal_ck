@@ -12,6 +12,7 @@ import {
 import { recurringHostedPrices } from "./paddle-live-payment";
 import { PaddleEventWorker } from "./paddle-event-worker";
 import { createSandboxSubscriptionChanges } from "./paddle-subscription-change";
+import { authorizeSandboxSubscriptionChange } from "./paddle-subscription-change-scope";
 import type { PaddleFetcher } from "./paddle-api";
 import type { OpsAlert } from "../ops-alert/ops-alert";
 
@@ -471,10 +472,10 @@ localTest("applied 到期后没有新 webhook 也会补投影，重复 sweep 不
   `, { workspace: ids.workspace }).collect();
   expect(projected).toMatchObject({ plan: "hosted_team", seats: 3 });
   const firstRevision = projected?.revision;
-  const [marker] = await db.query<[{ effective_projection_at?: DateTime } | undefined]>(
-    "SELECT effective_projection_at FROM ONLY $id;", { id: row.id },
+  const [marker] = await db.query<[DateTime[]]>(
+    "SELECT VALUE effective_projection_at FROM ONLY $id;", { id: row.id },
   ).collect();
-  expect(marker?.effective_projection_at).toBeInstanceOf(DateTime);
+  expect(marker?.[0]).toBeInstanceOf(DateTime);
   const firstAlertCount = alerts.length;
   await runSweep(() => afterEffective, provider, collectAlert);
   expect(alerts).toHaveLength(firstAlertCount);
@@ -596,6 +597,123 @@ localTest("第三次 PATCH 超时且读回失败时，提前到达的目标 webh
   // A failed readback leaves the result unknown: do not project or claim the target.
   expect(afterEffective).toMatchObject({ plan: "hosted_business", seats: 4 });
 });
+localTest("quota item 被其他授权来源取代时，期末行只收尾为 canceled，第二次 sweep 不再处理或告警", async () => {
+  const key = `superseded_owner_${crypto.randomUUID().slice(0, 8)}`;
+  const fixture = await seedScopedBillingFixture(key, "business_usd_monthly", 4);
+  const row = await seedChange({
+    subscriptionId: fixture.initial.id,
+    key,
+    clock: fixture.clock,
+    state: "applied",
+    effectiveOffsetMs: -60_000,
+    oldPlan: "business_usd_monthly",
+    targetPlan: "team_usd_monthly",
+    oldPrice: priceIds.business_usd_monthly,
+    targetPrice: priceIds.team_usd_monthly,
+    oldSeats: 4,
+    targetSeats: 3,
+  });
+  const replacement = new RecordId("quota_subscription", ["manual", key]);
+  await db.query(`
+    CREATE $replacement CONTENT {
+      billing_account: $account, source: "manual", status: "active",
+      revision: 1, provider: "manual", provider_customer_id: NONE,
+      provider_subscription_id: NONE, correlation_id: $correlation
+    };
+    UPDATE quota_subscription_item SET subscription = $replacement
+      WHERE active_workspace = $workspace AND status = "active";
+  `, {
+    replacement,
+    account: fixture.ids.billingAccount,
+    workspace: fixture.ids.workspace,
+    correlation: `manual:${key}`,
+  }).collect();
+
+  const alerts: OpsAlert[] = [];
+  const alert = async (item: OpsAlert) => { alerts.push(item); };
+  const provider = providerFetcher(providerSubscription({
+    subscriptionId: fixture.initial.id,
+    customerId: fixture.initial.customer_id,
+    planCode: "business_usd_monthly",
+    seats: 4,
+    clock: fixture.clock,
+  }));
+  const first = await runSweep(() => new Date(), provider.fetcher, alert);
+  const [closed] = await db.query<[{ state?: string; last_error?: string } | undefined]>(
+    "SELECT state, last_error FROM ONLY $id;", { id: row.id },
+  ).collect();
+  expect(first.applied).toBe(0);
+  expect(closed).toMatchObject({ state: "canceled", last_error: "provider-entitlement-superseded" });
+  expect(alerts).toHaveLength(0);
+
+  const second = await runSweep(() => new Date(), provider.fetcher, alert);
+  expect(second).toMatchObject({ scanned: 0, applied: 0, failed: 0, missed: 0 });
+  expect(alerts).toHaveLength(0);
+});
+
+localTest("不同管理员 subject 和同 subject 错邮箱都不能越权操作沙盒订阅", async () => {
+  const key = `scope_subject_${crypto.randomUUID().slice(0, 8)}`;
+  const fixture = await seedScopedBillingFixture(key, "business_usd_monthly", 4);
+  const otherSubject = `subject:other_${key}`;
+  const otherEmail = `other_${key}@qa.maplayer.top`;
+  await db.query(`
+    CREATE $index CONTENT {
+      workspace: $workspace, subject: $subject, email: $email, db_name: $database,
+      role: "admin", disabled_at: NONE
+    };
+  `, {
+    index: new StringRecordId(`user_workspace_index:${key}_other`),
+    workspace: fixture.ids.workspace,
+    subject: otherSubject,
+    email: otherEmail,
+    database: fixture.ids.database,
+  }).collect();
+  await fixture.workspaceSession.query(
+    "CREATE user CONTENT { subject: $subject, kind: \"human\", is_admin: true, disabled_at: NONE };",
+    { subject: otherSubject },
+  ).collect();
+
+  let providerCalls = 0;
+  const fetcher: PaddleFetcher = async () => {
+    providerCalls += 1;
+    throw new Error("provider must not be called after scope denial");
+  };
+  const signal = new AbortController().signal;
+  const baseConfig = {
+    PADDLE_ENVIRONMENT: "sandbox" as const,
+    PADDLE_API_KEY: "pdl_sdbx_apikey_fixture",
+    TEST_KIT_PROTECTED_EMAILS: [] as string[],
+  };
+  const otherService = createSandboxSubscriptionChanges({
+    config: { ...baseConfig, PADDLE_SANDBOX_CHANGE_QA_SCOPE: `${otherSubject}:${key}` },
+    fetcher,
+    getDb: async (database: string) => database === fixture.ids.database
+      ? fixture.workspaceSession
+      : db,
+  });
+  await expect(otherService.preview(
+    key,
+    { subject: otherSubject, email: otherEmail, raw: { email_verified: true }, rawToken: "fixture" },
+    { kind: "seats", seats: 5 },
+    signal,
+  )).rejects.toMatchObject({ status: 403, code: "paddle-change-forbidden" });
+
+  const wrongEmailService = createSandboxSubscriptionChanges({
+    config: { ...baseConfig, PADDLE_SANDBOX_CHANGE_QA_SCOPE: `${fixture.subject}:${key}` },
+    fetcher,
+    getDb: async (database: string) => database === fixture.ids.database
+      ? fixture.workspaceSession
+      : db,
+  });
+  await expect(wrongEmailService.preview(
+    key,
+    { subject: fixture.subject, email: `spoofed_${key}@qa.maplayer.top`, raw: { email_verified: true }, rawToken: "fixture" },
+    { kind: "seats", seats: 5 },
+    signal,
+  )).rejects.toMatchObject({ status: 403, code: "paddle-change-forbidden" });
+  expect(providerCalls).toBe(0);
+});
+
 // Quality-gate marker: real-fork coverage is opt-in via RUN_LOCAL_SURREALDB_TESTS=1.
 
 
