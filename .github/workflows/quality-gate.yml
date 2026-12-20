@@ -408,7 +408,7 @@ jobs:
   fork-integration:
     name: Company fork integration tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 35
     needs: pre
     if: needs.pre.outputs.docs_only != 'true'
     permissions:
@@ -564,6 +564,13 @@ jobs:
           RUN_LOCAL_SURREALDB_QUOTA_LIFECYCLE_TESTS=1 \
             pnpm --filter @surreal-ck/server exec bun test ./src/quota/subscription-lifecycle.integration.test.ts \
             --preload ./test/setup-env.ts --timeout 60000
+          # 测试主体与法律保留期清理真库回归（自起内存库，复用已导出的 RUN_LOCAL_SURREALDB_TEST_SUBJECT_TESTS=1）。
+          pnpm --filter @surreal-ck/server exec bun test ./src/test-subjects/reaper.integration.test.ts \
+            --preload ./test/setup-env.ts --timeout 60000
+          # 配额控制面 worker 存活性与看门狗真库回归（自起 rocksdb 引擎并验证重启恢复与心跳落库）。
+          RUN_LOCAL_SURREALDB_QUOTA_LIFECYCLE_TESTS=1 \
+            pnpm --filter @surreal-ck/server exec bun test ./src/quota/worker-liveness.integration.test.ts \
+            --preload ./test/setup-env.ts --timeout 240000
 
       - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
         with:
