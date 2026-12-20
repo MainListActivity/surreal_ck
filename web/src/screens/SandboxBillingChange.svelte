@@ -132,8 +132,10 @@
     catch (error) {
       if (controller.signal.aborted) return;
       if (error instanceof SandboxBillingIssue && error.code === "paddle-change-pending") declinedOrPending = "unknown";
-      else if (error instanceof SandboxBillingIssue && error.code === "paddle-change-period-end-pending") periodEndErrorCode = error.code;
-      else uiError = "quoteFailed";
+      else if (error instanceof SandboxBillingIssue && (error.code === "paddle-change-period-end-pending" || error.code === "paddle-change-immediate-pending")) {
+        periodEndErrorCode = error.code;
+        void refreshPeriodEnd();
+      } else uiError = "quoteFailed";
     } finally { loading = false; }
   }
 
@@ -276,7 +278,7 @@
             <div class="period-end-confirm" role="group" aria-label={copy.periodEnd.title}>
               <p>{copy.periodEnd.confirm}</p>
               <p>{copy.periodEnd.target}：
-                {#if periodEndDraft.kind === "plan"}{copy.plans.business_usd_monthly} → {copy.plans.team_usd_monthly}
+                {#if periodEndDraft.kind === "plan"}{copy.plans.business_usd_monthly} → {copy.plans.team_usd_monthly} · {current?.seats ?? copy.unavailable} {copy.seats}
                 {:else}{periodEndDraft.seats} {copy.seats}{/if}
               </p>
               <p>{copy.periodEnd.confirmCancelRule}</p>
@@ -301,7 +303,7 @@
               <dt>{copy.periodEnd.cancelDeadlineAt}</dt><dd>{formatDate(periodEndChange.cancelDeadlineAt)}</dd>
             </dl>
             {#if periodEndChange.cancelable}
-              <button type="button" class="change-button" onclick={cancelPeriodEnd} disabled={periodEndLoading}>{copy.periodEnd.cancel}</button>
+              <button type="button" class="change-button" onclick={cancelPeriodEnd} disabled={periodEndLoading || !periodEndAvailability.canCancel}>{copy.periodEnd.cancel}</button>
             {/if}
           {:else}
             {#if periodEndChange?.state === "canceled"}<p role="status">{copy.periodEnd.canceled}</p>{/if}
