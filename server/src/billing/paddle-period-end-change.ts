@@ -7,6 +7,7 @@ import { toIsoDateTimeString } from "../db/surreal-values";
 import { sendCompanyOpsAlert, type OpsAlert } from "../ops-alert/ops-alert";
 import { env, type ServerEnv } from "../env";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
+import { MAX_V4_REVISION_KEY } from "../db/quota-plan-rules";
 import { authorizeSandboxSubscriptionChange } from "./paddle-subscription-change-scope";
 import { sandboxChangeConfigured } from "./paddle-subscription-change";
 import { sandboxChangeRequest } from "./paddle-subscription-change-plan";
@@ -29,6 +30,7 @@ export const PERIOD_END_PROVIDER_SAFETY_MS = 30 * 60 * 1_000;
 const MAX_ATTEMPTS = 3;
 const RETRY_MS = [60_000, 5 * 60_000, 15 * 60_000] as const;
 const LOOP_MS = 5 * 60_000;
+export const EXECUTING_TIMEOUT_MS = 10 * 60_000;
 const noPending = () => new HttpError(409, "paddle-change-no-pending", "没有可撤回的期末变更。");
 
 export function periodEndExecutionWindow(effectiveAt: Date, now: Date) {
@@ -100,6 +102,8 @@ type Pending = {
   next_attempt_at?: DateTime;
   last_error?: string;
   provider_applied_at?: DateTime;
+  updated_at?: DateTime;
+  effective_projection_at?: DateTime;
 };
 
 function targetMatches(snapshot: SandboxPaddleSnapshot, pending: Pending) {
@@ -131,27 +135,36 @@ export async function schedulePaddlePeriodEndChange(
   pending: Omit<Pending, "id" | "state" | "attempts">,
 ) {
   const id = changeId(pending.subscription_id);
-  const result = await retryAtomicConflict(() => db.query<[boolean]>(`
-    BEGIN TRANSACTION;
-    LET $old = SELECT * FROM ONLY $id;
-    IF $old != NONE AND ($old.workspace != $workspace OR $old.subject != $subject OR $old.customer_id != $customer_id) {
-      RETURN false;
-    };
-    IF $old != NONE AND $old.state = "applied" AND $old.effective_at > time::now() {
-      RETURN false;
-    };
-    UPSERT $id CONTENT {
-      subscription_id: $subscription_id, environment: $environment, workspace: $workspace, subject: $subject,
-      customer_id: $customer_id, verified_email: $verified_email, old_plan: $old_plan, old_price: $old_price, old_seats: $old_seats,
-      target_plan: $target_plan, target_price: $target_price, target_seats: $target_seats,
-      effective_at: $effective_at, execute_at: $execute_at, cancel_deadline_at: $cancel_deadline_at,
-      requested_by: $requested_by, state: "pending", attempts: 0,
-      next_attempt_at: NONE, last_attempt_at: NONE, applied_at: NONE, provider_applied_at: NONE, canceled_at: NONE,
-      last_error: NONE, created_at: ($old.created_at ?? time::now()), updated_at: time::now()
-    } RETURN NONE;
-    COMMIT TRANSACTION;
-    RETURN true;
-  `, { id, ...pending, workspace: pending.workspace, subject: pending.subject, customer_id: pending.customer_id }), undefined, 3);
+  let result;
+  try {
+    result = await retryAtomicConflict(() => db.query<[boolean]>(`
+      BEGIN TRANSACTION;
+      LET $old = SELECT * FROM ONLY $id;
+      IF $old != NONE AND ($old.workspace != $workspace OR $old.subject != $subject OR $old.customer_id != $customer_id) {
+        THROW "paddle-period-end-change-conflict";
+      };
+      -- Once the provider call has been claimed, a new booking must not overwrite
+      -- the in-flight row (RETURN false is not a transaction abort on all fork versions).
+      IF $old != NONE AND $old.state INSIDE ["executing", "applied"] {
+        THROW "paddle-period-end-change-conflict";
+      };
+      UPSERT $id CONTENT {
+        subscription_id: $subscription_id, environment: $environment, workspace: $workspace, subject: $subject,
+        customer_id: $customer_id, verified_email: $verified_email, old_plan: $old_plan, old_price: $old_price, old_seats: $old_seats,
+        target_plan: $target_plan, target_price: $target_price, target_seats: $target_seats,
+        effective_at: $effective_at, execute_at: $execute_at, cancel_deadline_at: $cancel_deadline_at,
+        requested_by: $requested_by, state: "pending", attempts: 0,
+        next_attempt_at: NONE, last_attempt_at: NONE, applied_at: NONE, provider_applied_at: NONE, canceled_at: NONE,
+        last_error: NONE, effective_projection_at: NONE,
+        created_at: ($old.created_at ?? time::now()), updated_at: time::now()
+      } RETURN NONE;
+      COMMIT TRANSACTION;
+      RETURN true;
+    `, { id, ...pending, workspace: pending.workspace, subject: pending.subject, customer_id: pending.customer_id }), undefined, 3);
+  } catch (error) {
+    if (String(error).includes("paddle-period-end-change-conflict")) return false;
+    throw error;
+  }
   return result.includes(true);
 }
 
@@ -315,16 +328,144 @@ export async function runPaddlePeriodEndChangeSweep({
   config: { environment?: PaddleEnvironment; apiKey?: string }; getDb?: () => Promise<System>; fetcher?: PaddleFetcher;
   now?: () => Date; alert?: (alert: OpsAlert) => Promise<void>;
 }) {
-  if (config.environment !== "sandbox" || !config.apiKey?.startsWith("pdl_sdbx_apikey_")) return { scanned: 0, applied: 0, failed: 0, missed: 0 };
+  if (config.environment !== "sandbox" || !config.apiKey?.startsWith("pdl_sdbx_apikey_")) {
+    return { scanned: 0, applied: 0, failed: 0, missed: 0 };
+  }
   const db = await getDb();
   const clock = now();
+  const client = createSandboxSubscriptionClient({ environment: config.environment, apiKey: config.apiKey, fetcher });
+  let missed = 0;
+  let applied = 0;
+  let failed = 0;
+
+  const retryAt = (attempts: number) => new DateTime(now().getTime()
+    + RETRY_MS[Math.min(Math.max(attempts - 1, 0), RETRY_MS.length - 1)]!);
+
+  const providerState = async (row: Pending) => {
+    const provider: SandboxPaddleScope = {
+      subId: row.subscription_id, customerId: row.customer_id, verifiedQaEmail: row.verified_email,
+      now: clock, signal: AbortSignal.timeout(20_000),
+    };
+    const current = await client.read(provider);
+    return { provider, current,
+      target: targetMatches(current, row), old: oldMatches(current, row) };
+  };
+
+  const reprojectWhenEffective = async (row: Pending) => {
+    await db.query(`
+      LET $billing = SELECT VALUE id FROM ONLY billing_subscription
+        WHERE subscription_id = $subscription_id LIMIT 1;
+      IF $billing != [] {
+        LET $plan = type::record("quota_plan_revision", $plan_key);
+        fn::project_paddle_period_end_due($billing[0], $plan);
+      };
+      RETURN NONE;
+    `, { subscription_id: row.subscription_id, plan_key: MAX_V4_REVISION_KEY }).collect();
+    await db.query(`
+      UPDATE $id SET effective_projection_at = time::now(), updated_at = time::now()
+        WHERE state = "applied" AND effective_at <= $now;
+    `, { id: row.id, now: clock }).collect();
+  };
+
+  const markRetryOrFailure = async (row: Pending, reason: string) => {
+    if (row.attempts >= MAX_ATTEMPTS) {
+      const [marked] = await db.query<[RecordId[]]>(`
+        UPDATE $id SET state = "failed", last_error = $error, updated_at = time::now()
+          WHERE state = "executing" RETURN VALUE id;
+      `, { id: row.id, error: reason }).collect();
+      if (marked?.length) {
+        failed++;
+        await alertFailure(alert, row, reason);
+      }
+      return;
+    }
+    try {
+      await db.query(`
+        UPDATE $id SET state = "retryable", next_attempt_at = $next, last_error = $error, updated_at = time::now()
+          WHERE state = "executing";
+      `, { id: row.id, next: retryAt(row.attempts), error: reason }).collect();
+    } catch {
+      // Keep executing for the recovery pass; a later tick will read Paddle first.
+      await alertFailure(alert, row, "retry-state-write-failed", "critical");
+    }
+  };
+
+  const recoverExecuting = async (row: Pending) => {
+    try {
+      const observed = await providerState(row);
+      if (observed.target) {
+        const [stored] = await db.query<[RecordId[]]>(`
+          UPDATE $id SET state = "applied", applied_at = (applied_at ?? time::now()),
+            provider_applied_at = (provider_applied_at ?? time::now()), last_error = NONE, updated_at = time::now()
+            WHERE state = "executing" RETURN VALUE id;
+        `, { id: row.id }).collect();
+        if (stored?.length) {
+          applied++;
+          if (row.effective_at && millis(row.effective_at) <= clock.getTime()) {
+            await reprojectWhenEffective(row);
+          }
+        }
+        return;
+      }
+      if (observed.old) {
+        if (millis(row.cancel_deadline_at) <= clock.getTime() || millis(row.effective_at) <= clock.getTime()) {
+          const [marked] = await db.query<[RecordId[]]>(`
+            UPDATE $id SET state = "missed", last_error = "execution-window-missed", updated_at = time::now()
+              WHERE state = "executing" RETURN VALUE id;
+          `, { id: row.id }).collect();
+          if (marked?.length) {
+            missed++;
+            await alertFailure(alert, row, "execution-window-missed");
+          }
+        } else {
+          await markRetryOrFailure(row, "provider-still-old");
+        }
+        return;
+      }
+      await markRetryOrFailure(row, "provider-state-mismatch");
+    } catch {
+      // Do not guess after an unknown provider result. Keep executing and let the
+      // next recovery tick read Paddle again, while emitting a deduplicated alert.
+      await alertFailure(alert, row, "executing-recovery-read-failed", "critical");
+    }
+  };
+
+  // Reconcile an interrupted provider call before claiming new rows. This also
+  // handles rows whose deadline passed while the process was down.
+  const staleAt = new Date(clock.getTime() - EXECUTING_TIMEOUT_MS);
+  const [executing] = await db.query<[Pending[]]>(`
+    SELECT * FROM paddle_period_end_change
+      WHERE state = "executing"
+        AND (updated_at <= $stale OR cancel_deadline_at <= $now OR effective_at <= $now);
+  `, { stale: staleAt, now: clock }).collect();
+  for (const row of executing ?? []) await recoverExecuting(row);
+
+  // Once effective_at is reached, do not depend on a second Paddle webhook:
+  // reproject the already-verified provider state from the current snapshot.
+  const [dueApplied] = await db.query<[Pending[]]>(`
+    SELECT * FROM paddle_period_end_change
+      WHERE state = "applied" AND effective_at <= $now AND effective_projection_at = NONE;
+  `, { now: clock }).collect();
+  for (const row of dueApplied ?? []) {
+    try {
+      await reprojectWhenEffective(row);
+    } catch {
+      await alertFailure(alert, row, "effective-reprojection-failed", "critical");
+    }
+  }
+
+  // Include executing in the missed query. Any such row is reconciled above
+  // (provider read first); rows that remain unknown are intentionally retained.
   const [expired] = await db.query<[Pending[]]>(`
     SELECT * FROM paddle_period_end_change
-      WHERE state INSIDE ["pending", "retryable"]
+      WHERE state INSIDE ["pending", "retryable", "executing"]
         AND (cancel_deadline_at <= $now OR effective_at <= $now);
   `, { now: clock }).collect();
-  let missed = 0;
   for (const row of expired ?? []) {
+    if (row.state === "executing") {
+      await recoverExecuting(row);
+      continue;
+    }
     const [marked] = await db.query<[RecordId[]]>(`
       UPDATE $id SET state = "missed", last_error = "execution-window-missed", updated_at = time::now()
         WHERE state INSIDE ["pending", "retryable"]
@@ -336,13 +477,14 @@ export async function runPaddlePeriodEndChangeSweep({
       await alertFailure(alert, row, "execution-window-missed");
     }
   }
+
   const [rows] = await db.query<[Pending[]]>(`
     SELECT * FROM paddle_period_end_change
       WHERE state INSIDE ["pending", "retryable"] AND execute_at <= $now AND cancel_deadline_at > $now
         AND (next_attempt_at = NONE OR next_attempt_at <= $now) AND attempts < $max
       LIMIT 20;
   `, { now: clock, max: MAX_ATTEMPTS }).collect();
-  let applied = 0, failed = 0;
+
   for (const row of rows ?? []) {
     const [claimed] = await db.query<[Pending[]]>(`
       UPDATE $id SET state = "executing", attempts = attempts + 1,
@@ -351,65 +493,72 @@ export async function runPaddlePeriodEndChangeSweep({
           AND (next_attempt_at = NONE OR next_attempt_at <= $now) AND attempts < $max
       RETURN AFTER;
     `, { id: row.id, max: MAX_ATTEMPTS, now: clock }).collect();
-    if (!claimed?.[0]) continue;
+    const active = claimed?.[0];
+    if (!active) continue;
+
     let outcome: ApplyOutcome = "unknown";
     let reason = "provider-not-verified";
     try {
-      const provider: SandboxPaddleScope = {
-        subId: row.subscription_id, customerId: row.customer_id, verifiedQaEmail: row.verified_email,
-        now: clock, signal: AbortSignal.timeout(20_000),
-      };
-      const client = createSandboxSubscriptionClient({ environment: config.environment, apiKey: config.apiKey, fetcher });
-      const current = await client.read(provider);
-      if (targetMatches(current, row)) {
+      // Recheck current membership before every provider PATCH; a new member
+      // must never be silently pushed below the scheduled seat count.
+      const members = await countActiveMembers(db, active.workspace);
+      if (members > active.target_seats) {
+        await db.query(`
+          UPDATE $id SET state = "failed", last_error = "members-exceed-target", updated_at = time::now()
+            WHERE state = "executing";
+        `, { id: active.id }).collect();
+        await alertFailure(alert, active, "members-exceed-target");
+        failed++;
+        continue;
+      }
+      const observed = await providerState(active);
+      if (observed.target) {
         outcome = "accepted";
-      } else if (oldMatches(current, row)) {
-        outcome = await client.applyPeriodEnd(provider, current, {
-          planCode: row.target_plan, priceId: row.target_price, seats: row.target_seats, proration: "do_not_bill",
+        reason = "provider-already-target";
+      } else if (observed.old) {
+        outcome = await client.applyPeriodEnd(observed.provider, observed.current, {
+          planCode: active.target_plan, priceId: active.target_price, seats: active.target_seats, proration: "do_not_bill",
         });
         reason = outcome === "accepted" ? "applied" : "provider-apply-" + outcome;
         if (outcome === "accepted") {
-          const after = await client.read(provider);
-          if (!targetMatches(after, row)) {
+          const after = await client.read(observed.provider);
+          if (!targetMatches(after, active)) {
             outcome = "unknown";
             reason = "provider-readback-mismatch";
           }
         } else if (outcome === "unknown") {
-          const after = await client.read(provider);
-          if (targetMatches(after, row)) {
+          const after = await client.read(observed.provider);
+          if (targetMatches(after, active)) {
             outcome = "accepted";
             reason = "readback-target";
           }
         }
       } else {
-        outcome = "unknown";
         reason = "provider-state-mismatch";
       }
     } catch (error) {
       outcome = "unknown";
       reason = dueError(error);
     }
-    const next = now();
+
     if (outcome === "accepted") {
-      await db.query(`
-        UPDATE $id SET state = "applied", applied_at = time::now(), provider_applied_at = time::now(),
-          updated_at = time::now(), last_error = NONE WHERE state = "executing";
-      `, { id: row.id }).catch(() => undefined);
-      applied++;
+      try {
+        const [stored] = await db.query<[RecordId[]]>(`
+          UPDATE $id SET state = "applied", applied_at = time::now(), provider_applied_at = time::now(),
+            updated_at = time::now(), last_error = NONE WHERE state = "executing" RETURN VALUE id;
+        `, { id: active.id }).collect();
+        if (stored?.length) {
+          applied++;
+          if (millis(active.effective_at) <= clock.getTime()) await reprojectWhenEffective(active);
+        }
+      } catch {
+        // The row stays executing and will be recovered by reading Paddle first.
+        await alertFailure(alert, active, "applied-state-write-failed", "critical");
+      }
       continue;
     }
-    if (row.attempts >= MAX_ATTEMPTS) {
-      await db.query(`
-        UPDATE $id SET state = "failed", last_error = $error, updated_at = time::now() WHERE state = "executing";
-      `, { id: row.id, error: reason }).catch(() => undefined);
-      await alertFailure(alert, row, reason);
-      failed++;
-    } else {
-      await db.query(`
-        UPDATE $id SET state = "retryable", next_attempt_at = $next, last_error = $error, updated_at = time::now()
-          WHERE state = "executing";
-      `, { id: row.id, next: new DateTime(next.getTime() + RETRY_MS[Math.min(row.attempts - 1, RETRY_MS.length - 1)]), error: reason }).catch(() => undefined);
-    }
+
+    await markRetryOrFailure(active, reason);
   }
   return { scanned: rows?.length ?? 0, applied, failed, missed };
 }
