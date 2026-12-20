@@ -647,7 +647,7 @@ async function drainPaddleEvents(alert: (item: OpsAlert) => Promise<void> = asyn
 localTest("只减席预约期间的加席 webhook 立即生效，不被目标减席延迟条件吞掉", async () => {
   const key = `seat_add_during_pending_${crypto.randomUUID().slice(0, 8)}`;
   const fixture = await seedScopedBillingFixture(key, "business_usd_monthly", 4);
-  const pending = await seedChange({
+  await seedChange({
     subscriptionId: fixture.initial.id,
     key,
     clock: fixture.clock,
