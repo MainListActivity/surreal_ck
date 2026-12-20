@@ -238,15 +238,17 @@ async function countActiveMembers(system: System, workspace: RecordId) {
 async function rejectIfImmediateChangeInFlight(system: System, scope: {
   subscriptionId: string; workspace: RecordId; subject: string; customerId: string;
 }) {
+  // Immediate and period-end changes share one subscription-level provider
+  // state. Do not let a caller/subject filter hide an in-flight immediate
+  // attempt belonging to the same subscription.
   const [row] = await system.query<[{ state?: string } | undefined]>(
     `SELECT state FROM ONLY $id
-      WHERE workspace = $workspace AND subject = $subject AND customer_id = $customerId
-        AND state INSIDE ["dispatching", "accepted", "unknown"];`,
-    { id: new RecordId("paddle_sandbox_change_attempt", scope.subscriptionId), workspace: scope.workspace,
-      subject: scope.subject, customerId: scope.customerId },
+      WHERE state INSIDE ["dispatching", "accepted", "unknown"];`,
+    { id: new RecordId("paddle_sandbox_change_attempt", scope.subscriptionId) },
   ).collect();
   if (row) throw new HttpError(409, "paddle-change-immediate-pending", "立即套餐或席位变更正在核对，请先完成或等待结果。");
 }
+
 
 export function createPaddlePeriodEndChanges({
   config = env, getDb = getRootDatabaseSession, fetcher, now = () => new Date(),
