@@ -24,7 +24,7 @@ declare global {
   }
 }
 
-const checkoutError = "Checkout could not be opened. Please try again or request early access.";
+const checkoutError = "Checkout could not be opened. Please try again or request early access.";\n\nexport function paymentCompleteMessage(language: string): string {\n  return language.toLowerCase().startsWith("zh")\n    ? "付款已完成，正在开通，通常很快完成。请回工作区设置查看开通状态。过一段时间仍未开通，请联系支持。不要重复付款。"\n    : "Payment complete. Activation is in progress and usually completes soon. Return to workspace settings to check activation. If it still has not activated after some time, contact support. Do not pay again.";\n}\n\nfunction currentPaymentCompleteMessage(): string {\n  return paymentCompleteMessage(document.documentElement.lang);\n}
 
 function loadPaddle(token: string, onEvent: (name: string) => void, settings?: OverlaySettings): Promise<PaddleV2> {
   return new Promise((resolve, reject) => {
@@ -89,7 +89,7 @@ function wirePaymentLink(transactionId: string) {
           if (name === "checkout.error") showError();
           if (name === "checkout.completed") {
             paid = true;
-            status.textContent = "付款完成。";
+            status.textContent = currentPaymentCompleteMessage();
             update();
           }
         }, settings);
@@ -179,7 +179,7 @@ export function wirePaddleCheckout() {
     if (name === "checkout.error") showError();
     if (workspaceCheckout && name === "checkout.completed") {
       completed = true;
-      showWorkspaceStatus("Payment complete. Return to workspace settings to check activation.");
+      showWorkspaceStatus(currentPaymentCompleteMessage());
       updateButtons();
     }
   };
