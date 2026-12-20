@@ -102,11 +102,13 @@ export async function confirmSandboxBillingChange(slug: string, signal: AbortSig
 export type SandboxPeriodEndState = "pending" | "executing" | "retryable" | "applied" | "canceled" | "failed" | "missed" | null;
 export type SandboxPeriodEndChange = {
   state: SandboxPeriodEndState;
+  inFlight: boolean;
   targetPlan: string | null;
   targetSeats: number | null;
   effectiveAt: string | null;
   executeAt: string | null;
   cancelDeadlineAt: string | null;
+  effectiveProjectionAt: string | null;
   providerAppliedAt: string | null;
   cancelable: boolean;
 };
