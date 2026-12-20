@@ -157,4 +157,18 @@ describe("外部债权人门户填报", () => {
     expect(panel).toContain("{portalCaseCopy.lateFee}");
     expect(panel).toContain("objection.receiptNo ?? claimObjectionReceiptNo(objection.id)");
   });
+
+  test("第 56 条未缴说明办理方式，第 59 条转让与身份必填提示", () => {
+    const source = compact(screen);
+    const panel = compact(read("../components/ClaimsPortalCasePanel.svelte"));
+    const meeting = compact(read("../features/meeting/RosterMeetingScreen.svelte"));
+    expect(source).toContain("portalCopy.lateFeePaymentMethod");
+    expect(source).toContain("portalCopy.lateFeeContactManager");
+    expect(source).not.toContain("lateFeePaymentMethod} {activeStatus?.supplementFeeStandard");
+    expect(source).toContain('data-claim-identity="name"');
+    expect(source).toContain('data-claim-identity="code"');
+    expect(source.match(/class="required-mark"/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(panel).toContain("portalCaseCopy.transferMarker");
+    expect(meeting).toContain("class=\"required-mark\"");
+  });
 });
