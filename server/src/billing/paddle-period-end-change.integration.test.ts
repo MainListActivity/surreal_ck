@@ -472,7 +472,8 @@ localTest("applied 到期后没有新 webhook 也会补投影，重复 sweep 不
   const [storedRows] = await db.query<[{ effective_projection_at?: DateTime }[]]>(
     "SELECT effective_projection_at FROM ONLY $id;", { id: row.id },
   ).collect();
-  expect(storedRows?.[0]?.effective_projection_at).toBeInstanceOf(DateTime);
+  const marker = Array.isArray(storedRows) ? storedRows[0] : storedRows;
+  expect(marker?.effective_projection_at).toBeInstanceOf(DateTime);
   await runSweep(() => afterEffective, provider);
   const [repeat] = await db.query<[{ plan?: string; seats?: number; revision?: number } | undefined]>(`
     SELECT VALUE { plan: product_plan_revision.plan.plan_key, seats: seat_quantity, revision: revision } FROM ONLY quota_subscription_item
@@ -647,6 +648,21 @@ async function seedScopedBillingFixture(key: string, planCode: keyof typeof pric
     actorSubject: subject,
     subscriptionId: initial.id,
   })).toBe("claimed");
+  // Keep the scoped test fixture explicit about the same claim fields the portal
+  // authorization reads. This is fixture setup only; production claim code is
+  // exercised by the call above.
+  const billing = new RecordId("billing_subscription", ["sandbox", initial.id]);
+  const quota = new RecordId("quota_subscription", ["paddle", "sandbox", initial.id]);
+  await db.query(`
+    UPDATE $billing MERGE {
+      quota_claim: { workspace: $workspace, billing_account: $billingAccount, customer_id: $customer, claimed_by_subject: $subject },
+      status: "active", hosted_price_code: $plan, hosted_price_id: $price, seat_quantity: $seats, latest_event_id: $eventId
+    };
+    UPDATE $quota MERGE { status: "active", provider: "paddle:sandbox", provider_customer_id: $customer, provider_subscription_id: $subscription };
+  `, {
+    billing, quota, workspace: ids.workspace, billingAccount: ids.billingAccount, customer: initial.customer_id,
+    subject, plan: planCode, price: priceIds[planCode], seats, eventId: initialEvent.event.event_id, subscription: initial.id,
+  }).collect();
   return { ids, subject, email, origin, expiresAt, clock, initial, eventStore, workspaceSession };
 }
 
@@ -846,8 +862,9 @@ localTest("提前取消只收尾一次，重复取消 webhook 不产生重复告
     SELECT revision, status FROM quota_subscription_item
       WHERE active_workspace = $workspace LIMIT 1;
   `, { workspace: fixture.ids.workspace }).collect();
-  expect(items?.[0]?.status).toBe("ended");
-  expect(items?.[0]?.revision).toBe(2);
+  const canceledItem = Array.isArray(items) ? items[0] : items;
+  expect(canceledItem?.status).toBe("ended");
+  expect(canceledItem?.revision).toBe(2);
   expect(alerts).toHaveLength(0);
 });
 
