@@ -352,7 +352,7 @@ export function stageRelease(h: Harness, id: string, opts: StageOpts = {}) {
     mkdirSync(join(payload, "scripts", "deploy"), { recursive: true });
     // 会议发布闸桩：默认无会进行（激活临界点放行）；gateBody 可注入拦阻/未知行为。
     writeFileSync(join(payload, "scripts", "deploy", "meeting-deploy-gate.sh"),
-      opts.gateBody ?? "#!/usr/bin/env bash\nprintf 'active_rooms=0\\n'\n");
+      opts.gateBody ?? "#!/usr/bin/env bash\nprintf 'active_rooms=0\\nactive_p2p_rooms=0\\ngate_state=ok\\n'\n");
     if (opts.runtimeRelease) {
       writeFileSync(join(payload, "server", "runtime-release.json"),
         JSON.stringify({ sha: SHA, deploymentId: "1-1" }));

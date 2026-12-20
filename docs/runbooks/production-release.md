@@ -23,8 +23,8 @@
 
 ## 会议发布闸
 
-- origin 发布在两处清点 LiveKit 上游进行中的会议（`ck-meeting-` 前缀且有参与者的 SFU 房间；纯 Mesh 不在范围内）：发布作业开始时有会则每 60 秒复查、最多延后 25 分钟；激活临界点（停旧进程之前）再验一次，有会或状态未知都中止激活且不改服务。计数证据来自 LiveKit RoomService 实时查询，不依赖应用进程内存或任何快照文件；激活采样到切换之间的几秒残余窗口由会议重连机制兜底。
-- 闸门状态未知（LiveKit 不可达、配置缺失、主机不可达、认证失败、条目无效）一律阻塞：「数不到」不等于「没有会议」。紧急越过只在 `Deploy production` 或 `Deploy origin (manual)` 手动派发时勾选 `meeting_override`，越过事实记入运行日志。
+- `scripts/deploy/meeting-deploy-gate.sh` 同时实时清点两类进行中会议：LiveKit RoomService 的 SFU 房间（`active_rooms`，`ck-meeting-` 前缀且有参与者）与各活跃/归档工作区 SurrealDB 库的直连 P2P Mesh 房间（`active_p2p_rooms`，覆盖 `meeting_v2_room` 与 `native_meeting_room`）。输出仅包含脱敏计数，绝不输出会议名、成员或工作区；任一项查询失败输出「未知」（`*_state=unknown` 与 `gate_state=unknown`），绝不当成 0。
+- **提示 vs 严格拦截**：普通 origin 发布采用 `SO_REUSEPORT` 零停机桥接（不中断 SFU 或直连 P2P 会议），`Deploy origin` 与 `origin-release.sh` 仅输出当前 SFU 与直连 P2P 数量（提示模式，不阻塞普通发布）；仅数据库蓝绿切换（`sck-pre-adopt-verify.sh` 第 14 项、`surrealdb-blue-green.sh switch`）以及需要停服冻结的兼容/钩子发布路径严格要求 SFU 与 P2P 均为 0（「数不到」按未知阻塞）。数据库切换紧急人工确认通过 `SURREAL_BG_MEETING_OVERRIDE=1`，停服发布路径紧急越过通过手动派发勾选 `meeting_override`，越过事实均记入运行日志。
 - 进程重启不再删除 LiveKit 上游房间；遗留空房由 `emptyTimeout` 自然回收，不需要人工清理。
 
 ## 回滚与诊断

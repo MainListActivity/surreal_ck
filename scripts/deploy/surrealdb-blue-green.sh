@@ -55,12 +55,47 @@ drain() {
   http --netrc-file "$netrc" --request "$method" "$endpoint/_internal/drain"
 }
 
+check_cutover_meeting_gate() {
+  if [[ ${SURREAL_BG_MEETING_OVERRIDE:-0} == 1 || ${MEETING_OVERRIDE:-0} == 1 ]]; then
+    printf '警告: 数据库切换会议门禁已由人工确认越过\n' >&2
+    return 0
+  fi
+  local gate="${SURREAL_BG_MEETING_GATE:-}"
+  if [[ -z $gate ]]; then
+    local c
+    for c in /usr/local/sbin/meeting-deploy-gate.sh "$(dirname "$0")/meeting-deploy-gate.sh"; do
+      if [[ -x $c ]]; then
+        gate=$c
+        break
+      fi
+    done
+  fi
+  [[ -n $gate && -r $gate ]] || fail "数据库切换会议门禁不可用（SFU=未知，直连 P2P=未知）；请先核查或设置 SURREAL_BG_MEETING_OVERRIDE=1 人工确认"
+  local out sfu_disp="未知" p2p_disp="未知"
+  out=$(bash "$gate" 2>/dev/null || printf 'sfu_state=unknown\np2p_state=unknown\ngate_state=unknown\n')
+  if ! grep -q '^sfu_state=unknown$' <<<"$out" && [[ "$(grep -cE '^active_rooms=[0-9]+$' <<<"$out" || true)" == 1 ]]; then
+    sfu_disp=$(grep -oE '^active_rooms=[0-9]+$' <<<"$out" | cut -d= -f2)
+  fi
+  if ! grep -q '^p2p_state=unknown$' <<<"$out" && [[ "$(grep -cE '^active_p2p_rooms=[0-9]+$' <<<"$out" || true)" == 1 ]]; then
+    p2p_disp=$(grep -oE '^active_p2p_rooms=[0-9]+$' <<<"$out" | cut -d= -f2)
+  fi
+  if grep -q '^gate_state=unknown$' <<<"$out" || [[ $sfu_disp == "未知" || $p2p_disp == "未知" ]]; then
+    fail "数据库切换被会议门禁拦截：当前会议状态未知（SFU=${sfu_disp}，直连 P2P=${p2p_disp}）；请排查或设置 SURREAL_BG_MEETING_OVERRIDE=1 人工确认"
+  fi
+  if [[ $sfu_disp != 0 || $p2p_disp != 0 ]]; then
+    fail "数据库切换被会议门禁拦截：存在进行中会议（SFU=${sfu_disp}，直连 P2P=${p2p_disp}）；请等待散会或设置 SURREAL_BG_MEETING_OVERRIDE=1 人工确认"
+  fi
+}
+
 active=$(current_color) || fail "Caddy 两个入口的当前颜色无法确认"
 case "$operation" in
   switch|rollback)
     if [[ $active == "$color" ]]; then
       wait_ready
       exit
+    fi
+    if [[ $operation == switch ]]; then
+      check_cutover_meeting_gate
     fi
     systemctl start "$unit"
     if [[ $operation == rollback ]]; then

@@ -1457,15 +1457,37 @@ install_origin_dependencies() {
 # run_release：转发激活主流程，工作进程与前台入口共用。停服、切换、env 写入之前，
 # 上传校验、解包、依赖安装与静态门禁已全部完成；每个可能中断的动作前标记已先落盘。
 
-# 会议发布闸清点：输出严格消费——唯一合法整行 ^active_rooms=[0-9]+$ 才算证据；
-# gate_state=unknown、畸形行、缺行、重复行一律 unknown（返回 1），绝不回退 0。
-meeting_gate_sample() {
-  local gate_script="$release/scripts/deploy/meeting-deploy-gate.sh" gate_output count_lines
-  gate_output=$(ORIGIN_ENV_FILE="$env_file" bash "$gate_script" 2>/dev/null || echo gate_state=unknown)
-  if grep -q '^gate_state=unknown' <<<"$gate_output"; then return 1; fi
-  count_lines=$(grep -cE '^active_rooms=[0-9]+$' <<<"$gate_output" || true)
-  [ "$count_lines" = "1" ] || return 1
-  grep -oE '^active_rooms=[0-9]+$' <<<"$gate_output" | cut -d= -f2
+# 会议发布闸清点：输出严格消费——唯一合法整行 ^active_rooms=[0-9]+$ 与 ^active_p2p_rooms=[0-9]+$
+# 才算对应证据；*_state=unknown、畸形行、缺行、重复行一律记为「未知」，绝不回退 0。
+# 仅提取脱敏数量，设置全局变量 meeting_sfu_count 与 meeting_p2p_count（数字或 "未知"）。
+meeting_gate_sample_counts() {
+  local gate_script="$release/scripts/deploy/meeting-deploy-gate.sh" gate_output sfu_lines p2p_lines
+  gate_output=$(ORIGIN_ENV_FILE="$env_file" bash "$gate_script" 2>/dev/null || printf 'sfu_state=unknown\np2p_state=unknown\ngate_state=unknown\n')
+  meeting_sfu_count="未知"
+  meeting_p2p_count="未知"
+  if ! grep -q '^sfu_state=unknown$' <<<"$gate_output"; then
+    sfu_lines=$(grep -cE '^active_rooms=[0-9]+$' <<<"$gate_output" || true)
+    if [ "$sfu_lines" = "1" ]; then
+      meeting_sfu_count=$(grep -oE '^active_rooms=[0-9]+$' <<<"$gate_output" | cut -d= -f2)
+    fi
+  fi
+  if ! grep -q '^p2p_state=unknown$' <<<"$gate_output"; then
+    p2p_lines=$(grep -cE '^active_p2p_rooms=[0-9]+$' <<<"$gate_output" || true)
+    if [ "$p2p_lines" = "1" ]; then
+      meeting_p2p_count=$(grep -oE '^active_p2p_rooms=[0-9]+$' <<<"$gate_output" | cut -d= -f2)
+    fi
+  fi
+  if grep -q '^gate_state=unknown$' <<<"$gate_output" || [ "$meeting_sfu_count" = "未知" ] || [ "$meeting_p2p_count" = "未知" ]; then
+    return 1
+  fi
+  return 0
+}
+
+# 提示模式（普通零停机 origin 发布）：只输出 SFU 与直连 P2P 数量（失败显示「未知」），不阻塞发布。
+meeting_gate_report() {
+  local label="$1"
+  meeting_gate_sample_counts || true
+  echo "meeting check (advisory) at $label: sfu=${meeting_sfu_count}, p2p=${meeting_p2p_count}"
 }
 
 # 闸拦阻的统一中止：恢复 env（若写过）；stop_bridge 参数要求在桥接已拉起时收干净。
@@ -1484,22 +1506,21 @@ meeting_gate_abort() {
   exit 1
 }
 
-# 一次闸检查；有会或 unknown 都中止。第二查（切换前）传 bridge-cleanup=yes：
-# 桥接已拉起时中止必须收干净桥接，正式服务未被触碰、current 不变。
+# 严格闸检查（仅用于需要停服冻结写入的兼容/钩子路径）：SFU 或直连 P2P 有会或任一未知都中止；
+# 传 bridge-cleanup=yes 时在中止前收干净桥接，正式服务未被触碰、current 不变。
 meeting_gate_check() {
   local label="$1" bridge_cleanup="${2:-no}"
   if [ "${meeting_override:-0}" = "1" ]; then
     echo "meeting gate: overridden by dispatch input"
     return 0
   fi
-  local gate_count
-  if ! gate_count=$(meeting_gate_sample); then
-    meeting_gate_abort "meeting gate state unknown at $label (LiveKit unreachable or unconfigured); no service change" meeting_gate_unknown "$bridge_cleanup"
+  if ! meeting_gate_sample_counts; then
+    meeting_gate_abort "meeting gate state unknown at $label (sfu=${meeting_sfu_count}, p2p=${meeting_p2p_count}); no service change" meeting_gate_unknown "$bridge_cleanup"
   fi
-  if [ "$gate_count" != "0" ]; then
-    meeting_gate_abort "meeting gate: $gate_count active meeting(s) at $label; no service change; retry after meetings end or dispatch with meeting_override" meeting_gate_held "$bridge_cleanup"
+  if [ "$meeting_sfu_count" != "0" ] || [ "$meeting_p2p_count" != "0" ]; then
+    meeting_gate_abort "meeting gate: active meeting(s) at $label (sfu=${meeting_sfu_count}, p2p=${meeting_p2p_count}); no service change; retry after meetings end or dispatch with meeting_override" meeting_gate_held "$bridge_cleanup"
   fi
-  echo "meeting gate: clear at $label"
+  echo "meeting gate: clear at $label (sfu=0, p2p=0)"
 }
 
 run_release() {
@@ -1584,10 +1605,12 @@ run_release() {
     refuse_with_env_restore "feature configuration gate refused $release"
   fi
 
-  # 会议发布闸第一查（兼容分支保护）：必须在任何可能停服的步骤之前——撤销兼容门禁
-  # 在目标缺少过滤时会 systemctl stop 冻结写入，若闸在其后拦阻则服务已停、中止即停机。
-  # 覆盖范围仅 SFU 房间（ck-meeting-），纯 Mesh 不在范围内。
-  meeting_gate_check "pre-freeze checkpoint"
+  # 会议发布闸第一查（仅兼容冻结分支）：目标缺少撤销过滤时会 systemctl stop 冻结写入，
+  # 此时必须严格确认 SFU 与直连 P2P 均无进行中会议（或人工 meeting_override）；
+  # 普通零停机发布不走停服冻结，不在此阻塞。
+  if ! target_has_revocation_filter "$release"; then
+    meeting_gate_check "pre-freeze checkpoint"
+  fi
 
   # 撤销兼容门禁：可能停服冻结写入；拒绝时门禁已拉回服务，这里恢复 env 并以 refused 结束。
   svc_touched=1
@@ -1657,13 +1680,15 @@ run_release() {
   fi
 
 
-  # 会议发布闸第二查（普通分支临界点）：停旧服务/切换前最后一步。第一查到这里的
-  # 几分钟内可能新开会议（bridge 准备、漂移预检、钩子探测），残余窗口按批示压回秒级。
-  # 中止时桥接收干净、正式服务未被触碰、current 不变。
-  # 仅在服务仍活跃时查：兼容分支冻结后信令已断、会议中断已成事实，再拦只会延长停机，
-  # 该分支的保护由停服前的第一查承担。
-  if service_active; then
-    meeting_gate_check "pre-switch checkpoint" yes
+  # 会议发布闸第二查（切换临界点）：
+  # - 若存在需停服的发布钩子（frozen_hook=1），严格要求 SFU 与直连 P2P 均为 0（未知阻塞，可人工越过）；
+  # - 普通零停机发布（SO_REUSEPORT 桥接已健康）仅提示 SFU 与直连 P2P 数量，不阻断发布。
+  if [ "$frozen_hook" = 1 ]; then
+    if service_active; then
+      meeting_gate_check "pre-switch checkpoint" yes
+    fi
+  else
+    meeting_gate_report "pre-switch checkpoint"
   fi
 
   if [ "$frozen_hook" = 1 ]; then

@@ -192,7 +192,7 @@ function stageRelease(h: Harness, id: string, opts: StageOpts = {}) {
     // 会议发布闸桩：默认无会进行（激活临界点放行）；extraFiles 可注入拦阻/未知行为覆盖。
     mkdirSync(join(payload, "scripts", "deploy"), { recursive: true });
     writeFileSync(join(payload, "scripts", "deploy", "meeting-deploy-gate.sh"),
-      "#!/usr/bin/env bash\nprintf 'active_rooms=0\\n'\n");
+      "#!/usr/bin/env bash\nprintf 'active_rooms=0\\nactive_p2p_rooms=0\\ngate_state=ok\\n'\n");
     for (const [rel, body] of Object.entries(opts.extraFiles ?? {})) {
       const targetPath = join(payload, rel);
       mkdirSync(join(targetPath, ".."), { recursive: true });
@@ -888,65 +888,35 @@ mv() {
     });
   });
 
-  describe("会议发布闸（激活临界点）", () => {
+  describe("会议发布闸（提示模式 vs 冻结严格门禁）", () => {
     const GATE_PATH = "scripts/deploy/meeting-deploy-gate.sh";
-    const GATE_HELD = "#!/usr/bin/env bash\nprintf 'active_rooms=2\\n'\n";
-    const GATE_UNKNOWN = "#!/usr/bin/env bash\nprintf 'gate_state=unknown\\nactive_rooms=0\\n'\n";
+    const GATE_HELD = "#!/usr/bin/env bash\nprintf 'active_rooms=2\\nactive_p2p_rooms=0\\ngate_state=ok\\n'\n";
+    const GATE_P2P_HELD = "#!/usr/bin/env bash\nprintf 'active_rooms=0\\nactive_p2p_rooms=3\\ngate_state=ok\\n'\n";
+    const GATE_UNKNOWN = "#!/usr/bin/env bash\nprintf 'sfu_state=unknown\\np2p_state=unknown\\ngate_state=unknown\\n'\n";
 
-    t("有会进行：激活安全中止——服务未停、current 未切换、env 已恢复", async () => {
+    t("普通零停机发布：有 SFU/P2P 会议进行时仅提示数量，不阻断激活", async () => {
       const h = makeHarness();
       appendFileSync(h.prelude, "\numask 000\n");
-      const id = "rel-gate-held";
-      stageRelease(h, id, { target: "explicit", filtered: true, extraFiles: { [GATE_PATH]: GATE_HELD } });
+      const id = "rel-gate-advisory-active";
+      const gateBoth = "#!/usr/bin/env bash\nprintf 'active_rooms=2\\nactive_p2p_rooms=3\\ngate_state=ok\\n'\n";
+      stageRelease(h, id, { target: "explicit", filtered: true, extraFiles: { [GATE_PATH]: gateBoth } });
       expect(launch(h, id).exitCode).toBe(0);
-      const s = await waitTerminal(h, id);
-      expect(s.state).toBe("failed");
-      expect(s.note).toContain("meeting");
-      expect(currentBasename(h)).toBe("rel-old");
-      const calls = gateCalls(h);
-      expect(countPrefix(calls, "systemctl:restart")).toBe(0);
-      expect(countPrefix(calls, "systemctl:stop")).toBe(0);
-      // env 增改已恢复，未留下半态。
-      expect(readText(h.envFile)).toBe(BEFORE);
-    });
-
-    t("闸状态未知：同样中止——「数不到」不等于「没有会议」", async () => {
-      const h = makeHarness();
-      const id = "rel-gate-unknown";
-      stageRelease(h, id, { target: "explicit", filtered: true, extraFiles: { [GATE_PATH]: GATE_UNKNOWN } });
-      expect(launch(h, id).exitCode).toBe(0);
-      const s = await waitTerminal(h, id);
-      expect(s.state).toBe("failed");
-      expect(currentBasename(h)).toBe("rel-old");
-      expect(countPrefix(gateCalls(h), "systemctl:restart")).toBe(0);
-    });
-
-    t("闸输出畸形：尾缀垃圾/重复行/缺计数行一律按 unknown 拦阻，绝不回退 0", async () => {
-      for (const [id, body] of [
-        ["rel-gate-junk", "#!/usr/bin/env bash\nprintf 'active_rooms=0junk\\n'\n"],
-        ["rel-gate-dup", "#!/usr/bin/env bash\nprintf 'active_rooms=0\\nactive_rooms=0\\n'\n"],
-        ["rel-gate-none", "#!/usr/bin/env bash\nprintf 'something_else=1\\n'\n"],
-      ] as const) {
-        const h = makeHarness();
-        stageRelease(h, id, { target: "explicit", filtered: true, extraFiles: { [GATE_PATH]: body } });
-        expect(launch(h, id).exitCode).toBe(0);
-        const s = await waitTerminal(h, id);
-        expect(s.state).toBe("failed");
-        expect(s.note).toContain("meeting gate state unknown");
-        expect(currentBasename(h)).toBe("rel-old");
-      }
-    });
-
-    t("meeting_override=1 越过：有会照常激活健康", async () => {
-      const h = makeHarness();
-      appendFileSync(h.prelude, "\numask 000\n");
-      const id = "rel-gate-override";
-      const staged = stageRelease(h, id, { target: "explicit", filtered: true, extraFiles: { [GATE_PATH]: GATE_HELD } });
-      const r = run(h, ["--launch", id, staged.archive, staged.envPath, SHA, APPROVAL, DEPLOY, "1"]);
-      expect(r.exitCode).toBe(0);
       const s = await waitTerminal(h, id);
       expect(s.state).toBe("healthy");
       expect(currentBasename(h)).toBe(id);
+      expect(run(h, ["--log", id]).stdout).toContain("meeting check (advisory) at pre-switch checkpoint: sfu=2, p2p=3");
+    });
+
+    t("普通零停机发布：闸状态未知时提示「未知」（不当成 0），不阻断激活", async () => {
+      const h = makeHarness();
+      appendFileSync(h.prelude, "\numask 000\n");
+      const id = "rel-gate-advisory-unknown";
+      stageRelease(h, id, { target: "explicit", filtered: true, extraFiles: { [GATE_PATH]: GATE_UNKNOWN } });
+      expect(launch(h, id).exitCode).toBe(0);
+      const s = await waitTerminal(h, id);
+      expect(s.state).toBe("healthy");
+      expect(currentBasename(h)).toBe(id);
+      expect(run(h, ["--log", id]).stdout).toContain("meeting check (advisory) at pre-switch checkpoint: sfu=未知, p2p=未知");
     });
 
     t("无会进行（默认桩）：激活不受闸影响", async () => {
@@ -960,20 +930,53 @@ mv() {
       expect(currentBasename(h)).toBe(id);
     });
 
-    t("兼容分支回归：目标缺撤销过滤（会冻结停服）且有会进行 → 闸先拦，stop 从未发生", async () => {
+    t("兼容冻结分支：目标缺撤销过滤（会停服）且有 SFU 或直连 P2P 会议 → 闸先拦，stop 从未发生", async () => {
+      for (const [id, body, expected] of [
+        ["rel-gate-freeze-sfu", GATE_HELD, "sfu=2, p2p=0"],
+        ["rel-gate-freeze-p2p", GATE_P2P_HELD, "sfu=0, p2p=3"],
+      ] as const) {
+        const h = makeHarness();
+        stageRelease(h, id, { target: "explicit", filtered: false, extraFiles: { [GATE_PATH]: body } });
+        expect(launch(h, id).exitCode).toBe(0);
+        const s = await waitTerminal(h, id);
+        expect(s.state).toBe("failed");
+        expect(s.note).toContain(expected);
+        expect(currentBasename(h)).toBe("rel-old");
+        expect(countPrefix(gateCalls(h), "systemctl:stop")).toBe(0);
+        expect(countPrefix(gateCalls(h), "systemctl:restart")).toBe(0);
+        expect(readText(h.envFile)).toBe(BEFORE);
+      }
+    });
+
+    t("兼容冻结分支：闸输出畸形或未知一律按未知拦阻，绝不回退 0", async () => {
+      for (const [id, body] of [
+        ["rel-gate-freeze-unknown", GATE_UNKNOWN],
+        ["rel-gate-freeze-junk", "#!/usr/bin/env bash\nprintf 'active_rooms=0junk\\nactive_p2p_rooms=0\\n'\n"],
+        ["rel-gate-freeze-dup", "#!/usr/bin/env bash\nprintf 'active_rooms=0\\nactive_p2p_rooms=0\\nactive_p2p_rooms=0\\n'\n"],
+        ["rel-gate-freeze-none", "#!/usr/bin/env bash\nprintf 'something_else=1\\n'\n"],
+      ] as const) {
+        const h = makeHarness();
+        stageRelease(h, id, { target: "explicit", filtered: false, extraFiles: { [GATE_PATH]: body } });
+        expect(launch(h, id).exitCode).toBe(0);
+        const s = await waitTerminal(h, id);
+        expect(s.state).toBe("failed");
+        expect(s.note).toContain("meeting gate state unknown");
+        expect(currentBasename(h)).toBe("rel-old");
+        expect(countPrefix(gateCalls(h), "systemctl:stop")).toBe(0);
+        expect(readText(h.envFile)).toBe(BEFORE);
+      }
+    });
+
+    t("兼容冻结分支：meeting_override=1 越过 → 有会照常冻结切换健康", async () => {
       const h = makeHarness();
-      const id = "rel-gate-freeze-held";
-      // filtered:false 的目标在撤销门禁会走 systemctl stop 冻结分支——闸必须先于它拦阻，
-      // 否则中止时服务已停 = 直接停机。
-      stageRelease(h, id, { target: "explicit", filtered: false, extraFiles: { [GATE_PATH]: GATE_HELD } });
-      expect(launch(h, id).exitCode).toBe(0);
+      appendFileSync(h.prelude, "\numask 000\n");
+      const id = "rel-gate-freeze-override";
+      const staged = stageRelease(h, id, { target: "explicit", filtered: false, extraFiles: { [GATE_PATH]: GATE_P2P_HELD } });
+      const r = run(h, ["--launch", id, staged.archive, staged.envPath, SHA, APPROVAL, DEPLOY, "1"]);
+      expect(r.exitCode).toBe(0);
       const s = await waitTerminal(h, id);
-      expect(s.state).toBe("failed");
-      expect(s.note).toContain("meeting");
-      expect(currentBasename(h)).toBe("rel-old");
-      expect(countPrefix(gateCalls(h), "systemctl:stop")).toBe(0);
-      expect(countPrefix(gateCalls(h), "systemctl:restart")).toBe(0);
-      expect(readText(h.envFile)).toBe(BEFORE);
+      expect(s.state).toBe("healthy");
+      expect(currentBasename(h)).toBe(id);
     });
 
     t("兼容分支：冻结路径且无会进行 → 正常冻结切换（闸不干扰既有语义）", async () => {
@@ -986,18 +989,6 @@ mv() {
       expect(s.state).toBe("healthy");
       expect(currentBasename(h)).toBe(id);
       expect(countPrefix(gateCalls(h), "systemctl:stop")).toBe(1);
-    });
-
-    t("兼容分支回归：冻结路径且闸 unknown → 闸先拦，stop 从未发生", async () => {
-      const h = makeHarness();
-      const id = "rel-gate-freeze-unknown";
-      stageRelease(h, id, { target: "explicit", filtered: false, extraFiles: { [GATE_PATH]: GATE_UNKNOWN } });
-      expect(launch(h, id).exitCode).toBe(0);
-      const s = await waitTerminal(h, id);
-      expect(s.state).toBe("failed");
-      expect(currentBasename(h)).toBe("rel-old");
-      expect(countPrefix(gateCalls(h), "systemctl:stop")).toBe(0);
-      expect(readText(h.envFile)).toBe(BEFORE);
     });
   });
 });

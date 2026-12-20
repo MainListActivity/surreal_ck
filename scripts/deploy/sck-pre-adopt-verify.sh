@@ -156,8 +156,10 @@ avail=$(free -g | awk '/^Mem:/ {print $7}')
 [ "${avail:-0}" -ge "$MIN_AVAIL_GB" ] || p=1
 rep "13 内存余量 >= ${MIN_AVAIL_GB}G（与主脚本 preflight 同一门槛）" x $p
 
-# ---- 14. 活跃会议房间为 0（gate 证据独立，unknown 按 FAIL） ----
+# ---- 14. 活跃会议房间为 0（SFU 与直连 P2P 均须为 0，任一未知按 FAIL） ----
 p=0
+sfu_disp="未知"
+p2p_disp="未知"
 gate=""
 for c in /usr/local/sbin/meeting-deploy-gate.sh "$(dirname "$0")/meeting-deploy-gate.sh"; do
   [ -x "$c" ] && gate="$c" && break
@@ -165,11 +167,18 @@ done
 if [ -z "$gate" ]; then
   p=1
 else
-  out=$(bash "$gate" 2>/dev/null)
-  echo "$out" | grep -q '^active_rooms=0$' || p=1
-  echo "$out" | grep -q '^gate_state=unknown' && p=1
+  out=$(bash "$gate" 2>/dev/null || printf 'sfu_state=unknown\np2p_state=unknown\ngate_state=unknown\n')
+  if ! grep -q '^sfu_state=unknown$' <<<"$out" && [ "$(grep -cE '^active_rooms=[0-9]+$' <<<"$out" || true)" = "1" ]; then
+    sfu_disp=$(grep -oE '^active_rooms=[0-9]+$' <<<"$out" | cut -d= -f2)
+  fi
+  if ! grep -q '^p2p_state=unknown$' <<<"$out" && [ "$(grep -cE '^active_p2p_rooms=[0-9]+$' <<<"$out" || true)" = "1" ]; then
+    p2p_disp=$(grep -oE '^active_p2p_rooms=[0-9]+$' <<<"$out" | cut -d= -f2)
+  fi
+  if grep -q '^gate_state=unknown$' <<<"$out" || [ "$sfu_disp" != "0" ] || [ "$p2p_disp" != "0" ]; then
+    p=1
+  fi
 fi
-rep "14 活跃会议房间为 0（gate 证据齐全）" x $p
+rep "14 活跃会议房间为 0（SFU=${sfu_disp}，直连 P2P=${p2p_disp}）" x $p
 
 # ---- 15. 没有正在进行的发布（无发布进程、无 origin 发布锁） ----
 p=0
