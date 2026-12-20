@@ -370,7 +370,7 @@ localTest("executing 期间再次预约被拒绝并保持 executing", async () =
 localTest("执行前重新核对成员数，目标席位不足时不调用 Paddle 并告警", async () => {
   const key = `members_over_${crypto.randomUUID().slice(0, 8)}`;
   const clock = new Date();
-  const ids = await seedWorkspace(key, 4);
+  await seedWorkspace(key, 4);
   const subscriptionId = `sub_${crypto.randomUUID().replaceAll("-", "").slice(0, 26)}`;
   const provider = providerFetcher(providerSubscription({ subscriptionId, planCode: "business_usd_monthly", seats: 4, clock }));
   const row = await seedChange({ subscriptionId, key, clock, targetSeats: 3 });
