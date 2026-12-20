@@ -4,7 +4,7 @@ type WorkbookRecord = Record<string, unknown>;
 type Reader = Pick<SurrealConn, "query" | "isAuthenticatedWith">;
 
 export async function readWorkbooks(conn: Reader) {
-  return conn.query<WorkbookRecord>("SELECT * FROM workbook ORDER BY updated_at DESC");
+  return conn.query<WorkbookRecord>("SELECT * FROM workbook WHERE lifecycle = NONE OR lifecycle = 'active' ORDER BY updated_at DESC");
 }
 
 // 一次登录、同一个已认证连接、同一张票。页面从未消费时也不把结果留在模块级缓存中。

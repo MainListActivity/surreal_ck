@@ -1,0 +1,80 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { ArchiveRestore, Lock, RefreshCw } from "@lucide/svelte";
+  import { shellCatalog } from "../lib/i18n/shell";
+  import { workbooksStore } from "../lib/workbooks.svelte";
+  import { isWorkspaceAdmin } from "../lib/permissions.svelte";
+
+  let loading = $state(true);
+  let restoring = $state<string | null>(null);
+  const admin = $derived(isWorkspaceAdmin());
+  const copy = $derived($shellCatalog.messages.pages);
+
+  onMount(() => {
+    if (!admin) {
+      loading = false;
+      return;
+    }
+    void workbooksStore.listTrash().finally(() => { loading = false; });
+  });
+
+  async function restore(id: string) {
+    restoring = id;
+    const ok = await workbooksStore.restore(id);
+    restoring = null;
+    if (!ok) window.alert(workbooksStore.error ?? copy.trashRestoreFailed);
+  }
+
+  function formatExpiry(value?: string) {
+    if (!value) return "";
+    const date = new Date(value);
+    return Number.isNaN(date.valueOf()) ? value : date.toLocaleDateString();
+  }
+</script>
+
+<section class="trash-screen" aria-labelledby="trash-title">
+  <header>
+    <div>
+      <h1 id="trash-title">{copy.trashTitle}</h1>
+      <p>{copy.trashDesc}</p>
+    </div>
+    {#if admin}<button class="refresh" type="button" onclick={() => void workbooksStore.listTrash()} aria-label={$shellCatalog.messages.refreshNotifications}><RefreshCw size={16} /></button>{/if}
+  </header>
+
+  {#if !admin}
+    <div class="empty"><Lock size={20} /><p>{copy.trashAdminOnly}</p></div>
+  {:else if loading}
+    <div class="empty"><RefreshCw class="spin" size={20} /><p>{$shellCatalog.messages.loadingPage}</p></div>
+  {:else if workbooksStore.trashWorkbooks.length === 0}
+    <div class="empty"><ArchiveRestore size={20} /><p>{copy.trashEmpty}</p></div>
+  {:else}
+    <ul>
+      {#each workbooksStore.trashWorkbooks as workbook (workbook.id)}
+        <li>
+          <div><strong>{workbook.name}</strong><small>{workbook.trashExpiresAt ? `${copy.trashDesc} ${formatExpiry(workbook.trashExpiresAt)}` : copy.trashDesc}</small></div>
+          <button type="button" disabled={restoring === workbook.id} onclick={() => void restore(workbook.id)}>
+            {#if restoring === workbook.id}<RefreshCw class="spin" size={15} />{:else}<ArchiveRestore size={15} />{/if}
+            {copy.trashRestore}
+          </button>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+</section>
+
+<style>
+  .trash-screen { flex: 1; min-width: 0; overflow: auto; padding: 32px; background: var(--bg); }
+  header { display: flex; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
+  h1 { margin: 0 0 8px; font-size: 24px; color: var(--text); }
+  p { margin: 0; max-width: 720px; color: var(--muted); line-height: 1.5; }
+  .refresh, li button { display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); padding: 8px 12px; cursor: pointer; }
+  .empty { display: flex; align-items: center; gap: 10px; padding: 48px 0; color: var(--muted); }
+  ul { display: grid; gap: 10px; max-width: 800px; padding: 0; margin: 0; list-style: none; }
+  li { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+  li strong, li small { display: block; }
+  li small { margin-top: 4px; color: var(--muted); }
+  button:disabled { opacity: .6; cursor: wait; }
+  :global(.spin) { animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (max-width: 600px) { .trash-screen { padding: 20px 16px; } li { align-items: flex-start; flex-direction: column; } }
+</style>

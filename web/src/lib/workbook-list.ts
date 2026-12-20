@@ -16,6 +16,8 @@ export function recordToWorkbook(rec: Record<string, unknown>): WorkbookRow {
     templateRef: rec.template != null ? (String(rec.template) as RecordIdString) : undefined,
     updatedAt: typeof rec.updated_at === "string" ? rec.updated_at : undefined,
     createdBy: rec.created_by || rec.owner_user ? String(rec.created_by ?? rec.owner_user) : undefined,
+    lifecycle: rec.lifecycle === "trash" ? "trash" : rec.lifecycle === "active" ? "active" : undefined,
+    trashExpiresAt: typeof rec.trash_expires_at === "string" ? rec.trash_expires_at : undefined,
   };
 }
 
@@ -37,6 +39,7 @@ export function createWorkbookList(deps: WorkbooksDeps) {
     importError: null,
     writeIssue: null,
     workbooks: [],
+    trashWorkbooks: [],
   };
 
   let issueConn: SurrealConn | undefined;
@@ -54,6 +57,7 @@ export function createWorkbookList(deps: WorkbooksDeps) {
       importError: state.importError,
       writeIssue: state.writeIssue,
       workbooks: state.workbooks,
+      trashWorkbooks: state.trashWorkbooks,
     });
   }
 
@@ -70,7 +74,7 @@ export function createWorkbookList(deps: WorkbooksDeps) {
       if (revision !== loadRevision || (initial && conn !== deps.getConn())) return;
       const records = early ?? await readWorkbooks(conn);
       if (revision !== loadRevision || (initial && conn !== deps.getConn())) return;
-      state.workbooks = records.map(recordToWorkbook);
+      state.workbooks = records.map(recordToWorkbook).filter((workbook) => workbook.lifecycle !== "trash");
     } catch (err) {
       if (revision !== loadRevision) return;
       // 连接终止发生在页面卸载/重连交错中（未登录首访跳转登录页是常态路径）：

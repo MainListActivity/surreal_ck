@@ -59,6 +59,8 @@ export type WorkbookRow = {
   templateRef?: RecordIdString;
   updatedAt?: string;
   createdBy?: string;
+  lifecycle?: "active" | "trash";
+  trashExpiresAt?: string;
 };
 
 export type WorkbooksState = {
@@ -72,6 +74,7 @@ export type WorkbooksState = {
   importError: string | null;
   writeIssue: WriteIssue | null;
   workbooks: WorkbookRow[];
+  trashWorkbooks: WorkbookRow[];
 };
 
 export type WorkbooksSnapshot = WorkbooksState;
@@ -1018,6 +1021,80 @@ export function createWorkbooksStore(deps: WorkbooksDeps, list = createWorkbookL
     }
   }
 
+  async function listTrash(): Promise<WorkbookRow[]> {
+    try {
+      const rows = await deps.getConn().query<Record<string, unknown>>("SELECT * FROM workbook WHERE lifecycle = 'trash' ORDER BY updated_at DESC");
+      state.trashWorkbooks = rows.map(recordToWorkbook);
+      emit();
+      return state.trashWorkbooks;
+    } catch (err) {
+      state.error = describeWriteError(err);
+      emit();
+      return [];
+    }
+  }
+
+  async function trash(id: RecordIdString | string): Promise<boolean> {
+    trackIssueScope();
+    state.error = null;
+    state.writeIssue = null;
+    try {
+      const conn = deps.getConn();
+      const [current] = await conn.query<{ lifecycle_revision?: number; lifecycle?: string }>("SELECT lifecycle_revision, lifecycle FROM $id LIMIT 1", { id: toRecordId(id) });
+      if (!current || (current.lifecycle ?? "active") === "trash") return false;
+      const revision = typeof current.lifecycle_revision === "number" ? current.lifecycle_revision : 0;
+      const operationId = crypto.randomUUID();
+      const fingerprint = `${String(id)}:${revision}`;
+      const [updated] = await conn.query<Record<string, unknown>>(`UPDATE $id SET
+        lifecycle = 'trash', deleted_at = time::now(), deleted_by = fn::current_user(),
+        trash_expires_at = time::now() + 30d, trash_operation_id = $operationId,
+        trash_fingerprint = $fingerprint, lifecycle_revision = lifecycle_revision + 1
+        WHERE (lifecycle = NONE OR lifecycle = 'active')
+          AND (lifecycle_revision = $revision OR (lifecycle_revision = NONE AND $revision = 0))
+        RETURN AFTER`, { id: toRecordId(id), operationId, fingerprint, revision });
+      if (!updated) return false;
+      state.workbooks = state.workbooks.filter((workbook) => workbook.id !== id);
+      emit();
+      return true;
+    } catch (err) {
+      state.writeIssue = issueFromWriteCause(err, "structure", { kind: "workspace_admin" });
+      state.error = describeWriteError(err);
+      emit();
+      return false;
+    }
+  }
+
+  async function restore(id: RecordIdString | string): Promise<boolean> {
+    trackIssueScope();
+    state.error = null;
+    state.writeIssue = null;
+    try {
+      const conn = deps.getConn();
+      const [current] = await conn.query<{ lifecycle_revision?: number; lifecycle?: string }>("SELECT lifecycle_revision, lifecycle FROM $id LIMIT 1", { id: toRecordId(id) });
+      if (!current || current.lifecycle !== "trash") return false;
+      const revision = typeof current.lifecycle_revision === "number" ? current.lifecycle_revision : 0;
+      const operationId = crypto.randomUUID();
+      const fingerprint = `${String(id)}:${revision}`;
+      const [updated] = await conn.query<Record<string, unknown>>(`UPDATE $id SET
+        lifecycle = 'active', deleted_at = NONE, deleted_by = NONE, trash_expires_at = NONE,
+        trash_operation_id = $operationId, trash_fingerprint = $fingerprint,
+        lifecycle_revision = lifecycle_revision + 1
+        WHERE lifecycle = 'trash'
+          AND (lifecycle_revision = $revision OR (lifecycle_revision = NONE AND $revision = 0))
+        RETURN AFTER`, { id: toRecordId(id), operationId, fingerprint, revision });
+      if (!updated) return false;
+      const workbook = recordToWorkbook(updated);
+      state.trashWorkbooks = state.trashWorkbooks.filter((item) => item.id !== id);
+      state.workbooks = [workbook, ...state.workbooks.filter((item) => item.id !== id)];
+      emit();
+      return true;
+    } catch (err) {
+      state.writeIssue = issueFromWriteCause(err, "structure", { kind: "workspace_admin" });
+      state.error = describeWriteError(err);
+      emit();
+      return false;
+    }
+  }
 
   return {
     get loading(): boolean { return state.loading; },
@@ -1025,6 +1102,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps, list = createWorkbookL
     get importError(): string | null { return state.importError; },
     get writeIssue() { return state.writeIssue; },
     get workbooks(): WorkbookRow[] { return state.workbooks; },
+    get trashWorkbooks(): WorkbookRow[] { return state.trashWorkbooks; },
     load,
     clearImportError,
     createBlank,
@@ -1032,5 +1110,8 @@ export function createWorkbooksStore(deps: WorkbooksDeps, list = createWorkbookL
     importXlsxWorkbook,
     createFromTemplate,
     rename,
+    listTrash,
+    trash,
+    restore,
   };
 }

@@ -71,6 +71,7 @@
     onopenaichat,
     onworkspaceclick,
     onpin,
+    ontrash,
     pinnedIds = [],
   }: {
     firstBooks?: InitialWorkbooks;
@@ -80,6 +81,7 @@
     onopenaichat?: () => void;
     onworkspaceclick?: () => void;
     onpin?: (workbookId: string) => void;
+    ontrash?: (workbook: WorkbookRow) => void;
     pinnedIds?: string[];
   } = $props();
 
@@ -528,7 +530,7 @@
                     <Pin size={14} />
                     <span>{copy.pin}</span>
                   </button>
-                  <button type="button" role="menuitem" disabled>
+                  <button type="button" role="menuitem" disabled={!isWorkspaceAdmin()} onclick={() => ontrash?.(wb)}>
                     <Trash2 size={14} />
                     <span>{copy.delete}</span>
                   </button>
