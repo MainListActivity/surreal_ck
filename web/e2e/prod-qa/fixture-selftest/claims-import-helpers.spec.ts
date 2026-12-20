@@ -40,6 +40,12 @@ test("fixture: resolveExactCreatedWorkbookId 只认唯一新建 ID，拒绝模�
     exactNameCandidateIds: ["workbook:other_2"],
   })).toBe("workbook:new_captured");
 
+  expect(() => resolveExactCreatedWorkbookId({
+    capturedWorkbookId: "workbook:old_1",
+    existingWorkbookIds: existing,
+    exactNameCandidateIds: [],
+  })).toThrow(/拒绝删除旧工作簿/);
+
   expect(resolveExactCreatedWorkbookId({
     capturedWorkbookId: null,
     existingWorkbookIds: existing,

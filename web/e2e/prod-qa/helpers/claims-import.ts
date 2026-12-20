@@ -75,6 +75,9 @@ export function resolveExactCreatedWorkbookId(params: {
     if (!isSafeWorkbookId(capturedWorkbookId)) {
       throw new Error(`非法工作簿 ID 格式：${capturedWorkbookId}`);
     }
+    if (existingWorkbookIds.has(capturedWorkbookId)) {
+      throw new Error(`捕获的工作簿 ID ${capturedWorkbookId} 在上传前已存在，拒绝删除旧工作簿`);
+    }
     return capturedWorkbookId;
   }
   const newlyCreated = [...new Set(exactNameCandidateIds)].filter(
