@@ -147,7 +147,9 @@
     {#if billingState.kind === "ready" && billingState.billing.subscription}
       <SandboxBillingChange {slug} copy={$billingCatalog.messages}
         languageTag={localeTag($billingCatalog.language)}
-        periodEnd={billingState.billing.subscription.currentPeriodEnd} onapplied={reloadAfterSandboxChange}
+        currentPeriodEnd={billingState.billing.subscription.currentPeriodEnd}
+        periodEndEnabled={billingState.billing.canScheduleSandboxPeriodEndChange === true}
+        onapplied={reloadAfterSandboxChange}
       />
     {/if}
   {/snippet}
