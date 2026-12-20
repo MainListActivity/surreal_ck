@@ -65,6 +65,52 @@ class SecurityScanTest(unittest.TestCase):
         row = {"Match": "claim_access_token=fixture url=https://l.maplayer.top", "Sec" + "ret": "fixture"}
         self.assertFalse(MODULE.suppress_finding(row))
 
+    def test_legacy_suppression_matches_between_redacted_and_unredacted(self):
+        pairs = [
+            (
+                "secret contains PUBLIC_PADDLE_CLIENT_TOKEN",
+                {"Match": "api_key=val_PUBLIC_PADDLE_CLIENT_TOKEN_123", "Sec" + "ret": "val_PUBLIC_PADDLE_CLIENT_TOKEN_123"},
+                {"Match": "api_key=REDACTED", "Sec" + "ret": "REDACTED"},
+                False,
+            ),
+            (
+                "secret contains localhost/127.0.0.1 with non-local URL",
+                {"Match": "claim_access_token=tok_127.0.0.1 url=https://l.maplayer.top", "Sec" + "ret": "tok_127.0.0.1"},
+                {"Match": "claim_access_token=REDACTED url=https://l.maplayer.top", "Sec" + "ret": "REDACTED"},
+                False,
+            ),
+            (
+                "secret contains digest phrase",
+                {"Match": "api_key=key SHA-256 digest: abcdef", "Sec" + "ret": "key SHA-256 digest: abcdef"},
+                {"Match": "api_key=REDACTED", "Sec" + "ret": "REDACTED"},
+                False,
+            ),
+            (
+                "secret contains id label",
+                {"Match": "api_key=my_client_id_value", "Sec" + "ret": "my_client_id_value"},
+                {"Match": "api_key=REDACTED", "Sec" + "ret": "REDACTED"},
+                False,
+            ),
+            (
+                "legitimate PUBLIC_PADDLE_CLIENT_TOKEN assignment",
+                {"Match": "PUBLIC_PADDLE_CLIENT_TOKEN=live_public", "Sec" + "ret": "live_public"},
+                {"Match": "PUBLIC_PADDLE_CLIENT_TOKEN=REDACTED", "Sec" + "ret": "REDACTED"},
+                True,
+            ),
+            (
+                "legitimate localhost claim fixture",
+                {"Match": "claim_access_token=fixture url=http://127.0.0.1:18763", "Sec" + "ret": "fixture"},
+                {"Match": "claim_access_token=REDACTED url=http://127.0.0.1:18763", "Sec" + "ret": "REDACTED"},
+                True,
+            ),
+        ]
+        for label, unredacted, redacted, expected in pairs:
+            with self.subTest(case=label):
+                got_unredacted = MODULE.suppress_finding(unredacted)
+                got_redacted = MODULE.suppress_finding(redacted)
+                self.assertEqual(got_unredacted, got_redacted)
+                self.assertEqual(got_unredacted, expected)
+
     def _build_revogrid_tgz(self, files: dict[str, bytes]) -> tuple[bytes, str]:
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w:gz") as tf:

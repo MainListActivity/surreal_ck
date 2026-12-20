@@ -410,13 +410,18 @@ def suppress_finding(row: dict, package_root: Path | None = None) -> bool:
     file_name = str(row.get("File") or "")
     if _revogrid_generated_finding(row, package_root):
         return True
-    if "PUBLIC_PADDLE_CLIENT_TOKEN" in match:
+    secret = str(row.get("Secret") or "")
+    if secret and secret != "REDACTED" and not secret.startswith("<REDACTED"):
+        redacted_match = match.replace(secret, "REDACTED")
+    else:
+        redacted_match = match
+    if "PUBLIC_PADDLE_CLIENT_TOKEN" in redacted_match:
         return True
-    if "claim_access_token" in match and ("127.0.0.1" in match or "localhost" in match):
+    if "claim_access_token" in redacted_match and ("127.0.0.1" in redacted_match or "localhost" in redacted_match):
         return True
-    if DIGEST_RE.search(match):
+    if DIGEST_RE.search(redacted_match):
         return True
-    if ID_LABEL_RE.search(match):
+    if ID_LABEL_RE.search(redacted_match):
         return True
     # Sourcegraph 宽规则会误中图片附件的 40-hex 内容哈希文件名；仅限图片路径。
     if row.get("RuleID") == "sourcegraph-access-token" and re.search(r"\.(?:png|jpg|jpeg|webp|gif)(?:\b|$)", file_name, re.I):
