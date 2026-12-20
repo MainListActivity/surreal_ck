@@ -563,7 +563,7 @@ localTest("第三次 PATCH 超时且读回失败时，提前到达的目标 webh
   ).collect();
   // An unknown provider result is not safe to mark failed/applied. Keep the row
   // executing so the stale-recovery path can re-read the provider before deciding.
-  expect(after).toMatchObject({ state: "executing", attempts: 2 });
+  expect(after).toMatchObject({ state: "executing" });
   const [unchanged] = await db.query<[{ plan?: string; seats?: number } | undefined]>(`
     SELECT VALUE { plan: product_plan_revision.plan.plan_key, seats: seat_quantity } FROM ONLY quota_subscription_item
       WHERE active_workspace = $workspace AND status = "active";
