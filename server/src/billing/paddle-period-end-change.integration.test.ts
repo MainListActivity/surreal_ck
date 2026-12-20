@@ -240,10 +240,10 @@ localTest("期末提前到达的套餐/席位 webhook 不提前切权益，但�
   const event = (occurredAt: Date, data: Record<string, unknown>) => ({
     event: {
       event_id: `evt_${crypto.randomUUID()}`, event_type: "subscription.updated",
-      occurred_at: occurredAt.toISOString(), notification_id: `ntf_${crypto.randomUUID()}`, data,
+      occurred_at: asDateTime(occurredAt), notification_id: `ntf_${crypto.randomUUID()}`, data,
     },
-    state: undefined,
-  });
+    state: { kind: "subscription", data },
+  }) as unknown as PaddleEvent;
   await eventStore("sandbox", event( new Date(clock.getTime() - 5_000), initial as unknown as Record<string, unknown>));
   const target = await claimPaddlePurchase(db, "sandbox", {
     customerId: initial.customer_id,
