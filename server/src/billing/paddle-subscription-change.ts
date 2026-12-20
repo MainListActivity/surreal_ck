@@ -87,7 +87,7 @@ export function createSandboxSubscriptionChanges({
     // unrelated immediate operation. An applied row without its effective
     // projection is still in-flight, including after effective_at.
     const pending = row && (
-      row.state INSIDE ["pending", "executing", "retryable"]
+      ["pending", "executing", "retryable"].includes(row.state)
       || (row.state === "applied"
         && (row.effective_at === undefined || row.effective_at > new DateTime(now())
           || row.effective_projection_at === undefined))
