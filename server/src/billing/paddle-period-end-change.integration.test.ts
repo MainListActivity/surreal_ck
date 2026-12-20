@@ -460,9 +460,11 @@ localTest("applied 到期后没有新 webhook 也会补投影，重复 sweep 不
   `, { workspace: ids.workspace }).collect();
   expect(before).toMatchObject({ plan: "hosted_business", seats: 4 });
   const provider = providerFetcher(earlyTarget).fetcher;
+  const alerts: OpsAlert[] = [];
+  const collectAlert = async (item: OpsAlert) => { alerts.push(item); };
   await new Promise((resolve) => setTimeout(resolve, 3_500));
   const afterEffective = new Date();
-  await runSweep(() => afterEffective, provider);
+  await runSweep(() => afterEffective, provider, collectAlert);
   const [projected] = await db.query<[{ plan?: string; seats?: number; revision?: number } | undefined]>(`
     SELECT VALUE { plan: product_plan_revision.plan.plan_key, seats: seat_quantity, revision: revision } FROM ONLY quota_subscription_item
       WHERE active_workspace = $workspace AND status = "active";
@@ -473,7 +475,10 @@ localTest("applied 到期后没有新 webhook 也会补投影，重复 sweep 不
     "SELECT effective_projection_at FROM ONLY $id;", { id: row.id },
   ).collect();
   expect(marker?.effective_projection_at).toBeInstanceOf(DateTime);
-  await runSweep(() => afterEffective, provider);
+  const firstAlertCount = alerts.length;
+  await runSweep(() => afterEffective, provider, collectAlert);
+  expect(alerts).toHaveLength(firstAlertCount);
+  expect(alerts).toHaveLength(0);
   const [repeat] = await db.query<[{ plan?: string; seats?: number; revision?: number } | undefined]>(`
     SELECT VALUE { plan: product_plan_revision.plan.plan_key, seats: seat_quantity, revision: revision } FROM ONLY quota_subscription_item
       WHERE active_workspace = $workspace AND status = "active";
