@@ -20,7 +20,8 @@ function parseUsd(display: string): number {
 
 function parseAnnualUsd(display: string): number {
   const matches = display.match(/\$[\d,]+(?:\.\d+)?/gu) ?? [];
-  return parseUsd(matches.at(-1) ?? display);
+  // 结构化数据沿用页面主口径：每席每月、按年付费。年总价留在页面旁注。
+  return parseUsd(matches.at(0) ?? display);
 }
 
 export const PRICING_JSONLD_ID = "pricing-product-jsonld";
@@ -56,7 +57,7 @@ function pricingProductNode(view: "default" | "eu"): JsonObject {
   for (const plan of hosted) {
     offers.push({
       "@type": "Offer",
-      name: `Hosted ${plan.plan} plan (per seat per year, billed annually)`,
+      name: `Hosted ${plan.plan} plan (per seat per month, billed annually)`,
       price: parseAnnualUsd(plan.annual.usd),
       priceCurrency: "USD",
       url: `${SITE_ORIGIN}/pricing/`,

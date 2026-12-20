@@ -63,4 +63,13 @@ const localizeMinimum = (value: string) => value.replace(" seats", " 席");
   .eur, .cny { display: none; }
   :global(html[data-site-region="eu"]) :is(.usd, .hosted), :global(html[data-site-region="cn"]) .usd { display: none; }
   :global(html[data-site-region="eu"]) .eur, :global(html[data-site-region="cn"]) .cny { display: inline; }
+
+  @media (max-width: 600px) {
+    table[data-price-table] { display: block; }
+    table[data-price-table] thead { display: none; }
+    table[data-price-table] tbody, table[data-price-table] tr,
+    table[data-price-table] th, table[data-price-table] td { display: block; }
+    table[data-price-table] tr { padding: .7rem 0; }
+    table[data-price-table] th, table[data-price-table] td { padding: .2rem 0; }
+  }
 </style>
