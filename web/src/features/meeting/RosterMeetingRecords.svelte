@@ -496,7 +496,7 @@
 </script>
 
 <section class="ui-native records" aria-label={copy.votingAndArchive}
-  data-refresh-busy={refreshBusyAttribute(archiveBusy || offlineSaving)}>
+  data-refresh-busy={refreshBusyAttribute(archiveBusy || offlineSaving)} data-unsaved={recordsUnsaved ? "true" : undefined}>
   <h3>{copy.voting}</h3>
   {#if meeting.status === "open"}
     <form onsubmit={createPoll}>

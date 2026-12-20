@@ -1,6 +1,6 @@
 import "./zod-jitless";
 import { rememberEntry } from "./lib/startup-clock";
-import { installUpdateNotice } from "./lib/runtime-update";
+
 import "./app.css";
 import { monitorApi } from "./lib/api-outage";
 import { readInitialWorkspaces, type InitialWorkspaces } from "./lib/initial-workspaces";
@@ -25,8 +25,8 @@ const cachedReleaseSha = import.meta.env.SCK_RELEASE_SHA || undefined;
 let activeRumTemplate = webRumRouteTemplate(window.location.pathname);
 rememberEntry(activeRumTemplate);
 document.documentElement.dataset.buildSha = cachedReleaseSha ?? "";
-installUpdateNotice(cachedReleaseSha);
-void import("@surreal-ck/shared/rum-error-client").then(({ initRumError }) => {
+void import("./lib/deferred-startup").then(({ initRumError, installUpdateNotice }) => {
+  installUpdateNotice(cachedReleaseSha);
   initRumError({
     endpoint: `${window.location.origin}${RUM_ERROR_PATH}`,
     get pathTemplate() { return activeRumTemplate; },
@@ -59,7 +59,10 @@ function chunkFailed(error: unknown) {
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = copy.reload;
-    button.onclick = () => window.location.reload();
+    // 已挂载时走更新提示栏的刷新确认（忙碌时等待、未保存内容先提醒），不直接重载。
+    button.onclick = () => document.getElementById("boot")
+      ? window.location.reload()
+      : document.querySelector<HTMLButtonElement>(".runtime-update button")?.click();
     box.append(text, button);
     root.replaceChildren(box);
   });

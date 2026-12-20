@@ -459,13 +459,13 @@ jobs:
           CLOUDFLARE_API_TOKEN: ""
         run: node scripts/ci/retain-pages-assets.mjs
 
-      - name: Archive only this Web build for open tabs
+      - name: Archive Web chunks with 72h manifest for open tabs
         continue-on-error: true
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: app-chunks-${{ github.run_attempt }}
           path: ${{ runner.temp }}/app-chunks/
-          retention-days: 2
+          retention-days: 4
           if-no-files-found: error
 
       - name: Deploy Hono edge proxy

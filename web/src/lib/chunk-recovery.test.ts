@@ -36,3 +36,11 @@ test("首次失败强制刷新缓存后重载，一分钟内再次失败改为�
   const later = env(1_100_000, "1000000");
   expect(await recoverFromStaleChunks(new Error("x"), later.value)).toBe(true);
 });
+
+test("存在未保存内容或禁止自动重载时绝不触发自动刷新", async () => {
+  const blocked = env(1_000_000);
+  blocked.value.canAutoReload = () => false;
+  expect(await recoverFromStaleChunks(new Error("chunk failed"), blocked.value)).toBe(false);
+  expect(blocked.reloads()).toBe(0);
+  expect(blocked.refetched).toEqual([]);
+});

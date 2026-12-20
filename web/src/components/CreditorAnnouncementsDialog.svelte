@@ -205,7 +205,7 @@
         </ul>
       </section>
 
-      <form class="workspace" aria-busy={saving} onsubmit={save}>
+      <form class="workspace" aria-busy={saving} data-refresh-busy={saving ? "true" : undefined} data-unsaved={dirty ? "true" : undefined} onsubmit={save}>
         {#if editing && !previewing}
           <fieldset disabled={busy}>
             <h3>{revising ? copy.newCorrection : selected ? copy.editDraft : copy.newDraft}</h3>
