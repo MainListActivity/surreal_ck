@@ -68,6 +68,7 @@ export const billingZh = {
     cancel: "撤回期末预约",
     confirm: "请确认这次期末变更。确认后才会写入预约记录。",
     confirmCancelRule: "生效前 35 分钟为撤回截止时间。",
+    confirmDetails: "本期权益保持不变，不退款；下期按目标套餐和席位计费。",
     confirmButton: "确认预约",
     back: "返回修改",
     refresh: "重新读取状态",
