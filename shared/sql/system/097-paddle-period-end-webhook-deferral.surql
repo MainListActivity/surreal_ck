@@ -1,33 +1,6 @@
--- Application-owned execution window metadata.
-DEFINE FIELD IF NOT EXISTS execute_at ON paddle_period_end_change TYPE datetime;
-DEFINE FIELD IF NOT EXISTS cancel_deadline_at ON paddle_period_end_change TYPE datetime;
-DEFINE FIELD IF NOT EXISTS provider_applied_at ON paddle_period_end_change TYPE option<datetime>;
-DEFINE FIELD OVERWRITE state ON paddle_period_end_change TYPE string ASSERT $value INSIDE ["pending", "executing", "retryable", "applied", "canceled", "failed", "missed"];
-
-DEFINE FIELD IF NOT EXISTS hosted_price_id ON TABLE billing_subscription TYPE option<string>;
-DEFINE FIELD IF NOT EXISTS hosted_price_id ON TABLE billing_transaction TYPE option<string>;
-DEFINE FIELD IF NOT EXISTS live_binding_issue ON TABLE billing_subscription TYPE option<"plan_mismatch" | "currency_mismatch" | "amount_mismatch" | "payment_mismatch" | "account_limit">;
-DEFINE FIELD OVERWRITE auto_review_reason ON TABLE billing_subscription TYPE option<"plan_mismatch" | "currency_mismatch" | "amount_mismatch" | "payment_mismatch" | "account_limit" | "product_mapping_missing">;
-DEFINE FIELD OVERWRITE auto_review_reason ON TABLE billing_transaction TYPE option<"plan_mismatch" | "currency_mismatch" | "amount_mismatch" | "payment_mismatch" | "account_limit" | "product_mapping_missing">;
-DEFINE FIELD IF NOT EXISTS paddle_entitlement_changed_at ON TABLE quota_subscription_item TYPE option<datetime>;
-DEFINE FIELD IF NOT EXISTS paddle_entitlement_change_event ON TABLE quota_subscription_item TYPE option<string>;
-
-DEFINE TABLE IF NOT EXISTS paddle_hosted_product_price SCHEMAFULL PERMISSIONS NONE;
-DEFINE FIELD IF NOT EXISTS price_code ON TABLE paddle_hosted_product_price TYPE string;
-DEFINE FIELD IF NOT EXISTS product_revision ON TABLE paddle_hosted_product_price TYPE record<product_plan_revision>;
-
-DEFINE FUNCTION OVERWRITE fn::paddle_hosted_product_revision($snapshot: object, $plan: record<quota_plan_revision>) -> option<record<product_plan_revision>> {
-  LET $priceId = $snapshot.hosted_price_id ?? $snapshot.live_price_id;
-  IF $priceId = NONE OR $snapshot.hosted_price_code = NONE { RETURN NONE; };
-  LET $key = type::record("paddle_hosted_product_price", [$snapshot.environment, $priceId]);
-  LET $map = SELECT * FROM ONLY $key;
-  LET $revision = $map.product_revision;
-  IF $map.price_code != $snapshot.hosted_price_code OR $revision.published_at = NONE OR $revision.resource_template != $plan {
-    RETURN NONE;
-  };
-  LET $tier = IF string::starts_with($map.price_code, "team_") { "hosted_team" } ELSE IF string::starts_with($map.price_code, "business_") { "hosted_business" } ELSE { NONE };
-  RETURN IF $tier != NONE AND $revision.plan.plan_key = $tier { $revision } ELSE { NONE };
-} PERMISSIONS NONE;
+-- Schema for paddle_period_end_change is created in 096-paddle-period-end-change.surql.
+-- This migration only overrides the projection functions; no existing-table
+-- field is made required here so rollback checks stay failure-closed.
 
 DEFINE FUNCTION OVERWRITE fn::project_paddle_quota($billing: record<billing_subscription | billing_transaction>, $plan: record<quota_plan_revision>, $liveAutoClaim: bool) -> option<string> {
   LET $snapshot = SELECT * FROM ONLY $billing;
