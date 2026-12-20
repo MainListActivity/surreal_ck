@@ -49,6 +49,10 @@ function errorStatus(error: unknown): number | null {
 
 /** 只有服务端明确表示「未启用」才判 disabled；网络/超时等记为 unknown，不误拦入口。 */
 function stateOf(error: unknown): CapabilityState {
+  if (error && typeof error === "object") {
+    const { code, apiCode } = error as { code?: unknown; apiCode?: unknown };
+    if (code === "hono-origin-unreachable" || apiCode === "hono-origin-unreachable") return "unknown";
+  }
   if (meetingErrorCode(error) === "unavailable" || errorStatus(error) === 503) return "disabled";
   return "unknown";
 }

@@ -36,6 +36,37 @@ export interface Env {
   OPS_ALERT_COMPANY_ACCESS?: string;
 }
 
+const UPSTREAM_RETRY_DELAY_MS = 250;
+const UPSTREAM_UNAVAILABLE_CODE = "hono-origin-unreachable";
+const UPSTREAM_RETRY_AFTER_SECONDS = "1";
+
+export function canRetryUpstreamFailure(request: Request): boolean {
+  const method = request.method.toUpperCase();
+  if (method !== "GET" && method !== "HEAD") return false;
+  if (request.headers.get("upgrade") !== null) return false;
+  if (request.body !== null) return false;
+  if (request.headers.has("transfer-encoding")) return false;
+  const contentLength = request.headers.get("content-length")?.trim();
+  if (contentLength && contentLength !== "0") return false;
+  if (request.signal?.aborted) return false;
+  return true;
+}
+
+function waitBeforeRetry(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false);
+  return new Promise<boolean>((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 function cspReportEndpoint(request: Request): string {
   const incoming = new URL(request.url);
   return `${incoming.origin}/api/public/csp-report`;
@@ -826,36 +857,36 @@ export default {
     const body = readBody ? meetingBody : request.method === "GET" || request.method === "HEAD" ? undefined : request.body;
 
     const startedAt = Date.now();
-    try {
-      // Keep Upgrade intact: Cloudflare Workers can pass the WebSocket handshake
-      // through to the Bun/Hono origin using the ordinary fetch API.
-      const upstream = new Request(origin, {
-          method: request.method,
-          headers,
-          body,
-          redirect: "manual",
-          // This POST never comes from an edge cache or enters one.
-          ...(privateStartup && { cache: "no-store" as const }),
-        });
-      sample?.forward(Date.now()); // 紧邻 fetch；流式体在调用后仍可在上传中
-      const proxied = await fetch(upstream);
-      sample?.finish("upstream_headers", Date.now());
-      // WebSocket 升级响应不属于 API 延迟语义，跳过采集也绝不重构其响应体。
-      if (proxied.status !== 101) {
-        const elapsed = Math.max(0, Date.now() - startedAt);
-        const targeted = timingRoute !== undefined;
-        const { route, release, clean } = stripObservabilityHeaders(proxied, privateStartup, targeted ? elapsed : undefined);
-        if (!isSyntheticTraffic(request)) recordApiMetric(env, ctx, {
-          route: route ?? "unknown",
-          method: request.method,
-          status: proxied.status,
-          latencyMs: elapsed,
-          release: release ?? "unknown",
-        });
-        return clean;
+    // Keep Upgrade intact: Cloudflare Workers can pass the WebSocket handshake
+    // through to the Bun/Hono origin using the ordinary fetch API.
+    const buildUpstreamRequest = () => new Request(origin, {
+      method: request.method,
+      headers: new Headers(headers),
+      body,
+      redirect: "manual",
+      // This POST never comes from an edge cache or enters one.
+      ...(privateStartup && { cache: "no-store" as const }),
+    });
+    const maxAttempts = canRetryUpstreamFailure(request) ? 2 : 1;
+    let attempts = 0;
+    let lastError: unknown;
+    let proxied: Response | undefined;
+    sample?.forward(Date.now()); // 紧邻首次 fetch；流式体在调用后仍可在上传中
+    for (attempts = 1; attempts <= maxAttempts; attempts++) {
+      try {
+        proxied = await fetch(buildUpstreamRequest());
+        break;
+      } catch (error) {
+        lastError = error;
+        if (attempts < maxAttempts && canRetryUpstreamFailure(request)) {
+          const shouldRetry = await waitBeforeRetry(UPSTREAM_RETRY_DELAY_MS, request.signal);
+          if (shouldRetry) continue;
+        }
+        break;
       }
-      return proxied;
-    } catch {
+    }
+    if (!proxied) {
+      const elapsed = Math.max(0, Date.now() - startedAt);
       sample?.finish("upstream_failed", Date.now());
       // origin 连接级失败（拒绝/重置/超时）：无响应头可用，路由模板拿不到归
       // /*unreachable——宕机时 5xx 率与延迟在回归监控中可见（否则发布把 origin
@@ -863,13 +894,46 @@ export default {
       if (!isSyntheticTraffic(request)) recordApiMetric(env, ctx, {
         route: "/*unreachable",
         method: request.method,
-        status: 502,
-        latencyMs: Date.now() - startedAt,
+        status: 503,
+        latencyMs: elapsed,
         release: "unknown",
       });
-      const response = rateResponse(jsonError(502, "hono-origin-unreachable", undefined, reportEndpoint));
-      if (timingRoute) response.headers.append("Server-Timing", `edge_upstream_fail;dur=${Math.max(0, Date.now() - startedAt)}`);
+      const incomingRequestId = request.headers.get("x-request-id")?.trim() || null;
+      const traceId = incomingRequestId ?? request.headers.get("cf-ray")?.trim() ?? null;
+      const safePath = incoming.pathname.replace(/^\/api\/claims-portal\/([^/]+)\/[^/]+/u, "/api/claims-portal/$1/[redacted]");
+      console.warn("[edge-proxy] upstream_unreachable", JSON.stringify({
+        method: request.method,
+        path: safePath,
+        status: 503,
+        code: UPSTREAM_UNAVAILABLE_CODE,
+        attempts,
+        retried: attempts > 1,
+        retryAfter: Number(UPSTREAM_RETRY_AFTER_SECONDS),
+        elapsedMs: elapsed,
+        ...(traceId ? { requestId: traceId } : {}),
+        errorName: lastError instanceof Error ? lastError.name : typeof lastError,
+      }));
+      const response = rateResponse(jsonError(503, UPSTREAM_UNAVAILABLE_CODE, undefined, reportEndpoint));
+      response.headers.set("Retry-After", UPSTREAM_RETRY_AFTER_SECONDS);
+      if (incomingRequestId) response.headers.set("x-request-id", incomingRequestId);
+      if (timingRoute) response.headers.append("Server-Timing", `edge_upstream_fail;dur=${elapsed}`);
       return response;
     }
+    sample?.finish("upstream_headers", Date.now());
+    // WebSocket 升级响应不属于 API 延迟语义，跳过采集也绝不重构其响应体。
+    if (proxied.status !== 101) {
+      const elapsed = Math.max(0, Date.now() - startedAt);
+      const targeted = timingRoute !== undefined;
+      const { route, release, clean } = stripObservabilityHeaders(proxied, privateStartup, targeted ? elapsed : undefined);
+      if (!isSyntheticTraffic(request)) recordApiMetric(env, ctx, {
+        route: route ?? "unknown",
+        method: request.method,
+        status: proxied.status,
+        latencyMs: elapsed,
+        release: release ?? "unknown",
+      });
+      return clean;
+    }
+    return proxied;
   },
 };

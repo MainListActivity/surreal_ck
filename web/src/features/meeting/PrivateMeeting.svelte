@@ -321,7 +321,7 @@
         if (transcriptError === "unavailable") transcriptError = "";
       },
       oninterrupt: () => { if (room === current) transcriptStarting = true; },
-      fatal: (cause) => cause instanceof SfuRequestError && [401, 403, 409, 503].includes(cause.status),
+      fatal: (cause) => cause instanceof SfuRequestError && [401, 403, 409, 503].includes(cause.status) && cause.code !== "hono-origin-unreachable",
     });
     transcriptSocket = socket;
     transcriber = new MeetingTranscriber(socket);

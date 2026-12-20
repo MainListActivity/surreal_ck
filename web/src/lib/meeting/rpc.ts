@@ -126,7 +126,7 @@ export type MeetingErrorCode =
 const ERROR_MESSAGES: Record<MeetingErrorCode, string> = meetingZh.feedback.rpc;
 
 export class MeetingRpcError extends Error {
-  constructor(readonly code: MeetingErrorCode, readonly status?: number) {
+  constructor(readonly code: MeetingErrorCode, readonly status?: number, readonly apiCode?: string) {
     super(ERROR_MESSAGES[code]);
     this.name = "MeetingRpcError";
   }
