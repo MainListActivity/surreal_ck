@@ -1,6 +1,6 @@
 import "./zod-jitless";
 import { rememberEntry } from "./lib/startup-clock";
-import { installUpdateNotice, requestRefresh } from "./lib/runtime-update";
+
 import "./app.css";
 import { monitorApi } from "./lib/api-outage";
 import { readInitialWorkspaces, type InitialWorkspaces } from "./lib/initial-workspaces";
@@ -25,8 +25,8 @@ const cachedReleaseSha = import.meta.env.SCK_RELEASE_SHA || undefined;
 let activeRumTemplate = webRumRouteTemplate(window.location.pathname);
 rememberEntry(activeRumTemplate);
 document.documentElement.dataset.buildSha = cachedReleaseSha ?? "";
-installUpdateNotice(cachedReleaseSha);
-void import("@surreal-ck/shared/rum-error-client").then(({ initRumError }) => {
+void import("./lib/deferred-startup").then(({ initRumError, installUpdateNotice }) => {
+  installUpdateNotice(cachedReleaseSha);
   initRumError({
     endpoint: `${window.location.origin}${RUM_ERROR_PATH}`,
     get pathTemplate() { return activeRumTemplate; },
@@ -40,39 +40,31 @@ if (!target) throw new Error("#app not found");
 const root = target;
 
 /** 入口分包加载失败时先自愈坏缓存并重载；仍失败则给出可操作的提示，而不是白屏。 */
-let appMounted = false;
-
 function mounted() {
-  appMounted = true;
   window.dispatchEvent(new Event("ck:mounted"));
 }
 
-function renderManualReloadFallback() {
-  const box = document.createElement("div");
-  box.setAttribute("role", "alert");
-  box.style.cssText = "max-width:28rem;margin:20vh auto;padding:1.5rem;font:14px/1.6 system-ui,sans-serif;text-align:center";
-  const text = document.createElement("p");
-  const copy = currentLocale.current === "en" ? loadFailureEn : loadFailureZh;
-  text.textContent = copy.message;
-  const button = document.createElement("button");
-  button.type = "button";
-  button.textContent = copy.reload;
-  button.onclick = () => (appMounted ? requestRefresh() : window.location.reload());
-  box.append(text, button);
-  root.replaceChildren(box);
-}
-
 function chunkFailed(error: unknown) {
-  // 应用已挂载后绝不自动重载，避免丢失用户未保存内容。
-  if (appMounted) {
-    renderManualReloadFallback();
-    return;
-  }
   // 首屏由 HTML 守护统一处理，避免 link 错误与 import 拒绝各触发一次恢复。
   const detail = error instanceof Error ? error.message.match(/https?:\/\/\S+?\.(?:js|css)\b/u)?.[0] : undefined;
   if (!window.dispatchEvent(new CustomEvent("ck:chunk-failed", { cancelable: true, detail }))) return;
   void recoverFromStaleChunks(error, browserChunkRecoveryEnv()).then((reloading) => {
-    if (!reloading) renderManualReloadFallback();
+    if (reloading) return;
+    const box = document.createElement("div");
+    box.setAttribute("role", "alert");
+    box.style.cssText = "max-width:28rem;margin:20vh auto;padding:1.5rem;font:14px/1.6 system-ui,sans-serif;text-align:center";
+    const text = document.createElement("p");
+    const copy = currentLocale.current === "en" ? loadFailureEn : loadFailureZh;
+    text.textContent = copy.message;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = copy.reload;
+    // 已挂载时走更新提示栏的刷新确认（忙碌时等待、未保存内容先提醒），不直接重载。
+    button.onclick = () => document.getElementById("boot")
+      ? window.location.reload()
+      : document.querySelector<HTMLButtonElement>(".runtime-update button")?.click();
+    box.append(text, button);
+    root.replaceChildren(box);
   });
 }
 

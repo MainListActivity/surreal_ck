@@ -48,6 +48,7 @@ export function browserChunkRecoveryEnv(): ChunkRecoveryEnv {
     refetch: (url) => fetch(url, { cache: "reload", credentials: "same-origin" }),
     reload: () => window.location.reload(),
     now: Date.now,
-    canAutoReload: () => !document.querySelector('[data-refresh-busy="true"], [data-unsaved="true"]'),
+    canAutoReload: () => !!document.getElementById("boot")
+      && !document.querySelector('[data-refresh-busy="true"], [data-unsaved="true"]'),
   };
 }

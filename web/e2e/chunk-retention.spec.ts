@@ -247,7 +247,7 @@ test.describe.serial("真实双构建：旧页面 72 小时分包保留、404 �
     });
 
     await expect(page.locator(".runtime-update")).toBeVisible();
-    await expect(page.locator(".runtime-update")).toContainText(/未保存|unsaved/iu);
+    await expect(page.locator(".runtime-update")).toContainText(/请刷新重试|Refresh to retry/iu);
     expect(chunkStatuses).toContain(404);
     expect(documentLoads).toBe(1);
 

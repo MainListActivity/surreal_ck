@@ -42,32 +42,13 @@ export function watchRelease(sha: string | undefined, doc: Document, read: () =>
   return stop;
 }
 
-export const REFRESH_BUSY_SELECTOR = '[data-refresh-busy="true"]';
-export const UNSAVED_WORK_SELECTOR = '[data-unsaved="true"]';
-
-export function isRefreshBusy(doc: Document = document): boolean {
-  return Boolean(doc.querySelector(REFRESH_BUSY_SELECTOR));
-}
-
-export function hasUnsavedWork(doc: Document = document): boolean {
-  return Boolean(doc.querySelector(UNSAVED_WORK_SELECTOR));
-}
-
 export function requestRefresh() {
   const en = document.documentElement.lang.startsWith("en");
-  if (isRefreshBusy(document)) {
+  if (document.querySelector('[data-refresh-busy="true"]')) {
     window.alert(en ? "Wait for the import or save to finish." : "正在导入或保存，请完成后再刷新。");
     return;
   }
-  if (hasUnsavedWork(document)) {
-    if (window.confirm(en
-      ? "You have unsaved changes on this page. Refreshing now will discard them. Save first, or continue refreshing anyway?"
-      : "检测到当前页面有未保存的内容。直接刷新会丢失这些更改，建议先保存。仍要刷新吗？")) {
-      window.location.reload();
-    }
-    return;
-  }
-  // 分散在各个页面的本地草稿可能尚未统一标注，仍请用户核实。
+  // 分散在各个页面的本地草稿没有统一的 dirty 标志，始终请用户核实。
   if (window.confirm(en ? "Have you saved your changes? Reloading will discard unsaved changes."
     : "请确认已保存所有修改。刷新会丢失未保存的内容，确定刷新吗？")) {
     window.location.reload();
@@ -95,11 +76,8 @@ export function installUpdateNotice(sha: string | undefined) {
     // 版本探测可能晚于旧分包的 404；已知加载故障不能降级成普通的版本通知。
     failedToLoad ||= failed;
     const en = document.documentElement.lang.startsWith("en");
-    const unsavedOrBusy = hasUnsavedWork(document) || isRefreshBusy(document);
     message.textContent = failedToLoad
-      ? unsavedOrBusy
-        ? (en ? "Page resources failed to load. Save your unsaved changes before refreshing." : "页面资源加载失败，检测到未保存的内容，请先保存后再刷新")
-        : (en ? "Page resources failed to load. Refresh to retry." : "页面资源加载失败，请刷新重试")
+      ? (en ? "Page resources failed to load. Refresh to retry." : "页面资源加载失败，请刷新重试")
       : (en ? "A new version is available. Refresh to update." : "有新版本，刷新后生效");
     button.textContent = en ? "Refresh" : "刷新";
     if (!notice.isConnected) document.body.append(notice);

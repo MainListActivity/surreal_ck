@@ -117,7 +117,7 @@ test("回调分包的失败提示立即可用，版本请求只在挂载后启�
   } finally { Object.assign(globalThis, previous); }
 });
 
-test("检测到 data-unsaved=true 时提示先保存，取消不刷新，确认后才刷新", () => {
+test("有 data-unsaved=true 时刷新按钮先请用户确认，取消不刷新，确认后才刷新", () => {
   const win = new Window();
   const previous = { window: globalThis.window, document: globalThis.document };
   Object.assign(globalThis, { window: win, document: win.document });
@@ -133,12 +133,14 @@ test("检测到 data-unsaved=true 时提示先保存，取消不刷新，确认�
 
     installUpdateNotice(undefined);
     win.dispatchEvent(new win.Event("vite:preloadError"));
-    expect(win.document.querySelector(".runtime-update")?.textContent).toContain("检测到未保存的内容");
+    expect(win.document.querySelector(".runtime-update")?.textContent).toContain("页面资源加载失败，请刷新重试");
 
     const button = win.document.querySelector("button")!;
     button.click();
     expect(reloads).toBe(0);
-    expect(messages[0]).toContain("检测到当前页面有未保存的内容");
+    // 刷新前必须先弹出确认；通用确认文案已提醒刷新会丢失未保存的内容。
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toContain("刷新会丢失未保存的内容");
 
     allow = true;
     button.click();

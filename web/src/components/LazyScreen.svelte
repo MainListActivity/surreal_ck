@@ -1,7 +1,7 @@
 <script lang="ts" generics="T">
   import type { Snippet } from "svelte";
   import { shellCatalog } from "../lib/i18n/shell";
-  import { requestRefresh } from "../lib/runtime-update";
+  import { requestRefresh } from "../lib/deferred-startup";
 
   let { load, enabled = true, children }: {
     load: () => Promise<{ default: T }>;
