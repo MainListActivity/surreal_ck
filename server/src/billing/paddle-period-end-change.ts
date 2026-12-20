@@ -41,6 +41,12 @@ export function periodEndExecutionWindow(effectiveAt: Date, now: Date) {
   return { executeAt, cancelDeadlineAt, canExecute: nowMs < cancelDeadlineAt.getTime(), providerSafe: effectiveMs - nowMs > PERIOD_END_PROVIDER_SAFETY_MS };
 }
 
+export function periodEndChangeInFlight(row: { state?: string; effective_projection_at?: DateTime | null }) {
+  return Boolean(row && (
+    ["pending", "executing", "retryable"].includes(row.state ?? "")
+    || (row.state === "applied" && row.effective_projection_at == null)
+  ));
+}
 function changeId(subscriptionId: string) {
   return new RecordId("paddle_period_end_change", subscriptionId);
 }
@@ -278,14 +284,17 @@ export function createPaddlePeriodEndChanges({
       const deadline = row?.cancel_deadline_at ? millis(row.cancel_deadline_at) : 0;
       return {
         state: row?.state ?? null,
+        inFlight: periodEndChangeInFlight(row ?? {}),
         targetPlan: row?.target_plan ?? null,
         targetSeats: row?.target_seats ?? null,
         effectiveAt: row ? toIsoDateTimeString(row.effective_at) : null,
         executeAt: row ? toIsoDateTimeString(row.execute_at) : null,
         cancelDeadlineAt: row ? toIsoDateTimeString(row.cancel_deadline_at) : null,
+        effectiveProjectionAt: row?.effective_projection_at ? toIsoDateTimeString(row.effective_projection_at) : null,
         providerAppliedAt: row?.provider_applied_at ? toIsoDateTimeString(row.provider_applied_at) : null,
         cancelable: Boolean(row && ["pending", "retryable", "applied"].includes(row.state)
-          && nowDate.getTime() < deadline && millis(row.effective_at) > nowDate.getTime()),
+          && nowDate.getTime() < deadline && millis(row.effective_at) > nowDate.getTime()
+          && periodEndChangeInFlight(row)),
       };
     },
 
