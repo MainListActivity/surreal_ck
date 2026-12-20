@@ -125,6 +125,13 @@ recover_request() {
   esac
 }
 
+# 输出最终激活状态给 GitHub Actions（如 origin_state=skipped-unchanged）。
+record_state() {
+  if [ -n "${GITHUB_OUTPUT:-}" ]; then
+    printf 'origin_state=%s\n' "$1" >> "$GITHUB_OUTPUT"
+  fi
+}
+
 # 从这里开始可能已接触 origin：清理阶段需要读取并收尾远端状态。
 contacted=1
 deadline=$((SECONDS + deadline_sec))
@@ -134,11 +141,13 @@ while :; do
   case "$st" in
     healthy)
       show_remote
+      record_state healthy
       echo "release $release_id is healthy on origin"
       exit 0
       ;;
     skipped-unchanged)
       show_remote
+      record_state skipped-unchanged
       echo "release $release_id: origin activation skipped, runtime fingerprint unchanged (no restart)"
       exit 0
       ;;
