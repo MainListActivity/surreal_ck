@@ -104,6 +104,14 @@ test("按需挂载写入后沿用列表，不重复读库，重命名和新建�
 });
 
 describe("load — 直连读 workbook 列表", () => {
+  test("旧页面兼容：缺少 lifecycle 字段的工作簿仍可读取并重命名", async () => {
+    const { store, rec } = setup({ workbooks: [{ id: "workbook:legacy", name: "旧工作簿" }] });
+    await store.load();
+    expect(store.workbooks.map((item) => item.id)).toEqual(["workbook:legacy"]);
+    expect(rec.queries[0]?.sql).toContain("lifecycle = NONE OR lifecycle = 'active'");
+    expect(await store.rename("workbook:legacy", "旧工作簿（改名）")).toBe(true);
+  });
+
   test("已认证连接立即预读，首页只消费一次，后续刷新重新读", async () => {
     const { store, conn, rec } = setup({ workbooks: sampleRows });
     conn.isAuthenticatedWith = token => token === "active";

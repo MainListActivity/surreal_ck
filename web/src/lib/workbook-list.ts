@@ -16,7 +16,7 @@ export function recordToWorkbook(rec: Record<string, unknown>): WorkbookRow {
     templateRef: rec.template != null ? (String(rec.template) as RecordIdString) : undefined,
     updatedAt: typeof rec.updated_at === "string" ? rec.updated_at : undefined,
     createdBy: rec.created_by || rec.owner_user ? String(rec.created_by ?? rec.owner_user) : undefined,
-    lifecycle: rec.lifecycle === "trash" ? "trash" : "active",
+    lifecycle: rec.lifecycle === "trash" ? "trash" : rec.lifecycle === "active" ? "active" : undefined,
     trashExpiresAt: typeof rec.trash_expires_at === "string" ? rec.trash_expires_at : undefined,
   };
 }
