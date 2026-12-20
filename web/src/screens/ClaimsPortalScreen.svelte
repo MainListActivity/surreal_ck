@@ -772,12 +772,12 @@
         <p class="hint">{portalCopy.preservedDraft}</p>
       {/if}
       <label>
-        {portalCopy.creditorName}
-        <input data-claim-identity="name" bind:value={name} placeholder="{portalCopy.namePlaceholder}" autocomplete="name" disabled={busy} />
+        {portalCopy.creditorName} <span class="required-mark" aria-hidden="true">*</span>
+        <input data-claim-identity="name" bind:value={name} placeholder="{portalCopy.namePlaceholder}" autocomplete="name" required disabled={busy} />
       </label>
       <label>
-        {portalCopy.identityCode}
-        <input data-claim-identity="code" bind:value={identityCode} placeholder="{portalCopy.identityPlaceholder}" autocomplete="off" disabled={busy} />
+        {portalCopy.identityCode} <span class="required-mark" aria-hidden="true">*</span>
+        <input data-claim-identity="code" bind:value={identityCode} placeholder="{portalCopy.identityPlaceholder}" autocomplete="off" required disabled={busy} />
       </label>
       {#if checkingStatus}
         <p class="hint" role="status">{portalCopy.checkingLink}</p>
@@ -873,7 +873,9 @@
     <section class="card" aria-label="{portalCopy.formTitle}">
       {#if submission?.isLateSupplement}
         <p>{portalCopy.lateFeeStatus}{labels.fee[submission.supplementFeeStatus ?? "unpaid"]}</p>
-        {#if submission.supplementFeeNote}<p class="hint">{submission.supplementFeeNote}</p>{/if}
+        {#if submission.supplementFeeStatus === "unpaid"}
+          <p class="hint">{portalCopy.lateFeePaymentMethod} {submission.supplementFeeNote || portalCopy.lateFeeContactManager}</p>
+        {:else if submission.supplementFeeNote}<p class="hint">{submission.supplementFeeNote}</p>{/if}
       {/if}
       {#if submitted}
         <p class="ok">{amendable ? portalCopy.filedEditable
@@ -1023,7 +1025,12 @@
             <h2 id="late-supplement-notice">{portalCopy.lateNotice}</h2>
             <p>{portalCopy.lateDeadline} <time datetime={effectiveFilingDeadline ?? undefined}>{effectiveFilingDeadline}</time>{language === "en" ? "." : "。"}</p>
             <p>{portalCopy.lateNoticeBody}</p>
-            {#if activeStatus?.supplementFeeStandard}<p>{portalCopy.lateFeeStandard}{activeStatus.supplementFeeStandard}</p>{/if}
+            {#if activeStatus?.supplementFeeStandard}
+              <p>{portalCopy.lateFeeStandard}{activeStatus.supplementFeeStandard}</p>
+              <p class="hint">{portalCopy.lateFeePaymentMethod} {activeStatus.supplementFeeStandard}</p>
+            {:else}
+              <p class="hint">{portalCopy.lateFeePaymentMethod} {portalCopy.lateFeeContactManager}</p>
+            {/if}
             <label class="reply-attachment">
               <input type="checkbox" required bind:checked={lateSupplementAcknowledged} disabled={formLocked} />
               {portalCopy.acknowledgeLate}
@@ -1449,6 +1456,7 @@
     color: var(--success);
     font-weight: 600;
   }
+  .required-mark { color: var(--error); font-weight: 700; }
   @media (max-width: 640px) {
     .portal { padding: 24px 12px; overflow-wrap: anywhere; }
     input:not([type="checkbox"]), select, textarea { font-size: max(16px, var(--fs-md)); }

@@ -658,8 +658,8 @@
     <p role="status">{copy.restoringSession}</p>
   {:else if pass}
     <form class="verify-card" onsubmit={verify}>
-      <label>{copy.accessCode} <input required inputmode="numeric" pattern={"[0-9]{6,32}"} autocomplete="off" bind:value={code} /></label>
-      <label>{rosterFieldText(checkLabel, checkMode, $meetingCatalog.language, feedbackCopy)} <input type="password" required={!!checkMode} maxlength="512" autocomplete="off" bind:value={check} /></label>
+      <label>{copy.accessCode} <span class="required-mark" aria-hidden="true">*</span> <input required inputmode="numeric" pattern={"[0-9]{6,32}"} autocomplete="off" bind:value={code} /></label>
+      <label>{rosterFieldText(checkLabel, checkMode, $meetingCatalog.language, feedbackCopy)}{#if checkMode}<span class="required-mark" aria-hidden="true">*</span>{/if} <input type="password" required={!!checkMode} maxlength="512" autocomplete="off" bind:value={check} /></label>
       <p class="hint">
         {#if checkMode === "suffix4"}
           {copy.checkPrefix}{checkLabel || copy.documentNumber}{copy.suffix4Hint}
@@ -744,6 +744,7 @@
   form, label { display: grid; gap: 0.4rem; }
   form { gap: 0.9rem; }
   label { color: var(--text-1); font-weight: 600; }
+  .required-mark { color: var(--error); font-weight: 700; }
   .verify-card { padding: 1.4rem 1.5rem; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-2); box-shadow: var(--shadow-xs); }
   .verify-card :global(input) { min-height: 40px; font-size: var(--fs-md); }
   @media (pointer: coarse) {

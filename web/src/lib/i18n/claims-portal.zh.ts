@@ -112,6 +112,8 @@ export const claimsPortalZh = {
   lateDeadline: "申报截止日（北京时间）为",
   lateNoticeBody: "逾期债权可在破产财产最后一次分配前补充申报。已经完成的分配不会补发，补充申报债权的审查和确认费用由补充申报的债权人承担。",
   lateFeeStandard: "审查费标准：",
+  lateFeePaymentMethod: "审查费办理：",
+  lateFeeContactManager: "未填写办理方式，请联系案件管理人。",
   acknowledgeLate: "我已知悉本次申报属第 56 条逾期补充申报及审查费用承担规则",
   cancelAmend: "取消修改",
   saveDraft: "保存草稿",
