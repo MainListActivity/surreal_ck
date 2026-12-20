@@ -334,7 +334,7 @@ export async function runPaddlePeriodEndChangeSweep({
   for (const row of rows ?? []) {
     const [claimed] = await db.query<[Pending[]]>(`
       UPDATE $id SET state = "executing", attempts = attempts + 1,
-        last_attempt_at = time::now(), updated_at: time::now()
+        last_attempt_at = time::now(), updated_at = time::now()
         WHERE state INSIDE ["pending", "retryable"] AND execute_at <= $now AND cancel_deadline_at > $now
           AND (next_attempt_at = NONE OR next_attempt_at <= $now) AND attempts < $max
       RETURN AFTER;
@@ -369,9 +369,6 @@ export async function runPaddlePeriodEndChangeSweep({
             reason = "readback-target";
           }
         }
-      } else if (current.status === "past_due") {
-        outcome = "unknown";
-        reason = "paddle-change-past-due";
       } else {
         outcome = "unknown";
         reason = "provider-state-mismatch";
