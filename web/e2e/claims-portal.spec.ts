@@ -725,7 +725,7 @@ test("官方测试密钥 + 真实 fork 网关：名册会议渲染并计入临�
   await page.getByRole("button", { name: "填写表决", exact: true }).click();
   await page.locator("section.polls select").first().selectOption("approve");
   const voted = await responseFor(page, "POST", `/api/meeting/roster/polls/${encodeURIComponent(meeting.pollId)}/vote`, () =>
-    page.getByRole("button", { name: /提交表决|确认提交|提交/u }).click());
+    page.getByRole("button", { name: "确认提交", exact: true }).click());
   expect(voted.status()).toBe(200);
   await expect(page.getByText(/VOT-/u)).toBeVisible();
 });
