@@ -474,7 +474,7 @@ localTest("applied 到期后没有新 webhook 也会补投影，重复 sweep 不
   const [marker] = await db.query<[DateTime[]]>(
     "SELECT VALUE effective_projection_at FROM ONLY $id;", { id: row.id },
   ).collect();
-  expect(marker?.[0]).toBeInstanceOf(DateTime);
+  expect(marker).toBeInstanceOf(DateTime);
   const firstAlertCount = alerts.length;
   await runSweep(() => afterEffective, provider, collectAlert);
   expect(alerts).toHaveLength(firstAlertCount);
