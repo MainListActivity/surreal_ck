@@ -62,3 +62,38 @@ test("Paddle 提前 webhook 只保留账单快照，不在 effective_at 前降�
   expect(sql).toContain("AND $snapshot.hosted_price_code = $periodEnd.target_plan");
   expect(sql).toContain("RETURN NONE;");
 });
+
+
+test("097 以 086 的最新投影为底，取消/暂停先于延后权益判定", async () => {
+  const sql = await readFile(new URL("../../../shared/sql/system/097-paddle-period-end-webhook-deferral.surql", import.meta.url), "utf8");
+  expect(sql).toContain("cancel_at_period_end = ($snapshot.scheduled_action = \"cancel\")");
+  expect(sql).toContain('cancel_at = IF $snapshot.scheduled_action = "cancel"');
+  expect(sql).toContain('$current.subscription.source = "manual"');
+  expect(sql).toContain('$current.subscription.status = "active"');
+  expect(sql).toContain('$current.plan_revision.template_kind = "trial"');
+  expect(sql).toContain("LET $deferPlanSeat =");
+  expect(sql).toContain("fn::project_paddle_period_end_due");
+  expect(sql.indexOf('IF $status INSIDE ["paused", "canceled"]')).toBeLessThan(sql.indexOf("LET $deferPlanSeat ="));
+  expect(sql).not.toContain("IF $deferPlanSeat {\\n    RETURN NONE;");
+});
+
+test("执行器使用原子 claim 后的 attempts，并回收 executing 与未知结果", async () => {
+  const source = await readFile(new URL("./paddle-period-end-change.ts", import.meta.url), "utf8");
+  expect(source).toContain("const active = claimed?.[0]");
+  expect(source).toContain('state = "executing"');
+  expect(source).toContain("EXECUTING_TIMEOUT_MS");
+  expect(source).toContain("state INSIDE [\"pending\", \"retryable\", \"executing\"]");
+  expect(source).toContain("fn::project_paddle_period_end_due");
+  expect(source).not.toContain("RETRY_MS[Math.min(row.attempts - 1");
+  expect(source).toContain("members-exceed-target");
+});
+
+test("执行中的预约必须 THROW 终止事务，不能由 RETURN false 继续 UPSERT", async () => {
+  const source = await readFile(new URL("./paddle-period-end-change.ts", import.meta.url), "utf8");
+  expect(source).toContain('state INSIDE ["executing", "applied"]');
+  expect(source).toContain('THROW "paddle-period-end-change-conflict"');
+  const guard = source.indexOf('THROW "paddle-period-end-change-conflict"');
+  const upsert = source.indexOf("UPSERT $id CONTENT", guard);
+  expect(guard).toBeGreaterThanOrEqual(0);
+  expect(upsert).toBeGreaterThan(guard);
+});
