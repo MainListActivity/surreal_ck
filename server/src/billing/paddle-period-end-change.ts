@@ -197,7 +197,9 @@ export async function schedulePaddlePeriodEndChange(
     if (String(error).includes("paddle-period-end-change-conflict")) return false;
     throw error;
   }
-  return result.includes(true);
+  const containsTrue = (value: unknown): boolean => value === true
+    || (Array.isArray(value) && value.some(containsTrue));
+  return containsTrue(result);
 }
 
 export async function cancelPaddlePeriodEndChange(db: System, scope: {
