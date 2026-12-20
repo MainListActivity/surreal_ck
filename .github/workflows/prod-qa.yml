@@ -36,6 +36,7 @@ on:
           - "claims-vertical-573"
           - "claims-portal-full"
           - "trial-scope-1220"
+          - "workbook-trash-prod"
           - "workbook-trash-deep-acceptance"
           - "ver-vo-579"
       enable_write:
@@ -107,6 +108,7 @@ jobs:
             all-including-write) echo "files=e2e/prod-qa/items/" >> "$GITHUB_OUTPUT" ;;
             claims-portal-full) echo "files=e2e/prod-qa/items/claims-portal-full.spec.ts" >> "$GITHUB_OUTPUT" ;;
             trial-scope-1220) echo "files=e2e/prod-qa/items/trial-scope-1220.spec.ts" >> "$GITHUB_OUTPUT" ;;
+            workbook-trash-prod) echo "files=e2e/prod-qa/items/workbook-trash-prod.spec.ts" >> "$GITHUB_OUTPUT" ;;
             workbook-trash-deep-acceptance) echo "files=e2e/prod-qa/items/workbook-trash-deep-acceptance.spec.ts" >> "$GITHUB_OUTPUT" ;;
             *) echo "files=e2e/prod-qa/items/${ITEM}.spec.ts" >> "$GITHUB_OUTPUT" ;;
           esac
@@ -130,13 +132,6 @@ jobs:
         run: |
           test "$GITHUB_REF" = refs/heads/main || { echo 'CLAIMS_PORTAL_BLOCKED_NOT_MAIN'; exit 1; }
           test "$QA_BASE_URL" = https://l.maplayer.top || { echo 'CLAIMS_PORTAL_BLOCKED_UNTRUSTED_TARGET'; exit 1; }
-      - name: Require workbook trash deep production selection
-        if: inputs.item == 'workbook-trash-deep-acceptance'
-        env:
-          QA_BASE_URL: ${{ inputs.base_url }}
-        run: |
-          test "$GITHUB_REF" = refs/heads/main || { echo 'WORKBOOK_TRASH_DEEP_BLOCKED_NOT_MAIN'; exit 1; }
-          test "$QA_BASE_URL" = https://l.maplayer.top || { echo 'WORKBOOK_TRASH_DEEP_BLOCKED_UNTRUSTED_TARGET'; exit 1; }
       - name: Require trial scope production selection
         if: inputs.item == 'trial-scope-1220'
         env:
@@ -144,6 +139,20 @@ jobs:
         run: |
           test "$GITHUB_REF" = refs/heads/main || { echo 'TRIAL_SCOPE_BLOCKED_NOT_MAIN'; exit 1; }
           test "$QA_BASE_URL" = https://l.maplayer.top || { echo 'TRIAL_SCOPE_BLOCKED_UNTRUSTED_TARGET'; exit 1; }
+      - name: Require workbook trash deep production selection
+        if: inputs.item == 'workbook-trash-deep-acceptance'
+        env:
+          QA_BASE_URL: ${{ inputs.base_url }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main || { echo 'WORKBOOK_TRASH_DEEP_BLOCKED_NOT_MAIN'; exit 1; }
+          test "$QA_BASE_URL" = https://l.maplayer.top || { echo 'WORKBOOK_TRASH_DEEP_BLOCKED_UNTRUSTED_TARGET'; exit 1; }
+      - name: Require workbook trash production selection
+        if: inputs.item == 'workbook-trash-prod'
+        env:
+          QA_BASE_URL: ${{ inputs.base_url }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main || { echo 'WORKBOOK_TRASH_BLOCKED_NOT_MAIN'; exit 1; }
+          test "$QA_BASE_URL" = https://l.maplayer.top || { echo 'WORKBOOK_TRASH_BLOCKED_UNTRUSTED_TARGET'; exit 1; }
       - name: Run QA acceptance
         env:
           ITEM: ${{ inputs.item }}
@@ -162,9 +171,12 @@ jobs:
           QA_TRIAL_PORTAL_EMAIL: ${{ inputs.item == 'trial-scope-1220' && secrets.QA_TRIAL_PORTAL_EMAIL || '' }}
           QA_TRIAL_PORTAL_PASSWORD: ${{ inputs.item == 'trial-scope-1220' && secrets.QA_TRIAL_PORTAL_PASSWORD || '' }}
           QA_TRIAL_PORTAL_WORKSPACE_SLUG: ${{ inputs.item == 'trial-scope-1220' && (secrets.QA_TRIAL_PORTAL_WORKSPACE_SLUG || vars.QA_TRIAL_PORTAL_WORKSPACE_SLUG) || '' }}
-          QA_WORKBOOK_TRASH_ADMIN_EMAIL: ${{ inputs.item == 'workbook-trash-deep-acceptance' && secrets.QA_WORKBOOK_TRASH_ADMIN_EMAIL || '' }}
-          QA_WORKBOOK_TRASH_ADMIN_PASSWORD: ${{ inputs.item == 'workbook-trash-deep-acceptance' && secrets.QA_WORKBOOK_TRASH_ADMIN_PASSWORD || '' }}
-          QA_WORKBOOK_TRASH_WORKSPACE_SLUG: ${{ inputs.item == 'workbook-trash-deep-acceptance' && (secrets.QA_WORKBOOK_TRASH_WORKSPACE_SLUG || vars.QA_WORKBOOK_TRASH_WORKSPACE_SLUG) || '' }}
+          QA_WORKBOOK_TRASH_ADMIN_EMAIL: ${{ inputs.item == 'workbook-trash-prod' && secrets.QA_WORKBOOK_TRASH_ADMIN_EMAIL || '' }}
+          QA_WORKBOOK_TRASH_ADMIN_PASSWORD: ${{ inputs.item == 'workbook-trash-prod' && secrets.QA_WORKBOOK_TRASH_ADMIN_PASSWORD || '' }}
+          QA_WORKBOOK_TRASH_MEMBER_EMAIL: ${{ inputs.item == 'workbook-trash-prod' && secrets.QA_WORKBOOK_TRASH_MEMBER_EMAIL || '' }}
+          QA_WORKBOOK_TRASH_MEMBER_PASSWORD: ${{ inputs.item == 'workbook-trash-prod' && secrets.QA_WORKBOOK_TRASH_MEMBER_PASSWORD || '' }}
+          QA_WORKBOOK_TRASH_WORKSPACE_SLUG: ${{ inputs.item == 'workbook-trash-prod' && (secrets.QA_WORKBOOK_TRASH_WORKSPACE_SLUG || vars.QA_WORKBOOK_TRASH_WORKSPACE_SLUG) || '' }}
+          QA_WORKBOOK_TRASH_EXPLICIT: ${{ github.ref == 'refs/heads/main' && inputs.item == 'workbook-trash-prod' && '1' || '0' }}
           QA_WORKBOOK_TRASH_DEEP_EXPLICIT: ${{ github.ref == 'refs/heads/main' && inputs.item == 'workbook-trash-deep-acceptance' && '1' || '0' }}
           QA_PORTAL_EMAIL: ${{ inputs.item == 'claims-portal-full' && secrets.QA_PORTAL_EMAIL || '' }}
           QA_PORTAL_PASSWORD: ${{ inputs.item == 'claims-portal-full' && secrets.QA_PORTAL_PASSWORD || '' }}
