@@ -1028,6 +1028,7 @@ localTest("提前取消只收尾一次，重复取消 webhook 不产生重复告
   });
   const canceled = providerSubscription({
     subscriptionId: fixture.initial.id,
+    customerId: fixture.initial.customer_id,
     planCode: "business_usd_monthly",
     seats: 4,
     status: "canceled",
