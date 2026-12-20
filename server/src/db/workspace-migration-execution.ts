@@ -22,6 +22,7 @@ const ENTITY_MEMBER_PERMISSIONS_MIGRATION_VERSION = 43;
 const ROSTER_MEETING_GATEWAY_MIGRATION_VERSION = 74;
 const SYSTEM_WORKBOOK_MIGRATION_VERSION = 89;
 export const WORKBOOK_TRASH_MIGRATION_VERSION = 106;
+export const WORKBOOK_TRASH_INDEX_MIGRATION_VERSION = 107;
 export const WORKSPACE_WRITE_STATE_MIGRATION_VERSION = 92;
 export const PARTICIPANT_PERMISSION_BOUNDARY_MIGRATION_VERSION = 104;
 const runtimeMigrationVersions = new Set([
@@ -34,6 +35,7 @@ const runtimeMigrationVersions = new Set([
   WORKSPACE_WRITE_STATE_MIGRATION_VERSION,
   PARTICIPANT_PERMISSION_BOUNDARY_MIGRATION_VERSION,
   WORKBOOK_TRASH_MIGRATION_VERSION,
+  WORKBOOK_TRASH_INDEX_MIGRATION_VERSION,
 ]);
 
 export function isRuntimeWorkspaceMigration(version: number): boolean {
@@ -203,6 +205,9 @@ export async function materializeWorkspaceMigrationSql(
     const rawTableNames = stringRows(await db.query("SELECT VALUE table_name FROM sheet;"));
     const tableNames = [...new Set(rawTableNames)].filter(isSafeSheetTableName).sort();
     return `${script.sql}\n${buildWorkbookTrashEntityGuards(tableNames)}`;
+  }
+  if (script.version === WORKBOOK_TRASH_INDEX_MIGRATION_VERSION) {
+    return script.sql;
   }
   const rawTableNames = stringRows(
     await db.query("SELECT VALUE table_name FROM sheet;"),
