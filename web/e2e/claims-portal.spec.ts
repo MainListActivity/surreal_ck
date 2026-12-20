@@ -481,3 +481,146 @@ test.describe("窄屏外部入口", () => {
     expect(media).toEqual([]);
   });
 });
+
+test("草稿刷新恢复、不存敏感字段、换链接不串，且提交/主动退出/链接失效均清除", async ({ page, portal }) => {
+  await openPortal(page, portal);
+
+  const linkToken = new URL(portal.portalPath, "https://fixture.invalid").pathname.split("/").at(-1)!;
+  await page.getByLabel("债权名称（合同或事由）").fill("刷新待恢复货款");
+  await page.getByLabel(/本金（元，纯利息/u).fill("888.50");
+  await page.getByLabel("申报说明（选填）").fill("刷新前未保存说明");
+
+  // 确认只存进当前标签页 sessionStorage (ckdraft.v1.*)，且绝不含令牌、访问码或人机验证票据
+  await expect.poll(() => page.evaluate(() => Object.keys(sessionStorage).filter((k) => k.startsWith("ckdraft.v1.")).length)).toBe(1);
+  const dump = await page.evaluate(() => {
+    const out: Array<[string, string]> = [];
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const k = sessionStorage.key(i)!;
+      if (k.startsWith("ckdraft.v1.")) out.push([k, sessionStorage.getItem(k) ?? ""]);
+    }
+    return out;
+  });
+  for (const [key, value] of dump) {
+    expect(key).not.toContain(linkToken);
+    expect(value).not.toContain(linkToken);
+    expect(value).not.toContain(portal.identityCode);
+    expect(value).not.toContain("turnstile");
+  }
+
+  // 确认不同链接不串草稿：同一 slug 下另一链接 token 不会读到当前草稿
+  const otherLinkPath = portal.portalPath.replace(/[^/]+$/, "other-synthetic-token");
+  const otherNsMatches = await page.evaluate(async ([slug, otherToken, currentDump]) => {
+    const bytes = new TextEncoder().encode(JSON.stringify(["claims-portal-draft-v1", slug, otherToken]));
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    const hash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+    const expectedKey = `ckdraft.v1.claims-portal%3A${hash}.${encodeURIComponent(slug).replace(/\./g, "%2E")}`;
+    return currentDump.some(([k]) => k === expectedKey) || sessionStorage.getItem(expectedKey) !== null;
+  }, [portal.portalPath.split("/")[2]!, otherLinkPath.split("/").at(-1)!, dump] as const);
+  expect(otherNsMatches).toBe(false);
+
+  // 未保存变更应注册 beforeunload 提醒
+  const beforeUnloadPrevented = await page.evaluate(() => {
+    const event = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  expect(beforeUnloadPrevented).toBe(true);
+
+  // 刷新后恢复草稿
+  const reloaded = await responseFor(page, "GET", `${portal.apiPath}/submission`, () => page.reload());
+  expect(reloaded.status()).toBe(200);
+  await expect(page.getByText(/已恢复本标签页草稿/u)).toBeVisible();
+  await expect(page.getByLabel("债权名称（合同或事由）")).toHaveValue("刷新待恢复货款");
+  await expect(page.getByLabel(/本金（元，纯利息/u)).toHaveValue("888.50");
+  await expect(page.getByLabel("申报说明（选填）")).toHaveValue("刷新前未保存说明");
+
+  // 主动退出后立即清除草稿与会话
+  await page.getByRole("button", { name: "退出申报" }).click();
+  await expect(page.getByLabel("唯一识别码")).toBeVisible();
+  expect(await storedSessions(page)).toBe(0);
+  expect(await page.evaluate(() => Object.keys(sessionStorage).filter((k) => k.startsWith("ckdraft.v1.")).length)).toBe(0);
+
+  // 重新进入后上传附件并正式提交，提交成功立即清除草稿
+  await fillIdentity(page, portal, "zh");
+  const reopened = await responseFor(page, "POST", `${portal.apiPath}/session`, () => openButton(page, "zh").click());
+  expect(reopened.status()).toBe(200);
+  await page.getByLabel("债权名称（合同或事由）").fill("正式提交清草稿");
+  await page.getByLabel(/本金（元，纯利息/u).fill("321");
+  await expect.poll(() => page.evaluate(() => Object.keys(sessionStorage).filter((k) => k.startsWith("ckdraft.v1.")).length)).toBe(1);
+  await verifyTurnstile(page, PUBLIC_ACTION.claimsWrite);
+  const attached = await responseFor(page, "POST", `${portal.apiPath}/attachments`, () =>
+    page.getByLabel(/^选择并上传附件/u).setInputFiles({
+      name: "draft-clear.csv", mimeType: "text/csv", buffer: Buffer.from("k,v\na,1\n"),
+    }));
+  expect(attached.status()).toBe(200);
+  await verifyTurnstile(page, PUBLIC_ACTION.claimsWrite);
+  const submitted = await responseFor(page, "POST", `${portal.apiPath}/submission/submit`, () =>
+    page.getByRole("button", { name: "正式提交申报" }).click());
+  expect(submitted.status()).toBe(200);
+  await expect(page.getByText(/申报回执编号/u)).toBeVisible();
+  expect(await page.evaluate(() => Object.keys(sessionStorage).filter((k) => k.startsWith("ckdraft.v1.")).length)).toBe(0);
+
+  // 写入一份模拟草稿并使链接失效：刷新状态后立即清除
+  await page.getByRole("button", { name: "追加/修改申报明细" }).click();
+  await page.getByLabel("申报说明（选填）").fill("链接失效前未提交修改");
+  await expect.poll(() => page.evaluate(() => Object.keys(sessionStorage).filter((k) => k.startsWith("ckdraft.v1.")).length)).toBe(1);
+  await expect(await page.request.post(`${fixturePath}/link/revoked`)).toBeOK();
+  await page.reload();
+  await expect(page.getByRole("alert").filter({ hasText: "该专属申报链接已作废" })).toBeVisible();
+  expect(await page.evaluate(() => Object.keys(sessionStorage).filter((k) => k.startsWith("ckdraft.v1.")).length)).toBe(0);
+});
+
+for (const [locale, expectedMsg] of [
+  ["zh", "文件没有传完，请重新上传"],
+  ["en", "The file did not finish uploading. Please upload it again."],
+] as const) {
+  test(`${locale} 上传遇服务重启 503 提示重传、保留已填内容、沿用原幂等键且不重复登记`, async ({ page, context, baseURL, portal }) => {
+    await context.addCookies([{ name: "mp_lang", value: locale, url: baseURL! }]);
+    await openPortal(page, portal, locale);
+
+    const nameField = locale === "zh" ? "债权名称（合同或事由）" : "Claim name (contract or basis)";
+    const noteField = locale === "zh" ? "申报说明（选填）" : "Filing statement (optional)";
+    const uploadLabel = locale === "zh" ? /^选择并上传附件/u : /^Choose and upload attachment/u;
+    await page.getByLabel(nameField).fill("重启中断测试债权");
+    await page.getByLabel(noteField).fill("保留的说明文字");
+
+    const seenKeys: string[] = [];
+    let firstUpload = true;
+    await page.route(`${portal.apiPath}/attachments`, async (route) => {
+      seenKeys.push((await route.request().headerValue("idempotency-key")) ?? "");
+      if (firstUpload) {
+        firstUpload = false;
+        await route.fulfill({
+          status: 503,
+          contentType: "application/json",
+          body: JSON.stringify({ error: { code: "hono-origin-unreachable" } }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+
+    await verifyTurnstile(page, PUBLIC_ACTION.claimsWrite);
+    const failed = await responseFor(page, "POST", `${portal.apiPath}/attachments`, () =>
+      page.getByLabel(uploadLabel).setInputFiles({
+        name: "restart-retry.csv", mimeType: "text/csv", buffer: Buffer.from("item,amount\nrestart,10\n"),
+      }));
+    expect(failed.status()).toBe(503);
+    await expect(page.getByRole("alert").filter({ hasText: expectedMsg })).toBeVisible();
+    await expect(page.getByLabel(nameField)).toHaveValue("重启中断测试债权");
+    await expect(page.getByLabel(noteField)).toHaveValue("保留的说明文字");
+
+    // 重新验证并重传同一文件：幂等键一致，仅登记 1 份附件
+    await verifyTurnstile(page, PUBLIC_ACTION.claimsWrite);
+    const ok = await responseFor(page, "POST", `${portal.apiPath}/attachments`, () =>
+      page.getByLabel(uploadLabel).setInputFiles({
+        name: "restart-retry.csv", mimeType: "text/csv", buffer: Buffer.from("item,amount\nrestart,10\n"),
+      }));
+    expect(ok.status()).toBe(200);
+    expect(seenKeys).toHaveLength(2);
+    expect(seenKeys[0]).toMatch(/^[a-f0-9]{64}$/);
+    expect(seenKeys[1]).toBe(seenKeys[0]);
+    expect((await records(page)).attachments).toHaveLength(1);
+    await expect(page.locator(".attachments li")).toHaveCount(1);
+  });
+}

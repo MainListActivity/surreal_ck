@@ -171,4 +171,17 @@ describe("外部债权人门户填报", () => {
     expect(panel).toContain("portalCaseCopy.transferMarker");
     expect(meeting).toContain("class=\"required-mark\"");
   });
+
+  test("防丢失保护复用 session-draft 和 data-refresh-busy，上传中断文案中英文齐全", async () => {
+    const { claimsPortalEn } = await import("../lib/i18n/claims-portal.en");
+    expect(claimsPortalZh.uploadInterrupted).toBe("文件没有传完，请重新上传");
+    expect(claimsPortalEn.uploadInterrupted).toBe("The file did not finish uploading. Please upload it again.");
+    expect(screen).toContain('data-refresh-busy={refreshBusy ? "true" : undefined}');
+    expect(screen).toContain('window.addEventListener("beforeunload", onBeforeUnload)');
+    expect(screen).toContain("saveClaimsPortalDraft");
+    expect(screen).toContain("loadClaimsPortalDraft");
+    expect(screen).toContain("clearClaimsPortalDraft");
+    expect(screen).toContain("portalCopy.leavePortal");
+    expect(screen).toContain("claimUploadKey(slug, token, type, file)");
+  });
 });

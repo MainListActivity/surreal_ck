@@ -18,6 +18,8 @@ export const claimsPortalEn = {
   chooseFile: "Choose and upload attachment",
   replyUploadHint: "An uploaded file is attached to this reply automatically.",
   uploadIncomplete: "Upload not confirmed. Check the list. If the file is missing, repeat the security check and select the same file and category.",
+  uploadInterrupted: "The file did not finish uploading. Please upload it again.",
+  leavePortal: "Leave portal",
   uploading: "Uploading. Keep this page open.",
   verifyUpload: "Each upload and submission needs a separate security check.",
   goToCheck: "Go to security check",
