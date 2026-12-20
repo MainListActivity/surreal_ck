@@ -1,22 +1,13 @@
--- Schema for paddle_period_end_change is created in 096-paddle-period-end-change.surql.
--- This migration only overrides the projection functions; no existing-table
--- field is made required here so rollback checks stay failure-closed.
+-- 097 reprojects Paddle quota from 086's current projection and defers only plan/seat changes.
+-- Cancellation, pause and past_due state updates remain authoritative immediately.
+DEFINE FIELD IF NOT EXISTS scheduled_action ON TABLE billing_subscription TYPE option<string>;
 
 DEFINE FUNCTION OVERWRITE fn::project_paddle_quota($billing: record<billing_subscription | billing_transaction>, $plan: record<quota_plan_revision>, $liveAutoClaim: bool) -> option<string> {
   LET $snapshot = SELECT * FROM ONLY $billing;
-  -- Paddle may emit the new items immediately after our no-bill PATCH. Keep local
-  -- entitlements on the old period until the application-owned effective_at.
   LET $periodEnd = IF record::tb($billing) = "billing_subscription" {
     SELECT * FROM ONLY paddle_period_end_change
       WHERE subscription_id = $snapshot.subscription_id LIMIT 1;
   } ELSE { NONE };
-  IF $periodEnd != NONE
-    AND $periodEnd.state INSIDE ["pending", "executing", "retryable", "applied"]
-    AND $periodEnd.effective_at > time::now()
-    AND $snapshot.hosted_price_code = $periodEnd.target_plan
-    AND $snapshot.seat_quantity = $periodEnd.target_seats {
-    RETURN NONE;
-  };
   IF $snapshot.latest_event_id = NONE {
     RETURN NONE;
   };
@@ -53,6 +44,16 @@ DEFINE FUNCTION OVERWRITE fn::project_paddle_quota($billing: record<billing_subs
   } ELSE {
     $snapshot.status;
   };
+
+  -- Paddle may report the target plan/seat before the application-owned effective_at.
+  -- Keep the current entitlement item until the effective timestamp, while allowing
+  -- cancellation, pause and past_due state updates below to proceed normally.
+  LET $deferPlanSeat = $status = "active"
+    AND $periodEnd != NONE
+    AND $periodEnd.state INSIDE ["pending", "executing", "retryable", "applied"]
+    AND $periodEnd.effective_at > $now
+    AND $snapshot.hosted_price_code = $periodEnd.target_plan
+    AND $snapshot.seat_quantity = $periodEnd.target_seats;
 
   IF $status INSIDE ["paused", "canceled"] {
     IF $existing != NONE {
@@ -190,6 +191,12 @@ DEFINE FUNCTION OVERWRITE fn::project_paddle_quota($billing: record<billing_subs
     current_period_start = $snapshot.current_period_start,
     current_period_end = $snapshot.current_period_end,
     grace_until = $graceUntil,
+    cancel_at_period_end = ($snapshot.scheduled_action = "cancel"),
+    cancel_at = IF $snapshot.scheduled_action = "cancel" {
+      $snapshot.scheduled_end_at;
+    } ELSE {
+      NONE;
+    },
     expires_at = IF $active {
       $end;
     } ELSE {
@@ -199,32 +206,47 @@ DEFINE FUNCTION OVERWRITE fn::project_paddle_quota($billing: record<billing_subs
     causation_id = $eventId;
 
   IF $ownsItem {
-    UPDATE $current.id SET
-      revision += 1,
-      paddle_entitlement_changed_at = IF $active AND (seat_quantity != $snapshot.seat_quantity OR product_plan_revision != $product) {
-        $snapshot.occurred_at;
-      } ELSE { paddle_entitlement_changed_at },
-      paddle_entitlement_change_event = IF $active AND (seat_quantity != $snapshot.seat_quantity OR product_plan_revision != $product) {
-        $eventId;
-      } ELSE { paddle_entitlement_change_event },
-      product_plan_revision = $product,
-      seat_quantity = IF $active {
-        $snapshot.seat_quantity;
-      } ELSE {
-        seat_quantity;
-      },
-      effective_until = IF $end > effective_from {
-        $end;
-      } ELSE {
-        effective_from + 1ns;
-      },
-      correlation_id = $eventId,
-      causation_id = $eventId;
+    IF $deferPlanSeat {
+      UPDATE $current.id SET
+        revision += 1,
+        correlation_id = $eventId,
+        causation_id = $eventId;
+    } ELSE {
+      UPDATE $current.id SET
+            revision += 1,
+            paddle_entitlement_changed_at = IF $active AND (seat_quantity != $snapshot.seat_quantity OR product_plan_revision != $product) {
+              $snapshot.occurred_at;
+            } ELSE { paddle_entitlement_changed_at },
+            paddle_entitlement_change_event = IF $active AND (seat_quantity != $snapshot.seat_quantity OR product_plan_revision != $product) {
+              $eventId;
+            } ELSE { paddle_entitlement_change_event },
+            product_plan_revision = $product,
+            seat_quantity = IF $active {
+              $snapshot.seat_quantity;
+            } ELSE {
+              seat_quantity;
+            },
+            effective_until = IF $end > effective_from {
+              $end;
+            } ELSE {
+              effective_from + 1ns;
+            },
+            correlation_id = $eventId,
+            causation_id = $eventId;
+    };
   } ELSE {
     IF !record::exists($plan) {
       THROW "paddle-quota-plan-missing";
     };
-    LET $convertingTrial = $current != NONE AND $current.subscription.status = "trialing";
+    LET $convertingTrial = $current != NONE
+    AND $current.subscription.source = "manual"
+    AND (
+      $current.subscription.status = "trialing"
+      OR (
+        $current.subscription.status = "active"
+        AND $current.plan_revision.template_kind = "trial"
+      )
+    );
     IF $current != NONE {
       UPDATE $current.id SET
         status = "ended",
@@ -355,4 +377,14 @@ DEFINE FUNCTION OVERWRITE fn::project_paddle_webhook_quota(
     auto_review_reason = IF $state = "claimed" OR auto_review_reason = "product_mapping_missing" { NONE } ELSE { auto_review_reason }
     RETURN NONE;
   RETURN NONE;
+} PERMISSIONS NONE;
+
+DEFINE FUNCTION OVERWRITE fn::project_paddle_period_end_due($billing: record<billing_subscription>, $plan: record<quota_plan_revision>) -> option<string> {
+  LET $pending = SELECT * FROM ONLY paddle_period_end_change
+    WHERE subscription_id = $billing.subscription_id
+      AND state = "applied" LIMIT 1;
+  IF $pending = NONE OR $pending.effective_at > time::now() {
+    RETURN NONE;
+  };
+  RETURN fn::project_paddle_quota($billing, $plan, false);
 } PERMISSIONS NONE;
