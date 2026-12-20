@@ -99,6 +99,7 @@ export const billingEn: BillingMessages = {
       seatsInUse: "The target seat count cannot be lower than the active member count.",
       membersUnavailable: "The active seat count could not be checked. Try again later.",
       pending: "An end-of-period plan or seat change is already waiting to take effect. Complete or cancel it first.",
+      immediatePending: "An immediate change is still being checked. Re-read its result before trying again.",
       conflict: "The subscription changed. Read it again and try once more.",
       windowClosed: "The cancellation deadline has passed.",
       providerMismatch: "The current subscription does not match the schedule. Cancellation stopped; contact your administrator.",
