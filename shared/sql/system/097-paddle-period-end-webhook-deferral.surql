@@ -2,6 +2,7 @@
 -- Cancellation, pause and past_due state updates remain authoritative immediately.
 DEFINE FIELD IF NOT EXISTS scheduled_action ON TABLE billing_subscription TYPE option<string>;
 DEFINE FIELD IF NOT EXISTS effective_projection_at ON TABLE paddle_period_end_change TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS change_history ON TABLE paddle_period_end_change TYPE array;
 
 DEFINE FUNCTION OVERWRITE fn::project_paddle_quota($billing: record<billing_subscription | billing_transaction>, $plan: record<quota_plan_revision>, $liveAutoClaim: bool) -> option<string> {
   LET $snapshot = SELECT * FROM ONLY $billing;
