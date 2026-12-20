@@ -390,6 +390,9 @@ describe("deploy-production.yml（自动发布编排）", () => {
     const steps = contractJob.steps as Step[];
     const validate = steps.find((step) => step.name === "Validate server release env contract");
     expect(String(validate?.run ?? "")).toContain("bun server/src/config/check-release-env.ts");
+    const contractCheckout = steps.find((step) => step.name === "Checkout the CI-approved commit for config contract");
+    // check-release-env.ts 引用 @surreal-ck/shared/public-entry，稀疏检出缺 shared 会让发布中止。
+    expect(String(contractCheckout?.with?.["sparse-checkout"] ?? "").split(/\s+/u)).toEqual(expect.arrayContaining(["server/src/config", "shared"]));
     expect(validate?.env?.ALL_SECRETS).toBeUndefined();
     expect(validate?.env?.ALL_VARS).toBeUndefined();
     expect(readFileSync(join(WORKFLOWS, "deploy-production.yml"), "utf8")).not.toContain("toJSON(secrets)");

@@ -151,7 +151,11 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           ref: ${{ needs.resolve-release.outputs.release_sha }}
-          sparse-checkout: server/src/config
+          # #1163 起 check-release-env.ts 引用 @surreal-ck/shared/public-entry；
+          # 稀疏检出必须包含 shared，否则模块解析失败、发布在配置校验阶段中止。
+          sparse-checkout: |
+            server/src/config
+            shared
           persist-credentials: false
 
       - name: Install exact Bun
