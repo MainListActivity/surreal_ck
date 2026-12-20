@@ -100,7 +100,7 @@
     if (!canOpenAdminConsole) return;
     if (!window.confirm($shellCatalog.messages.pages.trashMoveConfirm(workbook.name))) return;
     const ok = await workbooksStore.trash(workbook.id);
-    if (!ok) window.alert($shellCatalog.messages.pages.trashMoveFailed);
+    if (!ok) window.alert(workbooksStore.error ?? $shellCatalog.messages.pages.trashMoveFailed);
   }
 </script>
 

@@ -88,6 +88,13 @@ describe("DataTableRuntime 共用的纯边界辅助", () => {
   test("权限错误转换为统一中文语义", () => {
     expect(describeWriteError(new Error("IAM error: Not enough permissions"))).toContain("权限");
   });
+
+  test("回收站依赖错误说明阻止原因和处理办法", () => {
+    expect(describeWriteError(new Error("workbook:running-workflow-blocks-trash"))).toContain("工作流");
+    expect(describeWriteError(new Error("workbook:open-meeting-blocks-trash"))).toContain("会议");
+    expect(describeWriteError(new Error("workbook:unresolved-meeting-blocks-trash"))).toContain("线上会议");
+    expect(describeWriteError(new Error("workbook:active-claim-link-blocks-trash"))).toContain("债权人链接");
+  });
 });
 
 describe("describeLoadError", () => {

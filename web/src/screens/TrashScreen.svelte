@@ -22,7 +22,7 @@
     restoring = id;
     const ok = await workbooksStore.restore(id);
     restoring = null;
-    if (!ok) window.alert(copy.trashRestoreFailed);
+    if (!ok) window.alert(workbooksStore.error ?? copy.trashRestoreFailed);
   }
 
   function formatExpiry(value?: string) {

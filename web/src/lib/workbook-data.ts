@@ -103,8 +103,13 @@ export function isWritePermissionError(err: unknown): boolean {
 }
 
 export function describeWriteError(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  if (message.includes("workbook:running-workflow-blocks-trash")) return workbookRead().trashRunningWorkflow;
+  if (message.includes("workbook:open-meeting-blocks-trash")) return workbookRead().trashOpenMeeting;
+  if (message.includes("workbook:unresolved-meeting-blocks-trash")) return workbookRead().trashUnknownMeeting;
+  if (message.includes("workbook:active-claim-link-blocks-trash")) return workbookRead().trashActiveClaimLink;
   if (isWritePermissionError(err)) return workbookRead().structureDenied;
-  return err instanceof Error ? err.message : String(err);
+  return message;
 }
 
 function filterToSql(
