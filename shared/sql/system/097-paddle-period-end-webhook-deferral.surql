@@ -55,8 +55,14 @@ DEFINE FUNCTION OVERWRITE fn::project_paddle_quota($billing: record<billing_subs
     AND $periodEnd != NONE
     AND $periodEnd.state INSIDE ["pending", "executing", "retryable", "applied"]
     AND $periodEnd.effective_at > $now
-    AND $snapshot.hosted_price_code = $periodEnd.target_plan
-    AND $snapshot.seat_quantity = $periodEnd.target_seats;
+    -- Paddle can deliver the plan and seat changes in separate updates.  If either
+    -- field has reached the scheduled target, defer the whole local plan/seat
+    -- entitlement until effective_at; cancellation/pause handling above remains
+    -- immediate and authoritative.
+    AND (
+      $snapshot.hosted_price_code = $periodEnd.target_plan
+      OR $snapshot.seat_quantity = $periodEnd.target_seats
+    );
 
   IF $status INSIDE ["paused", "canceled"] {
     IF $existing != NONE {
