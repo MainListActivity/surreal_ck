@@ -1034,14 +1034,35 @@ const iconByName = {
       padding: 34px 24px;
     }
 
+    .sheet { padding: 12px; }
+
+    .sheet-row.sheet-head { display: none; }
+
     .sheet-row {
-      grid-template-columns: 26px 1.5fr 1fr 1fr 1fr;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px 14px;
+      padding: 14px 8px;
       font-size: 11px;
     }
 
-    .sheet-row > span:nth-child(3) {
-      display: none;
+    .sheet-row > span { min-width: 0; white-space: nowrap; }
+    .sheet-row > span::before {
+      display: block;
+      margin-bottom: 3px;
+      color: var(--text-3);
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: .04em;
     }
+    .sheet-row > span:nth-child(1) { grid-column: 1 / -1; }
+    .sheet-row > span:nth-child(2)::before { content: "债权人"; }
+    .sheet-row > span:nth-child(3)::before { content: "债权性质"; }
+    .sheet-row > span:nth-child(4)::before { content: "申报金额"; }
+    .sheet-row > span:nth-child(5)::before { content: "审定金额"; }
+    .sheet-row > span:nth-child(6)::before { content: "审查状态"; }
+    .sheet-row > span:nth-child(4),
+    .sheet-row > span:nth-child(5),
+    .sheet-row > span:nth-child(6) { white-space: nowrap; }
 
     .footer-main {
       grid-template-columns: 1fr;
