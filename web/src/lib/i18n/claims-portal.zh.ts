@@ -16,6 +16,8 @@ export const claimsPortalZh = {
   chooseFile: "选择并上传附件",
   replyUploadHint: "上传后自动关联到本次回复。",
   uploadIncomplete: "上传结果未确认。请核对附件列表，缺少材料时重新验证，按原分类选择同一文件重试。",
+  uploadInterrupted: "文件没有传完，请重新上传",
+  leavePortal: "退出申报",
   uploading: "正在上传，请保留此页。",
   verifyUpload: "附件上传和正式提交都需要单独完成安全验证。",
   goToCheck: "前往安全验证",
