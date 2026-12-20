@@ -16,16 +16,16 @@ const MAX_POLLS = 50;
 const MAX_WRITE_ATTEMPTS = 6;
 
 const choice = z.string().trim().regex(/^[a-z0-9][a-z0-9_-]{0,47}$/u);
-const agendaItem = z.strictObject({
+const agendaItem = z.object({
   title: z.string().trim().min(1).max(200),
-  options: z.array(z.strictObject({ key: choice, label: z.string().trim().min(1).max(96) })).min(2).max(10)
+  options: z.array(z.object({ key: choice, label: z.string().trim().min(1).max(96) })).min(2).max(10)
     .refine((options) => new Set(options.map(({ key }) => key)).size === options.length),
   allowChange: z.boolean(),
   matterType: z.enum(POLL_MATTER_TYPES).optional(),
 });
 export const voteAgendaSchema = z.array(agendaItem).max(MAX_POLLS);
 export const openPollSchema = agendaItem.extend({ deadline: z.iso.datetime({ offset: true }) });
-export const castVoteSchema = z.strictObject({
+export const castVoteSchema = z.object({
   option: choice,
   note: z.string().trim().max(500).transform((value) => value || undefined).optional(),
   requestId: z.uuid().optional(),

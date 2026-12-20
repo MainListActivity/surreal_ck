@@ -11,7 +11,7 @@ import { HttpError } from "../http-error";
 import { callRosterGateway, rosterArchiveApi, type RosterQuery } from "./roster-gateway";
 import { archiveVoteRowKey, recordDigest, rosterJoinedSubjects, rows, voteResultsWithAttendance, type Ballot } from "./roster-votes";
 
-export const archiveConfigSchema = z.strictObject({
+export const archiveConfigSchema = z.object({
   attendanceSheet: z.string().min(7).max(512),
   voteSheet: z.string().min(7).max(512),
   ballotSheet: z.union([z.string().trim().min(7).max(512), z.literal(""), z.null()]).optional()

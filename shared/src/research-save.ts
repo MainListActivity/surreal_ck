@@ -33,8 +33,8 @@ const ResearchEvidenceSchema = z.object({
 });
 
 const StructuredPayloadByType: Record<string, z.ZodType<Record<string, unknown>>> = {
-  generic_note: z.strictObject({}),
-  web_article: z.strictObject({
+  generic_note: z.object({}),
+  web_article: z.object({
     author: z.string().trim().min(1).optional(),
     publishedAt: z.iso.datetime().optional(),
     siteName: z.string().trim().min(1).optional(),
@@ -121,15 +121,25 @@ export type ResearchSaveEvent =
   | { kind: "done"; resourceId: string; embeddingStatus: "indexed" | "disabled" | "reused" }
   | { kind: "error"; stage: ResearchSaveStage; message: string };
 
+const EMBEDDING_PROGRESS_STATUSES = ["generating", "disabled", "reused"] as const;
+const DONE_EMBEDDING_STATUSES = ["indexed", "disabled", "reused"] as const;
+const RESEARCH_SAVE_STAGES = ["validating", "embedding", "persisting", "session-updated"] as const;
+
+function knownOrFallback<const T extends readonly [string, ...string[]]>(allowed: T, fallback: T[number]) {
+  return z.string().min(1).transform((value): T[number] =>
+    (allowed as readonly string[]).includes(value) ? (value as T[number]) : fallback,
+  );
+}
+
 const ResearchSaveEventSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("validating") }),
-  z.object({ kind: z.literal("embedding"), status: z.enum(["generating", "disabled", "reused"]) }),
+  z.object({ kind: z.literal("embedding"), status: knownOrFallback(EMBEDDING_PROGRESS_STATUSES, "generating") }),
   z.object({ kind: z.literal("persisting") }),
   z.object({ kind: z.literal("session-updated"), sessionId: z.string(), resourceId: z.string() }),
-  z.object({ kind: z.literal("done"), resourceId: z.string(), embeddingStatus: z.enum(["indexed", "disabled", "reused"]) }),
+  z.object({ kind: z.literal("done"), resourceId: z.string(), embeddingStatus: knownOrFallback(DONE_EMBEDDING_STATUSES, "disabled") }),
   z.object({
     kind: z.literal("error"),
-    stage: z.enum(["validating", "embedding", "persisting", "session-updated"]),
+    stage: knownOrFallback(RESEARCH_SAVE_STAGES, "persisting"),
     message: z.string(),
   }),
 ]);

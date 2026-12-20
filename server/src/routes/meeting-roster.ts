@@ -31,9 +31,9 @@ const publicPath = "/api/meeting/roster";
 const cookieName = "__Secure-meeting-roster";
 const recordId = z.string().min(3).max(512);
 const meetingScope = z.string().startsWith("roster_meeting:").min("roster_meeting:x".length).max(512);
-const streamTokenBody = z.strictObject({ meetingId: meetingScope.optional() });
+const streamTokenBody = z.object({ meetingId: meetingScope.optional() });
 const key = z.string().trim().min(1).max(128);
-const createBody = z.strictObject({
+const createBody = z.object({
   title: z.string().trim().min(1).max(200),
   scheduled_at: z.iso.datetime({ offset: true }),
   ends_at: z.iso.datetime({ offset: true }).optional(),
@@ -52,20 +52,20 @@ const verifyBody = z.strictObject({
   check: z.string().max(512).optional(),
   turnstileToken: z.string().max(2048).optional(),
 });
-const batchBody = z.strictObject({ row_ids: z.array(recordId).min(1).max(MAX_ROSTER_BATCH) });
-const reissueBody = z.strictObject({ row_id: recordId });
-const generationBody = z.strictObject({ generation: z.number().int().positive() });
-const statementBody = z.strictObject({
+const batchBody = z.object({ row_ids: z.array(recordId).min(1).max(MAX_ROSTER_BATCH) });
+const reissueBody = z.object({ row_id: recordId });
+const generationBody = z.object({ generation: z.number().int().positive() });
+const statementBody = z.object({
   kind: z.enum(["question", "statement"]),
   content: z.string().trim().min(1).max(2000),
   requestId: z.uuid().optional(),
 });
 const moderationBody = z.discriminatedUnion("action", [
-  z.strictObject({ action: z.literal("lock"), locked: z.boolean() }),
-  z.strictObject({ action: z.literal("focus"), focus: z.enum(["auto", "speaker", "screen"]) }),
-  z.strictObject({ action: z.literal("allow"), identity: z.uuid() }),
-  z.strictObject({ action: z.literal("withdraw"), identity: z.uuid() }),
-  z.strictObject({ action: z.literal("mute-all") }),
+  z.object({ action: z.literal("lock"), locked: z.boolean() }),
+  z.object({ action: z.literal("focus"), focus: z.enum(["auto", "speaker", "screen"]) }),
+  z.object({ action: z.literal("allow"), identity: z.uuid() }),
+  z.object({ action: z.literal("withdraw"), identity: z.uuid() }),
+  z.object({ action: z.literal("mute-all") }),
 ]);
 
 type Options = {
@@ -340,7 +340,7 @@ export function createMeetingRosterRoutes(options: Options) {
   });
   app.post(publicPath + "/credentials", requireOrigin, async (c) => {
     const confirmation = await json(c, 256);
-    const consent = z.strictObject({ consent: z.literal(true) }).safeParse(confirmation).success;
+    const consent = z.object({ consent: z.literal(true) }).safeParse(confirmation).success;
     return c.json(await service.credentials(rosterCookie(c), consent));
   });
   app.post(publicPath + "/raise-hand", requireOrigin, async (c) => {
@@ -398,7 +398,7 @@ export function createMeetingRosterRoutes(options: Options) {
   app.post(evidencePath + "/delete-confirmation", async (c) =>
     c.json(await evidence().deletionConfirmation(database(c), param(c, "meeting"), c.var.user.subject)));
   app.post(evidencePath + "/delete", async (c) => {
-    const { confirmation } = await input(c, z.strictObject({ confirmation: z.string().max(128).optional() }), 512);
+    const { confirmation } = await input(c, z.object({ confirmation: z.string().max(128).optional() }), 512);
     await evidence().deleteSealed(database(c), param(c, "meeting"), c.var.user.subject, confirmation);
     return c.body(null, 204);
   });
@@ -466,7 +466,7 @@ export function createMeetingRosterRoutes(options: Options) {
     return c.json(await withCaller(c, (db) => service.bindArchive(database(c), db, param(c, "meeting"), body)));
   });
   app.post(adminPath + "/:meeting/archive-config", async (c) => {
-    const body = await input(c, z.strictObject({
+    const body = await input(c, z.object({
       weightField: archiveConfigSchema.shape.weightField,
       language: z.enum(["zh", "en"]).optional(),
     }));

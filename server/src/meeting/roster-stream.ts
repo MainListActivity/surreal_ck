@@ -82,8 +82,8 @@ export class RosterStreamTokens<T extends Subscriber> {
 }
 
 const commandSchema = z.discriminatedUnion("type", [
-  z.strictObject({ type: z.literal("refresh") }),
-  z.strictObject({ type: z.literal("renew-media"), id: z.number().int().nonnegative(), consent: z.boolean() }),
+  z.object({ type: z.literal("refresh") }),
+  z.object({ type: z.literal("renew-media"), id: z.number().int().nonnegative(), consent: z.boolean() }),
 ]);
 const DEBOUNCE_MS = 200;
 const MAX_TIMER_MS = 2_147_483_647;
