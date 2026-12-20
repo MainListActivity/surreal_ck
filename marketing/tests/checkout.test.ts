@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { checkoutCustomData, checkoutOffers, checkoutOverlaySettings, directPurchaseClaimLoginUrl, isHostedCheckoutOffer, paddleCheckoutConfig, parsePriceMap, readPaddlePaymentLink, readWorkspaceCheckout } from "../src/checkout";
+import { paymentCompleteMessage } from "../src/scripts/paddle-checkout";
 import { legalVersions } from "../src/legal/operator";
 
 describe("Paddle 构建配置", () => {
@@ -110,4 +111,14 @@ describe("区域可售方案和结账元数据", () => {
       plan_code: "pc_license_cny",
     });
   });
+});
+
+
+test("付款完成提示按页面语言说明开通状态，且不诱导重复付款", () => {
+  expect(paymentCompleteMessage("en")).toBe(
+    "Payment complete. Activation is in progress and usually completes soon. Return to workspace settings to check activation. If it still has not activated after some time, contact support. Do not pay again.",
+  );
+  expect(paymentCompleteMessage("zh-Hans")).toBe(
+    "付款已完成，正在开通，通常很快完成。请回工作区设置查看开通状态。过一段时间仍未开通，请联系支持。不要重复付款。",
+  );
 });
