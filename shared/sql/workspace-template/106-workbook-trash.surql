@@ -13,8 +13,6 @@ DEFINE FIELD IF NOT EXISTS trash_fingerprint ON TABLE workbook TYPE option<strin
 DEFINE FIELD IF NOT EXISTS lifecycle_revision ON TABLE workbook TYPE int DEFAULT 0
   ASSERT $value >= 0
   MIGRATE EXISTING ROWS AS lifecycle_revision_106 USING 0;
-DEFINE INDEX IF NOT EXISTS workbook_lifecycle ON TABLE workbook COLUMNS lifecycle;
-
 DEFINE FIELD IF NOT EXISTS workbook ON TABLE workflow_run TYPE option<record<workbook>>;
 DEFINE INDEX IF NOT EXISTS workflow_run_workbook_status ON TABLE workflow_run COLUMNS workbook, status;
 
@@ -64,23 +62,29 @@ DEFINE EVENT OVERWRITE workbook_trash_lifecycle_guard ON TABLE workbook
         OR $after.trash_expires_at > time::now() + duration::from_millis(2592000000) {
         THROW "workbook:trash-retention-invalid";
       };
+      -- 运行记录在旧版本没有 workbook 外键。只有最近 30 天仍在活动的记录
+      -- 才能证明它会继续写入。旧的悬挂/等待记录按过期依赖处理，避免永久
+      -- 锁死回收站。没有可判定关联的近期记录仍然 fail-closed。
       LET $running_workflow = SELECT VALUE id FROM workflow_run
         WHERE status IN ["running", "suspended", "waiting", "pending", "paused"]
+          AND updated_at > time::now() - 30d
           AND (workbook = NONE OR workbook = $after.id) LIMIT 1;
       IF array::len($running_workflow) > 0 {
-        THROW "workbook:running-workflow-blocks-trash";
+        THROW "workbook:running-workflow-blocks-trash:请先完成或取消近30天内的运行工作流";
       };
       LET $open_meeting = SELECT VALUE id FROM roster_meeting
-        WHERE status = "open" AND (ends_at = NONE OR ends_at > time::now())
+        WHERE status = "open"
+          AND (ends_at > time::now() OR (ends_at = NONE AND updated_at > time::now() - 30d))
           AND roster_sheet.workbook = $after.id LIMIT 1;
       IF array::len($open_meeting) > 0 {
-        THROW "workbook:open-meeting-blocks-trash";
+        THROW "workbook:open-meeting-blocks-trash:请先结束会议或填写结束时间";
       };
-      -- meeting_v2_room 没有 workbook 外键，无法安全归属时按未知依赖阻止。
+      -- meeting_v2_room 没有 workbook 外键。未过期房间是近期未知依赖，
+      -- 因此仍然阻止。过期房间不会永久阻止回收站。
       LET $unknown_meeting = SELECT VALUE id FROM meeting_v2_room
-        WHERE expires_at = NONE OR expires_at > time::now() LIMIT 1;
+        WHERE expires_at > time::now() LIMIT 1;
       IF array::len($unknown_meeting) > 0 {
-        THROW "workbook:unresolved-meeting-blocks-trash";
+        THROW "workbook:unresolved-meeting-blocks-trash:请先结束或关闭未过期的线上会议";
       };
       LET $has_claim_sheet = SELECT VALUE id FROM sheet
         WHERE workbook = $after.id AND table_name = "creditor_roster" LIMIT 1;
@@ -88,7 +92,7 @@ DEFINE EVENT OVERWRITE workbook_trash_lifecycle_guard ON TABLE workbook
         LET $active_claim_link = SELECT VALUE id FROM claim_access_token
           WHERE status = "active" LIMIT 1;
         IF array::len($active_claim_link) > 0 {
-          THROW "workbook:active-claim-link-blocks-trash";
+          THROW "workbook:active-claim-link-blocks-trash:请先撤销或完成仍可提交的债权人链接";
         };
       };
       } ELSE {
@@ -116,9 +120,3 @@ DEFINE EVENT OVERWRITE dashboard_trash_write_guard ON TABLE dashboard_page
       THROW "workbook:trash-read-only";
     };
   };
-
-ALTER TABLE workbook PERMISSIONS
-  FOR select WHERE session::ac() NOTINSIDE ["roster_meeting_gateway", "system_workbook"] AND $auth != NONE
-  FOR create WHERE session::ac() NOTINSIDE ["roster_meeting_gateway", "system_workbook"] AND $auth.is_admin = true
-  FOR update WHERE session::ac() NOTINSIDE ["roster_meeting_gateway", "system_workbook"] AND $auth.is_admin = true
-  FOR delete NONE;

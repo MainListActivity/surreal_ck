@@ -170,6 +170,15 @@ describe("workspace template scripts", () => {
     expect(WORKSPACE_TEMPLATE_VERSION).toBe(scripts.at(-1)?.version);
   });
 
+  test("回收站字段回填与 workbook 索引分属两个提交迁移", async () => {
+    const scripts = await loadTemplateScripts();
+    const fields = scripts.find((script) => script.version === 106);
+    const index = scripts.find((script) => script.version === 107);
+    expect(fields?.sql).toContain("MIGRATE EXISTING ROWS AS lifecycle_revision_106 USING 0");
+    expect(fields?.sql).not.toContain("workbook_lifecycle ON TABLE workbook");
+    expect(index?.sql).toContain("workbook_lifecycle ON TABLE workbook COLUMNS lifecycle");
+  });
+
   test("案件显示元数据迁移紧接托管工作区只读迁移", async () => {
     const scripts = await loadTemplateScripts();
     expect(scripts.slice(89, 93).map(({ name }) => name)).toEqual([
