@@ -8,6 +8,7 @@ import {
   isSafeWorkbookId,
 } from "../helpers/claims-import";
 import {
+  decodeJwtPayload,
   openAuthenticatedWorkspaceDb,
   type SurrealDbLike,
 } from "../helpers/workspace-db";
@@ -50,6 +51,16 @@ function requireProductionConfig(): void {
   if (!adminEmail || !adminPassword || !memberEmail || !memberPassword) {
     throw new Error("WORKBOOK_TRASH_BLOCKED_NO_CREDENTIALS");
   }
+}
+
+function classifyTokenAc(
+  token: string,
+): "admin" | "participant" | "employee" | "other" {
+  const claims = decodeJwtPayload(token);
+  if (claims.ac === "admin") return "admin";
+  if (claims.ac === "participant") return "participant";
+  if (claims.ac === "employee") return "employee";
+  return "other";
 }
 
 function toRecordId(fullId: string): RecordId {
@@ -492,15 +503,27 @@ test("workbook trash: admin lifecycle, member boundary, blockers and old-page wr
 
     // 5. 普通成员边界：看不到回收站、DELETE 被拒、回收站态旧页面改单元格/加行不生效。
     await login(memberPage, memberEmail, memberPassword);
-    await expect(
-      memberPage.getByRole("button", { name: /回收站|Trash/ }),
-    ).toHaveCount(0);
     const openedMember = await openAuthenticatedWorkspaceDb(memberPage, {
       baseUrl,
       targetSlug: slug,
     });
     const activeMemberDb = openedMember.db;
     memberDb = activeMemberDb;
+    const memberAc = classifyTokenAc(openedMember.token);
+    const sameEmail = adminEmail.toLowerCase() === memberEmail.toLowerCase();
+    const trashBtnCount = await memberPage
+      .getByRole("button", { name: /回收站|Trash/ })
+      .count();
+    console.log(
+      `[workbook-trash-prod] member_role_probe ac=${memberAc} same_email=${sameEmail} trash_btn_count=${trashBtnCount}`,
+    );
+    expect(
+      memberAc,
+      `普通成员测试账号在目标工作区的 token ac=${memberAc}（same_email=${sameEmail}），预期为 participant`,
+    ).toBe("participant");
+    await expect(
+      memberPage.getByRole("button", { name: /回收站|Trash/ }),
+    ).toHaveCount(0);
     await expect(
       activeMemberDb.query("DELETE $id;", { id: created.workbookRecordId }),
     ).rejects.toThrow();
