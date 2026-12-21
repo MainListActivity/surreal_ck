@@ -414,6 +414,19 @@ test("claims portal full acceptance", async ({ browser }, testInfo) => {
 
     if (usingRealLink && mintedPortalPath) {
       await portalPage.locator('input[data-claim-identity="name"], section.warning[role="alert"]').first().waitFor({ state: "visible", timeout: 60_000 });
+      const checkingLinkStatus = portalPage.locator('section.card p[role="status"]').filter({
+        hasText: /正在读取申报链接状态|Checking filing link/i,
+      }).first();
+      await checkingLinkStatus.waitFor({ state: "hidden", timeout: 60_000 }).catch(() => undefined);
+      await portalPage.waitForFunction(() => {
+        if (document.querySelector('section.warning[role="alert"]')) return true;
+        const hasScript = Boolean(document.querySelector('script[src*="challenges.cloudflare.com/turnstile"]'));
+        const hasInput = Boolean(document.querySelector('input[name="cf-turnstile-response"]'));
+        const hasIframe = Boolean(document.querySelector('iframe[src*="turnstile"], iframe[src*="challenges.cloudflare.com"], .cf-turnstile'));
+        const hasWidgetSlot = Array.from(document.querySelectorAll('section[aria-label] div'))
+          .some((el) => el.childElementCount > 0 && el.closest("section")?.getAttribute("aria-label")?.match(/核验身份|Verify identity/i));
+        return hasScript || hasInput || hasIframe || hasWidgetSlot;
+      }, { timeout: 30_000 }).catch(() => undefined);
       const nameInput = portalPage.locator('input[data-claim-identity="name"]').first();
       const codeInput = portalPage.locator('input[data-claim-identity="code"]').first();
       if (await nameInput.isVisible().catch(() => false) && await codeInput.isVisible().catch(() => false)) {

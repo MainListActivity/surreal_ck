@@ -513,8 +513,13 @@ test("trial scope production acceptance", async ({ browser }, testInfo) => {
     const meetingTitle = meetingVisible ? (await meetingEntry.getAttribute("title")) ?? "" : "";
     let meetingAdminOpened = false;
     if (meetingVisible && !meetingDisabled) {
+      const meetingsLoaded = page.waitForResponse(
+        (r) => r.request().method() === "GET" && new URL(r.url()).pathname.endsWith("/roster-meetings"),
+        { timeout: 60_000 },
+      ).catch(() => null);
       await meetingEntry.click();
       meetingAdminOpened = await page.locator("section.roster-admin").first().waitFor({ state: "visible", timeout: 60_000 }).then(() => true, () => false);
+      if (meetingAdminOpened) await meetingsLoaded;
       await mark(
         "「管理债权人会议」入口",
         meetingAdminOpened ? "通过" : "不符",
@@ -534,9 +539,9 @@ test("trial scope production acceptance", async ({ browser }, testInfo) => {
     if (meetingAdminOpened && rosterReady) {
       issueStart = allHttpIssues.length;
       const form = page.locator("form.create-form").first();
-      if (!(await form.isVisible().catch(() => false))) {
-        const newBtn = page.getByRole("button", { name: /新建会议|New meeting/i }).first();
-        if (await newBtn.isVisible().catch(() => false)) await newBtn.click();
+      const newBtn = page.getByRole("button", { name: /新建会议|New meeting/i }).first();
+      if (await newBtn.isVisible().catch(() => false)) {
+        await newBtn.click({ timeout: 30_000 });
       }
       const formVisible = await form.waitFor({ state: "visible", timeout: 30_000 }).then(() => true, () => false);
       if (!formVisible) {
@@ -575,7 +580,7 @@ test("trial scope production acceptance", async ({ browser }, testInfo) => {
           }
 
           const submitBtn = form.getByRole("button", { name: /创建会议|Create meeting/i }).first();
-          await submitBtn.click();
+          await submitBtn.click({ timeout: 30_000 });
           const createdItem = page.locator("button.meeting-item").filter({ hasText: FICTIONAL_MEETING_TITLE }).first();
           meetingCreated = await createdItem.waitFor({ state: "visible", timeout: 60_000 }).then(() => true, () => false);
           await mark(
