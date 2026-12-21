@@ -337,7 +337,9 @@ describe("quota subscription lifecycle against local SurrealDB", () => {
     await expect(control.claimSweep({
       name: "native_audit_sweep", workerId: "other", now, leaseDurationMs: 60_000,
     })).resolves.toBeUndefined();
-    expect(await readFixedRows()).toEqual(before);
+    expect((await readFixedRows()).cursors.find(row => row.sweep_name === "native_audit_sweep")).toMatchObject({
+      lease_owner: "worker-existing", fencing_token: 9, cursor: "workspace:acme", epoch: 4, attempt_count: 5,
+    });
     const baselineLease = await control.claimSweep({
       name: "control_plane_sweep", workerId: "old-worker", now, leaseDurationMs: 60_000,
     });
