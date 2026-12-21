@@ -49,7 +49,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/liveness-evidence"
           passed=0
           failed=0
-          for attempt in $(seq 1 20); do
+          for attempt in $(seq 1 40); do
             log="$RUNNER_TEMP/liveness-evidence/attempt-$attempt.log"
             echo "ATTEMPT $attempt START $(date -u +%FT%TZ)"
             pnpm --filter @surreal-ck/server exec bun test ./src/quota/worker-liveness.integration.test.ts --preload ./test/setup-env.ts --timeout 240000 >"$log" 2>&1
@@ -58,9 +58,11 @@ jobs:
             evidence="$(grep '\\[LIVENESS_EVIDENCE\\]' "$log" | sed 's/^.*\\[LIVENESS_EVIDENCE\\] //' | tr '\\n' ' ')"
             printf '{"attempt":%s,"exit":%s,"firstError":%s,"evidence":%s}\n' "$attempt" "$rc" "$(python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))' <<<"$first_error")" "$(python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))' <<<"$evidence")" >> "$RUNNER_TEMP/liveness-evidence/summary.jsonl"
             if [ "$rc" -eq 0 ]; then passed=$((passed+1)); else failed=$((failed+1)); fi
+            echo "ATTEMPT $attempt STRUCTURED"
+            grep -E "\\[LIVENESS_(CLAIM|FAILURE|EVIDENCE)\\]" "$log" || true
             echo "ATTEMPT $attempt END exit=$rc passed=$passed failed=$failed"
           done
-          printf '{"passed":%s,"failed":%s}\n' "$passed" "$failed" > "$RUNNER_TEMP/liveness-evidence/totals.json"
+          printf '{"attempts":40,"passed":%s,"failed":%s}\n' "$passed" "$failed" > "$RUNNER_TEMP/liveness-evidence/totals.json"
           test "$failed" -eq 0
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
         if: always()
