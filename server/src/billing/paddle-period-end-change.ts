@@ -433,10 +433,9 @@ export async function runPaddlePeriodEndChangeSweep({
     const effectiveMs = effectiveAt.getTime();
     const currentEffectiveMs = millis(row.effective_at);
     const window = Number.isFinite(effectiveMs) ? periodEndExecutionWindow(effectiveAt, clock) : undefined;
-    const changed = !Number.isFinite(effectiveMs)
-      || effectiveMs !== currentEffectiveMs
-      || window!.executeAt.getTime() !== millis(row.execute_at)
-      || window!.cancelDeadlineAt.getTime() !== millis(row.cancel_deadline_at);
+    // Only a provider billing-date change reopens the timing window. Existing
+    // execute/cancel values remain authoritative when next_billed_at is unchanged.
+    const changed = Number.isFinite(effectiveMs) && effectiveMs !== currentEffectiveMs;
     if (!changed) return row;
     if (!window || !window.canExecute || !window.providerSafe) {
       await markMissed(row);
