@@ -104,15 +104,27 @@ localTest("工作簿回收站在 fork 上阻止未归属运行、系统工作簿
       CREATE sheet:claims_fixture SET workbook = workbook:claims_fixture, label = '名册', table_name = 'creditor_roster';
       CREATE creditor_roster:row SET subject_type = 'individual', name = '虚构债权人', identity_code = 'TEST-001';
       CREATE claim_access_token:active SET roster_id = creditor_roster:row, token_hash = 'hash-test-active', status = 'active';`);
-    await expectRejected(() => query(`UPDATE workbook:claims_fixture SET lifecycle = 'trash', lifecycle_revision = 1,
+    const tryTrash = () => query(`UPDATE workbook:claims_fixture SET lifecycle = 'trash', lifecycle_revision = 1,
       deleted_at = time::now(), deleted_by = user:owner, trash_expires_at = time::now() + 1d,
-      trash_operation_id = 'claim-1', trash_fingerprint = 'claim-fp';`), "active-claim-link");
+      trash_operation_id = 'edge-1', trash_fingerprint = 'edge-fp';`);
+    // 只有生效链接，无会议。拒绝后 revision 不能推进。
+    await expectRejected(tryTrash, "workbook:active-claim-link-blocks-trash");
+    expect((await query("SELECT lifecycle, lifecycle_revision FROM workbook:claims_fixture;"))[0])
+      .toEqual([{ lifecycle: "active", lifecycle_revision: 0 }]);
     await query("UPDATE claim_access_token:active SET status = 'revoked';");
-    await query(`CREATE roster_meeting:open SET title = '进行中的会议', scheduled_at = time::now(), ends_at = time::now() + 2h,
-      roster_sheet = sheet:claims_fixture, display_field = 'name', admission = 'direct', created_by = 'owner';`);
-    await expectRejected(() => query(`UPDATE workbook:claims_fixture SET lifecycle = 'trash', lifecycle_revision = 1,
+    await tryTrash();
+    expect((await query("SELECT VALUE lifecycle FROM workbook:claims_fixture;"))[0]).toEqual(["trash"]);
+
+    // 会议单独使用另一工作簿，排除前一个用例的链接及生命周期干扰。
+    await query(`CREATE workbook:meeting_fixture SET name = '会议';
+      CREATE sheet:meeting_fixture SET workbook = workbook:meeting_fixture, label = '名册', table_name = 'ent_meeting_fixture';
+      CREATE roster_meeting:open SET title = '进行中的会议', scheduled_at = time::now(), ends_at = time::now() + 2h,
+      roster_sheet = sheet:meeting_fixture, display_field = 'name', admission = 'direct', created_by = 'owner';`);
+    await expectRejected(() => query(`UPDATE workbook:meeting_fixture SET lifecycle = 'trash', lifecycle_revision = 1,
       deleted_at = time::now(), deleted_by = user:owner, trash_expires_at = time::now() + 1d,
-      trash_operation_id = 'meeting-1', trash_fingerprint = 'meeting-fp';`), "open-meeting");
+      trash_operation_id = 'meeting-1', trash_fingerprint = 'meeting-fp';`), "workbook:open-meeting-blocks-trash");
+    expect((await query("SELECT lifecycle, lifecycle_revision FROM workbook:meeting_fixture;"))[0])
+      .toEqual([{ lifecycle: "active", lifecycle_revision: 0 }]);
 
     // 同一 revision 的并发操作只有一个可以提交，第二个因围栏条件失败。
     await query("UPDATE roster_meeting:open SET status = 'closed';");
@@ -123,10 +135,11 @@ localTest("工作簿回收站在 fork 上阻止未归属运行、系统工作簿
       deleted_at = time::now(), deleted_by = user:owner, trash_expires_at = time::now() + 1d,
       trash_operation_id = 'expired-room', trash_fingerprint = 'expired-room';`);
     expect((await query("SELECT VALUE lifecycle FROM workbook:expired_room_fixture;"))[0]).toEqual(["trash"]);
-    const concurrentUpdate = `UPDATE workbook:claims_fixture SET lifecycle = 'trash', lifecycle_revision = 1,
+    const concurrentUpdate = `UPDATE workbook:meeting_fixture SET lifecycle = 'trash', lifecycle_revision = 1,
       deleted_at = time::now(), deleted_by = user:owner, trash_expires_at = time::now() + 1d,
       trash_operation_id = 'concurrent', trash_fingerprint = 'concurrent';`;
     const [first, second] = await Promise.allSettled([query(concurrentUpdate), query(concurrentUpdate)]);
+    expect((await query("SELECT VALUE lifecycle FROM workbook:meeting_fixture;"))[0]).toEqual(["trash"]);
     expect([first.status, second.status].filter((status) => status === 'fulfilled')).toHaveLength(1);
   } finally {
     await fork.close();

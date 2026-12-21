@@ -8,8 +8,8 @@ export const workbookReadZh = {
   listFailed: "工作簿列表加载失败。",
   structureDenied: "没有权限执行该操作（仅工作区管理员可修改表结构）",
   trashRunningWorkflow: "无法移入回收站：仍有近 30 天内运行中的工作流。请先完成或取消该工作流。",
-  trashOpenMeeting: "无法移入回收站：仍有进行中的会议。请先结束会议或填写结束时间。",
+  trashOpenMeeting: "无法移入回收站：仍有进行中的会议。请先结束会议，或等待会议到期。",
   trashUnknownMeeting: "无法移入回收站：仍有未结束的线上会议。请先结束或关闭会议。",
-  trashActiveClaimLink: "无法移入回收站：仍有可提交的债权人链接。请先撤销链接或完成申报。",
+  trashActiveClaimLink: "无法移入回收站：债权人链接仍生效。请在「债权人填报链接」中作废仍生效的链接。",
   templateMissing: "模板不存在或已被删除",
 };

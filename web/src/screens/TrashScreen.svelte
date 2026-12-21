@@ -93,16 +93,23 @@
 </section>
 
 <style>
-  .trash-screen { flex: 1; min-width: 0; overflow: auto; padding: 32px; background: var(--bg); }
+  .trash-screen { flex: 1; min-width: 0; overflow: auto; padding: 32px; background: var(--bg); color: var(--text-1); }
+  :global(.dark) .trash-screen {
+    --bg: var(--ink);
+    --surface: var(--ink-2);
+    --text-1: var(--ink-foreground);
+    --text-2: var(--soft);
+    --border: var(--text-3);
+  }
   header { display: flex; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
-  h1 { margin: 0 0 8px; font-size: 24px; color: var(--text); }
-  p { margin: 0; max-width: 720px; color: var(--muted); line-height: 1.5; }
-  .refresh, li button { display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); padding: 8px 12px; cursor: pointer; }
-  .empty { display: flex; align-items: center; gap: 10px; padding: 48px 0; color: var(--muted); }
+  h1 { margin: 0 0 8px; font-size: 24px; color: var(--text-1); }
+  p { margin: 0; max-width: 720px; color: var(--text-2); line-height: 1.5; }
+  .refresh, li button { display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text-1); padding: 8px 12px; cursor: pointer; }
+  .empty { display: flex; align-items: center; gap: 10px; padding: 48px 0; color: var(--text-2); }
   ul { display: grid; gap: 10px; max-width: 800px; padding: 0; margin: 0; list-style: none; }
   li { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
   li strong, li small { display: block; }
-  li small { margin-top: 4px; color: var(--muted); }
+  li small { margin-top: 4px; color: var(--text-2); }
   button:disabled { opacity: .6; cursor: wait; }
   :global(.spin) { animation: spin 1s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
