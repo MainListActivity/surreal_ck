@@ -1094,7 +1094,7 @@ localTest("沙盒核对用真实 fork 持久记录两金额、等待捕获、并
   ).collect())[0];
   const saved = await read();
   expect(saved).toMatchObject({ confirmed_minor: "5300", currency: "USD", state: "pending", alert_state: "none" });
-  let clock = saved.window_end.toDate();
+  let clock = new Date(saved.window_end.toDate().getTime() - 1);
   const { initial } = t.fixture;
   let completed = false;
   let reads = 0;
@@ -1122,6 +1122,9 @@ localTest("沙盒核对用真实 fork 持久记录两金额、等待捕获、并
       }], meta: { pagination: { has_more: false, next: null } } });
     },
   });
+  await run();
+  expect(reads).toBe(0);
+  clock = new Date(saved.window_end.toDate().getTime() + 1);
   await run();
   expect(reads).toBe(1);
   expect(sent).toHaveLength(0);
@@ -1153,7 +1156,7 @@ localTest("归属有多笔或已超时只写低级未能核对，告警送出结
       "SELECT * FROM ONLY $id;", { id },
     ).collect())[0];
     const ref = await read();
-    const latest = timedOut ? new Date(ref.deadline.toDate().getTime() + 1) : ref.window_end.toDate();
+    const latest = timedOut ? new Date(ref.deadline.toDate().getTime() + 1) : new Date(ref.window_end.toDate().getTime() + 1);
     let api = 0;
     const sent: OpsAlert[] = [];
     const run = () => runSandboxChargeAudit({
