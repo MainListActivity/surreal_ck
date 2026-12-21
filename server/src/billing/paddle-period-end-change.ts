@@ -413,6 +413,50 @@ export async function runPaddlePeriodEndChangeSweep({
       target: targetMatches(current, row), old: oldMatches(current, row) };
   };
 
+  const markMissed = async (row: Pending, onlyIfExpired = false) => {
+    const [marked] = await db.query<[RecordId[]]>(`
+      UPDATE $id SET state = "missed", last_error = "execution-window-missed", updated_at = time::now()
+        WHERE state INSIDE ["pending", "retryable"]
+          AND ($onlyIfExpired = false OR (cancel_deadline_at <= $now OR effective_at <= $now))
+        RETURN VALUE id;
+    `, { id: row.id, now: clock, onlyIfExpired }).collect();
+    if (marked?.length) {
+      missed++;
+      await alertFailure(alert, row, "execution-window-missed");
+    }
+    return Boolean(marked?.length);
+  };
+
+  const refreshPendingWindow = async (row: Pending, current: SandboxPaddleSnapshot) => {
+    if (!["pending", "retryable"].includes(row.state)) return row;
+    const effectiveAt = new Date(current.nextBilledAt);
+    const effectiveMs = effectiveAt.getTime();
+    const currentEffectiveMs = millis(row.effective_at);
+    const window = Number.isFinite(effectiveMs) ? periodEndExecutionWindow(effectiveAt, clock) : undefined;
+    const changed = !Number.isFinite(effectiveMs)
+      || effectiveMs !== currentEffectiveMs
+      || window!.executeAt.getTime() !== millis(row.execute_at)
+      || window!.cancelDeadlineAt.getTime() !== millis(row.cancel_deadline_at);
+    if (!changed) return row;
+    if (!window || !window.canExecute || !window.providerSafe) {
+      await markMissed(row);
+      return undefined;
+    }
+    const [updated] = await db.query<[Pending[]]>(`
+      UPDATE $id SET effective_at = $effective, execute_at = $execute,
+        cancel_deadline_at = $cancel, updated_at = time::now()
+        WHERE state INSIDE ["pending", "retryable"] AND effective_at = $old
+      RETURN AFTER;
+    `, {
+      id: row.id,
+      old: row.effective_at,
+      effective: new DateTime(effectiveAt.toISOString()),
+      execute: new DateTime(window.executeAt.toISOString()),
+      cancel: new DateTime(window.cancelDeadlineAt.toISOString()),
+    }).collect();
+    return updated?.[0] ?? row;
+  };
+
   const reprojectWhenEffective = async (row: Pending) => {
     // This query has four statements; the projection object is the last
     // result set, not the first LET/IF result.
@@ -552,6 +596,24 @@ export async function runPaddlePeriodEndChangeSweep({
   `, { stale: staleAt, now: clock }).collect();
   for (const row of executing ?? []) await recoverExecuting(row);
 
+  // A provider renewal/next_billed_at adjustment can arrive after a pending
+  // booking. Re-read every mutable row before expiry/claim checks so the three
+  // application-owned boundaries move together. Executing/applied rows are
+  // intentionally excluded and retain their audited times.
+  const [pendingRows] = await db.query<[Pending[]]>(`
+    SELECT * FROM paddle_period_end_change
+      WHERE state INSIDE ["pending", "retryable"] LIMIT 20;
+  `).collect();
+  for (const row of pendingRows ?? []) {
+    try {
+      const observed = await providerState(row);
+      await refreshPendingWindow(row, observed.current);
+    } catch {
+      // The normal execution path will retain its existing retry/readback
+      // behavior if Paddle cannot be read during this refresh pass.
+    }
+  }
+
   // Once effective_at is reached, do not depend on a second Paddle webhook:
   // reproject the already-verified provider state from the current snapshot.
   const [dueApplied] = await db.query<[Pending[]]>(`
@@ -578,16 +640,7 @@ export async function runPaddlePeriodEndChangeSweep({
       await recoverExecuting(row);
       continue;
     }
-    const [marked] = await db.query<[RecordId[]]>(`
-      UPDATE $id SET state = "missed", last_error = "execution-window-missed", updated_at = time::now()
-        WHERE state INSIDE ["pending", "retryable"]
-          AND (cancel_deadline_at <= $now OR effective_at <= $now)
-        RETURN VALUE id;
-    `, { id: row.id, now: clock }).collect();
-    if (marked?.length) {
-      missed++;
-      await alertFailure(alert, row, "execution-window-missed");
-    }
+    await markMissed(row, true);
   }
 
   const [rows] = await db.query<[Pending[]]>(`
