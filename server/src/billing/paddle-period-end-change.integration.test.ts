@@ -1,11 +1,14 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { createHmac } from "node:crypto";
 import { DateTime, RecordId, StringRecordId, Surreal } from "surrealdb";
 import { seedQuotaPlans } from "../db/quota-plan-seed";
 import { MAX_V4_REVISION_KEY } from "../db/quota-plan-rules";
 import { ensureSystemSchema } from "../db/system-schema";
-import { createPaddleEventStore, type PaddleEvent } from "./paddle-store";
+import { createPaddleEventInbox, createPaddleEventStore, type PaddleEvent } from "./paddle-store";
+import { createPaddleWebhookRoutes, PADDLE_WEBHOOK_PATH } from "../routes/paddle-webhook";
 import { claimPaddlePurchase } from "./paddle-claim";
 import {
+  createPaddlePeriodEndChanges,
   periodEndChangeInFlight,
   runPaddlePeriodEndChangeSweep,
   schedulePaddlePeriodEndChange,
@@ -971,6 +974,230 @@ async function drainPaddleEvents(alert: (item: OpsAlert) => Promise<void> = asyn
     if (await worker.runOnce() === "idle") break;
   }
 }
+
+
+async function setupSeatChangeGuardFixture(key: string) {
+  const fixture = await seedScopedBillingFixture(key, "business_usd_monthly", 4);
+  const user = { subject: fixture.subject, email: fixture.email, raw: { email_verified: true }, rawToken: "fixture" };
+  const config = {
+    PADDLE_ENVIRONMENT: "sandbox" as const,
+    PADDLE_API_KEY: "pdl_sdbx_apikey_fixture",
+    PADDLE_SANDBOX_CHANGE_QA_SCOPE: `${fixture.subject}:${key}`,
+    TEST_KIT_PROTECTED_EMAILS: [] as string[],
+  };
+  const getDb = async (database: string) => database === fixture.ids.database ? fixture.workspaceSession : db;
+  const signal = new AbortController().signal;
+  let current = fixture.initial;
+  let patchCalls = 0;
+  let writeGate: (() => Promise<void>) | undefined;
+  let immediateReadGate: (() => Promise<void>) | undefined;
+  let periodEndReadGate: (() => Promise<void>) | undefined;
+  const gateway: PaddleFetcher = async (url, init) => {
+    if (url.pathname.startsWith("/customers/")) {
+      return Response.json({ data: { id: fixture.initial.customer_id, email: fixture.email, status: "active" } });
+    }
+    if (url.pathname.startsWith("/prices/")) return Response.json({ data: fixture.initial.items[0]!.price });
+    if (init.method === "GET") return Response.json({ data: current });
+    const { items } = JSON.parse(String(init.body));
+    const target = { ...current, items: [{ ...current.items[0]!, quantity: items[0].quantity }] };
+    if (url.pathname.endsWith("/preview")) return Response.json({ data: {
+      ...target, id: undefined,
+      immediate_transaction: { details: { totals: { currency_code: "USD", grand_total: "76", credit_to_balance: "0" } } },
+      next_transaction: { details: { totals: { currency_code: "USD", grand_total: "30000", credit_to_balance: "0" } } },
+      recurring_transaction_details: { totals: { currency_code: "USD", total: "30000" } },
+    } });
+    patchCalls++;
+    await writeGate?.();
+    current = target;
+    return Response.json({ data: current });
+  };
+  const immediate = createSandboxSubscriptionChanges({
+    config, getDb, alert: async () => {},
+    fetcher: async (url, init) => {
+      if (init.method === "GET" && url.pathname === `/subscriptions/${fixture.initial.id}`) await immediateReadGate?.();
+      return gateway(url, init);
+    },
+  });
+  const periodEnd = createPaddlePeriodEndChanges({
+    config, getDb,
+    fetcher: async (url, init) => {
+      if (init.method === "GET" && url.pathname === `/subscriptions/${fixture.initial.id}`) await periodEndReadGate?.();
+      return gateway(url, init);
+    },
+  });
+  const secret = "fixture-paddle-webhook-signing-secret";
+  const inbox = createPaddleWebhookRoutes({
+    environment: "sandbox", secret, persist: createPaddleEventInbox(async () => db),
+  });
+  return {
+    fixture, signal, key, user, immediate, periodEnd,
+    previewAdd: () => immediate.preview(key, user, { kind: "seats", seats: 5 }, signal),
+    previewSix: () => immediate.preview(key, user, { kind: "seats", seats: 6 }, signal),
+    finishAdd: (quoteId: string) => immediate.confirm(key, user, quoteId, signal),
+    schedule: () => periodEnd.schedule(key, user, { kind: "seats", seats: 3 }, signal),
+    pauseProviderWrite: (gate: () => Promise<void>) => { writeGate = gate; },
+    pauseImmediateRead: (gate: () => Promise<void>) => { immediateReadGate = gate; },
+    pausePeriodEndRead: (gate: () => Promise<void>) => { periodEndReadGate = gate; },
+    patchCalls: () => patchCalls,
+    signedCompletion: async () => {
+      const ts = Math.floor(Date.now() / 1_000);
+      const body = JSON.stringify({
+        event_id: `evt_${crypto.randomUUID()}`, notification_id: `ntf_${crypto.randomUUID()}`,
+        event_type: "subscription.updated", occurred_at: new Date().toISOString(), data: current,
+      });
+      const mac = createHmac("sha256", secret).update(ts + ":" + body).digest("hex");
+      return inbox.request(PADDLE_WEBHOOK_PATH, {
+        method: "POST", body, headers: { "Paddle-Signature": `ts=${ts};h1=${mac}`, "Content-Type": "application/json" },
+      });
+    },
+  };
+}
+
+
+localTest("真库点锁验证不存在的对方记录，交叉写入不能都提交", async () => {
+  const key = crypto.randomUUID();
+  await db.query("DEFINE TABLE IF NOT EXISTS paddle_change_serial_fixture SCHEMALESS PERMISSIONS NONE;").collect();
+  const leftId = new RecordId("paddle_change_serial_fixture", [key, "attempt"]);
+  const rightId = new RecordId("paddle_change_serial_fixture", [key, "booking"]);
+  const [left, right] = await Promise.all([db.beginTransaction(), db.beginTransaction()]);
+  try {
+    const pin = "SELECT * FROM ONLY $id FOR UPDATE;";
+    const [beforeLeft] = await left.query<[unknown]>(pin, { id: rightId }).collect();
+    const [beforeRight] = await right.query<[unknown]>(pin, { id: leftId }).collect();
+    expect(beforeLeft == null).toBe(true);
+    expect(beforeRight == null).toBe(true);
+    const write = "CREATE $id SET marked = true;";
+    await left.query(write, { id: leftId }).collect();
+    await right.query(write, { id: rightId }).collect();
+    await left.commit();
+    await expect(right.commit()).rejects.toThrow(/conflict/i);
+    const [savedWinner, savedLoser] = await db.query<[unknown, unknown]>(
+      "SELECT VALUE marked FROM ONLY $leftId; SELECT VALUE marked FROM ONLY $rightId;", { leftId, rightId },
+    ).collect();
+    expect(savedWinner).toBe(true);
+    expect(savedLoser == null).toBe(true);
+  } finally {
+    await Promise.allSettled([left.cancel(), right.cancel()]);
+  }
+}, 20_000);
+
+localTest("加席经签名 webhook 和权益投影结算后可预约减席，撤回后恢复加席", async () => {
+  const t = await setupSeatChangeGuardFixture(`settled_seat_${crypto.randomUUID().slice(0, 8)}`);
+  const quote = await t.previewAdd();
+  expect(await t.finishAdd(quote.quoteId)).toEqual({ state: "accepted" });
+  expect(t.patchCalls()).toBe(1);
+  await expect(t.schedule()).rejects.toMatchObject({ status: 409, code: "paddle-change-immediate-pending" });
+  expect((await t.signedCompletion()).status).toBe(200);
+  await expect(t.schedule()).rejects.toMatchObject({ status: 409, code: "paddle-change-immediate-pending" });
+  await drainPaddleEvents();
+  expect(await t.immediate.state(t.key, t.user, t.signal)).toEqual({ state: "applied", activePlan: "business_usd_monthly", seats: 5 });
+  const result = await t.schedule();
+  expect(result).toMatchObject({ state: "pending", seats: 3 });
+  expect(await t.immediate.state(t.key, t.user, t.signal)).toMatchObject({ seats: 5 });
+  await expect(t.previewSix()).rejects.toMatchObject({ status: 409, code: "paddle-change-period-end-pending" });
+  expect(await t.periodEnd.cancel(t.key, t.user, t.signal)).toEqual({ state: "canceled" });
+  expect(await t.previewSix()).toMatchObject({ seats: 6 });
+  expect(t.patchCalls()).toBe(1);
+}, 20_000);
+
+localTest("加席处理中和付款结果不明时都禁止预约减席", async () => {
+  const t = await setupSeatChangeGuardFixture(`unsettled_seat_${crypto.randomUUID().slice(0, 8)}`);
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  t.pauseProviderWrite(async () => {
+    entered.resolve();
+    await resume.promise;
+    throw new Error("fixture: provider receipt unavailable");
+  });
+  const quote = await t.previewAdd();
+  const confirmation = t.finishAdd(quote.quoteId);
+  try {
+    await Promise.race([entered.promise, confirmation.then(() => { throw new Error("fixture: no provider write"); })]);
+    await expect(t.schedule()).rejects.toMatchObject({ status: 409, code: "paddle-change-immediate-pending" });
+  } finally {
+    resume.resolve();
+  }
+  expect(await confirmation).toEqual({ state: "unknown" });
+  await expect(t.schedule()).rejects.toMatchObject({ status: 409, code: "paddle-change-immediate-pending" });
+  expect(t.patchCalls()).toBe(1);
+}, 20_000);
+
+async function runSeatChangeRaceMatrix(
+  direction: "immediate-first" | "period-end-first",
+  exercise: (t: Awaited<ReturnType<typeof setupSeatChangeGuardFixture>>) => Promise<void>,
+) {
+  const runs = 20;
+  const checkout = Bun.spawnSync(["git", "rev-parse", "HEAD"]).stdout.toString().trim();
+  expect(checkout).toMatch(/^[a-f0-9]{40}$/u);
+  const failures: { iteration: number; error: string }[] = [];
+  for (let iteration = 1; iteration <= runs; iteration++) {
+    try {
+      const t = await setupSeatChangeGuardFixture(`seat_race_${direction.replaceAll("-", "_")}_${iteration}_${crypto.randomUUID().slice(0, 8)}`);
+      try {
+        await exercise(t);
+      } finally {
+        await t.fixture.workspaceSession.closeSession();
+      }
+    } catch (error) {
+      failures.push({ iteration, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  console.info("PADDLE_CHANGE_RACE_MATRIX " + JSON.stringify({
+    checkout, direction, runs, passes: runs - failures.length, failureCount: failures.length, failures,
+  }));
+  expect(failures).toEqual([]);
+}
+
+localTest("并发加席与期末预约只让已领取的即时提交成功", async () => {
+  await runSeatChangeRaceMatrix("immediate-first", async (t) => {
+    const scheduleRead = Promise.withResolvers<void>();
+    const resumeSchedule = Promise.withResolvers<void>();
+    const providerWrite = Promise.withResolvers<void>();
+    const resumeProvider = Promise.withResolvers<void>();
+    t.pausePeriodEndRead(async () => { scheduleRead.resolve(); await resumeSchedule.promise; });
+    t.pauseProviderWrite(async () => { providerWrite.resolve(); await resumeProvider.promise; });
+    const quote = await t.previewAdd();
+    const scheduled = t.schedule();
+    let confirmation: ReturnType<typeof t.finishAdd> | undefined;
+    try {
+      await Promise.race([scheduleRead.promise, scheduled.then(() => { throw new Error("fixture: no period-end read"); })]);
+      confirmation = t.finishAdd(quote.quoteId);
+      await Promise.race([providerWrite.promise, confirmation.then(() => { throw new Error("fixture: no provider write"); })]);
+      expect(await t.immediate.state(t.key, t.user, t.signal)).toMatchObject({ state: "dispatching", seats: 4 });
+      resumeSchedule.resolve();
+      const outcome = await scheduled.then(
+        value => ({ status: "fulfilled", value, code: null }),
+        (error: unknown) => ({ status: "rejected", value: null, code: (error as { code?: string }).code }),
+      );
+      expect(outcome).toMatchObject({ status: "rejected", code: "paddle-change-immediate-pending" });
+    } finally {
+      resumeSchedule.resolve();
+      resumeProvider.resolve();
+      await Promise.allSettled([scheduled, confirmation]);
+    }
+    expect(await confirmation).toEqual({ state: "accepted" });
+    expect(await t.periodEnd.state(t.key, t.user, t.signal)).toMatchObject({ state: null, inFlight: false });
+    expect(t.patchCalls()).toBe(1);
+  });
+}, 90_000);
+
+localTest("并发加席与期末预约只让先提交的预约成功", async () => {
+  await runSeatChangeRaceMatrix("period-end-first", async (t) => {
+    const quote = await t.previewAdd();
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    t.pauseImmediateRead(async () => { entered.resolve(); await resume.promise; });
+    const confirmation = t.finishAdd(quote.quoteId);
+    try {
+      await Promise.race([entered.promise, confirmation.then(() => { throw new Error("fixture: no immediate read"); })]);
+      expect(await t.schedule()).toMatchObject({ state: "pending", seats: 3 });
+    } finally {
+      resume.resolve();
+    }
+    await expect(confirmation).rejects.toMatchObject({ status: 409, code: "paddle-change-period-end-pending" });
+    expect(t.patchCalls()).toBe(0);
+  });
+}, 90_000);
 
 localTest("只减席预约期间的加席 webhook 立即生效，不被目标减席延迟条件吞掉", async () => {
   const key = `seat_add_during_pending_${crypto.randomUUID().slice(0, 8)}`;
