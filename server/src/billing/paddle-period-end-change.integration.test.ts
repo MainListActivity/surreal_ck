@@ -18,6 +18,8 @@ import { PaddleEventWorker } from "./paddle-event-worker";
 import { createSandboxSubscriptionChanges } from "./paddle-subscription-change";
 import type { PaddleFetcher } from "./paddle-api";
 import type { OpsAlert } from "../ops-alert/ops-alert";
+import { runSandboxChargeAudit } from "./paddle-sandbox-charge-audit";
+import { auditId, type ChargeReview } from "./paddle-sandbox-charge-audit-store";
 
 const enabled = process.env.RUN_LOCAL_SURREALDB_TESTS === "1";
 const localTest = test.skipIf(!enabled);
@@ -976,7 +978,7 @@ async function drainPaddleEvents(alert: (item: OpsAlert) => Promise<void> = asyn
 }
 
 
-async function setupSeatChangeGuardFixture(key: string) {
+async function setupSeatChangeGuardFixture(key: string, confirmedMinor = "76") {
   const fixture = await seedScopedBillingFixture(key, "business_usd_monthly", 4);
   const user = { subject: fixture.subject, email: fixture.email, raw: { email_verified: true }, rawToken: "fixture" };
   const config = {
@@ -1002,7 +1004,7 @@ async function setupSeatChangeGuardFixture(key: string) {
     const target = { ...current, items: [{ ...current.items[0]!, quantity: items[0].quantity }] };
     if (url.pathname.endsWith("/preview")) return Response.json({ data: {
       ...target, id: undefined,
-      immediate_transaction: { details: { totals: { currency_code: "USD", grand_total: "76", credit_to_balance: "0" } } },
+      immediate_transaction: { details: { totals: { currency_code: "USD", grand_total: confirmedMinor, credit_to_balance: "0" } } },
       next_transaction: { details: { totals: { currency_code: "USD", grand_total: "30000", credit_to_balance: "0" } } },
       recurring_transaction_details: { totals: { currency_code: "USD", total: "30000" } },
     } });
@@ -1079,6 +1081,132 @@ localTest("真库点锁验证不存在的对方记录，交叉写入不能都提
   } finally {
     await Promise.allSettled([left.cancel(), right.cancel()]);
   }
+}, 20_000);
+
+
+localTest("沙盒核对用真实 fork 持久记录两金额、等待捕获、并行两轮只认领一次公司告警", async () => {
+  const t = await setupSeatChangeGuardFixture(`charge_audit_${crypto.randomUUID().slice(0, 8)}`, "5300");
+  const quote = await t.previewAdd();
+  expect(await t.finishAdd(quote.quoteId)).toEqual({ state: "accepted" });
+  const id = auditId(quote.quoteId);
+  const read = async () => (await db.query<[ChargeReview & { alert_state: string }]>(
+    "SELECT * FROM ONLY $id;", { id },
+  ).collect())[0];
+  const saved = await read();
+  expect(saved).toMatchObject({ confirmed_minor: "5300", currency: "USD", state: "pending", alert_state: "none" });
+  let clock = saved.window_end.toDate();
+  const { initial } = t.fixture;
+  let completed = false;
+  let reads = 0;
+  const sent: OpsAlert[] = [];
+  const run = () => runSandboxChargeAudit({
+    config: { environment: "sandbox", apiKey: "pdl_sdbx_apikey_fixture" },
+    now: () => clock,
+    getDb: async () => db,
+    company: { name: "fixture", async send(event) { sent.push(event); } },
+    fetcher: async (url, request) => {
+      expect(url.pathname).toBe("/transactions");
+      expect(request.method).toBe("GET");
+      expect(url.searchParams.get("subscription_id")).toBe(initial.id);
+      reads++;
+      return Response.json({ data: [{
+        id: "txn_" + "a".repeat(26), origin: "subscription_update", subscription_id: initial.id,
+        customer_id: initial.customer_id, status: completed ? "completed" : "paid",
+        collection_mode: "automatic", currency_code: "USD",
+        created_at: new Date(saved.window_start.toDate().getTime() + 100).toISOString(),
+        details: { totals: { currency_code: "USD", credit: "0", grand_total: "5301", balance: "0" } },
+        payments: completed ? [{
+          payment_attempt_id: "fixture-payment", status: "captured", amount: "5301",
+          captured_at: new Date(clock.getTime() - 100).toISOString(),
+        }] : [],
+      }], meta: { pagination: { has_more: false, next: null } } });
+    },
+  });
+  await run();
+  expect(reads).toBe(1);
+  expect(sent).toHaveLength(0);
+  expect(await read()).toMatchObject({ state: "pending", reason: "not-completed", alert_state: "none" });
+  completed = true;
+  clock = new Date(clock.getTime() + 5_001);
+  await Promise.all([run(), run()]);
+  await run();
+  expect(reads).toBe(2);
+  const done = await read();
+  expect(done).toMatchObject({ confirmed_minor: "5300", captured_minor: "5301", state: "overcharge", alert_state: "sent" });
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({
+    key: `paddle-sandbox-charge-audit:${done.reference}`, severity: "warning",
+    detail: { environment: "sandbox", count: 1 },
+  });
+  expect(JSON.stringify(sent[0])).not.toContain(initial.id);
+  expect(t.patchCalls()).toBe(1);
+}, 20_000);
+
+
+localTest("归属有多笔或已超时只写低级未能核对，告警送出结果未知时不盲发", async () => {
+  for (const timedOut of [false, true]) {
+    const t = await setupSeatChangeGuardFixture(`charge_review_${timedOut ? "timeout" : "ambiguous"}_${crypto.randomUUID().slice(0, 8)}`);
+    const quote = await t.previewAdd();
+    expect(await t.finishAdd(quote.quoteId)).toEqual({ state: "accepted" });
+    const id = auditId(quote.quoteId);
+    const read = async () => (await db.query<[ChargeReview & { alert_state: string }]>(
+      "SELECT * FROM ONLY $id;", { id },
+    ).collect())[0];
+    const ref = await read();
+    const latest = timedOut ? new Date(ref.deadline.toDate().getTime() + 1) : ref.window_end.toDate();
+    let api = 0;
+    const sent: OpsAlert[] = [];
+    const run = () => runSandboxChargeAudit({
+      config: { environment: "sandbox", apiKey: "pdl_sdbx_apikey_fixture" },
+      now: () => latest, getDb: async () => db,
+      company: { name: "fixture", async send(event) {
+        sent.push(event);
+        if (timedOut) throw new Error("fixture: company response lost");
+      } },
+      fetcher: async () => {
+        api++;
+        const transaction = (tag: string) => ({
+          id: "txn_" + tag.repeat(26), origin: "subscription_update", subscription_id: t.fixture.initial.id,
+          customer_id: t.fixture.initial.customer_id, status: "billed", collection_mode: "automatic", currency_code: "USD",
+          created_at: new Date(ref.window_start.toDate().getTime() + 100).toISOString(),
+          details: { totals: { currency_code: "USD", credit: "0", grand_total: "80", balance: "80" } }, payments: [],
+        });
+        return Response.json({ data: [transaction("c"), transaction("d")], meta: { pagination: { has_more: false, next: null } } });
+      },
+    });
+    await run();
+    await run();
+    expect(api).toBe(timedOut ? 0 : 1);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ severity: "info", title: "Paddle 沙盒实扣未能核对" });
+    const review = await read();
+    expect(review).toMatchObject({
+      state: "unverified", reason: timedOut ? "reconciliation-timeout" : "multiple-candidates",
+      alert_state: timedOut ? "unknown" : "sent",
+    });
+    expect(review.captured_minor).toBeUndefined();
+    expect(t.patchCalls()).toBe(1);
+  }
+}, 20_000);
+
+localTest("新付费领单在同订阅切开审计窗口，不覆盖前一笔核对收据", async () => {
+  const t = await setupSeatChangeGuardFixture(`audit_window_${crypto.randomUUID().slice(0, 8)}`);
+  const first = await t.previewAdd();
+  expect(await t.finishAdd(first.quoteId)).toEqual({ state: "accepted" });
+  expect((await t.signedCompletion()).status).toBe(200);
+  await drainPaddleEvents();
+  const second = await t.previewSix();
+  expect(await t.finishAdd(second.quoteId)).toEqual({ state: "accepted" });
+  const [previous, next] = await db.query<[ChargeReview, ChargeReview]>(
+    "SELECT * FROM ONLY $previous; SELECT * FROM ONLY $next;",
+    { previous: auditId(first.quoteId), next: auditId(second.quoteId) },
+  ).collect();
+  expect(previous.reference).not.toBe(next.reference);
+  // A slow next operation may already be outside the 20s attribution window.
+  expect(previous.window_end.nanoseconds <= next.window_start.nanoseconds).toBe(true);
+  expect(previous.confirmed_minor).toBe("76");
+  expect(next.confirmed_minor).toBe("76");
+  expect(t.patchCalls()).toBe(2);
 }, 20_000);
 
 localTest("加席经签名 webhook 和权益投影结算后可预约减席，撤回后恢复加席", async () => {
