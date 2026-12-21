@@ -1,0 +1,25 @@
+-- Sandbox only: an audit receipt survives replacement of the current quote.
+DEFINE TABLE IF NOT EXISTS paddle_sandbox_charge_audit SCHEMAFULL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS reference ON paddle_sandbox_charge_audit TYPE string;
+DEFINE FIELD IF NOT EXISTS subscription_id ON paddle_sandbox_charge_audit TYPE string;
+DEFINE FIELD IF NOT EXISTS customer_id ON paddle_sandbox_charge_audit TYPE string;
+DEFINE FIELD IF NOT EXISTS currency ON paddle_sandbox_charge_audit TYPE string ASSERT $value = "USD";
+DEFINE FIELD IF NOT EXISTS confirmed_minor ON paddle_sandbox_charge_audit TYPE string;
+DEFINE FIELD IF NOT EXISTS captured_minor ON paddle_sandbox_charge_audit TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS transaction_id ON paddle_sandbox_charge_audit TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS window_start ON paddle_sandbox_charge_audit TYPE datetime;
+DEFINE FIELD IF NOT EXISTS window_end ON paddle_sandbox_charge_audit TYPE datetime;
+DEFINE FIELD IF NOT EXISTS deadline ON paddle_sandbox_charge_audit TYPE datetime;
+DEFINE FIELD IF NOT EXISTS next_at ON paddle_sandbox_charge_audit TYPE datetime;
+DEFINE FIELD IF NOT EXISTS lease_token ON paddle_sandbox_charge_audit TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS lease_until ON paddle_sandbox_charge_audit TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS state ON paddle_sandbox_charge_audit TYPE "pending" | "matched" | "overcharge" | "unverified" | "declined";
+DEFINE FIELD IF NOT EXISTS candidate_count ON paddle_sandbox_charge_audit TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS reason ON paddle_sandbox_charge_audit TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS finished_at ON paddle_sandbox_charge_audit TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS alert_state ON paddle_sandbox_charge_audit TYPE "none" | "pending" | "claimed" | "sent" | "unknown";
+DEFINE FIELD IF NOT EXISTS alert_claimed_at ON paddle_sandbox_charge_audit TYPE option<datetime>;
+DEFINE INDEX IF NOT EXISTS paddle_charge_audit_due ON paddle_sandbox_charge_audit FIELDS state, next_at;
+DEFINE INDEX IF NOT EXISTS paddle_charge_audit_subscription ON paddle_sandbox_charge_audit FIELDS subscription_id, window_end;
+DEFINE INDEX IF NOT EXISTS paddle_charge_audit_alert ON paddle_sandbox_charge_audit FIELDS alert_state, finished_at;
+DEFINE INDEX IF NOT EXISTS paddle_charge_audit_reference ON paddle_sandbox_charge_audit FIELDS reference UNIQUE;

@@ -4,6 +4,7 @@ import { employeeDrainBudget, type ShutdownStage } from "./process-shutdown";
 import { createApp } from "./app";
 import { env } from "./env";
 import { startPaddleBillingCountryBackfill } from "./billing/paddle-billing-country";
+import { startSandboxChargeAuditLoop } from "./billing/paddle-sandbox-charge-audit";
 import { startPaddleChargebackAlertLoop } from "./billing/paddle-chargeback";
 import { startPaddleReconciliationLoop } from "./billing/paddle-reconciliation";
 import { startPaddlePeriodEndChangeLoop } from "./billing/paddle-period-end-change";
@@ -502,6 +503,9 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   const legalRetention = envName !== "test" && !selfHosted && backgroundWorkers ? startLegalRetention() : undefined;
   const licenseReminders = envName !== "test" && !selfHosted && backgroundWorkers ? startPaddleLicenseReminders() : undefined;
   const chargebackAlerts = envName !== "test" && !selfHosted && backgroundWorkers ? startPaddleChargebackAlertLoop() : undefined;
+  const sandboxChargeAudit = envName !== "test" && !selfHosted && backgroundWorkers
+    ? startSandboxChargeAuditLoop({ environment: env.PADDLE_ENVIRONMENT, apiKey: env.PADDLE_API_KEY })
+    : undefined;
   const handles = backgroundWorkers ? startBackgroundWorkers() : {};
   logMemoryProfile("background-workers-started", true);
   const trialJobWorker = backgroundWorkers && !selfHosted ? app.startTrialJobWorker?.() : undefined;
@@ -549,6 +553,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       paddleBillingCountry?.stop();
       paddlePeriodEndChange?.stop();
       chargebackAlerts?.stop();
+      await sandboxChargeAudit?.stop();
       stage("license");
       await licenseReminders?.stop();
       stage("meeting-gc");

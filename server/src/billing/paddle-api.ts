@@ -34,14 +34,14 @@ export class PaddleApiError extends Error {}
 
 export async function* paddlePages<T>(
   config: PaddleConfig,
-  path: "/notification-settings" | "/notifications" | "/prices",
+  path: "/notification-settings" | "/notifications" | "/prices" | "/transactions",
   filters: Record<string, string>,
   item: z.ZodType<T>,
   fetcher: PaddleFetcher,
   signal: AbortSignal,
 ): AsyncGenerator<T[]> {
   const url = new URL(path, PADDLE_API_ORIGINS[config.environment]);
-  url.search = new URLSearchParams({ ...filters, per_page: "200" }).toString();
+  url.search = new URLSearchParams({ ...filters, per_page: path === "/transactions" ? "30" : "200" }).toString();
   const cursors = new Set<string>();
   const schema = pagination.extend({ data: z.array(item) });
   for (;;) {
