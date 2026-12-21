@@ -531,6 +531,19 @@ export class QuotaLifecycleCoordinator {
       if (mutation.workspaces.length > 0) this.wakePort?.wake();
       return "processed";
     } catch (error) {
+      // Temporary evidence for worker-liveness repetition: keep the original
+      // failure, step, lease owner and attempt before classification/backoff.
+      console.error("[LIVENESS_FAILURE]", JSON.stringify({
+        loop: "operator-intents",
+        failedAt: new Date().toISOString(),
+        step: "processNextOperatorIntent",
+        workerId: claim.workerId,
+        attemptCount: claim.attemptNumber,
+        intent: claim.intent.toString(),
+        error: error instanceof Error
+          ? { name: error.name, message: error.message, stack: error.stack }
+          : { value: String(error) },
+      }));
       const failure = errorDetails(error);
       const exhausted =
         failure.retryable && attemptNumber >= MAX_OPERATOR_INTENT_ATTEMPTS;
