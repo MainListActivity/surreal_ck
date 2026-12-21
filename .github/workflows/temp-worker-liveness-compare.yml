@@ -72,30 +72,30 @@ jobs:
             git fetch --no-tags origin "$ref"
             git checkout --force --detach "$ref"
             python3 - <<'PY'
-from pathlib import Path
-p = Path("server/src/quota/worker-liveness.integration.test.ts")
-s = p.read_text()
-restart = "        const restartedAt = new Date();"
-if restart not in s:
-    raise SystemExit("restart marker not found")
-s = s.replace(
-    restart,
-    restart + '\n        console.log("[LIVENESS_AUDIT] restart_at=" + restartedAt.toISOString());',
-    1,
-)
-pair = "        expect(row?.state).toBe(\"processed\");\n        expect(row?.attempt_count).toBe(1);"
-idx = s.rfind(pair)
-if idx < 0:
-    raise SystemExit("restart assertion marker not found")
-audit = (
-    "        if (row?.state === \"processed\") {\n"
-    "          console.log(\"[LIVENESS_AUDIT] recovery_at=\" + new Date().toISOString() "
-    "+ \" recovery_ms=\" + (Date.now() - restartedAt.getTime()) "
-    "+ \" attempt_count=\" + row?.attempt_count);\n"
-    "        }\n"
-)
-s = s[:idx] + audit + s[idx:]
-p.write_text(s)
+            from pathlib import Path
+            p = Path("server/src/quota/worker-liveness.integration.test.ts")
+            s = p.read_text()
+            restart = "        const restartedAt = new Date();"
+            if restart not in s:
+                raise SystemExit("restart marker not found")
+            s = s.replace(
+                restart,
+                restart + '\n        console.log("[LIVENESS_AUDIT] restart_at=" + restartedAt.toISOString());',
+                1,
+            )
+            pair = "        expect(row?.state).toBe(\"processed\");\n        expect(row?.attempt_count).toBe(1);"
+            idx = s.rfind(pair)
+            if idx < 0:
+                raise SystemExit("restart assertion marker not found")
+            audit = (
+                "        if (row?.state === \"processed\") {\n"
+                "          console.log(\"[LIVENESS_AUDIT] recovery_at=\" + new Date().toISOString() "
+                "+ \" recovery_ms=\" + (Date.now() - restartedAt.getTime()) "
+                "+ \" attempt_count=\" + row?.attempt_count);\n"
+                "        }\n"
+            )
+            s = s[:idx] + audit + s[idx:]
+            p.write_text(s)
 PY
 
             mkdir -p "$evidence/$label"
