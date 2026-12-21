@@ -1137,8 +1137,13 @@ localTest("并发加席与期末预约只让已领取的即时提交成功", asy
     await Promise.race([scheduleRead.promise, scheduled.then(() => { throw new Error("fixture: no period-end read"); })]);
     confirmation = t.finishAdd(quote.quoteId);
     await Promise.race([providerWrite.promise, confirmation.then(() => { throw new Error("fixture: no provider write"); })]);
+    expect(await t.immediate.state(t.key, t.user, t.signal)).toMatchObject({ state: "dispatching", seats: 4 });
     resumeSchedule.resolve();
-    await expect(scheduled).rejects.toMatchObject({ status: 409, code: "paddle-change-immediate-pending" });
+    const outcome = await scheduled.then(
+      value => ({ status: "fulfilled", value, code: null }),
+      (error: unknown) => ({ status: "rejected", value: null, code: (error as { code?: string }).code }),
+    );
+    expect(outcome).toMatchObject({ status: "rejected", code: "paddle-change-immediate-pending" });
   } finally {
     resumeSchedule.resolve();
     resumeProvider.resolve();

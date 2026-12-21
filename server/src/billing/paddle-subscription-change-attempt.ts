@@ -71,14 +71,19 @@ export function periodEndChangePendingError() {
 
 // Subscription id is the ownership boundary for the guard. Do not filter by
 // subject: a new authorized caller must not hide an earlier in-flight charge.
-export const immediateChangeInFlight = (trackConflict = false) => `
-  LET $immediateInFlight = {
-    LET $row = SELECT * FROM ONLY $attempt ${trackConflict ? "FOR UPDATE" : ""};
-    IF $row = NONE OR !(${pending}) { RETURN false; };
+export const assertImmediateChangeCanSchedule = `
+  LET $row = SELECT * FROM ONLY $attempt FOR UPDATE;
+  IF $row != NONE AND (${pending}) {
     ${settled}
-    RETURN $settled != true;
+    IF $settled != true { THROW "paddle-change-immediate-pending"; };
   };
 `;
+
+export function confirmsChangeWrite(value: unknown, id: RecordId): boolean {
+  return Array.isArray(value)
+    ? value.some(row => confirmsChangeWrite(row, id))
+    : typeof value === "object" && value !== null && String(value) === String(id);
+}
 
 const periodEndChangeInFlight = (trackConflict = false) => `
   LET $period = SELECT state, old_plan, target_plan, old_seats, target_seats,
@@ -92,7 +97,12 @@ const periodEndChangeInFlight = (trackConflict = false) => `
 
 export async function rejectIfImmediateChangeInFlight(db: System, scope: ChangeScope) {
   const [inFlight] = await db.query<[boolean]>(`
-    RETURN { ${immediateChangeInFlight()} RETURN $immediateInFlight; };
+    RETURN {
+      LET $row = SELECT * FROM ONLY $attempt;
+      IF $row = NONE OR !(${pending}) { RETURN false; };
+      ${settled}
+      RETURN $settled != true;
+    };
   `, changeAttemptParams(scope)).collect();
   if (inFlight) throw immediateChangePendingError();
 }
@@ -138,6 +148,7 @@ export async function saveChangeQuote(db: System, scope: ChangeScope, quote: Cha
 
 
 export async function claimChangeDispatch(db: System, scope: ChangeScope, quoteId: string, eventId: string) {
+  const params = changeAttemptParams(scope);
   try {
     const receipt = await retryAtomicConflict(() => db.query<unknown[]>(`
       BEGIN TRANSACTION;
@@ -147,23 +158,18 @@ export async function claimChangeDispatch(db: System, scope: ChangeScope, quoteI
       -- decisions cannot both commit from stale snapshots.
       ${periodEndChangeInFlight(true)}
       IF $periodEndInFlight { THROW "paddle-change-period-end-pending"; };
-      LET $rows = UPDATE $attempt SET state = "dispatching", dispatch_at = $now
+      UPDATE $attempt SET state = "dispatching", dispatch_at = $now
         WHERE state = "quoted" AND quote_id = $quoteId AND expires_at > $now AND billing_event_id = $eventId
           AND workspace = $workspace AND subject = $subject AND customer_id = $customerId
           AND $billing.latest_event_id = $eventId AND $billing.status = "active"
           AND $billing.quota_claim.workspace = $workspace AND $billing.customer_id = $customerId
         RETURN VALUE id;
-      IF array::len($rows) != 1 { THROW "paddle-change-dispatch-not-claimed"; };
       COMMIT TRANSACTION;
-      RETURN true;
-    `, { ...changeAttemptParams(scope), quoteId, eventId }).collect(), undefined, 3);
+    `, { ...params, quoteId, eventId }).collect(), undefined, 3);
     // Do not call Paddle without a confirmed committed dispatch.
-    const containsTrue = (value: unknown): boolean => value === true
-      || (Array.isArray(value) && value.some(containsTrue));
-    return containsTrue(receipt);
+    return confirmsChangeWrite(receipt, params.attempt);
   } catch (error) {
     if (String(error).includes("paddle-change-period-end-pending")) throw periodEndChangePendingError();
-    if (String(error).includes("paddle-change-dispatch-not-claimed")) return false;
     throw error;
   }
 }

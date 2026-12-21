@@ -12,7 +12,8 @@ import { authorizeSandboxSubscriptionChange } from "./paddle-subscription-change
 import { sandboxChangeConfigured } from "./paddle-subscription-change";
 import {
   changeAttemptParams,
-  immediateChangeInFlight,
+  assertImmediateChangeCanSchedule,
+  confirmsChangeWrite,
   immediateChangePendingError,
   rejectIfImmediateChangeInFlight,
 } from "./paddle-subscription-change-attempt";
@@ -156,12 +157,11 @@ export async function schedulePaddlePeriodEndChange(
   });
   let result;
   try {
-    result = await retryAtomicConflict(() => db.query<[boolean]>(`
+    result = await retryAtomicConflict(() => db.query<unknown[]>(`
       BEGIN TRANSACTION;
       -- Track the attempt record (including absence) in this transaction; the
       -- dispatch claim checks this booking record with the same guarantee.
-      ${immediateChangeInFlight(true)}
-      IF $immediateInFlight { THROW "paddle-change-immediate-pending"; };
+      ${assertImmediateChangeCanSchedule}
       LET $old = SELECT * FROM ONLY $id;
       IF $old != NONE AND ($old.workspace != $workspace OR $old.subject != $subject OR $old.customer_id != $customer_id) {
         THROW "paddle-period-end-change-conflict";
@@ -211,18 +211,15 @@ export async function schedulePaddlePeriodEndChange(
         next_attempt_at: NONE, last_attempt_at: NONE, applied_at: NONE, provider_applied_at: NONE, canceled_at: NONE,
         last_error: NONE, effective_projection_at: NONE, change_history: $history,
         created_at: ($old.created_at ?? time::now()), updated_at: time::now()
-      } RETURN NONE;
+      } RETURN VALUE id;
       COMMIT TRANSACTION;
-      RETURN true;
-    `, { ...immediateScope, ...pending, id }), undefined, 3);
+    `, { ...immediateScope, ...pending, id }).collect(), undefined, 3);
   } catch (error) {
     if (String(error).includes("paddle-change-immediate-pending")) throw immediateChangePendingError();
     if (String(error).includes("paddle-period-end-change-conflict")) return false;
     throw error;
   }
-  const containsTrue = (value: unknown): boolean => value === true
-    || (Array.isArray(value) && value.some(containsTrue));
-  return containsTrue(result);
+  return confirmsChangeWrite(result, id);
 }
 
 export async function cancelPaddlePeriodEndChange(db: System, scope: {
