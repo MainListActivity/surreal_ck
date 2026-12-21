@@ -877,6 +877,7 @@ describe("foreground provisioning conflict resilience", () => {
 
   function createRealControlPlaneFixture(options?: {
     failMigrationOnceMatch?: string;
+    failMigrationCountMatch?: { match: string; count: number };
     failMigrationFirstExecutionOnly?: string;
   }) {
     const rev = planRevision("pro");
@@ -1038,6 +1039,12 @@ describe("foreground provisioning conflict resilience", () => {
             throw tikvCatalogConflict();
           }
         }
+        if (options?.failMigrationCountMatch && normalized.includes(options.failMigrationCountMatch.match)) {
+          migrationCalls += 1;
+          if (migrationCalls <= options.failMigrationCountMatch.count) {
+            throw tikvCatalogConflict();
+          }
+        }
         if (options?.failMigrationFirstExecutionOnly && normalized.includes(options.failMigrationFirstExecutionOnly)) {
           migrationCalls += 1;
           if (String(params?.execution ?? "") === firstExecution) {
@@ -1094,14 +1101,14 @@ describe("foreground provisioning conflict resilience", () => {
     expect(fixture.stats().workspaceCount).toBe(1);
   });
 
-  test("前台开通整轮遇可重试事务冲突时，补偿并刷新执行令牌后由服务端按原请求安全重试，不抛 409 且只建 1 个工作区", async () => {
-    const fixture = createRealControlPlaneFixture({
-      failMigrationFirstExecutionOnly: "DEFINE FIELD lifecycle",
+  test("单步迁移前 5 次冲突透明成功；持续满 6 次后补偿并抛 409，原请求重投成功且仅 1 个工作区", async () => {
+    // 5 次连续冲突：第 6 次（PROVISIONING_MAX_ATTEMPTS）在服务端内部透明成功，零补偿。
+    const transient = createRealControlPlaneFixture({
+      failMigrationCountMatch: { match: "DEFINE FIELD lifecycle", count: 5 },
     });
-    const { adapter } = recordingIdpAdapter();
-    const creator = createWorkspaceCreator({
-      getDbSession: fixture.getDbSession,
-      idpTokenScopeAdapter: adapter,
+    const transientCreator = createWorkspaceCreator({
+      getDbSession: transient.getDbSession,
+      idpTokenScopeAdapter: recordingIdpAdapter().adapter,
       loadTemplateScripts: async () => [
         { version: 1, name: "001-access.surql", sql: "DEFINE ACCESS admin ON DATABASE TYPE JWT URL 'x';" },
         { version: 2, name: "106-workbook-trash.surql", sql: "DEFINE FIELD lifecycle ON TABLE workbook TYPE string;" },
@@ -1109,25 +1116,78 @@ describe("foreground provisioning conflict resilience", () => {
       loadTemplatePackScripts: async () => [],
       nativeQuotaClient: createMockNative(),
       useReserve: false,
-      generateId: () => "realres00001",
+      generateId: () => "realtrans001",
       namespace: "main",
     });
-
-    const result = await creator.createWorkspace(baseInput({
-      operationId: "op-res-1",
+    const transientResult = await transientCreator.createWorkspace(baseInput({
+      operationId: "op-trans-1",
       resourceSource: { planKey: "pro", sourceKind: "manual" },
     }));
-    expect(result).toMatchObject({ kind: "created", dbName: "ws_realres00001" });
-    const stats = fixture.stats();
-    expect(stats.compensateCalls).toBe(1);
-    expect(stats.reserveCalls).toBe(2);
-    expect(stats.executions).toHaveLength(2);
-    expect(stats.executions[0]).not.toBe(stats.executions[1]);
-    expect(stats.workspaceCount).toBe(1);
-    expect(stats.physicalDbCount).toBe(1);
+    expect(transientResult).toMatchObject({ kind: "created", dbName: "ws_realtrans001" });
+    expect(transient.stats().migrationCalls).toBe(6);
+    expect(transient.stats().compensateCalls).toBe(0);
+    expect(transient.stats().workspaceCount).toBe(1);
+
+    // 6 次连续冲突：耗尽后补偿清理并抛 WorkspaceProvisioningConflict（绝不 6×3=18）。
+    const exhausted = createRealControlPlaneFixture({
+      failMigrationCountMatch: { match: "DEFINE FIELD lifecycle", count: 6 },
+    });
+    const exhaustedCreator = createWorkspaceCreator({
+      getDbSession: exhausted.getDbSession,
+      idpTokenScopeAdapter: recordingIdpAdapter().adapter,
+      loadTemplateScripts: async () => [
+        { version: 1, name: "001-access.surql", sql: "DEFINE ACCESS admin ON DATABASE TYPE JWT URL 'x';" },
+        { version: 2, name: "106-workbook-trash.surql", sql: "DEFINE FIELD lifecycle ON TABLE workbook TYPE string;" },
+      ],
+      loadTemplatePackScripts: async () => [],
+      nativeQuotaClient: createMockNative(),
+      useReserve: false,
+      generateId: () => "realexh00001",
+      namespace: "main",
+    });
+    const sameInput = baseInput({
+      operationId: "op-exh-1",
+      resourceSource: { planKey: "pro", sourceKind: "manual" },
+    });
+    await expect(exhaustedCreator.createWorkspace(sameInput))
+      .rejects.toBeInstanceOf(WorkspaceProvisioningConflict);
+    expect(exhausted.stats().migrationCalls).toBe(6);
+    expect(exhausted.stats().compensateCalls).toBe(1);
+    expect(exhausted.stats().workspaceCount).toBe(0);
+    expect(exhausted.stats().physicalDbCount).toBe(0);
+
+    // 相同原请求（同 slug / 同 operationId）重新提交后成功且仅生成 1 个工作区。
+    const replayResult = await exhaustedCreator.createWorkspace(sameInput);
+    expect(replayResult).toMatchObject({ kind: "created", dbName: "ws_realexh00001" });
+    expect(exhausted.stats().workspaceCount).toBe(1);
+    expect(exhausted.stats().physicalDbCount).toBe(1);
   });
 
-  test("持续事务冲突超限、AtomicConflictTimeout 与 fence-lost 仍 fail-closed", async () => {
+  test("模板包脚本遇可重试 TiKV 冲突时原地重试，不整库回滚", async () => {
+    const fixture = createRealControlPlaneFixture({
+      failMigrationOnceMatch: "INSERT INTO workbook_template",
+    });
+    const creator = createWorkspaceCreator({
+      getDbSession: fixture.getDbSession,
+      idpTokenScopeAdapter: recordingIdpAdapter().adapter,
+      loadTemplateScripts: async () => templateScripts,
+      loadTemplatePackScripts: async () => selectedTemplatePacks,
+      nativeQuotaClient: createMockNative(),
+      useReserve: false,
+      generateId: () => "realpack0001",
+      namespace: "main",
+    });
+    const result = await creator.createWorkspace(baseInput({
+      operationId: "op-pack-1",
+      resourceSource: { planKey: "pro", sourceKind: "manual" },
+    }));
+    expect(result).toMatchObject({ kind: "created", dbName: "ws_realpack0001" });
+    expect(fixture.stats().migrationCalls).toBe(2);
+    expect(fixture.stats().compensateCalls).toBe(0);
+    expect(fixture.stats().workspaceCount).toBe(1);
+  });
+
+  test("AtomicConflictTimeout 与 fence-lost 仍 1 次即 fail-closed", async () => {
     const throwingControlPlane = (makeError: () => Error) => {
       let calls = 0;
       const base = createMockControlPlane(createFakeDbState());
@@ -1140,23 +1200,6 @@ describe("foreground provisioning conflict resilience", () => {
       };
       return { controlPlane, getCalls: () => calls };
     };
-
-    const persistent = throwingControlPlane(tikvCatalogConflict);
-    const persistentCreator = createWorkspaceCreator({
-      getDbSession: fakeSessionFactory(createFakeDbState()),
-      idpTokenScopeAdapter: recordingIdpAdapter().adapter,
-      loadTemplateScripts: async () => templateScripts,
-      controlPlane: persistent.controlPlane,
-      nativeQuotaClient: createMockNative(),
-      useReserve: false,
-      generateId: () => "persist00001",
-      namespace: "main",
-    });
-    await expect(persistentCreator.createWorkspace(baseInput({
-      operationId: "op-persist",
-      resourceSource: { planKey: "pro", sourceKind: "manual" },
-    }))).rejects.toBeInstanceOf(WorkspaceProvisioningConflict);
-    expect(persistent.getCalls()).toBe(3);
 
     const timedOut = throwingControlPlane(() => new AtomicConflictTimeout());
     const timeoutCreator = createWorkspaceCreator({

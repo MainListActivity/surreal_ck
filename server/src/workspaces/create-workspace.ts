@@ -130,7 +130,6 @@ export type CreateWorkspaceCreatorOptions = {
 
 const SYSTEM_DATABASE = "_system";
 const MAX_DB_NAME_ATTEMPTS = 5;
-const MAX_PROVISIONING_CONFLICT_RETRIES = 2;
 const PROVISIONING_QUERY_TIMEOUT_MS = 30_000;
 const PROVISIONING_MAX_ATTEMPTS = 6;
 // 仅批处理已验证可共用事务的内置迁移；新增迁移先沿用独立执行路径。
@@ -1264,7 +1263,6 @@ export function createWorkspaceCreator(
         }), error => budget.loseLease(error), undefined, 35_000);
 
         try {
-          let conflictRetries = 0;
           for (let attempt = 0; attempt < MAX_DB_NAME_ATTEMPTS; attempt += 1) {
             target = undefined;
             const dbName = makeWorkspaceDbName(generateId());
@@ -1309,7 +1307,6 @@ export function createWorkspaceCreator(
                 if (isFenceLost(cause)) throw new WorkspaceProvisioningConflict(cause);
                 throw cause;
               }
-              let canRetryConflict = !finished && (!workspace || !options.controlPlane);
               if (workspace && !options.controlPlane) {
                 try {
                   if (reservation.trialDeliveryStarted) {
@@ -1329,27 +1326,12 @@ export function createWorkspaceCreator(
                   await compensateProvisioning(systemDb, workspace, ownership, "transaction-conflict");
                 } catch (error) {
                   if (!isFenceLost(error) && !isDatabaseUnverified(error)) throw error;
-                  canRetryConflict = false;
                 }
                 await releaseProvisioningExecution(systemDb, workspace, ownership);
-              }
-              if (canRetryConflict && conflictRetries < MAX_PROVISIONING_CONFLICT_RETRIES) {
-                conflictRetries += 1;
-                ownership.execution = crypto.randomUUID();
-                console.warn("[provisioning] retrying after transaction conflict", {
-                  slug: input.slug,
-                  conflictAttempt: conflictRetries,
-                });
-                await budget.run(() => Bun.sleep(Math.min(500, 100 * 2 ** (conflictRetries - 1)) * (0.5 + Math.random())));
-                return { kind: "retry-conflict" as const };
               }
               throw new WorkspaceProvisioningConflict(cause);
             });
 
-            if (result.kind === "retry-conflict") {
-              attempt -= 1;
-              continue;
-            }
             if (reservation.workspace && !options.controlPlane && result.kind === "provisioning_error"
                 && result.code === WORKSPACE_QUOTA_DEFINITION_FAILED) {
               // An interrupted process can also leave a rebuilding ledger on entry.
@@ -1399,8 +1381,7 @@ type TryCreateWorkspaceInput = {
 
 type TryCreateWorkspaceResult =
   | CreateWorkspaceResult
-  | { kind: "db-name-conflict" }
-  | { kind: "retry-conflict" };
+  | { kind: "db-name-conflict" };
 
 async function tryCreateWorkspace({
   discardFailedDatabase,
@@ -1834,7 +1815,12 @@ async function tryCreateWorkspace({
 
     const packScripts = await loadPackScripts();
     for (const script of packScripts) {
-      await guarded("batch", () => workspaceDb.query(script.sql));
+      await guarded("batch", () => runProvisioningTransaction(
+        workspaceDb,
+        script.sql,
+        undefined,
+        !injectedControlPlane ? PROVISIONING_MAX_ATTEMPTS : 1,
+      ));
     }
 
     reportProgress({ stage: "members" });
