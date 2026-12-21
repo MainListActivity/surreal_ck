@@ -33,13 +33,28 @@ export function pickImmediateChange(
   throw new HttpError(409, "paddle-change-no-op", "套餐或席位数没有变化。");
 }
 
+const positiveMinorAmount = /^[1-9]\d{0,17}$/u;
+
+export function matchesConfirmedUpgradeQuote(
+  confirmed: { immediateMinor: string; nextMinor: string; recurringMinor: string; currency?: string; unitMinor?: string },
+  fresh: { immediateDueMinor: string; nextDueMinor: string | null; recurringMinor: string; currency: string; unitMinor: string },
+) {
+  return positiveMinorAmount.test(confirmed.immediateMinor)
+    && positiveMinorAmount.test(fresh.immediateDueMinor)
+    && BigInt(fresh.immediateDueMinor) <= BigInt(confirmed.immediateMinor)
+    && fresh.nextDueMinor === confirmed.nextMinor
+    && fresh.recurringMinor === confirmed.recurringMinor
+    && fresh.currency === confirmed.currency
+    && fresh.unitMinor === confirmed.unitMinor;
+}
+
 export function validateChargedUpgradeQuote(quote: {
   immediateDueMinor: string; immediateCreditMinor: string; nextDueMinor: string | null; recurringMinor: string;
 }) {
   // No deferred or zero-dollar substitutions for this pilot. We also exclude unexpected credit or missing totals.
-  if (!/^[1-9]\d{0,17}$/u.test(quote.immediateDueMinor) || quote.immediateCreditMinor !== "0"
-    || quote.nextDueMinor === null || !/^[1-9]\d{0,17}$/u.test(quote.nextDueMinor)
-    || !/^[1-9]\d{0,17}$/u.test(quote.recurringMinor)) {
+  if (!positiveMinorAmount.test(quote.immediateDueMinor) || quote.immediateCreditMinor !== "0"
+    || quote.nextDueMinor === null || !positiveMinorAmount.test(quote.nextDueMinor)
+    || !positiveMinorAmount.test(quote.recurringMinor)) {
     throw new HttpError(409, "paddle-change-unexpected-billing-timing", "暂时无法确认立即扣款，未提交任何变更。");
   }
 }

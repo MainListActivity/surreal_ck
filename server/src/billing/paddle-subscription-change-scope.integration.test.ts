@@ -134,6 +134,10 @@ const priceCapCases = [
   { name: "当前贵 1 分须重新预览", immediate: "77", next: "30000", recurring: "30000", clicks: 1, allowed: false },
   { name: "下期应付变了须重新预览", immediate: "75", next: "30001", recurring: "30000", clicks: 1, allowed: false },
   { name: "固定续费变了须重新预览", immediate: "75", next: "30000", recurring: "30001", clicks: 1, allowed: false },
+  { name: "币种变化须重新预览", immediate: "75", next: "30000", recurring: "30000", clicks: 1, allowed: false, contractDrift: "currency" },
+  { name: "单价变化须重新预览", immediate: "75", next: "30000", recurring: "30000", clicks: 1, allowed: false, contractDrift: "unit" },
+  { name: "席位变化须重新预览", immediate: "75", next: "30000", recurring: "30000", clicks: 1, allowed: false, contractDrift: "seats" },
+  { name: "套餐变化须重新预览", immediate: "75", next: "30000", recurring: "30000", clicks: 1, allowed: false, contractDrift: "plan" },
   { name: "8 次并发确认也只发一次扣款请求", immediate: "76", next: "30000", recurring: "30000", clicks: 8, allowed: true },
 ];
 
@@ -159,16 +163,22 @@ for (const scenario of priceCapCases) {
         items: [{ price_id: teamPrice, quantity: 4 }], proration_billing_mode: "prorated_immediately",
         on_payment_failure: "prevent_change",
       });
-      if (url.pathname === "/subscriptions/" + subscriptionId + "/preview") return Response.json({ data: {
-        ...makeSubscription(teamPrice, 4), id: undefined,
-        immediate_transaction: { details: { totals: {
-          currency_code: "USD", grand_total: confirming ? scenario.immediate : "76", credit_to_balance: "0",
-        } } },
-        next_transaction: { details: { totals: {
-          currency_code: "USD", grand_total: confirming ? scenario.next : "30000", credit_to_balance: "0",
-        } } },
-        recurring_transaction_details: { totals: { currency_code: "USD", total: confirming ? scenario.recurring : "30000" } },
-      } });
+      if (url.pathname === "/subscriptions/" + subscriptionId + "/preview") {
+        const drift = confirming ? scenario.contractDrift : undefined;
+        const subscription = makeSubscription(drift === "plan" ? businessPrice : teamPrice, drift === "seats" ? 5 : 4);
+        if (drift === "currency") subscription.currency_code = "EUR";
+        if (drift === "unit") subscription.items[0]!.price.unit_price.amount = "4901";
+        return Response.json({ data: {
+          ...subscription, id: undefined,
+          immediate_transaction: { details: { totals: {
+            currency_code: "USD", grand_total: confirming ? scenario.immediate : "76", credit_to_balance: "0",
+          } } },
+          next_transaction: { details: { totals: {
+            currency_code: "USD", grand_total: confirming ? scenario.next : "30000", credit_to_balance: "0",
+          } } },
+          recurring_transaction_details: { totals: { currency_code: "USD", total: confirming ? scenario.recurring : "30000" } },
+        } });
+      }
       expect(url.pathname).toBe("/subscriptions/" + subscriptionId);
       providerWrites++;
       await Bun.sleep(15);
