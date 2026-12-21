@@ -2,7 +2,8 @@ import type { NativeQuotaRule } from "@surreal-ck/shared/native-quota";
 import { DateTime, type RecordId, type StringRecordId, type SurrealSession, type SurrealTransaction } from "surrealdb";
 import { isAtomicConflict } from "../db/atomic-conflict-retry";
 import { SurrealNativeQuotaClient } from "../db/native-quota/client";
-import { getRootDatabaseSession } from "../db/root-connection";
+import { withPinnedRootDatabaseSession } from "../db/root-connection";
+import { env } from "../env";
 import { deliverCompanyOpsAlert } from "../ops-alert/ops-alert";
 import { ProductEntitlementService } from "../product-entitlement/service";
 import { SurrealProductEntitlementStore } from "../product-entitlement/store";
@@ -88,7 +89,7 @@ export async function dispatchPaddleChargebackAlerts(
 export function startPaddleChargebackAlertLoop() {
   return startQuotaLoop({
     name: "paddle-chargeback-alert", intervalMs: retryIntervalMs,
-    runOnce: async () => dispatchPaddleChargebackAlerts(await getRootDatabaseSession("_system")),
+    runOnce: async () => withPinnedRootDatabaseSession("_system", env.SURREAL_NS, db => dispatchPaddleChargebackAlerts(db)),
     onError: (error) => console.warn("[paddle-chargeback] 告警重试失败", { errorName: error instanceof Error ? error.name : typeof error }),
   });
 }

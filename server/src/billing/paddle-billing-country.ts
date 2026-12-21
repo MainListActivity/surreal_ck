@@ -94,7 +94,7 @@ export async function backfillPaddleBillingCountries(
     log = defaultLog,
   }: BillingCountryDeps = {},
 ) {
-  const db = await getDb();
+  let db = await getDb();
   const [tasks] = await db.query<[Task[]]>(`
     SELECT id, event_id, occurred_at, billing_country_lookup_attempts AS attempts,
       data.id AS transaction_id, data.customer_id AS customer_id, data.address_id AS address_id,
@@ -112,6 +112,8 @@ export async function backfillPaddleBillingCountries(
     const embedded = paddleCountryCode.safeParse(task.embedded_country).data;
     const outcome = embedded ? { kind: "country", country: embedded } as const
       : await lookupAddressCountry(config, task, fetcher, signal);
+    // 地址国家查询可能经过 Paddle 外部接口，写回前重新取得 root session。
+    if (!embedded) db = await getDb();
     const transaction = new RecordId("billing_transaction", [config.environment, task.transaction_id]);
     const subscription = typeof task.subscription_id === "string"
       ? new RecordId("billing_subscription", [config.environment, task.subscription_id])

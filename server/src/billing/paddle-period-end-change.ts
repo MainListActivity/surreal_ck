@@ -304,19 +304,20 @@ export function createPaddlePeriodEndChanges({
         subscriptionId: ctx.subId, workspace: ctx.workspace, subject: user.subject, customerId: ctx.customerId,
       });
       const current = await client.read(provider);
+      const currentDb = await getDb("_system");
       const target = parsePeriodEndTarget(current, input);
-      const members = await countActiveMembers(ctx.system, ctx.workspace);
+      const members = await countActiveMembers(currentDb, ctx.workspace);
       if (target.seats < members) {
         throw new HttpError(409, "paddle-change-seats-in-use", "目标席位数不能低于当前有效成员数。");
       }
-      const priceId = target.planCode === current.planCode ? current.priceId : await findTargetPrice(ctx.system, target.planCode);
+      const priceId = target.planCode === current.planCode ? current.priceId : await findTargetPrice(currentDb, target.planCode);
       const effectiveAt = new Date(current.nextBilledAt);
       const nowDate = now();
       const window = periodEndExecutionWindow(effectiveAt, nowDate);
       if (!Number.isFinite(effectiveAt.getTime()) || !window.providerSafe || !window.canExecute) {
         throw new HttpError(409, "paddle-change-period-ended", "距离账期结束不足安全窗口，不能预约期末变更。");
       }
-      const scheduled = await schedulePaddlePeriodEndChange(ctx.system, {
+      const scheduled = await schedulePaddlePeriodEndChange(currentDb, {
         subscription_id: ctx.subId, environment: config.PADDLE_ENVIRONMENT!, workspace: ctx.workspace,
         subject: user.subject, customer_id: ctx.customerId, verified_email: ctx.email, old_plan: current.planCode, old_price: current.priceId,
         old_seats: current.seats, target_plan: target.planCode, target_price: priceId, target_seats: target.seats,
@@ -351,14 +352,16 @@ export function createPaddlePeriodEndChanges({
         } else if (!oldMatches(current, row)) {
           throw new HttpError(409, "paddle-change-provider-mismatch", "Paddle 当前状态与期末变更记录不一致，已停止撤回。");
         }
-        if (!await cancelPaddlePeriodEndChange(ctx.system, { ...scope, now: nowDate })) throw noPending();
+        const cancelDb = await getDb("_system");
+        if (!await cancelPaddlePeriodEndChange(cancelDb, { ...scope, now: nowDate })) throw noPending();
         return { state: "canceled" as const };
       }
       if (!oldMatches(current, row) && !targetMatches(current, row)) {
         throw new HttpError(409, "paddle-change-provider-mismatch", "Paddle 当前状态与期末变更记录不一致，已停止撤回。");
       }
       if (oldMatches(current, row)) {
-        const [canceled] = await ctx.system.query<[RecordId[]]>(`
+        const cancelDb = await getDb("_system");
+        const [canceled] = await cancelDb.query<[RecordId[]]>(`
           UPDATE $id SET state = "canceled", canceled_at = time::now(), updated_at = time::now()
             WHERE state = "applied" AND workspace = $workspace AND subject = $subject
               AND effective_at > $now AND cancel_deadline_at > $now RETURN VALUE id;
@@ -372,7 +375,8 @@ export function createPaddlePeriodEndChanges({
       if (outcome !== "accepted") throw new HttpError(503, "paddle-change-cancel-unverified", "撤回未能核对 Paddle 状态，请稍后重试。");
       const readback = await client.read(provider);
       if (!oldMatches(readback, row)) throw new HttpError(503, "paddle-change-cancel-unverified", "撤回未能核对 Paddle 状态，请稍后重试。");
-      const [canceled] = await ctx.system.query<[RecordId[]]>(`
+      const cancelDb = await getDb("_system");
+      const [canceled] = await cancelDb.query<[RecordId[]]>(`
         UPDATE $id SET state = "canceled", canceled_at = time::now(), updated_at = time::now()
           WHERE state = "applied" AND workspace = $workspace AND subject = $subject
             AND effective_at > $now AND cancel_deadline_at > $now RETURN VALUE id;
@@ -392,7 +396,7 @@ export async function runPaddlePeriodEndChangeSweep({
   if (config.environment !== "sandbox" || !config.apiKey?.startsWith("pdl_sdbx_apikey_")) {
     return { scanned: 0, applied: 0, failed: 0, missed: 0 };
   }
-  const db = await getDb();
+  let db = await getDb();
   const clock = now();
   const client = createSandboxSubscriptionClient({ environment: config.environment, apiKey: config.apiKey, fetcher });
   let missed = 0;
@@ -501,6 +505,8 @@ export async function runPaddlePeriodEndChangeSweep({
   const recoverExecuting = async (row: Pending) => {
     try {
       const observed = await providerState(row);
+      // providerState 访问 Paddle 后再写回，避免复用等待期间被淘汰的会话。
+      db = await getDb();
       if (observed.target) {
         const [stored] = await db.query<[RecordId[]]>(`
           UPDATE $id SET state = "applied", applied_at = (applied_at ?? time::now()),
@@ -587,6 +593,7 @@ export async function runPaddlePeriodEndChangeSweep({
     if (marked?.length) {
       missed++;
       await alertFailure(alert, row, "execution-window-missed");
+      db = await getDb();
     }
   }
 
@@ -621,10 +628,13 @@ export async function runPaddlePeriodEndChangeSweep({
             WHERE state = "executing";
         `, { id: active.id }).collect();
         await alertFailure(alert, active, "members-exceed-target");
+        db = await getDb();
         failed++;
         continue;
       }
       const observed = await providerState(active);
+      // providerState 访问 Paddle 后再写回，避免复用等待期间被淘汰的会话。
+      db = await getDb();
       if (observed.target) {
         outcome = "accepted";
         reason = "provider-already-target";
@@ -652,10 +662,13 @@ export async function runPaddlePeriodEndChangeSweep({
       } else {
         reason = "provider-state-mismatch";
       }
+      // apply/readback 也可能跨越会话淘汰窗口，状态写回前重新取会话。
+      db = await getDb();
     } catch (error) {
       outcome = "unknown";
       providerResultUnknown = true;
       reason = dueError(error);
+      db = await getDb();
     }
 
     if (outcome === "accepted") {

@@ -5,7 +5,7 @@ import { z } from "zod";
 import { HttpError } from "../http-error";
 import type { AppBindings } from "../hono-types";
 import { requirePlatformOperator } from "../ops/operator-auth";
-import { getRootDatabaseSession, removeRootWorkspaceDatabase } from "../db/root-connection";
+import { getRootDatabaseSession, removeRootWorkspaceDatabase, withPinnedRootDatabaseSession } from "../db/root-connection";
 import {
   findTestSubject,
   isExpired,
@@ -59,6 +59,10 @@ export function createOpsTestSubjectsRoutes(input: Readonly<{
 }> = {}) {
   const requireOperator = input.requireOperator ?? (() => requirePlatformOperator("test.manage"));
   const getSystemDb = input.getSystemDb ?? (() => getRootDatabaseSession("_system"));
+  const withSystemDb = async <T>(run: (db: Awaited<ReturnType<typeof getSystemDb>>) => Promise<T>): Promise<T> =>
+    input.getSystemDb
+      ? run(await input.getSystemDb())
+      : withPinnedRootDatabaseSession("_system", env.SURREAL_NS, session => run(session));
   const now = input.now ?? (() => new Date());
 
   const reaperDeps = async (allowProtectedPurge = false): Promise<TestSubjectReaperDeps> => {
@@ -66,7 +70,13 @@ export function createOpsTestSubjectsRoutes(input: Readonly<{
       secretStore: createPlatformSecretStore(env.PLATFORM_SECRET_KEY),
     });
     return {
-      systemDb: await getSystemDb(),
+      systemDb: input.getSystemDb
+        ? await input.getSystemDb()
+        : {
+            async query(sql, params) {
+              return (await getSystemDb()).query(sql, params);
+            },
+          },
       dropDatabase: input.dropDatabase ?? removeRootWorkspaceDatabase,
       protectedEmails: env.TEST_KIT_PROTECTED_EMAILS,
       allowProtectedPurge,
@@ -99,10 +109,12 @@ export function createOpsTestSubjectsRoutes(input: Readonly<{
         if (!client) throw new Error("expiry_preview_unavailable");
         return client.testKitExpiry(subject);
       });
-      return c.json(await previewExpiry({ db: await getSystemDb(), now:now(), wsDb:getRootDatabaseSession, protectedSlugs,
+      return c.json(await withSystemDb(db => previewExpiry({
+        db,
+        now: now(), wsDb: getRootDatabaseSession, protectedSlugs,
         protectedSubjects:env.TEST_KIT_MONITOR_SUBJECTS ?? [], protectedEmails:env.TEST_KIT_PROTECTED_EMAILS ?? [],
         idp: async (s,write) => { if (write) throw new Error("expiry_preview_unavailable"); return verify(s); },
-      }));
+      })));
     })
     .put("/api/ops/test-subjects/:subject", requireOperator(), async (c) => {
       const subject = c.req.param("subject").trim();

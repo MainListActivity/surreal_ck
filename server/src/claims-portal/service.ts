@@ -32,7 +32,8 @@ import {
 } from "@surreal-ck/shared/claims-portal";
 import { roundCents } from "@surreal-ck/shared/claims-interest";
 import { redactClaimPortalLinks } from "@surreal-ck/shared/creditor-announcements";
-import { getRootDatabaseSession } from "../db/root-connection";
+import { getRootDatabaseSession, withPinnedRootDatabaseSession } from "../db/root-connection";
+import { env } from "../env";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { SurrealNativeQuotaClient } from "../db/native-quota/client";
 import { toIsoDateTimeString, toStringRecordId, toSurrealNone } from "../db/surreal-values";
@@ -73,6 +74,7 @@ type PortalWorkspace = { dbName: string; name?: string };
 export type ClaimsPortalDeps = {
   isWorkspaceReadOnly?: (database: string) => Promise<boolean>;
   getSession?: (workspaceDb: string) => Promise<ClaimsQueryable>;
+  withPinnedSession?: <T>(workspaceDb: string, run: (db: ClaimsQueryable) => Promise<T>) => Promise<T>;
   resolveWorkspace?: (slug: string) => Promise<PortalWorkspace | null>;
   getPepper?: () => string | null;
   getAttachmentConfig?: () => ReturnType<typeof getClaimsAttachmentConfig>;
@@ -414,6 +416,7 @@ async function precheckTokenQuota(db: ClaimsQueryable, workspaceDb: string, requ
 export class ClaimsPortalService {
   private readonly isWorkspaceReadOnly: (database: string) => Promise<boolean>;
   private readonly getSession: (workspaceDb: string) => Promise<ClaimsQueryable>;
+  private readonly withPinnedSession: <T>(workspaceDb: string, run: (db: ClaimsQueryable) => Promise<T>) => Promise<T>;
   private readonly resolveWorkspace: (slug: string) => Promise<PortalWorkspace | null>;
   private readonly getPepper: () => string | null;
   private readonly getAttachmentConfig: () => ReturnType<typeof getClaimsAttachmentConfig>;
@@ -426,6 +429,11 @@ export class ClaimsPortalService {
   constructor(deps: ClaimsPortalDeps = {}) {
     this.isWorkspaceReadOnly = deps.isWorkspaceReadOnly ?? (async () => false);
     this.getSession = deps.getSession ?? ((db) => getRootDatabaseSession(db) as Promise<ClaimsQueryable>);
+    this.withPinnedSession = deps.withPinnedSession ?? (
+      deps.getSession
+        ? async (db, run) => run(await this.getSession(db))
+        : (db, run) => withPinnedRootDatabaseSession(db, env.SURREAL_NS, session => run(session as ClaimsQueryable))
+    );
     this.resolveWorkspace = deps.resolveWorkspace ?? resolveWorkspaceBySlug;
     this.getPepper = deps.getPepper ?? (() => getClaimsPortalPepper());
     this.getAttachmentConfig = deps.getAttachmentConfig ?? (() => getClaimsAttachmentConfig());
@@ -1448,21 +1456,22 @@ export class ClaimsPortalService {
     }
     if (meta.contentType === "text/plain") assertPlainTextAttachment(input.bytes);
 
-    const db = await this.getSession(input.workspaceDb);
-    const submission = firstRow<SubmissionRow>(
-      await db.query(
-        `SELECT id, status, portal_stage FROM claim_submission WHERE roster_id = $roster LIMIT 1;`,
-        { roster: new StringRecordId(input.rosterId) },
-      ),
-    );
-    if (!submission?.id) {
-      throw new HttpError(404, "claims-submission-not-found", "未找到申报记录，请重新进入申报门户");
-    }
-    await this.assertUploadDiskHeadroom(input.bytes.byteLength);
-    const row = await uploadRegistered(db, this.createStorage(config), input.workspaceDb, idOf(submission.id)!,
-      input.idempotencyKey, meta, input.bytes,
-      submission.status === "closed" || submission.portal_stage === "final");
-    return this.serializeAttachment(row);
+    return this.withPinnedSession(input.workspaceDb, async (db) => {
+      const submission = firstRow<SubmissionRow>(
+        await db.query(
+          `SELECT id, status, portal_stage FROM claim_submission WHERE roster_id = $roster LIMIT 1;`,
+          { roster: new StringRecordId(input.rosterId) },
+        ),
+      );
+      if (!submission?.id) {
+        throw new HttpError(404, "claims-submission-not-found", "未找到申报记录，请重新进入申报门户");
+      }
+      await this.assertUploadDiskHeadroom(input.bytes!.byteLength);
+      const row = await uploadRegistered(db, this.createStorage(config), input.workspaceDb, idOf(submission.id)!,
+        input.idempotencyKey, meta, input.bytes!,
+        submission.status === "closed" || submission.portal_stage === "final");
+      return this.serializeAttachment(row);
+    });
   }
 
   async reconcileAttachmentWorkspaces(shouldStop: () => boolean): Promise<void> {
@@ -1475,7 +1484,7 @@ export class ClaimsPortalService {
     for (const name of workspaces) {
       if (shouldStop()) return;
       if (typeof name !== "string" || !/^ws_[a-z0-9_]+$/.test(name)) continue;
-      try { await reconcileUploads(await this.getSession(name), storage); }
+      try { await this.withPinnedSession(name, wsDb => reconcileUploads(wsDb, storage)); }
       catch { console.warn("[claims-portal] attachment reconciliation deferred"); }
     }
   }

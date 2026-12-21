@@ -138,7 +138,9 @@ export function createPaddleCheckoutService({
       });
 
       const token = randomBytes(32).toString("base64url");
-      const issued = await db.query<(CheckoutTarget & { expires_at?: DateTime } | undefined)[]>(`
+      // 客户资料查询可能跨越 root session 的淘汰窗口，写入前重新取得会话。
+      const writeDb = await getDb();
+      const issued = await writeDb.query<(CheckoutTarget & { expires_at?: DateTime } | undefined)[]>(`
         BEGIN TRANSACTION;
         ${targetQuery}
         LET $result = IF $target.kind != "eligible" { $target } ELSE {
