@@ -1,4 +1,4 @@
-import { isSessionNotFound } from "./database-unavailable";
+import { InvalidSessionError, NotFoundError } from "surrealdb";
 import { withDeadline } from "./operation-deadline";
 
 export type RootDatabaseSession = {
@@ -104,6 +104,8 @@ type PoolEntry<TSession extends RootDatabaseSession> = {
   activeOps: number;
   database: string;
   namespace: string;
+  invalidated?: boolean;
+  closeStarted?: boolean;
 };
 
 type QueryShaped = Record<PropertyKey, unknown>;
@@ -124,30 +126,40 @@ function wrapQueryForInUse(
   query: unknown,
   acquireOp: () => void,
   releaseOp: () => void,
-  onError?: (error: unknown) => void,
+  onQueryError: (error: unknown) => void,
 ): unknown {
   if (query === null || (typeof query !== "object" && typeof query !== "function")) {
     return query;
   }
   const target = query as QueryShaped;
+  const observe = (execute: () => unknown): Promise<unknown> => {
+    acquireOp();
+    try {
+      return Promise.resolve(execute()).catch(error => {
+        onQueryError(error);
+        throw error;
+      }).finally(releaseOp);
+    } catch (error) {
+      onQueryError(error);
+      releaseOp();
+      throw error;
+    }
+  };
   return new Proxy(target, {
     get(t, prop) {
       const value = Reflect.get(t, prop);
       if (typeof value !== "function") return value;
-      if (prop === "then" || prop === "catch" || prop === "finally" || prop === "collect" || prop === "responses") {
+      if (prop === "then" || prop === "catch" || prop === "finally") {
+        // Observe the query itself before user callbacks consume any error.
         return (...args: unknown[]) => {
-          acquireOp();
-          try {
-            const result = Reflect.apply(value, t, args);
-            const settled = Promise.resolve(result).finally(releaseOp);
-            return onError ? settled.catch(error => { onError(error); throw error; }) : settled;
-          } catch (error) {
-            releaseOp();
-            throw error;
-          }
+          const settled = observe(() => t);
+          return Reflect.apply(settled[prop], settled, args);
         };
       }
-      if (prop === "stream") {
+      if (prop === "collect" || prop === "responses") {
+        return (...args: unknown[]) => observe(() => Reflect.apply(value, t, args));
+      }
+      if (prop === "stream" || prop === "rows" || prop === "statements") {
         return (...args: unknown[]) => {
           const iterable = Reflect.apply(value, t, args) as AsyncIterable<unknown>;
           if (!iterable || typeof iterable[Symbol.asyncIterator] !== "function") {
@@ -159,7 +171,7 @@ function wrapQueryForInUse(
               try {
                 yield* iterable;
               } catch (error) {
-                onError?.(error);
+                onQueryError(error);
                 throw error;
               } finally {
                 releaseOp();
@@ -169,13 +181,8 @@ function wrapQueryForInUse(
         };
       }
       return (...args: unknown[]) => {
-        try {
-          const result = Reflect.apply(value, t, args);
-          return isQueryShaped(result) ? wrapQueryForInUse(result, acquireOp, releaseOp, onError) : result;
-        } catch (error) {
-          onError?.(error);
-          throw error;
-        }
+        const result = Reflect.apply(value, t, args);
+        return isQueryShaped(result) ? wrapQueryForInUse(result, acquireOp, releaseOp, onQueryError) : result;
       };
     },
   });
@@ -235,7 +242,7 @@ function trackSessionInUse<TSession extends RootDatabaseSession>(
   session: TSession,
   entry: PoolEntry<TSession>,
   onRelease: () => void,
-  onError?: (error: unknown) => void,
+  onQueryError: (error: unknown) => void,
 ): TSession {
   if (session === null || typeof session !== "object" || trackedSessions.has(session)) {
     return session;
@@ -260,8 +267,13 @@ function trackSessionInUse<TSession extends RootDatabaseSession>(
           entry.activeOps -= 1;
           onRelease();
         };
-        const realQuery = Reflect.apply(rawQuery as (...a: unknown[]) => unknown, session, args);
-        return wrapQueryForInUse(realQuery, acquireOp, releaseOp, onError);
+        try {
+          const realQuery = Reflect.apply(rawQuery as (...a: unknown[]) => unknown, session, args);
+          return wrapQueryForInUse(realQuery, acquireOp, releaseOp, onQueryError);
+        } catch (error) {
+          onQueryError(error);
+          throw error;
+        }
       }
     : undefined;
 
@@ -333,17 +345,20 @@ export function createRootSessionPool<TSession extends RootDatabaseSession>(
 ): RootSessionPool<TSession> {
   const maxSessions = options.maxSessions ?? DEFAULT_MAX_SESSIONS;
   const sessions = new Map<string, PoolEntry<TSession>>();
-  const cachedSessions = new Map<string, TSession>();
-  const invalidatedSessions = new WeakSet<object>();
 
-  const invalidate = (key: string, session: TSession): void => {
-    if (invalidatedSessions.has(session as object)) return;
-    if (cachedSessions.get(key) !== session) return;
-    invalidatedSessions.add(session as object);
-    if (sessions.get(key)) sessions.delete(key);
-    cachedSessions.delete(key);
-    void closeSession(session, options);
-  };
+  function closeInvalidatedEntry(entry: PoolEntry<TSession>): void {
+    if (!entry.invalidated || entry.closeStarted || isInUse(entry)) return;
+    entry.closeStarted = true;
+    void entry.promise.then(session => closeSession(session, options), () => undefined);
+  }
+
+  function invalidate(key: string, entry: PoolEntry<TSession>): void {
+    // Late failures from the retired entry must never evict its replacement.
+    if (sessions.get(key) !== entry) return;
+    sessions.delete(key);
+    entry.invalidated = true;
+    closeInvalidatedEntry(entry);
+  }
 
   function evictIfNeeded(): void {
     while (sessions.size > maxSessions) {
@@ -353,7 +368,6 @@ export function createRootSessionPool<TSession extends RootDatabaseSession>(
       const [key, entry] = oldest;
       const poolSize = sessions.size;
       sessions.delete(key);
-      cachedSessions.delete(key);
       options.onEvict?.({
         database: entry.database,
         namespace: entry.namespace,
@@ -372,17 +386,17 @@ export function createRootSessionPool<TSession extends RootDatabaseSession>(
       database,
       namespace,
     };
-    entry.promise = openSession(source, database, namespace, options).then(session => {
-      let trackedSession: TSession = session;
-      trackedSession = trackSessionInUse(
-        session,
-        entry,
-        evictIfNeeded,
-        error => { if (isSessionNotFound(error)) invalidate(key, trackedSession); },
-      );
-      if (sessions.get(key) === entry) cachedSessions.set(key, trackedSession);
-      return trackedSession;
-    });
+    entry.promise = openSession(source, database, namespace, options).then(session =>
+      trackSessionInUse(session, entry, () => {
+        closeInvalidatedEntry(entry);
+        evictIfNeeded();
+      }, error => {
+        if (error instanceof InvalidSessionError
+          || (error instanceof NotFoundError && error.details?.kind === "Session")) {
+          invalidate(key, entry);
+        }
+      }),
+    );
     sessions.set(key, entry);
     return entry;
   }
@@ -405,7 +419,6 @@ export function createRootSessionPool<TSession extends RootDatabaseSession>(
       } catch (error) {
         if (sessions.get(key) === entry) {
           sessions.delete(key);
-          cachedSessions.delete(key);
         }
         throw error;
       }
@@ -426,16 +439,14 @@ export function createRootSessionPool<TSession extends RootDatabaseSession>(
         try {
           session = await entry.promise;
         } catch (error) {
-          if (sessions.get(key) === entry) {
-          sessions.delete(key);
-          cachedSessions.delete(key);
-        }
+          if (sessions.get(key) === entry) sessions.delete(key);
           throw error;
         }
         evictIfNeeded();
         return await run(session);
       } finally {
         entry.pins -= 1;
+        closeInvalidatedEntry(entry);
         evictIfNeeded();
       }
     },
@@ -443,7 +454,6 @@ export function createRootSessionPool<TSession extends RootDatabaseSession>(
     async closeAll() {
       const pending = [...sessions.values()].map(entry => entry.promise);
       sessions.clear();
-      cachedSessions.clear();
       await Promise.all(
         pending.map(async (sessionPromise) => {
           try {
