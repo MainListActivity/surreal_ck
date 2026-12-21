@@ -102,7 +102,7 @@ describe("root session pool", () => {
     const missing = Object.create(NotFoundError.prototype) as { details: { kind: string } };
     Object.defineProperty(missing, "details", { value: { kind: "Session" } });
     first.queryError = missing;
-    await expect(first.query()).rejects.toBe(missing);
+    await expect(first.query().catch(error => { throw error; })).rejects.toBe(missing);
 
     const replacement = await pool.get("ws_restarted", "main");
     expect(replacement).not.toBe(first);
@@ -126,7 +126,7 @@ describe("root session pool", () => {
     });
     const first = await pool.get("ws_message_only", "main");
     first.queryError = new Error("Session not found");
-    await expect(first.query()).rejects.toThrow("Session not found");
+    await expect(first.query().catch(error => { throw error; })).rejects.toThrow("Session not found");
     // Cache invalidation may occur for a confirmed textual disappearance, but
     // no code path retries the original write here.
     expect(first.closed).toBe(true);
