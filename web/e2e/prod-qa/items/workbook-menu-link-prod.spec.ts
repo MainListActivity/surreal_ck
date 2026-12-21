@@ -456,18 +456,32 @@ test("workbook menu link: open the copied full link unchanged and hide noop item
         });
         const memberAc = classifyTokenAc(memberToken.token);
         const sameEmail = adminEmail.toLowerCase() === memberEmail.toLowerCase();
-        const trashBtnCount = await memberPage
+        const broadTrashMatches = await memberPage
           .getByRole("button", { name: /回收站|Trash/ })
-          .count();
+          .evaluateAll((nodes) =>
+            nodes.map((node) => ({
+              inToolNav: Boolean(node.closest(".side-nav .tool-nav")),
+              inSideNav: Boolean(node.closest(".side-nav")),
+              isUserName: node.classList.contains("user-name"),
+              isCardMain: node.classList.contains("card-main"),
+              isWorkspaceName: node.classList.contains("workspace-name"),
+              exactTrash: /^(回收站|Trash)$/u.test(
+                (node.textContent ?? "").trim(),
+              ),
+            })),
+          );
+        const trashBtnCount = broadTrashMatches.length;
         console.log(
-          `[workbook-menu-link-prod] member_role_probe ac=${memberAc} same_email=${sameEmail} trash_btn_count=${trashBtnCount}`,
+          `[workbook-menu-link-prod] member_role_probe ac=${memberAc} same_email=${sameEmail} trash_btn_count=${trashBtnCount} broad_matches=${JSON.stringify(broadTrashMatches)}`,
         );
         expect(
           memberAc,
           `普通成员测试账号在目标工作区的 token ac=${memberAc}（same_email=${sameEmail}），预期为 participant`,
         ).toBe("participant");
         await expect(
-          memberPage.getByRole("button", { name: /回收站|Trash/ }),
+          memberPage
+            .locator(".side-nav .tool-nav")
+            .getByRole("button", { name: /^(回收站|Trash)$/u }),
           "普通成员会话不应看到管理员回收站入口（疑似串用管理员会话）",
         ).toHaveCount(0, { timeout: 10_000 });
         await memberPage.goto(copied, { waitUntil: "domcontentloaded" });
