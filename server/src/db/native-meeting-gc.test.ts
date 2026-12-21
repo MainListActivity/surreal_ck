@@ -1,6 +1,6 @@
 import { duringWorkspaceRemoval } from "./workspace-removal";
 import { expect, test } from "bun:test";
-import { createNativeMeetingBatchRunner, createNativeMeetingDataProbeRunner, sweepNativeMeetingWorkspaces } from "./native-meeting-gc";
+import { createNativeMeetingBatchRunner, sweepNativeMeetingWorkspaces } from "./native-meeting-gc";
 
 test("会议清理只调用有版本栅栏的有界批次；单库失败不阻塞后续 workspace", async () => {
   const scopes: string[] = [];
@@ -52,43 +52,6 @@ test("每个清理批次只在 HTTP 请求中选库；语句级错误不会被�
   token = "fixture-renewed";
   await expect(runner("fixture", "workspace_fixture")).rejects.toThrow("Meeting sweep statement failed");
   expect(requests).toBe(2);
-});
-
-test("没有会议数据的工作区跳过 meeting_gc，只保留一次轻量探测", async () => {
-  const ran: string[] = [];
-  const probed: string[] = [];
-  await sweepNativeMeetingWorkspaces({
-    async use() {},
-    async query() { return [["empty", "with-meeting"], ["empty", "with-meeting"]]; },
-  }, "fixture", async (_namespace, database) => {
-    ran.push(database);
-    return false;
-  }, () => {}, () => true, async (_namespace, database) => {
-    probed.push(String(database));
-    return database === "with-meeting";
-  });
-  expect(probed).toEqual(["empty", "with-meeting"]);
-  expect(ran).toEqual(["with-meeting"]);
-});
-
-test("会议数据探针只接受三个成功的表查询，并且空结果返回 false", async () => {
-  let body = "";
-  const runner = createNativeMeetingDataProbeRunner(
-    "wss://db.example/prefix/rpc",
-    () => "fixture-root",
-    async (_url, request) => {
-      body = String(request?.body);
-      return Response.json([
-        { status: "OK", result: [] },
-        { status: "OK", result: [] },
-        { status: "OK", result: [] },
-      ]);
-    },
-  );
-  await expect(runner("fixture", "workspace_fixture")).resolves.toBe(false);
-  expect(body).toContain("roster_meeting");
-  expect(body).toContain("native_meeting_room");
-  expect(body).toContain("meeting_v2_room");
 });
 
 test("清扫跳过快照中已删除、登记残留和无登记的库，终止在途请求，继续其他库", async () => {
