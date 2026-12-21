@@ -362,6 +362,12 @@ export function startQuotaLoop(input: Readonly<{
   onAbort?: (error: Error) => void;
   /** runOnce 正常落地（含 idle）后回调：持久化成功心跳。 */
   onSuccess?: () => void;
+  /** 轮次成功后的结果是否表示没有待处理事件。 */
+  isIdle?: (result: unknown) => boolean;
+  /** 仅对有明确 idle 结果的短周期环路启用 250→500→1000ms 退避。 */
+  adaptiveIdleBackoff?: boolean;
+  /** 每分钟汇总实际发起的 runOnce 次数，不包含被跳过的 tick。 */
+  onQuerySummary?: (count: number) => void;
   /** 测试注入：时钟与随机源（启动抖动及错误退避用）。 */
   now?: () => number;
   random?: () => number;
@@ -380,6 +386,10 @@ export function startQuotaLoop(input: Readonly<{
   let consecutiveFailures = 0;
   let notBefore = 0;
   let clearActiveTickTimers: (() => void) | undefined;
+  let idleStreak = 0;
+  let queryCount = 0;
+  let querySummaryStartedAt = now();
+  let adaptiveTimer: unknown;
 
   const settle = (failed: boolean) => {
     if (!failed) {
@@ -391,19 +401,31 @@ export function startQuotaLoop(input: Readonly<{
     notBefore = now() + quotaLoopErrorBackoffMs(input.intervalMs, consecutiveFailures, random());
   };
 
+  const reportQuerySummaryIfDue = () => {
+    const elapsed = now() - querySummaryStartedAt;
+    if (elapsed < 60_000) return;
+    input.onQuerySummary?.(queryCount);
+    queryCount = 0;
+    querySummaryStartedAt = now();
+  };
+
   const runTick = () => {
     if (stopped) return;
     // 严格防重入：上一 tick 真正落地前不启动下一轮，避免超时后重叠运行。
     if (inflight) {
       skipWorkerLoopTick(input.name);
+      if (!stopped && input.adaptiveIdleBackoff) scheduleAdaptiveTick();
       return;
     }
     // 连续失败退避期内不发新查询，避免在数据库争用时持续加压。
     if (now() < notBefore) {
       skipWorkerLoopTick(input.name);
+      if (!stopped && input.adaptiveIdleBackoff) scheduleAdaptiveTick();
       return;
     }
     inflight = true;
+    reportQuerySummaryIfDue();
+    queryCount += 1;
     const seq = beginWorkerLoopTick(input.name);
     const tickAbort = new AbortController();
     let settled = false;
@@ -456,13 +478,18 @@ export function startQuotaLoop(input: Readonly<{
 
     void started
       .then(
-        () => {
+        (result) => {
           settled = true;
           clearTimers();
           if (clearActiveTickTimers === clearTimers) clearActiveTickTimers = undefined;
           inflight = false;
           endWorkerLoopTick(input.name, undefined, seq);
           settle(false);
+          if (input.adaptiveIdleBackoff) {
+            if (input.isIdle?.(result) ?? isDefaultIdleResult(result)) idleStreak += 1;
+            else idleStreak = 0;
+          }
+          if (!stopped && input.adaptiveIdleBackoff) scheduleAdaptiveTick();
           if (!stopped) input.onSuccess?.();
         },
         (error) => {
@@ -472,9 +499,25 @@ export function startQuotaLoop(input: Readonly<{
           inflight = false;
           endWorkerLoopTick(input.name, error, seq);
           settle(true);
+          idleStreak = 0;
+          if (!stopped && input.adaptiveIdleBackoff) scheduleAdaptiveTick();
           if (!stopped) input.onError?.(error);
         },
       );
+  };
+
+  const scheduleAdaptiveTick = () => {
+    if (stopped || adaptiveTimer !== undefined) return;
+    const idleDelay = Math.min(
+      1_000,
+      input.intervalMs * 2 ** Math.min(idleStreak, 2),
+    );
+    const errorDelay = now() < notBefore ? notBefore - now() : 0;
+    const delay = Math.max(input.intervalMs, idleDelay, errorDelay);
+    adaptiveTimer = setTimeoutFn(() => {
+      adaptiveTimer = undefined;
+      runTick();
+    }, delay);
   };
   const setIntervalFn =
     input.setInterval ?? ((handler, milliseconds) => setInterval(handler, milliseconds));
@@ -483,6 +526,13 @@ export function startQuotaLoop(input: Readonly<{
     ?? ((handle) => clearInterval(handle as Parameters<typeof clearInterval>[0]));
   let cancelScheduledTick: () => void;
   const start = () => {
+    if (input.adaptiveIdleBackoff) {
+      cancelScheduledTick = () => {
+        if (adaptiveTimer !== undefined) clearTimeoutFn(adaptiveTimer);
+      };
+      runTick();
+      return;
+    }
     const timer = setIntervalFn(runTick, input.intervalMs);
     cancelScheduledTick = () => clearIntervalFn(timer);
     runTick();
@@ -500,8 +550,14 @@ export function startQuotaLoop(input: Readonly<{
     stop: () => {
       stopped = true;
       cancelScheduledTick();
+      if (adaptiveTimer !== undefined) clearTimeoutFn(adaptiveTimer);
       clearActiveTickTimers?.();
       clearActiveTickTimers = undefined;
     },
   });
+}
+
+function isDefaultIdleResult(result: unknown): boolean {
+  return result === "idle"
+    || (typeof result === "object" && result !== null && "kind" in result && result.kind === "idle");
 }
