@@ -660,21 +660,53 @@ test("workbook trash: admin lifecycle, member boundary, blockers and old-page wr
       name: /删除|Move to Trash/,
     });
     await expect(blockerDeleteItem).toBeVisible({ timeout: 10_000 });
-    const blockerDialog = new Promise<string>((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error("阻止删除提示弹窗未在 10s 内出现")),
-        10_000,
-      );
-      adminPage.once("dialog", async (dialog) => {
-        clearTimeout(timer);
-        const text = dialog.message();
+    // WorkspaceScreen.moveToTrash 先弹 window.confirm，确认后调用 workbooksStore.trash()
+    // 触发数据库阻断事件，再弹 window.alert 展示阻断原因。
+    const blockerDialogs = new Promise<{
+      confirmMessage: string;
+      alertMessage: string;
+    }>((resolve, reject) => {
+      let confirmMessage = "";
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        adminPage.off("dialog", onBlockerDialog);
+        reject(
+          new Error(
+            confirmMessage
+              ? "已确认删除，但阻止删除提示弹窗（alert）未在 15s 内出现"
+              : "移入回收站确认弹窗（confirm）未在 15s 内出现",
+          ),
+        );
+      }, 15_000);
+      const onBlockerDialog = async (dialog: import("@playwright/test").Dialog) => {
+        if (settled) {
+          await dialog.dismiss().catch(() => undefined);
+          return;
+        }
+        if (dialog.type() === "confirm") {
+          confirmMessage = dialog.message();
+          await dialog.accept();
+          return;
+        }
+        if (dialog.type() === "alert") {
+          settled = true;
+          clearTimeout(timer);
+          adminPage.off("dialog", onBlockerDialog);
+          const alertMessage = dialog.message();
+          await dialog.accept();
+          resolve({ confirmMessage, alertMessage });
+          return;
+        }
         await dialog.dismiss();
-        resolve(text);
-      });
+      };
+      adminPage.on("dialog", onBlockerDialog);
     });
     await blockerDeleteItem.click({ timeout: 10_000 });
-    const blockerMessage = await blockerDialog;
-    expect(blockerMessage).toContain("工作流");
+    const { confirmMessage, alertMessage } = await blockerDialogs;
+    expect(confirmMessage).toMatch(/移入回收站|Move to Trash/);
+    expect(alertMessage).toContain("工作流");
     const [blockerStateRows] = await adminDb.query<[Array<{ lifecycle?: unknown }>]>(
       "SELECT lifecycle FROM $id LIMIT 1;",
       { id: blocker.workbookRecordId },
