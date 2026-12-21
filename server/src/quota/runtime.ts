@@ -43,6 +43,11 @@ const START_JITTER_MS = 20;
 const HEARTBEAT_THROTTLE_MS = 5_000;
 const HEARTBEAT_ERROR_THROTTLE_MS = 1_000;
 
+function isIdleQuotaResult(result: unknown): boolean {
+  return result === "idle"
+    || (typeof result === "object" && result !== null && "kind" in result && result.kind === "idle");
+}
+
 export type NativeQuotaRuntimeHandle = Readonly<{ stop(): void }>;
 
 function epochMsToDateTime(epochMs: number | null): DateTime | undefined {
@@ -224,6 +229,13 @@ export function startNativeQuotaRuntime(
     workerId: `${workerId}:paddle-events`,
   });
   const heartbeat = new WorkerHeartbeatWriter(db, workerId);
+  const querySummary = (loop: string, count: number) => {
+    // 只记录环路名和调用次数，不落客户数据。该摘要用于上线前后证明空闲查询来源。
+    console.info("[quota-worker] loop-query-summary", {
+      loop,
+      queriesPerMinute: count,
+    });
+  };
   const loopError = (loop: string) => (error: unknown) => {
     loopErrorAggregator.failure(loop, error);
     heartbeat.write(loop, "error");
@@ -240,6 +252,9 @@ export function startNativeQuotaRuntime(
       name: "provider-events",
       runOnce: () => lifecycle.processNextProviderEvent(),
       intervalMs: EVENT_INTERVAL_MS,
+      adaptiveIdleBackoff: true,
+      isIdle: isIdleQuotaResult,
+      onQuerySummary: count => querySummary("provider-events", count),
       startOffsetMs: 40,
       startJitterMs: START_JITTER_MS,
       onError: loopError("provider-events"),
@@ -249,6 +264,9 @@ export function startNativeQuotaRuntime(
       name: "paddle-events",
       runOnce: () => paddleEvents.runOnce(),
       intervalMs: EVENT_INTERVAL_MS,
+      adaptiveIdleBackoff: true,
+      isIdle: isIdleQuotaResult,
+      onQuerySummary: count => querySummary("paddle-events", count),
       startOffsetMs: 80,
       startJitterMs: START_JITTER_MS,
       onError: loopError("paddle-events"),
@@ -258,6 +276,9 @@ export function startNativeQuotaRuntime(
       name: "operator-intents",
       runOnce: () => lifecycle.processNextOperatorIntent(),
       intervalMs: EVENT_INTERVAL_MS,
+      adaptiveIdleBackoff: true,
+      isIdle: isIdleQuotaResult,
+      onQuerySummary: count => querySummary("operator-intents", count),
       startOffsetMs: 0,
       startJitterMs: START_JITTER_MS,
       onError: loopError("operator-intents"),
@@ -267,6 +288,9 @@ export function startNativeQuotaRuntime(
       name: "materialization",
       runOnce: () => materializationWorker.runOnce(),
       intervalMs: MATERIALIZATION_INTERVAL_MS,
+      adaptiveIdleBackoff: true,
+      isIdle: isIdleQuotaResult,
+      onQuerySummary: count => querySummary("materialization", count),
       startOffsetMs: 120,
       startJitterMs: START_JITTER_MS,
       onError: loopError("materialization"),
