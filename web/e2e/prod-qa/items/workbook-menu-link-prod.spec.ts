@@ -7,7 +7,9 @@ import {
   isSafeWorkbookId,
 } from "../helpers/claims-import";
 import {
+  decodeJwtPayload,
   openAuthenticatedWorkspaceDb,
+  waitForWorkspaceToken,
   type SurrealDbLike,
 } from "../helpers/workspace-db";
 
@@ -45,6 +47,16 @@ function requireProductionConfig(): void {
   if (!adminEmail || !adminPassword || !memberEmail || !memberPassword) {
     throw new Error("WORKBOOK_MENU_LINK_BLOCKED_NO_CREDENTIALS");
   }
+}
+
+function classifyTokenAc(
+  token: string,
+): "admin" | "participant" | "employee" | "other" {
+  const claims = decodeJwtPayload(token);
+  if (claims.ac === "admin") return "admin";
+  if (claims.ac === "participant") return "participant";
+  if (claims.ac === "employee") return "employee";
+  return "other";
 }
 
 function toWorkbookRecordId(workbookId: string): RecordId {
@@ -180,7 +192,7 @@ async function assertEditorMenu(page: Page, roleLabel: string): Promise<void> {
     labels.filter((label) => NOOP_MENU_RE.test(label)),
     `${roleLabel}: 编辑器菜单存在无效项`,
   ).toEqual([]);
-  await page.keyboard.press("Escape");
+  await trigger.click({ timeout: 10_000 });
   await expect(menu).toHaveCount(0, { timeout: 5_000 });
 }
 
@@ -437,8 +449,39 @@ test("workbook menu link: open the copied full link unchanged and hide noop item
         });
         const memberPage = await memberContext.newPage();
         await loginAs(memberPage, memberEmail, memberPassword, 50_000);
+        const memberToken = await waitForWorkspaceToken(memberPage, {
+          baseUrl,
+          targetSlug: slug,
+          timeoutMs: 30_000,
+        });
+        const memberAc = classifyTokenAc(memberToken.token);
+        const sameEmail = adminEmail.toLowerCase() === memberEmail.toLowerCase();
+        const broadTrashMatches = await memberPage
+          .getByRole("button", { name: /回收站|Trash/ })
+          .evaluateAll((nodes) =>
+            nodes.map((node) => ({
+              inToolNav: Boolean(node.closest(".side-nav .tool-nav")),
+              inSideNav: Boolean(node.closest(".side-nav")),
+              isUserName: node.classList.contains("user-name"),
+              isCardMain: node.classList.contains("card-main"),
+              isWorkspaceName: node.classList.contains("workspace-name"),
+              exactTrash: /^(回收站|Trash)$/u.test(
+                (node.textContent ?? "").trim(),
+              ),
+            })),
+          );
+        const trashBtnCount = broadTrashMatches.length;
+        console.log(
+          `[workbook-menu-link-prod] member_role_probe ac=${memberAc} same_email=${sameEmail} trash_btn_count=${trashBtnCount} broad_matches=${JSON.stringify(broadTrashMatches)}`,
+        );
+        expect(
+          memberAc,
+          `普通成员测试账号在目标工作区的 token ac=${memberAc}（same_email=${sameEmail}），预期为 participant`,
+        ).toBe("participant");
         await expect(
-          memberPage.getByRole("button", { name: /回收站|Trash/ }),
+          memberPage
+            .locator(".side-nav .tool-nav")
+            .getByRole("button", { name: /^(回收站|Trash)$/u }),
           "普通成员会话不应看到管理员回收站入口（疑似串用管理员会话）",
         ).toHaveCount(0, { timeout: 10_000 });
         await memberPage.goto(copied, { waitUntil: "domcontentloaded" });

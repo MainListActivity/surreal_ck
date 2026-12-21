@@ -10,6 +10,13 @@ import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { MAX_V4_REVISION_KEY } from "../db/quota-plan-rules";
 import { authorizeSandboxSubscriptionChange } from "./paddle-subscription-change-scope";
 import { sandboxChangeConfigured } from "./paddle-subscription-change";
+import {
+  changeAttemptParams,
+  assertImmediateChangeCanSchedule,
+  confirmsChangeWrite,
+  immediateChangePendingError,
+  rejectIfImmediateChangeInFlight,
+} from "./paddle-subscription-change-attempt";
 import { sandboxChangeRequest } from "./paddle-subscription-change-plan";
 import {
   createSandboxSubscriptionClient,
@@ -142,10 +149,19 @@ export async function schedulePaddlePeriodEndChange(
   pending: Omit<Pending, "id" | "state" | "attempts">,
 ) {
   const id = changeId(pending.subscription_id);
+  const immediateScope = changeAttemptParams({
+    subId: pending.subscription_id,
+    workspace: pending.workspace,
+    subject: pending.subject,
+    customerId: pending.customer_id,
+  });
   let result;
   try {
-    result = await retryAtomicConflict(() => db.query<[boolean]>(`
+    result = await retryAtomicConflict(() => db.query<unknown[]>(`
       BEGIN TRANSACTION;
+      -- Track the attempt record (including absence) in this transaction; the
+      -- dispatch claim checks this booking record with the same guarantee.
+      ${assertImmediateChangeCanSchedule}
       LET $old = SELECT * FROM ONLY $id;
       IF $old != NONE AND ($old.workspace != $workspace OR $old.subject != $subject OR $old.customer_id != $customer_id) {
         THROW "paddle-period-end-change-conflict";
@@ -195,17 +211,15 @@ export async function schedulePaddlePeriodEndChange(
         next_attempt_at: NONE, last_attempt_at: NONE, applied_at: NONE, provider_applied_at: NONE, canceled_at: NONE,
         last_error: NONE, effective_projection_at: NONE, change_history: $history,
         created_at: ($old.created_at ?? time::now()), updated_at: time::now()
-      } RETURN NONE;
+      } RETURN VALUE id;
       COMMIT TRANSACTION;
-      RETURN true;
-    `, { id, ...pending, workspace: pending.workspace, subject: pending.subject, customer_id: pending.customer_id }), undefined, 3);
+    `, { ...immediateScope, ...pending, id }).collect(), undefined, 3);
   } catch (error) {
+    if (String(error).includes("paddle-change-immediate-pending")) throw immediateChangePendingError();
     if (String(error).includes("paddle-period-end-change-conflict")) return false;
     throw error;
   }
-  const containsTrue = (value: unknown): boolean => value === true
-    || (Array.isArray(value) && value.some(containsTrue));
-  return containsTrue(result);
+  return confirmsChangeWrite(result, id);
 }
 
 export async function cancelPaddlePeriodEndChange(db: System, scope: {
@@ -240,21 +254,6 @@ async function countActiveMembers(system: System, workspace: RecordId) {
   if (!Number.isSafeInteger(count) || count < 0) throw new HttpError(503, "paddle-change-members-unavailable", "暂时无法核对当前席位使用情况。");
   return count;
 }
-
-async function rejectIfImmediateChangeInFlight(system: System, scope: {
-  subscriptionId: string; workspace: RecordId; subject: string; customerId: string;
-}) {
-  // Immediate and period-end changes share one subscription-level provider
-  // state. Do not let a caller/subject filter hide an in-flight immediate
-  // attempt belonging to the same subscription.
-  const [row] = await system.query<[{ state?: string } | undefined]>(
-    `SELECT state FROM ONLY $id
-      WHERE state INSIDE ["dispatching", "accepted", "unknown"];`,
-    { id: new RecordId("paddle_sandbox_change_attempt", scope.subscriptionId) },
-  ).collect();
-  if (row) throw new HttpError(409, "paddle-change-immediate-pending", "立即套餐或席位变更正在核对，请先完成或等待结果。");
-}
-
 
 export function createPaddlePeriodEndChanges({
   config = env, getDb = getRootDatabaseSession, fetcher, now = () => new Date(),
@@ -301,7 +300,7 @@ export function createPaddlePeriodEndChanges({
     async schedule(slug: string, user: SessionUser, input: z.infer<typeof periodEndChangeRequest>, signal: AbortSignal) {
       const { ctx, provider } = await authorize(slug, user, signal);
       await rejectIfImmediateChangeInFlight(ctx.system, {
-        subscriptionId: ctx.subId, workspace: ctx.workspace, subject: user.subject, customerId: ctx.customerId,
+        subId: ctx.subId, workspace: ctx.workspace, subject: user.subject, customerId: ctx.customerId,
       });
       const current = await client.read(provider);
       const currentDb = await getDb("_system");
@@ -415,6 +414,50 @@ export async function runPaddlePeriodEndChangeSweep({
     const current = await client.read(provider);
     return { provider, current,
       target: targetMatches(current, row), old: oldMatches(current, row) };
+  };
+
+  const markMissed = async (row: Pending, onlyIfExpired = false) => {
+    const [marked] = await db.query<[RecordId[]]>(`
+      UPDATE $id SET state = "missed", last_error = "execution-window-missed", updated_at = time::now()
+        WHERE state INSIDE ["pending", "retryable"]
+          AND ($onlyIfExpired = false OR (cancel_deadline_at <= $now OR effective_at <= $now))
+        RETURN VALUE id;
+    `, { id: row.id, now: clock, onlyIfExpired }).collect();
+    if (marked?.length) {
+      missed++;
+      await alertFailure(alert, row, "execution-window-missed");
+      db = await getDb();
+    }
+    return Boolean(marked?.length);
+  };
+
+  const refreshPendingWindow = async (row: Pending, current: SandboxPaddleSnapshot) => {
+    if (!["pending", "retryable"].includes(row.state)) return row;
+    const effectiveAt = new Date(current.nextBilledAt);
+    const effectiveMs = effectiveAt.getTime();
+    const currentEffectiveMs = millis(row.effective_at);
+    const window = Number.isFinite(effectiveMs) ? periodEndExecutionWindow(effectiveAt, clock) : undefined;
+    // Only a provider billing-date change reopens the timing window. Existing
+    // execute/cancel values remain authoritative when next_billed_at is unchanged.
+    const changed = Number.isFinite(effectiveMs) && effectiveMs !== currentEffectiveMs;
+    if (!changed) return row;
+    if (!window || !window.canExecute || !window.providerSafe) {
+      await markMissed(row);
+      return undefined;
+    }
+    const [updated] = await db.query<[Pending[]]>(`
+      UPDATE $id SET effective_at = $effective, execute_at = $execute,
+        cancel_deadline_at = $cancel, updated_at = time::now()
+        WHERE state INSIDE ["pending", "retryable"] AND effective_at = $old
+      RETURN AFTER;
+    `, {
+      id: row.id,
+      old: row.effective_at,
+      effective: new DateTime(effectiveAt.toISOString()),
+      execute: new DateTime(window.executeAt.toISOString()),
+      cancel: new DateTime(window.cancelDeadlineAt.toISOString()),
+    }).collect();
+    return updated?.[0] ?? row;
   };
 
   const reprojectWhenEffective = async (row: Pending) => {
@@ -558,6 +601,24 @@ export async function runPaddlePeriodEndChangeSweep({
   `, { stale: staleAt, now: clock }).collect();
   for (const row of executing ?? []) await recoverExecuting(row);
 
+  // A provider renewal/next_billed_at adjustment can arrive after a pending
+  // booking. Re-read every mutable row before expiry/claim checks so the three
+  // application-owned boundaries move together. Executing/applied rows are
+  // intentionally excluded and retain their audited times.
+  const [pendingRows] = await db.query<[Pending[]]>(`
+    SELECT * FROM paddle_period_end_change
+      WHERE state INSIDE ["pending", "retryable"] LIMIT 20;
+  `).collect();
+  for (const row of pendingRows ?? []) {
+    try {
+      const observed = await providerState(row);
+      await refreshPendingWindow(row, observed.current);
+    } catch {
+      // The normal execution path will retain its existing retry/readback
+      // behavior if Paddle cannot be read during this refresh pass.
+    }
+  }
+
   // Once effective_at is reached, do not depend on a second Paddle webhook:
   // reproject the already-verified provider state from the current snapshot.
   const [dueApplied] = await db.query<[Pending[]]>(`
@@ -584,17 +645,7 @@ export async function runPaddlePeriodEndChangeSweep({
       await recoverExecuting(row);
       continue;
     }
-    const [marked] = await db.query<[RecordId[]]>(`
-      UPDATE $id SET state = "missed", last_error = "execution-window-missed", updated_at = time::now()
-        WHERE state INSIDE ["pending", "retryable"]
-          AND (cancel_deadline_at <= $now OR effective_at <= $now)
-        RETURN VALUE id;
-    `, { id: row.id, now: clock }).collect();
-    if (marked?.length) {
-      missed++;
-      await alertFailure(alert, row, "execution-window-missed");
-      db = await getDb();
-    }
+    await markMissed(row, true);
   }
 
   const [rows] = await db.query<[Pending[]]>(`

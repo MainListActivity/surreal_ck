@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { createEditorUi, type EditorUiSnapshot } from "./editor-ui";
+import {
+  createEditorUi,
+  isInsideEditorPopupTarget,
+  type EditorUiSnapshot,
+} from "./editor-ui";
 
 function setup() {
   const snapshots: EditorUiSnapshot[] = [];
@@ -126,5 +130,46 @@ describe("onChange — 每次状态变更都发快照", () => {
     expect(snapshots.length).toBeGreaterThan(before);
     expect(snapshots[snapshots.length - 1].panelTab).toBe("changes");
     expect(snapshots[snapshots.length - 1].view).toBe("kanban");
+  });
+});
+
+describe("isInsideEditorPopupTarget — SVG 图标点击不误关菜单", () => {
+  test("SVGElement（非 HTMLElement）命中菜单容器时返回 true，外部与 null 返回 false", () => {
+    const origElement = globalThis.Element;
+    const origHTMLElement = globalThis.HTMLElement;
+    class FakeElement {
+      private readonly matchesPopup: boolean;
+      constructor(matchesPopup: boolean) {
+        this.matchesPopup = matchesPopup;
+      }
+      closest(selector: string): object | null {
+        return this.matchesPopup && selector.includes(".menu-wrap") ? this : null;
+      }
+    }
+    class FakeHTMLElement extends FakeElement {}
+    class FakeSVGElement extends FakeElement {}
+    globalThis.Element = FakeElement as unknown as typeof Element;
+    globalThis.HTMLElement = FakeHTMLElement as unknown as typeof HTMLElement;
+    try {
+      const svgIcon = new FakeSVGElement(true);
+      const outside = new FakeHTMLElement(false);
+      expect(svgIcon instanceof FakeElement).toBe(true);
+      expect(svgIcon instanceof FakeHTMLElement).toBe(false);
+      expect(isInsideEditorPopupTarget(svgIcon as unknown as EventTarget)).toBe(true);
+      expect(isInsideEditorPopupTarget(outside as unknown as EventTarget)).toBe(false);
+      expect(isInsideEditorPopupTarget(null)).toBe(false);
+
+      // 模拟菜单已打开 -> mousedown 落在图标 SVG -> click 切换 showMenu
+      const { ui } = setup();
+      ui.showMenu = true;
+      if (!isInsideEditorPopupTarget(svgIcon as unknown as EventTarget)) {
+        ui.closeAllPopups();
+      }
+      ui.showMenu = !ui.showMenu;
+      expect(ui.showMenu).toBe(false);
+    } finally {
+      globalThis.Element = origElement;
+      globalThis.HTMLElement = origHTMLElement;
+    }
   });
 });

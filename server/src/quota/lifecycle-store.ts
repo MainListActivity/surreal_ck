@@ -1,3 +1,4 @@
+import { atomicLifecycleWrite } from "./atomic-lifecycle-write";
 import {
   omitNullishSurrealFields,
 } from "@surreal-ck/shared";
@@ -725,7 +726,7 @@ export class SurrealQuotaLifecycleStore implements QuotaLifecycleStore {
       "quota_operator_intent_state",
       input.requestId,
     );
-    const result = await this.db.query(
+    const result = await atomicLifecycleWrite(this.db,
       `
         BEGIN TRANSACTION;
         LET $operator = (
@@ -1019,7 +1020,7 @@ export class SurrealQuotaLifecycleStore implements QuotaLifecycleStore {
         "workspace",
         claim.workspace,
       );
-      await this.db.query(
+      await atomicLifecycleWrite(this.db,
         `
           BEGIN TRANSACTION;
           LET $intentState = SELECT * FROM ONLY $state;
@@ -1715,7 +1716,7 @@ export class SurrealQuotaLifecycleStore implements QuotaLifecycleStore {
       claim.intent.toString(),
       "processed",
     );
-    const queryResult = await this.db.query(
+    const queryResult = await atomicLifecycleWrite(this.db,
       `
         BEGIN TRANSACTION;
         LET $current = SELECT * FROM ONLY $state;

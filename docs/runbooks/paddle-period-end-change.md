@@ -13,6 +13,13 @@
 - 生效前 35 分钟仍可撤回。尚未执行时只取消本地 pending；若 Paddle 已提前改成目标，则先 PATCH 回旧套餐/席位、再严格读回旧状态，确认后才标记 `canceled`。撤回遇到未知结果保持原状态并告警/返回可重试错误。硬截止后不可撤回，不能通过恢复 PATCH 绕过。
 - 权益的最终切换时间是 `effective_at`，不是执行时间。回执/状态接口同时返回 `executeAt`、`effectiveAt`、`cancelDeadlineAt`、`providerAppliedAt` 及真实状态。
 
+### 预约后的账期调整
+
+- 每轮期末变更 sweep 会在过期判断和执行 claim 之前重新读取待处理（`pending`/`retryable`）订阅的 Paddle `next_billed_at`。读到变化时，应用原子地一起重算 `effective_at`、`execute_at` 和 `cancel_deadline_at`，避免继续沿用旧账期窗口。
+- 新账期若已无法满足执行安全条件（已经晚于撤回硬截止或距离生效不足 30 分钟），不调用 Paddle、不提前降权益，直接将待处理记录标记为 `missed` 并发出公司告警；重复 sweep 不会重复告警。
+- `executing` 与 `applied` 记录是审计中的不可改时间窗口，不因后续 `next_billed_at` 变化重算。执行结果和权益投影仍只按原记录处理。
+- Paddle webhook 继续按事件 ID 去重并按 `occurred_at` 保护快照顺序；重复或乱序事件不能把较新的账期读回写回旧时间。期末 sweep 以当前 Paddle 读回为准，再更新仍可变的 pending/retryable 记录。
+
 ## 收尾状态与人工处理
 
 执行器和回调可能在不同顺序到达，以下状态是终态语义，不能只按“是否有目标套餐”推断：

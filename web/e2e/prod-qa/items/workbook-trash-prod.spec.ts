@@ -8,6 +8,7 @@ import {
   isSafeWorkbookId,
 } from "../helpers/claims-import";
 import {
+  decodeJwtPayload,
   openAuthenticatedWorkspaceDb,
   type SurrealDbLike,
 } from "../helpers/workspace-db";
@@ -50,6 +51,16 @@ function requireProductionConfig(): void {
   if (!adminEmail || !adminPassword || !memberEmail || !memberPassword) {
     throw new Error("WORKBOOK_TRASH_BLOCKED_NO_CREDENTIALS");
   }
+}
+
+function classifyTokenAc(
+  token: string,
+): "admin" | "participant" | "employee" | "other" {
+  const claims = decodeJwtPayload(token);
+  if (claims.ac === "admin") return "admin";
+  if (claims.ac === "participant") return "participant";
+  if (claims.ac === "employee") return "employee";
+  return "other";
 }
 
 function toRecordId(fullId: string): RecordId {
@@ -492,15 +503,39 @@ test("workbook trash: admin lifecycle, member boundary, blockers and old-page wr
 
     // 5. 普通成员边界：看不到回收站、DELETE 被拒、回收站态旧页面改单元格/加行不生效。
     await login(memberPage, memberEmail, memberPassword);
-    await expect(
-      memberPage.getByRole("button", { name: /回收站|Trash/ }),
-    ).toHaveCount(0);
     const openedMember = await openAuthenticatedWorkspaceDb(memberPage, {
       baseUrl,
       targetSlug: slug,
     });
     const activeMemberDb = openedMember.db;
     memberDb = activeMemberDb;
+    const memberAc = classifyTokenAc(openedMember.token);
+    const sameEmail = adminEmail.toLowerCase() === memberEmail.toLowerCase();
+    const broadTrashMatches = await memberPage
+      .getByRole("button", { name: /回收站|Trash/ })
+      .evaluateAll((nodes) =>
+        nodes.map((node) => ({
+          inToolNav: Boolean(node.closest(".side-nav .tool-nav")),
+          inSideNav: Boolean(node.closest(".side-nav")),
+          isUserName: node.classList.contains("user-name"),
+          isCardMain: node.classList.contains("card-main"),
+          isWorkspaceName: node.classList.contains("workspace-name"),
+          exactTrash: /^(回收站|Trash)$/u.test((node.textContent ?? "").trim()),
+        })),
+      );
+    const trashBtnCount = broadTrashMatches.length;
+    console.log(
+      `[workbook-trash-prod] member_role_probe ac=${memberAc} same_email=${sameEmail} trash_btn_count=${trashBtnCount} broad_matches=${JSON.stringify(broadTrashMatches)}`,
+    );
+    expect(
+      memberAc,
+      `普通成员测试账号在目标工作区的 token ac=${memberAc}（same_email=${sameEmail}），预期为 participant`,
+    ).toBe("participant");
+    await expect(
+      memberPage
+        .locator(".side-nav .tool-nav")
+        .getByRole("button", { name: /^(回收站|Trash)$/u }),
+    ).toHaveCount(0, { timeout: 10_000 });
     await expect(
       activeMemberDb.query("DELETE $id;", { id: created.workbookRecordId }),
     ).rejects.toThrow();
@@ -536,7 +571,10 @@ test("workbook trash: admin lifecycle, member boundary, blockers and old-page wr
     );
 
     // 6. 管理员恢复，并核对恢复后 4 行数据完整无重复。
-    await adminPage.getByRole("button", { name: /回收站|Trash/ }).click();
+    await adminPage
+      .locator(".side-nav .tool-nav")
+      .getByRole("button", { name: /^(回收站|Trash)$/u })
+      .click();
     await expect(adminPage.locator("#trash-title")).toBeVisible({
       timeout: 20_000,
     });
