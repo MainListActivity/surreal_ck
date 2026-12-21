@@ -536,9 +536,12 @@ test("workbook trash: admin lifecycle, member boundary, blockers and old-page wr
         .locator(".side-nav .tool-nav")
         .getByRole("button", { name: /^(回收站|Trash)$/u }),
     ).toHaveCount(0, { timeout: 10_000 });
-    await expect(
+    // SurrealDB 对 RECORD 成员（$auth.is_admin = false）在 PERMISSIONS 层过滤 DELETE，可能返回空数组而非抛错；
+    // 用 probeMemberWriteOutcome + adminDb 回读双保险证明工作簿未被删除且仍为 trash。
+    const memberDeleteOutcome = await probeMemberWriteOutcome(() =>
       activeMemberDb.query("DELETE $id;", { id: created.workbookRecordId }),
-    ).rejects.toThrow();
+    );
+    expect(memberDeleteOutcome).not.toBe("wrote");
     const memberEditOutcome = await probeMemberWriteOutcome(() =>
       activeMemberDb.query(`UPDATE $rowId SET ${created.colKey} = $value;`, {
         rowId: row1RecordId,
@@ -556,6 +559,19 @@ test("workbook trash: admin lifecycle, member boundary, blockers and old-page wr
     await activeMemberDb.close();
     memberDb = undefined;
 
+    const [wbStillTrashed] = await adminDb.query<
+      [Array<{ id?: unknown; lifecycle?: unknown }>]
+    >("SELECT id, lifecycle FROM $id LIMIT 1;", {
+      id: created.workbookRecordId,
+    });
+    expect(
+      wbStillTrashed?.[0]?.lifecycle,
+      "成员尝试 DELETE 后工作簿必须仍在回收站",
+    ).toBe("trash");
+    await expect(
+      adminDb.query("DELETE $id;", { id: created.workbookRecordId }),
+    ).rejects.toThrow(/delete-forbidden/i);
+
     const rowsAfterTrashFence = await readEntityRows(
       adminDb,
       created.tableName,
@@ -567,7 +583,7 @@ test("workbook trash: admin lifecycle, member boundary, blockers and old-page wr
       "回收站围栏后数据校验",
     );
     console.log(
-      `[workbook-trash-prod] trashed_fence_rows=${rowsAfterTrashFence.length} member_edit=${memberEditOutcome} member_add=${memberAddOutcome}`,
+      `[workbook-trash-prod] trashed_fence_rows=${rowsAfterTrashFence.length} member_delete=${memberDeleteOutcome} member_edit=${memberEditOutcome} member_add=${memberAddOutcome}`,
     );
 
     // 6. 管理员恢复，并核对恢复后 4 行数据完整无重复。
