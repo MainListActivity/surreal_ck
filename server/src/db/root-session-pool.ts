@@ -373,14 +373,15 @@ export function createRootSessionPool<TSession extends RootDatabaseSession>(
       namespace,
     };
     entry.promise = openSession(source, database, namespace, options).then(session => {
-      const tracked = trackSessionInUse(
+      let trackedSession: TSession = session;
+      trackedSession = trackSessionInUse(
         session,
         entry,
         evictIfNeeded,
-        error => { if (isSessionNotFound(error)) invalidate(key, session); },
+        error => { if (isSessionNotFound(error)) invalidate(key, trackedSession); },
       );
-      if (sessions.get(key) === entry) cachedSessions.set(key, tracked);
-      return tracked;
+      if (sessions.get(key) === entry) cachedSessions.set(key, trackedSession);
+      return trackedSession;
     });
     sessions.set(key, entry);
     return entry;
