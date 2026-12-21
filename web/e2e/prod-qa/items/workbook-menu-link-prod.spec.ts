@@ -108,6 +108,7 @@ test("workbook menu link: open the copied full link unchanged and hide noop item
   );
   const page = await context.newPage();
   let workbookName = "";
+  let testFailure: unknown;
   try {
     await login(page);
     workbookName = await createNamedWorkbook(page);
@@ -150,19 +151,34 @@ test("workbook menu link: open the copied full link unchanged and hide noop item
     } finally {
       await member.close();
     }
-  } finally {
-    let cleanupFailure: Error | undefined;
-    if (workbookName) {
-      try {
-        await moveToTrash(page, workbookName);
-      } catch (error) {
-        cleanupFailure = new Error(
-          `WORKBOOK_MENU_LINK_CLEANUP_FAILED: 测试工作簿 ${workbookName} 未删除`,
-          { cause: error },
-        );
-      }
-    }
-    await context.close();
-    if (cleanupFailure) throw cleanupFailure;
+  } catch (error) {
+    testFailure = error;
   }
+
+  let cleanupFailure: Error | undefined;
+  if (workbookName) {
+    try {
+      await moveToTrash(page, workbookName);
+    } catch (error) {
+      cleanupFailure = new Error(
+        `WORKBOOK_MENU_LINK_CLEANUP_FAILED: 测试工作簿 ${workbookName} 未删除`,
+        { cause: error },
+      );
+    }
+  }
+  try {
+    await context.close();
+  } catch (error) {
+    if (!testFailure) testFailure = error;
+  }
+  if (cleanupFailure) {
+    if (testFailure) {
+      throw new AggregateError(
+        [testFailure, cleanupFailure],
+        "WORKBOOK_MENU_LINK_CLEANUP_FAILED: 测试工作簿未删除",
+      );
+    }
+    throw cleanupFailure;
+  }
+  if (testFailure) throw testFailure;
 });
