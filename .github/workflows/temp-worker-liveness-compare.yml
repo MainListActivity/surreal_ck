@@ -96,7 +96,7 @@ jobs:
             )
             s = s[:idx] + audit + s[idx:]
             p.write_text(s)
-PY
+          PY
 
             mkdir -p "$evidence/$label"
             for attempt in $(seq 1 20); do
@@ -123,35 +123,35 @@ PY
               ' "$log")"
               last_error="$(grep -E 'Expected:|Received:|worker-liveness.integration.test.ts:[0-9]+' "$log" | tail -n 4 | tr '\n' ' ' | cut -c1-2000)"
               python3 - "$label" "$variant" "$attempt" "$rc" "$fail269" "$fail236" "$recovery_ms" "$backoffs" "$post_restart_backoffs" "$started" "$finished" "$last_error" <<'PY' >> "$evidence/summary.jsonl"
-import json, sys
-keys = ["label","variant","attempt","exit","failure269","failure236","recoveryMs","backoffsMs","postRestartBackoffsMs","started","finished","lastError"]
-record = dict(zip(keys, sys.argv[1:]))
-for k in ("attempt", "exit", "failure269", "failure236"):
-    record[k] = int(record[k])
-record["recoveryMs"] = int(record["recoveryMs"]) if record["recoveryMs"] else None
-print(json.dumps(record, ensure_ascii=False))
-PY
+            import json, sys
+            keys = ["label","variant","attempt","exit","failure269","failure236","recoveryMs","backoffsMs","postRestartBackoffsMs","started","finished","lastError"]
+            record = dict(zip(keys, sys.argv[1:]))
+            for k in ("attempt", "exit", "failure269", "failure236"):
+                record[k] = int(record[k])
+            record["recoveryMs"] = int(record["recoveryMs"]) if record["recoveryMs"] else None
+            print(json.dumps(record, ensure_ascii=False))
+          PY
               echo "$label attempt=$attempt exit=$rc failure269=$fail269 failure236=$fail236 recovery_ms=$recovery_ms post_restart_backoff_ms=$post_restart_backoffs"
             done
             git restore server/src/quota/worker-liveness.integration.test.ts
           done
 
           python3 - "$evidence/summary.jsonl" <<'PY' > "$evidence/totals.json"
-import json, sys
-rows = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
-out = {}
-for label in ("74b6aed1", "b27f0095"):
-    part = [r for r in rows if r["label"] == label]
-    out[label] = {
-        "attempts": len(part),
-        "failure269_restart60s": sum(r["failure269"] for r in part),
-        "failure236_baseline": sum(r["failure236"] for r in part),
-        "other_failures": sum(1 for r in part if r["exit"] != 0 and not r["failure269"] and not r["failure236"]),
-        "recovery_ms": [r["recoveryMs"] for r in part],
-        "post_restart_backoff_ms": [r["postRestartBackoffsMs"] for r in part],
-    }
-print(json.dumps(out, ensure_ascii=False, indent=2))
-PY
+            import json, sys
+            rows = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
+            out = {}
+            for label in ("74b6aed1", "b27f0095"):
+                part = [r for r in rows if r["label"] == label]
+                out[label] = {
+                    "attempts": len(part),
+                    "failure269_restart60s": sum(r["failure269"] for r in part),
+                    "failure236_baseline": sum(r["failure236"] for r in part),
+                    "other_failures": sum(1 for r in part if r["exit"] != 0 and not r["failure269"] and not r["failure236"]),
+                    "recovery_ms": [r["recoveryMs"] for r in part],
+                    "post_restart_backoff_ms": [r["postRestartBackoffsMs"] for r in part],
+                }
+            print(json.dumps(out, ensure_ascii=False, indent=2))
+          PY
           cat "$evidence/totals.json"
           echo "evidence=$evidence" >> "$GITHUB_OUTPUT"
 
