@@ -324,6 +324,66 @@ sole_effective() {
   [[ $run != unknown ]] && echo "$run" || sole_state "$1"
 }
 
+
+# Ties the only planned same-color restart path to a precise before/after
+# process identity. Marker failures do not block or change the restart action.
+host_health_db_start_values() {
+  local unit=$1 values stamp='' count='' key value
+  values=$(timeout 2s systemctl show --no-pager --property=ExecMainStartTimestampMonotonic --property=NRestarts "$unit") || return 1
+  while IFS='=' read -r key value; do
+    case $key in
+      ExecMainStartTimestampMonotonic) stamp=$value ;;
+      NRestarts) count=$value ;;
+    esac
+  done <<< "$values"
+  [[ $stamp =~ ^[1-9][0-9]{0,18}$ && $count =~ ^[0-9]{1,10}$ ]] || return 1
+  printf '%s %s\n' "$stamp" "$count"
+}
+
+host_health_db_plan_marker() {
+  local unit=$1 plan=$2 phase=$3 stamp=$4 count=$5
+  timeout 2s logger --journald <<EOF
+MESSAGE_ID=f3c94c1d49cf46d9b979c4265e964e56
+MESSAGE=Host health planned database restart
+UNIT=$unit
+SCK_DB_PLAN_ID=$plan
+SCK_DB_PLAN_PHASE=$phase
+SCK_DB_PLAN_START=$stamp
+SCK_DB_PLAN_RESTARTS=$count
+EOF
+}
+
+host_health_restart_db_unit() {
+  local unit=$1 plan='' before after old_start old_count new_start new_count rc
+  if before=$(host_health_db_start_values "$unit") && read -r plan </proc/sys/kernel/random/uuid; then
+    read -r old_start old_count <<< "$before"
+    if ! host_health_db_plan_marker "$unit" "$plan" before "$old_start" "$old_count"; then
+      note "警告: host-health 无法记录计划重启标记"
+      plan=''
+    fi
+  fi
+  if systemctl restart "$unit"; then
+    if [[ -n $plan ]]; then
+      if after=$(host_health_db_start_values "$unit") \
+          && read -r new_start new_count <<< "$after" && [[ $new_count == 0 && $new_start != "$old_start" ]]; then
+        host_health_db_plan_marker "$unit" "$plan" after "$new_start" "$new_count" \
+          || note "警告: host-health 无法确认计划重启标记"
+      else
+        # An automatic replacement after the manual restart is not planned.
+        host_health_db_plan_marker "$unit" "$plan" aborted "$old_start" "$old_count" \
+          || note "警告: host-health 无法关闭计划重启标记"
+      fi
+    fi
+  else
+    rc=$?
+    if [[ -n $plan ]]; then
+      host_health_db_plan_marker "$unit" "$plan" aborted "$old_start" "$old_count" \
+        || note "警告: host-health 无法关闭失败重启标记"
+    fi
+    return "$rc"
+  fi
+}
+
 sole_writer_apply() { # 写文件+重启+健康确认；$1=color $2=true|false
   local color=$1 val=$2 port f
   port=$(color_port "$color")
@@ -336,7 +396,7 @@ sole_writer_apply() { # 写文件+重启+健康确认；$1=color $2=true|false
   chmod 644 "$tmp"
   mv "$tmp" "$f"
   if systemctl is-active --quiet "$UNIT_PREFIX@$color.service"; then
-    systemctl restart "$UNIT_PREFIX@$color.service"
+    host_health_restart_db_unit "$UNIT_PREFIX@$color.service"
     if wait_ready_port "$port"; then
       note "sole-writer $color=$val 已生效（重启后 $port 健康）"
     else
@@ -437,30 +497,53 @@ host_health_write_env() {
     && mv -f "$tmp" "$HOST_HEALTH_ENV_FILE"
 }
 
+host_health_cutover_us() {
+  python3 -c 'import time; print(time.monotonic_ns() // 1000)'
+}
+
 host_health_track() {
-  # $1=接流色。env 文件不存在则跳过（drill/未装机环境）
+  # $1=接流色 $2=切前的 start / NRestarts $3=Caddy 确认切流时的 monotonic 微秒。
+  # 原子保存清单和交接基线；首轮巡检可复核确认接流后的真实重启。
+  # env 文件不存在则跳过（drill/未装机环境）
   [[ -f $HOST_HEALTH_ENV_FILE ]] || return 0
   # 首次改写前备份原文件（revert 还原凭证）；已有备份不覆盖——否则二次切换会丢原始行
   if [[ ! -f $STATE/ops-alert-env.backup ]]; then
     cp -p "$HOST_HEALTH_ENV_FILE" "$STATE/ops-alert-env.backup" \
       || { note "警告: host-health env 备份失败——拒绝改写，人工核对"; return 0; }
   fi
-  local work newline
+  local work newline old_start='' old_count='' boot='' cutover=${3:-}
   work=$(mktemp) || return 0
   newline=$(host_health_units_line "$1")
-  # 替换已有行或追加；其余内容原样
+  # 清单和交接基线同时替换；其余内容原样。巡检改写失败不能打断已切流的后续处理。
   if grep -q '^HOST_HEALTH_UNITS=' "$HOST_HEALTH_ENV_FILE"; then
-    sed "s|^HOST_HEALTH_UNITS=.*|$newline|" "$HOST_HEALTH_ENV_FILE" > "$work"
+    if ! sed -e "s|^HOST_HEALTH_UNITS=.*|$newline|" -e '/^HOST_HEALTH_DB_HANDOFF=/d' "$HOST_HEALTH_ENV_FILE" > "$work"; then
+      note "警告: host-health 监控清单准备失败——人工核对"
+      rm -f "$work" || true
+      return 0
+    fi
+  elif ! { sed '/^HOST_HEALTH_DB_HANDOFF=/d' "$HOST_HEALTH_ENV_FILE" > "$work" &&
+           printf '\n%s\n' "$newline" >> "$work"; }; then
+    note "警告: host-health 监控清单准备失败——人工核对"
+    rm -f "$work" || true
+    return 0
+  fi
+  if read -r old_start old_count <<< "$2" && read -r boot </proc/sys/kernel/random/boot_id \
+      && [[ $old_start =~ ^[1-9][0-9]{0,18}$ && $old_count =~ ^[0-9]{1,10}$ && $cutover =~ ^[1-9][0-9]{0,18}$ ]]; then
+    if ! printf '\nHOST_HEALTH_DB_HANDOFF=%s@%s.service|%s|%s|%s|%s\n' \
+        "$UNIT_PREFIX" "$1" "${boot//-/}" "$old_start" "$old_count" "$cutover" >> "$work"; then
+      note "警告: host-health 交接基线准备失败——人工核对"
+      rm -f "$work" || true
+      return 0
+    fi
   else
-    cat "$HOST_HEALTH_ENV_FILE" > "$work"
-    printf '\n%s\n' "$newline" >> "$work"
+    note "警告: host-health 无法记录切流交接基线"
   fi
   if host_health_write_env "$work"; then
     note "host-health 监控清单已跟踪接流色 $1（ops-alert.env 原子改写，root:root 0400）"
   else
     note "警告: host-health env 写入失败——人工核对监控清单"
   fi
-  rm -f "$work"
+  rm -f "$work" || true
 }
 
 host_health_restore() {
@@ -870,7 +953,10 @@ PYEOF
   # 3. caddy 用户 validate → stage1 reload（唯一一次断现有 WS 的 reload，代价已申报）
   caddy_validate || fail "stage1 validate 失败——Caddyfile 未生效前中止（还原见自动退回）"
   note "stage1 validate ok（caddy 用户）——首次 reload（断现有 WS 一次，客户端约 10s 重连）"
+  local db_handoff_snapshot db_handoff_us
+  db_handoff_snapshot=$(host_health_db_start_values "$UNIT_PREFIX@$color.service") || true
   caddy_reload || fail "stage1 reload 失败——自动退回 legacy 形态"
+  db_handoff_us=$(host_health_cutover_us) || true
   note "stage1 reload done: 公网已切 $color:$port；后续 reload 不再断已有 WS"
 
   # 4. 公网稳态观察
@@ -924,7 +1010,7 @@ PYEOF
   systemctl disable "$LEGACY_UNIT" 2>/dev/null || true
   systemctl is-enabled --quiet "$UNIT_PREFIX@$color.service" 2>/dev/null || fail "enable $color 未生效——重启后无库自启"
   echo "$color" > "$STATE/active-color"
-  host_health_track "$color"
+  host_health_track "$color" "$db_handoff_snapshot" "$db_handoff_us"
   rm -f "$STATE/adopt-in-progress"
   phase_mark adopt
   trap - ERR HUP INT TERM EXIT
@@ -1024,7 +1110,11 @@ cmd_switch_inner() {
   local errs; errs=$(journal_errors_this_boot "$UNIT_PREFIX@$color.service")
   (( errs == 0 )) || note "警告: 新色启动日志有 $errs 条错误关键词——人工核对"
 
+  local db_handoff_snapshot db_handoff_us
+  db_handoff_snapshot=$(host_health_db_start_values "$UNIT_PREFIX@$color.service") || true
   caddy_switch_to "$port"
+  db_handoff_us=$(host_health_cutover_us) || true
+  host_health_track "$color" "$db_handoff_snapshot" "$db_handoff_us"
   note "caddy 已切 $color（两入口同一 upstream；已有 WS 因 stream_close_delay 不受 reload 影响，由 drain 有序迁移）"
 
   drain_api "$oldport" POST >/dev/null || note "警告: 旧色 drain POST 失败"
@@ -1036,7 +1126,6 @@ cmd_switch_inner() {
   echo "$color" > "$STATE/active-color"
   systemctl enable "$UNIT_PREFIX@$color.service" 2>/dev/null || true
   systemctl is-enabled --quiet "$UNIT_PREFIX@$color.service" 2>/dev/null || note "警告: enable $color 未生效——重启后接流色不自启，人工核对"
-  host_health_track "$color"
   phase_mark "switch-done"
   rm -f "$STATE/op-in-progress"
   trap - ERR HUP INT TERM EXIT
@@ -1106,9 +1195,12 @@ cmd_rollback_inner() {
   systemctl start "$UNIT_PREFIX@$color.service" 2>/dev/null || true
   drain_api "$port" DELETE >/dev/null 2>&1 || true
   wait_ready_port "$port" || fail "回退色未就绪——人工介入"
+  local db_handoff_snapshot db_handoff_us
+  db_handoff_snapshot=$(host_health_db_start_values "$UNIT_PREFIX@$color.service") || true
   caddy_switch_to "$port"
+  db_handoff_us=$(host_health_cutover_us) || true
   echo "$color" > "$STATE/active-color"
-  host_health_track "$color"
+  host_health_track "$color" "$db_handoff_snapshot" "$db_handoff_us"
   # 被弃色排空：rollback 的完整语义含旧接流色的 drain——否则 stop-old 会因未排空拒绝，
   # 操作者还得手工补 drain（演练实证卡住点）
   local other; other=$(other_color "$color")
