@@ -10,6 +10,7 @@ export const workspaceZh = {
   chooseWorkspace: "选择工作区",
   admin: "管理员",
   member: "成员",
+  loadingWorkspaces: "正在加载工作区…",
   noWorkspace: "暂无可用工作区",
   unverifiable: "暂时无法核验，点按重查",
   notMember: "你已不是该工作区成员，请联系管理员",

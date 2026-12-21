@@ -2,6 +2,7 @@ import { DateTime, RecordId, type SurrealSession } from "surrealdb";
 import { HttpError } from "../http-error";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import type { ApplyOutcome } from "./paddle-subscription-preview";
+import { auditId, enqueueChargeReview } from "./paddle-sandbox-charge-audit-store";
 
 type System = Pick<SurrealSession, "query">;
 
@@ -148,7 +149,7 @@ export async function saveChangeQuote(db: System, scope: ChangeScope, quote: Cha
 
 
 export async function claimChangeDispatch(db: System, scope: ChangeScope, quoteId: string, eventId: string) {
-  const params = changeAttemptParams(scope);
+  const params = { ...changeAttemptParams(scope), audit: auditId(quoteId), reference: crypto.randomUUID() };
   try {
     const receipt = await retryAtomicConflict(() => db.query<unknown[]>(`
       BEGIN TRANSACTION;
@@ -158,12 +159,18 @@ export async function claimChangeDispatch(db: System, scope: ChangeScope, quoteI
       -- decisions cannot both commit from stale snapshots.
       ${periodEndChangeInFlight(true)}
       IF $periodEndInFlight { THROW "paddle-change-period-end-pending"; };
-      UPDATE $attempt SET state = "dispatching", dispatch_at = $now
-        WHERE state = "quoted" AND quote_id = $quoteId AND expires_at > $now AND billing_event_id = $eventId
-          AND workspace = $workspace AND subject = $subject AND customer_id = $customerId
-          AND $billing.latest_event_id = $eventId AND $billing.status = "active"
-          AND $billing.quota_claim.workspace = $workspace AND $billing.customer_id = $customerId
-        RETURN VALUE id;
+      RETURN {
+        LET $claimed = UPDATE $attempt SET state = "dispatching", dispatch_at = $now
+          WHERE state = "quoted" AND quote_id = $quoteId AND expires_at > $now AND billing_event_id = $eventId
+            AND workspace = $workspace AND subject = $subject AND customer_id = $customerId
+            AND $billing.latest_event_id = $eventId AND $billing.status = "active"
+            AND $billing.quota_claim.workspace = $workspace AND $billing.customer_id = $customerId
+          RETURN VALUE id;
+        IF array::len($claimed) = 1 {
+          ${enqueueChargeReview}
+        };
+        RETURN $claimed;
+      };
       COMMIT TRANSACTION;
     `, { ...params, quoteId, eventId }).collect(), undefined, 3);
     // Do not call Paddle without a confirmed committed dispatch.
@@ -175,8 +182,14 @@ export async function claimChangeDispatch(db: System, scope: ChangeScope, quoteI
 }
 
 export async function recordChangeOutcome(db: System, scope: ChangeScope, quoteId: string, outcome: ApplyOutcome) {
-  await db.query(`
+  await retryAtomicConflict(() => db.query(`
+    BEGIN TRANSACTION;
     UPDATE $attempt SET state = $outcome WHERE state = "dispatching" AND quote_id = $quoteId
       AND workspace = $workspace AND subject = $subject AND customer_id = $customerId RETURN NONE;
-  `, { ...changeAttemptParams(scope), quoteId, outcome }).collect();
+    IF $outcome INSIDE ["payment_declined", "permission_denied"] {
+      UPDATE $audit SET state = "declined", lease_token = NONE, lease_until = NONE, finished_at = time::now()
+        WHERE state = "pending" RETURN NONE;
+    };
+    COMMIT TRANSACTION;
+  `, { ...changeAttemptParams(scope), quoteId, outcome, audit: auditId(quoteId) }).collect(), undefined, 3);
 }

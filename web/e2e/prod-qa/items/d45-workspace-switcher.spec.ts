@@ -5,18 +5,35 @@ import { test } from "../helpers/session";
 
 test("d45: 工作区切换 panel 打开、列出工作区、可关闭", async ({ authedPage, consoleErrors }) => {
   const page = authedPage;
-  await page.waitForTimeout(3_000);
-
   const trigger = page.locator("button.workspace-name");
   await expect(trigger, "SideNav 应有工作区名按钮").toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("region").and(page.locator(".workspace-switcher-panel"))).toHaveCount(0);
   const workspaceName = (await trigger.textContent())?.trim();
   expect(workspaceName?.length, "工作区名非空").toBeGreaterThan(0);
 
+  const listObservation = await page.evaluateHandle(() => {
+    const state = { empty: false, loading: false };
+    const observer = new MutationObserver(() => {
+      const panel = document.querySelector(".workspace-switcher-panel.open");
+      if (!panel) return;
+      if (panel.querySelector(".empty")) state.empty = true;
+      const text = panel.querySelector('.workspace-list [role="status"]')?.textContent?.trim();
+      if (text === "正在加载工作区…" || text === "Loading workspaces…") state.loading = true;
+    });
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+    return () => { observer.disconnect(); return state; };
+  });
   await trigger.click();
   const panel = page.locator(".workspace-switcher-panel.open");
   await expect(panel, "点击后 panel 应打开（.workspace-switcher-panel.open）").toBeVisible({ timeout: 5_000 });
 
   const rows = panel.locator("button.workspace-row");
+  await expect(rows.first()).toBeVisible({ timeout: 15_000 });
+  const observed = await listObservation.evaluate(read => read());
+  await listObservation.dispose();
+  expect(observed, "首次展开应先显示加载提示，不能闪现空名单").toEqual({ loading: true, empty: false });
+  await expect(panel.locator('.workspace-list [role="status"]')).toHaveCount(0);
+  console.log("[d45-workspace-switcher] loading_copy=true empty_flash=false rows_visible=true loading_cleared=true");
   const rowCount = await rows.count();
   expect(rowCount, "panel 应列出至少 1 个工作区").toBeGreaterThan(0);
 

@@ -165,6 +165,7 @@ describe("_system native quota control-plane schema", () => {
       96, // Paddle 沙盒期末降档/减席的应用侧 pending 计划。
       97, // Paddle 期末变更的提前 webhook 权益延迟投影。
       98, // 仅预建缺失的配额 worker 心跳与巡检游标。
+      99, // 沙盒即时扣款后台核对和告警认领收据。
     ];
     expect(versions).toEqual(expected);
   });
