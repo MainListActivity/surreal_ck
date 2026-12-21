@@ -17,7 +17,8 @@
 //   - 清理（手动 purge 或失败开通自动 reaper）给开通行打 test_kit_purged_at，对账不再登记回来。
 
 import { DateTime, StringRecordId } from "surrealdb";
-import { createOpsInvitationSchema, stableSha256, type CreateOpsInvitation } from "@surreal-ck/shared";
+import { createOpsInvitationSchema, type CreateOpsInvitation } from "@surreal-ck/shared";
+import { stableSha256 } from "../quota/canonical";
 import { consumeFixtureLogin, fixtureLoginRevision, issueFixtureLogin } from "./login-link-store";
 import type { InviteResult, InviteService } from "../invitations/invite-service";
 import { TEST_KIT_KEY_PREFIX, TEST_KIT_STALE_MS, testKitInviteKey } from "./provision-state";
