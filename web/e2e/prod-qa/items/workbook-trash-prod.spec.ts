@@ -30,7 +30,7 @@ async function login(page: Page, email: string, password: string): Promise<void>
 }
 
 async function createNamedWorkbook(page: Page): Promise<string> {
-  await page.locator("button.card-main").filter({ hasText: /空白工作簿|Blank workbook/ }).first().click();
+  await page.getByRole("button", { name: /空白工作簿|Blank workbook/ }).first().click();
   await expect(page.locator(".grid-footer")).toBeVisible({ timeout: 60_000 });
   const titleButton = page.locator("button.title-button").first();
   await expect(titleButton).toBeVisible({ timeout: 15_000 });
