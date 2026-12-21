@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { startNativeQuotaRuntime } from "./runtime";
+import { ControlPlaneWriteGate, startNativeQuotaRuntime } from "./runtime";
 import { startQuotaLoop } from "./sweeps";
 import { resetWorkerLiveness } from "./worker-liveness";
 
@@ -113,4 +113,37 @@ test("关闭配额 runtime 会取消待启动的 tick 和已注册的周期", as
   } finally {
     resetWorkerLiveness();
   }
+});
+
+test("operator intent 与 materialization 的写事务按提交顺序串行", async () => {
+  const gate = new ControlPlaneWriteGate();
+  const events: string[] = [];
+  let releaseFirst!: () => void;
+  const firstBlocked = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+
+  const first = gate.run(async () => {
+    events.push("first:start");
+    await firstBlocked;
+    events.push("first:end");
+    return "first";
+  });
+  const second = gate.run(async () => {
+    events.push("second:start");
+    events.push("second:end");
+    return "second";
+  });
+
+  await Bun.sleep(0);
+  expect(events).toEqual(["first:start"]);
+  releaseFirst();
+  await expect(first).resolves.toBe("first");
+  await expect(second).resolves.toBe("second");
+  expect(events).toEqual([
+    "first:start",
+    "first:end",
+    "second:start",
+    "second:end",
+  ]);
 });
