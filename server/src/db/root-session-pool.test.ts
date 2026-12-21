@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { NotFoundError } from "surrealdb";
 import { createRootSessionPool, RootSessionOpenTimeout, withScopedRootSessions, type RootDatabaseSession } from "./root-session-pool";
 
 class FakeSession implements RootDatabaseSession {
   readonly useCalls: Array<{ namespace: string; database: string }> = [];
   closed = false;
+  queryError?: unknown;
 
   constructor(readonly id: number) {}
 
@@ -13,6 +15,11 @@ class FakeSession implements RootDatabaseSession {
 
   async closeSession(): Promise<void> {
     this.closed = true;
+  }
+
+  async query(): Promise<unknown[]> {
+    if (this.queryError) throw this.queryError;
+    return [];
   }
 }
 
@@ -79,6 +86,49 @@ describe("root session pool", () => {
     await Bun.sleep(0);
     expect(late.closed).toBe(true);
     expect(late.useCalls).toEqual([]);
+  });
+
+  test("structured Session NotFound evicts only the vanished cached session", async () => {
+    const sessions: FakeSession[] = [];
+    const pool = createRootSessionPool({
+      async newSession() {
+        const session = new FakeSession(sessions.length);
+        sessions.push(session);
+        return session;
+      },
+    });
+    const first = await pool.get("ws_restarted", "main");
+    const missing = Object.create(NotFoundError.prototype) as { details: { kind: string } };
+    Object.defineProperty(missing, "details", { value: { kind: "Session" } });
+    first.queryError = missing;
+    await expect(first.query()).rejects.toBe(missing);
+
+    const replacement = await pool.get("ws_restarted", "main");
+    expect(replacement).not.toBe(first);
+    expect(first.closed).toBe(true);
+    expect(pool.size()).toBe(1);
+
+    first.queryError = missing;
+    await expect(first.query()).rejects.toBe(missing);
+    expect(replacement.closed).toBe(false);
+    expect(pool.size()).toBe(1);
+  });
+
+  test("message-only Session not found does not claim an SDK write was unexecuted", async () => {
+    const sessions: FakeSession[] = [];
+    const pool = createRootSessionPool({
+      async newSession() {
+        const session = new FakeSession(sessions.length);
+        sessions.push(session);
+        return session;
+      },
+    });
+    const first = await pool.get("ws_message_only", "main");
+    first.queryError = new Error("Session not found");
+    await expect(first.query()).rejects.toThrow("Session not found");
+    // Cache invalidation may occur for a confirmed textual disappearance, but
+    // no code path retries the original write here.
+    expect(first.closed).toBe(true);
   });
 
   test("a pending oldest session does not delay acquisition of a healthy session", async () => {
