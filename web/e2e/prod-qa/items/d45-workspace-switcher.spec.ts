@@ -5,18 +5,28 @@ import { test } from "../helpers/session";
 
 test("d45: 工作区切换 panel 打开、列出工作区、可关闭", async ({ authedPage, consoleErrors }) => {
   const page = authedPage;
-  await page.waitForTimeout(3_000);
-
   const trigger = page.locator("button.workspace-name");
   await expect(trigger, "SideNav 应有工作区名按钮").toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("region").and(page.locator(".workspace-switcher-panel"))).toHaveCount(0);
   const workspaceName = (await trigger.textContent())?.trim();
   expect(workspaceName?.length, "工作区名非空").toBeGreaterThan(0);
 
+  const sawEmpty = await page.evaluateHandle(() => {
+    const state = { empty: false };
+    const observer = new MutationObserver(() => {
+      if (document.querySelector(".workspace-switcher-panel.open .empty")) state.empty = true;
+    });
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+    return () => { observer.disconnect(); return state.empty; };
+  });
   await trigger.click();
   const panel = page.locator(".workspace-switcher-panel.open");
   await expect(panel, "点击后 panel 应打开（.workspace-switcher-panel.open）").toBeVisible({ timeout: 5_000 });
 
   const rows = panel.locator("button.workspace-row");
+  await expect(rows.first()).toBeVisible({ timeout: 15_000 });
+  expect(await sawEmpty.evaluate(read => read()), "加载中不应闪现空名单").toBe(false);
+  await sawEmpty.dispose();
   const rowCount = await rows.count();
   expect(rowCount, "panel 应列出至少 1 个工作区").toBeGreaterThan(0);
 
