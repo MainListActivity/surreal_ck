@@ -1,0 +1,141 @@
+name: Audit startup deny-guests (20x per ref)
+
+on:
+  push:
+    branches:
+      - audit/startup-deny-guests-20-20261221
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: ${{ matrix.case.name }} (20 cold starts)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        case:
+          - name: main@74b6aed1
+            ref: 74b6aed1f68566a68538095abe65cad97b3c0ec2
+          - name: pr-1188@6160d520
+            ref: 6160d5205fd19b935eeecefd7d970e880b201d6d
+    env:
+      TARGET_REF: ${{ matrix.case.ref }}
+      TARGET_NAME: ${{ matrix.case.name }}
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@fa2e9d605c4eeb9fcad4c99c224cee0c6c7f3594
+        with:
+          egress-policy: audit
+
+      - name: Checkout audit harness
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          path: harness
+
+      - name: Install exact Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.3.11
+
+      - name: Install exact PD and TiKV binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -sfL -o "$RUNNER_TEMP/pd.tgz" https://tiup-mirrors.pingcap.com/pd-v8.5.0-linux-amd64.tar.gz
+          echo "40069970172f0aa14e655a2d5af09aae79c0688fedc47abdae84d7fd9ec34903  $RUNNER_TEMP/pd.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/pd.tgz" -C "$RUNNER_TEMP/bin" pd-server
+          curl -sfL -o "$RUNNER_TEMP/tikv.tgz" https://tiup-mirrors.pingcap.com/tikv-v8.5.0-linux-amd64.tar.gz
+          echo "bc1266b5a5a82dea39c75f93f84b2d5118b73ad5a82a3f43a370e9f4264257eb  $RUNNER_TEMP/tikv.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/tikv.tgz" -C "$RUNNER_TEMP/bin" tikv-server
+          echo "PD_BINARY=$RUNNER_TEMP/bin/pd-server" >> "$GITHUB_ENV"
+          echo "TIKV_BINARY=$RUNNER_TEMP/bin/tikv-server" >> "$GITHUB_ENV"
+
+      - name: Install production-pinned company fork
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/surreal-native-quota.linux-amd64.tgz"
+          curl --fail --location --silent --show-error "https://github.com/MainListActivity/surrealdb/releases/download/sck-4.0.1-native-quota.1/surreal-native-quota.linux-amd64.tgz" --output "$archive"
+          curl --fail --location --silent --show-error "https://github.com/MainListActivity/surrealdb/releases/download/sck-4.0.1-native-quota.1/surreal-native-quota.linux-amd64.txt" --output "$archive.txt"
+          test "$(awk 'NR == 1 {print $1}' "$archive.txt")" = "44027466ac7ea219967b52827161d9cbafd042e30d7d7587f147cccedbe74a5f"
+          echo "44027466ac7ea219967b52827161d9cbafd042e30d7d7587f147cccedbe74a5f  $archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/surreal-cli"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/surreal-cli"
+          fork="$(find "$RUNNER_TEMP/surreal-cli" -type f -name surreal -print -quit)"
+          test -n "$fork"
+          chmod +x "$fork"
+          "$fork" version
+          echo "FORK_BINARY=$fork" >> "$GITHUB_ENV"
+
+      - name: Prepare target ref and dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          git -C harness fetch --no-tags origin "$TARGET_REF"
+          target="$RUNNER_TEMP/target"
+          git -C harness worktree add --detach "$target" FETCH_HEAD
+          echo "TARGET_DIR=$target" >> "$GITHUB_ENV"
+          corepack enable
+          corepack prepare pnpm@10.32.1 --activate
+          test "$(pnpm --version)" = "10.32.1"
+          cd "$target"
+          pnpm install --frozen-lockfile
+
+      - name: Run identical cold-start loop (20 attempts)
+        id: loop
+        shell: bash
+        run: |
+          set +e
+          report="$RUNNER_TEMP/startup-deny-guests-${TARGET_NAME//[^A-Za-z0-9_.-]/_}.txt"
+          failures=0
+          echo "target=$TARGET_NAME" > "$report"
+          echo "commit=$TARGET_REF" >> "$report"
+          echo "started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$report"
+          for attempt in $(seq 1 20); do
+            log="$RUNNER_TEMP/startup-deny-guests-$attempt.log"
+            started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            (
+              cd "$TARGET_DIR/server"
+              DENY_GUESTS_COLDSTART=1 \
+                ../scripts/ci/tikv-drain-fixture.sh -- env \
+                RUN_LOCAL_SURREALDB_DENY_GUESTS_COLDSTART_TESTS=1 \
+                bun test ./src/startup-deny-guests.integration.test.ts \
+                  --preload ./test/setup-env.ts --timeout 300000
+            ) >"$log" 2>&1
+            status=$?
+            finished="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            if [ "$status" -eq 0 ]; then
+              result=PASS
+            else
+              result=FAIL
+              failures=$((failures + 1))
+            fi
+            echo "attempt=$attempt result=$result exit=$status started=$started finished=$finished" >> "$report"
+            if [ "$status" -ne 0 ]; then
+              echo "--- attempt $attempt tail ---" >> "$report"
+              tail -n 80 "$log" >> "$report"
+            fi
+          done
+          echo "failures=$failures/20" >> "$report"
+          echo "finished_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$report"
+          cat "$report"
+          echo "report=$report" >> "$GITHUB_OUTPUT"
+          echo "failures=$failures" >> "$GITHUB_OUTPUT"
+          if [ "$failures" -ne 0 ]; then
+            exit 1
+          fi
+
+      - name: Upload comparison report
+        if: always()
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: startup-deny-guests-${{ matrix.case.name }}
+          path: ${{ steps.loop.outputs.report }}
+          if-no-files-found: error
+          retention-days: 14
