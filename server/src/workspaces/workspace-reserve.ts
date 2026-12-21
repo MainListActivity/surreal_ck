@@ -115,7 +115,45 @@ export async function retireReserve(system: Db, row: Reserve, staleOnly = false)
   `, { ...bindings(row), ready: row.ready, staleOnly }));
 }
 
+export async function runReserveWriteWithYield<T>(
+  yieldToForeground: () => Promise<void>,
+  signal: AbortSignal | undefined,
+  work: () => Promise<T>,
+  options: { maxAttempts?: number; maxYields?: number; timeoutMs?: number } = {},
+): Promise<T> {
+  const maxAttempts = options.maxAttempts ?? 6;
+  const maxYields = options.maxYields ?? 12;
+  const timeoutMs = options.timeoutMs ?? 60_000;
+  let conflictAttempts = 0;
+  let yieldCount = 0;
+  let activeElapsedMs = 0;
+  for (;;) {
+    await yieldToForeground();
+    signal?.throwIfAborted();
+    const started = performance.now();
+    try {
+      return await work();
+    } catch (error) {
+      activeElapsedMs += Math.max(0, performance.now() - started);
+      if (!isAtomicConflict(error)) throw error;
+      if (refillPriority.busy) {
+        if (yieldCount >= maxYields) throw error;
+        yieldCount += 1;
+        continue;
+      }
+      conflictAttempts += 1;
+      if (conflictAttempts >= maxAttempts || activeElapsedMs >= timeoutMs) throw error;
+      const remainingMs = timeoutMs - activeElapsedMs;
+      const waitMs = Math.min(remainingMs, Math.min(500, 10 * 2 ** (conflictAttempts - 1)) * (0.5 + Math.random()));
+      const sleepStarted = performance.now();
+      await Bun.sleep(waitMs);
+      activeElapsedMs += Math.max(0, performance.now() - sleepStarted);
+    }
+  }
+}
+
 export async function buildOneReserve(get: CreateWorkspaceSessionFactory, namespace: string, signal?: AbortSignal) {
+  if (refillPriority.busy || signal?.aborted) return;
   const system = await get("_system", namespace);
   const name = "ws_" + crypto.randomUUID().replaceAll("-", "").slice(0, 12);
   const marker = "reserve-" + crypto.randomUUID();
@@ -161,23 +199,23 @@ export async function buildOneReserve(get: CreateWorkspaceSessionFactory, namesp
       console.info("[reserve] refill resumed", { dbName: name, pausedMs: wait });
     };
     const counts = await installReserveTemplate(db, scripts, async (body, n) => {
-      await yieldToForeground();
-      signal?.throwIfAborted();
-      await withProvisioningGate(system, "batch", async () => {
-        await retryAtomicConflict(() => db.query(`
-          BEGIN;
-          USE DB _system;
-          ${builderGuard}
-          USE DB ${name};
-          UPSERT schema_version:current CONTENT { version: $n, applied_at: time::now() };
-          ${body}
-          COMMIT;
-        `, { ...bindings(row), n }), undefined, 6, 60_000);
-        await waitForDefinedIndexes(db, body);
+      await runReserveWriteWithYield(yieldToForeground, signal, async () => {
+        await withProvisioningGate(system, "batch", async () => {
+          await db.query(`
+            BEGIN;
+            USE DB _system;
+            ${builderGuard}
+            USE DB ${name};
+            UPSERT schema_version:current CONTENT { version: $n, applied_at: time::now() };
+            ${body}
+            COMMIT;
+          `, { ...bindings(row), n });
+          await waitForDefinedIndexes(db, body);
+        });
       });
     }, yieldToForeground);
     signal?.throwIfAborted();
-    await retryAtomicConflict(() => system.query(`
+    await runReserveWriteWithYield(yieldToForeground, signal, () => system.query(`
       BEGIN;
       ${builderGuard}
       USE DB ${name};
@@ -229,6 +267,7 @@ export async function reconcileReserves(system: Db) {
     }
   }
   for (const row of all) {
+    if (refillPriority.busy) return;
     const matches = catalog.databases.some(d => d.name === row.db_name && d.id === row.physical_id && d.comment === row.marker);
     if (!matches || owned.has(row.db_name) || (row.ready && row.version < version) || (!row.ready && row.stale)) {
       await retireReserve(system, row, !row.ready && row.stale && matches);
@@ -333,13 +372,17 @@ export function startReserveWorker() {
       }
     } catch (error) {
       if (!controller.signal.aborted) {
-        try {
-          await failureNotifier.failure(error);
-        } catch (alertError) {
-          // 告警出口故障不能阻断下一轮自动重试；公司告警出口本身另行排查。
-          console.error("[reserve] refill failure alert failed", {
-            error: alertError instanceof Error ? alertError.name : "unknown",
-          });
+        if (isAtomicConflict(error)) {
+          console.warn("[reserve] refill deferred on conflict", { retryInMs: RESERVE_RETRY_INTERVAL_MS });
+        } else {
+          try {
+            await failureNotifier.failure(error);
+          } catch (alertError) {
+            // 告警出口故障不能阻断下一轮自动重试；公司告警出口本身另行排查。
+            console.error("[reserve] refill failure alert failed", {
+              error: alertError instanceof Error ? alertError.name : "unknown",
+            });
+          }
         }
       }
     } finally {

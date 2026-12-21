@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
-import { RefillFailureNotifier, REFILL_FAILURE_ALERT_INTERVAL_MS, RESERVE_LIMIT, RESERVE_LOW_WATERMARK, shouldRefillReserve } from "./workspace-reserve";
+import { QueryError, StringRecordId } from "surrealdb";
+import { refillPriority } from "./refill-priority";
+import { buildOneReserve, RefillFailureNotifier, REFILL_FAILURE_ALERT_INTERVAL_MS, RESERVE_LIMIT, RESERVE_LOW_WATERMARK, shouldRefillReserve } from "./workspace-reserve";
 
 test("备用池只有降到低水位才启动，启动后逐个补到目标", () => {
   expect(RESERVE_LIMIT).toBe(5);
@@ -36,4 +38,97 @@ test("补池失败首次告警，持续失败三十分钟内限流，恢复只�
     title: "工作区备用池补充已恢复",
     detail: { retryInMs: 15_000 },
   }]);
+});
+
+test("前台繁忙时 buildOneReserve 入口立即让行，不发起建库事务", async () => {
+  const leave = refillPriority.enter();
+  let systemQueries = 0;
+  try {
+    const built = await buildOneReserve(async () => ({
+      async query() {
+        systemQueries += 1;
+        return [[]];
+      },
+    }), "main");
+    expect(built).toBeUndefined();
+    expect(systemQueries).toBe(0);
+  } finally {
+    leave();
+  }
+});
+
+test("后台补池迁移写入遇冲突且前台繁忙时，立即释放 batch 门并让行，前台结束后才重试", async () => {
+  let gateHeld = false;
+  let builderRow: Record<string, unknown> | undefined;
+  let firstMigrationAttempts = 0;
+  let attemptsWhileForegroundBusy = 0;
+  let gateHeldWhileForegroundWaiting = false;
+  let releaseForeground: (() => void) | undefined;
+  const foregroundEntered = Promise.withResolvers<void>();
+  const controller = new AbortController();
+
+  const buildPromise = buildOneReserve(async (database) => ({
+    async query(sql, params) {
+      const normalized = sql.trim().replace(/\s+/g, " ");
+      if (database === "_system") {
+        if (normalized.includes("DEFINE DATABASE")) {
+          const name = String(params?.name ?? "ws_aabbccddeeff");
+          const marker = String(params?.marker ?? "reserve-00000000-0000-0000-0000-000000000001");
+          builderRow = { db_name: name, marker, physical_id: 7, version: Number(params?.version ?? 1), ready: false };
+          return [[]];
+        }
+        if (normalized.includes("FROM workspace_reserve:builder")) {
+          return [builderRow ? [builderRow] : []];
+        }
+        if (normalized.includes("UPDATE provisioning_write_gate:global") && normalized.includes("RETURN VALUE id")) {
+          gateHeld = true;
+          return [[new StringRecordId("provisioning_write_gate:global")]];
+        }
+        if (normalized.includes("UPDATE provisioning_write_gate:global")) {
+          gateHeld = false;
+          return [[]];
+        }
+        if (normalized.includes("DELETE workspace_reserve")) {
+          builderRow = undefined;
+          return [[]];
+        }
+        if (normalized.includes("RETURN array::len")) {
+          return [0, [{ due: false }]];
+        }
+        return [[]];
+      }
+
+      if (normalized.includes("UPSERT schema_version:current")) {
+        firstMigrationAttempts += 1;
+        if (firstMigrationAttempts === 1) {
+          releaseForeground = refillPriority.enter();
+          foregroundEntered.resolve();
+          throw new QueryError({
+            kind: "Query",
+            message: "Cannot COMMIT: Transaction conflict: /*\\x00\\x00\\x00\\x00*\\x00\\x00\\x00\\x0c!cf. This transaction can be retried",
+          });
+        }
+        if (refillPriority.busy) {
+          attemptsWhileForegroundBusy += 1;
+        }
+        // 中止测试以避免执行完整 107 步迁移；只需验证让行后确实重新进入即可。
+        controller.abort(new Error("stop-after-resume"));
+        throw new Error("stop-after-resume");
+      }
+      return [[]];
+    },
+  }), "main", controller.signal);
+
+  await foregroundEntered.promise;
+  // 给后台充足时间（> retryAtomicConflict 初始退避）观察它是否仍持有 gate 或盲重试。
+  await Bun.sleep(150);
+  gateHeldWhileForegroundWaiting = gateHeld;
+  expect(attemptsWhileForegroundBusy).toBe(0);
+  expect(gateHeldWhileForegroundWaiting).toBe(false);
+
+  releaseForeground?.();
+  await buildPromise.catch((error: unknown) => {
+    expect(String(error)).toContain("stop-after-resume");
+  });
+  expect(firstMigrationAttempts).toBe(2);
 });
