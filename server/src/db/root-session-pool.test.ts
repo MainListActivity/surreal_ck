@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { NotFoundError } from "surrealdb";
+import { homedir } from "node:os";
+import { NotFoundError, Surreal } from "surrealdb";
 import { createRootSessionPool, RootSessionOpenTimeout, withScopedRootSessions, type RootDatabaseSession } from "./root-session-pool";
 
 class FakeSession implements RootDatabaseSession {
@@ -130,6 +131,53 @@ describe("root session pool", () => {
     // no code path retries the original write here.
     expect(first.closed).toBe(true);
   });
+
+  test("real SDK session retains the full Query surface through the pool", async () => {
+    const port = 24000 + Math.floor(Math.random() * 10000);
+    const password = crypto.randomUUID();
+    const binary = process.env.SURREAL_BINARY ?? `${homedir()}/.surrealdb/surreal`;
+    const proc = Bun.spawn(
+      [binary, "start", "--allow-all", "--bind", `127.0.0.1:${port}`, "--user", "root", "--pass", password, "memory"],
+      { stdout: "ignore", stderr: "ignore" },
+    );
+    const opened: Surreal[] = [];
+    const waitReady = async () => {
+      for (let attempt = 0; attempt < 60; attempt += 1) {
+        try {
+          if ((await fetch(`http://127.0.0.1:${port}/health`)).ok) return;
+        } catch { /* startup */ }
+        await Bun.sleep(50);
+      }
+      throw new Error("local SurrealDB did not become ready");
+    };
+    try {
+      await waitReady();
+      const pool = createRootSessionPool({
+        async newSession() {
+          const db = new Surreal();
+          opened.push(db);
+          await db.connect(`ws://127.0.0.1:${port}/rpc`, { reconnect: false });
+          await db.signin({ username: "root", password });
+          Object.defineProperty(db, "closeSession", { value: () => db.close(), configurable: true });
+          return db as unknown as RootDatabaseSession;
+        },
+      });
+      const session = await pool.get("_system", "main") as unknown as Surreal;
+      const q = session.query("RETURN 42");
+      expect(typeof q.collect).toBe("function");
+      expect(typeof q.responses).toBe("function");
+      expect(typeof q.json().collect).toBe("function");
+      expect(typeof q.retry().collect).toBe("function");
+      expect(typeof q.stream).toBe("function");
+      expect((await q.collect())[0]).toBe(42);
+      expect((await session.query("RETURN 7"))[0]).toBe(7);
+      await pool.closeAll();
+    } finally {
+      await Promise.allSettled(opened.map(db => db.close()));
+      proc.kill();
+      await proc.exited;
+    }
+  }, 120_000);
 
   test("a pending oldest session does not delay acquisition of a healthy session", async () => {
     const fork = Promise.withResolvers<FakeSession>();
