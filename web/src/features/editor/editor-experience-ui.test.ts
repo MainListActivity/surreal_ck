@@ -191,3 +191,16 @@ describe("JJI-019 / JJI-020 公式与导出格式提示", () => {
     expect(editorZh.exportCsvHint).toContain("暂不支持 XLSX 导出");
   });
 });
+
+describe("编辑器弹层外部点击判定兼容 SVGElement 图标", () => {
+  test("EditorScreen 和 GridView 使用 isInsideEditorPopupTarget 而非 instanceof HTMLElement", async () => {
+    const [screen, grid] = await Promise.all([
+      read("../../screens/EditorScreen.svelte"),
+      read("views/GridView.svelte"),
+    ]);
+    expect(screen).toContain("isInsideEditorPopupTarget");
+    expect(screen).not.toMatch(/target\s+instanceof\s+HTMLElement\s*&&\s*target\.closest\("\.menu-wrap/);
+    expect(grid).toContain('isInsideEditorPopupTarget(target, ".row-menu")');
+    expect(grid).not.toMatch(/target\s+instanceof\s+HTMLElement\s*&&\s*target\.closest\("\.row-menu"\)/);
+  });
+});
