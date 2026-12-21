@@ -696,7 +696,7 @@ localTest("第三次 PATCH 超时且读回失败时，提前到达的目标 webh
     subscriptionId,
   })).toBe("claimed");
   const row = await seedChange({
-    subscriptionId, key, clock: clock0, attempts: 2, effectiveOffsetMs: 3_000,
+    subscriptionId, key, clock: clock0, attempts: 2,
     oldPlan: "business_usd_monthly", targetPlan: "team_usd_monthly",
     oldPrice: priceIds.business_usd_monthly, targetPrice: priceIds.team_usd_monthly,
   });
