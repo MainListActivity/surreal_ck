@@ -377,6 +377,16 @@ test("workbook trash: admin lifecycle, member boundary, blockers and old-page wr
       id: created.workbookRecordId,
       name: renamedTitle,
     });
+    const [renamedRows] = await adminDb.query<[Array<{ name?: unknown }>]>(
+      "SELECT name FROM $id LIMIT 1;",
+      { id: created.workbookRecordId },
+    );
+    expect(renamedRows?.[0]?.name).toBe(renamedTitle);
+    // 编辑器顶栏标题不订阅 workbook 表 LIVE，刷新页面后读回最新名称。
+    await adminPage.reload({ waitUntil: "domcontentloaded" });
+    await expect(adminPage.locator(".grid-footer")).toBeVisible({
+      timeout: 45_000,
+    });
     await expect(adminPage.locator("strong button").first()).toHaveText(
       renamedTitle,
       { timeout: 15_000 },
