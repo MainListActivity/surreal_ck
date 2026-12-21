@@ -229,6 +229,18 @@ function providerFetcher(initial: ReturnType<typeof providerSubscription>, mode:
   return { fetcher, patchCalls: () => patchCalls };
 }
 
+function mutableProviderFetcher(getCurrent: () => ReturnType<typeof providerSubscription>): PaddleFetcher {
+  return async (url, init) => {
+    const current = getCurrent();
+    if (url.pathname.endsWith(`/customers/${current.customer_id}`)) {
+      return Response.json({ data: { id: current.customer_id, email: "fixture@qa.maplayer.top", status: "active" } });
+    }
+    if (!url.pathname.endsWith(`/subscriptions/${current.id}`)) return new Response("not found", { status: 404 });
+    if (init.method === "PATCH") throw new Error("unexpected Paddle write");
+    return Response.json({ data: current });
+  };
+}
+
 async function runSweep(
   now: () => Date,
   fetcher: PaddleFetcher,
@@ -242,6 +254,133 @@ async function runSweep(
     alert,
   });
 }
+
+
+localTest("pending 预约读到新的 next_billed_at 后重算 effective/execute/cancel", async () => {
+  const key = \`next_billed_refresh_\${crypto.randomUUID().slice(0, 8)}\`;
+  const clock = new Date("2027-01-19T00:00:00.000Z");
+  await seedWorkspace(key);
+  const subscriptionId = \`sub_\${crypto.randomUUID().replaceAll("-", "").slice(0, 26)}\`;
+  let current = providerSubscription({ subscriptionId, planCode: "business_usd_monthly", seats: 4, clock });
+  const row = await seedChange({
+    subscriptionId, key, clock, executeOffsetMs: 22 * 60 * 60_000,
+    effectiveOffsetMs: 24 * 60 * 60_000, cancelOffsetMs: 23 * 60 * 60_000 + 25 * 60_000,
+  });
+  const fetcher = mutableProviderFetcher(() => current);
+  await runSweep(() => clock, fetcher);
+  const changedAt = new Date(clock.getTime() + 6 * 60 * 60_000);
+  current = {
+    ...current,
+    updated_at: new Date(clock.getTime() + 1_000).toISOString(),
+    next_billed_at: changedAt.toISOString(),
+    current_billing_period: { ...current.current_billing_period, ends_at: changedAt.toISOString() },
+  };
+  await runSweep(() => clock, fetcher);
+  const [stored] = await db.query<[{
+    state?: string; effective_at?: DateTime; execute_at?: DateTime; cancel_deadline_at?: DateTime;
+  } | undefined]>("SELECT state, effective_at, execute_at, cancel_deadline_at FROM ONLY $id;", { id: row.id }).collect();
+  expect(stored?.state).toBe("pending");
+  expect(stored?.effective_at?.toDate().getTime()).toBe(changedAt.getTime());
+  expect(stored?.execute_at?.toDate().getTime()).toBe(changedAt.getTime() - 2 * 60 * 60_000);
+  expect(stored?.cancel_deadline_at?.toDate().getTime()).toBe(changedAt.getTime() - 35 * 60_000);
+});
+
+localTest("pending 预约读到来不及安全执行的 next_billed_at 标记 missed 并告警", async () => {
+  const key = \`next_billed_too_soon_\${crypto.randomUUID().slice(0, 8)}\`;
+  const clock = new Date("2027-01-19T00:00:00.000Z");
+  await seedWorkspace(key);
+  const subscriptionId = \`sub_\${crypto.randomUUID().replaceAll("-", "").slice(0, 26)}\`;
+  let current = providerSubscription({ subscriptionId, planCode: "business_usd_monthly", seats: 4, clock });
+  const row = await seedChange({
+    subscriptionId, key, clock, executeOffsetMs: 22 * 60 * 60_000,
+    effectiveOffsetMs: 24 * 60 * 60_000, cancelOffsetMs: 23 * 60 * 60_000 + 25 * 60_000,
+  });
+  const alerts: OpsAlert[] = [];
+  const changedAt = new Date(clock.getTime() + 32 * 60_000);
+  current = {
+    ...current,
+    updated_at: new Date(clock.getTime() + 1_000).toISOString(),
+    next_billed_at: changedAt.toISOString(),
+    current_billing_period: { ...current.current_billing_period, ends_at: changedAt.toISOString() },
+  };
+  await runSweep(() => clock, mutableProviderFetcher(() => current), async (alert) => { alerts.push(alert); });
+  const [stored] = await db.query<[{
+    state?: string; last_error?: string;
+  } | undefined]>("SELECT state, last_error FROM ONLY $id;", { id: row.id }).collect();
+  expect(stored).toMatchObject({ state: "missed", last_error: "execution-window-missed" });
+  expect(alerts).toHaveLength(1);
+  expect(alerts[0]?.key).toContain("execution-window-missed");
+});
+
+localTest("executing 或 applied 预约不因新的 next_billed_at 重算时间", async () => {
+  const clock = new Date("2027-01-19T00:00:00.000Z");
+  const rows: Array<{ id: RecordId; state: string; effectiveAt: Date; executeAt: Date; cancelDeadlineAt: Date }> = [];
+  for (const state of ["executing", "applied"] as const) {
+    const key = \`next_billed_immutable_\${state}_\${crypto.randomUUID().slice(0, 8)}\`;
+    await seedWorkspace(key);
+    const subscriptionId = \`sub_\${crypto.randomUUID().replaceAll("-", "").slice(0, 26)}\`;
+    const row = await seedChange({
+      subscriptionId, key, clock, state, executeOffsetMs: 22 * 60 * 60_000,
+      effectiveOffsetMs: 24 * 60 * 60_000, cancelOffsetMs: 23 * 60 * 60_000 + 25 * 60_000,
+    });
+    rows.push({ id: row.id, state, effectiveAt: row.effectiveAt, executeAt: row.executeAt, cancelDeadlineAt: row.cancelDeadlineAt });
+  }
+  const fetcher: PaddleFetcher = async () => { throw new Error("provider must not be called for executing/applied rows"); };
+  await runSweep(() => clock, fetcher);
+  for (const row of rows) {
+    const [stored] = await db.query<[{
+      state?: string; effective_at?: DateTime; execute_at?: DateTime; cancel_deadline_at?: DateTime;
+    } | undefined]>("SELECT state, effective_at, execute_at, cancel_deadline_at FROM ONLY $id;", { id: row.id }).collect();
+    expect(stored?.state).toBe(row.state);
+    expect(stored?.effective_at?.toDate().getTime()).toBe(row.effectiveAt.getTime());
+    expect(stored?.execute_at?.toDate().getTime()).toBe(row.executeAt.getTime());
+    expect(stored?.cancel_deadline_at?.toDate().getTime()).toBe(row.cancelDeadlineAt.getTime());
+  }
+});
+
+localTest("重复或乱序 webhook 不会把期末预约时间回滚", async () => {
+  const key = \`next_billed_webhook_order_\${crypto.randomUUID().slice(0, 8)}\`;
+  const clock = new Date("2027-01-19T00:00:00.000Z");
+  await seedWorkspace(key);
+  const subscriptionId = \`sub_\${crypto.randomUUID().replaceAll("-", "").slice(0, 26)}\`;
+  const initial = providerSubscription({ subscriptionId, planCode: "business_usd_monthly", seats: 4, clock });
+  const changedAt = new Date(clock.getTime() + 6 * 60 * 60_000);
+  const newer = {
+    ...initial,
+    updated_at: new Date(clock.getTime() + 1_000).toISOString(),
+    next_billed_at: changedAt.toISOString(),
+    current_billing_period: { ...initial.current_billing_period, ends_at: changedAt.toISOString() },
+  };
+  const eventStore = createPaddleEventStore(async () => db, { alert: async () => {} });
+  const event = (eventId: string, occurredAt: Date, data: Record<string, unknown>) => ({
+    event: {
+      event_id: eventId, event_type: "subscription.updated",
+      occurred_at: asDateTime(occurredAt), notification_id: \`ntf_\${eventId}\`, data,
+    },
+    state: { kind: "subscription", data },
+  }) as unknown as PaddleEvent;
+  await eventStore("sandbox", event("evt_next_new", new Date(clock.getTime() + 1_000), newer));
+  await eventStore("sandbox", event("evt_next_new", new Date(clock.getTime() + 1_000), newer));
+  await eventStore("sandbox", event("evt_next_old", new Date(clock.getTime() - 1_000), initial));
+  const [snapshot] = await db.query<[{
+    current_period_end?: DateTime; occurred_at?: DateTime;
+  } | undefined]>(
+    "SELECT current_period_end, occurred_at FROM ONLY $id;",
+    { id: new RecordId("billing_subscription", ["sandbox", subscriptionId]) },
+  ).collect();
+  expect(snapshot?.current_period_end?.toDate().getTime()).toBe(changedAt.getTime());
+  const row = await seedChange({
+    subscriptionId, key, clock, executeOffsetMs: 22 * 60 * 60_000,
+    effectiveOffsetMs: 24 * 60 * 60_000, cancelOffsetMs: 23 * 60 * 60_000 + 25 * 60_000,
+  });
+  await runSweep(() => clock, mutableProviderFetcher(() => newer));
+  const [stored] = await db.query<[{
+    effective_at?: DateTime; execute_at?: DateTime; cancel_deadline_at?: DateTime;
+  } | undefined]>("SELECT effective_at, execute_at, cancel_deadline_at FROM ONLY $id;", { id: row.id }).collect();
+  expect(stored?.effective_at?.toDate().getTime()).toBe(changedAt.getTime());
+  expect(stored?.execute_at?.toDate().getTime()).toBe(changedAt.getTime() - 2 * 60 * 60_000);
+  expect(stored?.cancel_deadline_at?.toDate().getTime()).toBe(changedAt.getTime() - 35 * 60 * 000);
+});
 
 localTest("期末提前到达的套餐/席位 webhook 不提前切权益，但取消标记必须保留", async () => {
   const key = `early_webhook_${crypto.randomUUID().slice(0, 8)}`;
