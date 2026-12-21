@@ -1,3 +1,4 @@
+import { InvalidSessionError, NotFoundError } from "surrealdb";
 import { withDeadline } from "./operation-deadline";
 
 export type RootDatabaseSession = {
@@ -103,6 +104,8 @@ type PoolEntry<TSession extends RootDatabaseSession> = {
   activeOps: number;
   database: string;
   namespace: string;
+  invalidated?: boolean;
+  closeStarted?: boolean;
 };
 
 type QueryShaped = Record<PropertyKey, unknown>;
@@ -123,28 +126,40 @@ function wrapQueryForInUse(
   query: unknown,
   acquireOp: () => void,
   releaseOp: () => void,
+  onQueryError: (error: unknown) => void,
 ): unknown {
   if (query === null || (typeof query !== "object" && typeof query !== "function")) {
     return query;
   }
   const target = query as QueryShaped;
+  const observe = (execute: () => unknown): Promise<unknown> => {
+    acquireOp();
+    try {
+      return Promise.resolve(execute()).catch(error => {
+        onQueryError(error);
+        throw error;
+      }).finally(releaseOp);
+    } catch (error) {
+      onQueryError(error);
+      releaseOp();
+      throw error;
+    }
+  };
   return new Proxy(target, {
     get(t, prop) {
       const value = Reflect.get(t, prop);
       if (typeof value !== "function") return value;
-      if (prop === "then" || prop === "catch" || prop === "finally" || prop === "collect" || prop === "responses") {
+      if (prop === "then" || prop === "catch" || prop === "finally") {
+        // Observe the query itself before user callbacks consume any error.
         return (...args: unknown[]) => {
-          acquireOp();
-          try {
-            const result = Reflect.apply(value, t, args);
-            return Promise.resolve(result).finally(releaseOp);
-          } catch (error) {
-            releaseOp();
-            throw error;
-          }
+          const settled = observe(() => t);
+          return Reflect.apply(settled[prop], settled, args);
         };
       }
-      if (prop === "stream") {
+      if (prop === "collect" || prop === "responses") {
+        return (...args: unknown[]) => observe(() => Reflect.apply(value, t, args));
+      }
+      if (prop === "stream" || prop === "rows" || prop === "statements") {
         return (...args: unknown[]) => {
           const iterable = Reflect.apply(value, t, args) as AsyncIterable<unknown>;
           if (!iterable || typeof iterable[Symbol.asyncIterator] !== "function") {
@@ -155,6 +170,9 @@ function wrapQueryForInUse(
               acquireOp();
               try {
                 yield* iterable;
+              } catch (error) {
+                onQueryError(error);
+                throw error;
               } finally {
                 releaseOp();
               }
@@ -164,7 +182,7 @@ function wrapQueryForInUse(
       }
       return (...args: unknown[]) => {
         const result = Reflect.apply(value, t, args);
-        return isQueryShaped(result) ? wrapQueryForInUse(result, acquireOp, releaseOp) : result;
+        return isQueryShaped(result) ? wrapQueryForInUse(result, acquireOp, releaseOp, onQueryError) : result;
       };
     },
   });
@@ -224,6 +242,7 @@ function trackSessionInUse<TSession extends RootDatabaseSession>(
   session: TSession,
   entry: PoolEntry<TSession>,
   onRelease: () => void,
+  onQueryError: (error: unknown) => void,
 ): TSession {
   if (session === null || typeof session !== "object" || trackedSessions.has(session)) {
     return session;
@@ -248,8 +267,13 @@ function trackSessionInUse<TSession extends RootDatabaseSession>(
           entry.activeOps -= 1;
           onRelease();
         };
-        const realQuery = Reflect.apply(rawQuery as (...a: unknown[]) => unknown, session, args);
-        return wrapQueryForInUse(realQuery, acquireOp, releaseOp);
+        try {
+          const realQuery = Reflect.apply(rawQuery as (...a: unknown[]) => unknown, session, args);
+          return wrapQueryForInUse(realQuery, acquireOp, releaseOp, onQueryError);
+        } catch (error) {
+          onQueryError(error);
+          throw error;
+        }
       }
     : undefined;
 
@@ -322,6 +346,20 @@ export function createRootSessionPool<TSession extends RootDatabaseSession>(
   const maxSessions = options.maxSessions ?? DEFAULT_MAX_SESSIONS;
   const sessions = new Map<string, PoolEntry<TSession>>();
 
+  function closeInvalidatedEntry(entry: PoolEntry<TSession>): void {
+    if (!entry.invalidated || entry.closeStarted || isInUse(entry)) return;
+    entry.closeStarted = true;
+    void entry.promise.then(session => closeSession(session, options), () => undefined);
+  }
+
+  function invalidate(key: string, entry: PoolEntry<TSession>): void {
+    // Late failures from the retired entry must never evict its replacement.
+    if (sessions.get(key) !== entry) return;
+    sessions.delete(key);
+    entry.invalidated = true;
+    closeInvalidatedEntry(entry);
+  }
+
   function evictIfNeeded(): void {
     while (sessions.size > maxSessions) {
       const oldest = [...sessions.entries()].find(([, entry]) => !isInUse(entry));
@@ -349,7 +387,15 @@ export function createRootSessionPool<TSession extends RootDatabaseSession>(
       namespace,
     };
     entry.promise = openSession(source, database, namespace, options).then(session =>
-      trackSessionInUse(session, entry, evictIfNeeded),
+      trackSessionInUse(session, entry, () => {
+        closeInvalidatedEntry(entry);
+        evictIfNeeded();
+      }, error => {
+        if (error instanceof InvalidSessionError
+          || (error instanceof NotFoundError && error.details?.kind === "Session")) {
+          invalidate(key, entry);
+        }
+      }),
     );
     sessions.set(key, entry);
     return entry;
@@ -400,6 +446,7 @@ export function createRootSessionPool<TSession extends RootDatabaseSession>(
         return await run(session);
       } finally {
         entry.pins -= 1;
+        closeInvalidatedEntry(entry);
         evictIfNeeded();
       }
     },
