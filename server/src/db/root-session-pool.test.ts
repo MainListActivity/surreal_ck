@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { NotFoundError } from "surrealdb";
 import { createRootSessionPool, RootSessionOpenTimeout, withScopedRootSessions, type RootDatabaseSession } from "./root-session-pool";
 
 class FakeSession implements RootDatabaseSession {
@@ -79,6 +80,53 @@ describe("root session pool", () => {
     await Bun.sleep(0);
     expect(late.closed).toBe(true);
     expect(late.useCalls).toEqual([]);
+  });
+
+  test("only a structured session failure evicts the current entry; late failures do not evict its replacement", async () => {
+    class QuerySession extends FakeSession {
+      error?: Error;
+      dispatches = 0;
+
+      async query(): Promise<number[]> {
+        this.dispatches++;
+        if (this.error) throw this.error;
+        return [42];
+      }
+    }
+    const sessions: QuerySession[] = [];
+    const pool = createRootSessionPool({
+      async newSession() {
+        const session = new QuerySession(sessions.length);
+        sessions.push(session);
+        return session;
+      },
+    });
+
+    const first = await pool.get("_system", "main");
+    const messageOnly = new Error("Session not found");
+    first.error = messageOnly;
+    expect(await first.query().catch(error => error)).toBe(messageOnly);
+    expect(await pool.get("_system", "main")).toBe(first);
+    expect(first.closed).toBe(false);
+
+    const missing = Object.create(NotFoundError.prototype) as NotFoundError;
+    Object.defineProperty(missing, "details", { value: { kind: "Session" } });
+    first.error = missing;
+    expect(await first.query().catch(error => error)).toBe(missing);
+    expect(first.dispatches).toBe(2); // No replay.
+    expect(pool.size()).toBe(0);
+
+    const [replacement, same] = await Promise.all([
+      pool.get("_system", "main"),
+      pool.get("_system", "main"),
+    ]);
+    expect(replacement).not.toBe(first);
+    expect(replacement).toBe(same);
+    expect(sessions).toHaveLength(2);
+    expect(await first.query().catch(error => error)).toBe(missing);
+    expect(await pool.get("_system", "main")).toBe(replacement);
+    expect(await replacement.query()).toEqual([42]);
+    expect(replacement.closed).toBe(false);
   });
 
   test("a pending oldest session does not delay acquisition of a healthy session", async () => {
