@@ -25,13 +25,17 @@ export function backupProbe(stat: (path: string) => boolean, report: (active: bo
 const probeDirectory = backupProbe(path => !!statSync(path, { throwIfNoEntry: false }),
   active => console.info("[reserve] backup changed", { active }));
 
-export function backupActive(probe: (path: string) => boolean = probeDirectory) {
+export function backupStatus(probe: (path: string) => boolean = probeDirectory) {
   try {
     return probe(directory);
   } catch {
     // 无法检查时仅暂停后台，绝不阻断前台。
-    return true;
+    return undefined;
   }
+}
+
+export function backupActive(probe?: (path: string) => boolean) {
+  return backupStatus(probe) ?? true;
 }
 
 export function inventoryReporter(log: (count: number) => void, now = Date.now) {
