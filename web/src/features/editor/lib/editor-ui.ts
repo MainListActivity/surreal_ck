@@ -55,6 +55,21 @@ export type EditorUiState = {
 /** runes 层镜像的快照（与 state 同形；纯 UI 态无派生视图）。 */
 export type EditorUiSnapshot = EditorUiState;
 
+export const EDITOR_POPUP_SELECTOR =
+  ".menu-wrap, .tool-overlay, .tool-btn, .field-menu, .row-menu, .select-menu, .select-trigger";
+
+/** 判定点击目标是否位于编辑器弹层/触发器内；兼容 SVGElement（Lucide 图标非 HTMLElement）。 */
+export function isInsideEditorPopupTarget(
+  target: EventTarget | null,
+  selector = EDITOR_POPUP_SELECTOR,
+): boolean {
+  if (!target || typeof target !== "object") return false;
+  if (typeof Element !== "undefined" && !(target instanceof Element)) return false;
+  const closest = (target as { closest?: unknown }).closest;
+  return typeof closest === "function"
+    && Boolean((closest as (s: string) => unknown).call(target, selector));
+}
+
 export type EditorUiDeps = {
   /** 镜像进 runes，使组件响应式更新。纯逻辑层不依赖它。 */
   onChange?: (snapshot: EditorUiSnapshot) => void;

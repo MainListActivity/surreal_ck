@@ -33,6 +33,7 @@
   import { editorPath, type Route } from "../lib/route";
   import { referenceCache } from "../lib/reference-cache.svelte";
   import { getSurreal } from "../lib/surreal";
+  import { isInsideEditorPopupTarget } from "../features/editor/lib/editor-ui";
   import { toolPanelFocus } from "../features/editor/lib/tool-panel-focus";
 
   const copy = $derived($editorCatalog.messages);
@@ -110,11 +111,7 @@
   });
 
   function handleGlobalPointer(event: MouseEvent) {
-    const target = event.target;
-    if (
-      target instanceof HTMLElement
-      && target.closest(".menu-wrap, .tool-overlay, .tool-btn, .field-menu, .row-menu, .select-menu, .select-trigger")
-    ) return;
+    if (isInsideEditorPopupTarget(event.target)) return;
     editorUi.closeAllPopups();
   }
 

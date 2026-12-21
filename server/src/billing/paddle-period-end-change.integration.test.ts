@@ -1122,55 +1122,82 @@ localTest("加席处理中和付款结果不明时都禁止预约减席", async 
   expect(t.patchCalls()).toBe(1);
 }, 20_000);
 
-localTest("并发加席与期末预约只让已领取的即时提交成功", async () => {
-  const t = await setupSeatChangeGuardFixture(`seat_race_${crypto.randomUUID().slice(0, 8)}`);
-  const scheduleRead = Promise.withResolvers<void>();
-  const resumeSchedule = Promise.withResolvers<void>();
-  const providerWrite = Promise.withResolvers<void>();
-  const resumeProvider = Promise.withResolvers<void>();
-  t.pausePeriodEndRead(async () => { scheduleRead.resolve(); await resumeSchedule.promise; });
-  t.pauseProviderWrite(async () => { providerWrite.resolve(); await resumeProvider.promise; });
-  const quote = await t.previewAdd();
-  const scheduled = t.schedule();
-  let confirmation: ReturnType<typeof t.finishAdd> | undefined;
-  try {
-    await Promise.race([scheduleRead.promise, scheduled.then(() => { throw new Error("fixture: no period-end read"); })]);
-    confirmation = t.finishAdd(quote.quoteId);
-    await Promise.race([providerWrite.promise, confirmation.then(() => { throw new Error("fixture: no provider write"); })]);
-    expect(await t.immediate.state(t.key, t.user, t.signal)).toMatchObject({ state: "dispatching", seats: 4 });
-    resumeSchedule.resolve();
-    const outcome = await scheduled.then(
-      value => ({ status: "fulfilled", value, code: null }),
-      (error: unknown) => ({ status: "rejected", value: null, code: (error as { code?: string }).code }),
-    );
-    expect(outcome).toMatchObject({ status: "rejected", code: "paddle-change-immediate-pending" });
-  } finally {
-    resumeSchedule.resolve();
-    resumeProvider.resolve();
-    await Promise.allSettled([scheduled, confirmation]);
+async function runSeatChangeRaceMatrix(
+  direction: "immediate-first" | "period-end-first",
+  exercise: (t: Awaited<ReturnType<typeof setupSeatChangeGuardFixture>>) => Promise<void>,
+) {
+  const runs = 20;
+  const checkout = Bun.spawnSync(["git", "rev-parse", "HEAD"]).stdout.toString().trim();
+  expect(checkout).toMatch(/^[a-f0-9]{40}$/u);
+  const failures: { iteration: number; error: string }[] = [];
+  for (let iteration = 1; iteration <= runs; iteration++) {
+    try {
+      const t = await setupSeatChangeGuardFixture(`seat_race_${direction.replace("-", "_")}_${iteration}_${crypto.randomUUID().slice(0, 8)}`);
+      try {
+        await exercise(t);
+      } finally {
+        await t.fixture.workspaceSession.closeSession();
+      }
+    } catch (error) {
+      failures.push({ iteration, error: error instanceof Error ? error.message : String(error) });
+    }
   }
-  expect(await confirmation).toEqual({ state: "accepted" });
-  expect(await t.periodEnd.state(t.key, t.user, t.signal)).toMatchObject({ state: null, inFlight: false });
-  expect(t.patchCalls()).toBe(1);
-}, 20_000);
+  console.info("PADDLE_CHANGE_RACE_MATRIX " + JSON.stringify({
+    checkout, direction, runs, passes: runs - failures.length, failureCount: failures.length, failures,
+  }));
+  expect(failures).toEqual([]);
+}
 
+localTest("并发加席与期末预约只让已领取的即时提交成功", async () => {
+  await runSeatChangeRaceMatrix("immediate-first", async (t) => {
+    const scheduleRead = Promise.withResolvers<void>();
+    const resumeSchedule = Promise.withResolvers<void>();
+    const providerWrite = Promise.withResolvers<void>();
+    const resumeProvider = Promise.withResolvers<void>();
+    t.pausePeriodEndRead(async () => { scheduleRead.resolve(); await resumeSchedule.promise; });
+    t.pauseProviderWrite(async () => { providerWrite.resolve(); await resumeProvider.promise; });
+    const quote = await t.previewAdd();
+    const scheduled = t.schedule();
+    let confirmation: ReturnType<typeof t.finishAdd> | undefined;
+    try {
+      await Promise.race([scheduleRead.promise, scheduled.then(() => { throw new Error("fixture: no period-end read"); })]);
+      confirmation = t.finishAdd(quote.quoteId);
+      await Promise.race([providerWrite.promise, confirmation.then(() => { throw new Error("fixture: no provider write"); })]);
+      expect(await t.immediate.state(t.key, t.user, t.signal)).toMatchObject({ state: "dispatching", seats: 4 });
+      resumeSchedule.resolve();
+      const outcome = await scheduled.then(
+        value => ({ status: "fulfilled", value, code: null }),
+        (error: unknown) => ({ status: "rejected", value: null, code: (error as { code?: string }).code }),
+      );
+      expect(outcome).toMatchObject({ status: "rejected", code: "paddle-change-immediate-pending" });
+    } finally {
+      resumeSchedule.resolve();
+      resumeProvider.resolve();
+      await Promise.allSettled([scheduled, confirmation]);
+    }
+    expect(await confirmation).toEqual({ state: "accepted" });
+    expect(await t.periodEnd.state(t.key, t.user, t.signal)).toMatchObject({ state: null, inFlight: false });
+    expect(t.patchCalls()).toBe(1);
+  });
+}, 90_000);
 
 localTest("并发加席与期末预约只让先提交的预约成功", async () => {
-  const t = await setupSeatChangeGuardFixture(`booking_wins_${crypto.randomUUID().slice(0, 8)}`);
-  const quote = await t.previewAdd();
-  const entered = Promise.withResolvers<void>();
-  const resume = Promise.withResolvers<void>();
-  t.pauseImmediateRead(async () => { entered.resolve(); await resume.promise; });
-  const confirmation = t.finishAdd(quote.quoteId);
-  try {
-    await Promise.race([entered.promise, confirmation.then(() => { throw new Error("fixture: no immediate read"); })]);
-    expect(await t.schedule()).toMatchObject({ state: "pending", seats: 3 });
-  } finally {
-    resume.resolve();
-  }
-  await expect(confirmation).rejects.toMatchObject({ status: 409, code: "paddle-change-period-end-pending" });
-  expect(t.patchCalls()).toBe(0);
-}, 20_000);
+  await runSeatChangeRaceMatrix("period-end-first", async (t) => {
+    const quote = await t.previewAdd();
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    t.pauseImmediateRead(async () => { entered.resolve(); await resume.promise; });
+    const confirmation = t.finishAdd(quote.quoteId);
+    try {
+      await Promise.race([entered.promise, confirmation.then(() => { throw new Error("fixture: no immediate read"); })]);
+      expect(await t.schedule()).toMatchObject({ state: "pending", seats: 3 });
+    } finally {
+      resume.resolve();
+    }
+    await expect(confirmation).rejects.toMatchObject({ status: 409, code: "paddle-change-period-end-pending" });
+    expect(t.patchCalls()).toBe(0);
+  });
+}, 90_000);
 
 localTest("只减席预约期间的加席 webhook 立即生效，不被目标减席延迟条件吞掉", async () => {
   const key = `seat_add_during_pending_${crypto.randomUUID().slice(0, 8)}`;

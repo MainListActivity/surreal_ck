@@ -12,6 +12,7 @@
   import { editorStore } from "../../../lib/editor-store.svelte";
   import { getWorkspaceRecoveryNotice } from "../../../lib/workspace-store.svelte";
   import { editorUi } from "../lib/editor-ui.svelte";
+  import { isInsideEditorPopupTarget } from "../lib/editor-ui";
   import { canWriteEntityData as canWriteEntityDataFn, canWriteSharedStructure as canWriteSharedStructureFn } from "../../../lib/permissions.svelte";
   import { getFieldTypeIconPaths, getFieldTypeMeta } from "../lib/field-type-meta";
   import { runEditorMutation } from "../lib/editor-structure.svelte";
@@ -762,7 +763,7 @@
 
   function onRowMenuBackdrop(event: MouseEvent) {
     const target = event.target;
-    if (target instanceof HTMLElement && target.closest(".row-menu")) return;
+    if (isInsideEditorPopupTarget(target, ".row-menu")) return;
     if (rowMenu.open) closeRowMenu();
   }
 
