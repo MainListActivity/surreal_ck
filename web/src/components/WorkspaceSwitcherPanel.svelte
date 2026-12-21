@@ -43,11 +43,12 @@
 
   // The initial membership list is already consumed by workspace bootstrap.
   // Opening the picker is the first time this second list is needed.
-  let requested = false;
+  let listState = $state<"idle" | "pending" | "ready" | "failed">("idle");
   $effect(() => {
-    if (!open || requested) return;
-    requested = true;
-    untrack(() => void reload());
+    if (!open) return;
+    untrack(() => {
+      if (listState === "idle" || listState === "failed") void reload();
+    });
   });
   onDestroy(() => { loadGeneration++; });
 
@@ -58,13 +59,18 @@
 
   async function reload(): Promise<void> {
     const generation = ++loadGeneration;
+    listState = "pending";
+    panel = { ...panel, error: null };
     try {
       const loaded = await controller.reload(panel);
       if (generation !== loadGeneration) return;
       // The user may have opened the panel while the membership request was pending.
       panel = { ...panel, workspaces: loaded.workspaces, canCreate: loaded.canCreate };
+      listState = "ready";
     } catch (error) {
-      if (generation === loadGeneration) panel = { ...panel, error: workspaceError("listFailed", error) };
+      if (generation !== loadGeneration) return;
+      listState = "failed";
+      panel = { ...panel, error: workspaceError("listFailed", error) };
     }
   }
 
@@ -99,7 +105,7 @@
 
 </script>
 
-<section class="workspace-switcher-panel" class:open={panel.open} lang={localeTag(language)} aria-label={copy.switchWorkspace}>
+<section class="workspace-switcher-panel" class:open={panel.open} inert={!panel.open} aria-hidden={!panel.open} lang={localeTag(language)} aria-label={copy.switchWorkspace}>
   <div class="panel-inner">
     <div class="panel-status">
       <span
@@ -118,10 +124,14 @@
 
     {#if panel.open}<InviteVerificationHint {language} />{/if}
     <div class="workspace-list">
-      <WorkspaceChoiceRows workspaces={panel.workspaces} labels={copy} {current} switching={panel.switching} onchoose={(slug) => void choose(slug)}>
-        {#snippet activeMark()}<Check size={14} />{/snippet}
-        {#snippet loadingMark()}<LoaderCircle size={14} />{/snippet}
-      </WorkspaceChoiceRows>
+      {#if listState === "pending"}
+        <p role="status">{copy.loadingWorkspaces}</p>
+      {:else if listState === "ready"}
+        <WorkspaceChoiceRows workspaces={panel.workspaces} labels={copy} {current} switching={panel.switching} onchoose={(slug) => void choose(slug)}>
+          {#snippet activeMark()}<Check size={14} />{/snippet}
+          {#snippet loadingMark()}<LoaderCircle size={14} />{/snippet}
+        </WorkspaceChoiceRows>
+      {/if}
     </div>
 
     {#if panel.canCreate}
@@ -198,6 +208,12 @@
   .workspace-list {
     max-height: 176px;
     overflow-y: auto;
+  }
+
+  .workspace-list [role="status"] {
+    margin: 8px;
+    color: var(--text-2);
+    font-size: 13px;
   }
 
   .create-row {

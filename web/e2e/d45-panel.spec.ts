@@ -46,3 +46,35 @@ test("full document: verified entry before mount, delayed list cannot close pane
     await expect(current).toHaveText(/ALPHA/);
   }
 });
+
+for (const mode of ["single", "failure", "empty"]) {
+  test(`switcher distinguishes hidden, pending and ${mode} membership list`, async ({ page }) => {
+    await page.goto(base + "/w/alpha");
+    const panel = page.locator(".workspace-switcher-panel");
+    const toggle = page.getByRole("button", { name: "toggle panel" });
+    await expect(page.locator("body")).toHaveAttribute("data-handshake", "waiting");
+    await page.evaluate(() => window.dispatchEvent(new Event("authenticate")));
+    await expect(panel).toHaveCount(1);
+    if (mode === "empty") await expect(page.getByRole("region").and(panel)).toHaveCount(0, { timeout: 2000 });
+    await page.evaluate(value => { document.body.dataset.listMode = value; }, mode);
+    await toggle.click();
+    await expect(page.locator("body")).toHaveAttribute("data-list", "waiting");
+    await expect(panel.locator(".empty")).toHaveCount(0, { timeout: 1500 });
+    await expect(panel.getByRole("status")).toHaveText(/Loading workspaces|正在加载工作区/);
+    await page.evaluate(() => window.dispatchEvent(new Event("finish-list")));
+    if (mode === "failure") {
+      await expect(panel.getByRole("alert")).toBeVisible();
+      await expect(panel.locator(".empty")).toHaveCount(0, { timeout: 1500 });
+      await toggle.click();
+      await toggle.click();
+      await expect(panel.locator(".workspace-row")).toHaveCount(2);
+      await expect(panel.getByRole("alert")).toHaveCount(0);
+    } else if (mode === "single") {
+      await expect(panel.locator(".workspace-row")).toHaveCount(1);
+      await expect(panel.locator("[aria-current=true]")).toContainText("ALPHA");
+    } else {
+      await expect(panel.locator(".empty")).toBeVisible();
+    }
+    await expect(panel.getByRole("status")).toHaveCount(0);
+  });
+}

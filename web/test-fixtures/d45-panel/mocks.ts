@@ -19,7 +19,10 @@ let lists = 0, dials = 0;
 export const api = {api:{session:{
   workspaces:{$get:async () => {
     if (++lists === 2) { document.body.dataset.list = "waiting"; await signal("finish-list"); }
-    return Response.json({workspaces:rows,canCreate:false});
+    const mode = document.body.dataset.listMode;
+    if (lists === 2 && mode === "failure") throw new Error("fixture list unavailable");
+    const workspaces = mode === "single" ? rows.slice(0, 1) : mode === "empty" ? [] : rows;
+    return Response.json({workspaces,canCreate:false});
   }},
   "workspace-membership":{$get:async () => Response.json({state:"unknown"})},
   "switch-workspace":{$post:async ({json}:{json:{workspaceSlug:string}}) => Response.json({accessToken:ticket(json.workspaceSlug)})},
