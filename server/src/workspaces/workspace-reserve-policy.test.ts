@@ -5,6 +5,7 @@ test("备用池只有降到低水位才启动，启动后逐个补到目标", ()
   expect(RESERVE_LIMIT).toBe(5);
   expect(RESERVE_LOW_WATERMARK).toBe(2);
   expect(shouldRefillReserve(3, false)).toBe(false);
+  expect(shouldRefillReserve(3, true)).toBe(true);
   expect(shouldRefillReserve(2, false)).toBe(true);
   expect(shouldRefillReserve(1, true)).toBe(true);
   expect(shouldRefillReserve(4, true)).toBe(true);

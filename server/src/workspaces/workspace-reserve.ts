@@ -306,7 +306,8 @@ export function startReserveWorker() {
   reportBackupVisibility();
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let refillActive = false;
+  // 目标从 3 提到 5 后，首次启动必须把旧池补到新目标；之后才由低水位触发。
+  let refillActive = true;
   const failureNotifier = new RefillFailureNotifier();
   const tick = async () => {
     try {
