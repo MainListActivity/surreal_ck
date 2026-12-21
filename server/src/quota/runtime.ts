@@ -43,24 +43,6 @@ const START_JITTER_MS = 20;
 const HEARTBEAT_THROTTLE_MS = 5_000;
 const HEARTBEAT_ERROR_THROTTLE_MS = 1_000;
 
-/**
- * operator intent 与 materialization 都会更新同一 workspace 的控制面记录。
- * 在同一进程内串行这两类写事务，避免它们在同一个 TiKV key 上竞争提交。
- * 这不是幂等重试的替代品，跨进程竞争仍由数据库事务和有限重试处理。
- */
-export class ControlPlaneWriteGate {
-  private tail = Promise.resolve();
-
-  run<T>(operation: () => Promise<T>): Promise<T> {
-    const turn = this.tail.then(operation, operation);
-    this.tail = turn.then(
-      () => undefined,
-      () => undefined,
-    );
-    return turn;
-  }
-}
-
 export type NativeQuotaRuntimeHandle = Readonly<{ stop(): void }>;
 
 function epochMsToDateTime(epochMs: number | null): DateTime | undefined {
@@ -192,9 +174,8 @@ export function startNativeQuotaRuntime(
     reconciler,
     `${workerId}:materialization`,
   );
-  const controlPlaneWriteGate = new ControlPlaneWriteGate();
   const wakeMaterialization = () => {
-    void controlPlaneWriteGate.run(() => materializationWorker.runOnce()).catch((error) => {
+    void materializationWorker.runOnce().catch((error) => {
       loopErrorAggregator.failure("materialization-wake", error);
     });
   };
@@ -257,9 +238,7 @@ export function startNativeQuotaRuntime(
   const loops: QuotaLoopHandle[] = [
     startLoop({
       name: "provider-events",
-      runOnce: () => controlPlaneWriteGate.run(
-        () => lifecycle.processNextProviderEvent(),
-      ),
+      runOnce: () => lifecycle.processNextProviderEvent(),
       intervalMs: EVENT_INTERVAL_MS,
       startOffsetMs: 40,
       startJitterMs: START_JITTER_MS,
@@ -268,9 +247,7 @@ export function startNativeQuotaRuntime(
     }),
     startLoop({
       name: "paddle-events",
-      runOnce: () => controlPlaneWriteGate.run(
-        () => paddleEvents.runOnce(),
-      ),
+      runOnce: () => paddleEvents.runOnce(),
       intervalMs: EVENT_INTERVAL_MS,
       startOffsetMs: 80,
       startJitterMs: START_JITTER_MS,
@@ -279,9 +256,7 @@ export function startNativeQuotaRuntime(
     }),
     startLoop({
       name: "operator-intents",
-      runOnce: () => controlPlaneWriteGate.run(
-        () => lifecycle.processNextOperatorIntent(),
-      ),
+      runOnce: () => lifecycle.processNextOperatorIntent(),
       intervalMs: EVENT_INTERVAL_MS,
       startOffsetMs: 0,
       startJitterMs: START_JITTER_MS,
@@ -290,9 +265,7 @@ export function startNativeQuotaRuntime(
     }),
     startLoop({
       name: "materialization",
-      runOnce: () => controlPlaneWriteGate.run(
-        () => materializationWorker.runOnce(),
-      ),
+      runOnce: () => materializationWorker.runOnce(),
       intervalMs: MATERIALIZATION_INTERVAL_MS,
       startOffsetMs: 120,
       startJitterMs: START_JITTER_MS,
