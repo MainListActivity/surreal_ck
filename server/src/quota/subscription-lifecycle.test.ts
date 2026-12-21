@@ -134,6 +134,9 @@ class MemoryLifecycleStore implements QuotaLifecycleStore {
     | undefined;
   providerApplyError?: Error;
   operatorApplyError?: Error;
+  operatorApplyErrors: Error[] = [];
+  operatorApplyCalls = 0;
+  operatorApplyClaims: OperatorIntentClaim[] = [];
 
   async ingestProviderEvent() {
     return {
@@ -181,7 +184,12 @@ class MemoryLifecycleStore implements QuotaLifecycleStore {
     return claim;
   }
 
-  async applyOperatorMutation() {
+  async applyOperatorMutation(claim: OperatorIntentClaim) {
+    this.operatorApplyCalls += 1;
+    this.operatorApplyClaims.push(claim);
+    if (this.operatorApplyErrors.length > 0) {
+      throw this.operatorApplyErrors.shift();
+    }
     if (this.operatorApplyError) throw this.operatorApplyError;
     return { workspaces: this.operatorWorkspaces };
   }
@@ -343,6 +351,44 @@ describe("QuotaLifecycleCoordinator", () => {
       workspace: id("workspace:acme"),
       actorSubject: "operator:alice",
     }]);
+  });
+
+  test("replays one explicit unexecuted transaction conflict under the same claim", async () => {
+    const store = new MemoryLifecycleStore();
+    const claim = operatorClaim();
+    store.operatorClaim = claim;
+    const conflict = new Error(
+      "Cannot COMMIT: Transaction conflict: Resource busy. This transaction can be retried",
+    );
+    conflict.name = "QueryError";
+    store.operatorApplyErrors = [conflict];
+
+    await expect(
+      coordinator(store, new MemoryRefresher()).processNextOperatorIntent(),
+    ).resolves.toBe("processed");
+
+    expect(store.operatorApplyCalls).toBe(2);
+    expect(store.operatorApplyClaims).toHaveLength(2);
+    expect(store.operatorApplyClaims[0]?.intent).toBe(claim.intent);
+    expect(store.operatorApplyClaims[1]?.intent).toBe(claim.intent);
+    expect(store.operatorApplyClaims[0]?.requestId).toBe(claim.requestId);
+    expect(store.operatorApplyClaims[1]?.requestId).toBe(claim.requestId);
+    expect(store.operatorFailure).toBeUndefined();
+  });
+
+  test("does not replay an ambiguous QueryError", async () => {
+    const store = new MemoryLifecycleStore();
+    store.operatorClaim = operatorClaim();
+    const ambiguous = new Error("query failed after commit");
+    ambiguous.name = "QueryError";
+    store.operatorApplyErrors = [ambiguous];
+
+    await expect(
+      coordinator(store, new MemoryRefresher()).processNextOperatorIntent(),
+    ).resolves.toBe("retry_scheduled");
+
+    expect(store.operatorApplyCalls).toBe(1);
+    expect(store.operatorFailure?.nextAttemptAt).toBeDefined();
   });
 
   test("terminal failure has no retry timestamp; retryable failure receives backoff", async () => {
