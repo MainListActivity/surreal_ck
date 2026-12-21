@@ -1,3 +1,4 @@
+import { isSessionNotFound } from "./database-unavailable";
 import { withDeadline } from "./operation-deadline";
 
 export type RootDatabaseSession = {
@@ -123,6 +124,7 @@ function wrapQueryForInUse(
   query: unknown,
   acquireOp: () => void,
   releaseOp: () => void,
+  onError?: (error: unknown) => void,
 ): unknown {
   if (query === null || (typeof query !== "object" && typeof query !== "function")) {
     return query;
@@ -137,7 +139,8 @@ function wrapQueryForInUse(
           acquireOp();
           try {
             const result = Reflect.apply(value, t, args);
-            return Promise.resolve(result).finally(releaseOp);
+            const settled = Promise.resolve(result).finally(releaseOp);
+            return onError ? settled.catch(error => { onError(error); throw error; }) : settled;
           } catch (error) {
             releaseOp();
             throw error;
@@ -155,6 +158,9 @@ function wrapQueryForInUse(
               acquireOp();
               try {
                 yield* iterable;
+              } catch (error) {
+                onError?.(error);
+                throw error;
               } finally {
                 releaseOp();
               }
@@ -163,8 +169,13 @@ function wrapQueryForInUse(
         };
       }
       return (...args: unknown[]) => {
-        const result = Reflect.apply(value, t, args);
-        return isQueryShaped(result) ? wrapQueryForInUse(result, acquireOp, releaseOp) : result;
+        try {
+          const result = Reflect.apply(value, t, args);
+          return isQueryShaped(result) ? wrapQueryForInUse(result, acquireOp, releaseOp, onError) : result;
+        } catch (error) {
+          onError?.(error);
+          throw error;
+        }
       };
     },
   });
@@ -224,6 +235,7 @@ function trackSessionInUse<TSession extends RootDatabaseSession>(
   session: TSession,
   entry: PoolEntry<TSession>,
   onRelease: () => void,
+  onError?: (error: unknown) => void,
 ): TSession {
   if (session === null || typeof session !== "object" || trackedSessions.has(session)) {
     return session;
@@ -249,7 +261,7 @@ function trackSessionInUse<TSession extends RootDatabaseSession>(
           onRelease();
         };
         const realQuery = Reflect.apply(rawQuery as (...a: unknown[]) => unknown, session, args);
-        return wrapQueryForInUse(realQuery, acquireOp, releaseOp);
+        return wrapQueryForInUse(realQuery, acquireOp, releaseOp, onError);
       }
     : undefined;
 
@@ -321,6 +333,17 @@ export function createRootSessionPool<TSession extends RootDatabaseSession>(
 ): RootSessionPool<TSession> {
   const maxSessions = options.maxSessions ?? DEFAULT_MAX_SESSIONS;
   const sessions = new Map<string, PoolEntry<TSession>>();
+  const cachedSessions = new Map<string, TSession>();
+  const invalidatedSessions = new WeakSet<object>();
+
+  const invalidate = (key: string, session: TSession): void => {
+    if (invalidatedSessions.has(session as object)) return;
+    if (cachedSessions.get(key) !== session) return;
+    invalidatedSessions.add(session as object);
+    if (sessions.get(key)) sessions.delete(key);
+    cachedSessions.delete(key);
+    void closeSession(session, options);
+  };
 
   function evictIfNeeded(): void {
     while (sessions.size > maxSessions) {
@@ -330,6 +353,7 @@ export function createRootSessionPool<TSession extends RootDatabaseSession>(
       const [key, entry] = oldest;
       const poolSize = sessions.size;
       sessions.delete(key);
+      cachedSessions.delete(key);
       options.onEvict?.({
         database: entry.database,
         namespace: entry.namespace,
@@ -348,9 +372,16 @@ export function createRootSessionPool<TSession extends RootDatabaseSession>(
       database,
       namespace,
     };
-    entry.promise = openSession(source, database, namespace, options).then(session =>
-      trackSessionInUse(session, entry, evictIfNeeded),
-    );
+    entry.promise = openSession(source, database, namespace, options).then(session => {
+      const tracked = trackSessionInUse(
+        session,
+        entry,
+        evictIfNeeded,
+        error => { if (isSessionNotFound(error)) invalidate(key, session); },
+      );
+      if (sessions.get(key) === entry) cachedSessions.set(key, tracked);
+      return tracked;
+    });
     sessions.set(key, entry);
     return entry;
   }
@@ -373,6 +404,7 @@ export function createRootSessionPool<TSession extends RootDatabaseSession>(
       } catch (error) {
         if (sessions.get(key) === entry) {
           sessions.delete(key);
+          cachedSessions.delete(key);
         }
         throw error;
       }
@@ -393,7 +425,10 @@ export function createRootSessionPool<TSession extends RootDatabaseSession>(
         try {
           session = await entry.promise;
         } catch (error) {
-          if (sessions.get(key) === entry) sessions.delete(key);
+          if (sessions.get(key) === entry) {
+          sessions.delete(key);
+          cachedSessions.delete(key);
+        }
           throw error;
         }
         evictIfNeeded();
@@ -407,6 +442,7 @@ export function createRootSessionPool<TSession extends RootDatabaseSession>(
     async closeAll() {
       const pending = [...sessions.values()].map(entry => entry.promise);
       sessions.clear();
+      cachedSessions.clear();
       await Promise.all(
         pending.map(async (sessionPromise) => {
           try {
