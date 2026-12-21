@@ -279,6 +279,18 @@ function addMilliseconds(value: DateTime, milliseconds: number): DateTime {
   );
 }
 
+/**
+ * A transaction-conflict response from SurrealDB is explicit that the COMMIT
+ * was not applied and that the transaction may be retried. Only this exact
+ * error is safe to replay within the same fenced claim; all other errors may
+ * have an unknown outcome and must follow the normal failure path.
+ */
+function isUnexecutedTransactionConflict(error: unknown): boolean {
+  return error instanceof Error
+    && error.name === "QueryError"
+    && error.message === "Cannot COMMIT: Transaction conflict: Resource busy. This transaction can be retried";
+}
+
 function errorDetails(error: unknown): Readonly<{
   code: string;
   retryable: boolean;
@@ -488,7 +500,16 @@ export class QuotaLifecycleCoordinator {
       return "failed";
     }
     try {
-      const mutation = await this.store.applyOperatorMutation(claim);
+      let mutation: OperatorMutationResult;
+      try {
+        mutation = await this.store.applyOperatorMutation(claim);
+      } catch (error) {
+        // SurrealDB explicitly reports this COMMIT conflict as unexecuted and
+        // retryable. Replay exactly once under the same claim/fencing token.
+        // Any other/ambiguous error is never replayed.
+        if (!isUnexecutedTransactionConflict(error)) throw error;
+        mutation = await this.store.applyOperatorMutation(claim);
+      }
       let refreshResult: EntitlementRefreshResult = {};
       if (claim.kind === "ledger_rebuild") {
         if (!this.operatorMaintenance) {
