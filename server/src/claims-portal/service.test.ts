@@ -286,8 +286,9 @@ function makeService(options?: {
 }
 
 describe("ClaimsPortalService", () => {
-  test("只读工作区保留登录防刷，登录成功不创建草稿或更新令牌", async () => {
-    const { service, store } = makeService({ isWorkspaceReadOnly: async () => true });
+  test("只读期保留防刷，暂停签发且保留原链接，恢复后可重新核验", async () => {
+    let paused = true;
+    const { service, store } = makeService({ isWorkspaceReadOnly: async () => paused });
     const workspaceDb = "ws_case_a";
     const slug = "case-a";
     const minted = await service.mintToken({ workspaceDb, slug, rosterId: "creditor_roster:r1", createdBy: "user-1" });
@@ -295,9 +296,13 @@ describe("ClaimsPortalService", () => {
     await expect(service.openSession({ ...input, identityCode: "wrong" })).rejects.toMatchObject({ status: 401 });
     expect(store.tokens[0]?.failure_count).toBe(1);
     const before = structuredClone(store.tokens);
-    expect(await service.openSession({ ...input, identityCode: "ID-001" })).toMatchObject({ rosterId: "creditor_roster:r1" });
+    expect(await service.getTokenBootstrapStatus(input)).toMatchObject({ tokenStatus: "paused" });
+    await expect(service.openSession({ ...input, identityCode: "ID-001" })).rejects.toMatchObject({ status: 409, code: "workspace-read-only" });
     expect(store.tokens).toEqual(before);
     expect(store.submissions).toEqual([]);
+    paused = false;
+    expect(await service.getTokenBootstrapStatus(input)).toMatchObject({ tokenStatus: "active" });
+    expect(await service.openSession({ ...input, identityCode: "ID-001" })).toMatchObject({ rosterId: "creditor_roster:r1" });
   });
   test("签发和作废遇到结构化事务冲突返回可重试的中文 409", async () => {
     const { service, db, store } = makeService();

@@ -24,7 +24,7 @@ import { createCallerSession } from "../ai/caller-session";
 import { createWorkspaceScopeModule } from "../workspaces/workspace-scope";
 import type { SubmissionDraftInput } from "../claims-portal/validation";
 import { renderClaimRecordPdf } from "../claims-portal/record-pdf";
-import { MAX_ATTACHMENT_BYTES, OPEN_FAILURE_MESSAGE } from "../claims-portal/constants";
+import { FILING_PAUSED, MAX_ATTACHMENT_BYTES, OPEN_FAILURE_MESSAGE } from "../claims-portal/constants";
 import { closeSurrealBounded } from "../db/surreal-close";
 
 export type ClaimsPortalRouteOptions = {
@@ -254,7 +254,14 @@ export function createClaimsPortalRoutes(
 
   async function writableCreditor(c: Context<AppBindings, "/api/claims-portal/:slug/:token">) {
     const creditor = await authenticatedCreditor(c);
-    await options.assertWorkspaceWritable?.(creditor.workspaceDb);
+    try {
+      await options.assertWorkspaceWritable?.(creditor.workspaceDb);
+    } catch (error) {
+      if (error instanceof HttpError && error.code === "workspace-read-only") {
+        throw new HttpError(409, error.code, FILING_PAUSED);
+      }
+      throw error;
+    }
     return creditor;
   }
 

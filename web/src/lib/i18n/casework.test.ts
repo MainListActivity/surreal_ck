@@ -58,6 +58,9 @@ describe("免登录债权人门户", () => {
     expect(claimsPortalErrorText("en", error)).toContain("verification session has expired");
     expect(claimsPortalErrorText("en", { status: 500, message: "内部异常" })).toBe("Request failed (500). Try again.");
     expect(claimsPortalErrorText("en", { status: 429 })).toBe("Too many requests. Please try again later.");
+    const paused = { ok: true, tokenStatus: "paused", message: "private" } as const;
+    expect(inactiveLinkText("en", paused)).toContain("paused");
+    expect(inactiveLinkText("zh", paused)).toBe("该填报已暂停，请联系管理人");
     expect(inactiveLinkText("en", { ok: true, tokenStatus: "revoked", message: "已作废" })).toContain("revoked");
     expect(claimLabels.en.progress[publicScheduleStage({ stage: "final", stageLabel: "已确认" })]).toBe("Confirmed");
     expect(publicScheduleStage({ stageLabel: "已确认" })).toBe("final");

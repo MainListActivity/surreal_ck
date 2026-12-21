@@ -1,6 +1,7 @@
 export const workspaceZh = {
   switchWorkspace: "切换工作区",
-  hostedReadOnly: "托管订阅已失效。已保存的数据仍可查看，暂不能修改。管理员可从工作区设置导出业务数据，或核对续费方式。",
+  hostedReadOnly: "试用或订阅已到期，工作区暂时只读。仍可查看数据，管理员可在工作区设置中导出业务数据。",
+  upgradeOrRenew: "升级或续费",
   writeStatusChecking: "正在确认工作区写入权限，暂时只能查看和导出数据。",
   databaseReconnecting: "数据库连接中断，正在自动重连。当前数据可能已过期，暂时无法保存。",
   databaseDisconnected: "数据库会话已断开，当前数据可能已过期。请重新登录。",

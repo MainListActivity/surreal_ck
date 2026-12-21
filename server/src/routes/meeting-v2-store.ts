@@ -43,7 +43,8 @@ export class SurrealMeetingStore implements MeetingStore {
   }
 
   async write(database: string, id: string, revision: number | null, state: MeetingRoomState): Promise<boolean> {
-    await this.config.checkWritable?.(database);
+    // Existing rooms persist participant leases. Creation always carries a null revision.
+    await this.config.checkWritable?.(database, revision === null ? undefined : "ongoing-meeting");
     const params = {
       id: new RecordId("meeting_v2_room", id),
       state,

@@ -1,3 +1,4 @@
+import type { AssertWorkspaceWritable } from "../workspaces/workspace-write-access";
 import { PUBLIC_ACTION, ROSTER_VERIFY_MAX_BYTES, ROSTER_VERIFY_PATH } from "@surreal-ck/shared/public-entry";
 import { publicClientIp, publicProtection } from "../public-entry/protection";
 import { createHash } from "node:crypto";
@@ -69,7 +70,7 @@ const moderationBody = z.discriminatedUnion("action", [
 ]);
 
 type Options = {
-  assertWorkspaceWritable?: (database: string) => Promise<void>;
+  assertWorkspaceWritable?: AssertWorkspaceWritable;
   workspaceScope: Pick<WorkspaceScopeModule, "hasCurrentAdminScope">;
   openCallerSession?: typeof createCallerSession;
   protection?: typeof publicProtection;
@@ -200,7 +201,8 @@ export function createMeetingRosterRoutes(options: Options) {
     }
     service.assertEnabled();
     if (c.req.method !== "GET" && !c.req.path.endsWith("/stream-token") && !c.req.path.endsWith("/grant")) {
-      await options.assertWorkspaceWritable?.(db);
+      const ending = c.req.method === "POST" && c.req.path.endsWith("/end");
+      await options.assertWorkspaceWritable?.(db, ending ? "ongoing-meeting" : undefined);
     }
     dbs.set(c.req.raw, db);
     await next();

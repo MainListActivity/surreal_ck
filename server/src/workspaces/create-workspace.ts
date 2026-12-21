@@ -1,3 +1,4 @@
+import { workspaceWriteStateProjectionSql } from "./workspace-write-access";
 import { withProvisioningGate } from "./provisioning-write-gate";
 import { compensateWithLedgerRecovery } from "./provisioning-ledger";
 import { backupActive } from "./backup-activity";
@@ -1071,6 +1072,7 @@ function createSurrealControlPlane(
           IF $activateTrial {
             UPDATE $trialClaim SET state = "active", lease = NONE, lease_until = NONE;
           };
+          ${trial && input.stage === "completed" && input.status === "active" ? workspaceWriteStateProjectionSql("$workspace") : ""}
           COMMIT;
         `,
         {

@@ -46,6 +46,7 @@ import {
   FAIL_WINDOW_MS,
   LOCK_MS,
   MAX_ATTACHMENT_BYTES,
+  FILING_PAUSED,
   OPEN_FAILURE_MESSAGE,
   SESSION_TTL_MS,
 } from "./constants";
@@ -615,6 +616,9 @@ export class ClaimsPortalService {
       const tokenStatus = await inactiveTokenStatus(db, token);
       return { ok: true, tokenStatus, message: tokenStatusMessages[tokenStatus] };
     }
+    if (await this.isWorkspaceReadOnly(workspace.dbName)) {
+      return { ok: true, tokenStatus: "paused", message: FILING_PAUSED };
+    }
     const [caseRow, announcement] = await Promise.all([readCase(db), readFilingAnnouncement(db)]);
     const caseName = caseRow?.case_name || announcement?.case_name;
     const effectiveFilingDeadline = caseRow?.filing_deadline ?? announcement?.filing_deadline ?? null;
@@ -685,9 +689,10 @@ export class ClaimsPortalService {
       throw new HttpError(401, "claims-open-failed", OPEN_FAILURE_MESSAGE);
     }
 
-    if (!await this.isWorkspaceReadOnly(input.workspaceDb)) {
-      await this.initializeOpenSession(db, tokenId, rosterId, identityCode, now);
+    if (await this.isWorkspaceReadOnly(input.workspaceDb)) {
+      throw new HttpError(409, "workspace-read-only", FILING_PAUSED);
     }
+    await this.initializeOpenSession(db, tokenId, rosterId, identityCode, now);
 
     const exp = now + SESSION_TTL_MS;
     const sessionToken = encodePortalSession({
