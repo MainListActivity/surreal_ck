@@ -88,7 +88,7 @@ export const SUPPLEMENT_FEE_STATUS_LABELS = { unpaid: "未缴", waived: "免收"
 export type SupplementFeeStatus = keyof typeof SUPPLEMENT_FEE_STATUS_LABELS;
 
 export type ClaimPortalTokenStatus =
-  | { ok: true; tokenStatus: "invalid" | "revoked" | "transferred"; message: string }
+  | { ok: true; tokenStatus: "invalid" | "revoked" | "transferred" | "paused"; message: string }
   | {
       ok: true;
       tokenStatus: "active";

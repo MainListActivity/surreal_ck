@@ -10,6 +10,7 @@ export type ClaimsPortalHttpError = { status: number; code?: string; message?: s
 type InactiveStatus = Extract<ClaimPortalTokenStatus, { message: string }>;
 
 export function inactiveLinkText(language: Locale, status: InactiveStatus): string {
+  if (status.tokenStatus === "paused") return (language === "zh" ? claimsPortalZh : claimsPortalEn).linkPaused;
   if (language === "zh") return status.message;
   if (status.tokenStatus === "transferred") return claimsPortalEn.linkTransferred;
   return status.tokenStatus === "revoked" ? claimsPortalEn.linkRevoked : claimsPortalEn.linkInvalid;

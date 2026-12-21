@@ -140,6 +140,7 @@ export const claimsPortalEn = {
   turnstileError: "Security verification failed. Select Retry to try again.",
   interestInvalid: "Enter valid interest dates and annual rates. Rate segments must cover the entire period without gaps.",
   linkInvalid: "This individual filing link is invalid. Check the full link sent by the administrator.",
+  linkPaused: "This filing is paused. Please contact the case administrator.",
   linkRevoked: "This filing link has been revoked or replaced. Use the most recently issued link.",
   linkTransferred: "This filing link was revoked after a claim transfer. Use the new link issued to the assignee.",
   principalLabel: (unit: string) => `Principal (${unit}. Enter 0 or leave blank for interest-only or penalty-only claims)`,

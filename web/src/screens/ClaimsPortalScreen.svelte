@@ -427,7 +427,7 @@
 
   function applyTokenStatus(next: ClaimPortalTokenStatus) {
     if (next.tokenStatus !== "active") {
-      clearTabDrafts();
+      if (next.tokenStatus !== "paused") clearTabDrafts();
       forgetSession();
       savedSnapshot = null;
       phase = "open";
@@ -459,6 +459,10 @@
     const body = await response.json().catch(() => null) as { error?: { message?: string; code?: string } } | null;
     if (pageRequest.signal.aborted) return null;
     const { code, message } = body?.error ?? {};
+    if (code === "workspace-read-only") {
+      applyTokenStatus({ ok: true, tokenStatus: "paused", message: portalCopy.linkPaused });
+      return null;
+    }
     if (code === "claims-session-invalid") {
       forgetSession();
       sessionRejected = true;
@@ -920,6 +924,9 @@
     {#if inactiveStatus}
       <section class="warning" role="alert" lang={localeTag(language)}>
         <strong>{inactiveLinkText(language, inactiveStatus)}</strong>
+        {#if inactiveStatus.tokenStatus === "paused"}
+          <button type="button" class="secondary" onclick={() => void refreshStatus()}>{portalCopy.retrySessionRecovery}</button>
+        {/if}
       </section>
     {:else if (checkingStatus && !earlyEntry) || (sessionToken && busy)}
       <p role="status">{portalCopy.checkingLink}</p>

@@ -1,6 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { workspaceWriteStateProjectionSql } from "../workspaces/workspace-write-access";
 import { env } from "../env";
 import { getRootConnection } from "./root-connection";
 
@@ -87,6 +88,20 @@ export async function ensureSystemSchema(
   for (const migration of pendingMigrations) {
     const sql = await readFile(migration.path, "utf8");
     await db.query(sql);
+    if (migration.name === "100-trial-write-state.surql") {
+      // Recompute each deadline inside its own transaction before checkpointing.
+      const result = await db.query(`
+        SELECT VALUE id FROM workspace WHERE status INSIDE ["active", "archived"]
+          AND id NOT IN (SELECT VALUE workspace FROM quota_subscription_item WHERE fn::is_hosted_workspace_item(id))
+          AND id IN (SELECT VALUE workspace FROM quota_subscription_item WHERE subscription.source = "manual"
+            AND (subscription.trial_end != NONE OR product_plan_revision.plan.plan_key = "pro_trial"
+              OR plan_revision.template_kind = "trial"));
+      `);
+      if (!Array.isArray(result) || !Array.isArray(result[0])) throw new Error("Invalid trial projection targets");
+      for (const workspace of result[0]) {
+        await db.query(`BEGIN; ${workspaceWriteStateProjectionSql("$workspace")} COMMIT;`, { workspace });
+      }
+    }
     await db.query(
       "UPSERT _system_schema_version:current CONTENT { version: $version, applied_at: time::now() };",
       { version: migration.version },

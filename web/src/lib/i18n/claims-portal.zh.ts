@@ -138,6 +138,7 @@ export const claimsPortalZh = {
   turnstileError: "安全验证未通过，请点击“重试”",
   interestInvalid: "请填写有效的年利率和计息日期。分段计息时，各段须连续并覆盖整个计息区间",
   linkInvalid: "该专属申报链接无效，请核对管理人发送的完整链接",
+  linkPaused: "该填报已暂停，请联系管理人",
   linkRevoked: "该专属申报链接已作废或已被新链接替换，请使用最新签发的专属链接",
   linkTransferred: "该专属申报链接已因债权转让作废，请使用管理人向受让人签发的新专属链接办理",
   principalLabel: (unit: string) => `本金（${unit}，纯利息或违约金项可填 0 或留空）`,

@@ -1,5 +1,7 @@
 import { MAX_CLAIM_ATTACHMENT_BYTES } from "@surreal-ck/shared/claims-portal";
 
+export const FILING_PAUSED = "该填报已暂停，请联系管理人";
+
 /** 同一令牌失败计数窗口（15 分钟）。 */
 export const FAIL_WINDOW_MS = 15 * 60 * 1000;
 

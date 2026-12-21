@@ -1023,7 +1023,9 @@ describe("workspace provisioning against local SurrealDB", () => {
     const creator = createWorkspaceCreator({ getDbSession, namespace, generateId: () => "positive001",
       nativeQuotaClient: new SurrealNativeQuotaClient(systemDb), loadTemplatePackScripts: async () => [],
       loadTemplateScripts: async () => [{ version: 1, name: "test-ai-tables", sql: await readFile(new URL("../../../shared/sql/workspace-template/035-ai-allowance.surql", import.meta.url), "utf8") },
-        { version: 2, name: "test-upgrade-tables", sql: await readFile(new URL("../../../shared/sql/workspace-template/042-ai-plan-upgrade-proration.surql", import.meta.url), "utf8") }],
+        { version: 2, name: "test-upgrade-tables", sql: await readFile(new URL("../../../shared/sql/workspace-template/042-ai-plan-upgrade-proration.surql", import.meta.url), "utf8") },
+        { version: 3, name: "test-write-state", sql: (await readFile(new URL("../../../shared/sql/workspace-template/092-hosted-workspace-read-only.surql",
+          import.meta.url), "utf8")).split("DEFINE FUNCTION")[0]! }],
       idpTokenScopeAdapter: { async updateUserScope() { return { accessToken: "local-scope-fixture", expiresIn: 3600 }; } }, deliverTrial: deliver,
     });
     const service = new ProTrialService(store, creator);
@@ -1101,6 +1103,8 @@ describe("workspace provisioning against local SurrealDB", () => {
     expect(active.state).toBe("active");
     const consumedEligibility = await readEligibility();
     const workspace = (await productStore.workspaceBySlug(input.slug))!;
+    expect(await workspaceDb.query("SELECT hosted, writable_until FROM ONLY workspace_write_state:current;"))
+      .toEqual([{ hosted: true, writable_until: new DateTime(new Date(active.endsAt)) }]);
     expect(consumedEligibility[0]).toHaveLength(1);
     expect(consumedEligibility[0][0]).toMatchObject({
       id: initialEligibility[0][0]?.id, enabled: false, reason: "local fixture", approved_by: "test",

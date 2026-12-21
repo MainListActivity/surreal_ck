@@ -1,3 +1,4 @@
+import { isWorkspaceReadOnly, workspaceWriteStateProjectionSql } from "../workspaces/workspace-write-access";
 import { formatVoterStandingZh, type VoterStanding } from "@surreal-ck/shared/roster-meeting-voting";
 import { expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
@@ -65,7 +66,7 @@ type ForkFixture = {
 async function seedWorkspaceScope(system: SurrealSession) {
   for (const file of ["001-init.surql", "004-quota-commercial-authority.surql", "005-quota-entitlement-reconciliation.surql",
     "009-workspace-provisioning-migration-gates.surql", "021-product-entitlement.surql",
-    "048-remote-test-subjects.surql", "072-hosted-workspace-write-state.surql"]) {
+    "048-remote-test-subjects.surql", "072-hosted-workspace-write-state.surql", "100-trial-write-state.surql"]) {
     await system.query(await readFile(new URL(`../../../shared/sql/system/${file}`, import.meta.url), "utf8")).collect();
   }
   await system.query(`
@@ -180,6 +181,30 @@ async function withFork(run: (fixture: ForkFixture) => Promise<void>, seedBefore
     jwks.stop(true);
   }
 }
+
+test.skipIf(!binary)("真实 fork：试用截止优先于较晚的资源截止，保留期只读且已有会议可收尾", () =>
+  withFork(async ({ root, rootSession }) => {
+    const system = await rootSession("_system");
+    await system.query(`
+      CREATE quota_subscription:s SET billing_account=billing_account:p, source="manual", status="trialing",
+        revision=1, correlation_id="fixture", trial_start=time::now()-6d, trial_end=time::now()+1h;
+      CREATE quota_subscription_item:i SET workspace=workspace:fixture, subscription=quota_subscription:s,
+        status="active", plan_revision=quota_plan_revision:p, effective_from=time::now()-6d,
+        effective_until=time::now()+1d, revision=1, correlation_id="fixture";
+    `).collect();
+    const project = () => system.query(`BEGIN; ${workspaceWriteStateProjectionSql("workspace:fixture")} COMMIT;`).collect();
+    await project();
+    expect(await root.query("RETURN fn::workspace_writes_allowed();").collect()).toEqual([true]);
+    expect(await isWorkspaceReadOnly(database, system)).toBeFalse();
+    await system.query("UPDATE quota_subscription:s SET trial_end=time::now()-1m;").collect();
+    await project();
+    expect(await root.query("RETURN fn::workspace_writes_allowed();").collect()).toEqual([false]);
+    expect(await isWorkspaceReadOnly(database, system)).toBeTrue();
+    expect(await isWorkspaceReadOnly(database, system, "ongoing-meeting")).toBeFalse();
+    await system.query("UPDATE quota_subscription:s SET trial_end=time::now()+1h;").collect();
+    await project();
+    expect(await root.query("RETURN fn::workspace_writes_allowed();").collect()).toEqual([true]);
+  }), 30_000);
 
 test.skipIf(!binary)("真实 fork：拒绝 Owner 手工绑定，保留存量，由系统会话绑定会议归档和债权预置表", () => withFork(async ({
   root, owner, login, rootSession, url, gateway, adminToken, verifyToken,
