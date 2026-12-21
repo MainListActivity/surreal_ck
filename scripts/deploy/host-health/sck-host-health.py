@@ -10,10 +10,11 @@
 阈值（env 可覆盖）：
   磁盘/inode：warn 85% / critical 92%（DISK_WARN_PCT / DISK_CRIT_PCT）
   单元 failed/inactive 即 critical；15 分钟重启 > 2 次 critical（RESTART_MAX）
+  接流数据库意外重启：一次变更即 warning（独立逐事件状态，不走 1 小时限流）
   TLS 余期 < 14 天 critical（TLS_WARN_DAYS）
   origin 5xx 比例 > 5%（HTTP_5XX_PCT）连续 2 个周期才告警
 
-detail 只放公司 ops_alert_safe_detail 白名单存活的键（count/threshold/environment），
+detail 只放公司 ops_alert_safe_detail 白名单存活的键，
 定位信息全部进 title（≤200 字符）。
 """
 
@@ -23,10 +24,12 @@ import argparse
 import importlib.machinery
 import importlib.util
 import json
+import os
 import re
 import socket
 import subprocess
 import sys
+import time
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -51,6 +54,17 @@ TLS_WARN_DAYS = 14
 HTTP_5XX_PCT = 5.0
 RESTART_WINDOW_MIN = 15
 RESTART_MAX = 2
+
+DB_UNITS = frozenset(("surrealdb.service", "surrealdb-bg@blue.service", "surrealdb-bg@green.service"))
+DB_RESTART_STATE = "db-restart-observation"
+# systemd v249's UNIT_PROCESS_EXIT and the private, root-written BG plan marker.
+DB_EXIT_MESSAGE_ID = "98e322203f7a4ed290d09fe03c09fe15"
+DB_PLAN_MESSAGE_ID = "f3c94c1d49cf46d9b979c4265e964e56"
+DB_PLAN_PENDING_US = 180_000_000
+DB_JOURNAL_FIELDS = (
+    "UNIT,MESSAGE_ID,MESSAGE,_UID,_PID,EXIT_CODE,EXIT_STATUS,"
+    "SCK_DB_PLAN_ID,SCK_DB_PLAN_PHASE,SCK_DB_PLAN_START,SCK_DB_PLAN_RESTARTS"
+)
 
 
 def read_env(path):
@@ -333,6 +347,230 @@ def collect_units(units, window_min=RESTART_WINDOW_MIN, run=subprocess.run):
     return reports
 
 
+
+def db_unit_from_manifest(units):
+    """The manifest follows traffic. Never guess a color or check a standby."""
+    candidates = DB_UNITS.intersection(units)
+    return next(iter(candidates)) if len(candidates) == 1 else None
+
+
+def db_uint(value):
+    return int(value) if isinstance(value, str) and re.fullmatch(r"[0-9]{1,19}", value) else None
+
+
+def db_start_time(value):
+    match = re.fullmatch(r"\w{3} (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) UTC", value or "")
+    if not match:
+        return None
+    try:
+        return datetime.strptime(match[1], "%Y-%m-%d %H:%M:%S").replace(
+            tzinfo=timezone.utc).isoformat().replace("+00:00", "Z")
+    except ValueError:
+        return None
+
+
+def collect_db_restart_snapshot(unit, run=subprocess.run, boot_path="/proc/sys/kernel/random/boot_id"):
+    """One systemctl snapshot. An inactive/failed unit remains covered by check_units."""
+    try:
+        boot = Path(boot_path).read_text(encoding="ascii").strip().replace("-", "")
+        result = run([
+            "systemctl", "show", "--no-pager", "--property=LoadState", "--property=ActiveState",
+            "--property=NRestarts", "--property=ExecMainStartTimestampMonotonic",
+            "--property=ExecMainStartTimestamp", unit,
+        ], capture_output=True, text=True, timeout=TIMEOUT_SECONDS, stdin=subprocess.DEVNULL,
+            env={**os.environ, "LC_ALL": "C", "TZ": "UTC"})
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0 or not re.fullmatch(r"[0-9a-f]{32}", boot):
+        return None
+    fields = dict(line.split("=", 1) for line in (result.stdout or "").splitlines() if "=" in line)
+    restarts = db_uint(fields.get("NRestarts"))
+    start = db_uint(fields.get("ExecMainStartTimestampMonotonic"))
+    if (fields.get("LoadState") != "loaded" or fields.get("ActiveState") != "active"
+            or restarts is None or not start):
+        return None
+    return {"unit": unit, "boot": boot, "start": start, "restarts": restarts,
+            "started_at": db_start_time(fields.get("ExecMainStartTimestamp"))}
+
+
+def collect_db_restart_journal(unit, boot):
+    """Read only systemd manager exits and root-written plan records for this unit and boot."""
+    return run_readonly([
+        "journalctl", "--no-pager", "--quiet", "-o", "json", "-n", "256",
+        f"--output-fields={DB_JOURNAL_FIELDS}", f"_BOOT_ID={boot}", f"UNIT={unit}",
+        f"MESSAGE_ID={DB_EXIT_MESSAGE_ID}", f"MESSAGE_ID={DB_PLAN_MESSAGE_ID}",
+    ])
+
+
+def db_restart_journal_entries(text, unit, boot):
+    result = []
+    for line in text.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("UNIT") != unit or row.get("_BOOT_ID") != boot:
+            continue
+        ts = db_uint(row.get("__MONOTONIC_TIMESTAMP"))
+        if ts is not None:
+            result.append((ts, row))
+    return sorted(result, key=lambda item: item[0])
+
+
+def db_handoff_from_manifest(value, unit):
+    """Boot/start/counter sampled before the switch; confirmed cutover time sampled after it."""
+    fields = (value or "").split("|")
+    if len(fields) != 5 or fields[0] != unit or not re.fullmatch(r"[0-9a-f]{32}", fields[1]):
+        return None
+    start, restarts, cutover = map(db_uint, fields[2:])
+    if not start or restarts is None or not cutover or start > cutover:
+        return None
+    return {"unit": unit, "boot": fields[1], "start": start, "restarts": restarts, "cutover": cutover}
+
+
+def db_restart_pair(sample):
+    return sample["start"], sample["restarts"]
+
+
+def db_start_plan_state(old, new, entries, now_mono):
+    """True = exact planned transitions; None = a matching short-lived intent has not settled."""
+    if old["boot"] != new["boot"]:
+        return False
+    point = db_restart_pair(old)
+    target = db_restart_pair(new)
+    intents = {}
+    for ts, row in entries:
+        if row.get("MESSAGE_ID") != DB_PLAN_MESSAGE_ID or row.get("_UID") != "0":
+            continue
+        plan = row.get("SCK_DB_PLAN_ID")
+        if not isinstance(plan, str) or not re.fullmatch(r"[0-9a-f-]{36}", plan):
+            continue
+        phase = row.get("SCK_DB_PLAN_PHASE")
+        start, count = db_uint(row.get("SCK_DB_PLAN_START")), db_uint(row.get("SCK_DB_PLAN_RESTARTS"))
+        if not start or count is None:
+            continue
+        if phase == "before":
+            intents[plan] = (ts, (start, count))
+        elif phase in ("after", "aborted"):
+            before = intents.pop(plan, None)
+            if (phase == "after" and before and before[1] == point and count == 0
+                    and point[0] < start <= target[0] and before[0] <= start <= ts):
+                point = start, count
+    if point == target:
+        return True
+    if target[0] > point[0] and target[1] == 0 and any(
+            old_pair == point and 0 <= now_mono - ts < DB_PLAN_PENDING_US
+            for ts, old_pair in intents.values()):
+        return None
+    return False
+
+
+def db_previous_exit(old, new, entries, since=None):
+    """Never use ExecMainStatus for the current process to describe the previous one."""
+    exits = []
+    for mono, row in entries:
+        if (row.get("MESSAGE_ID") != DB_EXIT_MESSAGE_ID or row.get("_PID") != "1"
+                or row.get("_UID") != "0" or mono < (since or old["start"])
+                or (new["boot"] == old["boot"] and mono > new["start"])):
+            continue
+        message = row.get("MESSAGE")
+        if not isinstance(message, str) or not message.split(": ", 1)[-1].startswith("Main process exited,"):
+            continue
+        kind = row.get("EXIT_CODE")
+        status = db_uint(row.get("EXIT_STATUS"))
+        wall_us = db_uint(row.get("__REALTIME_TIMESTAMP"))
+        if kind not in ("exited", "killed", "dumped") or status is None or status > 255 or wall_us is None:
+            continue
+        try:
+            at = datetime.fromtimestamp(wall_us / 1_000_000, timezone.utc).isoformat().replace("+00:00", "Z")
+        except (OverflowError, OSError, ValueError):
+            continue
+        exits.append((kind, status, at))
+    # A clean administrative stop can follow an earlier unexpected exit before the next sample.
+    for item in reversed(exits):
+        if item[0] != "exited" or item[1] != 0:
+            return item
+    return exits[-1] if exits else None
+
+
+def stage_db_restart_alert(pending, unit, old, new, rows, observed_at, delta, since):
+    same_boot = new["boot"] == old["boot"]
+    exit_proof = db_previous_exit(old, new, rows, since)
+    # For host reboot the absence of a prior exit is normal; never invent a code.
+    occurred_at = (exit_proof[2] if exit_proof else new.get("started_at")) or observed_at
+    noun = "退出时间" if exit_proof else ("启动时间" if new.get("started_at") else "检测时间")
+    # The pre-cutover counter also includes activity before the new color received traffic.
+    count = 1 if since is not None else max(delta, 1)
+    detail = {"count": count, "environment": "production"}
+    exit_text = "服务主进程退出码未取得"
+    if exit_proof:
+        kind, status, _ = exit_proof
+        exit_text = f"服务主进程退出码 {status}" if kind == "exited" else f"服务主进程退出信号 {status}（{kind}）"
+        if kind == "exited":
+            detail["exitCode"] = status
+        else:
+            detail["ExecMainStatus"] = str(status)
+    slug = unit.replace("@", "-")
+    key = f"host-health:db-restart:{slug}:{new['boot']}:{new['start']}:{new['restarts']}"
+    cause = "主机重启后已重新运行" if not same_boot else f"已重新运行，检测到重启 {count} 次"
+    pending.setdefault(key, {
+        "title": f"SurrealDB 接流单元 {slug} 意外重启（{cause}；{noun} {occurred_at}；{exit_text}）",
+        "detail": detail, "occurred_at": occurred_at,
+    })
+
+
+def check_db_restart(state, unit, snapshot, journal, send, observed_at, now_mono, handoff=None):
+    """Persist the baseline and pending notifications; independent events have no cooldown."""
+    track = state.entry(DB_RESTART_STATE)
+    previous = track.get("baseline")
+    pending = track.setdefault("pending", {})
+    state.data[DB_RESTART_STATE] = track
+    if snapshot is not None and snapshot.get("unit") == unit:
+        reference = previous
+        since = None
+        switched = not previous or previous["unit"] != unit
+        candidate_id = f"{handoff['boot']}:{handoff['cutover']}" if handoff else None
+        fresh_handoff = (
+            handoff and previous and handoff["boot"] == snapshot["boot"]
+            and handoff["cutover"] <= now_mono and candidate_id != track.get("handoff")
+            and (switched or handoff["cutover"] > track.get("seen_mono", 0))
+        )
+        if fresh_handoff:
+            since = handoff["cutover"]
+            # A new color starting before/at the routing confirmation is expected.
+            # A different process started after it is not hidden by the first poll.
+            reference = handoff if snapshot["start"] > since else None
+        elif switched:
+            reference = None
+            if previous:
+                print("[host-health] 新接流单元未取得可用的切流交接基线；仅从本次读数起判断", file=sys.stderr)
+
+        planned = False
+        if reference:
+            same_boot = snapshot["boot"] == reference["boot"]
+            delta = snapshot["restarts"] - reference["restarts"] if same_boot else 0
+            new_start = not same_boot or snapshot["start"] != reference["start"]
+            if delta > 0 or new_start:
+                boot = reference["boot"]
+                rows = db_restart_journal_entries(journal(unit, boot), unit, boot)
+                planned = db_start_plan_state(reference, snapshot, rows, now_mono) if delta <= 0 else False
+                if planned is False:
+                    stage_db_restart_alert(pending, unit, reference, snapshot, rows,
+                                           observed_at, delta, since)
+        if planned is not None:
+            # A counter reset without a process change simply establishes a new baseline.
+            track["baseline"] = snapshot
+            track["seen_mono"] = now_mono
+            if candidate_id:
+                track["handoff"] = candidate_id
+            state.save()
+
+    for key, alert in list(pending.items()):
+        if send(key, "warning", alert["title"], alert["detail"], alert["occurred_at"]):
+            del pending[key]
+            state.save()
+
+
 def parse_cert_days(not_after_text, now=None):
     """证书 notAfter 文本（Dec 31 23:59:59 2026 GMT）→ 剩余天数。"""
     now = now or datetime.now(timezone.utc)
@@ -434,6 +672,15 @@ def main(argv=None, *, collectors=None, now=None, opener=None, state_dir=None):
 
     check_disk(disk_text, emit, disk_warn, disk_crit)
     check_units(unit_reports, emit, restart_max)
+    db_unit = db_unit_from_manifest(units)
+    db_snapshot = collectors.get("db_restart", collect_db_restart_snapshot)(db_unit) if db_unit else None
+    check_db_restart(
+        state, db_unit, db_snapshot, collectors.get("db_restart_journal", collect_db_restart_journal),
+        lambda key, severity, title, detail, at: send_alert(
+            ops_module, ops_env, key, severity, title, detail, at, opener),
+        occurred_at, time.monotonic_ns() // 1000,
+        db_handoff_from_manifest(ops_env.get("HOST_HEALTH_DB_HANDOFF"), db_unit),
+    )
     check_tls(cert_days, state, emit, tls_days)
     check_http5xx(http_journal, state, emit, http_pct)
     state.save()

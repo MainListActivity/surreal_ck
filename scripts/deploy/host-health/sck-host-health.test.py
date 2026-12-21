@@ -3,11 +3,14 @@
 
 import importlib.machinery
 import importlib.util
+import json
+import subprocess
 import sys
 import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 MODULE_PATH = Path(__file__).with_name("sck-host-health.py")
 loader = importlib.machinery.SourceFileLoader("sck_host_health", str(MODULE_PATH))
@@ -331,6 +334,263 @@ class DedupTest(unittest.TestCase):
         self.assertEqual(h2.fake_ops.alerts, [])
 
 
+
+class DbRestartTest(unittest.TestCase):
+    blue = "surrealdb-bg@blue.service"
+    green = "surrealdb-bg@green.service"
+    boot = "a" * 32
+    at = "2026-12-21T07:31:15Z"
+    report_at = "2026-12-21T07:35:00Z"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "state.json"
+        self.sent, self.attempted, self.journal_requests = [], [], []
+        self.fail_send = False
+
+    def sample(self, start=100, count=0, unit=None, boot=None):
+        return {"unit": unit or self.blue, "boot": boot or self.boot, "start": start,
+                "restarts": count, "started_at": "2026-12-21T07:31:21Z"}
+
+    def exit_row(self, *, unit=None, boot=None, at=200, code="exited", status=133, pid="1", main=True):
+        unit = unit or self.blue
+        return {
+            "UNIT": unit, "_BOOT_ID": boot or self.boot, "_PID": pid, "_UID": "0",
+            "MESSAGE_ID": hh.DB_EXIT_MESSAGE_ID,
+            "MESSAGE": f"{unit}: {'Main' if main else 'Control'} process exited, code={code}, status={status}",
+            "EXIT_CODE": code, "EXIT_STATUS": str(status), "__MONOTONIC_TIMESTAMP": str(at),
+            "__REALTIME_TIMESTAMP": str(int(datetime.fromisoformat(self.at.replace("Z", "+00:00")).timestamp() * 1_000_000)),
+        }
+
+    def plan_row(self, phase, start, count, at):
+        return {
+            "UNIT": self.blue, "_BOOT_ID": self.boot, "_UID": "0",
+            "MESSAGE_ID": hh.DB_PLAN_MESSAGE_ID, "__MONOTONIC_TIMESTAMP": str(at),
+            "SCK_DB_PLAN_ID": "92b79930-77d9-4dfe-827b-236e236998c3", "SCK_DB_PLAN_PHASE": phase,
+            "SCK_DB_PLAN_START": str(start), "SCK_DB_PLAN_RESTARTS": str(count),
+        }
+
+    def poll(self, sample, rows=(), *, unit=None, mono=500, handoff=None):
+        def journal(queried_unit, boot):
+            self.journal_requests.append((queried_unit, boot))
+            return "\n".join(json.dumps(x) for x in rows)
+
+        def send(key, severity, title, detail, at):
+            self.attempted.append(key)
+            if self.fail_send:
+                return False
+            self.sent.append((key, severity, title, detail, at))
+            return True
+
+        hh.check_db_restart(hh.State(self.path), unit or self.blue, sample, journal,
+                            send, self.report_at, mono, handoff)
+
+    def test_old_check_misses_one_fast_recovery_new_check_alerts_once_with_exit(self):
+        self.assertEqual(Harness(units={self.blue: {"active": "active", "restarts": 1}}).run(), [])
+        self.poll(self.sample())
+        self.assertEqual(self.sent, [])
+        self.poll(self.sample(300, 1), [self.exit_row(), self.exit_row(status=99, at=220, main=False)])
+        self.poll(self.sample(300, 1), [self.exit_row()], mono=3_700_000_000)
+        self.assertEqual(len(self.sent), 1)
+        _, severity, title, detail, occurrence = self.sent[0]
+        self.assertEqual(severity, "warning")
+        self.assertEqual(detail["exitCode"], 133)
+        self.assertEqual(occurrence, self.at)
+        self.assertIn("服务主进程退出码 133", title)
+        self.assertNotIn("@", title)
+
+    def test_counter_only_and_unplanned_start_only_each_trigger(self):
+        self.poll(self.sample())
+        self.poll(self.sample(100, 1))
+        self.assertEqual(len(self.sent), 1)
+        self.poll(self.sample(400, 1), [self.exit_row(status=9, code="killed", at=350)])
+        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(self.sent[1][3]["ExecMainStatus"], "9")
+        self.assertNotIn("exitCode", self.sent[1][3])
+        self.assertNotEqual(self.sent[0][0], self.sent[1][0])
+
+    def test_no_data_counter_reset_and_host_reboot_not_fabricated_exit(self):
+        self.poll(self.sample(300, 6))
+        self.poll(self.sample(300, 0))
+        self.poll(None)
+        self.assertEqual(self.sent, [])
+        self.poll(self.sample(100, 0, boot="b" * 32))
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("主机重启后", self.sent[0][2])
+        self.assertNotIn("exitCode", self.sent[0][3])
+        self.assertEqual(self.journal_requests, [(self.blue, self.boot)])
+
+    def test_without_valid_pid1_main_exit_no_invented_code(self):
+        self.poll(self.sample())
+        self.poll(self.sample(300, 1), [
+            self.exit_row(unit=self.green), self.exit_row(boot="b" * 32), self.exit_row(pid="149"),
+            self.exit_row(main=False), self.exit_row(at=90), self.exit_row(at=400),
+        ])
+        self.assertEqual(len(self.sent), 1)
+        self.assertNotIn("exitCode", self.sent[0][3])
+        self.assertIn("退出码未取得", self.sent[0][2])
+        self.assertEqual(self.sent[0][4], self.sample()["started_at"])
+
+    def test_manifest_selects_unique_db_and_color_switch_or_return_does_not_alert(self):
+        self.assertEqual(hh.db_unit_from_manifest(["caddy.service", self.green]), self.green)
+        self.assertEqual(hh.db_unit_from_manifest(["surrealdb.service"]), "surrealdb.service")
+        self.assertIsNone(hh.db_unit_from_manifest([self.blue, self.green]))
+        self.poll(self.sample())
+        self.poll(self.sample(550, 3, unit=self.green), unit=self.green)
+        self.poll(self.sample(650, 8), unit=self.blue)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.journal_requests, [])
+
+    def test_first_poll_after_handoff_alerts_on_real_restart_after_route_confirmation(self):
+        self.poll(self.sample(), mono=250)
+        handoff = hh.db_handoff_from_manifest(f"{self.green}|{self.boot}|350|0|400", self.green)
+        sample = self.sample(470, 1, unit=self.green)
+        self.poll(sample, [self.exit_row(unit=self.green, at=420)], unit=self.green, handoff=handoff)
+        self.poll(sample, unit=self.green, handoff=handoff, mono=600)
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.sent[0][3]["exitCode"], 133)
+
+    def test_handoff_ignores_pre_cutover_start_and_bad_or_old_metadata(self):
+        self.poll(self.sample(), mono=250)
+        self.assertIsNone(hh.db_handoff_from_manifest(f"{self.green}|{self.boot}|450|0|400", self.green))
+        h = hh.db_handoff_from_manifest(f"{self.green}|{self.boot}|350|0|400", self.green)
+        self.poll(self.sample(395, 1, unit=self.green), unit=self.green, handoff=h)
+        self.assertEqual(self.sent, [])
+        self.poll(self.sample(600, 2, unit=self.green), unit=self.green, mono=700, handoff=h)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_precise_same_color_plan_and_pending_during_restart_do_not_alert(self):
+        before = self.plan_row("before", 100, 3, 150)
+        after = self.plan_row("after", 200, 0, 220)
+        self.poll(self.sample(100, 3))
+        post = self.sample(200, 0)
+        self.poll(post, [before], mono=210)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(hh.State(self.path).entry(hh.DB_RESTART_STATE)["baseline"]["start"], 100)
+        self.poll(post, [before, after], mono=250)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(hh.State(self.path).entry(hh.DB_RESTART_STATE)["baseline"]["start"], 200)
+        self.poll(self.sample(300, 1), [before, after, self.exit_row(at=260)], mono=350)
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.sent[0][3]["exitCode"], 133)
+
+    def test_genuine_restart_before_plan_not_hidden_and_untrusted_plan_expires(self):
+        before = self.plan_row("before", 160, 1, 182)
+        after = self.plan_row("after", 250, 0, 270)
+        self.poll(self.sample())
+        self.poll(self.sample(250, 0), [before, after, self.exit_row(at=140)])
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.sent[0][3]["exitCode"], 133)
+        intent = self.plan_row("before", 250, 0, 320)
+        fake = {**self.plan_row("after", 400, 0, 430), "_UID": "1234"}
+        self.poll(self.sample(400, 0), [intent, fake], mono=hh.DB_PLAN_PENDING_US + 321)
+        self.assertEqual(len(self.sent), 2)
+
+    def test_delivery_failure_keeps_event_across_switch_and_retries_same_key(self):
+        self.poll(self.sample())
+        self.fail_send = True
+        self.poll(self.sample(300, 1), [self.exit_row()])
+        self.assertEqual(self.sent, [])
+        self.fail_send = False
+        self.poll(self.sample(400, 0, unit=self.green), unit=self.green)
+        self.poll(self.sample(400, 0, unit=self.green), unit=self.green)
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.attempted, [self.sent[0][0], self.sent[0][0]])
+
+    def test_systemctl_snapshot_uses_read_only_fields_and_missing_data_is_not_a_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            boot_id = Path(tmp) / "boot"
+            boot_id.write_text(self.boot, encoding="ascii")
+            output = ("LoadState=loaded\nActiveState=active\nNRestarts=6\n"
+                      "ExecMainStartTimestampMonotonic=1234\nExecMainStartTimestamp=Mon 2026-12-21 07:31:21 UTC\n")
+            def run(cmd, **kwargs):
+                self.assertEqual(cmd[:2], ["systemctl", "show"])
+                self.assertIn("--property=NRestarts", cmd)
+                self.assertEqual(cmd[-1], self.blue)
+                self.assertEqual(kwargs["env"]["TZ"], "UTC")
+                return SimpleNamespace(returncode=0, stdout=output)
+            self.assertEqual(hh.collect_db_restart_snapshot(self.blue, run, boot_id), self.sample(1234, 6))
+            for rc, body in ((1, output), (0, ""), (0, output.replace("active\n", "activating\n")),
+                             (0, output.replace("NRestarts=6", "NRestarts=x"))):
+                self.assertIsNone(hh.collect_db_restart_snapshot(
+                    self.blue, lambda *a, **kw: SimpleNamespace(returncode=rc, stdout=body), boot_id))
+
+
+class BgRestartMarkerTest(unittest.TestCase):
+    @staticmethod
+    def library():
+        path = MODULE_PATH.parent.parent / "surrealdb-bg-update.sh"
+        return path.read_text(encoding="utf-8").split('case "$' + '{1:-}" in', 1)[0]
+
+    def test_script_writes_before_and_after_only_manual_restart(self):
+        shell = r'''
+marker_dir=$1
+mode=$2
+timeout() {
+  shift
+  case $1 in
+    systemctl)
+      shift
+      if [[ $1 != show ]]; then return 31; fi
+      if [[ -e $marker_dir/restarted ]]; then
+        printf 'ExecMainStartTimestampMonotonic=200\nNRestarts=%s\n' "$mode"
+      else
+        printf 'ExecMainStartTimestampMonotonic=100\nNRestarts=2\n'
+      fi
+      ;;
+    logger) cat >> "$marker_dir/journal" ;;
+    *) return 32 ;;
+  esac
+}
+systemctl() {
+  if [[ $1 != restart || $2 != surrealdb-bg@blue.service ]]; then return 33; fi
+  grep -q '^SCK_DB_PLAN_PHASE=before$' "$marker_dir/journal" || return 34
+  touch "$marker_dir/restarted"
+}
+host_health_restart_db_unit surrealdb-bg@blue.service
+'''
+        for counter, phase in (("0", "after"), ("1", "aborted")):
+            with self.subTest(counter=counter), tempfile.TemporaryDirectory() as tmp:
+                p = subprocess.run(["bash", "-s", "--", tmp, counter], input=self.library() + shell,
+                                   cwd=tmp, text=True, capture_output=True, timeout=5)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                contents = (Path(tmp) / "journal").read_text(encoding="utf-8")
+                self.assertIn(f"MESSAGE_ID={hh.DB_PLAN_MESSAGE_ID}", contents)
+                self.assertIn(f"SCK_DB_PLAN_PHASE={phase}", contents)
+                self.assertEqual(contents.count("UNIT=surrealdb-bg@blue.service"), 2)
+                if phase == "after":
+                    self.assertIn("SCK_DB_PLAN_START=200\nSCK_DB_PLAN_RESTARTS=0", contents)
+                else:
+                    self.assertNotIn("SCK_DB_PLAN_PHASE=after", contents)
+
+    def test_script_replaces_manifest_and_handoff_in_one_write(self):
+        shell = r'''
+STATE=$1
+HOST_HEALTH_ENV_FILE="$1/manifest"
+host_health_write_env() {
+  printf 'write\n' >> "$STATE/writes"
+  cp "$1" "$HOST_HEALTH_ENV_FILE"
+}
+host_health_track green '100 2' 500
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "manifest"
+            manifest.write_text("SAMPLE=keep\nHOST_HEALTH_UNITS=surrealdb-bg@blue.service\n"
+                                "HOST_HEALTH_DB_HANDOFF=stale\n", encoding="utf-8")
+            p = subprocess.run(["bash", "-s", "--", tmp], input=self.library() + shell,
+                               cwd=tmp, text=True, capture_output=True, timeout=5)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            data = hh.read_env(manifest)
+            self.assertEqual(data["SAMPLE"], "keep")
+            self.assertIn("surrealdb-bg@green.service", data["HOST_HEALTH_UNITS"])
+            self.assertNotIn("surrealdb-bg@blue.service", data["HOST_HEALTH_UNITS"])
+            handoff = hh.db_handoff_from_manifest(data["HOST_HEALTH_DB_HANDOFF"], "surrealdb-bg@green.service")
+            self.assertIsNotNone(handoff)
+            self.assertEqual((handoff["start"], handoff["restarts"], handoff["cutover"]), (100, 2, 500))
+            self.assertEqual((Path(tmp) / "writes").read_text(encoding="utf-8"), "write\n")
+
+
 class MainFlowTest(unittest.TestCase):
     def test_main_with_injected_collectors(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -341,6 +601,7 @@ class MainFlowTest(unittest.TestCase):
                 "units": lambda: units,
                 "tls": lambda: {},
                 "http": lambda: HTTP_CLEAN,
+                "db_restart": lambda _unit: None,
             }
             rc = hh.main(["--state-dir", tmp, "--ops-env-file", "/nonexistent",
                           "--ops-alert-bin", str(Path(__file__).parent.parent / "ops-alert" / "sck-ops-alert.py")],
