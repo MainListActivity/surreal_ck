@@ -220,6 +220,10 @@ jobs:
           QA_PORTAL_PASSWORD: ${{ inputs.item == 'claims-portal-full' && secrets.QA_PORTAL_PASSWORD || '' }}
           QA_TRIAL_PORTAL_EMAIL: ${{ inputs.item == 'trial-scope-1220' && secrets.QA_TRIAL_PORTAL_EMAIL || '' }}
           QA_TRIAL_PORTAL_PASSWORD: ${{ inputs.item == 'trial-scope-1220' && secrets.QA_TRIAL_PORTAL_PASSWORD || '' }}
+          QA_WORKBOOK_TRASH_ADMIN_EMAIL: ${{ inputs.item == 'workbook-trash-prod' && secrets.QA_WORKBOOK_TRASH_ADMIN_EMAIL || '' }}
+          QA_WORKBOOK_TRASH_ADMIN_PASSWORD: ${{ inputs.item == 'workbook-trash-prod' && secrets.QA_WORKBOOK_TRASH_ADMIN_PASSWORD || '' }}
+          QA_WORKBOOK_TRASH_MEMBER_EMAIL: ${{ inputs.item == 'workbook-trash-prod' && secrets.QA_WORKBOOK_TRASH_MEMBER_EMAIL || '' }}
+          QA_WORKBOOK_TRASH_MEMBER_PASSWORD: ${{ inputs.item == 'workbook-trash-prod' && secrets.QA_WORKBOOK_TRASH_MEMBER_PASSWORD || '' }}
           SCRUB_DRILL_INJECT: ${{ (inputs.scrub_fail_drill == true) && '1' || '0' }}
         run: python3 scripts/synth/post-login-monitor.py --stage-verify artifact-staging
       - name: Guard claims portal artifacts
