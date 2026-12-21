@@ -899,6 +899,16 @@ export class SurrealQuotaLifecycleStore implements QuotaLifecycleStore {
     );
     const claimed = lastRecord(result);
     if (!claimed) return undefined;
+    // Temporary evidence for worker-liveness repetition: capture the exact
+    // claim boundary before the follow-up intent read can fail.
+    console.info("[LIVENESS_CLAIM]", JSON.stringify({
+      loop: "operator-intents",
+      claimedAt: new Date().toISOString(),
+      workerId: input.workerId,
+      attemptCount: claimed.attempt_count,
+      state: claimed.state,
+      intentState: claimed.id,
+    }));
     const intent = requiredRecordId(claimed.intent, "operator intent");
     const intentResult = await this.db.query(
       "SELECT * FROM ONLY $intent;",
