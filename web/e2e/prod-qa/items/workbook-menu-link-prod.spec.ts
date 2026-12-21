@@ -180,7 +180,7 @@ async function assertEditorMenu(page: Page, roleLabel: string): Promise<void> {
     labels.filter((label) => NOOP_MENU_RE.test(label)),
     `${roleLabel}: 编辑器菜单存在无效项`,
   ).toEqual([]);
-  await page.keyboard.press("Escape");
+  await trigger.click({ timeout: 10_000 });
   await expect(menu).toHaveCount(0, { timeout: 5_000 });
 }
 
