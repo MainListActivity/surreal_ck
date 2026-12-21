@@ -10,6 +10,12 @@ import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { MAX_V4_REVISION_KEY } from "../db/quota-plan-rules";
 import { authorizeSandboxSubscriptionChange } from "./paddle-subscription-change-scope";
 import { sandboxChangeConfigured } from "./paddle-subscription-change";
+import {
+  changeAttemptParams,
+  immediateChangeInFlight,
+  immediateChangePendingError,
+  rejectIfImmediateChangeInFlight,
+} from "./paddle-subscription-change-attempt";
 import { sandboxChangeRequest } from "./paddle-subscription-change-plan";
 import {
   createSandboxSubscriptionClient,
@@ -142,10 +148,20 @@ export async function schedulePaddlePeriodEndChange(
   pending: Omit<Pending, "id" | "state" | "attempts">,
 ) {
   const id = changeId(pending.subscription_id);
+  const immediateScope = changeAttemptParams({
+    subId: pending.subscription_id,
+    workspace: pending.workspace,
+    subject: pending.subject,
+    customerId: pending.customer_id,
+  });
   let result;
   try {
     result = await retryAtomicConflict(() => db.query<[boolean]>(`
       BEGIN TRANSACTION;
+      -- Track the attempt record (including absence) in this transaction; the
+      -- dispatch claim checks this booking record with the same guarantee.
+      ${immediateChangeInFlight(true)}
+      IF $immediateInFlight { THROW "paddle-change-immediate-pending"; };
       LET $old = SELECT * FROM ONLY $id;
       IF $old != NONE AND ($old.workspace != $workspace OR $old.subject != $subject OR $old.customer_id != $customer_id) {
         THROW "paddle-period-end-change-conflict";
@@ -198,8 +214,9 @@ export async function schedulePaddlePeriodEndChange(
       } RETURN NONE;
       COMMIT TRANSACTION;
       RETURN true;
-    `, { id, ...pending, workspace: pending.workspace, subject: pending.subject, customer_id: pending.customer_id }), undefined, 3);
+    `, { ...immediateScope, ...pending, id }), undefined, 3);
   } catch (error) {
+    if (String(error).includes("paddle-change-immediate-pending")) throw immediateChangePendingError();
     if (String(error).includes("paddle-period-end-change-conflict")) return false;
     throw error;
   }
@@ -240,21 +257,6 @@ async function countActiveMembers(system: System, workspace: RecordId) {
   if (!Number.isSafeInteger(count) || count < 0) throw new HttpError(503, "paddle-change-members-unavailable", "暂时无法核对当前席位使用情况。");
   return count;
 }
-
-async function rejectIfImmediateChangeInFlight(system: System, scope: {
-  subscriptionId: string; workspace: RecordId; subject: string; customerId: string;
-}) {
-  // Immediate and period-end changes share one subscription-level provider
-  // state. Do not let a caller/subject filter hide an in-flight immediate
-  // attempt belonging to the same subscription.
-  const [row] = await system.query<[{ state?: string } | undefined]>(
-    `SELECT state FROM ONLY $id
-      WHERE state INSIDE ["dispatching", "accepted", "unknown"];`,
-    { id: new RecordId("paddle_sandbox_change_attempt", scope.subscriptionId) },
-  ).collect();
-  if (row) throw new HttpError(409, "paddle-change-immediate-pending", "立即套餐或席位变更正在核对，请先完成或等待结果。");
-}
-
 
 export function createPaddlePeriodEndChanges({
   config = env, getDb = getRootDatabaseSession, fetcher, now = () => new Date(),
@@ -301,7 +303,7 @@ export function createPaddlePeriodEndChanges({
     async schedule(slug: string, user: SessionUser, input: z.infer<typeof periodEndChangeRequest>, signal: AbortSignal) {
       const { ctx, provider } = await authorize(slug, user, signal);
       await rejectIfImmediateChangeInFlight(ctx.system, {
-        subscriptionId: ctx.subId, workspace: ctx.workspace, subject: user.subject, customerId: ctx.customerId,
+        subId: ctx.subId, workspace: ctx.workspace, subject: user.subject, customerId: ctx.customerId,
       });
       const current = await client.read(provider);
       const currentDb = await getDb("_system");

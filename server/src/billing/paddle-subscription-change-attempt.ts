@@ -1,4 +1,5 @@
 import { DateTime, RecordId, type SurrealSession } from "surrealdb";
+import { HttpError } from "../http-error";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import type { ApplyOutcome } from "./paddle-subscription-preview";
 
@@ -28,9 +29,10 @@ export type ChangeAttempt = {
 
 export type ChangeScope = Readonly<{ workspace: RecordId; subject: string; subId: string; customerId: string }>;
 
-function params({ subId, ...scope }: ChangeScope) {
+export function changeAttemptParams({ subId, ...scope }: ChangeScope) {
   return {
-    id: new RecordId("paddle_sandbox_change_attempt", subId),
+    attempt: new RecordId("paddle_sandbox_change_attempt", subId),
+    periodEnd: new RecordId("paddle_period_end_change", subId),
     billing: new RecordId("billing_subscription", ["sandbox", subId]),
     source: new RecordId("quota_subscription", ["paddle", "sandbox", subId]), subId, ...scope,
   };
@@ -46,7 +48,8 @@ const settled = `
   LET $price = type::record("paddle_hosted_product_price", ["sandbox", $row.new_price]);
   LET $item = SELECT id FROM ONLY quota_subscription_item WHERE subscription = $source AND active_workspace = $workspace
     AND status = "active" AND seat_quantity = $row.new_seats AND product_plan_revision = $price.product_revision LIMIT 1;
-  LET $settled = $row.dispatch_at != NONE AND $snapshot.latest_event_id != $row.billing_event_id
+  LET $settled = $row.workspace = $workspace AND $row.customer_id = $customerId
+    AND $row.dispatch_at != NONE AND $snapshot.latest_event_id != $row.billing_event_id
     AND $snapshot.occurred_at >= $row.dispatch_at AND $snapshot.status = "active"
     AND $snapshot.customer_id = $customerId AND $snapshot.quota_claim.workspace = $workspace
     AND $snapshot.hosted_price_id = $row.new_price AND $snapshot.hosted_price_code = $row.new_plan
@@ -56,23 +59,67 @@ const settled = `
     AND $item != NONE;
 `;
 
+
+export function immediateChangePendingError() {
+  return new HttpError(409, "paddle-change-immediate-pending", "立即套餐或席位变更正在核对，请先完成或等待结果。");
+}
+
+export function periodEndChangePendingError() {
+  return new HttpError(409, "paddle-change-period-end-pending", "已有期末套餐或席位变更待生效，请先完成或撤回。");
+}
+
+// Subscription id is the ownership boundary for the guard. Do not filter by
+// subject: a new authorized caller must not hide an earlier in-flight charge.
+export const immediateChangeInFlight = (trackConflict = false) => `
+  LET $immediateInFlight = {
+    LET $row = SELECT * FROM ONLY $attempt ${trackConflict ? "FOR UPDATE" : ""};
+    IF $row = NONE OR !(${pending}) { RETURN false; };
+    ${settled}
+    RETURN $settled != true;
+  };
+`;
+
+const periodEndChangeInFlight = (trackConflict = false) => `
+  LET $period = SELECT state, old_plan, target_plan, old_seats, target_seats,
+    effective_at, effective_projection_at FROM ONLY $periodEnd ${trackConflict ? "FOR UPDATE" : ""};
+  LET $periodEndInFlight = $period != NONE AND (
+    $period.state INSIDE ["pending", "executing", "retryable"] OR
+    ($period.state = "applied" AND ($period.effective_at = NONE OR
+      $period.effective_at > $now OR $period.effective_projection_at = NONE))
+  ) AND ($period.target_plan != $period.old_plan OR $period.target_seats != $period.old_seats);
+`;
+
+export async function rejectIfImmediateChangeInFlight(db: System, scope: ChangeScope) {
+  const [inFlight] = await db.query<[boolean]>(`
+    RETURN { ${immediateChangeInFlight()} RETURN $immediateInFlight; };
+  `, changeAttemptParams(scope)).collect();
+  if (inFlight) throw immediateChangePendingError();
+}
+
+export async function rejectIfPeriodEndChangePending(db: System, scope: ChangeScope, now: Date) {
+  const [inFlight] = await db.query<[boolean]>(`
+    RETURN { ${periodEndChangeInFlight()} RETURN $periodEndInFlight; };
+  `, { ...changeAttemptParams(scope), now: new DateTime(now) }).collect();
+  if (inFlight) throw periodEndChangePendingError();
+}
+
 export async function getLatestChangeAttempt(db: System, scope: ChangeScope) {
   return (await db.query<[{ row: ChangeAttempt; settled: boolean } | undefined]>(`
     RETURN {
-      LET $row = SELECT * FROM ONLY $id;
+      LET $row = SELECT * FROM ONLY $attempt;
       IF $row = NONE OR !(${sameScope}) { RETURN NONE; };
       IF !(${pending}) { RETURN { row: $row, settled: false }; };
       ${settled}
       RETURN { row: $row, settled: $settled = true };
     };
-  `, params(scope)).collect())[0];
+  `, changeAttemptParams(scope)).collect())[0];
 }
 
 export async function saveChangeQuote(db: System, scope: ChangeScope, quote: ChangeAttempt) {
   const result = await retryAtomicConflict(() => db.query<(boolean | undefined)[]>(`
     BEGIN TRANSACTION;
     RETURN {
-      LET $row = SELECT * FROM ONLY $id;
+      LET $row = SELECT * FROM ONLY $attempt;
       IF $row != NONE AND !(${sameScope}) { RETURN false; };
       IF $row != NONE AND (${pending}) {
         ${settled}
@@ -80,32 +127,49 @@ export async function saveChangeQuote(db: System, scope: ChangeScope, quote: Cha
       };
       IF $billing.latest_event_id != $quote.billing_event_id OR $billing.status != "active"
         OR $billing.quota_claim.workspace != $workspace OR $billing.customer_id != $customerId { RETURN false; };
-      UPSERT $id CONTENT $quote RETURN NONE;
+      UPSERT $attempt CONTENT $quote RETURN NONE;
       RETURN true;
     };
     COMMIT TRANSACTION;
-  `, { ...params(scope), quote }).collect(), undefined, 3);
+  `, { ...changeAttemptParams(scope), quote }).collect(), undefined, 3);
   return result.includes(true);
 }
 
+
 export async function claimChangeDispatch(db: System, scope: ChangeScope, quoteId: string, eventId: string) {
-  return await retryAtomicConflict(async () => {
-    // An uncertain database receipt must not lead to a provider call. Only this UPDATE returning one row admits it.
-    const [rows] = await db.query<[RecordId[]]>(`
-      UPDATE $id SET state = "dispatching", dispatch_at = time::now()
-      WHERE state = "quoted" AND quote_id = $quoteId AND expires_at > time::now() AND billing_event_id = $eventId
-        AND workspace = $workspace AND subject = $subject AND customer_id = $customerId
-        AND $billing.latest_event_id = $eventId AND $billing.status = "active"
-        AND $billing.quota_claim.workspace = $workspace AND $billing.customer_id = $customerId
-      RETURN VALUE id;
-    `, { ...params(scope), quoteId, eventId }).collect();
-    return rows?.length === 1;
-  }, undefined, 3);
+  try {
+    const receipt = await retryAtomicConflict(() => db.query<unknown[]>(`
+      BEGIN TRANSACTION;
+      LET $now = time::now();
+      -- A point FOR UPDATE checks even a currently absent record at COMMIT.
+      -- Booking tracks the reverse dependency, so concurrent cross-table
+      -- decisions cannot both commit from stale snapshots.
+      ${periodEndChangeInFlight(true)}
+      IF $periodEndInFlight { THROW "paddle-change-period-end-pending"; };
+      LET $rows = UPDATE $attempt SET state = "dispatching", dispatch_at = $now
+        WHERE state = "quoted" AND quote_id = $quoteId AND expires_at > $now AND billing_event_id = $eventId
+          AND workspace = $workspace AND subject = $subject AND customer_id = $customerId
+          AND $billing.latest_event_id = $eventId AND $billing.status = "active"
+          AND $billing.quota_claim.workspace = $workspace AND $billing.customer_id = $customerId
+        RETURN VALUE id;
+      IF array::len($rows) != 1 { THROW "paddle-change-dispatch-not-claimed"; };
+      COMMIT TRANSACTION;
+      RETURN true;
+    `, { ...changeAttemptParams(scope), quoteId, eventId }).collect(), undefined, 3);
+    // Do not call Paddle without a confirmed committed dispatch.
+    const containsTrue = (value: unknown): boolean => value === true
+      || (Array.isArray(value) && value.some(containsTrue));
+    return containsTrue(receipt);
+  } catch (error) {
+    if (String(error).includes("paddle-change-period-end-pending")) throw periodEndChangePendingError();
+    if (String(error).includes("paddle-change-dispatch-not-claimed")) return false;
+    throw error;
+  }
 }
 
 export async function recordChangeOutcome(db: System, scope: ChangeScope, quoteId: string, outcome: ApplyOutcome) {
   await db.query(`
-    UPDATE $id SET state = $outcome WHERE state = "dispatching" AND quote_id = $quoteId
+    UPDATE $attempt SET state = $outcome WHERE state = "dispatching" AND quote_id = $quoteId
       AND workspace = $workspace AND subject = $subject AND customer_id = $customerId RETURN NONE;
-  `, { ...params(scope), quoteId, outcome }).collect();
+  `, { ...changeAttemptParams(scope), quoteId, outcome }).collect();
 }

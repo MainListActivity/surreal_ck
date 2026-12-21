@@ -1,5 +1,5 @@
 import type { SessionUser } from "@surreal-ck/shared";
-import { DateTime, RecordId } from "surrealdb";
+import { DateTime, type RecordId } from "surrealdb";
 import { z } from "zod";
 import { HttpError } from "../http-error";
 import { getRootDatabaseSession } from "../db/root-connection";
@@ -7,7 +7,7 @@ import { dateTimeTimestamp } from "../db/surreal-values";
 import { sendCompanyOpsAlert } from "../ops-alert/ops-alert";
 import { env, type ServerEnv } from "../env";
 import {
-  claimChangeDispatch, getLatestChangeAttempt, recordChangeOutcome, saveChangeQuote, type ChangeAttempt, type ChangeScope,
+  claimChangeDispatch, getLatestChangeAttempt, recordChangeOutcome, rejectIfPeriodEndChangePending, saveChangeQuote, type ChangeAttempt, type ChangeScope,
 } from "./paddle-subscription-change-attempt";
 import { pickImmediateChange, sandboxChangeRequest, validateChargedUpgradeQuote } from "./paddle-subscription-change-plan";
 import { authorizeSandboxSubscriptionChange } from "./paddle-subscription-change-scope";
@@ -64,39 +64,6 @@ export function createSandboxSubscriptionChanges({
   }
 
   type ChangeContext = Awaited<ReturnType<typeof authorize>>;
-  type PeriodEndChangeGuard = {
-    state: string;
-    old_plan: string;
-    target_plan: string;
-    old_seats: number;
-    target_seats: number;
-    effective_at?: DateTime;
-    effective_projection_at?: DateTime;
-  };
-
-  async function rejectIfPeriodEndChangePending(system: ChangeContext["ctx"]["system"], scope: ChangeScope) {
-    // The subscription id is the ownership boundary. Do not filter by the
-    // current caller's subject: an applied row awaiting effective projection
-    // must block an immediate change even if the owner/session changed.
-    const [row] = await system.query<[PeriodEndChangeGuard | undefined]>(
-      `SELECT state, old_plan, target_plan, old_seats, target_seats,
-          effective_at, effective_projection_at FROM ONLY $id;`,
-      { id: new RecordId("paddle_period_end_change", scope.subId) },
-    ).collect();
-    // A no-op historical row carries no plan/seat change and must not block an
-    // unrelated immediate operation. An applied row without its effective
-    // projection is still in-flight, including after effective_at.
-    const pending = row && (
-      ["pending", "executing", "retryable"].includes(row.state)
-      || (row.state === "applied"
-        && (row.effective_at === undefined || row.effective_at > new DateTime(now())
-          || row.effective_projection_at === undefined))
-    );
-    if (pending && row && (row.target_plan !== row.old_plan || row.target_seats !== row.old_seats)) {
-      throw new HttpError(409, "paddle-change-period-end-pending", "已有期末套餐或席位变更待生效，请先完成或撤回。");
-    }
-  }
-
   function matchesLocal(local: ChangeContext["ctx"], current: SandboxPaddleSnapshot) {
     return local.planCode === current.planCode && local.seats === current.seats
       && local.priceId === current.priceId;
@@ -113,7 +80,7 @@ export function createSandboxSubscriptionChanges({
     async preview(slug: string, user: SessionUser, change: z.infer<typeof sandboxChangeRequest>, signal: AbortSignal) {
       const { ctx, scope, provider } = await authorize(slug, user, signal);
       const requested = pickImmediateChange(ctx, change);
-      await rejectIfPeriodEndChangePending(ctx.system, scope);
+      await rejectIfPeriodEndChangePending(ctx.system, scope, now());
       const attempt = await getLatestChangeAttempt(ctx.system, scope);
       if (attempt && !attempt.settled && ["dispatching", "accepted", "unknown"].includes(attempt.row.state)) throw pending();
       const current = await client.read(provider);
@@ -153,7 +120,7 @@ export function createSandboxSubscriptionChanges({
       if (dateTimeTimestamp(quote.expires_at) <= now().getTime() || quote.billing_event_id !== ctx.latestEventId) throw conflict();
       // Recheck application-owned period-end reductions immediately before any
       // provider write. A quote can outlive a separately scheduled reduction.
-      await rejectIfPeriodEndChangePending(ctx.system, scope);
+      await rejectIfPeriodEndChangePending(ctx.system, scope, now());
       const current = await client.read(provider);
       if (!matchesLocal(ctx, current) || current.providerRevision !== quote.provider_revision
         || current.priceId !== quote.old_price || current.planCode !== quote.old_plan || current.seats !== quote.old_seats
@@ -170,14 +137,14 @@ export function createSandboxSubscriptionChanges({
       const { ctx: currentCtx, scope: currentScope } = await authorize(slug, user, signal);
       if (signal.aborted || currentCtx.latestEventId !== ctx.latestEventId || currentScope.subId !== scope.subId
         || currentScope.customerId !== scope.customerId || String(currentScope.workspace) !== String(scope.workspace)) throw conflict();
-      await rejectIfPeriodEndChangePending(currentCtx.system, currentScope);
+      await rejectIfPeriodEndChangePending(currentCtx.system, currentScope, now());
       if (!await claimChangeDispatch(currentCtx.system, scope, quoteId, ctx.latestEventId)) throw pending();
 
       // The final guard is deliberately after the dispatch claim and before
       // Paddle PATCH. If a period-end row won the race, settle this quote as a
       // local denial so it cannot remain stuck in dispatching.
       try {
-        await rejectIfPeriodEndChangePending(currentCtx.system, currentScope);
+        await rejectIfPeriodEndChangePending(currentCtx.system, currentScope, now());
       } catch (error) {
         await recordChangeOutcome(currentCtx.system, scope, quoteId, "permission_denied").catch(() => undefined);
         throw error;
