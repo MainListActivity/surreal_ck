@@ -8,7 +8,7 @@ import { startPaddleChargebackAlertLoop } from "./billing/paddle-chargeback";
 import { startPaddleReconciliationLoop } from "./billing/paddle-reconciliation";
 import { startPaddlePeriodEndChangeLoop } from "./billing/paddle-period-end-change";
 import { startPaddleLicenseReminders } from "./delivery/license-reminders";
-import { checkRootConnection, closeRootConnection, getRootDatabaseSession, initRootConnection, removeRootWorkspaceDatabase, withRootDatabaseSessions } from "./db/root-connection";
+import { checkRootConnection, closeRootConnection, getRootDatabaseSession, initRootConnection, removeRootWorkspaceDatabase, withPinnedRootDatabaseSession, withRootDatabaseSessions } from "./db/root-connection";
 import { closeStreamsForRestart } from "./stream-restart";
 import { flushSharedHttpLog } from "./middleware/logger";
 import { closeHealthProbe, initHealthProbe } from "./db/health-probe";
@@ -284,9 +284,9 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
               throw new Error("expiry_protection_not_reviewed");
             const source=createIdpAdminClientFromEnv({secretStore:createPlatformSecretStore(env.PLATFORM_SECRET_KEY)});
             const idp=await source();
-            await runDailyTestKitExpiry({enabled:true,now:new Date(),db:await getRootDatabaseSession("_system"),wsDb:getRootDatabaseSession,
+            await withPinnedRootDatabaseSession("_system", env.SURREAL_NS, db => runDailyTestKitExpiry({enabled:true,now:new Date(),db,wsDb:getRootDatabaseSession,
               dropDatabase:removeRootWorkspaceDatabase,protectedSlugs,protectedEmails,protectedSubjects,
-              idp:async (id,write)=>{if (!idp) throw new Error("idp_unavailable");return idp.testKitExpiry(id,write);}});
+              idp:async (id,write)=>{if (!idp) throw new Error("idp_unavailable");return idp.testKitExpiry(id,write);}}));
           } catch {
             try { await deliverCompanyOpsAlert({key:"test-kit-expiry-v1:"+new Date().toISOString().slice(0,10),
               title:"测试物料到期清理或其告警未完成",severity:"warning",detail:{count:1,kind:"processing"}}); }

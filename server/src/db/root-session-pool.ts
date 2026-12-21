@@ -81,12 +81,14 @@ export async function withScopedRootSessions<TSession extends RootDatabaseSessio
 
 export type RootSessionPool<TSession extends RootDatabaseSession = RootDatabaseSession> = {
   get(database: string, namespace: string): Promise<TSession>;
+  withPinned<TResult>(database: string, namespace: string, run: (session: TSession) => Promise<TResult>): Promise<TResult>;
   closeAll(): Promise<void>;
   size(): number;
 };
 
 export type RootSessionPoolOptions = SessionTimeouts & {
   maxSessions?: number;
+  onEvict?: (event: { database: string; namespace: string; poolSize: number; inUse: boolean }) => void;
 };
 
 const DEFAULT_MAX_SESSIONS = 20;
@@ -95,22 +97,262 @@ function sessionKey(namespace: string, database: string): string {
   return `${namespace}/${database}`;
 }
 
+type PoolEntry<TSession extends RootDatabaseSession> = {
+  promise: Promise<TSession>;
+  pins: number;
+  activeOps: number;
+  database: string;
+  namespace: string;
+};
+
+type QueryShaped = Record<PropertyKey, unknown>;
+
+function isQueryShaped(value: unknown): value is QueryShaped {
+  return (
+    typeof value === "object"
+    && value !== null
+    && typeof (value as QueryShaped).then === "function"
+  );
+}
+
+function isInUse<TSession extends RootDatabaseSession>(entry: PoolEntry<TSession>): boolean {
+  return entry.pins > 0 || entry.activeOps > 0;
+}
+
+function wrapQueryForInUse(
+  query: unknown,
+  acquireOp: () => void,
+  releaseOp: () => void,
+): unknown {
+  if (query === null || (typeof query !== "object" && typeof query !== "function")) {
+    return query;
+  }
+  const target = query as QueryShaped;
+  return new Proxy(target, {
+    get(t, prop) {
+      const value = Reflect.get(t, prop);
+      if (typeof value !== "function") return value;
+      if (prop === "then" || prop === "catch" || prop === "finally" || prop === "collect" || prop === "responses") {
+        return (...args: unknown[]) => {
+          acquireOp();
+          try {
+            const result = Reflect.apply(value, t, args);
+            return Promise.resolve(result).finally(releaseOp);
+          } catch (error) {
+            releaseOp();
+            throw error;
+          }
+        };
+      }
+      if (prop === "stream") {
+        return (...args: unknown[]) => {
+          const iterable = Reflect.apply(value, t, args) as AsyncIterable<unknown>;
+          if (!iterable || typeof iterable[Symbol.asyncIterator] !== "function") {
+            return iterable;
+          }
+          return {
+            async *[Symbol.asyncIterator]() {
+              acquireOp();
+              try {
+                yield* iterable;
+              } finally {
+                releaseOp();
+              }
+            },
+          };
+        };
+      }
+      return (...args: unknown[]) => {
+        const result = Reflect.apply(value, t, args);
+        return isQueryShaped(result) ? wrapQueryForInUse(result, acquireOp, releaseOp) : result;
+      };
+    },
+  });
+}
+
+function wrapTransactionForInUse<TTx>(tx: TTx, release: () => void): TTx {
+  if (tx === null || (typeof tx !== "object" && typeof tx !== "function")) {
+    return tx;
+  }
+  const target = tx as Record<PropertyKey, unknown>;
+  const wrapFinisher = (fn: (...args: unknown[]) => unknown) => (...args: unknown[]) => {
+    try {
+      const result = Reflect.apply(fn, target, args);
+      return Promise.resolve(result).finally(release);
+    } catch (error) {
+      release();
+      throw error;
+    }
+  };
+  const wrappedMethods = new Map<PropertyKey, (...args: unknown[]) => unknown>();
+  for (const method of ["commit", "cancel"] as const) {
+    const original = Reflect.get(target, method);
+    if (typeof original === "function") {
+      wrappedMethods.set(method, wrapFinisher(original as (...args: unknown[]) => unknown));
+    }
+  }
+  if (wrappedMethods.size === 0) {
+    release();
+    return tx;
+  }
+  let useProxy = false;
+  for (const [method, wrapped] of wrappedMethods) {
+    try {
+      Object.defineProperty(target, method, {
+        configurable: true,
+        writable: true,
+        value: wrapped,
+      });
+    } catch {
+      useProxy = true;
+    }
+  }
+  if (!useProxy) return tx;
+  return new Proxy(target, {
+    get(t, prop, receiver) {
+      const wrapped = wrappedMethods.get(prop);
+      if (wrapped) return wrapped;
+      const value = Reflect.get(t, prop, receiver);
+      return typeof value === "function" ? value.bind(t) : value;
+    },
+  }) as TTx;
+}
+
+const trackedSessions = new WeakSet<object>();
+
+function trackSessionInUse<TSession extends RootDatabaseSession>(
+  session: TSession,
+  entry: PoolEntry<TSession>,
+  onRelease: () => void,
+): TSession {
+  if (session === null || typeof session !== "object" || trackedSessions.has(session)) {
+    return session;
+  }
+  trackedSessions.add(session);
+  const target = session as unknown as Record<PropertyKey, unknown>;
+  const rawQuery = Reflect.get(target, "query");
+  const rawBeginTransaction = Reflect.get(target, "beginTransaction");
+
+  const wrappedQuery = typeof rawQuery === "function"
+    ? (...args: unknown[]) => {
+        let started = false;
+        let released = false;
+        const acquireOp = () => {
+          if (started) return;
+          started = true;
+          entry.activeOps += 1;
+        };
+        const releaseOp = () => {
+          if (!started || released) return;
+          released = true;
+          entry.activeOps -= 1;
+          onRelease();
+        };
+        const realQuery = Reflect.apply(rawQuery as (...a: unknown[]) => unknown, session, args);
+        return wrapQueryForInUse(realQuery, acquireOp, releaseOp);
+      }
+    : undefined;
+
+  const wrappedBeginTransaction = typeof rawBeginTransaction === "function"
+    ? (...args: unknown[]) => {
+        entry.activeOps += 1;
+        let released = false;
+        const release = () => {
+          if (released) return;
+          released = true;
+          entry.activeOps -= 1;
+          onRelease();
+        };
+        let pending: Promise<unknown>;
+        try {
+          pending = Promise.resolve(
+            Reflect.apply(rawBeginTransaction as (...a: unknown[]) => unknown, session, args),
+          );
+        } catch (error) {
+          release();
+          throw error;
+        }
+        return pending.then(
+          tx => wrapTransactionForInUse(tx, release),
+          error => {
+            release();
+            throw error;
+          },
+        );
+      }
+    : undefined;
+
+  let useProxy = false;
+  if (wrappedQuery) {
+    try {
+      Object.defineProperty(target, "query", {
+        configurable: true,
+        writable: true,
+        value: wrappedQuery,
+      });
+    } catch {
+      useProxy = true;
+    }
+  }
+  if (wrappedBeginTransaction) {
+    try {
+      Object.defineProperty(target, "beginTransaction", {
+        configurable: true,
+        writable: true,
+        value: wrappedBeginTransaction,
+      });
+    } catch {
+      useProxy = true;
+    }
+  }
+  if (!useProxy) return session;
+  return new Proxy(target, {
+    get(t, prop, receiver) {
+      if (prop === "query" && wrappedQuery) return wrappedQuery;
+      if (prop === "beginTransaction" && wrappedBeginTransaction) return wrappedBeginTransaction;
+      return Reflect.get(t, prop, receiver);
+    },
+  }) as unknown as TSession;
+}
+
 export function createRootSessionPool<TSession extends RootDatabaseSession>(
   source: RootSessionSource<TSession>,
   options: RootSessionPoolOptions = {},
 ): RootSessionPool<TSession> {
   const maxSessions = options.maxSessions ?? DEFAULT_MAX_SESSIONS;
-  const sessions = new Map<string, Promise<TSession>>();
+  const sessions = new Map<string, PoolEntry<TSession>>();
 
   function evictIfNeeded(): void {
     while (sessions.size > maxSessions) {
-      const oldest = sessions.entries().next().value;
+      const oldest = [...sessions.entries()].find(([, entry]) => !isInUse(entry));
       if (!oldest) return;
 
-      const [key, sessionPromise] = oldest;
+      const [key, entry] = oldest;
+      const poolSize = sessions.size;
       sessions.delete(key);
-      void sessionPromise.then(session => closeSession(session, options), () => undefined);
+      options.onEvict?.({
+        database: entry.database,
+        namespace: entry.namespace,
+        poolSize,
+        inUse: isInUse(entry),
+      });
+      void entry.promise.then(session => closeSession(session, options), () => undefined);
     }
+  }
+
+  function createEntry(key: string, database: string, namespace: string): PoolEntry<TSession> {
+    const entry: PoolEntry<TSession> = {
+      promise: undefined as unknown as Promise<TSession>,
+      pins: 0,
+      activeOps: 0,
+      database,
+      namespace,
+    };
+    entry.promise = openSession(source, database, namespace, options).then(session =>
+      trackSessionInUse(session, entry, evictIfNeeded),
+    );
+    sessions.set(key, entry);
+    return entry;
   }
 
   return {
@@ -120,26 +362,50 @@ export function createRootSessionPool<TSession extends RootDatabaseSession>(
       if (existing) {
         sessions.delete(key);
         sessions.set(key, existing);
-        return existing;
+        return existing.promise;
       }
 
-      const creating = openSession(source, database, namespace, options);
-
-      sessions.set(key, creating);
+      const entry = createEntry(key, database, namespace);
       try {
-        const session = await creating;
+        const session = await entry.promise;
         evictIfNeeded();
         return session;
       } catch (error) {
-        if (sessions.get(key) === creating) {
+        if (sessions.get(key) === entry) {
           sessions.delete(key);
         }
         throw error;
       }
     },
 
+    async withPinned(database, namespace, run) {
+      const key = sessionKey(namespace, database);
+      let entry = sessions.get(key);
+      if (!entry) {
+        entry = createEntry(key, database, namespace);
+      } else {
+        sessions.delete(key);
+        sessions.set(key, entry);
+      }
+      entry.pins += 1;
+      try {
+        let session: TSession;
+        try {
+          session = await entry.promise;
+        } catch (error) {
+          if (sessions.get(key) === entry) sessions.delete(key);
+          throw error;
+        }
+        evictIfNeeded();
+        return await run(session);
+      } finally {
+        entry.pins -= 1;
+        evictIfNeeded();
+      }
+    },
+
     async closeAll() {
-      const pending = [...sessions.values()];
+      const pending = [...sessions.values()].map(entry => entry.promise);
       sessions.clear();
       await Promise.all(
         pending.map(async (sessionPromise) => {

@@ -258,6 +258,15 @@ export class RootConnectionManager {
     return generation.activity.run(() => generation.pool.get(database, namespace));
   }
 
+  async withPinnedDatabaseSession<TResult>(
+    database: string,
+    namespace: string,
+    run: (session: SurrealSession) => Promise<TResult>,
+  ): Promise<TResult> {
+    const generation = this.currentGeneration();
+    return generation.activity.run(() => generation.pool.withPinned(database, namespace, run));
+  }
+
   private currentGeneration() {
     if (!this.generation) throw new Error("SurrealDB root connection is not initialized");
     return this.generation;
@@ -612,7 +621,18 @@ export class RootConnectionManager {
       this.sessionPrototype = this.pendingSessionPrototype;
       const prototype = this.getSessionPrototype();
       const source = createRootSessionSource(() => db, () => prototype);
-      this.generation = { activity, source, pool: createRootSessionPool(source) };
+      this.generation = {
+        activity,
+        source,
+        pool: createRootSessionPool(source, {
+          onEvict: event => console.warn("[surrealdb] root session pool evicted", {
+            database: event.database,
+            namespace: event.namespace,
+            poolSize: event.poolSize,
+            inUse: event.inUse,
+          }),
+        }),
+      };
       this.pendingSessionPrototype = null;
       this.state = "connected";
       this.reconnectAttempts = 0;
@@ -687,6 +707,14 @@ export function getStableRootConnection(): Surreal {
 
 export function getRootDatabaseSession(database: string, namespace = env.SURREAL_NS) {
   return manager.getDatabaseSession(database, namespace);
+}
+
+export function withPinnedRootDatabaseSession<TResult>(
+  database: string,
+  namespace: string,
+  run: (session: SurrealSession) => Promise<TResult>,
+): Promise<TResult> {
+  return manager.withPinnedDatabaseSession(database, namespace, run);
 }
 
 export function withRootDatabaseSessions<TResult>(

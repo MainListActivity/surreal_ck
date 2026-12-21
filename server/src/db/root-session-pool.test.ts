@@ -151,6 +151,257 @@ describe("scoped root sessions", () => {
     expect(sessions.map((session) => session.closed)).toEqual([true, true, true, false, false]);
   });
 
+  test("does not evict a pinned session while an external request is pending", async () => {
+    const sessions: FakeSession[] = [];
+    const evictions: Array<{ database: string; inUse: boolean }> = [];
+    const pool = createRootSessionPool({
+      async newSession() {
+        const session = new FakeSession(sessions.length);
+        sessions.push(session);
+        return session;
+      },
+    }, { maxSessions: 20, onEvict: ({ database, inUse }) => evictions.push({ database, inUse }) });
+
+    await pool.withPinned("_system", "main", async system => {
+      // 模拟 Paddle 等外部请求，期间其他工作区持续取会话。
+      await Promise.all(Array.from({ length: 20 }, (_, index) => pool.get(`ws_external_${index}`, "main")));
+      await system.use({ namespace: "main", database: "_system" });
+    });
+
+    expect(sessions[0]?.closed).toBe(false);
+    expect(evictions.some(event => event.database === "_system")).toBe(false);
+    expect(evictions.every(event => event.inUse === false)).toBe(true);
+  });
+
+  test("does not drop a healthy session when withPinned callback throws", async () => {
+    const sessions: FakeSession[] = [];
+    const pool = createRootSessionPool({
+      async newSession() {
+        const session = new FakeSession(sessions.length);
+        sessions.push(session);
+        return session;
+      },
+    }, { maxSessions: 1 });
+
+    const err = new Error("business failure");
+    await expect(pool.withPinned("_system", "main", async () => {
+      throw err;
+    })).rejects.toBe(err);
+
+    expect(pool.size()).toBe(1);
+    expect(sessions[0]?.closed).toBe(false);
+    expect(await pool.get("_system", "main")).toBe(sessions[0]);
+    await pool.get("ws_next", "main");
+    expect(pool.size()).toBe(1);
+    expect(sessions[0]?.closed).toBe(true);
+  });
+
+  test("releases pinned sessions after churn so pool size falls back within limit", async () => {
+    const sessions: FakeSession[] = [];
+    const evictions: Array<{ database: string; namespace: string; poolSize: number; inUse: boolean }> = [];
+    const pool = createRootSessionPool({
+      async newSession() {
+        const session = new FakeSession(sessions.length);
+        sessions.push(session);
+        return session;
+      },
+    }, { maxSessions: 3, onEvict: event => evictions.push(event) });
+
+    const gate = Promise.withResolvers<void>();
+    const pinnedRuns = Array.from({ length: 6 }, (_, index) =>
+      pool.withPinned(`ws_pin_${index}`, "main", async () => {
+        await gate.promise;
+      }),
+    );
+    await Bun.sleep(5);
+    expect(pool.size()).toBe(6);
+    expect(sessions.every(session => !session.closed)).toBe(true);
+
+    gate.resolve();
+    await Promise.all(pinnedRuns);
+    expect(pool.size()).toBe(3);
+    expect(sessions.filter(session => session.closed)).toHaveLength(3);
+    expect(evictions).toHaveLength(3);
+    expect(evictions.every(event => event.namespace === "main" && event.inUse === false && event.poolSize > 3)).toBe(true);
+  });
+
+  test("protects sessions during in-flight query methods and transactions while preserving Query surface", async () => {
+    type DeferredQuery = {
+      collect(): Promise<unknown>;
+      responses(): Promise<unknown>;
+      json(): DeferredQuery;
+      retry(): DeferredQuery;
+      signal(): DeferredQuery;
+      stream(): AsyncIterable<unknown>;
+      // oxlint-disable-next-line no-thenable -- intentionally mirrors SDK DispatchedPromise
+      then: Promise<unknown>["then"];
+      catch: Promise<unknown>["catch"];
+      finally: Promise<unknown>["finally"];
+    };
+    const makeDeferredQuery = (deferred: PromiseWithResolvers<unknown>, onDispatch: () => void) => {
+      let dispatched: Promise<unknown> | undefined;
+      const ensure = () => {
+        if (!dispatched) {
+          onDispatch();
+          dispatched = deferred.promise;
+        }
+        return dispatched;
+      };
+      const shape: DeferredQuery = {
+        collect: () => ensure(),
+        responses: () => ensure(),
+        json: () => shape,
+        retry: () => shape,
+        signal: () => shape,
+        async *stream() {
+          yield await ensure();
+        },
+        // oxlint-disable-next-line no-thenable -- intentionally mirrors SDK DispatchedPromise
+        then: (onF, onR) => ensure().then(onF, onR),
+        catch: (onR) => ensure().catch(onR),
+        finally: (onFinally) => ensure().finally(onFinally),
+      };
+      return shape;
+    };
+
+    class QueryableFakeSession extends FakeSession {
+      dispatches = 0;
+      pending = Promise.withResolvers<unknown>();
+      txPending = Promise.withResolvers<void>();
+      txCommitted = false;
+      txCancelled = false;
+
+      query() {
+        return makeDeferredQuery(this.pending, () => {
+          this.dispatches += 1;
+        });
+      }
+
+      async beginTransaction() {
+        return {
+          commit: async () => {
+            await this.txPending.promise;
+            this.txCommitted = true;
+          },
+          cancel: async () => {
+            await this.txPending.promise;
+            this.txCancelled = true;
+          },
+        };
+      }
+    }
+
+    const sessions: QueryableFakeSession[] = [];
+    const pool = createRootSessionPool({
+      async newSession() {
+        const session = new QueryableFakeSession(sessions.length);
+        sessions.push(session);
+        return session;
+      },
+    }, { maxSessions: 2 });
+
+    const s0 = await pool.get("_system", "main");
+    const q = s0.query();
+    expect(typeof q.collect).toBe("function");
+    expect(typeof q.responses).toBe("function");
+    expect(typeof q.json().collect).toBe("function");
+    expect(typeof q.retry().collect).toBe("function");
+    expect(typeof q.signal().collect).toBe("function");
+
+    const collectPromise = q.json().retry().signal().collect();
+    const awaitPromise = q;
+    const hold = Promise.withResolvers<void>();
+    const hold1 = pool.withPinned("ws_1", "main", async () => { await hold.promise; });
+    const hold2 = pool.withPinned("ws_2", "main", async () => { await hold.promise; });
+    await Bun.sleep(5);
+    expect(pool.size()).toBe(3);
+    expect(s0.closed).toBe(false);
+    expect(s0.dispatches).toBe(1);
+
+    s0.pending.resolve([[{ ok: true }]]);
+    expect(await collectPromise).toEqual([[{ ok: true }]]);
+    expect(await awaitPromise).toEqual([[{ ok: true }]]);
+    await Bun.sleep(0);
+    expect(s0.dispatches).toBe(1);
+    expect(s0.closed).toBe(true);
+    expect(pool.size()).toBe(2);
+    hold.resolve();
+    await Promise.all([hold1, hold2]);
+
+    const sResp = await pool.get("ws_resp", "main");
+    sResp.pending = Promise.withResolvers<unknown>();
+    const respPromise = sResp.query().responses();
+    const respHold = Promise.withResolvers<void>();
+    const rHold1 = pool.withPinned("ws_r1", "main", async () => { await respHold.promise; });
+    const rHold2 = pool.withPinned("ws_r2", "main", async () => { await respHold.promise; });
+    await Bun.sleep(5);
+    expect(pool.size()).toBe(3);
+    expect(sResp.closed).toBe(false);
+    sResp.pending.resolve([[{ ok: "resp" }]]);
+    expect(await respPromise).toEqual([[{ ok: "resp" }]]);
+    await Bun.sleep(0);
+    expect(sResp.closed).toBe(true);
+    expect(pool.size()).toBe(2);
+    respHold.resolve();
+    await Promise.all([rHold1, rHold2]);
+
+    const sStream = await pool.get("ws_stream", "main");
+    sStream.pending = Promise.withResolvers<unknown>();
+    const streamTask = (async () => {
+      const items: unknown[] = [];
+      for await (const item of sStream.query().stream()) items.push(item);
+      return items;
+    })();
+    await Bun.sleep(0);
+    const streamHold = Promise.withResolvers<void>();
+    const sHold1 = pool.withPinned("ws_s1", "main", async () => { await streamHold.promise; });
+    const sHold2 = pool.withPinned("ws_s2", "main", async () => { await streamHold.promise; });
+    await Bun.sleep(5);
+    expect(pool.size()).toBe(3);
+    expect(sStream.closed).toBe(false);
+    sStream.pending.resolve("chunk");
+    expect(await streamTask).toEqual(["chunk"]);
+    await Bun.sleep(0);
+    expect(sStream.closed).toBe(true);
+    expect(pool.size()).toBe(2);
+    streamHold.resolve();
+    await Promise.all([sHold1, sHold2]);
+
+    const sTx = await pool.get("ws_tx", "main");
+    const tx = await sTx.beginTransaction();
+    const txHold = Promise.withResolvers<void>();
+    const tHold1 = pool.withPinned("ws_t1", "main", async () => { await txHold.promise; });
+    const tHold2 = pool.withPinned("ws_t2", "main", async () => { await txHold.promise; });
+    await Bun.sleep(5);
+    expect(pool.size()).toBe(3);
+    expect(sTx.closed).toBe(false);
+    sTx.txPending.resolve();
+    await tx.commit();
+    await Bun.sleep(0);
+    expect(sTx.txCommitted).toBe(true);
+    expect(sTx.closed).toBe(true);
+    expect(pool.size()).toBe(2);
+    txHold.resolve();
+    await Promise.all([tHold1, tHold2]);
+
+    const sCancel = await pool.get("ws_tx_cancel", "main");
+    const txCancel = await sCancel.beginTransaction();
+    const cancelHold = Promise.withResolvers<void>();
+    const cHold1 = pool.withPinned("ws_c1", "main", async () => { await cancelHold.promise; });
+    const cHold2 = pool.withPinned("ws_c2", "main", async () => { await cancelHold.promise; });
+    await Bun.sleep(5);
+    expect(pool.size()).toBe(3);
+    expect(sCancel.closed).toBe(false);
+    sCancel.txPending.resolve();
+    await txCancel.cancel();
+    await Bun.sleep(0);
+    expect(sCancel.txCancelled).toBe(true);
+    expect(sCancel.closed).toBe(true);
+    expect(pool.size()).toBe(2);
+    cancelHold.resolve();
+    await Promise.all([cHold1, cHold2]);
+  });
+
   test("closes every opened session when selecting a database fails", async () => {
     const system = new FakeSession(0);
     const workspace = new FakeSession(1);
