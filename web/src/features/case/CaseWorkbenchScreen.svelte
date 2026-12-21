@@ -18,19 +18,23 @@
   } from "../../lib/bankruptcy-case";
   import { buildCaseDossier, downloadCaseDossier, type AuditItem } from "../../lib/case-dossier-export";
   import {
-    casePagePath, caseWorkflowSteps, loadCaseWorkflowDetails, parseCaseStep, resolveCaseStep,
+    casePagePath, caseWorkflowSteps, loadCaseWorkflowDetails, resolveCaseStep,
     type CaseStepKey, type CaseStepView, type CaseWorkflowDetails,
   } from "../../lib/case-workflow";
+  import { readCaseLocationParams, resolveCaseWriteGate } from "../../lib/case-workbench-gate";
   import { createCreditorAnnouncementsApi } from "../../lib/creditor-announcements-api";
   import { canWriteSharedStructure as canWriteSharedStructureFn } from "../../lib/permissions.svelte";
   import { isReorgApproval, isReorgProcedure } from "../../lib/reorg-execution";
   import { workspacePath } from "../../lib/route";
   import { getSurreal } from "../../lib/surreal";
-  import { getConnectionState, getCurrentWorkspace } from "../../lib/workspace-store.svelte";
+  import {
+    getConnectionState, getCurrentWorkspace, getWorkspaceWriteStatus, retryWorkspaceWriteStatus,
+  } from "../../lib/workspace-store.svelte";
   import { caseWorkflowCatalog } from "../../lib/i18n/case-workflow";
   import { localeTag } from "../../lib/i18n/locale";
   import { bankruptcyCaseCatalog } from "../../lib/i18n/bankruptcy-case";
   import { observerCatalog } from "../../lib/i18n/observer";
+  import { workspaceCatalog } from "../../lib/i18n/workspace";
   import ObserverManagementPanel from "../observer/ObserverManagementPanel.svelte";
   import RetentionClaimDownloads from "./RetentionClaimDownloads.svelte";
   import CaseWorkflowSteps from "./CaseWorkflowSteps.svelte";
@@ -43,10 +47,15 @@
   const workspace = $derived(getCurrentWorkspace());
   const connectionState = $derived(getConnectionState());
   const canWrite = $derived(canWriteSharedStructureFn());
+  const writeStatus = $derived(getWorkspaceWriteStatus());
   const isAdmin = $derived(workspace?.role === "admin");
+  const writeGate = $derived(resolveCaseWriteGate({ isAdmin, canWrite, writeStatus }));
 
-  let requestedStep = $state<CaseStepKey | null>(null);
-  let view = $state<CaseStepView | null>(null);
+  const initialLocation = typeof window !== "undefined"
+    ? readCaseLocationParams(window.location.search)
+    : { requestedStep: null, view: null };
+  let requestedStep = $state<CaseStepKey | null>(initialLocation.requestedStep);
+  let view = $state<CaseStepView | null>(initialLocation.view);
   let progress = $state<{ slug: string; value: CreditorCaseProgress } | null>(null);
   let details = $state<{ slug: string; value: CaseWorkflowDetails } | null>(null);
   let filingAnnouncement = $state<{ slug: string; value: Awaited<ReturnType<typeof loadLatestPublishedFilingAnnouncement>> }>();
@@ -105,10 +114,9 @@
   const basePath = $derived(workspace?.slug ? workspacePath(workspace.slug, "case") : "");
 
   function readLocation() {
-    const params = new URLSearchParams(window.location.search);
-    requestedStep = params.has("step") ? parseCaseStep(params.get("step")) : null;
-    const requestedView = params.get("view");
-    view = requestedView === "interest" || requestedView === "tokens" || requestedView === "observers" ? requestedView : null;
+    const next = readCaseLocationParams(window.location.search);
+    requestedStep = next.requestedStep;
+    view = next.view;
   }
 
   onMount(() => {
@@ -274,6 +282,21 @@
   }
 </script>
 
+{#snippet writeBlocked(adminMessage: string)}
+  {#if writeGate === "checking"}
+    <p class="muted checking-write" role="status">{$workspaceCatalog.messages.writeStatusChecking}</p>
+  {:else if writeGate === "unverified"}
+    <div class="locked" role="alert">
+      <span>{$workspaceCatalog.messages.writeStatusUnverified}</span>
+      <button type="button" class="outline-btn" onclick={retryWorkspaceWriteStatus}>{$workspaceCatalog.messages.retryWriteStatus}</button>
+    </div>
+  {:else if writeGate === "lapsed"}
+    <p class="locked" role="status">{$workspaceCatalog.messages.hostedReadOnly}</p>
+  {:else}
+    <p class="locked" role="status">{adminMessage}</p>
+  {/if}
+{/snippet}
+
 {#snippet conversionForm()}
   <form class="conversion-form" onsubmit={convert}>
     <label>{caseCopy.rulingNumber}<input required maxlength="256" bind:value={conversionNumber} /></label>
@@ -374,10 +397,10 @@
           {:else if step === "roster"}
             <BankruptcyCasePanel canEdit={canEditCase} expanded={Boolean(caseRecord)}
               section={caseRecord && caseRecord.procedure_type !== "liquidation" ? "employees" : "all"} onupdated={() => reloadTick++} />
-            {#if canWrite}
+            {#if writeGate === "ready"}
               <ClaimsImportDialog layout="page" onopen={(id) => onopenworkbook?.(id)} onupdated={() => reloadTick++} workspaceSlug={workspace.slug} />
             {:else}
-              <p class="locked" role="status">{caseCopy.importAdmin}</p>
+              {@render writeBlocked(caseCopy.importAdmin)}
             {/if}
           {:else if step === "announce" || step === "collect"}
             {@const showObservers = view === "observers" && isAdmin && canWrite && !!caseRecord}
@@ -394,16 +417,16 @@
             {#if showObservers}
               <ObserverManagementPanel slug={workspace.slug} />
             {:else if showTokens}
-              {#if canWrite}
+              {#if writeGate === "ready"}
                 <ClaimsTokenDialog layout="page" />
               {:else}
-                <p class="locked" role="status">{caseCopy.issueLinksAdmin}</p>
+                {@render writeBlocked(caseCopy.issueLinksAdmin)}
               {/if}
             {:else}
               <CreditorAnnouncementsDialog layout="page" slug={workspace.slug} onclose={() => go("announce")} />
             {/if}
           {:else if step === "review" || step === "claim-table"}
-            {#if canWrite}
+            {#if writeGate === "ready"}
               {#if step === "review"}
                 <div class="view-tabs" role="tablist" aria-label="{caseCopy.reviewTabs}">
                   <button type="button" role="tab" aria-selected={view !== "interest"} onclick={() => go("review")}>{caseCopy.reconcile}</button>
@@ -416,7 +439,7 @@
                 <ClaimsReconcileDialog layout="page" slug={workspace.slug} openCourtBatch={step === "claim-table"} onupdated={() => reloadTick++} />
               {/if}
             {:else}
-              <p class="locked" role="status">{caseCopy.reviewAdmin}</p>
+              {@render writeBlocked(caseCopy.reviewAdmin)}
             {/if}
           {:else if step === "meeting"}
             <div class="meeting-panel">

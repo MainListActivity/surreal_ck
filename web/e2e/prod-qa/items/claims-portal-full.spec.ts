@@ -183,8 +183,8 @@ async function openFilingLinksPanel(page: Page, baseUrl: string, slug: string): 
   if (await filingTab.isVisible().catch(() => false)) {
     const selected = await filingTab.getAttribute("aria-selected");
     if (selected !== "true") await filingTab.click();
-    await page.locator("#claims-token-title, .locked").first().waitFor({ state: "visible", timeout: 60_000 });
   }
+  await page.locator("#claims-token-title, .locked").first().waitFor({ state: "visible", timeout: 60_000 });
   return page.locator("#claims-token-title").first().isVisible().catch(() => false);
 }
 

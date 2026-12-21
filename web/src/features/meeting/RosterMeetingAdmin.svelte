@@ -1,5 +1,6 @@
 <script lang="ts">
   import { meetingCatalog, rosterIdentityHintText } from "../../lib/i18n/meeting";
+  import { shellCatalog } from "../../lib/i18n/shell";
   import type { RosterMeetingCommand } from "@surreal-ck/shared";
   import { formatBeijingTime } from "@surreal-ck/shared/date-format";
   import { onMount } from "svelte";
@@ -7,6 +8,13 @@
   import { createAdaptivePoller, isTerminalPollingError, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
   import { RosterRequestError, type RosterStatement } from "../../lib/meeting/roster";
   import { createRosterAdminApi, type EvidenceStatus, type RosterAdminModeration, type RosterLiveState, type RosterMeeting, type RosterMeetingInput, type RosterPass, type RosterWaiting } from "../../lib/meeting/roster-admin";
+  import {
+    initialRosterMeetingsLoadState,
+    onRosterMeetingsLoadFailed,
+    onRosterMeetingsLoaded,
+    onRosterMeetingsLoadStart,
+    setRosterCreateFormOpen,
+  } from "../../lib/meeting/roster-admin-create-form";
   import type { RosterWorkbookSheet } from "../../lib/meeting/roster-archive";
   import { buildRosterStatementsCsv, downloadMeetingFile, type RosterPollResult } from "../../lib/meeting/roster-polls";
   import { connectRosterStream, rosterStreamUrl, type RosterStream } from "../../lib/meeting/roster-stream";
@@ -53,7 +61,11 @@
   let admission = $state<"direct" | "waiting">("waiting");
   let concurrency = $state<"replace" | "reject">("replace");
   let busy = $state(false);
-  let creating = $state(false);
+  let meetingsState = $state(initialRosterMeetingsLoadState());
+  const meetingsLoading = $derived(meetingsState.loading);
+  const meetingsLoaded = $derived(meetingsState.loaded);
+  const meetingsLoadError = $derived(meetingsState.error);
+  const creating = $derived(meetingsState.creating);
   let error = $state("");
   let notice = $state("");
   let evidenceStatus = $state<{ meeting: string; status: EvidenceStatus }>();
@@ -311,9 +323,10 @@
         }
       }
       const created = await api.create(input);
-      meetings = await api.list();
+      const next = await api.list();
+      meetings = next;
       title = "";
-      creating = false;
+      meetingsState = onRosterMeetingsLoaded(setRosterCreateFormOpen(meetingsState, false), next.length, false);
       await select(created);
     });
   }
@@ -334,15 +347,32 @@
     nudgeLiveState();
   }
 
+  function hasCreateDraft(): boolean {
+    return Boolean(title.trim() || scheduled.trim() || sheetId || presetKey || displayField || checkField);
+  }
+
+  async function loadInitial() {
+    if (busy) return;
+    meetingsState = onRosterMeetingsLoadStart(meetingsState);
+    let ok = false;
+    await run(async () => {
+      await loadSheets();
+      const next = await api.list();
+      meetings = next;
+      ok = true;
+      meetingsState = onRosterMeetingsLoaded(meetingsState, next.length, hasCreateDraft());
+    });
+    if (!ok) {
+      meetingsState = onRosterMeetingsLoadFailed(meetingsState);
+    }
+  }
+
   onMount(() => {
     livePoller = createAdaptivePoller({
       refresh: refreshLiveState,
       getIntervalMs: () => liveStream && !liveStream.online && meeting?.status === "open" ? meeting.room_id ? 4_000 : 6_000 : null,
     });
-    void run(async () => {
-      await loadSheets();
-      meetings = await api.list();
-    });
+    void loadInitial();
     return () => { disposed = true; stopLiveSync(); livePoller?.destroy(); };
   });
 </script>
@@ -354,8 +384,8 @@
       <p class="hint">{copy.intro}</p>
     </div>
     <div class="actions">
-      {#if meetings.length}
-        <button class="primary" aria-expanded={creating} onclick={() => (creating = !creating)}>{creating ? copy.collapseCreate : copy.newMeeting}</button>
+      {#if meetingsLoaded}
+        <button class="primary" aria-expanded={creating} onclick={() => (meetingsState = setRosterCreateFormOpen(meetingsState, !creating))}>{creating ? copy.collapseCreate : copy.newMeeting}</button>
       {/if}
       <button onclick={onback}>{copy.back}</button>
     </div>
@@ -379,7 +409,11 @@
       <button disabled={busy || daily.length <= 20} onclick={() => void run(() => loadDaily(dailyPage + 1))}>{copy.dailyNext}</button>
     {/if}
   </details>
-  {#if creating || meetings.length === 0}
+  {#if !meetingsLoaded && meetingsLoading}
+    <p class="hint" role="status">{copy.loadingMeetings}</p>
+  {:else if !meetingsLoaded && meetingsLoadError}
+    <p class="hint"><button type="button" disabled={busy} onclick={() => void loadInitial()}>{$shellCatalog.messages.retry}</button></p>
+  {:else if creating}
   <form class="create-form" onsubmit={create}>
     <h3>{copy.createRosterMeeting}</h3>
     <label>{copy.meetingTitle} <input required maxlength="200" bind:value={title} /></label>
@@ -427,7 +461,7 @@
     {/if}
     <div class="actions">
       <button class="primary" disabled={busy || !sheetId}>{copy.createMeeting}</button>
-      {#if meetings.length}<button type="button" disabled={busy} onclick={() => (creating = false)}>{copy.cancel}</button>{/if}
+      {#if meetings.length}<button type="button" disabled={busy} onclick={() => (meetingsState = setRosterCreateFormOpen(meetingsState, false))}>{copy.cancel}</button>{/if}
     </div>
   </form>
   {/if}
