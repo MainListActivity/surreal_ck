@@ -540,10 +540,12 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     protectedSubjects: env.TEST_KIT_MONITOR_SUBJECTS,
     protectedSlugs: env.TEST_KIT_EXPIRY_PROTECTED_SLUGS?.split(",").map(value => value.trim()).filter(Boolean),
     idpLoginChallengeActive: async (challenge) => {
-      const url = new URL("https://auth.maplayer.top/login/ck/challenge-info");
+      const url = new URL("https://auth.maplayer.top/api/login/ck/challenge-info");
       url.searchParams.set("login_challenge", challenge);
       const res = await fetch(url, { redirect: "error", cache: "no-store", signal: AbortSignal.timeout(2500) });
-      return res.ok;
+      if (!res.ok) return false;
+      const info = await res.json().catch(() => null) as { tenant_display_name?: unknown; methods?: unknown } | null;
+      return typeof info?.tenant_display_name === "string" && Array.isArray(info.methods);
     },
     quotaPlanRevisionId: env.TEST_SUBJECT_QUOTA_PLAN_REVISION,
   });
