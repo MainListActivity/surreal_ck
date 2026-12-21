@@ -899,9 +899,14 @@
   .records { gap: 0.85rem; padding: 1.25rem; box-shadow: var(--shadow-xs); }
   .records > :global(*) { min-width: 0; }
   article { border-radius: var(--radius-control); background: var(--surface); }
-  .voting-panel { display: grid; gap: 0.5rem; border-radius: var(--radius-control); background: var(--surface); }
-  .voting-panel select { max-width: 100%; }
-  .voting-panel td input { width: 8rem; }
+  .voting-panel { display: grid; gap: 0.5rem; min-width: 0; max-width: 100%; box-sizing: border-box; border-radius: var(--radius-control); background: var(--surface); }
+  .voting-panel > * { min-width: 0; max-width: 100%; }
+  .voting-panel .actions { min-width: 0; max-width: 100%; }
+  .voting-panel .actions > label { flex: 1 1 12rem; min-width: 0; max-width: 100%; }
+  .voting-panel select,
+  .voting-panel .actions input { width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; }
+  .voting-panel .hint { overflow-wrap: anywhere; }
+  .voting-panel td input { width: 8rem; max-width: 100%; box-sizing: border-box; }
   .actions { display: flex; flex-wrap: wrap; align-items: end; gap: 0.5rem; }
   .actions label:has(input[type="checkbox"]) { display: flex; align-items: center; }
   .hint { margin: 0; color: var(--text-3); font-size: var(--fs-sm); }
