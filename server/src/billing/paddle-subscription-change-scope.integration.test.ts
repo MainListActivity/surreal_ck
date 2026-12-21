@@ -115,6 +115,116 @@ test.skipIf(!enabled)("只有未过期、非夹具、当前管理员的 test-kit
 });
 
 
+const makePrice = (id: string) => ({
+  id, status: "active", type: "standard", tax_mode: "external",
+  unit_price: { currency_code: "USD", amount: id === teamPrice ? "4900" : "9900" },
+  custom_data: { plan_code: id === teamPrice ? "team_usd_monthly" : "business_usd_monthly" },
+  quantity: { minimum: 3, maximum: 100 }, billing_cycle: { interval: "month", frequency: 1 },
+});
+const makeSubscription = (id = teamPrice, seats = 3) => ({
+  id: subscriptionId, customer_id: customerId, status: "active", collection_mode: "automatic", currency_code: "USD",
+  updated_at: old.toDate().toISOString(), next_billed_at: ends, scheduled_change: null,
+  current_billing_period: { starts_at: old.toDate().toISOString(), ends_at: ends },
+  items: [{ quantity: seats, recurring: true, price: makePrice(id) }],
+});
+
+const seatIncrease = { kind: "seats", seats: 4 } as const;
+const priceCapCases = [
+  { name: "当前少 1 分可继续", immediate: "75", next: "30000", recurring: "30000", clicks: 1, allowed: true },
+  { name: "当前贵 1 分须重新预览", immediate: "77", next: "30000", recurring: "30000", clicks: 1, allowed: false },
+  { name: "下期应付变了须重新预览", immediate: "75", next: "30001", recurring: "30000", clicks: 1, allowed: false },
+  { name: "固定续费变了须重新预览", immediate: "75", next: "30000", recurring: "30001", clicks: 1, allowed: false },
+  { name: "币种变化须重新预览", immediate: "75", next: "30000", recurring: "30000", clicks: 1, allowed: false, contractDrift: "currency" },
+  { name: "预览返回不同单价须重新预览", immediate: "75", next: "30000", recurring: "30000", clicks: 1, allowed: false, contractDrift: "unit" },
+  { name: "同价目 ID 的目录单价变化须重新预览", immediate: "75", next: "30000", recurring: "30000", clicks: 1, allowed: false, contractDrift: "catalogUnit" },
+  { name: "席位变化须重新预览", immediate: "75", next: "30000", recurring: "30000", clicks: 1, allowed: false, contractDrift: "seats" },
+  { name: "套餐变化须重新预览", immediate: "75", next: "30000", recurring: "30000", clicks: 1, allowed: false, contractDrift: "plan" },
+  { name: "8 次并发确认也只发一次扣款请求", immediate: "76", next: "30000", recurring: "30000", clicks: 8, allowed: true },
+];
+
+for (const scenario of priceCapCases) {
+  test.skipIf(!enabled)(`加席报价：${scenario.name}`, async () => {
+    const system = await getDb("_system");
+    const attempt = new RecordId("paddle_sandbox_change_attempt", subscriptionId);
+    const signal = new AbortController().signal;
+    let confirming = false;
+    let providerWrites = 0;
+    // Simulate only the published Paddle contract; no network or real/sandbox charge.
+    // This stub cannot prove a provider-side price ceiling for the eventual PATCH.
+    const fakeGateway = async (url: URL, init: RequestInit) => {
+      expect(url.origin).toBe("https://sandbox-api.paddle.com");
+      if (init.method === "GET") {
+        if (url.pathname === "/customers/" + customerId) return Response.json({ data: { id: customerId, email, status: "active" } });
+        if (url.pathname === "/prices/" + teamPrice) {
+          const price = makePrice(teamPrice);
+          if (confirming && scenario.contractDrift === "catalogUnit") price.unit_price.amount = "4901";
+          return Response.json({ data: price });
+        }
+        expect(url.pathname).toBe("/subscriptions/" + subscriptionId);
+        return Response.json({ data: makeSubscription(teamPrice, providerWrites ? 4 : 3) });
+      }
+      expect(init.method).toBe("PATCH");
+      expect(JSON.parse(String(init.body))).toEqual({
+        items: [{ price_id: teamPrice, quantity: 4 }], proration_billing_mode: "prorated_immediately",
+        on_payment_failure: "prevent_change",
+      });
+      if (url.pathname === "/subscriptions/" + subscriptionId + "/preview") {
+        const drift = confirming ? scenario.contractDrift : undefined;
+        const subscription = makeSubscription(drift === "plan" ? businessPrice : teamPrice, drift === "seats" ? 5 : 4);
+        if (drift === "currency") subscription.currency_code = "EUR";
+        if (drift === "unit") subscription.items[0]!.price.unit_price.amount = "4901";
+        return Response.json({ data: {
+          ...subscription, id: undefined,
+          immediate_transaction: { details: { totals: {
+            currency_code: "USD", grand_total: confirming ? scenario.immediate : "76", credit_to_balance: "0",
+          } } },
+          next_transaction: { details: { totals: {
+            currency_code: "USD", grand_total: confirming ? scenario.next : "30000", credit_to_balance: "0",
+          } } },
+          recurring_transaction_details: { totals: { currency_code: "USD", total: confirming ? scenario.recurring : "30000" } },
+        } });
+      }
+      expect(url.pathname).toBe("/subscriptions/" + subscriptionId);
+      providerWrites++;
+      await Bun.sleep(15);
+      return Response.json({ data: makeSubscription(teamPrice, 4) });
+    };
+
+    const svc = createSandboxSubscriptionChanges({
+      config: {
+        PADDLE_ENVIRONMENT: "sandbox", PADDLE_API_KEY: "pdl_sdbx_apikey_fixture",
+        PADDLE_SANDBOX_CHANGE_QA_SCOPE: subject + ":" + base.slug, TEST_KIT_PROTECTED_EMAILS: [],
+      },
+      getDb, fetcher: fakeGateway, alert: async () => undefined,
+    });
+    try {
+      const quote = await svc.preview(base.slug, user, seatIncrease, signal);
+      expect(quote).toMatchObject({
+        currency: "USD", dueNowMinor: "76", nextDueMinor: "30000", recurringMinor: "30000",
+        planCode: "team_usd_monthly", seats: 4,
+      });
+      expect(providerWrites).toBe(0);
+      confirming = true;
+      const confirm = () => svc.confirm(base.slug, user, quote.quoteId, signal);
+      if (!scenario.allowed) {
+        await expect(confirm()).rejects.toMatchObject({ status: 409, code: "paddle-change-refresh-required" });
+        expect(providerWrites).toBe(0);
+      } else if (scenario.clicks === 1) {
+        expect(await confirm()).toMatchObject({ state: "accepted" });
+        expect(providerWrites).toBe(1);
+      } else {
+        const replies = await Promise.allSettled(Array.from({ length: scenario.clicks }, confirm));
+        expect(replies.some((reply) => reply.status === "fulfilled" && reply.value.state === "accepted")).toBe(true);
+        expect(await confirm()).toMatchObject({ state: "accepted" });
+        expect(providerWrites).toBe(1);
+      }
+    } finally {
+      // Only this isolated CI namespace; no webhook or provider state is shared across cases.
+      await system.query("DELETE $attempt RETURN NONE;", { attempt }).collect();
+    }
+  });
+}
+
 test.skipIf(!enabled)("真实 fork：授权、重新报价、并发确认只发一次；实际签名回调才确认权益", async () => {
   const config = {
     PADDLE_ENVIRONMENT: "sandbox" as const, PADDLE_API_KEY: "pdl_sdbx_apikey_fixture",
@@ -129,18 +239,6 @@ test.skipIf(!enabled)("真实 fork：授权、重新报价、并发确认只发�
   let rejected = false;
   let unknown = false;
   let immediate = "76";
-  const makePrice = (id: string) => ({
-    id, status: "active", type: "standard", tax_mode: "external",
-    unit_price: { currency_code: "USD", amount: id === teamPrice ? "4900" : "9900" },
-    custom_data: { plan_code: id === teamPrice ? "team_usd_monthly" : "business_usd_monthly" },
-    quantity: { minimum: 3, maximum: 100 }, billing_cycle: { interval: "month", frequency: 1 },
-  });
-  const makeSubscription = (id = teamPrice, seats = 3) => ({
-    id: subscriptionId, customer_id: customerId, status: "active", collection_mode: "automatic", currency_code: "USD",
-    updated_at: old.toDate().toISOString(), next_billed_at: ends, scheduled_change: null,
-    current_billing_period: { starts_at: old.toDate().toISOString(), ends_at: ends },
-    items: [{ quantity: seats, recurring: true, price: makePrice(id) }],
-  });
   const fakeGateway = async (url: URL, init: RequestInit) => {
     if (init.method === "GET") {
       providerReads++;
@@ -181,7 +279,7 @@ test.skipIf(!enabled)("真实 fork：授权、重新报价、并发确认只发�
 
   const stale = await svc.preview(base.slug, user, change, signal);
   expect(stale).toMatchObject({ dueNowMinor: "76", seats: 3, effective: "immediately" });
-  immediate = "75";
+  immediate = "77";
   await expect(svc.confirm(base.slug, user, stale.quoteId, signal)).rejects.toMatchObject({ code: "paddle-change-refresh-required" });
   expect(providerWrites).toBe(0);
 
