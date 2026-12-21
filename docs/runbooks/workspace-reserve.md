@@ -44,3 +44,17 @@
 邀请从开始执行建号任务、自助试用从开始登记申请起暂停补池，直到对应任务结束。收到 processing 后任务仍在运行，重复请求不释放原任务的计数。仅建账号的 trialReady 不占用前台开通计数。
 
 saga completed 记录五段互不重叠的耗时。reserveMs 包含候选预读和认领（claim 是其子集），sourceMs 为套餐与订阅来源，entitlementMs 为权益、投影和物理库确认，nativeMs 为原生配额核验及必要的安装与重建，writebackMs 为配额结果和阶段回写。backup changed 为 origin 观察到的运行目录状态变化，非主机的精确起止时间。用 refill started、refill resumed 和 ready 的库名关联构建，核对备份期间是否有新启动或续建。
+
+## 告警补投与重启核对
+
+空池告警投递和补库各自运行。投递失败不占去重窗口，默认每 15 秒检查待投通知。补池故障和恢复按顺序发往公司系统，恢复仅表示补库重新成功或库存已达到目标。若出现 `[reserve] company alert pending retry`，检查公司系统出口配置、认证和网络，并核对公司库是否收到相应键。发送成功不代表工单已处理。
+
+**待补投队列只在进程内，重启后会丢失，包括尚未送达的恢复通知。** 空池的起点和确认标记单独保存在 `_system.workspace_reserve_monitor:pool`，持续空池可再次检查。其他持续故障重启后重新计时。重启前后请对照最近一次失败、ready、inventory 日志和公司告警，缺失时人工登记或更新原工单，不要仅凭没有新告警判断恢复。
+
+以下情况连续观察到 30 分钟后，各发一次公司告警，确认恢复后重新计时。
+
+| 键 | 核对操作 |
+| --- | --- |
+| `workspace-reserve-conflict` | 核对补池事务冲突和最近一次 ready。前台让行、其他构建者占用本身不算写冲突。 |
+| `workspace-reserve-unregistered` | 查物理标识、登记、备份恢复记录和实际归属，未核清前保持隔离。 |
+| `workspace-reserve-backup` | 以服务账号核对运行目录的可见性。正常可见且备份正在运行不触发此告警。 |
