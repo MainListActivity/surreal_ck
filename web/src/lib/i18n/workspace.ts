@@ -1,6 +1,6 @@
 import { workspaceEn } from "./workspace.en";
 import { localeTag, messageScope, type Locale } from "./locale";
-import { workspaceZh, type WorkspaceMessages } from "./workspace.zh";
+import { legacyTrialExpiryNotice, workspaceZh, type WorkspaceMessages } from "./workspace.zh";
 
 export const workspaceCatalog = messageScope(workspaceZh, workspaceEn);
 
@@ -74,6 +74,5 @@ export function trialCapacityLabel(value: string, messages: WorkspaceMessages): 
 
 export function trialExpiryNotice(value: string, messages: WorkspaceMessages): string {
   // 旧服务端的固定提示映射到当前文案；其他自定义说明不改写。
-  const legacyExpiryNotice = "到期直接进入保留模式，自己的成果保留；全文与追问按当前权限重新核验。";
-  return value === workspaceZh.expiryNotice || value === legacyExpiryNotice ? messages.expiryNotice : value;
+  return value === workspaceZh.expiryNotice || value === legacyTrialExpiryNotice ? messages.expiryNotice : value;
 }

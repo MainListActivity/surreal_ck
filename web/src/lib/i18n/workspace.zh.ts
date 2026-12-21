@@ -1,3 +1,6 @@
+// 旧服务端预览回执只作翻译匹配键，不展示给用户。
+export const legacyTrialExpiryNotice = "到期直接进入保留模式，自己的成果保留；全文与追问按当前权限重新核验。";
+
 export const workspaceZh = {
   switchWorkspace: "切换工作区",
   hostedReadOnly: "试用或订阅已到期，工作区只读。仍可查看数据，管理员可在工作区设置中导出业务数据。债权人申报链接已暂停。付费服务恢复后，工作区自动恢复编辑，仍有效的申报链接也会自动恢复。",
