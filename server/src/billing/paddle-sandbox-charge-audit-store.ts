@@ -46,17 +46,17 @@ export const enqueueChargeReview = `
 `;
 
 export async function claimDueChargeReview(db: System, now: Date) {
-  const token = crypto.randomUUID();
+  const claimNonce = crypto.randomUUID();
   const [rows] = await retryAtomicConflict(() => db.query<[ChargeReview[]]>(`
     UPDATE (SELECT VALUE id FROM paddle_sandbox_charge_audit
       WHERE state = "pending" AND next_at <= $now AND window_end <= $now
         AND (lease_until = NONE OR lease_until <= $now)
       ORDER BY next_at ASC LIMIT 1)
-      SET lease_token = $token, lease_until = $until
+      SET lease_token = $claim_nonce, lease_until = $until
       WHERE state = "pending" AND next_at <= $now AND window_end <= $now
         AND (lease_until = NONE OR lease_until <= $now)
       RETURN AFTER;
-  `, { token, now: new DateTime(now), until: new DateTime(new Date(now.getTime() + 15_000)) }).collect(), undefined, 3);
+  `, { claim_nonce: claimNonce, now: new DateTime(now), until: new DateTime(new Date(now.getTime() + 15_000)) }).collect(), undefined, 3);
   return rows?.[0];
 }
 
@@ -64,8 +64,8 @@ export async function retryChargeReview(db: System, row: ChargeReview, next: Dat
   await db.query(`
     UPDATE $id SET next_at = $next, lease_token = NONE, lease_until = NONE,
       candidate_count = $count, reason = $reason
-      WHERE state = "pending" AND lease_token = $token RETURN NONE;
-  `, { id: row.id, token: row.lease_token, next: new DateTime(next), count: outcome.count, reason: outcome.reason }).collect();
+      WHERE state = "pending" AND lease_token = $claim_nonce RETURN NONE;
+  `, { id: row.id, claim_nonce: row.lease_token, next: new DateTime(next), count: outcome.count, reason: outcome.reason }).collect();
 }
 
 export async function finishChargeReview(db: System, row: ChargeReview, result: ChargeReviewOutcome, now: Date) {
@@ -73,9 +73,9 @@ export async function finishChargeReview(db: System, row: ChargeReview, result: 
     UPDATE $id SET state = $state, captured_minor = $captured, candidate_count = $count, reason = $reason,
       transaction_id = $transaction, finished_at = $now, lease_token = NONE, lease_until = NONE,
       alert_state = IF $state = "matched" { "none" } ELSE { "pending" }
-      WHERE state = "pending" AND lease_token = $token RETURN NONE;
+      WHERE state = "pending" AND lease_token = $claim_nonce RETURN NONE;
   `, {
-    id: row.id, token: row.lease_token, now: new DateTime(now), state: result.state,
+    id: row.id, claim_nonce: row.lease_token, now: new DateTime(now), state: result.state,
     captured: result.capturedMinor, count: result.count, reason: result.reason, transaction: result.transactionId,
   }).collect();
 }
