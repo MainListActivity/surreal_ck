@@ -159,7 +159,6 @@ export function createSandboxSubscriptionClient({
         || data.next_billed_at !== current.nextBilledAt) throw quoteMismatch();
       return {
         currency: data.currency_code,
-        unitMinor: data.items[0].price.unit_price.amount,
         immediateDueMinor: data.immediate_transaction?.details.totals.grand_total ?? "0",
         immediateCreditMinor: data.immediate_transaction?.details.totals.credit_to_balance ?? "0",
         nextDueMinor: data.next_transaction?.details.totals.grand_total ?? null,

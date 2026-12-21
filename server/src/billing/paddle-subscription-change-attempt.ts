@@ -21,8 +21,6 @@ export type ChangeAttempt = {
   new_plan: string;
   new_seats: number;
   immediate_minor: string;
-  confirmed_currency?: string;
-  confirmed_unit_minor?: string;
   next_minor: string;
   recurring_minor: string;
   state: "quoted" | "dispatching" | ApplyOutcome;

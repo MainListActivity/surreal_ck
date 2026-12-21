@@ -9,7 +9,7 @@ import { env, type ServerEnv } from "../env";
 import {
   claimChangeDispatch, getLatestChangeAttempt, recordChangeOutcome, saveChangeQuote, type ChangeAttempt, type ChangeScope,
 } from "./paddle-subscription-change-attempt";
-import { matchesConfirmedUpgradeQuote, pickImmediateChange, sandboxChangeRequest, validateChargedUpgradeQuote } from "./paddle-subscription-change-plan";
+import { matchesConfirmedChargeAmounts, pickImmediateChange, sandboxChangeRequest, validateChargedUpgradeQuote } from "./paddle-subscription-change-plan";
 import { authorizeSandboxSubscriptionChange } from "./paddle-subscription-change-scope";
 import {
   createSandboxSubscriptionClient, type SandboxPaddleScope, type SandboxPaddleSnapshot, type SandboxPaddleTarget, type ApplyOutcome,
@@ -134,7 +134,6 @@ export function createSandboxSubscriptionChanges({
         old_price: current.priceId, old_plan: current.planCode, old_seats: current.seats, old_next_bill: current.nextBilledAt,
         new_price: target.priceId, new_plan: target.planCode, new_seats: target.seats,
         immediate_minor: amount.immediateDueMinor, next_minor: amount.nextDueMinor!, recurring_minor: amount.recurringMinor,
-        confirmed_currency: amount.currency, confirmed_unit_minor: amount.unitMinor,
         state: "quoted",
       })) throw pending();
       return {
@@ -162,22 +161,22 @@ export function createSandboxSubscriptionChanges({
       const target: SandboxPaddleTarget = {
         priceId: quote.new_price, planCode: quote.new_plan, seats: quote.new_seats, proration: "prorated_immediately",
       };
-      // Revalidate scope again at the dispatch boundary (membership and test-kit expiry may change during a quote).
-      const { ctx: currentCtx, scope: currentScope } = await authorize(slug, user, signal);
-      if (signal.aborted || currentCtx.latestEventId !== ctx.latestEventId || currentScope.subId !== scope.subId
-        || currentScope.customerId !== scope.customerId || String(currentScope.workspace) !== String(scope.workspace)) throw conflict();
-      await rejectIfPeriodEndChangePending(currentCtx.system, currentScope);
-      // Paddle recalculates at dispatch; this limits the re-preview, not the provider's final charge.
+      // Re-preview the saved target price. The adapter proves the same price ID, catalogue
+      // unit price, USD, plan and quantity. Paddle still computes the final charge separately.
       const fresh = await client.preview(provider, current, target).catch((error: unknown) => {
         if (error instanceof HttpError && error.status === 409) throw conflict();
         throw error;
       });
       validateChargedUpgradeQuote(fresh);
-      if (!matchesConfirmedUpgradeQuote({
+      if (!matchesConfirmedChargeAmounts({
         immediateMinor: quote.immediate_minor, nextMinor: quote.next_minor, recurringMinor: quote.recurring_minor,
-        currency: quote.confirmed_currency, unitMinor: quote.confirmed_unit_minor,
       }, fresh)) throw conflict();
-      if (signal.aborted) throw conflict();
+
+      // Revalidate scope again at the dispatch boundary (membership and test-kit expiry may change during a quote).
+      const { ctx: currentCtx, scope: currentScope } = await authorize(slug, user, signal);
+      if (signal.aborted || currentCtx.latestEventId !== ctx.latestEventId || currentScope.subId !== scope.subId
+        || currentScope.customerId !== scope.customerId || String(currentScope.workspace) !== String(scope.workspace)) throw conflict();
+      await rejectIfPeriodEndChangePending(currentCtx.system, currentScope);
       if (!await claimChangeDispatch(currentCtx.system, scope, quoteId, ctx.latestEventId)) throw pending();
 
       // The final guard is deliberately after the dispatch claim and before

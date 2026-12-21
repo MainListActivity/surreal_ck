@@ -35,17 +35,15 @@ export function pickImmediateChange(
 
 const positiveMinorAmount = /^[1-9]\d{0,17}$/u;
 
-export function matchesConfirmedUpgradeQuote(
-  confirmed: { immediateMinor: string; nextMinor: string; recurringMinor: string; currency?: string; unitMinor?: string },
-  fresh: { immediateDueMinor: string; nextDueMinor: string | null; recurringMinor: string; currency: string; unitMinor: string },
+export function matchesConfirmedChargeAmounts(
+  confirmed: { immediateMinor: string; nextMinor: string; recurringMinor: string },
+  fresh: { immediateDueMinor: string; nextDueMinor: string | null; recurringMinor: string },
 ) {
   return positiveMinorAmount.test(confirmed.immediateMinor)
     && positiveMinorAmount.test(fresh.immediateDueMinor)
     && BigInt(fresh.immediateDueMinor) <= BigInt(confirmed.immediateMinor)
     && fresh.nextDueMinor === confirmed.nextMinor
-    && fresh.recurringMinor === confirmed.recurringMinor
-    && fresh.currency === confirmed.currency
-    && fresh.unitMinor === confirmed.unitMinor;
+    && fresh.recurringMinor === confirmed.recurringMinor;
 }
 
 export function validateChargedUpgradeQuote(quote: {

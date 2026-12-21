@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { matchesConfirmedUpgradeQuote, pickImmediateChange, sandboxChangeRequest, validateChargedUpgradeQuote } from "./paddle-subscription-change-plan";
+import { matchesConfirmedChargeAmounts, pickImmediateChange, sandboxChangeRequest, validateChargedUpgradeQuote } from "./paddle-subscription-change-plan";
 
 test("只允许同一账期的升级和加席，轴上另一个值保持不变", () => {
   for (const period of ["monthly", "annual"] as const) {
@@ -35,14 +35,13 @@ test("不显示或执行无法证明立即收款的非正数、贷记或缺额�
   ]) expect(() => validateChargedUpgradeQuote({ ...valid, ...override })).toThrow();
 });
 
-test("确认时仅允许当前金额不升，精确比较整数分币并保持续费、币种和单价不变", () => {
-  const shown = { immediateMinor: "90071992547409930", nextMinor: "100", recurringMinor: "101", currency: "USD", unitMinor: "80" };
-  const fresh = { immediateDueMinor: shown.immediateMinor, nextDueMinor: "100", recurringMinor: "101", currency: "USD", unitMinor: "80" };
-  expect(matchesConfirmedUpgradeQuote(shown, fresh)).toBe(true);
-  expect(matchesConfirmedUpgradeQuote(shown, { ...fresh, immediateDueMinor: "90071992547409929" })).toBe(true);
+test("确认时只接受即时应付不升且下期金额、固定续费不变，按整数分币精确比较", () => {
+  const shown = { immediateMinor: "90071992547409930", nextMinor: "100", recurringMinor: "101" };
+  const fresh = { immediateDueMinor: shown.immediateMinor, nextDueMinor: "100", recurringMinor: "101" };
+  expect(matchesConfirmedChargeAmounts(shown, fresh)).toBe(true);
+  expect(matchesConfirmedChargeAmounts(shown, { ...fresh, immediateDueMinor: "90071992547409929" })).toBe(true);
   for (const drift of [
     { immediateDueMinor: "90071992547409931" }, { nextDueMinor: "101" },
-    { recurringMinor: "102" }, { currency: "EUR" }, { unitMinor: "81" }, { immediateDueMinor: "garbage" },
-  ]) expect(matchesConfirmedUpgradeQuote(shown, { ...fresh, ...drift })).toBe(false);
-  expect(matchesConfirmedUpgradeQuote({ ...shown, currency: undefined, unitMinor: undefined }, fresh)).toBe(false);
+    { recurringMinor: "102" }, { immediateDueMinor: "garbage" },
+  ]) expect(matchesConfirmedChargeAmounts(shown, { ...fresh, ...drift })).toBe(false);
 });

@@ -66,7 +66,7 @@ test("只读预览只发往 Paddle sandbox 允许的路径，只下发归属校�
     planCode: "team_usd_monthly", priceId: teamPrice, seats: 3, providerRevision: snapshotRevision, nextBilledAt: endsAt,
   });
   expect(await reader.preview(scope, current, target)).toEqual({
-    currency: "USD", unitMinor: "9900", immediateDueMinor: "5449", immediateCreditMinor: "0", nextDueMinor: "32337", recurringMinor: "32337",
+    currency: "USD", immediateDueMinor: "5449", immediateCreditMinor: "0", nextDueMinor: "32337", recurringMinor: "32337",
   });
   expect(calls).toHaveLength(4);
   expect(calls.filter((call) => call.method === "PATCH")).toEqual([{

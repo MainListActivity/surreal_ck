@@ -135,7 +135,8 @@ const priceCapCases = [
   { name: "下期应付变了须重新预览", immediate: "75", next: "30001", recurring: "30000", clicks: 1, allowed: false },
   { name: "固定续费变了须重新预览", immediate: "75", next: "30000", recurring: "30001", clicks: 1, allowed: false },
   { name: "币种变化须重新预览", immediate: "75", next: "30000", recurring: "30000", clicks: 1, allowed: false, contractDrift: "currency" },
-  { name: "单价变化须重新预览", immediate: "75", next: "30000", recurring: "30000", clicks: 1, allowed: false, contractDrift: "unit" },
+  { name: "预览返回不同单价须重新预览", immediate: "75", next: "30000", recurring: "30000", clicks: 1, allowed: false, contractDrift: "unit" },
+  { name: "同价目 ID 的目录单价变化须重新预览", immediate: "75", next: "30000", recurring: "30000", clicks: 1, allowed: false, contractDrift: "catalogUnit" },
   { name: "席位变化须重新预览", immediate: "75", next: "30000", recurring: "30000", clicks: 1, allowed: false, contractDrift: "seats" },
   { name: "套餐变化须重新预览", immediate: "75", next: "30000", recurring: "30000", clicks: 1, allowed: false, contractDrift: "plan" },
   { name: "8 次并发确认也只发一次扣款请求", immediate: "76", next: "30000", recurring: "30000", clicks: 8, allowed: true },
@@ -154,7 +155,11 @@ for (const scenario of priceCapCases) {
       expect(url.origin).toBe("https://sandbox-api.paddle.com");
       if (init.method === "GET") {
         if (url.pathname === "/customers/" + customerId) return Response.json({ data: { id: customerId, email, status: "active" } });
-        if (url.pathname === "/prices/" + teamPrice) return Response.json({ data: makePrice(teamPrice) });
+        if (url.pathname === "/prices/" + teamPrice) {
+          const price = makePrice(teamPrice);
+          if (confirming && scenario.contractDrift === "catalogUnit") price.unit_price.amount = "4901";
+          return Response.json({ data: price });
+        }
         expect(url.pathname).toBe("/subscriptions/" + subscriptionId);
         return Response.json({ data: makeSubscription(teamPrice, providerWrites ? 4 : 3) });
       }
