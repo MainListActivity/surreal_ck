@@ -29,7 +29,8 @@ export type ChangeAttempt = {
 
 export type ChangeScope = Readonly<{ workspace: RecordId; subject: string; subId: string; customerId: string }>;
 
-export function changeAttemptParams({ subId, ...scope }: ChangeScope) {
+export function changeAttemptParams({ subId, ...scope }: ChangeScope):
+  ChangeScope & Record<"attempt" | "periodEnd" | "billing" | "source", RecordId> {
   return {
     attempt: new RecordId("paddle_sandbox_change_attempt", subId),
     periodEnd: new RecordId("paddle_period_end_change", subId),
