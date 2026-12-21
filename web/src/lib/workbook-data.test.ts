@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { workbookReadEn } from "./i18n/workbook-read.en";
 import { StringRecordId } from "surrealdb";
 import type { GridColumnDef, ViewParams } from "@surreal-ck/shared/dto";
 import {
@@ -91,9 +92,12 @@ describe("DataTableRuntime 共用的纯边界辅助", () => {
 
   test("回收站依赖错误说明阻止原因和处理办法", () => {
     expect(describeWriteError(new Error("workbook:running-workflow-blocks-trash"))).toContain("工作流");
-    expect(describeWriteError(new Error("workbook:open-meeting-blocks-trash"))).toContain("会议");
+    expect(describeWriteError(new Error("workbook:open-meeting-blocks-trash"))).toContain("请先结束会议，或等待会议到期");
     expect(describeWriteError(new Error("workbook:unresolved-meeting-blocks-trash"))).toContain("线上会议");
-    expect(describeWriteError(new Error("workbook:active-claim-link-blocks-trash"))).toContain("债权人链接");
+    expect(describeWriteError(new Error("workbook:active-claim-link-blocks-trash"))).toContain("请在「债权人填报链接」中作废仍生效的链接");
+    expect(workbookReadEn.trashOpenMeeting).toContain("End the meeting or wait");
+    expect(workbookReadEn.trashActiveClaimLink).toContain("Revoke");
+    expect(workbookReadEn.trashActiveClaimLink).toContain("Creditor filing links");
   });
 });
 

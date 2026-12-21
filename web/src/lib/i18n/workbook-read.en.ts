@@ -10,8 +10,8 @@ export const workbookReadEn = {
   listFailed: "Could not load workbooks.",
   structureDenied: "Only workspace administrators can change the table structure.",
   trashRunningWorkflow: "This workbook cannot be moved to Trash while a workflow from the last 30 days is running. Finish or cancel the workflow first.",
-  trashOpenMeeting: "This workbook cannot be moved to Trash while a meeting is in progress. End the meeting or set its end time first.",
+  trashOpenMeeting: "This workbook cannot be moved to Trash while a meeting is in progress. End the meeting or wait until it expires.",
   trashUnknownMeeting: "This workbook cannot be moved to Trash while an online meeting is still open. End or close the meeting first.",
-  trashActiveClaimLink: "This workbook cannot be moved to Trash while a creditor link can still accept submissions. Revoke the link or finish the submission first.",
+  trashActiveClaimLink: "This workbook cannot be moved to Trash while creditor links are active. Open “Creditor filing links” and select “Revoke” for each active link.",
   templateMissing: "This template no longer exists.",
 } satisfies typeof workbookReadZh;

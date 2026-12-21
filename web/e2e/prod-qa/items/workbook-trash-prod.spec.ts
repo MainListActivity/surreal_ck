@@ -134,6 +134,7 @@ async function screenshot(
 async function createNewBlankWorkbook(
   page: Page,
   db: SurrealDbLike,
+  registered: string[],
 ): Promise<CreatedWorkbookInfo> {
   const btn = blankWorkbookButton(page);
   await expect(btn).toBeVisible({ timeout: 30_000 });
@@ -147,6 +148,7 @@ async function createNewBlankWorkbook(
   if (!isSafeWorkbookId(workbookId)) {
     throw new Error("WORKBOOK_TRASH_CREATED_WORKBOOK_URL_INVALID");
   }
+  registered.push(workbookId);
   await expect(page.locator(".grid-footer")).toBeVisible({ timeout: 60_000 });
   await expect(page.locator("strong button").first()).toBeVisible({
     timeout: 15_000,
@@ -305,7 +307,10 @@ test("workbook trash: admin lifecycle, member boundary, blockers and old-page wr
   let db: SurrealDbLike | undefined;
   let memberDb: SurrealDbLike | undefined;
   const createdWorkbookIds: string[] = [];
-  let blockerRunId = "";
+  let dataBook: CreatedWorkbookInfo | undefined;
+  const runRecord = new RecordId("workflow_run", `qa_trash_${runTag}`);
+  const blockerRunId = `qa-trash-${runTag}`;
+  const uiRows = [1, 2, 3].map(i => `QA_TRASH_ROW_${i}_${runTag}`);
 
   try {
     await login(adminPage, adminEmail, adminPassword);
@@ -317,8 +322,8 @@ test("workbook trash: admin lifecycle, member boundary, blockers and old-page wr
     db = adminDb;
 
     // 1. 只通过新建按钮创建全新空白工作簿，并从 URL 精确取得 workbookId。
-    const created = await createNewBlankWorkbook(adminPage, adminDb);
-    createdWorkbookIds.push(created.workbookId);
+    const created = await createNewBlankWorkbook(adminPage, adminDb, createdWorkbookIds);
+    dataBook = created;
     const initialCount = await readEntityRowCount(adminDb, created.tableName);
     expect(initialCount, "新建空白工作簿初始行数必须为 0").toBe(0);
     console.log(
@@ -327,7 +332,7 @@ test("workbook trash: admin lifecycle, member boundary, blockers and old-page wr
 
     // 2. 通过 UI 写入 3 行，逐行等待数据库落盘后再刷新，用数据库行数证明无重复。
     const addRow = adminPage.locator("button.grid-footer");
-    const uiRows = ["QA_TRASH_ROW_1", "QA_TRASH_ROW_2", "QA_TRASH_ROW_3"];
+
     for (let i = 0; i < uiRows.length; i += 1) {
       const targetValue = uiRows[i]!;
       await addRow.click();
@@ -403,7 +408,7 @@ test("workbook trash: admin lifecycle, member boundary, blockers and old-page wr
       { timeout: 15_000 },
     );
 
-    const row1 = rowsAfterReload.find((row) => row.value === "QA_TRASH_ROW_1");
+    const row1 = rowsAfterReload.find((row) => row.value === uiRows[0]);
     if (!row1?.id) {
       throw new Error("WORKBOOK_TRASH_ROW1_NOT_FOUND");
     }
@@ -419,7 +424,7 @@ test("workbook trash: admin lifecycle, member boundary, blockers and old-page wr
     );
     assertExactUniqueValues(
       rowsAfterEdit,
-      [editedRow1, "QA_TRASH_ROW_2", "QA_TRASH_ROW_3"],
+      [editedRow1, uiRows[1]!, uiRows[2]!],
       "旧页面改单元格校验",
     );
     console.log(
@@ -432,8 +437,8 @@ test("workbook trash: admin lifecycle, member boundary, blockers and old-page wr
     );
     const expectedFour = [
       editedRow1,
-      "QA_TRASH_ROW_2",
-      "QA_TRASH_ROW_3",
+      uiRows[1]!,
+      uiRows[2]!,
       addedRow4,
     ];
     const rowsAfterAdd = await readEntityRows(
@@ -600,6 +605,35 @@ test("workbook trash: admin lifecycle, member boundary, blockers and old-page wr
     await expect(trashItem).toHaveCount(1, { timeout: 20_000 });
     await expect(trashItem).toBeVisible({ timeout: 20_000 });
     await screenshot(adminPage, testInfo, "workbook-trash-admin.png");
+    const contrasts = await adminPage.locator("#trash-title + p").evaluate((subtitle) => {
+      const screen = subtitle.closest<HTMLElement>(".trash-screen")!;
+      const host = screen.parentElement!;
+      const original = host.classList.contains("dark");
+      const luminance = (rgb: string) => {
+        const components = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(rgb);
+        if (!components) throw new Error("WORKBOOK_TRASH_NON_OPAQUE_COLOR");
+        return components.slice(1).reduce((sum, value, index) => {
+          const c = Number(value) / 255;
+          return sum + [0.2126, 0.7152, 0.0722][index]! *
+            (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+        }, 0);
+      };
+      try {
+        return [false, true].map(dark => {
+          host.classList.toggle("dark", dark);
+          const fg = getComputedStyle(subtitle).color;
+          const bg = getComputedStyle(screen).backgroundColor;
+          const a = luminance(fg);
+          const b = luminance(bg);
+          return { dark, fg, bg, ratio: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) };
+        });
+      } finally {
+        host.classList.toggle("dark", original);
+      }
+    });
+    console.log("[workbook-trash-prod] contrast", JSON.stringify(contrasts));
+    expect(contrasts[0]?.bg).not.toBe(contrasts[1]?.bg);
+    for (const { ratio } of contrasts) expect(ratio).toBeGreaterThanOrEqual(4.5);
     await trashItem.getByRole("button", { name: /恢复|Restore/ }).click();
     await expect(trashItem).toHaveCount(0, { timeout: 20_000 });
 
@@ -633,13 +667,13 @@ test("workbook trash: admin lifecycle, member boundary, blockers and old-page wr
     await adminPage.goto(`${baseUrl}/w/${encodeURIComponent(slug)}`, {
       waitUntil: "domcontentloaded",
     });
-    const blocker = await createNewBlankWorkbook(adminPage, adminDb);
-    createdWorkbookIds.push(blocker.workbookId);
+    const blocker = await createNewBlankWorkbook(adminPage, adminDb, createdWorkbookIds);
+    expect(blocker.workbookId).not.toBe(created.workbookId);
     await adminDb.query("UPDATE $id SET name = $name;", {
       id: blocker.workbookRecordId,
       name: blockerTitle,
     });
-    blockerRunId = `qa-trash-${runTag}`;
+
     await adminDb.query(
       `CREATE workflow_run:qa_trash_${runTag} SET kind = 'router', workflow_name = 'qa-trash', run_id = $runId, state = {}, status = 'running', workbook = $workbookId;`,
       { runId: blockerRunId, workbookId: blocker.workbookRecordId },
@@ -711,6 +745,7 @@ test("workbook trash: admin lifecycle, member boundary, blockers and old-page wr
       "SELECT lifecycle FROM $id LIMIT 1;",
       { id: blocker.workbookRecordId },
     );
+    expect(blockerStateRows).toHaveLength(1);
     const blockerLifecycle = String(
       blockerStateRows?.[0]?.lifecycle ?? "active",
     );
@@ -719,31 +754,80 @@ test("workbook trash: admin lifecycle, member boundary, blockers and old-page wr
       `[workbook-trash-prod] blocker_workbook=${blocker.workbookId} blocker_lifecycle=${blockerLifecycle}`,
     );
 
-    await adminDb.query(
-      "UPDATE workflow_run SET status = 'cancelled' WHERE run_id = $runId;",
-      { runId: blockerRunId },
-    );
-    blockerRunId = "";
   } finally {
-    if (memberDb) {
-      await memberDb.close().catch(() => undefined);
-    }
-    if (db) {
-      if (blockerRunId) {
-        await db
-          .query(
-            "UPDATE workflow_run SET status = 'cancelled' WHERE run_id = $runId;",
-            { runId: blockerRunId },
-          )
-          .catch(() => undefined);
+    try {
+      if (db && createdWorkbookIds.length) {
+        await cleanupAndVerify(db, adminPage, createdWorkbookIds, dataBook,
+          [...uiRows, editedRow1, addedRow4], runRecord, blockerRunId);
       }
-      // workbook 表禁止 DELETE，清理时按合法生命周期移入回收站，避免活跃列表残留脏卡片。
-      for (const id of createdWorkbookIds) {
-        await moveCreatedWorkbookToTrashIfActive(db, id).catch(() => undefined);
-      }
-      await db.close().catch(() => undefined);
+    } finally {
+      await Promise.all([memberDb?.close(), db?.close(), adminContext.close(), memberContext.close()]);
     }
-    await adminContext.close();
-    await memberContext.close();
   }
 });
+
+async function cleanupAndVerify(
+  writer: SurrealDbLike,
+  adminPage: Page,
+  createdWorkbookIds: readonly string[],
+  dataBook: CreatedWorkbookInfo | undefined,
+  values: string[],
+  runRecord: RecordId,
+  blockerRunId: string,
+): Promise<void> {
+  // 只删除本次创建的模拟运行、带本轮标记的数据。产品禁止硬删工作簿。
+  const failures: unknown[] = [];
+  const attempt = async (action: () => Promise<void>) => {
+    try { await action(); } catch (error) { failures.push(error); }
+  };
+  await attempt(async () => {
+    await writer.query("DELETE $id WHERE run_id = $runId AND workflow_name = 'qa-trash';",
+      { id: runRecord, runId: blockerRunId });
+  });
+  const book = dataBook;
+  if (book) {
+    await attempt(async () => {
+      const { tableName, colKey } = book;
+      if (!isSafeEntityTableName(tableName) || !IDENTIFIER_RE.test(colKey)) {
+        throw new Error("WORKBOOK_TRASH_UNSAFE_CLEANUP");
+      }
+      const [bound] = await writer.query<[unknown[]]>(
+        "SELECT id FROM $sheet WHERE workbook = $book AND table_name = $table;",
+        { sheet: book.sheetRecordId, book: book.workbookRecordId, table: tableName },
+      );
+      expect(bound).toHaveLength(1);
+      await writer.query(`DELETE ${tableName} WHERE ${colKey} IN $values;`,
+        { values });
+    });
+  }
+  for (const id of createdWorkbookIds) {
+    await attempt(() => moveCreatedWorkbookToTrashIfActive(writer, id));
+  }
+
+  // 新的认证连接独立读回，查不到工作簿、未入回收站或残留行均失败。
+  const { db: reader } = await openAuthenticatedWorkspaceDb(adminPage, { baseUrl, targetSlug: slug });
+  try {
+    for (const id of createdWorkbookIds) {
+      const [states, sheets] = await reader.query<[string[], string[]]>(
+        "SELECT VALUE lifecycle FROM $id; SELECT VALUE table_name FROM sheet WHERE workbook = $id;",
+        { id: toRecordId(id) },
+      );
+      expect(states).toEqual(["trash"]);
+      expect(sheets).toHaveLength(1);
+      for (const table of sheets) {
+        if (!isSafeEntityTableName(table)) throw new Error("WORKBOOK_TRASH_BAD_TABLE_NAME");
+        const [rows] = await reader.query<[unknown[]]>(`SELECT id FROM ${table} LIMIT 1;`);
+        expect(rows).toEqual([]);
+      }
+    }
+    const [runs] = await reader.query<[unknown[]]>(
+      "SELECT id FROM workflow_run WHERE id = $id OR run_id = $runId;",
+      { id: runRecord, runId: blockerRunId },
+    );
+    expect(runs).toEqual([]);
+    if (failures.length) throw new AggregateError(failures, "WORKBOOK_TRASH_CLEANUP_FAILED");
+    console.log(`[workbook-trash-prod] independent_readback=true trashed=${createdWorkbookIds.length} remaining_rows=0 remaining_runs=0`);
+  } finally {
+    await reader.close();
+  }
+}
