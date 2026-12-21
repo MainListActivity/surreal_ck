@@ -55,6 +55,8 @@ test.each([
     return startQuotaLoop({
       ...input,
       ...clock,
+      // 此测试验证六环原有的错峰注册；空闲退避在 sweeps.test 的专门用例覆盖。
+      adaptiveIdleBackoff: false,
       random: () => jitterSample.next().value ?? Number.NaN,
       async runOnce() { times.push(clock.now()); },
       onSuccess: undefined,
