@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { QueryError, StringRecordId } from "surrealdb";
 import { refillPriority } from "./refill-priority";
-import { buildOneReserve, RefillFailureNotifier, REFILL_FAILURE_ALERT_INTERVAL_MS, RESERVE_LIMIT, RESERVE_LOW_WATERMARK, shouldRefillReserve } from "./workspace-reserve";
+import { ReserveAlerts, PERSISTENCE_MS } from "./reserve-alerts";
+import { buildOneReserve, RESERVE_LIMIT, RESERVE_LOW_WATERMARK, shouldRefillReserve } from "./workspace-reserve";
 
 test("备用池只有降到低水位才启动，启动后逐个补到目标", () => {
   expect(RESERVE_LIMIT).toBe(5);
@@ -16,12 +17,20 @@ test("备用池只有降到低水位才启动，启动后逐个补到目标", ()
 
 test("补池失败首次告警，持续失败三十分钟内限流，恢复只告警一次", async () => {
   const alerts: unknown[] = [];
-  const notifier = new RefillFailureNotifier(async alert => { alerts.push(alert); });
-  await notifier.failure(new TypeError("hidden details"), 1_000);
-  await notifier.failure(new Error("second failure"), 1_000 + REFILL_FAILURE_ALERT_INTERVAL_MS - 1);
-  await notifier.failure(new Error("third failure"), 1_000 + REFILL_FAILURE_ALERT_INTERVAL_MS);
-  await notifier.recovered(1_000 + REFILL_FAILURE_ALERT_INTERVAL_MS);
-  await notifier.recovered(1_000 + REFILL_FAILURE_ALERT_INTERVAL_MS + 1);
+  let now = 1_000;
+  const notifier = new ReserveAlerts(async alert => { alerts.push(alert); }, () => now);
+  notifier.failure(new TypeError("hidden details"));
+  await notifier.flush();
+  now += PERSISTENCE_MS - 1;
+  notifier.failure(new Error("second failure"));
+  await notifier.flush();
+  now++;
+  notifier.failure(new Error("third failure"));
+  await notifier.flush();
+  notifier.recovered();
+  await notifier.flush();
+  notifier.recovered();
+  await notifier.flush();
   expect(alerts).toEqual([{
     key: "workspace-reserve-refill-failed",
     severity: "critical",
@@ -93,7 +102,7 @@ test("后台补池迁移写入遇冲突且前台繁忙时，立即释放 batch �
           return [[]];
         }
         if (normalized.includes("RETURN array::len")) {
-          return [0, [{ due: false }]];
+          return [0, [{ due: false, generation: 0 }]];
         }
         return [[]];
       }

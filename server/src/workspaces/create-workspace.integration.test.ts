@@ -1,6 +1,7 @@
+import { ReserveAlerts } from "./reserve-alerts";
 import { withProvisioningGate } from "./provisioning-write-gate";
 import { refillPriority } from "./refill-priority";
-import { buildOneReserve, candidates, checkReserveHealth, reconcileReserves } from "./workspace-reserve";
+import { acknowledgeEmpty, buildOneReserve, candidates, checkReserveHealth, reconcileReserves } from "./workspace-reserve";
 import { createProTrialDelivery } from "./pro-trial-delivery";
 import { setTrialEligibility, SurrealTrialStore } from "./pro-trial-store";
 import { ProTrialService } from "./pro-trial";
@@ -486,12 +487,15 @@ describe("workspace provisioning against local SurrealDB", () => {
   test.skipIf(!RUN_INTEGRATION || !testTiKV)("备用池并发认领、空池回退、配额前重启续跑和持续空池告警", async () => {
     const system = await getDbSession("_system", namespace);
     let alerts = 0;
-    const notify = async () => { alerts++; };
-    expect(await checkReserveHealth(system, notify)).toBe(0);
+    const notify = new ReserveAlerts(async () => { alerts++; });
+    const confirm = (generation: number) => acknowledgeEmpty(system, generation);
+    expect(await checkReserveHealth(system, notify, confirm)).toBe(0);
     expect(alerts).toBe(0);
     await system.query("UPDATE workspace_reserve_monitor:pool SET empty_since = time::now() - 31m;");
-    await checkReserveHealth(system, notify);
-    await checkReserveHealth(system, notify);
+    await checkReserveHealth(system, notify, confirm);
+    await notify.flush();
+    await checkReserveHealth(system, notify, confirm);
+    await notify.flush();
     expect(alerts).toBe(1);
     const firstStep = Promise.withResolvers<void>();
     let leave: (() => void) | undefined;

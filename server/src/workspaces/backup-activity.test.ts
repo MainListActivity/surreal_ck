@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
-import { backupActive, backupProbe, inventoryReporter } from "./backup-activity";
+import { backupActive, backupStatus, backupProbe, inventoryReporter } from "./backup-activity";
 
 test("只探测正式备份运行目录，读失败不误判空闲", () => {
+  expect(backupStatus(() => { throw new Error("EACCES"); })).toBeUndefined();
+  expect(backupStatus(() => true)).toBeTrue();
   expect(backupActive(p => p === "/run/surreal-ck-backup")).toBe(true);
   expect(backupActive(p => p === "/run/surreal-ck-backup-measure")).toBe(false);
   expect(backupActive(() => false)).toBe(false);

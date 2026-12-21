@@ -167,14 +167,15 @@ export function createCompanyOpsAlertSender({
         detail: alert.detail ?? {},
         occurred_at: occurredAt.toISOString(),
       }]);
-      const failed = Array.isArray(results) && results.some((item) => (item as { status?: unknown })?.status === "ERR");
-      if (!Array.isArray(results) || failed) throw new Error("ops_alert 写入失败");
+      if (!Array.isArray(results) || !results.length || results.some(item => item?.status !== "OK")) {
+        throw new Error("ops_alert 写入失败");
+      }
     },
   };
 }
 
 /**
- * 统一告警入口：按 key 限流，脱敏限长后发往全部已配置出口；各出口互不影响，失败只记日志，返回的 Promise 永不 reject。
+ * 统一告警入口：按 key 限流，脱敏限长后发往全部已配置出口；各出口互不影响，失败记录日志并独立补投，返回的 Promise 永不 reject。
  * 未配置出口时不做任何事：调用方原有的日志即现状。
  */
 export function createOpsAlerter({
@@ -182,34 +183,53 @@ export function createOpsAlerter({
   dedupeMs,
   now = Date.now,
   logError = console.error,
+  retry = (task, delay) => { setTimeout(() => void task(), delay).unref(); },
 }: {
   senders: readonly OpsAlertSender[];
+  retry?: (task: () => Promise<void>, delay: number) => void;
   dedupeMs: number;
   now?: () => number;
   logError?: (message: string, details: Record<string, unknown>) => void;
 }) {
-  const lastSent = new Map<string, number>();
-  return async (alert: OpsAlert): Promise<void> => {
-    if (senders.length === 0) return;
-    const current = now();
-    const previous = lastSent.get(alert.key);
-    if (previous !== undefined && current - previous < dedupeMs) return;
-    if (lastSent.size >= MAX_TRACKED_KEYS) {
-      for (const [key, sentAt] of lastSent) if (current - sentAt >= dedupeMs) lastSent.delete(key);
-    }
-    lastSent.set(alert.key, current);
-    const sanitized = sanitizeOpsAlert(alert);
-    await Promise.all(senders.map(async (sender) => {
+  const outlets = senders.map(sender => {
+    const lastSent = new Map<string, number>();
+    const sending = new Set<string>();
+    const pending = new Map<string, OpsAlert>();
+    async function deliver(alert: OpsAlert, attempt = 0) {
+      const { key } = alert;
+      const current = now();
+      const previous = lastSent.get(key);
+      if (sending.has(key) || (previous !== undefined && current - previous < dedupeMs)) return;
+      sending.add(key);
       try {
-        await sender.send(sanitized, new Date(current));
+        await sender.send(alert, new Date(current));
+        pending.delete(key);
+        if (lastSent.size >= MAX_TRACKED_KEYS) {
+          for (const [id, at] of lastSent) if (current - at >= dedupeMs) lastSent.delete(id);
+        }
+        lastSent.set(key, now());
       } catch (error) {
         logError("[ops-alert] 告警发送失败", {
-          key: sanitized.key,
-          sender: sender.name,
-          reason: error instanceof Error ? error.message : String(error),
+          key, sender: sender.name, reason: error instanceof Error ? error.message : String(error),
         });
+        if (!pending.has(key) && pending.size < MAX_TRACKED_KEYS) {
+          pending.set(key, alert);
+          retry(async () => {
+            if (pending.get(key) !== alert) return;
+            pending.delete(key);
+            await deliver(alert, attempt + 1);
+          }, Math.min(300_000, 15_000 * 2 ** attempt));
+        }
+      } finally {
+        sending.delete(key);
       }
-    }));
+    }
+    return deliver;
+  });
+  return async (alert: OpsAlert): Promise<void> => {
+    if (!outlets.length) return;
+    const sanitized = sanitizeOpsAlert(alert);
+    await Promise.all(outlets.map(deliver => deliver(sanitized)));
   };
 }
 
