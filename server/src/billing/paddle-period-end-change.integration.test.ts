@@ -379,7 +379,7 @@ localTest("重复或乱序 webhook 不会把期末预约时间回滚", async () 
   } | undefined]>("SELECT effective_at, execute_at, cancel_deadline_at FROM ONLY $id;", { id: row.id }).collect();
   expect(stored?.effective_at?.toDate().getTime()).toBe(changedAt.getTime());
   expect(stored?.execute_at?.toDate().getTime()).toBe(changedAt.getTime() - 2 * 60 * 60_000);
-  expect(stored?.cancel_deadline_at?.toDate().getTime()).toBe(changedAt.getTime() - 35 * 60 * 000);
+  expect(stored?.cancel_deadline_at?.toDate().getTime()).toBe(changedAt.getTime() - 35 * 60 * 1_000);
 });
 
 localTest("期末提前到达的套餐/席位 webhook 不提前切权益，但取消标记必须保留", async () => {
