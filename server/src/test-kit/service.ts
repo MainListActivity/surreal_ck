@@ -4,7 +4,7 @@
 //   - provision：经代办开通（InviteService）新建 IdP 用户 + trial workspace + 小额 AI 额度，
 //     登记为 test_subject（origin = test-kit:<agent>），一次性返回激活链接（密码由激活页设置）。
 //   - status：查询开通进度，完成后一次性收取激活链接。
-//   - list / add_member / purge：只作用于本 agent 开的账号。
+//   - reissue_login / list / add_member / purge：只作用于本 agent 开的账号。
 //
 // 生命周期（刻意不做续跑）：
 //   - 账号身份 = 邮箱。代办开通的幂等键只由邮箱派生，任何 agent 并发用同一邮箱都收敛到同一行；
@@ -17,7 +17,8 @@
 //   - 清理（手动 purge 或失败开通自动 reaper）给开通行打 test_kit_purged_at，对账不再登记回来。
 
 import { DateTime, StringRecordId } from "surrealdb";
-import { createOpsInvitationSchema, type CreateOpsInvitation } from "@surreal-ck/shared";
+import { createOpsInvitationSchema, stableSha256, type CreateOpsInvitation } from "@surreal-ck/shared";
+import { consumeFixtureLogin, fixtureLoginRevision, issueFixtureLogin } from "./login-link-store";
 import type { InviteResult, InviteService } from "../invitations/invite-service";
 import { TEST_KIT_KEY_PREFIX, TEST_KIT_STALE_MS, testKitInviteKey } from "./provision-state";
 import { InviteError } from "../invitations/invite-service";
@@ -74,6 +75,9 @@ export type TestKitDeps = Readonly<{
   expirySweepRequested?: boolean;
   /** 受保护夹具邮箱（忽略大小写）；purge 默认拒绝，显式 force=true 才允许。 */
   protectedEmails?: readonly string[];
+  protectedSubjects?: readonly string[];
+  protectedSlugs?: readonly string[];
+  idpLoginChallengeActive?: (loginChallenge: string) => Promise<boolean>;
   quotaPlanRevisionId?: string;
   now?: () => Date;
 }>;
@@ -603,6 +607,95 @@ export class TestKitService {
       );
     }
     return { workspaceSlug, email, subject: memberSubject, role: isAdmin ? "admin" : "participant", added: true, next: "被加入者首次登录后自动绑定" };
+  }
+
+  /**
+   * The registry is the ownership/expiry/protection authority. The caller supplies
+   * neither identity provenance nor ticket lifetime. The IdP must independently
+   * enforce the immutable test-kit user marker and original service principal.
+   */
+  async reissueLogin(actor: TestKitActor, args: Record<string, unknown>) {
+    this.authorize(actor);
+    const enabled = this.requireEnabled();
+    const subject = str(args, "subject")!;
+    const loginChallenge = str(args, "loginChallenge")!;
+    if (!/^[A-Za-z0-9_-]{16,256}$/.test(loginChallenge)) {
+      throw new TestKitError("invalid_request", "请先打开 ck 的正常登录页，提供该页的 login_challenge");
+    }
+    const db = this.systemDb();
+    const fixture = await findTestSubject(db, subject);
+    const deny = () => new TestKitError("not_eligible", "只能为自己创建、未到期且未受保护的测试账号重新签发登录链接");
+    if (!fixture || fixture.origin !== TestKitService.originFor(actor.subject) || fixture.purge_in_progress === true
+      || typeof fixture.email !== "string" || isExpired(fixture, this.now())) throw deny();
+    const email = fixture.email.trim().toLowerCase();
+    const expiry = dateTimeTimestamp(fixture.expires_at);
+    if (!Number.isFinite(expiry) || expiry <= this.now().getTime()
+      || !enabled.test(email) || email.split("@").pop() !== "qa.maplayer.top"
+      || isProtectedFixtureEmail(email, this.protectedEmails)
+      || (this.deps.protectedSubjects ?? []).includes(subject)) throw deny();
+
+    const invitation = await this.inviteRow(db, testKitInviteKey(email));
+    if (!invitation || !invitation.managed || invitation.status !== "completed" || invitation.purged
+      || invitation.adopted || invitation.operator !== actor.subject || invitation.idpUserId !== subject
+      || invitation.email.trim().toLowerCase() !== email) throw deny();
+    const slugs = new Set((this.deps.protectedSlugs ?? []).map((slug) => slug.trim().toLowerCase()));
+    if (slugs.size !== 0) {
+      const owned = rows(await db.query("SELECT slug FROM workspace WHERE owner_subject = $subject;", { subject }));
+      const memberships = rows(await db.query(
+        "SELECT workspace.slug AS slug FROM user_workspace_index WHERE subject = $subject;", { subject },
+      ));
+      if ([...owned, ...memberships].some((row) => typeof row.slug !== "string" || slugs.has(row.slug.toLowerCase()))) throw deny();
+    }
+    const verify = this.deps.idpLoginChallengeActive;
+    if (!verify) throw new TestKitError("login_link_unavailable", "测试登录签发服务暂不可用");
+    const [idpUser, challengeActive, expectedRevision] = await Promise.all([
+      this.deps.idpFindUser(email), verify(loginChallenge), fixtureLoginRevision(db, subject),
+    ]).catch(() => { throw new TestKitError("login_link_unavailable", "无法确认账号或原登录挑战"); });
+    if (idpUser?.id !== subject || idpUser.status !== "active") throw deny();
+    if (!challengeActive) throw new TestKitError("invalid_request", "原登录挑战已失效，请在同一浏览器重新打开正常登录页");
+    // Re-read after other I/O: a purge or registration change cannot leave us
+    // relying on a stale accepted fixture snapshot.
+    const latest = await findTestSubject(db, subject);
+    if (!latest || latest.origin !== fixture.origin || latest.email !== fixture.email || latest.purge_in_progress === true
+      || dateTimeTimestamp(latest.expires_at) !== expiry || expiry <= this.now().getTime()) throw deny();
+
+    const expiresAt = new Date(Math.min(this.now().getTime() + 5 * 60_000, expiry));
+    const token = crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", "");
+    try {
+      await issueFixtureLogin(db, {
+        subject, agent: actor.subject, email: fixture.email, expiresAt, expectedRevision,
+        tokenHash: stableSha256(token), challengeHash: stableSha256(loginChallenge),
+      }, this.loginProtections());
+    } catch {
+      // No fallback to token extraction, ordinary invite reissue, or another account.
+      throw new TestKitError("login_link_unavailable", "签发未确认，请核对授权及登录挑战");
+    }
+    const url = new URL("https://auth.maplayer.top/login/ck");
+    url.searchParams.set("login_challenge", loginChallenge);
+    url.hash = new URLSearchParams({ "test-kit-login": token }).toString();
+    return { loginUrl: url.toString(), expiresAt: expiresAt.toISOString() };
+  }
+
+  private loginProtections() {
+    return {
+      emails: [...this.protectedEmails],
+      subjects: this.deps.protectedSubjects ?? [],
+      slugs: (this.deps.protectedSlugs ?? []).map((slug) => slug.trim().toLowerCase()).filter(Boolean),
+    };
+  }
+
+  /** Bearer redemption only. The original login challenge is part of the proof. */
+  async consumeLoginLink(token: string, loginChallenge: string): Promise<{ subject: string; expiresAt: string } | null> {
+    if (!this.emailRe || !/^[0-9a-f]{64}$/.test(token) || !/^[A-Za-z0-9_-]{16,256}$/.test(loginChallenge)) return null;
+    try {
+      const r = await consumeFixtureLogin(this.systemDb(), {
+        tokenHash: stableSha256(token), challengeHash: stableSha256(loginChallenge),
+      }, this.loginProtections());
+      const ms = dateTimeTimestamp(r?.expiresAt);
+      return r && ms > this.now().getTime() ? { subject: r.subject, expiresAt: new Date(ms).toISOString() } : null;
+    } catch {
+      return null;
+    }
   }
 
   async renew(actor: TestKitActor, args: Record<string, unknown>) {

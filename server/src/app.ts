@@ -132,6 +132,7 @@ import { activeContentCollectionKeys } from "./content/collection-catalog";
 import { contentPublisherQuery } from "./content/publisher-session";
 import { createContentMcpRoutes } from "./ops/mcp/routes";
 import { TestKitService } from "./test-kit/service";
+import { createTestKitLoginRedeemRoutes } from "./routes/test-kit-login";
 import { normalizeProtectedEmails } from "./test-kit/protected-fixtures";
 import { ActivationSummaryService } from "./activation-summary/service";
 import { SurrealActivationSummaryStore } from "./activation-summary/store";
@@ -504,6 +505,49 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
       quotaOpsConsole,
     );
 
+  const testKitService = options.testKitService ?? new TestKitService({
+    invites: inviteService,
+    members: memberManager,
+    getSystemDb: () => getRootDatabaseSession("_system"),
+    idpFindUser: async (email) => {
+      const idp = await idpAdminSource();
+      if (!idp) throw new Error("idp admin not configured");
+      const user = await idp.findUserByEmail(email);
+      return user ? { id: user.id, status: user.status } : null;
+    },
+    reaperDeps: async () => ({
+      systemDb: {
+        async query(sql, params) {
+          return (await getRootDatabaseSession("_system")).query(sql, params);
+        },
+      },
+      dropDatabase: removeRootWorkspaceDatabase,
+      cancelIdpProvision: createIdpProvisionCancellation(idpAdminSource),
+      disableIdpUser: createIdpDisableUser(idpAdminSource),
+      findIdpUserByEmail: async (email: string) => {
+        const idp = await idpAdminSource();
+        if (!idp) throw new Error("idp admin not configured");
+        return await idp.findUserByEmail(email);
+      },
+      workspaceDb: async (dbName) => await getRootDatabaseSession(dbName),
+      protectedEmails: env.TEST_KIT_PROTECTED_EMAILS,
+      now: () => new Date(),
+    }),
+    emailPattern: env.TEST_KIT_EMAIL_PATTERN,
+    maxActive: env.TEST_KIT_MAX_ACTIVE,
+    expirySweepRequested: env.TEST_KIT_EXPIRY_MODE === "approved",
+    protectedEmails: env.TEST_KIT_PROTECTED_EMAILS,
+    protectedSubjects: env.TEST_KIT_MONITOR_SUBJECTS,
+    protectedSlugs: env.TEST_KIT_EXPIRY_PROTECTED_SLUGS?.split(",").map(value => value.trim()).filter(Boolean),
+    idpLoginChallengeActive: async (challenge) => {
+      const url = new URL("https://auth.maplayer.top/login/ck/challenge-info");
+      url.searchParams.set("login_challenge", challenge);
+      const res = await fetch(url, { redirect: "error", cache: "no-store", signal: AbortSignal.timeout(2500) });
+      return res.ok;
+    },
+    quotaPlanRevisionId: env.TEST_SUBJECT_QUOTA_PLAN_REVISION,
+  });
+
   const base = new Hono<AppBindings>();
   const publicAnnouncements = createPublicAnnouncementReader();
   const resolvePortalWorkspace = options.employeeWorkspaceResolver ?? resolveWorkspaceBySlug;
@@ -676,6 +720,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
       requireOperator: options.requireOperator,
     }))
     .route("/", createProductEntitlementRoutes({ service: productEntitlementService, requireCustomer: options.requireUser }))
+    .route("/", createTestKitLoginRedeemRoutes(testKitService))
     .route("/", createContentMcpRoutes({
       service: platformContentService,
       activationSummaryService,
@@ -683,40 +728,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
       opsProposalService,
       opsAutonomyService,
       opsRunService,
-      testKitService: options.testKitService ?? new TestKitService({
-        invites: inviteService,
-        members: memberManager,
-        getSystemDb: () => getRootDatabaseSession("_system"),
-        idpFindUser: async (email) => {
-          const idp = await idpAdminSource();
-          if (!idp) throw new Error("idp admin not configured");
-          const user = await idp.findUserByEmail(email);
-          return user ? { id: user.id, status: user.status } : null;
-        },
-        reaperDeps: async () => ({
-          systemDb: {
-            async query(sql, params) {
-              return (await getRootDatabaseSession("_system")).query(sql, params);
-            },
-          },
-          dropDatabase: removeRootWorkspaceDatabase,
-          cancelIdpProvision: createIdpProvisionCancellation(idpAdminSource),
-          disableIdpUser: createIdpDisableUser(idpAdminSource),
-          findIdpUserByEmail: async (email: string) => {
-            const idp = await idpAdminSource();
-            if (!idp) throw new Error("idp admin not configured");
-            return await idp.findUserByEmail(email);
-          },
-          workspaceDb: async (dbName) => await getRootDatabaseSession(dbName),
-          protectedEmails: env.TEST_KIT_PROTECTED_EMAILS,
-          now: () => new Date(),
-        }),
-        emailPattern: env.TEST_KIT_EMAIL_PATTERN,
-        maxActive: env.TEST_KIT_MAX_ACTIVE,
-        expirySweepRequested: env.TEST_KIT_EXPIRY_MODE === "approved",
-        protectedEmails: env.TEST_KIT_PROTECTED_EMAILS,
-        quotaPlanRevisionId: env.TEST_SUBJECT_QUOTA_PLAN_REVISION,
-      }),
+      testKitService,
     }))
     .route(
       "/",

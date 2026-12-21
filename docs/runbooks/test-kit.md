@@ -9,6 +9,7 @@
 | `test_kit_rules` | 只读。是否启用、邮箱正则、每个 agent 未到期上限、有效期、套餐、AI 额度。连接器授权后先调它。 |
 | `test_kit_provision` | `email`、`displayName`、`workspaceSlug`、可选 `workspaceName`。一个邮箱 = 一个账号：同一 email 重复调用是幂等的（只返回现状）。新建 IdP 用户 + trial workspace（默认 `trial_v4`，20 表 / 每表 24 物理字段 / 每表 5,000 记录）+ 100 AI 额度，登记为默认 48 小时到期的测试主体（可选 ttlHours：1–48 整数小时，只能缩短）（origin=`test-kit:<agent subject>`），一次性返回激活链接。 |
 | `test_kit_status` | `email`。开通慢于同步窗时轮询；完成后登记测试主体并一次性收取激活链接。开通失败或中断时，清理完成后返回 `failed`，该邮箱作废；撤销失败且已停止重试时返回 `cleanup_failed`，需联系管理员。 |
+| `test_kit_reissue_login` | 为自己创建、已激活、未到期且非受保护的测试账号重新签发一次性登录链接。打开将负责登录的浏览器的正常 ck 登录页，从该页 URL 取 `login_challenge`，传入工具参数 `loginChallenge` 与测试账号 `subject`。结果只在同一浏览器中打开。有效期最多 5 分钟，且不超过原登录挑战和测试账号期限；签发作废上一条本工具链接，使用一次即作废，写审计，不修改账号或延长试用。不要将链接粘到聊天、日志或报告。 |
 | `test_kit_list` | 只列本 agent 开的测试账号与开通中的邮箱；顺带补登记已完成但未轮询的开通。 |
 | `test_kit_inspect` | `subject`。只读盘点本 agent 开的测试主体：脱敏邮箱、purge 步骤/错误、名下 workspace 元数据、成员索引计数、业务库各表行数、计费账户计数与支付/认领关联计数；不返回业务行内容、附件字节、链接 token 或完整邮箱。`native-chat-test` 等非 `test-kit:` 运营登记主体不属于任何 agent，必须显式 `includeUnowned=true` 才按同一脱敏口径只读盘点；此时 `subject` 可给唯一前 8 位以上前缀。用于 purge 前判断是否只是合成数据。 |
 | `test_kit_add_member` | `workspaceSlug`、`email`、可选 `isAdmin`/`displayName`。被加者必须是本 agent 开的未到期测试账号；workspace 必须由本 agent 开的账号（可加管理员）或运营登记的测试账号（只能加普通成员）拥有，其他 agent 的账号不能碰。首次登录按邮箱绑定。 |

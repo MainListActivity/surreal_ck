@@ -202,7 +202,7 @@ function buildServer(
         (testKitOnly ? "" : "平台内容维护工具。先 get_data_contract，提交后先 inspect_batch，再由人工审阅结果决定 publish_batch。")
         + "测试物料（需 test.provision）：先 test_kit_rules 看规则，test_kit_provision 开新测试账号并拿一次性激活链接（浏览器打开设密码），"
         + "processing 时用同一 email 调 test_kit_status；test_kit_add_member 把测试账号加进测试 workspace；"
-        + "test_kit_list 查自己开的账号，用完 test_kit_purge 清理；到期会告警要求人工 purge，受保护夹具必须显式 force=true 才能清理。",
+        + "test_kit_list 查自己开的账号，未到期测试账号可用 test_kit_reissue_login 重签登录，用完 test_kit_purge 清理；到期会告警要求人工 purge，受保护夹具必须显式 force=true 才能清理。",
     },
   );
 
@@ -557,6 +557,9 @@ function buildServer(
     testKitTool("test_kit_add_member", "把测试账号加入测试 workspace",
       "入参 workspaceSlug、email、可选 isAdmin（默认 false）、displayName。被加入的 email 通常是本 agent 开的未到期测试账号；在本 agent 自己拥有的测试 workspace 中，也可是符合邮箱规则的全新别名——复制邀请新建的 IdP 用户会登记为本 agent 的测试主体，便于 purge。既有非测试账号不会被收养。workspace 必须由本 agent 开的账号或运营登记的测试账号拥有（后者只能加既有测试账号为普通成员）。被加入者首次登录后按邮箱绑定。",
       (args) => testKitService.addMember(operator, args));
+    testKitTool("test_kit_reissue_login", "重新签发测试登录链接",
+      "仅限本 agent 已开通并激活、未到期、非受保护的 test-kit 测试账号。入参 subject 与同一浏览器正常 ck 登录页 URL 中的 login_challenge（参数名 loginChallenge）。短期、一次性、替换上一个测试登录链接并写审计。只在原浏览器打开结果，勿复制给其他人或写日志；不延长账号有效期。",
+      (args) => testKitService.reissueLogin(operator, args));
     testKitTool("test_kit_renew", "续期测试账号",
       "入参 subject。把本 agent 开的测试账号（含其名下测试 workspace）到期时间顺延 48 小时；已配置的长效监控夹具继续使用独立的续期策略。",
       (args) => testKitService.renew(operator, args));

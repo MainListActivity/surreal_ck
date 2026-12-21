@@ -4,6 +4,7 @@
 // 加入他人测试 workspace 后清理、清理后不复活、未登录成员（subject = NONE）不拖住 reaper。
 import { classify, previewExpiry, protectionFingerprint, type ExpiryDeps } from "./expiry-plan";
 import { runDailyTestKitExpiry } from "./expiry-job";
+import { consumeFixtureLogin, fixtureLoginRevision, issueFixtureLogin } from "./login-link-store";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createServer } from "node:net";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
@@ -328,6 +329,42 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
       expect(runningTestKitProvisions.has(gate.key)).toBe(false);
     } finally { suspendedAssignment = undefined; }
   }, 15_000);
+
+  localTest("test-kit 登录：真实 fork 并发签发仅一笔生效，并发兑换仅一笔成功", async () => {
+    const subject = crypto.randomUUID();
+    const email = "qa-login-proof@qa.maplayer.top";
+    const expiry = new Date(Date.now() + 5 * 60_000);
+    await db!.query("CREATE test_subject SET subject = $subject, email = $email, expires_at = $ends, origin = $origin;", {
+      subject, email, ends: new DateTime(expiry), origin: "test-kit:" + AGENT.subject,
+    });
+    const state = queryClient();
+    const proofs = { emails: [], subjects: [], slugs: [] };
+    const firstCandidates = [stableSha256("test-only-a"), stableSha256("test-only-b")];
+    const challengeHash = stableSha256("synthetic-challenge");
+    const expectedRevision = await fixtureLoginRevision(state, subject);
+    const attempts = await Promise.allSettled(firstCandidates.map((tokenHash) =>
+      issueFixtureLogin(state, { subject, email, agent: AGENT.subject, expiresAt: expiry, expectedRevision, tokenHash, challengeHash }, proofs)
+    ));
+    expect(attempts.filter((outcome) => outcome.status === "fulfilled").length).toBe(1);
+    const winner = firstCandidates[attempts.findIndex((outcome) => outcome.status === "fulfilled")]!;
+    const next = stableSha256("test-only-rotated");
+    await issueFixtureLogin(state, {
+      subject, email, agent: AGENT.subject, expiresAt: expiry,
+      expectedRevision: await fixtureLoginRevision(state, subject), tokenHash: next, challengeHash,
+    }, proofs);
+    const claim = (tokenHash: string, challenge = challengeHash, policy = proofs) =>
+      consumeFixtureLogin(state, { tokenHash, challengeHash: challenge }, policy).catch(() => null);
+    expect(await claim(winner)).toBeNull();
+    expect(await claim(next, stableSha256("another-challenge"))).toBeNull();
+    expect(await consumeFixtureLogin(state, { tokenHash: next, challengeHash }, { ...proofs, emails: [email] }).catch(() => null)).toBeNull();
+    const claimed = await Promise.all([claim(next), claim(next)]);
+    expect(claimed.filter((result) => result?.subject === subject).length).toBe(1);
+    expect(await claim(next)).toBeNull();
+    const audit = await q("SELECT * FROM test_kit_login_audit WHERE subject = $subject;", { subject });
+    expect(audit.filter((event) => event.action === "issued").length).toBe(2);
+    expect(audit.filter((event) => event.action === "consumed").length).toBe(1);
+    expect(audit.every((event) => Object.keys(event).every((key) => !/token|challenge|link|url/i.test(key)))).toBeTrue();
+  });
 
   localTest("049：test.provision 能力可写入，开通行带清理标记字段", async () => {
     await db!.query(`

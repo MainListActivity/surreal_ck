@@ -53,6 +53,7 @@ describe("test kit gates", () => {
     expect(await code(kit.status(none, { email: "x" }))).toBe("forbidden");
     expect(await code(kit.list(none))).toBe("forbidden");
     expect(await code(kit.inspect(none, { subject: "s" }))).toBe("forbidden");
+    expect(await code(kit.reissueLogin(none, { subject: "s" }))).toBe("forbidden");
     expect(await code(kit.addMember(none, { workspaceSlug: "a", email: "x" }))).toBe("forbidden");
     expect(await code(kit.purge(none, { subject: "s", confirm: "purge s" }))).toBe("forbidden");
     expect(touched).toEqual([]);
@@ -284,5 +285,109 @@ describe("test kit gates", () => {
   test("rules report the enforced limits", () => {
     expect(service({ maxActive: 3 }).rules(AGENT)).toMatchObject({ enabled: true, maxActive: 3, ttlDays: 2, defaultTtlHours: 48, plan: "trial", aiAllowance: 100, origin: "test-kit:agent-arch" });
     expect(service({ emailPattern: undefined }).rules(AGENT).enabled).toBe(false);
+  });
+});
+
+describe("test-kit login reissue boundary", () => {
+  const now = new Date("2026-12-20T12:00:00.000Z");
+  const expires = "2026-12-20T12:03:00.000Z";
+  const email = "qa-reissue-fixture@qa.maplayer.top";
+  const subject = "test-fixture-subject";
+  const input = { subject, loginChallenge: "synthetic_challenge_fixture" };
+  function harness(over: {
+    fixture?: Record<string, unknown>;
+    invitation?: Record<string, unknown>;
+    protectedEmails?: readonly string[];
+    protectedSubjects?: readonly string[];
+    protectedSlugs?: readonly string[];
+    workspace?: string;
+    purgeOnRecheck?: boolean;
+    unknownIssue?: boolean;
+  } = {}) {
+    let reads = 0;
+    let sent: Record<string, unknown> | undefined;
+    let issued = 0;
+    const kit = service({
+      now: () => now,
+      emailPattern: "qa-[a-z0-9-]+@qa[.]maplayer[.]top",
+      protectedEmails: over.protectedEmails,
+      protectedSubjects: over.protectedSubjects,
+      protectedSlugs: over.protectedSlugs,
+      idpFindUser: async () => ({ id: subject, status: "active" }),
+      idpLoginChallengeActive: async () => true,
+      getSystemDb: async () => ({
+        async query(sql: string, bindings?: Record<string, unknown>): Promise<unknown> {
+          if (sql.includes("UPSERT $ticket")) {
+            issued += 1;
+            sent = bindings;
+            if (over.unknownIssue) throw new Error("unconfirmed");
+            return [[]];
+          }
+          if (sql.includes("SELECT VALUE issue_id")) return [[]];
+          if (sql.includes("FROM test_subject")) {
+            reads += 1;
+            return [[{
+              subject, email, origin: "test-kit:agent-arch", expires_at: expires,
+              ...(over.purgeOnRecheck && reads === 2 ? { purge_in_progress: true } : {}),
+              ...over.fixture,
+            }]];
+          }
+          if (sql.includes("FROM ops_invitation")) {
+            return [[{
+              operator_subject: AGENT.subject, idp_user_id: subject, email,
+              status: "completed", test_kit_managed: true, ...over.invitation,
+            }]];
+          }
+          if (sql.includes("FROM workspace") || sql.includes("FROM user_workspace_index")) {
+            return [over.workspace ? [{ slug: over.workspace }] : []];
+          }
+          throw new Error("unexpected query");
+        },
+      }),
+    });
+    return { kit, issued: () => issued, sent: () => sent };
+  }
+  test("only the owned current fixture goes to the issuer with its real expiry", async () => {
+    const h = harness();
+    const result = await h.kit.reissueLogin(AGENT, input);
+    expect(result.expiresAt).toBe(expires);
+    expect(h.issued()).toBe(1);
+    expect(h.sent()?.subject === subject && h.sent()?.agent === AGENT.subject).toBe(true);
+    expect(typeof h.sent()?.tokenHash === "string" && typeof h.sent()?.challengeHash === "string").toBe(true);
+    expect(Object.hasOwn(h.sent() ?? {}, "token")).toBe(false);
+  });
+  test("different creator, ordinary user, expired, purging, and mismatched provenance never reach the issuer", async () => {
+    for (const options of [
+      { fixture: { origin: "test-kit:other-agent" } },
+      { fixture: { origin: null } },
+      { fixture: { email: "fixture@example.com" } },
+      { fixture: { expires_at: now.toISOString() } },
+      { fixture: { purge_in_progress: true } },
+      { invitation: { idp_user_id: "another-subject" } },
+      { invitation: { test_kit_managed: false } },
+      { invitation: { status: "failed" } },
+      { invitation: { test_kit_purged_at: now.toISOString() } },
+      { purgeOnRecheck: true },
+    ]) {
+      const h = harness(options);
+      expect(await code(h.kit.reissueLogin(AGENT, input))).toBe("not_eligible");
+      expect(h.issued()).toBe(0);
+    }
+  });
+  test("protected email, subject and slug are each refused", async () => {
+    for (const options of [
+      { protectedEmails: [email] },
+      { protectedSubjects: [subject] },
+      { protectedSlugs: ["qa-held"], workspace: "qa-held" },
+    ]) {
+      const h = harness(options);
+      expect(await code(h.kit.reissueLogin(AGENT, input))).toBe("not_eligible");
+      expect(h.issued()).toBe(0);
+    }
+  });
+  test("unknown issuance outcome is not blindly retried", async () => {
+    const h = harness({ unknownIssue: true });
+    expect(await code(h.kit.reissueLogin(AGENT, input))).toBe("login_link_unavailable");
+    expect(h.issued()).toBe(1);
   });
 });
