@@ -1,4 +1,4 @@
-import { expect, test, type BrowserContext, type Page } from "@playwright/test";
+import { expect, test, type BrowserContext, type Dialog, type Page } from "@playwright/test";
 import { RecordId } from "surrealdb";
 import { loginWithPassword } from "../helpers/auth";
 import {
@@ -237,19 +237,29 @@ async function moveCardToTrashViaUi(page: Page, name: string): Promise<void> {
     timeout: 10_000,
   });
   await expect(item).toBeVisible({ timeout: 10_000 });
+  let onDialog!: (value: Dialog) => Promise<void>;
   const dialog = new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error("确认删除弹窗未在 10s 内出现")),
-      10_000,
-    );
-    page.once("dialog", async (value) => {
+    const timer = setTimeout(() => {
+      page.off("dialog", onDialog);
+      reject(new Error("确认删除弹窗未在 10s 内出现"));
+    }, 10_000);
+    onDialog = async (value: Dialog) => {
       clearTimeout(timer);
-      await value.accept();
-      resolve();
-    });
+      try {
+        await value.accept();
+        resolve();
+      } catch (err) {
+        reject(err);
+      }
+    };
+    page.once("dialog", onDialog);
   });
-  await item.click({ timeout: 10_000 });
-  await dialog;
+  try {
+    await item.click({ timeout: 10_000 });
+    await dialog;
+  } finally {
+    page.off("dialog", onDialog);
+  }
   await expect(card, "测试工作簿仍存在，未从首页移除").toHaveCount(0, {
     timeout: 25_000,
   });
@@ -384,18 +394,27 @@ test("workbook menu link: open the copied full link unchanged and hide noop item
           timeout: 35_000,
         });
         await adminPage.locator(".menu-wrap > button").click({ timeout: 10_000 });
+        let onCopyDialog!: (dialog: Dialog) => Promise<void>;
         const alertHandled = new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, 5_000);
-          adminPage.once("dialog", async (dialog) => {
-            clearTimeout(timer);
-            await dialog.accept();
+          const timer = setTimeout(() => {
+            adminPage.off("dialog", onCopyDialog);
             resolve();
-          });
+          }, 5_000);
+          onCopyDialog = async (dialog: Dialog) => {
+            clearTimeout(timer);
+            await dialog.accept().catch(() => undefined);
+            resolve();
+          };
+          adminPage.once("dialog", onCopyDialog);
         });
-        await adminPage
-          .getByRole("button", { name: /复制链接|Copy link/ })
-          .click({ timeout: 10_000 });
-        await alertHandled;
+        try {
+          await adminPage
+            .getByRole("button", { name: /复制链接|Copy link/ })
+            .click({ timeout: 10_000 });
+          await alertHandled;
+        } finally {
+          adminPage.off("dialog", onCopyDialog);
+        }
         copied = await adminPage.evaluate(() => navigator.clipboard.readText());
         expect(copied, "剪贴板未读取到复制链接").not.toBe("");
         const copiedUrl = new URL(copied);
