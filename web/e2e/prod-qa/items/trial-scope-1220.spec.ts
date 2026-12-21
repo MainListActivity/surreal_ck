@@ -141,8 +141,8 @@ async function openFilingLinksPanel(page: Page, baseUrl: string, slug: string): 
   const filingTab = page.getByRole("tab", { name: /申报链接|filing links/i }).first();
   if (await filingTab.isVisible().catch(() => false) && await filingTab.getAttribute("aria-selected") !== "true") {
     await filingTab.click();
-    await page.locator("#claims-token-title, .locked").first().waitFor({ state: "visible", timeout: 60_000 });
   }
+  await page.locator("#claims-token-title, .locked").first().waitFor({ state: "visible", timeout: 60_000 });
   return page.locator("#claims-token-title").first().isVisible().catch(() => false);
 }
 
