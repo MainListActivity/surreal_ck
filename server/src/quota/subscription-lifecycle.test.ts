@@ -3,7 +3,8 @@ import type {
   ControlPlaneObject,
   PlatformOperatorCapability,
 } from "@surreal-ck/shared/native-quota";
-import { DateTime, StringRecordId } from "surrealdb";
+import { SurrealQuotaLifecycleStore } from "./lifecycle-store";
+import { DateTime, QueryError, StringRecordId } from "surrealdb";
 import {
   operatorIntentDigest,
   QuotaLifecycleCoordinator,
@@ -134,9 +135,6 @@ class MemoryLifecycleStore implements QuotaLifecycleStore {
     | undefined;
   providerApplyError?: Error;
   operatorApplyError?: Error;
-  operatorApplyErrors: Error[] = [];
-  operatorApplyCalls = 0;
-  operatorApplyClaims: OperatorIntentClaim[] = [];
 
   async ingestProviderEvent() {
     return {
@@ -184,12 +182,7 @@ class MemoryLifecycleStore implements QuotaLifecycleStore {
     return claim;
   }
 
-  async applyOperatorMutation(claim: OperatorIntentClaim) {
-    this.operatorApplyCalls += 1;
-    this.operatorApplyClaims.push(claim);
-    if (this.operatorApplyErrors.length > 0) {
-      throw this.operatorApplyErrors.shift();
-    }
+  async applyOperatorMutation() {
     if (this.operatorApplyError) throw this.operatorApplyError;
     return { workspaces: this.operatorWorkspaces };
   }
@@ -353,44 +346,6 @@ describe("QuotaLifecycleCoordinator", () => {
     }]);
   });
 
-  test("replays one explicit unexecuted transaction conflict under the same claim", async () => {
-    const store = new MemoryLifecycleStore();
-    const claim = operatorClaim();
-    store.operatorClaim = claim;
-    const conflict = new Error(
-      "Cannot COMMIT: Transaction conflict: Resource busy. This transaction can be retried",
-    );
-    conflict.name = "QueryError";
-    store.operatorApplyErrors = [conflict];
-
-    await expect(
-      coordinator(store, new MemoryRefresher()).processNextOperatorIntent(),
-    ).resolves.toBe("processed");
-
-    expect(store.operatorApplyCalls).toBe(2);
-    expect(store.operatorApplyClaims).toHaveLength(2);
-    expect(store.operatorApplyClaims[0]?.intent).toBe(claim.intent);
-    expect(store.operatorApplyClaims[1]?.intent).toBe(claim.intent);
-    expect(store.operatorApplyClaims[0]?.requestId).toBe(claim.requestId);
-    expect(store.operatorApplyClaims[1]?.requestId).toBe(claim.requestId);
-    expect(store.operatorFailure).toBeUndefined();
-  });
-
-  test("does not replay an ambiguous QueryError", async () => {
-    const store = new MemoryLifecycleStore();
-    store.operatorClaim = operatorClaim();
-    const ambiguous = new Error("query failed after commit");
-    ambiguous.name = "QueryError";
-    store.operatorApplyErrors = [ambiguous];
-
-    await expect(
-      coordinator(store, new MemoryRefresher()).processNextOperatorIntent(),
-    ).resolves.toBe("retry_scheduled");
-
-    expect(store.operatorApplyCalls).toBe(1);
-    expect(store.operatorFailure?.nextAttemptAt).toBeDefined();
-  });
-
   test("terminal failure has no retry timestamp; retryable failure receives backoff", async () => {
     const terminalStore = new MemoryLifecycleStore();
     terminalStore.operatorClaim = operatorClaim();
@@ -505,5 +460,40 @@ describe("QuotaLifecycleCoordinator", () => {
       errorDetails: { attempts: 30, max_attempts: 8 },
     });
     expect(store.operatorFailure?.nextAttemptAt).toBeUndefined();
+  });
+});
+
+describe("operator settlement conflict boundary", () => {
+  const conflict = () => new QueryError({
+    kind: "Query",
+    message: "Cannot COMMIT: Transaction conflict: Resource busy. This transaction can be retried",
+  });
+
+  test("retries only settlement with the same fence after a rejected commit", async () => {
+    const calls: unknown[] = [];
+    const store = new SurrealQuotaLifecycleStore({
+      async query<T>(sql: string, params?: Record<string, unknown>) {
+        calls.push({ sql, params });
+        if (calls.length === 1) throw conflict();
+        return [true] as T;
+      },
+    });
+    expect(await store.settleOperatorIntent(operatorClaim(), {}, now)).toBeTrue();
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toEqual(calls[0]);
+  });
+
+  test("bounds conflicts and does not replay unknown outcomes", async () => {
+    for (const [error, expected] of [
+      [conflict(), 3],
+      [new QueryError({ kind: "Query", message: "commit outcome unknown" }), 1],
+    ] as const) {
+      let calls = 0;
+      const store = new SurrealQuotaLifecycleStore({
+        async query() { calls++; throw error; },
+      });
+      await expect(store.settleOperatorIntent(operatorClaim(), {}, now)).rejects.toBe(error);
+      expect(calls).toBe(expected);
+    }
   });
 });

@@ -291,6 +291,30 @@ function providerEvent(
 }
 
 describe("quota subscription lifecycle against local SurrealDB", () => {
+  localTest("seeds fixed worker rows without inventing success or overwriting live state", async () => {
+    const client = queryClient();
+    const heartbeats = rows(await client.query("SELECT * FROM quota_worker_heartbeat;"));
+    expect(heartbeats.map(row => row.loop).sort()).toEqual([
+      "lifecycle-boundaries", "materialization", "native-audit",
+      "operator-intents", "paddle-events", "provider-events",
+    ]);
+    for (const row of heartbeats) {
+      expect(Number(row.tick_count)).toBe(0);
+      expect(row.last_success_at).toBeUndefined();
+    }
+    await client.query(`
+      UPDATE quota_worker_heartbeat:paddle_events SET worker_id = "existing", tick_count = 7;
+      UPDATE quota_sweep_cursor SET fencing_token = 9 WHERE sweep_name = "native_audit_sweep";
+    `);
+    await client.query(await readFile(new URL("098-quota-worker-fixed-rows.surql", migrationsUrl), "utf8"));
+    const existing = rows(await client.query("SELECT * FROM quota_worker_heartbeat:paddle_events;"))[0];
+    expect(existing?.worker_id).toBe("existing");
+    expect(Number(existing?.tick_count)).toBe(7);
+    const cursors = rows(await client.query("SELECT * FROM quota_sweep_cursor;"));
+    expect(cursors).toHaveLength(2);
+    expect(Number(cursors.find(row => row.sweep_name === "native_audit_sweep")?.fencing_token)).toBe(9);
+  });
+
   localTest(
     "persists scheduled intent, isolates capabilities, materializes before applied mode, and rejects provider rollback",
     async () => {

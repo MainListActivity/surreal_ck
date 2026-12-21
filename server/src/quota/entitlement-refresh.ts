@@ -1,3 +1,4 @@
+import { atomicLifecycleWrite } from "./atomic-lifecycle-write";
 import { omitNullishSurrealFields } from "@surreal-ck/shared";
 import type {
   PlatformOperatorCapability,
@@ -392,7 +393,7 @@ export class SurrealEntitlementRefreshService
       input.workspace.toString(),
       projectionId.toString(),
     );
-    await this.db.query(
+    await atomicLifecycleWrite(this.db,
       `
         ${this.callerOwnsTransaction ? "" : "BEGIN TRANSACTION;"}
         LET $currentDesired = (
@@ -507,6 +508,7 @@ export class SurrealEntitlementRefreshService
         requestId: input.requestId,
         correlationId: input.correlationId,
       },
+      this.callerOwnsTransaction,
     );
     return Object.freeze({
       entitlementOperation: operation,
@@ -518,7 +520,7 @@ export class SurrealEntitlementRefreshService
     input: Parameters<EntitlementRefreshPort["refreshWorkspace"]>[0],
     operation: StringRecordId,
   ): Promise<void> {
-    await this.db.query(
+    await atomicLifecycleWrite(this.db,
       `
         IF !record::exists($operation) {
           CREATE $operation CONTENT $content;
@@ -528,6 +530,7 @@ export class SurrealEntitlementRefreshService
         operation,
         content: this.operationContent(input, "no_change", operation),
       },
+      this.callerOwnsTransaction,
     );
   }
 
