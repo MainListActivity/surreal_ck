@@ -16,7 +16,7 @@
 ### 预约后的账期调整
 
 - 每轮期末变更 sweep 会在过期判断和执行 claim 之前重新读取待处理（`pending`/`retryable`）订阅的 Paddle `next_billed_at`。读到变化时，应用原子地一起重算 `effective_at`、`execute_at` 和 `cancel_deadline_at`，避免继续沿用旧账期窗口。
-- 新账期若已无法满足执行安全条件（晚于撤回硬截止，且距离生效仍超过 30 分钟），不调用 Paddle、不提前降权益，直接将待处理记录标记为 `missed` 并发出公司告警；重复 sweep 不会重复告警。
+- 新账期若已无法满足执行安全条件（已经晚于撤回硬截止或距离生效不足 30 分钟），不调用 Paddle、不提前降权益，直接将待处理记录标记为 `missed` 并发出公司告警；重复 sweep 不会重复告警。
 - `executing` 与 `applied` 记录是审计中的不可改时间窗口，不因后续 `next_billed_at` 变化重算。执行结果和权益投影仍只按原记录处理。
 - Paddle webhook 继续按事件 ID 去重并按 `occurred_at` 保护快照顺序；重复或乱序事件不能把较新的账期读回写回旧时间。期末 sweep 以当前 Paddle 读回为准，再更新仍可变的 pending/retryable 记录。
 
