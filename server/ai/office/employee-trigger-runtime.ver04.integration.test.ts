@@ -25,8 +25,23 @@ const DB = "ws_ver04";
 const EMPLOYEE = "user:claims_risk_reminder";
 
 afterEach(async () => {
-  await Promise.allSettled(opened.splice(0).map((db) => db.close()));
+  const t0 = Date.now();
+  const dbs = opened.splice(0);
+  console.log(`[ver04-afterEach] start dbs=${dbs.length} cleanups=${fixtureCleanup.length}`);
+  const results = await Promise.allSettled(
+    dbs.map(async (db, idx) => {
+      const s = Date.now();
+      try {
+        await db.close();
+        console.log(`[ver04-afterEach] db[${idx}] closed ms=${Date.now() - s}`);
+      } catch (err) {
+        console.log(`[ver04-afterEach] db[${idx}] err ms=${Date.now() - s} msg=${String(err)}`);
+      }
+    }),
+  );
+  console.log(`[ver04-afterEach] allDbsSettled=${results.length} ms=${Date.now() - t0}`);
   for (const cleanup of fixtureCleanup.splice(0)) cleanup();
+  console.log(`[ver04-afterEach] done ms=${Date.now() - t0}`);
 });
 
 type Fixture = { url: string; namespace: string; password: string; root: Surreal };
@@ -132,7 +147,8 @@ async function effectWrites(fixture: Fixture) {
 }
 
 describe("VER04 可恢复执行窗口（真实 SurrealDB + 真实 Mastra driver）", () => {
-  test("认领前崩溃：触发停 pending，下次投递原子认领并完成，副作用恰好一次", async () => {
+  for (let iter = 1; iter <= 20; iter += 1) {
+  test(`[iter=${iter}] 认领前崩溃：触发停 pending，下次投递原子认领并完成，副作用恰好一次`, async () => {
     const fixture = await setupFixture();
     const employeeRuntime = await realSessions(fixture);
     let killed = false;
@@ -174,7 +190,7 @@ describe("VER04 可恢复执行窗口（真实 SurrealDB + 真实 Mastra driver�
     await employeeRuntime.stop();
   }, 60_000);
 
-  test("认领后崩溃：重启时记住未来 lease，到期才开会话并恢复一次", async () => {
+  test(`[iter=${iter}] 认领后崩溃：重启时记住未来 lease，到期才开会话并恢复一次`, async () => {
     const fixture = await setupFixture();
     const employeeRuntime = await realSessions(fixture);
     let killed = false;
@@ -251,7 +267,7 @@ describe("VER04 可恢复执行窗口（真实 SurrealDB + 真实 Mastra driver�
     await employeeRuntime.stop();
   }, 60_000);
 
-  test("effect 已提交、workflow 未完成时崩溃：restart 重放 step，用户可见副作用恰好一次", async () => {
+  test(`[iter=${iter}] effect 已提交、workflow 未完成时崩溃：restart 重放 step，用户可见副作用恰好一次`, async () => {
     const fixture = await setupFixture();
     const employeeRuntime = await realSessions(fixture);
     const runtime = createEmployeeTriggerRuntime({
@@ -330,7 +346,7 @@ describe("VER04 可恢复执行窗口（真实 SurrealDB + 真实 Mastra driver�
     await employeeRuntime.stop();
   }, 90_000);
 
-  test("显式 suspend → 触发 waiting，reconcile 不动；resumeTrigger 走 resume 完成", async () => {
+  test(`[iter=${iter}] 显式 suspend → 触发 waiting，reconcile 不动；resumeTrigger 走 resume 完成`, async () => {
     const fixture = await setupFixture();
     const employeeRuntime = await realSessions(fixture);
     const runtime = createEmployeeTriggerRuntime({
@@ -391,7 +407,7 @@ describe("VER04 可恢复执行窗口（真实 SurrealDB + 真实 Mastra driver�
     await employeeRuntime.stop();
   }, 90_000);
 
-  test("单员工至多一个活跃窗口：跨进程第二触发 pending 等位，死窗口被 lease 接管", async () => {
+  test(`[iter=${iter}] 单员工至多一个活跃窗口：跨进程第二触发 pending 等位，死窗口被 lease 接管`, async () => {
     const fixture = await setupFixture();
     const employeeRuntime = await realSessions(fixture);
     // 进程 A：handler 挂起 = 窗口永远占住（等价断电）；lease 拉长保证 B 首试时仍被持有
@@ -465,4 +481,5 @@ describe("VER04 可恢复执行窗口（真实 SurrealDB + 真实 Mastra driver�
     await rtB.stop();
     await employeeRuntime.stop();
   }, 90_000);
+  }
 });
