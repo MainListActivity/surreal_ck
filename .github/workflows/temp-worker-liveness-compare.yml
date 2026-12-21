@@ -1,0 +1,165 @@
+name: Compare worker liveness after restart (74b6 vs b27)
+
+on:
+  push:
+    branches:
+      - temp/worker-liveness-compare-74b6-b27-20261221
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: Restart recovery comparison (one environment)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@fa2e9d605c4eeb9fcad4c99c224cee0c6c7f3594
+        with:
+          egress-policy: audit
+
+      - name: Checkout audit harness
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install exact Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.3.11
+
+      - name: Install exact pnpm and dependencies once
+        shell: bash
+        run: |
+          set -euo pipefail
+          corepack enable
+          corepack prepare pnpm@10.32.1 --activate
+          test "$(pnpm --version)" = "10.32.1"
+          pnpm install --frozen-lockfile
+
+      - name: Install production-pinned company fork once
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/surreal-native-quota.linux-amd64.tgz"
+          curl --fail --location --silent --show-error "https://github.com/MainListActivity/surrealdb/releases/download/sck-4.0.1-native-quota.1/surreal-native-quota.linux-amd64.tgz" --output "$archive"
+          curl --fail --location --silent --show-error "https://github.com/MainListActivity/surrealdb/releases/download/sck-4.0.1-native-quota.1/surreal-native-quota.linux-amd64.txt" --output "$archive.txt"
+          test "$(awk 'NR == 1 {print $1}' "$archive.txt")" = "44027466ac7ea219967b52827161d9cbafd042e30d7d7587f147cccedbe74a5f"
+          echo "44027466ac7ea219967b52827161d9cbafd042e30d7d7587f147cccedbe74a5f  $archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/surreal-cli"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/surreal-cli"
+          binary="$(find "$RUNNER_TEMP/surreal-cli" -type f -name surreal -print -quit)"
+          test -n "$binary"
+          chmod +x "$binary"
+          "$binary" version
+          echo "SURREAL_BINARY=$binary" >> "$GITHUB_ENV"
+
+      - name: Run identical 20x loops on each fixed ref
+        id: compare
+        env:
+          RUN_LOCAL_SURREALDB_QUOTA_LIFECYCLE_TESTS: "1"
+        shell: bash
+        run: |
+          set +e
+          evidence="$RUNNER_TEMP/worker-liveness-compare"
+          mkdir -p "$evidence"
+          : > "$evidence/summary.jsonl"
+
+          for target in "74b6aed1f68566a68538095abe65cad97b3c0ec2 74b6aed1 no-1187" "b27f0095dce9a9b53484c8c48635ee3931f214db b27f0095 with-1187"; do
+            read -r ref label variant <<<"$target"
+            git fetch --no-tags origin "$ref"
+            git checkout --force --detach "$ref"
+            python3 - <<'PY'
+from pathlib import Path
+p = Path("server/src/quota/worker-liveness.integration.test.ts")
+s = p.read_text()
+restart = "        const restartedAt = new Date();"
+if restart not in s:
+    raise SystemExit("restart marker not found")
+s = s.replace(
+    restart,
+    restart + '\n        console.log("[LIVENESS_AUDIT] restart_at=" + restartedAt.toISOString());',
+    1,
+)
+pair = "        expect(row?.state).toBe(\"processed\");\n        expect(row?.attempt_count).toBe(1);"
+idx = s.rfind(pair)
+if idx < 0:
+    raise SystemExit("restart assertion marker not found")
+audit = (
+    "        if (row?.state === \"processed\") {\n"
+    "          console.log(\"[LIVENESS_AUDIT] recovery_at=\" + new Date().toISOString() "
+    "+ \" recovery_ms=\" + (Date.now() - restartedAt.getTime()) "
+    "+ \" attempt_count=\" + row?.attempt_count);\n"
+    "        }\n"
+)
+s = s[:idx] + audit + s[idx:]
+p.write_text(s)
+PY
+
+            mkdir -p "$evidence/$label"
+            for attempt in $(seq 1 20); do
+              log="$evidence/$label/attempt-$attempt.log"
+              started="$(date -u +%FT%TZ)"
+              (cd server && bun test ./src/quota/worker-liveness.integration.test.ts --preload ./test/setup-env.ts --timeout 240000) >"$log" 2>&1
+              rc=$?
+              finished="$(date -u +%FT%TZ)"
+              fail269=0
+              fail236=0
+              grep -q 'worker-liveness.integration.test.ts:269' "$log" && fail269=1
+              grep -q 'worker-liveness.integration.test.ts:236' "$log" && fail236=1
+              recovery_ms="$(grep -o 'recovery_ms=[0-9]*' "$log" | tail -1 | cut -d= -f2)"
+              [ -n "$recovery_ms" ] || recovery_ms=""
+              backoffs="$(grep -E 'delayMs: [0-9]+' "$log" | sed -E 's/.*delayMs: ([0-9]+).*/\1/' | paste -sd, -)"
+              post_restart_backoffs="$(awk '
+                /\[LIVENESS_AUDIT\] restart_at=/ { after=1; next }
+                after && /delayMs: [0-9]+/ {
+                  match($0, /delayMs: [0-9]+/);
+                  value=substr($0, RSTART+9, RLENGTH-9);
+                  if (value != "") out=out (out ? "," : "") value;
+                }
+                END { print out }
+              ' "$log")"
+              last_error="$(grep -E 'Expected:|Received:|worker-liveness.integration.test.ts:[0-9]+' "$log" | tail -n 4 | tr '\n' ' ' | cut -c1-2000)"
+              python3 - "$label" "$variant" "$attempt" "$rc" "$fail269" "$fail236" "$recovery_ms" "$backoffs" "$post_restart_backoffs" "$started" "$finished" "$last_error" <<'PY' >> "$evidence/summary.jsonl"
+import json, sys
+keys = ["label","variant","attempt","exit","failure269","failure236","recoveryMs","backoffsMs","postRestartBackoffsMs","started","finished","lastError"]
+record = dict(zip(keys, sys.argv[1:]))
+for k in ("attempt", "exit", "failure269", "failure236"):
+    record[k] = int(record[k])
+record["recoveryMs"] = int(record["recoveryMs"]) if record["recoveryMs"] else None
+print(json.dumps(record, ensure_ascii=False))
+PY
+              echo "$label attempt=$attempt exit=$rc failure269=$fail269 failure236=$fail236 recovery_ms=$recovery_ms post_restart_backoff_ms=$post_restart_backoffs"
+            done
+            git restore server/src/quota/worker-liveness.integration.test.ts
+          done
+
+          python3 - "$evidence/summary.jsonl" <<'PY' > "$evidence/totals.json"
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
+out = {}
+for label in ("74b6aed1", "b27f0095"):
+    part = [r for r in rows if r["label"] == label]
+    out[label] = {
+        "attempts": len(part),
+        "failure269_restart60s": sum(r["failure269"] for r in part),
+        "failure236_baseline": sum(r["failure236"] for r in part),
+        "other_failures": sum(1 for r in part if r["exit"] != 0 and not r["failure269"] and not r["failure236"]),
+        "recovery_ms": [r["recoveryMs"] for r in part],
+        "post_restart_backoff_ms": [r["postRestartBackoffsMs"] for r in part],
+    }
+print(json.dumps(out, ensure_ascii=False, indent=2))
+PY
+          cat "$evidence/totals.json"
+          echo "evidence=$evidence" >> "$GITHUB_OUTPUT"
+
+      - name: Upload comparison evidence
+        if: always()
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: worker-liveness-compare-74b6-b27
+          path: ${{ steps.compare.outputs.evidence }}
+          if-no-files-found: error
+          retention-days: 14
