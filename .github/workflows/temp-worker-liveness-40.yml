@@ -1,0 +1,72 @@
+name: Temporary worker liveness repetition
+
+on:
+  push:
+    branches:
+      - "temp/worker-liveness-40-fixed-20261221"
+
+permissions:
+  contents: read
+
+jobs:
+  repeat-worker-liveness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.3.11
+      - name: Install exact pnpm and dependencies
+        run: |
+          set -euo pipefail
+          corepack enable
+          corepack prepare pnpm@10.32.1 --activate
+          test "$(pnpm --version)" = "10.32.1"
+          pnpm install --frozen-lockfile
+      - name: Install company SurrealDB fork
+        run: |
+          set -euo pipefail
+          release="sck-4.0.1-native-quota.1"
+          archive="$RUNNER_TEMP/surreal-native-quota.linux-amd64.tgz"
+          curl --fail --location --silent --show-error "https://github.com/MainListActivity/surrealdb/releases/download/${release}/surreal-native-quota.linux-amd64.tgz" --output "$archive"
+          curl --fail --location --silent --show-error "https://github.com/MainListActivity/surrealdb/releases/download/${release}/surreal-native-quota.linux-amd64.txt" --output "$archive.txt"
+          test "$(awk 'NR == 1 {print $1}' "$archive.txt")" = "44027466ac7ea219967b52827161d9cbafd042e30d7d7587f147cccedbe74a5f"
+          echo "44027466ac7ea219967b52827161d9cbafd042e30d7d7587f147cccedbe74a5f  $archive" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/surreal-cli"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/surreal-cli"
+          binary="$(find "$RUNNER_TEMP/surreal-cli" -type f -name surreal -print -quit)"
+          test -n "$binary"
+          chmod +x "$binary"
+          echo "SURREAL_BINARY=$binary" >> "$GITHUB_ENV"
+      - name: Run worker liveness 20 times
+        env:
+          RUN_LOCAL_SURREALDB_QUOTA_LIFECYCLE_TESTS: "1"
+        run: |
+          set +e
+          mkdir -p "$RUNNER_TEMP/liveness-evidence"
+          passed=0
+          failed=0
+          for attempt in $(seq 1 40); do
+            log="$RUNNER_TEMP/liveness-evidence/attempt-$attempt.log"
+            echo "ATTEMPT $attempt START $(date -u +%FT%TZ)"
+            pnpm --filter @surreal-ck/server exec bun test ./src/quota/worker-liveness.integration.test.ts --preload ./test/setup-env.ts --timeout 240000 >"$log" 2>&1
+            rc=$?
+            first_error="$(grep -m1 -E '(^| )(Error:|error:|\\[surrealdb\\].*(failed|error)|\\[quota\\].*(failed|error))' "$log" | tr '\\n' ' ' | cut -c1-1000)"
+            evidence="$(grep '\\[LIVENESS_EVIDENCE\\]' "$log" | sed 's/^.*\\[LIVENESS_EVIDENCE\\] //' | tr '\\n' ' ')"
+            printf '{"attempt":%s,"exit":%s,"firstError":%s,"evidence":%s}\n' "$attempt" "$rc" "$(python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))' <<<"$first_error")" "$(python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))' <<<"$evidence")" >> "$RUNNER_TEMP/liveness-evidence/summary.jsonl"
+            if [ "$rc" -eq 0 ]; then passed=$((passed+1)); else failed=$((failed+1)); fi
+            echo "ATTEMPT $attempt STRUCTURED"
+            grep -E "\\[LIVENESS_(CLAIM|FAILURE|EVIDENCE)\\]" "$log" || true
+            echo "ATTEMPT $attempt END exit=$rc passed=$passed failed=$failed"
+          done
+          printf '{"attempts":40,"passed":%s,"failed":%s}\n' "$passed" "$failed" > "$RUNNER_TEMP/liveness-evidence/totals.json"
+          test "$failed" -eq 0
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        if: always()
+        with:
+          name: worker-liveness-40-fixed-evidence
+          path: ${{ runner.temp }}/liveness-evidence
+          retention-days: 7
