@@ -88,7 +88,7 @@ test("仅公司出口的告警即使配置了通用 webhook 也只走公司系�
   expect(createOpsAlertSendersFromEnv(config).map(sender => sender.name)).toEqual(["company", "webhook"]);
 });
 
-test("发送失败与非 2xx 只记日志，不抛错", async () => {
+test("发送失败与非 2xx 记录日志，不抛错", async () => {
   const logError = mock(() => {});
   const failing = createOpsAlerter({
     senders: [{ name: "fixture", send: async () => { throw new Error("connect refused"); } }],
@@ -185,6 +185,8 @@ test("公司出口：兼容对象形式令牌；登录拒绝、语句 ERR 与网
     [[Response.json({ id: 1, error: { code: -32000, message: `bad key ${companyKey}` } })], "signin 被拒绝"],
     [[new Response(null, { status: 502 })], "signin HTTP 502"],
     [[rpcResult(null)], "signin 未返回令牌"],
+    [[rpcResult("fixture-token"), rpcResult([])], "ops_alert 写入失败"],
+    [[rpcResult("fixture-token"), rpcResult([{}])], "ops_alert 写入失败"],
     [[rpcResult("fixture-token"), rpcResult([{ status: "ERR", result: "permission denied" }])], "ops_alert 写入失败"],
     [[rpcResult("fixture-token"), new Error("connect refused")], "connect refused"],
   ];
@@ -239,4 +241,35 @@ test("出口前脱敏限长：敏感字段替换，key/title ≤200，detail ≤
   const { sender, send } = recordingSender();
   await createOpsAlerter({ senders: [sender], dedupeMs: 1 })({ ...alert, detail: { secret: "s" } });
   expect(send.mock.calls[0]![0].detail).toEqual({ secret: "[已脱敏]" });
+});
+
+test("失败独立补投，成功的出口保持去重，补投成功才开始计时", async () => {
+  const retries: (() => Promise<void>)[] = [];
+  let company = 0, webhook = 0;
+  const notify = createOpsAlerter({
+    dedupeMs: 1_800_000, logError: () => {}, retry: task => { retries.push(task); },
+    senders: [
+      { name: "company", send: async () => { if (++company === 1) throw new Error("offline"); } },
+      { name: "webhook", send: async () => { webhook++; } },
+    ],
+  });
+  await notify(alert);
+  expect(retries).toHaveLength(1);
+  await retries[0]!();
+  await notify(alert);
+  expect([company, webhook]).toEqual([2, 1]);
+});
+
+test("同键再次触发不受失败限流，迟到的定时重试不重复发送", async () => {
+  const retries: (() => Promise<void>)[] = [];
+  let calls = 0;
+  const notify = createOpsAlerter({
+    dedupeMs: 1_800_000, logError: () => {}, retry: task => { retries.push(task); },
+    senders: [{ name: "company", send: async () => { if (++calls === 1) throw new Error("offline"); } }],
+  });
+  await notify(alert);
+  await notify(alert);
+  expect(calls).toBe(2);
+  await retries[0]!();
+  expect(calls).toBe(2);
 });

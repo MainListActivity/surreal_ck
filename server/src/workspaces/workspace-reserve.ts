@@ -1,11 +1,11 @@
 import { withProvisioningGate } from "./provisioning-write-gate";
-import { inventoryReporter, reportBackupVisibility } from "./backup-activity";
+import { backupStatus, inventoryReporter, reportBackupVisibility } from "./backup-activity";
 import { refillPriority } from "./refill-priority";
 import { WORKSPACE_TEMPLATE_VERSION as version, loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { z } from "zod";
 import { withRootDatabaseSessions } from "../db/root-connection";
 import { env } from "../env";
-import { deliverCompanyOpsAlert } from "../ops-alert/ops-alert";
+import { ReserveAlerts } from "./reserve-alerts";
 import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import type { CreateWorkspaceClient, CreateWorkspaceSessionFactory } from "./create-workspace";
 import { installReserveTemplate, waitForDefinedIndexes } from "./reserve-template";
@@ -152,7 +152,7 @@ export async function runReserveWriteWithYield<T>(
   }
 }
 
-export async function buildOneReserve(get: CreateWorkspaceSessionFactory, namespace: string, signal?: AbortSignal) {
+export async function buildOneReserve(get: CreateWorkspaceSessionFactory, namespace: string, signal?: AbortSignal, alerts?: ReserveAlerts) {
   if (refillPriority.busy || signal?.aborted) return;
   const system = await get("_system", namespace);
   const name = "ws_" + crypto.randomUUID().replaceAll("-", "").slice(0, 12);
@@ -177,7 +177,11 @@ export async function buildOneReserve(get: CreateWorkspaceSessionFactory, namesp
       COMMIT;
     `, { name, marker, version });
   } catch (error) {
-    if (isAtomicConflict(error) || String(error).includes("reserve-busy")) return;
+    if (isAtomicConflict(error)) {
+      alerts?.observe("conflict", true);
+      return;
+    }
+    if (String(error).includes("reserve-busy")) return;
     throw error;
   }
   const [rows] = z.tuple([z.array(entry)]).parse(await system.query(
@@ -193,7 +197,7 @@ export async function buildOneReserve(get: CreateWorkspaceSessionFactory, namesp
       if (!refillPriority.busy) return;
       const wait = await refillPriority.wait(signal, async () => {
         await system.query(`BEGIN; ${builderGuard} COMMIT;`, bindings(row));
-        await checkReserveHealth(system);
+        await checkReserveHealth(system, alerts);
       });
       pausedMs += wait;
       console.info("[reserve] refill resumed", { dbName: name, pausedMs: wait });
@@ -226,7 +230,7 @@ export async function buildOneReserve(get: CreateWorkspaceSessionFactory, namesp
       CREATE workspace_reserve CONTENT {
         db_name: $name, physical_id: $physicalId, marker: $marker, version: $version, ready: true
       };
-      UPDATE workspace_reserve_monitor:pool SET empty_since = NONE, alerted = false;
+      UPDATE workspace_reserve_monitor:pool SET empty_since = NONE, alerted = false, generation += 1;
       COMMIT;
     `, bindings(row)));
     console.info("[reserve] ready", { dbName: name, version, ...counts, pausedMs, ms: Math.round(performance.now() - start) });
@@ -249,7 +253,7 @@ export async function quarantineReserve(system: Db, row: Reserve) {
     AND db_name = $name AND physical_id = $physicalId AND version = $version;`, bindings(row));
 }
 
-export async function reconcileReserves(system: Db) {
+export async function reconcileReserves(system: Db, alerts?: ReserveAlerts) {
   const [all, catalog, assigned] = z.tuple([
     z.array(entry.extend({ stale: z.boolean() })),
     z.object({ databases: z.array(z.object({ name: z.string(), id: z.number(), comment: z.string().nullish() })) }),
@@ -260,12 +264,15 @@ export async function reconcileReserves(system: Db) {
     SELECT VALUE db_name FROM workspace WHERE string::starts_with(provisioning_database_marker ?? "", "reserve-");
   `));
   const owned = new Set(assigned);
+  let unregistered = false;
   for (const physical of catalog.databases) {
     if (physical.comment?.startsWith("reserve-") && !owned.has(physical.name)
       && !all.some(row => row.db_name === physical.name && row.marker === physical.comment && row.physical_id === physical.id)) {
+      unregistered = true;
       console.warn("[reserve] unregistered database quarantined", { dbName: physical.name });
     }
   }
+  alerts?.observe("unregistered", unregistered);
   for (const row of all) {
     if (refillPriority.busy) return;
     const matches = catalog.databases.some(d => d.name === row.db_name && d.id === row.physical_id && d.comment === row.marker);
@@ -290,55 +297,31 @@ export async function reconcileReserves(system: Db) {
 
 const reportInventory = inventoryReporter(count => console.info("[reserve] inventory", { count, version }));
 
-export async function checkReserveHealth(system: Db, send = deliverCompanyOpsAlert) {
-  const [count, monitor] = z.tuple([z.number(), z.array(z.object({ due: z.boolean() }))]).parse(await system.query(`
+export async function checkReserveHealth(system: Db, alerts?: ReserveAlerts, confirm = confirmEmpty) {
+  const [count, monitor] = z.tuple([z.number(), z.array(z.object({ due: z.boolean(), generation: z.number() }))]).parse(await system.query(`
     RETURN array::len((SELECT VALUE id FROM workspace_reserve WHERE ready AND version = $version));
-    SELECT empty_since != NONE AND empty_since <= time::now() - 30m AND !alerted AS due FROM workspace_reserve_monitor:pool;
+    SELECT generation, empty_since != NONE AND empty_since <= time::now() - 30m AND !alerted AS due FROM workspace_reserve_monitor:pool;
   `, { version }));
   reportInventory(count);
   if (!count) {
     await system.query("UPDATE workspace_reserve_monitor:pool SET empty_since = time::now() WHERE empty_since = NONE;");
-    if (monitor[0]?.due) {
-      await send({ key: "workspace-reserve-empty", severity: "warning", title: "工作区备用池已连续为空 30 分钟", detail: { count, threshold: 30 } });
-      await system.query("UPDATE workspace_reserve_monitor:pool SET alerted = true WHERE empty_since <= time::now() - 30m;");
-    }
+    const snapshot = monitor[0];
+    if (snapshot?.due) alerts?.empty(() => confirm(snapshot.generation));
   }
   return count;
 }
 
-export const REFILL_FAILURE_ALERT_INTERVAL_MS = 30 * 60_000;
+// 投递时原巡检会话可能已关闭。只确认观察到的那一次空池。
+export async function acknowledgeEmpty(system: Db, generation: number) {
+  await system.query(`UPDATE workspace_reserve_monitor:pool SET alerted = true
+    WHERE generation = $generation AND empty_since <= time::now() - 30m;`, { generation });
+}
 
-export class RefillFailureNotifier {
-  private active = false;
-  private lastAlertAt = Number.NEGATIVE_INFINITY;
-
-  constructor(private readonly send = deliverCompanyOpsAlert) {}
-
-  async failure(error: unknown, now = Date.now()) {
-    const errorName = error instanceof Error ? error.name : "unknown";
-    console.error("[reserve] refill failed", { error: errorName, retryInMs: RESERVE_RETRY_INTERVAL_MS });
-    if (this.active && now - this.lastAlertAt < REFILL_FAILURE_ALERT_INTERVAL_MS) return;
-    this.active = true;
-    this.lastAlertAt = now;
-    await this.send({
-      key: "workspace-reserve-refill-failed",
-      severity: "critical",
-      title: "工作区备用池补充失败，将自动重试",
-      detail: { error: errorName, retryInMs: RESERVE_RETRY_INTERVAL_MS },
-    });
-  }
-
-  async recovered(now = Date.now()) {
-    if (!this.active) return;
-    this.active = false;
-    this.lastAlertAt = now;
-    await this.send({
-      key: "workspace-reserve-refill-recovered",
-      severity: "info",
-      title: "工作区备用池补充已恢复",
-      detail: { retryInMs: RESERVE_RETRY_INTERVAL_MS },
-    });
-  }
+async function confirmEmpty(generation: number) {
+  await withRootDatabaseSessions(async get => {
+    const system = await get("_system", env.SURREAL_NS);
+    await acknowledgeEmpty(system, generation);
+  });
 }
 
 export function startReserveWorker() {
@@ -347,48 +330,51 @@ export function startReserveWorker() {
   let timer: ReturnType<typeof setTimeout> | undefined;
   // 目标从 3 提到 5 后，首次启动必须把旧池补到新目标；之后才由低水位触发。
   let refillActive = true;
-  const failureNotifier = new RefillFailureNotifier();
+  const alerts = new ReserveAlerts();
+  // 即使补池在等备份目录消失或没有下一次建库，也独立观察并补投。
+  const monitor = () => {
+    alerts.observe("backup", backupStatus() === undefined);
+    void alerts.flush();
+  };
+  monitor();
+  const delivery = setInterval(monitor, RESERVE_RETRY_INTERVAL_MS);
   const tick = async () => {
     try {
       let built = false;
       await withRootDatabaseSessions(async get => {
         const system = await get("_system", env.SURREAL_NS);
-        if (!refillPriority.busy) await reconcileReserves(system);
-        const count = await checkReserveHealth(system);
+        await reconcileReserves(system, alerts);
+        const count = await checkReserveHealth(system, alerts);
         if (count <= RESERVE_LOW_WATERMARK) refillActive = true;
         if (count >= RESERVE_LIMIT) refillActive = false;
         if (shouldRefillReserve(count, refillActive) && !refillPriority.busy && !controller.signal.aborted) {
-          built = Boolean(await buildOneReserve(get, env.SURREAL_NS, controller.signal));
+          built = Boolean(await buildOneReserve(get, env.SURREAL_NS, controller.signal, alerts));
         }
       });
-      if (built) {
-        try {
-          await failureNotifier.recovered();
-        } catch (alertError) {
-          console.error("[reserve] refill recovery alert failed", {
-            error: alertError instanceof Error ? alertError.name : "unknown",
-          });
-        }
+      if (built || !refillActive) {
+        alerts.observe("conflict", false);
+        alerts.recovered();
       }
     } catch (error) {
       if (!controller.signal.aborted) {
         if (isAtomicConflict(error)) {
+          alerts.observe("conflict", true);
           console.warn("[reserve] refill deferred on conflict", { retryInMs: RESERVE_RETRY_INTERVAL_MS });
         } else {
-          try {
-            await failureNotifier.failure(error);
-          } catch (alertError) {
-            // 告警出口故障不能阻断下一轮自动重试；公司告警出口本身另行排查。
-            console.error("[reserve] refill failure alert failed", {
-              error: alertError instanceof Error ? alertError.name : "unknown",
-            });
-          }
+          alerts.observe("conflict", false);
+          console.error("[reserve] refill failed", {
+            error: error instanceof Error ? error.name : "unknown", retryInMs: RESERVE_RETRY_INTERVAL_MS,
+          });
+          alerts.failure(error);
         }
       }
     } finally {
-      if (!controller.signal.aborted) timer = setTimeout(tick, RESERVE_RETRY_INTERVAL_MS);
+      if (!controller.signal.aborted) {
+        void alerts.flush();
+        timer = setTimeout(tick, RESERVE_RETRY_INTERVAL_MS);
+      }
     }
   };
   void tick();
-  return { stop() { controller.abort(); clearTimeout(timer); } };
+  return { stop() { controller.abort(); clearTimeout(timer); clearInterval(delivery); } };
 }
