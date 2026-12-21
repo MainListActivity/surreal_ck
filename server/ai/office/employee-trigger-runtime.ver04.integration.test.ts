@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
-import { Surreal } from "surrealdb";
+import { type Surreal } from "surrealdb";
 import { homedir } from "node:os";
+import { closeSurrealBounded, createServerSurreal } from "../../src/db/surreal-close";
 import { createEmployeeReconciler, watchWorkspaceReconcile } from "./employee-reconciler";
 import { createMastraEmployeeDriver } from "./employee-mastra-runner";
 import { createEmployeeRuntime, type EmployeeRuntime } from "./employee-runtime";
@@ -20,13 +21,36 @@ import { createEmployeeTriggerRuntime, type TriggerSession } from "./employee-tr
  */
 
 const opened: Surreal[] = [];
-const fixtureCleanup: Array<() => void> = [];
+const fixtureCleanup: Array<() => Promise<void>> = [];
 const DB = "ws_ver04";
 const EMPLOYEE = "user:claims_risk_reminder";
 
+async function stopSubprocessBounded(
+  proc: ReturnType<typeof Bun.spawn>,
+  timeoutMs = 1_500,
+): Promise<void> {
+  if (proc.exitCode !== null) return;
+  try { proc.kill("SIGTERM"); } catch { return; }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const exited = await Promise.race([
+    proc.exited.then(() => true, () => true),
+    new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(false), timeoutMs);
+    }),
+  ]);
+  if (timer !== undefined) clearTimeout(timer);
+  if (!exited && proc.exitCode === null) {
+    try { proc.kill("SIGKILL"); } catch { /* already exited */ }
+    await Promise.race([proc.exited.catch(() => undefined), Bun.sleep(500)]);
+  }
+}
+
 afterEach(async () => {
-  await Promise.allSettled(opened.splice(0).map((db) => db.close()));
-  for (const cleanup of fixtureCleanup.splice(0)) cleanup();
+  // 先终止测试库子进程并有界收割，再用有界关闭清理连接，避免裸 db.close() 阻塞在 proc.kill() 之前触发 5s hook 超时。
+  const cleanups = fixtureCleanup.splice(0);
+  const dbs = opened.splice(0);
+  await Promise.allSettled(cleanups.map((cleanup) => cleanup()));
+  await Promise.allSettled(dbs.map((db) => closeSurrealBounded(db, 1_000)));
 });
 
 type Fixture = { url: string; namespace: string; password: string; root: Surreal };
@@ -39,7 +63,8 @@ async function setupFixture(): Promise<Fixture> {
     [binary, "start", "--allow-all", "--bind", `127.0.0.1:${port}`, "--user", "test", "--pass", password, "memory"],
     { stdout: "ignore", stderr: "ignore" },
   );
-  const root = new Surreal();
+  fixtureCleanup.push(() => stopSubprocessBounded(proc));
+  const root = createServerSurreal();
   opened.push(root);
   try {
     for (let i = 0; i < 50; i++) {
@@ -67,10 +92,9 @@ async function setupFixture(): Promise<Fixture> {
       DEFINE TABLE trigger_effect SCHEMALESS PERMISSIONS
         FOR select, create WHERE $auth != NONE;
     `).collect();
-    fixtureCleanup.push(() => { proc.kill(); });
     return { url, namespace, password, root };
   } catch (cause) {
-    proc.kill();
+    await stopSubprocessBounded(proc);
     throw cause;
   }
 }
@@ -80,7 +104,7 @@ async function realSessions(fixture: Fixture): Promise<EmployeeRuntime> {
     surrealUrl: fixture.url,
     namespace: fixture.namespace,
     rootSession: async (database) => {
-      const session = new Surreal();
+      const session = createServerSurreal();
       opened.push(session);
       await session.connect(fixture.url);
       await session.signin({ username: "test", password: fixture.password });
@@ -460,9 +484,9 @@ describe("VER04 可恢复执行窗口（真实 SurrealDB + 真实 Mastra driver�
     const rowB2 = rows.find((r) => r.idempotency_key === "k-window-b")!;
     expect(rowA.status).toBe("running");
     expect(rowB2.status).toBe("completed");
-    // rtA 的窗口链被挂起的 handler 占着——stop 等不到排空，只停闸不等待。
-    void rtA.stop();
-    await rtB.stop();
+    // rtA 的窗口链被挂起的 handler 占着：显式立即到点中止并等待有界宽限收尾，避免后台 30s 定时器泄漏到 afterEach。
+    await rtA.stop({ deadlineMs: 0, abortGraceMs: 100 });
+    await rtB.stop({ deadlineMs: 1_000, abortGraceMs: 100 });
     await employeeRuntime.stop();
   }, 90_000);
 });
