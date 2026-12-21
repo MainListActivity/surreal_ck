@@ -547,6 +547,7 @@ export const meetingZh = {
     statementsFilename: (value1: string | number) => `${value1}-书面发言与现场提问纪要.csv`,
     manageCreditorMeetings: "债权人会议管理",
     intro: "按名册签发参会凭证，主持准入、表决与归档。",
+    loadingMeetings: "正在加载名册会议列表…",
     collapseCreate: "收起新建",
     newMeeting: "新建会议",
     back: "返回会议",

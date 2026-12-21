@@ -118,15 +118,17 @@ export function createSandboxSubscriptionChanges({
       if (attempt && !attempt.settled && ["dispatching", "accepted", "unknown"].includes(attempt.row.state)) throw pending();
       const current = await client.read(provider);
       if (!matchesLocal(ctx, current)) throw conflict();
+      const targetDb = await getDb("_system");
       const target: SandboxPaddleTarget = { ...requested,
-        priceId: requested.planCode === current.planCode ? current.priceId : await findTargetPrice(ctx.system, requested.planCode),
+        priceId: requested.planCode === current.planCode ? current.priceId : await findTargetPrice(targetDb, requested.planCode),
         proration: "prorated_immediately",
       };
       const amount = await client.preview(provider, current, target);
       validateChargedUpgradeQuote(amount);
       const expires = new Date(now().getTime() + previewMs);
       const quoteId = crypto.randomUUID();
-      if (!await saveChangeQuote(ctx.system, scope, {
+      const quoteDb = await getDb("_system");
+      if (!await saveChangeQuote(quoteDb, scope, {
         workspace: scope.workspace, subject: scope.subject, customer_id: scope.customerId, quote_id: quoteId, expires_at: new DateTime(expires),
         billing_event_id: ctx.latestEventId, provider_revision: current.providerRevision,
         old_price: current.priceId, old_plan: current.planCode, old_seats: current.seats, old_next_bill: current.nextBilledAt,
@@ -169,7 +171,7 @@ export function createSandboxSubscriptionChanges({
       if (signal.aborted || currentCtx.latestEventId !== ctx.latestEventId || currentScope.subId !== scope.subId
         || currentScope.customerId !== scope.customerId || String(currentScope.workspace) !== String(scope.workspace)) throw conflict();
       await rejectIfPeriodEndChangePending(currentCtx.system, currentScope);
-      if (!await claimChangeDispatch(ctx.system, scope, quoteId, ctx.latestEventId)) throw pending();
+      if (!await claimChangeDispatch(currentCtx.system, scope, quoteId, ctx.latestEventId)) throw pending();
 
       // The final guard is deliberately after the dispatch claim and before
       // Paddle PATCH. If a period-end row won the race, settle this quote as a
@@ -177,14 +179,19 @@ export function createSandboxSubscriptionChanges({
       try {
         await rejectIfPeriodEndChangePending(currentCtx.system, currentScope);
       } catch (error) {
-        await recordChangeOutcome(ctx.system, scope, quoteId, "permission_denied").catch(() => undefined);
+        await recordChangeOutcome(currentCtx.system, scope, quoteId, "permission_denied").catch(() => undefined);
         throw error;
       }
 
       let outcome: ApplyOutcome;
       try { outcome = await client.apply(provider, current, target); }
       catch { outcome = "unknown"; }
-      try { await recordChangeOutcome(ctx.system, scope, quoteId, outcome); }
+      // Paddle 调用期间 root session 可能被 LRU 淘汰。外部调用返回后重新取得
+      // _system 会话，避免把已关闭的会话用于最终写回。
+      try {
+        const outcomeDb = await getDb("_system");
+        await recordChangeOutcome(outcomeDb, scope, quoteId, outcome);
+      }
       catch { outcome = "unknown"; } // leave the permanent dispatch guard in place; no failed-receipt retry.
       if (outcome === "unknown") void alert({
         key: "paddle-sandbox-change-unconfirmed:" + scope.subId,

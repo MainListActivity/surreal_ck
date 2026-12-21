@@ -632,6 +632,7 @@ export const meetingEn: MeetingMessages = {
     statementsFilename: (value1: string | number) => `${value1}-written-statements-and-questions.csv`,
     manageCreditorMeetings: "Manage creditors’ meetings",
     intro: "Issue meeting passes from the roster and manage admission, voting, and archiving.",
+    loadingMeetings: "Loading roster meetings…",
     collapseCreate: "Hide creation form",
     newMeeting: "New meeting",
     back: "Back to meetings",

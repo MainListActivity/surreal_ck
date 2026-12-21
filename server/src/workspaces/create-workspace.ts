@@ -1629,8 +1629,11 @@ async function tryCreateWorkspace({
       && !isRuntimeWorkspaceMigration(script.version);
     const applySingleMigration = async (script: WorkspaceTemplateScript) => {
       const sql = await materializeWorkspaceMigrationSql(workspaceDb, script);
-      // 外部脚本不保证可包进事务；已封装整笔事务的运行时迁移可安全重试。
-      const attempts = sql.trimStart().startsWith("BEGIN TRANSACTION;") ? PROVISIONING_MAX_ATTEMPTS : 1;
+      // 非 injectedControlPlane 路径由 fencedWrite 统一包裹为单笔 BEGIN..COMMIT 事务，
+      // 遇到明确回滚的 Transaction conflict 可原地安全重试，无需整库回滚。
+      const attempts = !injectedControlPlane || sql.trimStart().startsWith("BEGIN TRANSACTION;")
+        ? PROVISIONING_MAX_ATTEMPTS
+        : 1;
       await runProvisioningTransaction(workspaceDb, sql, undefined, attempts);
       if (useAtomicTemplates) await waitForDefinedIndexes(session, sql);
       await runProvisioningTransaction(workspaceDb, WRITE_TEMPLATE_CHECKPOINT, { version: script.version });
@@ -1812,7 +1815,12 @@ async function tryCreateWorkspace({
 
     const packScripts = await loadPackScripts();
     for (const script of packScripts) {
-      await guarded("batch", () => workspaceDb.query(script.sql));
+      await guarded("batch", () => runProvisioningTransaction(
+        workspaceDb,
+        script.sql,
+        undefined,
+        !injectedControlPlane ? PROVISIONING_MAX_ATTEMPTS : 1,
+      ));
     }
 
     reportProgress({ stage: "members" });

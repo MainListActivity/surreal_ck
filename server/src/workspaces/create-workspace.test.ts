@@ -19,6 +19,7 @@ import type { IdpTokenScopeAdapter } from "./idp-scope-adapter";
 import type { SurrealTokenScope } from "./workspace-scope";
 import type { NativeQuotaClient } from "../db/native-quota/client";
 import { AtomicConflictTimeout, retryAtomicConflict } from "../db/atomic-conflict-retry";
+import { WorkspaceProvisioningConflict } from "./provisioning-conflict";
 import type {
   ProvisioningControlPlane,
   ProvisioningWorkspaceRecord,
@@ -865,5 +866,373 @@ describe("模板槽位窄边界：预算二次检查过期时槽位确定性归�
     ]);
     expect(raced.kind).toBe("acquired");
     if (raced.kind === "acquired") raced.handle.release();
+  });
+});
+
+describe("foreground provisioning conflict resilience", () => {
+  const tikvCatalogConflict = () => new QueryError({
+    kind: "Query",
+    message: "Cannot COMMIT: Transaction conflict: /*\\x00\\x00\\x00\\x00*\\x00\\x00\\x00\\x0c!cf. This transaction can be retried",
+  });
+
+  function createRealControlPlaneFixture(options?: {
+    failMigrationOnceMatch?: string;
+    failMigrationCountMatch?: { match: string; count: number };
+    failMigrationFirstExecutionOnly?: string;
+  }) {
+    const rev = planRevision("pro");
+    const planId = new StringRecordId("quota_plan:pro");
+    const revWithPlan = { ...rev, plan: planId };
+    let workspaceRow: Record<string, unknown> | undefined;
+    let subscriptionItem: Record<string, unknown> | undefined;
+    let subscriptionRow: Record<string, unknown> | undefined;
+    let entitlementRow: Record<string, unknown> | undefined;
+    let projectionRow: Record<string, unknown> | undefined;
+    const physicalDbs = new Map<string, { id: number; name: string; comment: string }>();
+    let reserveCalls = 0;
+    let migrationCalls = 0;
+    let migrationFailedOnce = false;
+    let compensateCalls = 0;
+    let firstExecution = "";
+    const executions: string[] = [];
+
+    const getDbSession: CreateWorkspaceSessionFactory = async (database) => ({
+      async query(sql, params) {
+        const normalized = sql.trim().replace(/\s+/g, " ");
+        if (database === "_system") {
+          if (normalized.includes("UPDATE provisioning_write_gate:global") && normalized.includes("RETURN VALUE id")) {
+            return [[new StringRecordId("provisioning_write_gate:global")]];
+          }
+          if (normalized.includes("UPDATE provisioning_write_gate:global")) {
+            return [[]];
+          }
+          if (normalized.includes("CREATE ONLY workspace CONTENT")) {
+            reserveCalls += 1;
+            const dbName = String(params?.dbName ?? "ws_realtest01");
+            const exec = String(params?.execution ?? "");
+            if (!firstExecution) firstExecution = exec;
+            executions.push(exec);
+            workspaceRow = {
+              id: new StringRecordId(`workspace:${dbName}`),
+              db_name: dbName,
+              owner_subject: params?.subject,
+              slug: params?.slug,
+              name: params?.name,
+              status: "provisioning",
+              provisioning_stage: "reserved",
+              provisioning_operation: params?.operation,
+              provisioning_execution: exec,
+              quota_migration_state: "not_started",
+            };
+            return [workspaceRow];
+          }
+          if (normalized.includes("FROM workspace WHERE slug = $slug") && !normalized.includes("DEFINE DATABASE")) {
+            return [workspaceRow && workspaceRow.slug === params?.slug ? [workspaceRow] : []];
+          }
+          if (normalized.includes("SELECT id, active_revision FROM quota_plan")) {
+            return [[{ id: planId, active_revision: rev.id }]];
+          }
+          if (normalized.includes("SELECT * FROM ONLY $revision")) {
+            return [revWithPlan];
+          }
+          if (normalized.includes("FROM quota_subscription_item WHERE workspace")) {
+            return [subscriptionItem ? [subscriptionItem] : []];
+          }
+          if (normalized.includes("SELECT * FROM ONLY $subscription")) {
+            return [subscriptionRow ?? null];
+          }
+          if (normalized.includes("CREATE ONLY workspace_provisioning_compensation")) {
+            compensateCalls += 1;
+            const dbName = String(params?.dbName ?? "");
+            physicalDbs.delete(dbName);
+            workspaceRow = undefined;
+            subscriptionItem = undefined;
+            subscriptionRow = undefined;
+            entitlementRow = undefined;
+            projectionRow = undefined;
+            return [[]];
+          }
+          if (normalized.includes("quota_subscription_item") && normalized.includes("CREATE ONLY")) {
+            subscriptionRow = {
+              id: new StringRecordId(`quota_subscription:${params?.subscriptionKey}`),
+              billing_account: new StringRecordId("billing_account:personal"),
+              source: params?.subscriptionSource,
+              status: params?.subscriptionStatus,
+            };
+            subscriptionItem = {
+              id: new StringRecordId(`quota_subscription_item:${params?.itemKey}`),
+              subscription: subscriptionRow.id,
+              workspace: params?.workspace,
+              plan_revision: params?.planRevision,
+              status: "active",
+              effective_from: params?.effectiveAt,
+            };
+            return [[]];
+          }
+          if (normalized.includes("SELECT id FROM ONLY $entitlementId")) {
+            return [entitlementRow ?? null, projectionRow ?? null];
+          }
+          if (normalized.includes("CREATE $entitlementId CONTENT")) {
+            entitlementRow = { id: params?.entitlementId, ...(params?.entitlement as object) };
+            projectionRow = { id: params?.projectionId, ...(params?.projection as object) };
+            if (workspaceRow) {
+              workspaceRow.desired_entitlement = params?.entitlementId;
+              workspaceRow.desired_quota_projection = params?.projectionId;
+            }
+            return [[]];
+          }
+          if (normalized.includes("DEFINE DATABASE")) {
+            const dbName = readDbNameFromDdl(normalized, "DEFINE DATABASE") ?? String(params?.dbName ?? "");
+            const marker = String(params?.marker ?? "m1");
+            physicalDbs.set(dbName, { id: 1, name: dbName, comment: marker });
+            if (workspaceRow) {
+              workspaceRow.provisioning_database_id = 1;
+              workspaceRow.provisioning_database_marker = marker;
+            }
+            return [[]];
+          }
+          if (normalized.includes("SELECT status, desired_entitlement") && normalized.includes("workspace_quota_runtime")) {
+            return [
+              {
+                status: "active",
+                desired_entitlement: workspaceRow?.desired_entitlement,
+                applied_entitlement: workspaceRow?.applied_entitlement,
+                desired_quota_projection: workspaceRow?.desired_quota_projection,
+                applied_quota_projection: workspaceRow?.applied_quota_projection,
+              },
+              {
+                ledger_state: "ready",
+                usage_trusted: true,
+                last_native_audit_at: DateTime.now(),
+              },
+            ];
+          }
+          if (normalized.includes("applied_entitlement = $entitlementId") && workspaceRow) {
+            workspaceRow.applied_entitlement = params?.entitlementId;
+            workspaceRow.applied_quota_projection = params?.projectionId;
+            return [[]];
+          }
+          if (normalized.includes("provisioning_stage = IF") && workspaceRow) {
+            if (params?.status === "active") workspaceRow.status = "active";
+            if (params?.quotaMigrationState) workspaceRow.quota_migration_state = params.quotaMigrationState;
+            if (params?.appliedEntitlement) workspaceRow.applied_entitlement = params.appliedEntitlement;
+            if (params?.appliedQuotaProjection) workspaceRow.applied_quota_projection = params.appliedQuotaProjection;
+            if (params?.desiredEntitlement) workspaceRow.desired_entitlement = params.desiredEntitlement;
+            if (params?.desiredQuotaProjection) workspaceRow.desired_quota_projection = params.desiredQuotaProjection;
+            if (params?.stage) workspaceRow.provisioning_stage = params.stage;
+            return [[]];
+          }
+          if (normalized.includes("provisioning_lease_until = NONE")) {
+            return [[]];
+          }
+          if (normalized.includes("RETURN { renewed: true }")) {
+            return [[{ renewed: true }]];
+          }
+          return [[]];
+        }
+
+        // Workspace DB query (wrapped in fencedWrite when !injectedControlPlane)
+        if (options?.failMigrationOnceMatch && normalized.includes(options.failMigrationOnceMatch)) {
+          migrationCalls += 1;
+          if (!migrationFailedOnce) {
+            migrationFailedOnce = true;
+            throw tikvCatalogConflict();
+          }
+        }
+        if (options?.failMigrationCountMatch && normalized.includes(options.failMigrationCountMatch.match)) {
+          migrationCalls += 1;
+          if (migrationCalls <= options.failMigrationCountMatch.count) {
+            throw tikvCatalogConflict();
+          }
+        }
+        if (options?.failMigrationFirstExecutionOnly && normalized.includes(options.failMigrationFirstExecutionOnly)) {
+          migrationCalls += 1;
+          if (String(params?.execution ?? "") === firstExecution) {
+            throw tikvCatalogConflict();
+          }
+        }
+        // fencedWrite slices result.slice(10, -1), so return 12 slots.
+        return Array.from({ length: 12 }, () => []);
+      },
+    });
+
+    return {
+      getDbSession,
+      stats: () => ({
+        reserveCalls,
+        migrationCalls,
+        compensateCalls,
+        executions,
+        workspaceCount: workspaceRow ? 1 : 0,
+        physicalDbCount: physicalDbs.size,
+      }),
+    };
+  }
+
+  test("真实 fencedWrite 单步迁移遇可重试 TiKV 冲突时原地重试，不整库回滚", async () => {
+    const fixture = createRealControlPlaneFixture({
+      failMigrationOnceMatch: "DEFINE FIELD lifecycle",
+    });
+    const { adapter } = recordingIdpAdapter();
+    const creator = createWorkspaceCreator({
+      getDbSession: fixture.getDbSession,
+      idpTokenScopeAdapter: adapter,
+      loadTemplateScripts: async () => [
+        { version: 1, name: "001-access.surql", sql: "DEFINE ACCESS admin ON DATABASE TYPE JWT URL 'x';" },
+        { version: 2, name: "106-workbook-trash.surql", sql: "DEFINE FIELD lifecycle ON TABLE workbook TYPE string;" },
+      ],
+      loadTemplatePackScripts: async () => [],
+      nativeQuotaClient: createMockNative(),
+      useReserve: false,
+      generateId: () => "realmig00001",
+      namespace: "main",
+    });
+
+    const manualInput = (operationId: string) => baseInput({
+      operationId,
+      resourceSource: { planKey: "pro", sourceKind: "manual" },
+    });
+
+    const result = await creator.createWorkspace(manualInput("op-mig-1"));
+    expect(result).toMatchObject({ kind: "created", dbName: "ws_realmig00001" });
+    expect(fixture.stats().migrationCalls).toBe(2);
+    expect(fixture.stats().reserveCalls).toBe(1);
+    expect(fixture.stats().compensateCalls).toBe(0);
+    expect(fixture.stats().workspaceCount).toBe(1);
+  });
+
+  test("单步迁移前 5 次冲突透明成功；持续满 6 次后补偿并抛 409，原请求重投成功且仅 1 个工作区", async () => {
+    // 5 次连续冲突：第 6 次（PROVISIONING_MAX_ATTEMPTS）在服务端内部透明成功，零补偿。
+    const transient = createRealControlPlaneFixture({
+      failMigrationCountMatch: { match: "DEFINE FIELD lifecycle", count: 5 },
+    });
+    const transientCreator = createWorkspaceCreator({
+      getDbSession: transient.getDbSession,
+      idpTokenScopeAdapter: recordingIdpAdapter().adapter,
+      loadTemplateScripts: async () => [
+        { version: 1, name: "001-access.surql", sql: "DEFINE ACCESS admin ON DATABASE TYPE JWT URL 'x';" },
+        { version: 2, name: "106-workbook-trash.surql", sql: "DEFINE FIELD lifecycle ON TABLE workbook TYPE string;" },
+      ],
+      loadTemplatePackScripts: async () => [],
+      nativeQuotaClient: createMockNative(),
+      useReserve: false,
+      generateId: () => "realtrans001",
+      namespace: "main",
+    });
+    const transientResult = await transientCreator.createWorkspace(baseInput({
+      operationId: "op-trans-1",
+      resourceSource: { planKey: "pro", sourceKind: "manual" },
+    }));
+    expect(transientResult).toMatchObject({ kind: "created", dbName: "ws_realtrans001" });
+    expect(transient.stats().migrationCalls).toBe(6);
+    expect(transient.stats().compensateCalls).toBe(0);
+    expect(transient.stats().workspaceCount).toBe(1);
+
+    // 6 次连续冲突：耗尽后补偿清理并抛 WorkspaceProvisioningConflict（绝不 6×3=18）。
+    const exhausted = createRealControlPlaneFixture({
+      failMigrationCountMatch: { match: "DEFINE FIELD lifecycle", count: 6 },
+    });
+    const exhaustedCreator = createWorkspaceCreator({
+      getDbSession: exhausted.getDbSession,
+      idpTokenScopeAdapter: recordingIdpAdapter().adapter,
+      loadTemplateScripts: async () => [
+        { version: 1, name: "001-access.surql", sql: "DEFINE ACCESS admin ON DATABASE TYPE JWT URL 'x';" },
+        { version: 2, name: "106-workbook-trash.surql", sql: "DEFINE FIELD lifecycle ON TABLE workbook TYPE string;" },
+      ],
+      loadTemplatePackScripts: async () => [],
+      nativeQuotaClient: createMockNative(),
+      useReserve: false,
+      generateId: () => "realexh00001",
+      namespace: "main",
+    });
+    const sameInput = baseInput({
+      operationId: "op-exh-1",
+      resourceSource: { planKey: "pro", sourceKind: "manual" },
+    });
+    await expect(exhaustedCreator.createWorkspace(sameInput))
+      .rejects.toBeInstanceOf(WorkspaceProvisioningConflict);
+    expect(exhausted.stats().migrationCalls).toBe(6);
+    expect(exhausted.stats().compensateCalls).toBe(1);
+    expect(exhausted.stats().workspaceCount).toBe(0);
+    expect(exhausted.stats().physicalDbCount).toBe(0);
+
+    // 相同原请求（同 slug / 同 operationId）重新提交后成功且仅生成 1 个工作区。
+    const replayResult = await exhaustedCreator.createWorkspace(sameInput);
+    expect(replayResult).toMatchObject({ kind: "created", dbName: "ws_realexh00001" });
+    expect(exhausted.stats().workspaceCount).toBe(1);
+    expect(exhausted.stats().physicalDbCount).toBe(1);
+  });
+
+  test("模板包脚本遇可重试 TiKV 冲突时原地重试，不整库回滚", async () => {
+    const fixture = createRealControlPlaneFixture({
+      failMigrationOnceMatch: "INSERT INTO workbook_template",
+    });
+    const creator = createWorkspaceCreator({
+      getDbSession: fixture.getDbSession,
+      idpTokenScopeAdapter: recordingIdpAdapter().adapter,
+      loadTemplateScripts: async () => templateScripts,
+      loadTemplatePackScripts: async () => selectedTemplatePacks,
+      nativeQuotaClient: createMockNative(),
+      useReserve: false,
+      generateId: () => "realpack0001",
+      namespace: "main",
+    });
+    const result = await creator.createWorkspace(baseInput({
+      operationId: "op-pack-1",
+      resourceSource: { planKey: "pro", sourceKind: "manual" },
+    }));
+    expect(result).toMatchObject({ kind: "created", dbName: "ws_realpack0001" });
+    expect(fixture.stats().migrationCalls).toBe(2);
+    expect(fixture.stats().compensateCalls).toBe(0);
+    expect(fixture.stats().workspaceCount).toBe(1);
+  });
+
+  test("AtomicConflictTimeout 与 fence-lost 仍 1 次即 fail-closed", async () => {
+    const throwingControlPlane = (makeError: () => Error) => {
+      let calls = 0;
+      const base = createMockControlPlane(createFakeDbState());
+      const controlPlane: ProvisioningControlPlane = {
+        ...base,
+        async reserveWorkspace() {
+          calls += 1;
+          throw makeError();
+        },
+      };
+      return { controlPlane, getCalls: () => calls };
+    };
+
+    const timedOut = throwingControlPlane(() => new AtomicConflictTimeout());
+    const timeoutCreator = createWorkspaceCreator({
+      getDbSession: fakeSessionFactory(createFakeDbState()),
+      idpTokenScopeAdapter: recordingIdpAdapter().adapter,
+      loadTemplateScripts: async () => templateScripts,
+      controlPlane: timedOut.controlPlane,
+      nativeQuotaClient: createMockNative(),
+      useReserve: false,
+      generateId: () => "timeout00001",
+      namespace: "main",
+    });
+    await expect(timeoutCreator.createWorkspace(baseInput({
+      operationId: "op-timeout",
+      resourceSource: { planKey: "pro", sourceKind: "manual" },
+    }))).rejects.toBeInstanceOf(AtomicConflictTimeout);
+    expect(timedOut.getCalls()).toBe(1);
+
+    const fenceLost = throwingControlPlane(() => new Error("workspace-provisioning-fence-lost"));
+    const fenceCreator = createWorkspaceCreator({
+      getDbSession: fakeSessionFactory(createFakeDbState()),
+      idpTokenScopeAdapter: recordingIdpAdapter().adapter,
+      loadTemplateScripts: async () => templateScripts,
+      controlPlane: fenceLost.controlPlane,
+      nativeQuotaClient: createMockNative(),
+      useReserve: false,
+      generateId: () => "fencelost001",
+      namespace: "main",
+    });
+    await expect(fenceCreator.createWorkspace(baseInput({
+      operationId: "op-fence",
+      resourceSource: { planKey: "pro", sourceKind: "manual" },
+    }))).rejects.toBeInstanceOf(WorkspaceProvisioningConflict);
+    expect(fenceLost.getCalls()).toBe(1);
   });
 });

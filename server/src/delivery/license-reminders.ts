@@ -100,7 +100,7 @@ export async function sendDueLicenseReminders(config: PaddleConfig, signal: Abor
   const current = now();
   const dateIn = (days: number) => new Date(current + days * DAY_MS).toISOString().slice(0, 10);
   const [today, sevenDays, thirtyDays] = [dateIn(0), dateIn(7), dateIn(30)];
-  const db = await getDb();
+  let db = await getDb();
   const [orders] = await db.query<[ReminderOrder[]]>(`
     SELECT id, provider_order_id, paddle_customer_id, license_id, license_updates_until FROM delivery_order
       WHERE environment = $environment AND plan_code = "pc_license_cny" AND payment_status = "paid"
@@ -132,6 +132,7 @@ export async function sendDueLicenseReminders(config: PaddleConfig, signal: Abor
       const checkoutUrl = reserved.checkout_url ?? await createCheckoutLink(
         config, order, await (priceId ??= cnySupportPriceId(config, fetcher, signal)), fetcher, signal,
       );
+      if (!reserved.checkout_url) db = await getDb();
       const [saved] = await db.query<[RecordId[]]>(`
         UPDATE $id SET checkout_url = $checkoutUrl
           WHERE lease_id = $leaseId AND ${orderStillDue} RETURN VALUE id; /* redact */
@@ -146,6 +147,7 @@ export async function sendDueLicenseReminders(config: PaddleConfig, signal: Abor
           license_id: order.license_id, updates_until: until, days_before: days, checkout_url: checkoutUrl,
         },
       }), new Date(current));
+      db = await getDb();
       await db.query(`
         UPDATE $id SET ${notifiedField} = time::now(), lease_id = NONE, lease_until = NONE
           WHERE lease_id = $leaseId RETURN NONE; /* redact */

@@ -352,9 +352,11 @@ export function createMemberManager(options: MemberManagerOptions = {}): MemberM
 
       // USE 只改变本条 SQL 的作用域。计数、成员、索引与工作区写冲突在同一个事务内。
       await checkWritable?.(workspace.dbName);
+      // 外部 IdP 调用可能跨越 root session 淘汰窗口，写回前重新取得 _system 会话。
+      const writeSystemDb = await getDbSession(SYSTEM_DATABASE, namespace);
       let response: unknown;
       try {
-        response = await retryAtomicConflict(() => systemDb.query(`
+        response = await retryAtomicConflict(() => writeSystemDb.query(`
         BEGIN TRANSACTION;
         LET $target = SELECT status, db_name FROM ONLY $workspace;
         LET $active = $target.status = "active" AND $target.db_name = $dbName;
@@ -491,7 +493,9 @@ export function createMemberManager(options: MemberManagerOptions = {}): MemberM
 
       // The existing member record survives for historical attribution.
       await checkWritable?.(workspace.dbName);
-      const stored = await mutateAccess(systemDb, workspace, userRecord, target, input.callerSubject);
+      // 外部 IdP 撤销可能跨越 root session 淘汰窗口，写回前重新取得 _system 会话。
+      const writeSystemDb = await getDbSession(SYSTEM_DATABASE, namespace);
+      const stored = await mutateAccess(writeSystemDb, workspace, userRecord, target, input.callerSubject);
       if (stored.kind === "updated") throw new Error("unexpected member access outcome");
       return { ...stored, kind: stored.kind };
     },
