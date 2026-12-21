@@ -414,11 +414,13 @@ export function startQuotaLoop(input: Readonly<{
     // 严格防重入：上一 tick 真正落地前不启动下一轮，避免超时后重叠运行。
     if (inflight) {
       skipWorkerLoopTick(input.name);
+      if (!stopped && input.adaptiveIdleBackoff) scheduleAdaptiveTick();
       return;
     }
     // 连续失败退避期内不发新查询，避免在数据库争用时持续加压。
     if (now() < notBefore) {
       skipWorkerLoopTick(input.name);
+      if (!stopped && input.adaptiveIdleBackoff) scheduleAdaptiveTick();
       return;
     }
     inflight = true;
@@ -487,8 +489,8 @@ export function startQuotaLoop(input: Readonly<{
             if (input.isIdle?.(result) ?? isDefaultIdleResult(result)) idleStreak += 1;
             else idleStreak = 0;
           }
-          if (!stopped) input.onSuccess?.();
           if (!stopped && input.adaptiveIdleBackoff) scheduleAdaptiveTick();
+          if (!stopped) input.onSuccess?.();
         },
         (error) => {
           settled = true;
@@ -498,14 +500,14 @@ export function startQuotaLoop(input: Readonly<{
           endWorkerLoopTick(input.name, error, seq);
           settle(true);
           idleStreak = 0;
-          if (!stopped) input.onError?.(error);
           if (!stopped && input.adaptiveIdleBackoff) scheduleAdaptiveTick();
+          if (!stopped) input.onError?.(error);
         },
       );
   };
 
   const scheduleAdaptiveTick = () => {
-    if (stopped) return;
+    if (stopped || adaptiveTimer !== undefined) return;
     const idleDelay = Math.min(
       1_000,
       input.intervalMs * 2 ** Math.min(idleStreak, 2),

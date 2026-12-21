@@ -499,3 +499,130 @@ describe("MaterializationWorker and loop scheduling", () => {
     }
   });
 });
+
+describe("adaptive quota loop rescheduling", () => {
+  type LoopInput = Parameters<typeof startQuotaLoop>[0];
+  type AdaptiveLoopInput = LoopInput & {
+    adaptiveIdleBackoff?: boolean;
+    isIdle?: (result: unknown) => boolean;
+  };
+
+  type Timer = {
+    handler: () => void;
+    ms: number;
+    due: number;
+  };
+
+  function makeAdaptiveLoop(
+    input: Omit<AdaptiveLoopInput, "setTimeout" | "clearTimeout" | "setInterval" | "clearInterval">,
+    state: { now: number; timers: Timer[] },
+  ) {
+    let intervalHandler: (() => void) | undefined;
+    return {
+      handle: startQuotaLoop({
+        ...input,
+        now: () => state.now,
+        setTimeout(handler, ms) {
+          const timer = { handler, ms, due: state.now + ms };
+          state.timers.push(timer);
+          return timer;
+        },
+        clearTimeout(timer) {
+          const index = state.timers.indexOf(timer as Timer);
+          if (index >= 0) state.timers.splice(index, 1);
+        },
+        setInterval(handler) {
+          intervalHandler = handler;
+          return "interval";
+        },
+        clearInterval() {
+          intervalHandler = undefined;
+        },
+      } as LoopInput),
+      getIntervalHandler: () => intervalHandler,
+    };
+  }
+
+  const flush = async () => {
+    await Bun.sleep(0);
+    await Bun.sleep(0);
+  };
+
+  test("定时器提前 1ms 触发于退避期时仍安排下一轮", async () => {
+    const state = { now: 0, timers: [] as Timer[] };
+    let calls = 0;
+    const { handle } = makeAdaptiveLoop({
+      name: "unit-early-backoff-reschedule",
+      intervalMs: 250,
+      tickTimeoutMs: 0,
+      abortTimeoutMs: 0,
+      adaptiveIdleBackoff: true,
+      random: () => 0.5,
+      async runOnce() {
+        calls += 1;
+        throw new Error("temporary");
+      },
+    }, state);
+
+    try {
+      await flush();
+      expect(calls).toBe(1);
+      expect(state.timers).toHaveLength(1);
+
+      const first = state.timers.shift()!;
+      state.now = first.due - 1;
+      first.handler();
+      await flush();
+
+      expect(state.timers).toHaveLength(1);
+      expect(state.timers[0]?.ms).toBeGreaterThan(0);
+    } finally {
+      handle.stop();
+    }
+  });
+
+  test("定时器提前 1ms且上一轮未结束时仍安排下一轮", async () => {
+    const state = { now: 0, timers: [] as Timer[] };
+    let calls = 0;
+    let resolveSecond: (() => void) | undefined;
+    const { handle } = makeAdaptiveLoop({
+      name: "unit-early-inflight-reschedule",
+      intervalMs: 250,
+      tickTimeoutMs: 0,
+      abortTimeoutMs: 0,
+      adaptiveIdleBackoff: true,
+      isIdle: result => result === "idle",
+      async runOnce() {
+        calls += 1;
+        if (calls === 1) return "idle";
+        await new Promise<void>(resolve => {
+          resolveSecond = resolve;
+        });
+        return "processed";
+      },
+    }, state);
+
+    try {
+      await flush();
+      expect(calls).toBe(1);
+      expect(state.timers).toHaveLength(1);
+
+      const first = state.timers.shift()!;
+      state.now = first.due - 1;
+      first.handler();
+      await flush();
+      expect(calls).toBe(2);
+
+      // 重复/提前触发同一回调模拟上一轮未结束时的 tick。
+      first.handler();
+      await flush();
+
+      expect(state.timers).toHaveLength(1);
+      expect(state.timers[0]?.ms).toBeGreaterThan(0);
+      resolveSecond?.();
+      await flush();
+    } finally {
+      handle.stop();
+    }
+  });
+});

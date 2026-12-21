@@ -523,7 +523,7 @@ export class TestKitService {
     const email = str(args, "email")!.toLowerCase();
     const isAdmin = args.isAdmin === true;
     const mine = TestKitService.originFor(actor.subject);
-    const db = await this.deps.getSystemDb();
+    const db = this.systemDb();
     const now = this.now();
     const ws = rows(await db.query(
       `SELECT id, owner_subject, test_expires_at FROM workspace WHERE slug = $slug LIMIT 1;`,
