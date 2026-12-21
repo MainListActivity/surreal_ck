@@ -257,10 +257,10 @@ async function runSweep(
 
 
 localTest("pending 预约读到新的 next_billed_at 后重算 effective/execute/cancel", async () => {
-  const key = \`next_billed_refresh_\${crypto.randomUUID().slice(0, 8)}\`;
+  const key = `next_billed_refresh_${crypto.randomUUID().slice(0, 8)}`;
   const clock = new Date("2027-01-19T00:00:00.000Z");
   await seedWorkspace(key);
-  const subscriptionId = \`sub_\${crypto.randomUUID().replaceAll("-", "").slice(0, 26)}\`;
+  const subscriptionId = `sub_${crypto.randomUUID().replaceAll("-", "").slice(0, 26)}`;
   let current = providerSubscription({ subscriptionId, planCode: "business_usd_monthly", seats: 4, clock });
   const row = await seedChange({
     subscriptionId, key, clock, executeOffsetMs: 22 * 60 * 60_000,
@@ -286,10 +286,10 @@ localTest("pending 预约读到新的 next_billed_at 后重算 effective/execute
 });
 
 localTest("pending 预约读到来不及安全执行的 next_billed_at 标记 missed 并告警", async () => {
-  const key = \`next_billed_too_soon_\${crypto.randomUUID().slice(0, 8)}\`;
+  const key = `next_billed_too_soon_${crypto.randomUUID().slice(0, 8)}`;
   const clock = new Date("2027-01-19T00:00:00.000Z");
   await seedWorkspace(key);
-  const subscriptionId = \`sub_\${crypto.randomUUID().replaceAll("-", "").slice(0, 26)}\`;
+  const subscriptionId = `sub_${crypto.randomUUID().replaceAll("-", "").slice(0, 26)}`;
   let current = providerSubscription({ subscriptionId, planCode: "business_usd_monthly", seats: 4, clock });
   const row = await seedChange({
     subscriptionId, key, clock, executeOffsetMs: 22 * 60 * 60_000,
@@ -316,9 +316,9 @@ localTest("executing 或 applied 预约不因新的 next_billed_at 重算时间"
   const clock = new Date("2027-01-19T00:00:00.000Z");
   const rows: Array<{ id: RecordId; state: string; effectiveAt: Date; executeAt: Date; cancelDeadlineAt: Date }> = [];
   for (const state of ["executing", "applied"] as const) {
-    const key = \`next_billed_immutable_\${state}_\${crypto.randomUUID().slice(0, 8)}\`;
+    const key = `next_billed_immutable_${state}_${crypto.randomUUID().slice(0, 8)}`;
     await seedWorkspace(key);
-    const subscriptionId = \`sub_\${crypto.randomUUID().replaceAll("-", "").slice(0, 26)}\`;
+    const subscriptionId = `sub_${crypto.randomUUID().replaceAll("-", "").slice(0, 26)}`;
     const row = await seedChange({
       subscriptionId, key, clock, state, executeOffsetMs: 22 * 60 * 60_000,
       effectiveOffsetMs: 24 * 60 * 60_000, cancelOffsetMs: 23 * 60 * 60_000 + 25 * 60_000,
@@ -339,10 +339,10 @@ localTest("executing 或 applied 预约不因新的 next_billed_at 重算时间"
 });
 
 localTest("重复或乱序 webhook 不会把期末预约时间回滚", async () => {
-  const key = \`next_billed_webhook_order_\${crypto.randomUUID().slice(0, 8)}\`;
+  const key = `next_billed_webhook_order_${crypto.randomUUID().slice(0, 8)}`;
   const clock = new Date("2027-01-19T00:00:00.000Z");
   await seedWorkspace(key);
-  const subscriptionId = \`sub_\${crypto.randomUUID().replaceAll("-", "").slice(0, 26)}\`;
+  const subscriptionId = `sub_${crypto.randomUUID().replaceAll("-", "").slice(0, 26)}`;
   const initial = providerSubscription({ subscriptionId, planCode: "business_usd_monthly", seats: 4, clock });
   const changedAt = new Date(clock.getTime() + 6 * 60 * 60_000);
   const newer = {
@@ -355,7 +355,7 @@ localTest("重复或乱序 webhook 不会把期末预约时间回滚", async () 
   const event = (eventId: string, occurredAt: Date, data: Record<string, unknown>) => ({
     event: {
       event_id: eventId, event_type: "subscription.updated",
-      occurred_at: asDateTime(occurredAt), notification_id: \`ntf_\${eventId}\`, data,
+      occurred_at: asDateTime(occurredAt), notification_id: `ntf_${eventId}`, data,
     },
     state: { kind: "subscription", data },
   }) as unknown as PaddleEvent;
