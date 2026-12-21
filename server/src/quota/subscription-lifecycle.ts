@@ -8,6 +8,7 @@ import type {
 import { DateTime, StringRecordId } from "surrealdb";
 import { canonicalSha256 } from "./canonical";
 import { PolicyCompileError } from "./policy-compiler";
+import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 
 const DEFAULT_LEASE_MS = 60_000;
 const DEFAULT_RETRY_MS = 5_000;
@@ -279,6 +280,12 @@ function addMilliseconds(value: DateTime, milliseconds: number): DateTime {
   );
 }
 
+function isUnexecutedTransactionConflict(error: unknown): boolean {
+  return error instanceof Error
+    && error.name === "QueryError"
+    && error.message === "Cannot COMMIT: Transaction conflict: Resource busy. This transaction can be retried";
+}
+
 function errorDetails(error: unknown): Readonly<{
   code: string;
   retryable: boolean;
@@ -488,7 +495,11 @@ export class QuotaLifecycleCoordinator {
       return "failed";
     }
     try {
-      const mutation = await this.store.applyOperatorMutation(claim);
+      const mutation = await retryAtomicConflict(
+        () => this.store.applyOperatorMutation(claim),
+        isUnexecutedTransactionConflict,
+        2,
+      );
       let refreshResult: EntitlementRefreshResult = {};
       if (claim.kind === "ledger_rebuild") {
         if (!this.operatorMaintenance) {
