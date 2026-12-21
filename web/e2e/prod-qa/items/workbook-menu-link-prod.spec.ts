@@ -10,19 +10,41 @@ test.skip(
 const baseUrl = (process.env.QA_BASE_URL ?? "https://l.maplayer.top").replace(/\/+$/, "");
 const adminEmail = process.env.QA_WORKBOOK_TRASH_ADMIN_EMAIL?.trim() ?? "";
 const adminPassword = process.env.QA_WORKBOOK_TRASH_ADMIN_PASSWORD ?? "";
+const memberEmail = process.env.QA_WORKBOOK_TRASH_MEMBER_EMAIL?.trim() ?? "";
+const memberPassword = process.env.QA_WORKBOOK_TRASH_MEMBER_PASSWORD ?? "";
 const slug = process.env.QA_WORKBOOK_TRASH_WORKSPACE_SLUG?.trim() ?? "";
 
 function requireProductionConfig(): void {
   if (baseUrl !== "https://l.maplayer.top") throw new Error("WORKBOOK_MENU_LINK_BLOCKED_UNTRUSTED_TARGET");
   if (!/^qa-wbtrash-[a-z0-9-]{1,40}$/.test(slug)) throw new Error("WORKBOOK_MENU_LINK_BLOCKED_BAD_WORKSPACE");
-  if (!adminEmail || !adminPassword) throw new Error("WORKBOOK_MENU_LINK_BLOCKED_NO_CREDENTIALS");
+  if (!adminEmail || !adminPassword || !memberEmail || !memberPassword) {
+    throw new Error("WORKBOOK_MENU_LINK_BLOCKED_NO_CREDENTIALS");
+  }
+}
+
+async function loginAs(
+  page: Page,
+  email: string,
+  password: string,
+): Promise<void> {
+  const result = await loginWithPassword(page, email, password, {
+    timeoutMs: 120_000,
+  });
+  expect(result.ok, `登录失败：${result.detail}`).toBe(true);
+  await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}`, {
+    waitUntil: "domcontentloaded",
+  });
+  await expect(page.locator(".workspace-name")).toContainText(slug, {
+    timeout: 90_000,
+  });
 }
 
 async function login(page: Page): Promise<void> {
-  const result = await loginWithPassword(page, adminEmail, adminPassword, { timeoutMs: 120_000 });
-  expect(result.ok, `登录失败：${result.detail}`).toBe(true);
-  await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}`, { waitUntil: "domcontentloaded" });
-  await expect(page.locator(".workspace-name")).toContainText(slug, { timeout: 90_000 });
+  await loginAs(page, adminEmail, adminPassword);
+}
+
+async function loginMember(page: Page): Promise<void> {
+  await loginAs(page, memberEmail, memberPassword);
 }
 
 async function createNamedWorkbook(page: Page): Promise<string> {
@@ -48,12 +70,18 @@ async function assertEditorMenu(page: Page): Promise<void> {
 }
 
 async function moveToTrash(page: Page, name: string): Promise<void> {
-  await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${baseUrl}/w/${encodeURIComponent(slug)}`, {
+    waitUntil: "domcontentloaded",
+  });
   const card = page.locator(".workbook-card").filter({ hasText: name }).first();
-  if ((await card.count()) === 0) return;
+  await expect(card, "测试工作簿未找到，清理未完成").toHaveCount(1, {
+    timeout: 30_000,
+  });
   await card.locator(".more-trigger").click();
   const item = card.getByRole("menuitem", { name: /删除|Move to Trash/ });
-  if ((await item.count()) === 0) return;
+  await expect(item, "测试工作簿删除入口未找到，清理未完成").toHaveCount(1, {
+    timeout: 10_000,
+  });
   const dialog = new Promise<void>((resolve) => {
     void page.once("dialog", async (value) => {
       await value.accept();
@@ -62,13 +90,25 @@ async function moveToTrash(page: Page, name: string): Promise<void> {
   });
   await item.click();
   await dialog;
+  await expect(
+    page.locator(".workbook-card").filter({ hasText: name }),
+    "测试工作簿仍存在，未删除",
+  ).toHaveCount(0, { timeout: 30_000 });
 }
 
 test("workbook menu link: open the copied full link unchanged and hide noop items", async ({ browser }) => {
   requireProductionConfig();
-  const context: BrowserContext = await browser.newContext({ locale: "zh-CN", viewport: { width: 1440, height: 1000 } });
+  const context: BrowserContext = await browser.newContext({
+    locale: "zh-CN",
+    viewport: { width: 1440, height: 1000 },
+  });
+  await context.grantPermissions(
+    ["clipboard-read", "clipboard-write"],
+    { origin: "https://l.maplayer.top" },
+  );
   const page = await context.newPage();
   let workbookName = "";
+  let testFailure: unknown;
   try {
     await login(page);
     workbookName = await createNamedWorkbook(page);
@@ -99,8 +139,46 @@ test("workbook menu link: open the copied full link unchanged and hide noop item
     await expect(opened.locator("button.title-button")).toContainText(workbookName, { timeout: 15_000 });
     await assertEditorMenu(opened);
     await opened.close();
-  } finally {
-    if (workbookName) await moveToTrash(page, workbookName).catch(() => undefined);
-    await context.close();
+
+    // 普通成员同样使用剪贴板中的完整原样链接，必须回到同一工作簿且无无效入口。
+    const member = await context.newPage();
+    try {
+      await loginMember(member);
+      await member.goto(copied, { waitUntil: "domcontentloaded" });
+      await expect(member.locator(".grid-footer")).toBeVisible({ timeout: 45_000 });
+      await expect(member.locator("button.title-button")).toContainText(workbookName, { timeout: 15_000 });
+      await assertEditorMenu(member);
+    } finally {
+      await member.close();
+    }
+  } catch (error) {
+    testFailure = error;
   }
+
+  let cleanupFailure: Error | undefined;
+  if (workbookName) {
+    try {
+      await moveToTrash(page, workbookName);
+    } catch (error) {
+      cleanupFailure = new Error(
+        `WORKBOOK_MENU_LINK_CLEANUP_FAILED: 测试工作簿 ${workbookName} 未删除`,
+        { cause: error },
+      );
+    }
+  }
+  try {
+    await context.close();
+  } catch (error) {
+    if (!testFailure) testFailure = error;
+  }
+  if (cleanupFailure) {
+    if (testFailure) {
+      throw new AggregateError(
+        [testFailure, cleanupFailure],
+        "WORKBOOK_MENU_LINK_CLEANUP_FAILED: 测试工作簿未删除",
+      );
+    }
+    throw cleanupFailure;
+  }
+  if (testFailure) throw testFailure;
 });
