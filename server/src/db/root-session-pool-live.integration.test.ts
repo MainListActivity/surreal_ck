@@ -163,6 +163,43 @@ describe("root session pool against the real fork WebSocket", () => {
     }
   }, 90_000);
 
+  localTest("replaces a genuinely closed SDK session without replaying the failed query", async () => {
+    const { createRootConnectionManager } = await import("./root-connection");
+    const manager = createRootConnectionManager({ label: "pool-live-disappeared" });
+    await manager.init();
+    try {
+      const first = await manager.getDatabaseSession(systemDatabase, namespace);
+      const [before] = await first.query<[number]>("RETURN 41;").collect();
+      expect(before).toBe(41);
+      const firstId = String(first.session);
+      await first.closeSession();
+      expect(first.isValid).toBe(false);
+
+      const onRejected = { called: 0 };
+      const originalError: unknown = await first.query<[number]>("RETURN 42;").catch(error => {
+        onRejected.called++;
+        return error;
+      });
+      expect(originalError).toBeInstanceOf(Error);
+      expect(onRejected.called).toBe(1);
+      expect(manager.snapshot().poolSize).toBe(0);
+
+      const second = await manager.getDatabaseSession(systemDatabase, namespace);
+      expect(String(second.session)).not.toBe(firstId);
+      expect(second.isValid).toBe(true);
+      expect(await second.query<[number]>("RETURN 43;").then(result => result[0])).toBe(43);
+      let finalized = false;
+      expect(await second.query<[number]>("RETURN 44;").finally(() => { finalized = true; })).toEqual([44]);
+      expect(finalized).toBe(true);
+
+      const frames: unknown[] = [];
+      for await (const frame of second.query<[number]>("RETURN 45;").stream()) frames.push(frame);
+      expect(frames.length).toBeGreaterThan(0);
+    } finally {
+      await manager.close();
+    }
+  }, 90_000);
+
   localTest("preserves full SDK Query surface on pooled sessions", async () => {
     const { createRootConnectionManager } = await import("./root-connection");
     const manager = createRootConnectionManager({ label: "pool-live-surface" });
