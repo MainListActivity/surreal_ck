@@ -234,6 +234,12 @@ describe("quota worker liveness (real fork)", () => {
         }
         expect(row?.state).toBe("processed");
         expect(row?.attempt_count).toBe(1);
+        console.info("[LIVENESS_EVIDENCE]", JSON.stringify({
+          phase: "baseline",
+          state: row?.state,
+          attemptCount: row?.attempt_count,
+          updatedAt: row?.updated_at,
+        }));
 
         // 2) 心跳固定行已落库且指向当前 worker。
         const heartbeatRows = (await seed.query(
@@ -244,6 +250,11 @@ describe("quota worker liveness (real fork)", () => {
         expect(heartbeat?.loop).toBe("operator-intents");
         expect(String(heartbeat?.worker_id)).toContain("quota:");
         expect(Number(heartbeat?.tick_count)).toBeGreaterThanOrEqual(1);
+        console.info("[LIVENESS_EVIDENCE]", JSON.stringify({
+          phase: "baseline-heartbeat",
+          workerId: heartbeat?.worker_id,
+          tickCount: heartbeat?.tick_count,
+        }));
 
         // 3) DB 侧断连（杀引擎重启同端口同数据目录）→ worker 必须恢复。
         engine?.kill();
@@ -268,6 +279,12 @@ describe("quota worker liveness (real fork)", () => {
         }
         expect(row?.state).toBe("processed");
         expect(row?.attempt_count).toBe(1);
+        console.info("[LIVENESS_EVIDENCE]", JSON.stringify({
+          phase: "restart",
+          state: row?.state,
+          attemptCount: row?.attempt_count,
+          updatedAt: row?.updated_at,
+        }));
 
         // 4) 心跳同 id 覆盖（不累积）：等节流窗口后的新心跳落到重启后的连接上。
         let after: Record<string, unknown> | undefined;
@@ -295,6 +312,12 @@ describe("quota worker liveness (real fork)", () => {
         expect(Number(after?.tick_count)).toBeGreaterThanOrEqual(
           Number(heartbeat?.tick_count),
         );
+        console.info("[LIVENESS_EVIDENCE]", JSON.stringify({
+          phase: "restart-heartbeat",
+          workerId: after?.worker_id,
+          tickCount: after?.tick_count,
+          updatedAt: after?.updated_at,
+        }));
       } finally {
         runtime.stop();
         await closeRootConnection();
