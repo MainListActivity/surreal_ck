@@ -452,15 +452,28 @@ test("workbook trash: admin lifecycle, member boundary, blockers and old-page wr
       .filter({ hasText: renamedTitle });
     await expect(card).toHaveCount(1, { timeout: 30_000 });
     await expect(card).toBeVisible({ timeout: 30_000 });
-    await card.locator(".more-trigger").click();
-    const confirmDialog = new Promise<string>((resolve) =>
+    // HomeScreen 对 .more-menu 默认设置 opacity: 0 / pointer-events: none，需先 hover 才能点击。
+    await card.hover({ timeout: 10_000 });
+    const moreTrigger = card.locator(".more-trigger");
+    await expect(moreTrigger).toBeVisible({ timeout: 10_000 });
+    await moreTrigger.click({ timeout: 10_000 });
+    const deleteMenuItem = card.getByRole("menuitem", {
+      name: /删除|Move to Trash/,
+    });
+    await expect(deleteMenuItem).toBeVisible({ timeout: 10_000 });
+    const confirmDialog = new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("确认删除弹窗未在 10s 内出现")),
+        10_000,
+      );
       adminPage.once("dialog", async (dialog) => {
+        clearTimeout(timer);
         const text = dialog.message();
         await dialog.accept();
         resolve(text);
-      }),
-    );
-    await card.getByRole("menuitem", { name: /删除|Move to Trash/ }).click();
+      });
+    });
+    await deleteMenuItem.click({ timeout: 10_000 });
     expect(await confirmDialog).toContain(renamedTitle);
     await expect(card).toHaveCount(0, { timeout: 30_000 });
 
@@ -543,7 +556,7 @@ test("workbook trash: admin lifecycle, member boundary, blockers and old-page wr
       .locator(".workbook-card")
       .filter({ hasText: renamedTitle });
     await expect(restoredCard).toHaveCount(1, { timeout: 30_000 });
-    await restoredCard.click();
+    await restoredCard.locator("button.card-main").click({ timeout: 15_000 });
     await expect(adminPage.locator(".grid-footer")).toBeVisible({
       timeout: 45_000,
     });
@@ -584,17 +597,28 @@ test("workbook trash: admin lifecycle, member boundary, blockers and old-page wr
       .locator(".workbook-card")
       .filter({ hasText: blockerTitle });
     await expect(blockerCard).toHaveCount(1, { timeout: 30_000 });
-    await blockerCard.locator(".more-trigger").click();
-    const blockerDialog = new Promise<string>((resolve) =>
+    // HomeScreen 对 .more-menu 默认设置 opacity: 0 / pointer-events: none，需先 hover 才能点击。
+    await blockerCard.hover({ timeout: 10_000 });
+    const blockerMoreTrigger = blockerCard.locator(".more-trigger");
+    await expect(blockerMoreTrigger).toBeVisible({ timeout: 10_000 });
+    await blockerMoreTrigger.click({ timeout: 10_000 });
+    const blockerDeleteItem = blockerCard.getByRole("menuitem", {
+      name: /删除|Move to Trash/,
+    });
+    await expect(blockerDeleteItem).toBeVisible({ timeout: 10_000 });
+    const blockerDialog = new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("阻止删除提示弹窗未在 10s 内出现")),
+        10_000,
+      );
       adminPage.once("dialog", async (dialog) => {
+        clearTimeout(timer);
         const text = dialog.message();
         await dialog.dismiss();
         resolve(text);
-      }),
-    );
-    await blockerCard
-      .getByRole("menuitem", { name: /删除|Move to Trash/ })
-      .click();
+      });
+    });
+    await blockerDeleteItem.click({ timeout: 10_000 });
     const blockerMessage = await blockerDialog;
     expect(blockerMessage).toContain("工作流");
     const [blockerStateRows] = await adminDb.query<[Array<{ lifecycle?: unknown }>]>(
