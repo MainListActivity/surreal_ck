@@ -97,7 +97,7 @@ class WorkerHeartbeatWriter {
     const last = this.lastWriteAt.get(loop) ?? 0;
     if (now - last < throttle) return;
     this.lastWriteAt.set(loop, now);
-    void this.persist(loop).catch(() => undefined);
+    console.log("TRACE heartbeat start",Date.now(),loop); void this.persist(loop).then(()=>console.log("TRACE heartbeat end",Date.now(),loop)).catch(e=>console.log("TRACE heartbeat error",Date.now(),loop,String(e)));
   }
 
   private async persist(loop: string): Promise<void> {

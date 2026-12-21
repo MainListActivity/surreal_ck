@@ -816,7 +816,7 @@ export class SurrealQuotaLifecycleStore implements QuotaLifecycleStore {
         causationId: input.causationId,
       },
     ).catch((error: unknown) => {
-      throw operatorIntentSubmitError(error);
+      console.log("TRACE submit",Date.now(),String(error)); throw operatorIntentSubmitError(error);
     });
     const row = lastRecord(result);
     if (!row) {

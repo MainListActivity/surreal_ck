@@ -496,11 +496,11 @@ export class QuotaLifecycleCoordinator {
     }
     try {
       const mutation = await retryAtomicConflict(
-        () => this.store.applyOperatorMutation(claim),
+        () => {console.log("TRACE mutation",Date.now(),claim.attemptNumber);return this.store.applyOperatorMutation(claim).catch(e=>{console.log("TRACE inner",Date.now(),String(e));throw e})},
         isUnexecutedTransactionConflict,
         2,
       );
-      let refreshResult: EntitlementRefreshResult = {};
+      console.log("TRACE mutation done",Date.now()); let refreshResult: EntitlementRefreshResult = {};
       if (claim.kind === "ledger_rebuild") {
         if (!this.operatorMaintenance) {
           throw new QuotaLifecycleError(
@@ -533,7 +533,7 @@ export class QuotaLifecycleCoordinator {
           }
         }
       }
-      const settled = await this.store.settleOperatorIntent(
+      console.log("TRACE settle",Date.now()); const settled = await this.store.settleOperatorIntent(
         claim,
         refreshResult,
         this.clock.now(),
@@ -543,7 +543,7 @@ export class QuotaLifecycleCoordinator {
       return "processed";
     } catch (error) {
       const failure = errorDetails(error);
-      const exhausted =
+      console.log("TRACE outer",String(error),error.stack?.split("\n").filter(x=>x.includes("/src/")).join(" ")); const exhausted =
         failure.retryable && attemptNumber >= MAX_OPERATOR_INTENT_ATTEMPTS;
       const nextAttemptAt = failure.retryable && !exhausted
         ? addMilliseconds(
