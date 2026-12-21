@@ -321,6 +321,17 @@ const DEFAULT_TICK_TIMEOUT_MS = 60_000;
 /** 连续失败退避上限：不超过 liveness 新鲜窗口的一半，避免退避本身把环路判死。 */
 const MAX_ERROR_BACKOFF_MS = 15_000;
 
+const LOOP_AUDIT_ENABLED = process.env.LOOP_AUDIT === "1";
+
+function loopAudit(event: string, details: Record<string, unknown>): void {
+  if (!LOOP_AUDIT_ENABLED) return;
+  console.info("[LOOP_AUDIT]", JSON.stringify({
+    event,
+    at: new Date().toISOString(),
+    ...details,
+  }));
+}
+
 /**
  * 连续失败后的下一次 tick 最早时间间隔：intervalMs × 2^(failures-1)，封顶
  * MAX_ERROR_BACKOFF_MS，并乘 0.75–1.25 抖动让多个环路错开。
@@ -410,14 +421,19 @@ export function startQuotaLoop(input: Readonly<{
   };
 
   const runTick = () => {
-    if (stopped) return;
+    if (stopped) {
+      loopAudit("tick-skipped-stopped", { loop: input.name, inflight });
+      return;
+    }
     // 严格防重入：上一 tick 真正落地前不启动下一轮，避免超时后重叠运行。
     if (inflight) {
+      loopAudit("tick-skipped-inflight", { loop: input.name, inflight, notBefore });
       skipWorkerLoopTick(input.name);
       return;
     }
     // 连续失败退避期内不发新查询，避免在数据库争用时持续加压。
     if (now() < notBefore) {
+      loopAudit("tick-skipped-backoff", { loop: input.name, inflight, now: now(), notBefore });
       skipWorkerLoopTick(input.name);
       return;
     }
@@ -425,6 +441,7 @@ export function startQuotaLoop(input: Readonly<{
     reportQuerySummaryIfDue();
     queryCount += 1;
     const seq = beginWorkerLoopTick(input.name);
+    loopAudit("tick-begin", { loop: input.name, seq, inflight, consecutiveFailures, idleStreak, notBefore });
     const tickAbort = new AbortController();
     let settled = false;
     let watchdogTimer: unknown;
@@ -448,6 +465,7 @@ export function startQuotaLoop(input: Readonly<{
         watchdogTimer = undefined;
         if (stopped || settled) return;
         const timeoutError = new Error("quota_loop_tick_timeout");
+        loopAudit("watchdog-timeout", { loop: input.name, seq, inflight, settled });
         // 仅告警与标记失活，绝不提前清 inflight。
         markWorkerLoopTickTimeout(input.name, timeoutError, seq);
         input.onError?.(timeoutError);
@@ -461,6 +479,7 @@ export function startQuotaLoop(input: Readonly<{
         abortTimer = undefined;
         if (stopped || settled) return;
         const abortError = new Error("quota_loop_tick_aborted");
+        loopAudit("abort-timeout", { loop: input.name, seq, inflight, settled });
         tickAbort.abort(abortError);
         input.onAbort?.(abortError);
         input.onError?.(abortError);
@@ -468,6 +487,7 @@ export function startQuotaLoop(input: Readonly<{
     }
 
     let started: Promise<unknown>;
+    loopAudit("call-start", { loop: input.name, seq, inflight });
     try {
       started = Promise.resolve(input.runOnce(tickAbort.signal));
     } catch (error) {
@@ -487,6 +507,7 @@ export function startQuotaLoop(input: Readonly<{
             if (input.isIdle?.(result) ?? isDefaultIdleResult(result)) idleStreak += 1;
             else idleStreak = 0;
           }
+          loopAudit("call-end-success", { loop: input.name, seq, inflight, settled, consecutiveFailures, idleStreak, notBefore });
           if (!stopped) input.onSuccess?.();
           if (!stopped && input.adaptiveIdleBackoff) scheduleAdaptiveTick();
         },
@@ -498,6 +519,7 @@ export function startQuotaLoop(input: Readonly<{
           endWorkerLoopTick(input.name, error, seq);
           settle(true);
           idleStreak = 0;
+          loopAudit("call-end-error", { loop: input.name, seq, inflight, settled, error: error instanceof Error ? { name: error.name, message: error.message } : String(error), consecutiveFailures, notBefore });
           if (!stopped) input.onError?.(error);
           if (!stopped && input.adaptiveIdleBackoff) scheduleAdaptiveTick();
         },
@@ -512,8 +534,10 @@ export function startQuotaLoop(input: Readonly<{
     );
     const errorDelay = now() < notBefore ? notBefore - now() : 0;
     const delay = Math.max(input.intervalMs, idleDelay, errorDelay);
+    loopAudit("adaptive-timer-scheduled", { loop: input.name, delay, idleDelay, errorDelay, idleStreak, inflight, notBefore });
     adaptiveTimer = setTimeoutFn(() => {
       adaptiveTimer = undefined;
+      loopAudit("adaptive-timer-fired", { loop: input.name, inflight, notBefore });
       runTick();
     }, delay);
   };
@@ -546,6 +570,7 @@ export function startQuotaLoop(input: Readonly<{
   }
   return Object.freeze({
     stop: () => {
+      loopAudit("stop", { loop: input.name, inflight, adaptiveTimerPending: adaptiveTimer !== undefined, notBefore });
       stopped = true;
       cancelScheduledTick();
       if (adaptiveTimer !== undefined) clearTimeoutFn(adaptiveTimer);
