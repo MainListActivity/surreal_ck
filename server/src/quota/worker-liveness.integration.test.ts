@@ -218,6 +218,7 @@ describe("quota worker liveness (real fork)", () => {
       // 真实 worker 环路（生产装配同款）。
       const runtime = startNativeQuotaRuntime();
       try {
+        console.info("[LOOP_AUDIT]", JSON.stringify({ phase: "baseline-start", at: new Date().toISOString() }));
         // 1) 基线：合法已到点意图被领取并完成。
         const intentA = await submitReconcileIntent(
           submitClient,
@@ -234,6 +235,7 @@ describe("quota worker liveness (real fork)", () => {
         }
         expect(row?.state).toBe("processed");
         expect(row?.attempt_count).toBe(1);
+        console.info("[LOOP_AUDIT]", JSON.stringify({ phase: "baseline-asserted", at: new Date().toISOString(), state: row?.state, attemptCount: row?.attempt_count }));
 
         // 2) 心跳固定行已落库且指向当前 worker。
         const heartbeatRows = (await seed.query(
@@ -245,6 +247,7 @@ describe("quota worker liveness (real fork)", () => {
         expect(String(heartbeat?.worker_id)).toContain("quota:");
         expect(Number(heartbeat?.tick_count)).toBeGreaterThanOrEqual(1);
 
+        console.info("[LOOP_AUDIT]", JSON.stringify({ phase: "restart-start", at: new Date().toISOString() }));
         // 3) DB 侧断连（杀引擎重启同端口同数据目录）→ worker 必须恢复。
         engine?.kill();
         if (engine) await engine.exited;
@@ -252,6 +255,7 @@ describe("quota worker liveness (real fork)", () => {
         const restartedAt = new Date();
         engine = spawnEngine(port);
         await waitUntilReady();
+        console.info("[LOOP_AUDIT]", JSON.stringify({ phase: "restart-ready", at: new Date().toISOString() }));
 
         const intentB = await submitReconcileIntent(
           submitClient,
@@ -268,6 +272,7 @@ describe("quota worker liveness (real fork)", () => {
         }
         expect(row?.state).toBe("processed");
         expect(row?.attempt_count).toBe(1);
+        console.info("[LOOP_AUDIT]", JSON.stringify({ phase: "restart-asserted", at: new Date().toISOString(), state: row?.state, attemptCount: row?.attempt_count }));
 
         // 4) 心跳同 id 覆盖（不累积）：等节流窗口后的新心跳落到重启后的连接上。
         let after: Record<string, unknown> | undefined;
