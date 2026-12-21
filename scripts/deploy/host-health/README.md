@@ -84,6 +84,8 @@ systemctl list-timers sck-host-health.timer   # 应看到 5 分钟周期
 
 ## 已安装主机升级（维护者执行，不重启数据库）
 
+主机巡检测试只支持 **Linux**。Bash 夹具依赖 Linux 的 `/proc` 和系统工具约定，macOS 结果不用于验收。
+
 在检出本次变更的仓库根目录运行新增用例；这些用例使用隔离的快照、journal 和 Bash stub，不调用生产数据库或公司告警。
 
 ```bash
