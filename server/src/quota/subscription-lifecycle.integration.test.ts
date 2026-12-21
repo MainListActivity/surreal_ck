@@ -303,16 +303,46 @@ describe("quota subscription lifecycle against local SurrealDB", () => {
       expect(row.last_success_at).toBeUndefined();
     }
     await client.query(`
-      UPDATE quota_worker_heartbeat:paddle_events SET worker_id = "existing", tick_count = 7;
-      UPDATE quota_sweep_cursor SET fencing_token = 9 WHERE sweep_name = "native_audit_sweep";
+      UPDATE quota_worker_heartbeat:paddle_events
+        SET worker_id = "existing", tick_count = 7, consecutive_errors = 2, timeouts = 1,
+          last_tick_at = d"2026-12-21T05:00:00Z", last_success_at = d"2026-12-21T04:59:00Z",
+          last_error_code = "fixture-error", last_error_at = d"2026-12-21T05:00:00Z";
+      UPDATE quota_sweep_cursor
+        SET lease_owner = "worker-existing", lease_expires_at = d"2026-12-21T06:00:00Z",
+          fencing_token = 9, cursor = "workspace:acme", epoch = 4, attempt_count = 5,
+          last_started_at = d"2026-12-21T05:00:00Z", next_attempt_at = d"2026-12-21T05:01:00Z"
+        WHERE sweep_name = "native_audit_sweep";
     `);
-    await client.query(await readFile(new URL("098-quota-worker-fixed-rows.surql", migrationsUrl), "utf8"));
-    const existing = rows(await client.query("SELECT * FROM quota_worker_heartbeat:paddle_events;"))[0];
-    expect(existing?.worker_id).toBe("existing");
-    expect(Number(existing?.tick_count)).toBe(7);
-    const cursors = rows(await client.query("SELECT * FROM quota_sweep_cursor;"));
-    expect(cursors).toHaveLength(2);
-    expect(Number(cursors.find(row => row.sweep_name === "native_audit_sweep")?.fencing_token)).toBe(9);
+    const readFixedRows = async () => ({
+      heartbeats: rows(await client.query("SELECT * FROM quota_worker_heartbeat ORDER BY id;")),
+      cursors: rows(await client.query("SELECT * FROM quota_sweep_cursor ORDER BY id;")),
+    });
+    const before = await readFixedRows();
+    expect(before.cursors).toHaveLength(2);
+    expect(before.heartbeats.find(row => row.loop === "paddle-events")).toMatchObject({
+      worker_id: "existing", tick_count: 7, consecutive_errors: 2, timeouts: 1,
+    });
+    expect(before.cursors.find(row => row.sweep_name === "native_audit_sweep")).toMatchObject({
+      lease_owner: "worker-existing", fencing_token: 9, cursor: "workspace:acme", epoch: 4, attempt_count: 5,
+    });
+    const migration = await readFile(new URL("098-quota-worker-fixed-rows.surql", migrationsUrl), "utf8");
+    await client.query(migration);
+    await client.query(migration);
+    expect(await readFixedRows()).toEqual(before);
+
+    // claimSweep is unchanged from the previous release: it can claim a seeded
+    // idle cursor but must not take over an existing, unexpired lease.
+    const control = new SurrealQuotaControlPlaneStore(client);
+    const now = new DateTime("2026-12-21T05:30:00Z");
+    await expect(control.claimSweep({
+      name: "native_audit_sweep", workerId: "other", now, leaseDurationMs: 60_000,
+    })).resolves.toBeUndefined();
+    expect(await readFixedRows()).toEqual(before);
+    const baselineLease = await control.claimSweep({
+      name: "control_plane_sweep", workerId: "old-worker", now, leaseDurationMs: 60_000,
+    });
+    expect(baselineLease?.workerId).toBe("old-worker");
+    expect(Number(baselineLease?.fencingToken)).toBe(1);
   });
 
   localTest(
