@@ -1,4 +1,41 @@
-import { CallTerminatedError, ConnectionUnavailableError, QueryError } from "surrealdb";
+import {
+  CallTerminatedError,
+  ConnectionUnavailableError,
+  NotFoundError,
+  QueryError,
+} from "surrealdb";
+
+/** A confirmed server-side session disappearance invalidates the cache. */
+export function isSessionNotFound(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  while (current && !seen.has(current)) {
+    seen.add(current);
+    if (current instanceof NotFoundError && current.details?.kind === "Session") return true;
+    if (typeof current !== "object") break;
+    const candidate = current as { name?: unknown; message?: unknown; code?: unknown; cause?: unknown };
+    if (
+      candidate.name === "SessionNotFoundError"
+      || candidate.code === "session-not-found"
+      || (typeof candidate.message === "string" && /\\bsession(?:\\s+id)?\\s+not found\\b/iu.test(candidate.message))
+    ) return true;
+    current = candidate.cause;
+  }
+  return false;
+}
+
+/** Only structured Session NotFound proves a request was never executed. */
+export function isDefinitelyUnexecutedSession(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  while (current && !seen.has(current)) {
+    seen.add(current);
+    if (current instanceof NotFoundError && current.details?.kind === "Session") return true;
+    if (typeof current !== "object") break;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
 
 /**
  * Errors that mean the control-plane operation did not reach a usable SurrealDB
