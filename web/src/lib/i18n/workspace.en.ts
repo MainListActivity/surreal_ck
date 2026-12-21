@@ -2,7 +2,7 @@ import type { WorkspaceMessages } from "./workspace.zh";
 
 export const workspaceEn = {
   switchWorkspace: "Switch workspace",
-  hostedReadOnly: "The trial or subscription has ended. You can still view data. Admins can export business data in workspace settings.",
+  hostedReadOnly: "The trial or subscription has ended. The workspace is read-only. You can still view data; admins can export business data in workspace settings. Creditor filing links are paused. When paid access is restored, editing and any still-valid filing links resume automatically.",
   upgradeOrRenew: "Upgrade or renew",
   writeStatusChecking: "Checking workspace write access. You can still view and export data.",
   databaseReconnecting: "Reconnecting to the database. Data may be stale and saving is paused.",
@@ -76,7 +76,7 @@ export const workspaceEn = {
     entityRecords: "records per entity table",
   },
   legacyTrialExclusion: "Max API/MCP access and bulk copying",
-  expiryNotice: "You keep your work after the trial ends. Opening full text and asking follow-up questions uses your current permissions.",
+  expiryNotice: "The workspace becomes read-only when your trial ends. You can still view saved data, and a workspace admin can export business data.",
   errors: {
     listFailed: "Could not load workspaces. Please try again.",
     switchFailed: "Could not switch workspaces. Please try again.",
