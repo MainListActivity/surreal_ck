@@ -1132,7 +1132,7 @@ async function runSeatChangeRaceMatrix(
   const failures: { iteration: number; error: string }[] = [];
   for (let iteration = 1; iteration <= runs; iteration++) {
     try {
-      const t = await setupSeatChangeGuardFixture(`seat_race_${direction.replace("-", "_")}_${iteration}_${crypto.randomUUID().slice(0, 8)}`);
+      const t = await setupSeatChangeGuardFixture(`seat_race_${direction.replaceAll("-", "_")}_${iteration}_${crypto.randomUUID().slice(0, 8)}`);
       try {
         await exercise(t);
       } finally {
