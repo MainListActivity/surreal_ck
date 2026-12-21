@@ -1,5 +1,6 @@
 import { DateTime, RecordId } from "surrealdb";
 import type { Queryable } from "../test-subjects/store";
+import { dateTimeTimestamp } from "../db/surreal-values";
 
 export type TestKitLoginProtection = Readonly<{ emails: readonly string[]; subjects: readonly string[]; slugs: readonly string[] }>;
 
@@ -66,28 +67,30 @@ export async function issueFixtureLogin(
 export async function consumeFixtureLogin(
   db: Queryable, proof: { tokenHash: string; challengeHash: string }, protections: TestKitLoginProtection,
 ): Promise<{ subject: string; expiresAt: unknown } | null> {
-  const result = await db.query(
+  const peek = await db.query(
+    "SELECT subject, expires_at FROM test_kit_login_link WHERE token_hash = $hash LIMIT 1;",
+    { hash: proof.tokenHash },
+  );
+  const candidate = Array.isArray(peek) && Array.isArray(peek[0]) ? peek[0][0] : null;
+  const expiryMs = dateTimeTimestamp(candidate?.expires_at);
+  if (!candidate || typeof candidate.subject !== "string" || expiryMs <= 0) return null;
+  // Return the candidate only after this transaction commits. The advisory
+  // read is not an authorization: both the record and fixture are locked
+  // and compared again. Any denied or conflicting claim throws and rolls back.
+  await db.query(
     `BEGIN TRANSACTION;
-       LET $id = (SELECT VALUE id FROM test_kit_login_link WHERE token_hash = $tokenHash LIMIT 1)[0];
-       IF $id = NONE THEN THROW "${DENIED}" END;
-       LET $old = SELECT * FROM ONLY $id FOR UPDATE;
-       IF $old = NONE OR $old.token_hash != $tokenHash OR $old.challenge_hash != $challengeHash
+       LET $old = SELECT * FROM ONLY $ticket FOR UPDATE;
+       IF $old = NONE OR $old.subject != $subject OR $old.token_hash != $tokenHash
+         OR $old.challenge_hash != $challengeHash OR $old.expires_at != $peekExpiry
          OR $old.expires_at <= time::now() OR $old.consumed_at != NONE THEN THROW "${DENIED}" END;
-       LET $subject = $old.subject;
        LET $email = $old.email;
        LET $origin = string::concat("test-kit:", $old.agent);
        ${fixtureGuard("$origin", "$fixture.expires_at < $old.expires_at")}
        CREATE test_kit_login_audit SET subject = $subject, agent = $old.agent, action = "consumed", occurred_at = time::now() RETURN NONE;
-       UPDATE $id SET consumed_at = time::now() RETURN { subject: subject, expiresAt: expires_at };
+       UPDATE $ticket SET consumed_at = time::now() RETURN NONE;
      COMMIT TRANSACTION;`,
-    { ...proof, ...protectedParams(protections) },
+    { ...proof, ...protectedParams(protections), subject: candidate.subject, peekExpiry: new DateTime(new Date(expiryMs)),
+      ticket: new RecordId("test_kit_login_link", candidate.subject) },
   );
-  if (!Array.isArray(result)) return null;
-  for (const statement of result) {
-    const row = Array.isArray(statement) ? statement[0] : statement;
-    if (row && typeof row === "object" && typeof row.subject === "string" && row.expiresAt != null) {
-      return { subject: row.subject, expiresAt: row.expiresAt };
-    }
-  }
-  return null;
+  return { subject: candidate.subject, expiresAt: candidate.expires_at };
 }

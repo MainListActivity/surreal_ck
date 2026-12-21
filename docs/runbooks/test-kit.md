@@ -68,3 +68,10 @@
 ## 收回
 
 从 `PLATFORM_OPERATOR_TEST_AGENTS` 删掉 subject 不会撤销已授能力（seed 只补不收）；需要在 `_system.platform_operator_capability` 把该行 `status` 改为 `revoked`，或把 `platform_operator.status` 改为 `disabled`。清空 `TEST_KIT_EMAIL_PATTERN` 可立即关闭开通（列出、清理仍可用）。
+
+### 一次性登录的发布前置（维护者）
+
+1. 先发布 Origin 以及 `surreal-ck-hono-edge`。边缘 Worker 的默认公网入口拒绝兑换路径，命名入口 `TestKitLoginAuthority` 才会签名转发。Origin 核实同一用途、时间、请求正文的 HMAC（仅复用现有 edge→Origin 的 `EDGE_PROXY_SECRET`），再原子核实和消耗凭证。单有测试登录链接、普通代理头或自带的标记不能调用 Origin 兑换。
+2. 维护者授权后，在 `ma_hono/wrangler.jsonc` 当前生产 Worker（`ma-auth`）的 `services` 中新增独立 HTTP binding：`TEST_KIT_LOGIN_AUTHORITY`，目标 Worker `surreal-ck-hono-edge`，入口点 `TestKitLoginAuthority`。保留 W5 binding 原样。不需要新 secret 或 OAuth scope。别以控制台临时设置替代仓库配置；后续发布必须保留该 binding。
+3. 再发布 ma-auth。未配专用 binding、原挑战无效、验签失败或超时，都拒绝，不回退公网。Origin 看到 IdP readiness 成功才签测试链接；IdP 仍经原授权挑战/MFA，不改普通登录。部署后只用一个新自有测试夹具验证，不在脚本日志或报告放登录链接。
+

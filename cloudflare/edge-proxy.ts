@@ -1,4 +1,5 @@
 import { workspaceRoute, WORKSPACE_END_PATH } from "@surreal-ck/shared/workspace-request-observation";
+import { TEST_KIT_LOGIN_PROOF, TEST_KIT_LOGIN_REDEEM_PATH, TEST_KIT_LOGIN_TIME } from "@surreal-ck/shared";
 import { sampleWorkspaceForward } from "./workspace-forward-stages";
 import { handleWorkspaceEnd } from "./workspace-request-observation";
 import {
@@ -771,6 +772,9 @@ export default {
 
   async fetch(request: Request, env: Env, ctx?: { waitUntil(promise: Promise<unknown>): void }): Promise<Response> {
     const incoming = new URL(request.url);
+    if (incoming.pathname === TEST_KIT_LOGIN_REDEEM_PATH) {
+      return new Response(null, { status: 404, headers: { "Cache-Control": "no-store" } });
+    }
     const timingRoute = workspaceRoute(incoming.pathname, request.method);
     const entered = timingRoute ? Date.now() : 0;
     const sample = timingRoute && incoming.origin === "https://l.maplayer.top" && !incoming.search
@@ -840,6 +844,8 @@ export default {
     origin.search = incoming.search;
 
     const headers = new Headers(request.headers);
+    headers.delete(TEST_KIT_LOGIN_PROOF);
+    headers.delete(TEST_KIT_LOGIN_TIME);
     headers.set("x-edge-proxy-secret", env.EDGE_PROXY_SECRET);
     headers.set(EDGE_IP_HEADER, clientIp);
     headers.set("x-forwarded-host", incoming.host);

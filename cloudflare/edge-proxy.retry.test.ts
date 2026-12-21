@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { createHmac } from "node:crypto";
+import { TEST_KIT_LOGIN_REDEEM_PATH, TEST_KIT_LOGIN_PROOF, TEST_KIT_LOGIN_TIME, testKitLoginProofMessage } from "@surreal-ck/shared";
+import { forwardPrivateTestKitLogin } from "./test-kit-login-authority";
 import edge, {
   canRetryUpstreamFailure,
   type Env,
@@ -297,4 +300,26 @@ describe("edge-proxy upstream retry on deploy switchover", () => {
       globalThis.fetch = original;
     }
   });
+});
+
+test("test-kit redemption is private and its named hop signs method, purpose, timestamp and body", async () => {
+  const url = "https://l.maplayer.top" + TEST_KIT_LOGIN_REDEEM_PATH;
+  const payload = JSON.stringify({ token: "a".repeat(64), login_challenge: "fixture_challenge_value" });
+  const blocked = await edge.fetch(new Request(url, { method: "POST", body: payload }), BASE_ENV);
+  expect(blocked.status).toBe(404);
+  let called = 0;
+  const forward = (async (target: URL, init: RequestInit) => {
+    called += 1;
+    const headers = new Headers(init.headers);
+    const timestamp = headers.get(TEST_KIT_LOGIN_TIME)!;
+    const expected = createHmac("sha256", BASE_ENV.EDGE_PROXY_SECRET)
+      .update(testKitLoginProofMessage(timestamp, payload)).digest("hex");
+    expect(headers.get(TEST_KIT_LOGIN_PROOF) === expected).toBe(true);
+    expect(String(target).endsWith("/__surreal_ck_hono" + TEST_KIT_LOGIN_REDEEM_PATH)).toBe(true);
+    expect(init.method === "POST" && init.redirect === "error").toBe(true);
+    return new Response(null, { status: 204 });
+  }) as typeof fetch;
+  const valid = await forwardPrivateTestKitLogin(new Request(url, { method: "POST", body: payload }), BASE_ENV, forward);
+  expect(valid.status).toBe(204);
+  expect(called).toBe(1);
 });

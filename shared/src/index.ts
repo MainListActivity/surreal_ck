@@ -39,3 +39,4 @@ export * from "./chat-write-fence";
 export * from "./proposal-write";
 export * from "./roster-polls";
 export * from "./rum";
+export * from "./test-kit-login-proof";

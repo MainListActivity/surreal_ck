@@ -1,7 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "surreal-ck-hono-edge",
-  "main": "cloudflare/edge-proxy.ts",
+  "main": "cloudflare/worker-entry.ts",
   "compatibility_date": "2025-01-01",
   // 生产流量走自定义域名路由；workers.dev 公网入口没有内部调用方，
   // 开放时会把公网扫描流量代理进 origin 并计入 Workers 基线。
