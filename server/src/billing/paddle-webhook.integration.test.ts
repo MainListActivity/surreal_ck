@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { claimCsvCell } from "@surreal-ck/shared/claims-portal";
 import { createHmac } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import type { MiddlewareHandler } from "hono";
 import { DateTime, RecordId, StringRecordId, Surreal } from "surrealdb";
 import { AiAllowanceService } from "../ai-allowance/service";
@@ -31,7 +32,7 @@ import { claimPaddlePurchase } from "./paddle-claim";
 import { dispatchPaddleChargebackAlerts } from "./paddle-chargeback";
 import { paddleHostedEnvironment, type PaddleEnvironment } from "./paddle-api";
 import { createPaddleCheckoutService, paddleCheckoutClaimId } from "./paddle-checkout";
-import { PaddleEventWorker } from "./paddle-event-worker";
+import { PaddleEventWorker, SELECT_PADDLE_EVENT_CANDIDATE } from "./paddle-event-worker";
 import { createPaddleEventInbox, createPaddleEventProcessor, createPaddleEventStore } from "./paddle-store";
 import { backfillUnboundPaddleProduct, inventoryUnboundPaddleProducts } from "./paddle-product-backfill";
 import { createHostedTranscriptionQuotaFactory, HostedTranscriptionQuota, readHostedTranscriptionUsage } from "../meeting/hosted-transcription-quota";
@@ -2583,7 +2584,9 @@ localTest("付款队列 lane：过期租约只接管一次，另一订阅可在�
       void promise.catch(() => undefined);
       running.push(promise);
     }
-    await firstReplacement.promise;
+    await Promise.race([firstReplacement.promise, Promise.all(running).then(() => {
+      throw new Error("fixture expired lease was not taken over");
+    })]);
     const otherOutcome = await Promise.race(running);
     const during = await paddleQueueFixtureStates(ids);
     release.resolve();
@@ -2606,19 +2609,20 @@ localTest("付款队列 lane：过期租约只接管一次，另一订阅可在�
 }, 20_000);
 
 localTest("付款队列 lane：首购较早交易按同一 transaction_id 挡住关联订阅而不挡旁路", async () => {
-  const ids = ["evt_lane_alias_tx", "evt_lane_alias_sub", "evt_lane_alias_other"];
-  const [txEvent, subEvent, otherEvent] = ids;
+  const ids = ["evt_lane_alias_tx", "evt_lane_alias_sub", "evt_lane_alias_other",
+    "evt_lane_alias_later_tx", "evt_lane_alias_later_sub", "evt_lane_alias_later_other"];
+  const [txEvent, subEvent, otherEvent, laterTx, laterSub, laterOther] = ids;
   const sub = hostedData("sub_queue_lane_alias", 3);
   const other = hostedData("sub_queue_lane_alias_other", 3);
   const txn = {
     id: "txn_queue_lane_alias", status: "paid", subscription_id: null, customer_id: sub.customer_id, currency_code: "USD",
   };
   const queued = createQueuedPaddleHarness();
-  let retry = true;
+  let retryId: string | undefined = txEvent;
   const worker = new PaddleEventWorker({
     getDb: async () => db, baseRetryMs: 30_000,
     processEvent: async (...args) => {
-      if (retry && args[1].event.event_id === txEvent) throw new Error("fixture paid transaction retry");
+      if (args[1].event.event_id === retryId) throw new Error("fixture paid transaction retry");
       return queued.processEvent(...args);
     },
   });
@@ -2632,7 +2636,7 @@ localTest("付款队列 lane：首购较早交易按同一 transaction_id 挡住
     expect(await worker.runOnce()).toBe("retry_scheduled");
     const sideOutcome = await worker.runOnce();
     const before = await paddleQueueFixtureStates(ids);
-    retry = false;
+    retryId = undefined;
     await expirePaddleQueueFixtureRetry(txEvent);
     for (let i = 0; i < 3; i += 1) await worker.runOnce();
     const after = await paddleQueueFixtureStates(ids);
@@ -2641,8 +2645,180 @@ localTest("付款队列 lane：首购较早交易按同一 transaction_id 挡住
     expect(after[txEvent]).toMatchObject({ state: "processed", attempt_count: 2 });
     expect(after[subEvent]).toMatchObject({ state: "processed", attempt_count: 1 });
     expect(sideOutcome).toBe("processed");
+
+    expect((await Promise.all([
+      deliver(laterTx, "transaction.updated", hostedAt(96), txn, undefined, queued.app),
+      deliver(laterSub, "subscription.activated", hostedAt(97), sub, undefined, queued.app),
+      deliver(laterOther, "subscription.updated", hostedAt(98), other, undefined, queued.app),
+    ])).map((response) => response.status)).toEqual([200, 200, 200]);
+    retryId = laterTx;
+    expect(await worker.runOnce()).toBe("retry_scheduled");
+    expect(await worker.runOnce()).toBe("processed");
+    const linked = await paddleQueueFixtureStates(ids);
+    expect(linked[laterSub]).toMatchObject({ state: "pending", attempt_count: 0 });
+    expect(linked[laterOther]).toMatchObject({ state: "processed", attempt_count: 1 });
+    retryId = undefined;
+    await expirePaddleQueueFixtureRetry(laterTx);
+    expect(await worker.runOnce()).toBe("processed");
+    expect(await worker.runOnce()).toBe("processed");
   } finally {
     await clearPaddleQueueFixtureEvents(ids);
   }
 }, 20_000);
 
+
+type PaddleQueueExplain = {
+  operator: string;
+  attributes?: { index?: string };
+  metrics?: { output_rows?: number; records_fetched?: number };
+  children?: PaddleQueueExplain[];
+  total_rows?: number;
+};
+
+function summarizePaddleQueuePlan(plan: PaddleQueueExplain) {
+  const scans: { operator: string; index?: string; rows?: number; fetched?: number }[] = [];
+  function visit(node: PaddleQueueExplain) {
+    if (node.attributes?.index || /TableScan/.test(node.operator)) {
+      scans.push({ operator: node.operator, index: node.attributes?.index, rows: node.metrics?.output_rows,
+        fetched: node.metrics?.records_fetched });
+    }
+    for (const child of node.children ?? []) visit(child);
+  }
+  visit(plan);
+  return { resultRows: plan.total_rows, scans };
+}
+
+localTest("付款队列 lane：空轮和不可领取轮均只发一次查询，领取不增加读回次数", async () => {
+  const [oldest, later, other] = ["evt_lane_plan_oldest", "evt_lane_plan_later", "evt_lane_plan_other"];
+  const historyIds = Array.from({ length: 96 }, (_, i) => `evt_lane_plan_history_${i}`);
+  const ids = [oldest, later, other, ...historyIds];
+  const a = hostedData("sub_queue_lane_plan_a", 3);
+  const b = hostedData("sub_queue_lane_plan_b", 3);
+  const queued = createQueuedPaddleHarness();
+  let queries = 0;
+  const measured = {
+    query: ((...args: Parameters<Surreal["query"]>) => {
+      queries += 1;
+      return db.query(...args);
+    }) as Surreal["query"],
+    beginTransaction: db.beginTransaction.bind(db),
+  };
+  const worker = new PaddleEventWorker({ getDb: async () => measured, processEvent: queued.processEvent });
+  const claimAt = DateTime.now();
+  try {
+    const terminal = historyIds.map((id) => ({
+      id: new RecordId("billing_event", id), event_id: id, event_type: "subscription.updated",
+      environment: "sandbox", occurred_at: claimAt, notification_id: `ntf_${id}`, data: a,
+    }));
+    await db.query(`
+      INSERT INTO billing_event $terminal RETURN NONE;
+      INSERT INTO billing_event_state $stateRows RETURN NONE;
+    `, {
+      terminal,
+      stateRows: terminal.map((event) => ({
+        id: new RecordId("billing_event_state", ["sandbox", event.event_id]),
+        billing_event: event.id, event_id: event.event_id, event_type: event.event_type,
+        environment: event.environment, occurred_at: event.occurred_at, state: "processed",
+        attempt_count: 1, fencing_token: 1,
+      })),
+    }).collect();
+    expect(await worker.runOnce()).toBe("idle");
+    expect(queries).toBe(1);
+    const [legacyPlan, emptyPlan] = await db.query<[PaddleQueueExplain, PaddleQueueExplain]>(`
+      SELECT * FROM billing_event_state WHERE state INSIDE ["pending", "processing", "failed"]
+        ORDER BY occurred_at ASC, event_id ASC LIMIT 1 EXPLAIN FULL;
+      ${SELECT_PADDLE_EVENT_CANDIDATE} EXPLAIN FULL;
+    `, { claimAt }).collect();
+
+    expect((await Promise.all([
+      deliver(oldest, "subscription.created", hostedAt(93), a, undefined, queued.app),
+      deliver(later, "subscription.updated", hostedAt(94), a, undefined, queued.app),
+    ])).map((response) => response.status)).toEqual([200, 200]);
+    await db.query(`
+      UPDATE billing_event_state SET state = "failed", next_attempt_at = time::now() + 1m
+        WHERE event_id = $oldest;
+    `, { oldest }).collect();
+    expect(await worker.runOnce()).toBe("idle");
+    expect(queries).toBe(2);
+    expect((await deliver(other, "subscription.created", hostedAt(95), b, undefined, queued.app)).status).toBe(200);
+    const [workPlan, lanePlan] = await db.query<[PaddleQueueExplain, PaddleQueueExplain]>(`
+      ${SELECT_PADDLE_EVENT_CANDIDATE} EXPLAIN FULL;
+      SELECT VALUE id FROM billing_event_state WITH INDEX billing_event_state_order_subscription
+        WHERE order_subscription = $lane
+          AND state INSIDE ["pending", "processing", "failed"] AND occurred_at < $before
+        LIMIT 1 EXPLAIN FULL;
+    `, {
+      claimAt,
+      lane: new RecordId("paddle_event_lane", ["sandbox", "subscription", a.id]),
+      before: new DateTime(hostedAt(94)),
+    }).collect();
+    const legacyIdle = summarizePaddleQueuePlan(legacyPlan);
+    const fixedIdle = summarizePaddleQueuePlan(emptyPlan);
+    const mixed = summarizePaddleQueuePlan(workPlan);
+    const laneOrdered = summarizePaddleQueuePlan(lanePlan);
+    console.info("[paddle-event-queue-plan]", { legacyIdle, fixedIdle, mixed, laneOrdered });
+    expect(legacyIdle.scans.map((scan) => scan.index)).toEqual(Array(3).fill("billing_event_state_ready"));
+    expect(fixedIdle.scans.map((scan) => scan.index)).toEqual(legacyIdle.scans.map((scan) => scan.index));
+    expect(fixedIdle.scans.map((scan) => scan.rows)).toEqual([0, 0, 0]);
+    expect(mixed.resultRows).toBe(1);
+    expect(laneOrdered.scans.map((scan) => scan.index)).toEqual(["billing_event_state_order_subscription"]);
+    expect(await worker.runOnce()).toBe("processed");
+    // 一次领取、一次读取载荷、一次结算；投影自身的业务查询不计入领取。
+    expect(queries).toBe(5);
+    expect((await paddleQueueFixtureStates([oldest, later, other]))[other]).toMatchObject({ state: "processed", attempt_count: 1 });
+  } finally {
+    await clearPaddleQueueFixtureEvents(ids);
+  }
+}, 20_000);
+
+localTest("付款队列 lane：升级保留旧接收和活租约，重新执行迁移也不丢工作", async () => {
+  const database = "paddle_queue_order_upgrade_fixture";
+  const session = await db.forkSession();
+  try {
+    await db.query("DEFINE DATABASE paddle_queue_order_upgrade_fixture;").collect();
+    await session.use({ namespace, database });
+    const sql = (name: string) => readFile(new URL(`../../../shared/sql/system/${name}`, import.meta.url), "utf8");
+    for (const name of ["053-paddle-billing-webhook.surql", "089-paddle-event-processing.surql"]) {
+      await session.query(await sql(name)).collect();
+    }
+    const queued = createPaddleWebhookRoutes({
+      environment: "sandbox", secret, persist: createPaddleEventInbox(async () => session),
+    });
+    const a = "evt_lane_upgrade_old_active";
+    const b = "evt_lane_upgrade_other";
+    expect((await deliver(a, "subscription.created", hostedAt(101), hostedData("sub_queue_upgrade_a", 3), undefined, queued)).status).toBe(200);
+    expect((await deliver(b, "subscription.created", hostedAt(102), hostedData("sub_queue_upgrade_b", 3), undefined, queued)).status).toBe(200);
+    await session.query(`
+      UPDATE billing_event_state SET state = "processing", lease_owner = "fixture-old-origin",
+        lease_expires_at = time::now() + 1m, attempt_count = 3, fencing_token = 9 WHERE event_id = $a;
+    `, { a }).collect();
+    const migration = await sql("101-paddle-event-queue-lanes.surql");
+    await session.query(migration).collect();
+    await session.query(migration).collect();
+
+    const calls: string[] = [];
+    const worker = new PaddleEventWorker({
+      getDb: async () => session,
+      processEvent: async (_environment, event) => {
+        calls.push(event.event.event_id);
+        return { billingCountryQueued: false };
+      },
+    });
+    expect(await worker.runOnce()).toBe("processed");
+    expect(calls).toEqual([b]);
+    const [rows] = await session.query<[(PaddleQueueFixtureState & { order_subscription?: RecordId })[]]>(`
+      SELECT event_id, state, attempt_count, lease_owner, fencing_token, order_subscription
+        FROM billing_event_state WHERE event_id INSIDE [$a,$b] ORDER BY event_id;
+    `, { a, b }).collect();
+    expect(rows.find((row) => row.event_id === a)).toMatchObject({
+      state: "processing", lease_owner: "fixture-old-origin", attempt_count: 3, fencing_token: 9,
+      order_subscription: expect.any(RecordId),
+    });
+    const settled = rows.find((row) => row.event_id === b);
+    expect(settled).toMatchObject({ state: "processed", attempt_count: 1 });
+    expect(settled?.order_subscription).toBeUndefined();
+  } finally {
+    await session.closeSession();
+    await db.query("REMOVE DATABASE IF EXISTS paddle_queue_order_upgrade_fixture;").collect();
+  }
+}, 20_000);
