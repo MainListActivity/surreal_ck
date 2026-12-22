@@ -1,4 +1,9 @@
 export const claimsPortalZh = {
+  paperLabel: "管理人代录",
+  paperReceived: "材料收到日期",
+  paperReview: "需复核",
+  paperDispute: "如材料与原件不符，请联系管理人核对。对已公布的审查结论有异议，可在债权表中提出异议。",
+  paperPending: "管理人正在录入纸质材料，暂不能修改。",
   attachmentFormats: "支持 PDF、PNG、JPEG/JPG、DOCX、XLSX、XLS、CSV 和 TXT，单文件最大 20MB。",
   networkError: "请求未完成，请检查网络后重试",
   originalFiling: "原申报",

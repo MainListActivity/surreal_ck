@@ -729,3 +729,21 @@ test("官方测试密钥 + 真实 fork 网关：名册会议渲染并计入临�
   expect(voted.status()).toBe(200);
   await expect(page.getByText(/VOT-/u)).toBeVisible();
 });
+
+for (const stage of ["draft", "submitted"]) {
+  test("paper intake shows attribution and local date after identity verification: " + stage, async ({ page, portal, request }) => {
+    await expect(await request.post(fixturePath + "/paper/" + stage)).toBeOK();
+    await openPortal(page, portal);
+    const panel = page.getByRole("region", { name: "管理人代录" });
+    await expect(panel).toContainText("2024-02-01");
+    await expect(panel).toContainText("Asia/Shanghai");
+    await expect(panel).toContainText("请联系管理人核对");
+    if (stage === "draft") {
+      await expect(panel).toContainText("暂不能修改");
+      await expect(page.getByRole("button", { name: "保存草稿" })).toHaveCount(0);
+      await expect(page.locator('input[type="file"]:enabled')).toHaveCount(0);
+    } else {
+      await expect(page.getByText(/paper\.txt/).first()).toBeVisible();
+    }
+  });
+}

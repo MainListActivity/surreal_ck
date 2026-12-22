@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { StringRecordId, Surreal } from "surrealdb";
 
@@ -8,7 +8,8 @@ import { StringRecordId, Surreal } from "surrealdb";
  * 生产 admin 是 TYPE JWT + system RL=Owner（引擎层放行）；这里用 is_admin=true 的
  * RECORD 会话覆盖同一组 PERMISSIONS 表达式路径。
  */
-const localSurrealTest = test.skipIf(process.env.RUN_LOCAL_SURREALDB_TESTS !== "1");
+const runLocalSurrealTests = process.env.RUN_LOCAL_SURREALDB_TESTS === "1";
+const localSurrealTest = test.skipIf(!runLocalSurrealTests);
 const opened: Surreal[] = [];
 
 const url = process.env.LOCAL_SURREAL_URL ?? "ws://127.0.0.1:8000/rpc";
@@ -20,9 +21,9 @@ afterEach(async () => {
   await Promise.allSettled(opened.splice(0).map((db) => db.close()));
 });
 
-async function rootConnection(database: string): Promise<Surreal> {
+async function rootConnection(database: string, connections: Surreal[] = opened): Promise<Surreal> {
   const db = new Surreal();
-  opened.push(db);
+  connections.push(db);
   await db.connect(url, {
     authentication: { username: rootUser, password: rootPass },
     namespace,
@@ -549,42 +550,61 @@ describe("VO01 办公室领域 schema 合约（真实三类会话）", () => {
     expect(inboxAfter).toHaveLength(0);
   });
 
-  localSurrealTest("两个 workspace database 天然隔离：同名会话互不可见", async () => {
-    const suffix = Date.now().toString(36);
+  describe("两个独立 workspace 的真实库夹具", () => {
+    const suffix = crypto.randomUUID().replaceAll("-", "");
     const dbA = `vo01_iso_a_${suffix}`;
     const dbB = `vo01_iso_b_${suffix}`;
 
-    const rootA = await rootConnection(dbA);
-    await applyTemplate(rootA);
-    await defineTestAccesses(rootA);
-    await seedPrincipals(rootA);
+    async function prepare(database: string, phase: string, seed: (root: Surreal) => Promise<unknown>) {
+      const started = performance.now();
+      console.info("[office-isolation-fixture]", JSON.stringify({ phase, state: "start" }));
+      // 准备连接独立于每条业务用例的 opened；等待所有查询结束后才关闭连接。
+      const connections: Surreal[] = [];
+      try {
+        const root = await rootConnection(database, connections);
+        await applyTemplate(root);
+        await defineTestAccesses(root);
+        await seed(root);
+      } finally {
+        await Promise.all(connections.map((db) => db.close()));
+      }
+      console.info("[office-isolation-fixture]", JSON.stringify({
+        phase, state: "ready", elapsedMs: Math.round(performance.now() - started),
+      }));
+    }
 
-    const rootB = await rootConnection(dbB);
-    await applyTemplate(rootB);
-    await defineTestAccesses(rootB);
-    // dbB 不 seed 业务用户里的办公室数据，只种最小身份
-    await rootB.query(`
-      CREATE user:member CONTENT { subject: "member", email: "m@x", kind: "human", is_admin: false };
-      CREATE user:pm CONTENT { subject: "pm", email: "pm@v", kind: "virtual",
-        virtual_profile: { status: "active" } };
-      CREATE employee_credential:pm CONTENT { employee: user:pm, secret: "pm-pass" };
-    `).collect();
+    // 两份完整 SQL 迁移和种子独立计时；只移动测试准备，业务用例仍用默认时限。
+    beforeAll(async () => {
+      if (!runLocalSurrealTests) return;
+      await prepare(dbA, "workspace-a", seedPrincipals);
+      // dbB 只种最小身份，与原用例相同。
+      await prepare(dbB, "workspace-b", async (root) => {
+        await root.query(`
+          CREATE user:member CONTENT { subject: "member", email: "m@x", kind: "human", is_admin: false };
+          CREATE user:pm CONTENT { subject: "pm", email: "pm@v", kind: "virtual",
+            virtual_profile: { status: "active" } };
+          CREATE employee_credential:pm CONTENT { employee: user:pm, secret: "pm-pass" };
+        `).collect();
+      });
+    }, 20_000);
 
-    // dbA 写入办公室数据
-    const pmA = await pm(dbA);
-    await pmA.query(
-      `CREATE office_task CONTENT { goal: "A 库任务", assignee: user:pm }`,
-    ).collect();
+    localSurrealTest("两个 workspace database 天然隔离：同名会话互不可见", async () => {
+      // dbA 写入办公室数据
+      const pmA = await pm(dbA);
+      await pmA.query(
+        `CREATE office_task CONTENT { goal: "A 库任务", assignee: user:pm }`,
+      ).collect();
 
-    // dbB 同身份会话看不到 dbA 的数据；dbA 自己的岗位 seed 互不影响
-    const memberB = await member(dbB);
-    const tasksInB = rows<{ id: unknown }>(
-      await memberB.query("SELECT id FROM office_task").collect(),
-    );
-    expect(tasksInB).toHaveLength(0);
-    const rolesInB = rows<{ key: string }>(
-      await memberB.query<{ key: string }[]>("SELECT key FROM office_role ORDER BY key").collect(),
-    );
-    expect(rolesInB.map((r) => r.key)).toEqual(["data-analyst", "project-manager"]);
+      // dbB 同身份会话看不到 dbA 的数据；dbA 自己的岗位 seed 互不影响
+      const memberB = await member(dbB);
+      const tasksInB = rows<{ id: unknown }>(
+        await memberB.query("SELECT id FROM office_task").collect(),
+      );
+      expect(tasksInB).toHaveLength(0);
+      const rolesInB = rows<{ key: string }>(
+        await memberB.query<{ key: string }[]>("SELECT key FROM office_role ORDER BY key").collect(),
+      );
+      expect(rolesInB.map((r) => r.key)).toEqual(["data-analyst", "project-manager"]);
+    });
   });
 });

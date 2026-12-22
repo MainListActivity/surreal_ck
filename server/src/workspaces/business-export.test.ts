@@ -168,3 +168,19 @@ test("real tar extraction preserves original attachment names, bytes and referen
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("paper receipt provenance and audit link to the exported submission without internal upload state", async () => {
+  const { data, source } = fixture();
+  const paper = { id: record.submission_id, paper_actor: "manager", paper_name: "经办人", paper_received: "2026-12-19",
+    paper_source: "邮寄", paper_zone: "Asia/Shanghai", paper_review: true };
+  const audit = { id: "claim_paper_audit:test", action: "uploaded", actor: "manager",
+    submission_id: paper.id, attachment_id: record.id };
+  data.claim_submission = [{ ...paper, paper_upload: "internal" }];
+  data.claim_paper_audit = [audit];
+  const stdin = await collect(source);
+  for (const [name, row] of [["claim_submission", paper], ["claim_paper_audit", audit]] as const) {
+    const file = Bun.spawnSync(["tar", "-xOf", "-", "tables/" + name + "/0.json"], { stdin });
+    expect(file.exitCode).toBe(0);
+    expect(JSON.parse(file.stdout.toString())).toEqual([row]);
+  }
+});
