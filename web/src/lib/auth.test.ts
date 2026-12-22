@@ -47,11 +47,11 @@ describe("OIDC SPA auth client", () => {
   test("OIDC token endpoint points at the backend confidential proxy", () => {
     const settings = createOidcUserManagerSettings({
       env: {
-        VITE_API_BASE_URL: "https://api.example.test",
-        VITE_OIDC_AUDIENCE: "https://auth.example.test",
-        VITE_OIDC_CLIENT_ID: "web-client",
-        VITE_OIDC_ISSUER: "https://idp.example.test",
-        VITE_OIDC_REDIRECT_URI: "https://app.example.test/auth/callback",
+        apiBaseUrl: "https://api.example.test",
+        audience: "https://auth.example.test",
+        clientId: "web-client",
+        issuer: "https://idp.example.test",
+        redirectUri: "https://app.example.test/auth/callback",
       },
       origin: "https://app.example.test",
       storage: memoryStorage(),
@@ -72,18 +72,20 @@ describe("OIDC SPA auth client", () => {
   describe("published ck top-level sign-in", () => {
     const origin = "https://l.maplayer.top";
     const issuer = "https://o.maplayer.top/t/ck";
+    const hosted = { appOrigin: origin, checkoutOrigin: "https://www.maplayer.top",
+      interactiveOidc: { issuer, audience: "https://auth.maplayer.top", authorizeUrl: "https://auth.maplayer.top/api/t/ck/authorize" } };
     const env = {
-      VITE_API_BASE_URL: "/",
-      VITE_OIDC_AUDIENCE: "https://auth.maplayer.top",
-      VITE_OIDC_CLIENT_ID: "fixture-public-client",
-      VITE_OIDC_ISSUER: issuer,
-      VITE_OIDC_REDIRECT_URI: origin + "/auth/callback",
+      apiBaseUrl: "/",
+      audience: "https://auth.maplayer.top",
+      clientId: "fixture-public-client",
+      issuer: issuer,
+      redirectUri: origin + "/auth/callback",
     };
 
     test("only the authorization endpoint changes and the original SDK reads the same state and PKCE verifier", async () => {
       const input = { env, origin, storage: memoryStorage() };
       const regular = createOidcUserManagerSettings(input)!;
-      const foreground = createCkInteractiveRedirectSettings({ ...input, topLevel: true })!;
+      const foreground = createCkInteractiveRedirectSettings({ ...input, topLevel: true, hosted })!;
       expect(foreground.metadata).toEqual({
         ...regular.metadata,
         authorization_endpoint: "https://auth.maplayer.top/api/t/ck/authorize",
@@ -106,8 +108,8 @@ describe("OIDC SPA auth client", () => {
       expect(actual.searchParams.get("code_challenge_method")).toBe("S256");
       expect(actual.searchParams.get("nonce")).toBe("fixture-optional-nonce");
       expect(actual.searchParams.get("ui_locales")).toBe("zh-CN");
-      expect(actual.searchParams.get("audience")).toBe(env.VITE_OIDC_AUDIENCE);
-      const callback = new URL(env.VITE_OIDC_REDIRECT_URI);
+      expect(actual.searchParams.get("audience")).toBe(env.audience);
+      const callback = new URL(env.redirectUri);
       callback.searchParams.set("state", actual.searchParams.get("state")!);
       callback.searchParams.set("code", "fixture-only");
       const { state } = await originalClient.readSigninResponseState(callback.href, true);
@@ -120,17 +122,18 @@ describe("OIDC SPA auth client", () => {
     });
 
     test("embedding, other app origins, tenants, callbacks, audiences and external token proxies keep the old entry", () => {
-      const input = { env, origin, storage: memoryStorage(), topLevel: true };
+      const input = { env, origin, storage: memoryStorage(), topLevel: true, hosted };
       const alternatives = [
         { ...input, topLevel: false },
+        { ...input, hosted: undefined },
         { ...input, origin: "http://l.maplayer.top" },
         { ...input, origin: "https://self-hosted.example.test" },
-        { ...input, env: { ...env, VITE_OIDC_ISSUER: "https://o.maplayer.top/t/company" } },
-        { ...input, env: { ...env, VITE_OIDC_ISSUER: "https://idp.example.test" } },
-        { ...input, env: { ...env, VITE_OIDC_REDIRECT_URI: "https://l.maplayer.top/silent-callback.html" } },
-        { ...input, env: { ...env, VITE_OIDC_AUDIENCE: "https://other.example.test" } },
-        { ...input, env: { ...env, VITE_API_BASE_URL: "https://api.example.test" } },
-        { ...input, env: { ...env, VITE_OIDC_CLIENT_ID: "" } },
+        { ...input, env: { ...env, issuer: "https://o.maplayer.top/t/company" } },
+        { ...input, env: { ...env, issuer: "https://idp.example.test" } },
+        { ...input, env: { ...env, redirectUri: "https://l.maplayer.top/silent-callback.html" } },
+        { ...input, env: { ...env, audience: "https://other.example.test" } },
+        { ...input, env: { ...env, apiBaseUrl: "https://api.example.test" } },
+        { ...input, env: { ...env, clientId: "" } },
       ];
       for (const alternativesInput of alternatives) {
         expect(createCkInteractiveRedirectSettings(alternativesInput)).toBeUndefined();
@@ -690,10 +693,10 @@ describe("OIDC SPA auth client", () => {
     const storage = memoryStorage({ "oidc.access_token": "access-token", "oidc.exp": "1893456000" });
     const settings = createOidcUserManagerSettings({
       env: {
-        VITE_OIDC_ISSUER: "https://o.example.test/t/ck",
-        VITE_OIDC_CLIENT_ID: "web-client",
-        VITE_OIDC_REDIRECT_URI: "https://app.example.test/auth/callback",
-        VITE_OIDC_AUDIENCE: "https://auth.example.test",
+        issuer: "https://o.example.test/t/ck",
+        clientId: "web-client",
+        redirectUri: "https://app.example.test/auth/callback",
+        audience: "https://auth.example.test",
       },
       origin: "https://app.example.test",
       storage,
@@ -733,10 +736,10 @@ describe("OIDC SPA auth client", () => {
     const storage = memoryStorage({ "oidc.access_token": ACCESS_WITH_SUB, "oidc.exp": expiresAt });
     const settings = createOidcUserManagerSettings({
       env: {
-        VITE_OIDC_ISSUER: "https://o.example.test/t/ck",
-        VITE_OIDC_CLIENT_ID: "web-client",
-        VITE_OIDC_REDIRECT_URI: "https://app.example.test/auth/callback",
-        VITE_OIDC_AUDIENCE: "https://auth.example.test",
+        issuer: "https://o.example.test/t/ck",
+        clientId: "web-client",
+        redirectUri: "https://app.example.test/auth/callback",
+        audience: "https://auth.example.test",
       },
       origin: "https://app.example.test",
       storage,

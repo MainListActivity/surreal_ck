@@ -1,9 +1,76 @@
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv, type Plugin } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import tailwindcss from "@tailwindcss/vite";
 import { fileURLToPath } from "node:url";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isWorkbookEditPreloadAsset, workbookEditPreloadName } from "./src/lib/workbook-edit-preload";
+
+import { injectWebRuntimeConfig, validateWebRuntimeConfig, WEB_RUNTIME_CONFIG_PLACEHOLDER } from "@surreal-ck/shared/web-runtime-config";
+import type { WebRuntimeConfig } from "@surreal-ck/shared/web-runtime-config";
+
+const rootEnvDirectory = fileURLToPath(new URL("../", import.meta.url));
+const hostedProfile = {
+  appOrigin: "https://l.maplayer.top",
+  checkoutOrigin: "https://www.maplayer.top",
+  interactiveOidc: {
+    issuer: "https://o.maplayer.top/t/ck",
+    audience: "https://auth.maplayer.top",
+    authorizeUrl: "https://auth.maplayer.top/api/t/ck/authorize",
+  },
+} as const;
+
+/** Preserve Vite's existing values; validate before writing any hosted HTML. */
+export function hostedWebRuntimeConfig(values: Record<string, string | undefined>): WebRuntimeConfig | undefined {
+  const names = ["VITE_SURREAL_URL", "VITE_OIDC_ISSUER", "VITE_OIDC_CLIENT_ID", "VITE_OIDC_REDIRECT_URI", "VITE_OIDC_AUDIENCE"] as const;
+  if (!names.every(name => !!values[name])) return undefined;
+  const redirectUri = values.VITE_OIDC_REDIRECT_URI!;
+  return validateWebRuntimeConfig({
+    schemaVersion: 1, mode: "hosted", apiBaseUrl: values.VITE_API_BASE_URL ?? "",
+    surrealUrl: values.VITE_SURREAL_URL,
+    oidc: { issuer: values.VITE_OIDC_ISSUER, clientId: values.VITE_OIDC_CLIENT_ID, redirectUri, audience: values.VITE_OIDC_AUDIENCE },
+    ...(values.VITE_MEETING_STREAM_ORIGIN?.trim() ? { meetingStreamOrigin: values.VITE_MEETING_STREAM_ORIGIN.trim() } : {}),
+    ...(values.VITE_TURNSTILE_SITEKEY?.trim() ? { turnstileSiteKey: values.VITE_TURNSTILE_SITEKEY.trim() } : {}),
+    hosted: hostedProfile,
+  }, { pageOrigin: new URL(redirectUri).origin });
+}
+
+export function publicRuntimeHtml(fixture?: (path: string) => WebRuntimeConfig): Plugin {
+  let runtime: WebRuntimeConfig | undefined;
+  return {
+    name: "public-runtime-html",
+    config(config, { mode }) {
+      if (fixture) return;
+      const values = config.envDir === false ? process.env : loadEnv(mode, rootEnvDirectory, "VITE_");
+      return { define: { "import.meta.env.VITE_SURREAL_LOG_QUERIES": JSON.stringify(values.VITE_SURREAL_LOG_QUERIES ?? "") } };
+    },
+    configResolved(config) {
+      if (fixture) return;
+      // Neutral customer-delivery archives deliberately contain only the template, not hosted settings.
+      if (process.env.SCK_WEB_DELIVERY_TEMPLATE === "1") {
+        if (/^\d+-\d+$/u.test(process.env.SCK_DEPLOYMENT_ID ?? "")) throw new Error("Hosted release requires filled Web runtime settings");
+        return;
+      }
+      const values = config.envDir === false ? process.env : loadEnv(config.mode, config.envDir, "VITE_");
+      runtime = hostedWebRuntimeConfig(values);
+      if (!runtime && /^\d+-\d+$/u.test(process.env.SCK_DEPLOYMENT_ID ?? "")) {
+        throw new Error("Missing required public Web runtime settings for hosted release");
+      }
+    },
+    transformIndexHtml: {
+      order: "pre",
+      handler(html, ctx) {
+        const selected = fixture?.(ctx.path) ?? runtime;
+        if (!selected || (process.env.SCK_WEB_DELIVERY_TEMPLATE === "1")) return html;
+        // Isolated Vite harnesses are not in the released bundle.
+        if (fixture && ctx.path.startsWith("/e2e/") && !html.includes(WEB_RUNTIME_CONFIG_PLACEHOLDER)) {
+          html = html.replace("<head>", "<head>" + WEB_RUNTIME_CONFIG_PLACEHOLDER);
+        }
+        if (!html.includes(WEB_RUNTIME_CONFIG_PLACEHOLDER)) return html;
+        return injectWebRuntimeConfig(html, selected, { pageOrigin: new URL(selected.oidc.redirectUri).origin });
+      },
+    },
+  };
+}
 
 // 开发/本地 preview 与 Pages 静态路由一致，仅重写 HTML GET。
 function claimsDocument(req: IncomingMessage, _res: ServerResponse, next: () => void) {
@@ -17,12 +84,14 @@ function claimsDocument(req: IncomingMessage, _res: ServerResponse, next: () => 
 export default defineConfig({
   define: { "import.meta.env.SCK_RELEASE_SHA": JSON.stringify(process.env.SCK_RELEASE_SHA ?? "") },
   envDir: "..",
+  envPrefix: [],
   resolve: {
     alias: {
       $lib: fileURLToPath(new URL("./src/lib", import.meta.url)),
     },
   },
   plugins: [
+    publicRuntimeHtml(),
     {
       name: "claims-static-document",
       configureServer(server) { server.middlewares.use(claimsDocument); },
@@ -197,8 +266,9 @@ export default defineConfig({
             test: /\/src\/(lib\/keyboard-viewport\.ts|components\/(JijiSupportWidget|quota\/QuotaToast)\.svelte(?:\?|$))/,
             includeDependenciesRecursively: false,
           }, {
+            // The login receipt only preloads the reader; leave writes/templates to their existing App imports.
             name: "workbook-list",
-            test: /\/src\/lib\/(workbook-list|workbooks\.svelte|workbook-templates\.svelte|i18n\/workbook-write\.(zh|en))\.ts$/,
+            test: /\/src\/lib\/workbook-list\.ts$/,
             includeDependenciesRecursively: false,
           }, {
             name: "workspace-connection",

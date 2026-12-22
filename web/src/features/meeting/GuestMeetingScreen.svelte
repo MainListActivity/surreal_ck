@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { getWebRuntimeConfig } from "../../runtime-config";
   import QuotaToast from "../../components/quota/QuotaToast.svelte";
   import { localeTag } from "../../lib/i18n/locale";
   import { meetingCatalog } from "../../lib/i18n/meeting";
@@ -16,7 +17,7 @@
 
   let turnstileToken = $state("");
   let resetTurnstile = $state<() => void>(() => {});
-  const challengeRequired = import.meta.env.PROD || !!import.meta.env.VITE_TURNSTILE_SITEKEY;
+  const challengeRequired = import.meta.env.PROD || !!getWebRuntimeConfig()?.turnstileSiteKey;
   import { onMount, untrack } from "svelte";
   import { refreshBusyAttribute } from "../../lib/meeting/meeting-refresh-guard";
   import { createAdaptivePoller, isTerminalPollingError, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";

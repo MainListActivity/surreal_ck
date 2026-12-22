@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { getWebRuntimeConfig } from "../runtime-config";
   import { checkQuotaResponse } from "../lib/quota/rejection";
   import WorkspaceLanguagePicker from "../components/WorkspaceLanguagePicker.svelte";
   import { caseMoney } from "../lib/i18n/case-money";
@@ -73,7 +74,7 @@
   let resetTurnstile = $state<() => void>(() => {});
   let writeToken = $state("");
   let resetWrite = $state<() => void>(() => {});
-  const challengeRequired = import.meta.env.PROD || !!import.meta.env.VITE_TURNSTILE_SITEKEY;
+  const challengeRequired = import.meta.env.PROD || !!getWebRuntimeConfig()?.turnstileSiteKey;
 
   let { slug, token, initialIdentity }: { slug: string; token: string; initialIdentity?: { name: string; code: string } } = $props();
 

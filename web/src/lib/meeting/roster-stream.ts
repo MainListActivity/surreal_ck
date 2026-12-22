@@ -1,3 +1,4 @@
+import { getWebRuntimeConfig } from "../../runtime-config";
 import { meetingRuntime } from "../i18n/meeting-runtime";
 import type { MeetingSfuCredentials } from "@surreal-ck/shared";
 import {
@@ -11,7 +12,7 @@ const CONNECT_TIMEOUT_MS = 8_000;
 const HEARTBEAT_TIMEOUT_MS = ROSTER_STREAM_HEARTBEAT_MS * 2 + 10_000;
 
 export function rosterStreamUrl(path: string, {
-  origin = import.meta.env?.VITE_MEETING_STREAM_ORIGIN, pageOrigin = location.origin, meetingId, slot,
+  origin = getWebRuntimeConfig()?.meetingStreamOrigin, pageOrigin = location.origin, meetingId, slot,
 }: { origin?: string; pageOrigin?: string; meetingId?: string; slot?: string } = {}): URL {
   const url = new URL(origin?.trim() || pageOrigin);
   if (url.pathname !== "/" || url.username || url.password || url.search || url.hash) throw new Error(meetingRuntime().invalidOrigin);

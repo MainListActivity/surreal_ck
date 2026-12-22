@@ -16,16 +16,21 @@ import { RUM_PATH, webRumRouteTemplate } from "@surreal-ck/shared/rum-constants"
 import { RUM_ERROR_PATH } from "@surreal-ck/shared/rum-constants";
 import type { InitialStartup } from "./lib/startup-workspace";
 
+import { getWebRuntimeConfig, showWebConfigurationError } from "./runtime-config";
+
+const runtime = getWebRuntimeConfig();
 // Install before dynamic clients capture fetch. Only monitor the configured API origin.
-const apiOrigin = new URL(import.meta.env.VITE_API_BASE_URL || "/", location.origin);
-window.fetch = monitorApi(window.fetch.bind(window), new URL("/api/health", apiOrigin));
+if (runtime) {
+  const apiOrigin = new URL(runtime.apiBaseUrl || "/", location.origin);
+  window.fetch = monitorApi(window.fetch.bind(window), new URL("/api/health", apiOrigin));
+}
 
 // 浏览器错误采集：在一切分包加载之前安装监听——chunk 加载失败本身就是重点采集对象。
 const cachedReleaseSha = import.meta.env.SCK_RELEASE_SHA || undefined;
 let activeRumTemplate = webRumRouteTemplate(window.location.pathname);
 rememberEntry(activeRumTemplate);
 document.documentElement.dataset.buildSha = cachedReleaseSha ?? "";
-void import("./lib/deferred-startup").then(({ initRumError, installUpdateNotice }) => {
+if (runtime) void import("./lib/deferred-startup").then(({ initRumError, installUpdateNotice }) => {
   installUpdateNotice(cachedReleaseSha);
   initRumError({
     endpoint: `${window.location.origin}${RUM_ERROR_PATH}`,
@@ -197,7 +202,9 @@ if (pathname === "/meeting/roster" || pathname === "/meeting/guest") {
   setPageLocale(resolvePublicLocale(search, navigator.languages, document.cookie));
 }
 
-if (pathname === "/meeting/roster") {
+if (!runtime) {
+  showWebConfigurationError(root);
+} else if (pathname === "/meeting/roster") {
   const invitation = parseRosterInvitation(window.location.hash);
   if (window.location.hash) window.history.replaceState(null, "", window.location.pathname + window.location.search);
   // 在同一标签页重新打开邀请只会改变片段，需要重新读取新凭证。

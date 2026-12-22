@@ -82,6 +82,8 @@ for (const chunkFirst of [true, false]) {
       release(Response.json({ sha: "b".repeat(40) }));
       await flush();
       if (!chunkFirst) {
+        // The notice JS is requested only for a newer version. The failure path below remains synchronous.
+        for (let i = 0; i < 20 && !win.document.querySelector(".runtime-update"); i++) await flush();
         expect(win.document.querySelector(".runtime-update")?.textContent).toContain("有新版本");
         failure();
       }

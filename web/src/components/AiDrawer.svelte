@@ -1,6 +1,7 @@
 <svelte:options runes={true} />
 
 <script lang="ts">
+  import { getWebRuntimeConfig } from "../runtime-config";
   import { dashboardCatalog, dashboardDraftCopy } from "../lib/i18n/dashboard";
   import { aiCatalog, aiNoticeText, aiProgressMessage, aiReplyText, aiRuntimeMessage, aiTemplateTask } from "../lib/i18n/ai";
   import { locale, localeTag } from "../lib/i18n/locale";
@@ -229,8 +230,7 @@
 
   function resolveStreamUrl(streamUrl: string): string {
     if (streamUrl.startsWith("ws://") || streamUrl.startsWith("wss://")) return streamUrl;
-    const env = (import.meta as ImportMeta & { env?: { VITE_API_BASE_URL?: string } }).env;
-    const base = env?.VITE_API_BASE_URL || globalThis.location?.origin || "http://localhost:8080";
+    const base = getWebRuntimeConfig()?.apiBaseUrl || globalThis.location?.origin || "http://localhost:8080";
     const absolute = new URL(streamUrl, base);
     absolute.protocol = absolute.protocol === "https:" ? "wss:" : "ws:";
     return absolute.toString();

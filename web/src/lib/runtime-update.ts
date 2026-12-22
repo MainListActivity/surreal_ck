@@ -56,31 +56,35 @@ export function requestRefresh() {
 }
 
 export function installUpdateNotice(sha: string | undefined) {
-  const notice = document.createElement("aside");
-  notice.className = "runtime-update";
-  notice.setAttribute("role", "status");
-  const message = document.createElement("span");
-  const button = document.createElement("button");
-  button.type = "button";
-  button.onmousedown = event => event.preventDefault();
-  // 网格在 document 的 mouseup/touchend 上结束外部编辑。不要让提示按钮
-  // 在确认刷新前提交或丢弃草稿；保留触屏合成 click、键盘及原生确认。
-  for (const type of ["mouseup", "touchend"] as const) {
-    button.addEventListener(type, event => event.stopPropagation(), { passive: true });
-  }
-  button.onclick = requestRefresh;
-  notice.append(message, button);
-
-  let failedToLoad = false;
+  let failedToLoad = false, loading = false;
+  let display: ((failed: boolean) => void) | undefined;
   function show(failed: boolean) {
-    // 版本探测可能晚于旧分包的 404；已知加载故障不能降级成普通的版本通知。
-    failedToLoad ||= failed;
-    const en = document.documentElement.lang.startsWith("en");
-    message.textContent = failedToLoad
-      ? (en ? "Page resources failed to load. Refresh to retry." : "页面资源加载失败，请刷新重试")
-      : (en ? "A new version is available. Refresh to update." : "有新版本，刷新后生效");
-    button.textContent = en ? "Refresh" : "刷新";
-    if (!notice.isConnected) document.body.append(notice);
+    if (failed) failedToLoad = true;
+    if (display) return display(failedToLoad);
+    if (failedToLoad) {
+      // A failed/removed release must not need another chunk in order to refresh safely.
+      const notice = document.createElement("aside");
+      notice.className = "runtime-update";
+      notice.setAttribute("role", "alert");
+      const en = document.documentElement.lang.startsWith("en");
+      notice.textContent = en ? "Page resources failed to load. Refresh to retry." : "页面资源加载失败，请刷新重试";
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = en ? "Refresh" : "刷新";
+      button.onmousedown = event => event.preventDefault();
+      for (const type of ["mouseup", "touchend"] as const) button.addEventListener(type, event => event.stopPropagation(), { passive: true });
+      button.onclick = requestRefresh;
+      notice.append(button);
+      document.body.append(notice);
+      display = () => {};
+    } else if (!loading) {
+      loading = true;
+      void import("./runtime-update-notice").then(({ makeRuntimeUpdateNotice }) => {
+        if (failedToLoad) return;
+        display = makeRuntimeUpdateNotice(requestRefresh);
+        display(false);
+      }, () => show(true));
+    }
   }
 
   // 不取消拒绝，保留路由自己的错误界面。提示独立于应用挂载树。

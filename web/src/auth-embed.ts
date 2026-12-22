@@ -1,3 +1,4 @@
+import { getWebRuntimeConfig, showWebConfigurationError } from "./runtime-config";
 import { isAuthenticated, isSignInTemporarilyUnavailable, login } from "./lib/auth";
 import { runLoginAttempt } from "./lib/login-loop";
 import { get } from "svelte/store";
@@ -45,4 +46,5 @@ async function main(): Promise<void> {
   }
 }
 
-void main();
+if (getWebRuntimeConfig()) void main();
+else showWebConfigurationError(document.body);

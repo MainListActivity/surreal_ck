@@ -1,3 +1,4 @@
+import { getWebRuntimeConfig } from "../../runtime-config";
 import { createApiClient } from "../api";
 import { getToken, isAuthenticated, parseUserFromToken } from "../auth";
 import { createSurrealClient, type SurrealConn } from "../surreal";
@@ -29,7 +30,7 @@ const defaults: SessionDeps = {
     return response.json();
   },
   connect: (dbName, rawToken) => createSurrealClient().connectSurreal({
-    url: import.meta.env.VITE_SURREAL_URL,
+    url: getWebRuntimeConfig()?.surrealUrl ?? "",
     namespace: "main",
     dbName,
     rawToken,

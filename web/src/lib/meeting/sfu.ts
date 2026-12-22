@@ -1,3 +1,4 @@
+import { getWebRuntimeConfig } from "../../runtime-config";
 import { meetingRuntime } from "../i18n/meeting-runtime";
 import type {
   MeetingSfuCredentials,
@@ -68,7 +69,7 @@ export class SfuRequestError extends Error {
 async function send(path: string, method: "GET" | "POST" | "DELETE", body?: unknown, stream?: AbortSignal): Promise<Response> {
   const token = await refresh();
   if (!token) throw new SfuRequestError(401, meetingRuntime().meetingSignIn);
-  const response = await fetch(`${import.meta.env.VITE_API_BASE_URL ?? ""}/api/meeting/sfu${path}`, {
+  const response = await fetch(`${getWebRuntimeConfig()?.apiBaseUrl ?? ""}/api/meeting/sfu${path}`, {
     method,
     headers: {
       ...(stream ? { Accept: "text/event-stream" } : {}),
@@ -100,7 +101,7 @@ export type MeetingTranscriptSegment = { seq: number; speaker: string; text: str
 export type MeetingTranscriptLive = { speaker: string; text: string; at: number };
 export type MeetingTranscript = { transcribing: boolean; latest: number; segments: MeetingTranscriptSegment[]; live?: MeetingTranscriptLive[] };
 /** 转写音频流的 WebSocket 地址；VITE_API_BASE_URL 为空时与页面同源。 */
-export function transcriptStreamUrl(ticket: string, base = import.meta.env.VITE_API_BASE_URL ?? "", page = window.location.href): string {
+export function transcriptStreamUrl(ticket: string, base = getWebRuntimeConfig()?.apiBaseUrl ?? "", page = window.location.href): string {
   const url = new URL(`${base}/api/meeting/sfu/transcription/stream`, page);
   url.protocol = url.protocol === "http:" ? "ws:" : "wss:";
   url.searchParams.set("ticket", ticket);

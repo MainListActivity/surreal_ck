@@ -1,3 +1,4 @@
+import { getWebRuntimeConfig } from "../runtime-config";
 import { workspacePath } from "./route";
 
 type Action = "checkout" | "contact-admin" | "payment-method" | "none";
@@ -16,11 +17,11 @@ export function workspaceCheckoutPath(slug: string): string {
   return workspacePath(slug, "admin") + "#workspace-checkout";
 }
 
-export function verifiedCheckoutLink(body: unknown, slug: string): string | undefined {
+export function verifiedCheckoutLink(body: unknown, slug: string, allowedOrigin = getWebRuntimeConfig()?.hosted?.checkoutOrigin): string | undefined {
   if (!body || typeof body !== "object" || !("checkoutUrl" in body) || typeof body.checkoutUrl !== "string"
     || !("transactionId" in body) || typeof body.transactionId !== "string" || !/^txn_[a-z0-9]{26}$/u.test(body.transactionId)) return;
   const url = URL.parse(body.checkoutUrl);
-  if (!url || url.origin !== "https://www.maplayer.top" || url.username || url.password
+  if (!url || url.origin !== allowedOrigin || url.username || url.password
     || !["/pricing/", "/zh/pricing/"].includes(url.pathname)) return;
   const [tx, ...duplicates] = url.searchParams.getAll("_ptxn");
   const hash = new URLSearchParams(url.hash.slice(1));

@@ -1,3 +1,4 @@
+import { getWebRuntimeConfig } from "../runtime-config";
 import {
   waitBand, WORKSPACE_END_PATH, WORKSPACE_PATHS, type RtBand, workspaceRoute, type EndPhase, type EndReason, type WorkspaceEnd, type WorkspaceRoute,
 } from "@surreal-ck/shared/workspace-request-observation";
@@ -17,7 +18,7 @@ const matching = new Map<WorkspaceRoute, Set<{ overlap: boolean }>>();
 // 只在异常时最多等待一个 80ms 任务，让中止后的 ResourceTiming 有机会登记；页面离开时立即上报。没有则 missing。
 function report(end: WorkspaceEnd, started = 0, ended = 0, overlap = false) {
   try {
-    if (typeof window === "undefined" || window.location.origin !== "https://l.maplayer.top" || sent >= 4 || navigator.doNotTrack === "1" || navigator.doNotTrack === "yes"
+    if (typeof window === "undefined" || window.location.origin !== getWebRuntimeConfig()?.hosted?.appOrigin || sent >= 4 || navigator.doNotTrack === "1" || navigator.doNotTrack === "yes"
       || (navigator as Navigator & { globalPrivacyControl?: boolean }).globalPrivacyControl) return;
     sent++;
     let done = false, timer: ReturnType<typeof setTimeout> | undefined;

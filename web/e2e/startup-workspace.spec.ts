@@ -132,7 +132,12 @@ test("回调到选择器可点的 HTML、JS 和 CSS 不超过 102 KiB gzip", asy
   // 匿名首页必须先去登录；别把进库连接分包挪到跨导航的 keepalive 预取。
   expect([...warm]).toEqual([]);
   expect(callback).toBe(true);
-  await expect(page.locator('link[rel="modulepreload"][fetchpriority="low"][href^="/assets/workbook-list-"]')).toHaveCount(1);
+  const workbookPreload = page.locator('link[rel="modulepreload"][fetchpriority="low"][href^="/assets/workbook-list-"]');
+  await expect(workbookPreload).toHaveCount(1);
+  const readerAsset = await workbookPreload.getAttribute("href");
+  expect(readerAsset).toMatch(/^\/assets\/workbook-list-[\w-]+\.js$/u);
+  const readerCode = readFileSync(new URL("../dist/startup-e2e" + readerAsset, import.meta.url), "utf8");
+  expect(readerCode).not.toMatch(/\b(createFromTemplate|importCsvWorkbook|importXlsxWorkbook|saveCheckRules)\b/u);
   expect([...assets].some(file => /\/(workbooks|csv-import|xlsx-parse-task|dashboard-store|ActivityPanel)-/.test(file))).toBe(false);
   expect([...assets].some(file => file.endsWith(".js"))).toBe(true);
   expect([...assets].some(file => file.endsWith(".css"))).toBe(true);
@@ -508,3 +513,39 @@ test("首页跳转不等待登录界面，界面随后挂载不会重复发起�
     redirect.resolve();
   }
 });
+
+// Route fulfilment only touches loopback documents; there is no real identity or billing transaction.
+test("CSP script-src self allows the valid HTML data block, without any configuration fetch", async ({ page, baseURL }) => {
+  const requestPaths: string[] = [];
+  page.on("request", request => requestPaths.push(new URL(request.url()).pathname));
+  await page.route("**/auth/login?signedOut=1&lang=en", async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, headers: { ...response.headers(), "content-security-policy": "script-src 'self'; connect-src 'self'" } });
+  });
+  await page.goto("/auth/login?signedOut=1&lang=en");
+  await expect(page.getByRole("heading", { name: "You’re signed out" })).toBeVisible();
+  expect(await page.locator("#sck-runtime-config").textContent()).toContain(baseURL + "/idp");
+  expect(requestPaths).not.toContain("/runtime-config.json");
+  expect(await page.locator("html").getAttribute("data-runtime-config")).toBeNull();
+});
+
+for (const [name, path] of [["application", "/"], ["claim entry", "/claims/fixture/claim-fixture"], ["embedded sign-in", "/auth/embed.html"]] as const) {
+  test(`${name} stops before authentication or customer traffic when the HTML config is invalid`, async ({ page, baseURL }) => {
+    const unexpected: string[] = [];
+    page.on("request", request => {
+      const url = new URL(request.url());
+      if (url.origin !== baseURL || /^\/(api|idp|rpc)\//u.test(url.pathname)) unexpected.push(url.pathname);
+    });
+    await page.route(url => url.pathname === path, async route => {
+      if (!route.request().isNavigationRequest()) return route.continue();
+      const response = await route.fetch();
+      const html = await response.text();
+      expect(html).toContain('id="sck-runtime-config"');
+      await route.fulfill({ response, body: html.replace(/(<script id="sck-runtime-config" type="application\/json">)[^<]*(<\/script>)/u, "$1null$2") });
+    });
+    await page.goto(path + "?lang=en");
+    await expect(page.locator("html")).toHaveAttribute("data-runtime-config", "invalid");
+    await expect(page.locator(".sck-runtime-config-error")).toBeVisible();
+    expect(unexpected).toEqual([]);
+  });
+}
