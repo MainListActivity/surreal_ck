@@ -78,6 +78,9 @@ export type SubmissionInput = {
   interest_end?: unknown;
   interest_method?: unknown;
   status?: unknown;
+  paper_received?: unknown;
+  paper_zone?: unknown;
+  paper_review?: unknown;
   portal_stage?: unknown;
   submitted_at?: unknown;
   created_at?: unknown;
@@ -162,6 +165,7 @@ export type ReconRow = {
   declared_penalty: number | null;
   declared_status: string | null;
   claim_items: ReconClaimItem[];
+  paper?: { received: string; zone: string; review: boolean };
   portal_stage: ClaimProgressStage | null;
   submitted_at: string | null;
   manager_note: string | null;
@@ -499,6 +503,8 @@ export function assembleReconciliation(input: {
       declared_penalty: num(submission?.penalty),
       declared_status: text(submission?.status),
       claim_items: claimItems(submission?.claim_items),
+      ...(typeof submission?.paper_received === "string" && typeof submission.paper_zone === "string"
+        ? { paper: { received: submission.paper_received, zone: submission.paper_zone, review: submission.paper_review === true } } : {}),
       portal_stage: publicClaimStage(submission?.portal_stage, submission?.status),
       submitted_at: isoTime(submission?.submitted_at) ?? isoTime(submission?.created_at),
       manager_note: text(submission?.manager_note),
@@ -563,7 +569,7 @@ export async function loadReconciliation(conn: SurrealConn): Promise<{
     conn.query<SubmissionInput>(
       `SELECT id, roster_id, identity_code, principal, fixed_interest, penalty, claim_items,
               interest_start, interest_end, interest_method, status, portal_stage,
-              submitted_at, created_at, manager_note, is_late_supplement, supplement_fee_status, supplement_fee_note
+              paper_received, paper_zone, paper_review, submitted_at, created_at, manager_note, is_late_supplement, supplement_fee_status, supplement_fee_note
        FROM claim_submission;`,
     ),
     conn.query<InterestCalculationRow>(

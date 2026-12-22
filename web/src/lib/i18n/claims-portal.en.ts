@@ -1,6 +1,11 @@
 import type { ClaimsPortalMessages } from "./claims-portal.zh";
 
 export const claimsPortalEn = {
+  paperLabel: "Recorded by the administrator",
+  paperReceived: "Date received",
+  paperReview: "Review required",
+  paperDispute: "If the record differs from your documents, contact the administrator. To dispute a published review decision, raise an objection in the claims schedule.",
+  paperPending: "The administrator is entering your paper filing. Editing is unavailable during entry.",
   attachmentFormats: "Accepted formats: PDF, PNG, JPEG/JPG, DOCX, XLSX, XLS, CSV and TXT. The limit is 20 MB per file.",
   networkError: "The request did not complete. Check your connection and try again.",
   originalFiling: "Original filing",

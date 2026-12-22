@@ -921,6 +921,10 @@
           </button>
         {/if}
         {#if selected.submission_id}
+          {#if selected.paper}
+            <p><strong>{reviewCopy.paperLabel}</strong> · {reviewCopy.paperReceived} {selected.paper.received} ({selected.paper.zone})
+              {#if selected.paper.review} · {reviewCopy.paperReview}{/if}</p>
+          {/if}
           <h4 id="claim-items-heading">{reviewCopy.claimItems}</h4>
           {#if selected.claim_items.length > 0}
             <div class="claim-items">

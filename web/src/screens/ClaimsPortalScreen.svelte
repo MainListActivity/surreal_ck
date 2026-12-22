@@ -197,11 +197,12 @@
   let editing = $state(false);
   const writeBlocked = $derived(sessionExpired || (challengeRequired && !writeToken));
   const submitted = $derived(submission?.status != null && submission.status !== "draft");
-  const lateNoticeRequired = $derived(!submitted && effectiveIsPastFilingDeadline);
+  const paperDraft = $derived(Boolean(submission?.paper && !submitted));
+  const lateNoticeRequired = $derived(!paperDraft && !submitted && effectiveIsPastFilingDeadline);
   const receiptNo = $derived(claimReceiptNo(submission?.id));
-  const attachmentsLocked = $derived(submission?.status === "closed" || (submission?.portalStage ?? progress.stage) === "final");
+  const attachmentsLocked = $derived(paperDraft || submission?.status === "closed" || (submission?.portalStage ?? progress.stage) === "final");
   const amendable = $derived(canAmendClaim(submission?.status, progress.stage) && !attachmentsLocked && !decisions[0]?.itemDecisions?.length);
-  const formLocked = $derived(sessionExpired || busy || supplementBusy || (submitted && (!editing || !amendable)));
+  const formLocked = $derived(paperDraft || sessionExpired || busy || supplementBusy || (submitted && (!editing || !amendable)));
   const amendmentDraftKey = $derived(submission?.id ? `claims-portal:amendment-draft:v1:${JSON.stringify([slug, submission.id])}` : null);
   const managerRequests = $derived(supplements.filter((row) => row.direction === "manager_request" && row.id));
   const attachmentNames = $derived(new Map(attachments.map((row) => [row.id, row.fileName])));
@@ -502,7 +503,7 @@
       lateSupplementAcknowledged = false;
     }
     captureSavedSnapshot();
-    if (isFreshEntry && ns) {
+    if (isFreshEntry && ns && !paperDraft) {
       const restored = loadClaimsPortalDraft(ns);
       if (restored && (!restored.submissionId || restored.submissionId === (submission?.id ?? null))) {
         let applied = false;
@@ -971,6 +972,15 @@
         <button type="button" class="secondary leave-btn" disabled={refreshBusy} onclick={leavePortal}>{portalCopy.leavePortal}</button>
       </div>
     {/if}
+    {#if submission?.paper}
+      <section class="card" aria-label={portalCopy.paperLabel}>
+        <h2>{portalCopy.paperLabel}</h2>
+        <p>{portalCopy.paperReceived} <time datetime={submission.paper.received}>{submission.paper.received}</time> ({submission.paper.zone})
+          {#if submission.paper.review} · {portalCopy.paperReview}{/if}</p>
+        {#if paperDraft}<p>{portalCopy.paperPending}</p>{/if}
+        <p>{portalCopy.paperDispute}</p>
+      </section>
+    {/if}
     {#if progress.stage || submitted || progress.events.length > 0}
       <section class="card" aria-label="{portalCopy.progress}">
         <h2>{portalCopy.progress}{progress.stage ? portalCopy.progressSeparator + labels.progress[progress.stage] : ""}</h2>
@@ -1194,7 +1204,7 @@
         {/if}
       </div>
 
-      {#if !submitted || (amendable && editing)}
+      {#if !paperDraft && (!submitted || (amendable && editing))}
         {#if lateNoticeRequired}
           <section class="warning" aria-labelledby="late-supplement-notice">
             <h2 id="late-supplement-notice">{portalCopy.lateNotice}</h2>
