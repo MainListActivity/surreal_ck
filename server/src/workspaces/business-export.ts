@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { archiveLabel } from "@surreal-ck/shared/archive-name";
+import { ATTACHMENT_OFFICE_MIME_BY_EXTENSION } from "../claims-portal/constants";
 import { buildClaimsAttachmentKey } from "../claims-portal/storage";
 
 // Only shared business data. Never infer scope from INFO FOR DB or client input.
@@ -88,8 +89,22 @@ function tablePath(table: string, page: number, label?: string) {
   return base + (suffix ? "-" + suffix : "") + ".json";
 }
 
-// ustar has a 100-byte name field, not 100 JS characters. Claim objects always
-// keep synthetic names; never include a supplied attachment filename in a path.
+// Keep only supported portal extensions. Never promote an unknown legacy
+// suffix to a double-clickable executable. Budget the entire ustar name in UTF-8.
+const attachmentExtensions = new Set(["pdf", "png", "jpg", "jpeg", "txt",
+  ...Object.keys(ATTACHMENT_OFFICE_MIME_BY_EXTENSION)]);
+
+function attachmentPath(sequence: number, name: string): string {
+  const prefix = "attachments/" + String(sequence).padStart(3, "0") + "-";
+  const leaf = name.split(/[\\/]/u).at(-1)!.trim().replace(/[ .]+$/u, "");
+  const dot = leaf.lastIndexOf(".");
+  const extension = dot < 0 ? "" : attachmentExtensions.has(leaf.slice(dot + 1).toLowerCase())
+    ? leaf.slice(dot) : ".bin";
+  const stem = dot < 0 ? leaf : leaf.slice(0, dot);
+  const label = archiveLabel(stem.replace(/\.{2,}/gu, "_"), 99 - Buffer.byteLength(prefix + extension));
+  return prefix + (label || "attachment") + extension;
+}
+
 function* file(path: string, bytes: Uint8Array) {
   requireValid(Buffer.byteLength(path) <= 99 && bytes.length < 8 ** 11);
   const h = Buffer.alloc(512);
@@ -150,6 +165,7 @@ async function* pages(src: Source, table: string, dynamic: Set<string>) {
 
 export async function* exportBusiness(src: Source) {
   const files: Array<{path: string; sha256: string; bytes: number; rows?: number; attachment?: string; verifiedAtUpload?: boolean}> = [];
+  let attachmentSequence = 0;
   const intents = new Map<string, Row>();
   const labels = new Map<string, string>();
   const fingerprints: string[] = [];
@@ -175,6 +191,7 @@ export async function* exportBusiness(src: Source) {
       }
       continue;
     }
+    const firstAttachment = files.length;
     if (table === "claim_attachment") {
       for (const row of rows) {
         const id = String(row.id);
@@ -190,15 +207,18 @@ export async function* exportBusiness(src: Source) {
           intent.storage_key === key && intent.sha256 === sha256)));
         intents.delete(id);
 
-        const path = "attachments/" + files.length + ".bin";
+        const path = attachmentPath(++attachmentSequence, row.file_name);
         files.push({ path, sha256, bytes: body.byteLength, attachment: id, verifiedAtUpload: !!intent });
         yield* file(path, body);
       }
     }
     const keys = fieldsByTable.get(table)?.split(" ");
-    const bytes = encode(keys ? rows.map(row => Object.fromEntries(
-      keys.filter(key => Object.hasOwn(row, key)).map(key => [key, row[key]]),
-    )) : rows);
+    const bytes = encode(keys ? rows.map((row, index) => {
+      const projected = Object.fromEntries(keys.filter(key => Object.hasOwn(row, key)).map(key => [key, row[key]]));
+      // Reuse the manifest path for this page, without a second attachment index.
+      if (table === "claim_attachment") projected.archive_path = files[firstAttachment + index].path;
+      return projected;
+    }) : rows);
     const path = tablePath(table, page, labels.get(table));
     files.push({ path, bytes: bytes.length, rows: rows.length, sha256: digest(bytes) });
     yield* file(path, bytes);
