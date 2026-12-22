@@ -75,6 +75,55 @@ jobs:
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
           echo "docs_only=$docs_only"
 
+      - name: Scan all new PR commits for secrets
+        # Classify changes 始终执行，包括仅文档的 PR。此步不接定期扫描的游标或公司告警凭据。
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 10
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$BASE_SHA" =~ ^[a-f0-9]{40}$ && "$HEAD_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [ "$(git rev-parse --is-shallow-repository)" = false ]
+          # 默认 checkout 是 GitHub 的 PR 合并引用；确保事件中的两个提交均在该历史中。
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          git merge-base --is-ancestor "$HEAD_SHA" HEAD
+
+          tmp="$(mktemp -d "$RUNNER_TEMP/gitleaks.XXXXXX")"
+          trap 'rm -rf -- "$tmp"' EXIT
+          # 与 security-scan.yml 使用相同的固定版本、二进制哈希和内置规则。
+          curl -sfSL --max-time 120 -o "$tmp/gitleaks.tgz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz"
+          tar -xzf "$tmp/gitleaks.tgz" -C "$tmp" gitleaks
+          echo "88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c32e5509  $tmp/gitleaks" | sha256sum -c - >/dev/null
+          chmod +x "$tmp/gitleaks"
+          printf '[extend]\nuseDefault = true\n' > "$tmp/default.toml"
+          : > "$tmp/.gitleaksignore"
+
+          status=0
+          # 扫每个新增提交而非只看最终差异，也扫合并提交相对于首亲的变更。
+          "$tmp/gitleaks" git --log-opts="--diff-merges=first-parent $BASE_SHA..$HEAD_SHA" \
+            --config "$tmp/default.toml" --gitleaks-ignore-path "$tmp/.gitleaksignore" --ignore-gitleaks-allow \
+            --redact=100 --no-banner --no-color --log-level error --report-format json \
+            --report-path "$tmp/report.json" . > "$tmp/stdout" 2> "$tmp/stderr" || status=$?
+          # 某些 git 读取错误被 Gitleaks 记到 stderr 但不会反映在退出码，必须失败关闭。
+          if [[ -s "$tmp/stderr" ]] || (( status > 1 )) || ! jq -e 'type == "array"' "$tmp/report.json" >/dev/null 2>&1; then
+            echo "::error::Gitleaks 未完成 PR 历史扫描"
+            exit 1
+          fi
+          findings="$(jq length "$tmp/report.json")"
+          if (( status != (findings > 0 ? 1 : 0) )); then
+            echo "::error::Gitleaks 退出状态与报告不一致"
+            exit 1
+          fi
+          if (( findings > 0 )); then
+            jq -c '.[] | {rule: .RuleID, file: .File, line: .StartLine, commit: .Commit}' "$tmp/report.json"
+            echo "::error::PR 历史有 $findings 处疑似密钥"
+            exit 1
+          fi
+          echo "Gitleaks: PR 新增历史未发现疑似密钥"
+
       - name: No merge conflict markers
         run: |
           set -euo pipefail
