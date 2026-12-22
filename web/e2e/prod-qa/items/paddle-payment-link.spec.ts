@@ -35,6 +35,7 @@ async function stubPaddle(page: Page, replaced: boolean) {
       window.Paddle = {
         Environment: { set() {} },
         Initialize(options) {
+          if (location.hash.includes("workspace_checkout_ref")) throw new Error("checkout capability must not reach Paddle.js");
           settings = options.checkout.settings;
           apply(new URL(location.href).searchParams.get("_ptxn"), "initialize");
           options.eventCallback({ name: "checkout.error" });
@@ -58,6 +59,7 @@ for (const entry of [
     const panel = page.locator("[data-paddle-payment-link]");
     await expect(panel.getByRole("heading", { name: entry.title })).toBeVisible();
     const open = panel.getByRole("button", { name: entry.button });
+    await expect(page).toHaveURL(new RegExp("_ptxn=" + transactionId + "$"));
     await expect(open).toBeDisabled();
     await panel.getByRole("checkbox").check();
     await open.click();

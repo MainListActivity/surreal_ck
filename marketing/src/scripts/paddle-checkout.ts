@@ -95,7 +95,8 @@ function wirePaymentLink(transactionId: string, returnContext?: { slug: string; 
     if (paid || !returnContext) return false;
     try {
       const response = await fetch(new URL(CHECKOUT_LINK_STATUS_PATH, "https://l.maplayer.top"), {
-        method: "POST", credentials: "omit", redirect: "error", signal: AbortSignal.timeout(2500),
+        method: "POST", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
+        signal: AbortSignal.timeout(2500),
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ slug: returnContext.slug, reference: returnContext.reference, transactionId }),
       });
@@ -164,6 +165,10 @@ export function wirePaddleCheckout() {
   if (entry.kind !== "public") {
     if (root) root.hidden = true;
     if (entry.kind === "transaction") {
+      // Keep the private checkout reference in this page closure, out of URLs exposed to payment JS.
+      if (entry.returnContext) {
+        window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+      }
       wirePaymentLink(entry.transactionId, entry.returnContext);
       return;
     }
