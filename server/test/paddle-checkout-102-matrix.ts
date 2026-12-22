@@ -26,7 +26,8 @@ const price = "pri_0123456789abcdefghijklmnop";
 const plan = "team_usd_monthly";
 const noAlert = async () => {};
 const iso = (ms: number) => new Date(ms).toISOString();
-const admin = (slug: string) => `matrix:${slug}`;
+// The same per-round UUID namespace is available to the seed and the legacy child.
+const fixtureSubjectPrefix = (namespace: string) => `${namespace}:`;
 const readyPath = "/__fixture/metrics";
 type Sample = { began: number; ended: number; result: string };
 type Metrics = { checkout: Sample[]; paymentWorker: Sample[] };
@@ -55,7 +56,7 @@ async function legacyProcess(namespace: string, port: number) {
   const requireUser = (): MiddlewareHandler<AppBindings> => async (ctx, next) => {
     const slug = ctx.req.param("slug");
     if (!slug?.startsWith("matrix_")) throw new Error("not a synthetic workspace");
-    ctx.set("user", { subject: admin(slug), email, rawToken: "synthetic", raw: { email_verified: true } });
+    ctx.set("user", { subject: fixtureSubjectPrefix(namespace) + slug, email, rawToken: "synthetic", raw: { email_verified: true } });
     await next();
   };
   const worker = new payment.PaddleEventWorker({
@@ -139,29 +140,29 @@ async function prepare(namespace: string, db: Surreal) {
     FOR $key IN $subKeys {
       LET $ws = type::record("workspace", $key);
       LET $account = type::record("billing_account", $key);
-      CREATE ONLY $ws SET slug=$key, db_name="ws_"+$key, name=$key, owner_subject="matrix:"+$key, status="active";
+      CREATE ONLY $ws SET slug=$key, db_name="ws_"+$key, name=$key, owner_subject=$subjectPrefix + $key, status="active";
       CREATE ONLY $account SET account_key=$key, name=$key, kind="team", status="active";
       CREATE ONLY type::record("billing_subscription", ["sandbox", $key]) SET
         subscription_id = $key, environment = "sandbox", status = "active", occurred_at = time::now(),
         customer_id = $customer, quota_state = "claimed", quota_claim = {
           workspace: $ws, billing_account: $account, customer_id: $customer,
-          claimed_by_subject: "matrix:"+$key, claimed_at: time::now()
+          claimed_by_subject: $subjectPrefix + $key, claimed_at: time::now()
         };
     };
     FOR $key IN ["matrix_before", "matrix_buy", "matrix_paid"] {
       LET $w = type::record("workspace", $key);
       LET $a = type::record("billing_account", $key);
-      CREATE ONLY $w SET slug=$key, db_name="ws_"+$key, name=$key, owner_subject="matrix:"+$key, status="active";
+      CREATE ONLY $w SET slug=$key, db_name="ws_"+$key, name=$key, owner_subject=$subjectPrefix + $key, status="active";
       CREATE ONLY $a SET account_key=$key, name=$key, kind="team", status="active";
-      CREATE billing_account_member SET billing_account=$a, subject="matrix:"+$key, role="owner", status="active";
-      CREATE user_workspace_index SET workspace=$w, subject="matrix:"+$key, email=$email, db_name="ws_"+$key, role="admin";
+      CREATE billing_account_member SET billing_account=$a, subject=$subjectPrefix + $key, role="owner", status="active";
+      CREATE user_workspace_index SET workspace=$w, subject=$subjectPrefix + $key, email=$email, db_name="ws_"+$key, role="admin";
     };
     FOR $key IN $claimKeys {
       CREATE ONLY type::record("paddle_checkout_claim", $key) SET workspace=type::record("workspace",$key),
-        billing_account=type::record("billing_account",$key), subject="matrix:"+$key, customer_id=$customer,
+        billing_account=type::record("billing_account",$key), subject=$subjectPrefix + $key, customer_id=$customer,
         environment="sandbox", issued_at=time::now()-2h, expires_at=time::now()-1h;
     };
-  `, { price, plan, email, customer,
+  `, { price, plan, email, customer, subjectPrefix: fixtureSubjectPrefix(namespace),
     subKeys: Array.from({ length: 17 }, (_, i) => `matrix_existing_${i}`),
     claimKeys: Array.from({ length: 5 }, (_, i) => `matrix_existing_${i}`) }).collect();
 }
