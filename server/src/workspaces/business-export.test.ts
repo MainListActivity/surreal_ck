@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { buildClaimsAttachmentKey } from "../claims-portal/storage";
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { BUSINESS_TABLES, exportBusiness } from "./business-export";
+import { BUSINESS_TABLES, BusinessArchiveChanged, businessArchiveChangedTrailer, exportBusiness } from "./business-export";
 import { createClaimsPortalRoutes } from "../routes/claims-portal";
 import { ClaimsPortalService } from "../claims-portal/service";
 import { handleError } from "../middleware/error";
@@ -102,6 +102,55 @@ test("untrusted sheet, stale upload, missing object, hash or size mismatch, drif
     if (issue === "intent") data.claim_upload_intent = [];
     if (issue === "key") data.claim_attachment[0].storage_key = "claims/ws_other/x/y/example.bin";
     await expect(collect(source)).rejects.toThrow();
+  }
+});
+
+test("only observed snapshot drift produces the explicit failure trailer, not a success archive", async () => {
+  const { data, source } = fixture();
+  source.download = async () => { data.sheet.pop(); return original; };
+  await expect(collect(source)).rejects.toBeInstanceOf(BusinessArchiveChanged);
+
+  const unavailable = fixture().source;
+  unavailable.download = async () => { throw new Error("synthetic storage interruption"); };
+  await expect(collect(unavailable)).rejects.not.toBeInstanceOf(BusinessArchiveChanged);
+
+  const failed = Buffer.from(businessArchiveChangedTrailer());
+  expect(failed.byteLength).toBe(2048);
+  expect(failed.subarray(0, 15).toString()).toBe("EXPORT_CHANGED\0");
+  expect(failed.subarray(512, 541).toString()).toBe("workspace-business-changed-v1");
+  expect(failed.subarray(541).every(byte => byte === 0)).toBe(true);
+  expect(failed.includes("EXPORT_OK")).toBe(false);
+  expect(failed.includes("manifest.json")).toBe(false);
+});
+
+test("the route reports drift only to browsers that request the change trailer; old clients see a failed stream", async () => {
+  for (const allowChange of [false, true]) {
+    let sheetReads = 0;
+    const routes = createClaimsPortalRoutes({
+      service: new ClaimsPortalService({ resolveWorkspace: async () => ({ dbName: "ws_demo" }) }),
+      requireUser: () => async (c, next) => {
+        c.set("user", { subject: "demo", rawToken: "demo", raw: { ac: "admin", db: "ws_demo", ns: "main" } });
+        await next();
+      },
+      workspaceScope: { hasCurrentAdminScope: async () => true },
+      openCallerSession: async () => ({
+        query: (sql: string, vars: Record<string, unknown>) => ({
+          collect: async () => sql.startsWith("RETURN") ? [["ws_demo", "admin"]]
+            : vars.tableName === "sheet" && ++sheetReads === 2 ? [[{ id: "sheet:demo", table_name: "ent_demo" }]] : [[]],
+        }),
+        close: async () => {},
+      }) as never,
+    }).onError(handleError);
+    const res = await routes.request("/api/workspaces/demo/business-export",
+      allowChange ? { headers: { "x-workspace-export-format": "2" } } : undefined);
+    expect(res.status).toBe(200);
+    if (!allowChange) await expect(res.arrayBuffer()).rejects.toThrow("workspace-export-incomplete");
+    else {
+      const bytes = Buffer.from(await res.arrayBuffer());
+      expect(bytes.subarray(-2048)).toEqual(Buffer.from(businessArchiveChangedTrailer()));
+      expect(bytes.includes("EXPORT_OK")).toBe(false);
+      expect(bytes.includes("manifest.json")).toBe(false);
+    }
   }
 });
 

@@ -119,6 +119,16 @@ function* file(path: string, bytes: Uint8Array) {
   if (bytes.length % 512) yield Buffer.alloc(512 - bytes.length % 512);
 }
 
+export class BusinessArchiveChanged extends Error {
+  constructor() { super("workspace-export-incomplete"); }
+}
+
+// Only a confirmed second-pass mismatch, never a generic error, can yield this.
+// Older clients reject because the usual success marker and manifest are absent.
+export function businessArchiveChangedTrailer(): Uint8Array {
+  return Buffer.concat([...file("EXPORT_CHANGED", Buffer.from("workspace-business-changed-v1")), Buffer.alloc(1024)]);
+}
+
 async function query(src: Source, sql: string, vars: Row = {}): Promise<Row[]> {
   const result = await src.query(sql + " /* redact */", vars);
   requireValid(Array.isArray(result) && result.length === 1 && Array.isArray(result[0]));
@@ -227,8 +237,10 @@ export async function* exportBusiness(src: Source) {
   requireValid(intents.size === 0);
   // Independent second read detects concurrent edits; not a point-in-time database backup.
   let n = 0;
-  for await (const entry of scan(src)) requireValid(fingerprints[n++] === digest(encode(entry)));
-  requireValid(n === fingerprints.length);
+  for await (const entry of scan(src)) {
+    if (fingerprints[n++] !== digest(encode(entry))) throw new BusinessArchiveChanged();
+  }
+  if (n !== fingerprints.length) throw new BusinessArchiveChanged();
   await src.check();
   yield* file("manifest.json", encode({
     version: 1, startedAt, finishedAt: new Date().toISOString(), files,

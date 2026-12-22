@@ -99,8 +99,12 @@ test("business export: participant has no control, admin gets a named download a
   await page.addInitScript(() => {
     sessionStorage.setItem("oidc.access_token", "example");
     sessionStorage.setItem("oidc.exp", String(Date.now() / 1000 + 3600));
+    let chooser = 0;
     Object.defineProperty(window, "showSaveFilePicker", {
-      value: async () => { throw new DOMException("Cancel", "AbortError"); },
+      value: async () => {
+        if (++chooser === 1) throw new DOMException("Cancel", "AbortError");
+        throw new DOMException("No file picker", "NotAllowedError");
+      },
     });
   });
   const archive = new Uint8Array(3072);
@@ -124,13 +128,12 @@ test("business export: participant has no control, admin gets a named download a
   await button.click();
   await expect(section.getByRole("status")).toContainText("导出已取消");
   expect(requests).toBe(0);
-  const fallback = section.getByRole("button", { name: /改用浏览器下载/ });
   const download = page.waitForEvent("download");
-  await fallback.click();
+  await button.click();
   expect((await download).suggestedFilename()).toBe("中文样例.tar");
   await expect(section.getByRole("status")).toContainText("已交给浏览器下载");
+  expect(requests).toBe(1);
   await button.click();
-  await fallback.click();
   await expect(section.getByRole("status")).toHaveCount(0);
   await expect(section.getByRole("alert")).toContainText("1 分钟");
   expect(requests).toBe(2);

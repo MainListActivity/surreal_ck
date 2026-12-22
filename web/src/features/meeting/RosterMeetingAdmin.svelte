@@ -3,7 +3,8 @@
   import { shellCatalog } from "../../lib/i18n/shell";
   import type { RosterMeetingCommand } from "@surreal-ck/shared";
   import { formatBeijingTime } from "@surreal-ck/shared/date-format";
-  import { onMount } from "svelte";
+  import { onDestroy, onMount } from "svelte";
+  import { ArchiveSaveError, archiveSaveMessage, requireCompleteTar, saveArchive } from "../../lib/save-business-archive";
   import { getSurreal } from "../../lib/surreal";
   import { createAdaptivePoller, isTerminalPollingError, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
   import { RosterRequestError, type RosterStatement } from "../../lib/meeting/roster";
@@ -125,27 +126,21 @@
     finally { busy = false; }
   }
 
+  const evidenceExportAbort = new AbortController();
+  onDestroy(() => evidenceExportAbort.abort());
+
   async function downloadSealed(id: string) {
-    const picker = (window as Window & { showSaveFilePicker?: (options: { suggestedName: string }) =>
-      Promise<{ createWritable(): Promise<WritableStream<Uint8Array>> }> }).showSaveFilePicker;
-    if (picker) {
-      const file = await picker.call(window, { suggestedName: "meeting-evidence.tar" }).catch((cause: unknown) => {
-        if (cause instanceof DOMException && cause.name === "AbortError") return;
-        throw cause;
-      });
-      if (!file) return;
-      const stream = (await api.downloadEvidence(id)).body;
-      if (!stream) throw new Error(copy.emptyEvidenceResponse);
-      await stream.pipeTo(await file.createWritable());
-      return;
+    const english = $meetingCatalog.language !== "zh";
+    try {
+      const result = await saveArchive(() => api.downloadEvidence(id, evidenceExportAbort.signal),
+        evidenceExportAbort.signal, "meeting-evidence.tar", requireCompleteTar);
+      notice = archiveSaveMessage(result, english);
+    } catch (cause) {
+      if (evidenceExportAbort.signal.aborted) return;
+      if (cause instanceof ArchiveSaveError && cause.cause instanceof RosterRequestError &&
+        cause.cause.code === "meeting-evidence-conflict") throw cause.cause;
+      error = archiveSaveMessage(cause instanceof ArchiveSaveError ? cause.kind : "interrupted", english);
     }
-    const blob = await (await api.downloadEvidence(id)).blob();
-    const link = document.createElement("a");
-    const url = URL.createObjectURL(blob);
-    link.href = url;
-    link.download = "meeting-evidence.tar";
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   function runEvidence(action: () => Promise<void>) {
