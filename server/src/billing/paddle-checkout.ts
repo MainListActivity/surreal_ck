@@ -180,6 +180,8 @@ export function createPaddleCheckoutService({
       const url = new URL("https://www.maplayer.top/pricing/");
       url.hash = new URLSearchParams({
         workspace_checkout: token,
+        return_workspace: slug,
+        return_reference: createHash("sha256").update(token).digest("hex"),
         customer_id: customer,
         expires_at: result.expires_at.toDate().toISOString(),
         ...(environment === "production" ? { paddle_environment: environment } : {}),
