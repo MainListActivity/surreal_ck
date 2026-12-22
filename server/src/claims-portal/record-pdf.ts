@@ -106,6 +106,9 @@ export function renderClaimRecordPdf(record: PortalRecord, submission: ClaimPort
   document.fontSize(11).moveDown();
   document.text(`工作区/案件名称：${workspaceName}`);
   document.text(`识别码：${value(submission.identityCode)}`);
+  if (submission.paper) {
+    document.text(`管理人代录 · 收到日期：${submission.paper.received}（${submission.paper.zone}）${submission.paper.review ? " · 需复核" : ""}`);
+  }
   document.text(`首次提交时间：${time(submission.submittedAt)}`);
   document.text(`最近更新时间：${time(submission.updatedAt)}`);
   document.text(`申报本金：${value(submission.principal)}　固定利息：${value(submission.fixedInterest)}　违约金/费用：${value(submission.penalty)}`);
