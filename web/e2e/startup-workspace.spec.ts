@@ -549,3 +549,65 @@ for (const [name, path] of [["application", "/"], ["claim entry", "/claims/fixtu
     expect(unexpected).toEqual([]);
   });
 }
+
+test("without the inline guard, a second missing recovery chunk still gives a working manual retry", async ({ page }) => {
+  let documents = 0, recoveryRequests = 0;
+  await page.route("**/auth/login?signedOut=1&lang=en", async route => {
+    documents++;
+    const response = await route.fetch();
+    await route.fulfill({ response, headers: { ...response.headers(), "content-security-policy": "script-src 'self'; connect-src 'self'" } });
+  });
+  await page.route(/\/assets\/login-[\w-]+\.js$/u, route => route.fulfill({ status: 404, body: "missing login chunk" }));
+  await page.route(/\/assets\/chunk-recovery-[\w-]+\.js$/u, route => {
+    recoveryRequests++;
+    return route.fulfill({ status: 404, body: "missing recovery chunk" });
+  });
+  await page.goto("/auth/login?signedOut=1&lang=en");
+  const reload = page.locator("#boot .failed button");
+  await expect(reload).toBeVisible();
+  expect(recoveryRequests).toBe(1);
+  expect(documents).toBe(1);
+  await Promise.all([page.waitForNavigation(), reload.click()]);
+  await expect(reload).toBeVisible();
+  expect(recoveryRequests).toBe(2);
+  expect(documents).toBe(2);
+});
+
+test("after the selector mounts, the fallback protects pending work even when the notice chunk is unavailable", async ({ page, baseURL }) => {
+  const origin = baseURL!;
+  const identity = await prepareCallback(page, origin);
+  const fail = barrier();
+  await page.route(origin + "/api/session/startup-workspace", r =>
+    r.fulfill({ json: { kind: "choices", workspaces: [alpha, beta] } }));
+  await page.route(/\/assets\/deferred-startup-[\w-]+\.js$/u, r => r.fulfill({ status: 404, body: "missing notice bundle" }));
+  await page.route(/\/assets\/App-[\w-]+\.js$/u, async r => {
+    await fail.promise;
+    await r.fulfill({ status: 404, body: "missing application bundle" });
+  });
+  await page.goto("/", { waitUntil: "commit" });
+  await expect(page.locator("#boot")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Fixture Alpha" })).toBeVisible();
+  await page.evaluate(() => { document.body.dataset.refreshBusy = "true"; });
+  await page.route(origin + "/api/session/startup-workspace", r =>
+    r.fulfill({ json: { kind: "selected", target: alpha, ticket: identity.scoped } }));
+  try {
+    await page.getByRole("button", { name: "Fixture Alpha" }).click();
+  } finally { fail.resolve(); }
+  const button = page.locator(".chunk-failure-prompt button");
+  await expect(button).toBeVisible();
+  const assertDialog = async (message: RegExp, kind: "confirm" | "alert") => {
+    const dialog = page.waitForEvent("dialog");
+    const click = button.click();
+    const opened = await dialog;
+    const actual = opened.message();
+    const type = opened.type();
+    await opened.dismiss();
+    await click;
+    expect(type).toBe(kind);
+    expect(actual).toMatch(message);
+  };
+  await assertDialog(/Wait for the import or save|正在导入或保存/u, "alert");
+  await page.evaluate(() => { delete document.body.dataset.refreshBusy; });
+  await assertDialog(/saved your changes|确认已保存所有修改/u, "confirm");
+  await expect(button).toBeVisible();
+});

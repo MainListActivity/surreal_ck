@@ -1,3 +1,7 @@
+<script module lang="ts">
+  export { parseRosterInvitation } from "../../lib/meeting/roster-invitation";
+</script>
+
 <script lang="ts">
   import { getWebRuntimeConfig } from "../../runtime-config";
   import QuotaToast from "../../components/quota/QuotaToast.svelte";
