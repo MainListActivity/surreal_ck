@@ -4,8 +4,13 @@ import { monitorApi } from "./lib/api-outage";
 import { apiUrl } from "./lib/api-url";
 import ClaimsPortalEntry from "./screens/ClaimsPortalEntry.svelte";
 import "./claims-surface.css";
+import { getWebRuntimeConfig, showWebConfigurationError } from "./runtime-config";
 
 export async function startClaimsPortal(shell: HTMLElement): Promise<void> {
+  if (!getWebRuntimeConfig()) {
+    showWebConfigurationError(shell);
+    return;
+  }
   const app = document.getElementById("app");
   const parts = /^\/claims\/([^/]+)\/([^/]+)\/?$/u.exec(location.pathname);
   if (!app || !parts?.[1] || !parts[2]) return;

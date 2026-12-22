@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { getWebRuntimeConfig } from "../../runtime-config";
   import QuotaToast from "../../components/quota/QuotaToast.svelte";
   import RecordingIndicator from "./RecordingIndicator.svelte";
   import { recordingNotice } from "../../lib/meeting/recording-notice";
@@ -37,7 +38,7 @@
   let initialProps: ReturnType<typeof parseRosterInvitation> = $props();
   let turnstileToken = $state("");
   let resetTurnstile = $state<() => void>(() => {});
-  const challengeRequired = import.meta.env.PROD || !!import.meta.env.VITE_TURNSTILE_SITEKEY?.trim();
+  const challengeRequired = import.meta.env.PROD || !!getWebRuntimeConfig()?.turnstileSiteKey?.trim();
   const initialInvitation = untrack(() => ({
     pass: initialProps.pass,
     checkLabel: initialProps.checkLabel,

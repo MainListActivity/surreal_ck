@@ -1,6 +1,6 @@
+import { getWebRuntimeConfig } from "../runtime-config";
 export function viteBaseUrl(): string {
-  const env = (import.meta as ImportMeta & { env?: { VITE_API_BASE_URL?: string } }).env;
-  return env?.VITE_API_BASE_URL ?? "";
+  return getWebRuntimeConfig()?.apiBaseUrl ?? "";
 }
 
 export function apiUrl(path: `/api/${string}`, baseUrl = viteBaseUrl()): string {

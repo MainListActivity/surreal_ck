@@ -1,3 +1,4 @@
+import { getWebRuntimeConfig } from "../runtime-config";
 import { clearBooks } from "./auth";
 import { referenceCache } from "./reference-cache.svelte";
 import { loginLoop } from "./login-loop";
@@ -56,7 +57,7 @@ let lastRawUser: CurrentUser | null = null;
 let lastRawWorkspace: CurrentWorkspace | null = null;
 
 const state = createWorkspaceState({
-  surrealUrl: import.meta.env.VITE_SURREAL_URL,
+  surrealUrl: getWebRuntimeConfig()?.surrealUrl ?? "",
   namespace: "main",
   connect: (input) => connectSurreal({
     ...input,
@@ -206,7 +207,7 @@ configureRenewalCapture((previous, subject) => {
     return { current, finish: (commit) => pin.finish(commit), rescope: (candidateToken, valid, signal) => atomicRescopeRenewal({
       candidateToken, lockedDbName, expectedSubject: subject, expectedNamespace: "main",
       expectedAccess, expectedIssuer, current: valid, signal,
-      apiBase: (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/+$/, ""),
+      apiBase: (getWebRuntimeConfig()?.apiBaseUrl ?? "").replace(/\/+$/, ""),
       authenticateOnConnection: (token) => pin.authenticate(token, valid),
     }) };
   } catch { return null; }

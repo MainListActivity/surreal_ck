@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { getWebRuntimeConfig } from "../runtime-config";
   import PaperClaim from "./PaperClaim.svelte";
   import { apiNotice, notifyQuota } from "../lib/quota/rejection";
   import { localeTag } from "../lib/i18n/locale";
@@ -59,7 +60,7 @@
   class LinkRequestError extends Error {}
 
   function apiBase(): string {
-    return import.meta.env.VITE_API_BASE_URL?.replace(/\/+$/, "") ?? "";
+    return getWebRuntimeConfig()?.apiBaseUrl?.replace(/\/+$/, "") ?? "";
   }
 
   function recordId(value: unknown): string {

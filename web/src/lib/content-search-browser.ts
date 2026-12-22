@@ -1,3 +1,4 @@
+import { getWebRuntimeConfig } from "../runtime-config";
 import { Surreal } from "surrealdb";
 import { contentExchangeFailure, LegalRetrievalRequestSchema, type LegalRetrievalResponse, type ContentReaderFailure, type ContentSearchExchangeSuccess } from "@surreal-ck/shared";
 import { getToken } from "./auth";
@@ -18,7 +19,7 @@ export async function searchBrowserLegalSemantics(input: unknown): Promise<Legal
 
 export function createBrowserContentSearch() {
   return createContentSearch({
-    surrealUrl: import.meta.env.VITE_SURREAL_URL,
+    surrealUrl: getWebRuntimeConfig()?.surrealUrl ?? "",
     workspaceDb: () => getCurrentWorkspace()?.dbName ?? null,
     nowSeconds: () => Math.floor(Date.now() / 1000),
     connect: () => new Surreal(),

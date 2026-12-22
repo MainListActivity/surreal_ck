@@ -1,3 +1,4 @@
+import { getWebRuntimeConfig } from "../runtime-config";
 import { Surreal } from "surrealdb";
 import { contentExchangeFailure, type ContentReaderExchangeSuccess, type ContentReaderFailure } from "@surreal-ck/shared";
 import { getToken } from "./auth";
@@ -5,9 +6,9 @@ import { createContentReader, isExchangeSuccess, isFailure, type ContentConnecti
 import { getCurrentWorkspace } from "./workspace-store.svelte";
 
 export function createBrowserContentReader() {
-  const baseUrl = import.meta.env.VITE_API_BASE_URL?.replace(/\/+$/, "") ?? "";
+  const baseUrl = getWebRuntimeConfig()?.apiBaseUrl?.replace(/\/+$/, "") ?? "";
   return createContentReader({
-    surrealUrl: import.meta.env.VITE_SURREAL_URL,
+    surrealUrl: getWebRuntimeConfig()?.surrealUrl ?? "",
     workspaceDb: () => getCurrentWorkspace()?.dbName ?? null,
     nowSeconds: () => Math.floor(Date.now() / 1000),
     connect: () => new Surreal() as unknown as ContentConnection,

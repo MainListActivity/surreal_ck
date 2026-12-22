@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import config from "../vite.config";
+import config, { hostedWebRuntimeConfig } from "../vite.config";
 
 type ProxyEntry = { target: string; ws?: boolean; changeOrigin?: boolean };
 
@@ -50,4 +50,28 @@ describe("D2-01 vite.config SPA 骨架", () => {
   test("dev dependency scan 只从已知 HTML 入口开始，避免扫到 web/legacy", () => {
     expect(config.optimizeDeps?.entries).toEqual(["index.html", "claims-start.html"]);
   });
+});
+
+// Verifies the same public values that were previously passed separately to each client.
+test("hosted HTML uses the existing public Vite values verbatim (credentials never copied)", () => {
+  const vars = {
+    VITE_API_BASE_URL: "https://app.example.test/",
+    VITE_SURREAL_URL: "wss://db.example.test/rpc",
+    VITE_OIDC_ISSUER: "https://idp.example.test/t/ck",
+    VITE_OIDC_CLIENT_ID: "public-client", VITE_OIDC_AUDIENCE: "existing-audience",
+    VITE_OIDC_REDIRECT_URI: "https://app.example.test/auth/callback",
+    VITE_MEETING_STREAM_ORIGIN: "wss://media.example.test",
+    VITE_TURNSTILE_SITEKEY: "fixture-sitekey",
+    OIDC_CLIENT_SECRET: "fixture-server-only", VITE_UNEXPECTED_SECRET: "fixture-extra-value",
+  };
+  const runtime = hostedWebRuntimeConfig(vars)!;
+  expect(runtime).toMatchObject({
+    schemaVersion: 1, mode: "hosted", apiBaseUrl: vars.VITE_API_BASE_URL,
+    surrealUrl: vars.VITE_SURREAL_URL, meetingStreamOrigin: vars.VITE_MEETING_STREAM_ORIGIN, turnstileSiteKey: vars.VITE_TURNSTILE_SITEKEY,
+    oidc: { issuer: vars.VITE_OIDC_ISSUER, clientId: vars.VITE_OIDC_CLIENT_ID, audience: vars.VITE_OIDC_AUDIENCE, redirectUri: vars.VITE_OIDC_REDIRECT_URI },
+    hosted: { appOrigin: "https://l.maplayer.top", checkoutOrigin: "https://www.maplayer.top" },
+  });
+  expect(JSON.stringify(runtime)).not.toMatch(/fixture-server-only|fixture-extra-value/u);
+  expect(hostedWebRuntimeConfig({ ...vars, VITE_OIDC_ISSUER: "" })).toBeUndefined();
+  expect(config.envPrefix).toEqual([]);
 });

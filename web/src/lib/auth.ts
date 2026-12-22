@@ -1,3 +1,5 @@
+import { getWebRuntimeConfig } from "../runtime-config";
+import type { WebHostedProfile } from "@surreal-ck/shared/web-runtime-config";
 import { runLoginAttempt } from "./login-loop";
 import { sanitizeReturnTo } from "./auth-embed-protocol";
 import { ErrorResponse, ErrorTimeout, OidcClient, UserManager, WebStorageStateStore } from "oidc-client-ts";
@@ -57,7 +59,7 @@ export function invalidateRenewal(): void {
 export function configureRenewalCapture(capture: RenewalCapture): void { captureWorkspace = capture; }
 
 async function runtimeRenewalEnabled(signal?: AbortSignal): Promise<boolean> {
-  const base = apiBaseUrl(viteEnv(), browserOrigin());
+  const base = apiBaseUrl(runtimeOidcInput(), browserOrigin());
   const r = await fetch(base + "/api/session/renewal-config", {
     cache: "no-store", credentials: "omit", redirect: "error", signal: requestSignal(signal, 4000),
   });
@@ -123,10 +125,10 @@ const REFRESH_SKEW_MS = 5 * 60 * 1000;
 /** 生产默认静默续期执行器：手写 iframe 严格绑定实现（lib/silent-renew.ts）。 */
 function createBrowserSilentRenew(): ((expectedSubject: string, signal?: AbortSignal) => Promise<SilentRenewalOutcome>) | undefined {
   if (typeof window === "undefined") return undefined;
-  const env = viteEnv();
-  const issuer = env.VITE_OIDC_ISSUER?.replace(/\/+$/, "");
-  const clientId = env.VITE_OIDC_CLIENT_ID;
-  const audience = env.VITE_OIDC_AUDIENCE;
+  const env = runtimeOidcInput();
+  const issuer = env.issuer?.replace(/\/+$/, "");
+  const clientId = env.clientId;
+  const audience = env.audience;
   if (!issuer || !clientId || !audience) return undefined;
   const origin = browserOrigin();
   const tokenEndpoint = `${apiBaseUrl(env, origin)}/api/auth/token`;
@@ -143,12 +145,12 @@ function createBrowserSilentRenew(): ((expectedSubject: string, signal?: AbortSi
 }
 const OIDC_REQUEST_TIMEOUT_SECONDS = 15;
 
-type ViteEnv = Partial<{
-  VITE_API_BASE_URL: string;
-  VITE_OIDC_ISSUER: string;
-  VITE_OIDC_CLIENT_ID: string;
-  VITE_OIDC_REDIRECT_URI: string;
-  VITE_OIDC_AUDIENCE: string;
+type OidcInput = Partial<{
+  apiBaseUrl: string;
+  issuer: string;
+  clientId: string;
+  redirectUri: string;
+  audience: string;
 }>;
 
 let browserManager: UserManager | undefined;
@@ -172,8 +174,9 @@ function browserNavigate(url: string): void {
   if (typeof window !== "undefined") window.location.assign(url);
 }
 
-function viteEnv(): ViteEnv {
-  return ((import.meta as ImportMeta & { env?: ViteEnv }).env ?? {}) as ViteEnv;
+function runtimeOidcInput(): OidcInput {
+  const config = getWebRuntimeConfig();
+  return config ? { apiBaseUrl: config.apiBaseUrl, ...config.oidc } : {};
 }
 
 function browserOrigin(): string {
@@ -181,8 +184,8 @@ function browserOrigin(): string {
   return window.location.origin;
 }
 
-function apiBaseUrl(env: ViteEnv, origin: string): string {
-  const base = env.VITE_API_BASE_URL?.trim();
+function apiBaseUrl(env: OidcInput, origin: string): string {
+  const base = env.apiBaseUrl?.trim();
   return base && base !== "/" ? base.replace(/\/+$/, "") : origin;
 }
 
@@ -191,14 +194,14 @@ export function createOidcUserManagerSettings({
   origin,
   storage,
 }: {
-  env: ViteEnv;
+  env: OidcInput;
   origin: string;
   storage: Storage;
 }): UserManagerSettings | undefined {
-  const authority = env.VITE_OIDC_ISSUER;
-  const clientId = env.VITE_OIDC_CLIENT_ID;
-  const redirectUri = env.VITE_OIDC_REDIRECT_URI;
-  const audience = env.VITE_OIDC_AUDIENCE;
+  const authority = env.issuer;
+  const clientId = env.clientId;
+  const redirectUri = env.redirectUri;
+  const audience = env.audience;
 
   if (!authority || !clientId || !redirectUri || !audience) return undefined;
 
@@ -237,36 +240,34 @@ export function createOidcUserManagerSettings({
   };
 }
 
-const CK_APP_ORIGIN = "https://l.maplayer.top";
-const CK_ISSUER = "https://o.maplayer.top/t/ck";
-const CK_AUTH_DOMAIN = "https://auth.maplayer.top";
-
 /**
  * Only the published ck app's ordinary top-level sign-in may use the existing
  * browser endpoint directly. All OAuth parameters and stored state are still
  * created by the SDK, and the regular manager still processes the callback.
  */
 export function createCkInteractiveRedirectSettings(args: {
-  env: ViteEnv;
+  env: OidcInput;
   origin: string;
   storage: Storage;
   topLevel: boolean;
+  hosted?: WebHostedProfile;
 }): UserManagerSettings | undefined {
-  if (!args.topLevel || args.origin !== CK_APP_ORIGIN) return undefined;
+  const hosted = args.hosted;
+  if (!hosted || !args.topLevel || args.origin !== hosted.appOrigin) return undefined;
   const settings = createOidcUserManagerSettings(args);
   if (
     !settings?.metadata ||
-    settings.authority !== CK_ISSUER ||
-    settings.redirect_uri !== CK_APP_ORIGIN + "/auth/callback" ||
-    settings.metadata.token_endpoint !== CK_APP_ORIGIN + "/api/auth/token" ||
-    args.env.VITE_OIDC_AUDIENCE !== CK_AUTH_DOMAIN
+    settings.authority !== hosted.interactiveOidc.issuer ||
+    settings.redirect_uri !== hosted.appOrigin + "/auth/callback" ||
+    settings.metadata.token_endpoint !== hosted.appOrigin + "/api/auth/token" ||
+    args.env.audience !== hosted.interactiveOidc.audience
   ) return undefined;
 
   return {
     ...settings,
     metadata: {
       ...settings.metadata,
-      authorization_endpoint: CK_AUTH_DOMAIN + "/api/t/ck/authorize",
+      authorization_endpoint: hosted.interactiveOidc.authorizeUrl,
     },
   };
 }
@@ -275,10 +276,11 @@ function createBrowserInteractiveRedirectManager(): UserManager | undefined {
   if (typeof window === "undefined" || window.self !== window.top) return undefined;
   if (browserInteractiveManager) return browserInteractiveManager;
   const settings = createCkInteractiveRedirectSettings({
-    env: viteEnv(),
+    env: runtimeOidcInput(),
     origin: browserOrigin(),
     storage: window.sessionStorage,
     topLevel: true,
+    hosted: getWebRuntimeConfig()?.hosted,
   });
   if (!settings) return undefined;
   browserInteractiveManager = new UserManager(settings);
@@ -289,7 +291,7 @@ function createBrowserUserManager(): UserManager | undefined {
   if (typeof window === "undefined") return undefined;
   if (browserManager) return browserManager;
 
-  const env = viteEnv();
+  const env = runtimeOidcInput();
   const settings = createOidcUserManagerSettings({
     env,
     origin: browserOrigin(),
