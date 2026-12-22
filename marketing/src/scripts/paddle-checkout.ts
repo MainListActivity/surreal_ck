@@ -1,12 +1,14 @@
-import { checkoutCustomData, checkoutOffers, checkoutOverlaySettings, isHostedCheckoutOffer, readPaddlePaymentLink, readWorkspaceCheckout } from "../checkout";
+import { checkoutCustomData, checkoutOffers, checkoutOverlaySettings, isHostedCheckoutOffer, readPaddlePaymentLink, readWorkspaceCheckout, workspaceCheckoutReturnUrl } from "../checkout";
 import { isRegionId } from "../regions/region";
 
 type OverlaySettings = { displayMode: "overlay"; allowLogout?: boolean; successUrl?: string };
 
+type PaddleCheckoutEvent = { name: string; data?: { transaction_id?: unknown } };
+
 interface PaddleV2 {
   Environment: { set(environment: "sandbox"): void };
   Initialize(options: {
-    token: string; eventCallback: (event: { name: string }) => void; checkout?: { settings: OverlaySettings };
+    token: string; eventCallback: (event: PaddleCheckoutEvent) => void; checkout?: { settings: OverlaySettings };
   }): void;
   Checkout: {
     open(options: {
@@ -36,7 +38,7 @@ function currentPaymentCompleteMessage(): string {
   return paymentCompleteMessage(document.documentElement.lang);
 }
 
-function loadPaddle(token: string, onEvent: (name: string) => void, settings?: OverlaySettings): Promise<PaddleV2> {
+function loadPaddle(token: string, onEvent: (event: PaddleCheckoutEvent) => void, settings?: OverlaySettings): Promise<PaddleV2> {
   return new Promise((resolve, reject) => {
     const script = document.createElement("script");
     script.src = "https://cdn.paddle.com/paddle/v2/paddle.js";
@@ -54,7 +56,7 @@ function loadPaddle(token: string, onEvent: (name: string) => void, settings?: O
       }
       try {
         if (token.startsWith("test_")) paddle.Environment.set("sandbox");
-        paddle.Initialize({ token, eventCallback: (event) => onEvent(event.name), checkout: settings && { settings } });
+        paddle.Initialize({ token, eventCallback: onEvent, checkout: settings && { settings } });
         resolve(paddle);
       } catch {
         fail();
@@ -95,7 +97,7 @@ function wirePaymentLink(transactionId: string) {
         paddle.Checkout.open({ settings, transactionId });
       } else {
         // 首次初始化时 Paddle.js 自动打开 URL 中的 _ptxn。
-        paddle = await loadPaddle(token, (name) => {
+        paddle = await loadPaddle(token, ({ name }) => {
           if (name === "checkout.error") showError();
           if (name === "checkout.completed") {
             paid = true;
@@ -185,11 +187,18 @@ export function wirePaddleCheckout() {
     if (!completed && expired()) showWorkspaceStatus("This workspace checkout link has expired. Start again from workspace settings.");
   };
   const showError = () => { status.textContent = checkoutError; };
-  const onEvent = (name: string) => {
+  const onEvent = ({ name, data }: PaddleCheckoutEvent) => {
     if (name === "checkout.error") showError();
-    if (workspaceCheckout && name === "checkout.completed") {
+    if (claim.kind === "workspace" && !completed && name === "checkout.completed") {
       completed = true;
       showWorkspaceStatus(currentPaymentCompleteMessage());
+      const link = document.querySelector<HTMLAnchorElement>("[data-workspace-checkout-return]");
+      const href = claim.returnContext && workspaceCheckoutReturnUrl(claim.returnContext.slug, claim.returnContext.reference, data?.transaction_id);
+      if (link && href) {
+        link.href = href;
+        link.textContent = document.documentElement.lang.startsWith("zh") ? "返回工作区账单" : "Return to workspace billing";
+        link.hidden = false;
+      }
       updateButtons();
     }
   };

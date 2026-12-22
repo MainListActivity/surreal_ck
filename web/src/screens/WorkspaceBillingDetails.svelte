@@ -3,6 +3,8 @@
   import TrialNotice from "../components/quota/TrialNotice.svelte";
   import type { TrialStatus } from "../lib/quota/trial";
   import { workspacePath } from "../lib/route";
+  import BillingPaymentReturn from "./BillingPaymentReturn.svelte";
+  import type { CheckoutReturnPhase } from "../lib/billing-checkout-return";
   import TranscriptionUsage from "../components/quota/TranscriptionUsage.svelte";
   import { quotaMessages } from "../lib/i18n/quota";
   import type { TranscriptionUsage as Usage } from "../lib/transcription-usage";
@@ -10,7 +12,7 @@
   import type { BillingPortalIssue, BillingState } from "../lib/workspace-billing";
   import type { WorkspaceWriteStatus } from "../lib/workspace-write-state";
 
-  let { workspaceName, slug, trial, trialUnavailable = false, canManage = false, copy, languageTag, state, claimEntry, portalBusy = false, portalIssue, transcription = null, aiCredits = null, entitlementBase = null, changeEntry, onretry, onportal, writeStatus }: {
+  let { workspaceName, slug, trial, trialUnavailable = false, canManage = false, copy, languageTag, state, claimEntry, portalBusy = false, portalIssue, transcription = null, aiCredits = null, entitlementBase = null, changeEntry, paymentPhase = "none", paymentOrder = "", onverifyPayment, onretry, onportal, writeStatus }: {
     workspaceName: string;
     slug?: string;
     trial?: TrialStatus | null;
@@ -27,6 +29,9 @@
     aiCredits?: number | null;
     entitlementBase?: string | null;
     changeEntry?: Snippet;
+    paymentPhase?: CheckoutReturnPhase;
+    paymentOrder?: string;
+    onverifyPayment?: () => void;
     onretry?: () => void;
     onportal?: () => void;
   } = $props();
@@ -37,6 +42,8 @@
     timeZone: "UTC", timeZoneName: "short",
   }));
   const number = $derived(new Intl.NumberFormat(languageTag));
+  const hasPaymentReturn = $derived(paymentPhase !== "none" && state.kind !== "forbidden");
+  const waitingForPaymentReturn = $derived(hasPaymentReturn && paymentPhase !== "activated");
   const quotaCopy = $derived(quotaMessages[languageTag.startsWith("zh") ? "zh" : "en"]);
 
   function label(choices: Record<string, string>, value: string | null) {
@@ -75,9 +82,9 @@
       <p>{workspaceName}</p>
     </header>
 
-    {#if trial}
+    {#if trial && !hasPaymentReturn}
       <TrialNotice {trial} language={languageTag.startsWith("zh") ? "zh" : "en"} admin={canManage} />
-    {:else if trialUnavailable}
+    {:else if trialUnavailable && !hasPaymentReturn}
       <p class="card message" role="status">{quotaCopy.trialError}</p>
     {/if}
 
@@ -94,7 +101,14 @@
       </section>
     {/if}
 
-    {#if state.kind === "forbidden"}
+    {#if hasPaymentReturn}
+      <BillingPaymentReturn phase={paymentPhase} orderId={paymentOrder} {copy}
+        onretry={paymentPhase === "unavailable" ? onverifyPayment : onretry} />
+    {/if}
+
+    {#if waitingForPaymentReturn}
+      <!-- While the verified or returning checkout is unresolved, do not offer another payment. -->
+    {:else if state.kind === "forbidden"}
       <p class="card message" role="status">{writeStatus === "lapsed" ? copy.contactWorkspaceAdmin : copy.forbidden}</p>
     {:else if state.kind === "loading"}
       <p class="card message" role="status">{copy.loading}</p>
@@ -175,7 +189,7 @@
           {/if}
         </section>
 
-      {:else}
+      {:else if paymentPhase !== "activated"}
         <section class="card unbound">
           <h2>{copy.unbound}</h2>
           <p>{copy.planDescription}</p>

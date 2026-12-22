@@ -167,13 +167,14 @@ describe("_system native quota control-plane schema", () => {
       98, // 仅预建缺失的配额 worker 心跳与巡检游标。
       99, // 沙盒即时扣款后台核对和告警认领收据。
       100, // 试用到期只读。
+      101, // 付款事件按订阅和关联交易隔离领取。
     ];
     expect(versions).toEqual(expected);
   });
 
   test("every quota control-plane table is root-only", async () => {
     const sql = await Promise.all(
-      [4, 5, 6, 11, 13, 46, 47, 88, 89, 91, 92, 93].map(async (version) => {
+      [4, 5, 6, 11, 13, 46, 47, 88, 89, 91, 92, 93, 101].map(async (version) => {
         const entries = await readdir(migrationsDirectoryUrl);
         const name = entries.find((entry) => entry.startsWith(`${String(version).padStart(3, "0")}-`));
         if (!name) throw new Error(`missing migration ${version}`);

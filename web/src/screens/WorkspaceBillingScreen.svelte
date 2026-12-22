@@ -8,10 +8,15 @@
   import { loadTranscriptionUsage, type TranscriptionUsage } from "../lib/transcription-usage";
   import {
     loadWorkspaceBilling,
+    loadCheckoutPaymentReturn,
     openWorkspaceBillingPortal,
     type BillingPortalIssue,
     type BillingState,
   } from "../lib/workspace-billing";
+  import {
+    activationPhase, checkoutReturnPollDelay, readCheckoutReturn,
+    type CheckoutPaymentReview, type CheckoutReturnCandidate,
+  } from "../lib/billing-checkout-return";
   import SandboxBillingChange from "./SandboxBillingChange.svelte";
   import WorkspaceBillingDetails from "./WorkspaceBillingDetails.svelte";
 
@@ -32,20 +37,69 @@
   let aiCredits = $state<number | null>(null);
   let entitlementBase = $state<string | null>(null);
 
+  let returnCandidate: CheckoutReturnCandidate | null = null;
+  let paymentReview = $state<CheckoutPaymentReview>({ kind: "none" });
+  let checkoutNow = $state(Date.now());
+  let verifyingReturn = $state(false);
+  let verifyAttempt = $state(0);
+  const checkoutOrder = $derived(paymentReview.kind === "received" ? paymentReview : null);
+  const orderInLedger = $derived(!!checkoutOrder && billingState.kind === "ready"
+    && billingState.billing.transactions.some((transaction) => transaction.id === checkoutOrder?.orderId && transaction.status === "completed"));
+  const paymentPhase = $derived(activationPhase(paymentReview, checkoutNow, orderInLedger && entitlementBase === "subscription"));
+
   onMount(() => {
-    if (canManage) void reload();
+    if (canManage) {
+      returnCandidate = readCheckoutReturn(slug, new URL(window.location.href),
+        { getItem: (key) => sessionStorage.getItem(key), setItem: (key, value) => sessionStorage.setItem(key, value),
+          removeItem: (key) => sessionStorage.removeItem(key) },
+        (url) => history.replaceState(history.state, "", url));
+      if (returnCandidate) void verifyReturn();
+      void reload();
+    }
     void loadUsage();
     // 修复清单②：卡片是挂载时一次性抓取，webhook→权益落地有 30-57 秒管道时延。
     // 存活会话里写状态翻转（暂停/恢复/退款）或窗口重新聚焦时重取，避免 banner（LIVE 驱动）
     // 与卡片长期不一致。
     const onVisible = () => {
       if (document.visibilityState === "visible") {
+        checkoutNow = Date.now();
         if (canManage) void reload();
         void loadUsage();
       }
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => { document.removeEventListener("visibilitychange", onVisible); lifetime.abort(); };
+  });
+
+  async function verifyReturn(reset = false) {
+    if (!returnCandidate || verifyingReturn || !canManage) return;
+    if (reset) verifyAttempt = 0;
+    verifyingReturn = true;
+    verifyAttempt += 1;
+    paymentReview = { kind: "checking" };
+    const signal = lifetime.signal;
+    const result = await loadCheckoutPaymentReturn(slug, returnCandidate, signal).catch(() => ({ kind: "unavailable" }) as const);
+    if (signal.aborted) return;
+    checkoutNow = Date.now();
+    paymentReview = result.kind === "checking" || result.kind === "unavailable"
+      ? { kind: verifyAttempt >= 5 ? "unavailable" : "checking" }
+      : result;
+    verifyingReturn = false;
+    if (result.kind === "received") void refreshPaymentActivation();
+  }
+
+  $effect(() => {
+    if (paymentReview.kind !== "checking" || verifyingReturn || verifyAttempt < 1) return;
+    const timer = setTimeout(() => void verifyReturn(), 1_000 * 2 ** verifyAttempt);
+    return () => clearTimeout(timer);
+  });
+
+  $effect(() => {
+    if (!checkoutOrder || !canManage) return;
+    const delay = checkoutReturnPollDelay(paymentPhase, checkoutNow, Date.parse(checkoutOrder.paidAt));
+    if (delay === null) return;
+    const timer = setTimeout(() => void refreshPaymentActivation(), delay);
+    return () => clearTimeout(timer);
   });
 
   // 只在 settled 状态（writable/lapsed）之间翻转时重取——进表初始 checking→settled 不算变化。
@@ -60,9 +114,21 @@
     lastWriteStatus = status;
   });
 
+  let refreshingActivation = false;
+  async function refreshPaymentActivation() {
+    if (refreshingActivation || lifetime.signal.aborted) return;
+    refreshingActivation = true;
+    try {
+      const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(7_000)]);
+      await Promise.all([reload(signal), loadUsage(signal)]);
+    } finally {
+      refreshingActivation = false;
+      if (!lifetime.signal.aborted) checkoutNow = Date.now();
+    }
+  }
+
   let usageRevision = 0;
-  async function loadUsage() {
-    const signal = lifetime.signal;
+  async function loadUsage(signal = lifetime.signal) {
     const current = ++usageRevision;
     const fresh = () => !signal.aborted && current === usageRevision;
     // No metered transcription on some trials. Never hide the AI ledger behind that result.
@@ -92,13 +158,17 @@
     }
   }
 
-  async function reload() {
-    billingState = { kind: "loading" };
+  let billingRevision = 0;
+  async function reload(signal = lifetime.signal) {
+    const current = ++billingRevision;
+    if (paymentReview.kind === "none") billingState = { kind: "loading" };
     try {
-      const result = await loadWorkspaceBilling(slug, lifetime.signal);
-      if (!lifetime.signal.aborted) billingState = result;
+      const result = await loadWorkspaceBilling(slug, signal);
+      if (lifetime.signal.aborted || current !== billingRevision) return;
+      billingState = result;
+      if (result.kind === "forbidden") paymentReview = { kind: "none" };
     } catch {
-      if (!lifetime.signal.aborted) billingState = { kind: "error" };
+      if (!lifetime.signal.aborted && current === billingRevision) billingState = { kind: "error" };
     }
   }
 
@@ -141,7 +211,10 @@
   {transcription}
   {aiCredits}
   {entitlementBase}
-  onretry={reload}
+  paymentPhase={canManage ? paymentPhase : "none"}
+  paymentOrder={checkoutOrder?.orderId ?? ""}
+  onverifyPayment={() => void verifyReturn(true)}
+  onretry={() => void (checkoutOrder ? refreshPaymentActivation() : reload())}
   onportal={openPortal}
 >
   {#snippet changeEntry()}
