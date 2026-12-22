@@ -86,10 +86,12 @@ function wrapQueryForLogging(query: unknown, logExecution: QueryExecutor): unkno
   return new Proxy(target, {
     get(t, prop) {
       if (prop === "then" || prop === "catch" || prop === "finally") {
-        // await 触发 DispatchedPromise 单次 dispatch；日志记录同一次执行结果。
-        const logged = logExecution(() => t as unknown as Promise<unknown>);
-        const bound = (logged as unknown as Record<PropertyKey, (...args: unknown[]) => unknown>)[prop];
-        return bound.bind(logged);
+        // SDK Query 惰性执行。探测 thenable 或解构方法时不能派发查询，
+        // 也不能创建脱离调用方错误处理链的日志 Promise。
+        return (...args: unknown[]) => {
+          const logged = logExecution(() => t as unknown as Promise<unknown>);
+          return Reflect.apply(logged[prop], logged, args);
+        };
       }
       const value = Reflect.get(t, prop);
       if (typeof value !== "function") return value;

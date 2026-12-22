@@ -533,6 +533,32 @@ function hostedCheckoutData(id: string, quantity: number, token?: string) {
   };
 }
 
+localTest("结账签发重复处理保留原期限，归属不符或已消费时拒绝", async () => {
+  const slug = "checkout_duplicate";
+  const { workspace } = await checkoutTarget(slug, true);
+  const calls = spyOn(db, "query");
+  const { sql, bindings } = await (async () => {
+    try {
+      expect((await issueCheckout(slug)).status).toBe(201);
+      const call = calls.mock.calls.find(([query]) => String(query).includes("DELETE paddle_checkout_claim"));
+      if (!call) throw new Error("missing checkout statement");
+      return { sql: String(call[0]), bindings: call[1] };
+    } finally {
+      calls.mockRestore();
+    }
+  })();
+  const claims = async () => (await db.query(
+    "SELECT id, issued_at, expires_at FROM paddle_checkout_claim WHERE workspace = $workspace;", { workspace },
+  ).collect())[0];
+  const before = await claims();
+  expect(before).toHaveLength(1);
+  await db.query(sql, bindings).collect();
+  expect(await claims()).toEqual(before);
+  await expect(db.query(sql, { ...bindings, customer: "ctm_other" }).collect()).rejects.toThrow("checkout-claim-mismatch");
+  await db.query("UPDATE paddle_checkout_claim SET consumed_at = time::now() WHERE workspace = $workspace;", { workspace }).collect();
+  await expect(db.query(sql, bindings).collect()).rejects.toThrow("checkout-claim-mismatch");
+});
+
 localTest("IdP 未下发邮箱验证声明时记录告警并区分结账 403", async () => {
   const slug = "self_claim_email_contract";
   const { workspace } = await checkoutTarget(slug, true);

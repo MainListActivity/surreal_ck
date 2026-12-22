@@ -339,6 +339,11 @@ function trackSessionInUse<TSession extends RootDatabaseSession>(
   }) as unknown as TSession;
 }
 
+export function isMissingRootSession(error: unknown): boolean {
+  return error instanceof InvalidSessionError
+    || (error instanceof NotFoundError && error.details?.kind === "Session");
+}
+
 export function createRootSessionPool<TSession extends RootDatabaseSession>(
   source: RootSessionSource<TSession>,
   options: RootSessionPoolOptions = {},
@@ -391,8 +396,7 @@ export function createRootSessionPool<TSession extends RootDatabaseSession>(
         closeInvalidatedEntry(entry);
         evictIfNeeded();
       }, error => {
-        if (error instanceof InvalidSessionError
-          || (error instanceof NotFoundError && error.details?.kind === "Session")) {
+        if (isMissingRootSession(error)) {
           invalidate(key, entry);
         }
       }),

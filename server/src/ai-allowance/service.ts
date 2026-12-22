@@ -4,7 +4,7 @@ import { aiAllowancePlanPrefix, aiAllowanceConsumptionReason, AI_ALLOWANCE_CONSU
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { stableSha256 } from "../quota/canonical";
 import { hostedMonthlyWindow } from "../product-entitlement/hosted-cycle";
-import { syncPlanCycleAllowance, type PlanCycleDirective } from "./plan-cycle";
+import { syncCycleWithSession, type PlanCycleDirective } from "./plan-cycle";
 
 /**
  * LCA05 工作区共享 AI 额度账本服务。
@@ -309,12 +309,12 @@ export class AiAllowanceService {
       throw new AiAllowanceError("ai-action-not-entitled", `AI action ${input.actionKey} is not in the workspace entitlement`, { actionKey: input.actionKey });
     }
 
-    const session = await this.deps.workspaceSession(input.db);
+    let session = await this.deps.workspaceSession(input.db);
     await this.retainHostedGraceBalance(session, gate);
     await this.sweepExpired(session);
     if (gate.hostedCycle) {
       const directive = gate.hostedCycle;
-      await retryAtomicConflict(() => syncPlanCycleAllowance({ session, directive, correlationId: input.idempotencyKey }));
+      session = (await syncCycleWithSession(session, () => this.deps.workspaceSession(input.db), directive, input.idempotencyKey)).session;
     }
 
     const rate = first<{ id: unknown; amount: number; revision: number }>(
@@ -595,13 +595,13 @@ export class AiAllowanceService {
 
   /** 客户余额视图：可用 / 预留 / 暂停 / 已终止 / 已过期 + 桶明细。 */
   async balance(db: string): Promise<AllowanceBalance> {
-    const session = await this.deps.workspaceSession(db);
+    let session = await this.deps.workspaceSession(db);
     const gate = await this.entitlementGate(db);
     if (gate) await this.retainHostedGraceBalance(session, gate);
     await this.sweepExpired(session);
     if (gate?.hostedCycle) {
       const directive = gate.hostedCycle;
-      await retryAtomicConflict(() => syncPlanCycleAllowance({ session, directive, correlationId: "hosted-balance" }));
+      session = (await syncCycleWithSession(session, () => this.deps.workspaceSession(db), directive, "hosted-balance")).session;
     }
     const buckets = rows<AllowanceBucketRow>(
       await collect(session, `SELECT * FROM ai_allowance_bucket ORDER BY expires_at ASC`),
