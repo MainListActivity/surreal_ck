@@ -172,12 +172,13 @@ async function legacyClaim(target: Target, issued: number, expires: number) {
   return token;
 }
 
-function billingFixture() {
+function billingFixture(captureAdjustments = false) {
   const alerts: OpsAlert[] = [];
   const capture = async (alert: OpsAlert) => { alerts.push(alert); };
   const route = createPaddleWebhookRoutes({ environment: "sandbox", secret: checkoutSecret,
     persist: createPaddleEventStore(async () => primary, {
-      alert: capture, alertPendingClaim: capture, alertDuplicate: capture, alertAdjustment: async () => {}, alertChargeback: async () => {},
+      alert: capture, alertPendingClaim: capture, alertDuplicate: capture, alertAdjustment: captureAdjustments ? capture : async () => {},
+      alertChargeback: captureAdjustments ? capture : async () => {},
     }),
   }).onError(handleError);
   const deliver = async (event_id: string, event_type: string, milliseconds: number, data: Record<string, unknown>) => {
@@ -957,6 +958,66 @@ local("已付款未开通或缺失凭证：保留付款限制，不向其他管�
   expect(await (await route.get()).json()).toMatchObject({ available: true, checkoutState: "paid" });
   expect((await route.open()).status).toBe(409);
   expect(remote.calls.filter(call => call.operation === "create")).toHaveLength(1);
+}, 15_000);
+
+local("历史全额退款后同一循环订阅仍有效：补扫应给公司发续费风险告警", async () => {
+  const target = await workspaceCase("revoked_renewal_existing", true);
+  const remote = fakePaddle();
+  const billing = billingFixture(true);
+  const order = await issuedOrder(await checkout(target, remote).open());
+  const transaction = remote.records.get(order.transactionId)!;
+  const capturedAt = Date.now() + 20;
+  await Bun.sleep(30);
+  const subId = "sub_rrrrrrrrrrrrrrrrrrrrrrrrrr";
+  const recurring = billing.subscription(subId, "active", capturedAt);
+  const subscription = { ...recurring, collection_mode: "automatic", scheduled_change: null,
+    next_billed_at: recurring.current_billing_period.ends_at, transaction_id: transaction.id };
+  await billing.deliver("evt_refund_renewal_created", "subscription.created", capturedAt, subscription);
+  await billing.deliver("evt_refund_renewal_paid", "transaction.completed", capturedAt + 1, {
+    ...transaction, status: "completed", subscription_id: subId, currency_code: "USD", items: subscription.items,
+    custom_data: { ...transaction.custom_data, plan_code: fixturePlan },
+    payments: [{ status: "captured", captured_at: new Date(capturedAt).toISOString() }],
+    details: { totals: { total: "16005", grand_total: "16005" } },
+  });
+  expect(await paidItems(target)).toEqual([{ seat_quantity: 3 }]);
+  await billing.deliver("evt_refund_renewal_revoked", "adjustment.updated", Date.now(), {
+    id: "adj_refund_renewal_fixture", action: "refund", type: "full", status: "approved",
+    transaction_id: transaction.id, customer_id: fixtureCustomer,
+  });
+  expect(await paidItems(target)).toEqual([]);
+  expect(await snapshot(subId)).toMatchObject({ status: "active", quota_state: "claimed" });
+
+  const run = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const collectAlert = async (alert: OpsAlert) => { billing.alerts.push(alert); };
+  // The existing periodic notification and entitlement scans are also active in this test.
+  // Both upstream endpoints are fixtures; this must never call a real Paddle account.
+  const loop = startPaddleReconciliationLoop({ environment: "sandbox", apiKey: "fixture", webhookSecret: checkoutSecret }, {
+    alert: collectAlert,
+    failureAlert: collectAlert,
+    countStaleEntitlements: async () => {
+      try {
+        return await countStalePaidEntitlements(AbortSignal.timeout(1_000), async () => primary);
+      } finally {
+        run.resolve();
+      }
+    },
+    fetcher: async (url, request) => {
+      expect(request.method ?? "GET").toBe("GET");
+      const settings = { id: "ntfset_" + "r".repeat(26), active: true, type: "url", traffic_source: "platform",
+        destination: "https://example.test/api/billing/paddle/webhook" };
+      expect(["/notification-settings", "/notifications"]).toContain(url.pathname);
+      if (url.pathname === "/notifications") started.resolve();
+      return Response.json({ data: url.pathname === "/notification-settings" ? [settings] : [],
+        meta: { pagination: { has_more: false, next: null } } });
+    },
+  });
+  try {
+    await Promise.all([run.promise, started.promise]);
+    expect(billing.alerts.filter(alert => alert.severity === "critical" && alert.key.includes(subId))).toHaveLength(1);
+  } finally {
+    loop?.stop();
+  }
 }, 15_000);
 
 local("到期支付认领取 Paddle 实扣时间：实际已超过截止的旧单只待人工，不开自动权益", async () => {
