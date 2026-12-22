@@ -1,7 +1,5 @@
-import {
-  NativeQuotaViolationSchema,
-  type NativeQuotaViolation,
-} from "./error-contracts";
+import type { NativeQuotaViolation } from "./error-contracts";
+import { readNativeQuotaViolation } from "./error-readers";
 import type { NativeQuotaResource } from "./contracts";
 import { extractNativeQuotaError } from "./errors";
 
@@ -83,8 +81,8 @@ export type QuotaFailureViewer =
 function violationsFromDetails(details: Record<string, unknown>): NativeQuotaViolation[] {
   if (!Array.isArray(details.violations)) return [];
   return details.violations.flatMap((violation) => {
-    const parsed = NativeQuotaViolationSchema.safeParse(violation);
-    return parsed.success ? [parsed.data] : [];
+    const parsed = readNativeQuotaViolation(violation);
+    return parsed ? [parsed] : [];
   });
 }
 

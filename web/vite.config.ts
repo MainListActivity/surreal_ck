@@ -1,4 +1,4 @@
-import { defineConfig, loadEnv, type Plugin } from "vite";
+import { defineConfig, loadEnv, normalizePath, type Plugin } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import tailwindcss from "@tailwindcss/vite";
 import { fileURLToPath } from "node:url";
@@ -72,6 +72,37 @@ export function publicRuntimeHtml(fixture?: (path: string) => WebRuntimeConfig):
   };
 }
 
+const zodEntries = new Set(["zod", "zod/mini", "zod/v4", "zod/v4/mini", "zod/v4/core"]);
+const zodGuard = normalizePath(fileURLToPath(new URL("./src/zod-jitless.ts", import.meta.url)));
+const zodBridge = "\0sck:zod-with-jitless:";
+const upstreamZod = "virtual:sck-unwrapped-zod:";
+
+/** Zod-bearing features keep a single static evaluation barrier, not a serial import. */
+export function browserZodJitless(): Plugin {
+  return {
+    name: "browser-zod-jitless",
+    enforce: "pre",
+    resolveId(source, importer, options) {
+      if (source.startsWith(upstreamZod) && importer?.startsWith(zodBridge)) {
+        const dependency = source.slice(upstreamZod.length);
+        if (zodEntries.has(dependency)) return this.resolve(dependency, zodGuard, { skipSelf: true });
+      }
+      if (options.ssr || !importer || !zodEntries.has(source)) return;
+      const caller = normalizePath(importer).split("?")[0];
+      if (caller === zodGuard || caller?.includes("/node_modules/") || caller?.startsWith("\0")) return;
+      return zodBridge + source;
+    },
+    load(id) {
+      if (!id.startsWith(zodBridge)) return;
+      const dependency = id.slice(zodBridge.length);
+      if (!zodEntries.has(dependency)) return;
+      const upstream = JSON.stringify(upstreamZod + dependency);
+      const reexport = dependency === "zod" || dependency === "zod/v4" ? `export { default } from ${upstream};\n` : "";
+      return `import ${JSON.stringify(zodGuard)};\nexport * from ${upstream};\n${reexport}`;
+    },
+  };
+}
+
 // 开发/本地 preview 与 Pages 静态路由一致，仅重写 HTML GET。
 function claimsDocument(req: IncomingMessage, _res: ServerResponse, next: () => void) {
   if (req.method === "GET" && /^\/claims\/[^/?]+\/[^/?]+\/?(?:\?.*)?$/u.test(req.url ?? "")) {
@@ -92,6 +123,7 @@ export default defineConfig({
   },
   plugins: [
     publicRuntimeHtml(),
+    browserZodJitless(),
     {
       name: "claims-static-document",
       configureServer(server) { server.middlewares.use(claimsDocument); },

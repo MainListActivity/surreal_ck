@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import config, { hostedWebRuntimeConfig } from "../vite.config";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { build } from "vite";
+import config, { browserZodJitless, hostedWebRuntimeConfig } from "../vite.config";
 
 type ProxyEntry = { target: string; ws?: boolean; changeOrigin?: boolean };
 
@@ -75,3 +79,32 @@ test("hosted HTML uses the existing public Vite values verbatim (credentials nev
   expect(hostedWebRuntimeConfig({ ...vars, VITE_OIDC_ISSUER: "" })).toBeUndefined();
   expect(config.envPrefix).toEqual([]);
 });
+
+
+for (const [entry, valid] of [["zod", true], ["zod/mini", false]] as const) {
+  test(`独立构建 ${entry} 消费者，创建业务 schema 前已启用 jitless`, async () => {
+    const tmp = await mkdtemp(join(tmpdir(), "sck-zod-order-"));
+    try {
+      const main = join(tmp, "fixture.ts");
+      await writeFile(main, `
+        import { config, object, string } from ${JSON.stringify(entry)};
+        const before = config().jitless === true;
+        const parsed = object({ fixture: string() }).safeParse({ fixture: ${valid ? '"ok"' : '42'} }).success;
+        console.log(JSON.stringify({ before, parsed }));
+      `);
+      const result = await build({
+        configFile: false, logLevel: "silent", plugins: [browserZodJitless()],
+        build: { write: false, minify: false, lib: { entry: main, formats: ["es"] } },
+      });
+      const compiled = Array.isArray(result) ? result[0] : result;
+      if (!compiled || !("output" in compiled)) throw new Error("expected one in-memory fixture build");
+      const chunk = compiled.output.find(output => output.type === "chunk" && output.isEntry);
+      if (chunk?.type !== "chunk") throw new Error("fixture bundle has no entry");
+      const executable = Bun.spawnSync(["node", "--input-type=module"], { stdin: Buffer.from(chunk.code), stdout: "pipe", stderr: "pipe" });
+      expect(executable.exitCode, executable.stderr.toString()).toBe(0);
+      expect(JSON.parse(executable.stdout.toString())).toEqual({ before: true, parsed: valid });
+    } finally {
+      await rm(tmp, { force: true, recursive: true });
+    }
+  }, 15_000);
+}

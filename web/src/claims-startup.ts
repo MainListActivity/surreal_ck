@@ -1,4 +1,3 @@
-import "./zod-jitless";
 import { flushSync, mount } from "svelte";
 import { monitorApi } from "./lib/api-outage";
 import { apiUrl } from "./lib/api-url";

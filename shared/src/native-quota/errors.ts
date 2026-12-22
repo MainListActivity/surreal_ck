@@ -1,7 +1,5 @@
-import {
-  NativeQuotaErrorEnvelopeSchema,
-  type NativeQuotaErrorEnvelope,
-} from "./error-contracts";
+import type { NativeQuotaErrorEnvelope } from "./error-contracts";
+import { readNativeQuotaErrorEnvelope } from "./error-readers";
 
 type StructuredServerError = {
   kind?: unknown;
@@ -25,8 +23,7 @@ export function extractNativeQuotaError(input: unknown): NativeQuotaErrorEnvelop
     visited.add(current);
     const candidate = current as StructuredServerError;
     if (candidate.kind === "Quota") {
-      const parsed = NativeQuotaErrorEnvelopeSchema.safeParse(candidate.details);
-      return parsed.success ? parsed.data : null;
+      return readNativeQuotaErrorEnvelope(candidate.details);
     }
     current = candidate.cause;
   }
