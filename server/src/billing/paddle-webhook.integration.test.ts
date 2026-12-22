@@ -3,12 +3,11 @@ import { claimCsvCell } from "@surreal-ck/shared/claims-portal";
 import { createHmac, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { MiddlewareHandler } from "hono";
-import { applySystemFixtureSchema } from "../../test/memory-surreal-fork";
+import { assertPreparedPaddleEventFixture, requirePreparedPaddleEventFixtureName, seedPaddleEventFixture } from "../../test/paddle-event-queue-fixture";
 import { DateTime, RecordId, StringRecordId, Surreal } from "surrealdb";
 import { AiAllowanceService } from "../ai-allowance/service";
 import { ensurePlatformContentSchema } from "../content/schema";
 import { SurrealNativeQuotaClient } from "../db/native-quota/client";
-import { seedQuotaPlans } from "../db/quota-plan-seed";
 import { ensureSystemSchema } from "../db/system-schema";
 import { SurrealQuotaControlPlaneStore } from "../quota/control-plane-store";
 import { SurrealEntitlementRefreshService } from "../quota/entitlement-refresh";
@@ -43,7 +42,9 @@ import { countStalePaidEntitlements, loadRecordedPaddleEventIds } from "./paddle
 
 const enabled = process.env.RUN_LOCAL_SURREALDB_TESTS === "1";
 const localTest = test.skipIf(!enabled);
-const namespace = `paddle_billing_${crypto.randomUUID().replaceAll("-", "")}`;
+const preparedFixture = process.env.PADDLE_EVENT_QUEUE_TIKV_NAMESPACE;
+const namespace = preparedFixture !== undefined ? requirePreparedPaddleEventFixtureName(preparedFixture)
+  : `paddle_billing_${crypto.randomUUID().replaceAll("-", "")}`;
 const db = new Surreal();
 const secret = "fixture-paddle-webhook";
 const persist = createPaddleEventStore(async () => db, {
@@ -70,36 +71,18 @@ beforeAll(async () => {
       password: process.env.LOCAL_SURREAL_ROOT_PASS ?? "root",
     },
   });
+  if (preparedFixture) {
+    // Cold TiKV schema/bootstrap is a separate gate step. Keep the test hooks and assertions on their existing budgets.
+    await db.use({ namespace, database: "_system" });
+    await assertPreparedPaddleEventFixture(db);
+    return;
+  }
   await db.query(`DEFINE NAMESPACE IF NOT EXISTS ${namespace};`).collect();
   await db.use({ namespace });
-  if (process.env.PADDLE_EVENT_QUEUE_TIKV_FIXTURE === "1") {
-    // TiKV 专项用例使用空的独立 _system，复用相同 SQL 文件的批量夹具路径，
-    // 不为每个文件单独提交版本回执，也不初始化无关的平台内容库。
-    const started = performance.now();
-    await db.query("DEFINE DATABASE IF NOT EXISTS _system;").collect();
-    await db.use({ database: "_system" });
-    await applySystemFixtureSchema(db);
-    console.info("[paddle-event-queue-fixture]", { phase: "schema-ready", elapsedMs: Math.round(performance.now() - started) });
-  } else {
-    await ensureSystemSchema(db, { namespace });
-    await ensurePlatformContentSchema(db, { namespace });
-    await db.use({ database: "_system" });
-  }
-  await seedQuotaPlans({ namespace, getDbSession: async () => queryClient });
-  for (const environment of ["sandbox", "production"]) {
-    await db.query(`
-      LET $team = type::record("paddle_hosted_product_price", [$environment, "pri_hosted"]);
-      LET $business = type::record("paddle_hosted_product_price", [$environment, "pri_hostedbusiness"]);
-      LET $annualTeam = type::record("paddle_hosted_product_price", [$environment, "pri_annual"]);
-      LET $annualBusiness = type::record("paddle_hosted_product_price", [$environment, "pri_annualbusiness"]);
-      CREATE $team SET price_code = "team_usd_monthly", product_revision = product_plan_revision:hosted_team_v1;
-      CREATE $business SET price_code = "business_usd_monthly", product_revision = product_plan_revision:hosted_business_v1;
-      CREATE $annualTeam SET price_code = "team_cny_annual_once", product_revision = product_plan_revision:hosted_team_v1;
-      CREATE $annualBusiness SET price_code = "business_cny_annual_once", product_revision = product_plan_revision:hosted_business_v1;
-      CREATE ONLY type::record("paddle_hosted_product_price", [$environment, "pri_0123456789abcdefghijklmnop"])
-        SET price_code = "team_usd_annual", product_revision = product_plan_revision:hosted_team_v1;
-    `, { environment }).collect();
-  }
+  await ensureSystemSchema(db, { namespace });
+  await ensurePlatformContentSchema(db, { namespace });
+  await db.use({ database: "_system" });
+  await seedPaddleEventFixture(db, namespace);
 }, 30_000);
 
 afterAll(async () => {

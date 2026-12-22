@@ -34,7 +34,9 @@ DEFINE FIELD IF NOT EXISTS checkout_attempt ON TABLE paddle_checkout_claim TYPE 
 DEFINE FIELD IF NOT EXISTS legacy_retired_at ON TABLE paddle_checkout_claim TYPE option<datetime>;
 DEFINE FIELD IF NOT EXISTS legacy_retirement_receipt ON TABLE paddle_checkout_claim TYPE option<string>;
 DEFINE FIELD IF NOT EXISTS legacy_retirement_actor ON TABLE paddle_checkout_claim TYPE option<string>;
-DEFINE INDEX IF NOT EXISTS paddle_checkout_claim_cutover ON TABLE paddle_checkout_claim FIELDS workspace, environment, checkout_attempt, consumed_by;
+-- Cutover lookups already start with workspace and can use paddle_checkout_claim_workspace (058).
+-- Do not build a second index on live legacy claims during startup: the pinned TiKV fork conflicts
+-- on the existing table metadata when building this redundant composite index over populated rows.
 
 -- 持久化付款已确认的重复订阅，告警同一环境/重复订阅只有一条可重试出站记录。
 DEFINE TABLE IF NOT EXISTS paddle_duplicate_subscription_alert SCHEMAFULL PERMISSIONS NONE;

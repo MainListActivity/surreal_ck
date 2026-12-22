@@ -255,3 +255,31 @@ local("切换兼容：旧代码签发、逾期才送达；新代码按有效期�
     id: new RecordId("billing_subscription", ["sandbox", sub]),
   }).collect())[0]).toEqual({ quota_state: "claimed" });
 }, 15_000);
+
+
+local("回退禁区：旧签发仍会删除同工作区已经本地到期的领取，迟到的原付款只能人工核对", async () => {
+  const target = await workspaceCase("rollback_legacy_claim_removed");
+  const route = oldCheckout(target, "sandbox");
+  const firstToken = await issuedToken(route);
+  const time = Date.now() - 100;
+  const previousClaim = legacyOrder.paddleCheckoutClaimId(firstToken);
+  await db.query("UPDATE $claim SET issued_at = $issued, expires_at = $expires;", {
+    claim: previousClaim, issued: new DateTime(at(time - 120_000)),
+    expires: new DateTime(at(time - 10_000)),
+  }).collect();
+  // The provider captured the old payment in time, but no payment notice has reached the application.
+  // A second legacy issuance alone is enough to delete the first claim; no second payment is simulated.
+  const laterToken = await issuedToken(route);
+  expect(laterToken === firstToken).toBe(false);
+  const [original, remaining] = await db.query<[unknown, RecordId[]]>(`
+    SELECT * FROM ONLY $previousClaim;
+    SELECT VALUE id FROM paddle_checkout_claim WHERE workspace = $workspace;
+  `, { previousClaim, workspace: target.workspace }).collect();
+  expect(original).toBeUndefined();
+  expect(remaining).toEqual([legacyOrder.paddleCheckoutClaimId(laterToken)]);
+  const sub = await sendOldPayment(caughtByNewVersion, target.slug, firstToken, time - 30_000, time);
+  expect(await providerSeats(target.workspace)).toEqual([]);
+  expect((await db.query("SELECT quota_state FROM ONLY $id;", {
+    id: new RecordId("billing_subscription", ["sandbox", sub]),
+  }).collect())[0]).toEqual({ quota_state: "pending_claim" });
+}, 15_000);
