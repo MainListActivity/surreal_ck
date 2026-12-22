@@ -23,6 +23,7 @@
   import { api } from "../../lib/api";
   import type { CustomerProductEntitlementView } from "@surreal-ck/shared";
   import { loadWorkspaceQuota } from "../../lib/quota/client";
+  import { getWorkspaceWriteStatus } from "../../lib/workspace-store.svelte";
   import { loadTranscriptionUsage, type TranscriptionUsage as Usage } from "../../lib/transcription-usage";
   import TranscriptionUsage from "./TranscriptionUsage.svelte";
   import {
@@ -78,7 +79,11 @@
       ? view
       : null,
   );
-  const cards = $derived(detailed ? statusCards(detailed.statuses, $locale) : []);
+  const cards = $derived(detailed ? statusCards(detailed.statuses, $locale, {
+    writeStatus: getWorkspaceWriteStatus(),
+    trialEnded: trial?.state === "ended",
+    subscriptionStatus: detailed.billing_account?.subscription.status ?? null,
+  }) : []);
   const pendingChange = $derived(
     detailed?.desired
       && detailed.applied

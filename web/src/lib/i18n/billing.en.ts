@@ -3,7 +3,6 @@ import type { BillingMessages } from "./billing.zh";
 export const billingEn: BillingMessages = {
   sharedUsage: "Shared usage",
   reviewEarlierCheckout: "Check the earlier checkout",
-  contactWorkspaceAdmin: "Contact a workspace administrator",
   upgradeWorkspace: "Upgrade this workspace",
   title: "Subscription & billing",
   loading: "Loading billing details…",
@@ -26,6 +25,9 @@ export const billingEn: BillingMessages = {
   unknown: "Unknown",
   unavailable: "—",
   manageSubscription: "Manage subscription",
+  resolvePayment: "Update payment method",
+  pastDueRecovery: "Pay the outstanding balance or update the payment method for this subscription. Do not start another subscription.",
+  contactWorkspaceAdmin: "Contact your workspace administrator.",
   openingPortal: "Opening Paddle…",
   opensInNewWindow: "Opens in a new window",
   portalFailed: "The Paddle customer portal could not be opened. Try again.",

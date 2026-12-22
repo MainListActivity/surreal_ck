@@ -60,17 +60,19 @@ type CheckoutTarget = {
 
 const targetQuery = `
   LET $workspace = SELECT VALUE id FROM ONLY workspace WHERE slug = $slug LIMIT 1;
-  LET $target = IF $workspace = NONE { { kind: "workspace-not-found" } }
-    ELSE {
-      LET $checkoutTarget = fn::paddle_checkout_target($workspace, $subject, $environment);
-      IF $checkoutTarget.kind = "eligible" AND fn::paddle_workspace_open_subscription($workspace, $environment, NONE) != NONE {
+  LET $target = IF $workspace = NONE { { kind: "workspace-not-found" } } ELSE {
+    LET $candidate = fn::paddle_checkout_target($workspace, $subject, $environment);
+    IF $candidate.kind != "eligible" OR $environment = NONE { $candidate } ELSE {
+      -- 本地权益到期不代表 Paddle 已取消。尚能恢复的原订阅（含欠费）必须先处理。
+      IF fn::paddle_workspace_open_subscription($workspace, $environment, NONE) != NONE {
         { kind: "assignment-conflict" };
-      } ELSE IF $checkoutTarget.kind = "eligible" AND (SELECT VALUE id FROM ONLY paddle_checkout_claim
+      } ELSE IF (SELECT VALUE id FROM ONLY paddle_checkout_claim
         WHERE workspace = $workspace AND (environment = $environment OR ($environment = "sandbox" AND environment = NONE))
           AND checkout_attempt = NONE AND consumed_by = NONE AND legacy_retired_at = NONE LIMIT 1) != NONE {
         { kind: "legacy-pending" };
-      } ELSE { $checkoutTarget };
+      } ELSE { $candidate };
     };
+  };
 `;
 
 function requireEligible(target: CheckoutTarget | undefined) {

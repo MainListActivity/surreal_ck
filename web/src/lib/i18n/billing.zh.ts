@@ -1,7 +1,6 @@
 export const billingZh = {
   sharedUsage: "共享额度",
   reviewEarlierCheckout: "核对上一笔结账",
-  contactWorkspaceAdmin: "请联系工作区管理员",
   upgradeWorkspace: "升级此工作区",
   title: "订阅与账单",
   loading: "正在加载账单…",
@@ -24,6 +23,9 @@ export const billingZh = {
   unknown: "未知",
   unavailable: "—",
   manageSubscription: "管理订阅",
+  resolvePayment: "更新付款方式",
+  pastDueRecovery: "请在当前订阅中补交欠款或更新付款方式，不要另购订阅。",
+  contactWorkspaceAdmin: "请联系工作区管理员。",
   openingPortal: "正在打开 Paddle…",
   opensInNewWindow: "在新窗口中打开",
   portalFailed: "暂时无法打开 Paddle 客户门户，请重试。",
