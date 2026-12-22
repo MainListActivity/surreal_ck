@@ -153,6 +153,29 @@ test("未绑定显示套餐说明、营销价格入口及认领插槽，受限�
   expect(forbidden).not.toContain("Manage subscription");
 });
 
+
+test("欠费只提示处理当前订阅付款，无权限只联系管理员，仍在付费不出现欠费入口", () => {
+  const overdue = (canManageSubscription: boolean): BillingState => ({
+    ...bound, billing: { ...bound.billing, canManageSubscription,
+      subscription: { ...bound.billing.subscription!, status: "past_due" } },
+  });
+  const html = (state: BillingState, copy: typeof billingEn, languageTag: string, canManage = true) =>
+    render(Details, { props: { workspaceName: "Fixture", slug: "fixture-workspace",
+      state, copy, languageTag, canManage, writeStatus: "lapsed" } }).body;
+  for (const [copy, tag, action, help] of [
+    [billingZh, "zh-CN", "更新付款方式", "请联系工作区管理员"],
+    [billingEn, "en-US", "Update payment method", "Contact your workspace administrator"],
+  ] as const) {
+    expect(html(overdue(true), copy, tag)).toContain(action);
+    expect(html(overdue(true), copy, tag)).not.toContain('href="https://www.maplayer.top/pricing/"');
+    expect(html(overdue(false), copy, tag)).toContain(help);
+    expect(html(overdue(false), copy, tag)).not.toContain(action);
+    expect(html({ kind: "forbidden" }, copy, tag, false)).toContain(help);
+    expect(html(bound, copy, tag)).not.toContain(action);
+  }
+});
+
+
 test("已有订阅但没有门户权限时只展示账单；有权限时以所选语言显示管理入口", () => {
   const props = { copy: billingEn, languageTag: "en-US", workspaceName: "Fixture" };
   expect(render(Details, { props: { ...props, state: bound } }).body).toContain("Manage subscription");
