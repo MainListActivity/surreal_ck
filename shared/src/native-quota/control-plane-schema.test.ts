@@ -170,6 +170,7 @@ describe("_system native quota control-plane schema", () => {
       101, // 付款事件按订阅和关联交易隔离领取。
       102, // 工作区固定结账交易及并存订阅告警。
       103, // 付款返回后单笔主动补录的耐久请求。
+      104, // 退款／拒付撤权后仍续费的耐久巡检状态。
     ];
     expect(versions).toEqual(expected);
   });

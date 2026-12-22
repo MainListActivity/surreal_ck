@@ -20,6 +20,7 @@ import { dispatchDuplicateSubscriptionAlerts } from "./paddle-duplicate-subscrip
 import { reconcileWorkspaceCheckouts, releaseCheckoutAfterProviderAttestation, reviewLegacyCheckout } from "./paddle-checkout-recovery";
 import { PaddleEventWorker } from "./paddle-event-worker";
 import { countStalePaidEntitlements, loadRecordedPaddleEventIds, startPaddleReconciliationLoop } from "./paddle-reconciliation";
+import { discoverRevokedRenewals, runRevokedRenewalWatchOnce } from "./paddle-revoked-renewal";
 import { createPaddleEventProcessor, createPaddleEventStore } from "./paddle-store";
 
 const enabled = process.env.RUN_LOCAL_SURREALDB_TESTS === "1";
@@ -970,8 +971,9 @@ local("历史全额退款后同一循环订阅仍有效：补扫应给公司发�
   await Bun.sleep(30);
   const subId = "sub_rrrrrrrrrrrrrrrrrrrrrrrrrr";
   const recurring = billing.subscription(subId, "active", capturedAt);
+  const nextBill = recurring.current_billing_period.ends_at;
   const subscription = { ...recurring, collection_mode: "automatic", scheduled_change: null,
-    next_billed_at: recurring.current_billing_period.ends_at, transaction_id: transaction.id };
+    next_billed_at: nextBill, transaction_id: transaction.id };
   await billing.deliver("evt_refund_renewal_created", "subscription.created", capturedAt, subscription);
   await billing.deliver("evt_refund_renewal_paid", "transaction.completed", capturedAt + 1, {
     ...transaction, status: "completed", subscription_id: subId, currency_code: "USD", items: subscription.items,
@@ -987,37 +989,25 @@ local("历史全额退款后同一循环订阅仍有效：补扫应给公司发�
   expect(await paidItems(target)).toEqual([]);
   expect(await snapshot(subId)).toMatchObject({ status: "active", quota_state: "claimed" });
 
-  const run = Promise.withResolvers<void>();
-  const started = Promise.withResolvers<void>();
-  const collectAlert = async (alert: OpsAlert) => { billing.alerts.push(alert); };
-  // The existing periodic notification and entitlement scans are also active in this test.
-  // Both upstream endpoints are fixtures; this must never call a real Paddle account.
-  const loop = startPaddleReconciliationLoop({ environment: "sandbox", apiKey: "fixture", webhookSecret: checkoutSecret }, {
-    alert: collectAlert,
-    failureAlert: collectAlert,
-    countStaleEntitlements: async () => {
-      try {
-        return await countStalePaidEntitlements(AbortSignal.timeout(1_000), async () => primary);
-      } finally {
-        run.resolve();
-      }
-    },
-    fetcher: async (url, request) => {
-      expect(request.method ?? "GET").toBe("GET");
-      const settings = { id: "ntfset_" + "r".repeat(26), active: true, type: "url", traffic_source: "platform",
-        destination: "https://example.test/api/billing/paddle/webhook" };
-      expect(["/notification-settings", "/notifications"]).toContain(url.pathname);
-      if (url.pathname === "/notifications") started.resolve();
-      return Response.json({ data: url.pathname === "/notification-settings" ? [settings] : [],
-        meta: { pagination: { has_more: false, next: null } } });
-    },
-  });
-  try {
-    await Promise.all([run.promise, started.promise]);
-    expect(billing.alerts.filter(alert => alert.severity === "critical" && alert.key.includes(subId))).toHaveLength(1);
-  } finally {
-    loop?.stop();
-  }
+  // Upstream is a fixture; this must never call a real Paddle account.
+  const fetcher = async (url: URL, request: RequestInit) => {
+    expect(request.method ?? "GET").toBe("GET");
+    expect(url.pathname).toBe("/subscriptions/" + subId);
+    return Response.json({
+      data: {
+        id: subId, customer_id: fixtureCustomer, status: "active", collection_mode: "automatic",
+        next_billed_at: nextBill, scheduled_change: null,
+      },
+    });
+  };
+  expect(await discoverRevokedRenewals(primary, "sandbox")).toBeUndefined();
+  expect(await runRevokedRenewalWatchOnce(primary, {
+    environment: "sandbox", apiKey: "fixture", fetcher, send: async (alert) => { billing.alerts.push(alert); },
+  })).toBe("renewing");
+  const critical = billing.alerts.filter(alert => alert.severity === "critical" && alert.key.includes(subId));
+  expect(critical).toHaveLength(1);
+  expect(critical[0]?.key).toBe(`paddle-revoked-renewal:sandbox:${subId}:episode1`);
+  expect(critical[0]?.title).toContain(nextBill.slice(0, 10));
 }, 15_000);
 
 local("到期支付认领取 Paddle 实扣时间：实际已超过截止的旧单只待人工，不开自动权益", async () => {

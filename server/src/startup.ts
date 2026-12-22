@@ -9,6 +9,7 @@ import { startPaddleChargebackAlertLoop } from "./billing/paddle-chargeback";
 import { startPaddleCheckoutRecoveryLoop } from "./billing/paddle-checkout-recovery";
 import { startPaddleCheckoutReturnProbeLoop } from "./billing/paddle-checkout-return-probe";
 import { startPaddleReconciliationLoop } from "./billing/paddle-reconciliation";
+import { startPaddleRevokedRenewalWatch } from "./billing/paddle-revoked-renewal";
 import { startPaddlePeriodEndChangeLoop } from "./billing/paddle-period-end-change";
 import { startPaddleLicenseReminders } from "./delivery/license-reminders";
 import { checkRootConnection, closeRootConnection, getRootDatabaseSession, initRootConnection, removeRootWorkspaceDatabase, withPinnedRootDatabaseSession, withRootDatabaseSessions } from "./db/root-connection";
@@ -509,6 +510,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   const chargebackAlerts = envName !== "test" && !selfHosted && backgroundWorkers ? startPaddleChargebackAlertLoop() : undefined;
   const checkoutRecovery = envName !== "test" && !selfHosted && backgroundWorkers ? startPaddleCheckoutRecoveryLoop() : undefined;
   const checkoutReturnProbe = envName !== "test" && !selfHosted && backgroundWorkers ? startPaddleCheckoutReturnProbeLoop() : undefined;
+  const revokedRenewalWatch = envName !== "test" && !selfHosted && backgroundWorkers ? startPaddleRevokedRenewalWatch() : undefined;
   const sandboxChargeAudit = envName !== "test" && !selfHosted && backgroundWorkers
     ? startSandboxChargeAuditLoop({ environment: env.PADDLE_ENVIRONMENT, apiKey: env.PADDLE_API_KEY })
     : undefined;
@@ -561,6 +563,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       chargebackAlerts?.stop();
       checkoutRecovery?.stop();
       checkoutReturnProbe?.stop();
+      revokedRenewalWatch?.stop();
       await sandboxChargeAudit?.stop();
       stage("license");
       await licenseReminders?.stop();
