@@ -2792,6 +2792,13 @@ localTest("付款队列 lane：升级保留旧接收和活租约，重新执行�
       UPDATE billing_event_state SET state = "processing", lease_owner = "fixture-old-origin",
         lease_expires_at = time::now() + 1m, attempt_count = 3, fencing_token = 9 WHERE event_id = $a;
     `, { a }).collect();
+    // 旧库可能保有指向不存在收件的占位状态。升级不能因该行停止，也不能改它的租约/重试。
+    const missing = "evt_lane_upgrade_missing_receipt";
+    await session.query(`
+      CREATE billing_event_state:fixture_missing_receipt SET billing_event = billing_event:fixture_missing_receipt,
+        event_id = $missing, event_type = "transaction.completed", environment = "sandbox", occurred_at = time::now(),
+        state = "failed", next_attempt_at = time::now() + 1m, attempt_count = 2, fencing_token = 5;
+    `, { missing }).collect();
     const migration = await sql("101-paddle-event-queue-lanes.surql");
     await session.query(migration).collect();
     await session.query(migration).collect();
@@ -2808,8 +2815,8 @@ localTest("付款队列 lane：升级保留旧接收和活租约，重新执行�
     expect(calls).toEqual([b]);
     const [rows] = await session.query<[(PaddleQueueFixtureState & { order_subscription?: RecordId })[]]>(`
       SELECT event_id, state, attempt_count, lease_owner, fencing_token, order_subscription
-        FROM billing_event_state WHERE event_id INSIDE [$a,$b] ORDER BY event_id;
-    `, { a, b }).collect();
+        FROM billing_event_state WHERE event_id INSIDE [$a,$b,$missing] ORDER BY event_id;
+    `, { a, b, missing }).collect();
     expect(rows.find((row) => row.event_id === a)).toMatchObject({
       state: "processing", lease_owner: "fixture-old-origin", attempt_count: 3, fencing_token: 9,
       order_subscription: expect.any(RecordId),
@@ -2817,6 +2824,9 @@ localTest("付款队列 lane：升级保留旧接收和活租约，重新执行�
     const settled = rows.find((row) => row.event_id === b);
     expect(settled).toMatchObject({ state: "processed", attempt_count: 1 });
     expect(settled?.order_subscription).toBeUndefined();
+    const preserved = rows.find((row) => row.event_id === missing);
+    expect(preserved).toMatchObject({ state: "failed", attempt_count: 2, fencing_token: 5 });
+    expect(preserved?.order_subscription).toBeUndefined();
   } finally {
     await session.closeSession();
     await db.query("REMOVE DATABASE IF EXISTS paddle_queue_order_upgrade_fixture;").collect();

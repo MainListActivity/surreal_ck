@@ -7,6 +7,7 @@ DEFINE FIELD IF NOT EXISTS link_receipt ON TABLE paddle_event_lane TYPE option<r
 
 DEFINE FUNCTION IF NOT EXISTS fn::paddle_queue_transaction_id($receipt: record<billing_event>) {
   LET $kind = $receipt.event_type;
+  IF !type::is_string($kind) OR $receipt.environment NOTINSIDE ["sandbox", "production"] { RETURN NONE; };
   LET $tx = IF string::starts_with($kind, "transaction.") { $receipt.data.id }
     ELSE IF string::starts_with($kind, "adjustment.") OR $kind = "subscription.created" { $receipt.data.transaction_id }
     ELSE { NONE };
@@ -20,6 +21,7 @@ DEFINE FUNCTION IF NOT EXISTS fn::paddle_queue_transaction_lane($receipt: record
 
 DEFINE FUNCTION IF NOT EXISTS fn::paddle_queue_direct_subscription_lane($receipt: record<billing_event>) {
   LET $kind = $receipt.event_type;
+  IF !type::is_string($kind) OR $receipt.environment NOTINSIDE ["sandbox", "production"] { RETURN NONE; };
   LET $sub = IF string::starts_with($kind, "subscription.") { $receipt.data.id }
     ELSE IF string::starts_with($kind, "transaction.") OR string::starts_with($kind, "adjustment.") {
       $receipt.data.subscription_id
@@ -77,6 +79,7 @@ DEFINE FUNCTION IF NOT EXISTS fn::paddle_queue_bind_transaction($row: record<bil
   LET $txLane = $row.order_transaction;
   LET $receipt = $row.billing_event;
   LET $kind = $receipt.event_type;
+  IF !type::is_string($kind) OR $receipt.environment NOTINSIDE ["sandbox", "production"] { RETURN NONE; };
   IF $txLane = NONE OR !($kind = "subscription.created" OR string::starts_with($kind, "transaction.")) {
     RETURN NONE;
   };
