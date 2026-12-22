@@ -2785,25 +2785,40 @@ localTest("付款队列 lane：空轮和不可领取轮均只发一次查询，�
 localTest("付款队列 lane：升级保留旧接收和活租约，重新执行迁移也不丢工作", async () => {
   const database = "paddle_queue_order_upgrade_fixture";
   const session = await db.forkSession();
+  let phase = "define legacy database";
+  let primaryFailure = false;
+  const applyFixtureMigration = async (name: string, statement: string) => {
+    phase = name;
+    // TiKV 的多语句结果可报告多个失败；保留首个失败的确切语句序号和原始错误。
+    const responses = await session.query(statement).responses();
+    const firstFailure = responses.findIndex((response) => !response.success);
+    if (firstFailure < 0) return;
+    const failure = responses[firstFailure]!;
+    if (!failure.success) throw new Error(`${name}: statement ${firstFailure + 1}`, { cause: failure.error });
+  };
   try {
     await db.query("DEFINE DATABASE paddle_queue_order_upgrade_fixture;").collect();
+    phase = "scope legacy database";
     await session.use({ namespace, database });
     const sql = (name: string) => readFile(new URL(`../../../shared/sql/system/${name}`, import.meta.url), "utf8");
     for (const name of ["053-paddle-billing-webhook.surql", "089-paddle-event-processing.surql"]) {
-      await session.query(await sql(name)).collect();
+      await applyFixtureMigration(name, await sql(name));
     }
     const queued = createPaddleWebhookRoutes({
       environment: "sandbox", secret, persist: createPaddleEventInbox(async () => session),
     });
     const a = "evt_lane_upgrade_old_active";
     const b = "evt_lane_upgrade_other";
+    phase = "seed legacy inbox";
     expect((await deliver(a, "subscription.created", hostedAt(101), hostedData("sub_queue_upgrade_a", 3), undefined, queued)).status).toBe(200);
     expect((await deliver(b, "subscription.created", hostedAt(102), hostedData("sub_queue_upgrade_b", 3), undefined, queued)).status).toBe(200);
+    phase = "seed legacy lease";
     await session.query(`
       UPDATE billing_event_state SET state = "processing", lease_owner = "fixture-old-origin",
         lease_expires_at = time::now() + 1m, attempt_count = 3, fencing_token = 9 WHERE event_id = $a;
     `, { a }).collect();
     // 旧库可能保有指向不存在收件的占位状态。升级不能因该行停止，也不能改它的租约/重试。
+    phase = "seed orphan legacy receipt";
     const missing = "evt_lane_upgrade_missing_receipt";
     await session.query(`
       CREATE billing_event_state:fixture_missing_receipt SET billing_event = billing_event:fixture_missing_receipt,
@@ -2811,9 +2826,10 @@ localTest("付款队列 lane：升级保留旧接收和活租约，重新执行�
         state = "failed", next_attempt_at = time::now() + 1m, attempt_count = 2, fencing_token = 5;
     `, { missing }).collect();
     const migration = await sql("101-paddle-event-queue-lanes.surql");
-    await session.query(migration).collect();
-    await session.query(migration).collect();
+    await applyFixtureMigration("apply 101", migration);
+    await applyFixtureMigration("replay 101", migration);
 
+    phase = "claim and verify upgraded rows";
     const calls: string[] = [];
     const worker = new PaddleEventWorker({
       getDb: async () => session,
@@ -2838,8 +2854,19 @@ localTest("付款队列 lane：升级保留旧接收和活租约，重新执行�
     const preserved = rows.find((row) => row.event_id === missing);
     expect(preserved).toMatchObject({ state: "failed", attempt_count: 2, fencing_token: 5 });
     expect(preserved?.order_subscription).toBeUndefined();
+  } catch (error) {
+    primaryFailure = true;
+    console.error("[paddle-event-queue-upgrade-fixture]", { phase });
+    throw error;
   } finally {
-    await session.closeSession();
-    await db.query("REMOVE DATABASE IF EXISTS paddle_queue_order_upgrade_fixture;").collect();
+    try {
+      await session.closeSession();
+      await db.query("REMOVE DATABASE IF EXISTS paddle_queue_order_upgrade_fixture;").collect();
+    } catch (error) {
+      console.error("[paddle-event-queue-upgrade-fixture]", {
+        phase: "cleanup", errorType: error instanceof Error ? error.name : "unknown",
+      });
+      if (!primaryFailure) throw error;
+    }
   }
 }, 20_000);
