@@ -320,9 +320,10 @@ local("单工作区直购：换席位先独立读回旧交易已取消，然后�
   const replaced = await route.linkStatus(previous);
   expect(replaced.headers.get("cache-control")).toBe("no-store");
   expect(await replaced.json()).toEqual({ replaced: true });
+  const other = await workspaceCase("single_direct_other_checkout_owner", true);
   for (const mismatch of [
     readProof(b.checkoutUrl, b.transactionId),
-    { ...previous, slug: "another-workspace" },
+    { ...previous, slug: other.key },
     { ...previous, reference: "0".repeat(64) },
     { ...previous, transactionId: b.transactionId },
   ]) {

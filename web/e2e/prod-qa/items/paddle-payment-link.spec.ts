@@ -13,13 +13,14 @@ function paymentLink(path: string) {
 }
 
 async function stubPaddle(page: Page, replaced: boolean) {
-  const state = { requests: 0 };
+  const state = { requests: 0, replaced, lookups: 0 };
   await page.route(lookup, async (route) => {
     const cors = { "access-control-allow-origin": new URL(base).origin,
       "access-control-allow-methods": "POST, OPTIONS", "access-control-allow-headers": "content-type" };
     if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
     expect(route.request().postDataJSON()).toEqual({ slug: "qa-checkout", reference, transactionId });
-    return route.fulfill({ json: { replaced }, headers: cors });
+    state.lookups += 1;
+    return route.fulfill({ json: { replaced: state.replaced }, headers: cors });
   });
   await page.route("https://cdn.paddle.com/paddle/v2/paddle.js", (route) => {
     state.requests += 1;
@@ -94,4 +95,25 @@ test("ordinary Chinese pricing does not expose public checkout", async ({ page }
   await expect(page.locator("[data-paddle-payment-link]")).toBeHidden();
   await expect(page.locator("[data-paddle-token]")).toHaveCount(0);
   expect(state.requests).toBe(0);
+});
+
+test("already-open checkout confirms a later replacement; manually refreshed scrubbed link does not guess", async ({ page }) => {
+  const state = await stubPaddle(page, false);
+  await page.goto(paymentLink("/zh/pricing/"));
+  const panel = page.locator("[data-paddle-payment-link]");
+  const open = panel.getByRole("button", { name: "打开付款页面" });
+  await panel.getByRole("checkbox").check();
+  await open.click();
+  await expect(panel.getByRole("status")).toContainText("无法打开付款页面");
+  await expect.poll(() => state.lookups).toBe(2);
+  state.replaced = true;
+  await open.click();
+  await expect(panel.getByRole("status")).toContainText("这笔订单已更换");
+  expect(state.requests).toBe(1);
+  const previousLookups = state.lookups;
+  await page.reload();
+  await panel.getByRole("checkbox").check();
+  await open.click();
+  await expect(panel.getByRole("status")).toContainText("无法打开付款页面");
+  expect(state.lookups).toBe(previousLookups);
 });
