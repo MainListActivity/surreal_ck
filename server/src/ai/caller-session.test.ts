@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { SurrealSession } from "surrealdb";
 import {
   callerRunDiagnostics,
   createCallerSession,
@@ -286,5 +287,91 @@ describe("caller session PG-1 有界与诊断", () => {
     const snap = diag.snapshot("cancelled");
     const op = snap.completed.find((record) => record.phase === "persist");
     expect(op?.status).toBe("ok");
+  });
+});
+
+// 使用安装版本的 SDK Query（每个修饰器构造新对象）；只替换底层传输，不使用外部数据库。
+async function sdkCaller(logQueries: boolean, error?: Error, diagnostics = createRunDiagnostics()) {
+  let requests = 0;
+  const sdk = new SurrealSession({
+    subscribe: () => () => {},
+    ready: async () => {},
+    async *query() {
+      requests++;
+      if (error) throw error;
+      yield { query: 0, kind: "single", result: [42] };
+    },
+  } as never, undefined);
+  const session = await createCallerSession("fixture", {
+    surrealUrl: "ws://fixture.invalid/rpc", logQueries, diagnostics,
+    newSurreal: () => ({ ...fakeSurreal(), query: sdk.query.bind(sdk) }) as never,
+  });
+  return { session, requests: () => requests, diagnostics };
+}
+
+describe("调用者诊断保留 SDK Query 惰性", () => {
+  test("读取方法不发请求；调用 then 后才执行，其他订阅者共享结果", async () => {
+    const { session, requests } = await sdkCaller(false);
+    const q = session.query("RETURN 42");
+    const { then, catch: onError, finally: onFinally, collect, responses, stream } = q;
+    for (const method of [then, onError, onFinally, collect, responses, stream]) {
+      expect(typeof method).toBe("function");
+    }
+    await Bun.sleep(0);
+    expect(requests()).toBe(0);
+    expect(await Promise.all([then((v) => v), onError(), onFinally()])).toEqual([[42], [42], [42]]);
+    expect(requests()).toBe(1);
+  });
+
+  test("日志叠加时 json/retry/signal 仍可链式调用，直到 collect 才发送一次", async () => {
+    const { session, requests, diagnostics } = await sdkCaller(true);
+    const q = session.query("RETURN 42").retry(false).json().signal(new AbortController().signal);
+    expect(typeof q.collect).toBe("function");
+    await Bun.sleep(0);
+    expect(requests()).toBe(0);
+    expect(await q.collect()).toEqual([42]);
+    expect(requests()).toBe(1);
+    const ops = diagnostics.snapshot("done").completed.filter((op) => op.name === "RETURN");
+    expect(ops.map((op) => [op.phase, op.status])).toEqual([["result-processing", "ok"]]);
+  });
+
+  test("json 后的 responses 与 stream 保留各自返回形状，流开始迭代才发请求", async () => {
+    const { session, requests } = await sdkCaller(true);
+    const [response] = await session.query("RETURN 42").json().responses();
+    expect(response).toMatchObject({ success: true, result: 42 });
+    expect(requests()).toBe(1);
+    const stream = session.query("RETURN 42").json().stream();
+    await Bun.sleep(0);
+    expect(requests()).toBe(1);
+    const frames = [];
+    for await (const frame of stream) frames.push(frame);
+    expect(frames).toHaveLength(2);
+    expect(requests()).toBe(2);
+  });
+
+  test("日志对修饰后 Query 的形状探测不另起失败链，调用方只收到原始错误", async () => {
+    const error = new Error("fixture query rejected");
+    const { session, requests, diagnostics } = await sdkCaller(true, error);
+    const q = session.query("RETURN 42").retry(false);
+    const caught = await q.collect().catch((reason: unknown) => reason);
+    expect(caught).toBe(error);
+    await Bun.sleep(0); // 让宿主报告任何未处理的 rejection，而非用全局处理器吞掉。
+    expect(requests()).toBe(1);
+    const ops = diagnostics.snapshot("done").completed.filter((op) => op.name === "RETURN");
+    expect(ops.map((op) => op.status)).toEqual(["failed"]);
+  });
+
+  test("构造后、终结前取消的业务查询不发请求，persist 仍可执行", async () => {
+    const diagnostics = createRunDiagnostics();
+    const controller = new AbortController();
+    diagnostics.bindRun({ runId: "lazy-cancel", signal: controller.signal });
+    const { session, requests } = await sdkCaller(false, undefined, diagnostics);
+    const business = session.query("RETURN 42").retry(false);
+    controller.abort();
+    await expect(business.collect()).rejects.toBeInstanceOf(AiRunCancelledError);
+    await Bun.sleep(0);
+    expect(requests()).toBe(0);
+    expect(await sessionForPhase(session, "persist").query("RETURN 42")).toEqual([42]);
+    expect(requests()).toBe(1);
   });
 });

@@ -1,6 +1,9 @@
+// 旧服务端预览回执只作翻译匹配键，不展示给用户。
+export const legacyTrialExpiryNotice = "到期直接进入保留模式，自己的成果保留；全文与追问按当前权限重新核验。";
+
 export const workspaceZh = {
   switchWorkspace: "切换工作区",
-  hostedReadOnly: "试用或订阅已到期，工作区暂时只读。仍可查看数据，管理员可在工作区设置中导出业务数据。",
+  hostedReadOnly: "试用或订阅已到期，工作区只读。仍可查看数据，管理员可在工作区设置中导出业务数据。债权人申报链接已暂停。付费服务恢复后，工作区自动恢复编辑，仍有效的申报链接也会自动恢复。",
   upgradeOrRenew: "升级或续费",
   writeStatusChecking: "正在确认工作区写入权限，暂时只能查看和导出数据。",
   databaseReconnecting: "数据库连接中断，正在自动重连。当前数据可能已过期，暂时无法保存。",
@@ -75,7 +78,7 @@ export const workspaceZh = {
     entityRecords: "每张实体表记录数",
   },
   legacyTrialExclusion: "Max API/MCP 与批量复制",
-  expiryNotice: "到期直接进入保留模式，自己的成果保留；全文与追问按当前权限重新核验。",
+  expiryNotice: "试用结束后，工作区只读，仍可查看已保存的数据，工作区管理员可导出业务数据。",
   errors: {
     listFailed: "工作区列表加载失败",
     switchFailed: "切换失败",

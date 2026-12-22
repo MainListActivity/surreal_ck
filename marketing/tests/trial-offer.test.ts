@@ -31,6 +31,17 @@ test("help distinguishes a private invitation handoff from delivery, and workspa
   }
 });
 
+test("the public trial and billing help distinguish read-only access, export, and paused filing links", () => {
+  expect(trialOffer.zh).toContain("工作区只读");
+  expect(trialOffer.en).toContain("workspace becomes read-only");
+  const articles = helpTopics.find(topic => topic.id === "hosted-billing")?.articles;
+  const body = articles?.find(article => article.title.en === "What happens when access ends?")?.body;
+  expect(body?.zh).toContain("工作区管理员可在「工作区设置」中选择「导出业务数据」");
+  expect(body?.zh).toContain("仍有效的申报链接也会自动恢复");
+  expect(body?.en).toContain("Existing creditor filing links pause");
+  expect(body?.en).toContain("still-valid filing links resume automatically");
+});
+
 test("the portal instructions use the billing screen's localized button labels", () => {
   const instructions = helpTopics.find(topic => topic.id === "hosted-billing")?.articles[1]?.body;
   // WorkspaceBillingDetails.svelte renders manageSubscription and receipts.

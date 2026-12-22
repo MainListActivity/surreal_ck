@@ -80,11 +80,11 @@ function paramKeys(params: unknown): string[] | undefined {
 /**
  * query() 返回 Surreal SDK 的 Query（thenable + collect/responses/stream/retry），
  * 直接 await 成普通 Promise 会让终结方法消失（生产曾因此 500）。用 Proxy 保留成员：
- * then/catch/finally/collect/responses/json 各走一次有界执行；其余方法透传。
+ * 终结时才进入有界执行，json/retry 等修饰器只返回另一份惰性 Query。
  */
 function wrapQueryForDiagnostics(
   query: unknown,
-  execute: (inner: PromiseLike<unknown>) => Promise<unknown>,
+  execute: (dispatch: () => PromiseLike<unknown>) => Promise<unknown>,
   onResultProcessing?: () => void,
 ): unknown {
   if (query === null || (typeof query !== "object" && typeof query !== "function")) return query;
@@ -93,20 +93,23 @@ function wrapQueryForDiagnostics(
   // await proxy 会把内部 resolve/reject 传进 .then，直接代理 inner.then 会让
   // awaiter 在 inner settle 时就放行——超时/取消判定形同虚设。
   let boundedOnce: Promise<unknown> | undefined;
-  const bounded = () => (boundedOnce ??= execute(Promise.resolve(target as unknown as PromiseLike<unknown>)));
+  const bounded = () => (boundedOnce ??= execute(() => target as unknown as PromiseLike<unknown>));
   return new Proxy(target, {
     get(t, prop) {
-      const value = Reflect.get(t, prop);
       if (prop === "then" || prop === "catch" || prop === "finally") {
-        const promise = bounded() as unknown as Record<PropertyKey, (...a: unknown[]) => unknown>;
-        return promise[prop].bind(promise);
-      }
-      if (typeof value !== "function") return value;
-      if (prop === "collect" || prop === "responses" || prop === "json") {
+        // 只读方法（包括外层日志探测 thenable）不启动查询或生成无人接手的 Promise。
         return (...args: unknown[]) => {
-          // collect/responses/json 是对已返回响应做整形——如实把 op 迁到 result-processing。
+          const promise = bounded();
+          return Reflect.apply(promise[prop], promise, args);
+        };
+      }
+      const value = Reflect.get(t, prop);
+      if (typeof value !== "function") return value;
+      if (prop === "collect" || prop === "responses") {
+        return (...args: unknown[]) => {
+          // collect/responses 是终结方法；json 是 SDK 修饰器，必须走下面的链式路径。
           onResultProcessing?.();
-          return execute(Promise.resolve((value as (...a: unknown[]) => unknown).apply(t, args)));
+          return execute(() => Promise.resolve(Reflect.apply(value, t, args)));
         };
       }
       return (...args: unknown[]) => {
@@ -148,8 +151,14 @@ function instrumentSessionDiagnostics(db: Surreal, diag: RunDiagnostics): void {
     const op = diag.begin({ name: statementKind(sql), phase, argShape: paramKeys(params) });
     const inner = rawQuery(sql, params) as PromiseLike<unknown>;
     const isPersist = phase === "persist";
-    return wrapQueryForDiagnostics(inner, (terminal) =>
-      diag.trackOp(op, terminal, {
+    return wrapQueryForDiagnostics(inner, (dispatch) => {
+      // 构造 Query 和真正发请求可能相隔很久；取消后不得再发迟到的业务查询。
+      if (!isPersist && diag.aborted) {
+        const error = new AiRunCancelledError();
+        diag.end(op, "cancelled", error);
+        return Promise.reject(error);
+      }
+      return diag.trackOp(op, dispatch(), {
         // persist 终态写从派发时刻起算固定有界预算：它恰恰在 run deadline
         // 用尽之后执行，再 min(剩余期限) 会压到 ~0 必超时（验收退回的真实缺陷）。
         timeoutMs: isPersist ? diag.config.queryTimeoutMs : diag.effectiveMs(diag.config.queryTimeoutMs),
@@ -162,9 +171,8 @@ function instrumentSessionDiagnostics(db: Surreal, diag: RunDiagnostics): void {
         suppressFatal: isPersist,
         timeoutError: () => new AiCallerQueryTimeoutError("query"),
         abortedError: () => new AiRunCancelledError(),
-      }),
-      () => diag.markPhase(op, "result-processing"),
-    );
+      });
+    }, () => diag.markPhase(op, "result-processing"));
   };
 
   carrier[DIAG_QUERY_KEY] = queryWithDiagnostics;
