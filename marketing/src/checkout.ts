@@ -115,5 +115,20 @@ export function readWorkspaceCheckout(hash: string, now: number) {
     || !Number.isFinite(expiresAt) || expiresAt <= now) {
     return { kind: "invalid" } as const;
   }
-  return { kind: "workspace", token, customerId, expiresAt, environment } as const;
+  const [slug, ...extraSlugs] = params.getAll("return_workspace");
+  const [reference, ...extraReferences] = params.getAll("return_reference");
+  const returnContext = !extraSlugs.length && !extraReferences.length && slug && reference && safeCheckoutReturnContext(slug, reference)
+    ? { slug, reference } : undefined;
+  return { kind: "workspace", token, customerId, expiresAt, environment, ...(returnContext ? { returnContext } : {}) } as const;
+}
+
+function safeCheckoutReturnContext(slug: string | undefined, reference: string | undefined): boolean {
+  return /^[a-z0-9][a-z0-9-]{0,62}$/u.test(slug ?? "") && /^[a-f0-9]{64}$/u.test(reference ?? "");
+}
+
+export function workspaceCheckoutReturnUrl(slug: string, reference: string, transaction: unknown) {
+  if (!safeCheckoutReturnContext(slug, reference) || typeof transaction !== "string" || !/^txn_[a-z0-9]{26}$/u.test(transaction)) return;
+  const url = new URL(`/w/${encodeURIComponent(slug)}/billing`, "https://l.maplayer.top");
+  url.hash = new URLSearchParams({ checkout_transaction: transaction, checkout_reference: reference }).toString();
+  return url.href;
 }
