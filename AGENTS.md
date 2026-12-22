@@ -19,7 +19,7 @@
 - **ma_hono（认证 / IdP）**：相邻仓库 `../ma_hono`，提供 OIDC、JWKS、token 签发与 scope exchange；本应用维护 workspace scope，并通过 default-scope hook 供 IdP 查询。
 - **自有 SurrealDB fork**：相邻仓库 `../surrealdb`，远端 `MainListActivity/surrealdb`；应用依赖其原生配额能力，不能替换成官方 vanilla SurrealDB。
 
-生产拓扑（地址和发布配置见下方 runbook）：
+生产拓扑（发布流程与闸门见下方 runbook；主机地址、连接方式和配置值只在内部受控发布清单）：
 
 ```text
 浏览器
@@ -42,7 +42,7 @@ Bun server ── scope exchange / JWKS / introspection → ma_hono
 Bun server ── 调用者 / employee / publisher 会话、root 维护 → SurrealDB fork
 ```
 
-- Cloudflare 发布负责静态站点和边缘代理；Bun origin、SurrealDB 与 ma_hono 独立部署。生产浏览器直连数据库使用 WSS + TLS。
+- 推送到 `main` 且 Quality gate 成功后，`Deploy production` 自动先发布 Bun origin，再发布 Cloudflare 静态站点和边缘代理；SurrealDB 与 ma_hono 独立部署。生产浏览器直连数据库使用 WSS + TLS。
 - 本地 `docker-compose.yml` 只启动 server + SurrealDB；认证需另行接入 ma_hono，前端按各包 dev script 启动。
 - 数据库镜像必须来自发布 receipt，设置 `SURREALDB_NATIVE_QUOTA_IMAGE=ghcr.io/mainlistactivity/surrealdb-native-quota@sha256:<digest>`；启动 capability / backend 认证失败即拒绝启动。
 - 调整部署读 [production-release.md](docs/runbooks/production-release.md)；升级 fork 或切换原生配额读 [native-quota-release-cutover.md](docs/runbooks/native-quota-release-cutover.md)，迁移旧数据另读 [native-quota-legacy-migration.md](docs/runbooks/native-quota-legacy-migration.md)。配置项以 `.env.example` 为准。
