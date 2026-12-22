@@ -21,7 +21,7 @@ async function fixtures(page: Page, base: string) {
       if (route.request().method() === "POST") {
         return route.fulfill({ status: 403, json: { error: { code: "paddle-checkout-email-unverified" } } });
       }
-      return route.fulfill({ json: { available: true, seatLimit: 3 } });
+      return route.fulfill({ json: { available: true, plans: ["team_usd_monthly", "business_usd_annual"], seatLimit: 3 } });
     }
     if (path.endsWith("/billing")) return route.fulfill({ json: {
       subscription: { seats: 3, status: "active", planCode: "pro" }, transactions: [], canManageSubscription: true,
