@@ -7,7 +7,9 @@
   import QuotaOverview from "../components/quota/QuotaOverview.svelte";
   import { getToken, login, parseUserFromToken, refresh as renewSession } from "../lib/auth";
   import { checkoutReauthenticationPath, emailVerificationResendUrl } from "../lib/email-verification";
-  import { api } from "../lib/api";
+  import { api, authFetch } from "../lib/api";
+  import { verifiedCheckoutLink } from "../lib/workspace-direct-checkout";
+  import { billingCatalog } from "../lib/i18n/billing";
   import {
     addMember,
     loadMembers,
@@ -61,7 +63,13 @@
   let summaryWriting = $state(false);
   let summaryMessage = $state<"shared" | "withdrawn" | null>(null);
   let summaryError = $state<SettingsIssue | null>(null);
-  let hostedCheckout = $state<{ slug: string; available: boolean; seatLimit: number | null; billingAdminRequired?: boolean } | null>(null);
+  let hostedCheckout = $state<{ slug: string; available: boolean; seatLimit: number | null; billingAdminRequired?: boolean;
+    plans?: string[]; legacyVerificationPending?: boolean; checkoutState?: "checking" | "other-admin" | "paid" } | null>(null);
+  let checkoutPlan = $state("");
+  let checkoutSeats = $state<number | undefined>(3);
+  const canChooseCheckout = $derived(Boolean(checkoutPlan && hostedCheckout?.plans?.includes(checkoutPlan)
+    && checkoutSeats !== undefined && Number.isInteger(checkoutSeats) && checkoutSeats >= 3 && checkoutSeats <= 100));
+  const blockedCheckout = $derived(hostedCheckout?.checkoutState === "other-admin" || hostedCheckout?.checkoutState === "paid");
   let checkoutLoadFailed = $state(false);
   let checkoutPending = $state(false);
   let checkoutError = $state<CheckoutIssue | null>(null);
@@ -71,7 +79,9 @@
   // whether this signed-in account may send, only after the user opens the page.
   const resendUrl = $derived(emailVerificationResendUrl(import.meta.env.VITE_OIDC_ISSUER, localeTag(language)));
   const notice = $derived(checkoutErrorSlug === workspaceSlug && checkoutError
-    ? checkoutNotice(checkoutError, copy, Boolean(resendUrl)) : null);
+    ? checkoutNotice(checkoutError, copy, Boolean(resendUrl))
+    : hostedCheckout?.slug === workspaceSlug && hostedCheckout.checkoutState
+      ? checkoutNotice({ kind: hostedCheckout.checkoutState }, copy) : null);
   let renewalFailed = $state(false);
   let reloginPending = $state(false);
 
@@ -97,6 +107,8 @@
     loadedSlug = workspaceSlug;
     checkoutError = null;
     checkoutErrorSlug = null;
+    checkoutPlan = "";
+    checkoutSeats = 3;
     void refresh();
   });
 
@@ -134,7 +146,10 @@
       const response = await api.api.workspaces[":slug"].billing.checkout.$get({ param: { slug } });
       if (!response.ok) throw new Error("checkout-unavailable");
       const status = await response.json();
-      if (slug === workspaceSlug && revision === checkoutRevision) hostedCheckout = { slug, ...status };
+      if (slug === workspaceSlug && revision === checkoutRevision) {
+        hostedCheckout = { slug, ...status };
+        if (!status.plans?.some(plan => plan === checkoutPlan)) checkoutPlan = status.plans?.[0] ?? "";
+      }
     } catch {
       if (slug !== workspaceSlug || revision !== checkoutRevision) return;
       hostedCheckout = null;
@@ -144,7 +159,8 @@
 
   async function startHostedCheckout() {
     const slug = workspaceSlug;
-    if (!isAdmin || !slug || checkoutPending) return;
+    if (!isAdmin || !slug || checkoutPending || !canChooseCheckout || blockedCheckout) return;
+    const selection = { planCode: checkoutPlan, seats: checkoutSeats, locale: language };
     checkoutPending = true;
     renewalFailed = false;
     try {
@@ -157,10 +173,15 @@
           return;
         }
       }
-      const response = await api.api.workspaces[":slug"].billing.checkout.$post({ param: { slug } });
+      const response = await authFetch(`/api/workspaces/${encodeURIComponent(slug)}/billing/checkout`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(selection),
+        redirect: "error",
+      });
       if (slug !== workspaceSlug) return;
       if (response.ok) {
-        window.location.assign((await response.json()).checkoutUrl);
+        const href = verifiedCheckoutLink(await response.json(), slug);
+        if (!href) throw new Error("unexpected fixed checkout link");
+        window.location.assign(href);
         return;
       }
       const body: unknown = await response.json();
@@ -335,10 +356,33 @@
   {/if}
 
   {#if isAdmin && hostedCheckout?.slug === workspaceSlug && hostedCheckout.available}
-    <div class="checkout">
-      <button type="button" class="primary-btn" disabled={checkoutPending} onclick={() => void startHostedCheckout()}>
-        {checkoutPending ? copy.workspace.preparingCheckout : needsVerification ? copy.workspace.checkoutContinue : copy.workspace.upgradeToPaid}
-      </button>
+    <div id="workspace-checkout" class="checkout">
+      {#if !blockedCheckout && hostedCheckout.plans?.length}
+        <label>
+          {copy.workspace.checkoutPlan}
+          <select bind:value={checkoutPlan} disabled={checkoutPending}>
+            {#each hostedCheckout.plans as plan (plan)}
+              {@const planNames = $billingCatalog.messages.plans as Record<string, string>}
+              <option value={plan}>{planNames[plan] ?? plan}</option>
+            {/each}
+          </select>
+        </label>
+        <label>
+          {copy.workspace.checkoutSeats}
+          <input type="number" min="3" max="100" step="1" bind:value={checkoutSeats} disabled={checkoutPending} />
+        </label>
+        <p>{copy.workspace.checkoutConfirmOnPaddle}</p>
+        <button type="button" class="primary-btn" disabled={checkoutPending || !canChooseCheckout} onclick={() => void startHostedCheckout()}>
+          {checkoutPending ? copy.workspace.preparingCheckout : needsVerification ? copy.workspace.checkoutContinue
+            : hostedCheckout.checkoutState === "checking" ? copy.workspace.checkoutCheckAgain : copy.workspace.upgradeToPaid}
+        </button>
+      {:else if blockedCheckout}
+        <button type="button" class="ghost-btn" disabled={checkoutPending} onclick={() => { checkoutError = null; void loadHostedCheckout(workspaceSlug); }}>
+          {copy.workspace.checkoutCheckAgain}
+        </button>
+      {:else}
+        <p role="status">{copy.workspace.checkoutPriceUnavailable}</p>
+      {/if}
       {#if notice}
         <p class="action-msg error" role="alert">{notice.message}</p>
         {#if renewalFailed && needsVerification}
@@ -352,6 +396,9 @@
         {/if}
       {/if}
     </div>
+  {:else if isAdmin && hostedCheckout?.slug === workspaceSlug && hostedCheckout.legacyVerificationPending}
+    <p id="workspace-checkout" class="action-msg" role="status">{copy.workspace.checkoutLegacyPending}</p>
+    <button type="button" class="ghost-btn" onclick={() => void loadHostedCheckout(workspaceSlug)}>{copy.workspace.checkoutCheckAgain}</button>
   {:else if isAdmin && hostedCheckout?.slug === workspaceSlug && hostedCheckout.billingAdminRequired}
     <p class="action-msg" role="status">{copy.workspace.checkoutBillingAdmin}</p>
   {:else if isAdmin && checkoutLoadFailed}

@@ -47,6 +47,8 @@ const EnvSchema = z.object({
   PADDLE_API_KEY: z.preprocess(emptyEnvValue, z.string().optional()),
   PADDLE_WEBHOOK_SECRET: z.preprocess(emptyEnvValue, z.string().optional()),
   PADDLE_LIVE_AUTO_PROVISION: z.preprocess((value) => value === "" ? undefined : value, z.enum(["on", "off"]).default("off")),
+  // Cutover guard: fixed transactions cannot be issued while pre-migration backends still receive traffic.
+  PADDLE_WORKSPACE_FIXED_CHECKOUT: z.preprocess(emptyEnvValue, z.enum(["on", "off"]).default("off")),
   // 交付服务调用内部订单控制面的 Bearer 令牌只以 SHA-256 摘要配置；吊销即更换摘要。
   DELIVERY_CONTROL_TOKEN_SHA256: z.preprocess(emptyEnvValue, z.string().regex(/^[a-f\d]{64}$/u).optional()),
   // 交付服务凭证上传入口（浏览器直传 age 密文，主应用不经手）。

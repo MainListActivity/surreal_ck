@@ -166,6 +166,11 @@ for (const lang of ["en", "zh"]) {
       sessionStorage.setItem("oidc.exp", String(Date.now() / 1000 + 3600));
     });
     const posts: string[] = [];
+    const selections: unknown[] = [];
+    const transactionId = `txn_${"t".repeat(26)}`;
+    const checkout = new URL(lang === "zh" ? "https://www.maplayer.top/zh/pricing/" : "https://www.maplayer.top/pricing/");
+    checkout.searchParams.set("_ptxn", transactionId);
+    checkout.hash = new URLSearchParams({ workspace_checkout_ref: "a".repeat(64), return_workspace: "example" }).toString();
     const resendUrl = `https://auth.example.test/email/verification/resend/ck?ui_locales=${lang === "en" ? "en-US" : "zh-CN"}`;
     const authRequests: string[] = [];
     await context.route(/https:\/\/(o|auth)\.example\.test\//u, route => {
@@ -175,13 +180,17 @@ for (const lang of ["en", "zh"]) {
     await page.route("**/api/**", async route => {
       const req = route.request();
       if (!req.url().endsWith("/workspaces/example/billing/checkout")) return route.fulfill({ status: 404, json: {} });
-      if (req.method() === "GET") return route.fulfill({ json: { available: true, seatLimit: 3 } });
+      if (req.method() === "GET") return route.fulfill({ json: { available: true, plans: ["team_usd_monthly"], seatLimit: 3 } });
       posts.push(req.headers().authorization ?? "");
-      if (posts.length === 3) return route.fulfill({ status: 201, json: { checkoutUrl: "/mock-payment" } });
+      selections.push(req.postDataJSON());
+      if (posts.length === 3) return route.fulfill({ status: 201, json: { transactionId, checkoutUrl: checkout.href } });
       const code = posts.length === 1 ? "workspace-admin-required" : "paddle-checkout-email-unverified";
       return route.fulfill({ status: 403, json: { error: { code, message: "Denied" } } });
     });
-    await page.route("**/mock-payment", route => route.fulfill({ body: "Checkout" }));
+    const fakeProviderLanding = new URL(checkout.href);
+    fakeProviderLanding.hash = "";
+    await context.route("https://www.maplayer.top/**", route => route.request().url() === fakeProviderLanding.href
+      ? route.fulfill({ body: "Fixture checkout" }) : route.abort());
     await page.goto("/e2e/en-sweep.html?checkout");
     const box = page.locator(".checkout");
     const start = box.locator(".primary-btn");
@@ -208,8 +217,9 @@ for (const lang of ["en", "zh"]) {
     expect(posts).toHaveLength(2);
     await page.evaluate(() => sessionStorage.setItem("verified", "1"));
     await start.click();
-    await expect(page).toHaveURL(/mock-payment/);
+    await expect(page).toHaveURL(checkout.href);
     expect(posts).toEqual(["Bearer original", "Bearer original", "Bearer renewed"]);
+    expect(selections).toEqual(Array.from({ length: 3 }, () => ({ planCode: "team_usd_monthly", seats: 3, locale: lang })));
   });
 }
 
@@ -228,7 +238,7 @@ test("verify-only opens the official verification page without prefetch, and re-
   await page.route("**/api/**", route => {
     const req = route.request();
     if (!req.url().endsWith("/workspaces/example/billing/checkout")) return route.fulfill({ status: 404, json: {} });
-    if (req.method() === "GET") return route.fulfill({ json: { available: true, seatLimit: 3, emailGate: "unverified" } });
+    if (req.method() === "GET") return route.fulfill({ json: { available: true, plans: ["team_usd_monthly"], seatLimit: 3, emailGate: "unverified" } });
     posts++;
     return route.fulfill({ status: 403, json: { error: { code: "paddle-checkout-email-unverified" } } });
   });

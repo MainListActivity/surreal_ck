@@ -44,9 +44,14 @@ export function startMemorySurrealFork(binary: string, { allowAll = false, stora
 }
 
 /** 新建夹具只需按顺序执行 schema，一次 RPC 即可保留迁移依赖。 */
-export async function applySystemFixtureSchema(db: Surreal) {
+export async function applySystemFixtureSchema(db: Surreal, { fromVersion = 1, throughVersion = Infinity } = {}) {
   const directory = new URL("../../shared/sql/system/", import.meta.url);
-  const names = (await readdir(directory)).filter(name => /^\d{3}-.+\.surql$/u.test(name)).sort();
+  const names = (await readdir(directory)).filter(name => {
+    if (!/^\d{3}-.+\.surql$/u.test(name)) return false;
+    const version = Number(name.slice(0, 3));
+    return version >= fromVersion && version <= throughVersion;
+  }).sort();
+  if (!names.length) return;
   const scripts = await Promise.all(names.map(name => readFile(new URL(name, directory), "utf8")));
   await db.query(scripts.join("\n\n")).collect();
 }

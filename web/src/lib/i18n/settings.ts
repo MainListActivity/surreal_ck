@@ -22,7 +22,7 @@ export function settingsStageLabel(stage: string, messages: SettingsMessages): s
 }
 
 export type CheckoutIssue =
-  | { kind: "unverified" | "missing" | "unavailable" }
+  | { kind: "unverified" | "missing" | "unavailable" | "checking" | "other-admin" | "paid" | "price-unavailable" }
   | { kind: "other"; message: string };
 
 export function settingsCheckoutError(status: number, body: unknown): CheckoutIssue {
@@ -33,6 +33,12 @@ export function settingsCheckoutError(status: number, body: unknown): CheckoutIs
     return details && typeof details === "object" && "reason" in details && details.reason === "email_verified_claim_missing"
       ? { kind: "missing" }
       : { kind: "unverified" };
+  }
+  switch ("code" in error ? error.code : null) {
+    case "paddle-checkout-verification-pending": return { kind: "checking" };
+    case "paddle-checkout-other-admin": return { kind: "other-admin" };
+    case "paddle-checkout-already-paid": return { kind: "paid" };
+    case "paddle-checkout-price-unavailable": return { kind: "price-unavailable" };
   }
   return "message" in error && typeof error.message === "string"
     ? { kind: "other", message: error.message }
@@ -48,5 +54,9 @@ export function checkoutNotice(issue: CheckoutIssue, { workspace }: SettingsMess
     case "missing": return { message: workspace.checkoutEmailClaimMissing };
     case "other": return { message: issue.message };
     case "unavailable": return { message: workspace.checkoutUnavailable };
+    case "checking": return { message: workspace.checkoutChecking };
+    case "other-admin": return { message: workspace.checkoutOtherAdmin };
+    case "paid": return { message: workspace.checkoutPaid };
+    case "price-unavailable": return { message: workspace.checkoutPriceUnavailable };
   }
 }

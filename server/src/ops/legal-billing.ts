@@ -249,10 +249,14 @@ type PendingPaddleRow = {
 export async function listPendingPaddleClaims(db: OpsControlDb, environment: PaddleEnvironment, offset: number): Promise<OpsPage<PendingPaddleSubscription>> {
   const [rows] = await db.query<[PendingPaddleRow[]]>(`
     SELECT transaction_id ?? subscription_id AS purchase_id, record::tb(id) = "billing_transaction" AS annual,
-      customer_id, hosted_price_code, seat_quantity, status, quota_state, auto_review_reason FROM billing_subscription, billing_transaction
+      customer_id, hosted_price_code, seat_quantity, status, quota_state,
+      (IF fn::paddle_has_duplicate_checkout_review(id) { "duplicate_active_subscription" } ELSE { auto_review_reason }) AS auto_review_reason
+    FROM billing_subscription, billing_transaction
     WHERE environment = $environment AND (
       (record::tb(id) = "billing_subscription" AND quota_state = "pending_claim")
-      OR (quota_state = "review_required" AND auto_review_reason = "product_mapping_missing")
+      OR (quota_state = "review_required" AND (
+        fn::paddle_has_duplicate_checkout_review(id) OR auto_review_reason = "product_mapping_missing"
+      ))
       OR ($environment = "production" AND quota_state = "review_required" AND quota_claim = NONE AND auto_review_reason != NONE))
     ORDER BY purchase_id LIMIT $limit START AT $offset TIMEOUT 15s;
   `, { environment, limit: pageSize + 1, offset }).collect();

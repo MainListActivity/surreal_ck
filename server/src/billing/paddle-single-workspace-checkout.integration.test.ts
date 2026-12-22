@@ -1,0 +1,669 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
+import type { MiddlewareHandler } from "hono";
+import { DateTime, RecordId, type Surreal } from "surrealdb";
+import { applySystemFixtureSchema, startMemorySurrealFork } from "../../test/memory-surreal-fork";
+import { seedQuotaPlans } from "../db/quota-plan-seed";
+import type { AppBindings } from "../hono-types";
+import { handleError } from "../middleware/error";
+import { listPendingPaddleClaims } from "../ops/legal-billing";
+import type { OpsAlert } from "../ops-alert/ops-alert";
+import { createPaddleCheckoutRoutes } from "../routes/paddle-checkout";
+import { createPaddleWebhookRoutes } from "../routes/paddle-webhook";
+import { createPaddleCheckoutService, paddleCheckoutClaimId } from "./paddle-checkout";
+import { readCheckoutPaymentReturn } from "./paddle-checkout-return";
+import { dispatchDuplicateSubscriptionAlerts } from "./paddle-duplicate-subscription-alert";
+import { reconcileWorkspaceCheckouts, releaseCheckoutAfterProviderAttestation, reviewLegacyCheckout } from "./paddle-checkout-recovery";
+import { createPaddleEventStore } from "./paddle-store";
+
+const enabled = process.env.RUN_LOCAL_SURREALDB_TESTS === "1";
+const local = test.skipIf(!enabled);
+const namespace = `paddle_direct_${crypto.randomUUID().replaceAll("-", "")}`;
+const scope = { namespace, database: "_system" };
+const checkoutSecret = "sample-direct-checkout-webhook";
+const fixtureCustomer = "ctm_0123456789abcdefghijklmnop";
+const fixtureEmail = "paddle-single-checkout@example.test";
+const fixturePlan = "team_usd_monthly" as const;
+const fixturePrice = "pri_0123456789abcdefghijklmnop";
+const selected = { planCode: fixturePlan, seats: 3 };
+let fixture: ReturnType<typeof startMemorySurrealFork>;
+let primary: Surreal;
+let secondary: Surreal;
+
+beforeAll(async () => {
+  if (!enabled) return;
+  const binary = process.env.SURREAL_BINARY;
+  if (!binary) throw new Error("single checkout requires the pinned company SurrealDB binary");
+  fixture = startMemorySurrealFork(binary, { allowAll: true });
+  await fixture.ready();
+  // Namespace/database are unique and pre-created before individual test connections use them.
+  const root = await fixture.connect({ namespace, database: "_system" });
+  await root.query(`DEFINE NAMESPACE IF NOT EXISTS ${namespace}; USE NS ${namespace}; DEFINE DATABASE IF NOT EXISTS _system;`).collect();
+  await applySystemFixtureSchema(root);
+  await seedQuotaPlans({ namespace, getDbSession: async () => ({
+    query: (query, params) => root.query(query, params).collect(),
+  }) });
+  await root.query(`
+    CREATE ONLY type::record("paddle_hosted_product_price", ["sandbox", $price]) SET
+      price_code = $plan, product_revision = product_plan_revision:hosted_team_v1;
+    CREATE ONLY type::record("paddle_hosted_product_price", ["production", $price]) SET
+      price_code = $plan, product_revision = product_plan_revision:hosted_team_v1;
+    CREATE ONLY type::record("paddle_hosted_product_price", ["sandbox", "pri_aaaabbbbccccddddeeeeffffgg"]) SET
+      price_code = "business_usd_monthly", product_revision = product_plan_revision:hosted_business_v1;
+  `, { plan: fixturePlan, price: fixturePrice }).collect();
+  primary = await fixture.connect(scope);
+  secondary = await fixture.connect(scope);
+}, 30_000);
+
+afterAll(async () => { if (enabled) await fixture?.close(); });
+
+async function workspaceCase(key: string, expiredTrial = false) {
+  const workspace = new RecordId("workspace", key);
+  const account = new RecordId("billing_account", key);
+  const subject = `fixture-owner:${key}`;
+  const database = `ws_${key}`;
+  await primary.query(`
+    CREATE ONLY $workspace CONTENT { db_name: $database, owner_subject: $subject, slug: $key, name: $key, status: "active" };
+    CREATE ONLY $account CONTENT { account_key: "personal:" + $subject, name: $key, kind: "personal", status: "active" };
+    CREATE billing_account_member SET billing_account = $account, subject = $subject, role = "owner", status = "active";
+    CREATE user_workspace_index SET workspace = $workspace, subject = $subject, email = $email, db_name = $database, role = "admin";
+    IF $expiredTrial {
+      LET $trial = CREATE ONLY quota_subscription SET
+        billing_account = $account, source = "manual", status = "expired", revision = 1,
+        trial_start = time::now() - 8d, trial_end = time::now() - 1d, correlation_id = "fixture";
+      CREATE quota_subscription_item SET subscription = $trial.id, workspace = $workspace, status = "ended",
+        plan_revision = quota_plan_revision:trial_v4, effective_from = time::now() - 8d, effective_until = time::now() - 1d,
+        revision = 1, correlation_id = "fixture";
+    };
+  `, { key, workspace, account, subject, database, email: fixtureEmail, expiredTrial }).collect();
+  return { key, workspace, account, subject };
+}
+type Target = Awaited<ReturnType<typeof workspaceCase>>;
+
+type FakeCheckout = {
+  id: string;
+  origin: "api";
+  collection_mode: "automatic";
+  status: "draft" | "ready" | "paid" | "completed" | "canceled";
+  customer_id: string;
+  custom_data: { workspace_checkout_intent: string };
+  items: { price: { id: string }; quantity: number }[];
+  checkout: { url: string };
+  subscription_id: string | null;
+  payments: { status: string; captured_at?: string }[];
+};
+function fakePaddle() {
+  const records = new Map<string, FakeCheckout>();
+  const calls: { operation: string; id: string }[] = [];
+  const scenarios = { loseCreateResponse: false, hideReadback: false, loseCancelWithoutWriting: false, throwReadback: false, duplicateReadback: false };
+  const provider = {
+    async create(input: { intent: string; customer: string; price: string; seats: number }) {
+      const id = "txn_" + crypto.randomUUID().replaceAll("-", "").slice(0, 26);
+      calls.push({ operation: "create", id });
+      const row: FakeCheckout = {
+        id, origin: "api", collection_mode: "automatic", status: "draft", customer_id: input.customer,
+        custom_data: { workspace_checkout_intent: input.intent },
+        items: [{ price: { id: input.price }, quantity: input.seats }],
+        checkout: { url: `https://www.maplayer.top/pricing/?_ptxn=${id}` },
+        subscription_id: null, payments: [],
+      };
+      records.set(id, row);
+      if (scenarios.loseCreateResponse) throw new Error("fixture provider did not deliver the response");
+      return row;
+    },
+    async get(id: string) { calls.push({ operation: "get", id }); return records.get(id); },
+    async find(input: { intent: string; customer: string }) {
+      calls.push({ operation: "find", id: input.intent });
+      if (scenarios.throwReadback) throw new Error("fixture Paddle list failed");
+      const match = scenarios.hideReadback ? [] : [...records.values()].filter(row =>
+        row.customer_id === input.customer && row.custom_data.workspace_checkout_intent === input.intent);
+      return scenarios.duplicateReadback && match[0] ? [...match, match[0]] : match;
+    },
+    async findLegacy() { return []; },
+    async cancel(id: string) {
+      calls.push({ operation: "cancel", id });
+      if (scenarios.loseCancelWithoutWriting) throw new Error("fixture provider did not deliver cancel");
+      const old = records.get(id);
+      if (!old || (old.status !== "draft" && old.status !== "ready")) throw new Error("fixture transaction cannot be canceled");
+      old.status = "canceled";
+      return old;
+    },
+  };
+  return { provider, calls, records, scenarios };
+}
+
+function checkout(target: Target, remote: ReturnType<typeof fakePaddle>, db = primary, subject = target.subject) {
+  const user = (): MiddlewareHandler<AppBindings> => async (c, next) => {
+    c.set("user", { subject, email: fixtureEmail, rawToken: "fixture", raw: { email_verified: true } });
+    await next();
+  };
+  // The legacy service ignores provider. A fixture fake ensures the new path will never call real Paddle.
+  const deps = { environment: "sandbox" as const, enabled: true, getDb: async () => db,
+    resolveCustomer: async () => fixtureCustomer, provider: remote.provider };
+  const route = createPaddleCheckoutRoutes(createPaddleCheckoutService(deps), user).onError(handleError);
+  const path = `/api/workspaces/${target.key}/billing/checkout`;
+  return { get: () => route.request(path), legacy: () => route.request(path, { method: "POST" }),
+    open: (selection: { planCode: string; seats: number } = selected) => route.request(path, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(selection),
+  }) };
+}
+
+async function legacyClaim(target: Target, issued: number, expires: number) {
+  const token = randomBytes(32).toString("base64url");
+  await primary.query(`
+    CREATE ONLY $id SET workspace = $workspace, billing_account = $account, subject = $subject,
+      customer_id = $customer, environment = "sandbox", issued_at = $issued, expires_at = $expires;
+  `, { id: paddleCheckoutClaimId(token), ...target, customer: fixtureCustomer,
+    issued: new DateTime(new Date(issued).toISOString()), expires: new DateTime(new Date(expires).toISOString()),
+  }).collect();
+  return token;
+}
+
+function billingFixture() {
+  const alerts: OpsAlert[] = [];
+  const capture = async (alert: OpsAlert) => { alerts.push(alert); };
+  const route = createPaddleWebhookRoutes({ environment: "sandbox", secret: checkoutSecret,
+    persist: createPaddleEventStore(async () => primary, {
+      alert: capture, alertPendingClaim: capture, alertDuplicate: capture, alertAdjustment: async () => {}, alertChargeback: async () => {},
+    }),
+  }).onError(handleError);
+  const deliver = async (event_id: string, event_type: string, milliseconds: number, data: Record<string, unknown>) => {
+    const body = JSON.stringify({ event_id, event_type, occurred_at: new Date(milliseconds).toISOString(), notification_id: `ntf_${event_id}`, data });
+    const unix = Math.floor(Date.now() / 1000);
+    const digest = createHmac("sha256", checkoutSecret).update(`${unix}:${body}`).digest("hex");
+    const response = await route.request("/api/billing/paddle/webhook", { method: "POST", body,
+      headers: { "Paddle-Signature": `ts=${unix};h1=${digest}`, "Content-Type": "application/json" } });
+    expect(response.status).toBe(200);
+  };
+  const subscription = (id: string, status: string, when: number, token?: string) => ({
+    id, status, customer_id: fixtureCustomer, currency_code: "USD",
+    current_billing_period: { starts_at: new Date(when - 60_000).toISOString(), ends_at: new Date(when + 30 * 86_400_000).toISOString() },
+    items: [{ quantity: 3, recurring: true, price: { id: fixturePrice, type: "standard", custom_data: { plan_code: fixturePlan },
+      billing_cycle: { interval: "month", frequency: 1 } } }],
+    custom_data: { plan_code: fixturePlan, workspace_claim_token: token },
+  });
+  const pay = async (key: string, token: string, when: number, reverseOrder = false, eventAt = when) => {
+    const one = { ...subscription(`sub_${key}`, "active", when, token), transaction_id: `txn_${createHash("sha256").update(key).digest("hex").slice(0, 26)}` };
+    const transaction = { id: one.transaction_id, status: "completed", origin: "web", customer_id: fixtureCustomer,
+      subscription_id: one.id, currency_code: "USD", items: one.items, custom_data: one.custom_data,
+      payments: [{ status: "captured", captured_at: new Date(when).toISOString() }],
+      details: { totals: { total: "16005", grand_total: "16005" } } };
+    const part1 = () => deliver(`evt_sub_${key}`, "subscription.created", eventAt, one);
+    const part2 = () => deliver(`evt_tx_${key}`, "transaction.completed", eventAt + 1, transaction);
+    if (reverseOrder) { await part2(); await part1(); } else { await part1(); await part2(); }
+    return one.id;
+  };
+  return { alerts, deliver, subscription, pay };
+}
+
+async function snapshot(id: string) {
+  return (await primary.query<[{ quota_state?: string; auto_review_reason?: string; status: string }]>(
+    "SELECT * FROM ONLY $id;", { id: new RecordId("billing_subscription", ["sandbox", id]) },
+  ).collect())[0];
+}
+async function paidItems(target: Target) {
+  return (await primary.query<[unknown[]]>(
+    'SELECT seat_quantity FROM quota_subscription_item WHERE active_workspace = $workspace AND subscription.source = "provider";', target,
+  ).collect())[0];
+}
+
+local("单工作区直购：两个真实连接同时请求只产生一笔可付交易，重复返回原单", async () => {
+  const target = await workspaceCase("single_direct_parallel", true);
+  const remote = fakePaddle();
+  const replies = await Promise.all([checkout(target, remote).open(), checkout(target, remote, secondary).open()]);
+  const payloads = await Promise.all(replies.map(response => response.json() as Promise<{ checkoutUrl?: string; transactionId?: string }>));
+  const [legacyClaims] = await primary.query<[unknown[]]>(
+    "SELECT id FROM paddle_checkout_claim WHERE workspace = $workspace AND consumed_by = NONE;", target,
+  ).collect();
+  const sameLink = new Set(payloads.map(response => response.checkoutUrl)).size === 1;
+  console.info("[single-checkout-fixture]", { statuses: replies.map(x => x.status), sameLink, legacyClaims: legacyClaims.length, providerCreates: remote.records.size });
+  expect(replies.map(response => response.status)).toEqual([201, 201]);
+  expect(sameLink).toBe(true);
+  expect(payloads[0].transactionId).toBe(payloads[1].transactionId);
+  expect(remote.records.size).toBe(1);
+  expect(legacyClaims).toHaveLength(1);
+}, 15_000);
+
+local("单工作区直购：两个旧页面都已付时只授予一份权益、记录重复订阅且只告警一次", async () => {
+  const target = await workspaceCase("single_direct_legacy_twice", true);
+  const now = Date.now();
+  const oldA = await legacyClaim(target, now - 300_000, now + 600_000);
+  // Repeat the same legacy claim as well: a copied legacy URL was reusable at Paddle before fixed transactions.
+  const oldB = oldA;
+  const billing = billingFixture();
+  const first = await billing.pay("single_legacy_a", oldA, now - 20_000);
+  const second = await billing.pay("single_legacy_b", oldB, now - 10_000, true);
+  await billing.pay("single_legacy_b", oldB, now - 10_000, true);
+  expect(await snapshot(first)).toMatchObject({ quota_state: "claimed" });
+  expect(await paidItems(target)).toEqual([{ seat_quantity: 3 }]);
+  const secondSnapshot = await snapshot(second);
+  expect(secondSnapshot).toMatchObject({ quota_state: "review_required" });
+  expect(secondSnapshot.auto_review_reason).toBeUndefined();
+  const review = await listPendingPaddleClaims(primary, "sandbox", 0);
+  expect(review.items).toContainEqual(expect.objectContaining({
+    subscriptionId: second, quotaState: "review_required", reviewReason: "duplicate_active_subscription",
+  }));
+  expect(billing.alerts.filter(alert => alert.key.startsWith("paddle-duplicate-subscription:"))).toHaveLength(1);
+  await billing.deliver("evt_primary_legacy_cancel", "subscription.canceled", now - 1_000,
+    billing.subscription(first, "canceled", now - 1_000));
+  expect((await checkout(target, fakePaddle()).open()).status).toBe(409);
+}, 15_000);
+
+local("单工作区直购：原有效期内已经付的旧订单通知迟到仍认领，不按处理时钟过期", async () => {
+  const target = await workspaceCase("single_direct_delayed_notice", true);
+  const now = Date.now();
+  const token = await legacyClaim(target, now - 120_000, now - 10_000);
+  const billing = billingFixture();
+  const sub = await billing.pay("single_late_notice", token, now - 30_000, true, now);
+  expect(await snapshot(sub)).toMatchObject({ quota_state: "claimed" });
+  expect(await paidItems(target)).toEqual([{ seat_quantity: 3 }]);
+}, 15_000);
+
+local("单工作区直购：原订阅仍欠款即使本地权益结束也不给第二份结账", async () => {
+  const target = await workspaceCase("single_direct_past_due", true);
+  const now = Date.now();
+  const token = await legacyClaim(target, now - 120_000, now + 120_000);
+  const billing = billingFixture();
+  const sub = await billing.pay("single_outstanding", token, now - 40_000);
+  expect(await snapshot(sub)).toMatchObject({ quota_state: "claimed" });
+  await billing.deliver("evt_single_past_due", "subscription.updated", now - 20_000, billing.subscription(sub, "past_due", now - 20_000));
+  await primary.query(`
+    UPDATE quota_subscription_item SET status = "ended", effective_from = time::now() - 2s, effective_until = time::now() - 1s
+    WHERE workspace = $workspace AND subscription.source = "provider";
+  `, target).collect();
+  expect((await snapshot(sub)).status).toBe("past_due");
+  const remote = fakePaddle();
+  const route = checkout(target, remote);
+  expect(await (await route.get()).json()).toMatchObject({ available: false });
+  expect((await route.open()).status).toBe(409);
+  expect(remote.records.size).toBe(0);
+}, 15_000);
+
+local("单工作区直购：Paddle 创建回包丢失时先按已绑定意图核对，不盲发第二个 POST", async () => {
+  const target = await workspaceCase("single_direct_lost_response", true);
+  const remote = fakePaddle();
+  const route = checkout(target, remote);
+  remote.scenarios.loseCreateResponse = true;
+  remote.scenarios.hideReadback = true;
+  const first = await route.open();
+  expect(first.status).not.toBe(201);
+  expect((await route.open()).status).not.toBe(201);
+  expect(remote.calls.filter(call => call.operation === "create")).toHaveLength(1);
+  remote.scenarios.hideReadback = false;
+  const recovered = await route.open();
+  expect(recovered.status).toBe(201);
+  expect(await recovered.json()).toMatchObject({ transactionId: [...remote.records.keys()][0] });
+  expect(remote.calls.filter(call => call.operation === "create")).toHaveLength(1);
+}, 15_000);
+
+async function issuedOrder(reply: Response) {
+  expect(reply.status).toBe(201);
+  return await reply.json() as { checkoutUrl: string; transactionId: string };
+}
+
+local("单工作区直购：换席位先独立读回旧交易已取消，然后才创建新交易；旧入口无权开第三单", async () => {
+  const target = await workspaceCase("single_direct_seats_change", true);
+  const remote = fakePaddle();
+  const route = checkout(target, remote);
+  const a = await issuedOrder(await route.open());
+  const b = await issuedOrder(await route.open({ ...selected, seats: 4 }));
+  expect(a.transactionId).not.toBe(b.transactionId);
+  expect(remote.records.get(a.transactionId)?.status).toBe("canceled");
+  expect(remote.records.get(b.transactionId)?.items[0]?.quantity).toBe(4);
+  expect(remote.calls.findIndex(call => call.operation === "cancel" && call.id === a.transactionId)).toBeLessThan(
+    remote.calls.findIndex(call => call.operation === "create" && call.id === b.transactionId),
+  );
+  expect((await route.legacy()).status).toBe(400);
+  expect(remote.calls.filter(call => call.operation === "create")).toHaveLength(2);
+}, 15_000);
+
+local("单工作区直购：取消回包不明不能重放；独立读回仍可付款时严禁再开，已取消且无款才重来", async () => {
+  const target = await workspaceCase("single_direct_cancel_uncertain", true);
+  const remote = fakePaddle();
+  const route = checkout(target, remote);
+  const a = await issuedOrder(await route.open());
+  const old = remote.records.get(a.transactionId)!;
+  await primary.query("UPDATE paddle_checkout_attempt SET expires_at = time::now() - 1s WHERE workspace = $workspace;", target).collect();
+  remote.scenarios.loseCancelWithoutWriting = true;
+  expect((await route.open()).status).toBe(409);
+  expect((await route.open()).status).toBe(409);
+  expect(old.status).toBe("draft");
+  expect(remote.calls.filter(call => call.operation === "cancel")).toHaveLength(1);
+  expect(remote.calls.filter(call => call.operation === "create")).toHaveLength(1);
+  old.status = "canceled"; // Receiver-origin readback, with no payment/subscription.
+  const b = await issuedOrder(await route.open());
+  expect(b.transactionId).not.toBe(a.transactionId);
+  expect(remote.calls.filter(call => call.operation === "create")).toHaveLength(2);
+}, 15_000);
+
+local("单工作区直购：已付但通知迟到时，过期或换席请求都不会打开第二笔交易", async () => {
+  const target = await workspaceCase("single_direct_paid_no_callback", true);
+  const remote = fakePaddle();
+  const route = checkout(target, remote);
+  const a = await issuedOrder(await route.open());
+  const order = remote.records.get(a.transactionId)!;
+  order.status = "completed";
+  order.payments = [{ status: "captured", captured_at: new Date().toISOString() }];
+  await primary.query("UPDATE paddle_checkout_attempt SET expires_at = time::now() - 1s WHERE workspace = $workspace;", target).collect();
+  const b = await route.open({ ...selected, seats: 4 });
+  expect(b.status).toBe(409);
+  expect(await b.json()).toMatchObject({ error: { code: "paddle-checkout-already-paid" } });
+  expect(remote.calls.filter(call => call.operation === "create")).toHaveLength(1);
+  expect(remote.calls.filter(call => call.operation === "cancel")).toHaveLength(0);
+}, 15_000);
+
+local("付款返回只认同一工作区、同一个付款人的准确 API 交易；非关联 API、未实扣或错客户不报已收款", async () => {
+  const target = await workspaceCase("single_direct_return", true);
+  const foreign = await workspaceCase("single_direct_return_foreign", true);
+  const remote = fakePaddle();
+  const route = checkout(target, remote);
+  const payload = await issuedOrder(await route.open());
+  const row = remote.records.get(payload.transactionId)!;
+  const [claim] = await primary.query<[{ issued_at: DateTime }]>("SELECT issued_at FROM ONLY paddle_checkout_claim WHERE workspace = $workspace LIMIT 1;", target).collect();
+  const created = claim.issued_at.toDate().getTime() + 1_000;
+  const now = created + 2_000;
+  let providerFetches = 0;
+  const providerRead = () => {
+    providerFetches += 1;
+    return Promise.resolve(Response.json({ data: { ...row, created_at: new Date(created).toISOString() } }));
+  };
+  const input = {
+    system: primary, workspace: target.workspace, subject: target.subject, environment: "sandbox" as const,
+    apiKey: "fixture-read", reference: new URLSearchParams(new URL(payload.checkoutUrl).hash.slice(1)).get("workspace_checkout_ref")!,
+    transaction: row.id, signal: new AbortController().signal,
+  };
+  const read = (overrides = {}) => readCheckoutPaymentReturn({ ...input, ...overrides }, providerRead, () => now);
+  expect(await read({ workspace: foreign.workspace })).toEqual({ kind: "none" });
+  expect(await read({ subject: foreign.subject })).toEqual({ kind: "none" });
+  expect(await read({ transaction: "txn_aaaabbbbccccddddeeeeffffgg" })).toEqual({ kind: "none" });
+  expect(providerFetches).toBe(0);
+  row.status = "completed";
+  expect(await read()).toEqual({ kind: "checking" });
+  row.payments = [{ status: "captured", captured_at: new Date(created + 1_000).toISOString() }];
+  expect(await read()).toMatchObject({ kind: "received", orderId: row.id });
+  row.customer_id = "ctm_aaaabbbbccccddddeeeeffffgg";
+  expect(await read()).toEqual({ kind: "none" });
+  row.customer_id = fixtureCustomer;
+  row.custom_data.workspace_checkout_intent = crypto.randomUUID();
+  expect(await read()).toEqual({ kind: "none" });
+  const legacy = await legacyClaim(target, Date.now() - 2_000, Date.now() + 60_000);
+  expect(await read({ reference: String(paddleCheckoutClaimId(legacy)?.id) })).toEqual({ kind: "none" });
+}, 15_000);
+
+local("单工作区直购：未绑定的 API 付款不得认领；同一服务端交易验签实扣后只开通一次", async () => {
+  const target = await workspaceCase("single_direct_verified_fulfillment", true);
+  const remote = fakePaddle();
+  const route = checkout(target, remote);
+  const payload = await issuedOrder(await route.open());
+  const row = remote.records.get(payload.transactionId)!;
+  const billing = billingFixture();
+  const txWhen = Date.now() - 500;
+  const [claim] = await primary.query<[{ issued_at: DateTime }]>("SELECT issued_at FROM ONLY paddle_checkout_claim WHERE workspace = $workspace LIMIT 1;", target).collect();
+  const when = Math.max(txWhen, claim.issued_at.toDate().getTime() + 100);
+  await Bun.sleep(Math.max(0, when - Date.now() + 10));
+  const sub = billing.subscription("sub_single_owned_api", "active", when);
+  const unknown = { ...sub, id: "sub_single_unowned_api", transaction_id: "txn_aaaabbbbccccddddeeeeffffgg" };
+  const owned = { ...sub, transaction_id: row.id };
+  const webhookTransaction = (subscriptionId: string, txnId: string, token?: string) => ({
+    ...row, id: txnId, status: "completed", subscription_id: subscriptionId,
+    currency_code: "USD", items: sub.items,
+    custom_data: { ...row.custom_data, plan_code: fixturePlan, workspace_claim_token: token },
+    payments: [{ status: "captured", captured_at: new Date(when).toISOString() }],
+    details: { totals: { total: "16005", grand_total: "16005" } },
+  });
+  const legacy = await legacyClaim(target, when - 2_000, when + 60_000);
+  await billing.deliver("evt_unknown_api_tx", "transaction.completed", when + 1, webhookTransaction(unknown.id, unknown.transaction_id, legacy));
+  await billing.deliver("evt_unknown_api_sub", "subscription.created", when, unknown);
+  expect(await snapshot(unknown.id)).toMatchObject({ quota_state: "pending_claim" });
+  expect(await paidItems(target)).toHaveLength(0);
+  await billing.deliver("evt_owned_api_tx", "transaction.completed", when + 1, webhookTransaction(owned.id, owned.transaction_id));
+  await billing.deliver("evt_owned_api_sub", "subscription.created", when, owned);
+  await billing.deliver("evt_owned_api_tx", "transaction.completed", when + 1, webhookTransaction(owned.id, owned.transaction_id));
+  expect(await snapshot(owned.id)).toMatchObject({ quota_state: "claimed" });
+  expect(await paidItems(target)).toEqual([{ seat_quantity: 3 }]);
+  expect(billing.alerts.filter(alert => alert.key.startsWith("paddle-duplicate-subscription:"))).toHaveLength(0);
+}, 15_000);
+
+local("重复订阅出站记录投递失败会保留重试，重试沿用同一公司单键并标记完成", async () => {
+  const target = await workspaceCase("single_direct_outbox", true);
+  const rowId = new RecordId("paddle_duplicate_subscription_alert", ["sandbox", "sub_fixture_outbox"]);
+  await primary.query(`
+    CREATE ONLY $id SET workspace = $workspace, environment = "sandbox",
+      subscription = <record<billing_subscription>>"billing_subscription:fixture_outbox",
+      subscription_id = "sub_fixture_outbox", existing_subscription_id = "sub_fixture_existing";
+  `, { id: rowId, ...target }).collect();
+  const keys: string[] = [];
+  const scope = { environment: "sandbox" as const, subscriptionId: "sub_fixture_outbox" };
+  await dispatchDuplicateSubscriptionAlerts(primary, async ({ key }) => { keys.push(key); throw new Error("fixture company timeout"); }, scope);
+  const [first] = await primary.query<[{ delivered_at?: DateTime }]>("SELECT delivered_at FROM ONLY $id;", { id: rowId }).collect();
+  expect(first.delivered_at).toBeUndefined();
+  await primary.query("UPDATE $id SET next_attempt_at = time::now() - 1s;", { id: rowId }).collect();
+  const deliver = async ({ key }: OpsAlert) => { keys.push(key); };
+  await Promise.all([
+    dispatchDuplicateSubscriptionAlerts(primary, deliver, scope),
+    dispatchDuplicateSubscriptionAlerts(secondary, deliver, scope),
+  ]);
+  expect(keys).toHaveLength(2);
+  expect(keys[1]).toBe(keys[0]);
+  const [last] = await primary.query<[{ delivered_at?: DateTime }]>("SELECT delivered_at FROM ONLY $id;", { id: rowId }).collect();
+  expect(last.delivered_at).toBeDefined();
+}, 15_000);
+
+async function onlyAttempt(target: Target) {
+  const [row] = await primary.query<[{
+    id: RecordId<"paddle_checkout_attempt">; state: string; transaction_id?: string;
+    dispatch_started_at?: DateTime; ops_release_receipt?: string; ops_release_actor?: string;
+  }]>("SELECT * FROM ONLY paddle_checkout_attempt WHERE workspace = $workspace LIMIT 1;", target).collect();
+  return row;
+}
+
+local("切换闸门：已迁移的新版处理器在关闭状态不分配固定交易，旧签名付款照常归属", async () => {
+  const target = await workspaceCase("single_direct_disabled", true);
+  const remote = fakePaddle();
+  const service = createPaddleCheckoutService({ environment: "sandbox", enabled: false, getDb: async () => primary,
+    provider: remote.provider, resolveCustomer: async () => fixtureCustomer });
+  const actor = { subject: target.subject, email: fixtureEmail, rawToken: "fixture", raw: { email_verified: true } };
+  expect(await service.status(target.key, actor)).toMatchObject({ available: false });
+  await expect(service.issue(target.key, actor, selected)).rejects.toMatchObject({ status: 503 });
+  expect(remote.calls).toHaveLength(0);
+  const now = Date.now();
+  const old = await legacyClaim(target, now - 90_000, now - 20_000);
+  const sub = await billingFixture().pay("single_cutover_legacy", old, now - 40_000, true, now);
+  expect(await snapshot(sub)).toMatchObject({ quota_state: "claimed" });
+}, 15_000);
+
+local("进程在占位后、请求 Paddle 前中断：既有未发位点由另一连接接续，不产生第二条付款尝试", async () => {
+  const target = await workspaceCase("single_direct_restart_reserved", true);
+  const remote = fakePaddle();
+  await primary.query(`
+    DEFINE EVENT fixture_stop_before_provider ON TABLE paddle_checkout_attempt
+      WHEN $before.workspace = workspace:single_direct_restart_reserved AND $before.state = "reserved" AND $after.state = "creating"
+      THEN { THROW "fixture process ended before provider dispatch"; };
+  `, target).collect();
+  try {
+    expect((await checkout(target, remote).open()).status).toBe(500);
+    expect((await onlyAttempt(target)).state).toBe("reserved");
+    expect(remote.calls).toHaveLength(0);
+  } finally {
+    await primary.query("REMOVE EVENT fixture_stop_before_provider ON TABLE paddle_checkout_attempt;").collect();
+  }
+  const a = await issuedOrder(await checkout(target, remote, secondary).open());
+  expect((await onlyAttempt(target)).transaction_id).toBe(a.transactionId);
+  expect(remote.calls.filter(call => call.operation === "create")).toHaveLength(1);
+}, 15_000);
+
+local("Paddle 已创建但进程中断未保存交易号：分钟复核靠匹配 nonce 找回原单，不重发 POST", async () => {
+  const target = await workspaceCase("single_direct_restart_after_dispatch", true);
+  const remote = fakePaddle();
+  remote.scenarios.loseCreateResponse = true;
+  remote.scenarios.hideReadback = true;
+  expect((await checkout(target, remote).open()).status).toBe(409);
+  const attempt = await onlyAttempt(target);
+  expect(attempt.state).toBe("creating");
+  expect(attempt.transaction_id).toBeUndefined();
+  expect(attempt.dispatch_started_at).toBeDefined();
+  await primary.query("UPDATE $id SET next_check_at = time::now() - 1s;", { id: attempt.id }).collect();
+  remote.scenarios.hideReadback = false;
+  await reconcileWorkspaceCheckouts(secondary, "sandbox", remote.provider, async () => {});
+  const reopened = await issuedOrder(await checkout(target, remote, secondary).open());
+  expect(reopened.transactionId).toBe([...remote.records.keys()][0]);
+  expect(remote.calls.filter(call => call.operation === "create")).toHaveLength(1);
+}, 15_000);
+
+local("长期未确认：五分钟后只开一个支持单；读回多笔/报错不释放，正式工单须两位运营复核并留审计", async () => {
+  const target = await workspaceCase("single_direct_expired_unknown", true);
+  const remote = fakePaddle();
+  remote.scenarios.loseCreateResponse = true;
+  remote.scenarios.hideReadback = true;
+  const route = checkout(target, remote);
+  const reply = await route.open();
+  expect(await reply.json()).toMatchObject({ error: { code: "paddle-checkout-verification-pending" } });
+  const attempt = await onlyAttempt(target);
+  const due = async () => primary.query("UPDATE $id SET next_check_at = time::now() - 1s, dispatch_started_at = time::now() - 6m;",
+    { id: attempt.id }).collect();
+  await due();
+  const notices: OpsAlert[] = [];
+  const alert = async (notice: OpsAlert) => { notices.push(notice); };
+  await reconcileWorkspaceCheckouts(secondary, "sandbox", remote.provider, alert);
+  await due();
+  await reconcileWorkspaceCheckouts(primary, "sandbox", remote.provider, alert);
+  expect(notices.filter(notice => notice.key.includes(String(attempt.id.id)))).toHaveLength(1);
+  expect((await onlyAttempt(target)).state).toBe("creating");
+  const input = { attemptId: attempt.id, environment: "sandbox" as const, supportCase: "case_fixture_100", requestedBy: "billing-a", reviewedBy: "billing-b" };
+  expect(await releaseCheckoutAfterProviderAttestation(secondary, remote.provider, { ...input, reviewedBy: input.requestedBy })).toBe("held");
+  remote.scenarios.hideReadback = false;
+  remote.scenarios.duplicateReadback = true;
+  expect(await releaseCheckoutAfterProviderAttestation(secondary, remote.provider, input)).toBe("held");
+  remote.scenarios.duplicateReadback = false;
+  remote.scenarios.throwReadback = true;
+  expect(await releaseCheckoutAfterProviderAttestation(secondary, remote.provider, input)).toBe("held");
+  remote.scenarios.throwReadback = false;
+  // The fake provider confirms the dispatch did not create anything. The independent empty readback is only a veto.
+  remote.records.clear();
+  expect(await releaseCheckoutAfterProviderAttestation(secondary, remote.provider, input)).toBe("released");
+  expect(await onlyAttempt(target)).toMatchObject({ state: "canceled", ops_release_receipt: input.supportCase, ops_release_actor: "billing-a / billing-b" });
+  remote.scenarios.loseCreateResponse = false;
+  await issuedOrder(await route.open());
+  expect(remote.calls.filter(call => call.operation === "create")).toHaveLength(2);
+}, 15_000);
+
+local("不同管理员并发选择不同套餐：只有一位拿到工作区固定交易，另一位得到明确占用提示", async () => {
+  const target = await workspaceCase("single_direct_two_admins", true);
+  const other = "fixture-owner:second-checkout";
+  await primary.query(`
+    CREATE user_workspace_index SET workspace = $workspace, subject = $other, email = $email,
+      db_name = $workspace.db_name, role = "admin";
+    CREATE billing_account_member SET billing_account = $account, subject = $other, role = "admin", status = "active";
+  `, { ...target, other, email: "another@example.test" }).collect();
+  const remote = fakePaddle();
+  const results = await Promise.all([
+    checkout(target, remote, primary).open(),
+    checkout(target, remote, secondary, other).open({ planCode: "business_usd_monthly", seats: 4 }),
+  ]);
+  expect(results.map(reply => reply.status).sort()).toEqual([201, 409]);
+  const losing = results.find(reply => reply.status === 409);
+  expect(await losing?.json()).toMatchObject({ error: { code: "paddle-checkout-other-admin" } });
+  expect(remote.records.size).toBe(1);
+}, 15_000);
+
+local("一笔固定交易正式开通后阻止再次签发；原订阅确认取消后，工作区可重新开单", async () => {
+  const target = await workspaceCase("single_direct_cancel_subscription", true);
+  const remote = fakePaddle();
+  const route = checkout(target, remote);
+  const issued = await issuedOrder(await route.open());
+  const row = remote.records.get(issued.transactionId)!;
+  const billing = billingFixture();
+  const now = Date.now() + 20;
+  await Bun.sleep(30);
+  const sub = { ...billing.subscription("sub_single_cancelled_direct", "active", now), transaction_id: row.id };
+  await billing.deliver("evt_cancelled_direct_sub", "subscription.created", now, sub);
+  await billing.deliver("evt_cancelled_direct_tx", "transaction.completed", now + 1, {
+    ...row, status: "completed", subscription_id: sub.id, currency_code: "USD", items: sub.items,
+    custom_data: { ...row.custom_data, plan_code: fixturePlan },
+    payments: [{ status: "captured", captured_at: new Date(now).toISOString() }],
+    details: { totals: { total: "16005", grand_total: "16005" } },
+  });
+  expect(await snapshot(sub.id)).toMatchObject({ quota_state: "claimed" });
+  expect((await onlyAttempt(target)).state).toBe("paid");
+  expect((await route.open()).status).toBe(409);
+  const when = Date.now() + 1;
+  await Bun.sleep(3);
+  await billing.deliver("evt_cancelled_direct_end", "subscription.canceled", when, billing.subscription(sub.id, "canceled", when));
+  expect((await snapshot(sub.id)).status).toBe("canceled");
+  const reissued = await issuedOrder(await route.open());
+  expect(reissued.transactionId).not.toBe(row.id);
+  expect(remote.calls.filter(call => call.operation === "create")).toHaveLength(2);
+}, 15_000);
+
+local("到期支付认领取 Paddle 实扣时间：实际已超过截止的旧单只待人工，不开自动权益", async () => {
+  const target = await workspaceCase("single_direct_paid_after_expiry", true);
+  const now = Date.now();
+  const token = await legacyClaim(target, now - 120_000, now - 45_000);
+  const sub = await billingFixture().pay("single_plugin_after_expiry", token, now - 30_000, true, now);
+  expect(await snapshot(sub)).toMatchObject({ quota_state: "pending_claim" });
+  expect(await paidItems(target)).toHaveLength(0);
+}, 15_000);
+
+local("旧链接过期不等于没付：新单先锁住，Paddle 正式终结证据和独立复核后才放行", async () => {
+  const target = await workspaceCase("single_direct_legacy_cutover_hold", true);
+  const now = Date.now();
+  const token = await legacyClaim(target, now - 120_000, now - 30_000);
+  const legacyId = paddleCheckoutClaimId(token)!;
+  const remote = fakePaddle();
+  const route = checkout(target, remote);
+  expect(await (await route.get()).json()).toMatchObject({ available: false, legacyVerificationPending: true });
+  expect((await route.open()).status).toBe(409);
+  const readPayable = async () => [{
+    id: "txn_0123456789abcdefghijklmnop", origin: "web", status: "ready", collection_mode: "automatic",
+    customer_id: fixtureCustomer, items: [], payments: [], subscription_id: null, custom_data: null,
+  }];
+  const input = { claimId: legacyId, environment: "sandbox" as const, supportCase: "case_legacy_1234",
+    requestedBy: "operator-a", reviewedBy: "operator-b" };
+  expect(await reviewLegacyCheckout(secondary, { ...remote.provider, findLegacy: readPayable }, input)).toBe("held");
+  expect(remote.calls).toHaveLength(0);
+  const readCanceled = async () => (await readPayable()).map(row => ({ ...row, status: "canceled" }));
+  expect(await reviewLegacyCheckout(secondary, { ...remote.provider, findLegacy: readCanceled }, input)).toBe("released");
+  const [claim] = await primary.query<[{ legacy_retirement_receipt: string }]>("SELECT legacy_retirement_receipt FROM ONLY $id;", { id: legacyId }).collect();
+  expect(claim.legacy_retirement_receipt).toBe(input.supportCase);
+  await issuedOrder(await route.open());
+  expect(remote.calls.filter(call => call.operation === "create")).toHaveLength(1);
+}, 15_000);
+
+local("迁移 102 在含历史多条旧领取的真实 fork 重放且兼容旧写入；新工作区唯一索引与交易号唯一均强制", async () => {
+  const migrationScope = { namespace: namespace + "_migration", database: "_system" };
+  const root = await fixture.connect(migrationScope);
+  await root.query(`DEFINE NAMESPACE IF NOT EXISTS ${migrationScope.namespace}; USE NS ${migrationScope.namespace};
+    DEFINE DATABASE IF NOT EXISTS _system;`).collect();
+  const directory = new URL("../../../shared/sql/system/", import.meta.url);
+  const names = (await readdir(directory)).filter(name => /^\d{3}-.+\.surql$/u.test(name)).sort();
+  const oldScripts = await Promise.all(names.filter(name => name < "102-").map(name => readFile(new URL(name, directory), "utf8")));
+  await root.query(oldScripts.join("\n")).collect();
+  const old = await fixture.connect(migrationScope);
+  const legacyShape = (receipt: string) => `
+    CREATE ONLY paddle_checkout_claim:${receipt} SET workspace = workspace:cutover_fixture,
+      billing_account = billing_account:cutover_fixture, subject = "legacy-payer", customer_id = "ctm_fixture",
+      environment = "sandbox", expires_at = time::now() + 30m;
+  `;
+  await old.query(legacyShape("legacy_one") + legacyShape("legacy_two")).collect();
+  const [before] = await old.query<[unknown[]]>("SELECT id, workspace, issued_at, expires_at FROM paddle_checkout_claim ORDER BY id;").collect();
+  const migration = await readFile(new URL("102-paddle-workspace-checkout.surql", directory), "utf8");
+  await root.query(migration).collect();
+  await old.query(legacyShape("legacy_three")).collect();
+  await root.query(migration).collect();
+  const [after] = await old.query<[unknown[]]>("SELECT id, workspace, issued_at, expires_at FROM paddle_checkout_claim ORDER BY id;").collect();
+  expect(after).toHaveLength(3);
+  expect(after).toEqual(expect.arrayContaining(before));
+  await root.query("CREATE ONLY paddle_checkout_slot:one SET workspace = workspace:cutover_fixture;").collect();
+  await expect(old.query("CREATE ONLY paddle_checkout_slot:two SET workspace = workspace:cutover_fixture;").collect())
+    .rejects.toThrow("paddle_checkout_slot_workspace");
+  const attempt = (key: string) => `
+    CREATE ONLY paddle_checkout_attempt:${key} SET workspace = workspace:cutover_fixture,
+      billing_account = billing_account:cutover_fixture, subject = "fixture-payer", environment = "sandbox",
+      customer = "ctm_fixture", plan_code = "team_usd_monthly", price = "pri_fixture", seats = 3, claim = paddle_checkout_claim:legacy_one,
+      issued_at = time::now(), expires_at = time::now() + 30m, state = "open", transaction_id = "txn_fixture",
+      transaction_key = "sandbox:txn_fixture";
+  `;
+  await root.query(attempt("one")).collect();
+  await expect(old.query(attempt("two")).collect()).rejects.toThrow("paddle_checkout_attempt_transaction");
+}, 30_000);

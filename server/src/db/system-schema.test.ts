@@ -2,6 +2,8 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, test } from "bun:test";
+import { NotFoundError, QueryError } from "surrealdb";
+import type { PaddleCheckoutMigrationStep } from "./paddle-checkout-migration";
 import { ensureSystemSchema } from "./system-schema";
 
 type QueryCall = {
@@ -13,6 +15,8 @@ class FakeSystemSchemaClient {
   readonly useCalls: Array<{ namespace: string; database: string }> = [];
   readonly queryCalls: QueryCall[] = [];
   currentVersion = 0;
+  onQuery?: (sql: string) => void;
+  readonly indexStates: Record<string, string[]> = {};
 
   async use(scope: { namespace: string; database: string }): Promise<void> {
     this.useCalls.push(scope);
@@ -20,6 +24,13 @@ class FakeSystemSchemaClient {
 
   async query(sql: string, params?: Record<string, unknown>): Promise<unknown[]> {
     this.queryCalls.push({ sql, params });
+    this.onQuery?.(sql);
+    const index = /^INFO FOR INDEX (\w+) ON TABLE/u.exec(sql)?.[1];
+    if (index) return [{ building: { status: this.indexStates[index]?.shift() ?? "ready" } }];
+    if (sql.startsWith("INFO FOR TABLE paddle_checkout_slot")) return [
+      { indexes: { paddle_checkout_slot_workspace: "DEFINE INDEX paddle_checkout_slot_workspace ON paddle_checkout_slot FIELDS workspace UNIQUE" } },
+      { indexes: { paddle_checkout_attempt_transaction: "DEFINE INDEX paddle_checkout_attempt_transaction ON paddle_checkout_attempt FIELDS transaction_key UNIQUE" } },
+    ];
 
     if (sql.includes("SELECT") && sql.includes("_system_schema_version:current")) {
       return [[{ version: this.currentVersion }]];
@@ -96,8 +107,9 @@ describe("system schema seed", () => {
     await expect(ensureSystemSchema(db, options)).rejects.toThrow("System schema is not ready (version 82)");
     expect(db.queryCalls.map(({ sql }) => sql.trim())).toEqual(["SELECT version FROM _system_schema_version:current;"]);
     const result = await ensureSystemSchema(db, { namespace: "main" });
-    expect(result).toEqual({ fromVersion: 82, toVersion: 101, appliedVersions: [83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101] });
-    expect(db.queryCalls).toHaveLength(42);
+    expect(result).toEqual({ fromVersion: 82, toVersion: 102, appliedVersions: [83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102] });
+    const checkpoint102 = db.queryCalls.findIndex(({ params }) => params?.version === 102);
+    expect(checkpoint102).toBeGreaterThan(42);
     expect(db.queryCalls[3]?.sql).toContain("DEFINE TABLE IF NOT EXISTS exit_intake_slot SCHEMAFULL PERMISSIONS NONE");
     expect(db.queryCalls[3]?.sql).not.toMatch(/\b(?:DELETE|REMOVE|DROP|UPDATE|UPSERT)\b/iu);
     expect(db.queryCalls[4]?.params).toEqual({ version: 83 });
@@ -119,11 +131,15 @@ describe("system schema seed", () => {
     expect(db.queryCalls[34]?.params).toEqual({ version: 98 });
     expect(db.queryCalls[35]?.sql).toContain("paddle_sandbox_charge_audit SCHEMAFULL PERMISSIONS NONE");
     expect(db.queryCalls[36]?.params).toEqual({ version: 99 });
-    expect(await ensureSystemSchema(db, options)).toEqual({ fromVersion: 101, toVersion: 101, appliedVersions: [] });
+    expect(await ensureSystemSchema(db, options)).toEqual({ fromVersion: 102, toVersion: 102, appliedVersions: [] });
     expect(db.queryCalls[39]?.params).toEqual({ version: 100 });
     expect(db.queryCalls[40]?.sql).toContain("DEFINE TABLE IF NOT EXISTS paddle_event_lane SCHEMAFULL PERMISSIONS NONE");
     expect(db.queryCalls[41]?.params).toEqual({ version: 101 });
-    expect(db.queryCalls.slice(42).map(({ sql }) => sql.trim())).toEqual(["SELECT version FROM _system_schema_version:current;"]);
+    expect(db.queryCalls[42]?.sql).toContain("DEFINE TABLE IF NOT EXISTS paddle_checkout_slot");
+    expect(db.queryCalls[42]?.sql).not.toContain("DEFINE INDEX");
+    expect(db.queryCalls[43]?.sql).toContain("DEFINE INDEX IF NOT EXISTS paddle_checkout_slot_workspace");
+    expect(db.queryCalls[checkpoint102 - 1]?.sql).toContain("DEFINE FUNCTION OVERWRITE fn::project_paddle_webhook_quota");
+    expect(db.queryCalls.slice(checkpoint102 + 1).map(({ sql }) => sql.trim())).toEqual(["SELECT version FROM _system_schema_version:current;"]);
   });
 
   test("upgrades an existing system database through quota migrations and is restart-safe", async () => {
@@ -133,8 +149,8 @@ describe("system schema seed", () => {
 
     expect(firstRun).toEqual({
       fromVersion: 3,
-      toVersion: 101,
-      appliedVersions: Array.from({ length: 98 }, (_, index) => index + 4),
+      toVersion: 102,
+      appliedVersions: Array.from({ length: 99 }, (_, index) => index + 4),
     });
     expect(db.queryCalls.some((call) => call.sql.includes("DEFINE TABLE IF NOT EXISTS platform_operator_temporary_grant "))).toBeTrue();
     expect(db.queryCalls.some((call) => call.sql.includes("DEFINE TABLE IF NOT EXISTS platform_operator_temporary_grant_request "))).toBeTrue();
@@ -187,14 +203,91 @@ describe("system schema seed", () => {
     const secondRun = await ensureSystemSchema(db, { namespace: "main" });
 
     expect(secondRun).toEqual({
-      fromVersion: 101,
-      toVersion: 101,
+      fromVersion: 102,
+      toVersion: 102,
       appliedVersions: [],
     });
     expect(db.queryCalls.slice(callsAfterFirstRun).map((call) => call.sql.trim())).toEqual([
       "DEFINE DATABASE IF NOT EXISTS _system;",
       "SELECT version FROM _system_schema_version:current;",
     ]);
+  });
+
+  test("migration 102 only retries definite conflicts within the failed phase and checkpoints last", async () => {
+    const db = new FakeSystemSchemaClient();
+    db.currentVersion = 101;
+    const steps: PaddleCheckoutMigrationStep[] = [];
+    let tries = 0;
+    db.onQuery = (sql) => {
+      if (sql.startsWith("DEFINE INDEX IF NOT EXISTS paddle_checkout_slot_workspace") && ++tries < 3) {
+        throw new QueryError({ kind: "Query", message: "Cannot COMMIT: Transaction conflict: fixture-table. This transaction can be retried" });
+      }
+    };
+    expect((await ensureSystemSchema(db, { namespace: "main", onPaddleCheckoutMigrationStep: s => steps.push(s) })).appliedVersions).toEqual([102]);
+    expect(steps.find(s => s.step === "definitions")).toMatchObject({ attempts: 1, outcome: "completed" });
+    expect(steps.find(s => s.step === "define-index:paddle_checkout_slot_workspace")).toMatchObject({ attempts: 3, outcome: "completed" });
+    expect(steps.at(-1)).toMatchObject({ step: "checkpoint-102", attempts: 1, outcome: "completed" });
+    expect(db.currentVersion).toBe(102);
+  });
+
+  test("migration 102 rejects an unknown result immediately, and bounds documented conflicts at four attempts", async () => {
+    for (const definite of [false, true]) {
+      const db = new FakeSystemSchemaClient();
+      db.currentVersion = 101;
+      let calls = 0;
+      const error = definite
+        ? new QueryError({ kind: "Query", message: "Cannot COMMIT: Transaction conflict: fixture-table. This transaction can be retried" })
+        : new Error("connection lost; write result unknown");
+      db.onQuery = (sql) => {
+        if (!sql.startsWith("DEFINE INDEX IF NOT EXISTS paddle_checkout_slot_workspace")) return;
+        calls++;
+        throw error;
+      };
+      await expect(ensureSystemSchema(db, { namespace: "main" })).rejects.toBe(error);
+      expect(calls).toBe(definite ? 4 : 1);
+      expect(db.currentVersion).toBe(101);
+      expect(db.queryCalls.some(({ sql }) => sql.startsWith("DEFINE FUNCTION OVERWRITE fn::project_paddle_webhook_quota"))).toBeFalse();
+    }
+  });
+
+  test("migration 102 does not activate through an errored index; a known index is rebuilt and verified", async () => {
+    const db = new FakeSystemSchemaClient();
+    db.currentVersion = 101;
+    db.indexStates.paddle_checkout_slot_workspace = ["error", "ready"];
+    await ensureSystemSchema(db, { namespace: "main" });
+    const rebuild = db.queryCalls.findIndex(({ sql }) => sql === "REBUILD INDEX paddle_checkout_slot_workspace ON TABLE paddle_checkout_slot;");
+    const activate = db.queryCalls.findIndex(({ sql }) => sql.startsWith("DEFINE FUNCTION OVERWRITE fn::project_paddle_webhook_quota"));
+    expect(rebuild).toBeGreaterThan(0);
+    expect(activate).toBeGreaterThan(rebuild);
+    expect(db.currentVersion).toBe(102);
+  });
+
+  test("only the exact missing version table identifies a fresh system database", async () => {
+    const migrationsDir = await createMigrations({ "001-init.surql": "-- fresh system" });
+    for (const name of ["_system_schema_version", "other_table"]) {
+      const db = new FakeSystemSchemaClient();
+      const missing = new NotFoundError({
+        kind: "NotFound", message: `The table '${name}' does not exist`, details: { kind: "Table", details: { name } },
+      });
+      db.onQuery = sql => { if (sql.startsWith("SELECT version")) throw missing; };
+      const run = ensureSystemSchema(db, { migrationsDir, namespace: "main" });
+      if (name === "_system_schema_version") {
+        expect(await run).toEqual({ fromVersion: 0, toVersion: 1, appliedVersions: [1] });
+      } else {
+        await expect(run).rejects.toBe(missing);
+        expect(db.queryCalls).toHaveLength(2);
+      }
+    }
+  });
+
+  test("a transport failure reading the schema version is not treated as a fresh database", async () => {
+    const db = new FakeSystemSchemaClient();
+    db.currentVersion = 101;
+    const error = new Error("connection not available");
+    db.onQuery = sql => { if (sql.startsWith("SELECT version")) throw error; };
+    await expect(ensureSystemSchema(db, { namespace: "main" })).rejects.toBe(error);
+    expect(db.queryCalls).toHaveLength(2);
+    expect(db.currentVersion).toBe(101);
   });
 
   test("rejects a migration gap before writing anything", async () => {

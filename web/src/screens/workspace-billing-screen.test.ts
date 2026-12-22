@@ -391,3 +391,20 @@ test("真实渲染：已核实的首购等待不显示未绑定、二次购买�
     expect(forbidden).not.toContain(paymentOrder);
   }
 });
+
+
+test("实际渲染只在已启用时直达当前工作区；成员与待核对付款不显示新单链接", () => {
+  const state = { kind: "ready", billing: { subscription: null, transactions: [], canManageSubscription: false } } satisfies BillingState;
+  const props = { copy: billingEn, languageTag: "en-US", workspaceName: "Fixture", slug: "fixture", state };
+  const draw = (overrides: Record<string, unknown>) => render(Details, { props: { ...props, ...overrides } }).body;
+  const eligible = draw({ canManage: true, directCheckout: "available" });
+  expect(eligible).toContain('href="/w/fixture/admin#workspace-checkout"');
+  expect(eligible).not.toContain("maplayer.top/pricing");
+  const blocked = draw({ canManage: false, directCheckout: "available" });
+  expect(blocked).toContain(billingEn.contactWorkspaceAdmin);
+  expect(blocked).not.toContain("admin#workspace-checkout");
+  expect(draw({ canManage: true, directCheckout: "disabled" })).not.toContain("admin#workspace-checkout");
+  const pending = draw({ canManage: true, directCheckout: "available", paymentPhase: "checking" });
+  expect(pending).not.toContain("admin#workspace-checkout");
+  expect(pending).not.toContain(billingEn.unbound);
+});

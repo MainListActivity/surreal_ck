@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { checkoutCustomData, checkoutOffers, checkoutOverlaySettings, directPurchaseClaimLoginUrl, isHostedCheckoutOffer, paddleCheckoutConfig, parsePriceMap, readPaddlePaymentLink, readWorkspaceCheckout } from "../src/checkout";
+import { canContinueLegacyWorkspaceCheckout, checkoutCustomData, checkoutOffers, checkoutOverlaySettings, directPurchaseClaimLoginUrl, paddleCheckoutConfig, parsePriceMap, readPaddlePaymentLink, readFixedCheckoutEntry } from "../src/checkout";
 import { paymentCompleteMessage } from "../src/scripts/paddle-checkout";
 import { legalVersions } from "../src/legal/operator";
 
@@ -48,24 +48,38 @@ describe("Paddle 构建配置", () => {
   });
 });
 
-test("工作区片段过期或格式错误时拒绝结账，只向托管版方案传认领数据", () => {
-  const token = "a".repeat(43);
-  const customerId = "ctm_0123456789abcdefghijklmnop";
-  const now = Date.now();
-  const expiresAt = now + 60_000;
-  const fragment = "#" + new URLSearchParams({
-    workspace_checkout: token, customer_id: customerId, expires_at: new Date(expiresAt).toISOString(),
-  }).toString();
-  expect(readWorkspaceCheckout("#pricing", now)).toEqual({ kind: "public" });
-  expect(readWorkspaceCheckout(fragment, now)).toEqual({ kind: "workspace", token, customerId, expiresAt, environment: "sandbox" });
-  expect(readWorkspaceCheckout(fragment + "&paddle_environment=production", now)).toMatchObject({ kind: "workspace", environment: "production" });
-  expect(readWorkspaceCheckout(fragment + "&paddle_environment=unknown", now)).toEqual({ kind: "invalid" });
-  expect(readWorkspaceCheckout(fragment, expiresAt)).toEqual({ kind: "invalid" });
-  expect(readWorkspaceCheckout(fragment.replace(customerId, "ctm_invalid"), now)).toEqual({ kind: "invalid" });
-  expect(isHostedCheckoutOffer("business_cny_annual_once")).toBe(true);
-  expect(isHostedCheckoutOffer("team_usd_annual")).toBe(true);
-  expect(isHostedCheckoutOffer("pc_support_cny_once")).toBe(false);
+test("legacy workspace links fail closed and cannot open a new checkout on reload", () => {
+  const transaction = "txn_0123456789abcdefghijklmnop";
+  const fragment = "#workspace_checkout=legacy&customer_id=ctm_fixture";
+  expect(readFixedCheckoutEntry("", fragment)).toEqual({ kind: "retired" });
+  expect(readFixedCheckoutEntry(`?_ptxn=${transaction}`, fragment)).toEqual({ kind: "retired" });
+  expect(readFixedCheckoutEntry("", "#workspace_checkout=retired")).toEqual({ kind: "retired" });
+  expect(readFixedCheckoutEntry("", "#pricing")).toEqual({ kind: "public" });
 });
+test("legacy link can only continue during explicit compatibility drain and before its original expiry", () => {
+  const now = Date.parse("2026-01-05T10:00:00Z");
+  const fragment = "#" + new URLSearchParams({ workspace_checkout: "a".repeat(43),
+    customer_id: "ctm_0123456789abcdefghijklmnop", expires_at: new Date(now + 10_000).toISOString() }).toString();
+  expect(canContinueLegacyWorkspaceCheckout(false, "", fragment, now)).toBe(false);
+  expect(canContinueLegacyWorkspaceCheckout(true, "", fragment, now)).toBe(true);
+  expect(canContinueLegacyWorkspaceCheckout(true, "", fragment, now + 10_000)).toBe(false);
+  expect(canContinueLegacyWorkspaceCheckout(true, "?_ptxn=txn_fixture", fragment, now)).toBe(false);
+  expect(canContinueLegacyWorkspaceCheckout(true, "", "#workspace_checkout=retired", now)).toBe(false);
+});
+test("fixed transaction entry preserves only a valid workspace return context", () => {
+  const id = "txn_0123456789abcdefghijklmnop";
+  const search = `?_ptxn=${id}`;
+  const reference = "f".repeat(64);
+  const fragment = `#return_workspace=qa-fixture&workspace_checkout_ref=${reference}`;
+  expect(readFixedCheckoutEntry(search, fragment)).toEqual({
+    kind: "transaction", transactionId: id, returnContext: { slug: "qa-fixture", reference },
+  });
+  expect(readFixedCheckoutEntry("", fragment)).toEqual({ kind: "invalid" });
+  expect(readFixedCheckoutEntry(search, "#return_workspace=qa-fixture")).toEqual({ kind: "invalid" });
+  expect(readFixedCheckoutEntry(search, fragment + "&return_workspace=other")).toEqual({ kind: "invalid" });
+  expect(readFixedCheckoutEntry(search, "#contact")).toEqual({ kind: "transaction", transactionId: id, returnContext: undefined });
+});
+
 
 test("只有从价格页直购托管版时才跳转到对应语言的认领指引", () => {
   const origin = "https://marketing.example.test";

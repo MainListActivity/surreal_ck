@@ -11,6 +11,7 @@ import { SurrealEntitlementRefreshService } from "../quota/entitlement-refresh";
 import { canonicalNativePolicyDigest } from "../quota/policy-compiler";
 import { startQuotaLoop } from "../quota/sweeps";
 import type { PaddleEnvironment } from "./paddle-api";
+import { dispatchDuplicateSubscriptionAlerts } from "./paddle-duplicate-subscription-alert";
 
 export async function revokeChargebackEntitlements(
   tx: SurrealTransaction, workspace: StringRecordId, eventId: string,
@@ -89,7 +90,10 @@ export async function dispatchPaddleChargebackAlerts(
 export function startPaddleChargebackAlertLoop() {
   return startQuotaLoop({
     name: "paddle-chargeback-alert", intervalMs: retryIntervalMs,
-    runOnce: async () => withPinnedRootDatabaseSession("_system", env.SURREAL_NS, db => dispatchPaddleChargebackAlerts(db)),
+    runOnce: async () => withPinnedRootDatabaseSession("_system", env.SURREAL_NS, async (db) => {
+      await dispatchPaddleChargebackAlerts(db);
+      await dispatchDuplicateSubscriptionAlerts(db);
+    }),
     onError: (error) => console.warn("[paddle-chargeback] 告警重试失败", { errorName: error instanceof Error ? error.name : typeof error }),
   });
 }

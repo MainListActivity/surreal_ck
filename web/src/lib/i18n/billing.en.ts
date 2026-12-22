@@ -2,6 +2,7 @@ import type { BillingMessages } from "./billing.zh";
 
 export const billingEn: BillingMessages = {
   sharedUsage: "Shared usage",
+  reviewEarlierCheckout: "Check the earlier checkout",
   upgradeWorkspace: "Upgrade this workspace",
   title: "Subscription & billing",
   loading: "Loading billing details…",
@@ -49,6 +50,7 @@ export const billingEn: BillingMessages = {
   },
   unbound: "No paid subscription is linked to this workspace",
   planDescription: "Team and Business are hosted plans billed per seat. Visit the pricing page to compare plans and billing intervals.",
+  directPlanDescription: "Team and Business are billed per seat. Choose a plan and billing interval for this workspace. Paddle shows the final amount before payment.",
   upgrade: "Compare plans",
   transactions: "Billing history",
   receipts: "View receipts in customer portal",

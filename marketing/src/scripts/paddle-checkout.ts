@@ -1,7 +1,7 @@
-import { checkoutCustomData, checkoutOffers, checkoutOverlaySettings, isHostedCheckoutOffer, readPaddlePaymentLink, readWorkspaceCheckout, workspaceCheckoutReturnUrl } from "../checkout";
+import { canContinueLegacyWorkspaceCheckout, checkoutCustomData, checkoutOffers, checkoutOverlaySettings, isHostedCheckoutOffer, readFixedCheckoutEntry, readWorkspaceCheckout, workspaceCheckoutReturnUrl } from "../checkout";
 import { isRegionId } from "../regions/region";
 
-type OverlaySettings = { displayMode: "overlay"; allowLogout?: boolean; successUrl?: string };
+type OverlaySettings = { displayMode: "overlay"; allowLogout?: boolean; showAddDiscounts?: boolean; successUrl?: string };
 
 type PaddleCheckoutEvent = { name: string; data?: { transaction_id?: unknown } };
 
@@ -66,7 +66,7 @@ function loadPaddle(token: string, onEvent: (event: PaddleCheckoutEvent) => void
   });
 }
 
-function wirePaymentLink(transactionId: string) {
+function wirePaymentLink(transactionId: string, returnContext?: { slug: string; reference: string }) {
   const panel = document.querySelector<HTMLElement>("[data-paddle-payment-link]");
   if (!panel) return;
   panel.hidden = false;
@@ -80,7 +80,7 @@ function wirePaymentLink(transactionId: string) {
     return;
   }
 
-  const settings = { displayMode: "overlay", allowLogout: false } as const;
+  const settings = { displayMode: "overlay", allowLogout: false, ...(returnContext ? { showAddDiscounts: false } : {}) } as const;
   let paddle: PaddleV2 | undefined;
   let loading = false;
   let paid = false;
@@ -97,11 +97,20 @@ function wirePaymentLink(transactionId: string) {
         paddle.Checkout.open({ settings, transactionId });
       } else {
         // 首次初始化时 Paddle.js 自动打开 URL 中的 _ptxn。
-        paddle = await loadPaddle(token, ({ name }) => {
+        paddle = await loadPaddle(token, ({ name, data }) => {
           if (name === "checkout.error") showError();
           if (name === "checkout.completed") {
             paid = true;
             status.textContent = currentPaymentCompleteMessage();
+            const link = document.querySelector<HTMLAnchorElement>("[data-workspace-checkout-return]");
+            if (returnContext && link && data?.transaction_id === transactionId) {
+              const href = workspaceCheckoutReturnUrl(returnContext.slug, returnContext.reference, transactionId);
+              if (href) {
+                link.href = href;
+                link.textContent = document.documentElement.lang.startsWith("zh") ? "返回工作区账单" : "Return to workspace billing";
+                link.hidden = false;
+              }
+            }
             update();
           }
         }, settings);
@@ -117,24 +126,99 @@ function wirePaymentLink(transactionId: string) {
 }
 
 export function wirePaddleCheckout() {
-  const claim = readWorkspaceCheckout(window.location.hash, Date.now());
-  const paymentLink = readPaddlePaymentLink(window.location.search);
-  if (paymentLink && claim.kind === "public") {
-    const catalog = document.querySelector<HTMLElement>("[data-paddle-token]");
-    if (catalog) catalog.hidden = true;
-    wirePaymentLink(paymentLink);
+  const entry = readFixedCheckoutEntry(window.location.search, window.location.hash);
+  const root = document.querySelector<HTMLElement>("[data-paddle-token]");
+  // During a pre-cutover drain, let an already-issued unexpired old link continue as before.
+  // This flag must be off before any fixed transaction can be issued.
+  if (entry.kind === "retired" && canContinueLegacyWorkspaceCheckout(root?.dataset.workspaceLegacyGrace === "on",
+    window.location.search, window.location.hash, Date.now())) {
+    wireLegacyCheckout();
     return;
   }
+  if (entry.kind !== "public") {
+    if (root) root.hidden = true;
+    if (entry.kind === "transaction") {
+      wirePaymentLink(entry.transactionId, entry.returnContext);
+      return;
+    }
+    if (entry.kind === "retired") {
+      // Strip the old token while retaining the denial if the visitor reloads.
+      window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search + "#workspace_checkout=retired");
+    }
+    const status = document.querySelector<HTMLElement>("[data-workspace-checkout-status]");
+    if (status) {
+      status.hidden = false;
+      status.textContent = document.documentElement.lang.startsWith("zh")
+        ? "这条工作区付款链接已不可用。请回到原工作区账单重新选择套餐；如果已经付款，请不要再付。"
+        : "This workspace payment link can no longer be used. Return to its billing page to select a plan. If you already paid, do not pay again.";
+    }
+    return;
+  }
+
+  const token = root?.dataset.paddleToken;
+  if (!root || !token || root.dataset.paddleEnvironment === "production") return;
+  const siteRegion = document.documentElement.dataset.siteRegion;
+  const region = isRegionId(siteRegion) ? siteRegion : "intl";
+  const panel = root.querySelector<HTMLElement>(`[data-checkout-region="${region}"]`);
+  const consent = panel?.querySelector<HTMLInputElement>("[data-checkout-consent]");
+  const status = panel?.querySelector<HTMLElement>("[data-checkout-status]");
+  if (!panel || !consent || !status) return;
+
+  const buttons = [...panel.querySelectorAll<HTMLButtonElement>("button[data-plan-code]")];
+  let paddlePromise: Promise<PaddleV2> | undefined;
+  let loading = false;
+  const canCheckout = () => consent.checked;
+  const updateButtons = () => { for (const button of buttons) button.disabled = !canCheckout() || loading; };
+  const showError = () => { status.textContent = checkoutError; };
+  const onEvent = ({ name }: PaddleCheckoutEvent) => {
+    if (name === "checkout.error") showError();
+  };
+  consent.addEventListener("change", updateButtons);
+  updateButtons();
+
+  for (const button of buttons) {
+    button.addEventListener("click", async () => {
+      const { planCode, priceId } = button.dataset;
+      const offer = checkoutOffers(region).find((item) => item.planCode === planCode);
+      if (!offer || !priceId || button.disabled || !canCheckout()) return;
+
+      loading = true;
+      updateButtons();
+      status.textContent = "";
+      try {
+        paddlePromise ??= loadPaddle(token, onEvent).catch((error: unknown) => {
+          paddlePromise = undefined;
+          throw error;
+        });
+        const paddle = await paddlePromise;
+        if (!canCheckout()) return;
+        const customData = checkoutCustomData(region, offer.planCode);
+        paddle.Checkout.open({
+          settings: checkoutOverlaySettings("public", offer.planCode, window.location.origin, navigator.language),
+          items: [{ priceId, quantity: offer.quantity }],
+          customData,
+        });
+      } catch {
+        showError();
+      } finally {
+        loading = false;
+        updateButtons();
+      }
+    });
+  }
+}
+
+function wireLegacyCheckout() {
+  const claim = readWorkspaceCheckout(window.location.hash, Date.now());
+  if (claim.kind === "public") return;
   const workspaceStatus = document.querySelector<HTMLElement>("[data-workspace-checkout-status]");
   const showWorkspaceStatus = (message: string) => {
     if (!workspaceStatus) return;
     workspaceStatus.hidden = false;
     workspaceStatus.textContent = message;
   };
-  if (claim.kind !== "public") {
-    // 片段不发送到服务端，读取后立即从地址栏和当前历史记录移除。
-    window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
-  }
+  // Never reload an old-link visit into a public new-order form.
+  window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search + "#workspace_checkout=retired");
 
   const root = document.querySelector<HTMLElement>("[data-paddle-token]");
   const token = root?.dataset.paddleToken;
@@ -149,7 +233,6 @@ export function wirePaddleCheckout() {
     return;
   }
   if (!root || !token) return;
-  if (environment === "production" && claim.kind === "public") return;
 
   const siteRegion = document.documentElement.dataset.siteRegion;
   const region = isRegionId(siteRegion) ? siteRegion : "intl";
