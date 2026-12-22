@@ -3,6 +3,7 @@
   import TrialNotice from "../components/quota/TrialNotice.svelte";
   import type { TrialStatus } from "../lib/quota/trial";
   import { checkoutEntry, workspaceCheckoutPath } from "../lib/workspace-direct-checkout";
+  import { workspacePath } from "../lib/route";
   import BillingPaymentReturn from "./BillingPaymentReturn.svelte";
   import type { CheckoutReturnPhase } from "../lib/billing-checkout-return";
   import TranscriptionUsage from "../components/quota/TranscriptionUsage.svelte";
@@ -196,15 +197,19 @@
       {:else if paymentPhase !== "activated"}
         <section class="card unbound">
           <h2>{copy.unbound}</h2>
-          <p>{copy.planDescription}</p>
+          <p>{directCheckout === "disabled" ? copy.planDescription : copy.directPlanDescription}</p>
           <div class="actions">
-            {#if buy === "checkout" && slug && directCheckout !== "disabled"}
+            {#if directCheckout === "disabled"}
+              {#if canManage && slug}
+                <a class="primary-btn" href={workspacePath(slug, "admin")}>{copy.upgradeWorkspace}</a>
+              {/if}
+              <a class="secondary-btn" href="https://www.maplayer.top/pricing/" target="_blank" rel="noopener noreferrer">
+                {copy.upgrade}<span class="sr-only"> ({copy.opensInNewWindow})</span>
+              </a>
+            {:else if buy === "checkout" && slug}
               <a class="primary-btn" href={workspaceCheckoutPath(slug)}>{directCheckout === "legacy-pending" ? copy.reviewEarlierCheckout : copy.upgradeWorkspace}</a>
             {:else if buy === "contact-admin"}
               <p role="status">{copy.contactWorkspaceAdmin}</p>
-            {:else if canManage}
-              <a class="secondary-btn" href={languageTag.startsWith("zh") ? "https://www.maplayer.top/zh/pricing/" : "https://www.maplayer.top/pricing/"}
-                target="_blank" rel="noopener noreferrer">{copy.upgrade}<span class="sr-only"> ({copy.opensInNewWindow})</span></a>
             {/if}
             {@render claimEntry?.()}
           </div>

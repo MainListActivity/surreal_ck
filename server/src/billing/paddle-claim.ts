@@ -49,7 +49,7 @@ export async function claimPaddlePurchase(db: Pick<SurrealSession, "query">, env
     LET $annual = record::tb($billing) = "billing_transaction";
     LET $customer = IF $annual { $snapshot.hosted_customer_id } ELSE { $snapshot.customer_id };
     LET $matchingClaim = $claim.workspace = $workspace AND $claim.billing_account = $billingAccount AND $claim.customer_id = $customerId;
-    LET $result = IF $snapshot.auto_review_reason = "duplicate_active_subscription" {
+    LET $result = IF fn::paddle_has_duplicate_checkout_review($billing) {
       "review_required"
     } ELSE IF $claim != NONE AND (!$matchingClaim OR $snapshot.auto_review_reason != "product_mapping_missing") {
       IF $claim.workspace = $workspace AND $claim.billing_account = $billingAccount

@@ -1,6 +1,8 @@
 <script lang="ts">
   import { booksReady, openingBook } from "./lib/startup-rum";
   import { apiUnavailable, pendingRecovery } from "./lib/api-outage";
+  import { api } from "./lib/api";
+  import { workspaceCheckoutPath } from "./lib/workspace-direct-checkout";
   import { getSurreal } from "./lib/surreal";
   import { reopen, saveBooks, type BookLink } from "./lib/reopen";
   import LazyScreen from "./components/LazyScreen.svelte";
@@ -60,6 +62,25 @@
     try { return Boolean(pendingRun(slug, window.sessionStorage)); }
     catch { return false; }
   }
+
+  let directCheckoutSlug = $state("");
+  $effect(() => {
+    const workspace = getCurrentWorkspace();
+    const writable = getWorkspaceWriteStatus();
+    directCheckoutSlug = "";
+    if (writable !== "lapsed" || workspace?.role !== "admin" || !workspace.slug) return;
+    const slug = workspace.slug;
+    const request = new AbortController();
+    void api.api.workspaces[":slug"].billing.checkout.$get({ param: { slug } }, { init: { signal: request.signal } })
+      .then(async response => {
+        if (!response.ok || request.signal.aborted) return;
+        const status = await response.json();
+        if (!request.signal.aborted && (status.legacyVerificationPending || status.available && status.plans?.length)) {
+          directCheckoutSlug = slug;
+        }
+      }).catch(() => undefined);
+    return () => request.abort();
+  });
 
   let route = $state<Route>(bootRoute);
   let ready = $state(isPublicRoute(bootRoute));
@@ -303,7 +324,12 @@
       {:else if connection === "open" && status === "lapsed"}
         {@const scope = getCurrentWorkspace()}
         {#if scope?.slug && scope.role === "admin"}
-          <a href={workspacePath(scope.slug, "billing")}>{messages.upgradeOrRenew}</a>
+          {#if directCheckoutSlug === scope.slug}
+            <a href={workspaceCheckoutPath(scope.slug)}>{messages.upgradeOrRenew}</a>
+          {:else}
+            <a href={shellLanguage === "zh" ? "https://www.maplayer.top/zh/pricing/" : "https://www.maplayer.top/pricing/"}
+              target="_blank" rel="noopener noreferrer">{messages.upgradeOrRenew}</a>
+          {/if}
         {:else}
           <span>{$billingCatalog.messages.contactWorkspaceAdmin}</span>
         {/if}

@@ -67,7 +67,25 @@ DEFINE FUNCTION IF NOT EXISTS fn::paddle_workspace_open_subscription(
     LIMIT 1;
 } PERMISSIONS NONE;
 
-DEFINE FIELD OVERWRITE auto_review_reason ON TABLE billing_subscription TYPE option<"plan_mismatch" | "currency_mismatch" | "amount_mismatch" | "payment_mismatch" | "account_limit" | "product_mapping_missing" | "duplicate_active_subscription">;
+-- Store the new review state in the new outbox, not in a changed enum that old backend versions still write.
+DEFINE FUNCTION IF NOT EXISTS fn::paddle_has_duplicate_checkout_review(
+  $billing: record<billing_subscription | billing_transaction>
+) -> bool {
+  IF record::tb($billing) != "billing_subscription" { RETURN false; };
+  LET $parts = record::id($billing);
+  IF !type::is_array($parts) { RETURN false; };
+  IF array::len($parts) != 2 { RETURN false; };
+  RETURN type::record("paddle_duplicate_subscription_alert", $parts).workspace != NONE;
+} PERMISSIONS NONE;
+
+DEFINE FUNCTION IF NOT EXISTS fn::mark_paddle_checkout_review(
+  $billing: record<billing_subscription | billing_transaction>, $reason: string, $eventId: string
+) -> object {
+  IF $reason != "duplicate_active_subscription" { RETURN fn::mark_paddle_live_review($billing, $reason, $eventId); };
+  UPDATE $billing SET quota_state = "review_required" RETURN NONE;
+  RETURN { purchaseId: $billing.subscription_id, reason: $reason, eventId: $eventId };
+} PERMISSIONS NONE;
+
 DEFINE FIELD IF NOT EXISTS evidence.origin ON TABLE paddle_live_subscription_payment TYPE option<string>;
 
 -- 迟到的通知按验签付款时间判断，不按收件时间误判。
@@ -171,7 +189,10 @@ DEFINE FUNCTION OVERWRITE fn::project_paddle_webhook_quota(
   $annualPayment: option<object>,
 ) -> option<object> {
   LET $snapshot = SELECT * FROM ONLY $billing;
-  IF $snapshot.auto_review_reason = "duplicate_active_subscription" {
+  IF fn::paddle_has_duplicate_checkout_review($billing) {
+    IF $snapshot.quota_state != "review_required" {
+      UPDATE $billing SET quota_state = "review_required" RETURN NONE;
+    };
     RETURN NONE;
   };
   IF $snapshot.auto_review_reason = "product_mapping_missing" AND $snapshot.quota_claim = NONE
@@ -214,7 +235,7 @@ DEFINE FUNCTION OVERWRITE fn::project_paddle_webhook_quota(
         };
         LET $limit = fn::redeem_paddle_checkout_claim($billing, $payment.claim_id, $payment.occurred_at);
         IF $limit != NONE {
-          RETURN fn::mark_paddle_live_review($billing, $limit, $eventId);
+          RETURN fn::mark_paddle_checkout_review($billing, $limit, $eventId);
         };
       };
     };
@@ -236,7 +257,7 @@ DEFINE FUNCTION OVERWRITE fn::project_paddle_webhook_quota(
       };
       LET $issue = fn::redeem_paddle_checkout_claim($billing, $claimId, $payment.occurred_at);
       IF $issue != NONE {
-        RETURN fn::mark_paddle_live_review($billing, $issue, $payment.event_id ?? $snapshot.latest_event_id);
+        RETURN fn::mark_paddle_checkout_review($billing, $issue, $payment.event_id ?? $snapshot.latest_event_id);
       };
     };
   };

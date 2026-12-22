@@ -7,6 +7,7 @@ import { applySystemFixtureSchema, startMemorySurrealFork } from "../../test/mem
 import { seedQuotaPlans } from "../db/quota-plan-seed";
 import type { AppBindings } from "../hono-types";
 import { handleError } from "../middleware/error";
+import { listPendingPaddleClaims } from "../ops/legal-billing";
 import type { OpsAlert } from "../ops-alert/ops-alert";
 import { createPaddleCheckoutRoutes } from "../routes/paddle-checkout";
 import { createPaddleWebhookRoutes } from "../routes/paddle-webhook";
@@ -236,7 +237,13 @@ local("单工作区直购：两个旧页面都已付时只授予一份权益、�
   await billing.pay("single_legacy_b", oldB, now - 10_000, true);
   expect(await snapshot(first)).toMatchObject({ quota_state: "claimed" });
   expect(await paidItems(target)).toEqual([{ seat_quantity: 3 }]);
-  expect(await snapshot(second)).toMatchObject({ quota_state: "review_required", auto_review_reason: "duplicate_active_subscription" });
+  const secondSnapshot = await snapshot(second);
+  expect(secondSnapshot).toMatchObject({ quota_state: "review_required" });
+  expect(secondSnapshot.auto_review_reason).toBeUndefined();
+  const review = await listPendingPaddleClaims(primary, "sandbox", 0);
+  expect(review.items).toContainEqual(expect.objectContaining({
+    subscriptionId: second, quotaState: "review_required", reviewReason: "duplicate_active_subscription",
+  }));
   expect(billing.alerts.filter(alert => alert.key.startsWith("paddle-duplicate-subscription:"))).toHaveLength(1);
   await billing.deliver("evt_primary_legacy_cancel", "subscription.canceled", now - 1_000,
     billing.subscription(first, "canceled", now - 1_000));
