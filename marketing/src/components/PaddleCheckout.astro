@@ -3,6 +3,7 @@ import { checkoutOffers, isHostedCheckoutOffer, paddleCheckoutConfig, parsePrice
 import { legalVersions } from "../legal/operator";
 import { regionIds } from "../regions/region";
 
+const { fixedOnly = false } = Astro.props;
 const checkout = paddleCheckoutConfig(
   import.meta.env.PUBLIC_PADDLE_ENVIRONMENT,
   import.meta.env.PUBLIC_PADDLE_CLIENT_TOKEN,
@@ -55,7 +56,7 @@ const showSandboxCheckout = !live && new URL(Astro.request.url).searchParams.get
   <p role="status" data-payment-link-status></p>
 </section>
 
-{checkout && hasCheckout && (
+{!fixedOnly && checkout && hasCheckout && (
   <section aria-labelledby="checkout-title" data-paddle-token={checkout.token} data-paddle-environment={checkout.environment} data-workspace-legacy-grace={legacyGrace ? "on" : undefined} hidden={!showSandboxCheckout}>
     <h2 id="checkout-title">{live ? "Workspace checkout" : "Try checkout"}</h2>
     {regions.map(({ region, offers }) => (

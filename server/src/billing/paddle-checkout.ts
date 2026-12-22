@@ -321,6 +321,13 @@ function checkoutLink(attempt: CheckoutAttempt, transaction: DirectCheckoutTrans
   return { checkoutUrl: url.toString(), transactionId: transaction.id };
 }
 
+// Read-only, minimal capability lookup for an already issued fixed checkout URL.
+export const checkoutLinkStatusInput = z.strictObject({
+  slug: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/u),
+  reference: z.string().regex(/^[a-f0-9]{64}$/u),
+  transactionId: z.string().regex(/^txn_[a-z0-9]{26}$/u),
+});
+
 export function createPaddleCheckoutService({
   environment = paddleHostedEnvironment(),
   enabled = Boolean(environment && env.PADDLE_API_KEY && env.PADDLE_WEBHOOK_SECRET && env.PADDLE_WORKSPACE_FIXED_CHECKOUT === "on"),
@@ -339,6 +346,24 @@ export function createPaddleCheckoutService({
   getDb?: () => Promise<QueryClient>;
 } = {}) {
   return {
+    async checkoutLinkReplaced(input: z.infer<typeof checkoutLinkStatusInput>): Promise<boolean> {
+      if (!environment) return false;
+      const results = await (await getDb()).query<Array<boolean | undefined>>(`
+        LET $previous = SELECT * FROM ONLY paddle_checkout_attempt
+          WHERE transaction_key = $transactionKey AND transaction_id = $transactionId AND state = "canceled"
+            AND environment = $environment AND claim = $claim LIMIT 1;
+        LET $slot = SELECT * FROM ONLY paddle_checkout_slot WHERE workspace = $previous.workspace LIMIT 1;
+        RETURN $previous != NONE AND $previous.workspace.slug = $slug
+          AND $slot.attempt != NONE AND $slot.attempt != $previous.id
+          AND $slot.attempt.environment = $environment AND $slot.attempt.transaction_id != NONE; /* redact */
+      `, {
+        slug: input.slug, transactionId: input.transactionId, environment,
+        transactionKey: `${environment}:${input.transactionId}`,
+        claim: new RecordId("paddle_checkout_claim", input.reference),
+      }).collect();
+      return results.at(-1) === true;
+    },
+
     async status(slug: string, user: SessionUser) {
       const target = await statusTarget(await getDb(), { slug, subject: user.subject, environment });
       if (!target || target.kind === "forbidden" || target.kind === "workspace-not-found") requireEligible(target);
