@@ -3,6 +3,7 @@ import { createSandboxSubscriptionChanges, sandboxChangeConfigured, sandboxChang
 import { createPaddlePeriodEndChanges, periodEndChangeRequest } from "../billing/paddle-period-end-change";
 import { sandboxChangeRequest } from "../billing/paddle-subscription-change-plan";
 import { readCheckoutPaymentReturn } from "../billing/paddle-checkout-return";
+import { checkoutReturnProbeConfig, queueCheckoutReturnProbe } from "../billing/paddle-checkout-return-probe";
 import { createPaddlePortalSession } from "../billing/paddle-portal";
 import {
   authorizeWorkspaceBilling,
@@ -31,11 +32,13 @@ export function createWorkspaceBillingRoutes({
   requireUser?: () => MiddlewareHandler<AppBindings>;
   getDb?: BillingSessionFactory;
   config?: Pick<ServerEnv, "PADDLE_ENVIRONMENT" | "PADDLE_API_KEY">
-    & Partial<Pick<ServerEnv, "PADDLE_SANDBOX_CHANGE_QA_SCOPE" | "TEST_KIT_PROTECTED_EMAILS">>;
+    & Partial<Pick<ServerEnv, "PADDLE_SANDBOX_CHANGE_QA_SCOPE" | "TEST_KIT_PROTECTED_EMAILS" | "PADDLE_WEBHOOK_SECRET"
+      | "PADDLE_FIRST_PAYMENT_RECOVERY_WEBHOOK_URL" | "PADDLE_FIRST_PAYMENT_RECOVERY_NOTIFICATION_SETTING_ID" | "PADDLE_LIVE_AUTO_PROVISION">>;
   fetcher?: Parameters<typeof createPaddlePortalSession>[1];
 } = {}) {
   const { PADDLE_ENVIRONMENT: environment, PADDLE_API_KEY: apiKey } = config;
   const path = "/api/workspaces/:slug/billing";
+  const returnProbe = checkoutReturnProbeConfig(config);
   const changeConfig = { ...config, PADDLE_SANDBOX_CHANGE_QA_SCOPE: config.PADDLE_SANDBOX_CHANGE_QA_SCOPE ?? "off",
     TEST_KIT_PROTECTED_EMAILS: config.TEST_KIT_PROTECTED_EMAILS ?? [] };
   const changes = createSandboxSubscriptionChanges({ config: changeConfig, getDb, fetcher });
@@ -65,6 +68,7 @@ export function createWorkspaceBillingRoutes({
       }
       return c.json(await readCheckoutPaymentReturn({
         system, workspace, subject, environment, apiKey, reference, transaction, signal: c.req.raw.signal,
+        enqueueRecovery: returnProbe ? (input) => queueCheckoutReturnProbe(system, input, AbortSignal.timeout(2_000)) : undefined,
       }, fetcher));
     })
     .get(`${path}/sandbox-change`, noStore, requireUser(), async (c) =>

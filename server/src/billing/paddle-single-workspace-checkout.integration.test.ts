@@ -12,11 +12,15 @@ import { listPendingPaddleClaims } from "../ops/legal-billing";
 import type { OpsAlert } from "../ops-alert/ops-alert";
 import { createPaddleCheckoutRoutes } from "../routes/paddle-checkout";
 import { createPaddleWebhookRoutes } from "../routes/paddle-webhook";
+import { createWorkspaceBillingRoutes } from "../routes/workspace-billing";
 import { createPaddleCheckoutService, paddleCheckoutClaimId } from "./paddle-checkout";
 import { readCheckoutPaymentReturn } from "./paddle-checkout-return";
+import { checkoutReturnProbeConfig, runCheckoutReturnProbe } from "./paddle-checkout-return-probe";
 import { dispatchDuplicateSubscriptionAlerts } from "./paddle-duplicate-subscription-alert";
 import { reconcileWorkspaceCheckouts, releaseCheckoutAfterProviderAttestation, reviewLegacyCheckout } from "./paddle-checkout-recovery";
-import { createPaddleEventStore } from "./paddle-store";
+import { PaddleEventWorker } from "./paddle-event-worker";
+import { countStalePaidEntitlements, loadRecordedPaddleEventIds, startPaddleReconciliationLoop } from "./paddle-reconciliation";
+import { createPaddleEventProcessor, createPaddleEventStore } from "./paddle-store";
 
 const enabled = process.env.RUN_LOCAL_SURREALDB_TESTS === "1";
 const local = test.skipIf(!enabled);
@@ -445,6 +449,231 @@ local("单工作区直购：未绑定的 API 付款不得认领；同一服务�
   expect(await snapshot(owned.id)).toMatchObject({ quota_state: "claimed" });
   expect(await paidItems(target)).toEqual([{ seat_quantity: 3 }]);
   expect(billing.alerts.filter(alert => alert.key.startsWith("paddle-duplicate-subscription:"))).toHaveLength(0);
+}, 15_000);
+
+const recoveryWebhookUrl = "https://billing-recovery.example.test/api/billing/paddle/webhook";
+const providerId = (prefix: string) => prefix + crypto.randomUUID().replaceAll("-", "").slice(0, 26);
+const providerPage = (data: unknown[]) => Response.json({ data, meta: { pagination: { has_more: false } } });
+
+local("首购兜底：两条通知都未送达且 Paddle 投递用尽，启动对账后由真实队列自动开通一次", async () => {
+  const target = await workspaceCase("single_first_payment_without_webhook", true);
+  const provider = fakePaddle();
+  const { transactionId } = await issuedOrder(await checkout(target, provider).open());
+  const row = provider.records.get(transactionId)!;
+  const attempt = await onlyAttempt(target);
+  const clock = Date.now();
+  const captured = clock - 43 * 60 * 60_000;
+  const at = (time: number) => new Date(time).toISOString();
+  // Outstanding real DB row: the purchaser paid on time, but the claim expired 42+ hours ago.
+  await primary.query(`
+    LET $claim = (SELECT VALUE claim FROM ONLY $id);
+    UPDATE ONLY $id SET issued_at = $issued, expires_at = $expires RETURN NONE;
+    UPDATE ONLY $claim SET issued_at = $issued, expires_at = $expires RETURN NONE;
+  `, { id: attempt.id, issued: new DateTime(at(captured - 60_000)), expires: new DateTime(at(captured + 60_000)) }).collect();
+  const starting = billingFixture().subscription(providerId("sub_"), "active", captured);
+  const sub = { ...starting, collection_mode: "automatic", scheduled_change: null,
+    items: starting.items.map(item => ({ ...item, price: { ...item.price, tax_mode: "external",
+      unit_price: { amount: "4900", currency_code: "USD" } } })),
+  };
+  const setting = providerId("ntfset_");
+  const notice = (event_type: string, occurred: number, data: object) => {
+    const id = providerId("ntf_");
+    return { id, type: event_type, status: "failed", origin: "event", notification_setting_id: setting, payload: {
+      event_id: providerId("evt_"), event_type, occurred_at: at(occurred), notification_id: id, data,
+    } };
+  };
+  const transaction = { ...row, status: "completed", subscription_id: sub.id, currency_code: "USD", items: sub.items,
+    payments: [{ status: "captured", captured_at: at(captured) }], custom_data: { ...row.custom_data, plan_code: fixturePlan },
+    details: { totals: { currency_code: "USD", subtotal: "14700", tax: "1305", total: "16005",
+      grand_total: "16005", discount: "0", credit: "0", balance: "0" }, adjusted_totals: null },
+  };
+  const receipts = [
+    notice("transaction.completed", captured + 1, transaction),
+    notice("subscription.created", captured, { ...sub, transaction_id: transactionId, collection_mode: "automatic" }),
+  ];
+  const eventIds = receipts.map(row => row.payload.event_id);
+  const fetches: string[] = [];
+  const alerts: OpsAlert[] = [];
+  const capture = async (entry: OpsAlert) => { alerts.push(entry); };
+  const fetcher = async (url: URL, init: RequestInit) => {
+    expect(url.origin).toBe("https://sandbox-api.paddle.com");
+    expect(init.method).toBe("GET");
+    fetches.push(url.pathname.split("/").slice(0, 2).join("/"));
+    if (url.pathname === "/notification-settings") return providerPage([{
+      id: setting, type: "url", active: true, destination: recoveryWebhookUrl, traffic_source: "platform",
+    }]);
+    if (url.pathname === "/notifications") {
+      expect(url.searchParams.get("notification_setting_id")).toBe(setting);
+      return providerPage(receipts);
+    }
+    if (url.pathname === "/transactions/" + transactionId) {
+      return Response.json({ data: { ...transaction, adjustments: [] } });
+    }
+    if (url.pathname === "/subscriptions/" + sub.id) return Response.json({ data: sub });
+    throw new Error("unexpected recovery GET");
+  };
+  const getDb = async () => primary;
+  const inboxState = async () => (await primary.query<[unknown[]]>(
+    "SELECT VALUE state FROM billing_event_state WHERE event_id IN $ids;", { ids: eventIds }).collect())[0];
+  const worker = new PaddleEventWorker({ getDb, processEvent: createPaddleEventProcessor(getDb, {
+    alert: capture, alertPendingClaim: capture, alertDuplicate: capture,
+  }), alert: capture });
+  expect(await inboxState()).toEqual([]);
+  expect(await paidItems(target)).toEqual([]);
+  const start = performance.now();
+  const config = { environment: "sandbox" as const, apiKey: "fixture-read", webhookSecret: "fixture-webhook",
+    recoveryWebhookUrl };
+  const deps = { fetcher, now: () => clock,
+    loadRecorded: (mode: "sandbox" | "production", ids: readonly string[], signal: AbortSignal) =>
+      loadRecordedPaddleEventIds(mode, ids, signal, getDb),
+    countStaleEntitlements: (signal: AbortSignal) => countStalePaidEntitlements(signal, getDb),
+    alert: capture, failureAlert: capture, onMissing: () => {}, getDb,
+  };
+  const loop = startPaddleReconciliationLoop(config, deps);
+  try {
+    const stopAt = performance.now() + 3_000;
+    while ((await paidItems(target)).length === 0 && performance.now() < stopAt) {
+      await worker.runOnce();
+      await Bun.sleep(25);
+    }
+    console.info("[paddle-first-payment-no-webhook]", {
+      elapsedMs: Math.round(performance.now() - start), fetches, seen: await inboxState(),
+      entitlementCount: (await paidItems(target)).length, alerts: alerts.map(entry => entry.key),
+    });
+    expect(fetches).toContain("/notifications");
+    expect(await paidItems(target)).toEqual([{ seat_quantity: 3 }]);
+    expect(await inboxState()).toEqual(["processed", "processed"]);
+    expect(await snapshot(sub.id)).toMatchObject({ quota_state: "claimed" });
+  } finally {
+    loop?.stop();
+  }
+}, 15_000);
+
+local("首购快补录：认证返回只为本人固定订单登记；双执行端一分钟只查一次，原通知未送达仍自动开通", async () => {
+  const target = await workspaceCase("single_first_payment_return_probe", true);
+  const provider = fakePaddle();
+  const order = await issuedOrder(await checkout(target, provider).open());
+  const row = provider.records.get(order.transactionId)!;
+  const attempt = await onlyAttempt(target);
+  const captured = Date.now() - 60_000;
+  const at = (time: number) => new Date(time).toISOString();
+  const issued = captured - 30_000;
+  const namespace = scope.namespace;
+  const workspaceDbName = "ws_" + target.key;
+  await primary.query(`
+    LET $claim = SELECT VALUE claim FROM ONLY $id;
+    UPDATE ONLY $id SET issued_at = $issued, expires_at = $expires RETURN NONE;
+    UPDATE ONLY $claim SET issued_at = $issued, expires_at = $expires RETURN NONE;
+  `, { id: attempt.id, issued: new DateTime(at(issued)), expires: new DateTime(at(captured + 1_800_000)) }).collect();
+  await primary.query("DEFINE DATABASE " + workspaceDbName + ";").collect();
+  const workspaceDb = await fixture.connect({ namespace, database: workspaceDbName });
+  await workspaceDb.query("CREATE user:owner SET subject = $subject, is_admin = true, kind = 'human';",
+    { subject: target.subject }).collect();
+
+  const subscription = billingFixture().subscription(providerId("sub_"), "active", captured);
+  const sub = { ...subscription, collection_mode: "automatic", scheduled_change: null, items: subscription.items.map(item => ({
+    ...item, price: { ...item.price, tax_mode: "external", unit_price: { amount: "4900", currency_code: "USD" } },
+  })) };
+  const payment = { ...row, origin: "api", status: "completed", created_at: at(issued + 100),
+    currency_code: "USD", subscription_id: sub.id, items: sub.items,
+    custom_data: { ...row.custom_data, plan_code: fixturePlan },
+    payments: [{ status: "captured", captured_at: at(captured) }],
+    details: { totals: { currency_code: "USD", subtotal: "14700", tax: "1305", total: "16005",
+      grand_total: "16005", discount: "0", credit: "0", balance: "0" }, adjusted_totals: null },
+  };
+  const setting = providerId("ntfset_");
+  const notice = (type: string, time: number, data: object) => {
+    const id = providerId("ntf_");
+    return { id, origin: "event", type, status: "needs_retry", notification_setting_id: setting,
+      payload: { event_id: providerId("evt_"), event_type: type, occurred_at: at(time), notification_id: id, data } };
+  };
+  const originals = [
+    notice("transaction.completed", captured + 1, payment),
+    notice("subscription.created", captured, { ...sub, transaction_id: order.transactionId }),
+  ];
+  const options = { PADDLE_ENVIRONMENT: "sandbox" as const, PADDLE_API_KEY: "fixture-read", PADDLE_WEBHOOK_SECRET: "fixture-webhook",
+    PADDLE_FIRST_PAYMENT_RECOVERY_WEBHOOK_URL: recoveryWebhookUrl, PADDLE_FIRST_PAYMENT_RECOVERY_NOTIFICATION_SETTING_ID: setting };
+  const caller: () => MiddlewareHandler<AppBindings> = () => async (c, next) => {
+    c.set("user", { subject: c.req.header("fixture-payer") ?? target.subject, email: fixtureEmail, rawToken: "fixture", raw: {} });
+    await next();
+  };
+  const probes = { returned: 0, sent: 0, visible: false, actualCapture: false };
+  const returnRoute = createWorkspaceBillingRoutes({ config: options, requireUser: caller,
+    getDb: async database => database === "_system" ? primary : workspaceDb,
+    fetcher: async (url, init) => {
+      expect(init?.method).toBe("GET");
+      expect(String(url)).toBe("https://sandbox-api.paddle.com/transactions/" + order.transactionId);
+      probes.returned++;
+      return Response.json({ data: probes.actualCapture ? payment : { ...payment, status: "ready", payments: [] } });
+    },
+  }).onError(handleError);
+  const reference = new URLSearchParams(new URL(order.checkoutUrl).hash.slice(1)).get("workspace_checkout_ref")!;
+  const check = (transaction = order.transactionId, subject = target.subject) => {
+    const query = new URLSearchParams({ reference, transaction });
+    return returnRoute.request("/api/workspaces/" + target.key + "/billing/checkout-return?" + query.toString(),
+      { headers: { "fixture-payer": subject } });
+  };
+  const probeId = new RecordId("paddle_checkout_return_probe", attempt.id.id);
+  const job = async () => (await primary.query<[{ next_at: DateTime; tries: number; state: string } | undefined]>(
+    "SELECT * FROM ONLY $id;", { id: probeId }).collect())[0];
+  expect((await check(order.transactionId, "another-fixture-user")).status).toBe(403);
+  expect(await (await check(providerId("txn_"))).json()).toEqual({ kind: "none" });
+  expect(probes.returned).toBe(0);
+  expect(await (await check()).json()).toEqual({ kind: "checking" });
+  expect(await job()).toBeUndefined();
+  probes.actualCapture = true;
+  for (const response of await Promise.all([check(), check()])) {
+    expect(await response.json()).toMatchObject({ kind: "received", orderId: order.transactionId });
+  }
+  const requested = await job();
+  expect(requested).toMatchObject({ state: "watching", tries: 0 });
+  expect(requested?.next_at.toDate().getTime()).toBe(captured + 120_000);
+
+  const fetcher = async (url: URL, init: RequestInit) => {
+    expect(url.origin).toBe("https://sandbox-api.paddle.com");
+    expect(init.method).toBe("GET");
+    if (url.pathname === "/notification-settings/" + setting) return Response.json({ data: {
+      id: setting, type: "url", active: true, destination: recoveryWebhookUrl, traffic_source: "platform",
+    } });
+    if (url.pathname === "/notifications") {
+      expect(url.searchParams.get("filter")).toBe(order.transactionId);
+      expect(url.searchParams.get("notification_setting_id")).toBe(setting);
+      probes.sent++;
+      return providerPage(probes.visible ? originals : []);
+    }
+    if (url.pathname === "/transactions/" + order.transactionId) return Response.json({ data: payment });
+    if (url.pathname === "/subscriptions/" + sub.id) return Response.json({ data: sub });
+    throw new Error("single-order recovery must not scan all Paddle data");
+  };
+  const config = checkoutReturnProbeConfig(options)!;
+  const alerts: OpsAlert[] = [];
+  const capture = async (entry: OpsAlert) => { alerts.push(entry); };
+  const due = () => primary.query("UPDATE ONLY $id SET next_at = time::now() - 1s;", { id: probeId }).collect();
+  expect(await runCheckoutReturnProbe(primary, config, fetcher, capture)).toBe("idle");
+  await due(); // Advance only the durable scheduling mark; real fork, real worker and provider validation run below.
+  expect((await Promise.all([
+    runCheckoutReturnProbe(primary, config, fetcher, capture), runCheckoutReturnProbe(secondary, config, fetcher, capture),
+  ])).sort()).toEqual(["idle", "processed"]);
+  expect(await job()).toMatchObject({ state: "watching", tries: 1 });
+  expect(await runCheckoutReturnProbe(secondary, config, fetcher, capture)).toBe("idle");
+  expect(probes.sent).toBe(1);
+  expect(await paidItems(target)).toEqual([]);
+
+  probes.visible = true;
+  await due();
+  const start = performance.now();
+  expect(await runCheckoutReturnProbe(secondary, config, fetcher, capture)).toBe("processed");
+  const worker = new PaddleEventWorker({ getDb: async () => primary, alert: capture });
+  expect(await worker.runOnce()).toBe("processed");
+  expect(await worker.runOnce()).toBe("processed");
+  expect(await worker.runOnce()).toBe("idle");
+  const elapsed = Math.round(performance.now() - start);
+  expect(await paidItems(target)).toEqual([{ seat_quantity: 3 }]);
+  expect(await job()).toMatchObject({ state: "done", tries: 2 });
+  expect(probes.sent).toBe(2);
+  expect(alerts).toEqual([]);
+  console.info("[paddle-first-payment-fast-fixture]", { elapsedMs: elapsed, targetedReads: probes.sent, entitlements: 1,
+    graceMs: 120_000, graceOrRetryElapsedSimulated: true });
 }, 15_000);
 
 local("重复订阅出站记录投递失败会保留重试，重试沿用同一公司单键并标记完成", async () => {
