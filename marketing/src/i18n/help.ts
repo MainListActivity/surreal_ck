@@ -116,6 +116,13 @@ export const helpTopics: readonly HelpTopic[] = [
         },
       },
       {
+        title: { en: "Record a first paper filing", zh: "代录首次纸质申报" },
+        body: {
+          en: "After entering the case and importing the roster, a workspace administrator can open Case handling → Filing links and select Record paper filing next to the creditor. Check the creditor and case time zone, enter the date received, source and amounts, then save. The first save sets the case time zone and locks the entry details. Attach at least one original document and select Complete filing. To resume, use the same account and creditor. An existing draft or filing cannot be replaced. This records receipt without signing for the creditor. A date after the deadline is flagged for review. Creditors can verify the record through their filing link and contact the administrator about discrepancies.",
+          zh: "登记案件并导入名册后，工作区管理员在「案件办理」→「填报链接」找到债权人，点「代录纸质申报」。核对债权人和案件所在地时区，填写收到日期、来源和分笔金额后保存。首次保存会固定案件时区，已保存的代录信息不能修改。上传至少一份原件后点「完成代录」。中途离开可用原账号从同一入口继续。已有草稿或申报不能覆盖。代录不替债权人签名，收到日期晚于截止日仅标记「需复核」。债权人可通过填报链接核对记录，如有出入请联系管理人。",
+        },
+      },
+      {
         title: { en: "Manage access and follow up", zh: "管理链接和跟进申报" },
         body: {
           en: "Creditors verify their roster details from their link and can submit claims and attachments without a workspace account. Revoke or reissue a link if needed. The old link and its session lose access. Use the “Creditor follow-up” view to find outstanding submissions, request additional material, and review replies.",

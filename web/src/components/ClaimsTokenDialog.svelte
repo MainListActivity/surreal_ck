@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PaperClaim from "./PaperClaim.svelte";
   import { apiNotice, notifyQuota } from "../lib/quota/rejection";
   import { localeTag } from "../lib/i18n/locale";
   import { claimsTokensCatalog } from "../lib/i18n/claims-tokens";
@@ -30,6 +31,7 @@
     createdAt: string | null;
   };
 
+  let paperRow = $state("");
   let busy = $state(false);
   let loadingList = $state(false);
   let error = $state<string | null>(null);
@@ -246,6 +248,7 @@
     const connected = connectionState === "open";
     untrack(() => {
       if (loadedForDb && loadedForDb !== db) {
+        paperRow = "";
         roster = [];
         tokens = [];
         selectedIds = [];
@@ -335,8 +338,17 @@
               <button type="button" class="primary" disabled={busy} onclick={() => void mint(row.id)}>
                 {existing?.status === "active" ? tokenCopy.reissue : tokenCopy.issue}
               </button>
+              {#if workspace?.role === "admin" && layout === "page" && loadedForDb === currentDb}
+                <button type="button" class="secondary" disabled={busy} aria-expanded={paperRow === row.id}
+                  onclick={() => { paperRow = paperRow === row.id ? "" : row.id; }}>{tokenCopy.paper}</button>
+              {/if}
             </div>
           </div>
+          {#if paperRow === row.id && workspace?.role === "admin" && loadedForDb === currentDb && layout === "page"}
+            {#key currentDb}
+              <PaperClaim {row} endpoint={tokenEndpoint.replace(/tokens$/, "paper")} />
+            {/key}
+          {/if}
         {/each}
       {:else if !error}
         <p class="empty">{tokenCopy.emptyRoster}</p>
@@ -430,6 +442,8 @@
   }
   .row {
     display: flex;
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
@@ -442,6 +456,7 @@
     color: var(--text-2);
   }
   .actions {
+    flex-wrap: wrap;
     display: flex;
     gap: 6px;
   }
