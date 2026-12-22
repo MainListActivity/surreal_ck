@@ -68,6 +68,17 @@ function instrument(client: ReturnType<typeof fakeClient>["client"]) {
 }
 
 describe("query 插桩保留 SDK Query 表面", () => {
+  test("只探测 thenable 和读取终结方法不执行查询", async () => {
+    const { client, executions } = fakeClient();
+    const query = instrument(client).query("RETURN 1");
+    const { then, catch: onError, finally: onFinally } = query;
+    for (const method of [then, onError, onFinally]) expect(typeof method).toBe("function");
+    await Bun.sleep(0);
+    expect(executions()).toBe(0);
+    await query;
+    expect(executions()).toBe(1);
+  });
+
   test(".collect() 可用且只执行一次", async () => {
     const { client, queries, executions } = fakeClient();
     const session = instrument(client);

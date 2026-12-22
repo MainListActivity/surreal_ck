@@ -1,4 +1,6 @@
 import { DateTime, StringRecordId } from "surrealdb";
+import { isMissingRootSession } from "../db/root-session-pool";
+import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { stableSha256 } from "../quota/canonical";
 import type { EntitlementDraft } from "../product-entitlement/resolve";
 import { hostedMonthlyWindow, isHostedProductPlan } from "../product-entitlement/hosted-cycle";
@@ -371,7 +373,7 @@ export async function syncPlanCycleAllowance(input: {
   }
 
   if (directive.hostedMonthly) {
-    await input.session.query(`
+    await retryAtomicConflict(async () => await input.session.query(`
       BEGIN;
       LET $old = SELECT total, available FROM ONLY $bucket;
       LET $spent = SELECT VALUE settled + reserved FROM ai_allowance_bucket
@@ -390,7 +392,7 @@ export async function syncPlanCycleAllowance(input: {
         };
       };
       COMMIT;
-    `, baseBindings);
+    `, baseBindings), undefined, 3);
     return baseBefore === null
       ? { kind: "created", delta: directive.cycleAllowance, bucketId: baseBucket.toString(), trialTerminated, ruleVersion: AI_PLAN_CYCLE_RULE_VERSION }
       : { kind: "none", delta: 0, bucketId: baseBucket.toString(), trialTerminated, ruleVersion: AI_PLAN_CYCLE_RULE_VERSION };
@@ -548,6 +550,31 @@ async function syncUpgradeSupplement(input: {
   }
 }
 
+/** 周期同步的每次 query 都是独立读或完整事务。只重发明确被拒的那一步，
+ * 不重放已完成的授予，也不重试超时、断线等提交结果未知的请求。 */
+export async function syncCycleWithSession(
+  session: Queryable,
+  reopen: () => Promise<Queryable>,
+  directive: PlanCycleDirective,
+  correlationId: string,
+) {
+  let replaced = false;
+  const ledger: Queryable = {
+    async query(sql, params) {
+      try {
+        return await session.query(sql, params);
+      } catch (error) {
+        if (replaced || !isMissingRootSession(error)) throw error;
+        replaced = true;
+        session = await reopen();
+        return await session.query(sql, params);
+      }
+    },
+  };
+  const outcome = await syncPlanCycleAllowance({ session: ledger, directive, correlationId });
+  return { session, outcome };
+}
+
 /** 周期额度同步入口：按指令打开目标 workspace 账本会话并落规则。 */
 export class AiAllowancePlanCycleSynchronizer {
   constructor(
@@ -560,7 +587,7 @@ export class AiAllowancePlanCycleSynchronizer {
     directive: PlanCycleDirective,
     correlationId: string,
   ): Promise<PlanCycleSyncOutcome> {
-    const session = await this.deps.workspaceSession(directive.workspaceDb);
-    return await syncPlanCycleAllowance({ session, directive, correlationId });
+    const open = () => this.deps.workspaceSession(directive.workspaceDb);
+    return (await syncCycleWithSession(await open(), open, directive, correlationId)).outcome;
   }
 }

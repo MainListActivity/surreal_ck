@@ -154,11 +154,18 @@ export function createPaddleCheckoutService({
             $personal.id;
           } ELSE { $target.billing_account };
           LET $now = time::now();
-          DELETE paddle_checkout_claim WHERE workspace = $workspace AND expires_at <= $now RETURN NONE;
-          LET $claim = CREATE ONLY $tokenId CONTENT {
-            workspace: $workspace, billing_account: $account, subject: $subject, customer_id: $customer,
+          INSERT IGNORE INTO paddle_checkout_claim {
+            id: $tokenId, workspace: $workspace, billing_account: $account, subject: $subject, customer_id: $customer,
             issued_at: $now, expires_at: $now + 30m, environment: $environment,
+          } RETURN NONE;
+          LET $claim = SELECT * FROM ONLY $tokenId;
+          IF $claim = NONE OR $claim.workspace != $workspace OR $claim.subject != $subject
+            OR $claim.environment != $environment OR $claim.billing_account != $account
+            OR $claim.customer_id != $customer OR $claim.consumed_by != NONE
+            OR $claim.consumed_at != NONE OR $claim.expires_at <= $now {
+            THROW "checkout-claim-mismatch";
           };
+          DELETE paddle_checkout_claim WHERE workspace = $workspace AND expires_at <= $now RETURN NONE;
           { kind: "eligible", expires_at: $claim.expires_at };
         };
         RETURN $result;
