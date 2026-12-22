@@ -23,6 +23,10 @@ test("翻译已知试用夹具和到期说明，保留运营配置的其他名�
   expect(trialText(trialTextZh.qaPlan, "en")).toBe("Pro trial (QA fixture)");
   expect(trialText(trialTextZh.retention, "en")).toContain("You keep your work after the trial ends");
   expect(trialText(trialTextZh.retention, "zh")).toBe(trialTextZh.retention);
+  const legacyRetention = "到期直接进入保留模式，自己的成果保留；全文和追问使用当前权限。新付费来源不继承旧试用余额。";
+  expect(trialText(legacyRetention, "zh")).toBe(trialTextZh.retention);
+  expect(trialText(legacyRetention, "en")).toContain("read-only");
+  expect(trialText(legacyRetention, "en")).not.toContain("follow-up");
   expect(trialText("运营配置集合", "en")).toBe("运营配置集合");
 });
 
@@ -136,6 +140,10 @@ test("试用预览保持中文原时间、数值、标点和规则；英文格�
   expect(trialExclusion("自动充值和自动转付费", workspaceEn)).toBe("automatic top-ups and automatic conversion to a paid plan");
   expect(trialExclusion("其他条款", workspaceEn)).toBe("其他条款");
   expect(trialExpiryNotice(workspaceZh.expiryNotice, workspaceEn)).toBe(workspaceEn.expiryNotice);
+  const legacyExpiry = "到期直接进入保留模式，自己的成果保留；全文与追问按当前权限重新核验。";
+  expect(trialExpiryNotice(legacyExpiry, workspaceZh)).toBe(workspaceZh.expiryNotice);
+  expect(trialExpiryNotice(legacyExpiry, workspaceEn)).toContain("read-only");
+  expect(trialExpiryNotice("其他说明", workspaceZh)).toBe("其他说明");
 });
 
 test("试用后明确另购 Hosted Team，不宣传旧资源档或未承诺的能力", () => {
