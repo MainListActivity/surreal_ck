@@ -5,32 +5,35 @@ import "./app.css";
 import { monitorApi } from "./lib/api-outage";
 import { readInitialWorkspaces, type InitialWorkspaces } from "./lib/initial-workspaces";
 import { mount, unmount } from "svelte";
-import { setPageLocale } from "./lib/i18n/locale";
+import { browserChunkRecoveryEnv, recoverFromStaleChunks } from "./lib/chunk-recovery";
+import { loadFailureZh } from "./lib/i18n/load-failure.zh";
+import { loadFailureEn } from "./lib/i18n/load-failure.en";
+import { currentLocale, setPageLocale } from "./lib/i18n/locale";
 import { resolvePublicLocale } from "./lib/i18n/public-locale";
 import { isPublicRoute, parseRoute } from "./lib/route";
+import { parseRosterInvitation } from "./lib/meeting/roster-invitation";
 import { RUM_PATH, webRumRouteTemplate } from "@surreal-ck/shared/rum-constants";
 import { RUM_ERROR_PATH } from "@surreal-ck/shared/rum-constants";
 import type { InitialStartup } from "./lib/startup-workspace";
 
 import { getWebRuntimeConfig, showWebConfigurationError } from "./runtime-config";
 
-const loc = window.location;
 const runtime = getWebRuntimeConfig();
 // Install before dynamic clients capture fetch. Only monitor the configured API origin.
 if (runtime) {
-  const apiOrigin = new URL(runtime.apiBaseUrl || "/", loc.origin);
+  const apiOrigin = new URL(runtime.apiBaseUrl || "/", location.origin);
   window.fetch = monitorApi(window.fetch.bind(window), new URL("/api/health", apiOrigin));
 }
 
 // 浏览器错误采集：在一切分包加载之前安装监听——chunk 加载失败本身就是重点采集对象。
 const cachedReleaseSha = import.meta.env.SCK_RELEASE_SHA || undefined;
-let activeRumTemplate = webRumRouteTemplate(loc.pathname);
+let activeRumTemplate = webRumRouteTemplate(window.location.pathname);
 rememberEntry(activeRumTemplate);
 document.documentElement.dataset.buildSha = cachedReleaseSha ?? "";
 if (runtime) void import("./lib/deferred-startup").then(({ initRumError, installUpdateNotice }) => {
   installUpdateNotice(cachedReleaseSha);
   initRumError({
-    endpoint: `${loc.origin}${RUM_ERROR_PATH}`,
+    endpoint: `${window.location.origin}${RUM_ERROR_PATH}`,
     get pathTemplate() { return activeRumTemplate; },
     lang: document.documentElement.lang?.startsWith("zh") ? "zh" : "en",
     releaseSha: () => cachedReleaseSha,
@@ -44,36 +47,29 @@ const root = target;
 /** 入口分包加载失败时先自愈坏缓存并重载；仍失败则给出可操作的提示，而不是白屏。 */
 function mounted() {
   window.dispatchEvent(new Event("ck:mounted"));
-  document.getElementById("boot")?.remove();
 }
 
 function chunkFailed(error: unknown) {
   // 首屏由 HTML 守护统一处理，避免 link 错误与 import 拒绝各触发一次恢复。
   const detail = error instanceof Error ? error.message.match(/https?:\/\/\S+?\.(?:js|css)\b/u)?.[0] : undefined;
   if (!window.dispatchEvent(new CustomEvent("ck:chunk-failed", { cancelable: true, detail }))) return;
-  const boot = document.getElementById("boot");
-  if (boot) {
-    // The normal inline guard above still owns the synchronous retry. This secondary path
-    // only applies when it could not run (for example when the document disallows inline JS).
-    document.documentElement.dataset.boot = "retry";
-    const show = () => {
-      document.documentElement.dataset.boot = "failed";
-      boot.querySelector(".failed button")?.addEventListener("click", () => loc.reload(), { once: true });
-    };
-    void import("./lib/chunk-recovery").then(({ recoverBrowserChunks }) => recoverBrowserChunks(error))
-      .then(reloading => { if (!reloading) show(); }, show);
-    return;
-  }
-
-  // Never auto-reload a mounted app with possibly unsaved data. The fallback view and activation
-  // are immediately usable even if old dynamic resources have disappeared.
-  const prompt = document.querySelector<HTMLTemplateElement>("#chunk-failure-prompt");
-  if (!prompt) return;
-  root.replaceChildren(prompt.content.cloneNode(true));
-  root.querySelector("button")?.addEventListener("click", () => {
-    const copy = prompt.content.querySelector<HTMLElement>(document.documentElement.lang.startsWith("en") ? ".en" : ".zh")?.dataset;
-    if (document.querySelector('[data-refresh-busy="true"]')) window.alert(copy?.busy);
-    else if (window.confirm(copy?.confirm)) loc.reload();
+  void recoverFromStaleChunks(error, browserChunkRecoveryEnv()).then((reloading) => {
+    if (reloading) return;
+    const box = document.createElement("div");
+    box.setAttribute("role", "alert");
+    box.style.cssText = "max-width:28rem;margin:20vh auto;padding:1.5rem;font:14px/1.6 system-ui,sans-serif;text-align:center";
+    const text = document.createElement("p");
+    const copy = currentLocale.current === "en" ? loadFailureEn : loadFailureZh;
+    text.textContent = copy.message;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = copy.reload;
+    // 已挂载时走更新提示栏的刷新确认（忙碌时等待、未保存内容先提醒），不直接重载。
+    button.onclick = () => document.getElementById("boot")
+      ? window.location.reload()
+      : document.querySelector<HTMLButtonElement>(".runtime-update button")?.click();
+    box.append(text, button);
+    root.replaceChildren(box);
   });
 }
 
@@ -81,7 +77,7 @@ function mountLogin(attempt?: Promise<boolean>) {
   // RUM：登录前首屏性能采集（隐私约束与采样见 shared/rum-client；后续可扩到登录后）。
   void import("@surreal-ck/shared/rum-client").then(({ initRum }) => {
     initRum({
-      endpoint: `${loc.origin}${RUM_PATH}`,
+      endpoint: `${window.location.origin}${RUM_PATH}`,
       pathTemplate: "/auth/login",
       lang: document.documentElement.lang?.startsWith("zh") ? "zh" : "en",
     });
@@ -91,7 +87,7 @@ function mountLogin(attempt?: Promise<boolean>) {
 
 function mountCallback() {
   // 顶层回调不等待选择器的脚本和样式。嵌入页仍在挂载后判断是否由父页换票。
-  const href = loc.href;
+  const href = window.location.href;
   const exchange = window.self === window.top
     ? import("./lib/auth").then(({ handleCallback }) => handleCallback(href))
     : undefined;
@@ -125,21 +121,21 @@ function mountCallback() {
       props: {
         exchange,
         onprepare(path: string) {
-          activeRumTemplate = webRumRouteTemplate(new URL(path, loc.origin).pathname);
+          activeRumTemplate = webRumRouteTemplate(new URL(path, window.location.origin).pathname);
           // 根路径可能只展示选择器，等用户选库再与选库请求并行加载 App。
           if (path !== "/") void preload();
         },
         onselect() { void preload(); },
         onready(initialStartup: InitialStartup, current: () => boolean, stale: () => void) {
           if (!current()) { stale(); return; }
-          const route = parseRoute(loc.pathname);
+          const route = parseRoute(window.location.pathname);
           // 选库通过后即可加载首页静态代码。连接、业务读取仍由 App 消费本次交接后启动。
           const workspaceScreen = route.kind === "home" || route.kind === "workspace"
             ? import("./screens/WorkspaceScreen.svelte") : undefined;
           void workspaceScreen?.catch(() => {});
           void preload().then(async ({ default: App }) => {
             if (!current()) { stale(); return; }
-            activeRumTemplate = webRumRouteTemplate(loc.pathname);
+            activeRumTemplate = webRumRouteTemplate(window.location.pathname);
             await unmount(callback);
             mount(App, { target: root, props: { initialStartup, workspaceScreen } });
             mounted();
@@ -155,11 +151,11 @@ function mountApp(initialWorkspaces?: InitialWorkspaces) {
 }
 
 async function mountDefaultRoute() {
-  const pathname = loc.pathname;
+  const pathname = window.location.pathname;
   if (pathname === "/auth/login" || pathname === "/auth/callback") {
     // 登录前界面按浏览器语言/显式 lang 参数解析（此前只有会议公开路径解析，
     // 英文浏览器首访会被带进中文 IdP 登录页）。登录后的语言偏好逻辑不受影响。
-    setPageLocale(resolvePublicLocale(loc.search, navigator.languages, document.cookie));
+    setPageLocale(resolvePublicLocale(window.location.search, navigator.languages, document.cookie));
   }
   if (pathname === "/auth/login") {
     mountLogin();
@@ -180,8 +176,8 @@ async function mountDefaultRoute() {
   }
   const { isAuthenticated, freshSessionToken, hasBooks, beginHomeLogin } = await import("./lib/auth");
   if (!isPublicRoute(route) && !isAuthenticated()) {
-    const returnTo = `${loc.pathname}${loc.search}${loc.hash}`;
-    history.replaceState(null, "", `/auth/login?returnTo=${encodeURIComponent(returnTo)}`);
+    const returnTo = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    window.history.replaceState(null, "", `/auth/login?returnTo=${encodeURIComponent(returnTo)}`);
     const attempt = returnTo === "/" && window.self === window.top
       ? beginHomeLogin()
       : undefined;
@@ -201,7 +197,7 @@ async function mountDefaultRoute() {
   mountApp();
 }
 
-const { pathname, search } = loc;
+const { pathname, search } = window.location;
 if (pathname === "/meeting/roster" || pathname === "/meeting/guest") {
   setPageLocale(resolvePublicLocale(search, navigator.languages, document.cookie));
 }
@@ -209,19 +205,19 @@ if (pathname === "/meeting/roster" || pathname === "/meeting/guest") {
 if (!runtime) {
   showWebConfigurationError(root);
 } else if (pathname === "/meeting/roster") {
-  const hash = loc.hash;
-  if (hash) history.replaceState(null, "", pathname + search);
+  const invitation = parseRosterInvitation(window.location.hash);
+  if (window.location.hash) window.history.replaceState(null, "", window.location.pathname + window.location.search);
   // 在同一标签页重新打开邀请只会改变片段，需要重新读取新凭证。
   window.addEventListener("hashchange", () => {
-    if (loc.hash) loc.reload();
+    if (window.location.hash) window.location.reload();
   });
-  void import("./features/meeting/RosterMeetingScreen.svelte").then(({ default: RosterMeetingScreen, parseRosterInvitation }) =>
-    mount(RosterMeetingScreen, { target: root, props: parseRosterInvitation(hash) })).then(mounted, chunkFailed);
+  void import("./features/meeting/RosterMeetingScreen.svelte").then(({ default: RosterMeetingScreen }) =>
+    mount(RosterMeetingScreen, { target, props: invitation })).then(mounted, chunkFailed);
 } else if (pathname === "/meeting/guest") {
-  const token = loc.hash.slice(1);
-  history.replaceState(null, "", pathname + search);
+  const token = window.location.hash.slice(1);
+  window.history.replaceState(null, "", pathname + search);
   void import("./features/meeting/GuestMeetingScreen.svelte").then(({ default: GuestMeetingScreen }) =>
-    mount(GuestMeetingScreen, { target: root, props: { token } })).then(mounted, chunkFailed);
+    mount(GuestMeetingScreen, { target, props: { token } })).then(mounted, chunkFailed);
 } else {
   void mountDefaultRoute().catch(chunkFailed);
 }

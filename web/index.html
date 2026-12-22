@@ -83,7 +83,7 @@
       #boot, #boot > * { display: none }
       [data-boot] #boot { display: block; position: fixed; inset: 30% 1rem auto; text-align: center; font: 16px/1.6 system-ui, sans-serif }
       [data-boot="loading"] #boot .loading, [data-boot="slow"] #boot .slow, [data-boot="retry"] #boot .retry, [data-boot="failed"] #boot .failed { display: block }
-      html:lang(en) #boot .zh, html:lang(en) .chunk-failure-prompt .zh, html:lang(zh) .chunk-failure-prompt .en { display: none }
+      html:lang(en) #boot .zh { display: none }
       #boot button { padding: .6rem 1.2rem; border: 0; border-radius: .5rem; background: #226748; color: white; font: inherit; cursor: pointer }
     </style>
     <meta name="theme-color" content="#161513" />
@@ -101,12 +101,6 @@
         <p><a href="https://status.maplayer.top/" target="_blank" rel="noopener noreferrer"><span class="zh">查看服务状态 / </span>Service status</a></p>
       </div>
     </div>
-    <template id="chunk-failure-prompt">
-      <div class="chunk-failure-prompt" role="alert" style="max-width:28rem;margin:20vh auto;padding:1.5rem;font:14px/1.6 system-ui,sans-serif;text-align:center">
-        <p><span class="zh" data-busy="正在导入或保存，请完成后再刷新。" data-confirm="请确认已保存所有修改。刷新会丢失未保存的内容，确定刷新吗？">页面资源加载失败，可能是网络不稳定或系统刚刚更新。</span><span class="en" data-busy="Wait for the import or save to finish." data-confirm="Have you saved your changes? Reloading will discard unsaved changes.">This page couldn’t load. Check your connection and reload.</span></p>
-        <button type="button"><span class="zh">重新加载</span><span class="en">Reload</span></button>
-      </div>
-    </template>
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

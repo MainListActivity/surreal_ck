@@ -21,6 +21,7 @@ test("public configuration is explicit, normalizes nothing silently, and uses th
   expect(() => validateWebRuntimeConfig({ ...candidate, oidc: { ...candidate.oidc, clientId: "fixture\u001fcontrol" } }, valid)).toThrow("Invalid public");
   expect(() => validateWebRuntimeConfig({ ...candidate, oidc: { ...candidate.oidc, clientSecret: "test-placeholder" } }, valid)).toThrow("Invalid public");
   expect(() => validateWebRuntimeConfig({ ...candidate, hosted: { appOrigin: app } }, valid)).toThrow("Invalid public");
+  expect(() => validateWebRuntimeConfig({ ...candidate, meetingStreamOrigin: "ws://media.example.test" }, valid)).toThrow("Invalid public");
 });
 
 test("HTML renderer only replaces exactly one neutral data marker; user values remain inert and round trip", () => {

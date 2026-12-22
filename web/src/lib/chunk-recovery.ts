@@ -52,8 +52,3 @@ export function browserChunkRecoveryEnv(): ChunkRecoveryEnv {
       && !document.querySelector('[data-refresh-busy="true"], [data-unsaved="true"]'),
   };
 }
-
-/** Only the pre-mount fallback needs to warm/reload chunks if the inline guard was unavailable. */
-export function recoverBrowserChunks(error: unknown): Promise<boolean> {
-  return recoverFromStaleChunks(error, browserChunkRecoveryEnv());
-}

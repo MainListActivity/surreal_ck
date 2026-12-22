@@ -20,3 +20,19 @@ test("boot only reads one non-executing script element and has no fallback for i
   ]) expect(readWebRuntimeConfig(doc(elements), app)).toBeUndefined();
   expect(readWebRuntimeConfig(doc([source]), "https://other.example.test")).toBeUndefined();
 });
+
+
+test("browser requires a recognized version and usable addresses without running the install schema", () => {
+  const read = (value: unknown, origin = app) => readWebRuntimeConfig(doc([{ ...source, textContent: JSON.stringify(value) }]), origin);
+  for (const invalid of [
+    { ...config, schemaVersion: 2 },
+    { ...config, apiBaseUrl: "//other.example.test" },
+    { ...config, surrealUrl: "ws://app.example.test/rpc" },
+    { ...config, oidc: { ...config.oidc, issuer: "http://idp.example.test" } },
+    { ...config, oidc: { ...config.oidc, redirectUri: app + "/not-the-callback" } },
+  ]) expect(read(invalid)).toBeUndefined();
+  const local = "http://127.0.0.1:18817";
+  const fixture = { ...config, apiBaseUrl: "/same-origin", surrealUrl: "ws://127.0.0.1:18818/rpc",
+    oidc: { ...config.oidc, issuer: local + "/idp", redirectUri: local + "/auth/callback" } };
+  expect(read(fixture, local)).toEqual(fixture);
+});

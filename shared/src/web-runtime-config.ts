@@ -51,20 +51,18 @@ const loopback = /^(localhost|127\.0\.0\.1|\[::1\])$/u;
 function parseURL(value: string): URL {
   try { return new URL(value); } catch { fail(); }
 }
-function url(raw: unknown, allowLocal: boolean, allowSocket = false): URL {
-  const value = string(raw);
+function url(value: string, protocols: readonly string[], allowLocal: boolean): URL {
   if (value.trim() !== value || value.includes("\\")) fail();
   const parsed = parseURL(value);
-  const { protocol } = parsed;
-  const validProtocol = protocol === "https:" || (allowSocket && protocol === "wss:")
-    || (allowLocal && loopback.test(parsed.hostname) && (protocol === "http:" || (allowSocket && protocol === "ws:")));
-  if (!validProtocol || parsed.username || parsed.password || parsed.search || parsed.hash) fail();
+  if (parsed.username || parsed.password || parsed.search || parsed.hash
+    || (!protocols.includes(parsed.protocol) && !(allowLocal && loopback.test(parsed.hostname)
+      && (parsed.protocol === "http:" || (protocols.includes("wss:") && parsed.protocol === "ws:"))))) fail();
   return parsed;
 }
 
-function origin(value: unknown, allowLocal: boolean, allowSocket = false): string {
+function origin(value: unknown, allowLocal: boolean, protocols = ["https:"]): string {
   const raw = string(value);
-  if (url(raw, allowLocal, allowSocket).origin !== raw.replace(/\/$/u, "")) fail();
+  if (url(raw, protocols, allowLocal).origin !== raw.replace(/\/$/u, "")) fail();
   return raw;
 }
 
@@ -72,7 +70,7 @@ function apiBase(value: unknown, allowLocal: boolean): string {
   // Preserve the existing URLs verbatim. Both empty and a relative prefix were previously supported.
   const raw = string(value, true);
   if (!raw || /^\/(?!\/)[^?#\\]*$/u.test(raw)) return raw;
-  url(raw, allowLocal);
+  url(raw, ["https:"], allowLocal);
   return raw;
 }
 
@@ -84,15 +82,15 @@ export function validateWebRuntimeConfig(input: unknown, opts: { pageOrigin?: st
   const page = opts.pageOrigin ? parseURL(opts.pageOrigin) : undefined;
   const allowLocal = opts.allowLocal === true || (page?.protocol === "http:" && loopback.test(page.hostname));
   const base = apiBase(config.apiBaseUrl, allowLocal);
-  url(config.surrealUrl, allowLocal, true);
+  url(string(config.surrealUrl), ["wss:", "https:"], allowLocal);
   const oidc = object(config.oidc, ["issuer", "clientId", "redirectUri", "audience"]);
-  url(oidc.issuer, allowLocal);
-  const callback = url(oidc.redirectUri, allowLocal);
+  url(string(oidc.issuer), ["https:"], allowLocal);
+  const callback = url(string(oidc.redirectUri), ["https:"], allowLocal);
   if (callback.pathname !== "/auth/callback" || (page && callback.origin !== page.origin)) fail();
   if (mode === "self-hosted" && page && base && new URL(base, page).origin !== page.origin) fail();
   string(oidc.clientId);
   string(oidc.audience);
-  if (config.meetingStreamOrigin !== undefined) origin(config.meetingStreamOrigin, allowLocal, true);
+  if (config.meetingStreamOrigin !== undefined) origin(config.meetingStreamOrigin, allowLocal, ["https:", "wss:"]);
   if (config.turnstileSiteKey !== undefined) string(config.turnstileSiteKey);
   if (config.hosted !== undefined) {
     if (mode !== "hosted") fail();
@@ -100,8 +98,8 @@ export function validateWebRuntimeConfig(input: unknown, opts: { pageOrigin?: st
     const interactive = object(hosted.interactiveOidc, ["issuer", "audience", "authorizeUrl"]);
     origin(hosted.appOrigin, false);
     origin(hosted.checkoutOrigin, false);
-    url(interactive.issuer, false);
-    url(interactive.authorizeUrl, false);
+    url(string(interactive.issuer), ["https:"], false);
+    url(string(interactive.authorizeUrl), ["https:"], false);
     string(interactive.audience);
     Object.freeze(interactive);
     Object.freeze(hosted);
