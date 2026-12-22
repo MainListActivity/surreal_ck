@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { createHmac, randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { Hono } from "hono";
 import { DateTime, RecordId, Surreal, Table, type SurrealSession } from "surrealdb";
 import { seedQuotaPlans } from "../db/quota-plan-seed";
@@ -322,29 +322,36 @@ localTest("工作区管理员没有该账单账户权限时只能查看；认领
   }
 });
 
-localTest("真实签发的本库结账回执可证明待付款归属；未知或冲突仍不发门户会话", async () => {
+localTest("历史旧结账回执仍可证明待付款归属；未知或冲突不发门户会话", async () => {
   const workspace = await addWorkspace("portalretry");
   await addWorkspace("portalretryother");
   const fixtureCustomer = `ctm_${"b".repeat(26)}`;
   const fixtureSub = `sub_${"b".repeat(26)}`;
   const getSystem = () => getDb("_system");
-  const checkout = createPaddleCheckoutService({
-    environment: "sandbox", enabled: true, getDb: getSystem, resolveCustomer: async () => fixtureCustomer,
-  });
   const user = { subject: "owner", email: "owner@example.test", raw: { email_verified: true }, rawToken: "fixture" };
-  async function issue(slug: string) {
-    const { checkoutUrl } = await checkout.issue(slug, user);
-    const token = new URLSearchParams(new URL(checkoutUrl).hash.slice(1)).get("workspace_checkout");
-    if (!token) throw new Error("missing fixture checkout receipt");
+  const system = await getSystem();
+  async function legacyReceipt(slug: string, subject = user.subject) {
+    const token = randomBytes(32).toString("base64url");
+    await system.query(`
+      LET $workspace = SELECT VALUE id FROM ONLY workspace WHERE slug = $slug LIMIT 1;
+      LET $account = SELECT VALUE id FROM ONLY billing_account WHERE account_key = "personal:" + $subject LIMIT 1;
+      CREATE ONLY $id SET workspace = $workspace, billing_account = $account, subject = $subject,
+        customer_id = $customer, environment = "sandbox", issued_at = time::now(), expires_at = time::now() + 30m;
+    `, { id: paddleCheckoutClaimId(token), slug, subject, customer: fixtureCustomer }).collect();
     return token;
   }
-  const legitimate = await issue("portalretry");
-  const other = await issue("portalretryother");
-  const { checkoutUrl: otherAccountUrl } = await checkout.issue("portalretry", {
-    ...user, subject: "admin", email: "admin@example.test",
-  });
-  const otherAccount = new URLSearchParams(new URL(otherAccountUrl).hash.slice(1)).get("workspace_checkout");
-  if (!otherAccount) throw new Error("missing fixture checkout receipt");
+  await system.query(`
+    FOR $subject IN ["owner", "admin"] {
+      LET $account = (INSERT INTO billing_account {
+        account_key: "personal:" + $subject, name: $subject, kind: "personal", status: "active",
+      } ON DUPLICATE KEY UPDATE account_key = account_key RETURN AFTER)[0];
+      INSERT INTO billing_account_member { billing_account: $account.id, subject: $subject, role: "owner", status: "active" }
+        ON DUPLICATE KEY UPDATE role = role RETURN NONE;
+    };
+  `).collect();
+  const legitimate = await legacyReceipt("portalretry");
+  const other = await legacyReceipt("portalretryother");
+  const otherAccount = await legacyReceipt("portalretry", "admin");
   const secret = "fixture-portal-scope";
   const intake = createPaddleWebhookRoutes({ environment: "sandbox", secret, persist: createPaddleEventInbox(getSystem) });
   const worker = new PaddleEventWorker({ getDb: getSystem });
@@ -427,6 +434,85 @@ localTest("真实签发的本库结账回执可证明待付款归属；未知或
   expect((await portal()).status).toBe(403);
   expect(portalCalls).toBe(1);
 });
+
+localTest("门户只接受同工作区准确绑定的固定交易证据；已独立取消的原交易不会误挡", async () => {
+  const db = await getDb("_system");
+  const workspace = await addWorkspace("portal_fixed");
+  await addWorkspace("portal_fixed_elsewhere");
+  const customer = "ctm_" + "d".repeat(26);
+  const price = "pri_" + "d".repeat(26);
+  const providerTransactions = new Map<string, string>();
+  const checkout = createPaddleCheckoutService({
+    environment: "sandbox", enabled: true, getDb: () => getDb("_system"), resolveCustomer: async () => customer,
+    provider: {
+      create: async ({ intent, customer, price, seats }) => {
+        const id = "txn_" + randomUUID().replaceAll("-", "").slice(0, 26);
+        providerTransactions.set(id, intent);
+        return { id, origin: "api", status: "draft", collection_mode: "automatic", customer_id: customer,
+          custom_data: { workspace_checkout_intent: intent }, items: [{ price: { id: price }, quantity: seats }],
+          subscription_id: null, payments: [] };
+      },
+      find: async () => [], get: async () => undefined, cancel: async () => { throw new Error("unexpected fixture call"); },
+    },
+  });
+  await db.query(`
+    CREATE ONLY type::record("paddle_hosted_product_price", ["sandbox", $price]) SET
+      price_code = "team_usd_annual", product_revision = product_plan_revision:hosted_team_v1;
+  `, { price }).collect();
+  const user = { subject: "owner", email: "owner@example.test", raw: { email_verified: true }, rawToken: "fixture" };
+  const selected = { planCode: "team_usd_annual", seats: 3 };
+  const { transactionId: owned } = await checkout.issue("portal_fixed", user, selected);
+  const { transactionId: foreign } = await checkout.issue("portal_fixed_elsewhere", user, selected);
+  const fixtureSub = "sub_" + "d".repeat(26);
+  await deliver("evt_portal_fixed_sub", "subscription.updated", { ...subscription, id: fixtureSub, customer_id: customer });
+  const [account] = await db.query<[RecordId]>(
+    "SELECT VALUE id FROM ONLY billing_account WHERE account_key = 'personal:owner' LIMIT 1;",
+  ).collect();
+  await db.update(new RecordId("billing_subscription", ["sandbox", fixtureSub])).merge({
+    quota_claim: { workspace, billing_account: account, customer_id: customer, claimed_by_subject: "owner", claimed_at: DateTime.now() },
+  });
+  const secret = "fixture-fixed-portal-auth";
+  const getSystem = () => getDb("_system");
+  const intake = createPaddleWebhookRoutes({ environment: "sandbox", secret, persist: createPaddleEventInbox(getSystem) });
+  const worker = new PaddleEventWorker({ getDb: getSystem });
+  const notify = async (id: string, status: "ready" | "canceled", intent = providerTransactions.get(id)) => {
+    const event = { event_id: `evt_portal_fixed_${randomUUID()}`, event_type: "transaction.updated",
+      occurred_at: new Date().toISOString(), notification_id: `ntf_${randomUUID()}`, data: {
+        ...transaction(id, null), customer_id: customer, status, origin: "api", collection_mode: "automatic",
+        custom_data: { workspace_checkout_intent: intent },
+      } };
+    const body = JSON.stringify(event);
+    const ts = Math.floor(Date.now() / 1000);
+    const digest = createHmac("sha256", secret).update(`${ts}:${body}`).digest("hex");
+    expect((await intake.request(PADDLE_WEBHOOK_PATH, {
+      method: "POST", body, headers: { "Paddle-Signature": `ts=${ts};h1=${digest}` },
+    })).status).toBe(200);
+    expect(await worker.runOnce()).toBe("processed");
+  };
+  let calls = 0;
+  const fixtureApp = new Hono<AppBindings>().onError(handleError).route("/", createWorkspaceBillingRoutes({
+    getDb, config: { PADDLE_ENVIRONMENT: "sandbox", PADDLE_API_KEY: apiKey },
+    requireUser: () => async (c, next) => { c.set("user", user); await next(); },
+    fetcher: async () => {
+      calls += 1;
+      return Response.json({ data: { customer_id: customer,
+        urls: { general: { overview: "https://sandbox-customer-portal.paddle.com/cpl_fixture?token=fixture" } } } }, { status: 201 });
+    },
+  }));
+  const portal = () => fixtureApp.request("/api/workspaces/portal_fixed/billing/portal-session", { method: "POST" });
+  await notify(owned, "ready");
+  expect((await portal()).status).toBe(200);
+  expect(calls).toBe(1);
+  await notify(foreign, "ready", providerTransactions.get(owned));
+  expect((await portal()).status).toBe(403);
+  expect(calls).toBe(1);
+  await db.delete(new RecordId("billing_transaction", ["sandbox", foreign]));
+  await notify(owned, "canceled");
+  expect((await portal()).status).toBe(403); // A notification alone does not clear an uncertain cancellation.
+  await db.query('UPDATE paddle_checkout_attempt SET state = "canceled" WHERE transaction_id = $id;', { id: owned }).collect();
+  expect((await portal()).status).toBe(200);
+  expect(calls).toBe(2);
+}, 15_000);
 
 localTest("同一客户的其他订阅付款及同时间冲突不得出现在交易列表，门户拒绝跨归属", async () => {
   const another = await addWorkspace("another");

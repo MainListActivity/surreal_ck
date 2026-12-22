@@ -168,13 +168,15 @@ describe("_system native quota control-plane schema", () => {
       99, // 沙盒即时扣款后台核对和告警认领收据。
       100, // 试用到期只读。
       101, // 付款事件按订阅和关联交易隔离领取。
+      102, // 工作区固定结账交易及并存订阅告警。
+      103, // 付款返回后单笔主动补录的耐久请求。
     ];
     expect(versions).toEqual(expected);
   });
 
   test("every quota control-plane table is root-only", async () => {
     const sql = await Promise.all(
-      [4, 5, 6, 11, 13, 46, 47, 88, 89, 91, 92, 93, 101].map(async (version) => {
+      [4, 5, 6, 11, 13, 46, 47, 88, 89, 91, 92, 93, 101, 102].map(async (version) => {
         const entries = await readdir(migrationsDirectoryUrl);
         const name = entries.find((entry) => entry.startsWith(`${String(version).padStart(3, "0")}-`));
         if (!name) throw new Error(`missing migration ${version}`);
@@ -182,7 +184,8 @@ describe("_system native quota control-plane schema", () => {
       }),
     ).then((parts) => parts.join("\n"));
 
-    for (const table of [...quotaTables, "test_subject_purge_audit", "billing_event_state", "test_kit_expiry_day", "workspace_selection_receipt", "workspace_selection_membership_epoch", "provisioning_write_gate"] as const) {
+    for (const table of [...quotaTables, "test_subject_purge_audit", "billing_event_state", "test_kit_expiry_day", "workspace_selection_receipt", "workspace_selection_membership_epoch", "provisioning_write_gate",
+      "paddle_checkout_slot", "paddle_checkout_attempt", "paddle_duplicate_subscription_alert"] as const) {
       expect(tableDefinition(sql, table)).toMatch(/\bPERMISSIONS\s+NONE\b/u);
     }
   });

@@ -301,8 +301,12 @@
       {#if connection === "closed"}
         <button type="button" onclick={() => void logout()}>{shellCopy.signInAgain}</button>
       {:else if connection === "open" && status === "lapsed"}
-        <a href={shellLanguage === "zh" ? "https://www.maplayer.top/zh/pricing/" : "https://www.maplayer.top/pricing/"}
-          target="_blank" rel="noopener noreferrer">{messages.upgradeOrRenew}</a>
+        {@const scope = getCurrentWorkspace()}
+        {#if scope?.slug && scope.role === "admin"}
+          <a href={workspacePath(scope.slug, "billing")}>{messages.upgradeOrRenew}</a>
+        {:else}
+          <span>{$billingCatalog.messages.contactWorkspaceAdmin}</span>
+        {/if}
       {:else if connection === "open" && status === "unverified"}
         <button type="button" onclick={retryWorkspaceWriteStatus}>{messages.retryWriteStatus}</button>
       {/if}

@@ -6,6 +6,8 @@ import { env } from "./env";
 import { startPaddleBillingCountryBackfill } from "./billing/paddle-billing-country";
 import { startSandboxChargeAuditLoop } from "./billing/paddle-sandbox-charge-audit";
 import { startPaddleChargebackAlertLoop } from "./billing/paddle-chargeback";
+import { startPaddleCheckoutRecoveryLoop } from "./billing/paddle-checkout-recovery";
+import { startPaddleCheckoutReturnProbeLoop } from "./billing/paddle-checkout-return-probe";
 import { startPaddleReconciliationLoop } from "./billing/paddle-reconciliation";
 import { startPaddlePeriodEndChangeLoop } from "./billing/paddle-period-end-change";
 import { startPaddleLicenseReminders } from "./delivery/license-reminders";
@@ -195,6 +197,8 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       environment: env.PADDLE_ENVIRONMENT,
       apiKey: env.PADDLE_API_KEY,
       webhookSecret: env.PADDLE_WEBHOOK_SECRET,
+      recoveryWebhookUrl: env.PADDLE_FIRST_PAYMENT_RECOVERY_WEBHOOK_URL,
+      liveAutoProvision: env.PADDLE_LIVE_AUTO_PROVISION,
     }));
   const startPaddleBillingCountry = deps.startPaddleBillingCountry ?? (() => envName === "test" ? undefined
     : startPaddleBillingCountryBackfill({ environment: env.PADDLE_ENVIRONMENT, apiKey: env.PADDLE_API_KEY }));
@@ -503,6 +507,8 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   const legalRetention = envName !== "test" && !selfHosted && backgroundWorkers ? startLegalRetention() : undefined;
   const licenseReminders = envName !== "test" && !selfHosted && backgroundWorkers ? startPaddleLicenseReminders() : undefined;
   const chargebackAlerts = envName !== "test" && !selfHosted && backgroundWorkers ? startPaddleChargebackAlertLoop() : undefined;
+  const checkoutRecovery = envName !== "test" && !selfHosted && backgroundWorkers ? startPaddleCheckoutRecoveryLoop() : undefined;
+  const checkoutReturnProbe = envName !== "test" && !selfHosted && backgroundWorkers ? startPaddleCheckoutReturnProbeLoop() : undefined;
   const sandboxChargeAudit = envName !== "test" && !selfHosted && backgroundWorkers
     ? startSandboxChargeAuditLoop({ environment: env.PADDLE_ENVIRONMENT, apiKey: env.PADDLE_API_KEY })
     : undefined;
@@ -553,6 +559,8 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       paddleBillingCountry?.stop();
       paddlePeriodEndChange?.stop();
       chargebackAlerts?.stop();
+      checkoutRecovery?.stop();
+      checkoutReturnProbe?.stop();
       await sandboxChargeAudit?.stop();
       stage("license");
       await licenseReminders?.stop();

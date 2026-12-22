@@ -469,6 +469,20 @@ jobs:
           # 执行债权台账检索和追问的真实数据库回归。
           echo "RUN_LOCAL_SURREALDB_ROW_ANALYSIS_TOOLS_TESTS=1" >> "$GITHUB_ENV"
 
+      - name: Verify previous checkout backend against installed migration 102
+        run: |
+          set -euo pipefail
+          # The parent that supplied checkout before the cutover. Use its actual routes and schema loader.
+          old_backend=cc84a8c2702ef6729e10d0d42d470ea7c301d2eb
+          git merge-base --is-ancestor "$old_backend" HEAD
+          legacy="$RUNNER_TEMP/paddle-checkout-before-102"
+          git worktree add --detach "$legacy" "$old_backend"
+          trap 'git worktree remove --force "$legacy"' EXIT
+          pnpm --dir "$legacy" install --prefer-offline --frozen-lockfile
+          PADDLE_LEGACY_CHECKOUT_BASE_DIR="$legacy" \
+            pnpm --filter @surreal-ck/server exec bun test \
+              ./src/billing/paddle-legacy-checkout-rollback.integration.test.ts --preload ./test/setup-env.ts
+
       - name: Check new migrations against seeded existing data on company fork
         run: |
           git fetch -q origin "${{ github.base_ref || 'main' }}" 2>/dev/null || true
@@ -539,6 +553,7 @@ jobs:
           pnpm --filter @surreal-ck/server exec bun test ./src/db/quota-plan-seed.integration.test.ts \
             ./src/db/workspace-read-only.integration.test.ts \
             ./src/db/meeting-notes.integration.test.ts ./src/billing/paddle-webhook.integration.test.ts ./src/billing/paddle-billing-country.integration.test.ts \
+            ./src/billing/paddle-single-workspace-checkout.integration.test.ts \
             ./src/billing/workspace-billing.integration.test.ts ./src/billing/paddle-subscription-change-scope.integration.test.ts \
             ./src/billing/paddle-period-end-change.integration.test.ts ./src/ops/legal-billing.integration.test.ts \
             ./src/delivery/delivery-order.integration.test.ts ./src/ai/delivery.integration.test.ts \

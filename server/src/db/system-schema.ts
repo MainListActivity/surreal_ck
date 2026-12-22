@@ -1,9 +1,14 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { NotFoundError } from "surrealdb";
 import { workspaceWriteStateProjectionSql } from "../workspaces/workspace-write-access";
 import { env } from "../env";
 import { getRootConnection } from "./root-connection";
+import {
+  applyPaddleCheckoutMigration, PADDLE_CHECKOUT_MIGRATION_NAME,
+  runPaddleCheckoutMigrationStep, type PaddleCheckoutMigrationStep,
+} from "./paddle-checkout-migration";
 
 export type SystemSchemaClient = {
   use(scope: { namespace: string; database: string }): Promise<unknown>;
@@ -14,6 +19,7 @@ export type EnsureSystemSchemaOptions = {
   migrationsDir?: string;
   namespace?: string;
   readinessOnly?: boolean;
+  onPaddleCheckoutMigrationStep?: (step: PaddleCheckoutMigrationStep) => void;
 };
 
 export type EnsureSystemSchemaResult = {
@@ -41,8 +47,11 @@ function readVersionResult(result: unknown): number {
 async function readCurrentVersion(db: SystemSchemaClient): Promise<number> {
   try {
     return readVersionResult(await db.query("SELECT version FROM _system_schema_version:current;"));
-  } catch {
-    return 0;
+  } catch (error) {
+    // The database reports the exact missing version table on first boot. A failed
+    // connection or another missing resource is not evidence of version zero.
+    if (error instanceof NotFoundError && error.tableName === "_system_schema_version") return 0;
+    throw error;
   }
 }
 
@@ -87,7 +96,9 @@ export async function ensureSystemSchema(
 
   for (const migration of pendingMigrations) {
     const sql = await readFile(migration.path, "utf8");
-    await db.query(sql);
+    const checkoutCutover = migration.name === PADDLE_CHECKOUT_MIGRATION_NAME;
+    if (checkoutCutover) await applyPaddleCheckoutMigration(db, sql, options.onPaddleCheckoutMigrationStep);
+    else await db.query(sql);
     if (migration.name === "100-trial-write-state.surql") {
       // Recompute each deadline inside its own transaction before checkpointing.
       const result = await db.query(`
@@ -102,10 +113,12 @@ export async function ensureSystemSchema(
         await db.query(`BEGIN; ${workspaceWriteStateProjectionSql("$workspace")} COMMIT;`, { workspace });
       }
     }
-    await db.query(
+    const checkpoint = () => db.query(
       "UPSERT _system_schema_version:current CONTENT { version: $version, applied_at: time::now() };",
       { version: migration.version },
     );
+    if (checkoutCutover) await runPaddleCheckoutMigrationStep("checkpoint-102", checkpoint, options.onPaddleCheckoutMigrationStep);
+    else await checkpoint();
     appliedVersions.push(migration.version);
     console.info("[system-schema] applied migration", { version: migration.version, name: migration.name });
   }

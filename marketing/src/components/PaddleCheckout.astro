@@ -3,6 +3,7 @@ import { checkoutOffers, isHostedCheckoutOffer, paddleCheckoutConfig, parsePrice
 import { legalVersions } from "../legal/operator";
 import { regionIds } from "../regions/region";
 
+const { fixedOnly = false } = Astro.props;
 const checkout = paddleCheckoutConfig(
   import.meta.env.PUBLIC_PADDLE_ENVIRONMENT,
   import.meta.env.PUBLIC_PADDLE_CLIENT_TOKEN,
@@ -10,6 +11,8 @@ const checkout = paddleCheckoutConfig(
 );
 const live = checkout?.environment === "production";
 const checkoutLabel = live ? "Checkout" : "Test checkout";
+const chinese = new URL(Astro.request.url).pathname.startsWith("/zh/");
+const legacyGrace = import.meta.env.PUBLIC_PADDLE_LEGACY_WORKSPACE_CHECKOUT === "on";
 const paymentLinkToken = checkout?.token;
 const prices = parsePriceMap(import.meta.env.PUBLIC_PADDLE_PRICE_MAP);
 const regions = regionIds.map((region) => ({
@@ -27,26 +30,34 @@ const showSandboxCheckout = !live && new URL(Astro.request.url).searchParams.get
 <a data-workspace-checkout-return hidden referrerpolicy="no-referrer"></a>
 
 <section data-paddle-payment-link={paymentLinkToken ?? ""} aria-labelledby="payment-link-title" hidden>
-  <h2 id="payment-link-title">Paddle 付款</h2>
-  {checkout?.environment === "sandbox" && <p>沙箱测试环境，付款不会扣款。</p>}
+  <h2 id="payment-link-title">{chinese ? "Paddle 付款" : "Paddle payment"}</h2>
+  {checkout?.environment === "sandbox" && <p>{chinese ? "沙箱测试环境，付款不会扣款。" : "Sandbox test environment. You will not be charged."}</p>}
   {paymentLinkToken && (
     <>
       <label class="consent">
         <input type="checkbox" />
-        <span>
-          我同意<a href="/legal/terms/">服务条款</a>（{legalVersions.terms.version}）、
-          <a href="/legal/privacy/">隐私政策</a>（{legalVersions.privacy.version}）和
-          <a href="/legal/refunds/">退款政策</a>（{legalVersions.refunds.version}）。
-        </span>
+        {chinese ? (
+          <span>
+            我同意服务条款（<a href="/legal/terms/" lang="en" hreflang="en">Terms of Service</a>）（{legalVersions.terms.version}）、
+            隐私政策（<a href="/legal/privacy/" lang="en" hreflang="en">Privacy Policy</a>）（{legalVersions.privacy.version}）和
+            退款政策（<a href="/legal/refunds/" lang="en" hreflang="en">Refund Policy</a>）（{legalVersions.refunds.version}）。
+          </span>
+        ) : (
+          <span>
+            I agree to the <a href="/legal/terms/">Terms of Service</a> ({legalVersions.terms.version}),
+            the <a href="/legal/privacy/">Privacy Policy</a> ({legalVersions.privacy.version}),
+            and the <a href="/legal/refunds/">Refund Policy</a> ({legalVersions.refunds.version}).
+          </span>
+        )}
       </label>
-      <button type="button" class="button button-secondary" disabled>打开付款页面</button>
+      <button type="button" class="button button-secondary" disabled>{chinese ? "打开付款页面" : "Open payment page"}</button>
     </>
   )}
   <p role="status" data-payment-link-status></p>
 </section>
 
-{checkout && hasCheckout && (
-  <section aria-labelledby="checkout-title" data-paddle-token={checkout.token} data-paddle-environment={checkout.environment} hidden={!showSandboxCheckout}>
+{!fixedOnly && checkout && hasCheckout && (
+  <section aria-labelledby="checkout-title" data-paddle-token={checkout.token} data-paddle-environment={checkout.environment} data-workspace-legacy-grace={legacyGrace ? "on" : undefined} hidden={!showSandboxCheckout}>
     <h2 id="checkout-title">{live ? "Workspace checkout" : "Try checkout"}</h2>
     {regions.map(({ region, offers }) => (
       <div class={`checkout-region checkout-${region}`}>
@@ -61,9 +72,9 @@ const showSandboxCheckout = !live && new URL(Astro.request.url).searchParams.get
                 and the <a href="/legal/refunds/">Refund Policy</a> ({legalVersions.refunds.version}).
               </span>
             </label>
-            <label data-workspace-quantity hidden>
+            {legacyGrace && <label data-workspace-quantity hidden>
               Seats (3–100) <input type="number" min="3" max="100" step="1" value="3" />
-            </label>
+            </label>}
             <ul class="checkout-offers">
               {offers.map(({ label, planCode, priceId }) => (
                 <li data-checkout-offer={planCode} data-hosted-offer={isHostedCheckoutOffer(planCode) ? "" : undefined}>

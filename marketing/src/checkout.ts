@@ -101,6 +101,26 @@ export function isHostedCheckoutOffer(planCode: string) {
   return /^(team|business)_(usd_(annual|monthly)|cny_annual_once)$/u.test(planCode);
 }
 
+export function readFixedCheckoutEntry(search: string, hash: string) {
+  const fragment = new URLSearchParams(hash.replace(/^#/u, ""));
+  // Old workspace links are never reinterpreted as public items-based checkout, even after reload.
+  if (fragment.has("workspace_checkout")) return { kind: "retired" } as const;
+  const params = new URLSearchParams(search);
+  const [slug, ...extraSlugs] = fragment.getAll("return_workspace");
+  const [reference, ...extraReferences] = fragment.getAll("workspace_checkout_ref");
+  const workspace = slug !== undefined || reference !== undefined;
+  if (!params.has("_ptxn") && !workspace) return { kind: "public" } as const;
+  const transactionId = readPaddlePaymentLink(search);
+  if (!transactionId || (workspace && (!slug || !reference || extraSlugs.length || extraReferences.length
+    || !safeCheckoutReturnContext(slug, reference)))) return { kind: "invalid" } as const;
+  const returnContext = slug && reference ? { slug, reference } : undefined;
+  return { kind: "transaction", transactionId, returnContext } as const;
+}
+
+export function canContinueLegacyWorkspaceCheckout(enabled: boolean, search: string, hash: string, now: number): boolean {
+  return enabled && !new URLSearchParams(search).has("_ptxn") && readWorkspaceCheckout(hash, now).kind === "workspace";
+}
+
 export function readWorkspaceCheckout(hash: string, now: number) {
   const params = new URLSearchParams(hash.replace(/^#/u, ""));
   const token = params.get("workspace_checkout");

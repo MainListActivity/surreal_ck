@@ -3,7 +3,8 @@ import { z } from "zod";
 import { getRootDatabaseSession } from "../db/root-connection";
 import { deliverCompanyOpsAlert, sendOpsAlert, type OpsAlert } from "../ops-alert/ops-alert";
 import { PADDLE_WEBHOOK_PATH } from "../routes/paddle-webhook";
-import { PaddleApiError, paddlePages, type PaddleConfig, type PaddleEnvironment, type PaddleFetcher } from "./paddle-api";
+import { missingFirstPaymentOrder, recoverFirstPaddlePayments, type RecoveryPosition } from "./paddle-first-payment-recovery";
+import { PaddleApiError, paddleHostedEnvironment, paddlePages, type PaddleConfig, type PaddleEnvironment, type PaddleFetcher } from "./paddle-api";
 
 const RECONCILE_INTERVAL_MS = 6 * 60 * 60_000;
 const LOOKBACK_MS = 7 * 24 * 60 * 60_000;
@@ -25,6 +26,7 @@ type ReconcileDeps = {
   onError?: (reason: ReconcileFailure) => void;
   failureAlert?: (alert: OpsAlert) => Promise<void>;
   alert?: (alert: OpsAlert) => Promise<void>;
+  getDb?: Parameters<typeof recoverFirstPaddlePayments>[7];
 };
 
 const stalePaidEntitlements = `
@@ -78,8 +80,8 @@ const notification = z.object({
   payload: z.object({
     event_id: id("evt"),
     occurred_at: z.iso.datetime({ offset: true }),
-  }),
-});
+  }).loose(),
+}).loose();
 
 export async function loadRecordedPaddleEventIds(
   environment: PaddleEnvironment,
@@ -99,54 +101,87 @@ function reportMissing(environment: PaddleEnvironment, event: MissingEvent) {
   console.error("[paddle-reconciliation] 本地缺少 Paddle 事件", { environment, ...event });
 }
 
-export async function reconcilePaddleNotifications(
+export async function reconcilePaddleNotifications(config: PaddleConfig, signal: AbortSignal, deps: ReconcileDeps = {}) {
+  return (await scanPaddleNotifications(config, signal, deps)).missing;
+}
+
+async function scanPaddleNotifications(
   config: PaddleConfig,
   signal: AbortSignal,
-  { fetcher = fetch, now = Date.now, loadRecorded = loadRecordedPaddleEventIds, onMissing = reportMissing }: ReconcileDeps = {},
+  { fetcher = fetch, now = Date.now, loadRecorded = loadRecordedPaddleEventIds, onMissing = reportMissing, getDb }: ReconcileDeps,
+  recoveryWebhookUrl?: string,
+  continueAfter?: RecoveryPosition,
 ) {
   const end = now();
   const start = end - LOOKBACK_MS;
   const cutoff = end - DELIVERY_GRACE_MS;
-  const destinations = new Set<string>();
+  const expected = recoveryWebhookUrl ? URL.parse(recoveryWebhookUrl) : undefined;
+  const destinations = new Map<string, z.infer<typeof setting>>();
   for await (const page of paddlePages(config, "/notification-settings", {}, setting, fetcher, signal)) {
     for (const entry of page) {
       if (entry.active && entry.type === "url" && entry.traffic_source !== "simulation"
           && URL.parse(entry.destination)?.pathname === PADDLE_WEBHOOK_PATH) {
-        destinations.add(entry.id);
+        destinations.set(entry.id, entry);
       }
     }
   }
-  const [destination] = destinations;
+  const [destination] = destinations.keys();
   if (!destination || destinations.size !== 1) {
     throw new PaddleApiError("未能唯一识别启用的 Paddle webhook 通知目标");
   }
 
+  const configured = destinations.get(destination);
+  const canRecover = Boolean(expected?.protocol === "https:" && expected.pathname === PADDLE_WEBHOOK_PATH
+    && !expected.username && !expected.password && !expected.search && !expected.hash
+    && configured?.traffic_source === "platform" && URL.parse(configured.destination)?.href === expected.href);
+  const firstOrders = new Map<string, number>();
+  const recoveryWindow = { from: start, through: cutoff, to: end };
   const seen = new Set<string>();
-  const missing: MissingEvent[] = [];
+  const missing = new Map<string, MissingEvent>();
+  const considerRecovery = (entry: z.infer<typeof notification>) => {
+    if (entry.origin === "event") {
+      // A replay has the same event_id but the original is the actionable manual reference.
+      missing.set(entry.payload.event_id, { event_id: entry.payload.event_id, notification_id: entry.id });
+    }
+    if (!canRecover) return;
+    const order = missingFirstPaymentOrder(entry, destination, recoveryWindow);
+    const occurred = Date.parse(entry.payload.occurred_at);
+    if (order) firstOrders.set(order, Math.min(occurred, firstOrders.get(order) ?? occurred));
+  };
   const filters = {
     notification_setting_id: destination,
     from: new Date(start).toISOString(),
     to: new Date(end).toISOString(),
   };
   for await (const page of paddlePages(config, "/notifications", filters, notification, fetcher, signal)) {
-    const candidates = new Map<string, string>();
-    for (const entry of page) {
+    const ids = [...new Set(page.filter(entry => {
       const occurred = Date.parse(entry.payload.occurred_at);
-      const eventId = entry.payload.event_id;
-      if (entry.notification_setting_id !== destination || occurred < start || occurred > cutoff || seen.has(eventId)) continue;
-      seen.add(eventId);
-      candidates.set(eventId, entry.id);
-    }
-    if (candidates.size === 0) continue;
-    const recorded = new Set(await loadRecorded(config.environment, [...candidates.keys()], signal));
+      return entry.notification_setting_id === destination && occurred >= start && occurred <= cutoff
+        && !seen.has(entry.payload.event_id);
+    }).map(entry => entry.payload.event_id))];
+    const recorded = new Set(ids.length ? await loadRecorded(config.environment, ids, signal) : []);
     signal.throwIfAborted();
-    for (const [event_id, notification_id] of candidates) {
-      if (recorded.has(event_id)) continue;
-      missing.push({ event_id, notification_id });
-      onMissing(config.environment, { event_id, notification_id });
+    for (const entry of page) {
+      const { event_id, occurred_at } = entry.payload;
+      const occurred = Date.parse(occurred_at);
+      if (entry.notification_setting_id !== destination || occurred < start || occurred > cutoff) continue;
+      if (!seen.has(event_id)) {
+        seen.add(event_id);
+        if (!recorded.has(event_id)) missing.set(event_id, { event_id, notification_id: entry.id });
+      }
+      if (missing.has(event_id)) considerRecovery(entry);
     }
   }
-  return missing;
+  const { recovered, failures, position } = canRecover && firstOrders.size
+    ? await recoverFirstPaddlePayments(config, destination, firstOrders, recoveryWindow, fetcher, signal,
+      new Set(missing.keys()), getDb, continueAfter)
+    : { recovered: new Set<string>(), failures: 0, position: undefined };
+  const unresolved = [...missing.values()].filter(event => !recovered.has(event.event_id));
+  for (const event of unresolved) onMissing(config.environment, event);
+  if (recovered.size > 0) {
+    console.info("[paddle-reconciliation] 首购原事件已进入付款队列", { environment: config.environment, count: recovered.size });
+  }
+  return { missing: unresolved, position, recoveryFailures: failures, recoveryScopeInvalid: Boolean(recoveryWebhookUrl && !canRecover) };
 }
 
 function missingEventsAlert(environment: PaddleEnvironment, missing: readonly MissingEvent[]): OpsAlert {
@@ -263,22 +298,40 @@ export async function runManualPaddleReconciliation(
 }
 
 export function startPaddleReconciliationLoop(
-  config: { environment?: PaddleEnvironment; apiKey?: string; webhookSecret?: string },
+  config: { environment?: PaddleEnvironment; apiKey?: string; webhookSecret?: string; recoveryWebhookUrl?: string; liveAutoProvision?: "on" | "off" },
   deps: ReconcileDeps = {},
 ) {
   const { environment, apiKey, webhookSecret } = config;
+  const recoveryWebhookUrl = paddleHostedEnvironment(environment, config.liveAutoProvision) ? config.recoveryWebhookUrl : undefined;
   if (!environment || !apiKey || !webhookSecret) return undefined;
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let recoveryPosition: RecoveryPosition | undefined;
   const scanNotifications = async () => {
     const budget = AbortSignal.timeout(120_000);
     try {
-      const missing = await reconcilePaddleNotifications(
+      const { missing, position, recoveryFailures, recoveryScopeInvalid } = await scanPaddleNotifications(
         { environment, apiKey },
         AbortSignal.any([controller.signal, budget]),
         deps,
+        recoveryWebhookUrl,
+        recoveryPosition,
       );
+      recoveryPosition = position;
+      if (controller.signal.aborted) return;
       if (missing.length > 0) void (deps.alert ?? sendOpsAlert)(missingEventsAlert(environment, missing));
+      if (recoveryFailures > 0 || recoveryScopeInvalid) {
+        try {
+          await (deps.failureAlert ?? deliverCompanyOpsAlert)({
+            key: "paddle-reconciliation:first-payment-recovery-failed:" + environment,
+            severity: environment === "production" ? "critical" : "warning",
+            title: "Paddle 首购漏通知自动补录未完成",
+            detail: { environment, count: recoveryFailures, reason: recoveryScopeInvalid ? "destination" : "read_or_store" },
+          });
+        } catch {
+          console.error("[paddle-reconciliation] 首购补录公司告警未送达", { environment });
+        }
+      }
     } catch (error) {
       if (!controller.signal.aborted) {
         const reason: ReconcileFailure = budget.aborted || (error instanceof Error && error.name === "TimeoutError")

@@ -28,6 +28,7 @@ const paddleReviewReasons: Record<PaddleLiveReviewReason, string> = {
   payment_mismatch: "首笔付款与订阅不一致",
   account_limit: "计费账户已达到 24 小时自动开通上限",
   product_mapping_missing: "价格缺少已发布的商用套餐映射",
+  duplicate_active_subscription: "当前工作区已有另一份有效订阅，需人工处理；未发放额外权益",
 };
 
 function options(labels: Record<string, string>): string {
@@ -432,7 +433,7 @@ function setupPaddle(root: HTMLElement, api: OpsApi) {
         ? `待复核${item.reviewReason ? `（${paddleReviewReasons[item.reviewReason]}）` : ""}` : "待认领";
       return `<tr><td><code>${escapeHtml(item.subscriptionId)}</code></td><td><code>${escapeHtml(item.customerId ?? "—")}</code></td>
       <td>${escapeHtml(item.planCode ?? "待核对")}</td><td>${escapeHtml(item.seatQuantity ?? "—")}</td>
-      <td>${escapeHtml(item.status)} · ${escapeHtml(state)}</td><td>${!item.purchaseKind && item.customerId && item.planCode ? `<button type="button" class="ghost" data-claim="${index}">认领</button>` : "资料待核对"}</td></tr>`;
+      <td>${escapeHtml(item.status)} · ${escapeHtml(state)}</td><td>${!item.purchaseKind && item.customerId && item.planCode && item.reviewReason !== "duplicate_active_subscription" ? `<button type="button" class="ghost" data-claim="${index}">认领</button>` : "资料待核对"}</td></tr>`;
     }).join("")) : "";
     if (subscription && !items.some((item) => item.subscriptionId === subscription?.subscriptionId)) {
       subscription = undefined;

@@ -12,6 +12,7 @@ import { MAX_V4_REVISION_KEY } from "../db/quota-plan-rules";
 import { env, type ServerEnv } from "../env";
 import { deliverCompanyOpsAlert, sendCompanyOpsAlert, sendOpsAlert } from "../ops-alert/ops-alert";
 import { dispatchPaddleChargebackAlerts, revokeChargebackEntitlements } from "./paddle-chargeback";
+import { dispatchDuplicateSubscriptionAlerts } from "./paddle-duplicate-subscription-alert";
 import { deliveryPaymentFacts, parseDeliveryPurchase } from "./paddle-delivery-payment";
 import { paddleHostedEnvironment, paddleTimestamp, type PaddleEnvironment } from "./paddle-api";
 import { paddleCheckoutClaimId } from "./paddle-checkout";
@@ -218,6 +219,19 @@ export function alertPaddleReview(review: PaddleReview, alert = sendOpsAlert) {
   });
 }
 const initialTransactionId = z.string().regex(/^txn_[a-z0-9]+$/u);
+const sandboxCheckoutPayment = z.object({
+  currency_code: z.string(),
+  items: z.tuple([z.object({ quantity: z.int(), price: z.object({
+    id: z.string(), custom_data: z.object({ plan_code: z.string() }),
+  }) })]),
+});
+const capturedPayment = z.object({ payments: z.array(z.object({
+  status: z.string(), captured_at: paddleTimestamp.nullish(),
+})) });
+function firstCapture(data: Record<string, unknown>) {
+  const payments = capturedPayment.safeParse(data).data?.payments ?? [];
+  return payments.find(payment => payment.status === "captured" && payment.captured_at)?.captured_at ?? undefined;
+}
 
 async function markPendingClaimAlert(
   db: Pick<SurrealSession, "query">,
@@ -265,12 +279,14 @@ export function createPaddleEventProcessor(
   {
     liveAutoProvision = env.PADDLE_LIVE_AUTO_PROVISION, alert = sendOpsAlert, alertPendingClaim = sendCompanyOpsAlert,
     alertAdjustment = sendCompanyOpsAlert, alertChargeback = deliverCompanyOpsAlert,
+    alertDuplicate = deliverCompanyOpsAlert,
   }: {
     liveAutoProvision?: ServerEnv["PADDLE_LIVE_AUTO_PROVISION"];
     alert?: typeof sendOpsAlert;
     alertPendingClaim?: typeof sendCompanyOpsAlert;
     alertAdjustment?: typeof sendCompanyOpsAlert;
     alertChargeback?: typeof deliverCompanyOpsAlert;
+    alertDuplicate?: typeof deliverCompanyOpsAlert;
   } = {},
 ) {
   return async (environment: PaddleEnvironment, paddleEvent: PaddleEvent, signal?: AbortSignal, checkoutClaimOverride?: RecordId, persistEvent = false) => {
@@ -296,31 +312,49 @@ export function createPaddleEventProcessor(
     const tokenId = checkoutClaimOverride ?? paddleCheckoutClaimId(data?.custom_data?.workspace_claim_token);
     const liveSubscription = live && projectsSubscription ? checkPaddleLivePrice(event.data, "subscription", tokenId !== undefined) : undefined;
     const liveBindingPrice = liveSubscription?.candidate ? checkPaddleLivePrice(event.data, "subscription", false, false) : undefined;
-    const initialId = live && event.event_type === "subscription.created" ? initialTransactionId.safeParse(event.data.transaction_id).data : undefined;
-    const liveCheckout = initialId ? new RecordId("paddle_live_subscription_payment", initialId) : undefined;
+    const initialId = projectsSubscription && event.event_type === "subscription.created"
+      ? initialTransactionId.safeParse(event.data.transaction_id).data : undefined;
+    const paymentLinkId = (id: string) => new RecordId("paddle_live_subscription_payment", live ? id : [environment, id]);
+    const liveCheckout = initialId ? paymentLinkId(initialId) : undefined;
     const completed = event.event_type === "transaction.completed" && data?.status === "completed";
     const liveCompleted = live && completed;
     const oneTime = event.data.subscription_id === null;
-    const livePayment = liveCompleted ? checkPaddleLivePrice(event.data, oneTime ? "annual_payment" : "recurring_payment", tokenId !== undefined) : undefined;
+    const apiIntent = completed && data?.origin === "api" && event.data.collection_mode === "automatic"
+      ? z.uuid().safeParse(data.custom_data?.workspace_checkout_intent).data : undefined;
+    const capturedAt = completed ? firstCapture(event.data) : undefined;
+    const livePayment = liveCompleted
+      ? checkPaddleLivePrice(event.data, oneTime ? "annual_payment" : "recurring_payment", tokenId !== undefined || apiIntent !== undefined)
+      : undefined;
+    const sandboxProof = hostedEnvironment === "sandbox" && completed && (tokenId || apiIntent)
+      ? sandboxCheckoutPayment.safeParse(event.data).data : undefined;
+    const sandboxPrice = sandboxProof?.items[0];
+    const proofPrice = livePayment?.price ?? (sandboxPrice && {
+      priceId: sandboxPrice.price.id, planCode: sandboxPrice.price.custom_data.plan_code,
+      quantity: sandboxPrice.quantity, currency: sandboxProof?.currency_code,
+    });
     const annual = hostedEnvironment ? hostedAnnualSnapshot(paddleEvent, livePayment?.candidate) : undefined;
     const paidSubscriptionId = hostedEnvironment && completed ? data?.subscription_id : undefined;
     const pendingClaimBilling = paidSubscriptionId
       ? new RecordId("billing_subscription", [environment, paidSubscriptionId])
       : projectsSubscription || annual ? stateId : undefined;
-    const liveProof = livePayment && {
+    const liveProof = (livePayment || sandboxProof) && {
       event_id: event.event_id,
-      occurred_at: event.occurred_at,
+      occurred_at: capturedAt ?? event.occurred_at,
       customer_id: data?.customer_id ?? undefined,
       subscription: data?.subscription_id ? new RecordId("billing_subscription", [environment, data.subscription_id]) : undefined,
-      claim_id: tokenId,
-      price_id: livePayment.price?.priceId,
-      plan_code: livePayment.price?.planCode,
-      seat_quantity: livePayment.price?.quantity,
-      currency: livePayment.price?.currency,
-      issue: livePayment.issue,
+      // An API-origin transaction cannot obtain an app checkout claim by echoing an old public token.
+      claim_id: data?.origin !== "api" ? tokenId : undefined,
+      origin: data?.origin ?? undefined,
+      price_id: proofPrice?.priceId,
+      plan_code: proofPrice?.planCode,
+      seat_quantity: proofPrice?.quantity,
+      currency: proofPrice?.currency,
+      issue: livePayment?.issue,
     };
     const livePaymentId = liveProof && data && !oneTime && (livePayment?.candidate || data.subscription_id)
-      ? new RecordId("paddle_live_subscription_payment", data.id) : undefined;
+      ? paymentLinkId(data.id) : undefined;
+    const ownedAttempt = apiIntent && capturedAt && proofPrice && !liveProof?.issue
+      ? new RecordId("paddle_checkout_attempt", apiIntent) : undefined;
     const subscription = projectsSubscription ? hostedSubscriptionSnapshot(event.data, planCode) : undefined;
     const snapshot = data && {
       [state?.kind === "transaction" ? "transaction_id" : "subscription_id"]: data.id,
@@ -382,7 +416,8 @@ export function createPaddleEventProcessor(
             IF $advanced != [] OR $linked {
               LET $source = type::record("quota_subscription", ["paddle", $environment, $snapshot.subscription_id]);
               LET $paidWindow = SELECT current_period_start, current_period_end FROM ONLY $source;
-              LET $review = fn::project_paddle_webhook_quota($stateId, $planRevision, $tokenId, NONE);
+              LET $review = fn::project_paddle_webhook_quota($stateId, $planRevision,
+                IF $liveCheckout = NONE { $tokenId } ELSE { NONE }, NONE);
               IF $snapshot.status = "past_due" AND $source.status = "past_due"
                 AND $paidWindow.current_period_start != NONE AND $paidWindow.current_period_end != NONE {
                 LET $graceUntil = $paidWindow.current_period_end + 3d;
@@ -400,16 +435,27 @@ export function createPaddleEventProcessor(
             };
           } ELSE IF $transaction {
             UPSERT $stateId MERGE object::extend($snapshot, $billing) WHERE occurred_at < $event.occurred_at RETURN NONE;
+            LET $attempt = IF $ownedAttempt != NONE {
+              SELECT * FROM ONLY $ownedAttempt WHERE environment = $environment AND customer = $liveProof.customer_id
+                AND transaction_id = $snapshot.transaction_id AND price = $liveProof.price_id
+                AND plan_code = $liveProof.plan_code AND seats = $liveProof.seat_quantity
+                AND state INSIDE ["open", "canceling", "paid"];
+            };
+            LET $proof = IF $attempt != NONE {
+              UPDATE ONLY $attempt.id SET state = "paid" RETURN NONE;
+              object::extend($liveProof, { claim_id: $attempt.claim });
+            } ELSE { $liveProof };
             IF $annual != NONE AND (SELECT VALUE latest_event_id FROM ONLY $stateId) = NONE {
               IF $live OR ($annual.seat_quantity != NONE AND $annual.hosted_customer_id != NONE) {
                 UPDATE $stateId MERGE $annual RETURN NONE;
-                fn::project_paddle_webhook_quota($stateId, $planRevision, $tokenId, $liveProof);
+                fn::project_paddle_webhook_quota($stateId, $planRevision,
+                  IF $proof.origin != "api" { $tokenId } ELSE { NONE }, $proof);
               } ELSE {
                 UPDATE $stateId SET hosted_candidate = true, quota_state = "pending_claim" RETURN NONE;
                 NONE;
               };
             } ELSE IF $livePaymentId != NONE AND $livePaymentId.evidence = NONE {
-              LET $linked = (UPSERT ONLY $livePaymentId SET evidence = $liveProof RETURN VALUE subscription);
+              LET $linked = (UPSERT ONLY $livePaymentId SET evidence = $proof RETURN VALUE subscription);
               IF $linked != NONE AND $linked.live_initial_payment = $livePaymentId AND $linked.quota_claim = NONE {
                 fn::project_paddle_webhook_quota($linked, $planRevision, NONE, NONE);
               };
@@ -550,7 +596,7 @@ export function createPaddleEventProcessor(
       hostedPayment: hostedEnvironment !== undefined && state?.kind === "transaction",
       inheritsCountry: state?.kind === "subscription", projectsSubscription,
       transaction: state?.kind === "transaction", annual, tokenId, licenseRenewal,
-      live, liveCheckout, liveProof, livePaymentId, persistEvent,
+      live, liveCheckout, liveProof, livePaymentId, ownedAttempt, persistEvent,
       planRevision: new RecordId("quota_plan_revision", MAX_V4_REVISION_KEY),
       ...deliveryPaymentFacts({ environment, eventType: event.event_type, data: event.data, billingCountry, customData: data?.custom_data }),
         }).signal(signal).collect();
@@ -570,7 +616,13 @@ export function createPaddleEventProcessor(
     const recovery = toStringRecordId(outcome?.recovery);
     if (recovery) await restoreHostedWorkspaceWrites(db, recovery, event.event_id, signal);
     const review = outcome?.review;
-    if (review) void alertPaddleReview(review, alert);
+    if (review?.reason === "duplicate_active_subscription") {
+      await dispatchDuplicateSubscriptionAlerts(db, alertDuplicate, { environment, subscriptionId: review.purchaseId }).catch((error) => {
+        console.warn("[paddle-duplicate-subscription] 无法立即投递，将由持久队列重试", {
+          errorType: error instanceof Error ? error.name : typeof error,
+        });
+      });
+    } else if (review) void alertPaddleReview(review, alert);
     for (const appliedAdjustment of outcome?.adjustments ?? []) {
       if (appliedAdjustment.action !== "refund" || appliedAdjustment.type !== "partial") continue;
       void alertAdjustment({
