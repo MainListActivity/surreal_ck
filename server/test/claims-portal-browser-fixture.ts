@@ -193,6 +193,25 @@ app.post("/__claims_fixture/reset", async (c) => {
   const { portalPath, tokenPlaintext } = current.link;
   return c.json({ portalPath, apiPath: `/api/claims-portal/${slug}/${tokenPlaintext}`, name: current.name, identityCode: current.identityCode });
 });
+app.post("/__claims_fixture/paper/:stage", async c => {
+  if (!current) return c.notFound();
+  const { service, roster, identityCode, name } = current;
+  const rosterId = String(roster);
+  const actor = "fixture-admin";
+  const paper = (body: Record<string, unknown>) => service.paper(workspaceDb, actor, "Manager", { ...body, rosterId });
+  await paper({ action: "begin", received: "2024-02-01", zone: "Asia/Shanghai", source: "邮寄",
+    creditor: name, identity: identityCode, items: [{ title: "Paper", nature: "ordinary", principal: 33 }] });
+  if (c.req.param("stage") === "submitted") {
+    const info = await paper({ action: "read" });
+    if (!("draft" in info) || !info.draft) throw Error("paper fixture draft missing");
+    const id = info.draft.id;
+    const bytes = new TextEncoder().encode("synthetic");
+    const file = await service.uploadBytes({ workspaceDb, rosterId, paper: { actor, submission: id },
+      fileName:"paper.txt", contentType:"text/plain", attachmentType:"other", bytes, byteSize:bytes.length });
+    await paper({ action:"submit", id, files:[file.id] });
+  }
+  return c.body(null, 204);
+});
 app.post("/__claims_fixture/supplement", async (c) => {
   if (!current) return c.notFound();
   const [submission] = await db.query<[RecordId<"claim_submission"> | undefined]>(
