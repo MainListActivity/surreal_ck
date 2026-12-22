@@ -122,3 +122,18 @@ test("付款完成提示按页面语言说明开通状态，且不诱导重复�
     "付款已完成，正在开通，通常很快完成。请回工作区设置查看开通状态。过一段时间仍未开通，请联系支持。不要重复付款。",
   );
 });
+
+test("completed workspace checkout offers a fixed application return with a candidate ID, never its token", async () => {
+  const { workspaceCheckoutReturnUrl } = await import("../src/checkout");
+  const transaction = "txn_" + "a".repeat(26);
+  const reference = "b".repeat(64);
+  const result = new URL(workspaceCheckoutReturnUrl("qa-checkout", reference, transaction)!);
+  expect(result.origin).toBe("https://l.maplayer.top");
+  expect(result.pathname).toBe("/w/qa-checkout/billing");
+  expect(result.search).toBe("");
+  expect([...new URLSearchParams(result.hash.slice(1))]).toEqual([
+    ["checkout_transaction", transaction], ["checkout_reference", reference],
+  ]);
+  expect(workspaceCheckoutReturnUrl("//example.org", reference, transaction)).toBeUndefined();
+  expect(workspaceCheckoutReturnUrl("qa-checkout", reference, "anything")).toBeUndefined();
+});

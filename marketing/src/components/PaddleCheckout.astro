@@ -24,6 +24,7 @@ const showSandboxCheckout = !live && new URL(Astro.request.url).searchParams.get
 ---
 
 <p role="status" data-workspace-checkout-status hidden></p>
+<a data-workspace-checkout-return hidden referrerpolicy="no-referrer"></a>
 
 <section data-paddle-payment-link={paymentLinkToken ?? ""} aria-labelledby="payment-link-title" hidden>
   <h2 id="payment-link-title">Paddle 付款</h2>

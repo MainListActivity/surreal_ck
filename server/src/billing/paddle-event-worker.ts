@@ -86,9 +86,42 @@ function parseClaim(row: UnknownRecord): ClaimedEventState {
 
 export type PaddleEventWorkerResult = "idle" | "processed" | "retry_scheduled" | "terminal_failed" | "lease_lost";
 
-/**
- * Paddle webhook 的内部有序处理器。事件在 HTTP 入口已持久化；这里按 occurred_at
- * 的全局顺序认领单条事件、带租约/fencing 执行投影；未到重试时间的最早事件会挡住后续事件，保证顺序语义。
+/** 只在可执行候选上核对同订阅/交易的顺序和活动租约；空轮仍只有一次领取查询。 */
+export const SELECT_PADDLE_EVENT_CANDIDATE = `
+  SELECT * FROM billing_event_state
+  WHERE (
+      state = "pending"
+      OR (state = "failed" AND next_attempt_at != NONE AND next_attempt_at <= $claimAt)
+      OR (state = "processing" AND (lease_expires_at = NONE OR lease_expires_at <= $claimAt))
+    )
+    AND (order_subscription = NONE OR (
+      SELECT VALUE id FROM billing_event_state WITH INDEX billing_event_state_order_subscription
+      WHERE order_subscription = $parent.order_subscription
+        AND state INSIDE ["pending", "processing", "failed"]
+        AND (
+          occurred_at < $parent.occurred_at
+          OR (occurred_at = $parent.occurred_at AND event_id < $parent.event_id)
+          OR (state = "processing" AND lease_expires_at > $claimAt)
+        )
+      LIMIT 1
+    )[0] = NONE)
+    AND (order_transaction = NONE OR (
+      SELECT VALUE id FROM billing_event_state WITH INDEX billing_event_state_order_transaction
+      WHERE order_transaction = $parent.order_transaction
+        AND state INSIDE ["pending", "processing", "failed"]
+        AND (
+          occurred_at < $parent.occurred_at
+          OR (occurred_at = $parent.occurred_at AND event_id < $parent.event_id)
+          OR (state = "processing" AND lease_expires_at > $claimAt)
+        )
+      LIMIT 1
+    )[0] = NONE)
+  ORDER BY occurred_at ASC, event_id ASC
+  LIMIT 1
+`;
+
+/** Paddle webhook 的有序投影器。HTTP 入口先可靠落库；此处可跨实体领取，同一实体
+ * 已入队事件按发生时间及 event_id 串行，仍使用原租约和 fencing 防止过期结算。
  */
 export class PaddleEventWorker {
   constructor({
@@ -185,19 +218,14 @@ export class PaddleEventWorker {
     const leaseExpiresAt = addMilliseconds(this.now(), this.leaseMs);
     const result = await retryAtomicConflict(async () => db.query(`
       BEGIN TRANSACTION;
-      LET $candidate = (
-        SELECT * FROM billing_event_state
-        WHERE state INSIDE ["pending", "processing", "failed"]
-        ORDER BY occurred_at ASC, event_id ASC
-        LIMIT 1
-      )[0];
-      LET $actionable = $candidate != NONE AND (
-        $candidate.state = "pending"
-        OR ($candidate.state = "failed" AND $candidate.next_attempt_at != NONE AND $candidate.next_attempt_at <= time::now())
-        OR ($candidate.state = "processing"
-          AND ($candidate.lease_expires_at = NONE OR $candidate.lease_expires_at <= time::now()))
-      );
-      LET $claimed = IF !$actionable { NONE } ELSE {
+      LET $claimAt = time::now();
+      LET $candidate = (${SELECT_PADDLE_EVENT_CANDIDATE})[0];
+      LET $claimed = IF $candidate = NONE { NONE } ELSE {
+        -- 行级 fencing 保护结算；在此另写同一实体的点记录，避免并行事务因迟到
+        -- 通知选中同实体的不同事件并同时领取。竞争在提交时失败且重新求候选。
+        FOR $lane IN [$candidate.order_subscription, $candidate.order_transaction].filter(|$item| $item != NONE) {
+          UPSERT ONLY $lane SET fencing_version = (fencing_version ?? 0) + 1 RETURN NONE;
+        };
         (UPDATE $candidate.id SET
           state = "processing",
           attempt_count += 1,

@@ -2,6 +2,7 @@ import { Hono, type MiddlewareHandler } from "hono";
 import { createSandboxSubscriptionChanges, sandboxChangeConfigured, sandboxChangeConfirm } from "../billing/paddle-subscription-change";
 import { createPaddlePeriodEndChanges, periodEndChangeRequest } from "../billing/paddle-period-end-change";
 import { sandboxChangeRequest } from "../billing/paddle-subscription-change-plan";
+import { readCheckoutPaymentReturn } from "../billing/paddle-checkout-return";
 import { createPaddlePortalSession } from "../billing/paddle-portal";
 import {
   authorizeWorkspaceBilling,
@@ -53,6 +54,18 @@ export function createWorkspaceBillingRoutes({
       return c.json({ ...billing, canManageSubscription: !!portalCustomer,
         ...(canChangeSandboxSubscription ? { canChangeSandboxSubscription: true as const, canScheduleSandboxPeriodEndChange: true as const } : {}),
       });
+    })
+    .get(`${path}/checkout-return`, noStore, requireUser(), async (c) => {
+      const { subject } = c.var.user;
+      const { system, workspace } = await authorizeWorkspaceBilling(getDb, c.req.param("slug"), subject);
+      const [reference, ...extraRefs] = c.req.queries("reference") ?? [];
+      const [transaction, ...extraTransactions] = c.req.queries("transaction") ?? [];
+      if (!reference || !transaction || extraRefs.length || extraTransactions.length) {
+        return c.json({ kind: "none" as const });
+      }
+      return c.json(await readCheckoutPaymentReturn({
+        system, workspace, subject, environment, apiKey, reference, transaction, signal: c.req.raw.signal,
+      }, fetcher));
     })
     .get(`${path}/sandbox-change`, noStore, requireUser(), async (c) =>
       c.json(await changes.state(c.req.param("slug"), c.var.user, c.req.raw.signal)))

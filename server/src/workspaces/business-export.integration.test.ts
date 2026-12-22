@@ -70,6 +70,10 @@ test.skipIf(!binary)("business export: signed admin + real fork + two pages and 
     const unpack = (name: string) => Bun.spawnSync(["tar","-xOf","-",name], { stdin: bytes }).stdout;
     const manifest = JSON.parse(unpack("manifest.json").toString());
     const attachment = manifest.files.find((f: {attachment?: string}) => f.attachment);
+    expect(attachment.path).toBe("attachments/001-a.pdf");
+    expect(JSON.parse(unpack("tables/claim_attachment/0.json").toString())).toMatchObject([
+      { id: attachment.attachment, file_name: "a.pdf", archive_path: attachment.path },
+    ]);
     expect(attachment.verifiedAtUpload).toBe(true);
     expect(unpack(attachment.path)).toEqual(original);
     expect(JSON.parse(unpack("tables/ent_fixture/1-example.json").toString())).toHaveLength(2);
