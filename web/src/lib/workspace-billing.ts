@@ -1,6 +1,7 @@
 import type { ApiError } from "@surreal-ck/shared";
 import type { InferResponseType } from "hono/client";
 import { api, authFetch } from "./api";
+import type { CheckoutPaymentReview, CheckoutReturnCandidate } from "./billing-checkout-return";
 
 const endpoint = api.api.workspaces[":slug"].billing;
 
@@ -13,6 +14,19 @@ export async function loadWorkspaceBilling(slug: string, signal: AbortSignal): P
   const response = await endpoint.$get({ param: { slug } }, { init: { signal, cache: "no-store" } });
   if (response.ok) return { kind: "ready", billing: await response.json() };
   return { kind: Number(response.status) === 403 ? "forbidden" : "error" };
+}
+
+export async function loadCheckoutPaymentReturn(slug: string, candidate: CheckoutReturnCandidate, signal: AbortSignal): Promise<CheckoutPaymentReview> {
+  const query = new URLSearchParams(candidate).toString();
+  const response = await authFetch(`/api/workspaces/${encodeURIComponent(slug)}/billing/checkout-return?${query}`, {
+    method: "GET", cache: "no-store", signal,
+  });
+  if (response.status === 403 || response.status === 404) return { kind: "none" };
+  if (!response.ok) return { kind: "unavailable" };
+  const body = await response.json() as Partial<{ kind: string; orderId: string; paidAt: string }>;
+  if (body.kind === "received" && body.orderId === candidate.transaction && typeof body.paidAt === "string"
+      && Number.isFinite(Date.parse(body.paidAt))) return { kind: "received", orderId: body.orderId, paidAt: body.paidAt };
+  return { kind: body.kind === "checking" ? "checking" : "none" };
 }
 
 export type BillingPortalIssue = "popupBlocked" | "portalFailed" | "portalUnavailable" | "portalPermission" | "forbidden";
