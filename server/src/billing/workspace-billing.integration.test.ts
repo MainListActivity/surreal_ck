@@ -10,7 +10,7 @@ import { STREAM_SAMPLE_RATE } from "../meeting/transcribe-providers";
 import { createHostedTranscriptionUsageRoutes } from "../routes/hosted-transcription-usage";
 import { createPaddleWebhookRoutes, PADDLE_WEBHOOK_PATH } from "../routes/paddle-webhook";
 import { createWorkspaceBillingRoutes } from "../routes/workspace-billing";
-import { createPaddleCheckoutService } from "./paddle-checkout";
+import { createPaddleCheckoutService, paddleCheckoutClaimId } from "./paddle-checkout";
 import { PaddleEventWorker } from "./paddle-event-worker";
 import { createPaddleEventInbox, createPaddleEventStore, parsePaddleEvent, type PaddleEnvironment } from "./paddle-store";
 
@@ -586,4 +586,80 @@ localTest("只隐藏零元且未完成的支付方式更新，保留其他待付
   }
   const result = await (await request("method-change", "owner")).json() as { transactions: { id: string }[] };
   expect(result.transactions.map((row) => row.id).sort()).toEqual(["txn_method_bill", "txn_method_nonzero", "txn_method_paid"]);
+});
+
+
+localTest("真实 fork：只向当前工作区原付款管理员确认捕获，刷新不写入认领或额度", async () => {
+  const workspace = await addWorkspace("return_paid");
+  await addWorkspace("return_other");
+  const system = await getDb("_system");
+  const billingAccount = new RecordId("billing_account", "return_paid");
+  const token = "p".repeat(43);
+  const claim = paddleCheckoutClaimId(token)!;
+  const id = `txn_${"r".repeat(26)}`;
+  const checked = Date.now();
+  const paidAt = new Date(checked - 500).toISOString();
+  await system.insert(new Table("billing_account"), {
+    id: billingAccount, account_key: "payment_return", name: "Return fixture", kind: "team", status: "active",
+  });
+  await system.insert(new Table("billing_account_member"), ["owner", "admin"].map((subject) => ({
+    billing_account: billingAccount, subject, role: "admin", status: "active",
+  })));
+  await system.insert(new Table("paddle_checkout_claim"), {
+    id: claim, workspace, billing_account: billingAccount, subject: "owner", customer_id: customerId,
+    environment: "sandbox", issued_at: new DateTime(new Date(checked - 2_000)), expires_at: new DateTime(new Date(checked + 30 * 60_000)),
+  });
+
+  const calls: string[] = [];
+  let responseStatus = 200;
+  const returnApp = new Hono<AppBindings>().onError(handleError).route("/", createWorkspaceBillingRoutes({
+    getDb,
+    config: { PADDLE_ENVIRONMENT: "sandbox", PADDLE_API_KEY: apiKey },
+    requireUser: () => async (c, next) => {
+      const subject = c.req.header("X-Fixture-Subject");
+      if (!subject) return c.json({ error: "unauthenticated" }, 401);
+      c.set("user", { subject, raw: {}, rawToken: "fixture" });
+      await next();
+    },
+    fetcher: async (url, init) => {
+      expect(init.method).toBe("GET");
+      calls.push(url.href);
+      return Response.json(responseStatus === 200 ? { data: {
+        id, status: "completed", origin: "web", collection_mode: "automatic", customer_id: customerId,
+        created_at: new Date(checked - 1_000).toISOString(),
+        custom_data: { workspace_claim_token: token },
+        payments: [{ status: "captured", captured_at: paidAt }],
+      } } : { error: "unavailable" }, { status: responseStatus });
+    },
+  }));
+  const path = (slug: string) => `/api/workspaces/${slug}/billing/checkout-return?reference=${claim.id}&transaction=${id}`;
+  const read = (slug: string, subject?: string, tail = "") => returnApp.request(path(slug) + tail,
+    { headers: subject ? { "X-Fixture-Subject": subject } : {} });
+  const snapshot = () => system.query(`
+    SELECT * FROM ONLY $claim;
+    SELECT id FROM billing_transaction WHERE transaction_id = $id;
+    SELECT id FROM quota_subscription_item WHERE workspace = $workspace;
+  `, { claim, id, workspace }).collect();
+  const before = await snapshot();
+  expect(before.slice(1)).toEqual([[], []]);
+
+  for (let i = 0; i < 2; i++) {
+    const response = await read("return_paid", "owner");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    expect(await response.json()).toEqual({ kind: "received", orderId: id, paidAt });
+  }
+  expect((await read("return_paid")).status).toBe(401);
+  expect((await read("return_paid", "member")).status).toBe(403);
+  expect(await (await read("return_paid", "admin")).json()).toEqual({ kind: "none" });
+  expect(await (await read("return_other", "owner")).json()).toEqual({ kind: "none" });
+  expect(await (await read("return_paid", "owner", `&reference=${claim.id}`)).json()).toEqual({ kind: "none" });
+  expect(calls).toEqual(Array(2).fill(`https://sandbox-api.paddle.com/transactions/${id}`));
+
+  responseStatus = 503;
+  expect((await read("return_paid", "owner")).status).toBe(503);
+  await system.query('UPDATE billing_account_member SET role = "viewer" WHERE billing_account = $billingAccount AND subject = "owner";', { billingAccount }).collect();
+  expect(await (await read("return_paid", "owner")).json()).toEqual({ kind: "none" });
+  expect(calls).toHaveLength(3);
+  expect(await snapshot()).toEqual(before);
 });
