@@ -153,3 +153,54 @@ test.skipIf(!process.env.SURREAL_BINARY && process.env.CLAIMS_DISPOSABLE_TIKV !=
     await rm(dir, { recursive: true, force: true });
   }
 }, 60000);
+
+import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
+import { materializeWorkspaceMigrationSql } from "../db/workspace-migration-execution";
+import { ClaimsPortalService } from "./service";
+
+test.skipIf(process.env.CLAIMS_DISPOSABLE_TIKV !== "1")("107 server writing during 108 on populated TiKV", async () => {
+  const host = new URL(process.env.SURREAL_PROVISIONING_TIKV_HTTP!).host;
+  if (!/^127\.0\.0\.1:\d+$/.test(host)) throw Error("loopback required");
+  const scripts = await loadTemplateScripts({oidcJwksUrl:"https://example.test/jwks"});
+  expect(scripts.at(-1)?.version).toBe(107);
+  const migration = await readFile(join(import.meta.dir,"../../test/fixtures/108-paper-claims.surql"),"utf8");
+  const results = [];
+  for (let round=1;round<=5;round++) {
+    const database = "ws_intake_test_"+round;
+    const admin = new Surreal(), old = new Surreal();
+    const config = {namespace:"qa",database,authentication:{username:"root",password:"root"}};
+    try {
+      await admin.connect("ws://"+host+"/rpc",config);
+      const db = {query:(sql:string,params?:Record<string,unknown>)=>admin.query(sql,params).collect()};
+      for (const script of scripts) await db.query(await materializeWorkspaceMigrationSql(db,script));
+      await db.query(`UPSERT schema_version:current SET version=107;
+        CREATE claim_submission:prior SET roster_id=creditor_roster:prior,identity_code='OLD',status='submitted',submitted_at=time::now();
+        CREATE claim_attachment:prior SET submission_id=claim_submission:prior,attachment_type="contract",file_name="old.pdf",content_type="application/pdf",byte_size=14,storage_key="qa/old",uploaded_at=time::now();
+        CREATE claim_submission:live SET roster_id=creditor_roster:live,identity_code='LIVE',status='draft';`);
+      await old.connect("ws://"+host+"/rpc",config);
+      let ddlMs=0, writes=0, errors=0, stop=false, resolve!:()=>void;
+      const started=new Promise<void>(r=>{resolve=r});
+      const service=new ClaimsPortalService({getSession:async()=>({query:async(sql,params)=>{
+        const p=old.query(sql,params).collect();
+        if(writes>0 && sql.includes("UPDATE $id SET")) resolve();
+        return p;
+      }})});
+      const save=async()=>{await service.saveDraft({workspaceDb:database,rosterId:"creditor_roster:live",draft:{principal:writes+1}});writes++};
+      await save();
+      const writer=(async()=>{while(!stop)try{await save()}catch(e){errors++;if(errors===1)console.log("writer error",String(e));if(errors>10)break}})();
+      await started;
+      const start=performance.now();
+      try {
+        await db.query(migration);
+        await db.query("UPSERT schema_version:current SET version=108");
+      } finally {ddlMs=Math.round(performance.now()-start);stop=true;await writer}
+      const elapsed=Math.round(performance.now()-start);
+      await save();
+      const read=await db.query("SELECT VALUE principal FROM claim_submission:live; SELECT VALUE file_name FROM claim_attachment:prior; SELECT VALUE status FROM claim_submission:prior; SELECT VALUE version FROM schema_version:current;");
+      expect(read).toEqual([[writes],["old.pdf"],["submitted"],[108]]);
+      console.log("paper108",JSON.stringify({round,ddlMs,elapsed,writes,errors}));
+      results.push(errors);
+    } finally {await Promise.all([admin.close(),old.close()])}
+  }
+  expect(results).toEqual([0,0,0,0,0]);
+}, 540000);
