@@ -12,7 +12,7 @@ import { openWorkspaceBillingPortal, type BillingState } from "../lib/workspace-
 Bun.plugin({
   name: "workspace-billing-component-test",
   setup(build) {
-    build.onLoad({ filter: /\/(WorkspaceBillingDetails|TranscriptionUsage|TrialNotice)\.svelte$/u }, ({ path }) => ({
+    build.onLoad({ filter: /\/(BillingPaymentReturn|WorkspaceBillingDetails|TranscriptionUsage|TrialNotice)\.svelte$/u }, ({ path }) => ({
       contents: compile(readFileSync(path, "utf8"), { generate: "server", filename: path }).js.code,
       loader: "js",
     }));
@@ -338,4 +338,33 @@ test("无托管转录时仍显示 AI 可用额与下一步；未知不当成耗�
   expect(renderCredits(3)).toContain("可用 3");
   expect(renderCredits(3)).not.toContain("不能开始");
   expect(renderCredits(null)).not.toMatch(/可用 0|不能开始/);
+});
+
+
+test("真实渲染：已核实的首购等待不显示未绑定、二次购买或试用到期后的升级提示", () => {
+  const state = { kind: "ready", billing: { subscription: null, transactions: [], canManageSubscription: false } } satisfies BillingState;
+  const trial = { state: "ended", remainingSeconds: 0, endsAt: "", allowance: 0,
+    collections: [], reminder: false, retention: "", fixture: true };
+  const paymentOrder = `txn_${"r".repeat(26)}`;
+  for (const [copy, languageTag] of [[billingZh, "zh-CN"], [billingEn, "en-US"]] as const) {
+    const props = { copy, languageTag, workspaceName: "Fixture", slug: "fixture", state, canManage: true, trial };
+    const body = (paymentPhase: "none" | "checking" | "pending" | "support" | "unavailable" | "activated") =>
+      render(Details, { props: { ...props, paymentPhase, paymentOrder } }).body;
+    expect(body("none")).toContain(copy.unbound);
+    expect(body("none")).toContain(copy.upgradeWorkspace);
+    expect(body("checking")).not.toContain(copy.paymentReturn.pending);
+    for (const phase of ["checking", "pending", "support", "unavailable"] as const) {
+      expect(body(phase)).not.toContain(copy.unbound);
+      expect(body(phase)).not.toContain(copy.upgradeWorkspace);
+      expect(body(phase)).not.toContain(languageTag.startsWith("zh") ? "试用已结束" : "Your trial has ended");
+    }
+    expect(body("pending")).toContain(copy.paymentReturn.pending);
+    expect(body("pending")).toContain(copy.paymentReturn.noRepeat);
+    expect(body("support")).toContain(copy.paymentReturn.contact);
+    expect(body("support")).toContain(copy.paymentReturn.copy);
+    expect(body("support")).toContain(paymentOrder);
+    expect(body("activated")).toContain(copy.paymentReturn.activated);
+    const forbidden = render(Details, { props: { ...props, state: { kind: "forbidden" }, paymentPhase: "support", paymentOrder } }).body;
+    expect(forbidden).not.toContain(paymentOrder);
+  }
 });
