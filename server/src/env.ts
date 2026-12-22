@@ -46,6 +46,9 @@ const EnvSchema = z.object({
   ]).default("off")),
   PADDLE_API_KEY: z.preprocess(emptyEnvValue, z.string().optional()),
   PADDLE_WEBHOOK_SECRET: z.preprocess(emptyEnvValue, z.string().optional()),
+  // Explicit environment-specific SaaS webhook URL; absent means notification reconciliation stays read-only.
+  PADDLE_FIRST_PAYMENT_RECOVERY_WEBHOOK_URL: z.preprocess(emptyEnvValue, z.string().optional()),
+  PADDLE_FIRST_PAYMENT_RECOVERY_NOTIFICATION_SETTING_ID: z.preprocess(emptyEnvValue, z.string().optional()),
   PADDLE_LIVE_AUTO_PROVISION: z.preprocess((value) => value === "" ? undefined : value, z.enum(["on", "off"]).default("off")),
   // Cutover guard: fixed transactions cannot be issued while pre-migration backends still receive traffic.
   PADDLE_WORKSPACE_FIXED_CHECKOUT: z.preprocess(emptyEnvValue, z.enum(["on", "off"]).default("off")),

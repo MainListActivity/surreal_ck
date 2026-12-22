@@ -41,7 +41,7 @@ import { backfillUnboundPaddleProduct, inventoryUnboundPaddleProducts } from "./
 import { createHostedTranscriptionQuotaFactory, HostedTranscriptionQuota, readHostedTranscriptionUsage } from "../meeting/hosted-transcription-quota";
 import { STREAM_SAMPLE_RATE } from "../meeting/transcribe-providers";
 import { listPendingPaddleClaims } from "../ops/legal-billing";
-import { countStalePaidEntitlements, loadRecordedPaddleEventIds } from "./paddle-reconciliation";
+import { countStalePaidEntitlements, loadRecordedPaddleEventIds, startPaddleReconciliationLoop } from "./paddle-reconciliation";
 
 const enabled = process.env.RUN_LOCAL_SURREALDB_TESTS === "1";
 const localTest = test.skipIf(!enabled);
@@ -2437,6 +2437,126 @@ async function openPaddleQueueFixtureConnection() {
 function findActivePaddleQueueSeats(items: Awaited<ReturnType<typeof quotaItems>>) {
   return items.filter((item) => item.status === "active").map((item) => item.seat_quantity);
 }
+
+localTest("付款队列 lane：首购漏通知兜底拒绝错目标、退款和权限失败，恢复后只开通一次", async () => {
+  const key = "queue_first_payment_recovery";
+  // The trial supplies its own billing account, separate from other live cases' 24h account limit.
+  const target = await checkoutTarget(key, true);
+  const token = await checkoutToken(key, liveCheckoutApi);
+  const providerId = (prefix: string) => prefix + crypto.randomUUID().replaceAll("-", "").slice(0, 26);
+  const environment = "production" as const; // exact live code branch, no actual Paddle calls
+  const now = Date.now();
+  const paidAt = now - 43 * 3_600_000;
+  await db.query("UPDATE ONLY $claim SET issued_at = $issuedAt, expires_at = $expiresAt;", {
+    claim: paddleCheckoutClaimId(token),
+    issuedAt: new DateTime(iso(paidAt - 60_000)), expiresAt: new DateTime(iso(paidAt + 60_000)),
+  }).collect();
+  const purchase = liveAnnualPayment(providerId("txn_"), token);
+  const payment = { ...purchase, origin: "web", collection_mode: "automatic",
+    payments: [{ status: "captured", captured_at: iso(paidAt) }],
+    details: { ...purchase.details, adjusted_totals: null },
+  };
+  const setting = providerId("ntfset_");
+  const id = providerId("ntf_");
+  const eventId = providerId("evt_");
+  const url = "https://recovery-queue.example.test/api/billing/paddle/webhook";
+  const entry = { id, notification_setting_id: setting, type: "transaction.completed", origin: "event", status: "failed",
+    payload: { event_id: eventId, event_type: "transaction.completed", notification_id: id, occurred_at: iso(paidAt), data: payment } };
+  const replayId = providerId("ntf_");
+  const replay = { ...entry, id: replayId, origin: "replay", payload: { ...entry.payload, notification_id: replayId } };
+  const ledger = async () => {
+    const [states, rawIds] = await db.query<[{ event_type: string; attempt_count: number; state: string }[], RecordId[]]>(`
+      SELECT event_type, attempt_count, state FROM billing_event_state WHERE event_id = $event AND environment = "production";
+      SELECT VALUE id FROM billing_event WHERE event_id = $event;
+    `, { event: eventId }).collect();
+    return { states, rawCount: rawIds.length };
+  };
+  const getDb = async () => db;
+  const run = (kind: "other-destination" | "adjusted" | "no-permission" | "no-current-permission" | "normal") => {
+    const outcome = Promise.withResolvers<OpsAlert>();
+    const certain = (alert: OpsAlert) => { outcome.resolve(alert); return Promise.resolve(); };
+    const round = startPaddleReconciliationLoop({ environment, apiKey: "fixture-read", webhookSecret: "fixture-webhook",
+      recoveryWebhookUrl: url, liveAutoProvision: "on",
+    }, {
+      getDb, now: () => now,
+      fetcher: async (url: URL, init) => {
+        expect(url.origin).toBe("https://api.paddle.com");
+        expect(init.method).toBe("GET");
+        expect(init.redirect).toBe("error");
+        const page = (data: unknown[], next?: string) => Response.json({ data, meta: { pagination: { has_more: Boolean(next), next } } });
+        if (url.pathname === "/notification-settings") return page([{
+          id: setting, type: "url", active: true, traffic_source: "platform",
+          destination: kind === "other-destination" ? "https://a-different-site.example.test/api/billing/paddle/webhook"
+            : "https://recovery-queue.example.test/api/billing/paddle/webhook",
+        }]);
+        if (url.pathname === "/notifications") {
+          expect(url.searchParams.get("notification_setting_id")).toBe(setting);
+          if (kind === "no-permission") return new Response(null, { status: 403 });
+          if (url.searchParams.get("filter")) {
+            expect(url.searchParams.get("filter")).toBe(purchase.id);
+            return page([entry]);
+          }
+          // Paddle may return the latest replay before its original across separate pages.
+          return url.searchParams.has("after") ? page([entry])
+            : page([replay], "https://api.paddle.com/notifications?after=" + replayId);
+        }
+        if (url.pathname === "/transactions/" + purchase.id) {
+          expect(kind === "normal" || kind === "adjusted" || kind === "no-current-permission").toBe(true);
+          if (kind === "no-current-permission") return new Response(null, { status: 403 });
+          return Response.json({ data: { ...payment,
+            adjustments: kind === "adjusted" ? [{ action: "refund", status: "approved" }] : [],
+          } });
+        }
+        throw new Error("unexpected fake Paddle GET");
+      },
+      loadRecorded: (mode, ids, signal) => loadRecordedPaddleEventIds(mode, ids, signal, getDb),
+      countStaleEntitlements: async () => 0,
+      alert: kind === "other-destination" || kind === "no-current-permission" ? async () => {} : certain,
+      failureAlert: certain,
+      onMissing: () => {},
+    });
+    return { round, outcome: outcome.promise };
+  };
+  expect(await ledger()).toEqual({ states: [], rawCount: 0 });
+  for (const [kind, expected] of [
+    ["other-destination", "paddle-reconciliation:first-payment-recovery-failed:production"],
+    ["adjusted", "paddle-reconciliation:missing-events:production"],
+    ["no-permission", "paddle-reconciliation:scan-failed:production"],
+    ["no-current-permission", "paddle-reconciliation:first-payment-recovery-failed:production"],
+  ] as const) {
+    const { round, outcome } = run(kind);
+    try {
+      const result = await Promise.race([outcome, Bun.sleep(2_500).then(() => ({ key: "no-alert:" + kind }))]);
+      expect(result).toMatchObject({ key: expected, severity: "critical" });
+      expect(await ledger()).toEqual({ states: [], rawCount: 0 });
+    } finally { round?.stop(); }
+  }
+  const start = performance.now();
+  const { round } = run("normal");
+  const worker = new PaddleEventWorker({ getDb, processEvent: createPaddleEventProcessor(getDb, { liveAutoProvision: "on",
+    alert: async () => {}, alertPendingClaim: async () => {},
+  }) });
+  try {
+    const stopAt = performance.now() + 4_000;
+    while (performance.now() < stopAt && (await ledger()).states[0]?.state !== "processed") {
+      await worker.runOnce();
+      await Bun.sleep(25);
+    }
+    const elapsed = Math.round(performance.now() - start);
+    expect(await ledger()).toEqual({ states: [{ event_type: "transaction.completed", attempt_count: 1, state: "processed" }], rawCount: 1 });
+    const itemsAfter = await quotaItems(target.workspace);
+    expect(itemsAfter).toHaveLength(2);
+    expect(itemsAfter.filter(item => item.status === "ended")).toHaveLength(1);
+    expect(itemsAfter.filter(item => item.status === "active")).toMatchObject([{ seat_quantity: 3, revision: 1 }]);
+    // A genuinely late webhook arrives after the isolated zero-webhook recovery is verified.
+    const signed = createPaddleWebhookRoutes({ environment, secret, persist: createPaddleEventInbox(getDb) });
+    expect((await deliver(eventId, entry.type, entry.payload.occurred_at, payment, providerId("ntf_"), signed)).status).toBe(200);
+    expect(await worker.runOnce()).toBe("idle");
+    expect(await ledger()).toEqual({ states: [{ event_type: "transaction.completed", attempt_count: 1, state: "processed" }], rawCount: 1 });
+    expect(await quotaItems(target.workspace)).toEqual(itemsAfter);
+    console.info("[paddle-first-payment-no-webhook-tikv-case]", { elapsedMs: elapsed, events: 1, entitlements: 1 });
+  } finally { round?.stop(); }
+}, 15_000);
 
 localTest("付款队列 lane：较早退避及终败不挡另一订阅的权益投影", async () => {
   const [initial, a1, a2, b1] = ["evt_lane_b_initial", "evt_lane_retry_a1", "evt_lane_retry_a2", "evt_lane_retry_b1"];

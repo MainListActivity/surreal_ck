@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { RecordId, type DateTime, type SurrealSession } from "surrealdb";
+import { DateTime, RecordId, type SurrealSession } from "surrealdb";
 import { z } from "zod";
 import { HttpError } from "../http-error";
 import { PADDLE_API_ORIGINS, type PaddleEnvironment, type PaddleFetcher } from "./paddle-api";
+import type { queueCheckoutReturnProbe } from "./paddle-checkout-return-probe";
 
 const returnLifetimeMs = 2 * 60 * 60_000;
 const transactionPattern = /^txn_[a-z0-9]{26}$/u;
@@ -32,6 +33,7 @@ type ReturnRequest = {
   reference: string;
   transaction: string;
   signal: AbortSignal;
+  enqueueRecovery?: (input: Parameters<typeof queueCheckoutReturnProbe>[1]) => Promise<void>;
 };
 
 export type CheckoutPaymentReturn =
@@ -48,7 +50,7 @@ type Claim = {
 const unavailable = () => new HttpError(503, "paddle-payment-verification-unavailable", "暂时无法核对付款结果。");
 
 export async function readCheckoutPaymentReturn(
-  { system, workspace, subject, environment, apiKey, reference, transaction, signal }: ReturnRequest,
+  { system, workspace, subject, environment, apiKey, reference, transaction, signal, enqueueRecovery }: ReturnRequest,
   fetcher: PaddleFetcher = fetch,
   now = Date.now,
 ): Promise<CheckoutPaymentReturn> {
@@ -108,5 +110,15 @@ export async function readCheckoutPaymentReturn(
     status === "captured" && captured_at ? [Date.parse(captured_at)] : []));
   if (!Number.isFinite(paidAt)) return { kind: "checking" };
   if (paidAt < checkoutAt || paidAt > now() || now() - paidAt >= returnLifetimeMs) return { kind: "none" };
-  return { kind: "received", orderId: transaction, paidAt: new Date(paidAt).toISOString() };
+  const confirmedAt = new Date(paidAt).toISOString();
+  if (enqueueRecovery && claim.checkout_attempt && paidAt < expiry) {
+    try {
+      await enqueueRecovery({ attempt: claim.checkout_attempt, workspace, subject, environment,
+        order: tx.id, capturedAt: new DateTime(confirmedAt) });
+    } catch {
+      // Keep the verified receipt visible; the ordinary webhook and six-hour reconciliation still apply.
+      console.warn("[paddle-reconciliation] 无法登记首购单笔复核", { environment });
+    }
+  }
+  return { kind: "received", orderId: transaction, paidAt: confirmedAt };
 }
