@@ -3,6 +3,7 @@ import DocumentLayout from "../../../layouts/DocumentLayout.astro";
 import { privateCloud, hosted } from "../../../i18n/price-display";
 import { trialOffer } from "../../../i18n/trial";
 import PricingStructuredData from "../../../components/PricingStructuredData.astro";
+import PaddleCheckout from "../../../components/PaddleCheckout.astro";
 const labels: Record<string, string> = {
   "Software license": "软件授权", "Support & updates": "支持与更新",
   "Onboarding package": "实施服务包", "Consulting": "咨询服务",
@@ -51,6 +52,7 @@ const localizeMinimum = (value: string) => value.replace(" seats", " 席");
     <p>{trialOffer.zh} <a href="/zh/trial/">申请机构试用</a></p>
   </section>
   <p><a href="/pricing/" lang="en" hreflang="en">查看完整方案说明与付款入口（英文原文）</a></p>
+  <PaddleCheckout fixedOnly />
 </DocumentLayout>
 <style>
   table { width: 100%; margin-block: 1rem; border-collapse: collapse; font-size: .95rem; }

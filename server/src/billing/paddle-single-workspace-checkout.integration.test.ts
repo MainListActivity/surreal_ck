@@ -1,3 +1,4 @@
+import { CHECKOUT_LINK_STATUS_PATH } from "@surreal-ck/shared/public-entry";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
@@ -144,6 +145,9 @@ function checkout(target: Target, remote: ReturnType<typeof fakePaddle>, db = pr
   const route = createPaddleCheckoutRoutes(createPaddleCheckoutService(deps), user).onError(handleError);
   const path = `/api/workspaces/${target.key}/billing/checkout`;
   return { get: () => route.request(path), legacy: () => route.request(path, { method: "POST" }),
+    linkStatus: (body: unknown, origin = "https://www.maplayer.top") => route.request(CHECKOUT_LINK_STATUS_PATH, {
+      method: "POST", headers: { "Content-Type": "application/json", Origin: origin }, body: JSON.stringify(body),
+    }),
     open: (selection: { planCode: string; seats: number } = selected) => route.request(path, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(selection),
   }) };
@@ -303,11 +307,29 @@ async function issuedOrder(reply: Response) {
 }
 
 local("单工作区直购：换席位先独立读回旧交易已取消，然后才创建新交易；旧入口无权开第三单", async () => {
-  const target = await workspaceCase("single_direct_seats_change", true);
+  const target = await workspaceCase("singledirectseatschange", true);
   const remote = fakePaddle();
   const route = checkout(target, remote);
   const a = await issuedOrder(await route.open());
+  const readProof = (link: string, transactionId: string) => ({
+    slug: target.key, reference: new URLSearchParams(new URL(link).hash.slice(1)).get("workspace_checkout_ref"), transactionId,
+  });
+  const previous = readProof(a.checkoutUrl, a.transactionId);
+  expect(await (await route.linkStatus(previous)).json()).toEqual({ replaced: false });
   const b = await issuedOrder(await route.open({ ...selected, seats: 4 }));
+  const replaced = await route.linkStatus(previous);
+  expect(replaced.headers.get("cache-control")).toBe("no-store");
+  expect(await replaced.json()).toEqual({ replaced: true });
+  const other = await workspaceCase("singledirectothercheckoutowner", true);
+  for (const mismatch of [
+    readProof(b.checkoutUrl, b.transactionId),
+    { ...previous, slug: other.key },
+    { ...previous, reference: "0".repeat(64) },
+    { ...previous, transactionId: b.transactionId },
+  ]) {
+    expect(await (await route.linkStatus(mismatch)).json()).toEqual({ replaced: false });
+  }
+  expect((await route.linkStatus(previous, "https://untrusted.example")).status).toBe(403);
   expect(a.transactionId).not.toBe(b.transactionId);
   expect(remote.records.get(a.transactionId)?.status).toBe("canceled");
   expect(remote.records.get(b.transactionId)?.items[0]?.quantity).toBe(4);

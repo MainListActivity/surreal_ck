@@ -1,7 +1,8 @@
 import { canContinueLegacyWorkspaceCheckout, checkoutCustomData, checkoutOffers, checkoutOverlaySettings, isHostedCheckoutOffer, readFixedCheckoutEntry, readWorkspaceCheckout, workspaceCheckoutReturnUrl } from "../checkout";
+import { CHECKOUT_LINK_STATUS_PATH } from "@surreal-ck/shared/public-entry";
 import { isRegionId } from "../regions/region";
 
-type OverlaySettings = { displayMode: "overlay"; allowLogout?: boolean; showAddDiscounts?: boolean; successUrl?: string };
+type OverlaySettings = { displayMode: "overlay"; locale?: "zh-Hans" | "en"; allowLogout?: boolean; showAddDiscounts?: boolean; successUrl?: string };
 
 type PaddleCheckoutEvent = { name: string; data?: { transaction_id?: unknown } };
 
@@ -75,17 +76,39 @@ function wirePaymentLink(transactionId: string, returnContext?: { slug: string; 
   const open = panel.querySelector<HTMLButtonElement>("button");
   const status = panel.querySelector<HTMLElement>("[data-payment-link-status]");
   if (!status) return;
+  const chinese = document.documentElement.lang.toLowerCase().startsWith("zh");
   if (!token || !consent || !open) {
-    status.textContent = "暂时无法打开付款页面，请联系运营获取帮助。";
+    status.textContent = chinese ? "暂时无法打开付款页面，请联系支持。" : "The payment page is unavailable. Please contact support.";
     return;
   }
 
-  const settings = { displayMode: "overlay", allowLogout: false, ...(returnContext ? { showAddDiscounts: false } : {}) } as const;
+  const settings = { displayMode: "overlay", locale: chinese ? "zh-Hans" : "en", allowLogout: false, ...(returnContext ? { showAddDiscounts: false } : {}) } as const;
   let paddle: PaddleV2 | undefined;
   let loading = false;
   let paid = false;
-  const update = () => { open.disabled = !consent.checked || loading || paid; };
-  const showError = () => { status.textContent = "无法打开付款页面，请稍后重试。"; };
+  let replaced = false;
+  const update = () => { open.disabled = !consent.checked || loading || paid || replaced; };
+  const showError = () => {
+    status.textContent = chinese ? "无法打开付款页面，请稍后重试。" : "Could not open the payment page. Please try again shortly.";
+  };
+  async function showReplacementIfConfirmed() {
+    if (paid || !returnContext) return false;
+    try {
+      const response = await fetch(new URL(CHECKOUT_LINK_STATUS_PATH, "https://l.maplayer.top"), {
+        method: "POST", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
+        signal: AbortSignal.timeout(2500),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ slug: returnContext.slug, reference: returnContext.reference, transactionId }),
+      });
+      if (!response.ok || (await response.json()).replaced !== true || paid) return false;
+      replaced = true;
+      status!.textContent = chinese
+        ? "这笔订单已更换，请回到产品里打开最新的付款页。"
+        : "This order has been replaced. Return to the app and open the latest payment page.";
+      update();
+      return true;
+    } catch { return false; }
+  }
   consent.addEventListener("change", update);
   open.addEventListener("click", async () => {
     if (open.disabled) return;
@@ -93,12 +116,16 @@ function wirePaymentLink(transactionId: string, returnContext?: { slug: string; 
     update();
     status.textContent = "";
     try {
+      if (await showReplacementIfConfirmed()) return;
       if (paddle) {
         paddle.Checkout.open({ settings, transactionId });
       } else {
         // 首次初始化时 Paddle.js 自动打开 URL 中的 _ptxn。
         paddle = await loadPaddle(token, ({ name, data }) => {
-          if (name === "checkout.error") showError();
+          if (name === "checkout.error") {
+            showError();
+            void showReplacementIfConfirmed();
+          }
           if (name === "checkout.completed") {
             paid = true;
             status.textContent = currentPaymentCompleteMessage();
@@ -138,6 +165,10 @@ export function wirePaddleCheckout() {
   if (entry.kind !== "public") {
     if (root) root.hidden = true;
     if (entry.kind === "transaction") {
+      // Keep the private checkout reference in this page closure, out of URLs exposed to payment JS.
+      if (entry.returnContext) {
+        window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+      }
       wirePaymentLink(entry.transactionId, entry.returnContext);
       return;
     }
