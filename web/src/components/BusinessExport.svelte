@@ -15,6 +15,7 @@
     try {
       result = await saveBusinessArchive(() => authFetch(`/api/workspaces/${encodeURIComponent(slug)}/business-export`, {
         credentials: "omit", cache: "no-store", signal: abort.signal,
+        headers: { "x-workspace-export-format": "2" },
       }), abort.signal, name || slug);
     } catch (error) {
       if (abort.signal.aborted) return;

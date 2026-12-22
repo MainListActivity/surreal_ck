@@ -112,6 +112,7 @@ export function createClaimsPortalRoutes(
   const exporting = new Set<string>();
   const throttle = new Map<string, number>();
   routes.get("/api/workspaces/:slug/business-export", requireUser(), async (c) => {
+    const supportsChangeTrailer = c.req.header("x-workspace-export-format") === "2";
     const slug = c.req.param("slug");
     const db = await service.resolveWorkspaceDb(slug);
     const user = c.var.user;
@@ -159,7 +160,7 @@ export function createClaimsPortalRoutes(
             if (!chunk.done) controller.enqueue(chunk.value);
             else { controller.close(); await close(); }
           } catch (cause) {
-            if (!done && cause instanceof BusinessArchiveChanged) {
+            if (supportsChangeTrailer && !done && cause instanceof BusinessArchiveChanged) {
               controller.enqueue(businessArchiveChangedTrailer());
               controller.close();
             } else controller.error(new Error("workspace-export-incomplete"));

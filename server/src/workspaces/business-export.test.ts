@@ -123,6 +123,37 @@ test("only observed snapshot drift produces the explicit failure trailer, not a 
   expect(failed.includes("manifest.json")).toBe(false);
 });
 
+test("the route reports drift only to browsers that request the change trailer; old clients see a failed stream", async () => {
+  for (const allowChange of [false, true]) {
+    let sheetReads = 0;
+    const routes = createClaimsPortalRoutes({
+      service: new ClaimsPortalService({ resolveWorkspace: async () => ({ dbName: "ws_demo" }) }),
+      requireUser: () => async (c, next) => {
+        c.set("user", { subject: "demo", rawToken: "demo", raw: { ac: "admin", db: "ws_demo", ns: "main" } });
+        await next();
+      },
+      workspaceScope: { hasCurrentAdminScope: async () => true },
+      openCallerSession: async () => ({
+        query: (sql: string, vars: Record<string, unknown>) => ({
+          collect: async () => sql.startsWith("RETURN") ? [["ws_demo", "admin"]]
+            : vars.tableName === "sheet" && ++sheetReads === 2 ? [[{ id: "sheet:demo", table_name: "ent_demo" }]] : [[]],
+        }),
+        close: async () => {},
+      }) as never,
+    }).onError(handleError);
+    const res = await routes.request("/api/workspaces/demo/business-export",
+      allowChange ? { headers: { "x-workspace-export-format": "2" } } : undefined);
+    expect(res.status).toBe(200);
+    if (!allowChange) await expect(res.arrayBuffer()).rejects.toThrow("workspace-export-incomplete");
+    else {
+      const bytes = Buffer.from(await res.arrayBuffer());
+      expect(bytes.subarray(-2048)).toEqual(Buffer.from(businessArchiveChangedTrailer()));
+      expect(bytes.includes("EXPORT_OK")).toBe(false);
+      expect(bytes.includes("manifest.json")).toBe(false);
+    }
+  }
+});
+
 test("reject mismatched slug, participant, wrong namespace or revoked admin before scanning", async () => {
   for (const raw of [{ ac: "admin", db: "ws_bad", ns: "main" }, { ac: "participant", db: "ws_demo", ns: "main" },
     { ac: "admin", db: "ws_demo", ns: "other" }, { ac: "admin", db: "ws_demo", ns: "main" }]) {
