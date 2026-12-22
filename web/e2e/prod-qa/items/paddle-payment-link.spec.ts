@@ -66,7 +66,7 @@ for (const entry of [
     await open.click();
     const html = page.locator("html");
     await expect(html).toHaveAttribute("data-paddle-fixture-transaction", transactionId);
-    await expect(html).toHaveAttribute("data-paddle-fixture-locale", entry.locale);
+    await expect(html).toHaveAttribute("data-paddle-fixture-locale", entry.locale === "zh" ? "zh-Hans" : "en");
     await expect(html).toHaveAttribute("data-paddle-fixture-source", "initialize");
     await expect(panel.getByRole("status")).toContainText(entry.error);
     await open.click();

@@ -2,7 +2,7 @@ import { canContinueLegacyWorkspaceCheckout, checkoutCustomData, checkoutOffers,
 import { CHECKOUT_LINK_STATUS_PATH } from "@surreal-ck/shared/public-entry";
 import { isRegionId } from "../regions/region";
 
-type OverlaySettings = { displayMode: "overlay"; locale?: "zh" | "en"; allowLogout?: boolean; showAddDiscounts?: boolean; successUrl?: string };
+type OverlaySettings = { displayMode: "overlay"; locale?: "zh-Hans" | "en"; allowLogout?: boolean; showAddDiscounts?: boolean; successUrl?: string };
 
 type PaddleCheckoutEvent = { name: string; data?: { transaction_id?: unknown } };
 
@@ -82,7 +82,7 @@ function wirePaymentLink(transactionId: string, returnContext?: { slug: string; 
     return;
   }
 
-  const settings = { displayMode: "overlay", locale: chinese ? "zh" : "en", allowLogout: false, ...(returnContext ? { showAddDiscounts: false } : {}) } as const;
+  const settings = { displayMode: "overlay", locale: chinese ? "zh-Hans" : "en", allowLogout: false, ...(returnContext ? { showAddDiscounts: false } : {}) } as const;
   let paddle: PaddleV2 | undefined;
   let loading = false;
   let paid = false;
