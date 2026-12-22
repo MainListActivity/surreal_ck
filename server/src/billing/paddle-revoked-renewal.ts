@@ -269,19 +269,43 @@ export async function readRevokedRenewalNotice(
   return { kind: "unknown", cause: proof.cause };
 }
 
-export function startPaddleRevokedRenewalWatch() {
-  const environment = env.PADDLE_ENVIRONMENT;
-  const apiKey = env.PADDLE_API_KEY;
+export type RevokedRenewalWatchDeps = {
+  environment?: PaddleEnvironment;
+  apiKey?: string;
+  withSession?: typeof withPinnedRootDatabaseSession;
+  fetcher?: PaddleFetcher;
+  send?: typeof deliverCompanyOpsAlert;
+  setInterval?: (handler: () => void, ms: number) => unknown;
+  clearInterval?: (handle: unknown) => void;
+  setTimeout?: (handler: () => void, ms: number) => unknown;
+  clearTimeout?: (handle: unknown) => void;
+  now?: () => number;
+};
+
+export function startPaddleRevokedRenewalWatch(deps: RevokedRenewalWatchDeps = {}) {
+  const environment = deps.environment ?? env.PADDLE_ENVIRONMENT;
+  const apiKey = deps.apiKey ?? env.PADDLE_API_KEY;
   if (!environment || !apiKey) return;
+  const withSession = deps.withSession ?? withPinnedRootDatabaseSession;
+  const clock = deps.now ?? Date.now;
   let cursor: RecordId | undefined;
   let scanAt = 0;
-  return startQuotaLoop({ name: "paddle-revoked-renewal", intervalMs: 15_000,
-    runOnce: signal => withPinnedRootDatabaseSession("_system", env.SURREAL_NS, async db => {
-      if (Date.now() >= scanAt) {
+  return startQuotaLoop({
+    name: "paddle-revoked-renewal",
+    intervalMs: 15_000,
+    setInterval: deps.setInterval,
+    clearInterval: deps.clearInterval,
+    setTimeout: deps.setTimeout,
+    clearTimeout: deps.clearTimeout,
+    now: deps.now,
+    runOnce: signal => withSession("_system", env.SURREAL_NS, async db => {
+      if (clock() >= scanAt) {
         cursor = await discoverRevokedRenewals(db, environment, cursor);
-        scanAt = cursor ? 0 : Date.now() + minute;
+        scanAt = cursor ? 0 : clock() + minute;
       }
-      return await runRevokedRenewalWatchOnce(db, { environment, apiKey, signal });
+      return await runRevokedRenewalWatchOnce(db, {
+        environment, apiKey, signal, fetcher: deps.fetcher, send: deps.send, now: deps.now,
+      });
     }),
     onError: () => console.warn("[paddle-revoked-renewal] 模块巡检未完成", { environment }),
   });

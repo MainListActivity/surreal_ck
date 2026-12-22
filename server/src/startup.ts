@@ -118,6 +118,8 @@ export type StartServerDeps = {
   startPaddleReconciliation?: () => ReturnType<typeof startPaddleReconciliationLoop>;
   startPaddleBillingCountry?: () => ReturnType<typeof startPaddleBillingCountryBackfill>;
   startPaddlePeriodEndChange?: () => ReturnType<typeof startPaddlePeriodEndChangeLoop>;
+  /** 退款/拒付撤权后仍续费的巡检；test / 私有部署默认不启动。 */
+  startPaddleRevokedRenewalWatch?: () => ReturnType<typeof startPaddleRevokedRenewalWatch>;
   startQuotaRuntime?: () => NativeQuotaRuntimeHandle;
   /** 办公室触发恢复与每日债权提醒；test 环境默认不启动。 */
   startEmployeeReconciler?: () => EmployeeReconcilerHandle;
@@ -205,6 +207,10 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
     : startPaddleBillingCountryBackfill({ environment: env.PADDLE_ENVIRONMENT, apiKey: env.PADDLE_API_KEY }));
   const startPaddlePeriodEndChange = deps.startPaddlePeriodEndChange ?? (() => envName === "test" || selfHosted ? undefined
     : startPaddlePeriodEndChangeLoop({ environment: env.PADDLE_ENVIRONMENT, apiKey: env.PADDLE_API_KEY }));
+  // test 默认不启动；私有部署由下方调用点的 !selfHosted 闸门挡住（便于单测注入）。
+  const startRevokedRenewalWatch = deps.startPaddleRevokedRenewalWatch ?? (() => envName === "test"
+    ? undefined
+    : startPaddleRevokedRenewalWatch());
   const startQuota = deps.startQuotaRuntime
     ?? (envName === "test"
       ? () => ({ stop() {} })
@@ -510,7 +516,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   const chargebackAlerts = envName !== "test" && !selfHosted && backgroundWorkers ? startPaddleChargebackAlertLoop() : undefined;
   const checkoutRecovery = envName !== "test" && !selfHosted && backgroundWorkers ? startPaddleCheckoutRecoveryLoop() : undefined;
   const checkoutReturnProbe = envName !== "test" && !selfHosted && backgroundWorkers ? startPaddleCheckoutReturnProbeLoop() : undefined;
-  const revokedRenewalWatch = envName !== "test" && !selfHosted && backgroundWorkers ? startPaddleRevokedRenewalWatch() : undefined;
+  const revokedRenewalWatch = !selfHosted && backgroundWorkers ? startRevokedRenewalWatch() : undefined;
   const sandboxChargeAudit = envName !== "test" && !selfHosted && backgroundWorkers
     ? startSandboxChargeAuditLoop({ environment: env.PADDLE_ENVIRONMENT, apiKey: env.PADDLE_API_KEY })
     : undefined;
