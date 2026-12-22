@@ -228,3 +228,20 @@ describe("root session pool against the real fork WebSocket", () => {
     }
   }, 90_000);
 });
+
+localTest("caught query failures do not escape the consumer in Bun", async () => {
+  for (const mode of ["single", "transaction", "collect", "early", "retry", "closed"]) {
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, "../../test/fixtures/root-query-child.ts"), mode], {
+      env: {
+        ...process.env, SURREAL_URL: endpoint + "/rpc", SURREAL_NS: namespace,
+        SURREAL_ROOT_USER: "root", SURREAL_ROOT_PASS: "root", SURREAL_LOG_QUERIES: "true",
+        OIDC_ISSUER: "http://127.0.0.1:1/issuer", OIDC_JWKS_URL: "http://127.0.0.1:1/jwks",
+        OIDC_AUDIENCE: "surreal-ck-test", IDP_HOOK_SECRET: "test-hook-secret",
+      },
+      stdout: "pipe", stderr: "pipe",
+    });
+    const [exit, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    expect({ mode, exit, complete: out.includes("complete"), uncaught: err.includes("UnhandledPromiseRejection") })
+      .toEqual({ mode, exit: 0, complete: true, uncaught: false });
+  }
+}, 30_000);

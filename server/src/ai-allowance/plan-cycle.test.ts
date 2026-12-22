@@ -1,3 +1,4 @@
+import { NotFoundError } from "surrealdb";
 import { describe, expect, test } from "bun:test";
 import {
   AI_PLAN_CYCLE_RULE_VERSION,
@@ -5,6 +6,7 @@ import {
   applyUpgradeProration,
   planCycleDirective,
   syncPlanCycleAllowance,
+  syncCycleWithSession,
   type PlanCycleDirective,
 } from "./plan-cycle";
 import type { Queryable } from "./service";
@@ -416,4 +418,29 @@ describe("syncPlanCycleAllowance（LCA08 周期额度规则流程）", () => {
     expect(outcome.kind).toBe("created");
     expect(ledger.grants).toHaveLength(1);
   });
+});
+
+test("周期同步只替换一次失效会话，成功授予不重放，结果未知不重试", async () => {
+  const missing = Object.create(NotFoundError.prototype) as NotFoundError;
+  Object.defineProperty(missing, "details", { value: { kind: "Session" } });
+  const ledger = new FakeLedger();
+  let opens = 0;
+  let creates = 0;
+  const stale: Queryable = {
+    async query(sql, params) {
+      if (sql.includes("LET $pre =")) creates++;
+      if (ledger.grants.length) throw missing;
+      return ledger.query(sql, params);
+    },
+  };
+  const open = async () => { opens++; return ledger; };
+  const { session } = await syncCycleWithSession(stale, open, directive(), "test");
+  expect(session).toBe(ledger);
+  expect([opens, creates, ledger.grants.length]).toEqual([1, 1, 1]);
+  const broken: Queryable = { async query() { throw missing; } };
+  await expect(syncCycleWithSession(broken, async () => { opens++; return broken; }, directive(), "test")).rejects.toBe(missing);
+  expect(opens).toBe(2);
+  const unknown: Queryable = { async query() { throw new Error("connection lost"); } };
+  await expect(syncCycleWithSession(unknown, open, directive(), "test")).rejects.toThrow("connection lost");
+  expect(opens).toBe(2);
 });

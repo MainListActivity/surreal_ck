@@ -1,5 +1,6 @@
 import { DateTime, RecordId, type SurrealSession } from "surrealdb";
 import { z } from "zod";
+import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { getRootDatabaseSession } from "../db/root-connection";
 import { PADDLE_API_ORIGINS, type PaddleConfig, type PaddleEnvironment, type PaddleFetcher } from "./paddle-api";
 import { paddleTimestamp } from "./paddle-api";
@@ -122,7 +123,7 @@ export async function backfillPaddleBillingCountries(
 
     if (outcome.kind === "country") {
       // 只填空值：先到的国家不被覆盖，重复处理同一任务结果不变。
-      await db.query(`
+      await retryAtomicConflict(() => db.query(`
         BEGIN TRANSACTION;
         UPDATE $transaction SET billing_country = $country,
           subscription_id = subscription_id ?? $subscriptionId WHERE billing_country = NONE RETURN NONE;
@@ -134,21 +135,21 @@ export async function backfillPaddleBillingCountries(
       `, {
         transaction, subscription, subscriptionId: task.subscription_id ?? undefined,
         country: outcome.country, task: task.id,
-      }).signal(signal).collect();
+      }).signal(signal).collect(), undefined, 3);
       continue;
     }
 
     const attempts = (task.attempts ?? 0) + 1;
     const giveUp = outcome.kind === "skip" || attempts >= MAX_ATTEMPTS;
     if (giveUp) log("未能回填账单国家，需运营核对", { ...details, reason: outcome.reason, attempts });
-    await db.query(
+    await retryAtomicConflict(() => db.query(
       "UPDATE $task SET billing_country_lookup_at = $next, billing_country_lookup_attempts = $attempts RETURN NONE;",
       {
         task: task.id,
         next: giveUp ? undefined : new DateTime(new Date(now() + retryDelay(attempts))),
         attempts: giveUp ? undefined : attempts,
       },
-    ).signal(signal).collect();
+    ).signal(signal).collect(), undefined, 3);
   }
   return tasks.length;
 }
