@@ -641,16 +641,6 @@ jobs:
             env RUN_LOCAL_SURREALDB_WORKSPACE_PROVISIONING_TESTS=1 SURREAL_PROVISIONING_TIKV=1 CLAIMS_DISPOSABLE_TIKV=1 \
               bun test ./src/workspaces/create-workspace.integration.test.ts ./src/claims-portal/attachment-crash.integration.test.ts --preload ./test/setup-env.ts --timeout 60000
           '
-          # 另起真正的 TiKV 进程和独占命名空间，前一套用例的后台清理不接触付款队列夹具。
-          ../scripts/ci/tikv-drain-fixture.sh -- bash -euo pipefail -c '
-            # 完整冷建库与种子有各阶段日志，不计入业务测试钩子的 30 秒。
-            export PADDLE_EVENT_QUEUE_TIKV_NAMESPACE="paddle_queue_ci_$(openssl rand -hex 10)"
-            timeout --kill-after=10s 180s bun --no-env-file --preload ./test/setup-env.ts ./test/paddle-event-queue-fixture.ts
-            env RUN_LOCAL_SURREALDB_TESTS=1 LOCAL_SURREAL_ROOT_USER=root LOCAL_SURREAL_ROOT_PASS=root \
-              LOCAL_SURREAL_URL="ws://${SURREAL_PROVISIONING_TIKV_HTTP#http://}/rpc" \
-              bun test ./src/billing/paddle-webhook.integration.test.ts --preload ./test/setup-env.ts \
-                --test-name-pattern "付款队列 lane："
-          '
           ../scripts/ci/tikv-drain-fixture.sh -- env \
             RUN_LOCAL_SURREALDB_TEST_SUBJECT_TESTS=1 SURREAL_TEST_KIT_TIKV=1 \
             bun test ./src/test-kit/service.integration.test.ts --preload ./test/setup-env.ts --timeout 150000
@@ -666,6 +656,24 @@ jobs:
 
           node --test ../scripts/qa/wss-expiry.test.mjs
           WSS_EXPIRY_TLS=1 ../scripts/ci/tikv-drain-fixture.sh -- node ../scripts/ci/wss-expiry-fixture.mjs
+
+      - name: 付款队列 TiKV（独立冷建库一次，六个业务用例复用）
+        working-directory: server
+        env:
+          PD_BINARY: /tmp/pd-server
+          TIKV_BINARY: /tmp/tikv-server
+          FORK_BINARY: /tmp/surreal-fork-tikv
+        run: |
+          set -euo pipefail
+          # 前一夹具已退出；本夹具独占 PD/TiKV/Surreal 进程与数据目录，失败也由 EXIT trap 清理。
+          ../scripts/ci/tikv-drain-fixture.sh -- bash -euo pipefail -c '
+            export PADDLE_EVENT_QUEUE_TIKV_NAMESPACE="paddle_queue_ci_$(openssl rand -hex 10)"
+            timeout --kill-after=10s 180s bun --no-env-file --preload ./test/setup-env.ts ./test/paddle-event-queue-fixture.ts
+            env RUN_LOCAL_SURREALDB_TESTS=1 LOCAL_SURREAL_ROOT_USER=root LOCAL_SURREAL_ROOT_PASS=root \
+              LOCAL_SURREAL_URL="ws://${SURREAL_PROVISIONING_TIKV_HTTP#http://}/rpc" \
+              bun test ./src/billing/paddle-webhook.integration.test.ts --preload ./test/setup-env.ts \
+                --test-name-pattern "付款队列 lane："
+          '
 
   browser-tests:
     name: Chromium browser tests

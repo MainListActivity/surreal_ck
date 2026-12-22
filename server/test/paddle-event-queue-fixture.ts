@@ -5,7 +5,31 @@ import { applyPaddleCheckoutMigration, PADDLE_CHECKOUT_MIGRATION_NAME } from "..
 import { seedQuotaPlans } from "../src/db/quota-plan-seed";
 import { applySystemFixtureSchema } from "./memory-surreal-fork";
 
-const preparedName = /^paddle_queue_ci_[a-f0-9]{20}$/u;
+// Only a disposable cluster started by tikv-drain-fixture.sh may own a prepared namespace.
+export function requirePreparedPaddleEventFixtureName(name: string | undefined): string {
+  if (!name || !/^paddle_queue_ci_[a-f0-9]{20}$/u.test(name)) throw new Error("付款队列 TiKV 夹具必须使用独占的随机命名空间");
+  return name;
+}
+
+export function paddleEventFixtureRpc(http: string | undefined): string {
+  const match = /^http:\/\/127\.0\.0\.1:(\d{1,5})$/u.exec(http ?? "");
+  if (!match || Number(match[1]) < 1 || Number(match[1]) > 65535) throw new Error("只允许连接夹具创建的本地数据库");
+  return `ws://127.0.0.1:${match[1]}/rpc`;
+}
+
+// A start marker survives even when the outer fixture watchdog has to terminate the process.
+export async function measurePaddleFixtureStep<T>(phase: string, action: () => Promise<T>): Promise<T> {
+  const started = performance.now();
+  console.info("[paddle-event-queue-fixture]", JSON.stringify({ phase, state: "start" }));
+  let state = "failed";
+  try {
+    const result = await action();
+    state = "completed";
+    return result;
+  } finally {
+    console.info("[paddle-event-queue-fixture]", JSON.stringify({ phase, state, elapsedMs: Math.round(performance.now() - started) }));
+  }
+}
 
 export async function seedPaddleEventFixture(db: Surreal, namespace: string) {
   await seedQuotaPlans({ namespace, getDbSession: async () => ({
@@ -101,11 +125,6 @@ async function clearPaddleMigrationFixture(db: Surreal) {
   `, { subscriptionKeys: migrationSubscriptionKeys, claimKeys: migrationClaimKeys }).collect();
 }
 
-export function requirePreparedPaddleEventFixtureName(name: string | undefined): string {
-  if (!name || !preparedName.test(name)) throw new Error("付款队列 TiKV 夹具必须使用独占的随机命名空间");
-  return name;
-}
-
 export async function assertPreparedPaddleEventFixture(db: Surreal) {
   const [events, slots, catalog] = await db.query<[
     { indexes?: Record<string, string> }, { indexes?: Record<string, string> }, unknown[],
@@ -119,48 +138,36 @@ export async function assertPreparedPaddleEventFixture(db: Surreal) {
 }
 
 if (import.meta.main) {
-  const checkedFixtureHttp = process.env.SURREAL_PROVISIONING_TIKV_HTTP;
-  if (!checkedFixtureHttp || !/^http:\/\/127\.0\.0\.1:\d{1,5}$/u.test(checkedFixtureHttp)) {
-    throw new Error("只允许初始化 tikv-drain-fixture.sh 创建的本地数据库");
-  }
+  const rpc = paddleEventFixtureRpc(process.env.SURREAL_PROVISIONING_TIKV_HTTP);
   const namespace = requirePreparedPaddleEventFixtureName(process.env.PADDLE_EVENT_QUEUE_TIKV_NAMESPACE);
-  const started = performance.now();
-  let previous = started;
-  const checkpoint = (phase: string) => {
-    const now = performance.now();
-    console.info("[paddle-event-queue-fixture]", {
-      phase, phaseMs: Math.round(now - previous), elapsedMs: Math.round(now - started),
-    });
-    previous = now;
-  };
   const db = new Surreal();
   try {
-    await db.connect(checkedFixtureHttp.replace(/^http:/u, "ws:") + "/rpc", {
+    await measurePaddleFixtureStep("connect", () => db.connect(rpc, {
       authentication: { username: "root", password: "root" }, reconnect: false,
+    }));
+    await measurePaddleFixtureStep("create-namespace", async () => {
+      await db.query(`DEFINE NAMESPACE ${namespace};`).collect();
+      await db.use({ namespace });
+      await db.query("DEFINE DATABASE _system;").collect();
+      await db.use({ database: "_system" });
     });
-    checkpoint("connected");
-    await db.query(`DEFINE NAMESPACE ${namespace};`).collect();
-    await db.use({ namespace });
-    await db.query("DEFINE DATABASE _system;").collect();
-    await db.use({ database: "_system" });
-    checkpoint("namespace-ready");
-    await applySystemFixtureSchema(db, { throughVersion: 101 });
-    checkpoint("schema-001-through-101");
-    await seedExistingPaddleMigrationFixture(db);
-    const existingRows = await migrationFixtureState(db);
-    checkpoint("seed-existing-17-subscriptions-6-claims");
-    const checkoutSql = await readFile(new URL(`../../shared/sql/system/${PADDLE_CHECKOUT_MIGRATION_NAME}`, import.meta.url), "utf8");
-    await applyPaddleCheckoutMigration({ query: (sql, params) => db.query(sql, params).collect() }, checkoutSql);
-    checkpoint("migration-102-existing");
-    if (await migrationFixtureState(db) !== existingRows) throw new Error("migration 102 changed the old billing rows");
-    await assertLegacyClaimUsesWorkspaceIndex(db);
-    await clearPaddleMigrationFixture(db);
-    checkpoint("verify-and-remove-synthetic-existing-rows");
-    await applySystemFixtureSchema(db, { fromVersion: 103 });
-    checkpoint("schema-ready");
-    await seedPaddleEventFixture(db, namespace);
-    await assertPreparedPaddleEventFixture(db);
-    checkpoint("catalog-ready");
+    await measurePaddleFixtureStep("schema-001-through-101", () => applySystemFixtureSchema(db, { throughVersion: 101 }));
+    const existingRows = await measurePaddleFixtureStep("seed-existing-17-subscriptions-6-claims", async () => {
+      await seedExistingPaddleMigrationFixture(db);
+      return migrationFixtureState(db);
+    });
+    await measurePaddleFixtureStep("migration-102-existing", async () => {
+      const sql = await readFile(new URL(`../../shared/sql/system/${PADDLE_CHECKOUT_MIGRATION_NAME}`, import.meta.url), "utf8");
+      await applyPaddleCheckoutMigration({ query: (sql, params) => db.query(sql, params).collect() }, sql);
+    });
+    await measurePaddleFixtureStep("verify-and-remove-synthetic-existing-rows", async () => {
+      if (await migrationFixtureState(db) !== existingRows) throw new Error("migration 102 changed the old billing rows");
+      await assertLegacyClaimUsesWorkspaceIndex(db);
+      await clearPaddleMigrationFixture(db);
+    });
+    await measurePaddleFixtureStep("schema-after-102", () => applySystemFixtureSchema(db, { fromVersion: 103 }));
+    await measurePaddleFixtureStep("seed", () => seedPaddleEventFixture(db, namespace));
+    await measurePaddleFixtureStep("verify", () => assertPreparedPaddleEventFixture(db));
   } finally {
     await db.close();
   }

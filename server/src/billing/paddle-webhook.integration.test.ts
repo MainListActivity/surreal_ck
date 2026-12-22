@@ -3,7 +3,10 @@ import { claimCsvCell } from "@surreal-ck/shared/claims-portal";
 import { createHmac, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { MiddlewareHandler } from "hono";
-import { assertPreparedPaddleEventFixture, requirePreparedPaddleEventFixtureName, seedPaddleEventFixture } from "../../test/paddle-event-queue-fixture";
+import {
+  assertPreparedPaddleEventFixture, measurePaddleFixtureStep, paddleEventFixtureRpc,
+  requirePreparedPaddleEventFixtureName, seedPaddleEventFixture,
+} from "../../test/paddle-event-queue-fixture";
 import { DateTime, RecordId, StringRecordId, Surreal } from "surrealdb";
 import { AiAllowanceService } from "../ai-allowance/service";
 import { ensurePlatformContentSchema } from "../content/schema";
@@ -43,8 +46,7 @@ import { countStalePaidEntitlements, loadRecordedPaddleEventIds } from "./paddle
 const enabled = process.env.RUN_LOCAL_SURREALDB_TESTS === "1";
 const localTest = test.skipIf(!enabled);
 const preparedFixture = process.env.PADDLE_EVENT_QUEUE_TIKV_NAMESPACE;
-const namespace = preparedFixture !== undefined ? requirePreparedPaddleEventFixtureName(preparedFixture)
-  : `paddle_billing_${crypto.randomUUID().replaceAll("-", "")}`;
+const namespace = preparedFixture !== undefined ? requirePreparedPaddleEventFixtureName(preparedFixture) : `paddle_billing_${crypto.randomUUID().replaceAll("-", "")}`;
 const db = new Surreal();
 const secret = "fixture-paddle-webhook";
 const persist = createPaddleEventStore(async () => db, {
@@ -65,18 +67,21 @@ const queryClient = {
 
 beforeAll(async () => {
   if (!enabled) return;
+  if (preparedFixture !== undefined) {
+    const url = paddleEventFixtureRpc(process.env.SURREAL_PROVISIONING_TIKV_HTTP);
+    await measurePaddleFixtureStep("hook-connect-and-verify", async () => {
+      await db.connect(url, { authentication: { username: "root", password: "root" }, reconnect: false });
+      await db.use({ namespace, database: "_system" });
+      await assertPreparedPaddleEventFixture(db);
+    });
+    return;
+  }
   await db.connect(process.env.LOCAL_SURREAL_URL ?? "ws://127.0.0.1:8000/rpc", {
     authentication: {
       username: process.env.LOCAL_SURREAL_ROOT_USER ?? "root",
       password: process.env.LOCAL_SURREAL_ROOT_PASS ?? "root",
     },
   });
-  if (preparedFixture) {
-    // Cold TiKV schema/bootstrap is a separate gate step. Keep the test hooks and assertions on their existing budgets.
-    await db.use({ namespace, database: "_system" });
-    await assertPreparedPaddleEventFixture(db);
-    return;
-  }
   await db.query(`DEFINE NAMESPACE IF NOT EXISTS ${namespace};`).collect();
   await db.use({ namespace });
   await ensureSystemSchema(db, { namespace });
