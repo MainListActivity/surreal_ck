@@ -6,9 +6,9 @@ import { installSurrealWriteFence } from "./db/maintenance-fence";
 import { startServer } from "./startup";
 
 installSingleLineConsole();
+installRejectionGuard(sendCompanyOpsAlert);
 installSurrealWriteFence();
 
 const running = await startServer();
 
-installRejectionGuard(sendCompanyOpsAlert);
 installShutdown(running.shutdown);
