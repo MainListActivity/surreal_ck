@@ -79,15 +79,15 @@ export function createRosterAdminApi(slug: string, getToken: () => Promise<strin
     finalizeEvidence: (id: string) => request(`${meetingPath(id)}/evidence/finalize`, "POST"),
     confirmDeletion: (id: string) => json<{ confirmation: string }>(`${meetingPath(id)}/evidence/delete-confirmation`, "POST"),
     deleteEvidence: (id: string, confirmation?: string) => request(`${meetingPath(id)}/evidence/delete`, "POST", { confirmation }),
-    downloadEvidence: async (id: string) => {
+    downloadEvidence: async (id: string, signal?: AbortSignal) => {
       const path = `${meetingPath(id)}/evidence`;
-      const { url } = await json<{ url: string }>(`${path}/grant`, "POST");
+      const { url } = await json<{ url: string }>(`${path}/grant`, "POST", undefined, signal);
       const origin = "https://meeting.invalid";
       const grant = typeof url === "string" && url.startsWith("/") && !url.startsWith("//") ? new URL(url, origin) : null;
       if (grant?.origin !== origin || grant.pathname !== `${base}${path}/download` || !grant.search || grant.hash) {
         throw new Error(meetingRuntime().invalidDownload);
       }
-      return request(`${path}/download${grant.search}`, undefined, undefined, true);
+      return request(`${path}/download${grant.search}`, undefined, undefined, true, signal);
     },
     moderation: (id: string) => moderation(id),
     moderate: (id: string, command: RosterMeetingCommand) => moderation(id, command),

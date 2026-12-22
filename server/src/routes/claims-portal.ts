@@ -1,5 +1,5 @@
 import { env } from "../env";
-import { exportBusiness } from "../workspaces/business-export";
+import { BusinessArchiveChanged, businessArchiveChangedTrailer, exportBusiness } from "../workspaces/business-export";
 import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
 import {
   MaxFileSizeExceededError,
@@ -158,8 +158,11 @@ export function createClaimsPortalRoutes(
             if (done) throw new Error();
             if (!chunk.done) controller.enqueue(chunk.value);
             else { controller.close(); await close(); }
-          } catch {
-            controller.error(new Error("workspace-export-incomplete"));
+          } catch (cause) {
+            if (!done && cause instanceof BusinessArchiveChanged) {
+              controller.enqueue(businessArchiveChangedTrailer());
+              controller.close();
+            } else controller.error(new Error("workspace-export-incomplete"));
             await close();
           }
         },

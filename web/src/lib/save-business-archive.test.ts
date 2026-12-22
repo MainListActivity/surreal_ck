@@ -1,5 +1,21 @@
 import { expect, test } from "bun:test";
-import { businessArchiveName, saveBusinessArchive } from "./save-business-archive";
+import { createHash } from "node:crypto";
+import {
+  archiveSaveMessage, businessArchiveName, MAX_BUFFERED_ARCHIVE_BYTES, requireCompleteBusinessTar, requireCompleteTar,
+  saveArchive, saveBusinessArchive,
+} from "./save-business-archive";
+
+const tarType = "application/x-tar";
+const signal = new AbortController().signal;
+const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+function archive(marker = "EXPORT_OK", payload = "workspace-business-v1\n") {
+  const bytes = new Uint8Array(3072);
+  bytes[127] = 7;
+  bytes.set(new TextEncoder().encode(marker), 1024);
+  bytes.set(new TextEncoder().encode(payload), 1536);
+  return bytes;
+}
+const response = (bytes: Uint8Array<ArrayBuffer>) => new Response(bytes, { headers: { "content-type": tarType } });
 
 test("keeps safe Chinese workspace names, bounded UTF-8 and a fixed TAR extension", () => {
   expect(businessArchiveName("华夏·中文导出验收")).toBe("华夏·中文导出验收.tar");
@@ -9,62 +25,102 @@ test("keeps safe Chinese workspace names, bounded UTF-8 and a fixed TAR extensio
   expect(new TextEncoder().encode(businessArchiveName("明细".repeat(100))).byteLength).toBeLessThanOrEqual(200);
 });
 
-test("browser commits only after both archive marker and complete trailer", async () => {
-  for (const n of [0, 1, 512, 1024, 2048, 2500]) {
-    let committed = false;
-    let discarded = false;
-    const stream = new WritableStream<Uint8Array>({
-      close() { committed = true; },
-      abort() { discarded = true; },
-    });
-    const data = new Uint8Array(5120);
-    data.set(new TextEncoder().encode("EXPORT_OK"), 3072);
-    data.set(new TextEncoder().encode("workspace-business-v1\n"), 3584);
-    const promise = saveBusinessArchive(async () => new Response(new ReadableStream({
-      start(c) {
-        for (let pos = 0; pos < data.length - n; pos += 97) c.enqueue(data.slice(pos, Math.min(pos + 97, data.length - n)));
-        c.close();
+test("explicit cancel does not send an export or start a browser download", async () => {
+  let starts = 0;
+  let downloads = 0;
+  const result = await saveBusinessArchive(async () => { starts++; return response(archive()); }, signal, "样例",
+    { showSaveFilePicker: async () => { throw new DOMException("closed", "AbortError"); } }, undefined,
+    () => { downloads++; });
+  expect([result, starts, downloads]).toEqual(["cancelled", 0, 0]);
+});
+
+test("unavailable picker uses exactly one bounded fallback and preserves business and meeting TAR bytes", async () => {
+  for (const validate of [requireCompleteBusinessTar, requireCompleteTar]) {
+    const data = archive();
+    let starts = 0;
+    let downloads = 0;
+    let chunks = 0;
+    let downloaded: Blob | undefined;
+    const mock = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const pos = chunks++ * 7;
+        if (pos >= data.length) controller.close();
+        else controller.enqueue(data.subarray(pos, pos + 7));
       },
-    }), { headers: { "content-type": "application/x-tar" } }), new AbortController().signal, "样例",
-    { showSaveFilePicker: async () => ({ createWritable: async () => stream }) });
-    if (n) await expect(promise).rejects.toThrow();
-    else expect(await promise).toBe("saved");
-    expect(committed).toBe(!n);
-    expect(discarded).toBe(!!n);
+    });
+    const result = await saveArchive(async () => {
+      starts++;
+      return new Response(mock, { headers: { "content-type": tarType } });
+    }, signal, "test.tar", validate,
+    { showSaveFilePicker: async () => { throw new DOMException("unavailable", "SecurityError"); } }, undefined,
+    (blob, name) => { expect(name).toBe("test.tar"); downloads++; downloaded = blob; });
+    expect([result, starts, downloads, downloaded!.size]).toEqual(["download", 1, 1, data.length]);
+    expect(digest(new Uint8Array(await downloaded!.arrayBuffer()))).toBe(digest(data));
   }
 });
 
-test("fallback cancels at the first byte over its budget and requests a streaming picker", async () => {
-  let cancelled = false;
-  let reads = 0;
-  const response = new Response(new ReadableStream({
-    pull(c) { c.enqueue(new Uint8Array(++reads === 1 ? 1024 : 1)); },
-    cancel() { cancelled = true; },
-  }, { highWaterMark: 0 }), { headers: { "content-type": "application/x-tar" } });
-  await expect(saveBusinessArchive(async () => response, new AbortController().signal, "例", {}, 1024))
-    .rejects.toThrow("export-needs-file-picker");
-  expect(reads).toBe(2);
-  expect(cancelled).toBe(true);
+test("known oversized length cancels before reading; unknown 129 MiB stops at the first block past 128 MiB", async () => {
+  const block = 1024 * 1024;
+  for (const known of [true, false]) {
+    let cancelled = false;
+    let reads = 0;
+    let downloads = 0;
+    const source = new Uint8Array(block);
+    const stream = new ReadableStream<Uint8Array>({
+      pull(c) { reads++; c.enqueue(source); },
+      cancel() { cancelled = true; },
+    }, { highWaterMark: 0 });
+    const headers = { "content-type": tarType, ...(known ? { "content-length": String(129 * block) } : {}) };
+    await expect(saveBusinessArchive(async () => new Response(stream, { headers }), signal, "例", {}, undefined,
+      () => { downloads++; })).rejects.toMatchObject({ kind: "needs-picker" });
+    expect([reads, cancelled, downloads]).toEqual([known ? 0 : (MAX_BUFFERED_ARCHIVE_BYTES / block) + 1, true, 0]);
+  }
 });
 
-test("no success on rate limit, picker cancellation or failed file close", async () => {
-  const signal = new AbortController().signal;
-  let started = false;
+test("disk streaming writes beyond the fallback cap, and a write or transport failure never starts again", async () => {
+  for (const fail of [false, true]) {
+    const data = archive();
+    const written: Uint8Array[] = [];
+    let starts = 0;
+    let downloads = 0;
+    let closed = false;
+    const promise = saveBusinessArchive(async () => { starts++; return response(data); }, signal, "样例",
+      { showSaveFilePicker: async () => ({ createWritable: async () => new WritableStream({
+        write(chunk) { written.push(chunk); if (fail) throw new DOMException("interrupted", "AbortError"); },
+        close() { closed = true; },
+      }) }) }, 1024, () => { downloads++; });
+    if (fail) await expect(promise).rejects.toMatchObject({ kind: "interrupted" });
+    else expect(await promise).toBe("saved");
+    expect([starts, downloads, closed]).toEqual([1, 0, !fail]);
+    expect(digest(written[0])).toBe(digest(data));
+  }
+});
+
+test("confirmed second-pass change, truncation, transfer failure and server refusal stay distinguishable", async () => {
+  const changed = archive("EXPORT_CHANGED", "workspace-business-changed-v1");
+  // The prior success predicate rejects a new change trailer as incomplete.
+  const oldSuccess = (bytes: Uint8Array) => new TextDecoder().decode(bytes.subarray(-2048, -2038)) === "EXPORT_OK\0";
+  expect(oldSuccess(changed)).toBe(false);
+  expect(oldSuccess(archive())).toBe(true);
+  for (const [bytes, kind] of [[changed, "changed"], [changed.slice(0, -512), "interrupted"],
+    [archive().slice(0, -1), "interrupted"]] as const) {
+    await expect(saveBusinessArchive(async () => response(bytes), signal, "样例", {}, undefined, () => {
+      throw new Error("invalid archive must not be offered as a download");
+    })).rejects.toMatchObject({ kind });
+  }
+  for (const [status, kind] of [[429, "limit"], [403, "server"]] as const) {
+    await expect(saveBusinessArchive(async () => new Response(null, { status }), signal, "例", {}))
+      .rejects.toMatchObject({ kind });
+  }
+  let starts = 0;
+  const broken = new ReadableStream({ pull(c) { c.error(new Error("broken stream")); } });
   await expect(saveBusinessArchive(async () => {
-    started = true;
-    return new Response();
-  }, signal, "导出样本", { showSaveFilePicker: async input => {
-    expect(input.suggestedName).toBe("导出样本.tar");
-    throw new DOMException("dismissed", "AbortError");
-  } })).rejects.toThrow();
-  expect(started).toBe(false);
-  await expect(saveBusinessArchive(async () => new Response(null, { status: 429 }), signal, "例", {}))
-    .rejects.toThrow("export-busy");
-  const bytes = new Uint8Array(3072);
-  bytes.set(new TextEncoder().encode("EXPORT_OK"), 1024);
-  bytes.set(new TextEncoder().encode("workspace-business-v1\n"), 1536);
-  const writer = new WritableStream<Uint8Array>({ close() { throw new Error("save-failed"); } });
-  await expect(saveBusinessArchive(async () => new Response(bytes, { headers: { "content-type": "application/x-tar" } }),
-    signal, "例", { showSaveFilePicker: async () => ({ createWritable: async () => writer }) }))
-    .rejects.toThrow("save-failed");
+    starts++; return new Response(broken, { headers: { "content-type": tarType } });
+  }, signal, "例", {})).rejects.toMatchObject({ kind: "interrupted" });
+  expect(starts).toBe(1);
+  for (const english of [true, false]) {
+    const messages = ["needs-picker", "server", "changed", "interrupted"].map(
+      x => archiveSaveMessage(x as "needs-picker" | "server" | "changed" | "interrupted", english));
+    expect(new Set(messages).size).toBe(4);
+  }
 });
