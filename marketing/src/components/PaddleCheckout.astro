@@ -38,9 +38,9 @@ const showSandboxCheckout = !live && new URL(Astro.request.url).searchParams.get
         <input type="checkbox" />
         {chinese ? (
           <span>
-            我同意<a href="/legal/terms/">服务条款</a>（{legalVersions.terms.version}）、
-            <a href="/legal/privacy/">隐私政策</a>（{legalVersions.privacy.version}）和
-            <a href="/legal/refunds/">退款政策</a>（{legalVersions.refunds.version}）。
+            我同意服务条款（<a href="/legal/terms/" lang="en" hreflang="en">Terms of Service</a>）（{legalVersions.terms.version}）、
+            隐私政策（<a href="/legal/privacy/" lang="en" hreflang="en">Privacy Policy</a>）（{legalVersions.privacy.version}）和
+            退款政策（<a href="/legal/refunds/" lang="en" hreflang="en">Refund Policy</a>）（{legalVersions.refunds.version}）。
           </span>
         ) : (
           <span>
