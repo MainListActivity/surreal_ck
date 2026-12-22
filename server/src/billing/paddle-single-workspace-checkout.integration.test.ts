@@ -307,7 +307,7 @@ async function issuedOrder(reply: Response) {
 }
 
 local("单工作区直购：换席位先独立读回旧交易已取消，然后才创建新交易；旧入口无权开第三单", async () => {
-  const target = await workspaceCase("single_direct_seats_change", true);
+  const target = await workspaceCase("singledirectseatschange", true);
   const remote = fakePaddle();
   const route = checkout(target, remote);
   const a = await issuedOrder(await route.open());
@@ -320,7 +320,7 @@ local("单工作区直购：换席位先独立读回旧交易已取消，然后�
   const replaced = await route.linkStatus(previous);
   expect(replaced.headers.get("cache-control")).toBe("no-store");
   expect(await replaced.json()).toEqual({ replaced: true });
-  const other = await workspaceCase("single_direct_other_checkout_owner", true);
+  const other = await workspaceCase("singledirectothercheckoutowner", true);
   for (const mismatch of [
     readProof(b.checkoutUrl, b.transactionId),
     { ...previous, slug: other.key },
