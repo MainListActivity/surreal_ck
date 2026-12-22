@@ -559,6 +559,34 @@ localTest("结账签发重复处理保留原期限，归属不符或已消费时
   await expect(db.query(sql, bindings).collect()).rejects.toThrow("checkout-claim-mismatch");
 });
 
+
+localTest("已有 Paddle 欠费订阅即使本地分配已到期也拒绝另开结账", async () => {
+  const slug = "checkout_with_overdue_subscription";
+  const target = await checkoutTarget(slug);
+  const active = hostedCheckoutData("sub_checkout_overdue", 3);
+  expect((await deliver("evt_checkout_overdue_active", "subscription.created", hostedAt(10), active)).status).toBe(200);
+  expect(await claimPaddlePurchase(db, "sandbox", { ...target, subscriptionId: active.id })).toBe("claimed");
+  expect((await deliver("evt_checkout_overdue_dunning", "subscription.past_due", hostedAt(11),
+    { ...active, status: "past_due" })).status).toBe(200);
+  expect((await subscriptionSnapshot(active.id))?.status).toBe("past_due");
+  let customerCalls = 0;
+  const api = checkoutRoutes("sandbox", () => { customerCalls++; });
+
+  for (const status of ["active", "ended"]) {
+    // 宽限过期的本地分配可能尚未或已经归档，但 Paddle 原订阅仍然可恢复。
+    await db.query(`
+      UPDATE quota_subscription_item SET effective_until = time::now() - 1ms, status = $status
+      WHERE workspace = $workspace;`, { workspace: target.workspace, status }).collect();
+    const result = await api.request(`/api/workspaces/${slug}/billing/checkout`);
+    const outcomes = await Promise.all([issueCheckout(slug, undefined, api), issueCheckout(slug, undefined, api)]);
+    expect(result.status).toBe(200);
+    expect(await result.json()).toMatchObject({ available: false });
+    expect(outcomes.map((response) => response.status)).toEqual([409, 409]);
+    expect((await outcomes[0]!.json() as { error?: { code?: string } }).error?.code).toBe("paddle-checkout-assignment-conflict");
+    expect(customerCalls).toBe(0);
+  }
+}, 15_000);
+
 localTest("IdP 未下发邮箱验证声明时记录告警并区分结账 403", async () => {
   const slug = "self_claim_email_contract";
   const { workspace } = await checkoutTarget(slug, true);
