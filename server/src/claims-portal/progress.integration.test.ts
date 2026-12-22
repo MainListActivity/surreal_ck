@@ -1473,3 +1473,39 @@ forkTest("083：带连字符 UUID 用户使用 submitClaimDecisionDraft（逐笔
   expect(after.decisionDrafts).toEqual([]);
   expect(after.rows[0]?.latest_decision).toMatchObject({ confirmed_principal: 800000, confirmed_interest: 24197.26 });
 }, 30_000);
+
+forkTest("108 paper intake: upgrade with rows, direct participant denial, append-only audit and old clients", async () => {
+  const { root, login, scripts } = await fixture(107);
+  await root.query(`
+    CREATE creditor_roster:old SET name="Old", identity_code="OLD", subject_type="enterprise";
+    CREATE creditor_roster:paper SET name="Paper", identity_code="P", subject_type="enterprise";
+    CREATE claim_submission:old SET roster_id=creditor_roster:old, identity_code="OLD", status="draft";
+  `).collect();
+  const migration = scripts.find(s => s.version === 108)!;
+  for (let n = 0; n < 2; n++) await root.query(migration.sql).collect();
+  const member = await login("participant");
+  const paper = `CREATE claim_submission:paper SET roster_id=creditor_roster:paper, identity_code="P",
+    status="draft", paper_actor="admin", paper_name="Manager", paper_source="mail",
+    paper_received="2026-01-01", paper_zone="Asia/Shanghai", paper_review=false;`;
+  await member.query(paper).collect().catch(() => {});
+  expect((await root.query("SELECT * FROM claim_submission:paper").collect())[0]).toEqual([]);
+  await root.query(paper).collect();
+  await root.query('UPDATE claim_submission:old SET principal=9;').collect();
+  expect((await root.query("SELECT VALUE principal FROM ONLY claim_submission:old").collect())[0]).toBe(9);
+  for (const sql of [
+    'UPDATE claim_submission:old SET paper_actor="forged", paper_received="2020-01-01", paper_source="mail"',
+    'UPDATE claim_submission:paper SET paper_actor="forged", paper_received="2020-01-01", paper_source="other"',
+    'CREATE claim_paper_audit SET submission_id=claim_submission:paper, actor="forged", action="received"',
+    'DELETE claim_paper_audit',
+  ]) await member.query(sql).collect().catch(() => {});
+  expect((await root.query("SELECT paper_actor,paper_received,paper_source FROM claim_submission:old").collect())[0]).toEqual([{}]);
+  expect((await root.query("SELECT paper_actor,paper_received,paper_source FROM claim_submission:paper").collect())[0])
+    .toEqual([{ paper_actor: "admin", paper_received: "2026-01-01", paper_source: "mail" }]);
+  for (const sql of ['UPDATE claim_paper_audit SET actor="forged"', 'DELETE claim_paper_audit',
+    'UPDATE claim_submission:paper SET principal=99', 'DELETE claim_submission:paper']) {
+    await expect(root.query(sql).collect()).rejects.toThrow();
+  }
+  expect((await root.query("SELECT action,actor FROM claim_paper_audit").collect())[0])
+    .toEqual([{ action: "received", actor: "admin" }]);
+}, 30000);
+
