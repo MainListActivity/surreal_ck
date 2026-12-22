@@ -18,6 +18,7 @@ test("public configuration is explicit, normalizes nothing silently, and uses th
   expect(() => validateWebRuntimeConfig({ ...candidate, surrealUrl: "wss://account:example@app.example.test/rpc" }, valid)).toThrow("Invalid public");
   expect(() => validateWebRuntimeConfig({ ...candidate, apiBaseUrl: "//other.example.test" }, valid)).toThrow("Invalid public");
   expect(() => validateWebRuntimeConfig({ ...candidate, schemaVersion: 2 }, valid)).toThrow("Invalid public");
+  expect(() => validateWebRuntimeConfig({ ...candidate, oidc: { ...candidate.oidc, clientId: "fixture\u001fcontrol" } }, valid)).toThrow("Invalid public");
   expect(() => validateWebRuntimeConfig({ ...candidate, oidc: { ...candidate.oidc, clientSecret: "test-placeholder" } }, valid)).toThrow("Invalid public");
   expect(() => validateWebRuntimeConfig({ ...candidate, hosted: { appOrigin: app } }, valid)).toThrow("Invalid public");
 });

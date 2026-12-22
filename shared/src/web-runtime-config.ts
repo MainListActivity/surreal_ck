@@ -39,16 +39,22 @@ function object(value: unknown, keys: readonly string[]): Record<string, unknown
 }
 
 function string(value: unknown, empty = false): string {
-  if (typeof value !== "string" || value.length > 4096
-    || (!empty && !value.trim()) || /[\u0000-\u001f\u007f]/u.test(value)) fail();
+  if (typeof value !== "string" || value.length > 4096 || (!empty && !value.trim())) fail();
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 32 || code === 127) fail();
+  }
   return value;
 }
 
 const loopback = /^(localhost|127\.0\.0\.1|\[::1\])$/u;
+function parseURL(value: string): URL {
+  try { return new URL(value); } catch { fail(); }
+}
 function url(value: string, protocols: readonly string[], allowLocal: boolean): URL {
   if (value.trim() !== value || value.includes("\\")) fail();
-  const parsed = URL.parse(value);
-  if (!parsed || parsed.username || parsed.password || parsed.search || parsed.hash
+  const parsed = parseURL(value);
+  if (parsed.username || parsed.password || parsed.search || parsed.hash
     || (!protocols.includes(parsed.protocol) && !(allowLocal && loopback.test(parsed.hostname)
       && (parsed.protocol === "http:" || (protocols.includes("wss:") && parsed.protocol === "ws:"))))) fail();
   return parsed;
@@ -73,8 +79,7 @@ export function validateWebRuntimeConfig(input: unknown, opts: { pageOrigin?: st
     "meetingStreamOrigin", "turnstileSiteKey", "hosted"]);
   const { mode } = config;
   if (config.schemaVersion !== 1 || (mode !== "hosted" && mode !== "self-hosted")) fail();
-  const page = opts.pageOrigin ? URL.parse(opts.pageOrigin) : undefined;
-  if (opts.pageOrigin && !page) fail();
+  const page = opts.pageOrigin ? parseURL(opts.pageOrigin) : undefined;
   const allowLocal = opts.allowLocal === true || (page?.protocol === "http:" && loopback.test(page.hostname));
   const base = apiBase(config.apiBaseUrl, allowLocal);
   url(string(config.surrealUrl), ["wss:", "https:"], allowLocal);

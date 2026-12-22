@@ -266,8 +266,9 @@ export default defineConfig({
             test: /\/src\/(lib\/keyboard-viewport\.ts|components\/(JijiSupportWidget|quota\/QuotaToast)\.svelte(?:\?|$))/,
             includeDependenciesRecursively: false,
           }, {
+            // The login receipt only preloads the reader; leave writes/templates to their existing App imports.
             name: "workbook-list",
-            test: /\/src\/lib\/(workbook-list|workbooks\.svelte|workbook-templates\.svelte|i18n\/workbook-write\.(zh|en))\.ts$/,
+            test: /\/src\/lib\/workbook-list\.ts$/,
             includeDependenciesRecursively: false,
           }, {
             name: "workspace-connection",

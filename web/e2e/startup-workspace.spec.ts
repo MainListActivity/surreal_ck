@@ -132,7 +132,12 @@ test("回调到选择器可点的 HTML、JS 和 CSS 不超过 102 KiB gzip", asy
   // 匿名首页必须先去登录；别把进库连接分包挪到跨导航的 keepalive 预取。
   expect([...warm]).toEqual([]);
   expect(callback).toBe(true);
-  await expect(page.locator('link[rel="modulepreload"][fetchpriority="low"][href^="/assets/workbook-list-"]')).toHaveCount(1);
+  const workbookPreload = page.locator('link[rel="modulepreload"][fetchpriority="low"][href^="/assets/workbook-list-"]');
+  await expect(workbookPreload).toHaveCount(1);
+  const readerAsset = await workbookPreload.getAttribute("href");
+  expect(readerAsset).toMatch(/^\/assets\/workbook-list-[\w-]+\.js$/u);
+  const readerCode = readFileSync(new URL("../dist/startup-e2e" + readerAsset, import.meta.url), "utf8");
+  expect(readerCode).not.toMatch(/\b(createFromTemplate|importCsvWorkbook|importXlsxWorkbook|saveCheckRules)\b/u);
   expect([...assets].some(file => /\/(workbooks|csv-import|xlsx-parse-task|dashboard-store|ActivityPanel)-/.test(file))).toBe(false);
   expect([...assets].some(file => file.endsWith(".js"))).toBe(true);
   expect([...assets].some(file => file.endsWith(".css"))).toBe(true);
