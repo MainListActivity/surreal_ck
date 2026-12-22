@@ -5,6 +5,7 @@ DEFINE FIELD IF NOT EXISTS paper_source ON claim_submission TYPE option<string> 
 DEFINE FIELD IF NOT EXISTS paper_received ON claim_submission TYPE option<string> READONLY PERMISSIONS FOR select FULL FOR create, update NONE;
 DEFINE FIELD IF NOT EXISTS paper_zone ON claim_submission TYPE option<string> READONLY PERMISSIONS FOR select FULL FOR create, update NONE;
 DEFINE FIELD IF NOT EXISTS paper_review ON claim_submission TYPE option<bool> READONLY PERMISSIONS FOR select FULL FOR create, update NONE;
+DEFINE FIELD IF NOT EXISTS paper_upload ON claim_submission TYPE option<record<claim_attachment>> PERMISSIONS NONE;
 DEFINE FIELD IF NOT EXISTS paper_actor ON claim_upload_intent TYPE option<string> READONLY PERMISSIONS NONE;
 
 DEFINE TABLE IF NOT EXISTS claim_paper_audit SCHEMAFULL PERMISSIONS NONE;
@@ -26,7 +27,7 @@ DEFINE EVENT OVERWRITE paper_receipt ON claim_submission WHEN $event = "CREATE" 
 -- In particular, an older portal must not submit or edit an intake in progress.
 DEFINE EVENT OVERWRITE paper_guard ON claim_submission WHEN $before.paper_actor != NONE THEN {
   IF $event = "DELETE" { THROW "paper-record-retained"; };
-  IF $before.status = "draft" {
+  IF $before.status = "draft" AND $before.paper_upload = $after.paper_upload {
     IF $after.status != "submitted" OR $after.portal_stage != "submitted" OR $after.portal_stage_by != "paper-manager" {
       THROW "paper-draft-locked";
     };
@@ -38,6 +39,11 @@ DEFINE EVENT OVERWRITE paper_upload_guard ON claim_upload_intent WHEN $event = "
   IF ($s.paper_actor != NONE AND $s.status = "draft" AND $after.paper_actor != $s.paper_actor)
     OR ($after.paper_actor != NONE AND ($s.status != "draft" OR $after.paper_actor != $s.paper_actor)) {
     THROW "paper-upload-locked";
+  };
+  -- Touch the same row as submission, so a racing upload and finalization
+  -- cannot both commit against the same old attachment list.
+  IF $after.paper_actor != NONE {
+    UPDATE $s SET paper_upload=$after.attachment_id;
   };
 };
 DEFINE EVENT OVERWRITE paper_upload_log ON claim_upload_intent

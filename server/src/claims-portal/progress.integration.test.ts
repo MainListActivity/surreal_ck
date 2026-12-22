@@ -12,6 +12,7 @@ import {
   type CreditorAnnouncementInput,
   type ManagedCreditorAnnouncement,
 } from "@surreal-ck/shared/creditor-announcements";
+import { paperToday } from "./paper";
 import { ClaimsPortalService } from "./service";
 import { createClaimsPortalRoutes } from "../routes/claims-portal";
 import { createCreditorAnnouncementRoutes } from "../routes/creditor-announcements";
@@ -1482,7 +1483,10 @@ forkTest("108 paper intake: upgrade with rows, direct participant denial, append
     CREATE claim_submission:old SET roster_id=creditor_roster:old, identity_code="OLD", status="draft";
   `).collect();
   const migration = scripts.find(s => s.version === 108)!;
-  for (let n = 0; n < 2; n++) await root.query(migration.sql).collect();
+  const started = performance.now();
+  await root.query(migration.sql).collect();
+  console.log("paper migration 108 ms", Math.round(performance.now() - started));
+  await root.query(migration.sql).collect();
   const member = await login("participant");
   const paper = `CREATE claim_submission:paper SET roster_id=creditor_roster:paper, identity_code="P",
     status="draft", paper_actor="admin", paper_name="Manager", paper_source="mail",
@@ -1537,7 +1541,8 @@ forkTest("108 paper API: first filing, retry, admin-only uploads, portal attribu
   expect((await post(begin)).status).toBe(409);
   writable = true;
   for (const received of ["2099-01-01", "2024-02-31"]) expect((await post({ ...begin, received })).status).toBe(400);
-  expect((await post(begin)).status).toBe(200);
+  const starts = await Promise.all([post(begin), post(begin)]);
+  expect(starts.map(response => response.status).sort()).toEqual([200, 409]);
   expect((await post(begin)).status).toBe(409);
   const read = async () => (await (await post({ action:"read" })).json()) as { draft: { id: string; files: { id: string }[] } };
   const { draft } = await read();
@@ -1556,6 +1561,8 @@ forkTest("108 paper API: first filing, retry, admin-only uploads, portal attribu
   expect((await upload()).status).toBe(200);
   expect(objects.size).toBe(1);
   const files = (await read()).draft.files.map(file => file.id);
+  expect(files).toHaveLength(1);
+  expect((await post({ action: "submit", id: draft.id, files: ["claim_attachment:wrong"] })).status).toBe(409);
   const submit = { action:"submit", id:draft.id, files };
   expect((await post({ ...submit, files: [] })).status).toBe(400);
   expect((await post(submit)).status).toBe(200);
@@ -1570,3 +1577,11 @@ forkTest("108 paper API: first filing, retry, admin-only uploads, portal attribu
   expect((await root.query("SELECT actor,action FROM claim_paper_audit ORDER BY action").collect())[0])
     .toEqual(["received","submitted","uploaded"].map(action => ({ actor:"operator",action })));
 },30000);
+
+
+test("paper receipt day uses the case timezone even across a UTC day boundary", () => {
+  const now = Date.parse("2026-12-21T16:00:00Z");
+  expect(paperToday("Asia/Shanghai", now)).toBe("2026-12-22");
+  expect(paperToday("America/Phoenix", now)).toBe("2026-12-21");
+  expect(() => paperToday("Invalid/Zone", now)).toThrow();
+});
