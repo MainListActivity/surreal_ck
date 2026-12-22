@@ -201,6 +201,7 @@
   {trial}
   {trialUnavailable}
   {canManage}
+  writeStatus={getWorkspaceWriteStatus()}
   {claimEntry}
   state={canManage ? billingState : { kind: "forbidden" }}
   copy={$billingCatalog.messages}

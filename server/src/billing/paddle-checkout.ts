@@ -53,8 +53,15 @@ type CheckoutTarget = {
 
 const targetQuery = `
   LET $workspace = SELECT VALUE id FROM ONLY workspace WHERE slug = $slug LIMIT 1;
-  LET $target = IF $workspace = NONE { { kind: "workspace-not-found" } }
-    ELSE { fn::paddle_checkout_target($workspace, $subject, $environment) };
+  LET $target = IF $workspace = NONE { { kind: "workspace-not-found" } } ELSE {
+    LET $candidate = fn::paddle_checkout_target($workspace, $subject, $environment);
+    IF $candidate.kind != "eligible" OR $environment = NONE { $candidate } ELSE {
+      -- 本地权益到期不代表 Paddle 订阅已取消。欠费应先处理原付款。
+      LET $open = SELECT VALUE id FROM ONLY billing_subscription
+        WHERE environment = $environment AND quota_claim.workspace = $workspace AND status = "past_due" LIMIT 1;
+      IF $open != NONE { { kind: "assignment-conflict" } } ELSE { $candidate };
+    };
+  };
 `;
 
 function requireEligible(target: CheckoutTarget | undefined) {

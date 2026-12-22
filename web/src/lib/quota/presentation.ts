@@ -15,6 +15,7 @@ import type {
 } from "@surreal-ck/shared/native-quota";
 import { currentLocale, displayNameFor, type Locale } from "../i18n/locale";
 import { trialText } from "../i18n/trial-text";
+import type { WorkspaceWriteStatus } from "../workspace-write-state";
 import { quotaMessages } from "../i18n/quota";
 export { formatQuotaCount, formatQuotaDate, quotaApiErrorMessage } from "./notice";
 
@@ -268,13 +269,29 @@ function serviceModePresentation(
   return { ...quotaMessages[language].service[value], tone: tones[value] };
 }
 
-export function statusCards(statuses: QuotaApiStatuses, language = currentLocale.current) {
+type WorkspaceServiceAccess = {
+  writeStatus: WorkspaceWriteStatus;
+  trialEnded: boolean;
+  subscriptionStatus: string | null;
+};
+
+export function statusCards(statuses: QuotaApiStatuses, language = currentLocale.current, access?: WorkspaceServiceAccess) {
   const copy = quotaMessages[language];
+  let service = serviceModePresentation(statuses.service_mode, language);
+  // 资源策略可能仍显示 standard；以浏览器同一个控制写操作的 LIVE 状态为准。
+  if (access?.writeStatus === "lapsed") {
+    const reason = access.subscriptionStatus === "past_due" ? "pastDue"
+      : access.subscriptionStatus === "canceled" ? "canceled"
+      : access.trialEnded ? "trialEnded" : "expired";
+    service = { label: copy.readOnlyService.label, description: copy.readOnlyService[reason], tone: "warning" };
+  } else if (access?.writeStatus === "checking" || access?.writeStatus === "unverified") {
+    service = { label: copy.readOnlyService.label, description: copy.readOnlyService.unverified, tone: "unknown" };
+  }
   return [
     { key: "capacity", title: copy.capacityTitle, ...capacityPresentation(statuses.capacity, language) },
     { key: "compliance", title: copy.complianceTitle, ...compliancePresentation(statuses.compliance, language) },
     { key: "sync", title: copy.syncTitle, ...syncPresentation(statuses.sync, language) },
-    { key: "service", title: copy.serviceTitle, ...serviceModePresentation(statuses.service_mode, language) },
+    { key: "service", title: copy.serviceTitle, ...service },
   ] as const;
 }
 

@@ -119,6 +119,23 @@ describe("quota UI presentation", () => {
     expect(formatQuotaCount(1234, "en")).toBe("1,234");
   });
 
+
+  test.each([
+    ["lapsed", "canceled", false, "已取消", "canceled"],
+    ["lapsed", null, true, "试用已到期", "trial has ended"],
+    ["lapsed", "past_due", false, "尚未完成续费", "payment is overdue"],
+    ["writable", "active", false, "按当前套餐", "under the current plan"],
+  ] as const)("%s / %s 使用写入状态而不是滞后的配额服务模式", (writeStatus, subscriptionStatus, trialEnded, zhReason, enReason) => {
+    const snapshot = { capacity: "normal", compliance: "compliant", sync: "in_sync", service_mode: "standard", ledger: "ready" } as const;
+    const access = { writeStatus, subscriptionStatus, trialEnded };
+    const zh = statusCards(snapshot, "zh", access).find((card) => card.key === "service");
+    const en = statusCards(snapshot, "en", access).find((card) => card.key === "service");
+    expect(zh?.label).toBe(writeStatus === "lapsed" ? "只读" : "标准服务");
+    expect(en?.label).toBe(writeStatus === "lapsed" ? "Read-only" : "Standard service");
+    expect(zh?.description).toContain(zhReason);
+    expect(en?.description).toContain(enReason);
+  });
+
   test("wide regex matches are deduplicated and bounded to three visible names", () => {
     const names = Array.from({ length: 100 }, (_, i) => `table_${i}`);
     expect(summarizeQuotaMatches([...names, names[0]])).toEqual({ names: names.slice(0, 3), more: 97 });
