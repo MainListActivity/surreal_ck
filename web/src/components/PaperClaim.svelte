@@ -1,0 +1,157 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { getToken } from "../lib/auth";
+  import { claimsTokensCatalog } from "../lib/i18n/claims-tokens";
+  import { claimLabels } from "../lib/i18n/claim-labels";
+  import type { ClaimItem, ClaimNature } from "@surreal-ck/shared/claims-portal";
+
+  let { endpoint, row }: { endpoint: string; row: { id: string; name: string; identity_code: string } } = $props();
+  const t = $derived($claimsTokensCatalog.messages);
+  const labels = $derived(claimLabels[$claimsTokensCatalog.language]);
+  type Draft = { id: string; received: string; source: string; statement?: string; review: boolean;
+    items: ClaimItem[]; files: { id: string; name: string; size: number }[] };
+  type Summary = { zone: string; fixed: boolean; today: string; draft?: Draft };
+  type Item = { title: string; nature: ClaimNature; principal?: number; fixed_interest?: number; penalty?: number };
+  const emptyItem = (): Item => ({ title: "", nature: "ordinary" });
+  const zones = Intl.supportedValuesOf("timeZone");
+  let info = $state<Summary>();
+  let zone = $state("");
+  let received = $state("");
+  let source = $state("");
+  let statement = $state("");
+  let items = $state<Item[]>([emptyItem()]);
+  let checked = $state(false);
+  let fileType = $state("other");
+  let busy = $state(false);
+  let receipt = $state("");
+  let error = $state("");
+  const today = $derived(zone ? new Intl.DateTimeFormat("sv-SE",{timeZone:zone}).format() : "");
+
+  class RequestError extends Error {}
+  async function request<T>(body: Record<string, unknown> | FormData, path = ""): Promise<T> {
+    const token = getToken();
+    if (!token) throw new RequestError(t.paperError);
+    const headers = new Headers({Authorization: "Bearer " + token});
+    if (!(body instanceof FormData)) headers.set("Content-Type", "application/json");
+    const response = await fetch(endpoint + path, {method:"POST", headers,
+      body: body instanceof FormData ? body : JSON.stringify({rosterId: row.id, ...body})});
+    if (!response.ok) {
+      const data = await response.json() as {error?: {code?: string}};
+      throw new RequestError(data.error?.code === "paper-case-required" ? t.paperCase
+        : response.status === 409 ? t.paperConflict : path ? t.paperUploadError
+        : response.status === 400 ? t.paperInvalid : t.paperError);
+    }
+    return await response.json() as T;
+  }
+  async function run(task: () => Promise<void>) {
+    if (busy) return;
+    busy = true;
+    error = "";
+    try { await task(); }
+    catch (e) { error = e instanceof RequestError ? e.message : t.paperError; }
+    finally { busy = false; }
+  }
+  async function read() {
+    const result = await request<Summary>({action:"read"});
+    info = result;
+    zone = result.zone;
+    checked = false;
+  }
+  onMount(() => { void run(read); });
+  async function begin() {
+    if (!checked || !info || info.draft) return;
+    await request({action:"begin", zone, received, source, items, statement, identity:row.identity_code, creditor:row.name});
+    await read();
+    if (!info.draft) throw new RequestError(t.paperError);
+  }
+  async function upload(draft: Draft, files: File[]) {
+    const path = "/" + encodeURIComponent(row.id) + "/" + encodeURIComponent(draft.id) + "/attachments";
+    for (const file of files) {
+      const body = new FormData();
+      body.set("file",file);
+      body.set("attachmentType",fileType);
+      const result = await request<{attachment:{id:string}}>(body,path);
+      await read();
+      if (info?.draft?.id !== draft.id || !info.draft.files.some(f => f.id === result.attachment.id)) {
+        throw new RequestError(t.paperUploadError);
+      }
+    }
+  }
+  async function finish(draft: Draft) {
+    const result = await request<{receipt:string}>({action:"submit",id:draft.id,files:draft.files.map(f=>f.id)});
+    if (!result.receipt) throw new RequestError(t.paperError);
+    receipt = result.receipt;
+  }
+</script>
+
+<section aria-label={t.paper}>
+  <h4>{t.paper} · {row.name} ({row.identity_code})</h4>
+  {#if busy}<p role="status">{t.paperBusy}</p>{/if}
+  {#if error}
+    <p role="alert">{error}</p>
+    <button type="button" disabled={busy} onclick={() => void run(read)}>{t.paperReload}</button>
+  {/if}
+  {#if receipt}
+    <p role="status">{t.paperDone} {receipt}</p>
+  {:else if info?.draft}
+    {@const draft = info.draft}
+    <p>{t.paperDate} {draft.received} ({info.zone}) · {draft.source}</p>
+    {#if draft.review}<p><strong>{t.paperReview}</strong></p>{/if}
+    {#each draft.items as item}
+      <p>{item.title} · {labels.nature[item.nature]} · {t.paperPrincipal} {item.principal ?? "—"}
+        · {t.paperInterest} {item.fixed_interest ?? "—"} · {t.paperPenalty} {item.penalty ?? "—"}</p>
+    {/each}
+    {#if draft.statement}<p>{draft.statement}</p>{/if}
+    <ul>{#each draft.files as file (file.id)}<li>{file.name} ({file.size} B)</li>{/each}</ul>
+    <fieldset disabled={busy || !!error}>
+      <label>{t.paperType}<select bind:value={fileType}>
+        {#each Object.entries(labels.attachment) as [key, label]}<option value={key}>{label}</option>{/each}
+      </select></label>
+      <label>{t.paperUpload}<input type="file" multiple onchange={e => {
+        const files = Array.from(e.currentTarget.files ?? []);
+        e.currentTarget.value = "";
+        void run(() => upload(draft,files));
+      }} /></label>
+      <button type="button" disabled={!draft.files.length} onclick={() => void run(() => finish(draft))}>{t.paperSubmit}</button>
+    </fieldset>
+  {:else if info}
+    <p>{t.paperInfo}</p>
+    <form onsubmit={e => { e.preventDefault(); void run(begin); }}>
+      <fieldset disabled={busy} onchange={e => { if (e.target instanceof HTMLElement && !e.target.matches('[type=checkbox]')) checked = false; }}>
+        <label>{t.paperZone}<select disabled={info.fixed} bind:value={zone}>
+          {#each zones.includes(zone) ? zones : [zone,...zones] as value}<option {value}>{value}</option>{/each}
+        </select></label>
+        <label>{t.paperDate}<input type="date" max={zone === info.zone ? info.today : today} required bind:value={received} /></label>
+        <label>{t.paperSource}<input required maxlength="128" bind:value={source} /></label>
+        {#each items as item, i}
+          <fieldset>
+            <legend>#{i+1}</legend>
+            <label>{t.paperTitle}<input required maxlength="512" bind:value={item.title} /></label>
+            <label>{t.paperNature}<select bind:value={item.nature}>
+              {#each Object.entries(labels.nature) as [key, label]}<option value={key}>{label}</option>{/each}
+            </select></label>
+            <label>{t.paperPrincipal}<input type="number" min="0" step="any" bind:value={item.principal} /></label>
+            <label>{t.paperInterest}<input type="number" min="0" step="any" bind:value={item.fixed_interest} /></label>
+            <label>{t.paperPenalty}<input type="number" min="0" step="any" bind:value={item.penalty} /></label>
+            {#if items.length > 1}<button type="button" onclick={()=>{items.splice(i,1);checked=false;}}>{t.paperRemove}</button>{/if}
+          </fieldset>
+        {/each}
+        <button type="button" disabled={items.length>=100} onclick={()=>{items.push(emptyItem());checked=false;}}>{t.paperAdd}</button>
+        <label>{t.paperStatement}<textarea maxlength="4096" bind:value={statement}></textarea></label>
+        <label><input type="checkbox" required bind:checked={checked} /> {t.paperCheck}</label>
+        <button disabled={!checked || (!!error && error !== t.paperInvalid)} type="submit">{t.paperSave}</button>
+      </fieldset>
+    </form>
+  {/if}
+</section>
+<style>
+  section {padding: 1rem; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; overflow-wrap:anywhere; min-width:0}
+  fieldset {min-width:0; border:0; padding:0; display:grid; gap:.75rem}
+  fieldset fieldset {border:1px solid var(--border); border-radius:.5rem; padding:.75rem; grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr))}
+  label {min-width:0}
+  input:not([type=checkbox]),select,textarea,button {display:block; color:inherit; background:transparent; border:1px solid var(--border); border-radius:.5rem; padding:.6rem; font:inherit; box-sizing:border-box; max-width:100%}
+  input:not([type=checkbox]),select,textarea {width:100%; margin-top:.35rem}
+  button {cursor:pointer; width:fit-content}
+  button:disabled {opacity:.6;cursor:default}
+  [role=alert] {font-weight:600}
+</style>
