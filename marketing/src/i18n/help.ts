@@ -188,8 +188,8 @@ export const helpTopics: readonly HelpTopic[] = [
       {
         title: { en: "Review your subscription", zh: "查看订阅" },
         body: {
-          en: "A workspace administrator can use “Subscription & billing” to review a linked subscription’s plan, seats, current billing period, scheduled cancellation, and recent transactions. For subscription changes or cancellation, contact your billing contact if the option you need is unavailable.",
-          zh: "工作区管理员可在「订阅与账单」查看已绑定订阅的套餐、席位、当前账期、计划取消状态与最近交易。需要变更或取消订阅但找不到相应入口时，请联系付款方。",
+          en: "A workspace administrator can use “Subscription & billing” to review a linked subscription’s plan, seats, current billing period, scheduled cancellation, and recent transactions. If a plan or seat change is available, check the effective date on the confirmation screen. If the option you need is unavailable, contact your billing contact.",
+          zh: "工作区管理员可在「订阅与账单」查看已绑定订阅的套餐、席位、当前账期、计划取消状态与最近交易。如页面提供套餐或席位变更，请在确认前核对生效时间。找不到所需的变更或取消入口时，请联系付款方。",
         },
       },
       {
@@ -204,6 +204,13 @@ export const helpTopics: readonly HelpTopic[] = [
         body: {
           en: "Where paid seats apply, active human members and pending members count toward the seat limit. Open “Workspace settings” to check resource limits and usage for tables, fields, and records. When a resource reaches its applicable limit, further net growth in that resource is blocked.",
           zh: "适用付费席位的工作区中，未停用的真人成员计入席位，包含待加入成员。打开「工作区设置」，可核对表、字段和记录的资源上限与用量。达到某项资源上限后，该项资源的进一步增长会受到限制。",
+        },
+      },
+      {
+        title: { en: "What happens when access ends?", zh: "试用或订阅结束后怎么办？" },
+        body: {
+          en: "When your trial or hosted subscription ends, the workspace becomes read-only. You can still view data you have access to. A workspace administrator can select “Export business data” in “Workspace settings.” Existing creditor filing links pause. When a paid plan becomes active or a renewal takes effect, editing and any still-valid filing links resume automatically.",
+          zh: "试用或托管订阅结束后，工作区只读，仍可查看你有权限访问的数据。工作区管理员可在「工作区设置」中选择「导出业务数据」。已发出的债权人申报链接会暂停。购买的套餐或续费生效后，工作区自动恢复编辑，仍有效的申报链接也会自动恢复。",
         },
       },
     ],
@@ -295,8 +302,8 @@ export const helpFaq: readonly HelpArticle[] = [
     // docs/adr/creditor-token-submit.md、docs/pilot/external-participant-guide.md。
     title: { en: "Does a creditor need a workspace account?", zh: "债权人需要工作区账号吗？" },
     body: {
-      en: "A creditor can submit a claim or attend a roster-verified meeting in a browser using the personal link for that action, without a workspace account.",
-      zh: "债权人可在浏览器打开对应的专属链接申报或参加名册核验会议，无需工作区账号。",
+      en: "A creditor can submit a claim or attend a roster-verified meeting in a browser using the active personal link for that action, without a workspace account. If the workspace becomes read-only, filing links pause. Still-valid filing links resume automatically when paid access is restored.",
+      zh: "债权人可在浏览器打开对应且有效的专属链接申报或参加名册核验会议，无需工作区账号。工作区进入只读后，申报链接会暂停；付费服务恢复后，仍有效的申报链接自动恢复。",
     },
   },
   {
