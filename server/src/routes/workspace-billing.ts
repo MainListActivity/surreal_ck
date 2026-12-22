@@ -5,6 +5,7 @@ import { sandboxChangeRequest } from "../billing/paddle-subscription-change-plan
 import { readCheckoutPaymentReturn } from "../billing/paddle-checkout-return";
 import { checkoutReturnProbeConfig, queueCheckoutReturnProbe } from "../billing/paddle-checkout-return-probe";
 import { createPaddlePortalSession } from "../billing/paddle-portal";
+import { readRevokedRenewalNotice } from "../billing/paddle-revoked-renewal";
 import {
   authorizeWorkspaceBilling,
   findWorkspaceSubscription,
@@ -54,7 +55,13 @@ export function createWorkspaceBillingRoutes({
       ]);
       const canChangeSandboxSubscription = isOwner && !!portalCustomer && billing.subscription?.status === "active"
         && !billing.subscription.scheduledCancellation && sandboxChangeConfigured(changeConfig, c.req.param("slug"), c.var.user);
+      const revokedRenewal = subscription && environment && subscription.customer_id
+        ? await readRevokedRenewalNotice(system, environment, {
+          workspace, subscription_id: subscription.subscription_id, status: subscription.status,
+          customer_id: subscription.customer_id, snapshotAt: subscription.occurred_at,
+        }, !!portalCustomer) : undefined;
       return c.json({ ...billing, canManageSubscription: !!portalCustomer,
+        ...(revokedRenewal ? { revokedRenewal } : {}),
         ...(canChangeSandboxSubscription ? { canChangeSandboxSubscription: true as const, canScheduleSandboxPeriodEndChange: true as const } : {}),
       });
     })

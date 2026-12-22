@@ -120,26 +120,41 @@
         <button class="secondary-btn" type="button" onclick={onretry}>{copy.retry}</button>
       </div>
     {:else if state.kind === "ready"}
-      {@const { subscription, transactions, canManageSubscription } = state.billing}
+      {@const { subscription, transactions, canManageSubscription, revokedRenewal } = state.billing}
+      {@const verifyRenewal = revokedRenewal?.kind === "renewing" || revokedRenewal?.kind === "unknown"}
+      {@const nextChargeAt = revokedRenewal
+        ? revokedRenewal.kind === "renewing" ? revokedRenewal.nextBilledAt : null
+        : subscription?.nextBilledAt}
       {@const buy = checkoutEntry({ subscriptionStatus: subscription?.status ?? null, canManage, hasPaidAccess: entitlementBase === "subscription" })}
       {#if subscription}
         {@const overdue = subscription.status === "past_due" && writeStatus === "lapsed"}
         <section class="card" aria-label={copy.subscription}>
           <div class="card-heading">
             <h2>{copy.subscription}</h2>
-            {#if canManageSubscription && (!overdue || canManage)}
+            {#if canManageSubscription && (verifyRenewal || !overdue || canManage)}
               <button class="secondary-btn" type="button" disabled={portalBusy} onclick={onportal}>
-                {portalBusy ? copy.openingPortal : overdue ? copy.resolvePayment : copy.manageSubscription}
+                {portalBusy ? copy.openingPortal : overdue && !verifyRenewal ? copy.resolvePayment : copy.manageSubscription}
                 <span class="sr-only"> ({copy.opensInNewWindow})</span>
               </button>
             {/if}
           </div>
           {#if portalIssue}
             <p class="portal-error" role="alert">{copy[portalIssue]}</p>
-          {:else if overdue}
+          {:else if overdue && !revokedRenewal}
             <p class="portal-note">{canManageSubscription && canManage ? copy.pastDueRecovery : copy.contactWorkspaceAdmin}</p>
-          {:else if !canManageSubscription}
+          {:else if !canManageSubscription && !revokedRenewal}
             <p class="portal-note">{copy.portalUnavailable}</p>
+          {/if}
+          {#if revokedRenewal?.kind === "renewing"}
+            <p class="portal-note" role="status">
+              {copy.revokedRenewal.known(copy.revokedRenewal.causes[revokedRenewal.cause], dateTime.format(new Date(revokedRenewal.nextBilledAt)))}
+            </p>
+          {:else if revokedRenewal?.kind === "unknown"}
+            <p class="portal-note" role="status">
+              {copy.revokedRenewal.unknown(copy.revokedRenewal.causes[revokedRenewal.cause])}
+            </p>
+          {:else if revokedRenewal?.kind === "contact"}
+            <p class="portal-note" role="status">{copy.revokedRenewal.contact}</p>
           {/if}
           <dl class="summary">
             <div><dt>{copy.plan}</dt><dd>{label(copy.plans, subscription.planCode)}</dd></div>
@@ -165,8 +180,8 @@
             <div>
               <dt>{copy.nextCharge}</dt>
               <dd>
-                {#if subscription.nextBilledAt}
-                  <time datetime={subscription.nextBilledAt}>{dateTime.format(new Date(subscription.nextBilledAt))}</time>
+                {#if nextChargeAt}
+                  <time datetime={nextChargeAt}>{dateTime.format(new Date(nextChargeAt))}</time>
                 {:else}
                   {copy.unavailable}
                 {/if}

@@ -20,6 +20,7 @@ import { dispatchDuplicateSubscriptionAlerts } from "./paddle-duplicate-subscrip
 import { reconcileWorkspaceCheckouts, releaseCheckoutAfterProviderAttestation, reviewLegacyCheckout } from "./paddle-checkout-recovery";
 import { PaddleEventWorker } from "./paddle-event-worker";
 import { countStalePaidEntitlements, loadRecordedPaddleEventIds, startPaddleReconciliationLoop } from "./paddle-reconciliation";
+import { discoverRevokedRenewals, runRevokedRenewalWatchOnce } from "./paddle-revoked-renewal";
 import { createPaddleEventProcessor, createPaddleEventStore } from "./paddle-store";
 
 const enabled = process.env.RUN_LOCAL_SURREALDB_TESTS === "1";
@@ -172,12 +173,13 @@ async function legacyClaim(target: Target, issued: number, expires: number) {
   return token;
 }
 
-function billingFixture() {
+function billingFixture(captureAdjustments = false) {
   const alerts: OpsAlert[] = [];
   const capture = async (alert: OpsAlert) => { alerts.push(alert); };
   const route = createPaddleWebhookRoutes({ environment: "sandbox", secret: checkoutSecret,
     persist: createPaddleEventStore(async () => primary, {
-      alert: capture, alertPendingClaim: capture, alertDuplicate: capture, alertAdjustment: async () => {}, alertChargeback: async () => {},
+      alert: capture, alertPendingClaim: capture, alertDuplicate: capture, alertAdjustment: captureAdjustments ? capture : async () => {},
+      alertChargeback: captureAdjustments ? capture : async () => {},
     }),
   }).onError(handleError);
   const deliver = async (event_id: string, event_type: string, milliseconds: number, data: Record<string, unknown>) => {
@@ -957,6 +959,55 @@ local("已付款未开通或缺失凭证：保留付款限制，不向其他管�
   expect(await (await route.get()).json()).toMatchObject({ available: true, checkoutState: "paid" });
   expect((await route.open()).status).toBe(409);
   expect(remote.calls.filter(call => call.operation === "create")).toHaveLength(1);
+}, 15_000);
+
+local("历史全额退款后同一循环订阅仍有效：补扫应给公司发续费风险告警", async () => {
+  const target = await workspaceCase("revoked_renewal_existing", true);
+  const remote = fakePaddle();
+  const billing = billingFixture(true);
+  const order = await issuedOrder(await checkout(target, remote).open());
+  const transaction = remote.records.get(order.transactionId)!;
+  const capturedAt = Date.now() + 20;
+  await Bun.sleep(30);
+  const subId = "sub_rrrrrrrrrrrrrrrrrrrrrrrrrr";
+  const recurring = billing.subscription(subId, "active", capturedAt);
+  const nextBill = recurring.current_billing_period.ends_at;
+  const subscription = { ...recurring, collection_mode: "automatic", scheduled_change: null,
+    next_billed_at: nextBill, transaction_id: transaction.id };
+  await billing.deliver("evt_refund_renewal_created", "subscription.created", capturedAt, subscription);
+  await billing.deliver("evt_refund_renewal_paid", "transaction.completed", capturedAt + 1, {
+    ...transaction, status: "completed", subscription_id: subId, currency_code: "USD", items: subscription.items,
+    custom_data: { ...transaction.custom_data, plan_code: fixturePlan },
+    payments: [{ status: "captured", captured_at: new Date(capturedAt).toISOString() }],
+    details: { totals: { total: "16005", grand_total: "16005" } },
+  });
+  expect(await paidItems(target)).toEqual([{ seat_quantity: 3 }]);
+  await billing.deliver("evt_refund_renewal_revoked", "adjustment.updated", Date.now(), {
+    id: "adj_refund_renewal_fixture", action: "refund", type: "full", status: "approved",
+    transaction_id: transaction.id, customer_id: fixtureCustomer,
+  });
+  expect(await paidItems(target)).toEqual([]);
+  expect(await snapshot(subId)).toMatchObject({ status: "active", quota_state: "claimed" });
+
+  // Upstream is a fixture; this must never call a real Paddle account.
+  const fetcher = async (url: URL, request: RequestInit) => {
+    expect(request.method ?? "GET").toBe("GET");
+    expect(url.pathname).toBe("/subscriptions/" + subId);
+    return Response.json({
+      data: {
+        id: subId, customer_id: fixtureCustomer, status: "active", collection_mode: "automatic",
+        next_billed_at: nextBill, scheduled_change: null,
+      },
+    });
+  };
+  expect(await discoverRevokedRenewals(primary, "sandbox")).toBeUndefined();
+  expect(await runRevokedRenewalWatchOnce(primary, {
+    environment: "sandbox", apiKey: "fixture", fetcher, send: async (alert) => { billing.alerts.push(alert); },
+  })).toBe("renewing");
+  const critical = billing.alerts.filter(alert => alert.severity === "critical" && alert.key.includes(subId));
+  expect(critical).toHaveLength(1);
+  expect(critical[0]?.key).toBe(`paddle-revoked-renewal:sandbox:${subId}:episode1`);
+  expect(critical[0]?.title).toContain(nextBill.slice(0, 10));
 }, 15_000);
 
 local("到期支付认领取 Paddle 实扣时间：实际已超过截止的旧单只待人工，不开自动权益", async () => {

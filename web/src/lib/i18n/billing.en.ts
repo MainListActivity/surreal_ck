@@ -29,6 +29,12 @@ export const billingEn: BillingMessages = {
   pastDueRecovery: "Pay the outstanding balance or update the payment method for this subscription. Do not start another subscription.",
   contactWorkspaceAdmin: "Contact your workspace administrator.",
   openingPortal: "Opening Paddle…",
+  revokedRenewal: {
+    causes: { refund: "a full refund", chargeback: "a chargeback" },
+    known: (cause: string, date: string) => `Access was disabled because of ${cause}, but the subscription is still due to renew on ${date}. Select “Manage subscription” to stop renewal.`,
+    unknown: (cause: string) => `Access was disabled because of ${cause}. We can't confirm whether the subscription will still renew. Check “Manage subscription”.`,
+    contact: "To check or stop renewal, contact the person responsible for payment.",
+  },
   opensInNewWindow: "Opens in a new window",
   portalFailed: "The Paddle customer portal could not be opened. Try again.",
   portalPermission: "The Paddle customer portal could not be opened. Ask your service administrator to check the Paddle API key's customer_portal_session.write permission.",

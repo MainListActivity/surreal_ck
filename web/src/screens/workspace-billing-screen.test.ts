@@ -186,6 +186,50 @@ test("已有订阅但没有门户权限时只展示账单；有权限时以所�
   expect(readOnly).not.toContain("Manage subscription");
 });
 
+test("退款撤权后仍续费：中英文分别覆盖有权限、无权限与日期未知", () => {
+  const nextBilledAt = "2027-01-05T08:00:00.000Z";
+  type Notice = { kind: "contact" } | { kind: "unknown"; cause: "refund" | "chargeback" }
+    | { kind: "renewing"; cause: "refund" | "chargeback"; nextBilledAt: string };
+  const renderCase = (copy: typeof billingZh, languageTag: string, revokedRenewal: Notice) => render(Details, {
+    props: {
+      copy, languageTag, workspaceName: "Fixture", canManage: true, writeStatus: "lapsed",
+      state: {
+        kind: "ready",
+        billing: {
+          ...bound.billing,
+          canManageSubscription: revokedRenewal.kind !== "contact",
+          revokedRenewal,
+        },
+      } as BillingState,
+    },
+  }).body.replaceAll(/<!--.*?-->/gu, "");
+
+  for (const [copy, tag, manage, known, unknown, contact] of [
+    [billingZh, "zh-CN", "管理订阅", "权益已因全额退款停用，但订阅仍会在", "暂时无法确认订阅是否仍会续费", "如需核对或停止续费，请联系付款方"],
+    [billingEn, "en-US", "Manage subscription",
+      "Access was disabled because of a full refund, but the subscription is still due to renew on",
+      "We can't confirm whether the subscription will still renew",
+      "To check or stop renewal, contact the person responsible for payment"],
+  ] as const) {
+    const renewing = renderCase(copy, tag, { kind: "renewing", cause: "refund", nextBilledAt });
+    expect(renewing).toContain(known);
+    expect(renewing).toContain(manage);
+    expect(renewing).toContain(new Intl.DateTimeFormat(tag, {
+      year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+      timeZone: "UTC", timeZoneName: "short",
+    }).format(new Date(nextBilledAt)));
+
+    const unclear = renderCase(copy, tag, { kind: "unknown", cause: "refund" });
+    expect(unclear).toContain(unknown);
+    expect(unclear).toContain(manage);
+
+    const visitor = renderCase(copy, tag, { kind: "contact" });
+    expect(visitor).toContain(contact);
+    expect(visitor).not.toContain(manage);
+    expect(visitor).not.toContain(known);
+  }
+});
+
 test("中英文显示退款状态、实退金额和时间，以及计划到期或实际结束日期", () => {
   const renderBilling = (state: BillingState, copy = billingEn, languageTag = "en-US") =>
     render(Details, { props: { state, copy, languageTag, workspaceName: "Fixture" } }).body.replaceAll(/<!--.*?-->/gu, "");
