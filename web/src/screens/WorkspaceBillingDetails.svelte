@@ -8,8 +8,9 @@
   import type { TranscriptionUsage as Usage } from "../lib/transcription-usage";
   import type { BillingMessages } from "../lib/i18n/billing.zh";
   import type { BillingPortalIssue, BillingState } from "../lib/workspace-billing";
+  import type { WorkspaceWriteStatus } from "../lib/workspace-write-state";
 
-  let { workspaceName, slug, trial, trialUnavailable = false, canManage = false, copy, languageTag, state, claimEntry, portalBusy = false, portalIssue, transcription = null, aiCredits = null, entitlementBase = null, changeEntry, onretry, onportal }: {
+  let { workspaceName, slug, trial, trialUnavailable = false, canManage = false, copy, languageTag, state, claimEntry, portalBusy = false, portalIssue, transcription = null, aiCredits = null, entitlementBase = null, changeEntry, onretry, onportal, writeStatus }: {
     workspaceName: string;
     slug?: string;
     trial?: TrialStatus | null;
@@ -18,6 +19,7 @@
     copy: BillingMessages;
     languageTag: string;
     state: BillingState;
+    writeStatus?: WorkspaceWriteStatus;
     claimEntry?: Snippet;
     portalBusy?: boolean;
     portalIssue?: BillingPortalIssue | null;
@@ -93,7 +95,7 @@
     {/if}
 
     {#if state.kind === "forbidden"}
-      <p class="card message" role="status">{copy.forbidden}</p>
+      <p class="card message" role="status">{writeStatus === "lapsed" ? copy.contactWorkspaceAdmin : copy.forbidden}</p>
     {:else if state.kind === "loading"}
       <p class="card message" role="status">{copy.loading}</p>
     {:else if state.kind === "error"}
@@ -104,18 +106,21 @@
     {:else if state.kind === "ready"}
       {@const { subscription, transactions, canManageSubscription } = state.billing}
       {#if subscription}
+        {@const overdue = subscription.status === "past_due" && writeStatus === "lapsed"}
         <section class="card" aria-label={copy.subscription}>
           <div class="card-heading">
             <h2>{copy.subscription}</h2>
-            {#if canManageSubscription}
+            {#if canManageSubscription && (!overdue || canManage)}
               <button class="secondary-btn" type="button" disabled={portalBusy} onclick={onportal}>
-                {portalBusy ? copy.openingPortal : copy.manageSubscription}
+                {portalBusy ? copy.openingPortal : overdue ? copy.resolvePayment : copy.manageSubscription}
                 <span class="sr-only"> ({copy.opensInNewWindow})</span>
               </button>
             {/if}
           </div>
           {#if portalIssue}
             <p class="portal-error" role="alert">{copy[portalIssue]}</p>
+          {:else if overdue}
+            <p class="portal-note">{canManageSubscription && canManage ? copy.pastDueRecovery : copy.contactWorkspaceAdmin}</p>
           {:else if !canManageSubscription}
             <p class="portal-note">{copy.portalUnavailable}</p>
           {/if}
