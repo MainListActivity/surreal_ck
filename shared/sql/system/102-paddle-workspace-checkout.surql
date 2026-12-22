@@ -1,58 +1,102 @@
 -- 一个工作区只有一个可推进的 checkout；旧尝试和确认过的交易编号不删除。
+-- 工具阶段独立提交：只加可选字段；不重写旧业务行，不做应用层回填。
+-- migration-102-phase: definitions
 DEFINE TABLE IF NOT EXISTS paddle_checkout_slot SCHEMAFULL PERMISSIONS NONE;
+
 DEFINE FIELD IF NOT EXISTS workspace ON TABLE paddle_checkout_slot TYPE record<workspace>;
+
 DEFINE FIELD IF NOT EXISTS attempt ON TABLE paddle_checkout_slot TYPE option<record<paddle_checkout_attempt>>;
+
 DEFINE FIELD IF NOT EXISTS revision ON TABLE paddle_checkout_slot TYPE int DEFAULT 0;
-DEFINE INDEX IF NOT EXISTS paddle_checkout_slot_workspace ON TABLE paddle_checkout_slot FIELDS workspace UNIQUE;
 
 DEFINE TABLE IF NOT EXISTS paddle_checkout_attempt SCHEMAFULL PERMISSIONS NONE;
-DEFINE FIELD IF NOT EXISTS workspace ON TABLE paddle_checkout_attempt TYPE record<workspace>;
-DEFINE FIELD IF NOT EXISTS billing_account ON TABLE paddle_checkout_attempt TYPE record<billing_account>;
-DEFINE FIELD IF NOT EXISTS subject ON TABLE paddle_checkout_attempt TYPE string;
-DEFINE FIELD IF NOT EXISTS environment ON TABLE paddle_checkout_attempt TYPE "sandbox" | "production";
-DEFINE FIELD IF NOT EXISTS customer ON TABLE paddle_checkout_attempt TYPE string;
-DEFINE FIELD IF NOT EXISTS plan_code ON TABLE paddle_checkout_attempt TYPE string;
-DEFINE FIELD IF NOT EXISTS price ON TABLE paddle_checkout_attempt TYPE string;
-DEFINE FIELD IF NOT EXISTS seats ON TABLE paddle_checkout_attempt TYPE int;
-DEFINE FIELD IF NOT EXISTS claim ON TABLE paddle_checkout_attempt TYPE record<paddle_checkout_claim>;
-DEFINE FIELD IF NOT EXISTS issued_at ON TABLE paddle_checkout_attempt TYPE datetime;
-DEFINE FIELD IF NOT EXISTS expires_at ON TABLE paddle_checkout_attempt TYPE datetime;
-DEFINE FIELD IF NOT EXISTS state ON TABLE paddle_checkout_attempt TYPE "reserved" | "creating" | "open" | "canceling" | "canceled" | "paid";
-DEFINE FIELD IF NOT EXISTS transaction_id ON TABLE paddle_checkout_attempt TYPE option<string>;
-DEFINE FIELD IF NOT EXISTS transaction_key ON TABLE paddle_checkout_attempt TYPE option<string>;
-DEFINE FIELD IF NOT EXISTS next_check_at ON TABLE paddle_checkout_attempt TYPE datetime DEFAULT time::now();
-DEFINE FIELD IF NOT EXISTS review_sent_at ON TABLE paddle_checkout_attempt TYPE option<datetime>;
-DEFINE FIELD IF NOT EXISTS dispatch_started_at ON TABLE paddle_checkout_attempt TYPE option<datetime>;
-DEFINE FIELD IF NOT EXISTS cancellation_started_at ON TABLE paddle_checkout_attempt TYPE option<datetime>;
-DEFINE FIELD IF NOT EXISTS ops_release_receipt ON TABLE paddle_checkout_attempt TYPE option<string>;
-DEFINE FIELD IF NOT EXISTS ops_release_actor ON TABLE paddle_checkout_attempt TYPE option<string>;
-DEFINE FIELD IF NOT EXISTS ops_released_at ON TABLE paddle_checkout_attempt TYPE option<datetime>;
-DEFINE INDEX IF NOT EXISTS paddle_checkout_attempt_due ON TABLE paddle_checkout_attempt FIELDS environment, state, next_check_at;
-DEFINE INDEX IF NOT EXISTS paddle_checkout_attempt_expiry ON TABLE paddle_checkout_attempt FIELDS environment, state, expires_at;
-DEFINE INDEX IF NOT EXISTS paddle_checkout_attempt_transaction ON TABLE paddle_checkout_attempt FIELDS transaction_key UNIQUE;
-DEFINE FIELD IF NOT EXISTS checkout_attempt ON TABLE paddle_checkout_claim TYPE option<record<paddle_checkout_attempt>>;
-DEFINE FIELD IF NOT EXISTS legacy_retired_at ON TABLE paddle_checkout_claim TYPE option<datetime>;
-DEFINE FIELD IF NOT EXISTS legacy_retirement_receipt ON TABLE paddle_checkout_claim TYPE option<string>;
-DEFINE FIELD IF NOT EXISTS legacy_retirement_actor ON TABLE paddle_checkout_claim TYPE option<string>;
--- Cutover lookups already start with workspace and can use paddle_checkout_claim_workspace (058).
--- Do not build a second index on live legacy claims during startup: the pinned TiKV fork conflicts
--- on the existing table metadata when building this redundant composite index over populated rows.
 
--- 持久化付款已确认的重复订阅，告警同一环境/重复订阅只有一条可重试出站记录。
+DEFINE FIELD IF NOT EXISTS workspace ON TABLE paddle_checkout_attempt TYPE record<workspace>;
+
+DEFINE FIELD IF NOT EXISTS billing_account ON TABLE paddle_checkout_attempt TYPE record<billing_account>;
+
+DEFINE FIELD IF NOT EXISTS subject ON TABLE paddle_checkout_attempt TYPE string;
+
+DEFINE FIELD IF NOT EXISTS environment ON TABLE paddle_checkout_attempt TYPE "sandbox" | "production";
+
+DEFINE FIELD IF NOT EXISTS customer ON TABLE paddle_checkout_attempt TYPE string;
+
+DEFINE FIELD IF NOT EXISTS plan_code ON TABLE paddle_checkout_attempt TYPE string;
+
+DEFINE FIELD IF NOT EXISTS price ON TABLE paddle_checkout_attempt TYPE string;
+
+DEFINE FIELD IF NOT EXISTS seats ON TABLE paddle_checkout_attempt TYPE int;
+
+DEFINE FIELD IF NOT EXISTS claim ON TABLE paddle_checkout_attempt TYPE record<paddle_checkout_claim>;
+
+DEFINE FIELD IF NOT EXISTS issued_at ON TABLE paddle_checkout_attempt TYPE datetime;
+
+DEFINE FIELD IF NOT EXISTS expires_at ON TABLE paddle_checkout_attempt TYPE datetime;
+
+DEFINE FIELD IF NOT EXISTS state ON TABLE paddle_checkout_attempt TYPE "reserved" | "creating" | "open" | "canceling" | "canceled" | "paid";
+
+DEFINE FIELD IF NOT EXISTS transaction_id ON TABLE paddle_checkout_attempt TYPE option<string>;
+
+DEFINE FIELD IF NOT EXISTS transaction_key ON TABLE paddle_checkout_attempt TYPE option<string>;
+
+DEFINE FIELD IF NOT EXISTS next_check_at ON TABLE paddle_checkout_attempt TYPE datetime DEFAULT time::now();
+
+DEFINE FIELD IF NOT EXISTS review_sent_at ON TABLE paddle_checkout_attempt TYPE option<datetime>;
+
+DEFINE FIELD IF NOT EXISTS dispatch_started_at ON TABLE paddle_checkout_attempt TYPE option<datetime>;
+
+DEFINE FIELD IF NOT EXISTS cancellation_started_at ON TABLE paddle_checkout_attempt TYPE option<datetime>;
+
+DEFINE FIELD IF NOT EXISTS ops_release_receipt ON TABLE paddle_checkout_attempt TYPE option<string>;
+
+DEFINE FIELD IF NOT EXISTS ops_release_actor ON TABLE paddle_checkout_attempt TYPE option<string>;
+
+DEFINE FIELD IF NOT EXISTS ops_released_at ON TABLE paddle_checkout_attempt TYPE option<datetime>;
+
+DEFINE FIELD IF NOT EXISTS checkout_attempt ON TABLE paddle_checkout_claim TYPE option<record<paddle_checkout_attempt>>;
+
+DEFINE FIELD IF NOT EXISTS legacy_retired_at ON TABLE paddle_checkout_claim TYPE option<datetime>;
+
+DEFINE FIELD IF NOT EXISTS legacy_retirement_receipt ON TABLE paddle_checkout_claim TYPE option<string>;
+
+DEFINE FIELD IF NOT EXISTS legacy_retirement_actor ON TABLE paddle_checkout_claim TYPE option<string>;
+
 DEFINE TABLE IF NOT EXISTS paddle_duplicate_subscription_alert SCHEMAFULL PERMISSIONS NONE;
+
 DEFINE FIELD IF NOT EXISTS environment ON TABLE paddle_duplicate_subscription_alert TYPE "sandbox" | "production";
+
 DEFINE FIELD IF NOT EXISTS workspace ON TABLE paddle_duplicate_subscription_alert TYPE record<workspace>;
+
 DEFINE FIELD IF NOT EXISTS subscription_id ON TABLE paddle_duplicate_subscription_alert TYPE string;
+
 DEFINE FIELD IF NOT EXISTS existing_subscription_id ON TABLE paddle_duplicate_subscription_alert TYPE string;
+
 DEFINE FIELD IF NOT EXISTS subscription ON TABLE paddle_duplicate_subscription_alert TYPE record<billing_subscription>;
-DEFINE INDEX IF NOT EXISTS paddle_duplicate_subscription_workspace ON TABLE paddle_duplicate_subscription_alert FIELDS workspace, environment;
+
 DEFINE FIELD IF NOT EXISTS next_attempt_at ON TABLE paddle_duplicate_subscription_alert TYPE datetime DEFAULT time::now();
+
 DEFINE FIELD IF NOT EXISTS delivered_at ON TABLE paddle_duplicate_subscription_alert TYPE option<datetime>;
+
+DEFINE FIELD IF NOT EXISTS evidence.origin ON TABLE paddle_live_subscription_payment TYPE option<string>;
+
+-- 旧领取复用 058 的工作区索引；不要在存量领取上重建冗余复合索引。
+-- migration-102-phase: indexes
+DEFINE INDEX IF NOT EXISTS paddle_checkout_slot_workspace ON TABLE paddle_checkout_slot FIELDS workspace UNIQUE;
+
+DEFINE INDEX IF NOT EXISTS paddle_checkout_attempt_due ON TABLE paddle_checkout_attempt FIELDS environment, state, next_check_at;
+
+DEFINE INDEX IF NOT EXISTS paddle_checkout_attempt_expiry ON TABLE paddle_checkout_attempt FIELDS environment, state, expires_at;
+
+DEFINE INDEX IF NOT EXISTS paddle_checkout_attempt_transaction ON TABLE paddle_checkout_attempt FIELDS transaction_key UNIQUE;
+
+DEFINE INDEX IF NOT EXISTS paddle_duplicate_subscription_workspace ON TABLE paddle_duplicate_subscription_alert FIELDS workspace, environment;
+
 DEFINE INDEX IF NOT EXISTS paddle_duplicate_subscription_alert_due ON TABLE paddle_duplicate_subscription_alert FIELDS delivered_at, next_attempt_at;
 
--- 本地席位/宽限结束不表示 Paddle 订阅已不可付款或续期。
 DEFINE INDEX IF NOT EXISTS paddle_active_workspace_subscription
   ON TABLE billing_subscription FIELDS quota_claim.workspace, environment, status;
+
+-- migration-102-phase: helpers
 DEFINE FUNCTION IF NOT EXISTS fn::paddle_workspace_open_subscription(
   $workspace: record<workspace>, $environment: option<string>, $except: option<record<billing_subscription>>
 ) -> option<record<billing_subscription>> {
@@ -69,7 +113,6 @@ DEFINE FUNCTION IF NOT EXISTS fn::paddle_workspace_open_subscription(
     LIMIT 1;
 } PERMISSIONS NONE;
 
--- Store the new review state in the new outbox, not in a changed enum that old backend versions still write.
 DEFINE FUNCTION IF NOT EXISTS fn::paddle_has_duplicate_checkout_review(
   $billing: record<billing_subscription | billing_transaction>
 ) -> bool {
@@ -88,10 +131,7 @@ DEFINE FUNCTION IF NOT EXISTS fn::mark_paddle_checkout_review(
   RETURN { purchaseId: $billing.subscription_id, reason: $reason, eventId: $eventId };
 } PERMISSIONS NONE;
 
-DEFINE FIELD IF NOT EXISTS evidence.origin ON TABLE paddle_live_subscription_payment TYPE option<string>;
-
--- 迟到的通知按验签付款时间判断，不按收件时间误判。
-DEFINE FUNCTION OVERWRITE fn::redeem_paddle_checkout_claim($billing: record<billing_subscription | billing_transaction>, $claimId: option<record<paddle_checkout_claim>>, $paidAt: option<datetime>) -> option<string> {
+DEFINE FUNCTION IF NOT EXISTS fn::redeem_paddle_checkout_claim_v102($billing: record<billing_subscription | billing_transaction>, $claimId: option<record<paddle_checkout_claim>>, $paidAt: option<datetime>) -> option<string> {
   IF $claimId = NONE {
     RETURN NONE;
   };
@@ -184,6 +224,9 @@ DEFINE FUNCTION OVERWRITE fn::redeem_paddle_checkout_claim($billing: record<bill
   RETURN NONE;
 } PERMISSIONS NONE;
 
+-- 只在新列、索引及辅助函数准备完毕后，通过一个定义切换投影。
+-- 旧认领函数名保持原样，避免新 helper 与旧投影短暂混用。
+-- migration-102-phase: activate
 DEFINE FUNCTION OVERWRITE fn::project_paddle_webhook_quota(
   $billing: record<billing_subscription | billing_transaction>,
   $plan: record<quota_plan_revision>,
@@ -235,7 +278,7 @@ DEFINE FUNCTION OVERWRITE fn::project_paddle_webhook_quota(
         IF fn::paddle_hosted_product_revision($snapshot, $plan) = NONE {
           RETURN fn::mark_paddle_live_review($billing, "product_mapping_missing", $eventId);
         };
-        LET $limit = fn::redeem_paddle_checkout_claim($billing, $payment.claim_id, $payment.occurred_at);
+        LET $limit = fn::redeem_paddle_checkout_claim_v102($billing, $payment.claim_id, $payment.occurred_at);
         IF $limit != NONE {
           RETURN fn::mark_paddle_checkout_review($billing, $limit, $eventId);
         };
@@ -257,7 +300,7 @@ DEFINE FUNCTION OVERWRITE fn::project_paddle_webhook_quota(
       ) {
         RETURN fn::mark_paddle_live_review($billing, "payment_mismatch", $payment.event_id);
       };
-      LET $issue = fn::redeem_paddle_checkout_claim($billing, $claimId, $payment.occurred_at);
+      LET $issue = fn::redeem_paddle_checkout_claim_v102($billing, $claimId, $payment.occurred_at);
       IF $issue != NONE {
         RETURN fn::mark_paddle_checkout_review($billing, $issue, $payment.event_id ?? $snapshot.latest_event_id);
       };

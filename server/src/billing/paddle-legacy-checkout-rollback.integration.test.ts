@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { MiddlewareHandler } from "hono";
 import { DateTime, RecordId, type Surreal } from "surrealdb";
-import { startMemorySurrealFork } from "../../test/memory-surreal-fork";
+import { applySystemFixtureSchema, startMemorySurrealFork } from "../../test/memory-surreal-fork";
 import { seedQuotaPlans } from "../db/quota-plan-seed";
 import { ensureSystemSchema } from "../db/system-schema";
 import type { AppBindings } from "../hono-types";
@@ -283,3 +283,43 @@ local("回退禁区：旧签发仍会删除同工作区已经本地到期的领�
     id: new RecordId("billing_subscription", ["sandbox", sub]),
   }).collect())[0]).toEqual({ quota_state: "pending_claim" });
 }, 15_000);
+
+
+local("102 中途实际断开连接：版本仍为 101，旧投影不切换，重连补完并确认两个唯一索引在线", async () => {
+  if (!fork) throw new Error("missing rollback fork");
+  const interruptedNamespace = namespace + "_restart";
+  await db.query(`DEFINE NAMESPACE ${interruptedNamespace};`).collect();
+  const first = await fork.connect({ namespace: interruptedNamespace, database: "_system" });
+  await first.query("DEFINE DATABASE IF NOT EXISTS _system;").collect();
+  await applySystemFixtureSchema(first, { throughVersion: 101 });
+  await first.query("UPSERT _system_schema_version:current CONTENT { version: 101, applied_at: time::now() };").collect();
+  const query = async (sql: string, params?: Record<string, unknown>) => {
+    if (sql.startsWith("INFO FOR INDEX paddle_checkout_slot_workspace")) {
+      await first.close();
+      throw new Error("fixture transport closed after the first committed index");
+    }
+    return first.query(sql, params).collect();
+  };
+  await expect(ensureSystemSchema({ use: scope => first.use(scope), query }, { namespace: interruptedNamespace }))
+    .rejects.toThrow("fixture transport closed");
+  const renewed = await fork.connect({ namespace: interruptedNamespace, database: "_system" });
+  const adapter = { use: (scope: { namespace: string; database: string }) => renewed.use(scope),
+    query: (sql: string, params?: Record<string, unknown>) => renewed.query(sql, params).collect() };
+  const [partial] = await renewed.query<[{ functions: Record<string, string> }]>("INFO FOR DB;").collect();
+  expect(partial.functions.project_paddle_webhook_quota).not.toContain("redeem_paddle_checkout_claim_v102");
+  await expect(ensureSystemSchema(adapter, { namespace: interruptedNamespace, readinessOnly: true }))
+    .rejects.toThrow("System schema is not ready (version 101)");
+  expect(await ensureSystemSchema(adapter, { namespace: interruptedNamespace })).toEqual({
+    fromVersion: 101, toVersion: 102, appliedVersions: [102],
+  });
+  const [slot, attempt, published] = await renewed.query<[
+    { building: { status: string } }, { building: { status: string } }, { functions: Record<string, string> },
+  ]>(`
+    INFO FOR INDEX paddle_checkout_slot_workspace ON TABLE paddle_checkout_slot;
+    INFO FOR INDEX paddle_checkout_attempt_transaction ON TABLE paddle_checkout_attempt;
+    INFO FOR DB;
+  `).collect();
+  expect(slot.building.status).toBe("ready");
+  expect(attempt.building.status).toBe("ready");
+  expect(published.functions.project_paddle_webhook_quota).toContain("redeem_paddle_checkout_claim_v102");
+}, 30_000);

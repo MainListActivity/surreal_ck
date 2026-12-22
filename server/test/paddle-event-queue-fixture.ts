@@ -1,5 +1,7 @@
+import { readFile } from "node:fs/promises";
 import { RecordId, Surreal } from "surrealdb";
 import { SELECT_OPEN_LEGACY_PADDLE_CHECKOUT_CLAIM } from "../src/billing/paddle-checkout";
+import { applyPaddleCheckoutMigration, PADDLE_CHECKOUT_MIGRATION_NAME } from "../src/db/paddle-checkout-migration";
 import { seedQuotaPlans } from "../src/db/quota-plan-seed";
 import { applySystemFixtureSchema } from "./memory-surreal-fork";
 
@@ -147,7 +149,8 @@ if (import.meta.main) {
     await seedExistingPaddleMigrationFixture(db);
     const existingRows = await migrationFixtureState(db);
     checkpoint("seed-existing-17-subscriptions-6-claims");
-    await applySystemFixtureSchema(db, { fromVersion: 102, throughVersion: 102 });
+    const checkoutSql = await readFile(new URL(`../../shared/sql/system/${PADDLE_CHECKOUT_MIGRATION_NAME}`, import.meta.url), "utf8");
+    await applyPaddleCheckoutMigration({ query: (sql, params) => db.query(sql, params).collect() }, checkoutSql);
     checkpoint("migration-102-existing");
     if (await migrationFixtureState(db) !== existingRows) throw new Error("migration 102 changed the old billing rows");
     await assertLegacyClaimUsesWorkspaceIndex(db);
