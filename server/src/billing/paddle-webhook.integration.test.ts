@@ -2362,3 +2362,287 @@ localTest("处理中重启由过期租约接管，冲突内部退避重试且终
   expect(JSON.stringify(alerts[0]?.detail)).not.toContain("ctm_queue_restart");
 }, 15_000);
 
+
+type PaddleQueueFixtureState = {
+  event_id: string;
+  state: string;
+  attempt_count: number;
+  lease_owner?: string;
+  fencing_token: number;
+};
+
+async function paddleQueueFixtureStates(ids: string[]) {
+  const [rows] = await db.query<[PaddleQueueFixtureState[]]>(`
+    SELECT event_id, state, attempt_count, lease_owner, fencing_token FROM billing_event_state WHERE event_id INSIDE $ids;
+  `, { ids }).collect();
+  return Object.fromEntries(rows.map((row) => [row.event_id, row]));
+}
+
+async function clearPaddleQueueFixtureEvents(ids: string[]) {
+  // 红测试也要清掉本例未终态行，否则共享的隔离库会遮盖下一例的单独结果。
+  await db.query(`
+    DELETE billing_event_state WHERE event_id INSIDE $ids;
+    DELETE billing_event WHERE event_id INSIDE $ids;
+  `, { ids }).collect();
+}
+
+const expirePaddleQueueFixtureRetry = (eventId: string) =>
+  db.query('UPDATE billing_event_state SET next_attempt_at = time::now() - 1ms WHERE event_id = $eventId;', { eventId }).collect();
+
+async function openPaddleQueueFixtureConnection() {
+  const conn = new Surreal();
+  try {
+    await conn.connect(process.env.LOCAL_SURREAL_URL ?? "ws://127.0.0.1:8000/rpc", {
+      authentication: {
+        username: process.env.LOCAL_SURREAL_ROOT_USER ?? "root",
+        password: process.env.LOCAL_SURREAL_ROOT_PASS ?? "root",
+      },
+      namespace,
+      database: "_system",
+    });
+    return conn;
+  } catch (error) {
+    await conn.close().catch(() => undefined);
+    throw error;
+  }
+}
+
+function findActivePaddleQueueSeats(items: Awaited<ReturnType<typeof quotaItems>>) {
+  return items.filter((item) => item.status === "active").map((item) => item.seat_quantity);
+}
+
+localTest("付款队列 lane：较早退避及终败不挡另一订阅的权益投影", async () => {
+  const [initial, a1, a2, b1] = ["evt_lane_b_initial", "evt_lane_retry_a1", "evt_lane_retry_a2", "evt_lane_retry_b1"];
+  const ids = [initial, a1, a2, b1];
+  const target = await claimTarget("queue_lane_billing_b");
+  // 两订阅故意同 customer：客户编号不是订阅顺序键。
+  const a = { ...hostedData("sub_queue_lane_a", 3), customer_id: target.customerId };
+  const b = { ...hostedData("sub_queue_lane_b", 3), customer_id: target.customerId };
+  const bUpdate = { ...hostedData(b.id, 4), customer_id: target.customerId };
+  const queued = createQueuedPaddleHarness();
+  const calls: string[] = [];
+  const alerts: OpsAlert[] = [];
+  const execute: typeof queued.processEvent = async (...args) => {
+    const eventId = args[1].event.event_id;
+    calls.push(eventId);
+    if (eventId === a1) throw new Error("fixture subscription retry");
+    return queued.processEvent(...args);
+  };
+  const worker = new PaddleEventWorker({
+    getDb: async () => db, processEvent: execute, baseRetryMs: 30_000,
+    alert: async (alert) => { alerts.push(alert); },
+  });
+  try {
+    expect((await deliver(initial, "subscription.created", hostedAt(60), b)).status).toBe(200);
+    expect(await claimPaddlePurchase(db, "sandbox", { ...target, subscriptionId: b.id })).toBe("claimed");
+    expect(findActivePaddleQueueSeats(await quotaItems(target.workspace))).toEqual([3]);
+    const enqueuedAt = performance.now();
+    expect((await Promise.all([
+      deliver(a1, "subscription.created", hostedAt(61), a, undefined, queued.app),
+      deliver(a2, "subscription.updated", hostedAt(63), a, undefined, queued.app),
+      deliver(b1, "subscription.updated", hostedAt(62), bUpdate, undefined, queued.app),
+    ])).map((response) => response.status)).toEqual([200, 200, 200]);
+
+    expect(await worker.runOnce()).toBe("retry_scheduled");
+    const otherDuringRetry = await worker.runOnce();
+    const a2BeforeTerminal = (await paddleQueueFixtureStates(ids))[a2];
+    const bDuringRetry = findActivePaddleQueueSeats(await quotaItems(target.workspace));
+    const duringRetryMs = performance.now() - enqueuedAt;
+    for (let attempt = 2; attempt <= 8; attempt += 1) {
+      await expirePaddleQueueFixtureRetry(a1);
+      expect(await worker.runOnce()).toBe(attempt === 8 ? "terminal_failed" : "retry_scheduled");
+    }
+    // 即便旧实现挡住 B，也完整走完终败与读回，验证两阶段的差异再断言。
+    await worker.runOnce();
+    await worker.runOnce();
+    const states = await paddleQueueFixtureStates(ids);
+    const bAfterTerminal = findActivePaddleQueueSeats(await quotaItems(target.workspace));
+    console.info("[paddle-event-queue-fixture]", {
+      phase: "other-subscription-during-retry", processedBeforeTerminal: bDuringRetry[0] === 4,
+      firstReadMs: Math.round(duringRetryMs), finalReadMs: Math.round(performance.now() - enqueuedAt),
+    });
+    expect(states[a1]).toMatchObject({ state: "terminal_failed", attempt_count: 8 });
+    expect(states[a2]).toMatchObject({ state: "processed", attempt_count: 1 });
+    expect(states[b1]).toMatchObject({ state: "processed", attempt_count: 1 });
+    expect(calls.filter((id) => id === b1)).toHaveLength(1);
+    expect(alerts).toHaveLength(1);
+    expect(a2BeforeTerminal).toMatchObject({ state: "pending", attempt_count: 0 });
+    expect(bAfterTerminal).toEqual([4]);
+    expect(otherDuringRetry).toBe("processed");
+    expect(bDuringRetry).toEqual([4]);
+  } finally {
+    await clearPaddleQueueFixtureEvents(ids);
+  }
+}, 20_000);
+
+localTest("付款队列 lane：活租约拦同订阅迟到旧事件，不拦另一订阅，双会话只执行一次", async () => {
+  const ids = ["evt_lane_live_a1", "evt_lane_live_a0", "evt_lane_live_b1"];
+  const [a1, a0, b1] = ids;
+  const a = hostedData("sub_queue_lane_live_a", 4);
+  const oldA = hostedData(a.id, 3);
+  const b = hostedData("sub_queue_lane_live_b", 3);
+  const queued = createQueuedPaddleHarness();
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  const workers: Surreal[] = [];
+  let live: Promise<unknown> | undefined;
+  try {
+    expect((await deliver(a1, "subscription.updated", hostedAt(71), a, undefined, queued.app)).status).toBe(200);
+    const holding = new PaddleEventWorker({
+      getDb: async () => db, workerId: "queue-live-owner",
+      processEvent: async (...args) => {
+        calls.push(args[1].event.event_id);
+        entered.resolve();
+        await release.promise;
+        return queued.processEvent(...args);
+      },
+    });
+    live = holding.runOnce();
+    await Promise.race([entered.promise, live.then(() => { throw new Error("fixture live lease did not enter processor"); })]);
+    expect((await paddleQueueFixtureStates(ids))[a1]).toMatchObject({ state: "processing", lease_owner: "queue-live-owner" });
+    expect((await Promise.all([
+      deliver(a0, "subscription.updated", hostedAt(70), oldA, undefined, queued.app),
+      deliver(b1, "subscription.created", hostedAt(72), b, undefined, queued.app),
+    ])).map((response) => response.status)).toEqual([200, 200]);
+    const readers = [];
+    for (const id of ["queue-live-reader-1", "queue-live-reader-2"]) {
+      const session = await openPaddleQueueFixtureConnection();
+      workers.push(session);
+      const process = createPaddleEventProcessor(async () => session, {
+        alert: async () => {}, alertChargeback: async () => {}, alertAdjustment: async () => {}, alertPendingClaim: async () => {},
+      });
+      readers.push(new PaddleEventWorker({
+        getDb: async () => session, workerId: id,
+        processEvent: async (...args) => {
+          calls.push(args[1].event.event_id);
+          return process(...args);
+        },
+      }));
+    }
+    const outcomes = await Promise.all(readers.map((reader) => reader.runOnce()));
+    const during = await paddleQueueFixtureStates(ids);
+    release.resolve();
+    expect(await live).toBe("processed");
+    for (let i = 0; i < 2; i += 1) await readers[0]!.runOnce();
+    const ended = await paddleQueueFixtureStates(ids);
+    expect((await subscriptionSnapshot(a.id))).toMatchObject({ seat_quantity: 4 });
+    expect(ended[a0]).toMatchObject({ state: "processed", attempt_count: 1 });
+    expect(calls.filter((id) => id === b1)).toHaveLength(1);
+    expect(outcomes.sort()).toEqual(["idle", "processed"]);
+    expect(during[a0]).toMatchObject({ state: "pending", attempt_count: 0 });
+    expect(during[b1]).toMatchObject({ state: "processed", attempt_count: 1 });
+  } finally {
+    release.resolve();
+    await live?.catch(() => undefined);
+    await Promise.all(workers.map((session) => session.close()));
+    await clearPaddleQueueFixtureEvents(ids);
+  }
+}, 20_000);
+
+localTest("付款队列 lane：过期租约只接管一次，另一订阅可在接管处理期间取得", async () => {
+  const ids = ["evt_lane_expired_a1", "evt_lane_expired_a2", "evt_lane_expired_b1"];
+  const [a1, a2, b1] = ids;
+  const a = hostedData("sub_queue_lane_expired_a", 3);
+  const b = hostedData("sub_queue_lane_expired_b", 3);
+  const queued = createQueuedPaddleHarness();
+  const firstReplacement = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const opened: Surreal[] = [];
+  const running: Promise<unknown>[] = [];
+  const calls: string[] = [];
+  try {
+    expect((await Promise.all([
+      deliver(a1, "subscription.created", hostedAt(80), a, undefined, queued.app),
+      deliver(a2, "subscription.updated", hostedAt(82), a, undefined, queued.app),
+      deliver(b1, "subscription.created", hostedAt(81), b, undefined, queued.app),
+    ])).map((response) => response.status)).toEqual([200, 200, 200]);
+    await db.query(`
+      UPDATE billing_event_state SET state = "processing", lease_owner = "fixture-expired-worker",
+        lease_expires_at = time::now() - 1ms, attempt_count = 1, fencing_token = 7 WHERE event_id = $eventId;
+    `, { eventId: a1 }).collect();
+    for (const id of ["queue-replacement-1", "queue-replacement-2"]) {
+      const session = await openPaddleQueueFixtureConnection();
+      opened.push(session);
+      const process = createPaddleEventProcessor(async () => session, {
+        alert: async () => {}, alertChargeback: async () => {}, alertAdjustment: async () => {}, alertPendingClaim: async () => {},
+      });
+      const worker = new PaddleEventWorker({
+        getDb: async () => session, workerId: id,
+        processEvent: async (...args) => {
+          const eventId = args[1].event.event_id;
+          calls.push(eventId);
+          if (eventId === a1) {
+            firstReplacement.resolve();
+            await release.promise;
+          }
+          return process(...args);
+        },
+      });
+      const promise = worker.runOnce();
+      void promise.catch(() => undefined);
+      running.push(promise);
+    }
+    await firstReplacement.promise;
+    const otherOutcome = await Promise.race(running);
+    const during = await paddleQueueFixtureStates(ids);
+    release.resolve();
+    await Promise.all(running);
+    const drain = new PaddleEventWorker({ getDb: async () => db, processEvent: queued.processEvent });
+    for (let i = 0; i < 2; i += 1) await drain.runOnce();
+
+    expect(calls.filter((id) => id === a1)).toHaveLength(1);
+    expect(during[a1]).toMatchObject({ state: "processing", attempt_count: 2, fencing_token: 8 });
+    expect(during[a1]?.lease_owner).not.toBe("fixture-expired-worker");
+    expect(during[a2]).toMatchObject({ state: "pending", attempt_count: 0 });
+    expect(during[b1]).toMatchObject({ state: "processed", attempt_count: 1 });
+    expect(otherOutcome).toBe("processed");
+  } finally {
+    release.resolve();
+    await Promise.allSettled(running);
+    await Promise.all(opened.map((session) => session.close()));
+    await clearPaddleQueueFixtureEvents(ids);
+  }
+}, 20_000);
+
+localTest("付款队列 lane：首购较早交易按同一 transaction_id 挡住关联订阅而不挡旁路", async () => {
+  const ids = ["evt_lane_alias_tx", "evt_lane_alias_sub", "evt_lane_alias_other"];
+  const [txEvent, subEvent, otherEvent] = ids;
+  const sub = hostedData("sub_queue_lane_alias", 3);
+  const other = hostedData("sub_queue_lane_alias_other", 3);
+  const txn = {
+    id: "txn_queue_lane_alias", status: "paid", subscription_id: null, customer_id: sub.customer_id, currency_code: "USD",
+  };
+  const queued = createQueuedPaddleHarness();
+  let retry = true;
+  const worker = new PaddleEventWorker({
+    getDb: async () => db, baseRetryMs: 30_000,
+    processEvent: async (...args) => {
+      if (retry && args[1].event.event_id === txEvent) throw new Error("fixture paid transaction retry");
+      return queued.processEvent(...args);
+    },
+  });
+  try {
+    // 先接到订阅通知，再接到实际更早且当时还没有订阅编号的付款通知。
+    expect((await deliver(subEvent, "subscription.created", hostedAt(91), {
+      ...sub, transaction_id: txn.id,
+    }, undefined, queued.app)).status).toBe(200);
+    expect((await deliver(txEvent, "transaction.paid", hostedAt(90), txn, undefined, queued.app)).status).toBe(200);
+    expect((await deliver(otherEvent, "subscription.created", hostedAt(92), other, undefined, queued.app)).status).toBe(200);
+    expect(await worker.runOnce()).toBe("retry_scheduled");
+    const sideOutcome = await worker.runOnce();
+    const before = await paddleQueueFixtureStates(ids);
+    retry = false;
+    await expirePaddleQueueFixtureRetry(txEvent);
+    for (let i = 0; i < 3; i += 1) await worker.runOnce();
+    const after = await paddleQueueFixtureStates(ids);
+    expect(before[subEvent]).toMatchObject({ state: "pending", attempt_count: 0 });
+    expect(before[otherEvent]).toMatchObject({ state: "processed", attempt_count: 1 });
+    expect(after[txEvent]).toMatchObject({ state: "processed", attempt_count: 2 });
+    expect(after[subEvent]).toMatchObject({ state: "processed", attempt_count: 1 });
+    expect(sideOutcome).toBe("processed");
+  } finally {
+    await clearPaddleQueueFixtureEvents(ids);
+  }
+}, 20_000);
+
