@@ -138,21 +138,27 @@ export type CheckoutAttempt = {
 };
 type QueryClient = Pick<SurrealSession, "query">;
 type Scope = { slug: string; subject: string; environment: PaddleEnvironment };
-type StatusTarget = CheckoutTarget & { seatLimit?: number; attempt?: CheckoutAttempt; consumed?: boolean; workspace?: RecordId };
+type StatusTarget = CheckoutTarget & { seatLimit?: number; attempt?: CheckoutAttempt; workspace?: RecordId };
 
 const checkoutBusy = () => new HttpError(409, "paddle-checkout-verification-pending", "上一笔结账结果正在核对，请稍后再试，不要重复付款。");
 const anotherCheckout = () => new HttpError(409, "paddle-checkout-other-admin", "另一位管理员正在为此工作区付款。请等对方完成或原交易关闭，不要重复付款。");
 const checkoutClosed = () => new HttpError(409, "paddle-checkout-already-paid", "这笔结账已有付款记录，请返回账单查看开通进度，不要重复付款。");
 
+// Read the slot the same way for status and for the locked reservation. A paid attempt
+// stays occupied until its claim exists and has actually been consumed by a purchase.
+const selectBlockingAttempt = `
+  SELECT * FROM ONLY $slot.attempt
+  WHERE state != "canceled" AND !(state = "paid" AND claim.consumed_by != NONE)
+`;
+
 async function statusTarget(db: QueryClient, scope: { slug: string; subject: string; environment?: PaddleEnvironment }) {
   const results = await db.query<(StatusTarget | undefined)[]>(`
     ${targetQuery}
     LET $slot = IF $target.kind = "eligible" { type::record("paddle_checkout_slot", record::id($workspace)) };
-    LET $attempt = SELECT * FROM ONLY $slot.attempt;
+    LET $attempt = ${selectBlockingAttempt};
     RETURN object::extend($target, {
       seatLimit: IF $workspace != NONE { fn::workspace_paid_seat_limit($workspace) },
-      workspace: $workspace, attempt: $attempt,
-      consumed: $attempt.claim.consumed_by != NONE
+      workspace: $workspace, attempt: $attempt
     }); /* redact */
   `, scope).collect();
   return results.find(result => result?.kind);
@@ -189,9 +195,8 @@ async function reserveCheckout(db: QueryClient, scope: Scope, choice: Choice, em
       LET $slot = type::record("paddle_checkout_slot", record::id($workspace));
       -- 一个唯一工作区主键。并发领取必须争用这一点记录，然后重新读取赢家。
       UPSERT ONLY $slot SET workspace = $workspace, revision = (revision ?? 0) + 1 RETURN NONE;
-      LET $current = SELECT * FROM ONLY $slot.attempt;
-      IF $current != NONE AND $current.state != "canceled"
-        AND !($current.state = "paid" AND $current.claim.consumed_by != NONE) {
+      LET $current = ${selectBlockingAttempt};
+      IF $current != NONE {
         { kind: "eligible", attempt: $current };
       } ELSE {
         LET $account = IF $target.billing_account = NONE {
@@ -370,7 +375,7 @@ export function createPaddleCheckoutService({
       const available = enabled && target?.kind === "eligible";
       const plans = available && environment ? [...(await checkoutPrices(await getDb(), environment)).keys()] : [];
       const attempt = target?.attempt;
-      const checkoutState: "other-admin" | "checking" | "paid" | undefined = attempt && attempt.state !== "canceled"
+      const checkoutState: "other-admin" | "checking" | "paid" | undefined = attempt
         ? attempt.subject !== user.subject ? "other-admin"
           : attempt.state === "reserved" || attempt.state === "creating" || attempt.state === "canceling" ? "checking"
             : attempt.state === "paid" ? "paid" : undefined
@@ -411,7 +416,7 @@ export function createPaddleCheckoutService({
         requireEligible(current);
         let attempt = current?.attempt;
         let row: DirectCheckoutTransaction | undefined;
-        if (!attempt || attempt.state === "canceled" || (attempt.state === "paid" && current?.consumed)) {
+        if (!attempt) {
           const customer = await resolveCustomer(verified.email).then(id => customerId.parse(id)).catch(() => {
             throw new HttpError(502, "paddle-checkout-customer-unavailable", "暂时无法准备 Paddle 客户资料，请稍后重试或联系运营。");
           });
