@@ -27,6 +27,12 @@ export const billingZh = {
   pastDueRecovery: "请在当前订阅中补交欠款或更新付款方式，不要另购订阅。",
   contactWorkspaceAdmin: "请联系工作区管理员。",
   openingPortal: "正在打开 Paddle…",
+  revokedRenewal: {
+    causes: { refund: "全额退款", chargeback: "拒付" },
+    known: (cause: string, date: string) => `权益已因${cause}停用，但订阅仍会在 ${date} 续费。需要停止续费，请选择「管理订阅」。`,
+    unknown: (cause: string) => `权益已因${cause}停用，暂时无法确认订阅是否仍会续费。请通过「管理订阅」核对。`,
+    contact: "如需核对或停止续费，请联系付款方。",
+  },
   opensInNewWindow: "在新窗口中打开",
   portalFailed: "暂时无法打开 Paddle 客户门户，请重试。",
   portalPermission: "无法打开 Paddle 客户门户。请联系服务管理员，检查 Paddle API 密钥的 customer_portal_session.write 权限。",

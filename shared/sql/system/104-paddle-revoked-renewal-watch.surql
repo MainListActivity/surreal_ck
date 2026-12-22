@@ -1,0 +1,20 @@
+-- Durable hosted Paddle watch. Only the new table is defined at deployment;
+-- historical candidates are paged by the application, never backfilled under DDL.
+DEFINE TABLE IF NOT EXISTS paddle_revoked_renewal_watch SCHEMAFULL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS environment ON TABLE paddle_revoked_renewal_watch TYPE "sandbox" | "production";
+DEFINE FIELD IF NOT EXISTS subscription_id ON TABLE paddle_revoked_renewal_watch TYPE string;
+DEFINE FIELD IF NOT EXISTS customer_id ON TABLE paddle_revoked_renewal_watch TYPE string;
+DEFINE FIELD IF NOT EXISTS workspace ON TABLE paddle_revoked_renewal_watch TYPE record<workspace>;
+DEFINE FIELD IF NOT EXISTS state ON TABLE paddle_revoked_renewal_watch TYPE "unknown" | "renewing" | "stopped" DEFAULT "unknown";
+DEFINE FIELD IF NOT EXISTS terminal ON TABLE paddle_revoked_renewal_watch TYPE bool DEFAULT false;
+DEFINE FIELD IF NOT EXISTS observed_at ON TABLE paddle_revoked_renewal_watch TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS next_billed_at ON TABLE paddle_revoked_renewal_watch TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS next_check_at ON TABLE paddle_revoked_renewal_watch TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS last_alert_at ON TABLE paddle_revoked_renewal_watch TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS urgent_for ON TABLE paddle_revoked_renewal_watch TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS company_open ON TABLE paddle_revoked_renewal_watch TYPE bool DEFAULT false;
+DEFINE FIELD IF NOT EXISTS episode ON TABLE paddle_revoked_renewal_watch TYPE int DEFAULT 1 ASSERT $value > 0;
+DEFINE FIELD IF NOT EXISTS recovery_queue ON TABLE paddle_revoked_renewal_watch TYPE array<string> DEFAULT [];
+DEFINE FIELD IF NOT EXISTS lease_token ON TABLE paddle_revoked_renewal_watch TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS lease_until ON TABLE paddle_revoked_renewal_watch TYPE option<datetime>;
+DEFINE INDEX IF NOT EXISTS paddle_revoked_renewal_due ON TABLE paddle_revoked_renewal_watch FIELDS environment, next_check_at;
