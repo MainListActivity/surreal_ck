@@ -3,6 +3,7 @@ import { claimCsvCell } from "@surreal-ck/shared/claims-portal";
 import { createHmac } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { MiddlewareHandler } from "hono";
+import { applySystemFixtureSchema } from "../../test/memory-surreal-fork";
 import { DateTime, RecordId, StringRecordId, Surreal } from "surrealdb";
 import { AiAllowanceService } from "../ai-allowance/service";
 import { ensurePlatformContentSchema } from "../content/schema";
@@ -71,9 +72,19 @@ beforeAll(async () => {
   });
   await db.query(`DEFINE NAMESPACE IF NOT EXISTS ${namespace};`).collect();
   await db.use({ namespace });
-  await ensureSystemSchema(db, { namespace });
-  await ensurePlatformContentSchema(db, { namespace });
-  await db.use({ database: "_system" });
+  if (process.env.PADDLE_EVENT_QUEUE_TIKV_FIXTURE === "1") {
+    // TiKV 专项用例使用空的独立 _system，复用相同 SQL 文件的批量夹具路径，
+    // 不为每个文件单独提交版本回执，也不初始化无关的平台内容库。
+    const started = performance.now();
+    await db.query("DEFINE DATABASE IF NOT EXISTS _system;").collect();
+    await db.use({ database: "_system" });
+    await applySystemFixtureSchema(db);
+    console.info("[paddle-event-queue-fixture]", { phase: "schema-ready", elapsedMs: Math.round(performance.now() - started) });
+  } else {
+    await ensureSystemSchema(db, { namespace });
+    await ensurePlatformContentSchema(db, { namespace });
+    await db.use({ database: "_system" });
+  }
   await seedQuotaPlans({ namespace, getDbSession: async () => queryClient });
   for (const environment of ["sandbox", "production"]) {
     await db.query(`

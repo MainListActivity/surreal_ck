@@ -626,7 +626,7 @@ jobs:
             env RUN_LOCAL_SURREALDB_WORKSPACE_PROVISIONING_TESTS=1 SURREAL_PROVISIONING_TIKV=1 CLAIMS_DISPOSABLE_TIKV=1 \
               bun test ./src/workspaces/create-workspace.integration.test.ts ./src/claims-portal/attachment-crash.integration.test.ts --preload ./test/setup-env.ts --timeout 60000
             # 复用同一隔离节点，Paddle 套件自行新建随机命名空间。验证 TiKV 上的点锁竞争。
-            env RUN_LOCAL_SURREALDB_TESTS=1 LOCAL_SURREAL_ROOT_USER=root LOCAL_SURREAL_ROOT_PASS=root \
+            env RUN_LOCAL_SURREALDB_TESTS=1 PADDLE_EVENT_QUEUE_TIKV_FIXTURE=1 LOCAL_SURREAL_ROOT_USER=root LOCAL_SURREAL_ROOT_PASS=root \
               LOCAL_SURREAL_URL="ws://${SURREAL_PROVISIONING_TIKV_HTTP#http://}/rpc" \
               bun test ./src/billing/paddle-webhook.integration.test.ts --preload ./test/setup-env.ts \
                 --test-name-pattern "付款队列 lane："
