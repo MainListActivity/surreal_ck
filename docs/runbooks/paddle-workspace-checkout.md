@@ -1,0 +1,62 @@
+# 工作区固定交易结账：切换、等候与人工处理
+
+**正式收款阻断。** 代码部署、门禁通过和正式开闸是三件事。固定结账 `PADDLE_WORKSPACE_FIXED_CHECKOUT` 默认 `off`；旧订阅维护、已付款通知处理和待核对恢复均不依赖它。非必要不要停用付款通知。此变更不自动退款，也不支持强行放开仍不明的结账。
+
+## 两阶段切换
+
+1. 在当前 Origin 所用命名空间的 `_system` 先只读盘点（下面）；不更改、不删除历史付款。用登记的环境、正式 Paddle 工具复核每项，补足只读结果无法证明的部分。由账户所有人确认正式销售地区、目录价目、结账语言、Paddle 的 `transaction.read`／`transaction.write` 能力和获认可的默认付款域后，才有资格安排开闸。此 PR 不扩充现有销售地区政策，不把界面隐藏当授权。若实际开通范围将较现有口径扩大，保持 `off`。
+2. 先部署兼容代码与追加迁移 102，仍保持固定结账关闭；旧后端在这段交接期仍可能签发旧领取，因而**不可提前开通**。清点实际旧进程、队列执行端、旧的签发入口和收据版本，确认都已排空及停止发旧凭证。导出仍未消费的旧领取；已打开的旧 Paddle 付款仍可验签认领。如果必须让已发但尚未打开、未到期的旧链接继续使用，可只在这段明确的排空期给官网构建配置 `PUBLIC_PADDLE_LEGACY_WORKSPACE_CHECKOUT=on`（默认关闭）；固定结账开闸前必须确保它关闭且旧官网资源/后端不再签出旧结账。非排空期，旧网址不会再开一份付款。旧凭证的 30 分钟只是本地有效期，不是 Paddle 未付款证明。当旧领取仍未消费也未获人工确认终结时，该工作区继续拦截新单（包括过了本地 30 分钟）；其他无遗留的工作区不因此锁住。晚到通知仍按可信 Paddle 实扣时间判断。
+3. 只在上述条件和独立授权均达成时启用固定结账；先使用获授权的隔离夹具核对默认付款域、双方环境与目录，不用真钱。确认同一订单刷新仍是同一 Paddle 交易，付后应用回查受信实扣而非浏览器回调。出现问题先关闭旗标并保留 102 及兼容处理器；不要回滚到会重新签发多个旧链接的代码，也不要删槽/历史。继续核对既有订单到终态。
+
+迁移不对旧 `billing_subscription` 或旧 `paddle_checkout_claim` 建唯一约束。新表各自唯一：`paddle_checkout_slot.workspace`、`paddle_checkout_attempt.transaction_key`。生产已有重复订阅**不会**因为这两个新索引失败；不能因此结论为“没有重复”。若此前曾部分初始化新表，先确认下面的新表键无重复，遇结果先人工排查，不靠删索引继续发布。
+
+## 上线前由获授权的操作者只读执行
+
+选择当前 `_system` 和目标 `sandbox` 或 `production`，按块执行。不要在报告附回执凭证、全量账本、原始付款链接或客户数据。
+
+```surql
+-- 已绑定工作区、仍可能收费的多订阅；不返回客户邮箱或支付明细。
+SELECT * FROM (
+  SELECT environment, quota_claim.workspace AS workspace, count() AS n
+  FROM billing_subscription
+  WHERE environment = $environment AND quota_claim.workspace != NONE
+    AND status INSIDE ["active", "trialing", "past_due", "paused"]
+  GROUP BY environment, quota_claim.workspace
+) WHERE n > 1;
+
+-- 旧表：仍未消费的领取只作清单，不能当作未付款；迁移前不引用新列。
+SELECT workspace, count() AS unconsumed_legacy
+FROM paddle_checkout_claim
+WHERE (environment = $environment OR ($environment = "sandbox" AND environment = NONE))
+  AND consumed_by = NONE
+GROUP BY workspace;
+
+-- 102 安装后才执行其余三条。
+SELECT * FROM (
+  SELECT workspace, count() AS n FROM paddle_checkout_slot GROUP BY workspace
+) WHERE n > 1;
+SELECT * FROM (
+  SELECT transaction_key, count() AS n FROM paddle_checkout_attempt
+  WHERE transaction_key != NONE GROUP BY transaction_key
+) WHERE n > 1;
+SELECT workspace, count() AS pending_legacy
+FROM paddle_checkout_claim
+WHERE (environment = $environment OR ($environment = "sandbox" AND environment = NONE))
+  AND checkout_attempt = NONE AND consumed_by = NONE AND legacy_retired_at = NONE
+GROUP BY workspace;
+```
+
+第一条只覆盖**已绑定**的订阅；历史第二笔付款若没被认领，必须按确定的旧领取与 Paddle 交易再核，不能仅凭相同客户、近似时间或返回 0 行下结论。数据库操作只需在批准的环境查看该工作区必要字段。
+
+## 客户提示与支持处理
+
+- `reserved` 代表没有获得调用 Paddle 的许可，可以由原付款人跨进程接着走；到期且仍是这个状态才可自动释放。锁内转为 `creating` 后只允许首次发送，新进程绝不重发。每分钟有资格复核一次，运行阻塞和供应商延迟会延后。首次 POST 可能已成功但响应丢了；核对依据是同环境和同客户下唯一的 `custom_data.workspace_checkout_intent`，并校验该单的套餐、固定价 ID 和席位。0 条、多个命中、不完整分页、网络错误都不释锁。
+- `open` 可返回同一笔交易。另一管理员不会得到他人的付款链接；原付款人想换套餐或席位，须先安全取消旧交易；过期时巡检以同一规则处理。只能在独立 GET 确认仍可取消且没有待处理/已捕获付款时请求取消，之后须再 GET 确认已取消、没有订阅或待处理资金。取消响应不清楚只继续 GET，不自动重发。若已经付款则等可信通知；已有有效订阅不能另开，无需向客户索取第二笔钱。
+- 5 分钟后仍不能确认时，下一轮将为同一意图编号发一次公司告警：只含环境、内部意图编号和核对失败类别，不含付款链接、密码或原始凭证。等候页给出“正在核对，不要重复付款”，可重新核对。值班接单，记录首次和最后复核时间，马上核对状态；15 分钟仍无可判断的 Paddle 证据就开正式 Paddle 支持单并回复客户。离线或 Paddle 未给出结论期间，系统不能安全承诺固定解锁时限。
+- 查到准确交易：已付则原单推进；确认还未付且可安全取消时由获授权运营从 Paddle 正规入口作废，继续等待系统独立读回。旧链接按购买时保存的领取摘要、客户、环境找对应记录；看不到它的付款不代表没有。
+- 若一笔真正不明的创建无法在 Paddle 查到，只有 Paddle 在正式工单**明确确认该环境、客户、内部意图对应请求未创建可付款交易，也没有可能迟到的写入**，且另一名授权运营独立复核，才允许在受限主机调用 `server/scripts/billing/review-workspace-checkout.ts`。使用准确的 `--environment`、`--attempt` 或 `--legacy-claim`、`--paddle-confirmed-no-chargeable-order`（正式工单编号）、`--operator`、`--reviewer` 和 `--apply`。工具不替人证明工单内容；它只核对同一槽/领取、再次查 Paddle 并把不同的两名操作人、工单和时间写入审计。已绑定交易、有匹配、多笔、失败或者状态已经变动都不能用“未创建”分支提前释放。对于旧领取，发现的相关交易必须全部确定取消且无付款或订阅，否则保留；有限列表负结果不是证据。只有操作人可做判断，不提供网页上的强行释放按钮。怀疑重复不能先删数据库记录。
+- 两个旧付款都正常扣款：只认领第一份，第二份同环境只建一条持久公司告警和人工复核记录；不能凭另一个付款用的是同一个客户就自动认定属于同一工作区。恢复期间如第一份已撤销但另一份仍可能收费，仍不发第三单。运营处理两份订阅及适用退款，不自动退款。
+
+## Paddle 合同与验证边界
+
+[Paddle SDK 重试合同](https://developer.paddle.com/sdks/libraries/)没有为任意创建操作提供客户端幂等键；[创建交易](https://developer.paddle.com/api-reference/transactions/create-transaction/)和[交易列表](https://developer.paddle.com/api-reference/transactions/list-transactions/)用来建立及正向恢复绑定，[更新交易](https://developer.paddle.com/api-reference/transactions/update-transaction/)和独立 GET 核对取消。[向结账传递固定交易](https://developer.paddle.com/build/transactions/pass-transaction-checkout/)不需要再传商品项。正式环境的令牌权限、站点配置、现有地区授权口径及真实支付链路均不是 fork 测试的证明。

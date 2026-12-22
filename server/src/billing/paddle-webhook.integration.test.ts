@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { claimCsvCell } from "@surreal-ck/shared/claims-portal";
-import { createHmac } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { MiddlewareHandler } from "hono";
 import { applySystemFixtureSchema } from "../../test/memory-surreal-fork";
@@ -96,6 +96,8 @@ beforeAll(async () => {
       CREATE $business SET price_code = "business_usd_monthly", product_revision = product_plan_revision:hosted_business_v1;
       CREATE $annualTeam SET price_code = "team_cny_annual_once", product_revision = product_plan_revision:hosted_team_v1;
       CREATE $annualBusiness SET price_code = "business_cny_annual_once", product_revision = product_plan_revision:hosted_business_v1;
+      CREATE ONLY type::record("paddle_hosted_product_price", [$environment, "pri_0123456789abcdefghijklmnop"])
+        SET price_code = "team_usd_annual", product_revision = product_plan_revision:hosted_team_v1;
     `, { environment }).collect();
   }
 }, 30_000);
@@ -494,6 +496,16 @@ const requireCheckoutUser = (): MiddlewareHandler<AppBindings> => async (c, next
 };
 function checkoutRoutes(environment: PaddleEnvironment | undefined, onResolveCustomer = () => {}) {
   return createPaddleCheckoutRoutes(createPaddleCheckoutService({
+    provider: {
+      async create({ intent, customer, price, seats }) {
+        return { id: "txn_" + crypto.randomUUID().replaceAll("-", "").slice(0, 26), status: "draft",
+          origin: "api", customer_id: customer, collection_mode: "automatic", subscription_id: null,
+          custom_data: { workspace_checkout_intent: intent }, items: [{ price: { id: price }, quantity: seats }], payments: [] };
+      },
+      find: async () => [],
+      get: async () => undefined,
+      cancel: async () => { throw new Error("unexpected fixture cancellation"); },
+    },
     environment,
     enabled: environment !== undefined,
     getDb: async () => db,
@@ -519,21 +531,35 @@ async function checkoutTarget(key: string, trial = false) {
 }
 
 const issueCheckout = (slug: string, headers?: Record<string, string>, api = checkoutApi) =>
-  api.request(`/api/workspaces/${slug}/billing/checkout`, { method: "POST", headers });
+  api.request(`/api/workspaces/${slug}/billing/checkout`, {
+    method: "POST", headers: { "Content-Type": "application/json", ...headers },
+    body: JSON.stringify({ planCode: "team_usd_annual", seats: 3 }),
+  });
 
+/** Seed historic items-based checkout evidence without exposing the retired issuer in application routes. */
 async function checkoutToken(slug: string, api = checkoutApi) {
-  const response = await issueCheckout(slug, undefined, api);
-  expect(response.status).toBe(201);
-  expect(response.headers.get("cache-control")).toBe("no-store");
-  const { checkoutUrl } = await response.json() as { checkoutUrl: string };
-  const url = new URL(checkoutUrl);
-  expect(url.origin + url.pathname + url.search).toBe("https://www.maplayer.top/pricing/");
-  const params = new URLSearchParams(url.hash.slice(1));
-  expect(params.get("customer_id")).toBe(checkoutCustomer);
-  expect(params.get("paddle_environment")).toBe(api === liveCheckoutApi ? "production" : null);
-  expect(Date.parse(params.get("expires_at") ?? "") - Date.now()).toBeGreaterThan(29 * 60_000);
+  const token = randomBytes(32).toString("base64url");
+  const environment = api === liveCheckoutApi ? "production" : "sandbox";
+  const result = await db.query<unknown[]>(`
+    LET $workspace = SELECT VALUE id FROM ONLY workspace WHERE slug = $slug LIMIT 1;
+    LET $target = fn::paddle_checkout_target($workspace, $subject, $environment);
+    IF $target.kind != "eligible" { THROW "legacy fixture target not eligible"; };
+    LET $account = IF $target.billing_account != NONE { $target.billing_account } ELSE {
+      LET $personal = (INSERT INTO billing_account {
+        account_key: "personal:" + $subject, name: $email, kind: "personal", status: "active",
+      } ON DUPLICATE KEY UPDATE account_key = account_key RETURN AFTER)[0];
+      INSERT INTO billing_account_member {
+        billing_account: $personal.id, subject: $subject, role: "owner", status: "active",
+      } ON DUPLICATE KEY UPDATE role = role RETURN NONE;
+      $personal.id;
+    };
+    CREATE ONLY $id SET workspace = $workspace, billing_account = $account, subject = $subject,
+      customer_id = $customer, environment = $environment, issued_at = time::now(), expires_at = time::now() + 30m;
+  `, { slug, subject: checkoutSubject, email: checkoutEmail, customer: checkoutCustomer, environment,
+    id: paddleCheckoutClaimId(token) }).collect();
+  expect(result.at(-1)).toBeDefined();
   await Bun.sleep(3);
-  return params.get("workspace_checkout")!;
+  return token;
 }
 
 function hostedCheckoutData(id: string, quantity: number, token?: string) {
@@ -544,32 +570,6 @@ function hostedCheckoutData(id: string, quantity: number, token?: string) {
     custom_data: { ...data.custom_data, workspace_claim_token: token },
   };
 }
-
-localTest("结账签发重复处理保留原期限，归属不符或已消费时拒绝", async () => {
-  const slug = "checkout_duplicate";
-  const { workspace } = await checkoutTarget(slug, true);
-  const calls = spyOn(db, "query");
-  const { sql, bindings } = await (async () => {
-    try {
-      expect((await issueCheckout(slug)).status).toBe(201);
-      const call = calls.mock.calls.find(([query]) => String(query).includes("DELETE paddle_checkout_claim"));
-      if (!call) throw new Error("missing checkout statement");
-      return { sql: String(call[0]), bindings: call[1] };
-    } finally {
-      calls.mockRestore();
-    }
-  })();
-  const claims = async () => (await db.query(
-    "SELECT id, issued_at, expires_at FROM paddle_checkout_claim WHERE workspace = $workspace;", { workspace },
-  ).collect())[0];
-  const before = await claims();
-  expect(before).toHaveLength(1);
-  await db.query(sql, bindings).collect();
-  expect(await claims()).toEqual(before);
-  await expect(db.query(sql, { ...bindings, customer: "ctm_other" }).collect()).rejects.toThrow("checkout-claim-mismatch");
-  await db.query("UPDATE paddle_checkout_claim SET consumed_at = time::now() WHERE workspace = $workspace;", { workspace }).collect();
-  await expect(db.query(sql, bindings).collect()).rejects.toThrow("checkout-claim-mismatch");
-});
 
 localTest("IdP 未下发邮箱验证声明时记录告警并区分结账 403", async () => {
   const slug = "self_claim_email_contract";

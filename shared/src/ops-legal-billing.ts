@@ -54,6 +54,6 @@ export type PendingPaddleSubscription = {
   reviewReason?: PaddleLiveReviewReason;
 };
 
-export type PaddleLiveReviewReason = "plan_mismatch" | "currency_mismatch" | "amount_mismatch" | "payment_mismatch" | "account_limit" | "product_mapping_missing";
+export type PaddleLiveReviewReason = "plan_mismatch" | "currency_mismatch" | "amount_mismatch" | "payment_mismatch" | "account_limit" | "product_mapping_missing" | "duplicate_active_subscription";
 
 export type PaddleClaimOutcome = "claimed" | "blocked_by_assignment" | "review_required";

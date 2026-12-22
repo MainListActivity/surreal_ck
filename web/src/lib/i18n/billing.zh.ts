@@ -1,5 +1,7 @@
 export const billingZh = {
   sharedUsage: "共享额度",
+  reviewEarlierCheckout: "核对上一笔结账",
+  contactWorkspaceAdmin: "请联系工作区管理员",
   upgradeWorkspace: "升级此工作区",
   title: "订阅与账单",
   loading: "正在加载账单…",
@@ -43,7 +45,7 @@ export const billingZh = {
     noRepeat: "如果你已经付款，请不要重复付款。",
   },
   unbound: "此工作区尚未绑定付费订阅",
-  planDescription: "Team 和 Business 是按席位计费的托管套餐。可在价格页比较套餐和计费周期。",
+  planDescription: "Team 和 Business 按席位计费。请选择当前工作区的套餐和计费周期；付款前 Paddle 会显示最终金额。",
   upgrade: "比较套餐",
   transactions: "账单历史",
   receipts: "在客户门户查看收据",

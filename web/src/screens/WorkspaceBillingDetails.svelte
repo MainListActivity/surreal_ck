@@ -2,7 +2,7 @@
   import type { Snippet } from "svelte";
   import TrialNotice from "../components/quota/TrialNotice.svelte";
   import type { TrialStatus } from "../lib/quota/trial";
-  import { workspacePath } from "../lib/route";
+  import { checkoutEntry, workspaceCheckoutPath } from "../lib/workspace-direct-checkout";
   import BillingPaymentReturn from "./BillingPaymentReturn.svelte";
   import type { CheckoutReturnPhase } from "../lib/billing-checkout-return";
   import TranscriptionUsage from "../components/quota/TranscriptionUsage.svelte";
@@ -11,7 +11,7 @@
   import type { BillingMessages } from "../lib/i18n/billing.zh";
   import type { BillingPortalIssue, BillingState } from "../lib/workspace-billing";
 
-  let { workspaceName, slug, trial, trialUnavailable = false, canManage = false, copy, languageTag, state, claimEntry, portalBusy = false, portalIssue, transcription = null, aiCredits = null, entitlementBase = null, changeEntry, paymentPhase = "none", paymentOrder = "", onverifyPayment, onretry, onportal }: {
+  let { workspaceName, slug, trial, trialUnavailable = false, canManage = false, copy, languageTag, state, claimEntry, portalBusy = false, portalIssue, transcription = null, aiCredits = null, entitlementBase = null, directCheckout = "disabled", changeEntry, paymentPhase = "none", paymentOrder = "", onverifyPayment, onretry, onportal }: {
     workspaceName: string;
     slug?: string;
     trial?: TrialStatus | null;
@@ -26,6 +26,7 @@
     transcription?: Usage | null;
     aiCredits?: number | null;
     entitlementBase?: string | null;
+    directCheckout?: "available" | "legacy-pending" | "disabled";
     changeEntry?: Snippet;
     paymentPhase?: CheckoutReturnPhase;
     paymentOrder?: string;
@@ -117,6 +118,7 @@
       </div>
     {:else if state.kind === "ready"}
       {@const { subscription, transactions, canManageSubscription } = state.billing}
+      {@const buy = checkoutEntry({ subscriptionStatus: subscription?.status ?? null, canManage, hasPaidAccess: entitlementBase === "subscription" })}
       {#if subscription}
         <section class="card" aria-label={copy.subscription}>
           <div class="card-heading">
@@ -179,6 +181,13 @@
               </div>
             {/if}
           </dl>
+          {#if subscription.status === "canceled"}
+            {#if buy === "checkout" && slug && directCheckout !== "disabled"}
+              <a class="primary-btn" href={workspaceCheckoutPath(slug)}>{directCheckout === "legacy-pending" ? copy.reviewEarlierCheckout : copy.upgradeWorkspace}</a>
+            {:else if buy === "contact-admin"}
+              <p role="status">{copy.contactWorkspaceAdmin}</p>
+            {/if}
+          {/if}
           {#if canManage && state.billing.canChangeSandboxSubscription}
             {@render changeEntry?.()}
           {/if}
@@ -189,12 +198,14 @@
           <h2>{copy.unbound}</h2>
           <p>{copy.planDescription}</p>
           <div class="actions">
-            {#if canManage && slug}
-              <a class="primary-btn" href={workspacePath(slug, "admin")}>{copy.upgradeWorkspace}</a>
+            {#if buy === "checkout" && slug && directCheckout !== "disabled"}
+              <a class="primary-btn" href={workspaceCheckoutPath(slug)}>{directCheckout === "legacy-pending" ? copy.reviewEarlierCheckout : copy.upgradeWorkspace}</a>
+            {:else if buy === "contact-admin"}
+              <p role="status">{copy.contactWorkspaceAdmin}</p>
+            {:else if canManage}
+              <a class="secondary-btn" href={languageTag.startsWith("zh") ? "https://www.maplayer.top/zh/pricing/" : "https://www.maplayer.top/pricing/"}
+                target="_blank" rel="noopener noreferrer">{copy.upgrade}<span class="sr-only"> ({copy.opensInNewWindow})</span></a>
             {/if}
-            <a class="secondary-btn" href="https://www.maplayer.top/pricing/" target="_blank" rel="noopener noreferrer">
-              {copy.upgrade}<span class="sr-only"> ({copy.opensInNewWindow})</span>
-            </a>
             {@render claimEntry?.()}
           </div>
         </section>

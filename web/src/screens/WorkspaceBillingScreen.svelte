@@ -36,6 +36,7 @@
   let transcription = $state<TranscriptionUsage | null>(null);
   let aiCredits = $state<number | null>(null);
   let entitlementBase = $state<string | null>(null);
+  let directCheckout = $state<"available" | "legacy-pending" | "disabled">("disabled");
 
   let returnCandidate: CheckoutReturnCandidate | null = null;
   let paymentReview = $state<CheckoutPaymentReview>({ kind: "none" });
@@ -167,6 +168,17 @@
       if (lifetime.signal.aborted || current !== billingRevision) return;
       billingState = result;
       if (result.kind === "forbidden") paymentReview = { kind: "none" };
+      const subscriptionStatus = result.kind === "ready" ? result.billing.subscription?.status : undefined;
+      if (result.kind !== "ready" || (subscriptionStatus && subscriptionStatus !== "canceled")) {
+        directCheckout = "disabled";
+        return;
+      }
+      // No fixed-checkout entry until the authoritative per-workspace status is known.
+      const availability = await api.api.workspaces[":slug"].billing.checkout.$get({ param: { slug } }, { init: { signal } })
+        .then(async response => response.ok ? await response.json() : undefined).catch(() => undefined);
+      if (lifetime.signal.aborted || current !== billingRevision) return;
+      directCheckout = availability?.legacyVerificationPending ? "legacy-pending"
+        : availability?.available && availability.plans?.length ? "available" : "disabled";
     } catch {
       if (!lifetime.signal.aborted && current === billingRevision) billingState = { kind: "error" };
     }
@@ -210,6 +222,7 @@
   {transcription}
   {aiCredits}
   {entitlementBase}
+  {directCheckout}
   paymentPhase={canManage ? paymentPhase : "none"}
   paymentOrder={checkoutOrder?.orderId ?? ""}
   onverifyPayment={() => void verifyReturn(true)}

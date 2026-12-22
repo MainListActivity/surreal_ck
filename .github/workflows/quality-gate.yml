@@ -539,6 +539,7 @@ jobs:
           pnpm --filter @surreal-ck/server exec bun test ./src/db/quota-plan-seed.integration.test.ts \
             ./src/db/workspace-read-only.integration.test.ts \
             ./src/db/meeting-notes.integration.test.ts ./src/billing/paddle-webhook.integration.test.ts ./src/billing/paddle-billing-country.integration.test.ts \
+            ./src/billing/paddle-single-workspace-checkout.integration.test.ts \
             ./src/billing/workspace-billing.integration.test.ts ./src/billing/paddle-subscription-change-scope.integration.test.ts \
             ./src/billing/paddle-period-end-change.integration.test.ts ./src/ops/legal-billing.integration.test.ts \
             ./src/delivery/delivery-order.integration.test.ts ./src/ai/delivery.integration.test.ts \
