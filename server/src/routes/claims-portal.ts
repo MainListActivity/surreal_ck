@@ -359,6 +359,11 @@ export function createClaimsPortalRoutes(
   routes.post("/api/claims-portal/:slug/:token/attachments", verifyWrite, async (c) => {
     const { workspaceDb, rosterId } = await writableCreditor(c);
 
+    return upload(c, workspaceDb, rosterId);
+  });
+
+  async function upload(c: Context<AppBindings>, workspaceDb: string, rosterId: string,
+    paper?: { actor: string; submission: string }) {
     // 缺附件存储配置时先 fail-closed，不把 multipart/字节体读入内存再 501。
     service.assertAttachmentStorageConfigured();
     const contentType = c.req.header("content-type") ?? "";
@@ -409,6 +414,7 @@ export function createClaimsPortalRoutes(
     }
 
     const attachment = await service.uploadBytes({
+      ...(paper ? { paper } : {}),
       idempotencyKey: c.req.header("Idempotency-Key"),
       workspaceDb,
       rosterId,
@@ -419,7 +425,7 @@ export function createClaimsPortalRoutes(
       bytes,
     });
     return c.json({ ok: true, attachment });
-  });
+  }
 
   // ── 管理人：OIDC + workspace admin ────────────────────────────────────
 
@@ -430,6 +436,28 @@ export function createClaimsPortalRoutes(
       throw new HttpError(403, "claims-portal-scope-mismatch", "需要目标工作区的 admin 身份");
     }
   }
+
+  routes.post("/api/workspaces/:slug/claims-portal/paper", requireUser(), bodyLimit({ maxSize: 256 * 1024 }), async c => {
+    const user = c.var.user;
+    const slug = c.req.param("slug");
+    const db = await service.resolveWorkspaceDb(slug);
+    await checkManager(user, slug, db);
+    await options.assertWorkspaceWritable?.(db);
+    const body = readJsonBody(await c.req.json().catch(() => null));
+    const name = typeof user.raw.name === "string" && user.raw.name.trim() ? user.raw.name.slice(0, 128) : user.subject;
+    return c.json(await service.paper(db, user.subject, name, body));
+  });
+
+  routes.post("/api/workspaces/:slug/claims-portal/paper/:roster/:submission/attachments", requireUser(), async c => {
+    const { slug, roster, submission } = c.req.param();
+    const db = await service.resolveWorkspaceDb(slug);
+    await checkManager(c.var.user, slug, db);
+    await options.assertWorkspaceWritable?.(db);
+    if (!/^creditor_roster:[^:\s]+$/u.test(roster) || !submission.startsWith("claim_submission:")) {
+      throw new HttpError(400, "paper-invalid", "请核对名册和申报记录");
+    }
+    return upload(c, db, roster, { actor: c.var.user.subject, submission });
+  });
 
   routes.post("/api/workspaces/:slug/claims-portal/workbook", requireUser(), async (c) => {
     const slug = c.req.param("slug");

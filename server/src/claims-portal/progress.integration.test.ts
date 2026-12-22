@@ -1509,3 +1509,64 @@ forkTest("108 paper intake: upgrade with rows, direct participant denial, append
     .toEqual([{ action: "received", actor: "admin" }]);
 }, 30000);
 
+forkTest("108 paper API: first filing, retry, admin-only uploads, portal attribution and review", async () => {
+  const { root, service, database, objects } = await fixture();
+  await root.query(`
+    CREATE bankruptcy_case:current SET case_name="Example", filing_deadline="2024-01-01";
+    CREATE creditor_roster:own SET name="Paper", identity_code="DOC", subject_type="enterprise";
+  `).collect();
+  let role = "participant";
+  let writable = true;
+  const app = createClaimsPortalRoutes({ service,
+    workspaceScope: { hasCurrentAdminScope: async () => role === "admin" },
+    requireUser: () => async (c, next) => {
+      c.set("user", { subject: "operator", raw: { db: database, ac: role, name: "Manager" }, rawToken: "" });
+      await next();
+    },
+    assertWorkspaceWritable: async () => { if (!writable) throw new HttpError(409,"read-only","只读"); },
+  }).onError(handleError);
+  const path = "/api/workspaces/example/claims-portal/paper";
+  const rosterId = "creditor_roster:own";
+  const post = (input: Record<string,unknown>) => app.request(path, { method: "POST",
+    headers: { "content-type": "application/json" }, body: JSON.stringify({ rosterId, ...input }) });
+  const begin = { action: "begin", actor: "forged", received: "2024-02-01", zone: "Asia/Shanghai", source: "邮寄",
+    creditor: "Paper", identity: "DOC", items: [{ title: "Paper", nature: "ordinary", principal: 33 }] };
+  expect((await post(begin)).status).toBe(403);
+  role = "admin";
+  writable = false;
+  expect((await post(begin)).status).toBe(409);
+  writable = true;
+  for (const received of ["2099-01-01", "2024-02-31"]) expect((await post({ ...begin, received })).status).toBe(400);
+  expect((await post(begin)).status).toBe(200);
+  expect((await post(begin)).status).toBe(409);
+  const read = async () => (await (await post({ action:"read" })).json()) as { draft: { id: string; files: { id: string }[] } };
+  const { draft } = await read();
+  const account = { workspaceDb: database, rosterId };
+  await expect(service.saveDraft({ ...account, draft:{ principal: 44 } })).rejects.toMatchObject({status:409});
+  const upload = () => {
+    const form = new FormData();
+    form.set("file", new File(["receipt"], "收件.txt", { type: "text/plain" }));
+    form.set("attachmentType", "other");
+    return app.request(path + "/" + rosterId + "/" + draft.id + "/attachments", { method: "POST", body: form });
+  };
+  role = "participant";
+  expect((await upload()).status).toBe(403);
+  role = "admin";
+  expect((await upload()).status).toBe(200);
+  expect((await upload()).status).toBe(200);
+  expect(objects.size).toBe(1);
+  const files = (await read()).draft.files.map(file => file.id);
+  const submit = { action:"submit", id:draft.id, files };
+  expect((await post({ ...submit, files: [] })).status).toBe(400);
+  expect((await post(submit)).status).toBe(200);
+  expect((await post(submit)).status).toBe(409);
+  expect((await upload()).status).toBe(409);
+  const result = await service.getSubmission(account);
+  expect(result.submission).toMatchObject({ status:"submitted", principal:33,
+    paper: { received: "2024-02-01", review:true, zone:"Asia/Shanghai" } });
+  expect(result.progress.events[0]).toMatchObject({ stage: "submitted", actor: "管理人" });
+  expect(result.submission?.isLateSupplement).toBeUndefined();
+  expect(JSON.stringify(result.submission)).not.toContain("operator");
+  expect((await root.query("SELECT actor,action FROM claim_paper_audit ORDER BY action").collect())[0])
+    .toEqual(["received","submitted","uploaded"].map(action => ({ actor:"operator",action })));
+},30000);

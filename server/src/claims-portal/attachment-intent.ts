@@ -49,7 +49,7 @@ async function inspect(storage: ClaimsAttachmentStorage, i: Intent): Promise<"ma
 }
 
 export async function uploadRegistered(db: ClaimsQueryable, storage: ClaimsAttachmentStorage, workspaceDb: string,
-  submissionId: string, key: string | undefined, meta: Meta, bytes: Uint8Array, locked = false): Promise<Row> {
+  submissionId: string, key: string | undefined, meta: Meta, bytes: Uint8Array, locked = false, paperActor?: string): Promise<Row> {
   const digest = sha256(bytes);
   // Old clients which did not send a key still retry deterministically.
   const clientKey = key ?? sha256(JSON.stringify([meta.attachmentType, meta.fileName, meta.contentType, digest]));
@@ -57,7 +57,7 @@ export async function uploadRegistered(db: ClaimsQueryable, storage: ClaimsAttac
   const id = "u_" + sha256(JSON.stringify([workspaceDb, submissionId, clientKey]));
   const args = {
     intent: new StringRecordId("claim_upload_intent:" + id), attachment: new StringRecordId("claim_attachment:" + id),
-    submission: new StringRecordId(submissionId), digest, writer: crypto.randomUUID(), ...meta,
+    submission: new StringRecordId(submissionId), digest, writer: crypto.randomUUID(), paperActor, ...meta,
     storageKey: buildClaimsAttachmentKey({ workspaceDb, submissionId, attachmentId: id, fileName: meta.fileName }),
   };
   // Create-once: a retry cannot change object identity, metadata or expected bytes.
@@ -73,6 +73,7 @@ export async function uploadRegistered(db: ClaimsQueryable, storage: ClaimsAttac
       LET $open = SELECT id FROM $submission WHERE status != "closed" AND (portal_stage ?? "") != "final";
       IF array::len($open) != 1 { THROW "claims-submission-locked"; };
       CREATE $intent SET submission_id = $submission, attachment_id = $attachment,
+      ${paperActor ? "paper_actor = $paperActor," : ""}
       attachment_type = $attachmentType, file_name = $fileName, content_type = $contentType, byte_size = $byteSize,
       sha256 = $digest, storage_key = $storageKey, state = "pending", writer = $writer, write_until = time::now() + 150s, next_check = time::now() + 5m; COMMIT TRANSACTION; /* redact */`, args))
       .catch(() => { /* competing request/ACK loss: require corroborating row */ });

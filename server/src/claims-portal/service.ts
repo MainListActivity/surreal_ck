@@ -1,3 +1,4 @@
+import { paperIntake } from "./paper";
 import { DateTime, isRetryableConflict, RecordId, StringRecordId } from "surrealdb";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
 import {
@@ -118,6 +119,10 @@ type RosterRow = {
 };
 
 type SubmissionRow = {
+  paper_actor?: string;
+  paper_received?: string;
+  paper_zone?: string;
+  paper_review?: boolean;
   id?: unknown;
   roster_id?: unknown;
   identity_code?: unknown;
@@ -1046,14 +1051,14 @@ export class ClaimsPortalService {
     )).flatMap((row): ClaimProgressEvent[] => {
       const stage = claimProgressStage(row.stage);
       const time = asDateMs(row.created_at);
-      const byCreditor = stage === "submitted" || (stage === "objected" && !row.actor?.startsWith("user:"));
+      const byCreditor = (stage === "submitted" && !submission.paper_actor) || (stage === "objected" && !row.actor?.startsWith("user:"));
       return stage && time !== null
         ? [{ stage, createdAt: toIso(time), actor: byCreditor ? "本人" : "管理人" }]
         : [];
     });
     const submittedAt = asDateMs(submission.submitted_at);
     if (submittedAt !== null && !events.some((event) => event.stage === "submitted")) {
-      events.unshift({ stage: "submitted", actor: "本人", createdAt: toIso(submittedAt) });
+      events.unshift({ stage: "submitted", actor: submission.paper_actor ? "管理人" : "本人", createdAt: toIso(submittedAt) });
     }
     const decisions = rowsOf<DecisionAmounts & {
       version: number;
@@ -1273,7 +1278,14 @@ export class ClaimsPortalService {
     if (!existing?.id) {
       throw new HttpError(404, "claims-submission-not-found", "未找到申报记录，请重新进入申报门户");
     }
+    if (existing.paper_actor && existing.status === "draft") {
+      throw new HttpError(409, "claims-submission-locked", "管理人正在代录，请联系管理人");
+    }
     return existing;
+  }
+
+  async paper(workspaceDb: string, actor: string, name: string, body: Record<string, unknown>) {
+    return this.withPinnedSession(workspaceDb, db => paperIntake(db, actor, name, body, this.now()));
   }
 
   private async writeSubmission(
@@ -1433,6 +1445,7 @@ export class ClaimsPortalService {
    * 缺配置 → 501；无字节 → 400；对象键 claims/{ws}/{submission}/{attachmentId}/{file}。
    */
   async uploadBytes(input: {
+    paper?: { actor: string; submission: string };
     workspaceDb: string;
     rosterId: string;
     attachmentType: unknown;
@@ -1464,17 +1477,21 @@ export class ClaimsPortalService {
     return this.withPinnedSession(input.workspaceDb, async (db) => {
       const submission = firstRow<SubmissionRow>(
         await db.query(
-          `SELECT id, status, portal_stage FROM claim_submission WHERE roster_id = $roster LIMIT 1;`,
+          `SELECT id, status, portal_stage, paper_actor FROM claim_submission WHERE roster_id = $roster LIMIT 1;`,
           { roster: new StringRecordId(input.rosterId) },
         ),
       );
       if (!submission?.id) {
         throw new HttpError(404, "claims-submission-not-found", "未找到申报记录，请重新进入申报门户");
       }
+      if (input.paper ? submission.paper_actor !== input.paper.actor || submission.status !== "draft"
+        || idOf(submission.id) !== input.paper.submission : submission.paper_actor && submission.status === "draft") {
+        throw new HttpError(409, "claims-submission-locked", "无法向该申报上传附件");
+      }
       await this.assertUploadDiskHeadroom(input.bytes!.byteLength);
       const row = await uploadRegistered(db, this.createStorage(config), input.workspaceDb, idOf(submission.id)!,
         input.idempotencyKey, meta, input.bytes!,
-        submission.status === "closed" || submission.portal_stage === "final");
+        submission.status === "closed" || submission.portal_stage === "final", input.paper?.actor);
       return this.serializeAttachment(row);
     });
   }
@@ -1570,6 +1587,9 @@ export class ClaimsPortalService {
       id: idOf(row.id),
       rosterId: idOf(row.roster_id),
       identityCode: typeof row.identity_code === "string" ? row.identity_code : null,
+      ...(row.paper_received && row.paper_zone ? { paper: {
+        received: row.paper_received, zone: row.paper_zone, review: row.paper_review === true,
+      } } : {}),
       claimItems: Array.isArray(row.claim_items) ? row.claim_items : null,
       principal: typeof row.principal === "number" ? row.principal : null,
       fixedInterest: typeof row.fixed_interest === "number" ? row.fixed_interest : null,

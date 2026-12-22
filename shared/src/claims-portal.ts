@@ -101,6 +101,7 @@ export type ClaimPortalTokenStatus =
     };
 
 export type ClaimPortalSubmission = {
+  paper?: { received: string; zone: string; review: boolean };
   id: string | null;
   rosterId: string | null;
   identityCode: string | null;
