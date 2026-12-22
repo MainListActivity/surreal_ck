@@ -1,3 +1,7 @@
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildClaimsAttachmentKey } from "../claims-portal/storage";
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { BUSINESS_TABLES, exportBusiness } from "./business-export";
@@ -113,5 +117,54 @@ test("reject mismatched slug, participant, wrong namespace or revoked admin befo
     }).onError(handleError);
     expect((await routes.request("/api/workspaces/demo/business-export")).status).toBe(403);
     expect(opens).toBe(0);
+  }
+});
+
+test("real tar extraction preserves original attachment names, bytes and references across pages", async () => {
+  const { data, source } = fixture();
+  const names = ["凭证.pdf", "凭证.pdf", "非常长".repeat(60) + ".XLSX", "说明",
+    "../folder/../证据.png", "CON.pdf", "..\\目录\\..隐藏:材料?*.jpg",
+    "a\u0001<bad>|\u202e.txt", "lpt¹.csv", "invoice.exe", ...Array<string>(92).fill("凭证.pdf")];
+  data.claim_attachment = names.map((fileName, i) => {
+    const id = "claim_attachment:u_" + String(i).padStart(3, "0");
+    const storage_key = buildClaimsAttachmentKey({ workspaceDb: source.db, submissionId: record.submission_id,
+      attachmentId: id, fileName });
+    return { ...record, id, storage_key, file_name: fileName };
+  });
+  data.claim_upload_intent = data.claim_attachment.map((a, i) => ({
+    ...data.claim_upload_intent[0], id: "claim_upload_intent:" + i, attachment_id: a.id, storage_key: a.storage_key,
+  }));
+  const dir = mkdtempSync(join(tmpdir(), "business-export-"));
+  try {
+    const tar = Bun.spawnSync(["tar", "-xf", "-", "-C", dir], { stdin: await collect(source) });
+    expect(tar.exitCode).toBe(0);
+    const read = (path: string) => readFileSync(join(dir, path));
+    const files: { path: string; attachment?: string; sha256: string }[] =
+      JSON.parse(read("manifest.json").toString()).files;
+    const rows: { id: string; file_name: string; archive_path: string; submission_id: string }[] =
+      [0, 1].flatMap(page => JSON.parse(read("tables/claim_attachment/" + page + ".json").toString()));
+    expect(readdirSync(join(dir, "attachments"))).toHaveLength(names.length);
+    expect(rows.map(r => r.file_name)).toEqual(names);
+    for (const [i, row] of rows.entries()) {
+      const file = files.find(f => f.attachment === row.id)!;
+      expect(row.archive_path).toBe(file.path);
+      expect(row.submission_id).toBe(record.submission_id);
+      expect(file.path.startsWith("attachments/" + String(i + 1).padStart(3, "0") + "-")).toBe(true);
+      expect(Buffer.byteLength(file.path)).toBeLessThanOrEqual(99);
+      expect(file.path.slice(12)).not.toMatch(/[\\/:*?"<>|\p{C}]|\.\./u);
+      expect(read(file.path)).toEqual(original);
+      expect(sha(read(file.path))).toBe(file.sha256);
+    }
+    expect(rows[0].archive_path).toBe("attachments/001-凭证.pdf");
+    expect(rows[1].archive_path).toBe("attachments/002-凭证.pdf");
+    expect(rows[2].archive_path).toMatch(/-[非常长]+\.XLSX$/u);
+    expect(rows[3].archive_path).toEndWith("-说明");
+    expect(rows[4].archive_path).toEndWith("-证据.png");
+    expect(rows[5].archive_path).toEndWith("-attachment.pdf");
+    expect(rows[6].archive_path).toEndWith("-隐藏_材料.jpg");
+    expect(rows[8].archive_path).toEndWith("-attachment.csv");
+    expect(rows[9].archive_path).toEndWith(".bin");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
