@@ -55,9 +55,27 @@ function splitTopLevelStatements(sql: string): string[] {
   let buffer = "";
   let depth = 0;
   let inString: string | undefined;
+  let inLineComment = false;
+  let inBlockComment = false;
 
   for (let index = 0; index < sql.length; index += 1) {
     const char = sql[index]!;
+    const next = sql[index + 1];
+
+    if (inLineComment) {
+      buffer += char;
+      if (char === "\n") inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      buffer += char;
+      if (char === "*" && next === "/") {
+        buffer += next;
+        index += 1;
+        inBlockComment = false;
+      }
+      continue;
+    }
     if (inString) {
       buffer += char;
       if (char === "\\" && index + 1 < sql.length) {
@@ -66,6 +84,16 @@ function splitTopLevelStatements(sql: string): string[] {
         continue;
       }
       if (char === inString) inString = undefined;
+      continue;
+    }
+    if (char === "-" && next === "-") {
+      inLineComment = true;
+      buffer += char;
+      continue;
+    }
+    if (char === "/" && next === "*") {
+      inBlockComment = true;
+      buffer += char;
       continue;
     }
     if (char === "'" || char === "\"" || char === "`") {

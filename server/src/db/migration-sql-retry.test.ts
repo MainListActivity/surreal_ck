@@ -26,6 +26,13 @@ DEFINE TABLE IF NOT EXISTS later SCHEMAFULL PERMISSIONS NONE;
     expect(units[1]).toContain("DEFINE TABLE IF NOT EXISTS later");
   });
 
+  test("does not split on semicolons inside line comments", async () => {
+    const sql = await Bun.file(new URL("../../../shared/sql/system/004-quota-commercial-authority.surql", import.meta.url)).text();
+    const units = splitMigrationRetryUnits(sql);
+    expect(units[0]).toContain("DEFINE TABLE IF NOT EXISTS billing_account");
+    expect(units.some((unit) => /^\s*every table\b/i.test(unit))).toBeFalse();
+  });
+
   test("counts migration 101 index define as statement 12", async () => {
     const sql = await Bun.file(new URL("../../../shared/sql/system/101-paddle-event-queue-lanes.surql", import.meta.url)).text();
     const units = splitMigrationRetryUnits(sql);
