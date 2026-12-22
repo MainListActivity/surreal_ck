@@ -2786,7 +2786,7 @@ localTest("付款队列 lane：升级保留旧接收和活租约，重新执行�
   const database = "paddle_queue_order_upgrade_fixture";
   const session = await db.forkSession();
   let phase = "define legacy database";
-  let primaryFailure = false;
+  let testFailure: { error: unknown } | undefined;
   const applyFixtureMigration = async (name: string, statement: string) => {
     phase = name;
     // TiKV 的多语句结果可报告多个失败；保留首个失败的确切语句序号和原始错误。
@@ -2855,18 +2855,17 @@ localTest("付款队列 lane：升级保留旧接收和活租约，重新执行�
     expect(preserved).toMatchObject({ state: "failed", attempt_count: 2, fencing_token: 5 });
     expect(preserved?.order_subscription).toBeUndefined();
   } catch (error) {
-    primaryFailure = true;
+    testFailure = { error };
     console.error("[paddle-event-queue-upgrade-fixture]", { phase });
-    throw error;
-  } finally {
-    try {
-      await session.closeSession();
-      await db.query("REMOVE DATABASE IF EXISTS paddle_queue_order_upgrade_fixture;").collect();
-    } catch (error) {
-      console.error("[paddle-event-queue-upgrade-fixture]", {
-        phase: "cleanup", errorType: error instanceof Error ? error.name : "unknown",
-      });
-      if (!primaryFailure) throw error;
-    }
   }
+  try {
+    await session.closeSession();
+    await db.query("REMOVE DATABASE IF EXISTS paddle_queue_order_upgrade_fixture;").collect();
+  } catch (error) {
+    console.error("[paddle-event-queue-upgrade-fixture]", {
+      phase: "cleanup", errorType: error instanceof Error ? error.name : "unknown",
+    });
+    testFailure ??= { error };
+  }
+  if (testFailure) throw testFailure.error;
 }, 20_000);
