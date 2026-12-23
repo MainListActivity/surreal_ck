@@ -1,4 +1,41 @@
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+import { isIP } from "node:net";
+import { join } from "node:path";
+import { isPrivateClaimsTurnstileKey, isPrivateClaimsTurnstileSiteKey, PRIVATE_CLAIMS_TURNSTILE_DIR } from "@surreal-ck/shared/public-entry";
 import { env, type ServerEnv } from "../env";
+
+type PrivateTurnstileEnv = Pick<ServerEnv,
+  "DEPLOYMENT_MODE" | "SELF_HOST_CLAIMS_TURNSTILE" | "SELF_HOST_CLAIMS_TURNSTILE_HOSTNAME">;
+
+function readTurnstileKey(path: string): string | undefined {
+  let fd: number | undefined;
+  try {
+    // 只读、本地、常规文件，限制大小；缺失、不安全或格式无效时不输出文件内容/错误。
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1 || (stat.mode & 0o077) !== 0 || stat.size > 257) return;
+    const buffer = Buffer.alloc(258);
+    const length = readSync(fd, buffer, 0, buffer.length, 0);
+    if (length > 257) return;
+    const value = buffer.toString("utf8", 0, length).replace(/\n$/u, "");
+    if (isPrivateClaimsTurnstileKey(value)) return value;
+  } catch {
+    return;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+/** 只接受显式开关及安装时从发布包得到的精确 FQDN。无需从请求获取域名。 */
+export function getPrivateClaimsTurnstileConfig(source: PrivateTurnstileEnv = env, directory = PRIVATE_CLAIMS_TURNSTILE_DIR) {
+  if (source.DEPLOYMENT_MODE !== "self-host" || source.SELF_HOST_CLAIMS_TURNSTILE !== "on") return;
+  const hostname = source.SELF_HOST_CLAIMS_TURNSTILE_HOSTNAME;
+  if (!hostname || hostname.length > 253 || isIP(hostname)
+    || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(hostname)) return;
+  const siteKey = readTurnstileKey(join(directory, "sitekey"));
+  const secret = readTurnstileKey(join(directory, "secret"));
+  if (isPrivateClaimsTurnstileSiteKey(siteKey) && secret && siteKey !== secret) return { siteKey, hostname, secret };
+}
 
 export type ClaimsAttachmentConfig = {
   accountId: string;

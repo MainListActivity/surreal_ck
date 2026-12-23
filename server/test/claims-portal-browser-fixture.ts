@@ -1,4 +1,8 @@
 import { Hono } from "hono";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { injectWebRuntimeConfig, WEB_RUNTIME_CONFIG_PLACEHOLDER, WEB_RUNTIME_CONFIG_TAG } from "@surreal-ck/shared/web-runtime-config";
 import { serveStatic } from "hono/bun";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { DateTime, RecordId, StringRecordId, Surreal, Table } from "surrealdb";
@@ -12,6 +16,7 @@ import { RosterMeetingGateway } from "../src/meeting/roster-gateway";
 import { RosterMeetingService } from "../src/meeting/roster";
 import { publishPoll } from "../src/meeting/roster-votes";
 import { handleError } from "../src/middleware/error";
+import { env } from "../src/env";
 import { createPublicProtection, createSiteverify } from "../src/public-entry/protection";
 import { createClaimsPortalRoutes } from "../src/routes/claims-portal";
 import { createMeetingRosterRoutes } from "../src/routes/meeting-roster";
@@ -26,6 +31,16 @@ const appHtml = Bun.file(`${webDir}/index.html`);
 if (!await claimsHtml.exists() || !await appHtml.exists()) throw new Error("缺少门户测试构建产物");
 
 const hostname = "127.0.0.1";
+const fixtureOrigin = `http://${hostname}:${port}`;
+const privateClaimsDocument = injectWebRuntimeConfig(
+  (await claimsHtml.text()).replace(new RegExp(WEB_RUNTIME_CONFIG_TAG + "[^<]*</script>", "u"), WEB_RUNTIME_CONFIG_PLACEHOLDER),
+  { schemaVersion: 1, mode: "self-hosted", apiBaseUrl: "", surrealUrl: `ws://${hostname}:${port}/rpc`,
+    oidc: { issuer: fixtureOrigin + "/idp", clientId: "private-testing", audience: "private-testing",
+      redirectUri: fixtureOrigin + "/auth/callback" },
+    // Simulate stale cached hosted configuration. The private page must ignore this.
+    turnstileSiteKey: "1x00000000000000000000AA" },
+  { pageOrigin: fixtureOrigin },
+);
 const reserve = Bun.listen({ hostname, port: 0, socket: { data() {} } });
 const dbPort = reserve.port;
 reserve.stop(true);
@@ -139,7 +154,11 @@ function memoryAttachments(): ClaimsAttachmentStorage {
   };
 }
 
-async function seedCase() {
+const privateHostname = "app.customer.example";
+const privateFixtureSitekey = "private-widget".repeat(2);
+type TurnstileMode = "private-on" | "private-off" | "hosted";
+
+async function seedCase(mode: TurnstileMode) {
   let time = Date.now();
   const now = () => time;
   await db.query(`
@@ -160,8 +179,38 @@ async function seedCase() {
     checkDiskSpace: async () => Number.MAX_SAFE_INTEGER,
     now,
   });
-  const protection = createPublicProtection({ enabled: true, now, source: () => hostname,
-    verify: createSiteverify(testSecret, [hostname], fixtureSiteverify, now) });
+  let privateRequests = 0;
+  let wrongHostname = false;
+  const privateSecret = "private-backend-fixture".repeat(2);
+  const protection = await (async () => {
+    if (mode === "hosted") return createPublicProtection({ enabled: true, now, source: () => hostname,
+      verify: createSiteverify(testSecret, [hostname], fixtureSiteverify, now) });
+    const dir = await mkdtemp(join(tmpdir(), "private-turnstile-fixture-"));
+    try {
+      if (mode === "private-on") {
+        await writeFile(join(dir, "sitekey"), privateFixtureSitekey, { mode: 0o600 });
+        await writeFile(join(dir, "secret"), privateSecret, { mode: 0o600 });
+      }
+      return createPublicProtection({
+        now, source: () => hostname, claimsTurnstileDirectory: dir,
+        environment: { ...env, DEPLOYMENT_MODE: "self-host", NODE_ENV: "production",
+          SELF_HOST_CLAIMS_TURNSTILE: mode === "private-on" ? "on" : undefined,
+          SELF_HOST_CLAIMS_TURNSTILE_HOSTNAME: privateHostname,
+          TURNSTILE_SECRET: undefined, TURNSTILE_HOSTNAMES: undefined },
+        siteverifyRequest: Object.assign(async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+          privateRequests++;
+          const form = init?.body;
+          if (url !== "https://challenges.cloudflare.com/turnstile/v0/siteverify" || init?.method !== "POST"
+            || init.redirect !== "error" || !(form instanceof URLSearchParams)
+            || form.size !== 2 || form.get("secret") !== privateSecret) return Response.json({ success: false });
+          const action = /^XXXX\.DUMMY\.TOKEN\.(claims_portal|claims_write)\.[\da-f-]{36}$/u.exec(form.get("response") ?? "")?.[1];
+          return Response.json({ success: !!action, action, hostname: wrongHostname ? "other.customer.example" : privateHostname });
+        }, { preconnect: fetch.preconnect }),
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  })();
   const rosterService = new RosterMeetingService({
     getSession: (database) => rosterGateway.session(database),
     getSystemWorkbookSession: () => ({ query: (sql: string, bindings?: Record<string, unknown>) => db.query(sql, bindings).collect() }),
@@ -182,16 +231,26 @@ async function seedCase() {
       sourceIp: () => hostname,
     }));
   const link = await service.mintToken({ workspaceDb, slug, rosterId: String(roster), createdBy: "fixture-administrator" });
-  return { api, service, rosterService, roster, name, identityCode, link, expireSession() { time += SESSION_TTL_MS; } };
+  return { api, service, rosterService, roster, name, identityCode, link, mode,
+    expireSession() { time += SESSION_TTL_MS; },
+    rejectPrivateHostname(value: boolean) { wrongHostname = value; },
+    get privateRequests() { return privateRequests; },
+  };
 }
 
 let current: Awaited<ReturnType<typeof seedCase>> | undefined;
 const app = new Hono<AppBindings>();
 app.get("/__claims_fixture/health", (c) => c.text("ok"));
 app.post("/__claims_fixture/reset", async (c) => {
-  current = await seedCase();
+  const mode = c.req.query("mode");
+  current = await seedCase(mode === "private-on" || mode === "private-off" ? mode : "hosted");
   const { portalPath, tokenPlaintext } = current.link;
   return c.json({ portalPath, apiPath: `/api/claims-portal/${slug}/${tokenPlaintext}`, name: current.name, identityCode: current.identityCode });
+});
+app.get("/__claims_fixture/siteverify", c => c.json({ requests: current?.privateRequests ?? 0 }));
+app.post("/__claims_fixture/siteverify/:host", c => {
+  current?.rejectPrivateHostname(c.req.param("host") === "unregistered");
+  return c.body(null, 204);
 });
 app.post("/__claims_fixture/paper/:stage", async c => {
   if (!current) return c.notFound();
@@ -383,6 +442,8 @@ app.all("/api/*", (c) => {
   return current.api.fetch(c.req.raw);
 });
 app.use("/assets/*", serveStatic({ root: webDir }));
-app.get("/claims/:slug/:token", () => new Response(claimsHtml, { headers: { "Referrer-Policy": "no-referrer" } }));
+app.get("/claims/:slug/:token", () => new Response(current?.mode === "hosted" ? claimsHtml : privateClaimsDocument, {
+  headers: { "Referrer-Policy": "no-referrer", "Content-Type": "text/html; charset=utf-8" },
+}));
 app.get("/meeting/roster", () => new Response(appHtml));
 Bun.serve({ hostname, port: Number(port), fetch: app.fetch });

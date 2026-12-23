@@ -1,6 +1,6 @@
 import { expect, test as base, type Page, type Response } from "@playwright/test";
 import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
-import { installTurnstileFixture, verifyTurnstile } from "./turnstile-fixture";
+import { installTurnstileFixture, privateFixtureSitekey, verifyTurnstile } from "./turnstile-fixture";
 
 type Portal = { portalPath: string; apiPath: string; name: string; identityCode: string };
 type Records = {
@@ -747,3 +747,69 @@ for (const stage of ["draft", "submitted"]) {
     }
   });
 }
+
+base("私有版显式启用：真正的浏览器表单和数据库，模拟域名回执先拒绝后提交", async ({ page, request, context, baseURL }) => {
+  const local = new URL(baseURL!).origin;
+  const widgetOrigin = "https://challenges.cloudflare.com";
+  const widgetUrl = widgetOrigin + "/turnstile/v0/api.js?render=explicit";
+  const outside = new Set<string>();
+  page.on("request", entry => { if (new URL(entry.url()).origin !== local) outside.add(entry.url()); });
+  await installTurnstileFixture(context, local, privateFixtureSitekey);
+  const portal = await (await request.post(fixturePath + "/reset?mode=private-on")).json() as Portal;
+  await request.post(fixturePath + "/siteverify/unregistered");
+  await page.goto(portal.portalPath);
+  const status = await page.request.get(portal.apiPath + "/status");
+  expect(status.headers()["cache-control"]).toBe("no-store");
+  expect(status.headers()["referrer-policy"]).toBe("no-referrer");
+  expect(await status.json()).toMatchObject({ tokenStatus: "active", privateTurnstileSiteKey: privateFixtureSitekey });
+  await fillIdentity(page, portal);
+  const rejected = await responseFor(page, "POST", portal.apiPath + "/session", () => openButton(page, "zh").click());
+  expect(rejected.status()).toBe(401);
+  expect(await records(page)).toMatchObject({ submissions: [], progress: [] });
+  await request.post(fixturePath + "/siteverify/registered");
+  await verifyTurnstile(page, PUBLIC_ACTION.claims);
+  const opened = await responseFor(page, "POST", portal.apiPath + "/session", () => openButton(page, "zh").click());
+  expect(opened.status()).toBe(200);
+  await expect(page.getByText(/身份已核验/u)).toBeVisible();
+  await page.getByLabel("债权名称（合同或事由）").fill("私有版浏览器合成债权");
+  await page.getByLabel(/本金（元，纯利息/u).fill("68");
+  const submit = page.getByRole("button", { name: "正式提交申报" });
+  await expect(submit).toBeDisabled();
+  await verifyTurnstile(page, PUBLIC_ACTION.claimsWrite);
+  const attached = await responseFor(page, "POST", portal.apiPath + "/attachments", () =>
+    page.getByLabel(/^选择并上传附件/u).setInputFiles({
+      name: "private-fixture.txt", mimeType: "text/plain", buffer: Buffer.from("synthetic"),
+    }));
+  expect(attached.status()).toBe(200);
+  await expect(page.getByText(/private-fixture\.txt/u)).toBeVisible();
+  await expect(submit).toBeDisabled();
+  await verifyTurnstile(page, PUBLIC_ACTION.claimsWrite);
+  const submitted = await responseFor(page, "POST", portal.apiPath + "/submission/submit", () => submit.click());
+  expect(submitted.status()).toBe(200);
+  expect(await records(page)).toMatchObject({ submissions: [{ status: "submitted", principal: 68 }], progress: [{ stage: "submitted" }] });
+  expect(await (await request.get(fixturePath + "/siteverify")).json()).toEqual({ requests: 4 });
+  expect([...outside]).toEqual([widgetUrl]);
+});
+
+base("私有版默认关闭：不加载任何外站，表单及受保护的后端路由保持拒绝", async ({ page, request, context, baseURL }) => {
+  const local = new URL(baseURL!).origin;
+  const outside = new Set<string>();
+  page.on("request", entry => { if (new URL(entry.url()).origin !== local) outside.add(entry.url()); });
+  await installTurnstileFixture(context, local);
+  const portal = await (await request.post(fixturePath + "/reset?mode=private-off")).json() as Portal;
+  await page.goto(portal.portalPath);
+  const app = page.locator("#app");
+  await app.getByLabel("姓名 / 名称").fill(portal.name);
+  await app.getByLabel("唯一识别码").fill(portal.identityCode);
+  await expect(app.getByRole("alert")).toBeVisible();
+  await expect(openButton(page, "zh")).toBeDisabled();
+  const status = await request.get(portal.apiPath + "/status");
+  expect(status.status()).toBe(200);
+  expect(await status.json()).not.toHaveProperty("privateTurnstileSiteKey");
+  const denied = await request.post(portal.apiPath + "/session", { data: {
+    name: portal.name, identityCode: portal.identityCode, turnstileToken: "fixture",
+  } });
+  expect(denied.status()).toBe(401);
+  expect(await (await request.get(fixturePath + "/siteverify")).json()).toEqual({ requests: 0 });
+  expect([...outside]).toEqual([]);
+});

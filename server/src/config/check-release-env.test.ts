@@ -3,7 +3,6 @@ import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
-  CLOUDFLARE_TURNSTILE_TEST_SECRETS,
   CLOUDFLARE_TURNSTILE_TEST_SITEKEYS,
   isCloudflareTurnstileTestKey,
 } from "@surreal-ck/shared/public-entry";
@@ -72,7 +71,7 @@ describe("release env gate", () => {
   });
 
   test("阻断所有 Cloudflare Turnstile 官方测试密钥进入生产发布环境", () => {
-    for (const secret of CLOUDFLARE_TURNSTILE_TEST_SECRETS) {
+    for (const secret of TURNSTILE_TEST_SECRETS) {
       expect(isCloudflareTurnstileTestKey(secret)).toBe(true);
       expect(forbiddenTurnstileTestEnvKeys({ ORIGIN_ENV_TURNSTILE_SECRET: secret })).toEqual(["ORIGIN_ENV_TURNSTILE_SECRET"]);
       expect(forbiddenTurnstileTestEnvKeys({ TURNSTILE_SECRET: secret })).toEqual(["TURNSTILE_SECRET"]);
@@ -87,24 +86,23 @@ describe("release env gate", () => {
     expect(forbiddenTurnstileTestEnvKeys({ VITE_TURNSTILE_SITEKEY: "gate-placeholder" })).toEqual([]);
   });
 
-  test("内联 Turnstile 测试密钥清单与判定函数与 @surreal-ck/shared/public-entry 完全一致", () => {
+  test("发布门禁和共享 Turnstile 规则对 37 种输入及既有混合大小写示例判定一致", () => {
     expect([...TURNSTILE_TEST_SITEKEYS]).toEqual([...CLOUDFLARE_TURNSTILE_TEST_SITEKEYS]);
-    expect([...TURNSTILE_TEST_SECRETS]).toEqual([...CLOUDFLARE_TURNSTILE_TEST_SECRETS]);
-    const samples = [
-      undefined,
-      "",
-      "   ",
-      "gate-placeholder",
-      "0x4AAAAAAA_real_production_key",
-      "1x00000000000000000000aa",
-      "  2X0000000000000000000000000000000aa  ",
-      "3x00000000000000000000FF",
-      ...CLOUDFLARE_TURNSTILE_TEST_SITEKEYS,
-      ...CLOUDFLARE_TURNSTILE_TEST_SECRETS,
-    ];
-    for (const sample of samples) {
+    const official = [...TURNSTILE_TEST_SITEKEYS, ...TURNSTILE_TEST_SECRETS];
+    const samples = [undefined, "", "   ", "gate-placeholder", "0x4AAAAAAA_real_production_key",
+      ...official.flatMap(value => [value, value.toUpperCase(), value.toLowerCase(), `  ${value}\n`])];
+    expect(samples).toHaveLength(37);
+    for (const sample of [...samples, "  2X0000000000000000000000000000000aa  "]) {
       expect(isTurnstileTestKey(sample)).toBe(isCloudflareTurnstileTestKey(sample));
     }
+  });
+
+  test("共享浏览器模块不含官方 dummy secret 的明文，但仍拒绝全部官方值", () => {
+    const shared = readFileSync(resolve(import.meta.dir, "../../../shared/src/public-entry.ts"), "utf8");
+    const backendFixtures = [...TURNSTILE_TEST_SECRETS];
+    const containsAnySecret = backendFixtures.some(value => shared.toUpperCase().includes(value.toUpperCase()));
+    expect(containsAnySecret).toBe(false);
+    for (const secret of backendFixtures) expect(isCloudflareTurnstileTestKey(secret)).toBe(true);
   });
 
   test("模拟 deploy-production sparse-checkout（无 node_modules）仍可独立执行", () => {
@@ -123,7 +121,7 @@ describe("release env gate", () => {
       expect(ok.exitCode).toBe(0);
       expect(ok.stdout.toString()).toContain("production release env contract ok");
 
-      const testSecret = CLOUDFLARE_TURNSTILE_TEST_SECRETS[0];
+      const testSecret = TURNSTILE_TEST_SECRETS[0];
       const bad = Bun.spawnSync(["bun", "check-release-env.ts"], {
         cwd: isolatedDir,
         env: { ...baseEnv, ORIGIN_ENV_TURNSTILE_SECRET: testSecret },
@@ -150,7 +148,7 @@ describe("release env gate", () => {
     expect(buildErr).toContain("VITE_TURNSTILE_SITEKEY");
     expect(buildErr).not.toContain(testSitekey);
 
-    const testSecret = CLOUDFLARE_TURNSTILE_TEST_SECRETS[0];
+    const testSecret = TURNSTILE_TEST_SECRETS[0];
     const all = requiredReleaseEnvKeys();
     const envVars: Record<string, string> = {
       ...secretsFor(all),
@@ -170,7 +168,7 @@ describe("release env gate", () => {
 
   test("生产配置、部署脚本与前端生产入口中不得出现 Cloudflare Turnstile 测试密钥", () => {
     const repoRoot = resolve(import.meta.dir, "../../..");
-    const testKeys = [...CLOUDFLARE_TURNSTILE_TEST_SITEKEYS, ...CLOUDFLARE_TURNSTILE_TEST_SECRETS];
+    const testKeys = [...CLOUDFLARE_TURNSTILE_TEST_SITEKEYS, ...TURNSTILE_TEST_SECRETS];
     const targets = [
       ".env.example",
       ".github/workflows/deploy-production.yml",

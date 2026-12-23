@@ -35,6 +35,9 @@ const EnvSchema = z.object({
   EDGE_PROXY_SECRET: z.string().optional(),
   TURNSTILE_SECRET: z.string().optional(),
   TURNSTILE_HOSTNAMES: z.string().optional(),
+  // 仅私有申报门户使用；实际密钥从后端容器的固定只读挂载读取。
+  SELF_HOST_CLAIMS_TURNSTILE: z.string().optional(),
+  SELF_HOST_CLAIMS_TURNSTILE_HOSTNAME: z.string().optional(),
   TRIAL_REQUEST_ORIGIN: z.string().url().optional(),
   TRIAL_FEEDBACK_URL: z.string().url().optional(),
   LEGAL_RETENTION_MODE: z.enum(["dry-run", "enforce"]).default("dry-run"),

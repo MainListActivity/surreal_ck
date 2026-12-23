@@ -15,6 +15,33 @@ if [[ -n "${expected_install_app_origin:-}" && ( -e "$state/installed" || -e "$s
     grep -Fxq "$field" "$state/server.env" || reject_host installation-addresses
   done
 fi
+check_claims_turnstile() {
+  local dir="$1" parent owner mode key details
+  for parent in "$(dirname -- "$dir")" "$dir"; do
+    [[ -d "$parent" && ! -L "$parent" ]] || return 1
+    details=$(stat -c '%u %a' -- "$parent") || return 1
+    read -r owner mode <<< "$details"
+    [[ "$owner" == 0 && "$mode" =~ ^[0-7]{3,4}$ ]] && (( (8#$mode & 022) == 0 )) || return 1
+  done
+  for key in "$dir/sitekey" "$dir/secret"; do
+    [[ -f "$key" && ! -L "$key" ]] || return 1
+    details=$(stat -c '%u:%a:%h' -- "$key") || return 1
+    [[ "$details" == 0:400:1 || "$details" == 0:600:1 ]] || return 1
+    [[ "$(stat -c '%s' -- "$key")" -le 257 ]] || return 1
+    # The key never travels in an argument, shell variable, stdout, or SSH result.
+    LC_ALL=C awk -v max="$([[ "$key" == "$dir/sitekey" ]] && printf 32 || printf 256)" '
+      NR != 1 || length($0) < 16 || length($0) > max || $0 ~ /[^A-Za-z0-9_-]/ { exit 1 }
+      length($0) >= 22 && tolower($0) ~ /^[123]x0+(aa|ab|bb|ff)$/ { exit 1 }
+      END { if (NR != 1) exit 1 }
+    ' "$key" >/dev/null 2>&1 || return 1
+  done
+  LC_ALL=C awk 'NR == 1 { sitekey=$0 } NR == 2 && $0 == sitekey { exit 1 }' \
+    "$dir/sitekey" "$dir/secret" >/dev/null 2>&1
+}
+if [[ -n "${claims_turnstile_dir:-}" ]]; then
+  check_claims_turnstile "$claims_turnstile_dir" || reject_host claims-turnstile
+fi
+
 bind_order "$order_id"
 if [[ -e "$state/binding" ]]; then
   check_binding "$binding"

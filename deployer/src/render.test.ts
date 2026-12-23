@@ -208,3 +208,44 @@ test.skipIf(process.platform !== "linux")("原域名重跑、另一主机从快�
     await Promise.all([state, restoredHost].map(path => rm(path, { recursive: true, force: true })));
   }
 });
+
+test("私有申报人机核验须显式开启；固定域名和只读挂载只送后端，钥匙不进入渲染与备份", async () => {
+  const release = { ...deployment.release, version: 2 as const };
+  const runtimeScript = await hostScript("container-runtime.sh");
+  const read = (prelude: string, name: string) => {
+    const line = prelude.split("\n").find(text => text.startsWith(`  put_file '${name}' '`));
+    return Buffer.from(line?.split("'")[3] ?? "", "base64").toString();
+  };
+  const off = installPrelude({ ...deployment, release }, "docker", runtimeScript);
+  expect(off).not.toContain("turnstile");
+  expect(read(off, "server.env")).not.toContain("TURNSTILE");
+  const licenseId = paidOrderLicenseId({ orderId: deployment.orderId, environment: "sandbox" });
+  const installationId = installationIdForLicense(licenseId);
+  const stableRelease = { ...release, installationId, oidc: { issuer: "https://o.idp.example/t/" + installationId,
+    clientId: installationId + "-web", audience: "urn:surreal-ck:installation:" + installationId } };
+  for (const runtime of ["docker", "podman"] as const) {
+    const enabledPlan = { ...deployment.plan, licenseId, tls: "provided" as const, claimsPortalTurnstile: true };
+    const enabled = { ...deployment, plan: enabledPlan, release: stableRelease };
+    const prelude = installPrelude(enabled, runtime, runtimeScript);
+    const serverEnv = read(prelude, "server.env");
+    expect(serverEnv).toContain("SELF_HOST_CLAIMS_TURNSTILE=on\n");
+    expect(serverEnv).toContain("SELF_HOST_CLAIMS_TURNSTILE_HOSTNAME=app.example\n");
+    expect(serverEnv).toContain(`OIDC_ISSUER=${stableRelease.oidc.issuer}\n`);
+    expect(serverEnv).toContain(`OIDC_AUDIENCE=${stableRelease.oidc.audience}\n`);
+    expect(serverEnv).not.toMatch(/(?:SECRET|SITEKEY).*=/u);
+    const compose = JSON.parse(read(prelude, "compose.json"));
+    const suffix = runtime === "podman" ? ":ro,Z" : ":ro";
+    expect(compose.services.server.volumes).toContain("/etc/surreal-ck-byoc/turnstile:/etc/sck/claims-turnstile" + suffix);
+    expect(compose.services.caddy.volumes).toContain("/etc/surreal-ck-byoc/tls:/etc/sck/customer-tls" + suffix);
+    expect(compose.services.server.volumes).not.toContain("/etc/surreal-ck-byoc/tls:/etc/sck/customer-tls" + suffix);
+    for (const name of ["surrealdb", "caddy", "livekit", "turn"]) {
+      expect(JSON.stringify(compose.services[name])).not.toContain("turnstile");
+    }
+    expect(read(prelude, "Caddyfile")).toContain("tls /etc/sck/customer-tls/current/fullchain.pem /etc/sck/customer-tls/current/privkey.pem");
+    expect(read(prelude, "Caddyfile")).not.toContain("challenges.cloudflare.com");
+    expect(read(prelude, "backup.sh")).not.toContain("/etc/surreal-ck-byoc/turnstile");
+    const prepared = hostPrelude(enabled, runtime);
+    expect(prepared).toContain("expected_install_app_origin='https://app.example'");
+    expect(prepared).toContain("claims_turnstile_dir='/etc/surreal-ck-byoc/turnstile'");
+  }
+});

@@ -15,7 +15,7 @@ const oldImages = Object.fromEntries(imageNames.map(name => [name, sha256(name)]
 const newServer = sha256("new server image");
 const targetImages = { ...oldImages, server: newServer };
 
-async function hostScenario(migration: "none" | "schema" | "data-format", fault: "health" | "backup" | "digest" | "none", pull = false, podman = false, webMode?: "neutral" | "custom-caddy" | "legacy-after-neutral" | "legacy-after-neutral-canonical" | "neutral-after-neutral", tlsFixture?: "missing" | "wrong-domain" | "expired" | "not-yet-valid" | "wrong-key" | "valid") {
+async function hostScenario(migration: "none" | "schema" | "data-format", fault: "health" | "backup" | "digest" | "none", pull = false, podman = false, webMode?: "neutral" | "custom-caddy" | "legacy-after-neutral" | "legacy-after-neutral-canonical" | "neutral-after-neutral", tlsFixture?: "missing" | "wrong-domain" | "expired" | "not-yet-valid" | "wrong-key" | "valid", turnstile = false) {
   const root = await mkdtemp("/tmp/sck-upgrade-stack-");
   const bin = join(root, "bin");
   const log = join(root, "fixture-actions");
@@ -24,6 +24,13 @@ async function hostScenario(migration: "none" | "schema" | "data-format", fault:
     const webRelease = { version: 2 as const, appDomain: "app.example.test", signalDomain: "signal.example.test",
       oidc: { issuer: "https://idp.example.test/t/customer", clientId: "client", audience: "audience" } };
     const certificateDir = join(root, "customer-tls");
+    const turnstileDir = join(root, "customer-turnstile");
+    const turnstileSecret = "private-snapshot-fixture".repeat(2);
+    if (turnstile) {
+      await mkdir(turnstileDir, { mode: 0o700 });
+      await writeFile(join(turnstileDir, "sitekey"), "private-sitekey-fixture", { mode: 0o600 });
+      await writeFile(join(turnstileDir, "secret"), turnstileSecret, { mode: 0o600 });
+    }
     if (tlsFixture) {
       await mkdir(certificateDir, { mode: 0o700 });
       if (tlsFixture !== "missing") {
@@ -108,7 +115,10 @@ commonName=supplied
       .map(path => mkdir(path, { recursive: true, mode: 0o700 })));
     const files = {
       "order": releaseOrder, "Caddyfile": oldCaddy, "livekit.yaml": "fixture livekit config", "turnserver.conf": "fixture turn config",
-      "compose.json": JSON.stringify({ services: Object.fromEntries(imageNames.map(name => [name, { image: sourceImages[name], volumes: tlsFixture && name === "caddy" ? [certificateDir + ":/etc/sck/customer-tls:ro"] : [] }])) }),
+      "compose.json": JSON.stringify({ services: Object.fromEntries(imageNames.map(name => [name, { image: sourceImages[name], volumes: [
+        ...(tlsFixture && name === "caddy" ? [certificateDir + ":/etc/sck/customer-tls:ro"] : []),
+        ...(turnstile && name === "server" ? [turnstileDir + ":/etc/sck/claims-turnstile:ro"] : []),
+      ] }])) }),
       "image-ids.json": JSON.stringify(sourceImages), "web/index.html": "existing website",
       ...(webMode === "legacy-after-neutral" || webMode === "neutral-after-neutral" ? {"web-runtime-format": "2\n"} : {}),
       ...(agent ? {
@@ -124,6 +134,7 @@ commonName=supplied
         "OIDC_CLIENT_ID=" + (agent?.target.release.oidc.clientId ?? "client"),
         "OIDC_AUDIENCE=" + (agent?.target.release.oidc.audience ?? "audience"),
         "MEETING_SFU_APP_ORIGIN=https://app.example.test", "MEETING_SFU_SIGNAL_URL=https://signal.example.test",
+        ...(turnstile ? ["SELF_HOST_CLAIMS_TURNSTILE=on", "SELF_HOST_CLAIMS_TURNSTILE_HOSTNAME=app.example.test"] : []),
       ].join("\n"),
     };
     await Promise.all(Object.entries(files).map(([name, text]) => writeFile(join(state, name), text)));
@@ -219,6 +230,7 @@ if [[ -s "$probe/challenge.json" ]]; then jq -r .id "$probe/challenge.json" > "$
       '}',
     ].join("\n");
     let tlsSecretPresentInOutput = false;
+    let turnstileSecretPresentInOutput = false;
     const run = async (script: string) => {
       const child = Bun.spawn(["bash", "--noprofile", "--norc", "-s"], {
         env: {
@@ -229,6 +241,7 @@ if [[ -s "$probe/challenge.json" ]]; then jq -r .id "$probe/challenge.json" > "$
       });
       const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
       if (tlsFixture) tlsSecretPresentInOutput = /BEGIN (?:ENCRYPTED |RSA |EC )?PRIVATE KEY/u.test(stdout + stderr);
+      if (turnstile) turnstileSecretPresentInOutput = (stdout + stderr).includes(turnstileSecret);
       if (code !== 0 || !stdout.startsWith("SCK_UPGRADE_V1 ")) throw new Error(`升级脚本返回 ${code}\n${stderr}`);
       return upgradeOutcome.parse(JSON.parse(stdout.trim().slice("SCK_UPGRADE_V1 ".length)));
     };
@@ -264,19 +277,27 @@ write_target_release() { printf '%s' "$target_images" > "$state/image-ids.json";
     fastProbe, stack].join("\n"));
     if (!outcome) throw new Error("缺少升级回执");
     let tlsSecretPresentInBackup: boolean | undefined;
-    if (tlsFixture === "valid") {
+    let turnstileSecretPresentInBackup: boolean | undefined;
+    if (tlsFixture === "valid" || turnstile) {
       const decoded = Bun.spawnSync(["openssl", "cms", "-decrypt", "-binary", "-inform", "DER",
         "-in", join(root, "object.cms"), "-recip", join(state, "backup-recipient.pem"), "-inkey", join(root, "fixture-key")]);
       expect(decoded.success).toBeTrue();
       const archive = new TextDecoder().decode(decoded.stdout);
-      const key = await readFile(join(certificateDir, "current", "privkey.pem"), "utf8");
       const listing = Bun.spawnSync(["tar", "-tf", "-"], { stdin: decoded.stdout });
       expect(listing.success).toBeTrue();
-      tlsSecretPresentInBackup = archive.includes(key) || /(?:customer-tls|fullchain\.pem|privkey\.pem)/u
-        .test(new TextDecoder().decode(listing.stdout));
+      const entries = new TextDecoder().decode(listing.stdout);
+      if (tlsFixture === "valid") {
+        const key = await readFile(join(certificateDir, "current", "privkey.pem"), "utf8");
+        tlsSecretPresentInBackup = archive.includes(key) || /(?:customer-tls|fullchain\.pem|privkey\.pem)/u.test(entries);
+      }
+      if (turnstile) {
+        turnstileSecretPresentInBackup = archive.includes(turnstileSecret)
+          || /(?:^|\/)(?:customer-turnstile|sitekey|secret)(?:$|\/)/mu.test(entries);
+      }
     }
     return {
       outcome, upgradeId, sourceImages, targets, tlsSecretPresentInOutput, tlsSecretPresentInBackup,
+      turnstileSecretPresentInOutput, turnstileSecretPresentInBackup,
       composition: await readFile(join(state, "compose.json"), "utf8"),
       installedSequence: await readFile(join(state, "release-sequence"), "utf8").catch(() => undefined),
       events: (await readFile(log, "utf8").catch(() => "")).trim().split("\n").filter(Boolean),
@@ -458,4 +479,13 @@ linuxTest("自备证书缺失时首次安装在拉镜像、解包或服务启动
   } finally {
     await rm(root, { force: true, recursive: true });
   }
+});
+
+linuxTest("私有申报验证器升级保留只读挂载，模拟客户密钥不进入日志或实际解包快照", async () => {
+  const r = await hostScenario("none", "none", false, false, "neutral-after-neutral", undefined, true);
+  expect(r.outcome).toMatchObject({ status: "upgraded" });
+  expect(r.composition).toContain(":/etc/sck/claims-turnstile:ro");
+  expect(r.turnstileSecretPresentInOutput).toBeFalse();
+  expect(r.turnstileSecretPresentInBackup).toBeFalse();
+  expect(r.web).not.toContain("private-sitekey-fixture");
 });

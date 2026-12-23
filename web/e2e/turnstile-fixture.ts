@@ -2,10 +2,11 @@ import type { BrowserContext, Page } from "@playwright/test";
 import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
 
 export const testSitekey = "1x00000000000000000000AA";
+export const privateFixtureSitekey = "private-widget".repeat(2);
 const scriptUrl = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
 
 // 按现有 widget 的 render/reset/remove 契约驱动两段表单。每次点击生成独立的测试回执。
-const widget = `
+const widget = (sitekey: string) => `
   const widgets = new Map();
   window.turnstile = {
     render(container, options) {
@@ -14,7 +15,7 @@ const widget = `
       button.type = "button";
       button.textContent = "Turnstile fixture / " + options.action;
       button.onclick = () => {
-        if (options.sitekey !== ${JSON.stringify(testSitekey)}) return options["error-callback"]();
+        if (options.sitekey !== ${JSON.stringify(sitekey)}) return options["error-callback"]();
         button.disabled = true;
         options.callback("XXXX.DUMMY.TOKEN." + options.action + "." + crypto.randomUUID());
       };
@@ -27,10 +28,10 @@ const widget = `
   };
 `;
 
-export async function installTurnstileFixture(context: BrowserContext, origin: string): Promise<void> {
+export async function installTurnstileFixture(context: BrowserContext, origin: string, sitekey = testSitekey): Promise<void> {
   await context.route("**/*", (route) => {
     const url = route.request().url();
-    if (url === scriptUrl) return route.fulfill({ contentType: "application/javascript", body: widget });
+    if (url === scriptUrl) return route.fulfill({ contentType: "application/javascript", body: widget(sitekey) });
     if (new URL(url).origin === origin) return route.continue();
     return route.abort("blockedbyclient");
   });

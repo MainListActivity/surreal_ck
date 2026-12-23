@@ -12,7 +12,7 @@
   import type { CreditorAnnouncementSummary } from "@surreal-ck/shared/creditor-announcements";
   import ClaimsPortalCasePanel from "../components/ClaimsPortalCasePanel.svelte";
   import PublicTurnstile from "../components/PublicTurnstile.svelte";
-  import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
+  import { isPrivateClaimsTurnstileSiteKey, PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
   import {
     MAX_CLAIM_ATTACHMENT_BYTES,
     canAmendClaim,
@@ -74,7 +74,9 @@
   let resetTurnstile = $state<() => void>(() => {});
   let writeToken = $state("");
   let resetWrite = $state<() => void>(() => {});
-  const challengeRequired = import.meta.env.PROD || !!getWebRuntimeConfig()?.turnstileSiteKey;
+  const runtimeConfig = getWebRuntimeConfig();
+  const privatePortal = runtimeConfig?.mode === "self-hosted";
+  const challengeRequired = privatePortal || import.meta.env.PROD || !!runtimeConfig?.turnstileSiteKey;
 
   let { slug, token, initialIdentity }: { slug: string; token: string; initialIdentity?: { name: string; code: string } } = $props();
 
@@ -85,6 +87,11 @@
   let checkingStatus = $state(true);
   const earlyEntry = untrack(() => !claimsPortalTabSession(slug, token).read());
   const activeStatus = $derived(status?.tokenStatus === "active" ? status : undefined);
+  const challengeSiteKey = $derived.by(() => {
+    if (!privatePortal) return undefined;
+    const key = activeStatus?.privateTurnstileSiteKey;
+    return isPrivateClaimsTurnstileSiteKey(key) ? key : null;
+  });
   const money = $derived(caseMoney(language, activeStatus?.currencyCode));
   const inactiveStatus = $derived(status && status.tokenStatus !== "active" ? status : undefined);
   const caseName = $derived(activeStatus?.caseName || caseRecordName || announcement?.case_name || workspaceName);
@@ -957,7 +964,7 @@
         <p class="hint" role="status">{portalCopy.checkingLink}</p>
       {:else}
         <p class="hint">{portalCopy.openHint}</p>
-        <PublicTurnstile {language} copy={verificationCopy} action={PUBLIC_ACTION.claims} bind:token={turnstileToken} bind:reset={resetTurnstile} />
+        <PublicTurnstile {language} copy={verificationCopy} siteKey={challengeSiteKey} action={PUBLIC_ACTION.claims} bind:token={turnstileToken} bind:reset={resetTurnstile} />
       {/if}
       <button type="button" class="primary" disabled={checkingStatus || busy || (challengeRequired && !turnstileToken) || !name.trim() || !identityCode.trim()} onclick={() => void openSession()}>
         {busy ? portalCopy.verifying : portalCopy.openFiling}
@@ -1043,7 +1050,7 @@
         {:else}
           <p class="ok">{portalCopy.securityPassed}</p>
         {/if}
-        <PublicTurnstile {language} copy={verificationCopy} action={PUBLIC_ACTION.claimsWrite} bind:token={writeToken} bind:reset={resetWrite} />
+        <PublicTurnstile {language} copy={verificationCopy} siteKey={challengeSiteKey} action={PUBLIC_ACTION.claimsWrite} bind:token={writeToken} bind:reset={resetWrite} />
         {#if !writeBlocked && returnPoint?.element.isConnected}
           <button type="button" class="secondary" onclick={() => {
             reveal(returnPoint?.element);
