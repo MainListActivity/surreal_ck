@@ -90,9 +90,37 @@ export async function deliver(input: {
     await checkpoint("artifacts");
   }
 
+  const tlsManager = await script("customer-tls.sh");
+  const tlsManagerProgram = plan.tls === "provided" ? `install_customer_tls_management() {
+  printf '%s\\n' "$app_domain" "$signal_domain" > "$state/customer-tls-domains"
+  local tls_manager_file
+  tls_manager_file=$(mktemp /usr/local/sbin/.sck-byoc-customer-tls.XXXXXXXX)
+  printf '%s' '${Buffer.from(tlsManager).toString("base64")}' | base64 -d > "$tls_manager_file"
+  chmod 0700 "$tls_manager_file"
+  mv -Tf -- "$tls_manager_file" /usr/local/sbin/sck-byoc-customer-tls
+  cat >/etc/systemd/system/sck-byoc-customer-tls.service <<'TLS_SERVICE'
+[Unit]
+Description=Check customer TLS certificate expiration
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/sck-byoc-customer-tls check
+TLS_SERVICE
+  cat >/etc/systemd/system/sck-byoc-customer-tls.timer <<'TLS_TIMER'
+[Unit]
+Description=Check customer TLS certificates daily
+[Timer]
+OnCalendar=daily
+Persistent=true
+[Install]
+WantedBy=timers.target
+TLS_TIMER
+  chmod 0644 /etc/systemd/system/sck-byoc-customer-tls.{service,timer}
+  systemctl daemon-reload
+  systemctl enable --now sck-byoc-customer-tls.timer >/dev/null 2>&1
+}` : "";
   await runSsh({
     target: order.target, step: "install-stack", remote: rootShell(order), timeoutMs: 20 * 60_000, audit, signal,
-    script: `${common}\n${platform}\n${installPrelude(d, runtime, containerRuntime)}\n${containerRuntime}\n${await script("stack-common.sh")}\n${await script("install-stack.sh")}`,
+    script: `${common}\n${platform}\n${installPrelude(d, runtime, containerRuntime)}\n${containerRuntime}\n${tlsManager}\n${tlsManagerProgram}\n${await script("stack-common.sh")}\n${await script("install-stack.sh")}`,
     parse: output => output === "SCK_INSTALL_V1 healthy\n" ? true : undefined,
   }, execute);
   await checkpoint("install");

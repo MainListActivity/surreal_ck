@@ -77,11 +77,17 @@ function serverEnv(d: Deployment): string {
   return Object.entries(env).map(([key, value]) => `${key}=${value}`).join("\n") + "\n";
 }
 
+// Customer-owned files are mounted from outside the state/backup and artifact trees.
+export const customerTlsHostDir = "/etc/surreal-ck-byoc/tls";
+const customerTlsContainerDir = "/etc/sck/customer-tls";
+
 export function selfHostCaddyfile(
   { appDomain, signalDomain, version }: Pick<SelfHostRelease, "appDomain" | "signalDomain" | "version">,
   tlsMode: Deployment["plan"]["tls"],
 ): string {
-  const tls = tlsMode === "internal" ? "\n  tls internal" : "";
+  const tls = tlsMode === "internal" ? "\n  tls internal" : tlsMode === "provided"
+    ? `\n  tls ${customerTlsContainerDir}/current/fullchain.pem ${customerTlsContainerDir}/current/privkey.pem`
+    : "";
   const webRoutes = version === 2 ? `    route {
       @document not path /assets/*
       header @document Cache-Control "no-store"
@@ -213,7 +219,8 @@ function compose(d: Deployment, runtime: ContainerRuntime): string {
       caddy: {
         ...image("caddy"), ...common, logging,
         ports: ["80:80", "443:443", "443:443/udp"],
-        volumes: [volume("./Caddyfile", "/etc/caddy/Caddyfile", true), volume("./web", "/srv/web", true), volume("./caddy-data", "/data")],
+        volumes: [volume("./Caddyfile", "/etc/caddy/Caddyfile", true), volume("./web", "/srv/web", true), volume("./caddy-data", "/data"),
+          ...(d.plan.tls === "provided" ? [volume(customerTlsHostDir, customerTlsContainerDir, true)] : [])],
         depends_on: ["server"],
       },
       livekit: {
@@ -333,6 +340,8 @@ export function installPrelude(d: Deployment, runtime: ContainerRuntime, runtime
     web_digest: release.webDigest,
     ...privateWebRuntimeVariables(release),
     tls_mode: d.plan.tls,
+    tls_provided_dir: customerTlsHostDir,
+    signal_domain: release.signalDomain,
     app_domain: release.appDomain,
     admin_subject: d.identity.administrator.subject,
   })}

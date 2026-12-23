@@ -121,11 +121,11 @@ grep -Fxq "OIDC_CLIENT_ID=$oidc_client" "$state/server.env"
 grep -Fxq "OIDC_AUDIENCE=$oidc_audience" "$state/server.env"
 grep -Fxq "MEETING_SFU_APP_ORIGIN=https://$app_domain" "$state/server.env"
 grep -Fxq "MEETING_SFU_SIGNAL_URL=https://$signal_domain" "$state/server.env"
-if [[ "$tls_mode" == internal ]]; then
-  grep -Fxq '  tls internal' "$state/Caddyfile"
-elif grep -Fxq '  tls internal' "$state/Caddyfile"; then
+if ! check_customer_tls >/dev/null 2>&1; then
+  printf '%s\n' 'SCK_TLS_PREFLIGHT invalid_customer_certificate' >&2
   exit 1
 fi
+assert_existing_tls_mode
 if [[ -n "$oidc_ca_digest" ]]; then
   check_file "$state/config/idp-ca.pem" "$oidc_ca_digest"
 else
@@ -171,6 +171,11 @@ flock -x -n 7
 work=$(mktemp -d "$state/upgrade-snapshot.XXXXXX")
 bounded openssl x509 -in "$state/backup-recipient.pem" -checkend 0 -noout >/dev/null
 [[ "$(date +%s)" -lt "$operation_end" ]]
+if ! check_customer_tls >/dev/null 2>&1; then
+  reason=source_mismatch
+  printf '%s\n' 'SCK_TLS_PREFLIGHT invalid_customer_certificate' >&2
+  exit 1
+fi
 printf '%s\n' "$upgrade_id" > "$active.tmp"
 mv -T "$active.tmp" "$active"
 stopping=true

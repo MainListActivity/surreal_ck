@@ -25,7 +25,7 @@ const planSchema = z.strictObject({
   licenseFile: z.string().min(1).optional(),
   publicIPv4: z.string().refine(value => isIP(value) === 4),
   region: z.enum(["global", "cn"]).default("global"),
-  tls: z.enum(["public", "internal"]).default("public"),
+  tls: z.enum(["public", "internal", "provided"]).default("public"),
   archiveImages: z.array(z.enum(["server", "surrealdb", "caddy", "livekit", "turn"])).default([]),
   minimumFreeGiB: z.number().int().min(12).default(80),
   // 客户私有 DNS 下的域名解析，写入各容器 /etc/hosts。
