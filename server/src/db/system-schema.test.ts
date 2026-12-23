@@ -77,9 +77,9 @@ describe("system schema seed", () => {
     expect(db.queryCalls.map((call) => call.sql.trim())).toEqual([
       "DEFINE DATABASE IF NOT EXISTS _system;",
       "SELECT version FROM _system_schema_version:current;",
-      "-- first migration",
+      "-- first migration;",
       "UPSERT _system_schema_version:current CONTENT { version: $version, applied_at: time::now() };",
-      "-- second migration",
+      "-- second migration;",
       "UPSERT _system_schema_version:current CONTENT { version: $version, applied_at: time::now() };",
     ]);
   });
@@ -108,41 +108,41 @@ describe("system schema seed", () => {
     expect(db.queryCalls.map(({ sql }) => sql.trim())).toEqual(["SELECT version FROM _system_schema_version:current;"]);
     const result = await ensureSystemSchema(db, { namespace: "main" });
     expect(result).toEqual({ fromVersion: 82, toVersion: 104, appliedVersions: [83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104] });
-    const checkpoint102 = db.queryCalls.findIndex(({ params }) => params?.version === 102);
-    expect(checkpoint102).toBeGreaterThan(42);
-    expect(db.queryCalls[3]?.sql).toContain("DEFINE TABLE IF NOT EXISTS exit_intake_slot SCHEMAFULL PERMISSIONS NONE");
-    expect(db.queryCalls[3]?.sql).not.toMatch(/\b(?:DELETE|REMOVE|DROP|UPDATE|UPSERT)\b/iu);
-    expect(db.queryCalls[4]?.params).toEqual({ version: 83 });
-    expect(db.queryCalls[19]?.sql).toContain("DEFINE TABLE IF NOT EXISTS test_kit_expiry_day SCHEMAFULL PERMISSIONS NONE");
-    expect(db.queryCalls[19]?.sql).not.toMatch(/\b(?:DELETE|REMOVE|DROP|UPDATE|UPSERT)\b/iu);
-    expect(db.queryCalls[20]?.params).toEqual({ version: 91 });
-    expect(db.queryCalls[21]?.sql).toContain("DEFINE TABLE IF NOT EXISTS workspace_selection_receipt SCHEMAFULL PERMISSIONS NONE");
-    expect(db.queryCalls[22]?.params).toEqual({ version: 92 });
-    expect(db.queryCalls[23]?.sql).toContain("DEFINE TABLE IF NOT EXISTS provisioning_write_gate SCHEMAFULL PERMISSIONS NONE");
-    expect(db.queryCalls[24]?.params).toEqual({ version: 93 });
-    expect(db.queryCalls[25]?.sql).toContain("DEFINE FIELD IF NOT EXISTS purge_manifest");
-    expect(db.queryCalls[26]?.params).toEqual({ version: 94 });
-    expect(db.queryCalls[27]?.sql).toContain("DEFINE TABLE IF NOT EXISTS paddle_sandbox_change_attempt SCHEMAFULL PERMISSIONS NONE");
-    expect(db.queryCalls[28]?.params).toEqual({ version: 95 });
-    expect(db.queryCalls[29]?.sql).toContain("paddle_period_end_change SCHEMAFULL PERMISSIONS NONE");
-    expect(db.queryCalls[30]?.params).toEqual({ version: 96 });
-    expect(db.queryCalls[31]?.sql).toContain("DEFINE FUNCTION OVERWRITE fn::project_paddle_quota");
-    expect(db.queryCalls[32]?.params).toEqual({ version: 97 });
-    expect(db.queryCalls[34]?.params).toEqual({ version: 98 });
-    expect(db.queryCalls[35]?.sql).toContain("paddle_sandbox_charge_audit SCHEMAFULL PERMISSIONS NONE");
-    expect(db.queryCalls[36]?.params).toEqual({ version: 99 });
+    const checkpoint = (version: number) => db.queryCalls.findIndex(({ params }) => params?.version === version);
+    const statementsBefore = (version: number) => {
+      const end = checkpoint(version);
+      const start = version === 83 ? 0 : checkpoint(version - 1) + 1;
+      return db.queryCalls.slice(start, end).map(({ sql }) => sql);
+    };
+    const expectBefore = (version: number, snippet: string, ddlOnly = false) => {
+      const statements = statementsBefore(version);
+      expect(statements.some((sql) => sql.includes(snippet))).toBeTrue();
+      if (ddlOnly) expect(statements.join("\n")).not.toMatch(/\b(?:DELETE|REMOVE|DROP|UPDATE|UPSERT)\b/iu);
+      expect(db.queryCalls[checkpoint(version)]?.params).toEqual({ version });
+    };
+    expect(checkpoint(102)).toBeGreaterThan(42);
+    expectBefore(83, "DEFINE TABLE IF NOT EXISTS exit_intake_slot SCHEMAFULL PERMISSIONS NONE", true);
+    expectBefore(91, "DEFINE TABLE IF NOT EXISTS test_kit_expiry_day SCHEMAFULL PERMISSIONS NONE", true);
+    expectBefore(92, "DEFINE TABLE IF NOT EXISTS workspace_selection_receipt SCHEMAFULL PERMISSIONS NONE");
+    expectBefore(93, "DEFINE TABLE IF NOT EXISTS provisioning_write_gate SCHEMAFULL PERMISSIONS NONE");
+    expectBefore(94, "DEFINE FIELD IF NOT EXISTS purge_manifest");
+    expectBefore(95, "DEFINE TABLE IF NOT EXISTS paddle_sandbox_change_attempt SCHEMAFULL PERMISSIONS NONE");
+    expectBefore(96, "paddle_period_end_change SCHEMAFULL PERMISSIONS NONE");
+    expectBefore(97, "DEFINE FUNCTION OVERWRITE fn::project_paddle_quota");
+    expect(db.queryCalls[checkpoint(98)]?.params).toEqual({ version: 98 });
+    expectBefore(99, "paddle_sandbox_charge_audit SCHEMAFULL PERMISSIONS NONE");
     expect(await ensureSystemSchema(db, options)).toEqual({ fromVersion: 104, toVersion: 104, appliedVersions: [] });
-    expect(db.queryCalls[39]?.params).toEqual({ version: 100 });
-    expect(db.queryCalls[40]?.sql).toContain("DEFINE TABLE IF NOT EXISTS paddle_event_lane SCHEMAFULL PERMISSIONS NONE");
-    expect(db.queryCalls[41]?.params).toEqual({ version: 101 });
-    expect(db.queryCalls[42]?.sql).toContain("DEFINE TABLE IF NOT EXISTS paddle_checkout_slot");
-    expect(db.queryCalls[42]?.sql).not.toContain("DEFINE INDEX");
-    expect(db.queryCalls[43]?.sql).toContain("DEFINE INDEX IF NOT EXISTS paddle_checkout_slot_workspace");
+    expect(db.queryCalls[checkpoint(100)]?.params).toEqual({ version: 100 });
+    expectBefore(101, "DEFINE TABLE IF NOT EXISTS paddle_event_lane SCHEMAFULL PERMISSIONS NONE");
+    const checkoutDefinitions = db.queryCalls.find(({ sql }) => sql.includes("DEFINE TABLE IF NOT EXISTS paddle_checkout_slot"));
+    expect(checkoutDefinitions?.sql).toContain("DEFINE TABLE IF NOT EXISTS paddle_checkout_slot");
+    expect(checkoutDefinitions?.sql).not.toContain("DEFINE INDEX");
+    expect(db.queryCalls.some(({ sql }) => sql.includes("DEFINE INDEX IF NOT EXISTS paddle_checkout_slot_workspace"))).toBeTrue();
+    const checkpoint102 = checkpoint(102);
     expect(db.queryCalls[checkpoint102 - 1]?.sql).toContain("DEFINE FUNCTION OVERWRITE fn::project_paddle_webhook_quota");
-    expect(db.queryCalls[checkpoint102 + 1]?.sql).toContain("DEFINE TABLE IF NOT EXISTS paddle_checkout_return_probe");
-    expect(db.queryCalls[checkpoint102 + 2]?.params).toEqual({ version: 103 });
-    const checkpoint104 = db.queryCalls.findIndex(({ params }) => params?.version === 104);
-    expect(checkpoint104).toBe(checkpoint102 + 4);
+    expectBefore(103, "DEFINE TABLE IF NOT EXISTS paddle_checkout_return_probe");
+    const checkpoint104 = checkpoint(104);
+    expect(checkpoint104).toBeGreaterThan(checkpoint102);
     expect(db.queryCalls.slice(checkpoint104 + 1).map(({ sql }) => sql.trim())).toEqual(["SELECT version FROM _system_schema_version:current;"]);
   });
 
@@ -152,8 +152,9 @@ describe("system schema seed", () => {
     expect(await ensureSystemSchema(db, { namespace: "main" })).toEqual({
       fromVersion: 103, toVersion: 104, appliedVersions: [104],
     });
-    expect(db.queryCalls).toHaveLength(4);
-    const ddl = db.queryCalls[2]?.sql;
+    const checkpoint = db.queryCalls.findIndex(({ params }) => params?.version === 104);
+    expect(checkpoint).toBeGreaterThan(2);
+    const ddl = db.queryCalls.slice(2, checkpoint).map(({ sql }) => sql).join("\n");
     expect(ddl).toContain("DEFINE TABLE IF NOT EXISTS paddle_revoked_renewal_watch SCHEMAFULL PERMISSIONS NONE");
     expect(ddl).toContain("DEFINE FIELD IF NOT EXISTS company_open ON TABLE paddle_revoked_renewal_watch");
     expect(ddl).toContain("DEFINE FIELD IF NOT EXISTS urgent_for ON TABLE paddle_revoked_renewal_watch");
@@ -161,7 +162,7 @@ describe("system schema seed", () => {
     expect(ddl).toContain("DEFINE FIELD IF NOT EXISTS recovery_queue ON TABLE paddle_revoked_renewal_watch");
     expect(ddl).toContain("DEFINE INDEX IF NOT EXISTS paddle_revoked_renewal_due");
     expect(ddl).not.toMatch(/\b(?:DELETE|REMOVE|DROP|UPDATE|UPSERT)\b/iu);
-    expect(db.queryCalls[3]?.params).toEqual({ version: 104 });
+    expect(db.queryCalls[checkpoint]?.params).toEqual({ version: 104 });
   });
 
   test("upgrades an existing system database through quota migrations and is restart-safe", async () => {
@@ -322,5 +323,96 @@ describe("system schema seed", () => {
     await expect(ensureSystemSchema(db, { migrationsDir, namespace: "main" }))
       .rejects.toThrow("expected version 2 before 003-third.surql");
     expect(db.queryCalls).toEqual([]);
+  });
+
+  test("retries a definite conflict on a regular migration statement then checkpoints", async () => {
+    const migrationsDir = await createMigrations({
+      "001-init.surql": "DEFINE TABLE IF NOT EXISTS t SCHEMAFULL PERMISSIONS NONE;\nDEFINE INDEX IF NOT EXISTS t_x ON TABLE t FIELDS id;",
+    });
+    const db = new FakeSystemSchemaClient();
+    let attempts = 0;
+    const error = new QueryError({
+      kind: "Query",
+      message: "Cannot COMMIT: Transaction conflict: fixture-table. This transaction can be retried",
+    });
+    db.onQuery = (sql) => {
+      if (sql.includes("DEFINE INDEX IF NOT EXISTS t_x") && ++attempts === 1) throw error;
+    };
+    expect(await ensureSystemSchema(db, { migrationsDir, namespace: "main" })).toEqual({
+      fromVersion: 0, toVersion: 1, appliedVersions: [1],
+    });
+    expect(attempts).toBe(2);
+    expect(db.currentVersion).toBe(1);
+    expect(db.queryCalls.filter(({ sql }) => sql.includes("DEFINE INDEX IF NOT EXISTS t_x"))).toHaveLength(2);
+  });
+
+  test("retries checkpoint conflicts without skipping an unfinished migration", async () => {
+    const migrationsDir = await createMigrations({
+      "001-init.surql": "DEFINE TABLE IF NOT EXISTS t SCHEMAFULL PERMISSIONS NONE;",
+    });
+    const db = new FakeSystemSchemaClient();
+    let checkpointAttempts = 0;
+    const error = new QueryError({
+      kind: "Query",
+      message: "Cannot COMMIT: Transaction conflict: fixture-table. This transaction can be retried",
+    });
+    db.onQuery = (sql) => {
+      if (!sql.includes("UPSERT _system_schema_version:current")) return;
+      checkpointAttempts += 1;
+      if (checkpointAttempts === 1) throw error;
+    };
+    expect(await ensureSystemSchema(db, { migrationsDir, namespace: "main" })).toEqual({
+      fromVersion: 0, toVersion: 1, appliedVersions: [1],
+    });
+    expect(checkpointAttempts).toBe(2);
+    expect(db.currentVersion).toBe(1);
+  });
+
+  test("two concurrent ensureSystemSchema callers converge on one applied version", async () => {
+    const migrationsDir = await createMigrations({
+      "001-init.surql": "DEFINE TABLE IF NOT EXISTS shared SCHEMAFULL PERMISSIONS NONE;",
+    });
+    let version = 0;
+    let checkpointHolder: string | undefined;
+    let defineCount = 0;
+    const conflict = () => new QueryError({
+      kind: "Query",
+      message: "Cannot COMMIT: Transaction conflict: _system_schema_version. This transaction can be retried",
+    });
+
+    const makeDb = (owner: string) => ({
+      async use(_scope: { namespace: string; database: string }) {},
+      async query(sql: string, params?: Record<string, unknown>) {
+        if (sql.includes("SELECT") && sql.includes("_system_schema_version:current")) {
+          return [[{ version }]];
+        }
+        if (sql.includes("DEFINE TABLE IF NOT EXISTS shared")) {
+          defineCount += 1;
+          return [[]];
+        }
+        if (sql.includes("UPSERT _system_schema_version:current")) {
+          const target = Number(params?.version ?? 0);
+          while (checkpointHolder !== undefined && checkpointHolder !== owner) {
+            throw conflict();
+          }
+          if (version >= target) return [[]];
+          checkpointHolder = owner;
+          await Bun.sleep(5);
+          version = target;
+          checkpointHolder = undefined;
+          return [[]];
+        }
+        return [[]];
+      },
+    });
+
+    const results = await Promise.all([
+      ensureSystemSchema(makeDb("a"), { migrationsDir, namespace: "main" }),
+      ensureSystemSchema(makeDb("b"), { migrationsDir, namespace: "main" }),
+    ]);
+    expect(version).toBe(1);
+    expect(defineCount).toBeGreaterThan(0);
+    expect(results.every((result) => result.toVersion === 1)).toBeTrue();
+    expect(results.some((result) => result.appliedVersions.includes(1))).toBeTrue();
   });
 });
