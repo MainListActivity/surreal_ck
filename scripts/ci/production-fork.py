@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""Single fail-closed pin for production-equivalent fork binaries and OCI images in CI."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+IMAGE_REPO = "ghcr.io/mainlistactivity/surrealdb-native-quota"
+RELEASE_REPO = "MainListActivity/surreal_ck"
+AMD64_ASSET = "surreal-native-quota.linux-amd64.tgz"
+OCI_ASSET = "native-quota-image.oci.tar"
+SHA256 = re.compile("[0-9a-f]{64}")
+COMMIT = re.compile("[0-9a-f]{40}")
+VERSION = re.compile(r"(?:[0-9]{1,3}\.){2}[0-9]{1,3}-native-quota\.[0-9]{1,3}\+sha\.([0-9a-f]{12,40})")
+INDEX_TYPE = "application/vnd.oci.image.index.v1+json"
+MANIFEST_TYPE = "application/vnd.oci.image.manifest.v1+json"
+CONFIG_TYPE = "application/vnd.oci.image.config.v1+json"
+HASH_FIELDS = ("amd64_archive_sha256", "amd64_binary_sha256", "oci_archive_sha256")
+LIMIT_JSON = 1024 * 1024
+
+
+class VerificationError(ValueError):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise VerificationError(message)
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, "duplicate JSON field")
+        result[key] = value
+    return result
+
+
+def parse_object(raw):
+    obj = json.loads(raw, object_pairs_hook=unique_object)
+    require(isinstance(obj, dict), "expected a JSON object")
+    return obj
+
+
+def matching(pattern, value):
+    return isinstance(value, str) and pattern.fullmatch(value)
+
+
+def load_pin(pin_path=HERE / "production-fork.json", env_path=HERE.parent.parent / ".env.example"):
+    pin = parse_object(pin_path.read_bytes())
+    expected_fields = {"schema", "release_repository", "release_tag", "commit", "version",
+                       "image_index_digest", *HASH_FIELDS}
+    require(set(pin) == expected_fields and type(pin["schema"]) is int and pin["schema"] == 1,
+            "invalid production-fork.json schema")
+    require(pin["release_repository"] == RELEASE_REPO, "unapproved fork release repository")
+    require(matching(COMMIT, pin["commit"]), "fork source commit must be a full Git SHA")
+    require(pin["release_tag"] == "native-quota-runtime-" + pin["commit"][:12], "fork release tag does not match commit")
+    version = matching(VERSION, pin["version"])
+    require(version and pin["commit"].startswith(version[1]), "fork CLI version does not match commit")
+    for field in HASH_FIELDS:
+        require(matching(SHA256, pin[field]), f"invalid SHA-256 field: {field}")
+    index = pin["image_index_digest"]
+    require(isinstance(index, str) and index.startswith("sha256:") and matching(SHA256, index[7:]),
+            "invalid OCI image index digest")
+    env_references = [line for line in env_path.read_text(encoding="utf-8").splitlines()
+                      if line.startswith(f"# {IMAGE_REPO}@")]
+    require(len(env_references) == 1, ".env.example must record exactly one production fork image reference")
+    require(env_references[0] == f"# {IMAGE_REPO}@{index}",
+            "production fork image digest differs between .env.example and production-fork.json")
+    return pin
+
+
+def sha256(path):
+    checksum = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            checksum.update(chunk)
+    return checksum.hexdigest()
+
+
+def verify_digest(path, expected, description):
+    require(sha256(path) == expected, f"{description} SHA-256 mismatch")
+
+
+def download(pin, asset, output):
+    # Fixed public repository and fixed asset names; no account, alternate mirror or fallback.
+    url = f"https://github.com/{RELEASE_REPO}/releases/download/{pin['release_tag']}/{asset}"
+    subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location", "--globoff",
+                    "--proto", "=https", "--proto-redir", "=https", "--max-time", "180",
+                    "--output", str(output), url], check=True)
+
+
+def verify_version(pin, text):
+    expect = pin["version"]
+    observed = text.strip()
+    require(observed in (f"{expect} for linux on x86_64", f"{expect} for linux on amd64"),
+            "fork runtime version, commit or Linux/amd64 platform mismatch")
+    return observed
+
+
+def verify_binary(pin, binary, *, execute=True):
+    verify_digest(binary, pin["amd64_binary_sha256"], "fork ELF binary")
+    with binary.open("rb") as stream:
+        header = stream.read(20)
+    # ELF64, little-endian, and e_machine == EM_X86_64. Never run a mismatched executable.
+    require(header[:6] == b"\x7fELF\x02\x01" and header[18:20] == b"\x3e\x00",
+            "fork binary is not ELF64 x86-64")
+    if not execute:
+        return None
+    result = subprocess.run([str(binary.resolve()), "version"], stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, check=True, text=True, timeout=10)
+    return verify_version(pin, result.stdout)
+
+
+def extract_binary(pin, archive_path, output):
+    verify_digest(archive_path, pin["amd64_archive_sha256"], "fork amd64 archive")
+    with tarfile.open(archive_path, "r:gz") as archive:
+        members = [entry for entry in archive.getmembers() if entry.name.removeprefix("./") == "surreal"]
+        require(len(members) == 1 and members[0].isfile(), "fork archive must contain one regular surreal file")
+        with archive.extractfile(members[0]) as source, output.open("xb") as dest:
+            shutil.copyfileobj(source, dest)
+    # Staging is private; verify independently of the outer tar before executing the file.
+    output.chmod(0o755)
+    return verify_binary(pin, output)
+
+
+def archive_json(archive, path, descriptor=None):
+    files = [entry for entry in archive.getmembers() if entry.name == path]
+    require(len(files) == 1 and files[0].isfile() and 0 < files[0].size <= LIMIT_JSON,
+            "missing, duplicated or oversized OCI metadata file")
+    with archive.extractfile(files[0]) as member:
+        raw = member.read()
+    if descriptor is not None:
+        require(files[0].size == descriptor.get("size") and
+                "sha256:" + hashlib.sha256(raw).hexdigest() == descriptor.get("digest"),
+                "OCI descriptor content SHA-256 or size mismatch")
+    return parse_object(raw)
+
+
+def descriptor_json(archive, descriptor, media_type):
+    digest = descriptor.get("digest")
+    require(descriptor.get("mediaType") == media_type and isinstance(digest, str)
+            and digest.startswith("sha256:") and matching(SHA256, digest[7:]),
+            "invalid OCI descriptor")
+    return archive_json(archive, "blobs/sha256/" + digest[7:], descriptor)
+
+
+def verify_oci(pin, path):
+    verify_digest(path, pin["oci_archive_sha256"], "fork OCI archive")
+    with tarfile.open(path, "r:") as archive:
+        root = archive_json(archive, "index.json")
+        descriptors = root.get("manifests") or []
+        require(len(descriptors) == 1 and descriptors[0].get("digest") == pin["image_index_digest"],
+                "OCI archive does not point at the pinned production index digest")
+        index = descriptor_json(archive, descriptors[0], INDEX_TYPE)
+        amd64 = [entry for entry in index.get("manifests") or []
+                 if entry.get("platform", {}).get("os") == "linux" and
+                 entry.get("platform", {}).get("architecture") == "amd64"]
+        require(len(amd64) == 1, "OCI index must have exactly one Linux/amd64 manifest")
+        manifest = descriptor_json(archive, amd64[0], MANIFEST_TYPE)
+        config = descriptor_json(archive, manifest.get("config") or {}, CONFIG_TYPE)
+        require(config.get("architecture") == "amd64" and config.get("os") == "linux",
+                "OCI image config does not match Linux/amd64")
+        labels = (config.get("config") or {}).get("Labels") or {}
+        require(labels.get("org.opencontainers.image.revision") == pin["commit"],
+                "OCI image full source commit differs from the production fork pin")
+    return amd64[0]["digest"]
+
+
+def write_env_file(pin, binary, path):
+    value = str(binary.resolve())
+    require("\r" not in value and "\n" not in value, "invalid runner fork path")
+    with path.open("a", encoding="utf-8") as output:
+        print(f"SURREAL_BINARY={value}", file=output)
+        print(f"FORK_EXPECTED_COMMIT={pin['commit']}", file=output)
+        print("RUN_LOCAL_SURREALDB_TEST_SUBJECT_TESTS=1", file=output)
+        print("RUN_LOCAL_SURREALDB_ROW_ANALYSIS_TOOLS_TESTS=1", file=output)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    subs = parser.add_subparsers(dest="command", required=True)
+    get = subs.add_parser("get")
+    get.add_argument("field", choices=["commit", "image_index_digest"])
+    binary = subs.add_parser("verify-binary")
+    binary.add_argument("binary", type=Path)
+    binary.add_argument("--checksum-only", action="store_true")
+    subs.add_parser("verify-version")
+    archive = subs.add_parser("verify-oci")
+    archive.add_argument("oci", type=Path)
+    fetch_oci = subs.add_parser("fetch-oci")
+    fetch_oci.add_argument("oci", type=Path)
+    extract = subs.add_parser("extract")
+    extract.add_argument("output", type=Path)
+    extract.add_argument("--github-env", type=Path)
+    args = parser.parse_args()
+
+    try:
+        pin = load_pin()
+        if args.command == "get":
+            print(pin[args.field])
+        elif args.command == "verify-binary":
+            observed = verify_binary(pin, args.binary, execute=not args.checksum_only)
+            if observed:
+                print(observed)
+        elif args.command == "verify-version":
+            print(verify_version(pin, sys.stdin.read(256)))
+        elif args.command == "verify-oci":
+            print(f"verified production fork {pin['commit']} / image {pin['image_index_digest']} / amd64 {verify_oci(pin, args.oci)}")
+        elif args.command in ("extract", "fetch-oci"):
+            destination = args.output if args.command == "extract" else args.oci
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            # Stage and validate in the destination filesystem; never publish an unverified file.
+            with tempfile.TemporaryDirectory(prefix=".fork-verified-", dir=destination.parent) as work:
+                work = Path(work)
+                if args.command == "extract":
+                    path = work / "surreal"
+                    archive = work / AMD64_ASSET
+                    download(pin, AMD64_ASSET, archive)
+                    version = extract_binary(pin, archive, path)
+                    path.replace(destination)
+                    if args.github_env:
+                        write_env_file(pin, destination, args.github_env)
+                    print(f"verified production fork {pin['commit']}: {version}")
+                else:
+                    path = work / OCI_ASSET
+                    download(pin, OCI_ASSET, path)
+                    platform = verify_oci(pin, path)
+                    path.replace(destination)
+                    print(f"verified production fork {pin['commit']} / image {pin['image_index_digest']} / amd64 {platform}")
+    except VerificationError as error:
+        parser.exit(1, f"production fork verification failed: {error}\n")
+    except (KeyError, AttributeError, TypeError, ValueError, OSError, tarfile.TarError, subprocess.SubprocessError):
+        parser.exit(1, "production fork verification failed: unavailable or invalid source, artifact, or verifier\n")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "release_repository": "MainListActivity/surreal_ck",
+  "release_tag": "native-quota-runtime-261ce7d03b9d",
+  "commit": "261ce7d03b9dc134eecdd0eaf6b8d7508f5afcdc",
+  "version": "4.0.1-native-quota.5+sha.261ce7d03b9d",
+  "amd64_archive_sha256": "e2a15e556b99c6162abde34e89829de9c3f644c27e4675f000e8e826f50a9c46",
+  "amd64_binary_sha256": "ab5cb8cee429920005eb2c37a4c56b1ea2851449d8ab19afa6f26dad51da4672",
+  "oci_archive_sha256": "ff353895c8699b56682626abfdf1b5280a4bac3da9b7cf7ad9663616f27d9e9e",
+  "image_index_digest": "sha256:13d85190e28b7a3a898cf63ecac08f3bbed88e64e000604106be46e0c2f9e573"
+}
