@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { mergeConfig, type Plugin } from "vite";
-import base from "../vite.config";
+import base, { hostedWebRuntimeConfig, publicRuntimeHtml } from "../vite.config";
 
 // 只 mock 传输层：getSurreal 返回内存查询假连接，
 // reference-cache / searchReferenceCandidates 的真实 SQL 组装与裁剪逻辑原样运行。
@@ -59,10 +59,18 @@ function shadcnMocks(): Plugin {
 }
 
 export default mergeConfig(base, {
-  define: { "import.meta.env.VITE_OIDC_ISSUER": JSON.stringify("https://o.example.test/t/ck") },
   // Discover the test graphs before the browser starts its fake clock.
   // A dev-server reload would discard the in-page fetch counters.
   optimizeDeps: { entries: ["e2e/en-sweep.html", "e2e/idle-budget.html", "e2e/shadcn-harness.html"] },
   server: { hmr: false },
-  plugins: [shadcnMocks()],
+  plugins: [shadcnMocks(), publicRuntimeHtml(path => {
+    const origin = path === "/e2e/mobile.html" ? "http://127.0.0.1:19261" : "http://127.0.0.1:18766";
+    return hostedWebRuntimeConfig({
+      VITE_SURREAL_URL: "ws://127.0.0.1:8080/rpc",
+      VITE_OIDC_ISSUER: "https://o.example.test/t/ck",
+      VITE_OIDC_CLIENT_ID: "shadcn-browser-fixture",
+      VITE_OIDC_AUDIENCE: "shadcn-browser-fixture",
+      VITE_OIDC_REDIRECT_URI: origin + "/auth/callback",
+    })!;
+  })],
 });

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { getWebRuntimeConfig } from "../runtime-config";
   import { publicTurnstileCatalog } from "../lib/i18n/public-turnstile";
   import type { Locale } from "../lib/i18n/locale";
   import { mountTurnstile, type TurnstileHandle } from "@surreal-ck/shared/turnstile-widget";
@@ -18,7 +19,7 @@
     token?: string;
     reset?: () => void;
   } = $props();
-  const sitekey = import.meta.env.VITE_TURNSTILE_SITEKEY?.trim();
+  const sitekey = getWebRuntimeConfig()?.turnstileSiteKey?.trim();
   let container = $state<HTMLDivElement>();
   let error = $state("");
   let handle: TurnstileHandle | undefined;

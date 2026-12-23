@@ -21,10 +21,11 @@ test("only accept fixed Paddle transaction URLs bound to the current workspace, 
   const id = "txn_0123456789abcdefghijklmnop";
   const checkoutUrl = `https://www.maplayer.top/zh/pricing/?_ptxn=${id}#workspace_checkout_ref=${"f".repeat(64)}&return_workspace=qa-current`;
   const payload = { checkoutUrl, transactionId: id };
-  expect(verifiedCheckoutLink(payload, "qa-current")).toBe(checkoutUrl);
-  expect(verifiedCheckoutLink(payload, "qa-other")).toBeUndefined();
-  expect(verifiedCheckoutLink({ ...payload, checkoutUrl: checkoutUrl.replace("www.maplayer.top", "other.example") }, "qa-current")).toBeUndefined();
-  expect(verifiedCheckoutLink({ ...payload, checkoutUrl: checkoutUrl + "&workspace_checkout=old" }, "qa-current")).toBeUndefined();
+  expect(verifiedCheckoutLink(payload, "qa-current", "https://www.maplayer.top")).toBe(checkoutUrl);
+  expect(verifiedCheckoutLink(payload, "qa-current")).toBeUndefined();
+  expect(verifiedCheckoutLink(payload, "qa-other", "https://www.maplayer.top")).toBeUndefined();
+  expect(verifiedCheckoutLink({ ...payload, checkoutUrl: checkoutUrl.replace("www.maplayer.top", "other.example") }, "qa-current", "https://www.maplayer.top")).toBeUndefined();
+  expect(verifiedCheckoutLink({ ...payload, checkoutUrl: checkoutUrl + "&workspace_checkout=old" }, "qa-current", "https://www.maplayer.top")).toBeUndefined();
 });
 test("checking and other-admin notices are localized and preserve the instruction not to pay again", () => {
   const issue = (code: string) => settingsCheckoutError(409, { error: { code } });

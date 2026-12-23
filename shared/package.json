@@ -17,6 +17,7 @@
     "./router-workflow.types": "./src/router-workflow.types.ts",
     "./workspace-request-observation": "./src/workspace-request-observation.ts",
     "./public-entry": "./src/public-entry.ts",
+    "./web-runtime-config": "./src/web-runtime-config.ts",
     "./billing-date": "./src/billing-date.ts",
     "./self-host-license": "./src/self-host-license.ts",
     "./turnstile-widget": "./src/turnstile-widget.ts",

@@ -148,8 +148,7 @@ type BrowserQueryLogController = {
 };
 
 function browserQueryLogDefaultEnabled(): boolean {
-  const env = (import.meta as ImportMeta & { env?: Partial<ImportMetaEnv> }).env;
-  return shouldLogSurrealQueries(env?.VITE_SURREAL_LOG_QUERIES, env?.DEV === true);
+  return shouldLogSurrealQueries(import.meta.env?.VITE_SURREAL_LOG_QUERIES, import.meta.env?.DEV === true);
 }
 
 function createBrowserQueryLogger(

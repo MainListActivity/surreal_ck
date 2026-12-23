@@ -1,3 +1,4 @@
+import { getWebRuntimeConfig } from "../../runtime-config";
 import { localeTag, type Locale } from "../i18n/locale";
 import { minutesFieldCode } from "../i18n/meeting";
 import { meetingZh, type MeetingMessages } from "../i18n/meeting.zh";
@@ -162,7 +163,7 @@ export class MinutesRequestError extends Error {
 export async function requestMinutes(room: string, language: Locale = "zh"): Promise<void> {
   const token = await refresh();
   if (!token) throw new MinutesRequestError(401, meetingZh.feedback.minutesRequest["oidc-expired"], "oidc-expired");
-  const response = await fetch(`${import.meta.env.VITE_API_BASE_URL ?? ""}/api/meeting/notes/${encodeURIComponent(room)}/minutes`, {
+  const response = await fetch(`${getWebRuntimeConfig()?.apiBaseUrl ?? ""}/api/meeting/notes/${encodeURIComponent(room)}/minutes`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Accept-Language": language },
     cache: "no-store",

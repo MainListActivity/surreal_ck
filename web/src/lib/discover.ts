@@ -1,3 +1,4 @@
+import { getWebRuntimeConfig } from "../runtime-config";
 import type {
   DiscoverCoverage,
   DiscoverEvaluation,
@@ -16,7 +17,7 @@ import { contentZh, type ContentMessages } from "./i18n/content.zh";
  */
 
 const base = (): string =>
-  (import.meta as ImportMeta & { env?: { VITE_API_BASE_URL?: string } }).env?.VITE_API_BASE_URL ?? "";
+  getWebRuntimeConfig()?.apiBaseUrl ?? "";
 
 function headers(authenticated: boolean): Headers {
   const h = new Headers({ "Content-Type": "application/json" });

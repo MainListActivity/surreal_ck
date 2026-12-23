@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { getWebRuntimeConfig } from "../runtime-config";
   import BusinessExport from "../components/BusinessExport.svelte";
   import { onMount } from "svelte";
   import { AlertCircle, RefreshCw, Save, Share2, ShieldCheck, Trash2, UserPlus } from "@lucide/svelte";
@@ -77,7 +78,7 @@
   const needsVerification = $derived(checkoutErrorSlug === workspaceSlug && checkoutError?.kind === "unverified");
   // Linking to the verification page does not promise delivery. The IdP decides
   // whether this signed-in account may send, only after the user opens the page.
-  const resendUrl = $derived(emailVerificationResendUrl(import.meta.env.VITE_OIDC_ISSUER, localeTag(language)));
+  const resendUrl = $derived(emailVerificationResendUrl(getWebRuntimeConfig()?.oidc.issuer, localeTag(language)));
   const notice = $derived(checkoutErrorSlug === workspaceSlug && checkoutError
     ? checkoutNotice(checkoutError, copy, Boolean(resendUrl))
     : hostedCheckout?.slug === workspaceSlug && hostedCheckout.checkoutState
