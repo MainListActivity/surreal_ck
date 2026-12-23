@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { hostedProviderEnabled } from "./lib/provider-links";
   import { booksReady, openingBook } from "./lib/startup-rum";
   import { apiUnavailable, pendingRecovery } from "./lib/api-outage";
   import { getSurreal } from "./lib/surreal";
@@ -74,6 +75,7 @@
   // 上一次已 bootstrap 的 slug；slug 不变就不重复连库。
   let bootstrappedSlug = $state<string | null>(null);
   let firstBooks = $state.raw<InitialWorkbooks>();
+  const supportEnabled = hostedProviderEnabled();
   let supportOpen = $state(false);
   let aiDrawerOpen = $state(false);
   let aiContextOverride = $state<AiDrawerContextSnapshot | null>(null);
@@ -351,7 +353,7 @@
 {:else if route.kind === "discover"}
   <LazyScreen load={() => import("./screens/DiscoverScreen.svelte")}>
     {#snippet children(DiscoverScreen)}
-      <DiscoverScreen onlogin={() => navigateTo("/auth/login")} oncontact={() => (supportOpen = true)} />
+      <DiscoverScreen onlogin={() => navigateTo("/auth/login")} oncontact={supportEnabled ? () => (supportOpen = true) : undefined} />
     {/snippet}
   </LazyScreen>
 {:else if route.kind === "claims-portal"}
@@ -548,7 +550,7 @@
 {/if}
 
 {#if route.kind !== "callback" && route.kind !== "ops" && route.kind !== "observer-portal" && !(ready && isAuthenticated() && wsState === "ready" && (route.kind === "workspace" || route.kind === "editor"))}
-  <JijiSupportWidget bind:open={supportOpen} catalog={route.kind === "claims-portal" ? claimsPortalShellCatalog : shellCatalog} />
+  {#if supportEnabled}<JijiSupportWidget bind:open={supportOpen} catalog={route.kind === "claims-portal" ? claimsPortalShellCatalog : shellCatalog} />{/if}
 {/if}
 
 <style>

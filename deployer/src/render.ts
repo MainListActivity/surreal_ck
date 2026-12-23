@@ -2,6 +2,7 @@ import type { SelfHostPlan, SelfHostRelease } from "./bundle";
 import { imageNames, sha256, type ImageName } from "./bundle";
 import type { IdentityHandoff } from "./identity";
 import { mediaPorts } from "./media-ports";
+import { privateWebRuntimeVariables } from "./web-runtime-config";
 import type { ContainerRuntime } from "./preflight";
 import { quoteShell } from "./ssh";
 
@@ -76,9 +77,22 @@ function serverEnv(d: Deployment): string {
   return Object.entries(env).map(([key, value]) => `${key}=${value}`).join("\n") + "\n";
 }
 
-function caddyfile(d: Deployment): string {
-  const { appDomain, signalDomain } = d.release;
-  const tls = d.plan.tls === "internal" ? "\n  tls internal" : "";
+export function selfHostCaddyfile(
+  { appDomain, signalDomain, version }: Pick<SelfHostRelease, "appDomain" | "signalDomain" | "version">,
+  tlsMode: Deployment["plan"]["tls"],
+): string {
+  const tls = tlsMode === "internal" ? "\n  tls internal" : "";
+  const webRoutes = version === 2 ? `    route {
+      @document not path /assets/*
+      header @document Cache-Control "no-store"
+      @claim path_regexp private_claim ^/claims/[^/]+/[^/]+/?$
+      rewrite @claim /claims-start.html
+      @embed path /auth/embed /auth/embed/
+      rewrite @embed /auth/embed.html
+      try_files {path} /index.html
+      file_server
+    }` : `    try_files {path} /index.html
+    file_server`;
   return `{
   admin off
 }
@@ -100,8 +114,7 @@ ${appDomain} {${tls}
   }
   handle {
     root * /srv/web
-    try_files {path} /index.html
-    file_server
+${webRoutes}
   }
 }
 
@@ -291,7 +304,7 @@ export function installPrelude(d: Deployment, runtime: ContainerRuntime, runtime
   const files: Record<string, string> = {
     "compose.json": compose(d, runtime),
     "container-runtime.sh": runtimeScript,
-    "Caddyfile": caddyfile(d),
+    "Caddyfile": selfHostCaddyfile(release, d.plan.tls),
     "server.env": serverEnv(d),
     "livekit.yaml": livekitYaml(d),
     "turnserver.base.conf": turnConfig(d),
@@ -318,6 +331,7 @@ export function installPrelude(d: Deployment, runtime: ContainerRuntime, runtime
       mediaPorts.sfuUdpStart + "-" + mediaPorts.sfuUdpEnd + "/udp", mediaPorts.turn + "/tcp", mediaPorts.turn + "/udp",
       mediaPorts.relayStart + "-" + mediaPorts.relayEnd + "/udp"].join(" "),
     web_digest: release.webDigest,
+    ...privateWebRuntimeVariables(release),
     tls_mode: d.plan.tls,
     app_domain: release.appDomain,
     admin_subject: d.identity.administrator.subject,

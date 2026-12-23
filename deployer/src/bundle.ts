@@ -54,7 +54,8 @@ const upgradeMetadata = upgradeRelease.extend({
 }).refine(release => release.migration === "none" || !!release.recoveryGuide);
 
 const releaseSchema = z.strictObject({
-  version: z.literal(1),
+  // v1 is an already-rendered legacy archive; v2 is a neutral template.
+  version: z.union([z.literal(1), z.literal(2)]),
   architecture: z.enum(["amd64", "arm64"]),
   appDomain: domain,
   signalDomain: domain,

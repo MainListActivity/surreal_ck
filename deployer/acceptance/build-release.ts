@@ -7,10 +7,15 @@ import { parseArgs } from "node:util";
 
 const { values } = parseArgs({ options: {
   work: { type: "string" }, order: { type: "string" }, manifests: { type: "string" }, idp: { type: "string" },
+  "neutral-web": { type: "boolean" },
   "idp-ca": { type: "string" }, "app-domain": { type: "string" }, "signal-domain": { type: "string" },
   "public-ip": { type: "string" }, "idp-host": { type: "string" }, "idp-ip": { type: "string" },
 } });
-const need = (key: keyof typeof values) => values[key] ?? (() => { throw new Error(`missing --${key}`); })();
+function need(key: Exclude<keyof typeof values, "neutral-web">): string {
+  const value = values[key];
+  if (!value) throw new Error(`missing --${key}`);
+  return value;
+}
 const work = need("work"), bundle = join(work, "bundle"), manifests = need("manifests");
 await mkdir(bundle, { recursive: true });
 
@@ -48,7 +53,7 @@ const dbRepository = "ghcr.io/mainlistactivity/surrealdb-native-quota";
 const issuer = JSON.parse(await Bun.file(need("idp")).text()) as { issuer: string; clientId: string; audience: string };
 
 const release = {
-  version: 1, architecture: "amd64", appDomain: need("app-domain"), signalDomain: need("signal-domain"),
+  version: values["neutral-web"] ? 2 : 1, architecture: "amd64", appDomain: need("app-domain"), signalDomain: need("signal-domain"),
   oidc: { issuer: issuer.issuer, audience: issuer.audience, clientId: issuer.clientId, caPem: await Bun.file(need("idp-ca")).text() },
   licensePublicKey: pem(licenseKeys.publicKey),
   webDigest: await digestOf(join(bundle, "web.tar.gz")),

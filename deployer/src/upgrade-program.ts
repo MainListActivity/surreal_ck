@@ -4,7 +4,8 @@ import {
 } from "@surreal-ck/shared/delivery-upgrade";
 import { imageNames, sha256, type UpgradePlan, type verifyUpgradeRelease } from "./bundle";
 import { hostScript } from "./host-ssh";
-import { deploymentBinding, shellVars, stageBundleImages } from "./render";
+import { deploymentBinding, selfHostCaddyfile, shellVars, stageBundleImages } from "./render";
+import { privateWebRuntimeVariables } from "./web-runtime-config";
 
 export type UpgradeTarget = ReturnType<typeof verifyUpgradeRelease>;
 
@@ -47,7 +48,14 @@ export async function upgradeProgram(input: {
 }): Promise<string> {
   const { lease, target: { release, metadata }, plan, license } = input;
   const imageIds = Object.fromEntries(imageNames.map(name => [name, release.images[name].configDigest]));
+  const v2Caddy = selfHostCaddyfile({ ...release, version: 2 }, plan.tls);
   const variables = shellVars({
+    ...privateWebRuntimeVariables(release),
+    web_caddy_target_digest: sha256(v2Caddy),
+    ...(release.version === 2 ? {
+      web_caddy_legacy_digest: sha256(selfHostCaddyfile({ ...release, version: 1 }, plan.tls)),
+      web_caddy_target: Buffer.from(v2Caddy).toString("base64"),
+    } : {}),
     binding: deploymentBinding({ orderId: lease.orderId, plan: { licenseId: license.id }, release }),
     order_id: lease.orderId, license_id: license.id, architecture: release.architecture,
     app_domain: release.appDomain, signal_domain: release.signalDomain, oidc_issuer: release.oidc.issuer,

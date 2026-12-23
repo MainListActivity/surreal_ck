@@ -71,6 +71,7 @@ export const aiEn: AiMessages = {
   sendFeedback: "Submit feedback",
   send: "Send",
   feedbackError: "Could not submit feedback. Try again later.",
+  feedbackUnavailable: "Product feedback is unavailable in this deployment.",
   reportFilename: "Research report",
   reportVisible: "Report visible",
   noDatabase: "Not connected to the database. Refresh the page and try again.",

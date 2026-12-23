@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { hostedProviderLink } from "../../lib/provider-links";
   import { pickerReady } from "../../lib/startup-rum";
   import { onMount } from "svelte";
   import Logo from "../../components/Logo.svelte";
@@ -244,7 +245,7 @@
       <h1>{copy.callbackFailed}</h1>
       <p class="message">{signInErrorText(error, language, copy, temporarilyUnavailable)}</p>
       <a href="/auth/login" referrerpolicy="no-referrer">{copy.backToLogin}</a>
-      <a href="https://status.maplayer.top/" target="_blank" rel="noopener noreferrer">{copy.loginServiceStatus}</a>
+      {#if hostedProviderLink("status")}<a href={hostedProviderLink("status")} target="_blank" rel="noopener noreferrer">{copy.loginServiceStatus}</a>{/if}
     {:else if picker}
       <div class="brand"><Logo brand={copy.brand} descriptor={copy.brandDescriptor} /></div>
       <h1>{workspaceCopy.chooseWorkspace}</h1>

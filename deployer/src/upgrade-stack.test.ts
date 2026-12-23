@@ -5,7 +5,9 @@ import { pullUpgradeInputs } from "../acceptance/pull-upgrade-inputs";
 import { imageNames, sha256 } from "./bundle";
 import { hostScript } from "./host-ssh";
 import { applyPulledUpgrade } from "./pull-upgrade";
-import { deploymentBinding, shellVars } from "./render";
+import { deploymentBinding, selfHostCaddyfile, shellVars } from "./render";
+import { privateWebRuntimeVariables } from "./web-runtime-config";
+import { WEB_RUNTIME_CONFIG_PLACEHOLDER } from "@surreal-ck/shared/web-runtime-config";
 import { upgradeOutcome, type UpgradeOutcome } from "@surreal-ck/shared/delivery-upgrade";
 
 const id = "00000000-0000-4000-8000-000000000001";
@@ -13,15 +15,29 @@ const oldImages = Object.fromEntries(imageNames.map(name => [name, sha256(name)]
 const newServer = sha256("new server image");
 const targetImages = { ...oldImages, server: newServer };
 
-async function hostScenario(migration: "none" | "schema" | "data-format", fault: "health" | "backup" | "digest", pull = false, podman = false) {
+async function hostScenario(migration: "none" | "schema" | "data-format", fault: "health" | "backup" | "digest" | "none", pull = false, podman = false, webMode?: "neutral" | "custom-caddy" | "legacy-after-neutral" | "legacy-after-neutral-canonical" | "neutral-after-neutral") {
   const root = await mkdtemp("/tmp/sck-upgrade-stack-");
   const bin = join(root, "bin");
   const log = join(root, "fixture-actions");
   try {
-    await mkdir(join(root, "web-new"));
-    await writeFile(join(root, "web-new", "index.html"), "upgraded website");
+    await mkdir(join(root, "web-new"), { recursive: true });
+    const webRelease = { version: 2 as const, appDomain: "app.example.test", signalDomain: "signal.example.test",
+      oidc: { issuer: "https://idp.example.test/t/customer", clientId: "client", audience: "audience" } };
+    const targetCaddy = selfHostCaddyfile(webRelease, "public");
+    const legacyAfterNeutral = webMode === "legacy-after-neutral" || webMode === "legacy-after-neutral-canonical";
+    const neutralTarget = webMode !== undefined && !legacyAfterNeutral;
+    const oldCaddy = webMode === "legacy-after-neutral-canonical" || webMode === "neutral-after-neutral" ? targetCaddy : webMode === "neutral"
+      ? selfHostCaddyfile({ ...webRelease, version: 1 }, "public")
+      : "fixture caddy config";
+    const link = '<a data-sck-provider-link="status" href="https://status.maplayer.top/">Status</a>';
+    await writeFile(join(root, "web-new", "index.html"), neutralTarget ? WEB_RUNTIME_CONFIG_PLACEHOLDER + link : "upgraded website");
+    if (neutralTarget) {
+      await mkdir(join(root, "web-new", "auth"));
+      await writeFile(join(root, "web-new", "claims-start.html"), WEB_RUNTIME_CONFIG_PLACEHOLDER + link);
+      await writeFile(join(root, "web-new", "auth", "embed.html"), WEB_RUNTIME_CONFIG_PLACEHOLDER);
+    }
     const tarPath = join(root, "web.tar.gz");
-    expect(Bun.spawnSync(["tar", "-C", join(root, "web-new"), "-czf", tarPath, "index.html"]).success).toBeTrue();
+    expect(Bun.spawnSync(["tar", "-C", join(root, "web-new"), "-czf", tarPath, "."]).success).toBeTrue();
     const web = new Uint8Array(await Bun.file(tarPath).arrayBuffer());
     const agent = pull ? await pullUpgradeInputs(root, { migration, web }) : undefined;
     const state = agent?.stateDir ?? join(root, "state");
@@ -38,9 +54,10 @@ async function hostScenario(migration: "none" | "schema" | "data-format", fault:
     await Promise.all([bin, artifacts, ...["rocksdb", "config", "evidence", "web"].map(name => join(state, name))]
       .map(path => mkdir(path, { recursive: true, mode: 0o700 })));
     const files = {
-      "order": releaseOrder, "Caddyfile": "fixture caddy config", "livekit.yaml": "fixture livekit config", "turnserver.conf": "fixture turn config",
+      "order": releaseOrder, "Caddyfile": oldCaddy, "livekit.yaml": "fixture livekit config", "turnserver.conf": "fixture turn config",
       "compose.json": JSON.stringify({ services: Object.fromEntries(imageNames.map(name => [name, { image: sourceImages[name], volumes: [] }])) }),
       "image-ids.json": JSON.stringify(sourceImages), "web/index.html": "existing website",
+      ...(webMode === "legacy-after-neutral" || webMode === "neutral-after-neutral" ? {"web-runtime-format": "2\n"} : {}),
       ...(agent ? {
         "installed": "", "release-sequence": "2\n",
         "binding": deploymentBinding({ orderId: releaseOrder, release: agent.target.release, plan: agent.license }),
@@ -57,6 +74,11 @@ async function hostScenario(migration: "none" | "schema" | "data-format", fault:
       ].join("\n"),
     };
     await Promise.all(Object.entries(files).map(([name, text]) => writeFile(join(state, name), text)));
+    if (webMode === "neutral-after-neutral") {
+      await mkdir(join(state, "web", "auth"));
+      await writeFile(join(state, "web", "claims-start.html"), "existing claim entry");
+      await writeFile(join(state, "web", "auth", "embed.html"), "existing embed entry");
+    }
     if (!agent) await writeFile(join(artifacts, "web.tar.gz"), web);
     expect(Bun.spawnSync(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
       "-keyout", join(root, "fixture-key"), "-out", join(state, "backup-recipient.pem"), "-subj", "/CN=fixture", "-days", "1"],
@@ -112,17 +134,37 @@ esac
     await writeFile(join(bin, "curl"), `#!/usr/bin/env bash
 set -euo pipefail
 if [[ "${"$"}{@: -1}" == */health ]]; then
-  if [[ $(jq -r .server "$FIXTURE_STATE/image-ids.json") == "$FIXTURE_NEW_SERVER" ]]; then exit 22; fi
+  if [[ "$FIXTURE_FAULT" == health && $(jq -r .server "$FIXTURE_STATE/image-ids.json") == "$FIXTURE_NEW_SERVER" ]]; then exit 22; fi
   printf '{"status":"ok","surrealdb":"up"}\\n'
+elif [[ "${"$"}{@: -1}" == */claims/check/check ]]; then
+  cat "$FIXTURE_STATE/web/claims-start.html"
+elif [[ "${"$"}{@: -1}" == */auth/embed ]]; then
+  cat "$FIXTURE_STATE/web/auth/embed.html"
 else
   cat "$FIXTURE_STATE/web/index.html"
 fi
 `, { mode: 0o700 });
     await writeFile(join(bin, "uname"), "#!/usr/bin/env sh\nprintf 'x86_64\\n'\n", { mode: 0o700 });
 
+    if (fault === "none") {
+      // Emulate isolated admin readback only when the host exposes its challenge.
+      await writeFile(join(bin, "sleep"), `#!/usr/bin/env bash
+set -euo pipefail
+probe="$FIXTURE_STATE/upgrade-probe"
+if [[ -s "$probe/challenge.json" ]]; then jq -r .id "$probe/challenge.json" > "$probe/verified"; else /bin/sleep "$@"; fi
+`, { mode: 0o700 });
+    }
     const stack = await hostScript("upgrade-stack.sh");
     // 保留真实探测，在故障夹具中用单次探测替代计时重试。
-    const fastProbe = 'wait_healthy() { healthy && compose_images_match && https "https://$app_domain/" | cmp -s "$state/web/index.html" -; }';
+    const fastProbe = [
+      'wait_healthy() {',
+      '  healthy && compose_images_match && https "https://$app_domain/" | cmp -s "$state/web/index.html" - || return 1',
+      '  if [[ "${web_release_format:-1}" == 2 ]]; then',
+      '    https "https://$app_domain/claims/check/check" | cmp -s "$state/web/claims-start.html" - &&',
+      '      https "https://$app_domain/auth/embed" | cmp -s "$state/web/auth/embed.html" - || return 1',
+      '  fi',
+      '}',
+    ].join("\n");
     const run = async (script: string) => {
       const child = Bun.spawn(["bash", "--noprofile", "--norc", "-s"], {
         env: {
@@ -155,6 +197,10 @@ fi
       backup_destination: "customer:backups", migration, target_images: JSON.stringify(targetImages),
       source_server: oldImages.server!, source_surrealdb: oldImages.surrealdb!, web_digest: sha256(web),
       window_end: String(Math.floor(Date.now() / 1000) + 1_200),
+      ...(webMode ? { ...privateWebRuntimeVariables({ ...webRelease, version: neutralTarget ? 2 : 1 }),
+        web_caddy_legacy_digest: sha256(selfHostCaddyfile({ ...webRelease, version: 1 }, "public")),
+        web_caddy_target_digest: sha256(targetCaddy), web_caddy_target: Buffer.from(targetCaddy).toString("base64"),
+      } : {}),
     }), `check_binding() { [[ "$1" == fixture ]]; }
 within_window() { (( $(date +%s) < window_end )); }
 stage_bundle_images() { stage_image server registry.example/server@digest "$FIXTURE_NEW_SERVER" ""; }
@@ -168,6 +214,12 @@ write_target_release() { printf '%s' "$target_images" > "$state/image-ids.json";
       installedSequence: await readFile(join(state, "release-sequence"), "utf8").catch(() => undefined),
       events: (await readFile(log, "utf8").catch(() => "")).trim().split("\n").filter(Boolean),
       web: await readFile(join(state, "web", "index.html"), "utf8"),
+      rejectedWeb: await readFile(join(upgradeDir, "rejected-web", "auth", "embed.html"), "utf8").catch(() => undefined),
+      caddyUnchanged: (await readFile(join(state, "Caddyfile"), "utf8")) === oldCaddy,
+      activeFormat: await readFile(join(state, "web-runtime-format"), "utf8").catch(() => undefined),
+      artifactRemoved: !await Bun.file(join(artifacts, "web.tar.gz")).exists(),
+      extractedIndex: await Bun.file(join(upgradeDir, "target-web", "index.html")).exists(),
+      archiveUnchanged: webMode && outcome.status !== "upgraded" ? sha256(await readFile(join(artifacts, "web.tar.gz"))) === sha256(web) : undefined,
       license: await readFile(join(state, "config", "license.json"), "utf8"),
       migrationPending: await Bun.file(join(state, "upgrade-active")).exists(),
     };
@@ -229,4 +281,67 @@ linuxTest("Podman 主机的拉取升级保留 SELinux 验收探针标签和镜�
   expect(result.outcome.backup?.object).toBe(`sck-upgrade-${result.upgradeId}.tar.cms`);
   expect(result.composition).toContain("./upgrade-probe:/upgrade-probe:Z");
   expect(result.composition).toContain("localhost/sck-local/server:");
+});
+
+
+linuxTest("私有 v2 激活后故障：确实渲染了三入口，回滚恢复原 Web 和 Caddy 配置", async () => {
+  const result = await hostScenario("none", "health", false, false, "neutral");
+  expect(result.outcome).toMatchObject({ status: "rolled_back", reason: "health_failed" });
+  expect(result.rejectedWeb).toContain('"mode":"self-hosted"');
+  expect(result.rejectedWeb).toContain("wss://app.example.test/rpc");
+  expect(result.web).toBe("existing website");
+  expect(result.caddyUnchanged).toBeTrue();
+  expect(result.archiveUnchanged).toBeTrue();
+});
+
+linuxTest("升级发现客户自改 Caddy 配置：不关旧服务、不替换配置或 Web", async () => {
+  const result = await hostScenario("none", "health", false, false, "custom-caddy");
+  expect(result.outcome).toMatchObject({ status: "refused", reason: "release_invalid" });
+  expect(result.events).toEqual([]);
+  expect(result.web).toBe("existing website");
+  expect(result.caddyUnchanged).toBeTrue();
+  expect(result.archiveUnchanged).toBeTrue();
+});
+
+linuxTest.each(["legacy-after-neutral", "legacy-after-neutral-canonical"] as const)(
+  "私有 v2 已激活时拒绝旧 v1 包（%s），且不解包、不备份、不停服务",
+  async mode => {
+    const result = await hostScenario("none", "health", false, false, mode);
+    expect(result.outcome).toMatchObject({ status: "refused", reason: "release_invalid" });
+    expect(result.events).toEqual([]);
+    expect(result.web).toBe("existing website");
+    expect(result.caddyUnchanged).toBeTrue();
+    expect(result.archiveUnchanged).toBeTrue();
+    expect(result.extractedIndex).toBeFalse();
+    expect(result.license).toBe("old public license");
+    expect(result.migrationPending).toBeFalse();
+  },
+);
+
+linuxTest("旧格式可正常更新旧格式，切至私有新格式后才登记启用记录", async () => {
+  const legacy = await hostScenario("none", "none");
+  expect(legacy.outcome).toMatchObject({ status: "upgraded" });
+  expect(legacy.activeFormat).toBeUndefined();
+  expect(legacy.web).toBe("upgraded website");
+  const neutral = await hostScenario("none", "none", false, false, "neutral");
+  expect(neutral.outcome).toMatchObject({ status: "upgraded" });
+  expect(neutral.activeFormat).toBe("2\n");
+  expect(neutral.artifactRemoved).toBeTrue();
+  expect(neutral.web).toContain('"mode":"self-hosted"');
+});
+
+linuxTest("已激活的私有 v2 更新失败后恢复原来的私有格式和 Caddy 配置", async () => {
+  const result = await hostScenario("none", "health", false, false, "neutral-after-neutral");
+  expect(result.outcome).toMatchObject({ status: "rolled_back", reason: "health_failed" });
+  expect(result.activeFormat).toBe("2\n");
+  expect(result.caddyUnchanged).toBeTrue();
+  expect(result.web).toBe("existing website");
+});
+
+linuxTest("旧版升级私有 v2 时备份失败，应依据旧格式重新检查原服务", async () => {
+  const result = await hostScenario("none", "backup", false, false, "neutral");
+  expect(result.outcome).toMatchObject({ status: "refused", reason: "backup_unavailable" });
+  expect(result.events).toEqual(["stop", "upload", "readback", "start"]);
+  expect(result.activeFormat).toBeUndefined();
+  expect(result.caddyUnchanged).toBeTrue();
 });

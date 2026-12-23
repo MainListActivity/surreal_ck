@@ -1,4 +1,5 @@
 import { expect, mock, test } from "bun:test";
+import { validateWebRuntimeConfig, type WebRuntimeConfig } from "@surreal-ck/shared/web-runtime-config";
 import { readFileSync } from "node:fs";
 import { createRawSnippet } from "svelte";
 import { compile } from "svelte/compiler";
@@ -6,16 +7,31 @@ import { render } from "svelte/server";
 import { buildBrowserTitle } from "../lib/browser-title";
 import { billingEn } from "../lib/i18n/billing.en";
 import { billingZh } from "../lib/i18n/billing.zh";
+import { hostedProviderLink } from "../lib/provider-links";
 import { parseRoute, workspacePath } from "../lib/route";
 import { openWorkspaceBillingPortal, type BillingState } from "../lib/workspace-billing";
+
+let runtimeFixture: WebRuntimeConfig | undefined;
 
 Bun.plugin({
   name: "workspace-billing-component-test",
   setup(build) {
-    build.onLoad({ filter: /\/(BillingPaymentReturn|WorkspaceBillingDetails|TranscriptionUsage|TrialNotice)\.svelte$/u }, ({ path }) => ({
-      contents: compile(readFileSync(path, "utf8"), { generate: "server", filename: path }).js.code,
-      loader: "js",
+    // Override only this SSR fixture's configuration source. The provider policy itself is real.
+    build.module("sck-billing-fixture:provider-links", () => ({
+      loader: "object",
+      exports: {
+        hostedProviderLink: (key: Parameters<typeof hostedProviderLink>[0]) => hostedProviderLink(key, runtimeFixture?.mode),
+      },
     }));
+    build.onLoad({ filter: /\/(BillingPaymentReturn|WorkspaceBillingDetails|TranscriptionUsage|TrialNotice)\.svelte$/u }, ({ path }) => {
+      let contents = compile(readFileSync(path, "utf8"), { generate: "server", filename: path }).js.code;
+      if (path.endsWith("/WorkspaceBillingDetails.svelte")) {
+        const providerImport = '"../lib/provider-links"';
+        if (!contents.includes(providerImport)) throw new Error("Billing fixture provider import not found");
+        contents = contents.replace(providerImport, '"sck-billing-fixture:provider-links"');
+      }
+      return { contents, loader: "js" };
+    });
   },
 });
 const { default: Details } = await import("./WorkspaceBillingDetails.svelte");
@@ -137,14 +153,32 @@ test("未绑定显示套餐说明、营销价格入口及认领插槽，受限�
     copy: billingEn, languageTag: "en-US", workspaceName: "Fixture",
     claimEntry: createRawSnippet(() => ({ render: () => "<button>Claim fixture</button>" })),
   };
-  const empty = render(Details, { props: { ...props, state: {
+  const unbound: BillingState = {
     kind: "ready", billing: { subscription: null, transactions: [], canManageSubscription: false },
-  } } }).body;
+  };
+  const pageOrigin = "https://billing-fixture.test";
+  const renderUnbound = (mode?: WebRuntimeConfig["mode"]) => {
+    runtimeFixture = mode ? validateWebRuntimeConfig({
+      schemaVersion: 1, mode, apiBaseUrl: "", surrealUrl: "wss://billing-fixture.test/rpc",
+      oidc: { issuer: "https://idp-fixture.test/login", clientId: "fixture", audience: "fixture", redirectUri: pageOrigin + "/auth/callback" },
+    }, { pageOrigin }) : undefined;
+    try {
+      return render(Details, { props: { ...props, state: unbound } }).body;
+    } finally {
+      runtimeFixture = undefined;
+    }
+  };
+  const empty = renderUnbound("hosted");
   expect(empty).toContain("No paid subscription is linked");
   expect(empty).toContain('href="https://www.maplayer.top/pricing/"');
   expect(empty).toContain("Claim fixture");
   expect(empty).not.toContain("Manage subscription");
   expect(empty).not.toContain("<table");
+  for (const mode of ["self-hosted", undefined] as const) {
+    const nonHosted = renderUnbound(mode);
+    expect(nonHosted).toContain("No paid subscription is linked");
+    expect(nonHosted).not.toContain('href="https://www.maplayer.top/pricing/"');
+  }
 
   const forbidden = render(Details, { props: { ...props, state: { kind: "forbidden" } } }).body;
   expect(forbidden).toContain("Only admins of this workspace");

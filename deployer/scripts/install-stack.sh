@@ -1,5 +1,6 @@
 check_binding "$binding"
 [[ "$container_runtime" == "$expected_runtime" && "$(host_architecture)" == "$architecture" ]]
+check_web_format_transition
 
 configure_app_firewall() {
   [[ "$container_runtime" == podman ]] || return 0
@@ -55,8 +56,11 @@ if [[ ! -e "$state/installed" ]]; then
     stage=$(mktemp -d "$state/web.XXXXXX")
     trap 'rm -rf -- "$stage"' EXIT
     unpack_web "$stage"
+    prepare_web_documents "$stage"
     mv -T "$stage" "$state/web"
     trap - EXIT
+  else
+    prepare_web_documents "$state/web" verify
   fi
   install -d -m 0700 "$state/rocksdb" "$state/evidence" "$state/caddy-data" "$state/config"
   make_secret db-password
@@ -89,6 +93,7 @@ if [[ ! -e "$state/installed" ]]; then
     jq -e '.ac == "admin" and .can_create_workspace == false and (.db | test("^ws_[a-z0-9]+$"))' >/dev/null
   systemctl daemon-reload
   systemctl enable --now sck-byoc-backup.timer >/dev/null 2>&1
+  record_v2_web_format
   touch "$state/installed"
   rm -f -- "$state/artifacts/web.tar.gz" "$state/artifacts/"{server,surrealdb,caddy,livekit,turn}.tar
 fi

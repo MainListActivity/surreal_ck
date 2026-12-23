@@ -70,6 +70,73 @@ PY
   [[ -f "$1/index.html" ]]
 }
 
+# The offer supplies a signed target format, not the source's Web format. Use
+# installer-owned state (or the known generated v2 Caddyfile), never page HTML.
+check_web_format_transition() {
+  current_web_format=1
+  local marker="$state/web-runtime-format"
+  if [[ -e "$marker" || -L "$marker" ]]; then
+    [[ -f "$marker" && ! -L "$marker" && "$(cat "$marker")" == 2 ]] || return 1
+    current_web_format=2
+  elif [[ -n "${web_caddy_target_digest:-}" && -f "$state/Caddyfile" ]] &&
+    check_file "$state/Caddyfile" "$web_caddy_target_digest"; then
+    current_web_format=2
+  fi
+  [[ "$current_web_format" != 2 || "${web_release_format:-1}" == 2 ]]
+}
+
+record_v2_web_format() {
+  [[ "${web_release_format:-1}" == 2 ]] || return 0
+  local marker
+  marker=$(mktemp "$state/.web-runtime-format.XXXXXX") || return 1
+  if ! printf '2\n' > "$marker" || ! mv -T "$marker" "$state/web-runtime-format"; then
+    rm -f -- "$marker"
+    return 1
+  fi
+}
+
+# The signed archive is verified by the caller. Only its extracted stage is personalized.
+prepare_web_documents() {
+  python3 - "$1" "${web_release_format:-1}" "${web_runtime_block:-}" "${2:-render}" <<'PYWEB' || return 1
+import base64, re, sys
+from pathlib import Path
+
+root, fmt, encoded, action = Path(sys.argv[1]), *sys.argv[2:]
+entries = ("index.html", "claims-start.html", "auth/embed.html")
+tag = '<script id="sck-runtime-config" type="application/json">'
+neutral = tag + 'null</script>'
+provider = re.compile(r'<a\b[^>]*\bdata-sck-provider-link="status"[^>]*>.*?</a>', re.DOTALL)
+config_id = re.compile(r"""\bid\s*=\s*(?:"sck-runtime-config"|'sck-runtime-config'|sck-runtime-config(?=[\s>]))""")
+
+def require(ok):
+    if not ok:
+        raise ValueError("invalid self-host web archive or rendered configuration")
+
+if fmt == "1":
+    require(not any(neutral.encode() in (root / name).read_bytes() for name in entries if (root / name).is_file()))
+elif fmt == "2":
+    block = base64.b64decode(encoded, validate=True).decode("utf-8")
+    require(block.startswith(tag) and block.endswith("</script>"))
+    rendered = []
+    for name in entries:
+        file = root / name
+        require(file.is_file() and not file.is_symlink())
+        html = file.read_bytes().decode("utf-8")
+        require(len(config_id.findall(html)) == 1)
+        if action == "verify":
+            require(html.count(block) == 1 and 'data-sck-provider-link=' not in html)
+            continue
+        require(action == "render" and html.count(neutral) == 1)
+        html, removed = provider.subn("", html)
+        require(removed == (0 if name == "auth/embed.html" else 1) and 'data-sck-provider-link=' not in html)
+        rendered.append((file, html.replace(neutral, block)))
+    for file, html in rendered:
+        file.write_bytes(html.encode("utf-8"))
+else:
+    require(False)
+PYWEB
+}
+
 trust=()
 if [[ "$tls_mode" == internal ]]; then
   ca="$state/caddy-data/caddy/pki/authorities/local/root.crt"
@@ -86,5 +153,9 @@ wait_healthy() {
     sleep 2
   done
   compose_images_match || return 1
-  https "https://$app_domain/" 2>/dev/null | cmp -s "$state/web/index.html" -
+  https "https://$app_domain/" 2>/dev/null | cmp -s "$state/web/index.html" - || return 1
+  if [[ "${web_release_format:-1}" == 2 ]]; then
+    https "https://$app_domain/claims/check/check" 2>/dev/null | cmp -s "$state/web/claims-start.html" - || return 1
+    https "https://$app_domain/auth/embed" 2>/dev/null | cmp -s "$state/web/auth/embed.html" - || return 1
+  fi
 }

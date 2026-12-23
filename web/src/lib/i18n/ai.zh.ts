@@ -69,6 +69,7 @@ export const aiZh = {
   sendFeedback: "发送意见",
   send: "发送",
   feedbackError: "提交失败，请稍后重试。",
+  feedbackUnavailable: "此部署未开启产品反馈。",
   reportFilename: "研究报告导出",
   reportVisible: "报告可见",
   noDatabase: "尚未连接数据库，请刷新页面后重试。",
