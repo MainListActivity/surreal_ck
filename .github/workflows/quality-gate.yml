@@ -177,11 +177,7 @@ jobs:
         with:
           python-version: "3.10"
 
-      - name: Extract fork binary for pinned production release
-        # 在途写边界实证必须用生产同版本 fork；提取脚本以 .env.example receipt digest
-        # 为版本来源，并钉死镜像资产 sha256、解压二进制 sha256 和 version。
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Extract verified production fork binary
         run: scripts/ci/extract-production-fork.sh /tmp/surreal-fork
 
       - name: Cache pinned PD/TiKV binaries
@@ -219,6 +215,8 @@ jobs:
           PD_BINARY: /tmp/pd-server
           TIKV_BINARY: /tmp/tikv-server
         run: |
+          python3 -B scripts/ci/production-fork.test.py -v
+          python3 -B scripts/ci/fork-exit-evidence.test.py -v
           python3 scripts/deploy/render-surrealdb-dropin.test.py
           python3 scripts/deploy/surrealdb-bg-configure.test.py
           python3 scripts/deploy/surrealdb-upgrade.test.py
@@ -491,32 +489,7 @@ jobs:
           pnpm install --frozen-lockfile
 
       - name: Install company SurrealDB fork for integration tests
-        run: |
-          set -euo pipefail
-          # 正式发行 CLI（sck-4.0.1-native-quota.1，提交 eab8473e，与生产镜像同一提交）；
-          # 仅用于测试，生产镜像仍须来自晋升回执。
-          release="sck-4.0.1-native-quota.1"
-          archive="$RUNNER_TEMP/surreal-native-quota.linux-amd64.tgz"
-          curl --fail --location --silent --show-error \
-            "https://github.com/MainListActivity/surrealdb/releases/download/${release}/surreal-native-quota.linux-amd64.tgz" \
-            --output "$archive"
-          curl --fail --location --silent --show-error \
-            "https://github.com/MainListActivity/surrealdb/releases/download/${release}/surreal-native-quota.linux-amd64.txt" \
-            --output "$archive.txt"
-          test "$(awk 'NR == 1 {print $1}' "$archive.txt")" = "44027466ac7ea219967b52827161d9cbafd042e30d7d7587f147cccedbe74a5f"
-          echo "44027466ac7ea219967b52827161d9cbafd042e30d7d7587f147cccedbe74a5f  $archive" | sha256sum --check
-          mkdir -p "$RUNNER_TEMP/surreal-cli"
-          tar -xzf "$archive" -C "$RUNNER_TEMP/surreal-cli"
-          binary="$(find "$RUNNER_TEMP/surreal-cli" -type f -name surreal -print -quit)"
-          test -n "$binary"
-          chmod +x "$binary"
-          "$binary" version
-          echo "SURREAL_BINARY=$binary" >> "$GITHUB_ENV"
-          # 让 test-kit / test-subjects 的集成用例在 CI 真正执行（开关见
-          # RUN_LOCAL_SURREALDB_TEST_SUBJECT_TESTS 门，否则全部 skip）。
-          echo "RUN_LOCAL_SURREALDB_TEST_SUBJECT_TESTS=1" >> "$GITHUB_ENV"
-          # 执行债权台账检索和追问的真实数据库回归。
-          echo "RUN_LOCAL_SURREALDB_ROW_ANALYSIS_TOOLS_TESTS=1" >> "$GITHUB_ENV"
+        uses: ./.github/actions/setup-fork
 
       - name: Verify previous checkout backend against installed migration 102
         run: |
@@ -661,16 +634,10 @@ jobs:
           key: pd-tikv-v8.5.0-linux-amd64-v1
 
       - name: TiKV+drain 开通与 WSS 到期回归（排水配置与生产一致）
-        env:
-          GH_TOKEN: ${{ github.token }}
-        # 生产 fork 自 2026-12-05 开启 SURREAL_QUOTA_WRITE_FENCE_DRAIN=true（TiKV 后端）：
-        # 该模式下 fork 拒绝写事务内的配额策略变更，rocksdb/memory 引擎有意豁免该检查，
-        # 因此只有 TiKV 后端的集成测试能守住这条生产约束。fork 二进制提取自生产镜像
-        # receipt（与 checks 作业同源）；drain 取值在夹具脚本内与 render-surrealdb-dropin
-        # 的生产默认同源读取，配置漂移在结构上不可能发生。
+        # 与前半段共用已验的公司 fork，drain 仍与生产渲染器默认同源。
         run: |
           set -euo pipefail
-          scripts/ci/extract-production-fork.sh /tmp/surreal-fork-tikv
+          python3 -B scripts/ci/production-fork.py verify-binary "$SURREAL_BINARY"
           if [ "${{ steps.tikv-bin-cache.outputs.cache-hit }}" != "true" ]; then
             curl -sfL -o /tmp/pd.tgz "https://tiup-mirrors.pingcap.com/pd-v8.5.0-linux-amd64.tar.gz"
             echo "40069970172f0aa14e655a2d5af09aae79c0688fedc47abdae84d7fd9ec34903  /tmp/pd.tgz" | sha256sum -c -
@@ -683,7 +650,7 @@ jobs:
           echo "6cfbad02195273ff9953c170c2a476e49cde958f37712a6c38b012d9749a9aac  /tmp/pd-server" | sha256sum -c -
           echo "8db87da89a54baf8034e7dbbaca6dc0fca9ed1f2a3041e03eaabff402bebd38b  /tmp/tikv-server" | sha256sum -c -
           chmod +x scripts/ci/tikv-drain-fixture.sh
-          export PD_BINARY=/tmp/pd-server TIKV_BINARY=/tmp/tikv-server FORK_BINARY=/tmp/surreal-fork-tikv
+          export PD_BINARY=/tmp/pd-server TIKV_BINARY=/tmp/tikv-server FORK_BINARY="$SURREAL_BINARY"
           cd server
           # 两个文件各占独立夹具实例：system 迁移不可在同一 keyspace 重复应用。
           ../scripts/ci/tikv-drain-fixture.sh -- bash -euo pipefail -c '
@@ -700,7 +667,7 @@ jobs:
             bun test ./src/startup-deny-guests.integration.test.ts --preload ./test/setup-env.ts --timeout 300000
           # 启动期 db 退避等待门禁：先起 origin 后起 db 自愈 + 不兼容硬失败。
           # fork 单进程 rocksdb 后端（生产认证后端），不经 tikv 夹具。
-          env RUN_LOCAL_STARTUP_DB_WAIT_TESTS=1 FORK_BINARY=/tmp/surreal-fork-tikv \
+          env RUN_LOCAL_STARTUP_DB_WAIT_TESTS=1 \
             bun test ./src/startup-db-wait.integration.test.ts --preload ./test/setup-env.ts --timeout 300000
 
           node --test ../scripts/qa/wss-expiry.test.mjs
@@ -719,9 +686,9 @@ jobs:
         env:
           PD_BINARY: /tmp/pd-server
           TIKV_BINARY: /tmp/tikv-server
-          FORK_BINARY: /tmp/surreal-fork-tikv
         run: |
           set -euo pipefail
+          export FORK_BINARY="$SURREAL_BINARY"
           # 前一夹具已退出；本夹具独占 PD/TiKV/Surreal 进程与数据目录，失败也由 EXIT trap 清理。
           ../scripts/ci/tikv-drain-fixture.sh -- bash -euo pipefail -c '
             export PADDLE_EVENT_QUEUE_TIKV_NAMESPACE="paddle_queue_ci_$(openssl rand -hex 10)"
