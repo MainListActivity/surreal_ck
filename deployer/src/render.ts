@@ -1,3 +1,4 @@
+import { PRIVATE_CLAIMS_TURNSTILE_DIR } from "@surreal-ck/shared/public-entry";
 import type { SelfHostPlan, SelfHostRelease } from "./bundle";
 import { imageNames, sha256, type ImageName } from "./bundle";
 import type { IdentityHandoff } from "./identity";
@@ -8,6 +9,7 @@ import { quoteShell } from "./ssh";
 
 export const stateDir = "/var/lib/surreal-ck-byoc";
 const sfuKeyName = "sck-byoc-sfu";
+const customerTurnstileHostDir = "/etc/surreal-ck-byoc/turnstile";
 
 export type Deployment = Readonly<{
   orderId: string;
@@ -38,6 +40,7 @@ export function hostPrelude(d: Pick<Deployment, "orderId" | "plan" | "release" |
     expected_runtime: runtime,
     expected_arch: d.release.architecture,
     generate_hook_secret: d.identity.hookSecret ? "0" : "1",
+    ...(d.plan.claimsPortalTurnstile && { claims_turnstile_dir: customerTurnstileHostDir }),
   });
 }
 
@@ -74,6 +77,10 @@ function serverEnv(d: Deployment): string {
     INTERNAL_AI_ENDPOINT_PROBE_ENABLED: "0",
   };
   if (release.oidc.caPem) env.NODE_EXTRA_CA_CERTS = "/config/idp-ca.pem";
+  if (plan.claimsPortalTurnstile) {
+    env.SELF_HOST_CLAIMS_TURNSTILE = "on";
+    env.SELF_HOST_CLAIMS_TURNSTILE_HOSTNAME = release.appDomain;
+  }
   return Object.entries(env).map(([key, value]) => `${key}=${value}`).join("\n") + "\n";
 }
 
@@ -213,7 +220,8 @@ function compose(d: Deployment, runtime: ContainerRuntime): string {
       server: {
         ...image("server"), ...common, logging,
         env_file: ["./server.env", "./server-secrets.env"],
-        volumes: [volume("./config", "/config", true), volume("./evidence", "/evidence")],
+        volumes: [volume("./config", "/config", true), volume("./evidence", "/evidence"),
+          ...(d.plan.claimsPortalTurnstile ? [volume(customerTurnstileHostDir, PRIVATE_CLAIMS_TURNSTILE_DIR, true)] : [])],
         depends_on: { surrealdb: { condition: "service_healthy" } },
       },
       caddy: {

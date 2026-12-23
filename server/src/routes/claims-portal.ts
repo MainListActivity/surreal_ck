@@ -196,7 +196,9 @@ export function createClaimsPortalRoutes(
   // 公开入口的 traffic 中间件按 claims 限流，查询状态无需人机验证。
   routes.get("/api/claims-portal/:slug/:token/status", async (c) => {
     c.header("Cache-Control", "no-store");
-    return c.json(await service.getTokenBootstrapStatus({ slug: c.req.param("slug"), tokenPlaintext: c.req.param("token") }));
+    const status = await service.getTokenBootstrapStatus({ slug: c.req.param("slug"), tokenPlaintext: c.req.param("token") });
+    const siteKey = protection.privateClaimsTurnstileSiteKey;
+    return c.json(status.tokenStatus === "active" && siteKey ? { ...status, privateTurnstileSiteKey: siteKey } : status);
   });
 
   const denied = () => new HttpError(401, "claims-open-failed", OPEN_FAILURE_MESSAGE);

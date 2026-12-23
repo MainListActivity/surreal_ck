@@ -26,6 +26,8 @@ const planSchema = z.strictObject({
   publicIPv4: z.string().refine(value => isIP(value) === 4),
   region: z.enum(["global", "cn"]).default("global"),
   tls: z.enum(["public", "internal", "provided"]).default("public"),
+  // The plan never carries the sitekey or the secret; both are supplied on the customer's host.
+  claimsPortalTurnstile: z.boolean().optional(),
   archiveImages: z.array(z.enum(["server", "surrealdb", "caddy", "livekit", "turn"])).default([]),
   minimumFreeGiB: z.number().int().min(12).default(80),
   // 客户私有 DNS 下的域名解析，写入各容器 /etc/hosts。
@@ -159,6 +161,9 @@ export async function readBundle(
   const planDirectory = dirname(planFile);
   const directory = resolve(planDirectory, plan.bundleDirectory);
   const release = verifyRelease(await Bun.file(join(directory, "release.json")).json(), await Bun.file(releaseKeyFile).text());
+  if (plan.claimsPortalTurnstile && release.version !== 2) {
+    throw new DeliveryError("私有申报人机核验仅支持可配置的 v2 网页发布包。");
+  }
   if (binding && (plan.backup.destination.split(":")[1]?.split("/")[0] !== binding.bucket
     || (binding.domain && release.appDomain !== binding.domain) || release.architecture !== (binding.architecture ?? "amd64"))) {
     throw new DeliveryError("发布包的备份目标、域名或 CPU 架构与云开通计划不一致。");

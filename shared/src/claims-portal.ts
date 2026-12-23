@@ -92,6 +92,8 @@ export type ClaimPortalTokenStatus =
   | {
       ok: true;
       tokenStatus: "active";
+      /** Only present for an enabled, configured self-hosted claims portal. */
+      privateTurnstileSiteKey?: string;
       caseName: string | null;
       currencyCode?: string;
       acceptanceDate: string | null;

@@ -24,6 +24,7 @@ const preparationErrors: Record<string, string> = {
   "rpm-repositories": "无法安装 EL9 依赖，请核对系统软件源与 EPEL 9。",
   "podman-services": "无法启动或连接本机 Podman 和 firewalld 服务。",
   "compose-provider": "无法安装或运行已签名的 Compose RPM。",
+  "claims-turnstile": "私有申报人机核验文件未通过预检。请在 /etc/surreal-ck-byoc/turnstile 放置客户 sitekey、secret 两个仅 root 可读的常规文件；不能使用 Cloudflare 测试密钥。",
   "containerd-store": "主机现有 Docker 使用 containerd 镜像存储，无法按配置 digest 核验镜像。请客户确认后改用经典存储。",
 };
 

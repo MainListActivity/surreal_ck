@@ -23,7 +23,7 @@ export const EDGE_IP_HEADER = "x-surreal-ck-client-ip";
 export const PUBLIC_LIMIT_SECONDS = 60;
 
 /**
- * Cloudflare 官方 Turnstile 测试密钥（仅用于本地/CI，严禁进入生产）。
+ * Cloudflare 官方公开 Turnstile 测试 sitekey（仅用于本地/CI，严禁进入生产）。
  * 参考：https://developers.cloudflare.com/turnstile/troubleshooting/testing/
  */
 export const CLOUDFLARE_TURNSTILE_TEST_SITEKEYS = [
@@ -34,17 +34,9 @@ export const CLOUDFLARE_TURNSTILE_TEST_SITEKEYS = [
   "3x00000000000000000000FF",
 ] as const;
 
-export const CLOUDFLARE_TURNSTILE_TEST_SECRETS = [
-  "1x0000000000000000000000000000000AA",
-  "2x0000000000000000000000000000000AA",
-  "3x0000000000000000000000000000000AA",
-] as const;
+const CLOUDFLARE_TURNSTILE_TEST_KEY_SET = new Set<string>(CLOUDFLARE_TURNSTILE_TEST_SITEKEYS.map(value => value.toUpperCase()));
 
-const CLOUDFLARE_TURNSTILE_TEST_KEY_SET = new Set<string>([
-  ...CLOUDFLARE_TURNSTILE_TEST_SITEKEYS,
-  ...CLOUDFLARE_TURNSTILE_TEST_SECRETS,
-].map((value) => value.toUpperCase()));
-
+// 保留对官方 dummy secret 格式的拒绝规则；浏览器可导入的模块不保存这些值。
 const CLOUDFLARE_TURNSTILE_TEST_KEY_RE = /^[123]x0{18,}(?:AA|AB|BB|FF)$/iu;
 
 export function isCloudflareTurnstileTestKey(value: string | undefined): boolean {
@@ -53,6 +45,19 @@ export function isCloudflareTurnstileTestKey(value: string | undefined): boolean
   if (!trimmed) return false;
   return CLOUDFLARE_TURNSTILE_TEST_KEY_SET.has(trimmed.toUpperCase())
     || CLOUDFLARE_TURNSTILE_TEST_KEY_RE.test(trimmed);
+}
+
+/** 私有申报的客户文件只读挂载点；不接受可指向别的文件的环境变量。 */
+export const PRIVATE_CLAIMS_TURNSTILE_DIR = "/etc/sck/claims-turnstile";
+
+export function isPrivateClaimsTurnstileKey(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{16,256}$/u.test(value)
+    && !isCloudflareTurnstileTestKey(value);
+}
+
+export function isPrivateClaimsTurnstileSiteKey(value: unknown): value is string {
+  // Cloudflare's widget API limits its public identifier to 32 characters.
+  return isPrivateClaimsTurnstileKey(value) && value.length <= 32;
 }
 
 export function publicEntry(path: string) {

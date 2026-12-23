@@ -1,6 +1,11 @@
 import { memoryAttachmentQueries } from "../../test/claims-intent-memory";
 import { describe, expect, mock, spyOn, test } from "bun:test";
 import { Hono } from "hono";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
+import { env } from "../env";
 import type { MiddlewareHandler } from "hono";
 import type { AppBindings } from "../hono-types";
 import { createPublicProtection } from "../public-entry/protection";
@@ -868,4 +873,103 @@ test("门户公开入口在访问工作区前拒绝缺少 Turnstile 的核验与
   expect(wrongLink.status).toBe(401);
   expect(await wrongLink.json()).toEqual(error);
   expect(resolved).toBe(1);
+});
+
+test("私有申报开启后，只用客户文件和登记域验证会话、写入及重放", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "claims-turnstile-"));
+  const siteKey = "site-fixture".repeat(2);
+  const secret = "server-fixture".repeat(3);
+  try {
+    await writeFile(join(directory, "sitekey"), siteKey + "\n", { mode: 0o600 });
+    await writeFile(join(directory, "secret"), secret + "\n", { mode: 0o600 });
+    const results = [
+      { success: true, hostname: "unregistered.example", action: PUBLIC_ACTION.claims },
+      { success: true, hostname: "app.customer.example", action: PUBLIC_ACTION.claimsWrite },
+      { success: true, hostname: "app.customer.example" },
+      { success: true, hostname: "app.customer.example", action: PUBLIC_ACTION.claims },
+      { success: true, hostname: "app.customer.example", action: PUBLIC_ACTION.claims },
+      { success: true, hostname: "app.customer.example", action: PUBLIC_ACTION.claimsWrite },
+    ];
+    const siteverifyRequest = Object.assign(mock(async (url: unknown, init?: RequestInit) => {
+      expect(url).toBe("https://challenges.cloudflare.com/turnstile/v0/siteverify");
+      expect(init?.method).toBe("POST");
+      expect(init?.redirect).toBe("error");
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+      const form = init?.body as URLSearchParams;
+      expect([...form.keys()].sort()).toEqual(["response", "secret"]);
+      expect(form.get("secret") === secret).toBe(true);
+      return Response.json(results.shift());
+    }), { preconnect: fetch.preconnect });
+    const protectionOptions = {
+      enabled: true,
+      environment: { ...env, DEPLOYMENT_MODE: "self-host" as const, NODE_ENV: "production" as const,
+        SELF_HOST_CLAIMS_TURNSTILE: "on", SELF_HOST_CLAIMS_TURNSTILE_HOSTNAME: "app.customer.example",
+        TURNSTILE_SECRET: undefined, TURNSTILE_HOSTNAMES: undefined },
+      claimsTurnstileDirectory: directory,
+      siteverifyRequest,
+      source: () => "192.0.2.17",
+    };
+    const { app, service, store } = makeApp({ protection: createPublicProtection(protectionOptions) });
+    const link = await service.mintToken({ workspaceDb: "ws_case_a", slug: "case-a", rosterId: store.roster.id, createdBy: "test" });
+    const path = "/api/claims-portal/case-a/" + link.tokenPlaintext;
+    const status = await app.request(path + "/status");
+    expect(status.headers.get("Cache-Control")).toBe("no-store");
+    expect(status.headers.get("Referrer-Policy")).toBe("no-referrer");
+    const bootstrap = await status.json();
+    expect(bootstrap).toMatchObject({ tokenStatus: "active", privateTurnstileSiteKey: siteKey });
+    expect(JSON.stringify(bootstrap).includes(secret)).toBe(false);
+    expect(siteverifyRequest).not.toHaveBeenCalled();
+
+    const open = (turnstileToken: string) => app.request("https://unregistered.example" + path + "/session", {
+      method: "POST", headers: { "content-type": "application/json", "x-surreal-ck-public-host": "unregistered.example" },
+      body: JSON.stringify({ name: store.roster.name, identityCode: store.roster.identity_code, turnstileToken }),
+    });
+    for (const token of ["wrong-host", "wrong-action", "missing-action"]) expect((await open(token)).status).toBe(401);
+    expect(store.tokens[0]).toMatchObject({ opened_at: null, failure_count: 0 });
+    const auth = await portalAuthorization(await open("one-use"));
+    await service.registerAttachmentMetadata({ workspaceDb: "ws_case_a", rosterId: store.roster.id,
+      attachmentType: "contract", fileName: "fixture.txt", contentType: "text/plain", byteSize: 12, allowWithoutStorageConfig: true });
+    const beforeSubmit = structuredClone(store.submissions);
+    expect((await open("one-use")).status).toBe(401);
+    const submit = (turnstileToken: string) => app.request(path + "/submission/submit", {
+      method: "POST", headers: { authorization: auth, "content-type": "application/json", "x-turnstile-token": turnstileToken },
+      body: JSON.stringify({ claim_items: [{ title: "合成债权", nature: "ordinary", principal: 33 }] }),
+    });
+    expect((await submit("old-purpose")).status).toBe(401);
+    expect(store.submissions).toEqual(beforeSubmit);
+    const submission = await submit("right-purpose");
+    expect(submission.status).toBe(200);
+    expect(store.submissions).toMatchObject([{ status: "submitted" }]);
+    expect((await submit("right-purpose")).status).toBe(401);
+    expect(siteverifyRequest).toHaveBeenCalledTimes(6);
+  } finally {
+    await rm(directory, { force: true, recursive: true });
+  }
+});
+
+test("私有申报关闭时状态可读，现有核验和写入拒绝且不向 Cloudflare 请求", async () => {
+  const siteverifyRequest = Object.assign(mock(async () => Response.json({ success: true })), { preconnect: fetch.preconnect });
+  const protectionOptions = {
+    enabled: true,
+    environment: { ...env, DEPLOYMENT_MODE: "self-host" as const, NODE_ENV: "production" as const,
+      SELF_HOST_CLAIMS_TURNSTILE: undefined, SELF_HOST_CLAIMS_TURNSTILE_HOSTNAME: undefined },
+    siteverifyRequest,
+  };
+  const { app, service, store } = makeApp({ protection: createPublicProtection(protectionOptions) });
+  const link = await service.mintToken({ workspaceDb: "ws_case_a", slug: "case-a", rosterId: store.roster.id, createdBy: "test" });
+  const path = "/api/claims-portal/case-a/" + link.tokenPlaintext;
+  const status = await app.request(path + "/status");
+  expect(status.status).toBe(200);
+  const publicStatus = await status.json();
+  expect(publicStatus).toMatchObject({ tokenStatus: "active" });
+  expect(publicStatus).not.toHaveProperty("privateTurnstileSiteKey");
+  for (const [method, suffix] of [["POST", "/session"], ["POST", "/submission/submit"], ["POST", "/submission/supplement"],
+    ["POST", "/attachments"], ["POST", "/objections"], ["PUT", "/payout-account"]]) {
+    const response = await app.request(path + suffix, { method, headers: { "content-type": "application/json", "x-turnstile-token": "fixture" },
+      body: JSON.stringify({ name: store.roster.name, identityCode: store.roster.identity_code, turnstileToken: "fixture" }) });
+    expect(response.status).toBe(401);
+  }
+  expect(store.tokens[0]).toMatchObject({ opened_at: null, failure_count: 0 });
+  expect(store.submissions).toHaveLength(0);
+  expect(siteverifyRequest).not.toHaveBeenCalled();
 });

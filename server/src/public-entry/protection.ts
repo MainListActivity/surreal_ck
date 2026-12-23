@@ -2,7 +2,8 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import type { Context, MiddlewareHandler } from "hono";
 import { EDGE_IP_HEADER, isCloudflareTurnstileTestKey, PUBLIC_ACTION, PUBLIC_LIMIT_SECONDS, publicEntry, publicRateLimited } from "@surreal-ck/shared/public-entry";
-import { env } from "../env";
+import { env, type ServerEnv } from "../env";
+import { getPrivateClaimsTurnstileConfig } from "../claims-portal/config";
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
 
@@ -79,17 +80,31 @@ export function createPublicProtection(options: {
   source?: typeof publicClientIp;
   enabled?: boolean;
   now?: () => number;
+  environment?: ServerEnv;
+  siteverifyRequest?: typeof fetch;
+  claimsTurnstileDirectory?: string;
 } = {}) {
-  const enabled = options.enabled ?? (env.NODE_ENV === "production" || !!env.TURNSTILE_SECRET || !!env.TRIAL_REQUEST_ORIGIN);
-  const prodTestSecret = env.NODE_ENV === "production" && isCloudflareTurnstileTestKey(env.TURNSTILE_SECRET);
+  const source = options.environment ?? env;
+  const privateDeployment = source.DEPLOYMENT_MODE === "self-host";
+  const enabled = options.enabled ?? (privateDeployment || source.NODE_ENV === "production"
+    || !!source.TURNSTILE_SECRET || !!source.TRIAL_REQUEST_ORIGIN);
+  const prodTestSecret = source.NODE_ENV === "production" && isCloudflareTurnstileTestKey(source.TURNSTILE_SECRET);
   if (prodTestSecret) {
     console.error("[public-entry] Refusing Cloudflare Turnstile test secret in production");
   }
-  const verify = options.verify ?? createSiteverify(prodTestSecret ? undefined : env.TURNSTILE_SECRET,
-    (env.TURNSTILE_HOSTNAMES ?? "").split(",").map(host => host.trim()).filter(host =>
-      !!host && (env.NODE_ENV !== "production" || !["localhost", "127.0.0.1", "::1"].includes(host))));
+  const verify = options.verify ?? createSiteverify(prodTestSecret ? undefined : source.TURNSTILE_SECRET,
+    (source.TURNSTILE_HOSTNAMES ?? "").split(",").map(host => host.trim()).filter(host =>
+      !!host && (source.NODE_ENV !== "production" || !["localhost", "127.0.0.1", "::1"].includes(host))),
+    options.siteverifyRequest);
   const ip = options.source ?? publicClientIp;
   const now = options.now ?? Date.now;
+  const privateClaims = getPrivateClaimsTurnstileConfig(source, options.claimsTurnstileDirectory);
+  if (privateDeployment && source.SELF_HOST_CLAIMS_TURNSTILE === "on" && !privateClaims) {
+    console.warn("[public-entry] Private claims Turnstile configuration unavailable; protected requests will be rejected");
+  }
+  const verifyPrivateClaims = privateClaims && createSiteverify(
+    privateClaims.secret, [privateClaims.hostname], options.siteverifyRequest, now,
+  );
   const buckets = new Map<string, { end: number; count: number }>();
   let sweepAt = 0;
   function limit(key: string, max: number) {
@@ -125,10 +140,16 @@ export function createPublicProtection(options: {
     const meeting = action === PUBLIC_ACTION.roster || action === PUBLIC_ACTION.guest;
     const limited = limit(`verify:${action}:${hash(source)}`, meeting ? 40 : 12);
     if (limited) return limited;
-    if (!await verify(token, action, source)) throw denied();
+    const privateClaim = privateDeployment && (action === PUBLIC_ACTION.claims || action === PUBLIC_ACTION.claimsWrite);
+    // No hosted-key fallback and no remoteip forwarding for the private claims widget.
+    const verified = privateClaim ? await verifyPrivateClaims?.(token, action, "") : await verify(token, action, source);
+    if (!verified) throw denied();
     return limit(`verify:${action}:target:${hash(target)}`, action === PUBLIC_ACTION.trial ? 60 : 8);
   }
-  return { enabled, traffic, challenge };
+  return {
+    enabled, traffic, challenge,
+    ...(privateClaims && { privateClaimsTurnstileSiteKey: privateClaims.siteKey }),
+  };
 }
 
 // 创建一次，供源站全部公开入口共享请求预算与短期令牌去重。

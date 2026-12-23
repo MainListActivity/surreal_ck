@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parsePreflight, preflightScript } from "./preflight";
+import { hostScript } from "./host-ssh";
 
 test.each([
   { id: "rhel", version: "9.6", machine: "x86_64", arch: "amd64", kernel: "5.14.0-570.el9.x86_64" },
@@ -30,6 +31,68 @@ test.each([
     const report = parsePreflight(process.stdout.toString());
     if (scenario.refused) expect(report).toMatchObject({ status: "rejected", reason: expect.stringContaining(scenario.refused) });
     else expect(report).toEqual({ status: "ready", os: scenario.id, version: scenario.version, arch: scenario.arch });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("私有申报凭证预检不用网络、不输出文件内容；无效时不触碰安装标记", async () => {
+  const root = await mkdtemp("/tmp/sck-turnstile-preflight-");
+  const dir = join(root, "turnstile");
+  const marker = join(root, "bind-order-called");
+  const secret = "synthetic-marker".repeat(2);
+  const secretFile = join(dir, "secret");
+  try {
+    await mkdir(dir, { mode: 0o700 });
+    await writeFile(join(dir, "sitekey"), "fixture-site-fixture-site\n", { mode: 0o600 });
+    const shell = await hostScript("prepare-host.sh");
+    const run = (on: boolean) => {
+      const setup = [
+        "set -eu",
+        `state='${root}'; order_id=test; binding=test; generate_hook_secret=0`,
+        "detect_host_platform() { host_runtime=docker; }",
+        "host_architecture() { printf amd64; }",
+        "expected_runtime=docker; expected_arch=amd64",
+        // The test runs unprivileged. Substitute only stat's owner field, keeping the real file's mode/size/nlink.
+        "stat() { command stat \"$@\" | sed -E 's/^[0-9]+([ :])/0\\1/'; }",
+        `bind_order() { touch '${marker}'; exit 42; }`,
+        on ? `claims_turnstile_dir='${dir}'` : "",
+      ].join("\n");
+      const child = Bun.spawnSync(["bash", "--noprofile", "--norc", "-s"], { stdin: Buffer.from(setup + "\n" + shell) });
+      expect(child.stdout.toString().includes(secret)).toBe(false);
+      expect(child.stderr.toString().includes(secret)).toBe(false);
+      return child;
+    };
+    const reject = async () => {
+      const child = run(true);
+      expect(child.exitCode).toBe(0);
+      expect(child.stdout.toString()).toBe("SCK_HOST_V1 reject claims-turnstile\n");
+      expect(await Bun.file(marker).exists()).toBe(false);
+    };
+    await reject();
+    // Cloudflare 官方公开 dummy 只用于此预检单测，不来自浏览器可导入模块。
+    const dummySecrets = [
+      "1x0000000000000000000000000000000AA",
+      "2x0000000000000000000000000000000AA",
+      "3x0000000000000000000000000000000AA",
+    ];
+    for (const value of [...dummySecrets, secret + "\n\n", "a".repeat(258), "not a key"]) {
+      await writeFile(secretFile, value, { mode: 0o600 });
+      await reject();
+    }
+    await writeFile(secretFile, "fixture-site-fixture-site");
+    await reject();
+    await writeFile(secretFile, secret + "\n");
+    await chmod(secretFile, 0o644);
+    await reject();
+    await chmod(secretFile, 0o600);
+    expect(run(true).exitCode).toBe(42);
+    expect(await Bun.file(marker).exists()).toBe(true);
+    await rm(marker);
+    await rm(secretFile);
+    await symlink(join(dir, "sitekey"), secretFile);
+    await reject();
+    expect(run(false).exitCode).toBe(42);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

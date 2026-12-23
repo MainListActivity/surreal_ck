@@ -1,7 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { Hono } from "hono";
 import {
-  CLOUDFLARE_TURNSTILE_TEST_SECRETS,
   CSP_REPORT_PATH,
   MEETING_GUEST_MAX_BYTES,
   PUBLIC_ACTION,
@@ -10,7 +9,8 @@ import {
   TRIAL_PATH,
 } from "@surreal-ck/shared/public-entry";
 import edge from "../../../cloudflare/edge-proxy";
-import { overrideEnv } from "../env";
+import { TURNSTILE_TEST_SECRETS } from "../config/check-release-env";
+import { env } from "../env";
 import { HttpError } from "../http-error";
 import { handleError } from "../middleware/error";
 import { createTrialRequestRoutes, trialRequestCors } from "../routes/trial-request";
@@ -312,24 +312,24 @@ test("试用申请仅在通过校验后转发，联系人放入联系字段", as
   expect((await submit({ ...english, scenes: ["Anything else"], requestKey: crypto.randomUUID() })).status).toBe(400);
 });
 
-test("生产运行期拒绝 Cloudflare Turnstile 官方测试密钥（fail-closed）", async () => {
+test("生产运行期拒绝全部官方 Turnstile 测试 secret，且不请求 Cloudflare", async () => {
   const errSpy = mock(() => {});
   const originalError = console.error;
+  const siteverifyRequest = Object.assign(mock(async () => Response.json({ success: true })), { preconnect: fetch.preconnect });
   console.error = errSpy;
-  overrideEnv({
-    NODE_ENV: "production",
-    TURNSTILE_SECRET: CLOUDFLARE_TURNSTILE_TEST_SECRETS[0],
-    TURNSTILE_HOSTNAMES: "app.example",
-  });
   try {
-    const protection = createPublicProtection({ source: () => "192.0.2.1" });
-    const app = new Hono().onError(handleError).post("/verify", async (c) =>
-      await protection.challenge(c, PUBLIC_ACTION.claims, "target", "XXXX.DUMMY.TOKEN.test",
-        () => new HttpError(401, "denied", "denied")) ?? c.json({ ok: true }));
-    expect((await app.request("/verify", { method: "POST" })).status).toBe(401);
-    expect(errSpy).toHaveBeenCalled();
+    for (const secret of TURNSTILE_TEST_SECRETS) {
+      const protection = createPublicProtection({ source: () => "192.0.2.1", siteverifyRequest, environment: {
+        ...env, DEPLOYMENT_MODE: "saas", NODE_ENV: "production", TURNSTILE_SECRET: secret, TURNSTILE_HOSTNAMES: "app.example",
+      } });
+      const app = new Hono().onError(handleError).post("/verify", async (c) =>
+        await protection.challenge(c, PUBLIC_ACTION.claims, "target", "XXXX.DUMMY.TOKEN.test",
+          () => new HttpError(401, "denied", "denied")) ?? c.json({ ok: true }));
+      expect((await app.request("/verify", { method: "POST" })).status).toBe(401);
+    }
+    expect(errSpy).toHaveBeenCalledTimes(TURNSTILE_TEST_SECRETS.length);
+    expect(siteverifyRequest).not.toHaveBeenCalled();
   } finally {
     console.error = originalError;
-    overrideEnv({ NODE_ENV: "test", TURNSTILE_SECRET: undefined, TURNSTILE_HOSTNAMES: undefined });
   }
 });

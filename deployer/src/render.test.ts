@@ -134,3 +134,33 @@ test("客户自备证书只配置 Caddy 只读宿主挂载，不复制证书或�
     expect(p).not.toMatch(/put_file '[^']*(?:fullchain|privkey)\.pem'/u);
   }
 });
+
+test("私有申报人机核验须显式开启；固定域名和只读挂载只送后端，钥匙不进入渲染与备份", async () => {
+  const release = { ...deployment.release, version: 2 as const };
+  const runtimeScript = await hostScript("container-runtime.sh");
+  const read = (prelude: string, name: string) => {
+    const line = prelude.split("\n").find(text => text.startsWith(`  put_file '${name}' '`));
+    return Buffer.from(line?.split("'")[3] ?? "", "base64").toString();
+  };
+  const off = installPrelude({ ...deployment, release }, "docker", runtimeScript);
+  expect(off).not.toContain("turnstile");
+  expect(read(off, "server.env")).not.toContain("TURNSTILE");
+  for (const runtime of ["docker", "podman"] as const) {
+    const enabledPlan = { ...deployment.plan, claimsPortalTurnstile: true };
+    const enabled = { ...deployment, plan: enabledPlan, release };
+    const prelude = installPrelude(enabled, runtime, runtimeScript);
+    const serverEnv = read(prelude, "server.env");
+    expect(serverEnv).toContain("SELF_HOST_CLAIMS_TURNSTILE=on\n");
+    expect(serverEnv).toContain("SELF_HOST_CLAIMS_TURNSTILE_HOSTNAME=app.example\n");
+    expect(serverEnv).not.toMatch(/(?:SECRET|SITEKEY).*=/u);
+    const compose = JSON.parse(read(prelude, "compose.json"));
+    const suffix = runtime === "podman" ? ":ro,Z" : ":ro";
+    expect(compose.services.server.volumes).toContain("/etc/surreal-ck-byoc/turnstile:/etc/sck/claims-turnstile" + suffix);
+    for (const name of ["surrealdb", "caddy", "livekit", "turn"]) {
+      expect(JSON.stringify(compose.services[name])).not.toContain("turnstile");
+    }
+    expect(read(prelude, "Caddyfile")).not.toContain("challenges.cloudflare.com");
+    expect(read(prelude, "backup.sh")).not.toContain("/etc/surreal-ck-byoc/turnstile");
+    expect(hostPrelude(enabled, runtime)).toContain("claims_turnstile_dir='/etc/surreal-ck-byoc/turnstile'");
+  }
+});

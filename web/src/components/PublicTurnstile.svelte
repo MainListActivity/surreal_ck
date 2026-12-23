@@ -10,16 +10,20 @@
     action,
     copy,
     language,
+    siteKey,
     token = $bindable(""),
     reset = $bindable<() => void>(() => {}),
   }: {
     action: string;
     copy?: { error?: string; retry: string; unavailable: string };
     language?: Locale;
+    /** undefined: hosted-default; null: explicitly unavailable. */
+    siteKey?: string | null;
     token?: string;
     reset?: () => void;
   } = $props();
-  const sitekey = getWebRuntimeConfig()?.turnstileSiteKey?.trim();
+  const defaultSiteKey = getWebRuntimeConfig()?.turnstileSiteKey?.trim();
+  const sitekey = $derived(siteKey === undefined ? defaultSiteKey : siteKey);
   let container = $state<HTMLDivElement>();
   let error = $state("");
   let handle: TurnstileHandle | undefined;
