@@ -19,6 +19,7 @@ export async function writeMigrationCheckpoint(db: CheckpointClient, options: Ch
   if (system ? database !== "_system" : !/^[a-z][a-z0-9_]*$/u.test(database)) {
     throw new Error("Invalid migration checkpoint database");
   }
+  if (!Number.isSafeInteger(version) || version <= 0) throw new Error("Invalid migration checkpoint version");
 
   // FOR UPDATE fences the exact lease key at commit on TiKV. A normal snapshot
   // read alone wouldn't notice a lease replacement between the read and commit.
@@ -28,7 +29,7 @@ export async function writeMigrationCheckpoint(db: CheckpointClient, options: Ch
     LET $lease = SELECT * FROM ONLY _system_startup_lease:current FOR UPDATE;
     ${system ? "" : `USE DB ${database};`}
     IF $lease = NONE OR $lease.owner != $lease_owner {
-      THROW "Startup migration lease was lost";
+      THROW "${label} checkpoint was refused for version ${version}: Startup migration lease was lost";
     };
   `;
 
