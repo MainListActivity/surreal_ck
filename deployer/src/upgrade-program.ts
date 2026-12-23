@@ -48,13 +48,13 @@ export async function upgradeProgram(input: {
 }): Promise<string> {
   const { lease, target: { release, metadata }, plan, license } = input;
   const imageIds = Object.fromEntries(imageNames.map(name => [name, release.images[name].configDigest]));
-  const targetCaddy = release.version === 2 ? selfHostCaddyfile(release, plan.tls) : undefined;
+  const v2Caddy = selfHostCaddyfile({ ...release, version: 2 }, plan.tls);
   const variables = shellVars({
     ...privateWebRuntimeVariables(release),
-    ...(targetCaddy ? {
+    web_caddy_target_digest: sha256(v2Caddy),
+    ...(release.version === 2 ? {
       web_caddy_legacy_digest: sha256(selfHostCaddyfile({ ...release, version: 1 }, plan.tls)),
-      web_caddy_target_digest: sha256(targetCaddy),
-      web_caddy_target: Buffer.from(targetCaddy).toString("base64"),
+      web_caddy_target: Buffer.from(v2Caddy).toString("base64"),
     } : {}),
     binding: deploymentBinding({ orderId: lease.orderId, plan: { licenseId: license.id }, release }),
     order_id: lease.orderId, license_id: license.id, architecture: release.architecture,

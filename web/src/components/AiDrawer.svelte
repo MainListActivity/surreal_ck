@@ -442,7 +442,7 @@
     if (!next.trim() || feedbackSending || drawerState.sending) return;
     if (feedbackMode || (composerMode === "chat" && isExplicitProductFeedback(next))) {
       if (!feedbackEnabled) {
-        feedbackError = $aiCatalog.language === "zh" ? "此部署未开启产品反馈。" : "Product feedback is unavailable in this deployment.";
+        feedbackError = copy.feedbackUnavailable;
         return;
       }
       feedbackSending = true;

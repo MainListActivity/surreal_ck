@@ -36,11 +36,16 @@ rollback_images() {
   for name in compose.json image-ids.json config/license.json config/license-key.pem; do
     cp -- "$previous/$name" "$state/$name.tmp" && mv -T "$state/$name.tmp" "$state/$name" || return 1
   done
-  local web_release_format=1
+  local web_release_format="$current_web_format"
   if [[ -f "$previous/Caddyfile" ]]; then
     install -m 0644 "$previous/Caddyfile" "$state/Caddyfile.tmp" || return 1
     mv -T "$state/Caddyfile.tmp" "$state/Caddyfile" || return 1
-    if check_file "$state/Caddyfile" "$web_caddy_target_digest"; then web_release_format=2; fi
+  fi
+  if [[ -f "$previous/web-runtime-format" ]]; then
+    install -m 0600 "$previous/web-runtime-format" "$state/web-runtime-format.tmp" || return 1
+    mv -T "$state/web-runtime-format.tmp" "$state/web-runtime-format" || return 1
+  else
+    rm -f -- "$state/web-runtime-format" || return 1
   fi
   compose_up --force-recreate </dev/null >/dev/null 2>&1 || return 1
   upgrade_health
@@ -65,7 +70,8 @@ finish_upgrade() {
       if [[ "$migration" == none ]]; then reason=rollback_failed; fi
     fi
   elif [[ "$status" != upgraded && "$stopping" == true ]]; then
-    if ! within_window || ! compose start surrealdb server </dev/null >/dev/null 2>&1 || ! upgrade_health; then
+    if ! within_window || ! compose start surrealdb server </dev/null >/dev/null 2>&1 ||
+      ! web_release_format="$current_web_format" upgrade_health; then
       status=manual_confirmation
     fi
   fi
@@ -137,6 +143,8 @@ while read -r name image; do
   check_image "$image_namespace/$name:${image#sha256:}" "$image" || exit 1
 done < <(jq -r 'to_entries[] | [.key,.value] | @tsv' <<< "$old_images")
 
+reason=release_invalid
+check_web_format_transition
 reason=image_mismatch
 stage_bundle_images
 check_file "$artifact_dir/web.tar.gz" "$web_digest"
@@ -153,6 +161,9 @@ if [[ "${web_release_format:-1}" == 2 ]]; then
 fi
 cp -t "$previous" -- "$state/compose.json" "$state/image-ids.json"
 cp -t "$previous/config" -- "$state/config/license.json" "$state/config/license-key.pem"
+if [[ -f "$state/web-runtime-format" ]]; then
+  cp -p -- "$state/web-runtime-format" "$previous/web-runtime-format"
+fi
 
 reason=backup_unavailable
 exec 7>"$state/backup.lock"
@@ -168,7 +179,7 @@ compose stop server surrealdb </dev/null >/dev/null 2>&1
 rocks_manifest=$(cat "$state/rocksdb/CURRENT")
 [[ "$rocks_manifest" =~ ^MANIFEST-[0-9]+$ && -s "$state/rocksdb/$rocks_manifest" ]]
 snapshot=(rocksdb config Caddyfile compose.json server.env livekit.yaml turnserver.conf image-ids.json evidence web)
-for metadata in release-sequence container-runtime container-runtime.sh surrealdb-trust.pem; do
+for metadata in release-sequence web-runtime-format container-runtime container-runtime.sh surrealdb-trust.pem; do
   if [[ -f "$state/$metadata" ]]; then snapshot+=("$metadata"); fi
 done
 bounded tar -C "$state" -cf "$work/snapshot.tar" "${snapshot[@]}"
@@ -219,6 +230,9 @@ until [[ -f "$probe/verified" && "$(cat "$probe/verified")" == "$upgrade_id" ]];
 done
 if [[ -n "${target_sequence:-}" ]]; then
   printf '%s\n' "$target_sequence" > "$state/release-sequence.tmp"
+fi
+record_v2_web_format
+if [[ -n "${target_sequence:-}" ]]; then
   mv -T "$state/release-sequence.tmp" "$state/release-sequence"
 fi
 status=upgraded reason=""

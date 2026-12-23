@@ -121,7 +121,7 @@ function csp(html: string, side: Side) {
 
 async function open(browser: Browser, side: Side, { authenticated = false, invalid = false, javascript = true } = {}) {
   const f = fixture(side);
-  const server = { legacy: false, blocked: [] as string[], requests: [] as string[], sockets: [] as string[], pages: [] as string[] };
+  const server = { legacy: false, blocked: [] as string[], requests: [] as string[], writes: [] as string[], sockets: [] as string[], pages: [] as string[] };
   const context = await browser.newContext({ locale: "en-US", serviceWorkers: "block", javaScriptEnabled: javascript });
   await context.addInitScript(({ access, exp, app }) => {
     if (access && location.origin === app) {
@@ -145,6 +145,7 @@ async function open(browser: Browser, side: Side, { authenticated = false, inval
     if (url.pathname.startsWith("/api/")) {
       server.requests.push(url.href);
       const path = url.pathname;
+      if (route.request().method() === "POST") server.writes.push(path);
       const ticket = { accessToken: token(side), expiresIn: 3600 };
       if (path.startsWith("/api/rum")) return route.fulfill({ status: 204 });
       if (path === "/api/health") return route.fulfill({ json: { status: "ok", surrealdb: "up" } });
@@ -245,8 +246,24 @@ for (const side of sides) {
       await page.goto(f.app + "/w/fixture/home");
       await expect(page.locator(".home").first()).toBeVisible();
       await expect.poll(() => new Set(server.sockets)).toEqual(new Set([f.app.replace(/^https:/u, "wss:") + "/rpc?live_event_ids=1"]));
-      await expect(page.getByRole("button", { name: "Jiji Support" })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: /Jiji Support|吉吉客服/u })).toHaveCount(0);
       await expect(page.locator('a[href*="maplayer.top"]')).toHaveCount(0);
+      await expect(page.locator('link[rel="preconnect"], link[rel="dns-prefetch"]')).toHaveCount(0);
+      // Observe settled startup for one second in addition to real UI interactions below.
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      expect(server.blocked).toEqual([]);
+
+      await page.locator(".ai-launcher").click();
+      const drawer = page.locator("aside.ai-drawer");
+      await expect(drawer).toBeVisible();
+      await expect(drawer.getByRole("button", { name: /^(Feedback|提意见)$/u })).toHaveCount(0);
+      const feedback = drawer.locator("textarea");
+      const writesBefore = [...server.writes];
+      await feedback.fill("产品建议：这是隔离测试");
+      await feedback.press("Enter");
+      await expect(drawer.getByRole("alert")).toContainText(/Product feedback is unavailable in this deployment|此部署未开启产品反馈/u);
+      expect(server.writes).toEqual(writesBefore);
+
       await page.goto(f.app + "/discover");
       const question = page.locator("form.ask textarea");
       await question.fill("Synthetic research question");

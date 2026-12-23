@@ -70,6 +70,31 @@ PY
   [[ -f "$1/index.html" ]]
 }
 
+# The offer supplies a signed target format, not the source's Web format. Use
+# installer-owned state (or the known generated v2 Caddyfile), never page HTML.
+check_web_format_transition() {
+  current_web_format=1
+  local marker="$state/web-runtime-format"
+  if [[ -e "$marker" || -L "$marker" ]]; then
+    [[ -f "$marker" && ! -L "$marker" && "$(cat "$marker")" == 2 ]] || return 1
+    current_web_format=2
+  elif [[ -n "${web_caddy_target_digest:-}" && -f "$state/Caddyfile" ]] &&
+    check_file "$state/Caddyfile" "$web_caddy_target_digest"; then
+    current_web_format=2
+  fi
+  [[ "$current_web_format" != 2 || "${web_release_format:-1}" == 2 ]]
+}
+
+record_v2_web_format() {
+  [[ "${web_release_format:-1}" == 2 ]] || return 0
+  local marker
+  marker=$(mktemp "$state/.web-runtime-format.XXXXXX") || return 1
+  if ! printf '2\n' > "$marker" || ! mv -T "$marker" "$state/web-runtime-format"; then
+    rm -f -- "$marker"
+    return 1
+  fi
+}
+
 # The signed archive is verified by the caller. Only its extracted stage is personalized.
 prepare_web_documents() {
   python3 - "$1" "${web_release_format:-1}" "${web_runtime_block:-}" "${2:-render}" <<'PYWEB' || return 1
