@@ -183,10 +183,16 @@ integrationTest("两个独立 origin 并发启动：租约排他执行迁移，�
 
   let appliedByA: number[] = [];
   let migrateCallsByB = 0;
+  let releaseWorker!: () => void;
+  const pending = new Promise<void>((resolve) => { releaseWorker = resolve; });
+  // A 拿到租约后先停住，等 B 进入等待轮询，再执行迁移——避免 A 先跑完释放租约后 B 又变成执行者。
   const runA = withStartupMigrationLease(
     originA,
-    async () => {
-      appliedByA = (await ensureSystemSchema(originA, { namespace })).appliedVersions;
+    async (lease) => {
+      await pending;
+      appliedByA = (await ensureSystemSchema(originA, {
+        namespace, leaseOwner: lease.owner,
+      })).appliedVersions;
     },
     async () => { await ensureSystemSchema(originA, { namespace, readinessOnly: true }); },
   );
@@ -197,6 +203,12 @@ integrationTest("两个独立 origin 并发启动：租约排他执行迁移，�
       await ensureSystemSchema(originB, { namespace });
     },
     async () => { await ensureSystemSchema(originB, { namespace, readinessOnly: true }); },
+    {
+      wait: async () => {
+        releaseWorker();
+        await Bun.sleep(50);
+      },
+    },
   );
 
   await Promise.all([runA, runB]);
