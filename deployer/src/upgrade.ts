@@ -118,7 +118,7 @@ async function applyUpgrade(options: Options, lease: UpgradeLease, order: Order,
     || JSON.stringify(publicUpgradeRelease(target.metadata)) !== JSON.stringify(lease.offer.release)) return invalid("release_invalid");
 
   const license = await (async () => {
-    const issued = await options.licenseIssuer.issue(lease.orderId);
+    const issued = await options.licenseIssuer.issue(lease.orderId, target.release.installationId);
     const text = await Bun.file(issued.licenseFile).text();
     const payload = verifySelfHostedLicense(JSON.parse(text), target.release.licensePublicKey, issued.licenseId);
     return { text, payload };

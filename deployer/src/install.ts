@@ -1,8 +1,8 @@
 import { dirname, join } from "node:path";
 import { atomicFile } from "./atomic-file";
-import { readBundle, type CloudBundleBinding } from "./bundle";
+import { readBundle, type CloudBundleBinding, type SelfHostRelease } from "./bundle";
 import { hostScript as script, rootShell, stageArtifacts } from "./host-ssh";
-import type { IdentityProvisioningAdapter } from "./identity";
+import type { IdentityProvisioningAdapter, IdentityProvisioningInput } from "./identity";
 import type { LicenseIssuer } from "./license";
 import type { Order } from "./order";
 import { parsePreflight, preflightScript, runtimeFor } from "./preflight";
@@ -21,6 +21,7 @@ type Progress = { steps: Record<string, string> };
 const preparationErrors: Record<string, string> = {
   os: "主机发行版或版本不在支持范围内。",
   platform: "主机架构或容器运行时与预检、现有安装不一致。",
+  "installation-addresses": "本次安装的应用或登录地址与现有安装不一致。当前版本不支持换域名。",
   "rpm-repositories": "无法安装 EL9 依赖，请核对系统软件源与 EPEL 9。",
   "podman-services": "无法启动或连接本机 Podman 和 firewalld 服务。",
   "compose-provider": "无法安装或运行已签名的 Compose RPM。",
@@ -40,8 +41,14 @@ export async function deliver(input: {
   cloud?: CloudBundleBinding;
 }, execute?: typeof executeSsh): Promise<DeliveryReport> {
   const { order, orderId, audit, signal } = input;
+  const identityInput = (release: SelfHostRelease): IdentityProvisioningInput => ({
+    orderId, appDomain: release.appDomain, ...release.oidc,
+    ...(release.installationId !== undefined ? { installationId: release.installationId } : {}),
+  });
+  const checkInstallation = input.identity.checkInstallation?.bind(input.identity);
   const bundle = await readBundle(input.planFile, input.releaseKeyFile, orderId, {
     cloud: input.cloud, licenseIssuer: input.licenseIssuer,
+    checkInstallation: checkInstallation && (release => checkInstallation(identityInput(release))),
   });
   const { plan, release } = bundle;
   const orderDir = dirname(order.revokedPath);
@@ -59,7 +66,7 @@ export async function deliver(input: {
   const runtime = runtimeFor(preflight.os);
   await checkpoint("preflight");
 
-  const identity = await input.identity.resolve({ orderId, appDomain: release.appDomain, ...release.oidc });
+  const identity = await input.identity.resolve(identityInput(release));
   if (!identity.hookSecret && !input.identity.bindHook) throw new DeliveryError("IdP 适配器既未提供 hook secret，也不支持绑定主机生成的 hook secret。");
   const d: Deployment = { orderId, plan, release, license: bundle.license, backup: bundle.backup, identity };
 
