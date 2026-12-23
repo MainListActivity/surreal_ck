@@ -4,7 +4,7 @@ import {
 } from "@surreal-ck/shared/delivery-upgrade";
 import { imageNames, sha256, type UpgradePlan, type verifyUpgradeRelease } from "./bundle";
 import { hostScript } from "./host-ssh";
-import { deploymentBinding, selfHostCaddyfile, shellVars, stageBundleImages } from "./render";
+import { customerTlsHostDir, deploymentBinding, selfHostCaddyfile, shellVars, stageBundleImages } from "./render";
 import { privateWebRuntimeVariables } from "./web-runtime-config";
 
 export type UpgradeTarget = ReturnType<typeof verifyUpgradeRelease>;
@@ -61,7 +61,7 @@ export async function upgradeProgram(input: {
     app_domain: release.appDomain, signal_domain: release.signalDomain, oidc_issuer: release.oidc.issuer,
     oidc_client: release.oidc.clientId, oidc_audience: release.oidc.audience,
     oidc_ca_digest: release.oidc.caPem ? sha256(release.oidc.caPem) : "", backup_destination: plan.backupDestination,
-    tls_mode: plan.tls, web_digest: release.webDigest, migration: metadata.migration,
+    tls_mode: plan.tls, tls_provided_dir: customerTlsHostDir, web_digest: release.webDigest, migration: metadata.migration,
     source_server: metadata.from.server, source_surrealdb: metadata.from.surrealdb, target_images: JSON.stringify(imageIds),
     target_sequence: release.pull ? String(release.pull.sequence) : "",
     baseline_sequence: String(input.baselineSequence ?? 0),
@@ -77,6 +77,6 @@ export async function upgradeProgram(input: {
     await hostScript("host-common.sh"), variables, await upgradeWindowPrelude(lease),
     await hostScript("platform.sh"), await hostScript("container-runtime.sh"),
     stageBundleImages(release, plan.archiveImages), `write_target_release() {\n${writes.join("\n")}\n}`,
-    await hostScript("stack-common.sh"), await hostScript("upgrade-stack.sh"),
+    await hostScript("customer-tls.sh"), await hostScript("stack-common.sh"), await hostScript("upgrade-stack.sh"),
   ].join("\n");
 }

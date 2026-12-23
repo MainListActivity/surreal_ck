@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, symlink, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pullUpgradeInputs } from "../acceptance/pull-upgrade-inputs";
 import { imageNames, sha256 } from "./bundle";
@@ -15,7 +15,7 @@ const oldImages = Object.fromEntries(imageNames.map(name => [name, sha256(name)]
 const newServer = sha256("new server image");
 const targetImages = { ...oldImages, server: newServer };
 
-async function hostScenario(migration: "none" | "schema" | "data-format", fault: "health" | "backup" | "digest" | "none", pull = false, podman = false, webMode?: "neutral" | "custom-caddy" | "legacy-after-neutral" | "legacy-after-neutral-canonical" | "neutral-after-neutral") {
+async function hostScenario(migration: "none" | "schema" | "data-format", fault: "health" | "backup" | "digest" | "none", pull = false, podman = false, webMode?: "neutral" | "custom-caddy" | "legacy-after-neutral" | "legacy-after-neutral-canonical" | "neutral-after-neutral", tlsFixture?: "missing" | "wrong-domain" | "expired" | "not-yet-valid" | "wrong-key" | "valid") {
   const root = await mkdtemp("/tmp/sck-upgrade-stack-");
   const bin = join(root, "bin");
   const log = join(root, "fixture-actions");
@@ -23,12 +23,65 @@ async function hostScenario(migration: "none" | "schema" | "data-format", fault:
     await mkdir(join(root, "web-new"), { recursive: true });
     const webRelease = { version: 2 as const, appDomain: "app.example.test", signalDomain: "signal.example.test",
       oidc: { issuer: "https://idp.example.test/t/customer", clientId: "client", audience: "audience" } };
-    const targetCaddy = selfHostCaddyfile(webRelease, "public");
+    const certificateDir = join(root, "customer-tls");
+    if (tlsFixture) {
+      await mkdir(certificateDir, { mode: 0o700 });
+      if (tlsFixture !== "missing") {
+        const domains = tlsFixture === "wrong-domain" ? "DNS:wrong.example.test" : "DNS:app.example.test,DNS:signal.example.test";
+        const generation = "generation.Fixture12345";
+        await mkdir(join(certificateDir, generation), { mode: 0o700 });
+        await symlink(generation, join(certificateDir, "current"));
+        const cert = join(certificateDir, "current", "fullchain.pem");
+        const key = join(certificateDir, "current", "privkey.pem");
+        const options: string[] = ["-out", cert, "-subj", "/CN=fixture", "-addext", `subjectAltName=${domains}`];
+        const quiet = { stderr: "ignore" as const };
+        if (tlsFixture === "expired" || tlsFixture === "not-yet-valid") {
+          const csr = join(root, "expired.csr");
+          expect(Bun.spawnSync(["openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes", "-keyout", key,
+            "-out", csr, "-subj", "/CN=fixture", "-addext", `subjectAltName=${domains}`], quiet).success).toBeTrue();
+          const ca = join(root, "issuer.pem");
+          const opensslConfig = join(root, "openssl.cnf");
+          await writeFile(join(root, "index.txt"), "");
+          await writeFile(join(root, "serial"), "01\n");
+          await writeFile(opensslConfig, `[ca]
+default_ca=fixture
+[fixture]
+database=${join(root, "index.txt")}
+serial=${join(root, "serial")}
+new_certs_dir=${root}
+certificate=${ca}
+private_key=${key}
+default_md=sha256
+policy=fixture_policy
+copy_extensions=copy
+[fixture_policy]
+commonName=supplied
+`);
+          expect(Bun.spawnSync(["openssl", "req", "-x509", "-new", "-key", key,
+            "-out", ca, "-subj", "/CN=fixture", "-days", "1"], quiet).success).toBeTrue();
+          expect(Bun.spawnSync(["openssl", "ca", "-selfsign", "-config", opensslConfig,
+            "-batch", "-notext", "-in", csr, "-out", cert, "-startdate",
+            tlsFixture === "expired" ? "20000101000000Z" : "20990101000000Z", "-enddate",
+            tlsFixture === "expired" ? "20000102000000Z" : "20990102000000Z"], quiet).success).toBeTrue();
+          // The generated fixture, not just its name, must actually be expired.
+          if (tlsFixture === "expired") {
+            expect(Bun.spawnSync(["openssl", "x509", "-in", cert, "-checkend", "0", "-noout"], quiet).success).toBeFalse();
+          }
+        } else {
+          expect(Bun.spawnSync(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+            "-keyout", key, ...options, "-days", "1"], quiet).success).toBeTrue();
+        }
+        if (tlsFixture === "wrong-key") {
+          expect(Bun.spawnSync(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", key], quiet).success).toBeTrue();
+        }
+      }
+    }
+    const targetCaddy = selfHostCaddyfile(webRelease, tlsFixture ? "provided" : "public");
     const legacyAfterNeutral = webMode === "legacy-after-neutral" || webMode === "legacy-after-neutral-canonical";
     const neutralTarget = webMode !== undefined && !legacyAfterNeutral;
     const oldCaddy = webMode === "legacy-after-neutral-canonical" || webMode === "neutral-after-neutral" ? targetCaddy : webMode === "neutral"
       ? selfHostCaddyfile({ ...webRelease, version: 1 }, "public")
-      : "fixture caddy config";
+      : tlsFixture ? selfHostCaddyfile({ ...webRelease, version: 1 }, "provided") : "fixture caddy config";
     const link = '<a data-sck-provider-link="status" href="https://status.maplayer.top/">Status</a>';
     await writeFile(join(root, "web-new", "index.html"), neutralTarget ? WEB_RUNTIME_CONFIG_PLACEHOLDER + link : "upgraded website");
     if (neutralTarget) {
@@ -55,7 +108,7 @@ async function hostScenario(migration: "none" | "schema" | "data-format", fault:
       .map(path => mkdir(path, { recursive: true, mode: 0o700 })));
     const files = {
       "order": releaseOrder, "Caddyfile": oldCaddy, "livekit.yaml": "fixture livekit config", "turnserver.conf": "fixture turn config",
-      "compose.json": JSON.stringify({ services: Object.fromEntries(imageNames.map(name => [name, { image: sourceImages[name], volumes: [] }])) }),
+      "compose.json": JSON.stringify({ services: Object.fromEntries(imageNames.map(name => [name, { image: sourceImages[name], volumes: tlsFixture && name === "caddy" ? [certificateDir + ":/etc/sck/customer-tls:ro"] : [] }])) }),
       "image-ids.json": JSON.stringify(sourceImages), "web/index.html": "existing website",
       ...(webMode === "legacy-after-neutral" || webMode === "neutral-after-neutral" ? {"web-runtime-format": "2\n"} : {}),
       ...(agent ? {
@@ -165,6 +218,7 @@ if [[ -s "$probe/challenge.json" ]]; then jq -r .id "$probe/challenge.json" > "$
       '  fi',
       '}',
     ].join("\n");
+    let tlsSecretPresentInOutput = false;
     const run = async (script: string) => {
       const child = Bun.spawn(["bash", "--noprofile", "--norc", "-s"], {
         env: {
@@ -174,6 +228,7 @@ if [[ -s "$probe/challenge.json" ]]; then jq -r .id "$probe/challenge.json" > "$
         stdin: new TextEncoder().encode(script), stdout: "pipe", stderr: "pipe",
       });
       const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+      if (tlsFixture) tlsSecretPresentInOutput = /BEGIN (?:ENCRYPTED |RSA |EC )?PRIVATE KEY/u.test(stdout + stderr);
       if (code !== 0 || !stdout.startsWith("SCK_UPGRADE_V1 ")) throw new Error(`升级脚本返回 ${code}\n${stderr}`);
       return upgradeOutcome.parse(JSON.parse(stdout.trim().slice("SCK_UPGRADE_V1 ".length)));
     };
@@ -191,7 +246,7 @@ if [[ -s "$probe/challenge.json" ]]; then jq -r .id "$probe/challenge.json" > "$
       });
       if (shellError) throw shellError;
     } else outcome = await run(["set -euo pipefail", shellVars({
-      state, upgrade_dir: upgradeDir, artifact_dir: artifacts, upgrade_id: id, tls_mode: "public", architecture: "amd64",
+      state, upgrade_dir: upgradeDir, artifact_dir: artifacts, upgrade_id: id, tls_mode: tlsFixture ? "provided" : "public", tls_provided_dir: certificateDir, architecture: "amd64",
       binding: "fixture", order_id: "fixture", license_id: "license", app_domain: "app.example.test", signal_domain: "signal.example.test",
       oidc_issuer: "https://idp.example.test/t/customer", oidc_client: "client", oidc_audience: "audience", oidc_ca_digest: "",
       backup_destination: "customer:backups", migration, target_images: JSON.stringify(targetImages),
@@ -205,11 +260,23 @@ if [[ -s "$probe/challenge.json" ]]; then jq -r .id "$probe/challenge.json" > "$
 within_window() { (( $(date +%s) < window_end )); }
 stage_bundle_images() { stage_image server registry.example/server@digest "$FIXTURE_NEW_SERVER" ""; }
 write_target_release() { printf '%s' "$target_images" > "$state/image-ids.json"; printf 'upgraded public license' > "$state/config/license.json"; }
-`, await hostScript("platform.sh"), await hostScript("container-runtime.sh"), await hostScript("stack-common.sh"),
+`, await hostScript("platform.sh"), await hostScript("container-runtime.sh"), await hostScript("customer-tls.sh"), await hostScript("stack-common.sh"),
     fastProbe, stack].join("\n"));
     if (!outcome) throw new Error("缺少升级回执");
+    let tlsSecretPresentInBackup: boolean | undefined;
+    if (tlsFixture === "valid") {
+      const decoded = Bun.spawnSync(["openssl", "cms", "-decrypt", "-binary", "-inform", "DER",
+        "-in", join(root, "object.cms"), "-recip", join(state, "backup-recipient.pem"), "-inkey", join(root, "fixture-key")]);
+      expect(decoded.success).toBeTrue();
+      const archive = new TextDecoder().decode(decoded.stdout);
+      const key = await readFile(join(certificateDir, "current", "privkey.pem"), "utf8");
+      const listing = Bun.spawnSync(["tar", "-tf", "-"], { stdin: decoded.stdout });
+      expect(listing.success).toBeTrue();
+      tlsSecretPresentInBackup = archive.includes(key) || /(?:customer-tls|fullchain\.pem|privkey\.pem)/u
+        .test(new TextDecoder().decode(listing.stdout));
+    }
     return {
-      outcome, upgradeId, sourceImages, targets,
+      outcome, upgradeId, sourceImages, targets, tlsSecretPresentInOutput, tlsSecretPresentInBackup,
       composition: await readFile(join(state, "compose.json"), "utf8"),
       installedSequence: await readFile(join(state, "release-sequence"), "utf8").catch(() => undefined),
       events: (await readFile(log, "utf8").catch(() => "")).trim().split("\n").filter(Boolean),
@@ -344,4 +411,51 @@ linuxTest("旧版升级私有 v2 时备份失败，应依据旧格式重新检�
   expect(result.events).toEqual(["stop", "upload", "readback", "start"]);
   expect(result.activeFormat).toBeUndefined();
   expect(result.caddyUnchanged).toBeTrue();
+});
+
+linuxTest.each(["missing", "wrong-domain", "expired", "not-yet-valid", "wrong-key"] as const)(
+  "自备证书无效（%s）时拒绝升级，旧服务不停止，也不归档",
+  async fault => {
+    const result = await hostScenario("none", "none", false, false, undefined, fault);
+    expect(result.outcome).toMatchObject({ status: "refused", reason: "source_mismatch" });
+    expect(result.events).toEqual([]);
+    expect(result.web).toBe("existing website");
+    expect(result.caddyUnchanged).toBeTrue();
+    expect(result.migrationPending).toBeFalse();
+  },
+);
+
+
+linuxTest("有效自备证书保留只读挂载，升级日志和真实解包快照不含私钥", async () => {
+  const r = await hostScenario("none", "none", false, false, undefined, "valid");
+  expect(r.outcome).toMatchObject({ status: "upgraded" });
+  expect(r.composition).toContain(":/etc/sck/customer-tls:ro");
+  expect(r.tlsSecretPresentInOutput).toBeFalse();
+  expect(r.tlsSecretPresentInBackup).toBeFalse();
+});
+
+
+linuxTest("自备证书缺失时首次安装在拉镜像、解包或服务启动前拒绝", async () => {
+  const root = await mkdtemp("/tmp/sck-install-tls-");
+  try {
+    const actions = join(root, "actions");
+    const script = [
+      "set -euo pipefail",
+      shellVars({ state: root, tls_mode: "provided", tls_provided_dir: join(root, "customer-tls"),
+        container_runtime: "docker", expected_runtime: "docker", architecture: "amd64", binding: "fixture",
+        app_domain: "app.example.test", signal_domain: "signal.example.test", fixture_actions: actions }),
+      await hostScript("customer-tls.sh"), await hostScript("stack-common.sh"),
+      'check_binding() { [[ "$1" == fixture ]]; }',
+      'host_architecture() { echo amd64; }',
+      'stage_bundle_images() { echo pulled >> "$fixture_actions"; }',
+      'compose_up() { echo started >> "$fixture_actions"; }',
+      await hostScript("install-stack.sh"),
+    ].join("\n");
+    const result = Bun.spawnSync(["bash", "--noprofile", "--norc", "-s"], { stdin: new TextEncoder().encode(script) });
+    expect(result.exitCode).toBe(1);
+    expect(new TextDecoder().decode(result.stderr).trim()).toBe("SCK_TLS_PREFLIGHT invalid_customer_certificate");
+    expect(await Bun.file(actions).exists()).toBeFalse();
+  } finally {
+    await rm(root, { force: true, recursive: true });
+  }
 });

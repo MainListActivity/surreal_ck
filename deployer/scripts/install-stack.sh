@@ -1,6 +1,16 @@
 check_binding "$binding"
 [[ "$container_runtime" == "$expected_runtime" && "$(host_architecture)" == "$architecture" ]]
 check_web_format_transition
+if [[ "$tls_mode" == provided ]] && ! (
+  if [[ -e "$state/installed" ]]; then check_customer_tls; else initialize_customer_tls; fi
+) >/dev/null 2>&1; then
+  printf '%s\n' 'SCK_TLS_PREFLIGHT invalid_customer_certificate' >&2
+  exit 1
+fi
+
+if [[ -e "$state/installed" ]]; then
+  assert_existing_tls_mode
+fi
 
 configure_app_firewall() {
   [[ "$container_runtime" == podman ]] || return 0
@@ -96,5 +106,8 @@ if [[ ! -e "$state/installed" ]]; then
   record_v2_web_format
   touch "$state/installed"
   rm -f -- "$state/artifacts/web.tar.gz" "$state/artifacts/"{server,surrealdb,caddy,livekit,turn}.tar
+fi
+if [[ "$tls_mode" == provided ]]; then
+  install_customer_tls_management
 fi
 printf 'SCK_INSTALL_V1 healthy\n'

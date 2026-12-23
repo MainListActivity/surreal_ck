@@ -1,3 +1,23 @@
+# An installed stack must keep its existing certificate mode. Upgrade and
+# installation retry aren't paths for switching certificate policy.
+assert_existing_tls_mode() {
+  local provided='  tls /etc/sck/customer-tls/current/fullchain.pem /etc/sck/customer-tls/current/privkey.pem'
+  if [[ "$tls_mode" == internal ]]; then
+    grep -Fxq '  tls internal' "$state/Caddyfile" && ! grep -Fxq "$provided" "$state/Caddyfile"
+  elif [[ "$tls_mode" == provided ]]; then
+    [[ "$(grep -Fxc "$provided" "$state/Caddyfile")" == 2 ]] &&
+      ! grep -Fxq '  tls internal' "$state/Caddyfile" &&
+      jq -e --arg dir "$tls_provided_dir" '
+        .services.caddy.volumes |
+          any(. == ($dir + ":/etc/sck/customer-tls:ro") or . == ($dir + ":/etc/sck/customer-tls:ro,Z"))
+      ' "$state/compose.json" >/dev/null
+  else
+    [[ "$tls_mode" == public ]] && ! grep -Fxq '  tls internal' "$state/Caddyfile" &&
+      ! grep -Fxq "$provided" "$state/Caddyfile"
+  fi
+}
+
+
 artifact_dir="${artifact_dir:-$state/artifacts}"
 check_file() {
   printf '%s  %s\n' "${2#sha256:}" "$1" | sha256sum --check --status

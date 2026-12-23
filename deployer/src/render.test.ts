@@ -116,3 +116,21 @@ signal.example {
 }
 `);
 });
+
+
+test("客户自备证书只配置 Caddy 只读宿主挂载，不复制证书或私钥", async () => {
+  const d = { ...deployment, plan: { ...deployment.plan, tls: "provided" as const } };
+  const runtime = await hostScript("container-runtime.sh");
+  for (const container of ["docker", "podman"] as const) {
+    const p = installPrelude(d, container, runtime);
+    const caddy = Buffer.from(/put_file 'Caddyfile' '([^']+)'/u.exec(p)?.[1] ?? "", "base64").toString();
+    const compose = JSON.parse(Buffer.from(/put_file 'compose\.json' '([^']+)'/u.exec(p)?.[1] ?? "", "base64").toString());
+    const suffix = container === "podman" ? ":ro,Z" : ":ro";
+    expect(p).toContain("tls_mode='provided'");
+    expect(caddy.match(/tls \/etc\/sck\/customer-tls\/current\/fullchain\.pem \/etc\/sck\/customer-tls\/current\/privkey\.pem/gu)).toHaveLength(2);
+    expect(compose.services.caddy.volumes).toContain("/etc/surreal-ck-byoc/tls:/etc/sck/customer-tls" + suffix);
+    expect(compose.services.server.volumes).not.toContain("/etc/surreal-ck-byoc/tls:/etc/sck/customer-tls" + suffix);
+    expect(p).not.toContain("BEGIN PRIVATE KEY");
+    expect(p).not.toMatch(/put_file '[^']*(?:fullchain|privkey)\.pem'/u);
+  }
+});
