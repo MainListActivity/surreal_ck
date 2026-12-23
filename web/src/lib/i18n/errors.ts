@@ -1,5 +1,5 @@
 import { errorsEn } from "./errors.en";
-import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
+import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota/errors";
 import { OidcExpiredError } from "../api";
 import { errorsZh, type ErrorMessages } from "./errors.zh";
 import { messageScope, type Locale } from "./locale";

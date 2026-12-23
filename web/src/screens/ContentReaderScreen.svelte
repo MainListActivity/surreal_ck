@@ -5,7 +5,7 @@
   import { createBrowserContentReader } from "../lib/content-reader-browser";
   import { getCurrentWorkspace } from "../lib/workspace-store.svelte";
   import { saveLegalReference } from "../lib/legal-reference";
-  import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
+  import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota/errors";
   import { contentCatalog } from "../lib/i18n/content";
   import { localeTag } from "../lib/i18n/locale";
 

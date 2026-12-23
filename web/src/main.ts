@@ -1,4 +1,3 @@
-import "./zod-jitless";
 import { rememberEntry } from "./lib/startup-clock";
 
 import "./app.css";
