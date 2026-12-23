@@ -10,6 +10,7 @@ import {
   runMigrationSqlWithConflictRetry,
 } from "./migration-sql-retry";
 import { getRootConnection } from "./root-connection";
+import { writeMigrationCheckpoint } from "./migration-checkpoint";
 import {
   applyPaddleCheckoutMigration, PADDLE_CHECKOUT_MIGRATION_NAME,
   runPaddleCheckoutMigrationStep, type PaddleCheckoutMigrationStep,
@@ -100,25 +101,6 @@ export async function ensureSystemSchema(
     throw new Error(`System schema is not ready (version ${fromVersion})`);
   }
   const appliedVersions: number[] = [];
-  // 检查点只能前进，且必须仍持有启动迁移租约：
-  // 交出租约的旧进程恢复后不得把版本写回去，只能前进的条件也让并发写者无法倒退版本。
-  const leaseGuard = options.leaseOwner === undefined
-    ? ""
-    : " AND (SELECT VALUE owner FROM _system_startup_lease:current LIMIT 1)[0] = $lease_owner";
-  const checkpointSql = `
-    BEGIN TRANSACTION;
-      LET $current = (SELECT VALUE version FROM _system_schema_version:current LIMIT 1)[0] ?? 0;
-      IF $current < $version${leaseGuard} {
-        UPSERT _system_schema_version:current CONTENT { version: $version, applied_at: time::now() };
-      };
-    COMMIT TRANSACTION;
-  `;
-  const checkpointBindings = (version: number): Record<string, unknown> => (
-    options.leaseOwner === undefined
-      ? { version }
-      : { version, lease_owner: options.leaseOwner }
-  );
-
   for (const migration of pendingMigrations) {
     const sql = await readFile(migration.path, "utf8");
     const checkoutCutover = migration.name === PADDLE_CHECKOUT_MIGRATION_NAME;
@@ -143,24 +125,14 @@ export async function ensureSystemSchema(
         }
       }
     }
-    const checkpoint = () => db.query(
-      checkpointSql,
-      checkpointBindings(migration.version),
-    );
+    const checkpoint = () => writeMigrationCheckpoint(db, {
+      target: "_system", database: SYSTEM_DATABASE, version: migration.version,
+      leaseOwner: options.leaseOwner, readCurrentVersion: () => readCurrentVersion(db),
+    });
     if (checkoutCutover) await runPaddleCheckoutMigrationStep("checkpoint-102", checkpoint, options.onPaddleCheckoutMigrationStep);
     else {
       try {
         await retryAtomicConflict(checkpoint);
-        // 租约路径必须确认检查点真的落库：被拒绝说明已经有别的进程把版本推得更远，
-        // 本进程必须停下，不能继续用旧版本号写后面的迁移。
-        if (options.leaseOwner) {
-          const stored = await readCurrentVersion(db);
-          if (stored !== migration.version) {
-            throw new Error(
-              `System schema checkpoint was refused for version ${migration.version} (stored ${stored})`,
-            );
-          }
-        }
       } catch (error) {
         annotateMigrationError(error, migration.version, 0);
       }
