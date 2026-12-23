@@ -7,6 +7,7 @@ import { runDailyTestKitExpiry } from "./expiry-job";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createServer } from "node:net";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { runMigrationSqlWithConflictRetry } from "../db/migration-sql-retry";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WORKSPACE_TEMPLATE_VERSION } from "@surreal-ck/shared/workspace-template";
@@ -293,7 +294,9 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     await db.use({ namespace: "main", database: "_system" });
     const migrationsUrl = new URL("../../../shared/sql/system/", import.meta.url);
     for (const migration of (await readdir(migrationsUrl)).filter((e) => /^\d{3}-.+\.surql$/u.test(e)).sort()) {
-      await db.query(await readFile(new URL(migration, migrationsUrl), "utf8"));
+      await runMigrationSqlWithConflictRetry(
+        db, await readFile(new URL(migration, migrationsUrl), "utf8"), Number(migration.slice(0, 3)),
+      );
     }
     // 运营登记的测试账号 A 与其测试 workspace（signal-test-1113 的形状）
     await db.query(`
@@ -455,7 +458,9 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
       await separate.use({namespace:"main",database:"expiry_test_legacy"});
       const migrationsUrl=new URL("../../../shared/sql/system/",import.meta.url);
       for (const file of (await readdir(migrationsUrl)).filter(f=>/^\d{3}-.+\.surql$/.test(f)).sort())
-        await separate.query(await readFile(new URL(file,migrationsUrl),"utf8"));
+        await runMigrationSqlWithConflictRetry(
+          separate, await readFile(new URL(file, migrationsUrl), "utf8"), Number(file.slice(0, 3)),
+        );
       await separate.query("DEFINE FIELD OVERWRITE expires_at ON test_subject TYPE option<datetime>;");
       await separate.query(`INSERT INTO test_subject {subject:"expiry-legacy", email:"qa-expiry-legacy@qa.maplayer.top", origin:"test-kit:legacy-agent"};`);
       marker.add("expiry-legacy");

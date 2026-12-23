@@ -11,6 +11,7 @@ import { ProductEntitlementService } from "../product-entitlement/service";
 import { SurrealProductEntitlementStore } from "../product-entitlement/store";
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { runMigrationSqlWithConflictRetry } from "../db/migration-sql-retry";
 import { createServer } from "node:net";
 import { deepStrictEqual } from "node:assert";
 import { tmpdir } from "node:os";
@@ -147,8 +148,8 @@ beforeAll(async () => {
     .filter((entry) => /^\d{3}-.+\.surql$/u.test(entry))
     .sort();
   for (const migration of migrations) {
-    await systemDb.query(
-      await readFile(new URL(migration, migrationsUrl), "utf8"),
+    await runMigrationSqlWithConflictRetry(
+      systemDb, await readFile(new URL(migration, migrationsUrl), "utf8"), Number(migration.slice(0, 3)),
     );
   }
   await seedQuotaPlans({ getDbSession, namespace });

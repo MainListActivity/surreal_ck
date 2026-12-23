@@ -12,8 +12,9 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { RecordId, Surreal } from "surrealdb";
+import { NotFoundError, RecordId, Surreal } from "surrealdb";
 import { env } from "../env";
+import { registerPlatformContentSchemaLeaseTests } from "../content/schema-lease.integration-cases";
 import { ensureSystemSchema } from "./system-schema";
 import { withStartupMigrationLease } from "./startup-migration-lease";
 
@@ -60,15 +61,26 @@ async function migrationFile(prefix: string): Promise<string> {
 }
 
 async function readStoredVersion(db: Surreal): Promise<number> {
-  const result = await db.query("SELECT VALUE version FROM _system_schema_version:current;");
-  const rows = Array.isArray(result) ? result[0] : undefined;
-  return Array.isArray(rows) && typeof rows[0] === "number" ? rows[0] : 0;
+  try {
+    const result = await db.query("SELECT VALUE version FROM _system_schema_version:current;");
+    const rows = Array.isArray(result) ? result[0] : undefined;
+    return Array.isArray(rows) && typeof rows[0] === "number" ? rows[0] : 0;
+  } catch (error) {
+    // 首启时版本表尚未建立；与 ensureSystemSchema 同样按版本 0 处理。
+    if (error instanceof NotFoundError) return 0;
+    throw error;
+  }
 }
 
 async function readLeaseOwner(db: Surreal): Promise<string | undefined> {
-  const result = await db.query("SELECT VALUE owner FROM _system_startup_lease:current;");
-  const rows = Array.isArray(result) ? result[0] : undefined;
-  return Array.isArray(rows) && typeof rows[0] === "string" ? rows[0] : undefined;
+  try {
+    const result = await db.query("SELECT VALUE owner FROM _system_startup_lease:current;");
+    const rows = Array.isArray(result) ? result[0] : undefined;
+    return Array.isArray(rows) && typeof rows[0] === "string" ? rows[0] : undefined;
+  } catch (error) {
+    if (error instanceof NotFoundError) return undefined;
+    throw error;
+  }
 }
 
 type SeededRows = {
@@ -183,12 +195,16 @@ integrationTest("两个独立 origin 并发启动：租约排他执行迁移，�
 
   let appliedByA: number[] = [];
   let migrateCallsByB = 0;
+  let aHoldsLease!: () => void;
+  const aAcquired = new Promise<void>((resolve) => { aHoldsLease = resolve; });
   let releaseWorker!: () => void;
   const pending = new Promise<void>((resolve) => { releaseWorker = resolve; });
+  // A 必须先拿到租约并进入 migrate，再启动 B（用信号，不用固定等待）。
   // A 拿到租约后先停住，等 B 进入等待轮询，再执行迁移——避免 A 先跑完释放租约后 B 又变成执行者。
   const runA = withStartupMigrationLease(
     originA,
     async (lease) => {
+      aHoldsLease();
       await pending;
       appliedByA = (await ensureSystemSchema(originA, {
         namespace, leaseOwner: lease.owner,
@@ -196,6 +212,7 @@ integrationTest("两个独立 origin 并发启动：租约排他执行迁移，�
     },
     async () => { await ensureSystemSchema(originA, { namespace, readinessOnly: true }); },
   );
+  await aAcquired;
   const runB = withStartupMigrationLease(
     originB,
     async () => {
@@ -220,6 +237,36 @@ integrationTest("两个独立 origin 并发启动：租约排他执行迁移，�
   expect(await readStoredVersion(originA)).toBe(versions.at(-1));
   // 两端都结束后租约已释放。
   expect(await readLeaseOwner(originA)).toBeUndefined();
+}, 900_000);
+
+integrationTest("两个独立 origin 同时启动：不预设先后，恰好一方执行迁移，版本连续且租约释放", async () => {
+  const namespace = `lease_race_${RUN_ID}`;
+  const versions = await migrationVersions();
+  const originA = await createOrigin(namespace);
+  const originB = await createOrigin(namespace);
+
+  let migrateCalls = 0;
+  let appliedVersions: number[] = [];
+  const run = (origin: Surreal) => withStartupMigrationLease(
+    origin,
+    async (lease) => {
+      migrateCalls += 1;
+      appliedVersions = (await ensureSystemSchema(origin, {
+        namespace, leaseOwner: lease.owner,
+      })).appliedVersions;
+    },
+    async () => { await ensureSystemSchema(origin, { namespace, readinessOnly: true }); },
+  );
+
+  await Promise.all([run(originA), run(originB)]);
+
+  expect(migrateCalls).toBe(1);
+  expect(appliedVersions).toEqual(versions);
+  expect(appliedVersions.every((version, index) => version === index + 1)).toBeTrue();
+  expect(await readStoredVersion(originA)).toBe(versions.at(-1));
+  expect(await readStoredVersion(originB)).toBe(versions.at(-1));
+  expect(await readLeaseOwner(originA)).toBeUndefined();
+  expect(await readLeaseOwner(originB)).toBeUndefined();
 }, 900_000);
 
 integrationTest("整段重跑：057 只入队一次，101 只刷新排序字段，旧付款状态与任务租约不变", async () => {
@@ -323,8 +370,11 @@ DEFINE FIELD IF NOT EXISTS tag ON TABLE lease_probe TYPE string;
       async () => { await ensureSystemSchema(slowOrigin, { namespace, readinessOnly: true }); },
     );
 
-    // 慢进程在 002 里 sleep，先确认它已拿到租约并写完 001 的检查点。
-    await Bun.sleep(1500);
+    // 慢进程在 002 里 sleep；轮询确认它已拿到租约并写完 001 的检查点，不用固定时长。
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if ((await readStoredVersion(slowOrigin)) >= 1 && typeof (await readLeaseOwner(slowOrigin)) === "string") break;
+      await Bun.sleep(100);
+    }
     expect(await readStoredVersion(slowOrigin)).toBe(1);
     expect(await readLeaseOwner(slowOrigin)).toBeTypeOf("string");
 
@@ -367,3 +417,5 @@ DEFINE FIELD IF NOT EXISTS tag ON TABLE lease_probe TYPE string;
     await rm(workdir, { recursive: true, force: true });
   }
 }, 900_000);
+
+registerPlatformContentSchemaLeaseTests(RUN, ENDPOINT);

@@ -11,6 +11,7 @@ import { DateTime, RecordId, StringRecordId, Surreal } from "surrealdb";
 import { AiAllowanceService } from "../ai-allowance/service";
 import { ensurePlatformContentSchema } from "../content/schema";
 import { SurrealNativeQuotaClient } from "../db/native-quota/client";
+import { runMigrationSqlWithConflictRetry } from "../db/migration-sql-retry";
 import { ensureSystemSchema } from "../db/system-schema";
 import { SurrealQuotaControlPlaneStore } from "../quota/control-plane-store";
 import { SurrealEntitlementRefreshService } from "../quota/entitlement-refresh";
@@ -2922,14 +2923,14 @@ localTest("付款队列 lane：升级保留旧接收和活租约，重新执行�
   const session = await db.forkSession();
   let phase = "define legacy database";
   let testFailure: { error: unknown } | undefined;
-  const applyFixtureMigration = async (name: string, statement: string) => {
+  const applyFixtureMigration = async (name: string, statement: string, version: number) => {
     phase = name;
-    // TiKV 的多语句结果可报告多个失败；保留首个失败的确切语句序号和原始错误。
-    const responses = await session.query(statement).responses();
-    const firstFailure = responses.findIndex((response) => !response.success);
-    if (firstFailure < 0) return;
-    const failure = responses[firstFailure]!;
-    if (!failure.success) throw new Error(`${name}: statement ${firstFailure + 1}`, { cause: failure.error });
+    // 与正式系统迁移同一条执行路径：按语句／事务单位对可重试冲突做有限退避。
+    await runMigrationSqlWithConflictRetry(
+      { query: (sql, params) => session.query(sql, params).collect() },
+      statement,
+      version,
+    );
   };
   try {
     await db.query("DEFINE DATABASE paddle_queue_order_upgrade_fixture;").collect();
@@ -2937,7 +2938,7 @@ localTest("付款队列 lane：升级保留旧接收和活租约，重新执行�
     await session.use({ namespace, database });
     const sql = (name: string) => readFile(new URL(`../../../shared/sql/system/${name}`, import.meta.url), "utf8");
     for (const name of ["053-paddle-billing-webhook.surql", "089-paddle-event-processing.surql"]) {
-      await applyFixtureMigration(name, await sql(name));
+      await applyFixtureMigration(name, await sql(name), Number(name.slice(0, 3)));
     }
     const queued = createPaddleWebhookRoutes({
       environment: "sandbox", secret, persist: createPaddleEventInbox(async () => session),
@@ -2961,8 +2962,8 @@ localTest("付款队列 lane：升级保留旧接收和活租约，重新执行�
         state = "failed", next_attempt_at = time::now() + 1m, attempt_count = 2, fencing_token = 5;
     `, { missing }).collect();
     const migration = await sql("101-paddle-event-queue-lanes.surql");
-    await applyFixtureMigration("apply 101", migration);
-    await applyFixtureMigration("replay 101", migration);
+    await applyFixtureMigration("apply 101", migration, 101);
+    await applyFixtureMigration("replay 101", migration, 101);
 
     phase = "claim and verify upgraded rows";
     const calls: string[] = [];
