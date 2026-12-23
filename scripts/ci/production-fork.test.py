@@ -68,8 +68,22 @@ class PinTests(unittest.TestCase):
                 with self.assertRaisesRegex(m.VerificationError, expected):
                     m.load_pin(self.pin_file, self.env_file)
 
-    def test_memory_compatibility_pin_has_its_own_source_commit_hash_and_reason(self):
-        profile = m.load_pin(self.pin_file, self.env_file)["memory_compat"]
+    def legacy_memory_pin(self):
+        # This models the transitional legacy profile, not whichever asset is active.
+        return {
+            "release_repository": m.MEMORY_RELEASE_REPO,
+            "release_tag": "sck-4.0.1-native-quota.1",
+            "commit": m.LEGACY_MEMORY_COMMIT,
+            "version": f"4.0.1-native-quota.1+sha.{m.LEGACY_MEMORY_COMMIT[:12]}",
+            "amd64_archive_sha256": sha(b"legacy test archive"),
+            "amd64_binary_sha256": sha(b"legacy test ELF"),
+            "reason": "Temporary compatibility for memory fixtures.",
+        }
+
+    def test_legacy_memory_pin_has_its_own_source_commit_hash_and_reason(self):
+        profile = self.legacy_memory_pin()
+        self.pin_file.write_text(json.dumps(dict(self.pin, memory_compat=profile)))
+        self.assertEqual(m.load_pin(self.pin_file, self.env_file)["memory_compat"], profile)
         self.assertNotEqual(profile["commit"], self.pin["commit"])
         self.assertNotEqual(profile["amd64_binary_sha256"], self.pin["amd64_binary_sha256"])
         self.assertNotEqual(profile["amd64_archive_sha256"], self.pin["amd64_archive_sha256"])
@@ -82,7 +96,9 @@ class PinTests(unittest.TestCase):
                     m.load_pin(self.pin_file, self.env_file)
 
     def test_only_explicit_memory_option_can_select_legacy_release(self):
-        for cli_flags, permitted in (([], self.pin), (["--compat-memory"], self.pin["memory_compat"])):
+        legacy = self.legacy_memory_pin()
+        source = dict(self.pin, memory_compat=legacy)
+        for cli_flags, permitted in (([], source), (["--compat-memory"], legacy)):
             with self.subTest(flags=cli_flags):
                 target = self.root / "fork"
                 env = self.root / "env"
@@ -91,7 +107,7 @@ class PinTests(unittest.TestCase):
                     staged.write_bytes(b"no real process spawned")
                     return "version"
                 argv = ["production-fork.py", "extract", str(target), "--github-env", str(env), *cli_flags]
-                with (patch.object(m, "load_pin", return_value=self.pin),
+                with (patch.object(m, "load_pin", return_value=source),
                       patch.object(m, "download") as get,
                       patch.object(m, "extract_binary", side_effect=fixture_extract),
                       patch.object(m.sys, "argv", argv), redirect_stdout(io.StringIO())):
@@ -108,6 +124,184 @@ class PinTests(unittest.TestCase):
             self.assertEqual(e.exception.code, 1)
             self.assertEqual(get.call_count, 1)
             self.assertIs(get.call_args.args[0], self.pin)
+
+    def ci_memory_release(self):
+        binary = b"\x7fELF\x02\x01" + bytes(12) + b"\x3e\x00" + b"CI-only fake ELF; never executed"
+        archive = self.root / "surreal-native-quota.linux-amd64.tgz"
+        with gzip.open(archive, "wb") as compressed, tarfile.open(fileobj=compressed, mode="w|") as out:
+            add(out, "surreal", binary)
+        compat = {
+            "release_repository": m.MEMORY_RELEASE_REPO,
+            "release_tag": f"sck-{self.pin['version'].split('+', 1)[0]}-ci-only-memory-{self.pin['commit'][:12]}",
+            "commit": self.pin["commit"],
+            "version": self.pin["version"],
+            "amd64_archive_sha256": sha(archive.read_bytes()),
+            "amd64_binary_sha256": sha(binary),
+            "reason": "CI-only memory fixture, same source as production.",
+        }
+        role = {
+            "schema": 1,
+            "role": "ci-only-memory",
+            "commit": compat["commit"],
+            "version": f"{compat['version']} for linux on x86_64",
+            "platform": "linux/amd64",
+            "features": ["allocator", "jwks", "cjk", "storage-rocksdb", "storage-tikv", "storage-mem"],
+            "asset": "surreal-native-quota-ci-only-memory.linux-amd64.tgz",
+            "archive_sha256": compat["amd64_archive_sha256"],
+            "binary_sha256": compat["amd64_binary_sha256"],
+            "workflow_run": "https://github.com/MainListActivity/surrealdb/actions/runs/123",
+        }
+        path = self.root / (role["asset"] + ".role.json")
+        path.write_text(json.dumps(role))
+        compat["role_manifest_sha256"] = sha(path.read_bytes())
+        return compat, role, path, archive, binary
+
+    def test_ci_only_pin_requires_same_full_source_role_digest_and_distinct_artifact_digests(self):
+        compat, _, _, _, _ = self.ci_memory_release()
+        self.pin_file.write_text(json.dumps(dict(self.pin, memory_compat=compat)))
+        self.assertEqual(m.load_pin(self.pin_file, self.env_file)["memory_compat"], compat)
+        other = "1" * 40
+        other_version = compat["version"].split("+", 1)[0] + "+sha." + other[:12]
+        for fields, failure in (
+            ({"commit": other, "version": other_version,
+              "release_tag": f"sck-{other_version.split('+', 1)[0]}-ci-only-memory-{other[:12]}"},
+             "same full source commit"),
+            ({"release_tag": self.pin["release_tag"]}, "tag does not match"),
+            ({"role_manifest_sha256": "bad"}, "role manifest SHA-256"),
+            ({"amd64_archive_sha256": self.pin["amd64_archive_sha256"]}, "distinct"),
+            ({"amd64_binary_sha256": self.pin["amd64_binary_sha256"]}, "distinct"),
+        ):
+            with self.subTest(fields=fields):
+                self.pin_file.write_text(json.dumps(dict(self.pin, memory_compat=dict(compat, **fields))))
+                with self.assertRaisesRegex(m.VerificationError, failure):
+                    m.load_pin(self.pin_file, self.env_file)
+        legacy_shaped = {key: value for key, value in compat.items() if key != "role_manifest_sha256"}
+        legacy_shaped["release_tag"] = "sck-" + compat["version"].split("+", 1)[0]
+        self.pin_file.write_text(json.dumps(dict(self.pin, memory_compat=legacy_shaped)))
+        with self.assertRaisesRegex(m.VerificationError, "existing legacy"):
+            m.load_pin(self.pin_file, self.env_file)
+
+    def test_ci_only_role_manifest_requires_fixed_identity_features_and_bound_artifact_digests(self):
+        compat, role, path, _, _ = self.ci_memory_release()
+        self.assertEqual(m.verify_ci_memory_manifest(compat, path), role["version"])
+        path.write_text(json.dumps(dict(role, role="production")))
+        with self.assertRaisesRegex(m.VerificationError, "manifest SHA-256 mismatch"):
+            m.verify_ci_memory_manifest(compat, path)
+        for fields, failure in (
+            ({"role": "production"}, "CI-only memory role"),
+            ({"schema": True}, "manifest schema"),
+            ({"platform": "linux/arm64"}, "manifest platform"),
+            ({"commit": "0" * 40}, "manifest source"),
+            ({"version": role["version"].replace("x86_64", "aarch64")}, "runtime version"),
+            ({"features": role["features"][:-1]}, "manifest features"),
+            ({"features": [*role["features"], "default"]}, "manifest features"),
+            ({"asset": m.AMD64_ASSET}, "manifest asset"),
+            ({"archive_sha256": "0" * 64}, "manifest archive digest"),
+            ({"binary_sha256": "0" * 64}, "manifest binary digest"),
+            ({"workflow_run": "https://github.com/example/elsewhere/actions/runs/123"}, "workflow run"),
+        ):
+            with self.subTest(fields=fields):
+                path.write_text(json.dumps(dict(role, **fields)))
+                with self.assertRaisesRegex(m.VerificationError, failure):
+                    m.verify_ci_memory_manifest(dict(compat, role_manifest_sha256=sha(path.read_bytes())), path)
+        payload = json.dumps(role).replace('"schema": 1', '"schema": 1, "schema": 1')
+        path.write_text(payload)
+        with self.assertRaisesRegex(m.VerificationError, "duplicate"):
+            m.verify_ci_memory_manifest(dict(compat, role_manifest_sha256=sha(path.read_bytes())), path)
+        path.write_bytes(b" " * 8193)
+        with self.assertRaisesRegex(m.VerificationError, "manifest size"):
+            m.verify_ci_memory_manifest(dict(compat, role_manifest_sha256=sha(path.read_bytes())), path)
+
+    def test_ci_only_download_names_cannot_cross_repository_roles(self):
+        compat, role, path, _, _ = self.ci_memory_release()
+        with patch.object(m.subprocess, "run") as curl:
+            for pin, asset in ((self.pin, role["asset"]), (self.pin, path.name),
+                               (compat, m.AMD64_ASSET), (compat, m.OCI_ASSET),
+                               (self.legacy_memory_pin(), role["asset"])):
+                with self.subTest(asset=asset), self.assertRaisesRegex(m.VerificationError, "unapproved"):
+                    m.download(pin, asset, self.root / "out")
+            curl.assert_not_called()
+            for asset in (role["asset"], path.name):
+                m.download(compat, asset, self.root / "out")
+                self.assertIn(f"https://github.com/{m.MEMORY_RELEASE_REPO}/releases/download/{compat['release_tag']}/{asset}",
+                              curl.call_args.args[0])
+
+    def test_renamed_ci_only_tar_and_elf_are_rejected_by_production_before_execution(self):
+        _, _, _, disguised_archive, binary = self.ci_memory_release()
+        disguised_binary = self.root / "surreal"
+        disguised_binary.write_bytes(binary)
+        with patch.object(m.subprocess, "run") as version:
+            with self.assertRaisesRegex(m.VerificationError, "archive SHA-256 mismatch"):
+                m.extract_binary(self.pin, disguised_archive, self.root / "would-be-production")
+            with self.assertRaisesRegex(m.VerificationError, "binary SHA-256 mismatch"):
+                m.verify_binary(self.pin, disguised_binary)
+            version.assert_not_called()
+        self.assertFalse((self.root / "would-be-production").exists())
+
+    def test_default_extractor_rejects_misdelivered_test_archive_without_testing_old_or_new_memory(self):
+        compat, _, _, archive, _ = self.ci_memory_release()
+        pin = dict(self.pin, memory_compat=compat)
+        target = self.root / "production-destination"
+        env = self.root / "env"
+        argv = ["production-fork.py", "extract", str(target), "--github-env", str(env)]
+
+        def download(requested_pin, asset, dest):
+            self.assertIs(requested_pin, pin)
+            self.assertEqual(asset, m.AMD64_ASSET)
+            dest.write_bytes(archive.read_bytes())
+
+        with (patch.object(m, "load_pin", return_value=pin),
+              patch.object(m, "download", side_effect=download) as fetch,
+              patch.object(m.subprocess, "run") as execute,
+              patch.object(m.sys, "argv", argv), redirect_stderr(io.StringIO()) as stderr):
+            with self.assertRaises(SystemExit) as status:
+                m.main()
+            self.assertEqual(status.exception.code, 1)
+            self.assertIn("archive SHA-256 mismatch", stderr.getvalue())
+            fetch.assert_called_once()
+            execute.assert_not_called()
+        self.assertFalse(target.exists())
+        self.assertFalse(env.exists())
+
+    def test_only_explicit_memory_path_uses_new_asset_and_stops_at_invalid_role_or_binary_version(self):
+        compat, role, path, archive, binary = self.ci_memory_release()
+        release = dict(self.pin, memory_compat=compat)
+        target = self.root / "staged-output"
+        env = self.root / "env"
+        argv = ["production-fork.py", "extract", str(target), "--github-env", str(env), "--compat-memory"]
+
+        def download(pin, asset, dest):
+            self.assertIs(pin, compat)
+            source = {path.name: path, role["asset"]: archive}[asset]
+            dest.write_bytes(source.read_bytes())
+
+        for corrupt in ("role", "version", None):
+            with self.subTest(corrupt=corrupt):
+                path.write_text(json.dumps(dict(role, role="production") if corrupt == "role" else role))
+                runtime = role["version"].replace("x86_64", "amd64") if corrupt == "version" else role["version"]
+                with (patch.object(m, "load_pin", return_value=release),
+                      patch.object(m, "download", side_effect=download) as get,
+                      patch.object(m.subprocess, "run", return_value=subprocess.CompletedProcess([], 0,
+                                   stdout=runtime + "\n")) as execute,
+                      patch.object(m.sys, "argv", argv), redirect_stdout(io.StringIO()),
+                      redirect_stderr(io.StringIO())):
+                    if corrupt:
+                        with self.assertRaises(SystemExit) as status:
+                            m.main()
+                        self.assertEqual(status.exception.code, 1)
+                        self.assertFalse(target.exists())
+                        self.assertFalse(env.exists())
+                    else:
+                        m.main()
+                        self.assertEqual(target.read_bytes(), binary)
+                        self.assertIn(f"FORK_EXPECTED_COMMIT={compat['commit']}", env.read_text())
+                    assets = [call.args[1] for call in get.call_args_list]
+                    self.assertEqual(assets, [path.name] if corrupt == "role" else [path.name, role["asset"]])
+                    if corrupt == "role":
+                        execute.assert_not_called()
+                    else:
+                        execute.assert_called_once()
+                        self.assertEqual(execute.call_args.args[0][1:], ["version"])
 
     def test_runtime_match_is_exact_not_a_substring(self):
         good = f"{self.pin['version']} for linux on x86_64"

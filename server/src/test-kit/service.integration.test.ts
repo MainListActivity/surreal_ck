@@ -47,6 +47,7 @@ let endpoint = "";
 let workingDirectory = "";
 let server: ReturnType<typeof Bun.spawn> | undefined;
 let db: Surreal | undefined;
+const workspaceSockets = new Set<Surreal>();
 
 // ---- 外部依赖替身 ----
 const idpUsers = new Map<string, { id: string; email: string; displayName: string; status: string }>();
@@ -164,9 +165,20 @@ function inviteService(opts: Partial<Pick<ConstructorParameters<typeof InviteSer
 
 async function openWsDb(dbName: string): Promise<Queryable> {
   const conn = new Surreal();
+  // Register before connecting so a later select/setup error cannot lose the socket.
+  workspaceSockets.add(conn);
   await conn.connect(`${endpoint}/rpc`, { authentication: { username: "root", password: "root" } });
   await conn.use({ namespace: "main", database: dbName });
   return { query: async (sql, params) => await conn.query(sql, params) };
+}
+
+async function closeWorkspaceSockets() {
+  const results = await Promise.allSettled(Array.from(workspaceSockets, async (conn) => {
+    await conn.close();
+    workspaceSockets.delete(conn);
+  }));
+  const failed = results.filter(result => result.status === "rejected").length;
+  if (failed) throw new Error(`test-kit fixture failed to close ${failed} workspace socket(s)`);
 }
 
 function kit(invites: TestKitDeps["invites"] = inviteService(), getSystemDb: TestKitDeps["getSystemDb"] = async () => queryClient(), disableIdpUser: ((userId: string) => Promise<void>) | undefined, dropDatabaseOverride?: (name: string) => Promise<void>, workspaceDbOverride?: (dbName: string) => Promise<Queryable>, protectedEmails: readonly string[] = []) {
@@ -310,26 +322,34 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
   }, 180_000);
 
   afterAll(async () => {
-    try { await db?.close(); } catch { /* noop */ }
-    if (server) {
-      server.kill();
-      await server.exited;
+    try {
+      // Safety net if a hook failed; still release the main fixture below.
+      await closeWorkspaceSockets();
+    } finally {
+      try { await db?.close(); } catch { /* noop */ }
+      if (server) {
+        server.kill();
+        await server.exited;
+      }
+      if (workingDirectory) await rm(workingDirectory, { recursive: true, force: true });
     }
-    if (workingDirectory) await rm(workingDirectory, { recursive: true, force: true });
   });
 
   beforeEach(() => { assignBehaviour = "ok"; clockOffset = 0; });
 
   afterEach(async () => {
     const gate = suspendedAssignment;
-    if (!gate) return;
     try {
+      if (!gate) return;
       gate.finish.resolve();
       // finally 先归还前台租约，再移除本键；不清空共享集合，也不等待别人的任务。
       const until = performance.now() + 10_000;
       while (runningTestKitProvisions.has(gate.key) && performance.now() < until) await Bun.sleep(10);
       expect(runningTestKitProvisions.has(gate.key)).toBe(false);
-    } finally { suspendedAssignment = undefined; }
+    } finally {
+      suspendedAssignment = undefined;
+      await closeWorkspaceSockets();
+    }
   }, 15_000);
 
   localTest("049：test.provision 能力可写入，开通行带清理标记字段", async () => {
