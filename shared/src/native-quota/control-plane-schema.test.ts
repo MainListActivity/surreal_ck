@@ -171,6 +171,7 @@ describe("_system native quota control-plane schema", () => {
       102, // 工作区固定结账交易及并存订阅告警。
       103, // 付款返回后单笔主动补录的耐久请求。
       104, // 退款／拒付撤权后仍续费的耐久巡检状态。
+      105, // 名册会议开始与收尾回执。
     ];
     expect(versions).toEqual(expected);
   });

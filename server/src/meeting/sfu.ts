@@ -36,6 +36,7 @@ export type RosterSfuEvent = {
   connection?: string;
   actor?: string;
   key: string;
+  generation?: number;
 };
 type RosterEventSink = (event: RosterSfuEvent) => Promise<void>;
 type RosterRoomChange = (audience: "admin" | "all") => void;
@@ -43,6 +44,7 @@ type Presence = {
   roomId: string;
   workspace: string;
   pass: string;
+  generation?: number;
   seen: Set<string>;
   active?: { sid: string; connection: string; at: number };
   retiredAt?: number;
@@ -232,6 +234,7 @@ export class PrivateMeetingSfu {
       roomId: p.roomId,
       workspace: p.workspace,
       pass: p.pass,
+      ...(p.generation !== undefined ? { generation: p.generation } : {}),
       seen: [...p.seen],
       ...(p.active ? { active: p.active } : {}),
     }));
@@ -285,14 +288,14 @@ export class PrivateMeetingSfu {
   }
 
   private emitRoster(
-    { workspace, roomId, pass }: Presence, kind: RosterSfuEvent["kind"], at: number,
+    { workspace, roomId, pass, generation }: Presence, kind: RosterSfuEvent["kind"], at: number,
     connection?: string, actor?: string,
   ): void {
     if (!this.rosterSink) return;
     const key = connection && (kind === "joined" || kind === "left")
       ? `${roomId}:${connection}:${kind}`
       : `${roomId}:${randomUUID()}:${kind}`;
-    const event = { workspace, roomId, pass, kind, at, connection, actor, key };
+    const event = { workspace, roomId, pass, kind, at, connection, actor, key, ...(generation !== undefined ? { generation } : {}) };
     const pending = this.rosterEvents.get(roomId);
     if (pending) {
       pending.push(event);
@@ -449,6 +452,7 @@ export class PrivateMeetingSfu {
     if (event.event === "track_published" && event.track) {
       if (!room.closing) await this.recordPublished(room, person, event.track, at);
     } else if (!person.externalSession && (event.event === "participant_joined" || event.event === "participant_left")) {
+      if (room.managed && event.event === "participant_joined") person.entered = true;
       await room.recording.append(`${participant.sid}:${event.event}`, event.event, at,
         { subject: person.memberSubject, name: person.name, role: person.role });
     }
@@ -570,7 +574,7 @@ export class PrivateMeetingSfu {
           });
         }
       }
-      const presences = (snapshot as { presence?: { identity: string; roomId: string; workspace: string; pass: string; seen: string[]; active?: { sid: string; connection: string; at: number } }[] }).presence ?? [];
+      const presences = (snapshot as { presence?: { identity: string; roomId: string; workspace: string; pass: string; generation?: number; seen: string[]; active?: { sid: string; connection: string; at: number } }[] }).presence ?? [];
       for (const record of presences) {
         if (!this.rooms.has(record.roomId)) continue;
         // active 按原样恢复：重进的新 sid 触发 joined 前会先为旧会话补 left，
@@ -579,6 +583,7 @@ export class PrivateMeetingSfu {
           roomId: record.roomId,
           workspace: record.workspace,
           pass: record.pass,
+          generation: record.generation,
           seen: new Set(record.seen),
           ...(record.active ? { active: record.active } : {}),
         });
@@ -1148,7 +1153,14 @@ export class PrivateMeetingSfu {
     await room.recordingProbe;
   }
 
-  async credentials(actor: SfuActor, roomId: string, consent = false): Promise<MeetingSfuCredentials> {
+  /** Exact, server-owned room-to-meeting binding; never from request metadata. */
+  rosterMeetingForRoom(actor: SfuActor, roomId: string): string | undefined {
+    const room = this.access(actor, roomId);
+    return room.managed && !room.bridged ? room.meetingId : undefined;
+  }
+
+  async credentials(actor: SfuActor, roomId: string, consent = false,
+    authorizeExisting?: () => Promise<"host" | "cohost" | undefined>): Promise<MeetingSfuCredentials> {
     await this.bindController(actor, roomId);
     const candidate = this.access(actor, roomId);
     if (candidate.bySubject.has(actor.subject) || (candidate.managed && canHost(candidate, actor))) await this.probeRecording(candidate);
@@ -1159,6 +1171,22 @@ export class PrivateMeetingSfu {
       if (this.membershipPending(room)) throw unavailable();
       let participant = room.bySubject.get(actor.subject);
       if (participant?.externalSession) throw denied();
+      if (authorizeExisting) {
+        const role = await authorizeExisting();
+        if (!role || !room.managed || room.bridged || !room.meetingId || (role === "host" && !canHost(room, actor))) throw denied();
+        if (!participant) {
+          // Recovery may restore the same prior identity only, never allocate a
+          // new host under the read-only exception.
+          const prior = room.membershipEvidence?.find(entry => entry.subject === actor.subject && entry.role === role && !entry.revoked);
+          if (!prior || room.participants.size >= room.seats) throw denied();
+          participant = { id: prior.id, name: actor.name, memberSubject: actor.subject, role, revoked: false,
+            pendingRemoval: false, leaseUntil: 0, entered: true, recoveryLease: true, recordingConsent: prior.recordingConsent };
+          room.participants.set(participant.id, participant);
+          room.bySubject.set(actor.subject, participant);
+        }
+        if (participant.role !== role || participant.revoked || participant.pendingRemoval || !participant.entered) throw denied();
+        return this.mintCredentials(room, participant, actor, consent);
+      }
       if (room.managed && canHost(room, actor)) {
         if (room.recording && !participant?.recordingConsent && !consent) throw consentRequired();
         if (!participant) {
@@ -1218,7 +1246,7 @@ export class PrivateMeetingSfu {
     return this.hasRosterRoom(workspace, roomId) && this.rooms.get(roomId)?.locked === true;
   }
 
-  async rosterCredentials(actor: SfuActor, roomId: string, session: string, consent = false): Promise<MeetingSfuCredentials> {
+  async rosterCredentials(actor: SfuActor, roomId: string, session: string, consent = false, generation?: number): Promise<MeetingSfuCredentials> {
     const candidate = this.access(actor, roomId);
     if (candidate.managed && consent) await this.probeRecording(candidate);
     return this.serial(async () => {
@@ -1249,6 +1277,11 @@ export class PrivateMeetingSfu {
           this.rosterPresence.set(participant.id, inherited ?? {
             workspace: room.workspace, roomId: room.id, pass, seen: new Set(),
           });
+          const presence = this.rosterPresence.get(participant.id)!;
+          // A recovered active chain belongs to its original generation until
+          // the real departure is recorded. New credentials carry the current
+          // verified generation, never an unverified browser-supplied value.
+          if (!presence.active || presence.generation === generation) presence.generation = generation;
         }
       }
       return this.mintCredentials(room, participant, actor, consent);

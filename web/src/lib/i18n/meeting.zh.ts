@@ -78,6 +78,8 @@ export const meetingZh = {
       unverified: "无法验证参会凭证",
       unavailable: "名册会议服务暂不可用，请稍后再试",
       pollClosed: "表决已截止或会议已结束",
+      startUnconfirmed: "会议开始凭证暂未确认，请稍后重试",
+      workspaceReadOnly: "托管订阅已失效，工作区目前只读，仍可查看和导出数据。",
     },
     rosterCheck: {
       optional: "名册校对（如有要求）",
@@ -584,6 +586,7 @@ export const meetingZh = {
     createdMeetings: "已创建的会议",
     open: "开放中",
     ended: "已结束",
+    sealing: "正在封存",
     pickMeeting: "选择一场会议查看签发、准入与表决。",
     mode: "本场模式：",
     joinHost: "进入主持席",

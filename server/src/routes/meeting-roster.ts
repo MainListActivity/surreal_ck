@@ -202,7 +202,7 @@ export function createMeetingRosterRoutes(options: Options) {
     service.assertEnabled();
     if (c.req.method !== "GET" && !c.req.path.endsWith("/stream-token") && !c.req.path.endsWith("/grant")) {
       const ending = c.req.method === "POST" && c.req.path.endsWith("/end");
-      await options.assertWorkspaceWritable?.(db, ending ? "ongoing-meeting" : undefined);
+      if (!ending || !service.supportsSettlement) await options.assertWorkspaceWritable?.(db, ending ? "ongoing-meeting" : undefined);
     }
     dbs.set(c.req.raw, db);
     await next();
@@ -451,8 +451,8 @@ export function createMeetingRosterRoutes(options: Options) {
     return c.json(await service.start(hostActor(c), param(c, "meeting")), 201);
   });
   app.post(adminPath + "/:meeting/end", async (c) => {
-    await service.end(hostActor(c), param(c, "meeting"));
-    return c.body(null, 204);
+    const outcome = await service.end(hostActor(c), param(c, "meeting"));
+    return outcome === "processing" ? c.json({ status: "processing" }, 202) : c.body(null, 204);
   });
   app.get(adminPath + "/:meeting/moderation", async (c) => c.json(await service.moderation(hostActor(c), param(c, "meeting"))));
   app.post(adminPath + "/:meeting/moderation", async (c) =>

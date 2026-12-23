@@ -36,6 +36,19 @@ export class EvidenceJobs {
     return await this.vault.read(scope, `pending/${keyFor(job)}`) !== null;
   }
 
+  async queued(job: JobKey): Promise<EvidenceJob | undefined> {
+    const key = keyFor(job);
+    const bytes = await this.vault.read(scope, `pending/${key}`);
+    if (!bytes) return;
+    const recorded = JSON.parse(bytes.toString("utf8")) as EvidenceJob;
+    if (keyFor(recorded) !== key) throw new Error("会议封存任务标识无效");
+    return recorded;
+  }
+
+  async isFinished(job: JobKey): Promise<boolean> {
+    return await this.vault.read(scope, `finished/${keyFor(job)}`) !== null;
+  }
+
   resume() {
     this.running ??= this.drain().finally(() => { this.running = undefined; });
     return this.running;

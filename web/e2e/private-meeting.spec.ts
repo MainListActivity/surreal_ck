@@ -312,3 +312,66 @@ test("English meeting lobby has no untranslated UI", async ({ page, context, bas
   await expect(page.getByRole("button", { name: "Create private meeting" })).toBeVisible();
   expect(await page.getByTestId("private-meeting").innerText()).not.toMatch(/\p{Script=Han}/u);
 });
+
+
+for (const locale of ["zh", "en"] as const) {
+  test(`Roster start: ${locale} retry after an unconfirmed start`, async ({ page }) => {
+    let starts = 0;
+    const meeting = { id: "roster_meeting:fixture", title: "Fixture meeting", scheduled_at: new Date().toISOString(),
+      sheet_id: "sheet:fixture", display_field: "name", status: "open", admission: "direct", concurrency: "replace" };
+    await page.route(/\/api\/workspaces\/fixture\/roster-meetings(?:\/[^?]*)?(?:\?.*)?$/u, async route => {
+      const path = new URL(route.request().url()).pathname;
+      const json = (body: unknown, status = 200) => route.fulfill({ json: body, status });
+      if (path.endsWith("/roster-meetings")) return json({ meetings: [meeting] });
+      if (path.endsWith("/start")) {
+        starts++;
+        return starts === 1 ? json({ error: { code: "meeting-settlement-unavailable", message: "会议开始凭证暂未确认，请稍后重试" } }, 503)
+          : json({ id: roomId }, 201);
+      }
+      if (path.endsWith("/moderation")) return json({ error: { code: "meeting-roster-room-unavailable" } }, 409);
+      if (path.endsWith("/stream-token")) return json({ error: { code: "service-unavailable" } }, 503);
+      if (path.endsWith("/live-state")) return json({ status: "open", room_id: null, passes: [], waiting: [], moderation: null, polls: [], statements: [] });
+      if (path.endsWith("/statements")) return json({ statements: [] });
+      if (path.endsWith("/polls")) return json({ polls: [] });
+      if (path.endsWith("/archive-config")) return json({ defaults: {} });
+      return json({});
+    });
+    await page.goto(`/e2e/private-meeting-harness.html?mode=roster-admin&locale=${locale}`);
+    await page.getByRole("button", { name: /Fixture meeting/u }).click();
+    const start = page.getByRole("button", { name: locale === "zh" ? "启动媒体房间" : "Start media room", exact: true });
+    await start.click();
+    const message = locale === "zh" ? "会议开始凭证暂未确认，请稍后重试" : "The meeting start could not be confirmed. Try again shortly.";
+    await expect(page.getByText(message, { exact: true })).toBeVisible();
+    await expect(start).toBeEnabled();
+    expect(starts).toBe(1);
+    await start.click();
+    await expect(page.locator("#app")).toHaveAttribute("data-joined-room", roomId);
+    expect(starts).toBe(2);
+    await expect(page.getByText(message, { exact: true })).toHaveCount(0);
+  });
+
+  test(`Roster voting: ${locale} expiry message without a new ballot`, async ({ page }) => {
+    let expired = false;
+    let posts = 0;
+    const meetingId = "roster_meeting:fixture";
+    const poll = { id: "roster_meeting_poll:fixture", version: "1", title: "Fixture poll", deadline: new Date(Date.now() + 3600_000).toISOString(),
+      options: [{ key: "yes", label: "Yes" }], allowChange: false };
+    await page.route("**/api/meeting/roster/**", async route => {
+      if (route.request().method() === "POST" && new URL(route.request().url()).pathname.endsWith("/vote")) {
+        posts++;
+        expect(expired).toBe(true);
+        return route.fulfill({ status: 409, json: { error: { code: "workspace-read-only", message: "托管订阅已失效，工作区目前只读，仍可查看和导出数据。" } } });
+      }
+      return route.fulfill({ json: { meetingId, polls: [poll] } });
+    });
+    await page.goto(`/e2e/private-meeting-harness.html?mode=roster-polls&locale=${locale}`);
+    await page.getByRole("button", { name: locale === "zh" ? "填写表决" : "Cast vote", exact: true }).click();
+    await page.getByLabel(locale === "zh" ? "选择选项" : "Choose an option").selectOption("yes");
+    expired = true;
+    await page.getByRole("button", { name: locale === "zh" ? "确认提交" : "Confirm submission", exact: true }).click();
+    await expect(page.getByRole("alert")).toHaveText(locale === "zh" ? "托管订阅已失效，工作区目前只读，仍可查看和导出数据。"
+      : "The hosted subscription has expired. This workspace is now read-only. You can still view and export data.");
+    expect(posts).toBe(1);
+    await expect(page.getByText(locale === "zh" ? "表决已记入：" : "Vote recorded:", { exact: false })).toHaveCount(0);
+  });
+}

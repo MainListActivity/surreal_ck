@@ -419,3 +419,88 @@ DEFINE FIELD IF NOT EXISTS tag ON TABLE lease_probe TYPE string;
 }, 900_000);
 
 registerPlatformContentSchemaLeaseTests(RUN, ENDPOINT);
+
+integrationTest("名册收尾 105/109 附加迁移：旧结构写入与新结构同时正常，回退就绪不降版本", async () => {
+  const { loadTemplateScripts } = await import("@surreal-ck/shared/workspace-template");
+  const { migrateAllWorkspaces } = await import("./migration-runner");
+  const namespace = `settlement_migration_${RUN_ID}`;
+  const oldDir = await mkdtemp(join(tmpdir(), "settlement-old-schema-"));
+  const next = await createOrigin(namespace);
+  const old = await createOrigin(namespace);
+  const legacyWorkspaces = ["ws_small", "ws_large"];
+  try {
+    for (const name of (await readdir(MIGRATIONS_DIR)).filter(x => /^\d{3}-.+\.surql$/u.test(x) && Number(x.slice(0, 3)) <= 104)) {
+      await writeFile(join(oldDir, name), await readFile(join(MIGRATIONS_DIR, name)));
+    }
+    expect((await ensureSystemSchema(next, { namespace, migrationsDir: oldDir })).toVersion).toBe(104);
+    const scripts = await loadTemplateScripts({ oidcJwksUrl: env.OIDC_JWKS_URL });
+    const oldScripts = scripts.filter(x => x.version <= 108);
+    await next.query(`DEFINE DATABASE ws_small; DEFINE DATABASE ws_large;
+      CREATE workspace:small SET db_name='ws_small',slug='small',name='Small fixture',owner_subject='fixture-small',status='active',quota_migration_state='cleanup_done';
+      CREATE workspace:large SET db_name='ws_large',slug='large',name='Large fixture',owner_subject='fixture-large',status='active',quota_migration_state='cleanup_done';`).collect();
+    const oldReady = await migrateAllWorkspaces(next, { namespace, loadScripts: async () => oldScripts });
+    expect(oldReady.migrated.map(x => x.toVersion)).toEqual([108, 108]);
+    for (const [i, database] of legacyWorkspaces.entries()) {
+      await next.use({ namespace, database });
+      await next.query(`CREATE workbook:demo SET name='Fixture'; DEFINE TABLE ent_demo SCHEMALESS;
+        CREATE sheet:demo SET workbook=workbook:demo,label='Fixture',table_name='ent_demo',column_defs=[{key:'name'}];`).collect();
+      const count = i === 0 ? 5 : 500;
+      for (let n = 0; n < count; n += 100) {
+        await next.query("INSERT INTO roster_meeting $items;", { items: Array.from({ length: Math.min(100, count - n) }, (_, j) => ({
+          id: new RecordId("roster_meeting", `fixture_${n+j}`), title: "Fixture", scheduled_at: new Date(), roster_sheet: new RecordId("sheet", "demo"),
+          display_field: "name", admission: "direct", created_by: "fixture-owner",
+        })) }).collect();
+      }
+    }
+    await next.use({ namespace, database: "_system" });
+    const systemAt = performance.now();
+    expect((await ensureSystemSchema(next, { namespace })).appliedVersions).toEqual([105]);
+    console.info("[settlement-migration] system105 ms", Math.round(performance.now()-systemAt));
+    let current = "_system";
+    const ddlMs: Record<string, number> = {};
+    const client = { use: async (scope: { namespace: string; database: string }) => { current = scope.database; return next.use(scope); },
+      query: async (sql: string, params?: Record<string, unknown>) => {
+        if (!sql.includes("DEFINE FIELD IF NOT EXISTS settlement_pending ON TABLE roster_meeting")) return next.query(sql, params).collect();
+        // Both independent sessions write the same old table during the actual
+        // DDL. Keep the old statement shape unchanged and verify both results.
+        await old.use({ namespace, database: current });
+        const start = performance.now();
+        const oldWrite = old.query(`CREATE roster_meeting:legacy_during SET title='Legacy during upgrade',scheduled_at=time::now(),
+          roster_sheet=sheet:demo,display_field='name',admission='direct',created_by='fixture-owner';`).collect();
+        const [result] = await Promise.all([next.query(sql, params).collect(), oldWrite]);
+        ddlMs[current] = Math.round(performance.now()-start);
+        return result;
+      } };
+    const migrated = await migrateAllWorkspaces(client, { namespace, loadScripts: async () => scripts });
+    expect(migrated.migrated.map(x => ({ from: x.fromVersion, to: x.toVersion }))).toEqual([{ from: 108, to: 109 }, { from: 108, to: 109 }]);
+    expect(Object.keys(ddlMs).sort()).toEqual(legacyWorkspaces.slice().sort());
+    console.info("[settlement-migration] concurrent 109 DDL + legacy write ms", ddlMs);
+    await old.use({ namespace, database: "_system" });
+    expect((await ensureSystemSchema(old, { namespace, migrationsDir: oldDir, readinessOnly: true })).appliedVersions).toEqual([]);
+    expect(await readStoredVersion(old)).toBe(105);
+    expect((await migrateAllWorkspaces(old, { namespace, readinessOnly: true, loadScripts: async () => oldScripts })).migrated).toEqual([]);
+    for (const database of legacyWorkspaces) {
+      await old.use({ namespace, database });
+      expect(await old.query("SELECT VALUE version FROM schema_version:current;").collect()).toEqual([[109]]);
+      expect(await old.query("UPDATE roster_meeting:legacy_during SET status='closed' RETURN VALUE status;").collect()).toEqual([["closed"]]);
+    }
+    // Separate real TiKV sessions compete for the same protected receipt.
+    const { RosterSettlementStore } = await import("../meeting/roster-settlement");
+    const makeStore = (origin: Surreal) => new RosterSettlementStore(async (sql, vars) => {
+      const session = await origin.forkSession();
+      try { await session.use({ namespace, database: "_system" }); return await session.query(sql, vars).collect(); }
+      finally { await session.closeSession(); }
+    });
+    const first = makeStore(next), second = makeStore(old), database = "ws_small", meeting = "roster_meeting:fixture_0", room = "fixture-room";
+    const startProof = await first.reserveStart(database, meeting);
+    await first.registerRoom(database, meeting, startProof, room);
+    await next.use({ namespace, database });
+    await next.query("UPDATE roster_meeting:fixture_0 SET room_id=$room;", { room }).collect();
+    await first.confirmStart(database, meeting, startProof, room, { roster: { id: "sheet:demo", table: "ent_demo" } });
+    const [one, two] = await Promise.all([first.requestClose(database, meeting, room, "fixture-one"), second.requestClose(database, meeting, room, "fixture-two")]);
+    expect(String(one.closed_at)).toBe(String(two.closed_at));
+    expect(one.closed_by).toBe(two.closed_by);
+    const leases = await Promise.all([first.claim(one), second.claim(two)]);
+    expect(leases.filter(Boolean)).toHaveLength(1);
+  } finally { await rm(oldDir, { recursive: true, force: true }); }
+}, 900_000);

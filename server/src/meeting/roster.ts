@@ -16,7 +16,9 @@ import { env } from "../env";
 import { HttpError } from "../http-error";
 import { generateToken, hashToken, safeTextEqual, signPayload, verifySignature } from "../secure-token";
 import { archiveMeeting, formatIdentityHint, matchesArchiveSheet, verifyArchiveSheets, type archiveConfigSchema, type ExpectedSubject } from "./roster-archive";
-import type { MeetingEvidenceArchive } from "./evidence-archive";
+import { RosterSettlementStore, settlementDate, type SettlementBindings, type SettlementReceipt } from "./roster-settlement";
+import { deliverCompanyOpsAlert, type OpsAlert } from "../ops-alert/ops-alert";
+import type { MeetingEvidenceArchive, EvidenceProjectionInput } from "./evidence-archive";
 import { evidenceJson, type EvidenceJson } from "./evidence-vault";
 import { renderEvidenceSummary } from "./roster-receipt-pdf";
 import type { MeetingTrackRecording } from "./evidence-recording";
@@ -66,7 +68,7 @@ type Query = RosterQuery;
 type Media = Pick<PrivateMeetingSfu, "maxSeats" | "startRoster" | "endRoster" | "hasRosterRoom" | "rosterCredentials" | "dropRoster"
   | "isRosterLocked" | "rosterFocus" | "raiseRosterHand" | "rosterModeration" | "moderateRoster" | "assertRosterHost">
   & Partial<Pick<PrivateMeetingSfu, "isReadonly" | "isRecordingInterrupted" | "setRosterEventSink" | "flushRosterEvents" | "isTranscribing" | "isTranscriptionPaused"
-  | "adoptedManagedRooms" | "attachRoster" | "whenReady">>;
+  | "adoptedManagedRooms" | "attachRoster" | "whenReady" | "rosterMeetingForRoom">>;
 type Deps = {
   assertWorkspaceWritable?: (database: string) => Promise<void>;
   getSession?: (db: string) => Promise<Query>;
@@ -78,6 +80,8 @@ type Deps = {
   evidence?: MeetingEvidenceArchive;
   recording?: Pick<MeetingTrackRecording, "ready" | "collect">;
   evidenceJobs?: EvidenceJobs;
+  settlement?: RosterSettlementStore;
+  companyAlert?: (alert: OpsAlert) => Promise<void>;
   requireEvidence?: boolean;
   now?: () => number;
 };
@@ -87,7 +91,7 @@ type Meeting = {
   concurrency: z.infer<typeof concurrencySchema>; status: "open" | "closed"; scheduled_at: unknown; ends_at?: unknown; room_id?: string;
   vote_weight_key?: string; vote_agenda?: z.infer<typeof voteAgendaSchema>; voting_settings?: unknown;
   roster_snapshot?: ExpectedSubject[]; attendance_sheet?: RecordId; vote_sheet?: RecordId; ballot_sheet?: RecordId;
-  archived_at?: unknown; ended_at?: unknown;
+  archived_at?: unknown; ended_at?: unknown; settlement_pending?: boolean;
 };
 type StatementRow = {
   id: RecordId; meeting: RecordId; pass: RecordId; attendee_name: string; identity_hint: string;
@@ -311,6 +315,9 @@ export class RosterMeetingService {
   private readonly recording?: Deps["recording"];
   private readonly requireEvidence: boolean;
   private readonly evidenceJobs?: EvidenceJobs;
+  private readonly settlement?: RosterSettlementStore;
+  private readonly companyAlert: (alert: OpsAlert) => Promise<void>;
+  private settlementScan?: Promise<void>;
   private readonly now: () => number;
   private readonly limits = new VerifyLimits();
   private readonly statementLimits = new StatementLimits();
@@ -326,10 +333,92 @@ export class RosterMeetingService {
     this.evidence = deps.evidence;
     this.recording = deps.recording;
     this.evidenceJobs = deps.evidenceJobs;
+    this.settlement = deps.settlement;
+    this.companyAlert = deps.companyAlert ?? deliverCompanyOpsAlert;
     this.requireEvidence = deps.requireEvidence ?? false;
     this.media?.setRosterEventSink?.((event) => this.recordSfuEvent(event));
     this.now = deps.now ?? Date.now;
     this.readQuota = deps.readQuota ?? readRosterMeetingQuota;
+  }
+
+  get supportsSettlement() { return this.settlement !== undefined; }
+
+  private async settlementFailure(receipt: SettlementReceipt, stage: "start" | "close") {
+    try {
+      await this.settlement?.recordFailure(receipt, stage);
+      if (!await this.settlement?.alertDue(receipt, stage)) return;
+      await this.companyAlert({ key: `roster-settlement-${stage}-${recordDigest(receipt.database, receipt.meeting)}`,
+      severity: "critical", title: "名册会议收尾需要处理", detail: { stage } });
+      await this.settlement?.markAlerted(receipt, stage);
+    }
+    catch { console.error("[meeting-roster] 无法送达公司收尾告警"); }
+  }
+
+  startSettlementPatrol() {
+    if (!this.settlement || !this.evidenceJobs || !this.getPepper()) return;
+    const tick = () => {
+      if (this.settlementScan) return;
+      this.settlementScan = this.scanSettlement().catch(() => console.error("[meeting-roster] 收尾巡检暂不可用"))
+        .finally(() => { this.settlementScan = undefined; });
+    };
+    const timer = setInterval(tick, 30_000);
+    timer.unref?.(); tick();
+    return async () => { clearInterval(timer); await this.settlementScan; };
+  }
+
+  async scanSettlement() {
+    const store = this.settlement;
+    if (!store || !this.evidenceJobs || this.mediaReadonly) return;
+    for (let receipt of await store.due()) {
+      try {
+        const attention = await store.attention(receipt);
+        if (attention.pendingStart) {
+          // A reserved start is not evidence of an actual start. Retire an
+          // identified partial media room, never promote it to a proof.
+          const room = receipt.pending_room;
+          if (room && this.media) await this.media.endRoster(receipt.database, room);
+          await this.settlementFailure(receipt, "start");
+          // If the media response was lost the room may not be identified;
+          // leave the pending receipt visible, never accept another start.
+          if (room && receipt.start_token) await store.failedStart(receipt.database, receipt.meeting, receipt.start_token, true);
+        } else if (attention.closed || attention.automatic) {
+          if (!receipt.room) continue;
+          if (!attention.closed) receipt = await store.requestClose(receipt.database, receipt.meeting, receipt.room,
+            "system-expiry", true);
+          const job = { kind: "roster" as const, workspace: receipt.database, meeting: receipt.meeting,
+            room: receipt.room!, actor: receipt.closed_by!, at: settlementDate(receipt) };
+          // A legacy queue may already have marked its evidence done while
+          // an explicitly requested settlement still needs archive verification.
+          if (await this.evidenceJobs.isFinished(job) && !receipt.completed_at) await this.finalizeEvidence(job);
+          else { await this.evidenceJobs.enqueue(job); this.wakeEvidence(); }
+        }
+      } catch (error) {
+        console.error("[meeting-roster] 收尾巡检失败", { errorName: error instanceof Error ? error.name : typeof error,
+          ...(error instanceof HttpError ? { errorCode: error.code } : {}) });
+        await this.settlementFailure(receipt, "close");
+      } finally { await store.defer(receipt); }
+    }
+  }
+
+  private async allowExisting(database: string, meeting: Meeting, pass: Pass) {
+    if (this.settlement && (await this.settlement.lookup(database, String(meeting.id)))?.closed_at) throw rosterDenied();
+    try { await this.assertWorkspaceWritable(database); }
+    catch (error) {
+      if (!(error instanceof HttpError) || error.code !== "workspace-read-only" || !meeting.room_id
+        || !await this.settlement?.grace(database, String(meeting.id), meeting.room_id, { pass: pass.id, generation: pass.lease_generation })) throw error;
+    }
+  }
+
+  async existingHostCredential(actor: Actor, room: string): Promise<"host" | "cohost" | undefined> {
+    if (!this.settlement || !this.evidence || !this.media?.rosterMeetingForRoom) return;
+    const meeting = this.media.rosterMeetingForRoom(actor, room);
+    if (!meeting) return;
+    for (const event of [...await this.evidence.events(actor.workspace, meeting)].reverse()) {
+      if (event.kind !== "participant_joined") continue;
+      const payload = event.payload as { room?: string; subject?: string; role?: string } | null;
+      if (payload?.room !== room || payload.subject !== actor.subject || (payload.role !== "host" && payload.role !== "cohost")) continue;
+      if (await this.settlement.grace(actor.workspace, meeting, room, undefined, new DateTime(new Date(Date.parse(event.at) + 1000)))) return payload.role;
+    }
   }
 
   assertEnabled(): string {
@@ -353,24 +442,40 @@ export class RosterMeetingService {
   }
 
   private async recordSfuEvent(event: RosterSfuEvent) {
-    await this.assertWorkspaceWritable(event.workspace);
     const db = await this.getSession(event.workspace);
     const passId = record(PASS_TABLE, event.pass);
-    const pass = this.evidence || event.kind === "joined" ? await this.pass(db, passId) : undefined;
+    const pass = await this.pass(db, passId);
+    const id = new RecordId("roster_meeting_event", "sfu_" + recordDigest(event.pass, event.key));
+    let exceptional = false;
+    try { await this.assertWorkspaceWritable(event.workspace); }
+    catch (cause) {
+      if (!(cause instanceof HttpError) || cause.code !== "workspace-read-only" || !this.settlement || !pass
+        || event.generation === undefined) throw cause;
+      exceptional = true;
+    }
+    if (exceptional && pass && event.generation !== undefined) {
+      await this.settlement!.recordPresence(event.workspace, String(pass.meeting), event.roomId, {
+        id, pass: passId, kind: event.kind, at: new DateTime(new Date(event.at)), connection: event.connection,
+        actor: event.actor, generation: event.generation,
+      });
+    } else {
+      await db.query(`
+        IF !record::exists($id) {
+          LET $identity = (SELECT id, meeting, roster_row FROM $pass)[0];
+          IF $identity != NONE {
+            CREATE $id SET meeting = $identity.meeting, subject = $identity.roster_row, pass = $identity.id,
+              kind = $kind, at = $at, connection = $connection, actor = $actor;
+          };
+        };
+      `, { id, pass: passId, kind: event.kind, at: new DateTime(new Date(event.at)),
+        connection: event.connection, actor: event.actor });
+      if (pass && event.kind === "joined" && event.generation !== undefined && event.generation === pass.lease_generation) {
+        await this.settlement?.rememberAttendee(event.workspace, String(pass.meeting), event.roomId, pass.id, event.generation);
+      }
+    }
     if (this.evidence && pass) await this.appendEvidence(event.workspace, String(pass.meeting), event.key, event.kind, event.at, {
       subject: String(pass.roster_row), pass: String(pass.id), connection: event.connection ?? null, actor: event.actor ?? null,
     });
-    const id = new RecordId("roster_meeting_event", "sfu_" + recordDigest(event.pass, event.key));
-    await db.query(`
-      IF !record::exists($id) {
-        LET $identity = (SELECT id, meeting, roster_row FROM $pass)[0];
-        IF $identity != NONE {
-          CREATE $id SET meeting = $identity.meeting, subject = $identity.roster_row, pass = $identity.id,
-            kind = $kind, at = $at, connection = $connection, actor = $actor;
-        };
-      };
-    `, { id, pass: passId, kind: event.kind, at: new DateTime(new Date(event.at)),
-      connection: event.connection, actor: event.actor });
     if (pass && event.kind === "joined") this.events.publish(event.workspace, String(pass.meeting), "admin");
   }
 
@@ -384,8 +489,8 @@ export class RosterMeetingService {
     return meeting;
   }
 
-  private open(meeting: Pick<Meeting, "status" | "ends_at">, now = this.now()): boolean {
-    return meeting.status === "open" && (!meeting.ends_at || dateTimeTimestamp(meeting.ends_at) > now);
+  private open(meeting: Pick<Meeting, "status" | "ends_at" | "settlement_pending">, now = this.now()): boolean {
+    return meeting.status === "open" && !meeting.settlement_pending && (!meeting.ends_at || dateTimeTimestamp(meeting.ends_at) > now);
   }
 
   private async sheet(db: Query, id: RecordId): Promise<Sheet> {
@@ -466,7 +571,10 @@ export class RosterMeetingService {
   async list(database: string) {
     this.assertEnabled();
     const db = await this.getSession(database);
-    return statement<Meeting>(await db.query("SELECT * FROM roster_meeting ORDER BY scheduled_at DESC;")).map(meetingView);
+    const pending = await this.settlement?.pending(database);
+    return statement<Meeting>(await db.query("SELECT * FROM roster_meeting ORDER BY scheduled_at DESC;")).map(row => ({ ...meetingView(row),
+      ...(pending?.has(String(row.id)) ? { settlement_pending: true } : {}),
+    }));
   }
 
   async passes(database: string, meetingId: string) {
@@ -866,13 +974,14 @@ export class RosterMeetingService {
 
   private async readCredentials({ database, meeting, pass, state, name }: SessionContext, consent: boolean) {
     if (state !== "admitted" || !pass.lease_session) throw rosterDenied();
+    if (this.settlement) await this.allowExisting(database, meeting, pass);
     if (!meeting.room_id || !this.media?.hasRosterRoom(database, meeting.room_id)) throw noRoom();
     if (this.evidence && !consent) {
       throw new HttpError(403, "meeting-recording-consent-required", "入场前必须确认会议存证录制告知");
     }
     const credentials = await this.media.rosterCredentials({
       workspace: database, subject: rosterSubject(pass.id), name, expiresAt: dateTimeTimestamp(pass.lease_expires_at),
-    }, meeting.room_id, pass.lease_session, consent);
+    }, meeting.room_id, pass.lease_session, consent, pass.lease_generation);
     return { ...credentials, meetingId: String(meeting.id) };
   }
 
@@ -1024,7 +1133,7 @@ export class RosterMeetingService {
 
   async streamLiveState(actor: Actor, meetingId: string) {
     const { state, refreshAt } = await this.readLiveState(actor, meetingId);
-    return { frame: { type: "snapshot", state } as const, terminal: state.status === "closed", refreshAt };
+    return { frame: { type: "snapshot", state } as const, terminal: state.status === "closed" && !state.settlement_pending, refreshAt };
   }
 
   private readLiveState(actor: Actor, meetingId: string) {
@@ -1039,12 +1148,14 @@ export class RosterMeetingService {
         voteResultsWithAttendance(db, meeting, this.now()),
         this.readStatements(db, meeting),
       ]);
+      const settlement = await this.settlement?.lookup(actor.workspace, String(meeting.id));
+      const pending = Boolean(settlement?.closed_at && !settlement.completed_at);
       return {
-        state: { status: meeting.status, room_id: meeting.room_id ?? null, passes,
+        state: { status: meeting.status, settlement_pending: pending || undefined, room_id: meeting.room_id ?? null, passes,
           waiting: waiting.map(({ expiresAt: _expiresAt, ...entry }) => entry), moderation, polls,
           ...(statements.length ? { statements } : {}) },
         refreshAt: nextRefresh(this.now(), [
-          dateTimeTimestamp(meeting.ends_at), ...waiting.map(({ expiresAt }) => expiresAt),
+          ...(pending ? [this.now() + 5000] : []), dateTimeTimestamp(meeting.ends_at), ...waiting.map(({ expiresAt }) => expiresAt),
           ...passes.flatMap(({ expires_at, locked_until }) => [Date.parse(expires_at ?? ""), Date.parse(locked_until ?? "")]),
           ...polls.map(({ deadline }) => Date.parse(deadline ?? "")),
         ]),
@@ -1180,7 +1291,7 @@ export class RosterMeetingService {
     return subjects.map((subject) => ({ subject: String(subject.id), name: fieldText(subject.name) }));
   }
 
-  private async writeArchive(db: Query, database: string, meeting: Meeting) {
+  private async writeArchive(db: Query, database: string, meeting: Meeting, settlementWrite?: (body: Record<string, unknown>) => Promise<void>, retentionLimit?: number) {
     if (!meeting.attendance_sheet || !meeting.vote_sheet) {
       throw new HttpError(409, "meeting-archive-not-bound", "请先绑定签到和表决工作表");
     }
@@ -1199,8 +1310,8 @@ export class RosterMeetingService {
     const checkValues = ballot && meeting.check_field
       ? await this.checkValuesBySubject(db, meeting, subjects.map(({ subject }) => record(roster.table_name, subject)))
       : undefined;
-    const cutoff = Math.min(this.now(), dateTimeTimestamp(meeting.ended_at) || Infinity, dateTimeTimestamp(meeting.ends_at) || Infinity);
-    return archiveMeeting(db, meeting, { attendance, vote, ballot }, subjects, cutoff, await this.readQuota(database), checkValues);
+    const cutoff = Math.min(this.now(), dateTimeTimestamp(meeting.ended_at) || Infinity, dateTimeTimestamp(meeting.ends_at) || Infinity, retentionLimit ?? Infinity);
+    return archiveMeeting(db, meeting, { attendance, vote, ballot }, subjects, cutoff, await this.readQuota(database), checkValues, settlementWrite);
   }
 
   archive(actor: Actor, meetingId: string) {
@@ -1212,7 +1323,7 @@ export class RosterMeetingService {
     });
   }
 
-  private async sealEvidence(workspace: string, meetingId: string, media: ReadonlyMap<string, EvidenceArtifact>) {
+  private async sealEvidence(workspace: string, meetingId: string, media: ReadonlyMap<string, EvidenceArtifact>, project?: (projection: EvidenceProjectionInput) => Promise<void>) {
     const evidence = this.evidence;
     if (!evidence) throw noRoom();
     return this.withWorkspace(workspace, async () => {
@@ -1237,7 +1348,7 @@ export class RosterMeetingService {
       artifacts.set("timeline.json", evidenceJson(events.filter(({ kind }) => kind !== "ballot")));
       artifacts.set("votes.json", evidenceJson({ results: converted, ballots: events.filter(({ kind }) => kind === "ballot") }));
       artifacts.set("summary.pdf", await renderEvidenceSummary(meetingId, meeting.title, endedAt, events));
-      return evidence.seal(workspace, meetingId, endedAt, { title: meeting.title, attendance: [...attendance.values()] }, artifacts);
+      return evidence.seal(workspace, meetingId, endedAt, { title: meeting.title, attendance: [...attendance.values()] }, artifacts, project);
     });
   }
 
@@ -1261,11 +1372,34 @@ export class RosterMeetingService {
     void this.evidenceJobs?.resume().catch(() => console.error("[meeting-evidence] 无法读取封存队列"));
   }
 
-  async finalizeEvidence({ workspace, meeting: meetingId, room, actor, at }: EvidenceJob) {
-    await this.assertWorkspaceWritable(workspace);
+  async finalizeEvidence(job: EvidenceJob) {
+    const receipt = await this.settlement?.lookup(job.workspace, job.meeting);
+    if (!receipt?.closed_at) return this.finalizeEvidenceJob(job);
+    if (receipt.completed_at) return;
+    if (receipt.room !== job.room) throw conflict();
+    const lease = await this.settlement!.claim(receipt);
+    if (!lease) throw conflict();
+    const refresh = setInterval(() => void this.settlement!.renew(receipt, lease).catch(() => undefined), 60_000);
+    refresh.unref?.();
+    try {
+      await this.finalizeEvidenceJob({ ...job, actor: receipt.closed_by!, at: settlementDate(receipt) }, { receipt, lease });
+      await this.evidence!.status(job.workspace, job.meeting);
+      await this.settlement!.complete(receipt, lease, true);
+      this.events.publish(job.workspace, job.meeting, "all");
+    } catch (error) {
+      await this.settlement!.fail(receipt, lease).catch(() => undefined);
+      await this.settlementFailure(receipt, "close");
+      throw error;
+    } finally { clearInterval(refresh); }
+  }
+
+  private async finalizeEvidenceJob({ workspace, meeting: meetingId, room, actor, at }: EvidenceJob,
+    settlement?: { receipt: SettlementReceipt; lease: string }) {
+    if (!settlement) await this.assertWorkspaceWritable(workspace);
+    const project = settlement && ((projection: EvidenceProjectionInput) => this.settlement!.publishEvidence(settlement.receipt, settlement.lease, projection));
     const { evidence, recording } = this;
     if (!evidence || !recording) throw unavailable();
-    if (await evidence.hasRoot(workspace, meetingId)) {
+    if (!settlement && await evidence.hasRoot(workspace, meetingId)) {
       await evidence.publish(workspace, meetingId);
       return;
     }
@@ -1273,19 +1407,26 @@ export class RosterMeetingService {
       const db = await this.getSession(workspace);
       const meeting = await this.requireMeeting(db, meetingId);
       if (meeting.room_id !== room) throw conflict();
-      if (meeting.status !== "closed" || !meeting.ended_at) {
+      if (settlement) await this.settlement!.closeMeeting(settlement.receipt, settlement.lease);
+      else if (meeting.status !== "closed" || !meeting.ended_at) {
         await db.query("UPDATE $id SET status = 'closed', ended_at = ended_at ?? $at;",
           { id: meeting.id, at: new DateTime(new Date(at)) });
         this.events.publish(workspace, String(meeting.id), "all");
       }
       await this.media?.endRoster(workspace, room);
       const closed = await this.requireMeeting(db, meetingId);
-      if (!closed.archived_at && closed.attendance_sheet && closed.vote_sheet) await this.writeArchive(db, workspace, closed);
+      if (closed.status !== "closed" || !closed.ended_at) throw conflict();
+      const mustArchive = settlement ? settlement.receipt.bindings?.attendance && settlement.receipt.bindings?.vote && !settlement.receipt.archived_at
+        : !closed.archived_at && closed.attendance_sheet && closed.vote_sheet;
+      if (mustArchive) await this.writeArchive(db, workspace, closed,
+        settlement && (body => this.settlement!.archive(settlement.receipt, settlement.lease, body)),
+        settlement?.receipt.grace_cutoff ? dateTimeTimestamp(settlement.receipt.grace_cutoff) + 24 * 3600_000 : undefined);
       return toIsoDateTimeString(closed.ended_at)!;
     });
     if (this.media?.flushRosterEvents && !await this.media.flushRosterEvents(room, 10_000)) {
       throw new Error("会议事件尚未写入");
     }
+    if (await evidence.hasRoot(workspace, meetingId)) { await evidence.publish(workspace, meetingId, project); return; }
     const readEvents = () => evidence.events(workspace, meetingId);
     const events = await readEvents();
     if (!events.some(({ kind }) => kind === "recording-ended")) {
@@ -1316,7 +1457,7 @@ export class RosterMeetingService {
       for (const [path, artifact] of segment.files) files.set(path, artifact);
       for (const event of segment.skipped) await evidence.append(workspace, meetingId, event);
     }
-    await this.sealEvidence(workspace, meetingId, files);
+    await this.sealEvidence(workspace, meetingId, files, project);
   }
 
   moderation(actor: Actor, meetingId: string, command?: RosterMeetingCommand) {
@@ -1446,21 +1587,31 @@ export class RosterMeetingService {
       if (meeting.room_id && this.evidence && await this.evidenceJobs?.hasQueued({
         kind: "roster", workspace: actor.workspace, meeting: String(meeting.id),
       })) throw conflict();
-      if (!(await this.boundSheets(db, meeting)).some(({ id }) => String(id) === String(meeting.roster_sheet))) throw missing();
+      const bound = await this.boundSheets(db, meeting);
+      if (!bound.some(({ id }) => String(id) === String(meeting.roster_sheet))) throw missing();
+      const binding = (id?: RecordId) => {
+        const row = id && bound.find(sheet => String(sheet.id) === String(id));
+        return row ? { id: String(row.id), table: row.table_name } : undefined;
+      };
+      const settlementBindings: SettlementBindings = { roster: binding(meeting.roster_sheet)!, attendance: binding(meeting.attendance_sheet),
+        vote: binding(meeting.vote_sheet), ballot: binding(meeting.ballot_sheet) };
       const snapshot = meeting.roster_snapshot ?? await this.snapshotRoster(db, meeting);
       if (this.evidence) {
         if (!this.recording) throw unavailable();
         await this.recording.ready();
       }
-      if (meeting.room_id) await media.endRoster(actor.workspace, meeting.room_id);
-      const room: MeetingSfuRoom = await media.startRoster(actor, Math.min(media.maxSeats, snapshot.length + 2),
-        dateTimeTimestamp(meeting.ends_at) || undefined, this.evidence && {
-          ready: () => this.recording!.ready(),
-          append: async (id, kind, at, payload) => {
-            await this.appendEvidence(actor.workspace, String(meeting.id), id, kind, at, { ...payload, room: room.id });
-          },
-        }, (audience) => this.events.publish(actor.workspace, String(meeting.id), audience), String(meeting.id));
+      const startProof = await this.settlement?.reserveStart(actor.workspace, String(meeting.id));
+      let room: MeetingSfuRoom | undefined;
       try {
+        if (meeting.room_id) await media.endRoster(actor.workspace, meeting.room_id);
+        room = await media.startRoster(actor, Math.min(media.maxSeats, snapshot.length + 2),
+          dateTimeTimestamp(meeting.ends_at) || undefined, this.evidence && {
+            ready: () => this.recording!.ready(),
+            append: async (id, kind, at, payload) => {
+              await this.appendEvidence(actor.workspace, String(meeting.id), id, kind, at, { ...payload, room: room!.id });
+            },
+          }, (audience) => this.events.publish(actor.workspace, String(meeting.id), audience), String(meeting.id));
+        if (startProof) await this.settlement!.registerRoom(actor.workspace, String(meeting.id), startProof, room.id);
         await this.appendEvidence(actor.workspace, String(meeting.id), room.id, "recording-started", this.now(),
           { actor: actor.subject, room: room.id, previousRoom: meeting.room_id ?? null, expiresAt: room.expiresAt });
         const rows = statement(await db.query(
@@ -1468,8 +1619,26 @@ export class RosterMeetingService {
           { id: meeting.id, room: room.id, previous: meeting.room_id, snapshot },
         ));
         if (rows.length !== 1) throw conflict();
+        if (startProof) {
+          try { await this.settlement!.confirmStart(actor.workspace, String(meeting.id), startProof, room.id, settlementBindings); }
+          catch (error) {
+            // An uncertain write is never repeated blindly. Only the exact
+            // committed start receipt can turn a lost reply into success.
+            const confirmed = await this.settlement!.lookup(actor.workspace, String(meeting.id)).catch(() => undefined);
+            if (!confirmed?.started_at || confirmed.room !== room.id || confirmed.start_token) throw error;
+          }
+        }
       } catch (cause) {
-        await media.endRoster(actor.workspace, room.id);
+        let cleaned = false;
+        if (room) {
+          try { await media.endRoster(actor.workspace, room.id); cleaned = true; } catch { /* durable pending start retained */ }
+        }
+        if (startProof) {
+          await this.settlement!.failedStart(actor.workspace, String(meeting.id), startProof, cleaned).catch(() => undefined);
+          const receipt = await this.settlement!.lookup(actor.workspace, String(meeting.id)).catch(() => undefined);
+          if (receipt) await this.settlementFailure(receipt, "start");
+          if (!(cause instanceof HttpError)) throw new HttpError(503, "meeting-settlement-unavailable", "会议开始凭证暂未确认，请稍后重试");
+        }
         writeError(cause);
       }
       this.events.publish(actor.workspace, String(meeting.id), "all");
@@ -1509,6 +1678,15 @@ export class RosterMeetingService {
           }
           throw error;
         }
+        const receipt = await this.settlement?.lookup(workspace, meetingId);
+        if (receipt?.start_token && roomId !== receipt.room) {
+          await media.endRoster(workspace, roomId);
+          await this.settlement!.failedStart(workspace, meetingId, receipt.start_token, true);
+          await this.settlementFailure(receipt, "start");
+          pending.delete(key);
+          progressed = true;
+          continue;
+        }
         if (!this.open(meeting) || String(meeting.room_id) !== roomId) {
           await media.endRoster(workspace, roomId);
           pending.delete(key);
@@ -1542,6 +1720,42 @@ export class RosterMeetingService {
   async end(actor: Actor, meetingId: string) {
     this.assertEnabled();
     const database = actor.workspace;
+    if (this.settlement) {
+      return this.withWorkspace(database, async () => {
+        const db = await this.getSession(database);
+        const meeting = await this.requireMeeting(db, meetingId);
+        if (meeting.room_id && this.media?.hasRosterRoom(database, meeting.room_id)) this.media.assertRosterHost(actor, meeting.room_id);
+        if (meeting.room_id && this.evidence) {
+          if (!this.evidenceJobs) throw unavailable();
+          const known = await this.settlement!.lookup(database, meetingId);
+          if (!known?.closed_at && meeting.status === "closed" && (!meeting.attendance_sheet || !meeting.vote_sheet || meeting.archived_at)) {
+            // Historical completed meetings have no new control-plane receipt.
+            // Verify the existing seal rather than enqueue a second closure.
+            try { await this.evidence.status(database, meetingId); return "closed" as const; }
+            catch { /* not a verified completed result; continue the normal authorization path */ }
+          }
+          const prior = !known?.closed_at ? await this.evidenceJobs.queued({ kind: "roster", workspace: database, meeting: meetingId }) : undefined;
+          if (prior && prior.room !== meeting.room_id) throw conflict();
+          const priorAt = prior && Number.isFinite(Date.parse(prior.at)) ? new DateTime(new Date(prior.at)) : undefined;
+          const receipt = await this.settlement!.requestClose(database, meetingId, meeting.room_id, prior?.actor ?? actor.subject, false, priorAt);
+          if (receipt.completed_at) {
+            await this.evidence.status(database, meetingId);
+            if (meeting.status !== "closed" || (meeting.attendance_sheet && meeting.vote_sheet && !meeting.archived_at)) throw conflict();
+            return "closed" as const;
+          }
+          await this.evidenceJobs.enqueue({ kind: "roster", workspace: database, meeting: meetingId,
+            room: meeting.room_id, actor: receipt.closed_by!, at: settlementDate(receipt) });
+          this.events.publish(database, meetingId, "all");
+          this.wakeEvidence();
+          return "processing" as const;
+        }
+        await this.assertWorkspaceWritable(database);
+        const changed = statement(await db.query("UPDATE $id SET status = 'closed', ended_at = ended_at ?? $at RETURN id;",
+          { id: meeting.id, at: new DateTime(new Date(this.now())) }));
+        if (changed.length !== 1 || (await this.requireMeeting(db, meetingId)).status !== "closed") throw conflict();
+        return "closed" as const;
+      });
+    }
     try {
       await this.withWorkspace(database, async () => {
         const db = await this.getSession(database);
@@ -1553,9 +1767,10 @@ export class RosterMeetingService {
           await this.evidenceJobs.enqueue({ kind: "roster", workspace: database, meeting: String(meeting.id),
             room: meeting.room_id, actor: actor.subject, at: new Date(at).toISOString() });
         }
-        await db.query("UPDATE $id SET status = 'closed', ended_at = ended_at ?? $at;", {
+        const changed = statement(await db.query("UPDATE $id SET status = 'closed', ended_at = ended_at ?? $at RETURN id;", {
           id: meeting.id, at: new DateTime(new Date(at)),
-        });
+        }));
+        if (changed.length !== 1 || (await this.requireMeeting(db, meetingId)).status !== "closed") throw conflict();
         this.events.publish(database, String(meeting.id), "all");
         if (meeting.room_id) await this.media?.endRoster(database, meeting.room_id);
         if (this.evidence && meeting.room_id && meeting.status !== "closed") {

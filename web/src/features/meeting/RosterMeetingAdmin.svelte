@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { meetingCatalog, rosterIdentityHintText } from "../../lib/i18n/meeting";
+  import { meetingCatalog, rosterIdentityHintText, rosterSettlementIssueText } from "../../lib/i18n/meeting";
   import { shellCatalog } from "../../lib/i18n/shell";
   import type { RosterMeetingCommand } from "@surreal-ck/shared";
   import { formatBeijingTime } from "@surreal-ck/shared/date-format";
   import { onDestroy, onMount } from "svelte";
   import { ArchiveSaveError, archiveSaveMessage, requireCompleteTar, saveArchive } from "../../lib/save-business-archive";
-  import { getSurreal } from "../../lib/surreal";
+  import { getSurreal, isWorkspaceConnectionWriteLocked } from "../../lib/surreal";
   import { createAdaptivePoller, isTerminalPollingError, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
   import { RosterRequestError, type RosterStatement } from "../../lib/meeting/roster";
   import { createRosterAdminApi, type EvidenceStatus, type RosterAdminModeration, type RosterLiveState, type RosterMeeting, type RosterMeetingInput, type RosterPass, type RosterWaiting } from "../../lib/meeting/roster-admin";
@@ -81,7 +81,7 @@
     dailyPage = page;
   }
   let evidenceConflict = $state(false);
-  let recordsRef = $state<{ persistVotingSettings: () => Promise<void>; syncArchiveAfterClose: () => Promise<void> }>();
+  let recordsRef = $state<{ persistVotingSettings: () => Promise<void>; refreshArchiveAfterSettlement: () => Promise<void> }>();
   let disposed = false;
 
   function passStatus(pass: RosterPass, target: RosterMeeting) {
@@ -116,13 +116,16 @@
     );
   }
 
-  async function run(action: () => Promise<unknown>) {
+  async function run(action: () => Promise<unknown>, starting = false) {
     if (busy) return;
     error = "";
     notice = "";
     busy = true;
     try { await action(); }
-    catch (cause) { error = $meetingCatalog.language === "zh" && cause instanceof Error ? cause.message : copy.actionFailed; }
+    catch (cause) {
+      error = rosterSettlementIssueText(cause, $meetingCatalog.messages.feedback, starting)
+        ?? ($meetingCatalog.language === "zh" && cause instanceof Error ? cause.message : copy.actionFailed);
+    }
     finally { busy = false; }
   }
 
@@ -190,11 +193,14 @@
     liveError = "";
     rowIds = rowIds.filter((id) => !activePasses.has(id));
     const roomId = next.room_id ?? undefined;
-    if (target.status !== next.status || target.room_id !== roomId) {
+    if (target.status !== next.status || target.room_id !== roomId || !!target.settlement_pending !== !!next.settlement_pending) {
       if (target.room_id && (next.status === "closed" || target.room_id !== roomId)) onend(target.room_id);
-      meetings = meetings.map((item) => item.id === target.id ? { ...item, status: next.status, room_id: roomId } : item);
+      meetings = meetings.map((item) => item.id === target.id ? { ...item, status: next.status, settlement_pending: next.settlement_pending, room_id: roomId } : item);
     }
-    if (next.status === "closed") stopLiveSync();
+    if (next.status === "closed" && !next.settlement_pending) {
+      stopLiveSync();
+      if (target.settlement_pending) void recordsRef?.refreshArchiveAfterSettlement().catch(() => undefined);
+    }
   }
 
   function liveFailure(cause: unknown) {
@@ -235,13 +241,13 @@
       onSnapshot({ state }) {
         if (meeting?.id !== id || (state?.status !== "open" && state?.status !== "closed")) return;
         applyLiveState(meeting, state);
-        return state.status === "closed";
+        return state.status === "closed" && !state.settlement_pending;
       },
     });
   }
 
   function nudgeLiveState() {
-    if (!liveStream || meeting?.status !== "open") return;
+    if (!liveStream || (meeting?.status !== "open" && !meeting?.settlement_pending)) return;
     if (liveStream.online) return;
     liveRevision++;
     livePoller?.nudge();
@@ -293,10 +299,10 @@
     passes = []; waiting = []; rows = []; rowIds = []; more = false; page = 0;
     evidenceStatus = undefined;
     evidenceConflict = false;
-    if (target.status === "open") startLiveStream(target.id);
+    if (target.status === "open" || target.settlement_pending) startLiveStream(target.id);
     await Promise.all([
       readRows(target, 0),
-      target.status === "closed"
+      target.status === "closed" && !target.settlement_pending
         ? refreshLiveState().catch(() => undefined)
         : api.statements(target.id).then((list) => { if (!disposed && meetingId === target.id && !statements.length) statements = list; }).catch(() => undefined),
     ]);
@@ -468,7 +474,7 @@
           disabled={busy} onclick={() => { if (item.id !== meetingId) void run(() => select(item)); }}>
           <span class="meeting-title">{item.title}</span>
           <span class="meeting-meta">
-            <span class="status-chip" class:open={item.status === "open"}>{item.status === "open" ? copy.open : copy.ended}</span>
+            <span class="status-chip" class:open={item.status === "open"}>{item.settlement_pending ? copy.sealing : item.status === "open" ? copy.open : copy.ended}</span>
             <span>{copy.scheduledTime}{" "}<time datetime={item.scheduled_at}>{formatBeijingTime(item.scheduled_at)}</time></span>
           </span>
         </button>
@@ -481,25 +487,31 @@
     <p class="hint">
       {copy.mode}<span class="hint-badge">{admissionSummary(current)}</span> · <span class="hint-badge">{checkModeSummary(current)}</span>
     </p>
-    {#if current.status === "open"}
+    {#if current.settlement_pending}
+      <p role="status">{copy.sealing}</p>
+    {:else if current.status === "open"}
       <div class="actions">
         {#if moderation}
           <button class="primary" disabled={busy} onclick={() => void run(() => enterHostRoom(current))}>{copy.joinHost}</button>
         {:else if !current.room_id || moderation === null}
-          <button disabled={busy} onclick={() => void run(() => enterHostRoom(current, true))}>
+          <button disabled={busy} onclick={() => void run(() => enterHostRoom(current, true), true)}>
             {current.room_id ? copy.restartMedia : copy.startMedia}
           </button>
         {/if}
         <button disabled={busy} onclick={() => void run(async () => {
           if (!window.confirm(copy.confirmEnd)) return;
-          try { await recordsRef?.persistVotingSettings(); }
+          try { if (!isWorkspaceConnectionWriteLocked(getSurreal())) await recordsRef?.persistVotingSettings(); }
           catch { /* 闭会后由归档流程重试计票设置写入。 */ }
-          await api.end(current.id);
+          const result = await api.end(current.id);
           if (disposed || meetingId !== current.id) return;
-          meetings = meetings.map((item) => item.id === current.id ? { ...item, status: "closed" } : item);
-          onend(current.room_id);
+          if (result === "processing") {
+            meetings = meetings.map((item) => item.id === current.id ? { ...item, settlement_pending: true } : item);
+          } else {
+            meetings = meetings.map((item) => item.id === current.id ? { ...item, status: "closed", settlement_pending: false } : item);
+            onend(current.room_id);
+            await recordsRef?.refreshArchiveAfterSettlement();
+          }
           nudgeLiveState();
-          await recordsRef?.syncArchiveAfterClose();
         })}>{copy.endForEveryone}</button>
       </div>
       {#if current.room_id && moderation === null}
@@ -575,7 +587,7 @@
       </div>
     {/if}
 
-    {#if current.admission === "waiting" && current.status === "open"}
+    {#if current.admission === "waiting" && current.status === "open" && !current.settlement_pending}
       <h3>{copy.waitingRoom}</h3>
       {#if !waiting.length}<p>{copy.noWaiting}</p>{/if}
       <ul>
@@ -615,6 +627,7 @@
     </section>
 
     {#key current.id}
+      {#if !current.settlement_pending}
       <RosterMeetingRecords
         bind:this={recordsRef}
         {api}
@@ -626,7 +639,8 @@
         onrefresh={nudgeLiveState}
         onSheetsCreated={loadSheets}
       />
-      {#if current.status === "closed" && current.room_id}
+      {/if}
+      {#if current.status === "closed" && !current.settlement_pending && current.room_id}
         <h3>{copy.evidence}</h3>
         <button disabled={busy} onclick={() => void runEvidence(async () => {
           evidenceStatus = undefined;
@@ -665,7 +679,7 @@
     {/key}
     <h3>{copy.meetingPasses}</h3>
     {#if !passes.length}<p>{copy.noPasses}</p>{/if}
-    {#if current.status === "closed" && activePasses.size}<p class="hint">{copy.closedPassesHint}</p>{/if}
+    {#if current.status === "closed" && !current.settlement_pending && activePasses.size}<p class="hint">{copy.closedPassesHint}</p>{/if}
     <ul>
       {#each passes as item (item.id)}
         {@const lockedUntil = item.locked_until}
@@ -678,7 +692,7 @@
           {#if lockedUntil && Date.parse(lockedUntil) > Date.now()}
             <span>{copy.verificationLockedUntil} <time datetime={lockedUntil}>{new Date(lockedUntil).toLocaleString()}</time></span>
           {/if}
-          {#if item.status === "active" && current.status === "open"}
+          {#if item.status === "active" && current.status === "open" && !current.settlement_pending}
             <button disabled={busy} onclick={() => void run(async () => {
               download(await api.reissue(current.id, item.row_id, $meetingCatalog.language)); nudgeLiveState();
             })}>{copy.reissue}</button>
@@ -686,7 +700,7 @@
             {#if item.lease_state === "admitted"}
               <button class="danger" disabled={busy} onclick={() => void run(() => decide(current, item, "kick"))}>{copy.kick}</button>
             {/if}
-          {:else if item.status === "active" && item.lease_state !== "kicked"}
+          {:else if item.status === "active" && item.lease_state !== "kicked" && !current.settlement_pending}
             <button disabled={busy} onclick={() => void run(() => revokePass(current, item.id))}>{copy.revoke}</button>
           {/if}
         </li>

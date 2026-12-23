@@ -12,7 +12,7 @@ export type RosterMeetingInput = {
   admission?: "direct" | "waiting"; concurrency?: "replace" | "reject";
 };
 export type RosterMeeting = Omit<RosterMeetingInput, "admission" | "concurrency"> & {
-  id: string; status: "open" | "closed"; room_id?: string; admission: "direct" | "waiting"; concurrency: "replace" | "reject";
+  id: string; status: "open" | "closed"; settlement_pending?: boolean; room_id?: string; admission: "direct" | "waiting"; concurrency: "replace" | "reject";
 };
 export type RosterPass = {
   id: string; row_id: string; status: "active" | "revoked"; opened_at?: string;
@@ -22,7 +22,7 @@ export type RosterPass = {
 export type RosterWaiting = { id: string; name: string; generation: number; identityHint?: string };
 export type RosterAdminModeration = RosterMeetingModeration & { room_id: string };
 export type RosterLiveState = {
-  status: RosterMeeting["status"]; room_id: string | null;
+  status: RosterMeeting["status"]; settlement_pending?: boolean; room_id: string | null;
   passes: RosterPass[]; waiting: RosterWaiting[]; moderation: RosterAdminModeration | null; polls: RosterPollResult[];
   statements?: RosterStatement[];
 };
@@ -65,7 +65,12 @@ export function createRosterAdminApi(slug: string, getToken: () => Promise<strin
     reissue: (id: string, row_id: string, language: Locale = "zh") => invitationsCsv(`${meetingPath(id)}/passes/reissue`, { row_id }, language),
     revoke: (id: string, pass: string) => request(passPath(id, pass), "DELETE"),
     start: (id: string) => json<MeetingSfuRoom>(`${meetingPath(id)}/start`, "POST"),
-    end: (id: string) => request(`${meetingPath(id)}/end`, "POST"),
+    end: async (id: string): Promise<"processing" | "closed"> => {
+      const response = await request(`${meetingPath(id)}/end`, "POST");
+      if (response.status === 204) return "closed";
+      if (response.status === 202 && (await response.json() as { status?: string }).status === "processing") return "processing";
+      throw new RosterRequestError(503, meetingRuntime().rosterRequest);
+    },
     polls: async (id: string) => (await json<{ polls: RosterPollResult[] }>(`${meetingPath(id)}/polls`)).polls,
     createPoll: (id: string, input: RosterPollInput) => request(`${meetingPath(id)}/polls`, "POST", input),
     archiveConfig: (id: string) => json<RosterArchiveConfig>(`${meetingPath(id)}/archive-config`),
