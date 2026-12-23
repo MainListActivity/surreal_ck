@@ -42,6 +42,13 @@ if mode == "regular-exit":
     raise SystemExit(143)
 if mode == "polite":
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+if mode == "needs-storage-on-term":
+    def finish(*_):
+        # Stand-in shutdown work needs storage to stay running until the fork exits.
+        time.sleep(0.35)
+        stopping = Path(os.environ["STANDIN_STORAGE"])
+        sys.exit(87 if list(stopping.glob("*.stopping")) else 0)
+    signal.signal(signal.SIGTERM, finish)
 Path(os.environ["STANDIN_READY"]).touch()
 while True:
     time.sleep(0.1)
@@ -168,7 +175,25 @@ class EvidenceTests(unittest.TestCase):
         self.assertNotIn("private URL", output)
 
     def test_fixture_reaps_children_and_preserves_command_status(self):
-        daemon = self.executable("daemon", "import time\nwhile True: time.sleep(0.1)\n")
+        storage = r"""
+import os
+from pathlib import Path
+import signal
+import sys
+import time
+
+name = Path(sys.argv[0]).name
+state = Path(os.environ["STANDIN_STORAGE"])
+def stop(*_):
+    (state / (name + ".stopping")).touch()
+    sys.exit(0)
+signal.signal(signal.SIGTERM, stop)
+(state / (name + ".ready")).touch()
+while True:
+    time.sleep(0.1)
+"""
+        pd = self.executable("pd-standin", storage)
+        tikv = self.executable("tikv-standin", storage)
         self.executable("curl", """
 import sys
 u = sys.argv[-1]
@@ -181,18 +206,22 @@ elif u.endswith('/sql'):
 elif not u.endswith('/health'):
     raise SystemExit(2)
 """)
-        env = dict(self.env, STANDIN_MODE="polite", PD_BINARY=str(daemon),
-                   TIKV_BINARY=str(daemon), FORK_BINARY=str(self.fork),
+        env = dict(self.env, STANDIN_MODE="needs-storage-on-term", STANDIN_STORAGE=str(self.root),
+                   PD_BINARY=str(pd), TIKV_BINARY=str(tikv), FORK_BINARY=str(self.fork),
                    PATH=f"{self.root}{os.pathsep}{self.env['PATH']}", TMPDIR=str(self.root))
         for test_exit in (0, 37):
             ready = self.root / "ready"
             ready.unlink(missing_ok=True)
+            for marker in self.root.glob("*-standin.*"):
+                marker.unlink()
             run = subprocess.run(
                 ["bash", str(HERE / "tikv-drain-fixture.sh"), "--", sys.executable, "-c",
                  "import os, pathlib, sys, time\n"
                  "p = pathlib.Path(os.environ['STANDIN_READY'])\n"
+                 "store = pathlib.Path(os.environ['STANDIN_STORAGE'])\n"
                  "for _ in range(80):\n"
-                 "    if p.exists(): sys.exit(int(sys.argv[1]))\n"
+                 "    if p.exists() and len(list(store.glob('*-standin.ready'))) == 2:\n"
+                 "        sys.exit(int(sys.argv[1]))\n"
                  "    time.sleep(0.025)\n"
                  "sys.exit(90)\n", str(test_exit)],
                 env=env, capture_output=True, text=True, timeout=20,
@@ -200,7 +229,9 @@ elif not u.endswith('/health'):
             self.assertEqual(run.returncode, test_exit, run.stderr)
             evidence = rows(run.stdout)
             self.assertEqual([x["event"] for x in evidence], ["started", "signal", "exit", "stderr_tail"])
-            self.assertEqual(evidence[2]["exit_code"], 0)
+            self.assertEqual(evidence[2]["exit_code"], 0, "storage stopped before the fork finished")
+            self.assertTrue((self.root / "pd-standin.stopping").is_file())
+            self.assertTrue((self.root / "tikv-standin.stopping").is_file())
             with self.assertRaises(ProcessLookupError):
                 os.kill(evidence[0]["pid"], 0)
             self.assertFalse(list(self.root.glob("tmp.*")), "fixture directory was left behind")
