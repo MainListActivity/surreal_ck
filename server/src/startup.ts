@@ -18,7 +18,7 @@ import { flushSharedHttpLog } from "./middleware/logger";
 import { closeHealthProbe, initHealthProbe } from "./db/health-probe";
 import { ensureSystemSchema, type EnsureSystemSchemaOptions } from "./db/system-schema";
 import { withStartupMigrationLease, type StartupMigrationLease } from "./db/startup-migration-lease";
-import { ensurePlatformContentSchema } from "./content/schema";
+import { ensurePlatformContentSchema, type EnsurePlatformContentSchemaOptions } from "./content/schema";
 import { assertLegacyContentMigrated } from "./content/migrate-legacy";
 import { reconcileCitationResolutions } from "./content/citation-resolution";
 import { initContentPublisherSession, closeContentPublisherSession, contentPublisherQuery } from "./content/publisher-session";
@@ -93,7 +93,7 @@ export type StartServerDeps = {
   initHealthProbe?: () => Promise<void>;
   verifyNativeQuotaRootHandshake?: () => Promise<unknown>;
   ensureSystemSchema?: (options?: EnsureSystemSchemaOptions) => Promise<unknown>;
-  ensurePlatformContentSchema?: () => Promise<unknown>;
+  ensurePlatformContentSchema?: (options?: EnsurePlatformContentSchemaOptions) => Promise<unknown>;
   assertLegacyContentMigrated?: () => Promise<unknown>;
   verifyLegacyContentCopy?: () => Promise<unknown>;
   initContentPublisherSession?: () => Promise<unknown>;
@@ -153,7 +153,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   const ensureSchema = deps.ensureSystemSchema
     ?? ((options?: EnsureSystemSchemaOptions) => ensureSystemSchema(undefined, options));
   const ensureContentSchema = deps.ensurePlatformContentSchema
-    ?? (envName === "test" ? async () => undefined : () => ensurePlatformContentSchema());
+    ?? (envName === "test" ? async () => undefined : (options?: EnsurePlatformContentSchemaOptions) => ensurePlatformContentSchema(undefined, options));
   const assertContentMigrated = deps.assertLegacyContentMigrated
     ?? (envName === "test" ? async () => undefined : async () => {
       await assertLegacyContentMigrated(
@@ -449,7 +449,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   try {
     const migrate = async (lease?: StartupMigrationLease) => {
       await bootStep("system-schema", () => ensureSchema({ leaseOwner: lease?.owner }));
-      await bootStep("content-schema", ensureContentSchema);
+      await bootStep("content-schema", () => ensureContentSchema({ leaseOwner: lease?.owner }));
       await bootStep("content-migrated", assertContentMigrated);
       await bootStep("content-publisher", initPublisher);
       await bootStep("content-reader", defineReader);

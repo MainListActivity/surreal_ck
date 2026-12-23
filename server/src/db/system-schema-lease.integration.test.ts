@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NotFoundError, RecordId, Surreal } from "surrealdb";
 import { env } from "../env";
+import { registerPlatformContentSchemaLeaseTests } from "../content/schema-lease.integration-cases";
 import { ensureSystemSchema } from "./system-schema";
 import { withStartupMigrationLease } from "./startup-migration-lease";
 
@@ -416,3 +417,5 @@ DEFINE FIELD IF NOT EXISTS tag ON TABLE lease_probe TYPE string;
     await rm(workdir, { recursive: true, force: true });
   }
 }, 900_000);
+
+registerPlatformContentSchemaLeaseTests(RUN, ENDPOINT);

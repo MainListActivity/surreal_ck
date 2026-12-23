@@ -2,6 +2,7 @@ import { loadPlatformContentScripts, type PlatformContentSchemaScript } from "@s
 import { env } from "../env";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { annotateMigrationError, runMigrationSqlWithConflictRetry } from "../db/migration-sql-retry";
+import { writeMigrationCheckpoint } from "../db/migration-checkpoint";
 import { withRootDatabaseSessions } from "../db/root-connection";
 import { BoundExcluded, RecordId, RecordIdRange, StringRecordId } from "surrealdb";
 import { toSurrealNone } from "../db/surreal-values";
@@ -16,6 +17,7 @@ export type EnsurePlatformContentSchemaOptions = {
   database?: string;
   loadScripts?: () => Promise<PlatformContentSchemaScript[]>;
   readinessOnly?: boolean;
+  leaseOwner?: string;
 };
 
 export type EnsurePlatformContentSchemaResult = {
@@ -140,7 +142,7 @@ async function ensurePlatformContentSchemaWithClient(
   namespace: string,
   database: string,
   loadScripts: () => Promise<PlatformContentSchemaScript[]>,
-  readinessOnly = false,
+  { readinessOnly = false, leaseOwner }: Pick<EnsurePlatformContentSchemaOptions, "readinessOnly" | "leaseOwner">,
 ): Promise<EnsurePlatformContentSchemaResult> {
   if (!readinessOnly) await client.query(`DEFINE DATABASE IF NOT EXISTS ${database};`);
   await client.use({ namespace, database });
@@ -156,10 +158,10 @@ async function ensurePlatformContentSchemaWithClient(
     if (script.version === 7) await backfillSearchFacets(client);
     if (script.version === 13) await backfillCitationRetrieval(client);
     try {
-      await retryAtomicConflict(() => client.query(
-        "UPSERT platform_content_schema_version:current CONTENT { version: $version, applied_at: time::now() };",
-        { version: script.version },
-      ));
+      await retryAtomicConflict(() => writeMigrationCheckpoint(client, {
+        target: "platform_content", database, version: script.version, leaseOwner,
+        readCurrentVersion: () => readCurrentVersion(client),
+      }));
     } catch (error) {
       annotateMigrationError(error, script.version, 0);
     }
@@ -177,10 +179,10 @@ export async function ensurePlatformContentSchema(
   const database = options.database ?? env.CONTENT_DATABASE ?? DEFAULT_DATABASE;
   if (database === "_system") throw new Error("platform content must use an isolated database");
   const loadScripts = options.loadScripts ?? (() => loadPlatformContentScripts());
-  if (db) return ensurePlatformContentSchemaWithClient(db, namespace, database, loadScripts, options.readinessOnly);
+  if (db) return ensurePlatformContentSchemaWithClient(db, namespace, database, loadScripts, options);
   // 独立作用域会话由 root session source 认证后再选库；不能直接 fork 已选库的 root
   // 默认会话（SDK fork 恢复顺序会在 guest 禁用下先回放未认证 USE）。
   return withRootDatabaseSessions(async (get) =>
-    ensurePlatformContentSchemaWithClient(await get(database, namespace), namespace, database, loadScripts, options.readinessOnly)
+    ensurePlatformContentSchemaWithClient(await get(database, namespace), namespace, database, loadScripts, options)
   );
 }
