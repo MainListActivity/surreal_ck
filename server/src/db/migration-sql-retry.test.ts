@@ -136,3 +136,54 @@ describe("annotateMigrationError", () => {
     expect(error).toMatchObject({ migrationVersion: 42, statementIndex: 0 });
   });
 });
+
+describe("paddle queue upgrade fixture apply path", () => {
+  // 付款队列升级夹具曾用一次 .responses() 整文件执行：首个可重试冲突立即失败。
+  // 改走 runMigrationSqlWithConflictRetry 后，同注入应重试成功；不可重试错误仍立刻失败。
+  test("one-shot responses apply (previous fixture) fails the first retryable conflict without retry", async () => {
+    const error = retryable();
+    let attempts = 0;
+    const applyOnce = async (statement: string) => {
+      attempts += 1;
+      void statement;
+      const responses = [{ success: false as const, error }];
+      const firstFailure = responses.findIndex((response) => !response.success);
+      if (firstFailure < 0) return;
+      throw new Error(`apply 101: statement ${firstFailure + 1}`, { cause: responses[firstFailure]!.error });
+    };
+    await expect(applyOnce("DEFINE INDEX IF NOT EXISTS billing_event_state_order_subscription ON TABLE billing_event_state FIELDS order_subscription;"))
+      .rejects.toThrow("apply 101: statement 1");
+    expect(attempts).toBe(1);
+  });
+
+  test("official retry path recovers from the same injected conflict on statement 12", async () => {
+    const sql = await Bun.file(new URL("../../../shared/sql/system/101-paddle-event-queue-lanes.surql", import.meta.url)).text();
+    const units = splitMigrationRetryUnits(sql);
+    expect(units[11]).toContain("DEFINE INDEX IF NOT EXISTS billing_event_state_order_subscription");
+    let attempts = 0;
+    const db = {
+      async query(unit: string) {
+        if (unit.includes("billing_event_state_order_subscription") && !unit.includes("DEFINE FIELD") && ++attempts === 1) {
+          throw retryable();
+        }
+        return [[]];
+      },
+    };
+    await runMigrationSqlWithConflictRetry(db, sql, 101);
+    expect(attempts).toBe(2);
+  });
+
+  test("official retry path still fails immediately on a non-retryable error", async () => {
+    const error = new Error("connection lost; write result unknown");
+    let attempts = 0;
+    const db = {
+      async query() {
+        attempts += 1;
+        throw error;
+      },
+    };
+    await expect(runMigrationSqlWithConflictRetry(db, "DEFINE INDEX IF NOT EXISTS x ON TABLE t FIELDS a;", 101))
+      .rejects.toBe(error);
+    expect(attempts).toBe(1);
+  });
+});
