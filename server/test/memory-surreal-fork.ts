@@ -1,6 +1,53 @@
 import { readdir, readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { Surreal } from "surrealdb";
 import { runMigrationSqlWithConflictRetry } from "../src/db/migration-sql-retry";
+
+const STDERR_TAIL_BYTES = 16 * 1024;
+const EVIDENCE = fileURLToPath(new URL("../../scripts/ci/fork-exit-evidence.py", import.meta.url));
+const PROJECT_STDERR = `
+import json, runpy, sys
+policy = runpy.run_path(sys.argv[1])
+raw = sys.stdin.buffer.read(16384)
+print(json.dumps(policy["project_stderr"](raw, sys.argv[2] == "1")))
+`;
+
+function captureStderr(stream: ReadableStream<Uint8Array>) {
+  const reader = stream.getReader();
+  let tail: Buffer = Buffer.alloc(0);
+  let truncated = false;
+  const done = (async () => {
+    try {
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        const input = chunk.value;
+        truncated ||= tail.byteLength + input.byteLength > STDERR_TAIL_BYTES;
+        const next = input.subarray(Math.max(0, input.byteLength - STDERR_TAIL_BYTES));
+        tail = Buffer.concat([tail.subarray(Math.max(0, tail.length + next.byteLength - STDERR_TAIL_BYTES)), next]);
+      }
+    } catch { /* keep already collected evidence */ }
+  })();
+  return {
+    async drainAfterExit() {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([done, new Promise<void>(resolve => { timer = setTimeout(resolve, 100); })]);
+      clearTimeout(timer);
+    },
+    projected() {
+      // Use the producer's centrally maintained privacy policy. Raw stderr stays
+      // in a bounded memory buffer, never a file, argument, log or artifact.
+      try {
+        const output = Bun.spawnSync(["python3", "-B", "-c", PROJECT_STDERR, EVIDENCE, truncated ? "1" : "0"],
+          { stdin: tail, stdout: "pipe", stderr: "ignore" });
+        if (output.success) return JSON.parse(output.stdout.toString("utf8")) as {
+          lines: string[]; redacted_lines: number; truncated: boolean;
+        };
+      } catch { /* fail closed when projection is not available */ }
+      return { lines: [], redacted_lines: null, truncated, unavailable: true };
+    },
+  };
+}
 
 /** 只用于本轮测试独占的 fork。每个夹具持有自己的进程和连接。 */
 export function startMemorySurrealFork(binary: string, { allowAll = false, storage = "memory" } = {}) {
@@ -14,7 +61,8 @@ export function startMemorySurrealFork(binary: string, { allowAll = false, stora
     binary, "start", "--no-banner", "--log", "none",
     ...(allowAll ? ["--allow-all"] : []),
     "--bind", address, "--user", authentication.username, "--pass", authentication.password, storage,
-  ], { stdout: "ignore", stderr: "ignore" });
+  ], { stdout: "ignore", stderr: "pipe" });
+  const stderr = captureStderr(fork.stderr);
 
   return {
     url,
@@ -26,7 +74,13 @@ export function startMemorySurrealFork(binary: string, { allowAll = false, stora
         if (response?.ok) return;
         await Bun.sleep(25);
       }
-      throw new Error("测试用 SurrealDB fork 未能就绪");
+      const signalCode = fork.signalCode ?? null;
+      const exitCode = signalCode ? null : fork.exitCode;
+      const exited = signalCode !== null || exitCode !== null;
+      if (exited) await stderr.drainAfterExit();
+      const detail = { reason: exited ? "exited before readiness" : "readiness timeout (3000 ms)",
+        exitCode, signal: signalCode, stderr: stderr.projected() };
+      throw new Error(`测试用 SurrealDB fork 未能就绪: ${JSON.stringify(detail)}`);
     },
     async connect(scope: { namespace: string; database: string }) {
       const db = new Surreal();

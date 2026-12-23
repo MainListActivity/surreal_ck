@@ -10,11 +10,12 @@
   "image_index_digest": "sha256:13d85190e28b7a3a898cf63ecac08f3bbed88e64e000604106be46e0c2f9e573",
   "memory_compat": {
     "release_repository": "MainListActivity/surrealdb",
-    "release_tag": "sck-4.0.1-native-quota.1",
-    "commit": "eab8473e4d4e9f0bfecde6013862ff18a7a676a9",
-    "version": "4.0.1-native-quota.1+sha.eab8473e4d4e",
-    "amd64_archive_sha256": "44027466ac7ea219967b52827161d9cbafd042e30d7d7587f147cccedbe74a5f",
-    "amd64_binary_sha256": "a06ea16a17162dbbac7ca0171e6e2b871815f9b727e15cbeb3d38453255146d4",
-    "reason": "Temporary compatibility for existing memory fixtures only. The promoted v5 build has no storage-mem; remove this entry after the fixture migration to temporary RocksDB."
+    "release_tag": "sck-4.0.1-native-quota.5-ci-only-memory-cli-261ce7d03b9d",
+    "commit": "261ce7d03b9dc134eecdd0eaf6b8d7508f5afcdc",
+    "version": "4.0.1-native-quota.5+sha.261ce7d03b9d",
+    "amd64_archive_sha256": "ec8e355aac8cffed9ce6ad5391733ea9437e0832890323f571dc7afcf86ceb88",
+    "amd64_binary_sha256": "5bd5c02cf35f1a3e8c0a7b5ea584eaffdaf863d2668072e7f37a31892de8b51d",
+    "role_manifest_sha256": "6c93c9ac7bec2b5b034c4e5232dea3412bc4576e1579718890700bc2f3c59373",
+    "reason": "CI-only memory fixtures and SQL CLI. Same source and production features plus storage-mem and cli; never promoted or deployed."
   }
 }

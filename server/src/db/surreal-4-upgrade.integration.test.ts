@@ -7,6 +7,7 @@ import { Surreal } from "surrealdb";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { loadTemplatePackScripts } from "@surreal-ck/shared/template-packs";
 import { loadPlatformContentScripts } from "@surreal-ck/shared/platform-content-schema";
+import productionFork from "../../../scripts/ci/production-fork.json";
 import { ensureSystemSchema } from "./system-schema";
 import { materializeWorkspaceMigrationSql } from "./workspace-migration-execution";
 import { probeNativeQuotaHttp, verifyNativeQuotaRootHandshake } from "./native-quota/startup-gate";
@@ -70,10 +71,17 @@ async function schemas(db: Surreal) {
   }
 }
 
-async function verify(db: Surreal, url: string) {
+// The historical 3.3 → 4.0 import exercise needs its separately supplied, certified .1 target.
+const historicalCertifiedFork = {
+  version: "4.0.1-native-quota.1",
+  commit: "eab8473e4d4e9f0bfecde6013862ff18a7a676a9",
+};
+
+async function verify(db: Surreal, url: string, expected: { version: string; commit: string }) {
   const capability = await probeNativeQuotaHttp({ surrealUrl: `${url}/rpc`, production: false });
   expect(capability.storage.storage_version).toBe(32772);
-  expect(capability.fork.release).toBe("4.0.1-native-quota.1");
+  expect(capability.fork.release).toBe(expected.version.split("+", 1)[0]);
+  expect(capability.build.git_sha).toBe(expected.commit);
   await db.use({ namespace: "main", database: "_system" });
   await verifyNativeQuotaRootHandshake({ client: new SurrealNativeQuotaClient(db) });
   await db.use({ namespace: "main", database: "ws_upgrade" });
@@ -98,7 +106,7 @@ test.skipIf(!binary)("4.0 全部 schema、可选模板包和启动门禁", async
   const instance = await start(binary!, "memory");
   try {
     await schemas(instance.db);
-    await verify(instance.db, instance.url);
+    await verify(instance.db, instance.url, productionFork.memory_compat);
     expect(await instance.db.query("RETURN 1;").collect()).toEqual([1]);
     expect(await instance.db.query("SELECT * FROM upgrade_probe WHERE false;").collect()).toEqual([[]]);
     await expect(instance.db.query("BEGIN TRANSACTION; THROW 'sdk-root-cause'; COMMIT TRANSACTION;").collect())
@@ -166,7 +174,7 @@ test.skipIf(forwardMissing.length > 0)(`3.3 RocksDB → 认证 4.0 引擎新目�
       await target.db.use({ namespace: "main", database: "ws_upgrade" });
       const [rows] = await target.db.query<[Array<{ payload: string }>]>("SELECT payload FROM upgrade_probe:kept;");
       expect(rows?.[0]?.payload).toBe("preserved");
-      await verify(target.db, target.url);
+      await verify(target.db, target.url, historicalCertifiedFork);
     } finally { await target.close(); }
     const restored = await start(previousBinary!, `rocksdb://${path}`);
     try {

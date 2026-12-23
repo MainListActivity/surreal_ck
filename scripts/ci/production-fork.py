@@ -16,6 +16,13 @@ IMAGE_REPO = "ghcr.io/mainlistactivity/surrealdb-native-quota"
 RELEASE_REPO = "MainListActivity/surreal_ck"
 MEMORY_RELEASE_REPO = "MainListActivity/surrealdb"
 AMD64_ASSET = "surreal-native-quota.linux-amd64.tgz"
+CI_MEMORY_ASSET = "surreal-native-quota-ci-only-memory.linux-amd64.tgz"
+CI_MEMORY_MANIFEST = f"{CI_MEMORY_ASSET}.role.json"
+CI_MEMORY_ROLE = "ci-only-memory"
+CI_MEMORY_FEATURES = ["allocator", "jwks", "cjk", "storage-rocksdb", "storage-tikv", "storage-mem", "cli"]
+CI_MEMORY_RUN = re.compile(r"https://github\.com/MainListActivity/surrealdb/actions/runs/[1-9][0-9]{0,19}")
+CI_MEMORY_MANIFEST_LIMIT = 8192
+LEGACY_MEMORY_COMMIT = "eab8473e4d4e9f0bfecde6013862ff18a7a676a9"
 OCI_ASSET = "native-quota-image.oci.tar"
 SHA256 = re.compile("[0-9a-f]{64}")
 COMMIT = re.compile("[0-9a-f]{40}")
@@ -63,7 +70,13 @@ def validate_cli_pin(pin, *, memory=False):
     require(version and pin["commit"].startswith(version[1]), "fork CLI version does not match commit")
     if memory:
         expected_tag = "sck-" + pin["version"].split("+", 1)[0]
+        if "role_manifest_sha256" in pin:
+            expected_tag += f"-{CI_MEMORY_ROLE}-cli-{pin['commit'][:12]}"
+            require(matching(SHA256, pin["role_manifest_sha256"]), "invalid CI-only role manifest SHA-256")
         require(pin["release_tag"] == expected_tag, "memory compatibility release tag does not match version")
+        if "role_manifest_sha256" not in pin:
+            require(pin["commit"] == LEGACY_MEMORY_COMMIT,
+                    "a role manifest is required except for the existing legacy memory pin")
         require(isinstance(pin["reason"], str) and pin["reason"].strip(),
                 "memory compatibility must document why it is pinned separately")
     else:
@@ -79,9 +92,14 @@ def load_pin(pin_path=HERE / "production-fork.json", env_path=HERE.parent.parent
             "invalid production-fork.json schema")
     validate_cli_pin(pin)
     memory = pin["memory_compat"]
-    require(isinstance(memory, dict) and set(memory) == {*CLI_FIELDS, "reason"},
+    memory_fields = {*CLI_FIELDS, "reason"}
+    require(isinstance(memory, dict) and set(memory) in (memory_fields, memory_fields | {"role_manifest_sha256"}),
             "invalid memory compatibility pin schema")
     validate_cli_pin(memory, memory=True)
+    if "role_manifest_sha256" in memory:
+        require(memory["commit"] == pin["commit"], "CI-only memory must use the same full source commit as production")
+    require(all(memory[field] != pin[field] for field in CLI_HASH_FIELDS),
+            "production and memory archive and ELF SHA-256 pins must be distinct")
     require(matching(SHA256, pin["oci_archive_sha256"]), "invalid OCI archive SHA-256")
     index = pin["image_index_digest"]
     require(isinstance(index, str) and index.startswith("sha256:") and matching(SHA256, index[7:]),
@@ -110,12 +128,18 @@ def download(pin, asset, output):
     # The caller deliberately selects an already validated pin. There are no alternate mirrors
     # or downgrade paths on download errors; the production OCI never uses the memory profile.
     repository = pin["release_repository"]
-    require(repository == RELEASE_REPO or (repository == MEMORY_RELEASE_REPO and asset == AMD64_ASSET),
-            "unapproved fork release repository or artifact")
+    if repository == RELEASE_REPO:
+        permitted = {AMD64_ASSET, OCI_ASSET}
+    elif repository == MEMORY_RELEASE_REPO:
+        permitted = ({CI_MEMORY_ASSET, CI_MEMORY_MANIFEST} if "role_manifest_sha256" in pin else {AMD64_ASSET})
+    else:
+        permitted = set()
+    require(asset in permitted, "unapproved fork release repository or artifact")
     url = f"https://github.com/{repository}/releases/download/{pin['release_tag']}/{asset}"
+    size_limit = ["--max-filesize", str(CI_MEMORY_MANIFEST_LIMIT)] if asset == CI_MEMORY_MANIFEST else []
     subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location", "--globoff",
                     "--proto", "=https", "--proto-redir", "=https", "--max-time", "180",
-                    "--output", str(output), url], check=True)
+                    *size_limit, "--output", str(output), url], check=True)
 
 
 def verify_version(pin, text):
@@ -124,6 +148,30 @@ def verify_version(pin, text):
     require(observed in (f"{expect} for linux on x86_64", f"{expect} for linux on amd64"),
             "fork runtime version, commit or Linux/amd64 platform mismatch")
     return observed
+
+
+def verify_ci_memory_manifest(pin, path):
+    # Hash and parse the same bounded bytes; the sidecar is not its own trust root.
+    with path.open("rb") as stream:
+        raw = stream.read(CI_MEMORY_MANIFEST_LIMIT + 1)
+    require(0 < len(raw) <= CI_MEMORY_MANIFEST_LIMIT, "invalid CI-only role manifest size")
+    require(hashlib.sha256(raw).hexdigest() == pin["role_manifest_sha256"],
+            "CI-only role manifest SHA-256 mismatch")
+    manifest = parse_object(raw)
+    fields = {"schema", "role", "commit", "version", "platform", "features", "asset",
+              "archive_sha256", "binary_sha256", "workflow_run"}
+    require(set(manifest) == fields and type(manifest["schema"]) is int and manifest["schema"] == 1,
+            "invalid CI-only role manifest schema")
+    require(manifest["role"] == CI_MEMORY_ROLE, "expected CI-only memory role")
+    require(manifest["commit"] == pin["commit"], "CI-only role manifest source commit mismatch")
+    require(manifest["platform"] == "linux/amd64", "CI-only role manifest platform mismatch")
+    require(manifest["features"] == CI_MEMORY_FEATURES, "CI-only role manifest features mismatch")
+    require(manifest["asset"] == CI_MEMORY_ASSET, "CI-only role manifest asset mismatch")
+    require(manifest["archive_sha256"] == pin["amd64_archive_sha256"], "CI-only role manifest archive digest mismatch")
+    require(manifest["binary_sha256"] == pin["amd64_binary_sha256"], "CI-only role manifest binary digest mismatch")
+    require(matching(CI_MEMORY_RUN, manifest["workflow_run"]), "invalid CI-only role manifest workflow run")
+    require(isinstance(manifest["version"], str), "invalid CI-only role manifest version")
+    return verify_version(pin, manifest["version"])
 
 
 def verify_binary(pin, binary, *, execute=True):
@@ -222,7 +270,7 @@ def main():
     extract.add_argument("output", type=Path)
     extract.add_argument("--github-env", type=Path)
     extract.add_argument("--compat-memory", action="store_true",
-                         help="use the separate legacy pin only for existing memory-engine fixtures")
+                         help="use the separate memory-engine fixture pin (never for production)")
     args = parser.parse_args()
 
     try:
@@ -245,10 +293,19 @@ def main():
                 work = Path(work)
                 if args.command == "extract":
                     path = work / "surreal"
-                    archive = work / AMD64_ASSET
                     cli = pin["memory_compat"] if args.compat_memory else pin
-                    download(cli, AMD64_ASSET, archive)
+                    manifest_version = None
+                    asset = AMD64_ASSET
+                    if args.compat_memory and "role_manifest_sha256" in cli:
+                        manifest = work / CI_MEMORY_MANIFEST
+                        download(cli, CI_MEMORY_MANIFEST, manifest)
+                        manifest_version = verify_ci_memory_manifest(cli, manifest)
+                        asset = CI_MEMORY_ASSET
+                    archive = work / asset
+                    download(cli, asset, archive)
                     version = extract_binary(cli, archive, path)
+                    if manifest_version is not None:
+                        require(version == manifest_version, "CI-only role manifest and binary version differ")
                     path.replace(destination)
                     if args.github_env:
                         write_env_file(cli, destination, args.github_env)
