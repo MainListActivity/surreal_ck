@@ -1,5 +1,7 @@
 import { loadPlatformContentScripts, type PlatformContentSchemaScript } from "@surreal-ck/shared/platform-content-schema";
 import { env } from "../env";
+import { retryAtomicConflict } from "../db/atomic-conflict-retry";
+import { annotateMigrationError, runMigrationSqlWithConflictRetry } from "../db/migration-sql-retry";
 import { withRootDatabaseSessions } from "../db/root-connection";
 import { BoundExcluded, RecordId, RecordIdRange, StringRecordId } from "surrealdb";
 import { toSurrealNone } from "../db/surreal-values";
@@ -50,7 +52,7 @@ async function backfillSearchFacets(db: PlatformContentSchemaClient): Promise<vo
       const version = new StringRecordId(String(row.version));
       const existing = await db.query("SELECT id FROM content_search_facet WHERE item = $item LIMIT 1;", { item });
       if (Array.isArray(existing) && Array.isArray(existing[0]) && existing[0].length > 0) continue;
-      await db.query(`CREATE content_search_facet CONTENT {
+      await retryAtomicConflict(() => db.query(`CREATE content_search_facet CONTENT {
         item: $item, version: $version, kind: $kind, jurisdiction: $jurisdiction,
         published_on: $publishedOn, effective_on: $effectiveOn
       };`, {
@@ -58,7 +60,7 @@ async function backfillSearchFacets(db: PlatformContentSchemaClient): Promise<vo
         jurisdiction: toSurrealNone(typeof row.jurisdiction === "string" ? row.jurisdiction : null),
         publishedOn: toSurrealNone(typeof row.published_on === "string" ? row.published_on : null),
         effectiveOn: toSurrealNone(typeof row.effective_on === "string" ? row.effective_on : null),
-      });
+      }));
     }
     if (records.length < 500) return;
     cursor = new StringRecordId(String(records.at(-1)!.id));
@@ -89,7 +91,10 @@ async function backfillCitationRetrieval(db: PlatformContentSchemaClient): Promi
         // the same record with different quoting (e.g. a leading digit).
         return { id: new RecordId(lookupTable, citation.id), version, citation };
       });
-      if (batch.length) await db.query("INSERT IGNORE INTO content_citation_retrieval $batch;", { batch });
+      if (batch.length) {
+        await retryAtomicConflict(() =>
+          db.query("INSERT IGNORE INTO content_citation_retrieval $batch;", { batch }));
+      }
       if (batch.length < CITATION_PAGE_SIZE) break;
       const next = new RecordIdRange(sourceTable, new BoundExcluded(batch.at(-1)!.citation.id), undefined);
       if (next.equals(range)) throw new Error("citation backfill cursor did not advance");
@@ -147,13 +152,17 @@ async function ensurePlatformContentSchemaWithClient(
   }
   const appliedVersions: number[] = [];
   for (const script of pending) {
-    await client.query(script.sql);
+    await runMigrationSqlWithConflictRetry(client, script.sql, script.version);
     if (script.version === 7) await backfillSearchFacets(client);
     if (script.version === 13) await backfillCitationRetrieval(client);
-    await client.query(
-      "UPSERT platform_content_schema_version:current CONTENT { version: $version, applied_at: time::now() };",
-      { version: script.version },
-    );
+    try {
+      await retryAtomicConflict(() => client.query(
+        "UPSERT platform_content_schema_version:current CONTENT { version: $version, applied_at: time::now() };",
+        { version: script.version },
+      ));
+    } catch (error) {
+      annotateMigrationError(error, script.version, 0);
+    }
     appliedVersions.push(script.version);
   }
   return { fromVersion, toVersion: scripts.at(-1)?.version ?? fromVersion, appliedVersions };

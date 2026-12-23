@@ -82,6 +82,13 @@ export function browserZodJitless(): Plugin {
   return {
     name: "browser-zod-jitless",
     enforce: "pre",
+    config(_config, { command }) {
+      if (command === "serve") {
+        // The virtual module hides bare imports from Vite's initial dependency scan.
+        // Include both upfront so optimization cannot replace Svelte's runtime mid-mount.
+        return { optimizeDeps: { include: ["zod", "zod/mini"] } };
+      }
+    },
     resolveId(source, importer, options) {
       if (source.startsWith(upstreamZod) && importer?.startsWith(zodBridge)) {
         const dependency = source.slice(upstreamZod.length);

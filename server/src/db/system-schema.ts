@@ -4,6 +4,11 @@ import { fileURLToPath } from "node:url";
 import { NotFoundError } from "surrealdb";
 import { workspaceWriteStateProjectionSql } from "../workspaces/workspace-write-access";
 import { env } from "../env";
+import { retryAtomicConflict } from "./atomic-conflict-retry";
+import {
+  annotateMigrationError,
+  runMigrationSqlWithConflictRetry,
+} from "./migration-sql-retry";
 import { getRootConnection } from "./root-connection";
 import {
   applyPaddleCheckoutMigration, PADDLE_CHECKOUT_MIGRATION_NAME,
@@ -98,19 +103,24 @@ export async function ensureSystemSchema(
     const sql = await readFile(migration.path, "utf8");
     const checkoutCutover = migration.name === PADDLE_CHECKOUT_MIGRATION_NAME;
     if (checkoutCutover) await applyPaddleCheckoutMigration(db, sql, options.onPaddleCheckoutMigrationStep);
-    else await db.query(sql);
+    else await runMigrationSqlWithConflictRetry(db, sql, migration.version);
     if (migration.name === "100-trial-write-state.surql") {
       // Recompute each deadline inside its own transaction before checkpointing.
-      const result = await db.query(`
+      const result = await retryAtomicConflict(() => db.query(`
         SELECT VALUE id FROM workspace WHERE status INSIDE ["active", "archived"]
           AND id NOT IN (SELECT VALUE workspace FROM quota_subscription_item WHERE fn::is_hosted_workspace_item(id))
           AND id IN (SELECT VALUE workspace FROM quota_subscription_item WHERE subscription.source = "manual"
             AND (subscription.trial_end != NONE OR product_plan_revision.plan.plan_key = "pro_trial"
               OR plan_revision.template_kind = "trial"));
-      `);
+      `));
       if (!Array.isArray(result) || !Array.isArray(result[0])) throw new Error("Invalid trial projection targets");
       for (const workspace of result[0]) {
-        await db.query(`BEGIN; ${workspaceWriteStateProjectionSql("$workspace")} COMMIT;`, { workspace });
+        try {
+          await retryAtomicConflict(() =>
+            db.query(`BEGIN; ${workspaceWriteStateProjectionSql("$workspace")} COMMIT;`, { workspace }));
+        } catch (error) {
+          annotateMigrationError(error, migration.version, 0);
+        }
       }
     }
     const checkpoint = () => db.query(
@@ -118,7 +128,13 @@ export async function ensureSystemSchema(
       { version: migration.version },
     );
     if (checkoutCutover) await runPaddleCheckoutMigrationStep("checkpoint-102", checkpoint, options.onPaddleCheckoutMigrationStep);
-    else await checkpoint();
+    else {
+      try {
+        await retryAtomicConflict(checkpoint);
+      } catch (error) {
+        annotateMigrationError(error, migration.version, 0);
+      }
+    }
     appliedVersions.push(migration.version);
     console.info("[system-schema] applied migration", { version: migration.version, name: migration.name });
   }

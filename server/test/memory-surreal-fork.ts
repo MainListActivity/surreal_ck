@@ -1,5 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { Surreal } from "surrealdb";
+import { runMigrationSqlWithConflictRetry } from "../src/db/migration-sql-retry";
 
 /** 只用于本轮测试独占的 fork。每个夹具持有自己的进程和连接。 */
 export function startMemorySurrealFork(binary: string, { allowAll = false, storage = "memory" } = {}) {
@@ -43,7 +44,7 @@ export function startMemorySurrealFork(binary: string, { allowAll = false, stora
   };
 }
 
-/** 新建夹具只需按顺序执行 schema，一次 RPC 即可保留迁移依赖。 */
+/** 新建夹具按迁移文件顺序执行 schema；可重试冲突按语句／事务单位退避，保留迁移依赖。 */
 export async function applySystemFixtureSchema(db: Surreal, { fromVersion = 1, throughVersion = Infinity } = {}) {
   const directory = new URL("../../shared/sql/system/", import.meta.url);
   const names = (await readdir(directory)).filter(name => {
@@ -52,6 +53,10 @@ export async function applySystemFixtureSchema(db: Surreal, { fromVersion = 1, t
     return version >= fromVersion && version <= throughVersion;
   }).sort();
   if (!names.length) return;
-  const scripts = await Promise.all(names.map(name => readFile(new URL(name, directory), "utf8")));
-  await db.query(scripts.join("\n\n")).collect();
+  const query = (sql: string, params?: Record<string, unknown>) => db.query(sql, params).collect();
+  for (const name of names) {
+    const version = Number(name.slice(0, 3));
+    const sql = await readFile(new URL(name, directory), "utf8");
+    await runMigrationSqlWithConflictRetry({ query }, sql, version);
+  }
 }
