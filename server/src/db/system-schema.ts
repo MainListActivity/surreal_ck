@@ -24,6 +24,8 @@ export type EnsureSystemSchemaOptions = {
   migrationsDir?: string;
   namespace?: string;
   readinessOnly?: boolean;
+  /** 启动迁移租约持有者；迁移检查点据此拒绝已经交出租约的旧进程写入。 */
+  leaseOwner?: string;
   onPaddleCheckoutMigrationStep?: (step: PaddleCheckoutMigrationStep) => void;
 };
 

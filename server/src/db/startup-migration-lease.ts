@@ -10,9 +10,12 @@ const LEASE = "_system_startup_lease:current";
 const WAIT_MS = 120_000;
 const POLL_MS = 500;
 
+/** 启动迁移租约的持有凭证；迁移检查点据此确认自己仍持有当前租约。 */
+export type StartupMigrationLease = { owner: string };
+
 export async function withStartupMigrationLease(
   db: LeaseClient,
-  migrate: () => Promise<void>,
+  migrate: (lease: StartupMigrationLease) => Promise<void>,
   assertReady: () => Promise<void>,
   { now = Date.now, wait = (ms: number) => Bun.sleep(ms) } = {},
 ): Promise<void> {
@@ -28,7 +31,7 @@ export async function withStartupMigrationLease(
 
   if (acquired) {
     try {
-      await migrate();
+      await migrate({ owner });
     } finally {
       await retryAtomicConflict(() => db.query(`DELETE ${LEASE} WHERE owner = $owner;`, { owner }));
     }
