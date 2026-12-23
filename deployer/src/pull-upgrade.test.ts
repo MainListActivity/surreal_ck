@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { WEB_RUNTIME_CONFIG_PLACEHOLDER } from "@surreal-ck/shared/web-runtime-config";
-import { sha256 } from "./bundle";
+import { sha256, verifyRelease } from "./bundle";
+import { installationAudience, installationIdForLicense, paidOrderLicenseId } from "./installation-identity";
 import { join } from "node:path";
 import type { PullAgentCheck } from "@surreal-ck/shared/delivery-pull-agent";
 import { pullUpgradeInputs, utcSecond } from "../acceptance/pull-upgrade-inputs";
@@ -173,4 +174,25 @@ test("签名 v2 拉取须核归档后才传入主机私有渲染参数", () => f
   expect(await run(false)).toMatchObject({ status: "rolled_back", reason: "health_failed" });
   expect(runs).toBe(1);
   expect(sha256(await readFile(archive))).toBe(sha256(web));
+}));
+
+test("签名清单的可选安装编号必须配对固定 OIDC audience、客户端、issuer 和中性网页格式", () => fixture(async root => {
+  const input = await pullUpgradeInputs(root);
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const pem = publicKey.export({ type: "spki", format: "pem" }).toString();
+  const verified = (candidate: unknown) => {
+    const payload = Buffer.from(JSON.stringify(candidate));
+    return verifyRelease({ payload: payload.toString("base64url"), signature: sign(null, payload, privateKey).toString("base64url") }, pem);
+  };
+  const legacy = input.target.release;
+  expect(verified(legacy)).toEqual(legacy);
+  const id = installationIdForLicense(paidOrderLicenseId({ orderId: input.lease.orderId, environment: "sandbox" }));
+  const profile = { ...legacy, version: 2 as const, installationId: id, oidc: {
+    issuer: "https://idp.example.test/t/" + id, clientId: id + "-web", audience: installationAudience(id),
+  } };
+  expect(verified(profile)).toEqual(profile);
+  expect(() => verified({ ...profile, version: 1 })).toThrow();
+  expect(() => verified({ ...profile, oidc: { ...profile.oidc, audience: legacy.oidc.audience } })).toThrow();
+  expect(() => verified({ ...profile, oidc: { ...profile.oidc, clientId: legacy.oidc.clientId } })).toThrow();
+  expect(() => verified({ ...profile, oidc: { ...profile.oidc, issuer: legacy.oidc.issuer } })).toThrow();
 }));

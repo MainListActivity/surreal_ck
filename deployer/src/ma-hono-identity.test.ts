@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { randomBytes } from "node:crypto";
-import { chmod, lstat, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { chmod, cp, lstat, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cloudIdentity, type CloudIdentity } from "./cloud/identity";
@@ -28,6 +28,7 @@ async function fixture() {
   const requests = new Map<string, Record<string, unknown>[]>();
   const failures = new Map<string, Failure>();
   let tenant: "active" | "disabled" | undefined;
+  let oldMa = false;
   let client: Record<string, unknown> | undefined;
   let user: Record<string, unknown> | undefined;
   const creates = { tenant: 0, client: 0, administrator: 0 };
@@ -36,8 +37,8 @@ async function fixture() {
     expect(url.origin).toBe(adminOrigin);
     expect(new Headers(init.headers).get("authorization") === `Bearer ${adminToken}`).toBe(true);
     expect(init.redirect).toBe("error");
-    const path = url.pathname.replace(`/admin/self-host-deliveries/${metadata.tenantSlug}`, "");
-    const step = init.method === "GET" ? "status" : path.slice(1) || "tenant";
+    const [slug, operation] = url.pathname.replace("/admin/self-host-deliveries/", "").split("/");
+    const step = slug === "capabilities" ? "capabilities" : init.method === "GET" ? "status" : operation || "tenant";
     calls.push(step);
     const body: Record<string, unknown> = typeof init.body === "string" ? JSON.parse(init.body) : {};
     const history = requests.get(step) ?? [];
@@ -49,6 +50,9 @@ async function fixture() {
     const serverError = () => new Response(JSON.stringify({ echo: body, bearer: adminToken }), { status: 503 });
     const conflict = () => new Response(null, { status: 409 });
     if (fail === "before") return serverError();
+    if (step === "capabilities") return oldMa
+      ? Response.json({ error: "invalid_request" }, { status: 400 })
+      : Response.json({ installation_audience: true });
     if (step === "status" && tenant === undefined) return Response.json({ error: "delivery_not_found" }, { status: 404 });
     if (step === "tenant" && tenant === undefined) {
       tenant = "active";
@@ -56,7 +60,7 @@ async function fixture() {
     }
     if (step === "tenant" || step === "status") {
       if (fail === "after") return serverError();
-      return Response.json({ id: metadata.tenantSlug, slug: metadata.tenantSlug, issuer: metadata.issuer, status: tenant });
+      return Response.json({ id: slug, slug, issuer: adminOrigin + "/t/" + slug, status: tenant });
     }
     if (tenant !== "active") return conflict();
     if (step === "client") {
@@ -66,7 +70,7 @@ async function fixture() {
         creates.client++;
       }
       if (fail === "after") return serverError();
-      return Response.json({ client_id: metadata.clientId });
+      return Response.json({ client_id: slug + "-web" });
     }
     if (step === "administrator") {
       if (!client || body.client_secret !== client.client_secret || (user && JSON.stringify(user) !== JSON.stringify(body))) return conflict();
@@ -76,17 +80,20 @@ async function fixture() {
       }
       if (fail === "after") return serverError();
       return Response.json({
-        subject: `${metadata.tenantSlug}-admin`,
+        subject: `${slug}-admin`,
         activation_url: `${adminOrigin}/activate-account?token=${String(body.activation_token)}`,
       });
     }
     throw new Error("unexpected management API request");
   };
-  const adapter = (authorize = async () => true) => maHonoIdentityProvisioning({
-    stateDir, adminOrigin, adminToken, provisioning: { administrator, authorize }, fetcher,
+  const payment = { orderId, environment: "sandbox" as const, licensee: "ctm_" + "a".repeat(26), paidAt: "2026-12-05T00:00:00Z" };
+  const adapter = (authorize = async () => true, directory = stateDir) => maHonoIdentityProvisioning({
+    stateDir: directory, adminOrigin, adminToken, provisioning: { administrator, authorize },
+    licensePayment: async id => { expect(id).toBe(orderId); return payment; }, fetcher,
   });
   return {
-    adapter, stateDir, adminToken, calls, requests, creates, failures, fetcher,
+    adapter, stateDir, adminToken, calls, requests, creates, failures, fetcher, payment,
+    asOldMa: () => { oldMa = true; },
     disable: () => { tenant = "disabled"; },
     file: join(stateDir, orderId, "ma-hono-identity.json"),
   };
@@ -289,3 +296,130 @@ test("订单授权仅接受已确认的开通租约，每个阶段重新校验",
   });
   expect(await preflight(input)).toBe(false);
 });
+
+function licenseId(environment: "sandbox" | "production", id = orderId): string {
+  return "lic_" + createHash("sha256").update(JSON.stringify([environment, id])).digest("hex");
+}
+
+test("安装身份按可信付款环境和订单区分，恢复原交接材料后可迁新主机", async () => {
+  const f = await fixture();
+  const paid = { licenseId: licenseId("sandbox") };
+  const fixed = maHonoIdentityMetadata(orderId, appDomain, adminOrigin, paid);
+  expect(fixed).toEqual(maHonoIdentityMetadata(orderId, "other.example.test", adminOrigin, paid));
+  expect(fixed.installationId).not.toBe(metadata.tenantSlug);
+  expect(fixed.installationId).toMatch(/^byoc-i1-[a-f0-9]{48}$/);
+  expect(fixed.audience).toBe("urn:surreal-ck:installation:" + fixed.installationId);
+  expect(fixed.audience).not.toContain(orderId);
+  expect(maHonoIdentityMetadata(orderId, appDomain, adminOrigin, { licenseId: licenseId("production") }).audience).not.toBe(fixed.audience);
+  const second = "txn_" + "b".repeat(26);
+  expect(maHonoIdentityMetadata(second, appDomain, adminOrigin, { licenseId: licenseId("sandbox", second) }).audience).not.toBe(fixed.audience);
+
+  const stableInput = { orderId, appDomain, ...fixed };
+  f.failures.set("client", "after");
+  await expect(f.adapter().resolve(stableInput)).rejects.toThrow("HTTP 503");
+  const saved = await readFile(f.file, "utf8");
+  const handoff = await f.adapter().resolve(stableInput);
+  expect(await f.adapter().resolve(stableInput)).toEqual(handoff);
+  const restored = await mkdtemp(join(tmpdir(), "sck-idp-restore-"));
+  directories.push(restored);
+  await cp(join(f.stateDir, orderId), join(restored, orderId), { recursive: true });
+  await chmod(join(restored, orderId), 0o700);
+  expect(await f.adapter(undefined, restored).resolve(stableInput)).toEqual(handoff);
+  expect(await readFile(join(restored, orderId, "ma-hono-identity.json"), "utf8")).toBe(saved);
+  expect(await readFile(f.file, "utf8")).toBe(saved);
+  expect(f.creates).toEqual({ tenant: 1, client: 1, administrator: 1 });
+  const clientWrites = f.requests.get("client") ?? [];
+  expect(clientWrites).toHaveLength(2);
+  for (const body of clientWrites) expect(body.installation_audience).toBe(fixed.audience);
+  await expect(f.adapter().resolve({ ...stableInput, appDomain: "other.example.test" })).rejects.toThrow();
+  await expect(f.adapter().resolve(input)).rejects.toThrow();
+  const foreign = maHonoIdentityMetadata(orderId, appDomain, adminOrigin, { licenseId: licenseId("production") });
+  await expect(f.adapter().resolve({ orderId, appDomain, ...foreign })).rejects.toThrow("订单不匹配");
+  expect(f.creates).toEqual({ tenant: 1, client: 1, administrator: 1 });
+  expect(await readFile(f.file, "utf8")).toBe(saved);
+});
+
+test("旧 ma_hono 在领取、目录创建或 IdP 写入前明确拒绝新安装；旧安装仍可原值重跑和恢复", async () => {
+  const f = await fixture();
+  f.asOldMa();
+  let claimed = 0;
+  const current = maHonoIdentityMetadata(orderId, appDomain, adminOrigin, { licenseId: licenseId("sandbox") });
+  const adapter = f.adapter(async () => { claimed++; return true; });
+  await expect(adapter.resolve({ orderId, appDomain, ...current })).rejects.toThrow("ma_hono 不支持固定安装身份");
+  expect(claimed).toBe(0);
+  expect(await readdir(f.stateDir)).toEqual([]);
+  expect(f.calls).toEqual(["capabilities"]);
+  const legacy = await adapter.resolve(input);
+  const snapshot = await readFile(f.file, "utf8");
+  expect(JSON.parse(snapshot).audience).toBe("https://" + appDomain);
+  const restored = await mkdtemp(join(tmpdir(), "sck-legacy-idp-restore-"));
+  directories.push(restored);
+  await cp(join(f.stateDir, orderId), join(restored, orderId), { recursive: true });
+  await chmod(join(restored, orderId), 0o700);
+  expect(await f.adapter(undefined, restored).resolve(input)).toEqual(legacy);
+  expect(await readFile(join(restored, orderId, "ma-hono-identity.json"), "utf8")).toBe(snapshot);
+  expect(f.requests.get("client")?.[0]).not.toHaveProperty("installation_audience");
+});
+
+test.skipIf(process.platform !== "linux")("旧 ma_hono 阻止实际 CLI 与常驻进程在领取、签发、开资源及 SSH 前启动", async () => {
+  const root = await mkdtemp(join(tmpdir(), "sck-old-ma-hono-"));
+  directories.push(root);
+  const privateDir = join(root, "not-created");
+  const tlsKey = join(root, "local.key");
+  const tlsCert = join(root, "local.pem");
+  const token = randomBytes(32).toString("base64url");
+  const tokenFile = join(root, "idp.token");
+  await writeFile(tokenFile, token, { mode: 0o600 });
+  const cert = Bun.spawnSync(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+    "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+    "-keyout", tlsKey, "-out", tlsCert], { stderr: "ignore" });
+  expect(cert.exitCode).toBe(0);
+
+  const idpCalls: string[] = [];
+  const controlCalls: string[] = [];
+  const idp = Bun.serve({
+    hostname: "127.0.0.1", port: 0, tls: { key: Bun.file(tlsKey), cert: Bun.file(tlsCert) },
+    fetch(request) {
+      expect(request.headers.get("authorization") === "Bearer " + token).toBe(true);
+      idpCalls.push(request.method + " " + new URL(request.url).pathname);
+      // Exact response from the pre-capability self-host route.
+      return Response.json({ error: "invalid_request" }, { status: 400 });
+    },
+  });
+  const control = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch(request) {
+      controlCalls.push(request.method + " " + new URL(request.url).pathname);
+      return new Response(null, { status: 500 });
+    },
+  });
+  try {
+    const env = {
+      PATH: process.env.PATH, HOME: root, NODE_EXTRA_CA_CERTS: tlsCert,
+      DEPLOYER_MA_HONO_ORIGIN: idp.url.origin, DEPLOYER_MA_HONO_TOKEN_FILE: tokenFile,
+      DELIVERY_STATE_DIR: privateDir, DELIVERY_CONTROL_URL: control.url.href,
+      DELIVERY_CONTROL_TOKEN: token, DELIVERY_SSH_CIDR: "203.0.113.8/32", DELIVERY_CLOUD_AUTHORIZATION: "{}",
+    };
+    const run = async (script: string, args: string[]) => {
+      const child = Bun.spawn([process.execPath, "--no-env-file", new URL(script, import.meta.url).pathname, ...args], {
+        env, stdout: "pipe", stderr: "pipe", signal: AbortSignal.timeout(4000),
+      });
+      const [code, stdout, stderr] = await Promise.all([
+        child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+      ]);
+      expect(code).toBe(1);
+      expect(stdout).toBe("");
+      expect(stderr).toMatch(/ma_hono 不支持固定安装身份/);
+      expect(stderr.includes(token)).toBe(false);
+    };
+    await run("./cloud-service.ts", ["--once"]);
+    await run("./cli.ts", ["--order", orderId, "--host", "192.0.2.50", "--preflight",
+      "--state-dir", privateDir, "--new-installation-identity"]);
+    await run("./cli.ts", ["--order", orderId, "--issue-license", "--state-dir", privateDir, "--new-installation-identity"]);
+    expect(controlCalls).toEqual([]);
+    expect(idpCalls).toEqual(Array(3).fill("GET /admin/self-host-deliveries/capabilities"));
+    expect(await lstat(privateDir).then(() => true, () => false)).toBe(false);
+  } finally {
+    await Promise.all([idp.stop(true), control.stop(true)]);
+  }
+}, 15_000);

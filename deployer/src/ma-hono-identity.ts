@@ -1,9 +1,11 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { deliveryLicensePayment, type DeliveryLicensePayment } from "@surreal-ck/shared/delivery-order";
 import { selfHostedAdmin } from "@surreal-ck/shared/self-host-license";
 import { z } from "zod";
 import { identityHandoff, type IdentityDeactivationPlan, type IdentityProvisioningAdapter, type IdentityProvisioningInput } from "./identity";
+import { installationAudience, installationIdForLicense, legacyTenantSlug, paidOrderLicenseId } from "./installation-identity";
 import { fileMissing, orderDirectory, privatePath } from "./order";
 import { publishPrivateFile, readPrivateFile, syncPrivateDirectory } from "./private-state";
 import { DeliveryError } from "./ssh";
@@ -22,6 +24,7 @@ const handoffRecord = z.strictObject({
   issuer: z.url(),
   clientId: z.string(),
   audience: z.string(),
+  appDomain: domain.optional(),
   handoff: identityHandoff.extend({ clientSecret: credential, hookSecret: credential }),
 });
 
@@ -56,19 +59,20 @@ export function httpsOrigin(value: string): string {
   return url.origin;
 }
 
-function tenantSlugForOrder(orderId: string): string {
-  if (!/^[a-z0-9][a-z0-9_-]{0,63}$/iu.test(orderId)) throw new DeliveryError("订单 ID 格式无效。");
-  return `byoc-${createHash("sha256").update(orderId).digest("hex").slice(0, 40)}`;
-}
+type IdentityMetadata = { tenantSlug: string; issuer: string; clientId: string; audience: string };
 
-export function maHonoIdentityMetadata(orderId: string, appDomain: string, adminOrigin: string) {
+export function maHonoIdentityMetadata(orderId: string, appDomain: string, adminOrigin: string): IdentityMetadata;
+export function maHonoIdentityMetadata(orderId: string, appDomain: string, adminOrigin: string, paid: { licenseId: string }):
+  IdentityMetadata & { installationId: string };
+export function maHonoIdentityMetadata(orderId: string, appDomain: string, adminOrigin: string, paid?: { licenseId: string }) {
   if (!domain.safeParse(appDomain).success) throw new DeliveryError("客户应用域名格式无效。");
-  const tenantSlug = tenantSlugForOrder(orderId);
+  const tenantSlug = paid ? installationIdForLicense(paid.licenseId) : legacyTenantSlug(orderId);
   return {
     tenantSlug,
-    issuer: `${httpsOrigin(adminOrigin)}/t/${tenantSlug}`,
-    clientId: `${tenantSlug}-web`,
-    audience: `https://${appDomain}`,
+    issuer: httpsOrigin(adminOrigin) + "/t/" + tenantSlug,
+    clientId: tenantSlug + "-web",
+    audience: paid ? installationAudience(tenantSlug) : "https://" + appDomain,
+    ...(paid ? { installationId: tenantSlug } : {}),
   };
 }
 
@@ -88,6 +92,7 @@ type IdentityOptions = {
   stateDir: string;
   adminOrigin: string;
   adminToken: string;
+  licensePayment?: (orderId: string) => Promise<DeliveryLicensePayment | null | undefined>;
   provisioning?: {
     administrator: z.input<typeof administratorInput>;
     authorize: (input: IdentityProvisioningInput) => Promise<boolean>;
@@ -95,6 +100,33 @@ type IdentityOptions = {
   fetcher?: Fetch;
   signal?: AbortSignal;
 };
+
+export async function requireInstallationAudience(options: Pick<IdentityOptions, "adminOrigin" | "adminToken" | "fetcher" | "signal">): Promise<void> {
+  const origin = httpsOrigin(options.adminOrigin);
+  if (!/^[A-Za-z0-9_-]{32,512}$/u.test(options.adminToken)) throw new DeliveryError("ma_hono 管理凭据格式无效。");
+  const unavailable = () => new DeliveryError("ma_hono 不支持固定安装身份或暂时无法核验，请先更新登录服务再继续。");
+  try {
+    const timeout = AbortSignal.timeout(10_000);
+    const response = await (options.fetcher ?? fetch)(new URL("/admin/self-host-deliveries/capabilities", origin), {
+      method: "GET", redirect: "error", cache: "no-store",
+      headers: { authorization: "Bearer " + options.adminToken },
+      signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
+    });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      throw unavailable();
+    }
+    if (!z.strictObject({ installation_audience: z.literal(true) }).safeParse(await response.json()).success) throw unavailable();
+  } catch {
+    throw unavailable();
+  }
+}
+
+export async function verifiedOrderLicense(id: string, read: NonNullable<IdentityOptions["licensePayment"]>): Promise<string> {
+  const data = deliveryLicensePayment.safeParse(await read(id).catch(() => undefined)).data;
+  if (!data || data.orderId !== id) throw new DeliveryError("订单无有效的许可付款，无法生成固定安装身份。");
+  return paidOrderLicenseId(data);
+}
 
 export function maHonoIdentityProvisioning(options: IdentityOptions):
   IdentityProvisioningAdapter & Required<Pick<IdentityProvisioningAdapter, "planDeactivation">> {
@@ -135,8 +167,7 @@ export function maHonoIdentityProvisioning(options: IdentityOptions):
     });
   }
 
-  async function planDeactivation({ orderId }: { orderId: string }): Promise<IdentityDeactivationPlan> {
-    const tenantSlug = tenantSlugForOrder(orderId);
+  async function readDeliveryTenant(tenantSlug: string): Promise<IdentityDeactivationPlan> {
     const issuer = `${origin}/t/${tenantSlug}`;
     const response = await request("读取租户", tenantSlug);
     if (response.status === 404) {
@@ -152,13 +183,29 @@ export function maHonoIdentityProvisioning(options: IdentityOptions):
     };
   }
 
+  async function validatedMetadata(input: IdentityProvisioningInput) {
+    const stable = input.installationId !== undefined;
+    if (stable) await requireInstallationAudience(options);
+    const license = stable && options.licensePayment ? await verifiedOrderLicense(input.orderId, options.licensePayment) : undefined;
+    if (stable && !license) throw new DeliveryError("固定安装身份需要交付服务核验订单付款。");
+    const identity = license
+      ? maHonoIdentityMetadata(input.orderId, input.appDomain, origin, { licenseId: license })
+      : maHonoIdentityMetadata(input.orderId, input.appDomain, origin);
+    if ((stable && input.installationId !== identity.tenantSlug) || input.issuer !== identity.issuer ||
+      input.clientId !== identity.clientId || input.audience !== identity.audience) {
+      throw new DeliveryError("签名发布清单的 IdP 配置与本订单不匹配。");
+    }
+    return identity;
+  }
+
   return {
+    async checkInstallation(input) {
+      await validatedMetadata(input);
+    },
     async resolve(input) {
       const { provisioning } = options;
-      const { tenantSlug, issuer, clientId, audience } = maHonoIdentityMetadata(input.orderId, input.appDomain, origin);
-      if (input.issuer !== issuer || input.clientId !== clientId || input.audience !== audience) {
-        throw new DeliveryError("签名发布清单的 IdP 配置与本订单不匹配。");
-      }
+      const stable = input.installationId !== undefined;
+      const { tenantSlug, issuer, clientId, audience } = await validatedMetadata(input);
       const { data: administrator } = administratorInput.safeParse(provisioning?.administrator);
       if (!provisioning || !administrator) throw new DeliveryError("缺少 IdP 开通所需的首个管理员或订单授权。");
 
@@ -195,6 +242,7 @@ export function maHonoIdentityProvisioning(options: IdentityOptions):
             issuer,
             clientId,
             audience,
+            ...(stable ? { appDomain: input.appDomain } : {}),
             handoff: {
               administrator: { subject: `${tenantSlug}-admin`, ...administrator },
               clientSecret: randomBytes(32).toString("base64url"),
@@ -212,6 +260,7 @@ export function maHonoIdentityProvisioning(options: IdentityOptions):
         const savedAdmin = handoff.administrator;
         const token = activationToken.parse(new URL(handoff.activationUrl).searchParams.get("token"));
         if (record.orderId !== input.orderId || record.issuer !== issuer || record.clientId !== clientId || record.audience !== audience
+          || (stable ? record.appDomain !== input.appDomain : record.appDomain !== undefined)
           || savedAdmin.subject !== `${tenantSlug}-admin` || savedAdmin.email !== administrator.email
           || savedAdmin.name !== administrator.name || savedAdmin.slug !== administrator.slug
           || handoff.activationUrl !== `${origin}/activate-account?token=${token}`) {
@@ -244,6 +293,7 @@ export function maHonoIdentityProvisioning(options: IdentityOptions):
             client_secret: handoff.clientSecret,
             claim_hook_auth_header_value: `Bearer ${handoff.hookSecret}`,
             access_token_custom_claims: accessTokenCustomClaims,
+            ...(stable ? { installation_audience: audience } : {}),
           }), z.object({ client_id: z.literal(clientId) }));
         });
         await checkpoint("administrator", async () => {
@@ -254,7 +304,7 @@ export function maHonoIdentityProvisioning(options: IdentityOptions):
             activation_token: token,
           }), z.object({ subject: z.literal(savedAdmin.subject), activation_url: z.literal(handoff.activationUrl) }));
         });
-        const status = await planDeactivation({ orderId: input.orderId });
+        const status = await readDeliveryTenant(tenantSlug);
         if (status.status !== "would-disable") throw new DeliveryError("本订单 IdP 租户不可用。");
         return handoff;
       } catch (error) {
@@ -262,6 +312,6 @@ export function maHonoIdentityProvisioning(options: IdentityOptions):
         throw new DeliveryError("无法读取或保存受限 IdP 交接文件与检查点。");
       }
     },
-    planDeactivation,
+    planDeactivation: ({ orderId, licenseId }) => readDeliveryTenant(licenseId ? installationIdForLicense(licenseId) : legacyTenantSlug(orderId)),
   };
 }

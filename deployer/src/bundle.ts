@@ -6,6 +6,7 @@ import { paddleTransactionId } from "@surreal-ck/shared/delivery-order";
 import { upgradeRelease } from "@surreal-ck/shared/delivery-upgrade";
 import { verifySelfHostedEnvelope, verifySelfHostedLicense } from "@surreal-ck/shared/self-host-license";
 import type { LicenseIssuer } from "./license";
+import { assertInstallationLicense, installationIdPattern, matchesInstallationOidc } from "./installation-identity";
 import { DeliveryError } from "./ssh";
 
 const digest = z.string().regex(/^sha256:[a-f0-9]{64}$/u);
@@ -56,6 +57,7 @@ const upgradeMetadata = upgradeRelease.extend({
 const releaseSchema = z.strictObject({
   // v1 is an already-rendered legacy archive; v2 is a neutral template.
   version: z.union([z.literal(1), z.literal(2)]),
+  installationId: z.string().regex(installationIdPattern).optional(),
   architecture: z.enum(["amd64", "arm64"]),
   appDomain: domain,
   signalDomain: domain,
@@ -104,7 +106,8 @@ export function sha256(data: Uint8Array | string): string {
 export function verifyRelease(envelope: unknown, key: string): SelfHostRelease {
   try {
     const release = releaseSchema.parse(verifySelfHostedEnvelope(envelope, key));
-    if (release.appDomain === release.signalDomain) throw new Error();
+    if (release.appDomain === release.signalDomain || (release.installationId !== undefined &&
+      (release.version !== 2 || !matchesInstallationOidc(release.installationId, release.oidc)))) throw new Error();
     for (const image of Object.values(release.images)) {
       const manifest = Buffer.from(image.manifest, "base64url");
       const descriptor = z.object({ schemaVersion: z.literal(2), config: z.object({ digest }), layers: z.array(z.object({ digest })) });
@@ -145,7 +148,11 @@ export async function readBundle(
   planFile: string,
   releaseKeyFile: string,
   orderId: string,
-  { cloud: binding, licenseIssuer }: { cloud?: CloudBundleBinding; licenseIssuer?: Pick<LicenseIssuer, "issue"> } = {},
+  { cloud: binding, licenseIssuer, checkInstallation }: {
+    cloud?: CloudBundleBinding;
+    licenseIssuer?: Pick<LicenseIssuer, "issue">;
+    checkInstallation?: (release: SelfHostRelease) => Promise<void>;
+  } = {},
 ) {
   let plan: PlanFile;
   try {
@@ -163,9 +170,15 @@ export async function readBundle(
     || (binding.domain && release.appDomain !== binding.domain) || release.architecture !== (binding.architecture ?? "amd64"))) {
     throw new DeliveryError("发布包的备份目标、域名或 CPU 架构与云开通计划不一致。");
   }
+  if (release.installationId !== undefined) {
+    if (!paddleTransactionId.safeParse(orderId).success || !checkInstallation) {
+      throw new DeliveryError("固定安装身份需要交付服务核验订单及 ma_hono 能力。");
+    }
+    await checkInstallation(release);
+  }
   if (paddleTransactionId.safeParse(orderId).success) {
     if (!licenseIssuer) throw new DeliveryError("Paddle 订单须通过交付服务核验付款并读取本单签发的许可证。");
-    const issued = await licenseIssuer.issue(orderId);
+    const issued = await licenseIssuer.issue(orderId, release.installationId);
     if ((plan.licenseId && plan.licenseId !== issued.licenseId)
       || (plan.licenseFile && resolve(planDirectory, plan.licenseFile) !== issued.licenseFile)) {
       throw new DeliveryError("部署计划中的许可证引用与订单签发记录不一致。");
@@ -174,6 +187,7 @@ export async function readBundle(
   }
   const { licenseFile, licenseId } = plan;
   if (!licenseId || !licenseFile) throw new DeliveryError("部署计划缺少许可证 ID 或文件。");
+  assertInstallationLicense(licenseId, release.installationId);
   const license = await Bun.file(resolve(planDirectory, licenseFile)).text();
   try {
     verifySelfHostedLicense(JSON.parse(license), release.licensePublicKey, licenseId);

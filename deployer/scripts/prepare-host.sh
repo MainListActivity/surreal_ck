@@ -6,6 +6,15 @@ if [[ -f "$state/container-runtime" ]]; then
 elif [[ -f "$state/installed" && "$host_runtime" != docker ]]; then
   reject_host platform
 fi
+# Stable instance identity does not permit changing addresses in this release.
+# Check the already backed-up public server configuration on re-entry without reading secrets.
+if [[ -n "${expected_install_app_origin:-}" && ( -e "$state/installed" || -e "$state/server.env" ) ]]; then
+  [[ -f "$state/server.env" && ! -L "$state/server.env" ]] || reject_host installation-addresses
+  for field in "MEETING_SFU_APP_ORIGIN=$expected_install_app_origin" "MEETING_SFU_SIGNAL_URL=$expected_install_signal_origin" \
+    "OIDC_ISSUER=$expected_install_oidc_issuer" "OIDC_CLIENT_ID=$expected_install_oidc_client" "OIDC_AUDIENCE=$expected_install_oidc_audience"; do
+    grep -Fxq "$field" "$state/server.env" || reject_host installation-addresses
+  done
+fi
 bind_order "$order_id"
 if [[ -e "$state/binding" ]]; then
   check_binding "$binding"

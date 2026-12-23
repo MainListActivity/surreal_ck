@@ -23,6 +23,7 @@ import { apiFailure, type CloudAdapters } from "./cloud/types";
 import { volcengineAdapter } from "./cloud/volcengine";
 import { cloudWorker } from "./cloud/worker";
 import { createLicenseRenewalWorker, LicenseIssuer } from "./license";
+import { DeliveryError } from "./ssh";
 import { runDeliveryLoop, uploadRateLimit } from "./resident";
 import { createDeliveryUpdateGate } from "./update-gate";
 import { upgradeWorker } from "./upgrade";
@@ -86,19 +87,21 @@ async function main() {
     DELIVERY_UPLOAD_PORT: z.coerce.number().int().min(1).max(65535).default(8788),
   }).parse(process.env);
   const authorization = cloudAuthorizationConfig.parse(JSON.parse(config.DELIVERY_CLOUD_AUTHORIZATION));
-  if (!values["preflight-only"]) await orderAgent();
-  const stateDir = await privateDirectory(resolve(config.DELIVERY_STATE_DIR));
-  const vault = new DeliveryCredentialVault(join(stateDir, "credentials"));
+  const statePath = resolve(config.DELIVERY_STATE_DIR);
   const control = createDeliveryControlClient({
     baseUrl: config.DELIVERY_CONTROL_URL, token: config.DELIVERY_CONTROL_TOKEN,
     fetch: (input, init) => fetch(input, { ...init, redirect: "error", signal: AbortSignal.timeout(8_000) }),
   });
-  const updateGate = createDeliveryUpdateGate("/opt/surreal-ck-delivery/.update-fence", control.hasActiveLease);
-  const io = createCloudIO(event => console.log(JSON.stringify(event)));
-  const identity = await cloudIdentity(stateDir, {
+  // Check once before opening the worker, including before any claim can issue or prepare resources.
+  const identity = await cloudIdentity(statePath, {
     DEPLOYER_MA_HONO_ORIGIN: process.env.DEPLOYER_MA_HONO_ORIGIN,
     DEPLOYER_MA_HONO_TOKEN_FILE: process.env.DEPLOYER_MA_HONO_TOKEN_FILE,
-  });
+  }, undefined, { checkBeforeStart: true, licensePayment: control.licensePayment });
+  if (!values["preflight-only"]) await orderAgent();
+  const stateDir = await privateDirectory(statePath);
+  const vault = new DeliveryCredentialVault(join(stateDir, "credentials"));
+  const updateGate = createDeliveryUpdateGate("/opt/surreal-ck-delivery/.update-fence", control.hasActiveLease);
+  const io = createCloudIO(event => console.log(JSON.stringify(event)));
   const licenseIssuer = new LicenseIssuer(stateDir, control);
   const run = cloudWorker({
     stateDir, vault, control, authorization, productionCidr: config.DELIVERY_SSH_CIDR,
@@ -191,7 +194,7 @@ async function main() {
 
 try {
   await main();
-} catch {
-  console.error("交付进程启动或执行失败，请核对私有目录、可用云工具和控制面配置。");
+} catch (error) {
+  console.error(error instanceof DeliveryError ? error.message : "交付进程启动或执行失败，请核对私有目录、可用云工具和控制面配置。");
   process.exitCode = 1;
 }

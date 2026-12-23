@@ -1,7 +1,7 @@
 import { join } from "node:path";
-import type { DeliveryLease } from "@surreal-ck/shared/delivery-order";
+import type { DeliveryLease, DeliveryLicensePayment } from "@surreal-ck/shared/delivery-order";
 import { preProvisionedIdentity, type IdentityProvisioningAdapter } from "../identity";
-import { httpsOrigin, maHonoIdentityProvisioning, readOrderAdministrator } from "../ma-hono-identity";
+import { httpsOrigin, maHonoIdentityProvisioning, readOrderAdministrator, requireInstallationAudience } from "../ma-hono-identity";
 import { readPrivateFile } from "../private-state";
 import { DeliveryError } from "../ssh";
 
@@ -15,6 +15,7 @@ export async function cloudIdentity(
   stateDir: string,
   env: { DEPLOYER_MA_HONO_ORIGIN?: string; DEPLOYER_MA_HONO_TOKEN_FILE?: string },
   fetcher?: Parameters<typeof maHonoIdentityProvisioning>[0]["fetcher"],
+  options: { checkBeforeStart?: boolean; licensePayment?: (orderId: string) => Promise<DeliveryLicensePayment | null> } = {},
 ): Promise<CloudIdentity> {
   const tokenPath = env.DEPLOYER_MA_HONO_TOKEN_FILE;
   if (!tokenPath) return source => preProvisionedIdentity(join(source, "identity.json"));
@@ -22,20 +23,32 @@ export async function cloudIdentity(
   const adminToken = await readPrivateFile(tokenPath, 2048).then(value => value.trim()).catch(() => {
     throw new DeliveryError("交付服务的 ma_hono 管理凭据文件不可读或权限无效。");
   });
-  return (source, { lease, renewLease, signal }) => ({
-    async resolve(input) {
-      const administrator = await readOrderAdministrator(join(source, "administrator.json"), lease.orderId);
-      return maHonoIdentityProvisioning({
+  if (options.checkBeforeStart) await requireInstallationAudience({ adminOrigin, adminToken, fetcher });
+  return (source, { lease, renewLease, signal }) => {
+    const adapter = (provisioning?: Parameters<typeof maHonoIdentityProvisioning>[0]["provisioning"]) =>
+      maHonoIdentityProvisioning({
         stateDir, adminOrigin, adminToken, fetcher, signal,
-        provisioning: {
+        licensePayment: options.licensePayment, provisioning,
+      });
+    return {
+      async checkInstallation(input) {
+        if (signal.aborted || lease.orderId !== input.orderId || lease.stage !== "deploying" || !lease.consent
+          || (lease.cloud.domain !== undefined && lease.cloud.domain !== input.appDomain)) {
+          throw new DeliveryError("交付租约与安装订单不匹配。");
+        }
+        await adapter().checkInstallation?.(input);
+      },
+      async resolve(input) {
+        const administrator = await readOrderAdministrator(join(source, "administrator.json"), lease.orderId);
+        return adapter({
           administrator,
           authorize: async ({ orderId, appDomain }) => {
             if (signal.aborted || lease.orderId !== orderId || lease.stage !== "deploying" || !lease.consent
               || (lease.cloud.domain !== undefined && lease.cloud.domain !== appDomain)) return false;
             return await renewLease() && !signal.aborted;
           },
-        },
-      }).resolve(input);
-    },
-  });
+        }).resolve(input);
+      },
+    };
+  };
 }
