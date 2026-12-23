@@ -786,6 +786,9 @@ jobs:
 
       - name: 系统库迁移租约并发回归（两个独立 origin 共用一个 TiKV 库）
         working-directory: server
+        env:
+          PD_BINARY: /tmp/pd-server
+          TIKV_BINARY: /tmp/tikv-server
         run: |
           set -euo pipefail
           # 夹具独占 PD/TiKV/fork 进程与数据目录；fork 二进制取自公司 fork 发布件。
