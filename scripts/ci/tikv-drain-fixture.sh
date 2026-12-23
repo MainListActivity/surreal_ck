@@ -37,22 +37,16 @@ cleanup() {
   local status=$?
   trap - EXIT
   set +e
-  # 监护进程自己向 fork 发信号并读取内核退出状态。先等 TERM 投递尝试，
-  # 再通知 TiKV/PD，保持原夹具先通知 fork 的顺序；不等待 fork 完全退出。
+  # 先等监护进程收取 fork 的实际退出状态；监护进程保留原 10 秒 TERM 宽限。
+  # 这期间保持 PD/TiKV 运行，供 fork 关停时的存储操作使用。
   if [ -n "$fork_supervisor" ]; then
     kill -TERM "$fork_supervisor" 2>/dev/null || true
-    for _ in $(seq 1 10); do
-      [ ! -e "$root/fork-term.ack" ] || break
-      kill -0 "$fork_supervisor" 2>/dev/null || break
-      sleep 0.05
-    done
+    wait "$fork_supervisor" 2>/dev/null || true
+    echo "tikv-drain-fixture: fork supervisor finished; stopping TiKV/PD"
   fi
   # PD/TiKV 的 SIGTERM 是异步的；不等待就让下一段夹具在同一 runner 上
   # 立即启动时撞上固定 2379/2380/20160 端口。先等优雅退出，超时才 SIGKILL。
   kill $tikv_pid $pd_pid 2>/dev/null || true
-  if [ -n "$fork_supervisor" ]; then
-    wait "$fork_supervisor" 2>/dev/null || true
-  fi
   for pid in $tikv_pid $pd_pid; do
     [ -n "$pid" ] || continue
     for _ in $(seq 1 100); do
@@ -200,7 +194,7 @@ PYCAP
 fi
 
 SURREAL_QUOTA_WRITE_FENCE_DRAIN="$drain" python3 -B "$repo_root/scripts/ci/fork-exit-evidence.py" \
-  --term-ack "$root/fork-term.ack" -- "$FORK_BINARY" start --no-banner --log none "${fork_tls[@]}" \
+  -- "$FORK_BINARY" start --no-banner --log none "${fork_tls[@]}" \
   --user root --pass root --bind "127.0.0.1:${SQL_PORT}" "${fork_capability_args[@]}" \
   "tikv://127.0.0.1:2379" &
 fork_supervisor=$!
