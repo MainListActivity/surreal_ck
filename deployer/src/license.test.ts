@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import type { DeliveryLicensePayment, DeliveryLicenseRenewalRef } from "@surreal-ck/shared/delivery-order";
 import { verifySelfHostedLicense, type SelfHostedEnvelope } from "@surreal-ck/shared/self-host-license";
 import { imageNames, readBundle, sha256 } from "./bundle";
+import { installationAudience, installationIdForLicense, paidOrderLicenseId } from "./installation-identity";
 import { createLicenseRenewalWorker, generateLicenseKey, LicenseIssuer } from "./license";
 
 const payment = {
@@ -134,7 +135,7 @@ test("续费进程通过付款回查签发，回执中断后复用同一已签�
   expect(checked).toEqual([ref, ref]);
   const latest = await issuer.issue(payment.orderId);
   expect(latest).toMatchObject({ licenseId: first.licenseId, updatesUntil: ref.updatesUntil });
-  expect(await readdir(dirname(latest.licenseFile))).toEqual(["2025-02-28.json", "2026-02-28.json"]);
+  expect((await readdir(dirname(latest.licenseFile))).sort()).toEqual(["2025-02-28.json", "2026-02-28.json"]);
   const signed: unknown = await Bun.file(latest.licenseFile).json();
   expect(verifySelfHostedLicense(signed, publicKey, first.licenseId).updates_until).toBe(ref.updatesUntil);
 });
@@ -234,4 +235,37 @@ test("Paddle 安装计划装入本单许可证，手工引用不能绕过订单�
   await expect(readBundle(planFile, releaseKeyFile, payment.orderId)).rejects.toThrow("须通过交付服务核验付款");
   paid = null;
   await expect(readBundle(planFile, releaseKeyFile, payment.orderId, { licenseIssuer: issuer })).rejects.toThrow("没有有效的许可付款");
+
+  const installationId = installationIdForLicense(bundle.plan.licenseId);
+  const stable = Buffer.from(JSON.stringify({
+    ...JSON.parse(release.toString()), version: 2, installationId,
+    oidc: { issuer: "https://oidc.example/t/" + installationId, clientId: installationId + "-web",
+      audience: installationAudience(installationId) },
+  }));
+  await writeFile(planFile, JSON.stringify(plan));
+  await writeFile(join(stateDir, "release.json"), JSON.stringify({
+    payload: stable.toString("base64url"), signature: sign(null, stable, releaseKey.privateKey).toString("base64url"),
+  }));
+  let signs = 0;
+  const licenseIssuer = { issue: async (id: string, expectedInstallationId?: string) => {
+    signs++;
+    return issuer.issue(id, expectedInstallationId);
+  } };
+  await expect(readBundle(planFile, releaseKeyFile, payment.orderId, { licenseIssuer })).rejects.toThrow("需要交付服务");
+  await expect(readBundle(planFile, releaseKeyFile, payment.orderId, { licenseIssuer, checkInstallation: async () => {
+    throw new Error("ma_hono 旧版");
+  } })).rejects.toThrow("ma_hono 旧版");
+  expect(signs).toBe(0);
+
+  paid = { ...payment, environment: "production" };
+  await expect(readBundle(planFile, releaseKeyFile, payment.orderId, {
+    licenseIssuer, checkInstallation: async () => {},
+  })).rejects.toThrow("安装编号与本订单不匹配");
+  expect(await Bun.file(join(stateDir, "licenses", paidOrderLicenseId(paid), "2025-02-28.json")).exists()).toBe(false);
+  paid = payment;
+  const stableBundle = await readBundle(planFile, releaseKeyFile, payment.orderId, {
+    licenseIssuer, checkInstallation: async r => { expect(r.installationId).toBe(installationId); },
+  });
+  expect(stableBundle.plan.licenseId).toBe(bundle.plan.licenseId);
+  expect(stableBundle.release.oidc.audience).toBe(installationAudience(installationId));
 });

@@ -7,7 +7,7 @@ import { paidDeliveryAuthorization } from "./delivery-authorization";
 import { preProvisionedIdentity, type IdentityProvisioningAdapter } from "./identity";
 import { deliver } from "./install";
 import { configuredLicenseIssuer, generateLicenseKey } from "./license";
-import { httpsOrigin, maHonoIdentityMetadata, maHonoIdentityProvisioning, readOrderAdministrator } from "./ma-hono-identity";
+import { httpsOrigin, maHonoIdentityMetadata, maHonoIdentityProvisioning, readOrderAdministrator, requireInstallationAudience, verifiedOrderLicense } from "./ma-hono-identity";
 import { finishRevocation, isRevoked, loadOrder, orderKeyRevocationScript, parseEndpoint, prepareOrder } from "./order";
 import { parsePreflight, preflightScript } from "./preflight";
 import { readPrivateFile } from "./private-state";
@@ -20,12 +20,13 @@ pnpm --silent --filter deployer deliver --generate-license-key
 pnpm --silent --filter deployer deliver --order ID --issue-license
 pnpm --filter deployer deliver --order ID --host HOST --user USER --known-hosts PATH [--port 22] --prepare-key
 pnpm --filter deployer deliver --order ID --host HOST --preflight
-pnpm --filter deployer deliver --order ID --identity-metadata --app-domain DOMAIN
+pnpm --filter deployer deliver --order ID --identity-metadata --app-domain DOMAIN [--new-installation-identity]
 pnpm --filter deployer deliver --order ID --host HOST --install --plan PLAN --release-key PEM --administrator-file FILE
 pnpm --filter deployer deliver --order ID --idp-disable-dry-run
 pnpm --filter deployer deliver --order ID --host HOST --revoke-key
 
 人工预建的存量订单使用 --identity HANDOFF 代替 --administrator-file FILE。
+新安装生成清单、签发许可证、准备密钥或独立预检时使用 --new-installation-identity；旧实例沿用已验签清单的原身份。
 通用选项为 --state-dir PATH 和 --format human|json。
 `;
 
@@ -48,6 +49,13 @@ function orderControlOrigin(value: string): string {
   const url = URL.parse(value);
   if (url?.origin.startsWith("http://127.0.0.1:") && (value === url.origin || value === `${url.origin}/`)) return url.origin;
   return httpsOrigin(value);
+}
+
+async function checkNewIdentity(): Promise<void> {
+  await requireInstallationAudience({
+    adminOrigin: requiredEnv("DEPLOYER_MA_HONO_ORIGIN"),
+    adminToken: await readTokenFile("DEPLOYER_MA_HONO_TOKEN_FILE"),
+  });
 }
 
 const audit: SshAudit[] = [];
@@ -75,6 +83,7 @@ async function main() {
       "administrator-file": { type: "string" },
       "app-domain": { type: "string" },
       "identity-metadata": { type: "boolean" },
+      "new-installation-identity": { type: "boolean" },
       "idp-disable-dry-run": { type: "boolean" },
       help: { type: "boolean" },
     },
@@ -100,8 +109,13 @@ async function main() {
     console.log(json ? JSON.stringify({ publicKey }) : publicKey.trimEnd());
     return;
   }
+  if (values["new-installation-identity"] && !(values["identity-metadata"] || values["issue-license"]
+    || values["prepare-key"] || values.preflight || values.install)) {
+    throw new DeliveryError("固定安装身份选项仅用于准备或执行新安装。");
+  }
   if (values["issue-license"]) {
     if (!id) throw new DeliveryError("许可证签发需要 --order。");
+    if (values["new-installation-identity"]) await checkNewIdentity();
     const issued = await configuredLicenseIssuer(base).issue(id);
     console.log(json
       ? JSON.stringify({ status: "license-issued", ...issued })
@@ -110,9 +124,20 @@ async function main() {
   }
   if (!id) throw new DeliveryError("请指定 --order。");
 
+  if (values["new-installation-identity"]) await checkNewIdentity();
   if (values["identity-metadata"]) {
     if (!values["app-domain"]) throw new DeliveryError("生成签名清单所需的公开 IdP 参数时须指定 --app-domain。");
-    console.log(JSON.stringify(maHonoIdentityMetadata(id, values["app-domain"], requiredEnv("DEPLOYER_MA_HONO_ORIGIN"))));
+    const origin = requiredEnv("DEPLOYER_MA_HONO_ORIGIN");
+    if (values["new-installation-identity"]) {
+      const control = createDeliveryControlClient({
+        baseUrl: orderControlOrigin(requiredEnv("DEPLOYER_DELIVERY_CONTROL_ORIGIN")),
+        token: await readTokenFile("DEPLOYER_DELIVERY_CONTROL_TOKEN_FILE"),
+      });
+      const licenseId = await verifiedOrderLicense(id, control.licensePayment);
+      console.log(JSON.stringify(maHonoIdentityMetadata(id, values["app-domain"], origin, { licenseId })));
+    } else {
+      console.log(JSON.stringify(maHonoIdentityMetadata(id, values["app-domain"], origin)));
+    }
   } else if (values["idp-disable-dry-run"]) {
     const identity = maHonoIdentityProvisioning({
       stateDir: base,
@@ -172,6 +197,7 @@ async function main() {
           stateDir: base,
           adminOrigin: requiredEnv("DEPLOYER_MA_HONO_ORIGIN"),
           adminToken: await readTokenFile("DEPLOYER_MA_HONO_TOKEN_FILE"),
+          licensePayment: control.licensePayment,
           provisioning: { administrator, authorize: paidDeliveryAuthorization(control) },
         });
       }

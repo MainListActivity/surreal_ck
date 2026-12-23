@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
-import { imageNames } from "./bundle";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { imageNames, sha256 } from "./bundle";
 import { hostScript } from "./host-ssh";
-import { deploymentBinding, hostPrelude, installPrelude, localTag, type Deployment } from "./render";
+import { installationIdForLicense, paidOrderLicenseId } from "./installation-identity";
+import { deploymentBinding, hostPrelude, installPrelude, localTag, shellVars, type Deployment } from "./render";
 
 const hex = (n: number) => `sha256:${String(n).repeat(64).slice(0, 64)}`;
 const images = Object.fromEntries(imageNames.map((name, i) => [name, {
@@ -132,5 +135,76 @@ test("客户自备证书只配置 Caddy 只读宿主挂载，不复制证书或�
     expect(compose.services.server.volumes).not.toContain("/etc/surreal-ck-byoc/tls:/etc/sck/customer-tls" + suffix);
     expect(p).not.toContain("BEGIN PRIVATE KEY");
     expect(p).not.toMatch(/put_file '[^']*(?:fullchain|privkey)\.pem'/u);
+  }
+});
+
+test("固定私有实例标识不由域名决定，但只接受所属订单；旧绑定保持旧算法", () => {
+  const oldValue = sha256(JSON.stringify([deployment.orderId, deployment.plan.licenseId,
+    deployment.release.appDomain, deployment.release.oidc.issuer])).slice(7);
+  expect(deploymentBinding(deployment)).toBe(oldValue);
+  const licenseId = paidOrderLicenseId({ orderId: deployment.orderId, environment: "sandbox" });
+  const installationId = installationIdForLicense(licenseId);
+  const stable = { ...deployment, plan: { ...deployment.plan, licenseId }, release: {
+    ...deployment.release, version: 2 as const, installationId,
+    oidc: { issuer: "https://o.idp.example/t/" + installationId, clientId: installationId + "-web",
+      audience: "urn:surreal-ck:installation:" + installationId },
+  } };
+  const otherDomain = { ...stable, release: { ...stable.release, appDomain: "other.example", signalDomain: "media.other.example" } };
+  expect(deploymentBinding(stable)).not.toBe(oldValue);
+  expect(deploymentBinding(stable)).toBe(deploymentBinding(otherDomain));
+  expect(hostPrelude(stable, "docker")).toContain("expected_install_app_origin='https://app.example'");
+  expect(hostPrelude(otherDomain, "docker")).toContain("expected_install_app_origin='https://other.example'");
+  expect(hostPrelude(deployment, "docker")).not.toContain("expected_install_app_origin=");
+  expect(() => deploymentBinding({ ...stable, plan: { licenseId: paidOrderLicenseId({
+    orderId: deployment.orderId, environment: "production",
+  }) } })).toThrow();
+});
+
+test.skipIf(process.platform !== "linux")("原域名重跑、另一主机从快照恢复同一身份；换域名或旧安装器在写入前失败", async () => {
+  const state = await mkdtemp("/tmp/sck-install-identity-");
+  const restoredHost = await mkdtemp("/tmp/sck-restore-identity-");
+  try {
+    const licenseId = paidOrderLicenseId({ orderId: deployment.orderId, environment: "sandbox" });
+    const installationId = installationIdForLicense(licenseId);
+    const legacy = deployment;
+    const stable = { ...legacy, plan: { ...legacy.plan, licenseId }, release: { ...legacy.release, version: 2 as const, installationId, oidc: {
+      issuer: "https://o.idp.example/t/" + installationId, clientId: installationId + "-web",
+      audience: "urn:surreal-ck:installation:" + installationId,
+    } } };
+    const stableBinding = deploymentBinding(stable);
+    const conf = [
+      "MEETING_SFU_APP_ORIGIN=https://app.example",
+      "MEETING_SFU_SIGNAL_URL=https://signal.example",
+      "OIDC_ISSUER=" + stable.release.oidc.issuer,
+      "OIDC_CLIENT_ID=" + stable.release.oidc.clientId,
+      "OIDC_AUDIENCE=" + stable.release.oidc.audience,
+      "",
+    ].join("\n");
+    await Promise.all(Object.entries({ order: stable.orderId + "\n", binding: stableBinding + "\n",
+      installed: "", "server.env": conf, "container-runtime": "docker\n",
+    }).map(([name, data]) => writeFile(join(state, name), data)));
+
+    await cp(state, restoredHost, { recursive: true });
+    const common = (await hostScript("host-common.sh")).replace('"$EUID" == 0 && ', '"$EUID" -ge 0 && ');
+    const prepare = await hostScript("prepare-host.sh");
+    const focus = 'detect_host_platform() { host_runtime=docker; }\nhost_architecture() { printf amd64; }';
+    const result = (d: Deployment, hostState = state) => Bun.spawnSync(["bash", "--noprofile", "--norc", "-s"], {
+      stdin: Buffer.from([hostPrelude(d, "docker"), common.replace("state=/var/lib/surreal-ck-byoc", shellVars({ state: hostState })), focus, prepare].join("\n")),
+    });
+    expect(result(stable).stdout.toString()).toBe("SCK_HOST_V1 installed\n");
+    expect(result(stable, restoredHost).stdout.toString()).toBe("SCK_HOST_V1 installed\n");
+    expect(await readFile(join(restoredHost, "binding"), "utf8")).toBe(stableBinding + "\n");
+    expect(await readFile(join(restoredHost, "server.env"), "utf8")).toBe(conf);
+    for (const field of ["appDomain", "signalDomain"] as const) {
+      const wrong = result({ ...stable, release: { ...stable.release, [field]: "different.example" } });
+      expect(wrong.stdout.toString()).toBe("SCK_HOST_V1 reject installation-addresses\n");
+    }
+    const legacyAttempt = result(legacy);
+    expect(legacyAttempt.exitCode).not.toBe(0);
+    expect(legacyAttempt.stdout.toString()).not.toContain("SCK_HOST_V1 installed");
+    expect(await readFile(join(state, "binding"), "utf8")).toBe(stableBinding + "\n");
+    expect(await readFile(join(state, "server.env"), "utf8")).toBe(conf);
+  } finally {
+    await Promise.all([state, restoredHost].map(path => rm(path, { recursive: true, force: true })));
   }
 });

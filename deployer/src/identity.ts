@@ -16,6 +16,7 @@ export type IdentityHandoff = z.infer<typeof identityHandoff>;
 export type IdentityProvisioningInput = {
   orderId: string;
   appDomain: string;
+  installationId?: string;
   issuer: string;
   clientId: string;
   audience: string;
@@ -30,7 +31,8 @@ export type IdentityDeactivationPlan = {
 
 export interface IdentityProvisioningAdapter {
   resolve(input: IdentityProvisioningInput): Promise<IdentityHandoff>;
-  planDeactivation?(input: { orderId: string }): Promise<IdentityDeactivationPlan>;
+  checkInstallation?(input: IdentityProvisioningInput): Promise<void>;
+  planDeactivation?(input: { orderId: string; licenseId?: string }): Promise<IdentityDeactivationPlan>;
   /** 把客户主机生成的 hook secret 配置到本单 IdP 客户端，须幂等。 */
   bindHook?(input: { orderId: string; issuer: string; clientId: string; hookUrl: string; secret: string }): Promise<void>;
 }

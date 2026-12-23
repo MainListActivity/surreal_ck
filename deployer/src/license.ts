@@ -1,4 +1,4 @@
-import { createHash, createPrivateKey, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { createPrivateKey, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import { link, lstat, mkdir, mkdtemp, open, readdir, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -6,6 +6,7 @@ import { utcCalendarYearAfter } from "@surreal-ck/shared/billing-date";
 import { deliveryLicenseId, paddleTransactionId, type DeliveryLicensePayment } from "@surreal-ck/shared/delivery-order";
 import { createDeliveryControlClient, type DeliveryControlClient } from "@surreal-ck/shared/delivery-upload-service";
 import { selfHostedLicense, type SelfHostedEnvelope } from "@surreal-ck/shared/self-host-license";
+import { assertInstallationLicense, paidOrderLicenseId } from "./installation-identity";
 import { DeliveryError } from "./ssh";
 
 const signingKeyFile = "license-signing-key.pem";
@@ -115,8 +116,8 @@ async function latestLicenseDate(directory: string): Promise<string | undefined>
 export class LicenseIssuer {
   constructor(private readonly stateDir: string, private readonly control: Pick<DeliveryControlClient, "licensePayment">) {}
 
-  issue(orderId: string): Promise<IssuedLicense> {
-    return this.issueOrRenew(orderId);
+  issue(orderId: string, expectedInstallationId?: string): Promise<IssuedLicense> {
+    return this.issueOrRenew(orderId, undefined, expectedInstallationId);
   }
 
   /** 由核验续费收款的交付服务调用，调用方提供已批准的升级截止日。 */
@@ -132,12 +133,13 @@ export class LicenseIssuer {
     return payment;
   }
 
-  private async issueOrRenew(orderId: string, renewalDate?: string): Promise<IssuedLicense> {
+  private async issueOrRenew(orderId: string, renewalDate?: string, expectedInstallationId?: string): Promise<IssuedLicense> {
     if (!paddleTransactionId.safeParse(orderId).success) throw new DeliveryError("许可证需要有效的 Paddle 交付订单 ID。");
     const payment = await this.paidOrder(orderId);
+    const licenseId = paidOrderLicenseId(payment);
+    assertInstallationLicense(licenseId, expectedInstallationId);
     const stateDir = resolve(this.stateDir);
     const key = await loadSigningKey(stateDir);
-    const licenseId = `lic_${createHash("sha256").update(JSON.stringify([payment.environment, orderId])).digest("hex")}`;
     const firstDate = dateSchema.parse(utcCalendarYearAfter(new Date(payment.paidAt)).toISOString().slice(0, 10));
     const licenses = join(stateDir, "licenses");
     const directory = join(licenses, licenseId);

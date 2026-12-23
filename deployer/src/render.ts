@@ -1,6 +1,7 @@
 import type { SelfHostPlan, SelfHostRelease } from "./bundle";
 import { imageNames, sha256, type ImageName } from "./bundle";
 import type { IdentityHandoff } from "./identity";
+import { assertInstallationLicense } from "./installation-identity";
 import { mediaPorts } from "./media-ports";
 import { privateWebRuntimeVariables } from "./web-runtime-config";
 import type { ContainerRuntime } from "./preflight";
@@ -19,6 +20,11 @@ export type Deployment = Readonly<{
 }>;
 
 export function deploymentBinding(d: Omit<Pick<Deployment, "orderId" | "plan" | "release">, "plan"> & { plan: Pick<SelfHostPlan, "licenseId"> }): string {
+  const id = d.release.installationId;
+  if (id !== undefined) {
+    assertInstallationLicense(d.plan.licenseId, id);
+    return sha256(JSON.stringify(["installation-id-v1", id, d.plan.licenseId])).slice(7);
+  }
   return sha256(JSON.stringify([d.orderId, d.plan.licenseId, d.release.appDomain, d.release.oidc.issuer])).slice(7);
 }
 
@@ -38,6 +44,13 @@ export function hostPrelude(d: Pick<Deployment, "orderId" | "plan" | "release" |
     expected_runtime: runtime,
     expected_arch: d.release.architecture,
     generate_hook_secret: d.identity.hookSecret ? "0" : "1",
+    ...(d.release.installationId !== undefined ? {
+      expected_install_app_origin: "https://" + d.release.appDomain,
+      expected_install_signal_origin: "https://" + d.release.signalDomain,
+      expected_install_oidc_issuer: d.release.oidc.issuer,
+      expected_install_oidc_client: d.release.oidc.clientId,
+      expected_install_oidc_audience: d.release.oidc.audience,
+    } : {}),
   });
 }
 
