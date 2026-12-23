@@ -4,7 +4,7 @@ import { buildResolutionAnnouncementDraft, evaluateBankruptcyArticle64, formatVo
 import { checkMeetingSupport } from "../meeting/browser-support";
 import { deviceErrorText } from "../meeting/local-media";
 import { RosterRequestError } from "../meeting/roster";
-import { minutesErrorText, minutesFieldCode, meetingFeedback, rosterFieldText, rosterIssueText, tallyText, voterStandingText } from "./meeting";
+import { minutesErrorText, minutesFieldCode, meetingFeedback, rosterFieldText, rosterIssueText, rosterSettlementIssueText, tallyText, voterStandingText } from "./meeting";
 import { meetingEn } from "./meeting.en";
 import { meetingZh } from "./meeting.zh";
 
@@ -165,4 +165,16 @@ test("D50：日常和正式会议删除告知采用相同离线上限，不混�
   }
   expect(meetingZh.rosterMeetingAdmin.deleteFormalWarning).toContain("请核对会议标识并再次确认");
   expect(meetingEn.rosterMeetingAdmin.deleteFormalWarning).toContain("Downloaded copies cannot be recalled. Verify the meeting ID and confirm:");
+});
+
+
+test("名册会议开始未确认与工作区只读错误明确双语提示，不误报投票结果未知", () => {
+  const start = new RosterRequestError(503, "会议开始凭证暂未确认，请稍后重试", "meeting-settlement-unavailable");
+  const expired = new RosterRequestError(409, "托管订阅已失效，工作区目前只读，仍可查看和导出数据。", "workspace-read-only");
+  expect(rosterSettlementIssueText(start, meetingEn.feedback, true)).toBe("The meeting start could not be confirmed. Try again shortly.");
+  expect(rosterSettlementIssueText(start, meetingZh.feedback, true)).toBe(start.message);
+  expect(rosterSettlementIssueText(start, meetingEn.feedback)).toBeUndefined();
+  expect(rosterIssueText(expired, "fallback", "en", meetingEn.feedback)).toBe("The hosted subscription has expired. This workspace is now read-only. You can still view and export data.");
+  expect(rosterIssueText(expired, "fallback", "zh", meetingZh.feedback)).toBe(expired.message);
+  expect(rosterIssueText(new RosterRequestError(500, "Other error"), "fallback", "en", meetingEn.feedback)).toBe("fallback");
 });

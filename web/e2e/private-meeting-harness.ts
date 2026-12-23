@@ -44,7 +44,21 @@ class FakeTranscriptSocket {
 
 window.WebSocket = FakeTranscriptSocket as never;
 
-mount(PrivateMeeting, {
-  target: document.getElementById("app")!,
+const params = new URLSearchParams(window.location.search);
+const target = document.getElementById("app")!;
+if (params.get("mode") === "roster-admin" || params.get("mode") === "roster-polls") {
+  const { setPageLocale } = await import("../src/lib/i18n/locale");
+  setPageLocale(params.get("locale") === "en" ? "en" : "zh");
+  if (params.get("mode") === "roster-admin") {
+    const { default: Admin } = await import("../src/features/meeting/RosterMeetingAdmin.svelte");
+    mount(Admin, { target, props: { slug: "fixture", onhost: (room: string) => { target.dataset.joinedRoom = room; }, onend: () => undefined, onback: () => undefined } });
+  } else {
+    const [{ default: Polls }, { createPublicRosterApi }] = await Promise.all([
+      import("../src/features/meeting/RosterMeetingPolls.svelte"), import("../src/lib/meeting/roster"),
+    ]);
+    mount(Polls, { target, props: { api: createPublicRosterApi(undefined, "roster_meeting:fixture", "fixture-slot"), attendeeName: "Fixture", ended: false } });
+  }
+} else mount(PrivateMeeting, {
+  target,
   props: { initialRoom: "", initialSeats: 8, maxSeats: 8, onback: () => undefined },
 });

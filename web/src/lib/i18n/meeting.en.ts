@@ -164,6 +164,8 @@ export const meetingEn: MeetingMessages = {
       unverified: "Could not verify the meeting pass.",
       unavailable: "The roster meeting service is unavailable. Try again later.",
       pollClosed: "Voting is closed or the meeting has ended.",
+      startUnconfirmed: "The meeting start could not be confirmed. Try again shortly.",
+      workspaceReadOnly: "The hosted subscription has expired. This workspace is now read-only. You can still view and export data.",
     },
     rosterCheck: {
       optional: "Roster verification (if required)",

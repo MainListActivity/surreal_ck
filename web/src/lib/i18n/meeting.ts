@@ -32,7 +32,16 @@ export function minutesErrorText(value: string | undefined, language: Locale, co
   return (language === "zh" ? value : undefined) || copy.meetingNotes.unknownCause;
 }
 
+export function rosterSettlementIssueText(error: unknown, feedback: Feedback, starting = false): string | undefined {
+  if (!(error instanceof RosterRequestError)) return undefined;
+  if (error.status === 409 && error.code === "workspace-read-only") return feedback.roster.workspaceReadOnly;
+  if (starting && error.status === 503 && error.code === "meeting-settlement-unavailable") return feedback.roster.startUnconfirmed;
+  return undefined;
+}
+
 export function rosterIssueText(error: unknown, fallback: string, language: Locale, feedback: Feedback): string {
+  const settlement = rosterSettlementIssueText(error, feedback);
+  if (settlement) return settlement;
   if (language === "zh") return rosterErrorText(error, fallback);
   if (error instanceof RosterRequestError) {
     if (error.code === "meeting-poll-closed") return feedback.roster.pollClosed;

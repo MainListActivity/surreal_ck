@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { meetingCatalog, rosterIdentityHintText } from "../../lib/i18n/meeting";
+  import { meetingCatalog, rosterIdentityHintText, rosterSettlementIssueText } from "../../lib/i18n/meeting";
   import { shellCatalog } from "../../lib/i18n/shell";
   import type { RosterMeetingCommand } from "@surreal-ck/shared";
   import { formatBeijingTime } from "@surreal-ck/shared/date-format";
@@ -116,13 +116,16 @@
     );
   }
 
-  async function run(action: () => Promise<unknown>) {
+  async function run(action: () => Promise<unknown>, starting = false) {
     if (busy) return;
     error = "";
     notice = "";
     busy = true;
     try { await action(); }
-    catch (cause) { error = $meetingCatalog.language === "zh" && cause instanceof Error ? cause.message : copy.actionFailed; }
+    catch (cause) {
+      error = rosterSettlementIssueText(cause, $meetingCatalog.messages.feedback, starting)
+        ?? ($meetingCatalog.language === "zh" && cause instanceof Error ? cause.message : copy.actionFailed);
+    }
     finally { busy = false; }
   }
 
@@ -491,7 +494,7 @@
         {#if moderation}
           <button class="primary" disabled={busy} onclick={() => void run(() => enterHostRoom(current))}>{copy.joinHost}</button>
         {:else if !current.room_id || moderation === null}
-          <button disabled={busy} onclick={() => void run(() => enterHostRoom(current, true))}>
+          <button disabled={busy} onclick={() => void run(() => enterHostRoom(current, true), true)}>
             {current.room_id ? copy.restartMedia : copy.startMedia}
           </button>
         {/if}

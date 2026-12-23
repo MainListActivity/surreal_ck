@@ -2557,6 +2557,17 @@ test.skipIf(!binary).each(["paid", "trial", "refund", "chargeback", "automatic",
         const [state] = await root.query<[ { room_id: string } ]>("SELECT room_id FROM ONLY type::record($meeting);", { meeting }).collect();
         expect(media.hasRosterRoom(database, state.room_id)).toBeFalse();
         expect(alerts).toHaveLength(1);
+        // The failed room was actually retired; a fresh explicit start can
+        // obtain a new protected receipt without duplicating the failed room.
+        const retried = await request(path + "/start");
+        expect(retried.status).toBe(201);
+        const retryRoom = (await retried.json() as { id: string }).id;
+        expect(retryRoom).not.toBe(state.room_id);
+        const retryProof = await store.lookup(database, meeting);
+        expect(retryProof?.started_at).toBeDefined();
+        expect(retryProof?.room).toBe(retryRoom);
+        expect(media.hasRosterRoom(database, retryRoom)).toBeTrue();
+        expect(alerts).toHaveLength(1);
         return;
       }
       const started = await request(path + "/start");

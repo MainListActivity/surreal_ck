@@ -78,6 +78,8 @@ export const meetingZh = {
       unverified: "无法验证参会凭证",
       unavailable: "名册会议服务暂不可用，请稍后再试",
       pollClosed: "表决已截止或会议已结束",
+      startUnconfirmed: "会议开始凭证暂未确认，请稍后重试",
+      workspaceReadOnly: "托管订阅已失效，工作区目前只读，仍可查看和导出数据。",
     },
     rosterCheck: {
       optional: "名册校对（如有要求）",

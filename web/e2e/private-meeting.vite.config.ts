@@ -1,4 +1,5 @@
 import { mergeConfig, type Plugin } from "vite";
+import { fileURLToPath } from "node:url";
 import base from "../vite.config";
 
 /** PrivateMeeting 挂载夹具：仅对 PrivateMeeting.svelte 的 import 生效的模块桩。
@@ -11,6 +12,10 @@ function meetingMocks(): Plugin {
     resolveId(source, importer) {
       // auth 模块全局拦截：夹具页没有真实 OIDC，sfu 请求层只需要一个非空 token。
       if (source === "../auth" || source.endsWith("/lib/auth")) return "\0pm-auth-mock";
+      if (source === "../../lib/surreal" && /\/RosterMeeting(?:Admin|Records)\.svelte$/u.test(importer ?? "")) return "\0pm-roster-db-mock";
+      if (importer?.endsWith("RosterMeetingRecords.svelte") && source === "../../components/CreditorAnnouncementsDialog.svelte") {
+        return fileURLToPath(new URL("./mocks/Empty.svelte", import.meta.url));
+      }
       if (!importer?.endsWith("PrivateMeeting.svelte")) return null;
       if (source === "livekit-client") return "\0pm-livekit-mock";
       if (source === "../../lib/surreal") return "\0pm-surreal-mock";
@@ -77,6 +82,8 @@ function meetingMocks(): Plugin {
         `;
       }
       if (id === "\0pm-surreal-mock") return `export function getSurreal() { return {}; }`;
+      if (id === "\0pm-roster-db-mock") return `export function getSurreal() { return { async query() { return []; } }; }
+        export function isWorkspaceConnectionWriteLocked() { return false; }`;
       if (id === "\0pm-members-mock") return `export async function loadMemberRows() { return []; }`;
       if (id === "\0pm-ice-mock") return `export async function fetchMeetingIce() { return undefined; }`;
       if (id === "\0pm-notes-mock") {
