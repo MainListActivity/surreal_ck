@@ -15,26 +15,15 @@ import datetime
 import json
 import re
 import sys
+from pathlib import Path
+from runpy import run_path
 from typing import Any
 
 SHA = re.compile(r"[0-9a-f]{40}")
 CLEAR_COMPARE_STATUSES = {"identical", "ahead"}
 
-# 与 scripts/deploy/origin-runtime-fingerprint.py 的输入集合保持一致：
-# 集合外改动不会重启 hono origin，x-origin-release 不变不是发布缺口。
-RUNTIME_PREFIXES = ("server/", "shared/", "deployer/", "patches/")
-RUNTIME_EXACT_FILES = {
-    "package.json",
-    "pnpm-lock.yaml",
-    "pnpm-workspace.yaml",
-    "tsconfig.json",
-    "skills-lock.json",
-    "bunfig.toml",
-    ".npmrc",
-    "scripts/deploy/origin-pre-start.sh",
-    "scripts/deploy/origin-runtime-fingerprint.py",
-}
-RUNTIME_EXCLUDED_FILES = {"server/runtime-release.json"}
+# Use the deployed fingerprint classifier itself; a parallel list can create false gap alerts.
+runtime_included = run_path(str(Path(__file__).parents[1] / "origin-runtime-fingerprint.py"))["included"]
 COMPARE_FILE_LIMIT = 300
 
 
@@ -72,11 +61,8 @@ def runtime_affecting_files(paths: object) -> list[str]:
     for value in paths:
         if not isinstance(value, str):
             continue
-        name = value.lstrip("./")
-        if name in RUNTIME_EXCLUDED_FILES or "node_modules/" in name:
-            continue
-        if name in RUNTIME_EXACT_FILES or any(name.startswith(prefix) for prefix in RUNTIME_PREFIXES):
-            affecting.append(name)
+        if runtime_included(value):
+            affecting.append(value.lstrip("./"))
     return sorted(set(affecting))
 
 

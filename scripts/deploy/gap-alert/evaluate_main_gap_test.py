@@ -1,11 +1,19 @@
 #!/usr/bin/env python3
 import importlib.util
+import io
+import tarfile
+import tempfile
 import unittest
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location("evaluate_main_gap", Path(__file__).parent / "evaluate-main-gap.py")
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
+
+fp_spec = importlib.util.spec_from_file_location(
+    "origin_runtime_fingerprint", Path(__file__).parents[1] / "origin-runtime-fingerprint.py")
+fp = importlib.util.module_from_spec(fp_spec)
+fp_spec.loader.exec_module(fp)
 
 OLD = "0" * 40
 CANCELLED = "1" * 40
@@ -132,6 +140,92 @@ class EvaluateMainGapTest(unittest.TestCase):
         for release, status in (("", "unavailable"), ("not-a-sha", "identical")):
             result = evaluate(release_sha=release, compare_status=status)
             self.assertEqual(result["decision"], "main-gap")
+
+
+class OriginRuntimeFingerprintTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.directory = Path(tmp.name)
+        self.files = {
+            "server/src/app.ts": b"server",
+            "shared/sql/system/001.surql": b"migration",
+            "pnpm-lock.yaml": b"lock",
+            "server/package.json": b"dependency",
+            "server/config/live.json": b"configuration",
+            "server/src/deploy/origin-release-fixtures.ts": b"unclassified",
+            "server/test/unclassified-config.json": b"unclassified config",
+            "server/test/unclassified-source.ts": b"unclassified source",
+            "patches/dependency.patch": b"patch",
+            "scripts/deploy/origin-runtime-fingerprint.py": b"algorithm",
+        }
+        self.test_paths = [
+            "server/src/db/memory-surreal-fork-diagnostics.test.ts",
+            "server/src/db/surreal-4-upgrade.integration.test.ts",
+            "server/src/meeting/roster.integration.test.ts",
+            "server/src/test-kit/service.integration.test.ts",
+            "server/test/memory-surreal-fork.ts",
+            "server/test/astra1-daily-media-browser.ts",
+            "server/test/claims-intent-memory.ts",
+            "server/test/claims-portal-browser-fixture.ts",
+            "server/test/d50-backup-restore-acceptance.py",
+            "server/test/d50-vault-fixture.ts",
+            "server/test/define-reader-fixture.ts",
+            "server/test/delivery-crash-worker.ts",
+            "server/test/entitlement-recovery-store.ts",
+            "server/test/fake-temporary-grant-store.ts",
+            "server/test/fixtures/claims-attachment-crash-worker.ts",
+            "server/test/fixtures/root-query-child.ts",
+            "server/test/paddle-checkout-102-matrix.ts",
+            "server/test/paddle-event-queue-fixture.ts",
+            "server/test/setup-env.ts",
+            "server/test/websocket-probe.ts",
+            "shared/sql/workspace-template/index.test.ts",
+            "deployer/src/example.test.ts",
+        ]
+
+    def fingerprint(self, files, env=b""):
+        archive = self.directory / "release.tar.gz"
+        env_path = self.directory / "env"
+        env_path.write_bytes(env)
+        with tarfile.open(archive, "w:gz") as out:
+            for path, value in files.items():
+                entry = tarfile.TarInfo(path)
+                entry.size = len(value)
+                out.addfile(entry, io.BytesIO(value))
+        return fp.fingerprint_archive(str(archive), str(env_path))
+
+    def test_test_only_add_modify_remove_does_not_change_runtime_fingerprint_or_gap(self):
+        before = self.fingerprint(self.files)
+        for path in self.test_paths:
+            with self.subTest(path=path):
+                self.assertEqual(self.fingerprint(dict(self.files, **{path: b"new"})), before)
+                self.assertEqual(self.fingerprint(dict(self.files, **{path: b"changed"})), before)
+                self.assertEqual(self.fingerprint(self.files), before)
+                self.assertEqual(module.runtime_affecting_files([path]), [])
+        result = evaluate(main_head=NEWER, release_sha=OLD, compare_status="behind",
+                          compare_files=self.test_paths)
+        self.assertEqual(result["decision"], "clear")
+
+    def test_runtime_and_uncertain_files_add_modify_remove_are_detected(self):
+        before = self.fingerprint(self.files)
+        for path in self.files:
+            with self.subTest(path=path):
+                removed = {key: value for key, value in self.files.items() if key != path}
+                self.assertNotEqual(self.fingerprint(removed), before)
+                self.assertNotEqual(self.fingerprint(dict(self.files, **{path: b"different"})), before)
+                self.assertEqual(module.runtime_affecting_files([path]), [path])
+        self.assertNotEqual(self.fingerprint(self.files, b"config=changed"), before)
+
+    def test_independent_path_classifiers_agree_and_leave_uncertain_files_in_scope(self):
+        paths = [*self.files, *self.test_paths, "server/test/unknown-fixture.ts",
+                 "server/src/unknown.fixture.ts", "patches/unknown.test.ts",
+                 "server/runtime-release.json", "web/src/app.ts"]
+        for path in paths:
+            with self.subTest(path=path):
+                self.assertEqual(bool(module.runtime_affecting_files([path])), fp.included(path))
+        for path in ("server/test/unknown-fixture.ts", "server/src/unknown.fixture.ts", "patches/unknown.test.ts"):
+            self.assertTrue(fp.included(path))
 
 
 if __name__ == "__main__":
