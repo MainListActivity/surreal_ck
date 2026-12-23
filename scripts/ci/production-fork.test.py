@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline tests for the production fork pin and archive verifiers."""
+from contextlib import redirect_stderr, redirect_stdout
 import gzip
 import hashlib
 import importlib.util
@@ -59,13 +60,54 @@ class PinTests(unittest.TestCase):
         self.pin_file.write_text(json.dumps(self.pin).replace('"schema": 1,', '"schema": 1, "schema": 1,'))
         with self.assertRaisesRegex(m.VerificationError, "duplicate"):
             m.load_pin(self.pin_file, self.env_file)
-        for fields, expected in (({"commit": "0" * 40}, "tag does not match"),
+        for fields, expected in (({"release_tag": "native-quota-runtime-000000000000"}, "tag does not match"),
                                  ({"version": "4.0.1-native-quota.5+sha.000000000000"}, "version does not match"),
                                  ({"release_repository": "example/example"}, "unapproved")):
             with self.subTest(fields=fields):
                 self.pin_file.write_text(json.dumps(dict(self.pin, **fields)))
                 with self.assertRaisesRegex(m.VerificationError, expected):
                     m.load_pin(self.pin_file, self.env_file)
+
+    def test_memory_compatibility_pin_has_its_own_source_commit_hash_and_reason(self):
+        profile = m.load_pin(self.pin_file, self.env_file)["memory_compat"]
+        self.assertNotEqual(profile["commit"], self.pin["commit"])
+        self.assertNotEqual(profile["amd64_binary_sha256"], self.pin["amd64_binary_sha256"])
+        self.assertNotEqual(profile["amd64_archive_sha256"], self.pin["amd64_archive_sha256"])
+        for fields, failure in (({"release_repository": m.RELEASE_REPO}, "unapproved"),
+                                ({"release_tag": self.pin["release_tag"]}, "tag does not match"),
+                                ({"reason": ""}, "document why"), ({"amd64_binary_sha256": "x"}, "SHA-256")):
+            with self.subTest(fields=fields):
+                self.pin_file.write_text(json.dumps(dict(self.pin, memory_compat=dict(profile, **fields))))
+                with self.assertRaisesRegex(m.VerificationError, failure):
+                    m.load_pin(self.pin_file, self.env_file)
+
+    def test_only_explicit_memory_option_can_select_legacy_release(self):
+        for cli_flags, permitted in (([], self.pin), (["--compat-memory"], self.pin["memory_compat"])):
+            with self.subTest(flags=cli_flags):
+                target = self.root / "fork"
+                env = self.root / "env"
+                env.write_text("")
+                def fixture_extract(_pin, _archive, staged):
+                    staged.write_bytes(b"no real process spawned")
+                    return "version"
+                argv = ["production-fork.py", "extract", str(target), "--github-env", str(env), *cli_flags]
+                with (patch.object(m, "load_pin", return_value=self.pin),
+                      patch.object(m, "download") as get,
+                      patch.object(m, "extract_binary", side_effect=fixture_extract),
+                      patch.object(m.sys, "argv", argv), redirect_stdout(io.StringIO())):
+                    m.main()
+                    self.assertIs(get.call_args.args[0], permitted)
+                self.assertIn(f"FORK_EXPECTED_COMMIT={permitted['commit']}", env.read_text())
+        # An invalid production download fails and never silently tries the older binary.
+        with (patch.object(m, "load_pin", return_value=self.pin),
+              patch.object(m, "download", side_effect=OSError) as get,
+              patch.object(m.sys, "argv", ["production-fork.py", "extract", str(self.root / "failure")]),
+              redirect_stderr(io.StringIO())):
+            with self.assertRaises(SystemExit) as e:
+                m.main()
+            self.assertEqual(e.exception.code, 1)
+            self.assertEqual(get.call_count, 1)
+            self.assertIs(get.call_args.args[0], self.pin)
 
     def test_runtime_match_is_exact_not_a_substring(self):
         good = f"{self.pin['version']} for linux on x86_64"

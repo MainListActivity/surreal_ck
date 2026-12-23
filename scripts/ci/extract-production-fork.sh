@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Extract only the verified production-equivalent Linux/amd64 fork.
+# Default to the verified production fork. The legacy memory pin requires an explicit switch.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 exec python3 -B "$here/production-fork.py" extract "$@"

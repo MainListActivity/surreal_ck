@@ -14,6 +14,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 IMAGE_REPO = "ghcr.io/mainlistactivity/surrealdb-native-quota"
 RELEASE_REPO = "MainListActivity/surreal_ck"
+MEMORY_RELEASE_REPO = "MainListActivity/surrealdb"
 AMD64_ASSET = "surreal-native-quota.linux-amd64.tgz"
 OCI_ASSET = "native-quota-image.oci.tar"
 SHA256 = re.compile("[0-9a-f]{64}")
@@ -22,7 +23,8 @@ VERSION = re.compile(r"(?:[0-9]{1,3}\.){2}[0-9]{1,3}-native-quota\.[0-9]{1,3}\+s
 INDEX_TYPE = "application/vnd.oci.image.index.v1+json"
 MANIFEST_TYPE = "application/vnd.oci.image.manifest.v1+json"
 CONFIG_TYPE = "application/vnd.oci.image.config.v1+json"
-HASH_FIELDS = ("amd64_archive_sha256", "amd64_binary_sha256", "oci_archive_sha256")
+CLI_HASH_FIELDS = ("amd64_archive_sha256", "amd64_binary_sha256")
+CLI_FIELDS = {"release_repository", "release_tag", "commit", "version", *CLI_HASH_FIELDS}
 LIMIT_JSON = 1024 * 1024
 
 
@@ -53,19 +55,34 @@ def matching(pattern, value):
     return isinstance(value, str) and pattern.fullmatch(value)
 
 
-def load_pin(pin_path=HERE / "production-fork.json", env_path=HERE.parent.parent / ".env.example"):
-    pin = parse_object(pin_path.read_bytes())
-    expected_fields = {"schema", "release_repository", "release_tag", "commit", "version",
-                       "image_index_digest", *HASH_FIELDS}
-    require(set(pin) == expected_fields and type(pin["schema"]) is int and pin["schema"] == 1,
-            "invalid production-fork.json schema")
-    require(pin["release_repository"] == RELEASE_REPO, "unapproved fork release repository")
+def validate_cli_pin(pin, *, memory=False):
+    approved_repo = MEMORY_RELEASE_REPO if memory else RELEASE_REPO
+    require(pin["release_repository"] == approved_repo, "unapproved fork release repository")
     require(matching(COMMIT, pin["commit"]), "fork source commit must be a full Git SHA")
-    require(pin["release_tag"] == "native-quota-runtime-" + pin["commit"][:12], "fork release tag does not match commit")
     version = matching(VERSION, pin["version"])
     require(version and pin["commit"].startswith(version[1]), "fork CLI version does not match commit")
-    for field in HASH_FIELDS:
+    if memory:
+        expected_tag = "sck-" + pin["version"].split("+", 1)[0]
+        require(pin["release_tag"] == expected_tag, "memory compatibility release tag does not match version")
+        require(isinstance(pin["reason"], str) and pin["reason"].strip(),
+                "memory compatibility must document why it is pinned separately")
+    else:
+        require(pin["release_tag"] == "native-quota-runtime-" + pin["commit"][:12], "fork release tag does not match commit")
+    for field in CLI_HASH_FIELDS:
         require(matching(SHA256, pin[field]), f"invalid SHA-256 field: {field}")
+
+
+def load_pin(pin_path=HERE / "production-fork.json", env_path=HERE.parent.parent / ".env.example"):
+    pin = parse_object(pin_path.read_bytes())
+    expected_fields = {*CLI_FIELDS, "schema", "image_index_digest", "oci_archive_sha256", "memory_compat"}
+    require(set(pin) == expected_fields and type(pin["schema"]) is int and pin["schema"] == 1,
+            "invalid production-fork.json schema")
+    validate_cli_pin(pin)
+    memory = pin["memory_compat"]
+    require(isinstance(memory, dict) and set(memory) == {*CLI_FIELDS, "reason"},
+            "invalid memory compatibility pin schema")
+    validate_cli_pin(memory, memory=True)
+    require(matching(SHA256, pin["oci_archive_sha256"]), "invalid OCI archive SHA-256")
     index = pin["image_index_digest"]
     require(isinstance(index, str) and index.startswith("sha256:") and matching(SHA256, index[7:]),
             "invalid OCI image index digest")
@@ -90,8 +107,12 @@ def verify_digest(path, expected, description):
 
 
 def download(pin, asset, output):
-    # Fixed public repository and fixed asset names; no account, alternate mirror or fallback.
-    url = f"https://github.com/{RELEASE_REPO}/releases/download/{pin['release_tag']}/{asset}"
+    # The caller deliberately selects an already validated pin. There are no alternate mirrors
+    # or downgrade paths on download errors; the production OCI never uses the memory profile.
+    repository = pin["release_repository"]
+    require(repository == RELEASE_REPO or (repository == MEMORY_RELEASE_REPO and asset == AMD64_ASSET),
+            "unapproved fork release repository or artifact")
+    url = f"https://github.com/{repository}/releases/download/{pin['release_tag']}/{asset}"
     subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location", "--globoff",
                     "--proto", "=https", "--proto-redir", "=https", "--max-time", "180",
                     "--output", str(output), url], check=True)
@@ -200,6 +221,8 @@ def main():
     extract = subs.add_parser("extract")
     extract.add_argument("output", type=Path)
     extract.add_argument("--github-env", type=Path)
+    extract.add_argument("--compat-memory", action="store_true",
+                         help="use the separate legacy pin only for existing memory-engine fixtures")
     args = parser.parse_args()
 
     try:
@@ -223,12 +246,14 @@ def main():
                 if args.command == "extract":
                     path = work / "surreal"
                     archive = work / AMD64_ASSET
-                    download(pin, AMD64_ASSET, archive)
-                    version = extract_binary(pin, archive, path)
+                    cli = pin["memory_compat"] if args.compat_memory else pin
+                    download(cli, AMD64_ASSET, archive)
+                    version = extract_binary(cli, archive, path)
                     path.replace(destination)
                     if args.github_env:
-                        write_env_file(pin, destination, args.github_env)
-                    print(f"verified production fork {pin['commit']}: {version}")
+                        write_env_file(cli, destination, args.github_env)
+                    profile = "memory compatibility" if args.compat_memory else "production"
+                    print(f"verified {profile} fork {cli['commit']}: {version}")
                 else:
                     path = work / OCI_ASSET
                     download(pin, OCI_ASSET, path)
