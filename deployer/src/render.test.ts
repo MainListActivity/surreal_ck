@@ -15,7 +15,7 @@ const deployment = {
     hostAliases: { "o.idp.example": "203.0.113.9" }, backup: { destination: "remote:sck", hourUtc: 4 },
   },
   release: {
-    architecture: "amd64", appDomain: "app.example", signalDomain: "signal.example", webDigest: hex(8),
+    version: 1, architecture: "amd64", appDomain: "app.example", signalDomain: "signal.example", webDigest: hex(8),
     licensePublicKey: "PUBLIC", images,
     oidc: { issuer: "https://o.idp.example/t/acme", audience: "sck", clientId: "client-1" },
   },
@@ -54,4 +54,65 @@ test("缺少归档 digest 的归档镜像拒绝渲染", async () => {
   const broken = { ...deployment, plan: { ...deployment.plan, archiveImages: ["caddy"] } } as unknown as Deployment;
   const runtime = await hostScript("container-runtime.sh");
   expect(() => installPrelude(broken, "docker", runtime)).toThrow();
+});
+
+
+test("v2 installs configure private deep links and no-store HTML without copying identity authority", async () => {
+  const privateRelease = { ...deployment.release, version: 2 as const };
+  const prelude = installPrelude({ ...deployment, release: privateRelease }, "docker", await hostScript("container-runtime.sh"));
+  const caddy = Buffer.from(/put_file 'Caddyfile' '([^']+)'/u.exec(prelude)?.[1] ?? "", "base64").toString();
+  const block = Buffer.from(/web_runtime_block='([^']+)'/u.exec(prelude)?.[1] ?? "", "base64").toString();
+  expect(caddy).toContain("header @document Cache-Control \"no-store\"");
+  expect(caddy).toContain("rewrite @claim /claims-start.html");
+  expect(caddy).toContain("rewrite @embed /auth/embed.html");
+  expect(block).toContain('"mode":"self-hosted"');
+  expect(block).toContain('"surrealUrl":"wss://app.example/rpc"');
+  expect(block).not.toContain("CLIENT-SECRET-VALUE");
+  expect(block).not.toContain("maplayer.top");
+  const legacy = installPrelude(deployment, "docker", await hostScript("container-runtime.sh"));
+  expect(legacy).toContain("web_release_format='1'");
+  expect(legacy).not.toContain("web_runtime_block=");
+  const oldCaddy = Buffer.from(/put_file 'Caddyfile' '([^']+)'/u.exec(legacy)?.[1] ?? "", "base64").toString();
+  expect(oldCaddy).toBe(`{
+  admin off
+}
+
+app.example {
+  tls internal
+  log {
+    output discard
+  }
+  encode zstd gzip
+  @rpc path /rpc
+  handle @rpc {
+    reverse_proxy surrealdb:8000
+  }
+  handle /api/* {
+    reverse_proxy server:8080
+  }
+  handle /health {
+    reverse_proxy server:8080
+  }
+  handle {
+    root * /srv/web
+    try_files {path} /index.html
+    file_server
+  }
+}
+
+signal.example {
+  tls internal
+  log {
+    output discard
+  }
+  @signal {
+    method GET
+    path /api/meeting/sfu/signal/rtc /api/meeting/sfu/signal/rtc/validate
+  }
+  handle @signal {
+    reverse_proxy server:8080
+  }
+  respond 404
+}
+`);
 });

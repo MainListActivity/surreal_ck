@@ -36,6 +36,12 @@ rollback_images() {
   for name in compose.json image-ids.json config/license.json config/license-key.pem; do
     cp -- "$previous/$name" "$state/$name.tmp" && mv -T "$state/$name.tmp" "$state/$name" || return 1
   done
+  local web_release_format=1
+  if [[ -f "$previous/Caddyfile" ]]; then
+    install -m 0644 "$previous/Caddyfile" "$state/Caddyfile.tmp" || return 1
+    mv -T "$state/Caddyfile.tmp" "$state/Caddyfile" || return 1
+    if check_file "$state/Caddyfile" "$web_caddy_target_digest"; then web_release_format=2; fi
+  fi
   compose_up --force-recreate </dev/null >/dev/null 2>&1 || return 1
   upgrade_health
 }
@@ -136,6 +142,15 @@ stage_bundle_images
 check_file "$artifact_dir/web.tar.gz" "$web_digest"
 install -d -m 0700 "$previous/config" "$upgrade_dir/target-web" "$probe"
 unpack_web "$upgrade_dir/target-web"
+reason=release_invalid
+prepare_web_documents "$upgrade_dir/target-web"
+if [[ "${web_release_format:-1}" == 2 ]]; then
+  # Only migrate an unmodified installer-owned Caddyfile. Preserve custom routing and the running old release.
+  check_file "$state/Caddyfile" "$web_caddy_legacy_digest" || check_file "$state/Caddyfile" "$web_caddy_target_digest"
+  printf '%s' "$web_caddy_target" | base64 --decode > "$upgrade_dir/target-Caddyfile"
+  check_file "$upgrade_dir/target-Caddyfile" "$web_caddy_target_digest"
+  cp -- "$state/Caddyfile" "$previous/Caddyfile"
+fi
 cp -t "$previous" -- "$state/compose.json" "$state/image-ids.json"
 cp -t "$previous/config" -- "$state/config/license.json" "$state/config/license-key.pem"
 
@@ -175,7 +190,7 @@ reason=window_closed
 (( $(date +%s) + 60 < operation_end ))
 reason=activation_failed
 switching=true
-# 保留原配置、环境文件、数据卷、管理员和主机密钥。只改镜像、静态资源及签名许可。
+# 保留环境、数据卷、管理员和密钥。v2 只在认可的 Caddyfile 上切换私有 Web 路由。
 jq --argjson images "$target_images" --arg prefix "$image_namespace" '
   reduce ($images | to_entries[]) as $image (.;
     .services[$image.key].image = ($prefix + "/" + $image.key + ":" + ($image.value | sub("^sha256:";""))))
@@ -185,6 +200,10 @@ jq --argjson images "$target_images" --arg prefix "$image_namespace" '
 mv -T "$state/compose.json.tmp" "$state/compose.json"
 mv -T "$state/web" "$previous/web"
 mv -T "$upgrade_dir/target-web" "$state/web"
+if [[ "${web_release_format:-1}" == 2 ]]; then
+  install -m 0644 "$upgrade_dir/target-Caddyfile" "$state/Caddyfile.tmp"
+  mv -T "$state/Caddyfile.tmp" "$state/Caddyfile"
+fi
 write_target_release
 rm -f -- "$probe/verified"
 compose config --quiet </dev/null >/dev/null

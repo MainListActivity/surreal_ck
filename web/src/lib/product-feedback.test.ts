@@ -58,6 +58,18 @@ describe("产品反馈识别", () => {
 });
 
 describe("反馈提交", () => {
+  test.each(["self-hosted", undefined] as const)("不启用供应商反馈时不读取页面、不出站：%s", async (mode) => {
+    let operations = 0;
+    const sender = createProductFeedbackSender({
+      getMode: () => mode,
+      fetch: async () => { operations++; return Response.json({}, { status: 202 }); },
+      getPage: () => { operations++; return "https://app-a.sck.test/"; },
+      getVersion: async () => { operations++; return "fixture"; },
+    });
+    await expect(sender.submit({ text: "synthetic feedback" })).rejects.toThrow("此部署未开启产品反馈");
+    expect(operations).toBe(0);
+  });
+
   test("失败重试复用键，内容或页面变化以及成功后轮换键", async () => {
     const calls: Array<{ url: string; init: RequestInit; body: Record<string, string> }> = [];
     let status = 500;
@@ -66,7 +78,7 @@ describe("反馈提交", () => {
       calls.push({ url: String(url), init: init!, body: JSON.parse(String(init?.body)) as Record<string, string> });
       return Response.json(status === 202 ? { ok: true, result: { id: "123456789" } } : { error: { message: "服务出错" } }, { status });
     };
-    const sender = createProductFeedbackSender({ fetch: fetchImpl, endpoint: "https://example.test/", product: "demo", getPage: () => page, getVersion: async () => "abcdef" });
+    const sender = createProductFeedbackSender({ getMode: () => "hosted", fetch: fetchImpl, endpoint: "https://example.test/", product: "demo", getPage: () => page, getVersion: async () => "abcdef" });
     await expect(sender.submit({ text: " 建议 ", contact: " 联系 " })).rejects.toThrow("服务出错");
     await expect(sender.submit({ text: "建议", contact: "联系" })).rejects.toThrow();
     expect(calls[0]!.body.requestKey).toBe(calls[1]!.body.requestKey);
@@ -87,6 +99,7 @@ describe("反馈提交", () => {
   test("联系方式变化会更换失败草稿的幂等键", async () => {
     const keys: string[] = [];
     const sender = createProductFeedbackSender({
+      getMode: () => "hosted",
       fetch: async (_url, init) => {
         keys.push((JSON.parse(String(init?.body)) as { requestKey: string }).requestKey);
         return Response.json({}, { status: 500 });
@@ -101,7 +114,7 @@ describe("反馈提交", () => {
 
   test("限流、非 202、无效响应和输入校验", async () => {
     let response = Response.json({}, { status: 429 });
-    const sender = createProductFeedbackSender({ fetch: async () => response, getPage: () => origin, getVersion: async () => "" });
+    const sender = createProductFeedbackSender({ getMode: () => "hosted", fetch: async () => response, getPage: () => origin, getVersion: async () => "" });
     await expect(sender.submit({ text: "x" })).rejects.toThrow("提交太频繁了，请稍后再试");
     response = Response.json({ error: { message: "具体错误" } }, { status: 400 });
     await expect(sender.submit({ text: "x" })).rejects.toThrow("具体错误");

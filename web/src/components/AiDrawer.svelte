@@ -1,6 +1,7 @@
 <svelte:options runes={true} />
 
 <script lang="ts">
+  import { hostedProviderEnabled } from "../lib/provider-links";
   import { getWebRuntimeConfig } from "../runtime-config";
   import { dashboardCatalog, dashboardDraftCopy } from "../lib/i18n/dashboard";
   import { aiCatalog, aiNoticeText, aiProgressMessage, aiReplyText, aiRuntimeMessage, aiTemplateTask } from "../lib/i18n/ai";
@@ -114,6 +115,7 @@
   let feedbackContact = $state("");
   let feedbackSending = $state(false);
   let feedbackError = $state<string | null>(null);
+  const feedbackEnabled = hostedProviderEnabled();
   const productFeedbackSender = createProductFeedbackSender();
   let jijiSleeping = $state(false);
   let jijiCompleted = $state(false);
@@ -429,6 +431,7 @@
   );
 
   function openFeedback(): void {
+    if (!feedbackEnabled) return;
     feedbackMode = true;
     composerMode = "chat";
     promptInput?.focus();
@@ -438,6 +441,10 @@
     const next = prompt;
     if (!next.trim() || feedbackSending || drawerState.sending) return;
     if (feedbackMode || (composerMode === "chat" && isExplicitProductFeedback(next))) {
+      if (!feedbackEnabled) {
+        feedbackError = $aiCatalog.language === "zh" ? "此部署未开启产品反馈。" : "Product feedback is unavailable in this deployment.";
+        return;
+      }
       feedbackSending = true;
       feedbackError = null;
       try {
@@ -453,6 +460,7 @@
       }
       return;
     }
+    feedbackError = null;
     if (readOnly || !session.canSendMessage()) return;
     const sending = session.sendMessage(next, contextSnapshot(), { composerMode });
     prompt = "";
@@ -569,7 +577,7 @@
             {#if action.disabled}<small>{copy.adminRequired}</small>{/if}
           </button>
         {/each}
-        <button type="button" disabled={feedbackSending} onclick={openFeedback}><span>{copy.feedback}</span></button>
+        {#if feedbackEnabled}<button type="button" disabled={feedbackSending} onclick={openFeedback}><span>{copy.feedback}</span></button>{/if}
       </div>
     {:else}
       <div class="quick-actions">
@@ -582,7 +590,7 @@
         <button type="button" disabled={feedbackSending} onclick={() => useExample(copy.chartExample)}>
           <Coins size={14} />{copy.chart}
         </button>
-        <button type="button" disabled={feedbackSending} onclick={openFeedback}>{copy.feedback}</button>
+        {#if feedbackEnabled}<button type="button" disabled={feedbackSending} onclick={openFeedback}>{copy.feedback}</button>{/if}
       </div>
     {/if}
 
@@ -778,7 +786,7 @@
         {#if allowance.expired > 0}{copy.expired(allowance.expired)}{/if}
         {#if allowance.available < allowance.quote.amount}
           <span class="allowance-low">{copy.lowAllowance}</span>
-          <button type="button" class="feedback-link" disabled={feedbackSending} onclick={openFeedback}>{copy.allowanceFeedback}</button>
+          {#if feedbackEnabled}<button type="button" class="feedback-link" disabled={feedbackSending} onclick={openFeedback}>{copy.allowanceFeedback}</button>{/if}
         {/if}
         {#if allowance.notices[0]}
           {@const notice = allowance.notices[0]}
@@ -853,14 +861,14 @@
         >
           {copy.searchResources}
         </button>
-        <button
+        {#if feedbackEnabled}<button
           type="button"
           class="mode-btn"
           disabled={feedbackSending}
           class:active={feedbackMode}
           aria-pressed={feedbackMode}
           onclick={() => { if (feedbackMode) feedbackMode = false; else openFeedback(); }}
-        >{copy.feedbackToggle}</button>
+        >{copy.feedbackToggle}</button>{/if}
         <button type="submit" class="primary-btn" disabled={!prompt.trim() || drawerState.sending || feedbackSending || (readOnly && !feedbackMode)}>
           <Send size={14} color="#fff" />{drawerState.sending || feedbackSending ? copy.sending : feedbackMode ? copy.sendFeedback : copy.send}
         </button>

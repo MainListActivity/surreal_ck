@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { hostedProviderLink } from "../lib/provider-links";
   import type { Snippet } from "svelte";
   import TrialNotice from "../components/quota/TrialNotice.svelte";
   import type { TrialStatus } from "../lib/quota/trial";
@@ -223,9 +224,9 @@
               {#if canManage && slug}
                 <a class="primary-btn" href={workspacePath(slug, "admin")}>{copy.upgradeWorkspace}</a>
               {/if}
-              <a class="secondary-btn" href="https://www.maplayer.top/pricing/" target="_blank" rel="noopener noreferrer">
+              {#if hostedProviderLink("pricing")}<a class="secondary-btn" href={hostedProviderLink("pricing")} target="_blank" rel="noopener noreferrer">
                 {copy.upgrade}<span class="sr-only"> ({copy.opensInNewWindow})</span>
-              </a>
+              </a>{/if}
             {:else if buy === "checkout" && slug}
               <a class="primary-btn" href={workspaceCheckoutPath(slug)}>{directCheckout === "legacy-pending" ? copy.reviewEarlierCheckout : copy.upgradeWorkspace}</a>
             {:else if buy === "contact-admin"}

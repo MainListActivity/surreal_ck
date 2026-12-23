@@ -20,7 +20,7 @@
    * 登录成员额外得到有依据的覆盖结论（full/partial/locked/unavailable）
    * 和至多一个下一步建议。页面不展示正文、摘要或裁判结论。
    */
-  let { onlogin, oncontact }: { onlogin?: () => void; oncontact: () => void } = $props();
+  let { onlogin, oncontact }: { onlogin?: () => void; oncontact?: () => void } = $props();
   const copy = $derived($contentCatalog.messages.discover);
   const language = $derived($contentCatalog.language);
 
@@ -131,7 +131,7 @@
           {#if !suggestionDismissed && (result.coverage === "partial" || result.coverage === "locked")}
             <div class="suggestion">
               <p>{copy.licensing}</p>
-              <button type="button" onclick={oncontact}>{copy.contact}</button>
+              {#if oncontact}<button type="button" onclick={oncontact}>{copy.contact}</button>{/if}
               {#if result.suggestion}<button type="button" class="ghost" onclick={dismissSuggestion}>{copy.dismiss}</button>{/if}
             </div>
           {/if}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { hostedProviderLink } from "../lib/provider-links";
   import InviteVerificationHint from "../components/InviteVerificationHint.svelte";
   import AccountActions from "../components/AccountActions.svelte";
   import CreateWorkspaceDialog from "../components/CreateWorkspaceDialog.svelte";
@@ -43,10 +44,12 @@
     <InviteVerificationHint language={$workspaceCatalog.language} />
     {#if canCreate}
       <!-- 2A：canCreate 是部署级开关，不代表逐用户试用资格；给自助注册用户明确出口 -->
+      {#if hostedProviderLink($workspaceCatalog.language === "zh" ? "trial" : "earlyAccess")}
       <p class="exit-hint">
         {copy.trialExitHint}
-        <a href={$workspaceCatalog.language === "zh" ? "https://www.maplayer.top/zh/trial/" : "https://www.maplayer.top/early-access/"} target="_blank" rel="noreferrer">{copy.trialExitLinkLabel}</a>
+        <a href={hostedProviderLink($workspaceCatalog.language === "zh" ? "trial" : "earlyAccess")} target="_blank" rel="noreferrer">{copy.trialExitLinkLabel}</a>
       </p>
+      {/if}
       <p class="exit-hint">{copy.inviteHint}</p>
     {:else}
       <p class="exit-hint">{copy.inviteHint}</p>

@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { generateKeyPairSync, sign } from "node:crypto";
+import { WEB_RUNTIME_CONFIG_PLACEHOLDER } from "@surreal-ck/shared/web-runtime-config";
+import { sha256 } from "./bundle";
 import { join } from "node:path";
 import type { PullAgentCheck } from "@surreal-ck/shared/delivery-pull-agent";
 import { pullUpgradeInputs, utcSecond } from "../acceptance/pull-upgrade-inputs";
@@ -117,4 +120,57 @@ test("下载断网后重领租约，回执遇到断网时复用已落盘回执",
   expect(report).toMatchObject({ status: "rolled_back", reason: "health_failed" });
   expect(runs).toBe(1);
   expect(finishes).toBe(2);
+}));
+
+
+test("签名 v2 拉取须核归档后才传入主机私有渲染参数", () => fixture(async root => {
+  const neutral = join(root, "neutral");
+  await mkdir(join(neutral, "auth"), { recursive: true });
+  const link = '<a data-sck-provider-link="status" href="https://status.maplayer.top/">Status</a>';
+  await Promise.all([
+    writeFile(join(neutral, "index.html"), WEB_RUNTIME_CONFIG_PLACEHOLDER + link),
+    writeFile(join(neutral, "claims-start.html"), WEB_RUNTIME_CONFIG_PLACEHOLDER + link),
+    writeFile(join(neutral, "auth", "embed.html"), WEB_RUNTIME_CONFIG_PLACEHOLDER),
+  ]);
+  const archive = join(root, "neutral-web.tar.gz");
+  expect(Bun.spawnSync(["tar", "-C", neutral, "-czf", archive, "."]).success).toBeTrue();
+  const web = await readFile(archive);
+  const input = await pullUpgradeInputs(root, { web });
+  const payload = Buffer.from(JSON.stringify({ ...input.target.release, version: 2 }));
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const envelope = JSON.stringify({ payload: payload.toString("base64url"), signature: sign(null, payload, privateKey).toString("base64url") });
+  const manifest = sha256(envelope);
+  const lease = { ...input.lease, offer: { ...input.lease.offer, manifest } };
+  const ownFetch = (tampered: boolean): typeof input.fetch => async (url, init) => {
+    expect(init.redirect).toBe("error");
+    const prefix = input.source + manifest.slice(7) + "/";
+    if (url.href === prefix + "release.json") return new Response(envelope);
+    if (url.href === prefix + "web.tar.gz") return new Response(tampered ? "different payload" : new Uint8Array(web));
+    throw new Error("unexpected local fixture URL");
+  };
+  let runs = 0;
+  const run = (tampered: boolean) => applyPulledUpgrade({ ...input, publicKey: publicKey.export({ type: "spki", format: "pem" }).toString(),
+    baselineSequence: 2, control: { claim: async () => lease, renew: async () => true, finish: async () => true },
+    fetch: ownFetch(tampered), backupDestination: "fixture:backup", tls: "internal",
+    runStack: async script => {
+      runs++;
+      expect(script).toContain("web_release_format='2'");
+      expect(script).toContain(`web_digest='${sha256(web)}'`);
+      const bag = Buffer.from(/web_runtime_block='([^']+)'/u.exec(script)?.[1] ?? "", "base64").toString();
+      expect(bag).toContain('"mode":"self-hosted"');
+      expect(bag).toContain(`"surrealUrl":"wss://${input.target.release.appDomain}/rpc"`);
+      expect(bag).not.toContain("maplayer.top");
+      return { status: "rolled_back", reason: "health_failed" };
+    },
+  });
+  const refused = await run(true);
+  expect(refused).toMatchObject({ status: "refused", reason: "image_mismatch" });
+  expect(runs).toBe(0);
+  // A completed refusal is immutable; a fresh offer is needed to retry.
+  const oldId = lease.offer.id;
+  lease.offer.id = crypto.randomUUID();
+  expect(lease.offer.id).not.toBe(oldId);
+  expect(await run(false)).toMatchObject({ status: "rolled_back", reason: "health_failed" });
+  expect(runs).toBe(1);
+  expect(sha256(await readFile(archive))).toBe(sha256(web));
 }));

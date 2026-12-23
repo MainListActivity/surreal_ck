@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { hostedProviderEnabled } from "../lib/provider-links";
   import JijiAssistant, { type JijiState } from "./JijiAssistant.svelte";
   import { createProductFeedbackSender } from "../lib/product-feedback";
   import { trackKeyboardViewport } from "../lib/keyboard-viewport";
@@ -14,6 +15,7 @@
   } = $props();
   type Message = { id: string; role: "user" | "assistant"; text: string };
   const copy = $derived($catalog.messages.support);
+  const feedbackEnabled = hostedProviderEnabled();
   const sender = createProductFeedbackSender();
   let text = $state("");
   let contact = $state("");
@@ -23,7 +25,7 @@
   let messages = $state<Message[]>([]);
 
   async function send(): Promise<void> {
-    if (sending) return;
+    if (!feedbackEnabled || sending) return;
     const content = text.trim();
     sending = true;
     error = null;
@@ -51,7 +53,7 @@
   }
 </script>
 
-{#if open}
+{#if feedbackEnabled && open}
   <div class="support-dialog" use:trackKeyboardViewport role="dialog" aria-label={copy.name} tabindex="-1">
     <header>
       <div aria-hidden="true"><JijiAssistant state={widgetJijiState} size={36} /></div>
@@ -76,7 +78,7 @@
       </form>
     </div>
   </div>
-{:else}
+{:else if feedbackEnabled}
   <button type="button" class="launcher" class:mobile-footer={mobileFooter} aria-label={copy.name} onclick={() => (open = true)}>
     <JijiAssistant state={widgetJijiState} size={32} /><span>{copy.name}</span>
   </button>

@@ -10,7 +10,7 @@
     "typecheck": "pnpm run build:upstream-types && tsc --noEmit -p tsconfig.json && svelte-check --tsconfig ./tsconfig.json",
     "test": "bun test ./src",
     "test:claims-portal-browser": "playwright test --config e2e/claims-portal.playwright.config.ts",
-    "test:office-runtime-browser": "playwright test --config e2e/office-runtime.playwright.config.ts",
+    "test:office-runtime-browser": "playwright test --config e2e/office-runtime.playwright.config.ts && playwright test --config e2e/self-host-web-runtime.playwright.config.ts",
     "test:shadcn-interaction-browser": "playwright test --config e2e/shadcn-interaction.playwright.config.ts && playwright test --config e2e/mobile.playwright.config.ts",
     "test:silent-renew-browser": "bun build ./src/lib/silent-renew.ts --outdir /tmp/sr-build --target browser && playwright test --config e2e/silent-renew.playwright.config.ts",
     "test:silent-renew-real-idp-browser": "bun build ./src/lib/silent-renew.ts --outdir /tmp/sr-build --target browser && playwright test --config e2e/silent-renew-real-idp.playwright.config.ts",

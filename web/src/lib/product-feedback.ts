@@ -1,3 +1,6 @@
+import { getWebRuntimeConfig } from "../runtime-config";
+import type { WebRuntimeConfig } from "@surreal-ck/shared/web-runtime-config";
+
 export const DEFAULT_FEEDBACK_ENDPOINT = "https://company.maplayer.top";
 export const DEFAULT_FEEDBACK_PRODUCT = "surreal_ck";
 
@@ -90,11 +93,13 @@ type FeedbackSenderOptions = {
   product?: string;
   getPage?: () => string;
   getVersion?: () => Promise<string>;
+  getMode?: () => WebRuntimeConfig["mode"] | undefined;
 };
 
 type FeedbackInput = { text: string; contact?: string };
 
 export function createProductFeedbackSender(options: FeedbackSenderOptions = {}) {
+  const getMode = options.getMode ?? (() => getWebRuntimeConfig()?.mode);
   const fetchImpl = options.fetch ?? fetch;
   const endpoint = (options.endpoint ?? DEFAULT_FEEDBACK_ENDPOINT).replace(/\/+$/u, "");
   const product = options.product ?? DEFAULT_FEEDBACK_PRODUCT;
@@ -104,6 +109,7 @@ export function createProductFeedbackSender(options: FeedbackSenderOptions = {})
 
   return {
     async submit(input: FeedbackInput): Promise<{ id: string }> {
+      if (getMode() !== "hosted") throw new Error("此部署未开启产品反馈");
       const text = input.text.trim();
       const contact = (input.contact ?? "").trim();
       if (!text || text.length > 6000) throw new Error("请输入 1 到 6000 字的反馈内容");

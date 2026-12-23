@@ -55,8 +55,11 @@ if [[ ! -e "$state/installed" ]]; then
     stage=$(mktemp -d "$state/web.XXXXXX")
     trap 'rm -rf -- "$stage"' EXIT
     unpack_web "$stage"
+    prepare_web_documents "$stage"
     mv -T "$stage" "$state/web"
     trap - EXIT
+  else
+    prepare_web_documents "$state/web" verify
   fi
   install -d -m 0700 "$state/rocksdb" "$state/evidence" "$state/caddy-data" "$state/config"
   make_secret db-password

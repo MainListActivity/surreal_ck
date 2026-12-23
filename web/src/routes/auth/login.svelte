@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { hostedProviderLink } from "../../lib/provider-links";
   import { onMount } from "svelte";
   import Logo from "../../components/Logo.svelte";
   import WorkspaceLanguagePicker from "../../components/WorkspaceLanguagePicker.svelte";
@@ -153,7 +154,7 @@
         <h1>{copy.loginFailed}</h1>
         <p class="message">{signInErrorText(error, language, copy, temporarilyUnavailable)}</p>
         <button type="button" onclick={() => void startLogin()}>{copy.retry}</button>
-        <p class="message"><a href="https://status.maplayer.top/" target="_blank" rel="noopener noreferrer">{copy.loginServiceStatus}</a></p>
+        {#if hostedProviderLink("status")}{@const href = hostedProviderLink("status")}<p class="message"><a {href} target="_blank" rel="noopener noreferrer">{copy.loginServiceStatus}</a></p>{/if}
         {#if switchingAccount}{@render privateWindowLogin()}{/if}
       {:else if signedOut}
         <h1>{copy.signedOut}</h1>
@@ -170,7 +171,7 @@
           <!-- A pending SDK operation holds inFlight. Reload only this GET document;
                the per-tab redirect breaker survives, and the callback is never replayed. -->
           <button type="button" onclick={() => window.location.reload()}>{copy.retry}</button>
-          <p class="message"><a href="https://status.maplayer.top/" target="_blank" rel="noopener noreferrer">{copy.loginServiceStatus}</a></p>
+          {#if hostedProviderLink("status")}{@const href = hostedProviderLink("status")}<p class="message"><a {href} target="_blank" rel="noopener noreferrer">{copy.loginServiceStatus}</a></p>{/if}
         {/if}
       {/if}
     </section>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { hostedProviderLink } from "../lib/provider-links";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import { api, authFetch } from "../lib/api";
   import { trialStorage, trialJobId } from "../lib/trial-resume";
@@ -325,14 +326,16 @@
           {jobId || submitting || pendingEnter ? copy.close : copy.cancel}
         </button>
         {#if ineligible}
+        {#if hostedProviderLink(language === "zh" ? "trial" : "earlyAccess")}
         <a
           class="confirm exit-action"
-          href={language === "zh" ? "https://www.maplayer.top/zh/trial/" : "https://www.maplayer.top/early-access/"}
+          href={hostedProviderLink(language === "zh" ? "trial" : "earlyAccess")}
           target="_blank"
           rel="noreferrer"
         >
           {copy.trialExitLinkLabel}
         </a>
+        {/if}
         {:else}
         <button type="submit" class="confirm" disabled={!canSubmit}>
           {submitting ? copy.starting : jobId ? copy.provisioning.resume : copy.start}
