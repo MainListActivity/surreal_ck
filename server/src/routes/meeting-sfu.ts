@@ -72,6 +72,7 @@ type Config = Pick<ServerEnv, "MEETING_SFU_PRIVATE_URL" | "MEETING_SFU_SIGNAL_UR
   | "MEETING_SFU_STATE_DIR" | "MEETING_EVIDENCE_DIR">;
 type Options = {
   assertWorkspaceWritable?: AssertWorkspaceWritable;
+  existingRosterCredential?: (actor: SfuActor, room: string) => Promise<"host" | "cohost" | undefined>;
   config?: Config;
   workspaceScope: Pick<WorkspaceScopeModule, "resolveCollaborationScope" | "hasCurrentAdminScope">;
   requireUser?: () => MiddlewareHandler<AppBindings>;
@@ -187,7 +188,7 @@ const signalParams = [
 
 export function createMeetingSfuRoutes({
   config = env, workspaceScope, requireUser = requireOidc, checkTokenActivity = introspectOidcAccessToken,
-  service, transcriptionQuota, assertWorkspaceWritable,
+  service, transcriptionQuota, assertWorkspaceWritable, existingRosterCredential,
 }: Options) {
   const resolved = resolveConfig(config);
   const sfu = service ?? createPrivateMeetingSfu(config);
@@ -217,6 +218,7 @@ export function createMeetingSfuRoutes({
   }
 
   const actors = new WeakMap<Request, SfuActor>();
+  const retainedRosterCredentials = new WeakSet<Request>();
   const streamLeases = new WeakMap<Request, TranscriptStreamLease>();
   const transcriptTicket: MiddlewareHandler<AppBindings> = async (c, next) => {
     c.header("Cache-Control", "no-store");
@@ -240,15 +242,22 @@ export function createMeetingSfuRoutes({
       throw new HttpError(403, "workspace-forbidden", "无法访问当前工作区");
     }
     if (!(await checkTokenActivity(user.rawToken))) throw new HttpError(401, "oidc-revoked", "登录会话已失效");
-    if (c.req.method !== "GET" && !c.req.path.endsWith("/ticket")) {
-      const ending = c.req.method === "DELETE" && /\/rooms\/[^/]+$/u.test(c.req.path);
-      await assertWorkspaceWritable?.(db, ending ? "ongoing-meeting" : undefined);
-    }
     const workspaceAdmin = ac === "admin" && await workspaceScope.hasCurrentAdminScope({ subject: user.subject, dbName: db });
-    actors.set(c.req.raw, {
+    const actor = {
       workspace: db, subject: user.subject, expiresAt, workspaceAdmin,
       name: typeof name === "string" && name.trim() ? name.trim().slice(0, 96) : UNNAMED_PARTICIPANT,
-    });
+    };
+    if (c.req.method !== "GET" && !c.req.path.endsWith("/ticket")) {
+      const ending = c.req.method === "DELETE" && /\/rooms\/[^/]+$/u.test(c.req.path);
+      try { await assertWorkspaceWritable?.(db, ending ? "ongoing-meeting" : undefined); }
+      catch (error) {
+        if (!(error instanceof HttpError) || error.code !== "workspace-read-only" || !existingRosterCredential
+          || c.req.method !== "POST" || !new RegExp(`^${apiPath}/rooms/[0-9a-f-]{36}/credentials$`, "u").test(c.req.path)
+          || !await existingRosterCredential(actor, requireRoomId(c.req.param("roomId") ?? ""))) throw error;
+        retainedRosterCredentials.add(c.req.raw);
+      }
+    }
+    actors.set(c.req.raw, actor);
   };
   const authenticate: MiddlewareHandler<AppBindings> = async (c, next) => {
     await verifyActor(c);
@@ -543,7 +552,9 @@ export function createMeetingSfuRoutes({
     .post(`${apiPath}/rooms/:roomId/credentials`, requireUser(), bodyLimit({ maxSize: 256 }), authenticate, async (c) => {
       const actor = actors.get(c.req.raw)!;
       const consent = z.object({ consent: z.literal(true) }).safeParse(await c.req.json().catch(() => null)).success;
-      return c.json(await requireSfu().credentials(actor, requireRoomId(c.req.param("roomId")), consent));
+      const room = requireRoomId(c.req.param("roomId"));
+      return c.json(await requireSfu().credentials(actor, room, consent,
+        retainedRosterCredentials.has(c.req.raw) ? () => existingRosterCredential!(actor, room) : undefined));
     })
     .post(`${apiPath}/rooms/:roomId/participants/:identity/stop-publishing`, requireUser(), authenticate, async (c) => {
       await requireSfu().stopPublishing(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")), c.req.param("identity"));

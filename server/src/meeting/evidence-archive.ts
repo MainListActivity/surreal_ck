@@ -23,6 +23,7 @@ const conflict = () => new HttpError(409, "meeting-evidence-conflict", "会议�
 const digest = (value: string) => evidenceHash(Buffer.from(value)).toString("hex");
 const scoped = (workspace: string, meeting: string) => ({ workspace, meeting: digest(meeting) });
 const projectionId = (meeting: string) => new RecordId("meeting_evidence_archive", digest(meeting));
+export type EvidenceProjectionInput = { meeting: string; root_sha256: Uint8Array; sealed_at: DateTime; retain_until: DateTime };
 type Projection = { meeting: string; root_sha256: Uint8Array | ArrayBuffer; sealed_at: DateTime; retain_until: DateTime };
 
 export class MeetingEvidenceArchive {
@@ -60,23 +61,23 @@ export class MeetingEvidenceArchive {
     return new EvidenceJobs(this.vault, finalize, abandonReason);
   }
 
-  async seal(workspace: string, meeting: string, at: string, metadata: EvidenceJson, artifacts: ReadonlyMap<string, EvidenceArtifact>) {
+  async seal(workspace: string, meeting: string, at: string, metadata: EvidenceJson, artifacts: ReadonlyMap<string, EvidenceArtifact>, project?: (projection: EvidenceProjectionInput) => Promise<void>) {
     return this.withWriter(workspace, meeting, async () => {
       const scope = scoped(workspace, meeting);
       if (await this.vault.read(scope, deletion)) throw deleted();
-      if (await this.hasRoot(workspace, meeting)) return this.publishExisting(workspace, meeting);
+      if (await this.hasRoot(workspace, meeting)) return this.publishExisting(workspace, meeting, project);
       const retainUntil = new Date(Date.parse(at) + this.retentionDays * day).toISOString();
       await this.ledger.seal(scope, at, { meeting, sealedAt: at, retainUntil, meetingMetadata: metadata }, artifacts);
-      return this.publishExisting(workspace, meeting);
+      return this.publishExisting(workspace, meeting, project);
     });
   }
 
-  async publish(workspace: string, meeting: string) {
+  async publish(workspace: string, meeting: string, project?: (projection: EvidenceProjectionInput) => Promise<void>) {
     if (await this.vault.read(scoped(workspace, meeting), deletion)) return;
-    await this.publishExisting(workspace, meeting);
+    await this.publishExisting(workspace, meeting, project);
   }
 
-  private async publishExisting(workspace: string, meeting: string) {
+  private async publishExisting(workspace: string, meeting: string, project?: (projection: EvidenceProjectionInput) => Promise<void>) {
     const scope = scoped(workspace, meeting);
     const root = await this.vault.read(scope, "root.sha256");
     if (!root) throw conflict();
@@ -87,10 +88,10 @@ export class MeetingEvidenceArchive {
     const previous = await this.projection(db, meeting);
     if (!previous) {
       try {
-        await db.query("CREATE $id CONTENT $projection;", { id, projection: {
-          meeting, root_sha256: new Uint8Array(root), sealed_at: new DateTime(new Date(at)),
-          retain_until: new DateTime(new Date(retainUntil)),
-        } });
+        const projection = { meeting, root_sha256: new Uint8Array(root), sealed_at: new DateTime(new Date(at)),
+          retain_until: new DateTime(new Date(retainUntil)) };
+        if (project) await project(projection);
+        else await db.query("CREATE $id CONTENT $projection;", { id, projection });
       } catch (error) {
         if (!(error instanceof SurrealError) || !await this.projection(db, meeting)) throw error;
       }

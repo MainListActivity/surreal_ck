@@ -418,32 +418,16 @@
     });
   }
 
-  /** 供主持人点击「结束全体会议」后自动触发归档同步。失败不阻塞闭会，清晰提示并允许点击重试。 */
-  export async function syncArchiveAfterClose(): Promise<void> {
-    if (!archiveReady) {
-      await loadConfig();
-    }
-    if (disposed) return;
-    if (!saved || dirty) {
-      archiveNeedsBindPrompt = true;
-      archiveNotice = "";
+  /** 收尾完成由服务端确认。这里只刷新归档配置，不发起第二次写入。 */
+  export async function refreshArchiveAfterSettlement(): Promise<void> {
+    await loadConfig();
+    if (!disposed && saved && !dirty) {
       archiveError = "";
-      return;
-    }
-    archiveBusy = true;
-    archiveError = archiveNotice = "";
-    archiveCanRetry = false;
-    try {
-      await performArchiveWrite();
-    } catch (cause) {
-      if (!disposed) {
-        archiveCanRetry = true;
-        archiveError = copy.autoArchiveFailed(errorText(cause, copy.retryArchiveHint));
-      }
-    } finally {
-      archiveBusy = false;
+      archiveCanRetry = false;
+      archiveNotice = "";
     }
   }
+
 
   function exportArchive(kind: ArchiveKind, format: "csv" | "pdf") {
     if (!saved || dirty || archiveBusy) return;

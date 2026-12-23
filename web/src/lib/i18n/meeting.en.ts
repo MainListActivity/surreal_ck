@@ -669,6 +669,7 @@ export const meetingEn: MeetingMessages = {
     createdMeetings: "Created meetings",
     open: "Open",
     ended: "Ended",
+    sealing: "Sealing meeting",
     pickMeeting: "Select a meeting to manage passes, admission, and voting.",
     mode: "Mode:",
     joinHost: "Open host console",

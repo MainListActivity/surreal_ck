@@ -143,6 +143,7 @@ export async function archiveMeeting(
   cutoff: number,
   quota: NativeQuotaInfo,
   checkValuesBySubject?: ReadonlyMap<string, unknown>,
+  settlementWrite?: (body: Record<string, unknown>) => Promise<void>,
 ) {
   const meetingId = String(meeting.id);
   const events = rows<TimelineEvent>(await db.query(
@@ -311,22 +312,19 @@ export async function archiveMeeting(
     }
   }
 
+  const body = {
+    ...binding, mode: "write", entries: [...attendance, ...votes],
+    ...(targets.ballot ? { ballots: ballotEntries } : {}), subjects,
+  };
   try {
-    await db.query(`
+    if (settlementWrite) await settlementWrite(body);
+    else await db.query(`
       BEGIN TRANSACTION;
       LET $archive = api::invoke('${rosterArchiveApi}', { method: 'post', body: $body });
       IF $archive.status = 409 { THROW "archive-binding-changed"; };
       IF $archive.status != 200 { THROW "archive-write-failed"; };
       COMMIT TRANSACTION;
-    `, {
-      body: {
-        ...binding,
-        mode: "write",
-        entries: [...attendance, ...votes],
-        ...(targets.ballot ? { ballots: ballotEntries } : {}),
-        subjects,
-      },
-    });
+    `, { body });
   } catch (error) {
     if (extractNativeQuotaError(error)?.code === "quota_exceeded" || (error instanceof Error && error.message.includes("quota-records-exceeded"))) {
       throw quotaError();

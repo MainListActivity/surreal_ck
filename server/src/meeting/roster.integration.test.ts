@@ -60,7 +60,7 @@ type ForkFixture = {
   gateway: RosterMeetingGateway;
   rootSession: (database: string) => Promise<SurrealSession>;
   login: () => Promise<void>;
-  adminToken: () => Promise<string>;
+  adminToken: (subject?: string, access?: "admin" | "participant") => Promise<string>;
   verifyToken: (token: string) => ReturnType<typeof jwtVerify>;
 };
 
@@ -104,9 +104,9 @@ async function withFork(run: (fixture: ForkFixture) => Promise<void>, seedBefore
   const member = new Surreal();
   const owner = new Surreal();
   const url = `ws://127.0.0.1:${port}/rpc`;
-  const adminToken = () => new SignJWT({
-    ns: "main", db: database, ac: "admin", RL: ["Owner"], email: "admin@example.test",
-  }).setSubject("fixture-admin").setIssuer(issuer).setExpirationTime("120s").setIssuedAt()
+  const adminToken = (subject = "fixture-admin", access: "admin" | "participant" = "admin") => new SignJWT({
+    ns: "main", db: database, ac: access, RL: [access === "admin" ? "Owner" : "Editor"], email: "admin@example.test",
+  }).setSubject(subject).setIssuer(issuer).setExpirationTime("120s").setIssuedAt()
     .setProtectedHeader({ alg: "ES256", kid: "fixture" }).sign(keys.privateKey);
   const sessions = new Map<string, Promise<SurrealSession>>();
   const openRootSession = async (database: string) => {
@@ -2455,3 +2455,305 @@ test.skipIf(!binary)("真实 fork：三表归档、重整分组判定、决议�
         { key: "is_final", field_type: "checkbox" }
       ];
 `).collect()), 30_000);
+
+// The production fork is pinned by withFork. All identities/rows, media and
+// recordings below are isolated fixtures; no provider or company endpoint.
+test.skipIf(!binary).each(["paid", "trial", "refund", "chargeback", "automatic", "start-failure", "restored", "legacy-closed"] as const)(
+  "真实 fork：名册会议可信开始、期限和持久收尾（%s）", (mode) => withFork(async ({ root, rootSession, owner, member, gateway, login, url, adminToken, verifyToken }) => {
+    const { RosterSettlementStore } = await import("./roster-settlement");
+    const system = await rootSession("_system");
+    for (const file of ["065-hosted-commercial-product-plans.surql", "105-roster-meeting-settlement.surql"]) {
+      await system.query(await readFile(new URL(`../../../shared/sql/system/${file}`, import.meta.url), "utf8")).collect();
+    }
+    await system.query(`CREATE billing_account:settlement SET account_key='settlement-fixture', name='Fixture', kind='team', status='active';
+      CREATE quota_subscription:settlement SET billing_account=billing_account:settlement, source=$source, status=$status,
+        revision=1, correlation_id='fixture', trial_start=$trialStart, trial_end=$trialEnd;
+      CREATE quota_subscription_item:settlement SET workspace=workspace:fixture, subscription=quota_subscription:settlement,
+        status='active', plan_revision=quota_plan_revision:max_v4, product_plan_revision=$plan,
+        effective_from=time::now()-3d, effective_until=time::now()+1h, revision=1, correlation_id='fixture';`, {
+      source: mode === "trial" ? "manual" : "contract", status: mode === "trial" ? "trialing" : "active",
+      trialStart: mode === "trial" ? new DateTime(new Date(Date.now()-3*86400000)) : undefined,
+      trialEnd: mode === "trial" ? new DateTime(new Date(Date.now()+3600000)) : undefined,
+      plan: mode === "trial" ? undefined : new RecordId("product_plan_revision", "hosted_team_v1"),
+    }).collect();
+    const project = () => system.query(`BEGIN; ${workspaceWriteStateProjectionSql("workspace:fixture")} COMMIT;`).collect();
+    await project();
+    await login();
+    const store = new RosterSettlementStore(async (sql, vars) => {
+      const session = await root.forkSession();
+      try { await session.use({ namespace: "main", database: "_system" }); return await session.query(sql, vars).collect(); }
+      finally { await session.closeSession(); }
+    });
+    const objects = new Map<string, Uint8Array>();
+    const vault = new EvidenceVault({
+      async read(key) { return objects.get(key) ?? null; },
+      async create(key, bytes) { if (objects.has(key)) return false; objects.set(key, bytes); return true; },
+      async list(prefix) { return [...objects.keys()].filter(key => key.startsWith(prefix + "/")).map(key => key.slice(prefix.length + 1)); },
+    }, deriveEvidenceWorkspaceKey(crypto.getRandomValues(new Uint8Array(32))));
+    const query = gateway.session.bind(gateway);
+    const evidence = new MeetingEvidenceArchive(vault, "fixture", 60, query);
+    const media = new PrivateMeetingSfu({ privateUrl: "http://127.0.0.1:9", signalUrl: "https://meeting.test", key: "fixture", secret: crypto.randomUUID(), maxSeats: 10 }, {
+      createRoom: async ({ name }) => new Room({ name }), listRooms: async () => [], deleteRoom: async () => {},
+      removeParticipant: async () => {}, updateParticipant: async () => new ParticipantInfo(),
+    }, Date.now, async () => {});
+    let permitFinalize!: () => void;
+    const readyToFinalize = new Promise<void>(resolve => { permitFinalize = resolve; });
+    let service: RosterMeetingService;
+    let workerFailedOnce = false;
+    const makeJobs = () => evidence.finalization(async job => {
+      await readyToFinalize;
+      if (!workerFailedOnce) { workerFailedOnce = true; throw Error("fixture interrupted worker before finalization"); }
+      await service.finalizeEvidence(job);
+    });
+    let jobs = makeJobs();
+    const alerts: unknown[] = [];
+    let recordingFailure = false;
+    const writable = async () => {
+      if (await isWorkspaceReadOnly(database, system)) throw new (await import("../http-error")).HttpError(409, "workspace-read-only", "Read only");
+    };
+    const createService = (legacy = false) => new RosterMeetingService({ getPepper: () => pepper, getSession: query,
+      resolveWorkspace: async () => ({ dbName: database }), media, evidence, evidenceJobs: jobs,
+      recording: { async ready() {}, async collect() {
+        if (mode === "paid" && !recordingFailure) { recordingFailure = true; throw new Error("fixture recording temporarily unavailable"); }
+        return { files: new Map([["sample.mp4", Buffer.from("Synthetic recording")]]), skipped: [] };
+      } },
+      settlement: legacy ? undefined : store, assertWorkspaceWritable: writable, readQuota: db => new SurrealNativeQuotaClient(root).info(db),
+      companyAlert: async alert => { alerts.push(alert); }, requireEvidence: true });
+    service = createService(mode === "legacy-closed");
+    const makeApp = (roster: RosterMeetingService) => new Hono().onError(handleError).route("/", createMeetingRosterRoutes({ service: roster,
+      evidence, origin, assertWorkspaceWritable: writable,
+      workspaceScope: createWorkspaceScopeModule({ getDbSession: rootSession, namespace: "main" }),
+      openCallerSession: (token, options) => createCallerSession(token, { ...options, surrealUrl: url }),
+      requireUser: () => async (c, next) => { const rawToken = (c.req.header("authorization") ?? "").slice(7);
+        const { payload } = await verifyToken(rawToken); c.set("user", { subject: payload.sub!, raw: payload, rawToken }); await next(); },
+    }));
+    const app = makeApp(service).route("/", createMeetingSfuRoutes({ service: media,
+      config: { NODE_ENV: "test", MEETING_SFU_PRIVATE_URL: "http://127.0.0.1:9", MEETING_SFU_SIGNAL_URL: "https://meeting.test", MEETING_SFU_KEY: "fixture", MEETING_SFU_SECRET: "synthetic", MEETING_SFU_MAX_SEATS: 10 },
+      assertWorkspaceWritable: writable, existingRosterCredential: (actor, room) => service.existingHostCredential(actor, room),
+      workspaceScope: createWorkspaceScopeModule({ getDbSession: rootSession, namespace: "main" }), checkTokenActivity: async () => true,
+      requireUser: () => async (c, next) => { const rawToken = (c.req.header("authorization") ?? "").slice(7);
+        const { payload } = await verifyToken(rawToken); c.set("user", { subject: payload.sub!, raw: payload, rawToken }); await next(); },
+    }));
+    const authHeaders = { authorization: `Bearer ${await adminToken()}`, "content-type": "application/json" };
+    const request = (path: string, method = "POST", body?: unknown) => app.request(path, { method, headers: authHeaders,
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const input = { title: "Fixture meeting", scheduled_at: new Date().toISOString(), sheet_id: "sheet:roster", display_field: "name", admission: "direct" };
+    try {
+      const created = await request(admin, "POST", input);
+      expect(created.status).toBe(201);
+      const meeting = (await created.json() as { id: string }).id;
+      const path = `${admin}/${encodeURIComponent(meeting)}`;
+      // Fixture-only setup of legitimate prebound archive targets.
+      await root.query(`UPDATE type::record($meeting) SET attendance_sheet=sheet:attendance, vote_sheet=sheet:votes;`, { meeting }).collect();
+      if (mode === "start-failure") {
+        const fault = spyOn(store, "confirmStart").mockRejectedValueOnce(new Error("fixture control-plane start receipt failed"));
+        const failed = await request(path + "/start");
+        fault.mockRestore();
+        expect(failed.status).toBe(503);
+        expect(await failed.json()).toMatchObject({ error: { code: "meeting-settlement-unavailable" } });
+        const receipt = await store.lookup(database, meeting);
+        expect(receipt?.started_at).toBeUndefined();
+        expect(receipt?.start_token).toBeUndefined();
+        const [state] = await root.query<[ { room_id: string } ]>("SELECT room_id FROM ONLY type::record($meeting);", { meeting }).collect();
+        expect(media.hasRosterRoom(database, state.room_id)).toBeFalse();
+        expect(alerts).toHaveLength(1);
+        return;
+      }
+      const started = await request(path + "/start");
+      expect(started.status).toBe(201);
+      const room = (await started.json() as { id: string }).id;
+      const proof = await store.lookup(database, meeting);
+      if (mode === "legacy-closed") {
+        expect(proof).toBeUndefined();
+        expect((await request(path + "/end")).status).toBe(204);
+        permitFinalize(); await jobs.resume(); await jobs.resume();
+        const original = await evidence.status(database, meeting);
+        service = createService();
+        const updated = makeApp(service);
+        const closeAgain = () => updated.request(path + "/end", { method: "POST", headers: authHeaders });
+        expect((await closeAgain()).status).toBe(204);
+        expect(await store.lookup(database, meeting)).toBeUndefined();
+        // A historical missing business projection must not claim complete or
+        // produce another recording; the existing seal stays unchanged.
+        await root.query("UPDATE type::record($meeting) SET archived_at=NONE;", { meeting }).collect();
+        expect((await closeAgain()).status).toBe(202);
+        const repair = await store.lookup(database, meeting);
+        expect(repair?.closed_at).toBeDefined();
+        expect(await jobs.isFinished({ kind: "roster", workspace: database, meeting })).toBeTrue();
+        expect((await store.due()).some(row => row.meeting === meeting)).toBeTrue();
+        await service.scanSettlement();
+        const repaired = await store.lookup(database, meeting);
+        expect(repaired?.completed_at).toBeDefined();
+        expect(repaired?.archived_at).toBeDefined();
+        expect((await closeAgain()).status).toBe(204);
+        expect((await evidence.status(database, meeting)).root).toBe(original.root);
+        expect((await evidence.events(database, meeting)).filter(event => event.kind === "recording-ended")).toHaveLength(1);
+        return;
+      }
+      expect(proof?.started_at).toBeDefined();
+      expect(proof?.room).toBe(room);
+      const hostActor = { workspace: database, subject: "fixture-admin", name: "Fixture host", expiresAt: Date.now()+60_000, workspaceAdmin: true };
+      if (mode === "paid" || mode === "automatic") {
+        await system.query("CREATE user_workspace_index:coadmin SET subject='fixture-coadmin',db_name=$db,workspace=workspace:fixture,role='admin';", { db: database }).collect();
+        await root.query("CREATE user:coadmin SET email='coadmin@example.test',subject='fixture-coadmin',kind='human',is_admin=true;").collect();
+        expect(await createWorkspaceScopeModule({ getDbSession: rootSession, namespace: "main" }).hasCurrentAdminScope({ subject: "fixture-coadmin", dbName: database })).toBeTrue();
+        const hostToken = await media.credentials(hostActor, room, true);
+        const hostIdentity = decodeJwt(hostToken.token).sub!;
+        await media.observeRecording(WebhookEvent.fromJson({ event: "participant_joined", room: { name: `ck-meeting-${room}` },
+          participant: { identity: hostIdentity, sid: "fixture-host" }, createdAt: String(Math.floor(Date.now()/1000)) }));
+        const events = await evidence.events(database, meeting);
+        expect(events).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "participant_joined", payload: expect.objectContaining({ subject: "fixture-admin", role: "host", room }) })]));
+        const lease = await media.authorizeSignal(hostToken.token);
+        expect(typeof lease).toBe("object");
+        const detach = media.attachSignal(lease as import("./sfu").SignalLease, () => {});
+        expect(detach).toBeDefined(); detach?.();
+        if (mode === "paid") {
+          await system.query("CREATE user_workspace_index:collab SET subject='fixture-collab',db_name=$db,workspace=workspace:fixture,role='participant';", { db: database }).collect();
+          await root.query("CREATE user:collab SET email='collab@example.test',subject='fixture-collab',kind='human',is_admin=false;").collect();
+          await media.invite(hostActor, room, "fixture-collab", "cohost");
+          const cohost = await media.credentials({ ...hostActor, workspaceAdmin: false, subject: "fixture-collab" }, room, true);
+          await media.observeRecording(WebhookEvent.fromJson({ event: "participant_joined", room: { name: `ck-meeting-${room}` },
+            participant: { identity: decodeJwt(cohost.token).sub!, sid: "fixture-collab" }, createdAt: String(Math.floor(Date.now()/1000)) }));
+          const cohostLease = await media.authorizeSignal(cohost.token);
+          expect(typeof cohostLease).toBe("object");
+          media.attachSignal(cohostLease as import("./sfu").SignalLease, () => {})?.();
+        }
+      }
+      let activeCookie: { raw: string; meetingId: string } | undefined;
+      let unusedCookie: { raw: string; meetingId: string } | undefined;
+      let participantId: string | undefined;
+      if (mode === "paid") {
+        // A genuinely existing unrelated worksheet with compatible fields is
+        // deliberately not a binding of this meeting.
+        await root.query(`UPDATE resource_quota_plan:max SET max_sheets=20;
+          LET $columns = SELECT VALUE column_defs FROM ONLY sheet:attendance;
+          CREATE sheet:unrelated SET workbook=workbook:roster,label='Unbound fixture',table_name='ent_unrelated',column_defs=$columns;`).collect();
+        const invitations = await service.issue(database, slug, meeting, ["test_roster:first", "test_roster:second"], "fixture-admin");
+        const first = await service.verify({ pass: invitations[0]!.pass, code: invitations[0]!.code }, "fixture-a");
+        const second = await service.verify({ pass: invitations[1]!.pass, code: invitations[1]!.code }, "fixture-b");
+        activeCookie = { raw: first.cookie, meetingId: meeting };
+        unusedCookie = { raw: second.cookie, meetingId: meeting };
+        const credentials = await service.credentials(activeCookie, true);
+        participantId = decodeJwt(credentials.token).sub!;
+        expect(media.observeLiveKitPresence(WebhookEvent.fromJson({ event: "participant_joined", room: { name: `ck-meeting-${room}` },
+          participant: { identity: participantId, sid: "fixture-presence" }, createdAt: String(Math.floor(Date.now()/1000)) }))).toBe(room);
+        expect(await media.flushRosterEvents(room, 5000)).toBeTrue();
+        expect((await system.query("SELECT generation FROM roster_meeting_settlement_attendee;").collect())[0]).toHaveLength(1);
+        // Ordinary customer identities have no control-plane access.
+        for (const caller of [owner, member]) {
+          await expect(caller.query(`USE DB _system; UPDATE $receipt SET started_at=time::now();`, { receipt: proof!.id }).collect()).rejects.toThrow();
+          await caller.use({ namespace: "main", database });
+        }
+        expect(String((await store.lookup(database, meeting))!.started_at)).toBe(String(proof!.started_at));
+      }
+      if (mode === "refund" || mode === "chargeback") {
+        await system.query(`UPDATE quota_subscription_item:settlement SET status='ended', ended_reason=$reason, effective_until=time::now();`, { reason: mode }).collect();
+      } else if (mode === "automatic") {
+        // Protected historical fixture of elapsed time, not a wall-clock 24h wait.
+        await system.query(`UPDATE $receipt SET started_at=time::now()-26h, next_check_at=time::now()-1s;
+          UPDATE quota_subscription_item:settlement SET effective_until=time::now()-25h;`, { receipt: proof!.id }).collect();
+      } else {
+        const setEnd = mode === "trial" ? "UPDATE quota_subscription:settlement SET trial_end=time::now()+3s;" : "UPDATE quota_subscription_item:settlement SET effective_until=time::now()+3s;";
+        await system.query(setEnd).collect();
+      }
+      await project();
+      if (mode === "paid" || mode === "trial" || mode === "restored") await Bun.sleep(3300);
+      expect(await isWorkspaceReadOnly(database, system)).toBeTrue();
+      expect((await request(admin, "POST", input)).status).toBe(409);
+      expect((await request(admin + "/roster_meeting:legacy/start")).status).toBe(409);
+      expect((await request(admin + "/roster_meeting:legacy/end")).status).toBe(409);
+      await system.query(`DEFINE DATABASE ws_other; CREATE workspace:other SET db_name='ws_other',slug='other-fixture',name='Other fixture',owner_subject='other-owner',status='active';`).collect();
+      expect((await request(path.replace("/fixture/", "/other-fixture/") + "/end")).status).toBe(403);
+      expect((await request(path + "/polls", "POST", { title: "new poll" })).status).toBe(409);
+      if (mode === "paid" || mode === "automatic") {
+        const credentialsPath = `/api/meeting/sfu/rooms/${room}/credentials`;
+        const renewable = await request(credentialsPath, "POST", { consent: true });
+        expect(renewable.status).toBe(mode === "paid" ? 200 : 409);
+        const other = await app.request(credentialsPath, { method: "POST", headers: { ...authHeaders, authorization: `Bearer ${await adminToken("fixture-coadmin")}` }, body: JSON.stringify({ consent: true }) });
+        expect(other.status).toBe(409);
+        if (mode === "paid") {
+          const collaborator = await app.request(credentialsPath, { method: "POST", headers: { ...authHeaders, authorization: `Bearer ${await adminToken("fixture-collab", "participant")}` }, body: JSON.stringify({ consent: true }) });
+          expect(collaborator.status).toBe(200);
+          expect(await collaborator.json()).toMatchObject({ role: "cohost" });
+        } else {
+          expect(await store.grace(database, meeting, room, undefined, new DateTime(new Date(Date.now()-26*3600000)))).toBeFalse();
+        }
+      }
+      if (activeCookie && unusedCookie && participantId) {
+        expect(await service.credentials(activeCookie, true)).toMatchObject({ token: expect.any(String) });
+        await expect(service.credentials(unusedCookie, true)).rejects.toMatchObject({ code: "workspace-read-only" });
+        media.observeLiveKitPresence(WebhookEvent.fromJson({ event: "participant_left", room: { name: `ck-meeting-${room}` },
+          participant: { identity: participantId, sid: "fixture-presence" }, createdAt: String(Math.floor(Date.now()/1000)) }));
+        expect(await media.flushRosterEvents(room, 5000)).toBeTrue();
+      }
+      if (mode === "refund" || mode === "chargeback") {
+        expect((await request(path + "/end")).status).toBe(409);
+        await service.scanSettlement();
+        expect(await evidence.hasRoot(database, meeting)).toBeFalse();
+        expect((await store.lookup(database, meeting))?.closed_at).toBeUndefined();
+        expect((await root.query("SELECT VALUE status FROM ONLY type::record($meeting);", { meeting }).collect())[0]).toBe("open");
+        return;
+      }
+      if (mode === "restored") {
+        await system.query("UPDATE quota_subscription_item:settlement SET effective_until=time::now()+1h;").collect();
+        await project(); expect(await isWorkspaceReadOnly(database, system)).toBeFalse();
+      }
+      if (mode === "automatic") {
+        expect((await request(path + "/end")).status).toBe(409);
+        // Exercise the production patrol entry point, not just a manual tick.
+        const stop = service.startSettlementPatrol();
+        expect(stop).toBeDefined();
+        await stop?.();
+      } else {
+        const peer = makeApp(createService());
+        const requests = await Promise.all([request(path + "/end"), peer.request(path + "/end", { method: "POST", headers: authHeaders })]);
+        expect(requests.map(r => r.status)).toEqual([202, 202]);
+      }
+      const accepted = await store.lookup(database, meeting);
+      expect(accepted?.closed_at).toBeDefined();
+      expect((await (await request(path + "/live-state", "GET")).json()) as object).toMatchObject({ settlement_pending: true });
+      expect(await evidence.hasRoot(database, meeting)).toBeFalse();
+      if (mode === "paid") {
+        const lease = await store.claim(accepted!);
+        expect(lease).toBeDefined();
+        await store.closeMeeting(accepted!, lease!);
+        await expect(store.archive(accepted!, lease!, { mode: "write", meeting: TextCodec.parseRecordId(meeting),
+          attendance: { id: new RecordId("sheet", "unrelated"), table: "ent_unrelated" },
+          vote: { id: new RecordId("sheet", "votes"), table: "ent_test_votes" }, entries: [] }))
+          .rejects.toMatchObject({ status: 409 });
+        expect(await root.query("SELECT VALUE value FROM ent_unrelated;").collect()).toEqual([["fixture"]]);
+        await store.fail(accepted!, lease!);
+      }
+      permitFinalize();
+      await jobs.resume();
+      expect(workerFailedOnce).toBeTrue();
+      // New service resumes the existing durable job, not a new close intent.
+      jobs = makeJobs(); service = createService();
+      await jobs.resume();
+      if (mode === "paid") {
+        expect(recordingFailure).toBeTrue();
+        expect((await store.lookup(database, meeting))?.completed_at).toBeUndefined();
+        expect(alerts).toHaveLength(1);
+        jobs = makeJobs(); service = createService();
+        await jobs.resume();
+      }
+      const done = await store.lookup(database, meeting);
+      expect(done?.completed_at).toBeDefined();
+      expect(String(done?.closed_at)).toBe(String(accepted?.closed_at));
+      expect(await evidence.hasRoot(database, meeting)).toBeTrue();
+      expect(await evidence.status(database, meeting)).toMatchObject({ root: expect.stringMatching(/^[a-f0-9]{64}$/u) });
+      expect((await evidence.events(database, meeting)).filter(event => event.kind === "recording-ended")).toHaveLength(1);
+      expect(await root.query(`SELECT status, archived_at, settlement_pending FROM ONLY type::record($meeting);`, { meeting }).collect())
+        .toEqual([expect.objectContaining({ status: "closed", archived_at: expect.anything(), settlement_pending: false })]);
+      expect((await root.query("SELECT VALUE id FROM ent_test_attendance WHERE type::record(meeting_id)=type::record($meeting);", { meeting }).collect())[0]).toHaveLength(3);
+      expect((await request(path + "/end")).status).toBe(204);
+      // Renewal restores ordinary service for a different meeting, never reopens this one.
+      if (mode === "trial") await system.query("UPDATE quota_subscription:settlement SET trial_end=time::now()+1h;").collect();
+      else await system.query("UPDATE quota_subscription_item:settlement SET effective_until=time::now()+1h;").collect();
+      await project();
+      expect((await request(admin, "POST", input)).status).toBe(201);
+      expect((await request(path + "/start")).status).toBe(409);
+      expect(alerts).toHaveLength(mode === "paid" ? 1 : 0);
+    } finally { permitFinalize(); await jobs.resume(); media.close(); }
+  }), 30_000,
+);

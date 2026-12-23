@@ -584,6 +584,7 @@ export const meetingZh = {
     createdMeetings: "已创建的会议",
     open: "开放中",
     ended: "已结束",
+    sealing: "正在封存",
     pickMeeting: "选择一场会议查看签发、准入与表决。",
     mode: "本场模式：",
     joinHost: "进入主持席",

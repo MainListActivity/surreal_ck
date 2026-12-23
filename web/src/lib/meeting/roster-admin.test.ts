@@ -103,8 +103,8 @@ test("主持端识别媒体房间丢失，保留其他会控错误", async () =>
 test("结会后参会凭证列表保留吊销入口并明示不能再入会，吊销后即时更新该行状态", () => {
   const screen = readFileSync(new URL("../../features/meeting/RosterMeetingAdmin.svelte", import.meta.url), "utf8");
   const passList = screen.slice(screen.indexOf("{copy.meetingPasses}"));
-  expect(passList).toContain('{#if current.status === "closed" && activePasses.size}<p class="hint">{copy.closedPassesHint}</p>{/if}');
-  const closedBranch = passList.slice(passList.indexOf('{:else if item.status === "active" && item.lease_state !== "kicked"}'));
+  expect(passList).toContain('{#if current.status === "closed" && !current.settlement_pending && activePasses.size}<p class="hint">{copy.closedPassesHint}</p>{/if}');
+  const closedBranch = passList.slice(passList.indexOf('{:else if item.status === "active" && item.lease_state !== "kicked" && !current.settlement_pending}'));
   expect(closedBranch.indexOf("revokePass(current, item.id)")).toBeGreaterThan(0);
   expect(closedBranch.slice(0, closedBranch.indexOf("{/if}"))).not.toContain("api.reissue");
   expect(screen).toContain('passes = passes.map((entry) => entry.id === passId ? { ...entry, status: "revoked" } : entry);');
@@ -151,4 +151,16 @@ test("正式会议删除先请求确认凭证，再把凭证仅交回同一会�
   await api.deleteEvidence(id, (await api.confirmDeletion(id)).confirmation);
   expect(calls).toEqual(["delete-confirmation", "delete"].map((operation) =>
     "/api/workspaces/fixture/roster-meetings/roster_meeting%3Aexample/evidence/" + operation));
+});
+
+
+test("关闭受理返回202时客户端保留处理中状态，完成返回204", async () => {
+  let calls = 0;
+  const api = createRosterAdminApi("fixture", async () => "fixture-token", Object.assign(async () => {
+    calls++;
+    return calls === 1 ? Response.json({ status: "processing" }, { status: 202 }) : new Response(null, { status: 204 });
+  }, { preconnect: () => {} }));
+  expect(await api.end("roster_meeting:fixture")).toBe("processing");
+  expect(await api.end("roster_meeting:fixture")).toBe("closed");
+  expect(meetingZh.rosterMeetingAdmin.sealing).toBe("正在封存");
 });

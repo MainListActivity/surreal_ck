@@ -53,6 +53,7 @@ export type PersistedSfuPresence = {
   roomId: string;
   workspace: string;
   pass: string;
+  generation?: number;
   seen: string[];
   active?: { sid: string; connection: string; at: number };
 };
@@ -116,7 +117,7 @@ export function structureValid(parsed: unknown): parsed is SfuStateSnapshot {
       if (typeof presence !== "object" || presence === null) return false;
       const p = presence as Record<string, unknown>;
       if (!isStr(p.identity) || !isStr(p.roomId) || !isStr(p.workspace) || !isStr(p.pass) || !Array.isArray(p.seen)) return false;
-      if (!(p.seen as unknown[]).every(isStr)) return false;
+      if (!(p.seen as unknown[]).every(isStr) || (p.generation !== undefined && (!Number.isInteger(p.generation) || Number(p.generation) <= 0))) return false;
       if (p.active !== undefined) {
         const a = p.active as Record<string, unknown>;
         if (typeof a !== "object" || a === null || !isStr(a.sid) || !isStr(a.connection) || !isNum(a.at)) return false;

@@ -56,6 +56,7 @@ import { dailyRecording, finalizeDaily } from "./meeting/evidence-daily";
 import { createMeetingRosterRoutes } from "./routes/meeting-roster";
 import { configuredMeetingEvidence } from "./meeting/evidence-archive";
 import { configuredTrackRecording } from "./meeting/evidence-recording";
+import { RosterSettlementStore } from "./meeting/roster-settlement";
 import { RosterMeetingService } from "./meeting/roster";
 import { createMeetingV2Routes } from "./routes/meeting-v2";
 import type { MeetingV2 } from "./routes/meeting-v2-state";
@@ -518,12 +519,14 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     meetingEvidence && recording && evidenceJobs ? dailyRecording(meetingEvidence, recording, evidenceJobs) : undefined, recording?.ready.bind(recording));
   roster = new RosterMeetingService({ media: meetingSfu, evidence: meetingEvidence, recording, evidenceJobs,
     assertWorkspaceWritable,
+    settlement: meetingEvidence && recording && evidenceJobs ? new RosterSettlementStore() : undefined,
     requireEvidence: env.NODE_ENV === "production" });
   // 发布重启后恢复名册会议的媒体接线（存证/变更通知）；SFU 侧收养完成后逐房重接。
   void roster.recoverMedia().catch((error: unknown) => {
     console.error("[meeting-roster] 媒体接线恢复异常", { errorName: error instanceof Error ? error.name : typeof error });
   });
   evidenceJobs?.start();
+  roster.startSettlementPatrol();
   if (env.DEPLOYMENT_MODE === "self-host") {
     for (const path of ["/api/ops/*", "/api/billing/*", "/api/pro-trial/*", "/api/workspaces/:slug/pro-trial", "/api/internal-ai/*", TRIAL_PATH]) {
       base.use(path, async c => c.notFound());
@@ -555,6 +558,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     .route("/", createMeetingIceRoutes({ workspaceScope, requireUser: options.requireUser }))
     .route("/", createMeetingSfuRoutes({
       assertWorkspaceWritable,
+      existingRosterCredential: (actor, room) => roster.existingHostCredential(actor, room),
       workspaceScope, requireUser: options.requireUser, service: meetingSfu,
       transcriptionQuota: createHostedTranscriptionQuotaFactory({
         metrics: env.NODE_ENV === "production" ? createTranscriptionQuotaMetrics() : undefined,
