@@ -16,8 +16,8 @@ import { checkRootConnection, closeRootConnection, getRootDatabaseSession, initR
 import { closeStreamsForRestart } from "./stream-restart";
 import { flushSharedHttpLog } from "./middleware/logger";
 import { closeHealthProbe, initHealthProbe } from "./db/health-probe";
-import { ensureSystemSchema } from "./db/system-schema";
-import { withStartupMigrationLease } from "./db/startup-migration-lease";
+import { ensureSystemSchema, type EnsureSystemSchemaOptions } from "./db/system-schema";
+import { withStartupMigrationLease, type StartupMigrationLease } from "./db/startup-migration-lease";
 import { ensurePlatformContentSchema } from "./content/schema";
 import { assertLegacyContentMigrated } from "./content/migrate-legacy";
 import { reconcileCitationResolutions } from "./content/citation-resolution";
@@ -92,7 +92,7 @@ export type StartServerDeps = {
   /** /health 专用探测连接；test 环境默认不建立（探针断开即 /health 如实 down）。 */
   initHealthProbe?: () => Promise<void>;
   verifyNativeQuotaRootHandshake?: () => Promise<unknown>;
-  ensureSystemSchema?: () => Promise<unknown>;
+  ensureSystemSchema?: (options?: EnsureSystemSchemaOptions) => Promise<unknown>;
   ensurePlatformContentSchema?: () => Promise<unknown>;
   assertLegacyContentMigrated?: () => Promise<unknown>;
   verifyLegacyContentCopy?: () => Promise<unknown>;
@@ -150,7 +150,8 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   const initRoot = deps.initRootConnection ?? initRootConnection;
   const verifyNativeQuota = deps.verifyNativeQuotaRootHandshake
     ?? verifyNativeQuotaRootHandshake;
-  const ensureSchema = deps.ensureSystemSchema ?? ensureSystemSchema;
+  const ensureSchema = deps.ensureSystemSchema
+    ?? ((options?: EnsureSystemSchemaOptions) => ensureSystemSchema(undefined, options));
   const ensureContentSchema = deps.ensurePlatformContentSchema
     ?? (envName === "test" ? async () => undefined : () => ensurePlatformContentSchema());
   const assertContentMigrated = deps.assertLegacyContentMigrated
@@ -446,8 +447,8 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
     });
   }
   try {
-    const migrate = async () => {
-      await bootStep("system-schema", ensureSchema);
+    const migrate = async (lease?: StartupMigrationLease) => {
+      await bootStep("system-schema", () => ensureSchema({ leaseOwner: lease?.owner }));
       await bootStep("content-schema", ensureContentSchema);
       await bootStep("content-migrated", assertContentMigrated);
       await bootStep("content-publisher", initPublisher);

@@ -32,18 +32,28 @@ class FakeSystemSchemaClient {
       { indexes: { paddle_checkout_attempt_transaction: "DEFINE INDEX paddle_checkout_attempt_transaction ON paddle_checkout_attempt FIELDS transaction_key UNIQUE" } },
     ];
 
-    if (sql.includes("SELECT") && sql.includes("_system_schema_version:current")) {
-      return [[{ version: this.currentVersion }]];
+    // 检查点语句同时含 SELECT 与 UPSERT，必须先于版本读判定。
+    if (sql.includes("UPSERT _system_schema_version:current")) {
+      const target = Number(params?.version ?? 0);
+      if (target > this.currentVersion) this.currentVersion = target;
+      return [[]];
     }
 
-    if (sql.includes("UPSERT _system_schema_version:current")) {
-      this.currentVersion = Number(params?.version ?? 0);
-      return [[]];
+    if (sql.includes("SELECT") && sql.includes("_system_schema_version:current")) {
+      return [[{ version: this.currentVersion }]];
     }
 
     return [[]];
   }
 }
+
+// 检查点只能前进：低于已记录版本的写入必须被拒绝。
+const CHECKPOINT_SQL = `BEGIN TRANSACTION;
+      LET $current = (SELECT VALUE version FROM _system_schema_version:current LIMIT 1)[0] ?? 0;
+      IF $current < $version {
+        UPSERT _system_schema_version:current CONTENT { version: $version, applied_at: time::now() };
+      };
+    COMMIT TRANSACTION;`;
 
 let tempDir: string | undefined;
 
@@ -78,9 +88,9 @@ describe("system schema seed", () => {
       "DEFINE DATABASE IF NOT EXISTS _system;",
       "SELECT version FROM _system_schema_version:current;",
       "-- first migration;",
-      "UPSERT _system_schema_version:current CONTENT { version: $version, applied_at: time::now() };",
+      CHECKPOINT_SQL,
       "-- second migration;",
-      "UPSERT _system_schema_version:current CONTENT { version: $version, applied_at: time::now() };",
+      CHECKPOINT_SQL,
     ]);
   });
 
@@ -313,6 +323,46 @@ describe("system schema seed", () => {
     expect(db.currentVersion).toBe(101);
   });
 
+  test("checkpoint only advances and only while the startup lease is still held", async () => {
+    const migrationsDir = await createMigrations({
+      "001-init.surql": "-- first migration",
+      "002-second.surql": "-- second migration",
+    });
+    let version = 1;
+    const queries: QueryCall[] = [];
+    const db = {
+      async use(_scope: { namespace: string; database: string }) {},
+      async query(sql: string, params?: Record<string, unknown>) {
+        queries.push({ sql, params });
+        if (sql.includes("UPSERT _system_schema_version:current")) {
+          const target = Number(params?.version ?? 0);
+          // 只有仍持有租约的进程才能把检查点向前推进。
+          if (params?.lease_owner === "lease-owner" && target > version) version = target;
+          return [[]];
+        }
+        if (sql.includes("SELECT") && sql.includes("_system_schema_version:current")) {
+          return [[{ version }]];
+        }
+        return [[]];
+      },
+    };
+
+    await expect(ensureSystemSchema(db, {
+      migrationsDir, namespace: "main", leaseOwner: "stale-owner",
+    })).rejects.toThrow("System schema checkpoint was refused for version 2 (stored 1)");
+    expect(version).toBe(1);
+
+    const checkpoint = queries.find(({ sql }) => sql.includes("UPSERT _system_schema_version:current"));
+    expect(checkpoint?.sql).toContain("_system_startup_lease:current");
+    expect(checkpoint?.sql).toContain("$current < $version");
+    expect(checkpoint?.params).toEqual({ version: 2, lease_owner: "stale-owner" });
+
+    expect(await ensureSystemSchema(db, {
+      migrationsDir, namespace: "main", leaseOwner: "lease-owner",
+    })).toEqual({ fromVersion: 1, toVersion: 2, appliedVersions: [2] });
+    expect(version).toBe(2);
+  });
+
   test("rejects a migration gap before writing anything", async () => {
     const migrationsDir = await createMigrations({
       "001-init.surql": "-- first migration",
@@ -383,13 +433,7 @@ describe("system schema seed", () => {
     const makeDb = (owner: string) => ({
       async use(_scope: { namespace: string; database: string }) {},
       async query(sql: string, params?: Record<string, unknown>) {
-        if (sql.includes("SELECT") && sql.includes("_system_schema_version:current")) {
-          return [[{ version }]];
-        }
-        if (sql.includes("DEFINE TABLE IF NOT EXISTS shared")) {
-          defineCount += 1;
-          return [[]];
-        }
+        // 检查点语句同时含 SELECT 与 UPSERT，必须先于版本读判定。
         if (sql.includes("UPSERT _system_schema_version:current")) {
           const target = Number(params?.version ?? 0);
           while (checkpointHolder !== undefined && checkpointHolder !== owner) {
@@ -400,6 +444,13 @@ describe("system schema seed", () => {
           await Bun.sleep(5);
           version = target;
           checkpointHolder = undefined;
+          return [[]];
+        }
+        if (sql.includes("SELECT") && sql.includes("_system_schema_version:current")) {
+          return [[{ version }]];
+        }
+        if (sql.includes("DEFINE TABLE IF NOT EXISTS shared")) {
+          defineCount += 1;
           return [[]];
         }
         return [[]];

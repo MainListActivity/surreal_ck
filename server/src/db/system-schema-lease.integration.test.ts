@@ -1,0 +1,369 @@
+// 真实数据库上的系统库迁移并发回归（TiKV 夹具内运行）。
+//
+// 覆盖两个生产事实：
+// 1. 两个独立 origin 同时启动时，启动迁移租约必须把迁移执行权排他地交给一个进程，
+//    另一个只等待并核验就绪；两边最终都就绪，已应用版本连续。
+// 2. 租约被回收（运维清理）后另一个 origin 接手迁移时，先前仍在运行的慢进程恢复后
+//    不能把版本写回去（旧进程不能再写），最终版本不能倒退。
+//
+// 同时记录 057 与 101 在整段重跑时的额外写入：057 是否重复入队、101 刷新了哪些字段。
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { RecordId, Surreal } from "surrealdb";
+import { env } from "../env";
+import { ensureSystemSchema } from "./system-schema";
+import { withStartupMigrationLease } from "./startup-migration-lease";
+
+const RUN = process.env.RUN_LOCAL_SURREALDB_MIGRATION_LEASE_TESTS === "1";
+const integrationTest = test.skipIf(!RUN);
+const ENDPOINT = process.env.SURREAL_MIGRATION_LEASE_HTTP
+  ?? process.env.SURREAL_PROVISIONING_TIKV_HTTP
+  ?? "";
+const MIGRATIONS_DIR = fileURLToPath(new URL("../../../shared/sql/system", import.meta.url));
+
+const RUN_ID = Math.random().toString(36).slice(2, 8);
+const PENDING_EVENT_ID = "lease-evt-pending";
+const PENDING_TRANSACTION_ID = "lease-txn-pending";
+const DONE_EVENT_ID = "lease-evt-done";
+const DONE_TRANSACTION_ID = "lease-txn-done";
+const CONTROL_EVENT_ID = "lease-evt-control";
+const TRANSACTION_LANE = new RecordId("paddle_event_lane", ["sandbox", "transaction", PENDING_TRANSACTION_ID]);
+
+let origins: Surreal[] = [];
+
+async function createOrigin(namespace: string): Promise<Surreal> {
+  if (!ENDPOINT) throw new Error("SURREAL_MIGRATION_LEASE_HTTP is required");
+  const db = new Surreal();
+  await db.connect(ENDPOINT.replace(/^http/, "ws"));
+  await db.signin({ username: env.SURREAL_ROOT_USER, password: env.SURREAL_ROOT_PASS });
+  await db.use({ namespace, database: "_system" });
+  origins.push(db);
+  return db;
+}
+
+async function migrationVersions(): Promise<number[]> {
+  const entries = await readdir(MIGRATIONS_DIR);
+  return entries
+    .filter((name) => /^\d{3}-.+\.surql$/u.test(name))
+    .map((name) => Number(name.slice(0, 3)))
+    .sort((left, right) => left - right);
+}
+
+async function migrationFile(prefix: string): Promise<string> {
+  const entries = await readdir(MIGRATIONS_DIR);
+  const name = entries.find((entry) => entry.startsWith(`${prefix}-`));
+  if (!name) throw new Error(`System migration ${prefix} is missing`);
+  return join(MIGRATIONS_DIR, name);
+}
+
+async function readStoredVersion(db: Surreal): Promise<number> {
+  const result = await db.query("SELECT VALUE version FROM _system_schema_version:current;");
+  const rows = Array.isArray(result) ? result[0] : undefined;
+  return Array.isArray(rows) && typeof rows[0] === "number" ? rows[0] : 0;
+}
+
+async function readLeaseOwner(db: Surreal): Promise<string | undefined> {
+  const result = await db.query("SELECT VALUE owner FROM _system_startup_lease:current;");
+  const rows = Array.isArray(result) ? result[0] : undefined;
+  return Array.isArray(rows) && typeof rows[0] === "string" ? rows[0] : undefined;
+}
+
+type SeededRows = {
+  eligible: Record<string, unknown>;
+  completed: Record<string, unknown>;
+  control: Record<string, unknown>;
+  state: Record<string, unknown>;
+};
+
+async function seedPaymentRows(db: Surreal): Promise<SeededRows> {
+  await db.query(`
+    INSERT INTO billing_event {
+      event_id: "${PENDING_EVENT_ID}",
+      event_type: "transaction.paid",
+      occurred_at: time::now(),
+      notification_id: "lease-ntf-pending",
+      environment: "sandbox",
+      data: {
+        id: "${PENDING_TRANSACTION_ID}",
+        status: "paid",
+        customer_id: "lease-cus-pending",
+        address_id: "lease-add-pending",
+      },
+    } RETURN NONE;
+    INSERT INTO billing_event {
+      event_id: "${DONE_EVENT_ID}",
+      event_type: "transaction.paid",
+      occurred_at: time::now(),
+      notification_id: "lease-ntf-done",
+      environment: "sandbox",
+      data: {
+        id: "${DONE_TRANSACTION_ID}",
+        status: "paid",
+        customer_id: "lease-cus-done",
+        address_id: "lease-add-done",
+      },
+    } RETURN NONE;
+    INSERT INTO billing_event {
+      event_id: "${CONTROL_EVENT_ID}",
+      event_type: "subscription.created",
+      occurred_at: time::now(),
+      notification_id: "lease-ntf-control",
+      environment: "sandbox",
+      data: { id: "lease-sub-control", status: "active", customer_id: "lease-cus-control" },
+    } RETURN NONE;
+    UPSERT type::record("billing_transaction", ["sandbox", "${DONE_TRANSACTION_ID}"]) CONTENT {
+      transaction_id: "${DONE_TRANSACTION_ID}",
+      environment: "sandbox",
+      status: "paid",
+      customer_id: "lease-cus-done",
+      billing_country: "CN",
+      occurred_at: time::now(),
+    } RETURN NONE;
+  `);
+  const eventRows = (await db.query(
+    `SELECT VALUE id FROM billing_event WHERE event_id = "${PENDING_EVENT_ID}" LIMIT 1;`,
+  ))[0] as unknown[];
+  const eventId = eventRows[0];
+  await db.query(`
+    UPSERT type::record("billing_event_state", ["sandbox", "${PENDING_EVENT_ID}"]) CONTENT {
+      billing_event: $event,
+      event_id: "${PENDING_EVENT_ID}",
+      event_type: "transaction.paid",
+      environment: "sandbox",
+      occurred_at: time::now(),
+      state: "pending",
+      attempt_count: 3,
+      next_attempt_at: time::now(),
+      lease_owner: "lease-worker-1",
+      lease_expires_at: time::now() + 1h,
+      fencing_token: 7,
+    } RETURN NONE;
+  `, { event: eventId });
+  return {
+    eligible: await readEvent(db, PENDING_EVENT_ID),
+    completed: await readEvent(db, DONE_EVENT_ID),
+    control: await readEvent(db, CONTROL_EVENT_ID),
+    state: await readState(db, PENDING_EVENT_ID),
+  };
+}
+
+async function readEvent(db: Surreal, eventId: string): Promise<Record<string, unknown>> {
+  const rows = (await db.query(
+    `SELECT billing_country_lookup_at FROM billing_event WHERE event_id = "${eventId}" LIMIT 1;`,
+  ))[0];
+  const row = (rows?.[0] ?? {}) as Record<string, unknown>;
+  // NONE 字段在 SDK 里读成 undefined，统一成 null 便于断言。
+  return { ...row, billing_country_lookup_at: row.billing_country_lookup_at ?? null };
+}
+
+async function readState(db: Surreal, eventId: string): Promise<Record<string, unknown>> {
+  const rows = (await db.query(
+    `SELECT * FROM billing_event_state WHERE event_id = "${eventId}" LIMIT 1;`,
+  ))[0];
+  return (rows?.[0] ?? {}) as Record<string, unknown>;
+}
+
+beforeAll(() => {
+  if (!RUN) return;
+  if (!ENDPOINT) throw new Error("SURREAL_MIGRATION_LEASE_HTTP is required");
+});
+
+afterAll(async () => {
+  for (const db of origins) await db.close();
+});
+
+integrationTest("两个独立 origin 并发启动：租约排他执行迁移，等待方核验就绪，版本连续", async () => {
+  const namespace = `lease_start_${RUN_ID}`;
+  const versions = await migrationVersions();
+  const originA = await createOrigin(namespace);
+  const originB = await createOrigin(namespace);
+
+  let appliedByA: number[] = [];
+  let migrateCallsByB = 0;
+  let releaseWorker!: () => void;
+  const pending = new Promise<void>((resolve) => { releaseWorker = resolve; });
+  // A 拿到租约后先停住，等 B 进入等待轮询，再执行迁移——避免 A 先跑完释放租约后 B 又变成执行者。
+  const runA = withStartupMigrationLease(
+    originA,
+    async (lease) => {
+      await pending;
+      appliedByA = (await ensureSystemSchema(originA, {
+        namespace, leaseOwner: lease.owner,
+      })).appliedVersions;
+    },
+    async () => { await ensureSystemSchema(originA, { namespace, readinessOnly: true }); },
+  );
+  const runB = withStartupMigrationLease(
+    originB,
+    async () => {
+      migrateCallsByB += 1;
+      await ensureSystemSchema(originB, { namespace });
+    },
+    async () => { await ensureSystemSchema(originB, { namespace, readinessOnly: true }); },
+    {
+      wait: async () => {
+        releaseWorker();
+        await Bun.sleep(50);
+      },
+    },
+  );
+
+  await Promise.all([runA, runB]);
+
+  // 等待方从不执行迁移，只在租约释放后核验就绪。
+  expect(migrateCallsByB).toBe(0);
+  expect(appliedByA).toEqual(versions);
+  expect(appliedByA.every((version, index) => version === index + 1)).toBeTrue();
+  expect(await readStoredVersion(originA)).toBe(versions.at(-1));
+  // 两端都结束后租约已释放。
+  expect(await readLeaseOwner(originA)).toBeUndefined();
+}, 900_000);
+
+integrationTest("整段重跑：057 只入队一次，101 只刷新排序字段，旧付款状态与任务租约不变", async () => {
+  const namespace = `lease_rerun_${RUN_ID}`;
+  const versions = await migrationVersions();
+  const origin = await createOrigin(namespace);
+
+  // 首次完整迁移，建立 053/089 的付款表结构。
+  await ensureSystemSchema(origin, { namespace });
+  const seeded = await seedPaymentRows(origin);
+
+  // 把检查点回退到 056，整段重跑 057..104。
+  await origin.query(
+    "UPSERT _system_schema_version:current CONTENT { version: 56, applied_at: time::now() };",
+  );
+  const rerun = await ensureSystemSchema(origin, { namespace });
+  expect(rerun.appliedVersions[0]).toBe(57);
+  expect(rerun.appliedVersions.at(-1)).toBe(versions.at(-1));
+  expect(await readStoredVersion(origin)).toBe(versions.at(-1));
+
+  const afterRerun = {
+    eligible: await readEvent(origin, PENDING_EVENT_ID),
+    completed: await readEvent(origin, DONE_EVENT_ID),
+    control: await readEvent(origin, CONTROL_EVENT_ID),
+    state: await readState(origin, PENDING_EVENT_ID),
+  };
+
+  // 057：缺账单国家且仍待回填的事件入队一次；已完成回填与非付款事件都不入队。
+  expect(afterRerun.eligible.billing_country_lookup_at).not.toBeNull();
+  expect(afterRerun.completed.billing_country_lookup_at).toBeNull();
+  expect(afterRerun.control.billing_country_lookup_at).toBeNull();
+  expect(seeded.eligible.billing_country_lookup_at).toBeNull();
+
+  // 101：只刷新排序字段，付款状态与任务租约保持不变。
+  expect(afterRerun.state.state).toBe("pending");
+  expect(afterRerun.state.attempt_count).toBe(3);
+  expect(afterRerun.state.lease_owner).toBe("lease-worker-1");
+  expect(afterRerun.state.fencing_token).toBe(7);
+  expect(afterRerun.state.next_attempt_at).toEqual(seeded.state.next_attempt_at);
+  expect(afterRerun.state.lease_expires_at).toEqual(seeded.state.lease_expires_at);
+  expect(String(afterRerun.state.order_transaction)).toBe(String(TRANSACTION_LANE));
+  // 付款事件没有订阅号，排序订阅字段保持空。
+  expect(afterRerun.state.order_subscription ?? null).toBeNull();
+  const changedFields = Object.keys(seeded.state).filter(
+    (field) => String(seeded.state[field]) !== String(afterRerun.state[field]),
+  );
+  console.info("[lease-rerun] billing_event_state changed fields", changedFields);
+
+  // 再单独重跑 057 与 101 原文：057 不重复入队，101 的刷新是幂等的。
+  await origin.query(await readFile(await migrationFile("057"), "utf8"));
+  await origin.query(await readFile(await migrationFile("101"), "utf8"));
+  const afterSecondRun = {
+    eligible: await readEvent(origin, PENDING_EVENT_ID),
+    state: await readState(origin, PENDING_EVENT_ID),
+  };
+  expect(afterSecondRun.eligible.billing_country_lookup_at)
+    .toEqual(afterRerun.eligible.billing_country_lookup_at);
+  expect(afterSecondRun.state.state).toBe("pending");
+  expect(afterSecondRun.state.lease_owner).toBe("lease-worker-1");
+  expect(afterSecondRun.state.fencing_token).toBe(7);
+  expect(String(afterSecondRun.state.order_transaction)).toBe(String(TRANSACTION_LANE));
+  expect(afterSecondRun.state.order_subscription ?? null).toBeNull();
+}, 900_000);
+
+integrationTest("租约被回收后另一个 origin 接手：慢进程恢复后版本不倒退，旧进程不能再写", async () => {
+  const namespace = `lease_takeover_${RUN_ID}`;
+  const workdir = await mkdtemp(join(tmpdir(), "surreal-ck-lease-race-"));
+  const initSql = `
+DEFINE TABLE IF NOT EXISTS _system_schema_version SCHEMAFULL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS version ON TABLE _system_schema_version TYPE int;
+DEFINE FIELD IF NOT EXISTS applied_at ON TABLE _system_schema_version TYPE datetime VALUE time::now();
+DEFINE TABLE IF NOT EXISTS lease_probe SCHEMAFULL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS tag ON TABLE lease_probe TYPE string;
+`;
+  const thirdSql = `INSERT INTO lease_probe (tag) VALUES ("third");`;
+  const slowDir = join(workdir, "slow");
+  const fastDir = join(workdir, "fast");
+  await mkdir(slowDir, { recursive: true });
+  await mkdir(fastDir, { recursive: true });
+  await Bun.write(join(slowDir, "001-init.surql"), initSql);
+  await writeFile(join(slowDir, "002-slow.surql"), 'sleep(8s);\nINSERT INTO lease_probe (tag) VALUES ("slow");', "utf8");
+  await writeFile(join(fastDir, "001-init.surql"), initSql, "utf8");
+  await writeFile(join(fastDir, "002-fast.surql"), 'INSERT INTO lease_probe (tag) VALUES ("slow");', "utf8");
+  await writeFile(join(fastDir, "003-third.surql"), thirdSql, "utf8");
+
+  try {
+    const slowOrigin = await createOrigin(namespace);
+    const fastOrigin = await createOrigin(namespace);
+
+    let appliedBySlow: number[] = [];
+    let appliedByFast: number[] = [];
+    const slowRun = withStartupMigrationLease(
+      slowOrigin,
+      async (lease) => {
+        appliedBySlow = (await ensureSystemSchema(slowOrigin, {
+          namespace,
+          migrationsDir: slowDir,
+          leaseOwner: lease.owner,
+        })).appliedVersions;
+      },
+      async () => { await ensureSystemSchema(slowOrigin, { namespace, readinessOnly: true }); },
+    );
+
+    // 慢进程在 002 里 sleep，先确认它已拿到租约并写完 001 的检查点。
+    await Bun.sleep(1500);
+    expect(await readStoredVersion(slowOrigin)).toBe(1);
+    expect(await readLeaseOwner(slowOrigin)).toBeTypeOf("string");
+
+    // 租约被回收（运维清理入口）：另一个 origin 接手并跑完 057 之后的全部版本。
+    await slowOrigin.query("DELETE _system_startup_lease:current;");
+    const fastRun = withStartupMigrationLease(
+      fastOrigin,
+      async (lease) => {
+        appliedByFast = (await ensureSystemSchema(fastOrigin, {
+          namespace,
+          migrationsDir: fastDir,
+          leaseOwner: lease.owner,
+        })).appliedVersions;
+      },
+      async () => { await ensureSystemSchema(fastOrigin, { namespace, readinessOnly: true }); },
+    );
+    await fastRun;
+
+    expect(appliedByFast).toEqual([2, 3]);
+    expect(await readStoredVersion(slowOrigin)).toBe(3);
+
+    // 慢进程恢复后不得把版本写回去：检查点被拒绝，进程就此停下。
+    const slowOutcome = await slowRun.then(
+      () => "resolved",
+      (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    );
+    const storedAfterSlow = await readStoredVersion(slowOrigin);
+    console.info("[lease-takeover] slow origin outcome", slowOutcome, "stored version", storedAfterSlow);
+    expect(slowOutcome).toMatch(/checkpoint was refused for version 2/);
+    expect(storedAfterSlow).toBe(3);
+    // 慢进程在 002 的检查点被拒后停止，不再继续应用后续版本。
+    expect(appliedBySlow).toEqual([]);
+
+    // 慢进程在失去租约前已进入的迁移仍会留下数据写入（迁移正文不可回滚），
+    // 这里如实记录，供报告核对。
+    const probe = (await slowOrigin.query("SELECT VALUE tag FROM lease_probe ORDER BY tag;"))[0];
+    console.info("[lease-takeover] lease_probe tags", probe);
+    expect(probe).toEqual(["slow", "slow", "third"]);
+  } finally {
+    await rm(workdir, { recursive: true, force: true });
+  }
+}, 900_000);

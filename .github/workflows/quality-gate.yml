@@ -706,6 +706,14 @@ jobs:
           node --test ../scripts/qa/wss-expiry.test.mjs
           WSS_EXPIRY_TLS=1 ../scripts/ci/tikv-drain-fixture.sh -- node ../scripts/ci/wss-expiry-fixture.mjs
 
+          # 系统库迁移租约并发：两个独立 origin 共用同一个 TiKV 库。
+          # 生产靠启动迁移租约排他；本用例证明租约回收后旧进程不能写回旧版本。
+          ../scripts/ci/tikv-drain-fixture.sh -- env \
+            RUN_LOCAL_SURREALDB_MIGRATION_LEASE_TESTS=1 \
+            SURREAL_ROOT_USER=root SURREAL_ROOT_PASS=root \
+            bun test ./src/db/system-schema-lease.integration.test.ts \
+              --preload ./test/setup-env.ts --timeout 900000
+
       - name: 付款队列 TiKV（独立冷建库一次，六个业务用例复用）
         working-directory: server
         env:
