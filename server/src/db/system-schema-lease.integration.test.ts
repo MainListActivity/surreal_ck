@@ -12,7 +12,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { RecordId, Surreal } from "surrealdb";
+import { NotFoundError, RecordId, Surreal } from "surrealdb";
 import { env } from "../env";
 import { ensureSystemSchema } from "./system-schema";
 import { withStartupMigrationLease } from "./startup-migration-lease";
@@ -60,15 +60,26 @@ async function migrationFile(prefix: string): Promise<string> {
 }
 
 async function readStoredVersion(db: Surreal): Promise<number> {
-  const result = await db.query("SELECT VALUE version FROM _system_schema_version:current;");
-  const rows = Array.isArray(result) ? result[0] : undefined;
-  return Array.isArray(rows) && typeof rows[0] === "number" ? rows[0] : 0;
+  try {
+    const result = await db.query("SELECT VALUE version FROM _system_schema_version:current;");
+    const rows = Array.isArray(result) ? result[0] : undefined;
+    return Array.isArray(rows) && typeof rows[0] === "number" ? rows[0] : 0;
+  } catch (error) {
+    // 首启时版本表尚未建立；与 ensureSystemSchema 同样按版本 0 处理。
+    if (error instanceof NotFoundError) return 0;
+    throw error;
+  }
 }
 
 async function readLeaseOwner(db: Surreal): Promise<string | undefined> {
-  const result = await db.query("SELECT VALUE owner FROM _system_startup_lease:current;");
-  const rows = Array.isArray(result) ? result[0] : undefined;
-  return Array.isArray(rows) && typeof rows[0] === "string" ? rows[0] : undefined;
+  try {
+    const result = await db.query("SELECT VALUE owner FROM _system_startup_lease:current;");
+    const rows = Array.isArray(result) ? result[0] : undefined;
+    return Array.isArray(rows) && typeof rows[0] === "string" ? rows[0] : undefined;
+  } catch (error) {
+    if (error instanceof NotFoundError) return undefined;
+    throw error;
+  }
 }
 
 type SeededRows = {
