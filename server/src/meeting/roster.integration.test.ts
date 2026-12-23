@@ -18,6 +18,7 @@ import { SignJWT, decodeJwt, exportJWK, generateKeyPair, jwtVerify } from "jose"
 import { DateTime, RecordId, StringRecordId, Surreal, Table, TextCodec, type SurrealSession } from "surrealdb";
 import PDFDocument from "pdfkit";
 import edge from "../../../cloudflare/edge-proxy";
+import productionFork from "../../../scripts/ci/production-fork.json";
 import { websocketProbe } from "../../test/websocket-probe";
 import { createCallerSession } from "../ai/caller-session";
 import { ClaimsPortalService } from "../claims-portal/service";
@@ -80,8 +81,12 @@ async function seedWorkspaceScope(system: SurrealSession) {
 }
 
 async function withFork(run: (fixture: ForkFixture) => Promise<void>, seedBeforeUpgrade?: (db: Surreal) => Promise<unknown>) {
-  const version = await Bun.file(binary!).exists() && Bun.spawnSync([binary!, "version"]).stdout.toString();
-  if (!version || !version.startsWith("4.0.1-native-quota.1+")) throw new Error("名册联测需要 4.0.1-native-quota.1 公司 fork");
+  const pinned = productionFork.memory_compat;
+  const version = await Bun.file(binary!).exists() ? Bun.spawnSync([binary!, "version"]) : undefined;
+  const reported = version?.stdout.toString().trim().match(/^(\S+) for \S+ on \S+$/u)?.[1];
+  if (!version?.success || reported !== pinned.version) {
+    throw new Error(`名册联测需要精确锁定的公司 fork ${pinned.version}`);
+  }
   const reserve = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   const port = reserve.port;
   reserve.stop(true);
@@ -123,6 +128,13 @@ async function withFork(run: (fixture: ForkFixture) => Promise<void>, seedBefore
       await Bun.sleep(50);
     }
     if (!ready) throw new Error("公司 fork 未启动");
+    // The CLI banner abbreviates the source SHA; the live capability must match all 40 characters.
+    const response = await fetch(`http://127.0.0.1:${port}/capabilities`, {
+      signal: AbortSignal.timeout(5_000), redirect: "error",
+    });
+    if (!response.ok) throw new Error(`名册联测无法核对公司 fork 提交：HTTP ${response.status}`);
+    const identity = await response.json() as { build?: { git_sha?: unknown } } | null;
+    expect(identity?.build?.git_sha).toBe(pinned.commit);
     await root.connect(url, { authentication: { username: "test", password }, namespace: "main", database });
     const migrations = await loadTemplateScripts({ oidcJwksUrl: `${issuer}/jwks` });
     for (const migration of migrations.filter(({ version }) => version <= 73)) await root.query(migration.sql).collect();

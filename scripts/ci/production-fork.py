@@ -19,7 +19,7 @@ AMD64_ASSET = "surreal-native-quota.linux-amd64.tgz"
 CI_MEMORY_ASSET = "surreal-native-quota-ci-only-memory.linux-amd64.tgz"
 CI_MEMORY_MANIFEST = f"{CI_MEMORY_ASSET}.role.json"
 CI_MEMORY_ROLE = "ci-only-memory"
-CI_MEMORY_FEATURES = ["allocator", "jwks", "cjk", "storage-rocksdb", "storage-tikv", "storage-mem"]
+CI_MEMORY_FEATURES = ["allocator", "jwks", "cjk", "storage-rocksdb", "storage-tikv", "storage-mem", "cli"]
 CI_MEMORY_RUN = re.compile(r"https://github\.com/MainListActivity/surrealdb/actions/runs/[1-9][0-9]{0,19}")
 CI_MEMORY_MANIFEST_LIMIT = 8192
 LEGACY_MEMORY_COMMIT = "eab8473e4d4e9f0bfecde6013862ff18a7a676a9"
@@ -71,7 +71,7 @@ def validate_cli_pin(pin, *, memory=False):
     if memory:
         expected_tag = "sck-" + pin["version"].split("+", 1)[0]
         if "role_manifest_sha256" in pin:
-            expected_tag += f"-{CI_MEMORY_ROLE}-{pin['commit'][:12]}"
+            expected_tag += f"-{CI_MEMORY_ROLE}-cli-{pin['commit'][:12]}"
             require(matching(SHA256, pin["role_manifest_sha256"]), "invalid CI-only role manifest SHA-256")
         require(pin["release_tag"] == expected_tag, "memory compatibility release tag does not match version")
         if "role_manifest_sha256" not in pin:

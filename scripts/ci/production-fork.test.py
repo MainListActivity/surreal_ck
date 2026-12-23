@@ -132,7 +132,7 @@ class PinTests(unittest.TestCase):
             add(out, "surreal", binary)
         compat = {
             "release_repository": m.MEMORY_RELEASE_REPO,
-            "release_tag": f"sck-{self.pin['version'].split('+', 1)[0]}-ci-only-memory-{self.pin['commit'][:12]}",
+            "release_tag": f"sck-{self.pin['version'].split('+', 1)[0]}-ci-only-memory-cli-{self.pin['commit'][:12]}",
             "commit": self.pin["commit"],
             "version": self.pin["version"],
             "amd64_archive_sha256": sha(archive.read_bytes()),
@@ -145,7 +145,7 @@ class PinTests(unittest.TestCase):
             "commit": compat["commit"],
             "version": f"{compat['version']} for linux on x86_64",
             "platform": "linux/amd64",
-            "features": ["allocator", "jwks", "cjk", "storage-rocksdb", "storage-tikv", "storage-mem"],
+            "features": ["allocator", "jwks", "cjk", "storage-rocksdb", "storage-tikv", "storage-mem", "cli"],
             "asset": "surreal-native-quota-ci-only-memory.linux-amd64.tgz",
             "archive_sha256": compat["amd64_archive_sha256"],
             "binary_sha256": compat["amd64_binary_sha256"],
@@ -164,10 +164,11 @@ class PinTests(unittest.TestCase):
         other_version = compat["version"].split("+", 1)[0] + "+sha." + other[:12]
         for fields, failure in (
             ({"commit": other, "version": other_version,
-              "release_tag": f"sck-{other_version.split('+', 1)[0]}-ci-only-memory-{other[:12]}"},
+              "release_tag": f"sck-{other_version.split('+', 1)[0]}-ci-only-memory-cli-{other[:12]}"},
              "same full source commit"),
             ({"release_tag": self.pin["release_tag"]}, "tag does not match"),
             ({"role_manifest_sha256": "bad"}, "role manifest SHA-256"),
+            ({"release_tag": compat["release_tag"].replace("-memory-cli-", "-memory-")}, "tag does not match"),
             ({"amd64_archive_sha256": self.pin["amd64_archive_sha256"]}, "distinct"),
             ({"amd64_binary_sha256": self.pin["amd64_binary_sha256"]}, "distinct"),
         ):
