@@ -634,10 +634,13 @@ jobs:
           key: pd-tikv-v8.5.0-linux-amd64-v1
 
       - name: TiKV+drain 开通与 WSS 到期回归（排水配置与生产一致）
-        # 与前半段共用已验的公司 fork，drain 仍与生产渲染器默认同源。
+        # 只给生产口径的 TiKV/RocksDB 夹具用 v5；SURREAL_BINARY 仍留给前半段的旧 memory 兼容。
         run: |
           set -euo pipefail
-          python3 -B scripts/ci/production-fork.py verify-binary "$SURREAL_BINARY"
+          export FORK_BINARY="$RUNNER_TEMP/surreal-fork-tikv"
+          scripts/ci/extract-production-fork.sh "$FORK_BINARY"
+          export FORK_EXPECTED_COMMIT="$(python3 -B scripts/ci/production-fork.py get commit)"
+          printf 'SURREAL_TIKV_FORK_BINARY=%s\nFORK_EXPECTED_COMMIT=%s\n' "$FORK_BINARY" "$FORK_EXPECTED_COMMIT" >> "$GITHUB_ENV"
           if [ "${{ steps.tikv-bin-cache.outputs.cache-hit }}" != "true" ]; then
             curl -sfL -o /tmp/pd.tgz "https://tiup-mirrors.pingcap.com/pd-v8.5.0-linux-amd64.tar.gz"
             echo "40069970172f0aa14e655a2d5af09aae79c0688fedc47abdae84d7fd9ec34903  /tmp/pd.tgz" | sha256sum -c -
@@ -650,7 +653,7 @@ jobs:
           echo "6cfbad02195273ff9953c170c2a476e49cde958f37712a6c38b012d9749a9aac  /tmp/pd-server" | sha256sum -c -
           echo "8db87da89a54baf8034e7dbbaca6dc0fca9ed1f2a3041e03eaabff402bebd38b  /tmp/tikv-server" | sha256sum -c -
           chmod +x scripts/ci/tikv-drain-fixture.sh
-          export PD_BINARY=/tmp/pd-server TIKV_BINARY=/tmp/tikv-server FORK_BINARY="$SURREAL_BINARY"
+          export PD_BINARY=/tmp/pd-server TIKV_BINARY=/tmp/tikv-server
           cd server
           # 两个文件各占独立夹具实例：system 迁移不可在同一 keyspace 重复应用。
           ../scripts/ci/tikv-drain-fixture.sh -- bash -euo pipefail -c '
@@ -688,7 +691,7 @@ jobs:
           TIKV_BINARY: /tmp/tikv-server
         run: |
           set -euo pipefail
-          export FORK_BINARY="$SURREAL_BINARY"
+          export FORK_BINARY="$SURREAL_TIKV_FORK_BINARY"
           # 前一夹具已退出；本夹具独占 PD/TiKV/Surreal 进程与数据目录，失败也由 EXIT trap 清理。
           ../scripts/ci/tikv-drain-fixture.sh -- bash -euo pipefail -c '
             export PADDLE_EVENT_QUEUE_TIKV_NAMESPACE="paddle_queue_ci_$(openssl rand -hex 10)"

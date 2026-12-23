@@ -1,8 +1,8 @@
 name: Install company SurrealDB fork
-description: Verify the pinned Linux/amd64 CI mirror of the production fork.
+description: Verify the temporary Linux/amd64 memory-fixture compatibility fork.
 runs:
   using: composite
   steps:
     - name: Install company SurrealDB fork for integration tests
       shell: bash
-      run: scripts/ci/extract-production-fork.sh "$RUNNER_TEMP/surreal-fork" --github-env "$GITHUB_ENV"
+      run: scripts/ci/extract-production-fork.sh "$RUNNER_TEMP/surreal-memory-fork" --compat-memory --github-env "$GITHUB_ENV"
