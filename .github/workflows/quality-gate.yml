@@ -402,6 +402,8 @@ jobs:
         env:
           RUN_DELIVERY_DRY_RUN: "1"
           LIVEKIT_BIN: /tmp/livekit-server
+          # meeting-sfu.test.ts 读取另一个变量名；缺失会静默跳过真实 LiveKit 用例。
+          LIVEKIT_SERVER_BIN: /tmp/livekit-server
         run: |
           set -euo pipefail
           cd server
