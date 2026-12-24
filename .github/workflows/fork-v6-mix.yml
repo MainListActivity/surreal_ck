@@ -6,6 +6,10 @@ name: Fork v5-v6 isolated mixed-version acceptance
 'on':
   workflow_dispatch:
     inputs:
+      runner_commit:
+        description: 'Full 40-character lowercase SHA at the current head of test/v6-isolated-mixed-runner'
+        type: string
+        required: true
       v6_url:
         description: 'Canonical GitHub release URL: surreal-native-quota.linux-amd64.tgz'
         type: string
@@ -29,6 +33,9 @@ name: Fork v5-v6 isolated mixed-version acceptance
         default: ''
   workflow_call:
     inputs:
+      runner_commit:
+        type: string
+        required: true
       v6_url:
         type: string
         required: true
@@ -69,12 +76,64 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Checkout the approved acceptance runner
+      - name: Verify requested runner is the current reviewed branch head
+        id: runner_source
+        env:
+          REQUESTED_RUNNER_SHA: ${{ inputs.runner_commit }}
+          MIX_REPORT_DIR: ${{ runner.temp }}/fork-mix-report
+        run: |
+          set -euo pipefail
+          fail() {
+            mkdir -m 700 "$MIX_REPORT_DIR"
+            printf '{"conclusion":"failed","stage":"runner_source","error":"%s"}\n' "$1" > "$MIX_REPORT_DIR/summary.json"
+            printf 'Runner source rejected: %s\n' "$1" >&2
+            exit 1
+          }
+          # Validate before fetching or executing any candidate content. Inputs
+          # are environment values, never interpolated into command source.
+          [[ "$REQUESTED_RUNNER_SHA" =~ ^[0-9a-f]{40}$ ]] ||
+            fail "runner_commit must be a full lowercase 40-character SHA"
+          [[ "$GITHUB_REPOSITORY" == "MainListActivity/surreal_ck" ]] ||
+            fail "the acceptance must run from MainListActivity/surreal_ck"
+          expected_ref='refs/heads/test/v6-isolated-mixed-runner'
+          # Public repo; use an exact remote branch lookup, no credentials,
+          # no candidate checkout, no accepting arbitrary or stale commits.
+          if remote="$(GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ASKPASS=/bin/false \
+              timeout 30s git -c credential.helper= ls-remote --exit-code --refs \
+              https://github.com/MainListActivity/surreal_ck.git "$expected_ref" 2>/dev/null)"; then
+            :
+          else
+            status=$?
+            if [ "$status" -eq 2 ]; then
+              fail "the reviewed acceptance branch does not exist"
+            fi
+            fail "unable to verify the reviewed acceptance branch"
+          fi
+          [[ "$remote" == "$REQUESTED_RUNNER_SHA"$'\t'"$expected_ref" ]] ||
+            fail "runner_commit is not the current head of the reviewed acceptance branch"
+          printf 'commit=%s\n' "$REQUESTED_RUNNER_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout the verified immutable acceptance runner
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: MainListActivity/surreal_ck
-          ref: 8531ee15acbd262127d4ad3241a3652edc585dce
+          ref: ${{ steps.runner_source.outputs.commit }}
           persist-credentials: false
+
+      - name: Confirm checkout identity before running acceptance code
+        env:
+          VERIFIED_RUNNER_SHA: ${{ steps.runner_source.outputs.commit }}
+          MIX_REPORT_DIR: ${{ runner.temp }}/fork-mix-report
+        run: |
+          set -euo pipefail
+          if observed="$(git rev-parse --verify HEAD)" && [ "$observed" = "$VERIFIED_RUNNER_SHA" ]; then
+            printf 'Verified acceptance runner: %s\n' "$observed"
+          else
+            mkdir -m 700 "$MIX_REPORT_DIR"
+            printf '%s\n' '{"conclusion":"failed","stage":"runner_checkout","error":"checkout SHA does not match verified runner"}' > "$MIX_REPORT_DIR/summary.json"
+            echo 'Runner checkout SHA does not match verified runner' >&2
+            exit 1
+          fi
 
       - name: Checkout reviewed drain decision oracle
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
