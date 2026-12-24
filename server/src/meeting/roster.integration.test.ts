@@ -462,6 +462,7 @@ test.skipIf(!binary)("真实 fork：名册网关仅可访问会议授权数据�
   expect(await member.query("SELECT VALUE value FROM ent_unrelated:sample;").collect()).toEqual([["fixture"]]);
   expect((await callRosterGateway(member, "rows", { meeting })).status).toBe(403);
   expect((await callRosterGateway(member, "receipt-tally", { meeting, ballots: [] })).status).toBe(403);
+  expect((await callRosterGateway(member, "archived-tally", { meeting })).status).toBe(403);
   expect(await callRosterGateway(session, "rows", { meeting, ids: [new RecordId("ent_unrelated", "sample")] })).toMatchObject({ status: 400 });
   await session.query("UPDATE $meeting SET roster_sheet = sheet:attendance, display_field = 'weight';", { meeting });
   expect(await root.query("SELECT VALUE roster_sheet FROM $meeting; SELECT VALUE display_field FROM $meeting;", { meeting }).collect())
