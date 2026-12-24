@@ -413,7 +413,7 @@ export function createIdpProvisionCancellation(source: IdpAdminClientSource) {
 export function createIdpDisableUser(source: IdpAdminClientSource) {
   return async (userId: string): Promise<void> => {
     const idp = await source();
-    if (!idp) throw new Error("IdP provision token 未配置");
+    if (!idp) throw new IdpAdminError("idp-admin-not-configured", "IdP provision token 未配置");
     await idp.disableUser(userId);
   };
 }

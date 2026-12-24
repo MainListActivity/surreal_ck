@@ -561,7 +561,7 @@ function buildServer(
       "入参 subject。把本 agent 开的测试账号（含其名下测试 workspace）到期时间顺延 48 小时；已配置的长效监控夹具继续使用独立的续期策略。",
       (args) => testKitService.renew(operator, args));
     testKitTool("test_kit_purge", "立即清理测试账号",
-      "不可逆：删除本 agent 开的测试账号的登记与成员索引，并整库删除它自己拥有的 workspace（它加入的别人的 workspace 保留）。入参 subject 与 confirm=\"purge <subject>\"。受保护夹具默认拒绝；确需销毁时必须额外显式传 force=true。非 qa.maplayer.top 邮箱主体可显式传 preserveIdpUser=true：只保留 IdP 登录用户，数据照清，并写不可变审计。成功返回 {subject, workspacesPurged, workspacesSkipped}；对已清理过的账号重复调用返回 {subject, alreadyPurged:true, ...}，是幂等结果不是报错。全量预检遇外部成员或保全时返回 skipReason，不改邀请或登记。认领后失败保留原清单与登记，重调会核对并继续；只有库与索引都确认清空才写完成回执。",
+      "不可逆：删除本 agent 开的测试账号的登记与成员索引，并整库删除它自己拥有的 workspace（它加入的别人的 workspace 保留）。入参 subject 与 confirm=\"purge <subject>\"。受保护夹具默认拒绝；确需销毁时必须额外显式传 force=true。非 qa.maplayer.top 邮箱主体可显式传 preserveIdpUser=true：只保留 IdP 登录用户，数据照清，并写不可变审计。成功回执包含 subject、workspacesPurged、workspacesSkipped、idpDisabled；idpDisabled=false 时附 idpDisableReason（policy_rejected 停用受限策略拒绝、upstream_unconfirmed 上游结果未确认、disable_not_configured 未配置、preserved 保留、preserve_status_unavailable 保留状态未确认、not_test_kit_subject 非 test-kit 主体、purge_incomplete 清理未完成、cancellation_unconfirmed 撤销未确认）。IdP 停用仍是独立的尽力操作，不代表清理失败。对已清理过的账号重复调用返回 {subject, alreadyPurged:true, ...}，是幂等结果不是报错。全量预检遇外部成员或保全时返回 skipReason，不改邀请或登记。认领后失败保留原清单与登记，重调会核对并继续；只有库与索引都确认清空才写完成回执。",
       (args) => testKitService.purge(operator, args));
     testKitTool("test_kit_purge_native_chat_test", "清理过期 native-chat-test 测试主体",
       "不可逆。受控入口只接受 origin=native-chat-test 且已过期的测试登记主体；未登记、未过期或其他来源一律拒绝。入参 subject 与 confirm=\"purge <subject>\"。数据照清但默认保留 IdP 登录用户并写不可变审计；若计费账户存在支付/认领关联记录则拒绝继续。",

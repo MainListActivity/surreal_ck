@@ -403,7 +403,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     await db!.query(`DELETE paddle_checkout_claim WHERE billing_account = billing_account:nativepurge;`);
 
     const out = await kit().purgeNativeChatTest(AGENT, { subject, confirm: `purge ${subject}` }) as Record<string, unknown>;
-    expect(out).toMatchObject({ subject, workspacesPurged: 1, workspacesSkipped: 0, idpDisabled: false, idpPreserved: true, idpStatus: "active" });
+    expect(out).toMatchObject({ subject, workspacesPurged: 1, workspacesSkipped: 0, idpDisabled: false, idpDisableReason: "preserved", idpPreserved: true, idpStatus: "active" });
     expect(await databases()).not.toContain("ws_nativepurge");
     expect(await subjectRow(subject)).toBeUndefined();
     expect(await q(`SELECT id FROM billing_account WHERE account_key = $key;`, { key: `personal:${subject}` })).toEqual([]);
@@ -1270,11 +1270,11 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     expect(await databases()).toContain("ws_kit_nowrite");
     const before = (await kit().list(AGENT)).subjects.length;
     // 模拟生产：provision 服务主体缺 user.write scope，PATCH 禁用 403
-    const failing = kit(inviteService(), undefined, async () => { throw new Error("IdP 禁用用户失败（403）"); });
+    const failing = kit(inviteService(), undefined, async () => { throw new IdpAdminError("idp-admin-disable-failed", "synthetic policy denial", 403); });
     const denied = await failing.purge(AGENT, { subject: "sub-nowrite", confirm: "purge sub-nowrite" }) as Record<string, unknown>;
     // 新语义（老板终裁 2026-12-12）：禁用失败不再阻塞——库、workspace 行、主体行全部清掉，
     // 登录后没有任何工作区可进；结果如实返回 idpDisabled:false
-    expect(denied).toMatchObject({ workspacesPurged: 1, idpDisabled: false });
+    expect(denied).toMatchObject({ workspacesPurged: 1, idpDisabled: false, idpDisableReason: "policy_rejected" });
     expect(await databases()).not.toContain("ws_kit_nowrite");
     expect((await q(`SELECT VALUE slug FROM workspace WHERE slug = "kit-nowrite";`))[0] ?? null).toBeNull();
     expect(await subjectRow("sub-nowrite")).toBeUndefined();
@@ -1286,6 +1286,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     await kit().provision(AGENT, provisionArgs("writeok"));
     const out = await kit().purge(AGENT, { subject: "sub-writeok", confirm: "purge sub-writeok" });
     expect(out).toMatchObject({ workspacesPurged: 1, idpDisabled: true });
+    expect(out).not.toHaveProperty("idpDisableReason");
     expect((await fakeIdp.findUserByEmail("kit+writeok@example.com"))?.status).toBe("disabled");
     expect(await databases()).not.toContain("ws_kit_writeok");
   });
@@ -1304,7 +1305,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     await kit().provision(AGENT, provisionArgs("keepidp"));
     expect(await databases()).toContain("ws_kit_keepidp");
     const out = await kit().purge(AGENT, { subject: "sub-keepidp", confirm: "purge sub-keepidp", preserveIdpUser: true }) as Record<string, unknown>;
-    expect(out).toMatchObject({ workspacesPurged: 1, idpDisabled: false, idpPreserved: true, idpStatus: "provisioned" });
+    expect(out).toMatchObject({ workspacesPurged: 1, idpDisabled: false, idpDisableReason: "preserved", idpPreserved: true, idpStatus: "provisioned" });
     expect(await databases()).not.toContain("ws_kit_keepidp");
     expect(await subjectRow("sub-keepidp")).toBeUndefined();
     expect((await fakeIdp.findUserByEmail("kit+keepidp@example.com"))?.status).toBe("provisioned");
@@ -1318,7 +1319,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     );
     expect(await q(`SELECT subject FROM test_subject_purge_audit WHERE subject = "sub-keepidp";`)).toHaveLength(1);
     const again = await kit().purge(AGENT, { subject: "sub-keepidp", confirm: "purge sub-keepidp" }) as Record<string, unknown>;
-    expect(again).toMatchObject({ alreadyPurged: true, idpDisabled: false, idpPreserved: true, idpStatus: "provisioned" });
+    expect(again).toMatchObject({ alreadyPurged: true, idpDisabled: false, idpDisableReason: "preserved", idpPreserved: true, idpStatus: "provisioned" });
     expect((await fakeIdp.findUserByEmail("kit+keepidp@example.com"))?.status).toBe("provisioned");
   });
 
@@ -1331,7 +1332,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
       };`,
     );
     const out = await kit().purge(AGENT, { subject: "sub-keepsticky", confirm: "purge sub-keepsticky" }) as Record<string, unknown>;
-    expect(out).toMatchObject({ workspacesPurged: 1, idpDisabled: false, idpPreserved: true, idpStatus: "provisioned" });
+    expect(out).toMatchObject({ workspacesPurged: 1, idpDisabled: false, idpDisableReason: "preserved", idpPreserved: true, idpStatus: "provisioned" });
     expect((await fakeIdp.findUserByEmail("kit+keepsticky@example.com"))?.status).toBe("provisioned");
   });
 
@@ -1346,7 +1347,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
       const failing = kit(inviteService(), undefined, async () => { throw new Error(message); });
       const out = await failing.purge(AGENT, { subject: `sub-${slug}`, confirm: `purge sub-${slug}` }) as Record<string, unknown>;
       // 新语义：任何禁用失败都不阻塞清理——数据全清、如实上报
-      expect(out).toMatchObject({ workspacesPurged: 1, idpDisabled: false });
+      expect(out).toMatchObject({ workspacesPurged: 1, idpDisabled: false, idpDisableReason: "upstream_unconfirmed" });
       expect(await databases()).not.toContain(`ws_kit_${slug}`);
       expect(await subjectRow(`sub-${slug}`)).toBeUndefined();
     }
@@ -1357,9 +1358,9 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
   localTest("幂等 purge 路径禁用失败也不报错：alreadyPurged + idpDisabled:false 如实返回", async () => {
     await kit().provision(AGENT, provisionArgs("backfillfail"));
     await kit().purge(AGENT, { subject: "sub-backfillfail", confirm: "purge sub-backfillfail" });
-    const failing = kit(inviteService(), undefined, async () => { throw new Error("IdP 禁用用户失败（403）"); });
+    const failing = kit(inviteService(), undefined, async () => { throw new IdpAdminError("idp-admin-disable-failed", "synthetic policy denial", 403); });
     const out = await failing.purge(AGENT, { subject: "sub-backfillfail", confirm: "purge sub-backfillfail" }) as Record<string, unknown>;
-    expect(out).toMatchObject({ alreadyPurged: true, idpDisabled: false });
+    expect(out).toMatchObject({ alreadyPurged: true, idpDisabled: false, idpDisableReason: "policy_rejected" });
   });
 
   localTest("purge 标记幽灵成员行：别人库内 user 行 disabled_at，成员计数不再含幽灵；单库失败不阻塞", async () => {
@@ -1576,7 +1577,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     const before=await q(`SELECT * FROM test_subject WHERE subject=$subject;`,{subject});
     const beforeInvite=await q(`SELECT * FROM ops_invitation WHERE idp_user_id=$subject;`,{subject});
     const out=await kit().purge(AGENT,{subject,confirm:`purge ${subject}`});
-    expect(out).toMatchObject({workspacesPurged:0,workspacesSkipped:1,skipReason:"foreign_members",idpDisabled:false});
+    expect(out).toMatchObject({workspacesPurged:0,workspacesSkipped:1,skipReason:"foreign_members",idpDisabled:false,idpDisableReason:"purge_incomplete"});
     expect(await databases()).toContain("ws_kit_whole_foreign");
     expect(await databases()).toContain("ws_kit_foreign_second");
     expect(await q(`SELECT * FROM test_subject WHERE subject=$subject;`,{subject})).toEqual(before);
@@ -1656,7 +1657,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     const before=await q("SELECT * FROM test_subject WHERE subject=$subject;",{subject});
     const app=kit();
     const out=await app.purge(AGENT,{subject,confirm:`purge ${subject}`});
-    expect(out).toMatchObject({workspacesPurged:0,workspacesSkipped:0,skipReason:"receipt_unverified",idpDisabled:false});
+    expect(out).toMatchObject({workspacesPurged:0,workspacesSkipped:0,skipReason:"receipt_unverified",idpDisabled:false,idpDisableReason:"purge_incomplete"});
     expect(await q("SELECT * FROM test_subject WHERE subject=$subject;",{subject})).toEqual(before);
     expect(await q("SELECT id FROM ops_invitation WHERE idempotency_key=$key AND test_kit_purged_at=NONE;",{key})).toHaveLength(1);
     expect(await databases()).toContain("ws_unknown_receipt_orphan");
