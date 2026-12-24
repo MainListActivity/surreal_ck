@@ -964,7 +964,7 @@
         <p class="hint" role="status">{portalCopy.checkingLink}</p>
       {:else}
         <p class="hint">{portalCopy.openHint}</p>
-        <PublicTurnstile {language} copy={verificationCopy} siteKey={challengeSiteKey} action={PUBLIC_ACTION.claims} bind:token={turnstileToken} bind:reset={resetTurnstile} />
+        <PublicTurnstile {language} copy={verificationCopy} siteKey={challengeSiteKey} onRetryUnavailable={refreshStatus} action={PUBLIC_ACTION.claims} bind:token={turnstileToken} bind:reset={resetTurnstile} />
       {/if}
       <button type="button" class="primary" disabled={checkingStatus || busy || (challengeRequired && !turnstileToken) || !name.trim() || !identityCode.trim()} onclick={() => void openSession()}>
         {busy ? portalCopy.verifying : portalCopy.openFiling}
@@ -1050,7 +1050,7 @@
         {:else}
           <p class="ok">{portalCopy.securityPassed}</p>
         {/if}
-        <PublicTurnstile {language} copy={verificationCopy} siteKey={challengeSiteKey} action={PUBLIC_ACTION.claimsWrite} bind:token={writeToken} bind:reset={resetWrite} />
+        <PublicTurnstile {language} copy={verificationCopy} siteKey={challengeSiteKey} onRetryUnavailable={refreshStatus} action={PUBLIC_ACTION.claimsWrite} bind:token={writeToken} bind:reset={resetWrite} />
         {#if !writeBlocked && returnPoint?.element.isConnected}
           <button type="button" class="secondary" onclick={() => {
             reveal(returnPoint?.element);

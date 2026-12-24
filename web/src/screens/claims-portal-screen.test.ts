@@ -88,7 +88,13 @@ describe("外部债权人门户填报", () => {
 
   test("PublicTurnstile 失败时展示中文错误与重试按钮，卸载时清空 token 与 reset", () => {
     const source = compact(turnstile);
-    expect(source).toContain('<p role="alert">{copy.error ?? error}</p> <button type="button" class="secondary" onclick={() => handle?.retry()}>{copy.retry}</button>');
+    expect(source).toContain('<p role="alert">{failure === "verificationFailed" ? copy?.error ?? turnstileCopy[failure] : turnstileCopy[failure]}</p>');
+    expect(source).toContain('<p role="status" aria-live="polite" aria-atomic="true">');
+    expect(source).toContain('type="button" class="secondary" aria-disabled={waiting} onclick={() => void retry()}');
+    expect(source).toContain('if (waiting) return;');
+    expect(source).toContain('if (sitekey) { handle?.retry(); return; }');
+    expect(source).toContain('failureCount >= 2');
+    expect(screen.match(/onRetryUnavailable=\{refreshStatus\}/g)).toHaveLength(2);
     expect(claimsPortalZh.turnstileRetry).toBe("重试");
     expect(source).toContain('widget.remove(); if (handle === widget) handle = undefined; reset = () => {}; token = "";');
   });
