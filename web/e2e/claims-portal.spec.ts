@@ -1,4 +1,5 @@
-import { expect, test as base, type Page, type Response } from "@playwright/test";
+import { expect, test as base, type Page, type Request, type Response } from "@playwright/test";
+import { createServer, type ServerResponse } from "node:http";
 import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
 import { installTurnstileFixture, privateFixtureSitekey, verifyTurnstile } from "./turnstile-fixture";
 
@@ -75,6 +76,7 @@ const storedSessions = (page: Page) => page.evaluate(() => Object.keys(sessionSt
 
 // Loading-only widget: never emits verification credentials and never submits.
 const loadOnlyWidget = (failFirstRender = false) => `
+(() => {
   let attempts = 0;
   let displayed;
   window.turnstile = {
@@ -93,6 +95,7 @@ const loadOnlyWidget = (failFirstRender = false) => `
     reset() {},
     remove() { displayed?.remove(); },
   };
+})();
 `;
 const widgetScript = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
 
@@ -145,7 +148,7 @@ base("无加载回调达到期限，迟到载入不改状态，渲染失败后�
   let blocked = true;
   let heldHandlers = 0;
   let writes = 0;
-  const pending = new Set<ReturnType<Response["request"]>>();
+  const pending = new Set<Request>();
   page.on("request", entry => {
     if (new URL(entry.url()).pathname.startsWith(portal.apiPath) && entry.method() !== "GET") writes++;
   });
@@ -193,6 +196,7 @@ base("无加载回调达到期限，迟到载入不改状态，渲染失败后�
     await expect(app.getByText(/如果多次失败.*管理员/u)).toBeVisible();
     await expect(retry).toHaveAttribute("aria-disabled", "false");
     await expect(openButton(page, "zh")).toBeDisabled();
+    console.log("[claims-widget] repeated deadline", { routeRequests: attempts, heldHandlers, pending: pending.size });
     blocked = false;
     release();
     await expect.poll(() => heldHandlers).toBe(0);
@@ -211,6 +215,125 @@ base("无加载回调达到期限，迟到载入不改状态，渲染失败后�
     await expect(openButton(page, "zh")).toBeDisabled();
     expect(writes).toBe(0);
     expect(restoredAttempts).toBe(1);
+    console.log("[claims-widget] recovered after pending ended", { restoredRequests: restoredAttempts, pending: pending.size });
+  } finally { release(); }
+});
+
+base("原生浏览器同址在途脚本重试：只读记录环回请求与退场，不经路由模拟", async ({ page }) => {
+  const pending = new Set<ServerResponse>();
+  let hits = 0;
+  let closed = 0;
+  let released = false;
+  const send = (response: ServerResponse) => {
+    if (response.destroyed || response.writableEnded) return;
+    response.writeHead(200, { "content-type": "application/javascript", "cache-control": "no-store" });
+    response.end("/* inert loading-only script */");
+  };
+  const server = createServer((request, response) => {
+    if (request.url === "/") {
+      response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
+      response.end("<!doctype html><html><body><p id='result'></p></body></html>");
+    } else if (request.url === "/slow-script.js") {
+      hits++;
+      pending.add(response);
+      response.once("close", () => { closed++; pending.delete(response); });
+      if (released) send(response);
+    } else { response.writeHead(404).end(); }
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("loopback probe unavailable");
+    await page.goto(`http://127.0.0.1:${address.port}/`);
+    const insert = (label: string) => page.evaluate(label => {
+      document.querySelector("script[data-probe]")?.remove();
+      const script = document.createElement("script");
+      script.dataset.probe = label;
+      script.src = "/slow-script.js";
+      script.async = true;
+      script.onload = () => {
+        const result = document.getElementById("result")!;
+        if (script.isConnected) result.textContent = label;
+      };
+      document.head.append(script);
+    }, label);
+    await insert("first");
+    await expect.poll(() => hits).toBe(1);
+    const sawSecond = page.waitForEvent("request", { predicate: entry => new URL(entry.url()).pathname === "/slow-script.js", timeout: 1000 }).then(() => true, () => false);
+    await insert("second");
+    await expect(page.locator("script[data-probe=first]")).toHaveCount(0);
+    await expect(page.locator("script[data-probe=second]")).toHaveCount(1);
+    const secondBrowserRequest = await sawSecond;
+    if (secondBrowserRequest) await expect.poll(() => hits).toBeGreaterThanOrEqual(2);
+    console.log("[script-native-probe] before release", { secondBrowserRequest, serverRequests: hits, closed, pending: pending.size });
+    released = true;
+    for (const response of pending) send(response);
+    await expect(page.locator("#result")).toHaveText("second");
+    console.log("[script-native-probe] after release", { serverRequests: hits, closed, pending: pending.size });
+  } finally {
+    released = true;
+    for (const response of pending) send(response);
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+base("旧同址脚本仍在途时重试，网络恢复后仅当前尝试显示且不核验或提交", async ({ page, request, baseURL }) => {
+  const local = new URL(baseURL!).origin;
+  const portal = await (await request.post(fixturePath + "/reset")).json() as Portal;
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let routeRequests = 0;
+  let browserRequests = 0;
+  let writes = 0;
+  let completed = 0;
+  let cancelled = 0;
+  page.on("request", entry => {
+    if (entry.url() === widgetScript) browserRequests++;
+    if (new URL(entry.url()).pathname.startsWith(portal.apiPath) && entry.method() !== "GET") writes++;
+  });
+  page.on("requestfinished", entry => { if (entry.url() === widgetScript) completed++; });
+  page.on("requestfailed", entry => { if (entry.url() === widgetScript) cancelled++; });
+  await page.route("**/*", route => new URL(route.request().url()).origin === local ? route.continue() : route.abort("blockedbyclient"));
+  await page.route(widgetScript, async route => {
+    routeRequests++;
+    await held;
+    await route.fulfill({ contentType: "application/javascript", headers: { "cache-control": "no-store" }, body: loadOnlyWidget() }).catch(() => {});
+  });
+  await page.clock.install();
+  try {
+    await page.goto(portal.portalPath + "?lang=zh", { waitUntil: "commit" });
+    const app = page.locator("#app");
+    const script = page.locator(`script[src="${widgetScript}"]`);
+    const status = app.getByRole("status").filter({ hasText: "正在加载安全验证" });
+    await expect(status).toBeVisible();
+    await expect.poll(() => routeRequests).toBe(1);
+    await expect(script).toHaveCount(1);
+    const name = app.getByLabel("姓名 / 名称");
+    const code = app.getByLabel("唯一识别码");
+    await name.fill(portal.name);
+    await code.fill(portal.identityCode);
+    await page.clock.fastForward(15_001);
+    await expect(app.getByRole("alert")).toContainText("安全验证加载超时");
+    await expect(script).toHaveCount(0);
+    const sawSecond = page.waitForEvent("request", { predicate: entry => entry.url() === widgetScript, timeout: 1000 }).then(() => true, () => false);
+    await app.getByRole("button", { name: "重试", exact: true }).click();
+    await expect(status).toBeVisible();
+    await expect(script).toHaveCount(1);
+    const secondBrowserRequest = await sawSecond;
+    console.log("[claims-widget] retry with previous fetch held", { secondBrowserRequest, browserRequests, routeRequests, completed, cancelled });
+    release();
+    await expect(app.getByText("load-only widget")).toHaveCount(1);
+    await expect(app.getByRole("status").filter({ hasText: "请完成安全验证" })).toBeVisible();
+    await expect(app.getByRole("alert")).toHaveCount(0);
+    await expect(name).toHaveValue(portal.name);
+    await expect(code).toHaveValue(portal.identityCode);
+    await expect(openButton(page, "zh")).toBeDisabled();
+    expect(writes).toBe(0);
+    console.log("[claims-widget] recovered during active retry", { browserRequests, routeRequests, completed, cancelled });
   } finally { release(); }
 });
 
