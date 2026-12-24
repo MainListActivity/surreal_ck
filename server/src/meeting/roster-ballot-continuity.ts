@@ -51,7 +51,11 @@ type VoteState = {
 type SnapshotContent = {
   meeting: string; rules: unknown; weightKeys?: string[]; polls: Record<string, unknown>; parts: Record<string, string>; voters: number;
 };
-export type CaptureOutcome = "skipped" | "unchanged" | "written";
+/** skipped：没有需要采集的表决；unready：工作区尚未迁移；unbound：会议没有可用的名册表。 */
+export type CaptureOutcome = "skipped" | "unready" | "unbound" | "unchanged" | "written";
+/** none：没有可续投的未截止表决；missing：至少一个未截止表决没有可用快照。 */
+export type BallotCoverage = "none" | "missing" | "covered";
+export type ActiveBallotMeeting = { database: string; meeting: string; remaining?: number };
 
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 
@@ -229,7 +233,7 @@ export class RosterBallotContinuity {
   }
 
   /** 到期前已开始、未结束的会议，以及工作区剩余可写时间。 */
-  async active(): Promise<Array<{ database: string; meeting: string; remaining?: number }>> {
+  async active(): Promise<ActiveBallotMeeting[]> {
     const result = await this.run(`SELECT database, meeting, fn::hosted_workspace_write_state(workspace).writable_until AS until, time::now() AS at
       FROM roster_meeting_settlement WHERE started_at != NONE AND closed_at = NONE AND completed_at = NONE;`);
     const found = (Array.isArray(result) ? result.at(-1) : []) as Array<{ database: string; meeting: string; until?: DateTime; at: DateTime }>;
@@ -253,7 +257,9 @@ export class RosterBallotContinuity {
     const result = await this.run(captureSql, { ...scope, templateVersion: SNAPSHOT_TEMPLATE_VERSION });
     const source = pick<{ capture: CaptureSource }>(result, "capture")?.capture;
     if (!source) throw new Error("表决快照读取结果无效");
-    if (!source.normal || source.closed || !source.ready || !source.open || !source.rules || !source.polls.length) return "skipped";
+    if (!source.normal || source.closed || !source.open) return "skipped";
+    if (!source.ready) return "unready";
+    if (!source.rules || !source.polls.length) return "unbound";
     if (source.rows.length > MAX_VOTING_ROSTER) throw new HttpError(409, "meeting-archive-roster-limit", "此会议名册超过归档人数上限，请缩小名册范围");
 
     const claimFor = createCaseClaimResolver({ claimSubmissions: source.submissions, claimDecisions: source.decisions });
@@ -286,6 +292,24 @@ export class RosterBallotContinuity {
       parts: changedParts.map(({ id, content, digest }) => ({ id, content, digest })),
     });
     return "written";
+  }
+
+  /** 只读核对：已有快照是否完整，并覆盖全部未截止的表决。 */
+  async coverage(database: string, meeting: string): Promise<BallotCoverage> {
+    const source = pick<{ coverage: { eligible: boolean; polls: PollRow[]; stored?: Stored; header?: string } }>(await this.run(`BEGIN;
+      ${scopeSql}
+      LET $eligible = $receipt.closed_at = NONE AND ($authority.normal OR (${graceSql}));
+      USE DB $database;
+      LET $ready = ((SELECT VALUE version FROM ONLY schema_version:current) ?? 0) >= $templateVersion;
+      RETURN { coverage: { eligible: $eligible, stored: $stored,
+        polls: (SELECT ${pollFields} FROM roster_meeting_poll WHERE meeting = $meeting AND deadline > time::now()),
+        header: IF $ready { (SELECT VALUE content FROM ONLY $snapshotId) } } };
+      COMMIT;`, { ...this.scope(database, meeting), templateVersion: SNAPSHOT_TEMPLATE_VERSION }), "coverage")?.coverage;
+    if (!source) throw new Error("表决快照读取结果无效");
+    if (!source.eligible || !source.polls.length) return "none";
+    if (!source.header || !source.stored || sha256(source.header) !== source.stored.digest) return "missing";
+    const { polls } = JSON.parse(source.header) as SnapshotContent;
+    return source.polls.every((poll) => canonical(pollContent(poll)) === JSON.stringify(polls[String(poll.id)])) ? "covered" : "missing";
   }
 
   /** 登记到期前已核验并获准入场的凭证。工作区到期后不会新增。 */

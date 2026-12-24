@@ -2796,7 +2796,8 @@ async function ballotFixture({ root, rootSession, gateway }: ForkFixture) {
   const { RosterSettlementStore } = await import("./roster-settlement");
   const { HttpError } = await import("../http-error");
   const system = await rootSession("_system");
-  for (const file of ["065-hosted-commercial-product-plans.surql", "105-roster-meeting-settlement.surql", "106-roster-ballot-snapshot.surql"]) {
+  for (const file of ["065-hosted-commercial-product-plans.surql", "105-roster-meeting-settlement.surql", "106-roster-ballot-snapshot.surql",
+    "107-roster-ballot-alert.surql"]) {
     await system.query(await readFile(new URL(`../../../shared/sql/system/${file}`, import.meta.url), "utf8")).collect();
   }
   await system.query(`CREATE quota_subscription:ballot SET billing_account=billing_account:ballot, source='contract', status='active',
@@ -3153,3 +3154,67 @@ test.skipIf(!binary)("真实 fork：一万人名册采集与刷新", () => withF
   expect(await ballots(poll.value.id)).toHaveLength(1);
   console.info("[ballot-snapshot] 10000 voters ms", { publishAndCapture: poll.ms, unchanged: unchanged.ms, oneChanged: one.ms, allChanged: all.ms, voteAfterExpiry: vote.ms });
 })), 90_000);
+
+test.skipIf(!binary)("真实 fork：表决快照巡检断库后恢复、到期前缺快照升级告警、重启后去重并通知恢复", () => withFork(fork => withBallotFixture(fork, async ({
+  root, store, query, meeting, setUntil,
+}) => {
+  const { RosterBallotMonitor } = await import("./roster-ballot-monitor");
+  const { RosterSettlementStore } = await import("./roster-settlement");
+  let down = false;
+  const switched = new RosterSettlementStore(async (sql, vars) => {
+    if (down) throw new Error("connection closed");
+    return store.ballots["run"](sql, vars);
+  });
+  const sent: Array<{ key: string; severity: string; detail?: Readonly<Record<string, unknown>> }> = [];
+  const boot = () => new RosterBallotMonitor(switched.ballots, switched.ballotAlerts, async (alert) => { sent.push(alert); });
+  const saved = async () => (await switched.ballotAlerts.load()).map(({ kind }) => kind).sort();
+  let monitor = boot();
+  const id = await meeting();
+  await monitor.scan();
+  expect(sent).toEqual([]);
+
+  // 整库断开：连续失败三次只告警一次，恢复后通知一次。
+  down = true;
+  for (let round = 0; round < 5; round++) await expect(monitor.scan()).rejects.toThrow("connection closed");
+  expect(sent.map(({ key }) => key)).toEqual(["roster-ballot-snapshot-loop"]);
+  down = false;
+  await monitor.scan();
+  expect(sent.map(({ key }) => key)).toEqual(["roster-ballot-snapshot-loop", "roster-ballot-snapshot-loop:recovered"]);
+  expect(await saved()).toEqual([]);
+  sent.length = 0;
+
+  // 旧后端发布的表决没有快照，且工作区迁移落后、无法采集：30 分钟内按最高级别告警。
+  await publishPoll(await query(database), { id: TextCodec.parseRecordId(id), vote_weight_key: "weight" }, {
+    title: "旧后端发布", options: [{ key: "yes", label: "同意" }, { key: "no", label: "不同意" }], allowChange: false, deadline: new Date(Date.now() + 3600_000).toISOString(),
+  });
+  const [[version]] = await root.query<[[number]]>("SELECT VALUE version FROM schema_version:current;").collect();
+  const migrated = (value: number) => root.query("UPDATE schema_version:current SET version = $value;", { value }).collect();
+  await migrated(109);
+  expect(await store.ballots.capture(database, id)).toBe("unready");
+  expect(await store.ballots.coverage(database, id)).toBe("missing");
+  await setUntil("time::now()+2h");
+  monitor = boot();
+  await expect(monitor.scan()).rejects.toThrow("表决快照未能采集");
+  expect(sent).toEqual([]);
+  await setUntil("time::now()+20m");
+  await expect(monitor.scan()).rejects.toThrow("表决快照未能采集");
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({ severity: "critical", detail: { workspace: database, meeting: id, expiresAt: expect.any(String), reason: "meeting-ballot-snapshot-unready" } });
+  expect(JSON.stringify(sent)).not.toContain("示例");
+  expect(await saved()).toEqual(["missing"]);
+
+  // 后端重启后同一问题不重复告警；快照补上后通知恢复。
+  monitor = boot();
+  await expect(monitor.scan()).rejects.toThrow("表决快照未能采集");
+  expect(sent).toHaveLength(1);
+  await migrated(version!);
+  await monitor.scan();
+  expect(sent.map(({ severity }) => severity)).toEqual(["critical", "info"]);
+  expect(await store.ballots.coverage(database, id)).toBe("covered");
+  expect(await saved()).toEqual([]);
+  // 到期后已有快照仍可用，不告警。
+  await setUntil("time::now()");
+  await boot().scan();
+  expect(await store.ballots.coverage(database, id)).toBe("covered");
+  expect(sent).toHaveLength(2);
+})), 60_000);

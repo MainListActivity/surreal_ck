@@ -173,6 +173,7 @@ describe("_system native quota control-plane schema", () => {
       104, // 退款／拒付撤权后仍续费的耐久巡检状态。
       105, // 名册会议开始与收尾回执。
       106, // 名册表决到期续投的快照摘要与入场登记。
+      107, // 表决快照巡检已发出的告警。
     ];
     expect(versions).toEqual(expected);
   });
