@@ -141,17 +141,31 @@ base("无加载回调达到期限，迟到载入不改状态，渲染失败后�
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
   let attempts = 0;
+  let restoredAttempts = 0;
+  let blocked = true;
+  let heldHandlers = 0;
   let writes = 0;
+  const pending = new Set<ReturnType<Response["request"]>>();
   page.on("request", entry => {
     if (new URL(entry.url()).pathname.startsWith(portal.apiPath) && entry.method() !== "GET") writes++;
   });
+  page.on("requestfinished", entry => pending.delete(entry));
+  page.on("requestfailed", entry => pending.delete(entry));
   await page.route("**/*", route => new URL(route.request().url()).origin === local ? route.continue() : route.abort("blockedbyclient"));
   await page.route(widgetScript, async route => {
-    if (++attempts === 1) {
+    attempts++;
+    if (blocked) {
+      heldHandlers++;
+      pending.add(route.request());
       await held;
-      // The timed-out script may have been cancelled by the browser already.
-      await route.fulfill({ contentType: "application/javascript", body: "/* delayed load-only script */" }).catch(() => {});
+      // Pending same-URL script fetches may be coalesced by the browser. The
+      // late response must never mount a widget, even when it is still delivered.
+      try {
+        await route.fulfill({ contentType: "application/javascript", headers: { "cache-control": "no-store" }, body: "/* delayed load-only script */" });
+      } catch { /* The timed-out request may already have been cancelled. */ }
+      finally { heldHandlers--; }
     } else {
+      restoredAttempts++;
       await route.fulfill({ contentType: "application/javascript", body: loadOnlyWidget(true) });
     }
   });
@@ -171,9 +185,24 @@ base("无加载回调达到期限，迟到载入不改状态，渲染失败后�
     await expect(app.getByRole("alert")).toContainText("安全验证加载超时");
     const retry = app.getByRole("button", { name: "重试", exact: true });
     await retry.click();
+    // A user can try again even if the network remains unavailable. This
+    // attempt must also be bounded, independently of the original fetch.
+    await expect(status).toBeVisible();
+    await page.clock.fastForward(15_001);
+    await expect(app.getByRole("alert")).toContainText("安全验证加载超时");
+    await expect(app.getByText(/如果多次失败.*管理员/u)).toBeVisible();
+    await expect(retry).toHaveAttribute("aria-disabled", "false");
+    await expect(openButton(page, "zh")).toBeDisabled();
+    blocked = false;
+    release();
+    await expect.poll(() => heldHandlers).toBe(0);
+    await expect.poll(() => pending.size).toBe(0);
+    await expect(app.getByRole("alert")).toContainText("安全验证加载超时");
+    await expect(app.getByText("load-only widget")).toHaveCount(0);
+    await retry.click();
+    await expect.poll(() => restoredAttempts).toBe(1);
     await expect(app.getByRole("alert")).toContainText("组件无法显示");
     await expect(app.getByText("partial widget")).toHaveCount(0);
-    release();
     await retry.click();
     await expect(app.getByText("load-only widget")).toHaveCount(1);
     await expect(app.getByRole("alert")).toHaveCount(0);
@@ -181,7 +210,7 @@ base("无加载回调达到期限，迟到载入不改状态，渲染失败后�
     await expect(code).toHaveValue(portal.identityCode);
     await expect(openButton(page, "zh")).toBeDisabled();
     expect(writes).toBe(0);
-    expect(attempts).toBe(2);
+    expect(restoredAttempts).toBe(1);
   } finally { release(); }
 });
 
