@@ -9,7 +9,7 @@
 
 阈值（env 可覆盖）：
   磁盘/inode：warn 85% / critical 92%（DISK_WARN_PCT / DISK_CRIT_PCT）
-  单元 failed/inactive 即 critical；15 分钟重启 > 2 次 critical（RESTART_MAX）
+  单元 failed/inactive 即 critical；非正常退出逐事件 warning，15 分钟非正常退出 > 2 次 critical（RESTART_MAX）
   接流数据库意外重启：一次变更即 warning（独立逐事件状态，不走 1 小时限流）
   TLS 余期 < 14 天 critical（TLS_WARN_DAYS）
   origin 5xx 比例 > 5%（HTTP_5XX_PCT）连续 2 个周期才告警
@@ -61,8 +61,21 @@ DB_RESTART_STATE = "db-restart-observation"
 DB_EXIT_MESSAGE_ID = "98e322203f7a4ed290d09fe03c09fe15"
 DB_PLAN_MESSAGE_ID = "f3c94c1d49cf46d9b979c4265e964e56"
 DB_PLAN_PENDING_US = 180_000_000
+# Stable manager MESSAGE_IDs from systemd v249 sd-messages.h.
+UNIT_STARTED_ID = "39f53479d3a045ac8e11786248231fbf"
+UNIT_STOPPING_ID = "de5b426a63be47a7b6ac3eaac82e2f6f"
+UNIT_STOPPED_ID = "9d1aaa27d60140bd96365438aad20286"
+UNIT_SUCCESS_ID = "7ad2d189f7e94e70a38c781354912448"
+UNIT_FAILURE_ID = "d9b373ed55a64feb8242e02dbe79a49c"
+UNIT_RESTART_ID = "5eb03494b6584870a536b337290809b3"
+UNIT_OOM_ID = "fe6faa94e7774663a0da52717891d8ef"
+UNIT_JOURNAL_IDS = (UNIT_STARTED_ID, UNIT_STOPPING_ID, UNIT_STOPPED_ID,
+                    UNIT_SUCCESS_ID, UNIT_FAILURE_ID, UNIT_RESTART_ID,
+                    UNIT_OOM_ID, DB_EXIT_MESSAGE_ID)
+UNIT_EVENT_STATE = "unit-exit-observations"
+JOURNAL_LIMIT = 256
 DB_JOURNAL_FIELDS = (
-    "UNIT,MESSAGE_ID,MESSAGE,_UID,_PID,EXIT_CODE,EXIT_STATUS,"
+    "UNIT,MESSAGE_ID,MESSAGE,_UID,_PID,EXIT_CODE,EXIT_STATUS,UNIT_RESULT,JOB_RESULT,"
     "SCK_DB_PLAN_ID,SCK_DB_PLAN_PHASE,SCK_DB_PLAN_START,SCK_DB_PLAN_RESTARTS"
 )
 
@@ -208,9 +221,65 @@ def check_units(unit_reports, emit, restart_max=RESTART_MAX):
                  f"主机单元 {unit} 状态 {active}",
                  {"count": 0 if active != "active" else 1, "threshold": 1, "environment": "production"})
         restarts = int(report.get("restarts", 0))
-        emit(f"host-health:restart-{slug}", "critical", restarts > restart_max,
-             f"主机单元 {unit} 15 分钟重启 {restarts} 次（阈值 {restart_max}）",
-             {"count": restarts, "threshold": restart_max, "environment": "production"})
+        unknown = report.get("restart_unknown", False)
+        emit(f"host-health:restart-unknown-{slug}", "warning", unknown,
+             f"主机单元 {unit} 重启原因未知（journal 缺失、不完整或无法确认前次正常停止）",
+             {"environment": "production"})
+        if not unknown or restarts > restart_max:
+            emit(f"host-health:restart-{slug}", "critical", restarts > restart_max,
+                 f"主机单元 {unit} 15 分钟异常退出 {restarts} 次（阈值 {restart_max}）",
+                 {"count": restarts, "threshold": restart_max, "environment": "production"})
+
+
+def check_unit_exit_events(state, reports, db_unit, send, observed_at, now_ts):
+    """Per-event notification; recent observation windows overlap. Never use a planned
+    start as a substitute for exit proof. Return DB events staged for independent
+    baseline-monitor deduplication; that monitor still catches missing journal evidence."""
+    track = state.entry(UNIT_EVENT_STATE)
+    seen = track.setdefault("seen", {})
+    pending = track.setdefault("pending", {})
+    baselines = track.setdefault("baselines", {})
+    state.data[UNIT_EVENT_STATE] = track
+    db_covered = set()
+    for unit, report in sorted(reports.items()):
+        slug = unit.replace(".", "-").replace("@", "-")
+        snapshot, previous = report.get("snapshot"), baselines.get(unit)
+        if snapshot is not None:
+            # A blank journal may mean no events, or lost records. If a sampled
+            # process actually changed, do not call the transition healthy without proof.
+            if previous is not None:
+                same_boot = snapshot["boot"] == previous["boot"]
+                delta = snapshot["restarts"] - previous["restarts"] if same_boot else 0
+                changed = not same_boot or snapshot["start"] != previous["start"]
+                matches = [t for t in report.get("transitions", ())
+                           if t["boot"] == snapshot["boot"] and t["mono"] >= snapshot["start"]]
+                bad = [e for e in report.get("events", ())
+                       if e["boot"] == previous["boot"] and e["mono"] >= previous["start"]]
+                if ((changed and (not same_boot or not matches or matches[-1]["outcome"] == "unknown"))
+                        or (delta > 0 and len(bad) < delta)):
+                    report["restart_unknown"] = True
+            baselines[unit] = snapshot
+        for event in report.get("events", ()):
+            if unit == db_unit:
+                db_covered.add((event["boot"], event["mono"]))
+            key = f"host-health:unit-exit:{slug}:{event['boot']}:{event['mono']}"
+            if key in seen or key in pending:
+                continue
+            at = event.get("at")
+            time_text = f"事件时间 {at}" if at else f"退出时间未知；检测时间 {observed_at}"
+            pending[key] = {"title": f"主机单元 {unit} 异常退出（{time_text}；{event['reason']}）",
+                            "detail": event["detail"], "occurred_at": at or observed_at}
+    # Keep deliveries retryable even after the journal window closes.
+    for key, ts in list(seen.items()):
+        if 0 <= now_ts - ts > 86400:
+            del seen[key]
+    state.save()
+    for key, alert in list(pending.items()):
+        if send(key, "warning", alert["title"], alert["detail"], alert["occurred_at"]):
+            seen[key] = now_ts
+            del pending[key]
+            state.save()
+    return db_covered
 
 
 def check_tls(cert_days, state, emit, warn_days=TLS_WARN_DAYS):
@@ -336,14 +405,33 @@ def probe_unit_active(unit, run=subprocess.run):
     return out or None
 
 
+def manager_journal(unit, *, boot=None, window_min=None, run=subprocess.run, plans=False):
+    command = ["journalctl", "--no-pager", "--quiet", "-o", "json", "-n", str(JOURNAL_LIMIT),
+               f"--output-fields={DB_JOURNAL_FIELDS}", f"UNIT={unit}"]
+    if boot is not None:
+        command.append(f"_BOOT_ID={boot}")
+    if window_min is not None:
+        command += ["--since", f"-{window_min}min"]
+    ids = (*UNIT_JOURNAL_IDS, DB_PLAN_MESSAGE_ID) if plans else UNIT_JOURNAL_IDS
+    command += [f"MESSAGE_ID={mid}" for mid in ids]
+    try:
+        result = run(command, capture_output=True, text=True, timeout=TIMEOUT_SECONDS,
+                     stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0 or (getattr(result, "stderr", "") or "").strip():
+        return None
+    return result.stdout or ""
+
+
 def collect_units(units, window_min=RESTART_WINDOW_MIN, run=subprocess.run):
     reports = {}
     for unit in units:
-        active = probe_unit_active(unit, run)
-        journal = run_readonly(["journalctl", "-u", unit, "--since", f"-{window_min}min",
-                                "--no-pager", "-o", "cat"])
-        restarts = sum(1 for line in journal.splitlines() if line.startswith("Started "))
-        reports[unit] = {"active": active, "restarts": restarts}
+        active, snapshot = collect_unit_snapshot(unit, run=run)
+        journal = manager_journal(unit, window_min=window_min, run=run)
+        reports[unit] = {"active": active, "snapshot": snapshot, **restart_observations(journal, unit)}
+        if snapshot is None:
+            reports[unit]["restart_unknown"] = True
     return reports
 
 
@@ -369,10 +457,13 @@ def db_start_time(value):
         return None
 
 
-def collect_db_restart_snapshot(unit, run=subprocess.run, boot_path="/proc/sys/kernel/random/boot_id"):
-    """One systemctl snapshot. An inactive/failed unit remains covered by check_units."""
+def collect_unit_snapshot(unit, run=subprocess.run, boot_path="/proc/sys/kernel/random/boot_id"):
+    """Read active state and restart identity in one bounded systemctl operation."""
     try:
         boot = Path(boot_path).read_text(encoding="ascii").strip().replace("-", "")
+    except (OSError, ValueError):
+        boot = ""
+    try:
         result = run([
             "systemctl", "show", "--no-pager", "--property=LoadState", "--property=ActiveState",
             "--property=NRestarts", "--property=ExecMainStartTimestampMonotonic",
@@ -380,41 +471,183 @@ def collect_db_restart_snapshot(unit, run=subprocess.run, boot_path="/proc/sys/k
         ], capture_output=True, text=True, timeout=TIMEOUT_SECONDS, stdin=subprocess.DEVNULL,
             env={**os.environ, "LC_ALL": "C", "TZ": "UTC"})
     except (OSError, ValueError, subprocess.SubprocessError):
-        return None
-    if result.returncode != 0 or not re.fullmatch(r"[0-9a-f]{32}", boot):
-        return None
+        return None, None
+    if result.returncode != 0:
+        return None, None
     fields = dict(line.split("=", 1) for line in (result.stdout or "").splitlines() if "=" in line)
+    active = fields.get("ActiveState")
     restarts = db_uint(fields.get("NRestarts"))
     start = db_uint(fields.get("ExecMainStartTimestampMonotonic"))
-    if (fields.get("LoadState") != "loaded" or fields.get("ActiveState") != "active"
-            or restarts is None or not start):
-        return None
-    return {"unit": unit, "boot": boot, "start": start, "restarts": restarts,
-            "started_at": db_start_time(fields.get("ExecMainStartTimestamp"))}
+    if (fields.get("LoadState") != "loaded" or active != "active"
+            or not re.fullmatch(r"[0-9a-f]{32}", boot) or restarts is None or not start):
+        return active or None, None
+    return active, {"unit": unit, "boot": boot, "start": start, "restarts": restarts,
+                    "started_at": db_start_time(fields.get("ExecMainStartTimestamp"))}
+
+
+def collect_db_restart_snapshot(unit, run=subprocess.run, boot_path="/proc/sys/kernel/random/boot_id"):
+    """Compatibility for injected database collectors and the traffic-handoff monitor."""
+    return collect_unit_snapshot(unit, run, boot_path)[1]
 
 
 def collect_db_restart_journal(unit, boot):
-    """Read only systemd manager exits and root-written plan records for this unit and boot."""
-    return run_readonly([
-        "journalctl", "--no-pager", "--quiet", "-o", "json", "-n", "256",
-        f"--output-fields={DB_JOURNAL_FIELDS}", f"_BOOT_ID={boot}", f"UNIT={unit}",
-        f"MESSAGE_ID={DB_EXIT_MESSAGE_ID}", f"MESSAGE_ID={DB_PLAN_MESSAGE_ID}",
-    ])
+    return manager_journal(unit, boot=boot, plans=True)
 
 
-def db_restart_journal_entries(text, unit, boot):
+def manager_entries(text, unit, boot=None):
+    """Use trusted manager metadata, never application log text as intent or exit proof."""
     result = []
-    for line in text.splitlines():
+    complete = text is not None
+    for line in (text or "").splitlines():
         try:
             row = json.loads(line)
         except ValueError:
+            complete = False
             continue
-        if not isinstance(row, dict) or row.get("UNIT") != unit or row.get("_BOOT_ID") != boot:
+        if not isinstance(row, dict) or row.get("UNIT") != unit:
+            complete = False
+            continue
+        row_boot = row.get("_BOOT_ID")
+        if not isinstance(row_boot, str) or not re.fullmatch(r"[0-9a-f]{32}", row_boot):
+            complete = False
+            continue
+        if boot is not None and row_boot != boot:
             continue
         ts = db_uint(row.get("__MONOTONIC_TIMESTAMP"))
-        if ts is not None:
+        if ts is None:
+            complete = False
+            continue
+        mid = row.get("MESSAGE_ID")
+        if mid == DB_PLAN_MESSAGE_ID:
+            if row.get("_UID") == "0":
+                result.append((ts, row))
+        elif mid in UNIT_JOURNAL_IDS and row.get("_PID") == "1" and row.get("_UID") == "0":
             result.append((ts, row))
-    return sorted(result, key=lambda item: item[0])
+    if len((text or "").splitlines()) >= JOURNAL_LIMIT:
+        complete = False
+    return sorted(result, key=lambda item: (item[1]["_BOOT_ID"], item[0])), complete
+
+
+def db_restart_journal_entries(text, unit, boot):
+    return manager_entries(text, unit, boot)[0]
+
+
+def journal_time(row):
+    wall_us = db_uint(row.get("__REALTIME_TIMESTAMP"))
+    try:
+        return (datetime.fromtimestamp(wall_us / 1_000_000, timezone.utc).isoformat()
+                .replace("+00:00", "Z")) if wall_us is not None else None
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def classify_exit_episode(entries):
+    """A successful stop is affirmative evidence; a plan or Started alone never is.
+    Any abnormal result wins over a successful administrative stop later in the episode.
+    """
+    stopped = [mono for mono, row in entries
+               if row.get("MESSAGE_ID") == UNIT_STOPPED_ID and row.get("JOB_RESULT") == "done"]
+    successes = [mono for mono, row in entries if row.get("MESSAGE_ID") == UNIT_SUCCESS_ID]
+    clean = any(ok <= stop for ok in successes for stop in stopped)
+    attempts = [mono for mono, row in entries if row.get("MESSAGE_ID") == UNIT_STOPPING_ID]
+    scheduled = any(row.get("MESSAGE_ID") == UNIT_RESTART_ID for _, row in entries)
+    boundaries = [mono for mono, row in entries
+                  if row.get("MESSAGE_ID") in (UNIT_STARTED_ID, UNIT_RESTART_ID, UNIT_STOPPED_ID)]
+    bad, oom, failures = [], [], []
+    for mono, row in entries:
+        mid = row.get("MESSAGE_ID")
+        if mid == UNIT_OOM_ID or (mid == UNIT_FAILURE_ID and row.get("UNIT_RESULT") == "oom-kill"):
+            oom.append((mono, row))
+        elif mid == UNIT_FAILURE_ID:
+            failures.append((mono, row))
+        elif mid == DB_EXIT_MESSAGE_ID:
+            message = row.get("MESSAGE")
+            if not isinstance(message, str) or not message.split(": ", 1)[-1].startswith("Main process exited,"):
+                continue
+            code, status = row.get("EXIT_CODE"), db_uint(row.get("EXIT_STATUS"))
+            if code not in ("exited", "killed", "dumped") or status is None or status > 255:
+                failures.append((mono, row))
+                continue
+            # SIGTERM during a manager-requested and confirmed successful stop is normal.
+            # A TERM before stop intent, SIGKILL, dump or nonzero exit is never explained away.
+            if code == "exited" and status == 0:
+                continue
+            if (code == "killed" and status == 15 and clean and not scheduled
+                    and any(intent <= mono <= ok <= stop
+                            and not any(intent <= boundary < stop for boundary in boundaries)
+                            for intent in attempts for ok in successes for stop in stopped)):
+                continue
+            bad.append((mono, row, code, status))
+    if oom or bad or failures:
+        chosen = min((oom + [item[:2] for item in bad] + failures), key=lambda item: item[0])
+        mono, row = chosen
+        detail = {"count": 1, "environment": "production"}
+        reason = "内存不足被杀（oom-kill）" if oom else ""
+        exact = bad[0] if bad else None
+        if exact:
+            _, _, code, status = exact
+            specific = (f"服务主进程退出码 {status}" if code == "exited"
+                        else f"服务主进程退出信号 {status}（{code}）")
+            reason = f"{reason}；{specific}" if reason else specific
+            if code == "exited":
+                detail["exitCode"] = status
+            else:
+                detail["ExecMainStatus"] = str(status)
+        if not reason:
+            result = row.get("UNIT_RESULT")
+            # Do not include arbitrary journal strings.
+            known = {"exit-code", "signal", "core-dump", "timeout", "watchdog",
+                     "resources", "protocol", "start-limit-hit"}
+            reason = f"服务失败（{result}；退出码未取得）" if isinstance(result, str) and result in known else "退出原因未知（服务失败记录）"
+        return "abnormal", {"boot": row["_BOOT_ID"], "mono": mono, "at": journal_time(row),
+                            "reason": reason, "detail": detail}
+    return ("normal" if clean and not scheduled else "unknown"), None
+
+
+def restart_observations(text, unit):
+    entries, complete = manager_entries(text, unit)
+    events, transitions, unknown = [], [], not complete
+    segment = []
+    current_boot = None
+    covered_start = None
+
+    def finish(require_reason, boundary=None):
+        nonlocal unknown
+        outcome, event = classify_exit_episode(segment)
+        if event:
+            events.append(event)
+        elif require_reason and (outcome != "normal" or not complete):
+            unknown = True
+        if boundary is not None:
+            transitions.append({"boot": current_boot, "mono": boundary,
+                                "outcome": outcome if complete or event else "unknown"})
+
+    for mono, row in entries:
+        if current_boot != row["_BOOT_ID"]:
+            finish(False)
+            segment = []
+            current_boot = row["_BOOT_ID"]
+            covered_start = None
+        mid = row.get("MESSAGE_ID")
+        if mid == UNIT_STARTED_ID:
+            if covered_start is None or segment:
+                finish(True, mono)
+            else:
+                # The scheduled restart already carries the preceding exit reason.
+                transitions.append({"boot": current_boot, "mono": mono,
+                                    "outcome": covered_start})
+            segment = []
+            covered_start = None
+        else:
+            segment.append((mono, row))
+            if mid == UNIT_RESTART_ID:
+                outcome, event = classify_exit_episode(segment)
+                finish(True)
+                segment = []
+                covered_start = outcome if complete or event else "unknown"
+    finish(False)
+    return {"restarts": len(events), "events": events, "transitions": transitions,
+            "restart_unknown": unknown}
 
 
 def db_handoff_from_manifest(value, unit):
@@ -465,61 +698,56 @@ def db_start_plan_state(old, new, entries, now_mono):
     return False
 
 
-def db_previous_exit(old, new, entries, since=None):
-    """Never use ExecMainStatus for the current process to describe the previous one."""
-    exits = []
-    for mono, row in entries:
-        if (row.get("MESSAGE_ID") != DB_EXIT_MESSAGE_ID or row.get("_PID") != "1"
-                or row.get("_UID") != "0" or mono < (since or old["start"])
-                or (new["boot"] == old["boot"] and mono > new["start"])):
-            continue
-        message = row.get("MESSAGE")
-        if not isinstance(message, str) or not message.split(": ", 1)[-1].startswith("Main process exited,"):
-            continue
-        kind = row.get("EXIT_CODE")
-        status = db_uint(row.get("EXIT_STATUS"))
-        wall_us = db_uint(row.get("__REALTIME_TIMESTAMP"))
-        if kind not in ("exited", "killed", "dumped") or status is None or status > 255 or wall_us is None:
-            continue
-        try:
-            at = datetime.fromtimestamp(wall_us / 1_000_000, timezone.utc).isoformat().replace("+00:00", "Z")
-        except (OverflowError, OSError, ValueError):
-            continue
-        exits.append((kind, status, at))
-    # A clean administrative stop can follow an earlier unexpected exit before the next sample.
-    for item in reversed(exits):
-        if item[0] != "exited" or item[1] != 0:
-            return item
-    return exits[-1] if exits else None
-
-
-def stage_db_restart_alert(pending, unit, old, new, rows, observed_at, delta, since):
-    same_boot = new["boot"] == old["boot"]
-    exit_proof = db_previous_exit(old, new, rows, since)
-    # For host reboot the absence of a prior exit is normal; never invent a code.
-    occurred_at = (exit_proof[2] if exit_proof else new.get("started_at")) or observed_at
-    noun = "退出时间" if exit_proof else ("启动时间" if new.get("started_at") else "检测时间")
-    # The pre-cutover counter also includes activity before the new color received traffic.
-    count = 1 if since is not None else max(delta, 1)
-    detail = {"count": count, "environment": "production"}
-    exit_text = "服务主进程退出码未取得"
-    if exit_proof:
-        kind, status, _ = exit_proof
-        exit_text = f"服务主进程退出码 {status}" if kind == "exited" else f"服务主进程退出信号 {status}（{kind}）"
-        if kind == "exited":
-            detail["exitCode"] = status
+def db_exit_evidence(old, new, entries, since=None):
+    bounded = [(mono, row) for mono, row in entries
+               if mono >= (since or old["start"])
+               and (new["boot"] != old["boot"] or mono <= new["start"])]
+    # Split completed invocations: a later graceful stop or stop-job proof
+    # must not explain an earlier unexpected TERM or a failed restart.
+    segment = []
+    outcomes = []
+    for mono, row in bounded:
+        if row.get("MESSAGE_ID") == UNIT_STARTED_ID:
+            if segment:
+                outcomes.append(classify_exit_episode(segment))
+            segment = []
         else:
-            detail["ExecMainStatus"] = str(status)
+            segment.append((mono, row))
+            if row.get("MESSAGE_ID") == UNIT_RESTART_ID:
+                outcomes.append(classify_exit_episode(segment))
+                segment = []
+    if segment:
+        outcomes.append(classify_exit_episode(segment))
+    bad = [e for status, e in outcomes if status == "abnormal"]
+    if bad:
+        return "abnormal", bad[-1]
+    # Ignore plan-only trailing records, but require real clean-stop evidence.
+    statuses = [status for status, _ in outcomes]
+    return ("normal" if statuses and all(status == "normal" for status in statuses)
+            else "unknown"), None
+
+
+def stage_db_restart_alert(pending, unit, old, new, evidence, observed_at, delta, since):
+    same_boot = new["boot"] == old["boot"]
+    outcome, event = evidence
+    at = event.get("at") if event else None
+    occurred_at = at or new.get("started_at") or observed_at
+    noun = "事件时间" if at else ("启动时间" if new.get("started_at") else "检测时间")
+    count = 1 if since is not None else max(delta, 1)
+    detail = {**(event["detail"] if event else {}), "count": count, "environment": "production"}
+    exit_text = event["reason"] if event else "退出原因未知，退出码未取得"
     slug = unit.replace("@", "-")
     key = f"host-health:db-restart:{slug}:{new['boot']}:{new['start']}:{new['restarts']}"
     cause = "主机重启后已重新运行" if not same_boot else f"已重新运行，检测到重启 {count} 次"
+    title_kind = "意外重启" if outcome == "abnormal" else "重启原因未知"
     pending.setdefault(key, {
-        "title": f"SurrealDB 接流单元 {slug} 意外重启（{cause}；{noun} {occurred_at}；{exit_text}）",
+        "title": f"SurrealDB 接流单元 {slug} {title_kind}（{cause}；{noun} {occurred_at}；{exit_text}）",
         "detail": detail, "occurred_at": occurred_at,
     })
 
 
-def check_db_restart(state, unit, snapshot, journal, send, observed_at, now_mono, handoff=None):
+def check_db_restart(state, unit, snapshot, journal, send, observed_at, now_mono, handoff=None,
+                     covered_events=()):
     """Persist the baseline and pending notifications; independent events have no cooldown."""
     track = state.entry(DB_RESTART_STATE)
     previous = track.get("baseline")
@@ -552,11 +780,25 @@ def check_db_restart(state, unit, snapshot, journal, send, observed_at, now_mono
             new_start = not same_boot or snapshot["start"] != reference["start"]
             if delta > 0 or new_start:
                 boot = reference["boot"]
-                rows = db_restart_journal_entries(journal(unit, boot), unit, boot)
-                planned = db_start_plan_state(reference, snapshot, rows, now_mono) if delta <= 0 else False
-                if planned is False:
-                    stage_db_restart_alert(pending, unit, reference, snapshot, rows,
-                                           observed_at, delta, since)
+                rows, complete = manager_entries(journal(unit, boot), unit, boot)
+                outcome, event = db_exit_evidence(reference, snapshot, rows, since)
+                # Strong failure evidence is considered BEFORE administrative plan evidence.
+                # Plans alone cannot establish a normal exit. Counter growth likewise
+                # cannot be explained away by a later successful manual restart.
+                if outcome == "abnormal":
+                    if (event["boot"], event["mono"]) not in covered_events:
+                        stage_db_restart_alert(pending, unit, reference, snapshot, (outcome, event),
+                                               observed_at, delta, since)
+                elif outcome == "normal" and complete and same_boot and delta <= 0:
+                    planned = True
+                else:
+                    planned = db_start_plan_state(reference, snapshot, rows, now_mono) if delta <= 0 else False
+                    if planned is None:
+                        print("[host-health] 数据库重启原因未知，等待计划完成确认", file=sys.stderr)
+                    else:
+                        planned = False
+                        stage_db_restart_alert(pending, unit, reference, snapshot, ("unknown", None),
+                                               observed_at, delta, since)
         if planned is not None:
             # A counter reset without a process change simply establishes a new baseline.
             track["baseline"] = snapshot
@@ -671,15 +913,28 @@ def main(argv=None, *, collectors=None, now=None, opener=None, state_dir=None):
                  occurred_at, now_ts, opener)
 
     check_disk(disk_text, emit, disk_warn, disk_crit)
-    check_units(unit_reports, emit, restart_max)
     db_unit = db_unit_from_manifest(units)
-    db_snapshot = collectors.get("db_restart", collect_db_restart_snapshot)(db_unit) if db_unit else None
+    covered_events = check_unit_exit_events(
+        state, unit_reports, db_unit,
+        lambda key, severity, title, detail, at: send_alert(
+            ops_module, ops_env, key, severity, title, detail, at, opener),
+        occurred_at, now_ts)
+    check_units(unit_reports, emit, restart_max)
+    db_snapshot = None
+    if db_unit:
+        if "db_restart" in collectors:
+            db_snapshot = collectors["db_restart"](db_unit)
+        elif "snapshot" in unit_reports.get(db_unit, {}):
+            db_snapshot = unit_reports[db_unit]["snapshot"]
+        else:
+            db_snapshot = collect_db_restart_snapshot(db_unit)
     check_db_restart(
         state, db_unit, db_snapshot, collectors.get("db_restart_journal", collect_db_restart_journal),
         lambda key, severity, title, detail, at: send_alert(
             ops_module, ops_env, key, severity, title, detail, at, opener),
         occurred_at, time.monotonic_ns() // 1000,
         db_handoff_from_manifest(ops_env.get("HOST_HEALTH_DB_HANDOFF"), db_unit),
+        covered_events=covered_events,
     )
     check_tls(cert_days, state, emit, tls_days)
     check_http5xx(http_journal, state, emit, http_pct)
