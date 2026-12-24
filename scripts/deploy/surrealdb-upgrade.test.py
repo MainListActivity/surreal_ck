@@ -1045,6 +1045,66 @@ class AccessRotationBinaryTests(unittest.TestCase):
                     process.wait(timeout=20)
 
 
+class DrainEvidenceTests(unittest.TestCase):
+    counts = ("websockets", "pending_live", "http_in_flight", "write_transactions_open",
+              "write_transactions_committing", "maintenance_tasks_in_flight")
+    idle = dict.fromkeys(counts, 0) | {"draining": True}
+
+    @staticmethod
+    def shell_function(path, name):
+        source = Path(__file__).with_name(path).read_text()
+        start = source.index(name + "() {")
+        return source[start:source.index("\n}\n", start) + 2]
+
+    def test_both_stop_commands_require_unambiguous_zero_in_every_counter(self):
+        receipts = [("valid", json.dumps(self.idle), True),
+                    ("future-field", json.dumps(self.idle | {"additional": 9}), True),
+                    ("v5", '{"draining":true,"websockets":0,"pending_live":0}', False),
+                    ("undrained", json.dumps(self.idle | {"draining": False}), False),
+                    ("duplicate", json.dumps(self.idle)[:-1] + ', "websockets":0}', False),
+                    ("no-json", "", False)]
+        for key in self.counts:
+            receipts.append((key + ":absent", json.dumps({k: v for k, v in self.idle.items() if k != key}), False))
+            for bad in (None, False, "0", 0.0, -1, 1):
+                receipts.append((key + ":" + repr(bad), json.dumps(self.idle | {key: bad}), False))
+        for path in ("surrealdb-bg-update.sh", "surrealdb-blue-green.sh"):
+            predicate = self.shell_function(path, "drained_zero") + "\ndrained_zero"
+            for label, receipt, expected in receipts:
+                with self.subTest(path=path, case=label):
+                    result = subprocess.run(["bash", "-c", predicate], input=receipt, text=True, capture_output=True)
+                    self.assertEqual(result.returncode == 0, expected)
+
+    def test_restore_cannot_stop_an_instance_without_its_own_full_receipt(self):
+        path = "surrealdb-bg-update.sh"
+        functions = self.shell_function(path, "drained_zero") + "\n" + self.shell_function(path, "adopt_restore")
+        # All host commands are stubs; only the two extracted production shell functions run.
+        harness = """
+note() { :; }; legacy_guard_off() { :; }; hono_deps_restore() { :; }; host_health_restore() { :; }
+wait_ready_port() { :; }; stable_is_legacy() { [[ $LEGACY_READY == yes ]]; }; stable_healthy() { :; }
+color_port() { echo "$1"; }; drain_api() { [[ $POST_OK == yes ]]; }
+wait_drained() { if [[ $1 == blue ]]; then printf %s "$BLUE"; else printf %s "$GREEN"; fi | drained_zero; }
+systemctl() { case "$1" in show) echo "$UNIT_STATE" ;; stop) echo "stop:$2" ;; esac; return 0; }
+"""
+        old = '{"draining":true,"websockets":0,"pending_live":0}'
+        zero = json.dumps(self.idle)
+        for label, blue, green, ready, posted, unit_state, stops, ok in [
+                ("old-blue", old, zero, "yes", "yes", "active", [], False),
+                ("unknown-green", zero, old, "yes", "yes", "active", ["stop:fixture@blue.service"], False),
+                ("not-draining", zero, zero, "yes", "no", "active", [], False),
+                ("legacy-not-ready", zero, zero, "no", "yes", "active", [], False),
+                ("unknown-unit", zero, zero, "yes", "yes", "deactivating", [], False),
+                ("both-confirmed", zero, zero, "yes", "yes", "active", ["stop:fixture@blue.service", "stop:fixture@green.service"], True)]:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as state:
+                env = dict(os.environ, STATE=state, STABLE_PORT="fixture", ADOPTED_MARKER_NAME="marker",
+                           LEGACY_UNIT="fixture-legacy", UNIT_PREFIX="fixture", LEGACY_READY=ready,
+                           POST_OK=posted, BLUE=blue, GREEN=green, UNIT_STATE=unit_state)
+                for call in ("adopt_restore", "adopt_restore drain"):
+                    result = subprocess.run(["bash", "-c", "set -euo pipefail\n" + functions + harness + call],
+                                            env=env, text=True, capture_output=True)
+                    self.assertEqual(result.stdout.splitlines(), stops)
+                    self.assertEqual(result.returncode == 0, ok, result.stderr)
+
+
 class BlueGreenTests(unittest.TestCase):
     def invoke(self, operation, color, *, ready=True, drained=True,
                drain_status='{"draining":true,"websockets":1,"pending_live":0}',
@@ -1108,7 +1168,7 @@ class BlueGreenTests(unittest.TestCase):
         self.assertNotIn("stop surrealdb-bg@", log)
 
     def test_only_valid_idle_status_reaches_the_caddy_drain_check(self):
-        idle = '{"draining":true,"websockets":0,"pending_live":0}'
+        idle = json.dumps(DrainEvidenceTests.idle)
         _, log = self.invoke("stop", "green", drained=False, drain_status=idle)
         self.assertIn("drained green http://127.0.0.1:18001", log)
         for status in ("not JSON", '{"draining":true,"websockets":false,"pending_live":0}', '{"draining":true}'):

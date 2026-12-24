@@ -50,6 +50,22 @@ current_color() {
   printf '%s\n' "$current"
 }
 
+drained_zero() {
+  python3 -c '
+import json, sys
+def unambiguous(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs): raise ValueError("duplicate field")
+    return result
+try: status = json.load(sys.stdin, object_pairs_hook=unambiguous)
+except (ValueError, RecursionError): sys.exit(1)
+required = ("websockets", "pending_live", "http_in_flight", "write_transactions_open",
+            "write_transactions_committing", "maintenance_tasks_in_flight")
+ok = (isinstance(status, dict) and status.get("draining") is True and
+      all(type(status.get(k)) is int and status[k] == 0 for k in required))
+sys.exit(0 if ok else 1)'
+}
+
 drain() {
   local endpoint=$1 method=$2
   http --netrc-file "$netrc" --request "$method" "$endpoint/_internal/drain"
@@ -118,15 +134,7 @@ case "$operation" in
     deadline=$((SECONDS + drain_seconds))
     idle_since=-1
     while (( SECONDS < deadline )); do
-      if drain "$url" GET | python3 -c '
-import json, sys
-try:
-    status = json.load(sys.stdin)
-except ValueError:
-    sys.exit(1)
-sys.exit(not (isinstance(status, dict) and status.get("draining") is True and
-              all(type(status.get(key)) is int and status[key] == 0 for key in ("websockets", "pending_live"))))
-' &&
+      if drain "$url" GET | drained_zero &&
         "$hook" drained "$color" "$url"; then
         (( idle_since >= 0 )) || idle_since=$SECONDS
         if (( SECONDS - idle_since >= 8 )); then
