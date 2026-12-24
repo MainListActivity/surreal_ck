@@ -73,7 +73,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: MainListActivity/surreal_ck
-          ref: 8531ee15acbd262127d4ad3241a3652edc585dce
+          ref: 2434a34c441a3ac751dcd197c0ec4e4e86561631
           persist-credentials: false
 
       - name: Checkout reviewed drain decision oracle
