@@ -12,7 +12,10 @@ import { resolveWorkspaceBySlug } from "../../ai/office/employee-service";
 import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { systemWorkbookSessions } from "../db/system-workbook-session";
 import { dateTimeTimestamp, toIsoDateTimeString } from "../db/surreal-values";
+import { withDeadline } from "../db/operation-deadline";
 import { env } from "../env";
+import { startQuotaLoop } from "../quota/sweeps";
+import { markWorkerLoopNotStarted } from "../quota/worker-liveness";
 import { HttpError } from "../http-error";
 import { generateToken, hashToken, safeTextEqual, signPayload, verifySignature } from "../secure-token";
 import { archiveMeeting, formatIdentityHint, matchesArchiveSheet, verifyArchiveSheets, type archiveConfigSchema, type ExpectedSubject } from "./roster-archive";
@@ -29,6 +32,30 @@ import { RosterMeetingEvents } from "./roster-stream";
 import { castVote, participantPolls, publishPoll, readVoterStanding, receipt, recordDigest, voteAgendaSchema, voteResults, voteResultsWithAttendance } from "./roster-votes";
 import { rosterRoomLocked, SFU_ROOM_TTL_MS, type PrivateMeetingSfu, type RoomRecording, type RosterSfuEvent, type SfuActor } from "./sfu";
 
+type AdoptedRoom = ReturnType<PrivateMeetingSfu["adoptedManagedRooms"]>[number];
+
+/** 等待指定时长；中止时立即返回。不阻止进程退出。 */
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => { clearTimeout(timer); signal?.removeEventListener("abort", done); resolve(); };
+    const timer = setTimeout(done, ms);
+    timer.unref?.();
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
+/** 只用于无副作用的读取：中止时放弃等待结果。 */
+async function abortable<T>(signal: AbortSignal | undefined, run: () => Promise<T>): Promise<T> {
+  if (!signal) return run();
+  const aborted = Promise.withResolvers<never>();
+  const abort = () => aborted.reject(signal.reason);
+  if (signal.aborted) throw signal.reason;
+  signal.addEventListener("abort", abort, { once: true });
+  try { return await Promise.race([run(), aborted.promise]); }
+  finally { signal.removeEventListener("abort", abort); }
+}
+
 const PASS_TABLE = "roster_meeting_pass";
 const MEETING_TABLE = "roster_meeting";
 const WINDOW = 15 * 60_000;
@@ -36,6 +63,16 @@ const LOCK = 30 * 60_000;
 const SESSION_TTL = 2 * 60 * 60_000;
 const PASS_TTL = 7 * 24 * 60 * 60_000;
 const MAX_BUCKETS = 20_000;
+/** /health loops 中的收尾巡检标识。 */
+const SETTLEMENT_LOOP = "roster-meeting-settlement";
+const SETTLEMENT_INTERVAL_MS = 30_000;
+const RECOVERY_READ_TIMEOUT_MS = 5_000;
+const RECOVERY_RETRY_MS = 250;
+const RECOVERY_MAX_RETRY_MS = 2_000;
+const RECOVERY_LIMIT_MS = 30 * 60_000;
+const RECOVERY_LOG_MS = 30_000;
+/** 预留开始凭证不足此时长时，可能是另一个仍在运行的后端正在开会，不能当作残留清掉。 */
+const RECOVERY_START_GRACE_MS = 10_000;
 export const MAX_ROSTER_BATCH = 500;
 const slugPattern = /^[a-z0-9][a-z0-9-]{0,62}$/u;
 const passPattern = /^([a-z0-9][a-z0-9-]{0,62})\.[A-Za-z0-9_-]{43}$/u;
@@ -302,6 +339,13 @@ class VerifyLimits {
   success(hash: string): void { this.passes.delete(hash); }
 }
 
+export class RosterSettlementSweepError extends Error {
+  constructor(faults: number) {
+    super(`${faults} 场会议收尾因依赖故障未完成`);
+    this.name = "RosterSettlementSweepError";
+  }
+}
+
 export class RosterMeetingService {
   private readonly assertWorkspaceWritable: NonNullable<Deps["assertWorkspaceWritable"]>;
   readonly events = new RosterMeetingEvents();
@@ -355,20 +399,29 @@ export class RosterMeetingService {
   }
 
   startSettlementPatrol() {
-    if (!this.settlement || !this.evidenceJobs || !this.getPepper()) return;
-    const tick = () => {
-      if (this.settlementScan) return;
-      this.settlementScan = this.scanSettlement().catch(() => console.error("[meeting-roster] 收尾巡检暂不可用"))
-        .finally(() => { this.settlementScan = undefined; });
-    };
-    const timer = setInterval(tick, 30_000);
-    timer.unref?.(); tick();
-    return async () => { clearInterval(timer); await this.settlementScan; };
+    if (!this.settlement || !this.evidenceJobs || !this.getPepper()) {
+      // 生产启用了名册会议却凑不齐收尾依赖：在 /health 里明确显示未启动，而不是静默缺席。
+      if (this.requireEvidence && this.media && this.getPepper()) markWorkerLoopNotStarted(SETTLEMENT_LOOP, SETTLEMENT_INTERVAL_MS);
+      return;
+    }
+    const loop = startQuotaLoop({
+      name: SETTLEMENT_LOOP,
+      intervalMs: SETTLEMENT_INTERVAL_MS,
+      tickTimeoutMs: 2 * 60_000,
+      runOnce: () => {
+        this.settlementScan ??= this.scanSettlement().finally(() => { this.settlementScan = undefined; });
+        return this.settlementScan;
+      },
+      onError: () => console.error("[meeting-roster] 收尾巡检暂不可用"),
+    });
+    return async () => { loop.stop(); await this.settlementScan?.catch(() => undefined); };
   }
 
+  /** 单场会议的业务拒绝只走该会议自己的告警；巡检本身或依赖故障在处理完本轮后抛出，供 /health 记为失败。 */
   async scanSettlement() {
     const store = this.settlement;
     if (!store || !this.evidenceJobs || this.mediaReadonly) return;
+    let faults = 0;
     for (let receipt of await store.due()) {
       try {
         const attention = await store.attention(receipt);
@@ -395,9 +448,11 @@ export class RosterMeetingService {
       } catch (error) {
         console.error("[meeting-roster] 收尾巡检失败", { errorName: error instanceof Error ? error.name : typeof error,
           ...(error instanceof HttpError ? { errorCode: error.code } : {}) });
+        if (!(error instanceof HttpError) || error.status >= 500) faults++;
         await this.settlementFailure(receipt, "close");
       } finally { await store.defer(receipt); }
     }
+    if (faults) throw new RosterSettlementSweepError(faults);
   }
 
   private async allowExisting(database: string, meeting: Meeting, pass: Pass) {
@@ -1647,74 +1702,99 @@ export class RosterMeetingService {
   }
 
   /**
+   * 系统数据库就绪后由启动流程调用：恢复进行中的会议并续跑封存队列。stop 立即放弃等待中的重试与读取，
+   * 只等已经发出的散房动作落地，供关停流程在关闭数据库之前收尾。
+   */
+  startRecovery(): { settled: Promise<void>; stop(): Promise<void> } {
+    const abort = new AbortController();
+    const settled = this.recoverMedia(abort.signal).catch((error: unknown) => {
+      console.error("[meeting-roster] 媒体接线恢复异常", { errorName: error instanceof Error ? error.name : typeof error });
+    });
+    // 桥接只读副本不领取封存任务：散房会被拒绝，只会抢占正式进程的收尾租约并误发告警。
+    if (!this.mediaReadonly) this.evidenceJobs?.start();
+    return { settled, stop: () => { abort.abort(); return settled; } };
+  }
+
+  /**
    * 发布重启后的媒体接线恢复：SFU 收养的存活管理房按会议重接存证与变更通知，
    * 会议已关闭或房主不匹配则散房。重接线窗口内媒体准入由 SFU 侧 503 挡回，客户端退避重试。
+   *
+   * 失败按 250ms 起、2s 封顶退避，每轮结束才排下一轮，不会重叠堆积。至多重试 30 分钟——
+   * 覆盖发布窗口内的库抖动；超时后房间保持 503（安全终态，授权存疑时永不错误放行），
+   * 由下一次进程重启或会议自然到期收尾。
    */
-  async recoverMedia(): Promise<void> {
+  async recoverMedia(signal?: AbortSignal): Promise<void> {
     const media = this.media;
     if (!media?.adoptedManagedRooms || !media.attachRoster) return;
-    await media.whenReady?.().catch(() => undefined);
-    // 查询失败（库不可达等）的房间留在重试集合：既不放行也不散房。
-    // 至多重试 30 分钟——覆盖发布窗口内的库抖动；超时后房间保持 503（安全终态，
-    // 授权存疑时永不错误放行），由下一次进程重启或会议自然到期收尾。
-    const deadline = this.now() + 30 * 60_000;
-    const pending = new Map(media.adoptedManagedRooms().map((room) => [`${room.workspace}/${room.roomId}`, room]));
-    while (pending.size && this.now() < deadline) {
-      let progressed = false;
-      for (const [key, { workspace, roomId, meetingId }] of [...pending]) {
+    const deadline = this.now() + RECOVERY_LIMIT_MS;
+    let pending: Map<string, AdoptedRoom> | undefined;
+    let delay = RECOVERY_RETRY_MS;
+    let loggedAt = -Infinity;
+    while (!signal?.aborted && this.now() < deadline) {
+      const errors: unknown[] = [];
       try {
-        const db = await this.getSession(workspace);
-        // 查询失败 ≠ 会议不存在：失败时既不放行也不散房，保持 needsRewire 等下个节拍重试。
-        // 只有确实查到「会议不存在/已关闭/房间易主」才结束媒体房。
-        let meeting: Meeting | undefined;
-        try {
-          meeting = await this.requireMeeting(db, meetingId);
-        } catch (error) {
-          if (error instanceof HttpError && error.status === 404) {
-            await media.endRoster(workspace, roomId);
-            pending.delete(key);
-            progressed = true;
-            continue;
-          }
-          throw error;
+        // 上游收养未完成时没有房间清单，不能当作「无需恢复」提前结束。
+        if (!pending) {
+          await media.whenReady?.();
+          pending = new Map(media.adoptedManagedRooms().map((room) => [`${room.workspace}/${room.roomId}`, room]));
         }
-        const receipt = await this.settlement?.lookup(workspace, meetingId);
-        if (receipt?.start_token && roomId !== receipt.room) {
-          await media.endRoster(workspace, roomId);
-          await this.settlement!.failedStart(workspace, meetingId, receipt.start_token, true);
-          await this.settlementFailure(receipt, "start");
-          pending.delete(key);
-          progressed = true;
-          continue;
-        }
-        if (!this.open(meeting) || String(meeting.room_id) !== roomId) {
-          await media.endRoster(workspace, roomId);
-          pending.delete(key);
-          progressed = true;
-          continue;
-        }
-        const recording = this.evidence && {
-          ready: () => this.recording!.ready(),
-          append: async (id: string, kind: string, at: number, payload: Parameters<RoomRecording["append"]>[3]) => {
-            await this.appendEvidence(workspace, meetingId, id, kind, at, { ...payload, room: roomId });
-          },
-        };
-        media.attachRoster(workspace, roomId, recording || undefined, (audience) => this.events.publish(workspace, meetingId, audience));
-        pending.delete(key);
-        progressed = true;
-      } catch (error) {
-        console.error("[meeting-roster] 媒体接线恢复失败", {
-          workspace, roomId, errorName: error instanceof Error ? error.name : typeof error,
+        const before = pending.size;
+        await Promise.all([...pending].map(async ([key, room]) => {
+          try { if (await this.recoverRoom(room, signal)) pending!.delete(key); }
+          catch (error) { errors.push(error); }
+        }));
+        if (!pending.size) return;
+        if (pending.size < before) delay = RECOVERY_RETRY_MS;
+      } catch (error) { errors.push(error); }
+      if (signal?.aborted) return;
+      if (errors.length && this.now() - loggedAt >= RECOVERY_LOG_MS) {
+        loggedAt = this.now();
+        console.error("[meeting-roster] 媒体接线恢复失败，将重试", {
+          pending: pending?.size ?? null, errorNames: [...new Set(errors.map((error) => error instanceof Error ? error.name : typeof error))],
         });
       }
+      await pause(delay, signal);
+      delay = Math.min(delay * 2, RECOVERY_MAX_RETRY_MS);
+    }
+    if (!signal?.aborted) {
+      console.error("[meeting-roster] 媒体接线恢复超时，房间保持准入 503", { rooms: pending ? [...pending.keys()] : null });
+    }
+  }
+
+  /** 恢复一个收养房。返回 true 表示已有定论；false 或抛错都保持 503 等下一轮。 */
+  private async recoverRoom({ workspace, roomId, meetingId }: AdoptedRoom, signal?: AbortSignal): Promise<boolean> {
+    const media = this.media!;
+    // 查询失败 ≠ 会议不存在：失败时既不放行也不散房。只有确实查到会议不存在、已关闭或房间易主才散房。
+    const { receipt, meeting } = await withDeadline(RECOVERY_READ_TIMEOUT_MS, unavailable(), () => abortable(signal, async () => {
+      // 先读收尾凭证再读会议：开始流程先写会议房间号、后清凭证，反过来读会把刚开好的会当成易主。
+      const receipt = await this.settlement?.lookup(workspace, meetingId);
+      const meeting = await this.requireMeeting(await this.getSession(workspace), meetingId).catch((error: unknown) => {
+        if (error instanceof HttpError && error.status === 404) return undefined;
+        throw error;
+      });
+      return { receipt, meeting };
+    }));
+    const ended = !meeting || !this.open(meeting) || Boolean(receipt?.closed_at);
+    const abandonedStart = receipt?.start_token && roomId !== receipt.room ? receipt.start_token : undefined;
+    if (ended || abandonedStart || String(meeting.room_id) !== roomId) {
+      if (abandonedStart && this.now() - dateTimeTimestamp(receipt!.start_reserved_at) < RECOVERY_START_GRACE_MS) return false;
+      // 桥接只读副本不散房、不写收尾：结束的会议保持 503，由正式进程处理；其余等正式进程写定后再看。
+      if (this.mediaReadonly) return ended;
+      await media.endRoster(workspace, roomId);
+      if (abandonedStart) {
+        await this.settlement!.failedStart(workspace, meetingId, abandonedStart, true);
+        await this.settlementFailure(receipt!, "start");
       }
-      if (!pending.size) break;
-      // 全部失败才睡眠；有进展立即下一轮，避免库恢复后的无谓等待。
-      if (!progressed) await new Promise<void>((resolve) => { const timer = setTimeout(resolve, 10_000); timer.unref?.(); });
+      return true;
     }
-    if (pending.size) {
-      console.error("[meeting-roster] 媒体接线恢复超时，房间保持准入 503", { rooms: [...pending.keys()] });
-    }
+    const recording = this.evidence && {
+      ready: () => this.recording!.ready(),
+      append: async (id: string, kind: string, at: number, payload: Parameters<RoomRecording["append"]>[3]) => {
+        await this.appendEvidence(workspace, meetingId, id, kind, at, { ...payload, room: roomId });
+      },
+    };
+    media.attachRoster!(workspace, roomId, recording || undefined, (audience) => this.events.publish(workspace, meetingId, audience));
+    return true;
   }
 
   async end(actor: Actor, meetingId: string) {

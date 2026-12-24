@@ -72,6 +72,7 @@ type AppLike = {
   startTrialJobWorker?: ReturnType<typeof createApp>["startTrialJobWorker"];
   startInvitationRecovery?: ReturnType<typeof createApp>["startInvitationRecovery"];
   startMeetingSettlementPatrol?: ReturnType<typeof createApp>["startMeetingSettlementPatrol"];
+  startMeetingRecovery?: ReturnType<typeof createApp>["startMeetingRecovery"];
 };
 
 type ServerHandle = {
@@ -504,6 +505,11 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
     throw cause;
   }
 
+  // 数据库与 schema 已就绪：立即恢复重启前的会议，桥接进程同样需要。开闸前最多等 1 秒，
+  // 让正常情况下首个入会请求就能成功；更慢或失败时不拖住启动，后台继续重试，期间准入 503。
+  const meetingRecovery = app.startMeetingRecovery?.();
+  if (meetingRecovery) await Promise.race([meetingRecovery.settled, Bun.sleep(1000)]);
+
   // 全部 boot 步骤与 quota runtime 完成——正常路径在此绑定端口（原监听点，
   // 语义不变）；db 等待路径已提前监听，startListening 是空操作，仅翻转开闸。
   startListening();
@@ -577,6 +583,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       stage("license");
       await licenseReminders?.stop();
       stage("meeting-gc");
+      await meetingRecovery?.stop();
       await stopMeetingSettlementPatrol?.();
       await nativeMeetingGc?.stop();
       quotaRuntime.stop();

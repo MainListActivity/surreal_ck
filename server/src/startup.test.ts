@@ -424,6 +424,49 @@ describe("server startup", () => {
     expect(calls).toEqual(["listen", "server:stop", "root:close"]);
   });
 
+  for (const scenario of ["main", "bridge", "schema-failed"] as const) {
+    test(`会议恢复在 schema 就绪后、监听前启动，关库前停止：${scenario}`, async () => {
+      const calls: string[] = [];
+      const boot = startServer({
+        ...minimalDeps(), backgroundWorkers: scenario === "main",
+        ensureSystemSchema: async () => {
+          if (scenario === "schema-failed") throw new Error("schema failed");
+          calls.push("schema");
+        },
+        createApp: () => ({
+          fetch: () => new Response("ok"),
+          startMeetingRecovery: () => {
+            calls.push("recovery:start");
+            return { settled: Promise.resolve(), stop: async () => { calls.push("recovery:stop"); } };
+          },
+        }),
+        serve: () => { calls.push("listen"); return { stop() {} }; },
+        closeRootConnection: async () => { calls.push("root:close"); },
+      });
+      if (scenario === "schema-failed") {
+        await expect(boot).rejects.toThrow("schema failed");
+        expect(calls).toEqual([]);
+        return;
+      }
+      await (await boot).shutdown("test");
+      expect(calls).toEqual(["schema", "recovery:start", "listen", "recovery:stop", "root:close"]);
+    });
+  }
+
+  test("会议恢复迟迟未完成时最多推迟监听约 1 秒", async () => {
+    const started = performance.now();
+    const running = await startServer({
+      ...minimalDeps(), backgroundWorkers: false,
+      createApp: () => ({
+        fetch: () => new Response("ok"),
+        startMeetingRecovery: () => ({ settled: new Promise<void>(() => {}), stop: async () => {} }),
+      }),
+      serve: () => ({ stop() {} }), closeRootConnection: async () => {},
+    });
+    expect(performance.now() - started).toBeLessThan(2000);
+    await running.shutdown("test");
+  });
+
   for (const scenario of ["ready", "bridge", "schema-failed"] as const) {
     test(`名册收尾巡检只由就绪的正式进程启动：${scenario}`, async () => {
       const calls: string[] = [];

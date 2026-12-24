@@ -308,6 +308,8 @@ export type AppWithWebSocket = Hono<AppBindings> & {
   startTrialJobWorker: ProTrialJobs["startWorker"];
   startInvitationRecovery: () => { stop(): void };
   startMeetingSettlementPatrol: () => ReturnType<RosterMeetingService["startSettlementPatrol"]>;
+  /** 系统数据库与 schema 就绪后调用一次：恢复重启前仍在进行的名册会议并续跑封存队列。 */
+  startMeetingRecovery: () => ReturnType<RosterMeetingService["startRecovery"]>;
 };
 
 /**
@@ -522,11 +524,6 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     assertWorkspaceWritable,
     settlement: meetingEvidence && recording && evidenceJobs ? new RosterSettlementStore() : undefined,
     requireEvidence: env.NODE_ENV === "production" });
-  // 发布重启后恢复名册会议的媒体接线（存证/变更通知）；SFU 侧收养完成后逐房重接。
-  void roster.recoverMedia().catch((error: unknown) => {
-    console.error("[meeting-roster] 媒体接线恢复异常", { errorName: error instanceof Error ? error.name : typeof error });
-  });
-  evidenceJobs?.start();
   if (env.DEPLOYMENT_MODE === "self-host") {
     for (const path of ["/api/ops/*", "/api/billing/*", "/api/pro-trial/*", "/api/workspaces/:slug/pro-trial", "/api/internal-ai/*", TRIAL_PATH]) {
       base.use(path, async c => c.notFound());
@@ -763,6 +760,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
   return {
     routes,
     startMeetingSettlementPatrol: () => roster.startSettlementPatrol(),
+    startMeetingRecovery: () => roster.startRecovery(),
     startInvitationRecovery: () => inviteService.startInvitationRecovery([...normalizeProtectedEmails(env.TEST_KIT_PROTECTED_EMAILS)]),
   };
 }
@@ -778,8 +776,8 @@ export function createApp(options: AppOptions = {}): AppWithWebSocket {
   const idpTokenScopeAdapter = options.idpTokenScopeAdapter ?? createIdpTokenScopeAdapter();
   const workspaceCreator = options.workspaceCreator ?? createWorkspaceCreator({ idpTokenScopeAdapter, deliverTrial: deliverProTrial });
   const trialJobs = new ProTrialJobs(new SurrealTrialJobStore(), new SurrealTrialStore(), workspaceCreator);
-  const { routes, startInvitationRecovery, startMeetingSettlementPatrol } = buildRoutes({ ...options, runRegistry, runBus, idpTokenScopeAdapter, workspaceCreator }, aiStream, trialJobs);
+  const { routes, startInvitationRecovery, startMeetingSettlementPatrol, startMeetingRecovery } = buildRoutes({ ...options, runRegistry, runBus, idpTokenScopeAdapter, workspaceCreator }, aiStream, trialJobs);
 
   // 把 Bun WS handler 挂到 app 上，startup 透传给 Bun.serve；不改变 app 的 fetch/request 用法。
-  return Object.assign(routes, { websocket, startTrialJobWorker: () => trialJobs.startWorker(), startInvitationRecovery, startMeetingSettlementPatrol }) as unknown as AppWithWebSocket;
+  return Object.assign(routes, { websocket, startTrialJobWorker: () => trialJobs.startWorker(), startInvitationRecovery, startMeetingSettlementPatrol, startMeetingRecovery }) as unknown as AppWithWebSocket;
 }
