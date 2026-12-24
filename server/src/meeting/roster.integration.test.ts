@@ -47,6 +47,8 @@ import { callRosterGateway, RosterMeetingGateway } from "./roster-gateway";
 import { publishPoll } from "./roster-votes";
 import { PrivateMeetingSfu, type RosterSfuEvent, type SfuActor } from "./sfu";
 
+import { startRosterMemorySurrealFork } from "../../test/memory-surreal-fork";
+
 const binary = process.env.SURREAL_BINARY;
 const slug = "fixture";
 const database = "ws_meeting_roster";
@@ -87,23 +89,13 @@ async function withFork(run: (fixture: ForkFixture) => Promise<void>, seedBefore
   if (!version?.success || reported !== pinned.version) {
     throw new Error(`名册联测需要精确锁定的公司 fork ${pinned.version}`);
   }
-  const reserve = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
-  const port = reserve.port;
-  reserve.stop(true);
-  const password = crypto.randomUUID();
   const keys = await generateKeyPair("ES256");
   const publicKey = await exportJWK(keys.publicKey);
-  const jwks = Bun.serve({
-    hostname: "127.0.0.1", port: 0,
-    fetch: () => Response.json({ keys: [{ ...publicKey, kid: "fixture", alg: "ES256", use: "sig" }] }),
-  });
-  const issuer = `http://127.0.0.1:${jwks.port}`;
-  const proc = Bun.spawn([binary!, "start", "--allow-all", "--bind", `127.0.0.1:${port}`, "--user", "test", "--pass", password, "memory"],
-    { stdout: "ignore", stderr: "ignore" });
+  const fork = startRosterMemorySurrealFork(binary!, [{ ...publicKey, kid: "fixture", alg: "ES256", use: "sig" }]);
+  const { issuer, url, authentication } = fork;
   const root = new Surreal();
   const member = new Surreal();
   const owner = new Surreal();
-  const url = `ws://127.0.0.1:${port}/rpc`;
   const adminToken = (subject = "fixture-admin", access: "admin" | "participant" = "admin", databaseRole?: "Viewer" | "Owner" | "Editor") => new SignJWT({
     ns: "main", db: database, ac: access, RL: [databaseRole ?? (access === "admin" ? "Owner" : "Editor")], email: "admin@example.test",
   }).setSubject(subject).setIssuer(issuer).setExpirationTime("120s").setIssuedAt()
@@ -122,20 +114,10 @@ async function withFork(run: (fixture: ForkFixture) => Promise<void>, seedBefore
   const gatewaySecret = crypto.randomUUID();
   const gateway = new RosterMeetingGateway(() => gatewaySecret, { url, namespace: "main", credentialSession: rootSession });
   try {
-    let ready = false;
-    for (let i = 0; i < 100 && proc.exitCode === null; i++) {
-      if ((await fetch(`http://127.0.0.1:${port}/health`).catch(() => undefined))?.ok) { ready = true; break; }
-      await Bun.sleep(50);
-    }
-    if (!ready) throw new Error("公司 fork 未启动");
     // The CLI banner abbreviates the source SHA; the live capability must match all 40 characters.
-    const response = await fetch(`http://127.0.0.1:${port}/capabilities`, {
-      signal: AbortSignal.timeout(5_000), redirect: "error",
-    });
-    if (!response.ok) throw new Error(`名册联测无法核对公司 fork 提交：HTTP ${response.status}`);
-    const identity = await response.json() as { build?: { git_sha?: unknown } } | null;
+    const identity = await fork.ready(pinned.commit);
     expect(identity?.build?.git_sha).toBe(pinned.commit);
-    await root.connect(url, { authentication: { username: "test", password }, namespace: "main", database });
+    await root.connect(url, { authentication, namespace: "main", database });
     const migrations = await loadTemplateScripts({ oidcJwksUrl: `${issuer}/jwks` });
     for (const migration of migrations.filter(({ version }) => version <= 73)) await root.query(migration.sql).collect();
     await root.query(`
@@ -188,9 +170,7 @@ async function withFork(run: (fixture: ForkFixture) => Promise<void>, seedBefore
   } finally {
     gateway.close();
     await Promise.allSettled([member.close(), owner.close(), root.close()]);
-    proc.kill();
-    await proc.exited;
-    jwks.stop(true);
+    await fork.close();
   }
 }
 
