@@ -60,6 +60,16 @@ export function registerWorkerLoop(loop: string, intervalMs: number): void {
   }
 }
 
+/** 功能已启用但环路因依赖缺失没有启动：登记为失活（ticks=0），避免只是静默缺席。 */
+export function markWorkerLoopNotStarted(loop: string, intervalMs: number): void {
+  registerWorkerLoop(loop, intervalMs);
+  const stats = registry.get(loop)!;
+  if (stats.ticks > 0) return;
+  stats.consecutiveErrors = 1;
+  stats.lastError = "NotStarted";
+  stats.lastErrorAt = Date.now();
+}
+
 export function beginWorkerLoopTick(loop: string): number {
   const stats = registry.get(loop);
   if (!stats) return 0;
