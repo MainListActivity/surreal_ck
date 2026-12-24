@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import shlex
 import socket
 import subprocess
 import tempfile
@@ -1105,29 +1106,26 @@ systemctl() { case "$1" in show) echo "$UNIT_STATE" ;; stop) echo "stop:$2" ;; e
                     self.assertEqual(result.returncode == 0, ok, result.stderr)
 
 
-    def stop_old(self, receipts, color="blue", active="green", switched_back_at=None):
+    def stop_old(self, receipts, step=30, switched_back_at=None):
         """Runs the real stop-old against a node whose status is `receipts[(from second, body)]`."""
         path = "surrealdb-bg-update.sh"
         functions = "\n".join(self.shell_function(path, name) for name in
                               ("drained_zero", "drain_report", "wait_drained", "cmd_stop_old_inner"))
-        # A fake clock; every host command only logs.
+        # A fake clock, each wait lasting `step` seconds; every host command only logs.
+        answers = "".join(f"(( SECONDS < {start} )) || body={shlex.quote(body or '')}; " for start, body in receipts)
         harness = """
 fail() { echo "ABORT: $*"; exit 1; }; note() { echo "$*"; }; need_root() { :; }; bg_trap_bootstrap() { :; }
-sleep() { SECONDS=$((SECONDS + $1)); }; color_port() { echo "$1"; }
-active_color() { if [[ -n $BACK_AT ]] && (( SECONDS >= BACK_AT )); then echo blue; else echo "$ACTIVE"; fi; }
-drain_api() { python3 -c '
-import json, sys
-body = [body for start, body in json.loads(sys.argv[1]) if int(sys.argv[2]) >= start][-1]
-if body is None: sys.exit(22)
-print(body)' "$RECEIPTS" "$SECONDS"; }
+sleep() { SECONDS=$((SECONDS + STEP)); }; color_port() { echo "$1"; }
+active_color() { if [[ -n $BACK_AT ]] && (( SECONDS >= BACK_AT )); then echo blue; else echo green; fi; }
+drain_api() { local body; ANSWERS [[ -n $body ]] || return 22; echo "$body"; }
 systemctl() { [[ $1 == stop ]] && echo "STOP $2 at $SECONDS"; return 0; }
 sole_state() { echo true; }
-"""
+""".replace("ANSWERS", answers)
         with tempfile.TemporaryDirectory() as state:
-            env = dict(os.environ, STATE=state, UNIT_PREFIX="fixture", DRAIN_BUDGET_SEC="120", ACTIVE=active,
-                       BACK_AT="" if switched_back_at is None else str(switched_back_at), RECEIPTS=json.dumps(receipts))
+            env = dict(os.environ, STATE=state, UNIT_PREFIX="fixture", DRAIN_BUDGET_SEC="120", STEP=str(step),
+                       BACK_AT="" if switched_back_at is None else str(switched_back_at))
             result = subprocess.run(["bash", "-c", "set -eEuo pipefail\n" + functions + harness
-                                     + "SECONDS=0; cmd_stop_old_inner " + color],
+                                     + "SECONDS=0; cmd_stop_old_inner blue"],
                                     env=env, text=True, errors="replace", capture_output=True, timeout=120)
             return result, (Path(state) / "op-in-progress").exists()
 
@@ -1143,11 +1141,11 @@ sole_state() { echo true; }
 
     def test_stop_old_waits_for_the_slow_client_and_then_for_eight_idle_seconds(self):
         slow, idle = json.dumps(self.idle | {"http_in_flight": 1}), json.dumps(self.idle)
-        result, _ = self.stop_old([(0, slow), (40, idle), (45, slow), (50, idle)])
+        result, _ = self.stop_old([(0, slow), (2, idle), (6, slow), (7, idle)], step=1)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         stopped = [line for line in result.stdout.splitlines() if line.startswith("STOP")]
         self.assertEqual(len(stopped), 1)
-        self.assertGreaterEqual(int(stopped[0].split()[-1]), 58)
+        self.assertGreaterEqual(int(stopped[0].split()[-1]), 15)
 
     def test_stop_old_refuses_what_it_cannot_confirm_and_says_why(self):
         unknown = json.dumps(self.idle | {"write_transactions_committing": None})
@@ -1157,7 +1155,7 @@ sole_state() { echo true; }
                 ("v5", [(0, v5)], "人工确认"),
                 ("v5-names-the-field", [(0, v5)], "http_in_flight=未返回"),
                 ("unreachable", [(0, None)], "没有返回可用状态"),
-                ("becomes-unreachable", [(0, json.dumps(self.idle)), (5, None)], "没有返回可用状态"),
+                ("becomes-unreachable", [(0, json.dumps(self.idle)), (1, None)], "没有返回可用状态"),
                 ("not-draining", [(0, json.dumps(self.idle | {"draining": False}))], "未处于排空")]:
             with self.subTest(case=label):
                 result, _ = self.stop_old(receipts)
