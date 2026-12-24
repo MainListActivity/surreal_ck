@@ -50,6 +50,43 @@ current_color() {
   printf '%s\n' "$current"
 }
 
+drained_zero() {
+  python3 -c '
+import json, sys
+def unambiguous(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs): raise ValueError("duplicate field")
+    return result
+try: status = json.load(sys.stdin, object_pairs_hook=unambiguous)
+except (ValueError, RecursionError): sys.exit(1)
+required = ("websockets", "pending_live", "http_in_flight", "write_transactions_open",
+            "write_transactions_committing", "maintenance_tasks_in_flight")
+ok = (isinstance(status, dict) and status.get("draining") is True and
+      all(type(status.get(k)) is int and status[k] == 0 for k in required))
+sys.exit(0 if ok else 1)'
+}
+
+# stdin=排空状态 → 一行说明。只输出已知字段名与数值；null 是「结果未知」，不等于 0。
+drain_report() {
+  python3 -c '
+import json, sys
+required = ("websockets", "pending_live", "http_in_flight", "write_transactions_open",
+            "write_transactions_committing", "maintenance_tasks_in_flight")
+try: status = json.load(sys.stdin)
+except (ValueError, RecursionError): status = None
+if not isinstance(status, dict):
+    print("排空接口没有返回可用状态"); sys.exit()
+parts = [] if status.get("draining") is True else ["未处于排空"]
+for key in required:
+    if key not in status: parts.append(key + "=未返回")
+    elif status[key] is None: parts.append(key + "=未知")
+    elif type(status[key]) is not int: parts.append(key + "=无效")
+    elif status[key] != 0: parts.append(f"{key}={status[key]}")
+if any(key not in status for key in required):
+    parts.append("该版本不能自动确认排空，须按首次切换清单人工确认")
+print("，".join(parts) or "各项为 0，但未能连续 8 秒确认")'
+}
+
 drain() {
   local endpoint=$1 method=$2
   http --netrc-file "$netrc" --request "$method" "$endpoint/_internal/drain"
@@ -117,16 +154,10 @@ case "$operation" in
     [[ $active != "$color" ]] || fail "拒绝停止仍接流的 $color"
     deadline=$((SECONDS + drain_seconds))
     idle_since=-1
+    receipt=""
     while (( SECONDS < deadline )); do
-      if drain "$url" GET | python3 -c '
-import json, sys
-try:
-    status = json.load(sys.stdin)
-except ValueError:
-    sys.exit(1)
-sys.exit(not (isinstance(status, dict) and status.get("draining") is True and
-              all(type(status.get(key)) is int and status[key] == 0 for key in ("websockets", "pending_live"))))
-' &&
+      receipt=$(drain "$url" GET) || receipt=""
+      if drained_zero <<<"$receipt" &&
         "$hook" drained "$color" "$url"; then
         (( idle_since >= 0 )) || idle_since=$SECONDS
         if (( SECONDS - idle_since >= 8 )); then
@@ -141,6 +172,6 @@ sys.exit(not (isinstance(status, dict) and status.get("draining") is True and
       fi
       sleep 1
     done
-    fail "$color 未在期限内排空；保留运行，不强制停止"
+    fail "$color 未在期限内排空（$(drain_report <<<"$receipt")）；保留运行，不强制停止"
     ;;
 esac

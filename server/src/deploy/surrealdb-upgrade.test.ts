@@ -9,7 +9,7 @@ test("生产数据库维护脚本的隔离沙箱与失败恢复", () => {
     env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
   });
   expect(result.exitCode, result.stderr.toString()).toBe(0);
-});
+}, 30_000);
 
 test("当前制品的未认证 SurrealKV 在任何生产 SSH 前拒绝 upgrade", async () => {
   const text = await Bun.file(join(import.meta.dir, "../../../.github/workflows/surrealdb-upgrade.yml")).text();

@@ -570,17 +570,46 @@ drain_api() {
 drained_zero() {
   python3 -c '
 import json, sys
-try: s = json.load(sys.stdin)
-except ValueError: sys.exit(1)
-ok = (isinstance(s, dict) and s.get("draining") is True and
-      all(type(s.get(k)) is int and s[k] == 0 for k in ("websockets", "pending_live")))
+def unambiguous(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs): raise ValueError("duplicate field")
+    return result
+try: status = json.load(sys.stdin, object_pairs_hook=unambiguous)
+except (ValueError, RecursionError): sys.exit(1)
+required = ("websockets", "pending_live", "http_in_flight", "write_transactions_open",
+            "write_transactions_committing", "maintenance_tasks_in_flight")
+ok = (isinstance(status, dict) and status.get("draining") is True and
+      all(type(status.get(k)) is int and status[k] == 0 for k in required))
 sys.exit(0 if ok else 1)'
 }
 
+# stdin=排空状态 → 一行说明。只输出已知字段名与数值；null 是「结果未知」，不等于 0。
+drain_report() {
+  python3 -c '
+import json, sys
+required = ("websockets", "pending_live", "http_in_flight", "write_transactions_open",
+            "write_transactions_committing", "maintenance_tasks_in_flight")
+try: status = json.load(sys.stdin)
+except (ValueError, RecursionError): status = None
+if not isinstance(status, dict):
+    print("排空接口没有返回可用状态"); sys.exit()
+parts = [] if status.get("draining") is True else ["未处于排空"]
+for key in required:
+    if key not in status: parts.append(key + "=未返回")
+    elif status[key] is None: parts.append(key + "=未知")
+    elif type(status[key]) is not int: parts.append(key + "=无效")
+    elif status[key] != 0: parts.append(f"{key}={status[key]}")
+if any(key not in status for key in required):
+    parts.append("该版本不能自动确认排空，须按首次切换清单人工确认")
+print("，".join(parts) or "各项为 0，但未能连续 8 秒确认")'
+}
+
+# 到上限仍未确认即返回 1 并写明卡在哪一项；调用方一律保留实例，不因超时强停。
 wait_drained() {
-  local port=$1 deadline=$((SECONDS + DRAIN_BUDGET_SEC)) idle_since=-1
+  local port=$1 deadline=$((SECONDS + DRAIN_BUDGET_SEC)) idle_since=-1 receipt=""
   while (( SECONDS < deadline )); do
-    if drain_api "$port" GET | drained_zero; then
+    receipt=$(drain_api "$port" GET) || receipt=""
+    if drained_zero <<<"$receipt"; then
       (( idle_since >= 0 )) || idle_since=$SECONDS
       (( SECONDS - idle_since >= 8 )) && return 0
     else
@@ -588,6 +617,7 @@ wait_drained() {
     fi
     sleep 1
   done
+  note "排空未确认（端口 ${port}，等待 ${DRAIN_BUDGET_SEC}s）: $(drain_report <<<"$receipt")"
   return 1
 }
 
@@ -813,7 +843,7 @@ stable_is_legacy() {
 }
 
 adopt_restore() {
-  note "退回: 开始 adopt 自动还原（顺序：先还原 caddy 释放 $STABLE_PORT，再启 legacy，最后停新色）"
+  note "退回: 开始 adopt 自动还原（顺序：先还原 caddy 释放 ${STABLE_PORT}，再启 legacy，最后停新色）"
   # 1. 先还原 Caddyfile 并 reload——把 8000 从 caddy 反代手里放出来，legacy 才绑得上
   if [[ -f $STATE/Caddyfile.backup ]]; then
     write_caddy_secure "$STATE/Caddyfile.backup" "$CADDYFILE" \
@@ -837,28 +867,35 @@ adopt_restore() {
   else
     note "!! 退回: legacy 60s 未就绪或 8000 监听者非 legacy——人工紧急介入"
   fi
-  # 3. 停掉新色——不留两个节点同时运行（重叠期目录/写语义不保证）。
-  #    $1=drain 时（revert-legacy：caddy 已还原、客户端有处可迁）先排空再停，迁移干净；
-  #    adopt 失败路径不传——流量本就该全回 legacy，直接停。
-  if [[ ${1:-} == drain ]]; then
-    local ac="" acport=""
-    ac=$(active_color 2>/dev/null || true)
-    if [[ $ac == blue || $ac == green ]]; then
-      acport=$(color_port "$ac")
-      drain_api "$acport" POST >/dev/null 2>&1 || true
-      if wait_drained "$acport"; then
-        note "退回: $ac 已排空"
-      else
-        note "退回: $ac ${DRAIN_BUDGET_SEC}s 未排尽——残留连接随停止硬切"
-      fi
-    fi
+  # 3. 对每个退场色取得该实例自己的排空证据；中断还原使用同一门槛。
+  # 任一读回不确定则保留进程和还原状态，不让 ERR/EXIT 再走另一条停机路径。
+  if ! stable_is_legacy; then
+    note "退回: 未确认 legacy 正常接流，保留蓝绿实例，请人工核对"
+    trap - ERR HUP INT TERM EXIT
+    return 1
   fi
+  local c port state
   for c in blue green; do
-    if systemctl is-active --quiet "$UNIT_PREFIX@$c.service" 2>/dev/null; then
-      systemctl stop "$UNIT_PREFIX@$c.service" 2>/dev/null \
-        && note "退回: 新色 $c 已停止" \
-        || note "!! 退回: 新色 $c 停止失败——人工核对（两节点并存风险）"
+    state=$(systemctl show "$UNIT_PREFIX@$c.service" -p ActiveState --value 2>/dev/null) || state=unknown
+    case "$state" in
+      inactive) continue ;;
+      active) ;;
+      *) note "退回: $c 运行状态未确认，保留实例，请人工核对"
+         trap - ERR HUP INT TERM EXIT
+         return 1 ;;
+    esac
+    port=$(color_port "$c")
+    if ! drain_api "$port" POST >/dev/null 2>&1 || ! wait_drained "$port"; then
+      note "退回: $c 未确认排空，保留运行，请人工核对"
+      trap - ERR HUP INT TERM EXIT
+      return 1
     fi
+    if ! systemctl stop "$UNIT_PREFIX@$c.service"; then
+      note "退回: $c 停止未确认，请人工核对"
+      trap - ERR HUP INT TERM EXIT
+      return 1
+    fi
+    note "退回: 新色 $c 已排空并停止"
   done
   rm -f "$STATE/phase-adopt" "$STATE/phase-switch-done" "$STATE/adopt-in-progress" "$STATE/interrupt-reason"
   if stable_is_legacy; then
@@ -1141,12 +1178,18 @@ cmd_stop_old_inner() {
   local port; port=$(color_port "$color")
   local ac; ac=$(active_color)
   [[ $ac != "$color" ]] || fail "拒绝停止仍接流的 $color"
-  wait_drained "$port" || fail "$color 未排空——不强制停"
+  if ! wait_drained "$port"; then
+    rm -f "$STATE/op-in-progress"   # 没有改动任何东西，不触发中断退回
+    fail "$color 未排空——保留运行，不强制停；解决上面列出的项后重试 stop-old，或按清单人工确认"
+  fi
+  # 等待可长达 ${DRAIN_BUDGET_SEC}s：期间若有人切回，该色已重新接流
+  ac=$(active_color) || { rm -f "$STATE/op-in-progress"; fail "停止前无法复核接流色——保留 $color"; }
+  [[ $ac != "$color" ]] || { rm -f "$STATE/op-in-progress"; fail "拒绝停止仍接流的 $color"; }
   systemctl stop "$UNIT_PREFIX@$color.service"
   systemctl disable "$UNIT_PREFIX@$color.service" 2>/dev/null || true
   systemctl enable "$UNIT_PREFIX@$ac.service" 2>/dev/null || true
   systemctl is-enabled --quiet "$UNIT_PREFIX@$ac.service" 2>/dev/null || note "警告: enable $ac 未生效——重启后无库自启，人工核对"
-  note "$color 已排空停止；enable 已切到 $ac（重启后只有接流色自启）"
+  note "$color 已排空停止；enable 已切到 ${ac}（重启后只有接流色自启）"
   # 稳态恢复：切换窗口结束，接流色回到 SOLE=true（生产实测 false 代价大：
   # 空闲 CPU 1.90/0.76 核、kv_scan 3949/823 每秒）。重启约 2s 服务中断。
   if [[ $(sole_state "$ac") == false ]]; then
