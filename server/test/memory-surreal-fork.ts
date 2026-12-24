@@ -98,6 +98,109 @@ export function startMemorySurrealFork(binary: string, { allowAll = false, stora
   };
 }
 
+type RosterForkIdentity = { build?: { git_sha?: unknown } } | null;
+const CAPABILITY_FIELDS = new Set(["format_version", "manifest_revision", "fork", "build", "quota",
+  "info", "error", "storage", "catalog", "usage", "backend", "cli", "keys", "message"]);
+
+function capabilityFields(value: unknown) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  const names = Object.keys(value);
+  return { fields: names.filter(key => CAPABILITY_FIELDS.has(key)).sort(),
+    otherFieldCount: names.filter(key => !CAPABILITY_FIELDS.has(key)).length };
+}
+
+/** 名册联测的两个独占环回监听：先持有 JWKS，再临近 spawn 分配 fork 端口。
+ * JWKS 仅服务自身路径，不能被误判为数据库的 health/capabilities。 */
+export function startRosterMemorySurrealFork(binary: string, jwksKeys: readonly object[]) {
+  const jwks = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch: request => new URL(request.url).pathname === "/jwks"
+      ? Response.json({ keys: jwksKeys }) : new Response(null, { status: 404 }),
+  });
+  const authentication = { username: "test", password: crypto.randomUUID() };
+  const { port, fork } = (() => {
+    try {
+      const reservation = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+      const port = reservation.port;
+      reservation.stop(true);
+      if (port === jwks.port) throw new Error("fixture listener collision");
+      // No awaits or other listeners are created between dropping the reservation and spawning.
+      const fork = Bun.spawn([binary, "start", "--allow-all", "--bind", `127.0.0.1:${port}`,
+        "--user", authentication.username, "--pass", authentication.password, "memory"],
+      { stdout: "ignore", stderr: "pipe" });
+      return { port, fork };
+    } catch {
+      jwks.stop(true);
+      throw new Error("名册联测 fork 监听分配或启动失败");
+    }
+  })();
+  const stderr = captureStderr(fork.stderr);
+  const issuer = `http://127.0.0.1:${jwks.port}`;
+  const url = `ws://127.0.0.1:${port}/rpc`;
+  const base = `http://127.0.0.1:${port}`;
+  let closing: Promise<void> | undefined;
+  const close = () => closing ??= (async () => {
+    try {
+      if (fork.exitCode === null && !fork.signalCode) fork.kill();
+      await fork.exited;
+      await stderr.drainAfterExit();
+    } finally { jwks.stop(true); }
+  })();
+
+  return {
+    issuer, url, authentication,
+    async ready(expectedCommit: string): Promise<RosterForkIdentity> {
+      let stage = "health";
+      let reason = "health_not_ready";
+      let healthStatus: number | null = null;
+      let capabilitiesStatus: number | null = null;
+      let fields: ReturnType<typeof capabilityFields> = null;
+      let observedCommit: string | null = null;
+      try {
+        let ready = false;
+        // Same health attempts and interval as the original roster fixture.
+        for (let i = 0; i < 100 && fork.exitCode === null && !fork.signalCode; i++) {
+          const response = await fetch(`${base}/health`, { redirect: "error" }).catch(() => undefined);
+          if (response) healthStatus = response.status;
+          if (response?.ok) { ready = true; break; }
+          await Bun.sleep(50);
+        }
+        if (!ready) throw new Error("fork not ready");
+        stage = "capabilities";
+        reason = "capability_request_failed";
+        const response = await fetch(`${base}/capabilities`, {
+          signal: AbortSignal.timeout(5_000), redirect: "error",
+        });
+        capabilitiesStatus = response.status;
+        reason = "capability_json_invalid";
+        const identity = await response.json() as RosterForkIdentity;
+        fields = capabilityFields(identity);
+        reason = "capability_http_error";
+        if (!response.ok) throw new Error("capabilities response failed");
+        stage = "identity";
+        reason = "commit_mismatch";
+        const claimed = identity?.build?.git_sha;
+        // Only a well-shaped source revision may be included in the diagnostic.
+        observedCommit = typeof claimed === "string" && /^[0-9a-f]{40}$/u.test(claimed) ? claimed : null;
+        if (claimed !== expectedCommit) throw new Error("fork identity mismatch");
+        reason = "process_exited_after_identity";
+        if (fork.exitCode !== null || fork.signalCode) throw new Error("fork exited after capability confirmation");
+        return identity;
+      } catch {
+        const beforeClose = { exitCode: fork.signalCode ? null : fork.exitCode, signal: fork.signalCode ?? null };
+        // A failed readiness attempt never reaches the calling business test; retain the true child receipt.
+        await close();
+        const detail = { stage, reason, pid: fork.pid, forkPort: port, jwksPort: new URL(issuer).port,
+          healthStatus, capabilitiesStatus, capabilityFields: fields, observedCommit,
+          beforeClose, exitCode: fork.signalCode ? null : fork.exitCode, signal: fork.signalCode ?? null,
+          stderr: stderr.projected() };
+        throw new Error(`名册联测 fork 就绪或版本核对失败: ${JSON.stringify(detail)}`);
+      }
+    },
+    close,
+  };
+}
+
 /** 新建夹具按迁移文件顺序执行 schema；可重试冲突按语句／事务单位退避，保留迁移依赖。 */
 export async function applySystemFixtureSchema(db: Surreal, { fromVersion = 1, throughVersion = Infinity } = {}) {
   const directory = new URL("../../shared/sql/system/", import.meta.url);

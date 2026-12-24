@@ -420,7 +420,7 @@ DEFINE FIELD IF NOT EXISTS tag ON TABLE lease_probe TYPE string;
 
 registerPlatformContentSchemaLeaseTests(RUN, ENDPOINT);
 
-integrationTest("名册收尾 105/109 附加迁移：旧结构写入与新结构同时正常，回退就绪不降版本", async () => {
+integrationTest("名册收尾 105/109 与续投快照 106/110 附加迁移：旧结构写入与新结构同时正常，回退就绪不降版本", async () => {
   const { loadTemplateScripts } = await import("@surreal-ck/shared/workspace-template");
   const { migrateAllWorkspaces } = await import("./migration-runner");
   const namespace = `settlement_migration_${RUN_ID}`;
@@ -454,8 +454,8 @@ integrationTest("名册收尾 105/109 附加迁移：旧结构写入与新结构
     }
     await next.use({ namespace, database: "_system" });
     const systemAt = performance.now();
-    expect((await ensureSystemSchema(next, { namespace })).appliedVersions).toEqual([105]);
-    console.info("[settlement-migration] system105 ms", Math.round(performance.now()-systemAt));
+    expect((await ensureSystemSchema(next, { namespace })).appliedVersions).toEqual([105, 106, 107]);
+    console.info("[settlement-migration] system105-107 ms", Math.round(performance.now()-systemAt));
     let current = "_system";
     const ddlMs: Record<string, number> = {};
     const client = { use: async (scope: { namespace: string; database: string }) => { current = scope.database; return next.use(scope); },
@@ -472,16 +472,16 @@ integrationTest("名册收尾 105/109 附加迁移：旧结构写入与新结构
         return result;
       } };
     const migrated = await migrateAllWorkspaces(client, { namespace, loadScripts: async () => scripts });
-    expect(migrated.migrated.map(x => ({ from: x.fromVersion, to: x.toVersion }))).toEqual([{ from: 108, to: 109 }, { from: 108, to: 109 }]);
+    expect(migrated.migrated.map(x => ({ from: x.fromVersion, to: x.toVersion }))).toEqual([{ from: 108, to: 110 }, { from: 108, to: 110 }]);
     expect(Object.keys(ddlMs).sort()).toEqual(legacyWorkspaces.slice().sort());
     console.info("[settlement-migration] concurrent 109 DDL + legacy write ms", ddlMs);
     await old.use({ namespace, database: "_system" });
     expect((await ensureSystemSchema(old, { namespace, migrationsDir: oldDir, readinessOnly: true })).appliedVersions).toEqual([]);
-    expect(await readStoredVersion(old)).toBe(105);
+    expect(await readStoredVersion(old)).toBe(107);
     expect((await migrateAllWorkspaces(old, { namespace, readinessOnly: true, loadScripts: async () => oldScripts })).migrated).toEqual([]);
     for (const database of legacyWorkspaces) {
       await old.use({ namespace, database });
-      expect(await old.query("SELECT VALUE version FROM schema_version:current;").collect()).toEqual([[109]]);
+      expect(await old.query("SELECT VALUE version FROM schema_version:current;").collect()).toEqual([[110]]);
       expect(await old.query("UPDATE roster_meeting:legacy_during SET status='closed' RETURN VALUE status;").collect()).toEqual([["closed"]]);
     }
     // Separate real TiKV sessions compete for the same protected receipt.
@@ -502,5 +502,49 @@ integrationTest("名册收尾 105/109 附加迁移：旧结构写入与新结构
     expect(one.closed_by).toBe(two.closed_by);
     const leases = await Promise.all([first.claim(one), second.claim(two)]);
     expect(leases.filter(Boolean)).toHaveLength(1);
+
+    // 旧后端写表决时，两个新后端同时采集；只留下一个自洽版本，重复迁移不改变它。
+    const ballotMeeting = "roster_meeting:fixture_1", ballotRoom = "ballot-room";
+    const ballotProof = await first.reserveStart(database, ballotMeeting);
+    await first.registerRoom(database, ballotMeeting, ballotProof, ballotRoom);
+    await next.use({ namespace, database });
+    await next.query("UPDATE roster_meeting:fixture_1 SET room_id=$room; CREATE ent_demo:one SET name='Fixture voter';", { room: ballotRoom }).collect();
+    await first.confirmStart(database, ballotMeeting, ballotProof, ballotRoom, { roster: { id: "sheet:demo", table: "ent_demo" } });
+    await old.use({ namespace, database });
+    await old.query(`CREATE roster_meeting_poll:fixture SET meeting=roster_meeting:fixture_1,title='Fixture poll',version='v1',
+      deadline=time::now()+1h,options=[{key:'yes',label:'Yes'},{key:'no',label:'No'}],allow_change=false;`).collect();
+    const captures = await Promise.all([first.ballots.capture(database, ballotMeeting), second.ballots.capture(database, ballotMeeting)]);
+    expect(captures).toContain("written");
+    const readSnapshot = async () => {
+      await next.use({ namespace, database: "_system" });
+      const [[control]] = await next.query<[[{ digest: string; revision: number }]]>("SELECT digest, revision FROM roster_meeting_ballot_snapshot;").collect();
+      await next.use({ namespace, database });
+      const [[matches]] = await next.query<[[boolean]]>("SELECT VALUE crypto::sha256(content) = $digest FROM roster_meeting_ballot_snapshot;", { digest: control.digest }).collect();
+      return { ...control, matches };
+    };
+    const captured = await readSnapshot();
+    expect(captured).toMatchObject({ revision: 1, matches: true });
+    for (const [scope, path] of [["_system", "106-roster-ballot-snapshot.surql"], ["_system", "107-roster-ballot-alert.surql"], [database, "../workspace-template/110-roster-ballot-snapshot.surql"]] as const) {
+      await next.use({ namespace, database: scope });
+      await next.query(await readFile(join(MIGRATIONS_DIR, path), "utf8")).collect();
+    }
+    expect(await readSnapshot()).toEqual(captured);
+    expect(await second.ballots.capture(database, ballotMeeting)).toBe("unchanged");
+
+    // 一万人名册在 TiKV 上的采集耗时。只记录数值，不设时限断言。
+    await next.use({ namespace, database });
+    for (let start = 0; start < 9_999; start += 1_000) {
+      await next.query("INSERT INTO ent_demo $rows RETURN NONE;", { rows: Array.from({ length: Math.min(1_000, 9_999 - start) }, (_, index) => ({
+        id: new RecordId("ent_demo", `n${start + index}`), name: `Synthetic voter ${start + index}` })) }).collect();
+    }
+    const captureMs: Record<string, number> = {};
+    for (const [step, change, outcome] of [["full", "", "written"], ["unchanged", "", "unchanged"],
+      ["one", "UPDATE ent_demo:n5000 SET name = 'Changed';", "written"]] as const) {
+      if (change) await next.query(change).collect();
+      const at = performance.now();
+      expect(await first.ballots.capture(database, ballotMeeting)).toBe(outcome);
+      captureMs[step] = Math.round(performance.now() - at);
+    }
+    console.info("[ballot-snapshot] 10000 voters on storage backend ms", JSON.stringify(captureMs));
   } finally { await rm(oldDir, { recursive: true, force: true }); }
 }, 900_000);

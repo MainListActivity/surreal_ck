@@ -1,4 +1,5 @@
-import { expect, test as base, type Page, type Response } from "@playwright/test";
+import { expect, test as base, type Page, type Request, type Response } from "@playwright/test";
+import { createServer, type ServerResponse } from "node:http";
 import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
 import { installTurnstileFixture, privateFixtureSitekey, verifyTurnstile } from "./turnstile-fixture";
 
@@ -72,6 +73,314 @@ async function records(page: Page): Promise<Records> {
 
 const storedSessions = (page: Page) => page.evaluate(() => Object.keys(sessionStorage)
   .filter((key) => key.startsWith("claims-portal:session:")).length);
+
+// Loading-only widget: never emits verification credentials and never submits.
+const loadOnlyWidget = (failFirstRender = false) => `
+(() => {
+  let attempts = 0;
+  let displayed;
+  window.turnstile = {
+    render(container) {
+      if (++attempts === 1 && ${failFirstRender}) {
+        const partial = document.createElement("div");
+        partial.textContent = "partial widget";
+        container.append(partial);
+        throw new Error("synthetic rendering error");
+      }
+      displayed = document.createElement("div");
+      displayed.textContent = "load-only widget";
+      container.append(displayed);
+      return "load-only-widget";
+    },
+    reset() {},
+    remove() { displayed?.remove(); },
+  };
+})();
+`;
+const widgetScript = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+
+base("组件被拦截后可用键盘重试，手机布局保留输入，多次失败提示找管理员", async ({ page, request, baseURL }) => {
+  const local = new URL(baseURL!).origin;
+  const portal = await (await request.post(fixturePath + "/reset")).json() as Portal;
+  let attempts = 0;
+  let writes = 0;
+  page.on("request", entry => {
+    if (new URL(entry.url()).pathname.startsWith(portal.apiPath) && entry.method() !== "GET") writes++;
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/*", route => new URL(route.request().url()).origin === local ? route.continue() : route.abort("blockedbyclient"));
+  await page.route(widgetScript, route => ++attempts <= 2 ? route.abort("blockedbyclient") :
+    route.fulfill({ contentType: "application/javascript", body: loadOnlyWidget() }));
+  await page.goto(portal.portalPath + "?lang=zh", { waitUntil: "commit" });
+  const app = page.locator("#app");
+  const alert = app.getByRole("alert");
+  await expect(alert).toContainText("资源被拦截");
+  const name = app.getByLabel("姓名 / 名称");
+  const code = app.getByLabel("唯一识别码");
+  await name.fill(portal.name);
+  await code.fill(portal.identityCode);
+  const retry = app.getByRole("button", { name: "重试", exact: true });
+  await code.focus();
+  await page.keyboard.press("Tab");
+  await expect(retry).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => attempts).toBe(2);
+  await expect(alert).toContainText("资源被拦截");
+  await expect(app.getByText(/如果多次失败.*管理员/u)).toBeVisible();
+  await expect(retry).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(app.getByText("load-only widget")).toHaveCount(1);
+  await expect(app.getByRole("status").filter({ hasText: "请完成安全验证" })).toBeVisible();
+  await expect(name).toHaveValue(portal.name);
+  await expect(code).toHaveValue(portal.identityCode);
+  await expect(openButton(page, "zh")).toBeDisabled();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  expect(writes).toBe(0);
+});
+
+base("无加载回调达到期限，迟到载入不改状态，渲染失败后仍须人工验证", async ({ page, request, baseURL }) => {
+  const local = new URL(baseURL!).origin;
+  const portal = await (await request.post(fixturePath + "/reset")).json() as Portal;
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let attempts = 0;
+  let restoredAttempts = 0;
+  let blocked = true;
+  let heldHandlers = 0;
+  let writes = 0;
+  const pending = new Set<Request>();
+  page.on("request", entry => {
+    if (new URL(entry.url()).pathname.startsWith(portal.apiPath) && entry.method() !== "GET") writes++;
+  });
+  page.on("requestfinished", entry => pending.delete(entry));
+  page.on("requestfailed", entry => pending.delete(entry));
+  await page.route("**/*", route => new URL(route.request().url()).origin === local ? route.continue() : route.abort("blockedbyclient"));
+  await page.route(widgetScript, async route => {
+    attempts++;
+    if (blocked) {
+      heldHandlers++;
+      pending.add(route.request());
+      await held;
+      // Pending same-URL script fetches may be coalesced by the browser. The
+      // late response must never mount a widget, even when it is still delivered.
+      try {
+        await route.fulfill({ contentType: "application/javascript", headers: { "cache-control": "no-store" }, body: "/* delayed load-only script */" });
+      } catch { /* The timed-out request may already have been cancelled. */ }
+      finally { heldHandlers--; }
+    } else {
+      restoredAttempts++;
+      await route.fulfill({ contentType: "application/javascript", body: loadOnlyWidget(true) });
+    }
+  });
+  await page.clock.install();
+  try {
+    await page.goto(portal.portalPath + "?lang=zh", { waitUntil: "commit" });
+    const app = page.locator("#app");
+    const status = app.getByRole("status").filter({ hasText: "正在加载安全验证" });
+    await expect(status).toBeVisible();
+    await expect(status).toHaveAttribute("aria-live", "polite");
+    await expect.poll(() => attempts).toBe(1);
+    const name = app.getByLabel("姓名 / 名称");
+    const code = app.getByLabel("唯一识别码");
+    await name.fill(portal.name);
+    await code.fill(portal.identityCode);
+    await page.clock.fastForward(15_001);
+    await expect(app.getByRole("alert")).toContainText("安全验证加载超时");
+    const retry = app.getByRole("button", { name: "重试", exact: true });
+    await retry.click();
+    // A user can try again even if the network remains unavailable. This
+    // attempt must also be bounded, independently of the original fetch.
+    await expect(status).toBeVisible();
+    await page.clock.fastForward(15_001);
+    await expect(app.getByRole("alert")).toContainText("安全验证加载超时");
+    await expect(app.getByText(/如果多次失败.*管理员/u)).toBeVisible();
+    await expect(retry).toHaveAttribute("aria-disabled", "false");
+    await expect(openButton(page, "zh")).toBeDisabled();
+    console.log("[claims-widget] repeated deadline", { routeRequests: attempts, heldHandlers, pending: pending.size });
+    blocked = false;
+    release();
+    await expect.poll(() => heldHandlers).toBe(0);
+    await expect.poll(() => pending.size).toBe(0);
+    await expect(app.getByRole("alert")).toContainText("安全验证加载超时");
+    await expect(app.getByText("load-only widget")).toHaveCount(0);
+    await retry.click();
+    await expect.poll(() => restoredAttempts).toBe(1);
+    await expect(app.getByRole("alert")).toContainText("组件无法显示");
+    await expect(app.getByText("partial widget")).toHaveCount(0);
+    await retry.click();
+    await expect(app.getByText("load-only widget")).toHaveCount(1);
+    await expect(app.getByRole("alert")).toHaveCount(0);
+    await expect(name).toHaveValue(portal.name);
+    await expect(code).toHaveValue(portal.identityCode);
+    await expect(openButton(page, "zh")).toBeDisabled();
+    expect(writes).toBe(0);
+    expect(restoredAttempts).toBe(1);
+    console.log("[claims-widget] recovered after pending ended", { restoredRequests: restoredAttempts, pending: pending.size });
+  } finally { release(); }
+});
+
+base("原生浏览器同址在途脚本重试：只读记录环回请求与退场，不经路由模拟", async ({ page }) => {
+  const pending = new Set<ServerResponse>();
+  let hits = 0;
+  let closed = 0;
+  let released = false;
+  const send = (response: ServerResponse) => {
+    if (response.destroyed || response.writableEnded) return;
+    response.writeHead(200, { "content-type": "application/javascript", "cache-control": "no-store" });
+    response.end("/* inert loading-only script */");
+  };
+  const server = createServer((request, response) => {
+    if (request.url === "/") {
+      response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
+      response.end("<!doctype html><html><body><p id='result'></p></body></html>");
+    } else if (request.url === "/slow-script.js") {
+      hits++;
+      pending.add(response);
+      response.once("close", () => { closed++; pending.delete(response); });
+      if (released) send(response);
+    } else { response.writeHead(404).end(); }
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("loopback probe unavailable");
+    await page.goto(`http://127.0.0.1:${address.port}/`);
+    const insert = (label: string) => page.evaluate(label => {
+      document.querySelector("script[data-probe]")?.remove();
+      const script = document.createElement("script");
+      script.dataset.probe = label;
+      script.src = "/slow-script.js";
+      script.async = true;
+      script.onload = () => {
+        const result = document.getElementById("result")!;
+        if (script.isConnected) result.textContent = label;
+      };
+      document.head.append(script);
+    }, label);
+    await insert("first");
+    await expect.poll(() => hits).toBe(1);
+    const sawSecond = page.waitForEvent("request", { predicate: entry => new URL(entry.url()).pathname === "/slow-script.js", timeout: 1000 }).then(() => true, () => false);
+    await insert("second");
+    await expect(page.locator("script[data-probe=first]")).toHaveCount(0);
+    await expect(page.locator("script[data-probe=second]")).toHaveCount(1);
+    const secondBrowserRequest = await sawSecond;
+    if (secondBrowserRequest) await expect.poll(() => hits).toBeGreaterThanOrEqual(2);
+    console.log("[script-native-probe] before release", { secondBrowserRequest, serverRequests: hits, closed, pending: pending.size });
+    released = true;
+    for (const response of pending) send(response);
+    await expect(page.locator("#result")).toHaveText("second");
+    console.log("[script-native-probe] after release", { serverRequests: hits, closed, pending: pending.size });
+  } finally {
+    released = true;
+    for (const response of pending) send(response);
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+base("旧同址脚本仍在途时重试，网络恢复后仅当前尝试显示且不核验或提交", async ({ page, request, baseURL }) => {
+  const local = new URL(baseURL!).origin;
+  const portal = await (await request.post(fixturePath + "/reset")).json() as Portal;
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let routeRequests = 0;
+  let browserRequests = 0;
+  let writes = 0;
+  let completed = 0;
+  let cancelled = 0;
+  page.on("request", entry => {
+    if (entry.url() === widgetScript) browserRequests++;
+    if (new URL(entry.url()).pathname.startsWith(portal.apiPath) && entry.method() !== "GET") writes++;
+  });
+  page.on("requestfinished", entry => { if (entry.url() === widgetScript) completed++; });
+  page.on("requestfailed", entry => { if (entry.url() === widgetScript) cancelled++; });
+  await page.route("**/*", route => new URL(route.request().url()).origin === local ? route.continue() : route.abort("blockedbyclient"));
+  await page.route(widgetScript, async route => {
+    routeRequests++;
+    await held;
+    await route.fulfill({ contentType: "application/javascript", headers: { "cache-control": "no-store" }, body: loadOnlyWidget() }).catch(() => {});
+  });
+  await page.clock.install();
+  try {
+    await page.goto(portal.portalPath + "?lang=zh", { waitUntil: "commit" });
+    const app = page.locator("#app");
+    const script = page.locator(`script[src="${widgetScript}"]`);
+    const status = app.getByRole("status").filter({ hasText: "正在加载安全验证" });
+    await expect(status).toBeVisible();
+    await expect.poll(() => routeRequests).toBe(1);
+    await expect(script).toHaveCount(1);
+    const name = app.getByLabel("姓名 / 名称");
+    const code = app.getByLabel("唯一识别码");
+    await name.fill(portal.name);
+    await code.fill(portal.identityCode);
+    await page.clock.fastForward(15_001);
+    await expect(app.getByRole("alert")).toContainText("安全验证加载超时");
+    await expect(script).toHaveCount(0);
+    const sawSecond = page.waitForEvent("request", { predicate: entry => entry.url() === widgetScript, timeout: 1000 }).then(() => true, () => false);
+    await app.getByRole("button", { name: "重试", exact: true }).click();
+    await expect(status).toBeVisible();
+    await expect(script).toHaveCount(1);
+    const secondBrowserRequest = await sawSecond;
+    console.log("[claims-widget] retry with previous fetch held", { secondBrowserRequest, browserRequests, routeRequests, completed, cancelled });
+    release();
+    await expect(app.getByText("load-only widget")).toHaveCount(1);
+    await expect(app.getByRole("status").filter({ hasText: "请完成安全验证" })).toBeVisible();
+    await expect(app.getByRole("alert")).toHaveCount(0);
+    await expect(name).toHaveValue(portal.name);
+    await expect(code).toHaveValue(portal.identityCode);
+    await expect(openButton(page, "zh")).toBeDisabled();
+    expect(writes).toBe(0);
+    console.log("[claims-widget] recovered during active retry", { browserRequests, routeRequests, completed, cancelled });
+  } finally { release(); }
+});
+
+base("未核验时两次超时可刷新并重新加载组件，提醒重新输入身份且始终不能提交", async ({ page, request, baseURL }) => {
+  const local = new URL(baseURL!).origin;
+  const portal = await (await request.post(fixturePath + "/reset")).json() as Portal;
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let attempts = 0;
+  let refreshRequested = false;
+  let writes = 0;
+  page.on("request", entry => {
+    if (new URL(entry.url()).pathname.startsWith(portal.apiPath) && entry.method() !== "GET") writes++;
+  });
+  await page.route("**/*", route => new URL(route.request().url()).origin === local ? route.continue() : route.abort("blockedbyclient"));
+  await page.route(widgetScript, async route => {
+    attempts++;
+    if (!refreshRequested) await held;
+    await route.fulfill({ contentType: "application/javascript", headers: { "cache-control": "no-store" }, body: loadOnlyWidget() }).catch(() => {});
+  });
+  await page.clock.install();
+  try {
+    await page.goto(portal.portalPath + "?lang=zh", { waitUntil: "commit" });
+    await expect.poll(() => attempts).toBe(1);
+    await page.getByLabel("姓名 / 名称").fill(portal.name);
+    await page.getByLabel("唯一识别码").fill(portal.identityCode);
+    await page.clock.fastForward(15_001);
+    await expect(page.getByRole("alert")).toContainText("安全验证加载超时");
+    await page.getByRole("button", { name: "重试", exact: true }).click();
+    await expect(page.getByRole("status").filter({ hasText: "正在加载安全验证" })).toBeVisible();
+    await page.clock.fastForward(15_001);
+    await expect(page.getByRole("alert")).toContainText("安全验证加载超时");
+    await expect(page.getByText(/刷新后需重新输入姓名和唯一识别码/u)).toBeVisible();
+    expect(attempts).toBe(1);
+    refreshRequested = true;
+    page.on("dialog", dialog => void dialog.accept());
+    const fresh = page.waitForRequest(entry => entry.url() === widgetScript);
+    await page.getByRole("button", { name: "刷新页面", exact: true }).click();
+    await fresh;
+    await expect.poll(() => attempts).toBe(2);
+    await expect(page.getByText("load-only widget")).toHaveCount(1);
+    await expect(page.getByLabel("姓名 / 名称")).toHaveValue("");
+    await expect(page.getByLabel("唯一识别码")).toHaveValue("");
+    await expect(openButton(page, "zh")).toBeDisabled();
+    expect(writes).toBe(0);
+  } finally { release(); }
+});
 
 test("静态首屏早于慢分包与链接核验，接管保留两项输入、光标和中文输入法", async ({ page, portal }) => {
   let release!: () => void;
@@ -534,6 +843,75 @@ test("草稿刷新恢复、不存敏感字段、换链接不串，且提交/主�
   await expect(page.getByLabel(/本金（元，纯利息/u)).toHaveValue("888.5");
   await expect(page.getByLabel("申报说明（选填）")).toHaveValue("刷新前未保存说明");
 
+  // The already-open fixture session is used only for reading the saved draft.
+  // The replacement widgets never supply a verification credential.
+  let releaseHung!: () => void;
+  const hung = new Promise<void>(resolve => { releaseHung = resolve; });
+  let refreshRequested = false;
+  let loads = 0;
+  const heldRoute = async (route: import("@playwright/test").Route) => {
+    loads++;
+    if (!refreshRequested) await hung;
+    await route.fulfill({ contentType: "application/javascript", headers: { "cache-control": "no-store" }, body: loadOnlyWidget() }).catch(() => {});
+  };
+  await page.route(widgetScript, heldRoute);
+  await page.clock.install();
+  try {
+    await page.reload({ waitUntil: "commit" });
+    await expect.poll(() => loads).toBe(1);
+    await expect(page.getByLabel("申报说明（选填）")).toHaveValue("刷新前未保存说明");
+    await expect(page.getByRole("status").filter({ hasText: "正在加载安全验证" })).toBeVisible();
+    await page.clock.fastForward(15_001);
+    await expect(page.getByRole("alert").filter({ hasText: "安全验证加载超时" })).toBeVisible();
+    await page.getByRole("button", { name: "重试", exact: true }).click();
+    await expect(page.getByRole("status").filter({ hasText: "正在加载安全验证" })).toBeVisible();
+    await page.clock.fastForward(15_001);
+    await expect(page.getByRole("alert").filter({ hasText: "安全验证加载超时" })).toBeVisible();
+    await expect(page.getByText(/未提交的异议、收款账户及未上传的文件需重新填写或选择/u)).toBeVisible();
+    expect(loads).toBe(1);
+
+    // Denying the existing draft-store write must keep the current page if the
+    // customer declines the explicit warning. No additional fields are stored.
+    await page.evaluate(() => {
+      const original = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (key.startsWith("ckdraft.v1.")) throw new DOMException("Test storage unavailable", "QuotaExceededError");
+        original.call(this, key, value);
+      };
+      window.addEventListener("test-restore-draft-storage", () => { Storage.prototype.setItem = original; }, { once: true });
+    });
+    await page.getByLabel("申报说明（选填）").fill("刷新前最后一次修改");
+    const denied = page.waitForEvent("dialog");
+    const refreshButton = page.getByRole("button", { name: "刷新页面", exact: true });
+    const failedClick = refreshButton.click();
+    const warning = await denied;
+    expect(warning.message()).toContain("无法确认草稿已保存");
+    await warning.dismiss();
+    await failedClick;
+    await expect(page.getByLabel("申报说明（选填）")).toHaveValue("刷新前最后一次修改");
+    expect(loads).toBe(1);
+    await page.evaluate(() => window.dispatchEvent(new Event("test-restore-draft-storage")));
+    refreshRequested = true;
+    const accept = (dialog: import("@playwright/test").Dialog) => void dialog.accept();
+    page.on("dialog", accept);
+    const fresh = page.waitForRequest(entry => entry.url() === widgetScript);
+    await refreshButton.click();
+    await fresh;
+    await expect.poll(() => loads).toBe(2);
+    await expect(page.getByText("load-only widget")).toHaveCount(1);
+    await expect(page.getByLabel("债权名称（合同或事由）")).toHaveValue("刷新待恢复货款");
+    await expect(page.getByLabel(/本金（元，纯利息/u)).toHaveValue("888.5");
+    await expect(page.getByLabel("申报说明（选填）")).toHaveValue("刷新前最后一次修改");
+    await expect(page.getByRole("button", { name: "正式提交申报" })).toBeDisabled();
+    page.off("dialog", accept);
+  } finally {
+    releaseHung();
+    await page.unroute(widgetScript, heldRoute);
+  }
+  // Restore the fixture on navigation for the original independent assertions.
+  await page.reload();
+  await expect(page.getByRole("button", { name: `Turnstile fixture / ${PUBLIC_ACTION.claimsWrite}`, exact: true })).toBeVisible();
+
   // 主动退出后立即清除草稿与会话
   await page.getByRole("button", { name: "退出申报" }).click();
   await expect(page.getByLabel("唯一识别码")).toBeVisible();
@@ -583,6 +961,15 @@ for (const [locale, expectedMsg] of [
     const uploadLabel = locale === "zh" ? /^选择并上传附件/u : /^Choose and upload attachment/u;
     await page.getByLabel(nameField).fill("重启中断测试债权");
     await page.getByLabel(noteField).fill("保留的说明文字");
+
+    // The already-open synthetic form retains its inputs during an explicit
+    // widget display retry. Retrying itself is not verification or submission.
+    const check = page.getByRole("region", { name: locale === "zh" ? "提交前安全验证" : "Security check before submission" });
+    await check.getByRole("button", { name: locale === "zh" ? "重试" : "Retry", exact: true }).click();
+    await expect(check.getByRole("status")).toContainText(locale === "zh" ? "请完成安全验证。如果组件没有显示" : "Complete the security verification.");
+    await expect(page.getByLabel(nameField)).toHaveValue("重启中断测试债权");
+    await expect(page.getByLabel(noteField)).toHaveValue("保留的说明文字");
+    await expect(page.getByRole("button", { name: locale === "zh" ? "正式提交申报" : "Submit claim", exact: true })).toBeDisabled();
 
     const seenKeys: string[] = [];
     let firstUpload = true;
@@ -801,7 +1188,12 @@ base("私有版默认关闭：不加载任何外站，表单及受保护的后�
   const app = page.locator("#app");
   await app.getByLabel("姓名 / 名称").fill(portal.name);
   await app.getByLabel("唯一识别码").fill(portal.identityCode);
-  await expect(app.getByRole("alert")).toBeVisible();
+  await expect(app.getByRole("alert")).toContainText("安全验证暂未配置");
+  await expect(openButton(page, "zh")).toBeDisabled();
+  await app.getByRole("button", { name: "重试", exact: true }).click();
+  await expect(app.getByRole("alert")).toContainText("安全验证暂未配置");
+  await expect(app.getByLabel("姓名 / 名称")).toHaveValue(portal.name);
+  await expect(app.getByLabel("唯一识别码")).toHaveValue(portal.identityCode);
   await expect(openButton(page, "zh")).toBeDisabled();
   const status = await request.get(portal.apiPath + "/status");
   expect(status.status()).toBe(200);

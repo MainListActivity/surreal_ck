@@ -178,3 +178,12 @@ test("名册会议开始未确认与工作区只读错误明确双语提示，�
   expect(rosterIssueText(expired, "fallback", "zh", meetingZh.feedback)).toBe(expired.message);
   expect(rosterIssueText(new RosterRequestError(500, "Other error"), "fallback", "en", meetingEn.feedback)).toBe("fallback");
 });
+
+test("到期续投的拒绝原因双语明确，不显示为未知错误", () => {
+  const codes = ["snapshot-missing", "not-admitted", "not-listed", "content-changed", "voter-changed"];
+  for (const [language, copy] of [["zh", meetingZh], ["en", meetingEn]] as const) {
+    const texts = codes.map(code => rosterIssueText(new RosterRequestError(409, "服务端原因", `meeting-ballot-${code}`), "fallback", language, copy.feedback));
+    expect(texts).toEqual(Object.values(copy.feedback.ballotRefused));
+    expect(new Set(texts).size).toBe(codes.length);
+  }
+});

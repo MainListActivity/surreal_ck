@@ -11,6 +11,9 @@
   import { ExternalLink, Megaphone } from "@lucide/svelte";
   import type { CreditorAnnouncementSummary } from "@surreal-ck/shared/creditor-announcements";
   import ClaimsPortalCasePanel from "../components/ClaimsPortalCasePanel.svelte";
+  import { requestRefresh } from "../lib/runtime-update";
+  import { publicTurnstileZh } from "../lib/i18n/public-turnstile.zh";
+  import { publicTurnstileEn } from "../lib/i18n/public-turnstile.en";
   import PublicTurnstile from "../components/PublicTurnstile.svelte";
   import { isPrivateClaimsTurnstileSiteKey, PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
   import {
@@ -52,6 +55,7 @@
   const portalCopy = $derived($claimsPortalCatalog.messages);
   const language = $derived($claimsPortalCatalog.language);
   const labels = $derived(claimLabels[language]);
+  const refreshCopy = $derived(language === "en" ? publicTurnstileEn : publicTurnstileZh);
   const verificationCopy = $derived({
     retry: portalCopy.turnstileRetry,
     unavailable: portalCopy.turnstileUnavailable,
@@ -276,6 +280,28 @@
       submissionId: submission?.id ?? null,
       savedAt,
     };
+  }
+
+  async function refreshVerificationPage() {
+    if (refreshBusy) return;
+    if (phase === "form" && !inactiveStatus && (hasUnsavedChanges || editing)) {
+      let confirmed = false;
+      try {
+        const ns = await ensureDraftNamespace();
+        if (refreshBusy || pageRequest.signal.aborted) return;
+        if (ns && ns === draftNamespace && phase === "form" && !inactiveStatus) {
+          const payload = currentDraftPayload();
+          saveClaimsPortalDraft(ns, slug, payload);
+          confirmed = JSON.stringify(loadClaimsPortalDraft(ns)) === JSON.stringify(payload);
+        }
+      } catch { /* Do not reload automatically when browser storage is unavailable. */ }
+      if (refreshBusy || pageRequest.signal.aborted) return;
+      if (!confirmed) {
+        if (window.confirm(refreshCopy.refreshDraftFailed) && !refreshBusy) window.location.reload();
+        return;
+      }
+    }
+    requestRefresh();
   }
 
   function clearTabDrafts(namespace?: string | null) {
@@ -964,7 +990,7 @@
         <p class="hint" role="status">{portalCopy.checkingLink}</p>
       {:else}
         <p class="hint">{portalCopy.openHint}</p>
-        <PublicTurnstile {language} copy={verificationCopy} siteKey={challengeSiteKey} action={PUBLIC_ACTION.claims} bind:token={turnstileToken} bind:reset={resetTurnstile} />
+        <PublicTurnstile {language} copy={verificationCopy} siteKey={challengeSiteKey} onRetryUnavailable={refreshStatus} onRefreshPage={refreshVerificationPage} refreshNotice={refreshCopy.refreshOpenNotice} refreshBlocked={refreshBusy} action={PUBLIC_ACTION.claims} bind:token={turnstileToken} bind:reset={resetTurnstile} />
       {/if}
       <button type="button" class="primary" disabled={checkingStatus || busy || (challengeRequired && !turnstileToken) || !name.trim() || !identityCode.trim()} onclick={() => void openSession()}>
         {busy ? portalCopy.verifying : portalCopy.openFiling}
@@ -1050,7 +1076,7 @@
         {:else}
           <p class="ok">{portalCopy.securityPassed}</p>
         {/if}
-        <PublicTurnstile {language} copy={verificationCopy} siteKey={challengeSiteKey} action={PUBLIC_ACTION.claimsWrite} bind:token={writeToken} bind:reset={resetWrite} />
+        <PublicTurnstile {language} copy={verificationCopy} siteKey={challengeSiteKey} onRetryUnavailable={refreshStatus} onRefreshPage={refreshVerificationPage} refreshNotice={refreshCopy.refreshDraftNotice} refreshBlocked={refreshBusy} action={PUBLIC_ACTION.claimsWrite} bind:token={writeToken} bind:reset={resetWrite} />
         {#if !writeBlocked && returnPoint?.element.isConnected}
           <button type="button" class="secondary" onclick={() => {
             reveal(returnPoint?.element);

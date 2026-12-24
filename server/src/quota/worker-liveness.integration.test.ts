@@ -235,15 +235,24 @@ describe("quota worker liveness (real fork)", () => {
         expect(row?.state).toBe("processed");
         expect(row?.attempt_count).toBe(1);
 
-        // 2) 心跳固定行已落库且指向当前 worker。
-        const heartbeatRows = (await seed.query(
-          "SELECT id, loop, worker_id, tick_count, last_success_at FROM quota_worker_heartbeat:operator_intents;",
-        ).collect()) as unknown as Array<Array<Record<string, unknown>>>;
-        const heartbeat = heartbeatRows[0]?.[0];
+        // 2) 意图已处理并不代表异步心跳已落库。等待固定行中的成功时间，
+        //    而不是立即读取迁移预置行或依赖一次固定的延时。
+        let heartbeat: Record<string, unknown> | undefined;
+        const initialHeartbeatDeadline = Date.now() + 20_000;
+        do {
+          const heartbeatRows = (await seed.query(
+            "SELECT id, loop, worker_id, tick_count, last_success_at FROM quota_worker_heartbeat:operator_intents;",
+          ).collect()) as unknown as Array<Array<Record<string, unknown>>>;
+          heartbeat = heartbeatRows[0]?.[0];
+          if (heartbeat?.last_success_at != null) break;
+          await Bun.sleep(100);
+        } while (Date.now() < initialHeartbeatDeadline);
         expect(heartbeat).toBeDefined();
         expect(heartbeat?.loop).toBe("operator-intents");
         expect(String(heartbeat?.worker_id)).toContain("quota:");
         expect(Number(heartbeat?.tick_count)).toBeGreaterThanOrEqual(1);
+        expect(heartbeat?.last_success_at).toBeDefined();
+        expect(heartbeat?.last_success_at).not.toBeNull();
 
         // 3) DB 侧断连（杀引擎重启同端口同数据目录）→ worker 必须恢复。
         engine?.kill();

@@ -317,19 +317,34 @@ export class PurgeIncompleteTransientError extends Error {
  * 数据清干净后登录进去也没有任何工作区可进。禁用只在受限禁用路径（ma_hono #51：
  * 目标由本主体创建+开户测试标记+邮箱命中规则）可用时生效；存量无来源标记账号
  * 或任何失败一律跳过，返回 false 由调用方如实上报，绝不再阻塞清理。 */
+export type IdpDisableReason =
+  | "policy_rejected" | "upstream_unconfirmed" | "disable_not_configured"
+  | "preserved" | "preserve_status_unavailable" | "not_test_kit_subject"
+  | "purge_incomplete" | "cancellation_unconfirmed";
+
+export type IdpDisableOutcome =
+  | { idpDisabled: true }
+  | { idpDisabled: false; idpDisableReason: IdpDisableReason };
+
 export async function bestEffortDisableIdpUser(
   deps: Pick<TestSubjectReaperDeps, "disableIdpUser" | "log">,
   subject: string,
-): Promise<boolean> {
-  if (!deps.disableIdpUser) return false;
+): Promise<IdpDisableOutcome> {
+  if (!deps.disableIdpUser) return { idpDisabled: false, idpDisableReason: "disable_not_configured" };
   try {
     await deps.disableIdpUser(subject);
-    return true;
+    return { idpDisabled: true };
   } catch (error) {
     (deps.log ?? defaultLog)("subject.idp_disable_skipped", {
       subject, errorName: error instanceof Error ? error.name : typeof error,
     });
-    return false;
+    // Only a structured response can identify a rejected disable operation.
+    // Other failures remain unconfirmed; never relay the upstream response body.
+    const reason = error instanceof IdpAdminError && error.code === "idp-admin-not-configured"
+      ? "disable_not_configured"
+      : error instanceof IdpAdminError && error.code === "idp-admin-disable-failed" && error.status === 403
+        ? "policy_rejected" : "upstream_unconfirmed";
+    return { idpDisabled: false, idpDisableReason: reason };
   }
 }
 
@@ -369,9 +384,9 @@ type PurgeTarget={ref:string;database:string};
 type FailedInvitationEnrollment={key:string; actor:string; email:string; receiptRef:string; workspaceSlug:string};
 type PurgeOptions = {skipIdpDisable?:boolean; preserveAudit?:{actor:string;domain:string}; failedInvite?:FailedInvitationEnrollment};
 export type TestSubjectPurgeResult = {
-  workspacesPurged:number; workspacesSkipped:number; idpDisabled:boolean; userRowsScrubbed:number;
+  workspacesPurged:number; workspacesSkipped:number; userRowsScrubbed:number;
   skipReason?: WorkspacePurgeHold | "billing_hold" | "subject_retention" | "legacy_claim_unverified" | "competing_claim" | "receipt_unverified";
-};
+} & IdpDisableOutcome;
 const lease="time::now() + 180s";
 const claimed="purge_attempt=$attempt AND purge_in_progress=true AND expiry_claim=NONE";
 function purgeManifest(value:unknown):PurgeTarget[] {
@@ -394,7 +409,7 @@ export async function purgeTestSubject(deps:TestSubjectReaperDeps, subject:strin
   const log=deps.log??defaultLog, db=deps.systemDb;
   const skip=(reason:NonNullable<TestSubjectPurgeResult["skipReason"]>, workspaceCount=0):TestSubjectPurgeResult=>{
     log("subject.purge_held",{reason,workspaceCount});
-    return {workspacesPurged:0,workspacesSkipped:workspaceCount,idpDisabled:false,userRowsScrubbed:0,skipReason:reason};
+    return {workspacesPurged:0,workspacesSkipped:workspaceCount,idpDisabled:false,idpDisableReason:"purge_incomplete",userRowsScrubbed:0,skipReason:reason};
   };
   const registered=checkedRows(await db.query(
     `SELECT id, email, origin, expiry_claim, purge_in_progress, purge_manifest FROM test_subject WHERE subject=$subject LIMIT 1;`,{subject},
@@ -576,11 +591,14 @@ export async function purgeTestSubject(deps:TestSubjectReaperDeps, subject:strin
       COMMIT;`,params));
 
     log("subject.purged",{workspaceCount:workspacesPurged});
-    const preserve=options.skipIdpDisable || await db.query(
+    const preserveReason = options.skipIdpDisable ? "preserved" : await db.query(
       `SELECT id FROM test_subject_purge_audit WHERE subject=$subject AND action='idp_user_preserved' LIMIT 1;`,{subject},
-    ).then(r=>checkedRows(r).length>0).catch(()=>true);
-    const idpDisabled=!preserve&&params.kit ? await bestEffortDisableIdpUser(deps,subject):false;
-    return {workspacesPurged,workspacesSkipped:0,idpDisabled,userRowsScrubbed};
+    ).then(r=>checkedRows(r).length>0 ? "preserved" as const : null).catch(()=>"preserve_status_unavailable" as const);
+    const idpOutcome: IdpDisableOutcome = preserveReason
+      ? {idpDisabled:false,idpDisableReason:preserveReason}
+      : params.kit ? await bestEffortDisableIdpUser(deps,subject)
+        : {idpDisabled:false,idpDisableReason:"not_test_kit_subject"};
+    return {workspacesPurged,workspacesSkipped:0,...idpOutcome,userRowsScrubbed};
   } catch(error) {
     await db.query(`UPDATE $rid SET purge_step=$step,purge_error=$reason,purge_updated_at=time::now(),
       purge_attempt=NONE,purge_attempt_until=NONE WHERE ${claimed};`,

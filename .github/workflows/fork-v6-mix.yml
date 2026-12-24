@@ -1,0 +1,283 @@
+# Review-only draft in server/test/fork-mix. Not an enabled Actions workflow.
+# The maintainer installs the reviewed file in .github/workflows and starts
+# the isolated acceptance only after the exact v6 production-feature build exists.
+name: Fork v5-v6 isolated mixed-version acceptance
+
+'on':
+  workflow_dispatch:
+    inputs:
+      runner_commit:
+        description: 'Full 40-character lowercase SHA at the current head of test/v6-isolated-mixed-runner'
+        type: string
+        required: true
+      v6_url:
+        description: 'Canonical GitHub release URL: surreal-native-quota.linux-amd64.tgz'
+        type: string
+        required: true
+      v6_sha256:
+        description: 'Full lowercase SHA-256 of the v6 archive'
+        type: string
+        required: true
+      v6_binary_sha256:
+        description: 'Full lowercase SHA-256 of the unpacked v6 ELF'
+        type: string
+        required: true
+      v6_commit:
+        description: 'Exact full Git commit of the combined v6 release'
+        type: string
+        required: true
+      v6_build_receipt_sha256:
+        description: 'Optional independently supplied SHA-256 of build-identity.json in that release; missing means partial coverage'
+        type: string
+        required: false
+        default: ''
+  workflow_call:
+    inputs:
+      runner_commit:
+        type: string
+        required: true
+      v6_url:
+        type: string
+        required: true
+      v6_sha256:
+        type: string
+        required: true
+      v6_binary_sha256:
+        type: string
+        required: true
+      v6_commit:
+        type: string
+        required: true
+      v6_build_receipt_sha256:
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  acceptance:
+    name: Mixed-version round trip on a fresh TiKV
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      V6_URL: ${{ inputs.v6_url }}
+      V6_SHA256: ${{ inputs.v6_sha256 }}
+      V6_BINARY_SHA256: ${{ inputs.v6_binary_sha256 }}
+      V6_COMMIT: ${{ inputs.v6_commit }}
+      REQUESTED_BUILD_RECEIPT_SHA256: ${{ inputs.v6_build_receipt_sha256 }}
+      PD_BINARY: /tmp/pd-server
+      TIKV_BINARY: /tmp/tikv-server
+      # Consent is exclusively for retirement of the owned disposable v5 process.
+      MIX_ALLOW_FIXTURE_V5_TERM: 'yes'
+      PYTHONDONTWRITEBYTECODE: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Verify requested runner is the current reviewed branch head
+        id: runner_source
+        env:
+          REQUESTED_RUNNER_SHA: ${{ inputs.runner_commit }}
+          MIX_REPORT_DIR: ${{ runner.temp }}/fork-mix-report
+        run: |
+          set -euo pipefail
+          fail() {
+            mkdir -m 700 "$MIX_REPORT_DIR"
+            printf '{"conclusion":"failed","stage":"runner_source","error":"%s"}\n' "$1" > "$MIX_REPORT_DIR/summary.json"
+            printf 'Runner source rejected: %s\n' "$1" >&2
+            exit 1
+          }
+          # Validate before fetching or executing any candidate content. Inputs
+          # are environment values, never interpolated into command source.
+          [[ "$REQUESTED_RUNNER_SHA" =~ ^[0-9a-f]{40}$ ]] ||
+            fail "runner_commit must be a full lowercase 40-character SHA"
+          [[ "$GITHUB_REPOSITORY" == "MainListActivity/surreal_ck" ]] ||
+            fail "the acceptance must run from MainListActivity/surreal_ck"
+          expected_ref='refs/heads/test/v6-isolated-mixed-runner'
+          # Public repo; use an exact remote branch lookup, no credentials,
+          # no candidate checkout, no accepting arbitrary or stale commits.
+          if remote="$(GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ASKPASS=/bin/false \
+              timeout 30s git -c credential.helper= ls-remote --exit-code --refs \
+              https://github.com/MainListActivity/surreal_ck.git "$expected_ref" 2>/dev/null)"; then
+            :
+          else
+            status=$?
+            if [ "$status" -eq 2 ]; then
+              fail "the reviewed acceptance branch does not exist"
+            fi
+            fail "unable to verify the reviewed acceptance branch"
+          fi
+          [[ "$remote" == "$REQUESTED_RUNNER_SHA"$'\t'"$expected_ref" ]] ||
+            fail "runner_commit is not the current head of the reviewed acceptance branch"
+          printf 'commit=%s\n' "$REQUESTED_RUNNER_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout the verified immutable acceptance runner
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: MainListActivity/surreal_ck
+          ref: ${{ steps.runner_source.outputs.commit }}
+          persist-credentials: false
+
+      - name: Confirm checkout identity before running acceptance code
+        env:
+          VERIFIED_RUNNER_SHA: ${{ steps.runner_source.outputs.commit }}
+          MIX_REPORT_DIR: ${{ runner.temp }}/fork-mix-report
+        run: |
+          set -euo pipefail
+          if observed="$(git rev-parse --verify HEAD)" && [ "$observed" = "$VERIFIED_RUNNER_SHA" ]; then
+            printf 'Verified acceptance runner: %s\n' "$observed"
+          else
+            mkdir -m 700 "$MIX_REPORT_DIR"
+            printf '%s\n' '{"conclusion":"failed","stage":"runner_checkout","error":"checkout SHA does not match verified runner"}' > "$MIX_REPORT_DIR/summary.json"
+            echo 'Runner checkout SHA does not match verified runner' >&2
+            exit 1
+          fi
+
+      - name: Checkout reviewed drain decision oracle
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: MainListActivity/surreal_ck
+          ref: 9bc17ac351d525038c57ba29c5b642c271af5905
+          path: .mix-checkers
+          persist-credentials: false
+
+      - name: Install existing CI Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.10'
+
+      - name: Preflight Linux pidfd support and release inputs
+        # Runner paths are available at step scope, not job-level env.
+        env:
+          MIX_REPORT_DIR: ${{ runner.temp }}/fork-mix-report
+        run: |
+          set -euo pipefail
+          PYTHONPATH=server/test/fork-mix python3 -B - <<'PY'
+          import datetime
+          import json
+          import os
+          from pathlib import Path
+          import signal
+          import sys
+
+          from assets import v6_inputs
+
+          def fail(stage, reason, err=None):
+              report_dir = Path(os.environ["MIX_REPORT_DIR"])
+              report_dir.mkdir(mode=0o700, exist_ok=False)
+              report = {
+                  "conclusion": "failed",
+                  "stage": stage,
+                  "error": reason,
+                  "errno": err,
+                  "finished_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                  "events": [],
+                  "not_verified": ["real mixed-version acceptance not started"],
+              }
+              (report_dir / "summary.json").write_text(json.dumps(report) + "\n")
+              print("FAIL:", stage, reason, "errno:", err, file=sys.stderr)
+              sys.exit(1)
+
+          if (sys.platform != "linux" or os.uname().machine != "x86_64" or
+                  os.environ.get("GITHUB_ACTIONS") != "true" or
+                  os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"):
+              fail("runner_preflight", "requires a GitHub-hosted Linux/amd64 runner")
+          if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
+              fail("pidfd_preflight", "pidfd API unavailable")
+          fd = None
+          try:
+              fd = os.pidfd_open(os.getpid(), 0)
+              # Signal 0 probes existence and permission only; it delivers no signal.
+              signal.pidfd_send_signal(fd, 0)
+          except OSError as exc:
+              fail("pidfd_preflight", "pidfd capability probe failed", exc.errno)
+          finally:
+              if fd is not None:
+                  os.close(fd)
+          try:
+              v6_inputs(os.environ)
+              digest = os.environ["REQUESTED_BUILD_RECEIPT_SHA256"]
+              if digest and (len(digest) != 64 or set(digest) - set("0123456789abcdef")):
+                  fail("release_input_preflight", "invalid build-identity SHA-256")
+          except (ValueError, KeyError):
+              fail("release_input_preflight", "invalid v6 release URL, commit or SHA-256")
+          print("pidfd API and kernel capability probe passed; release input format valid")
+          PY
+
+      - name: Install existing CI Node
+        uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Offline acceptance classifier tests
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest discover -s server/test/fork-mix -p test_runner.py
+          node --check server/test/fork-mix/live.mjs
+
+      - name: Install and verify the fixed PD and TiKV 8.5.0 binaries
+        run: |
+          set -euo pipefail
+          # This standalone acceptance does not read or write Actions caches.
+          # Download the fixed, already approved artifacts and verify both layers.
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 180 \
+            --output /tmp/pd.tgz 'https://tiup-mirrors.pingcap.com/pd-v8.5.0-linux-amd64.tar.gz'
+          echo "40069970172f0aa14e655a2d5af09aae79c0688fedc47abdae84d7fd9ec34903  /tmp/pd.tgz" | sha256sum -c -
+          tar -xzf /tmp/pd.tgz -C /tmp pd-server
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 180 \
+            --output /tmp/tikv.tgz 'https://tiup-mirrors.pingcap.com/tikv-v8.5.0-linux-amd64.tar.gz'
+          echo "bc1266b5a5a82dea39c75f93f84b2d5118b73ad5a82a3f43a370e9f4264257eb  /tmp/tikv.tgz" | sha256sum -c -
+          tar -xzf /tmp/tikv.tgz -C /tmp tikv-server
+          # Verify both extracted binaries before executing either.
+          echo "6cfbad02195273ff9953c170c2a476e49cde958f37712a6c38b012d9749a9aac  /tmp/pd-server" | sha256sum -c -
+          echo "8db87da89a54baf8034e7dbbaca6dc0fca9ed1f2a3041e03eaabff402bebd38b  /tmp/tikv-server" | sha256sum -c -
+          /tmp/pd-server --version | sed -n '1p'
+          /tmp/tikv-server --version | sed -n '1p'
+
+      - name: Execute isolated v5-v6 acceptance
+        env:
+          DRAIN_CONSUMER_DIR: ${{ github.workspace }}/.mix-checkers
+          MIX_REPORT_DIR: ${{ runner.temp }}/fork-mix-report
+        run: |
+          set -euo pipefail
+          # Supply the optional sidecar from the SAME approved GitHub release.
+          # Do not send credentials or use an alternate URL; bound the bytes and
+          # compare the independently provided SHA-256 before using the receipt.
+          if [ -n "$REQUESTED_BUILD_RECEIPT_SHA256" ]; then
+            export V6_BUILD_RECEIPT="$RUNNER_TEMP/fork-v6-build-identity.json"
+            export V6_BUILD_RECEIPT_SHA256="$REQUESTED_BUILD_RECEIPT_SHA256"
+            PYTHONPATH=server/test/fork-mix python3 -B - <<'PY'
+          import os
+          from pathlib import Path
+          import urllib.request
+
+          from assets import ReleaseRedirect, check, check_build_receipt, digest, v6_inputs
+
+          archive_url, pin = v6_inputs(os.environ)
+          receipt_url = archive_url.rsplit("/", 1)[0] + "/build-identity.json"
+          with urllib.request.build_opener(ReleaseRedirect()).open(receipt_url, timeout=60) as source:
+              raw = source.read(65537)
+          check(0 < len(raw) <= 65536, "invalid build receipt size")
+          check(digest(raw) == os.environ["V6_BUILD_RECEIPT_SHA256"], "build receipt SHA-256 mismatch")
+          path = Path(os.environ["V6_BUILD_RECEIPT"])
+          with path.open("xb") as output:
+              output.write(raw)
+          check_build_receipt(path, os.environ["V6_BUILD_RECEIPT_SHA256"], pin)
+          PY
+          fi
+          # v5 is extracted by the existing pinned production manifest; v6 is
+          # supplied by the reviewed release input. Exit 2 (partial/unverified)
+          # remains a failed job, not a green gate.
+          exec python3 -B server/test/fork-mix/runner.py
+
+      - name: Preserve only the bounded sanitized result
+        if: ${{ always() }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: fork-v6-mixed-acceptance-summary
+          path: ${{ runner.temp }}/fork-mix-report/summary.json
+          if-no-files-found: warn
+          retention-days: 14

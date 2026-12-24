@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startMemorySurrealFork } from "../../test/memory-surreal-fork";
+import { startMemorySurrealFork, startRosterMemorySurrealFork } from "../../test/memory-surreal-fork";
 
 async function testRoot<T>(run: (directory: string) => Promise<T>): Promise<T> {
   const directory = await mkdtemp(join(tmpdir(), "sck-test-fork-meta-"));
@@ -76,3 +76,98 @@ test("readiness timeout does not report shutdown caused by the caller", async ()
     } finally { await fork.close(); }
   });
 }, 6000);
+
+const syntheticCommit = "a".repeat(40);
+const fakeRosterBinary = async (temporaryRoot: string, capability: object, status = 200) => {
+  return childProgram(temporaryRoot, `
+    const bind = process.argv[process.argv.indexOf("--bind") + 1];
+    const port = Number(bind.slice(bind.lastIndexOf(":") + 1));
+    Bun.serve({ hostname: "127.0.0.1", port, fetch(request) {
+      const path = new URL(request.url).pathname;
+      return path === "/health" ? Response.json({ ok: true })
+        : path === "/capabilities" ? Response.json(${JSON.stringify(capability)}, { status: ${status} })
+          : new Response(null, { status: 404 });
+    } });
+  `);
+};
+
+test("roster fixture keeps JWKS and fork listeners distinct and requires exact live revision", async () => {
+  await testRoot(async temporaryRoot => {
+    const binary = await fakeRosterBinary(temporaryRoot, { build: { git_sha: syntheticCommit } });
+    const fork = startRosterMemorySurrealFork(binary, [{ kid: "synthetic" }]);
+    try {
+      expect(new URL(fork.url).port).not.toBe(new URL(fork.issuer).port);
+      expect(await (await fetch(`${fork.issuer}/jwks`)).json()).toEqual({ keys: [{ kid: "synthetic" }] });
+      for (const path of ["/health", "/capabilities"]) {
+        expect((await fetch(`${fork.issuer}${path}`)).status).toBe(404);
+      }
+      expect((await fork.ready(syntheticCommit))?.build?.git_sha).toBe(syntheticCommit);
+    } finally { await fork.close(); }
+  });
+});
+
+test("roster fixture readiness rejects missing or wrong build identity even after HTTP 200 without leaking body", async () => {
+  const marker = crypto.randomUUID();
+  const fixtures = [
+    { payload: { keys: [{ fixture: marker }], [marker]: marker }, fields: ["keys"], unknown: 1, observed: null },
+    { payload: { build: { git_sha: "b".repeat(40), fixture: marker }, error: marker }, fields: ["build", "error"], unknown: 0, observed: "b".repeat(40) },
+  ];
+  for (const fixture of fixtures) {
+    await testRoot(async temporaryRoot => {
+      const binary = await fakeRosterBinary(temporaryRoot, fixture.payload);
+      const fork = startRosterMemorySurrealFork(binary, []);
+      try {
+        const result = await fork.ready(syntheticCommit).catch((error: unknown) => String(error));
+        expect(typeof result).toBe("string");
+        const raw = String(result);
+        expect(raw).not.toContain(marker);
+        const detail = JSON.parse(raw.slice(raw.indexOf("{")));
+        expect(detail).toMatchObject({ stage: "identity", reason: "commit_mismatch", healthStatus: 200, capabilitiesStatus: 200,
+          capabilityFields: { fields: fixture.fields, otherFieldCount: fixture.unknown },
+          observedCommit: fixture.observed });
+        expect(detail.pid).toBeGreaterThan(0);
+        expect(String(detail.forkPort)).not.toBe(detail.jwksPort);
+        expect(detail).toHaveProperty("exitCode");
+        expect(detail).toHaveProperty("signal");
+        expect(detail.exitCode !== null || detail.signal !== null).toBe(true);
+      } finally { await fork.close(); }
+    });
+  }
+});
+
+test("roster fixture reports unsuccessful capability HTTP response and bounded fields, not arbitrary values", async () => {
+  await testRoot(async temporaryRoot => {
+    const marker = crypto.randomUUID();
+    const binary = await fakeRosterBinary(temporaryRoot, { error: marker }, 503);
+    const fork = startRosterMemorySurrealFork(binary, []);
+    try {
+      const result = await fork.ready(syntheticCommit).catch((error: unknown) => String(error));
+      const raw = String(result);
+      expect(raw).not.toContain(marker);
+      const detail = JSON.parse(raw.slice(raw.indexOf("{")));
+      expect(detail).toMatchObject({ stage: "capabilities", reason: "capability_http_error", healthStatus: 200, capabilitiesStatus: 503,
+        capabilityFields: { fields: ["error"], otherFieldCount: 0 }, observedCommit: null });
+      expect(detail.exitCode !== null || detail.signal !== null).toBe(true);
+    } finally { await fork.close(); }
+  });
+});
+
+test("roster early child exit retains the actual exit receipt and redacts stderr", async () => {
+  await testRoot(async temporaryRoot => {
+    const marker = crypto.randomUUID();
+    const binary = await childProgram(temporaryRoot, `
+      await Bun.write(Bun.stderr, ${JSON.stringify(marker)});
+      process.exit(17);
+    `);
+    const fork = startRosterMemorySurrealFork(binary, []);
+    try {
+      const result = await fork.ready(syntheticCommit).catch((error: unknown) => String(error));
+      const raw = String(result);
+      expect(raw).not.toContain(marker);
+      const detail = JSON.parse(raw.slice(raw.indexOf("{")));
+      expect(detail).toMatchObject({ stage: "health", reason: "health_not_ready", healthStatus: null,
+        capabilitiesStatus: null, exitCode: 17, signal: null });
+      expect(detail.stderr.redacted_lines).toBeGreaterThan(0);
+    } finally { await fork.close(); }
+  });
+});
