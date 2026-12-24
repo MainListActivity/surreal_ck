@@ -428,6 +428,7 @@ class Fixture:
         check(self.procs["v5"].pid!=first_pid,"new v5 process not proven")
         self.readback("v5")
         self.route("v5"); self.put(self.active,"coldback",7); self.readback("v5")
+        self.export_confirmed("v5", "coldback")
         # The old v6 session remains admitted while the node is draining.
         snapshot=admitted.data(); self.verify_data("v6/retained-WS",snapshot["rows"],snapshot["schema"])
         admitted.close()
@@ -493,12 +494,16 @@ class Fixture:
         # peer immediately: keep v6 draining, then verify adoption after its real TERM.
         return existing
 
-    def release_probes(self):
-        # One ordinary, small export to EOF, not a staged/slow response-body test.
-        code, export=self.request("v6","GET","/export",extra={**NS,"Accept":"application/octet-stream"})
+    def export_confirmed(self, node, row):
+        # Ordinary small export to EOF; never assert a row not yet committed.
+        check("mixrows:" + row in self.rows, "export target not yet confirmed")
+        code, export=self.request(node,"GET","/export",extra={**NS,"Accept":"application/octet-stream"})
         expect(code,200,"release export")
-        check(b"mixrows" in export and b"coldback" in export, "fixture export lacks expected contents")
-        self.event("release-export/EOF",bytes=len(export),sha256=digest(export))
+        check(b"mixrows" in export and row.encode() in export, "fixture export lacks expected contents")
+        self.event("release-export/EOF",node=node,expected_row=row,bytes=len(export),sha256=digest(export))
+
+    def release_probes(self):
+        self.export_confirmed("v6", "hotback")
         # Bound the hold to one finite SQL request in this fresh local database. Normal SLEEP is
         # already used by upstream's transaction tests; never stall a TiKV node or a peer.
         statement="BEGIN; CREATE mixrows:held SET value=9; SLEEP 18s; COMMIT;"

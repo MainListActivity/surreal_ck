@@ -116,6 +116,45 @@ class Offline(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"row set drift"):
             fx.readback("v6")
 
+    def test_release_probe_export_reads_confirmed_hotback_before_coldback(self):
+        fx = object.__new__(runner.Fixture)
+        fx.rows = {"mixrows:hotback": 5}
+        fx.event = Mock()
+        fx.report = {"not_verified": []}
+        fx.sql = Mock(return_value=[])
+        fx.readback = Mock()
+        fx.request = Mock(side_effect=[
+            (200, b"DEFINE TABLE mixrows; CREATE mixrows:hotback SET value=5;"),
+            (200, b'[{"status":"OK","result":null}]'),
+        ])
+        completed = Mock()
+        completed.done.return_value = True
+        completed.result.return_value = None
+        executor = Mock()
+        executor.__enter__ = Mock(return_value=Mock(submit=Mock(return_value=completed)))
+        executor.__exit__ = Mock(return_value=False)
+        with patch("runner.ThreadPoolExecutor", return_value=executor):
+            fx.release_probes()
+        self.assertEqual(fx.request.call_args_list[0].args[:3], ("v6", "GET", "/export"))
+        self.assertNotIn("mixrows:coldback", fx.rows)
+        self.assertEqual(fx.rows["mixrows:held"], 9)
+
+    def test_cold_export_requires_new_confirmed_coldback_and_actual_export(self):
+        fx = object.__new__(runner.Fixture)
+        fx.rows = {"mixrows:hotback": 5}
+        fx.event = Mock()
+        fx.request = Mock(return_value=(200, b"CREATE mixrows:hotback;"))
+        with self.assertRaisesRegex(ValueError, "not yet confirmed"):
+            fx.export_confirmed("v5", "coldback")
+        fx.request.assert_not_called()
+        fx.rows["mixrows:coldback"] = 7
+        with self.assertRaisesRegex(ValueError, "lacks expected contents"):
+            fx.export_confirmed("v5", "coldback")
+        fx.request.return_value = (200, b"CREATE mixrows:hotback; CREATE mixrows:coldback;")
+        fx.export_confirmed("v5", "coldback")
+        self.assertEqual(fx.event.call_args.kwargs["node"], "v5")
+        self.assertEqual(fx.event.call_args.kwargs["expected_row"], "coldback")
+
     def test_only_sanitized_tail_in_exit_report(self):
         with tempfile.TemporaryDirectory() as d:
             path=Path(d)/"log"
