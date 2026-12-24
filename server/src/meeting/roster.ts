@@ -20,6 +20,7 @@ import { HttpError } from "../http-error";
 import { WORKSPACE_READ_ONLY } from "../workspaces/workspace-write-access";
 import { generateToken, hashToken, safeTextEqual, signPayload, verifySignature } from "../secure-token";
 import { archiveMeeting, formatIdentityHint, matchesArchiveSheet, verifyArchiveSheets, type archiveConfigSchema, type ExpectedSubject } from "./roster-archive";
+import { BALLOT_SNAPSHOT_INTERVAL_MS, BALLOT_SNAPSHOT_LOOP, RosterBallotMonitor } from "./roster-ballot-monitor";
 import { RosterSettlementStore, settlementDate, type SettlementBindings, type SettlementReceipt } from "./roster-settlement";
 import { deliverCompanyOpsAlert, type OpsAlert } from "../ops-alert/ops-alert";
 import type { MeetingEvidenceArchive, EvidenceProjectionInput } from "./evidence-archive";
@@ -64,10 +65,7 @@ const LOCK = 30 * 60_000;
 const SESSION_TTL = 2 * 60 * 60_000;
 const PASS_TTL = 7 * 24 * 60 * 60_000;
 const MAX_BUCKETS = 20_000;
-const BALLOT_SNAPSHOT_INTERVAL = 5 * 60_000;
-const BALLOT_SNAPSHOT_NEAR = 10 * 60_000;
 const BALLOT_SNAPSHOT_WAIT = 10_000;
-const BALLOT_SNAPSHOT_TIMEOUT = 60_000;
 /** /health loops 中的收尾巡检标识。 */
 const SETTLEMENT_LOOP = "roster-meeting-settlement";
 const SETTLEMENT_INTERVAL_MS = 30_000;
@@ -367,8 +365,7 @@ export class RosterMeetingService {
   private readonly settlement?: RosterSettlementStore;
   private readonly companyAlert: (alert: OpsAlert) => Promise<void>;
   private settlementScan?: Promise<void>;
-  private ballotScan?: Promise<void>;
-  private readonly ballotRefreshAt = new Map<string, number>();
+  private readonly ballotMonitor?: RosterBallotMonitor;
   private readonly now: () => number;
   private readonly limits = new VerifyLimits();
   private readonly statementLimits = new StatementLimits();
@@ -387,6 +384,9 @@ export class RosterMeetingService {
     this.settlement = deps.settlement;
     this.companyAlert = deps.companyAlert ?? deliverCompanyOpsAlert;
     this.requireEvidence = deps.requireEvidence ?? false;
+    if (this.settlement) {
+      this.ballotMonitor = new RosterBallotMonitor(this.settlement.ballots, this.settlement.ballotAlerts, this.companyAlert, deps.now);
+    }
     this.media?.setRosterEventSink?.((event) => this.recordSfuEvent(event));
     this.now = deps.now ?? Date.now;
     this.readQuota = deps.readQuota ?? readRosterMeetingQuota;
@@ -408,7 +408,10 @@ export class RosterMeetingService {
   startSettlementPatrol() {
     if (!this.settlement || !this.evidenceJobs || !this.getPepper()) {
       // 生产启用了名册会议却凑不齐收尾依赖：在 /health 里明确显示未启动，而不是静默缺席。
-      if (this.requireEvidence && this.media && this.getPepper()) markWorkerLoopNotStarted(SETTLEMENT_LOOP, SETTLEMENT_INTERVAL_MS);
+      if (this.requireEvidence && this.media && this.getPepper()) {
+        markWorkerLoopNotStarted(SETTLEMENT_LOOP, SETTLEMENT_INTERVAL_MS);
+        markWorkerLoopNotStarted(BALLOT_SNAPSHOT_LOOP, BALLOT_SNAPSHOT_INTERVAL_MS);
+      }
       return;
     }
     const loop = startQuotaLoop({
@@ -421,51 +424,31 @@ export class RosterMeetingService {
       },
       onError: () => console.error("[meeting-roster] 收尾巡检暂不可用"),
     });
-    // 表决快照独立巡检，不占用收尾巡检的时限和健康状态。
-    const capture = () => { void this.scanBallotSnapshots().catch(() => console.error("[meeting-roster] 表决快照巡检暂不可用")); };
-    const captureTimer = setInterval(capture, SETTLEMENT_INTERVAL_MS);
-    captureTimer.unref?.();
-    capture();
+    // 表决快照独立巡检，不占用收尾巡检的时限。
+    const snapshots = startQuotaLoop({
+      name: BALLOT_SNAPSHOT_LOOP,
+      intervalMs: BALLOT_SNAPSHOT_INTERVAL_MS,
+      tickTimeoutMs: 2 * 60_000,
+      runOnce: () => this.scanBallotSnapshots(),
+      onError: () => console.error("[meeting-roster] 表决快照巡检未完成"),
+    });
     return async () => {
       loop.stop();
-      clearInterval(captureTimer);
-      await Promise.allSettled([this.settlementScan, this.ballotScan]);
+      snapshots.stop();
+      await Promise.allSettled([this.settlementScan, this.ballotMonitor?.idle()]);
     };
   }
 
-  /** 到期前保持表决快照最新。临近到期时每轮刷新，其余时间降低频率。 */
-  scanBallotSnapshots(): Promise<void> {
-    this.ballotScan ??= this.refreshBallotSnapshots().finally(() => { this.ballotScan = undefined; });
-    return this.ballotScan;
-  }
-
-  private async refreshBallotSnapshots() {
-    const ballots = this.settlement?.ballots;
-    if (!ballots || this.mediaReadonly) return;
-    // 单次查询无响应时放弃本轮，不能让巡检从此停住。
-    const active = await withDeadline(BALLOT_SNAPSHOT_TIMEOUT, unavailable(), () => ballots.active());
-    const seen = new Set<string>();
-    for (const { database, meeting, remaining } of active) {
-      const key = `${database}/${meeting}`;
-      seen.add(key);
-      const near = remaining !== undefined && remaining > 0 && remaining <= BALLOT_SNAPSHOT_NEAR;
-      if (!near && (this.ballotRefreshAt.get(key) ?? 0) > this.now()) continue;
-      try {
-        await withDeadline(BALLOT_SNAPSHOT_TIMEOUT, unavailable(), () => ballots.capture(database, meeting));
-        this.ballotRefreshAt.set(key, this.now() + BALLOT_SNAPSHOT_INTERVAL);
-      } catch (error) { this.ballotSnapshotFailure(error); }
-    }
-    for (const key of this.ballotRefreshAt.keys()) if (!seen.has(key)) this.ballotRefreshAt.delete(key);
-  }
-
-  private ballotSnapshotFailure(error: unknown) {
-    console.error("[meeting-roster] 表决快照采集失败，将在下轮重试", { errorName: error instanceof Error ? error.name : typeof error,
-      ...(error instanceof HttpError ? { errorCode: error.code } : {}) });
+  /** 到期前保持表决快照最新，并在采集持续失败时告警。 */
+  async scanBallotSnapshots(): Promise<void> {
+    if (!this.mediaReadonly) await this.ballotMonitor?.scan();
   }
 
   private async rememberVoter(database: string, meeting: string, pass: string) {
     // 登记失败不影响正常入场，巡检会在到期前补登。
-    await this.settlement?.ballots.rememberVoter(database, meeting, pass).catch((error: unknown) => this.ballotSnapshotFailure(error));
+    await this.settlement?.ballots.rememberVoter(database, meeting, pass).catch((error: unknown) => {
+      console.error("[meeting-roster] 到期续投入场登记失败，将由巡检补登", { errorName: error instanceof Error ? error.name : typeof error });
+    });
   }
 
   /** 单场会议的业务拒绝只走该会议自己的告警；巡检本身或依赖故障在处理完本轮后抛出，供 /health 记为失败。 */
@@ -1304,12 +1287,8 @@ export class RosterMeetingService {
       return { poll, meeting: String(meeting.id) };
     });
     // 采集不占用工作区队列，也不推翻已发布的表决。失败或超时由巡检在到期前补采。
-    if (this.settlement) {
-      const key = `${actor.workspace}/${meeting}`;
-      this.ballotRefreshAt.delete(key);
-      const captured = this.settlement.ballots.capture(actor.workspace, meeting)
-        .then(() => { this.ballotRefreshAt.set(key, this.now() + BALLOT_SNAPSHOT_INTERVAL); })
-        .catch((error: unknown) => this.ballotSnapshotFailure(error));
+    if (this.ballotMonitor) {
+      const captured = this.ballotMonitor.published(actor.workspace, meeting);
       let timer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([captured, new Promise<void>((resolve) => { timer = setTimeout(resolve, BALLOT_SNAPSHOT_WAIT); })]);
       clearTimeout(timer);

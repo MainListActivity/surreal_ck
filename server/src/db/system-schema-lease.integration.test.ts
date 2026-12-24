@@ -454,8 +454,8 @@ integrationTest("名册收尾 105/109 与续投快照 106/110 附加迁移：旧
     }
     await next.use({ namespace, database: "_system" });
     const systemAt = performance.now();
-    expect((await ensureSystemSchema(next, { namespace })).appliedVersions).toEqual([105, 106]);
-    console.info("[settlement-migration] system105-106 ms", Math.round(performance.now()-systemAt));
+    expect((await ensureSystemSchema(next, { namespace })).appliedVersions).toEqual([105, 106, 107]);
+    console.info("[settlement-migration] system105-107 ms", Math.round(performance.now()-systemAt));
     let current = "_system";
     const ddlMs: Record<string, number> = {};
     const client = { use: async (scope: { namespace: string; database: string }) => { current = scope.database; return next.use(scope); },
@@ -477,7 +477,7 @@ integrationTest("名册收尾 105/109 与续投快照 106/110 附加迁移：旧
     console.info("[settlement-migration] concurrent 109 DDL + legacy write ms", ddlMs);
     await old.use({ namespace, database: "_system" });
     expect((await ensureSystemSchema(old, { namespace, migrationsDir: oldDir, readinessOnly: true })).appliedVersions).toEqual([]);
-    expect(await readStoredVersion(old)).toBe(106);
+    expect(await readStoredVersion(old)).toBe(107);
     expect((await migrateAllWorkspaces(old, { namespace, readinessOnly: true, loadScripts: async () => oldScripts })).migrated).toEqual([]);
     for (const database of legacyWorkspaces) {
       await old.use({ namespace, database });
@@ -524,7 +524,7 @@ integrationTest("名册收尾 105/109 与续投快照 106/110 附加迁移：旧
     };
     const captured = await readSnapshot();
     expect(captured).toMatchObject({ revision: 1, matches: true });
-    for (const [scope, path] of [["_system", "106-roster-ballot-snapshot.surql"], [database, "../workspace-template/110-roster-ballot-snapshot.surql"]] as const) {
+    for (const [scope, path] of [["_system", "106-roster-ballot-snapshot.surql"], ["_system", "107-roster-ballot-alert.surql"], [database, "../workspace-template/110-roster-ballot-snapshot.surql"]] as const) {
       await next.use({ namespace, database: scope });
       await next.query(await readFile(join(MIGRATIONS_DIR, path), "utf8")).collect();
     }

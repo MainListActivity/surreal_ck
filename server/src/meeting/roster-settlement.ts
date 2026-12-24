@@ -4,6 +4,7 @@ import { withRootDatabaseSessions } from "../db/root-connection";
 import { env } from "../env";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { HttpError } from "../http-error";
+import { RosterBallotAlertStore } from "./roster-ballot-monitor";
 import { RosterBallotContinuity } from "./roster-ballot-continuity";
 import { recordDigest } from "./roster-votes";
 import type { RosterQuery } from "./roster-gateway";
@@ -44,10 +45,12 @@ const naturalGrace = `$authority.cutoff != NONE AND $receipt.started_at != NONE 
 export class RosterSettlementStore {
   /** 到期前已发布表决的快照与续投，和收尾共用同一受保护会话。 */
   readonly ballots: RosterBallotContinuity;
+  readonly ballotAlerts: RosterBallotAlertStore;
 
   constructor(private readonly run: RosterQuery["query"] = (sql, vars) => withRootDatabaseSessions(async get =>
     (await get("_system", env.SURREAL_NS)).query(sql, vars).collect())) {
     this.ballots = new RosterBallotContinuity(run);
+    this.ballotAlerts = new RosterBallotAlertStore(run);
   }
 
   private async query(sql: string, vars: Record<string, unknown>) {
