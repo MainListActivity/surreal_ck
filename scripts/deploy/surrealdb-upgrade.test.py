@@ -1128,7 +1128,7 @@ sole_state() { echo true; }
                        BACK_AT="" if switched_back_at is None else str(switched_back_at), RECEIPTS=json.dumps(receipts))
             result = subprocess.run(["bash", "-c", "set -eEuo pipefail\n" + functions + harness
                                      + "SECONDS=0; cmd_stop_old_inner " + color],
-                                    env=env, text=True, capture_output=True, timeout=120)
+                                    env=env, text=True, errors="replace", capture_output=True, timeout=120)
             return result, (Path(state) / "op-in-progress").exists()
 
     def test_stop_old_keeps_a_node_a_slow_client_is_still_reading_from(self):

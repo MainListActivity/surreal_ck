@@ -843,7 +843,7 @@ stable_is_legacy() {
 }
 
 adopt_restore() {
-  note "退回: 开始 adopt 自动还原（顺序：先还原 caddy 释放 $STABLE_PORT，再启 legacy，最后停新色）"
+  note "退回: 开始 adopt 自动还原（顺序：先还原 caddy 释放 ${STABLE_PORT}，再启 legacy，最后停新色）"
   # 1. 先还原 Caddyfile 并 reload——把 8000 从 caddy 反代手里放出来，legacy 才绑得上
   if [[ -f $STATE/Caddyfile.backup ]]; then
     write_caddy_secure "$STATE/Caddyfile.backup" "$CADDYFILE" \
