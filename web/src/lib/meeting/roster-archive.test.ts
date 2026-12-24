@@ -5,7 +5,7 @@ import { meetingZh } from "../i18n/meeting.zh";
 import { conflict, quotaConflict, transactionFixture } from "../write-conflict.fixture";
 import type { SurrealConn } from "../surreal";
 import {
-  ARCHIVE_SHEET_SPECS, archiveFields, buildRosterArchiveCsv, createMissingArchiveSheets, defaultRosterWeightField,
+  ARCHIVE_SHEET_SPECS, archivedTallyNotices, archiveFields, buildRosterArchiveCsv, createMissingArchiveSheets, defaultRosterWeightField,
   isRosterArchiveSheet, localizeRosterArchive, printRosterArchive, readRosterArchive,
 } from "./roster-archive";
 
@@ -53,6 +53,18 @@ test("浏览器按数据表 ID 解析物理表，再分页读取本场会议的�
   const csv = buildRosterArchiveCsv(table);
   expect(csv).toStartWith("\uFEFFmeeting_id,poll_id,title,version,option,label,count,weight,ballots\r\n");
   expect(csv).toEndWith('500,,"[{""note"":""保留意见""}]"\r\n');
+});
+
+test("归档说明随导出列出并翻译，旧归档不加说明", () => {
+  const row = { poll_id: "p", title: "方案", legal_result: JSON.stringify({ passed: true,
+    tallyNotice: { kind: "snapshot_changed", tallyNoticeText: "计票按到期前快照，之后债权数据有变更", differences: [] } }) };
+  expect([...archivedTallyNotices([row, { ...row, poll_id: "q", legal_result: "旧说明" }, { ...row, poll_id: "r", legal_result: "{}" }]).keys()]).toEqual(["p"]);
+  const table = { label: "统计", fields: ["title", "legal_result"], rows: [row] };
+  const english = localizeRosterArchive(table, "vote", "en", meetingEn);
+  expect(english.notices).toEqual([`方案: ${meetingEn.tallyNotice.kinds.snapshot_changed}`]);
+  expect(buildRosterArchiveCsv(english)).toContain(meetingEn.tallyNotice.kinds.snapshot_changed);
+  expect(buildRosterArchiveCsv(english)).not.toContain("计票按到期前快照");
+  expect(localizeRosterArchive({ ...table, rows: [{ ...row, legal_result: "{}" }] }, "vote", "en", meetingEn).notices).toBeUndefined();
 });
 
 test("归档 CSV 对公式型文本进行转义，保留数字和布尔值", () => {

@@ -3,9 +3,9 @@ import { z } from "zod";
 import type { ArchiveKind } from "@surreal-ck/shared/workbook-system-specs";
 import { extractNativeQuotaError, type NativeQuotaInfo } from "@surreal-ck/shared/native-quota";
 import {
-  buildRosterMeetingVoting, defaultResolutionThreshold, MAX_VOTING_ROSTER, rosterVotingSettingsSchema,
-  rosterPollAttendees, type RosterMeetingVoting, type RosterVotingSource,
+  defaultResolutionThreshold, MAX_VOTING_ROSTER, rosterVotingSettingsSchema, rosterPollAttendees, type RosterVotingSource,
 } from "@surreal-ck/shared/roster-meeting-voting";
+import { archivableTallyNotices, buildRosterMeetingTally, type FrozenVotingBasis, type RosterMeetingTally } from "@surreal-ck/shared/roster-meeting-tally";
 import { dateTimeTimestamp, toIsoDateTimeString } from "../db/surreal-values";
 import { HttpError } from "../http-error";
 import { callRosterGateway, rosterArchiveApi, type RosterQuery } from "./roster-gateway";
@@ -144,6 +144,7 @@ export async function archiveMeeting(
   quota: NativeQuotaInfo,
   checkValuesBySubject?: ReadonlyMap<string, unknown>,
   settlementWrite?: (body: Record<string, unknown>) => Promise<void>,
+  frozen: readonly FrozenVotingBasis[] = [],
 ) {
   const meetingId = String(meeting.id);
   const events = rows<TimelineEvent>(await db.query(
@@ -191,7 +192,7 @@ export async function archiveMeeting(
       SELECT id, roster_row FROM roster_meeting_pass WHERE meeting = $meeting ORDER BY created_at, id;
     `, { meeting: meeting.id }))
     : [];
-  let voting: RosterMeetingVoting | undefined;
+  let voting: RosterMeetingTally | undefined;
   if (pollResults.length) {
     const response = await callRosterGateway<RosterVotingSource & { procedureType?: unknown; votingSettings?: unknown }>(
       db, "voting-basis", { meeting: meeting.id },
@@ -200,18 +201,21 @@ export async function archiveMeeting(
     if (response.body.rows.length > MAX_VOTING_ROSTER) {
       throw new HttpError(409, "meeting-archive-roster-limit", "此会议名册超过归档人数上限，请缩小名册范围");
     }
-    voting = buildRosterMeetingVoting(
+    voting = buildRosterMeetingTally(
       response.body,
+      frozen,
       pollResults,
       defaultResolutionThreshold(response.body.procedureType),
       rosterVotingSettingsSchema.safeParse(response.body.votingSettings).data,
     );
   }
+  const tallyNotices = voting && archivableTallyNotices(voting.notices);
   const votes = pollResults.flatMap((poll) => {
     const evaluatedPoll = voting?.evaluations.get(poll.id);
     const ballotAnnotations = evaluatedPoll && evaluatedPoll.threshold !== "reorganization_grouped"
       ? evaluatedPoll.ballotAnnotations
       : undefined;
+    const tallyNotice = tallyNotices?.get(poll.id);
     return poll.results.map((result) => {
       const evaluatedOption = evaluatedPoll?.results.find(({ key }) => key === result.key);
       return {
@@ -225,7 +229,7 @@ export async function archiveMeeting(
           count: evaluatedOption?.count ?? result.count,
           weight: evaluatedOption?.weight ?? result.weight,
           legal_result: evaluatedPoll?.approveKey === result.key
-            ? JSON.stringify(evaluatedPoll)
+            ? JSON.stringify(tallyNotice ? { ...evaluatedPoll, tallyNotice } : evaluatedPoll)
             : undefined,
           ballots: JSON.stringify([...(ballotsByPoll.get(poll.id) ?? [])].flatMap(([subject, revisions]) => {
             if (revisions.at(-1)?.choice !== result.key) return [];

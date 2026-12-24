@@ -163,6 +163,8 @@ export type RosterVotingSource = {
   caseClaims?: readonly RosterCaseClaimRecord[];
   claimSubmissions?: readonly CaseClaimSubmissionRow[];
   claimDecisions?: readonly CaseClaimDecisionRow[];
+  /** 已按参会人算出的案件债权口径（快照计票）。提供后不再使用上面的申报与审定记录。 */
+  resolvedClaims?: ReadonlyMap<string, CaseUnsecuredVotingWeight>;
 };
 type RosterVotingBallot = { subject: string; option: string; name: string; weight: string };
 export type RosterVotingPoll = {
@@ -531,6 +533,7 @@ export function buildRosterMeetingVoting(
   const caseClaims = source.caseClaims ?? assembleCaseClaims(source.claimSubmissions, source.claimDecisions);
   const caseClaimIndex = mergeCaseClaimWeights(caseClaims);
   const weights = new Map<string, bigint>();
+  const rowWeights = new Map<string, bigint>();
   const namesBySubject = new Map<string, string>();
   const securedOnlySubjects = new Set<string>();
   const groupsBySubject = new Map<string, ReorgVotingShares>();
@@ -556,8 +559,9 @@ export function buildRosterMeetingVoting(
     const identityKey = normalizeIdentityKey(row.identity_code)
       || normalizeIdentityKey(row.identity_number)
       || normalizeIdentityKey(row.check_value);
-    const caseClaim = caseClaimIndex.byRosterId.get(subject)
-      ?? (identityKey ? caseClaimIndex.byIdentity.get(identityKey) : undefined);
+    const caseClaim = source.resolvedClaims ? source.resolvedClaims.get(subject)
+      : caseClaimIndex.byRosterId.get(subject) ?? (identityKey ? caseClaimIndex.byIdentity.get(identityKey) : undefined);
+    rowWeights.set(subject, scaledVotingAmount(row.voting_weight));
 
     if (caseClaim) {
       if (caseClaim.approved) {
@@ -811,6 +815,10 @@ export function buildRosterMeetingVoting(
     defaultUnsecured,
     defaultGroups,
     groupsBySubject,
+    weights,
+    rowWeights,
+    namesBySubject,
+    securedOnlySubjects,
     evaluations,
   };
 }

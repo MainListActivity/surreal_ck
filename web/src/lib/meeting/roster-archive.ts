@@ -9,6 +9,7 @@ import {
   ABSENT_AND_ABSTAIN_RULE_TEXT, POLL_MATTER_TYPES, REORG_VOTING_GROUP_KEYS, SECURED_ONLY_INELIGIBLE_REASON,
   VOTING_WEIGHT_BASIS_KINDS, describeDualVotingBases, type ReorganizationGroupedSummary,
 } from "@surreal-ck/shared/roster-polls";
+import { readTallyNotice, TALLY_NOTICE_KINDS, type TallyNotice } from "@surreal-ck/shared/roster-meeting-tally";
 import { ARCHIVE_SHEET_SPECS, type ArchiveKind } from "@surreal-ck/shared/workbook-system-specs";
 import { StringRecordId } from "surrealdb";
 import { ballotChoiceText, ballotIneligibleReasonText, rosterIdentityHintText } from "../i18n/meeting";
@@ -27,6 +28,7 @@ export type RosterArchiveSheets = {
 export type RosterArchiveConfig = Partial<RosterArchiveSheets> & {
   weightField?: string;
   votingSettings?: RosterVotingSettings;
+  archived?: boolean;
   defaults?: { agenda?: RosterPollAgenda[]; weightField?: string };
 };
 export type RosterWorkbookSheet = {
@@ -57,7 +59,7 @@ export const archiveFields = {
   },
 };
 export { ARCHIVE_SHEET_SPECS, type ArchiveKind };
-type ArchiveTable = { label: string; fields: string[]; rows: Record<string, unknown>[] };
+type ArchiveTable = { label: string; fields: string[]; rows: Record<string, unknown>[]; notices?: string[] };
 
 
 function matchesArchiveFieldType(actual: string | undefined, key: string, expected: string): boolean {
@@ -194,12 +196,26 @@ export async function readRosterArchive(
   const label = meetingZh.rosterExports.archiveTitles[kind];
   const fields = Object.keys(archiveFields[kind]);
   if (kind === "vote" && rows.some((row) => typeof row.legal_result === "string")) fields.push("legal_result");
-  return { label, fields, rows };
+  const notices = [...archivedTallyNotices(rows).values()].map(({ title, notice }) => meetingZh.tallyNotice.titled(title, meetingZh.tallyNotice.kinds[notice.kind]));
+  return { label, fields, rows, ...(notices.length ? { notices } : {}) };
+}
+
+/** 归档时保存的计票说明，按议题编号索引。旧归档没有说明。 */
+export function archivedTallyNotices(rows: readonly Record<string, unknown>[]): Map<string, { title: string; notice: TallyNotice }> {
+  const found = new Map<string, { title: string; notice: TallyNotice }>();
+  for (const { poll_id, title, legal_result } of rows) {
+    if (typeof poll_id !== "string" || typeof legal_result !== "string") continue;
+    try {
+      const notice = readTallyNotice(JSON.parse(legal_result));
+      if (notice) found.set(poll_id, { title: String(title ?? ""), notice });
+    } catch { /* 历史归档的自由文本不含计票说明。 */ }
+  }
+  return found;
 }
 
 const archivedIneligibleSuffix = meetingZh.rosterExports.annotatedChoice("", SECURED_ONLY_INELIGIBLE_REASON);
 
-type ArchiveCopy = Pick<MeetingMessages, "rosterExports" | "votingBasisList" | "votingDetails" | "resolutionNotice">;
+type ArchiveCopy = Pick<MeetingMessages, "tallyNotice" | "rosterExports" | "votingBasisList" | "votingDetails" | "resolutionNotice">;
 
 function localizeArchiveVotingJson(value: unknown, copy: ArchiveCopy): unknown {
   if (typeof value !== "string") return value;
@@ -218,6 +234,10 @@ function localizeArchiveVotingJson(value: unknown, copy: ArchiveCopy): unknown {
 }
 
 function localizeArchiveVotingText(row: Record<string, unknown>, key: string, entry: string, copy: ArchiveCopy): string {
+  if (key === "tallyNoticeText") {
+    const kind = TALLY_NOTICE_KINDS.find((entry) => entry === row.kind);
+    return kind ? copy.tallyNotice.kinds[kind] : entry;
+  }
   if (key === "ineligibleReason") return ballotIneligibleReasonText(entry, copy.rosterExports);
   if (key === "absentAndAbstainRuleText" && entry === ABSENT_AND_ABSTAIN_RULE_TEXT) return copy.resolutionNotice.absentRule;
   if (key === "weightBasisLabel") {
@@ -273,8 +293,10 @@ export function localizeRosterArchive(
 ): ArchiveTable {
   if (language === "zh") return table;
   const { rosterExports } = copy;
+  const notices = [...archivedTallyNotices(table.rows).values()].map(({ title, notice }) => copy.tallyNotice.titled(title, copy.tallyNotice.kinds[notice.kind]));
   return {
     ...table,
+    ...(notices.length ? { notices } : {}),
     label: rosterExports.archiveTitles[kind],
     rows: table.rows.map(row => {
       if (kind === "attendance" && typeof row.attended === "boolean") {
@@ -350,7 +372,12 @@ export function printRosterArchive(target: Window, meetingTitle: string, table: 
     const line = body.insertRow();
     for (const field of table.fields) line.insertCell().textContent = archiveText(row[field]);
   }
-  doc.body.replaceChildren(heading, grid);
+  const notices = (table.notices ?? []).map((text) => {
+    const line = doc.createElement("p");
+    line.textContent = text;
+    return line;
+  });
+  doc.body.replaceChildren(heading, ...notices, grid);
   target.focus();
   target.print();
 }

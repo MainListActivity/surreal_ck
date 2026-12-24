@@ -1128,9 +1128,11 @@ export class RosterMeetingService {
   }
 
   voteReceipt(cookie: RosterSessionCookie, poll: string) {
-    return this.withSession(cookie, async ({ db, meeting, pass, canReadReceipt }) => {
+    return this.withSession(cookie, async ({ db, database, meeting, pass, canReadReceipt }) => {
       if (!canReadReceipt) throw rosterDenied();
-      return receipt(db, meeting, pass.roster_row, poll);
+      // 计票依据暂不可读时仍可取得回执，按当前口径说明。
+      const frozen = await this.settlement?.ballots.frozen(database, String(meeting.id)).catch(() => []);
+      return receipt(db, meeting, pass.roster_row, poll, frozen);
     });
   }
 
@@ -1233,6 +1235,13 @@ export class RosterMeetingService {
     });
   }
 
+  /** 有人在到期后投过票的会议，返回固定的计票依据；其他会议返回空列表。 */
+  async votingBasis(database: string, meetingId: string) {
+    this.assertEnabled();
+    const meeting = await this.requireMeeting(await this.getSession(database), meetingId);
+    return { frozen: await this.settlement?.ballots.frozen(database, String(meeting.id)) ?? [] };
+  }
+
   liveState(actor: Actor, meetingId: string) {
     return this.readLiveState(actor, meetingId).then(({ state }) => state);
   }
@@ -1305,6 +1314,7 @@ export class RosterMeetingService {
       ...(meeting.ballot_sheet ? { ballotSheet: String(meeting.ballot_sheet) } : {}),
       weightField: meeting.vote_weight_key,
       votingSettings: rosterVotingSettingsSchema.safeParse(meeting.voting_settings).data,
+      ...(meeting.archived_at ? { archived: true } : {}),
       defaults: { agenda: meeting.vote_agenda ?? [], weightField: meeting.vote_weight_key },
     };
   }
@@ -1429,7 +1439,8 @@ export class RosterMeetingService {
       ? await this.checkValuesBySubject(db, meeting, subjects.map(({ subject }) => record(roster.table_name, subject)))
       : undefined;
     const cutoff = Math.min(this.now(), dateTimeTimestamp(meeting.ended_at) || Infinity, dateTimeTimestamp(meeting.ends_at) || Infinity, retentionLimit ?? Infinity);
-    return archiveMeeting(db, meeting, { attendance, vote, ballot }, subjects, cutoff, await this.readQuota(database), checkValues, settlementWrite);
+    return archiveMeeting(db, meeting, { attendance, vote, ballot }, subjects, cutoff, await this.readQuota(database), checkValues, settlementWrite,
+      await this.settlement?.ballots.frozen(database, String(meeting.id)));
   }
 
   archive(actor: Actor, meetingId: string) {
@@ -1451,7 +1462,9 @@ export class RosterMeetingService {
       if (!endedAt || meeting.status !== "closed") throw conflict();
       // 取消发布凭据可晚到。可读产物使用已确定的录制结果，原始通知保留在账本。
       const events = (await evidence.events(workspace, meetingId)).filter(({ kind }) => kind !== "track-unpublished");
-      const converted = JSON.parse(JSON.stringify(await voteResults(db, meeting))) as EvidenceJson;
+      const converted = JSON.parse(JSON.stringify((await voteResults(db, meeting))
+        // 权重列标记只供计票比较，存证包格式保持不变。
+        .map(({ weighted: _weighted, ...poll }) => poll))) as EvidenceJson;
       const artifacts = new Map(media);
       const attendance = new Map<string, { name: string; subject: string; at: string }>();
       for (const event of events) {

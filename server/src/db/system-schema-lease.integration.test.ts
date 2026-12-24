@@ -420,7 +420,7 @@ DEFINE FIELD IF NOT EXISTS tag ON TABLE lease_probe TYPE string;
 
 registerPlatformContentSchemaLeaseTests(RUN, ENDPOINT);
 
-integrationTest("名册收尾 105/109 与续投快照 106/110 附加迁移：旧结构写入与新结构同时正常，回退就绪不降版本", async () => {
+integrationTest("名册收尾 105/109 与续投快照 106/110、计票依据 108/111 附加迁移：旧结构写入与新结构同时正常，回退就绪不降版本", async () => {
   const { loadTemplateScripts } = await import("@surreal-ck/shared/workspace-template");
   const { migrateAllWorkspaces } = await import("./migration-runner");
   const namespace = `settlement_migration_${RUN_ID}`;
@@ -454,8 +454,8 @@ integrationTest("名册收尾 105/109 与续投快照 106/110 附加迁移：旧
     }
     await next.use({ namespace, database: "_system" });
     const systemAt = performance.now();
-    expect((await ensureSystemSchema(next, { namespace })).appliedVersions).toEqual([105, 106, 107]);
-    console.info("[settlement-migration] system105-107 ms", Math.round(performance.now()-systemAt));
+    expect((await ensureSystemSchema(next, { namespace })).appliedVersions).toEqual([105, 106, 107, 108]);
+    console.info("[settlement-migration] system105-108 ms", Math.round(performance.now()-systemAt));
     let current = "_system";
     const ddlMs: Record<string, number> = {};
     const client = { use: async (scope: { namespace: string; database: string }) => { current = scope.database; return next.use(scope); },
@@ -472,16 +472,16 @@ integrationTest("名册收尾 105/109 与续投快照 106/110 附加迁移：旧
         return result;
       } };
     const migrated = await migrateAllWorkspaces(client, { namespace, loadScripts: async () => scripts });
-    expect(migrated.migrated.map(x => ({ from: x.fromVersion, to: x.toVersion }))).toEqual([{ from: 108, to: 110 }, { from: 108, to: 110 }]);
+    expect(migrated.migrated.map(x => ({ from: x.fromVersion, to: x.toVersion }))).toEqual([{ from: 108, to: 111 }, { from: 108, to: 111 }]);
     expect(Object.keys(ddlMs).sort()).toEqual(legacyWorkspaces.slice().sort());
     console.info("[settlement-migration] concurrent 109 DDL + legacy write ms", ddlMs);
     await old.use({ namespace, database: "_system" });
     expect((await ensureSystemSchema(old, { namespace, migrationsDir: oldDir, readinessOnly: true })).appliedVersions).toEqual([]);
-    expect(await readStoredVersion(old)).toBe(107);
+    expect(await readStoredVersion(old)).toBe(108);
     expect((await migrateAllWorkspaces(old, { namespace, readinessOnly: true, loadScripts: async () => oldScripts })).migrated).toEqual([]);
     for (const database of legacyWorkspaces) {
       await old.use({ namespace, database });
-      expect(await old.query("SELECT VALUE version FROM schema_version:current;").collect()).toEqual([[110]]);
+      expect(await old.query("SELECT VALUE version FROM schema_version:current;").collect()).toEqual([[111]]);
       expect(await old.query("UPDATE roster_meeting:legacy_during SET status='closed' RETURN VALUE status;").collect()).toEqual([["closed"]]);
     }
     // Separate real TiKV sessions compete for the same protected receipt.
@@ -524,7 +524,8 @@ integrationTest("名册收尾 105/109 与续投快照 106/110 附加迁移：旧
     };
     const captured = await readSnapshot();
     expect(captured).toMatchObject({ revision: 1, matches: true });
-    for (const [scope, path] of [["_system", "106-roster-ballot-snapshot.surql"], ["_system", "107-roster-ballot-alert.surql"], [database, "../workspace-template/110-roster-ballot-snapshot.surql"]] as const) {
+    for (const [scope, path] of [["_system", "106-roster-ballot-snapshot.surql"], ["_system", "107-roster-ballot-alert.surql"], ["_system", "108-roster-ballot-basis.surql"],
+      [database, "../workspace-template/111-roster-ballot-basis.surql"], [database, "../workspace-template/110-roster-ballot-snapshot.surql"]] as const) {
       await next.use({ namespace, database: scope });
       await next.query(await readFile(join(MIGRATIONS_DIR, path), "utf8")).collect();
     }
@@ -546,5 +547,29 @@ integrationTest("名册收尾 105/109 与续投快照 106/110 附加迁移：旧
       captureMs[step] = Math.round(performance.now() - at);
     }
     console.info("[ballot-snapshot] 10000 voters on storage backend ms", JSON.stringify(captureMs));
+
+    // 到期后两个后端同时保留计票依据：只留下一份，续费后刷新快照不改变它。夹具直接替换期限判定。
+    const authority = async (value: string) => {
+      await next.use({ namespace, database: "_system" });
+      await next.query(`DEFINE FUNCTION OVERWRITE fn::roster_settlement_authority($workspace: record<workspace>) { RETURN ${value}; };`).collect();
+    };
+    await authority(`{ normal: false, cutoff: d'${new Date().toISOString()}' }`);
+    const basisAt = performance.now();
+    expect(await Promise.all([first.ballots.preserve(database, ballotMeeting), second.ballots.preserve(database, ballotMeeting)])).toEqual([false, false]);
+    console.info("[ballot-basis] 10000 voters preserve ms", Math.round(performance.now() - basisAt));
+    const basisCounts = async () => {
+      const counts: number[] = [];
+      for (const [scope, table] of [["_system", "roster_meeting_ballot_basis"], [database, "roster_meeting_ballot_basis"], [database, "roster_meeting_ballot_basis_part"]] as const) {
+        await next.use({ namespace, database: scope });
+        counts.push((await next.query<[unknown[]]>("SELECT VALUE id FROM type::table($table);", { table }).collect())[0].length);
+      }
+      return counts;
+    };
+    expect(await basisCounts()).toEqual([1, 1, 64]);
+    await authority("{ normal: true }");
+    await next.use({ namespace, database });
+    await next.query("UPDATE ent_demo:n1 SET name = 'After renewal';").collect();
+    expect(await first.ballots.capture(database, ballotMeeting)).toBe("written");
+    expect(await basisCounts()).toEqual([1, 1, 64]);
   } finally { await rm(oldDir, { recursive: true, force: true }); }
 }, 900_000);
