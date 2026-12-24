@@ -693,22 +693,26 @@ export class TestKitService {
         )).map(String);
         const holds=await preflightLegacyPurgeWorkspaces(deps,residual);
         if(holds.length) return {subject,alreadyPurged:true,workspacesPurged:0,workspacesSkipped:holds.length,
-          skipReason:holds[0],idpDisabled:false,userRowsScrubbed:0};
+          skipReason:holds[0],idpDisabled:false,idpDisableReason:"purge_incomplete",userRowsScrubbed:0};
         let workspacesPurged=0;
         for(const ref of residual){
           const outcome=await purgeTestWorkspace(deps,ref);
           if(outcome!=="purged") return {subject,alreadyPurged:true,workspacesPurged,workspacesSkipped:1,
-            skipReason:outcome==="transient"?"transient":"workspace_changed",idpDisabled:false,userRowsScrubbed:0};
+            skipReason:outcome==="transient"?"transient":"workspace_changed",idpDisabled:false,idpDisableReason:"purge_incomplete",userRowsScrubbed:0};
           workspacesPurged++;
         }
         const workspacesSkipped=0;
-        const idpDisabled=preserveIdp?false:purged.status==="failed"&&purged.test_kit_managed===true
-          ? purged.test_kit_cancel_state==="disabled" : await bestEffortDisableIdpUser(deps,subject);
+        const idpOutcome = preserveIdp
+          ? {idpDisabled:false,idpDisableReason:"preserved"}
+          : purged.status==="failed"&&purged.test_kit_managed===true
+            ? purged.test_kit_cancel_state==="disabled" ? {idpDisabled:true}
+              : {idpDisabled:false,idpDisableReason:"cancellation_unconfirmed"}
+            : await bestEffortDisableIdpUser(deps,subject);
         const email=typeof purged.email==="string"&&purged.email.length>0 ? purged.email.toLowerCase():null;
         const dbNames=rows(await db.query(`SELECT VALUE db_name FROM workspace;`)).map(String).filter(Boolean);
         const userRowsScrubbed=await scrubWorkspaceUserRows(deps,dbNames,subject,email);
         const idpStatus = preserveIdp ? await this.idpStatusFor(email, subject) : null;
-        return { subject, alreadyPurged: true, workspacesPurged, workspacesSkipped, idpDisabled, userRowsScrubbed, ...(preserveIdp ? { idpPreserved: true, idpStatus } : {}) };
+        return { subject, alreadyPurged: true, workspacesPurged, workspacesSkipped, ...idpOutcome, userRowsScrubbed, ...(preserveIdp ? { idpPreserved: true, idpStatus } : {}) };
       }
       throw new TestKitError("not_owned", "只能清理本 agent 经 test_kit_provision 开通的测试账号");
     }

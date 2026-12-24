@@ -4,7 +4,8 @@
 
 import { describe, expect, test } from "bun:test";
 import type { Queryable } from "./store";
-import { markTestSubjectPurgeFailure, markTestSubjectPurgeStep, purgeFailureReason, purgeTestSubject, runFailedTestKitInvitationReaper, runTestSubjectReaper, type TestSubjectReaperDeps } from "./reaper";
+import { createIdpDisableUser, IdpAdminError } from "../invitations/idp-admin-client";
+import { bestEffortDisableIdpUser, markTestSubjectPurgeFailure, markTestSubjectPurgeStep, purgeFailureReason, purgeTestSubject, runFailedTestKitInvitationReaper, runTestSubjectReaper, type TestSubjectReaperDeps } from "./reaper";
 
 const CATALOG_TABLES = [{ name: "workspace" }];
 
@@ -129,6 +130,28 @@ describe("purge 进度定位", () => {
   });
 });
 
+describe("IdP disable receipt", () => {
+  test("unknown failures remain unconfirmed; configuration and explicit policy rejection are distinct", async () => {
+    const failures = [
+      new Error("synthetic sensitive-looking text and a 403-like string"),
+      new IdpAdminError("idp-admin-disable-precheck-failed", "synthetic private detail", 403),
+      new IdpAdminError("idp-admin-disable-failed", "synthetic private detail", 404),
+      new DOMException("synthetic private detail", "TimeoutError"),
+    ];
+    for (const error of failures) {
+      let calls = 0;
+      const result = await bestEffortDisableIdpUser({
+        disableIdpUser: async () => { calls++; throw error; }, log: () => {},
+      }, "synthetic-subject");
+      expect(result).toEqual({idpDisabled:false,idpDisableReason:"upstream_unconfirmed"});
+      expect(calls).toBe(1);
+    }
+    const unavailable = createIdpDisableUser(async () => null);
+    expect(await bestEffortDisableIdpUser({disableIdpUser:unavailable,log:()=>{}}, "synthetic-subject"))
+      .toEqual({idpDisabled:false,idpDisableReason:"disable_not_configured"});
+  });
+});
+
 describe("purgeTestSubject（手动 purge 原语）", () => {
   test("test-kit 主体：purge 清数据后尽力禁用 IdP；禁用失败（无 user.write）不阻塞清理", async () => {
     const calls: string[] = [];
@@ -140,6 +163,7 @@ describe("purgeTestSubject（手动 purge 原语）", () => {
     const ok = await purgeTestSubject(d, "s_kit");
     expect(calls).toEqual(["disable:s_kit"]);
     expect(ok.idpDisabled).toBe(true);
+    expect(ok).not.toHaveProperty("idpDisableReason");
     expect(deletes.some((x) => x.includes("DELETE $rid"))).toBe(true);
 
     // 禁用抛错（403 无 user.write / 存量无来源标记）：清理照常完成，idpDisabled=false
@@ -147,12 +171,38 @@ describe("purgeTestSubject（手动 purge 原语）", () => {
       { sql: "SELECT id, email, origin, expiry_claim, purge_in_progress, purge_manifest FROM test_subject", rows: [{ email: "t@example.com", origin: "test-kit:agent-1" }] },
     ]);
     const failing = deps(failingFixture.db, []);
-    failing.disableIdpUser = async () => { throw new Error("idp 403"); };
+    failing.disableIdpUser = async () => { throw new IdpAdminError("idp-admin-disable-failed", "synthetic rejection detail", 403); };
     const result = await purgeTestSubject(failing, "s_kit");
-    expect(result.idpDisabled).toBe(false);
+    expect(result).toMatchObject({idpDisabled:false,idpDisableReason:"policy_rejected"});
+    expect(JSON.stringify(result)).not.toContain("synthetic rejection detail");
     expect(failingFixture.deletes.some((x) => x.includes("DELETE $rid"))).toBe(true);
     // 被清主体登录后看不到任何工作区：成员索引按主体与按邮箱两条链都被摘除
     expect(failingFixture.deletes.some((x) => x.includes("DELETE user_workspace_index WHERE subject=$subject"))).toBe(true);
+  });
+
+  test("preserved or unreadable preserve status never calls IdP disable, with distinct reasons", async () => {
+    const fixture = () => fakeSystemDb([
+      { sql: "SELECT id, email, origin, expiry_claim, purge_in_progress, purge_manifest FROM test_subject", rows: [{ email: "t@example.com", origin: "test-kit:agent-1" }] },
+    ]);
+    for (const known of [true, false]) {
+      const base = fixture();
+      const db: Queryable = {
+        async query(sql, params) {
+          if (sql.includes("SELECT id FROM test_subject_purge_audit")) {
+            if (known) return [[{id:"test_subject_purge_audit:synthetic"}]];
+            throw new Error("synthetic unavailable");
+          }
+          return base.db.query(sql,params);
+        },
+      };
+      const d = deps(db, []);
+      let disableCalls = 0;
+      d.disableIdpUser = async () => { disableCalls++; };
+      const result = await purgeTestSubject(d, "s_kit");
+      expect(result).toMatchObject({idpDisabled:false,idpDisableReason:known?"preserved":"preserve_status_unavailable"});
+      expect(disableCalls).toBe(0);
+      expect(base.deletes.some((x) => x.includes("DELETE $rid"))).toBe(true);
+    }
   });
 
   test("受保护主体默认拒绝 purge，显式 allowProtectedPurge 才放行", async () => {
@@ -178,7 +228,7 @@ describe("purgeTestSubject（手动 purge 原语）", () => {
       { sql: "SELECT id, email, origin, expiry_claim, purge_in_progress, purge_manifest FROM test_subject", rows: [{ email: "ops@example.com", origin: "ops:manual" }] },
     ]);
     const d = deps(db, []);
-    await purgeTestSubject(d, "s_ops");
+    expect(await purgeTestSubject(d, "s_ops")).toMatchObject({idpDisabled:false,idpDisableReason:"not_test_kit_subject"});
     expect(deletes.some((x) => x.includes("DELETE $rid"))).toBe(true);
   });
 
@@ -188,7 +238,7 @@ describe("purgeTestSubject（手动 purge 原语）", () => {
     ]);
     const d = deps(db, []);
     const result = await purgeTestSubject(d, "s_kit");
-    expect(result.idpDisabled).toBe(false);
+    expect(result).toMatchObject({idpDisabled:false,idpDisableReason:"disable_not_configured"});
     expect(deletes.some((x) => x.includes("DELETE $rid"))).toBe(true);
   });
 });
