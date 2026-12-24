@@ -45,15 +45,15 @@ test.skipIf(!binary)("business export: signed admin + real fork + two pages and 
     await uploadRegistered(session, objects, database, "claim_submission:a", undefined, {
       attachmentType: "contract", fileName: "a.pdf", contentType: "application/pdf", byteSize: original.length,
     }, original);
-    const raw = { ns: "main", db: database, ac: "admin", RL: ["Owner"] };
-    const rawToken = await new SignJWT(raw).setProtectedHeader({ alg: "HS512" }).setSubject("demo")
+    let raw = { ns: "main", db: database, ac: "admin", RL: ["Owner"] };
+    let rawToken = await new SignJWT(raw).setProtectedHeader({ alg: "HS512" }).setSubject("demo")
       .setExpirationTime("2m").sign(new TextEncoder().encode(key));
     const caller = await createCallerSession(rawToken, { surrealUrl: server.url, logQueries: false });
     try {
       const [messages] = await caller.query("SELECT id FROM office_message;").collect();
       expect(messages).toHaveLength(2);
     } finally { await caller.close(); }
-    const routes = createClaimsPortalRoutes({
+    const makeRoutes = () => createClaimsPortalRoutes({
       service: new ClaimsPortalService({
         getSession: async () => session, resolveWorkspace: async () => ({ dbName: database }),
         createStorage: () => objects, getAttachmentConfig: () => ({
@@ -64,6 +64,7 @@ test.skipIf(!binary)("business export: signed admin + real fork + two pages and 
       requireUser: () => async (c, next) => { c.set("user", { subject: "demo", raw, rawToken }); await next(); },
       openCallerSession: (token, opts) => createCallerSession(token, { ...opts, surrealUrl: server.url }),
     }).onError(handleError);
+    const routes = makeRoutes();
     const response = await routes.request("/api/workspaces/demo/business-export");
     expect(response.status).toBe(200);
     const bytes = new Uint8Array(await response.arrayBuffer());
@@ -85,5 +86,20 @@ test.skipIf(!binary)("business export: signed admin + real fork + two pages and 
     expect(publicRows).toHaveLength(1);
     expect(publicRows[0].body).toBe("exportable");
     expect((await routes.request("/api/workspaces/demo/business-export")).status).toBe(429);
+    await db.query(`UPSERT workspace_write_state:current SET hosted=true,writable_until=time::now()-1m;`).collect();
+    raw = { ...raw, RL: ["Viewer"] };
+    rawToken = await new SignJWT(raw).setProtectedHeader({ alg: "HS512" }).setSubject("demo")
+      .setExpirationTime("2m").sign(new TextEncoder().encode(key));
+    const viewer = await makeRoutes().request("/api/workspaces/demo/business-export");
+    expect(viewer.status).toBe(200);
+    const viewBytes = new Uint8Array(await viewer.arrayBuffer());
+    const viewUnpack = (name: string) => Bun.spawnSync(["tar","-xOf","-",name], { stdin: viewBytes }).stdout;
+    for (const file of [attachment.path, "tables/claim_attachment/0.json", "tables/ent_fixture/0-example.json",
+      "tables/ent_fixture/1-example.json", "tables/office_message/0.json"]) {
+      expect(viewUnpack(file)).toEqual(unpack(file));
+    }
+    const viewerManifest = JSON.parse(viewUnpack("manifest.json").toString());
+    expect(viewerManifest.files).toEqual(manifest.files);
+
   } finally { await server.close(); }
 }, 60000);

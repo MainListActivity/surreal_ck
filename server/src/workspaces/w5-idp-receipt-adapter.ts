@@ -1,3 +1,4 @@
+import { scopeDatabaseRole } from "./workspace-ticket-role";
 import { env } from "../env";
 import type { SurrealTokenScope } from "./workspace-scope";
 import { isWorkspaceScopeTarget } from "./workspace-scope-target";
@@ -85,7 +86,7 @@ export function createW5IdpReceiptAdapter(
           body: JSON.stringify({
             subject_token: input.subjectToken, operation_id: input.idpOperationId, proof: input.proof,
             ...(input.recoverOnly ? { recover_only: true } : {}),
-            claims: { db: input.scope.db, ac: input.scope.ac, RL: [input.scope.ac === "admin" ? "Owner" : "Editor"] },
+            claims: { db: input.scope.db, ac: input.scope.ac, RL: [scopeDatabaseRole(input.scope)] },
           }),
         });
         if ([400, 401, 403, 404, 429].includes(response.status)) return { kind: "refused", status: response.status };

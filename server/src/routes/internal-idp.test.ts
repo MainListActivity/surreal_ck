@@ -45,6 +45,16 @@ describe("IdP default scope hook", () => {
     });
   });
 
+  test("only an explicitly selected read-only administrator gets the claim-hook marker", async () => {
+    const app = createApp({ workspaceScope: createWorkspaceScopeStub({ kind: "scope",
+      scope: { db: "ws_recent", ac: "admin", workspaceReadOnly: true, viewerPolicy: true }, canCreateWorkspace: false }) });
+    const reply = await app.fetch(new Request("http://localhost/api/internal/idp/default-scope?subject=user-fixture", {
+      headers: { authorization: `Bearer ${env.IDP_HOOK_SECRET}` },
+    }));
+    expect(reply.status).toBe(200);
+    expect(await reply.json()).toEqual({ db: "ws_recent", ac: "admin", can_create_workspace: false, workspace_read_only: true });
+  });
+
   test("onboarding reply carries only the application capability", async () => {
     const app = createApp({
       workspaceScope: createWorkspaceScopeStub({

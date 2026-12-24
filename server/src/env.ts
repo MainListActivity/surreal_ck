@@ -17,6 +17,8 @@ function emptyEnvValue(value: unknown) {
 
 const EnvSchema = z.object({
   DEPLOYMENT_MODE: z.enum(["saas", "self-host"]).default("saas"),
+  EXPIRED_WORKSPACE_VIEWER: z.preprocess(emptyEnvValue, z.enum(["on", "off"]).default("off")),
+  EXPIRED_WORKSPACE_VIEWER_SLUGS: z.preprocess(emptyEnvValue, z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}(?:,[a-zA-Z0-9][a-zA-Z0-9_-]{0,79})*$/u).optional()),
   SELF_HOST_LICENSE_ID: z.string().optional(),
   SELF_HOST_CONFIG_DIR: z.string().startsWith("/").optional(),
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),

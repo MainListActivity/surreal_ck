@@ -4,6 +4,8 @@ import type { SessionUser } from "@surreal-ck/shared";
 import { RecordId } from "surrealdb";
 import { connect, fixture, getDbSession, local, namespace, slug, systemName, workspaceName } from "./w5-selection-receipt-prototype.fixture";
 import { startLocalW5Fixture, stopLocalW5Fixture } from "./w5-selection-receipt-prototype.fixture";
+import { env, overrideEnv } from "../env";
+import { createWorkspaceScopeModule } from "./workspace-scope";
 import { createWorkspaceSelectionReceipts } from "./workspace-selection-receipts";
 
 beforeAll(startLocalW5Fixture, 30_000);
@@ -32,6 +34,97 @@ const evidence = (user: SessionUser, operationId: string, role: "admin" | "parti
 });
 
 describe.skipIf(!local)("W5 production driver on a disposable real fork", () => {
+  test("the same paid administrator can log in, switch, renew and recover a current Viewer receipt after expiry", async () => {
+    const previous = { EXPIRED_WORKSPACE_VIEWER: env.EXPIRED_WORKSPACE_VIEWER, EXPIRED_WORKSPACE_VIEWER_SLUGS: env.EXPIRED_WORKSPACE_VIEWER_SLUGS, DEPLOYMENT_MODE: env.DEPLOYMENT_MODE };
+    const user = signLike(await fixture("viewer-compat-admin", { role: "admin", bound: true }));
+    const system = await getDbSession(systemName);
+    const module = createWorkspaceScopeModule({ namespace, getDbSession });
+    const workspace = new RecordId("workspace", "w5proof");
+    const select = () => module.switchWorkspace({ subject: user.subject, workspaceSlug: slug });
+    const renew = () => module.resolveRenewalScope({ subject: user.subject, dbName: workspaceName });
+    const login = () => module.getDefaultScope({ subject: user.subject });
+    const readProof = (operation: string) => receipts().proof(evidence(user, operation, "admin"));
+    const paid = () => system.query("UPDATE quota_subscription_item:viewer_fixture SET effective_until=time::now()+1h;").collect();
+    try {
+      await system.query(`CREATE billing_account:viewer_fixture SET account_key='viewer-fixture', name='Fixture', kind='team', status='active';
+        CREATE quota_subscription:viewer_fixture SET billing_account=billing_account:viewer_fixture, source='contract', status='active',
+          revision=1, correlation_id='fixture';
+        CREATE quota_subscription_item:viewer_fixture SET workspace=$workspace, subscription=quota_subscription:viewer_fixture,
+          status='active', plan_revision=quota_plan_revision:max_v4, product_plan_revision=product_plan_revision:hosted_team_v1,
+          effective_from=time::now()-3d, effective_until=time::now()+1h, revision=1, correlation_id='fixture';
+        CREATE resource_entitlement:one SET workspace=$workspace, revision=1, source_type='contract',
+          plan_revision=quota_plan_revision:max_v4,service_mode='standard',rules=[],
+          source_digest='fixture',effective_at=time::now(),correlation_id='fixture';`, {workspace}).collect();
+      overrideEnv({ DEPLOYMENT_MODE: "saas", EXPIRED_WORKSPACE_VIEWER: "off", EXPIRED_WORKSPACE_VIEWER_SLUGS: slug });
+      const normal = { db: workspaceName, ac: "admin" };
+      expect(await login()).toMatchObject({ kind: "scope", scope: normal });
+      expect(await renew()).toEqual({ kind: "active", scope: normal });
+      expect(await select()).toEqual({ kind: "switched", scope: normal });
+      const before = await receipts().prepare(user, "switch", request());
+      if (before.kind !== "first") throw Error("missing receipt");
+      expect(await readProof(before.receipt.operation_id)).toEqual(expect.any(String));
+
+      overrideEnv({ EXPIRED_WORKSPACE_VIEWER: "on", EXPIRED_WORKSPACE_VIEWER_SLUGS: "other-slug" });
+      expect(await renew()).toEqual({ kind: "active", scope: normal });
+      overrideEnv({ EXPIRED_WORKSPACE_VIEWER_SLUGS: slug });
+      expect(await renew()).toEqual({ kind: "active", scope: { ...normal, viewerPolicy: true } });
+      await system.query("UPDATE quota_subscription_item:viewer_fixture SET effective_until=time::now()-5s;").collect();
+      const expected = { ...normal, workspaceReadOnly: true, viewerPolicy: true };
+      expect(await login()).toMatchObject({ kind: "scope", scope: expected });
+      expect(await select()).toEqual({ kind: "switched", scope: expected });
+      expect(await renew()).toEqual({ kind: "active", scope: expected });
+      expect(await readProof(before.receipt.operation_id)).toBeNull();
+
+      // Independent tabs each request a fresh current database role.
+      const formerOwner = { ...user, raw: { ...user.raw, db: workspaceName, ns: namespace, ac: "admin", RL: ["Owner"] } };
+      const firstTab = await receipts().prepare(formerOwner, "startup", request());
+      const secondTab = await receipts().prepare(formerOwner, "startup", request());
+      for (const tab of [firstTab, secondTab]) {
+        if (tab.kind !== "first") throw Error("missing Viewer receipt");
+        expect(tab.receipt.ticket_required).toBeTrue();
+        expect(await readProof(tab.receipt.operation_id)).toMatchObject({ workspaceReadOnly: true });
+      }
+      await system.query("UPDATE workspace_quota_runtime SET usage_trusted=false WHERE workspace=$workspace;", {workspace}).collect();
+      expect(await renew()).toEqual({ kind: "forbidden" });
+      expect(await readProof(firstTab.kind === "first" ? firstTab.receipt.operation_id : "")).toBeNull();
+      await system.query("UPDATE workspace_quota_runtime SET usage_trusted=true,service_mode='retention' WHERE workspace=$workspace;", {workspace}).collect();
+      await system.query(`CREATE resource_entitlement:viewer_retention SET workspace=$workspace, revision=2, source_type='retention',
+        plan_revision=quota_plan_revision:max_v4,service_mode='retention',rules=[],
+        source_digest='fixture',effective_at=time::now(),correlation_id='fixture';
+        UPDATE $workspace SET desired_entitlement=resource_entitlement:viewer_retention, applied_entitlement=resource_entitlement:viewer_retention;`, {workspace}).collect();
+      const admin = { subject: user.subject, dbName: workspaceName, workspaceSlug: slug };
+      expect(await module.hasCurrentAdminScope(admin)).toBeFalse();
+      expect(await module.hasCurrentAdminScope({ ...admin, allowReadOnly: true })).toBeTrue();
+      await paid();
+      expect(await renew()).toEqual({ kind: "forbidden" });
+      await system.query("UPDATE workspace_quota_runtime SET service_mode='standard' WHERE workspace=$workspace;", {workspace}).collect();
+      expect(await renew()).toEqual({ kind: "forbidden" });
+      await system.query(`CREATE resource_entitlement:viewer_resumed SET workspace=$workspace, revision=3, source_type='contract',
+        plan_revision=quota_plan_revision:max_v4,service_mode='standard',rules=[],
+        source_digest='fixture',effective_at=time::now(),correlation_id='fixture';
+        UPDATE $workspace SET desired_entitlement=resource_entitlement:viewer_resumed, applied_entitlement=resource_entitlement:viewer_resumed;`, {workspace}).collect();
+      expect(await renew()).toEqual({ kind: "active", scope: { ...normal, viewerPolicy: true } });
+      const viewerTab = { ...formerOwner, raw: { ...formerOwner.raw, RL: ["Viewer"] } };
+      const resumed = await receipts().prepare(viewerTab, "startup", request());
+      if (resumed.kind !== "first") throw Error("missing resumed receipt");
+      expect(resumed.receipt.ticket_required).toBeTrue();
+      expect(await readProof(resumed.receipt.operation_id)).toEqual(expect.any(String));
+      // The natural seven-day trial uses the same authoritative state.
+      await system.query(`UPDATE quota_subscription:viewer_fixture SET source='manual',status='trialing',
+          trial_start=time::now()-7d,trial_end=time::now()+1h;
+        UPDATE quota_subscription_item:viewer_fixture SET product_plan_revision=NONE,effective_until=time::now()+1h;`).collect();
+      expect(await renew()).toEqual({ kind: "active", scope: { ...normal, viewerPolicy: true } });
+      await system.query("UPDATE quota_subscription:viewer_fixture SET trial_end=time::now()-5s;").collect();
+      expect(await renew()).toEqual({ kind: "active", scope: expected });
+    } finally {
+      overrideEnv(previous);
+      await system.query(`DELETE quota_subscription_item:viewer_fixture;
+        DELETE quota_subscription:viewer_fixture; DELETE billing_account:viewer_fixture;
+        UPDATE $workspace SET desired_entitlement=resource_entitlement:one,applied_entitlement=resource_entitlement:one;
+        UPDATE workspace_quota_runtime SET usage_trusted=true,service_mode='standard' WHERE workspace=$workspace;`, {workspace}).collect();
+    }
+  }, 30_000);
+
   test("negotiation against a removed workspace never recreates its database", async () => {
     const input = signLike(await fixture("live-driver-stale-database", { bound: true }));
     const [ns] = await (await getDbSession(systemName)).query<{ databases: Record<string, unknown> }[]>("INFO FOR NS").collect();

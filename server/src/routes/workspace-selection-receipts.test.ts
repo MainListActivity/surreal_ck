@@ -11,7 +11,7 @@ const path = "/api/internal/idp/workspace-receipt-authority";
 const auth = `Bearer ${env.IDP_HOOK_SECRET}`;
 const protocolHeader = "X-Workspace-Scope-Receipt-Protocol";
 
-function harness(hosted = true, revision: string | null = "fixture-revision") {
+function harness(hosted = true, revision: string | { revision: string; workspaceReadOnly: true } | null = "fixture-revision") {
   const fail = async () => { throw new Error("readiness must not touch workspace or signing state"); };
   const proof = mock(async (_input: SelectionAuthorityRequest) => revision);
   const ready = mock(fail);
@@ -64,6 +64,19 @@ describe("W5 Origin authority endpoint", () => {
     }
     expect(h.proof).not.toHaveBeenCalled();
     expect(h.ready).not.toHaveBeenCalled();
+  });
+
+  test("the optional current administrator role is returned only with a trusted Viewer proof", async () => {
+    const h = harness(true, { revision: "fixture-revision", workspaceReadOnly: true });
+    const input: SelectionAuthorityRequest = {
+      operationId: `${Date.now()}.${crypto.randomUUID()}`, subject: "fixture",
+      database: "ws_fixture", role: "admin", sourceDigest: "A".repeat(43),
+    };
+    expect((await h.request("POST", undefined, "", input)).status).toBe(401);
+    const result = await h.request("POST", auth, "", input);
+    expect(result.status).toBe(200);
+    expect(await result.json()).toEqual({ protocol: WORKSPACE_SCOPE_RECEIPT_V1,
+      revision: "fixture-revision", workspace_read_only: true });
   });
 
   test("POST still asks for the exact current revision and returns only protocol and revision", async () => {

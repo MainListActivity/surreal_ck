@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { SessionUser } from "@surreal-ck/shared";
 import { env } from "../env";
 import { withRootDatabaseSessions } from "../db/root-connection";
+import { viewerPolicyEnabled, workspaceViewerDecisionSql } from "./workspace-ticket-role";
 import { isWorkspaceScopeTarget } from "./workspace-scope-target";
 
 const route = z.enum(["startup", "switch"]);
@@ -73,6 +74,7 @@ type BindingInput = Pick<SelectionReceiptTarget, "workspaceSlug"> & {
   route: SelectionRoute;
   previousDb: string;
   previousRole: string;
+  previousDatabaseRole: string;
 };
 
 function identity(user: SessionUser, path: SelectionRoute, target: SelectionReceiptTarget, namespace: string): BindingInput | null {
@@ -82,13 +84,15 @@ function identity(user: SessionUser, path: SelectionRoute, target: SelectionRece
     || typeof exp !== "number" || !Number.isSafeInteger(exp) || exp <= Math.floor(Date.now() / 1000) || exp > 8_640_000_000_000) return null;
   const sourceDigest = createHash("sha256").update(user.rawToken).digest("base64url");
   const isAdmin = user.raw.ac === "admin";
+  const viewer = viewerPolicyEnabled(target.workspaceSlug);
   const claims = user.raw.ns === namespace && isWorkspaceScopeTarget(user.raw.db) && (isAdmin || user.raw.ac === "participant")
-    && Array.isArray(user.raw.RL) && user.raw.RL.length === 1 && user.raw.RL[0] === (isAdmin ? "Owner" : "Editor");
+    && Array.isArray(user.raw.RL) && user.raw.RL.length === 1 && (user.raw.RL[0] === (isAdmin ? "Owner" : "Editor") || (viewer && isAdmin && user.raw.RL[0] === "Viewer"));
   return {
     subject: user.subject, emailVerified: user.raw.email_verified === true, email: user.email ?? "",
     originalExp: new Date(exp * 1000).toISOString(), requestId: target.requestId,
     sourceDigest, binding: stableDigest(["selection-v1", namespace, path, user.raw.iss, user.subject,
       sourceDigest, target.workspaceSlug, stableDigest(target.proof)]),
+    previousDatabaseRole: claims ? (user.raw.RL as string[])[0]! : "",
     previousDb: claims ? user.raw.db as string : "",
     previousRole: claims ? user.raw.ac as string : "",
     route: path, workspaceSlug: target.workspaceSlug,
@@ -105,16 +109,23 @@ const gate = `
     WHERE workspace = $workspace LIMIT 2;
   LET $fixture = SELECT expires_at FROM test_subject WHERE subject = $subject LIMIT 2;
   LET $scopeAllowed = <datetime>$originalExp > $now AND $ws.status = 'active' AND $ws.db_name = $dbName AND $ws.slug = $workspaceSlug
-    AND $ws.desired_entitlement != NONE AND $ws.desired_entitlement = $ws.applied_entitlement
-    AND $ws.desired_quota_projection != NONE AND $ws.desired_quota_projection = $ws.applied_quota_projection
-    AND array::len($runtime) = 1 AND $runtime[0].ledger_state = 'ready' AND $runtime[0].usage_trusted = true
-    AND $runtime[0].last_native_audit_at != NONE AND $runtime[0].last_native_audit_at >= $now - 1d
-    AND $runtime[0].service_mode INSIDE ['standard', 'grace']
     AND array::len($fixture) <= 1 AND ($fixture[0].expires_at = NONE OR $fixture[0].expires_at > $now);
+  LET $pointerReady = $ws.desired_entitlement != NONE AND $ws.desired_entitlement = $ws.applied_entitlement
+    AND $ws.desired_quota_projection != NONE AND $ws.desired_quota_projection = $ws.applied_quota_projection
+    ;
+  LET $healthy = array::len($runtime) = 1 AND $runtime[0].ledger_state = 'ready' AND $runtime[0].usage_trusted = true
+    AND $runtime[0].last_native_audit_at != NONE AND $runtime[0].last_native_audit_at >= $now - 1d
+    ;
+  LET $readyToWrite = $pointerReady AND $runtime[0].service_mode INSIDE ['standard', 'grace'];
   LET $indexes = SELECT id, subject, role, email, last_selected_at FROM user_workspace_index
     WHERE workspace = $workspace AND db_name = $dbName AND disabled_at = NONE
     AND (subject = $subject OR ($mayBind AND subject = NONE AND $emailVerified AND email = $email)) LIMIT 2;
   LET $index = $indexes[0];
+  LET $viewerPolicy = $viewerEnabled AND $index.role = "admin";
+  ${workspaceViewerDecisionSql("$workspace", "$ws", "$runtime", "$now", "$viewerPolicy")}
+  LET $databaseRole = IF $viewerPolicy { $viewerRole } ELSE IF $index.role = "admin" { "Owner" } ELSE { "Editor" };
+  LET $roleAllowed = IF $viewerPolicy { $databaseRole != NONE } ELSE { $healthy AND $readyToWrite };
+
   LET $formerlyBound = IF $index.subject = NONE {
     SELECT VALUE id FROM user_workspace_index WHERE workspace = $workspace AND subject = $subject LIMIT 1
   } ELSE { [] };
@@ -126,7 +137,7 @@ const gate = `
   LET $bound = $index.subject = $subject AND $person.subject = $subject;
   LET $pending = $mayBind AND $emailVerified AND $index.email = $email AND $person.email = $email
     AND $index.subject = NONE AND $person.subject = NONE AND array::len($formerlyBound) = 0;
-  LET $permitted = IF $scopeAllowed AND $ws.name != NONE AND $version >= 105 AND array::len($indexes) = 1 AND
+  LET $permitted = IF $scopeAllowed AND $roleAllowed AND $ws.name != NONE AND $version >= 105 AND array::len($indexes) = 1 AND
     array::len($people) = 1 AND $person.updated_at != NONE AND $index.role INSIDE ['admin','participant']
     AND $person.is_admin = ($index.role = 'admin') AND ($bound OR $pending) { true } ELSE { false };
   USE DB _system;
@@ -142,7 +153,7 @@ const readAuthority = `
   } ELSE { NONE };
   LET $hint = IF $permitted { SELECT VALUE revision FROM ONLY type::record('workspace_member_recheck',$subject) } ELSE { NONE };
   USE DB _system;
-  LET $generation = IF $permitted AND $seen.subject = $subject AND $epoch != NONE {
+  LET $baseGeneration = IF $permitted AND $seen.subject = $subject AND $epoch != NONE {
     {
       workspace: <string>$ws.id, index: <string>$index.id, person: <string>$person.id,
       role: $index.role, local: <string>$seen.updated_at, epoch: <string>$epoch,
@@ -151,6 +162,7 @@ const readAuthority = `
       entitlement: <string>$ws.applied_entitlement, quota: <string>$ws.applied_quota_projection
     }
   } ELSE { NONE };
+  LET $generation = IF $baseGeneration != NONE AND $databaseRole = "Viewer" { object::extend($baseGeneration, { workspace_read_only: true }) } ELSE { $baseGeneration };
 `;
 
 function extract(result: unknown): unknown {
@@ -196,7 +208,7 @@ export function createWorkspaceSelectionReceipts(deps: {
   const initialParams = (input: BindingInput, target: z.infer<typeof sight>) => ({
     ...input, workspace: target.workspace, dbName: target.dbName,
     receipt: record(input.requestId),
-    nonce: randomUUID(), mayBind: true,
+    nonce: randomUUID(), mayBind: true, viewerEnabled: viewerPolicyEnabled(target.slug),
   });
 
   async function readCurrent(input: SelectionAuthorityRequest): Promise<{ revision: string; receipt: Seen } | null> {
@@ -228,7 +240,7 @@ export function createWorkspaceSelectionReceipts(deps: {
         `, {
           ...input, binding: saved.data.binding, originalExp: saved.data.original_expires_at,
           dbName: input.database, workspaceSlug: saved.data.slug, workspace: saved.data.workspace,
-          mayBind: false, email: "", emailVerified: false,
+          mayBind: false, email: "", emailVerified: false, viewerEnabled: viewerPolicyEnabled(saved.data.slug),
         });
         const decision = extract(result);
         if (typeof decision !== "object" || decision === null || Reflect.get(decision, "kind") !== "replay") return null;
@@ -275,7 +287,7 @@ export function createWorkspaceSelectionReceipts(deps: {
             BEGIN TRANSACTION;
             ${gate}
             LET $operation = string::concat(<string>time::millis($now), '.', $nonce);
-            LET $ticketRequired = IF $route = 'startup' AND $previousDb = $dbName AND $previousRole = $index.role
+            LET $ticketRequired = IF $route = 'startup' AND $previousDb = $dbName AND $previousRole = $index.role AND $previousDatabaseRole = $databaseRole
                { false } ELSE { true };
             LET $rows = IF $permitted {
               INSERT INTO workspace_selection_receipt {
@@ -348,7 +360,11 @@ export function createWorkspaceSelectionReceipts(deps: {
     },
 
     async proof(input: SelectionAuthorityRequest) {
-      return (await readCurrent(input))?.revision ?? null;
+      const current = await readCurrent(input);
+      if (current === null) return null;
+      return current.receipt.authority.workspace_read_only === true
+        ? { revision: current.revision, workspaceReadOnly: true as const }
+        : current.revision;
     },
 
     async current(user: SessionUser, receipt: Seen) {

@@ -752,6 +752,15 @@ describe("session renew-scope（静默续期只读重签）", () => {
     expect(called).toBe(0);
   });
 
+  test("silent renewal verifies the selected Viewer role while keeping the administrator identity", async () => {
+    const scope = { kind: "active", scope: { db: "ws_target", ac: "admin", viewerPolicy: true, workspaceReadOnly: true } };
+    const viewer = renewJwt({ sub: "user-123", iss: "test-issuer", ns: "main", RL: ["Viewer"], db: "ws_target",
+      ac: "admin", exp: Math.floor(Date.now() / 1000) + 3500 });
+    const valid = renewScopeApp(scope, { async updateUserScope() { return { accessToken: viewer, expiresIn: 3500 }; } });
+    expect((await postRenew(valid, { dbName: "ws_target" })).status).toBe(200);
+    expect((await postRenew(renewScopeApp(scope), { dbName: "ws_target" })).status).toBe(502);
+  });
+
   test("缺 dbName 400", async () => {
     const app = renewScopeApp({ kind: "forbidden" });
     expect((await postRenew(app, {})).status).toBe(400);
