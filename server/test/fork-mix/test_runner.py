@@ -1,9 +1,11 @@
 import json
 import os
+import signal
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import assets
 import runner
@@ -136,6 +138,197 @@ class Offline(unittest.TestCase):
             self.assertEqual(runner.reserved_ports(("a","b")),{"a":12345,"b":12346})
             for s in [one,two]:
                 s.bind.assert_called_once_with(("127.0.0.1",0)); s.close.assert_called_once()
+
+
+class SyntheticChild:
+    """Deterministic Popen stub: no OS processes, signals or database I/O."""
+    def __init__(self, pid, rc=None):
+        self.pid = pid
+        self.returncode = rc
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout):
+        return self.returncode
+
+    def send_signal(self, sig):
+        # Simulate Popen.send_signal returning normally after a process vanishes.
+        self.returncode = 0
+
+
+class ExitAcceptance(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.report = {"events": [], "not_verified": ["synthetic missing observation"]}
+        with patch("runner.reserved_ports", return_value={}):
+            self.fx = runner.Fixture(self.root, {}, {}, None, self.report)
+        self.fx.ports = {"v5": 11111, "v6": 22222, "pd": 33333, "tikv": 44444}
+        self.fx.procs = {name: SyntheticChild(i + 1) for i, name in enumerate(("pd", "tikv", "v5", "v6"))}
+        self.fx.logs = {name: self.root / (name + ".log") for name in self.fx.procs}
+        for path in self.fx.logs.values():
+            path.write_text("synthetic empty log")
+
+    def test_v6_exits_during_v5_request_even_if_response_succeeds(self):
+        def response(*args):
+            self.fx.procs["v6"].returncode = -signal.SIGABRT
+            return 200, b"{}"
+        with patch("runner.http", side_effect=response):
+            with self.assertRaisesRegex(ValueError, "v6 exited"):
+                self.fx.request("v5", "GET", "/health")
+
+    def test_v6_already_exited_before_next_v5_request_no_io(self):
+        self.fx.procs["v6"].returncode = 133
+        with patch("runner.http", return_value=(200, b"{}")) as transport:
+            with self.assertRaisesRegex(ValueError, "v6 exited"):
+                self.fx.request("v5", "GET", "/health")
+            transport.assert_not_called()
+
+    def test_disappeared_before_term_not_a_clean_exit(self):
+        # Last Popen.poll saw an alive process, but the stable process handle is
+        # readable (has exited) before TERM. Old send_signal silently returned.
+        with patch("runner.os.pidfd_open", create=True, return_value=91), \
+             patch("runner.select.select", return_value=([91], [], [])), \
+             patch("runner.signal.pidfd_send_signal", create=True) as send, \
+             patch("runner.os.close"):
+            with self.assertRaisesRegex(ValueError, "exited before TERM"):
+                self.fx.stop("v6")
+            send.assert_not_called()
+
+    def stop_with(self, rc, late=False, panic=False):
+        candidate = self.fx.procs["v6"]
+        if panic:
+            self.fx.logs["v6"].write_text("synthetic thread panicked at src/mock.rs:12:3")
+        if late:
+            candidate.wait = Mock(side_effect=[subprocess.TimeoutExpired("synthetic", 30), rc])
+        def delivered(fd, sig):
+            candidate.returncode = rc
+        with patch("runner.os.pidfd_open", return_value=91), \
+             patch("runner.select.select", return_value=([], [], [])), \
+             patch("runner.signal.pidfd_send_signal", side_effect=delivered) as send, \
+             patch("runner.os.close"):
+            self.fx.stop("v6")
+        send.assert_called_once_with(91, signal.SIGTERM)
+
+    def test_expected_term_zero_exit_has_verified_receipt(self):
+        self.stop_with(0)
+        self.assertIn(("v6", 4), self.fx.term_requested)
+        self.assertIn(("v6", 4), self.fx.clean_stops)
+        self.assertEqual([x["step"] for x in self.report["events"]], ["TERM/v6", "exit/v6"])
+        self.assertEqual(self.report["events"][-1]["returncode"], 0)
+        self.fx.check_running()  # Companions may continue after an approved clean exit.
+
+    def test_term_nonzero_signal_panic_or_late_not_a_clean_receipt(self):
+        for rc, late, panic in ((133, False, False), (-6, False, False),
+                                (-15, False, False), (0, False, True), (0, True, False)):
+            with self.subTest(rc=rc, late=late, panic=panic):
+                self.fx.procs["v6"] = SyntheticChild(4)
+                self.fx.logs["v6"].write_text("")
+                self.fx.term_requested.clear()
+                self.fx.clean_stops.clear()
+                with self.assertRaisesRegex(ValueError, "unclean or late exit"):
+                    self.stop_with(rc, late, panic)
+                self.assertIn(("v6", 4), self.fx.term_requested)
+                self.assertNotIn(("v6", 4), self.fx.clean_stops)
+                evidence = self.fx.failure_children()["v6"]
+                self.assertEqual(evidence["returncode"], rc)
+                self.assertEqual(evidence["signal"], -rc if rc < 0 else None)
+                self.assertFalse(evidence["clean_stop"])
+                self.assertTrue(evidence["term_requested"])
+
+    def test_signal_delivery_disappearance_is_not_swallowed(self):
+        with patch("runner.os.pidfd_open", return_value=91), \
+             patch("runner.select.select", return_value=([], [], [])), \
+             patch("runner.signal.pidfd_send_signal", side_effect=ProcessLookupError), \
+             patch("runner.os.close"):
+            with self.assertRaises(ProcessLookupError):
+                self.fx.stop("v6")
+        self.assertFalse(self.fx.clean_stops)
+        self.assertFalse(self.fx.term_requested)
+
+    def run_final(self, case, cleanup):
+        # Run the actual top-level rc/summary classifier, with no network,
+        # artifacts, child creation, sockets or OS signal calls.
+        self.fx.cases = case
+        self.fx.cleanup_success = cleanup
+        self.fx.report = self.report
+        def bind_report(*args):
+            self.fx.report = args[-1]
+            self.fx.report["not_verified"].append("synthetic missing observation")
+            return self.fx
+        pin = dict(commit="synthetic", version="synthetic",
+                   amd64_archive_sha256="synthetic", amd64_binary_sha256="synthetic")
+        env = dict(GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted",
+                   MIX_ALLOW_FIXTURE_V5_TERM="yes", DRAIN_CONSUMER_DIR=str(self.root),
+                   MIX_REPORT_DIR=str(self.root / "report"), RUNNER_TEMP=str(self.root))
+        with patch.dict(os.environ, env, clear=True), \
+             patch("runner.Consumers", return_value=Mock(matrix=Mock(return_value=85))), \
+             patch("runner.binaries", return_value=({}, {"v5": pin, "v6": pin})), \
+             patch("runner.Fixture", side_effect=bind_report):
+            rc = runner.main()
+        return rc, json.loads((self.root / "report" / "summary.json").read_text())
+
+    def test_final_unexpected_candidate_exit_is_failed_even_with_incomplete_coverage(self):
+        # Simulate the candidate exiting after last logical data read and before
+        # final classification. Merely stopping v5/PD/TiKV must not pass it.
+        def after_readback():
+            self.fx.procs["v6"].returncode = -signal.SIGABRT
+        def cleanup():
+            for n in ("v5", "pd", "tikv"):
+                self.fx.procs[n].returncode = 0
+        cleanup = Mock(side_effect=cleanup)
+        rc, summary = self.run_final(after_readback, cleanup)
+        cleanup.assert_not_called()
+        self.assertEqual((rc, summary["conclusion"]), (1, "failed"))
+        self.assertEqual(summary["children_at_stop"]["v6"]["returncode"], -signal.SIGABRT)
+        self.assertEqual(summary["children_at_stop"]["v6"]["signal"], signal.SIGABRT)
+        self.assertFalse(summary["children_at_stop"]["v6"]["term_requested"])
+
+
+    def prepare_receipts(self):
+        # The completed generations, including the first v5 deliberately stopped
+        # before its replacement. No subprocesses or signals are started.
+        self.fx.started = [("pd", 1), ("tikv", 2), ("v5", 5), ("v5", 3), ("v6", 4)]
+        self.fx.clean_stops = {("v5", 5), ("v6", 4)}
+        self.fx.term_requested = set(self.fx.clean_stops)
+        self.fx.procs["v6"].returncode = 0
+
+    def finish_other_children(self):
+        for n in ("v5", "tikv", "pd"):
+            p = self.fx.procs[n]
+            p.returncode = 0
+            self.fx.clean_stops.add((n,p.pid))
+            self.fx.term_requested.add((n,p.pid))
+
+    def test_final_zero_exit_without_receipt_is_failed(self):
+        def case():
+            self.prepare_receipts()
+            self.fx.clean_stops.remove(("v6", 4))
+            self.fx.term_requested.remove(("v6", 4))
+            self.fx.procs["v6"].returncode = None
+        def cleanup():
+            self.finish_other_children()
+            self.fx.procs["v6"].returncode = 0
+        rc, summary = self.run_final(case, cleanup)
+        self.assertEqual((rc, summary["conclusion"]), (1, "failed"))
+        self.assertEqual(summary["children_at_stop"]["v6"]["returncode"], 0)
+        self.assertFalse(summary["children_at_stop"]["v6"]["term_requested"])
+        self.assertFalse(summary["children_at_stop"]["v6"]["clean_stop"])
+
+    def test_final_expected_stop_with_missing_observation_stays_partial(self):
+        rc, summary = self.run_final(self.prepare_receipts, self.finish_other_children)
+        self.assertEqual((rc, summary["conclusion"]), (2, "partial"))
+        self.assertNotIn("children_at_stop", summary)
+
+    def test_final_expected_stop_complete_coverage_is_passed(self):
+        def case():
+            self.prepare_receipts()
+            self.fx.report["not_verified"].clear()  # classification control, no claim of real coverage
+        rc, summary = self.run_final(case, self.finish_other_children)
+        self.assertEqual((rc, summary["conclusion"]), (0, "passed"))
+        self.assertNotIn("children_at_stop", summary)
 
 
 if __name__=="__main__":

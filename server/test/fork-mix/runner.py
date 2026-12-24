@@ -1,5 +1,6 @@
 """GitHub Linux runner: new loopback-only PD/TiKV, two production-feature fork releases."""
 import base64
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import datetime
 import http.client
@@ -66,8 +67,11 @@ class Live:
         self.line({"ready": True})
 
     def take(self):
+        self.fx.check_running()
         check(bool(select.select([self.process.stdout], [], [], 16)[0]), "WS helper reply timeout")
-        return json_unique(self.process.stdout.readline(16384))
+        result = json_unique(self.process.stdout.readline(16384))
+        self.fx.check_running()
+        return result
 
     def line(self, wanted):
         check(self.take() == wanted, "unexpected WS helper reply")
@@ -120,6 +124,9 @@ class Fixture:
         self.consumer, self.report = consumer, report
         self.ports = reserved_ports(("pd", "peer", "tikv", "metrics", "v5", "v6"))
         self.procs, self.logs, self.rows = {}, {}, {}
+        self.started = []
+        self.term_requested = set()
+        self.clean_stops = set()
         self.password = secrets.token_urlsafe(28)
         self.headers = {"Authorization": "Basic " + base64.b64encode(("root:" + self.password).encode()).decode(),
                         "Accept": "application/json"}
@@ -138,17 +145,51 @@ class Fixture:
                 "SURREAL_QUOTA_WRITE_FENCE_DRAIN": "true", "SURREAL_ASYNC_EVENT_PROCESSING_INTERVAL": "1s"}
 
     def start_child(self, name, args, more=None):
-        check(name not in self.procs or self.procs[name].poll() is not None, "already running " + name)
+        self.check_running()
+        check(name not in self.procs or (name, self.procs[name].pid) in self.clean_stops,
+              "cannot replace a child without its verified exit receipt: " + name)
         logfile = self.root / (name + "-" + str(time.time_ns()) + ".log")
         self.logs[name] = logfile
         with logfile.open("xb") as log:
             self.procs[name] = subprocess.Popen([str(s) for s in args], cwd=self.root,
                 env={**self.env(), **(more or {})}, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        self.started.append((name, self.procs[name].pid))
         self.event("start/" + name, pid=self.procs[name].pid)
+        self.check_running()
 
     def alive(self, name):
         rc = self.procs[name].poll()
         check(rc is None, f"{name} exited ({rc}) before requested termination")
+
+    def check_running(self):
+        # A successful reply from one node is not evidence its peer is still alive.
+        for name, p in self.procs.items():
+            if (name, p.pid) not in self.clean_stops:
+                self.alive(name)
+
+    def assert_clean_shutdown(self):
+        # A successful data path alone cannot promote the run. Require one
+        # independently verified stop per child generation, including cold v5.
+        expected = Counter({"pd": 1, "tikv": 1, "v5": 2, "v6": 1})
+        check(Counter(name for name, pid in self.started) == expected,
+              "missing or extra fixture process generation")
+        check(len(set(self.started)) == len(self.started) and
+              set(self.started) == self.clean_stops == self.term_requested,
+              "missing or mismatched expected TERM/clean exit receipts")
+        check(set(self.procs) == set(expected) and
+              all((name, p.pid) in self.clean_stops and p.poll() == 0
+                  for name, p in self.procs.items()), "unexpected final process exit")
+
+    def failure_children(self):
+        result = {}
+        for name, p in self.procs.items():
+            rc = p.poll()
+            key = (name, p.pid)
+            result[name] = dict(pid=p.pid, returncode=rc,
+                                signal=(-rc if rc is not None and rc < 0 else None),
+                                term_requested=key in self.term_requested,
+                                clean_stop=key in self.clean_stops, **log_tail(self.logs[name]))
+        return result
 
     def foundation(self):
         p = self.ports
@@ -180,8 +221,10 @@ class Fixture:
         self.same_cluster()
 
     def same_cluster(self):
+        self.check_running()
         self.alive("pd"); self.alive("tikv")
         s, raw = http(self.ports["pd"], "GET", "/pd/api/v1/cluster")
+        self.check_running()
         expect(s, 200, "PD cluster ID")
         new = json_unique(raw).get("id")
         if isinstance(new, str) and re.fullmatch("[1-9][0-9]{0,19}", new):
@@ -190,8 +233,12 @@ class Fixture:
         self.cluster_id = new
 
     def request(self, node, method, path, body=None, extra=None, timeout=15):
+        self.check_running()
         self.alive(node)
-        return http(self.ports[node], method, path, {**self.headers, **(extra or {})}, body, timeout)
+        try:
+            return http(self.ports[node], method, path, {**self.headers, **(extra or {})}, body, timeout)
+        finally:
+            self.check_running()
 
     def obj(self, node, method, path, body=None, timeout=15):
         s, raw = self.request(node, method, path, json.dumps(body).encode() if body is not None else None,
@@ -303,9 +350,22 @@ class Fixture:
         raise ValueError("no complete continuous observation: "+node+"/"+kind)
 
     def stop(self,name):
+        self.check_running()
         p=self.procs[name]; self.alive(name)
-        self.event("TERM/"+name,pid=p.pid)
-        start=time.monotonic(); p.send_signal(signal.SIGTERM)
+        key=(name,p.pid)
+        # Popen.send_signal may silently skip signalling an already-exited
+        # child. On Linux, bind TERM to its process handle; reject a readable
+        # (exited) handle and do not swallow ProcessLookupError.
+        fd=os.pidfd_open(p.pid)
+        try:
+            self.alive(name)
+            check(not select.select([fd],[],[],0)[0], name + " exited before TERM")
+            start=time.monotonic()
+            signal.pidfd_send_signal(fd,signal.SIGTERM)
+            self.term_requested.add(key)
+            self.event("TERM/"+name,pid=p.pid)
+        finally:
+            os.close(fd)
         try:
             rc=p.wait(timeout=30)
             late=False
@@ -319,6 +379,8 @@ class Fixture:
         self.event("exit/"+name,pid=p.pid,returncode=rc,signal=(-rc if rc is not None and rc<0 else None),
                    elapsed_s=round(time.monotonic()-start,3),kill_sent=False,**tail)
         check(not late and rc==0 and not tail["panic_seen_in_tail"], "unclean or late exit: "+name)
+        self.clean_stops.add(key)
+        self.check_running()
 
     def cases(self):
         self.foundation()
@@ -385,6 +447,7 @@ class Fixture:
         self.put(self.active,"final",8); self.readback("v5")
         check(self.sql("v5","SELECT VALUE label FROM mixdone ORDER BY label;")==["held","next"],
               "async writes duplicated after final cutback")
+        self.check_running()
         self.event("mixed-version-roundtrip-passed",restored="v5",cluster_id=str(self.cluster_id))
 
     def maintenance_then_cold_v5(self):
@@ -496,6 +559,8 @@ def main():
     fixture=None; rc=1
     try:
         check(os.environ.get("MIX_ALLOW_FIXTURE_V5_TERM")=="yes","explicit isolated v5 termination approval required")
+        check(hasattr(os,"pidfd_open") and hasattr(signal,"pidfd_send_signal"),
+              "Linux runner needs pidfd support for reliable TERM receipts")
         consumer=Consumers(os.environ["DRAIN_CONSUMER_DIR"])
         report["offline_checker_cases"]=consumer.matrix()
         paths,pins=binaries(state)
@@ -507,7 +572,9 @@ def main():
             report["not_verified"].append("v6 independent build-feature attestation absent; binary digests are pinned")
         fixture=Fixture(state,paths,pins,consumer,report)
         fixture.cases()
+        fixture.check_running()
         fixture.cleanup_success()
+        fixture.assert_clean_shutdown()
         report["conclusion"]="partial" if report["not_verified"] else "passed"
         rc=2 if report["not_verified"] else 0
     except Exception as exc:
@@ -516,8 +583,7 @@ def main():
         report["error"]=safe[:450].split("?")[0]
         print("FAIL:",report["error"],file=sys.stderr)
         if fixture:
-            report["children_at_stop"]={k:{"pid":p.pid,"returncode":p.poll(),**log_tail(fixture.logs[k])}
-                                        for k,p in fixture.procs.items()}
+            report["children_at_stop"]=fixture.failure_children()
         # Do not send TERM/KILL or tear down TiKV under an unconfirmed node on a failed path.
         # GitHub discards this dedicated runner after uploading the evidence summary.
     finally:
