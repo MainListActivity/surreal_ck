@@ -1,3 +1,4 @@
+import { scopeDatabaseRole } from "./workspace-ticket-role";
 import { IDP_CONTENT_READER_ERRORS, type IdpContentReaderError } from "@surreal-ck/shared/content-reader";
 import { env } from "../env";
 import {
@@ -112,7 +113,7 @@ export function createIdpTokenScopeAdapter(): IdpTokenScopeAdapter {
         db: scope.db,
         ac: scope.ac,
         // SurrealDB system-level roles claim：管理员 → OWNER，其余 → EDITOR。
-        RL: scope.ac === "admin" ? ["Owner"] : ["Editor"],
+        RL: [scopeDatabaseRole(scope)],
       });
       if (!response.ok) throw new OidcUpstreamError(oidcUpstreamStatusFailure(response));
       return readScopeToken(response, signal);

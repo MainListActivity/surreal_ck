@@ -120,7 +120,7 @@ export function createClaimsPortalRoutes(
     if (user.raw.ns !== env.SURREAL_NS) throw new HttpError(403, "workspace-export-forbidden", "工作区不匹配");
     const check = async () => {
       if (c.req.raw.signal.aborted || !await scope.hasCurrentAdminScope({
-        subject: user.subject, workspaceSlug: slug, dbName: db,
+        subject: user.subject, workspaceSlug: slug, dbName: db, allowReadOnly: true,
       })) throw new HttpError(403, "workspace-export-forbidden", "需要当前工作区的管理员权限");
     };
     await check();

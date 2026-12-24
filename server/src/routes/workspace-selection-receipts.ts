@@ -1,3 +1,4 @@
+import { scopeDatabaseRole } from "../workspaces/workspace-ticket-role";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { MiddlewareHandler } from "hono";
@@ -88,8 +89,10 @@ export function createWorkspaceSelectionReceiptRoutes(options: {
         return c.json({ kind: "selected", target: targetRow, ticket: null }, 200);
       }
 
+      const scope = { db: prior.db_name, ac: prior.role,
+        ...(prior.authority.workspace_read_only === true ? { workspaceReadOnly: true as const } : {}) };
       const signed = await idp.exchange({
-        subjectToken: user.rawToken, scope: { db: prior.db_name, ac: prior.role },
+        subjectToken: user.rawToken, scope,
         idpOperationId: prior.operation_id, proof: target.data.proof, recoverOnly: outcome.kind === "replay",
       });
       if (signed.kind !== "issued") {
@@ -103,7 +106,7 @@ export function createWorkspaceSelectionReceiptRoutes(options: {
       const claims = verified?.raw;
       if (!verified || !claims || verified.subject !== user.subject || claims.iss !== user.raw.iss
         || claims.ns !== namespace || claims.db !== prior.db_name || claims.ac !== prior.role
-        || !Array.isArray(claims.RL) || claims.RL.length !== 1 || claims.RL[0] !== (prior.role === "admin" ? "Owner" : "Editor")
+        || !Array.isArray(claims.RL) || claims.RL.length !== 1 || claims.RL[0] !== scopeDatabaseRole(scope)
         || typeof claims.exp !== "number" || !Number.isSafeInteger(claims.exp) || claims.exp > currentExp) {
         return c.json({ error: { code: "workspace-selection-result-unknown" } }, 409);
       }
@@ -132,6 +135,9 @@ export function createWorkspaceSelectionReceiptRoutes(options: {
       if (!payload.success) return c.json({ error: "invalid_authority_request" }, 400);
       const revision = await driver.proof(payload.data);
       if (revision === null) return c.json({ error: "current_authority_unproved" }, 403);
-      return c.json({ protocol: WORKSPACE_SCOPE_RECEIPT_V1, revision }, 200);
+      return c.json({ protocol: WORKSPACE_SCOPE_RECEIPT_V1,
+        revision: typeof revision === "string" ? revision : revision.revision,
+        ...(typeof revision !== "string" && revision.workspaceReadOnly === true ? { workspace_read_only: true } : {}),
+      }, 200);
     });
 }

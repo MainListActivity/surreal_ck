@@ -1,5 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
 import type { SessionUser } from "@surreal-ck/shared";
+import { env, overrideEnv } from "../env";
 import { handleError } from "../middleware/error";
 import { createSessionRoutes } from "./session";
 import type { WorkspaceScopeModule } from "../workspaces/workspace-scope";
@@ -49,6 +50,32 @@ function fixture({ raw = {}, members = [alpha], switchStatus = "switched", issue
 }
 
 describe("authenticated workspace startup", () => {
+  test("same workspace startup renews when the database role changes, not merely for the same Viewer role", async () => {
+    const old = { DEPLOYMENT_MODE: env.DEPLOYMENT_MODE, EXPIRED_WORKSPACE_VIEWER: env.EXPIRED_WORKSPACE_VIEWER,
+      EXPIRED_WORKSPACE_VIEWER_SLUGS: env.EXPIRED_WORKSPACE_VIEWER_SLUGS };
+    overrideEnv({ DEPLOYMENT_MODE: "saas", EXPIRED_WORKSPACE_VIEWER: "on", EXPIRED_WORKSPACE_VIEWER_SLUGS: alpha.slug });
+    try {
+      const viewer = { db: alpha.dbName, ac: "admin" as const, viewerPolicy: true as const, workspaceReadOnly: true as const };
+      const f = fixture({ raw: admin, issueClaims: { ...admin, RL: ["Viewer"] } });
+      f.resolveStartupChoice.mockImplementation(async () => ({ kind: "active", scope: viewer }));
+      f.switchWorkspace.mockImplementation(async () => ({ kind: "switched", scope: viewer }));
+      const reply = await f.post({ workspaceSlug: alpha.slug });
+      expect(reply.status).toBe(200);
+      expect(await reply.json()).toMatchObject({ kind: "selected", ticket: { accessToken: "local-issued-scope" } });
+      expect(f.issue).toHaveBeenCalledTimes(1);
+      const same = fixture({ raw: { ...admin, RL: ["Viewer"] } });
+      same.resolveStartupChoice.mockImplementation(async () => ({ kind: "active", scope: viewer }));
+      const selected = await same.post({ workspaceSlug: alpha.slug });
+      expect(selected.status).toBe(200);
+      expect(await selected.json()).toMatchObject({ kind: "selected", ticket: null });
+      expect(same.issue).not.toHaveBeenCalled();
+      const unknown = fixture({ raw: { ...admin, RL: ["Viewer"] } });
+      unknown.resolveStartupChoice.mockImplementation(async () => ({ kind: "forbidden" }));
+      expect((await unknown.post({ workspaceSlug: alpha.slug })).status).toBe(503);
+      expect(unknown.issue).not.toHaveBeenCalled();
+    } finally { overrideEnv(old); }
+  });
+
   test("session → own list → fresh selected membership → scope and signature; no other workspace in response or cache", async () => {
     const f = fixture();
     const reply = await f.post({});

@@ -1,3 +1,4 @@
+import { scopeDatabaseRole, viewerPolicyEnabled } from "./workspace-ticket-role";
 import type { SessionUser } from "@surreal-ck/shared";
 import type { WorkspaceListItem, WorkspaceStartupResponse } from "@surreal-ck/shared/dto";
 import { env } from "../env";
@@ -38,7 +39,7 @@ export function readStartupTarget(body: unknown): { workspaceSlug?: string; list
 
 function hasScope(raw: Record<string, unknown>, scope: SurrealTokenScope): boolean {
   return raw.ns === env.SURREAL_NS && raw.db === scope.db && raw.ac === scope.ac
-    && Array.isArray(raw.RL) && raw.RL.length === 1 && raw.RL[0] === (scope.ac === "admin" ? "Owner" : "Editor");
+    && Array.isArray(raw.RL) && raw.RL.length === 1 && raw.RL[0] === scopeDatabaseRole(scope);
 }
 
 const forbidden = () => new HttpError(403, "workspace-forbidden", "Workspace is not accessible");
@@ -210,7 +211,15 @@ export async function startWorkspaceSession({ user, workspaceSlug, listOnly, rec
     // 第一次默认直达也要给出已知的这一行。按钮只读重查，不重放上次选择。
     return { kind: "choices", workspaces: [{ ...target!, availability: "unverifiable" }] };
   };
-  const oldScope = { db: target.dbName, ac: target.role };
+  let oldScope: SurrealTokenScope = { db: target.dbName, ac: target.role };
+  if (viewerPolicyEnabled(target.slug) && !target.pending) {
+    const current = await deps.workspaceScope.resolveStartupChoice({
+      subject: user.subject, dbName: target.dbName, workspaceSlug: target.slug,
+    }).catch(() => null);
+    if (current === null || current.kind === "forbidden") return onlyRowFailed();
+    if (current.kind === "member-missing") throw inactive();
+    oldScope = current.scope;
+  }
   if (hasScope(user.raw, oldScope)) {
     // 已有目标票依然查本库的当前成员；不重签、不触碰 last_selected_at。
     // Do not pass through the renewal-only admin/quota policy. The current intra-workspace
@@ -266,6 +275,10 @@ export async function startWorkspaceSession({ user, workspaceSlug, listOnly, rec
   // only leaves the origin if the independently read live workspace role still agrees.
   // 严格模式：新签发后的第二次核验不接受角色再变化（不再绑定、不再纠正）。
   await verifyCurrentMember(result.scope, target, { allowBind: false });
+  if (viewerPolicyEnabled(target.slug)) {
+    const current = await deps.workspaceScope.resolveStartupChoice({ subject: user.subject, dbName: target.dbName, workspaceSlug: target.slug });
+    if (current.kind !== "active" || current.scope.ac !== result.scope.ac || scopeDatabaseRole(current.scope) !== scopeDatabaseRole(result.scope)) throw drift();
+  }
   if (issued.exp <= now()) throw invalidTicket();
   return { kind: "selected", target: { ...target, role: result.scope.ac }, ticket: token };
 }

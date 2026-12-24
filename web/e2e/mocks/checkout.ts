@@ -1,6 +1,6 @@
 export const isWorkspaceAdmin = () => location.hash !== "#participant";
 export const getCurrentWorkspace = () => ({
-  slug: "example", name: location.hash === "#export" ? "中文样例" : "Example",
+  slug: "example", dbName: "ws_example", name: location.hash === "#export" ? "中文样例" : "Example",
   role: isWorkspaceAdmin() ? "admin" : "participant",
 });
 export const getCurrentUser = () => null;

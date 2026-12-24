@@ -194,8 +194,10 @@ export function createMeetingRosterRoutes(options: Options) {
   const dbs = new WeakMap<Request, string>();
   const admin: MiddlewareHandler<AppBindings> = async (c, next) => {
     const { db, ac } = c.var.user.raw;
+    const endExisting = c.req.method === "POST" && c.req.path.endsWith("/end") && service.supportsSettlement;
+    const readOnly = c.req.method === "GET" || endExisting;
     if (typeof db !== "string" || !db || ac !== "admin" || !await options.workspaceScope.hasCurrentAdminScope({
-      subject: c.var.user.subject, workspaceSlug: param(c, "slug"), dbName: db,
+      subject: c.var.user.subject, workspaceSlug: param(c, "slug"), dbName: db, ...(readOnly ? { allowReadOnly: true as const } : {}),
     })) {
       throw adminRequired();
     }

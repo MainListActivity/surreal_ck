@@ -60,7 +60,7 @@ type ForkFixture = {
   gateway: RosterMeetingGateway;
   rootSession: (database: string) => Promise<SurrealSession>;
   login: () => Promise<void>;
-  adminToken: (subject?: string, access?: "admin" | "participant") => Promise<string>;
+  adminToken: (subject?: string, access?: "admin" | "participant", databaseRole?: "Viewer" | "Owner" | "Editor") => Promise<string>;
   verifyToken: (token: string) => ReturnType<typeof jwtVerify>;
 };
 
@@ -104,8 +104,8 @@ async function withFork(run: (fixture: ForkFixture) => Promise<void>, seedBefore
   const member = new Surreal();
   const owner = new Surreal();
   const url = `ws://127.0.0.1:${port}/rpc`;
-  const adminToken = (subject = "fixture-admin", access: "admin" | "participant" = "admin") => new SignJWT({
-    ns: "main", db: database, ac: access, RL: [access === "admin" ? "Owner" : "Editor"], email: "admin@example.test",
+  const adminToken = (subject = "fixture-admin", access: "admin" | "participant" = "admin", databaseRole?: "Viewer" | "Owner" | "Editor") => new SignJWT({
+    ns: "main", db: database, ac: access, RL: [databaseRole ?? (access === "admin" ? "Owner" : "Editor")], email: "admin@example.test",
   }).setSubject(subject).setIssuer(issuer).setExpirationTime("120s").setIssuedAt()
     .setProtectedHeader({ alg: "ES256", kid: "fixture" }).sign(keys.privateKey);
   const sessions = new Map<string, Promise<SurrealSession>>();
@@ -2709,6 +2709,34 @@ test.skipIf(!binary).each(["paid", "trial", "refund", "chargeback", "automatic",
         await system.query("UPDATE quota_subscription_item:settlement SET effective_until=time::now()+1h;").collect();
         await project(); expect(await isWorkspaceReadOnly(database, system)).toBeFalse();
       }
+      if (mode === "paid") {
+        const { env, overrideEnv } = await import("../env");
+        const previous = { EXPIRED_WORKSPACE_VIEWER: env.EXPIRED_WORKSPACE_VIEWER,
+          EXPIRED_WORKSPACE_VIEWER_SLUGS: env.EXPIRED_WORKSPACE_VIEWER_SLUGS, DEPLOYMENT_MODE: env.DEPLOYMENT_MODE };
+        overrideEnv({ EXPIRED_WORKSPACE_VIEWER: "on", EXPIRED_WORKSPACE_VIEWER_SLUGS: slug, DEPLOYMENT_MODE: "saas" });
+        try {
+          const scope = createWorkspaceScopeModule({ getDbSession: rootSession, namespace: "main" });
+          await system.query(`CREATE resource_entitlement:fixture SET workspace=workspace:fixture, revision=1, source_type='retention',
+            plan_revision=quota_plan_revision:max_v4,service_mode='retention',rules=[],source_digest='fixture',
+            effective_at=time::now(),correlation_id='fixture';
+            UPDATE workspace_quota_runtime:fixture SET service_mode = 'retention';`).collect();
+          expect(await scope.resolveRenewalScope({ subject: "fixture-admin", dbName: database })).toMatchObject({
+            kind: "active", scope: { db: database, ac: "admin", workspaceReadOnly: true },
+          });
+          authHeaders.authorization = `Bearer ${await adminToken("fixture-admin", "admin", "Viewer")}`;
+          expect((await request(admin, "POST", input)).status).toBe(403);
+          const viewerEnd = await request(path + "/end");
+          expect(viewerEnd.status).toBe(202);
+          expect((await request(path + "/live-state", "GET")).status).toBe(200);
+        } finally {
+          overrideEnv(previous);
+          await system.query(`CREATE resource_entitlement:fixture_resumed SET workspace=workspace:fixture, revision=2, source_type='contract',
+            plan_revision=quota_plan_revision:max_v4,service_mode='standard',rules=[],source_digest='fixture',
+            effective_at=time::now(),correlation_id='fixture';
+            UPDATE workspace:fixture SET desired_entitlement=resource_entitlement:fixture_resumed,applied_entitlement=resource_entitlement:fixture_resumed;
+            UPDATE workspace_quota_runtime:fixture SET service_mode = 'standard';`).collect();
+        }
+      }
       if (mode === "automatic") {
         expect((await request(path + "/end")).status).toBe(409);
         // Exercise the production patrol entry point, not just a manual tick.
@@ -2762,6 +2790,12 @@ test.skipIf(!binary).each(["paid", "trial", "refund", "chargeback", "automatic",
       if (mode === "trial") await system.query("UPDATE quota_subscription:settlement SET trial_end=time::now()+1h;").collect();
       else await system.query("UPDATE quota_subscription_item:settlement SET effective_until=time::now()+1h;").collect();
       await project();
+      if (mode === "paid") {
+        const restored = await createWorkspaceScopeModule({ getDbSession: rootSession, namespace: "main" })
+          .resolveRenewalScope({ subject: "fixture-admin", dbName: database });
+        expect(restored).toMatchObject({ kind: "active", scope: { db: database, ac: "admin" } });
+        authHeaders.authorization = `Bearer ${await adminToken()}`;
+      }
       expect((await request(admin, "POST", input)).status).toBe(201);
       expect((await request(path + "/start")).status).toBe(409);
       expect(alerts).toHaveLength(mode === "paid" ? 1 : 0);

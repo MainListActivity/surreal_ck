@@ -3,6 +3,7 @@ import { getRootDatabaseSession } from "../db/root-connection";
 import { dateTimeTimestamp, toIsoDateTimeString } from "../db/surreal-values";
 import { env } from "../env";
 import { isWorkspaceScopeTarget } from "./workspace-scope-target";
+import { viewerPolicyEnabled, workspaceViewerDecisionSql } from "./workspace-ticket-role";
 import { isWorkspaceReadOnly } from "./workspace-write-access";
 import {
   evaluateWorkspaceScopeGate,
@@ -12,6 +13,8 @@ import {
 export type SurrealTokenScope = {
   db: string;
   ac: "admin" | "participant";
+  workspaceReadOnly?: true;
+  viewerPolicy?: true;
 };
 
 /** Only the backend reads the control plane; onboarding grants no database scope. */
@@ -109,7 +112,7 @@ export interface WorkspaceScopeModule {
   resolveStartupChoice(input: CollaborationScopeInput & { dbName: string; workspaceSlug: string }): Promise<RenewalScopeResult>;
   /** 仅供显示邀请；不授予访问、不绑定、不签票。缺实现时调用方必须视为不可核验。 */
   inspectPendingInvite?(input: PendingInviteInput): Promise<PendingInviteState>;
-  hasCurrentAdminScope(input: CollaborationScopeInput & { dbName: string }): Promise<boolean>;
+  hasCurrentAdminScope(input: CollaborationScopeInput & { dbName: string; allowReadOnly?: true }): Promise<boolean>;
 }
 
 type Queryable = {
@@ -297,10 +300,32 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
     const database = row.workspace.db_name;
     return !db && !options.getDbSession && typeof database === "string" && await isWorkspaceReadOnly(database, client);
   }
+  async function ticketScope(client: Queryable, row: WorkspaceIndexRow, strictAdmin = false): Promise<SurrealTokenScope | null> {
+    const scope = rowToScope(row);
+    if (!scope || row.workspace?.status !== "active") return null;
+    if (!viewerPolicyEnabled(row.workspace.slug) || scope.ac !== "admin") {
+      return await isScopeEligible(client, row, strictAdmin && scope.ac === "admin", strictAdmin && scope.ac === "admin") ? scope : null;
+    }
+    const result = await client.query(`
+      BEGIN TRANSACTION;
+      LET $now = time::now();
+      LET $ws = SELECT status, db_name, desired_entitlement, applied_entitlement,
+        desired_quota_projection, applied_quota_projection FROM ONLY $workspace;
+      LET $runtime = SELECT ledger_state, usage_trusted, last_native_audit_at, service_mode
+        FROM workspace_quota_runtime WHERE workspace = $workspace LIMIT 2;
+      ${workspaceViewerDecisionSql("$workspace", "$ws", "$runtime", "$now", "true")}
+      RETURN { kind: "role", role: IF $ws.db_name = $database { $viewerRole } ELSE { NONE } };
+      COMMIT TRANSACTION;
+    `, { workspace: workspaceRecordId(row), database: scope.db });
+    const verdict = Array.isArray(result) ? result.find(value => value && typeof value === "object" && value.kind === "role") : null;
+    const role = verdict?.role;
+    if (role === "Viewer") return { ...scope, workspaceReadOnly: true, viewerPolicy: true };
+    return role === "Owner" ? { ...scope, viewerPolicy: true } : null;
+  }
   const getSystemDb = async () =>
     db ? await useInjectedDb(db, namespace, SYSTEM_DATABASE) : await getDbSession(SYSTEM_DATABASE, namespace);
 
-  async function resolveLiveScope(input: CollaborationScopeInput, admin: boolean, onlyBoundRole?: "renewal" | "startup"): Promise<LiveScopeResult> {
+  async function resolveLiveScope(input: CollaborationScopeInput, admin: boolean, onlyBoundRole?: "renewal" | "startup", allowReadOnly = false): Promise<LiveScopeResult> {
     const renewal = onlyBoundRole === "renewal";
     const subject = input.subject.trim();
     if (!subject || (onlyBoundRole && !input.dbName)
@@ -345,10 +370,9 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
       return { kind: "forbidden" };
     }
     if (onlyBoundRole && (row.db_name !== input.dbName || row.workspace.db_name !== input.dbName || (row.role !== "admin" && row.role !== "participant"))) return { kind: "forbidden" };
-    if (!(await isScopeEligible(client, row, admin || (renewal && row.role === "admin"), renewal && row.role === "admin"))) {
-      return { kind: "forbidden" };
-    }
-    const scope = rowToScope(row);
+    const scope = onlyBoundRole || (admin && allowReadOnly && viewerPolicyEnabled(row.workspace.slug))
+      ? await ticketScope(client, row, renewal)
+      : (await isScopeEligible(client, row, admin)) ? rowToScope(row) : null;
     if (!scope) {
       return { kind: "forbidden" };
     }
@@ -408,8 +432,7 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
       for (const row of rows
         .filter((candidate) => candidate.workspace?.status === "active")
         .sort(sortWorkspaceRows)) {
-        if (!(await isScopeEligible(client, row))) continue;
-        scope = rowToScope(row);
+        scope = await ticketScope(client, row);
         if (scope) break;
       }
 
@@ -488,7 +511,7 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
         return { kind: "forbidden" };
       }
 
-      if (!(await isScopeEligible(client, row))) {
+      if (!(await ticketScope(client, row))) {
         return { kind: "forbidden" };
       }
 
@@ -585,6 +608,13 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
         membership,
       });
 
+      // Resolve the final role from the same trusted policy, including any
+      // membership correction made while binding a pending invitation.
+      if (viewerPolicyEnabled(row.workspace.slug)) {
+        const current = await ticketScope(client, { ...row, role: scope.ac });
+        if (!current) return { kind: "forbidden" };
+        return { kind: "switched", scope: current };
+      }
       return { kind: "switched", scope };
     },
 
@@ -652,7 +682,7 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
     },
 
     async hasCurrentAdminScope(input) {
-      return (await resolveLiveScope(input, true)).kind === "active";
+      return (await resolveLiveScope(input, true, undefined, input.allowReadOnly === true)).kind === "active";
     },
   };
 }

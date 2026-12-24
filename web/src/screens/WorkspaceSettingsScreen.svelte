@@ -352,7 +352,7 @@
 
   {#if isAdmin && workspaceSlug}
     <section class="settings-section">
-      {#key workspaceSlug}<BusinessExport slug={workspaceSlug} name={workspaceOriginalName} english={language === "en"} />{/key}
+      {#key workspaceSlug}<BusinessExport slug={workspaceSlug} dbName={workspace?.dbName ?? ""} currentWorkspace={getCurrentWorkspace} name={workspaceOriginalName} english={language === "en"} />{/key}
     </section>
   {/if}
 

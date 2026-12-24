@@ -1,3 +1,4 @@
+import { scopeDatabaseRole } from "../workspaces/workspace-ticket-role";
 import { startupTiming } from "../middleware/startup-timing";
 import { lstat } from "node:fs/promises";
 import { env } from "../env";
@@ -156,6 +157,22 @@ export function createSessionRoutes(
         throw scopeExchangeHttpError(error);
       }
 
+      if (result.scope.viewerPolicy === true) {
+        const issued = await verify(scopeToken.accessToken).catch(() => null);
+        const actor = c.var.user;
+        if (!issued || issued.sub !== actor.subject || issued.iss !== actor.raw.iss || issued.ns !== env.SURREAL_NS
+          || issued.db !== result.scope.db || issued.ac !== result.scope.ac
+          || !Array.isArray(issued.RL) || issued.RL.length !== 1 || issued.RL[0] !== scopeDatabaseRole(result.scope)
+          || typeof actor.raw.exp !== "number" || typeof issued.exp !== "number"
+          || !Number.isFinite(issued.exp) || issued.exp <= Date.now() / 1_000 || issued.exp > actor.raw.exp) {
+          throw new HttpError(502, "idp-scope-exchange-failed", "IdP token scope exchange failed");
+        }
+        const latest = await workspaceScope.resolveRenewalScope({ subject: actor.subject, dbName: result.scope.db });
+        if (latest.kind !== "active" || latest.scope.ac !== result.scope.ac
+          || scopeDatabaseRole(latest.scope) !== scopeDatabaseRole(result.scope)) {
+          throw new HttpError(403, "renewal-membership-changed", "Workspace membership changed during exchange");
+        }
+      }
       return c.json({
         ok: true,
         accessToken: scopeToken.accessToken,
@@ -285,7 +302,7 @@ export function createSessionRoutes(
         || issued.sub !== user.subject
         || issued.iss !== user.raw.iss || issued.ns !== env.SURREAL_NS
         || !Array.isArray(issued.RL) || issued.RL.length !== 1
-        || issued.RL[0] !== (result.scope.ac === "admin" ? "Owner" : "Editor")
+        || issued.RL[0] !== scopeDatabaseRole(result.scope)
         || dbName !== result.scope.db
         || issued.db !== result.scope.db
         || issued.ac !== result.scope.ac
@@ -299,7 +316,7 @@ export function createSessionRoutes(
       // The external exchange can take seconds. Do not hand out its result
       // when membership drifted during the exchange.
       const latest = await workspaceScope.resolveRenewalScope({ subject: user.subject, dbName });
-      if (latest.kind !== "active" || latest.scope.db !== result.scope.db || latest.scope.ac !== result.scope.ac) {
+      if (latest.kind !== "active" || latest.scope.db !== result.scope.db || latest.scope.ac !== result.scope.ac || scopeDatabaseRole(latest.scope) !== scopeDatabaseRole(result.scope)) {
         throw new HttpError(403, "renewal-membership-changed", "Workspace membership changed during renewal");
       }
       if (!(await enabled())) throw new HttpError(403, "renewal-disabled", "Silent renewal is disabled");

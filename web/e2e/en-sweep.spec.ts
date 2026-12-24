@@ -97,8 +97,12 @@ for (const language of ["zh", "en"] as const) {
 test("business export: participant has no control, admin gets a named download and honest feedback", async ({ page, context, baseURL }) => {
   await context.addCookies([{ name: "mp_lang", value: "zh", url: baseURL! }]);
   await page.addInitScript(() => {
-    sessionStorage.setItem("oidc.access_token", "example");
-    sessionStorage.setItem("oidc.exp", String(Date.now() / 1000 + 3600));
+    const exp = Math.floor(Date.now() / 1000) + 3600;
+    const role = location.hash === "#participant" ? "participant" : "admin";
+    const claims = btoa(JSON.stringify({ sub: "browser-fixture", iss: "https://o.example.test/t/ck",
+      db: "ws_example", ac: role, exp })).replace(/=+$/u, "");
+    sessionStorage.setItem("oidc.access_token", `fixture.${claims}.fixture`);
+    sessionStorage.setItem("oidc.exp", String(exp));
     let chooser = 0;
     Object.defineProperty(window, "showSaveFilePicker", {
       value: async () => {

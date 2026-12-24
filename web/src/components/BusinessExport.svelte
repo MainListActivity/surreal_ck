@@ -1,9 +1,14 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
+  import { prepareBusinessExportSession } from "../lib/business-export-session";
+  import { getToken, refresh } from "../lib/auth";
   import { authFetch } from "../lib/api";
   import { ArchiveSaveError, archiveSaveMessage, saveBusinessArchive } from "../lib/save-business-archive";
 
-  let { slug, name, english }: { slug: string; name: string; english: boolean } = $props();
+  let { slug, dbName, name, english, currentWorkspace }: {
+    slug: string; dbName: string; name: string; english: boolean;
+    currentWorkspace: () => { slug?: string; dbName?: string } | null;
+  } = $props();
   let busy = $state(false);
   let result = $state<Awaited<ReturnType<typeof saveBusinessArchive>> | ArchiveSaveError["kind"] | null>(null);
   const abort = new AbortController();
@@ -13,10 +18,13 @@
     busy = true;
     result = null;
     try {
-      result = await saveBusinessArchive(() => authFetch(`/api/workspaces/${encodeURIComponent(slug)}/business-export`, {
-        credentials: "omit", cache: "no-store", signal: abort.signal,
-        headers: { "x-workspace-export-format": "2" },
-      }), abort.signal, name || slug);
+      const target = slug;
+      const prepare = prepareBusinessExportSession({ slug: target, dbName, signal: abort.signal,
+        current: currentWorkspace, getToken, renew: () => refresh({ force: true }) });
+      result = await saveBusinessArchive(() => prepare(() => authFetch(`/api/workspaces/${encodeURIComponent(target)}/business-export`, {
+          credentials: "omit", cache: "no-store", signal: abort.signal,
+          headers: { "x-workspace-export-format": "2" },
+        })), abort.signal, name || target);
     } catch (error) {
       if (abort.signal.aborted) return;
       result = error instanceof ArchiveSaveError ? error.kind : "interrupted";

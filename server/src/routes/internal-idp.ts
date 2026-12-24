@@ -34,6 +34,7 @@ export function createInternalIdpRoutes(workspaceScope: WorkspaceScopeModule): H
       db: result.scope.db,
       ac: result.scope.ac,
       can_create_workspace: result.canCreateWorkspace,
+      ...(result.scope.workspaceReadOnly === true ? { workspace_read_only: true } : {}),
     });
   });
 
