@@ -186,7 +186,7 @@ describe("system schema seed", () => {
     expect(firstRun).toEqual({
       fromVersion: 3,
       toVersion: 107,
-      appliedVersions: Array.from({ length: 103 }, (_, index) => index + 4),
+      appliedVersions: Array.from({ length: 104 }, (_, index) => index + 4),
     });
     expect(db.queryCalls.some((call) => call.sql.includes("DEFINE TABLE IF NOT EXISTS platform_operator_temporary_grant "))).toBeTrue();
     expect(db.queryCalls.some((call) => call.sql.includes("DEFINE TABLE IF NOT EXISTS platform_operator_temporary_grant_request "))).toBeTrue();
