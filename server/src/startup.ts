@@ -71,6 +71,7 @@ type AppLike = {
   websocket?: ReturnType<typeof createApp>["websocket"];
   startTrialJobWorker?: ReturnType<typeof createApp>["startTrialJobWorker"];
   startInvitationRecovery?: ReturnType<typeof createApp>["startInvitationRecovery"];
+  startMeetingSettlementPatrol?: ReturnType<typeof createApp>["startMeetingSettlementPatrol"];
 };
 
 type ServerHandle = {
@@ -523,6 +524,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
     : undefined;
   const handles = backgroundWorkers ? startBackgroundWorkers() : {};
   logMemoryProfile("background-workers-started", true);
+  const stopMeetingSettlementPatrol = backgroundWorkers ? app.startMeetingSettlementPatrol?.() : undefined;
   const trialJobWorker = backgroundWorkers && !selfHosted ? app.startTrialJobWorker?.() : undefined;
   const testKitRecovery = backgroundWorkers && !selfHosted && envName !== "test" ? app.startInvitationRecovery?.() : undefined;
   const attachmentReconciliation = backgroundWorkers && envName !== "test" ? startAttachmentReconciliation() : undefined;
@@ -575,6 +577,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       stage("license");
       await licenseReminders?.stop();
       stage("meeting-gc");
+      await stopMeetingSettlementPatrol?.();
       await nativeMeetingGc?.stop();
       quotaRuntime.stop();
       testSubjectReaper?.stop();

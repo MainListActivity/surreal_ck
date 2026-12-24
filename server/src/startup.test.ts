@@ -1,7 +1,9 @@
 import { Agent, request as httpRequest } from "node:http";
 import { closeConnectionAfterResponse } from "./http-shutdown";
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { startServer } from "./startup";
+import { createApp } from "./app";
+import { RosterMeetingService } from "./meeting/roster";
 import { startupPhase } from "./startup-state";
 import { QueryError } from "surrealdb";
 import { NativeQuotaStartupGateError } from "./db/native-quota/startup-gate";
@@ -421,6 +423,47 @@ describe("server startup", () => {
 
     expect(calls).toEqual(["listen", "server:stop", "root:close"]);
   });
+
+  for (const scenario of ["ready", "bridge", "schema-failed"] as const) {
+    test(`名册收尾巡检只由就绪的正式进程启动：${scenario}`, async () => {
+      const calls: string[] = [];
+      const waiting = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const patrol = spyOn(RosterMeetingService.prototype, "startSettlementPatrol")
+        .mockImplementation(() => {
+          calls.push("patrol:start");
+          return async () => { await Promise.resolve(); calls.push("patrol:drained"); };
+        });
+      try {
+        const boot = startServer({
+          ...minimalDeps(), backgroundWorkers: scenario !== "bridge",
+          createApp: () => Object.assign(createApp(), { startTrialJobWorker: () => ({ stop() {} }) }),
+          ensureSystemSchema: async () => {
+            waiting.resolve();
+            await release.promise;
+            if (scenario === "schema-failed") throw new Error("schema failed");
+            calls.push("schema:ready");
+          },
+          serve: () => ({ stop() {} }),
+          closeRootConnection: async () => { calls.push("root:closed"); },
+        });
+        await waiting.promise;
+        const beforeReady = calls.slice();
+        release.resolve();
+        if (scenario === "schema-failed") {
+          await expect(boot).rejects.toThrow("schema failed");
+          expect(calls).toEqual([]);
+        } else {
+          const server = await boot;
+          await server.shutdown("test");
+          expect(calls).toEqual(scenario === "ready"
+            ? ["schema:ready", "patrol:start", "patrol:drained", "root:closed"]
+            : ["schema:ready", "root:closed"]);
+        }
+        expect(beforeReady).toEqual([]);
+      } finally { release.resolve(); patrol.mockRestore(); }
+    });
+  }
 
   test("正式进程监听后启动试用任务 worker，并在关闭数据库前停止领取任务", async () => {
     const calls: string[] = [];
