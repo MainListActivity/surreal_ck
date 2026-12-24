@@ -229,6 +229,44 @@ describe("root session pool against the real fork WebSocket", () => {
   }, 90_000);
 });
 
+// Child logs include query logging in this fixture. Retain only bounded, known
+// diagnostic markers and source coordinates, not SQL, credentials, paths or raw values.
+function childDiagnosticTail(output: string) {
+  const maxChars = 8_192;
+  const maxLines = 32;
+  const truncated = output.length > maxChars;
+  const lines = output.slice(-maxChars).split(/\r?\n/u);
+  if (truncated) lines.shift(); // Do not project a partial first record.
+  const safeMessages = [
+    /UnhandledPromiseRejection/u, /fixture-denied/u,
+    /SurrealDB query-contract connection timeout/u, /SurrealDB health timeout/u,
+    /SurrealDB root connection is not initialized/u, /SurrealDB query failed/u,
+    /Connection unavailable/iu, /Connection refused/iu, /connection (?:was )?closed/iu,
+    /Session not found/iu, /Transaction conflict/iu, /timed?\s*out/iu, /timeout/iu,
+    /ECONNREFUSED/u, /ECONNRESET/u, /EPIPE/u, /ETIMEDOUT/u,
+    /[Aa]ssertion(?:Error| failed)/u, /Expected/u, /Received/u,
+  ];
+  const safeTypes = /\b(?:AssertionError|QueryError|ConnectionUnavailableError|ConnectionError|SessionError|TransactionError|TimeoutError|AbortError|TypeError|ReferenceError|Error)\b/u;
+  const safeStack = /\b(root-query-child\.ts|root-connection\.ts|root-session-pool\.ts|query-logging\.ts|surreal-close\.ts|surreal-query-log\.ts):([0-9]{1,6}):([0-9]{1,5})\b/u;
+  const projected = lines.slice(-maxLines).map(line => {
+    if (line === "complete") return line;
+    const fields: string[] = [];
+    if (line.startsWith("[surrealdb:query:error]")) fields.push("[surrealdb:query:error]");
+    if (line.startsWith("[surrealdb] query-contract connected")) fields.push("[surrealdb] query-contract connected");
+    const type = safeTypes.exec(line)?.[0];
+    if (type) fields.push(type);
+    // Only these fixed diagnostic phrases are emitted, never an arbitrary message.
+    for (const pattern of safeMessages) {
+      const match = pattern.exec(line)?.[0];
+      if (match && !fields.includes(match)) fields.push(match);
+    }
+    const coordinate = safeStack.exec(line);
+    if (coordinate) fields.push(`${coordinate[1]}:${coordinate[2]}:${coordinate[3]}`);
+    return fields.length ? fields.join(" | ") : "[redacted]";
+  });
+  return { lines: projected, truncated: truncated || lines.length > maxLines };
+}
+
 localTest("caught query failures do not escape the consumer in Bun", async () => {
   for (const mode of ["single", "transaction", "collect", "early", "retry", "closed"]) {
     const child = Bun.spawn([process.execPath, join(import.meta.dir, "../../test/fixtures/root-query-child.ts"), mode], {
@@ -241,6 +279,12 @@ localTest("caught query failures do not escape the consumer in Bun", async () =>
       stdout: "pipe", stderr: "pipe",
     });
     const [exit, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    if (exit !== 0 || !out.includes("complete") || err.includes("UnhandledPromiseRejection")) {
+      console.error("[root-query-child] regression failed", {
+        mode, exitCode: child.signalCode ? null : exit, signal: child.signalCode ?? null,
+        stdout: childDiagnosticTail(out), stderr: childDiagnosticTail(err),
+      });
+    }
     expect({ mode, exit, complete: out.includes("complete"), uncaught: err.includes("UnhandledPromiseRejection") })
       .toEqual({ mode, exit: 0, complete: true, uncaught: false });
   }
