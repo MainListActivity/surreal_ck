@@ -83,8 +83,8 @@ describe("native quota capability contract", () => {
 
   test("accepts the newest release in the compatible fork set", () => {
     const capability = compatibleCapability();
-    capability.fork.release = "4.0.1-native-quota.5";
-    capability.cli.release = "4.0.1-native-quota.5";
+    capability.fork.release = "4.0.1-native-quota.6";
+    capability.cli.release = "4.0.1-native-quota.6";
     capability.storage.marker.minimum_compatible_fork_release = "4.0.1-native-quota.2";
     expect(validateNativeQuotaCapability(capability, { production: true }).ok).toBe(true);
   });
