@@ -307,6 +307,7 @@ export type AppWithWebSocket = Hono<AppBindings> & {
   websocket: typeof websocket;
   startTrialJobWorker: ProTrialJobs["startWorker"];
   startInvitationRecovery: () => { stop(): void };
+  startMeetingSettlementPatrol: () => ReturnType<RosterMeetingService["startSettlementPatrol"]>;
 };
 
 /**
@@ -526,7 +527,6 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     console.error("[meeting-roster] 媒体接线恢复异常", { errorName: error instanceof Error ? error.name : typeof error });
   });
   evidenceJobs?.start();
-  roster.startSettlementPatrol();
   if (env.DEPLOYMENT_MODE === "self-host") {
     for (const path of ["/api/ops/*", "/api/billing/*", "/api/pro-trial/*", "/api/workspaces/:slug/pro-trial", "/api/internal-ai/*", TRIAL_PATH]) {
       base.use(path, async c => c.notFound());
@@ -762,6 +762,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     );
   return {
     routes,
+    startMeetingSettlementPatrol: () => roster.startSettlementPatrol(),
     startInvitationRecovery: () => inviteService.startInvitationRecovery([...normalizeProtectedEmails(env.TEST_KIT_PROTECTED_EMAILS)]),
   };
 }
@@ -777,8 +778,8 @@ export function createApp(options: AppOptions = {}): AppWithWebSocket {
   const idpTokenScopeAdapter = options.idpTokenScopeAdapter ?? createIdpTokenScopeAdapter();
   const workspaceCreator = options.workspaceCreator ?? createWorkspaceCreator({ idpTokenScopeAdapter, deliverTrial: deliverProTrial });
   const trialJobs = new ProTrialJobs(new SurrealTrialJobStore(), new SurrealTrialStore(), workspaceCreator);
-  const { routes, startInvitationRecovery } = buildRoutes({ ...options, runRegistry, runBus, idpTokenScopeAdapter, workspaceCreator }, aiStream, trialJobs);
+  const { routes, startInvitationRecovery, startMeetingSettlementPatrol } = buildRoutes({ ...options, runRegistry, runBus, idpTokenScopeAdapter, workspaceCreator }, aiStream, trialJobs);
 
   // 把 Bun WS handler 挂到 app 上，startup 透传给 Bun.serve；不改变 app 的 fetch/request 用法。
-  return Object.assign(routes, { websocket, startTrialJobWorker: () => trialJobs.startWorker(), startInvitationRecovery }) as unknown as AppWithWebSocket;
+  return Object.assign(routes, { websocket, startTrialJobWorker: () => trialJobs.startWorker(), startInvitationRecovery, startMeetingSettlementPatrol }) as unknown as AppWithWebSocket;
 }
