@@ -154,6 +154,14 @@ sudo bash /usr/local/sbin/surrealdb-bg-update.sh stop-old <旧色>
 # 核对: grep SOLE /etc/surrealdb/blue-green/<新色>.sole.env 应为 true
 ```
 
+stop-old 只在旧色连续 8 秒满足以下条件时停机：`draining=true`，且 WebSocket、待投递 LIVE、
+在途 HTTP、未结束写事务、提交中事务、维护任务六项都返回整数 0。`null`（结果未知）、缺字段、
+接口不可达都不算 0。等到上限（默认 120 秒）仍不满足就退出并写明卡在哪一项，旧色保留运行，
+不会强停。例如客户端一直不读完大响应时，会报 `http_in_flight=1`；客户端读完或断开后重试即可。
+
+从没有返回全部六项的版本换走时，自动停旧一定会被拒绝，这是预期行为：必须由维护者人工
+核对后停机，再手工完成 stop-old 剩余的步骤（只让接流色自启、接流色恢复 `sole-writer true`）。
+
 ## 第 6 段：切换后核对
 
 ```bash
@@ -172,5 +180,6 @@ sudo python3 /usr/local/sbin/sck-post-switch-check.py \
 | --- | --- |
 | switch 中新色未就绪 | 流量未动，脚本自动停新色——查日志重来 |
 | switch 后业务异常 | `rollback <旧色>`（旧色未停前） |
+| stop-old 报「排空未确认」 | 旧色仍在运行、流量不变——处理列出的项后重试，不要直接 kill |
 | stop-old 后异常 | 旧色镜像有 keep 标签仍在主机：prepare <旧色> + rollback |
 | sole 翻转后端口不健康 | 脚本已硬中止——人工 journalctl 查新色单元 |
