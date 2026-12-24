@@ -119,19 +119,138 @@ class Offline(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"contract changed"):
             fx.storage("v6")
 
-    def test_schema_and_values_checked_not_just_counts(self):
-        fx=object.__new__(runner.Fixture); fx.rows={"mixrows:a":3}; fx.schema=None; fx.extra=False
-        fx.event=lambda *args,**kwargs:None
-        schema={"fields":{"value":"DEFINE FIELD value ON TABLE mixrows TYPE int"}}
-        rows=[{"id":"mixrows:a","value":3}]
-        fx.sql=lambda n,s: rows if s.startswith("SELECT") else json.loads(json.dumps(schema))
+    def schema_fixture(self, added=True):
+        """Two live versions over one synthetic store; `replies` may override one of them."""
+        fx=object.__new__(runner.Fixture)
+        fx.rows={"mixrows:a":3}; fx.schema=None; fx.extra=False; fx.verified_phase=0
+        fx.draining=set(); fx.clean_stops=set(); fx.control=None
+        fx.procs={n:Mock(pid=i) for i,n in enumerate(("v5","v6"))}
+        fx.report={"step":"t","events":[]}; fx.event=Mock()
+        fx.table={"events":{},"fields":{"value":"DEFINE FIELD `value` ON mixrows TYPE int PERMISSIONS FULL"},
+                  "indexes":{},"lives":{},"tables":{},
+                  "migrations":{"generation":2,"guaranteed":[],"migrations":[]}}
+        fx.stored=[{"id":"mixrows:a","value":3}]; fx.replies={}
+        def sql(node,statement,*_):
+            if statement.startswith("SELECT"):
+                return fx.stored
+            if statement.startswith("DEFINE FIELD"):
+                fx.table["fields"]["synthetic_revision"]=(
+                    "DEFINE FIELD synthetic_revision ON mixrows TYPE none | int PERMISSIONS FULL")
+                fx.table["migrations"]["generation"]+=1
+                return None
+            return json.loads(json.dumps(fx.replies.get(node,fx.table)))
+        fx.sql=sql
         fx.readback("v5")
-        schema["fields"]["value"]="DEFINE FIELD value ON TABLE mixrows TYPE string"
+        if added:
+            fx.add_field("v6"); fx.readback("v6")
+        return fx
+
+    @staticmethod
+    def report_progress(fx, finished, failures=0, field="synthetic_revision"):
+        fx.table["migrations"]["verification"]=[{"field":field,"failures":failures,"finished":finished}]
+
+    def test_schema_and_values_checked_not_just_counts(self):
+        fx=self.schema_fixture(added=False)
+        fx.table["fields"]["value"]="DEFINE FIELD `value` ON mixrows TYPE string PERMISSIONS FULL"
         with self.assertRaisesRegex(ValueError,"definitions drift"):
             fx.readback("v6")
-        rows[0]["value"]=4
+        fx.stored[0]["value"]=4
         with self.assertRaisesRegex(ValueError,"row set drift"):
             fx.readback("v6")
+
+    def test_background_field_verification_is_progress_not_drift(self):
+        fx=self.schema_fixture()
+        for finished in (False,True):
+            self.report_progress(fx,finished)
+            for node in ("v5","v6"):
+                fx.readback(node)
+        self.assertEqual(fx.event.call_args.kwargs["field_verification"],"finished")
+
+    def test_real_drift_during_background_verification_is_caught_and_named(self):
+        def change(group,name,value):
+            def apply(table):
+                table[group][name]=value
+            return group+"."+name,apply
+        cases=[
+            change("fields","value","DEFINE FIELD `value` ON mixrows TYPE string PERMISSIONS FULL"),
+            change("fields","value","DEFINE FIELD `value` ON mixrows TYPE int PERMISSIONS NONE"),
+            change("fields","synthetic_revision","DEFINE FIELD synthetic_revision ON mixrows TYPE int PERMISSIONS FULL"),
+            change("fields","surprise","DEFINE FIELD surprise ON mixrows"),
+            change("indexes","surprise","DEFINE INDEX surprise ON mixrows FIELDS value"),
+            change("events","surprise","DEFINE EVENT surprise ON mixrows"),
+            change("lives","surprise","LIVE SELECT * FROM mixrows"),
+            change("tables","surprise","DEFINE TABLE surprise AS SELECT * FROM mixrows"),
+            change("migrations","generation",4),
+            change("migrations","guaranteed",["value"]),
+            change("migrations","migrations",[{"name":"surprise","generation":3}]),
+            change("migrations","progress",{"lap":1}),
+            change("migrations","undeclared",{"failures":0,"finished":True}),
+        ]
+        for name,apply in cases:
+            with self.subTest(name):
+                fx=self.schema_fixture(); self.report_progress(fx,True); apply(fx.table)
+                with self.assertRaisesRegex(ValueError,"definitions drift on v6"):
+                    fx.readback("v6")
+                drift=fx.report["schema_drift"]
+                self.assertEqual([d["definition"] for d in drift["differences"]],[name])
+                self.assertEqual(drift["peer"]["node"],"v5")
+                self.assertTrue(drift["peer"]["same_as_node"])
+                self.assertNotIn("DEFINE",json.dumps(drift))
+        fx=self.schema_fixture(); del fx.table["fields"]["value"]
+        with self.assertRaisesRegex(ValueError,"definitions drift"):
+            fx.readback("v5")
+
+    def test_drift_arriving_together_with_the_intended_field_is_caught(self):
+        # The old runner forgot its baseline here and accepted whatever came back.
+        fx=self.schema_fixture(added=False); fx.add_field("v6")
+        fx.table["indexes"]["surprise"]="DEFINE INDEX surprise ON mixrows FIELDS value"
+        with self.assertRaisesRegex(ValueError,"definitions drift"):
+            fx.readback("v6")
+
+    def test_first_read_is_pinned_too(self):
+        fx=self.schema_fixture(added=False); fx.schema=None
+        fx.table["indexes"]["surprise"]="DEFINE INDEX surprise ON mixrows FIELDS value"
+        with self.assertRaisesRegex(ValueError,"definitions drift"):
+            fx.readback("v5")
+
+    def test_progress_must_be_known_clean_and_forwards_only(self):
+        fx=self.schema_fixture(added=False); self.report_progress(fx,False)
+        with self.assertRaisesRegex(ValueError,"before any field"):
+            fx.readback("v5")
+        for values,why in ((dict(failures=1),"non-conforming"),(dict(failures=False),"non-conforming"),
+                           (dict(field="value"),"unexpected field")):
+            fx=self.schema_fixture(); self.report_progress(fx,True,**values)
+            with self.assertRaisesRegex(ValueError,why):
+                fx.readback("v6")
+        for later in (False,None):
+            fx=self.schema_fixture(); self.report_progress(fx,True); fx.readback("v6")
+            if later is None:
+                del fx.table["migrations"]["verification"]
+            else:
+                self.report_progress(fx,later)
+            with self.assertRaisesRegex(ValueError,"backwards"):
+                fx.readback("v6")
+
+    def test_versions_must_agree_at_the_same_moment_including_progress(self):
+        fx=self.schema_fixture(); self.report_progress(fx,False)
+        fx.replies["v5"]=json.loads(json.dumps(fx.table)); self.report_progress(fx,True)
+        with self.assertRaisesRegex(ValueError,"different schema at the same moment"):
+            fx.readback("v6")
+        self.assertEqual([d["definition"] for d in fx.report["schema_drift"]["differences_between_versions"]],
+                         ["migrations.verification"])
+
+    def test_unreadable_peer_is_reported_not_claimed_identical(self):
+        fx=self.schema_fixture(); fx.draining.add("v5"); fx.readback("v6")
+        self.assertEqual(fx.event.call_args.kwargs["other_version"],"draining")
+        fx.draining.clear(); fx.clean_stops.add(("v5",fx.procs["v5"].pid)); fx.readback("v6")
+        self.assertEqual(fx.event.call_args.kwargs["other_version"],"not-running")
+
+    def test_mixed_end_state_must_match_v5_alone(self):
+        fx=self.schema_fixture(); self.report_progress(fx,True)
+        fx.control=json.loads(json.dumps(fx.table["migrations"])); fx.finish_verification("v5")
+        fx.control["generation"]=9
+        with self.assertRaisesRegex(ValueError,"differently from v5 alone"):
+            fx.finish_verification("v5")
 
     def test_release_probe_export_reads_confirmed_hotback_before_coldback(self):
         fx = object.__new__(runner.Fixture)

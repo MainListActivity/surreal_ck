@@ -18,6 +18,7 @@ import tempfile
 import time
 import traceback
 
+import schema_state
 from assets import ROOT, FIELDS, Consumers, binaries, check, check_build_receipt, digest, json_unique
 
 HERE = Path(__file__).resolve().parent
@@ -139,6 +140,9 @@ class Fixture:
                         "Accept": "application/json"}
         self.contract = self.schema = self.cluster_id = None
         self.extra = False
+        self.verified_phase = 0
+        self.control = None
+        self.draining = set()
         self.active = None
 
     def event(self, tag, **values):
@@ -261,6 +265,7 @@ class Fixture:
 
     def start_db(self, node):
         self.same_cluster()
+        self.draining.discard(node)  # a new process starts out admitting
         self.start_child(node, [self.bins[node], "start", "--no-banner", "--log", "warn",
             "--bind", "127.0.0.1:"+str(self.ports[node]), "--allow-all",
             "tikv://127.0.0.1:"+str(self.ports["pd"])], {"SURREAL_USER":"root", "SURREAL_PASS":self.password})
@@ -298,22 +303,111 @@ class Fixture:
         self.sql(node, f"BEGIN; CREATE mixrows:{key} SET value={n}; COMMIT;")
         self.rows["mixrows:"+key] = n
 
+    def info(self, node, table="mixrows"):
+        return self.sql(node,f"INFO FOR TABLE {table};")
+
     def readback(self, node):
         got = self.sql(node,"SELECT id,value FROM mixrows ORDER BY id;")
-        schema = self.sql(node,"INFO FOR TABLE mixrows;")
-        self.verify_data(node,got,schema)
+        self.verify_data(node,got,self.info(node),self.peer_of(node))
 
-    def verify_data(self,node,got,schema):
+    def peer_of(self, node):
+        """The other version, or why it cannot be read at this moment."""
+        peer = {"v5":"v6","v6":"v5"}[node]
+        p = self.procs.get(peer)
+        if p is None or (peer,p.pid) in self.clean_stops:
+            return peer, "not-running"
+        return peer, "draining" if peer in self.draining else None
+
+    def record_drift(self, node, got, peer, blocked):
+        # Read the other version now, while the difference is still there. Names and digests only.
+        drift={"node":node,"differences":schema_state.differences(self.schema,got)}
+        if blocked:
+            drift["peer"]={"node":peer,"not_read":blocked}
+        else:
+            step=self.report["step"]
+            try:
+                other,_=schema_state.split(self.info(peer))
+                drift["peer"]={"node":peer,
+                    "differences_from_expected":schema_state.differences(self.schema,other),
+                    "same_as_node":schema_state.canonical(other)==schema_state.canonical(got)}
+            except Exception as exc:
+                drift["peer"]={"node":peer,"not_read":type(exc).__name__}
+            self.report["step"]=step
+        self.report["schema_drift"]=drift
+
+    def same_on_both(self, node, peer):
+        # Compare the complete replies, progress included. The background job may commit between
+        # two reads, so only a pair bracketed by two identical reads of `node` counts.
+        for _ in range(5):
+            before,other,after=self.info(node),self.info(peer),self.info(node)
+            if schema_state.canonical(before)!=schema_state.canonical(after):
+                continue
+            if schema_state.canonical(before)!=schema_state.canonical(other):
+                self.report["schema_drift"]={"node":node,"peer":peer,
+                    "differences_between_versions":schema_state.differences(before,other)}
+                raise ValueError(f"{node} and {peer} report different schema at the same moment")
+            return
+        raise ValueError("no stable moment to compare schema on both versions")
+
+    def verify_data(self,node,got,schema,peer=("", "not-read-here")):
         want = [{"id":k,"value":v} for k,v in sorted(self.rows.items())]
         check(got == want, f"ordered row set drift on {node}")
-        keys = {"value", "synthetic_revision"} if self.extra else {"value"}
-        check(type(schema) is dict and set(schema["fields"]) == keys, "unexpected schema fields")
+        definitions,progress = schema_state.split(schema)
         if self.schema is None:
-            self.schema = schema
-        check(schema == self.schema, f"schema definitions drift on {node}")
+            self.schema = schema_state.baseline(definitions,"mixrows")
+        if schema_state.canonical(definitions) != schema_state.canonical(self.schema):
+            self.record_drift(node,definitions,*peer)
+            raise ValueError(f"schema definitions drift on {node}")
+        self.verified_phase = schema_state.phase(progress,self.extra,self.verified_phase)
+        if peer[1] is None:
+            self.same_on_both(node,peer[0])
         self.event("readback/"+node, rows=len(got),
                    rows_sha256=digest(json.dumps(got,sort_keys=True).encode()),
-                   schema_sha256=digest(json.dumps(schema,sort_keys=True).encode()))
+                   schema_sha256=schema_state.sha(definitions), full_reply_sha256=schema_state.sha(schema),
+                   field_verification=schema_state.PHASES[self.verified_phase],
+                   other_version="identical" if peer[1] is None else peer[1])
+
+    def add_field(self, node):
+        self.sql(node,"DEFINE FIELD synthetic_revision ON TABLE mixrows TYPE option<int>;")
+        # Expect precisely this change. Do not adopt whatever the next read happens to return.
+        self.schema=schema_state.with_new_field(self.schema,"mixrows"); self.extra=True
+
+    def v5_only_control(self):
+        """Same DEFINE FIELD over an existing row, before any v6 process exists in this cluster."""
+        check("v6" not in self.procs,"control needs v5 alone")
+        self.sql("v5","DEFINE TABLE mixcontrol SCHEMAFULL; DEFINE FIELD value ON TABLE mixcontrol TYPE int; "
+                 "CREATE mixcontrol:seed SET value=1;")
+        first=self.info("v5","mixcontrol"); definitions,progress=schema_state.split(first)
+        want=schema_state.baseline(definitions,"mixcontrol")
+        check(schema_state.differences(want,definitions)==[],"unexpected v5 control baseline")
+        reached=schema_state.phase(progress,False,0)
+        self.sql("v5","DEFINE FIELD synthetic_revision ON TABLE mixcontrol TYPE option<int>;")
+        want=schema_state.with_new_field(want,"mixcontrol")
+        began=time.monotonic(); seen=[]; last=None
+        def finished():
+            nonlocal reached,last
+            last=self.info("v5","mixcontrol"); now,progress=schema_state.split(last)
+            check(schema_state.differences(want,now)==[],"v5 control definitions drift")
+            reached=schema_state.phase(progress,True,reached)
+            state=schema_state.PHASES[reached]
+            if not seen or seen[-1]["state"]!=state:
+                seen.append({"s":round(time.monotonic()-began,3),"state":state,
+                             "schema_sha256":schema_state.sha(now),"full_reply_sha256":schema_state.sha(last)})
+            return reached==2
+        future_ready(finished,60,"v5-only field verification")
+        self.control=last["migrations"]
+        self.event("control/v5-only-field-verification",transitions=seen,v6_started=False)
+
+    def finish_verification(self, node):
+        def finished():
+            definitions,progress=schema_state.split(self.info(node))
+            check(schema_state.differences(self.schema,definitions)==[],"schema definitions drift on "+node)
+            self.verified_phase=schema_state.phase(progress,self.extra,self.verified_phase)
+            return self.verified_phase==2
+        future_ready(finished,60,"mixed-version field verification")
+        check(schema_state.canonical(self.info(node)["migrations"])==schema_state.canonical(self.control),
+              "mixed versions ended field verification differently from v5 alone")
+        self.event("field-verification/same-end-state-as-v5-alone",node=node)
 
     def route(self,node):
         expect(self.request(node,"GET","/ready")[0],200,"route readiness")
@@ -322,6 +416,7 @@ class Fixture:
 
     def drain(self,node,on):
         check(self.obj(node, "POST" if on else "DELETE", DRAIN).get("draining") is on, "drain transition failed")
+        (self.draining.add if on else self.draining.discard)(node)
 
     def window(self,node,kind,seconds=8.1,timeout=40):
         start = time.monotonic(); first = prev = None; samples=[]
@@ -456,6 +551,7 @@ class Fixture:
         self.start_db("v5"); self.route("v5")
         self.sql("v5","DEFINE NAMESPACE mix; USE NS mix; DEFINE DATABASE data;",bootstrap=True)
         self.sql("v5","DEFINE TABLE mixrows SCHEMAFULL; DEFINE FIELD value ON TABLE mixrows TYPE int; DEFINE TABLE mixsignal;")
+        self.v5_only_control()
         self.put(self.active,"seed",1); self.readback(self.active)
         baseline = Live(self,"v5"); baseline.observe("before")
         self.start_db("v6")
@@ -475,8 +571,7 @@ class Fixture:
               "already-admitted v5 operation not visible through v6")
         self.window("v5","unknown")
         self.put(self.active,"during",4)
-        self.sql("v6","DEFINE FIELD synthetic_revision ON TABLE mixrows TYPE option<int>;")
-        self.extra=True; self.schema=None; self.readback("v6")
+        self.add_field("v6"); self.readback("v6")
         self.drain("v5",False); self.route("v5"); self.drain("v6",True)
         self.storage("v5"); self.readback("v5")
         hot=Live(self,"v5"); hot.observe("hot"); hot.close()
@@ -499,7 +594,10 @@ class Fixture:
         self.route("v5"); self.put(self.active,"coldback",7); self.readback("v5")
         self.export_confirmed("v5", "coldback")
         # The old v6 session remains admitted while the node is draining.
+        self.finish_verification("v5")
         snapshot=admitted.data(); self.verify_data("v6/retained-WS",snapshot["rows"],snapshot["schema"])
+        check(schema_state.canonical(snapshot["schema"])==schema_state.canonical(self.info("v5")),
+              "retained v6 session and v5 report different schema")
         admitted.close()
         self.window("v6","zero")
         self.stop("v6")
