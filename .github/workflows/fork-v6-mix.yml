@@ -62,8 +62,6 @@ jobs:
       REQUESTED_BUILD_RECEIPT_SHA256: ${{ inputs.v6_build_receipt_sha256 }}
       PD_BINARY: /tmp/pd-server
       TIKV_BINARY: /tmp/tikv-server
-      DRAIN_CONSUMER_DIR: ${{ github.workspace }}/.mix-checkers
-      MIX_REPORT_DIR: ${{ runner.temp }}/fork-mix-report
       # Consent is exclusively for retirement of the owned disposable v5 process.
       MIX_ALLOW_FIXTURE_V5_TERM: 'yes'
       PYTHONDONTWRITEBYTECODE: '1'
@@ -92,6 +90,9 @@ jobs:
           python-version: '3.10'
 
       - name: Preflight Linux pidfd support and release inputs
+        # Runner paths are available at step scope, not job-level env.
+        env:
+          MIX_REPORT_DIR: ${{ runner.temp }}/fork-mix-report
         run: |
           set -euo pipefail
           PYTHONPATH=server/test/fork-mix python3 -B - <<'PY'
@@ -178,6 +179,9 @@ jobs:
           /tmp/tikv-server --version | sed -n '1p'
 
       - name: Execute isolated v5-v6 acceptance
+        env:
+          DRAIN_CONSUMER_DIR: ${{ github.workspace }}/.mix-checkers
+          MIX_REPORT_DIR: ${{ runner.temp }}/fork-mix-report
         run: |
           set -euo pipefail
           # Supply the optional sidecar from the SAME approved GitHub release.
