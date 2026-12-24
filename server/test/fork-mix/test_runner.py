@@ -22,6 +22,23 @@ class Offline(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 assets.release_url(bad)
 
+    def test_pd_probe_uses_stdlib_http_client_not_its_own_function(self):
+        response = Mock(status=200)
+        response.read.return_value = b'{"stores":[]}'
+        conn = Mock()
+        conn.getresponse.return_value = response
+        with patch("http.client.HTTPConnection", return_value=conn) as connect:
+            self.assertEqual(runner.http(2379, "GET", "/pd/api/v1/stores", timeout=3),
+                             (200, b'{"stores":[]}'))
+        connect.assert_called_once_with("127.0.0.1", 2379, timeout=3)
+        conn.close.assert_called_once()
+
+    def test_startup_readiness_retries_refused_transport_then_succeeds(self):
+        checker = Mock(side_effect=[ConnectionRefusedError("synthetic"), True])
+        with patch("runner.time.sleep"):
+            runner.future_ready(checker, 10, "synthetic PD")
+        self.assertEqual(checker.call_count, 2)
+
     def test_inner_outer_and_commit_pins(self):
         env=dict(V6_URL="https://github.com/MainListActivity/surreal_ck/releases/download/v6/surreal-native-quota.linux-amd64.tgz",
                  V6_COMMIT="a"*40,V6_BINARY_SHA256="b"*64,V6_SHA256="c"*64)
@@ -292,6 +309,10 @@ class ExitAcceptance(unittest.TestCase):
         # artifacts, child creation, sockets or OS signal calls.
         self.fx.cases = case
         self.fx.cleanup_success = cleanup
+        # Do not send OS signals to the SyntheticChild PID values.
+        cleanup_fallback = Mock(return_value=[])
+        if not isinstance(self.fx.cleanup_failure, Mock):
+            self.fx.cleanup_failure = cleanup_fallback
         self.fx.report = self.report
         def bind_report(*args):
             self.fx.report = args[-1]
@@ -325,6 +346,104 @@ class ExitAcceptance(unittest.TestCase):
         self.assertEqual(summary["children_at_stop"]["v6"]["signal"], signal.SIGABRT)
         self.assertFalse(summary["children_at_stop"]["v6"]["term_requested"])
 
+
+    def cleanup_mock(self):
+        order=[]
+        by_pid={p.pid:p for p in self.fx.procs.values()}
+        by_pid.update({p.pid:p for p in self.fx.clients})
+        def term(fd, sig):
+            self.assertEqual(sig,signal.SIGTERM)
+            order.append(fd)
+            if not isinstance(by_pid[fd].wait,Mock):
+                by_pid[fd].returncode=0
+        with patch("runner.os.pidfd_open",side_effect=lambda pid:pid), \
+             patch("runner.select.select",return_value=([],[],[])), \
+             patch("runner.signal.pidfd_send_signal",side_effect=term), \
+             patch("runner.os.close"):
+            receipts=self.fx.cleanup_failure()
+        return order,receipts
+
+    def test_failure_before_fork_start_stops_tikv_then_pd(self):
+        self.fx.procs={"pd":self.fx.procs["pd"],"tikv":self.fx.procs["tikv"]}
+        order,receipts=self.cleanup_mock()
+        self.assertEqual(order,[2,1])
+        self.assertEqual([x["name"] for x in receipts],["tikv","pd"])
+        self.assertTrue(all(x["returncode"]==0 and x["term_requested"] for x in receipts))
+
+    def test_failure_cleanup_closes_owned_client_then_both_forks_before_storage(self):
+        self.fx.clients=[SyntheticChild(9)]
+        order,receipts=self.cleanup_mock()
+        self.assertEqual(order,[9,3,4,2,1])
+        self.assertEqual([x["name"] for x in receipts],
+                         ["ws-helper-1","v5","v6","tikv","pd"])
+        self.assertTrue(all(x["returncode"]==0 and x["term_requested"] for x in receipts))
+        self.assertFalse(self.fx.clean_stops)  # a failure cleanup cannot promote the run
+
+    def test_failure_cleanup_preserves_unexpected_exit_and_does_not_resignal_dead_child(self):
+        self.fx.procs["v6"].returncode=-6
+        order,receipts=self.cleanup_mock()
+        self.assertEqual(order,[3,2,1])
+        v6=next(x for x in receipts if x["name"]=="v6")
+        self.assertEqual((v6["returncode"],v6["signal"],v6["term_requested"]),(-6,6,False))
+
+    def test_failure_cleanup_keeps_storage_alive_if_fork_has_not_exited(self):
+        self.fx.procs["v6"].wait=Mock(side_effect=[subprocess.TimeoutExpired("synthetic",30),
+                                                  subprocess.TimeoutExpired("synthetic",45)])
+        order,receipts=self.cleanup_mock()
+        self.assertEqual(order,[3,4])
+        self.assertEqual(receipts[-1],{"blocked":["tikv","pd"],"waiting_for":["v6"]})
+        self.assertIsNone(self.fx.procs["tikv"].returncode)
+        self.assertIsNone(self.fx.procs["pd"].returncode)
+        self.assertFalse(any(x.get("kill_sent") for x in receipts))
+
+    def test_failure_cleanup_does_not_reset_previous_term_deadline(self):
+        p=self.fx.procs["v6"]
+        key=("v6",p.pid)
+        self.fx.term_requested.add(key)
+        self.fx.term_started[key]=0
+        p.wait=Mock(side_effect=[subprocess.TimeoutExpired("synthetic",0),
+                                 subprocess.TimeoutExpired("synthetic",0)])
+        with patch("runner.time.monotonic",return_value=50), \
+             patch("runner.os.pidfd_open") as openfd, patch("runner.signal.pidfd_send_signal") as send:
+            receipt=self.fx.term_and_wait("v6",p,failed_path=True)
+        openfd.assert_not_called();send.assert_not_called()
+        self.assertEqual([c.kwargs["timeout"] for c in p.wait.call_args_list],[0,0])
+        self.assertIsNone(receipt["returncode"])
+
+    def test_failure_summary_records_safe_origin_and_cleanup_without_hiding_first_error(self):
+        def fail_here():
+            self.fx.report["step"]="foundation/wait-for-pd-tikv"
+            raise AttributeError("SYNTHETIC_SECRET_NOT_FOR_REPORT")
+        def cleanup_after_failure():
+            for p in self.fx.procs.values():
+                p.returncode=0
+            return [{"name":"synthetic","returncode":0}]
+        self.fx.cleanup_failure=Mock(side_effect=cleanup_after_failure)
+        rc,report=self.run_final(fail_here,Mock())
+        self.assertEqual((rc,report["conclusion"],report["error"]),(1,"failed","AttributeError"))
+        self.assertEqual(report["error_context"]["function"],"fail_here")
+        self.assertEqual(report["error_context"]["step"],"foundation/wait-for-pd-tikv")
+        self.assertEqual(report["error_context"]["file"],"test_runner.py")
+        self.assertIsInstance(report["error_context"]["line"],int)
+        self.assertNotIn("SYNTHETIC_SECRET_NOT_FOR_REPORT",json.dumps(report))
+        self.assertIsNone(report["children_at_stop"]["pd"]["returncode"])
+        self.assertEqual(report["children_after_cleanup"]["pd"]["returncode"],0)
+        self.assertEqual(report["failure_cleanup"],[{"name":"synthetic","returncode":0}])
+
+    def test_primary_failure_survives_snapshot_and_cleanup_exceptions(self):
+        def primary():
+            self.fx.report["step"]="synthetic-primary"
+            raise AttributeError("SYNTHETIC_PRIMARY_SECRET")
+        self.fx.failure_children=Mock(side_effect=OSError("SYNTHETIC_SNAPSHOT_SECRET"))
+        self.fx.cleanup_failure=Mock(side_effect=PermissionError("SYNTHETIC_CLEANUP_SECRET"))
+        rc,report=self.run_final(primary,Mock())
+        self.fx.cleanup_failure.assert_called_once_with()
+        self.assertEqual((rc,report["conclusion"],report["error"]),(1,"failed","AttributeError"))
+        self.assertEqual(report["error_context"]["step"],"synthetic-primary")
+        self.assertEqual(report["snapshot_error"]["type"],"OSError")
+        self.assertEqual(report["cleanup_error"]["type"],"PermissionError")
+        self.assertEqual(report["after_cleanup_snapshot_error"]["type"],"OSError")
+        self.assertNotIn("SECRET",json.dumps(report))
 
     def prepare_receipts(self):
         # The completed generations, including the first v5 deliberately stopped

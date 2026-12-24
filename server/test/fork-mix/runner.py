@@ -3,7 +3,7 @@ import base64
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import datetime
-import http.client
+import http.client as http_client
 import json
 import os
 from pathlib import Path
@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 
 from assets import ROOT, FIELDS, Consumers, binaries, check, check_build_receipt, digest, json_unique
 
@@ -31,7 +32,7 @@ def utc():
 
 
 def http(port, method, path, headers=None, body=None, timeout=15):
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    conn = http_client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
         conn.request(method, path, body=body, headers=headers or {})
         res = conn.getresponse()
@@ -52,7 +53,7 @@ def future_ready(checker, timeout, label):
         try:
             if checker():
                 return
-        except (ConnectionError, TimeoutError, http.client.RemoteDisconnected):
+        except (ConnectionError, TimeoutError, http_client.RemoteDisconnected):
             pass
         time.sleep(.35)
     raise ValueError("deadline waiting for " + label)
@@ -64,6 +65,7 @@ class Live:
         self.process = subprocess.Popen(["node", str(HERE / "live.mjs"), str(fx.ports[node])],
             env={**fx.env(), "MIX_FIXTURE_PASSWORD": fx.password}, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+        fx.clients.append(self.process)
         self.line({"ready": True})
 
     def take(self):
@@ -96,9 +98,12 @@ class Live:
 
 
 def log_tail(path):
-    with path.open("rb") as f:
-        f.seek(max(0, f.seek(0, 2) - 32768))
-        text = f.read().decode("utf8", "replace")
+    try:
+        with path.open("rb") as f:
+            f.seek(max(0, f.seek(0, 2) - 32768))
+            text = f.read().decode("utf8", "replace")
+    except (OSError, AttributeError):
+        return {"panic_seen_in_tail": None, "tail_signatures": [], "log_unavailable": True}
     panic = bool(re.search(r"panicked at|fatal runtime error|SIGABRT|core dumped", text, re.I))
     # Do not upload raw arguments, headers, SQL, row contents or environment.
     signatures = [m.group(0)[:240] for m in re.finditer(
@@ -124,8 +129,10 @@ class Fixture:
         self.consumer, self.report = consumer, report
         self.ports = reserved_ports(("pd", "peer", "tikv", "metrics", "v5", "v6"))
         self.procs, self.logs, self.rows = {}, {}, {}
+        self.clients = []
         self.started = []
         self.term_requested = set()
+        self.term_started = {}
         self.clean_stops = set()
         self.password = secrets.token_urlsafe(28)
         self.headers = {"Authorization": "Basic " + base64.b64encode(("root:" + self.password).encode()).decode(),
@@ -135,6 +142,7 @@ class Fixture:
         self.active = None
 
     def event(self, tag, **values):
+        self.report["step"] = tag
         self.report["events"].append(dict(utc=utc(), step=tag, **values))
         print(utc(), tag, flush=True)
 
@@ -206,6 +214,7 @@ class Fixture:
         self.start_child("tikv", [self.bins["TIKV_BINARY"], "--config=tikv.toml", "--data-dir=tikv",
             "--pd-endpoints="+addr("pd"), "--addr="+addr("tikv"), "--advertise-addr="+addr("tikv"),
             "--status-addr="+addr("metrics")])
+        self.report["step"] = "foundation/wait-for-pd-tikv"
         def ready():
             self.alive("pd"); self.alive("tikv")
             s, raw = http(p["pd"], "GET", "/pd/api/v1/stores", timeout=3)
@@ -219,6 +228,7 @@ class Fixture:
             return regions and all(r.get("leader", {}).get("id") for r in regions)
         future_ready(ready, 150, "single PD/TiKV store and region leader")
         self.same_cluster()
+        self.event("foundation/ready", cluster_id=str(self.cluster_id))
 
     def same_cluster(self):
         self.check_running()
@@ -233,6 +243,7 @@ class Fixture:
         self.cluster_id = new
 
     def request(self, node, method, path, body=None, extra=None, timeout=15):
+        self.report["step"] = "request/" + node + "/" + method + path
         self.check_running()
         self.alive(node)
         try:
@@ -349,38 +360,96 @@ class Fixture:
             return False
         raise ValueError("no complete continuous observation: "+node+"/"+kind)
 
+    def term_and_wait(self, name, p, *, failed_path=False):
+        key=(name,p.pid)
+        label="failure-cleanup/" if failed_path else ""
+        began=time.monotonic()
+        started=self.term_started.get(key,began)
+        rc=p.poll()
+        late=time.monotonic()-started>=30
+        if rc is None:
+            if key not in self.term_requested:
+                # Bind the signal only to the owned child. A vanished process
+                # is not an accepted or clean stop; never fall back to raw PID.
+                fd=os.pidfd_open(p.pid)
+                try:
+                    check(p.poll() is None and not select.select([fd],[],[],0)[0],
+                          name + " exited before TERM")
+                    signal.pidfd_send_signal(fd,signal.SIGTERM)
+                    self.term_requested.add(key)
+                    self.term_started[key]=started
+                    self.event(label+"TERM/"+name,pid=p.pid)
+                finally:
+                    os.close(fd)
+            # Never send KILL to make a failing acceptance look successful.
+            try:
+                rc=p.wait(timeout=max(0,30-(time.monotonic()-started)))
+            except subprocess.TimeoutExpired:
+                late=True
+                try:
+                    rc=p.wait(timeout=max(0,45-(time.monotonic()-started)))
+                except subprocess.TimeoutExpired:
+                    rc=None
+        else:
+            check(failed_path, name + " exited before TERM")
+        late=late or time.monotonic()-started>30
+        tail=log_tail(self.logs.get(name))
+        receipt=dict(pid=p.pid, returncode=rc, signal=(-rc if rc is not None and rc<0 else None),
+                     elapsed_s=round(time.monotonic()-started,3), kill_sent=False,
+                     term_requested=key in self.term_requested, late=late, **tail)
+        self.event(label+"exit/"+name,**receipt)
+        return receipt
+
     def stop(self,name):
         self.check_running()
         p=self.procs[name]; self.alive(name)
-        key=(name,p.pid)
-        # Popen.send_signal may silently skip signalling an already-exited
-        # child. On Linux, bind TERM to its process handle; reject a readable
-        # (exited) handle and do not swallow ProcessLookupError.
-        fd=os.pidfd_open(p.pid)
-        try:
-            self.alive(name)
-            check(not select.select([fd],[],[],0)[0], name + " exited before TERM")
-            start=time.monotonic()
-            signal.pidfd_send_signal(fd,signal.SIGTERM)
-            self.term_requested.add(key)
-            self.event("TERM/"+name,pid=p.pid)
-        finally:
-            os.close(fd)
-        try:
-            rc=p.wait(timeout=30)
-            late=False
-        except subprocess.TimeoutExpired:
-            late=True
-            try:
-                rc=p.wait(timeout=max(.01,45-(time.monotonic()-start)))
-            except subprocess.TimeoutExpired:
-                rc=None
-        tail=log_tail(self.logs[name])
-        self.event("exit/"+name,pid=p.pid,returncode=rc,signal=(-rc if rc is not None and rc<0 else None),
-                   elapsed_s=round(time.monotonic()-start,3),kill_sent=False,**tail)
-        check(not late and rc==0 and not tail["panic_seen_in_tail"], "unclean or late exit: "+name)
-        self.clean_stops.add(key)
+        receipt=self.term_and_wait(name,p)
+        check(not receipt["late"] and receipt["returncode"]==0
+              and receipt["term_requested"] and receipt["panic_seen_in_tail"] is False,
+              "unclean or late exit: "+name)
+        self.clean_stops.add((name,p.pid))
         self.check_running()
+
+    def cleanup_failure(self):
+        # Preserve the primary failure, even if an additional cleanup fails.
+        # On a disposable fixture, close our helper clients, then finish both
+        # database children, and only then remove their storage backend.
+        receipts=[]
+        def clean(name,p):
+            try:
+                receipt=self.term_and_wait(name,p,failed_path=True)
+            except Exception as exc:
+                rc=p.poll()
+                receipt=dict(pid=p.pid,returncode=rc,
+                             signal=(-rc if rc is not None and rc<0 else None),
+                             term_requested=(name,p.pid) in self.term_requested,
+                             cleanup_error=type(exc).__name__,kill_sent=False,
+                             **log_tail(self.logs.get(name)))
+                self.event("failure-cleanup/error/"+name,**receipt)
+            receipts.append(dict(name=name,**receipt))
+
+        for i,p in enumerate(self.clients):
+            clean("ws-helper-"+str(i+1),p)
+        for name in ("v5","v6"):
+            if name in self.procs:
+                clean(name,self.procs[name])
+        def running(names):
+            return [name for name in names if name in self.procs and self.procs[name].poll() is None]
+        # A stuck fork still needs TiKV/PD to finish its shutdown. If TERM
+        # times out or is refused, explicitly record the barrier and preserve
+        # the storage processes rather than tearing them out from under it.
+        blocking=running(("v5","v6"))
+        if blocking:
+            receipts.append({"blocked":["tikv","pd"],"waiting_for":blocking})
+            return receipts
+        if "tikv" in self.procs:
+            clean("tikv",self.procs["tikv"])
+        if running(("tikv",)):
+            receipts.append({"blocked":["pd"],"waiting_for":["tikv"]})
+            return receipts
+        if "pd" in self.procs:
+            clean("pd",self.procs["pd"])
+        return receipts
 
     def cases(self):
         self.foundation()
@@ -552,6 +621,14 @@ class Fixture:
             self.stop(name)
 
 
+def error_location(exc, step):
+    # File basename, function and line number only. No source lines, locals,
+    # command arguments, data or full filesystem paths.
+    frame=traceback.extract_tb(exc.__traceback__)[-1]
+    return {"step":step, "file":Path(frame.filename).name,
+            "function":frame.name, "line":frame.lineno, "type":type(exc).__name__}
+
+
 def main():
     # An explicit runner-only boundary: no alternate DB endpoint, no production credentials.
     check(os.environ.get("GITHUB_ACTIONS")=="true" and
@@ -560,7 +637,7 @@ def main():
     output=Path(os.environ["MIX_REPORT_DIR"]).resolve()
     output.mkdir(mode=0o700,parents=True,exist_ok=False)
     state=Path(tempfile.mkdtemp(prefix="fork-mix-",dir=os.environ["RUNNER_TEMP"]))
-    report={"start_utc":utc(),"events":[],"not_verified":[],"conclusion":"failed"}
+    report={"start_utc":utc(),"events":[],"not_verified":[],"conclusion":"failed","step":"preflight"}
     fixture=None; rc=1
     try:
         check(os.environ.get("MIX_ALLOW_FIXTURE_V5_TERM")=="yes","explicit isolated v5 termination approval required")
@@ -568,6 +645,7 @@ def main():
               "Linux runner needs pidfd support for reliable TERM receipts")
         consumer=Consumers(os.environ["DRAIN_CONSUMER_DIR"])
         report["offline_checker_cases"]=consumer.matrix()
+        report["step"]="artifact-verification"
         paths,pins=binaries(state)
         report["pins"]={n:{k:pins[n][k] for k in ("commit","version","amd64_archive_sha256","amd64_binary_sha256")} for n in ("v5","v6")}
         if "V6_BUILD_RECEIPT" in os.environ or "V6_BUILD_RECEIPT_SHA256" in os.environ:
@@ -575,22 +653,39 @@ def main():
                 os.environ["V6_BUILD_RECEIPT_SHA256"],pins["v6"])
         else:
             report["not_verified"].append("v6 independent build-feature attestation absent; binary digests are pinned")
+        report["step"]="create-fixture"
         fixture=Fixture(state,paths,pins,consumer,report)
         fixture.cases()
         fixture.check_running()
+        report["step"]="cleanup-success"
         fixture.cleanup_success()
+        report["step"]="classify"
         fixture.assert_clean_shutdown()
         report["conclusion"]="partial" if report["not_verified"] else "passed"
         rc=2 if report["not_verified"] else 0
-    except Exception as exc:
-        # Preserve only sanitized diagnostics in the upload; don't forward signed URLs or SQL.
-        safe = str(exc) if type(exc) is ValueError else type(exc).__name__
-        report["error"]=safe[:450].split("?")[0]
-        print("FAIL:",report["error"],file=sys.stderr)
+    except (Exception, KeyboardInterrupt) as exc:
+        # Snapshot the original site BEFORE cleanup can produce another error.
+        # Do not forward arbitrary exception strings from HTTP or third-party code.
+        location=error_location(exc,report["step"])
+        report["error_context"]=location
+        report["error"]=str(exc)[:450].split("?")[0] if (
+            type(exc) is ValueError and location["file"] in ("runner.py","assets.py")
+        ) else type(exc).__name__
+        print("FAIL:",report["error"],location,file=sys.stderr)
         if fixture:
-            report["children_at_stop"]=fixture.failure_children()
-        # Do not send TERM/KILL or tear down TiKV under an unconfirmed node on a failed path.
-        # GitHub discards this dedicated runner after uploading the evidence summary.
+            try:
+                report["children_at_stop"]=fixture.failure_children()
+            except Exception as snapshot_error:
+                report["snapshot_error"]=error_location(snapshot_error,report["step"])
+            try:
+                report["failure_cleanup"]=fixture.cleanup_failure()
+            except Exception as cleanup_error:
+                report["cleanup_error"]=error_location(cleanup_error,report["step"])
+            finally:
+                try:
+                    report["children_after_cleanup"]=fixture.failure_children()
+                except Exception as snapshot_error:
+                    report["after_cleanup_snapshot_error"]=error_location(snapshot_error,report["step"])
     finally:
         report["finished_utc"]=utc()
         (output/"summary.json").write_text(json.dumps(report,ensure_ascii=False,indent=2)+"\n")
