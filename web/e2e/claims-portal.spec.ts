@@ -337,6 +337,51 @@ base("旧同址脚本仍在途时重试，网络恢复后仅当前尝试显示�
   } finally { release(); }
 });
 
+base("未核验时两次超时可刷新并重新加载组件，提醒重新输入身份且始终不能提交", async ({ page, request, baseURL }) => {
+  const local = new URL(baseURL!).origin;
+  const portal = await (await request.post(fixturePath + "/reset")).json() as Portal;
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let attempts = 0;
+  let refreshRequested = false;
+  let writes = 0;
+  page.on("request", entry => {
+    if (new URL(entry.url()).pathname.startsWith(portal.apiPath) && entry.method() !== "GET") writes++;
+  });
+  await page.route("**/*", route => new URL(route.request().url()).origin === local ? route.continue() : route.abort("blockedbyclient"));
+  await page.route(widgetScript, async route => {
+    attempts++;
+    if (!refreshRequested) await held;
+    await route.fulfill({ contentType: "application/javascript", headers: { "cache-control": "no-store" }, body: loadOnlyWidget() }).catch(() => {});
+  });
+  await page.clock.install();
+  try {
+    await page.goto(portal.portalPath + "?lang=zh", { waitUntil: "commit" });
+    await expect.poll(() => attempts).toBe(1);
+    await page.getByLabel("姓名 / 名称").fill(portal.name);
+    await page.getByLabel("唯一识别码").fill(portal.identityCode);
+    await page.clock.fastForward(15_001);
+    await expect(page.getByRole("alert")).toContainText("安全验证加载超时");
+    await page.getByRole("button", { name: "重试", exact: true }).click();
+    await expect(page.getByRole("status").filter({ hasText: "正在加载安全验证" })).toBeVisible();
+    await page.clock.fastForward(15_001);
+    await expect(page.getByRole("alert")).toContainText("安全验证加载超时");
+    await expect(page.getByText(/刷新后需重新输入姓名和唯一识别码/u)).toBeVisible();
+    expect(attempts).toBe(1);
+    refreshRequested = true;
+    page.on("dialog", dialog => void dialog.accept());
+    const fresh = page.waitForRequest(entry => entry.url() === widgetScript);
+    await page.getByRole("button", { name: "刷新页面", exact: true }).click();
+    await fresh;
+    await expect.poll(() => attempts).toBe(2);
+    await expect(page.getByText("load-only widget")).toHaveCount(1);
+    await expect(page.getByLabel("姓名 / 名称")).toHaveValue("");
+    await expect(page.getByLabel("唯一识别码")).toHaveValue("");
+    await expect(openButton(page, "zh")).toBeDisabled();
+    expect(writes).toBe(0);
+  } finally { release(); }
+});
+
 test("静态首屏早于慢分包与链接核验，接管保留两项输入、光标和中文输入法", async ({ page, portal }) => {
   let release!: () => void;
   const loader = new Promise<void>(resolve => { release = resolve; });
@@ -797,6 +842,75 @@ test("草稿刷新恢复、不存敏感字段、换链接不串，且提交/主�
   await expect(page.getByLabel("债权名称（合同或事由）")).toHaveValue("刷新待恢复货款");
   await expect(page.getByLabel(/本金（元，纯利息/u)).toHaveValue("888.5");
   await expect(page.getByLabel("申报说明（选填）")).toHaveValue("刷新前未保存说明");
+
+  // The already-open fixture session is used only for reading the saved draft.
+  // The replacement widgets never supply a verification credential.
+  let releaseHung!: () => void;
+  const hung = new Promise<void>(resolve => { releaseHung = resolve; });
+  let refreshRequested = false;
+  let loads = 0;
+  const heldRoute = async (route: import("@playwright/test").Route) => {
+    loads++;
+    if (!refreshRequested) await hung;
+    await route.fulfill({ contentType: "application/javascript", headers: { "cache-control": "no-store" }, body: loadOnlyWidget() }).catch(() => {});
+  };
+  await page.route(widgetScript, heldRoute);
+  await page.clock.install();
+  try {
+    await page.reload({ waitUntil: "commit" });
+    await expect.poll(() => loads).toBe(1);
+    await expect(page.getByLabel("申报说明（选填）")).toHaveValue("刷新前未保存说明");
+    await expect(page.getByRole("status").filter({ hasText: "正在加载安全验证" })).toBeVisible();
+    await page.clock.fastForward(15_001);
+    await expect(page.getByRole("alert").filter({ hasText: "安全验证加载超时" })).toBeVisible();
+    await page.getByRole("button", { name: "重试", exact: true }).click();
+    await expect(page.getByRole("status").filter({ hasText: "正在加载安全验证" })).toBeVisible();
+    await page.clock.fastForward(15_001);
+    await expect(page.getByRole("alert").filter({ hasText: "安全验证加载超时" })).toBeVisible();
+    await expect(page.getByText(/未提交的异议、收款账户及未上传的文件需重新填写或选择/u)).toBeVisible();
+    expect(loads).toBe(1);
+
+    // Denying the existing draft-store write must keep the current page if the
+    // customer declines the explicit warning. No additional fields are stored.
+    await page.evaluate(() => {
+      const original = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (key.startsWith("ckdraft.v1.")) throw new DOMException("Test storage unavailable", "QuotaExceededError");
+        original.call(this, key, value);
+      };
+      window.addEventListener("test-restore-draft-storage", () => { Storage.prototype.setItem = original; }, { once: true });
+    });
+    await page.getByLabel("申报说明（选填）").fill("刷新前最后一次修改");
+    const denied = page.waitForEvent("dialog");
+    const refreshButton = page.getByRole("button", { name: "刷新页面", exact: true });
+    const failedClick = refreshButton.click();
+    const warning = await denied;
+    expect(warning.message()).toContain("无法确认草稿已保存");
+    await warning.dismiss();
+    await failedClick;
+    await expect(page.getByLabel("申报说明（选填）")).toHaveValue("刷新前最后一次修改");
+    expect(loads).toBe(1);
+    await page.evaluate(() => window.dispatchEvent(new Event("test-restore-draft-storage")));
+    refreshRequested = true;
+    const accept = (dialog: import("@playwright/test").Dialog) => void dialog.accept();
+    page.on("dialog", accept);
+    const fresh = page.waitForRequest(entry => entry.url() === widgetScript);
+    await refreshButton.click();
+    await fresh;
+    await expect.poll(() => loads).toBe(2);
+    await expect(page.getByText("load-only widget")).toHaveCount(1);
+    await expect(page.getByLabel("债权名称（合同或事由）")).toHaveValue("刷新待恢复货款");
+    await expect(page.getByLabel(/本金（元，纯利息/u)).toHaveValue("888.5");
+    await expect(page.getByLabel("申报说明（选填）")).toHaveValue("刷新前最后一次修改");
+    await expect(page.getByRole("button", { name: "正式提交申报" })).toBeDisabled();
+    page.off("dialog", accept);
+  } finally {
+    releaseHung();
+    await page.unroute(widgetScript, heldRoute);
+  }
+  // Restore the fixture on navigation for the original independent assertions.
+  await page.reload();
+  await expect(page.getByRole("button", { name: `Turnstile fixture / ${PUBLIC_ACTION.claimsWrite}`, exact: true })).toBeVisible();
 
   // 主动退出后立即清除草稿与会话
   await page.getByRole("button", { name: "退出申报" }).click();

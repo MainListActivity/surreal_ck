@@ -13,6 +13,9 @@
     language,
     siteKey,
     onRetryUnavailable,
+    onRefreshPage,
+    refreshNotice,
+    refreshBlocked = false,
     token = $bindable(""),
     reset = $bindable<() => void>(() => {}),
   }: {
@@ -22,6 +25,9 @@
     /** undefined: hosted-default; null: explicitly unavailable. */
     siteKey?: string | null;
     onRetryUnavailable?: () => Promise<void>;
+    onRefreshPage?: () => Promise<void>;
+    refreshNotice?: string;
+    refreshBlocked?: boolean;
     token?: string;
     reset?: () => void;
   } = $props();
@@ -33,6 +39,7 @@
   let phase = $state<TurnstileState>("loading");
   let failureCount = $state(0);
   let retryingConfiguration = $state(false);
+  let refreshing = $state(false);
   let handle: TurnstileHandle | undefined;
   const failure = $derived(phase === "loading" || phase === "ready" || phase === "verified" ? null : phase);
   const waiting = $derived(retryingConfiguration || (!!sitekey && phase === "loading"));
@@ -48,7 +55,16 @@
     if (sitekey) { handle?.retry(); return; }
     if (!onRetryUnavailable) return;
     retryingConfiguration = true;
-    try { await onRetryUnavailable(); } finally { retryingConfiguration = false; }
+    try {
+      await onRetryUnavailable();
+      if (!sitekey) failureCount++;
+    } finally { retryingConfiguration = false; }
+  }
+
+  async function refreshPage() {
+    if (refreshBlocked || refreshing || !onRefreshPage) return;
+    refreshing = true;
+    try { await onRefreshPage(); } finally { refreshing = false; }
   }
 
   $effect(() => {
@@ -81,6 +97,11 @@
     {/if}
     {#if unconfigured || failure === "configurationError" || failureCount >= 2}
       <p class="help">{turnstileCopy.help}</p>
+    {/if}
+    {#if failureCount >= 2 && onRefreshPage && phase !== "verified"}
+      <p class="help">{turnstileCopy.refreshAdvice} {refreshNotice}</p>
+      {#if refreshBlocked}<p role="status">{turnstileCopy.refreshBusy}</p>{/if}
+      <button type="button" class="secondary" aria-disabled={refreshBlocked || refreshing} onclick={() => void refreshPage()}>{turnstileCopy.refreshPage}</button>
     {/if}
   </div>
 {/if}

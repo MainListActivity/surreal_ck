@@ -99,6 +99,17 @@ describe("外部债权人门户填报", () => {
     expect(source).toContain('widget.remove(); if (handle === widget) handle = undefined; reset = () => {}; token = "";');
   });
 
+  test("安全验证整页刷新只用原有申报草稿，保存失败需明确确认，忙碌时不刷新", () => {
+    expect(turnstile).toContain('failureCount >= 2 && onRefreshPage && phase !== "verified"');
+    expect(turnstile).toContain('aria-disabled={refreshBlocked || refreshing}');
+    expect(screen).toContain('if (refreshBusy) return;');
+    expect(screen).toContain('JSON.stringify(loadClaimsPortalDraft(ns)) === JSON.stringify(payload)');
+    expect(screen).toContain('window.confirm(refreshCopy.refreshDraftFailed) && !refreshBusy');
+    expect(screen).toContain('requestRefresh();');
+    expect(screen.match(/onRefreshPage=\{refreshVerificationPage\}/g)).toHaveLength(2);
+    expect(screen.match(/refreshBlocked=\{refreshBusy\}/g)).toHaveLength(2);
+  });
+
   test("组件可被 Svelte 编译", () => {
     for (const [name, source] of [["ClaimsPortalScreen.svelte", screen], ["PublicTurnstile.svelte", turnstile]] as const) {
       expect(() => compile(source, { filename: name, generate: "client" })).not.toThrow();

@@ -11,5 +11,11 @@ export const publicTurnstileEn = {
   configurationError: "Security verification is not configured correctly. Contact the administrator who sent the link.",
   expired: "Security verification expired. Try again.",
   verificationFailed: "Security verification failed. Try again.",
+  refreshPage: "Refresh page",
+  refreshAdvice: "After changing networks, use Refresh page to reload security verification.",
+  refreshOpenNotice: "You will need to enter your name and unique ID again after refreshing.",
+  refreshDraftNotice: "We check that this tab’s draft is saved before refreshing. If identity verification is required again, re-enter your name and ID. Re-enter unsubmitted objections and payment account details, and select any files not yet uploaded again.",
+  refreshDraftFailed: "The draft could not be confirmed as saved, possibly because browser storage is unavailable. Refreshing may lose unsaved content. Refresh anyway? Cancel to keep this page.",
+  refreshBusy: "Wait for any current saving or uploading to finish before refreshing.",
   help: "If this keeps happening, try another permitted network or browser, or contact the administrator who sent the link.",
 } satisfies PublicTurnstileMessages;
