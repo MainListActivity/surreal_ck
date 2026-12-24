@@ -57,6 +57,10 @@ export class MeetingEvidenceArchive {
     return this.ledger.events(scoped(workspace, meeting));
   }
 
+  pendingArtifact(workspace: string, meeting: string, path: string) {
+    return this.ledger.pendingArtifact(scoped(workspace, meeting), path);
+  }
+
   finalization(finalize: (job: EvidenceJob) => Promise<void>, abandonReason?: EvidenceJobAbandonCheck) {
     return new EvidenceJobs(this.vault, finalize, abandonReason);
   }

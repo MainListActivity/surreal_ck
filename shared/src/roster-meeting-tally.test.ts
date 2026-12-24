@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { archivableTallyNotices, buildRosterMeetingTally, frozenVoterStanding, readTallyNotice, type FrozenVotingBasis, type TallyNotice, type TallyPoll } from "./roster-meeting-tally";
-import { buildRosterMeetingVoting } from "./roster-meeting-voting";
+import { archivableTallyNotices, buildArchivedMeetingTally, buildRosterMeetingTally, captureArchivedTally, readArchivedEvaluation, type ArchivedTallyBasis, frozenVoterStanding, readTallyNotice, type FrozenVotingBasis, type TallyNotice, type TallyPoll } from "./roster-meeting-tally";
+import { buildRosterMeetingVoting, type RosterVotingSource } from "./roster-meeting-voting";
+import { buildResolutionAnnouncementDraft } from "./roster-polls";
 
 const poll = (id: string, ballots: Array<[string, string, number]>, extra: Partial<TallyPoll> = {}): TallyPoll => ({
   id, title: id, weighted: true, joinedSubjects: ballots.map(([subject]) => subject),
@@ -79,5 +80,38 @@ describe("会议计票口径", () => {
     expect(frozenVoterStanding(frozen, "b")).toBeUndefined();
     expect(readTallyNotice({ passed: true })).toBeUndefined();
     expect(readTallyNotice({ tallyNotice: { kind: "other", differences: [] } })).toBeUndefined();
+  });
+
+  test("首次归档的依据往返保存后重算，结果与原计票一致，不受之后的数据和设置影响", () => {
+    const reorganized: RosterVotingSource = { hasWeightField: true, employeeTotalAmount: 300, rows: [
+      { id: "a", name: "甲", voting_weight: 10, reorg_group_summary: "普通债权 400000；劳动债权 200" },
+      { id: "b", name: "乙", voting_weight: 0.0001, reorg_group_summary: { ordinary: 100000 } },
+      { id: "c", name: null, employee_only: true },
+    ] };
+    const claimed: RosterVotingSource = { hasWeightField: true, rows: [{ id: "a", name: "甲", voting_weight: 1, identity_code: " x1 " }, { id: "b", name: "乙", voting_weight: 20 }],
+      claimSubmissions: [{ id: "s", roster_id: "elsewhere", identity_code: "X1", claim_items: [{ nature: "ordinary", principal: 70 }] }],
+      claimDecisions: [{ submission_id: "s", version: 1, confirmed_principal: 50.5 }] } as unknown as RosterVotingSource;
+    for (const [source, threshold] of [[reorganized, "reorganization_grouped"], [claimed, "special"]] as const) {
+      const polls = [poll("p", [["a", "yes", 10], ["b", "no", 20]], { joinedSubjects: ["b", "guest", "a"] }), poll("q", [], { joinedSubjects: ["guest"] })];
+      const settings = { approveKeys: { p: "no" }, totalAttendees: 5 };
+      const live = buildRosterMeetingTally(source, [basis(["q"], { a: 3 })], polls, threshold, settings);
+      const saved = JSON.parse(JSON.stringify(captureArchivedTally({ source, polls, frozenCount: 1, threshold, settings, cutoff: 1 }))) as ArchivedTallyBasis;
+      // 之后的入会流水不改变出席名单。
+      const later = polls.map((entry) => ({ ...entry, joinedSubjects: ["a", "b", "late"] }));
+      const again = buildArchivedMeetingTally(saved, [basis(["q"], { a: 3 })], later);
+      expect(again.evaluations).toEqual(live.evaluations);
+      expect(again.notices).toEqual(live.notices);
+      expect(JSON.stringify(saved)).not.toContain("x1");
+    }
+  });
+
+  test("旧归档只取可识别的判定结果；决议公告草稿逐项带上计票说明", () => {
+    const evaluation = buildRosterMeetingVoting({ rows: rows({ a: 1 }), hasWeightField: true }, [poll("p", [["a", "yes", 1]])], "special").evaluations.get("p")!;
+    expect(readArchivedEvaluation(JSON.parse(JSON.stringify(evaluation)))).toMatchObject({ approveKey: "yes", threshold: "special" });
+    for (const broken of [null, "通过", {}, { threshold: "special", approveKey: "yes", results: [] }]) expect(readArchivedEvaluation(broken)).toBeUndefined();
+    const draft = (tallyNotice?: string) => buildResolutionAnnouncementDraft({ meetingTitle: "会议", scheduledAt: "2026-12-01T00:00:00Z",
+      totalAttendees: 1, totalUnsecuredWeight: 1, polls: [{ ...evaluation, tallyNotice }] }).body_markdown;
+    expect(draft("计票按到期前快照")).toContain("- **计票说明**：计票按到期前快照");
+    expect(draft()).not.toContain("计票说明");
   });
 });

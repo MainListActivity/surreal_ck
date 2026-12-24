@@ -154,6 +154,16 @@ export class MeetingEvidenceLedger {
     return root;
   }
 
+  /**
+   * 封存中断后重试必须写入相同内容。返回上次已写入的产物；
+   * 清单已生成但不含该产物时返回 null，本次不得加入；尚未写入时返回 undefined。
+   */
+  async pendingArtifact(scope: EvidenceScope, path: string): Promise<Buffer | null | undefined> {
+    const manifest = await this.vault.read(scope, manifestObject);
+    if (manifest && !(JSON.parse(manifest.toString("utf8")) as EvidenceManifest).files.some((item) => item.path === path)) return null;
+    return await this.vault.read(scope, fileKey(path)) ?? undefined;
+  }
+
   async verifiedManifest(scope: EvidenceScope, projectedRoot: string | undefined): Promise<EvidenceManifest> {
     const root = await this.vault.read(scope, rootObject);
     if (root === null || projectedRoot === undefined || !hashPattern.test(projectedRoot) || root.toString("hex") !== projectedRoot) {

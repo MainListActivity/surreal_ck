@@ -501,7 +501,7 @@
         <button disabled={busy} onclick={() => void run(async () => {
           if (!window.confirm(copy.confirmEnd)) return;
           try { if (!isWorkspaceConnectionWriteLocked(getSurreal())) await recordsRef?.persistVotingSettings(); }
-          catch { /* 闭会后由归档流程重试计票设置写入。 */ }
+          catch { if (!window.confirm(copy.confirmEndUnsavedSettings)) return; }
           const result = await api.end(current.id);
           if (disposed || meetingId !== current.id) return;
           if (result === "processing") {
