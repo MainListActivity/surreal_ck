@@ -85,7 +85,7 @@ describe.skipIf(!local)("W5 production driver on a disposable real fork", () => 
         expect(await readProof(tab.receipt.operation_id)).toMatchObject({ workspaceReadOnly: true });
       }
       await system.query("UPDATE workspace_quota_runtime SET usage_trusted=false WHERE workspace=$workspace;", {workspace}).collect();
-      expect(await renew()).toEqual({ kind: "forbidden" });
+      await expect(renew()).rejects.toMatchObject({status:503,code:"workspace-state-unavailable"});
       expect(await readProof(firstTab.kind === "first" ? firstTab.receipt.operation_id : "")).toBeNull();
       await system.query("UPDATE workspace_quota_runtime SET usage_trusted=true,service_mode='retention' WHERE workspace=$workspace;", {workspace}).collect();
       await system.query(`CREATE resource_entitlement:viewer_retention SET workspace=$workspace, revision=2, source_type='retention',
@@ -96,9 +96,9 @@ describe.skipIf(!local)("W5 production driver on a disposable real fork", () => 
       expect(await module.hasCurrentAdminScope(admin)).toBeFalse();
       expect(await module.hasCurrentAdminScope({ ...admin, allowReadOnly: true })).toBeTrue();
       await paid();
-      expect(await renew()).toEqual({ kind: "forbidden" });
+      await expect(renew()).rejects.toMatchObject({status:503,code:"workspace-state-unavailable"});
       await system.query("UPDATE workspace_quota_runtime SET service_mode='standard' WHERE workspace=$workspace;", {workspace}).collect();
-      expect(await renew()).toEqual({ kind: "forbidden" });
+      await expect(renew()).rejects.toMatchObject({status:503,code:"workspace-state-unavailable"});
       await system.query(`CREATE resource_entitlement:viewer_resumed SET workspace=$workspace, revision=3, source_type='contract',
         plan_revision=quota_plan_revision:max_v4,service_mode='standard',rules=[],
         source_digest='fixture',effective_at=time::now(),correlation_id='fixture';
@@ -122,6 +122,181 @@ describe.skipIf(!local)("W5 production driver on a disposable real fork", () => 
         DELETE quota_subscription:viewer_fixture; DELETE billing_account:viewer_fixture;
         UPDATE $workspace SET desired_entitlement=resource_entitlement:one,applied_entitlement=resource_entitlement:one;
         UPDATE workspace_quota_runtime SET usage_trusted=true,service_mode='standard' WHERE workspace=$workspace;`, {workspace}).collect();
+    }
+  }, 30_000);
+
+  test("temporary entitlement reads recover from fresh state while unavailable decisions remain unconfirmed", async () => {
+    const previous = { EXPIRED_WORKSPACE_VIEWER: env.EXPIRED_WORKSPACE_VIEWER, EXPIRED_WORKSPACE_VIEWER_SLUGS: env.EXPIRED_WORKSPACE_VIEWER_SLUGS, DEPLOYMENT_MODE: env.DEPLOYMENT_MODE };
+    const admin = signLike(await fixture("decision-retry-admin", { role: "admin", bound: true }));
+    const member = signLike(await fixture("decision-retry-member", { role: "participant", bound: true }));
+    const system = await getDbSession(systemName);
+    const workspace = new RecordId("workspace", "w5proof");
+    const outcomes: Array<{ actor: string; fault: string; path: string; result: string; reads: number }> = [];
+    type Fault = "error" | "timeout" | "unknown";
+    function faulted(fault: Fault, remaining: number) {
+      let reads = 0;
+      const getSession = async (database: string) => {
+        const db = await getDbSession(database);
+        return {
+          use: (scope: { namespace: string; database: string }) => db.use(scope),
+          async query(sql: string, vars?: Record<string, unknown>) {
+            if (database === systemName && sql.includes('kind: "role"')) {
+              reads++;
+              if (remaining-- > 0) {
+                if (fault === "unknown") return [{ kind: "role" }];
+                if (fault === "timeout") {
+                  await Bun.sleep(20);
+                  throw new DOMException("Synthetic read deadline", "TimeoutError");
+                }
+                throw new Error("Synthetic temporary read failure");
+              }
+            }
+            return db.query(sql, vars).collect();
+          },
+        };
+      };
+      return { module: createWorkspaceScopeModule({ namespace, getDbSession: getSession }), reads: () => reads };
+    }
+    try {
+      await system.query(`
+        CREATE billing_account:decision_retry SET account_key='decision-retry-fixture', name='Fixture', kind='team', status='active';
+        CREATE quota_subscription:decision_retry SET billing_account=billing_account:decision_retry, source='contract', status='active',
+          revision=1, correlation_id='fixture';
+        CREATE quota_subscription_item:decision_retry SET workspace=$workspace, subscription=quota_subscription:decision_retry,
+          status='active', plan_revision=quota_plan_revision:max_v4, product_plan_revision=product_plan_revision:hosted_team_v1,
+          effective_from=time::now()-3d, effective_until=time::now()+1h, revision=1, correlation_id='fixture';
+        CREATE resource_entitlement:decision_retry SET workspace=$workspace, revision=25, source_type='contract',
+          plan_revision=quota_plan_revision:max_v4,service_mode='standard',rules=[],
+          source_digest='fixture',effective_at=time::now(),correlation_id='fixture';
+        UPDATE $workspace SET desired_entitlement=resource_entitlement:decision_retry,applied_entitlement=resource_entitlement:decision_retry;
+      `, {workspace}).collect();
+      overrideEnv({ DEPLOYMENT_MODE: "saas", EXPIRED_WORKSPACE_VIEWER: "off", EXPIRED_WORKSPACE_VIEWER_SLUGS: slug });
+      const unchanged = faulted("error", Infinity);
+      expect(await unchanged.module.resolveRenewalScope({ subject: admin.subject, dbName: workspaceName }))
+        .toEqual({kind:"active",scope:{db:workspaceName,ac:"admin"}});
+      expect(unchanged.reads()).toBe(0);
+      overrideEnv({ EXPIRED_WORKSPACE_VIEWER: "on" });
+      for (const actor of ["paid", "expired", "member"] as const) {
+        if (actor === "expired") await system.query("UPDATE quota_subscription_item:decision_retry SET effective_until=time::now()-5s;").collect();
+        const subject = actor === "member" ? member.subject : admin.subject;
+        const input = { subject, workspaceSlug: slug, dbName: workspaceName };
+        const label = (scope: {ac: string; workspaceReadOnly?: true}) => scope.ac === "participant" ? "Editor" : scope.workspaceReadOnly ? "Viewer" : "Owner";
+        const healthyRead = faulted("error",0);
+        expect((await healthyRead.module.resolveRenewalScope(input)).kind).toBe("active");
+        expect(healthyRead.reads()).toBe(actor === "member" ? 0 : 1);
+        for (const fault of ["error", "timeout", "unknown"] as const) {
+          for (const persistent of [false, true]) {
+            for (const path of ["login", "switch", "renew", "startup", "export-member-check"] as const) {
+              const { module, reads } = faulted(fault, persistent ? Infinity : 1);
+              let result = "unavailable";
+              try {
+                if (path === "login") {
+                  const decision = await module.getDefaultScope(input);
+                  if (decision.kind === "scope") result = label(decision.scope);
+                } else if (path === "switch") {
+                  const decision = await module.switchWorkspace(input);
+                  if (decision.kind === "switched") result = label(decision.scope);
+                } else if (path === "renew" || path === "startup") {
+                  const decision = await (path === "renew" ? module.resolveRenewalScope(input) : module.resolveStartupChoice(input));
+                  if (decision.kind === "active") result = label(decision.scope);
+                } else if (await module.hasCurrentAdminScope({ ...input, allowReadOnly: true })) {
+                  result = "allowed";
+                }
+              } catch (error) {
+                if (error instanceof Error && Reflect.get(error, "status") === 503
+                    && Reflect.get(error, "code") === "workspace-state-unavailable") result = "temporary-unavailable";
+              }
+              outcomes.push({ actor, fault: persistent ? fault + "-persistent" : fault, path, result, reads: reads() });
+              // Keep every observation; assertions after the matrix expose all
+              // one-shot failures in the red run rather than only the first.
+            }
+          }
+        }
+        const actorUser = actor === "member" ? member : admin;
+        const role = actor === "member" ? "participant" : "admin";
+        const healthy = await receipts().prepare(actorUser, "switch", request());
+        if (healthy.kind !== "first") throw new Error("missing fixture receipt");
+        const proofInput = evidence(actorUser, healthy.receipt.operation_id, role);
+        const expectedProof = await receipts().proof(proofInput);
+        expect(expectedProof).not.toBeNull();
+        // Model an unavailable read at the driver boundary; only an actual
+        // fresh read from the real fork may recover the decision.
+        for (const fault of ["error", "timeout", "unknown"] as const) {
+          for (const persistent of [false, true]) {
+            for (const path of ["capability", "authority"] as const) {
+              let remaining = persistent ? Infinity : 1;
+              let reads = 0;
+              const driver = createWorkspaceSelectionReceipts({ namespace, getDatabase: async database => {
+                const db = await getDbSession(database);
+                return { async query(sql, vars) {
+                  const selected = path === "capability"
+                    ? sql.includes("kind: 'capability', allowed:")
+                    : sql.includes("LET $record = SELECT * FROM ONLY workspace_selection_receipt");
+                  if (selected && actor !== "member") {
+                    reads++;
+                    if (remaining-- > 0) {
+                      if (fault === "unknown") return path === "capability"
+                        ? [{ kind: "capability", allowed: false, unavailable: true }] : [{ kind: "unavailable" }];
+                      if (fault === "timeout") {
+                        await Bun.sleep(20);
+                        throw new DOMException("Synthetic read deadline", "TimeoutError");
+                      }
+                      throw new Error("Synthetic temporary read failure");
+                    }
+                  }
+                  return db.query(sql, vars).collect();
+                } };
+              } });
+              const available = actor === "member" || !persistent;
+              if (path === "capability") expect(await driver.eligible(actorUser, "switch", slug)).toBe(available);
+              else expect(await driver.proof(proofInput)).toEqual(available ? expectedProof : null);
+              expect(reads).toBe(actor === "member" ? 0 : 2);
+            }
+          }
+        }
+        // The possibly-committing operation is intentionally not retried by
+        // this read-recovery policy. A fresh attempt receives its own checked
+        // result through the existing receipt protocol.
+        if (actor !== "member") {
+          const selection = request();
+          let prepares = 0;
+          const driver = createWorkspaceSelectionReceipts({ namespace, getDatabase: async database => {
+            const db = await getDbSession(database);
+            return { async query(sql, vars) {
+              if (sql.includes("LET $operation = string::concat")) {
+                prepares++;
+                throw new Error("Synthetic unavailable operation result");
+              }
+              return db.query(sql, vars).collect();
+            } };
+          } });
+          expect(await driver.prepare(actorUser, "switch", selection)).toEqual({ kind: "uncertain" });
+          expect(prepares).toBe(1);
+          expect((await receipts().prepare(actorUser, "switch", selection)).kind).toBe("first");
+        }
+      }
+      console.info("[decision-read] fixture matrix cases:", outcomes.length);
+      for (const row of outcomes) {
+        const expected = row.actor === "member"
+          ? row.path === "export-member-check" ? "unavailable" : "Editor"
+          : row.fault.endsWith("-persistent") ? "temporary-unavailable"
+          : row.path === "export-member-check" ? "allowed" : row.actor === "paid" ? "Owner" : "Viewer";
+        expect(row.result).toBe(expected);
+        if (row.actor === "member") expect(row.reads).toBe(0);
+      }
+      // An actual membership revocation remains a definite denial; the
+      // temporary read recovery must not alter that decision.
+      await system.query("UPDATE user_workspace_index SET disabled_at=time::now() WHERE subject=$subject;", {subject:admin.subject}).collect();
+      const revoked = faulted("error", Infinity);
+      const input = {subject:admin.subject,dbName:workspaceName,workspaceSlug:slug};
+      expect(await revoked.module.resolveRenewalScope(input)).toEqual({kind:"forbidden"});
+      expect(await revoked.module.switchWorkspace(input)).toEqual({kind:"forbidden"});
+      expect(revoked.reads()).toBe(0);
+    } finally {
+      overrideEnv(previous);
+      await system.query(`DELETE quota_subscription_item:decision_retry;
+        DELETE quota_subscription:decision_retry; DELETE billing_account:decision_retry;
+        UPDATE $workspace SET desired_entitlement=resource_entitlement:one,applied_entitlement=resource_entitlement:one;`, {workspace}).collect();
     }
   }, 30_000);
 

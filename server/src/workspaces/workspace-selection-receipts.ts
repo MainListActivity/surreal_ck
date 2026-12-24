@@ -214,8 +214,8 @@ export function createWorkspaceSelectionReceipts(deps: {
   async function readCurrent(input: SelectionAuthorityRequest): Promise<{ revision: string; receipt: Seen } | null> {
     const parsed = proofInput.safeParse(input);
     if (!parsed.success || !isWorkspaceScopeTarget(input.database)) return null;
-    try {
-      return await system(async c => {
+    let optedIn = false;
+    const readOnce = () => system(async c => {
         const prior = await c.query(`
           LET $rows = SELECT workspace, slug, <string>original_expires_at AS original_expires_at, binding
               FROM workspace_selection_receipt WHERE operation_id = $operationId AND subject = $subject
@@ -226,6 +226,7 @@ export function createWorkspaceSelectionReceipts(deps: {
         const raw = prior.find(row => row?.kind === "target")?.receipt;
         const saved = storedLookup.safeParse(raw);
         if (!saved.success) return null;
+        optedIn = viewerPolicyEnabled(saved.data.slug);
         const result = await c.query(`
           BEGIN TRANSACTION;
           ${gate}
@@ -234,21 +235,34 @@ export function createWorkspaceSelectionReceipts(deps: {
             WHERE operation_id = $operationId AND subject = $subject AND db_name = $database
               AND role = $role AND source_digest = $sourceDigest AND expires_at > $now AND binding = $binding LIMIT 1;
           RETURN IF $permitted AND $bound AND $record != NONE AND $generation != NONE
-            AND $record.authority = $generation { { kind: 'replay', receipt: $record } } ELSE { { kind: 'rejected' } };
+            AND $record.authority = $generation { { kind: 'replay', receipt: $record } }
+            ELSE IF $viewerPolicy AND $databaseRole = NONE { { kind: 'unavailable' } }
+            ELSE { { kind: 'rejected' } };
           COMMIT TRANSACTION;
           /* redact */
         `, {
           ...input, binding: saved.data.binding, originalExp: saved.data.original_expires_at,
           dbName: input.database, workspaceSlug: saved.data.slug, workspace: saved.data.workspace,
-          mayBind: false, email: "", emailVerified: false, viewerEnabled: viewerPolicyEnabled(saved.data.slug),
+          mayBind: false, email: "", emailVerified: false, viewerEnabled: optedIn,
         });
         const decision = extract(result);
+        if (optedIn && typeof decision === "object" && decision !== null
+            && Reflect.get(decision, "kind") === "unavailable") {
+          throw new Error("Workspace decision temporarily unavailable");
+        }
         if (typeof decision !== "object" || decision === null || Reflect.get(decision, "kind") !== "replay") return null;
         const row = stored.safeParse(Reflect.get(decision, "receipt"));
         if (!row.success) return null;
         return { revision: stableDigest(row.data.authority as Authority), receipt: row.data };
       });
-    } catch { return null; }
+    try { return await readOnce(); }
+    catch {
+      if (!optedIn) return null;
+      // This is an independent current-authority read, not the operation that
+      // created the receipt. Re-read it once; never return a cached authority.
+      await Bun.sleep(50);
+      try { return await readOnce(); } catch { return null; }
+    }
   }
 
   return {
@@ -258,21 +272,31 @@ export function createWorkspaceSelectionReceipts(deps: {
       const syntheticNoWriteTarget = { workspaceSlug: slug, requestId: randomUUID(), proof: "A".repeat(43) };
       const base = identity(user, path, syntheticNoWriteTarget, namespace);
       if (base === null) return false;
-      try {
-        return await system(async c => {
+      const readOnce = () => system(async c => {
           const target = await resolveTarget(c, slug);
           if (target === null) return false;
           const output = await c.query(`
             BEGIN TRANSACTION;
             ${gate}
-            RETURN { kind: 'capability', allowed: $permitted };
+            RETURN { kind: 'capability', allowed: $permitted, unavailable: $viewerPolicy AND $databaseRole = NONE };
             COMMIT TRANSACTION;
             /* redact */
           `, initialParams(base, target));
           const result = extract(output);
+          if (viewerPolicyEnabled(slug) && typeof result === "object" && result !== null
+              && Reflect.get(result, "unavailable") === true) {
+            throw new Error("Workspace decision temporarily unavailable");
+          }
           return typeof result === "object" && result !== null && Reflect.get(result, "allowed") === true;
         });
-      } catch { return false; }
+      try { return await readOnce(); }
+      catch {
+        if (!viewerPolicyEnabled(slug)) return false;
+        // A failed capability read has no side effects. Only a new affirmative
+        // result from current state can negotiate this operation.
+        await Bun.sleep(50);
+        try { return await readOnce(); } catch { return false; }
+      }
     },
 
     async prepare(user: SessionUser, path: SelectionRoute, targetInput: SelectionReceiptTarget): Promise<SelectionResult> {

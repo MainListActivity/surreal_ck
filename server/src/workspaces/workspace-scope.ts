@@ -2,6 +2,7 @@ import type { ListWorkspacesResponse, WorkspaceListItem } from "@surreal-ck/shar
 import { getRootDatabaseSession } from "../db/root-connection";
 import { dateTimeTimestamp, toIsoDateTimeString } from "../db/surreal-values";
 import { env } from "../env";
+import { HttpError } from "../http-error";
 import { isWorkspaceScopeTarget } from "./workspace-scope-target";
 import { viewerPolicyEnabled, workspaceViewerDecisionSql } from "./workspace-ticket-role";
 import { isWorkspaceReadOnly } from "./workspace-write-access";
@@ -306,7 +307,10 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
     if (!viewerPolicyEnabled(row.workspace.slug) || scope.ac !== "admin") {
       return await isScopeEligible(client, row, strictAdmin && scope.ac === "admin", strictAdmin && scope.ac === "admin") ? scope : null;
     }
-    const result = await client.query(`
+    // Only the decision read is retried, after its first attempt has settled.
+    // Never repeat membership binding, token issuance or receipt transactions.
+    const readRole = async (connection: Queryable): Promise<"Owner" | "Viewer" | "denied" | null> => {
+      const result = await connection.query(`
       BEGIN TRANSACTION;
       LET $now = time::now();
       LET $ws = SELECT status, db_name, desired_entitlement, applied_entitlement,
@@ -314,11 +318,29 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
       LET $runtime = SELECT ledger_state, usage_trusted, last_native_audit_at, service_mode
         FROM workspace_quota_runtime WHERE workspace = $workspace LIMIT 2;
       ${workspaceViewerDecisionSql("$workspace", "$ws", "$runtime", "$now", "true")}
-      RETURN { kind: "role", role: IF $ws.db_name = $database { $viewerRole } ELSE { NONE } };
+      RETURN { kind: "role",
+        target_valid: IF $ws.status = "active" AND $ws.db_name = $database { true } ELSE { false },
+        role: IF $ws.db_name = $database { $viewerRole } ELSE { NONE } };
       COMMIT TRANSACTION;
     `, { workspace: workspaceRecordId(row), database: scope.db });
-    const verdict = Array.isArray(result) ? result.find(value => value && typeof value === "object" && value.kind === "role") : null;
-    const role = verdict?.role;
+      const verdict = Array.isArray(result) ? result.find(value => value && typeof value === "object" && value.kind === "role") : null;
+      if (verdict?.target_valid === false) return "denied";
+      return verdict?.target_valid === true && (verdict.role === "Owner" || verdict.role === "Viewer") ? verdict.role : null;
+    };
+    let role: "Owner" | "Viewer" | "denied" | null;
+    try { role = await readRole(client); }
+    catch { role = null; }
+    if (role === null) {
+      await Bun.sleep(50);
+      // Obtain a current system session and evaluate the entire decision again.
+      // Only a fresh verified result may grant a role.
+      try { role = await readRole(await getSystemDb()); }
+      catch { role = null; }
+    }
+    // Unavailability is not a revocation. Returning a temporary failure
+    // preserves the existing bounded renewal policy instead of a long denial
+    // cooldown; it still issues no new database scope.
+    if (role === null) throw new HttpError(503, "workspace-state-unavailable", "Workspace service is temporarily unavailable");
     if (role === "Viewer") return { ...scope, workspaceReadOnly: true, viewerPolicy: true };
     return role === "Owner" ? { ...scope, viewerPolicy: true } : null;
   }
@@ -429,12 +451,18 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
       const rows = rowsFromQueryResult(result);
 
       let scope: SurrealTokenScope | null = null;
+      let unavailable = false;
       for (const row of rows
         .filter((candidate) => candidate.workspace?.status === "active")
         .sort(sortWorkspaceRows)) {
-        scope = await ticketScope(client, row);
+        try { scope = await ticketScope(client, row); }
+        catch (error) {
+          if (!(error instanceof HttpError) || error.code !== "workspace-state-unavailable") throw error;
+          unavailable = true;
+        }
         if (scope) break;
       }
+      if (!scope && unavailable) throw new HttpError(503, "workspace-state-unavailable", "Workspace service is temporarily unavailable");
 
       const canCreateWorkspace = await hasSystemAdminRows(client);
 
