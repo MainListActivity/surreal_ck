@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -142,6 +143,16 @@ class UnitsTest(unittest.TestCase):
         units["tikv.service"]["restarts"] = 2
         self.assertNotIn("host-health:restart-tikv-service:critical",
                          [a["key"] for a in Harness(units=units).run()])
+
+    def test_release_starts_are_not_restarts_without_exit_evidence(self):
+        unit = "surreal-ck-hono.service"
+        def run(cmd, **kwargs):
+            if cmd[0] == "systemctl":
+                return SimpleNamespace(returncode=0, stdout="active\n", stderr="")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        with patch.object(hh, "run_readonly", return_value="Started release 1\nStarted release 2\nStarted release 3"):
+            report = hh.collect_units([unit], run=run)[unit]
+        self.assertEqual(report["restarts"], 0)
 
     def test_inactive_alerts(self):
         units = Harness.healthy_units()
@@ -363,6 +374,10 @@ class DbRestartTest(unittest.TestCase):
             "__REALTIME_TIMESTAMP": str(int(datetime.fromisoformat(self.at.replace("Z", "+00:00")).timestamp() * 1_000_000)),
         }
 
+    def lifecycle_row(self, mid, mono, **fields):
+        return {"UNIT": self.blue, "_BOOT_ID": self.boot, "_UID": "0", "_PID": "1",
+                "MESSAGE_ID": mid, "__MONOTONIC_TIMESTAMP": str(mono), **fields}
+
     def plan_row(self, phase, start, count, at):
         return {
             "UNIT": self.blue, "_BOOT_ID": self.boot, "_UID": "0",
@@ -371,7 +386,7 @@ class DbRestartTest(unittest.TestCase):
             "SCK_DB_PLAN_START": str(start), "SCK_DB_PLAN_RESTARTS": str(count),
         }
 
-    def poll(self, sample, rows=(), *, unit=None, mono=500, handoff=None):
+    def poll(self, sample, rows=(), *, unit=None, mono=500, handoff=None, covered_events=()):
         def journal(queried_unit, boot):
             self.journal_requests.append((queried_unit, boot))
             return "\n".join(json.dumps(x) for x in rows)
@@ -384,7 +399,7 @@ class DbRestartTest(unittest.TestCase):
             return True
 
         hh.check_db_restart(hh.State(self.path), unit or self.blue, sample, journal,
-                            send, self.report_at, mono, handoff)
+                            send, self.report_at, mono, handoff, covered_events)
 
     def test_old_check_misses_one_fast_recovery_new_check_alerts_once_with_exit(self):
         self.assertEqual(Harness(units={self.blue: {"active": "active", "restarts": 1}}).run(), [])
@@ -432,6 +447,41 @@ class DbRestartTest(unittest.TestCase):
         self.assertIn("退出码未取得", self.sent[0][2])
         self.assertEqual(self.sent[0][4], self.sample()["started_at"])
 
+    def test_manual_clean_restart_without_plan_does_not_alert(self):
+        self.poll(self.sample())
+        self.poll(self.sample(300, 0), [
+            self.lifecycle_row(hh.UNIT_STOPPING_ID, 150),
+            self.exit_row(at=180, code="killed", status=15),
+            self.lifecycle_row(hh.UNIT_SUCCESS_ID, 200),
+            self.lifecycle_row(hh.UNIT_STOPPED_ID, 220, JOB_RESULT="done"),
+        ])
+        self.assertEqual(self.sent, [])
+
+    def test_generic_exit_receipt_deduplicates_database_warning(self):
+        self.poll(self.sample())
+        exit = self.exit_row(at=200)
+        self.poll(self.sample(300, 1), [exit], covered_events={(self.boot, 200)})
+        self.assertEqual(self.sent, [])
+
+    def test_oom_takes_precedence_over_plan(self):
+        self.poll(self.sample())
+        self.poll(self.sample(300, 0), [
+            self.plan_row("before", 100, 0, 150),
+            self.lifecycle_row(hh.UNIT_FAILURE_ID, 210, UNIT_RESULT="oom-kill"),
+            self.plan_row("after", 300, 0, 320),
+        ])
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("内存不足被杀", self.sent[0][2])
+
+    def test_plan_only_is_unknown_not_normal(self):
+        self.poll(self.sample())
+        self.poll(self.sample(300, 0), [
+            self.plan_row("before", 100, 0, 150),
+            self.plan_row("after", 300, 0, 320),
+        ])
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("重启原因未知", self.sent[0][2])
+
     def test_manifest_selects_unique_db_and_color_switch_or_return_does_not_alert(self):
         self.assertEqual(hh.db_unit_from_manifest(["caddy.service", self.green]), self.green)
         self.assertEqual(hh.db_unit_from_manifest(["surrealdb.service"]), "surrealdb.service")
@@ -468,10 +518,22 @@ class DbRestartTest(unittest.TestCase):
         self.poll(post, [before], mono=210)
         self.assertEqual(self.sent, [])
         self.assertEqual(hh.State(self.path).entry(hh.DB_RESTART_STATE)["baseline"]["start"], 100)
-        self.poll(post, [before, after], mono=250)
+        self.poll(post, [before, after,
+                         self.lifecycle_row(hh.UNIT_SUCCESS_ID, 180),
+                         self.lifecycle_row(hh.UNIT_STOPPED_ID, 190, JOB_RESULT="done")], mono=250)
         self.assertEqual(self.sent, [])
         self.assertEqual(hh.State(self.path).entry(hh.DB_RESTART_STATE)["baseline"]["start"], 200)
         self.poll(self.sample(300, 1), [before, after, self.exit_row(at=260)], mono=350)
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.sent[0][3]["exitCode"], 133)
+
+    def test_crash_during_plan_is_not_hidden(self):
+        self.poll(self.sample())
+        self.poll(self.sample(300, 0), [
+            self.plan_row("before", 100, 0, 150),
+            self.exit_row(at=200),
+            self.plan_row("after", 300, 0, 320),
+        ])
         self.assertEqual(len(self.sent), 1)
         self.assertEqual(self.sent[0][3]["exitCode"], 133)
 
@@ -515,6 +577,138 @@ class DbRestartTest(unittest.TestCase):
                              (0, output.replace("NRestarts=6", "NRestarts=x"))):
                 self.assertIsNone(hh.collect_db_restart_snapshot(
                     self.blue, lambda *a, **kw: SimpleNamespace(returncode=rc, stdout=body), boot_id))
+
+
+class UnitExitEvidenceTest(unittest.TestCase):
+    unit = "surreal-ck-hono.service"
+    boot = "a" * 32
+
+    def row(self, mid, mono, **fields):
+        return {
+            "UNIT": self.unit, "_BOOT_ID": self.boot, "_UID": "0", "_PID": "1",
+            "MESSAGE_ID": mid, "__MONOTONIC_TIMESTAMP": str(mono),
+            "__REALTIME_TIMESTAMP": str(int(NOW_TS * 1_000_000) + mono), **fields,
+        }
+
+    def exit(self, mono, code, status):
+        return self.row(hh.DB_EXIT_MESSAGE_ID, mono, EXIT_CODE=code,
+                        EXIT_STATUS=str(status),
+                        MESSAGE=f"{self.unit}: Main process exited, code={code}, status={status}")
+
+    def clean(self, start):
+        return [self.row(hh.UNIT_STOPPING_ID, start),
+                self.exit(start + 1, "killed", 15),
+                self.row(hh.UNIT_SUCCESS_ID, start + 2),
+                self.row(hh.UNIT_STOPPED_ID, start + 3, JOB_RESULT="done"),
+                self.row(hh.UNIT_STARTED_ID, start + 4)]
+
+    def observe(self, rows):
+        return hh.restart_observations("\n".join(json.dumps(row) for row in rows), self.unit)
+
+    def test_clean_release_and_consecutive_release(self):
+        for rows in (self.clean(10), self.clean(10) + self.clean(20)):
+            with self.subTest(rows=len(rows)):
+                report = self.observe(rows)
+                self.assertEqual(report["restarts"], 0)
+                self.assertFalse(report["restart_unknown"])
+                self.assertEqual(report["events"], [])
+
+    def test_crash_auto_restarts_and_reports_exact_reason(self):
+        report = self.observe([self.exit(10, "exited", 42),
+                               self.row(hh.UNIT_FAILURE_ID, 11, UNIT_RESULT="exit-code"),
+                               self.row(hh.UNIT_RESTART_ID, 12),
+                               self.row(hh.UNIT_STARTED_ID, 20)])
+        self.assertEqual(report["restarts"], 1)
+        self.assertFalse(report["restart_unknown"])
+        self.assertEqual(report["events"][0]["detail"]["exitCode"], 42)
+        self.assertIsNotNone(report["events"][0]["at"])
+
+    def test_crash_during_release_and_signal_outside_stop(self):
+        for exit in (self.exit(11, "exited", 7), self.exit(11, "killed", 9),
+                     self.exit(9, "killed", 15)):
+            rows = [self.row(hh.UNIT_STOPPING_ID, 10), exit,
+                    self.row(hh.UNIT_SUCCESS_ID, 12),
+                    self.row(hh.UNIT_STOPPED_ID, 13, JOB_RESULT="done"),
+                    self.row(hh.UNIT_STARTED_ID, 14)]
+            report = self.observe(rows)
+            self.assertEqual(report["restarts"], 1)
+            self.assertFalse(report["restart_unknown"])
+
+    def test_oom_is_classified_and_combined_with_signal(self):
+        report = self.observe([self.exit(10, "killed", 9),
+                               self.row(hh.UNIT_FAILURE_ID, 11, UNIT_RESULT="oom-kill"),
+                               self.row(hh.UNIT_RESTART_ID, 12),
+                               self.row(hh.UNIT_STARTED_ID, 20)])
+        self.assertEqual(report["restarts"], 1)
+        event = report["events"][0]
+        self.assertIn("内存不足被杀", event["reason"])
+        self.assertEqual(event["detail"]["ExecMainStatus"], "9")
+
+    def test_missing_evidence_is_unknown_and_false_proofs_fail(self):
+        rows = [self.row(hh.UNIT_SUCCESS_ID, 10, _PID="99"),
+                self.row(hh.UNIT_STOPPED_ID, 11, JOB_RESULT="done", _UID="1000"),
+                self.row(hh.UNIT_STARTED_ID, 12)]
+        self.assertTrue(self.observe(rows)["restart_unknown"])
+        self.assertTrue(hh.restart_observations(None, self.unit)["restart_unknown"])
+        self.assertTrue(hh.restart_observations("not JSON", self.unit)["restart_unknown"])
+        self.assertTrue(self.observe([self.row(hh.UNIT_STARTED_ID, 10)])["restart_unknown"])
+
+    def test_unit_exit_once_per_event_and_failed_delivery_retried(self):
+        report = self.observe([self.exit(10, "exited", 5), self.row(hh.UNIT_STARTED_ID, 20)])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.json"
+            attempts = []
+            def send(key, severity, title, detail, at):
+                attempts.append((key, severity, title, detail, at))
+                return len(attempts) > 1
+            for now in (NOW_TS, NOW_TS + 300, NOW_TS + 600):
+                hh.check_unit_exit_events(hh.State(path), {self.unit: report}, None, send, NOW.isoformat(), now)
+            self.assertEqual(len(attempts), 2)
+            self.assertEqual(attempts[0], attempts[1])
+            self.assertIn("退出码 5", attempts[1][2])
+
+    def test_database_event_is_staged_even_without_snapshot(self):
+        report = self.observe([self.exit(10, "exited", 42)])
+        with tempfile.TemporaryDirectory() as tmp:
+            attempts = []
+            def send(*args):
+                attempts.append(args)
+                return True
+            staged = hh.check_unit_exit_events(hh.State(Path(tmp) / "state.json"),
+                                              {self.unit: report}, self.unit, send,
+                                              NOW.isoformat(), NOW_TS)
+            self.assertEqual(staged, {(self.boot, 10)})
+            self.assertEqual(len(attempts), 1)
+
+    def test_collect_units_reads_trusted_records_and_missing_data(self):
+        rows = self.clean(10)
+        calls = []
+        def run(cmd, **kwargs):
+            calls.append(cmd)
+            if cmd[0] == "systemctl":
+                return SimpleNamespace(returncode=0, stdout="LoadState=loaded\nActiveState=active\n"
+                                       "NRestarts=0\nExecMainStartTimestampMonotonic=13\n", stderr="")
+            return SimpleNamespace(returncode=0, stdout="\n".join(json.dumps(r) for r in rows), stderr="")
+        report = hh.collect_units([self.unit], run=run)[self.unit]
+        self.assertEqual(report["active"], "active")
+        self.assertEqual(report["restarts"], 0)
+        self.assertFalse(report["restart_unknown"])
+        self.assertEqual([cmd[0] for cmd in calls], ["systemctl", "journalctl"])
+        def failed(cmd, **kwargs):
+            if cmd[0] == "systemctl":
+                return run(cmd, **kwargs)
+            return SimpleNamespace(returncode=1, stdout="", stderr="journal unavailable")
+        self.assertTrue(hh.collect_units([self.unit], run=failed)[self.unit]["restart_unknown"])
+
+    def test_changed_snapshot_without_journal_is_unknown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = hh.State(Path(tmp) / "state.json")
+            for start in (10, 20):
+                report = {"snapshot": {"boot": self.boot, "start": start, "restarts": 0},
+                          **self.observe([])}
+                hh.check_unit_exit_events(state, {self.unit: report}, None,
+                                          lambda *_: self.fail("no known exit"), NOW.isoformat(), NOW_TS)
+            self.assertTrue(report["restart_unknown"])
 
 
 class BgRestartMarkerTest(unittest.TestCase):
