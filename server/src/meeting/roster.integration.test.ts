@@ -2720,9 +2720,12 @@ test.skipIf(!binary).each(["paid", "trial", "refund", "chargeback", "automatic",
       if (mode === "automatic") {
         expect((await request(path + "/end")).status).toBe(409);
         // Exercise the production patrol entry point, not just a manual tick.
-        const stop = service.startSettlementPatrol();
-        expect(stop).toBeDefined();
-        await stop?.();
+        // 发布重叠期两个后端同时巡检：同一场会议只产生一份关闭凭证与封存任务。
+        const stops = [service, createService()].map(entry => entry.startSettlementPatrol());
+        for (const stop of stops) {
+          expect(stop).toBeDefined();
+          await stop?.();
+        }
       } else {
         const peer = makeApp(createService());
         const requests = await Promise.all([request(path + "/end"), peer.request(path + "/end", { method: "POST", headers: authHeaders })]);
