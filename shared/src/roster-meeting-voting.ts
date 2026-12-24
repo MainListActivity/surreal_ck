@@ -465,19 +465,24 @@ export function formatVoterStandingEn({ threshold, basis, votingWeight, groupSum
   return `${resolutionThresholdLabelsEn[threshold]}. ${temporary ? `${temporary}. ` : ""}${detail}`;
 }
 
-export function resolveRowCaseClaim(
-  row: RosterVotingRow,
-  source: Pick<RosterVotingSource, "caseClaims" | "claimSubmissions" | "claimDecisions">,
-): CaseUnsecuredVotingWeight | undefined {
+type CaseClaimSource = Pick<RosterVotingSource, "caseClaims" | "claimSubmissions" | "claimDecisions">;
+
+/** 一次建立债权索引，供整份名册逐行查询。 */
+export function createCaseClaimResolver(source: CaseClaimSource): (row: RosterVotingRow) => CaseUnsecuredVotingWeight | undefined {
   const caseClaims = source.caseClaims ?? assembleCaseClaims(source.claimSubmissions, source.claimDecisions);
-  if (!caseClaims.length) return undefined;
+  if (!caseClaims.length) return () => undefined;
   const index = mergeCaseClaimWeights(caseClaims);
-  const subject = String(row.id);
-  const identityKey = normalizeIdentityKey(row.identity_code)
-    || normalizeIdentityKey(row.identity_number)
-    || normalizeIdentityKey(row.check_value);
-  return index.byRosterId.get(subject)
-    ?? (identityKey ? index.byIdentity.get(identityKey) : undefined);
+  return (row) => {
+    const identityKey = normalizeIdentityKey(row.identity_code)
+      || normalizeIdentityKey(row.identity_number)
+      || normalizeIdentityKey(row.check_value);
+    return index.byRosterId.get(String(row.id))
+      ?? (identityKey ? index.byIdentity.get(identityKey) : undefined);
+  };
+}
+
+export function resolveRowCaseClaim(row: RosterVotingRow, source: CaseClaimSource): CaseUnsecuredVotingWeight | undefined {
+  return createCaseClaimResolver(source)(row);
 }
 
 function mergeCaseClaimWeights(records: readonly RosterCaseClaimRecord[] | undefined) {

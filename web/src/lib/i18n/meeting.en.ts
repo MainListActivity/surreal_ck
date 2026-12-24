@@ -167,6 +167,13 @@ export const meetingEn: MeetingMessages = {
       startUnconfirmed: "The meeting start could not be confirmed. Try again shortly.",
       workspaceReadOnly: "The hosted subscription has expired. This workspace is now read-only. You can still view and export data.",
     },
+    ballotRefused: {
+      snapshotMissing: "The workspace has expired and no eligibility and content snapshot was saved for this poll before it expired. Voting cannot continue.",
+      notAdmitted: "The workspace has expired. You did not complete meeting admission before it expired, so you cannot vote on this poll.",
+      notListed: "The workspace has expired. You were not an eligible voter on the roster saved before it expired.",
+      contentChanged: "The poll or its counting rules no longer match the snapshot saved before the workspace expired. Voting has stopped. Contact the meeting administrator.",
+      voterChanged: "Your roster details or claim amount no longer match the snapshot saved before the workspace expired. Your vote was not submitted. Contact the meeting administrator.",
+    },
     rosterCheck: {
       optional: "Roster verification (if required)",
       field: "Roster verification",

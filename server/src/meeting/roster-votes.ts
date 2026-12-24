@@ -7,6 +7,7 @@ import { z } from "zod";
 import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { dateTimeTimestamp, toIsoDateTimeString } from "../db/surreal-values";
 import { HttpError } from "../http-error";
+import { WORKSPACE_READ_ONLY } from "../workspaces/workspace-write-access";
 import { callRosterGateway, rosterRowsApi, type RosterQuery } from "./roster-gateway";
 
 const pollTable = "roster_meeting_poll";
@@ -67,10 +68,10 @@ function ballotHead(poll: RecordId, row: RecordId): RecordId {
 }
 
 const notFound = () => new HttpError(404, "meeting-poll-not-found", "找不到此会议的表决或回执");
-const closed = () => new HttpError(409, "meeting-poll-closed", "表决已截止或会议已结束");
+export const closed = () => new HttpError(409, "meeting-poll-closed", "表决已截止或会议已结束");
 const locked = () => new HttpError(409, "meeting-ballot-locked", "此表决不可更改，或提交编号已用于其他选择");
-const badChoice = () => new HttpError(400, "meeting-ballot-option-invalid", "请选择此表决议题的有效选项");
-const denied = () => new HttpError(401, "meeting-roster-denied", "无法验证参会凭证");
+export const badChoice = () => new HttpError(400, "meeting-ballot-option-invalid", "请选择此表决议题的有效选项");
+export const denied = () => new HttpError(401, "meeting-roster-denied", "无法验证参会凭证");
 
 function wasVotingTransactionCancelled(error: unknown): boolean {
   if (error instanceof QueryError && error.isCancelled) return true;
@@ -78,7 +79,7 @@ function wasVotingTransactionCancelled(error: unknown): boolean {
     /^(?:(?:Cannot COMMIT|There was a problem with the key-value store): )?(?:The transaction (?:has been|was) cancelled|The query was not executed due to a cancelled transaction)\.?$/iu.test(error.message);
 }
 
-async function writeVotingTransaction(db: RosterQuery, sql: string, params: Record<string, unknown>) {
+export async function writeVotingTransaction(db: RosterQuery, sql: string, params: Record<string, unknown>) {
   try {
     await retryAtomicConflict(() => db.query(sql, params), (error) => {
       const quota = extractNativeQuotaError(error);
@@ -100,6 +101,9 @@ async function writeVotingTransaction(db: RosterQuery, sql: string, params: Reco
     if (message.includes("poll-limit")) throw new HttpError(409, "meeting-poll-limit", "此会议的表决议题已达到上限");
     if (message.includes("poll-ballot-locked")) throw locked();
     if (message.includes("poll-identity-denied")) throw denied();
+    if (message.includes("poll-workspace-read-only")) {
+      throw new HttpError(409, WORKSPACE_READ_ONLY, "托管订阅已失效，工作区目前只读，仍可查看和导出数据。");
+    }
     throw error;
   }
 }
@@ -195,14 +199,42 @@ async function readArchivedBallotCounts(db: RosterQuery, meeting: VotingMeeting,
   return counts;
 }
 
+/** 普通投票与到期续投共用的写入语句。调用方先准备 $now 与 $rawWeight。 */
+export const ballotWriteSql = `
+    LET $old = (SELECT VALUE ballot FROM $head)[0];
+    LET $current = (SELECT * FROM $old)[0];
+    LET $retry = (SELECT * FROM $ballot)[0];
+    IF $retry != NONE {
+      IF $retry.choice != $choice OR $retry.note != $note { THROW "poll-ballot-locked"; };
+    } ELSE IF $current = NONE OR $current.choice != $choice OR $current.note != $note OR ($request AND $allow) {
+      IF $current != NONE AND !$allow { THROW "poll-ballot-locked"; };
+      LET $weight = IF $current != NONE { $current.weight } ELSE IF $weightKey = NONE { 1dec } ELSE {
+        IF type::is_number($rawWeight) AND $rawWeight >= 0 { <decimal>$rawWeight } ELSE { 0dec }
+      };
+      CREATE $ballot SET meeting = $meeting, poll = $poll, subject = $subject, name = $name,
+        choice = $choice, note = $note, weight = $weight, revision = ($current.revision ?? 0) + 1, at = $now;
+      UPSERT $head SET meeting = $meeting, poll = $poll, ballot = $ballot;
+      -- 到期瞬间表权限会静默忽略写入，必须读回确认，不能把旧票当成本次结果。
+      IF (SELECT VALUE ballot FROM $head)[0] != $ballot OR !record::exists($ballot) { THROW "poll-workspace-read-only"; };
+    };`;
+
+export type BallotWrite = {
+  meeting: RecordId; pass: RecordId; generation: number; poll: RecordId; subject: RecordId; name: string;
+  head: RecordId; ballot: RecordId; choice: string; note?: string; request: boolean;
+};
+
 export async function castVote(db: RosterQuery, meeting: VotingMeeting, pass: Identity, name: string, id: string, input: Vote,
-  onSaved?: (ballot: Ballot, version: string) => Promise<void>) {
+  onSaved?: (ballot: Ballot, version: string) => Promise<void>, protectedWrite?: (write: BallotWrite) => Promise<void>) {
   const poll = await requirePoll(db, meeting, id);
-  if (!poll.options.some((option) => option.key === input.option)) throw badChoice();
+  // 续投先核对议题是否被改动，再在受保护写入中校验选项。
+  if (!protectedWrite && !poll.options.some((option) => option.key === input.option)) throw badChoice();
   const subject = pass.roster_row;
   const head = ballotHead(poll.id, subject);
   const ballot = new RecordId(ballotTable, recordDigest(String(head), input.requestId ?? randomUUID()));
-  await writeVotingTransaction(db, `
+  const write: BallotWrite = { meeting: meeting.id, pass: pass.id, generation: pass.lease_generation, poll: poll.id,
+    subject, name, head, ballot, choice: input.option, note: input.note, request: Boolean(input.requestId) };
+  if (protectedWrite) await protectedWrite(write);
+  else await writeVotingTransaction(db, `
     BEGIN TRANSACTION;
     LET $now = time::now();
     IF !(SELECT VALUE id FROM $meeting WHERE status = "open" AND (ends_at = NONE OR ends_at > $now))[0]
@@ -212,25 +244,10 @@ export async function castVote(db: RosterQuery, meeting: VotingMeeting, pass: Id
       AND lease_expires_at > $now AND expires_at > $now)[0] { THROW "poll-identity-denied"; };
     LET $roster = api::invoke('${rosterRowsApi}', { method: 'post', body: { meeting: $meeting, ids: [$subject], poll: $poll } });
     IF $roster.status != 200 OR array::len($roster.body) != 1 { THROW "poll-identity-denied"; };
-    LET $old = (SELECT VALUE ballot FROM $head)[0];
-    LET $current = (SELECT * FROM $old)[0];
-    LET $retry = (SELECT * FROM $ballot)[0];
-    IF $retry != NONE {
-      IF $retry.choice != $choice OR $retry.note != $note { THROW "poll-ballot-locked"; };
-    } ELSE IF $current = NONE OR $current.choice != $choice OR $current.note != $note OR ($request AND $allow) {
-      IF $current != NONE AND !$allow { THROW "poll-ballot-locked"; };
-      LET $weight = IF $current != NONE { $current.weight } ELSE IF $weightKey = NONE { 1dec } ELSE {
-        LET $rawWeight = $roster.body[0].weight;
-        IF type::is_number($rawWeight) AND $rawWeight >= 0 { <decimal>$rawWeight } ELSE { 0dec }
-      };
-      CREATE $ballot SET meeting = $meeting, poll = $poll, subject = $subject, name = $name,
-        choice = $choice, note = $note, weight = $weight, revision = ($current.revision ?? 0) + 1, at = $now;
-      UPSERT $head SET meeting = $meeting, poll = $poll, ballot = $ballot;
-    };
+    LET $rawWeight = $roster.body[0].weight;
+    ${ballotWriteSql}
     COMMIT TRANSACTION;
-  `, { meeting: meeting.id, pass: pass.id, generation: pass.lease_generation, poll: poll.id, deadline: poll.deadline,
-    subject, name, head, ballot, choice: input.option, note: input.note, allow: poll.allow_change,
-    weightKey: poll.weight_key, request: Boolean(input.requestId) });
+  `, { ...write, deadline: poll.deadline, allow: poll.allow_change, weightKey: poll.weight_key });
   const [saved] = rows<Ballot>(await db.query("SELECT * FROM $ballot;", { ballot }));
   const result = saved ?? await latestBallot(db, poll.id, subject);
   if (!result) throw notFound();

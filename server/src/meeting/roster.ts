@@ -17,6 +17,7 @@ import { env } from "../env";
 import { startQuotaLoop } from "../quota/sweeps";
 import { markWorkerLoopNotStarted } from "../quota/worker-liveness";
 import { HttpError } from "../http-error";
+import { WORKSPACE_READ_ONLY } from "../workspaces/workspace-write-access";
 import { generateToken, hashToken, safeTextEqual, signPayload, verifySignature } from "../secure-token";
 import { archiveMeeting, formatIdentityHint, matchesArchiveSheet, verifyArchiveSheets, type archiveConfigSchema, type ExpectedSubject } from "./roster-archive";
 import { RosterSettlementStore, settlementDate, type SettlementBindings, type SettlementReceipt } from "./roster-settlement";
@@ -29,7 +30,7 @@ import type { EvidenceJob, EvidenceJobs } from "./evidence-jobs";
 import type { EvidenceArtifact, EvidenceEvent } from "./evidence-ledger";
 import { callRosterGateway, getRosterMeetingSession, readRosterMeetingQuota, rosterRowsApi, type RosterQuery } from "./roster-gateway";
 import { RosterMeetingEvents } from "./roster-stream";
-import { castVote, participantPolls, publishPoll, readVoterStanding, receipt, recordDigest, voteAgendaSchema, voteResults, voteResultsWithAttendance } from "./roster-votes";
+import { castVote, participantPolls, publishPoll, readVoterStanding, receipt, recordDigest, voteAgendaSchema, voteResults, voteResultsWithAttendance, type Ballot } from "./roster-votes";
 import { rosterRoomLocked, SFU_ROOM_TTL_MS, type PrivateMeetingSfu, type RoomRecording, type RosterSfuEvent, type SfuActor } from "./sfu";
 
 type AdoptedRoom = ReturnType<PrivateMeetingSfu["adoptedManagedRooms"]>[number];
@@ -63,6 +64,10 @@ const LOCK = 30 * 60_000;
 const SESSION_TTL = 2 * 60 * 60_000;
 const PASS_TTL = 7 * 24 * 60 * 60_000;
 const MAX_BUCKETS = 20_000;
+const BALLOT_SNAPSHOT_INTERVAL = 5 * 60_000;
+const BALLOT_SNAPSHOT_NEAR = 10 * 60_000;
+const BALLOT_SNAPSHOT_WAIT = 10_000;
+const BALLOT_SNAPSHOT_TIMEOUT = 60_000;
 /** /health loops 中的收尾巡检标识。 */
 const SETTLEMENT_LOOP = "roster-meeting-settlement";
 const SETTLEMENT_INTERVAL_MS = 30_000;
@@ -362,6 +367,8 @@ export class RosterMeetingService {
   private readonly settlement?: RosterSettlementStore;
   private readonly companyAlert: (alert: OpsAlert) => Promise<void>;
   private settlementScan?: Promise<void>;
+  private ballotScan?: Promise<void>;
+  private readonly ballotRefreshAt = new Map<string, number>();
   private readonly now: () => number;
   private readonly limits = new VerifyLimits();
   private readonly statementLimits = new StatementLimits();
@@ -414,7 +421,51 @@ export class RosterMeetingService {
       },
       onError: () => console.error("[meeting-roster] 收尾巡检暂不可用"),
     });
-    return async () => { loop.stop(); await this.settlementScan?.catch(() => undefined); };
+    // 表决快照独立巡检，不占用收尾巡检的时限和健康状态。
+    const capture = () => { void this.scanBallotSnapshots().catch(() => console.error("[meeting-roster] 表决快照巡检暂不可用")); };
+    const captureTimer = setInterval(capture, SETTLEMENT_INTERVAL_MS);
+    captureTimer.unref?.();
+    capture();
+    return async () => {
+      loop.stop();
+      clearInterval(captureTimer);
+      await Promise.allSettled([this.settlementScan, this.ballotScan]);
+    };
+  }
+
+  /** 到期前保持表决快照最新。临近到期时每轮刷新，其余时间降低频率。 */
+  scanBallotSnapshots(): Promise<void> {
+    this.ballotScan ??= this.refreshBallotSnapshots().finally(() => { this.ballotScan = undefined; });
+    return this.ballotScan;
+  }
+
+  private async refreshBallotSnapshots() {
+    const ballots = this.settlement?.ballots;
+    if (!ballots || this.mediaReadonly) return;
+    // 单次查询无响应时放弃本轮，不能让巡检从此停住。
+    const active = await withDeadline(BALLOT_SNAPSHOT_TIMEOUT, unavailable(), () => ballots.active());
+    const seen = new Set<string>();
+    for (const { database, meeting, remaining } of active) {
+      const key = `${database}/${meeting}`;
+      seen.add(key);
+      const near = remaining !== undefined && remaining > 0 && remaining <= BALLOT_SNAPSHOT_NEAR;
+      if (!near && (this.ballotRefreshAt.get(key) ?? 0) > this.now()) continue;
+      try {
+        await withDeadline(BALLOT_SNAPSHOT_TIMEOUT, unavailable(), () => ballots.capture(database, meeting));
+        this.ballotRefreshAt.set(key, this.now() + BALLOT_SNAPSHOT_INTERVAL);
+      } catch (error) { this.ballotSnapshotFailure(error); }
+    }
+    for (const key of this.ballotRefreshAt.keys()) if (!seen.has(key)) this.ballotRefreshAt.delete(key);
+  }
+
+  private ballotSnapshotFailure(error: unknown) {
+    console.error("[meeting-roster] 表决快照采集失败，将在下轮重试", { errorName: error instanceof Error ? error.name : typeof error,
+      ...(error instanceof HttpError ? { errorCode: error.code } : {}) });
+  }
+
+  private async rememberVoter(database: string, meeting: string, pass: string) {
+    // 登记失败不影响正常入场，巡检会在到期前补登。
+    await this.settlement?.ballots.rememberVoter(database, meeting, pass).catch((error: unknown) => this.ballotSnapshotFailure(error));
   }
 
   /** 单场会议的业务拒绝只走该会议自己的告警；巡检本身或依赖故障在处理完本轮后抛出，供 /health 记为失败。 */
@@ -875,7 +926,7 @@ export class RosterMeetingService {
       }
       const voterStanding = await readVoterStanding(db, meeting, pass.roster_row);
       const exp = Math.min(now + SESSION_TTL, dateTimeTimestamp(pass.expires_at), dateTimeTimestamp(meeting.ends_at) || Infinity);
-      const state = meeting.admission === "waiting" ? "waiting" : "admitted";
+      let state: "waiting" | "admitted" = meeting.admission === "waiting" ? "waiting" : "admitted";
       const session = generateToken();
       const generation = pass.lease_generation + 1;
       try {
@@ -901,7 +952,15 @@ export class RosterMeetingService {
           generation, leaseId: session, state, at: new DateTime(new Date(now)),
           deadline: new DateTime(new Date(state === "waiting" ? Math.min(exp, now + WINDOW) : exp)),
         });
-      } catch (cause) { writeError(cause); }
+        if (state === "admitted") await this.rememberVoter(database, String(meeting.id), String(pass.id));
+      } catch (cause) {
+        // 到期后表权限拒绝普通核验。到期前已入场的同一凭证可续期会话，用于完成已发布的表决。
+        if (!await this.settlement?.ballots.renewLease(database, String(meeting.id), {
+          pass: pass.id, subject: pass.roster_row, generation: pass.lease_generation, session, until: new DateTime(new Date(exp)),
+          actor: subject, name, replaced: current,
+        })) writeError(cause);
+        state = "admitted";
+      }
       this.events.publish(database, String(meeting.id), { targetPassId: String(pass.id) });
       await this.appendEvidence(database, String(meeting.id), recordDigest(String(pass.id), String(generation), "verified"), "verified", now, {
         subject: String(pass.roster_row), name, passDigest: hash,
@@ -1059,17 +1118,30 @@ export class RosterMeetingService {
 
   vote(cookie: RosterSessionCookie, poll: string, input: Parameters<typeof castVote>[5]) {
     return this.withSession(cookie, async ({ db, database, meeting, pass, state, name, canReadReceipt }) => {
-      await this.assertWorkspaceWritable(database);
       if (!canReadReceipt || (state !== "admitted" && this.open(meeting))) throw rosterDenied();
-      const saved = await castVote(db, meeting, pass, name, poll, input, async (ballot, version) => {
+      const onSaved = async (ballot: Ballot, version: string) => {
         this.events.publish(database, String(meeting.id), { targetPassId: String(pass.id) });
         await this.appendEvidence(database, String(meeting.id), String(ballot.id), "ballot", dateTimeTimestamp(ballot.at), {
             subject: String(pass.roster_row), name: ballot.name, poll, version, revision: ballot.revision,
             option: ballot.choice, note: ballot.note ?? null, weight: String(ballot.weight),
           });
-      });
+      };
+      const saved = await this.castOrdinaryVote(database, () => castVote(db, meeting, pass, name, poll, input, onSaved))
+        .catch(async (error: unknown) => {
+          // 到期前后瞬间的提交也走这里。只有自然到期且快照一致时才能继续。
+          const ballots = this.settlement?.ballots;
+          if (!ballots || !(error instanceof HttpError) || error.code !== WORKSPACE_READ_ONLY) throw error;
+          return castVote(db, meeting, pass, name, poll, input, onSaved, async (write) => {
+            if (!await ballots.cast(database, String(meeting.id), write)) throw error;
+          });
+        });
       return { ...saved, meetingId: String(meeting.id) } as const;
     });
+  }
+
+  private async castOrdinaryVote<T>(database: string, write: () => Promise<T>): Promise<T> {
+    await this.assertWorkspaceWritable(database);
+    return write();
   }
 
   voteReceipt(cookie: RosterSessionCookie, poll: string) {
@@ -1218,8 +1290,8 @@ export class RosterMeetingService {
     });
   }
 
-  openPoll(actor: Actor, meetingId: string, input: Parameters<typeof publishPoll>[2]) {
-    return this.withWorkspace(actor.workspace, async () => {
+  async openPoll(actor: Actor, meetingId: string, input: Parameters<typeof publishPoll>[2]) {
+    const { poll, meeting } = await this.withWorkspace(actor.workspace, async () => {
       const db = await this.getSession(actor.workspace);
       const meeting = await this.requireMeeting(db, meetingId);
       if (!meeting.room_id || !this.media?.hasRosterRoom(actor.workspace, meeting.room_id)) throw noRoom();
@@ -1229,8 +1301,20 @@ export class RosterMeetingService {
       await this.appendEvidence(actor.workspace, String(meeting.id), poll.id, "poll", this.now(), {
         title: poll.title, deadline: poll.deadline, version: poll.version, options: poll.options, actor: actor.subject,
       });
-      return poll;
+      return { poll, meeting: String(meeting.id) };
     });
+    // 采集不占用工作区队列，也不推翻已发布的表决。失败或超时由巡检在到期前补采。
+    if (this.settlement) {
+      const key = `${actor.workspace}/${meeting}`;
+      this.ballotRefreshAt.delete(key);
+      const captured = this.settlement.ballots.capture(actor.workspace, meeting)
+        .then(() => { this.ballotRefreshAt.set(key, this.now() + BALLOT_SNAPSHOT_INTERVAL); })
+        .catch((error: unknown) => this.ballotSnapshotFailure(error));
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([captured, new Promise<void>((resolve) => { timer = setTimeout(resolve, BALLOT_SNAPSHOT_WAIT); })]);
+      clearTimeout(timer);
+    }
+    return poll;
   }
 
   async archiveConfig(database: string, meetingId: string) {
@@ -1626,7 +1710,8 @@ export class RosterMeetingService {
       this.events.publish(database, String(meeting.id), { targetPassId: String(pass.id) });
       await this.appendEvidence(database, String(meeting.id), recordDigest(String(pass.id), String(generation), action),
         admitting ? "admitted" : action === "reject" ? "rejected" : "kicked", now, { subject: String(pass.roster_row) });
-      if (!admitting && meeting.room_id) await this.media?.dropRoster(database, meeting.room_id, rosterSubject(pass.id));
+      if (admitting) await this.rememberVoter(database, String(meeting.id), String(pass.id));
+      else if (meeting.room_id) await this.media?.dropRoster(database, meeting.room_id, rosterSubject(pass.id));
     });
   }
 
