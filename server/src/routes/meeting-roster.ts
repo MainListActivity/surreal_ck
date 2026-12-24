@@ -463,6 +463,8 @@ export function createMeetingRosterRoutes(options: Options) {
     c.json({ polls: await service.hostPolls(database(c), param(c, "meeting")) }));
   app.post(adminPath + "/:meeting/polls", async (c) =>
     c.json(await service.openPoll(hostActor(c), param(c, "meeting"), await input(c, openPollSchema, 8192)), 201));
+  app.get(adminPath + "/:meeting/voting-basis", async (c) =>
+    c.json(await service.votingBasis(database(c), param(c, "meeting"))));
   app.get(adminPath + "/:meeting/archive-config", async (c) =>
     c.json(await service.archiveConfig(database(c), param(c, "meeting"))));
   app.put(adminPath + "/:meeting/archive-config", async (c) => {

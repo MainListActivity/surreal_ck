@@ -1,3 +1,4 @@
+import { tallyNoticeZh, type TallyNotice } from "@surreal-ck/shared/roster-meeting-tally";
 import { supportZh } from "./support.zh";
 import { ANNOUNCEMENT_CATEGORY_LABELS } from "@surreal-ck/shared/creditor-announcements";
 import { ballotExclusionMessages } from "@surreal-ck/shared/roster-meeting-voting";
@@ -713,6 +714,22 @@ export const meetingZh = {
     statementsHeader: "类型,姓名,身份尾号,内容,提交时间（北京时间）",
     question: "现场提问",
     statement: "书面发言",
+  },
+  tallyNotice: {
+    kinds: tallyNoticeZh as Record<TallyNotice["kind"], string>,
+    titled: (title: string, text: string) => `${title}：${text}`,
+    capturedAt: (time: string) => `快照时间：${time}`,
+    sensitive: "差异包含参会人的债权信息，请勿对外提供。",
+    partial: (shown: number, total: number) => `归档保留了 ${shown} 人的明细，共 ${total} 人有差异。`,
+    differences: (count: number) => `查看差异（${count} 人）`,
+    tableLabel: (title: string) => `${title}的计票权重差异`,
+    recorded: "投票时记录",
+    counted: "计票采用",
+    current: "当前数据",
+    absent: "不在名册",
+    securedOnly: "仅有担保债权",
+    noDifference: "投票时、计票与当前数据一致。",
+    frozenSettings: "按快照计票的议题不受此处计票口径设置影响。",
   },
   rosterMeetingRecords: {
     voterLimit: "会议名册超过计票人数上限。",

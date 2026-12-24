@@ -16,7 +16,7 @@ afterEach(() => { spy.mockRestore(); resetWorkerLiveness(); });
 
 function world() {
   const state = {
-    now: Date.UTC(2026, 11, 24), down: false, sendDown: false, sent: [] as OpsAlert[], captured: [] as string[],
+    now: Date.UTC(2026, 11, 24), down: false, sendDown: false, sent: [] as OpsAlert[], captured: [] as string[], preserved: [] as string[],
     active: [] as ActiveBallotMeeting[], rows: new Map<string, BallotAlertRow>(),
     capture: {} as Record<string, () => CaptureOutcome | Promise<CaptureOutcome>>, coverage: {} as Record<string, BallotCoverage | Error>,
   };
@@ -28,6 +28,7 @@ function world() {
       if (value instanceof Error) throw value;
       return value;
     },
+    preserve: async (database) => { state.preserved.push(database); return false; },
   }, {
     load: async () => { if (state.down) throw new Error("db down"); return [...state.rows.values()]; },
     save: async (key, row) => { if (state.down) throw new Error("db down"); state.rows.set(key, row); },

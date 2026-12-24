@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { createCaseClaimResolver, MAX_VOTING_ROSTER, type CaseClaimDecisionRow, type CaseClaimSubmissionRow, type RosterVotingRow } from "@surreal-ck/shared/roster-meeting-voting";
+import type { FrozenVoter, FrozenVotingBasis } from "@surreal-ck/shared/roster-meeting-tally";
 import { type DateTime, jsonify, RecordId, TextCodec } from "surrealdb";
 import { dateTimeTimestamp } from "../db/surreal-values";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
@@ -8,12 +9,14 @@ import { WORKSPACE_READ_ONLY } from "../workspaces/workspace-write-access";
 import type { RosterQuery } from "./roster-gateway";
 import { badChoice, ballotWriteSql, closed, recordDigest, writeVotingTransaction, type BallotWrite } from "./roster-votes";
 
-/** 工作区模板 110 建立快照明细表。未迁移的工作区不采集，也不续投。 */
-const SNAPSHOT_TEMPLATE_VERSION = 110;
+/** 工作区模板 110 建立快照明细表，111 建立到期保留的计票依据。未迁移的工作区不采集，也不续投。 */
+const SNAPSHOT_TEMPLATE_VERSION = 111;
 const PARTS = 64;
 const GRACE = "24h";
 const TABLE = "roster_meeting_ballot_snapshot";
 const PART_TABLE = "roster_meeting_ballot_snapshot_part";
+const BASIS_TABLE = "roster_meeting_ballot_basis";
+const BASIS_PART_TABLE = "roster_meeting_ballot_basis_part";
 const VOTER_TABLE = "roster_meeting_ballot_voter";
 const DAY = 86_400_000;
 
@@ -23,6 +26,7 @@ const noSnapshot = () => new HttpError(409, "meeting-ballot-snapshot-missing", "
 const notAdmitted = () => new HttpError(409, "meeting-ballot-not-admitted", "工作区已到期，您在到期前没有完成核验入会，不能参加此表决");
 const notListed = () => new HttpError(409, "meeting-ballot-not-listed", "工作区已到期，到期前留存的名册中没有您的表决资格，不能参加此表决");
 const contentChanged = () => new HttpError(409, "meeting-ballot-content-changed", "表决内容或计票规则与到期前留存的快照不一致，已停止收票，请联系会议管理人");
+const basisChanged = () => new HttpError(409, "meeting-ballot-basis-changed", "到期时保留的计票依据不完整或已被改动，已停止计票，请联系会议管理人");
 const voterChanged = () => new HttpError(409, "meeting-ballot-voter-changed", "您的名册信息或债权额与到期前留存的快照不一致，不能提交表决，请联系会议管理人");
 
 type PollRow = {
@@ -71,6 +75,7 @@ function sortKeys(value: unknown): unknown {
 const canonical = (value: unknown) => JSON.stringify(sortKeys(jsonify(value)));
 
 const partOf = (subject: string) => String(Number.parseInt(recordDigest(subject).slice(0, 8), 16) % PARTS);
+const basisKey = (database: string, meeting: string, digest: string) => new RecordId(BASIS_TABLE, recordDigest(database, meeting, digest));
 const meetingKey = (database: string, meeting: string) => recordDigest(database, meeting);
 const voterKey = (database: string, meeting: string, pass: string) => new RecordId(VOTER_TABLE, recordDigest(database, meeting, pass));
 
@@ -214,6 +219,9 @@ const leaseSql = `SELECT VALUE id FROM $pass WHERE meeting = $meeting AND roster
  */
 export class RosterBallotContinuity {
   private readonly run: RosterQuery["query"];
+  private readonly preserving = new Map<string, Promise<boolean>>();
+  /** 计票依据写入后不变，按编号缓存解析结果。 */
+  private readonly bases = new Map<string, FrozenVotingBasis>();
 
   constructor(run: RosterQuery["query"]) {
     this.run = async (sql, vars) => {
@@ -340,6 +348,9 @@ export class RosterBallotContinuity {
       if (state.normal) return false;
       const poll = this.verify(state, meeting, String(write.poll), subject);
       if (!poll.options.some(({ key }) => key === write.choice)) throw badChoice();
+      // 先保留到期时的计票依据，投票事务只登记它已被使用。
+      const basisId = basisKey(database, meeting, state.stored!.digest);
+      await this.preserve(database, meeting);
       try {
         await writeVotingTransaction({ query: this.run }, `BEGIN TRANSACTION;
           ${voteSourceSql}
@@ -351,14 +362,109 @@ export class RosterBallotContinuity {
           LET $weightKey = $pollRow.weight_key;
           LET $rawWeight = IF $weightKey != NONE { $row.weights[array::find_index($weightKeys, $weightKey)] };
           ${ballotWriteSql}
+          LET $votedAfterExpiry = (SELECT VALUE at FROM $ballot)[0] >= $authority.cutoff;
           USE DB _system;
-          COMMIT TRANSACTION;`, { ...vars, weightKeys, expectedProof: state.proof });
+          LET $basis = SELECT used_at, cutoff FROM ONLY $basisId;
+          IF $basis = NONE OR $basis.cutoff != $authority.cutoff { THROW 'snapshot-superseded'; };
+          IF $votedAfterExpiry AND ($basis.used_at = NONE OR $basis.used_at < $authority.cutoff) { UPDATE $basisId SET used_at = $now RETURN NONE; };
+          COMMIT TRANSACTION;`, { ...vars, weightKeys, basisId, expectedProof: state.proof });
         return true;
       } catch (error) {
         if (!(error instanceof Error) || !error.message.includes("snapshot-superseded")) throw error;
         if (attempt >= 2) throw busy();
       }
     }
+  }
+
+  /**
+   * 到期后把最后一份快照单独保留，续费后的刷新不会覆盖它。重复调用不产生写入。
+   * 返回 true 表示已有人在本次到期后投票，此依据将用于计票。
+   */
+  preserve(database: string, meeting: string): Promise<boolean> {
+    const key = meetingKey(database, meeting);
+    let pending = this.preserving.get(key);
+    if (!pending) {
+      pending = this.preserveOnce(database, meeting).finally(() => { this.preserving.delete(key); });
+      this.preserving.set(key, pending);
+    }
+    return pending;
+  }
+
+  private async preserveOnce(database: string, meeting: string): Promise<boolean> {
+    const scope = this.scope(database, meeting);
+    const [stored] = rowsOf<{ digest: string }>(await this.run("SELECT digest FROM $snapshotId;", scope));
+    if (!stored) return false;
+    const basisId = basisKey(database, meeting, stored.digest);
+    const result = await retryAtomicConflict(() => this.run(`BEGIN;
+      ${scopeSql}
+      LET $eligible = ${graceSql} AND $stored.digest = $digest AND $stored.captured_at < $authority.cutoff;
+      LET $basis = SELECT used_at, cutoff FROM ONLY $basisId;
+      LET $fresh = $eligible AND ($basis = NONE OR $basis.cutoff != $authority.cutoff);
+      USE DB $database;
+      LET $ready = ((SELECT VALUE version FROM ONLY schema_version:current) ?? 0) >= $templateVersion;
+      IF $fresh AND $ready AND !record::exists($basisId) {
+        LET $header = SELECT VALUE content FROM ONLY $snapshotId;
+        IF $header = NONE OR crypto::sha256($header) != $digest { THROW 'ballot-basis-changed'; };
+        CREATE $basisId SET meeting = $meeting, content = $header RETURN NONE;
+        LET $copies = SELECT type::record('${BASIS_PART_TABLE}', string::concat(record::id($basisId), '_', record::id(id))) AS id,
+          $basisId AS basis, content, digest FROM ${PART_TABLE} WHERE meeting = $meeting;
+        INSERT INTO ${BASIS_PART_TABLE} $copies RETURN NONE;
+      };
+      -- 发布交接期间旧版后端接受的到期后投票没有登记，在此补登。
+      LET $voted = $eligible AND $ready AND (SELECT VALUE id FROM roster_meeting_ballot WHERE meeting = $meeting AND at >= $authority.cutoff LIMIT 1)[0] != NONE;
+      USE DB _system;
+      -- 续费后内容未变时会沿用同一份依据，以本次到期后是否使用过为准。
+      LET $used = $basis.used_at != NONE AND $basis.used_at >= $authority.cutoff;
+      IF $fresh AND $ready {
+        UPSERT $basisId MERGE { workspace: $workspace, database: $database, meeting: $meetingText, digest: $digest,
+          captured_at: $stored.captured_at, cutoff: $authority.cutoff } RETURN NONE;
+      };
+      IF $voted AND !$used { UPDATE $basisId SET used_at = time::now() RETURN NONE; };
+      RETURN { preserved: { used: $voted OR $used } };
+      COMMIT;`, { ...scope, basisId, digest: stored.digest, templateVersion: SNAPSHOT_TEMPLATE_VERSION })).catch((error: unknown) => {
+      if (error instanceof Error && error.message.includes("ballot-basis-changed")) throw contentChanged();
+      throw error;
+    });
+    return pick<{ preserved: { used: boolean } }>(result, "preserved")?.preserved.used === true;
+  }
+
+  /** 有人在到期后投过票的计票依据，按最近一次使用的先后排列。内容与系统库摘要不符时拒绝计票。 */
+  async frozen(database: string, meeting: string): Promise<FrozenVotingBasis[]> {
+    this.scope(database, meeting);
+    const used = rowsOf<{ id: RecordId; digest: string; captured_at: DateTime }>(await this.run(
+      `SELECT id, digest, captured_at, used_at FROM ${BASIS_TABLE} WHERE database = $database AND meeting = $meetingText AND used_at != NONE ORDER BY used_at;`,
+      { database, meetingText: meeting },
+    ));
+    const found: FrozenVotingBasis[] = [];
+    for (const { id, digest, captured_at } of used) {
+      const key = String(id);
+      const basis = this.bases.get(key) ?? await this.readBasis(database, id, digest);
+      this.bases.delete(key);
+      this.bases.set(key, basis);
+      if (this.bases.size > 8) this.bases.delete(this.bases.keys().next().value!);
+      found.push({ ...basis, capturedAt: new Date(dateTimeTimestamp(captured_at)).toISOString() });
+    }
+    return found;
+  }
+
+  private async readBasis(database: string, basisId: RecordId, digest: string): Promise<FrozenVotingBasis> {
+    const basis = pick<{ basis: { header?: string; parts: Array<{ content: string }> } }>(await this.run(`BEGIN;
+      USE DB $database;
+      LET $basis = { header: (SELECT VALUE content FROM ONLY $basisId), parts: (SELECT content FROM ${BASIS_PART_TABLE} WHERE basis = $basisId) };
+      USE DB _system;
+      RETURN { basis: $basis };
+      COMMIT;`, { database, basisId }), "basis")?.basis;
+    if (!basis?.header || sha256(basis.header) !== digest) throw basisChanged();
+    const { polls, parts, rules } = JSON.parse(basis.header) as SnapshotContent & { rules: Rules };
+    const contents = new Map(basis.parts.map(({ content }) => [sha256(content), content]));
+    const voters = Object.values(parts).flatMap((part) => {
+      const content = contents.get(part);
+      if (!content) throw basisChanged();
+      return (JSON.parse(content) as Array<FrozenVoter & { identity?: string; weights?: unknown }>)
+        .map(({ identity: _identity, weights: _weights, ...voter }) => voter);
+    });
+    return { capturedAt: "", pollIds: Object.keys(polls), hasWeightField: rules.weight !== undefined, procedureType: rules.procedure,
+      votingSettings: rules.settings, employeeTotalAmount: rules.employee, voters };
   }
 
   /** 权重列以快照为准，现状缺列时比较结果必然不同。返回 undefined 表示工作区已恢复正常。 */
@@ -443,6 +549,8 @@ export class RosterBallotContinuity {
     return pick<{ renewed: boolean }>(result, "renewed")?.renewed === true;
   }
 }
+
+const rowsOf = <T>(result: unknown): T[] => Array.isArray(result) && Array.isArray(result.at(-1)) ? result.at(-1) as T[] : [];
 
 /** 事务结果含 BEGIN、COMMIT 等空值，只取带指定键的返回对象。 */
 function pick<T extends object>(result: unknown, key: keyof T & string): T | undefined {

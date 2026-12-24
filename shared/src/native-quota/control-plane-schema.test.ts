@@ -174,6 +174,7 @@ describe("_system native quota control-plane schema", () => {
       105, // 名册会议开始与收尾回执。
       106, // 名册表决到期续投的快照摘要与入场登记。
       107, // 表决快照巡检已发出的告警。
+      108, // 到期时单独保留的计票依据。
     ];
     expect(versions).toEqual(expected);
   });

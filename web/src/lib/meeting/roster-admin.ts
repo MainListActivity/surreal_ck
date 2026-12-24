@@ -1,3 +1,4 @@
+import type { FrozenVotingBasis } from "@surreal-ck/shared/roster-meeting-tally";
 import { meetingRuntime } from "../i18n/meeting-runtime";
 import type { MeetingSfuRoom, RosterMeetingCommand, RosterMeetingModeration } from "@surreal-ck/shared";
 import { refresh } from "../auth";
@@ -73,6 +74,7 @@ export function createRosterAdminApi(slug: string, getToken: () => Promise<strin
     },
     polls: async (id: string) => (await json<{ polls: RosterPollResult[] }>(`${meetingPath(id)}/polls`)).polls,
     createPoll: (id: string, input: RosterPollInput) => request(`${meetingPath(id)}/polls`, "POST", input),
+    votingBasis: async (id: string) => (await json<{ frozen: FrozenVotingBasis[] }>(`${meetingPath(id)}/voting-basis`)).frozen ?? [],
     archiveConfig: (id: string) => json<RosterArchiveConfig>(`${meetingPath(id)}/archive-config`),
     provisionArchive: (id: string, weightField?: string, language?: Locale) =>
       json<RosterArchiveConfig & { createdCount: number }>(`${meetingPath(id)}/archive-config`, "POST", { weightField, language }),

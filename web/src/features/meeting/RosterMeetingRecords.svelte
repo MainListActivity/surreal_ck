@@ -5,9 +5,10 @@
   import { formatBeijingTime } from "@surreal-ck/shared/date-format";
   import { isEntityWorkbookTable } from "@surreal-ck/shared/workbook-system-specs";
   import {
-    buildRosterMeetingVoting, canonicalRosterWeightField, defaultResolutionThreshold, employeeOfflineBallotSchema,
+    canonicalRosterWeightField, defaultResolutionThreshold, employeeOfflineBallotSchema, rosterVotingSettingsSchema,
     type RosterVotingBasisField, type RosterVotingSettings, type RosterVotingSource,
   } from "@surreal-ck/shared/roster-meeting-voting";
+  import { buildRosterMeetingTally, type FrozenVotingBasis, type TallyNotice, type TallyWeight } from "@surreal-ck/shared/roster-meeting-tally";
   import {
     buildResolutionAnnouncementDraft, formatVotingAmount, formatVotingBasisList,
     POLL_MATTER_TYPES, REORG_VOTING_GROUP_KEYS, RESOLUTION_THRESHOLD_KINDS,
@@ -18,7 +19,7 @@
   import { createAdaptivePoller, isTerminalPollingError, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
   import type { createRosterAdminApi, RosterMeeting } from "../../lib/meeting/roster-admin";
   import {
-    archiveFields, buildRosterArchiveCsv, defaultRosterWeightField, isRosterArchiveSheet, localizeRosterArchive,
+    archivedTallyNotices, archiveFields, buildRosterArchiveCsv, defaultRosterWeightField, isRosterArchiveSheet, localizeRosterArchive,
     printRosterArchive, readRosterArchive,
     type ArchiveKind, type RosterArchiveConfig, type RosterArchiveSheets, type RosterWorkbookSheet,
   } from "../../lib/meeting/roster-archive";
@@ -31,6 +32,7 @@
   const votingCopy = $derived($meetingCatalog.messages.voting);
   const basisCopy = $derived($meetingCatalog.messages.votingBasisList);
   const votingDetails = $derived($meetingCatalog.messages.votingDetails);
+  const noticeCopy = $derived($meetingCatalog.messages.tallyNotice);
   const exportCopy = $derived($meetingCatalog.messages.rosterExports);
 
   let { api, slug, meeting, sheets, polls: providedPolls, pollsError: providedError, onrefresh, onSheetsCreated }: {
@@ -63,6 +65,11 @@
   let votingSettings = $state<RosterVotingSettings>({});
   let savedVotingSettings = $state("{}");
   let votingSource = $state.raw<RosterVotingSource>();
+  let frozenBases = $state.raw<FrozenVotingBasis[]>([]);
+  /** 归档后以归档保存的说明为准；旧归档没有说明，不补加。 */
+  let archivedNotices = $state.raw<Map<string, TallyNotice>>();
+  /** 差异可达上万行，展开后才渲染。 */
+  const openedNotices = $state<Record<string, boolean>>({});
   let votingSourceLoading = $state(false);
   let votingSourceError = $state("");
   let votingSourceRequest = 0;
@@ -95,8 +102,8 @@
   const rosterSheet = $derived(sheets.find((entry) => String(entry.id) === meeting.sheet_id));
   const rosterWeightField = $derived(savedWeightField || canonicalRosterWeightField(rosterSheet?.column_defs));
   const threshold = $derived(votingSettings.threshold ?? defaultThreshold);
-  const voting = $derived(buildRosterMeetingVoting(
-    votingSource ?? { rows: [], hasWeightField: !!rosterWeightField },
+  const voting = $derived(buildRosterMeetingTally(
+    votingSource ?? { rows: [], hasWeightField: !!rosterWeightField }, votingSource ? frozenBases : [],
     polls ?? [], defaultThreshold, votingSettings,
   ));
   const groupedVerdicts: Record<ReorganizationGroupedEvaluation["status"], string> = $derived({
@@ -205,10 +212,11 @@
     votingSourceLoading = !!table;
     if (!table) return;
     try {
-      const source = await readRosterVotingSource(
-        getSurreal(), table, field, grouped, meeting.check_field, meeting.display_field,
-      );
-      if (!disposed && requested === votingSourceRequest) votingSource = source;
+      const [source, frozen] = await Promise.all([
+        readRosterVotingSource(getSurreal(), table, field, grouped, meeting.check_field, meeting.display_field),
+        api.votingBasis(meeting.id),
+      ]);
+      if (!disposed && requested === votingSourceRequest) { frozenBases = frozen; votingSource = source; }
     } catch {
       if (!disposed && requested === votingSourceRequest) votingSourceError = copy.votingBasisFailed;
     } finally {
@@ -229,6 +237,30 @@
     if (serialized === savedVotingSettings) return;
     await writeRosterVotingSettings(getSurreal(), meeting.id, settings);
     if (!disposed) savedVotingSettings = serialized;
+  }
+
+  function weightText(value: TallyWeight | undefined) {
+    if (!value) return noticeCopy.absent;
+    if (value.groups) {
+      const shares = REORG_VOTING_GROUP_KEYS.flatMap((key) => value.groups?.[key] ? [`${votingCopy.groups[key]} ${formatVotingAmount(value.groups[key])}`] : []);
+      return shares.join($meetingCatalog.messages.resolutionNotice.listSeparator) || "0";
+    }
+    return value.securedOnly ? noticeCopy.securedOnly : formatVotingAmount(value.weight);
+  }
+
+  /** 到期前已指定的同意选项属于计票规则，不能事后更换。 */
+  function approveKeyFrozen(pollId: string) {
+    return voting.frozenPolls.has(pollId) && frozenBases.some(({ pollIds, votingSettings: settings }) => {
+      const parsed = rosterVotingSettingsSchema.safeParse(settings).data;
+      return pollIds.includes(pollId) && parsed?.approveKeys?.[pollId] !== undefined;
+    });
+  }
+
+  async function loadArchivedNotices(voteTable: string) {
+    try {
+      const { rows } = await readRosterArchive(getSurreal(), meeting.id, voteTable, "vote");
+      if (!disposed) archivedNotices = new Map([...archivedTallyNotices(rows)].map(([id, { notice }]) => [id, notice]));
+    } catch { /* 归档暂不可读时不显示说明，归档内容本身不受影响。 */ }
   }
 
   function errorText(cause: unknown, fallback: string) {
@@ -315,6 +347,8 @@
       const config = await api.archiveConfig(meeting.id);
       if (disposed) return;
       defaults = config.defaults;
+      archivedNotices = config.archived ? new Map() : undefined;
+      if (config.archived && config.voteSheet) void loadArchivedNotices(config.voteSheet);
       attendanceSheet = config.attendanceSheet ?? "";
       voteSheet = config.voteSheet ?? "";
       ballotSheet = config.ballotSheet ?? "";
@@ -383,6 +417,8 @@
       ballotSheet = written.ballotSheet ?? ballotSheet;
       archiveNeedsBindPrompt = false;
       archiveCanRetry = false;
+      archivedNotices = new Map();
+      void loadArchivedNotices(written.voteSheet);
       archiveNotice = written.ballotSheet
         ? copy.allArchivesSaved
         : copy.archiveSaved;
@@ -581,6 +617,7 @@
       <p class="hint">{copy.absentAbstainRule}</p>
     {/if}
     <p class="hint">{copy.attendanceRule}</p>
+    {#if voting.frozenPolls.size}<p class="hint">{noticeCopy.frozenSettings}</p>{/if}
     {#if votingSourceLoading}<p role="status">{copy.loadingBasis}</p>{/if}
     {#if votingSourceError}<p role="alert">{votingSourceError}</p>{/if}
     <div class="actions">
@@ -606,6 +643,7 @@
     {@const evaluation = assessment.threshold === "reorganization_grouped" ? undefined : assessment.evaluation}
     {@const pending = votingSourceLoading || grouped?.status === "basis_insufficient" || evaluation?.basisInsufficient}
     {@const passed = grouped ? grouped.status === "all_passed" : evaluation?.passed}
+    {@const notice = votingSourceLoading ? undefined : archivedNotices ? archivedNotices.get(poll.id) : voting.notices.get(poll.id)}
     <article>
       <div class="actions">
         <h4>{poll.title}</h4>
@@ -633,7 +671,7 @@
       <p>{copy.deadline}{" "}<time datetime={poll.deadline}>{formatBeijingTime(poll.deadline)}</time></p>
       <div class="actions">
         <label>{copy.yesOption}
-          <select value={assessment.approveKey} onchange={(event) => {
+          <select value={assessment.approveKey} disabled={approveKeyFrozen(poll.id)} onchange={(event) => {
             votingSettings.approveKeys = { ...votingSettings.approveKeys, [poll.id]: event.currentTarget.value };
           }}>
             {#each poll.results as result (result.key)}
@@ -643,6 +681,39 @@
         </label>
         {#if !votingSourceLoading}<span class="hint">{tallyText(grouped, evaluation, $meetingCatalog.language, votingCopy)}</span>{/if}
       </div>
+      {#if notice}
+        <div class="tally-notice" role="note">
+          <strong>{noticeCopy.kinds[notice.kind]}</strong>
+          {#if notice.capturedAt}<p class="hint">{noticeCopy.capturedAt(formatBeijingTime(notice.capturedAt))}</p>{/if}
+          {#if notice.differences.length}
+            <details ontoggle={(event) => { if (event.currentTarget.open) openedNotices[poll.id] = true; }}>
+              <summary>{noticeCopy.differences(notice.differenceTotal ?? notice.differences.length)}</summary>
+              <p class="hint">{noticeCopy.sensitive}</p>
+              {#if notice.differenceTotal}<p class="hint">{noticeCopy.partial(notice.differences.length, notice.differenceTotal)}</p>{/if}
+              <div class="ballot-table">
+                <table aria-label={noticeCopy.tableLabel(poll.title)}>
+                  <thead><tr>
+                    <th scope="col">{copy.name}</th><th scope="col">{noticeCopy.recorded}</th>
+                    <th scope="col">{noticeCopy.counted}</th><th scope="col">{noticeCopy.current}</th>
+                  </tr></thead>
+                  <tbody>
+                    {#each openedNotices[poll.id] ? notice.differences : [] as entry (entry.subject)}
+                      <tr>
+                        <th scope="row">{entry.name}</th>
+                        <td>{entry.recorded === undefined ? "—" : formatVotingAmount(entry.recorded)}</td>
+                        <td>{weightText(entry.counted)}</td>
+                        <td>{weightText(entry.current)}</td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          {:else}
+            <p class="hint">{noticeCopy.noDifference}</p>
+          {/if}
+        </div>
+      {/if}
       {#if !votingSourceLoading && evaluation}
         {@const basis = $meetingCatalog.language === "zh" ? evaluation : basisCopy.describe(evaluation.matterType)}
         <div class="hint">
@@ -891,6 +962,8 @@
   .voting-panel .actions input { width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; }
   .voting-panel .hint { overflow-wrap: anywhere; }
   .voting-panel td input { width: 8rem; max-width: 100%; box-sizing: border-box; }
+  .tally-notice { display: grid; gap: 0.35rem; padding: 0.6rem 0.75rem; border: 1px solid color-mix(in srgb, var(--warning) 25%, transparent); border-radius: var(--radius-control); background: var(--warning-bg); }
+  .tally-notice p { margin: 0; }
   .actions { display: flex; flex-wrap: wrap; align-items: end; gap: 0.5rem; }
   .actions label:has(input[type="checkbox"]) { display: flex; align-items: center; }
   .hint { margin: 0; color: var(--text-3); font-size: var(--fs-sm); }

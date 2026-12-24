@@ -41,6 +41,7 @@ type Ballots = {
   active(): Promise<ActiveBallotMeeting[]>;
   capture(database: string, meeting: string): Promise<CaptureOutcome>;
   coverage(database: string, meeting: string): Promise<BallotCoverage>;
+  preserve(database: string, meeting: string): Promise<boolean>;
 };
 type Watch = {
   database: string; meeting: string; until?: number;
@@ -51,6 +52,8 @@ type Watch = {
   /** 已确认快照覆盖全部未截止表决；undefined 表示尚无法确认。 */
   usable?: boolean;
   reason?: string;
+  /** 到期时的计票依据已保留，并且已登记有人投票。 */
+  basisUsed?: boolean;
   /** 每次发布表决加一。发布前开始的采集不能证明新表决已有快照。 */
   epoch: number;
 };
@@ -171,7 +174,14 @@ export class RosterBallotMonitor {
   private async check(watch: Watch): Promise<boolean> {
     const remaining = this.remaining(watch);
     let ok = true;
-    if (remaining > 0 && (remaining <= NEAR || watch.nextAt <= this.now())) ok = await this.capture(watch);
+    if (remaining > 0) {
+      watch.basisUsed = false;
+      if (remaining <= NEAR || watch.nextAt <= this.now()) ok = await this.capture(watch);
+    } else if (remaining > -DAY && !watch.basisUsed) {
+      // 到期后立即单独保留最后一份快照，续费后的刷新不会覆盖它。
+      try { watch.basisUsed = await bounded(CAPTURE_TIMEOUT, () => this.ballots.preserve(watch.database, watch.meeting)); }
+      catch (error) { if (!refused(error)) return this.fault(watch, error); }
+    }
     // 到期后不再采集，只确认已有快照。
     if (remaining <= 0 && watch.usable === true) this.healthy(watch);
     else if (remaining <= URGENT && watch.open) {

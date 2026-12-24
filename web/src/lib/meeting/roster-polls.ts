@@ -29,6 +29,8 @@ export type RosterPollResult = RosterPollInput & {
   id: string; version: string; results: (RosterPollOption & { count: number; weight: number })[];
   ballots: RosterBallotDetail[];
   joinedSubjects: string[];
+  /** 议题是否绑定名册权重列。旧后端不返回。 */
+  weighted?: boolean;
 };
 
 async function readCaseClaims(conn: Pick<SurrealConn, "query">): Promise<RosterCaseClaimRecord[]> {
