@@ -81,6 +81,13 @@ export const meetingZh = {
       startUnconfirmed: "会议开始凭证暂未确认，请稍后重试",
       workspaceReadOnly: "托管订阅已失效，工作区目前只读，仍可查看和导出数据。",
     },
+    ballotRefused: {
+      snapshotMissing: "工作区已到期，且到期前没有留存此表决的资格与内容快照，不能继续投票",
+      notAdmitted: "工作区已到期，您在到期前没有完成核验入会，不能参加此表决",
+      notListed: "工作区已到期，到期前留存的名册中没有您的表决资格，不能参加此表决",
+      contentChanged: "表决内容或计票规则与到期前留存的快照不一致，已停止收票，请联系会议管理人",
+      voterChanged: "您的名册信息或债权额与到期前留存的快照不一致，不能提交表决，请联系会议管理人",
+    },
     rosterCheck: {
       optional: "名册校对（如有要求）",
       field: "名册校对",

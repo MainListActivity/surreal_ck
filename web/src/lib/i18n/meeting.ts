@@ -39,9 +39,20 @@ export function rosterSettlementIssueText(error: unknown, feedback: Feedback, st
   return undefined;
 }
 
+const ballotRefusals = {
+  "meeting-ballot-snapshot-missing": "snapshotMissing",
+  "meeting-ballot-not-admitted": "notAdmitted",
+  "meeting-ballot-not-listed": "notListed",
+  "meeting-ballot-content-changed": "contentChanged",
+  "meeting-ballot-voter-changed": "voterChanged",
+} as const satisfies Record<string, keyof Feedback["ballotRefused"]>;
+
 export function rosterIssueText(error: unknown, fallback: string, language: Locale, feedback: Feedback): string {
   const settlement = rosterSettlementIssueText(error, feedback);
   if (settlement) return settlement;
+  if (error instanceof RosterRequestError && error.code && Object.hasOwn(ballotRefusals, error.code)) {
+    return feedback.ballotRefused[ballotRefusals[error.code as keyof typeof ballotRefusals]];
+  }
   if (language === "zh") return rosterErrorText(error, fallback);
   if (error instanceof RosterRequestError) {
     if (error.code === "meeting-poll-closed") return feedback.roster.pollClosed;
