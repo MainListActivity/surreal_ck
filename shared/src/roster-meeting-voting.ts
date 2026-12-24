@@ -470,7 +470,9 @@ export function formatVoterStandingEn({ threshold, basis, votingWeight, groupSum
 type CaseClaimSource = Pick<RosterVotingSource, "caseClaims" | "claimSubmissions" | "claimDecisions">;
 
 /** 一次建立债权索引，供整份名册逐行查询。 */
-export function createCaseClaimResolver(source: CaseClaimSource): (row: RosterVotingRow) => CaseUnsecuredVotingWeight | undefined {
+export function createCaseClaimResolver(source: CaseClaimSource & Pick<RosterVotingSource, "resolvedClaims">): (row: RosterVotingRow) => CaseUnsecuredVotingWeight | undefined {
+  const { resolvedClaims } = source;
+  if (resolvedClaims) return (row) => resolvedClaims.get(String(row.id));
   const caseClaims = source.caseClaims ?? assembleCaseClaims(source.claimSubmissions, source.claimDecisions);
   if (!caseClaims.length) return () => undefined;
   const index = mergeCaseClaimWeights(caseClaims);

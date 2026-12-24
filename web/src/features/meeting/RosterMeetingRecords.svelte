@@ -8,7 +8,7 @@
     canonicalRosterWeightField, defaultResolutionThreshold, employeeOfflineBallotSchema, rosterVotingSettingsSchema,
     type RosterVotingBasisField, type RosterVotingSettings, type RosterVotingSource,
   } from "@surreal-ck/shared/roster-meeting-voting";
-  import { buildRosterMeetingTally, type FrozenVotingBasis, type TallyNotice, type TallyWeight } from "@surreal-ck/shared/roster-meeting-tally";
+  import { buildArchivedMeetingTally, buildRosterMeetingTally, type ArchivedEvaluation, type ArchivedTallyBasis, type FrozenVotingBasis, type TallyNotice, type TallyWeight } from "@surreal-ck/shared/roster-meeting-tally";
   import {
     buildResolutionAnnouncementDraft, formatVotingAmount, formatVotingBasisList,
     POLL_MATTER_TYPES, REORG_VOTING_GROUP_KEYS, RESOLUTION_THRESHOLD_KINDS,
@@ -19,7 +19,7 @@
   import { createAdaptivePoller, isTerminalPollingError, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
   import type { createRosterAdminApi, RosterMeeting } from "../../lib/meeting/roster-admin";
   import {
-    archivedTallyNotices, archiveFields, buildRosterArchiveCsv, defaultRosterWeightField, isRosterArchiveSheet, localizeRosterArchive,
+    archivedEvaluations, archivedTallyNotices, archiveFields, buildRosterArchiveCsv, defaultRosterWeightField, isRosterArchiveSheet, localizeRosterArchive,
     printRosterArchive, readRosterArchive,
     type ArchiveKind, type RosterArchiveConfig, type RosterArchiveSheets, type RosterWorkbookSheet,
   } from "../../lib/meeting/roster-archive";
@@ -66,6 +66,10 @@
   let savedVotingSettings = $state("{}");
   let votingSource = $state.raw<RosterVotingSource>();
   let frozenBases = $state.raw<FrozenVotingBasis[]>([]);
+  /** 首次归档采用的依据。旧归档没有依据，改读归档表保存的判定结果。 */
+  let archivedBasis = $state.raw<ArchivedTallyBasis>();
+  let archivedResults = $state.raw<Map<string, ArchivedEvaluation>>();
+  let archivedReadFailed = $state(false);
   /** 归档后以归档保存的说明为准；旧归档没有说明，不补加。 */
   let archivedNotices = $state.raw<Map<string, TallyNotice>>();
   /** 差异可达上万行，展开后才渲染。 */
@@ -101,11 +105,20 @@
 
   const rosterSheet = $derived(sheets.find((entry) => String(entry.id) === meeting.sheet_id));
   const rosterWeightField = $derived(savedWeightField || canonicalRosterWeightField(rosterSheet?.column_defs));
-  const threshold = $derived(votingSettings.threshold ?? defaultThreshold);
-  const voting = $derived(buildRosterMeetingTally(
+  const archived = $derived(archivedNotices !== undefined);
+  const shownSettings = $derived(archivedBasis?.settings ?? votingSettings);
+  const threshold = $derived(shownSettings.threshold ?? archivedBasis?.threshold ?? defaultThreshold);
+  const voting = $derived(archivedBasis && votingSource ? buildArchivedMeetingTally(archivedBasis, frozenBases, polls ?? []) : buildRosterMeetingTally(
     votingSource ?? { rows: [], hasWeightField: !!rosterWeightField }, votingSource ? frozenBases : [],
     polls ?? [], defaultThreshold, votingSettings,
   ));
+  const evaluations = $derived(archived && !archivedBasis && archivedResults?.size
+    ? new Map([...voting.evaluations, ...archivedResults]) : voting.evaluations);
+  const archivedHint = $derived(!archived || votingSourceLoading ? undefined
+    : archivedBasis ? copy.archiveFixed
+    : archivedReadFailed ? copy.archiveFixedUnavailable
+    : !archivedResults ? copy.archiveFixedLoading
+    : (polls ?? []).every(({ id }) => archivedResults?.has(id)) ? copy.archiveFixed : copy.archiveFixedNoDetail);
   const groupedVerdicts: Record<ReorganizationGroupedEvaluation["status"], string> = $derived({
     all_passed: copy.allGroupsPassed, partial_failed: copy.someGroupsFailed, all_failed: copy.allGroupsFailed, basis_insufficient: copy.groupBasisPending,
   });
@@ -188,7 +201,23 @@
   }
 
   function openResolutionAnnouncement() {
-    resolutionDraft = buildResolutionAnnouncementDraft({
+    const noted = [...evaluations].map(([id, evaluation]) => {
+      const notice = archivedNotices ? archivedNotices.get(id) : voting.notices.get(id);
+      return notice ? { ...evaluation, tallyNotice: noticeCopy.kinds[notice.kind] } : evaluation;
+    });
+    // 旧归档只有各议题的判定结果，汇总数字取自其中，不混入当前名册。
+    const kept = archived && !archivedBasis && archivedResults?.size
+      ? [...archivedResults.values()].flatMap((entry) => entry.threshold === "reorganization_grouped" ? [] : [entry.evaluation])[0] : undefined;
+    resolutionDraft = buildResolutionAnnouncementDraft(kept ? {
+      meetingTitle: meeting.title,
+      scheduledAt: meeting.scheduled_at,
+      totalAttendees: kept.totalAttendees,
+      totalUnsecuredWeight: kept.totalUnsecuredWeight,
+      eligibleTotalCount: kept.eligibleTotalCount,
+      absentCount: kept.absentCount,
+      weightBasis: kept.weightBasis,
+      polls: noted,
+    } : {
       meetingTitle: meeting.title,
       scheduledAt: meeting.scheduled_at,
       totalAttendees: voting.totalAttendees,
@@ -200,7 +229,7 @@
       securedOnlyCount: voting.securedOnlyCount,
       unapprovedCount: voting.unapprovedCount,
       weightBasis: voting.weightBasis,
-      polls: [...voting.evaluations.values()],
+      polls: noted,
     }, $meetingCatalog.messages);
     resolutionDialogOpen = true;
   }
@@ -212,11 +241,14 @@
     votingSourceLoading = !!table;
     if (!table) return;
     try {
-      const [source, frozen] = await Promise.all([
-        readRosterVotingSource(getSurreal(), table, field, grouped, meeting.check_field, meeting.display_field),
-        api.votingBasis(meeting.id),
-      ]);
-      if (!disposed && requested === votingSourceRequest) { frozenBases = frozen; votingSource = source; }
+      const basis = await api.votingBasis(meeting.id);
+      const source = basis.archived ? { rows: [], hasWeightField: basis.archived.hasWeightField }
+        : await readRosterVotingSource(getSurreal(), table, field, grouped, meeting.check_field, meeting.display_field);
+      if (!disposed && requested === votingSourceRequest) {
+        frozenBases = basis.frozen ?? [];
+        archivedBasis = basis.archived;
+        votingSource = source;
+      }
     } catch {
       if (!disposed && requested === votingSourceRequest) votingSourceError = copy.votingBasisFailed;
     } finally {
@@ -232,6 +264,7 @@
   }
 
   export async function persistVotingSettings() {
+    if (archived) return;
     const settings = $state.snapshot(votingSettings);
     const serialized = JSON.stringify(settings);
     if (serialized === savedVotingSettings) return;
@@ -257,10 +290,13 @@
   }
 
   async function loadArchivedNotices(voteTable: string) {
+    archivedReadFailed = false;
     try {
       const { rows } = await readRosterArchive(getSurreal(), meeting.id, voteTable, "vote");
-      if (!disposed) archivedNotices = new Map([...archivedTallyNotices(rows)].map(([id, { notice }]) => [id, notice]));
-    } catch { /* 归档暂不可读时不显示说明，归档内容本身不受影响。 */ }
+      if (disposed) return;
+      archivedNotices = new Map([...archivedTallyNotices(rows)].map(([id, { notice }]) => [id, notice]));
+      archivedResults = archivedEvaluations(rows);
+    } catch { if (!disposed) archivedReadFailed = true; }
   }
 
   function errorText(cause: unknown, fallback: string) {
@@ -329,7 +365,7 @@
   }
 
   function exportBallots(poll: RosterPollResult) {
-    const assessment = voting.evaluations.get(poll.id);
+    const assessment = evaluations.get(poll.id);
     const ballotAnnotations = assessment && assessment.threshold !== "reorganization_grouped"
       ? assessment.ballotAnnotations
       : undefined;
@@ -404,6 +440,7 @@
   }
 
   async function performArchiveWrite() {
+    const again = archived;
     await persistVotingSettings();
     const written = await api.archive(meeting.id);
     if (!disposed) {
@@ -417,9 +454,13 @@
       ballotSheet = written.ballotSheet ?? ballotSheet;
       archiveNeedsBindPrompt = false;
       archiveCanRetry = false;
-      archivedNotices = new Map();
-      void loadArchivedNotices(written.voteSheet);
-      archiveNotice = written.ballotSheet
+      // 会议进行中生成的是阶段归档，结束后还会再归档，此时不锁定设置。
+      if (meeting.status === "closed") {
+        archivedNotices ??= new Map();
+        void loadArchivedNotices(written.voteSheet);
+        void refreshRosterBasis(rosterSheet?.table_name, rosterWeightField, threshold === "reorganization_grouped");
+      }
+      archiveNotice = again ? copy.archiveRegenerated : written.ballotSheet
         ? copy.allArchivesSaved
         : copy.archiveSaved;
     }
@@ -457,6 +498,7 @@
   /** 收尾完成由服务端确认。这里只刷新归档配置，不发起第二次写入。 */
   export async function refreshArchiveAfterSettlement(): Promise<void> {
     await loadConfig();
+    void refreshRosterBasis(rosterSheet?.table_name, rosterWeightField, threshold === "reorganization_grouped");
     if (!disposed && saved && !dirty) {
       archiveError = "";
       archiveCanRetry = false;
@@ -561,7 +603,7 @@
         <strong>{copy.legalTally}</strong>
       {/if}
       <label>{copy.votingThreshold}
-        <select value={threshold} onchange={(event) => { votingSettings.threshold = event.currentTarget.value as ResolutionThresholdKind; }}>
+        <select value={threshold} disabled={archived} onchange={(event) => { votingSettings.threshold = event.currentTarget.value as ResolutionThresholdKind; }}>
           {#each RESOLUTION_THRESHOLD_KINDS as kind (kind)}
             <option value={kind}>{votingCopy.thresholds[kind]}</option>
           {/each}
@@ -581,11 +623,11 @@
                 {@const basis = voting.defaultGroups[key]}
                 <tr>
                   <th scope="row">{label}</th>
-                  <td><input type="number" min="0" step="1" aria-label={copy.groupAttendance(label)}
-                    value={votingSettings.groups?.[key]?.totalAttendees} placeholder={String(basis?.totalAttendees ?? 0)}
+                  <td><input type="number" min="0" step="1" aria-label={copy.groupAttendance(label)} disabled={archived}
+                    value={shownSettings.groups?.[key]?.totalAttendees} placeholder={String(basis?.totalAttendees ?? 0)}
                     oninput={(event) => setGroupBasis(key, "totalAttendees", event.currentTarget.valueAsNumber)} /></td>
-                  <td><input type="number" min="0" step="0.0001" aria-label={copy.groupTotal(label)}
-                    value={votingSettings.groups?.[key]?.totalAmount} placeholder={String(basis?.totalAmount ?? 0)}
+                  <td><input type="number" min="0" step="0.0001" aria-label={copy.groupTotal(label)} disabled={archived}
+                    value={shownSettings.groups?.[key]?.totalAmount} placeholder={String(basis?.totalAmount ?? 0)}
                     oninput={(event) => setGroupBasis(key, "totalAmount", event.currentTarget.valueAsNumber)} /></td>
                 </tr>
               {/each}
@@ -596,12 +638,12 @@
     {:else}
       <div class="actions">
         <label>{copy.attendanceWithRights}
-          <input type="number" min="0" step="1" value={votingSettings.totalAttendees}
+          <input type="number" min="0" step="1" disabled={archived} value={shownSettings.totalAttendees}
             placeholder={String(voting.defaultUnsecured.totalAttendees)}
             oninput={(event) => { votingSettings.totalAttendees = inputBasis(event.currentTarget.valueAsNumber, true); }} />
         </label>
         <label>{copy.unsecuredTotal}
-          <input type="number" min="0" step="0.0001" value={votingSettings.totalUnsecuredWeight}
+          <input type="number" min="0" step="0.0001" disabled={archived} value={shownSettings.totalUnsecuredWeight}
             placeholder={String(voting.defaultUnsecured.totalUnsecuredWeight)}
             oninput={(event) => { votingSettings.totalUnsecuredWeight = inputBasis(event.currentTarget.valueAsNumber); }} />
         </label>
@@ -617,7 +659,8 @@
       <p class="hint">{copy.absentAbstainRule}</p>
     {/if}
     <p class="hint">{copy.attendanceRule}</p>
-    {#if voting.frozenPolls.size}<p class="hint">{noticeCopy.frozenSettings}</p>{/if}
+    {#if archivedHint}<p class="hint" role="note">{archivedHint}</p>{/if}
+    {#if voting.frozenPolls.size && !archived}<p class="hint">{noticeCopy.frozenSettings}</p>{/if}
     {#if votingSourceLoading}<p role="status">{copy.loadingBasis}</p>{/if}
     {#if votingSourceError}<p role="alert">{votingSourceError}</p>{/if}
     <div class="actions">
@@ -625,11 +668,11 @@
         onclick={() => void refreshRosterBasis(rosterSheet?.table_name, rosterWeightField, threshold === "reorganization_grouped")}>
         {copy.refreshBasis}
       </button>
-      <button type="button" disabled={archiveBusy || JSON.stringify(votingSettings) === savedVotingSettings}
+      <button type="button" disabled={archived || archiveBusy || JSON.stringify(votingSettings) === savedVotingSettings}
         onclick={() => void runArchive(async () => { await persistVotingSettings(); archiveNotice = copy.settingsSaved; })}>
         {copy.saveSettings}
       </button>
-      <button type="button" disabled={polls === undefined || votingSourceLoading} onclick={openResolutionAnnouncement}>
+      <button type="button" disabled={polls === undefined || votingSourceLoading || (archived && !archivedBasis && !archivedResults)} onclick={openResolutionAnnouncement}>
         {copy.generateNotice}
       </button>
     </div>
@@ -638,7 +681,7 @@
   {#if !polls && !pollsError}<p role="status">{copy.loadingResults}</p>{/if}
   {#if pollsError}<p role="alert">{pollsError}</p>{/if}
   {#each polls ?? [] as poll (poll.id)}
-    {@const assessment = voting.evaluations.get(poll.id)!}
+    {@const assessment = evaluations.get(poll.id)!}
     {@const grouped = assessment.threshold === "reorganization_grouped" ? assessment.reorganizationGroups : undefined}
     {@const evaluation = assessment.threshold === "reorganization_grouped" ? undefined : assessment.evaluation}
     {@const pending = votingSourceLoading || grouped?.status === "basis_insufficient" || evaluation?.basisInsufficient}
@@ -671,7 +714,7 @@
       <p>{copy.deadline}{" "}<time datetime={poll.deadline}>{formatBeijingTime(poll.deadline)}</time></p>
       <div class="actions">
         <label>{copy.yesOption}
-          <select value={assessment.approveKey} disabled={approveKeyFrozen(poll.id)} onchange={(event) => {
+          <select value={assessment.approveKey} disabled={archived || approveKeyFrozen(poll.id)} onchange={(event) => {
             votingSettings.approveKeys = { ...votingSettings.approveKeys, [poll.id]: event.currentTarget.value };
           }}>
             {#each poll.results as result (result.key)}
@@ -766,7 +809,7 @@
               </div>
             </form>
           {:else}
-            <button type="button" disabled={offlineSaving || archiveBusy} onclick={() => editEmployeeOfflineBallot(poll.id)}>
+            <button type="button" disabled={archived || offlineSaving || archiveBusy} onclick={() => editEmployeeOfflineBallot(poll.id)}>
               {offline ? copy.editOffline : copy.addOffline}
             </button>
           {/if}
@@ -913,7 +956,7 @@
     {#if saved && !dirty}
       <div class="actions">
         <button disabled={archiveBusy || !targetsAvailable} onclick={generateArchive}>
-          {archiveCanRetry ? copy.retryArchive : copy.generateArchive}
+          {archiveCanRetry ? copy.retryArchive : archived ? copy.regenerateArchive : copy.generateArchive}
         </button>
         <button disabled={archiveBusy} onclick={() => exportArchive("attendance", "csv")}>{copy.attendanceCsv}</button>
         <button disabled={archiveBusy} onclick={() => exportArchive("attendance", "pdf")}>{copy.attendancePdf}</button>
@@ -924,6 +967,7 @@
           <button disabled={archiveBusy} onclick={() => exportArchive("ballot", "pdf")}>{copy.ballotsPdf}</button>
         {/if}
       </div>
+      {#if archived}<p class="hint">{copy.archiveFixed}</p>{/if}
       <p class="hint">{copy.pdfHint}</p>
     {/if}
   {/if}

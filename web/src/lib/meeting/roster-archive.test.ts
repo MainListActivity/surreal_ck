@@ -5,7 +5,7 @@ import { meetingZh } from "../i18n/meeting.zh";
 import { conflict, quotaConflict, transactionFixture } from "../write-conflict.fixture";
 import type { SurrealConn } from "../surreal";
 import {
-  ARCHIVE_SHEET_SPECS, archivedTallyNotices, archiveFields, buildRosterArchiveCsv, createMissingArchiveSheets, defaultRosterWeightField,
+  ARCHIVE_SHEET_SPECS, archivedEvaluations, archivedTallyNotices, archiveFields, buildRosterArchiveCsv, createMissingArchiveSheets, defaultRosterWeightField,
   isRosterArchiveSheet, localizeRosterArchive, printRosterArchive, readRosterArchive,
 } from "./roster-archive";
 
@@ -65,6 +65,11 @@ test("归档说明随导出列出并翻译，旧归档不加说明", () => {
   expect(buildRosterArchiveCsv(english)).toContain(meetingEn.tallyNotice.kinds.snapshot_changed);
   expect(buildRosterArchiveCsv(english)).not.toContain("计票按到期前快照");
   expect(localizeRosterArchive({ ...table, rows: [{ ...row, legal_result: "{}" }] }, "vote", "en", meetingEn).notices).toBeUndefined();
+});
+
+test("归档判定按议题读取，历史自由文本不当作判定结果", () => {
+  const stored = JSON.stringify({ threshold: "special", approveKey: "yes", results: [], evaluation: { passed: true } });
+  expect([...archivedEvaluations([{ poll_id: "p", legal_result: stored }, { poll_id: "q", legal_result: "通过" }, { poll_id: "r" }]).keys()]).toEqual(["p"]);
 });
 
 test("归档 CSV 对公式型文本进行转义，保留数字和布尔值", () => {

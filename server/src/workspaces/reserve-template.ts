@@ -5,7 +5,7 @@ import { materializeWorkspaceMigrationSql, type WorkspaceMigrationExecutionClien
 
 // 只分离已审核过的顶层语句。迁移文件按约定顶层关键字顶格，嵌套语句缩进。
 // 遇到新增入口定义先拒绝预建，普通逐步开通仍可用。
-const deferred = new Set([1, 7, 61, 70, 74, 76, 77, 78, 80, 83, 84, 88, 89, 91, 92, 96]);
+const deferred = new Set([1, 7, 61, 70, 74, 76, 77, 78, 80, 83, 84, 88, 89, 91, 92, 96, 112]);
 
 export function splitReserveTemplate(scripts: readonly WorkspaceTemplateScript[]) {
   const access = new Map<string, string>();

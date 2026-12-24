@@ -5,10 +5,11 @@ import { extractNativeQuotaError, type NativeQuotaInfo } from "@surreal-ck/share
 import {
   defaultResolutionThreshold, MAX_VOTING_ROSTER, rosterVotingSettingsSchema, rosterPollAttendees, type RosterVotingSource,
 } from "@surreal-ck/shared/roster-meeting-voting";
-import { archivableTallyNotices, buildRosterMeetingTally, type FrozenVotingBasis, type RosterMeetingTally } from "@surreal-ck/shared/roster-meeting-tally";
+import { archivableTallyNotices, buildArchivedMeetingTally, captureArchivedTally, restoreJoinedSubjects, type ArchivedTallyBasis, type FrozenVotingBasis, type RosterMeetingTally } from "@surreal-ck/shared/roster-meeting-tally";
 import { dateTimeTimestamp, toIsoDateTimeString } from "../db/surreal-values";
 import { HttpError } from "../http-error";
 import { callRosterGateway, rosterArchiveApi, type RosterQuery } from "./roster-gateway";
+import { storeTally, type StoredTally } from "./roster-archived-tally";
 import { archiveVoteRowKey, recordDigest, rosterJoinedSubjects, rows, voteResultsWithAttendance, type Ballot } from "./roster-votes";
 
 export const archiveConfigSchema = z.object({
@@ -33,7 +34,7 @@ const safeArchiveTable = /^(ent_[a-z0-9_]{1,59}|mtg_arch_[a-z0-9_]{1,54})$/u;
 
 export type ArchiveSheet = { id: RecordId; workbook: RecordId; table_name: string; column_defs: unknown };
 export type ExpectedSubject = { subject: string; name: string };
-type ArchiveMeeting = { id: RecordId; title: string; vote_weight_key?: string; ends_at?: unknown; ended_at?: unknown };
+type ArchiveMeeting = { id: RecordId; title: string; status?: string; vote_weight_key?: string; ends_at?: unknown; ended_at?: unknown };
 type ArchivePass = { id: RecordId; roster_row: RecordId };
 export type TimelineEvent = {
   id: RecordId; subject: RecordId; pass: RecordId; kind: string; at: DateTime; connection?: string; actor?: string; name?: string;
@@ -145,6 +146,7 @@ export async function archiveMeeting(
   checkValuesBySubject?: ReadonlyMap<string, unknown>,
   settlementWrite?: (body: Record<string, unknown>) => Promise<void>,
   frozen: readonly FrozenVotingBasis[] = [],
+  archived?: { basis: ArchivedTallyBasis; stored: StoredTally },
 ) {
   const meetingId = String(meeting.id);
   const events = rows<TimelineEvent>(await db.query(
@@ -174,7 +176,9 @@ export async function archiveMeeting(
     ballotsByPoll.set(poll, groups);
   }
   const joinedEvents = events.filter(({ kind }) => kind === "joined");
-  const pollResults = await voteResultsWithAttendance(db, meeting, cutoff, joinedEvents);
+  const countedPolls = await voteResultsWithAttendance(db, meeting, cutoff, joinedEvents);
+  // 已归档会议沿用首次归档的出席名单，晚到的入会记录不改变人数。
+  const pollResults = archived ? restoreJoinedSubjects(archived.basis, countedPolls) : countedPolls;
   const attendees = new Set(pollResults.length
     ? pollResults.flatMap((poll) => [...rosterPollAttendees(poll)])
     : rosterJoinedSubjects(joinedEvents, cutoff));
@@ -192,8 +196,9 @@ export async function archiveMeeting(
       SELECT id, roster_row FROM roster_meeting_pass WHERE meeting = $meeting ORDER BY created_at, id;
     `, { meeting: meeting.id }))
     : [];
-  let voting: RosterMeetingTally | undefined;
-  if (pollResults.length) {
+  let basis = archived?.basis;
+  let source: RosterVotingSource & { procedureType?: unknown; votingSettings?: unknown } = { rows: [], hasWeightField: false };
+  if (!basis && pollResults.length) {
     const response = await callRosterGateway<RosterVotingSource & { procedureType?: unknown; votingSettings?: unknown }>(
       db, "voting-basis", { meeting: meeting.id },
     );
@@ -201,14 +206,16 @@ export async function archiveMeeting(
     if (response.body.rows.length > MAX_VOTING_ROSTER) {
       throw new HttpError(409, "meeting-archive-roster-limit", "此会议名册超过归档人数上限，请缩小名册范围");
     }
-    voting = buildRosterMeetingTally(
-      response.body,
-      frozen,
-      pollResults,
-      defaultResolutionThreshold(response.body.procedureType),
-      rosterVotingSettingsSchema.safeParse(response.body.votingSettings).data,
-    );
+    source = response.body;
   }
+  // 首次归档也从保存后的依据计票，保证以后重新生成得到同一结果。
+  basis ??= JSON.parse(JSON.stringify(jsonify(captureArchivedTally({ source, polls: pollResults, frozenCount: frozen.length, cutoff,
+    threshold: defaultResolutionThreshold(source.procedureType),
+    settings: rosterVotingSettingsSchema.safeParse(source.votingSettings).data })))) as ArchivedTallyBasis;
+  if (basis.frozenCount !== frozen.length) {
+    throw new HttpError(409, "meeting-archive-basis-changed", "首次归档的计票依据不完整或已被改动，已停止重新生成，请联系会议管理人");
+  }
+  const voting: RosterMeetingTally | undefined = pollResults.length ? buildArchivedMeetingTally(basis, frozen, pollResults) : undefined;
   const tallyNotices = voting && archivableTallyNotices(voting.notices);
   const votes = pollResults.flatMap((poll) => {
     const evaluatedPoll = voting?.evaluations.get(poll.id);
@@ -319,6 +326,8 @@ export async function archiveMeeting(
   const body = {
     ...binding, mode: "write", entries: [...attendance, ...votes],
     ...(targets.ballot ? { ballots: ballotEntries } : {}), subjects,
+    // 会议进行中生成的只是阶段归档，不固定结果。
+    ...(meeting.status === "closed" ? { tally: archived?.stored ?? storeTally(basis) } : {}),
   };
   try {
     if (settlementWrite) await settlementWrite(body);

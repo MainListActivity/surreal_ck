@@ -534,6 +534,8 @@ export type ResolutionAnnouncementPollSummary = {
   approveOptionLabel: string;
   matterType?: PollMatterType;
   matterTypeIsLegacyDefault?: boolean;
+  /** 计票权重与投票时或当前数据不同的提示，由管理员决定是否保留。 */
+  tallyNotice?: string;
   results: readonly { key: string; label: string; count: number; weight: number }[];
 } & (
   | {
@@ -646,6 +648,7 @@ export const resolutionNoticeZh = {
   approvalOption: "赞成计票选项",
   quote: (label: string) => `「${label}」`,
   conclusion: "表决结论",
+  tallyNotice: "计票说明",
   groupedVerdict: (grouped: ReorganizationGroupedSummary | undefined) => grouped?.summaryText ?? "待核定分组基准",
   groupLabels: REORG_VOTING_GROUP_LABELS,
   groupResults: REORG_GROUP_RESULT_LABELS,
@@ -758,6 +761,7 @@ export function buildResolutionAnnouncementDraft(
       lines.push(`### ${copy.item(index + 1, poll.title)}`, "");
       lines.push(labeled(copy.standard, copy.thresholds[poll.threshold]));
       lines.push(labeled(copy.approvalOption, copy.quote(poll.approveOptionLabel)));
+      if (poll.tallyNotice) lines.push(labeled(copy.tallyNotice, poll.tallyNotice));
       if (poll.threshold === "reorganization_grouped") {
         const grouped = poll.reorganizationGroups;
         lines.push(labeled(copy.conclusion, copy.groupedVerdict(grouped)), "");

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
 import { ballotExclusion, describeVoterStanding, resolveRowCaseClaim, type RosterVotingSource } from "@surreal-ck/shared/roster-meeting-voting";
-import { frozenVoterStanding, type FrozenVotingBasis } from "@surreal-ck/shared/roster-meeting-tally";
+import { frozenVoterStanding, type ArchivedTallyBasis, type FrozenVotingBasis } from "@surreal-ck/shared/roster-meeting-tally";
 import { POLL_MATTER_TYPES, type PollMatterType } from "@surreal-ck/shared/roster-polls";
 import { DateTime, jsonify, QueryError, RecordId, StringRecordId } from "surrealdb";
 import { z } from "zod";
@@ -273,12 +273,13 @@ export async function readVoterStanding(db: RosterQuery, meeting: VotingMeeting,
   });
 }
 
-export async function receipt(db: RosterQuery, meeting: VotingMeeting, subject: RecordId, id: string, frozen: readonly FrozenVotingBasis[] = []) {
+export async function receipt(db: RosterQuery, meeting: VotingMeeting, subject: RecordId, id: string,
+  frozen: readonly FrozenVotingBasis[] = [], archivedBasis?: ArchivedTallyBasis) {
   const poll = await requirePoll(db, meeting, id);
   const ballot = await latestBallot(db, poll.id, subject);
   const label = ballot && poll.options.find(({ key }) => key === ballot.choice)?.label;
   if (!ballot || !label) throw notFound();
-  const basis = frozen.filter(({ pollIds }) => pollIds.includes(String(poll.id))).at(-1);
+  const basis = frozen.filter(({ pollIds }) => pollIds.includes(String(poll.id))).at(-1) ?? archivedBasis;
   const frozenStanding = basis && frozenVoterStanding(basis, String(subject));
   const [voterStanding, archived] = await Promise.all([
     frozenStanding ?? readVoterStanding(db, meeting, subject),
