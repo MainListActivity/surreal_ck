@@ -582,6 +582,10 @@ jobs:
             ./src/billing/paddle-period-end-change.integration.test.ts ./src/ops/legal-billing.integration.test.ts \
             ./src/delivery/delivery-order.integration.test.ts ./src/ai/delivery.integration.test.ts \
             --preload ./test/setup-env.ts
+          # 到期管理员的登录、切换、续期与回执角色真库回归（自起内存库）。
+          RUN_LOCAL_SURREALDB_W5_RECEIPT_PROTOTYPE=1 \
+            pnpm --filter @surreal-ck/server exec bun test ./src/workspaces/workspace-selection-receipts.integration.test.ts \
+              --preload ./test/setup-env.ts --timeout 60000
           # 成员撤权：本库、受保护索引、提醒同事务，验证回滚/重加与配额。
           RUN_LOCAL_SURREALDB_MEMBER_REJOIN_TESTS=1 \
             pnpm --filter @surreal-ck/server exec bun test ./src/workspaces/member-rejoin.integration.test.ts \
