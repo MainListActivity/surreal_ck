@@ -1,0 +1,530 @@
+"""GitHub Linux runner: new loopback-only PD/TiKV, two production-feature fork releases."""
+import base64
+from concurrent.futures import ThreadPoolExecutor
+import datetime
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import select
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+from assets import ROOT, FIELDS, Consumers, binaries, check, check_build_receipt, digest, json_unique
+
+HERE = Path(__file__).resolve().parent
+NS = {"surreal-ns": "mix", "surreal-db": "data"}
+DRAIN = "/_internal/drain"
+MODE = "/_internal/catalog-mode"
+LIMIT = 1024 * 1024
+
+
+def utc():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds")
+
+
+def http(port, method, path, headers=None, body=None, timeout=15):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        conn.request(method, path, body=body, headers=headers or {})
+        res = conn.getresponse()
+        data = res.read(LIMIT + 1)
+        check(len(data) <= LIMIT, "fixture response exceeded cap")
+        return res.status, data
+    finally:
+        conn.close()
+
+
+def expect(status, expected, label):
+    check(status == expected, f"{label}: expected HTTP {expected}, got {status}")
+
+
+def future_ready(checker, timeout, label):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            if checker():
+                return
+        except (ConnectionError, TimeoutError, http.client.RemoteDisconnected):
+            pass
+        time.sleep(.35)
+    raise ValueError("deadline waiting for " + label)
+
+
+class Live:
+    def __init__(self, fx, node):
+        self.fx = fx
+        self.process = subprocess.Popen(["node", str(HERE / "live.mjs"), str(fx.ports[node])],
+            env={**fx.env(), "MIX_FIXTURE_PASSWORD": fx.password}, stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+        self.line({"ready": True})
+
+    def take(self):
+        check(bool(select.select([self.process.stdout], [], [], 16)[0]), "WS helper reply timeout")
+        return json_unique(self.process.stdout.readline(16384))
+
+    def line(self, wanted):
+        check(self.take() == wanted, "unexpected WS helper reply")
+
+    def labels(self):
+        self.process.stdin.write(b"read-maint\n")
+        return self.take()["labels"]
+
+    def data(self):
+        self.process.stdin.write(b"read-data\n")
+        return self.take()
+
+    def observe(self, name):
+        self.process.stdin.write((name + "\n").encode())
+        self.line({"observed": name})
+
+    def close(self):
+        self.process.stdin.write(b"close\n")
+        self.line({"closed": True})
+        self.process.stdin.close()
+        check(self.process.wait(5) == 0, "WS client did not close cleanly")
+
+
+def log_tail(path):
+    with path.open("rb") as f:
+        f.seek(max(0, f.seek(0, 2) - 32768))
+        text = f.read().decode("utf8", "replace")
+    panic = bool(re.search(r"panicked at|fatal runtime error|SIGABRT|core dumped", text, re.I))
+    # Do not upload raw arguments, headers, SQL, row contents or environment.
+    signatures = [m.group(0)[:240] for m in re.finditer(
+        r"[a-zA-Z_0-9./-]+\.rs:\d+(?::\d+)?|panicked at|fatal runtime error|SIGABRT|core dumped",
+        text, re.I)]
+    return {"panic_seen_in_tail": panic, "tail_signatures": signatures[-20:]}
+
+
+def reserved_ports(keys):
+    sockets = [socket.socket() for _ in keys]
+    try:
+        for s in sockets:
+            s.bind(("127.0.0.1", 0))
+        return dict(zip(keys, [s.getsockname()[1] for s in sockets]))
+    finally:
+        for s in sockets:
+            s.close()
+
+
+class Fixture:
+    def __init__(self, path, bins, pins, consumer, report):
+        self.root, self.bins, self.pins = path, bins, pins
+        self.consumer, self.report = consumer, report
+        self.ports = reserved_ports(("pd", "peer", "tikv", "metrics", "v5", "v6"))
+        self.procs, self.logs, self.rows = {}, {}, {}
+        self.password = secrets.token_urlsafe(28)
+        self.headers = {"Authorization": "Basic " + base64.b64encode(("root:" + self.password).encode()).decode(),
+                        "Accept": "application/json"}
+        self.contract = self.schema = self.cluster_id = None
+        self.extra = False
+        self.active = None
+
+    def event(self, tag, **values):
+        self.report["events"].append(dict(utc=utc(), step=tag, **values))
+        print(utc(), tag, flush=True)
+
+    def env(self):
+        # No hosted credentials/endpoints or previous fork settings inherited by the children.
+        return {"PATH": os.environ["PATH"], "HOME": str(self.root), "TMPDIR": str(self.root),
+                "TZ": "UTC", "NO_PROXY": "*", "SURREAL_TIKV_SOLE_CATALOG_WRITER": "false",
+                "SURREAL_QUOTA_WRITE_FENCE_DRAIN": "true", "SURREAL_ASYNC_EVENT_PROCESSING_INTERVAL": "1s"}
+
+    def start_child(self, name, args, more=None):
+        check(name not in self.procs or self.procs[name].poll() is not None, "already running " + name)
+        logfile = self.root / (name + "-" + str(time.time_ns()) + ".log")
+        self.logs[name] = logfile
+        with logfile.open("xb") as log:
+            self.procs[name] = subprocess.Popen([str(s) for s in args], cwd=self.root,
+                env={**self.env(), **(more or {})}, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        self.event("start/" + name, pid=self.procs[name].pid)
+
+    def alive(self, name):
+        rc = self.procs[name].poll()
+        check(rc is None, f"{name} exited ({rc}) before requested termination")
+
+    def foundation(self):
+        p = self.ports
+        text = (ROOT / "scripts/ci/tikv-drain-fixture.sh").read_text()
+        for k in ("pd", "tikv"):
+            matches = re.findall(r'cat > "\$root/' + k + r'''\.toml" <<'TOML'\n(.*?)\nTOML$''', text, re.M | re.S)
+            check(len(matches)==1, "cannot identify pinned CI " + k + " fixture config")
+            (self.root / (k + ".toml")).write_text(matches[0] + "\n")
+        addr = lambda k: f"127.0.0.1:{p[k]}"
+        peer, client = "http://" + addr("peer"), "http://" + addr("pd")
+        self.start_child("pd", [self.bins["PD_BINARY"], "--name=pd1", "--data-dir=pd",
+            "--config=pd.toml", "--client-urls="+client, "--advertise-client-urls="+client,
+            "--peer-urls="+peer, "--advertise-peer-urls="+peer, "--initial-cluster=pd1="+peer])
+        self.start_child("tikv", [self.bins["TIKV_BINARY"], "--config=tikv.toml", "--data-dir=tikv",
+            "--pd-endpoints="+addr("pd"), "--addr="+addr("tikv"), "--advertise-addr="+addr("tikv"),
+            "--status-addr="+addr("metrics")])
+        def ready():
+            self.alive("pd"); self.alive("tikv")
+            s, raw = http(p["pd"], "GET", "/pd/api/v1/stores", timeout=3)
+            if s != 200:
+                return False
+            stores = json_unique(raw)
+            if len(stores.get("stores", [])) != 1 or stores["stores"][0]["store"].get("state_name") != "Up":
+                return False
+            s, raw = http(p["pd"], "GET", "/pd/api/v1/regions", timeout=3)
+            regions = json_unique(raw).get("regions", []) if s == 200 else []
+            return regions and all(r.get("leader", {}).get("id") for r in regions)
+        future_ready(ready, 150, "single PD/TiKV store and region leader")
+        self.same_cluster()
+
+    def same_cluster(self):
+        self.alive("pd"); self.alive("tikv")
+        s, raw = http(self.ports["pd"], "GET", "/pd/api/v1/cluster")
+        expect(s, 200, "PD cluster ID")
+        new = json_unique(raw).get("id")
+        if isinstance(new, str) and re.fullmatch("[1-9][0-9]{0,19}", new):
+            new = int(new)
+        check(type(new) is int and new > 0 and self.cluster_id in (None, new), "cluster identity changed")
+        self.cluster_id = new
+
+    def request(self, node, method, path, body=None, extra=None, timeout=15):
+        self.alive(node)
+        return http(self.ports[node], method, path, {**self.headers, **(extra or {})}, body, timeout)
+
+    def obj(self, node, method, path, body=None, timeout=15):
+        s, raw = self.request(node, method, path, json.dumps(body).encode() if body is not None else None,
+                              {"Content-Type": "application/json"}, timeout)
+        expect(s, 200, f"{node} {method} {path}")
+        data = json_unique(raw)
+        check(type(data) is dict, "expected JSON object")
+        return data
+
+    def start_db(self, node):
+        self.same_cluster()
+        self.start_child(node, [self.bins[node], "start", "--no-banner", "--log", "warn",
+            "--bind", "127.0.0.1:"+str(self.ports[node]), "--allow-all",
+            "tikv://127.0.0.1:"+str(self.ports["pd"])], {"SURREAL_USER":"root", "SURREAL_PASS":self.password})
+        future_ready(lambda: self.request(node, "GET", "/ready", timeout=4)[0] == 200, 100, node + " ready")
+        expect(self.request(node,"GET","/health")[0], 200, node + " health")
+        self.storage(node)
+        mode = self.obj(node,"POST",MODE,{"sole":False,"wait_ms":15000},20)
+        check(mode["effective"] is False and mode["drained"] is True, "multi-writer not effective")
+        self.event("ready/" + node, cluster_id=str(self.cluster_id), contract=self.contract,
+                   commit=self.pins[node]["commit"], mode="multiple")
+
+    def storage(self, node):
+        cap = self.obj(node, "GET", "/capabilities"); pin = self.pins[node]
+        st = cap["storage"]
+        check(st["backend"] == "tikv" and st["state"] == "ready" and st["ready"] is True
+              and st["migration_required"] is False and type(st["storage_version"]) is int
+              and st["marker"]["migration_state"] == "clean"
+              and st["marker"]["minimum_compatible_fork_release"], "missing/unclean storage marker")
+        check(cap["build"]["git_sha"] == pin["commit"] and cap["build"]["engine_version"] == pin["version"],
+              "runtime capability build differs from verified release")
+        contract = {**{k:cap[k] for k in ("storage", "catalog", "usage", "quota", "info", "error")}}
+        check(self.contract is None or self.contract == contract, "persisted format or feature contract changed")
+        self.contract = contract
+
+    def sql(self, node, body, bootstrap=False, timeout=15):
+        s, raw = self.request(node, "POST","/sql", body.encode(), {"Content-Type":"text/plain",
+                              **({} if bootstrap else NS)}, timeout)
+        expect(s,200,"SQL")
+        arr = json_unique(raw)
+        check(isinstance(arr,list) and bool(arr) and all(v.get("status")=="OK" for v in arr),
+              "SurrealQL statement did not return OK; stage stopped without retry")
+        return arr[-1]["result"]
+
+    def put(self, node, key, n):
+        self.sql(node, f"BEGIN; CREATE mixrows:{key} SET value={n}; COMMIT;")
+        self.rows["mixrows:"+key] = n
+
+    def readback(self, node):
+        got = self.sql(node,"SELECT id,value FROM mixrows ORDER BY id;")
+        schema = self.sql(node,"INFO FOR TABLE mixrows;")
+        self.verify_data(node,got,schema)
+
+    def verify_data(self,node,got,schema):
+        want = [{"id":k,"value":v} for k,v in sorted(self.rows.items())]
+        check(got == want, f"ordered row set drift on {node}")
+        keys = {"value", "synthetic_revision"} if self.extra else {"value"}
+        check(type(schema) is dict and set(schema["fields"]) == keys, "unexpected schema fields")
+        if self.schema is None:
+            self.schema = schema
+        check(schema == self.schema, f"schema definitions drift on {node}")
+        self.event("readback/"+node, rows=len(got),
+                   rows_sha256=digest(json.dumps(got,sort_keys=True).encode()),
+                   schema_sha256=digest(json.dumps(schema,sort_keys=True).encode()))
+
+    def route(self,node):
+        expect(self.request(node,"GET","/ready")[0],200,"route readiness")
+        self.active = node
+        self.event("fixture-client-target/"+node)
+
+    def drain(self,node,on):
+        check(self.obj(node, "POST" if on else "DELETE", DRAIN).get("draining") is on, "drain transition failed")
+
+    def window(self,node,kind,seconds=8.1,timeout=40):
+        start = time.monotonic(); first = prev = None; samples=[]
+        while time.monotonic()-start < timeout:
+            status,raw=self.request(node,"GET",DRAIN)
+            expect(status,200,"drain sample")
+            obs=json_unique(raw)
+            check(obs.get("draining") is True,"draining unintentionally disabled")
+            a,b=self.consumer.decisions(raw)
+            check(a==b, "consumer disagreement")
+            if kind == "unknown":
+                check(all(k not in obs for k in FIELDS[2:]) and not a,"v5 missing-state auto-stop allowed")
+                match=obs.get("websockets")==0 and obs.get("pending_live")==0
+            elif kind in ("busy", "maintenance"):
+                key = "write_transactions_open" if kind == "busy" else "maintenance_tasks_in_flight"
+                match=type(obs.get(key)) is int and obs[key]>0
+                check(not a or not match,"busy transaction admitted")
+            else:
+                match=a and b
+            t=time.monotonic()
+            if match and (prev is None or t-prev <= 2):
+                if first is None:
+                    first=t
+                samples.append({"s":round(t-start,3), **{k:obs.get(k) for k in FIELDS}})
+                if t-first>=seconds:
+                    self.event("drain/"+node+"/"+kind,pid=self.procs[node].pid,seconds=round(t-first,3),
+                        samples=samples, simulated_stop_decisions=int(kind=="zero"))
+                    return
+            else:
+                first=None; samples=[]
+                if kind in ("busy","maintenance") and a:
+                    return False  # real transition too short, not proof of a sustained hold
+            prev=t
+            time.sleep(.45)
+        if kind in ("busy","maintenance"):
+            return False
+        raise ValueError("no complete continuous observation: "+node+"/"+kind)
+
+    def stop(self,name):
+        p=self.procs[name]; self.alive(name)
+        self.event("TERM/"+name,pid=p.pid)
+        start=time.monotonic(); p.send_signal(signal.SIGTERM)
+        try:
+            rc=p.wait(timeout=30)
+            late=False
+        except subprocess.TimeoutExpired:
+            late=True
+            try:
+                rc=p.wait(timeout=max(.01,45-(time.monotonic()-start)))
+            except subprocess.TimeoutExpired:
+                rc=None
+        tail=log_tail(self.logs[name])
+        self.event("exit/"+name,pid=p.pid,returncode=rc,signal=(-rc if rc is not None and rc<0 else None),
+                   elapsed_s=round(time.monotonic()-start,3),kill_sent=False,**tail)
+        check(not late and rc==0 and not tail["panic_seen_in_tail"], "unclean or late exit: "+name)
+
+    def cases(self):
+        self.foundation()
+        self.start_db("v5"); self.route("v5")
+        self.sql("v5","DEFINE NAMESPACE mix; USE NS mix; DEFINE DATABASE data;",bootstrap=True)
+        self.sql("v5","DEFINE TABLE mixrows SCHEMAFULL; DEFINE FIELD value ON TABLE mixrows TYPE int; DEFINE TABLE mixsignal;")
+        self.put(self.active,"seed",1); self.readback(self.active)
+        baseline = Live(self,"v5"); baseline.observe("before")
+        self.start_db("v6")
+        for node in ("v5","v6"):
+            check(self.obj(node,"GET",MODE)["effective"] is False,"overlapping sole writer")
+            self.readback(node)
+        self.put("v6","six",2); self.put("v5","five",3)
+        for node in ("v5","v6"):
+            self.readback(node)
+        self.route("v6"); self.drain("v5",True)
+        for url in ("/health","/ready"):
+            expect(self.request("v5","GET",url)[0],503,"v5 draining probe")
+        expect(self.request("v5","POST","/sql",b"RETURN 1;",{"Content-Type":"text/plain"})[0],503,
+               "v5 must refuse new queries")
+        baseline.observe("after"); baseline.close()
+        check(self.sql("v6","SELECT VALUE label FROM mixsignal ORDER BY label;")==["after","before"],
+              "already-admitted v5 operation not visible through v6")
+        self.window("v5","unknown")
+        self.put(self.active,"during",4)
+        self.sql("v6","DEFINE FIELD synthetic_revision ON TABLE mixrows TYPE option<int>;")
+        self.extra=True; self.schema=None; self.readback("v6")
+        self.drain("v5",False); self.route("v5"); self.drain("v6",True)
+        self.storage("v5"); self.readback("v5")
+        hot=Live(self,"v5"); hot.observe("hot"); hot.close()
+        self.put("v5","hotback",5); self.readback("v5")
+        self.drain("v6",False); self.readback("v6")
+        self.release_probes()
+        self.route("v6"); self.drain("v5",True); self.window("v5","unknown")
+        first_pid=self.procs["v5"].pid
+        # Explicitly authorized ONLY for fixture termination; never interpret missing fields as safe.
+        check(os.environ.get("MIX_ALLOW_FIXTURE_V5_TERM")=="yes",
+              "operator did not authorize manual TERM of the owned synthetic v5")
+        check(baseline.process.returncode==0 and hot.process.returncode==0,"owned WS client still active")
+        self.event("preauthorized-fixture-TERM/v5",old_fields="unknown",automatic_stop=False,
+                   note="isolated fixture permission only, not a live operator/production checklist")
+        self.stop("v5")
+        self.put("v6","afterstop",6); self.readback("v6")
+        admitted=self.maintenance_then_cold_v5()
+        check(self.procs["v5"].pid!=first_pid,"new v5 process not proven")
+        self.readback("v5")
+        self.route("v5"); self.put(self.active,"coldback",7); self.readback("v5")
+        # The old v6 session remains admitted while the node is draining.
+        snapshot=admitted.data(); self.verify_data("v6/retained-WS",snapshot["rows"],snapshot["schema"])
+        admitted.close()
+        self.window("v6","zero")
+        self.stop("v6")
+        def adopted():
+            labels=self.sql("v5","SELECT VALUE label FROM mixdone ORDER BY label;")
+            check(labels in (["held"],["held","next"]), "unexpected or duplicated async side effect")
+            return labels==["held","next"]
+        future_ready(adopted,150,"v5 single remaining process observes both async effects")
+        self.event("maintenance/after-v6-exit",observed_effects=2,peer="v5",
+                   note="queued before v5 started; read back on v5 after v6 exit; worker ID not on row")
+        self.same_cluster(); self.readback("v5"); self.storage("v5")
+        sole=self.obj("v5","POST",MODE,{"sole":True,"wait_ms":120000},125)
+        check(sole["effective"] is True and self.obj("v5","GET",MODE)["effective"] is True,
+              "single-writer was not restored")
+        self.put(self.active,"final",8); self.readback("v5")
+        check(self.sql("v5","SELECT VALUE label FROM mixdone ORDER BY label;")==["held","next"],
+              "async writes duplicated after final cutback")
+        self.event("mixed-version-roundtrip-passed",restored="v5",cluster_id=str(self.cluster_id))
+
+    def maintenance_then_cold_v5(self):
+        # v5 is stopped. Two ordinary async events on this release, no fixture-only endpoint.
+        self.sql("v6", "DEFINE TABLE mixsource; DEFINE TABLE mixdone; "
+                 "DEFINE EVENT onitem ON TABLE mixsource ASYNC WHEN $event='CREATE' THEN { "
+                 "IF $after.label='held' { SLEEP 18s; }; CREATE mixdone SET label=$after.label; };")
+        existing = Live(self,"v6")
+        self.sql("v6","CREATE mixsource:held SET label='held';")
+        deadline = time.monotonic()+20
+        observed = False
+        while time.monotonic()<deadline:
+            if existing.labels():
+                break
+            if self.obj("v6","GET",DRAIN).get("maintenance_tasks_in_flight",0)>0:
+                # Ignore very short, unrelated heartbeat passes. A single observed start is not proof.
+                time.sleep(.65)
+                if self.obj("v6","GET",DRAIN).get("maintenance_tasks_in_flight",0)>0:
+                    observed = True
+                    break
+            time.sleep(.15)
+        if observed:
+            self.drain("v6",True)
+            held=self.window("v6","maintenance",seconds=10,timeout=14)
+            if held is False:
+                self.report["not_verified"].append("release/maintenance: 10s sustained busy pass not observed")
+        else:
+            self.report["not_verified"].append("release/maintenance: already-started pass not sampled")
+        # If the initial claim was not observed, finish the first event through normal admission
+        # before draining: do not claim a start during drain, or run the real peer prematurely.
+        if observed and held is False and existing.labels()!=["held"]:
+            self.drain("v6",False)
+        future_ready(lambda:existing.labels()==["held"],35,"first synthetic async event exactly once")
+        self.drain("v6",True)
+        existing.process.stdin.write(b"queue-next\n"); existing.line({"queued":"next"})
+        start=time.monotonic()
+        while time.monotonic()-start < 10.2:
+            check(existing.labels()==["held"],"draining sole process consumed newly queued work")
+            time.sleep(.4)
+        self.event("maintenance/next-still-unclaimed",seconds=round(time.monotonic()-start,3))
+        self.start_db("v5")
+        # Events are queued per node. v5 need not adopt work belonging to a still-live
+        # peer immediately: keep v6 draining, then verify adoption after its real TERM.
+        return existing
+
+    def release_probes(self):
+        # One ordinary, small export to EOF, not a staged/slow response-body test.
+        code, export=self.request("v6","GET","/export",extra={**NS,"Accept":"application/octet-stream"})
+        expect(code,200,"release export")
+        check(b"mixrows" in export and b"coldback" in export, "fixture export lacks expected contents")
+        self.event("release-export/EOF",bytes=len(export),sha256=digest(export))
+        # Bound the hold to one finite SQL request in this fresh local database. Normal SLEEP is
+        # already used by upstream's transaction tests; never stall a TiKV node or a peer.
+        statement="BEGIN; CREATE mixrows:held SET value=9; SLEEP 18s; COMMIT;"
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            claim=pool.submit(self.sql,"v6",statement,False,28)
+            limit=time.monotonic()+5; seen=False
+            while time.monotonic()<limit and not claim.done():
+                snap=self.obj("v6","GET",DRAIN)
+                if type(snap.get("write_transactions_open")) is int and snap["write_transactions_open"]>0:
+                    seen=True; break
+                time.sleep(.15)
+            if seen:
+                self.drain("v6",True)
+                held=self.window("v6","busy",seconds=10,timeout=14)
+                if held is False:
+                    self.report["not_verified"].append("release/open-write: sustained 10s not observed")
+                self.window("v6","zero",seconds=8.1,timeout=40)
+                self.drain("v6",False)
+            else:
+                self.report["not_verified"].append("release/open-write: no live hold observed")
+            claim.result(timeout=30)  # any real server/SQL error fails, not 'unverified'
+        self.rows["mixrows:held"]=9
+        for node in ("v6","v5"):
+            self.readback(node)
+        # Explicit cancellation may make the server mark statements ERR; check the real
+        # cancellation result plus an independent negative read, never count arbitrary ERR as OK.
+        sql="BEGIN; CREATE mixrows:canceled SET value=10; CANCEL;"
+        s,raw=self.request("v6","POST","/sql",sql.encode(),{**NS,"Content-Type":"text/plain"})
+        expect(s,200,"explicit cancel")
+        res=json_unique(raw)
+        check(isinstance(res,list) and bool(res) and
+              all(x.get("status")=="OK" or (x.get("status")=="ERR" and
+                  "cancel" in str(x.get("result","")).lower()) for x in res),"unexpected cancellation result")
+        check(self.sql("v5","SELECT * FROM mixrows:canceled;")==[], "explicit cancel persisted data")
+        # No release endpoint can pin the last HTTP frame, the actual COMMIT poll, or a
+        # maintenance lease. Do not fake these with client backpressure, delays or a test route.
+        self.report["not_verified"].extend([
+            "release/slow-response-body: last server body frame and drop not held",
+            "release/committing: real commit not deterministically held",
+            "release/maintenance: other maintenance kinds and executing node identity not independently attested",
+        ])
+
+    def cleanup_success(self):
+        # No process group, system service or foreign PID is ever targeted.
+        for name in ("v5","tikv","pd"):
+            self.stop(name)
+
+
+def main():
+    # An explicit runner-only boundary: no alternate DB endpoint, no production credentials.
+    check(os.environ.get("GITHUB_ACTIONS")=="true" and
+          os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted" and sys.platform=="linux",
+          "full acceptance must run on a disposable GitHub Linux runner")
+    output=Path(os.environ["MIX_REPORT_DIR"]).resolve()
+    output.mkdir(mode=0o700,parents=True,exist_ok=False)
+    state=Path(tempfile.mkdtemp(prefix="fork-mix-",dir=os.environ["RUNNER_TEMP"]))
+    report={"start_utc":utc(),"events":[],"not_verified":[],"conclusion":"failed"}
+    fixture=None; rc=1
+    try:
+        check(os.environ.get("MIX_ALLOW_FIXTURE_V5_TERM")=="yes","explicit isolated v5 termination approval required")
+        consumer=Consumers(os.environ["DRAIN_CONSUMER_DIR"])
+        report["offline_checker_cases"]=consumer.matrix()
+        paths,pins=binaries(state)
+        report["pins"]={n:{k:pins[n][k] for k in ("commit","version","amd64_archive_sha256","amd64_binary_sha256")} for n in ("v5","v6")}
+        if "V6_BUILD_RECEIPT" in os.environ or "V6_BUILD_RECEIPT_SHA256" in os.environ:
+            report["v6_build_features"]=check_build_receipt(Path(os.environ["V6_BUILD_RECEIPT"]),
+                os.environ["V6_BUILD_RECEIPT_SHA256"],pins["v6"])
+        else:
+            report["not_verified"].append("v6 independent build-feature attestation absent; binary digests are pinned")
+        fixture=Fixture(state,paths,pins,consumer,report)
+        fixture.cases()
+        fixture.cleanup_success()
+        report["conclusion"]="partial" if report["not_verified"] else "passed"
+        rc=2 if report["not_verified"] else 0
+    except Exception as exc:
+        # Preserve only sanitized diagnostics in the upload; don't forward signed URLs or SQL.
+        safe = str(exc) if type(exc) is ValueError else type(exc).__name__
+        report["error"]=safe[:450].split("?")[0]
+        print("FAIL:",report["error"],file=sys.stderr)
+        if fixture:
+            report["children_at_stop"]={k:{"pid":p.pid,"returncode":p.poll(),**log_tail(fixture.logs[k])}
+                                        for k,p in fixture.procs.items()}
+        # Do not send TERM/KILL or tear down TiKV under an unconfirmed node on a failed path.
+        # GitHub discards this dedicated runner after uploading the evidence summary.
+    finally:
+        report["finished_utc"]=utc()
+        (output/"summary.json").write_text(json.dumps(report,ensure_ascii=False,indent=2)+"\n")
+    return rc
+
+
+if __name__=="__main__":
+    sys.exit(main())
