@@ -2,13 +2,14 @@
 // 默认不跑，需 QA_ENABLE_WRITE=1。提案确认会写 QA 工作区数据。
 import { expect } from "@playwright/test";
 import { skipUnlessWrite, test } from "../helpers/session";
+import { enterWritableWorkspace } from "../helpers/workspace";
 
 test.beforeEach(() => skipUnlessWrite());
 
 test("ai-proposals: 触发结构提案→提案卡渲染→快照/diff 可见", async ({ authedPage }) => {
   const page = authedPage;
   test.setTimeout(300_000);
-  await page.waitForTimeout(3_000);
+  await enterWritableWorkspace(page);
 
   // 打开 AI 抽屉
   const opener = page.locator('button[aria-label*="AI"], button:has-text("AI"), .ai-fab, .ai-open').first();

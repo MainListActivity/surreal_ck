@@ -2,13 +2,14 @@
 // 写操作（消耗 QA 账号 AI 额度）——默认不跑，需 QA_ENABLE_WRITE=1。
 import { expect } from "@playwright/test";
 import { skipUnlessWrite, test } from "../helpers/session";
+import { enterWritableWorkspace } from "../helpers/workspace";
 
 test.beforeEach(() => skipUnlessWrite());
 
 test("ai-silent: 发送后静默期内有进度反馈，最终有回复", async ({ authedPage }) => {
   const page = authedPage;
   test.setTimeout(300_000);
-  await page.waitForTimeout(3_000);
+  await enterWritableWorkspace(page);
 
   // 打开 AI 抽屉：多策略（aria-label / 文案 / 浮动按钮）
   const openers = [

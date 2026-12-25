@@ -3,13 +3,14 @@
 // 前置：QA 工作区配额已配置为接近用尽（依赖运营侧配置）。额度充足时本项 skip。
 import { expect } from "@playwright/test";
 import { skipUnlessWrite, test } from "../helpers/session";
+import { enterWritableWorkspace } from "../helpers/workspace";
 
 test.beforeEach(() => skipUnlessWrite());
 
 test("551: 转写额度用尽停转写+提示", async ({ authedPage }) => {
   const page = authedPage;
   test.setTimeout(300_000);
-  await page.waitForTimeout(3_000);
+  await enterWritableWorkspace(page);
 
   // 进入会议/转写面
   const meetingNav = page.locator("button:has-text('会议'), button:has-text('Meeting'), nav button").filter({ hasText: /会议|Meeting/ }).first();
@@ -52,6 +53,7 @@ test("551: 转写额度用尽停转写+提示", async ({ authedPage }) => {
 
 test("551b: 登录态在页面刷新后保持（生命周期变更无需重登的浅层核验）", async ({ authedPage }) => {
   const page = authedPage;
+  await enterWritableWorkspace(page);
   await page.reload();
   await page.waitForTimeout(5_000);
   // 刷新后不应被弹回登录页

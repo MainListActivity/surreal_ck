@@ -59,6 +59,12 @@ edge 给 rum_vital/rum_error 行打 `syn=1`（读出默认排除），API 分钟
 同一监控每轮还会查 `Production QA acceptance` 在主线上的手动运行：最近一次失败或被取消、挂起超过 3 小时、
 超过 7 天没有成功跑过，或连续 3 轮查不到状态，都会以 `prod-qa:acceptance` 告警一次，恢复后再通知一次。
 
+### 写入保护
+
+写入类验收只在 `QA_WORKSPACE_SLUG` 指定的合成工作区（`qa-` 或 `kit-` 开头）运行。目标是受保护的巡检工作区、
+不是合成工作区，或登录后被带到别的工作区，都会直接失败，不写入也不显示为跳过。
+巡检自己的 `synth-monitor` 用例除外，它只在巡检工作区写一行并随即删除。
+
 ## fixture 自检
 
 网页改动也会让自检失效，所以它同时接在 `test:private-meeting-browser` 后面，随主干门禁的浏览器作业运行。

@@ -7,6 +7,7 @@
 import { expect, test } from "@playwright/test";
 import { loginRole, roleEnvNames } from "../helpers/roles";
 import { skipUnlessWrite } from "../helpers/session";
+import { enterWritableWorkspace } from "../helpers/workspace";
 
 test("ver-vo-office: 办公室页员工运行时状态只读核验", async ({ browser }) => {
   test.setTimeout(180_000);
@@ -77,7 +78,7 @@ test("ver-vo-lifecycle: 员工生命周期动作（写操作，默认关闭）",
     return;
   }
   const page = session!.page;
-  await page.waitForTimeout(3_000);
+  await enterWritableWorkspace(page);
 
   const officeNav = page.locator("nav button").filter({ hasText: /办公室|Office/ }).first();
   if ((await officeNav.count()) === 0) test.skip(true, "SideNav 未找到办公室入口");

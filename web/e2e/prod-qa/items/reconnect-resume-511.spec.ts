@@ -3,13 +3,14 @@
 // 断线方式：CDP 模拟离线（比杀 WS 更贴近用户场景且安全）。
 import { expect } from "@playwright/test";
 import { skipUnlessWrite, test } from "../helpers/session";
+import { enterWritableWorkspace } from "../helpers/workspace";
 
 test.beforeEach(() => skipUnlessWrite());
 
 test("511: AI run 中断网→恢复后同 run 续读到最终交付", async ({ authedPage }) => {
   const page = authedPage;
   test.setTimeout(420_000);
-  await page.waitForTimeout(3_000);
+  await enterWritableWorkspace(page);
 
   // 打开 AI 抽屉并发出长回答请求（延长 run 窗口以便断网注入）
   const opener = page.locator('button[aria-label*="AI"], button:has-text("AI"), .ai-fab, .ai-open').first();
