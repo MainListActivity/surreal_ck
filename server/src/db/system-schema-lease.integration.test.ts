@@ -432,31 +432,36 @@ integrationTest("缺建表语句的旧工作区：发布前比对能拦下，115
   const client = { use: (scope: { namespace: string; database: string }) => db.use(scope),
     query: async (sql: string, params?: Record<string, unknown>) => db.query(sql, params).collect() };
   const install = async (database: string, version: number, change: (script: { version: number; sql: string }) => string) => {
-    await db.use({ namespace, database: "_system" });
-    await db.query(`DEFINE DATABASE ${database}; CREATE workspace SET db_name = $database, slug = $database, name = 'Fixture',
+    // 各工作区互不相关，各用一条连接同时建库。
+    const session = await createOrigin(namespace);
+    await session.query(`DEFINE DATABASE ${database}; CREATE workspace SET db_name = $database, slug = $database, name = 'Fixture',
       owner_subject = $database, status = 'active', quota_migration_state = 'cleanup_done';`, { database }).collect();
-    await db.use({ namespace, database });
+    await session.use({ namespace, database });
+    const executor = { use: (scope: { namespace: string; database: string }) => session.use(scope),
+      query: async (sql: string, params?: Record<string, unknown>) => session.query(sql, params).collect() };
     for (const script of scripts.filter((entry) => entry.version <= version)) {
       const sql = change(script);
       if (!sql) continue;
-      await db.query(await materializeWorkspaceMigrationSql(client, { ...script, sql })).collect();
-      await db.query("UPSERT schema_version:current CONTENT { version: $version, applied_at: time::now() };", { version: script.version }).collect();
+      await session.query(await materializeWorkspaceMigrationSql(executor, { ...script, sql })).collect();
+      await session.query("UPSERT schema_version:current CONTENT { version: $version, applied_at: time::now() };", { version: script.version }).collect();
     }
   };
-  await install("ws_fresh", scripts.at(-1)!.version, ({ sql }) => sql);
-  // 甲：010 整个没有生效，旧版 115 又执行到一半。
-  await install("ws_no_activity", 114, ({ version, sql }) => version === 10 ? "" : sql);
-  const history = scripts.find((script) => script.version === 115)!.sql;
-  const legacyHistory = history.slice(history.indexOf("DEFINE FIELD IF NOT EXISTS change_source"));
-  await expect(db.query(legacyHistory).collect()).rejects.toThrow("FLEXIBLE can only be used in SCHEMAFULL tables");
+  // 甲：010 整个没有生效，随后旧版 115 执行到一半。
   // 乙：064 从建进度表起都没有生效，但版本号已继续前进。
-  await install("ws_no_progress", 115, ({ version, sql }) => version === 64
-    ? sql.slice(0, sql.indexOf("DEFINE TABLE IF NOT EXISTS claim_progress_event")) : sql);
   // 丙：客户在 050 之前自建过同名的企业账面表，长度校验没有补上，另有自己的列和记录。
-  await install("ws_own_ledger", 114, ({ version, sql }) => version === 50 ? `DEFINE TABLE enterprise_ledger SCHEMAFULL;
+  await Promise.all([install("ws_fresh", scripts.at(-1)!.version, ({ sql }) => sql),
+    install("ws_no_activity", 114, ({ version, sql }) => version === 10 ? "" : sql),
+    install("ws_no_progress", 115, ({ version, sql }) => version === 64
+      ? sql.slice(0, sql.indexOf("DEFINE TABLE IF NOT EXISTS claim_progress_event")) : sql),
+    install("ws_own_ledger", 114, ({ version, sql }) => version === 50 ? `DEFINE TABLE enterprise_ledger SCHEMAFULL;
     DEFINE FIELD identity_code ON TABLE enterprise_ledger TYPE string; DEFINE FIELD contract_ref ON TABLE enterprise_ledger TYPE option<string>;
     DEFINE FIELD note ON TABLE enterprise_ledger TYPE option<string>; DEFINE FIELD own_column ON TABLE enterprise_ledger TYPE option<string>;
-    ${sql}` : sql);
+    ${sql}` : sql)]);
+  const history = scripts.find((script) => script.version === 115)!.sql;
+  const legacyHistory = history.slice(history.indexOf("DEFINE FIELD IF NOT EXISTS change_source"));
+  await db.use({ namespace, database: "ws_no_activity" });
+  await expect(db.query(legacyHistory).collect()).rejects.toThrow("FLEXIBLE can only be used in SCHEMAFULL tables");
+  await db.use({ namespace, database: "ws_own_ledger" });
   await db.query("CREATE enterprise_ledger:kept SET identity_code = 'A1', principal = 1, book_interest = 0, own_column = 'kept';").collect();
   const looseTables = async () => {
     const [info] = await db.query<[{ tables: Array<{ name: string; schemafull: boolean }> }]>("INFO FOR DB STRUCTURE;").collect();
@@ -523,16 +528,19 @@ integrationTest("单个工作区升级失败：只有它转为只读并断开成
     query: async (sql: string, params?: Record<string, unknown>) => db.query(sql, params).collect() };
   const names = ["ws_a", "ws_bad", "ws_c"];
   const key = crypto.randomUUID();
-  for (const database of names) {
-    await db.use({ namespace, database: "_system" });
-    await db.query(`DEFINE DATABASE ${database}; CREATE type::record("workspace", $database) SET db_name = $database, slug = $database,
+  // 各工作区互不相关，各用一条连接同时建库。
+  await Promise.all(names.map(async (database) => {
+    const session = await createOrigin(namespace);
+    const executor = { use: (scope: { namespace: string; database: string }) => session.use(scope),
+      query: async (sql: string, params?: Record<string, unknown>) => session.query(sql, params).collect() };
+    await session.query(`DEFINE DATABASE ${database}; CREATE type::record("workspace", $database) SET db_name = $database, slug = $database,
       name = 'Fixture', owner_subject = $database, status = 'active', quota_migration_state = 'cleanup_done';`, { database }).collect();
-    await db.use({ namespace, database });
+    await session.use({ namespace, database });
     // 停在 115：失败时工作区里还没有 117 的写入开关，必须由打标记的步骤补上。
     for (const script of scripts.filter((entry) => entry.version < 116)) {
-      await db.query(await materializeWorkspaceMigrationSql(client, script)).collect();
+      await session.query(await materializeWorkspaceMigrationSql(executor, script)).collect();
     }
-    await db.query(`UPSERT schema_version:current CONTENT { version: 115, applied_at: time::now() };
+    await session.query(`UPSERT schema_version:current CONTENT { version: 115, applied_at: time::now() };
       UPSERT workspace_write_state:current SET hosted = false;
       CREATE user:owner SET email = 'owner@example.test', subject = 'owner', kind = 'human', is_admin = true;
       CREATE user:member SET email = 'member@example.test', subject = 'member', kind = 'human', is_admin = false;
@@ -540,7 +548,7 @@ integrationTest("单个工作区升级失败：只有它转为只读并断开成
       DEFINE ACCESS OVERWRITE admin ON DATABASE TYPE JWT ALGORITHM HS512 KEY '${key}';
       DEFINE ACCESS OVERWRITE participant ON DATABASE TYPE RECORD WITH JWT ALGORITHM HS512 KEY '${key}'
         AUTHENTICATE { RETURN (SELECT VALUE id FROM ONLY user WHERE subject = $token.sub LIMIT 1); };`, { key }).collect();
-  }
+  }));
   // 与生产故障同类：脚本在某个工作区的数据上被数据库拒绝。
   const failing = async () => scripts.map((script) => script.version === 116
     ? { ...script, sql: `IF (SELECT VALUE name FROM ONLY workbook:poison) = 'Broken' { THROW 'fixture workspace fault'; };\n${script.sql}` } : script);
