@@ -71,6 +71,17 @@ describe("浏览器写入：只有顶层结构化未提交冲突可以重试", (
     }
   });
 
+  test("等锁失败每次要等几秒：第二次仍遇到时还能再试一次，6 秒后不再试", async () => {
+    const lock = new ServerError({ kind: "Internal", message: "There was a problem with a transaction: Failed to resolve lock" });
+    for (const [wait, expected] of [[2_500, 3], [6_100, 2]] as const) {
+      let calls = 0;
+      let now = 0;
+      await expect(retryConflictedTransaction(async () => { calls++; now += wait; throw lock; },
+        { now: () => now, random: () => 0, sleep: async () => {} })).rejects.toBe(lock);
+      expect(calls).toBe(expected);
+    }
+  });
+
   test("CRUD + 条件 DML：只重放冲突的一笔，条件零命中不重试", async () => {
     const writes: unknown[] = [];
     const data = { title: "保留草稿" };

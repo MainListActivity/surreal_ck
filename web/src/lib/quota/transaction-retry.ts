@@ -7,6 +7,8 @@ import { isRetryableConflict, QueryError, ServerError } from "surrealdb";
 // timer 可能严重滞后，唤醒后还要检查墙钟。绝不超时中止正在等待回包的写入。
 const BACKOFF_MS = [100, 250] as const;
 const MAX_WINDOW_MS = 2_000;
+// 等锁失败本身约 2–4 秒才返回，窗口要容得下第二次也遇到它。
+const LOCK_WINDOW_MS = 6_000;
 
 export function isRollbackConflict(error: unknown): boolean {
   if (isRetryableConflict(error)) return true; // Query.TransactionConflict（code 可为 0）
@@ -59,14 +61,15 @@ export async function retryConflictedTransaction<T>(
   run: () => Promise<T>,
   { canRetry, signal, now = () => performance.now(), random = Math.random, sleep = wait }: RetryOptions = {},
 ): Promise<T> {
-  let deadline: number | undefined;
+  let failedAt: number | undefined;
   const valid = () => !signal?.aborted && (canRetry?.() ?? true);
   for (let attempt = 0; ; attempt++) {
     try {
       return await run();
     } catch (error) {
       if (!isRollbackConflict(error) || !valid()) throw error;
-      deadline ??= now() + MAX_WINDOW_MS;
+      failedAt ??= now();
+      const deadline = failedAt + (isUnresolvedLock(error) ? LOCK_WINDOW_MS : MAX_WINDOW_MS);
       const base = BACKOFF_MS[attempt];
       if (base !== undefined) {
         const delay = Math.floor(base * (1 + random()));
