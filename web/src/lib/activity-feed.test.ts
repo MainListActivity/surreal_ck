@@ -98,6 +98,7 @@ test("聚合动态在语言切换后更新现有条目的动作文案", () => {
     selectLocale("en");
     expect(item.action).toBe("Created table “Fixture”");
     expect(describeActivity("record.write", undefined, 1)).toBe("Added 1 record");
+    expect(describeActivity("record.write", "企业账面", 2)).toBe("Wrote 2 records in “企业账面”");
     expect(describeActivity("record.write", undefined, 1234)).toBe("Added 1,234 records");
     expect(describeActivity("constructor", undefined, 1)).toBe("Performed an action");
     selectLocale("zh");

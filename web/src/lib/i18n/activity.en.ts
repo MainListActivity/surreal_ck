@@ -11,8 +11,8 @@ export const activityEn: Partial<Record<string, (name: string | undefined, count
   "field.define": (name) => name ? `Updated field “${name}”` : "Updated a field definition",
   "field.remove": (name) => name ? `Deleted field “${name}”` : "Deleted a field",
   "resource.save": (name) => name ? `Saved resource “${name}”` : "Saved a resource",
-  "record.write": (_, count) => `Added ${number.format(count)} ${count === 1 ? "record" : "records"}`,
-  "record.delete": (_, count) => `Deleted ${number.format(count)} ${count === 1 ? "record" : "records"}`,
+  "record.write": (name, count) => `${name ? "Wrote" : "Added"} ${number.format(count)} ${count === 1 ? "record" : "records"}${name ? ` in “${name}”` : ""}`,
+  "record.delete": (name, count) => `Deleted ${number.format(count)} ${count === 1 ? "record" : "records"}${name ? ` in “${name}”` : ""}`,
   "ai.write": () => "AI wrote data",
 };
 
