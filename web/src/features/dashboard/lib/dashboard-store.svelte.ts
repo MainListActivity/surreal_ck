@@ -1,4 +1,5 @@
 import { getSurreal } from "../../../lib/surreal";
+import { editorStore } from "../../../lib/editor-store.svelte";
 import type { DashboardPage, DashboardPageSummary, DashboardWidget } from "../../../lib/dashboard-data";
 import type { SaveResult } from "../../../lib/workbook-data";
 import {
@@ -25,6 +26,8 @@ const reactive = $state<DashboardStoreSnapshot>({
 
 const store = createDashboardStore({
   getConn: getSurreal,
+  getColumnsForTable: (workbookId, table) => editorStore.workbook?.id === workbookId
+    ? editorStore.sheets.find((sheet) => sheet.tableName === table)?.columns : undefined,
   onChange(snapshot) {
     reactive.loading = snapshot.loading;
     reactive.saving = snapshot.saving;

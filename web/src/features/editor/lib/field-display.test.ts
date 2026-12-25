@@ -101,7 +101,7 @@ describe("引用列标题和副标题（JJI-025）", () => {
     const cache = { get: mock(() => ({ primaryLabel: "华辰建设有限公司" })) };
 
     expect(formatColumnValue(0, { fieldType: "number" }, cache)).toBe("0");
-    expect(formatColumnValue("2026-06-02", { fieldType: "date" }, cache)).toBe("2026-06-02");
+    expect(formatColumnValue("2026-06-02T00:00:00Z", { fieldType: "date", dateFormat: "YYYY-MM-DD" }, cache)).toBe("2026-06-02");
     expect(formatColumnValue("已申报", noteColumn, cache)).toBe("已申报");
     expect(formatColumnValue(huachen, noteColumn, cache)).toBe(huachen);
     expect(cache.get).not.toHaveBeenCalled();

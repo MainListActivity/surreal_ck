@@ -1,5 +1,6 @@
 import { editorRuntime } from "./i18n/editor-runtime";
 import type { GridFieldType } from "@surreal-ck/shared/field-schema";
+import { CALENDAR_DATE_FORMAT, DEFAULT_DATE_FORMAT, parseCalendarDateInput } from "@surreal-ck/shared/date-format";
 import { officeZh, type OfficeMessages } from "./i18n/office.zh";
 
 export type CsvImportFieldType = Extract<GridFieldType, "text" | "number" | "decimal" | "date">;
@@ -9,6 +10,7 @@ export type CsvImportField = {
   label: string;
   fieldType: CsvImportFieldType;
   sourceIndex: number;
+  dateFormat?: string;
 };
 
 export type ParsedCsvImport = {
@@ -48,11 +50,13 @@ export function parseCsvImport(
   const fields = header.map((label, sourceIndex): CsvImportField => {
     const finalLabel = label.trim() || naming.field(sourceIndex + 1);
     const values = dataRows.map((row) => row[sourceIndex] ?? "");
+    const fieldType = inferFieldType(finalLabel, values);
     return {
       key: `field_${sourceIndex + 1}`,
       label: finalLabel,
-      fieldType: inferFieldType(finalLabel, values),
+      fieldType,
       sourceIndex,
+      ...(fieldType === "date" ? { dateFormat: importedDateFormat(values) } : {}),
     };
   });
 
@@ -150,7 +154,7 @@ function normalizeRowWidth(row: string[], width: number): string[] {
 function inferFieldType(label: string, values: string[]): CsvImportFieldType {
   const present = values.map((value) => value.trim()).filter(Boolean);
   if (present.length === 0) return "text";
-  if (present.every((value) => parseDateValue(value) !== null)) return "date";
+  if (present.every((value) => parseImportedDate(value) !== null)) return "date";
   if (present.every((value) => parseNumericValue(value) !== null)) {
     const decimal = MONEY_HEADER.test(label)
       || present.some((value) => CURRENCY_MARK.test(value) || value.replace(/,/g, "").includes("."));
@@ -169,19 +173,40 @@ function parseNumericValue(value: string): number | null {
   return Number.isFinite(result) ? result : null;
 }
 
-function parseDateValue(value: string): Date | null {
-  const match = value.trim().match(/^(\d{4})(?:[-/年])(\d{1,2})(?:[-/月])(\d{1,2})(?:日)?$/);
-  if (!match) return null;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const date = new Date(Date.UTC(year, month - 1, day));
-  if (
-    date.getUTCFullYear() !== year
-    || date.getUTCMonth() !== month - 1
-    || date.getUTCDate() !== day
-  ) return null;
+const DATE_ONLY = /^(\d{4})(?:[-/年])(\d{1,2})(?:[-/月])(\d{1,2})(?:日)?$/u;
+const DATE_TIME = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(\.\d{1,3})?)?(Z|[+-]\d{2}:?\d{2})?$/u;
+
+/** CSV 无时间的日期仍写 UTC 零点；显式时刻（含可选时区）不丢失。 */
+export function parseImportedDate(value: string, dateOnly = false): Date | null {
+  const raw = value.trim();
+  const match = DATE_ONLY.exec(raw);
+  if (match) {
+    const [, y, m, d] = match;
+    return parseCalendarDateInput(`${y}-${m!.padStart(2, "0")}-${d!.padStart(2, "0")}`);
+  }
+  if (dateOnly) return null;
+  const instant = DATE_TIME.exec(raw);
+  if (!instant) return null;
+  const [, day, hour, minute, second = "00", fraction = "", zone = ""] = instant;
+  if (!parseCalendarDateInput(day!) || Number(hour) > 23 || Number(minute) > 59 || Number(second) > 59) return null;
+  const normalized = `${day}T${hour}:${minute}:${second}${fraction}${zone}`;
+  const date = new Date(normalized);
+  if (!Number.isFinite(date.getTime())) return null;
+  // 无时区是本地日期时间。不能把夏令时缺失的时刻悄悄滚进下一小时。
+  if (!zone && (date.getHours() !== Number(hour) || date.getMinutes() !== Number(minute)
+    || date.getSeconds() !== Number(second))) return null;
   return date;
+}
+
+function importedDateFormat(values: string[]): string {
+  return values.some((value) => DATE_TIME.test(value.trim()) && parseImportedDate(value) !== null)
+    ? DEFAULT_DATE_FORMAT : CALENDAR_DATE_FORMAT;
+}
+
+/** 用户在确认界面修改字段类型后仍按当前实际文件内容确定新列格式。 */
+export function csvImportDateFormat(field: CsvImportField, rows: string[][]): string | undefined {
+  if (field.fieldType !== "date") return undefined;
+  return importedDateFormat(rows.map((row) => row[field.sourceIndex] ?? ""));
 }
 
 function convertValue(
@@ -190,7 +215,7 @@ function convertValue(
 ): { ok: true; value: unknown } | { ok: false; reason: string } {
   if (fieldType === "text") return { ok: true, value };
   if (fieldType === "date") {
-    const date = parseDateValue(value);
+    const date = parseImportedDate(value);
     return date ? { ok: true, value: date } : { ok: false, reason: editorRuntime().invalidDate };
   }
   const number = parseNumericValue(value);
