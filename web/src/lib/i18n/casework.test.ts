@@ -84,6 +84,10 @@ describe("英文案件办理的动态文案", () => {
     expect(claimsImportEn.importSummary(1, 0)).toBe("Imported 1 row · 0 validation errors");
     expect(claimsImportEn.importSummary(2, 1)).toBe("Imported 2 rows · 1 validation error");
     expect(claimsImportZh.quote("姓名")).toBe("「姓名」");
+    expect(claimsImportZh.importSummary(198, 2)).toBe("成功 198 行，拒绝 2 行。");
+    expect(claimsImportZh.importSummary(2, 0)).toBe("成功导入 2 行");
+    expect(claimsImportZh.partialHint).toContain("不要重复导入已成功的行");
+    expect(claimsImportEn.partialHint).toContain("do not import the successful rows again");
     expect(claimsImportEn.separator).toBe(": ");
   });
 
