@@ -5,7 +5,7 @@
   import { editorUi } from "../lib/editor-ui.svelte";
   import type { RecordIdString } from "@surreal-ck/shared/dto";
   import { cardAccent, cardPillStyle } from "../lib/cell-style";
-  import { formatAmountValue, formatColumnValue, formatFieldValue, preloadReferenceFields } from "../lib/field-display";
+  import { formatAmountValue, formatColumnValue, preloadReferenceFields } from "../lib/field-display";
 
   const copy = $derived($editorCatalog.messages);
 
@@ -45,7 +45,7 @@
         {/if}
       </div>
       {#if cols.date}
-        <small>{formatFieldValue(row.values[cols.date.key])}</small>
+        <small>{formatColumnValue(row.values[cols.date.key], cols.date, referenceCache)}</small>
       {/if}
     </button>
   {/each}

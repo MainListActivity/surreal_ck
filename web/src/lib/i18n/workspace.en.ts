@@ -3,6 +3,7 @@ import type { WorkspaceMessages } from "./workspace.zh";
 export const workspaceEn = {
   switchWorkspace: "Switch workspace",
   hostedReadOnly: "The trial or subscription has ended. The workspace is read-only. You can still view data; admins can export business data in workspace settings. Creditor filing links are paused. When paid access is restored, editing and any still-valid filing links resume automatically.",
+  upgradeReadOnly: "This workspace is under maintenance. You can view and export data for now. Editing returns automatically; no action is needed.",
   upgradeOrRenew: "Upgrade or renew",
   writeStatusChecking: "Checking workspace write access. You can still view and export data.",
   databaseReconnecting: "Reconnecting to the database. Data may be stale and saving is paused.",

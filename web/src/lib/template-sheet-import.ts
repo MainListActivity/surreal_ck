@@ -1,7 +1,8 @@
 import { editorRuntime } from "./i18n/editor-runtime";
 import type { GridColumnDef } from "@surreal-ck/shared/dto";
 import { validateGridFieldValue } from "@surreal-ck/shared/field-schema";
-import type { ParsedCsvImport } from "./csv-import";
+import { parseImportedDate, type ParsedCsvImport } from "./csv-import";
+import { isCalendarDateFormat } from "@surreal-ck/shared/date-format";
 
 export type TemplateImportTarget = {
   column: GridColumnDef;
@@ -234,7 +235,8 @@ function convertValue(
 ): { ok: true; value: unknown } | { ok: false; reason: string } {
   if (column.fieldType === "text") return { ok: true, value: raw };
   if (column.fieldType === "date") {
-    const date = parseDate(raw);
+    const normalized = /^\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?$/u.test(raw) ? raw.replaceAll(".", "-") : raw;
+    const date = parseImportedDate(normalized, isCalendarDateFormat(column.dateFormat));
     return date ? { ok: true, value: date } : { ok: false, reason: editorRuntime().valueDate(raw) };
   }
   if (column.fieldType === "number" || column.fieldType === "decimal") {
@@ -280,20 +282,6 @@ function parseNumber(raw: string): number | null {
   if (!NUMBER_LITERAL.test(normalized)) return null;
   const value = Number(normalized.replace(/,/gu, ""));
   return Number.isFinite(value) ? value : null;
-}
-
-function parseDate(raw: string): Date | null {
-  const match = raw.match(/^(\d{4})(?:[-/.年])(\d{1,2})(?:[-/.月])(\d{1,2})(?:日)?$/u);
-  if (!match) return null;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const date = new Date(Date.UTC(year, month - 1, day));
-  return date.getUTCFullYear() === year
-      && date.getUTCMonth() === month - 1
-      && date.getUTCDate() === day
-    ? date
-    : null;
 }
 
 function relaxedText(value: string): string {

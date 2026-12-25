@@ -292,6 +292,8 @@
     </div>
   {:else if writeGate === "lapsed"}
     <p class="locked" role="status">{$workspaceCatalog.messages.hostedReadOnly}</p>
+  {:else if writeGate === "upgrading"}
+    <p class="locked" role="status">{$workspaceCatalog.messages.upgradeReadOnly}</p>
   {:else}
     <p class="locked" role="status">{adminMessage}</p>
   {/if}

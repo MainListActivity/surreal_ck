@@ -125,6 +125,84 @@ describe.skipIf(!local)("W5 production driver on a disposable real fork", () => 
     }
   }, 30_000);
 
+  test("升级暂停与到期开关、名单无关：有标记一律只读票据，解除后各回原样", async () => {
+    const previous = { EXPIRED_WORKSPACE_VIEWER: env.EXPIRED_WORKSPACE_VIEWER, EXPIRED_WORKSPACE_VIEWER_SLUGS: env.EXPIRED_WORKSPACE_VIEWER_SLUGS, DEPLOYMENT_MODE: env.DEPLOYMENT_MODE };
+    const user = signLike(await fixture("upgrade-hold-admin", { role: "admin", bound: true }));
+    const member = signLike(await fixture("upgrade-hold-member", { role: "participant", bound: true }));
+    const system = await getDbSession(systemName);
+    const module = createWorkspaceScopeModule({ namespace, getDbSession });
+    const workspace = new RecordId("workspace", "w5proof");
+    const settled = async (run: () => Promise<unknown>) => { try { return await run(); } catch (error) { return { status: Reflect.get(error as object, "status") }; } };
+    const claims = (role: string) => ({ ...user, raw: { ...user.raw, db: workspaceName, ns: namespace, ac: "admin", RL: [role] } });
+    /** 登录、切换、续期、启动、当前票据再确认：同一管理员的五条签票路径，外加普通成员续期。 */
+    const observe = async (ticket: string) => {
+      const paths = {
+        login: await settled(() => module.getDefaultScope({ subject: user.subject })),
+        select: await settled(() => module.switchWorkspace({ subject: user.subject, workspaceSlug: slug })),
+        renew: await settled(() => module.resolveRenewalScope({ subject: user.subject, dbName: workspaceName })),
+        startup: await settled(() => module.resolveStartupChoice({ subject: user.subject, dbName: workspaceName, workspaceSlug: slug })),
+        member: await settled(() => module.resolveRenewalScope({ subject: member.subject, dbName: workspaceName })),
+      };
+      const receipt = await receipts().prepare(claims(ticket), "startup", request());
+      const proof = receipt.kind === "first" ? await receipts().proof(evidence(user, receipt.receipt.operation_id, "admin")) : null;
+      return { ...paths, receipt: receipt.kind === "first" ? receipt.receipt.ticket_required : receipt.kind,
+        readOnly: proof === null ? "denied" : typeof proof === "object" };
+    };
+    const viewer = { db: workspaceName, ac: "admin", workspaceReadOnly: true, viewerPolicy: true };
+    const until = (value: string) => system.query(`UPDATE quota_subscription_item:hold_fixture SET effective_until = ${value};`).collect();
+    const hosted = async () => JSON.stringify(await system.query(
+      "RETURN fn::hosted_workspace_write_state($workspace).chain(|$s| { hosted: $s.hosted, until: $s.writable_until, read_only: $s.read_only }); SELECT * FROM quota_subscription_item:hold_fixture; SELECT * FROM quota_subscription:hold_fixture;", { workspace }).collect());
+    try {
+      await system.query(`CREATE billing_account:hold_fixture SET account_key='hold-fixture', name='Fixture', kind='team', status='active';
+        CREATE quota_subscription:hold_fixture SET billing_account=billing_account:hold_fixture, source='contract', status='active',
+          revision=1, correlation_id='fixture';
+        CREATE quota_subscription_item:hold_fixture SET workspace=$workspace, subscription=quota_subscription:hold_fixture,
+          status='active', plan_revision=quota_plan_revision:max_v4, product_plan_revision=product_plan_revision:hosted_team_v1,
+          effective_from=time::now()-3d, effective_until=time::now()+1h, revision=1, correlation_id='fixture';
+        CREATE resource_entitlement:hold_fixture SET workspace=$workspace, revision=40, source_type='contract',
+          plan_revision=quota_plan_revision:max_v4,service_mode='standard',rules=[],
+          source_digest='fixture',effective_at=time::now(),correlation_id='fixture';
+        UPDATE $workspace SET desired_entitlement=resource_entitlement:hold_fixture, applied_entitlement=resource_entitlement:hold_fixture;`, { workspace }).collect();
+      // 名单为空等于全部工作区；other-slug 表示名单不含本工作区；slug 与 12-30 到期测试的配置相同。
+      const switches = [["off", undefined], ["off", slug], ["on", "other-slug"], ["on", slug]] as const;
+      for (const subscription of ["valid", "expired"] as const) {
+        await until(subscription === "valid" ? "time::now()+1h" : "time::now()-5s");
+        for (const [mode, slugs] of switches) {
+          overrideEnv({ DEPLOYMENT_MODE: "saas", EXPIRED_WORKSPACE_VIEWER: mode, EXPIRED_WORKSPACE_VIEWER_SLUGS: slugs });
+          const before = await observe("Owner"), billing = await hosted();
+          const listed = mode === "on" && slugs === slug;
+          // 没有标记时：只有名单内且已到期的工作区签只读票据。
+          expect(before.readOnly === true).toBe(listed && subscription === "expired");
+
+          await system.query("UPDATE $workspace SET upgrade_hold = { version: 1, target: 2, reason: 'fixture', since: time::now() };", { workspace }).collect();
+          const held = await observe("Owner");
+          expect(held.login).toMatchObject({ kind: "scope", scope: viewer });
+          expect(held.select).toEqual({ kind: "switched", scope: viewer });
+          expect(held.renew).toEqual({ kind: "active", scope: viewer });
+          expect(held.startup).toEqual({ kind: "active", scope: viewer });
+          expect(held).toMatchObject({ receipt: true, readOnly: true });
+          expect(held.member).toEqual(before.member);
+          // 已持有只读票据的页面不必再换票，也不会换回可写票。
+          expect(await observe("Viewer")).toMatchObject({ receipt: false, readOnly: true });
+          const { workspaces } = await module.listWorkspaces({ subject: user.subject });
+          expect(workspaces.find(item => item.slug === slug)?.upgradeHold).toBeTrue();
+          expect(await hosted()).toBe(billing);
+
+          await system.query("UPDATE $workspace SET upgrade_hold = NONE;", { workspace }).collect();
+          expect(await observe("Owner")).toEqual(before);
+          const afterwards = await observe("Viewer");
+          expect(afterwards.readOnly).toEqual(before.readOnly);
+          if (subscription === "valid") expect(afterwards.receipt).toBeTrue();
+          expect(await hosted()).toBe(billing);
+        }
+      }
+    } finally {
+      overrideEnv(previous);
+      await system.query(`DELETE quota_subscription_item:hold_fixture; DELETE quota_subscription:hold_fixture; DELETE billing_account:hold_fixture;
+        UPDATE $workspace SET upgrade_hold=NONE, desired_entitlement=resource_entitlement:one, applied_entitlement=resource_entitlement:one;`, { workspace }).collect();
+    }
+  }, 60_000);
+
   test("temporary entitlement reads recover from fresh state while unavailable decisions remain unconfirmed", async () => {
     const previous = { EXPIRED_WORKSPACE_VIEWER: env.EXPIRED_WORKSPACE_VIEWER, EXPIRED_WORKSPACE_VIEWER_SLUGS: env.EXPIRED_WORKSPACE_VIEWER_SLUGS, DEPLOYMENT_MODE: env.DEPLOYMENT_MODE };
     const admin = signLike(await fixture("decision-retry-admin", { role: "admin", bound: true }));

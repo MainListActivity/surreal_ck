@@ -212,7 +212,7 @@ export async function startWorkspaceSession({ user, workspaceSlug, listOnly, rec
     return { kind: "choices", workspaces: [{ ...target!, availability: "unverifiable" }] };
   };
   let oldScope: SurrealTokenScope = { db: target.dbName, ac: target.role };
-  if (viewerPolicyEnabled(target.slug) && !target.pending) {
+  if ((viewerPolicyEnabled(target.slug) || target.upgradeHold) && !target.pending) {
     const current = await deps.workspaceScope.resolveStartupChoice({
       subject: user.subject, dbName: target.dbName, workspaceSlug: target.slug,
     }).catch(() => null);
@@ -275,7 +275,7 @@ export async function startWorkspaceSession({ user, workspaceSlug, listOnly, rec
   // only leaves the origin if the independently read live workspace role still agrees.
   // 严格模式：新签发后的第二次核验不接受角色再变化（不再绑定、不再纠正）。
   await verifyCurrentMember(result.scope, target, { allowBind: false });
-  if (viewerPolicyEnabled(target.slug)) {
+  if (viewerPolicyEnabled(target.slug) || target.upgradeHold || result.scope.viewerPolicy) {
     const current = await deps.workspaceScope.resolveStartupChoice({ subject: user.subject, dbName: target.dbName, workspaceSlug: target.slug });
     if (current.kind !== "active" || current.scope.ac !== result.scope.ac || scopeDatabaseRole(current.scope) !== scopeDatabaseRole(result.scope)) throw drift();
   }

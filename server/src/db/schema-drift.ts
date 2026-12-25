@@ -9,6 +9,9 @@
 // - missing-required 但无 DEFAULT（或 DEFAULT 是表达式）、type-mismatch、extra-field：
 //   必须人工处理——分别涉及「无法虚构语义」「数据语义不清」「需要删除数据」。
 
+import { buildLegacyQuotaCleanupSurql } from "@surreal-ck/shared";
+import { LEGACY_QUOTA_CLEANUP_MIGRATION_VERSION } from "@surreal-ck/shared/workspace-migration-manifest";
+
 export interface DriftQueryClient {
   query(sql: string, params?: Record<string, unknown>): Promise<unknown>;
   use(scope: { namespace: string; database: string }): Promise<unknown>;
@@ -384,4 +387,111 @@ export function deriveDeleteCountSql(block: string): { table: string; countSql: 
     table,
     countSql: `SELECT count() FROM \`${table}\` WHERE ${cond.trim()} GROUP ALL;`,
   };
+}
+
+// ---- 表结构与模板比对 ----
+// 行扫描只看已经是严格结构的表，因此「该有的表不存在」和「表是宽松结构」都查不出来。旧工作区一旦
+// 有这类差异，后面的迁移就会在已升级一部分工作区之后才失败。这里逐个脚本推演模板该有的对象再比对。
+
+type TemplateObject = { table: string; kind: "fields" | "indexes" | "events"; name: string; versions: number[] };
+type TemplateTable = {
+  schemafull: boolean;
+  since: number;
+  /** 每个提到这张表的脚本版本 → 它的第一条相关语句能否把表纠正为模板要求的结构。 */
+  touched: Map<number, { whenMissing: boolean; whenLoose: boolean }>;
+};
+export type TemplateCatalog = { tables: Map<string, TemplateTable>; objects: Map<string, TemplateObject> };
+
+const TEMPLATE_STATEMENT =
+  /^\s*(DEFINE|ALTER|REMOVE)\s+(TABLE|FIELD|INDEX|EVENT)\s+((?:OVERWRITE|IF\s+(?:NOT\s+)?EXISTS)\s+)?(\S+?)(?:\s+ON\s+(?:TABLE\s+)?`?(\w+)`?)?(?=[\s;])([^;]*)/gim;
+const OBJECT_KINDS = { FIELD: "fields", INDEX: "indexes", EVENT: "events" } as const;
+const plainName = (name: string) => name.replaceAll("`", "");
+
+export function buildTemplateCatalog(scripts: ReadonlyArray<{ version: number; sql: string }>): TemplateCatalog {
+  const tables: TemplateCatalog["tables"] = new Map();
+  const objects: TemplateCatalog["objects"] = new Map();
+  for (const { version, sql: source } of [...scripts].sort((left, right) => left.version - right.version)) {
+    // 这个版本的语句在执行时才生成，仓库里的脚本只是占位。
+    const sql = version === LEGACY_QUOTA_CLEANUP_MIGRATION_VERSION ? buildLegacyQuotaCleanupSurql([]) : source;
+    for (const match of sql.replace(/--.*$/gm, "").matchAll(TEMPLATE_STATEMENT)) {
+      const [verb, target] = [match[1]!.toUpperCase(), match[2]!.toUpperCase()];
+      const [option, name, rest] = [match[3]?.trim().toUpperCase(), plainName(match[4]!), match[6]!];
+      if (target === "TABLE") {
+        if (verb === "REMOVE") {
+          tables.delete(name);
+          for (const [key, object] of objects) if (object.table === name) objects.delete(key);
+          continue;
+        }
+        const stated = /\bSCHEMAFULL\b/i.test(rest) ? true : /\bSCHEMALESS\b/i.test(rest) ? false : undefined;
+        const forces = option === "OVERWRITE" || (verb === "ALTER" && stated !== undefined);
+        const table = tables.get(name) ?? { schemafull: stated ?? false, since: version, touched: new Map() };
+        if (forces) table.schemafull = stated ?? false;
+        const earlier = table.touched.get(version);
+        table.touched.set(version, earlier
+          // 同一脚本里先「不存在才新建」再 ALTER，两种情况都能纠正；中间夹着加字段则不算。
+          ? { ...earlier, whenLoose: earlier.whenLoose || (earlier.whenMissing && forces) }
+          : { whenMissing: verb === "DEFINE", whenLoose: forces });
+        tables.set(name, table);
+        continue;
+      }
+      const table = match[5];
+      if (!table) continue;
+      const kind = OBJECT_KINDS[target as keyof typeof OBJECT_KINDS];
+      const key = `${table}|${kind}|${name}`;
+      if (verb === "REMOVE") { objects.delete(key); continue; }
+      const touched = tables.get(table)?.touched;
+      if (touched && !touched.has(version)) touched.set(version, { whenMissing: false, whenLoose: false });
+      if (verb === "ALTER") continue;
+      const object = objects.get(key) ?? { table, kind, name, versions: [] };
+      object.versions.push(version);
+      objects.set(key, object);
+    }
+  }
+  return { tables, objects };
+}
+
+export type TemplateDrift = {
+  database: string;
+  /** 表不存在或结构模式不对，且待执行的迁移不会先纠正它：迁移可能中途失败，必须拦下。 */
+  blocking: string[];
+  /** 缺字段、索引或事件：不会让迁移中止，只列出供处理。 */
+  advisory: string[];
+};
+
+/** 只读：把一个工作区库与模板逐项比对。客户自建的表和多出的字段不在范围内。 */
+export async function scanTemplateDrift(
+  db: DriftQueryClient,
+  namespace: string,
+  database: string,
+  catalog: TemplateCatalog,
+): Promise<TemplateDrift> {
+  await db.use({ namespace, database });
+  const info = (await db.query("INFO FOR DB STRUCTURE;") as unknown[])[0] as
+    { tables?: Array<{ name: string; schemafull: boolean }> } | undefined;
+  if (!Array.isArray(info?.tables)) throw new Error("INFO FOR DB STRUCTURE 无 tables");
+  const actual = new Map(info.tables.map((table) => [table.name, table.schemafull]));
+  const version = actual.has("schema_version")
+    ? Number(rows0(await db.query("SELECT VALUE version FROM schema_version:current;"))[0] ?? 0) : 0;
+  const drift: TemplateDrift = { database, blocking: [], advisory: [] };
+  const present: string[] = [];
+  for (const [name, table] of catalog.tables) {
+    if (table.since > version) continue;
+    const schemafull = actual.get(name);
+    if (schemafull !== undefined) present.push(name);
+    if (schemafull === table.schemafull) continue;
+    const next = [...table.touched].filter(([touched]) => touched > version).sort(([left], [right]) => left - right)[0]?.[1];
+    if (schemafull === undefined ? next?.whenMissing : next?.whenLoose) continue;
+    drift.blocking.push(schemafull === undefined ? `${name}(missing)` : `${name}(${schemafull ? "schemafull" : "schemaless"})`);
+  }
+  if (present.length === 0) return drift;
+  const structures = await db.query(present.map((name) => `INFO FOR TABLE \`${name}\` STRUCTURE;`).join("\n")) as
+    Array<Record<TemplateObject["kind"], Array<{ name: string }>>>;
+  const existing = new Set(present.flatMap((name, index) => (["fields", "indexes", "events"] as const)
+    .flatMap((kind) => structures[index]![kind].map((entry) => `${name}|${kind}|${plainName(entry.name)}`))));
+  for (const [key, object] of catalog.objects) {
+    if (!actual.has(object.table) || object.versions[0]! > version || existing.has(key)) continue;
+    if (object.versions.some((defined) => defined > version)) continue;
+    drift.advisory.push(`${object.table}.${object.name}(${object.kind})`);
+  }
+  return drift;
 }

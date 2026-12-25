@@ -99,6 +99,7 @@
     checking: $workspaceCatalog.messages.writeStatusChecking,
     unverified: $workspaceCatalog.messages.writeStatusUnverified,
     lapsed: $workspaceCatalog.messages.hostedReadOnly,
+    upgrading: $workspaceCatalog.messages.upgradeReadOnly,
     writable: copy.needsAdmin,
   }[writeStatus]);
   const canInviteMembers = $derived(isWorkspaceAdmin());

@@ -4,13 +4,17 @@ import { installSurrealWriteFence } from "./maintenance-fence";
 installSurrealWriteFence();
 import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import {
   buildRepairSql,
+  buildTemplateCatalog,
   deriveDeleteCountSql,
   extractPreflightRepairs,
   formatDriftLines,
   scanDatabase,
+  scanTemplateDrift,
   type DriftScanResult,
+  type TemplateDrift,
 } from "./schema-drift";
 import { closeSurrealBounded, createServerSurreal } from "./surreal-close";
 
@@ -24,6 +28,8 @@ import { closeSurrealBounded, createServerSurreal } from "./surreal-close";
  * 分类处置（依据见 schema-drift.ts 头注）：
  * - 缺带字面量 DEFAULT 的必填字段：--repair-safe 时用 schema 自己的 DEFAULT 幂等回填
  *   （?? 合流，健康行 no-op），不失败；
+ * - 工作区缺少模板该有的表、或表结构模式与模板不符，且待执行的迁移不会先纠正：失败，人工处理；
+ *   只缺字段、索引或事件：列出但不失败（管理员可以自行改表，不能因此挡住所有发布）；
  * - 缺无 DEFAULT 必填 / 类型不符 / 多余字段：列出库/表/行数/字段后失败（exit 1），人工处理。
  *
  * 用法：bun run --env-file=<server.env> src/db/schema-drift-cli.ts [--repair-safe]
@@ -68,6 +74,8 @@ try {
   // 4 路并发扫库：单连接多路复用（SDK 单连接即可并发 query），全量扫描不阻塞发布过久。
   // 注意 use() 切换是连接级状态，scanDatabase 内每次 use 后紧跟的查询在同一数据库上下文
   // 串行执行——因此并发必须按库分连接。改为每并发 worker 独立连接。
+  const templateCatalog = buildTemplateCatalog(await loadTemplateScripts());
+  const templateDrift: TemplateDrift[] = [];
   const concurrency = 4;
   const queue = [...databases];
   async function worker() {
@@ -89,6 +97,9 @@ try {
           result.tables += scan.tables;
           result.drifted.push(...scan.drifted);
           result.errors.push(...scan.errors);
+          if (database.startsWith("ws_")) {
+            templateDrift.push(await scanTemplateDrift(scoped, env.SURREAL_NS, database, templateCatalog));
+          }
         } catch (cause) {
           result.errors.push({
             database,
@@ -194,8 +205,22 @@ try {
     console.info(`drift-preflight: report-only, ${repairable.length} tables have auto-repairable drift`);
   }
 
+  for (const drift of templateDrift) {
+    if (drift.blocking.length > 0) console.error(`drift: TEMPLATE ${drift.database} ${drift.blocking.join(" ")}`);
+    if (drift.advisory.length > 0) console.info(`drift: template-advisory ${drift.database} ${drift.advisory.join(" ")}`);
+  }
+  const blocked = templateDrift.filter((drift) => drift.blocking.length > 0);
+  console.info(
+    `drift-preflight: template workspaces=${templateDrift.length} blocking=${blocked.length}`
+    + ` advisory=${templateDrift.filter((drift) => drift.advisory.length > 0).length}`,
+  );
+
   if (result.errors.length > 0) {
     console.error(`drift-preflight: scan errors present, failing closed`);
+    process.exit(1);
+  }
+  if (blocked.length > 0) {
+    console.error(`drift-preflight: system tables differ from template in ${blocked.length} workspaces, failing before migrations`);
     process.exit(1);
   }
   if (humanDrift.length > 0) {

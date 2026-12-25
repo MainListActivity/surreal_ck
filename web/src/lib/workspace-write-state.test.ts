@@ -6,7 +6,7 @@ function pendingLiveFixture(confirmationTimeoutMs?: number) {
   const statuses: WorkspaceWriteStatus[] = [];
   let live: LiveTableOptions | undefined;
   const conn = {
-    async query() { return [{ hosted: false }]; },
+    async query() { return [{ key: "current", hosted: false }]; },
     async liveTable(_table: string, _receive: unknown, options: LiveTableOptions) {
       live = options;
       return () => {};
@@ -92,13 +92,13 @@ test("状态未知或 LIVE/读取失败时保持只读；重试成功才解锁",
     monitor.retry();
     await Promise.resolve();
     expect(status).toBe("unverified");
-    row = { hosted: false };
+    row = { key: "current", hosted: false };
     monitor.retry();
     await Promise.resolve();
     expect(status).toBe("writable");
     live?.onPaused?.();
     expect(isWorkspaceConnectionWriteLocked(conn)).toBeTrue();
-    row = { hosted: true, writable_until: new Date(Date.now() - 1000) };
+    row = { key: "current", hosted: true, writable_until: new Date(Date.now() - 1000) };
     monitor.retry();
     live?.onSubscribed?.(false);
     await Promise.resolve();
@@ -108,6 +108,37 @@ test("状态未知或 LIVE/读取失败时保持只读；重试成功才解锁",
     await Promise.resolve();
     expect(status).toBe("unverified");
     expect(isWorkspaceConnectionWriteLocked(conn)).toBeTrue();
+  } finally {
+    monitor.stop();
+  }
+});
+
+test("升级暂停时显示维护并只读；解除后按原来的到期状态恢复", async () => {
+  let rows: unknown[] = [{ key: "current", hosted: false }, { key: "upgrade", hosted: true }];
+  let live: LiveTableOptions | undefined;
+  let changed: (() => void) | undefined;
+  const statuses: WorkspaceWriteStatus[] = [];
+  const conn = {
+    async query() { return rows; },
+    async liveTable(_table: string, receive: () => void, options: LiveTableOptions) { live = options; changed = receive; return () => {}; },
+    subscribe() { return () => {}; },
+  } as unknown as SurrealConn;
+  const monitor = monitorWorkspaceWriteState(conn, (status) => statuses.push(status));
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  try {
+    live?.onSubscribed?.(false);
+    await settle();
+    expect(statuses.at(-1)).toBe("upgrading");
+    expect(isWorkspaceConnectionWriteLocked(conn)).toBeTrue();
+    rows = [{ key: "current", hosted: true, writable_until: new Date(Date.now() - 1000) }];
+    changed?.();
+    await settle();
+    expect(statuses.at(-1)).toBe("lapsed");
+    rows = [{ key: "current", hosted: false }];
+    changed?.();
+    await settle();
+    expect(statuses.at(-1)).toBe("writable");
+    expect(isWorkspaceConnectionWriteLocked(conn)).toBeFalse();
   } finally {
     monitor.stop();
   }
