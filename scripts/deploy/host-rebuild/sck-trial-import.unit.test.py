@@ -209,8 +209,26 @@ class TestSigtermSemantics(unittest.TestCase):
         trial.term_received["overdue"] = False
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
+class TestDecimalNormalization(unittest.TestCase):
+    """小数尾随零是写法差异；其余任何字节差异都必须照样报出。"""
+
+    def hashes(self, row):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "x.surql"
+            path.write_bytes(b"INSERT [ " + row + b" ];\n")
+            return trial.export_row_hashes(path)
+
+    def test_trailing_zeros_are_equal(self):
+        for a, b in ((b"1001.0dec", b"1001dec"), (b"-1.50dec", b"-1.5dec"), (b"0.00dec", b"0dec")):
+            self.assertEqual(self.hashes(b"{ d: " + a + b", id: t:1 }"),
+                             self.hashes(b"{ d: " + b + b", id: t:1 }"))
+
+    def test_real_differences_still_reported(self):
+        for a, b in ((b"100dec", b"10dec"), (b"1.05dec", b"1.5dec"), (b"1.0dec", b"1.0f"),
+                     (b"'1.0dec'", b"'1dec'"), (b'"it\\" 1.0dec"', b'"it\\" 1dec"'),
+                     ("⟨1.0dec⟩".encode(), "⟨1dec⟩".encode()), (b"`1.0dec`", b"`1dec`")):
+            self.assertNotEqual(self.hashes(b"{ d: " + a + b", id: t:1 }"),
+                                self.hashes(b"{ d: " + b + b", id: t:1 }"), (a, b))
 
 
 class TestSanitizeDetail(unittest.TestCase):
@@ -255,3 +273,7 @@ class TestContainerGrpcEnvs(unittest.TestCase):
         self.assertIn("SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE=16777216", cmd)
         self.assertIn("SURREAL_TIKV_GRPC_MAX_ENCODING_MESSAGE_SIZE=16777216", cmd)
         self.assertIn("SURREAL_TIKV_MUTATION_SIZE_LIMIT=16777216", cmd)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

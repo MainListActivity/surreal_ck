@@ -1166,7 +1166,7 @@
   {
    "path": "/opt/surreal-ck-backup/sck-trial-import.py",
    "mode": "0755",
-   "sha256": "668fc127c898187d41ec08a30ca0c0e486cff5df9b5d38c79aa4111134b68033",
+   "sha256": "06c243cec8ef581da9d11e8476b1b3d3df782e95e592bb29bd952a00b730fb2d",
    "source": "scripts/deploy/host-rebuild/sck-trial-import.py",
    "group": "每周试导入",
    "depends": [

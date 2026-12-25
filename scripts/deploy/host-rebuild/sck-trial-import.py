@@ -261,6 +261,10 @@ def start_tikv_cluster(args):
             "reserve-space = \"128MB\"\n"
             "[storage.block-cache]\n"
             "capacity = \"256MB\"\n"
+            # 与生产相同：默认 8MB 会以 transaction too large 拒绝 8–16MB 的单值，
+            # 只放宽数据库侧的 MUTATION_SIZE_LIMIT 不起作用。
+            "[raftstore]\n"
+            "raft-entry-max-size = \"32MB\"\n"
             "[rocksdb]\n"
             "max-open-files = 1024\n"
             "[rocksdb.defaultcf]\n"
@@ -326,9 +330,26 @@ def stop_tikv_cluster(cluster):
 
 
 
+# 引号、反引号与 ⟨⟩ 内的内容整段跳过，只有裸露的小数字面量落入第 1 组。
+DECIMAL_LITERAL = re.compile(
+    rb"'[^'\\]*(?:\\.[^'\\]*)*'"
+    rb'|"[^"\\]*(?:\\.[^"\\]*)*"'
+    rb"|`[^`]*`|" + "⟨".encode() + rb".*?" + "⟩".encode()
+    + rb"|(?<![\w.])(\d+\.\d+)dec\b", re.DOTALL)
+
+
+def normalize_decimals(row):
+    """去掉小数的尾随零：计算得到的 1001.0dec 重新导入后引擎写成 1001dec，两者相等，
+    不能当成内容损坏。字符串里的同样文字不动，仍按原字节核对。"""
+    if b"dec" not in row:
+        return row
+    return DECIMAL_LITERAL.sub(
+        lambda m: m[0] if m[1] is None else m[1].rstrip(b"0").rstrip(b".") + b"dec", row)
+
+
 def export_row_hashes(path):
     """导出流的逐行内容指纹：{表: 行哈希排序列表}。INSERT 数组按深度拆行，
-    表名取行内 id 字段前缀。行字节原样哈希——任何内容腐蚀（删行/改字节）
+    表名取行内 id 字段前缀。除小数尾随零外行字节原样哈希——任何内容腐蚀（删行/改字节）
     都会改变集合，而行数核对发现不了。"""
     import hashlib
     tables = {}
@@ -341,7 +362,7 @@ def export_row_hashes(path):
         rows = split_insert_rows(stmt)
         for row in rows:
             table = row_table_key(row)
-            tables.setdefault(table, []).append(hashlib.sha256(row).hexdigest())
+            tables.setdefault(table, []).append(hashlib.sha256(normalize_decimals(row)).hexdigest())
     return {t: sorted(h) for t, h in tables.items()}
 
 
@@ -576,7 +597,7 @@ def trial_db(args, ns, db, ddl, workdir):
                               mismatch_count=len(mismatch))
                 return result
             # 内容级核对：行数不变而内容腐蚀（分词器曾删字节）行数核对发现不了。
-            # 恢复后重新导出，按表逐行哈希比对——内容必须逐字节等价。
+            # 恢复后重新导出，按表逐行哈希比对——除小数尾随零外内容必须逐字节等价。
             reexport = workdir / "reexport.surql"
             reexport_raw = workdir / "reexport-raw.surql"
             try:
