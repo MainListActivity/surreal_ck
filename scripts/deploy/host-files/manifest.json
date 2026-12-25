@@ -394,13 +394,18 @@
   {
    "path": "/usr/local/sbin/sck-backup-monitor",
    "mode": "0755",
-   "sha256": "1e262acbf996337e507cf7e15e75a0709feaf9597f612f4586b5fa3b3688089c",
+   "sha256": "4615a4950f3354914cfeb61e58641dccd904fb52da8b85bd3bcaafa3e9fe5ab3",
    "source": "scripts/deploy/backup-monitor.py",
    "group": "备份巡检",
    "depends": [
     "/usr/local/sbin/sck-ops-alert"
    ],
    "previous": [
+    {
+     "sha256": "1e262acbf996337e507cf7e15e75a0709feaf9597f612f4586b5fa3b3688089c",
+     "commit": "4581d399bcaa7dca99500f73a206e5b683b4c5a3",
+     "date": "2026-12-19"
+    },
     {
      "sha256": "161b1e2f9d0a030678b35a55b9bc1b5fe63b82c13d8038600f1db3ab8369e1df",
      "commit": "1d115db72119277689a36265438674dcd45d5a5d",
@@ -452,11 +457,16 @@
   {
    "path": "/usr/local/sbin/sck-meeting-evidence-backup",
    "mode": "0755",
-   "sha256": "9a68fbb9f78401d95596d6deae28cea0f0f201284f7b9093b6d3d8d9bb9ce304",
+   "sha256": "03b0827ede47ff9009d97cfbff48c48f594838cb959c3fd4ee7d4be21db667b3",
    "source": "scripts/deploy/meeting-evidence-backup.py",
    "group": "会议存证备份",
    "depends": [],
    "previous": [
+    {
+     "sha256": "9a68fbb9f78401d95596d6deae28cea0f0f201284f7b9093b6d3d8d9bb9ce304",
+     "commit": "b33886393b7c0082ba9a0e411551820bb6d1292c",
+     "date": "2026-12-08"
+    },
     {
      "sha256": "d378c5c61597368f44bf499741dd84dc7d3362cdb7159f7dda98401fa29aa211",
      "commit": "6845a0c6ed8864e4ac3029da20941602db860496",
