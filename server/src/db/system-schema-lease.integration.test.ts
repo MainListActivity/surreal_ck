@@ -15,8 +15,7 @@ import { fileURLToPath } from "node:url";
 import { NotFoundError, RecordId, Surreal } from "surrealdb";
 import { env } from "../env";
 import { registerPlatformContentSchemaLeaseTests } from "../content/schema-lease.integration-cases";
-import { isAtomicConflict } from "./atomic-conflict-retry";
-import { runMigrationSqlWithConflictRetry } from "./migration-sql-retry";
+import { retryAtomicConflict } from "./atomic-conflict-retry";
 import { ensureSystemSchema } from "./system-schema";
 import { withStartupMigrationLease } from "./startup-migration-lease";
 
@@ -439,14 +438,14 @@ integrationTest("缺建表语句的旧工作区：发布前比对能拦下，115
     await session.query(`DEFINE DATABASE ${database}; CREATE workspace SET db_name = $database, slug = $database, name = 'Fixture',
       owner_subject = $database, status = 'active', quota_migration_state = 'cleanup_done';`, { database }).collect();
     await session.use({ namespace, database });
+    // 与正式升级一样整段重做写冲突；脚本内的 LET 跨语句使用，不能拆开执行。
     const executor = { use: (scope: { namespace: string; database: string }) => session.use(scope),
-      query: async (sql: string, params?: Record<string, unknown>) => session.query(sql, params).collect() };
+      query: (sql: string, params?: Record<string, unknown>) => retryAtomicConflict(() => session.query(sql, params).collect()) };
     for (const script of scripts.filter((entry) => entry.version <= version)) {
       const sql = change(script);
       if (!sql) continue;
-      await runMigrationSqlWithConflictRetry(executor, await materializeWorkspaceMigrationSql(executor, { ...script, sql }), script.version);
-      await session.query("UPSERT schema_version:current CONTENT { version: $version, applied_at: time::now() };", { version: script.version })
-        .retry({ attempts: 8, retryDelay: 20, retryable: isAtomicConflict }).collect();
+      await executor.query(await materializeWorkspaceMigrationSql(executor, { ...script, sql }));
+      await executor.query("UPSERT schema_version:current CONTENT { version: $version, applied_at: time::now() };", { version: script.version });
     }
   };
   // 甲：010 整个没有生效，随后旧版 115 执行到一半。
@@ -534,14 +533,15 @@ integrationTest("单个工作区升级失败：只有它转为只读并断开成
   // 各工作区互不相关，各用一条连接同时建库。
   await Promise.all(names.map(async (database) => {
     const session = await createOrigin(namespace);
+    // 与正式升级一样整段重做写冲突；脚本内的 LET 跨语句使用，不能拆开执行。
     const executor = { use: (scope: { namespace: string; database: string }) => session.use(scope),
-      query: async (sql: string, params?: Record<string, unknown>) => session.query(sql, params).collect() };
+      query: (sql: string, params?: Record<string, unknown>) => retryAtomicConflict(() => session.query(sql, params).collect()) };
     await session.query(`DEFINE DATABASE ${database}; CREATE type::record("workspace", $database) SET db_name = $database, slug = $database,
       name = 'Fixture', owner_subject = $database, status = 'active', quota_migration_state = 'cleanup_done';`, { database }).collect();
     await session.use({ namespace, database });
     // 停在 115：失败时工作区里还没有 117 的写入开关，必须由打标记的步骤补上。
     for (const script of scripts.filter((entry) => entry.version < 116)) {
-      await runMigrationSqlWithConflictRetry(executor, await materializeWorkspaceMigrationSql(executor, script), script.version);
+      await executor.query(await materializeWorkspaceMigrationSql(executor, script));
     }
     await session.query(`UPSERT schema_version:current CONTENT { version: 115, applied_at: time::now() };
       UPSERT workspace_write_state:current SET hosted = false;
