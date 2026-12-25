@@ -230,6 +230,7 @@
     "scripts/deploy/host-rebuild/sck-host-rebuild.sh": "整机重建时从仓库运行",
     "scripts/deploy/host-rebuild/sck-import-filter.py": "恢复数据时从仓库运行",
     "scripts/deploy/host-rebuild/sck-schema-conformance.py": "手工按需运行，手册没有规定安装位置",
+    "scripts/ops/sck-old-db-idle-check.py": "换版停旧实例前从仓库运行，用后不保留",
     "scripts/ops/sck-backup-restore-drill.py": "在持有解密私钥的机器运行，不在生产主机"
   }
 }
