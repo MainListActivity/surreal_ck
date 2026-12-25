@@ -86,6 +86,9 @@ TEMPLATE_CONTROLLED_ENVS = frozenset({
 ENV_VALUE_RE = re.compile(r"^[A-Za-z0-9/_.:@%+,=\-]*$")
 
 
+MIN_DECODING_MESSAGE_SIZE = 160 * 1024 * 1024
+
+
 def render_extra_env(envs: dict) -> tuple[str, list]:
     """drop-in ExecStart 里显式 --env 的携带文件内容。模板控制变量除外（模板赢）。
     返回 (内容, 被模板覆盖的变量名列表)——任何无法安全序列化的值直接拒绝。"""
@@ -170,12 +173,15 @@ def configure(color: str, *, unit: str = "surrealdb.service",
     # MUTATION_SIZE_LIMIT 同理：v3 引入的单 mutation 预检默认 8MiB，不设会把
     # 生产 15MB 级单值写入打回——它必须和 gRPC ENCODING 上限一致，
     # TiKV raft-entry-max-size 不小于它（见 docs/runbooks/bg-switch.md 配置一致性约束）。
-    # DECODING 同理：UPSERT 大值有读旧值路径、大值读回也走 decode——默认 4MiB 时
-    # 9MB 读回即 gRPC decode 失败（演练机实证）；生产两色 extra.env 本就有显式值。
+    # DECODING 是读取侧上限，要装得下一整批而不是一个值：导出每批 EXPORT_BATCH_SIZE=8 行，
+    # 单值最大 16MiB，8 行合计 128MiB，留余量取 160MiB。等于 16MiB 时，几个大值相邻就会让
+    # 整轮备份失败。老 drop-in 显式写的是 16MiB，所以这里按下限处理，不沿用更小的显式值。
     carry_envs = dict(parsed["envs"])
     if parsed["storage"].startswith("tikv://"):
         carry_envs.setdefault("SURREAL_TIKV_GRPC_MAX_ENCODING_MESSAGE_SIZE", "16777216")
-        carry_envs.setdefault("SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE", "16777216")
+        decoding = carry_envs.get("SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE", "")
+        if not decoding.isdigit() or int(decoding) < MIN_DECODING_MESSAGE_SIZE:
+            carry_envs["SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE"] = str(MIN_DECODING_MESSAGE_SIZE)
         carry_envs.setdefault("SURREAL_TIKV_MUTATION_SIZE_LIMIT", "16777216")
     extra_content, overridden = render_extra_env(carry_envs)
     extra_path = out_dir / f"{color}.extra.env"

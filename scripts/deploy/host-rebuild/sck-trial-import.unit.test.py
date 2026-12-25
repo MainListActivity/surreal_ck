@@ -270,7 +270,7 @@ class TestContainerGrpcEnvs(unittest.TestCase):
         with unittest.mock.patch.object(trial.subprocess, "run", side_effect=fake_run):
             trial.container(args, "n", 19300, "pw")
         cmd = captured["cmd"]
-        self.assertIn("SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE=16777216", cmd)
+        self.assertIn("SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE=167772160", cmd)
         self.assertIn("SURREAL_TIKV_GRPC_MAX_ENCODING_MESSAGE_SIZE=16777216", cmd)
         self.assertIn("SURREAL_TIKV_MUTATION_SIZE_LIMIT=16777216", cmd)
 

@@ -201,7 +201,7 @@ def container(args, name, port, password):
     # 设置未知，若未设则生产恢复路径对 >4MB 单值库同样不可恢复（已报维护者）。
     cmd += ["--env", "SURREAL_VM_QUANTUM=16",
             "--env", "SURREAL_EXPORT_BATCH_SIZE=8",
-            "--env", "SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE=16777216",
+            "--env", "SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE=167772160",
             "--env", "SURREAL_TIKV_GRPC_MAX_ENCODING_MESSAGE_SIZE=16777216",
             # 单值写入预检默认 8MiB，生产为 16MiB；不同值会把生产能恢复的大值报成失败。
             "--env", "SURREAL_TIKV_MUTATION_SIZE_LIMIT=16777216"]
@@ -751,7 +751,8 @@ def main():
     ap.add_argument("--tikv-tmpfs-mb", type=int, default=6144, help="tikv 数据 tmpfs 上限（MB）")
     ap.add_argument("--tikv-mem-mb", type=int, default=1536)
     ap.add_argument("--pd-mem-mb", type=int, default=256)
-    ap.add_argument("--instance-mem-mb", type=int, default=768, help="隔离实例固定内存（分块导入内存有界）")
+    ap.add_argument("--instance-mem-mb", type=int, default=2048,
+                    help="隔离实例内存上限；连续的 16MiB 单值导入和重导出时峰值约 1.3GB")
     ap.add_argument("--max-container-mem-mb", type=int, default=4096,
                     help="单库隔离容器内存硬顶（MB）；超出即 skipped-too-large 告警，不硬灌")
     ap.add_argument("--max-runtime", type=int, default=19800,

@@ -83,7 +83,8 @@ def render(digest: str, storage: str, *, memory: str = DEFAULT_MEMORY, bind: str
         options.extend([
             "--env SURREAL_VM_QUANTUM=16",
             "--env SURREAL_EXPORT_BATCH_SIZE=8",
-            "--env SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE=16777216",
+            # 装得下一批 8 行、每行最大 16MiB，再留余量。
+            "--env SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE=167772160",
             # 写入侧消息上限与读取侧对齐：单 mutation 超 4MB 即「commit outcome unknown」
             # （演练机因果实证）——大值库恢复与日常大字段写入都依赖此项。
             "--env SURREAL_TIKV_GRPC_MAX_ENCODING_MESSAGE_SIZE=16777216",

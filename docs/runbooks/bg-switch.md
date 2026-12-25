@@ -19,13 +19,17 @@
 
 ## 配置一致性约束（大值写入一致性约束）
 
-- `SURREAL_TIKV_GRPC_MAX_ENCODING_MESSAGE_SIZE`、`SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE`
-  与 `SURREAL_TIKV_MUTATION_SIZE_LIMIT` 三者必须同值，生产为 16777216（16MiB）：
-  ENCODING 是 gRPC 编码上限；DECODING 是解码上限——UPSERT 大值有读旧值路径、大值读回
-  也走 decode，默认 4MiB 时 9MB 读回即 gRPC decode 失败（演练机实证）；MUTATION_SIZE_LIMIT
-  是 v3 引入的单 mutation 预检（默认 8MiB，不设会把 15MB 级单值写入打回——v3 上线前
-  实测发现的回归点）。configure 生成器对三项都按 16777216 兜底注入；共享 env-file 或
-  drop-in 显式值优先，但三值必须保持一致，只改一个是隐性故障。
+- 写入侧：`SURREAL_TIKV_GRPC_MAX_ENCODING_MESSAGE_SIZE` 与 `SURREAL_TIKV_MUTATION_SIZE_LIMIT`
+  必须同值，生产为 16777216（16MiB）。前者是 gRPC 编码上限；后者是 v3 引入的单 mutation 预检
+  （默认 8MiB，不设会把 15MB 级单值写入打回——v3 上线前实测发现的回归点）。
+- 读取侧：`SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE` 限制的是一次读回的整批数据，不是单个值，
+  必须不小于「单值上限 × `SURREAL_EXPORT_BATCH_SIZE`」，取 167772160（160MiB，对应 16MiB × 8 加余量）。
+  只设 16MiB 时，8 行合计超过 16MiB 就会让导出失败，整轮备份随之失败。
+  不要用减小 `SURREAL_EXPORT_BATCH_SIZE` 代替：它同时决定备份里每条 INSERT 的行数，
+  实测每批 1 行时恢复慢近 7 倍。
+- configure 生成器对写入侧两项按 16777216 兜底，共享 env-file 或 drop-in 显式值优先；
+  对读取侧按 160MiB 下限处理，drop-in 里更小的显式值会被提高。
+- 内存：最坏情况（4 个库同时导出连续的 16MiB 单值）数据库进程峰值实测约 4.2GB，容器上限须留足。
 - TiKV 侧 `raft-entry-max-size` 必须不小于这个值（生产 32MB，留有 raft 开销余量）；
   调大 surreal 侧而不调 raft-entry，大值会在 raft 层被拒，故障形态更难读。
 

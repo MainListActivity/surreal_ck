@@ -850,11 +850,16 @@
   {
    "path": "/usr/local/sbin/surrealdb-bg-configure.py",
    "mode": "0755",
-   "sha256": "492b3813da999cfe617d8bfd712f4551d1f76caed23937f98f28d90645d9d426",
+   "sha256": "ed9adfe2f11a5053f158a25d8cae1cb882a2eeca414535a8cfd17f8770848a1e",
    "source": "scripts/deploy/surrealdb-bg-configure.py",
    "group": "数据库蓝绿切换",
    "depends": [],
    "previous": [
+    {
+     "sha256": "492b3813da999cfe617d8bfd712f4551d1f76caed23937f98f28d90645d9d426",
+     "commit": "90057c1f161506966d1cfc19a8f48dc901d4696a",
+     "date": "2026-12-19"
+    },
     {
      "sha256": "02a0279252e9b232bd286af4c19d843bca82c55a206f5dada7fb7ac5947be387",
      "commit": "9e62dc8d2ec0802ef23c633ed1664955ea458be8",
@@ -1176,7 +1181,7 @@
   {
    "path": "/opt/surreal-ck-backup/sck-trial-import.py",
    "mode": "0755",
-   "sha256": "06c243cec8ef581da9d11e8476b1b3d3df782e95e592bb29bd952a00b730fb2d",
+   "sha256": "67d12a6613b77a74298210964e5df6d5ff67092777166b56ae5bfd8c36a15583",
    "source": "scripts/deploy/host-rebuild/sck-trial-import.py",
    "group": "每周试导入",
    "depends": [
@@ -1214,7 +1219,7 @@
   {
    "path": "/etc/systemd/system/surreal-ck-trial-import.service",
    "mode": "0644",
-   "sha256": "f0e7a681a7c76a6d9897478e5997e907d23237175f667e7a8277ef1c9d75a80a",
+   "sha256": "a8d0e3fafb63079d52a98be93926b753cb78ea14837be7c052da7f198ca0bc89",
    "source": "scripts/deploy/host-rebuild/surreal-ck-trial-import.service",
    "group": "每周试导入",
    "depends": [
@@ -1222,6 +1227,11 @@
     "/opt/surreal-ck-backup/sck-trial-import.py"
    ],
    "previous": [
+    {
+     "sha256": "f0e7a681a7c76a6d9897478e5997e907d23237175f667e7a8277ef1c9d75a80a",
+     "commit": "0623347324978c9ed0012806b60ccfefce4e9d72",
+     "date": "2026-12-18"
+    },
     {
      "sha256": "b8554d29e100051f3428642eb66a79883c56606b031fa8cf50a233ec16a31be1",
      "commit": "7289566977a871f8d3230f42e6a5959ff97c61eb",

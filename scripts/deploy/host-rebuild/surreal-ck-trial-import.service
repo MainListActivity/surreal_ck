@@ -35,7 +35,7 @@ TimeoutStartSec=6h
 # 数据目录在 RuntimeDirectory tmpfs，结束即删，不落持久盘。
 # 内存口径：pd/tikv 是本服务子进程，其 tmpfs 数据写入计入本 cgroup。
 # 最大一档 ~300MB 单库的账目：tikv 进程 ~1.8GB（memtable 已按 CF 限死，
-# 演练实测 298MB 导入全程增量仅 160MB）+ 容器 768MB + pd/python ~300MB
+# 演练实测 298MB 导入全程增量仅 160MB）+ 容器平时 768MB 内（连续大值时到 1.3GB）+ pd/python ~300MB
 # + tmpfs 文件页（计入 cgroup）：导出 300MB + tikv 数据放大 ~600MB
 # + 内容核对重导出 300MB ≈ 3.8-4.1GB——4G 对最大档勉强不够（生产实证
 # main/_system 308MB 导出时 tikv RSS 2.42GB 被 OOM），8G 留一倍余量。

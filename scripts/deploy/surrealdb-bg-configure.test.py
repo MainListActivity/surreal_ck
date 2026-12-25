@@ -115,11 +115,24 @@ class Tests(unittest.TestCase):
         self.assertIn("SURREAL_TIKV_GRPC_MAX_ENCODING_MESSAGE_SIZE=16777216", text)
 
     def test_decoding_injected_when_dropin_lacks_it(self):
-        # UPSERT 大值有读旧值路径、大值读回走 decode——默认 4MiB 时 9MB 读回即
-        # gRPC decode 失败（演练机实证）；必须与 ENCODING/MUTATION 同值兜底。
+        # 读取上限要装得下一批 8 行、每行最大 16MiB。
         self.configure("green")
         text = (self.out / "green.extra.env").read_text()
-        self.assertIn("SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE=16777216", text)
+        self.assertIn("SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE=167772160", text)
+
+    def test_decoding_explicit_value_only_raised(self):
+        # 老 drop-in 显式写 16MiB：提到下限；已经更大的值保持不变。
+        for value, expected in (("16777216", "167772160"), ("268435456", "268435456")):
+            custom = DROPIN_99.replace(
+                "--env-file=/etc/surrealdb/surrealdb.env",
+                "--env-file=/etc/surrealdb/surrealdb.env \\\n"
+                f"  --env SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE={value} \\",
+            )
+            self.d99.write_text(custom.replace("/etc/surrealdb/surrealdb.env", str(self.env_src)))
+            self.configure()
+            text = (self.out / "blue.extra.env").read_text()
+            self.assertIn(f"SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE={expected}\n", text)
+            self.assertEqual(text.count("SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE="), 1)
 
     def test_mutation_limit_injected_when_dropin_lacks_it(self):
         # v3 引入的单 mutation 预检默认 8MiB——不注入会把生产 15MB 级单值写入打回；
