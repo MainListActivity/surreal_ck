@@ -122,13 +122,25 @@ for (const language of ["zh", "en"] as const) {
       const origin = baseURL!;
       await context.addCookies([{ name: "mp_lang", value: opposite, url: origin }]);
       const identity = await prepareCallback(page, origin);
-      const pending = barrier();
       let requestedLocale: string | null = null;
       const expectTag = language === "zh" ? "zh-CN" : "en-US";
+      // Record only display values on the actual login page. A locator issued
+      // while navigation to the IdP is deliberately held waits for that same
+      // navigation; observe the mounted login view before leaving instead.
+      await page.addInitScript(() => {
+        const observer = new MutationObserver(() => {
+          if (location.pathname !== "/auth/login") return;
+          const main = document.querySelector("main.auth-page");
+          const picker = main?.querySelector("select");
+          if (main && picker) sessionStorage.setItem("fixture-login-language", JSON.stringify({
+            lang: main.getAttribute("lang"), selected: picker.value,
+          }));
+        });
+        observer.observe(document, { attributes: true, childList: true, subtree: true });
+      });
       await page.route(origin + "/idp/authorize**", async route => {
         const req = new URL(route.request().url());
         requestedLocale = req.searchParams.get("ui_locales");
-        await pending.promise;
         const callback = new URL("/auth/callback", origin);
         callback.searchParams.set("code", "selector-fixture-code");
         callback.searchParams.set("state", req.searchParams.get("state")!);
@@ -160,13 +172,11 @@ for (const language of ["zh", "en"] as const) {
           socket.send(Buffer.from(codec.encode({ id: rpc.id, result })));
         });
       });
-      try {
-        await page.goto("/?lang=" + language, { waitUntil: "commit" });
-        await expect.poll(() => requestedLocale).toBe(expectTag);
-        await expect(page.locator("main.auth-page")).toHaveAttribute("lang", expectTag);
-        await expect(page.locator("main.auth-page select")).toHaveValue(language);
-      } finally { pending.resolve(); }
+      await page.goto("/?lang=" + language, { waitUntil: "commit" });
+      await expect.poll(() => requestedLocale).toBe(expectTag);
       await expect(page.locator(".workspace-shell")).toBeVisible();
+      const loginDisplay = await page.evaluate(() => JSON.parse(sessionStorage.getItem("fixture-login-language") ?? "null"));
+      expect(loginDisplay).toEqual({ lang: expectTag, selected: language });
       await expect(page.locator(".sidebar-language select")).toHaveValue(language);
       expect((await context.cookies(origin)).find(cookie => cookie.name === "mp_lang")?.value).toBe(language);
     });
