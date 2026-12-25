@@ -291,6 +291,8 @@ export function planResultCorrection(current: CorrectableTally, polls: readonly 
 export type ResultCorrectionVersion = ResultCorrectionOutcome & {
   version: number; correctedAt: string; correctedBy: string; correctedByName: string; reason: string;
   /** 另存的更正记录。会议没有存证包时缺省。 */
-  evidence?: { recorded: boolean; root?: string };
+  evidence?: { recorded: boolean; root?: string;
+    /** 存证包已开始删除：complete 为包和更正记录都已删除，incomplete 为需要重新执行删除。 */
+    deletion?: "incomplete" | "complete" };
 };
 export type ResultCorrectionPreview = Omit<ResultCorrectionOutcome, "changes"> & { baseVersion: number; digest: string };

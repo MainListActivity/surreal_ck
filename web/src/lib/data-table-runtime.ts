@@ -16,6 +16,7 @@ import type {
   ViewParams,
 } from "@surreal-ck/shared/dto";
 import { mapNullsToSurrealNone } from "@surreal-ck/shared/surreal-values";
+import { tracksRecordHistory } from "@surreal-ck/shared/workbook-system-specs";
 import {
   extractNativeQuotaError,
   mapQuotaFailure,
@@ -32,7 +33,7 @@ import { quotaExceededMessage } from "./quota/presentation";
 import { BULK_WRITE_MIN_ROWS, isWorkspaceConnectionWriteLocked, withBulkWrites, type LiveMessage, type SurrealConn, type SurrealTransactionWriter } from "./surreal";
 import { isImportWriteUnconfirmed } from "./import-write-ack";
 import { createWriteReadbackBatch } from "./workspace-write-readback";
-import { issueFromRuntime, issueFromWriteCause, writeIssueText, type WriteIssue } from "./write-issue";
+import { issueFromRuntime, issueFromWriteCause, missingFieldRejection, writeIssueText, type WriteIssue } from "./write-issue";
 import { currentLocale } from "./i18n/locale";
 import {
   normalizeTemplateImportRows,
@@ -222,6 +223,10 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
   let closePromise: Promise<void> | null = null;
   let schemaTail: Promise<unknown> = Promise.resolve();
   const recordTails = new Map<string, Promise<unknown>>();
+  // 严格结构表可能没有附带写入的字段；被数据库明确拒绝后，本次打开期间不再附带该字段。
+  const omittedFields = new Set<string>();
+  const historySource = (source: string): Record<string, unknown> =>
+    tracksRecordHistory(meta.tableName) && !omittedFields.has("change_source") ? { change_source: source } : {};
   const removalPlans = new Map<string, FieldRemovalPlan & { schemaFingerprint: string }>();
   const repairPlans = new Map<string, RecordFieldRepairPlan>();
   const unconfirmedImports = new Set<string>();
@@ -379,6 +384,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
         }
         const updatedRaw = await tx.updateRecord<Record<string, unknown>>(plan.recordId, {
           [plan.fieldKey]: wrapRecordField(plan.after, column),
+          ...historySource("sheet"),
         });
         await tx.updateRecord(input.findingId, {
           status: "pending_review",
@@ -552,6 +558,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     recordId: RecordIdString;
     changed: Record<string, unknown>;
     baseValues: Record<string, unknown>;
+    source: string;
   }): { sql: string; bindings: Record<string, unknown> } {
     const prepared = mapNullsToSurrealNone(prepareRecordPatch(input.changed, columns));
     const bindings: Record<string, unknown> = { record: toRecordId(input.recordId) };
@@ -567,8 +574,14 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
       }
     });
     // 冲突提示需要可读归因。updated_by_name 是写入时的展示名副本，避免成员后来改名/移除后无法读出当时提示。
-    assignments.push("updated_by = fn::current_user()");
-    assignments.push("updated_by_name = fn::current_user().display_name");
+    if (!omittedFields.has("updated_by")) {
+      assignments.push("updated_by = fn::current_user()");
+      assignments.push("updated_by_name = fn::current_user().display_name");
+    }
+    for (const value of Object.values(historySource(input.source))) {
+      bindings.source = value;
+      assignments.push("change_source = $source");
+    }
 
     const guards: string[] = [];
     Object.keys(input.changed).forEach((key, index) => {
@@ -586,6 +599,27 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
       sql: `UPDATE ONLY $record SET ${assignments.join(", ")}${where} RETURN AFTER`,
       bindings,
     };
+  }
+
+  /** 附带字段不能挡住用户的更改：表里没有该字段时整条更新都未写入，去掉它重发是安全的。 */
+  async function submitRecordUpdate(input: {
+    recordId: RecordIdString;
+    changed: Record<string, unknown>;
+    baseValues: Record<string, unknown>;
+    source: string;
+  }): Promise<unknown> {
+    for (;;) {
+      const statement = buildRecordUpdateStatement(input);
+      try {
+        return await conn.query<Record<string, unknown>>(statement.sql, statement.bindings);
+      } catch (cause) {
+        const field = missingFieldRejection(cause)?.replace("updated_by_name", "updated_by");
+        const attached = field === "updated_by" || field === "change_source";
+        // 用户自己要改的列不存在时如实报错；同一附带字段最多去掉一次。
+        if (!attached || !statement.sql.includes(`${field} = `) || field in input.changed) throw cause;
+        omittedFields.add(field);
+      }
+    }
   }
 
   async function conflictAfterGuardMiss(input: {
@@ -677,12 +711,9 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
               ...runtimeError("unavailable", writeIssueText(issue, currentLocale.current), true), writeIssue: issue,
             } } as RuntimeResult<GridRow>;
           }
-          const statement = buildRecordUpdateStatement({
-            recordId: patch.id,
-            changed,
-            baseValues,
+          const result = await submitRecordUpdate({
+            recordId: patch.id, changed, baseValues, source: patches.length > 1 ? "bulk" : "sheet",
           });
-          const result = (await conn.query<Record<string, unknown>>(statement.sql, statement.bindings)) as unknown;
           const raw = Array.isArray(result)
             ? result[0]
             : result && typeof result === "object"
@@ -709,7 +740,15 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
         }
       }))));
       const failure = results.find((result) => !result.ok);
-      if (failure && !failure.ok) return failure;
+      if (failure && !failure.ok) {
+        const savedRows = results.filter((result) => result.ok).length;
+        if (!savedRows) return failure;
+        const issue = { ...issueFromRuntime(failure.error), savedRows };
+        return { ok: false, error: {
+          ...failure.error, writeIssue: issue, message: failure.error.conflict || failure.error.fieldErrors
+            ? failure.error.message : writeIssueText(issue, currentLocale.current),
+        } };
+      }
       return {
         ok: true, value: results.flatMap((result) => result.ok ? [result.value] : []),
         ...(results.some((result) => result.ok && result.reconciled) ? { reconciled: true } : {}),
@@ -734,7 +773,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
       try {
         const raw = await conn.createRecord<Record<string, unknown>>(
           meta.tableName,
-          prepareRecordFields(coerced, columns),
+          { ...prepareRecordFields(coerced, columns), ...historySource("sheet") },
           recordKey,
         );
         const created = recordToGrid(raw, columns);
@@ -868,7 +907,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
           if (!input.batch) {
             return conn.createRecord<Record<string, unknown>>(
               meta.tableName,
-              prepareRecordFields(record.values, columns),
+              { ...prepareRecordFields(record.values, columns), ...historySource("import") },
             );
           }
           return conn.transaction(async (tx) => {
@@ -879,7 +918,10 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
               "CREATE $targetRecord CONTENT $data RETURN AFTER",
               {
                 targetRecord,
-                data: prepareRecordFields(record.values, columns),
+                data: {
+                  ...prepareRecordFields(record.values, columns),
+                  ...historySource(`import:${input.batch!.id.replace(/^import_batch:/u, "").replace(/[^A-Za-z0-9_-]/gu, "").slice(0, 64)}`),
+                },
               },
             );
             const row = created[0];
@@ -1581,7 +1623,7 @@ function classifyError(
   // The display reason comes from a fixed catalog, never the database's message/ref.
   const code =
     issue.code === "write-denied" || issue.code === "session" ? "permission-denied" :
-    issue.code === "schema" ? "validation" :
+    issue.code === "schema" || issue.code === "field-missing" ? "validation" :
     issue.code === "stale" ? "conflict" :
     issue.code === "missing" ? "not-found" :
     issue.code === "network" || issue.code === "preflight-connection" || issue.code === "maintenance" ? "unavailable" :

@@ -78,6 +78,13 @@ class Tests(unittest.TestCase):
         self.assertEqual((rc, calls), (0, []))
         self.assertEqual(output.count("status=ok"), 2)
 
+    def test_partial_meeting_backup_is_not_reported_as_healthy(self):
+        path = self.paths["meeting"] / (self.objects["meeting"] + ".receipt.json")
+        for complete, expected in [(True, (0, [])), (False, (10, [("meeting", "backup_failed")]))]:
+            path.write_text(json.dumps({**json.loads(path.read_text()), "complete": complete}))
+            rc, calls, _, _ = self.run_monitor("freshness", self.listing)
+            self.assertEqual((rc, calls), expected)
+
     def test_injected_stale_missing_size_mismatch_alerts(self):
         for fault, category in [("stale", "receipt_stale"), ("missing", "object_missing"),
                                 ("wrong_size", "size_mismatch")]:
@@ -137,6 +144,29 @@ class Tests(unittest.TestCase):
                 self.assertEqual(errors, [(kind, err) for kind in ("surrealdb", "meeting") for err in categories])
                 self.assertEqual(rc, 10 if categories else 0)
                 self.assertFalse(list(self.paths["scratch"].iterdir()))
+
+    def test_idp_d1_not_enabled_is_neither_success_nor_alert(self):
+        empty = {"IDP_D1_MONITOR_REMOTE": "", "IDP_D1_SOURCE_SHA256": ""}
+        for env in ({}, empty):
+            with patch.dict(os.environ, env):
+                rc, alerts, out, _ = self.run_monitor("freshness", self.listing)
+            self.assertEqual((rc, alerts), (0, []))
+            self.assertIn("kind=idp-d1 check=freshness status=not_enabled", out)
+            self.assertNotIn("kind=idp-d1 check=freshness status=ok", out)
+            self.assertEqual(out.count("status=ok"), 2)
+        for name, value in (("IDP_D1_MONITOR_REMOTE", "reader:bucket/idp-d1"), ("IDP_D1_SOURCE_SHA256", SOURCE)):
+            with patch.dict(os.environ, {**empty, name: value}):
+                rc, alerts, out, _ = self.run_monitor("freshness", self.listing)
+            self.assertEqual((rc, alerts), (10, [("idp-d1", "config_invalid")]))
+            self.assertNotIn("not_enabled", out)
+
+    def test_every_reported_category_is_accepted_by_the_alert_helper(self):
+        helper = PATH.parent / "ops-alert" / "sck-ops-alert.py"
+        helper_spec = importlib.util.spec_from_file_location("ops_alert", helper)
+        ops = importlib.util.module_from_spec(helper_spec)
+        helper_spec.loader.exec_module(ops)
+        self.assertIn("backup_failed", ops.BACKUP_CATEGORIES)
+        self.assertLessEqual(set(m.OBJECTS), set(ops.BACKUP_KINDS))
 
     def test_idp_d1_requires_fresh_receipt_from_configured_source(self):
         with patch.object(m, "IDP_DIR", self.paths["idp-d1"]), patch.dict(

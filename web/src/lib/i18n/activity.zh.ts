@@ -18,8 +18,8 @@ export const activityTemplatesZh: Record<string, { withName: string; bare: strin
   "dashboard.delete": { withName: "删除了仪表盘「{name}」", bare: "删除了一个仪表盘" },
   "field.define": { withName: "调整了字段「{name}」", bare: "调整了字段定义" },
   "field.remove": { withName: "删除了字段「{name}」", bare: "删除了一个字段" },
-  "record.write": { withName: "添加了 {n} 条记录", bare: "添加了 {n} 条记录" },
-  "record.delete": { withName: "删除了 {n} 条记录", bare: "删除了 {n} 条记录" },
+  "record.write": { withName: "在「{name}」写入了 {n} 条记录", bare: "添加了 {n} 条记录" },
+  "record.delete": { withName: "在「{name}」删除了 {n} 条记录", bare: "删除了 {n} 条记录" },
   "ai.write": { withName: "AI 写入了数据", bare: "AI 写入了数据" },
   "resource.save": { withName: "保存了资源「{name}」", bare: "保存了一份资源" },
 };

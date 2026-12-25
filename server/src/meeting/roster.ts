@@ -1589,8 +1589,11 @@ export class RosterMeetingService {
     const db = await this.getSession(database);
     const meeting = await this.requireMeeting(db, meetingId);
     const { evidence } = this;
-    return Promise.all((await readCorrections(db, meeting.id)).map(async (row) => {
-      if (!evidence || !meeting.room_id) return correctionView(row);
+    const saved = await readCorrections(db, meeting.id);
+    if (!evidence || !meeting.room_id || !saved.length) return saved.map(correctionView);
+    const deletion = await evidence.deletionState(database, String(meeting.id)).catch(() => undefined);
+    return Promise.all(saved.map(async (row) => {
+      if (deletion) return { ...correctionView(row), evidence: { recorded: false, deletion } };
       // 存证域暂不可读时仍可查看版本，记录状态显示为未确认。
       const record = await evidence.readCorrection(database, String(meeting.id), row.version).catch(() => null);
       return { ...correctionView(row), evidence: record ? { recorded: true, root: record.originalPackage.root } : { recorded: false } };
@@ -1601,7 +1604,7 @@ export class RosterMeetingService {
     this.assertEnabled();
     const db = await this.getSession(database);
     const meeting = await this.requireMeeting(db, meetingId);
-    const record = await this.evidence?.readCorrection(database, String(meeting.id), version);
+    const record = await this.evidence?.correction(database, String(meeting.id), version);
     if (!record) throw new HttpError(404, "meeting-correction-record-missing", "该版本的更正记录尚未保存");
     return record;
   }
