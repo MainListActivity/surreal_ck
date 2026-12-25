@@ -623,7 +623,10 @@ test("断线重拨被拒后只在新连接验证并提交续票，再恢复服�
     if (f.authTokens.at(-1) === config.rawToken) throw new Error("JWT expired");
   });
   f.sockets[0].cut();
-  await f.clock.advance(3_000);
+  await f.clock.advance(2_000);
+  // 撤销按秒比较签发时间：旧票被拒后至少等满一秒才换票。
+  expect(f.authTokens).toEqual([config.rawToken, config.rawToken]);
+  await f.clock.advance(2_000);
   expect(conn.isAuthenticatedWith?.(next)).toBe(true);
   expect(f.authTokens).toEqual([config.rawToken, config.rawToken, next]);
   await conn.close();
@@ -690,7 +693,8 @@ test("50 个页面网络同时恢复，旧票全部失效也错峰续期，每�
     await conn.close();
   }));
   expect(renewals).toHaveLength(50);
-  for (let t = 60_000; t < 64_000; t += 1_000) {
+  expect(Math.min(...renewals)).toBeGreaterThanOrEqual(61_000);
+  for (let t = 61_000; t < 65_000; t += 1_000) {
     expect(renewals.filter(time => time >= t && time < t + 1_000).length).toBeLessThanOrEqual(13);
   }
 });

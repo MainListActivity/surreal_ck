@@ -6,26 +6,41 @@ type Queryable = {
 };
 
 export const WORKSPACE_READ_ONLY = "workspace-read-only";
-export type AssertWorkspaceWritable = (database: string, operation?: "ongoing-meeting") => Promise<void>;
+/** meeting：会议自身的读写，不受升级暂停影响；ongoing-meeting：另外允许试用到期后收尾。 */
+export type WorkspaceWriteOperation = "meeting" | "ongoing-meeting";
+export type AssertWorkspaceWritable = (database: string, operation?: WorkspaceWriteOperation) => Promise<void>;
 
-export async function isWorkspaceReadOnly(database: string, systemDb?: Queryable, operation?: "ongoing-meeting"): Promise<boolean> {
+async function readWriteState(
+  database: string, systemDb?: Queryable, operation?: WorkspaceWriteOperation,
+): Promise<"writable" | "read-only" | "upgrading"> {
   const db = systemDb ?? await getRootDatabaseSession("_system");
   const result = await db.query(`
     LET $target = SELECT VALUE id FROM ONLY workspace WHERE db_name = $database LIMIT 1;
     LET $state = IF $target != NONE { fn::hosted_workspace_write_state($target) } ELSE { NONE };
-    RETURN $state != NONE AND !($ongoing AND $state.trial = true) AND ($state.read_only OR ($state.hosted AND $target.applied_entitlement.service_mode = "retention"));
-  `, { database, ongoing: operation === "ongoing-meeting" });
-  if (!Array.isArray(result) || typeof result.at(-1) !== "boolean") {
-    throw new Error("Invalid workspace write status");
-  }
-  return result.at(-1);
+    RETURN IF $state != NONE AND !($ongoing AND $state.trial = true)
+      AND ($state.read_only OR ($state.hosted AND $target.applied_entitlement.service_mode = "retention")) { "read-only" }
+      ELSE IF $held AND $target.upgrade_hold != NONE { "upgrading" } ELSE { "writable" };
+  `, { database, ongoing: operation === "ongoing-meeting", held: operation === undefined });
+  const state: unknown = Array.isArray(result) ? result.at(-1) : undefined;
+  if (state !== "writable" && state !== "read-only" && state !== "upgrading") throw new Error("Invalid workspace write status");
+  return state;
 }
 
-export async function assertWorkspaceWritable(database: string, operation?: "ongoing-meeting"): Promise<void> {
-  if (await isWorkspaceReadOnly(database, undefined, operation)) {
-    throw new HttpError(409, WORKSPACE_READ_ONLY, "托管订阅已失效，工作区目前只读，仍可查看和导出数据。");
-  }
+export async function isWorkspaceReadOnly(database: string, systemDb?: Queryable, operation?: WorkspaceWriteOperation): Promise<boolean> {
+  return await readWriteState(database, systemDb, operation) !== "writable";
 }
+
+export async function assertWorkspaceWritable(database: string, operation?: WorkspaceWriteOperation): Promise<void> {
+  const state = await readWriteState(database, undefined, operation);
+  if (state === "writable") return;
+  throw new HttpError(409, WORKSPACE_READ_ONLY, state === "upgrading"
+    ? "工作区正在维护，暂时只能查看和导出数据。维护完成后会自动恢复。"
+    : "托管订阅已失效，工作区目前只读，仍可查看和导出数据。");
+}
+
+/** 会议相关写入：升级暂停期间照常进行，其余只读规则不变。 */
+export const assertMeetingWritable: AssertWorkspaceWritable = (database, operation) =>
+  assertWorkspaceWritable(database, operation ?? "meeting");
 
 export function workspaceWriteStateProjectionSql(workspace: string, recovery: "defer" | "verify" | "applied" | "ignore" = "ignore"): string {
   return `
@@ -42,7 +57,8 @@ export function workspaceWriteStateProjectionSql(workspace: string, recovery: "d
     USE DB $writeDb;
     LET $hasWriteState = $writeState != NONE AND (INFO FOR DB).tables.workspace_write_state != NONE;
     LET $needsWriteRecovery = IF ${recovery === "defer"} AND $hasWriteState AND $writeState.hosted AND !$writeState.read_only {
-      !fn::workspace_writes_allowed()
+      (SELECT VALUE id FROM ONLY workspace_write_state:current
+        WHERE hosted = false OR writable_until > time::now()) = NONE
     } ELSE { false };
     IF $hasWriteState AND !$needsWriteRecovery AND !(${recovery === "applied"} AND $quotaPending) {
       UPSERT workspace_write_state:current CONTENT {

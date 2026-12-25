@@ -159,7 +159,7 @@ async function withFork(run: (fixture: ForkFixture) => Promise<void>, seedBefore
       dbName: database, fromVersion: 73, toVersion: migrations.at(-1)?.version,
     })]);
     const rechecked = await migrateAllWorkspaces(await rootSession("_system"), migrationOptions);
-    expect(rechecked).toEqual({ total: 1, migrated: [] });
+    expect(rechecked).toEqual({ total: 1, migrated: [], held: [] });
     await run({ root, member, owner, url, rootSession, adminToken, gateway,
       verifyToken: (token) => jwtVerify(token, keys.publicKey, { issuer }), async login() {
       await member.connect(url, { namespace: "main", database });
@@ -2808,7 +2808,7 @@ async function ballotFixture({ root, rootSession, gateway }: ForkFixture) {
   const { HttpError } = await import("../http-error");
   const system = await rootSession("_system");
   for (const file of ["054-hosted-workspace-retention.surql", "065-hosted-commercial-product-plans.surql", "105-roster-meeting-settlement.surql", "106-roster-ballot-snapshot.surql",
-    "107-roster-ballot-alert.surql", "108-roster-ballot-basis.surql"]) {
+    "107-roster-ballot-alert.surql", "108-roster-ballot-basis.surql", "109-workspace-upgrade-hold.surql"]) {
     await system.query(await readFile(new URL(`../../../shared/sql/system/${file}`, import.meta.url), "utf8")).collect();
   }
   await system.query(`CREATE quota_subscription:ballot SET billing_account=billing_account:ballot, source='contract', status='active',
@@ -2846,7 +2846,7 @@ async function ballotFixture({ root, rootSession, gateway }: ForkFixture) {
     media, evidence, evidenceJobs: jobs, settlement: store, readQuota: db => new SurrealNativeQuotaClient(root).info(db),
     recording: { async ready() {}, async collect() { return { files: new Map([["sample.mp4", Buffer.from("Synthetic recording")]]), skipped: [] }; } },
     assertWorkspaceWritable: async () => {
-      if (await isWorkspaceReadOnly(database, system)) throw new HttpError(409, "workspace-read-only", "Read only");
+      if (await isWorkspaceReadOnly(database, system, "meeting")) throw new HttpError(409, "workspace-read-only", "Read only");
     }, companyAlert: async () => {} });
   const actor: SfuActor = { workspace: database, subject: "fixture-admin", name: "Fixture host", expiresAt: Date.now() + 3600_000, workspaceAdmin: true };
   let source = 0;
@@ -2875,6 +2875,36 @@ async function ballotFixture({ root, rootSession, gateway }: ForkFixture) {
   return { root, system, store, evidence, jobs, media, service, actor, query, meeting, invite, publish, ballots, setUntil, project };
 }
 const refuses = (code: string) => expect.objectContaining({ code });
+
+test.skipIf(!binary)("真实 fork：工作区升级暂停期间，进行中的会议照常入会、投票、改票、发新表决和归档，成员不能写", () => withFork(fork => withBallotFixture(fork, async ({
+  root, system, evidence, jobs, service, actor, meeting, invite, publish, ballots,
+}) => {
+  const id = await meeting();
+  const a = await (await invite(id, "first")).enter(), late = await invite(id, "second");
+  const poll = await publish(id, "是否通过", true);
+  await service.vote(a.cookie, poll.id, { option: "yes" });
+  const clock = () => system.query("SELECT * FROM quota_subscription_item; SELECT * FROM quota_subscription;").collect();
+  const billing = JSON.stringify(await clock());
+
+  await system.query("UPDATE workspace:fixture SET upgrade_hold = { version: 1, target: 2, reason: 'fixture', since: time::now() };").collect();
+  await root.query("UPSERT workspace_write_state:upgrade CONTENT { hosted: true, writable_until: NONE };").collect();
+  expect(await isWorkspaceReadOnly(database, system)).toBeTrue();
+  expect(await isWorkspaceReadOnly(database, system, "meeting")).toBeFalse();
+  expect(await fork.root.query("RETURN fn::workspace_writes_allowed();").collect()).toEqual([false]);
+
+  // 改票、暂停后才入会的人、暂停后才发的表决都入库。
+  await service.vote(a.cookie, poll.id, { option: "no" });
+  const b = await late.enter();
+  await service.vote(b.cookie, poll.id, { option: "yes" });
+  const second = await publish(id, "暂停期间发布");
+  await service.vote(b.cookie, second.id, { option: "yes" });
+  expect((await ballots(poll.id)).map(row => row.choice)).toEqual(["yes", "no", "yes"]);
+  expect((await ballots(second.id)).map(row => row.choice)).toEqual(["yes"]);
+  await service.end(actor, id);
+  await jobs.resume();
+  expect((await evidence.events(database, id)).filter(event => event.kind === "ballot")).toHaveLength(4);
+  expect(JSON.stringify(await clock())).toBe(billing);
+})), 30_000);
 
 test.skipIf(!binary)("真实 fork：到期续投只接受到期前确定的资格和内容，续费后归档只有一份结果", () => withFork(fork => withBallotFixture(fork, async ({
   root, system, store, evidence, jobs, service, actor, query, meeting, invite, publish, ballots, setUntil,
