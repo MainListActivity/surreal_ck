@@ -1,4 +1,5 @@
-import { buildGridFieldDraft, commitGridFieldDraft } from "./field-schema";
+import { coerceGridFieldValue, validateGridFieldValue, buildGridFieldDraft, commitGridFieldDraft } from "./field-schema";
+import { DateTime } from "surrealdb";
 import { describe, expect, test } from "bun:test";
 import type { GridColumnDef } from "./dto/editor";
 import { buildSurrealFieldSchema } from "./field-schema";
@@ -54,4 +55,18 @@ describe("新字段日期格式默认值", () => {
     const explicitTime = commitGridFieldDraft({ ...draft, fieldType: "date", dateFormat: "YYYY-MM-DD HH:mm" });
     expect(explicitTime.dateFormat).toBe("YYYY-MM-DD HH:mm");
   });
+});
+
+test("新纯日期字符串不写入非零点，而历史 DateTime 原值及真时刻列保留", () => {
+  const column: GridColumnDef = { key: "date", label: "日期", fieldType: "date", dateFormat: "YYYY-MM-DD" };
+  const old = new DateTime("2026-12-25T00:00:00.000000001Z");
+  expect(coerceGridFieldValue(old, column)).toBe(old);
+  expect(validateGridFieldValue(old, column)).toEqual([]);
+  const invalid = coerceGridFieldValue("2026-12-25T14:30:00Z", column);
+  expect(validateGridFieldValue(invalid, column)).toHaveLength(1);
+  const pure = coerceGridFieldValue("2026-12-25", column);
+  expect((pure as Date).toISOString()).toBe("2026-12-25T00:00:00.000Z");
+  expect(validateGridFieldValue(pure, column)).toEqual([]);
+  const time = coerceGridFieldValue("2026-12-25T14:30:00Z", { ...column, dateFormat: "YYYY-MM-DD HH:mm:ss" });
+  expect((time as Date).toISOString()).toBe("2026-12-25T14:30:00.000Z");
 });

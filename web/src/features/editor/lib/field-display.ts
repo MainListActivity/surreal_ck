@@ -1,5 +1,6 @@
 import type { GridColumnDef, GridRow, RecordIdString, ReferenceTargetPreview } from "@surreal-ck/shared/dto";
 import { untrack } from "svelte";
+import { editorRuntime } from "../../../lib/i18n/editor-runtime";
 import { formatDateValue } from "@surreal-ck/shared/date-format";
 
 /**
@@ -66,7 +67,7 @@ export function formatColumnValue(
   referenceCache: Pick<ReferenceDisplayCache, "get">,
   { resolvedReferencesOnly = false }: { resolvedReferencesOnly?: boolean } = {},
 ): string {
-  if (col?.fieldType === "date") return formatDateValue(value, col.dateFormat) || EMPTY_FIELD_TEXT;
+  if (col?.fieldType === "date") return formatDateValue(value, col.dateFormat, editorRuntime().calendarDateReview) || EMPTY_FIELD_TEXT;
   if (col?.fieldType !== "reference") return formatFieldValue(value);
   const ids = referenceIds(value);
   const labels = ids.flatMap((id) => {

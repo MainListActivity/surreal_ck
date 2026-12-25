@@ -90,6 +90,7 @@ export const editorEn = {
   selectOption: "Select an option",
   yes: "Yes",
   no: "No",
+  calendarDateReview: "Needs review",
   calendarDateFormat: "Date only",
   dateTimeFormat: "Date and time",
   dateEditorHint: "The date editor is not available yet (07e)",

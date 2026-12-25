@@ -12,8 +12,8 @@ describe("日历日网格编辑", () => {
       props = attributes;
       return undefined;
     }) as never, {});
-    expect(props.value).toBe("2026-12-25");
-    const input = { value: "2026-12-25", blur() {} };
+    expect(props.value).toBe(original.toISOString());
+    const input = { value: original.toISOString(), blur() {} };
     (props.ref as (element: unknown) => void)(input);
     expect(editor.getValue()).toBe(original);
     input.value = "2026-12-26";

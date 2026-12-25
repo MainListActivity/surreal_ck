@@ -94,17 +94,42 @@ export function parseCalendarDateInput(raw: string): Date | null {
   return date;
 }
 
-/** 与纯日期格式一律使用 UTC 日历日。对旧非零点值只取显示日，不改写原时刻。 */
+export const CALENDAR_DATE_REVIEW = "~calendar-review";
+export const CALENDAR_DATE_EMPTY = "~~calendar-empty";
+
+/** 已有非零点时刻保留准确的存储值（含纳秒），不可自动归为任何日期。 */
+export function calendarDateReviewValue(value: unknown): string | null {
+  const date = toDate(value);
+  if (!date) return null;
+  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(value)) return null;
+  try {
+    const exact = value instanceof DateTime ? value
+      : typeof value === "string" && /T/u.test(value) ? new DateTime(value) : new DateTime(date);
+    const [seconds, nanos] = exact.toCompact();
+    if (seconds % 86400n !== 0n || nanos !== 0n) return exact.toISOString();
+    return null;
+  } catch {
+    return date.getTime() % 86400000 !== 0 ? date.toISOString() : null;
+  }
+}
+
+/** 仅规范 UTC 零点有日历日键；待核对时刻不能被误当成某一天。 */
 export function calendarDateKey(value: unknown): string {
   const date = typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(value)
     ? parseCalendarDateInput(value) : toDate(value);
-  return date ? dayjs.utc(date).format(CALENDAR_DATE_FORMAT) : "";
+  return date && !calendarDateReviewValue(value) ? dayjs.utc(date).format(CALENDAR_DATE_FORMAT) : "";
 }
 
-/** 把日期值按格式渲染；空/无效返回 ""。 */
-export function formatDateValue(value: unknown, format: string | undefined | null): string {
+export function calendarDateGroupKey(value: unknown): string {
+  return calendarDateReviewValue(value) ? CALENDAR_DATE_REVIEW : calendarDateKey(value) || CALENDAR_DATE_EMPTY;
+}
+
+/** 把日期值按格式渲染；待核对时刻保留完整原值，不归入日期。 */
+export function formatDateValue(value: unknown, format: string | undefined | null, reviewLabel = ""): string {
   const resolved = resolveDateFormat(format);
   if (isCalendarDateFormat(resolved)) {
+    const review = calendarDateReviewValue(value);
+    if (review) return reviewLabel ? `[${reviewLabel}] ${review}` : review;
     const key = calendarDateKey(value);
     const date = parseCalendarDateInput(key);
     return date ? dayjs.utc(date).format(resolved) : "";

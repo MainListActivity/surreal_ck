@@ -56,7 +56,7 @@
     return key ? new Date(`${key}T00:00:00`) : null;
   }
   const currentDate = $derived(pickerDate(value));
-  const displayText = $derived(formatDateValue(value, dateFormat));
+  const displayText = $derived(formatDateValue(value, dateFormat, $editorCatalog.messages.calendarDateReview));
   const minBoundary = $derived(pickerDate(minDate));
   const maxBoundary = $derived(pickerDate(maxDate));
 

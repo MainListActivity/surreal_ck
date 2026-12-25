@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { DateTime } from "surrealdb";
 import {
   CALENDAR_DATE_FORMAT,
+  CALENDAR_DATE_REVIEW, CALENDAR_DATE_EMPTY, calendarDateGroupKey, calendarDateReviewValue,
   DEFAULT_DATE_FORMAT,
   isCalendarDateFormat,
   parseCalendarDateInput,
@@ -29,10 +30,10 @@ describe("日期值转换（D9 SDK DateTime 回归）", () => {
       const serialized: unknown = JSON.parse(JSON.stringify(value));
       expect(typeof serialized).toBe("string");
       for (const input of [value, date.toISOString(), serialized]) {
-        expect(formatDateValue(input, "YYYY-MM-DD")).toBe(day);
+        expect(formatDateValue(input, "YYYY-MM-DD", "待核对")).toBe("[待核对] " + date.toISOString());
         expect(formatDateValue(input, "YYYY/MM/DD HH:mm")).toBe(`${day.replaceAll("-", "/")} 12:30`);
         expect(formatDateValue(input, null)).toBe(`${day} 12:30:45`);
-        expect(toDateInputValue(input)).toBe(day);
+        expect(toDateInputValue(input)).toBe("");
         expect(toDateTimeLocalValue(input)).toBe(`${day}T12:30`);
       }
     }
@@ -111,5 +112,22 @@ describe("日历日与真实日期时间契约", () => {
     expect(parseCalendarDateInput("2026-04-31")).toBeNull();
     expect(formatDateValue("2026-04-31", CALENDAR_DATE_FORMAT)).toBe("");
     expect(parseDateInput("2026-12-25", false)?.toISOString()).toBe("2026-12-25T00:00:00.000Z");
+  });
+});
+
+describe("纯日期历史非零点不归日", () => {
+  test("精确纳秒、日期时间及空值分离，旧时刻在UTC或当地时区均不丢", () => {
+    const midnight = new DateTime("2026-12-25T00:00:00Z");
+    const old = new DateTime("2026-12-24T16:00:00Z");
+    const nanos = new DateTime("2026-12-25T00:00:00.000000001Z");
+    expect(calendarDateGroupKey(midnight)).toBe("2026-12-25");
+    expect(calendarDateGroupKey(undefined)).toBe(CALENDAR_DATE_EMPTY);
+    for (const value of [old, nanos]) {
+      expect(calendarDateReviewValue(value)).toBe(value.toISOString());
+      expect(calendarDateGroupKey(value)).toBe(CALENDAR_DATE_REVIEW);
+      expect(calendarDateGroupKey(value.toISOString())).toBe(CALENDAR_DATE_REVIEW);
+      expect(formatDateValue(value, CALENDAR_DATE_FORMAT, "待核对")).toBe("[待核对] " + value.toISOString());
+      expect(toDateInputValue(value)).toBe("");
+    }
   });
 });

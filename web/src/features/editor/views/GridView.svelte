@@ -18,7 +18,7 @@
   import { runEditorMutation } from "../lib/editor-structure.svelte";
   import { isBlankFieldValue } from "../lib/field-display";
   import type { GridColumnDef, RecordIdString } from "@surreal-ck/shared/dto";
-  import { calendarDateKey, formatDateValue, isCalendarDateFormat } from "@surreal-ck/shared/date-format";
+  import { calendarDateGroupKey, CALENDAR_DATE_REVIEW, CALENDAR_DATE_EMPTY, formatDateValue, isCalendarDateFormat } from "@surreal-ck/shared/date-format";
   import { CalendarDateEditor } from "../lib/calendar-date-editor";
   import { formatGridNumber } from "../lib/number-display";
   import { createGridDraftCapture, gridDraftConflict, parseGridCellDraft, type GridActiveEditFreeze, type GridCellDraftPayload } from "../lib/grid-session-draft";
@@ -236,16 +236,20 @@
       } else {
         const groupColumn = tableView.getColumn(groupKey);
         const groupIsCalendarDate = groupColumn?.fieldType === "date" && isCalendarDateFormat(groupColumn.dateFormat);
-        const dateKeyOf = (row: GridSourceRow) => calendarDateKey(row[groupKey]);
+        const dateKeyOf = (row: GridSourceRow) => calendarDateGroupKey(row[groupKey]);
         const sortKeyOf = (row: GridSourceRow) => groupIsCalendarDate ? dateKeyOf(row) : String(row[groupKey] ?? "");
-        const sorted = rows.slice().sort((a, b) => sortKeyOf(a).localeCompare(sortKeyOf(b)));
+        const sorted = rows.slice().sort((a, b) => {
+          const x = sortKeyOf(a), y = sortKeyOf(b);
+          return groupIsCalendarDate ? (x < y ? -1 : x > y ? 1 : 0) : x.localeCompare(y);
+        });
 
         let lastGroup: string | undefined;
         for (const row of sorted) {
           const g = groupIsCalendarDate ? dateKeyOf(row) : String(row[groupKey] ?? copy.ungrouped);
           if (g !== lastGroup) {
-            const label = groupIsCalendarDate && g
-              ? formatDateValue(g, groupColumn?.dateFormat) : groupIsCalendarDate ? copy.ungrouped : g;
+            const label = groupIsCalendarDate
+              ? g === CALENDAR_DATE_REVIEW ? copy.calendarDateReview
+                : g === CALENDAR_DATE_EMPTY ? copy.ungrouped : formatDateValue(g, groupColumn?.dateFormat) : g;
             out.push({ _id: `__group:${g}`, _isGroup: true, _rowNumber: null, [groupKey]: `▸ ${label}` });
             lastGroup = g;
           }
@@ -360,8 +364,11 @@
           };
         }
         if (col.fieldType === "date") {
-          base.cellTemplate = (h, props: CellTemplateProp) => props.model?._isGroup
-            ? String(props.model[col.key] ?? "") : formatDateValue(props.model?.[col.key], col.dateFormat);
+          base.cellTemplate = (h, props: CellTemplateProp) => {
+            const text = props.model?._isGroup ? String(props.model[col.key] ?? "")
+              : formatDateValue(props.model?.[col.key], col.dateFormat, copy.calendarDateReview);
+            return h("span", { title: text }, text);
+          };
           if (isCalendarDateFormat(col.dateFormat)) base.editor = CalendarDateEditor;
         }
         if (col.fieldType === "reference") {

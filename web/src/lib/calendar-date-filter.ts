@@ -1,11 +1,16 @@
 import { DateTime } from "surrealdb";
-import { parseCalendarDateInput, calendarDateKey } from "@surreal-ck/shared/date-format";
+import { parseCalendarDateInput, calendarDateKey, CALENDAR_DATE_REVIEW, CALENDAR_DATE_EMPTY } from "@surreal-ck/shared/date-format";
 
-/**
- * 日历日筛选按 UTC 当日半开区间比较，保持索引友好的 datetime 绑定。
- * 字段名必须由调用方已验证的列定义给出；本函数不接受原始 SQL。
- * 即使旧日期值含非零点时刻，筛选也与其纯日期显示日保持一致。
- */
+// 字段名仅来自调用方已验证的列定义。
+export const calendarDatePresent = (field: string) => `(${field} IS NOT NONE AND ${field} IS NOT NULL)`;
+export const calendarDateCanonical = (field: string) => `(${calendarDatePresent(field)} AND ${field} = time::floor(${field},1d))`;
+export const calendarDatePending = (field: string) => `(${calendarDatePresent(field)} AND ${field} != time::floor(${field},1d))`;
+export const calendarDateSortRank = (field: string) =>
+  `IF ${field} IS NONE OR ${field} IS NULL THEN 2 ELSE IF ${field} = time::floor(${field},1d) THEN 0 ELSE 1 END`;
+export const calendarDateBucket = (field: string, format: string) =>
+  `IF ${field} IS NONE OR ${field} IS NULL THEN "${CALENDAR_DATE_EMPTY}" ELSE IF ${field} = time::floor(${field},1d) THEN time::format(${field}, ${JSON.stringify(format)}) ELSE "${CALENDAR_DATE_REVIEW}" END`;
+
+/** 纯日期筛选严格限定规范零点，不静默把待核对时刻纳入某一天。 */
 export function calendarDateFilter(
   field: string,
   op: string,
@@ -13,35 +18,41 @@ export function calendarDateFilter(
   param: string,
   bindings: Record<string, unknown>,
 ): string | undefined {
-  function bounds(input: unknown): [DateTime, DateTime] | null {
-    const start = typeof input === "string"
-      ? parseCalendarDateInput(input) : parseCalendarDateInput(calendarDateKey(input));
-    if (!start) return null;
-    const end = new Date(start);
-    end.setUTCDate(end.getUTCDate() + 1);
-    return [new DateTime(start), new DateTime(end)];
+  if (op === "is_null") return `(${field} IS NONE OR ${field} IS NULL)`;
+  if (op === "is_not_null") return calendarDatePresent(field);
+  const canonical = calendarDateCanonical(field);
+  const pending = calendarDatePending(field);
+  function bindDay(input: unknown, name: string): string | null {
+    const day = typeof input === "string" ? parseCalendarDateInput(input) : parseCalendarDateInput(calendarDateKey(input));
+    if (!day) return null;
+    bindings[name] = new DateTime(day);
+    return `$${name}`;
   }
-  const range = (key: string) => `(${field} >= $${key}_lo AND ${field} < $${key}_hi)`;
-  function bindRange(key: string, pair: [DateTime, DateTime]) {
-    bindings[`${key}_lo`] = pair[0];
-    bindings[`${key}_hi`] = pair[1];
-  }
-
   if (op === "in") {
-    if (!Array.isArray(value) || !value.length) return undefined;
-    const pairs = value.map(bounds);
-    if (pairs.some((pair) => !pair)) return undefined;
-    for (const [index, pair] of pairs.entries()) bindRange(`${param}_${index}`, pair!);
-    return `(${pairs.map((_, index) => range(`${param}_${index}`)).join(" OR ")})`;
+    if (!Array.isArray(value) || !value.length) return "false";
+    const terms: string[] = [];
+    const staged: Record<string, unknown> = {};
+    for (const [i, input] of value.entries()) {
+      if (input === CALENDAR_DATE_REVIEW) terms.push(pending);
+      else {
+        const day = typeof input === "string" ? parseCalendarDateInput(input) : parseCalendarDateInput(calendarDateKey(input));
+        if (!day) return "false";
+        const key = `${param}_${i}`;
+        staged[key] = new DateTime(day);
+        terms.push(`(${canonical} AND ${field} = $${key})`);
+      }
+    }
+    Object.assign(bindings, staged);
+    return `(${terms.join(" OR ")})`;
   }
-  if (!["eq", "neq", "gt", "gte", "lt", "lte"].includes(op)) return undefined;
-  const pair = bounds(value);
-  if (!pair) return undefined;
-  if (op === "eq" || op === "neq") {
-    bindRange(param, pair);
-    return op === "eq" ? range(param) : `NOT ${range(param)}`;
+  if (value === CALENDAR_DATE_REVIEW) {
+    if (op === "eq") return pending;
+    if (op === "neq") return canonical;
+    return "false";
   }
-  // > D、<= D 分别从 D+1 零点开始、到该零点之前；不使用本地 24 小时脚本。
-  bindings[param] = op === "gt" || op === "lte" ? pair[1] : pair[0];
-  return `${field} ${op === "gt" || op === "gte" ? ">=" : "<"} $${param}`;
+  const cmp: Record<string, string> = { eq: "=", neq: "!=", gt: ">", gte: ">=", lt: "<", lte: "<=" };
+  if (!Object.prototype.hasOwnProperty.call(cmp, op)) return "false";
+  const day = bindDay(value, param);
+  if (!day) return "false";
+  return `(${canonical} AND ${field} ${cmp[op]} ${day})`;
 }

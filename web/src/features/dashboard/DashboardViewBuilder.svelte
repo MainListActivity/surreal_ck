@@ -1,7 +1,8 @@
 <script lang="ts">
   import { dashboardCatalog, dashboardMetricLabel } from "../../lib/i18n/dashboard";
   import type { DashboardPreviewResponse, GridColumnDef } from "@surreal-ck/shared/dto";
-  import { isCalendarDateFormat } from "@surreal-ck/shared/date-format";
+  import { editorRuntime } from "../../lib/i18n/editor-runtime";
+  import { isCalendarDateFormat, CALENDAR_DATE_REVIEW } from "@surreal-ck/shared/date-format";
   import EmptyState from "../../components/EmptyState.svelte";
   import { X, Plus, AlertCircle, Coins } from "@lucide/svelte";
   import type { DashboardWidget } from "../../lib/dashboard-data";
@@ -221,24 +222,37 @@
     <div class="form-block">
       <span class="block-label">{copy.filters}</span>
       {#each draft.filters as filter, index (index)}
+        {@const column = fieldOptions.allFields.find((field) => field.key === filter.field)}
+        {@const calendar = column?.fieldType === "date" && isCalendarDateFormat(column.dateFormat)}
         <div class="filter-row">
-          <select bind:value={filter.field} onchange={invalidatePreview}>
+          <select bind:value={filter.field} onchange={() => { if (filter.value === CALENDAR_DATE_REVIEW) filter.value = ""; invalidatePreview(); }}>
             <option value="">{copy.field}</option>
             {#each fieldOptions.allFields as field (field.key)}
               <option value={field.key}>{field.label}</option>
             {/each}
           </select>
-          <select bind:value={filter.op} onchange={invalidatePreview}>
-            {#each filterOps as [value, label] (value)}
+          <select bind:value={filter.op} onchange={() => { if (filter.value === CALENDAR_DATE_REVIEW && filter.op !== "eq" && filter.op !== "neq") filter.value = ""; invalidatePreview(); }}>
+            {#each (calendar ? filterOps.filter(([op]) => op !== "contains") : filterOps) as [value, label] (value)}
               <option {value}>{label}</option>
             {/each}
           </select>
           {#if filter.op !== "is_null" && filter.op !== "is_not_null"}
-            {@const column = fieldOptions.allFields.find((field) => field.key === filter.field)}
+            {#if calendar && (filter.op === "eq" || filter.op === "neq")}
+              <div class="calendar-filter-value">
+                {#if filter.value !== CALENDAR_DATE_REVIEW}
+                  <input type="date" bind:value={filter.value} placeholder={copy.value} oninput={invalidatePreview} />
+                {/if}
+                <button type="button" aria-pressed={filter.value === CALENDAR_DATE_REVIEW}
+                  onclick={() => { filter.value = filter.value === CALENDAR_DATE_REVIEW ? "" : CALENDAR_DATE_REVIEW; invalidatePreview(); }}>
+                  {editorRuntime().calendarDateReview}{filter.value === CALENDAR_DATE_REVIEW ? " ✓" : ""}
+                </button>
+              </div>
+            {:else}
             <input
               type={column?.fieldType === "date" && isCalendarDateFormat(column.dateFormat) && filter.op !== "in" ? "date" : "text"}
               bind:value={filter.value} placeholder={copy.value} oninput={invalidatePreview}
             />
+            {/if}
           {/if}
           <button type="button" class="icon-btn" title={copy.removeFilter} aria-label={copy.removeFilter} onclick={() => removeFilter(index)}>
             <X size={14} />
@@ -299,6 +313,8 @@
 </div>
 
 <style>
+  .calendar-filter-value { display: flex; flex-direction: column; min-width: 0; }
+  .calendar-filter-value input { width: 100%; }
   .builder-root {
     display: grid;
     width: 100%;

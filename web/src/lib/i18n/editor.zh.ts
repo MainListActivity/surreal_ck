@@ -88,6 +88,7 @@ export const editorZh = {
   selectOption: "请选择",
   yes: "是",
   no: "否",
+  calendarDateReview: "待核对",
   calendarDateFormat: "纯日期",
   dateTimeFormat: "日期时间",
   dateEditorHint: "日期编辑器即将上线（07e）",

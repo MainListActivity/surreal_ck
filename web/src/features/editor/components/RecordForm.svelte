@@ -4,7 +4,7 @@
   import LazyScreen from "../../../components/LazyScreen.svelte";
   import RecordPicker from "../components/DeferredRecordPicker.svelte";
   import type { GridColumnDef, RecordIdString } from "@surreal-ck/shared/dto";
-  import { formatDateValue, isCalendarDateFormat, toDateInputValue } from "@surreal-ck/shared/date-format";
+  import { calendarDateReviewValue, formatDateValue, isCalendarDateFormat, toDateInputValue } from "@surreal-ck/shared/date-format";
 
   const copy = $derived($editorCatalog.messages);
 
@@ -114,7 +114,9 @@
           <i>{Boolean(values[col.key]) ? copy.yes : copy.no}</i>
         </span>
       {:else if col.fieldType === "date"}
-        {#if isCalendarDateFormat(col.dateFormat)}
+        {#if isCalendarDateFormat(col.dateFormat) && calendarDateReviewValue(values[col.key])}
+          <span class="stub-input">{formatDateValue(values[col.key], col.dateFormat, copy.calendarDateReview)}</span>
+        {:else if isCalendarDateFormat(col.dateFormat)}
           <input
             type="date"
             value={toDateInputValue(values[col.key])}

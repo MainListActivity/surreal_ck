@@ -1,6 +1,7 @@
 import { Decimal } from "surrealdb";
-import { formatDateValue, isCalendarDateFormat } from "@surreal-ck/shared/date-format";
-import { calendarDateFilter } from "./calendar-date-filter";
+import { formatDateValue, isCalendarDateFormat, CALENDAR_DATE_REVIEW, CALENDAR_DATE_EMPTY } from "@surreal-ck/shared/date-format";
+import { calendarDateFilter, calendarDateBucket, calendarDateSortRank } from "./calendar-date-filter";
+import { editorRuntime } from "./i18n/editor-runtime";
 import { currentLocale } from "./i18n/locale";
 import { dashboardQueryEn } from "./i18n/dashboard-query.en";
 import { dashboardQueryZh } from "./i18n/dashboard-query.zh";
@@ -77,8 +78,12 @@ export function compileDashboardWidgetQuery(
     const columns = normalizeTableColumns(display);
     const projected = columns.map((column) => column.key);
     if (spec.sort && !projected.includes(spec.sort.field)) projected.push(spec.sort.field);
+    const rank = spec.sort && calendars.has(spec.sort.field);
+    let alias = "_calendar_sort";
+    while (projected.includes(alias)) alias += "_";
+    if (rank) projected.push(`${calendarDateSortRank(spec.sort!.field)} AS ${alias}`);
     const orderBy = spec.sort
-      ? ` ORDER BY ${spec.sort.field} ${spec.sort.direction.toUpperCase()}`
+      ? ` ORDER BY ${rank ? alias + " ASC, " : ""}${spec.sort.field} ${spec.sort.direction.toUpperCase()}`
       : "";
     return {
       sql: `SELECT ${projected.join(", ")} FROM type::table($tb)${where}${orderBy} LIMIT ${limit}`,
@@ -91,7 +96,7 @@ export function compileDashboardWidgetQuery(
     };
   }
   if (dimension?.bucket) {
-    const bucketSql = compileBucketExpr(dimension.field, dimension.bucket);
+    const bucketSql = compileBucketExpr(dimension.field, dimension.bucket, calendars.has(dimension.field));
     const metricSql = compileMetricExpr(spec.metric);
     const orderBy = compileOrderBy(spec.sort, "x", "asc", {
       [dimension.field]: "x",
@@ -121,7 +126,7 @@ export function compileDashboardWidgetQuery(
       label: calendar ? "key" : "label",
       value: "value",
     });
-    const expression = calendar ? compileBucketExpr(dimension.field, "day") : dimension.field;
+    const expression = calendar ? compileBucketExpr(dimension.field, "day", true) : dimension.field;
     const projection = calendar
       ? `${expression} AS key`
       : `${expression} AS key, string::concat(${expression} ?? '') AS label`;
@@ -217,11 +222,14 @@ function normalizeDashboardResult(
   dimensionField?: string,
 ): DashboardNormalizedResult {
   const calendar = columns.find((col) => col.key === dimensionField && col.fieldType === "date" && isCalendarDateFormat(col.dateFormat));
+  const label = (key: unknown): string => key === CALENDAR_DATE_REVIEW ? editorRuntime().calendarDateReview
+    : key === CALENDAR_DATE_EMPTY ? editorRuntime().ungrouped
+    : String(key ?? "");
   if (contract === "category_breakdown") {
     return {
       rows: rows.map((row, idx) => ({
         key: String(row.key ?? row.label ?? idx),
-        label: calendar ? formatDateValue(row.key, calendar.dateFormat) || String(row.key ?? "") : String(row.label ?? row.key ?? idx),
+        label: calendar ? formatDateValue(row.key, calendar.dateFormat) || label(row.key) : String(row.label ?? row.key ?? idx),
         value: toFiniteNumber(row.value),
       })),
     };
@@ -229,7 +237,7 @@ function normalizeDashboardResult(
   if (contract === "time_series") {
     return {
       rows: rows.map((row) => ({
-        x: String(row.x ?? row.date ?? row.label ?? ""),
+        x: calendar ? label(row.x ?? row.date ?? row.label) : String(row.x ?? row.date ?? row.label ?? ""),
         y: toFiniteNumber(row.y ?? row.value),
         ...(row.series ? { series: String(row.series) } : {}),
       })),
@@ -245,7 +253,7 @@ function normalizeDashboardResult(
       rows: calendarColumns.length ? rows.map((row) => {
         const formatted = { ...row };
         for (const col of calendarColumns) {
-          if (col.key in formatted) formatted[col.key] = formatDateValue(row[col.key], col.dateFormat);
+          if (col.key in formatted) formatted[col.key] = formatDateValue(row[col.key], col.dateFormat, editorRuntime().calendarDateReview);
         }
         return formatted;
       }) : rows,
@@ -324,6 +332,7 @@ function compileOrderBy(
 function compileBucketExpr(
   field: string,
   bucket: NonNullable<NonNullable<DashboardBuilderSpec["dimensions"]>[number]["bucket"]>,
+  calendar = false,
 ): string {
   const format = {
     day: "%Y-%m-%d",
@@ -331,7 +340,7 @@ function compileBucketExpr(
     month: "%Y-%m",
     year: "%Y",
   }[bucket];
-  return `time::format(${field}, ${JSON.stringify(format)})`;
+  return calendar ? calendarDateBucket(field, format) : `time::format(${field}, ${JSON.stringify(format)})`;
 }
 
 const FILTER_COMPARATORS = {

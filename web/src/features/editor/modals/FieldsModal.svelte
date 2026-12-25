@@ -22,6 +22,7 @@
     DATE_FORMAT_PRESETS,
     DEFAULT_DATE_FORMAT,
     formatDateValue,
+    isCalendarDateFormat,
   } from "@surreal-ck/shared/date-format";
   import type { GridColumnDef, ReferenceTargetOption } from "@surreal-ck/shared/dto";
 
@@ -420,7 +421,7 @@
                       bind:value={fieldDraft.dateFormat}
                     />
                     <small class="hint">
-                      {copy.previewPrefix}{formatDateValue(new Date(), fieldDraft.dateFormat) || copy.invalidFormat}
+                      {copy.previewPrefix}{formatDateValue(isCalendarDateFormat(fieldDraft.dateFormat) ? new Date(new Date().setUTCHours(0, 0, 0, 0)) : new Date(), fieldDraft.dateFormat) || copy.invalidFormat}
                     </small>
                   </label>
                 {/if}

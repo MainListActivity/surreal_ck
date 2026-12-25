@@ -14,7 +14,7 @@ import { parseCsvImport } from "./csv-import";
 import { parseXlsxImport } from "./xlsx-import";
 import { buildSelect } from "./workbook-data";
 import { buildSheetCsv } from "./workbook-csv-export";
-import { CALENDAR_DATE_FORMAT, DEFAULT_DATE_FORMAT } from "@surreal-ck/shared/date-format";
+import { CALENDAR_DATE_FORMAT, DEFAULT_DATE_FORMAT, CALENDAR_DATE_REVIEW } from "@surreal-ck/shared/date-format";
 import { createEditorStore } from "./editor-store";
 import { createMissingArchiveSheets } from "./meeting/roster-archive";
 import { searchReferenceCandidates } from "./reference-cache";
@@ -720,20 +720,32 @@ describe("日历日真实 fork", () => {
       "2026-03-08T00:00:00.000Z", "2026-03-09T00:00:00.000Z", "2026-11-01T00:00:00.000Z",
       "2026-12-31T00:00:00.000Z", "2027-01-01T00:00:00.000Z",
     ]);
-    // A synthetic pre-existing non-midnight value remains unchanged and belongs to its UTC day.
+    // Two historical nonzero values stay exact and belong only to the review group.
     await conn.createRecord(sheet.tableName, {
       field_1: new DateTime("2026-12-31T23:30:00Z"),
       field_2: new DateTime("2026-12-31T23:30:00Z"),
       field_3: 32,
     });
+    await conn.createRecord(sheet.tableName, {
+      field_1: new DateTime("2026-12-31T00:00:00.000000001Z"),
+      field_2: new DateTime("2026-12-31T00:00:00.000000001Z"),
+      field_3: 64,
+    });
+    await conn.createRecord(sheet.tableName, { field_3: 128 });
     const cases = [
-      ["eq", "2026-12-31", [8, 32]],
+      ["eq", "2026-12-31", [8]],
       ["neq", "2026-12-31", [1, 2, 4, 16]],
       ["gt", "2026-12-31", [16]],
-      ["gte", "2026-12-31", [8, 32, 16]],
+      ["gte", "2026-12-31", [8, 16]],
       ["lt", "2026-12-31", [1, 2, 4]],
-      ["lte", "2026-12-31", [1, 2, 4, 8, 32]],
-      ["in", ["2026-03-08", "2026-12-31"], [1, 8, 32]],
+      ["lte", "2026-12-31", [1, 2, 4, 8]],
+      ["in", ["2026-03-08", "2026-12-31"], [1, 8]],
+      ["eq", CALENDAR_DATE_REVIEW, [64, 32]],
+      ["neq", CALENDAR_DATE_REVIEW, [1, 2, 4, 8, 16]],
+      ["in", ["2026-12-31", CALENDAR_DATE_REVIEW], [8, 64, 32]],
+      ["eq", "2026-12-31T23:30:00Z", []],
+      ["is_null", undefined, [128]],
+      ["is_not_null", undefined, [1, 2, 4, 8, 16, 64, 32]],
     ] as const;
     for (const [op, value, amounts] of cases) {
       const built = buildSelect(sheet.tableName, {
@@ -743,11 +755,19 @@ describe("日历日真实 fork", () => {
       const rows = await conn.query<Record<string, unknown>>(built.sql, built.bindings);
       expect(rows.map((row) => row.field_3)).toEqual([...amounts]);
     }
+    for (const [direction, expected] of [
+      ["asc", [1, 2, 4, 8, 16, 64, 32, 128]],
+      ["desc", [16, 8, 4, 2, 1, 32, 64, 128]],
+    ] as const) {
+      const built = buildSelect(sheet.tableName, { sorts: [{ key: "field_1", direction }] }, sheet.columns, { limit: 100, start: 0 });
+      const rows = await conn.query<Record<string, unknown>>(built.sql, built.bindings);
+      expect(rows.map((row) => row.field_3)).toEqual([...expected]);
+    }
     const groupCases = [
-      ["day", [1, 2, 4, 40, 16]],
-      ["week", [1, 2, 4, 56]],
-      ["month", [3, 4, 40, 16]],
-      ["year", [47, 16]],
+      ["day", [1, 2, 4, 8, 16, 96, 128]],
+      ["week", [1, 2, 4, 24, 96, 128]],
+      ["month", [3, 4, 8, 16, 96, 128]],
+      ["year", [15, 16, 96, 128]],
     ] as const;
     for (const [bucket, amounts] of groupCases) {
       const grouped = await runDashboardWidgetQuery(conn, {
@@ -755,20 +775,29 @@ describe("日历日真实 fork", () => {
         metric: { op: "sum", field: "field_3" }, dimensions: [{ field: "field_1", bucket }],
       }, sheet.columns);
       expect(grouped.result).toMatchObject({ rows: amounts.map((y) => expect.objectContaining({ y })) });
+      expect(grouped.result).toMatchObject({ rows: expect.arrayContaining([{ x: "待核对", y: 96 }, { x: "未分组", y: 128 }]) });
     }
     const category = await runDashboardWidgetQuery(conn, {
       sourceTables: [sheet.tableName], baseTable: sheet.tableName,
       metric: { op: "sum", field: "field_3" }, dimensions: [{ field: "field_1" }],
       filters: [{ field: "field_1", op: "eq", value: "2026-12-31" }],
     }, sheet.columns);
-    expect(category.result).toMatchObject({ rows: [{ key: "2026-12-31", label: "2026-12-31", value: 40 }] });
+    expect(category.result).toMatchObject({ rows: [{ key: "2026-12-31", label: "2026-12-31", value: 8 }] });
+    const pending = await runDashboardWidgetQuery(conn, {
+      sourceTables: [sheet.tableName], baseTable: sheet.tableName,
+      metric: { op: "sum", field: "field_3" }, dimensions: [{ field: "field_1" }],
+      filters: [{ field: "field_1", op: "eq", value: CALENDAR_DATE_REVIEW }],
+    }, sheet.columns);
+    expect(pending.result).toMatchObject({ rows: [{ key: CALENDAR_DATE_REVIEW, label: "待核对", value: 96 }] });
     await editor.reloadRows();
     const csv = parseCsvImport(buildSheetCsv(editor.columns, editor.rows), "export.csv");
     expect(csv.rows.map((row) => row[0]).sort()).toEqual([
-      "2026-03-08", "2026-03-09", "2026-11-01", "2026-12-31", "2026-12-31", "2027-01-01",
+      "", "2026-03-08", "2026-03-09", "2026-11-01", "2026-12-31", "2027-01-01", "[待核对] 2026-12-31T00:00:00.000000001Z", "[待核对] 2026-12-31T23:30:00.000Z",
     ]);
     expect(String(editor.rows.find((row) => row.values.field_3 === 32)?.values.field_1))
       .toBe("2026-12-31T23:30:00.000Z");
+    expect(String(editor.rows.find((row) => row.values.field_3 === 64)?.values.field_1))
+      .toBe("2026-12-31T00:00:00.000000001Z");
     const excel = XLSX.utils.book_new();
     const serial = (Date.UTC(2026, 11, 25) - Date.UTC(1904, 0, 1)) / 86400000;
     const excelSheet = XLSX.utils.aoa_to_sheet([

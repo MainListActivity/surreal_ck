@@ -1,5 +1,5 @@
 import { TextEditor, type EditorBase } from "@revolist/revogrid";
-import { calendarDateKey } from "@surreal-ck/shared/date-format";
+import { calendarDateKey, calendarDateReviewValue } from "@surreal-ck/shared/date-format";
 
 type EditorColumn = ConstructorParameters<typeof TextEditor>[0];
 type EditorSave = NonNullable<ConstructorParameters<typeof TextEditor>[1]>;
@@ -33,7 +33,7 @@ export class CalendarDateEditor implements EditorBase {
     // 键盘直接输入的首字符不当作库值，只有正常打开现有单元格才格式化。
     const openedValue = value != null && original != null && String(value) === String(original);
     this.original = original;
-    this.originalDay = openedValue ? calendarDateKey(original) || undefined : undefined;
+    this.originalDay = openedValue ? calendarDateReviewValue(original) || calendarDateKey(original) || undefined : undefined;
     this.editor.editCell = cell && this.originalDay !== undefined
       ? { ...cell, val: this.originalDay } : cell;
     return this.editor.render(h, extra);

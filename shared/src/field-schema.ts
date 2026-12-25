@@ -1,5 +1,5 @@
 import type { GridColumnDef, GridFieldConstraints } from "./dto/editor";
-import { CALENDAR_DATE_FORMAT, DEFAULT_DATE_FORMAT, isCalendarDateFormat, parseCalendarDateInput } from "./date-format";
+import { CALENDAR_DATE_FORMAT, DEFAULT_DATE_FORMAT, isCalendarDateFormat, parseCalendarDateInput, calendarDateKey } from "./date-format";
 
 const INTEGER_EPSILON = 1e-9;
 const ENTITY_FIELD_NAME = /^[a-z][a-z0-9_]{0,62}$/;
@@ -361,8 +361,8 @@ export function coerceGridFieldValue(value: unknown, column?: GridColumnDef): un
     case "date": {
       if (value instanceof Date) return value;
       if (typeof value === "string" || typeof value === "number") {
-        const date = isCalendarDateFormat(column.dateFormat) && typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(value)
-          ? parseCalendarDateInput(value) : new Date(value);
+        const date = isCalendarDateFormat(column.dateFormat) && typeof value === "string"
+          ? parseCalendarDateInput(calendarDateKey(value)) : new Date(value);
         return !date || Number.isNaN(date.getTime()) ? value : date;
       }
       return value;
@@ -455,8 +455,8 @@ export function validateGridFieldValue(value: unknown, column: GridColumnDef): s
       break;
     }
     case "date": {
-      const date = isCalendarDateFormat(column.dateFormat) && typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(value)
-        ? parseCalendarDateInput(value) : value instanceof Date ? value : new Date(String(value));
+      const date = isCalendarDateFormat(column.dateFormat) && typeof value === "string"
+        ? parseCalendarDateInput(calendarDateKey(value)) : value instanceof Date ? value : new Date(String(value));
       if (!date || Number.isNaN(date.getTime())) {
         errors.push("日期格式无效");
         break;
