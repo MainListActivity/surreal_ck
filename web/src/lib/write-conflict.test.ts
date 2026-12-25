@@ -53,6 +53,35 @@ describe("浏览器写入：只有顶层结构化未提交冲突可以重试", (
     }
   });
 
+  test("等锁失败已整笔回滚：单条写入与整笔事务都重做；结果未知不重做", async () => {
+    const lock = (prefix = "") => new ServerError({ kind: "Internal", message: `${prefix}There was a problem with a transaction: Failed to resolve lock` });
+    const unknown = new ServerError({ kind: "Internal", message: "Cannot COMMIT: The transaction's commit outcome is unknown; it may or may not have been applied: Failed to resolve lock" });
+    let calls = 0;
+    expect(await retryConflictedTransaction(async () => { if (++calls === 1) throw lock(); return "saved"; })).toBe("saved");
+    expect(calls).toBe(2);
+    for (const [error, expected] of [[lock("Cannot COMMIT: "), 2], [unknown, 1]] as const) {
+      let batches = 0;
+      const db = createBrowserConn({
+        status: "connected",
+        query: () => ({ responses: async () => ++batches === 1 ? rollback(error) : [{ success: true, result: null }] }),
+      } as never);
+      const write = db.query("BEGIN TRANSACTION; UPDATE row:one SET n = 1; COMMIT TRANSACTION;");
+      if (expected === 1) await expect(write).rejects.toBe(error); else await write;
+      expect(batches).toBe(expected);
+    }
+  });
+
+  test("等锁失败每次要等几秒：第二次仍遇到时还能再试一次，6 秒后不再试", async () => {
+    const lock = new ServerError({ kind: "Internal", message: "There was a problem with a transaction: Failed to resolve lock" });
+    for (const [wait, expected] of [[2_500, 3], [6_100, 2]] as const) {
+      let calls = 0;
+      let now = 0;
+      await expect(retryConflictedTransaction(async () => { calls++; now += wait; throw lock; },
+        { now: () => now, random: () => 0, sleep: async () => {} })).rejects.toBe(lock);
+      expect(calls).toBe(expected);
+    }
+  });
+
   test("CRUD + 条件 DML：只重放冲突的一笔，条件零命中不重试", async () => {
     const writes: unknown[] = [];
     const data = { title: "保留草稿" };

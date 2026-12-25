@@ -74,3 +74,10 @@ describe("prod-qa ClaimsTokenDialog wait helpers", () => {
     }
   });
 });
+
+
+test("纸质代录原位登记主档的生产客户端组件可以编译", () => {
+  const src = readFileSync(new URL("./PaperClaim.svelte", import.meta.url), "utf8");
+  const out = compile(src, { filename: "PaperClaim.svelte", generate: "client" });
+  expect(out.warnings).toEqual([]);
+});
