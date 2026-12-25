@@ -1,6 +1,6 @@
 import { ServerError } from "surrealdb";
 import { env } from "../env";
-import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
+import { isAtomicConflict, isRolledBackCommit, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { sendOpsAlert } from "../ops-alert/ops-alert";
 
 type HoldClient = {
@@ -18,7 +18,7 @@ export const upgradeHoldSupported = () => env.DEPLOYMENT_MODE === "saas";
 
 /** 只有数据库明确拒绝了这个工作区的语句才算它自己的问题；断线、超时和写冲突不算。 */
 export function isWorkspaceUpgradeFault(cause: unknown): boolean {
-  return cause instanceof ServerError && !isAtomicConflict(cause);
+  return cause instanceof ServerError && (!isAtomicConflict(cause) || isRolledBackCommit(cause));
 }
 
 /** 撤销该工作区全部成员已签发的票据并断开连接；会议网关和其他工作区的连接不受影响。 */
