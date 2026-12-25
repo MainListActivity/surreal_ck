@@ -5,6 +5,70 @@
 -- 系统列、来源列，以及备注和联系方式（与金额、表决权、身份无关，只记录发生过改动）。
 -- 新增没有原值，只记来源；删除保留被删行的原值。
 
+-- 个别旧工作区没有执行过 010：下面的加字段语句会顺带建出宽松表，随后的 FLEXIBLE 与索引都会失败。
+-- 先按 010 与 104 的定义补齐这张表和三个静态事件；其他工作区已是同样的定义，重复执行不改变行为。
+DEFINE TABLE IF NOT EXISTS activity_event SCHEMAFULL CHANGEFEED 7d;
+ALTER TABLE activity_event TYPE NORMAL SCHEMAFULL CHANGEFEED 7d PERMISSIONS
+  FOR select WHERE session::ac() != 'meeting_v2_gateway' AND fn::record_member_active() AND (IF session::ac() = 'system_workbook' { false } ELSE { IF session::ac() = 'roster_meeting_gateway' { false } ELSE { $auth != NONE } })
+  FOR create WHERE session::ac() != 'meeting_v2_gateway' AND fn::record_member_active() AND fn::workspace_writes_allowed() AND (IF session::ac() = 'system_workbook' { false } ELSE { IF session::ac() = 'roster_meeting_gateway' { false } ELSE { $auth != NONE } })
+  FOR update, delete WHERE session::ac() != 'meeting_v2_gateway' AND fn::record_member_active() AND fn::workspace_writes_allowed() AND (IF session::ac() = 'system_workbook' { false } ELSE { IF session::ac() = 'roster_meeting_gateway' { false } ELSE { false } });
+DEFINE FIELD IF NOT EXISTS actor ON TABLE activity_event TYPE option<record<user>> DEFAULT fn::current_user();
+DEFINE FIELD IF NOT EXISTS verb ON TABLE activity_event TYPE string
+  ASSERT $value INSIDE [
+    "workbook.create", "workbook.rename", "workbook.delete",
+    "sheet.create", "sheet.delete",
+    "dashboard.create", "dashboard.delete",
+    "field.define", "field.remove",
+    "record.write", "record.delete",
+    "ai.write", "resource.save"
+  ];
+DEFINE FIELD IF NOT EXISTS target_kind ON TABLE activity_event TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS target_name ON TABLE activity_event TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS target ON TABLE activity_event TYPE option<record>;
+DEFINE FIELD IF NOT EXISTS created_at ON TABLE activity_event TYPE datetime VALUE time::now() READONLY;
+DEFINE INDEX IF NOT EXISTS activity_event_created ON TABLE activity_event COLUMNS created_at;
+
+DEFINE EVENT OVERWRITE workbook_activity ON TABLE workbook
+  WHEN $event = "CREATE" OR $event = "UPDATE" OR $event = "DELETE"
+  THEN {
+    LET $verb = IF $event = "CREATE" { "workbook.create" }
+      ELSE IF $event = "DELETE" { "workbook.delete" }
+      ELSE { "workbook.rename" };
+    LET $rec = IF $event = "DELETE" { $before } ELSE { $after };
+    CREATE activity_event CONTENT {
+      verb: $verb,
+      target_kind: "workbook",
+      target_name: $rec.name,
+      target: $rec.id,
+    };
+  };
+
+DEFINE EVENT OVERWRITE sheet_activity ON TABLE sheet
+  WHEN $event = "CREATE" OR $event = "DELETE"
+  THEN {
+    LET $verb = IF $event = "CREATE" { "sheet.create" } ELSE { "sheet.delete" };
+    LET $rec = IF $event = "DELETE" { $before } ELSE { $after };
+    CREATE activity_event CONTENT {
+      verb: $verb,
+      target_kind: "sheet",
+      target_name: $rec.label,
+      target: $rec.id,
+    };
+  };
+
+DEFINE EVENT OVERWRITE dashboard_page_activity ON TABLE dashboard_page
+  WHEN $event = "CREATE" OR $event = "DELETE"
+  THEN {
+    LET $verb = IF $event = "CREATE" { "dashboard.create" } ELSE { "dashboard.delete" };
+    LET $rec = IF $event = "DELETE" { $before } ELSE { $after };
+    CREATE activity_event CONTENT {
+      verb: $verb,
+      target_kind: "dashboard",
+      target_name: $rec.title,
+      target: $rec.id,
+    };
+  };
+
 -- 来源由写入方声明，只作说明；操作人、时间和前后值由数据库决定。
 -- VALUE $input 让未声明来源的写入清空上一次的来源，不会沿用旧值。
 DEFINE FIELD IF NOT EXISTS change_source ON TABLE creditor_roster TYPE option<string> VALUE $input
