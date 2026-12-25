@@ -178,5 +178,61 @@ class ExpiryProbeStateTests(unittest.TestCase):
         self.assertEqual(send.call_count, 0)
 
 
+class ProdQaWatchTests(unittest.TestCase):
+    NOW = mon.dt.datetime(2026, 12, 25, 18, tzinfo=mon.dt.timezone.utc)
+
+    @staticmethod
+    def qa_run(started, conclusion="success", status="completed"):
+        return {"run_started_at": started, "status": status,
+                "conclusion": conclusion if status == "completed" else None}
+
+    def problem(self, *runs):
+        return mon.prod_qa_problem(list(runs), self.NOW)
+
+    def check(self, state, runs, send_error=None):
+        fetch = {"side_effect": runs} if isinstance(runs, Exception) else {"return_value": runs}
+        with mock.patch.object(mon, "fetch_prod_qa_runs", **fetch), \
+             mock.patch.object(mon, "send_alert", side_effect=send_error) as send, \
+             mock.patch.object(mon, "save_state") as save:
+            mon.check_prod_qa(state)
+        self.assertTrue(save.called)
+        return [call.args[0] for call in send.call_args_list]
+
+    def test_classifies_runs(self):
+        ok, bad = self.qa_run("2026-12-24T18:00:00Z"), self.qa_run("2026-12-25T16:35:08Z", "failure")
+        self.assertIsNone(self.problem(ok))
+        self.assertEqual(self.problem(bad, ok), "failed")
+        self.assertEqual(self.problem(self.qa_run("2026-12-25T17:00:00Z", "cancelled"), ok), "failed")
+        # 失败后又成功即恢复；返回顺序不影响判断（重跑旧运行时 API 仍按创建时间排）。
+        self.assertIsNone(self.problem(self.qa_run("2026-12-23T00:00:00Z", "failure"), ok))
+        self.assertIsNone(self.problem(self.qa_run("2026-12-25T17:00:00Z", status="in_progress"), ok))
+        self.assertEqual(self.problem(self.qa_run("2026-12-25T14:00:00Z", status="waiting"), ok), "stuck")
+        self.assertEqual(self.problem(self.qa_run("2026-12-17T00:00:00Z")), "stale")
+        self.assertEqual(self.problem(), "stale")
+
+    def test_alert_once_then_recover(self):
+        state = fresh_state()
+        bad = [self.qa_run(mon.iso_now(), "failure")]
+        sent = self.check(state, bad)
+        self.assertEqual([(a["key"], a["title"]) for a in sent],
+                         [("prod-qa:acceptance", "线上验收最近一次运行失败")])
+        self.assertEqual(self.check(state, bad), [])
+        self.assertEqual(self.check(state, [self.qa_run(mon.iso_now())])[0]["title"],
+                         "线上验收最近一次运行失败——已恢复")
+        self.assertIsNone(state["prodQaAlerted"])
+
+    def test_delivery_failure_retries(self):
+        state = fresh_state()
+        bad = [self.qa_run(mon.iso_now(), "failure")]
+        self.assertEqual(len(self.check(state, bad, RuntimeError("down"))), 1)
+        self.assertEqual(len(self.check(state, bad)), 1)
+
+    def test_unreadable_status_alerts_on_third_round(self):
+        state = fresh_state()
+        for expected in (0, 0, 1, 0):
+            self.assertEqual(len(self.check(state, OSError("rate limited"))), expected)
+        self.assertEqual(state["prodQaAlerted"], "unknown")
+
+
 if __name__ == "__main__":
     unittest.main()

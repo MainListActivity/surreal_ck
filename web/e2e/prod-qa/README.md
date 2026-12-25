@@ -56,6 +56,9 @@ GitHub 配置（仓库管理员创建，本自动化不创建、不读取内容�
 勾选 `validate_alert_path` 发送 [演练] 标题告警验证链路。合成流量 UA 含 `SckSynth/1`：
 edge 给 rum_vital/rum_error 行打 `syn=1`（读出默认排除），API 分钟聚合不收录。
 
+同一监控每轮还会查 `Production QA acceptance` 在主线上的手动运行：最近一次失败或被取消、挂起超过 3 小时、
+超过 7 天没有成功跑过，或连续 3 轮查不到状态，都会以 `prod-qa:acceptance` 告警一次，恢复后再通知一次。
+
 ## fixture 自检
 
 `fixture-selftest/` + `fixture/fake-idp-server.ts` 复刻登录链路结构（应用 → IdP 表单 → 回调 → 应用），

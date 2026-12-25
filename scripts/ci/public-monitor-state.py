@@ -46,6 +46,12 @@ def optional_iso_instant(value):
     return value
 
 
+def prod_qa_problem(value):
+    if value not in (None, "failed", "stuck", "stale", "unknown"):
+        raise ValueError
+    return value
+
+
 def project(kind, raw):
     if type(raw) is not dict:
         raise ValueError
@@ -71,7 +77,9 @@ def project(kind, raw):
                    # 续期顺延后恢复」跨 workflow 轮次成立。缺省兼容旧状态首轮。
                    accountExpiryAlertedFor=optional_iso_instant(raw.get("accountExpiryAlertedFor")),
                    expiryProbeConsecutiveUnknown=counter_upto(raw.get("expiryProbeConsecutiveUnknown", 0), 3),
-                   expiryProbeUnknownAlerted=flag(raw.get("expiryProbeUnknownAlerted", False)))
+                   expiryProbeUnknownAlerted=flag(raw.get("expiryProbeUnknownAlerted", False)),
+                   prodQaAlerted=prod_qa_problem(raw.get("prodQaAlerted")),
+                   prodQaUnknown=counter_upto(raw.get("prodQaUnknown", 0), 3))
     else:
         raise ValueError
     return out
