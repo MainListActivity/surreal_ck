@@ -617,6 +617,10 @@ jobs:
             ./src/lib/claims-reconcile.integration.test.ts ./src/lib/claims-multidim-sync.integration.test.ts \
             ./src/lib/meeting/meeting-notes.integration.test.ts ./src/lib/case-dossier-export.test.ts \
             ./src/features/observer/observer-api.integration.test.ts
+          # 自起内存库：每张核心表与模板包表逐列改一格并读回，新表自动纳入。
+          pnpm --filter @surreal-ck/web exec bun test ./src/lib/system-table-edit.integration.test.ts
+          RUN_LOCAL_SURREALDB_PROPOSAL_WRITE_TESTS=1 \
+            pnpm --filter @surreal-ck/server exec bun test ./src/ai/proposal-write.integration.test.ts --preload ./test/setup-env.ts
           # 运营控制台归档筛选 + keyset 翻页的真库回归（自起内存库，不依赖 18000 共享实例）：
           # 该测试覆盖 /ops/ 配额动作验收的 archived/keyset 分页行为，必须留在质量门内防朽。
           pnpm --filter @surreal-ck/server exec bun test ./src/quota/quota-ops-console-search.integration.test.ts \

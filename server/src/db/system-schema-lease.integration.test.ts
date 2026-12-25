@@ -420,7 +420,7 @@ DEFINE FIELD IF NOT EXISTS tag ON TABLE lease_probe TYPE string;
 
 registerPlatformContentSchemaLeaseTests(RUN, ENDPOINT);
 
-integrationTest("名册收尾 105/109 与续投快照 106/110、计票依据 108/111、归档计票 112、结果更正 113 附加迁移：旧结构写入与新结构同时正常，回退就绪不降版本", async () => {
+integrationTest("名册收尾 105/109 与续投快照 106/110、计票依据 108/111、归档计票 112、结果更正 113、名册账面活动记录 114 附加迁移：旧结构写入与新结构同时正常，回退就绪不降版本", async () => {
   const { loadTemplateScripts } = await import("@surreal-ck/shared/workspace-template");
   const { migrateAllWorkspaces } = await import("./migration-runner");
   const namespace = `settlement_migration_${RUN_ID}`;
@@ -472,7 +472,7 @@ integrationTest("名册收尾 105/109 与续投快照 106/110、计票依据 108
         return result;
       } };
     const migrated = await migrateAllWorkspaces(client, { namespace, loadScripts: async () => scripts });
-    expect(migrated.migrated.map(x => ({ from: x.fromVersion, to: x.toVersion }))).toEqual([{ from: 108, to: 113 }, { from: 108, to: 113 }]);
+    expect(migrated.migrated.map(x => ({ from: x.fromVersion, to: x.toVersion }))).toEqual([{ from: 108, to: 114 }, { from: 108, to: 114 }]);
     expect(Object.keys(ddlMs).sort()).toEqual(legacyWorkspaces.slice().sort());
     console.info("[settlement-migration] concurrent 109 DDL + legacy write ms", ddlMs);
     await old.use({ namespace, database: "_system" });
@@ -481,7 +481,7 @@ integrationTest("名册收尾 105/109 与续投快照 106/110、计票依据 108
     expect((await migrateAllWorkspaces(old, { namespace, readinessOnly: true, loadScripts: async () => oldScripts })).migrated).toEqual([]);
     for (const database of legacyWorkspaces) {
       await old.use({ namespace, database });
-      expect(await old.query("SELECT VALUE version FROM schema_version:current;").collect()).toEqual([[113]]);
+      expect(await old.query("SELECT VALUE version FROM schema_version:current;").collect()).toEqual([[114]]);
       expect(await old.query("UPDATE roster_meeting:legacy_during SET status='closed' RETURN VALUE status;").collect()).toEqual([["closed"]]);
     }
     // Separate real TiKV sessions compete for the same protected receipt.
@@ -526,7 +526,7 @@ integrationTest("名册收尾 105/109 与续投快照 106/110、计票依据 108
     expect(captured).toMatchObject({ revision: 1, matches: true });
     for (const [scope, path] of [["_system", "106-roster-ballot-snapshot.surql"], ["_system", "107-roster-ballot-alert.surql"], ["_system", "108-roster-ballot-basis.surql"],
       [database, "../workspace-template/111-roster-ballot-basis.surql"], [database, "../workspace-template/112-roster-archive-tally.surql"],
-      [database, "../workspace-template/113-roster-result-correction.surql"],
+      [database, "../workspace-template/113-roster-result-correction.surql"], [database, "../workspace-template/114-claims-record-activity.surql"],
       [database, "../workspace-template/110-roster-ballot-snapshot.surql"]] as const) {
       await next.use({ namespace, database: scope });
       await next.query(await readFile(join(MIGRATIONS_DIR, path), "utf8")).collect();
