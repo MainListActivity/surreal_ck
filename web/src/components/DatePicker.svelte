@@ -6,6 +6,8 @@
   import {
     DEFAULT_DATE_FORMAT,
     dateFormatHasTime,
+    calendarDateKey,
+    parseCalendarDateInput,
     formatDateValue,
     toDate,
   } from "@surreal-ck/shared/date-format";
@@ -46,10 +48,17 @@
   } = $props();
 
   const hasTime = $derived(dateFormatHasTime(dateFormat));
-  const currentDate = $derived(toDate(value));
+  // 月历 UI 用浏览器本地年月日导航；纯日期先按 UTC 日历日投影成月历坐标，
+  // 不能让默认的本地时区日期构造把 UTC 零点移到昨天。
+  function pickerDate(input: unknown): Date | null {
+    if (hasTime) return toDate(input);
+    const key = calendarDateKey(input);
+    return key ? new Date(`${key}T00:00:00`) : null;
+  }
+  const currentDate = $derived(pickerDate(value));
   const displayText = $derived(formatDateValue(value, dateFormat));
-  const minBoundary = $derived(toDate(minDate));
-  const maxBoundary = $derived(toDate(maxDate));
+  const minBoundary = $derived(pickerDate(minDate));
+  const maxBoundary = $derived(pickerDate(maxDate));
 
   let open = $state(false);
   let viewYear = $state(new Date().getFullYear());
@@ -390,6 +399,14 @@
     return false;
   }
 
+  function confirmCalendarDay(day: Date) {
+    const key = `${String(day.getFullYear()).padStart(4, "0")}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
+    const next = parseCalendarDateInput(key);
+    // 对已有旧值只在用户确实选了另一天时写，原值不隐式归零。
+    if (next && key !== calendarDateKey(value)) onChange(next);
+    closePopover();
+  }
+
   function pickDay(cell: DayCell) {
     if (cell.disabled) return;
     const next = new Date(
@@ -405,8 +422,7 @@
     viewYear = cell.date.getFullYear();
     viewMonth = cell.date.getMonth();
     if (hasTime) return;
-    onChange(next);
-    if (!hasTime) closePopover();
+    confirmCalendarDay(next);
   }
 
   function updateDraftTime() {
@@ -442,8 +458,7 @@
     viewYear = next.getFullYear();
     viewMonth = next.getMonth();
     if (hasTime) return;
-    onChange(next);
-    if (!hasTime) closePopover();
+    confirmCalendarDay(next);
   }
 
   function clearValue() {

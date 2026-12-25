@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { StringRecordId, Surreal } from "surrealdb";
+import * as XLSX from "xlsx";
+import { DateTime, StringRecordId, Surreal } from "surrealdb";
 import { readFile } from "node:fs/promises";
 import { validateGridFieldValue } from "@surreal-ck/shared/field-schema";
 import {
@@ -9,6 +10,11 @@ import {
   saveDashboardPageWidgets,
 } from "./dashboard-data";
 import { runDashboardWidgetQuery } from "./dashboard-query";
+import { parseCsvImport } from "./csv-import";
+import { parseXlsxImport } from "./xlsx-import";
+import { buildSelect } from "./workbook-data";
+import { buildSheetCsv } from "./workbook-csv-export";
+import { CALENDAR_DATE_FORMAT, DEFAULT_DATE_FORMAT } from "@surreal-ck/shared/date-format";
 import { createEditorStore } from "./editor-store";
 import { createMissingArchiveSheets } from "./meeting/roster-archive";
 import { searchReferenceCandidates } from "./reference-cache";
@@ -687,5 +693,101 @@ describe("OIP-05 模板默认仪表盘实例化", () => {
     `).collect();
     expect(workbookRows).toEqual([]);
     expect(dashboardRows).toEqual([]);
+  }, 15_000);
+});
+
+describe("日历日真实 fork", () => {
+  localSurrealTest("实际导入、日期边界筛选排序、按日周月年汇总及导出", async () => {
+    const { conn } = await setupDatabase();
+    const parsed = parseCsvImport([
+      "日期,时刻,金额",
+      "2026-03-08,2026-03-08T00:00:00Z,1",
+      "2026-03-09,2026-03-09T00:00:00Z,2",
+      "2026-11-01,2026-11-01T00:00:00Z,4",
+      "2026-12-31,2026-12-31T12:34:56Z,8",
+      "2027-01-01,2027-01-01T00:00:00Z,16",
+    ].join("\n"), "calendar.csv");
+    const result = await createWorkbooksStore({ getConn: () => conn }).importCsvWorkbook({
+      workbookName: "日期合成夹具", sheetLabel: "日历", fields: parsed.fields, rows: parsed.rows,
+    });
+    expect(result).toMatchObject({ importedCount: 5, skippedCount: 0 });
+    const editor = createEditorStore({ getConn: () => conn });
+    await editor.loadWorkbook(result!.workbook.id);
+    const sheet = editor.sheets[0]!;
+    expect(sheet.columns[0]!.dateFormat).toBe(CALENDAR_DATE_FORMAT);
+    expect(sheet.columns[1]!.dateFormat).toBe(DEFAULT_DATE_FORMAT);
+    expect(editor.rows.map((row) => String(row.values.field_1)).sort()).toEqual([
+      "2026-03-08T00:00:00.000Z", "2026-03-09T00:00:00.000Z", "2026-11-01T00:00:00.000Z",
+      "2026-12-31T00:00:00.000Z", "2027-01-01T00:00:00.000Z",
+    ]);
+    // A synthetic pre-existing non-midnight value remains unchanged and belongs to its UTC day.
+    await conn.createRecord(sheet.tableName, {
+      field_1: new DateTime("2026-12-31T23:30:00Z"),
+      field_2: new DateTime("2026-12-31T23:30:00Z"),
+      field_3: 32,
+    });
+    const cases = [
+      ["eq", "2026-12-31", [8, 32]],
+      ["neq", "2026-12-31", [1, 2, 4, 16]],
+      ["gt", "2026-12-31", [16]],
+      ["gte", "2026-12-31", [8, 32, 16]],
+      ["lt", "2026-12-31", [1, 2, 4]],
+      ["lte", "2026-12-31", [1, 2, 4, 8, 32]],
+      ["in", ["2026-03-08", "2026-12-31"], [1, 8, 32]],
+    ] as const;
+    for (const [op, value, amounts] of cases) {
+      const built = buildSelect(sheet.tableName, {
+        filters: [{ key: "field_1", op, value }],
+        sorts: [{ key: "field_1", direction: "asc" }],
+      }, sheet.columns, { limit: 100, start: 0 });
+      const rows = await conn.query<Record<string, unknown>>(built.sql, built.bindings);
+      expect(rows.map((row) => row.field_3)).toEqual([...amounts]);
+    }
+    const groupCases = [
+      ["day", [1, 2, 4, 40, 16]],
+      ["week", [1, 2, 4, 56]],
+      ["month", [3, 4, 40, 16]],
+      ["year", [47, 16]],
+    ] as const;
+    for (const [bucket, amounts] of groupCases) {
+      const grouped = await runDashboardWidgetQuery(conn, {
+        sourceTables: [sheet.tableName], baseTable: sheet.tableName,
+        metric: { op: "sum", field: "field_3" }, dimensions: [{ field: "field_1", bucket }],
+      }, sheet.columns);
+      expect(grouped.result).toMatchObject({ rows: amounts.map((y) => expect.objectContaining({ y })) });
+    }
+    const category = await runDashboardWidgetQuery(conn, {
+      sourceTables: [sheet.tableName], baseTable: sheet.tableName,
+      metric: { op: "sum", field: "field_3" }, dimensions: [{ field: "field_1" }],
+      filters: [{ field: "field_1", op: "eq", value: "2026-12-31" }],
+    }, sheet.columns);
+    expect(category.result).toMatchObject({ rows: [{ key: "2026-12-31", label: "2026-12-31", value: 40 }] });
+    await editor.reloadRows();
+    const csv = parseCsvImport(buildSheetCsv(editor.columns, editor.rows), "export.csv");
+    expect(csv.rows.map((row) => row[0]).sort()).toEqual([
+      "2026-03-08", "2026-03-09", "2026-11-01", "2026-12-31", "2026-12-31", "2027-01-01",
+    ]);
+    expect(String(editor.rows.find((row) => row.values.field_3 === 32)?.values.field_1))
+      .toBe("2026-12-31T23:30:00.000Z");
+    const excel = XLSX.utils.book_new();
+    const serial = (Date.UTC(2026, 11, 25) - Date.UTC(1904, 0, 1)) / 86400000;
+    const excelSheet = XLSX.utils.aoa_to_sheet([
+      ["Excel日期", "Excel时刻"], [serial, serial + (12 * 3600 + 34 * 60 + 56) / 86400],
+    ]);
+    excelSheet.A2!.z = "yyyy-mm-dd";
+    excelSheet.B2!.z = "yyyy-mm-dd hh:mm:ss";
+    excel.Workbook = { WBProps: { date1904: true } };
+    XLSX.utils.book_append_sheet(excel, excelSheet, "日历");
+    const xlsxResult = await createWorkbooksStore({ getConn: () => conn }).importXlsxWorkbook({
+      workbookName: "Excel 合成夹具", sheets: parseXlsxImport(XLSX.write(excel, { type: "array", bookType: "xlsx" }), "date.xlsx").sheets,
+    });
+    expect(xlsxResult?.sheets).toMatchObject([{ importedCount: 1, skippedCount: 0 }]);
+    await editor.loadWorkbook(xlsxResult!.workbook.id);
+    expect(editor.columns.map((column) => column.dateFormat)).toEqual([CALENDAR_DATE_FORMAT, DEFAULT_DATE_FORMAT]);
+    expect(String(editor.rows[0]?.values.field_1)).toBe("2026-12-25T00:00:00.000Z");
+    expect(new Date(String(editor.rows[0]?.values.field_2)).toISOString()).toBe(new Date(2026, 11, 25, 12, 34, 56).toISOString());
+    const excelCsv = parseCsvImport(buildSheetCsv(editor.columns, editor.rows), "excel-export.csv");
+    expect(excelCsv.rows).toEqual([["2026-12-25", "2026-12-25 12:34:56"]]);
+    editor.reset();
   }, 15_000);
 });

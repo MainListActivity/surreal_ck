@@ -90,6 +90,8 @@ export const editorEn = {
   selectOption: "Select an option",
   yes: "Yes",
   no: "No",
+  calendarDateFormat: "Date only",
+  dateTimeFormat: "Date and time",
   dateEditorHint: "The date editor is not available yet (07e)",
   dateEditorUnavailable: "(Date picker not yet available)",
   missingReferenceTable: "No target table configured",

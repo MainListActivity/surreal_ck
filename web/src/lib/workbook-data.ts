@@ -2,6 +2,8 @@ import { workbookRead } from "./i18n/workbook-read";
 import type { FilterClause, GridColumnDef, ViewParams } from "@surreal-ck/shared/dto";
 import { omitNullishSurrealFields } from "@surreal-ck/shared/surreal-values";
 import { asBindable, toRecordFieldValue } from "./record-id";
+import { isCalendarDateFormat } from "@surreal-ck/shared/date-format";
+import { calendarDateFilter } from "./calendar-date-filter";
 
 /** UI 可直接消费的写入结果。业务写操作只能由 DataTableRuntime 产生。 */
 export type SaveResult = { ok: true } | { ok: false; message: string };
@@ -123,6 +125,10 @@ function filterToSql(
 
   const isReference = column?.fieldType === "reference";
   const param = `f${index}`;
+  if (column?.fieldType === "date" && isCalendarDateFormat(column.dateFormat)) {
+    const calendar = calendarDateFilter(column.key, clause.op, clause.value, param, bindings);
+    if (calendar) return calendar;
+  }
   if (clause.op === "in") {
     const values = Array.isArray(clause.value) ? clause.value : [];
     if (!values.length) return null;

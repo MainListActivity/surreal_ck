@@ -4,12 +4,13 @@
   import LazyScreen from "../../../components/LazyScreen.svelte";
   import RecordPicker from "../components/DeferredRecordPicker.svelte";
   import type { GridColumnDef, RecordIdString } from "@surreal-ck/shared/dto";
+  import { formatDateValue, isCalendarDateFormat, toDateInputValue } from "@surreal-ck/shared/date-format";
 
   const copy = $derived($editorCatalog.messages);
 
   // ── 字段输入支持（07e 起）──────────────────────────────────────
   // 文本/数字/勾选/单选/引用 输入均已接通（引用走 RecordPicker 直连）。
-  // 日期输入仍用只读 stub（DatePicker 迁移不在 07e 范围，留后续簇），不阻断其它字段提交。
+  // 日历日可直接填写，旧日期时间字段的表单暂仍为只读展示。
 
   let {
     columns,
@@ -113,10 +114,22 @@
           <i>{Boolean(values[col.key]) ? copy.yes : copy.no}</i>
         </span>
       {:else if col.fieldType === "date"}
-        <!-- 日期选择器（DatePicker）随 07e 接入；此处只读展示当前值。 -->
-        <span class="stub-input" title={copy.dateEditorHint}>
-          {values[col.key] == null || values[col.key] === "" ? copy.dateEditorUnavailable : String(values[col.key])}
-        </span>
+        {#if isCalendarDateFormat(col.dateFormat)}
+          <input
+            type="date"
+            value={toDateInputValue(values[col.key])}
+            disabled={disabled}
+            onchange={(event) => {
+              // 未改变日历日时，不把旧值中可能存在的时刻重写成零点。
+              const next = event.currentTarget.value;
+              if (next !== toDateInputValue(values[col.key])) updateText(col.key, next);
+            }}
+          />
+        {:else}
+          <span class="stub-input" title={copy.dateEditorHint}>
+            {formatDateValue(values[col.key], col.dateFormat) || copy.dateEditorUnavailable}
+          </span>
+        {/if}
       {:else if col.fieldType === "reference"}
         {#if col.referenceTable}
           <RecordPicker

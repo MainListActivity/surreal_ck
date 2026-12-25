@@ -1,4 +1,6 @@
 import { Decimal } from "surrealdb";
+import { formatDateValue, isCalendarDateFormat } from "@surreal-ck/shared/date-format";
+import { calendarDateFilter } from "./calendar-date-filter";
 import { currentLocale } from "./i18n/locale";
 import { dashboardQueryEn } from "./i18n/dashboard-query.en";
 import { dashboardQueryZh } from "./i18n/dashboard-query.zh";
@@ -8,6 +10,7 @@ import type {
   DashboardPreviewResponse,
   DashboardResultContract,
   DashboardViewType,
+  GridColumnDef,
 } from "@surreal-ck/shared/dto";
 import type { DashboardWidget } from "./dashboard-data";
 import type { SurrealConn } from "./surreal";
@@ -58,6 +61,7 @@ export function validateDashboardWidgetSpec(spec: DashboardBuilderSpec): void {
 
 export function compileDashboardWidgetQuery(
   input: DashboardWidgetQueryInput,
+  columns: readonly GridColumnDef[] = [],
 ): DashboardCompiledWidgetQuery {
   const { spec, viewType, display } = normalizeQueryInput(input);
   validateDashboardWidgetSpec(spec);
@@ -65,7 +69,10 @@ export function compileDashboardWidgetQuery(
   const dimension = spec.dimensions?.[0];
   const limit = normalizeLimit(spec.limit);
   const bindings: Record<string, unknown> = { tb: spec.baseTable };
-  const where = compileWhere(spec.filters ?? [], bindings);
+  const calendars = new Map(columns
+    .filter((col) => col.fieldType === "date" && isCalendarDateFormat(col.dateFormat))
+    .map((col) => [col.key, col]));
+  const where = compileWhere(spec.filters ?? [], bindings, calendars);
   if (viewType === "table") {
     const columns = normalizeTableColumns(display);
     const projected = columns.map((column) => column.key);
@@ -107,14 +114,19 @@ export function compileDashboardWidgetQuery(
   }
   if (dimension && !dimension.bucket) {
     const metricSql = compileMetricExpr(spec.metric);
+    const calendar = calendars.get(dimension.field);
     const orderBy = compileOrderBy(spec.sort, "value", "desc", {
-      [dimension.field]: dimension.field,
+      [dimension.field]: calendar ? "key" : dimension.field,
       key: "key",
-      label: "label",
+      label: calendar ? "key" : "label",
       value: "value",
     });
+    const expression = calendar ? compileBucketExpr(dimension.field, "day") : dimension.field;
+    const projection = calendar
+      ? `${expression} AS key`
+      : `${expression} AS key, string::concat(${expression} ?? '') AS label`;
     return {
-      sql: `SELECT ${dimension.field} AS key, string::concat(${dimension.field} ?? '') AS label, ${metricSql} AS value FROM type::table($tb)${where} GROUP BY ${dimension.field} ${orderBy} LIMIT ${limit}`,
+      sql: `SELECT ${projection}, ${metricSql} AS value FROM type::table($tb)${where} GROUP BY ${calendar ? "key" : dimension.field} ${orderBy} LIMIT ${limit}`,
       bindings,
       sourceTables,
       dependencies: Array.from(new Set([spec.baseTable, ...sourceTables])),
@@ -160,12 +172,13 @@ export function compileDashboardWidgetQuery(
 export async function runDashboardWidgetQuery(
   conn: SurrealConn,
   input: DashboardWidgetQueryInput,
+  columns: readonly GridColumnDef[] = [],
 ): Promise<DashboardPreviewResponse> {
-  const compiled = compileDashboardWidgetQuery(input);
+  const compiled = compileDashboardWidgetQuery(input, columns);
   const started = performance.now();
   const rows = await conn.query<Record<string, unknown>>(compiled.sql, compiled.bindings);
   const durationMs = Math.round(performance.now() - started);
-  const result = normalizeDashboardResult(rows, compiled.resultContract, compiled.displaySpec);
+  const result = normalizeDashboardResult(rows, compiled.resultContract, compiled.displaySpec, columns, normalizeQueryInput(input).spec.dimensions?.[0]?.field);
   return {
     sql: compiled.sql,
     sourceTables: compiled.sourceTables,
@@ -200,12 +213,15 @@ function normalizeDashboardResult(
   rows: Array<Record<string, unknown>>,
   contract: DashboardResultContract,
   displaySpec: Record<string, unknown>,
+  columns: readonly GridColumnDef[] = [],
+  dimensionField?: string,
 ): DashboardNormalizedResult {
+  const calendar = columns.find((col) => col.key === dimensionField && col.fieldType === "date" && isCalendarDateFormat(col.dateFormat));
   if (contract === "category_breakdown") {
     return {
       rows: rows.map((row, idx) => ({
         key: String(row.key ?? row.label ?? idx),
-        label: String(row.label ?? row.key ?? idx),
+        label: calendar ? formatDateValue(row.key, calendar.dateFormat) || String(row.key ?? "") : String(row.label ?? row.key ?? idx),
         value: toFiniteNumber(row.value),
       })),
     };
@@ -220,10 +236,20 @@ function normalizeDashboardResult(
     };
   }
   if (contract !== "single_value") {
-    const columns = Array.isArray(displaySpec.columns)
+    const tableColumns = Array.isArray(displaySpec.columns)
       ? displaySpec.columns.filter(isTableColumn)
       : [];
-    return { columns, rows };
+    const calendarColumns = columns.filter((col) => col.fieldType === "date" && isCalendarDateFormat(col.dateFormat));
+    return {
+      columns: tableColumns,
+      rows: calendarColumns.length ? rows.map((row) => {
+        const formatted = { ...row };
+        for (const col of calendarColumns) {
+          if (col.key in formatted) formatted[col.key] = formatDateValue(row[col.key], col.dateFormat);
+        }
+        return formatted;
+      }) : rows,
+    };
   }
   const row = rows[0] ?? {};
   const value = row.value ?? firstScalarValue(row);
@@ -320,9 +346,16 @@ const FILTER_COMPARATORS = {
 function compileWhere(
   filters: NonNullable<DashboardBuilderSpec["filters"]>,
   bindings: Record<string, unknown>,
+  calendars: ReadonlyMap<string, GridColumnDef> = new Map(),
 ): string {
   const pieces: string[] = [];
   for (const filter of filters) {
+    const column = calendars.get(filter.field);
+    const calendar = column && calendarDateFilter(column.key, filter.op, filter.value, `f${pieces.length}`, bindings);
+    if (calendar) {
+      pieces.push(calendar);
+      continue;
+    }
     switch (filter.op) {
       case "is_null":
         pieces.push(`${filter.field} IS NULL`);

@@ -18,7 +18,8 @@
   import { runEditorMutation } from "../lib/editor-structure.svelte";
   import { isBlankFieldValue } from "../lib/field-display";
   import type { GridColumnDef, RecordIdString } from "@surreal-ck/shared/dto";
-  import { formatDateValue } from "@surreal-ck/shared/date-format";
+  import { calendarDateKey, formatDateValue, isCalendarDateFormat } from "@surreal-ck/shared/date-format";
+  import { CalendarDateEditor } from "../lib/calendar-date-editor";
   import { formatGridNumber } from "../lib/number-display";
   import { createGridDraftCapture, gridDraftConflict, parseGridCellDraft, type GridActiveEditFreeze, type GridCellDraftPayload } from "../lib/grid-session-draft";
   import { currentDraftNamespace, loadDrafts, removeDraft, type DraftEntry } from "../../../lib/session-draft";
@@ -27,8 +28,7 @@
 
   // ── 范围裁定 ──────────────────────────────────────────────────
   //  - 引用单元格（07e）：ReferenceCell 徽章展示目标记录展示值 + RecordPicker 内联编辑器。
-  //  - 日期单元格：只读展示（formatDateValue），内联 DatePicker 编辑器留后续簇（不在 07e 范围）。
-  // 这些占位都不阻断主路：行仍可读、文本/数字/勾选单元格仍可编辑直连 UPDATE。
+  //  - 纯日期单元格：统一日历日展示，沿用 TextEditor 的输入及保存链。
 
   /** RevoGrid 引用单元格编辑器：在单元格内挂载 RecordPicker 组件并自动展开。 */
   function createReferenceEditor(column: GridColumnDef) {
@@ -234,17 +234,19 @@
           out.push({ ...row, _rowNumber: rowNumber });
         }
       } else {
-        const sorted = rows.slice().sort((a, b) => {
-          const av = String(a[groupKey] ?? "");
-          const bv = String(b[groupKey] ?? "");
-          return av.localeCompare(bv);
-        });
+        const groupColumn = tableView.getColumn(groupKey);
+        const groupIsCalendarDate = groupColumn?.fieldType === "date" && isCalendarDateFormat(groupColumn.dateFormat);
+        const dateKeyOf = (row: GridSourceRow) => calendarDateKey(row[groupKey]);
+        const sortKeyOf = (row: GridSourceRow) => groupIsCalendarDate ? dateKeyOf(row) : String(row[groupKey] ?? "");
+        const sorted = rows.slice().sort((a, b) => sortKeyOf(a).localeCompare(sortKeyOf(b)));
 
         let lastGroup: string | undefined;
         for (const row of sorted) {
-          const g = String(row[groupKey] ?? copy.ungrouped);
+          const g = groupIsCalendarDate ? dateKeyOf(row) : String(row[groupKey] ?? copy.ungrouped);
           if (g !== lastGroup) {
-            out.push({ _id: `__group:${g}`, _isGroup: true, _rowNumber: null, [groupKey]: `▸ ${g}` });
+            const label = groupIsCalendarDate && g
+              ? formatDateValue(g, groupColumn?.dateFormat) : groupIsCalendarDate ? copy.ungrouped : g;
+            out.push({ _id: `__group:${g}`, _isGroup: true, _rowNumber: null, [groupKey]: `▸ ${label}` });
             lastGroup = g;
           }
           rowNumber += 1;
@@ -358,8 +360,9 @@
           };
         }
         if (col.fieldType === "date") {
-          // 只读展示；内联 DatePicker 编辑器 → 07e。
-          base.cellTemplate = (h, props: CellTemplateProp) => formatDateValue(props.model?.[col.key], col.dateFormat);
+          base.cellTemplate = (h, props: CellTemplateProp) => props.model?._isGroup
+            ? String(props.model[col.key] ?? "") : formatDateValue(props.model?.[col.key], col.dateFormat);
+          if (isCalendarDateFormat(col.dateFormat)) base.editor = CalendarDateEditor;
         }
         if (col.fieldType === "reference") {
           base.cellTemplate = (h, props: CellTemplateProp) => {

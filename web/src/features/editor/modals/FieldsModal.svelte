@@ -35,7 +35,7 @@
   const dateFormatOptions = $derived([
     ...DATE_FORMAT_PRESETS.map((preset) => ({
       value: preset.value,
-      label: `${preset.label} (${preset.value})`,
+      label: `${preset.hasTime ? copy.dateTimeFormat : copy.calendarDateFormat}: ${preset.label} (${preset.value})`,
     })),
     { value: "__custom__", label: copy.custom },
   ]);
@@ -115,10 +115,8 @@
       return;
     }
 
-    const dateFormat = source.dateFormat?.trim() || DEFAULT_DATE_FORMAT;
-    const isPreset = DATE_FORMAT_PRESETS.some((preset) => preset.value === dateFormat);
-
     fieldDraft = buildGridFieldDraft(source);
+    const isPreset = DATE_FORMAT_PRESETS.some((preset) => preset.value === fieldDraft?.dateFormat);
     dateFormatMode = isPreset ? "preset" : "custom";
     draftError = null;
   });

@@ -5,6 +5,7 @@
  * 部分成功：合法行写入，非法行不写入。
  */
 import type * as XLSX from "xlsx";
+import { excelCalendarCell } from "./excel-calendar-cell";
 
 // xlsx 库（约 375KiB）按需加载：只在用户真正解析/构建 Excel 时下载，
 // 避免静态打进 App 首包。type 用法在编译期擦除，不触发加载。
@@ -155,12 +156,6 @@ export { LEDGER_COLUMN_DEFS, ROSTER_COLUMN_DEFS };
 
 function cellText(value: unknown): string {
   if (value == null) return "";
-  if (value instanceof Date) {
-    const year = value.getUTCFullYear();
-    const month = String(value.getUTCMonth() + 1).padStart(2, "0");
-    const day = String(value.getUTCDate()).padStart(2, "0");
-    return `${year}-${month}-${day}`;
-  }
   return String(value).trim();
 }
 
@@ -238,7 +233,7 @@ async function sheetRows(data: ArrayBuffer | Uint8Array, expectedSheetName: stri
 
   assertSpreadsheetImportSize(bytes.byteLength);
   const XLSX = await loadXlsx();
-  const workbook = XLSX.read(bytes, { type: "array", cellDates: true, cellText: true });
+  const workbook = XLSX.read(bytes, { type: "array", cellDates: false, cellNF: true, cellText: true });
   const sheetName = workbook.SheetNames.find((name) => name === expectedSheetName)
     ?? workbook.SheetNames[0];
   if (!sheetName) return [];
@@ -254,6 +249,11 @@ async function sheetRows(data: ArrayBuffer | Uint8Array, expectedSheetName: stri
       const cell = worksheet[XLSX.utils.encode_cell({ r, c })] as XLSX.CellObject | undefined;
       if (!cell || cell.t === "z") {
         row.push("");
+        continue;
+      }
+      const calendar = excelCalendarCell(XLSX, cell, workbook.Workbook?.WBProps?.date1904 === true);
+      if (calendar !== undefined) {
+        row.push(calendar);
         continue;
       }
       if (isPrecisionLostNumericCell(cell)) {

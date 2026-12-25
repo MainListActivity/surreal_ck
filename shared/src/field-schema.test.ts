@@ -1,3 +1,4 @@
+import { buildGridFieldDraft, commitGridFieldDraft } from "./field-schema";
 import { describe, expect, test } from "bun:test";
 import type { GridColumnDef } from "./dto/editor";
 import { buildSurrealFieldSchema } from "./field-schema";
@@ -41,5 +42,16 @@ describe("公式字段的 DDL 白名单", () => {
     const schema = buildSurrealFieldSchema(formulaColumn("=a + 002.50 * (b - .5)"), columns);
     expect(schema.definition).toContain("((<float>$this.`a`) + (2.5f * ((<float>$this.`b`) - 0.5f)))");
     expect(schema.definition).not.toContain("002.50");
+  });
+});
+
+describe("新字段日期格式默认值", () => {
+  test("普通新建日期默认日历日，旧缺省日期保留原日期时间格式", () => {
+    const draft = buildGridFieldDraft({ key: "day", label: "日期", fieldType: "text" });
+    expect(commitGridFieldDraft({ ...draft, fieldType: "date" }).dateFormat).toBe("YYYY-MM-DD");
+    const existing = buildGridFieldDraft({ key: "old", label: "旧日期", fieldType: "date" });
+    expect(commitGridFieldDraft(existing).dateFormat).toBe("YYYY-MM-DD HH:mm:ss");
+    const explicitTime = commitGridFieldDraft({ ...draft, fieldType: "date", dateFormat: "YYYY-MM-DD HH:mm" });
+    expect(explicitTime.dateFormat).toBe("YYYY-MM-DD HH:mm");
   });
 });

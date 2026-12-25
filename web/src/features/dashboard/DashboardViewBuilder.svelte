@@ -1,6 +1,7 @@
 <script lang="ts">
   import { dashboardCatalog, dashboardMetricLabel } from "../../lib/i18n/dashboard";
   import type { DashboardPreviewResponse, GridColumnDef } from "@surreal-ck/shared/dto";
+  import { isCalendarDateFormat } from "@surreal-ck/shared/date-format";
   import EmptyState from "../../components/EmptyState.svelte";
   import { X, Plus, AlertCircle, Coins } from "@lucide/svelte";
   import type { DashboardWidget } from "../../lib/dashboard-data";
@@ -109,7 +110,7 @@
       preview = await runDashboardWidgetQuery(getSurreal(), {
         spec: specFromDraft(draft),
         viewType: draft.chartType,
-      });
+      }, currentTable?.columns ?? []);
     } catch (err) {
       preview = null;
       previewError = err instanceof Error ? err.message : String(err);
@@ -233,7 +234,11 @@
             {/each}
           </select>
           {#if filter.op !== "is_null" && filter.op !== "is_not_null"}
-            <input bind:value={filter.value} placeholder={copy.value} oninput={invalidatePreview} />
+            {@const column = fieldOptions.allFields.find((field) => field.key === filter.field)}
+            <input
+              type={column?.fieldType === "date" && isCalendarDateFormat(column.dateFormat) && filter.op !== "in" ? "date" : "text"}
+              bind:value={filter.value} placeholder={copy.value} oninput={invalidatePreview}
+            />
           {/if}
           <button type="button" class="icon-btn" title={copy.removeFilter} aria-label={copy.removeFilter} onclick={() => removeFilter(index)}>
             <X size={14} />
