@@ -532,4 +532,5 @@ test("claims portal full acceptance", async ({ browser }, testInfo) => {
 
   testInfo.annotations.push({ type: "summary", description: JSON.stringify(checks) });
   expect(checks.length).toBeGreaterThan(0);
+  expect(checks.filter(({ result }) => result === "不符").map(({ name }) => name), "存在不符项，详见 summary").toEqual([]);
 });
