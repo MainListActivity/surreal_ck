@@ -23,6 +23,7 @@ import {
   type RecordWriteProposal,
   type RowPatchProposal,
 } from "@surreal-ck/shared";
+import { tracksRecordHistory } from "@surreal-ck/shared/workbook-system-specs";
 import { HttpError } from "../http-error";
 
 export type ProposalWriteTarget = {
@@ -143,10 +144,11 @@ export async function writeProposalValues(
     return [key, wrapRecordField(value, column?.fieldType ?? "text")];
   }));
 
+  const source = tracksRecordHistory(tableName) ? { change_source: "ai" } : {};
   if (target.operation === "create") {
     const rows = firstRows<RecordRow>(await tx.query(
       "CREATE type::table($table) CONTENT $content RETURN AFTER;",
-      { table: new Table(tableName), content: omitNullishSurrealFields(prepared) },
+      { table: new Table(tableName), content: { ...omitNullishSurrealFields(prepared), ...source } },
     ));
     const created = rows[0];
     return {
@@ -170,7 +172,7 @@ export async function writeProposalValues(
   if (Object.keys(changed).length === 0) {
     return { written: {}, created: false };
   }
-  await tx.query("UPDATE $record MERGE $patch;", { record: recordId, patch: mapNullsToSurrealNone(changed) });
+  await tx.query("UPDATE $record MERGE $patch;", { record: recordId, patch: { ...mapNullsToSurrealNone(changed), ...source } });
   return { written: changed, created: false };
 }
 

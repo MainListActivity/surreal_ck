@@ -13,6 +13,7 @@ import { readdirSync } from "node:fs";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { Surreal } from "surrealdb";
 import { openDataTableRuntime } from "./data-table-runtime";
+import { loadFullRecordHistory, loadRecordHistory } from "./record-history";
 import { createBrowserConn, type SurrealConn } from "./surreal";
 import { createWorkbookTemplatesStore, templateSheetsForCreate } from "./workbook-templates";
 import { createWorkbooksStore } from "./workbooks";
@@ -231,21 +232,75 @@ describe("工作簿表单元格保存 · 真实 fork", () => {
     } finally { await runtime.close(); }
   }, 60_000);
 
-  local("改账面与名册会留下操作人、时间和目标记录", async () => {
+  local("改动历史由数据库记录：操作人、时间、列、前后值与来源；直连写入也不漏", async () => {
     const actor = String((await conns.participant.query("RETURN [fn::current_user()]"))[0]);
-    for (const [sheet, label, column] of [[LEDGER, "企业账面", "principal"], ["sheet:claims_creditor_roster", "债权人名册", "name"]] as const) {
+    for (const [sheet, column, next] of [[LEDGER, "principal", 99], ["sheet:claims_creditor_roster", "name", "改名"]] as const) {
       const runtime = await open(conns.participant, sheet);
       try {
-        const row = await createRow(runtime, `audit-${label}`);
-        const next = column === "principal" ? 99 : "改名";
+        const row = await createRow(runtime, `history-${column}`);
+        const before = row.values[column];
         expect(await runtime.updateRecords([{ id: row.id, values: { [column]: next } }])).toMatchObject({ ok: true });
-        const events = await conns.admin.query<Record<string, unknown>>(
-          "SELECT actor, verb, target_name, created_at FROM activity_event WHERE target = type::record($id) ORDER BY created_at", { id: row.id });
-        // 只有新增与真正生效的修改各一条；被拒绝的附带字段写入不留痕。
-        expect(events).toHaveLength(2);
-        expect(events.every((event) => String(event.actor) === actor && event.verb === "record.write" &&
-          event.target_name === label && Boolean(event.created_at))).toBe(true);
+        // 不声明来源的直连写入照样有前后值，且不沿用上一次的来源。
+        await conns.admin.updateRecord(row.id, { [column]: before });
+        const optional = column === "principal" ? "note" : "contact_name";
+        await conns.admin.updateRecord(row.id, { [optional]: "只改这一列" });
+        const history = (await loadFullRecordHistory(conns.participant, row.id)).toReversed();
+        expect(history.map(({ kind, source, changes }) => ({ kind, source, changes }))).toEqual([
+          { kind: "create", source: "sheet", changes: [] },
+          { kind: "update", source: "sheet", changes: [{ field: column, before, after: next }] },
+          { kind: "update", source: "direct", changes: [{ field: column, before: next, after: before }] },
+          // 备注与联系方式只留下发生过改动，不复制内容。
+          { kind: "update", source: "direct", changes: [] },
+        ]);
+        expect(history.every((entry) => entry.hasActor && Boolean(entry.at))).toBe(true);
+        expect((await root.query<[unknown[]]>("SELECT VALUE actor FROM activity_event WHERE target = type::record($id) ORDER BY created_at LIMIT 2",
+          { id: row.id }).collect())[0].map(String)).toEqual([actor, actor]);
+        expect(await loadRecordHistory(conns.participant, row.id, { limit: 2, start: 1 })).toHaveLength(2);
       } finally { await runtime.close(); }
     }
+  }, 30_000);
+
+  local("管理员自行添加的列自动进入历史", async () => {
+    await conns.admin.query("DEFINE FIELD currency ON TABLE enterprise_ledger TYPE option<string>");
+    await conns.admin.query('CREATE enterprise_ledger:currency SET identity_code = "C", principal = 1, book_interest = 0, currency = "CNY"');
+    await conns.admin.query('UPDATE enterprise_ledger:currency SET currency = "USD"');
+    expect((await loadFullRecordHistory(conns.admin, "enterprise_ledger:currency"))[0]?.changes)
+      .toEqual([{ field: "currency", before: "CNY", after: "USD" }]);
+  }, 30_000);
+
+  local("历史只增不改，成员不能伪造；删除行后只有管理员能看原值", async () => {
+    await conns.participant.query('CREATE enterprise_ledger:locked SET identity_code = "L", principal = 5, book_interest = 0');
+    await conns.participant.query("UPDATE enterprise_ledger:locked SET principal = 6");
+    const id = "enterprise_ledger:locked";
+    const before = await loadFullRecordHistory(conns.admin, id);
+    // 数据库管理员会话也被拒绝；普通成员的写入不生效。
+    for (const db of [root, conns.admin]) {
+      for (const sql of ["UPDATE activity_event SET changes = [] WHERE change_kind != NONE", "DELETE activity_event WHERE change_kind != NONE"]) {
+        await expect((async () => { const q = db.query(sql); await ("collect" in q ? q.collect() : q); })()).rejects.toThrow("append only");
+      }
+    }
+    await conns.participant.query("UPDATE activity_event SET changes = [] WHERE change_kind != NONE").catch(() => undefined);
+    await conns.participant.query("DELETE activity_event WHERE change_kind != NONE").catch(() => undefined);
+    await conns.participant.query(`CREATE activity_event SET verb = "record.write", target = enterprise_ledger:locked,
+      change_kind = "update", changes = [{ field: "principal", before: 1, after: 2 }]`).catch(() => undefined);
+    expect(await loadFullRecordHistory(conns.admin, id)).toEqual(before);
+
+    await conns.participant.deleteRecord(id);
+    const removed = (await loadFullRecordHistory(conns.admin, id))[0];
+    expect(removed?.kind).toBe("delete");
+    expect(removed?.changes).toEqual(expect.arrayContaining([{ field: "principal", before: 6 }]));
+    expect((await loadFullRecordHistory(conns.participant, id)).every((entry) => entry.changes.length === 0)).toBe(true);
+  }, 30_000);
+
+  local("登记债权转让会在名册历史中标明来源是债权审查", async () => {
+    await conns.admin.query('CREATE creditor_roster:transfer SET subject_type = "enterprise", name = "原债权人", identity_code = "T-1"');
+    await conns.admin.query(`CREATE claim_transfer_record SET roster_id = creditor_roster:transfer, original_creditor_name = "原债权人",
+      transferee_name = "受让人", transferee_subject_type = "enterprise", transferee_identity_code = "T-2",
+      transfer_amount = 10, notice_date = "2026-12-01"`);
+    const [latest] = await loadRecordHistory(conns.participant, "creditor_roster:transfer", { limit: 1 });
+    expect(latest?.source).toBe("review");
+    expect(latest?.changes).toEqual(expect.arrayContaining([
+      { field: "name", before: "原债权人", after: "受让人" }, { field: "identity_code", before: "T-1", after: "T-2" },
+    ]));
   }, 30_000);
 });
