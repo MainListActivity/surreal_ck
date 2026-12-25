@@ -1166,7 +1166,7 @@
   {
    "path": "/opt/surreal-ck-backup/sck-trial-import.py",
    "mode": "0755",
-   "sha256": "a47a35c9c051ea0756fa7f8873beeb97306de681b4463490b30be48bd2604b2f",
+   "sha256": "668fc127c898187d41ec08a30ca0c0e486cff5df9b5d38c79aa4111134b68033",
    "source": "scripts/deploy/host-rebuild/sck-trial-import.py",
    "group": "每周试导入",
    "depends": [
@@ -1174,6 +1174,11 @@
     "/etc/systemd/system/surrealdb-offsite-backup.service"
    ],
    "previous": [
+    {
+     "sha256": "a47a35c9c051ea0756fa7f8873beeb97306de681b4463490b30be48bd2604b2f",
+     "commit": "0623347324978c9ed0012806b60ccfefce4e9d72",
+     "date": "2026-12-18"
+    },
     {
      "sha256": "10accd95cc468ec159ad58fe330bab403bf20ce9d55fab3548b0b7aec2f13d2d",
      "commit": "00f476b478d73d10e7ffd3996b4b8a324c50c906",

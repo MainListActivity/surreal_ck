@@ -202,7 +202,9 @@ def container(args, name, port, password):
     cmd += ["--env", "SURREAL_VM_QUANTUM=16",
             "--env", "SURREAL_EXPORT_BATCH_SIZE=8",
             "--env", "SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE=16777216",
-            "--env", "SURREAL_TIKV_GRPC_MAX_ENCODING_MESSAGE_SIZE=16777216"]
+            "--env", "SURREAL_TIKV_GRPC_MAX_ENCODING_MESSAGE_SIZE=16777216",
+            # 单值写入预检默认 8MiB，生产为 16MiB；不同值会把生产能恢复的大值报成失败。
+            "--env", "SURREAL_TIKV_MUTATION_SIZE_LIMIT=16777216"]
     cmd += [args.image, "start", f"tikv://127.0.0.1:{args.pd_port}", "--log", "warn", "--no-banner",
             "--bind", f"127.0.0.1:{port}",
             "--no-defaults", "--user", "trial", "--pass", password]

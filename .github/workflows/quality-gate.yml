@@ -272,6 +272,8 @@ jobs:
             scripts/deploy/delivery/surreal-ck-delivery-backup.timer \
             scripts/deploy/host-health/sck-host-health.service \
             scripts/deploy/host-health/sck-host-health.timer \
+            scripts/deploy/host-rebuild/surreal-ck-host-config-drift.service \
+            scripts/deploy/host-rebuild/surreal-ck-host-config-drift.timer \
             scripts/deploy/host-rebuild/surreal-ck-trial-import.service
 
       - name: Check read-only backup monitor with rclone v1.53.3

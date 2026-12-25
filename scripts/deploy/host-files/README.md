@@ -47,7 +47,7 @@ systemctl enable --now surreal-ck-host-config-drift.timer
 整组不启用的，在 `catalog.json` 的分组写 `optional` 原因。只针对主机上某个文件的，写进 root 所有、0600 的 `/etc/surreal-ck-host-files/exceptions.json`：
 
 ```json
-[{"path": "/usr/local/sbin/example", "sha256": "主机现有文件的 SHA-256，未安装写 missing", "reason": "等待下次维护窗口", "until": "2027-01-31"}]
+[{"path": "/usr/local/sbin/sck-cf-usage-alert", "sha256": "主机现有文件的 SHA-256，未安装写 missing", "reason": "等待下次维护窗口", "until": "2027-01-31"}]
 ```
 
 说明只对写明的内容有效。文件再次变化或过了截止日期，恢复正常核对。

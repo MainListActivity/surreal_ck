@@ -254,3 +254,4 @@ class TestContainerGrpcEnvs(unittest.TestCase):
         cmd = captured["cmd"]
         self.assertIn("SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE=16777216", cmd)
         self.assertIn("SURREAL_TIKV_GRPC_MAX_ENCODING_MESSAGE_SIZE=16777216", cmd)
+        self.assertIn("SURREAL_TIKV_MUTATION_SIZE_LIMIT=16777216", cmd)
