@@ -667,7 +667,7 @@ independentTest("单个工作区升级失败：只有它转为只读并断开成
   }
 }, 900_000);
 
-independentTest("名册收尾 105/109 与续投快照 106/110、计票依据 108/111、归档计票 112、结果更正 113、名册账面活动记录 114、改动历史 115、系统表补齐 116、升级暂停 109/117 附加迁移：旧结构写入与新结构同时正常，回退就绪不降版本", async () => {
+integrationTest("名册收尾 105/109 与续投快照 106/110、计票依据 108/111、归档计票 112、结果更正 113、名册账面活动记录 114、改动历史 115、系统表补齐 116、升级暂停 109/117 附加迁移：旧结构写入与新结构同时正常，回退就绪不降版本", async () => {
   const { loadTemplateScripts } = await import("@surreal-ck/shared/workspace-template");
   const { migrateAllWorkspaces } = await import("./migration-runner");
   const namespace = `settlement_migration_${RUN_ID}`;
