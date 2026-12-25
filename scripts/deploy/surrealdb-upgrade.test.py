@@ -1120,6 +1120,7 @@ systemctl() { case "$1" in show) echo "$UNIT_STATE" ;; stop) echo "stop:$2" ;; e
         functions = "\n".join(self.shell_function(path, name) for name in
                               ("drained_zero", "drain_report", "wait_drained", "cmd_stop_old_inner"))
         # A fake clock, each wait lasting `step` seconds; every host command only logs.
+        # Unset first: that takes SECONDS off the real clock, which could otherwise skip a second.
         answers = "".join(f"(( SECONDS < {start} )) || body={shlex.quote(body or '')}; " for start, body in receipts)
         harness = """
 fail() { echo "ABORT: $*"; exit 1; }; note() { echo "$*"; }; need_root() { :; }; bg_trap_bootstrap() { :; }
@@ -1133,7 +1134,7 @@ sole_state() { echo true; }
             env = dict(os.environ, STATE=state, UNIT_PREFIX="fixture", DRAIN_BUDGET_SEC="120", STEP=str(step),
                        BACK_AT="" if switched_back_at is None else str(switched_back_at))
             result = subprocess.run(["bash", "-c", "set -eEuo pipefail\n" + functions + harness
-                                     + "SECONDS=0; cmd_stop_old_inner blue"],
+                                     + "unset SECONDS; SECONDS=0; cmd_stop_old_inner blue"],
                                     env=env, text=True, errors="replace", capture_output=True, timeout=120)
             return result, (Path(state) / "op-in-progress").exists()
 
@@ -1153,7 +1154,7 @@ sole_state() { echo true; }
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         stopped = [line for line in result.stdout.splitlines() if line.startswith("STOP")]
         self.assertEqual(len(stopped), 1)
-        self.assertGreaterEqual(int(stopped[0].split()[-1]), 15)
+        self.assertEqual(int(stopped[0].split()[-1]), 15)
 
     def test_stop_old_refuses_what_it_cannot_confirm_and_says_why(self):
         unknown = json.dumps(self.idle | {"write_transactions_committing": None})
