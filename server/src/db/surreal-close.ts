@@ -1,5 +1,5 @@
 import {
-  Surreal, WebSocketEngine, createRemoteEngines,
+  QueryError, Surreal, WebSocketEngine, createRemoteEngines,
   type BoundQuery, type Engines, type QueryChunk, type RequestOptions, type RpcRequest, type Session, type Uuid,
 } from "surrealdb";
 
@@ -74,12 +74,40 @@ export class ServerCloseBoundedWebSocket extends WebSocket {
   }
 }
 
+/**
+ * 提交失败时，数据库把真正原因写在 COMMIT 的结果里，其余语句都是「未执行」；
+ * SDK 只抛出第一条。把原因挂到那条错误的 cause 上，类型和文字保持不变。
+ */
+export async function* withCommitCause<T>(chunks: AsyncIterable<QueryChunk<T>>): AsyncGenerator<QueryChunk<T>> {
+  let first: Error | undefined;
+  for await (const chunk of chunks) {
+    const error = chunk.error;
+    if (error instanceof QueryError && error.isNotExecuted) {
+      if (first && first.cause === undefined && error.message.startsWith("Cannot COMMIT: ")) {
+        Object.defineProperty(first, "cause", { value: error, configurable: true });
+      }
+      first ??= error;
+    }
+    yield chunk;
+  }
+}
+
+class CommitCauseEngine extends WebSocketEngine {
+  override query<T>(
+    query: BoundQuery, session: Session, txn?: Uuid, options?: RequestOptions,
+  ): AsyncIterable<QueryChunk<T>> {
+    return withCommitCause(super.query<T>(query, session, txn, options));
+  }
+}
+
 /** Bun origin 默认连接工厂：所有生产 SDK 连接都带底层 socket 终止兜底。 */
 export function createServerSurreal(activity?: RootDrainActivity): Surreal {
-  let engines: Engines | undefined;
+  let engines: Engines = {
+    ...createRemoteEngines(), ws: ctx => new CommitCauseEngine(ctx), wss: ctx => new CommitCauseEngine(ctx),
+  };
   if (activity) {
     const drain = activity;
-    class DrainableEngine extends WebSocketEngine {
+    class DrainableEngine extends CommitCauseEngine {
       override send<M extends string, P extends unknown[] | undefined, R>(
         request: RpcRequest<M, P>, options?: RequestOptions,
       ): Promise<R> {
@@ -118,7 +146,7 @@ export function createServerSurreal(activity?: RootDrainActivity): Surreal {
         };
       }
     }
-    engines = { ...createRemoteEngines(), ws: ctx => new DrainableEngine(ctx), wss: ctx => new DrainableEngine(ctx) };
+    engines = { ...engines, ws: ctx => new DrainableEngine(ctx), wss: ctx => new DrainableEngine(ctx) };
   }
   return new Surreal({ websocketImpl: ServerCloseBoundedWebSocket, engines });
 }
