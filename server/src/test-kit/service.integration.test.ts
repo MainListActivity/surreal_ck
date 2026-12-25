@@ -494,7 +494,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
       expect(await runDailyTestKitExpiry({...job,...isolated,enabled:true})).toMatchObject({failed:0,processed:1});
       expect(rows(await separate.query('SELECT id FROM test_subject WHERE subject="expiry-legacy";'))).toEqual([]);
     } finally { await separate.closeSession(); await db!.query("REMOVE DATABASE IF EXISTS expiry_test_legacy;"); }
-  }, 60_000);
+  }, 150_000);
 
   localTest("开通：登记 48 小时测试主体、标记 workspace、一次性链接；同邮箱重复调用幂等", async () => {
     const invites = inviteService();

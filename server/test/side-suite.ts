@@ -39,7 +39,7 @@ export function sideSuite(options: { file: string; namespace: string; enabled: b
     },
     /** 放在文件最后调用。 */
     join() {
-      test.skipIf(!enabled || inside)(`同时运行的 ${registered} 个独立用例全部通过`, async () => {
+      test.skipIf(!enabled || inside)("同时运行的独立用例全部通过，且一个不少", async () => {
         const text = await output!;
         console.info(`---- ${namespace} ----\n${text}\n---- ${namespace} 结束 ----`);
         expect(await child!.exited).toBe(0);
