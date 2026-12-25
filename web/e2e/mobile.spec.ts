@@ -202,3 +202,35 @@ test("meeting lobby lazily loads roster administration for admins only", async (
     release();
   }
 });
+
+
+test("纯日期格式预览取消、失败、重新确认均不误提交", async ({ page, context, baseURL }) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await context.addCookies([{ name: "mp_lang", value: "zh", url: baseURL! }]);
+  await fixtures(page, baseURL!);
+  await page.goto("/e2e/mobile.html?calendar-preview");
+  const modal = page.locator(".field-modal");
+  await expect(modal).toBeVisible();
+  await modal.getByRole("combobox", { name: "日期显示格式" }).click();
+  await page.getByRole("option", { name: "纯日期: 2024-01-31 (YYYY-MM-DD)", exact: true }).click();
+  await modal.getByRole("button", { name: "保存字段" }).click();
+  await expect(modal.getByRole("region", { name: "纯日期格式转换预览" })).toBeVisible();
+  await expect(modal.getByText("全部记录 3 · 规范纯日期 1 · 待核对 1 · 空值 1")).toBeVisible();
+  await expect(modal.getByText("[待核对] 2026-12-24T16:00:00.000000001Z", { exact: true })).toBeVisible();
+  await expect(page.locator("#app")).toHaveAttribute("data-calendar-writes", "0");
+  await modal.getByRole("button", { name: "返回字段设置" }).click();
+  await expect(modal.getByRole("region", { name: "纯日期格式转换预览" })).toHaveCount(0);
+  await expect(page.locator("#app")).toHaveAttribute("data-calendar-writes", "0");
+  await modal.getByRole("button", { name: "保存字段" }).click();
+  await page.locator("#app").evaluate(el => { (el as HTMLElement).dataset.calendarFail = "true"; });
+  await modal.getByRole("button", { name: "确认，仅改显示格式" }).click();
+  await expect(modal.getByText("未能确认格式修改，请重新打开字段设置核对当前格式，再重新预览。")).toBeVisible();
+  await expect(page.locator("#app")).toHaveAttribute("data-calendar-writes", "0");
+  await modal.getByRole("button", { name: "保存字段" }).click();
+  await page.locator("#app").evaluate(el => { (el as HTMLElement).dataset.calendarFail = "false"; });
+  await modal.getByRole("button", { name: "确认，仅改显示格式" }).click();
+  await expect(modal).toHaveCount(0);
+  await expect(page.locator("#app")).toHaveAttribute("data-calendar-writes", "1");
+  expect(errors).toEqual([]);
+});
