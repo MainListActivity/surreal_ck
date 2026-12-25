@@ -20,6 +20,8 @@ import { withStartupMigrationLease } from "./startup-migration-lease";
 
 const RUN = process.env.RUN_LOCAL_SURREALDB_MIGRATION_LEASE_TESTS === "1";
 const integrationTest = test.skipIf(!RUN);
+// 各用独立命名空间且互不依赖的长用例，同时跑以缩短时间。
+const independentTest = test.concurrent.skipIf(!RUN);
 const ENDPOINT = process.env.SURREAL_MIGRATION_LEASE_HTTP
   ?? process.env.SURREAL_PROVISIONING_TIKV_HTTP
   ?? "";
@@ -420,7 +422,7 @@ DEFINE FIELD IF NOT EXISTS tag ON TABLE lease_probe TYPE string;
 
 registerPlatformContentSchemaLeaseTests(RUN, ENDPOINT);
 
-integrationTest("缺建表语句的旧工作区：发布前比对能拦下，115/116 补齐后与新建工作区完全一致", async () => {
+independentTest("缺建表语句的旧工作区：发布前比对能拦下，115/116 补齐后与新建工作区完全一致", async () => {
   const { loadTemplateScripts } = await import("@surreal-ck/shared/workspace-template");
   const { migrateAllWorkspaces } = await import("./migration-runner");
   const { materializeWorkspaceMigrationSql } = await import("./workspace-migration-execution");
@@ -514,7 +516,7 @@ integrationTest("缺建表语句的旧工作区：发布前比对能拦下，115
   await expect(db.query("UPDATE enterprise_ledger:kept SET identity_code = '';").collect()).rejects.toThrow();
 }, 900_000);
 
-integrationTest("单个工作区升级失败：只有它转为只读并断开成员连接，其他照常升级；修好后恢复；两个失败则整体停止", async () => {
+independentTest("单个工作区升级失败：只有它转为只读并断开成员连接，其他照常升级；修好后恢复；两个失败则整体停止", async () => {
   const { loadTemplateScripts } = await import("@surreal-ck/shared/workspace-template");
   const { migrateAllWorkspaces } = await import("./migration-runner");
   const { materializeWorkspaceMigrationSql } = await import("./workspace-migration-execution");
@@ -665,7 +667,7 @@ integrationTest("单个工作区升级失败：只有它转为只读并断开成
   }
 }, 900_000);
 
-integrationTest("名册收尾 105/109 与续投快照 106/110、计票依据 108/111、归档计票 112、结果更正 113、名册账面活动记录 114、改动历史 115、系统表补齐 116、升级暂停 109/117 附加迁移：旧结构写入与新结构同时正常，回退就绪不降版本", async () => {
+independentTest("名册收尾 105/109 与续投快照 106/110、计票依据 108/111、归档计票 112、结果更正 113、名册账面活动记录 114、改动历史 115、系统表补齐 116、升级暂停 109/117 附加迁移：旧结构写入与新结构同时正常，回退就绪不降版本", async () => {
   const { loadTemplateScripts } = await import("@surreal-ck/shared/workspace-template");
   const { migrateAllWorkspaces } = await import("./migration-runner");
   const namespace = `settlement_migration_${RUN_ID}`;
