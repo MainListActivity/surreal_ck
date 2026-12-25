@@ -2,6 +2,8 @@ import { workbookRead } from "./i18n/workbook-read";
 import type { FilterClause, GridColumnDef, ViewParams } from "@surreal-ck/shared/dto";
 import { omitNullishSurrealFields } from "@surreal-ck/shared/surreal-values";
 import { asBindable, toRecordFieldValue } from "./record-id";
+import { isCalendarDateFormat } from "@surreal-ck/shared/date-format";
+import { calendarDateFilter, calendarDateSortRank } from "./calendar-date-filter";
 
 /** UI 可直接消费的写入结果。业务写操作只能由 DataTableRuntime 产生。 */
 export type SaveResult = { ok: true } | { ok: false; message: string };
@@ -48,14 +50,21 @@ export function buildSelect(
     if (piece) conditions.push(piece);
   }
 
-  let sql = "SELECT * FROM type::table($tb)";
+  const sortProjection: string[] = [];
+  const orderBy = (view.sorts ?? []).filter((sort) => known.has(sort.key)).flatMap((sort, index) => {
+    const column = columnByKey.get(sort.key);
+    const order = `${sort.key} ${sort.direction === "desc" ? "DESC" : "ASC"}`;
+    if (column?.fieldType !== "date" || !isCalendarDateFormat(column.dateFormat)) return [order];
+    let alias = `_calendar_sort_${index}`;
+    while (known.has(alias)) alias += "_";
+    sortProjection.push(`${calendarDateSortRank(sort.key)} AS ${alias}`);
+    return [`${alias} ASC`, order];
+  });
+  let sql = `SELECT *${sortProjection.length ? ", " + sortProjection.join(", ") : ""} FROM type::table($tb)`;
   if (conditions.length) {
     sql += ` WHERE ${conditions.join(view.filterMode === "or" ? " OR " : " AND ")}`;
   }
 
-  const orderBy = (view.sorts ?? [])
-    .filter((sort) => known.has(sort.key))
-    .map((sort) => `${sort.key} ${sort.direction === "desc" ? "DESC" : "ASC"}`);
   if (!orderBy.length) orderBy.push("created_at ASC");
   orderBy.push("id ASC");
   sql += ` ORDER BY ${orderBy.join(", ")}`;
@@ -118,11 +127,15 @@ function filterToSql(
   bindings: Record<string, unknown>,
   column?: GridColumnDef,
 ): string | null {
+  const isReference = column?.fieldType === "reference";
+  const param = `f${index}`;
+  if (column?.fieldType === "date" && isCalendarDateFormat(column.dateFormat)) {
+    const calendar = calendarDateFilter(column.key, clause.op, clause.value, param, bindings);
+    if (calendar) return calendar;
+  }
   if (clause.op === "is_null") return `${clause.key} IS NULL`;
   if (clause.op === "is_not_null") return `${clause.key} IS NOT NULL`;
 
-  const isReference = column?.fieldType === "reference";
-  const param = `f${index}`;
   if (clause.op === "in") {
     const values = Array.isArray(clause.value) ? clause.value : [];
     if (!values.length) return null;

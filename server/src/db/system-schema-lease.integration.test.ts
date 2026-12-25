@@ -432,31 +432,36 @@ integrationTest("缺建表语句的旧工作区：发布前比对能拦下，115
   const client = { use: (scope: { namespace: string; database: string }) => db.use(scope),
     query: async (sql: string, params?: Record<string, unknown>) => db.query(sql, params).collect() };
   const install = async (database: string, version: number, change: (script: { version: number; sql: string }) => string) => {
-    await db.use({ namespace, database: "_system" });
-    await db.query(`DEFINE DATABASE ${database}; CREATE workspace SET db_name = $database, slug = $database, name = 'Fixture',
+    // 各工作区互不相关，各用一条连接同时建库。
+    const session = await createOrigin(namespace);
+    await session.query(`DEFINE DATABASE ${database}; CREATE workspace SET db_name = $database, slug = $database, name = 'Fixture',
       owner_subject = $database, status = 'active', quota_migration_state = 'cleanup_done';`, { database }).collect();
-    await db.use({ namespace, database });
+    await session.use({ namespace, database });
+    const executor = { use: (scope: { namespace: string; database: string }) => session.use(scope),
+      query: async (sql: string, params?: Record<string, unknown>) => session.query(sql, params).collect() };
     for (const script of scripts.filter((entry) => entry.version <= version)) {
       const sql = change(script);
       if (!sql) continue;
-      await db.query(await materializeWorkspaceMigrationSql(client, { ...script, sql })).collect();
-      await db.query("UPSERT schema_version:current CONTENT { version: $version, applied_at: time::now() };", { version: script.version }).collect();
+      await session.query(await materializeWorkspaceMigrationSql(executor, { ...script, sql })).collect();
+      await session.query("UPSERT schema_version:current CONTENT { version: $version, applied_at: time::now() };", { version: script.version }).collect();
     }
   };
-  await install("ws_fresh", scripts.at(-1)!.version, ({ sql }) => sql);
-  // 甲：010 整个没有生效，旧版 115 又执行到一半。
-  await install("ws_no_activity", 114, ({ version, sql }) => version === 10 ? "" : sql);
-  const history = scripts.find((script) => script.version === 115)!.sql;
-  const legacyHistory = history.slice(history.indexOf("DEFINE FIELD IF NOT EXISTS change_source"));
-  await expect(db.query(legacyHistory).collect()).rejects.toThrow("FLEXIBLE can only be used in SCHEMAFULL tables");
+  // 甲：010 整个没有生效，随后旧版 115 执行到一半。
   // 乙：064 从建进度表起都没有生效，但版本号已继续前进。
-  await install("ws_no_progress", 115, ({ version, sql }) => version === 64
-    ? sql.slice(0, sql.indexOf("DEFINE TABLE IF NOT EXISTS claim_progress_event")) : sql);
   // 丙：客户在 050 之前自建过同名的企业账面表，长度校验没有补上，另有自己的列和记录。
-  await install("ws_own_ledger", 114, ({ version, sql }) => version === 50 ? `DEFINE TABLE enterprise_ledger SCHEMAFULL;
+  await Promise.all([install("ws_fresh", scripts.at(-1)!.version, ({ sql }) => sql),
+    install("ws_no_activity", 114, ({ version, sql }) => version === 10 ? "" : sql),
+    install("ws_no_progress", 115, ({ version, sql }) => version === 64
+      ? sql.slice(0, sql.indexOf("DEFINE TABLE IF NOT EXISTS claim_progress_event")) : sql),
+    install("ws_own_ledger", 114, ({ version, sql }) => version === 50 ? `DEFINE TABLE enterprise_ledger SCHEMAFULL;
     DEFINE FIELD identity_code ON TABLE enterprise_ledger TYPE string; DEFINE FIELD contract_ref ON TABLE enterprise_ledger TYPE option<string>;
     DEFINE FIELD note ON TABLE enterprise_ledger TYPE option<string>; DEFINE FIELD own_column ON TABLE enterprise_ledger TYPE option<string>;
-    ${sql}` : sql);
+    ${sql}` : sql)]);
+  const history = scripts.find((script) => script.version === 115)!.sql;
+  const legacyHistory = history.slice(history.indexOf("DEFINE FIELD IF NOT EXISTS change_source"));
+  await db.use({ namespace, database: "ws_no_activity" });
+  await expect(db.query(legacyHistory).collect()).rejects.toThrow("FLEXIBLE can only be used in SCHEMAFULL tables");
+  await db.use({ namespace, database: "ws_own_ledger" });
   await db.query("CREATE enterprise_ledger:kept SET identity_code = 'A1', principal = 1, book_interest = 0, own_column = 'kept';").collect();
   const looseTables = async () => {
     const [info] = await db.query<[{ tables: Array<{ name: string; schemafull: boolean }> }]>("INFO FOR DB STRUCTURE;").collect();
@@ -509,7 +514,158 @@ integrationTest("缺建表语句的旧工作区：发布前比对能拦下，115
   await expect(db.query("UPDATE enterprise_ledger:kept SET identity_code = '';").collect()).rejects.toThrow();
 }, 900_000);
 
-integrationTest("名册收尾 105/109 与续投快照 106/110、计票依据 108/111、归档计票 112、结果更正 113、名册账面活动记录 114、改动历史 115、系统表补齐 116 附加迁移：旧结构写入与新结构同时正常，回退就绪不降版本", async () => {
+integrationTest("单个工作区升级失败：只有它转为只读并断开成员连接，其他照常升级；修好后恢复；两个失败则整体停止", async () => {
+  const { loadTemplateScripts } = await import("@surreal-ck/shared/workspace-template");
+  const { migrateAllWorkspaces } = await import("./migration-runner");
+  const { materializeWorkspaceMigrationSql } = await import("./workspace-migration-execution");
+  const { SignJWT } = await import("jose");
+  const namespace = `upgrade_hold_${RUN_ID}`;
+  const db = await createOrigin(namespace);
+  await ensureSystemSchema(db, { namespace });
+  const scripts = await loadTemplateScripts({ oidcJwksUrl: env.OIDC_JWKS_URL });
+  const latest = scripts.at(-1)!.version;
+  const client = { use: (scope: { namespace: string; database: string }) => db.use(scope),
+    query: async (sql: string, params?: Record<string, unknown>) => db.query(sql, params).collect() };
+  const names = ["ws_a", "ws_bad", "ws_c"];
+  const key = crypto.randomUUID();
+  // 各工作区互不相关，各用一条连接同时建库。
+  await Promise.all(names.map(async (database) => {
+    const session = await createOrigin(namespace);
+    const executor = { use: (scope: { namespace: string; database: string }) => session.use(scope),
+      query: async (sql: string, params?: Record<string, unknown>) => session.query(sql, params).collect() };
+    await session.query(`DEFINE DATABASE ${database}; CREATE type::record("workspace", $database) SET db_name = $database, slug = $database,
+      name = 'Fixture', owner_subject = $database, status = 'active', quota_migration_state = 'cleanup_done';`, { database }).collect();
+    await session.use({ namespace, database });
+    // 停在 115：失败时工作区里还没有 117 的写入开关，必须由打标记的步骤补上。
+    for (const script of scripts.filter((entry) => entry.version < 116)) {
+      await session.query(await materializeWorkspaceMigrationSql(executor, script)).collect();
+    }
+    await session.query(`UPSERT schema_version:current CONTENT { version: 115, applied_at: time::now() };
+      UPSERT workspace_write_state:current SET hosted = false;
+      CREATE user:owner SET email = 'owner@example.test', subject = 'owner', kind = 'human', is_admin = true;
+      CREATE user:member SET email = 'member@example.test', subject = 'member', kind = 'human', is_admin = false;
+      CREATE meeting_v2_gateway:origin SET proof = $key;
+      DEFINE ACCESS OVERWRITE admin ON DATABASE TYPE JWT ALGORITHM HS512 KEY '${key}';
+      DEFINE ACCESS OVERWRITE participant ON DATABASE TYPE RECORD WITH JWT ALGORITHM HS512 KEY '${key}'
+        AUTHENTICATE { RETURN (SELECT VALUE id FROM ONLY user WHERE subject = $token.sub LIMIT 1); };`, { key }).collect();
+  }));
+  // 与生产故障同类：脚本在某个工作区的数据上被数据库拒绝。
+  const failing = async () => scripts.map((script) => script.version === 116
+    ? { ...script, sql: `IF (SELECT VALUE name FROM ONLY workbook:poison) = 'Broken' { THROW 'fixture workspace fault'; };\n${script.sql}` } : script);
+  const setPoison = async (database: string, on: boolean) => {
+    await db.use({ namespace, database });
+    await db.query("UPSERT workbook:poison SET name = $name;", { name: on ? "Broken" : "Healthy" }).collect();
+  };
+  const clients: Surreal[] = [];
+  const open = async (database: string, authenticate: (session: Surreal) => Promise<unknown>) => {
+    const session = new Surreal();
+    clients.push(session);
+    await session.connect(ENDPOINT.replace(/^http/, "ws"), { reconnect: false });
+    await authenticate(session);
+    await session.use({ namespace, database });
+    return session;
+  };
+  /** 签发时间取数据库时钟，避免测试机与数据库的时钟差影响撤销判断。 */
+  const ticket = async (database: string, ac: "admin" | "participant", role: string) => {
+    const [now] = await db.query<[number]>("RETURN time::unix(time::now());").collect();
+    return new SignJWT({ ns: namespace, db: database, ac, RL: [role] }).setSubject(ac === "admin" ? "owner" : "member")
+      .setIssuedAt(now).setExpirationTime(now + 600).setProtectedHeader({ alg: "HS512" }).sign(new TextEncoder().encode(key));
+  };
+  const enter = (database: string, token: string) => open(database, (session) => session.authenticate(token));
+  /** 管理员建工作簿；普通成员改自己的资料。 */
+  const write = (session: Surreal) => session.query<[unknown[], unknown[]]>(`CREATE workbook SET name = 'After' RETURN VALUE name;
+    UPDATE user SET display_name = <string>rand::uuid() WHERE subject = "member" AND $auth.id = id RETURN VALUE display_name;`).collect()
+    .then((results) => results.some((rows) => rows.length > 0), () => false);
+  const alive = async (session: Surreal) => session.query("RETURN 1;").collect().then(() => true, () => false);
+  const closed = async (session: Surreal) => {
+    for (let i = 0; i < 100; i += 1) { if (!await alive(session)) return true; await Bun.sleep(50); }
+    return false;
+  };
+  /** 撤销按整秒比较签发时间，等过这一秒再签新票。 */
+  const nextTicket = () => Bun.sleep(2_100);
+  const billing = async () => {
+    await db.use({ namespace, database: "_system" });
+    const control = await db.query(`SELECT * OMIT last_migration_at, last_migration_error, last_migration_version, updated_at, upgrade_hold FROM workspace:ws_bad;
+      RETURN fn::hosted_workspace_write_state(workspace:ws_bad);`).collect();
+    await db.use({ namespace, database: "ws_bad" });
+    return JSON.stringify([control, await db.query("SELECT * FROM workspace_write_state:current;").collect()]);
+  };
+  const hold = async (database: string) => {
+    await db.use({ namespace, database: "_system" });
+    const [[held]] = await db.query<[[unknown]]>("SELECT VALUE upgrade_hold FROM type::record('workspace', $database);", { database }).collect();
+    await db.use({ namespace, database });
+    const [marker, [version]] = await db.query<[boolean, [number]]>("RETURN record::exists(workspace_write_state:upgrade); SELECT VALUE version FROM schema_version:current;").collect();
+    return { held, marker, version };
+  };
+  try {
+    await setPoison("ws_bad", true);
+    const badOwner = await ticket("ws_bad", "admin", "Owner"), badMember = await ticket("ws_bad", "participant", "Editor");
+    const owner = await enter("ws_bad", badOwner), member = await enter("ws_bad", badMember);
+    const other = await enter("ws_a", await ticket("ws_a", "admin", "Owner"));
+    const gateway = await open("ws_bad", (session) => session.signin({ namespace, database: "ws_bad", access: "meeting_v2_gateway", variables: { proof: key } }));
+    expect(await Promise.all([owner, member, other].map(write))).toEqual([true, true, true]);
+    const before = await billing();
+
+    const first = await migrateAllWorkspaces(client, { namespace, loadScripts: failing, holdFailures: true });
+    expect(first.held).toEqual(["ws_bad"]);
+    expect(first.migrated.map(({ dbName, toVersion }) => [dbName, toVersion]).sort()).toEqual([["ws_a", latest], ["ws_c", latest]]);
+    expect(await hold("ws_bad")).toMatchObject({ held: { version: 115, target: latest }, marker: true, version: 115 });
+    expect(await hold("ws_a")).toEqual({ held: undefined, marker: false, version: latest });
+    expect(await billing()).toBe(before);
+    // 成员连接断开、旧票据作废；另一个工作区和会议网关的连接保持，会议照常写入。
+    expect(await Promise.all([owner, member].map(closed))).toEqual([true, true]);
+    expect(await Promise.all([other, gateway].map(alive))).toEqual([true, true]);
+    expect(await write(other)).toBeTrue();
+    expect(await gateway.query("CREATE meeting_v2_room:during SET revision = 0, state = {}, expires_at = time::now() + 1h RETURN VALUE revision;").collect()).toEqual([[0]]);
+    await expect(enter("ws_bad", badOwner)).rejects.toThrow();
+    await expect(enter("ws_bad", badMember)).rejects.toThrow();
+    await nextTicket();
+    const viewer = await enter("ws_bad", await ticket("ws_bad", "admin", "Viewer"));
+    const reader = await enter("ws_bad", await ticket("ws_bad", "participant", "Editor"));
+    for (const session of [viewer, reader]) {
+      expect((await session.query<[unknown[]]>("SELECT VALUE id FROM workbook;").collect())[0].length).toBeGreaterThan(0);
+      expect(await write(session)).toBeFalse();
+      await expect(session.query("DEFINE TABLE fixture_ddl;").collect()).rejects.toThrow();
+    }
+
+    // 未修好时再次启动：仍只隔离这一个，不影响就绪检查。
+    expect((await migrateAllWorkspaces(client, { namespace, loadScripts: failing, holdFailures: true })).held).toEqual(["ws_bad"]);
+    expect((await migrateAllWorkspaces(client, { namespace, loadScripts: async () => scripts, readinessOnly: true })).migrated).toEqual([]);
+
+    await setPoison("ws_bad", false);
+    await nextTicket();
+    const waiting = await enter("ws_bad", await ticket("ws_bad", "admin", "Viewer"));
+    const fixed = await migrateAllWorkspaces(client, { namespace, loadScripts: failing, holdFailures: true });
+    expect(fixed).toMatchObject({ held: [], migrated: [{ dbName: "ws_bad", fromVersion: 115, toVersion: latest }] });
+    expect(await hold("ws_bad")).toEqual({ held: undefined, marker: false, version: latest });
+    expect(await billing()).toBe(before);
+    expect(await closed(waiting)).toBeTrue();
+    expect(await alive(gateway)).toBeTrue();
+    await nextTicket();
+    const [resumedOwner, resumedMember] = await Promise.all([enter("ws_bad", await ticket("ws_bad", "admin", "Owner")),
+      enter("ws_bad", await ticket("ws_bad", "participant", "Editor"))]);
+    expect(await Promise.all([resumedOwner, resumedMember].map(write))).toEqual([true, true]);
+
+    // 同一次启动两个工作区失败：停止发布，本次刚转为只读的那个也恢复原状。
+    for (const database of ["ws_a", "ws_c"]) await setPoison(database, true);
+    for (const database of names) {
+      await db.use({ namespace, database });
+      await db.query("UPSERT schema_version:current SET version = 115;").collect();
+    }
+    await expect(migrateAllWorkspaces(client, { namespace, loadScripts: failing, holdFailures: true })).rejects.toThrow("ws_c");
+    for (const database of ["ws_a", "ws_c"]) expect(await hold(database)).toEqual({ held: undefined, marker: false, version: 115 });
+    await nextTicket();
+    expect(await write(await enter("ws_a", await ticket("ws_a", "admin", "Owner")))).toBeTrue();
+    // 关闭隔离时，一个失败就停止发布。
+    await setPoison("ws_c", false);
+    await expect(migrateAllWorkspaces(client, { namespace, loadScripts: failing, holdFailures: false })).rejects.toThrow("ws_a");
+    expect(await hold("ws_a")).toMatchObject({ held: undefined, marker: false });
+  } finally {
+    await Promise.allSettled(clients.map((session) => session.close()));
+  }
+}, 900_000);
+
+integrationTest("名册收尾 105/109 与续投快照 106/110、计票依据 108/111、归档计票 112、结果更正 113、名册账面活动记录 114、改动历史 115、系统表补齐 116、升级暂停 109/117 附加迁移：旧结构写入与新结构同时正常，回退就绪不降版本", async () => {
   const { loadTemplateScripts } = await import("@surreal-ck/shared/workspace-template");
   const { migrateAllWorkspaces } = await import("./migration-runner");
   const namespace = `settlement_migration_${RUN_ID}`;
@@ -543,8 +699,8 @@ integrationTest("名册收尾 105/109 与续投快照 106/110、计票依据 108
     }
     await next.use({ namespace, database: "_system" });
     const systemAt = performance.now();
-    expect((await ensureSystemSchema(next, { namespace })).appliedVersions).toEqual([105, 106, 107, 108]);
-    console.info("[settlement-migration] system105-108 ms", Math.round(performance.now()-systemAt));
+    expect((await ensureSystemSchema(next, { namespace })).appliedVersions).toEqual([105, 106, 107, 108, 109]);
+    console.info("[settlement-migration] system105-109 ms", Math.round(performance.now()-systemAt));
     let current = "_system";
     const ddlMs: Record<string, number> = {};
     const client = { use: async (scope: { namespace: string; database: string }) => { current = scope.database; return next.use(scope); },
@@ -561,16 +717,16 @@ integrationTest("名册收尾 105/109 与续投快照 106/110、计票依据 108
         return result;
       } };
     const migrated = await migrateAllWorkspaces(client, { namespace, loadScripts: async () => scripts });
-    expect(migrated.migrated.map(x => ({ from: x.fromVersion, to: x.toVersion }))).toEqual([{ from: 108, to: 116 }, { from: 108, to: 116 }]);
+    expect(migrated.migrated.map(x => ({ from: x.fromVersion, to: x.toVersion }))).toEqual([{ from: 108, to: 117 }, { from: 108, to: 117 }]);
     expect(Object.keys(ddlMs).sort()).toEqual(legacyWorkspaces.slice().sort());
     console.info("[settlement-migration] concurrent 109 DDL + legacy write ms", ddlMs);
     await old.use({ namespace, database: "_system" });
     expect((await ensureSystemSchema(old, { namespace, migrationsDir: oldDir, readinessOnly: true })).appliedVersions).toEqual([]);
-    expect(await readStoredVersion(old)).toBe(108);
+    expect(await readStoredVersion(old)).toBe(109);
     expect((await migrateAllWorkspaces(old, { namespace, readinessOnly: true, loadScripts: async () => oldScripts })).migrated).toEqual([]);
     for (const database of legacyWorkspaces) {
       await old.use({ namespace, database });
-      expect(await old.query("SELECT VALUE version FROM schema_version:current;").collect()).toEqual([[116]]);
+      expect(await old.query("SELECT VALUE version FROM schema_version:current;").collect()).toEqual([[117]]);
       expect(await old.query("UPDATE roster_meeting:legacy_during SET status='closed' RETURN VALUE status;").collect()).toEqual([["closed"]]);
     }
     // Separate real TiKV sessions compete for the same protected receipt.
@@ -614,6 +770,7 @@ integrationTest("名册收尾 105/109 与续投快照 106/110、计票依据 108
     const captured = await readSnapshot();
     expect(captured).toMatchObject({ revision: 1, matches: true });
     for (const [scope, path] of [["_system", "106-roster-ballot-snapshot.surql"], ["_system", "107-roster-ballot-alert.surql"], ["_system", "108-roster-ballot-basis.surql"],
+      ["_system", "109-workspace-upgrade-hold.surql"], [database, "../workspace-template/117-workspace-upgrade-hold.surql"],
       [database, "../workspace-template/111-roster-ballot-basis.surql"], [database, "../workspace-template/112-roster-archive-tally.surql"],
       [database, "../workspace-template/113-roster-result-correction.surql"], [database, "../workspace-template/114-claims-record-activity.surql"], [database, "../workspace-template/115-claims-change-history.surql"],
       [database, "../workspace-template/116-system-table-reconcile.surql"],

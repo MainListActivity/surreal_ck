@@ -168,8 +168,11 @@ type WorkspaceIndexRow = {
     desired_quota_projection?: unknown;
     applied_quota_projection?: unknown;
     quota_migration_state?: unknown;
+    upgrade_hold?: unknown;
   };
 };
+
+const upgradeHeld = (row: WorkspaceIndexRow) => row.workspace?.upgrade_hold != null;
 
 function rowsFromQueryResult(result: unknown): WorkspaceIndexRow[] {
   const rows = Array.isArray(result) ? result[0] : undefined;
@@ -206,6 +209,7 @@ function rowToWorkspaceListItem(row: WorkspaceIndexRow): WorkspaceListItem | nul
     // 受邀未激活的常态：登记行按 email 落名单但 subject 未绑。
     // 名单只显示「待加入」，不写任何数据；用户选中后才走 switchWorkspace 绑定。
     ...(row.subject === null || row.subject === undefined || row.subject === "" ? { pending: true as const } : {}),
+    ...(upgradeHeld(row) ? { upgradeHold: true as const } : {}),
   };
 }
 
@@ -299,11 +303,12 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
     if (strictAdmin) return false;
     if (!gate.ok && gate.reason !== "projection_out_of_sync" && gate.reason !== "entitlement_out_of_sync") return false;
     const database = row.workspace.db_name;
-    return !db && !options.getDbSession && typeof database === "string" && await isWorkspaceReadOnly(database, client);
+    return !db && !options.getDbSession && typeof database === "string" && await isWorkspaceReadOnly(database, client, "meeting");
   }
   async function ticketScope(client: Queryable, row: WorkspaceIndexRow, strictAdmin = false): Promise<SurrealTokenScope | null> {
     const scope = rowToScope(row);
     if (!scope || row.workspace?.status !== "active") return null;
+    if (scope.ac === "admin" && upgradeHeld(row)) return { ...scope, workspaceReadOnly: true, viewerPolicy: true };
     if (!viewerPolicyEnabled(row.workspace.slug) || scope.ac !== "admin") {
       return await isScopeEligible(client, row, strictAdmin && scope.ac === "admin", strictAdmin && scope.ac === "admin") ? scope : null;
     }
@@ -313,7 +318,7 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
       const result = await connection.query(`
       BEGIN TRANSACTION;
       LET $now = time::now();
-      LET $ws = SELECT status, db_name, desired_entitlement, applied_entitlement,
+      LET $ws = SELECT status, db_name, upgrade_hold, desired_entitlement, applied_entitlement,
         desired_quota_projection, applied_quota_projection FROM ONLY $workspace;
       LET $runtime = SELECT ledger_state, usage_trusted, last_native_audit_at, service_mode
         FROM workspace_quota_runtime WHERE workspace = $workspace LIMIT 2;
@@ -392,7 +397,7 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
       return { kind: "forbidden" };
     }
     if (onlyBoundRole && (row.db_name !== input.dbName || row.workspace.db_name !== input.dbName || (row.role !== "admin" && row.role !== "participant"))) return { kind: "forbidden" };
-    const scope = onlyBoundRole || (admin && allowReadOnly && viewerPolicyEnabled(row.workspace.slug))
+    const scope = onlyBoundRole || (admin && allowReadOnly && (viewerPolicyEnabled(row.workspace.slug) || upgradeHeld(row)))
       ? await ticketScope(client, row, renewal)
       : (await isScopeEligible(client, row, admin)) ? rowToScope(row) : null;
     if (!scope) {
@@ -638,7 +643,7 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
 
       // Resolve the final role from the same trusted policy, including any
       // membership correction made while binding a pending invitation.
-      if (viewerPolicyEnabled(row.workspace.slug)) {
+      if (viewerPolicyEnabled(row.workspace.slug) || upgradeHeld(row)) {
         const current = await ticketScope(client, { ...row, role: scope.ac });
         if (!current) return { kind: "forbidden" };
         return { kind: "switched", scope: current };
