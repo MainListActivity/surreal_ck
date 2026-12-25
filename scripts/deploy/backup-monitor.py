@@ -215,8 +215,11 @@ def main(argv=None, now=None):
         ("surrealdb", args.db_receipts, args.db_remote),
         ("meeting", args.meeting_receipts, args.meeting_remote),
     ]
-    if "IDP_D1_MONITOR_REMOTE" in os.environ or "IDP_D1_SOURCE_SHA256" in os.environ:
+    # Neither field set means this backup is not enabled; one alone is a broken configuration.
+    if os.getenv("IDP_D1_MONITOR_REMOTE") or os.getenv("IDP_D1_SOURCE_SHA256"):
         targets.append(("idp-d1", IDP_DIR, os.getenv("IDP_D1_MONITOR_REMOTE", "")))
+    else:
+        print(f"backup-monitor kind=idp-d1 check={args.mode} status=not_enabled")
     for kind, directory, remote in targets:
         label = f"backup-monitor kind={kind} check={args.mode}"
         try:
