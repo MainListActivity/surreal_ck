@@ -524,6 +524,143 @@ localTest("限额分批与逐版本安装等价：超时后仅折半未提交批
   expect(await install("committed")).toEqual(sequential);
 }, 30_000);
 
+async function interruptibleTrial(slug: string) {
+  await seedQuotaPlans({ getDbSession: async () => db, namespace: "main" });
+  const [revisions] = await db.query<[unknown[]]>("SELECT VALUE active_revision FROM quota_plan WHERE plan_key = 'trial';");
+  const trialOffer = { ...offer, resourceRevision: String(revisions[0]) };
+  const trials = new class extends SurrealTrialStore {
+    override async offer() { return trialOffer; }
+  }(async () => db);
+  await db.query(`CREATE $account CONTENT { account_key: $slug, name: "Interrupted", kind: "personal", status: "active" };
+    CREATE billing_account_member CONTENT { billing_account: $account, subject: "owner", role: "owner", status: "active" };
+    CREATE pro_trial_eligibility CONTENT { billing_account: $account, enabled: true, reason: "synthetic", approved_by: "test" };`,
+  { account: new StringRecordId(`billing_account:${slug.replaceAll("-", "_")}`), slug });
+  const jobs = new SurrealTrialJobStore(async () => db);
+  const input = { subject: "owner", email: "fixture@example.invalid", accountKey: slug, name: "Interrupted", slug, key: "original",
+    offerRevision: trialOffer.revision };
+  const id = await jobs.enqueue(input);
+  // 客户从提交到完成会看到的状态，按出现顺序去重。
+  const shown: string[] = [];
+  const observe = async () => {
+    const state = (await jobs.status("owner", id))!.state;
+    if (shown.at(-1) !== state) shown.push(state);
+    return state;
+  };
+  const waitFor = async (state: string, limit = 20_000) => {
+    const deadline = Date.now() + limit;
+    while (await observe() !== state) {
+      if (Date.now() > deadline) throw new Error(`开通任务未到达 ${state}，已出现：${shown.join(" → ")}`);
+      await Bun.sleep(100);
+    }
+  };
+  // 归属和任务租约都由数据库时钟判定，这里让它们到期，不必真等 50 秒。
+  const expire = () => db.query(`UPDATE workspace SET provisioning_lease_until = time::now() - 1s WHERE slug = $slug AND provisioning_lease_until != NONE;
+    UPDATE pro_trial_claim SET lease_until = time::now() - 1s WHERE slug = $slug AND lease_until != NONE;
+    UPDATE pro_trial_job SET available_at = time::now() - 1s WHERE slug = $slug AND state INSIDE ["queued", "running"];`, { slug });
+  const records = async () => {
+    const [workspaces, members, claims, compensations, info] = await db.query<[Array<{ db_name: string; status: string }>, unknown[], unknown[], unknown[], { databases: Record<string, unknown> }]>(`
+      SELECT db_name, status, provisioning_stage FROM workspace WHERE slug = $slug;
+      SELECT id FROM user_workspace_index WHERE workspace.slug = $slug;
+      SELECT state, started_at, ends_at FROM pro_trial_claim WHERE slug = $slug;
+      SELECT id FROM workspace_provisioning_compensation WHERE operation = (SELECT VALUE <string>id FROM pro_trial_claim WHERE slug = $slug)[0];
+      INFO FOR NS;`, { slug });
+    return { workspaces, members, claims, compensations, databases: Object.keys(info.databases) };
+  };
+  const connections: Surreal[] = [];
+  const connect = async (database: string) => {
+    if (database === "_system") return db;
+    const session = new Surreal();
+    connections.push(session);
+    await session.connect(rpcUrl, { authentication: { username: "root", password: "local-test" }, namespace: "main", database });
+    return session;
+  };
+  const worker = (options: Parameters<typeof createWorkspaceCreator>[0]) => new ProTrialJobs(jobs, trials, createWorkspaceCreator({
+    namespace: "main", getDbSession: connect, loadTemplatePackScripts: async () => [], deliverTrial: async () => {}, ...options,
+  })).startWorker();
+  return { slug, trialOffer, shown, waitFor, expire, records, connect, worker,
+    close: () => Promise.allSettled(connections.map((connection) => connection.close())) };
+}
+
+localTest("执行中归属失效：迟到的写入被拒绝，任务自动接着完成，不把失败交给客户", async () => {
+  const f = await interruptibleTrial("trial-lost-lease");
+  let runs = 0;
+  const worker = f.worker({ generateId: () => "lost_lease", loadTemplateScripts: async () => {
+    // 首次执行读取模板时停顿过久，恢复时归属已经到期。
+    if (++runs === 1) await db.query("UPDATE workspace SET provisioning_lease_until = time::now() - 1s WHERE slug = $slug;", { slug: f.slug });
+    return [{ version: 1, name: "only", sql: "DEFINE TABLE lost_lease_probe SCHEMALESS; CREATE lost_lease_probe:once;" }];
+  } });
+  try {
+    const deadline = Date.now() + 40_000;
+    while (runs < 1 && Date.now() < deadline) await Bun.sleep(50);
+    await Bun.sleep(1_000);
+    const [info] = await (await f.connect("ws_lost_lease")).query<[{ tables: Record<string, unknown> }]>("INFO FOR DB;");
+    expect(info.tables).not.toHaveProperty("lost_lease_probe");
+    await f.expire();
+    await f.waitFor("succeeded", 40_000);
+  } finally { worker.stop(); }
+  expect(runs).toBe(2);
+  expect(f.shown).not.toContain("failed");
+  const done = await f.records();
+  expect(done.workspaces).toEqual([{ db_name: "ws_lost_lease", status: "active", provisioning_stage: "completed" }]);
+  expect(done.members).toHaveLength(1);
+  expect(done.compensations).toEqual([]);
+  await f.close();
+}, 90_000);
+
+localTest("后端在开通中途被强制结束：新进程等租约到期后接着原库完成，不留半成品，客户不需要重试", async () => {
+  const f = await interruptibleTrial("trial-killed-origin");
+  const name = "killed_origin", database = `ws_${name}`;
+  const crashed = Bun.spawn(["bun", "--no-env-file", "--preload", new URL("../../test/setup-env.ts", import.meta.url).pathname,
+    new URL("../../test/provisioning-worker-fixture.ts", import.meta.url).pathname, JSON.stringify({ url: rpcUrl, name, offer: f.trialOffer })],
+  { stdout: "ignore", stderr: "ignore" });
+  const workspace = await (async () => {
+    // 第一批模板已提交、第二批仍在执行时结束进程。
+    const deadline = Date.now() + 20_000;
+    for (;;) {
+      const { databases } = await f.records();
+      if (databases.includes(database)) {
+        const session = await f.connect(database);
+        for (; Date.now() < deadline; await Bun.sleep(50)) {
+          const version = await session.query("SELECT VALUE version FROM ONLY schema_version:current;").catch(() => []);
+          if ((version as unknown[])[0] === 1) return session;
+        }
+      }
+      if (Date.now() > deadline) throw new Error("子进程没有进入模板阶段");
+      await Bun.sleep(50);
+    }
+  })();
+  await Bun.sleep(300);
+  crashed.kill("SIGKILL");
+  await crashed.exited;
+  const interrupted = await f.records();
+  expect(interrupted.workspaces).toMatchObject([{ db_name: database, status: "provisioning" }]);
+
+  const resumed = f.worker({ generateId: () => "must_not_be_used", loadTemplateScripts: async () => [
+    { version: 1, name: "first", sql: "DEFINE TABLE interrupted_first SCHEMALESS; CREATE interrupted_first:once;" },
+    { version: 2, name: "second", sql: "DEFINE TABLE interrupted_second SCHEMALESS; CREATE interrupted_second:once;" },
+  ] });
+  try {
+    // 租约未到期时新进程不抢占，客户继续看到进行中。
+    await f.waitFor("running");
+    await Bun.sleep(2_500);
+    expect((await f.records()).workspaces).toMatchObject([{ status: "provisioning" }]);
+    // 清理任务也不能动仍在排队重试的开通。
+    await f.expire();
+    expect((await runProvisioningConvergence({ systemDb: db, now: new Date(Date.now() + 31 * 60_000) })).results)
+      .not.toContainEqual(expect.objectContaining({ slug: f.slug }));
+    await f.waitFor("succeeded");
+  } finally { resumed.stop(); }
+  const done = await f.records();
+  expect(done.workspaces).toEqual([{ db_name: database, status: "active", provisioning_stage: "completed" }]);
+  expect(done.members).toHaveLength(1);
+  expect(done.claims).toEqual(interrupted.claims.map((claim) => ({ ...claim as object, state: "active" })));
+  expect(done.compensations).toEqual([]);
+  expect(done.databases).not.toContain("ws_must_not_be_used");
+  expect(await workspace.query("SELECT VALUE record::id(id) FROM interrupted_first; SELECT VALUE record::id(id) FROM interrupted_second;")).toEqual([["once"], ["once"]]);
+  expect(f.shown).not.toContain("failed");
+  await f.close();
+}, 60_000);
+
 afterAll(async () => { await db.close(); child?.kill(); if (child) await child.exited; });
 localTest("authoritative billing role: workspace admin/member cannot claim", async () => {
   await expect(store.claim({ subject: "workspace-admin", accountKey: "a", name: "A", slug: "trial-a", offerRevision: offer.revision, key: "forbidden" })).rejects.toMatchObject({ status: 403 });

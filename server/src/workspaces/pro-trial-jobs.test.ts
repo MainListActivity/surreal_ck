@@ -3,6 +3,8 @@ import type { TrialJobProgress, TrialJobResult, TrialJobStatus } from "@surreal-
 import type { CreateWorkspaceResult } from "./create-workspace";
 import type { TrialClaim, TrialStart, TrialStore } from "./pro-trial";
 import type { TrialJobStore } from "./pro-trial-job-store";
+import { AtomicConflictTimeout } from "../db/atomic-conflict-retry";
+import { WorkspaceProvisioningConflict, WorkspaceProvisioningOwnershipLost } from "./provisioning-conflict";
 import { ProTrialJobs } from "./pro-trial-jobs";
 
 const input: TrialStart = {
@@ -22,7 +24,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function harness(lease: string | null = "claim-lease") {
+function harness(lease: string | null = "claim-lease", interruption?: Error, now?: () => number) {
   const job = { id: "id", lease: "job-lease", input };
   const delivery = deferred<CreateWorkspaceResult>();
   const firstProgress = deferred<void>();
@@ -51,10 +53,11 @@ function harness(lease: string | null = "claim-lease") {
   const service = new ProTrialJobs(store, trials, {
     createWorkspace: async request => {
       starts++;
+      if (interruption) throw interruption;
       await request.onProgress?.({ stage: "templates", completed: 1, total: 3 });
       return delivery.promise;
     },
-  });
+  }, now);
   return { service, firstProgress, delivery, finished, deferredJob, starts: () => starts };
 }
 
@@ -99,4 +102,34 @@ test("交付错误作为任务终态返回，保留错误码与可重试性", as
   } finally {
     worker.stop();
   }
+});
+
+test("结果未知的超时由任务自己续跑；超过 10 分钟才报失败", async () => {
+  let clock = 0;
+  const h = harness("claim-lease", new AtomicConflictTimeout(), () => clock);
+  await h.service.submit(input);
+  const worker = h.service.startWorker();
+  try {
+    await h.deferredJob.promise;
+    expect(await h.service.status(input.subject, "id")).not.toMatchObject({ state: "failed" });
+    clock = 10 * 60_000;
+    await h.service.submit(input);
+    expect(await h.finished.promise).toMatchObject({ state: "failed", error: { status: 503, code: "trial-delivery-timeout", retryable: true } });
+    expect(h.starts()).toBe(2);
+  } finally {
+    worker.stop();
+  }
+}, 10_000);
+
+test("归属失效时续跑，冲突重试耗尽仍作为可重试失败返回", async () => {
+  const lost = harness("claim-lease", new WorkspaceProvisioningOwnershipLost(new Error("fixture")));
+  await lost.service.submit(input);
+  const lostWorker = lost.service.startWorker();
+  await lost.deferredJob.promise;
+  lostWorker.stop();
+  const conflict = harness("claim-lease", new WorkspaceProvisioningConflict(new Error("fixture")));
+  await conflict.service.submit(input);
+  const conflictWorker = conflict.service.startWorker();
+  expect(await conflict.finished.promise).toMatchObject({ state: "failed", error: { code: "workspace-provisioning-conflict", retryable: true } });
+  conflictWorker.stop();
 });
