@@ -15,6 +15,8 @@ import { fileURLToPath } from "node:url";
 import { NotFoundError, RecordId, Surreal } from "surrealdb";
 import { env } from "../env";
 import { registerPlatformContentSchemaLeaseTests } from "../content/schema-lease.integration-cases";
+import { isAtomicConflict } from "./atomic-conflict-retry";
+import { runMigrationSqlWithConflictRetry } from "./migration-sql-retry";
 import { ensureSystemSchema } from "./system-schema";
 import { withStartupMigrationLease } from "./startup-migration-lease";
 
@@ -442,8 +444,9 @@ integrationTest("缺建表语句的旧工作区：发布前比对能拦下，115
     for (const script of scripts.filter((entry) => entry.version <= version)) {
       const sql = change(script);
       if (!sql) continue;
-      await session.query(await materializeWorkspaceMigrationSql(executor, { ...script, sql })).collect();
-      await session.query("UPSERT schema_version:current CONTENT { version: $version, applied_at: time::now() };", { version: script.version }).collect();
+      await runMigrationSqlWithConflictRetry(executor, await materializeWorkspaceMigrationSql(executor, { ...script, sql }), script.version);
+      await session.query("UPSERT schema_version:current CONTENT { version: $version, applied_at: time::now() };", { version: script.version })
+        .retry({ attempts: 8, retryDelay: 20, retryable: isAtomicConflict }).collect();
     }
   };
   // 甲：010 整个没有生效，随后旧版 115 执行到一半。
@@ -538,7 +541,7 @@ integrationTest("单个工作区升级失败：只有它转为只读并断开成
     await session.use({ namespace, database });
     // 停在 115：失败时工作区里还没有 117 的写入开关，必须由打标记的步骤补上。
     for (const script of scripts.filter((entry) => entry.version < 116)) {
-      await session.query(await materializeWorkspaceMigrationSql(executor, script)).collect();
+      await runMigrationSqlWithConflictRetry(executor, await materializeWorkspaceMigrationSql(executor, script), script.version);
     }
     await session.query(`UPSERT schema_version:current CONTENT { version: 115, applied_at: time::now() };
       UPSERT workspace_write_state:current SET hosted = false;
