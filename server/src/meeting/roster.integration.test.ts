@@ -37,7 +37,7 @@ import type { MeetingRoomState } from "../routes/meeting-v2-state";
 import { SurrealMeetingStore } from "../routes/meeting-v2-store";
 import { createWorkspaceScopeModule } from "../workspaces/workspace-scope";
 import { websocket } from "../websocket";
-import { MeetingEvidenceArchive } from "./evidence-archive";
+import { MeetingEvidenceArchive, workspaceHeld } from "./evidence-archive";
 import { recordingBrowser } from "./evidence-browser-fixture";
 import { privateEvidenceDirectory } from "./evidence-filesystem";
 import { MeetingEvidenceLedger, verifyEvidenceArtifact } from "./evidence-ledger";
@@ -2807,7 +2807,7 @@ async function ballotFixture({ root, rootSession, gateway }: ForkFixture) {
   const { RosterSettlementStore } = await import("./roster-settlement");
   const { HttpError } = await import("../http-error");
   const system = await rootSession("_system");
-  for (const file of ["065-hosted-commercial-product-plans.surql", "105-roster-meeting-settlement.surql", "106-roster-ballot-snapshot.surql",
+  for (const file of ["054-hosted-workspace-retention.surql", "065-hosted-commercial-product-plans.surql", "105-roster-meeting-settlement.surql", "106-roster-ballot-snapshot.surql",
     "107-roster-ballot-alert.surql", "108-roster-ballot-basis.surql"]) {
     await system.query(await readFile(new URL(`../../../shared/sql/system/${file}`, import.meta.url), "utf8")).collect();
   }
@@ -2831,10 +2831,11 @@ async function ballotFixture({ root, rootSession, gateway }: ForkFixture) {
   const vault = new EvidenceVault({
     async read(key) { return objects.get(key) ?? null; },
     async create(key, bytes) { if (objects.has(key)) return false; objects.set(key, bytes); return true; },
+    async remove(key) { objects.delete(key); },
     async list(prefix) { return [...objects.keys()].filter(key => key.startsWith(prefix + "/")).map(key => key.slice(prefix.length + 1)); },
   }, deriveEvidenceWorkspaceKey(crypto.getRandomValues(new Uint8Array(32))));
   const query = gateway.session.bind(gateway);
-  const evidence = new MeetingEvidenceArchive(vault, "fixture", 60, query);
+  const evidence = new MeetingEvidenceArchive(vault, "fixture", 60, query, Date.now, undefined, (workspace) => workspaceHeld(workspace, system), async () => {});
   const media = new PrivateMeetingSfu({ privateUrl: "http://127.0.0.1:9", signalUrl: "https://meeting.test", key: "fixture", secret: crypto.randomUUID(), maxSeats: 60 }, {
     createRoom: async ({ name }) => new Room({ name }), listRooms: async () => [], deleteRoom: async () => {},
     removeParticipant: async () => {}, updateParticipant: async () => new ParticipantInfo(),
@@ -3584,7 +3585,7 @@ async function correct(service: RosterMeetingService, actor: SfuActor, meeting: 
 }
 
 test.skipIf(!binary)("真实 fork：更正先预览、确认后才生效；回执只显示已更正和时间；旧版本保留，原存证包不变", () => withFork(fork => withBallotFixture(fork, async ({
-  root, service, jobs, actor, evidence, query, meeting, invite, publish, ballots,
+  root, system, service, jobs, actor, evidence, query, meeting, invite, publish, ballots,
 }) => {
   const id = await meeting();
   const a = await (await invite(id, "first")).enter(), b = await (await invite(id, "second")).enter();
@@ -3663,6 +3664,18 @@ test.skipIf(!binary)("真实 fork：更正先预览、确认后才生效；回�
     originalPackage: { root: sealed.root, sealedAt: sealed.sealedAt, tallyVersion: 1 },
     correction: { basedOnVersion: 1, baseDigest: (originalTally[0] as Array<{ digest: string }>)[0]!.digest, reason: "内部原因：复核笔录" } });
   await expect(service.correctionEvidence(database, id, 4)).rejects.toEqual(refuses("meeting-correction-record-missing"));
+
+  // 工作区保全期间存证包和更正记录都不能删；解除后一并删除，数据库内的版本仍可查。
+  const hold = (enabled: boolean) => system.query("UPDATE workspace SET hosted_retention_hold = $enabled WHERE db_name = $database;", { enabled, database }).collect();
+  const confirm = async () => (await evidence.deletionConfirmation(database, id, "fixture-admin")).confirmation;
+  const confirmation = await confirm();
+  await hold(true);
+  await expect(evidence.deleteSealed(database, id, "fixture-admin", confirmation)).rejects.toEqual(refuses("meeting-evidence-held"));
+  expect(await service.corrections(database, id)).toEqual(versions);
+  await hold(false);
+  await evidence.deleteSealed(database, id, "fixture-admin", await confirm());
+  await expect(service.correctionEvidence(database, id, 2)).rejects.toEqual(refuses("meeting-evidence-deleted"));
+  expect(await service.corrections(database, id)).toEqual(versions.map((version) => ({ ...version, evidence: { recorded: false, deletion: "complete" } })));
 })), 60_000);
 
 test.skipIf(!binary)("真实 fork：并发或基于旧版本的更正被拒绝；到期、退款停用不能更正，续费后可以", () => withFork(fork => withBallotFixture(fork, async ({
