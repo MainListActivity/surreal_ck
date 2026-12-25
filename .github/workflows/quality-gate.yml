@@ -229,6 +229,7 @@ jobs:
           python3 scripts/deploy/render-surrealdb-dropin.test.py
           python3 scripts/deploy/surrealdb-bg-configure.test.py
           python3 scripts/deploy/surrealdb-upgrade.test.py
+          python3 -B scripts/ops/sck-old-db-idle-check.test.py
           python3 scripts/deploy/test_release_admission.py
           node --test scripts/ci/startup-rum.test.mjs scripts/ci/manual-report-input.test.mjs scripts/ci/public-rum-reports.test.mjs scripts/ci/ensure-rum-d1.test.mjs scripts/ci/worker-usage-report.test.mjs scripts/ci/edge-route-report.test.mjs scripts/ci/check-migration-compat.test.mjs
           python3 scripts/deploy/surrealdb-tikv-transfer.test.py
