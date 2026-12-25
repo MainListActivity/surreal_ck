@@ -420,7 +420,83 @@ DEFINE FIELD IF NOT EXISTS tag ON TABLE lease_probe TYPE string;
 
 registerPlatformContentSchemaLeaseTests(RUN, ENDPOINT);
 
-integrationTest("名册收尾 105/109 与续投快照 106/110、计票依据 108/111、归档计票 112、结果更正 113、名册账面活动记录 114、改动历史 115 附加迁移：旧结构写入与新结构同时正常，回退就绪不降版本", async () => {
+integrationTest("缺建表语句的旧工作区：发布前比对能拦下，115/116 补齐后与新建工作区完全一致", async () => {
+  const { loadTemplateScripts } = await import("@surreal-ck/shared/workspace-template");
+  const { migrateAllWorkspaces } = await import("./migration-runner");
+  const { materializeWorkspaceMigrationSql } = await import("./workspace-migration-execution");
+  const { buildTemplateCatalog, scanTemplateDrift } = await import("./schema-drift");
+  const namespace = `legacy_gap_${RUN_ID}`;
+  const db = await createOrigin(namespace);
+  await ensureSystemSchema(db, { namespace });
+  const scripts = await loadTemplateScripts({ oidcJwksUrl: env.OIDC_JWKS_URL });
+  const client = { use: (scope: { namespace: string; database: string }) => db.use(scope),
+    query: async (sql: string, params?: Record<string, unknown>) => db.query(sql, params).collect() };
+  const install = async (database: string, version: number, change: (script: { version: number; sql: string }) => string) => {
+    await db.use({ namespace, database: "_system" });
+    await db.query(`DEFINE DATABASE ${database}; CREATE workspace SET db_name = $database, slug = $database, name = 'Fixture',
+      owner_subject = $database, status = 'active', quota_migration_state = 'cleanup_done';`, { database }).collect();
+    await db.use({ namespace, database });
+    for (const script of scripts.filter((entry) => entry.version <= version)) {
+      const sql = change(script);
+      if (!sql) continue;
+      await db.query(await materializeWorkspaceMigrationSql(client, { ...script, sql })).collect();
+      await db.query("UPSERT schema_version:current CONTENT { version: $version, applied_at: time::now() };", { version: script.version }).collect();
+    }
+  };
+  await install("ws_fresh", scripts.at(-1)!.version, ({ sql }) => sql);
+  // 甲：010 整个没有生效，旧版 115 又执行到一半。
+  await install("ws_no_activity", 114, ({ version, sql }) => version === 10 ? "" : sql);
+  const history = scripts.find((script) => script.version === 115)!.sql;
+  const legacyHistory = history.slice(history.indexOf("DEFINE FIELD IF NOT EXISTS change_source"));
+  await expect(db.query(legacyHistory).collect()).rejects.toThrow("FLEXIBLE can only be used in SCHEMAFULL tables");
+  // 乙：064 从建进度表起都没有生效，但版本号已继续前进。
+  await install("ws_no_progress", 115, ({ version, sql }) => version === 64
+    ? sql.slice(0, sql.indexOf("DEFINE TABLE IF NOT EXISTS claim_progress_event")) : sql);
+  const looseTables = async () => {
+    const [info] = await db.query<[{ tables: Array<{ name: string; schemafull: boolean }> }]>("INFO FOR DB STRUCTURE;").collect();
+    return info.tables.filter((table) => !table.schemafull).map((table) => table.name);
+  };
+  await db.use({ namespace, database: "ws_no_activity" });
+  expect(await looseTables()).toContain("activity_event");
+  await db.use({ namespace, database: "ws_no_progress" });
+  expect(await looseTables()).toContain("claim_progress_event");
+
+  // 旧内容（115 不建表、没有 116）会在比对时被拦下；现在的内容不会。
+  const before = buildTemplateCatalog(scripts.filter((script) => script.version <= 115)
+    .map((script) => script.version === 115 ? { ...script, sql: legacyHistory } : script));
+  const now = buildTemplateCatalog(scripts);
+  const drift = async (database: string, catalog = now) => scanTemplateDrift(client, namespace, database, catalog);
+  expect((await drift("ws_no_activity", before)).blocking).toContain("activity_event(schemaless)");
+  expect((await drift("ws_no_progress", before)).blocking).toContain("claim_progress_event(schemaless)");
+  for (const database of ["ws_no_activity", "ws_no_progress"]) expect((await drift(database)).blocking).toEqual([]);
+  expect(await drift("ws_fresh")).toEqual({ database: "ws_fresh", blocking: [], advisory: [] });
+
+  const latest = scripts.at(-1)!.version;
+  const result = await migrateAllWorkspaces(client, { namespace, loadScripts: async () => scripts });
+  expect(result.migrated.map((entry) => entry.toVersion)).toEqual([latest, latest]);
+
+  const shape = async (database: string) => {
+    await db.use({ namespace, database });
+    const [info] = await db.query<[Record<string, unknown> & { tables: Array<{ name: string }> }]>("INFO FOR DB STRUCTURE;").collect();
+    const tables = await db.query(info.tables.map(({ name }) => `INFO FOR TABLE \`${name}\` STRUCTURE;`).join("\n")).collect();
+    const plain = tables.map((table, index) => {
+      const { fields, indexes, events } = table as Record<string, unknown[]>;
+      return [info.tables[index]!.name, JSON.stringify({ fields, indexes, events }, (key, value) => key === "id" ? undefined : value)];
+    });
+    return { tables: info.tables.map((table) => JSON.stringify(table, (key, value) => key === "id" ? undefined : value)),
+      detail: Object.fromEntries(plain), functions: info.functions, apis: info.apis };
+  };
+  const fresh = await shape("ws_fresh");
+  for (const database of ["ws_no_activity", "ws_no_progress"]) {
+    expect(await shape(database)).toEqual(fresh);
+    expect(await drift(database)).toEqual({ database, blocking: [], advisory: [] });
+    // 补齐后普通保存照常留下活动记录。
+    await db.query("CREATE workbook:after SET name = 'Fixture';").collect();
+    expect(await db.query("SELECT VALUE verb FROM activity_event;").collect()).toEqual([["workbook.create"]]);
+  }
+}, 900_000);
+
+integrationTest("名册收尾 105/109 与续投快照 106/110、计票依据 108/111、归档计票 112、结果更正 113、名册账面活动记录 114、改动历史 115、系统表补齐 116 附加迁移：旧结构写入与新结构同时正常，回退就绪不降版本", async () => {
   const { loadTemplateScripts } = await import("@surreal-ck/shared/workspace-template");
   const { migrateAllWorkspaces } = await import("./migration-runner");
   const namespace = `settlement_migration_${RUN_ID}`;
@@ -472,7 +548,7 @@ integrationTest("名册收尾 105/109 与续投快照 106/110、计票依据 108
         return result;
       } };
     const migrated = await migrateAllWorkspaces(client, { namespace, loadScripts: async () => scripts });
-    expect(migrated.migrated.map(x => ({ from: x.fromVersion, to: x.toVersion }))).toEqual([{ from: 108, to: 115 }, { from: 108, to: 115 }]);
+    expect(migrated.migrated.map(x => ({ from: x.fromVersion, to: x.toVersion }))).toEqual([{ from: 108, to: 116 }, { from: 108, to: 116 }]);
     expect(Object.keys(ddlMs).sort()).toEqual(legacyWorkspaces.slice().sort());
     console.info("[settlement-migration] concurrent 109 DDL + legacy write ms", ddlMs);
     await old.use({ namespace, database: "_system" });
@@ -481,7 +557,7 @@ integrationTest("名册收尾 105/109 与续投快照 106/110、计票依据 108
     expect((await migrateAllWorkspaces(old, { namespace, readinessOnly: true, loadScripts: async () => oldScripts })).migrated).toEqual([]);
     for (const database of legacyWorkspaces) {
       await old.use({ namespace, database });
-      expect(await old.query("SELECT VALUE version FROM schema_version:current;").collect()).toEqual([[115]]);
+      expect(await old.query("SELECT VALUE version FROM schema_version:current;").collect()).toEqual([[116]]);
       expect(await old.query("UPDATE roster_meeting:legacy_during SET status='closed' RETURN VALUE status;").collect()).toEqual([["closed"]]);
     }
     // Separate real TiKV sessions compete for the same protected receipt.
@@ -527,6 +603,7 @@ integrationTest("名册收尾 105/109 与续投快照 106/110、计票依据 108
     for (const [scope, path] of [["_system", "106-roster-ballot-snapshot.surql"], ["_system", "107-roster-ballot-alert.surql"], ["_system", "108-roster-ballot-basis.surql"],
       [database, "../workspace-template/111-roster-ballot-basis.surql"], [database, "../workspace-template/112-roster-archive-tally.surql"],
       [database, "../workspace-template/113-roster-result-correction.surql"], [database, "../workspace-template/114-claims-record-activity.surql"], [database, "../workspace-template/115-claims-change-history.surql"],
+      [database, "../workspace-template/116-system-table-reconcile.surql"],
       [database, "../workspace-template/110-roster-ballot-snapshot.surql"]] as const) {
       await next.use({ namespace, database: scope });
       await next.query(await readFile(join(MIGRATIONS_DIR, path), "utf8")).collect();
