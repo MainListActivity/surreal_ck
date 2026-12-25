@@ -212,7 +212,7 @@ test("纯日期格式预览取消、失败、重新确认均不误提交", async
   await page.goto("/e2e/mobile.html?calendar-preview");
   const modal = page.locator(".field-modal");
   await expect(modal).toBeVisible();
-  await modal.getByRole("combobox", { name: "日期显示格式" }).click();
+  await modal.getByRole("button", { name: "日期显示格式" }).click();
   await page.getByRole("option", { name: "纯日期: 2024-01-31 (YYYY-MM-DD)", exact: true }).click();
   await modal.getByRole("button", { name: "保存字段" }).click();
   await expect(modal.getByRole("region", { name: "纯日期格式转换预览" })).toBeVisible();
