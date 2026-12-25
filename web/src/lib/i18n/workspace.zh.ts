@@ -4,6 +4,7 @@ export const legacyTrialExpiryNotice = "到期直接进入保留模式，自己�
 export const workspaceZh = {
   switchWorkspace: "切换工作区",
   hostedReadOnly: "试用或订阅已到期，工作区只读。仍可查看数据，管理员可在工作区设置中导出业务数据。债权人申报链接已暂停。付费服务恢复后，工作区自动恢复编辑，仍有效的申报链接也会自动恢复。",
+  upgradeReadOnly: "工作区正在维护，暂时只能查看和导出数据。维护完成后会自动恢复编辑，无需任何操作。",
   upgradeOrRenew: "升级或续费",
   writeStatusChecking: "正在确认工作区写入权限，暂时只能查看和导出数据。",
   databaseReconnecting: "数据库连接中断，正在自动重连。当前数据可能已过期，暂时无法保存。",

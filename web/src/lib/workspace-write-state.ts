@@ -1,6 +1,6 @@
 import { setWorkspaceWriteLocked, type SurrealConn } from "./surreal";
 
-export type WorkspaceWriteStatus = "checking" | "writable" | "lapsed" | "unverified";
+export type WorkspaceWriteStatus = "checking" | "writable" | "lapsed" | "upgrading" | "unverified";
 
 const CONFIRMATION_TIMEOUT_MS = 5_000;
 
@@ -35,9 +35,11 @@ export function monitorWorkspaceWriteState(
   async function refresh() {
     const current = ++revision;
     try {
-      const [entitlement] = await connection.query<{ hosted?: unknown; writable_until?: unknown }>(
-        "SELECT hosted, writable_until FROM workspace_write_state:current;",
+      const rows = await connection.query<{ key?: unknown; hosted?: unknown; writable_until?: unknown }>(
+        "SELECT record::id(id) AS key, hosted, writable_until FROM workspace_write_state;",
       );
+      const entitlement = rows.find((row) => row.key === "current");
+      const upgrading = rows.some((row) => row.key === "upgrade");
       if (stopped || current !== revision) return;
       if (typeof entitlement?.hosted !== "boolean") throw new Error("workspace-write-state-invalid");
       const until = entitlement.writable_until == null
@@ -45,6 +47,7 @@ export function monitorWorkspaceWriteState(
       if (until !== undefined && !Number.isFinite(until)) throw new Error("workspace-write-state-invalid");
       clearTimeout(expiryTimer);
       if (!subscribed) return;
+      if (upgrading) return update("upgrading");
       if (!entitlement.hosted) return update("writable");
       if (until === undefined || until <= Date.now()) return update("lapsed");
       update("writable", until);

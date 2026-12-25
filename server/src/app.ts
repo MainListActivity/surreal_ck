@@ -79,7 +79,7 @@ import { createRunRegistry, type RunRegistry } from "./ai/run-registry";
 import { createRunBus, type RunBus } from "./ai/run-bus";
 import { createCallerSession } from "./ai/caller-session";
 import { HttpError } from "./http-error";
-import { assertWorkspaceWritable as defaultAssertWorkspaceWritable, isWorkspaceReadOnly, type AssertWorkspaceWritable } from "./workspaces/workspace-write-access";
+import { assertMeetingWritable as defaultAssertMeetingWritable, assertWorkspaceWritable as defaultAssertWorkspaceWritable, isWorkspaceReadOnly, type AssertWorkspaceWritable } from "./workspaces/workspace-write-access";
 import { createWorkspaceCreator, type WorkspaceCreator } from "./workspaces/create-workspace";
 import { createMemberManager, type MemberManager } from "./workspaces/member-manager";
 import {
@@ -402,6 +402,7 @@ const NOT_WIRED_AI_SERVICE: AiChatService = {
  */
 function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiStreamRoutes>, trialJobs: ProTrialJobs) {
   const assertWorkspaceWritable = options.assertWorkspaceWritable ?? defaultAssertWorkspaceWritable;
+  const assertMeetingWritable = options.assertWorkspaceWritable ?? defaultAssertMeetingWritable;
   const workspaceScope = options.workspaceScope ?? createWorkspaceScopeModule();
   const idpTokenScopeAdapter = options.idpTokenScopeAdapter ?? createIdpTokenScopeAdapter();
   const workspaceCreator = options.workspaceCreator ?? createWorkspaceCreator({ idpTokenScopeAdapter, deliverTrial: deliverProTrial });
@@ -521,7 +522,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
   const meetingSfu = options.meetingSfu ?? createPrivateMeetingSfu(env, recording?.start.bind(recording),
     meetingEvidence && recording && evidenceJobs ? dailyRecording(meetingEvidence, recording, evidenceJobs) : undefined, recording?.ready.bind(recording));
   roster = new RosterMeetingService({ media: meetingSfu, evidence: meetingEvidence, recording, evidenceJobs,
-    assertWorkspaceWritable,
+    assertWorkspaceWritable: assertMeetingWritable,
     settlement: meetingEvidence && recording && evidenceJobs ? new RosterSettlementStore() : undefined,
     requireEvidence: env.NODE_ENV === "production" });
   if (env.DEPLOYMENT_MODE === "self-host") {
@@ -554,7 +555,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     .route("/", createWorkspaceSelectionReceiptRoutes({ requireUser: options.requireUser }))
     .route("/", createMeetingIceRoutes({ workspaceScope, requireUser: options.requireUser }))
     .route("/", createMeetingSfuRoutes({
-      assertWorkspaceWritable,
+      assertWorkspaceWritable: assertMeetingWritable,
       existingRosterCredential: (actor, room) => roster.existingHostCredential(actor, room),
       workspaceScope, requireUser: options.requireUser, service: meetingSfu,
       transcriptionQuota: createHostedTranscriptionQuotaFactory({
@@ -562,7 +563,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
       }),
     }))
     .route("/", createMeetingRosterRoutes({
-      assertWorkspaceWritable,
+      assertWorkspaceWritable: assertMeetingWritable,
       requireUser: options.requireUser, evidence: meetingEvidence,
       service: roster, workspaceScope,
     }))

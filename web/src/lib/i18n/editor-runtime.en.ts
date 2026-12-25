@@ -1,6 +1,8 @@
 import type { editorRuntimeZh } from "./editor-runtime.zh";
 
 export const editorRuntimeEn = {
+  calendarDateReview: "Needs review",
+  ungrouped: "Ungrouped",
   adminRequired: "You need administrator access.",
   missingHeader: "The CSV file has no header row.",
   blankRecord: "Empty record",
