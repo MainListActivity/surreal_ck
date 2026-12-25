@@ -142,6 +142,29 @@ export class MeetingEvidenceArchive {
     return !!await this.vault.read(scoped(workspace, meeting), "root.sha256");
   }
 
+  private correctionPath(version: number) { return `audit/correction-v${version}.json`; }
+
+  /** 更正记录另存一份，写明对应的原包。原包及其清单不改动。没有原包时返回 false。 */
+  async recordCorrection(workspace: string, meeting: string, version: number, digest: string, correction: EvidenceJson): Promise<boolean> {
+    const scope = scoped(workspace, meeting);
+    const saved = await this.readCorrection(workspace, meeting, version);
+    if (saved) {
+      if (saved.digest !== digest) throw new Error("会议更正记录与已保存版本不同");
+      return true;
+    }
+    const root = await this.vault.read(scope, "root.sha256");
+    if (!root) return false;
+    const { sealedAt } = (await this.ledger.verifiedManifest(scope, root.toString("hex"))).metadata as { sealedAt: string };
+    await this.vault.create(scope, this.correctionPath(version), evidenceJson({ schema: "roster-result-correction-v1", workspace, meeting, version, digest,
+      originalPackage: { root: root.toString("hex"), sealedAt, tallyVersion: 1 }, correction }));
+    return true;
+  }
+
+  async readCorrection(workspace: string, meeting: string, version: number) {
+    const bytes = await this.vault.read(scoped(workspace, meeting), this.correctionPath(version));
+    return bytes && JSON.parse(bytes.toString("utf8")) as { version: number; digest: string; originalPackage: { root: string; sealedAt: string; tallyVersion: number } };
+  }
+
   private async audit(workspace: string, meeting: string, nonce: string, subject: string, operation: "grant" | "download") {
     return this.vault.create(scoped(workspace, meeting), `audit/${nonce}-${operation}.json`, evidenceJson({
       operation, subject, at: new Date(this.now()).toISOString(),

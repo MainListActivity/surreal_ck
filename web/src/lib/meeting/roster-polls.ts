@@ -24,7 +24,9 @@ export type RosterBallot = { option: string; note?: string; at: string; readonly
 export type RosterBallotDetail = RosterBallot & {
   subject: string; name: string; label: string; weight: string; version: string; revision: number;
 };
-export type RosterPoll = RosterPollInput & { id: string; version: string; ballot?: RosterBallot };
+export type RosterPoll = RosterPollInput & { id: string; version: string; ballot?: RosterBallot;
+  /** 归档后结果被更正过的时间。 */
+  correctedAt?: string };
 export type RosterPollResult = RosterPollInput & {
   id: string; version: string; results: (RosterPollOption & { count: number; weight: number })[];
   ballots: RosterBallotDetail[];
