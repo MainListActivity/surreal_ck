@@ -47,6 +47,7 @@ export const claimsImportEn = {
   writeFailed: "Import did not complete. Review the required fields and values, then try again.",
   rejectedRow: "Check the value against the field requirements.",
   importSummary: (imported: number, rejected: number) => `Imported ${imported} ${imported === 1 ? "row" : "rows"} · ${rejected} validation ${rejected === 1 ? "error" : "errors"}`,
+  partialHint: "Successful rows have been saved, but this import is incomplete. Correct the rejected rows and import them separately; do not import the successful rows again.",
   fieldLabels: {
     subject_type: "Creditor type", name: "Name", identity_code: "Unique ID",
     contact_name: "Contact person", contact_channel: "Contact details",
