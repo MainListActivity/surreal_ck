@@ -1,6 +1,8 @@
 <script lang="ts">
   import { caseWorkbenchCatalog } from "../../lib/i18n/case-workbench";
   import { onMount } from "svelte";
+  import { formatBeijingTime } from "@surreal-ck/shared/date-format";
+  import { isFutureMeeting } from "../../lib/meeting/roster-display";
   import { evaluateBankruptcyDeadlines } from "@surreal-ck/shared/bankruptcy-deadlines";
   import type { CreditorCaseProgress } from "@surreal-ck/shared/creditor-announcements";
   import BankruptcyCasePanel from "../../components/BankruptcyCasePanel.svelte";
@@ -40,6 +42,7 @@
   import CaseWorkflowSteps from "./CaseWorkflowSteps.svelte";
 
   const caseCopy = $derived($caseWorkbenchCatalog.messages);
+  let displayNow = $state(Date.now());
 
   let { onopenworkbook }: { onopenworkbook?: (workbookId: string) => void } = $props();
 
@@ -121,11 +124,13 @@
 
   onMount(() => {
     readLocation();
+    const displayClock = setInterval(() => { displayNow = Date.now(); }, 1_000);
     const onpop = () => readLocation();
     const onVisible = () => { if (document.visibilityState === "visible") reloadTick++; };
     window.addEventListener("popstate", onpop);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
+      clearInterval(displayClock);
       window.removeEventListener("popstate", onpop);
       document.removeEventListener("visibilitychange", onVisible);
     };
@@ -444,7 +449,8 @@
           {:else if step === "meeting"}
             <div class="meeting-panel">
               {#if currentProgress?.latestOpenMeeting}
-                <p>{caseCopy.openMeeting}<strong>{currentProgress.latestOpenMeeting.title}</strong></p>
+                <p>{isFutureMeeting(currentProgress.latestOpenMeeting.scheduledAt, displayNow) ? caseCopy.upcomingMeeting : caseCopy.openMeeting}
+                  <strong>{currentProgress.latestOpenMeeting.title}</strong> · <time datetime={currentProgress.latestOpenMeeting.scheduledAt}>{formatBeijingTime(currentProgress.latestOpenMeeting.scheduledAt)} {caseCopy.meetingTimeZone}</time></p>
               {/if}
               {#if isAdmin}
                 <button type="button" class="primary-btn" onclick={openRosterMeetings}>{caseCopy.manageMeetings}</button>
