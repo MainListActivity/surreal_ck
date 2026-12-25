@@ -531,9 +531,12 @@ test("名册主体类型中文界面不显示原始枚举，普通表选项保�
   });
   try {
     await page.goto("/e2e/private-meeting-harness.html?mode=professional-labels&locale=zh");
+    await expect(page.getByRole("group", { name: "主体类型", exact: true })).toBeVisible();
     for (const label of ["企业", "个人", "自然人"]) {
       await expect(page.getByRole("button", { name: label, exact: true })).toBeVisible();
     }
+    await expect(page.getByRole("button", { name: "个人", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("button", { name: "企业", exact: true })).toHaveAttribute("aria-pressed", "false");
     for (const value of ["enterprise", "person", "individual"]) {
       await expect(page.getByRole("button", { name: value, exact: true })).toHaveCount(0);
     }

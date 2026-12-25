@@ -68,7 +68,8 @@
 <div class:form-grid={!dense} class:form-stack={dense}>
   {#each columns as col}
     {@const hints = fieldHints(col, copy)}
-    <label class="field" class:span-all={!dense && isLongText(col)}>
+    {@const shortChoiceGroup = col.fieldType === "single_select" && (col.options?.length ?? 0) > 0 && (col.options?.length ?? 0) <= 5}
+    <svelte:element this={shortChoiceGroup ? "div" : "label"} class="field" class:span-all={!dense && isLongText(col)}>
       <span class="field-label">
         <span>
           {col.label}
@@ -80,12 +81,13 @@
       {#if col.fieldType === "formula"}
         <input type="text" value={values[col.key] == null ? "" : String(values[col.key])} readonly />
       {:else if col.fieldType === "single_select"}
-        {#if (col.options?.length ?? 0) > 0 && (col.options?.length ?? 0) <= 5}
-          <div class="radio-list" aria-label={col.label}>
+        {#if shortChoiceGroup}
+          <div class="radio-list" role="group" aria-label={col.label}>
             {#each col.options ?? [] as opt}
               <button
                 type="button"
                 class:active={String(values[col.key] ?? "") === opt}
+                aria-pressed={String(values[col.key] ?? "") === opt}
                 disabled={disabled}
                 onclick={() => updateText(col.key, opt)}
               >
@@ -189,7 +191,7 @@
           {/if}
         </small>
       {/if}
-    </label>
+    </svelte:element>
   {/each}
 </div>
 
