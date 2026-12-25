@@ -2932,8 +2932,9 @@ test.skipIf(!binary)("真实 fork：到期续投只接受到期前确定的资�
   expect(await store.ballots.capture(database, id)).toBe("written");
   const partsAfter = await parts();
   expect([...partsAfter].filter(([key, digest]) => partsBefore.get(key) !== digest)).toHaveLength(1);
-  // 系统库只有编号、时间和摘要。
-  const control = JSON.stringify(await system.query("SELECT * FROM roster_meeting_ballot_snapshot; SELECT * FROM roster_meeting_ballot_voter;").collect());
+  // 系统库只有编号、时间和摘要。先去掉时间，免得「12.5 秒」被当成权重 12.5。
+  const control = JSON.stringify(await system.query("SELECT * FROM roster_meeting_ballot_snapshot; SELECT * FROM roster_meeting_ballot_voter;").collect())
+    .replace(/\d{4}-\d{2}-\d{2}T[\d:.]+Z/gu, "");
   for (const personal of ["示例", "A1234", "A5678", "12.5"]) expect(control).not.toContain(personal);
 
   // 到期前撤销一人、移出名册一人。
