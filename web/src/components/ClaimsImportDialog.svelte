@@ -7,7 +7,6 @@
     describeClaimsFieldSpec,
     detectClaimsFieldMapping,
     ensureClaimsWorkbook,
-    formatClaimsImportSummary,
     importCreditorRoster,
     importEnterpriseLedger,
     LEDGER_FIELD_SPEC,
@@ -375,8 +374,11 @@
 
     {#if lastResult}
       <div class="status" class:partial={lastResult.rejected.length > 0}>
-        {language === "zh" ? formatClaimsImportSummary(lastResult) : importCopy.importSummary(lastResult.importedCount, lastResult.rejected.length)}
+        {importCopy.importSummary(lastResult.importedCount, lastResult.rejected.length)}
       </div>
+      {#if lastResult.rejected.length > 0 && lastResult.importedCount > 0}
+        <p class="requirements-note">{importCopy.partialHint}</p>
+      {/if}
       {#if lastResult.rejected.length}
         <ul class="rejects">
           {#each lastResult.rejected.slice(0, 20) as row}
