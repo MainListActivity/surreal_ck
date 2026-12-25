@@ -73,6 +73,9 @@ function decrypt(key: Uint8Array, sealed: Uint8Array, context: string): Buffer {
   return Buffer.concat([decipher.update(sealed.subarray(nonceSize + tagSize)), decipher.final()]);
 }
 
+/** 归档后另存的更正记录：新记录在 files/，早期版本在 audit/。 */
+export const isCorrectionRecord = (name: string) => /^(?:files|audit)\/correction-v\d+\.json$/u.test(name);
+
 export class EvidenceVault {
   constructor(
     private readonly objects: EvidenceObjects,
@@ -84,13 +87,18 @@ export class EvidenceVault {
     return this.objects.list(objectKey(scope, directory));
   }
 
-  // Never accept a general vault path for deletion. The ledger supplies only sealed package payloads.
+  // Never accept a general vault path for deletion. The ledger supplies only sealed package payloads;
+  // correction records are the only audit objects that follow the package.
   async removePayload(scope: EvidenceScope, name: string) {
-    if (!/^(?:files\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}|chunks\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}\/\d+)$/u.test(name)
+    if (!/^(?:files\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}|chunks\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}\/\d+)$/u.test(name) && !isCorrectionRecord(name)
       || !this.objects.remove) throw new Error("会议存证后端不支持删除该产物");
     const key = objectKey(scope, name);
     await this.objects.remove(key);
     if (await this.objects.read(key) !== null) throw new Error("会议存证产物仍可读，不可确认删除完成");
+  }
+
+  async exists(scope: EvidenceScope, name: string) {
+    return await this.objects.read(objectKey(scope, name)) !== null;
   }
 
   private async wrappingKey(workspace: string): Promise<Uint8Array> {

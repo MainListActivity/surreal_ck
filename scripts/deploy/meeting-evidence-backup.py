@@ -24,6 +24,9 @@ SCOPE = re.compile(r"v1/[A-Za-z0-9_-]{1,128}/[a-f0-9]{64}")
 NAME = r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}"
 MARKER = "audit/delete-intent.json"
 ROOT = "root.sha256"
+# Early correction records live beside the audit objects; new ones are ordinary files/ payloads.
+LEGACY_CORRECTION = re.compile(r"audit/correction-v[0-9]+\.json")
+INCOMPLETE = 3
 PART = 1024 * 1024
 FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 DIRECTORY = FLAGS | os.O_DIRECTORY
@@ -36,11 +39,12 @@ def require(condition, msg):
 
 def allowed(p):
     return bool(p in {ROOT, "manifest.json", "tsa-response.bin"} or re.fullmatch(
-        rf"ledger/[0-9]{{16}}\.json|audit/(?:[a-f0-9-]{{36}}-(?:grant|download)|delete-(?:intent|complete|managed-complete)|seal-spool-(?:intent|complete))\.json|files/{NAME}|chunks/{NAME}/[0-9]+", p))
+        rf"ledger/[0-9]{{16}}\.json|audit/(?:[a-f0-9-]{{36}}-(?:grant|download)|delete-(?:intent|complete|managed-complete)|seal-spool-(?:intent|complete))\.json|files/{NAME}|chunks/{NAME}/[0-9]+", p)
+        or LEGACY_CORRECTION.fullmatch(p))
 
 
 def payload(p):
-    return p.startswith(("files/", "chunks/"))
+    return bool(p.startswith(("files/", "chunks/")) or LEGACY_CORRECTION.fullmatch(p))
 
 
 def split(name):
@@ -92,40 +96,52 @@ def source(root, name):
 
 
 def inventory(root):
-    files, pending = {}, []
+    """Known objects must be valid. Unknown names are never copied, only reported, so one cannot stop the others."""
+    files, pending, unknown = {}, [], []
+    def is_dir(fd, name):
+        return stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode)
+
     def collect(fd, prefix):
         for name in sorted(os.listdir(fd)):
-            if name.startswith("."):
-                require(re.fullmatch(r"\.[a-f0-9-]{36}\.(?:tmp|purge)", name), "unknown hidden object")
-                continue
             key = f"{prefix}/{name}"
-            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-            if stat.S_ISDIR(info.st_mode):
-                rel = key.split("/", 3)[3]
-                require(rel in {"audit", "chunks", "ledger", "files"} or re.fullmatch(rf"chunks/{NAME}", rel), "unknown vault directory")
-                with openat(fd, name, DIRECTORY) as child:
-                    collect(child, key)
+            if name.startswith("."):
+                if not re.fullmatch(r"\.[a-f0-9-]{36}\.(?:tmp|purge)", name):
+                    unknown.append(key)
+                continue
+            rel = key.split("/", 3)[3]
+            if is_dir(fd, name):
+                if rel in {"audit", "chunks", "ledger", "files"} or re.fullmatch(rf"chunks/{NAME}", rel):
+                    with openat(fd, name, DIRECTORY) as child:
+                        collect(child, key)
+                else:
+                    unknown.append(key)
+            elif not allowed(rel):
+                unknown.append(key)
             else:
-                _, rel = split(key)
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
                 require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o600
                         and (info.st_size >= 88 or (payload(rel) and info.st_size == 0)), "invalid ciphertext or file permissions")
                 files[key] = stamp(info)
     with openat(None, root, DIRECTORY) as base:
         with openat(base, "v1", DIRECTORY) as v1:
             for ws in sorted(os.listdir(v1)):
-                require(re.fullmatch(r"[A-Za-z0-9_-]{1,128}", ws), "unknown workspace")
+                if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", ws) or not is_dir(v1, ws):
+                    unknown.append(f"v1/{ws}")
+                    continue
                 with openat(v1, ws, DIRECTORY) as workspace:
                     for meeting in sorted(os.listdir(workspace)):
                         if ws == "evidence-jobs" and meeting == "finalization":
                             continue
                         prefix = f"v1/{ws}/{meeting}"
-                        require(SCOPE.fullmatch(prefix), "invalid meeting scope")
+                        if not SCOPE.fullmatch(prefix) or not is_dir(workspace, meeting):
+                            unknown.append(prefix)
+                            continue
                         with openat(workspace, meeting, DIRECTORY) as scope:
                             if ROOT not in os.listdir(scope):
                                 pending.append(prefix)
                                 continue
                             collect(scope, prefix)
-    return files, pending
+    return files, pending, unknown
 
 
 def bytes_at(root, key, expected):
@@ -256,7 +272,7 @@ def backup(args, work, root, custody, cmd):
     now = dt.datetime.now(dt.timezone.utc)
     obj = f"meeting-evidence-{now:%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex}.tar"
     tarpath = work / "snapshot.tar"
-    inv, pending = inventory(root)
+    inv, pending, unknown = inventory(root)
     require(inv, "no sealed vault to back up")
     deletion_fences(root, custody, inv, {split(k)[0] for k in inv}, True)
     roots = make_snapshot(root, tarpath, inv)
@@ -279,14 +295,14 @@ def backup(args, work, root, custody, cmd):
     deletions = {split(k)[0]: hashlib.sha256(bytes_at(root, k, inv[k])).hexdigest()
                  for k in inv if k.endswith("/" + MARKER)}
     record = dict(version=1, deletions=deletions, remote=args.remote, object=obj, sha256=sha, bytes=size, roots=roots,
-                  unsealed_skipped=len(pending))
+                  unsealed_skipped=len(pending), complete=not unknown, unrecognized=len(unknown), unrecognized_objects=unknown[:50])
     target = custody / (obj + ".receipt.json")
     with tempfile.NamedTemporaryFile(dir=custody, prefix=".receipt-", mode="w") as tmp:
         json.dump(record, tmp, separators=(",", ":")); tmp.flush(); os.fsync(tmp.fileno())
         os.link(tmp.name, target)
         fsyncdir(custody)
     return dict(object=obj, sha256=sha, bytes=size, readback_sha256=remote_sha, readback_bytes=remote_size, receipt=str(target),
-                sealed=len(roots), unsealed_skipped=len(pending))
+                sealed=len(roots), unsealed_skipped=len(pending), complete=not unknown, unrecognized=len(unknown))
 
 
 def read_record(path, remote):
@@ -386,12 +402,12 @@ def stage_loss(args, work, root, parent, cmd):
         stage = parent / ("blocked-" + uuid.uuid4().hex)
         out.rename(stage)
         fsyncdir(parent)
-    return dict(stage=str(stage), sha256=data["sha256"], blocked=True, known_deleted_scopes=len(blocked))
+    return dict(stage=str(stage), sha256=data["sha256"], complete=data.get("complete"), blocked=True, known_deleted_scopes=len(blocked))
 
 
 def restore(args, work, root, parent, cmd):
     data, archive = fetch_archive(args, work, cmd)
-    inv, _ = inventory(root)
+    inv = inventory(root)[0]
     roots = data["roots"]
     for scope, wrapped in roots.items():
         key = scope + "/" + ROOT
@@ -430,7 +446,7 @@ def restore(args, work, root, parent, cmd):
         stage = parent / ("restore-" + uuid.uuid4().hex)
         output.rename(stage)
         fsyncdir(parent)
-    return dict(stage=str(stage), sha256=data["sha256"], deleted_scopes=len(blocked))
+    return dict(stage=str(stage), sha256=data["sha256"], complete=data.get("complete"), deleted_scopes=len(blocked))
 
 
 def main():
@@ -466,12 +482,19 @@ def main():
         with tempfile.TemporaryDirectory(dir=scratch) as tmp:
             cmd = ["rclone", "--config", str(config)]
             task = {"backup": backup, "restore": restore, "stage-loss": stage_loss}[args.mode]
-            print(json.dumps(task(args, Path(tmp), root, dest, cmd), separators=(",", ":")))
+            result = task(args, Path(tmp), root, dest, cmd)
+            print(json.dumps(result, separators=(",", ":")))
+    if result.get("unrecognized"):
+        # The recognized objects are safely stored. Exit non-zero so that systemd raises the alert.
+        print(f"meeting evidence backup incomplete: {result['unrecognized']} unrecognized objects not backed up; see custody receipt",
+              file=sys.stderr)
+        return INCOMPLETE
+    return 0
 
 
 if __name__ == "__main__":
     try:
-        main()
+        sys.exit(main())
     except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, OverflowError) as error:
         # Never print remote or vault data, credential paths or subprocess stderr.
         print("meeting evidence backup/restore failed: " + (str(error) if type(error) is ValueError else type(error).__name__), file=sys.stderr)

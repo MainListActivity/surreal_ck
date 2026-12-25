@@ -919,7 +919,7 @@ export async function bindTransferredCreditor(
   const code = identityCode.trim();
   if (!code || code.length > 128) throw new Error("请填写受让人的识别码");
   const [saved] = await conn.query(`
-    UPDATE $roster SET identity_code = $code, transfer_identity_pending = false
+    UPDATE $roster SET identity_code = $code, transfer_identity_pending = false, change_source = "review"
     WHERE transfer_identity_pending = true RETURN id; /* redact */`, { roster: new StringRecordId(rosterId), code });
   if (!saved) throw new Error("未能绑定受让人，请刷新名册后重试");
 }

@@ -2,6 +2,12 @@ import type { GridColumnDef } from "./dto";
 
 export type ArchiveKind = "attendance" | "vote" | "ballot";
 export const isEntityWorkbookTable = (name: string) => /^ent_[a-z0-9_]{1,59}$/u.test(name);
+/**
+ * 迁移 115 为这些表建了来源列和历史事件。必须与迁移逐一对应：
+ * 向没有来源列的严格结构表声明来源，会让整条写入被拒绝。
+ */
+const RECORD_HISTORY_TABLES = new Set(["creditor_roster", "enterprise_ledger"]);
+export const tracksRecordHistory = (name: string) => RECORD_HISTORY_TABLES.has(name);
 
 export const ARCHIVE_SHEET_SPECS: Record<ArchiveKind, { label: string; columns: GridColumnDef[] }> = {
   attendance: {

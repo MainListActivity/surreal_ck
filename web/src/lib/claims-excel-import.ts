@@ -617,6 +617,7 @@ export async function importCreditorRoster(
 ): Promise<ClaimsImportWriteResult> {
   const rows = await parseRosterWorkbook(data);
   const existing = await loadExistingIdentityCodes(conn);
+  const source = `import:${crypto.randomUUID()}`;
   const validated = validateRosterRows(rows, existing, options.mapping);
 
   for (const item of validated.accepted) {
@@ -628,6 +629,7 @@ export async function importCreditorRoster(
         identity_code: item.record.identity_code,
         contact_name: item.record.contact_name,
         contact_channel: item.record.contact_channel,
+        change_source: source,
       }),
     );
   }
@@ -649,6 +651,7 @@ export async function importEnterpriseLedger(
 ): Promise<ClaimsImportWriteResult> {
   const rows = await parseLedgerWorkbook(data);
   const rosterCodes = await loadExistingIdentityCodes(conn);
+  const source = `import:${crypto.randomUUID()}`;
   const validated = validateLedgerRows(rows, rosterCodes, options.mapping);
 
   for (const item of validated.accepted) {
@@ -660,6 +663,7 @@ export async function importEnterpriseLedger(
         book_interest: item.record.book_interest,
         contract_ref: item.record.contract_ref,
         note: item.record.note,
+        change_source: source,
       }),
     );
   }

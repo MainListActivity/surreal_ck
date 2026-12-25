@@ -23,6 +23,7 @@ function shadcnMocks(): Plugin {
         && /^\.\.\/lib\/(content-reader-browser|content-search-browser|workspace-store\.svelte|permissions\.svelte|workbooks\.svelte|workbook-templates\.svelte|profile-data)$/u.test(source)) {
         return fileURLToPath(new URL("./mocks/en-sweep.ts", import.meta.url));
       }
+      if (importer?.endsWith("/ChangesPanel.svelte") && source === "../../../lib/surreal") return "\0shadcn-surreal-mock";
       if (source === "../lib/surreal" || source === "./surreal") return "\0shadcn-surreal-mock";
       return null;
     },

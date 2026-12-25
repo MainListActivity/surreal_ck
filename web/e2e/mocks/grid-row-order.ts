@@ -17,8 +17,9 @@ export function mockGridRowOrderConnection() {
   const options = new URLSearchParams(location.search);
   const count = options.has("virtual-rows") ? 500 : 5;
   const linked = options.has("reference-rows");
+  const tableName = options.has("history") ? "enterprise_ledger" : "ent_rows";
   const rows = Array.from({ length: count }, (_, i) => ({
-    id: `ent_rows:r${i + 1}`, row_key: `第 ${i + 1} 行`, rank: i + 1,
+    id: `${tableName}:r${i + 1}`, row_key: `第 ${i + 1} 行`, rank: i + 1,
     ...(linked ? { related: new RecordId("ent_sample", "one") } : {}),
   }));
   let onLive: ((message: LiveMessage) => void) | undefined;
@@ -79,12 +80,21 @@ export function mockGridRowOrderConnection() {
         return { ...row };
       }
       if (sql.includes("FROM sheet")) return [{
-        id: "sheet:rows", label: "测试行序", table_name: "ent_rows", column_defs: [
+        id: "sheet:rows", label: "测试行序", table_name: tableName, column_defs: [
           { key: "row_key", label: "行标识", field_type: "text", required: true },
           { key: "rank", label: "排序值", field_type: "number" },
           ...(linked ? [{ key: "related", label: "关联", field_type: "reference", reference_table: "ent_sample" }] : []),
         ],
       }];
+      if (sql.includes("FROM activity_event WHERE target = $target")) {
+        const history = [
+          { id: "activity_event:2", actor: "user:a", actor_name: "张三", change_kind: "update", change_source: "bulk",
+            created_at: "2026-12-24T03:00:00Z", changes: [{ field: "rank", before: 1, after: 9 }] },
+          { id: "activity_event:1", actor: "user:a", actor_name: "张三", change_kind: "create", change_source: "import:b1",
+            created_at: "2026-12-24T02:00:00Z" },
+        ];
+        return String(bindings?.target) === "enterprise_ledger:r1" ? history : [];
+      }
       if (sql.includes("FROM $wb")) return [{ name: "行序回归" }];
       if (sql.includes("FROM workspace_write_state")) return [{ hosted: false }];
       if (sql.includes("SELECT is_admin, disabled_at FROM user WHERE id = fn::current_user()")) return [{ is_admin: true }];
@@ -103,7 +113,7 @@ export function mockGridRowOrderConnection() {
       return [];
     }) as SurrealConn["query"],
     async liveTable(table, handler, options) {
-      if (table === "ent_rows") onLive = handler;
+      if (table === tableName) onLive = handler;
       if (options) liveOptions.add(options);
       options?.onSubscribed?.(false);
       return () => { if (options) liveOptions.delete(options); };

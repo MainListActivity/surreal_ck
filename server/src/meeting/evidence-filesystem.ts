@@ -51,7 +51,7 @@ export function privateEvidenceDirectory(path: string): EvidenceObjects {
       catch (error) { if (hasCode(error, "ENOENT")) return []; throw error; }
     },
     async read(key) {
-      try { const bytes = await readFile(locate(key)); return !bytes.length && /^v1\/[^/]+\/[^/]+\/(?:files|chunks)\//u.test(key) ? null : bytes; }
+      try { const bytes = await readFile(locate(key)); return !bytes.length && /^v1\/[^/]+\/[^/]+\/(?:(?:files|chunks)\/|audit\/correction-v\d+\.json$)/u.test(key) ? null : bytes; }
       catch (error) { if (hasCode(error, "ENOENT")) return null; throw error; }
     },
     async create(key, bytes) {
