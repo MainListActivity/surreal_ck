@@ -14,7 +14,7 @@ export type RosterMeetingInput = {
   admission?: "direct" | "waiting"; concurrency?: "replace" | "reject";
 };
 export type RosterMeeting = Omit<RosterMeetingInput, "admission" | "concurrency"> & {
-  id: string; status: "open" | "closed"; settlement_pending?: boolean; room_id?: string; corrected_at?: string; admission: "direct" | "waiting"; concurrency: "replace" | "reject";
+  id: string; status: "open" | "closed"; settlement_pending?: boolean; ends_at?: string | null; room_id?: string; corrected_at?: string; admission: "direct" | "waiting"; concurrency: "replace" | "reject";
 };
 export type RosterPass = {
   id: string; row_id: string; status: "active" | "revoked"; opened_at?: string;

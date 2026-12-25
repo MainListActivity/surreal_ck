@@ -13,6 +13,10 @@ function meetingMocks(): Plugin {
       // auth 模块全局拦截：夹具页没有真实 OIDC，sfu 请求层只需要一个非空 token。
       if (source === "../auth" || source.endsWith("/lib/auth")) return "\0pm-auth-mock";
       if (source === "../../lib/surreal" && /\/RosterMeeting(?:Admin|Records)\.svelte$/u.test(importer ?? "")) return "\0pm-roster-db-mock";
+      if (importer?.endsWith("/BankruptcyCasePanel.svelte")) {
+        if (source === "../lib/surreal") return "\0paper-case-db-fixture";
+        if (source === "../lib/workspace-store.svelte") return "\0paper-case-workspace-fixture";
+      }
       if (importer?.endsWith("RosterMeetingRecords.svelte") && source === "../../components/CreditorAnnouncementsDialog.svelte") {
         return fileURLToPath(new URL("./mocks/Empty.svelte", import.meta.url));
       }
@@ -27,6 +31,7 @@ function meetingMocks(): Plugin {
     load(id) {
       if (id === "\0pm-auth-mock") {
         return `export async function refresh() { return "fixture-token"; }
+          export function getToken() { return "fixture-token"; }
           export function getUser() { return { profile: { name: "主持人" } }; }
           export async function signinRedirect() { return undefined; }
           export async function signoutRedirect() { return undefined; }`;
@@ -81,6 +86,22 @@ function meetingMocks(): Plugin {
           }
         `;
       }
+      if (id === "\0paper-case-workspace-fixture") return `export function getCurrentWorkspace() { return {slug:"fixture", dbName:"fixture",role:"admin"}; }
+        export function getConnectionState() { return "open"; }`;
+      if (id === "\0paper-case-db-fixture") return `
+        const connection = {
+          async query(sql, bindings = {}) {
+            if (sql.startsWith("SELECT * FROM bankruptcy_case:current")) return window.__paperCase ? [window.__paperCase] : [];
+            if (sql.startsWith("UPSERT $id MERGE $data")) {
+              if (window.__paperCaseSaveFails) throw new Error("fixture case save refused");
+              window.__paperCase = { ...bindings.data, id: "bankruptcy_case:current", updated_at: new Date() };
+              return [{ id: "bankruptcy_case:current" }];
+            }
+            return [];
+          },
+          async transaction(run) { return run(connection); }
+        };
+        export function getSurreal() { return connection; }`;
       if (id === "\0pm-surreal-mock") return `export function getSurreal() { return {}; }`;
       if (id === "\0pm-roster-db-mock") return `export function getSurreal() { return { async query() { return []; } }; }
         export function isWorkspaceConnectionWriteLocked() { return false; }`;

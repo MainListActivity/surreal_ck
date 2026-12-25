@@ -46,7 +46,17 @@ window.WebSocket = FakeTranscriptSocket as never;
 
 const params = new URLSearchParams(window.location.search);
 const target = document.getElementById("app")!;
-if (params.get("mode") === "roster-admin" || params.get("mode") === "roster-polls") {
+if (params.get("mode") === "paper-intake") {
+  const { setPageLocale } = await import("../src/lib/i18n/locale");
+  setPageLocale(params.get("locale") === "en" ? "en" : "zh");
+  const { default: PaperClaim } = await import("../src/components/PaperClaim.svelte");
+  mount(PaperClaim, { target, props: { endpoint: "/api/fixture/paper", row: { id: "creditor_roster:fixture", name: "Fixture", identity_code: "SYNTHETIC" } } });
+} else if (params.get("mode") === "roster-public-schedule") {
+  const { setPageLocale } = await import("../src/lib/i18n/locale");
+  setPageLocale(params.get("locale") === "en" ? "en" : "zh");
+  const { default: RosterMeetingScreen } = await import("../src/features/meeting/RosterMeetingScreen.svelte");
+  mount(RosterMeetingScreen, { target, props: { pass:"fixture-only", checkLabel:"" } });
+} else if (params.get("mode") === "roster-admin" || params.get("mode") === "roster-polls") {
   const { setPageLocale } = await import("../src/lib/i18n/locale");
   setPageLocale(params.get("locale") === "en" ? "en" : "zh");
   if (params.get("mode") === "roster-admin") {

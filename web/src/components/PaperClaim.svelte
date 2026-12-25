@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import BankruptcyCasePanel from "./BankruptcyCasePanel.svelte";
   import { getToken } from "../lib/auth";
   import { claimsTokensCatalog } from "../lib/i18n/claims-tokens";
   import { claimLabels } from "../lib/i18n/claim-labels";
@@ -25,9 +26,14 @@
   let busy = $state(false);
   let receipt = $state("");
   let error = $state("");
+  let caseRequired = $state(false);
+  let registeringCase = $state(false);
   const today = $derived(zone ? new Intl.DateTimeFormat("sv-SE",{timeZone:zone}).format() : "");
 
-  class RequestError extends Error {}
+  class RequestError extends Error {
+    readonly code?: string;
+    constructor(message: string, code?: string) { super(message); this.code = code; }
+  }
   async function request<T>(body: Record<string, unknown> | FormData, path = ""): Promise<T> {
     const token = getToken();
     if (!token) throw new RequestError(t.paperError);
@@ -39,7 +45,7 @@
       const data = await response.json() as {error?: {code?: string}};
       throw new RequestError(data.error?.code === "paper-case-required" ? t.paperCase
         : response.status === 409 ? t.paperConflict : path ? t.paperUploadError
-        : response.status === 400 ? t.paperInvalid : t.paperError);
+        : response.status === 400 ? t.paperInvalid : t.paperError, data.error?.code);
     }
     return await response.json() as T;
   }
@@ -48,16 +54,25 @@
     busy = true;
     error = "";
     try { await task(); }
-    catch (e) { error = e instanceof RequestError ? e.message : t.paperError; }
+    catch (e) {
+      caseRequired = e instanceof RequestError && e.code === "paper-case-required";
+      error = e instanceof RequestError ? e.message : t.paperError;
+    }
     finally { busy = false; }
   }
-  async function read() {
+  async function read(preserveZone = false) {
     const result = await request<Summary>({action:"read"});
     info = result;
-    zone = result.zone;
+    if (!preserveZone || result.fixed || !zone) zone = result.zone;
     checked = false;
+    caseRequired = false;
+    registeringCase = false;
   }
-  onMount(() => { void run(read); });
+  function caseSaved() {
+    // Re-check the existing server-side gate, keeping the original paper draft mounted.
+    void run(() => read(true));
+  }
+  onMount(() => { void run(() => read()); });
   async function begin() {
     if (!checked || !info || info.draft) return;
     await request({action:"begin", zone, received, source, items, statement, identity:row.identity_code, creditor:row.name});
@@ -89,7 +104,15 @@
   {#if busy}<p role="status">{t.paperBusy}</p>{/if}
   {#if error}
     <p role="alert">{error}</p>
-    <button type="button" disabled={busy} onclick={() => void run(read)}>{t.paperReload}</button>
+    {#if caseRequired || registeringCase}
+      <button type="button" disabled={busy} aria-expanded={registeringCase}
+        onclick={() => { registeringCase = !registeringCase; }}>{registeringCase ? t.paperCloseCase : t.paperRegisterCase}</button>
+    {/if}
+    <button type="button" disabled={busy} onclick={() => void run(() => read(true))}>{t.paperReload}</button>
+  {/if}
+  {#if registeringCase && !receipt}
+    <p>{t.paperCasePreserve}</p>
+    <BankruptcyCasePanel canEdit={true} expanded section="case" onupdated={caseSaved} />
   {/if}
   {#if receipt}
     <p role="status">{t.paperDone} {receipt}</p>
@@ -117,7 +140,7 @@
   {:else if info}
     <p>{t.paperInfo}</p>
     <form onsubmit={e => { e.preventDefault(); void run(begin); }}>
-      <fieldset disabled={busy} onchange={e => { if (e.target instanceof HTMLElement && !e.target.matches('[type=checkbox]')) checked = false; }}>
+      <fieldset disabled={busy || registeringCase} onchange={e => { if (e.target instanceof HTMLElement && !e.target.matches('[type=checkbox]')) checked = false; }}>
         <label>{t.paperZone}<select disabled={info.fixed} bind:value={zone}>
           {#each zones.includes(zone) ? zones : [zone,...zones] as value}<option {value}>{value}</option>{/each}
         </select></label>
