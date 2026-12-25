@@ -2,9 +2,10 @@
 // 写操作（消耗 AI 额度）——默认不跑，需 QA_ENABLE_WRITE=1。
 // 断线方式：CDP 模拟离线（比杀 WS 更贴近用户场景且安全）。
 import { expect } from "@playwright/test";
-import { skipUnlessWrite, test } from "../helpers/session";
+import { skipUnlessSelected, skipUnlessWrite, test } from "../helpers/session";
 import { enterWritableWorkspace } from "../helpers/workspace";
 
+test.beforeEach(() => skipUnlessSelected("reconnect-resume-511"));
 test.beforeEach(() => skipUnlessWrite());
 
 test("511: AI run 中断网→恢复后同 run 续读到最终交付", async ({ authedPage }) => {

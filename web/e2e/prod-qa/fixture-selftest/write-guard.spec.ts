@@ -59,3 +59,14 @@ test("写入保护：每个写入类用例都确认工作区", () => {
     }
   }
 });
+
+test("成组运行不跑花钱的项", async () => {
+  for (const [file, item] of [
+    ["ai-silent-period", "ai-silent-period"], ["ai-proposal-cards", "ai-proposal-cards"], ["reconnect-resume-511", "reconnect-resume-511"],
+    ["trial-single-use-550", "trial-single-use-550"], ["transcription-quota-551", "transcription-quota-551"],
+    ["ver-vo-579", "ver-vo-579"], ["claims-vertical-573", "claims-hints"],
+  ]) {
+    const source = readFileSync(new URL(`../items/${file}.spec.ts`, import.meta.url), "utf8");
+    expect(source, file).toContain(`skipUnlessSelected("${item}")`);
+  }
+});

@@ -65,6 +65,9 @@ edge 给 rum_vital/rum_error 行打 `syn=1`（读出默认排除），API 分钟
 不是合成工作区，或登录后被带到别的工作区，都会直接失败，不写入也不显示为跳过。
 巡检自己的 `synth-monitor` 用例除外，它只在巡检工作区写一行并随即删除。
 
+会消耗 AI、转写额度或一次性试用资格的项，在「全部」类选项里一律跳过，只有单独选中才跑。
+`claims-hints` 会调用 AI 且没有对应选项，只能在本机设 `ITEM=claims-hints` 运行。
+
 ## fixture 自检
 
 网页改动也会让自检失效，所以它同时接在 `test:private-meeting-browser` 后面，随主干门禁的浏览器作业运行。

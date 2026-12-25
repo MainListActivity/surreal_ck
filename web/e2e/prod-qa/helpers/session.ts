@@ -33,3 +33,8 @@ export function skipUnlessWrite(): void {
   }
   requireWritableWorkspace(env.workspaceSlug);
 }
+
+/** 会消耗 AI、转写额度或一次性资格的项：成组运行时一律跳过，只有单独选中（ITEM 等于该项）才跑。 */
+export function skipUnlessSelected(item: string): void {
+  qaTest.skip(process.env.ITEM !== item, `会产生费用或一次性消耗，仅在单独选择 ${item} 时运行`);
+}

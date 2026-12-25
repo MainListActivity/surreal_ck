@@ -1,9 +1,10 @@
 // AI-006/007：提案卡（proposed workspace patch）与快照。写操作（触发 AI 提案+可能确认写入）——
 // 默认不跑，需 QA_ENABLE_WRITE=1。提案确认会写 QA 工作区数据。
 import { expect } from "@playwright/test";
-import { skipUnlessWrite, test } from "../helpers/session";
+import { skipUnlessSelected, skipUnlessWrite, test } from "../helpers/session";
 import { enterWritableWorkspace } from "../helpers/workspace";
 
+test.beforeEach(() => skipUnlessSelected("ai-proposal-cards"));
 test.beforeEach(() => skipUnlessWrite());
 
 test("ai-proposals: 触发结构提案→提案卡渲染→快照/diff 可见", async ({ authedPage }) => {

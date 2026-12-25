@@ -1,9 +1,10 @@
 // AI 慢模型静默期：发送消息后到首个 token 之间应有进度/思考中 UI，不得死寂。
 // 写操作（消耗 QA 账号 AI 额度）——默认不跑，需 QA_ENABLE_WRITE=1。
 import { expect } from "@playwright/test";
-import { skipUnlessWrite, test } from "../helpers/session";
+import { skipUnlessSelected, skipUnlessWrite, test } from "../helpers/session";
 import { enterWritableWorkspace } from "../helpers/workspace";
 
+test.beforeEach(() => skipUnlessSelected("ai-silent-period"));
 test.beforeEach(() => skipUnlessWrite());
 
 test("ai-silent: 发送后静默期内有进度反馈，最终有回复", async ({ authedPage }) => {

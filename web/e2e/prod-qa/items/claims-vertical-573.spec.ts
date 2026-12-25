@@ -12,7 +12,7 @@ import {
 } from "../helpers/claims-import";
 import { qaEnv } from "../helpers/env";
 import { QaCleanup, loginRole, roleCredentials, roleEnvNames } from "../helpers/roles";
-import { skipUnlessWrite } from "../helpers/session";
+import { skipUnlessSelected, skipUnlessWrite } from "../helpers/session";
 import { enterWritableWorkspace } from "../helpers/workspace";
 import { deleteWorkbookExact, openAuthenticatedWorkspaceDb } from "../helpers/workspace-db";
 
@@ -202,6 +202,7 @@ test("claims-import: 中文表头多 sheet xlsx 导入闭环", async ({ browser 
 });
 
 test("claims-hints: 行分析领域提示（模板与非模板对比）", async ({ browser }) => {
+  skipUnlessSelected("claims-hints");
   skipUnlessWrite();
   test.setTimeout(240_000);
   const session = await loginRole(browser, "primary");

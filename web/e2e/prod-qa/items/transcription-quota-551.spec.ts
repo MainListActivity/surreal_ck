@@ -2,12 +2,13 @@
 // 写操作（消耗/耗尽 QA 账号转写额度）——默认不跑，需 QA_ENABLE_WRITE=1。
 // 前置：QA 工作区配额已配置为接近用尽（依赖运营侧配置）。额度充足时本项 skip。
 import { expect } from "@playwright/test";
-import { skipUnlessWrite, test } from "../helpers/session";
+import { skipUnlessSelected, skipUnlessWrite, test } from "../helpers/session";
 import { enterWritableWorkspace } from "../helpers/workspace";
 
 test.beforeEach(() => skipUnlessWrite());
 
 test("551: 转写额度用尽停转写+提示", async ({ authedPage }) => {
+  skipUnlessSelected("transcription-quota-551");
   const page = authedPage;
   test.setTimeout(300_000);
   await enterWritableWorkspace(page);
