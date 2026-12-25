@@ -101,6 +101,7 @@ block-cache-size = "64MB"
 [rocksdb.lockcf]
 block-cache-size = "32MB"
 [raftstore]
+raft-entry-max-size = "32MB"
 store-pool-size = 2
 apply-pool-size = 2
 raft-election-timeout-ticks = 30

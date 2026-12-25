@@ -1,0 +1,2 @@
+set -euo pipefail
+timeout 800 python3 -I scripts/deploy/surrealdb-offsite-backup.py restore --git-sha $(cat /tmp/w/sha) --endpoint http://127.0.0.1:18099 --backend tikv --credentials /tmp/w/creds.json --scratch /tmp/w/scratch --certificate /tmp/w/cert.pem --rclone-config /tmp/w/rclone.conf --remote offsite:bucket/surrealdb --object $(jq -r .object /tmp/w/b.json) --sha256 $(jq -r .sha256 /tmp/w/b.json) --key /tmp/w/key.pem --allow-access-key-rotation --confirm-isolated-target 2>&1 | sed 's/^/E2E restore /'
