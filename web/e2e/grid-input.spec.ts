@@ -309,3 +309,20 @@ for (const method of ["mouse", "touch"] as const) {
     });
   });
 }
+
+test("行侧栏显示所选记录的改动历史，可导出；没有历史的行说明原因", async ({ page }) => {
+  await page.goto("/e2e/grid-input.html?row-order&history");
+  const items = page.locator(".history > li");
+  await expect(items).toHaveCount(2);
+  await expect(items.first()).toContainText("张三");
+  await expect(items.first()).toContainText("批量更改");
+  await expect(items.first().locator("dt")).toHaveText("排序值");
+  await expect(items.first().locator("del")).toHaveText("1");
+  await expect(items.first().locator("ins")).toHaveText("9");
+  await expect(items.nth(1)).toContainText("新增了这条记录");
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "导出这条记录的历史" }).click();
+  expect((await download).suggestedFilename()).toBe("改动历史-enterprise_ledger_r1.csv");
+  await page.evaluate(() => (window as Window & { __selectRow?: (id: string) => void }).__selectRow?.("enterprise_ledger:r2"));
+  await expect(page.getByText("还没有改动记录", { exact: false })).toBeVisible();
+});

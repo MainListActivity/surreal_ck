@@ -384,7 +384,7 @@ export async function syncEmployeeClaimsToRoster(conn: SurrealConn): Promise<num
         UPSERT type::record("creditor_roster", "employee_" + crypto::sha256(<string>$employee)) SET
           employee_claim_id = $employee, subject_type = "person", name = $employee.employee_name,
           identity_code = "EMPLOYEE-" + crypto::sha256(<string>$employee),
-          voting_weight = 0, reorg_group_summary = $summary
+          voting_weight = 0, reorg_group_summary = $summary, change_source = "sync"
         RETURN id; /* redact */`, {
         employee: id, summary: eligible ? `职工债权 ${employee.total_amount.toFixed(2)}` : undefined,
       });

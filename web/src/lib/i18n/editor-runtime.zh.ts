@@ -1,4 +1,6 @@
 export const editorRuntimeZh = {
+  calendarDateReview: "待核对",
+  ungrouped: "未分组",
   adminRequired: "需要管理员权限",
   missingHeader: "CSV 缺少表头",
   blankRecord: "空白记录",

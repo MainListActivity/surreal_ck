@@ -12,6 +12,8 @@ import {
   scanTable,
   type DriftQueryClient,
   type FieldInfo,
+  buildTemplateCatalog,
+  scanTemplateDrift,
 } from "./schema-drift";
 
 function field(partial: Partial<FieldInfo> & { name: string; kind: string }): FieldInfo {
@@ -240,4 +242,24 @@ DEFINE FIELD y ON t TYPE int;`;
     expect(blocks[0]).toContain('owner_user IS NONE AND status = "running" AND created_at IS NONE');
     expect(deriveDeleteCountSql(blocks[0])).not.toBeNull();
   });
+});
+
+test("模板比对：缺表与宽松表按待执行迁移能否先纠正来判定，缺字段只提示", async () => {
+  const first = { version: 1, sql: "DEFINE TABLE IF NOT EXISTS log SCHEMAFULL;\nDEFINE FIELD IF NOT EXISTS actor ON TABLE log TYPE string;" };
+  const addsField = { version: 2, sql: "DEFINE FIELD IF NOT EXISTS extra ON TABLE log TYPE object;" };
+  const repairs = { version: 2, sql: "DEFINE TABLE IF NOT EXISTS log SCHEMAFULL;\nALTER TABLE log SCHEMAFULL;\nDEFINE FIELD IF NOT EXISTS extra ON TABLE log TYPE object;" };
+  const scan = async (scripts: Array<{ version: number; sql: string }>, log?: { schemafull: boolean }) => {
+    const { blocking, advisory } = await scanTemplateDrift({
+      use: async () => undefined,
+      query: async (sql) => sql.startsWith("INFO FOR DB")
+        ? [{ tables: [{ name: "schema_version", schemafull: true }, { name: "customer_table", schemafull: false }, ...(log ? [{ name: "log", ...log }] : [])] }]
+        : sql.startsWith("SELECT") ? [[1]] : [{ fields: [], indexes: [], events: [] }],
+    }, "ns", "ws_x", buildTemplateCatalog(scripts));
+    return { blocking, advisory };
+  };
+  expect(await scan([first, addsField])).toEqual({ blocking: ["log(missing)"], advisory: [] });
+  expect(await scan([first, addsField], { schemafull: false })).toEqual({ blocking: ["log(schemaless)"], advisory: ["log.actor(fields)"] });
+  expect(await scan([first, addsField], { schemafull: true })).toEqual({ blocking: [], advisory: ["log.actor(fields)"] });
+  expect((await scan([first, repairs])).blocking).toEqual([]);
+  expect((await scan([first, repairs], { schemafull: false })).blocking).toEqual([]);
 });

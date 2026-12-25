@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { CallTerminatedError, DateTime, Surreal } from "surrealdb";
-import { formatDateValue } from "@surreal-ck/shared/date-format";
+import { formatDateValue, calendarDateGroupKey, CALENDAR_DATE_REVIEW } from "@surreal-ck/shared/date-format";
 import { gridColumnToStoredDef } from "@surreal-ck/shared/field-schema";
 import type { GridColumnDef, ViewParams } from "@surreal-ck/shared/dto";
 import { createBrowserConn, type LiveMessage, type SurrealConn, type SurrealTransactionWriter } from "./surreal";
@@ -276,21 +276,38 @@ describe("数据表运行时打开与记录入口", () => {
     expect(runtime.snapshot.records).toEqual([{ id: "ent_items:a", values: { name: "甲", amount: 1 } }]);
   });
 
-  test("D9：直连日期穿过网格读边界后可显示，文本和数字保持原值", async () => {
+  test("D9：直连纯日期与旧非零点独立展示，日期时间、文本和数字保持原值", async () => {
     const dates = ["2026-06-02", "2026-06-15"];
-    const h = runtimeHarness(dates.map((day, index) => ({
-      id: `ent_items:d${index}`, name: `记录${index}`, amount: index,
-      due_at: new DateTime(new Date(`${day}T12:00:00`)),
-    })), [...storedColumns(), { key: "due_at", label: "截止日期", field_type: "date", required: false }]);
+    const old = new DateTime("2026-06-02T12:00:00.000000001Z");
+    const h = runtimeHarness([
+      ...dates.map((day, index) => ({
+        id: `ent_items:d${index}`, name: `记录${index}`, amount: index,
+        due_at: new DateTime(`${day}T00:00:00Z`),
+        at: new DateTime(new Date(`${day}T12:00:00`)),
+      })),
+      { id: "ent_items:d2", name: "记录2", amount: 2, due_at: old, at: old },
+    ], [...storedColumns(),
+      { key: "due_at", label: "截止日期", field_type: "date", date_format: "YYYY-MM-DD", required: false },
+      { key: "at", label: "真实时刻", field_type: "date", required: false },
+    ]);
     const runtime = await openDataTableRuntime({
       conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView,
     });
     try {
-      expect(runtime.snapshot.records).toHaveLength(2);
+      expect(runtime.snapshot.records).toHaveLength(3);
       runtime.snapshot.records.forEach((row, index) => {
         expect(row.values.due_at).toBeInstanceOf(DateTime);
-        // GridView 日期 cellTemplate 使用同一入口。
-        expect(formatDateValue(row.values.due_at, "YYYY-MM-DD")).toBe(dates[index]);
+        expect(row.values.at).toBeInstanceOf(DateTime);
+        if (index < dates.length) {
+          expect(formatDateValue(row.values.due_at, "YYYY-MM-DD", "待核对")).toBe(dates[index]);
+          expect(calendarDateGroupKey(row.values.due_at)).toBe(dates[index]);
+          expect(formatDateValue(row.values.at, undefined)).toBe(`${dates[index]} 12:00:00`);
+        } else {
+          expect(String(row.values.due_at)).toBe(old.toISOString());
+          expect(formatDateValue(row.values.due_at, "YYYY-MM-DD", "待核对")).toBe(`[待核对] ${old.toISOString()}`);
+          expect(calendarDateGroupKey(row.values.due_at)).toBe(CALENDAR_DATE_REVIEW);
+          expect(String(row.values.at)).toBe(old.toISOString());
+        }
         expect(row.values.name).toBe(`记录${index}`);
         expect(row.values.amount).toBe(index);
       });

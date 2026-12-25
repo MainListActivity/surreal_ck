@@ -1,7 +1,7 @@
 import { parseCaseStep, type CaseStepKey, type CaseStepView } from "./case-workflow";
 import type { WorkspaceWriteStatus } from "./workspace-write-state";
 
-export type CaseWriteGate = "ready" | "checking" | "unverified" | "lapsed" | "admin_required";
+export type CaseWriteGate = "ready" | "checking" | "unverified" | "lapsed" | "upgrading" | "admin_required";
 
 export function resolveCaseWriteGate(input: {
   isAdmin: boolean;
@@ -13,6 +13,7 @@ export function resolveCaseWriteGate(input: {
   if (input.writeStatus === "checking") return "checking";
   if (input.writeStatus === "unverified") return "unverified";
   if (input.writeStatus === "lapsed") return "lapsed";
+  if (input.writeStatus === "upgrading") return "upgrading";
   return "admin_required";
 }
 

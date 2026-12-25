@@ -4,7 +4,7 @@ import { NATIVE_QUOTA_EXPECTED_CONTRACT } from "@surreal-ck/shared/native-quota"
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { QueryError, ValidationError } from "surrealdb";
+import { ConnectionUnavailableError, QueryError, RecordId, ThrownError, ValidationError } from "surrealdb";
 import { migrateAllWorkspaces } from "./migration-runner";
 
 type QueryCall = {
@@ -223,7 +223,7 @@ describe("workspace migration runner", () => {
       loadScripts: async () => fakeScripts(1, 2, 3),
     });
 
-    expect(result).toEqual({ total: 1, migrated: [] });
+    expect(result).toEqual({ total: 1, migrated: [], held: [] });
 
     const migrationSql = db.queryCalls
       .map((call) => call.sql.trim())
@@ -241,7 +241,7 @@ describe("workspace migration runner", () => {
       loadScripts: async () => fakeScripts(...Array.from({ length: 20 }, (_, index) => index + 1)),
     });
 
-    expect(result).toEqual({ total: 1, migrated: [] });
+    expect(result).toEqual({ total: 1, migrated: [], held: [] });
     expect(
       db.queryCalls.some((call) => call.sql.includes("install") || call.sql.includes("sheet_resource")),
     ).toBe(false);
@@ -270,7 +270,7 @@ describe("workspace migration runner", () => {
       loadScripts: async () => scripts,
     });
 
-    expect(result).toEqual({ total: 1, migrated: [] });
+    expect(result).toEqual({ total: 1, migrated: [], held: [] });
     expect(workspace.schemaVersion).toBe(20);
     expect(db.queryCalls.some((call) => call.sql.includes("-- repair resource library"))).toBe(true);
     expect(db.queryCalls.some((call) => call.sql.includes("UPSERT schema_version"))).toBe(false);
@@ -431,7 +431,7 @@ describe("workspace migration runner", () => {
       },
     });
 
-    expect(result).toEqual({ total: 0, migrated: [] });
+    expect(result).toEqual({ total: 0, migrated: [], held: [] });
     expect(loadScriptsCalls).toBe(0);
     expect(db.useCalls).toEqual([{ namespace: "main", database: "_system" }]);
   });
@@ -447,7 +447,7 @@ describe("workspace migration runner", () => {
 
     const result = await migrateAllWorkspaces(db, { loadScripts: async () => fakeScripts(1, 2) });
 
-    expect(result).toEqual({ total: 5, migrated: [{ dbName: "ws_archived", fromVersion: 1, toVersion: 2 }] });
+    expect(result).toEqual({ total: 5, migrated: [{ dbName: "ws_archived", fromVersion: 1, toVersion: 2 }], held: [] });
     expect(db.useCalls.filter(({ database }) => database !== "_system").map(({ database }) => database))
       .toEqual(["ws_archived"]);
   });
@@ -467,7 +467,7 @@ describe("workspace migration runner", () => {
 
     const result = await migrateAllWorkspaces(db, { loadScripts: async () => fakeScripts(1, 2, 3) });
 
-    expect(result).toEqual({ total: 2, migrated: [{ dbName: "ws_next", fromVersion: 1, toVersion: 3 }] });
+    expect(result).toEqual({ total: 2, migrated: [{ dbName: "ws_next", fromVersion: 1, toVersion: 3 }], held: [] });
     expect(db.queryCalls).toContainEqual({ sql: "SELECT id FROM $workspace;", params: { workspace: "workspace:gone" } });
     expect(db.queryCalls.some(({ sql, params }) => sql.includes("UPDATE $workspace SET") && params?.workspace === "workspace:gone")).toBe(false);
   });
@@ -527,4 +527,53 @@ describe("workspace migration runner", () => {
       ),
     ).toBe(true);
   });
+
+  /** 按真实方式分页，且只有停在系统库时才能读到工作区清单。 */
+  class PagedClient extends FakeMigrationClient {
+    readonly rows = Array.from({ length: 17 }, (_, index) => {
+      const dbName = `ws_${String(index).padStart(2, "0")}`;
+      return { id: new RecordId("workspace", dbName), db_name: dbName, status: "active" };
+    });
+    fault: (database: string) => unknown = () => undefined;
+    constructor() {
+      super(Array.from({ length: 17 }, (_, index) => ({
+        id: `workspace:${index}`, dbName: `ws_${String(index).padStart(2, "0")}`, schemaVersion: 116,
+      })));
+    }
+    override async query(sql: string, params?: Record<string, unknown>) {
+      if (sql.includes("FROM $range")) {
+        if (this.currentDatabase !== "_system") throw new Error(`workspace list read from ${this.currentDatabase}`);
+        const first = this.queryCalls.every((call) => !call.sql.includes("FROM $range"));
+        this.queryCalls.push({ sql, params });
+        return [first ? this.rows.slice(0, 16) : this.rows.slice(16)];
+      }
+      if (sql === "SELECT id FROM $workspace;") return [[{ id: params?.workspace }]];
+      if (sql.startsWith("-- migration")) {
+        const fault = this.fault(this.currentDatabase);
+        if (fault) throw fault;
+      }
+      return super.query(sql, params);
+    }
+  }
+
+  test("一页末尾的工作区升级失败并转只读后，下一页仍从系统库读取，其余全部升级", async () => {
+    const db = new PagedClient();
+    db.fault = (database) => database === "ws_15" ? new ThrownError({ kind: "Thrown", message: "bad data" }) : undefined;
+    const result = await migrateAllWorkspaces(db, { namespace: "main", holdFailures: true, loadScripts: async () => fakeScripts(116, 117) });
+    expect(result.held).toEqual(["ws_15"]);
+    expect(result.migrated.map(({ dbName }) => dbName)).toEqual(db.rows.map((row) => row.db_name).filter((name) => name !== "ws_15"));
+    expect(db.queryCalls.filter(({ sql }) => sql.includes("SET upgrade_hold = {")).map(({ params }) => params))
+      .toEqual([expect.objectContaining({ workspace: db.rows[15]!.id, version: 116, target: 117, reason: "ThrownError" })]);
+  }, 20_000);
+
+  test("连接中断和写冲突不算单个工作区的问题：立即停止，不转只读", async () => {
+    for (const fault of [new ConnectionUnavailableError(), new Error("socket closed"),
+      new QueryError({ kind: "Query", message: "Transaction conflict: fixture. This transaction can be retried" })]) {
+      const db = new PagedClient();
+      db.fault = (database) => database === "ws_03" ? fault : undefined;
+      await expect(migrateAllWorkspaces(db, { namespace: "main", holdFailures: true, loadScripts: async () => fakeScripts(116, 117) }))
+        .rejects.toThrow("workspace migration failed on ws_03");
+      expect(db.queryCalls.some(({ sql }) => sql.includes("upgrade_hold ="))).toBeFalse();
+    }
+  }, 60_000);
 });
