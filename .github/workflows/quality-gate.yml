@@ -248,6 +248,8 @@ jobs:
           python3 -B scripts/deploy/sck-podman-volume-clean.test.py
           python3 -B scripts/ops/sck-backup-restore-drill.test.py
           python3 -B scripts/ops/sck-quota-ledger-patrol.test.py
+          python3 -B scripts/deploy/host-files/generate.py --check
+          python3 -B scripts/deploy/host-files/sck-host-files-check.test.py
           python3 -B scripts/ops/sck-post-switch-check.test.py
           python3 -B scripts/drill/sck-dual-node-drill.test.py
           python3 -B scripts/drill/sck-candidate-verify.test.py

@@ -34,7 +34,7 @@ install -m 0644 scripts/deploy/meeting-evidence/surreal-ck-meeting-evidence-back
 install -m 0644 scripts/deploy/meeting-evidence/surreal-ck-meeting-evidence-backup.timer /etc/systemd/system/
 # 保留仓内默认单元；只在批准采用 D51 的主机覆盖挂载检查。
 install -d -m 0755 /etc/systemd/system/surreal-ck-meeting-evidence-backup.service.d
-printf '%s\n' '[Service]' 'ExecStartPre=' 'ExecStartPre=/usr/bin/test -d /var/lib/surreal-ck-meeting-evidence-custody' > /etc/systemd/system/surreal-ck-meeting-evidence-backup.service.d/10-d51-no-custody-mount.conf
+install -m 0644 scripts/deploy/meeting-evidence/surreal-ck-meeting-evidence-backup.service.d/10-d51-no-custody-mount.conf /etc/systemd/system/surreal-ck-meeting-evidence-backup.service.d/
 systemctl daemon-reload
 systemctl show -p DropInPaths -p ExecStartPre surreal-ck-meeting-evidence-backup.service
 systemctl show -p OnFailure surreal-ck-meeting-evidence-backup.service
