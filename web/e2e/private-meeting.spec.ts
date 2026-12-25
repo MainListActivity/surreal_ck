@@ -522,19 +522,32 @@ test("纸质代录只有确认回执后通知案件进度刷新", async ({ page 
 });
 
 test("名册主体类型中文界面不显示原始枚举，普通表选项保留原文", async ({ page }) => {
-  await page.goto("/e2e/private-meeting-harness.html?mode=professional-labels&locale=zh");
-  for (const label of ["企业", "个人", "自然人"]) {
-    await expect(page.getByRole("button", { name: label, exact: true })).toBeVisible();
-  }
-  for (const value of ["enterprise", "person", "individual"]) {
-    await expect(page.getByRole("button", { name: value, exact: true })).toHaveCount(0);
-  }
-  await page.goto("/e2e/private-meeting-harness.html?mode=professional-labels&locale=en");
-  for (const label of ["Organization", "Person", "Individual"]) {
-    await expect(page.getByRole("button", { name: label, exact: true })).toBeVisible();
-  }
-  await page.goto("/e2e/private-meeting-harness.html?mode=professional-labels&locale=zh&table=ordinary");
-  for (const value of ["enterprise", "person", "individual"]) {
-    await expect(page.getByRole("button", { name: value, exact: true })).toBeVisible();
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message.slice(0, 400)));
+  page.on("response", response => {
+    if (response.status() >= 400 && response.request().resourceType() === "script") {
+      errors.push(`script ${response.status()} ${new URL(response.url()).pathname}`);
+    }
+  });
+  try {
+    await page.goto("/e2e/private-meeting-harness.html?mode=professional-labels&locale=zh");
+    for (const label of ["企业", "个人", "自然人"]) {
+      await expect(page.getByRole("button", { name: label, exact: true })).toBeVisible();
+    }
+    for (const value of ["enterprise", "person", "individual"]) {
+      await expect(page.getByRole("button", { name: value, exact: true })).toHaveCount(0);
+    }
+    await page.goto("/e2e/private-meeting-harness.html?mode=professional-labels&locale=en");
+    for (const label of ["Organization", "Person", "Individual"]) {
+      await expect(page.getByRole("button", { name: label, exact: true })).toBeVisible();
+    }
+    await page.goto("/e2e/private-meeting-harness.html?mode=professional-labels&locale=zh&table=ordinary");
+    for (const value of ["enterprise", "person", "individual"]) {
+      await expect(page.getByRole("button", { name: value, exact: true })).toBeVisible();
+    }
+  } catch (error) {
+    const contents = await page.locator("#app").innerText().catch(() => "(app missing)");
+    console.error("professional-labels fixture:", { errors, contents: contents.slice(0, 600) });
+    throw error;
   }
 });
