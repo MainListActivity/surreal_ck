@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { professionalOptionLabel } from "../../../lib/professional-field-label";
   import { editorCatalog } from "../../../lib/i18n/editor";
   import { fieldHints, fieldIssue } from "../../../lib/i18n/field-feedback";
   import LazyScreen from "../../../components/LazyScreen.svelte";
@@ -14,12 +15,14 @@
 
   let {
     columns,
+    tableName,
     values,
     errors = {},
     disabled = false,
     dense = false,
   }: {
     columns: GridColumnDef[];
+    tableName?: string;
     values: Record<string, unknown>;
     errors?: Record<string, string>;
     disabled?: boolean;
@@ -86,7 +89,7 @@
                 disabled={disabled}
                 onclick={() => updateText(col.key, opt)}
               >
-                <span></span>{opt}
+                <span></span>{professionalOptionLabel(tableName, col.key, opt, $editorCatalog.language)}
               </button>
             {/each}
           </div>
@@ -96,7 +99,7 @@
               <SelectMenu
                 value={String(values[col.key] ?? "")}
                 disabled={disabled}
-                options={[{ value: "", label: copy.selectOption }, ...(col.options ?? []).map((opt) => ({ value: opt, label: opt }))]}
+                options={[{ value: "", label: copy.selectOption }, ...(col.options ?? []).map((opt) => ({ value: opt, label: professionalOptionLabel(tableName, col.key, opt, $editorCatalog.language) }))]}
                 ariaLabel={col.label}
                 onChange={(next) => updateText(col.key, next)}
               />

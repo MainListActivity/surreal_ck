@@ -24,6 +24,7 @@ export const settingsEn = {
     currentWorkspace: "Current workspace",
     refresh: "Refresh",
     basics: "Basics",
+    workspaceIdentifier: "Workspace identifier",
     basicsHint: "The workspace name appears in the sidebar and page titles.",
     readonly: "Read-only",
     currentRole: "Your role",

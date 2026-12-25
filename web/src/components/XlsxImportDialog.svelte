@@ -57,6 +57,14 @@
   const initialParsed = untrack(() => parsed);
   const initialNewWorkbookAllowed = untrack(() => newWorkbookAllowed);
   const initialExistingTargets = untrack(() => existingTargets);
+
+  function rejectedFieldLabel(sheetName: string, field: string): string {
+    const action = view.actions.find((entry) => entry.sheetName === sheetName)?.action;
+    const mapped = action?.kind === "map-existing"
+      ? initialExistingTargets.find((target) => target.id === action.targetSheetId)?.targets.find((target) => target.column.key === field)?.column.label
+      : undefined;
+    return mapped ?? parsed.sheets.find((sheet) => sheet.name === sheetName)?.fields.find((column) => column.key === field)?.label ?? field;
+  }
   let mappingStates = $state<Record<string, { targetId: string; mappings: TemplateImportMapping[] }>>({});
   let undoPreview = $state<ImportUndoPreview | null>(null);
   let undoing = $state(false);
@@ -291,7 +299,7 @@
                 : item.status === "outcome-unknown" ? copy.xlsxOutcomeUnknown
                 : item.status === "failed" ? copy.importFailed : copy.xlsxIgnored}</span>
               {#if item.rejected?.length}
-                <ul class="rejections">{#each item.rejected as rejected}<li>{copy.xlsxSourceRowPrefix} {rejected.rowNumber} {copy.xlsxSourceRowSuffix} {rejected.field}{english ? `: ${copy.importFailed}` : `：${rejected.reason}`}</li>{/each}</ul>
+                <ul class="rejections">{#each item.rejected as rejected}<li>{copy.xlsxSourceRowPrefix} {rejected.rowNumber} {copy.xlsxSourceRowSuffix} {rejectedFieldLabel(item.sheetName, rejected.field)}{english ? `: ${copy.importFailed}` : `：${rejected.reason}`}</li>{/each}</ul>
                 {#if item.rejected.some((row) => row.sourceCells)}
                   <button class="download" type="button" onclick={() => downloadRejected(item.sheetName)}>{$editorCatalog.messages.xlsxDownloadRejected}</button>
                 {/if}

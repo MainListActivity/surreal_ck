@@ -104,6 +104,7 @@ export type WidgetFromDraftContext = {
   existing?: DashboardWidget;
   /** 数据表的展示名；自动标题用，缺省回退表名。 */
   tableLabel?: string;
+  dimensionLabel?: string;
 };
 
 /** 页内唯一的 widget id；手工 builder 与 AI 草稿落成（D3-05）共用。 */
@@ -119,7 +120,7 @@ export function widgetFromDraft(
 ): DashboardWidget {
   return {
     id: ctx.existing?.id ?? newWidgetId(),
-    title: draft.title.trim() || autoTitle(draft, ctx.tableLabel, formatMetric),
+    title: draft.title.trim() || autoTitle(draft, ctx.tableLabel, formatMetric, ctx.dimensionLabel),
     viewType: draft.chartType,
     spec: specFromDraft(draft),
     grid: ctx.existing?.grid ?? nextGridPlacement(ctx.widgets.length, draft.chartType),
@@ -156,9 +157,9 @@ export function nextGridPlacement(index: number, chartType: DashboardViewType) {
   };
 }
 
-function autoTitle(draft: BuilderDraft, tableLabel: string | undefined, formatMetric: typeof metricLabel): string {
+function autoTitle(draft: BuilderDraft, tableLabel: string | undefined, formatMetric: typeof metricLabel, dimensionLabel?: string): string {
   const pieces = [tableLabel ?? draft.baseTable];
-  if (draft.chartType !== "kpi" && draft.dimensionField) pieces.push(draft.dimensionField);
+  if (draft.chartType !== "kpi" && draft.dimensionField) pieces.push(dimensionLabel ?? draft.dimensionField);
   pieces.push(formatMetric(draft.metricOp, draft.metricField || undefined));
   return pieces.join(" ");
 }

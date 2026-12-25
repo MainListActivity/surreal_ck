@@ -425,7 +425,7 @@
               <ObserverManagementPanel slug={workspace.slug} />
             {:else if showTokens}
               {#if writeGate === "ready"}
-                <ClaimsTokenDialog layout="page" />
+                <ClaimsTokenDialog layout="page" onupdated={() => reloadTick++} />
               {:else}
                 {@render writeBlocked(caseCopy.issueLinksAdmin)}
               {/if}

@@ -50,7 +50,16 @@ if (params.get("mode") === "paper-intake") {
   const { setPageLocale } = await import("../src/lib/i18n/locale");
   setPageLocale(params.get("locale") === "en" ? "en" : "zh");
   const { default: PaperClaim } = await import("../src/components/PaperClaim.svelte");
-  mount(PaperClaim, { target, props: { endpoint: "/api/fixture/paper", row: { id: "creditor_roster:fixture", name: "Fixture", identity_code: "SYNTHETIC" } } });
+  mount(PaperClaim, { target, props: { endpoint: "/api/fixture/paper", row: { id: "creditor_roster:fixture", name: "Fixture", identity_code: "SYNTHETIC" }, onsubmitted: () => { target.dataset.paperSubmitted = String(Number(target.dataset.paperSubmitted ?? 0) + 1); } } });
+} else if (params.get("mode") === "professional-labels") {
+  const { setPageLocale } = await import("../src/lib/i18n/locale");
+  setPageLocale(params.get("locale") === "en" ? "en" : "zh");
+  const { default: RecordForm } = await import("../src/features/editor/components/RecordForm.svelte");
+  mount(RecordForm, { target, props: {
+    tableName: params.get("table") === "ordinary" ? "ent_fixture" : "creditor_roster",
+    columns: [{ key: "subject_type", label: "主体类型", fieldType: "single_select", options: ["enterprise", "person", "individual"] }],
+    values: { subject_type: "person" },
+  } });
 } else if (params.get("mode") === "roster-public-schedule") {
   const { setPageLocale } = await import("../src/lib/i18n/locale");
   setPageLocale(params.get("locale") === "en" ? "en" : "zh");

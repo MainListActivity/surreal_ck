@@ -433,7 +433,7 @@
         />
       </label>
       <label>
-        <span>Slug</span>
+        <span>{copy.workspace.workspaceIdentifier}</span>
         <input type="text" value={workspaceSlug || "—"} readonly />
       </label>
       <label>
