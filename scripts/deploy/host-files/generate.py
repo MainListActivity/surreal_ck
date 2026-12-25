@@ -2,7 +2,7 @@
 """由 catalog.json 和 git 历史生成主机手装文件清单 manifest.json。
 
 用法：generate.py          重新生成清单
-      generate.py --check  CI 校验：清单过期、脚本漏登记或安装脚本的校验值过期时报错
+      generate.py --check  只校验：清单过期、脚本漏登记或安装脚本的校验值过期时报错
 
 历史只取主线上已有的版本，未合入的中间提交不会进入清单。
 """
