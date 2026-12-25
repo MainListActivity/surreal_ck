@@ -12,7 +12,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { NotFoundError, RecordId, Surreal } from "surrealdb";
+import { CallTerminatedError, ConnectionUnavailableError, NotFoundError, RecordId, Surreal } from "surrealdb";
 import { env } from "../env";
 import { registerPlatformContentSchemaLeaseTests } from "../content/schema-lease.integration-cases";
 import { retryAtomicConflict } from "./atomic-conflict-retry";
@@ -579,9 +579,10 @@ independentTest("单个工作区升级失败：只有它转为只读并断开成
   };
   const enter = (database: string, token: string) => open(database, (session) => session.authenticate(token));
   /** 管理员建工作簿；普通成员改自己的资料。 */
-  const write = (session: Surreal) => session.query<[unknown[], unknown[]]>(`CREATE workbook SET name = 'After' RETURN VALUE name;
+  const submit = (session: Surreal) => session.query<[unknown[], unknown[]]>(`CREATE workbook SET name = 'After' RETURN VALUE name;
     UPDATE user SET display_name = <string>rand::uuid() WHERE subject = "member" AND $auth.id = id RETURN VALUE display_name;`).collect()
-    .then((results) => results.some((rows) => rows.length > 0), () => false);
+    .then((results) => results.some((rows) => rows.length > 0));
+  const write = (session: Surreal) => submit(session).catch(() => false);
   const alive = async (session: Surreal) => session.query("RETURN 1;").collect().then(() => true, () => false);
   const closed = async (session: Surreal) => {
     for (let i = 0; i < 100; i += 1) { if (!await alive(session)) return true; await Bun.sleep(50); }
@@ -661,7 +662,18 @@ independentTest("单个工作区升级失败：只有它转为只读并断开成
     await expect(migrateAllWorkspaces(client, { namespace, loadScripts: failing, holdFailures: true })).rejects.toThrow("ws_c");
     for (const database of ["ws_a", "ws_c"]) expect(await hold(database)).toEqual({ held: undefined, marker: false, version: 115 });
     await nextTicket();
-    expect(await write(await enter("ws_a", await ticket("ws_a", "admin", "Owner")))).toBeTrue();
+    // 停止并恢复会在几秒内连续撤销两次，数据库心跳重放较早那次时，会把之后新登录的连接也断开一次。
+    // 因此只在这里、只对「连接被关闭」重连一次；其他错误照样失败。
+    // 撤掉条件：数据库重放撤销记录时跳过之后新登录的连接，且本仓库已换用该版本。
+    const enterAndWrite = async () => submit(await enter("ws_a", await ticket("ws_a", "admin", "Owner")));
+    let reconnects = 0;
+    const resumed = await enterAndWrite().catch((error: unknown) => {
+      if (!(error instanceof CallTerminatedError || error instanceof ConnectionUnavailableError)) throw error;
+      reconnects += 1;
+      return enterAndWrite();
+    });
+    console.info("[upgrade-hold] reconnects after abort", reconnects);
+    expect(resumed).toBeTrue();
     // 关闭隔离时，一个失败就停止发布。
     await setPoison("ws_c", false);
     await expect(migrateAllWorkspaces(client, { namespace, loadScripts: failing, holdFailures: false })).rejects.toThrow("ws_a");
