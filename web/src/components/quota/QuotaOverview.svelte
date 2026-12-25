@@ -38,6 +38,7 @@
     quotaApiErrorMessage,
     quotaResourceLabel,
     statusCards,
+    summarizeQuotaMatches,
   } from "../../lib/quota/presentation";
 
   const copy = $derived(quotaMessages[$locale]);
@@ -335,7 +336,8 @@
                 {/if}
               </span>
               {#if resource.selector.kind === "regex" && resource.selector.matched_tables}
-                <span>{copy.matchedCount(formatQuotaCount(resource.selector.matched_tables.length, $locale))}</span>
+                {@const matches = summarizeQuotaMatches(resource.selector.matched_tables)}
+                <span>{copy.matchedCount(formatQuotaCount(matches.names.length + matches.more, $locale))}</span>
               {/if}
             </div>
           </article>
