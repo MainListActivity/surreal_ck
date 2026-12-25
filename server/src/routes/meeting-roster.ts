@@ -16,6 +16,7 @@ import {
   type RosterCreditorStream, type RosterInvitation, type RosterSessionCookie,
 } from "../meeting/roster";
 import { archiveConfigSchema } from "../meeting/roster-archive";
+import { correctionPreviewSchema, correctionSubmitSchema } from "../meeting/roster-correction";
 import type { MeetingEvidenceArchive } from "../meeting/evidence-archive";
 import type { RosterQuery } from "../meeting/roster-gateway";
 import { renderVoteReceipt } from "../meeting/roster-receipt-pdf";
@@ -176,6 +177,8 @@ function param(c: Context<AppBindings>, name: "slug" | "meeting" | "pass" | "pol
   if (!value) throw new HttpError(400, "meeting-roster-invalid", "名册会议参数无效");
   return value;
 }
+
+const correctionInvalid = "更正内容无效：原因必填，人员、金额和人数须填写有效值，不能包含投票选择";
 
 export function createMeetingRosterRoutes(options: Options) {
   const app = new Hono<AppBindings>();
@@ -465,6 +468,17 @@ export function createMeetingRosterRoutes(options: Options) {
     c.json(await service.openPoll(hostActor(c), param(c, "meeting"), await input(c, openPollSchema, 8192)), 201));
   app.get(adminPath + "/:meeting/voting-basis", async (c) =>
     c.json(await service.votingBasis(database(c), param(c, "meeting"))));
+  app.get(adminPath + "/:meeting/corrections", async (c) =>
+    c.json({ versions: await service.corrections(database(c), param(c, "meeting")) }));
+  app.get(adminPath + "/:meeting/corrections/:version/evidence", async (c) => {
+    const version = z.coerce.number().int().min(2).max(1_000_000).safeParse(c.req.param("version"));
+    if (!version.success) throw new HttpError(400, "meeting-roster-invalid", "名册会议参数无效");
+    return c.json(await service.correctionEvidence(database(c), param(c, "meeting"), version.data));
+  });
+  app.post(adminPath + "/:meeting/corrections/preview", async (c) =>
+    c.json(await service.previewCorrection(hostActor(c), param(c, "meeting"), await input(c, correctionPreviewSchema, 512_000, correctionInvalid))));
+  app.post(adminPath + "/:meeting/corrections", async (c) =>
+    c.json(await service.correctResult(hostActor(c), param(c, "meeting"), await input(c, correctionSubmitSchema, 512_000, correctionInvalid)), 201));
   app.get(adminPath + "/:meeting/archive-config", async (c) =>
     c.json(await service.archiveConfig(database(c), param(c, "meeting"))));
   app.put(adminPath + "/:meeting/archive-config", async (c) => {

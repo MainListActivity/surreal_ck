@@ -14,13 +14,14 @@
     POLL_MATTER_TYPES, REORG_VOTING_GROUP_KEYS, RESOLUTION_THRESHOLD_KINDS,
     type EmployeeOfflineBallot, type PollMatterType, type ReorganizationGroupedEvaluation, type ReorgVotingGroupKey, type ResolutionThresholdKind,
   } from "@surreal-ck/shared/roster-polls";
+  import RosterResultCorrection from "./RosterResultCorrection.svelte";
   import CreditorAnnouncementsDialog from "../../components/CreditorAnnouncementsDialog.svelte";
   import { getSurreal } from "../../lib/surreal";
   import { createAdaptivePoller, isTerminalPollingError, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
   import type { createRosterAdminApi, RosterMeeting } from "../../lib/meeting/roster-admin";
   import {
     archivedEvaluations, archivedTallyNotices, archiveFields, buildRosterArchiveCsv, defaultRosterWeightField, isRosterArchiveSheet, localizeRosterArchive,
-    printRosterArchive, readRosterArchive,
+    printRosterArchive, readRosterArchive, tallyNoticeLabel,
     type ArchiveKind, type RosterArchiveConfig, type RosterArchiveSheets, type RosterWorkbookSheet,
   } from "../../lib/meeting/roster-archive";
   import {
@@ -115,6 +116,7 @@
   const evaluations = $derived(archived && !archivedBasis && archivedResults?.size
     ? new Map([...voting.evaluations, ...archivedResults]) : voting.evaluations);
   const archivedHint = $derived(!archived || votingSourceLoading ? undefined
+    : archivedBasis?.correction ? copy.archiveCorrected(archivedBasis.correction.version, formatBeijingTime(archivedBasis.correction.correctedAt))
     : archivedBasis ? copy.archiveFixed
     : archivedReadFailed ? copy.archiveFixedUnavailable
     : !archivedResults ? copy.archiveFixedLoading
@@ -149,7 +151,8 @@
 
   // 归档设置、表决统计口径或线下表决补录有未保存的修改，或正在保存：关闭或刷新页面前提醒。
   const leaveGuard = createMeetingLeaveGuard(typeof window === "undefined" ? undefined : window);
-  const recordsUnsaved = $derived(dirty || JSON.stringify(votingSettings) !== savedVotingSettings || offlineForm !== null);
+  let correcting = $state(false);
+  const recordsUnsaved = $derived(dirty || correcting || JSON.stringify(votingSettings) !== savedVotingSettings || offlineForm !== null);
   $effect(() => { leaveGuard.set(recordsUnsaved || archiveBusy || offlineSaving); });
 
   function inputBasis(value: number, whole = false) {
@@ -203,7 +206,7 @@
   function openResolutionAnnouncement() {
     const noted = [...evaluations].map(([id, evaluation]) => {
       const notice = archivedNotices ? archivedNotices.get(id) : voting.notices.get(id);
-      return notice ? { ...evaluation, tallyNotice: noticeCopy.kinds[notice.kind] } : evaluation;
+      return notice ? { ...evaluation, tallyNotice: tallyNoticeLabel(notice, noticeCopy) } : evaluation;
     });
     // 旧归档只有各议题的判定结果，汇总数字取自其中，不混入当前名册。
     const kept = archived && !archivedBasis && archivedResults?.size
@@ -466,6 +469,12 @@
     }
   }
 
+  /** 更正后或发现他人已更正时，重新读取依据与归档。 */
+  function reloadResult() {
+    if (saved) void loadArchivedNotices(saved.voteSheet);
+    void refreshRosterBasis(rosterSheet?.table_name, rosterWeightField, threshold === "reorganization_grouped");
+  }
+
   function generateArchive() {
     if (!saved || dirty) return;
     void runArchive(performArchiveWrite);
@@ -726,7 +735,7 @@
       </div>
       {#if notice}
         <div class="tally-notice" role="note">
-          <strong>{noticeCopy.kinds[notice.kind]}</strong>
+          <strong>{tallyNoticeLabel(notice, noticeCopy)}</strong>
           {#if notice.capturedAt}<p class="hint">{noticeCopy.capturedAt(formatBeijingTime(notice.capturedAt))}</p>{/if}
           {#if notice.differences.length}
             <details ontoggle={(event) => { if (event.currentTarget.open) openedNotices[poll.id] = true; }}>
@@ -752,7 +761,7 @@
                 </table>
               </div>
             </details>
-          {:else}
+          {:else if !notice.correctedAt}
             <p class="hint">{noticeCopy.noDifference}</p>
           {/if}
         </div>
@@ -884,6 +893,11 @@
     {#if polls && !pollsError}<p>{copy.noPolls}</p>{/if}
   {/each}
 
+  {#if archivedBasis}
+    <RosterResultCorrection {api} {slug} {meeting} polls={polls ?? []} basis={archivedBasis} frozen={frozenBases} tally={voting}
+      onchanged={reloadResult} bind:editing={correcting} />
+  {:else if archived && !votingSourceLoading && !votingSourceError}<p class="hint">{$meetingCatalog.messages.resultCorrection.unsupported}</p>{/if}
+
   <h3>{copy.archive}</h3>
   <p>{copy.archiveIntro}</p>
   {#if archiveNeedsBindPrompt}
@@ -967,7 +981,7 @@
           <button disabled={archiveBusy} onclick={() => exportArchive("ballot", "pdf")}>{copy.ballotsPdf}</button>
         {/if}
       </div>
-      {#if archived}<p class="hint">{copy.archiveFixed}</p>{/if}
+      {#if archivedHint}<p class="hint">{archivedHint}</p>{/if}
       <p class="hint">{copy.pdfHint}</p>
     {/if}
   {/if}

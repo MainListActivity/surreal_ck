@@ -1,4 +1,5 @@
 import type { ArchivedTallyBasis, FrozenVotingBasis } from "@surreal-ck/shared/roster-meeting-tally";
+import type { ResultCorrectionChanges, ResultCorrectionPreview, ResultCorrectionVersion } from "@surreal-ck/shared/roster-result-correction";
 import { meetingRuntime } from "../i18n/meeting-runtime";
 import type { MeetingSfuRoom, RosterMeetingCommand, RosterMeetingModeration } from "@surreal-ck/shared";
 import { refresh } from "../auth";
@@ -13,7 +14,7 @@ export type RosterMeetingInput = {
   admission?: "direct" | "waiting"; concurrency?: "replace" | "reject";
 };
 export type RosterMeeting = Omit<RosterMeetingInput, "admission" | "concurrency"> & {
-  id: string; status: "open" | "closed"; settlement_pending?: boolean; room_id?: string; admission: "direct" | "waiting"; concurrency: "replace" | "reject";
+  id: string; status: "open" | "closed"; settlement_pending?: boolean; room_id?: string; corrected_at?: string; admission: "direct" | "waiting"; concurrency: "replace" | "reject";
 };
 export type RosterPass = {
   id: string; row_id: string; status: "active" | "revoked"; opened_at?: string;
@@ -75,6 +76,12 @@ export function createRosterAdminApi(slug: string, getToken: () => Promise<strin
     polls: async (id: string) => (await json<{ polls: RosterPollResult[] }>(`${meetingPath(id)}/polls`)).polls,
     createPoll: (id: string, input: RosterPollInput) => request(`${meetingPath(id)}/polls`, "POST", input),
     votingBasis: (id: string) => json<{ frozen: FrozenVotingBasis[]; archived?: ArchivedTallyBasis }>(`${meetingPath(id)}/voting-basis`),
+    corrections: async (id: string) => (await json<{ versions: ResultCorrectionVersion[] }>(`${meetingPath(id)}/corrections`)).versions,
+    correctionEvidence: async (id: string, version: number) => (await request(`${meetingPath(id)}/corrections/${version}/evidence`)).blob(),
+    previewCorrection: (id: string, baseVersion: number, changes: ResultCorrectionChanges) =>
+      json<ResultCorrectionPreview>(`${meetingPath(id)}/corrections/preview`, "POST", { baseVersion, changes }),
+    correctResult: (id: string, input: { baseVersion: number; changes: ResultCorrectionChanges; reason: string; digest: string }) =>
+      json<{ version: number; correctedAt: string }>(`${meetingPath(id)}/corrections`, "POST", input),
     archiveConfig: (id: string) => json<RosterArchiveConfig>(`${meetingPath(id)}/archive-config`),
     provisionArchive: (id: string, weightField?: string, language?: Locale) =>
       json<RosterArchiveConfig & { createdCount: number }>(`${meetingPath(id)}/archive-config`, "POST", { weightField, language }),

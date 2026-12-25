@@ -135,6 +135,7 @@
       <h3>{poll.title}</h3>
       <p class="meta"><span class="tag" class:open={!(ended || isPollClosed(poll.deadline, now))}>{ended || isPollClosed(poll.deadline, now) ? copy.closed : copy.open}</span> {poll.allowChange ? copy.canRevote : copy.cannotRevote}</p>
       <p class="meta">{copy.deadline}{" "}<time datetime={poll.deadline}>{formatBeijingTime(poll.deadline)}</time></p>
+      {#if poll.correctedAt}<p class="standing" role="note">{copy.resultCorrected}{" "}<time datetime={poll.correctedAt}>{formatBeijingTime(poll.correctedAt)}</time></p>{/if}
       <details><summary>{copy.revision}</summary><code>{poll.version}</code></details>
       {#if poll.ballot}
         <div role="status">

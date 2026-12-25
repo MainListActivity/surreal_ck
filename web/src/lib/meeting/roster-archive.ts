@@ -10,6 +10,7 @@ import {
   VOTING_WEIGHT_BASIS_KINDS, describeDualVotingBases, type ReorganizationGroupedSummary,
 } from "@surreal-ck/shared/roster-polls";
 import { readArchivedEvaluation, readTallyNotice, TALLY_NOTICE_KINDS, type ArchivedEvaluation, type TallyNotice } from "@surreal-ck/shared/roster-meeting-tally";
+import { formatBeijingTime } from "@surreal-ck/shared/date-format";
 import { ARCHIVE_SHEET_SPECS, type ArchiveKind } from "@surreal-ck/shared/workbook-system-specs";
 import { StringRecordId } from "surrealdb";
 import { ballotChoiceText, ballotIneligibleReasonText, rosterIdentityHintText } from "../i18n/meeting";
@@ -196,8 +197,14 @@ export async function readRosterArchive(
   const label = meetingZh.rosterExports.archiveTitles[kind];
   const fields = Object.keys(archiveFields[kind]);
   if (kind === "vote" && rows.some((row) => typeof row.legal_result === "string")) fields.push("legal_result");
-  const notices = [...archivedTallyNotices(rows).values()].map(({ title, notice }) => meetingZh.tallyNotice.titled(title, meetingZh.tallyNotice.kinds[notice.kind]));
+  const notices = [...archivedTallyNotices(rows).values()].map(({ title, notice }) => meetingZh.tallyNotice.titled(title, tallyNoticeLabel(notice, meetingZh.tallyNotice)));
   return { label, fields, rows, ...(notices.length ? { notices } : {}) };
+}
+
+/** 计票说明的展示文字。更正过的结果附更正时间，有归档后补录的线下票时一并标明。 */
+export function tallyNoticeLabel(notice: TallyNotice, copy: MeetingMessages["tallyNotice"]): string {
+  return [copy.kinds[notice.kind], ...(notice.correctedAt ? [copy.correctedAt(formatBeijingTime(notice.correctedAt))] : []),
+    ...(notice.offlineBackfilled ? [copy.offlineBackfilled] : [])].join(copy.separator);
 }
 
 /** 归档时保存的判定结果，按议题编号索引。历史归档的自由文本不含判定明细。 */
@@ -306,7 +313,7 @@ export function localizeRosterArchive(
 ): ArchiveTable {
   if (language === "zh") return table;
   const { rosterExports } = copy;
-  const notices = [...archivedTallyNotices(table.rows).values()].map(({ title, notice }) => copy.tallyNotice.titled(title, copy.tallyNotice.kinds[notice.kind]));
+  const notices = [...archivedTallyNotices(table.rows).values()].map(({ title, notice }) => copy.tallyNotice.titled(title, tallyNoticeLabel(notice, copy.tallyNotice)));
   return {
     ...table,
     ...(notices.length ? { notices } : {}),

@@ -9,7 +9,8 @@ import { archivableTallyNotices, buildArchivedMeetingTally, captureArchivedTally
 import { dateTimeTimestamp, toIsoDateTimeString } from "../db/surreal-values";
 import { HttpError } from "../http-error";
 import { callRosterGateway, rosterArchiveApi, type RosterQuery } from "./roster-gateway";
-import { storeTally, type StoredTally } from "./roster-archived-tally";
+import { WORKSPACE_READ_ONLY } from "../workspaces/workspace-write-access";
+import { storeTally, type FixedTally } from "./roster-archived-tally";
 import { archiveVoteRowKey, recordDigest, rosterJoinedSubjects, rows, voteResultsWithAttendance, type Ballot } from "./roster-votes";
 
 export const archiveConfigSchema = z.object({
@@ -136,6 +137,11 @@ function exportBallot(ballot: Ballot) {
     revision: ballot.revision, weight: jsonify(ballot.weight) };
 }
 
+/** 随归档一起写入的更正版本。 */
+export type CorrectionWrite = {
+  version: number; base_digest: string; digest: string; reason: string; outcome: string;
+  corrected_by: string; corrected_by_name: string; corrected_at: DateTime;
+};
 export async function archiveMeeting(
   db: RosterQuery,
   meeting: ArchiveMeeting,
@@ -145,9 +151,11 @@ export async function archiveMeeting(
   quota: NativeQuotaInfo,
   checkValuesBySubject?: ReadonlyMap<string, unknown>,
   settlementWrite?: (body: Record<string, unknown>) => Promise<void>,
-  frozen: readonly FrozenVotingBasis[] = [],
-  archived?: { basis: ArchivedTallyBasis; stored: StoredTally },
+  live: readonly FrozenVotingBasis[] = [],
+  archived?: Pick<FixedTally, "basis" | "frozen" | "stored" | "version">,
+  correction?: CorrectionWrite,
 ) {
+  const frozen = archived?.frozen ?? live;
   const meetingId = String(meeting.id);
   const events = rows<TimelineEvent>(await db.query(
     "SELECT * FROM roster_meeting_event WHERE meeting = $meeting AND at <= $cutoff ORDER BY at, id;",
@@ -186,6 +194,9 @@ export async function archiveMeeting(
     for (const { subject, name } of poll.ballots) {
       if (!expected.has(subject)) expected.set(subject, { subject, name });
     }
+  }
+  for (const person of archived?.basis.correction?.people ?? []) {
+    if (!expected.has(person.subject)) expected.set(person.subject, person);
   }
   const attendance = [...expected.values()].map((subject) => ({
     id: new RecordId(targets.attendance.table_name, "meeting_" + recordDigest(meetingId, subject.subject)),
@@ -244,7 +255,8 @@ export async function archiveMeeting(
             return [{
               subject,
               revisions: revisions.map(exportBallot),
-              reorgGroups: voting?.groupsBySubject.get(subject),
+              // 更正时移出的人员没有份额，回执应显示未计入。
+              reorgGroups: voting?.groupsBySubject.get(subject) ?? (basis?.correction && evaluatedPoll?.threshold === "reorganization_grouped" ? {} : undefined),
               ...(annotation ? { votingStatus: annotation } : {}),
             }];
           })),
@@ -327,13 +339,15 @@ export async function archiveMeeting(
     ...binding, mode: "write", entries: [...attendance, ...votes],
     ...(targets.ballot ? { ballots: ballotEntries } : {}), subjects,
     // 会议进行中生成的只是阶段归档，不固定结果。
-    ...(meeting.status === "closed" ? { tally: archived?.stored ?? storeTally(basis) } : {}),
+    ...(meeting.status === "closed" ? { tally: archived?.stored ?? storeTally(basis), version: archived?.version ?? 1 } : {}),
+    ...(correction ? { correction } : {}),
   };
   try {
     if (settlementWrite) await settlementWrite(body);
     else await db.query(`
       BEGIN TRANSACTION;
       LET $archive = api::invoke('${rosterArchiveApi}', { method: 'post', body: $body });
+      IF $archive.body.code = 'workspace-read-only' { THROW "archive-workspace-read-only"; };
       IF $archive.status = 409 { THROW "archive-binding-changed"; };
       IF $archive.status != 200 { THROW "archive-write-failed"; };
       COMMIT TRANSACTION;
@@ -344,6 +358,9 @@ export async function archiveMeeting(
     }
     if (isRetryableConflict(error) || (error instanceof Error && error.message.includes("archive-binding-changed"))) {
       throw archiveConflict();
+    }
+    if (error instanceof Error && error.message.includes("archive-workspace-read-only")) {
+      throw new HttpError(409, WORKSPACE_READ_ONLY, "托管订阅已失效，工作区目前只读，仍可查看和导出数据。");
     }
     if (error instanceof Error && error.message.includes("archive-write-failed")) throw archiveUnavailable();
     throw error;

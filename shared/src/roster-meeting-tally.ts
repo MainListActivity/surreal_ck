@@ -26,16 +26,20 @@ export type TallyDifference = {
   /** 当前债权数据对应的权重。缺省表示已不在名册中。 */
   current?: TallyWeight;
 };
-export const TALLY_NOTICE_KINDS = ["snapshot", "snapshot_changed", "weight_changed"] as const;
+export const TALLY_NOTICE_KINDS = ["snapshot", "snapshot_changed", "weight_changed", "corrected", "corrected_snapshot"] as const;
 export type TallyNotice = {
   kind: typeof TALLY_NOTICE_KINDS[number]; tallyNoticeText: string; capturedAt?: string; differences: TallyDifference[];
   /** 归档只保留部分明细时的总人数。 */
   differenceTotal?: number;
+  /** 归档后更正过的会议：更正时间，以及该议题是否有归档后补录的线下票。 */
+  correctedAt?: string; offlineBackfilled?: true;
 };
 export const tallyNoticeZh: Record<TallyNotice["kind"], string> = {
   snapshot: "计票按到期前快照",
   snapshot_changed: "计票按到期前快照，之后债权数据有变更",
   weight_changed: "计票权重与投票时记录的权重不同，计票结果未作改动",
+  corrected: "结果已更正",
+  corrected_snapshot: "结果已更正，已偏离到期前快照",
 };
 
 export type TallyPoll = RosterVotingPoll & { weighted?: boolean };
@@ -64,6 +68,15 @@ export type ArchivedTallyBasis = {
   others: string[]; joined: Record<string, number[]>;
   /** 归档时使用的到期前快照份数，用于核对。 */
   frozenCount: number;
+  /** 由更正记录推算得出，不写入首次归档的依据。 */
+  correction?: AppliedCorrection;
+};
+export type AppliedCorrection = {
+  version: number; correctedAt: string;
+  /** 有归档后补录线下票的议题。 */
+  offlinePolls: string[];
+  /** 更正时增加或改过出席状态的人员，签到归档需要列出。 */
+  people: { subject: string; name: string }[];
 };
 
 export function captureArchivedTally(input: {
@@ -102,7 +115,7 @@ export function restoreJoinedSubjects<T extends TallyPoll>(basis: ArchivedTallyB
     joinedSubjects: (basis.joined[poll.id] ?? []).map(subjectAt).filter((subject): subject is string => subject !== undefined) }));
 }
 
-/** 按首次归档的依据计票。 */
+/** 按归档依据计票。更正过的会议，依据和快照都已套用更正。 */
 export function buildArchivedMeetingTally(basis: ArchivedTallyBasis, frozen: readonly FrozenVotingBasis[], polls: readonly TallyPoll[]): RosterMeetingTally {
   const resolvedClaims = new Map<string, CaseUnsecuredVotingWeight>();
   const rows = basis.voters.map((voter): RosterVotingRow => {
@@ -110,8 +123,17 @@ export function buildArchivedMeetingTally(basis: ArchivedTallyBasis, frozen: rea
     if (claim) resolvedClaims.set(voter.subject, claim);
     return { id: voter.subject, name: voter.name, voting_weight: voter.votingWeight, reorg_group_summary: voter.groups, employee_only: voter.employeeOnly };
   });
-  return buildRosterMeetingTally({ rows, hasWeightField: basis.hasWeightField, employeeTotalAmount: basis.employeeTotalAmount, resolvedClaims },
+  const tally = buildRosterMeetingTally({ rows, hasWeightField: basis.hasWeightField, employeeTotalAmount: basis.employeeTotalAmount, resolvedClaims },
     frozen, restoreJoinedSubjects(basis, polls), basis.threshold, basis.settings);
+  const { correction } = basis;
+  if (!correction) return tally;
+  const notices = new Map(polls.map(({ id }): [string, TallyNotice] => {
+    const noted = tally.notices.get(id);
+    const kind = tally.frozenPolls.has(id) ? "corrected_snapshot" : "corrected";
+    return [id, { ...noted, kind, tallyNoticeText: tallyNoticeZh[kind], differences: noted?.differences ?? [],
+      correctedAt: correction.correctedAt, ...(correction.offlinePolls.includes(id) ? { offlineBackfilled: true as const } : {}) }];
+  }));
+  return { ...tally, notices };
 }
 
 /** 旧归档只保存了判定结果，没有保存计票依据。 */

@@ -1,7 +1,8 @@
 import { evidenceHash, evidenceJson, type EvidenceVault } from "./evidence-vault";
 
 export type EvidenceJob = {
-  kind: "roster" | "daily";
+  /** correction 的 room 为「版本:内容摘要」，每次更正单独排队。 */
+  kind: "roster" | "daily" | "correction";
   workspace: string;
   meeting: string;
   room: string;
@@ -10,8 +11,9 @@ export type EvidenceJob = {
 };
 
 const scope = { workspace: "evidence-jobs", meeting: "finalization" };
-type JobKey = Pick<EvidenceJob, "kind" | "workspace" | "meeting">;
-const keyFor = (job: JobKey) => evidenceHash(evidenceJson([job.kind, job.workspace, job.meeting])).toString("hex");
+type JobKey = Pick<EvidenceJob, "kind" | "workspace" | "meeting"> & { room?: string };
+const keyFor = (job: JobKey) => evidenceHash(evidenceJson([job.kind, job.workspace, job.meeting,
+  ...(job.kind === "correction" ? [job.room ?? ""] : [])])).toString("hex");
 
 /**
  * 判断一次封存失败是否永久：返回放弃原因（如工作区已删除、会议已删除），返回 null 则继续重试。

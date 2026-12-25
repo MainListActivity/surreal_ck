@@ -463,6 +463,7 @@ test.skipIf(!binary)("真实 fork：名册网关仅可访问会议授权数据�
   expect((await callRosterGateway(member, "rows", { meeting })).status).toBe(403);
   expect((await callRosterGateway(member, "receipt-tally", { meeting, ballots: [] })).status).toBe(403);
   expect((await callRosterGateway(member, "archived-tally", { meeting })).status).toBe(403);
+  expect((await callRosterGateway(member, "corrections", { meeting })).status).toBe(403);
   expect(await callRosterGateway(session, "rows", { meeting, ids: [new RecordId("ent_unrelated", "sample")] })).toMatchObject({ status: 400 });
   await session.query("UPDATE $meeting SET roster_sheet = sheet:attendance, display_field = 'weight';", { meeting });
   expect(await root.query("SELECT VALUE roster_sheet FROM $meeting; SELECT VALUE display_field FROM $meeting;", { meeting }).collect())
@@ -3173,7 +3174,13 @@ test.skipIf(!binary)("真实 fork：一万人名册采集、刷新与按快照�
   expect(archived.notice).toMatchObject({ kind: "snapshot_changed", differenceTotal: 10_000 });
   expect(archived.notice!.differences).toHaveLength(5_000);
   expect(archived.notice!.differences[0]).toMatchObject({ subject: "test_roster:first", recorded: 7.25 });
-  console.info("[ballot-basis] 10000 voters ms", { readBasis: read.ms, endAndArchive: archive.ms });
+  const changes = { voters: Array.from({ length: 500 }, (_, index) => ({ action: "change" as const, subject: `test_roster:n${index}`, weight: 5 })) };
+  const preview = await timed(() => service.previewCorrection(actor, id, { baseVersion: 1, changes }));
+  const corrected = await timed(() => service.correctResult(actor, id, { baseVersion: 1, changes, reason: "大名册更正", digest: preview.value.digest }));
+  expect((await archivedVotes(root, poll.value.id)).notice).toMatchObject({ kind: "corrected_snapshot" });
+  const reread = await timed(() => service.votingBasis(database, id));
+  expect(reread.value.archived!.voters).toHaveLength(10_000);
+  console.info("[ballot-basis] 10000 voters ms", { readBasis: read.ms, endAndArchive: archive.ms, previewCorrection: preview.ms, correct: corrected.ms, readCorrected: reread.ms });
 })), 90_000);
 
 test.skipIf(!binary)("真实 fork：表决快照巡检断库后恢复、到期前缺快照升级告警、重启后去重并通知恢复", () => withFork(fork => withBallotFixture(fork, async ({
@@ -3452,6 +3459,9 @@ async function archiveRows(root: Surreal, meeting: string) {
     "SELECT * FROM ent_test_votes WHERE type::record(meeting_id) = type::record($meeting) ORDER BY id; SELECT * FROM ent_test_attendance WHERE type::record(meeting_id) = type::record($meeting) ORDER BY id;", { meeting }).collect();
   return { votes, attendance };
 }
+/** 旧版本的归档没有保存计票依据。 */
+const dropArchivedBasis = (root: Surreal) => root.query(`REMOVE EVENT roster_meeting_tally_immutable ON TABLE roster_meeting_tally;
+  REMOVE EVENT roster_meeting_tally_part_immutable ON TABLE roster_meeting_tally_part; DELETE roster_meeting_tally; DELETE roster_meeting_tally_part;`).collect();
 const savedTallies = async (root: Surreal, meeting: string) => (await root.query<[unknown[], unknown[]]>(
   "SELECT digest FROM roster_meeting_tally WHERE meeting = type::record($meeting); SELECT VALUE id FROM roster_meeting_tally_part WHERE meeting = type::record($meeting);", { meeting }).collect());
 
@@ -3507,6 +3517,8 @@ test.skipIf(!binary)("真实 fork：归档后改债权额和计票设置再重�
   expect(damaged).toHaveLength(2);
   await service.archive(actor, id);
   expect((await archiveRows(root, id)).votes).toEqual(first.votes);
+  await expect(root.query("DELETE roster_meeting_tally;").collect()).rejects.toThrow("append only");
+  await root.query("REMOVE EVENT roster_meeting_tally_part_immutable ON TABLE roster_meeting_tally_part;").collect();
   await root.query("UPDATE roster_meeting_tally_part SET content = string::replace(content, '20', '21') WHERE meeting = type::record($id);", { id }).collect();
   await expect(service.archive(actor, id)).rejects.toEqual(refuses("meeting-archive-basis-changed"));
   expect((await archiveRows(root, id)).votes).toEqual(first.votes);
@@ -3549,8 +3561,7 @@ test.skipIf(!binary)("真实 fork：旧格式归档重新生成时原样保留�
   await service.vote(a.cookie, poll.id, { option: "yes" });
   await service.end(actor, id);
   await jobs.resume();
-  // 旧版本的归档没有保存计票依据。
-  await root.query("DELETE roster_meeting_tally; DELETE roster_meeting_tally_part;").collect();
+  await dropArchivedBasis(root);
   const before = await archiveRows(root, id);
   expect(before.votes).toHaveLength(2);
   await setWeight(root, "first", 5000);
@@ -3562,4 +3573,247 @@ test.skipIf(!binary)("真实 fork：旧格式归档重新生成时原样保留�
   const [removed] = await root.query<[unknown[]]>("DELETE ent_test_votes WHERE poll_id = $poll AND option = 'no' RETURN BEFORE;", { poll: poll.id }).collect();
   expect(removed).toHaveLength(1);
   await expect(service.archive(actor, id)).rejects.toEqual(refuses("meeting-archive-incomplete"));
+})), 60_000);
+
+type CorrectionInput = Parameters<RosterMeetingService["previewCorrection"]>[2];
+const savedCorrections = async (root: Surreal, meeting: string) => (await root.query<[Array<{ version: number; digest: string }>]>(
+  "SELECT version, digest FROM roster_meeting_correction WHERE meeting = type::record($meeting) ORDER BY version;", { meeting }).collect())[0];
+async function correct(service: RosterMeetingService, actor: SfuActor, meeting: string, input: CorrectionInput, reason = "内部原因：复核笔录") {
+  const { digest } = await service.previewCorrection(actor, meeting, input);
+  return service.correctResult(actor, meeting, { ...input, reason, digest });
+}
+
+test.skipIf(!binary)("真实 fork：更正先预览、确认后才生效；回执只显示已更正和时间；旧版本保留，原存证包不变", () => withFork(fork => withBallotFixture(fork, async ({
+  root, service, jobs, actor, evidence, query, meeting, invite, publish, ballots,
+}) => {
+  const id = await meeting();
+  const a = await (await invite(id, "first")).enter(), b = await (await invite(id, "second")).enter();
+  const poll = await publish(id);
+  await service.vote(a.cookie, poll.id, { option: "yes" });
+  await service.vote(b.cookie, poll.id, { option: "no" });
+  const weigh = (subject: string, weight: number) => ({ voters: [{ action: "change" as const, subject: `test_roster:${subject}`, weight }] });
+  // 会议未结束时不能更正。
+  await expect(service.previewCorrection(actor, id, { baseVersion: 1, changes: weigh("first", 30) })).rejects.toEqual(refuses("meeting-correction-not-archived"));
+  await service.end(actor, id);
+  await jobs.resume();
+  const original = await archiveRows(root, id), originalTally = await savedTallies(root, id);
+  const sealed = await evidence.status(database, id);
+  const packed = await evidence.pendingArtifact(database, id, "tally-notices.json");
+  const votesBefore = await ballots(poll.id);
+  expect((await service.voteReceipt(a.cookie, poll.id)).correctedAt).toBeFalsy();
+
+  // 归档后名册改动不进入更正，只采用管理员逐项填写的内容。
+  await setWeight(root, "second", 9999);
+  const input = { baseVersion: 1, changes: { voters: [...weigh("first", 30).voters, { action: "add" as const, name: "补登人员", weight: 5, attended: true }] } };
+  const preview = await service.previewCorrection(actor, id, input);
+  expect(preview.polls).toMatchObject([{ id: poll.id,
+    before: { outcome: "failed", basis: { approveWeight: 7.25, totalUnsecuredWeight: 18.75, totalAttendees: 2 } },
+    after: { outcome: "failed", basis: { approveWeight: 30, totalUnsecuredWeight: 46.5, totalAttendees: 3 } } }]);
+  expect(await archiveRows(root, id)).toEqual(original);
+  expect(await savedCorrections(root, id)).toEqual([]);
+  // 确认的内容与预览不一致时不生效。
+  await expect(service.correctResult(actor, id, { baseVersion: 1, changes: weigh("first", 31), reason: "x", digest: preview.digest }))
+    .rejects.toEqual(refuses("meeting-correction-preview-changed"));
+
+  const saved = await service.correctResult(actor, id, { ...input, reason: "内部原因：复核笔录", digest: preview.digest });
+  expect(saved.version).toBe(2);
+  const corrected = await archivedVotes(root, poll.id);
+  expect(corrected.tally).toEqual({ yes: [1, 30], no: [1, 11.5] });
+  expect(corrected.notice).toMatchObject({ kind: "corrected", tallyNoticeText: "结果已更正", correctedAt: saved.correctedAt });
+  // 更正沿用同一组归档行，仅新增补登人员的签到行；选票一字未动。
+  const rowIds = (rows: unknown[]) => rows.map((row) => String((row as { id: RecordId }).id));
+  const after = await archiveRows(root, id);
+  expect(rowIds(after.votes)).toEqual(rowIds(original.votes));
+  expect(after.attendance).toHaveLength(original.attendance.length + 1);
+  expect(after.attendance).toContainEqual(expect.objectContaining({ subject_id: "correction:2:2", name: "补登人员", attended: true }));
+  expect(await ballots(poll.id)).toEqual(votesBefore);
+
+  // 回执和参会端：最新版口径、已更正、更正时间，没有更正人和原因。
+  const receipt = await service.voteReceipt(a.cookie, poll.id);
+  expect(receipt).toMatchObject({ correctedAt: saved.correctedAt, voterStanding: { votingWeight: 30 }, label: "同意", archivedCounted: true });
+  const session = await service.session(a.cookie, true);
+  expect(session.polls).toMatchObject([{ correctedAt: saved.correctedAt }]);
+  for (const shown of [receipt, session]) for (const secret of ["复核笔录", "Fixture host", "fixture-admin"]) expect(JSON.stringify(shown)).not.toContain(secret);
+
+  // 旧版本可查，不能改也不能删；归档重新生成沿用最新版本。
+  await service.archive(actor, id);
+  await Promise.all([service.archive(actor, id), service.archive(actor, id)]);
+  expect((await archivedVotes(root, poll.id)).rows).toEqual(corrected.rows);
+  expect(await savedTallies(root, id)).toEqual(originalTally);
+  const second = await correct(service, actor, id, { baseVersion: 2, changes: { voters: [{ action: "remove", subject: "test_roster:second" }] } }, "第二次");
+  expect(second.version).toBe(3);
+  expect((await archivedVotes(root, poll.id)).tally).toEqual({ yes: [1, 30], no: [0, 0] });
+  expect(await service.voteReceipt(b.cookie, poll.id)).toMatchObject({ archivedCounted: false, voterStanding: undefined, label: "不同意" });
+  await jobs.resume();
+  await jobs.resume();
+  const versions = await service.corrections(database, id);
+  expect(versions).toMatchObject([
+    { version: 2, reason: "内部原因：复核笔录", correctedByName: "Fixture host", correctedBy: "fixture-admin", evidence: { recorded: true, root: sealed.root }, polls: preview.polls },
+    { version: 3, reason: "第二次", evidence: { recorded: true, root: sealed.root }, polls: [{ before: preview.polls[0]!.after }] },
+  ]);
+  for (const change of ["UPDATE roster_meeting_correction SET reason = '篡改';", "DELETE roster_meeting_correction;", "DELETE roster_meeting_tally;"]) {
+    await expect(root.query(change).collect()).rejects.toThrow("append only");
+  }
+  expect(await (await query(database)).query("SELECT * FROM roster_meeting_correction;")).toEqual([[]]);
+
+  // 原存证包和可信根不变，更正另存并写明对应的原包与版本。
+  expect(await evidence.status(database, id)).toEqual(sealed);
+  expect(await evidence.pendingArtifact(database, id, "tally-notices.json")).toEqual(packed);
+  expect(await service.correctionEvidence(database, id, 2)).toMatchObject({ version: 2, digest: (await savedCorrections(root, id))[0]!.digest,
+    originalPackage: { root: sealed.root, sealedAt: sealed.sealedAt, tallyVersion: 1 },
+    correction: { basedOnVersion: 1, baseDigest: (originalTally[0] as Array<{ digest: string }>)[0]!.digest, reason: "内部原因：复核笔录" } });
+  await expect(service.correctionEvidence(database, id, 4)).rejects.toEqual(refuses("meeting-correction-record-missing"));
+})), 60_000);
+
+test.skipIf(!binary)("真实 fork：并发或基于旧版本的更正被拒绝；到期、退款停用不能更正，续费后可以", () => withFork(fork => withBallotFixture(fork, async ({
+  root, system, service, jobs, actor, query, meeting, invite, publish, setUntil, project,
+}) => {
+  const id = await meeting();
+  const a = await (await invite(id, "first")).enter();
+  const poll = await publish(id);
+  await service.vote(a.cookie, poll.id, { option: "yes" });
+  await service.end(actor, id);
+  await jobs.resume();
+  const weigh = (weight: number) => ({ voters: [{ action: "change" as const, subject: "test_roster:first", weight }] });
+  const attempts = await Promise.all([21, 22, 23].map(async (weight) => {
+    const input = { baseVersion: 1, changes: weigh(weight) };
+    return { ...input, reason: `并发 ${weight}`, digest: (await service.previewCorrection(actor, id, input)).digest };
+  }));
+  // 两个后端实例同时提交，由数据库裁决。
+  const peer = new RosterMeetingService({ getPepper: () => pepper, getSession: query, resolveWorkspace: async () => ({ dbName: database }), readQuota: db => new SurrealNativeQuotaClient(root).info(db) });
+  const results = await Promise.allSettled([service.correctResult(actor, id, attempts[0]!), peer.correctResult(actor, id, attempts[1]!), service.correctResult(actor, id, attempts[2]!),
+    service.archive(actor, id)]);
+  const corrections = results.slice(0, 3);
+  expect(corrections.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
+  for (const result of corrections) if (result.status === "rejected") expect(result.reason).toEqual(refuses("meeting-correction-stale"));
+  expect(results[3]!.status).toBe("fulfilled");
+  const [kept] = await savedCorrections(root, id);
+  const winner = [21, 22, 23][corrections.findIndex(({ status }) => status === "fulfilled")]!;
+  expect((await archivedVotes(root, poll.id)).tally.yes).toEqual([1, winner]);
+  await expect(service.previewCorrection(actor, id, { baseVersion: 1, changes: weigh(50) })).rejects.toEqual(refuses("meeting-correction-stale"));
+
+  // 不认识更正的旧版后端用首次归档的依据重写时，由数据库拒绝。
+  const [[tally]] = await savedTallies(root, id) as [[{ digest: string }], unknown[]];
+  const old = await callRosterGateway(await query(database), "archive", { meeting: new StringRecordId(id), mode: "write", entries: [], subjects: [],
+    attendance: { id: new RecordId("sheet", "attendance"), table: "ent_test_attendance" }, vote: { id: new RecordId("sheet", "votes"), table: "ent_test_votes" }, tally: { digest: tally!.digest, parts: [] } });
+  expect(old.status).toBe(409);
+
+  const input = { baseVersion: 2, changes: weigh(60) };
+  const { digest } = await service.previewCorrection(actor, id, input);
+  const denied = async () => {
+    await expect(service.previewCorrection(actor, id, input)).rejects.toEqual(refuses("workspace-read-only"));
+    await expect(service.correctResult(actor, id, { ...input, reason: "停用期间", digest })).rejects.toEqual(refuses("workspace-read-only"));
+    // 绕过后端检查时，数据库在同一事务内仍会拒绝。
+    await expect(peer.correctResult(actor, id, { ...input, reason: "停用期间", digest })).rejects.toEqual(refuses("workspace-read-only"));
+    expect(await savedCorrections(root, id)).toEqual([kept!]);
+  };
+  await setUntil("time::now()");
+  await denied();
+  expect(await service.corrections(database, id)).toHaveLength(1);
+  await setUntil("time::now()+1h");
+  // 退款、拒付停用，之后恢复订阅。
+  for (const reason of ["refund", "chargeback"]) {
+    await system.query("UPDATE quota_subscription_item:ballot SET status='ended', ended_reason=$reason, effective_until=time::now();", { reason }).collect();
+    await project();
+    await denied();
+    await system.query("UPDATE quota_subscription_item:ballot SET status='active', ended_reason=NONE;").collect();
+    await setUntil("time::now()+1h");
+  }
+  expect((await service.correctResult(actor, id, { ...input, reason: "续费后", digest })).version).toBe(3);
+  expect((await archivedVotes(root, poll.id)).tally.yes).toEqual([1, 60]);
+})), 60_000);
+
+test.skipIf(!binary)("真实 fork：按到期前快照计票的会议可更正并注明偏离；封存前的更正在封存后补存", () => withFork(fork => withBallotFixture(fork, async ({
+  root, service, jobs, actor, evidence, meeting, invite, publish, setUntil,
+}) => {
+  const id = await meeting();
+  const a = await (await invite(id, "first")).enter(), b = await (await invite(id, "second")).enter();
+  const poll = await publish(id);
+  await setUntil("time::now()");
+  await service.vote(a.cookie, poll.id, { option: "yes" });
+  await setUntil("time::now()+1h");
+  await setWeight(root, "first", 99);
+  await service.vote(b.cookie, poll.id, { option: "no" });
+  await root.query("UPDATE type::record($id) SET status = 'closed', ended_at = time::now();", { id }).collect();
+  await service.archive(actor, id);
+  expect((await archivedVotes(root, poll.id)).tally).toEqual({ yes: [1, 7.25], no: [1, 11.5] });
+  expect(await evidence.hasRoot(database, id)).toBe(false);
+  await correct(service, actor, id, { baseVersion: 1, changes: { voters: [{ action: "change", subject: "test_roster:second", weight: 2 }] } });
+  const corrected = await archivedVotes(root, poll.id);
+  // 只改了第二人；第一人仍为到期前的权重。
+  expect(corrected.tally).toEqual({ yes: [1, 7.25], no: [1, 2] });
+  expect(corrected.notice).toMatchObject({ kind: "corrected_snapshot", tallyNoticeText: "结果已更正，已偏离到期前快照" });
+  expect(corrected.notice!.capturedAt).toBeDefined();
+  const basis = await service.votingBasis(database, id);
+  expect(basis.frozen[0]!.voters.find(({ subject }) => subject === "test_roster:second")!.votingWeight).toBe("2");
+  expect(basis.archived!.correction).toMatchObject({ version: 2 });
+  await jobs.resume();
+  expect((await service.corrections(database, id))[0]!.evidence).toEqual({ recorded: false });
+
+  await service.queueEvidence(database, id);
+  await jobs.resume();
+  await jobs.resume();
+  const { root: sealedRoot } = await evidence.status(database, id);
+  expect((await service.corrections(database, id))[0]!.evidence).toEqual({ recorded: true, root: sealedRoot });
+  // 原包固定为首次归档的结果。
+  const notices = JSON.parse((await evidence.pendingArtifact(database, id, "tally-notices.json"))!.toString("utf8")) as { tallyNotices: TallyNotice[] };
+  expect(notices.tallyNotices).toMatchObject([{ kind: "snapshot_changed", differences: expect.arrayContaining([expect.objectContaining({ subject: "test_roster:first", counted: { weight: 7.25 } })]) }]);
+})), 60_000);
+
+test.skipIf(!binary)("真实 fork：只有管理员能更正，原因必填，不接受投票选择；线下票只能补录到分组表决；旧格式归档拒绝更正", () => withFork(fork => withBallotFixture(fork, async ({
+  root, service, jobs, actor, meeting, invite, publish,
+}) => {
+  const id = await meeting();
+  await root.query("UPDATE test_roster:first SET reorg_group_summary = '普通债权: 10'; UPDATE test_roster:second SET reorg_group_summary = '职工债权: 8';").collect();
+  const a = await (await invite(id, "first")).enter();
+  const poll = await publish(id);
+  await service.vote(a.cookie, poll.id, { option: "yes" });
+  await service.end(actor, id);
+  await jobs.resume();
+
+  let role: "admin" | "participant" = "admin";
+  const app = new Hono<AppBindings>().onError(handleError).route("/", createMeetingRosterRoutes({ service, origin,
+    workspaceScope: { hasCurrentAdminScope: async () => role === "admin" } as unknown as Parameters<typeof createMeetingRosterRoutes>[0]["workspaceScope"],
+    requireUser: () => async (c, next) => { c.set("user", { subject: "route-admin", rawToken: "fixture", raw: { db: database, ac: role, name: "路由管理员", exp: Date.now() / 1000 + 600 } } as never); await next(); },
+  }));
+  const base = `${admin}/${encodeURIComponent(id)}/corrections`;
+  const post = (path: string, body: unknown) => app.request(base + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const weigh = { voters: [{ action: "change", subject: "test_roster:first", weight: 30 }] };
+  role = "participant";
+  for (const response of [await app.request(base), await post("/preview", { baseVersion: 1, changes: weigh }), await post("", { baseVersion: 1, changes: weigh, reason: "x", digest: "0".repeat(64) })]) {
+    expect(response.status).toBe(403);
+  }
+  role = "admin";
+  const previewed = await (await post("/preview", { baseVersion: 1, changes: weigh })).json() as { digest: string };
+  for (const body of [{ baseVersion: 1, changes: weigh, digest: previewed.digest }, { baseVersion: 1, changes: weigh, reason: "  ", digest: previewed.digest },
+    { baseVersion: 1, changes: { ...weigh, ballots: [{ subject: "test_roster:first", option: "no" }] }, reason: "x", digest: previewed.digest },
+    { baseVersion: 1, changes: { voters: [{ ...weigh.voters[0], option: "no" }] }, reason: "x", digest: previewed.digest }]) {
+    expect((await post("", body)).status).toBe(400);
+  }
+  expect(await savedCorrections(root, id)).toEqual([]);
+
+  const offlineBallots = { [poll.id]: { approveCount: 1, approveAmount: 8, nonApproveCount: 0, nonApproveAmount: 0, reference: "职代会决议" } };
+  const misplaced = await post("/preview", { baseVersion: 1, changes: { offlineBallots } });
+  expect([misplaced.status, ((await misplaced.json()) as { error: { code: string } }).error.code]).toEqual([400, "meeting-correction-offline-not-allowed"]);
+  // 首次归档按一般决议计票；更正为分组表决并补登份额后，才能补录职工组线下票。
+  const changes = { rules: { threshold: "reorganization_grouped" }, offlineBallots,
+    voters: [{ action: "change", subject: "test_roster:first", groups: { ordinary: 10 } }, { action: "change", subject: "test_roster:second", groups: { employee: 8 } }] };
+  const grouped = await (await post("/preview", { baseVersion: 1, changes })).json() as { digest: string; polls: unknown[] };
+  expect(grouped.polls).toMatchObject([{ after: { threshold: "reorganization_grouped", outcome: "passed", offline: { reference: "职代会决议" } } }]);
+  expect((await post("", { baseVersion: 1, changes, reason: "补录", digest: grouped.digest })).status).toBe(201);
+  expect((await archivedVotes(root, poll.id)).notice).toMatchObject({ kind: "corrected", offlineBackfilled: true });
+  const stale = await post("", { baseVersion: 1, changes, reason: "补录", digest: grouped.digest });
+  expect([stale.status, ((await stale.json()) as { error: { code: string } }).error.code]).toEqual([409, "meeting-correction-stale"]);
+  expect(await (await app.request(base)).json()).toMatchObject({ versions: [{ version: 2, correctedByName: "路由管理员", offlineBackfilled: [poll.id] }] });
+  expect((await app.request(`${base}/2/evidence`)).status).toBe(200);
+
+  const legacy = await meeting();
+  const voter = await (await invite(legacy, "first")).enter();
+  const oldPoll = await publish(legacy);
+  await service.vote(voter.cookie, oldPoll.id, { option: "yes" });
+  await service.end(actor, legacy);
+  await jobs.resume();
+  await jobs.resume();
+  await dropArchivedBasis(root);
+  await expect(service.previewCorrection(actor, legacy, { baseVersion: 1, changes: { rules: { threshold: "special" } } })).rejects.toEqual(refuses("meeting-correction-unsupported"));
 })), 60_000);
