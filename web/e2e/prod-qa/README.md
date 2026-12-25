@@ -61,6 +61,8 @@ edge 给 rum_vital/rum_error 行打 `syn=1`（读出默认排除），API 分钟
 
 ## fixture 自检
 
+网页改动也会让自检失效，所以它同时接在 `test:private-meeting-browser` 后面，随主干门禁的浏览器作业运行。
+
 `fixture-selftest/` + `fixture/fake-idp-server.ts` 复刻登录链路结构（应用 → IdP 表单 → 回调 → 应用），
 在本地/CI 无需任何 secret 验证脚本逻辑：正确凭证登录成功、错误凭证报错可读且不含密码、
 表单缺失时报错含诊断、断言失败消息可读。workflow 每次运行先过 fixture 再跑验收。
