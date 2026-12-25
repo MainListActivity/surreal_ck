@@ -299,6 +299,7 @@
       <span role="status">{connection === "closing" ? messages.databaseReconnecting
         : connection === "closed" ? messages.databaseDisconnected
         : status === "lapsed" ? messages.hostedReadOnly
+        : status === "upgrading" ? messages.upgradeReadOnly
         : status === "checking" ? messages.writeStatusChecking : messages.writeStatusUnverified}</span>
       {#if connection === "closed"}
         <button type="button" onclick={() => void logout()}>{shellCopy.signInAgain}</button>

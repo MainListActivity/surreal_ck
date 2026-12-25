@@ -9,6 +9,7 @@
   import PublicTurnstile from "../../components/PublicTurnstile.svelte";
   import WorkspaceLanguagePicker from "../../components/WorkspaceLanguagePicker.svelte";
   import { formatBeijingTime } from "@surreal-ck/shared/date-format";
+  import { isFutureMeeting } from "../../lib/meeting/roster-display";
   import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
   import { meetingZh } from "../../lib/i18n/meeting.zh";
   import { localeTag } from "../../lib/i18n/locale";
@@ -58,6 +59,7 @@
   let restoring = $state(!!initialMeetingId);
   let checkingPass = $state(!!pass && !initialMeetingId);
   let passStatus = $state<RosterPassStatus>();
+  let displayNow = $state(Date.now());
   const invalidPass = $derived(passStatus && passStatus.status !== "open"
     ? ($meetingCatalog.language === "zh" && passStatus.message) || feedbackCopy.roster[passStatus.status]
     : undefined);
@@ -550,6 +552,7 @@
 
   onMount(() => {
     const inspection = new AbortController();
+    const displayClock = setInterval(() => { displayNow = Date.now(); }, 1_000);
     if (!initialMeetingId && pass && !restoring) {
       void api.passStatus(pass, inspection.signal).then((status) => {
         if (!stopped) passStatus = status;
@@ -561,6 +564,7 @@
     }
     return () => {
       stopped = true;
+      clearInterval(displayClock);
       inspection.abort();
       stopLevel?.();
       stream?.stop();
@@ -584,6 +588,9 @@
     <WorkspaceLanguagePicker onselect={selectPublicLocale} />
     <h1>{title}</h1>
     {#if attendeeLabel}<p>{attendeeLabel}</p>{/if}
+    {#if !session && passStatus?.status === "open" && passStatus.scheduledAt && isFutureMeeting(passStatus.scheduledAt, displayNow)}
+      <p>{copy.earlyEntry} <time datetime={passStatus.scheduledAt}>{formatBeijingTime(passStatus.scheduledAt)} · {$meetingCatalog.messages.announcements.beijingTime}</time></p>
+    {/if}
   </header>
   {#if !session && invalidPass}
     <p class="notice" role="alert">{invalidPass}</p>

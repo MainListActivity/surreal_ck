@@ -375,3 +375,125 @@ for (const locale of ["zh", "en"] as const) {
     await expect(page.getByText(locale === "zh" ? "表决已记入：" : "Vote recorded:", { exact: false })).toHaveCount(0);
   });
 }
+
+test("纸质代录：原位登记缺失主档，保存失败后可重试并自动重新核对", async ({ page }) => {
+  let reads = 0;
+  await page.route("**/api/fixture/paper", async route => {
+    const body = route.request().postDataJSON() as { action: string };
+    expect(body.action).toBe("read");
+    reads++;
+    const exists = await page.evaluate(() => Boolean((window as Window & {__paperCase?:unknown}).__paperCase));
+    return exists
+      ? route.fulfill({json:{zone:"Asia/Shanghai", fixed:false, today:"2026-12-25"}})
+      : route.fulfill({status:409,json:{error:{code:"paper-case-required"}}});
+  });
+  await page.goto("/e2e/private-meeting-harness.html?mode=paper-intake&locale=zh");
+  await expect(page.getByText("请先登记案件信息。")).toBeVisible();
+  await page.getByRole("button", {name:"登记案件主档"}).click();
+  await page.getByRole("button", {name:"建立主档"}).click();
+  await page.getByLabel("案件名称").fill("合成案件");
+  await page.evaluate(() => { (window as Window & {__paperCaseSaveFails?:boolean}).__paperCaseSaveFails = true; });
+  await page.getByRole("button",{name:"保存主档"}).click();
+  await expect(page.getByText("案件主档保存失败，请刷新后重试")).toBeVisible();
+  await expect(page.getByLabel("案件名称")).toHaveValue("合成案件");
+  expect(reads).toBe(1);
+  await page.evaluate(() => { (window as Window & {__paperCaseSaveFails?:boolean}).__paperCaseSaveFails = false; });
+  await page.getByRole("button",{name:"保存主档"}).click();
+  await expect(page.getByLabel("收到日期")).toBeVisible();
+  await expect(page.getByRole("button",{name:"建立主档"})).toHaveCount(0);
+  expect(reads).toBe(2);
+});
+
+test("纸质代录：提交前主档状态变化，返回登记不丢填写内容且重新核对", async ({ page }) => {
+  let reads = 0;
+  let begins = 0;
+  await page.route("**/api/fixture/paper", async route => {
+    const body = route.request().postDataJSON() as { action: string, source?:string, received?:string, items?:unknown[], statement?:string };
+    if (body.action === "begin") {
+      begins++;
+      expect(body.received).toBe("2026-12-24");
+      expect(body.source).toBe("合成邮寄");
+      expect(body.items).toEqual([{title:"合成债权",nature:"ordinary",principal:123}]);
+      expect(body.statement).toBe("合成说明");
+      return route.fulfill({status:409,json:{error:{code:"paper-case-required"}}});
+    }
+    reads++;
+    return route.fulfill({json:{zone:"Asia/Shanghai",fixed:false,today:"2026-12-25"}});
+  });
+  await page.goto("/e2e/private-meeting-harness.html?mode=paper-intake&locale=zh");
+  await page.getByLabel("收到日期").fill("2026-12-24");
+  await page.getByLabel(/材料来源/).fill("合成邮寄");
+  await page.getByLabel("债权名称").fill("合成债权");
+  await page.getByLabel("本金",{exact:true}).fill("123");
+  await page.getByLabel("申报说明").fill("合成说明");
+  await page.getByRole("checkbox",{name:/我已核对名册/}).check();
+  await page.getByRole("button",{name:"保存并上传材料"}).click();
+  await page.getByRole("button",{name:"登记案件主档"}).click();
+  await page.getByRole("button",{name:"建立主档"}).click();
+  await page.getByLabel("案件名称").fill("合成案件");
+  await page.getByRole("button",{name:"保存主档"}).click();
+  await expect(page.getByLabel("收到日期")).toHaveValue("2026-12-24");
+  await expect(page.getByLabel(/材料来源/)).toHaveValue("合成邮寄");
+  await expect(page.getByLabel("债权名称")).toHaveValue("合成债权");
+  await expect(page.getByLabel("本金",{exact:true})).toHaveValue("123");
+  await expect(page.getByLabel("申报说明")).toHaveValue("合成说明");
+  await expect(page.getByRole("checkbox",{name:/我已核对名册/})).not.toBeChecked();
+  await expect(page.getByRole("button",{name:"保存并上传材料"})).toBeDisabled();
+  expect(reads).toBe(2);
+  expect(begins).toBe(1);
+});
+
+for (const locale of ["zh","en"] as const) {
+  test(`Roster scheduled status: ${locale}, early admission remains unchanged`, async ({ page }) => {
+    const scheduledAt = "2090-01-10T01:00:00.000Z";
+    const base = { sheet_id:"sheet:fixture",display_field:"name",status:"open",admission:"direct",concurrency:"replace",scheduled_at:scheduledAt };
+    await page.route(/\/api\/workspaces\/fixture\/roster-meetings(?:\/[^?]*)?(?:\?.*)?$/u, async route => {
+      const path = new URL(route.request().url()).pathname;
+      if(path.endsWith("/roster-meetings")) return route.fulfill({json:{meetings:[
+        {...base,id:"roster_meeting:future",title:"Future fixture"},
+        {...base,id:"roster_meeting:early",title:"Early room fixture",room_id:"fixture-room"},
+        {...base,id:"roster_meeting:closed",title:"Closed fixture",status:"closed"},
+        {...base,id:"roster_meeting:pending",title:"Sealing fixture",settlement_pending:true},
+      ]}});
+      if (path.endsWith("/moderation")) return route.fulfill({status:409,json:{error:{code:"meeting-roster-room-unavailable"}}});
+      if (path.endsWith("/stream-token")) return route.fulfill({status:503,json:{error:{code:"service-unavailable"}}});
+      if (path.endsWith("/live-state")) return route.fulfill({json:{status:"open",room_id:null,passes:[],waiting:[],moderation:null,polls:[],statements:[]}});
+      if (path.endsWith("/archive-config")) return route.fulfill({json:{defaults:{}}});
+      return route.fulfill({json:{passes:[],rows:[],waiting:[],polls:[],statements:[],more:false}});
+    });
+    await page.goto(`/e2e/private-meeting-harness.html?mode=roster-admin&locale=${locale}`);
+    const future = page.getByRole("button",{name:/Future fixture/u});
+    await expect(future).toContainText(locale==="zh" ? "未开始" : "Not started");
+    await expect(future).toContainText(locale==="zh" ? "北京时间" : "Beijing time");
+    await expect(future.locator("time")).toHaveAttribute("datetime",scheduledAt);
+    await expect(page.getByRole("button",{name:/Early room fixture/u})).toContainText(locale==="zh" ? "已建立媒体房间" : "Media room created");
+    await expect(page.getByRole("button",{name:/Closed fixture/u})).toContainText(locale==="zh" ? "已结束" : "Ended");
+    await expect(page.getByRole("button",{name:/Sealing fixture/u})).toContainText(locale==="zh" ? "正在封存" : "Sealing");
+    await future.click();
+    await expect(page.getByText(locale==="zh" ? /有效凭证可提前进入核验/ : /Valid passes may be verified early/u)).toBeVisible();
+    await expect(page.getByRole("button",{name:locale==="zh" ? "启动媒体房间" : "Start media room"})).toBeEnabled();
+  });
+}
+
+test("未来会议的公开凭证页仅在已有开放凭证状态时提示提前核验", async ({ page, baseURL }) => {
+  let open = true;
+  let verifyPosts = 0;
+  const scheduledAt = "2090-01-10T01:00:00.000Z";
+  await page.route("**/*", route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== baseURL) return route.abort();
+    if (url.pathname.endsWith("/pass-status")) return route.fulfill({json:{status:open?"open":"closed",title:"Fixture",scheduledAt}});
+    if (url.pathname.endsWith("/verify")) { verifyPosts++; return route.fulfill({status:400,json:{}}); }
+    return route.continue();
+  });
+  await page.goto("/e2e/private-meeting-harness.html?mode=roster-public-schedule&locale=zh");
+  await expect(page.getByText(/可提前进入核验/u)).toBeVisible();
+  await expect(page.locator("header time")).toHaveAttribute("datetime",scheduledAt);
+  await expect(page.getByLabel(/访问码/u)).toBeVisible();
+  open = false;
+  await page.reload();
+  await expect(page.getByRole("alert").filter({hasText:/会议已结束/u})).toBeVisible();
+  await expect(page.getByText(/可提前进入核验/u)).toHaveCount(0);
+  await expect(page.getByLabel(/访问码/u)).toHaveCount(0);
+  expect(verifyPosts).toBe(0);
+});

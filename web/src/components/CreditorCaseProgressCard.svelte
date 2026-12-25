@@ -1,5 +1,7 @@
 <script lang="ts">
   import { meetingCatalog } from "../lib/i18n/meeting";
+  import { isFutureMeeting } from "../lib/meeting/roster-display";
+  import { onMount } from "svelte";
   import { localeTag } from "../lib/i18n/locale";
   import { ClipboardList, Gavel, Megaphone, Users } from "@lucide/svelte";
   import type { CreditorCaseProgress } from "@surreal-ck/shared/creditor-announcements";
@@ -11,6 +13,11 @@
     error: string;
   } = $props();
   const copy = $derived($meetingCatalog.messages.creditorProgress);
+  let displayNow = $state(Date.now());
+  onMount(() => {
+    const clock = setInterval(() => { displayNow = Date.now(); }, 1_000);
+    return () => clearInterval(clock);
+  });
 </script>
 
 <section class="overview" lang={localeTag($meetingCatalog.language)} aria-label={copy.title} aria-busy={loading}>
@@ -47,7 +54,7 @@
         </dl>
         {#if progress.latestOpenMeeting}
           <div class="meeting">
-            <p class="message">{copy.latestMeeting}</p>
+            <p class="message">{isFutureMeeting(progress.latestOpenMeeting.scheduledAt, displayNow) ? copy.upcomingMeeting : copy.latestMeeting}</p>
             <strong>{progress.latestOpenMeeting.title}</strong>
             <time datetime={progress.latestOpenMeeting.scheduledAt}>{formatClaimPortalTime(progress.latestOpenMeeting.scheduledAt)} · {$meetingCatalog.messages.announcements.beijingTime}</time>
           </div>

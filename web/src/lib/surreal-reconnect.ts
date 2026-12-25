@@ -9,6 +9,8 @@ import { WORKSPACE_MEMBER_RECHECK } from "@surreal-ck/shared/workspace-member-re
 const MAX_DELAY = 60_000;
 const FAST_RECONNECT_MS = 180_000;
 const RENEW_SPREAD_MS = 4_000;
+// 数据库按秒比较票据签发时间与撤销时间：同一秒换到的新票仍会被拒，先等满一秒。
+const RENEW_MIN_MS = 1_000;
 const LIVE_SPACING = 100;
 const DRAIN_POLL = 2_000;
 const MAX_OVERLAP_EVENTS = 4_096;
@@ -255,7 +257,7 @@ export function createWorkspaceConnection(
         if (!started || !stillDialing() || !rejectedCredentials(error) || !input.renewRejectedToken) throw error;
         // 仅在新连接上验证续票。原票被拒时不能向业务开放连接。
         // online 同时唤醒多个页面时，只有旧票被拒才分散发起续期。
-        await new Promise<void>((resolve) => env.schedule(resolve, Math.round(env.random() * RENEW_SPREAD_MS)));
+        await new Promise<void>((resolve) => env.schedule(resolve, Math.round(RENEW_MIN_MS + env.random() * RENEW_SPREAD_MS)));
         if (!stillDialing()) return;
         const previous = activeToken;
         recovering = attempt;
