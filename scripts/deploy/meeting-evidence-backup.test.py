@@ -75,6 +75,9 @@ else: raise AssertionError('no list/delete permission')
         p = subprocess.run(["python3", "-B", str(CLI), *map(str, args), "--scratch", str(self.scratch),
             "--remote", REMOTE, "--rclone-config", str(self.config)], env={**self.env, **env},
             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if ok == "incomplete":
+            self.assertEqual(p.returncode, 3, p.stderr)
+            return json.loads(p.stdout), p.stderr
         self.assertEqual(p.returncode == 0, ok, p.stderr)
         return json.loads(p.stdout) if ok else p.stderr
 
@@ -106,6 +109,50 @@ else: raise AssertionError('no list/delete permission')
         marker.unlink()
         self.backup(ok=False)
         self.assertEqual(len(list(self.remote.iterdir())), 2)
+
+    def test_unrecognized_objects_do_not_stop_known_ones_and_are_never_reported_as_complete(self):
+        first = self.backup()
+        self.assertIs(first["complete"], True)
+        secret = b"never copied " * 20
+        for name in [SCOPE + "/audit/new-kind-v1.json", SCOPE + "/.hidden", SCOPE + "/future/item.json", "v1/ws/short", "v1/bad name"]:
+            self.write(name, secret)
+        self.write(OTHER + "/audit/linked", secret).unlink()
+        (self.vault / OTHER / "audit/linked").symlink_to(self.config)
+        result, error = self.backup(ok="incomplete")
+        self.assertEqual((result["complete"], result["unrecognized"], result["sealed"]), (False, 6, 2))
+        self.assertIn(b"incomplete: 6 unrecognized", error)
+        self.assertNotIn(b"new-kind", error)
+        record = json.loads(Path(result["receipt"]).read_text())
+        self.assertIs(record["complete"], False)
+        self.assertEqual(len(record["unrecognized_objects"]), 6)
+        with tarfile.open(self.remote / result["object"]) as tar:
+            self.assertEqual(tar.extractfile(OTHER + "/files/media.bin").read(), b"x" * 4096)
+            self.assertFalse(any("new-kind" in n or "future" in n or "linked" in n for n in tar.getnames()))
+        self.assertIs(self.restore(result["receipt"])["complete"], False)
+        # A recognized name with an unsafe shape still aborts the whole run.
+        (self.vault / SCOPE / "manifest.json").chmod(0o644)
+        self.backup(ok=False)
+
+    def test_correction_records_follow_their_package(self):
+        records = [SCOPE + "/files/correction-v2.json", SCOPE + "/audit/correction-v3.json"]
+        for key in records:
+            self.write(key, b"correction" * 20)
+        full = self.backup()
+        self.assertEqual((full["complete"], full["unrecognized"]), (True, 0))
+        tree = Path(self.restore(full["receipt"])["stage"]) / "quarantine"
+        for key in records + [SCOPE + "/root.sha256", SCOPE + "/manifest.json"]:
+            self.assertEqual((tree / key).read_bytes(), (self.vault / key).read_bytes())
+        self.write(SCOPE + "/audit/delete-intent.json", b"i" * 180)
+        for key in records:
+            self.write(key, b"")
+        self.assertIs(self.backup()["complete"], True)
+        tree = Path(self.restore(full["receipt"])["stage"]) / "quarantine"
+        for key in records:
+            self.assertEqual((tree / key).stat().st_size, 0)
+        stage = Path(self.call(["stage-loss", "--receipt", full["receipt"], "--staging-parent", self.stage])["stage"])
+        with tarfile.open(stage / "BLOCKED-ciphertext.tar") as tar:
+            for key in records:
+                self.assertEqual(tar.getmember(key).size, 0)
 
     def test_total_disk_loss_yields_only_blocked_ciphertext_and_masks_previously_witnessed_deletes(self):
         old = self.backup()

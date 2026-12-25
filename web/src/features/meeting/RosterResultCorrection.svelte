@@ -335,7 +335,8 @@
         <summary>{copy.version(entry.version, formatBeijingTime(entry.correctedAt), entry.correctedByName)}</summary>
         <p><strong>{copy.reasonLabel}</strong><span class="reason">{entry.reason}</span></p>
         {@render outcomeTables(entry)}
-        {#if entry.evidence?.recorded}
+        {#if entry.evidence?.deletion}<p class="hint" role={entry.evidence.deletion === "incomplete" ? "alert" : undefined}>{copy.recordDeleted[entry.evidence.deletion]}</p>
+        {:else if entry.evidence?.recorded}
           <p class="hint root">{copy.recorded(entry.evidence.root ?? "")}</p>
           <button type="button" disabled={busy} onclick={() => void downloadRecord(entry)}>{copy.downloadRecord}</button>
         {:else if entry.evidence}<p class="hint">{copy.recordPending}</p>{/if}

@@ -12,7 +12,7 @@
 ## 准备输入和身份（仅 root 在批准的主机操作）
 
 - 旧数据库备份只在 stdout 打成功 JSON，连恢复也会打印成功；巡检不读 journal 当回执。本版生产者新增 `--receipt-dir`，仅 backup 在上传及完整回读匹配后原子落盘。先给真实生产者配置持久目录，并等待生成首份新格式回执；绝不从 R2 列表、restore 输出或手写时间戳补造。
-- 会议存证读取真实 custody 回执（D51 默认根盘 `/var/lib/surreal-ck-meeting-evidence-custody`）。不使用待封存数据、删除栅栏、保留名或裸归档作为成功信号；不把完整回执、内部路径、scope 或 roots 发进告警。
+- 会议存证读取真实 custody 回执（D51 默认根盘 `/var/lib/surreal-ck-meeting-evidence-custody`）。不使用待封存数据、删除栅栏、保留名或裸归档作为成功信号；不把完整回执、内部路径、scope 或 roots 发进告警。回执写明 `complete: false`（有不认识的文件没有备份）时，对象核对照常进行，结果按 `backup_failed` 告警。
 - root 为监控准备**单独的只读** rclone 配置，只允许读取这两路指定前缀所需操作。监控不沿用 D51 备份单元的共享读写凭据；没有只读授权时不要按可验收处理。公司告警凭据应只指向批准的公司出口，禁止老板/个人通道。源配置文件 root:root 0600、父目录 0700，使用 systemd `LoadCredential`；不把内容放在命令行、unit、journal、shell history 或仓库。不输出配置，不复制备份生产者的 DB 管理身份、解密密钥或会议签名材料。
 - 监控以 ubuntu 运行以便读取既有 0700 回执目录。单元只读挂载宿主文件系统，仅给本次检查的私有 scratch 写权限。不要放宽回执目录的权限或把文件改成全机可读来排错。
 

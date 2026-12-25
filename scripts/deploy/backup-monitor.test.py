@@ -78,6 +78,13 @@ class Tests(unittest.TestCase):
         self.assertEqual((rc, calls), (0, []))
         self.assertEqual(output.count("status=ok"), 2)
 
+    def test_partial_meeting_backup_is_not_reported_as_healthy(self):
+        path = self.paths["meeting"] / (self.objects["meeting"] + ".receipt.json")
+        for complete, expected in [(True, (0, [])), (False, (10, [("meeting", "backup_failed")]))]:
+            path.write_text(json.dumps({**json.loads(path.read_text()), "complete": complete}))
+            rc, calls, _, _ = self.run_monitor("freshness", self.listing)
+            self.assertEqual((rc, calls), expected)
+
     def test_injected_stale_missing_size_mismatch_alerts(self):
         for fault, category in [("stale", "receipt_stale"), ("missing", "object_missing"),
                                 ("wrong_size", "size_mismatch")]:
