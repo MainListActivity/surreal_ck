@@ -115,8 +115,9 @@
       return;
     }
 
-    fieldDraft = buildGridFieldDraft(source);
-    const isPreset = DATE_FORMAT_PRESETS.some((preset) => preset.value === fieldDraft?.dateFormat);
+    const nextDraft = buildGridFieldDraft(source);
+    const isPreset = DATE_FORMAT_PRESETS.some((preset) => preset.value === nextDraft.dateFormat);
+    fieldDraft = nextDraft;
     dateFormatMode = isPreset ? "preset" : "custom";
     draftError = null;
   });
