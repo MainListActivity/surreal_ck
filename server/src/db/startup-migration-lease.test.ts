@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { AlreadyExistsError } from "surrealdb";
-import { withStartupMigrationLease } from "./startup-migration-lease";
+import { withStartupMigrationLease, withWorkspaceRetryLease } from "./startup-migration-lease";
 
 test("concurrent origins have one migration executor and one readiness-only contender", async () => {
   let owner: unknown;
@@ -34,4 +34,51 @@ test("concurrent origins have one migration executor and one readiness-only cont
   await Promise.all([first, second]);
   expect(steps).toEqual(["migrate", "readiness"]);
   expect(owner).toBeUndefined();
+});
+
+function fakeLease() {
+  const state: { owner?: unknown } = {};
+  return { state, db: { async query(sql: string, bindings?: Record<string, unknown>) {
+    if (sql.startsWith("CREATE")) {
+      if (state.owner) throw new AlreadyExistsError("lease held");
+      state.owner = bindings?.owner;
+    } else if (sql.startsWith("DELETE")) {
+      if (state.owner === bindings?.owner) state.owner = undefined;
+    }
+    return [state.owner ? [{ owner: state.owner }] : []];
+  } } };
+}
+
+test("后台重试占用租约时，启动等它结束后自己迁移，不能只做就绪检查", async () => {
+  const { db, state } = fakeLease();
+  const steps: string[] = [];
+  let finish!: () => void;
+  const retry = withWorkspaceRetryLease(db, () => new Promise<void>((resolve) => { finish = resolve; }));
+  await Bun.sleep(0);
+  await withStartupMigrationLease(db, async () => { steps.push("migrate"); }, async () => { steps.push("readiness"); },
+    { wait: async () => { finish(); await retry; } });
+  expect(await retry).toBeTrue();
+  expect(steps).toEqual(["migrate"]);
+  expect(state.owner).toBeUndefined();
+});
+
+test("后台重试进程崩溃留下的租约到期后由启动接管；启动迁移留下的仍要求人工核对", async () => {
+  for (const [owner, outcome] of [["workspace-retry:dead", "migrate"], ["dead-startup", "refused"]] as const) {
+    const { db, state } = fakeLease();
+    state.owner = owner;
+    let at = 0;
+    const steps: string[] = [];
+    await withStartupMigrationLease(db, async () => { steps.push("migrate"); }, async () => { steps.push("readiness"); },
+      { now: () => at, wait: async (ms) => { at += ms * 100; } }).catch(() => steps.push("refused"));
+    expect(steps).toEqual([outcome]);
+  }
+});
+
+test("启动迁移进行中，后台重试跳过这一轮", async () => {
+  const { db } = fakeLease();
+  let ran = false;
+  await withStartupMigrationLease(db, async () => {
+    expect(await withWorkspaceRetryLease(db, async () => { ran = true; })).toBeFalse();
+  }, async () => undefined);
+  expect(ran).toBeFalse();
 });

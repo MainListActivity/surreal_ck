@@ -624,10 +624,17 @@ integrationTest("单个工作区升级失败：只有它转为只读并断开成
     expect((await migrateAllWorkspaces(client, { namespace, loadScripts: failing, holdFailures: true })).held).toEqual(["ws_bad"]);
     expect((await migrateAllWorkspaces(client, { namespace, loadScripts: async () => scripts, readinessOnly: true })).migrated).toEqual([]);
 
-    await setPoison("ws_bad", false);
+    // 后台重试：没修好就保持原样且不再断开成员；旧版后端不能替新版解除。
     await nextTicket();
+    const steady = await enter("ws_bad", await ticket("ws_bad", "admin", "Viewer"));
+    expect(await migrateAllWorkspaces(client, { namespace, loadScripts: failing, retryHeld: true })).toMatchObject({ held: ["ws_bad"], migrated: [] });
+    await setPoison("ws_bad", false);
+    const older = async () => scripts.filter((script) => script.version < latest);
+    expect(await migrateAllWorkspaces(client, { namespace, loadScripts: older, retryHeld: true })).toMatchObject({ held: [], migrated: [] });
+    expect(await hold("ws_bad")).toMatchObject({ held: { target: latest }, marker: true, version: 115 });
+    expect(await alive(steady)).toBeTrue();
     const waiting = await enter("ws_bad", await ticket("ws_bad", "admin", "Viewer"));
-    const fixed = await migrateAllWorkspaces(client, { namespace, loadScripts: failing, holdFailures: true });
+    const fixed = await migrateAllWorkspaces(client, { namespace, loadScripts: failing, retryHeld: true });
     expect(fixed).toMatchObject({ held: [], migrated: [{ dbName: "ws_bad", fromVersion: 115, toVersion: latest }] });
     expect(await hold("ws_bad")).toEqual({ held: undefined, marker: false, version: latest });
     expect(await billing()).toBe(before);
