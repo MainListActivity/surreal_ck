@@ -14,7 +14,7 @@ export const homeZh = {
   inviteAdminOnly: "仅工作区管理员可邀请协作者",
   caseTitle: "案件办理",
   openCase: "打开案件工作台 →",
-  caseSummary: (submitted: number, meetings: number) => `已提交申报 ${submitted} 户 · 开放中正式会议 ${meetings} 场`,
+  caseSummary: (submitted: number, meetings: number) => `已提交申报 ${submitted} 户 · 未关闭正式会议 ${meetings} 场`,
   caseLoading: "正在读取案件进度…",
   creating: "创建中…",
   blank: "空白工作簿",

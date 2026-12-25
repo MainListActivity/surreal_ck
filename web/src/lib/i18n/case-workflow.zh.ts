@@ -24,7 +24,7 @@ export const caseWorkflowZh = {
   announced: (n: number, deadline: string | null | undefined) => `${n} 份 · 截止 ${deadline ?? "待定"}`,
   submitted: (n: number, needsInfo: number) => `已提交 ${n} 户${needsInfo > 0 ? ` · 待补正 ${needsInfo} 笔` : ""}`,
   reviewCounts: (pending: number, published: number) => `待审查 ${pending} 笔 · 已公布 ${published} 笔`,
-  openMeetings: (n: number) => `${n} 场开放中`,
+  openMeetings: (n: number) => `${n} 场未关闭`,
   heldMeetings: (n: number) => `已开 ${n} 场`,
 };
 
