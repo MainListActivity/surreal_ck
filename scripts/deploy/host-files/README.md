@@ -8,7 +8,7 @@
 
 ## 修改手装文件时
 
-改动已登记的文件后运行 `python3 scripts/deploy/host-files/generate.py`，把 `manifest.json` 一起提交。新增脚本或单元时先在 `catalog.json` 登记：需要手装的写进 `groups`，不需要的写进 `not_compared` 并说明原因。提交前运行 `generate.py --check`，它会拒绝清单过期、漏登记，以及安装脚本内置的校验值过期。这项检查尚未接入自动门禁，需要手动运行。
+改动已登记的文件后运行 `python3 scripts/deploy/host-files/generate.py`，把 `manifest.json` 一起提交。新增脚本或单元时先在 `catalog.json` 登记：需要手装的写进 `groups`，不需要的写进 `not_compared` 并说明原因。CI 运行 `generate.py --check`，会拒绝清单过期、漏登记，以及安装脚本内置的校验值过期。
 
 清单和文件都在公开仓库。不写主机地址、密钥位置或主机专有参数；带主机参数的模板只登记，不比对内容。
 
