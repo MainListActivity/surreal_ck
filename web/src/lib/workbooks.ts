@@ -36,6 +36,7 @@ import { checkImportCommit, ImportWriteUnconfirmed, isImportWriteUnconfirmed, ty
 import { compileDashboardWidgetQuery } from "./dashboard-query";
 import {
   convertCsvImportRows,
+  csvImportDateFormat,
   type CsvImportField,
   type CsvImportFieldType,
 } from "./csv-import";
@@ -843,7 +844,10 @@ export function createWorkbooksStore(deps: WorkbooksDeps, list = createWorkbookL
       const workbook = await create(workbookName, {
         sheets: [{
           label: input.sheetLabel.trim() || workbookName,
-          columns: fields.map((field) => ({ key: field.key, label: field.label, fieldType: field.fieldType })),
+          columns: fields.map((field) => ({
+            key: field.key, label: field.label, fieldType: field.fieldType,
+            dateFormat: csvImportDateFormat(field, input.rows),
+          })),
           sampleRecords: converted.records.map((values, index) => ({ key: `csv-row-${index + 1}`, values })),
         }],
       }, "importError", (check) => {
@@ -938,6 +942,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps, list = createWorkbookL
             key: field.key,
             label: field.label,
             fieldType: field.fieldType,
+            dateFormat: csvImportDateFormat(field, sheet.rows),
           })),
           sampleRecords: accepted.map((row) => ({ key: `xlsx-row-${row.rowNumber}`, values: row.record })),
         } satisfies TemplateSheetForCreate,

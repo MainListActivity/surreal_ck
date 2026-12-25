@@ -91,7 +91,7 @@ describe("JJI-024 数字字段空值显示「—」", () => {
     }
     for (const view of [kanban, gallery]) {
       expect(view).toContain("formatAmountValue(row.values[cols.amount.key])");
-      expect(view).toContain("formatFieldValue(row.values[cols.date.key])");
+      expect(view).toContain("formatColumnValue(row.values[cols.date.key], cols.date, referenceCache)");
     }
   });
 
