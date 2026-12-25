@@ -96,7 +96,7 @@ export function mockGridRowOrderConnection() {
         return String(bindings?.target) === "enterprise_ledger:r1" ? history : [];
       }
       if (sql.includes("FROM $wb")) return [{ name: "行序回归" }];
-      if (sql.includes("FROM workspace_write_state")) return [{ hosted: false }];
+      if (sql.includes("FROM workspace_write_state")) return [{ key: "current", hosted: false }];
       if (sql.includes("SELECT is_admin, disabled_at FROM user WHERE id = fn::current_user()")) return [{ is_admin: true }];
       if (linked && bindings?.tb === "ent_sample") {
         const choices = [

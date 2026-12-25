@@ -1,5 +1,6 @@
 <script lang="ts">
   import { editorCatalog } from "../../../lib/i18n/editor";
+  import { CALENDAR_DATE_REVIEW, isCalendarDateFormat } from "@surreal-ck/shared/date-format";
   import { X, Plus } from "@lucide/svelte";
   import { SelectMenu } from "$lib/components/ui/select/index.js";
   import { editorStore } from "../../../lib/editor-store.svelte";
@@ -80,20 +81,21 @@
   {#each drafts as draft (draft.id)}
     {@const col = editorStore.columns.find((c) => c.key === draft.key)}
     {@const valueKind = filterValueKind(draft.op)}
+    {@const calendar = col?.fieldType === "date" && isCalendarDateFormat(col.dateFormat)}
     <div class="row">
       <SelectMenu
         compact
         value={draft.key}
         options={fieldOptions}
         ariaLabel={copy.filterField}
-        onChange={(next) => (draft.key = next)}
+        onChange={(next) => { draft.key = next; if (draft.value === CALENDAR_DATE_REVIEW) draft.value = ""; }}
       />
       <SelectMenu
         compact
         value={draft.op}
-        options={filterOpOptions}
+        options={calendar ? filterOpOptions.filter((opt) => !["contains", "not_contains"].includes(opt.value)) : filterOpOptions}
         ariaLabel={copy.filterCondition}
-        onChange={(next) => (draft.op = next as FilterOp)}
+        onChange={(next) => { draft.op = next as FilterOp; if (draft.value === CALENDAR_DATE_REVIEW && next !== "eq" && next !== "neq") draft.value = ""; }}
       />
       {#if valueKind === "scalar"}
         {#if col?.fieldType === "single_select"}
@@ -112,6 +114,16 @@
             ariaLabel={copy.checkboxValue}
             onChange={(next) => (draft.value = next)}
           />
+        {:else if calendar && (draft.op === "eq" || draft.op === "neq")}
+          <div class="calendar-filter-value">
+            {#if draft.value !== CALENDAR_DATE_REVIEW}
+              <input type="date" bind:value={draft.value} placeholder={copy.value} />
+            {/if}
+            <button type="button" class="ghost-btn" aria-pressed={draft.value === CALENDAR_DATE_REVIEW}
+              onclick={() => (draft.value = draft.value === CALENDAR_DATE_REVIEW ? "" : CALENDAR_DATE_REVIEW)}>
+              {copy.calendarDateReview}{draft.value === CALENDAR_DATE_REVIEW ? " ✓" : ""}
+            </button>
+          </div>
         {:else}
           <input type={inputTypeFor(col)} bind:value={draft.value} placeholder={copy.value} />
         {/if}
@@ -139,6 +151,8 @@
 </div>
 
 <style>
+  .calendar-filter-value { display: flex; flex-direction: column; min-width: 0; }
+  .calendar-filter-value input { width: 100%; }
   .tool-panel {
     display: flex;
     flex-direction: column;

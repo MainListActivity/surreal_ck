@@ -42,7 +42,7 @@ describe("server startup", () => {
       },
       migrateAllWorkspaces: async () => {
         calls.push("migrate-workspaces");
-        return { total: 0, migrated: [] };
+        return { total: 0, migrated: [], held: [] };
       },
       createApp: () => {
         calls.push("create-app");
@@ -99,7 +99,7 @@ describe("server startup", () => {
       },
       migrateAllWorkspaces: async () => {
         calls.push("migrate-workspaces");
-        return { total: 0, migrated: [] };
+        return { total: 0, migrated: [], held: [] };
       },
       createApp: () => {
         calls.push("create-app");
@@ -177,7 +177,7 @@ describe("server startup", () => {
       ensureSystemSchema: async () => {},
       seedSystemAdmins: async () => {},
       seedQuotaPlans: async () => {},
-      migrateAllWorkspaces: async () => ({ total: 0, migrated: [] }),
+      migrateAllWorkspaces: async () => ({ total: 0, migrated: [], held: [] }),
       createApp: () => ({ fetch: () => new Response("ok") }),
       serve: () => ({ stop: () => calls.push("server:stop") }),
       startReconcileLoop: () => ({ stop: () => {} }),
@@ -210,7 +210,7 @@ describe("server startup", () => {
       ensureSystemSchema: async () => {},
       seedSystemAdmins: async () => {},
       seedQuotaPlans: async () => {},
-      migrateAllWorkspaces: async () => ({ total: 0, migrated: [] }),
+      migrateAllWorkspaces: async () => ({ total: 0, migrated: [], held: [] }),
       createApp: () => ({ fetch: () => new Response("ok") }),
       serve: () => {
         calls.push("server:start");
@@ -588,7 +588,7 @@ describe("server startup", () => {
       ensureSystemSchema: async () => {},
       seedSystemAdmins: async () => {},
       seedQuotaPlans: async () => {},
-      migrateAllWorkspaces: async () => ({ total: 0, migrated: [] }),
+      migrateAllWorkspaces: async () => ({ total: 0, migrated: [], held: [] }),
       createApp: () => {
         calls.push("create-app");
         return { fetch: () => new Response("ok") };
@@ -637,7 +637,7 @@ describe("server startup", () => {
       },
       migrateAllWorkspaces: async () => {
         calls.push("migrate-workspaces");
-        return { total: 0, migrated: [] };
+        return { total: 0, migrated: [], held: [] };
       },
       createApp: () => {
         calls.push("create-app");
@@ -792,7 +792,7 @@ describe("server startup", () => {
       ensureSystemSchema: async () => {},
       seedSystemAdmins: async () => {},
       seedQuotaPlans: async () => {},
-      migrateAllWorkspaces: async () => ({ total: 0, migrated: [] }),
+      migrateAllWorkspaces: async () => ({ total: 0, migrated: [], held: [] }),
       createApp: () => ({ fetch: () => new Response("ok"), websocket: wsHandler }),
       serve: (options: { websocket?: unknown }) => {
         servedWebSocket = options.websocket;
@@ -919,7 +919,7 @@ describe("server startup", () => {
       },
       seedSystemAdmins: async () => {},
       seedQuotaPlans: async () => {},
-      migrateAllWorkspaces: async () => ({ total: 0, migrated: [] }),
+      migrateAllWorkspaces: async () => ({ total: 0, migrated: [], held: [] }),
       createApp: () => {
         calls.push("create-app");
         return { fetch: () => new Response("ok") };
@@ -990,7 +990,7 @@ function minimalDeps() {
     ensureSystemSchema: async () => {},
     seedSystemAdmins: async () => {},
     seedQuotaPlans: async () => {},
-    migrateAllWorkspaces: async () => ({ total: 0, migrated: [] }),
+    migrateAllWorkspaces: async () => ({ total: 0, migrated: [], held: [] }),
     createApp: () => ({ fetch: () => new Response("ok") }),
     startReconcileLoop: () => ({ stop: () => {} }),
   };
@@ -1010,7 +1010,7 @@ describe("reusePort wiring", () => {
       ensureSystemSchema: async () => {},
       seedSystemAdmins: async () => {},
       seedQuotaPlans: async () => {},
-      migrateAllWorkspaces: async () => ({ total: 0, migrated: [] }),
+      migrateAllWorkspaces: async () => ({ total: 0, migrated: [], held: [] }),
       createApp: () => ({ fetch: () => new Response("ok") }),
       serve: (options) => {
         capture.options = options as unknown as Record<string, unknown>;

@@ -168,7 +168,7 @@ async function attachSurrealFixture(context: BrowserContext) {
       if (rpc.method === "version") result = "surrealdb-4.0.1";
       if (rpc.method === "live" || rpc.method === "attach") result = new Uuid("00000000-0000-4000-8000-000000000010");
       if (rpc.method === "query") {
-        const rows = /workspace_write_state/i.test(parameters) ? [{ hosted: false }]
+        const rows = /workspace_write_state/i.test(parameters) ? [{ key: "current", hosted: false }]
           : /FROM sheet WHERE workbook/i.test(parameters)
             ? [{ id: new RecordId("sheet", "fixture"), label: "Fixture sheet", table_name: "fixture_rows", column_defs: [] }]
           : /SELECT name, template FROM/i.test(parameters) ? [{ name: "Fixture workbook" }]

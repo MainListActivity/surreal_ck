@@ -464,3 +464,27 @@ describe("身份识别码高精度导入与有损拦截（JJI-NEW-002）", () =>
     ]);
   });
 });
+
+
+describe("专用名册及账面 Excel 日期单元格保真", () => {
+  for (const date1904 of [false, true]) test(`日期系统 ${date1904 ? 1904 : 1900}：保持两种入口的文本日期及时间`, async () => {
+    const workbook = XLSX.utils.book_new();
+    const epoch = date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30);
+    const serial = (Date.UTC(2026, 11, 25) - epoch) / 86400000;
+    // The specialized schemas have no date-typed fields; exercise their raw mapped input only.
+    const sheet = XLSX.utils.aoa_to_sheet([
+      ["列一", "列二", "列三"],
+      [serial, serial + (12 * 3600 + 34 * 60 + 56) / 86400, "2026-12-25"],
+    ]);
+    sheet.A2!.z = "yyyy-mm-dd";
+    sheet.B2!.z = "yyyy-mm-dd hh:mm:ss";
+    workbook.Workbook = { WBProps: { date1904 } };
+    XLSX.utils.book_append_sheet(workbook, sheet, "合成输入");
+    const bytes = XLSX.write(workbook, { type: "array", bookType: "xlsx" });
+    for (const parse of [parseRosterWorkbook, parseLedgerWorkbook]) {
+      expect(await parse(bytes)).toEqual([
+        ["列一", "列二", "列三"], ["2026-12-25", "2026-12-25T12:34:56", "2026-12-25"],
+      ]);
+    }
+  });
+});

@@ -22,6 +22,7 @@
     DATE_FORMAT_PRESETS,
     DEFAULT_DATE_FORMAT,
     formatDateValue,
+    isCalendarDateFormat,
   } from "@surreal-ck/shared/date-format";
   import type { GridColumnDef, ReferenceTargetOption } from "@surreal-ck/shared/dto";
 
@@ -35,7 +36,7 @@
   const dateFormatOptions = $derived([
     ...DATE_FORMAT_PRESETS.map((preset) => ({
       value: preset.value,
-      label: `${preset.label} (${preset.value})`,
+      label: `${preset.hasTime ? copy.dateTimeFormat : copy.calendarDateFormat}: ${preset.label} (${preset.value})`,
     })),
     { value: "__custom__", label: copy.custom },
   ]);
@@ -115,10 +116,9 @@
       return;
     }
 
-    const dateFormat = source.dateFormat?.trim() || DEFAULT_DATE_FORMAT;
-    const isPreset = DATE_FORMAT_PRESETS.some((preset) => preset.value === dateFormat);
-
-    fieldDraft = buildGridFieldDraft(source);
+    const nextDraft = buildGridFieldDraft(source);
+    const isPreset = DATE_FORMAT_PRESETS.some((preset) => preset.value === nextDraft.dateFormat);
+    fieldDraft = nextDraft;
     dateFormatMode = isPreset ? "preset" : "custom";
     draftError = null;
   });
@@ -421,7 +421,7 @@
                       bind:value={fieldDraft.dateFormat}
                     />
                     <small class="hint">
-                      {copy.previewPrefix}{formatDateValue(new Date(), fieldDraft.dateFormat) || copy.invalidFormat}
+                      {copy.previewPrefix}{formatDateValue(isCalendarDateFormat(fieldDraft.dateFormat) ? new Date(new Date().setUTCHours(0, 0, 0, 0)) : new Date(), fieldDraft.dateFormat) || copy.invalidFormat}
                     </small>
                   </label>
                 {/if}
