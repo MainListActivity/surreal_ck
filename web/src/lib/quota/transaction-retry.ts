@@ -1,5 +1,6 @@
 import { apiNotice, notifyQuota } from "./rejection";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota/errors";
+import { isUnresolvedLock } from "@surreal-ck/shared/unresolved-lock";
 import { isRetryableConflict, QueryError, ServerError } from "surrealdb";
 
 // 含首次最多 3 次。两次退避分别为 100–200 / 250–500ms；后台标签页的
@@ -9,7 +10,8 @@ const MAX_WINDOW_MS = 2_000;
 
 export function isRollbackConflict(error: unknown): boolean {
   if (isRetryableConflict(error)) return true; // Query.TransactionConflict（code 可为 0）
-  // 不检查 cause 链或错误文案。断线/超时包装过的冲突无法证明本次写入没提交。
+  if (isUnresolvedLock(error)) return true; // 两笔写入互相等锁；数据库已整笔回滚
+  // 除上面逐字核对的一种外，不检查 cause 链或错误文案。断线/超时包装过的冲突无法证明本次写入没提交。
   if (!(error instanceof ServerError) || error.kind !== "Quota") return false;
   const quota = extractNativeQuotaError(error);
   return quota?.code === "quota_conflict" && quota.retryable;

@@ -1,6 +1,7 @@
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota/errors";
 import { mapQuotaFailure } from "@surreal-ck/shared/native-quota/failures";
 import type { CapacityGap, QuotaFailure, QuotaFailureViewer } from "@surreal-ck/shared/native-quota";
+import { isUnresolvedLock } from "@surreal-ck/shared/unresolved-lock";
 import { isRetryableConflict } from "surrealdb";
 import type { DataTableRuntimeError } from "./data-table-runtime";
 import { isImportWriteUnconfirmed } from "./import-write-ack";
@@ -92,7 +93,7 @@ export function issueFromWriteCause(
         /^(?:NetworkError|TypeError: Failed to fetch|Failed to fetch|WebSocket.*(?:closed|error)|connection (?:was )?closed)/i.test(message)) {
       return { code: "network" };
     }
-    if (isRetryableConflict(e) || detail.details?.kind === "TransactionConflict" || /^(?:Cannot COMMIT: )?Transaction conflict\b/i.test(message)) {
+    if (isRetryableConflict(e) || isUnresolvedLock(e) || detail.details?.kind === "TransactionConflict" || /^(?:Cannot COMMIT: )?Transaction conflict\b/i.test(message)) {
       return { code: "stale" };
     }
     if (category === "NotAllowed" || /^(?:IAM error: (?:Not enough permissions|Not allowed)|Not enough permissions|Permission denied)\b/i.test(message)) {
