@@ -21,6 +21,10 @@ import {
   WORKSPACE_WRITE_STATE_MIGRATION_VERSION,
 } from "./workspace-migration-execution";
 import { workspaceWriteStateProjectionSql } from "../workspaces/workspace-write-access";
+import {
+  alertUpgradeHeld, alertUpgradeReleased, holdWorkspaceUpgrade, isWorkspaceUpgradeFault, releaseWorkspaceUpgrade,
+  UPGRADE_HOLD_LIMIT, upgradeHoldSupported, type UpgradeHoldTarget,
+} from "../workspaces/upgrade-hold";
 
 export type MigrationClient = {
   use(scope: { namespace: string; database: string }): Promise<unknown>;
@@ -33,6 +37,8 @@ export type MigrateAllWorkspacesOptions = {
   engineCapabilities?: readonly string[];
   now?: Date;
   readinessOnly?: boolean;
+  /** 单个工作区失败时让它转为只读并继续；关闭时任何失败都停止启动。 */
+  holdFailures?: boolean;
 };
 
 export type WorkspaceMigrationOutcome = {
@@ -46,10 +52,13 @@ export type WorkspaceMigrationOutcome = {
 export type MigrateAllWorkspacesResult = {
   total: number;
   migrated: WorkspaceMigrationOutcome[];
+  /** 本次升级失败、已转为只读的工作区。 */
+  held: string[];
 };
 
 const SYSTEM_DATABASE = "_system";
 const RESOURCE_LIBRARY_MIGRATION_VERSION = 8;
+const WORKSPACE_UPGRADE_HOLD_MIGRATION_VERSION = 117;
 const resourceLibraryTables = new Set([
   "research_session", "resource_item", "resource_embedding", "workspace_embedding_profile",
 ]);
@@ -67,6 +76,7 @@ type WorkspaceMigrationRow = {
   test_origin?: unknown;
   quota_migration_state?: unknown;
   legacy_cleanup_after?: unknown;
+  upgrade_hold?: unknown;
 };
 
 function readVersionResult(result: unknown): number {
@@ -101,7 +111,7 @@ async function* scanWorkspaceRows(db: MigrationClient, pageSize = 16): AsyncGene
   let range = new RecordIdRange("workspace", undefined, undefined);
   for (;;) {
     const page = readWorkspaceRows(await db.query(
-      `SELECT id, db_name, status, hosted_purge_started_at, test_origin, quota_migration_state, legacy_cleanup_after
+      `SELECT id, db_name, status, upgrade_hold, hosted_purge_started_at, test_origin, quota_migration_state, legacy_cleanup_after
         FROM $range LIMIT ${pageSize};`,
       { range },
     ));
@@ -295,11 +305,14 @@ export async function migrateAllWorkspaces(
   await db.use({ namespace, database: SYSTEM_DATABASE });
   const totalWorkspaces = await countWorkspaceRows(db);
   if (totalWorkspaces === 0) {
-    return { total: 0, migrated: [] };
+    return { total: 0, migrated: [], held: [] };
   }
 
   const scripts = await loadScripts();
   const migrated: WorkspaceMigrationOutcome[] = [];
+  const holdFailures = options.holdFailures ?? upgradeHoldSupported();
+  const holdGuard = scripts.find((script) => script.version === WORKSPACE_UPGRADE_HOLD_MIGRATION_VERSION);
+  const failures: Array<{ target: UpgradeHoldTarget; fresh: boolean; alert: () => unknown }> = [];
 
   for await (const workspacePage of scanWorkspaceRows(db)) {
     for (const row of workspacePage) {
@@ -312,11 +325,16 @@ export async function migrateAllWorkspaces(
         console.info("[migration]", `${dbName}: skipped workspace provisioning or purge`);
         continue;
       }
+      const alreadyHeld = row.upgrade_hold != null;
+      if (options.readinessOnly && alreadyHeld) continue;
+      const target = { workspace: row.id, database: dbName, namespace };
+      let version = 0;
 
       try {
         await db.use({ namespace, database: dbName });
         const startupProbe = await readStartupMigrationProbe(db);
         const fromVersion = startupProbe.version;
+        version = fromVersion;
         const pending = scripts.filter((script) => script.version > fromVersion);
         const selection = selectContinuousEligibleMigrations(pending, {
           engineCapabilities,
@@ -356,6 +374,7 @@ export async function migrateAllWorkspaces(
             "UPSERT schema_version:current CONTENT { version: $version, applied_at: time::now() };",
             { version: script.version },
           );
+          version = script.version;
 
           // After successful legacy cleanup, advance control-plane state.
           if (script.version === LEGACY_QUOTA_CLEANUP_MIGRATION_VERSION) {
@@ -403,6 +422,12 @@ export async function migrateAllWorkspaces(
           },
         );
 
+        if (alreadyHeld) {
+          await releaseWorkspaceUpgrade(db, target);
+          console.info("[migration]", `${dbName}: upgrade hold released`);
+          void alertUpgradeReleased(dbName, toVersion);
+        }
+
         if (selection.eligible.length > 0 || selection.blocked) {
           migrated.push({
             dbName,
@@ -444,6 +469,32 @@ export async function migrateAllWorkspaces(
           // ignore secondary writeback failure
         }
 
+        if (holdFailures && holdGuard && isWorkspaceUpgradeFault(cause)) {
+          const targetVersion = scripts.at(-1)!.version;
+          const reason = cause instanceof Error ? cause.name : "unknown";
+          failures.push({ target, fresh: !alreadyHeld, alert: () => alertUpgradeHeld(dbName, version, targetVersion, reason) });
+          if (failures.length < UPGRADE_HOLD_LIMIT) {
+            try {
+              await holdWorkspaceUpgrade(db, target, { version, target: targetVersion, reason }, holdGuard.sql);
+            } catch (holdCause) {
+              // 锁不住写入就不能带病继续：撤掉标记，按整体失败处理。
+              if (!alreadyHeld) await releaseWorkspaceUpgrade(db, target).catch(() => undefined);
+              throw new Error(`workspace ${dbName} failed to migrate and could not be held read-only`, { cause: holdCause });
+            }
+            console.error("[migration]", `${dbName} failed at version ${version}; held read-only`, { message });
+            continue;
+          }
+        }
+        // 停止启动时旧版本继续服务，不能留下本次刚转为只读的工作区。
+        for (const failure of failures) {
+          if (!failure.fresh || failure.target.database === dbName) continue;
+          await releaseWorkspaceUpgrade(db, failure.target).catch((error: unknown) => {
+            console.error("[migration]", `${failure.target.database}: upgrade hold could not be released`, {
+              message: error instanceof Error ? error.message : String(error),
+            });
+          });
+        }
+
         const progress = `${migrated.length}/${totalWorkspaces}`;
         console.error("[migration]", `${dbName} failed after ${progress} migrated; aborting startup`);
         throw new Error(
@@ -456,5 +507,7 @@ export async function migrateAllWorkspaces(
     Bun.gc(true);
   }
 
-  return { total: totalWorkspaces, migrated };
+  // 整轮没有中止才报告：中止时标记已撤回，由发布失败本身告警。
+  for (const failure of failures) if (failure.fresh) failure.alert();
+  return { total: totalWorkspaces, migrated, held: failures.map(({ target }) => target.database) };
 }

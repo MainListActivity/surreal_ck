@@ -34,7 +34,7 @@ export function createWorkspaceRecoveryNotice(
           cancel = undefined;
           set("visible");
         }, WORKSPACE_RECONNECT_NOTICE_MS);
-      } else if (connection === "closed" || write === "writable" || write === "lapsed") {
+      } else if (connection === "closed" || write === "writable" || write === "lapsed" || write === "upgrading") {
         reset();
       }
       // A new socket alone is not proof that the workspace can save again.

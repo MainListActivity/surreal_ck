@@ -26,7 +26,8 @@ export function workspaceViewerDecisionSql(workspace: string, snapshot: string, 
       AND ${runtime}[0].usage_trusted = true AND ${runtime}[0].last_native_audit_at != NONE
       AND ${runtime}[0].last_native_audit_at >= ${now} - 1d
     } ELSE { false };
-    LET $viewerRole = IF $viewerHealthy {
+    -- 升级暂停与到期开关无关：有标记就只给只读。
+    LET $viewerRole = IF ${enabled} AND ${snapshot}.upgrade_hold != NONE { "Viewer" } ELSE IF $viewerHealthy {
       IF $viewerState.read_only = true { "Viewer" }
       ELSE IF $viewerState.read_only = false AND ${runtime}[0].service_mode INSIDE ["standard", "grace"]
         AND ${snapshot}.applied_entitlement.service_mode INSIDE ["standard", "grace"] { "Owner" }
