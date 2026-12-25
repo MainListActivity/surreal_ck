@@ -1,6 +1,6 @@
 -- migration-compat-exception:
 --   reason: 只把个别工作区缺失或不一致的系统表补成与模板相同的定义；其余工作区的这些表已是同样的定义，本迁移对它们不改变行为。
---   prior-step: 002、064、079、101、104 已定义相同的结构与权限
+--   prior-step: 002、050、064、079、101、104 已定义相同的结构与权限
 
 -- 系统表结构补齐：个别旧工作区的版本号是最新的，但前面某些建表语句没有生效。
 -- 活动记录表的缺口由 115 开头补齐，这里处理其余各处。全部语句可重复执行，不修改、不删除任何已有行。
@@ -52,3 +52,11 @@ ALTER TABLE schema_version TYPE NORMAL SCHEMAFULL PERMISSIONS
   FOR create, update, delete NONE;
 
 DEFINE FIELD OVERWRITE run_generation ON TABLE employee_trigger TYPE option<int> DEFAULT 0;
+
+-- 企业账面表早于 050 就存在的工作区缺少长度校验；其余工作区已是同样的定义。
+DEFINE FIELD OVERWRITE identity_code ON TABLE enterprise_ledger TYPE string
+  ASSERT string::len($value) > 0 AND string::len($value) <= 128;
+DEFINE FIELD OVERWRITE contract_ref ON TABLE enterprise_ledger TYPE option<string>
+  ASSERT $value = NONE OR string::len($value) <= 512;
+DEFINE FIELD OVERWRITE note ON TABLE enterprise_ledger TYPE option<string>
+  ASSERT $value = NONE OR string::len($value) <= 2048;

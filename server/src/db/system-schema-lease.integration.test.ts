@@ -452,6 +452,12 @@ integrationTest("缺建表语句的旧工作区：发布前比对能拦下，115
   // 乙：064 从建进度表起都没有生效，但版本号已继续前进。
   await install("ws_no_progress", 115, ({ version, sql }) => version === 64
     ? sql.slice(0, sql.indexOf("DEFINE TABLE IF NOT EXISTS claim_progress_event")) : sql);
+  // 丙：客户在 050 之前自建过同名的企业账面表，长度校验没有补上，另有自己的列和记录。
+  await install("ws_own_ledger", 114, ({ version, sql }) => version === 50 ? `DEFINE TABLE enterprise_ledger SCHEMAFULL;
+    DEFINE FIELD identity_code ON TABLE enterprise_ledger TYPE string; DEFINE FIELD contract_ref ON TABLE enterprise_ledger TYPE option<string>;
+    DEFINE FIELD note ON TABLE enterprise_ledger TYPE option<string>; DEFINE FIELD own_column ON TABLE enterprise_ledger TYPE option<string>;
+    ${sql}` : sql);
+  await db.query("CREATE enterprise_ledger:kept SET identity_code = 'A1', principal = 1, book_interest = 0, own_column = 'kept';").collect();
   const looseTables = async () => {
     const [info] = await db.query<[{ tables: Array<{ name: string; schemafull: boolean }> }]>("INFO FOR DB STRUCTURE;").collect();
     return info.tables.filter((table) => !table.schemafull).map((table) => table.name);
@@ -473,7 +479,7 @@ integrationTest("缺建表语句的旧工作区：发布前比对能拦下，115
 
   const latest = scripts.at(-1)!.version;
   const result = await migrateAllWorkspaces(client, { namespace, loadScripts: async () => scripts });
-  expect(result.migrated.map((entry) => entry.toVersion)).toEqual([latest, latest]);
+  expect(result.migrated.map((entry) => entry.toVersion)).toEqual([latest, latest, latest]);
 
   const shape = async (database: string) => {
     await db.use({ namespace, database });
@@ -494,6 +500,13 @@ integrationTest("缺建表语句的旧工作区：发布前比对能拦下，115
     await db.query("CREATE workbook:after SET name = 'Fixture';").collect();
     expect(await db.query("SELECT VALUE verb FROM activity_event;").collect()).toEqual([["workbook.create"]]);
   }
+  const own = (await shape("ws_own_ledger")).detail.enterprise_ledger!;
+  const checks = (detail: string) => (JSON.parse(detail) as { fields: Array<{ name: string; assert?: string }> }).fields
+    .filter((field) => ["identity_code", "contract_ref", "note"].includes(field.name)).map((field) => field.assert);
+  expect(checks(own)).toEqual(checks(fresh.detail.enterprise_ledger!));
+  await db.query("UPDATE enterprise_ledger:kept SET principal = 2;").collect();
+  expect(await db.query("SELECT VALUE [identity_code, principal, own_column] FROM enterprise_ledger;").collect()).toEqual([[["A1", 2, "kept"]]]);
+  await expect(db.query("UPDATE enterprise_ledger:kept SET identity_code = '';").collect()).rejects.toThrow();
 }, 900_000);
 
 integrationTest("名册收尾 105/109 与续投快照 106/110、计票依据 108/111、归档计票 112、结果更正 113、名册账面活动记录 114、改动历史 115、系统表补齐 116 附加迁移：旧结构写入与新结构同时正常，回退就绪不降版本", async () => {
