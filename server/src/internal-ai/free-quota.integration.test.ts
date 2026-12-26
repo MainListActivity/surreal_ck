@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test, setSystemTime } from "bun:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
@@ -29,6 +29,8 @@ const connections: Surreal[] = [];
 
 beforeAll(async () => {
   if (!enabled) return;
+  // B 包络的批准期限是固定日期，用例按期限之内的时刻运行。
+  setSystemTime(new Date("2026-11-05T03:00:00Z"));
   directory = await mkdtemp(join(tmpdir(), "magpie-free-quota-fork-"));
   const port = await new Promise<number>((resolve, reject) => {
     const listener = createServer();
@@ -57,6 +59,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (!enabled) return;
+  setSystemTime();
   for (const connection of connections) { try { await connection.close(); } catch { /* best effort */ } }
   try { await admin.close(); } finally { child.kill(); await child.exited; }
   await rm(directory, { recursive: true, force: true });
