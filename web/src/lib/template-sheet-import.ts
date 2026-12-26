@@ -1,3 +1,7 @@
+import { isCreditorSubjectType, parseCreditorSubjectType } from "./professional-field-label";
+import { currentLocale } from "./i18n/locale";
+import { claimsImportEn } from "./i18n/claims-import.en";
+import { claimsImportZh } from "./i18n/claims-import.zh";
 import { editorRuntime } from "./i18n/editor-runtime";
 import type { GridColumnDef } from "@surreal-ck/shared/dto";
 import { validateGridFieldValue } from "@surreal-ck/shared/field-schema";
@@ -7,6 +11,7 @@ import { isCalendarDateFormat } from "@surreal-ck/shared/date-format";
 export type TemplateImportTarget = {
   column: GridColumnDef;
   aliases?: string[];
+  tableName?: string;
 };
 
 export type TemplateImportMapping = {
@@ -196,6 +201,7 @@ export function normalizeTemplateImportRows(
         raw,
         target.column,
         input.referenceMatches?.get(target.column.key),
+        target.tableName,
       );
       if (!converted.ok) {
         failure = {
@@ -232,6 +238,7 @@ function convertValue(
   raw: string,
   column: GridColumnDef,
   referenceMatches?: ReadonlyMap<string, readonly string[]>,
+  tableName?: string,
 ): { ok: true; value: unknown } | { ok: false; reason: string } {
   if (column.fieldType === "text") return { ok: true, value: raw };
   if (column.fieldType === "date") {
@@ -258,6 +265,12 @@ function convertValue(
     return { ok: false, reason: editorRuntime().valueBoolean(raw) };
   }
   if (column.fieldType === "single_select") {
+    if (isCreditorSubjectType(tableName, column.key)) {
+      const option = parseCreditorSubjectType(raw);
+      return option
+        ? { ok: true, value: option }
+        : { ok: false, reason: (currentLocale.current === "zh" ? claimsImportZh : claimsImportEn).invalidSubjectType };
+    }
     const option = column.options?.find((candidate) => relaxedText(candidate) === relaxedText(raw));
     return option
       ? { ok: true, value: option }

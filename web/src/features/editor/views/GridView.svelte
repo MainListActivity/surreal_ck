@@ -1,6 +1,6 @@
 <script lang="ts">
   import { cellsReady } from "../../../lib/startup-rum";
-  import { professionalOptionLabel } from "../../../lib/professional-field-label";
+  import { isCreditorSubjectType, professionalOptionLabel } from "../../../lib/professional-field-label";
   import { editorCatalog } from "../../../lib/i18n/editor";
   import { mount, onDestroy, onMount, unmount } from "svelte";
   import type { ColumnRegular, RevoGridCustomEvent } from "@revolist/svelte-datagrid";
@@ -20,6 +20,7 @@
   import { isBlankFieldValue } from "../lib/field-display";
   import type { GridColumnDef, RecordIdString } from "@surreal-ck/shared/dto";
   import { calendarDateGroupKey, CALENDAR_DATE_REVIEW, CALENDAR_DATE_EMPTY, formatDateValue, isCalendarDateFormat } from "@surreal-ck/shared/date-format";
+  import { createCreditorSubjectEditor } from "../lib/creditor-subject-editor";
   import { CalendarDateEditor } from "../lib/calendar-date-editor";
   import { formatGridNumber } from "../lib/number-display";
   import { createGridDraftCapture, gridDraftConflict, parseGridCellDraft, type GridActiveEditFreeze, type GridCellDraftPayload } from "../lib/grid-session-draft";
@@ -367,6 +368,7 @@
             return String(raw);
           };
         }
+        if (col.fieldType === "single_select" && isCreditorSubjectType(optionTable, col.key)) base.editor = createCreditorSubjectEditor(optionLocale, col.label);
         if (col.fieldType === "date") {
           base.cellTemplate = (h, props: CellTemplateProp) => {
             const text = props.model?._isGroup ? String(props.model[col.key] ?? "")
