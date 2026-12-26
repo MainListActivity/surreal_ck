@@ -117,7 +117,7 @@ describe("system schema seed", () => {
     await expect(ensureSystemSchema(db, options)).rejects.toThrow("System schema is not ready (version 82)");
     expect(db.queryCalls.map(({ sql }) => sql.trim())).toEqual(["SELECT version FROM _system_schema_version:current;"]);
     const result = await ensureSystemSchema(db, { namespace: "main" });
-    expect(result).toEqual({ fromVersion: 82, toVersion: 110, appliedVersions: [83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110] });
+    expect(result).toEqual({ fromVersion: 82, toVersion: 111, appliedVersions: [83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111] });
     const checkpoint = (version: number) => db.queryCalls.findIndex(({ params }) => params?.version === version);
     const statementsBefore = (version: number) => {
       const end = checkpoint(version);
@@ -141,7 +141,7 @@ describe("system schema seed", () => {
     expectBefore(97, "DEFINE FUNCTION OVERWRITE fn::project_paddle_quota");
     expect(db.queryCalls[checkpoint(98)]?.params).toEqual({ version: 98 });
     expectBefore(99, "paddle_sandbox_charge_audit SCHEMAFULL PERMISSIONS NONE");
-    expect(await ensureSystemSchema(db, options)).toEqual({ fromVersion: 110, toVersion: 110, appliedVersions: [] });
+    expect(await ensureSystemSchema(db, options)).toEqual({ fromVersion: 111, toVersion: 111, appliedVersions: [] });
     expect(db.queryCalls[checkpoint(100)]?.params).toEqual({ version: 100 });
     expectBefore(101, "DEFINE TABLE IF NOT EXISTS paddle_event_lane SCHEMAFULL PERMISSIONS NONE");
     const checkoutDefinitions = db.queryCalls.find(({ sql }) => sql.includes("DEFINE TABLE IF NOT EXISTS paddle_checkout_slot"));
@@ -159,14 +159,16 @@ describe("system schema seed", () => {
     expectBefore(108, "DEFINE TABLE IF NOT EXISTS roster_meeting_ballot_basis SCHEMAFULL PERMISSIONS NONE");
     expectBefore(109, "DEFINE FIELD IF NOT EXISTS upgrade_hold ON TABLE workspace", true);
     expectBefore(110, "DEFINE EVENT OVERWRITE quota_materialization_attempt_immutable");
-    expect(db.queryCalls.slice(checkpoint(110) + 1).map(({ sql }) => sql.trim())).toEqual(["SELECT version FROM _system_schema_version:current;"]);
+    expectBefore(111, "DEFINE FIELD IF NOT EXISTS purge_member_manifest", true);
+    expectBefore(111, "DEFINE FIELD IF NOT EXISTS test_kit_member_cleanup_at", true);
+    expect(db.queryCalls.slice(checkpoint(111) + 1).map(({ sql }) => sql.trim())).toEqual(["SELECT version FROM _system_schema_version:current;"]);
   });
 
   test("104 只新增退款／拒付续费告警状态和到期索引", async () => {
     const db = new FakeSystemSchemaClient();
     db.currentVersion = 103;
     expect(await ensureSystemSchema(db, { namespace: "main" })).toEqual({
-      fromVersion: 103, toVersion: 110, appliedVersions: [104, 105, 106, 107, 108, 109, 110],
+      fromVersion: 103, toVersion: 111, appliedVersions: [104, 105, 106, 107, 108, 109, 110, 111],
     });
     const checkpoint = db.queryCalls.findIndex(({ params }) => params?.version === 104);
     expect(checkpoint).toBeGreaterThan(2);
@@ -188,8 +190,8 @@ describe("system schema seed", () => {
 
     expect(firstRun).toEqual({
       fromVersion: 3,
-      toVersion: 110,
-      appliedVersions: Array.from({ length: 107 }, (_, index) => index + 4),
+      toVersion: 111,
+      appliedVersions: Array.from({ length: 108 }, (_, index) => index + 4),
     });
     expect(db.queryCalls.some((call) => call.sql.includes("DEFINE TABLE IF NOT EXISTS platform_operator_temporary_grant "))).toBeTrue();
     expect(db.queryCalls.some((call) => call.sql.includes("DEFINE TABLE IF NOT EXISTS platform_operator_temporary_grant_request "))).toBeTrue();
@@ -242,8 +244,8 @@ describe("system schema seed", () => {
     const secondRun = await ensureSystemSchema(db, { namespace: "main" });
 
     expect(secondRun).toEqual({
-      fromVersion: 110,
-      toVersion: 110,
+      fromVersion: 111,
+      toVersion: 111,
       appliedVersions: [],
     });
     expect(db.queryCalls.slice(callsAfterFirstRun).map((call) => call.sql.trim())).toEqual([
@@ -262,11 +264,11 @@ describe("system schema seed", () => {
         throw new QueryError({ kind: "Query", message: "Cannot COMMIT: Transaction conflict: fixture-table. This transaction can be retried" });
       }
     };
-    expect((await ensureSystemSchema(db, { namespace: "main", onPaddleCheckoutMigrationStep: s => steps.push(s) })).appliedVersions).toEqual([102, 103, 104, 105, 106, 107, 108, 109, 110]);
+    expect((await ensureSystemSchema(db, { namespace: "main", onPaddleCheckoutMigrationStep: s => steps.push(s) })).appliedVersions).toEqual([102, 103, 104, 105, 106, 107, 108, 109, 110, 111]);
     expect(steps.find(s => s.step === "definitions")).toMatchObject({ attempts: 1, outcome: "completed" });
     expect(steps.find(s => s.step === "define-index:paddle_checkout_slot_workspace")).toMatchObject({ attempts: 3, outcome: "completed" });
     expect(steps.at(-1)).toMatchObject({ step: "checkpoint-102", attempts: 1, outcome: "completed" });
-    expect(db.currentVersion).toBe(110);
+    expect(db.currentVersion).toBe(111);
   });
 
   test("migration 102 rejects an unknown result immediately, and bounds documented conflicts at four attempts", async () => {
@@ -298,7 +300,7 @@ describe("system schema seed", () => {
     const activate = db.queryCalls.findIndex(({ sql }) => sql.startsWith("DEFINE FUNCTION OVERWRITE fn::project_paddle_webhook_quota"));
     expect(rebuild).toBeGreaterThan(0);
     expect(activate).toBeGreaterThan(rebuild);
-    expect(db.currentVersion).toBe(110);
+    expect(db.currentVersion).toBe(111);
   });
 
   test("only the exact missing version table identifies a fresh system database", async () => {

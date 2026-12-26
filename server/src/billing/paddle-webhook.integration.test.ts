@@ -74,6 +74,9 @@ beforeAll(async () => {
       await db.connect(url, { authentication: { username: "root", password: "root" }, reconnect: false });
       await db.use({ namespace, database: "_system" });
       await assertPreparedPaddleEventFixture(db);
+      // 拒付会在同一业务事务内更新内容授权投影。与内存夹具使用相同的正式 schema。
+      await ensurePlatformContentSchema(db, { namespace });
+      await db.use({ namespace, database: "_system" });
     });
     return;
   }
@@ -1012,38 +1015,100 @@ localTest("签名调整通知：部分退款不关闸，全额退款锁定，重
   }
 }, 15_000);
 
-localTest("拒付先送达：延迟及同订阅活跃通知不会解除只读", async () => {
-  const target = await claimTarget("paddle_chargeback_write_state");
-  const database = "ws_paddle_chargeback_write_state";
-  const active = hostedData("sub_chargeback_write_state", 3);
-  const payment = { id: "txn_1123456789abcdefghijklmnop", status: "completed", customer_id: target.customerId, subscription_id: active.id };
-  const root = await db.forkSession();
-  try {
-    await db.query(`DEFINE DATABASE ${database};`).collect();
-    await root.use({ namespace, database });
-    const script = (await loadTemplateScripts()).find(({ version }) => version === 92)!;
-    await root.query(script.sql).collect();
-    expect((await deliver("evt_chargeback_write_create", "subscription.created", hostedAt(20), active)).status).toBe(200);
-    expect(await claimPaddlePurchase(db, "sandbox", { ...target, subscriptionId: active.id })).toBe("claimed");
-    expect((await deliver("evt_chargeback_write_payment", "transaction.completed", hostedAt(21), payment)).status).toBe(200);
-    const assertReadOnly = async (locked: boolean) => {
-      expect(await isWorkspaceReadOnly(database, db)).toBe(locked);
-      expect(await root.query("RETURN fn::workspace_writes_allowed();").collect()).toEqual([!locked]);
-    };
-    await assertReadOnly(false);
-    expect((await deliver("evt_chargeback_write_reversal", "adjustment.created", hostedAt(23), {
-      id: "adj_write_state_chargeback", action: "chargeback", status: "approved",
-      transaction_id: payment.id, customer_id: target.customerId,
-    })).status).toBe(200);
-    await assertReadOnly(true);
-    expect((await deliver("evt_chargeback_write_stale", "subscription.updated", hostedAt(22), active)).status).toBe(200);
-    await assertReadOnly(true);
-    expect((await deliver("evt_chargeback_write_later", "subscription.updated", hostedAt(24), active)).status).toBe(200);
-    await assertReadOnly(true);
-  } finally {
-    await root.closeSession();
-  }
-});
+for (const contended of [false, true]) {
+  localTest(`付款队列 lane：拒付撤权${contended ? "（物化租约竞争后续跑）" : ""}，迟到通知不能恢复权限`, async () => {
+    const key = contended ? "chargeback_busy" : "chargeback_write_state";
+    const target = await claimTarget(`paddle_${key}`);
+    const database = `ws_paddle_${key}`;
+    const active = hostedData(`sub_${key}`, 3);
+    const payment = { id: contended ? "txn_2123456789abcdefghijklmnop" : "txn_1123456789abcdefghijklmnop",
+      status: "completed", customer_id: target.customerId, subscription_id: active.id };
+    const eventId = `evt_${key}_reversal`;
+    const queued = createQueuedPaddleHarness();
+    const errors: unknown[] = [];
+    const worker = new PaddleEventWorker({
+      getDb: async () => db,
+      alert: async () => {},
+      processEvent: async (...args) => {
+        try {
+          return await queued.processEvent(...args);
+        } catch (error) {
+          errors.push(error);
+          throw error;
+        }
+      },
+    });
+    const root = await db.forkSession();
+    try {
+      await db.query(`DEFINE DATABASE ${database};`).collect();
+      await root.use({ namespace, database });
+      const script = (await loadTemplateScripts()).find(({ version }) => version === 92)!;
+      await root.query(script.sql).collect();
+      expect((await deliver(`evt_${key}_create`, "subscription.created", hostedAt(20), active)).status).toBe(200);
+      expect(await claimPaddlePurchase(db, "sandbox", { ...target, subscriptionId: active.id })).toBe("claimed");
+      expect((await deliver(`evt_${key}_payment`, "transaction.completed", hostedAt(21), payment)).status).toBe(200);
+      const native = new SurrealNativeQuotaClient(queryClient);
+      const authority = new SurrealQuotaControlPlaneStore(queryClient);
+      const materializer = new MaterializationWorker(authority, new QuotaReconciler(authority, native), key);
+      await new SurrealEntitlementRefreshService(queryClient).refreshWorkspace({
+        workspace: target.workspace, at: DateTime.now(), operationKind: "provider_update",
+        actorKind: "provider", correlationId: key, causationId: key,
+      });
+      expect(await materializer.runOnce(target.workspace)).toMatchObject({ reconcile: { kind: "succeeded" } });
+      const limit = async () => (await native.info(database)).policy?.rules.find((rule) =>
+        rule.resource === "record" && rule.selector.kind === "regex" && rule.selector.pattern === "^ent_")?.limit;
+      const paid = await limit();
+      expect(paid?.kind === "finite" && Number(paid.value) > 0).toBe(true);
+      if (contended) {
+        await db.query(`UPDATE workspace_quota_runtime SET lease_owner = "periodic-worker",
+          lease_expires_at = time::now() + 1m WHERE workspace = $workspace;`, target).collect();
+      }
+      const assertReadOnly = async (locked: boolean) => {
+        expect(await isWorkspaceReadOnly(database, db)).toBe(locked);
+        expect(await root.query("RETURN fn::workspace_writes_allowed();").collect()).toEqual([!locked]);
+      };
+      await assertReadOnly(false);
+      expect((await deliver(eventId, "adjustment.created", hostedAt(23), {
+        id: `adj_${key}`, action: "chargeback", status: "approved",
+        transaction_id: payment.id, customer_id: target.customerId,
+      }, undefined, queued.app)).status).toBe(200);
+      const state = async () => (await paddleQueueFixtureStates([eventId]))[eventId];
+      expect(await state()).toMatchObject({ state: "pending", attempt_count: 0 });
+      await assertReadOnly(false);
+      if (contended) {
+        expect(await worker.runOnce()).toBe("retry_scheduled");
+        expect(errors.shift()).toMatchObject({ message: "Chargeback quota materialization pending" });
+        await assertReadOnly(true);
+        expect(await state()).toMatchObject({ state: "failed", attempt_count: 1 });
+        expect(await limit()).toEqual(paid);
+        expect(await quotaItems(target.workspace)).toMatchObject([{ status: "ended", ended_reason: "chargeback" }]);
+        await db.query(`UPDATE workspace_quota_runtime SET lease_expires_at = time::now() - 1s
+          WHERE workspace = $workspace;`, target).collect();
+        await expirePaddleQueueFixtureRetry(eventId);
+      }
+      const result = await worker.runOnce();
+      if (errors.length) throw errors[0];
+      expect(result).toBe("processed");
+      expect(await state()).toMatchObject({ state: "processed", attempt_count: contended ? 2 : 1 });
+      expect(await limit()).toEqual({ kind: "finite", value: 0 });
+      const [operations, tasks] = await db.query(`
+        SELECT outcome FROM entitlement_operation WHERE workspace = $workspace AND correlation_id = $eventId;
+        SELECT status, attempt_count, readback_digest = projection.canonical_digest AS verified
+          FROM quota_materialization_operation WHERE workspace = $workspace AND correlation_id = $eventId;
+      `, { workspace: target.workspace, eventId }).collect();
+      expect(operations).toEqual([{ outcome: "succeeded" }]);
+      expect(tasks).toEqual([{ status: "succeeded", attempt_count: 1, verified: true }]);
+      await assertReadOnly(true);
+      expect((await deliver(`evt_${key}_stale`, "subscription.updated", hostedAt(22), active)).status).toBe(200);
+      await assertReadOnly(true);
+      expect((await deliver(`evt_${key}_later`, "subscription.updated", hostedAt(24), active)).status).toBe(200);
+      await assertReadOnly(true);
+    } finally {
+      await root.closeSession();
+      await clearPaddleQueueFixtureEvents([eventId]);
+    }
+  }, 20_000);
+}
 
 localTest("签名欠费通知保留商用快照和当月额度，跨账期不续发且保留模式仍拒绝转录", async () => {
   const key = "hosted_grace_entitlements";
@@ -1378,10 +1443,9 @@ localTest("签名退款与拒付只处理同工作区付款，部分退款不变
       const refresher = new SurrealEntitlementRefreshService(queryClient);
       await refresher.refreshWorkspace({ workspace: target.workspace, at: new DateTime(), operationKind: "provider_update",
         actorKind: "provider", correlationId: "fixture_chargeback", causationId: "fixture_chargeback" });
-      const [rules] = await db.query<[Parameters<typeof native.applyPolicy>[0]["rules"]]>(
-        "SELECT VALUE desired_quota_projection.rules FROM ONLY $workspace;", { workspace: target.workspace },
-      ).collect();
-      await native.applyPolicy({ database, rules });
+      const authority = new SurrealQuotaControlPlaneStore(queryClient);
+      const materializer = new MaterializationWorker(authority, new QuotaReconciler(authority, native), key);
+      expect(await materializer.runOnce(target.workspace)).toMatchObject({ reconcile: { kind: "succeeded" } });
       expect((await native.info(database)).policy?.rules.some((rule) => rule.resource === "record" &&
         rule.limit.kind === "finite" && Number(rule.limit.value) > 0)).toBe(true);
       expect(await ai.entitledActions(database)).toContain("research");

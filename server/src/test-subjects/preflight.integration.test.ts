@@ -6,6 +6,8 @@ import { DateTime, jsonify, type Surreal } from "surrealdb";
 
 import { applySystemFixtureSchema, startMemorySurrealFork } from "../../test/memory-surreal-fork";
 import { ensurePlatformContentSchema } from "../content/schema";
+import { closeRootConnection, getRootConnection, getRootDatabaseSession, initRootConnection } from "../db/root-connection";
+import { env, overrideEnv } from "../env";
 import { createOpsTestSubjectsRoutes } from "../routes/ops-test-subjects";
 import { computeTestSubjectPreflight, lookupSubjectsByEmail } from "./preflight";
 import { findTestSubject, isActiveTestSubject } from "./store";
@@ -45,12 +47,18 @@ function app() {
     dropDatabase: async (dbName) => { await db!.query(`REMOVE DATABASE IF EXISTS ${dbName};`); },
     workspaceCreator: {
       async createWorkspace(input) {
+        const dbName=`ws_${input.slug.replaceAll("-", "_")}`;
+        // The real product creates the physical workspace and copies both test markers.
+        expect(dbName).toBe("ws_member_chat_test");
+        await db!.query(`DEFINE DATABASE IF NOT EXISTS ${dbName};`);
         await db!.query(
-          `CREATE workspace CONTENT { slug: $slug, name: $name, db_name: $dbName, owner_subject: $subject, status: "active", test_expires_at: (SELECT VALUE expires_at FROM ONLY test_subject WHERE subject = $subject LIMIT 1) };
+          `CREATE workspace CONTENT { slug: $slug, name: $name, db_name: $dbName, owner_subject: $subject, status: "active",
+             test_expires_at: (SELECT VALUE expires_at FROM ONLY test_subject WHERE subject = $subject LIMIT 1),
+             test_origin: (SELECT VALUE origin FROM ONLY test_subject WHERE subject = $subject LIMIT 1) };
            INSERT INTO user_workspace_index { subject: $subject, email: NONE, workspace: (SELECT VALUE id FROM ONLY workspace WHERE slug = $slug LIMIT 1), db_name: $dbName, role: "admin" };`,
-          { slug: input.slug, name: input.name, dbName: `ws_${input.slug.replaceAll("-", "_")}`, subject: input.subject },
+          { slug: input.slug, name: input.name, dbName, subject: input.subject },
         );
-        return { kind: "created", dbName: `ws_${input.slug.replaceAll("-", "_")}` } as never;
+        return { kind: "created", dbName } as never;
       },
     } as never,
   });
@@ -171,12 +179,41 @@ describe("test-subject preflight & routes with UUID subjects on real fork Surrea
   });
 
   localTest("DELETE 按 UUID subject 清除：单成员工作区删库，共享工作区保留", async () => {
-    const res = await app().request(`/api/ops/test-subjects/${SOLE}`, { method: "DELETE" });
-    expect(res.status).toBe(200);
-    expect(rows(await db!.query(`SELECT id FROM test_subject WHERE subject = "${SOLE}";`))).toHaveLength(0);
-    expect(rows(await db!.query(`SELECT id FROM workspace WHERE slug IN ["member-solo", "member-chat-test"];`))).toHaveLength(0);
-    expect(rows(await db!.query(`SELECT id FROM workspace:shared;`))).toHaveLength(1);
-    expect(rows(await db!.query(`SELECT subject FROM user_workspace_index WHERE workspace = workspace:shared;`)).map((r) => r.subject).sort())
-      .toEqual([OWNER, OTHER].sort());
+    // The route's workspaceDb deliberately uses the real root-session source. The
+    // isolated fork's system-only injection is not a workspace connection. Scope the
+    // ordinary root initializer to this fresh fixture, and restore it after this test.
+    expect(() => getRootConnection()).toThrow("SurrealDB root connection is not initialized");
+    const previousEnv=env;
+    overrideEnv({SURREAL_URL:fork!.url,SURREAL_NS:"main",SURREAL_ROOT_USER:fork!.authentication.username,SURREAL_ROOT_PASS:fork!.authentication.password});
+    try {
+      await initRootConnection();
+      const shared=await fork!.connect({namespace:"main",database:"ws_team_shared"});
+      // Only synthetic records in this throwaway shared workspace. The audited member
+      // remains a row; the other two rows and the shared physical database must remain.
+      await shared.query(`DEFINE TABLE user SCHEMALESS PERMISSIONS NONE;
+        CREATE user:target SET kind='human',subject=$target,email='target@example.invalid';
+        CREATE user:owner SET kind='human',subject=$owner,email='owner@example.invalid';
+        CREATE user:other SET kind='human',subject=$other,email='other@example.invalid';`,{target:SOLE,owner:OWNER,other:OTHER});
+      const rooted=await getRootDatabaseSession("ws_team_shared","main");
+      expect(await rooted.query("SELECT VALUE subject FROM user:target;").collect()).toEqual([[SOLE]]);
+      const [scope]=await db!.query<[Array<{test_origin:unknown;test_expires_at:unknown}>]>(
+        'SELECT test_origin,test_expires_at FROM workspace WHERE slug IN ["member-solo", "member-chat-test"];').collect();
+      expect(scope).toHaveLength(2);
+      for(const row of scope){expect(row.test_origin).toBe("native-chat");expect(row.test_expires_at).toBeDefined();}
+      const res = await app().request(`/api/ops/test-subjects/${SOLE}`, { method: "DELETE" });
+      expect(res.status).toBe(200);
+      expect(rows(await db!.query(`SELECT id FROM test_subject WHERE subject = "${SOLE}";`))).toHaveLength(0);
+      expect(rows(await db!.query(`SELECT id FROM workspace WHERE slug IN ["member-solo", "member-chat-test"];`))).toHaveLength(0);
+      expect(rows(await db!.query(`SELECT id FROM workspace:shared;`))).toHaveLength(1);
+      expect(rows(await db!.query(`SELECT subject FROM user_workspace_index WHERE workspace = workspace:shared;`)).map((r) => r.subject).sort())
+        .toEqual([OWNER, OTHER].sort());
+      const audited=rows(await shared.query("SELECT subject,disabled_at != NONE AS disabled FROM user ORDER BY subject;"));
+      expect(audited).toEqual([{subject:OTHER,disabled:false},{subject:SOLE,disabled:true},{subject:OWNER,disabled:false}].sort((a,b)=>a.subject.localeCompare(b.subject)));
+      expect(await db!.query(`RETURN [(INFO FOR NS).databases.ws_member_solo = NONE,
+        (INFO FOR NS).databases.ws_member_chat_test = NONE, (INFO FOR NS).databases.ws_team_shared != NONE];`).collect()).toEqual([[true,true,true]]);
+    } finally {
+      try {await closeRootConnection();} finally {overrideEnv(previousEnv);}
+    }
+    expect(() => getRootConnection()).toThrow("SurrealDB root connection is not initialized");
   });
 });

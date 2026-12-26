@@ -4,7 +4,7 @@
 // - 消息与帧先经 scrubErrorText/topFrame 脱敏才允许离开浏览器；
 // - 不设 cookie、不带标识、不做跨页关联；任何自身异常不得外溢。
 import type { RumRouteTemplate } from "./rum-constants.js";
-import { RUM_ERROR_VERSION, scrubErrorText, topFrame } from "./rum-error-core.js";
+import { RUM_ERROR_VERSION, scrubErrorText, topFrame, workspaceEntryFailures } from "./rum-error-core.js";
 import type { RumErrorKind } from "./rum-error-core.js";
 
 export interface RumErrorClientOptions {
@@ -66,6 +66,8 @@ export function initRumError(options: RumErrorClientOptions): void {
         // 单条上报失败不得影响后续与页面
       }
     };
+
+    workspaceEntryFailures.install(category => report("error", "workspace-entry:" + category));
 
     window.addEventListener("error", (event) => {
       try {

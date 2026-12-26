@@ -187,3 +187,24 @@ describe("workspace 状态层", () => {
     expect(names).toEqual(["Acme", "Acme Legal"]);
   });
 });
+
+test("a late connection cannot publish the superseded workspace snapshot", async () => {
+  const old = fakeConn();
+  const next = fakeConn();
+  const delayed = Promise.withResolvers<SurrealConn>();
+  const state = createWorkspaceState({
+    surrealUrl: "ws://localhost:8000/rpc",
+    namespace: "main",
+    connect: input => input.dbName === workspaceInput.dbName ? delayed.promise : Promise.resolve(next.conn),
+  });
+  let current = true;
+  const first = state.enterWorkspace({ ...workspaceInput, current: () => current });
+  current = false;
+  await state.enterWorkspace({ ...workspaceInput, dbName: "ws_next" });
+  delayed.resolve(old.conn);
+  await expect(first).rejects.toThrow("Workspace entry superseded");
+  expect(state.currentWorkspace?.dbName).toBe("ws_next");
+  expect(state.connectionState).toBe("open");
+  expect(old.conn.status).toBe("disconnected");
+  expect(next.conn.status).toBe("connected");
+});

@@ -310,7 +310,7 @@ local("102 中途实际断开连接：版本仍为 101，旧投影不切换，�
   await expect(ensureSystemSchema(adapter, { namespace: interruptedNamespace, readinessOnly: true }))
     .rejects.toThrow("System schema is not ready (version 101)");
   expect(await ensureSystemSchema(adapter, { namespace: interruptedNamespace })).toEqual({
-    fromVersion: 101, toVersion: 110, appliedVersions: [102, 103, 104, 105, 106, 107, 108, 109, 110],
+    fromVersion: 101, toVersion: 111, appliedVersions: [102, 103, 104, 105, 106, 107, 108, 109, 110, 111],
   });
   const [slot, attempt, published] = await renewed.query<[
     { building: { status: string } }, { building: { status: string } }, { functions: Record<string, string> },
