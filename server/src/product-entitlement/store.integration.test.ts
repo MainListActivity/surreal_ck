@@ -172,6 +172,7 @@ describe("product entitlement surreal store", () => {
               expect(batch).not.toBe(sql);
               return await query(batch, { ...params, barrier: barrierUrl });
             } catch (error) {
+              console.log("[diag-raw]", (error as Error)?.constructor?.name, String(error), JSON.stringify(error), String((error as Error)?.cause));
               expect(isAtomicConflict(error)).toBe(true);
               throw error;
             } finally {
