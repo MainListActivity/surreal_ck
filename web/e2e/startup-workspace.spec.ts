@@ -278,16 +278,32 @@ async function prepareLoginProbe(page: Page, origin: string) {
     route.fulfill({ status: 404 }));
   await page.route(origin + "/api/session/startup-workspace", route =>
     route.fulfill({ json: { kind: "selected", target: alpha, ticket: identity.scoped } }));
+  // Existing healthy loopback and no-active-trial read-only fixture shapes.
+  await page.route(origin + "/api/health", route => {
+    expect(route.request().method()).toBe("GET");
+    return route.fulfill({ json: { status: "ok", surrealdb: "up" } });
+  });
+  await page.route(origin + "/api/workspaces/" + alpha.slug + "/pro-trial/reminder", route => {
+    expect(route.request().method()).toBe("GET");
+    return route.fulfill({ body: "null", contentType: "application/json" });
+  });
   return () => submitted;
 }
 
 async function prepareLoginProbeSocket(context: BrowserContext) {
   const codec = new CborCodec({});
   let liveSequence = 0;
+  let currentMemberReads = 0;
   const liveId = () => new Uuid("00000000-0000-4000-8000-" + String(++liveSequence).padStart(12, "0"));
   function queryResult(statement: string) {
     if (/^\s*LIVE\s+SELECT\b/iu.test(statement)) return liveId();
     if (/workspace_write_state/iu.test(statement)) return [{ key: "current", hosted: false }];
+    if (/^\s*SELECT is_admin, disabled_at FROM user WHERE id = fn::current_user\(\) AND kind = 'human' LIMIT 1\s*$/iu.test(statement)) {
+      currentMemberReads++;
+      // Same already-authorized synthetic administrator. The normal
+      // post-subscription read must confirm this member still exists.
+      return [{ is_admin: true, disabled_at: null }];
+    }
     return /workspace_member/iu.test(statement) ? [{ role: "admin", active: true, subject: "local-selector-fixture" }] : [];
   }
   await context.routeWebSocket(/^ws:\/\/127\.0\.0\.1:18818\/rpc/u, socket => {
@@ -318,6 +334,7 @@ async function prepareLoginProbeSocket(context: BrowserContext) {
       send(result);
     });
   });
+  return () => currentMemberReads;
 }
 
 type LoginProbeRequest = {
@@ -424,8 +441,9 @@ for (const entry of ["default", "switch", "anonymous"] as const) {
     expect(new URL(origin).hostname).toBe("127.0.0.1");
     const context = await browser.newContext({ locale: "en-US", viewport: { width: 375, height: 812 }, serviceWorkers: "block" });
     try {
-      await prepareLoginProbeSocket(context);
+      const memberReads = await prepareLoginProbeSocket(context);
       for (const profile of ["cold-context", "repeat-context"] as const) {
+        const memberReadsBefore = memberReads();
         await context.clearCookies();
         const page = await context.newPage();
         try {
@@ -453,7 +471,26 @@ for (const entry of ["default", "switch", "anonymous"] as const) {
           await expect(page.locator(".workspace-shell")).toBeVisible({ timeout: 90_000 });
           await expect(page.locator(".conn-dot.connected")).toHaveCount(1, { timeout: 90_000 });
           await expect(page.getByRole("button", { name: /Blank workbook/u })).toBeEnabled({ timeout: 90_000 });
+          // Do not count a transient open view before its normal membership
+          // monitoring has read back this synthetic member.
+          await expect.poll(() => memberReads() - memberReadsBefore, { timeout: 90_000 }).toBeGreaterThan(0);
+          await expect(page.locator(".workspace-shell")).toBeVisible();
+          await expect(page.locator(".conn-dot.connected")).toHaveCount(1);
+          await expect(page.getByRole("button", { name: /Blank workbook/u })).toBeEnabled();
           const workspaceReady = Date.now();
+          const stable = await page.evaluate(() => new Promise<boolean>(resolve => {
+            const ready = () => {
+              const button = document.querySelector<HTMLButtonElement>(".qa-brand");
+              return !!document.querySelector(".workspace-shell") && !!document.querySelector(".conn-dot.connected")
+                && !!button && !button.disabled;
+            };
+            const observer = new MutationObserver(() => { if (!ready()) finish(false); });
+            const timer = setTimeout(() => finish(ready()), 1_000);
+            function finish(ok: boolean) { clearTimeout(timer); observer.disconnect(); resolve(ok); }
+            observer.observe(document.documentElement, { attributes: true, childList: true, subtree: true });
+            if (!ready()) finish(false);
+          }));
+          expect(stable).toBe(true);
           expect(submissions()).toBe(1);
           const warm = meter.rows.filter(row => row.warm);
           const callback = meter.rows.find(row => row.callback);
@@ -465,6 +502,7 @@ for (const entry of ["default", "switch", "anonymous"] as const) {
             afterSubmit: meter.phase(submittedAt, workspaceReady),
             full: meter.phase(start, workspaceReady),
             callbackToWorkspaceMs: Math.round(workspaceReady - callback!.start),
+            memberReads: memberReads() - memberReadsBefore, stableForMs: 1_000,
             prewarmRequests: warm.length,
             prewarmBeforeForm: warm.filter(row => row.start <= formReady).length,
             prewarmAfterSubmit: warm.filter(row => row.start >= submittedAt).length,
