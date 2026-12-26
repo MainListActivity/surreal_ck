@@ -1051,11 +1051,16 @@
   {
    "path": "/usr/local/sbin/sck-test-subject-expiry",
    "mode": "0750",
-   "sha256": "f9f34eab3cdc1bc9760545b0e752a04c6d712e239b53cd1400be63a5db999a9c",
+   "sha256": "af8c46297c0cd6ec39c48c13ca34821b6be69519f1c8927514cd87b7b11aa9e3",
    "source": "scripts/deploy/synth-monitor/sck-test-subject-expiry",
    "group": "合成巡检夹具续期",
    "depends": [],
    "previous": [
+    {
+     "sha256": "f9f34eab3cdc1bc9760545b0e752a04c6d712e239b53cd1400be63a5db999a9c",
+     "commit": "a2f495a256fb5d1ce6828e1e9b92934bc734bcff",
+     "date": "2026-12-12"
+    },
     {
      "sha256": "e5445701f900c89ece318659575c8b2af8df9927acd10dcae6db3f35e75687ee",
      "commit": "b10543ea0a50de92dde4a96387f42c03aaf9641c",
