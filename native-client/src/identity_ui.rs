@@ -1019,7 +1019,26 @@ pub(crate) fn enterprise_identity(
                                 #[cfg(feature = "experimental-enterprise-media")]
                                 media.invalidate();
                                 let reason = if next.signed_in {
-                                    "已退出登录。"
+                                    #[cfg(not(target_os = "android"))]
+                                    if let Some(issuer) = option_env!("SURREAL_CK_OIDC_ISSUER")
+                                        .filter(|issuer| issuer.starts_with("https://"))
+                                    {
+                                        let url = format!("{}/logout", issuer.trim_end_matches('/'));
+                                        spawn(async move {
+                                            if !open_url(url).await {
+                                                let mut latest = state.get_untracked();
+                                                if latest.epoch == id {
+                                                    latest.status = "本机已退出，无法打开浏览器。请到认证中心退出。 / Signed out locally. Open the identity service to finish signing out.".into();
+                                                    state.set(latest);
+                                                }
+                                            }
+                                        });
+                                    }
+                                    #[cfg(not(target_os = "android"))]
+                                    let message = "本机已退出，请在浏览器确认退出认证中心。 / Signed out locally. Confirm sign-out in your browser.";
+                                    #[cfg(target_os = "android")]
+                                    let message = "已退出登录。";
+                                    message
                                 } else {
                                     "登录已取消。"
                                 };

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { ErrorResponse, ErrorTimeout, OidcClient } from "oidc-client-ts";
-import { createAuthClient, createCkInteractiveRedirectSettings, invalidateRenewal, createOidcUserManagerSettings, isSignInTemporarilyUnavailable, parseUserFromToken } from "./auth";
+import { hostedLogoutEndpoint, createAuthClient, createCkInteractiveRedirectSettings, invalidateRenewal, createOidcUserManagerSettings, isSignInTemporarilyUnavailable, parseUserFromToken } from "./auth";
 import { selectLocale } from "./i18n/locale";
 
 /** 测试用 JWT 整形（refresh 需从 access token 解 sub 锁原身份）。 */
@@ -74,6 +74,10 @@ describe("OIDC SPA auth client", () => {
     const issuer = "https://o.maplayer.top/t/ck";
     const hosted = { appOrigin: origin, checkoutOrigin: "https://www.maplayer.top",
       interactiveOidc: { issuer, audience: "https://auth.maplayer.top", authorizeUrl: "https://auth.maplayer.top/api/t/ck/authorize" } };
+    test("logout targets the cookie host and only the registered app", () => {
+      expect(hostedLogoutEndpoint(hosted, origin)).toBe("https://auth.maplayer.top/api/t/ck/logout");
+      expect(hostedLogoutEndpoint(hosted, "https://other.example")).toBeUndefined();
+    });
     const env = {
       apiBaseUrl: "/",
       audience: "https://auth.maplayer.top",
@@ -984,4 +988,25 @@ test("结账验证使用交互登录，即使本地会话有效也重新取票�
   });
   await auth.login(undefined, { force: true });
   expect(redirect).toMatchObject({ prompt: "login", state: { returnTo: path } });
+});
+
+test("activation replaces the previous identity and rejects a different account before startup", async () => {
+  const storage = memoryStorage({ "oidc.access_token": "old", "oidc.exp": "1893456000" });
+  const nonce = crypto.randomUUID();
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(nonce + ":new"));
+  const activation = nonce + "." + btoa(String.fromCharCode(...new Uint8Array(bytes))).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+  let state: unknown;
+  let sub = "old";
+  const auth = createAuthClient({ storage, userManager: {
+    async signinRedirect(args) { expect(args?.prompt).toBe("login"); state = args?.state; },
+    async signinRedirectCallback() { return { state, access_token: fakeJwt({ sub }), expires_at: 1893456000 }; },
+  } });
+  await auth.login("/", { activation });
+  expect(storage.getItem("oidc.access_token")).toBeNull();
+  const callback = "https://app.example.test/auth/callback?code=abc&state=xyz";
+  expect(await auth.handleCallback(callback)).toEqual({ ok: false, error: "activation_account_mismatch", activationRetry: activation });
+  expect(storage.getItem("oidc.access_token")).toBeNull();
+  sub = "new";
+  expect(await auth.handleCallback(callback)).toEqual({ ok: true, returnTo: "/" });
+  expect(auth.getToken()).toBe(fakeJwt({ sub }));
 });

@@ -143,6 +143,7 @@ impl IdentityClient {
         let mut authorization_url = endpoints.authorization.clone();
         authorization_url.query_pairs_mut().extend_pairs([
             ("response_type", "code"),
+            ("prompt", "login"),
             ("client_id", &self.config.client_id),
             ("redirect_uri", self.config.redirect_uri.as_str()),
             // 身份验证只需要 openid；业务 claim 由已注册 client/hook 决定。

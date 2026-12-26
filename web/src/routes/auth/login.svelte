@@ -12,6 +12,8 @@
   let { attempt }: { attempt?: Promise<boolean> } = $props();
   const query = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
   const signedOut = query.get("signedOut") === "1";
+  const activation = typeof window !== "undefined" && window.location.hash.startsWith("#activated=")
+    ? window.location.hash.slice("#activated=".length) : undefined;
   let switchingAccount = $state(query.get("switchAccount") === "1");
   let paused = $state(false);
   let inFlight = false;
@@ -48,6 +50,8 @@
         } else {
           await login(returnToFromLocation(), {
             bypassLocalSession: paused,
+            force: signedOut,
+            activation,
             // Normal first opening can skip the issuer compatibility redirect.
             // An explicit retry still follows the established entry.
             preferCkInteractiveEndpoint: automatic && !paused,

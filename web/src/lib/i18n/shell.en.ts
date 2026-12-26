@@ -65,6 +65,7 @@ export const shellEn = {
   loginPausedExplanation: "Several sign-in attempts failed, so automatic retries are paused. Select Try again to sign in once more, or switch accounts.",
   loginPausedSwitch: "Switch account",
   loginFailed: "Sign-in failed",
+  activationMismatch: "You signed in with a different account. Go back and sign in with the account you just activated.",
   loginError: "Could not sign in. Please try again.",
   loginAuthorizationExpired: "Authorization expired.",
   loginTemporarilyUnavailable: "Sign-in is temporarily unavailable. Try again in a moment or check service status.",
