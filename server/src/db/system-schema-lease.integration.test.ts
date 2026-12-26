@@ -724,8 +724,8 @@ independentTest("名册收尾 105/109 与续投快照 106/110、计票依据 108
     }
     await next.use({ namespace, database: "_system" });
     const systemAt = performance.now();
-    expect((await ensureSystemSchema(next, { namespace })).appliedVersions).toEqual([105, 106, 107, 108, 109]);
-    console.info("[settlement-migration] system105-109 ms", Math.round(performance.now()-systemAt));
+    expect((await ensureSystemSchema(next, { namespace })).appliedVersions).toEqual([105, 106, 107, 108, 109, 110]);
+    console.info("[settlement-migration] system105-110 ms", Math.round(performance.now()-systemAt));
     let current = "_system";
     const ddlMs: Record<string, number> = {};
     const client = { use: async (scope: { namespace: string; database: string }) => { current = scope.database; return next.use(scope); },
@@ -747,7 +747,7 @@ independentTest("名册收尾 105/109 与续投快照 106/110、计票依据 108
     console.info("[settlement-migration] concurrent 109 DDL + legacy write ms", ddlMs);
     await old.use({ namespace, database: "_system" });
     expect((await ensureSystemSchema(old, { namespace, migrationsDir: oldDir, readinessOnly: true })).appliedVersions).toEqual([]);
-    expect(await readStoredVersion(old)).toBe(109);
+    expect(await readStoredVersion(old)).toBe(110);
     expect((await migrateAllWorkspaces(old, { namespace, readinessOnly: true, loadScripts: async () => oldScripts })).migrated).toEqual([]);
     for (const database of legacyWorkspaces) {
       await old.use({ namespace, database });
@@ -795,6 +795,7 @@ independentTest("名册收尾 105/109 与续投快照 106/110、计票依据 108
     const captured = await readSnapshot();
     expect(captured).toMatchObject({ revision: 1, matches: true });
     for (const [scope, path] of [["_system", "106-roster-ballot-snapshot.surql"], ["_system", "107-roster-ballot-alert.surql"], ["_system", "108-roster-ballot-basis.surql"],
+      ["_system", "110-test-workspace-quota-attempt-teardown.surql"],
       ["_system", "109-workspace-upgrade-hold.surql"], [database, "../workspace-template/117-workspace-upgrade-hold.surql"],
       [database, "../workspace-template/111-roster-ballot-basis.surql"], [database, "../workspace-template/112-roster-archive-tally.surql"],
       [database, "../workspace-template/113-roster-result-correction.surql"], [database, "../workspace-template/114-claims-record-activity.surql"], [database, "../workspace-template/115-claims-change-history.surql"],

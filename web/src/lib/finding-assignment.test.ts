@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { DateTime } from "surrealdb";
 import type { SurrealConn, SurrealTransactionWriter } from "./surreal";
 import { createFindingAssignment, reviewFindingAssignment, submitFindingAssignment } from "./finding-assignment";
 
@@ -15,7 +16,20 @@ function harness() {
   const tx = {
     query: async (sql: string, bindings?: Record<string, unknown>) => {
       if (/FROM user/i.test(sql)) return [{ id: "user:a", kind: "human" }, { id: "user:r", kind: "human" }];
-      if (/FROM data_check_run/i.test(sql)) return latestRun ? [latestRun] : [];
+      if (/FROM data_check_run/i.test(sql)) {
+        expect(sql).toContain("started_at > $submittedAt");
+        if (!latestRun) return [];
+        const submitted = bindings?.submittedAt;
+        const started = latestRun.started_at;
+        let startedAfter = false;
+        // 模拟数据库 datetime 谓词的严格秒/纳秒语义，不用毫秒或字符串比较。
+        if (submitted instanceof DateTime && (started instanceof DateTime || typeof started === "string")) {
+          const [startSeconds, startNanos] = new DateTime(started).toCompact();
+          const [submitSeconds, submitNanos] = submitted.toCompact();
+          startedAfter = startSeconds > submitSeconds || (startSeconds === submitSeconds && startNanos > submitNanos);
+        }
+        return [{ ...latestRun, started_after_submission: startedAfter }];
+      }
       if (/FROM data_check_finding WHERE id INSIDE/i.test(sql) && /last_run/i.test(sql)) return remaining.map((id) => ({ id }));
       if (/FROM data_check_finding WHERE id INSIDE/i.test(sql)) {
         const ids = new Set((bindings?.findings as unknown[]).map(String));

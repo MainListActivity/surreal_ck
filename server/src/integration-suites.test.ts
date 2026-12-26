@@ -46,7 +46,7 @@ const SUITES: Record<string, number> = {
   "shared/src/native-quota/control-plane-schema.cli": 3,
   "shared/src/resource-quota.cli": 4,
   "web/src/lib/bankruptcy-claims-template-pack": 4,
-  "web/src/lib/data-check-runtime": 1,
+  "web/src/lib/data-check-runtime": 2,
   "web/src/lib/import-batch": 1,
   "web/src/lib/member-team-joint": 1,
   "web/src/lib/surreal-transaction": 1,

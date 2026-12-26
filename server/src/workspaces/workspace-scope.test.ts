@@ -37,10 +37,31 @@ class FakeDb implements Queryable {
     this.useCalls.push(scope);
   }
 
+  // Mock 只表示事务的已提交结果；真实的原子性/回滚由 member-rejoin.integration.test.ts 验证。
+  protected committedSwitch(params?: Record<string, unknown>): unknown[] {
+    const index = this.indexRows.find(row => row.db_name === params?.dbName && row.disabled_at == null);
+    const people = this.workspaceUserRows[String(params?.dbName)] ?? [];
+    const exact = people.find(user => user.subject === params?.subject);
+    const person = exact ?? (params?.emailVerified === true
+      ? people.find(user => user.email === index?.email && !user.subject && user.disabled_at == null)
+      : undefined);
+    if (!index || !person || person.disabled_at != null) {
+      return [{ kind: "workspace-switch", outcome: "drift" }];
+    }
+    person.subject = params?.subject;
+    index.subject = params?.subject;
+    index.last_selected_at = new Date().toISOString();
+    index.role = person.is_admin === true ? "admin" : "participant";
+    return [{ kind: "workspace-switch", outcome: "switched", role: index.role,
+      viewerPolicy: false, readOnly: false }];
+  }
+
   async query(sql: string, params?: Record<string, unknown>): Promise<any[]> {
     this.queries.push({ sql, params });
 
     const normalizedSql = sql.trim().replace(/\s+/g, " ");
+
+    if (normalizedSql.includes('kind: "workspace-switch"')) return this.committedSwitch(params);
 
     if (normalizedSql.includes("FROM test_subject")) {
       return [this.testSubjectExpiresAt ? [{ expires_at: this.testSubjectExpiresAt }] : []];
@@ -78,6 +99,8 @@ class FilteringFakeDb extends FakeDb {
     this.queries.push({ sql, params });
 
     const normalizedSql = sql.trim().replace(/\s+/g, " ");
+
+    if (normalizedSql.includes('kind: "workspace-switch"')) return this.committedSwitch(params);
 
     if (normalizedSql.includes("FROM system_admin")) {
       return [this.systemAdminRowCount > 0 ? ["system_admin:1"] : []];
@@ -167,6 +190,14 @@ class ScopedFakeDb extends FakeDb {
 }
 
 describe("workspace scope target boundaries", () => {
+  test("requires an explicit workspace target", async () => {
+    const db = new FakeDb();
+    db.indexRows = [{ id: "index:1", subject: "synthetic", db_name: "ws_abc", role: "admin",
+      workspace: { ...GATE_ELIGIBLE_WORKSPACE } }];
+    const module = createWorkspaceScopeModule(db);
+    expect(await module.switchWorkspace({ subject: "synthetic" })).toEqual({ kind: "forbidden" });
+    expect(db.queries).toHaveLength(0);
+  });
   test("cannot select a valid database under a different supplied workspace slug", async () => {
     const db = new FakeDb();
     db.indexRows = [{ id: "index:1", subject: "synthetic", db_name: "ws_abc", role: "admin",
@@ -198,6 +229,29 @@ describe("workspace scope target boundaries", () => {
 });
 
 describe("WorkspaceScopeModule.switchWorkspace consistency & drift", () => {
+  for (const fault of ["malformed", "unknown"] as const) {
+    test(`transaction response verification: ${fault}`, async () => {
+      let batches = 0;
+      class UnconfirmedDb extends FakeDb {
+        override async query(sql: string, params?: Record<string, unknown>): Promise<any[]> {
+          if (sql.includes('kind: "workspace-switch"')) {
+            batches++;
+            if (fault === "unknown") throw new Error("unconfirmed transaction response");
+            return [{ kind: "workspace-switch", outcome: "switched", role: "admin" }];
+          }
+          return super.query(sql, params);
+        }
+      }
+      const db = new UnconfirmedDb();
+      db.indexRows = [{ id: "index:1", subject: "synthetic", db_name: "ws_abc", role: "admin",
+        workspace: { ...GATE_ELIGIBLE_WORKSPACE } }];
+      const scope = createWorkspaceScopeModule(db);
+      const result = scope.switchWorkspace({ subject: "synthetic", workspaceSlug: "abc" });
+      if (fault === "malformed") await expect(result).rejects.toMatchObject({ status: 503, code: "workspace-state-unavailable" });
+      else await expect(result).rejects.toThrow("unconfirmed transaction response");
+      expect(batches).toBe(1);
+    });
+  }
   test("Scenario A: successful switch when user exists in target db and role aligns", async () => {
     const db = new FakeDb();
     db.indexRows = [
@@ -228,12 +282,13 @@ describe("WorkspaceScopeModule.switchWorkspace consistency & drift", () => {
       kind: "switched",
       scope: { db: "ws_abc", ac: "admin" },
     });
-    // Should update last_selected_at
-    const updateQuery = db.queries.find((q) => q.sql.includes("UPDATE") && q.sql.includes("last_selected_at"));
-    expect(updateQuery).toBeDefined();
-    // No role update query should be performed since they align
-    const roleUpdateQuery = db.queries.find((q) => q.sql.includes("role ="));
-    expect(roleUpdateQuery).toBeUndefined();
+    const writes = db.queries.filter(q => q.sql.includes('kind: "workspace-switch"'));
+    expect(writes).toHaveLength(1);
+    expect(writes[0]!.sql).toContain("BEGIN TRANSACTION;");
+    expect(writes[0]!.sql).toContain("last_selected_at = $now");
+    expect(writes[0]!.sql).toContain("COMMIT TRANSACTION;");
+    expect(db.indexRows[0].last_selected_at).toBeDefined();
+    expect(db.indexRows[0].role).toBe("admin");
   });
 
   test("Scenario A (drift corrected): index role is corrected based on target db user.is_admin", async () => {
@@ -268,10 +323,8 @@ describe("WorkspaceScopeModule.switchWorkspace consistency & drift", () => {
       scope: { db: "ws_abc", ac: "admin" },
     });
 
-    // Should correct the index role to admin
-    const roleUpdateQuery = db.queries.find((q) => q.sql.includes("UPDATE") && q.sql.includes("role ="));
-    expect(roleUpdateQuery).toBeDefined();
-    expect(roleUpdateQuery?.params?.role).toBe("admin");
+    expect(db.indexRows[0].role).toBe("admin");
+    expect(db.queries.filter(q => q.sql.includes('kind: "workspace-switch"'))).toHaveLength(1);
   });
 
   test("Scenario B: binds subject by email when subject is not yet bound in target db user table", async () => {
@@ -306,10 +359,8 @@ describe("WorkspaceScopeModule.switchWorkspace consistency & drift", () => {
       scope: { db: "ws_abc", ac: "participant" },
     });
 
-    // Should perform update query to bind subject
-    const subjectUpdateQuery = db.queries.find((q) => q.sql.includes("UPDATE") && q.sql.includes("subject ="));
-    expect(subjectUpdateQuery).toBeDefined();
-    expect(subjectUpdateQuery?.params?.subject).toBe("user-123");
+    expect(db.workspaceUserRows.ws_abc![0].subject).toBe("user-123");
+    expect(db.queries.filter(q => q.sql.includes('kind: "workspace-switch"'))).toHaveLength(1);
   });
 
   test("Scenario B: finds pending index rows by email and binds the _system subject", async () => {
@@ -346,20 +397,11 @@ describe("WorkspaceScopeModule.switchWorkspace consistency & drift", () => {
       scope: { db: "ws_abc", ac: "participant" },
     });
 
-    expect(db.useCalls.map((call) => call.database)).toEqual(["_system", "ws_abc", "_system"]);
-    expect(
-      db.queries.some(
-        (query) => query.sql.includes("UPDATE $user SET subject = $subject") && query.params?.user === "user:1",
-      ),
-    ).toBe(true);
-    expect(
-      db.queries.some(
-        (query) =>
-          query.sql.includes("UPDATE $membership SET subject = $subject") &&
-          query.params?.membership === "user_workspace_index:1" &&
-          query.params?.subject === "user-123",
-      ),
-    ).toBe(true);
+    // 只在 _system 发出一次跨库事务，不在 RPC 外切换作用域。
+    expect(db.useCalls.map(call => call.database)).toEqual(["_system"]);
+    expect(db.workspaceUserRows.ws_abc![0].subject).toBe("user-123");
+    expect(db.indexRows[0].subject).toBe("user-123");
+    expect(db.queries.filter(q => q.sql.includes('kind: "workspace-switch"'))).toHaveLength(1);
   });
 
   test("Scenario C: drift conflict (409) when user is not in target db user table", async () => {

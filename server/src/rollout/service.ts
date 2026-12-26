@@ -58,6 +58,7 @@ export type RolloutOperationRow = {
 };
 
 export type RolloutBatchRow = Omit<RolloutBatchView, never> & { requestDigest: string };
+type BatchOperation = Omit<RolloutOperationRow, "id" | "occurredAt">;
 
 export type RolloutWorkspaceRef = { id: string; slug: string; dbName: string };
 
@@ -83,7 +84,7 @@ export interface RolloutStore {
   insertOperation(row: Omit<RolloutOperationRow, "id" | "occurredAt">): Promise<"ok" | "conflict">;
   operationsForWorkspace(workspaceId: string, limit: number): Promise<RolloutOperationRow[]>;
   batchByKey(batchKey: string): Promise<RolloutBatchRow | null>;
-  /** status 恒由 "draft" 起步；created_at 由库内 DEFAULT 产生。 */
+  /** 批次及实际成功回执必须在同一个事务提交，status 恒由 draft 起步。 */
   insertBatch(row: {
     batchKey: string;
     label: string;
@@ -97,15 +98,17 @@ export interface RolloutStore {
     reason: string;
     createdBy: string;
     requestDigest: string;
-  }): Promise<"ok" | "conflict">;
-  /** CAS 批次状态流转：WHERE batch_key AND status = expectedStatus。 */
+  }, operation: BatchOperation): Promise<"ok" | "conflict">;
+  /** 状态 CAS 和实际成功回执必须在同一个事务提交。 */
   transitionBatch(input: {
     batchKey: string;
     expectedStatus: "draft" | "active";
     status: "active" | "closed";
     actor: string;
     reason: string;
-  }): Promise<"ok" | "raced" | "missing">;
+  }, operation: BatchOperation): Promise<"ok" | "raced" | "missing">;
+  /** 核对执行主体、目标和批次实际状态变更记录，而非仅凭操作行存在。 */
+  batchTransitionApplied(operation: RolloutOperationRow): Promise<boolean>;
   listBatches(limit: number): Promise<RolloutBatchRow[]>;
   /** 覆盖 slug 的 active 批次 key（restore 的受控名单来源）。 */
   activeBatchesForSlug(slug: string): Promise<string[]>;
@@ -158,8 +161,8 @@ function batchView(row: RolloutBatchRow): RolloutBatchView {
 /**
  * LCA14 受控灰度开关服务。
  *
- * 事件先行（actor+idempotencyKey 唯一占位）再 CAS 应用状态：重放同键同体 →
- * 校验收敛后直接返回既有结果；同键异体 → conflict。restore 只允许落在
+ * 工作区开关按原修订号契约收敛；具名批次的创建/流转及成功回执同一事务。
+ * 重放同键同体还须核对实际提交事实，同键异体 → conflict。restore 只允许落在
  * active 批次受控名单内的 workspace——「受控名单仅 company 专用验收 workspace」
  * 由这条校验硬性落地，而不是靠操作者自律。
  */
@@ -307,22 +310,35 @@ export class RolloutGateService {
     if (applied === "raced") throw new RolloutError("conflict", "开关被并发修改，请重查状态后重试");
   }
 
+  private async replayRegistration(
+    actor: RolloutActor,
+    input: RegisterRolloutBatch,
+    requestDigest: string,
+    prior: RolloutOperationRow,
+  ): Promise<RolloutBatchView> {
+    if (prior.requestDigest !== requestDigest || prior.kind !== "batch_register"
+      || prior.actorSubject !== actor.subject || prior.batchKey !== input.batchKey || prior.afterState !== "draft") {
+      throw new RolloutError("conflict", "幂等键已用于其他请求");
+    }
+    const batch = await this.store.batchByKey(input.batchKey);
+    if (!batch || batch.createdBy !== actor.subject || batch.requestDigest !== requestDigest) {
+      throw new RolloutError("conflict", "批次登记回执与实际批次不一致");
+    }
+    // 登记本身已经完成；后续合法激活或关闭，不影响登记的成功事实。
+    return batchView(batch);
+  }
+
   async registerBatch(actor: RolloutActor, input: RegisterRolloutBatch): Promise<RolloutBatchView> {
     denyUnless(actor, "rollout.manage");
     const requestDigest = digestOf(input);
     const prior = await this.store.operationByKey(actor.subject, input.idempotencyKey);
-    if (prior) {
-      if (prior.requestDigest !== requestDigest) throw new RolloutError("conflict", "幂等键已用于其他请求");
-      const existing = await this.store.batchByKey(input.batchKey);
-      if (!existing) throw new RolloutError("conflict", "批次登记事件存在但批次缺失");
-      return batchView(existing);
+    if (prior) return this.replayRegistration(actor, input, requestDigest, prior);
+    if (await this.store.batchByKey(input.batchKey)) {
+      const concurrent = await this.store.operationByKey(actor.subject, input.idempotencyKey);
+      if (concurrent) return this.replayRegistration(actor, input, requestDigest, concurrent);
+      throw new RolloutError("conflict", "批次名已存在，请使用新批次名");
     }
-    const existing = await this.store.batchByKey(input.batchKey);
-    if (existing) {
-      if (existing.requestDigest === requestDigest) return batchView(existing);
-      throw new RolloutError("conflict", "批次名已存在且内容不一致，请使用新批次名");
-    }
-    const claimed = await this.store.insertOperation({
+    const operation: BatchOperation = {
       kind: "batch_register",
       gate: null,
       workspaceId: null,
@@ -338,16 +354,7 @@ export class RolloutGateService {
       beforeRevision: null,
       afterRevision: null,
       correlationId: input.idempotencyKey,
-    });
-    if (claimed === "conflict") {
-      const again = await this.store.operationByKey(actor.subject, input.idempotencyKey);
-      if (!again || again.requestDigest !== requestDigest) {
-        throw new RolloutError("conflict", "幂等键已用于其他请求");
-      }
-      const batch = await this.store.batchByKey(input.batchKey);
-      if (!batch) throw new RolloutError("conflict", "批次登记事件存在但批次缺失");
-      return batchView(batch);
-    }
+    };
     const inserted = await this.store.insertBatch({
       batchKey: input.batchKey,
       label: input.label,
@@ -361,14 +368,34 @@ export class RolloutGateService {
       reason: input.reason,
       createdBy: actor.subject,
       requestDigest,
-    });
-    if (inserted === "conflict") {
-      const raced = await this.store.batchByKey(input.batchKey);
-      if (raced && raced.requestDigest === requestDigest) return batchView(raced);
-      throw new RolloutError("conflict", "批次名已存在且内容不一致，请使用新批次名");
+    }, operation);
+    // 并发同键或提交后读回必须核对已提交回执；不再次发出写入。
+    const committed = await this.store.operationByKey(actor.subject, input.idempotencyKey);
+    if (committed) return this.replayRegistration(actor, input, requestDigest, committed);
+    if (inserted === "conflict") throw new RolloutError("conflict", "批次登记发生冲突，请重查批次后重试");
+    throw new RolloutError("conflict", "批次登记结果暂无法核对");
+  }
+
+  private async replayTransition(
+    actor: RolloutActor,
+    batchKey: string,
+    input: UpdateRolloutBatchStatus,
+    requestDigest: string,
+    prior: RolloutOperationRow,
+  ): Promise<RolloutBatchView> {
+    const kind = input.status === "active" ? "batch_activate" : "batch_close";
+    if (prior.requestDigest !== requestDigest || prior.kind !== kind || prior.actorSubject !== actor.subject
+      || prior.batchKey !== batchKey || prior.afterState !== input.status
+      || (prior.beforeState !== "draft" && !(input.status === "closed" && prior.beforeState === "active"))) {
+      throw new RolloutError("conflict", "幂等键已用于其他请求");
     }
-    const batch = await this.store.batchByKey(input.batchKey);
-    if (!batch) throw new RolloutError("conflict", "批次写入后不可读");
+    const batch = await this.store.batchByKey(batchKey);
+    if (!batch || !await this.store.batchTransitionApplied(prior)) {
+      throw new RolloutError("conflict", "批次流转回执与实际提交记录不一致，不能确认本次操作");
+    }
+    if (batch.status !== input.status) {
+      throw new RolloutError("conflict", "原操作已生效，但批次状态已有后续变化，本次重放不再适用");
+    }
     return batchView(batch);
   }
 
@@ -380,20 +407,16 @@ export class RolloutGateService {
     denyUnless(actor, "rollout.manage");
     const requestDigest = digestOf({ batchKey, ...input });
     const prior = await this.store.operationByKey(actor.subject, input.idempotencyKey);
-    if (prior) {
-      if (prior.requestDigest !== requestDigest) throw new RolloutError("conflict", "幂等键已用于其他请求");
-      const existing = await this.store.batchByKey(batchKey);
-      if (!existing) throw new RolloutError("not_found", "批次不存在");
-      return batchView(existing);
-    }
+    if (prior) return this.replayTransition(actor, batchKey, input, requestDigest, prior);
     const batch = await this.store.batchByKey(batchKey);
     if (!batch) throw new RolloutError("not_found", "批次不存在");
-    if (batch.status === "closed") throw new RolloutError("conflict", "批次已关闭，不可再流转");
-    if (batch.status === "active" && input.status === "active") {
-      throw new RolloutError("conflict", "批次已是 active");
+    if (batch.status === "closed" || (batch.status === "active" && input.status === "active")) {
+      const concurrent = await this.store.operationByKey(actor.subject, input.idempotencyKey);
+      if (concurrent) return this.replayTransition(actor, batchKey, input, requestDigest, concurrent);
+      throw new RolloutError("conflict", batch.status === "closed" ? "批次已关闭，不可再流转" : "批次已是 active");
     }
     const kind: RolloutOperationKind = input.status === "active" ? "batch_activate" : "batch_close";
-    const claimed = await this.store.insertOperation({
+    const operation: BatchOperation = {
       kind,
       gate: null,
       workspaceId: null,
@@ -409,27 +432,18 @@ export class RolloutGateService {
       beforeRevision: null,
       afterRevision: null,
       correlationId: input.idempotencyKey,
-    });
-    if (claimed === "conflict") {
-      const again = await this.store.operationByKey(actor.subject, input.idempotencyKey);
-      if (!again || again.requestDigest !== requestDigest) {
-        throw new RolloutError("conflict", "幂等键已用于其他请求");
-      }
-      const existing = await this.store.batchByKey(batchKey);
-      if (!existing) throw new RolloutError("not_found", "批次不存在");
-      return batchView(existing);
-    }
+    };
     const applied = await this.store.transitionBatch({
       batchKey,
       expectedStatus: batch.status as "draft" | "active",
       status: input.status,
       actor: actor.subject,
       reason: input.reason,
-    });
+    }, operation);
+    const committed = await this.store.operationByKey(actor.subject, input.idempotencyKey);
+    if (committed) return this.replayTransition(actor, batchKey, input, requestDigest, committed);
     if (applied !== "ok") throw new RolloutError("conflict", "批次状态被并发修改，请重查后重试");
-    const updated = await this.store.batchByKey(batchKey);
-    if (!updated) throw new RolloutError("not_found", "批次不存在");
-    return batchView(updated);
+    throw new RolloutError("conflict", "批次流转结果暂无法核对");
   }
 
   /** 发布门槛事实：全部具名 gate 目录（固定两枚，扩列须发版）。 */
