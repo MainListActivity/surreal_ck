@@ -22,13 +22,14 @@ jobs:
           "$RUNNER_TEMP/fork" version; echo "FORK=$RUNNER_TEMP/fork" >> "$GITHUB_ENV"
       - run: |
           set +e; bad=0; cd server
-          printf 'memory-usage-limit = "2GB"\n[storage]\nreserve-space = "0MB"\n[rocksdb]\nmax-open-files = 1024\n[raftdb]\nmax-open-files = 1024\n[rocksdb.defaultcf]\nblock-cache-size = "128MB"\n' > /tmp/tikv.toml
+          printf '[storage]\nreserve-space = "0MB"\n[storage.block-cache]\ncapacity = "1GB"\n[rocksdb]\nmax-open-files = 1024\n[raftdb]\nmax-open-files = 1024\n' > /tmp/tikv.toml
           for n in 1 2 3; do
             d=$(mktemp -d); ulimit -n 65536
             /tmp/pd-server --name=pd1 --data-dir=$d/pd --client-urls=http://127.0.0.1:2379 --peer-urls=http://127.0.0.1:2380 --initial-cluster=pd1=http://127.0.0.1:2380 > $d/pd.log 2>&1 & pd=$!
             sleep 3
             /tmp/tikv-server --pd-endpoints=127.0.0.1:2379 --addr=127.0.0.1:20160 --data-dir=$d/tikv --config=/tmp/tikv.toml > $d/tikv.log 2>&1 & kv=$!
             for i in $(seq 1 60); do curl -fsS http://127.0.0.1:2379/pd/api/v1/stores 2>/dev/null | grep -q '"state_name": *"Up"' && break; sleep 1; done; sleep 3
+            curl -fsS http://127.0.0.1:2379/pd/api/v1/stores 2>/dev/null | grep -q '"state_name": *"Up"' || { echo "NO STORE"; tail -5 $d/tikv.log; exit 1; }
             echo "ROUND $n store: $(curl -fsS http://127.0.0.1:2379/pd/api/v1/stores | grep -E 'state_name|"version"' | tr -d '\n')"
             SURREAL_BINARY="$FORK" SURREAL_PRO_TRIAL_TEST_DATASTORE=tikv://127.0.0.1:2379 bun test ./src/workspaces/pro-trial.integration.test.ts -t "冲突|归属失效|强制结束" --preload ./test/setup-env.ts --timeout 120000 || { bad=1; tail -5 $d/tikv.log; }
             echo "ROUND $n regions: $(curl -fsS http://127.0.0.1:2379/pd/api/v1/stores | grep -E 'region_count|used_size' | tr -d '\n')"
