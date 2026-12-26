@@ -34,13 +34,17 @@ import {
   createWorkspaceCreator,
   type CreateWorkspaceSessionFactory,
 } from "./create-workspace";
+import { sideSuite } from "../../test/side-suite";
 
 const RUN_INTEGRATION =
   process.env.RUN_LOCAL_SURREALDB_WORKSPACE_PROVISIONING_TESTS === "1";
-const localTest = test.skipIf(!RUN_INTEGRATION);
 const surrealBinary = process.env.SURREAL_BINARY ?? "surreal";
 const testTiKV = process.env.SURREAL_PROVISIONING_TIKV === "1";
-const namespace = "main";
+// 新旧安装方式的整库比对最慢，且只看自己建的库：在独立命名空间里与其余用例同时跑。
+const suite = sideSuite({ file: import.meta.path, namespace: "template_parity", enabled: RUN_INTEGRATION && testTiKV, timeoutMs: 60_000 });
+const localTest = test.skipIf(!RUN_INTEGRATION || suite.inside);
+const tikvTest = suite.main;
+const namespace = suite.inside ? "template_parity" : "main";
 const migrationsUrl = new URL(
   "../../../shared/sql/system/",
   import.meta.url,
@@ -327,7 +331,7 @@ describe("workspace provisioning against local SurrealDB", () => {
     expect(await createWorkspaceCreator(creatorOptions).createWorkspace(input)).toMatchObject({ kind: "created" });
   }, 60_000);
 
-  test.skipIf(!RUN_INTEGRATION || !testTiKV)("新库与逐条迁移的结构、数据、版本和原生配额一致", async () => {
+  suite.side()("新库与逐条迁移的结构、数据、版本和原生配额一致", async () => {
     const loginIds = new Set<string>();
     const snapshot = async (serial: boolean, id = serial ? "serialtemplate" : "defaulttemplate", pooled?: string) => {
       const name = pooled ?? "ws_" + id;
@@ -482,7 +486,7 @@ describe("workspace provisioning against local SurrealDB", () => {
     expect(replayed).toContain(WORKSPACE_TEMPLATE_VERSION);
   }, 180_000);
 
-  test.skipIf(!RUN_INTEGRATION || !testTiKV)("真实开通路径先提交 106 字段迁移，再完成 107 workbook 索引", async () => {
+  tikvTest("真实开通路径先提交 106 字段迁移，再完成 107 workbook 索引", async () => {
     const id = `lifecycle${Date.now().toString(36)}`;
     const result = await createWorkspaceCreator({
       namespace,
@@ -502,7 +506,7 @@ describe("workspace provisioning against local SurrealDB", () => {
     expect(version).toBe(WORKSPACE_TEMPLATE_VERSION);
   }, 180_000);
 
-  test.skipIf(!RUN_INTEGRATION || !testTiKV)("备用池并发认领、空池回退、配额前重启续跑和持续空池告警", async () => {
+  tikvTest("备用池并发认领、空池回退、配额前重启续跑和持续空池告警", async () => {
     const system = await getDbSession("_system", namespace);
     let alerts = 0;
     const notify = new ReserveAlerts(async () => { alerts++; });
@@ -559,7 +563,7 @@ describe("workspace provisioning against local SurrealDB", () => {
     expect(await system.query("SELECT status FROM workspace WHERE db_name = $name;", { name })).toEqual([[{ status: "active" }]]);
   }, 300_000);
 
-  test.skipIf(!RUN_INTEGRATION || !testTiKV)("备用池恢复隔离孤儿、错配和缺失完成标记，淘汰旧版并限制容量", async () => {
+  tikvTest("备用池恢复隔离孤儿、错配和缺失完成标记，淘汰旧版并限制容量", async () => {
     const system = await getDbSession("_system", namespace);
     const names = [
       "ws_000000000001", "ws_000000000002", "ws_000000000003",
@@ -1298,3 +1302,5 @@ describe("workspace provisioning against local SurrealDB", () => {
     }
   }, 30_000);
 });
+
+suite.join();

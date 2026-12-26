@@ -4,7 +4,7 @@
 // 加入他人测试 workspace 后清理、清理后不复活、未登录成员（subject = NONE）不拖住 reaper。
 import { classify, previewExpiry, protectionFingerprint, type ExpiryDeps } from "./expiry-plan";
 import { runDailyTestKitExpiry } from "./expiry-job";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect } from "bun:test";
 import { createServer } from "node:net";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { runMigrationSqlWithConflictRetry } from "../db/migration-sql-retry";
@@ -31,9 +31,13 @@ import { runningTestKitProvisions, testKitInviteKey } from "./provision-state";
 import { createWorkspaceCreator } from "../workspaces/create-workspace";
 import { INVITE_PROVISIONING_CONFLICT, INVITE_PROVISIONING_REPAIR } from "../workspaces/provisioning-conflict";
 import { runProvisioningConvergence } from "../workspaces/provisioning-convergence";
+import { sideSuite } from "../../test/side-suite";
 
 const RUN_INTEGRATION = process.env.RUN_LOCAL_SURREALDB_TEST_SUBJECT_TESTS === "1";
-const localTest = test.skipIf(!RUN_INTEGRATION);
+// 真实建库的续跑用例最慢，且只用自己的邮箱、工作区和库：在独立命名空间里与其余用例同时跑。
+const suite = sideSuite({ file: import.meta.path, namespace: "test_kit_recovery", enabled: RUN_INTEGRATION, timeoutMs: 150_000 });
+const localTest = suite.main;
+const NAMESPACE = suite.inside ? "test_kit_recovery" : "main";
 const surrealBinary = process.env.SURREAL_BINARY ?? "surreal";
 const testTiKV = process.env.SURREAL_TEST_KIT_TIKV === "1";
 
@@ -168,7 +172,7 @@ async function openWsDb(dbName: string): Promise<Queryable> {
   // Register before connecting so a later select/setup error cannot lose the socket.
   workspaceSockets.add(conn);
   await conn.connect(`${endpoint}/rpc`, { authentication: { username: "root", password: "root" } });
-  await conn.use({ namespace: "main", database: dbName });
+  await conn.use({ namespace: NAMESPACE, database: dbName });
   return { query: async (sql, params) => await conn.query(sql, params) };
 }
 
@@ -301,9 +305,9 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     }
     db = new Surreal();
     await db.connect(`${endpoint}/rpc`, { authentication: { username: "root", password: "root" } });
-    await db.use({ namespace: "main", database: "_system" });
-    await ensurePlatformContentSchema(db, { namespace: "main" });
-    await db.use({ namespace: "main", database: "_system" });
+    await db.use({ namespace: NAMESPACE, database: "_system" });
+    await ensurePlatformContentSchema(db, { namespace: NAMESPACE });
+    await db.use({ namespace: NAMESPACE, database: "_system" });
     const migrationsUrl = new URL("../../../shared/sql/system/", import.meta.url);
     for (const migration of (await readdir(migrationsUrl)).filter((e) => /^\d{3}-.+\.surql$/u.test(e)).sort()) {
       await runMigrationSqlWithConflictRetry(
@@ -419,7 +423,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     let activeCalls:string[]=[]; const alarms:string[]=[]; const drops:string[]=[];
     const shard = async (name:string):Promise<Queryable> => ({query:async(sql,params)=>{
       const session=await db!.forkSession();
-      try {await session.use({namespace:"main",database:name}); return await session.query(sql,params);}
+      try {await session.use({namespace:NAMESPACE,database:name}); return await session.query(sql,params);}
       finally {await session.closeSession();}
     }});
     for (const [i,s] of ids.entries()) {
@@ -475,7 +479,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     const separate=await db!.forkSession();
     try {
       await db!.query("DEFINE DATABASE expiry_test_legacy;");
-      await separate.use({namespace:"main",database:"expiry_test_legacy"});
+      await separate.use({namespace:NAMESPACE,database:"expiry_test_legacy"});
       const migrationsUrl=new URL("../../../shared/sql/system/",import.meta.url);
       for (const file of (await readdir(migrationsUrl)).filter(f=>/^\d{3}-.+\.surql$/.test(f)).sort())
         await runMigrationSqlWithConflictRetry(
@@ -490,7 +494,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
       expect(await runDailyTestKitExpiry({...job,...isolated,enabled:true})).toMatchObject({failed:0,processed:1});
       expect(rows(await separate.query('SELECT id FROM test_subject WHERE subject="expiry-legacy";'))).toEqual([]);
     } finally { await separate.closeSession(); await db!.query("REMOVE DATABASE IF EXISTS expiry_test_legacy;"); }
-  }, 60_000);
+  }, 150_000);
 
   localTest("开通：登记 48 小时测试主体、标记 workspace、一次性链接；同邮箱重复调用幂等", async () => {
     const invites = inviteService();
@@ -935,8 +939,8 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     expect(await databases()).not.toContain("ws_kit_conflict");
   });
 
-  localTest("employee_trigger 冲突会重试；耗尽后清理开通产物并允许原请求重新提交", async () => {
-    await seedQuotaPlans({ getDbSession: async () => db!, namespace: "main" });
+  suite.side()("employee_trigger 冲突会重试；耗尽后清理开通产物并允许原请求重新提交", async () => {
+    await seedQuotaPlans({ getDbSession: async () => db!, namespace: NAMESPACE });
     for (const name of ["template-once", "template-exhausted"]) {
       const args = provisionArgs(name);
       const dbName = `ws_kit_${name.replaceAll("-", "_")}`;
@@ -944,7 +948,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
       let failures = name === "template-once" ? 1 : Infinity;
       let attempts = 0;
       const svc = kit(inviteService({ workspaceCreator: createWorkspaceCreator({
-        namespace: "main",
+        namespace: NAMESPACE,
         generateId: () => dbName.slice(3),
         quotaStatementProbe: async () => {
           const [row] = await q("SELECT provisioning_operation, test_origin, test_expires_at FROM workspace WHERE slug = $slug;", { slug: args.workspaceSlug });
@@ -957,7 +961,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
           if (database === "_system") return queryClient();
           const workspace = new Surreal();
           connections.push(workspace);
-          await workspace.connect(`${endpoint}/rpc`, { authentication: { username: "root", password: "root" }, namespace: "main", database });
+          await workspace.connect(`${endpoint}/rpc`, { authentication: { username: "root", password: "root" }, namespace: NAMESPACE, database });
           return {
             async query(sql, params) {
               if (sql.includes("DEFINE TABLE IF NOT EXISTS employee_trigger")) {
@@ -1019,10 +1023,10 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
 
   describe("新进程从各持久阶段续跑", () => {
     beforeAll(async () => {
-      if (RUN_INTEGRATION) await seedQuotaPlans({ getDbSession: async () => db!, namespace: "main" });
+      if (RUN_INTEGRATION) await seedQuotaPlans({ getDbSession: async () => db!, namespace: NAMESPACE });
     });
 
-    localTest.each([
+    suite.side(8).each([
       ["no-workspace"], ["reserved"], ["entitlement_resolved"], ["policy_applied"],
       ["template_applied"], ["owner_seeded"], ["index_ready"], ["completed"],
     ])("%s：恢复期间旧 reaper 不抢占，激活链接只交付一次", async (stage) => {
@@ -1039,14 +1043,14 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
       const connections: Surreal[] = [];
       let interrupt = stage === "policy_applied";
       const creator = () => createWorkspaceCreator({
-        namespace: "main",
+        namespace: NAMESPACE,
         generateId: () => dbName.slice(3),
         loadTemplatePackScripts: async () => [],
         getDbSession: async database => {
           if (database === "_system") return queryClient();
           const connection = new Surreal();
           connections.push(connection);
-          await connection.connect(`${endpoint}/rpc`, { authentication: { username: "root", password: "root" }, namespace: "main", database });
+          await connection.connect(`${endpoint}/rpc`, { authentication: { username: "root", password: "root" }, namespace: NAMESPACE, database });
           return { async query(sql, params) {
             if (interrupt && sql.includes("DEFINE TABLE IF NOT EXISTS employee_trigger")) throw new AtomicConflictTimeout();
             return await connection.query(sql, params);
@@ -1768,13 +1772,13 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     const fixture = await db!.forkSession();
     const runBatch = createNativeMeetingBatchRunner(endpoint, () => sweep.accessToken);
     try {
-      await fixture.use({ namespace: "main", database });
+      await fixture.use({ namespace: NAMESPACE, database });
       await fixture.query(`
         DEFINE TABLE schema_version SCHEMALESS;
         CREATE schema_version:current SET version = 64;
         DEFINE FUNCTION fn::meeting_gc() { CREATE meeting_gc_probe:ran; RETURN false; };
       `);
-      expect(await runBatch("main", database)).toBe(false);
+      expect(await runBatch(NAMESPACE, database)).toBe(false);
       expect((await fixture.query<unknown[]>("SELECT * FROM meeting_gc_probe:ran;"))[0]).toHaveLength(1);
       await fixture.closeSession();
 
@@ -1789,7 +1793,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
           expect(await databases()).not.toContain(database);
           return list;
         },
-      }, "main", (namespace, name) => name === database ? runBatch(namespace, name) : Promise.resolve(false),
+      }, NAMESPACE, (namespace, name) => name === database ? runBatch(namespace, name) : Promise.resolve(false),
       (name) => failures.push(name));
       expect(failures).toEqual([]);
       expect(await databases()).not.toContain(database);
@@ -1883,3 +1887,5 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     expect(await codeOf(kit().provision(AGENT, provisionArgs("over")))).toBe("limit_reached");
   });
 });
+
+suite.join();

@@ -49,11 +49,27 @@ function captureStderr(stream: ReadableStream<Uint8Array>) {
   };
 }
 
+const FORK_PORTS = { first: 30_000, count: 2_000 };
+
+/**
+ * 给数据库进程挑一个空闲端口。取在系统自动分配的范围之外：先占后放的端口若来自该范围，
+ * 随后以 port 0 启动的测试服务可能拿到同一个，并替数据库应答 /health。
+ */
+export function pickForkPort(random: () => number = Math.random): number {
+  const start = Math.floor(random() * FORK_PORTS.count);
+  for (let offset = 0; offset < FORK_PORTS.count; offset += 1) {
+    const port = FORK_PORTS.first + (start + offset) % FORK_PORTS.count;
+    try {
+      Bun.listen({ hostname: "127.0.0.1", port, socket: { data() {} } }).stop(true);
+      return port;
+    } catch { /* 已被占用，换下一个 */ }
+  }
+  throw new Error("没有可用于测试数据库的空闲端口");
+}
+
 /** 只用于本轮测试独占的 fork。每个夹具持有自己的进程和连接。 */
 export function startMemorySurrealFork(binary: string, { allowAll = false, storage = "memory" } = {}) {
-  const reservation = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
-  const address = `127.0.0.1:${reservation.port}`;
-  reservation.stop(true);
+  const address = `127.0.0.1:${pickForkPort()}`;
   const authentication = { username: "fixture", password: crypto.randomUUID() };
   const url = `ws://${address}/rpc`;
   const clients: Surreal[] = [];
@@ -120,11 +136,7 @@ export function startRosterMemorySurrealFork(binary: string, jwksKeys: readonly 
   const authentication = { username: "test", password: crypto.randomUUID() };
   const { port, fork } = (() => {
     try {
-      const reservation = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
-      const port = reservation.port;
-      reservation.stop(true);
-      if (port === jwks.port) throw new Error("fixture listener collision");
-      // No awaits or other listeners are created between dropping the reservation and spawning.
+      const port = pickForkPort();
       const fork = Bun.spawn([binary, "start", "--allow-all", "--bind", `127.0.0.1:${port}`,
         "--user", authentication.username, "--pass", authentication.password, "memory"],
       { stdout: "ignore", stderr: "pipe" });
