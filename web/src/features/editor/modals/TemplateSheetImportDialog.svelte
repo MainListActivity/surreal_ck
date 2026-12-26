@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dateImportHasTime, dateImportTimeHint } from "../../../lib/date-import-preview";
   import { modalDialog } from "../../../lib/modal-dialog";
   import { localeTag } from "../../../lib/i18n/locale";
   import { editorCatalog } from "../../../lib/i18n/editor";
@@ -352,6 +353,7 @@
           </section>
           <section class="preview">
             <div class="section-title"><h3>{copy.dataPreview}</h3><span>{copy.firstRowsPrefix} {parsed.previewRows.length} {copy.rowSuffix}</span></div>
+            {#if dateImportHasTime(parsed.rows)}<p role="note">{dateImportTimeHint($editorCatalog.language)}</p>{/if}
             <div class="table-wrap"><table>
               <thead><tr>{#each parsed.fields as field}<th>{field.label}</th>{/each}</tr></thead>
               <tbody>{#each parsed.previewRows as row}<tr>{#each row as cell}<td>{cell}</td>{/each}</tr>{/each}</tbody>

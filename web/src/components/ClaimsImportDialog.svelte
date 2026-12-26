@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dateImportHasTime, dateImportTimeHint } from "../lib/date-import-preview";
   import { localeTag } from "../lib/i18n/locale";
   import { claimsImportCatalog } from "../lib/i18n/claims-import";
   import { handleOverlayClick, modalDialog } from "../lib/modal-dialog";
@@ -51,6 +52,7 @@
     data: ArrayBuffer;
     /** 源文件表头，按列顺序。 */
     headers: string[];
+    hasTime: boolean;
     detection: ClaimsMappingDetection;
     /** 源列下标 → 官方字段 key（null 表示忽略该列）。 */
     choice: Record<number, string | null>;
@@ -147,9 +149,8 @@
         error = importCopy.emptySheet(sheetLabel ?? fileName);
         return;
       }
-      const headers = kind === "roster"
-        ? (await parseRosterWorkbook(data))[0] ?? []
-        : (await parseLedgerWorkbook(data))[0] ?? [];
+      const rows = kind === "roster" ? await parseRosterWorkbook(data) : await parseLedgerWorkbook(data);
+      const headers = rows[0] ?? [];
       if (!headers.length || headers.every((cell) => !cell.trim())) {
         error = importCopy.noHeaders;
         return;
@@ -162,7 +163,7 @@
       detection.sourceTargets.forEach((field, index) => {
         choice[index] = field;
       });
-      pending = { kind, fileName, data, headers, detection, choice };
+      pending = { kind, fileName, data, headers, hasTime: dateImportHasTime(rows.slice(1)), detection, choice };
     } catch (cause) {
       error = language === "zh" ? (cause instanceof Error ? cause.message : String(cause)) : importCopy.readFailed;
     }
@@ -321,6 +322,7 @@
           {importCopy.source}{pending.fileName}{importCopy.mappingHint}
           {pending.detection.exact ? importCopy.matched : importCopy.unmatched}
         </p>
+        {#if pending.hasTime}<p class="requirements-note" role="note">{dateImportTimeHint(language, true)}</p>{/if}
         <table class="mapping-table">
           <thead><tr><th>{importCopy.sourceColumn}</th><th>{importCopy.officialField}</th></tr></thead>
           <tbody>

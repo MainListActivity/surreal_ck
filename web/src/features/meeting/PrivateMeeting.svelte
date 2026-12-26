@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { withBeijingZone } from "../../lib/beijing-time-display";
   import RecordingDisclosure from "./RecordingDisclosure.svelte";
   import RecordingIndicator from "./RecordingIndicator.svelte";
   import { leaseDelay } from "../../lib/meeting/lease-delay";
@@ -805,7 +806,7 @@
           <ol bind:this={transcriptList} aria-live="polite">
             {#each segments as segment (segment.seq)}
               <li>
-                <div class="meta"><strong>{segment.speaker}</strong><time datetime={new Date(segment.at).toISOString()}>{new Date(segment.at).toLocaleTimeString(localeTag($meetingCatalog.language), { hour12: false, timeZone: MEETING_TIME_ZONE })}</time></div>
+                <div class="meta"><strong>{segment.speaker}</strong><time datetime={new Date(segment.at).toISOString()}>{withBeijingZone(new Date(segment.at).toLocaleTimeString(localeTag($meetingCatalog.language), { hour12: false, timeZone: MEETING_TIME_ZONE }))}</time></div>
                 <p>{segment.text}</p>
               </li>
             {/each}

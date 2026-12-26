@@ -198,8 +198,13 @@ export function parseImportedDate(value: string, dateOnly = false): Date | null 
   return date;
 }
 
+/** 日期时间识别供导入预览复用；不另走一套解析。 */
+export function importedDateHasTime(value: string): boolean {
+  return DATE_TIME.test(value.trim()) && parseImportedDate(value) !== null;
+}
+
 function importedDateFormat(values: string[]): string {
-  return values.some((value) => DATE_TIME.test(value.trim()) && parseImportedDate(value) !== null)
+  return values.some(importedDateHasTime)
     ? DEFAULT_DATE_FORMAT : CALENDAR_DATE_FORMAT;
 }
 

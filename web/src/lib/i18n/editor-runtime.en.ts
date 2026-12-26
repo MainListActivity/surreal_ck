@@ -1,6 +1,8 @@
 import type { editorRuntimeZh } from "./editor-runtime.zh";
 
 export const editorRuntimeEn = {
+  calendarFormatOnly: "Save or undo other field settings first. This step changes only the date display format.",
+  calendarFormatChanged: "The data or field definition changed. Review a fresh preview before confirming.",
   calendarDateReview: "Needs review",
   ungrouped: "Ungrouped",
   adminRequired: "You need administrator access.",

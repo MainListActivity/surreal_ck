@@ -11,6 +11,7 @@
   import { trackKeyboardViewport } from "../../../lib/keyboard-viewport";
   import { editorUi, NEW_FIELD_KEY } from "../lib/editor-ui.svelte";
   import { runEditorMutation } from "../lib/editor-structure.svelte";
+  import { isCalendarFormatChange, onlyCalendarFormatChanged, type CalendarFormatPreview } from "../../../lib/date-format-preview";
   import { getFieldTypeMeta } from "../lib/field-type-meta";
   import {
     buildGridFieldDraft,
@@ -42,6 +43,11 @@
   ]);
 
   let draftError = $state<string | null>(null);
+  let calendarPreview = $state<CalendarFormatPreview | null>(null);
+  let calendarPreviewLoading = $state(false);
+  let calendarPreviewPage = $state(0);
+  const calendarPreviewPageSize = 20;
+
   let fieldDraft = $state<GridFieldDraft | null>(null);
   let dateFormatMode = $state<"preset" | "custom">("preset");
   let referenceTargets = $state<ReferenceTargetOption[]>([]);
@@ -82,7 +88,7 @@
   });
 
   function handleOpenChange(next: boolean) {
-    if (!next) editorUi.closeFieldEditor();
+    if (!next) close();
   }
 
   /** 直连枚举可引用目标（替代 legacy appApi.listReferenceTargets），惰性加载一次。 */
@@ -138,8 +144,23 @@
     fieldDraft.constraints[target] = next ? next.toISOString() : undefined;
   }
 
+  function cancelCalendarPreview() {
+    editorStore.clearCalendarFormatPreview();
+    calendarPreview = null;
+    calendarPreviewPage = 0;
+  }
+
   function close() {
+    cancelCalendarPreview();
     editorUi.closeFieldEditor();
+  }
+
+  async function confirmCalendarPreview() {
+    const preview = calendarPreview;
+    if (!preview || !canWriteSharedStructure || editorStore.saving) return;
+    const ok = await runEditorMutation(() => editorStore.confirmCalendarFormat(preview.token));
+    if (ok) close();
+    else { cancelCalendarPreview(); draftError = editorStore.saveError || copy.calendarFormatConfirmFailed; }
   }
 
   async function save() {
@@ -154,6 +175,23 @@
       return;
     }
 
+    const before = editorStore.columns.find((column) => column.key === fieldKey);
+    if (!addingField && before && isCalendarFormatChange(before, updatedField)) {
+      if (!onlyCalendarFormatChanged(before, updatedField)) {
+        draftError = copy.calendarFormatOnly;
+        return;
+      }
+      const key = fieldKey, sheet = editorStore.activeSheetId;
+      calendarPreviewLoading = true;
+      try {
+        const preview = await editorStore.planCalendarFormat(key, updatedField.dateFormat!);
+        if (fieldKey !== key || editorStore.activeSheetId !== sheet) return;
+        if (!preview) { draftError = editorStore.saveError || copy.calendarFormatPreviewFailed; return; }
+        calendarPreviewPage = 0;
+        calendarPreview = preview;
+      } finally { calendarPreviewLoading = false; }
+      return;
+    }
     const nextColumns = editorStore.columns.map((column) => column.key === fieldKey ? updatedField : column);
     const ok = await runEditorMutation(() =>
       addingField ? editorStore.addField(updatedField) : editorStore.updateFields(nextColumns));
@@ -220,6 +258,26 @@
         <Dialog.Description>{copy.fieldSettingsDescription}</Dialog.Description>
       </Dialog.Header>
 
+      {#if calendarPreview}
+        <section class="calendar-preview" aria-label={copy.calendarFormatPreview}>
+          <h3>{copy.calendarFormatPreview} · {calendarPreview.fieldLabel}</h3>
+          <p role="note">{copy.calendarFormatExplanation}</p>
+          <p>{copy.calendarFormatTotal} {calendarPreview.total} · {copy.calendarFormatCanonical} {calendarPreview.canonical} · {copy.calendarDateReview} {calendarPreview.review} · {copy.calendarFormatEmpty} {calendarPreview.empty}</p>
+          {#if calendarPreview.rows.length}
+            <div class="calendar-preview-table">
+              <table><thead><tr><th>{copy.calendarFormatOriginal}</th><th>{copy.calendarFormatCandidate}</th><th>{copy.calendarFormatAfter}</th></tr></thead>
+                <tbody>{#each calendarPreview.rows.slice(calendarPreviewPage * calendarPreviewPageSize, (calendarPreviewPage + 1) * calendarPreviewPageSize) as row (row.recordId)}
+                  <tr><td>{row.original}</td><td>{row.candidate}</td><td>{row.review ? "[" + copy.calendarDateReview + "] " : ""}{row.display}</td></tr>
+                {/each}</tbody></table>
+            </div>
+            <div class="calendar-preview-pages">
+              <button type="button" disabled={calendarPreviewPage === 0} onclick={() => calendarPreviewPage--}>{copy.calendarFormatPrevious}</button>
+              <span>{calendarPreviewPage + 1} / {Math.ceil(calendarPreview.rows.length / calendarPreviewPageSize)}</span>
+              <button type="button" disabled={(calendarPreviewPage + 1) * calendarPreviewPageSize >= calendarPreview.rows.length} onclick={() => calendarPreviewPage++}>{copy.calendarFormatNext}</button>
+            </div>
+          {/if}
+        </section>
+      {:else}
       <div class="field-card" bind:this={fieldCard}>
         <div class="field-head">
           <div class="field-title">
@@ -451,20 +509,34 @@
         {/if}
       </div>
 
+      {/if}
+
       <footer>
+        {#if calendarPreviewLoading}<span role="status">{copy.calendarFormatLoading}</span>{/if}
         {#if draftError}
           <span class="modal-error">{draftError}</span>
         {:else if editorStore.saveError}
           <span class="modal-error">{$editorCatalog.language === "zh" ? editorStore.saveError : copy.saveFailed}</span>
         {/if}
-        <button class="secondary-btn" onclick={close}>{copy.cancel}</button>
-        <button class="primary-btn" onclick={save} disabled={!canWriteSharedStructure || editorStore.saving}>{copy.saveField}</button>
+        {#if calendarPreview}
+          <button class="secondary-btn" onclick={cancelCalendarPreview} disabled={editorStore.saving}>{copy.calendarFormatBack}</button>
+          <button class="primary-btn" onclick={confirmCalendarPreview} disabled={!canWriteSharedStructure || editorStore.saving}>{copy.calendarFormatConfirm}</button>
+        {:else}
+          <button class="secondary-btn" onclick={close}>{copy.cancel}</button>
+          <button class="primary-btn" onclick={save} disabled={!canWriteSharedStructure || editorStore.saving || calendarPreviewLoading}>{copy.saveField}</button>
+        {/if}
       </footer>
     {/if}
   </Dialog.Content>
 </Dialog.Root>
 
 <style>
+  .calendar-preview { padding: 12px 18px; font-size: 13px; overflow-wrap: anywhere; }
+  .calendar-preview-table { max-height: 320px; overflow: auto; }
+  .calendar-preview-table table { width: 100%; border-collapse: collapse; }
+  .calendar-preview-table th, .calendar-preview-table td { text-align: left; padding: 6px; border-bottom: 1px solid var(--border); }
+  .calendar-preview-pages { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; }
+
   :global(.field-modal) {
     width: min(720px, calc(100vw - 32px));
     max-width: min(720px, calc(100vw - 32px));

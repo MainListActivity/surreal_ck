@@ -8,6 +8,8 @@
   import { createImportBatchService, rejectedRowsToCsv } from "../lib/import-batch";
   import { createImportBatchUndoService, type ImportUndoPreview } from "../lib/import-batch-undo";
   import { getSurreal } from "../lib/surreal";
+  import { dateImportHasTime, dateImportPreviewValue, dateImportTimeHint } from "../lib/date-import-preview";
+  import { isCalendarDateFormat } from "@surreal-ck/shared/date-format";
   import { convertCsvImportRows } from "../lib/csv-import";
   import type { ParsedXlsxImport, ParsedXlsxSheet } from "../lib/xlsx-import";
   import { suggestXlsxSheetTarget, type XlsxTemplateTarget } from "../lib/xlsx-template-import";
@@ -150,9 +152,11 @@
   function previewCell(sheet: ParsedXlsxSheet, row: string[], sourceIndex: number): string {
     const raw = row[sourceIndex] ?? "";
     let converted: unknown;
+    let dateFormat = sheet.fields[sourceIndex]?.dateFormat;
     if (activeTarget) {
       const targetKey = activeMappings.find((mapping) => mapping.sourceIndex === sourceIndex)?.targetKey;
       const target = activeTarget.targets.find((candidate) => candidate.column.key === targetKey);
+      dateFormat = target?.column.dateFormat;
       if (raw && target?.column.fieldType === "reference") return $editorCatalog.messages.xlsxCheckReference(raw);
       const normalized = normalizeTemplateImportRows({
         rows: [row],
@@ -165,9 +169,7 @@
     } else {
       converted = convertCsvImportRows([row], sheet.fields).records[0]?.[sheet.fields[sourceIndex]?.key ?? ""];
     }
-    const rendered = converted instanceof Date
-      ? converted.toISOString().slice(0, 10)
-      : converted == null ? raw : String(converted);
+    const rendered = dateImportPreviewValue(raw, converted, dateFormat);
     return rendered !== raw ? `${raw} → ${rendered}` : raw;
   }
 
@@ -351,7 +353,8 @@
             </div></section>
           {/if}
           <section><div class="section-head"><h3>{$editorCatalog.messages.xlsxDataPreview} {activeSheet.name}</h3><span>{$editorCatalog.messages.xlsxPreviewRowsPrefix} {activeSheet.previewRows.length} {$editorCatalog.messages.xlsxPreviewRowsSuffix}</span></div>
-            {#if activeSheet.fields.length}<div class="table-wrap"><table><thead><tr><th>{$editorCatalog.messages.xlsxSourceRowNumber}</th>{#each activeSheet.fields as field}<th>{field.label}<small>{field.fieldType}</small></th>{/each}</tr></thead><tbody>{#each activeSheet.previewRows as row, rowIndex}<tr><td>{rowIndex + 2}</td>{#each activeSheet.fields as field}<td>{previewCell(activeSheet, row, field.sourceIndex)}</td>{/each}</tr>{/each}</tbody></table></div>{/if}
+            {#if dateImportHasTime(activeSheet.rows)}<p class="hint" role="note">{dateImportTimeHint($editorCatalog.language)}</p>{/if}
+            {#if activeSheet.fields.length}<div class="table-wrap"><table><thead><tr><th>{$editorCatalog.messages.xlsxSourceRowNumber}</th>{#each activeSheet.fields as field}<th>{field.label}<small>{field.fieldType === "date" ? isCalendarDateFormat(field.dateFormat) ? $editorCatalog.messages.calendarDateFormat : $editorCatalog.messages.dateTimeFormat : field.fieldType}</small></th>{/each}</tr></thead><tbody>{#each activeSheet.previewRows as row, rowIndex}<tr><td>{rowIndex + 2}</td>{#each activeSheet.fields as field}<td>{previewCell(activeSheet, row, field.sourceIndex)}</td>{/each}</tr>{/each}</tbody></table></div>{/if}
           </section>
         {/if}
         {#if error}<p class="error" role="alert">{error}</p>{/if}
