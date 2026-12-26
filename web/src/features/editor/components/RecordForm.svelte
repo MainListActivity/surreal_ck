@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { professionalOptionLabel } from "../../../lib/professional-field-label";
+  import { professionalEntryOptions, professionalEntryValue, professionalOptionLabel } from "../../../lib/professional-field-label";
   import { editorCatalog } from "../../../lib/i18n/editor";
   import { fieldHints, fieldIssue } from "../../../lib/i18n/field-feedback";
   import LazyScreen from "../../../components/LazyScreen.svelte";
@@ -68,7 +68,9 @@
 <div class:form-grid={!dense} class:form-stack={dense}>
   {#each columns as col}
     {@const hints = fieldHints(col, copy)}
-    {@const shortChoiceGroup = col.fieldType === "single_select" && (col.options?.length ?? 0) > 0 && (col.options?.length ?? 0) <= 5}
+    {@const choices = professionalEntryOptions(tableName, col.key, col.options)}
+    {@const currentChoice = professionalEntryValue(tableName, col.key, String(values[col.key] ?? ""))}
+    {@const shortChoiceGroup = col.fieldType === "single_select" && choices.length > 0 && choices.length <= 5}
     <svelte:element this={shortChoiceGroup ? "div" : "label"} class="field" class:span-all={!dense && isLongText(col)}>
       <span class="field-label">
         <span>
@@ -83,13 +85,13 @@
       {:else if col.fieldType === "single_select"}
         {#if shortChoiceGroup}
           <div class="radio-list" role="group" aria-label={col.label}>
-            {#each col.options ?? [] as opt}
+            {#each choices as opt}
               <button
                 type="button"
-                class:active={String(values[col.key] ?? "") === opt}
-                aria-pressed={String(values[col.key] ?? "") === opt}
+                class:active={currentChoice === opt}
+                aria-pressed={currentChoice === opt}
                 disabled={disabled}
-                onclick={() => updateText(col.key, opt)}
+                onclick={() => { if (currentChoice !== opt) updateText(col.key, opt); }}
               >
                 <span></span>{professionalOptionLabel(tableName, col.key, opt, $editorCatalog.language)}
               </button>
@@ -99,11 +101,11 @@
           <LazyScreen load={() => import("$lib/components/ui/select/select-menu.svelte")}>
             {#snippet children(SelectMenu)}
               <SelectMenu
-                value={String(values[col.key] ?? "")}
+                value={currentChoice}
                 disabled={disabled}
-                options={[{ value: "", label: copy.selectOption }, ...(col.options ?? []).map((opt) => ({ value: opt, label: professionalOptionLabel(tableName, col.key, opt, $editorCatalog.language) }))]}
+                options={[{ value: "", label: copy.selectOption }, ...choices.map((opt) => ({ value: opt, label: professionalOptionLabel(tableName, col.key, opt, $editorCatalog.language) }))]}
                 ariaLabel={col.label}
-                onChange={(next) => updateText(col.key, next)}
+                onChange={(next) => { if (currentChoice !== next) updateText(col.key, next); }}
               />
             {/snippet}
           </LazyScreen>

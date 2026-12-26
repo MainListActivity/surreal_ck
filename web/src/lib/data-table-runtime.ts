@@ -838,7 +838,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
       rows: input.rows,
       rowNumbers: input.rowNumbers,
       mappings: input.mappings,
-      targets: columns.filter((column) => column.fieldType !== "formula").map((column) => ({ column })),
+      targets: columns.filter((column) => column.fieldType !== "formula").map((column) => ({ column, tableName: meta.tableName })),
       referenceMatches,
     });
     const rejected = [...normalized.rejected];

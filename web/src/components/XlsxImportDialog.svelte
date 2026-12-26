@@ -1,5 +1,6 @@
 <script lang="ts">
   import { modalDialog } from "../lib/modal-dialog";
+  import { creditorSubjectTypeIssue } from "../lib/i18n/claims-import";
   import { editorCatalog } from "../lib/i18n/editor";
   import { localeTag } from "../lib/i18n/locale";
   import { FileSpreadsheet, X } from "@lucide/svelte";
@@ -301,7 +302,7 @@
                 : item.status === "outcome-unknown" ? copy.xlsxOutcomeUnknown
                 : item.status === "failed" ? copy.importFailed : copy.xlsxIgnored}</span>
               {#if item.rejected?.length}
-                <ul class="rejections">{#each item.rejected as rejected}<li>{copy.xlsxSourceRowPrefix} {rejected.rowNumber} {copy.xlsxSourceRowSuffix} {rejectedFieldLabel(item.sheetName, rejected.field)}{english ? `: ${copy.importFailed}` : `：${rejected.reason}`}</li>{/each}</ul>
+                <ul class="rejections">{#each item.rejected as rejected}<li>{copy.xlsxSourceRowPrefix} {rejected.rowNumber} {copy.xlsxSourceRowSuffix} {rejectedFieldLabel(item.sheetName, rejected.field)}{english ? `: ${creditorSubjectTypeIssue(rejected.reason, "en") ?? copy.importFailed}` : `：${creditorSubjectTypeIssue(rejected.reason, "zh") ?? rejected.reason}`}</li>{/each}</ul>
                 {#if item.rejected.some((row) => row.sourceCells)}
                   <button class="download" type="button" onclick={() => downloadRejected(item.sheetName)}>{$editorCatalog.messages.xlsxDownloadRejected}</button>
                 {/if}

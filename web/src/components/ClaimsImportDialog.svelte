@@ -384,7 +384,7 @@
       {#if lastResult.rejected.length}
         <ul class="rejects">
           {#each lastResult.rejected.slice(0, 20) as row}
-            <li>{importCopy.row(row.rowNumber)} {fieldLabel(row.field)} · {language === "zh" ? row.reason : importCopy.rejectedRow}</li>
+            <li>{importCopy.row(row.rowNumber)} {fieldLabel(row.field)} · {row.field === "subject_type" ? importCopy.invalidSubjectType : language === "zh" ? row.reason : importCopy.rejectedRow}</li>
           {/each}
           {#if lastResult.rejected.length > 20}
             <li>{importCopy.morePrefix} {lastResult.rejected.length} {importCopy.rejections}</li>

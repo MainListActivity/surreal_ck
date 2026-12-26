@@ -2,6 +2,7 @@
   import { dateImportHasTime, dateImportTimeHint } from "../../../lib/date-import-preview";
   import { modalDialog } from "../../../lib/modal-dialog";
   import { localeTag } from "../../../lib/i18n/locale";
+  import { creditorSubjectTypeIssue } from "../../../lib/i18n/claims-import";
   import { editorCatalog } from "../../../lib/i18n/editor";
   import { FileUp, X } from "@lucide/svelte";
   import { onMount } from "svelte";
@@ -115,7 +116,7 @@
       : undefined;
     const aliasesByKey = new Map((templateFields ?? []).map((field) => [field.key, field.aliases]));
     return target.columns.filter((column) => column.fieldType !== "formula")
-      .map((column) => ({ column, aliases: aliasesByKey.get(column.key) }));
+      .map((column) => ({ column, aliases: aliasesByKey.get(column.key), tableName: target.tableName }));
   }
 
   function activeTargets(): TemplateImportTarget[] {
@@ -309,7 +310,7 @@
                 <article>
                   <div class="reject-head">
                     <strong>{copy.sourceRowPrefix} {rejected.rowNumber} {copy.sourceRowSuffix} {activeTargets().find((target) => target.column.key === rejected.field)?.column.label ?? rejected.field}</strong>
-                    <span>{$editorCatalog.language === "zh" ? rejected.reason : copy.importFailed}</span>
+                    <span>{creditorSubjectTypeIssue(rejected.reason, $editorCatalog.language) ?? ($editorCatalog.language === "zh" ? rejected.reason : copy.importFailed)}</span>
                   </div>
                   <div class="retry-fields">
                     {#each parsed.fields as field}

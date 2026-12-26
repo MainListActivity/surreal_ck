@@ -47,6 +47,7 @@ export const claimsImportZh = {
   fieldRequired: "（必填）",
   readFailed: "未能读取导入数据，请检查文件或台账",
   writeFailed: "导入未完成，请核对必填字段和数据后重试",
+  invalidSubjectType: "主体类型请填写「企业」或「个人」（也接受「自然人」）",
   rejectedRow: "该字段未通过导入校验，请检查数据",
   importSummary: (imported: number, rejected: number) => rejected === 0 ? `成功导入 ${imported} 行` : `成功 ${imported} 行，拒绝 ${rejected} 行。`,
   partialHint: "成功的行已写入，导入尚未全部完成。请修正被拒绝的行后单独补充导入，不要重复导入已成功的行。",

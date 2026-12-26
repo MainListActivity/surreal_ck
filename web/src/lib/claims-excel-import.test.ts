@@ -227,6 +227,22 @@ describe("claims excel 列映射与官方字段要求（JJI-018）", () => {
     ]);
   });
 
+  test("中英文自然人别名均按新个人编码导入，未知类型提示允许写法", () => {
+    const rows = [
+      ["主体类型", "名称", "唯一识别码", "对接联系人", "联系方式"],
+      ["自然人", "合成甲", "SYN-A", "", ""],
+      ["个人", "合成乙", "SYN-B", "", ""],
+      ["Individual", "合成丙", "SYN-C", "", ""],
+      ["Natural person", "合成丁", "SYN-D", "", ""],
+      ["Person", "合成戊", "SYN-E", "", ""],
+      ["Organization", "合成公司", "SYN-F", "合成联系人", ""],
+      ["other", "合成未知", "SYN-G", "", ""],
+    ];
+    const result = validateRosterRows(rows);
+    expect(result.accepted.map(item => item.record.subject_type)).toEqual(["person", "person", "person", "person", "person", "enterprise"]);
+    expect(result.rejected).toEqual([{ rowNumber: 8, field: "subject_type", reason: "主体类型请填写「企业」或「个人」（也接受「自然人」）" }]);
+  });
+
   test("映射缺少必填字段时拒绝整份文件", async () => {
     const result = validateRosterRows([
       ["类型", "债权人名称", "识别码"],
@@ -283,8 +299,8 @@ describe("claims excel 列映射与官方字段要求（JJI-018）", () => {
       ["92320100MA01HC001X", "enterprise"],
       ["93320100MA01HC001X", "enterprise"],
       ["UNIT-01", "enterprise"],
-      ["110102198805120018", "individual"],
-      ["000125", "individual"],
+      ["110102198805120018", "person"],
+      ["000125", "person"],
     ]);
     expect(validateRosterRows(rows)).toEqual(confirmed);
   });
