@@ -11,6 +11,7 @@ import { runningTestKitProvisions, TEST_KIT_STALE_MS, testKitInviteKey } from ".
 import { INVITE_PROVISIONING_CONFLICT, INVITE_PROVISIONING_REPAIR } from "../workspaces/provisioning-conflict";
 import { sendCompanyOpsAlert } from "../ops-alert/ops-alert";
 import { env } from "../env";
+import { needsWorkspaceMarkerReview, reviewWorkspaceMarkers, workspaceMarkerUnverifiedSql, type WorkspaceMarkerReview } from "./workspace-marker-guard";
 import { isProtectedFixtureEmail, normalizeProtectedEmails, ProtectedFixtureError } from "../test-kit/protected-fixtures";
 
 type Log = (event: string, fields: Record<string, unknown>) => void;
@@ -116,6 +117,7 @@ interface ExpiredWorkspaceRow {
   db_name: string;
   owner_subject: string;
   test_origin: string | null;
+  test_expires_at?: unknown;
   status?: string;
 }
 
@@ -124,7 +126,7 @@ function firstArray(result: unknown): Record<string, unknown>[] {
   return result[0] as Record<string, unknown>[];
 }
 
-export type WorkspacePurgeHold = "foreign_members" | "retention" | "transient";
+export type WorkspacePurgeHold = "foreign_members" | "retention" | "transient" | "workspace_marker_unverified";
 function checkedRows(result: unknown): Record<string, unknown>[] {
   if (!Array.isArray(result) || result.length !== 1 || !Array.isArray(result[0])
       || result[0].some((row: unknown) => !row || typeof row !== "object" || Array.isArray(row))) {
@@ -133,16 +135,49 @@ function checkedRows(result: unknown): Record<string, unknown>[] {
   return result[0] as Record<string, unknown>[];
 }
 
+const markerInventorySql="SELECT id, db_name, owner_subject, test_origin, test_expires_at FROM workspace WHERE owner_subject=$subject LIMIT 65;";
+async function markerInventory(db:Queryable,subject:string) {
+  const workspaces=checkedRows(await db.query(markerInventorySql,{subject}));
+  if(workspaces.length>64) throw new Error("purge_manifest_unavailable");
+  const owners=checkedRows(await db.query("SELECT id, origin FROM test_subject WHERE subject=$subject LIMIT 2;",{subject}));
+  return {workspaces,review:reviewWorkspaceMarkers(workspaces,owners)};
+}
+class WorkspaceMarkerReviewError extends Error {
+  readonly code="workspace_marker_unverified";
+  constructor(readonly count:number,readonly review:WorkspaceMarkerReview){super("workspace_marker_unverified");this.name="WorkspaceMarkerReviewError";}
+}
+/** Read-only hold summary for an already authorized test-subject/invitation result. */
+export async function readWorkspaceMarkerHold(db:Queryable,subject:string) {
+  const evidence=await markerInventory(db,subject);
+  if(!needsWorkspaceMarkerReview(evidence.review)) return null;
+  // A failed invitation can still have a transient reservation but no physical
+  // database; leave the existing no-database convergence/cancellation path alone.
+  for(const row of evidence.workspaces) {
+    if(typeof row.db_name!=="string"||!/^ws_[a-zA-Z0-9_]{1,120}$/u.test(row.db_name)) throw new Error("purge_manifest_unavailable");
+    const present=await db.query("RETURN (INFO FOR NS).databases[$database]!=NONE;",{database:row.db_name});
+    if(!Array.isArray(present)||present.length!==1||typeof present[0]!=="boolean") throw new Error("purge_preflight_unavailable");
+    if(present[0]) return {workspacesSkipped:evidence.workspaces.length,markerReview:evidence.review};
+  }
+  return null;
+}
+async function requireMarkerInventory(db:Queryable,subject:string) {
+  const evidence=await markerInventory(db,subject);
+  if(needsWorkspaceMarkerReview(evidence.review)) throw new WorkspaceMarkerReviewError(evidence.workspaces.length,evidence.review);
+  return evidence;
+}
 /** 只读预检；全批通过后才允许认领；实际拆除前再查。 */
-async function inspectWorkspacePurge(deps: TestSubjectReaperDeps, workspaceId: string, pendingKitOwner?: string):
+async function inspectWorkspacePurge(deps: TestSubjectReaperDeps, workspaceId: string):
 Promise<{ row?: ExpiredWorkspaceRow; hold?: WorkspacePurgeHold; members?:Record<string,unknown>[] }> {
   const wid = new StringRecordId(workspaceId);
   const found = checkedRows(await deps.systemDb.query(
-    `SELECT id, slug, db_name, owner_subject, test_origin, status, hosted_retention_hold FROM workspace WHERE id = $wid LIMIT 1;`,
+    `SELECT id, slug, db_name, owner_subject, test_origin, test_expires_at, status, hosted_retention_hold FROM workspace WHERE id = $wid LIMIT 1;`,
     { wid },
   ))[0];
   if (!found) return {};
   const row = found as unknown as ExpiredWorkspaceRow;
+  const testRows = checkedRows(await deps.systemDb.query(`SELECT subject, email, origin FROM test_subject;`));
+  if(needsWorkspaceMarkerReview(reviewWorkspaceMarkers([row],testRows.filter(r=>r.subject===row.owner_subject))))
+    return {row,hold:"workspace_marker_unverified"};
   if (row.status === "provisioning" || row.status === "provisioning_error") return { row, hold: "transient" };
   if (found.hosted_retention_hold === true || checkedRows(await deps.systemDb.query(
     `SELECT id FROM privacy_request WHERE exit_workspace = $wid LIMIT 1;`, { wid },
@@ -150,10 +185,8 @@ Promise<{ row?: ExpiredWorkspaceRow; hold?: WorkspacePurgeHold; members?:Record<
   const members = checkedRows(await deps.systemDb.query(
     `SELECT id, subject, email, idp_user_id, role FROM user_workspace_index WHERE workspace = $wid;`,{ wid },
   ));
-  const testRows = checkedRows(await deps.systemDb.query(`SELECT subject, email, origin FROM test_subject;`));
   const protectedEmails=normalizeProtectedEmails(deps.protectedEmails);
   const testSubjects=new Set(testRows.map(r=>String(r.subject)));
-  if (pendingKitOwner && row.owner_subject===pendingKitOwner) testSubjects.add(pendingKitOwner);
   const protectedSubjects=new Set(testRows.filter(r=>isProtectedFixtureEmail(r.email,protectedEmails)).map(r=>String(r.subject)));
   const testEmails=new Set(testRows.filter(r=>typeof r.origin==="string"&&r.origin.startsWith("test-kit:"))
     .map(r=>typeof r.email==="string"?r.email.toLowerCase():"").filter(Boolean));
@@ -201,16 +234,15 @@ export async function purgeTestWorkspace(deps: TestSubjectReaperDeps, workspaceI
     return "skipped";
   }
 
-  // 未标记的领养库（如开通后才自建的 workspace）补打测试标记，
-  // 让 050 迁移放宽的不可变控制面行可以随本次拆除一起 DELETE。
-  await deps.systemDb.query(
-    `UPDATE $wid SET
-      test_origin = IF test_origin = NONE THEN "test-teardown" ELSE test_origin END,
-      test_expires_at = IF test_expires_at = NONE THEN time::now() ELSE test_expires_at END;`,
-    { wid },
-  );
-
-  await teardownWorkspace(deps, wid, workspace.db_name, env.CONTENT_DATABASE, "verify-test-purge");
+  // Missing markers are never filled in by a cleanup. All held owner workspaces
+  // must still qualify before the archive and immediately before the physical drop.
+  await requireMarkerInventory(deps.systemDb,workspace.owner_subject);
+  await teardownWorkspace({...deps,dropDatabase:async name=>{
+    const current=await requireMarkerInventory(deps.systemDb,workspace.owner_subject);
+    if(name!==workspace.db_name||!current.workspaces.some(row=>String(row.id)===workspaceId&&row.db_name===name&&row.owner_subject===workspace.owner_subject))
+      throw new Error("purge_workspace_identity_changed");
+    await deps.dropDatabase(name);
+  }}, wid, workspace.db_name, env.CONTENT_DATABASE, "verify-test-purge");
 
   log("workspace.purged", {
     slug: workspace.slug,
@@ -233,6 +265,14 @@ export async function teardownWorkspace(
 ): Promise<void> {
   await retryAtomicConflict(() => deps.systemDb.query(`
     BEGIN TRANSACTION;
+    ${verification ? `LET $target=SELECT * FROM ONLY $wid WHERE db_name=$dbName;
+    IF $target=NONE { THROW 'purge_workspace_identity_changed'; };
+    LET $owners=(SELECT origin FROM test_subject WHERE subject=$target.owner_subject LIMIT 2);
+    IF array::len($owners)!=1 { THROW 'purge_workspace_marker_changed'; };
+    LET $origin=$owners[0].origin;
+    IF $origin=NONE OR string::trim($origin ?? '')='' OR
+      array::len((SELECT id FROM workspace WHERE owner_subject=$target.owner_subject AND (${workspaceMarkerUnverifiedSql}) LIMIT 1))>0
+      { THROW 'purge_workspace_marker_changed'; };` : ""}
     UPDATE $wid SET status = "archived" WHERE status != "archived" RETURN NONE;
     USE DB ${contentDatabase};
     LET $authorityId = type::record("content_entitlement_authority", [$dbName]);
@@ -270,9 +310,16 @@ async function removeArchivedWorkspace(
   if (verification === "verify-test-purge" || verification === "test-expiry") {
     await retryAtomicConflict(() => deps.systemDb.query(`
       BEGIN TRANSACTION;
-      LET $target = (SELECT VALUE id FROM ONLY $wid WHERE db_name = $dbName AND status = "archived"
+      LET $row = (SELECT * FROM ONLY $wid WHERE db_name = $dbName AND status = "archived"
         AND test_origin != NONE AND test_expires_at != NONE);
-      IF $target = NONE { THROW "purge_workspace_identity_changed"; };
+      IF $row = NONE { THROW "purge_workspace_identity_changed"; };
+      LET $owners=(SELECT origin FROM test_subject WHERE subject=$row.owner_subject LIMIT 2);
+      IF array::len($owners)!=1 { THROW 'purge_workspace_marker_changed'; };
+      LET $origin=$owners[0].origin;
+      IF $origin=NONE OR string::trim($origin ?? '')='' OR
+        array::len((SELECT id FROM workspace WHERE owner_subject=$row.owner_subject AND (${workspaceMarkerUnverifiedSql}) LIMIT 1))>0
+        { THROW 'purge_workspace_marker_changed'; };
+      LET $target=$row.id;
       LET $operations = (SELECT VALUE id FROM quota_materialization_operation WHERE workspace = $target);
       LET $notifications = (SELECT VALUE id FROM quota_notification_outbox WHERE workspace = $target);
       DELETE quota_materialization_attempt WHERE operation IN $operations;
@@ -398,6 +445,8 @@ type FailedInvitationEnrollment={key:string; actor:string; email:string; receipt
 type PurgeOptions = {skipIdpDisable?:boolean; preserveAudit?:{actor:string;domain:string}; failedInvite?:FailedInvitationEnrollment};
 export type TestSubjectPurgeResult = {
   workspacesPurged:number; workspacesSkipped:number; userRowsScrubbed:number;
+  markerReview?: WorkspaceMarkerReview;
+  physicalDropAttempts?: number;
   skipReason?: WorkspacePurgeHold | "billing_hold" | "subject_retention" | "legacy_claim_unverified" | "competing_claim" | "receipt_unverified";
 } & IdpDisableOutcome;
 const lease="time::now() + 180s";
@@ -420,13 +469,14 @@ function purgeManifest(value:unknown, limit=64):PurgeTarget[] {
 export async function purgeTestSubject(deps:TestSubjectReaperDeps, subject:string,
   options:PurgeOptions={}):Promise<TestSubjectPurgeResult> {
   const log=deps.log??defaultLog, db=deps.systemDb;
-  const skip=(reason:NonNullable<TestSubjectPurgeResult["skipReason"]>, workspaceCount=0):TestSubjectPurgeResult=>{
-    log("subject.purge_held",{reason,workspaceCount});
-    return {workspacesPurged:0,workspacesSkipped:workspaceCount,idpDisabled:false,idpDisableReason:"purge_incomplete",userRowsScrubbed:0,skipReason:reason};
+  const skip=(reason:NonNullable<TestSubjectPurgeResult["skipReason"]>, workspaceCount=0,markerReview?:WorkspaceMarkerReview,workspacesPurged=0,physicalDropAttempts=0):TestSubjectPurgeResult=>{
+    log("subject.purge_held",{reason,workspaceCount,...(markerReview??{}),...(markerReview?{physicalDropAttempts}:{})});
+    return {workspacesPurged,workspacesSkipped:workspaceCount,idpDisabled:false,idpDisableReason:"purge_incomplete",userRowsScrubbed:0,skipReason:reason,...(markerReview?{markerReview,physicalDropAttempts}:{})};
   };
-  const registered=checkedRows(await db.query(
-    `SELECT id, email, origin, expiry_claim, purge_in_progress, purge_manifest, purge_member_manifest FROM test_subject WHERE subject=$subject LIMIT 1;`,{subject},
-  ))[0];
+  const registeredRows=checkedRows(await db.query(
+    `SELECT id, email, origin, expiry_claim, purge_in_progress, purge_manifest, purge_member_manifest FROM test_subject WHERE subject=$subject LIMIT 2;`,{subject},
+  ));
+  const registered=registeredRows[0];
   const failed=options.failedInvite;
   if(!registered&&!failed) throw new Error("purge_subject_not_registered");
   const enrollment=registered?undefined:failed;
@@ -435,19 +485,26 @@ export async function purgeTestSubject(deps:TestSubjectReaperDeps, subject:strin
   if(!deps.allowProtectedPurge&&isProtectedFixtureEmail(own.email,normalizeProtectedEmails(deps.protectedEmails)))
     throw new ProtectedFixtureError();
   if(own.expiry_claim!=null) return skip("competing_claim");
+  const ownedRows=checkedRows(await db.query(markerInventorySql,{subject}));
+  const owned=purgeManifest(ownedRows.map(r=>({ref:String(r.id),database:r.db_name})));
+  const markerReview=reviewWorkspaceMarkers(ownedRows,registeredRows);
+  // A managed failed invite with physical workspaces cannot enroll its own owner to
+  // become eligible. The existing no-workspace cancellation path is left alone.
+  if(needsWorkspaceMarkerReview(markerReview)) return skip("workspace_marker_unverified",owned.length,markerReview);
   if(own.purge_in_progress===true&&(own.purge_manifest==null||own.purge_member_manifest==null)) return skip("legacy_claim_unverified");
-  const owned=purgeManifest(checkedRows(await db.query(
-    `SELECT id, db_name FROM workspace WHERE owner_subject=$subject LIMIT 65;`,{subject},
-  )).map(r=>({ref:String(r.id),database:r.db_name})));
   const held:WorkspacePurgeHold[]=[];
   const workspaceSnapshot:ExpiredWorkspaceRow[]=[];
   const indexSnapshot:Record<string,unknown>[]=[];
   for(const target of owned){
-    const {row,hold,members}=await inspectWorkspacePurge(deps,target.ref,enrollment?subject:undefined);
+    const {row,hold,members}=await inspectWorkspacePurge(deps,target.ref);
     if(!row||row.owner_subject!==subject||row.db_name!==target.database) throw new Error("purge_workspace_identity_changed");
     if(failed&&row.slug!==failed.workspaceSlug) return skip("receipt_unverified");
     if(hold) held.push(hold);
     else {workspaceSnapshot.push(row);indexSnapshot.push(...(members??[]));}
+  }
+  if(held.includes("workspace_marker_unverified")) {
+    const current=await markerInventory(db,subject);
+    return skip("workspace_marker_unverified",current.workspaces.length,current.review);
   }
   if(held.length) return skip(held[0]!,held.length);
   if(checkedRows(await db.query(`SELECT id FROM privacy_request WHERE exit_subject=$subject LIMIT 1;`,{subject})).length ||
@@ -549,12 +606,18 @@ export async function purgeTestSubject(deps:TestSubjectReaperDeps, subject:strin
       {preserveActor:options.preserveAudit.actor,domain:options.preserveAudit.domain}:{}),
   };
   // 同一事务比较原始范围和登记；保全审计也必须在全量预检通过后写。
-  await retryAtomicConflict(()=>db.query(`BEGIN;
+  try { await retryAtomicConflict(()=>db.query(`BEGIN;
     LET $owned=(SELECT VALUE id FROM workspace WHERE owner_subject=$subject LIMIT 65);
     IF array::len(array::difference($owned,$oldOwned))!=0 { THROW 'purge_workspace_set_changed'; };
-    LET $current=(SELECT id, slug, db_name, owner_subject, test_origin, status, hosted_retention_hold FROM workspace WHERE id IN $oldOwned);
+    LET $current=(SELECT id, slug, db_name, owner_subject, test_origin, test_expires_at, status, hosted_retention_hold FROM workspace WHERE id IN $oldOwned);
+    IF array::len($oldOwned)>0 {
+      IF array::len((SELECT id FROM test_subject WHERE id=$rid AND subject=$subject AND origin=$origin LIMIT 2))!=1 OR
+        $origin=NONE OR string::trim($origin ?? '')='' OR
+        array::len((SELECT id FROM workspace WHERE owner_subject=$subject AND (${workspaceMarkerUnverifiedSql}) LIMIT 1))>0
+        { THROW 'purge_workspace_marker_changed'; };
+    };
     LET $indexes=(SELECT id, subject, email, idp_user_id, role FROM user_workspace_index WHERE workspace IN $oldOwned);
-    IF array::len(array::difference($current,$workspaceSnapshot))!=0 OR array::len(array::difference($indexes,$indexSnapshot))!=0
+    IF array::len(array::difference($current,$workspaceSnapshot))!=0 OR array::len(array::difference($workspaceSnapshot,$current))!=0 OR array::len(array::difference($indexes,$indexSnapshot))!=0
       { THROW 'purge_preflight_changed'; };
     LET $currentMembers=(${memberSelect});
     LET $currentMemberWorkspaces=(SELECT id,db_name FROM workspace WHERE id IN $memberWids OR db_name IN $memberNames);
@@ -581,7 +644,11 @@ export async function purgeTestSubject(deps:TestSubjectReaperDeps, subject:strin
         AND (purge_attempt=NONE OR purge_attempt_until<=time::now()) RETURN id);
     IF array::len($got)!=1 { THROW 'purge_competing_claim'; };
     ${options.preserveAudit ? "INSERT IGNORE INTO test_subject_purge_audit { subject:$subject, actor_subject:$preserveActor, action:'idp_user_preserved', email_domain:$domain, idempotency_key:string::concat('purge-preserve-idp:', $subject) };" : ""}
-    COMMIT;`,params));
+    COMMIT;`,params)); } catch(error) {
+    const current=await markerInventory(db,subject).catch(()=>null);
+    if(current&&needsWorkspaceMarkerReview(current.review)) return skip("workspace_marker_unverified",current.workspaces.length,current.review);
+    throw error;
+  }
   let step:TestSubjectPurgeStep="workspace_purge";
   async function extend() {
     const result=checkedRows(await db.query(
@@ -589,19 +656,22 @@ export async function purgeTestSubject(deps:TestSubjectReaperDeps, subject:strin
         WHERE ${claimed} AND purge_attempt_until>time::now() RETURN id;`,{...params,step}));
     if(result.length!==1) throw new Error("purge_competing_claim");
   }
+  let workspacesPurged=0,physicalDropAttempts=0;
   try {
-    let workspacesPurged=0;
     for(const w of owned){
+      await requireMarkerInventory(db,subject);
       await extend();
       const outcome=await purgeTestWorkspace({...deps,dropDatabase:async name=>{
         await extend();
         const current=await inspectWorkspacePurge(deps,w.ref);
         if(name!==w.database || current.hold || current.row?.db_name!==name || current.row.owner_subject!==subject)
           throw new Error("purge_workspace_held_after_claim");
+        await requireMarkerInventory(db,subject);
+        physicalDropAttempts++;
         await deps.dropDatabase(name);
       }},w.ref,{database:w.database,owner:subject});
       if(outcome==="transient") throw new PurgeIncompleteTransientError(1);
-      if(outcome!=="purged") throw new Error("purge_workspace_held_after_claim");
+      if(outcome!=="purged") {await requireMarkerInventory(db,subject);throw new Error("purge_workspace_held_after_claim");}
       workspacesPurged++;
     }
     step="subject_purge";
@@ -686,6 +756,9 @@ export async function purgeTestSubject(deps:TestSubjectReaperDeps, subject:strin
     await db.query(`UPDATE $rid SET purge_step=$step,purge_error=$reason,purge_updated_at=time::now(),
       purge_attempt=NONE,purge_attempt_until=NONE WHERE ${claimed};`,
       {...params,step,reason:purgeFailureReason(error)}).catch(()=>{});
+    if(error instanceof WorkspaceMarkerReviewError) return skip("workspace_marker_unverified",error.count,error.review,workspacesPurged,physicalDropAttempts);
+    const current=await markerInventory(db,subject).catch(()=>null);
+    if(current&&needsWorkspaceMarkerReview(current.review)) return skip("workspace_marker_unverified",current.workspaces.length,current.review,workspacesPurged,physicalDropAttempts);
     throw error;
   }
 }
