@@ -1,0 +1,1427 @@
+{
+ "version": 1,
+ "optional": {
+  "维护围栏": "只在停机维护方案中使用，蓝绿切换不需要",
+  "主机配置备份与漂移检查": "安装状态待主机核对",
+  "每周试导入": "安装状态待主机核对",
+  "容量采样": "安装状态待主机核对",
+  "配额账本巡检": "安装状态待主机核对",
+  "身份库 D1 异地备份": "尚未配置凭据，暂不启用",
+  "切换后核对": "换版时按需安装的核对工具",
+  "数据库延迟探针": "停机升级时按需安装的测量工具"
+ },
+ "files": [
+  {
+   "path": "/usr/local/sbin/sck-ops-alert",
+   "mode": "0755",
+   "sha256": "348963c7bad1e38021c989de2186cb9ef24029ae4d513ef7db9fde2db18447f4",
+   "source": "scripts/deploy/ops-alert/sck-ops-alert.py",
+   "group": "运营告警",
+   "depends": [],
+   "previous": [
+    {
+     "sha256": "6798e73136e809b9a1fae04d4ca4165d0c9896d8ee46d31a50fef9e1a56758f1",
+     "commit": "79f127cbcd7d697830a68aacc7cf4c2c87291ec6",
+     "date": "2026-12-17"
+    },
+    {
+     "sha256": "03537ba7a805a0fcac3c15162093bccf28a205b78dc8b5381c9017603ddaebbb",
+     "commit": "b8fe50e2d7d957ee0d44d7bd3671fa4af8b5745c",
+     "date": "2026-12-17"
+    },
+    {
+     "sha256": "ead4abfdcf02dd4e8732e4ca5224ff1bc8d1049e53b00525a65b567fabd61e5e",
+     "commit": "474bf037a6da3062187b786c8eaa6519aa3c37d5",
+     "date": "2026-12-15"
+    },
+    {
+     "sha256": "59ce70d80c8e5c3d1a7ad790ee228296155c4b84b06a4f96feec0f6f5a0b212a",
+     "commit": "1d115db72119277689a36265438674dcd45d5a5d",
+     "date": "2026-12-09"
+    },
+    {
+     "sha256": "091073b980bc97e4180febaf455361a13507e4c2e269ce2f591035304ca89831",
+     "commit": "f7d5362a2546fe5c41a36982c21a42bf9b129941",
+     "date": "2026-12-09"
+    },
+    {
+     "sha256": "77b9c1047c4a048272f4672fa261d1ac90bc14e5ee6139774960bd23324be7f6",
+     "commit": "8a36cff729c08ce75e03dfcb7528cb56952f6d10",
+     "date": "2026-12-06"
+    },
+    {
+     "sha256": "50a01a211647fa7f2a4030dc2774c3b1da7d0299ce2e7ffa852042f8a3c3a6bc",
+     "commit": "e94c1f21071aa57484eb9c3dfa9ac60f53914640",
+     "date": "2026-12-05"
+    },
+    {
+     "sha256": "9836f5be770641462f09bd093aae4e27d880c4cade088c9fd2ff4d225a1713da",
+     "commit": "ca079cf4b99a902751d208eaabe557b215103d98",
+     "date": "2026-12-04"
+    }
+   ]
+  },
+  {
+   "path": "/etc/systemd/system/sck-ops-alert@.service",
+   "mode": "0644",
+   "sha256": "6ef084b8a9d14e849ae75f8184050ce9ea5aaf173b0cd133722829dc8e26fb0b",
+   "source": "scripts/deploy/ops-alert/sck-ops-alert@.service",
+   "group": "运营告警",
+   "depends": [
+    "/usr/local/sbin/sck-ops-alert"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/usr/local/sbin/sck-surrealdb-daily-backup",
+   "mode": "0755",
+   "sha256": "51f6f9018875b3551cef108a770cc23b08f0d37f0bce27ae4efa0254e516e080",
+   "source": "scripts/deploy/backup-window/sck-surrealdb-daily-backup",
+   "group": "数据库异地备份",
+   "depends": [
+    "/opt/surreal-ck-backup/surrealdb-offsite-backup.py"
+   ],
+   "previous": [
+    {
+     "sha256": "fec66116abff1b47533fb5a92eea7c156baf868d7f6bd997f705f186a3510243",
+     "commit": "53a6129ec878b0677cfe929e28e295d3dbef4928",
+     "date": "2026-12-16"
+    },
+    {
+     "sha256": "63029fa4778cf0f448d176def2be35a5ba4a9fe051bca5fdbcc9d974c8f0ebab",
+     "commit": "ede83f0ab9ee2a4585d46ecbfb4404c14e08fe70",
+     "date": "2026-12-16"
+    },
+    {
+     "sha256": "5c452cd890f6323a298681c8ab60fc829de39d7b1e9da4294c218e26f816490b",
+     "commit": "ea492020435a8e959df47ce6f07fc4e80a33d881",
+     "date": "2026-12-10"
+    },
+    {
+     "sha256": "582a64c744e1a5764cf084435f5a03aa9583de7a8d08a75501c475f73288f0aa",
+     "commit": "d97f31117d0099869dc3d327c2aa9e0f25e866ed",
+     "date": "2026-12-10"
+    },
+    {
+     "sha256": "0538b5470c0c367451c63df2e07b394fcc4684af3b9f91fd1c21e64e9dc5c82b",
+     "commit": "fe358176d3f89bc590cd6329d836d912f485fb3b",
+     "date": "2026-12-10"
+    },
+    {
+     "sha256": "3ae6136b612177d2d412943c0482ba5c1fc60a97c1b7c676d72cea3c4846194e",
+     "commit": "e1469ffeab2fca2c8a37cd2fe33752120523ce9a",
+     "date": "2026-12-09"
+    },
+    {
+     "sha256": "9610379239893bb3d134a92502c8edbc2effd7385335e3562d4d93ee36227fed",
+     "commit": "204a12ed40f5acd6768a7ce8008e1b733b8f9e70",
+     "date": "2026-12-09"
+    },
+    {
+     "sha256": "c677edc81c561c7e54538f299c796b1a924f66a27cd24b42debf87bc1f93ded3",
+     "commit": "d042ca44e1d1c8be3a4c76632eb5c51db194e0e0",
+     "date": "2026-12-09"
+    },
+    {
+     "sha256": "a91132e00f090ec2005ecac8fee123fd5b3fc108a45c91305f305983d7c9efd7",
+     "commit": "0f13997002987a6a4422fc4ce9b882cd6c0c3c7d",
+     "date": "2026-12-09"
+    },
+    {
+     "sha256": "e4bcf3d84b884ebb38941671b6431655946bd702624d6d6a437483f7325d5569",
+     "commit": "a4041866cbd35fe9b39deb1c24b788ab1174bd1a",
+     "date": "2026-12-09"
+    }
+   ]
+  },
+  {
+   "path": "/opt/surreal-ck-backup/surrealdb-offsite-backup.py",
+   "mode": "0755",
+   "sha256": "f423c18c88e021a0d1db2675347e2ca2aa41f118245849fc88f8ac7b734f4c51",
+   "source": "scripts/deploy/surrealdb-offsite-backup.py",
+   "group": "数据库异地备份",
+   "depends": [
+    "/opt/surreal-ck-backup/surrealdb-tikv-transfer.py"
+   ],
+   "previous": [
+    {
+     "sha256": "42c2975b1516c5aa713dc38963fc538f17d68d481fac99005eac4951a25bcabd",
+     "commit": "ede83f0ab9ee2a4585d46ecbfb4404c14e08fe70",
+     "date": "2026-12-16"
+    },
+    {
+     "sha256": "24a7d83d46076882c1f18ed32521fcdf399e7431d45596927b1070acab8d5569",
+     "commit": "5236d3da810589a03496ad3dfe7600d5d29d0c77",
+     "date": "2026-12-15"
+    },
+    {
+     "sha256": "1d4268123ece695f7193fedc6b5e4aab4eb5d40a77891024332fbe3ec0c25829",
+     "commit": "565a3a50888b88c658f8c20ec0da543163c0b1fc",
+     "date": "2026-12-11"
+    },
+    {
+     "sha256": "94eaa3b56cfee8e524fab8f4c44f1588d0ae0c866f24d1c3d79e880dd56ae625",
+     "commit": "ea492020435a8e959df47ce6f07fc4e80a33d881",
+     "date": "2026-12-10"
+    },
+    {
+     "sha256": "d16a1ce9d6311a1106b443f0dd14f0679c79f73216e62794ad3328711d912937",
+     "commit": "a4041866cbd35fe9b39deb1c24b788ab1174bd1a",
+     "date": "2026-12-09"
+    },
+    {
+     "sha256": "c8a7e575216d931613505fbbe0539cfb7131b6ae7a6c51f1ff89e4ceaeaec15c",
+     "commit": "1d115db72119277689a36265438674dcd45d5a5d",
+     "date": "2026-12-09"
+    },
+    {
+     "sha256": "dca02ec2e2cad55fddaecce713aa23b8c508ae41340366e9cf0f22327d2e5212",
+     "commit": "7acc633e09563e6ef6f91a4f46521b21f571b0d3",
+     "date": "2026-11-27"
+    },
+    {
+     "sha256": "53d8e8138104487fc821f57afe7b0b13936f8565391ac20017ceffca022f9fac",
+     "commit": "64719e039cbf64edb4598490240678c3f437c030",
+     "date": "2026-11-27"
+    },
+    {
+     "sha256": "4c5408f8e69007102d80499055dc9f28df1ae62d0d70691248337ffa36861498",
+     "commit": "a4094c804944c1d9c756f1aec033d03dd5af5d86",
+     "date": "2026-11-27"
+    }
+   ]
+  },
+  {
+   "path": "/opt/surreal-ck-backup/surrealdb-tikv-transfer.py",
+   "mode": "0755",
+   "sha256": "261b58be3018b1a33d8cb58b2b7ac4716e6ffad6f1a370c29842626f6a6fd60a",
+   "source": "scripts/deploy/surrealdb-tikv-transfer.py",
+   "group": "数据库异地备份",
+   "depends": [
+    "/opt/surreal-ck-backup/surrealdb-upgrade.py"
+   ],
+   "previous": [
+    {
+     "sha256": "29453eab4a86b24ea08b7c709b70bdd1a048a16c6b0fb9fb51253a682a3aa3e3",
+     "commit": "aca90bcef497107b6a3e4d72740d1329c209c27e",
+     "date": "2026-12-18"
+    },
+    {
+     "sha256": "7a6bd04849c051d3e20328a591a56723c716e9c265b7ef1fe77e70c66384ec47",
+     "commit": "7289566977a871f8d3230f42e6a5959ff97c61eb",
+     "date": "2026-12-18"
+    },
+    {
+     "sha256": "da6f08981f512a27f23174fbd22bc82cb090ae28455fc93b122d21a9338c8ae4",
+     "commit": "53a6129ec878b0677cfe929e28e295d3dbef4928",
+     "date": "2026-12-16"
+    },
+    {
+     "sha256": "e09ef628178b9d8f04aa91054e3a7b50fe64f14ef87a829285577c628376336a",
+     "commit": "ede83f0ab9ee2a4585d46ecbfb4404c14e08fe70",
+     "date": "2026-12-16"
+    },
+    {
+     "sha256": "f3032e04aa07c83a538d318f4e6d3466dbb51122f1d94c42a9e197fa5fe8346a",
+     "commit": "5236d3da810589a03496ad3dfe7600d5d29d0c77",
+     "date": "2026-12-15"
+    },
+    {
+     "sha256": "4c257cda2bcfebee9a3b7121efc637d25596ac46741b69886b87fdc14e5df906",
+     "commit": "565a3a50888b88c658f8c20ec0da543163c0b1fc",
+     "date": "2026-12-11"
+    },
+    {
+     "sha256": "cd91a74fb17a296ada361dd6bf4154216eb13897d4876fee341f4bcc175f08da",
+     "commit": "02619ee9f6e01b2eb99b6c24efb268d38fe14604",
+     "date": "2026-12-04"
+    },
+    {
+     "sha256": "dcbf56a3cd6a644765d821b24e210684b654c55973d45f467400006cc3b68a71",
+     "commit": "c92bea36d2d7c7c9682e2eedeef9aa65d2b11082",
+     "date": "2026-11-27"
+    },
+    {
+     "sha256": "c78306a32908fa9a35fcb9c9fe3c77716a1f0dc7a955dd4736acaabf6814394d",
+     "commit": "7acc633e09563e6ef6f91a4f46521b21f571b0d3",
+     "date": "2026-11-27"
+    },
+    {
+     "sha256": "fb8401fc34c71485c08618fc271dea6a5bbcc3dc8e8bb27f4f6f2c18badd6682",
+     "commit": "a4094c804944c1d9c756f1aec033d03dd5af5d86",
+     "date": "2026-11-27"
+    },
+    {
+     "sha256": "65dff54d082b7776805b9de92c71f4a0944755d870a4aac2633cd1863fb326dd",
+     "commit": "425dca65b5d5bd715eaf5dd54130d6ff49232296",
+     "date": "2026-11-22"
+    }
+   ]
+  },
+  {
+   "path": "/opt/surreal-ck-backup/surrealdb-upgrade.py",
+   "mode": "0755",
+   "sha256": "c932d8701adb1ed2a332a431a9f338ac1a27deadd7fea9f2c8a65eb9f2b13212",
+   "source": "scripts/deploy/surrealdb-upgrade.py",
+   "group": "数据库异地备份",
+   "depends": [],
+   "previous": [
+    {
+     "sha256": "da639defcd727e78cd250fdc6a609bc905a67e904ad9943d61bf75fbdedd9636",
+     "commit": "00f476b478d73d10e7ffd3996b4b8a324c50c906",
+     "date": "2026-12-18"
+    },
+    {
+     "sha256": "8cb9d5becf7024f19bf68bb27d71ce15406795a6fb3be779dfc39a8a08c7024c",
+     "commit": "aca90bcef497107b6a3e4d72740d1329c209c27e",
+     "date": "2026-12-18"
+    },
+    {
+     "sha256": "2894793f5fa7cb0b22844d9654780cb45f8091ed203e269f184d484184b84622",
+     "commit": "7289566977a871f8d3230f42e6a5959ff97c61eb",
+     "date": "2026-12-18"
+    },
+    {
+     "sha256": "3ce7fb9aa11e78577d18a13f50c12dc4e21ce24d049b37aac47ae72d0788fb68",
+     "commit": "5236d3da810589a03496ad3dfe7600d5d29d0c77",
+     "date": "2026-12-15"
+    },
+    {
+     "sha256": "7a40dffb39dab131f13ba6b4bbda611eccdf2205477c94824d9ebb18e6c46308",
+     "commit": "1f991983caa01cc9cf98b72af6cd636635d2d78d",
+     "date": "2026-12-11"
+    },
+    {
+     "sha256": "3f5d9a0c19c10f31dc13d5f83160980c6c1a4a170483a8ae91c285271ac5ee16",
+     "commit": "53eeb2f47cf057b0ec632d3fc8d666c229a68721",
+     "date": "2026-12-10"
+    },
+    {
+     "sha256": "123bf68201df4259eadc5c2188dd509dce29c2c143d5d30511683db74289804c",
+     "commit": "f7d5362a2546fe5c41a36982c21a42bf9b129941",
+     "date": "2026-12-09"
+    },
+    {
+     "sha256": "a23353642b78e900c8349f9ae8f9653eff98a350fb2b88a1cfc16a9828a55aec",
+     "commit": "d880aa6931f2f90e1010d257a4be368d8ddec3e4",
+     "date": "2026-12-05"
+    },
+    {
+     "sha256": "4148ad99281c46f92ecd137e5989404085d73bb40d9bcd0a21f6a46e229abf79",
+     "commit": "45d527ba25dd7d471f370b728b77b20b8e3ccf00",
+     "date": "2026-12-05"
+    },
+    {
+     "sha256": "91bf57eea46dc6e8f7efdf0d308b7778fe3a0c3a8128f72db744a5cb99d6e73b",
+     "commit": "02619ee9f6e01b2eb99b6c24efb268d38fe14604",
+     "date": "2026-12-04"
+    },
+    {
+     "sha256": "8de1c38709bb656cb4e93cd26d9034ae54739f383ee2bc5657d42638314c0be2",
+     "commit": "7acc633e09563e6ef6f91a4f46521b21f571b0d3",
+     "date": "2026-11-27"
+    },
+    {
+     "sha256": "ba8e083a48a108466211933792d276c26c527d9967315b02f0a766bebb487ff6",
+     "commit": "a4094c804944c1d9c756f1aec033d03dd5af5d86",
+     "date": "2026-11-27"
+    },
+    {
+     "sha256": "bdd7430e62f2c6c95768f1ec8815d60da4e26820340bec52794d6be910453a84",
+     "commit": "425dca65b5d5bd715eaf5dd54130d6ff49232296",
+     "date": "2026-11-22"
+    },
+    {
+     "sha256": "ddc0bf35532e22bf7457dc52a648882b0fe5bc08082cc2cd86b0d6e14cd23c77",
+     "commit": "067a22d5848ad0437f08d80094333622909e2ff1",
+     "date": "2026-11-21"
+    },
+    {
+     "sha256": "432abfa0c7c992892da06d2bafd47309d575b17bfc5b477c4805d496c9d2c5b6",
+     "commit": "da7cd6d67476f0a2feb3e11aa7d48b80421f0c7d",
+     "date": "2026-11-21"
+    },
+    {
+     "sha256": "061ce63e7cc8711875d0f3a7d9834da3066491640d947327e3c7323b81035c93",
+     "commit": "a2125c75aad8982b85f3b3484c758ecfa89a86bb",
+     "date": "2026-11-20"
+    },
+    {
+     "sha256": "9ebb32a742fad77f1a06b39622055b488e9c6c60cab01be07aa4c58b82710798",
+     "commit": "6fbdc258a1d8f93e60e6c3e10bb9b34b521489c4",
+     "date": "2026-11-20"
+    },
+    {
+     "sha256": "214e23531dff0b18741e7a888b7460ecbf6a9d784285d2a50fae7d1dff95ffd4",
+     "commit": "cf0846cea4b10d153a712bee13415e6683c6e63e",
+     "date": "2026-11-20"
+    },
+    {
+     "sha256": "f745dc8afd802219863e3edf7580fe52faac8cdeb39fd090bdc8077d5dd078ab",
+     "commit": "fa1d0ea06fd537cf1a65174ba87c57fc9406ab1d",
+     "date": "2026-11-20"
+    }
+   ]
+  },
+  {
+   "path": "/etc/systemd/system/surrealdb-offsite-backup.service",
+   "mode": "0644",
+   "sha256": "8f4a8560e1fcb6a7a222dabf5223a45d755fd5617a7338417f958c396488648b",
+   "source": "scripts/deploy/backup-window/surrealdb-offsite-backup.service",
+   "group": "数据库异地备份",
+   "depends": [
+    "/usr/local/sbin/sck-surrealdb-daily-backup"
+   ],
+   "previous": [
+    {
+     "sha256": "267aa8dbc8d6404a895ffd8b1da410bccd92f080fd559a55ed37f2438a178491",
+     "commit": "53a6129ec878b0677cfe929e28e295d3dbef4928",
+     "date": "2026-12-16"
+    }
+   ]
+  },
+  {
+   "path": "/etc/systemd/system/surrealdb-offsite-backup.service.d/10-ops-alert.conf",
+   "mode": "0644",
+   "sha256": "e8b2e52b60d26e2b990bdd946385db073e5437d4754463a814b11ca7e9835423",
+   "source": "scripts/deploy/ops-alert/surrealdb-offsite-backup.service.d/10-ops-alert.conf",
+   "group": "数据库异地备份",
+   "depends": [
+    "/etc/systemd/system/sck-ops-alert@.service"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/usr/local/sbin/sck-backup-monitor",
+   "mode": "0755",
+   "sha256": "4615a4950f3354914cfeb61e58641dccd904fb52da8b85bd3bcaafa3e9fe5ab3",
+   "source": "scripts/deploy/backup-monitor.py",
+   "group": "备份巡检",
+   "depends": [
+    "/usr/local/sbin/sck-ops-alert"
+   ],
+   "previous": [
+    {
+     "sha256": "1e262acbf996337e507cf7e15e75a0709feaf9597f612f4586b5fa3b3688089c",
+     "commit": "4581d399bcaa7dca99500f73a206e5b683b4c5a3",
+     "date": "2026-12-19"
+    },
+    {
+     "sha256": "161b1e2f9d0a030678b35a55b9bc1b5fe63b82c13d8038600f1db3ab8369e1df",
+     "commit": "1d115db72119277689a36265438674dcd45d5a5d",
+     "date": "2026-12-09"
+    }
+   ]
+  },
+  {
+   "path": "/etc/systemd/system/sck-backup-monitor@.service",
+   "mode": "0644",
+   "sha256": "c510cb32ed57d8a8f97ad168966b45382ddbf8debc4a1ce0078f426dfd22ff01",
+   "source": "scripts/deploy/backup-monitor/sck-backup-monitor@.service",
+   "group": "备份巡检",
+   "depends": [
+    "/usr/local/sbin/sck-backup-monitor",
+    "/etc/systemd/system/sck-backup-monitor-alert.service"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/etc/systemd/system/sck-backup-monitor-alert.service",
+   "mode": "0644",
+   "sha256": "765a5fcdf1f79389b0daf0838a53f3198d4c3194a3831ae92bf81a2f72e8e5ee",
+   "source": "scripts/deploy/backup-monitor/sck-backup-monitor-alert.service",
+   "group": "备份巡检",
+   "depends": [
+    "/usr/local/sbin/sck-ops-alert"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/etc/systemd/system/sck-backup-monitor-freshness.timer",
+   "mode": "0644",
+   "sha256": "03ac63e8a5649c6dbdd97e7be704597fd7d2586e2b646674e97488ed2bc5a553",
+   "source": "scripts/deploy/backup-monitor/sck-backup-monitor-freshness.timer",
+   "group": "备份巡检",
+   "depends": [],
+   "previous": []
+  },
+  {
+   "path": "/etc/systemd/system/sck-backup-monitor-integrity.timer",
+   "mode": "0644",
+   "sha256": "1c456a4c9c9b3eac9f72d469091d8edad70d500b79a9e5b23c4b267cf4e2748e",
+   "source": "scripts/deploy/backup-monitor/sck-backup-monitor-integrity.timer",
+   "group": "备份巡检",
+   "depends": [],
+   "previous": []
+  },
+  {
+   "path": "/usr/local/sbin/sck-meeting-evidence-backup",
+   "mode": "0755",
+   "sha256": "03b0827ede47ff9009d97cfbff48c48f594838cb959c3fd4ee7d4be21db667b3",
+   "source": "scripts/deploy/meeting-evidence-backup.py",
+   "group": "会议存证备份",
+   "depends": [],
+   "previous": [
+    {
+     "sha256": "9a68fbb9f78401d95596d6deae28cea0f0f201284f7b9093b6d3d8d9bb9ce304",
+     "commit": "b33886393b7c0082ba9a0e411551820bb6d1292c",
+     "date": "2026-12-08"
+    },
+    {
+     "sha256": "d378c5c61597368f44bf499741dd84dc7d3362cdb7159f7dda98401fa29aa211",
+     "commit": "6845a0c6ed8864e4ac3029da20941602db860496",
+     "date": "2026-12-08"
+    }
+   ]
+  },
+  {
+   "path": "/etc/systemd/system/surreal-ck-meeting-evidence-backup.service",
+   "mode": "0644",
+   "sha256": "e98c4ec26eb8a2bb2135c734b7dbcd294ff13810e8d1236d963b75a3b74c54cf",
+   "source": "scripts/deploy/meeting-evidence/surreal-ck-meeting-evidence-backup.service",
+   "group": "会议存证备份",
+   "depends": [
+    "/usr/local/sbin/sck-meeting-evidence-backup",
+    "/etc/systemd/system/surreal-ck-meeting-evidence-backup-alert.service"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/etc/systemd/system/surreal-ck-meeting-evidence-backup-alert.service",
+   "mode": "0644",
+   "sha256": "ca736fd57bd06115c0a704f2f6917370f5050d3dc8c91efaa61165e0cd5bc14b",
+   "source": "scripts/deploy/meeting-evidence/surreal-ck-meeting-evidence-backup-alert.service",
+   "group": "会议存证备份",
+   "depends": [
+    "/usr/local/sbin/sck-ops-alert",
+    "/etc/systemd/system/surreal-ck-meeting-evidence-backup.service"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/etc/systemd/system/surreal-ck-meeting-evidence-backup.timer",
+   "mode": "0644",
+   "sha256": "39c56cb4fd6beccb006c993bb92d9c4b063cedc1b568af25c636ebf466247013",
+   "source": "scripts/deploy/meeting-evidence/surreal-ck-meeting-evidence-backup.timer",
+   "group": "会议存证备份",
+   "depends": [
+    "/etc/systemd/system/surreal-ck-meeting-evidence-backup.service"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/etc/systemd/system/surreal-ck-meeting-evidence-backup.service.d/10-d51-no-custody-mount.conf",
+   "mode": "0644",
+   "sha256": "f5d2b013b828b8f6df0d5745816bb148b5a82a9d6d19f8cf8a428e4ff3cd3aa9",
+   "source": "scripts/deploy/meeting-evidence/surreal-ck-meeting-evidence-backup.service.d/10-d51-no-custody-mount.conf",
+   "group": "会议存证备份",
+   "depends": [],
+   "previous": []
+  },
+  {
+   "path": "/usr/local/sbin/sck-delivery-update",
+   "mode": "0755",
+   "sha256": "790f08edc2ffedfa0745943977bd71ed9056b7b65f0337a56f825142776e2016",
+   "source": "scripts/deploy/delivery/sck-delivery-update",
+   "group": "交付服务",
+   "depends": [
+    "/etc/systemd/system/surreal-ck-delivery.service"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/etc/sudoers.d/sck-delivery-update",
+   "mode": "0440",
+   "sha256": "f435591c0249988ec4868ee8f0b5de1d1e08704db9fc1bce09bb20ca495ac9ca",
+   "source": "scripts/deploy/delivery/sck-delivery-update.sudoers",
+   "group": "交付服务",
+   "depends": [
+    "/usr/local/sbin/sck-delivery-update"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/etc/systemd/system/surreal-ck-delivery.service",
+   "mode": "0644",
+   "sha256": "f9578aa3d196c9afd9b9730981e6a129689b15238eafc482e336a6019698dfd2",
+   "source": "scripts/deploy/delivery/surreal-ck-delivery.service",
+   "group": "交付服务",
+   "depends": [],
+   "previous": []
+  },
+  {
+   "path": "/usr/local/sbin/sck-delivery-state-backup",
+   "mode": "0755",
+   "sha256": "5f581336f229ba0086c194b736fcccdb67b1587258170444577fbfcb00f446d2",
+   "source": "scripts/deploy/delivery-state-backup.py",
+   "group": "交付状态备份",
+   "depends": [],
+   "previous": []
+  },
+  {
+   "path": "/etc/systemd/system/surreal-ck-delivery-backup.service",
+   "mode": "0644",
+   "sha256": "25e7b39ba935d7318ae38f5f9fa61f3f675b8182bb434f65662f496f02c23f25",
+   "source": "scripts/deploy/delivery/surreal-ck-delivery-backup.service",
+   "group": "交付状态备份",
+   "depends": [
+    "/usr/local/sbin/sck-delivery-state-backup",
+    "/etc/systemd/system/surreal-ck-delivery-backup-alert.service"
+   ],
+   "previous": [
+    {
+     "sha256": "c1387eb68e601ad1a42e1c7b0c0e7031bc810613e85a2376c356b056495b2f14",
+     "commit": "e94c1f21071aa57484eb9c3dfa9ac60f53914640",
+     "date": "2026-12-05"
+    }
+   ]
+  },
+  {
+   "path": "/etc/systemd/system/surreal-ck-delivery-backup-alert.service",
+   "mode": "0644",
+   "sha256": "f533ce7257251fe5fb6b40dd4d3924c50f389a9ec50da7cb4f676ead96564428",
+   "source": "scripts/deploy/delivery/surreal-ck-delivery-backup-alert.service",
+   "group": "交付状态备份",
+   "depends": [
+    "/usr/local/sbin/sck-ops-alert",
+    "/etc/systemd/system/surreal-ck-delivery-backup.service"
+   ],
+   "previous": [
+    {
+     "sha256": "37b5a7af14e79e7573065cddbc249443823d0f04d677ada609f70d954bcdd661",
+     "commit": "e94c1f21071aa57484eb9c3dfa9ac60f53914640",
+     "date": "2026-12-05"
+    }
+   ]
+  },
+  {
+   "path": "/etc/systemd/system/surreal-ck-delivery-backup.timer",
+   "mode": "0644",
+   "sha256": "fdc74d85d7b9361c1b603c8028610cbe18b03e44d49526309cfbb697f80c7046",
+   "source": "scripts/deploy/delivery/surreal-ck-delivery-backup.timer",
+   "group": "交付状态备份",
+   "depends": [
+    "/etc/systemd/system/surreal-ck-delivery-backup.service"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/usr/local/sbin/sck-host-health",
+   "mode": "0755",
+   "sha256": "6a252fc89ad883d4708e4d325db875151318715f3b94164ab2f6dc7c5745dc1a",
+   "source": "scripts/deploy/host-health/sck-host-health.py",
+   "group": "主机健康巡检",
+   "depends": [
+    "/usr/local/sbin/sck-ops-alert"
+   ],
+   "previous": [
+    {
+     "sha256": "544bb035847b0e5d38cbf7ac42533cd4c41e2639868e9581b4c3cf53797e575a",
+     "commit": "bee6eeccff76b1c52f7b7a4990f8b5c8918b5b6f",
+     "date": "2026-12-21"
+    },
+    {
+     "sha256": "852fa37d763eb30f8553c4e128e9e612bb55a13b64ca1f4232ec79b6dce81904",
+     "commit": "d39fbfc6a5322eb8159275f4aaa0375842122efa",
+     "date": "2026-12-17"
+    },
+    {
+     "sha256": "9ea6e092dd77cf6154b0c1d118d5b838a97fc74ff8c35c54271c18dea14111e9",
+     "commit": "579c6e6ec45dba92cd89e0d19e648283ae01ae3b",
+     "date": "2026-12-16"
+    },
+    {
+     "sha256": "541935c8608d67ede5a51607ba752a31c39bd3007ff1a2ac64f75fd976228fa0",
+     "commit": "d3e8cd3189bf59cfce623854538a7520bda84e02",
+     "date": "2026-12-15"
+    },
+    {
+     "sha256": "54431c6f61d167f1e3f6e2f43444b8f3ec7761158acf887904b321fb77f4806d",
+     "commit": "bba7bbfcadd3c7fb44249ec329fd1b2fa24c4a32",
+     "date": "2026-12-15"
+    }
+   ]
+  },
+  {
+   "path": "/etc/systemd/system/sck-host-health.service",
+   "mode": "0644",
+   "sha256": "725e73255f13a06cca118d3ea54f40823a29254ec079fd6015dbc3e42fe1d787",
+   "source": "scripts/deploy/host-health/sck-host-health.service",
+   "group": "主机健康巡检",
+   "depends": [
+    "/usr/local/sbin/sck-host-health"
+   ],
+   "previous": [
+    {
+     "sha256": "93a1e2258660432ae2a72c32f1c78720445b0f417e716a0388038cf96a38fc1c",
+     "commit": "bba7bbfcadd3c7fb44249ec329fd1b2fa24c4a32",
+     "date": "2026-12-15"
+    }
+   ]
+  },
+  {
+   "path": "/etc/systemd/system/sck-host-health.timer",
+   "mode": "0644",
+   "sha256": "e83092d18904d560d111903a39e9d1ea8b436b49d521d9db238c3d92fe11e399",
+   "source": "scripts/deploy/host-health/sck-host-health.timer",
+   "group": "主机健康巡检",
+   "depends": [
+    "/etc/systemd/system/sck-host-health.service"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/usr/local/sbin/sck-production-probe",
+   "mode": "0755",
+   "sha256": "1ee6aad2fb1ef8ca55484e41839bbe40f3d6c5a2235e72af58a0d0999e084051",
+   "source": "scripts/deploy/production-probe/sck-production-probe",
+   "group": "公开入口探测",
+   "depends": [],
+   "previous": []
+  },
+  {
+   "path": "/etc/systemd/system/sck-production-probe.service",
+   "mode": "0644",
+   "sha256": "1ff6aa96517449169dbad3ea2c7052f8b10d34b8eeea1776ebf16b0f07c11d06",
+   "source": "scripts/deploy/production-probe/sck-production-probe.service",
+   "group": "公开入口探测",
+   "depends": [
+    "/usr/local/sbin/sck-production-probe"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/etc/systemd/system/sck-production-probe.timer",
+   "mode": "0644",
+   "sha256": "2d062b2ba212d7b2da14fa00138f7b5c7872645b0612dff94cae47c4527538d6",
+   "source": "scripts/deploy/production-probe/sck-production-probe.timer",
+   "group": "公开入口探测",
+   "depends": [
+    "/etc/systemd/system/sck-production-probe.service"
+   ],
+   "previous": [
+    {
+     "sha256": "85a2ff4977756c4604ed5bb25bae577f1430c9c1273c9a41b1dda75d0aab4c64",
+     "commit": "890ffb6edca2aaa00de0959a1f89e42ec772045a",
+     "date": "2026-12-07"
+    }
+   ]
+  },
+  {
+   "path": "/usr/local/sbin/sck-entitlement-patrol",
+   "mode": "0755",
+   "sha256": "e2a4d7a9d1a2f5c1167865ae10145ebe546fb125171798fc1e5bf61b7511d2fe",
+   "source": "scripts/deploy/entitlement-patrol/sck-entitlement-patrol.py",
+   "group": "权益巡检",
+   "depends": [
+    "/usr/local/sbin/sck-ops-alert"
+   ],
+   "previous": [
+    {
+     "sha256": "c0d635546bb3cd2de06cce62ee3127e8633d59ce5b10e3960bcd93b1926513cb",
+     "commit": "b13180cce9994c5964c187a5ac71f15db650d944",
+     "date": "2026-12-14"
+    }
+   ]
+  },
+  {
+   "path": "/etc/systemd/system/sck-entitlement-patrol.service",
+   "mode": "0644",
+   "sha256": "05a8023a27baec501d4eba479bcdcb22d629a4ad2fe9c03c0638007aeb63be33",
+   "source": "scripts/deploy/entitlement-patrol/sck-entitlement-patrol.service",
+   "group": "权益巡检",
+   "depends": [
+    "/usr/local/sbin/sck-entitlement-patrol"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/etc/systemd/system/sck-entitlement-patrol.timer",
+   "mode": "0644",
+   "sha256": "c8e40577fb19a487bf0a2f4f8f05b3c08a3a723b9f0c51a7d79bac09764be7e7",
+   "source": "scripts/deploy/entitlement-patrol/sck-entitlement-patrol.timer",
+   "group": "权益巡检",
+   "depends": [
+    "/etc/systemd/system/sck-entitlement-patrol.service"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/usr/local/sbin/sck-cf-usage-alert",
+   "mode": "0755",
+   "sha256": "7ff51a7b69bfcadaccb35ff687c87cc16486d7d4c953d18fda381a603e63a78a",
+   "source": "scripts/deploy/cf-usage-alert/sck-cf-usage-alert.py",
+   "group": "边缘用量告警",
+   "depends": [
+    "/usr/local/sbin/sck-ops-alert"
+   ],
+   "previous": [
+    {
+     "sha256": "4c23384b3a58f02db45c363c51c097af1b9aa4c9c22733362c0b2e5694e3390a",
+     "commit": "c13e9efff9d4aec354e7c2a2f53d8ffce2b8a4bc",
+     "date": "2026-12-13"
+    },
+    {
+     "sha256": "4255dd4180c8ee740945bb79291f31fd8cf72e20eb362eb733ab4863224ac84b",
+     "commit": "903ce5e5b167bd97e961e4b0d35b2fbad292b073",
+     "date": "2026-12-13"
+    }
+   ]
+  },
+  {
+   "path": "/etc/systemd/system/sck-cf-usage-alert.service",
+   "mode": "0644",
+   "sha256": "06f497e55f6c2aabbd0680a8b9c51140366ed7c57a433e80a837252d39898f9e",
+   "source": "scripts/deploy/cf-usage-alert/sck-cf-usage-alert.service",
+   "group": "边缘用量告警",
+   "depends": [
+    "/usr/local/sbin/sck-cf-usage-alert"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/etc/systemd/system/sck-cf-usage-alert.timer",
+   "mode": "0644",
+   "sha256": "3b89432f1723b67756ac7eb5c9b966d3f2451c16093e7c28e7164af56ac4046a",
+   "source": "scripts/deploy/cf-usage-alert/sck-cf-usage-alert.timer",
+   "group": "边缘用量告警",
+   "depends": [
+    "/etc/systemd/system/sck-cf-usage-alert.service"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/usr/local/sbin/surrealdb-bg-update.sh",
+   "mode": "0755",
+   "sha256": "8584617bb6ab5d4d43c04b3db26b34e0d57f1fed21a777f96d13af46a6486f7c",
+   "source": "scripts/deploy/surrealdb-bg-update.sh",
+   "group": "数据库蓝绿切换",
+   "depends": [
+    "/usr/local/sbin/surrealdb-bg-configure.py"
+   ],
+   "previous": [
+    {
+     "sha256": "7a14680cdb85b450377a6fe60b10185b5a2f45e44ebf7db73b18b1b335f36676",
+     "commit": "bee6eeccff76b1c52f7b7a4990f8b5c8918b5b6f",
+     "date": "2026-12-21"
+    },
+    {
+     "sha256": "910b29fc703d32b2fef62ec2501b4adb30a61c44e7abb5d83744b4a5e1c4b2f7",
+     "commit": "dba0b98377a6070e8e2f8ead57dde408dc420f01",
+     "date": "2026-12-19"
+    },
+    {
+     "sha256": "5d57a0e36c4f6b3073c3cd89cc2f30100236011e431401d44d74a6a0a952d8c2",
+     "commit": "2bd11aa04677d490fc8401589a9d4e5568dd4c72",
+     "date": "2026-12-18"
+    },
+    {
+     "sha256": "849017ca37b793cd4d917f3216f8b366a6ab14a5154b2c96786f17f8663f60da",
+     "commit": "b4eb3e046956e501a218247dffc74b8b51407fb5",
+     "date": "2026-12-17"
+    },
+    {
+     "sha256": "c32df18070b96553e6bbf1239e53430b1b4809020a30e5792b0d7c9e40b9ac85",
+     "commit": "6ceb94754bde742a5c1f81866a5094583b7b36ca",
+     "date": "2026-12-17"
+    },
+    {
+     "sha256": "fd2ab0c8307705a58722cb73dafb47441e357faceb193ec2d665f6e74ef6d9e5",
+     "commit": "d39fbfc6a5322eb8159275f4aaa0375842122efa",
+     "date": "2026-12-17"
+    },
+    {
+     "sha256": "01867408652ae3173f580bd2fef600eaa54d42816f978c35b268555818978416",
+     "commit": "3f33ef9ddd2d1044bdd04dbe55fc3491c4f8e256",
+     "date": "2026-12-16"
+    },
+    {
+     "sha256": "f1db51c296551c1521ba7e5c659d2028a18158f7304e3d29e0feb5b75ca215f8",
+     "commit": "a9e8441cd95acee61fd075803754e73660c84ce3",
+     "date": "2026-12-16"
+    },
+    {
+     "sha256": "9347336f8001162f4ab70eacbba41b3b771c9cc236944ba65aecea6a5779e2b5",
+     "commit": "0b813ffbd61ea7368711dca1f697540928238fa0",
+     "date": "2026-12-16"
+    }
+   ]
+  },
+  {
+   "path": "/usr/local/sbin/surrealdb-bg-configure.py",
+   "mode": "0755",
+   "sha256": "492b3813da999cfe617d8bfd712f4551d1f76caed23937f98f28d90645d9d426",
+   "source": "scripts/deploy/surrealdb-bg-configure.py",
+   "group": "数据库蓝绿切换",
+   "depends": [],
+   "previous": [
+    {
+     "sha256": "02a0279252e9b232bd286af4c19d843bca82c55a206f5dada7fb7ac5947be387",
+     "commit": "9e62dc8d2ec0802ef23c633ed1664955ea458be8",
+     "date": "2026-12-19"
+    },
+    {
+     "sha256": "a5068d8de7460558bf8c9b6911c258080a51227ba9a3dbca5b3ee7276a0c60f9",
+     "commit": "122f3dde777f29c8693fc272ed38ff48651e7620",
+     "date": "2026-12-18"
+    },
+    {
+     "sha256": "2cdc444f7214dea613503eb938e6c6858f4992842ca2fbf155002e075eceadbe",
+     "commit": "b4eb3e046956e501a218247dffc74b8b51407fb5",
+     "date": "2026-12-17"
+    },
+    {
+     "sha256": "55f78d205cd06252da29910bd34036c8566673549fa9ee958a32b28e1874f7e7",
+     "commit": "0b813ffbd61ea7368711dca1f697540928238fa0",
+     "date": "2026-12-16"
+    },
+    {
+     "sha256": "130f44d557dd0e9c28f9dd8d84a96de4802ed784ba0e78ba614660287c0c2e93",
+     "commit": "53a6129ec878b0677cfe929e28e295d3dbef4928",
+     "date": "2026-12-16"
+    },
+    {
+     "sha256": "fe40af331a6de7f2c885b05cc8bd5beeb3402514efb6a534b863c3e0e4a809d8",
+     "commit": "5a789d2ca9d330151af7783763de11723dd0f819",
+     "date": "2026-12-15"
+    }
+   ]
+  },
+  {
+   "path": "/usr/local/sbin/sck-pre-adopt-verify.sh",
+   "mode": "0755",
+   "sha256": "a5491d4d31d78c4cf30973991c3b7f04460f0ccc48e1aa437fe733541d4d561e",
+   "source": "scripts/deploy/sck-pre-adopt-verify.sh",
+   "group": "数据库蓝绿切换",
+   "depends": [
+    "/usr/local/sbin/sck-ops-alert",
+    "/etc/systemd/system/sck-host-health.timer",
+    "/usr/local/sbin/surrealdb-bg-update.sh",
+    "/usr/local/sbin/surrealdb-bg-configure.py",
+    "/usr/local/sbin/meeting-deploy-gate.sh",
+    "/etc/systemd/system/surrealdb-bg@.service"
+   ],
+   "previous": [
+    {
+     "sha256": "84d0abe2f5b35aab575a8ab2e5d2921295ea355ba97c553fbd3455064f67283e",
+     "commit": "b4eb3e046956e501a218247dffc74b8b51407fb5",
+     "date": "2026-12-17"
+    },
+    {
+     "sha256": "36974d92e8d870f2bca387ca5e1a8d9341b0df5d4ce264388ad244d5acf707eb",
+     "commit": "6ceb94754bde742a5c1f81866a5094583b7b36ca",
+     "date": "2026-12-17"
+    },
+    {
+     "sha256": "24647bd354fd4bb97f27a552f9d8261d6fa9d8d0510c4fa337beac5a81c7228d",
+     "commit": "a458e50ab4fdfed2024bbb05646ed05d423e5c48",
+     "date": "2026-12-17"
+    },
+    {
+     "sha256": "a83827c373e19bf7eb78b254292c79bff6f35d849170c304b6116a2f2652a693",
+     "commit": "d39fbfc6a5322eb8159275f4aaa0375842122efa",
+     "date": "2026-12-17"
+    }
+   ]
+  },
+  {
+   "path": "/usr/local/sbin/sck-rowcount-snapshot.py",
+   "mode": "0755",
+   "sha256": "3528aa0a2bd43b4d24db865deb7a3876c767c23df83540285f4a1338e67e3b48",
+   "source": "scripts/deploy/sck-rowcount-snapshot.py",
+   "group": "数据库蓝绿切换",
+   "depends": [],
+   "previous": [
+    {
+     "sha256": "447be7691f792c97705f10a8258aacc4aab05d7b89386ddea3201f732c3e4e5c",
+     "commit": "6ceb94754bde742a5c1f81866a5094583b7b36ca",
+     "date": "2026-12-17"
+    }
+   ]
+  },
+  {
+   "path": "/usr/local/sbin/meeting-deploy-gate.sh",
+   "mode": "0755",
+   "sha256": "9f9406e8b0ce603c824f250d34269f8d48076fd346c089facdb44f232f035f6f",
+   "source": "scripts/deploy/meeting-deploy-gate.sh",
+   "group": "数据库蓝绿切换",
+   "depends": [],
+   "previous": [
+    {
+     "sha256": "054a780f4d2afdaa054bb11cc4b84cb122f8d551a830a6b737e9e44b627dce30",
+     "commit": "7bac6390278c3094c05e0fd9fa7347883192f343",
+     "date": "2026-12-11"
+    }
+   ]
+  },
+  {
+   "path": "/etc/systemd/system/surrealdb-bg@.service",
+   "mode": "0644",
+   "sha256": "2ae623fe7334aa7b3c3982c1a4ba2f938632e439c2a7f5b342c126edef718681",
+   "source": "scripts/deploy/surrealdb-bg@.service",
+   "group": "数据库蓝绿切换",
+   "depends": [],
+   "previous": [
+    {
+     "sha256": "77c14b5965aac36ffbd43f11c51144cad68ed7e305736b51c5fba4cc86546405",
+     "commit": "a9e8441cd95acee61fd075803754e73660c84ce3",
+     "date": "2026-12-16"
+    },
+    {
+     "sha256": "63cc3b8f758dcf54f112422ef4c29487d1aae770df37b8805e7504a8fc53128b",
+     "commit": "0b813ffbd61ea7368711dca1f697540928238fa0",
+     "date": "2026-12-16"
+    },
+    {
+     "sha256": "866c758c3f90873f72b37291b9fe331f6847c453813e2b7ae3f4d5c62266f80d",
+     "commit": "53a6129ec878b0677cfe929e28e295d3dbef4928",
+     "date": "2026-12-16"
+    },
+    {
+     "sha256": "2c4400d361f3ac496e3d089563468e0f09d76f61042a93801a3d8428e4670cb8",
+     "commit": "5a789d2ca9d330151af7783763de11723dd0f819",
+     "date": "2026-12-15"
+    },
+    {
+     "sha256": "db8f8fb4ae88b2e32646ab8097caa4c651f5d93f27e855cb7ca735775fb88116",
+     "commit": "5bac3ebafb731f7f967ca657c32941112464a15d",
+     "date": "2026-12-15"
+    },
+    {
+     "sha256": "b1160963fa6f4d729ef1b703552a1394493367490104b041d4e65d5578b69e72",
+     "commit": "e5aa4f79c3b029449d7141f63633b7453fc300f9",
+     "date": "2026-12-14"
+    }
+   ]
+  },
+  {
+   "path": "/usr/local/sbin/sck-test-subject-expiry",
+   "mode": "0750",
+   "sha256": "f9f34eab3cdc1bc9760545b0e752a04c6d712e239b53cd1400be63a5db999a9c",
+   "source": "scripts/deploy/synth-monitor/sck-test-subject-expiry",
+   "group": "合成巡检夹具续期",
+   "depends": [],
+   "previous": [
+    {
+     "sha256": "e5445701f900c89ece318659575c8b2af8df9927acd10dcae6db3f35e75687ee",
+     "commit": "b10543ea0a50de92dde4a96387f42c03aaf9641c",
+     "date": "2026-12-11"
+    }
+   ]
+  },
+  {
+   "path": "/etc/sudoers.d/sck-test-subject-expiry",
+   "mode": "0440",
+   "sha256": "608bd6c18342bd634610945323f49e50218bfc679d43cbffcac94c8fe7a4cd9d",
+   "source": "scripts/deploy/synth-monitor/sck-test-subject-expiry.sudoers",
+   "group": "合成巡检夹具续期",
+   "depends": [
+    "/usr/local/sbin/sck-test-subject-expiry"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/usr/local/sbin/sck_maintenance_fence.py",
+   "mode": "0600",
+   "sha256": "215c4b168dae21f8d393f3c7f6eb9e469c7e2c22f0d6c0201aa18606996bf500",
+   "source": "scripts/deploy/maintenance-fence/sck_maintenance_fence.py",
+   "group": "维护围栏",
+   "depends": [],
+   "previous": [
+    {
+     "sha256": "7712de0b90cb8d1234bad26403ed2b1208f3cd6e777b97f2d20a414afac8563b",
+     "commit": "2d7ef087f7c078eb19212979a030e2080a301fec",
+     "date": "2026-11-22"
+    },
+    {
+     "sha256": "e0bf7a73a4fe5ae0dbc4de9603643f1b2598bb4c32a6962ec00259a0e120ffb2",
+     "commit": "eaca0faa00704d91131a5435f55b908b714f1960",
+     "date": "2026-11-22"
+    },
+    {
+     "sha256": "7f62ea80cd24cd0afd70946239282456aa2a662f41dd88fd8f48749821c0c4b1",
+     "commit": "3e04b74146c9d5f3257add7aae61afdb7148481d",
+     "date": "2026-11-20"
+    },
+    {
+     "sha256": "f55174359d4ac9e429a5c192ba24ab8709288a7d49a4cb3b912bc5aa35d08ab2",
+     "commit": "fa1d0ea06fd537cf1a65174ba87c57fc9406ab1d",
+     "date": "2026-11-20"
+    }
+   ]
+  },
+  {
+   "path": "/usr/local/sbin/sck-surrealdb-fence",
+   "mode": "0700",
+   "sha256": "3935395c75e4605e51afba76f17d0879ac0bdb5be81d7342006ec96111a4da74",
+   "source": "scripts/deploy/maintenance-fence/fence",
+   "group": "维护围栏",
+   "depends": [
+    "/usr/local/sbin/sck_maintenance_fence.py"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/usr/local/sbin/sck-surrealdb-unfence",
+   "mode": "0700",
+   "sha256": "96fcdb7d95590d96771e32428d606899f9fdc55c0dda7b6a7d0fd1bfa6b264df",
+   "source": "scripts/deploy/maintenance-fence/unfence",
+   "group": "维护围栏",
+   "depends": [
+    "/usr/local/sbin/sck_maintenance_fence.py"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/opt/surreal-ck-backup/sck-host-config-backup.py",
+   "mode": "0755",
+   "sha256": "a0aa29c2df3415fda1814d98542e2c5fa027ecae8232c5e9d23767680b3937d6",
+   "source": "scripts/deploy/host-rebuild/sck-host-config-backup.py",
+   "group": "主机配置备份与漂移检查",
+   "depends": [],
+   "previous": [
+    {
+     "sha256": "6fd1b462ddeac90c5aa50045219ada56665b9bdfdb18895db4d693ad72b6e73f",
+     "commit": "289b941cc0452b3b2b5d324bc37c34cc74639ee4",
+     "date": "2026-12-17"
+    }
+   ]
+  },
+  {
+   "path": "/opt/surreal-ck-backup/host-config-whitelist.txt",
+   "mode": "0644",
+   "sha256": "3a523a701307a9bc20ac2840fbb34193f185203e75cc38e93e6e39fa3707227a",
+   "source": "scripts/deploy/host-rebuild/host-config-whitelist.txt",
+   "group": "主机配置备份与漂移检查",
+   "depends": [],
+   "previous": [
+    {
+     "sha256": "cea5198bde5c70260476bfda125a27db6df3194e4f545a7c9a8ef1877cba9e25",
+     "commit": "1db35c6ba8a16fab78db579174fcfb29eff97ac1",
+     "date": "2026-12-17"
+    },
+    {
+     "sha256": "4ef1e02bed351cd0891888d35a11e068caf9cdf3dedd6c67d612ad5b9ddd9be0",
+     "commit": "289b941cc0452b3b2b5d324bc37c34cc74639ee4",
+     "date": "2026-12-17"
+    }
+   ]
+  },
+  {
+   "path": "/opt/surreal-ck-backup/sck-host-files-check.py",
+   "mode": "0755",
+   "sha256": "aac651b187539b15f6317bb36645c741962d7ad5290a9b499f2d9e48b03b026d",
+   "source": "scripts/deploy/host-files/sck-host-files-check.py",
+   "group": "主机配置备份与漂移检查",
+   "depends": [
+    "/usr/local/sbin/sck-ops-alert"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/etc/systemd/system/surreal-ck-host-config-backup.service",
+   "mode": "0644",
+   "sha256": "a245c3aacf1c48ca42c9416e5235322c5e72acb556a1d0d294c5f45aa9300b3f",
+   "source": "scripts/deploy/host-rebuild/surreal-ck-host-config-backup.service",
+   "group": "主机配置备份与漂移检查",
+   "depends": [
+    "/etc/systemd/system/sck-ops-alert@.service",
+    "/opt/surreal-ck-backup/sck-host-config-backup.py",
+    "/opt/surreal-ck-backup/host-config-whitelist.txt"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/etc/systemd/system/surreal-ck-host-config-backup.timer",
+   "mode": "0644",
+   "sha256": "592abb08b87fec75408d9ad244674bb4f4094fc8f135249a0cb2c4e6bae381b7",
+   "source": "scripts/deploy/host-rebuild/surreal-ck-host-config-backup.timer",
+   "group": "主机配置备份与漂移检查",
+   "depends": [
+    "/etc/systemd/system/surreal-ck-host-config-backup.service"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/etc/systemd/system/surreal-ck-host-config-drift.service",
+   "mode": "0644",
+   "sha256": "6315f7bc1d8275ffd7fd1cd5686c96ed0ae644757af0d3bed88a2611836c474d",
+   "source": "scripts/deploy/host-rebuild/surreal-ck-host-config-drift.service",
+   "group": "主机配置备份与漂移检查",
+   "depends": [
+    "/etc/systemd/system/sck-ops-alert@.service",
+    "/opt/surreal-ck-backup/sck-host-config-backup.py",
+    "/opt/surreal-ck-backup/host-config-whitelist.txt",
+    "/opt/surreal-ck-backup/sck-host-files-check.py"
+   ],
+   "previous": [
+    {
+     "sha256": "952fa35d7bbb5631045786b451cddf55c00398f3feca3d8d36f640d41cc65196",
+     "commit": "289b941cc0452b3b2b5d324bc37c34cc74639ee4",
+     "date": "2026-12-17"
+    }
+   ]
+  },
+  {
+   "path": "/etc/systemd/system/surreal-ck-host-config-drift.timer",
+   "mode": "0644",
+   "sha256": "c5ed0e84663fb3f087ef33fffb75d4a5b5501a4c11d750e046daa83587c1657f",
+   "source": "scripts/deploy/host-rebuild/surreal-ck-host-config-drift.timer",
+   "group": "主机配置备份与漂移检查",
+   "depends": [
+    "/etc/systemd/system/surreal-ck-host-config-drift.service"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/opt/surreal-ck-backup/sck-trial-import.py",
+   "mode": "0755",
+   "sha256": "06c243cec8ef581da9d11e8476b1b3d3df782e95e592bb29bd952a00b730fb2d",
+   "source": "scripts/deploy/host-rebuild/sck-trial-import.py",
+   "group": "每周试导入",
+   "depends": [
+    "/opt/surreal-ck-backup/surrealdb-tikv-transfer.py",
+    "/etc/systemd/system/surrealdb-offsite-backup.service"
+   ],
+   "previous": [
+    {
+     "sha256": "a47a35c9c051ea0756fa7f8873beeb97306de681b4463490b30be48bd2604b2f",
+     "commit": "0623347324978c9ed0012806b60ccfefce4e9d72",
+     "date": "2026-12-18"
+    },
+    {
+     "sha256": "10accd95cc468ec159ad58fe330bab403bf20ce9d55fab3548b0b7aec2f13d2d",
+     "commit": "00f476b478d73d10e7ffd3996b4b8a324c50c906",
+     "date": "2026-12-18"
+    },
+    {
+     "sha256": "53cf89eec97e0ab42037b15cfbfc86611317e4dd4f0ef3da1074e61c023a6680",
+     "commit": "aca90bcef497107b6a3e4d72740d1329c209c27e",
+     "date": "2026-12-18"
+    },
+    {
+     "sha256": "3f19c2b8aa11269fe3d50a93815f8f93bafef5ce12856cc883ab8beb121064c0",
+     "commit": "7289566977a871f8d3230f42e6a5959ff97c61eb",
+     "date": "2026-12-18"
+    },
+    {
+     "sha256": "5139d058d145dc6fdacc149882f96516f18faffc21d5424ef571dd86aa05d15a",
+     "commit": "6c0d73df37a93afc65d74f790c02bac9eb1c1eb5",
+     "date": "2026-12-17"
+    }
+   ]
+  },
+  {
+   "path": "/etc/systemd/system/surreal-ck-trial-import.service",
+   "mode": "0644",
+   "sha256": "f0e7a681a7c76a6d9897478e5997e907d23237175f667e7a8277ef1c9d75a80a",
+   "source": "scripts/deploy/host-rebuild/surreal-ck-trial-import.service",
+   "group": "每周试导入",
+   "depends": [
+    "/etc/systemd/system/sck-ops-alert@.service",
+    "/opt/surreal-ck-backup/sck-trial-import.py"
+   ],
+   "previous": [
+    {
+     "sha256": "b8554d29e100051f3428642eb66a79883c56606b031fa8cf50a233ec16a31be1",
+     "commit": "7289566977a871f8d3230f42e6a5959ff97c61eb",
+     "date": "2026-12-18"
+    },
+    {
+     "sha256": "b790c6327ba8bb332ca34cb91934d53240eacbd3d8a79c237ea5197101264b25",
+     "commit": "6c0d73df37a93afc65d74f790c02bac9eb1c1eb5",
+     "date": "2026-12-17"
+    }
+   ]
+  },
+  {
+   "path": "/etc/systemd/system/surreal-ck-trial-import.timer",
+   "mode": "0644",
+   "sha256": "75c427274b9de23c93699e345c895b3922448fe2dd31b8d32cfa4072b0c77f50",
+   "source": "scripts/deploy/host-rebuild/surreal-ck-trial-import.timer",
+   "group": "每周试导入",
+   "depends": [
+    "/etc/systemd/system/surreal-ck-trial-import.service"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/usr/local/sbin/sck-host-capacity",
+   "mode": "0755",
+   "sha256": "e221d197276f6faf3daea53a795bd22340fb8567df033e551ef76daf3cc55baa",
+   "source": "scripts/deploy/host-capacity/sck-host-capacity",
+   "group": "容量采样",
+   "depends": [],
+   "previous": [
+    {
+     "sha256": "669799a597beff737d71c08a419435beb959c3aa66f9a98d65399342495eb2ce",
+     "commit": "f180b1f7f83c04c5f2e4f141f4e0264aa914fc2d",
+     "date": "2026-12-19"
+    },
+    {
+     "sha256": "c7a21a783547f1b8b75b163da3c32c71a4764e16f0aa53b77f2fc94848b4ba9e",
+     "commit": "c3f44b1deb2899e4fd8f9df746ddbeacbd99d1bc",
+     "date": "2026-12-19"
+    }
+   ]
+  },
+  {
+   "path": "/etc/systemd/system/sck-host-capacity.service",
+   "mode": "0644",
+   "sha256": "604567a985d76a19716886fdfa2d977142cd8a7dd5405a720bdccd876006bfe7",
+   "source": "scripts/deploy/host-capacity/sck-host-capacity.service",
+   "group": "容量采样",
+   "depends": [
+    "/usr/local/sbin/sck-host-capacity"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/etc/systemd/system/sck-host-capacity.timer",
+   "mode": "0644",
+   "sha256": "d17cdd300bcf50c6edc69d4e02b4d9fb670f60877dde49c96c54a03b4b0a0abb",
+   "source": "scripts/deploy/host-capacity/sck-host-capacity.timer",
+   "group": "容量采样",
+   "depends": [
+    "/etc/systemd/system/sck-host-capacity.service"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/usr/local/sbin/sck-quota-ledger-patrol",
+   "mode": "0755",
+   "sha256": "4e9d10ff530672d0fad97c5cd491680c1318a604ac23f31538f0d0ca063fb606",
+   "source": "scripts/ops/sck-quota-ledger-patrol.py",
+   "group": "配额账本巡检",
+   "depends": [
+    "/usr/local/sbin/sck-ops-alert"
+   ],
+   "previous": [
+    {
+     "sha256": "ed5c3b451da0d831404991dd5a6cd56da627162cef895a34b5568c0dc235a56c",
+     "commit": "0f1a535251d68a13bdf5578b0fe84974441a5051",
+     "date": "2026-12-19"
+    }
+   ]
+  },
+  {
+   "path": "/etc/systemd/system/sck-quota-ledger-patrol.service",
+   "mode": "0644",
+   "sha256": "7cb3bd9fb28c4814ec110da3f6eb8afdfdf8627877f3d721f6e3369314d6724d",
+   "source": "scripts/ops/sck-quota-ledger-patrol.service",
+   "group": "配额账本巡检",
+   "depends": [
+    "/usr/local/sbin/sck-quota-ledger-patrol"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/etc/systemd/system/sck-quota-ledger-patrol.timer",
+   "mode": "0644",
+   "sha256": "5b4dd4b1d5a309ca7bcb0195f410594e284fbb6e15d5c34d1eb2cffa8b15bb1e",
+   "source": "scripts/ops/sck-quota-ledger-patrol.timer",
+   "group": "配额账本巡检",
+   "depends": [
+    "/etc/systemd/system/sck-quota-ledger-patrol.service"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/usr/local/sbin/sck-idp-d1-backup",
+   "mode": "0755",
+   "sha256": "b436ee904a6ccab93d2ffaa9b2e33062f80e4aec4fd6ddf55f4ce195aa2a316f",
+   "source": "scripts/deploy/idp-d1-backup/host.py",
+   "group": "身份库 D1 异地备份",
+   "depends": [
+    "/usr/local/sbin/sck-idp-d1-snapshot"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/usr/local/sbin/sck-idp-d1-snapshot",
+   "mode": "0755",
+   "sha256": "41de41011a0fbe0e41cccb3c7c980580c2f0f3ed2f9beec2e54f974cdccc4435",
+   "source": "scripts/deploy/idp-d1-backup/backup.py",
+   "group": "身份库 D1 异地备份",
+   "depends": [],
+   "previous": []
+  },
+  {
+   "path": "/etc/systemd/system/sck-idp-d1-backup.service",
+   "mode": "0644",
+   "sha256": "2f50d72acda33bf96aa9668a7a58167bafa146024bc91d1446860ff1a9f8399f",
+   "source": "scripts/deploy/idp-d1-backup/sck-idp-d1-backup.service",
+   "group": "身份库 D1 异地备份",
+   "depends": [
+    "/usr/local/sbin/sck-idp-d1-backup",
+    "/etc/systemd/system/sck-idp-d1-backup-alert.service"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/etc/systemd/system/sck-idp-d1-backup-alert.service",
+   "mode": "0644",
+   "sha256": "4006a31bdd807682bf9afcfaea8140fa4c974145b5cacd78cc3fb8d02bef700a",
+   "source": "scripts/deploy/idp-d1-backup/sck-idp-d1-backup-alert.service",
+   "group": "身份库 D1 异地备份",
+   "depends": [
+    "/usr/local/sbin/sck-ops-alert"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/etc/systemd/system/sck-idp-d1-backup.timer",
+   "mode": "0644",
+   "sha256": "2b75b48743324fc800f26258da67df5d503d3cfa804d2ab16de0cee6d3afeaba",
+   "source": "scripts/deploy/idp-d1-backup/sck-idp-d1-backup.timer",
+   "group": "身份库 D1 异地备份",
+   "depends": [
+    "/etc/systemd/system/sck-idp-d1-backup.service"
+   ],
+   "previous": []
+  },
+  {
+   "path": "/usr/local/sbin/sck-post-switch-check.py",
+   "mode": "0755",
+   "sha256": "764beea19ba99930b47911f1aa3b066cc68820df2e8009f351dfea711285f1a3",
+   "source": "scripts/ops/sck-post-switch-check.py",
+   "group": "切换后核对",
+   "depends": [
+    "/usr/local/sbin/surrealdb-bg-update.sh",
+    "/usr/local/sbin/sck-rowcount-snapshot.py"
+   ],
+   "previous": [
+    {
+     "sha256": "0e044c5a3a19c2006c74577170ff82644ec7037779423f85b8e9475b47834b68",
+     "commit": "f513a11d1cbbfd9b98b4be326f0f46d75b034b58",
+     "date": "2026-12-19"
+    },
+    {
+     "sha256": "1944be6ffcb49ce8bbd3262d48cd2deec2fed659d728ba79d45d78044272a6c4",
+     "commit": "90057c1f161506966d1cfc19a8f48dc901d4696a",
+     "date": "2026-12-19"
+    },
+    {
+     "sha256": "708cc60bce59c82f2ddb299d26d6e0fb01a86aab2b0641b28b490ec820a5871a",
+     "commit": "7a79cec1580919477de93a8e04f02cec744d022c",
+     "date": "2026-12-19"
+    }
+   ]
+  },
+  {
+   "path": "/usr/local/sbin/sck-surrealdb-latency-probe",
+   "mode": "0700",
+   "sha256": "9bdc4b9971fb4164d82bb0f59026a1f95038cb73a69ade850c566b07183c288a",
+   "source": "scripts/deploy/surrealdb-latency-probe.py",
+   "group": "数据库延迟探针",
+   "depends": [],
+   "previous": [
+    {
+     "sha256": "d2d8f050d9245fd86c2a6286429bd125fb10f9eb0dc9e975b2fa6a3f60b1a65a",
+     "commit": "fa1d0ea06fd537cf1a65174ba87c57fc9406ab1d",
+     "date": "2026-11-20"
+    }
+   ]
+  }
+ ]
+}

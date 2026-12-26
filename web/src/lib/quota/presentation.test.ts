@@ -20,6 +20,8 @@ import { QuotaApiError } from "./client";
 
 describe("quota UI presentation", () => {
   test("旧资源名不冒充商业商品；只凭实际商品键显示现售名", () => {
+    expect(resourcePlanLabel("Trial v4", "trial_v4", "zh")).toBe("工作区资源规则");
+    expect(resourcePlanLabel("Trial v4", "trial_v4", "en")).toBe("Workspace resource rules");
     expect(resourcePlanLabel("Max", "max", "en")).toBe("Workspace resource rules");
     expect(resourcePlanLabel("Max", "max_v4", "zh")).toBe("工作区资源规则");
     expect(productPlanLabel("Max", "hosted_team", "zh")).toBe("Hosted Team");

@@ -11,3 +11,6 @@ export class WorkspaceProvisioningConflict extends Error {
     super("工作区开通遇到事务冲突，请使用原请求重试", { cause });
   }
 }
+
+/** 本次执行已不持有开通归属（租约到期或已由其他执行接手）。库和预留保留原样，由持有者继续，或等租约到期后重新接手。 */
+export class WorkspaceProvisioningOwnershipLost extends WorkspaceProvisioningConflict {}
