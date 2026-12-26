@@ -30,18 +30,24 @@ describe("SurrealPlatformContentStore datetime 读回", () => {
     for (const factory of [createSyntheticLegislationBatch, createSyntheticJudgmentBatch]) {
       const base = await factory();
       const queries: Array<{ sql: string; params?: Record<string, unknown> }> = [];
+      let receipt: { status: string; version_id: string; issues: unknown[] } | undefined;
       const db = {
         async query(sql: string, params?: Record<string, unknown>): Promise<unknown> {
           queries.push({ sql, params });
           if (sql.includes("FROM content_source WHERE")) return [[sourceRow]];
           if (sql.includes("SELECT VALUE id FROM ingestion_batch")) return [[new RecordId("ingestion_batch", "one")]];
           if (sql.includes("SELECT VALUE id FROM ingestion_entry")) return [[new RecordId("ingestion_entry", "one")]];
+          if (sql.includes("SELECT status, version.public_id AS version_id")) return [receipt ? [receipt] : []];
+          if (sql.includes("CREATE $version CONTENT") && sql.includes("CREATE $resultRecord CONTENT")) {
+            receipt = { status: "published", version_id: String(params?.versionId), issues: [] };
+          }
           return [[]];
         },
       };
       const store = new SurrealPlatformContentStore(db);
       const saved: string[] = [], published: string[] = [];
       for (const count of [0, 1, 100]) {
+        receipt = undefined; // Each shape represents an independent publication.
         const request = structuredClone(base);
         const first = request.items[0]!;
         if (first.operation !== "upsert") throw new Error("fixture is not upsert");
