@@ -90,6 +90,6 @@ export function switchWorkspace(slug: string): Promise<SwitchResult> {
   return switcher.switchWorkspace(slug);
 }
 
-export function bootstrapWorkspace(slug?: string, initial?: InitialWorkspaces, startup?: InitialStartup, onConnected?: EnterWorkspaceInput["onConnected"]): Promise<BootstrapResult> {
-  return switcher.bootstrapWorkspace(slug, initial, startup, onConnected);
+export function bootstrapWorkspace(slug?: string, initial?: InitialWorkspaces, startup?: InitialStartup, onConnected?: EnterWorkspaceInput["onConnected"], current?: () => boolean): Promise<BootstrapResult> {
+  return switcher.bootstrapWorkspace(slug, initial, startup, onConnected, current);
 }

@@ -787,3 +787,155 @@ test("first trial workspace uses one completed entry", async ({ page, context, b
   await expect(page.locator(".workspace-shell")).toBeVisible();
   await expect(page.getByText("Could not connect to your workspace.", { exact: true })).toHaveCount(0);
 });
+
+for (const abandoned of ["success", "failure"] as const) {
+  test(`a superseded workspace initialization ignores its late ${abandoned}`, async ({ page, context, baseURL }) => {
+    const origin = baseURL!;
+    const identity = await prepareCallback(page, origin);
+    await page.route(origin + "/api/session/startup-workspace", route =>
+      route.fulfill({ json: { kind: "selected", target: alpha, ticket: identity.scoped } }));
+    const delayed = barrier();
+    let subsequentLists = 0;
+    let switchCount = 0;
+    let selectedRole = alpha.role;
+    let sockets = 0;
+    const diagnostics: unknown[] = [];
+    await page.route(origin + "/api/rum/error", async route => {
+      diagnostics.push(route.request().postDataJSON());
+      await route.fulfill({ status: 204 });
+    });
+    await page.route(origin + "/api/session/workspaces", async route => {
+      const sequence = ++subsequentLists;
+      if (sequence === 1) {
+        await delayed.promise;
+        if (abandoned === "failure") {
+          await route.fulfill({ status: 400, json: { error: { code: "fixture-list-failed" } } });
+          return;
+        }
+      }
+      await route.fulfill({ json: { workspaces: [alpha, beta], canCreate: false } });
+    });
+    await page.route(origin + "/api/session/workspace-selection-receipts/v1/status", route =>
+      route.fulfill({ status: 404 }));
+    await page.route(origin + "/api/session/switch-workspace", route => {
+      switchCount++;
+      expect(route.request().postDataJSON()).toEqual({ workspaceSlug: beta.slug });
+      selectedRole = beta.role;
+      // Use the same isolated fixture identity and its normally selected
+      // participant workspace, never a real token or account.
+      const claims = JSON.parse(Buffer.from(identity.accessToken.split(".")[1]!, "base64url").toString()) as Record<string, unknown>;
+      return route.fulfill({ json: { ok: true, accessToken: jwt({ ...claims, ns: "main", db: beta.dbName, ac: beta.role, RL: ["Editor"] }), expiresIn: 3600 } });
+    });
+    await page.route(origin + "/api/session/workspace-membership", route =>
+      route.fulfill({ json: { state: selectedRole } }));
+    const codec = new CborCodec({});
+    await context.routeWebSocket(/^ws:\/\/127\.0\.0\.1:18818\/rpc/u, socket => {
+      sockets++;
+      socket.onMessage(raw => {
+        if (typeof raw === "string") return;
+        const rpc = codec.decode(new Uint8Array(raw)) as { id: string; method: string; params?: readonly unknown[] };
+        const query = String(rpc.params?.[0] ?? "");
+        const rows = /workspace_write_state/iu.test(query) ? [{ key: "current", hosted: false }] : [];
+        const result = rpc.method === "version" ? "surrealdb-4.0.1"
+          : rpc.method === "live" || rpc.method === "attach" ? new Uuid("00000000-0000-4000-8000-000000000010")
+          : rpc.method === "query" ? query.split(";").filter(s => s.trim()).map(() => ({ status: "OK", time: "0ns", result: rows }))
+          : null;
+        socket.send(Buffer.from(codec.encode({ id: rpc.id, result })));
+      });
+    });
+    await page.goto("/?lang=en", { waitUntil: "commit" });
+    await expect(page.locator(".workspace-shell")).toBeVisible();
+    await expect(page).toHaveURL(origin + "/w/" + alpha.slug);
+    // Normal history navigation, with one list read held in flight.
+    await page.evaluate(slug => {
+      history.pushState({}, "", "/w/" + slug);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    }, beta.slug);
+    await expect.poll(() => subsequentLists).toBe(1);
+    await page.goBack();
+    await expect(page).toHaveURL(origin + "/w/" + alpha.slug);
+    await expect(page.locator(".workspace-shell")).toBeVisible();
+    await expect.poll(() => subsequentLists).toBe(2);
+    delayed.resolve();
+    await page.waitForTimeout(400);
+    await expect(page.locator(".workspace-shell")).toBeVisible();
+    await expect(page.getByText("Could not connect to your workspace.", { exact: true })).toHaveCount(0);
+    expect(switchCount).toBe(0);
+    expect(sockets).toBe(1);
+    expect(diagnostics.filter(item => JSON.stringify(item).includes("workspace-entry:"))).toEqual([]);
+
+    if (abandoned === "success") {
+      // The ordinary workspace picker still performs one real new entry for
+      // a different listed workspace, and route startup reuses that entry.
+      await page.locator("button.workspace-name").click();
+      await page.locator(`[data-workspace-choice="${beta.slug}"]`).click();
+      await expect(page).toHaveURL(origin + "/w/" + beta.slug);
+      await expect(page.locator(".workspace-shell")).toBeVisible();
+      await expect(page.locator("button.workspace-name")).toHaveText(beta.name);
+      expect(switchCount).toBe(1);
+      expect(sockets).toBe(2);
+    }
+  });
+}
+
+for (const language of ["en", "zh"] as const) {
+  test(`a failed connection can reconnect without signing in again (${language})`, async ({ page, context, baseURL }) => {
+    const origin = baseURL!;
+    const identity = await prepareCallback(page, origin);
+    const diagnostics: Record<string, unknown>[] = [];
+    let sockets = 0;
+    let switches = 0;
+    await page.route(origin + "/api/rum/error", async route => {
+      diagnostics.push(route.request().postDataJSON());
+      await route.fulfill({ status: 204 });
+    });
+    await page.route(origin + "/api/session/startup-workspace", route =>
+      route.fulfill({ json: { kind: "selected", target: alpha, ticket: identity.scoped } }));
+    await page.route(origin + "/api/session/workspaces", route =>
+      route.fulfill({ json: { workspaces: [alpha], canCreate: false } }));
+    await page.route(origin + "/api/session/switch-workspace", route => {
+      switches++;
+      return route.fulfill({ json: { ok: true, ...identity.scoped } });
+    });
+    await page.route(origin + "/api/session/workspace-membership", route =>
+      route.fulfill({ json: { state: "admin" } }));
+    const codec = new CborCodec({});
+    await context.routeWebSocket(/^ws:\/\/127\.0\.0\.1:18818\/rpc/u, socket => {
+      const connection = ++sockets;
+      socket.onMessage(raw => {
+        if (typeof raw === "string") return;
+        const rpc = codec.decode(new Uint8Array(raw)) as { id: string; method: string; params?: readonly unknown[] };
+        if (connection === 1 && rpc.method === "authenticate") {
+          // A real failed connection through the SDK, not an injected page error.
+          // This deliberately inert diagnostic marker must never be reported.
+          socket.send(Buffer.from(codec.encode({ id: rpc.id, error: { code: -32000, message: "fixture-private-diagnostic-marker" } })));
+          return;
+        }
+        const query = String(rpc.params?.[0] ?? "");
+        const rows = /workspace_write_state/iu.test(query) ? [{ key: "current", hosted: false }] : [];
+        const result = rpc.method === "version" ? "surrealdb-4.0.1"
+          : rpc.method === "live" || rpc.method === "attach" ? new Uuid("00000000-0000-4000-8000-000000000010")
+          : rpc.method === "query" ? query.split(";").filter(s => s.trim()).map(() => ({ status: "OK", time: "0ns", result: rows }))
+          : null;
+        socket.send(Buffer.from(codec.encode({ id: rpc.id, result })));
+      });
+    });
+    await page.goto("/?lang=" + language, { waitUntil: "commit" });
+    const failure = language === "en" ? "Could not connect to your workspace." : "工作区连接失败。";
+    await expect(page.getByText(failure, { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: language === "en" ? "Sign in again" : "重新登录" })).toBeVisible();
+    await expect(page.locator(".workspace-shell")).toHaveCount(0);
+    expect(sockets).toBe(1);
+    await expect.poll(() => diagnostics.filter(item => item.msg === "workspace-entry:authentication").length).toBe(1);
+    const report = diagnostics.find(item => item.msg === "workspace-entry:authentication")!;
+    expect(Object.keys(report).filter(key => key !== "r").sort()).toEqual(["k", "l", "msg", "p", "v"]);
+    expect(JSON.stringify(diagnostics)).not.toContain("fixture-private-diagnostic-marker");
+    expect(JSON.stringify(diagnostics)).not.toContain(identity.scoped.accessToken);
+    await page.getByRole("button", { name: language === "en" ? "Reconnect" : "重新连接", exact: true }).click();
+    await expect(page.locator(".workspace-shell")).toBeVisible();
+    await expect(page).toHaveURL(origin + "/w/" + alpha.slug);
+    await expect(page.getByText(failure, { exact: true })).toHaveCount(0);
+    expect(sockets).toBe(2);
+    expect(switches).toBe(0);
+  });
+}

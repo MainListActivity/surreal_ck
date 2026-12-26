@@ -7,6 +7,8 @@ import type {
 } from "@surreal-ck/shared/dto";
 import type { EnterWorkspaceInput } from "./workspace-store";
 import { WorkspaceSelectionUnconfirmed } from "./workspace-selection-receipt";
+import { noteWorkspaceEntryFailure, workspaceEntryFailureCategory } from "./workspace-entry-error";
+import type { WorkspaceEntryFailureCategory } from "@surreal-ck/shared/rum-error-core";
 
 export type { ListWorkspacesResponse, WorkspaceListItem };
 
@@ -27,7 +29,7 @@ export type BootstrapResult =
   | { ok: true; slug: string }
   // 没有任何可用 workspace；canCreate 决定是引导创建还是提示联系管理员邀请。
   | { ok: false; reason: "none"; canCreate: boolean }
-  | { ok: false; reason: "forbidden" | "refresh-failed" | "error" | "result-unknown"; message?: string; noStartupReplay?: true };
+  | { ok: false; reason: "forbidden" | "refresh-failed" | "error" | "result-unknown"; message?: string; noStartupReplay?: true; category?: WorkspaceEntryFailureCategory };
 
 
 export type SwitchResponse = SwitchWorkspaceResponse;
@@ -52,7 +54,7 @@ export type WorkspaceSwitcher = {
    * 页面加载/刷新后，按 URL slug（或 token 当前 db / 首个 workspace）建立 SurrealDB 直连。
    * switchWorkspace 在「已在目标」时短路不连库，故进入页面必须走这里把连接拉起来。
    */
-  bootstrapWorkspace(slug?: string, initial?: InitialWorkspaces, startup?: InitialStartup, onConnected?: EnterWorkspaceInput["onConnected"]): Promise<BootstrapResult>;
+  bootstrapWorkspace(slug?: string, initial?: InitialWorkspaces, startup?: InitialStartup, onConnected?: EnterWorkspaceInput["onConnected"], current?: () => boolean): Promise<BootstrapResult>;
 };
 
 const SURREAL_DB_CLAIM = "db";
@@ -115,13 +117,19 @@ function errorStatus(error: unknown): number | null {
   return null;
 }
 
+function assertCurrent(current?: () => boolean): void {
+  if (current && !current()) throw new DOMException("Workspace entry superseded", "AbortError");
+}
+
 export function createWorkspaceSwitcher(deps: SwitchDeps): WorkspaceSwitcher {
   // 登录回跳时浏览器已在目标页。换票和连库不改 URL，只有手动切库才导航。
-  async function exchangeAndEnter(target: WorkspaceListItem): Promise<SwitchResult> {
+  async function exchangeAndEnter(target: WorkspaceListItem, current?: () => boolean): Promise<SwitchResult> {
+    assertCurrent(current);
     let switched: SwitchResponse;
     try {
       switched = await deps.requestSwitch(target.slug);
     } catch (error) {
+      assertCurrent(current);
       if (error instanceof WorkspaceSelectionUnconfirmed) return { ok: false, reason: "result-unknown" };
       if (errorStatus(error) === 401) return { ok: false, reason: "refresh-failed" };
       if (errorStatus(error) === 403) return { ok: false, reason: "forbidden" };
@@ -132,6 +140,7 @@ export function createWorkspaceSwitcher(deps: SwitchDeps): WorkspaceSwitcher {
       };
     }
 
+    assertCurrent(current);
     // 后端已通过 confidential client 调 IdP /scope，返回带新 db/ac claims 的 access token。
     const newToken = deps.storeAccessToken(switched.accessToken, switched.expiresIn);
     if (!newToken) return { ok: false, reason: "refresh-failed" };
@@ -143,7 +152,9 @@ export function createWorkspaceSwitcher(deps: SwitchDeps): WorkspaceSwitcher {
       role: target.role,
       slug: target.slug,
       name: target.name,
+      ...(current ? { current } : {}),
     });
+    assertCurrent(current);
 
     return { ok: true };
   }
@@ -182,8 +193,10 @@ export function createWorkspaceSwitcher(deps: SwitchDeps): WorkspaceSwitcher {
       return result;
     },
 
-    async bootstrapWorkspace(slug, initial, startup, onConnected) {
+    async bootstrapWorkspace(slug, initial, startup, onConnected, currentEntry) {
+      assertCurrent(currentEntry);
       const startupSession = await startup?.(slug);
+      assertCurrent(currentEntry);
       if (startupSession?.kind === "failed") {
         // membership-inactive 对引导流程是 forbidden 类终态：不重试、不换票。
         const reason = startupSession.reason === "membership-inactive" ? "forbidden" : startupSession.reason;
@@ -212,13 +225,25 @@ export function createWorkspaceSwitcher(deps: SwitchDeps): WorkspaceSwitcher {
         const ready = ticket === null ? token : deps.storeAccessToken(token, ticket.expiresIn);
         if (!ready) return { ok: false, reason: "refresh-failed" };
         try {
-          await deps.enterWorkspace({ rawToken: ready, dbName: target.dbName, role: target.role, slug: target.slug, name: target.name, onConnected });
-        } catch {
-          return { ok: false, reason: "error", noStartupReplay: true };
+          await deps.enterWorkspace({ rawToken: ready, dbName: target.dbName, role: target.role, slug: target.slug, name: target.name, onConnected, ...(currentEntry ? { current: currentEntry } : {}) });
+          assertCurrent(currentEntry);
+        } catch (error) {
+          assertCurrent(currentEntry);
+          return { ok: false, reason: "error", noStartupReplay: true, category: workspaceEntryFailureCategory(error) };
         }
         return { ok: true, slug: target.slug };
       }
-      const { workspaces, canCreate } = (await initial?.()) ?? await deps.listWorkspaces();
+      let list: ListWorkspacesResponse;
+      try {
+        const prefetched = await initial?.();
+        assertCurrent(currentEntry);
+        list = prefetched ?? await deps.listWorkspaces();
+      } catch (error) {
+        noteWorkspaceEntryFailure(error, "selection");
+        throw error;
+      }
+      assertCurrent(currentEntry);
+      const { workspaces, canCreate } = list;
       // 空列表：不是错误，可能是新账号。canCreate 权威来自后端 Workspace Scope Module，
       // 让 UI 决定是引导创建还是提示联系管理员邀请。
       if (workspaces.length === 0) {
@@ -238,22 +263,30 @@ export function createWorkspaceSwitcher(deps: SwitchDeps): WorkspaceSwitcher {
           workspaces[0];
       }
 
-      // token 已 scope 到目标 db：直接用现有 token 连库（switchWorkspace 此时会短路不连）。
-      if (tokenMatchesWorkspaceScope(deps.getToken(), target)) {
+      // A preceding switch (including first trial creation) has already
+      // entered the target before navigating. A verified ticket alone does
+      // not suffice; reuse only the actual completed entry on this proxy.
+      const token = deps.getToken();
+      if (token && tokenMatchesWorkspaceScope(token, target)) {
+        if (deps.isEntered(target, token)) return { ok: true, slug: target.slug };
         await deps.enterWorkspace({
-          rawToken: deps.getToken() ?? "",
+          rawToken: token,
           dbName: target.dbName,
           role: target.role,
           slug: target.slug,
           name: target.name,
           onConnected,
+          ...(currentEntry ? { current: currentEntry } : {}),
         });
+        assertCurrent(currentEntry);
         return { ok: true, slug: target.slug };
       }
 
-      const result = await exchangeAndEnter(target);
+      const result = await exchangeAndEnter(target, currentEntry);
+      assertCurrent(currentEntry);
       if (result.ok) return { ok: true, slug: target.slug };
-      return { ok: false, reason: result.reason, message: result.message };
+      return { ok: false, reason: result.reason, message: result.message,
+        ...(result.reason === "error" ? { category: "selection" as const } : {}) };
     },
   };
 
