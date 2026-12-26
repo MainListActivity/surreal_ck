@@ -99,6 +99,9 @@ systemd-run() {
   done
   if [ -n "$out" ]; then
     printf '%s\\n' '[server] boot step { step: "workspace-migrations" }' 'fake bridge log line' >>"$out"
+    if [ -n "\${T_BRIDGE_LISTENING:-}" ]; then
+      printf '%s\\n' '[server] listening {"port":8080}' '[server] boot step {"step":"system-schema","durationMs":9}' 'error: private-detail ws_secret' >>"$out"
+    fi
   fi
   # 同端口桥接（非 8081）入组模拟：身份化探测此后命中桥接 pid。
   if [ -n "$port" ] && [ "$port" != 8081 ]; then
@@ -119,6 +122,7 @@ systemctl() {
           *) echo active ;;
         esac
         return 0 ;;
+      *ExecMainStatus*) echo 1; return 0 ;;
     esac
     case "\${2:-}" in
       *-bridge) echo 4401 ;;

@@ -62,8 +62,8 @@ state_of() {
 show_remote() {
   printf 'state=%s\n' "${st:-unreadable}"
   origin_run --public-log "$release_id" 2>/dev/null |
-    LC_ALL=C grep -Ex 'drift-preflight: scanned databases=[0-9]{1,9} tables=[0-9]{1,9} drifted=[0-9]{1,9} auto-repairable=[0-9]{1,9} human=[0-9]{1,9} errors=[0-9]{1,9}' |
-    tail -n 1 || true
+    LC_ALL=C grep -Ex 'drift-preflight: scanned databases=[0-9]{1,9} tables=[0-9]{1,9} drifted=[0-9]{1,9} auto-repairable=[0-9]{1,9} human=[0-9]{1,9} errors=[0-9]{1,9}|startup-failure: reason=(process-exited|timeout) exit=([0-9]{1,3}|unknown) last-completed-step=[a-z0-9-]{1,40}' |
+    tail -n 2 || true
 }
 
 remote_rm() {
