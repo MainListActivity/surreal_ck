@@ -176,6 +176,7 @@ describe("_system native quota control-plane schema", () => {
       107, // 表决快照巡检已发出的告警。
       108, // 到期时单独保留的计票依据。
       109, // 单个工作区升级失败时的暂停标记。
+      110, // 已归档测试工作区的物化尝试随库清理。
     ];
     expect(versions).toEqual(expected);
   });

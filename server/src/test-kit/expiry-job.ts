@@ -85,7 +85,9 @@ async function expire(d: Deps, subject: string, existing?: string) {
       WHERE subject=$s AND origin=$origin AND (purge_in_progress!=true OR expiry_claim=$claim)
         AND ((expires_at!=NONE AND expires_at <= $now) OR (expires_at=NONE AND created_at!=NONE AND created_at<=$legacy)));
     IF array::len($claimed)!=1 { THROW 'expiry_claim_lost'; };
-    UPDATE workspace SET status='archived' WHERE id IN $ids AND owner_subject=$s AND test_origin=$origin;
+    UPDATE workspace SET status='archived',
+      test_expires_at=IF test_expires_at=NONE THEN created_at+7d ELSE test_expires_at END
+      WHERE id IN $ids AND owner_subject=$s AND test_origin=$origin;
     COMMIT;`,
     b,
   );
@@ -110,6 +112,8 @@ async function expire(d: Deps, subject: string, existing?: string) {
       },
       new StringRecordId(wid),
       dbName,
+      undefined,
+      "test-expiry",
     );
   }
   const last = await verified(d, subject, c);

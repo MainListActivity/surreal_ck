@@ -416,6 +416,31 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
       .toMatchObject([{ subject, action: "idp_user_preserved", email_domain: "example.com" }]);
   });
 
+  async function seedQuotaChildren(slug: string) {
+    await db!.query(`
+      LET $target = (SELECT VALUE id FROM ONLY workspace WHERE slug = $slug LIMIT 1);
+      LET $op = type::record("quota_materialization_operation", $slug);
+      CREATE $op SET workspace=$target, entitlement=resource_entitlement:fixture,
+        projection=quota_policy_projection:fixture, status="succeeded", idempotency_key=$slug,
+        request_id=$slug, correlation_id=$slug;
+      FOR $n IN [1, 2] {
+        CREATE quota_materialization_attempt SET operation=$op, attempt_number=$n, fencing_token=1,
+          worker_id="fixture", outcome="succeeded", started_at=time::now(), completed_at=time::now(),
+          duration_ms=1, correlation_id=$slug, causation_id=$slug;
+      };
+      LET $notice = type::record("quota_notification_outbox", $slug);
+      CREATE $notice SET workspace=$target, alert_state=quota_alert_state:fixture, audience="workspace_admin",
+        channel="in_app", dedupe_key=$slug, payload={}, correlation_id=$slug, causation_id=$slug;
+      CREATE quota_notification_delivery SET notification=$notice, status="delivered";
+    `, { slug });
+  }
+  const quotaRows = async (slug: string) => Promise.all([
+    q("SELECT * FROM quota_materialization_operation WHERE id = type::record('quota_materialization_operation', $slug);", { slug }),
+    q("SELECT * FROM quota_notification_outbox WHERE id = type::record('quota_notification_outbox', $slug);", { slug }),
+    q("SELECT * FROM quota_materialization_attempt WHERE operation = type::record('quota_materialization_operation', $slug) ORDER BY attempt_number;", { slug }),
+    q("SELECT * FROM quota_notification_delivery WHERE notification = type::record('quota_notification_outbox', $slug);", { slug }),
+  ]);
+
   localTest("跨 agent 到期：关闭零副作用、受保护/真实成员跳过、租约和公司告警", async () => {
     const start=new Date(Date.now()+10*DAY);
     const ids=["expiry-a","expiry-b","expiry-protected","expiry-unmarked","expiry-mixed","expiry-fails"];
@@ -464,9 +489,14 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     expect(plan.protectionSha256).not.toBe(protectionFingerprint({...d,protectedSlugs:[]}));
     expect(JSON.stringify(plan)).not.toContain("@");expect(alarms).toEqual([]);expect(drops).toEqual([]);expect(activeCalls).toEqual([]);
     expect(await q("SELECT id FROM test_kit_expiry_day;")).toEqual([]);
+    // 旧测试库按创建时间加七天判定到期，仍须能拆掉不可变的物化尝试。
+    await db!.query("UPDATE workspace SET test_expires_at=NONE WHERE slug='qa-expiry-a';");
+    await seedQuotaChildren("qa-expiry-a");
+    expect((await quotaRows("qa-expiry-a")).map(group => group.length)).toEqual([1, 1, 2, 1]);
     const pair=await Promise.all([runDailyTestKitExpiry({...job,enabled:true}),runDailyTestKitExpiry({...job,enabled:true})]);
     expect(pair.filter(x=>x.state==="already_ran")).toHaveLength(1);
     expect(pair.find(x=>x.state==="finished")).toMatchObject({processed:2,failed:1});expect(activeCalls).toEqual(["expiry-a","expiry-b","expiry-fails"]);
+    expect(await quotaRows("qa-expiry-a")).toEqual([[], [], [], []]);
     expect(drops).toEqual(["ws_fixture_expiry_0","ws_fixture_expiry_1"]);expect(alarms).toHaveLength(1);
     expect(await q('SELECT id FROM test_subject WHERE subject IN ["expiry-a","expiry-b"];')).toEqual([]);
     expect(await q('SELECT id FROM test_subject WHERE subject="expiry-fails" AND expiry_claim!=NONE;')).toHaveLength(1);
@@ -1467,6 +1497,24 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
         correlation_id: "corr-immut"
       };
     `);
+    // 同时放入另一个测试库和真实归档库的数据，不能按状态或测试标记批量删。
+    await db!.query(`
+      CREATE workspace:real SET slug="real-ws", name="real", db_name="ws_real", owner_subject="human-x", status="archived";
+      CREATE workspace:other_test SET slug="other-test", name="other", db_name="ws_other_test", owner_subject="other",
+        status="archived", test_origin="test-kit:other", test_expires_at=time::now();
+    `);
+    for (const slug of ["kit-immut", "real-ws", "other-test"]) await seedQuotaChildren(slug);
+    const protectedRows = () => Promise.all(["real-ws", "other-test"].map(quotaRows));
+    const before = await protectedRows();
+    for (const rows of [...before, await quotaRows("kit-immut")]) {
+      expect(rows.map(group => group.length)).toEqual([1, 1, 2, 1]);
+    }
+    for (const slug of ["real-ws", "kit-immut"]) {
+      await expect(db!.query("DELETE quota_materialization_attempt WHERE correlation_id=$slug;", { slug }).collect())
+        .rejects.toThrow("immutable-control-plane-record");
+    }
+    await expect(db!.query('UPDATE quota_materialization_attempt SET worker_id="changed" WHERE correlation_id="other-test";').collect())
+      .rejects.toThrow("immutable-control-plane-record");
     // 测试 workspace 名下的行：UPDATE 仍被不可变事件禁止
     const denied = await db!.query(`UPDATE quota_audit_event:immut_evt SET correlation_id = "mutated";`)
       .then(() => null, (e: Error) => e.message ?? String(e));
@@ -1478,18 +1526,19 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     expect(await q(`SELECT * FROM quota_audit_event WHERE id = quota_audit_event:immut_evt;`)).toEqual([]);
     expect(await q(`SELECT * FROM entitlement_operation WHERE id = entitlement_operation:immut_op;`)).toEqual([]);
 
+    expect(await quotaRows("kit-immut")).toEqual([[], [], [], []]);
+    expect(await protectedRows()).toEqual(before);
     const again = await kit().purge(AGENT, { subject: "sub-immut", confirm: "purge sub-immut" });
     expect(again).toMatchObject({ subject: "sub-immut", alreadyPurged: true, workspacesPurged: 0, workspacesSkipped: 0 });
 
     // 非测试 workspace 的行照旧完全不可变
     await db!.query(`
-      INSERT INTO workspace { id: workspace:real, slug: "real-ws", name: "real", db_name: "ws_real", owner_subject: "human-x", status: "active" };
       CREATE quota_audit_event:real_evt CONTENT { event_kind: "quota.test.fixture", workspace: workspace:real, actor_kind: "system", correlation_id: "corr-real" };
     `);
     const stillImmutable = await db!.query(`DELETE quota_audit_event:real_evt;`)
       .then(() => null, (e: Error) => e.message ?? String(e));
     expect(String(stillImmutable)).toContain("immutable-control-plane-record");
-    await db!.query(`DELETE workspace WHERE id = workspace:real;`);
+    await db!.query(`DELETE workspace WHERE id IN [workspace:real, workspace:other_test];`);
   });
 
   localTest("清理后不复活：list 不补登记，同邮箱再开通被拒", async () => {
