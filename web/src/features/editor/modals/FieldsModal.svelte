@@ -1,6 +1,7 @@
 <script lang="ts">
   import { localeTag } from "../../../lib/i18n/locale";
   import { editorCatalog } from "../../../lib/i18n/editor";
+  import { isCreditorSubjectType, professionalEntryOptions, professionalOptionLabel } from "../../../lib/professional-field-label";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import { SelectMenu } from "$lib/components/ui/select/index.js";
   import DatePicker from "../../../components/DatePicker.svelte";
@@ -55,6 +56,9 @@
   const canWriteSharedStructure = $derived(canWriteSharedStructureFn());
   const fieldKey = $derived(editorUi.editingFieldKey);
   const addingField = $derived(fieldKey === NEW_FIELD_KEY);
+  const activeTableName = $derived(editorStore.sheets.find((sheet) => sheet.id === editorStore.activeSheetId)?.tableName);
+  const professionalSubject = $derived(!addingField && isCreditorSubjectType(activeTableName, fieldDraft?.key));
+  const subjectChoices = $derived(professionalSubject ? professionalEntryOptions(activeTableName, "subject_type", undefined) : []);
   const formulaSources = $derived(editorStore.columns.filter((column) =>
     column.key !== fieldKey && (column.fieldType === "number" || column.fieldType === "decimal")));
   const formulaExample = "1 + 2";
@@ -375,7 +379,14 @@
               <div class="field-grid rule-grid">
                 <label class="span-2">
                   <span>{copy.options}</span>
-                  <textarea bind:value={fieldDraft.optionsText} rows="4" placeholder={copy.exampleOptions}></textarea>
+                  {#if professionalSubject}
+                    <!-- 只展示录入名单；保留草稿原始枚举以便保存其他字段属性，不改动历史选项。 -->
+                    <textarea readonly rows="2" aria-label={copy.options} value={subjectChoices.map((option) => professionalOptionLabel(activeTableName, "subject_type", option, $editorCatalog.language)).join("\n")}></textarea>
+                    <small class="options-hint">{copy.fieldHints.options(subjectChoices.length)}</small>
+                    <small class="options-hint">{copy.creditorSubjectOptionsHint}</small>
+                  {:else}
+                    <textarea bind:value={fieldDraft.optionsText} rows="4" placeholder={copy.exampleOptions}></textarea>
+                  {/if}
                 </label>
                 <label>
                   <span>{copy.optionMaxLength}</span>
@@ -727,6 +738,12 @@
     font-size: 13px;
     font-family: inherit;
     background: var(--surface);
+  }
+
+  .options-hint {
+    color: var(--text-3);
+    font-size: 11px;
+    line-height: 1.5;
   }
 
   @media (pointer: coarse) {

@@ -200,6 +200,7 @@ export const editorZh = {
   minLength: "最小长度",
   maxLength: "最大长度",
   options: "选项列表",
+  creditorSubjectOptionsHint: "名册的录入选项由业务规则固定。历史主体类型保留原值，筛选时仍可单独匹配。",
   exampleOptions: "待处理\n处理中\n已完成",
   optionMaxLength: "选项最大长度",
   minValue: "最小值",

@@ -7,6 +7,8 @@ declare global {
     __roomInstances?: unknown[];
     __transcriptSockets?: FakeTranscriptSocket[];
     __professionalLabelValues?: { subject_type: string };
+    __professionalSavedColumns?: { key: string; label: string; options?: string[] }[];
+    __professionalAppliedFilters?: { key: string; op: string; value: unknown }[];
   }
 }
 
@@ -63,6 +65,18 @@ if (params.get("mode") === "paper-intake") {
     columns: [{ key: "subject_type", label: "主体类型", fieldType: "single_select", options: ["enterprise", "person", "individual"] }],
     values,
   } });
+} else if (params.get("mode") === "professional-field-settings" || params.get("mode") === "professional-filter") {
+  const { setPageLocale } = await import("../src/lib/i18n/locale");
+  setPageLocale(params.get("locale") === "en" ? "en" : "zh");
+  if (params.get("mode") === "professional-field-settings") {
+    const { editorUi } = await import("../src/features/editor/lib/editor-ui.svelte");
+    const { default: FieldsModal } = await import("../src/features/editor/modals/FieldsModal.svelte");
+    mount(FieldsModal, { target });
+    editorUi.openFieldEditor("subject_type");
+  } else {
+    const { default: FilterPanel } = await import("../src/features/editor/tool-panels/FilterPanel.svelte");
+    mount(FilterPanel, { target });
+  }
 } else if (params.get("mode") === "roster-public-schedule") {
   const { setPageLocale } = await import("../src/lib/i18n/locale");
   setPageLocale(params.get("locale") === "en" ? "en" : "zh");

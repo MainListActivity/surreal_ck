@@ -536,6 +536,8 @@ test("名册仅两项主体类型，中英文显示历史个人且不改原值�
       await expect(page.getByRole("button", { name: label, exact: true })).toBeVisible();
     }
     await expect(page.getByRole("group", { name: "主体类型", exact: true }).getByRole("button")).toHaveCount(2);
+    await expect(page.getByText("2 个选项", { exact: true })).toBeVisible();
+    await expect(page.getByText("3 个选项", { exact: true })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "自然人", exact: true })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "个人", exact: true })).toHaveAttribute("aria-pressed", "true");
     expect(await page.evaluate(() => window.__professionalLabelValues?.subject_type)).toBe("individual");
@@ -550,12 +552,20 @@ test("名册仅两项主体类型，中英文显示历史个人且不改原值�
       await expect(page.getByRole("button", { name: label, exact: true })).toBeVisible();
     }
     await expect(page.getByRole("group", { name: "主体类型", exact: true }).getByRole("button")).toHaveCount(2);
+    await expect(page.getByText("2 options", { exact: true })).toBeVisible();
+    await expect(page.getByText("3 options", { exact: true })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Individual", exact: true })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Person", exact: true })).toHaveAttribute("aria-pressed", "true");
     expect(await page.evaluate(() => window.__professionalLabelValues?.subject_type)).toBe("individual");
     await page.getByRole("button", { name: "Person", exact: true }).click();
     expect(await page.evaluate(() => window.__professionalLabelValues?.subject_type)).toBe("individual");
     await page.goto("/e2e/private-meeting-harness.html?mode=professional-labels&locale=zh&table=ordinary");
+    await expect(page.getByText("3 个选项", { exact: true })).toBeVisible();
+    for (const value of ["enterprise", "person", "individual"]) {
+      await expect(page.getByRole("button", { name: value, exact: true })).toBeVisible();
+    }
+    await page.goto("/e2e/private-meeting-harness.html?mode=professional-labels&locale=en&table=ordinary");
+    await expect(page.getByText("3 options", { exact: true })).toBeVisible();
     for (const value of ["enterprise", "person", "individual"]) {
       await expect(page.getByRole("button", { name: value, exact: true })).toBeVisible();
     }
@@ -563,5 +573,60 @@ test("名册仅两项主体类型，中英文显示历史个人且不改原值�
     const contents = await page.locator("#app").innerText().catch(() => "(app missing)");
     console.error("professional-labels fixture:", { errors, contents: contents.slice(0, 600) });
     throw error;
+  }
+});
+
+test("名册列设置仅显示本地化的两个录入值，保存其他属性不改历史枚举；普通设置仍可编辑", async ({ page }) => {
+  for (const locale of ["zh", "en"] as const) {
+    const copy = locale === "zh"
+      ? { options: "选项列表", fieldName: "字段名", save: "保存字段", values: "企业\n个人", count: "2 个选项", legacy: "名册的录入选项由业务规则固定。历史主体类型保留原值，筛选时仍可单独匹配。" }
+      : { options: "Options", fieldName: "Field name", save: "Save field", values: "Organization\nPerson", count: "2 options", legacy: "The roster defines these input options. Existing legacy values are preserved and can be filtered separately." };
+    await page.goto(`/e2e/private-meeting-harness.html?mode=professional-field-settings&locale=${locale}`);
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    const options = dialog.getByRole("textbox", { name: copy.options, exact: true });
+    await expect(options).toHaveValue(copy.values);
+    await expect(options).not.toBeEditable();
+    await expect(dialog.getByText(copy.count, { exact: true })).toBeVisible();
+    await expect(dialog.getByText(copy.legacy, { exact: true })).toBeVisible();
+    await dialog.getByRole("textbox", { name: copy.fieldName, exact: true }).fill("Fixture label");
+    await dialog.getByRole("button", { name: copy.save, exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.__professionalSavedColumns?.[0])).toMatchObject({
+      key: "subject_type", label: "Fixture label", options: ["enterprise", "person", "individual"],
+    });
+
+    await page.goto(`/e2e/private-meeting-harness.html?mode=professional-field-settings&locale=${locale}&table=ordinary`);
+    await expect(dialog).toBeVisible();
+    const ordinary = dialog.getByRole("textbox", { name: copy.options, exact: true });
+    await expect(ordinary).toHaveValue("enterprise\nperson\nindividual");
+    await expect(ordinary).toBeEditable();
+    await ordinary.fill("enterprise\nperson\nindividual\nnew");
+    await dialog.getByRole("button", { name: copy.save, exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.__professionalSavedColumns?.[0]?.options))
+      .toEqual(["enterprise", "person", "individual", "new"]);
+  }
+});
+
+test("名册筛选保持新旧个人精确匹配，中英文不把历史值隐藏或算作新录入选项", async ({ page }) => {
+  for (const locale of ["zh", "en"] as const) {
+    const copy = locale === "zh"
+      ? { filterValue: "筛选值", apply: "应用", enterprise: "企业", person: "个人", legacy: "个人（历史值）" }
+      : { filterValue: "Filter value", apply: "Apply", enterprise: "Organization", person: "Person", legacy: "Person (legacy value)" };
+    await page.goto(`/e2e/private-meeting-harness.html?mode=professional-filter&locale=${locale}`);
+    const trigger = page.getByRole("combobox", { name: copy.filterValue });
+    await expect(trigger).toContainText(copy.person);
+    await trigger.click();
+    for (const label of [copy.enterprise, copy.person, copy.legacy]) await expect(page.getByRole("option", { name: label, exact: true })).toBeVisible();
+    await expect(page.getByRole("option")).toHaveCount(4); // 三个业务值，以及清空项
+    await page.getByRole("option", { name: copy.legacy, exact: true }).click();
+    await page.getByRole("button", { name: copy.apply, exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.__professionalAppliedFilters?.[0]?.value)).toBe("individual");
+    await trigger.click();
+    await page.getByRole("option", { name: copy.person, exact: true }).click();
+    await page.getByRole("button", { name: copy.apply, exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.__professionalAppliedFilters?.[0]?.value)).toBe("person");
+    await page.goto(`/e2e/private-meeting-harness.html?mode=professional-filter&locale=${locale}&table=ordinary`);
+    await trigger.click();
+    for (const label of ["enterprise", "person", "individual"]) await expect(page.getByRole("option", { name: label, exact: true })).toBeVisible();
   }
 });
