@@ -15,14 +15,16 @@ describe("SurrealDB 3.2.3 DDL + DML transaction contract", () => {
     const suffix = Date.now().toString(36);
     const dataTable = `tx_data_${suffix}`;
     const metadataTable = `tx_meta_${suffix}`;
+    const database = process.env.LOCAL_SURREAL_DB ?? "runtime_integration";
     await db.connect(process.env.LOCAL_SURREAL_URL ?? "ws://127.0.0.1:8000/rpc", {
       authentication: {
         username: process.env.LOCAL_SURREAL_ROOT_USER ?? "root",
         password: process.env.LOCAL_SURREAL_ROOT_PASS ?? "root",
       },
       namespace: process.env.LOCAL_SURREAL_NS ?? "main",
-      database: process.env.LOCAL_SURREAL_DB ?? "runtime_integration",
+      database,
     });
+    await db.query(`DEFINE DATABASE IF NOT EXISTS ${database};`).collect();
 
     await db.query(`
       DEFINE TABLE ${dataTable} SCHEMAFULL;
