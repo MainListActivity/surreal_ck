@@ -15,6 +15,9 @@ function fakeDb() {
     async query(sql: string, params: Record<string, unknown> = {}) {
       queries.push({ sql, params });
       if (sql.includes("UPSERT")) {
+        // 只模拟真实 SDK 的提交回执形状；事务原子性由真实库用例验证。
+        expect(sql).toContain("BEGIN TRANSACTION;");
+        expect(sql).toContain("COMMIT TRANSACTION;");
         const id = String(params.id);
         rows.set(id, {
           id,
@@ -31,7 +34,7 @@ function fakeDb() {
           source: params.source,
           detail: params.detail,
         });
-        return [[]];
+        return [{configurationWrite:rows.get(id),auditId:params.eventId}];
       }
       if (sql.includes("SELECT")) {
         // 真实 surrealdb SDK：SELECT ... FROM ONLY $id 的语句结果是裸对象
@@ -136,6 +139,15 @@ describe("PlatformSecretStore 密封仓", () => {
     expect(err).toMatchObject({ code: "secret-write-failed" });
     expect((err as Error).cause).toBeInstanceOf(Error);
     expect(f.queries).toHaveLength(0);
+  });
+
+  test("提交回执不可确认时返回明确失败", async () => {
+    const fixture = new PlatformSecretStore(KEY_A, async () => ({
+      async query() { return [{}]; },
+    }));
+    await expect(fixture.put("fixture_configuration", "example text only", {
+      actor: "fixture-operator", action: "seed",
+    })).rejects.toMatchObject({ code: "secret-write-verify-failed" });
   });
 
   test("非法密钥格式 → 构造即抛错", () => {

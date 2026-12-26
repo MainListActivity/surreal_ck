@@ -39,6 +39,7 @@ const SUITES: Record<string, number> = {
   "server/src/funnel/funnel-event-r4": 5,
   "server/src/activation-summary/store": 1,
   "server/src/platform/secret-store": 1,
+  "server/src/platform/configuration-publication": 5,
   "server/src/release-acceptance/native-quota-cross-repo": 2,
   "server/src/rollout/store": 1,
   "server/ai/mastra/tools/navigation-tools": 4,
