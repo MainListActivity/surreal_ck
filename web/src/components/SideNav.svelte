@@ -3,6 +3,7 @@
   import Avatar from "./Avatar.svelte";
   import Logo from "./Logo.svelte";
   import QuotaNotificationMenu from "./quota/QuotaNotificationMenu.svelte";
+  import WorkspaceLanguagePicker from "./WorkspaceLanguagePicker.svelte";
   import WorkspaceSwitcherPanel from "./WorkspaceSwitcherPanel.svelte";
   import { Plus, House, Coins, Folder, Tag, Settings, Hash, Trash2, Search, BookOpen, Pin, Building2, Video, Scale } from "@lucide/svelte";
   import { workbookTemplatesStore } from "../lib/workbook-templates.svelte";
@@ -97,6 +98,7 @@
 <aside class="side-nav" lang={localeTag($shellCatalog.language)}>
   <div class="sidebar-top">
     <button class="brand" onclick={() => go("home")}><Logo brand={copy.brand} descriptor={copy.brandDescriptor} /></button>
+    <div class="sidebar-language"><WorkspaceLanguagePicker /></div>
     <label class="sidebar-search" aria-label={copy.searchWorkbooks}>
       <Search size={14} color="var(--text-3)" />
       <input type="search" value={query} oninput={handleSearchInput} placeholder={copy.searchPlaceholder} />
@@ -260,6 +262,8 @@
     background: var(--surface);
   }
 
+  .sidebar-language { display: flex; justify-content: flex-end; }
+  @media (max-width: 960px) { .sidebar-language { display: none; } }
   .sidebar-top,
   .sidebar-footer,
   .sidebar-userbar {

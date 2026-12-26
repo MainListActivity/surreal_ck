@@ -19,6 +19,8 @@
     QuotaApiWorkspaceView,
   } from "@surreal-ck/shared/native-quota";
   import { locale, localeTag } from "../../lib/i18n/locale";
+  import { billingZh } from "../../lib/i18n/billing.zh";
+  import { billingEn } from "../../lib/i18n/billing.en";
   import { quotaMessages } from "../../lib/i18n/quota";
   import { api } from "../../lib/api";
   import type { CustomerProductEntitlementView } from "@surreal-ck/shared";
@@ -41,7 +43,11 @@
 
   const copy = $derived(quotaMessages[$locale]);
 
-  let { slug }: { slug: string } = $props();
+  let { slug, embedded = false, billingTrial = null }: { slug: string; embedded?: boolean; billingTrial?: TrialStatus | null } = $props();
+  function subscriptionLabel(status: string | null): string {
+    const labels: Record<string, string> = ($locale === "zh" ? billingZh : billingEn).subscriptionStatuses;
+    return status && Object.hasOwn(labels, status) ? labels[status] : copy.unknownStatus;
+  }
 
   let view = $state<QuotaApiWorkspaceView | null>(null);
   let loading = $state(true);
@@ -81,7 +87,7 @@
   );
   const cards = $derived(detailed ? statusCards(detailed.statuses, $locale, {
     writeStatus: getWorkspaceWriteStatus(),
-    trialEnded: trial?.state === "ended",
+    trialEnded: (embedded ? billingTrial : trial)?.state === "ended",
     subscriptionStatus: detailed.billing_account?.subscription.status ?? null,
   }) : []);
   const pendingChange = $derived(
@@ -101,15 +107,15 @@
     reading = true;
     if (force) {
       refreshing = true;
-      void loadProduct(slug);
+      if (!embedded) void loadProduct(slug);
     } else if (!view) loading = true;
     error = "";
     try {
       // Each source has its own failure state. An unreachable quota ledger is not trial expiry.
       const [quota, trialOk, usage] = await Promise.allSettled([
         loadWorkspaceQuota(slug, force),
-        loadTrial(),
-        loadTranscriptionUsage(slug, lifetime.signal),
+        embedded ? Promise.resolve(true) : loadTrial(),
+        embedded ? Promise.resolve(null) : loadTranscriptionUsage(slug, lifetime.signal),
       ]);
       if (lifetime.signal.aborted) return false;
       view = quota.status === "fulfilled" ? quota.value : null;
@@ -150,7 +156,7 @@
     const stop = startIdleRefresh("quota", async () => {
       if (first) {
         first = false;
-        void loadProduct(current);
+        if (!embedded) void loadProduct(current);
       }
       return await load(false) ? "ok" : "backoff";
     });
@@ -162,9 +168,9 @@
 </script>
 
 <section class="quota-section" aria-label={copy.aria}>
-  {#if trial && !loading}
+  {#if !embedded && trial && !loading}
     <TrialNotice {trial} language={$locale} admin={Boolean(detailed)} details={Boolean(detailed)} />
-  {:else if trialError}<p role="status">{trialError}</p>{/if}
+  {:else if !embedded && trialError}<p role="status">{trialError}</p>{/if}
   <header class="quota-head">
     <div>
       <span class="eyebrow"><Gauge size={13} />{copy.aria}</span>
@@ -206,7 +212,7 @@
       <div>
         <span>{copy.plan}</span>
         <strong>{view.plan_name ? resourcePlanLabel(view.plan_name, view.plan_key, $locale) : copy.unassigned}</strong>
-        <small>{view.subscription_status ?? copy.unknownStatus}</small>
+        <small>{subscriptionLabel(view.subscription_status)}</small>
       </div>
       <div>
         <span>{copy.utilization}</span>
@@ -227,9 +233,7 @@
         <div>
           <span>{copy.applied}</span>
           <h3>{detailed.applied?.plan_name ? resourcePlanLabel(detailed.applied.plan_name, detailed.applied.plan_key, $locale) : copy.noPlan}</h3>
-          {#if detailed.applied}
-            <p>{copy.revision(formatQuotaCount(detailed.applied.plan_revision, $locale))}</p>
-          {:else}
+          {#if !detailed.applied}
             <p>{copy.provisioning}</p>
           {/if}
         </div>
@@ -258,7 +262,7 @@
       >
         <span>
           {copy.billingAccount}<strong>{detailed.billing_account.name}</strong>
-          · {detailed.billing_account.subscription.status}
+          · {subscriptionLabel(detailed.billing_account.subscription.status)}
         </span>
         <ArrowRight size={14} />
       </a>
@@ -304,11 +308,10 @@
           <article class="resource-card">
             <div class="resource-title">
               <div>
-                <span class="resource-kind">{resource.resource}</span>
                 <strong>{quotaResourceLabel(resource, $locale)}</strong>
                 <p>{resource.description ?? (resource.selector.kind === "exact" && resource.selector.table
-                  ? copy.selectorExact(resource.selector.table)
-                  : resource.selector.description === quotaMessages.zh.selectorRegex ? copy.selectorRegex : resource.selector.description)}</p>
+                  ? copy.selectorSpecific
+                  : copy.selectorRegex)}</p>
               </div>
               <div class="resource-count">
                 <strong>{formatQuotaCount(resource.usage.used, $locale)}</strong>
@@ -332,14 +335,9 @@
                   {copy.noLimit}
                 {/if}
               </span>
-              {#if resource.selector.kind === "regex" && resource.selector.pattern}
-                <code>{resource.selector.pattern}</code>
-                {#if resource.selector.matched_tables?.length}
-                  {@const matches = summarizeQuotaMatches(resource.selector.matched_tables)}
-                  <span class="matched-tables">{copy.matched(matches.names.join(copy.listSeparator))}{#if matches.more > 0} · {copy.more(formatQuotaCount(matches.more, $locale))}{/if}</span>
-                {/if}
-              {:else if resource.selector.kind === "exact" && resource.selector.table}
-                <code>{resource.selector.table}</code>
+              {#if resource.selector.kind === "regex" && resource.selector.matched_tables}
+                {@const matches = summarizeQuotaMatches(resource.selector.matched_tables)}
+                <span>{copy.matchedCount(formatQuotaCount(matches.names.length + matches.more, $locale))}</span>
               {/if}
             </div>
           </article>
@@ -350,7 +348,7 @@
     </details>
   {/if}
 
-  {#if view && view.view !== "participant"}
+  {#if !embedded && view && view.view !== "participant"}
   <div class="product-entitlement">
     <div class="usage-head">
       <div>
@@ -373,7 +371,7 @@
         <article>
           <span>{copy.source}</span>
           <strong>{product.content.sources.map((source) => source.kind === "base" ? productPlanLabel(source.label, planKey, $locale, planNameEn) : source.label).join(copy.listSeparator) || copy.noSource}</strong>
-          <p>{productPlanLabel(planName ?? copy.noProduct, planKey, $locale, planNameEn)}{#if product.baseSource.planRevision} · v{product.baseSource.planRevision}{/if}</p>
+          <p>{productPlanLabel(planName ?? copy.noProduct, planKey, $locale, planNameEn)}</p>
         </article>
         <article>
           <span>{copy.aiCredits}</span>
@@ -400,7 +398,6 @@
 
 <style>
   .resource-details > summary { cursor: pointer; margin-bottom: 12px; }
-  .matched-tables { overflow-wrap: anywhere; }
 
   .quota-section {
     flex-shrink: 0;
@@ -563,7 +560,6 @@
   .resource-card { padding: 15px 16px; border: 1px solid var(--border); border-radius: 13px; background: var(--surface-2); }
   .resource-title { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
   .resource-title > div:first-child { min-width: 0; }
-  .resource-kind { margin-right: 7px; padding: 2px 5px; border-radius: 5px; background: var(--primary-light); color: var(--primary); font-size: 11px; font-weight: 750; text-transform: uppercase; }
   .resource-title strong { font-size: 13px; }
   .resource-title p { margin-top: 5px; color: var(--text-3); font-size: 11px; }
   .resource-count { flex-shrink: 0; color: var(--text-3); font-size: 11px; }
@@ -575,7 +571,6 @@
   .meter.unknown { background: repeating-linear-gradient(135deg, var(--soft), var(--soft) 5px, #e2dccf 5px, #e2dccf 10px); }
 
   .resource-meta { display: flex; min-width: 0; flex-wrap: wrap; gap: 8px 12px; margin-top: 8px; color: var(--text-3); font-size: 11px; }
-  .resource-meta code { max-width: 100%; overflow: hidden; padding: 2px 5px; border-radius: 4px; background: var(--soft); color: var(--text-2); text-overflow: ellipsis; white-space: nowrap; }
   .empty-usage { padding: 24px; border: 1px dashed var(--border-dark); border-radius: 13px; color: var(--text-3); font-size: 12px; text-align: center; }
 
   .billing-summary { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; padding: 22px 26px; }

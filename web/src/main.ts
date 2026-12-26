@@ -8,7 +8,7 @@ import { browserChunkRecoveryEnv, recoverFromStaleChunks } from "./lib/chunk-rec
 import { loadFailureZh } from "./lib/i18n/load-failure.zh";
 import { loadFailureEn } from "./lib/i18n/load-failure.en";
 import { currentLocale, setPageLocale } from "./lib/i18n/locale";
-import { resolvePublicLocale } from "./lib/i18n/public-locale";
+import { rememberLoginLocale, resolvePublicLocale } from "./lib/i18n/public-locale";
 import { isPublicRoute, parseRoute } from "./lib/route";
 import { parseRosterInvitation } from "./lib/meeting/roster-invitation";
 import { RUM_PATH, webRumRouteTemplate } from "@surreal-ck/shared/rum-constants";
@@ -154,7 +154,8 @@ async function mountDefaultRoute() {
   if (pathname === "/auth/login" || pathname === "/auth/callback") {
     // 登录前界面按浏览器语言/显式 lang 参数解析（此前只有会议公开路径解析，
     // 英文浏览器首访会被带进中文 IdP 登录页）。登录后的语言偏好逻辑不受影响。
-    setPageLocale(resolvePublicLocale(window.location.search, navigator.languages, document.cookie));
+    if (pathname === "/auth/login") rememberLoginLocale(window.location.search, navigator.languages, document.cookie);
+    else setPageLocale(resolvePublicLocale(window.location.search, navigator.languages, document.cookie));
   }
   if (pathname === "/auth/login") {
     mountLogin();
@@ -175,6 +176,7 @@ async function mountDefaultRoute() {
   }
   const { isAuthenticated, freshSessionToken, hasBooks, beginHomeLogin } = await import("./lib/auth");
   if (!isPublicRoute(route) && !isAuthenticated()) {
+    rememberLoginLocale(window.location.search, navigator.languages, document.cookie);
     const returnTo = `${window.location.pathname}${window.location.search}${window.location.hash}`;
     window.history.replaceState(null, "", `/auth/login?returnTo=${encodeURIComponent(returnTo)}`);
     const attempt = returnTo === "/" && window.self === window.top

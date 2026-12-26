@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { withBeijingZone } from "../../lib/beijing-time-display";
   import { ballotChoiceText, meetingCatalog, tallyText } from "../../lib/i18n/meeting";
   import { onMount } from "svelte";
   import { createMeetingLeaveGuard, refreshBusyAttribute } from "../../lib/meeting/meeting-refresh-guard";
@@ -116,7 +117,7 @@
   const evaluations = $derived(archived && !archivedBasis && archivedResults?.size
     ? new Map([...voting.evaluations, ...archivedResults]) : voting.evaluations);
   const archivedHint = $derived(!archived || votingSourceLoading ? undefined
-    : archivedBasis?.correction ? copy.archiveCorrected(archivedBasis.correction.version, formatBeijingTime(archivedBasis.correction.correctedAt))
+    : archivedBasis?.correction ? copy.archiveCorrected(archivedBasis.correction.version, withBeijingZone(formatBeijingTime(archivedBasis.correction.correctedAt)))
     : archivedBasis ? copy.archiveFixed
     : archivedReadFailed ? copy.archiveFixedUnavailable
     : !archivedResults ? copy.archiveFixedLoading
@@ -736,7 +737,7 @@
       {#if notice}
         <div class="tally-notice" role="note">
           <strong>{tallyNoticeLabel(notice, noticeCopy)}</strong>
-          {#if notice.capturedAt}<p class="hint">{noticeCopy.capturedAt(formatBeijingTime(notice.capturedAt))}</p>{/if}
+          {#if notice.capturedAt}<p class="hint">{noticeCopy.capturedAt(withBeijingZone(formatBeijingTime(notice.capturedAt)))}</p>{/if}
           {#if notice.differences.length}
             <details ontoggle={(event) => { if (event.currentTarget.open) openedNotices[poll.id] = true; }}>
               <summary>{noticeCopy.differences(notice.differenceTotal ?? notice.differences.length)}</summary>

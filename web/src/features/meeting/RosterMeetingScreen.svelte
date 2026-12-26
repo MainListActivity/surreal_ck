@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { withBeijingZone } from "../../lib/beijing-time-display";
   import { getWebRuntimeConfig } from "../../runtime-config";
   import QuotaToast from "../../components/quota/QuotaToast.svelte";
   import RecordingIndicator from "./RecordingIndicator.svelte";
@@ -725,7 +726,7 @@
                 <li>
                   <div class="statement-meta">
                     <span class="kind-tag">{item.kind === "question" ? copy.question : copy.statement}</span>
-                    <time datetime={item.created_at}>{formatBeijingTime(item.created_at)}</time>
+                    <time datetime={item.created_at}>{withBeijingZone(formatBeijingTime(item.created_at))}</time>
                   </div>
                   <p>{item.content}</p>
                 </li>

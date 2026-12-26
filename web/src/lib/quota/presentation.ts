@@ -194,7 +194,7 @@ const LEGACY_PLAN = /^(?:(?:lawyer|律师)[ _-]*)?(?:plus|pro|max)(?:_v[0-9]+)?$
 
 export function resourcePlanLabel(name: string, key: string | null, language: Locale): string {
   // 现售 Team 和 Business 共享历史资源模板，不能把资源名转换为商品名。
-  return LEGACY_PLAN.test(key ?? "") || LEGACY_PLAN.test(name)
+  return key === "trial_v4" || name === "Trial v4" || LEGACY_PLAN.test(key ?? "") || LEGACY_PLAN.test(name)
     ? quotaMessages[language].workspaceResourceRules : trialText(name, language);
 }
 

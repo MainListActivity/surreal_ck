@@ -38,7 +38,17 @@
 ## 激活诊断的日志位置
 
 - 激活工作进程 stdout/stderr（含桥接走同端口还是旁路的定论行、各阶段计时）落在发布根目录下 `deploy-state/<release-id>.log`，不进 journald（保持发布工具不依赖主机日志的约定）。
-- 桥接进程自身的应用输出（boot 步骤、`[server] listening` 端口与 reusePort 标志）在 `deploy-state/bridge.log`；每次激活开头截断，只保留最近一次。正式 unit 的应用日志仍按 systemd unit 正常进 journald。
+- 桥接进程（切换前先启动的新版本临时实例）的应用输出在 `deploy-state/bridge.log`，**不在 journald**，`journalctl -u <桥接 unit>` 查不到应用报错。它每次启动临时实例都会清空，只保留最近一次；临时实例失败时，末尾 120 行会先抄进 `<release-id>.log`。正式 unit 的应用日志仍按 systemd unit 正常进 journald。
+- 临时实例的进程退出后立即判失败，不等健康窗口（默认 600 秒）走完；进程还在运行时才等满。已经监听端口后退出的，不再换端口重试；没能监听的（旧版本不支持同端口），仍换到旁路端口再试一次。
+- 激活失败时，GitHub 日志只显示一行固定摘要：`startup-failure: reason=<process-exited|timeout> exit=<退出码> last-completed-step=<最后完成的启动步骤>`。`last-completed-step` 是最后**完成**的步骤，出错的是它的下一步。错误原文在主机上看：
+
+  ```bash
+  cd <ORIGIN_RELEASE_DIR>/deploy-state
+  grep 'bridge: log' <release-id>.log | tail -n 40   # 本次激活的错误原文
+  tail -n 120 bridge.log                             # 最近一次临时实例的完整输出
+  ```
+
+  原文可能包含库名，不要贴到公开的 PR、issue 或 GitHub 日志。
 - 排查「桥接是否就绪后才停主服务」类问题：对照 `<release-id>.log` 的 `bridge: ... is serving ... (reusePort, sha ...)` 行与 restart 行的时间顺序，以及 `bridge.log` 的 listening 时间戳。
 
 ## 文档中的站位符
