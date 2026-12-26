@@ -32,7 +32,7 @@ function rows(result: unknown): Record<string, unknown>[] {
 
 function queryClient() {
   if (!db) throw new Error("integration database not initialized");
-  return { query: async (sql: string, params?: Record<string, unknown>) => await db!.query(sql, params) };
+  return { query: async (sql: string, params?: Record<string, unknown>) => await db!.query(sql, params), beginTransaction: () => db!.beginTransaction() };
 }
 
 function app() {
