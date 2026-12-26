@@ -298,7 +298,7 @@ localTest("模板事务持续冲突返回可重试 409，清理后用同一试�
   }
 }, 30_000);
 
-localTest("异步试用任务在内部重试；耗尽后安全清理并可用同键重投", async () => {
+localTest("异步试用任务在内部重试；续跑满 10 分钟仍冲突才失败告警，清理干净后可用同键重投", async () => {
   await seedQuotaPlans({ getDbSession: async () => db, namespace: "main" });
   const [revisions] = await db.query<[unknown[]]>("SELECT VALUE active_revision FROM quota_plan WHERE plan_key = 'trial';");
   const jobOffer = { ...offer, resourceRevision: String(revisions[0]) };
@@ -335,7 +335,10 @@ localTest("异步试用任务在内部重试；耗尽后安全清理并可用同
         } };
       },
     });
-    const jobs = new ProTrialJobs(new SurrealTrialJobStore(async () => db), trialStore, creator);
+    let clock = 0;
+    const alerts: string[] = [];
+    const jobs = new ProTrialJobs(new SurrealTrialJobStore(async () => db), trialStore, creator, () => clock,
+      async alert => { alerts.push(alert.key); });
     const input = { subject: "owner", email: "fixture@example.invalid", accountKey, name: "Async Trial",
       slug: `trial-${accountKey}`, key: "original", offerRevision: jobOffer.revision };
     const { jobId } = await jobs.submit(input);
@@ -351,10 +354,17 @@ localTest("异步试用任务在内部重试；耗尽后安全清理并可用同
     const worker = jobs.startWorker();
     try {
       if (scenario === "exhausted") {
+        for (const deadline = Date.now() + 15_000; attempts < 6 || (await jobs.status(input.subject, jobId)).state !== "queued";) {
+          if (Date.now() > deadline) throw new Error("冲突后任务没有重新排队");
+          await Bun.sleep(25);
+        }
+        expect(alerts).toEqual([]);
+        clock = 10 * 60_000;
         expect(await terminal()).toMatchObject({
           state: "failed", error: { status: 409, code: "workspace-provisioning-conflict", retryable: true },
         });
-        expect(attempts).toBe(6);
+        expect(attempts).toBe(12);
+        expect(alerts).toEqual([`pro-trial-conflict:${jobId}`]);
         const [workspaces, members, subscriptions, claims, info] = await db.query<
           [unknown[], unknown[], unknown[], Record<string, unknown>[], { databases: Record<string, unknown> }]
         >(`SELECT id FROM workspace WHERE slug = $slug;
@@ -372,7 +382,7 @@ localTest("异步试用任务在内部重试；耗尽后安全清理并可用同
       } else {
         expect(await terminal()).toMatchObject({ state: "succeeded", result: { slug: input.slug, state: "active" } });
       }
-      expect(attempts).toBe(scenario === "once" ? 2 : 7);
+      expect(attempts).toBe(scenario === "once" ? 2 : 13);
     } finally {
       worker.stop();
       await Promise.allSettled(connections.map(connection => connection.close()));
