@@ -4,6 +4,7 @@ import tailwindcss from "@tailwindcss/vite";
 import { fileURLToPath } from "node:url";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isWorkbookEditPreloadAsset, workbookEditPreloadName } from "./src/lib/workbook-edit-preload";
+import { LOGIN_CONNECTION_PREWARM_KEY, LOGIN_CONNECTION_PREWARM_META } from "./src/lib/login-connection-prewarm";
 
 import { injectWebRuntimeConfig, validateWebRuntimeConfig, WEB_RUNTIME_CONFIG_PLACEHOLDER } from "@surreal-ck/shared/web-runtime-config";
 import type { WebRuntimeConfig } from "@surreal-ck/shared/web-runtime-config";
@@ -209,6 +210,15 @@ export default defineConfig({
           if ((!hints.length && !authHints.length && !loginView.length) || !html.includes(marker)) return;
           const script = `<script>(() => {
             const path = location.pathname;
+            // Only remember the explicit top-level default sign-in. The actual
+            // IdP form is in another document/origin; mounting this shell is not
+            // evidence that the form can be used. No connection fetch here.
+            if (window.self === window.top && path !== "/auth/callback") {
+              try {
+                if (path === "/auth/login" && location.search === "") sessionStorage.setItem(${JSON.stringify(LOGIN_CONNECTION_PREWARM_KEY)}, "1");
+                else sessionStorage.removeItem(${JSON.stringify(LOGIN_CONNECTION_PREWARM_KEY)});
+              } catch {}
+            }
             let selected, preloadLogin = false;
             if (path === "/auth/login" || path === "/auth/callback") {
               selected = ${JSON.stringify(authHints)};
@@ -236,15 +246,10 @@ export default defineConfig({
               link.href = "/" + file;
               document.head.append(link);
             }
-            // 手动停留的登录页可预暖同源静态分包。匿名首页马上离站，不能让
-            // 跨导航的低优先级预取抢占 OIDC 带宽；返站后仍走原构建图。
-            if (preloadLogin && path !== "/" && window.self === window.top) {
-              for (const file of ${JSON.stringify([...connection])}) {
-                fetch("/" + file, { priority: "low", keepalive: true }).catch(() => {});
-              }
-            }
           })();</script>`;
-          return html.replace(marker, () => `<meta name="workbook-list-preload" content="${[...list].join(" ")}">` + script + marker);
+          // This is an inert build-specific list. A successful login's existing
+          // authenticated startup callback consumes it, never the login shell.
+          return html.replace(marker, () => `<meta name="workbook-list-preload" content="${[...list].join(" ")}"><meta name="${LOGIN_CONNECTION_PREWARM_META}" content="${[...connection].join(" ")}">` + script + marker);
         },
       },
     },

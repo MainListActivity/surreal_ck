@@ -1,4 +1,5 @@
 import { rememberEntry } from "./lib/startup-clock";
+import { consumeLoginConnectionIntent, LOGIN_CONNECTION_PREWARM_META, prewarmLoginConnection } from "./lib/login-connection-prewarm";
 
 import "./app.css";
 import { monitorApi } from "./lib/api-outage";
@@ -87,6 +88,11 @@ function mountLogin(attempt?: Promise<boolean>) {
 function mountCallback() {
   // 顶层回调不等待选择器的脚本和样式。嵌入页仍在挂载后判断是否由父页换票。
   const href = window.location.href;
+  // Consume (even if this callback fails) only the inert intent from the
+  // explicit, top-level default login. Authentication still owns the handoff.
+  let connectionPrewarm = consumeLoginConnectionIntent(window.self === window.top, () => sessionStorage)
+    ? document.querySelector<HTMLMetaElement>(`meta[name="${LOGIN_CONNECTION_PREWARM_META}"]`)?.content
+    : undefined;
   const exchange = window.self === window.top
     ? import("./lib/auth").then(({ handleCallback }) => handleCallback(href))
     : undefined;
@@ -121,6 +127,14 @@ function mountCallback() {
         exchange,
         onprepare(path: string) {
           activeRumTemplate = webRumRouteTemplate(new URL(path, window.location.origin).pathname);
+          // onprepare runs only after the existing successful authentication
+          // and after initiating the high-priority authorized startup request.
+          // The external IdP form is no longer competing for this bandwidth.
+          if (connectionPrewarm) {
+            const files = connectionPrewarm;
+            connectionPrewarm = undefined;
+            prewarmLoginConnection(files, window.fetch.bind(window));
+          }
           // 根路径可能只展示选择器，等用户选库再与选库请求并行加载 App。
           if (path !== "/") void preload();
         },

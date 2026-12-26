@@ -233,9 +233,17 @@ test("explicit login still warms only static same-origin assets", async ({ page,
     if (url.origin !== origin) crossOriginAsset = true;
     else warm.add(url.pathname);
   });
-  await page.route(origin + "/idp/authorize**", r => r.fulfill({ status: 200, contentType: "text/html", body: "<title>Test IdP</title>" }));
+  const submissions = await prepareLoginProbe(page, origin);
   await page.goto("/auth/login", { waitUntil: "commit" });
+  const form = page.getByLabel("Fixture account");
+  const submit = page.getByRole("button", { name: "Continue sign-in" });
+  await expect(form).toBeEditable();
+  await expect(submit).toBeEnabled();
+  await form.fill("example");
+  expect(warm.size).toBe(0);
+  await submit.click();
   await expect.poll(() => warm.size).toBe(3);
+  expect(submissions()).toBe(1);
   expect([...warm].every(path => /^\/assets\/[\w.-]+-[\w-]{8}\.js$/u.test(path))).toBe(true);
   expect(crossOriginAsset).toBe(false);
   const bytes = [...warm].reduce((sum, path) =>
@@ -243,6 +251,29 @@ test("explicit login still warms only static same-origin assets", async ({ page,
   expect(bytes).toBeLessThanOrEqual(108 * 1024);
 });
 
+
+test("rejected explicit login callback does not prewarm or request a workspace", async ({ page, baseURL }) => {
+  const origin = baseURL!;
+  let warm = 0;
+  let tokens = 0;
+  let startup = 0;
+  page.on("request", request => {
+    const url = new URL(request.url());
+    if (url.origin !== origin) return;
+    if (request.resourceType() === "fetch" && url.pathname.startsWith("/assets/")) warm++;
+    if (url.pathname === "/api/auth/token") tokens++;
+    if (url.pathname === "/api/session/startup-workspace") startup++;
+  });
+  await page.route("**/api/rum/**", route => route.fulfill({ status: 204 }));
+  await page.route(origin + "/idp/authorize**", route => route.fulfill({
+    status: 302, headers: { location: origin + "/auth/callback?code=fixture-code&state=unissued-state" },
+  }));
+  await page.goto("/auth/login", { waitUntil: "commit" });
+  await expect(page.getByRole("link", { name: /Back to sign[- ]in|返回登录/iu })).toBeVisible();
+  expect(warm).toBe(0);
+  expect(tokens).toBe(0);
+  expect(startup).toBe(0);
+});
 
 // Same loopback login and workspace fixtures as the functional tests. Unlike a
 // mounted SPA or a redirect document, this IdP fixture includes an editable
@@ -496,6 +527,8 @@ for (const entry of ["default", "switch", "anonymous"] as const) {
           const callback = meter.rows.find(row => row.callback);
           expect(callback).toBeDefined();
           expect(new Set(warm.map(row => row.asset)).size).toBe(entry === "default" ? 3 : 0);
+          expect(warm.filter(row => row.start <= formReady)).toHaveLength(0);
+          if (entry === "default") expect(warm.filter(row => row.start >= submittedAt)).toHaveLength(3);
           console.log("LOGIN_RESOURCE_MEASURE", JSON.stringify({
             entry, profile, browser: browser.version(), network: loginProbeNetwork,
             loginForm: meter.phase(start, formReady),
