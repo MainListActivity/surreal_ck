@@ -521,7 +521,7 @@ test("纸质代录只有确认回执后通知案件进度刷新", async ({ page 
   expect(submitted).toBe(1);
 });
 
-test("名册主体类型中文界面不显示原始枚举，普通表选项保留原文", async ({ page }) => {
+test("名册仅两项主体类型，中英文显示历史个人且不改原值，普通表保留原文", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message.slice(0, 400)));
   page.on("response", response => {
@@ -532,18 +532,29 @@ test("名册主体类型中文界面不显示原始枚举，普通表选项保�
   try {
     await page.goto("/e2e/private-meeting-harness.html?mode=professional-labels&locale=zh");
     await expect(page.getByRole("group", { name: "主体类型", exact: true })).toBeVisible();
-    for (const label of ["企业", "个人", "自然人"]) {
+    for (const label of ["企业", "个人"]) {
       await expect(page.getByRole("button", { name: label, exact: true })).toBeVisible();
     }
+    await expect(page.getByRole("group", { name: "主体类型", exact: true }).getByRole("button")).toHaveCount(2);
+    await expect(page.getByRole("button", { name: "自然人", exact: true })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "个人", exact: true })).toHaveAttribute("aria-pressed", "true");
+    expect(await page.evaluate(() => window.__professionalLabelValues?.subject_type)).toBe("individual");
+    await page.getByRole("button", { name: "个人", exact: true }).click();
+    expect(await page.evaluate(() => window.__professionalLabelValues?.subject_type)).toBe("individual");
     await expect(page.getByRole("button", { name: "企业", exact: true })).toHaveAttribute("aria-pressed", "false");
     for (const value of ["enterprise", "person", "individual"]) {
       await expect(page.getByRole("button", { name: value, exact: true })).toHaveCount(0);
     }
     await page.goto("/e2e/private-meeting-harness.html?mode=professional-labels&locale=en");
-    for (const label of ["Organization", "Person", "Individual"]) {
+    for (const label of ["Organization", "Person"]) {
       await expect(page.getByRole("button", { name: label, exact: true })).toBeVisible();
     }
+    await expect(page.getByRole("group", { name: "主体类型", exact: true }).getByRole("button")).toHaveCount(2);
+    await expect(page.getByRole("button", { name: "Individual", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Person", exact: true })).toHaveAttribute("aria-pressed", "true");
+    expect(await page.evaluate(() => window.__professionalLabelValues?.subject_type)).toBe("individual");
+    await page.getByRole("button", { name: "Person", exact: true }).click();
+    expect(await page.evaluate(() => window.__professionalLabelValues?.subject_type)).toBe("individual");
     await page.goto("/e2e/private-meeting-harness.html?mode=professional-labels&locale=zh&table=ordinary");
     for (const value of ["enterprise", "person", "individual"]) {
       await expect(page.getByRole("button", { name: value, exact: true })).toBeVisible();

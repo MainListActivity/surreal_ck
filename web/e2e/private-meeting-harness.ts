@@ -6,6 +6,7 @@ declare global {
     __roomConnected?: number;
     __roomInstances?: unknown[];
     __transcriptSockets?: FakeTranscriptSocket[];
+    __professionalLabelValues?: { subject_type: string };
   }
 }
 
@@ -55,10 +56,12 @@ if (params.get("mode") === "paper-intake") {
   const { setPageLocale } = await import("../src/lib/i18n/locale");
   setPageLocale(params.get("locale") === "en" ? "en" : "zh");
   const { default: RecordForm } = await import("../src/features/editor/components/RecordForm.svelte");
+  const values = { subject_type: params.get("table") === "ordinary" ? "person" : "individual" };
+  window.__professionalLabelValues = values;
   mount(RecordForm, { target, props: {
     tableName: params.get("table") === "ordinary" ? "ent_fixture" : "creditor_roster",
     columns: [{ key: "subject_type", label: "主体类型", fieldType: "single_select", options: ["enterprise", "person", "individual"] }],
-    values: { subject_type: "person" },
+    values,
   } });
 } else if (params.get("mode") === "roster-public-schedule") {
   const { setPageLocale } = await import("../src/lib/i18n/locale");
