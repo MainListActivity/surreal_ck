@@ -125,6 +125,8 @@ sleep() {
     expect(launch(h, id, { extraEnv: { ...BRIDGE, T_HEALTH_BAD_BRIDGE: "1", ORIGIN_BRIDGE_HEALTH_TIMEOUT_SEC: "5" } }).exitCode).toBe(0);
     const s = await waitTerminal(h, id);
     expect(s.state).not.toBe("healthy");
+    // 进程仍在运行时不能提前判死，须等满窗口。
+    expect(run(h, ["--public-log", id]).stdout).toContain("startup-failure: reason=timeout");
     expect(currentBasename(h)).toBe("rel-old");
     const calls = gateCalls(h);
     expect(countPrefix(calls, `systemctl:restart ${SERVICE}`)).toBe(0);
@@ -344,6 +346,41 @@ curl() {
     expect(runs[0]).toContain("--setenv=PORT=8080");
     expect(runs[1]).toContain("--setenv=PORT=8081");
     expect(indexOfPrefix(calls, "curl-bridge:")).toBeGreaterThan(-1);
+  });
+
+  t("新版本监听后退出：不换端口重试，立即失败；原文留主机日志，公开摘要只含固定字段", async () => {
+    const h = makeHarness();
+    const id = "rel-sameport-crash";
+    stageRelease(h, id, { target: "explicit", filtered: true, runtimeRelease: true });
+    const startedAt = Date.now();
+    expect(launch(h, id, { extraEnv: { ...BRIDGE, T_BRIDGE_DEAD: "1", T_BRIDGE_LISTENING: "1" } }).exitCode).toBe(0);
+    const terminal = await waitTerminal(h, id);
+    // 健康窗口保持默认 600 秒，能在测试时限内结束即证明没有空等。
+    expect(Date.now() - startedAt).toBeLessThan(TEST_TIMEOUT_MS);
+    expect(terminal.state).toBe("failed");
+    expect(terminal.note).toContain("bridge health check failed");
+    expect(currentBasename(h)).toBe("rel-old");
+    const calls = gateCalls(h);
+    expect(countPrefix(calls, "systemd-run:")).toBe(1);
+    expect(calls).not.toContain(`systemctl:restart ${SERVICE}`);
+    expect(existsSync(join(h.stateDir, "bridge.active"))).toBe(false);
+    expect(run(h, ["--log", id]).stdout).toContain("bridge: log error: private-detail ws_secret");
+    const published = run(h, ["--public-log", id]).stdout;
+    expect(published).toContain("startup-failure: reason=process-exited exit=1 last-completed-step=system-schema\n");
+    expect(published).not.toContain("private-detail");
+  });
+
+  t("旁路进程退出：不等健康窗口走完", async () => {
+    const h = makeHarness();
+    const id = "rel-sideport-crash";
+    stageRelease(h, id, { target: "explicit", filtered: true, runtimeRelease: true });
+    expect(launch(h, id, { extraEnv: { ...BRIDGE, T_BRIDGE_DEAD: "1", T_HEALTH_BAD_BRIDGE: "1" } }).exitCode).toBe(0);
+    expect((await waitTerminal(h, id)).state).toBe("failed");
+    expect(currentBasename(h)).toBe("rel-old");
+    expect(countPrefix(gateCalls(h), "systemd-run:")).toBe(2);
+    const log = run(h, ["--log", id]).stdout;
+    expect(log.match(/begin .*-bridge diagnostics/g)).toHaveLength(2);
+    expect(run(h, ["--public-log", id]).stdout).toContain("startup-failure: reason=process-exited exit=1");
   });
 
   t("无 sha 载体（旧发布形态）：直接旁路，不尝试同端口", async () => {
