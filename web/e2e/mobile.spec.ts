@@ -202,3 +202,61 @@ test("meeting lobby lazily loads roster administration for admins only", async (
     release();
   }
 });
+
+test("workspace language is directly available on desktop and mobile and survives reload", async ({ page, context, baseURL }) => {
+  await context.addCookies([{ name: "mp_lang", value: "en", url: baseURL! }]);
+  await fixtures(page, baseURL!);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("/e2e/mobile.html?home");
+  const desktop = page.locator(".sidebar-language select");
+  await expect(desktop).toBeVisible();
+  await desktop.selectOption("zh");
+  await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
+  await page.reload();
+  await expect(desktop).toHaveValue("zh");
+  await page.setViewportSize({ width: 375, height: 812 });
+  const mobile = page.locator(".mobile-language select");
+  await expect(mobile).toBeVisible();
+  await mobile.selectOption("en");
+  await expect(page.locator("html")).toHaveAttribute("lang", "en");
+  await page.reload();
+  await expect(mobile).toHaveValue("en");
+});
+
+for (const lang of ["zh", "en"] as const) {
+  test(`billing highlights three business limits without internal names (${lang})`, async ({ page, context, baseURL }) => {
+    await context.addCookies([{ name: "mp_lang", value: lang, url: baseURL! }]);
+    await fixtures(page, baseURL!);
+    const rule = (key: string, used: number, limit: number) => ({
+      key, resource: key === "entity-tables" ? "table" : key.startsWith("entity-fields") ? "field" : "record",
+      label: `internal ${key}`, selector: { kind: "regex", description: "internal pattern" },
+      usage: { kind: "finite", used, limit, remaining: Math.max(0, limit - used), over_by: 0,
+        utilization_percent: used / limit * 100, at_limit: used === limit, over_limit: used > limit },
+    });
+    const resources = [rule("entity-tables", 2, 20), rule("entity-fields:ent_private_a", 5, 10),
+      rule("entity-fields:ent_private_b", 8, 8), rule("entity-records:ent_private_a", 70, 100),
+      ...Array.from({ length: 242 }, (_, i) => rule(`fallback-record:internal_${i}`, 0, 10))];
+    await page.route(/\/api\/workspaces\/fixture\/quota(?:\?.*)?$/, route => route.fulfill({ json: {
+      view: "workspace_admin", applied: { plan_name: "Trial", plan_key: "trial", plan_revision: 1, entitlement_revision: 1 },
+      desired: null, billing_account: null, resources, stale: false, usage_trusted: true,
+      statuses: { capacity: "at_limit", compliance: "compliant", sync: "in_sync", service_mode: "standard", ledger: "ready" },
+      observed_at: "2026-12-25T00:00:00Z", cache_age_ms: 0,
+    } }));
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto("/e2e/mobile.html?billing");
+    const quota = page.locator(".quota-section");
+    const applied = lang === "zh" ? "试用资源规则" : "Trial resource rules";
+    const labels = lang === "zh" ? ["业务表数", "单表字段数", "单表记录数"] : ["Business tables", "Fields per table", "Records per table"];
+    await expect(quota.getByText(applied, { exact: true })).toBeVisible();
+    const cards = quota.locator(".resource-card");
+    await expect(cards).toHaveCount(3);
+    for (const label of labels) await expect(cards.getByText(label, { exact: true })).toBeVisible();
+    await expect(cards.nth(1).locator(".resource-count")).toHaveText(/8\s*\/\s*8/);
+    await expect(quota).not.toContainText(/internal_|ent_private_|246|internal pattern/);
+    await expect(quota.getByText(lang === "zh" ? "已用满" : "At the limit", { exact: true })).toBeVisible();
+    await page.setViewportSize({ width: 375, height: 812 });
+    await expect(cards).toHaveCount(3);
+    await expect(cards.nth(1)).toBeVisible();
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  });
+}

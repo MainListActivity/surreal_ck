@@ -194,6 +194,7 @@ const LEGACY_PLAN = /^(?:(?:lawyer|律师)[ _-]*)?(?:plus|pro|max)(?:_v[0-9]+)?$
 
 export function resourcePlanLabel(name: string, key: string | null, language: Locale): string {
   // 现售 Team 和 Business 共享历史资源模板，不能把资源名转换为商品名。
+  if (/^trial(?:_v[0-9]+)?$/i.test(key ?? "") || /^trial(?: v[0-9]+)?$/i.test(name)) return quotaMessages[language].trialResourceRules;
   return LEGACY_PLAN.test(key ?? "") || LEGACY_PLAN.test(name)
     ? quotaMessages[language].workspaceResourceRules : trialText(name, language);
 }
@@ -293,6 +294,28 @@ export function statusCards(statuses: QuotaApiStatuses, language = currentLocale
     { key: "sync", title: copy.syncTitle, ...syncPresentation(statuses.sync, language) },
     { key: "service", title: copy.serviceTitle, ...service },
   ] as const;
+}
+
+const CUSTOMER_QUOTA_KEYS = ["entity-tables", "entity-fields", "entity-records"] as const;
+
+/** One customer-facing card per commercial rule. Never expose physical table names. */
+export function customerQuotaHighlights(resources: readonly QuotaApiResource[]): readonly {
+  key: (typeof CUSTOMER_QUOTA_KEYS)[number]; usage: QuotaApiResource["usage"]; incomplete: boolean; perTable: boolean;
+}[] {
+  return CUSTOMER_QUOTA_KEYS.flatMap(key => {
+    const matches = resources.filter(resource => resource.key === key || resource.key.startsWith(`${key}:`));
+    if (!matches.length) return [];
+    const usages = matches.map(resource => resource.usage);
+    const finite = usages.filter(usage => usage.kind === "finite");
+    const comparable = finite.filter(usage => usage.utilization_percent !== null);
+    // For per-table limits use the highest observed utilization, not a sum of
+    // different tables (which would suggest a nonexistent workspace-wide limit).
+    const highest = comparable.reduce<(typeof comparable)[number] | undefined>((best, usage) =>
+      !best || (usage.utilization_percent ?? -1) > (best.utilization_percent ?? -1) ? usage : best, undefined);
+    const usage = highest ?? finite[0] ?? usages.reduce((best, next) =>
+      next.used !== null && (best.used === null || BigInt(next.used) > BigInt(best.used)) ? next : best);
+    return [{ key, usage, incomplete: usages.some(value => value.used === null), perTable: key !== "entity-tables" }];
+  });
 }
 
 export function quotaResourceLabel(resource: Pick<QuotaApiResource, "label" | "key">, language = currentLocale.current): string {
