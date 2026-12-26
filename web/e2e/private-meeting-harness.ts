@@ -9,6 +9,7 @@ declare global {
     __professionalLabelValues?: { subject_type: string };
     __professionalSavedColumns?: { key: string; label: string; options?: string[] }[];
     __professionalAppliedFilters?: { key: string; op: string; value: unknown }[];
+    __professionalSetLegacyPresence?: (value: boolean | null) => void;
   }
 }
 
@@ -65,6 +66,11 @@ if (params.get("mode") === "paper-intake") {
     columns: [{ key: "subject_type", label: "主体类型", fieldType: "single_select", options: ["enterprise", "person", "individual"] }],
     values,
   } });
+} else if (params.get("mode") === "roster-english-import") {
+  const { setPageLocale } = await import("../src/lib/i18n/locale");
+  setPageLocale(params.get("locale") === "en" ? "en" : "zh");
+  const { default: ClaimsImportDialog } = await import("../src/components/ClaimsImportDialog.svelte");
+  mount(ClaimsImportDialog, { target, props: { workspaceSlug: "fixture", layout: "page" } });
 } else if (params.get("mode") === "professional-field-settings" || params.get("mode") === "professional-filter") {
   const { setPageLocale } = await import("../src/lib/i18n/locale");
   setPageLocale(params.get("locale") === "en" ? "en" : "zh");

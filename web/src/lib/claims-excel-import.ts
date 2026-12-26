@@ -1,4 +1,6 @@
 import { parseCreditorSubjectType } from "./professional-field-label";
+import { ROSTER_EN_EXPECTED_HEADERS, ROSTER_EN_FIELD_ALIASES } from "./creditor-roster-headers";
+import type { Locale } from "./i18n/locale";
 /**
  * 11.1 债权对账：管理人 Excel 名册 / 账面导入。
  * 校验规则见 docs/claims-reconciliation/excel-templates.md 与 data-model.md。
@@ -78,11 +80,11 @@ export const LEDGER_FIELD_LABELS: Record<string, string> = {
  * 缺少主体类型列时按识别码与名称推断，已映射字段按原值校验。
  */
 export const ROSTER_FIELD_ALIASES: Record<string, readonly string[]> = {
-  subject_type: ["主体类型", "类型", "债权人类型", "主体类别", "类别", "主体"],
-  name: ["名称", "债权人名称", "债权人", "主体名称", "单位名称", "公司名称", "姓名"],
-  identity_code: ["唯一识别码", "识别码", "唯一标识", "统一社会信用代码", "社会信用代码", "身份证号", "身份证号码", "证件号", "证件号码", "主体识别码"],
-  contact_name: ["对接联系人", "联系人", "对接人", "联系人姓名"],
-  contact_channel: ["联系方式", "联系渠道", "联系电话", "电话", "手机号", "手机", "邮箱", "联系邮箱"],
+  subject_type: ["主体类型", "类型", "债权人类型", "主体类别", "类别", "主体", ...ROSTER_EN_FIELD_ALIASES.subject_type],
+  name: ["名称", "债权人名称", "债权人", "主体名称", "单位名称", "公司名称", "姓名", ...ROSTER_EN_FIELD_ALIASES.name],
+  identity_code: ["唯一识别码", "识别码", "唯一标识", "统一社会信用代码", "社会信用代码", "身份证号", "身份证号码", "证件号", "证件号码", "主体识别码", ...ROSTER_EN_FIELD_ALIASES.identity_code],
+  contact_name: ["对接联系人", "联系人", "对接人", "联系人姓名", ...ROSTER_EN_FIELD_ALIASES.contact_name],
+  contact_channel: ["联系方式", "联系渠道", "联系电话", "电话", "手机号", "手机", "邮箱", "联系邮箱", ...ROSTER_EN_FIELD_ALIASES.contact_channel],
 };
 
 export const LEDGER_FIELD_ALIASES: Record<string, readonly string[]> = {
@@ -107,6 +109,8 @@ export type ClaimsMappingDetection = {
   unmapped: Array<{ index: number; header: string }>;
   /** 缺少的必填官方字段 key。 */
   missing: string[];
+  /** 有多个来源列或目标列的歧义：留待人工确认，不自动选第一个。 */
+  ambiguous: string[];
   /** 表头与官方列名完全一致。 */
   exact: boolean;
 };
@@ -281,7 +285,7 @@ function assertHeaders(headerRow: string[] | undefined, expected: readonly strin
 
 /** 表头归一：去空白（含全角空格）与常见分隔符，便于同义表头匹配。 */
 function normalizeHeader(value: string): string {
-  return value.replace(/[\s　]/gu, "").replace(/[（(].*?[）)]/gu, "").trim();
+  return value.replace(/[\s　]/gu, "").replace(/[（(].*?[）)]/gu, "").toLowerCase().trim();
 }
 
 /** 一类导入的字段规格：官方表头、同义表头、必填字段、字段文案。 */
@@ -326,31 +330,47 @@ export function detectClaimsFieldMapping(
   const headers = headerRow ?? [];
   const sourceTargets: Array<string | null> = headers.map(() => null);
   const columns: Record<string, number> = {};
-  const taken = new Set<string>();
-
-  const aliasToField = new Map<string, string>();
+  const aliasToFields = new Map<string, Set<string>>();
   for (const [field, names] of Object.entries(spec.aliases)) {
-    for (const name of names) aliasToField.set(normalizeHeader(name), field);
+    for (const name of names) {
+      const key = normalizeHeader(name);
+      const candidates = aliasToFields.get(key) ?? new Set<string>();
+      candidates.add(field);
+      aliasToFields.set(key, candidates);
+    }
   }
 
+  const fieldSources = new Map<string, number[]>();
+  const ambiguous = new Set<string>();
   headers.forEach((raw, index) => {
-    const header = normalizeHeader(raw);
-    if (!header) return;
-    const field = aliasToField.get(header);
-    if (!field || taken.has(field)) return;
-    taken.add(field);
-    columns[field] = index;
-    sourceTargets[index] = field;
+    const candidates = aliasToFields.get(normalizeHeader(raw));
+    if (!candidates?.size) return;
+    if (candidates.size !== 1 && spec === ROSTER_FIELD_SPEC) {
+      candidates.forEach((field) => ambiguous.add(field));
+      return;
+    }
+    const field = [...candidates].at(spec === ROSTER_FIELD_SPEC ? 0 : -1)!;
+    fieldSources.set(field, [...(fieldSources.get(field) ?? []), index]);
   });
+  for (const [field, sources] of fieldSources) {
+    if (sources.length !== 1 && spec === ROSTER_FIELD_SPEC) ambiguous.add(field);
+    if (ambiguous.has(field)) continue;
+    columns[field] = sources[0];
+    sourceTargets[sources[0]] = field;
+  }
 
   const unmapped = headers
     .map((raw, index) => ({ index, header: raw.trim() }))
     .filter((item) => item.header && !sourceTargets[item.index]);
   const missing = spec.required.filter((field) => columns[field] === undefined);
-  const exact = spec.expected.every((label, index) => (headers[index] ?? "").trim() === label)
+  const exactChinese = spec.expected.every((label, index) => (headers[index] ?? "").trim() === label)
     && headers.length === spec.expected.length;
+  const exactEnglishRoster = spec === ROSTER_FIELD_SPEC
+    && headers.length === ROSTER_EN_EXPECTED_HEADERS.length
+    && ROSTER_EN_EXPECTED_HEADERS.every((label, index) => normalizeHeader(headers[index] ?? "") === normalizeHeader(label));
+  const exact = ambiguous.size === 0 && (exactChinese || exactEnglishRoster);
 
-  return { columns, sourceTargets, unmapped, missing, exact };
+  return { columns, sourceTargets, unmapped, missing, exact, ambiguous: [...ambiguous] };
 }
 
 /** 映射解析结果：成功给出列下标，失败给出人可读的拒绝原因。 */
@@ -419,7 +439,8 @@ export function validateRosterRows(
 ): RosterValidateResult {
   if (!mapping) {
     const detected = detectClaimsFieldMapping(rows[0], ROSTER_FIELD_SPEC);
-    if (detected.columns.subject_type === undefined && detected.missing.length === 0) {
+    if (detected.ambiguous.length === 0 && detected.missing.length === 0 &&
+      (detected.exact || detected.columns.subject_type === undefined)) {
       mapping = { columns: detected.columns };
     }
   }
@@ -684,14 +705,16 @@ export function formatClaimsImportSummary(result: Pick<ClaimsImportWriteResult, 
   return `成功 ${result.importedCount} 行，拒绝 ${result.rejected.length} 行。${samples}${more ? `；${more}` : ""}`;
 }
 
-export async function buildRosterXlsx(rows: Array<Array<string | number>>): Promise<ArrayBuffer> {
+export async function buildRosterXlsx(rows: Array<Array<string | number>>, language: Locale = "zh"): Promise<ArrayBuffer> {
   const XLSX = await loadXlsx();
+  const headers = language === "en" ? ROSTER_EN_EXPECTED_HEADERS : ROSTER_EXPECTED_HEADERS;
   const sheet = XLSX.utils.aoa_to_sheet([
-    [...ROSTER_EXPECTED_HEADERS],
+    [...headers],
     ...rows,
   ]);
+  if (language === "en") sheet["!cols"] = headers.map((header) => ({ wch: Math.max(18, header.length + 4) }));
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, sheet, "名册");
+  XLSX.utils.book_append_sheet(wb, sheet, language === "en" ? "Creditor roster" : "名册");
   return XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
 }
 

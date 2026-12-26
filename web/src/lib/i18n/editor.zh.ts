@@ -328,6 +328,8 @@ export const editorZh = {
   filterField: "筛选字段",
   filterCondition: "筛选条件",
   filterValue: "筛选值",
+  creditorLegacyUnknown: "正在核对或暂无法确认历史个人值。",
+  creditorLegacyUnavailable: "没有可匹配的历史个人值，原筛选条件不变。可单独清除。",
   checkboxValue: "勾选值",
   value: "值",
   multiValueHint: "多个值，逗号或换行分隔",

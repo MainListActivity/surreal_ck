@@ -1,0 +1,61 @@
+import { expect, test } from "bun:test";
+import { createLegacyCreditorPresence, type LegacyCreditorPresence } from "./legacy-creditor-presence";
+
+test("仅面板打开读取，非旧值更新不带来额外查询，见证消失合并重查", async () => {
+  let calls = 0;
+  let actual: string | null = null;
+  const presence = createLegacyCreditorPresence(async () => { calls++; return actual; }, 10);
+  const observed: LegacyCreditorPresence[] = [];
+  await Bun.sleep(25);
+  expect(calls).toBe(0);
+  const stop = presence.watch(value => observed.push(value));
+  await Bun.sleep(25);
+  expect(observed).toEqual([null, false]);
+  for (let i = 0; i < 100; i++) presence.committedRow(String(i), "person");
+  await Bun.sleep(25);
+  expect(calls).toBe(1);
+  actual = "history";
+  presence.committedRow("history", "individual");
+  expect(observed.at(-1)).toBe(true);
+  for (let i = 0; i < 100; i++) presence.committedRow(String(i), "person");
+  await Bun.sleep(25);
+  expect(calls).toBe(1);
+  actual = null;
+  presence.committedRow("history", undefined, true);
+  for (let i = 0; i < 100; i++) presence.committedRow(String(i), "person");
+  await Bun.sleep(25);
+  expect(calls).toBe(2);
+  expect(observed.slice(-2)).toEqual([null, false]);
+  stop();
+  presence.invalidate();
+  await Bun.sleep(25);
+  expect(calls).toBe(2);
+  presence.close();
+});
+
+test("连接暂停/关闭和乱序回包不泄入当前观察；读失败保持未知且不定时重试", async () => {
+  const old = Promise.withResolvers<string | null>();
+  let calls = 0;
+  const presence = createLegacyCreditorPresence(() => {
+    calls++;
+    if (calls === 1) return old.promise;
+    if (calls === 2) return Promise.reject(new Error("offline"));
+    return Promise.resolve(null);
+  }, 10);
+  const observed: LegacyCreditorPresence[] = [];
+  const stop = presence.watch(value => observed.push(value));
+  await Bun.sleep(25);
+  presence.pause();
+  presence.resume();
+  old.resolve("stale-old");
+  await Bun.sleep(30);
+  expect(calls).toBe(2);
+  expect(observed).toEqual([null]);
+  await Bun.sleep(50);
+  expect(calls).toBe(2);
+  presence.invalidate();
+  await Bun.sleep(25);
+  expect(observed).toEqual([null, false]);
+  stop();
+  presence.close();
+});

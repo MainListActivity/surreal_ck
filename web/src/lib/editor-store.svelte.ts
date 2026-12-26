@@ -23,6 +23,7 @@ import {
 } from "./editor-store";
 import type { ImportCsvRowsInput } from "./data-table-runtime";
 import { getCurrentWorkspace } from "./workspace-store.svelte";
+import type { LegacyCreditorPresence } from "./legacy-creditor-presence";
 
 export { isDraftRowId } from "./record-drafts";
 export type { SheetMeta } from "./editor-store";
@@ -132,6 +133,7 @@ export const editorStore = {
 
   loadWorkbook: (workbookId: string, sheetId?: string) => store.loadWorkbook(workbookId, sheetId),
   reloadRows: () => store.reloadRows(),
+  watchLegacyCreditorPresence: (listener: (value: LegacyCreditorPresence) => void) => store.watchLegacyCreditorPresence(listener),
   switchSheet: (sheetId: string) => store.switchSheet(sheetId),
   renameWorkbook: (name: string) => store.renameWorkbook(name),
   renameSheet: (sheetId: string, label: string) => store.renameSheet(sheetId, label),

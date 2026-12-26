@@ -15,6 +15,11 @@ function meetingMocks(): Plugin {
       // 只给专业字段的真实组件挂载测试提供编辑器状态与写入回执，不访问数据库。
       if (/\/(?:FieldsModal|FilterPanel)\.svelte$/u.test(importer ?? "")
         && source === "../../../lib/editor-store.svelte") return "\0professional-editor-fixture";
+      if (importer?.endsWith("/ClaimsImportDialog.svelte")) {
+        if (source === "../lib/workspace-store.svelte") return "\0roster-import-workspace-fixture";
+        if (source === "../lib/workbooks.svelte") return "\0roster-import-workbooks-fixture";
+        if (source === "../lib/surreal") return "\0pm-surreal-mock";
+      }
       if (importer?.endsWith("/FieldsModal.svelte")) {
         if (source === "../../../lib/permissions.svelte") return "\0professional-admin-fixture";
         if (source === "../lib/editor-structure.svelte") return "\0professional-mutation-fixture";
@@ -48,9 +53,16 @@ function meetingMocks(): Plugin {
           viewParams: { filters: [{ key: "subject_type", op: "eq", value: "person" }], filterMode: "and" },
           async updateFields(next) { window.__professionalSavedColumns = structuredClone(next); return true; },
           async setFilters(next) { window.__professionalAppliedFilters = structuredClone(next); return true; },
+          watchLegacyCreditorPresence(listener) {
+            window.__professionalSetLegacyPresence = listener;
+            listener(new URLSearchParams(location.search).get("legacy") === "1");
+            return () => { delete window.__professionalSetLegacyPresence; };
+          },
           clearCalendarFormatPreview() {}
         };
       `;
+      if (id === "\0roster-import-workspace-fixture") return "export function getCurrentWorkspace() { return null; } export function getConnectionState() { return \"closed\"; }";
+      if (id === "\0roster-import-workbooks-fixture") return "export const workbooksStore = { async load() {} };";
       if (id === "\0professional-admin-fixture") return "export function canWriteSharedStructure() { return true; }";
       if (id === "\0professional-mutation-fixture") return "export function runEditorMutation(run) { return run(); }";
       if (id === "\0pm-auth-mock") {

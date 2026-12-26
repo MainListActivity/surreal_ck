@@ -5,6 +5,7 @@
   import { handleOverlayClick, modalDialog } from "../lib/modal-dialog";
   import { Download, FileSpreadsheet, Upload, X } from "@lucide/svelte";
   import {
+    buildRosterXlsx,
     describeClaimsFieldSpec,
     detectClaimsFieldMapping,
     ensureClaimsWorkbook,
@@ -61,6 +62,7 @@
   let rosterInput = $state<HTMLInputElement>();
   let ledgerInput = $state<HTMLInputElement>();
   let busy = $state(false);
+  let downloadingRoster = $state(false);
   let error = $state<string | null>(null);
   let lastResult = $state<ClaimsImportWriteResult | null>(null);
   let lastKind = $state<ImportKind | null>(null);
@@ -110,6 +112,27 @@
   const pendingSpec = $derived(pending?.kind === "ledger" ? LEDGER_FIELD_SPEC : ROSTER_FIELD_SPEC);
   const inferSubjectType = $derived(pending?.kind === "roster" && !Object.values(pending.choice).includes("subject_type"));
   const fileAccept = ".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,.csv,text/csv";
+
+  async function downloadEnglishRoster() {
+    if (downloadingRoster) return;
+    downloadingRoster = true;
+    try {
+      const data = await buildRosterXlsx([
+        ["Organization", "Example organization", "EXAMPLE-ORG-001", "Example contact", "example@example.invalid"],
+        ["Person", "Example person", "EXAMPLE-PERSON-001", "", ""],
+      ], "en");
+      const url = URL.createObjectURL(new Blob([data], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "creditor-roster.xlsx";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+    } catch {
+      error = importCopy.readFailed;
+    } finally {
+      downloadingRoster = false;
+    }
+  }
 
   /** 解析文件并给出建议映射；不直接导入，先让用户确认列映射。 */
   async function prepareImport(kind: ImportKind, file: File | undefined) {
@@ -262,9 +285,15 @@
     <section class="panel">
       <h3>{importCopy.roster}</h3>
       <div class="actions">
-        <a class="secondary" href={ROSTER_TEMPLATE_PATH} download="creditor-roster.xlsx">
-          <Download size={14} />{importCopy.downloadRoster}
-        </a>
+        {#if language === "en"}
+          <button type="button" class="secondary" disabled={downloadingRoster} onclick={downloadEnglishRoster}>
+            <Download size={14} />{importCopy.downloadRoster}
+          </button>
+        {:else}
+          <a class="secondary" href={ROSTER_TEMPLATE_PATH} download="creditor-roster.xlsx">
+            <Download size={14} />{importCopy.downloadRoster}
+          </a>
+        {/if}
         <input
           class="file-input"
           bind:this={rosterInput}
@@ -352,6 +381,9 @@
             {/each}
           </tbody>
         </table>
+        {#if pending.detection.ambiguous.length}
+          <p class="requirements-note">{importCopy.ambiguousFields(pending.detection.ambiguous.map(fieldLabel))}</p>
+        {/if}
         {#if pending.detection.unmapped.length}
           <p class="requirements-note">{importCopy.unrecognizedColumns(pending.detection.unmapped)}</p>
         {/if}

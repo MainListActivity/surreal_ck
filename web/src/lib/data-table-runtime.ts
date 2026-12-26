@@ -42,6 +42,7 @@ import {
 } from "./template-sheet-import";
 import { calendarFormatPreviewRows, calendarFormatValuesKey, isCalendarFormatChange, onlyCalendarFormatChanged, type CalendarFormatPreview } from "./date-format-preview";
 import { importFingerprint } from "./import-batch";
+import { createLegacyCreditorPresence, type LegacyCreditorPresence } from "./legacy-creditor-presence";
 
 const PAGE = { limit: 500, start: 0 } as const;
 const SYSTEM_FIELDS = new Set(["id", "workspace", "created_by", "created_at", "updated_at"]);
@@ -237,6 +238,24 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
   const repairPlans = new Map<string, RecordFieldRepairPlan>();
   const unconfirmedImports = new Set<string>();
   const writeReadback = new AbortController();
+  // 查询与实时网格共享同一当前成员连接；只检查本活动名册，不扫描已加载/筛选窗口。
+  const legacyPresence = meta.tableName === "creditor_roster" ? createLegacyCreditorPresence(async () => {
+    const rows = await conn.query<{ id: unknown }>(
+      "SELECT id FROM type::table($tb) WHERE subject_type = $legacy LIMIT 1",
+      { tb: meta.tableName, legacy: "individual" },
+    );
+    if (!rows.length) return null;
+    if (rows[0].id == null) throw new Error("Missing legacy presence witness");
+    return String(rows[0].id);
+  }) : null;
+
+  function watchLegacyCreditorPresence(listener: (value: LegacyCreditorPresence) => void): () => void {
+    if (!legacyPresence || !columns.some((column) => column.key === "subject_type")) {
+      listener(false);
+      return () => {};
+    }
+    return legacyPresence.watch(listener);
+  }
 
   const checkWrite = createWriteReadbackBatch(conn, writeReadback.signal, async (ids) => {
     // Target primary record IDs directly: do not scan the table or perform N queries.
@@ -440,6 +459,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
 
   function onLive(message: LiveMessage): void {
     if (status === "closing" || status === "closed") return;
+    legacyPresence?.committedRow(String(message.value.id), message.value.subject_type, message.action === "DELETE");
     if (bufferingLive || status === "refreshing") {
       liveBuffer.push(message);
       return;
@@ -462,7 +482,8 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     }, REFRESH_DEBOUNCE_MS);
   }
 
-  async function refresh(): Promise<void> {
+  async function refresh(recheckLegacy = true): Promise<void> {
+    if (recheckLegacy) legacyPresence?.invalidate();
     if (refreshPromise) await refreshPromise;
     await refreshWindow(false);
   }
@@ -523,6 +544,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
   }
 
   function integrateReturnedRecord(record: GridRow, previous?: GridRow, publish = emit): void {
+    legacyPresence?.committedRow(String(record.id), record.values.subject_type);
     const dependencies = filterDependencyKeys(query);
     const safe = previous
       && records.some((item) => item.id === previous.id)
@@ -1001,6 +1023,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
           throw cause;
         }
         records = records.filter((record) => record.id !== String(id));
+        legacyPresence?.committedRow(String(id), undefined, true);
       }))));
       emit();
       scheduleRefresh();
@@ -1274,7 +1297,8 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     const closed = ensureOpen();
     if (closed) return closed;
     query = cloneView(next);
-    await refresh();
+    // 改筛选/排序只改变窗口，不改变已有的全表历史值证据。
+    await refresh(false);
     return error ? { ok: false, error } : { ok: true, value: undefined };
   }
 
@@ -1283,6 +1307,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     closePromise = (async () => {
       if (status === "closed") return;
       status = "closing";
+      legacyPresence?.close();
       writeReadback.abort();
       emit();
       if (refreshTimer) clearTimeout(refreshTimer);
@@ -1299,6 +1324,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
   // 先建立 LIVE 并缓冲，再查询快照，消除 load→subscribe 变更窗口。
   unsubscribeLive = await conn.liveTable(meta.tableName, onLive, {
     onPaused() {
+      legacyPresence?.pause();
       liveRevision++;
       liveBuffer = [];
       if (refreshTimer) clearTimeout(refreshTimer);
@@ -1306,6 +1332,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     },
     onSubscribed(resumed) {
       if (!resumed) return;
+      legacyPresence?.resume();
       const revision = liveRevision;
       void Promise.resolve(refreshPromise).then(() => {
         if (revision === liveRevision) scheduleRefresh();
@@ -1330,6 +1357,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     promoteDraft,
     importCsvRows,
     scanAllRecords,
+    watchLegacyCreditorPresence,
     planRecordFieldRepair,
     confirmRecordFieldRepair,
     deleteRecords,
