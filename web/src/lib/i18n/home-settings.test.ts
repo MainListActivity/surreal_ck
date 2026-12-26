@@ -107,7 +107,7 @@ test("首页问候、连接状态、计数与空白卡片按语言渲染", () =>
   expect(homeEn.database(homeEn.disconnected)).toBe("Database disconnected");
   expect(homeZh.database(homeZh.disconnected)).toBe("数据库已断开");
   expect([homeEn.memberUnit(1), homeEn.memberUnit(3), homeEn.workbookUnit(2)]).toEqual(["member", "members", "workbooks"]);
-  expect(workbookCardPresentation(undefined, homeEn).templateLabel).toBe("Blank workbook");
+  expect(workbookCardPresentation(undefined, homeEn).templateLabel).toBe("Custom workbook");
   expect(homeEn.caseSummary(1, 2)).toBe("1 creditor has submitted claims · 2 formal meetings not closed");
 });
 

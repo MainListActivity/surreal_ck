@@ -976,6 +976,7 @@ test.skipIf(!binary)("真实 fork：发议题与投票发生原生配额冲突�
   expect(await root.query("SELECT VALUE count() FROM roster_meeting_ballot_head GROUP ALL;").collect()).toEqual([[2]]);
 }), 30_000);
 
+// 此用例包含从 v73 升级到最新模板及整场会议，慢运行器上的准备阶段可超过 20 秒。
 test.skipIf(!binary)("真实 fork：名册会议事务、配额、代际、等候、吊销与数据隔离",
   () => withFork(async ({ root, rootSession, member, owner, login, adminToken, url, gateway }) => {
     const drops: Array<{ room: string; subject: string }> = [];
@@ -1415,7 +1416,7 @@ test.skipIf(!binary)("真实 fork：名册会议事务、配额、代际、等�
     expect(await ledger.readVerifiedArtifact(scope, artifact)).toEqual(Buffer.from(projection.ballots));
     const [actions] = await root.query<[string[]]>("SELECT VALUE action FROM roster_meeting_audit;").collect();
     expect(actions).toEqual(expect.arrayContaining(["issued", "revoked", "verify_ok", "verify_failed", "replaced", "kicked", "rejected_concurrent"]));
-  }), 30_000);
+  }), 60_000);
 
 test.skipIf(!binary)("真实 fork：协办管理员可主持，媒体重启后可重新开启或直接结束并封存", () => withFork(async ({ root, rootSession, gateway }) => {
   await root.query(`

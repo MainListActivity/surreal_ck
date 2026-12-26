@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { DateTime, RecordId, StringRecordId, Surreal } from "surrealdb";
+import { isAtomicConflict } from "../db/atomic-conflict-retry";
 import { seedQuotaPlans } from "../db/quota-plan-seed";
 import { MAX_V4_REVISION_KEY } from "../db/quota-plan-rules";
 import { ensureSystemSchema } from "../db/system-schema";
@@ -77,7 +78,7 @@ type ChangeOptions = {
   effectiveProjection?: boolean;
 };
 
-async function seedChange(options: ChangeOptions) {
+async function seedChange(options: ChangeOptions, system = db) {
   const effectiveAt = new Date(options.clock.getTime() + (options.effectiveOffsetMs ?? 24 * 60 * 60_000));
   const executeAt = new Date(options.clock.getTime() + (options.executeOffsetMs ?? -60_000));
   const cancelDeadlineAt = new Date(options.clock.getTime() + (options.cancelOffsetMs ?? 35 * 60_000));
@@ -113,15 +114,15 @@ async function seedChange(options: ChangeOptions) {
     change_history: [],
     updated_at: asDateTime(updatedAt),
   };
-  await db.query(`CREATE $id CONTENT $row;`, { id: rowId(options.subscriptionId), row });
+  await system.query(`CREATE $id CONTENT $row;`, { id: rowId(options.subscriptionId), row });
   return { ...row, id: rowId(options.subscriptionId), effectiveAt, executeAt, cancelDeadlineAt };
 }
 
-async function seedWorkspace(key: string, memberCount = 0) {
+async function seedWorkspace(key: string, memberCount = 0, system = db) {
   const workspace = workspaceId(key);
   const billingAccount = billingAccountId(key);
   const database = `ws_${key.replaceAll("-", "_")}`;
-  await db.query(`
+  await system.query(`
     CREATE $workspace CONTENT {
       db_name: $database, owner_subject: $owner, slug: $key, name: $key, status: "active"
     };
@@ -131,7 +132,7 @@ async function seedWorkspace(key: string, memberCount = 0) {
   `, { workspace, billing: billingAccount, database, owner: `subject:${key}`, key });
   for (let index = 0; index < memberCount; index += 1) {
     const id = new StringRecordId(`user_workspace_index:${key}_member_${index}`);
-    await db.query(`
+    await system.query(`
       CREATE $id CONTENT {
         workspace: $workspace, subject: $subject, email: $email, db_name: $database,
         role: "participant", disabled_at: NONE
@@ -149,8 +150,8 @@ const priceIds = {
   business_usd_monthly: "pri_" + "b".repeat(26),
 } as const;
 
-async function seedPriceFixtures() {
-  await db.query(`
+async function seedPriceFixtures(system = db) {
+  await system.query(`
     UPSERT $business CONTENT { price_code: "business_usd_monthly", product_revision: product_plan_revision:hosted_business_v1 };
     UPSERT $team CONTENT { price_code: "team_usd_monthly", product_revision: product_plan_revision:hosted_team_v1 };
   `, {
@@ -1627,3 +1628,128 @@ localTest("review_required 不完成权益投影", async () => {
   ).collect();
   expect(stored?.quota_state).toBe("claimed");
 });
+
+localTest("期末权益投影事务与并发收尾一致性", async () => {
+  // A fresh namespace keeps this test independent of historical change rows in this file.
+  const isolatedNamespace = `period_projection_${crypto.randomUUID().replaceAll("-", "")}`;
+  const system = new Surreal(), second = new Surreal();
+  const url = process.env.LOCAL_SURREAL_URL ?? "ws://127.0.0.1:8000/rpc";
+  const authentication = { username: process.env.LOCAL_SURREAL_ROOT_USER ?? "root", password: process.env.LOCAL_SURREAL_ROOT_PASS ?? "root" };
+  try {
+    await system.connect(url, { authentication });
+    await system.query(`DEFINE NAMESPACE IF NOT EXISTS ${isolatedNamespace};`).collect();
+    await system.use({ namespace: isolatedNamespace });
+    await ensureSystemSchema(system, { namespace: isolatedNamespace });
+    await system.use({ database: "_system" });
+    await seedQuotaPlans({ namespace: isolatedNamespace, getDbSession: async () => system });
+    await seedPriceFixtures(system);
+    await second.connect(url, { authentication, namespace: isolatedNamespace, database: "_system" });
+    const key = `due_atomic_${crypto.randomUUID().slice(0, 8)}`;
+    const clock0 = new Date();
+    const ids = await seedWorkspace(key, 0, system);
+    const subscriptionId = `sub_${crypto.randomUUID().replaceAll("-", "").slice(0, 26)}`;
+    const eventStore = createPaddleEventStore(async () => system, { alert: async () => {} });
+    const event = (occurredAt: Date, data: Record<string, unknown>) => ({
+      event: { event_id: `evt_${crypto.randomUUID()}`, event_type: "subscription.updated", occurred_at: asDateTime(occurredAt), notification_id: `ntf_${crypto.randomUUID()}`, data },
+      state: { kind: "subscription", data },
+    }) as unknown as PaddleEvent;
+    const initial = providerSubscription({ subscriptionId, planCode: "business_usd_monthly", seats: 4, clock: clock0 });
+    await eventStore("sandbox", event(new Date(clock0.getTime() - 5_000), initial as unknown as Record<string, unknown>));
+    expect(await claimPaddlePurchase(system, "sandbox", { customerId: initial.customer_id, workspace: ids.workspace, billingAccount: ids.billingAccount, actorSubject: `subject:${key}`, subscriptionId })).toBe("claimed");
+    const row = await seedChange({ subscriptionId, key, clock: clock0, state: "applied", effectiveOffsetMs: 3_000,
+      oldPlan: "business_usd_monthly", targetPlan: "team_usd_monthly", oldPrice: priceIds.business_usd_monthly, targetPrice: priceIds.team_usd_monthly }, system);
+    const earlyTarget = providerSubscription({ subscriptionId, planCode: "team_usd_monthly", seats: 4, clock: clock0 });
+    await eventStore("sandbox", event(new Date(clock0.getTime() + 1_000), earlyTarget as unknown as Record<string, unknown>));
+    const entitlement = async () => {
+      const [item, source, billing] = await system.query<[Record<string, unknown> | undefined, Record<string, unknown> | undefined, Record<string, unknown> | undefined]>(`
+        SELECT VALUE { plan: product_plan_revision.plan.plan_key, seats: seat_quantity, revision: revision,
+          changed_at: paddle_entitlement_changed_at, change_event: paddle_entitlement_change_event } FROM ONLY quota_subscription_item WHERE active_workspace = $workspace AND status = "active";
+        SELECT * FROM ONLY quota_subscription WHERE id = $source;
+        SELECT * FROM ONLY billing_subscription WHERE subscription_id = $subscriptionId LIMIT 1;
+      `, { workspace: ids.workspace, source: new RecordId("quota_subscription", ["paddle", "sandbox", subscriptionId]), subscriptionId }).collect();
+      return { item, source, billing };
+    };
+    const marker = async () => (await system.query<[{ state?: string; effective_projection_at?: DateTime } | undefined]>(
+      "SELECT state, effective_projection_at FROM ONLY $id;", { id: row.id }).collect())[0];
+    const before = await entitlement();
+    expect(before.item).toMatchObject({ plan: "hosted_business", seats: 4, revision: 2 });
+    expect(before.source).toBeDefined();
+    expect(before.billing).toBeDefined();
+    expect(periodEndChangeInFlight((await marker()) ?? {})).toBe(true);
+    const alerts: OpsAlert[] = [];
+    const providerCalls: string[] = [];
+    const fetcher: PaddleFetcher = async (_url, init) => {
+      providerCalls.push(String(init.method));
+      throw new Error("fixture external provider request is not expected");
+    };
+    const sweep = (session: Pick<Surreal, "query">, clock: Date) => runPaddlePeriodEndChangeSweep({
+      config: { environment: "sandbox", apiKey: "pdl_sdbx_apikey_fixture" }, getDb: async () => session,
+      now: () => clock, fetcher, alert: async item => { alerts.push(item); },
+    });
+    await new Promise(resolve => setTimeout(resolve, 3_500));
+    const effective = new Date();
+
+    await system.query(`DEFINE EVENT fixture_marker_reject ON TABLE paddle_period_end_change
+      WHEN $event = "UPDATE" AND $before.effective_projection_at = NONE AND $after.effective_projection_at != NONE
+      THEN { THROW "fixture projection marker rejection"; };`).collect();
+    await sweep(system, effective);
+    expect(await entitlement()).toEqual(before);
+    expect(await marker()).toMatchObject({ state: "applied" });
+    expect((await marker())?.effective_projection_at).toBeUndefined();
+    expect(periodEndChangeInFlight((await marker()) ?? {})).toBe(true);
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatchObject({ severity: "critical", detail: { reason: "effective-reprojection-InternalError" } });
+    await system.query("REMOVE EVENT fixture_marker_reject ON TABLE paddle_period_end_change;").collect();
+
+    // Synchronize two actual queries after both workers have selected the same due record.
+    // Only collect() is gated; the underlying queries/transactions and errors are real SDK/engine behavior.
+    let arrivals = 0, conflicts = 0;
+    const errors: string[] = [];
+    let release!: () => void;
+    const both = new Promise<void>(resolve => { release = resolve; });
+    const gate = async () => {
+      if (++arrivals === 2) release();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try { await Promise.race([both, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("fixture workers did not meet")), 15_000); })]); }
+      finally { clearTimeout(timer); }
+    };
+    const racingSession = (client: Surreal): Pick<Surreal, "query"> => {
+      let entered = false;
+      return { query: ((sql: string, bindings?: Record<string, unknown>) => {
+        const query = client.query(sql, bindings);
+        if (entered || !sql.startsWith("BEGIN TRANSACTION;") || !sql.includes("fn::project_paddle_period_end_due")) return query;
+        entered = true;
+        return new Proxy(query, { get(target, prop) {
+          if (prop === "collect") return async () => {
+            await gate();
+            try { return await target.collect(); }
+            catch (error) { if (isAtomicConflict(error)) conflicts++; errors.push(String(error)); throw error; }
+          };
+          const value = Reflect.get(target, prop, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        } });
+      }) as typeof client.query };
+    };
+    await Promise.all([sweep(racingSession(system), effective), sweep(racingSession(second), effective)]);
+    expect(arrivals).toBe(2);
+    const completed = await entitlement();
+    // Keep the existing projection's normal revision delta (2 -> 4), not a second application (6).
+    expect(completed.item).toMatchObject({ plan: "hosted_team", seats: 3, revision: 4 });
+    const completedMarker = await marker();
+    expect(completedMarker?.state).toBe("applied");
+    expect(completedMarker?.effective_projection_at).toBeInstanceOf(DateTime);
+    expect(periodEndChangeInFlight(completedMarker ?? {})).toBe(false);
+    expect(alerts).toHaveLength(1);
+    await sweep(system, effective);
+    expect(await entitlement()).toEqual(completed);
+    expect(await marker()).toEqual(completedMarker);
+    expect(alerts).toHaveLength(1);
+    expect(providerCalls).toEqual([]);
+    console.info("[period-end-projection-concurrency]", JSON.stringify({ conflicts, errors }));
+    if (process.env.PERIOD_END_TIKV_CONFLICT_REQUIRED === "1") expect(conflicts).toBeGreaterThan(0);
+  } finally {
+    await second.close();
+    try { if (system.isConnected) await system.query(`REMOVE NAMESPACE IF EXISTS ${isolatedNamespace};`).collect(); }
+    finally { await system.close(); }
+  }
+}, 120_000);

@@ -15,11 +15,11 @@ import { dateTimeTimestamp } from "./surreal-values";
 import { createRootSessionSource } from "./root-connection";
 import { closeRootSessionBounded } from "./root-session-pool";
 import {
-  buildWorkspaceRecordPermissionAlters,
   materializeWorkspaceMigrationSql,
   PARTICIPANT_PERMISSION_BOUNDARY_MIGRATION_VERSION,
   WORKSPACE_WRITE_STATE_MIGRATION_VERSION,
 } from "./workspace-migration-execution";
+import { ensureCurrentResourceLibrary } from "./resource-library-repair";
 import { workspaceWriteStateProjectionSql } from "../workspaces/workspace-write-access";
 import {
   alertUpgradeHeld, alertUpgradeReleased, holdWorkspaceUpgrade, isWorkspaceUpgradeFault, releaseWorkspaceUpgrade,
@@ -39,6 +39,8 @@ export type MigrateAllWorkspacesOptions = {
   readinessOnly?: boolean;
   /** 单个工作区失败时让它转为只读并继续；关闭时任何失败都停止启动。 */
   holdFailures?: boolean;
+  /** 后台重试：只处理已暂停、且本版脚本不低于其目标版本的工作区；仍失败就保持暂停。 */
+  retryHeld?: boolean;
 };
 
 export type WorkspaceMigrationOutcome = {
@@ -59,9 +61,6 @@ export type MigrateAllWorkspacesResult = {
 const SYSTEM_DATABASE = "_system";
 const RESOURCE_LIBRARY_MIGRATION_VERSION = 8;
 const WORKSPACE_UPGRADE_HOLD_MIGRATION_VERSION = 117;
-const resourceLibraryTables = new Set([
-  "research_session", "resource_item", "resource_embedding", "workspace_embedding_profile",
-]);
 const RESOURCE_LIBRARY_PROBE = "SELECT * FROM ONLY workspace_embedding_profile:default;";
 const RESOURCE_LIBRARY_TABLE = "workspace_embedding_profile";
 const CURRENT_USER_FUNCTION_MIGRATION_VERSION = 9;
@@ -178,12 +177,6 @@ async function replayResourceLibraryMigration(
         "$1fn::workspace_writes_allowed() AND ($2)$3")
     : sql;
   await db.query(`BEGIN TRANSACTION;\n${guarded}\nCOMMIT TRANSACTION;`);
-  if (workspaceVersion >= PARTICIPANT_PERMISSION_BOUNDARY_MIGRATION_VERSION) {
-    const alters = await buildWorkspaceRecordPermissionAlters(db, resourceLibraryTables);
-    if (alters.length > 0) {
-      await db.query(`BEGIN TRANSACTION;\n${alters.join("\n")}\nCOMMIT TRANSACTION;`);
-    }
-  }
 }
 
 async function repairResourceLibrarySchemaDrift(
@@ -327,6 +320,8 @@ export async function migrateAllWorkspaces(
       }
       const alreadyHeld = row.upgrade_hold != null;
       if (options.readinessOnly && alreadyHeld) continue;
+      // 发布交接期间旧后端仍在运行：它的脚本较旧，不能替新版解除暂停。
+      if (options.retryHeld && !(Number(Reflect.get(Object(row.upgrade_hold), "target")) <= scripts.at(-1)!.version)) continue;
       const target = { workspace: row.id, database: dbName, namespace };
       let version = 0;
 
@@ -349,9 +344,15 @@ export async function migrateAllWorkspaces(
                 !startupProbe.resourceIdentityDefinition?.includes("fn::current_user()"))) {
             throw new Error(`Workspace schema is not ready: ${dbName} at version ${fromVersion}`);
           }
+          if (fromVersion >= PARTICIPANT_PERMISSION_BOUNDARY_MIGRATION_VERSION) {
+            await ensureCurrentResourceLibrary(db, scripts, true);
+          }
           continue;
         }
-        const repairedResourceLibrary = await repairResourceLibrarySchemaDrift(
+        if (fromVersion >= PARTICIPANT_PERMISSION_BOUNDARY_MIGRATION_VERSION) {
+          await ensureCurrentResourceLibrary(db, scripts, false);
+        }
+        const repairedResourceLibrary = fromVersion < PARTICIPANT_PERMISSION_BOUNDARY_MIGRATION_VERSION && await repairResourceLibrarySchemaDrift(
           db,
           scripts,
           fromVersion,
@@ -398,12 +399,15 @@ export async function migrateAllWorkspaces(
         const reuseStartupIdentityProbe = selection.eligible.length === 0
           && !repairedResourceLibrary
           && startupProbe.probed;
-        const repairedResourceIdentity = await repairResourceLibraryIdentity(
+        const repairedResourceIdentity = toVersion < PARTICIPANT_PERMISSION_BOUNDARY_MIGRATION_VERSION && await repairResourceLibraryIdentity(
           db,
           scripts,
           toVersion,
           reuseStartupIdentityProbe ? startupProbe.resourceIdentityDefinition : undefined,
         );
+        if (fromVersion < PARTICIPANT_PERMISSION_BOUNDARY_MIGRATION_VERSION && toVersion >= PARTICIPANT_PERMISSION_BOUNDARY_MIGRATION_VERSION) {
+          await ensureCurrentResourceLibrary(db, scripts, false);
+        }
         if (repairedResourceIdentity) {
           console.info("[migration]", `${dbName}: repaired resource library user attribution`);
         }
@@ -467,6 +471,14 @@ export async function migrateAllWorkspaces(
           );
         } catch {
           // ignore secondary writeback failure
+        }
+
+        if (options.retryHeld && isWorkspaceUpgradeFault(cause)) {
+          // 已经只读且成员已断开过，不再重复断开。
+          failures.push({ target, fresh: false, alert: () => undefined });
+          await db.use({ namespace, database: SYSTEM_DATABASE });
+          console.warn("[migration]", `${dbName}: upgrade retry failed; still held read-only`, { message });
+          continue;
         }
 
         if (holdFailures && holdGuard && isWorkspaceUpgradeFault(cause)) {

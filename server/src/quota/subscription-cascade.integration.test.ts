@@ -70,12 +70,8 @@ async function waitUntilReady(): Promise<void> {
 
 function queryClient() {
   if (!db) throw new Error("integration database not initialized");
-  return {
-    query: async <T = unknown>(
-      sql: string,
-      params?: Record<string, unknown>,
-    ): Promise<T> => await db!.query(sql, params) as T,
-  };
+  // 产品发布使用与生产作用域会话相同的真实 SDK 事务接口；不以 query-only 包装截断能力。
+  return db;
 }
 
 function rows(result: unknown, statement = 0): Record<string, unknown>[] {

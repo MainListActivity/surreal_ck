@@ -20,9 +20,13 @@ function deny(): () => MiddlewareHandler<AppBindings> {
 function fakeDb(seed: { sql: string; rows?: Record<string, unknown>[] }[] = []) {
   const writes: { sql: string; params: Record<string, unknown> }[] = [];
   const tables = new Map<string, Record<string, unknown>[]>();
-  const db: Queryable = {
+  const db: Queryable & { beginTransaction(): Promise<Queryable & { commit(): Promise<void>; cancel(): Promise<void> }> } = {
+    async beginTransaction() { return { query: db.query, async commit() {}, async cancel() {} }; },
     async query(sql: string, params: Record<string, unknown> = {}) {
       if (sql.trimStart().startsWith("BEGIN")) {writes.push({sql,params});return [[]];}
+      if (sql.includes("FROM ONLY $wid FOR UPDATE")) {
+        return [seed.find(rule => rule.sql === "FROM workspace WHERE id")?.rows?.[0] ?? null];
+      }
       for (const rule of seed) {
         if (sql.includes(rule.sql)) return [rule.rows ?? []];
       }
@@ -45,6 +49,15 @@ function fakeDb(seed: { sql: string; rows?: Record<string, unknown>[] }[] = []) 
             origin: params.origin,
           });
           tables.set("test_subject", rows);
+        }
+        if (sql.startsWith("INSERT INTO platform_operator {")) {
+          return [[{ id: "platform_operator:fixture", kind: "agent", status: "active" }]];
+        }
+        if (sql.startsWith("INSERT INTO platform_operator_capability {")) {
+          return [[{ operator: params.operator, capability: params.capability, status: "active" }]];
+        }
+        if (sql.startsWith("UPDATE $wid SET test_expires_at")) {
+          return [[{ test_origin: params.origin, test_expires_at: params.expiresAt }]];
         }
         if (sql.includes("DELETE test_subject")) {
           tables.set("test_subject", (tables.get("test_subject") ?? []).filter((r) => r.subject !== params.subject));

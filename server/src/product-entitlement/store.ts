@@ -1,12 +1,20 @@
 import { DateTime, NotFoundError, StringRecordId } from "surrealdb";
-import { retryAtomicConflict } from "../db/atomic-conflict-retry";
+import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { getRootDatabaseSession, withRootDatabaseSessions } from "../db/root-connection";
 import { toIsoDateTimeString, toStringRecordId, toSurrealNone } from "../db/surreal-values";
 import { env } from "../env";
 import type { ContentGrantFact, FeatureValue, NamedCollection, ProductRevisionBody, ResourceFact, SubscriptionFact } from "./resolve";
-import type { AuditRecord, GrantFactRow, PointWorkspaceOptions, ProductEntitlementStore, SnapshotRecord, WorkspaceRef, WorkspaceRuntimeRef } from "./service";
+import { ProductEntitlementError, ProductPublicationRace, type AuditRecord, type GrantFactRow, type PointWorkspaceOptions, type ProductEntitlementStore, type SnapshotRecord, type WorkspaceRef, type WorkspaceRuntimeRef } from "./service";
 
-type Queryable = { query(sql: string, params?: Record<string, unknown>): Promise<unknown> };
+type Queryable = {
+  query(sql: string, params?: Record<string, unknown>): Promise<unknown>;
+  beginTransaction?(): Promise<PublicationTransaction>;
+};
+type PublicationTransaction = {
+  query(sql: string, params?: Record<string, unknown>): Promise<unknown>;
+  commit(): Promise<void>;
+  cancel(): Promise<void>;
+};
 type SessionFactory = (database: string, namespace: string) => Promise<Queryable>;
 type Row = Record<string, unknown>;
 
@@ -110,6 +118,46 @@ export class SurrealProductEntitlementStore implements ProductEntitlementStore {
 
   private async db(): Promise<Queryable> {
     return await (this.getSession ?? getRootDatabaseSession)("_system", this.namespace);
+  }
+
+  async withPublicationTransaction<T>(run: (store: ProductEntitlementStore) => Promise<T>): Promise<T> {
+    if (this.callerOwnsTransaction || this.fencedWrite) {
+      throw new Error("Publication requires its own database transaction");
+    }
+    const attempt = async (db: Queryable): Promise<T> => {
+      if (!db.beginTransaction) throw new Error("Database transaction support is required for publication");
+      const tx = await db.beginTransaction();
+      const transactionalStore = new SurrealProductEntitlementStore(async (database, namespace) => {
+        if (database !== "_system" || namespace !== this.namespace) throw new Error("Invalid publication transaction scope");
+        return tx;
+      }, this.namespace, true);
+      try {
+        const result = await run(transactionalStore);
+        await tx.commit();
+        return result;
+      } catch (cause) {
+        const canceled = await tx.cancel().then(() => true, () => false);
+        // INSERT IGNORE 返回零行代表唯一登记未取得；只有确认取消成功，才允许新事务核验。
+        // 未知 COMMIT 响应绝不借此重放；结构化、明确已回滚的冲突由通用 helper 处理。
+        if (cause instanceof ProductPublicationRace && !canceled) {
+          throw new Error("Publication rollback could not be confirmed", { cause });
+        }
+        throw cause;
+      }
+    };
+    try {
+      return await retryAtomicConflict(
+        () => this.getSession ? this.db().then(attempt)
+          : withRootDatabaseSessions(get => get("_system", this.namespace).then(attempt)),
+        error => error instanceof ProductPublicationRace,
+        6,
+      );
+    } catch (cause) {
+      if (cause instanceof ProductPublicationRace || isAtomicConflict(cause)) {
+        throw new ProductEntitlementError("conflict", "产品版本发生并发冲突，请重查后重试");
+      }
+      throw cause;
+    }
   }
 
   private async atomicWrite(sql: string, params: Record<string, unknown>): Promise<unknown> {
@@ -323,7 +371,7 @@ export class SurrealProductEntitlementStore implements ProductEntitlementStore {
     aiTemplateId: string; featureTemplateId: string; actor: string; correlationId: string;
   }): Promise<string | null> {
     try {
-      const row = first(await (await this.db()).query(`INSERT INTO product_plan_revision {
+      const row = first(await (await this.db()).query(`INSERT IGNORE INTO product_plan_revision {
         plan: $plan, revision: $revision, resource_template: $resource, content_template: $content,
         ai_template: $ai, feature_template: $feature, created_by_subject: $actor, correlation_id: $correlationId
       };`, {
@@ -334,7 +382,7 @@ export class SurrealProductEntitlementStore implements ProductEntitlementStore {
       }));
       return idOf(row?.id);
     } catch (error) {
-      if (isConflict(error)) return null;
+      if (!this.callerOwnsTransaction && isConflict(error)) return null;
       throw error;
     }
   }
@@ -639,20 +687,22 @@ export class SurrealProductEntitlementStore implements ProductEntitlementStore {
 
   async insertAudit(row: AuditRecord & { actor: string; idempotencyKey: string; reason: string; workspaceId: string | null }): Promise<"ok" | "conflict"> {
     try {
-      await this.atomicWrite(`INSERT INTO product_entitlement_audit {
+      // 发布事务不能吞掉唯一键竞争，否则此前创建的版本/模板会被错误提交。
+      const publication = row.action === "publish";
+      const result = await this.atomicWrite(`INSERT ${publication ? "IGNORE " : ""}INTO product_entitlement_audit {
         actor_subject: $actor, action: $action, workspace: $workspace, reason: $reason, idempotency_key: $idempotencyKey,
         request_digest: $requestDigest, entitlement: $entitlement, product_plan_revision: $productPlanRevision,
         assignment_item: $assignmentItem
-      };`, {
+      } RETURN AFTER;`, {
         actor: row.actor, action: row.action, reason: row.reason, idempotencyKey: row.idempotencyKey, requestDigest: row.requestDigest,
         workspace: row.workspaceId ? new StringRecordId(row.workspaceId) : undefined,
         entitlement: row.entitlementId ? new StringRecordId(row.entitlementId) : undefined,
         productPlanRevision: row.productPlanRevisionId ? new StringRecordId(row.productPlanRevisionId) : undefined,
         assignmentItem: row.assignmentItemId ? new StringRecordId(row.assignmentItemId) : undefined,
       });
-      return "ok";
+      return row.action === "publish" && !first(result) ? "conflict" : "ok";
     } catch (error) {
-      if (isConflict(error)) return "conflict";
+      if (row.action !== "publish" && isConflict(error)) return "conflict";
       throw error;
     }
   }

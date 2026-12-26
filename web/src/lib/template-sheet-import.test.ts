@@ -6,6 +6,7 @@ import {
   normalizeTemplateImportRows,
 } from "./template-sheet-import";
 import { parseCsvImport } from "./csv-import";
+import { ROSTER_COLUMN_DEFS } from "@surreal-ck/shared/workbook-system-specs";
 
 describe("OIP-12 模板数据表 CSV 导入映射", () => {
   test("设备巡检历史表头按字段名、模板别名、宽松文本的优先级自动对位", () => {
@@ -152,4 +153,36 @@ describe("OIP-12 模板数据表 CSV 导入映射", () => {
       null,
     ]);
   });
+});
+
+
+test("名册映射导入接受历史自然人写法，普通表同名字段不转换", () => {
+  const column: GridColumnDef = { key: "subject_type", label: "主体类型", fieldType: "single_select", options: ["enterprise", "person", "individual"] };
+  const mappings = mapCsvHeadersToTemplateFields(["主体类型"], [{ column }]);
+  const input = { rows: [["自然人"], ["Natural person"], ["Individual"], ["Organization"], ["unknown"]], mappings };
+  const result = normalizeTemplateImportRows({ ...input, targets: [{ column, tableName: "creditor_roster" }] });
+  expect(result.records.map(item => item.values.subject_type)).toEqual(["person", "person", "person", "enterprise"]);
+  expect(result.rejected).toHaveLength(1);
+  expect(result.rejected[0]?.rowNumber).toBe(6);
+  const custom = normalizeTemplateImportRows({ ...input, rows: [["individual"], ["自然人"]], targets: [{ column, tableName: "ent_custom" }] });
+  expect(custom.records.map(item => item.values.subject_type)).toEqual(["individual"]);
+  expect(custom.rejected).toHaveLength(1);
+});
+
+test("通用模板入口只给真实名册自动识别英文官方五列，冲突和普通自定义表不误配", () => {
+  const headers = [" cREDITOR  TYPE ", " NAME ", "unique   id", "CONTACT PERSON", "Contact  details"];
+  const targets = ROSTER_COLUMN_DEFS.map(column => ({ column, tableName: "creditor_roster" }));
+  const mappings = mapCsvHeadersToTemplateFields(headers, targets);
+  expect(mappings.map(mapping => mapping.targetKey)).toEqual(["subject_type", "name", "identity_code", "contact_name", "contact_channel"]);
+  const result = normalizeTemplateImportRows({
+    rows: [["Natural person", "Synthetic", "SYN-01", "", ""]], targets, mappings,
+  });
+  expect(result.rejected).toEqual([]);
+  expect(result.records[0]?.values.subject_type).toBe("person");
+  expect(mapCsvHeadersToTemplateFields(["Name", "Creditor name", "Unique ID"], targets).map(m => m.targetKey))
+    .toEqual([null, null, "identity_code"]);
+  expect(mapCsvHeadersToTemplateFields(headers, targets.map(target => ({ ...target, tableName: "ent_custom" }))).map(m => m.targetKey))
+    .toEqual([null, null, null, null, null]);
+  const customCollision = [...targets, { tableName: "creditor_roster", column: { key: "custom_name", label: "Name", fieldType: "text" as const } }];
+  expect(mapCsvHeadersToTemplateFields(["Name", "Unique ID"], customCollision).map(m => m.targetKey)).toEqual([null, "identity_code"]);
 });

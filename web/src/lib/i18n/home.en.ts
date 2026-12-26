@@ -23,6 +23,7 @@ export const homeEn = {
   caseLoading: "Loading case progress…",
   creating: "Creating…",
   blank: "Blank workbook",
+  customWorkbook: "Custom workbook",
   blankHint: "Build tables from scratch",
   needsAdmin: "Admin permission required",
   fromTemplate: "Create from template",

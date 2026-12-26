@@ -85,7 +85,9 @@ async function expire(d: Deps, subject: string, existing?: string) {
       WHERE subject=$s AND origin=$origin AND (purge_in_progress!=true OR expiry_claim=$claim)
         AND ((expires_at!=NONE AND expires_at <= $now) OR (expires_at=NONE AND created_at!=NONE AND created_at<=$legacy)));
     IF array::len($claimed)!=1 { THROW 'expiry_claim_lost'; };
-    UPDATE workspace SET status='archived' WHERE id IN $ids AND owner_subject=$s AND test_origin=$origin;
+    UPDATE workspace SET status='archived',
+      test_expires_at=IF test_expires_at=NONE THEN created_at+7d ELSE test_expires_at END
+      WHERE id IN $ids AND owner_subject=$s AND test_origin=$origin;
     COMMIT;`,
     b,
   );
@@ -110,6 +112,8 @@ async function expire(d: Deps, subject: string, existing?: string) {
       },
       new StringRecordId(wid),
       dbName,
+      undefined,
+      "test-expiry",
     );
   }
   const last = await verified(d, subject, c);
@@ -124,7 +128,7 @@ async function expire(d: Deps, subject: string, existing?: string) {
     DELETE quota_subscription WHERE billing_account IN $bids;
     DELETE billing_account_member WHERE billing_account IN $bids AND subject=$s;
     DELETE billing_account WHERE id IN $bids AND account_key=$personal;
-    UPDATE ops_invitation SET test_kit_purged_at=time::now()
+    UPDATE ops_invitation SET test_kit_purged_at=time::now(),test_kit_member_cleanup_at=time::now()
       WHERE idempotency_key=$key AND operator_subject=$actor AND (idp_user_id=$s OR idp_user_id=NONE)
         AND (string::lowercase(email ?? '')=$email OR email=NONE) AND status='completed';
     DELETE test_subject WHERE subject=$s AND origin=$origin AND expiry_claim=$claim;

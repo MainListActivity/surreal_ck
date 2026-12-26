@@ -71,10 +71,17 @@ tmpfs，结束即删，不落持久盘。整灌失败时换新实例逐语句回
   cgroup 消亡，明文永不写持久盘；REMOVE NAMESPACE 只发给临时集群自己——它是库间清场手段，
   下一实例的「必须为空」检查独立复核，清不干净会中止报出而不是误判
 - 容量口径：数据全部在 tikv tmpfs（导出体积 1-2 倍）+ pd/tikv 进程约 1GB——导出两倍余量超
-  `--tikv-tmpfs-mb`（默认 6144）的库报 **skipped-too-large** 并告警——不硬灌、不逐条回放几十万条。
+  `--tikv-tmpfs-mb`（默认 5120）的库报 **skipped-too-large** 并告警——不硬灌、不逐条回放几十万条。
   实例进程内存固定小口径（`--instance-mem-mb` 默认 768）：分块导入内存有界，不再随库膨胀
 - 脚本开头校验：trial 端口不在生产端口清单（默认 8000/18000/18001/8080）、实例必须为空，否则中止
-- 与备份/维护互斥：surrealdb-offsite-backup.service active 或维护栅栏文件存在即跳过并记录
+- 与备份/维护互斥：surrealdb-offsite-backup.service active、维护栅栏文件存在，或换版期间蓝绿两个实例
+  同时运行，即跳过并记录；运行途中出现则剩余库顺延。换版前先确认本服务没有在跑，它不会中断正在测的库
+- 内存盘：单元启动时给 `/run/sck-trial-import` 单独挂 5GB tmpfs，结束后卸载，不占用 `/run` 的份额。
+  启动前核对内存盘上限加各进程不超过 MemoryMax，且主机可用内存另留 `--host-reserve-mb`（默认 6144）
+  给生产；不满足就不跑，报告写明原因并告警
+- 空间：导入前按「导出体积 ×4 + 256MB」核对剩余（TiKV 数据约两倍，核对用的二次导出转换时存两份）。
+  不够或写满时重建临时集群再试一次，仍不够则跳过该库并告警；报告的 `stage`、`size_mb`、`free_mb`
+  写明在哪一步、当时导出多大、剩余多少
 - 库间限速默认 10 秒（--db-pause）
 
 ### 安装（维护者在主机执行）
@@ -90,6 +97,9 @@ install -d -m 755 /opt/surreal-ck-backup/tikv-bin
 install -m 755 pd-server tikv-server /opt/surreal-ck-backup/tikv-bin/
 systemctl daemon-reload && systemctl enable --now surreal-ck-trial-import.timer
 # 先手动空跑一次确认：systemctl start surreal-ck-trial-import.service
+# 只测一个库，结果写到单独的报告，不覆盖每周报告：
+#   systemctl set-environment TRIAL_IMPORT_ARGS="--only main/platform_content --report /var/lib/surreal-ck-trial-import/only-report.json"
+#   systemctl start surreal-ck-trial-import.service; systemctl unset-environment TRIAL_IMPORT_ARGS
 journalctl -u surreal-ck-trial-import.service -n 50
 ```
 
@@ -115,7 +125,7 @@ journalctl -u surreal-ck-trial-import.service -n 50
 - `ok`：全部库测过且导入行数一致；`partial`：有库未测（空间不足跳过或备份顺延）；`failures`：有库导入失败/行数不符
 - 触发告警（退出非零→OnFailure）：导入失败、行数不符、**skipped-too-large**（大库超容器内存硬顶——扩 `--max-container-mem-mb` 或接受该库不覆盖）、**空间不足跳过**（资源配置失当，必须扩 MemoryMax 或清理）、**连续两周未测成同一库**（状态文件 `state.json` 记录每库最后测成的 ISO 周）、**内部时限到**
 - 不告警只记录：备份/维护互斥导致的顺延（设计内行为）
-- systemd 侧 MemoryMax 定径口径：**最大单库导出体积×2 + 512MB**。tmpfs 写入计入服务 cgroup，
+- systemd 侧 MemoryMax 定径口径：**内存盘上限 + TiKV、pd、隔离实例的内存**。tmpfs 写入计入服务 cgroup，
   脚本逐库按 cgroup 真实余量复核，不足即跳过告警。演练实测：34MB 导出库在 MemoryMax=450M 下
   正确跳过（余量 292MB < 需求 324MB），600M 下完整导入 1350 行核对一致
 

@@ -1,3 +1,5 @@
+import { startWorkspaceUpgradeRetry } from "./db/workspace-upgrade-retry";
+import { upgradeHoldSupported } from "./workspaces/upgrade-hold";
 import { reserveEnabled, startReserveWorker } from "./workspaces/workspace-reserve";
 import { closeConnectionAfterResponse, drainServer } from "./http-shutdown";
 import { employeeDrainBudget, type ShutdownStage } from "./process-shutdown";
@@ -26,7 +28,7 @@ import { initContentProjectionSession, closeContentProjectionSession } from "./c
 import { defineContentReaderAccess } from "./content/reader-access";
 import { seedSystemAdmins } from "./db/system-admin-seed";
 import { seedPlatformOperators } from "./db/platform-operator-seed";
-import { seedQuotaPlans } from "./db/quota-plan-seed";
+import { assertQuotaPlansReady, seedQuotaPlans } from "./db/quota-plan-seed";
 import { migrateAllWorkspaces } from "./db/migration-runner";
 import { retryAtomicConflict } from "./db/atomic-conflict-retry";
 import { startReconcileLoop, type ReconcileLoopHandle } from "./db/reconciler";
@@ -471,6 +473,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
           await bootStep("system-schema", async () => ensureSystemSchema(
             await get("_system", env.SURREAL_NS), { readinessOnly: true },
           ));
+          await bootStep("seed-plans-ready", () => assertQuotaPlansReady({ getDbSession: get }));
           await bootStep("content-schema", () => ensurePlatformContentSchema(undefined, { readinessOnly: true }));
           await bootStep("content-migrated", assertContentMigrated);
           await bootStep("workspace-migrations", () => migrateAllWorkspaces(undefined, { readinessOnly: true }));
@@ -535,6 +538,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   const testKitRecovery = backgroundWorkers && !selfHosted && envName !== "test" ? app.startInvitationRecovery?.() : undefined;
   const attachmentReconciliation = backgroundWorkers && envName !== "test" ? startAttachmentReconciliation() : undefined;
   const reserveWorker = backgroundWorkers && !selfHosted && envName !== "test" && reserveEnabled() ? startReserveWorker() : undefined;
+  const upgradeRetry = backgroundWorkers && envName !== "test" && upgradeHoldSupported() ? startWorkspaceUpgradeRetry() : undefined;
   const provisioningConvergence = backgroundWorkers ? startConvergence() : undefined;
   const invitationConvergence = backgroundWorkers ? startInviteConvergence() : undefined;
   // 引用解析校对是可重放的派生数据，扫描全部引用需数分钟：放到监听之后由正式进程后台跑，桥接进程不跑。
@@ -582,6 +586,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       await sandboxChargeAudit?.stop();
       stage("license");
       await licenseReminders?.stop();
+      await upgradeRetry?.stop();
       stage("meeting-gc");
       await meetingRecovery?.stop();
       await stopMeetingSettlementPatrol?.();

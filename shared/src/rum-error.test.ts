@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { createWorkspaceEntryFailureChannel, type WorkspaceEntryFailureCategory } from "./rum-error-core.js";
 import {
   RUM_ERROR_ALLOWED_PAYLOAD_KEYS,
   rumErrorBeaconSchema,
@@ -57,4 +58,16 @@ describe("rum-error 隐私契约", () => {
     expect(clean).not.toContain("secret123");
     expect(clean).not.toContain("99887766");
   });
+});
+
+test("workspace entry channel buffers only approved categories, with a bounded queue", () => {
+  const channel = createWorkspaceEntryFailureChannel();
+  const received: WorkspaceEntryFailureCategory[] = [];
+  channel.publish("fixture-private-diagnostic-marker" as WorkspaceEntryFailureCategory);
+  for (let i = 0; i < 10; i++) channel.publish("transport");
+  channel.install(category => received.push(category));
+  expect(received).toEqual(Array(8).fill("transport"));
+  channel.publish("authentication");
+  channel.publish("arbitrary-error" as WorkspaceEntryFailureCategory);
+  expect(received).toEqual([...Array(8).fill("transport"), "authentication"]);
 });

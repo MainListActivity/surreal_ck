@@ -12,9 +12,15 @@ User=root
 # 导出明文只落 tmpfs（/run 即 tmpfs），脚本校验非 tmpfs 拒绝启动、不回退磁盘
 RuntimeDirectory=sck-trial-import
 RuntimeDirectoryMode=0700
+# 单独挂一块有上限的内存盘：/run 本身只有内存的一成，放不下大库，写满还会影响其他服务。
+# 上限加上 TiKV、pd、隔离实例的内存不能超过下面的 MemoryMax，脚本启动时复核。
+ExecStartPre=-/usr/bin/umount /run/sck-trial-import
+ExecStartPre=/usr/bin/mount -t tmpfs -o size=5120m,mode=0700,nosuid,nodev,noexec tmpfs /run/sck-trial-import
+ExecStopPost=-/usr/bin/umount /run/sck-trial-import
 # 镜像不写死：启动时由脚本从正在接流的容器解析（--image auto 默认），换版自动跟随
 EnvironmentFile=-/etc/surreal-ck/trial-import.env
 # 入口走 8000（caddy loopback，蓝绿切换后始终指向接流色）；两色端口都在禁止清单
+# TRIAL_IMPORT_ARGS 只供手动运行时追加参数（如只测一个库），平时为空
 ExecStart=/opt/surreal-ck-backup/sck-trial-import.py \
   --endpoint http://127.0.0.1:8000 \
   --credentials /etc/surreal-ck-backup/root-credentials.json \
@@ -24,7 +30,7 @@ ExecStart=/opt/surreal-ck-backup/sck-trial-import.py \
   --db-pause 10 \
   --host-network \
   --report /var/lib/surreal-ck-trial-import/last-report.json \
-  --state /var/lib/surreal-ck-trial-import/state.json
+  --state /var/lib/surreal-ck-trial-import/state.json $TRIAL_IMPORT_ARGS
 # 超时告警路径：脚本内部时限（--max-runtime，默认 5.5h）先于 TimeoutStartSec 到点，
 # 以非零退出触发 OnFailure——这才是「真正的超时」告警；TimeoutStartSec 只是兜底。
 TimeoutStartSec=6h

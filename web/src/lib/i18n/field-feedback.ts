@@ -2,7 +2,8 @@ import type { GridColumnDef } from "@surreal-ck/shared/dto";
 import { normalizeGridFieldConstraints } from "@surreal-ck/shared/field-schema";
 import { editorZh, type EditorMessages } from "./editor.zh";
 
-export function fieldHints(col: GridColumnDef, copy: EditorMessages): string[] {
+// 表单传入真实呈现的录入选项（名册的兼容历史编码不参与录入选项数）。
+export function fieldHints(col: GridColumnDef, copy: EditorMessages, displayedOptions: readonly string[] = col.options ?? []): string[] {
   const result = col.required ? [copy.required] : [];
   const hints = copy.fieldHints;
   const c = normalizeGridFieldConstraints(col.fieldType, col.constraints);
@@ -13,7 +14,7 @@ export function fieldHints(col: GridColumnDef, copy: EditorMessages): string[] {
       }
       break;
     case "single_select":
-      if (col.options?.length) result.push(hints.options(col.options.length));
+      if (displayedOptions.length) result.push(hints.options(displayedOptions.length));
       break;
     case "number":
     case "decimal":

@@ -388,6 +388,22 @@ describe("security-scan 36 小时新鲜度看门狗", () => {
     expect(apiFailure.error).toContain("GitHub API HTTP 403");
   });
 
+  test("查询失败独立告警，不误报过期，也不提前恢复过期事件", async () => {
+    const { applyScanObservation } = await import("./probe-worker");
+    const section = { lastRunAt: null, consecutiveFailures: 0, incidentOpen: false, incidentStartedAt: null,
+      firstFailureAt: null, incidentAlert: null, incidentAlertDelivered: false, pendingRecoveryAlert: null };
+    const observe = (error?: string) => applyScanObservation(section, { name: "scan", latencyMs: 1, ok: !error, error }, now, "ma_hono");
+    const outage = "GitHub API HTTP 403";
+    expect(observe(outage)).toHaveLength(0);
+    expect(observe(outage).map(a => a.key)).toEqual(["security-scan-lookup:ma_hono"]);
+    expect(section.consecutiveFailures).toBe(0);
+    expect(observe("security-scan success stale").map(a => a.key)).toEqual([expect.stringMatching(/^security-scan-lookup:ma_hono:recovery:/)]);
+    expect(observe("security-scan success stale").map(a => a.key)).toEqual(["security-scan-freshness:ma_hono"]);
+    expect(observe(outage)).toHaveLength(0);
+    expect(section.incidentOpen).toBe(true);
+    expect(observe().map(a => a.key)).toEqual([expect.stringMatching(/^security-scan-freshness:ma_hono:recovery:/)]);
+  });
+
   test("单仓 incident key 独立且连续复核后告警", async () => {
     const { applySectionOutcome } = await import("./probe-worker");
     const section = {

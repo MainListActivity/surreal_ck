@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
+import { readFile } from "node:fs/promises";
 import { StringRecordId, Surreal, Table } from "surrealdb";
 import {
   buildLegacyQuotaCleanupSurql,
@@ -9,6 +10,7 @@ import {
 } from "@surreal-ck/shared";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { createBrowserConn, type SurrealConn } from "./surreal";
+import { importCreditorRoster, importEnterpriseLedger, type ClaimsWorkbookRefs } from "./claims-excel-import";
 import { recordToTemplate, templateColumnDefs, templateSheetsForCreate } from "./workbook-templates";
 import { createWorkbooksStore, type TemplateForCreate } from "./workbooks";
 
@@ -122,6 +124,38 @@ async function snapshot(root: Surreal): Promise<unknown> {
 }
 
 describe("模板创建：真实管理员事务与成员边界", () => {
+  test("官方中文名册及关联账面样例通过管理员正常写入", async () => {
+    const { root, conn } = await setup();
+    // 工作簿绑定由服务端路由负责；这里只对真实管理员连接验证两次导入的记录写入。
+    const refs: ClaimsWorkbookRefs = {
+      workbookId: "workbook:claims_fixture",
+      rosterSheetId: "sheet:roster_fixture",
+      ledgerSheetId: "sheet:ledger_fixture",
+    };
+    const ensureWorkbook = async () => refs;
+    const rosterFile = await readFile(new URL("../../public/claims-reconciliation/creditor-roster.xlsx", import.meta.url));
+    const ledgerFile = await readFile(new URL("../../public/claims-reconciliation/enterprise-ledger.xlsx", import.meta.url));
+    expect(await importCreditorRoster(conn, rosterFile, { ensureWorkbook })).toMatchObject({
+      importedCount: 2, rejected: [],
+    });
+    expect(await importEnterpriseLedger(conn, ledgerFile, { ensureWorkbook })).toMatchObject({
+      importedCount: 1, rejected: [],
+    });
+    const [roster, ledger] = await root.query<[Array<Record<string, unknown>>, Array<Record<string, unknown>>]>(`
+      SELECT subject_type, name, identity_code, contact_name, contact_channel FROM creditor_roster ORDER BY identity_code;
+      SELECT identity_code, principal, book_interest FROM enterprise_ledger;
+    `).collect();
+    expect(roster).toHaveLength(2);
+    expect(roster[0]).toMatchObject({
+      subject_type: "enterprise", name: "示例企业", identity_code: "EXAMPLE-ORG-001",
+      contact_name: "示例联系人", contact_channel: "example@example.invalid",
+    });
+    expect(roster[1]).toMatchObject({ subject_type: "person", name: "示例个人", identity_code: "EXAMPLE-PERSON-001" });
+    expect(roster[1]?.contact_name ?? null).toBeNull();
+    expect(roster[1]?.contact_channel ?? null).toBeNull();
+    expect(ledger).toEqual([{ identity_code: "EXAMPLE-ORG-001", principal: 100000, book_interest: 5000 }]);
+  }, 30_000);
+
   test("两次带样例实例化保持模板关联且表、记录和跨表引用全部隔离", async () => {
     const { root, conn, template } = await setup();
     const store = createWorkbooksStore({ getConn: () => conn });

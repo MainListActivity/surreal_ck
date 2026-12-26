@@ -1,5 +1,6 @@
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { StringRecordId } from "surrealdb";
+import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
+import { RecordId, StringRecordId } from "surrealdb";
+import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { getRootDatabaseSession } from "../db/root-connection";
 import { toIsoDateTimeString } from "../db/surreal-values";
 
@@ -132,8 +133,8 @@ export class PlatformSecretStore {
   }
 
   /**
-   * 写入/轮换：UPSERT 密文行并追加审计事件（同一 query，原子落盘）。
-   * 写后立刻回读解封自检，确保持久化的密文可被当前密钥打开。
+   * 写入/轮换：密文行、审计事件及真实回读处在同一事务。
+   * 使用本次确已提交的回读结果解封自检，不把后续并发写入误判成本次失败。
    */
   async put(name: string, plaintext: string, input: {
     actor: string;
@@ -142,45 +143,67 @@ export class PlatformSecretStore {
     source?: string;
     detail?: Record<string, unknown>;
   }): Promise<PlatformSecretMeta> {
-    const db = await this.session(this.database);
     const envelope = this.seal(name, plaintext);
+    // 只在数据库确认本次事务已回滚时重做；同一逻辑请求的审计记录标识保持稳定。
+    const eventId = new RecordId("platform_secret_event", randomUUID());
+    let results: unknown;
     try {
-      await db.query(
-        `UPSERT ONLY $id SET
-          name = $name, envelope = $envelope, purpose = $purpose ?? NONE,
-          updated_by = $actor, updated_at = time::now();
-        CREATE platform_secret_event CONTENT {
-          secret_name: $name, action: $action, actor_subject: $actor,
-          source: $source, detail: $detail ?? NONE, occurred_at: time::now()
-        };`,
-        {
-          id: new StringRecordId(`platform_secret:${name}`),
-          name,
-          envelope,
-          purpose: input.purpose ?? null,
-          actor: input.actor,
-          action: input.action ?? "rotate",
-          source: input.source ?? "ops_api",
-          detail: input.detail ?? null,
-        },
-      );
+      results = await retryAtomicConflict(async () => {
+        const db = await this.session(this.database);
+        return await db.query(
+          `BEGIN TRANSACTION;
+          UPSERT ONLY $id SET
+            name = $name, envelope = $envelope, purpose = $purpose ?? NONE,
+            updated_by = $actor, updated_at = time::now() RETURN NONE;
+          CREATE ONLY $eventId CONTENT {
+            secret_name: $name, action: $action, actor_subject: $actor,
+            source: $source, detail: $detail ?? NONE, occurred_at: time::now()
+          } RETURN NONE;
+          LET $record = (SELECT name, envelope, purpose, updated_by, updated_at FROM ONLY $id);
+          LET $audit = (SELECT id, secret_name, action, actor_subject, source, detail FROM ONLY $eventId);
+          IF $record = NONE OR $record.name != $name OR $record.envelope != $envelope
+            OR $record.purpose != ($purpose ?? NONE) OR $record.updated_by != $actor
+            OR $audit = NONE OR $audit.secret_name != $name OR $audit.action != $action
+            OR $audit.actor_subject != $actor OR $audit.source != $source
+            OR $audit.detail != ($detail ?? NONE) {
+            THROW "platform configuration write could not be confirmed";
+          };
+          RETURN { configurationWrite: $record, auditId: $audit.id };
+          COMMIT TRANSACTION;`,
+          {
+            id: new StringRecordId(`platform_secret:${name}`),
+            eventId,
+            name,
+            envelope,
+            purpose: input.purpose ?? null,
+            actor: input.actor,
+            action: input.action ?? "rotate",
+            source: input.source ?? "ops_api",
+            detail: input.detail ?? null,
+          },
+        );
+      }, undefined, 4);
     } catch (error) {
-      const cause = error instanceof Error ? error.message : String(error);
-      throw new PlatformSecretError(
-        "secret-write-failed",
-        `密封密钥 ${name} 写入失败：${cause}`,
-        { cause: error },
-      );
+      // 提交结果未知不自动重放，响应不包含数据库原始详情或封套。
+      throw new PlatformSecretError("secret-write-failed", "平台配置写入结果未能确认", { cause: error });
     }
-    const persisted = await this.get(name);
-    if (!persisted || persisted.value !== plaintext) {
-      throw new PlatformSecretError("secret-write-verify-failed", `密封密钥 ${name} 写后校验失败`);
+    const receipt = Array.isArray(results) ? results.find(row =>
+      row !== null && typeof row === "object" && Object.hasOwn(row, "configurationWrite"),
+    ) as {configurationWrite?: Row; auditId?: unknown} | undefined : undefined;
+    const persisted = receipt?.configurationWrite;
+    const updatedAt = toIsoDateTimeString(persisted?.updated_at);
+    if (!persisted || persisted.name !== name || typeof persisted.envelope !== "string"
+      || persisted.envelope !== envelope || persisted.updated_by !== input.actor || !updatedAt
+      || (persisted.purpose ?? null) !== (input.purpose ?? null)
+      || String(receipt?.auditId) !== String(eventId)
+      || this.open(name, persisted.envelope) !== plaintext) {
+      throw new PlatformSecretError("secret-write-verify-failed", "平台配置写后校验失败");
     }
     return {
       name,
-      purpose: input.purpose ?? null,
-      updatedAt: persisted.updatedAt,
-      updatedBy: input.actor,
+      purpose: typeof persisted.purpose === "string" ? persisted.purpose : null,
+      updatedAt,
+      updatedBy: persisted.updated_by,
     };
   }
 }

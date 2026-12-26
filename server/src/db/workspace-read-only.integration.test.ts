@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Surreal } from "surrealdb";
 import { migrateAllWorkspaces } from "./migration-runner";
-import { materializeWorkspaceMigrationSql } from "./workspace-migration-execution";
+import { buildWorkspaceRecordPermissionAlters, materializeWorkspaceMigrationSql } from "./workspace-migration-execution";
 import { startMemorySurrealFork } from "../../test/memory-surreal-fork";
 
 const localTest = test.skipIf(process.env.RUN_LOCAL_SURREALDB_TESTS !== "1");
@@ -278,4 +278,150 @@ test.skipIf(process.env.RUN_LOCAL_SURREALDB_TESTS !== "1").each(["旧资源身�
       await Promise.allSettled([participant.close(), root.close()]);
     }
   },
+);
+
+localTest.each(["旧身份", "旧定义", "中间定义", "补齐嵌入表", "待核对定义"])(
+  "当前资源库模板定义与恢复结果一致 (%s)",
+  async (scenario) => {
+    const root = new Surreal();
+    const participant = new Surreal();
+    const namespace = `resource_definition_${crypto.randomUUID().replaceAll("-", "")}`;
+    const database = "ws_resource_definition";
+    const scope = { namespace, database };
+    const url = process.env.LOCAL_SURREAL_URL ?? "ws://127.0.0.1:8000/rpc";
+    const tables = ["research_session", "resource_item", "resource_embedding", "workspace_embedding_profile"];
+    const keys = await generateKeyPair("ES256");
+    const publicKey = await exportJWK(keys.publicKey);
+    const jwks = Bun.serve({ hostname: "127.0.0.1", port: 0,
+      fetch: () => Response.json({ keys: [{ ...publicKey, kid: "fixture", alg: "ES256" }] }) });
+    const issuer = `http://127.0.0.1:${jwks.port}`;
+    const query = (sql: string, params?: Record<string, unknown>) => root.query(sql, params).collect();
+    const normal = { use: root.use.bind(root), query };
+    try {
+      await root.connect(url, { authentication: {
+        username: process.env.LOCAL_SURREAL_ROOT_USER ?? "root",
+        password: process.env.LOCAL_SURREAL_ROOT_PASS ?? "root",
+      } });
+      await query(`DEFINE NAMESPACE ${namespace};`);
+      await root.use({ namespace, database: "_system" });
+      await query("DEFINE TABLE workspace SCHEMALESS; CREATE workspace:fixture SET db_name = $database, status = 'active', quota_migration_state = 'cleanup_done';", { database });
+      await root.use(scope);
+      const scripts = await loadTemplateScripts({ oidcJwksUrl: `${issuer}/jwks` });
+      for (const script of scripts) await query(await materializeWorkspaceMigrationSql(normal, script));
+      const version = scripts.at(-1)!.version;
+      await query(`UPSERT schema_version:current SET version = $version;
+        UPSERT workspace_write_state:current SET hosted = false;
+        CREATE user:member SET email = 'member@example.test', subject = 'member', kind = 'human', is_admin = false;`, { version });
+      const options = { namespace, loadScripts: async () => scripts, holdFailures: false };
+      async function snapshot() {
+        await root.use(scope);
+        const [catalog] = await root.query<[{ tables: Array<{ name: string; id?: number; permissions: Record<string, unknown> }> }]>("INFO FOR DB STRUCTURE;").collect();
+        const definitions = catalog.tables.filter(table => tables.includes(table.name)).sort((a, b) => a.name.localeCompare(b.name))
+          .map(({ id: _id, ...table }) => table);
+        const info = await Promise.all(definitions.map(async ({ name }) => {
+          const [{ migrations, ...definition }] = await root.query<[Record<string, unknown> & {
+            fields: Record<string, string>; migrations: { generation: number; guaranteed: string[]; migrations: unknown[] };
+          }]>(`INFO FOR TABLE ${name};`).collect();
+          return { name, definition, migrations };
+        }));
+        return { definitions, info };
+      }
+      async function status() {
+        await root.use({ namespace, database: "_system" });
+        const [record] = await root.query<[{ last_migration_error?: string; last_migration_version?: number }]>("SELECT last_migration_error,last_migration_version FROM ONLY workspace:fixture;").collect();
+        return record;
+      }
+      const expected = await snapshot();
+      expect(expected.definitions).toHaveLength(4);
+      expect(expected.definitions.every(table => Object.keys(table.permissions).length === 4)).toBeTrue();
+      await expect(migrateAllWorkspaces(normal, { ...options, readinessOnly: true })).resolves.toEqual({ total: 1, migrated: [], held: [] });
+      // Ordinary authorized synthetic member: a normal read/write must remain
+      // available under the freshly installed and subsequently restored template.
+      await participant.connect(url, { ...scope, reconnect: false });
+      const token = await new SignJWT({ ns: namespace, db: database, ac: "participant", RL: ["Editor"], email: "member@example.test" })
+        .setSubject("member").setIssuer(issuer).setExpirationTime("5m").setProtectedHeader({ alg: "ES256", kid: "fixture" }).sign(keys.privateKey);
+      await participant.authenticate(token);
+      await participant.query("CREATE research_session:kept SET query = 'original', resource_type = 'fixture', status = 'open';").collect();
+      expect(await participant.query("SELECT VALUE query FROM research_session:kept;").collect()).toEqual([["original"]]);
+      await root.use(scope);
+      if (scenario === "旧身份") {
+        await query("DEFINE FIELD OVERWRITE created_by ON TABLE research_session TYPE record<user> DEFAULT $auth;");
+      } else if (scenario === "补齐嵌入表") {
+        await query("REMOVE TABLE resource_embedding; REMOVE TABLE workspace_embedding_profile;");
+      } else if (scenario === "待核对定义") {
+        await query("ALTER TABLE resource_item PERMISSIONS NONE;");
+      } else {
+        // Recreate historical template metadata in this isolated fixture.
+        const earlier = scripts.find(script => script.version === 22)!;
+        const guarded = earlier.sql.replace(/^(\s*FOR (?:create|update|delete)(?:, (?:create|update|delete))* WHERE )(.+?)([,;])$/gm,
+          "$1fn::workspace_writes_allowed() AND ($2)$3");
+        await query(`BEGIN TRANSACTION;\n${guarded}\nCOMMIT TRANSACTION;`);
+        if (scenario === "中间定义") {
+          const alters = await buildWorkspaceRecordPermissionAlters(normal, new Set(tables));
+          await query(`BEGIN TRANSACTION;\n${alters.join("\n")}\nCOMMIT TRANSACTION;`);
+        }
+      }
+      const before = await snapshot();
+      expect(before).not.toEqual(expected);
+      await expect(migrateAllWorkspaces(normal, { ...options, readinessOnly: true })).rejects.toThrow();
+      if (scenario === "待核对定义") {
+        await expect(migrateAllWorkspaces(normal, options)).rejects.toThrow("workspace migration failed");
+        expect(await snapshot()).toEqual(before);
+        expect((await status()).last_migration_error).toContain("requires review");
+        return;
+      }
+      let rejections = 0;
+      let rejection = "";
+      const rejecting = { use: normal.use, async query(sql: string, params?: Record<string, unknown>) {
+        if (sql.startsWith("BEGIN TRANSACTION;") && sql.includes("resource library definition verification failed")) {
+          rejections++;
+          try { return await query(sql.replace(/COMMIT TRANSACTION;\s*$/, 'THROW "fixture completion rejected";\nCOMMIT TRANSACTION;'), params); }
+          catch (error) { rejection = String(error); throw error; }
+        }
+        return query(sql, params);
+      } };
+      await expect(migrateAllWorkspaces(rejecting, options)).rejects.toThrow("workspace migration failed");
+      expect(rejections).toBe(1);
+      expect(rejection).toContain("fixture completion rejected");
+      expect(await snapshot()).toEqual(before);
+      expect((await status()).last_migration_error).toContain("fixture completion rejected");
+      await expect(migrateAllWorkspaces(normal, { ...options, readinessOnly: true })).rejects.toThrow();
+      await expect(migrateAllWorkspaces(normal, options)).resolves.toEqual({ total: 1, migrated: [], held: [] });
+      const restored = await snapshot();
+      expect(restored.definitions).toEqual(expected.definitions);
+      expect(restored.info.map(({ name, definition }) => ({ name, definition })))
+        .toEqual(expected.info.map(({ name, definition }) => ({ name, definition })));
+      for (const entry of restored.info) {
+        const original = expected.info.find(({ name }) => name === entry.name)!;
+        if (scenario === "补齐嵌入表" && ["resource_embedding", "workspace_embedding_profile"].includes(entry.name)) {
+          // Recreating a missing table uses a new engine metadata generation.
+          // The actual fields, indexes, events and policies above must match;
+          // no pending field migration or guarantee on an unknown field remains.
+          expect(entry.migrations.generation).toBeGreaterThanOrEqual(original.migrations.generation);
+          expect(entry.migrations.migrations).toEqual([]);
+          expect(entry.migrations.guaranteed.every(field => Object.hasOwn(entry.definition.fields, field))).toBeTrue();
+        } else {
+          expect(entry.migrations).toEqual(original.migrations);
+        }
+      }
+      expect(await status()).toEqual({ last_migration_version: version });
+      await expect(migrateAllWorkspaces(normal, { ...options, readinessOnly: true })).resolves.toEqual({ total: 1, migrated: [], held: [] });
+      // A healthy replay has no repair transaction, and the complete table
+      // definitions (including fields and indexes) are unchanged.
+      let replays = 0;
+      const watching = { use: normal.use, async query(sql: string, params?: Record<string, unknown>) {
+        if (sql.includes("resource library definition verification failed")) replays++;
+        return query(sql, params);
+      } };
+      await migrateAllWorkspaces(watching, options);
+      expect(replays).toBe(0);
+      expect(await snapshot()).toEqual(restored);
+      expect(await participant.query("SELECT VALUE query FROM research_session:kept;").collect()).toEqual([["original"]]);
+      await participant.query("UPDATE research_session:kept SET query = 'resumed';").collect();
+      expect(await participant.query("SELECT VALUE query FROM research_session:kept;").collect()).toEqual([["resumed"]]);
+    } finally {
+      await participant.close();
+      try { await query(`REMOVE NAMESPACE IF EXISTS ${namespace};`); } finally { await root.close(); jwks.stop(true); }
+    }
+  }, 120_000,
 );

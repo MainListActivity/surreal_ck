@@ -11,6 +11,7 @@
 
 import { buildLegacyQuotaCleanupSurql } from "@surreal-ck/shared";
 import { LEGACY_QUOTA_CLEANUP_MIGRATION_VERSION } from "@surreal-ck/shared/workspace-migration-manifest";
+import { UPGRADE_HOLD_LIMIT } from "../workspaces/upgrade-hold";
 
 export interface DriftQueryClient {
   query(sql: string, params?: Record<string, unknown>): Promise<unknown>;
@@ -494,4 +495,9 @@ export async function scanTemplateDrift(
     drift.advisory.push(`${object.table}.${object.name}(${object.kind})`);
   }
   return drift;
+}
+
+/** 只有恰好一个工作区有问题时，才能交给升级暂停处理；系统库和内容库的问题影响所有人。 */
+export function canHoldInsteadOfFailing(databases: ReadonlySet<string>): boolean {
+  return databases.size > 0 && databases.size < UPGRADE_HOLD_LIMIT && [...databases].every((database) => database.startsWith("ws_"));
 }

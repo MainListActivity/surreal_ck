@@ -4,6 +4,7 @@ import { calendarDateFilter, calendarDateBucket, calendarDateSortRank } from "./
 import { editorRuntime } from "./i18n/editor-runtime";
 import { currentLocale } from "./i18n/locale";
 import { dashboardQueryEn } from "./i18n/dashboard-query.en";
+import { professionalOptionLabel } from "./professional-field-label";
 import { dashboardQueryZh } from "./i18n/dashboard-query.zh";
 import type {
   DashboardBuilderSpec,
@@ -68,6 +69,7 @@ export function compileDashboardWidgetQuery(
   validateDashboardWidgetSpec(spec);
   const sourceTables = spec.sourceTables.length ? spec.sourceTables : [spec.baseTable];
   const dimension = spec.dimensions?.[0];
+  const displayField = (key: string | undefined) => columns.find((column) => column.key === key)?.label ?? key;
   const limit = normalizeLimit(spec.limit);
   const bindings: Record<string, unknown> = { tb: spec.baseTable };
   const calendars = new Map(columns
@@ -112,8 +114,8 @@ export function compileDashboardWidgetQuery(
       resultContract: "time_series",
       viewType: viewType ?? "line",
       displaySpec: withDisplay(display, {
-        xLabel: dimension.field,
-        yLabel: metricLabel(spec.metric.op, spec.metric.field),
+        xLabel: displayField(dimension.field),
+        yLabel: metricLabel(spec.metric.op, displayField(spec.metric.field)),
       }),
     };
   }
@@ -138,8 +140,8 @@ export function compileDashboardWidgetQuery(
       resultContract: "category_breakdown",
       viewType: viewType ?? "bar",
       displaySpec: withDisplay(display, {
-        categoryLabel: dimension.field,
-        metricLabel: metricLabel(spec.metric.op, spec.metric.field),
+        categoryLabel: displayField(dimension.field),
+        metricLabel: metricLabel(spec.metric.op, displayField(spec.metric.field)),
       }),
     };
   }
@@ -155,7 +157,7 @@ export function compileDashboardWidgetQuery(
       resultContract: "single_value",
       viewType: viewType ?? "kpi",
       displaySpec: withDisplay(display, {
-        metricLabel: metricLabel(spec.metric.op, field),
+        metricLabel: metricLabel(spec.metric.op, displayField(field)),
       }),
     };
   }
@@ -169,7 +171,7 @@ export function compileDashboardWidgetQuery(
     resultContract: "single_value",
     viewType: viewType ?? "kpi",
     displaySpec: withDisplay(display, {
-      metricLabel: metricLabel(spec.metric.op, spec.metric.field),
+      metricLabel: metricLabel(spec.metric.op, displayField(spec.metric.field)),
     }),
   };
 }
@@ -183,7 +185,7 @@ export async function runDashboardWidgetQuery(
   const started = performance.now();
   const rows = await conn.query<Record<string, unknown>>(compiled.sql, compiled.bindings);
   const durationMs = Math.round(performance.now() - started);
-  const result = normalizeDashboardResult(rows, compiled.resultContract, compiled.displaySpec, columns, normalizeQueryInput(input).spec.dimensions?.[0]?.field);
+  const result = normalizeDashboardResult(rows, compiled.resultContract, compiled.displaySpec, columns, normalizeQueryInput(input).spec.dimensions?.[0]?.field, normalizeQueryInput(input).spec.baseTable);
   return {
     sql: compiled.sql,
     sourceTables: compiled.sourceTables,
@@ -220,6 +222,7 @@ function normalizeDashboardResult(
   displaySpec: Record<string, unknown>,
   columns: readonly GridColumnDef[] = [],
   dimensionField?: string,
+  tableName?: string,
 ): DashboardNormalizedResult {
   const calendar = columns.find((col) => col.key === dimensionField && col.fieldType === "date" && isCalendarDateFormat(col.dateFormat));
   const label = (key: unknown): string => key === CALENDAR_DATE_REVIEW ? editorRuntime().calendarDateReview
@@ -229,7 +232,7 @@ function normalizeDashboardResult(
     return {
       rows: rows.map((row, idx) => ({
         key: String(row.key ?? row.label ?? idx),
-        label: calendar ? formatDateValue(row.key, calendar.dateFormat) || label(row.key) : String(row.label ?? row.key ?? idx),
+        label: calendar ? formatDateValue(row.key, calendar.dateFormat) || label(row.key) : professionalOptionLabel(tableName, dimensionField, String(row.label ?? row.key ?? idx), currentLocale.current),
         value: toFiniteNumber(row.value),
       })),
     };
@@ -288,7 +291,8 @@ export function metricLabel(op: DashboardBuilderSpec["metric"]["op"], field?: st
   if (op === "count") return queryCopy().records;
   if (op === "count_distinct") return field ? `${field} ${queryCopy().distinct}` : queryCopy().distinct;
   if (op === "sum") return field ? `${field} ${queryCopy().sum}` : queryCopy().sum;
-  return field ? `${field} ${op}` : op;
+  const label = ({ avg: queryCopy().average, min: queryCopy().minimum, max: queryCopy().maximum })[op];
+  return field ? `${field} ${label}` : label;
 }
 
 function compileMetricExpr(metric: DashboardBuilderSpec["metric"]): string {

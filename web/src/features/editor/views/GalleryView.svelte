@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { professionalOptionLabel } from "../../../lib/professional-field-label";
   import { editorCatalog } from "../../../lib/i18n/editor";
   import { editorStore } from "../../../lib/editor-store.svelte";
   import { referenceCache } from "../../../lib/reference-cache.svelte";
@@ -8,6 +9,7 @@
   import { formatAmountValue, formatColumnValue, preloadReferenceFields } from "../lib/field-display";
 
   const copy = $derived($editorCatalog.messages);
+  const tableName = $derived(editorStore.sheets.find((s) => s.id === editorStore.activeSheetId)?.tableName);
 
   const tableView = $derived(editorStore.tableViewAdapter);
   const cols = $derived(tableView.renderers);
@@ -30,22 +32,22 @@
         class="gallery-strip"
         style={`background:${cardAccent(cols.status ? row.values[cols.status.key] : "")}`}
       ></span>
-      <strong>{cols.title ? formatColumnValue(row.values[cols.title.key], cols.title, referenceCache) : row.id}</strong>
+      <strong>{cols.title ? formatColumnValue(row.values[cols.title.key], cols.title, referenceCache, { tableName, locale: $editorCatalog.language }) : row.id}</strong>
       {#if cols.amount}
         <span class="money">{formatAmountValue(row.values[cols.amount.key])}</span>
       {/if}
       <div class="gallery-tags">
         {#if cols.status}
           <span class="pill" style={cardPillStyle(row.values[cols.status.key])}>
-            {String(row.values[cols.status.key] ?? copy.uncategorized)}
+            {professionalOptionLabel(tableName, cols.status.key, String(row.values[cols.status.key] ?? copy.uncategorized), $editorCatalog.language)}
           </span>
         {/if}
         {#if cols.secondary}
-          <span>{formatColumnValue(row.values[cols.secondary.key], cols.secondary, referenceCache)}</span>
+          <span>{formatColumnValue(row.values[cols.secondary.key], cols.secondary, referenceCache, { tableName, locale: $editorCatalog.language })}</span>
         {/if}
       </div>
       {#if cols.date}
-        <small>{formatColumnValue(row.values[cols.date.key], cols.date, referenceCache)}</small>
+        <small>{formatColumnValue(row.values[cols.date.key], cols.date, referenceCache, { tableName, locale: $editorCatalog.language })}</small>
       {/if}
     </button>
   {/each}
