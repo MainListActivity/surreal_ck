@@ -11,6 +11,7 @@
 import argparse
 import atexit
 import base64
+import errno
 import signal
 import importlib.util
 import json
@@ -103,6 +104,55 @@ def cgroup_headroom_mb():
         return max(0, (int(raw_max) - cur) // (1024 * 1024))
     except Exception:
         return None
+
+
+def free_space_mb(scratch):
+    """暂存目录还能写多少 MB。内存盘写入计入服务 cgroup，两者取小值，留 128MB 进程余量。"""
+    free = shutil.disk_usage(scratch).free // (1024 * 1024)
+    headroom = cgroup_headroom_mb()
+    return free if headroom is None else min(free, max(0, headroom - 128))
+
+
+def host_available_mb():
+    match = re.search(r"^MemAvailable:\s+(\d+) kB", Path("/proc/meminfo").read_text(), re.M)
+    return int(match[1]) // 1024
+
+
+def memory_shortage(args):
+    """启动前核对：内存盘上限与各进程合计不超过服务上限，主机可用内存还要给生产留足余量。
+    返回不能运行的原因；可以运行返回 None。"""
+    disk = shutil.disk_usage(args.scratch).total // (1024 * 1024)
+    planned = disk + args.tikv_mem_mb + args.pd_mem_mb + args.instance_mem_mb
+    limit = cgroup_headroom_mb()
+    if limit is not None and planned > limit:
+        return f"内存盘 {disk}MB 与各进程合计 {planned}MB，超过服务可用上限 {limit}MB"
+    available = host_available_mb()
+    if available < planned + args.host_reserve_mb:
+        return f"主机可用内存 {available}MB，低于本次最多占用 {planned}MB 加生产预留 {args.host_reserve_mb}MB"
+    return None
+
+
+def import_need_mb(size_mb):
+    """导出完成后还需要的空间：TiKV 数据约两倍，核对用的二次导出在转换时同时存两份。"""
+    return size_mb * 4 + 256
+
+
+def is_space_error(error, scratch):
+    while error is not None:
+        if getattr(error, "errno", None) == errno.ENOSPC or "No space left" in str(error):
+            return True
+        error = error.__cause__ or error.__context__
+    # TiKV 或数据库自己写满时只返回笼统错误，以现场剩余判断。
+    return free_space_mb(scratch) < 64
+
+
+def space_short(result, args, stage, size_mb, need_mb=None):
+    """写明写满或预计不够的步骤、当时的导出大小与剩余，供调用方清场重试。"""
+    free = free_space_mb(args.scratch)
+    need = f"，需要 {need_mb}MB" if need_mb else ""
+    result.update(status="space-short", stage=stage, size_mb=size_mb, free_mb=free,
+                  reason=f"tmpfs 空间不足：{stage}时剩余 {free}MB{need}，导出 {size_mb}MB")
+    return result
 
 
 def split_statements(data):
@@ -517,6 +567,9 @@ def trial_db(args, ns, db, ddl, workdir):
         result.update(status="skipped", reason="导出期间库被删除")
         return result
     except Exception as e:
+        if is_space_error(e, args.scratch):
+            written = sum(f.stat().st_size for f in (raw, restore) if f.exists())
+            return space_short(result, args, "导出", written // (1024 * 1024))
         result.update(status="export-failed", category=classify_error(str(e)), **sanitize_error(str(e)))
         return result
     size_mb = max(1, restore.stat().st_size // (1024 * 1024) + 1)
@@ -530,19 +583,9 @@ def trial_db(args, ns, db, ddl, workdir):
                       reason=f"导出 {size_mb}MB 两倍余量超 tikv tmpfs {args.tikv_tmpfs_mb}MB——跳过大库并告警",
                       size_mb=size_mb)
         return result
-    # tmpfs 暂存（导出单份 + 流式回放内存占用有界）+ cgroup 余量双重检查
-    need_mb = size_mb + 128
-    try:
-        free_now = shutil.disk_usage(args.scratch).free // (1024 * 1024)
-        headroom = cgroup_headroom_mb()
-        if headroom is not None:
-            free_now = min(free_now, max(0, headroom - 128))
-        if free_now < need_mb:
-            result.update(status="skipped",
-                          reason=f"tmpfs/cgroup 可用 {free_now}MB 低于本库需要 {need_mb}MB")
-            return result
-    except Exception:
-        pass
+    need_mb = import_need_mb(size_mb)
+    if free_space_mb(args.scratch) < need_mb:
+        return space_short(result, args, "导入前", size_mb, need_mb)
     # 安全：端口非生产清单
     if args.trial_port in args.prod_ports:
         raise RuntimeError(PROD_FORBID_NOTE)
@@ -579,6 +622,7 @@ def trial_db(args, ns, db, ddl, workdir):
         auth_trial = ("trial", password)
         logpath = restore.with_name(restore.name + ".import.stderr.log")
         logpath.unlink(missing_ok=True)
+        stage = "导入"
         try:
             # 与真实恢复同款的分块导入路径（约 20MB/块、逐块确认）——大文件一次
             # 整灌会在百 MB 级卡死（三路对照实证为服务端行为），分块是唯一的
@@ -598,6 +642,7 @@ def trial_db(args, ns, db, ddl, workdir):
                 return result
             # 内容级核对：行数不变而内容腐蚀（分词器曾删字节）行数核对发现不了。
             # 恢复后重新导出，按表逐行哈希比对——除小数尾随零外内容必须逐字节等价。
+            stage = "核对重导出"
             reexport = workdir / "reexport.surql"
             reexport_raw = workdir / "reexport-raw.surql"
             try:
@@ -623,6 +668,8 @@ def trial_db(args, ns, db, ddl, workdir):
                           rows=sum(expect.values()), tables=len(expect))
             return result
         except Exception as bulk_err:
+            if is_space_error(bulk_err, args.scratch):
+                return space_short(result, args, stage, size_mb)
             # 不逐条回放——大库回放几十万条语句是之前 82 分钟轮次的来源之一。
             # 报告带脱敏错误原文：http_transfer 的 RuntimeError 刻意不含细节
             # （stderr 日志受保护），从日志提取服务端错误行再脱敏。
@@ -677,6 +724,20 @@ def _on_sigterm(signum, frame):
 def unit_active(unit):
     r = subprocess.run(["systemctl", "is-active", unit], capture_output=True, text=True)
     return r.stdout.strip() in ("active", "activating")
+
+
+def bluegreen_overlap():
+    """换版期间蓝绿两个实例同时运行：内存紧张，且接流方可能中途切换。"""
+    return all(unit_active(f"surrealdb-bg@{color}.service") for color in ("blue", "green"))
+
+
+def busy_reason(args):
+    busy = [u for u in args.skip_if_active if unit_active(u)]
+    if busy or Path(args.fence_file).exists():
+        return f"互斥：{busy} 活动或栅栏文件存在"
+    if bluegreen_overlap():
+        return "互斥：数据库换版中，蓝绿两个实例同时运行"
+    return None
 
 
 def serving_color(snippet_paths):
@@ -748,7 +809,9 @@ def main():
     ap.add_argument("--pd-bin", default="/opt/surreal-ck-backup/tikv-bin/pd-server")
     ap.add_argument("--tikv-bin", default="/opt/surreal-ck-backup/tikv-bin/tikv-server")
     ap.add_argument("--pd-port", type=int, default=24379, help="临时 pd client 端口（回环）")
-    ap.add_argument("--tikv-tmpfs-mb", type=int, default=6144, help="tikv 数据 tmpfs 上限（MB）")
+    ap.add_argument("--host-reserve-mb", type=int, default=6144, help="给生产留的主机可用内存（MB），不够就不跑")
+    ap.add_argument("--only", metavar="NS/DB", help="只测这一个库")
+    ap.add_argument("--tikv-tmpfs-mb", type=int, default=5120, help="tikv 数据 tmpfs 上限（MB）")
     ap.add_argument("--tikv-mem-mb", type=int, default=1536)
     ap.add_argument("--pd-mem-mb", type=int, default=256)
     ap.add_argument("--instance-mem-mb", type=int, default=768, help="隔离实例固定内存（分块导入内存有界）")
@@ -762,9 +825,9 @@ def main():
     deadline = started + args.max_runtime
     signal.signal(signal.SIGTERM, _on_sigterm)
     # 互斥：备份/维护进行中跳过并记录
-    busy = [u for u in args.skip_if_active if unit_active(u)]
-    if busy or Path(args.fence_file).exists():
-        out = {"status": "skipped", "reason": f"互斥：{busy} 活动或栅栏文件存在"}
+    busy = busy_reason(args)
+    if busy:
+        out = {"status": "skipped", "reason": busy}
         print(json.dumps(out), flush=True)
         if args.report:
             args.report.write_text(json.dumps(out))
@@ -786,6 +849,13 @@ def main():
     for stale_dir in args.scratch.glob("tmp*"):
         if stale_dir.is_dir():
             shutil.rmtree(stale_dir, ignore_errors=True)
+    shortage = memory_shortage(args)
+    if shortage:
+        out = {"status": "not-run", "reason": shortage}
+        print(json.dumps(out, ensure_ascii=False), flush=True)
+        if args.report:
+            args.report.write_text(json.dumps(out, ensure_ascii=False))
+        raise SystemExit(1)
     try:
         initial_volumes = set(subprocess.run(["podman", "volume", "ls", "--format", "{{.Name}}"],
                                              capture_output=True, text=True, timeout=20).stdout.split())
@@ -835,11 +905,12 @@ def main():
         except Exception:
             pass
     failures = 0
-    space_rebuild_tried = False
     term_received["overdue"] = False
     for ns in root["namespaces"]:
         nsinfo = sql_query(args.endpoint, args.user, args.password, "INFO FOR NAMESPACE", ns=ns)[0]["result"]
         for db, ddl in sorted(nsinfo.get("databases", {}).items()):
+            if args.only and f"{ns}/{db}" != args.only:
+                continue
             # 内部时限：先于 systemd TimeoutStartSec 到点——这才是「真正的超时」告警路径
             if time.monotonic() > deadline:
                 term_received["overdue"] = True
@@ -850,43 +921,32 @@ def main():
                 save_progress()
                 break
             # 运行途中备份/维护开始：剩余库全部停下记录，不与备份争导出负载
-            busy = [u for u in args.skip_if_active if unit_active(u)]
-            if busy or Path(args.fence_file).exists():
+            busy = busy_reason(args)
+            if busy:
                 report["dbs"].append({"db": f"{ns}/{db}", "status": "deferred",
-                                      "reason": "备份或维护开始——剩余库顺延下周"})
+                                      "reason": f"{busy}——剩余库顺延下周"})
                 report["mutex_stopped"] = True
                 print(json.dumps(report["dbs"][-1], ensure_ascii=False), flush=True)
                 save_progress()
                 break
-            # tmpfs 空间不足跳过该库，绝不回退磁盘。systemd 下 RuntimeDirectory 的 tmpfs
-            # 写入计入服务 cgroup——cgroup 余量比 tmpfs 容量先耗尽，取两者小值
-            free_mb = shutil.disk_usage(args.scratch).free // (1024 * 1024)
-            headroom = cgroup_headroom_mb()
-            if headroom is not None:
-                free_mb = min(free_mb, max(0, headroom - 128))  # 128MB 进程余量
-            if free_mb < args.min_free_mb:
-                # 先整套重建自愈一次——多数占用是前序库写入的 TiKV 数据
-                # （删除只是逻辑标记，compaction 不保证归还），重建是唯一确定的清场
-                if not space_rebuild_tried:
-                    space_rebuild_tried = True
-                    print(json.dumps({"tikv_cluster": "rebuild-for-space", "free_mb": free_mb}), flush=True)
-                    rebuild_tikv(args, cluster_holder)
-                    free_mb = shutil.disk_usage(args.scratch).free // (1024 * 1024)
-                    headroom = cgroup_headroom_mb()
-                    if headroom is not None:
-                        free_mb = min(free_mb, max(0, headroom - 128))
-                if free_mb < args.min_free_mb:
-                    r = {"db": f"{ns}/{db}", "status": "skipped",
-                         "reason": f"tmpfs 可用 {free_mb}MB 低于下限 {args.min_free_mb}MB（重建后仍不足）"}
-                    report["dbs"].append(r)
-                    print(json.dumps(r, ensure_ascii=False), flush=True)
-                    save_progress()
-                    continue
+            # 前序库的数据在 TiKV 里删了也不会马上归还空间，重建是唯一确定的清场。
+            if free_space_mb(args.scratch) < args.min_free_mb:
+                print(json.dumps({"tikv_cluster": "rebuild-for-space", "free_mb": free_space_mb(args.scratch)}), flush=True)
+                rebuild_tikv(args, cluster_holder)
             # 枚举后被删的库：执行前复核存在，消失则归档跳过
             if db not in sql_query(args.endpoint, args.user, args.password, "INFO FOR NAMESPACE", ns=ns)[0]["result"].get("databases", {}):
                 continue
             with tempfile.TemporaryDirectory(dir=args.scratch) as td:
                 r = trial_db(args, ns, db, ddl, Path(td))
+            if r["status"] == "space-short":
+                # 可能只是前序库的残留占着：清场后重试一次，仍不够才算这个库测不了，绝不回退磁盘。
+                print(json.dumps({**r, "retry": "rebuild"}, ensure_ascii=False), flush=True)
+                rebuild_tikv(args, cluster_holder)
+                with tempfile.TemporaryDirectory(dir=args.scratch) as td:
+                    r = trial_db(args, ns, db, ddl, Path(td))
+                if r["status"] == "space-short":
+                    r["status"] = "skipped"
+                    rebuild_tikv(args, cluster_holder)
             report["dbs"].append(r)
             if r["status"] not in ("ok", "skipped", "skipped-too-large", "deferred"):
                 failures += 1
@@ -897,7 +957,6 @@ def main():
             if r["status"] not in ("ok", "skipped", "skipped-too-large", "deferred"):
                 try:
                     rebuild_tikv(args, cluster_holder)
-                    space_rebuild_tried = False  # 失败重建已清场——空间自愈机会复位
                 except SystemExit:
                     raise
                 except Exception as rb_err:
@@ -905,6 +964,8 @@ def main():
             time.sleep(args.db_pause)
         if report.get("mutex_stopped"):
             break
+    if args.only and not report["dbs"]:
+        raise SystemExit(f"没有找到 --only 指定的库 {args.only}")
     report["seconds"] = round(time.monotonic() - started, 1)
     report["failure_count"] = failures
     # 未测到的库单独计数：空间不足跳过、备份开始顺延都不算测过
