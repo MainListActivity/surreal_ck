@@ -35,6 +35,7 @@ const SUITES: Record<string, number> = {
   "server/src/ops-run/store": 2,
   "server/src/content/migrate-legacy": 2,
   "server/src/content/store": 3,
+  "server/src/content/publication-atomicity": 7,
   "server/src/funnel/funnel-event": 2,
   "server/src/funnel/funnel-event-r4": 5,
   "server/src/activation-summary/store": 1,

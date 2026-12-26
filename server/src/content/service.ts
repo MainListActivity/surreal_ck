@@ -233,22 +233,24 @@ export interface PlatformContentStore {
     batch: StoredContentBatch;
     entryKey: string;
     actorSubject: string;
-    publicationId?: string;
+    publicationId: string;
   }>): Promise<PublicationApplyResult>;
+  /** 已提交条目的稳定收据（包括明确阻断/失败）；恢复不重新执行已提交条目。 */
+  findPublicationEntryResult(input: Readonly<{ publicationId: string; entryKey: string }>): Promise<PublicationApplyResult | null>;
+  savePublicationEntryResult(input: Readonly<{ publicationId: string; entryKey: string; result: PublicationApplyResult }>): Promise<PublicationApplyResult>;
   findPublicationByIdempotency(input: Readonly<{ actorSubject: string; idempotencyKey: string }>): Promise<PublishBatchResponse | null>;
-  savePublication(input: Readonly<{ actorSubject: string; idempotencyKey: string; response: PublishBatchResponse }>): Promise<void>;
   /**
    * 预留发布请求的幂等键。持久化实现应借助唯一索引原子地创建 pending 行，
    * 这样进程中断后可以从同一 reservation 恢复，而不会重复生成版本/事件。
    */
-  reservePublication?(input: Readonly<{
+  reservePublication(input: Readonly<{
     reservation: PublicationReservation;
   }>): Promise<PublicationReservationResult>;
   /** 将逐项结果与批次状态一次性落盘，完成 pending reservation。 */
-  completePublication?(input: Readonly<{
+  completePublication(input: Readonly<{
     reservation: PublicationReservation;
     response: PublishBatchResponse;
-  }>): Promise<void>;
+  }>): Promise<PublishBatchResponse>;
   listSources?(): Promise<readonly ContentSourceRegistration[]>;
   registerSource?(input: Readonly<{
     source: ContentSourceRegistrationInput;
@@ -650,11 +652,6 @@ export class PlatformContentService {
     const parsed = PublishBatchRequestSchema.safeParse(requestInput);
     if (!parsed.success) throw new ContentServiceError("invalid_request", "发布请求不符合契约结构");
     const request: PublishBatchRequest = parsed.data;
-    const replay = await this.options.store.findPublicationByIdempotency({
-      actorSubject: actor.subject,
-      idempotencyKey: request.idempotencyKey,
-    });
-    if (replay) return replay;
     const batch = await this.options.store.getBatch(request.batchId);
     if (!batch) throw new ContentServiceError("identity_ambiguous", "批次不存在或不可访问");
     if (batch.validationRevision !== request.validationRevision) {
@@ -669,76 +666,52 @@ export class PlatformContentService {
       validationRevision: request.validationRevision,
       entryKeys: request.entryKeys,
     };
-    if (this.options.store.reservePublication) {
-      const reserved = await this.options.store.reservePublication({ reservation });
-      if (reserved.kind === "replay") return reserved.response;
-      if (reserved.kind === "conflict") {
-        throw new ContentServiceError("idempotency_conflict", "同一 actor 与幂等键对应了不同发布请求");
-      }
-      // 跨进程恢复时以持久化 reservation 的 publicationId 为准，避免生成第二个公开 ID。
-      reservation.publicationId = reserved.reservation.publicationId;
+    const reserved = await this.options.store.reservePublication({ reservation });
+    if (reserved.kind === "replay") return reserved.response;
+    if (reserved.kind === "conflict") {
+      throw new ContentServiceError("idempotency_conflict", "同一 actor 与幂等键对应了不同发布请求");
     }
+    // 跨进程恢复使用既有 reservation，已提交条目从收据恢复，不重新校验旧修订。
+    reservation.publicationId = reserved.reservation.publicationId;
     const entriesByKey = new Map(batch.entries.map((entry) => [entry.entryKey, entry]));
-    const sourceMap = await this.currentSourceMap();
-    const catalog = await this.collectionCatalog(batch.request.items);
+    let sourceMap: ReturnType<PlatformContentService["currentSourceMap"]> | undefined;
+    let catalog: ReturnType<PlatformContentService["collectionCatalog"]> | undefined;
     const resultEntries: PublishBatchResponse["entries"] = [];
     for (const entryKey of request.entryKeys) {
+      const receipt = { publicationId: reservation.publicationId, entryKey };
+      const saved = await this.options.store.findPublicationEntryResult(receipt);
+      if (saved) {
+        resultEntries.push({ entryKey, ...saved });
+        continue;
+      }
       const entry = entriesByKey.get(entryKey);
-      if (!entry) {
-        resultEntries.push({
-          entryKey,
-          status: "blocked",
-          versionId: null,
-          issues: [issue("identity_ambiguous", "entryKey 不属于该批次", { entryKey })],
-        });
-        continue;
-      }
-      if (entry.status === "rejected") {
-        resultEntries.push({
-          entryKey,
-          status: "blocked",
-          versionId: null,
-          issues: entry.issues,
-        });
-        continue;
-      }
       const requestEntry = batch.request.items.find((candidate) => candidate.entryKey === entryKey);
-      if (requestEntry?.operation === "withdraw") requireCapability(actor, "content.withdraw");
-      if (requestEntry?.operation === "restore") requireCapability(actor, "content.restore");
-      if (requestEntry?.operation === "upsert") {
-        const source = sourceMap.get(requestEntry.payload.source.sourceKey);
-        if (source && !source.allowedActions.includes("publish")) {
-          resultEntries.push({
-            entryKey,
-            status: "blocked",
-            versionId: null,
-            issues: [issue("source_not_authorized", `来源 ${requestEntry.payload.source.sourceKey} 当前不允许发布`, { entryKey })],
-          });
-          continue;
-        }
-        const unknown = unknownCollectionKeys(requestEntry.payload.collections, catalog);
-        if (unknown.length > 0) {
-          resultEntries.push({
-            entryKey,
-            status: "blocked",
-            versionId: null,
-            issues: [issue("invalid_request", `未知内容集合：${unknown.join("、")}`, { entryKey, fieldPath: "payload.collections" })],
-          });
-          continue;
+      let result: PublicationApplyResult | undefined;
+      if (!entry) {
+        result = { status: "blocked", versionId: null, issues: [issue("identity_ambiguous", "entryKey 不属于该批次", { entryKey })] };
+      } else if (entry.status === "rejected") {
+        result = { status: "blocked", versionId: null, issues: entry.issues };
+      } else {
+        if (requestEntry?.operation === "withdraw") requireCapability(actor, "content.withdraw");
+        if (requestEntry?.operation === "restore") requireCapability(actor, "content.restore");
+        if (requestEntry?.operation === "upsert") {
+          const source = (await (sourceMap ??= this.currentSourceMap())).get(requestEntry.payload.source.sourceKey);
+          if (source && !source.allowedActions.includes("publish")) {
+            result = { status: "blocked", versionId: null, issues: [issue("source_not_authorized", `来源 ${requestEntry.payload.source.sourceKey} 当前不允许发布`, { entryKey })] };
+          } else {
+            const unknown = unknownCollectionKeys(requestEntry.payload.collections, await (catalog ??= this.collectionCatalog(batch.request.items)));
+            if (unknown.length > 0) {
+              result = { status: "blocked", versionId: null, issues: [issue("invalid_request", `未知内容集合：${unknown.join("、")}`, { entryKey, fieldPath: "payload.collections" })] };
+            }
+          }
         }
       }
-      const applied = await this.options.store.applyPublication({
-        batch,
-        entryKey,
-        actorSubject: actor.subject,
-        publicationId: reservation.publicationId,
-      });
-      resultEntries.push({
-        entryKey,
-        status: applied.status,
-        versionId: applied.versionId,
-        issues: applied.issues,
-      });
+      // 明确业务阻断也保存收据；如果同请求的另一执行者已经提交，以其真实收据为准。
+      // applyPublication 自己保证内容写入与成功收据同事务，不存在先写内容再补成功收据的窗口。
+      const applied = result
+        ? await this.options.store.savePublicationEntryResult({ ...receipt, result })
+        : await this.options.store.applyPublication({ batch, entryKey, actorSubject: actor.subject, publicationId: reservation.publicationId });
+      resultEntries.push({ entryKey, ...applied });
     }
     const publishedCount = resultEntries.filter((entry) => entry.status === "published" || entry.status === "unchanged").length;
     const blockedCount = resultEntries.filter((entry) => entry.status === "blocked" || entry.status === "failed").length;
@@ -748,15 +721,7 @@ export class PlatformContentService {
       status: blockedCount === 0 ? "completed" : publishedCount === 0 ? "failed" : "partial",
       entries: resultEntries,
     });
-    if (this.options.store.completePublication) {
-      await this.options.store.completePublication({ reservation, response });
-    } else {
-      await this.options.store.savePublication({
-        actorSubject: actor.subject,
-        idempotencyKey: request.idempotencyKey,
-        response,
-      });
-    }
+    const completed = await this.options.store.completePublication({ reservation, response });
     if (publishedCount > 0 && this.options.store.reconcileCitationResolutions) {
       try {
         await this.options.store.reconcileCitationResolutions({ actorSubject: "system:citation-resolver" });
@@ -767,7 +732,7 @@ export class PlatformContentService {
         });
       }
     }
-    return response;
+    return completed;
   }
 
   async searchContent(actor: ContentOperator, requestInput: unknown): Promise<SearchContentResponse> {
@@ -828,6 +793,8 @@ export class InMemoryPlatformContentStore implements PlatformContentStore {
     response: PublishBatchResponse | null;
   }>();
   private readonly publicationRevisions = new Map<string, number>();
+  private readonly publicationEntryResults = new Map<string, PublicationApplyResult>();
+  private readonly publicationEntryInFlight = new Map<string, Promise<PublicationApplyResult>>();
   private readonly collectionBindings = new Map<string, readonly string[]>();
 
   collectionBinding(itemId: string): readonly string[] | null {
@@ -878,12 +845,31 @@ export class InMemoryPlatformContentStore implements PlatformContentStore {
     this.published.push(item);
   }
 
-  async applyPublication(input: {
-    batch: StoredContentBatch;
-    entryKey: string;
-    actorSubject: string;
-    publicationId?: string;
-  }): Promise<PublicationApplyResult> {
+  async findPublicationEntryResult(input: { publicationId: string; entryKey: string }): Promise<PublicationApplyResult | null> {
+    return this.publicationEntryResults.get(JSON.stringify([input.publicationId, input.entryKey])) ?? null;
+  }
+
+  async savePublicationEntryResult(input: { publicationId: string; entryKey: string; result: PublicationApplyResult }): Promise<PublicationApplyResult> {
+    const key = JSON.stringify([input.publicationId, input.entryKey]);
+    const existing = this.publicationEntryResults.get(key);
+    if (existing) return existing;
+    this.publicationEntryResults.set(key, input.result);
+    return input.result;
+  }
+
+  async applyPublication(input: { batch: StoredContentBatch; entryKey: string; actorSubject: string; publicationId: string }): Promise<PublicationApplyResult> {
+    const key = JSON.stringify([input.publicationId, input.entryKey]);
+    const saved = this.publicationEntryResults.get(key);
+    if (saved) return saved;
+    const running = this.publicationEntryInFlight.get(key);
+    if (running) return running;
+    const operation = this.applyPublicationOnce(input).then(result => this.savePublicationEntryResult({ ...input, result }));
+    this.publicationEntryInFlight.set(key, operation);
+    try { return await operation; }
+    finally { this.publicationEntryInFlight.delete(key); }
+  }
+
+  private async applyPublicationOnce(input: { batch: StoredContentBatch; entryKey: string; actorSubject: string; publicationId: string }): Promise<PublicationApplyResult> {
     const entry = input.batch.entries.find((candidate) => candidate.entryKey === input.entryKey);
     const requestEntry = input.batch.request.items.find((candidate) => candidate.entryKey === input.entryKey);
     if (!entry || !requestEntry) {
@@ -892,6 +878,8 @@ export class InMemoryPlatformContentStore implements PlatformContentStore {
     if (entry.status === "rejected") return { status: "blocked", versionId: null, issues: entry.issues };
     if (requestEntry.operation === "upsert") {
       const bodySha256 = await sha256Hex(requestEntry.payload.document.bodyText);
+      const existingReceipt = this.publicationEntryResults.get(JSON.stringify([input.publicationId, input.entryKey]));
+      if (existingReceipt) return existingReceipt;
       const sourceRecordKey = requestEntry.payload.source.recordKey;
       const existing = sourceRecordKey
         ? this.published.find((item) => item.version.sourceKey === requestEntry.payload.source.sourceKey && item.sourceRecordKey === sourceRecordKey)
@@ -966,22 +954,6 @@ export class InMemoryPlatformContentStore implements PlatformContentStore {
     return value?.response ?? null;
   }
 
-  async savePublication(input: { actorSubject: string; idempotencyKey: string; response: PublishBatchResponse }): Promise<void> {
-    const key = `${input.actorSubject}\u0000${input.idempotencyKey}`;
-    const existing = this.publications.get(key);
-    this.publications.set(key, {
-      reservation: existing?.reservation ?? {
-        publicationId: input.response.publicationId,
-        batchId: input.response.batchId,
-        actorSubject: input.actorSubject,
-        idempotencyKey: input.idempotencyKey,
-        validationRevision: 1,
-        entryKeys: input.response.entries.map((entry) => entry.entryKey),
-      },
-      response: input.response,
-    });
-  }
-
   async reservePublication(input: { reservation: PublicationReservation }): Promise<PublicationReservationResult> {
     const { reservation } = input;
     const key = `${reservation.actorSubject}\u0000${reservation.idempotencyKey}`;
@@ -999,11 +971,13 @@ export class InMemoryPlatformContentStore implements PlatformContentStore {
     return { kind: "resume", reservation: existing.reservation };
   }
 
-  async completePublication(input: { reservation: PublicationReservation; response: PublishBatchResponse }): Promise<void> {
+  async completePublication(input: { reservation: PublicationReservation; response: PublishBatchResponse }): Promise<PublishBatchResponse> {
     const key = `${input.reservation.actorSubject}\u0000${input.reservation.idempotencyKey}`;
-    this.publications.set(key, { reservation: input.reservation, response: input.response });
+    const existing = this.publications.get(key);
+    if (existing?.response) return existing.response;
     const batch = this.batches.get(input.reservation.batchId);
-    if (!batch) return;
+    if (!existing || !batch) throw new Error("publication reservation or batch missing");
+    this.publications.set(key, { reservation: input.reservation, response: input.response });
     const resultByEntry = new Map(input.response.entries.map((entry) => [entry.entryKey, entry]));
     for (const entry of batch.entries) {
       const result = resultByEntry.get(entry.entryKey);
@@ -1021,6 +995,7 @@ export class InMemoryPlatformContentStore implements PlatformContentStore {
       entryKey: null,
       details: { publicationId: input.reservation.publicationId, status: input.response.status },
     });
+    return input.response;
   }
 
   listBatches(): StoredContentBatch[] {
