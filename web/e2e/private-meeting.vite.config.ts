@@ -127,5 +127,10 @@ function meetingMocks(): Plugin {
 }
 
 export default mergeConfig(base, {
+  // The browser fixture loads editor and roster modules outside the application entry graph.
+  // Discover this graph before navigation, as in the shadcn fixture, rather than
+  // reloading the page when the first new dependency is discovered during a test.
+  optimizeDeps: { entries: ["e2e/private-meeting-harness.html"] },
+  server: { hmr: false },
   plugins: [meetingMocks()],
 });

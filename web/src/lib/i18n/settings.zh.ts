@@ -22,6 +22,7 @@ export const settingsZh = {
     currentWorkspace: "当前工作区",
     refresh: "刷新",
     basics: "基本信息",
+    workspaceIdentifier: "工作区标识",
     basicsHint: "工作区名称会同步到侧栏和页面标题。",
     readonly: "只读",
     currentRole: "当前角色",

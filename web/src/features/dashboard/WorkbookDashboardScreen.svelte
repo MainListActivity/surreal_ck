@@ -32,6 +32,11 @@
     })),
   );
   const activePage = $derived(dashboardStore.activePage);
+  function displayMetric(widget: DashboardWidget) {
+    const metric = widget.spec.metric;
+    const field = tables.find((table) => table.table === widget.spec.baseTable)?.columns.find((column) => column.key === metric.field)?.label;
+    return dashboardMetricDisplay(widget.display, widget.viewType, { ...metric, field: field ?? metric.field }, $dashboardCatalog);
+  }
 
   async function switchPage(pageId: string) {
     actionError = null;
@@ -169,7 +174,7 @@
               <WidgetComponent
                 title={widget.title}
                 result={data?.status === "ok" ? data.result : undefined}
-                displaySpec={dashboardMetricDisplay(widget.display, widget.viewType, widget.spec.metric, $dashboardCatalog)}
+                displaySpec={displayMetric(widget)}
               />
             {:else}
               <div class="widget-error">{copy.unknownChartType}{widget.viewType}</div>

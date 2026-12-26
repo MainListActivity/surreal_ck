@@ -308,7 +308,7 @@
               {#each view.rejected as rejected}
                 <article>
                   <div class="reject-head">
-                    <strong>{copy.sourceRowPrefix} {rejected.rowNumber} {copy.sourceRowSuffix} {rejected.field}</strong>
+                    <strong>{copy.sourceRowPrefix} {rejected.rowNumber} {copy.sourceRowSuffix} {activeTargets().find((target) => target.column.key === rejected.field)?.column.label ?? rejected.field}</strong>
                     <span>{$editorCatalog.language === "zh" ? rejected.reason : copy.importFailed}</span>
                   </div>
                   <div class="retry-fields">

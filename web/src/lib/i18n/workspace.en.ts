@@ -48,7 +48,7 @@ export const workspaceEn = {
   confirmScope: "I confirm what’s included and choose to start the 7-day trial",
   name: "Name",
   nameExample: "e.g. Operations",
-  slug: "Slug",
+  slug: "Workspace identifier",
   slugHint: "Use 1–40 lowercase letters, numbers, or hyphens. This is part of the URL and can’t be changed later.",
   retryingEnter: "Opening workspace…",
   retryEnter: "Retry opening workspace",

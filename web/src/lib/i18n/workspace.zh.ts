@@ -50,7 +50,7 @@ export const workspaceZh = {
   confirmScope: "我确认范围并主动启动七日试用",
   name: "名称",
   nameExample: "例如：运营部",
-  slug: "标识（slug）",
+  slug: "工作区标识",
   slugHint: "1–40 位小写字母、数字或连字符；用于 URL，创建后不可改",
   retryingEnter: "进入中…",
   retryEnter: "重试进入",

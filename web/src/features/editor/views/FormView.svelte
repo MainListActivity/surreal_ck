@@ -324,7 +324,7 @@
               {/each}
             </ul>
           {:else}
-            <RecordForm
+            <RecordForm tableName={editorStore.sheets.find((s) => s.id === editorStore.activeSheetId)?.tableName}
               columns={includedColumns}
               values={draft}
               errors={fieldErrors}

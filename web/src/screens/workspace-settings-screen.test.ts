@@ -72,7 +72,8 @@ describe("WS-03 工作区基本信息区块", () => {
     expect(settings).toMatch(/setCurrentWorkspaceName/);
     expect(settings).toContain("aria-label={copy.workspace.basics}");
     expect(settings).toContain("{copy.displayName}");
-    expect(settings).toContain("Slug");
+    expect(settings).toContain("copy.workspace.workspaceIdentifier");
+    expect(settings).not.toContain("<span>Slug</span>");
     expect(settings).toContain("{copy.workspace.currentRole}");
     expect([settingsZh.workspace.basics, settingsZh.displayName, settingsZh.workspace.currentRole]).toEqual(["基本信息", "显示名称", "当前角色"]);
     expect(settings).toMatch(/const result = await renameWorkspace\(workspaceSlug, workspaceNameDraft\);/);

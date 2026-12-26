@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { professionalOptionLabel } from "../../../lib/professional-field-label";
   import { editorCatalog } from "../../../lib/i18n/editor";
   import EmptyState from "../../../components/EmptyState.svelte";
   import { Info } from "@lucide/svelte";
@@ -13,6 +14,7 @@
   import { coerceGridFieldValue, validateGridFieldValue } from "@surreal-ck/shared/field-schema";
 
   const copy = $derived($editorCatalog.messages);
+  const tableName = $derived(editorStore.sheets.find((s) => s.id === editorStore.activeSheetId)?.tableName);
 
   const cols = $derived(deriveColumns(editorStore.columns));
   const selectedRow = $derived(
@@ -65,15 +67,15 @@
 {#if selectedRow}
   <div class="panel-hero">
     <strong>
-      {cols.title ? formatColumnValue(selectedRow.values[cols.title.key], cols.title, referenceCache) : selectedRow.id}
+      {cols.title ? formatColumnValue(selectedRow.values[cols.title.key], cols.title, referenceCache, { tableName, locale: $editorCatalog.language }) : selectedRow.id}
     </strong>
     {#if cols.status}
       <span class="pill" style={cardPillStyle(selectedRow.values[cols.status.key])}>
-        {String(selectedRow.values[cols.status.key] ?? copy.uncategorized)}
+        {professionalOptionLabel(tableName, cols.status.key, String(selectedRow.values[cols.status.key] ?? copy.uncategorized), $editorCatalog.language)}
       </span>
     {/if}
   </div>
-  <RecordForm columns={editorStore.columns} values={draft} errors={fieldErrors} dense={true} />
+  <RecordForm tableName={editorStore.sheets.find((s) => s.id === editorStore.activeSheetId)?.tableName} columns={editorStore.columns} values={draft} errors={fieldErrors} dense={true} />
   <div class="panel-actions">
     {#if editorStore.saveError}
       <span class="panel-error">{$editorCatalog.language === "zh" ? editorStore.saveError : copy.saveFailed}</span>

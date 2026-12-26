@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { professionalOptionLabel } from "../../../lib/professional-field-label";
   import { editorCatalog } from "../../../lib/i18n/editor";
   import { fieldHints, fieldIssue } from "../../../lib/i18n/field-feedback";
   import LazyScreen from "../../../components/LazyScreen.svelte";
@@ -14,12 +15,14 @@
 
   let {
     columns,
+    tableName,
     values,
     errors = {},
     disabled = false,
     dense = false,
   }: {
     columns: GridColumnDef[];
+    tableName?: string;
     values: Record<string, unknown>;
     errors?: Record<string, string>;
     disabled?: boolean;
@@ -65,7 +68,8 @@
 <div class:form-grid={!dense} class:form-stack={dense}>
   {#each columns as col}
     {@const hints = fieldHints(col, copy)}
-    <label class="field" class:span-all={!dense && isLongText(col)}>
+    {@const shortChoiceGroup = col.fieldType === "single_select" && (col.options?.length ?? 0) > 0 && (col.options?.length ?? 0) <= 5}
+    <svelte:element this={shortChoiceGroup ? "div" : "label"} class="field" class:span-all={!dense && isLongText(col)}>
       <span class="field-label">
         <span>
           {col.label}
@@ -77,16 +81,17 @@
       {#if col.fieldType === "formula"}
         <input type="text" value={values[col.key] == null ? "" : String(values[col.key])} readonly />
       {:else if col.fieldType === "single_select"}
-        {#if (col.options?.length ?? 0) > 0 && (col.options?.length ?? 0) <= 5}
-          <div class="radio-list" aria-label={col.label}>
+        {#if shortChoiceGroup}
+          <div class="radio-list" role="group" aria-label={col.label}>
             {#each col.options ?? [] as opt}
               <button
                 type="button"
                 class:active={String(values[col.key] ?? "") === opt}
+                aria-pressed={String(values[col.key] ?? "") === opt}
                 disabled={disabled}
                 onclick={() => updateText(col.key, opt)}
               >
-                <span></span>{opt}
+                <span></span>{professionalOptionLabel(tableName, col.key, opt, $editorCatalog.language)}
               </button>
             {/each}
           </div>
@@ -96,7 +101,7 @@
               <SelectMenu
                 value={String(values[col.key] ?? "")}
                 disabled={disabled}
-                options={[{ value: "", label: copy.selectOption }, ...(col.options ?? []).map((opt) => ({ value: opt, label: opt }))]}
+                options={[{ value: "", label: copy.selectOption }, ...(col.options ?? []).map((opt) => ({ value: opt, label: professionalOptionLabel(tableName, col.key, opt, $editorCatalog.language) }))]}
                 ariaLabel={col.label}
                 onChange={(next) => updateText(col.key, next)}
               />
@@ -186,7 +191,7 @@
           {/if}
         </small>
       {/if}
-    </label>
+    </svelte:element>
   {/each}
 </div>
 
