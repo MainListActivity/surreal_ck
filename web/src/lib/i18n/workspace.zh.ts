@@ -69,6 +69,7 @@ export const workspaceZh = {
     resume: "继续查看进度",
   },
   start: "开始七日 Pro 试用",
+  retryStart: "重试",
   exclusions: {
     speciality: "专业模块",
     autoBilling: "自动充值和自动转付费",
@@ -96,6 +97,7 @@ export const workspaceZh = {
     trialForbidden: "仅有资格的计费账户管理员可开始试用",
     trialExpired: "试用已到期，请重新核对试用资格",
     trialProvisioning: "正在开通试用…",
+    trialInterrupted: "系统多次尝试后仍未完成开通。已填写的内容已保留，请点「重试」；重试不会重复创建工作区。",
     trialProgressTimeout: "暂未确认试用是否开通。系统可能仍在处理；请稍后使用原请求重试，无需更改名称或标识。",
     trialJobProgressTimeout: "试用可能仍在开通中。请稍后继续查看进度，无需重新提交。",
     trialOfferChanged: "试用配置已变更，请重新核对范围",
