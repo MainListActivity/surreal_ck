@@ -338,7 +338,7 @@
         {/if}
         {:else}
         <button type="submit" class="confirm" disabled={!canSubmit}>
-          {submitting ? copy.starting : jobId ? copy.provisioning.resume : copy.start}
+          {submitting ? copy.starting : jobId ? copy.provisioning.resume : resumed ? copy.retryStart : copy.start}
         </button>
         {/if}
       </div>
