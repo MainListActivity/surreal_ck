@@ -37,14 +37,15 @@ const WEIGHTS = new Map([
  * 否则其他分片会因缺 ffmpeg 失败。片 1 墙钟本就被 125s 静默测试 dominate，
  *  affinity 对均衡影响最小。
  */
-const TIKV_SHARDS = new Map([
+const EXTRA_SHARDS = new Map([
+  ["src/integration-suites.test.ts", 2],
   ["src/test-kit/recovery-tikv.test.ts", 3],
   ["src/workspaces/template-parity-tikv.test.ts", 4],
 ]);
 
 function pinnedShard(file, n) {
-  // TiKV 长用例放在耗时最短的两片，且不能同片；不计权重，其余文件的分配保持不变。
-  if (n >= 4 && TIKV_SHARDS.has(file)) return TIKV_SHARDS.get(file);
+  // 整组真库用例各占一片，避开耗时最长的片 1；不计权重，其余文件的分配保持不变。
+  if (n >= 4 && EXTRA_SHARDS.has(file)) return EXTRA_SHARDS.get(file);
   if (/^src\/meeting\/(evidence|roster)/.test(file)) return 1;
   return 0;
 }
@@ -76,7 +77,7 @@ function shard(files, n) {
     const pin = pinnedShard(file, n);
     if (pin >= 1 && pin <= n) {
       bins[pin - 1].files.push(file);
-      if (!TIKV_SHARDS.has(file)) bins[pin - 1].weight += WEIGHTS.get(file) ?? 1;
+      if (!EXTRA_SHARDS.has(file)) bins[pin - 1].weight += WEIGHTS.get(file) ?? 1;
       continue;
     }
     const lightest = bins.reduce((min, bin) => (bin.weight < min.weight ? bin : min), bins[0]);

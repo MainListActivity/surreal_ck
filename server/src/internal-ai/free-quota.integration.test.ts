@@ -27,8 +27,12 @@ let admin: Surreal;
 let schema = "";
 const connections: Surreal[] = [];
 
+const originalExpiry = MAGPIE_B_ENVELOPE.expiresAt;
 beforeAll(async () => {
   if (!enabled) return;
+  // 独立测试进程和 fork 都用真实时钟，只平移合成批准窗口，保持原来的有效时长。
+  const lifetime = Date.parse(originalExpiry) - Date.parse("2026-11-05T03:00:00Z");
+  Object.assign(MAGPIE_B_ENVELOPE, { expiresAt: new Date(Date.now() + lifetime).toISOString() });
   directory = await mkdtemp(join(tmpdir(), "magpie-free-quota-fork-"));
   const port = await new Promise<number>((resolve, reject) => {
     const listener = createServer();
@@ -57,6 +61,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (!enabled) return;
+  Object.assign(MAGPIE_B_ENVELOPE, { expiresAt: originalExpiry });
   for (const connection of connections) { try { await connection.close(); } catch { /* best effort */ } }
   try { await admin.close(); } finally { child.kill(); await child.exited; }
   await rm(directory, { recursive: true, force: true });
