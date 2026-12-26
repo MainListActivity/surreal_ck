@@ -42,7 +42,7 @@ import {
 } from "./template-sheet-import";
 import { calendarFormatPreviewRows, calendarFormatValuesKey, isCalendarFormatChange, onlyCalendarFormatChanged, type CalendarFormatPreview } from "./date-format-preview";
 import { importFingerprint } from "./import-batch";
-import { createLegacyCreditorPresence, type LegacyCreditorPresence } from "./legacy-creditor-presence";
+import { createLegacyCreditorPresence, readLegacyCreditorWitness, type LegacyCreditorPresence } from "./legacy-creditor-presence";
 
 const PAGE = { limit: 500, start: 0 } as const;
 const SYSTEM_FIELDS = new Set(["id", "workspace", "created_by", "created_at", "updated_at"]);
@@ -244,9 +244,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
       "SELECT id FROM type::table($tb) WHERE subject_type = $legacy LIMIT 1",
       { tb: meta.tableName, legacy: "individual" },
     );
-    if (!rows.length) return null;
-    if (rows[0].id == null) throw new Error("Missing legacy presence witness");
-    return String(rows[0].id);
+    return readLegacyCreditorWitness(rows);
   }) : null;
 
   function watchLegacyCreditorPresence(listener: (value: LegacyCreditorPresence) => void): () => void {

@@ -1,15 +1,34 @@
+import { isLikelyRecordId, recordIdString } from "./record-id";
+
 /** null 表示尚未核对/暂不可核对；不把读失败、离线或未加载视为无历史值。 */
 export type LegacyCreditorPresence = boolean | null;
+/** string 是有效名册记录见证，null 是权威空结果，undefined 是未知/畸形回答。 */
+export type LegacyCreditorWitness = string | null | undefined;
+
+function isCreditorRosterId(id: unknown): id is string {
+  return isLikelyRecordId(id) && id.startsWith("creditor_roster:");
+}
+
+/** 存在查询预期 LIMIT 1 的 ID 投影；非空畸形/越表回答既不证明存在也不证明不存在。 */
+export function readLegacyCreditorWitness(result: unknown): LegacyCreditorWitness {
+  if (!Array.isArray(result)) return undefined;
+  if (!result.length) return null;
+  if (result.length !== 1) return undefined;
+  const row: unknown = result[0];
+  if (!row || typeof row !== "object" || Array.isArray(row) || !("id" in row)) return undefined;
+  const id = recordIdString(row.id);
+  return isCreditorRosterId(id) ? id : undefined;
+}
 
 /**
  * 仅在筛选面板观察时读一次有界存在查询，复用数据表现有 LIVE。
  * 有见证 ID 时只有该行消失/换值才需要重查；不存在时正常非历史值更新无需额外请求。
  * 防抖、单飞和世代保护避免批量写入造成查询风暴或旧表/旧连接的回答泄入新面板。
  */
-export function createLegacyCreditorPresence(findWitness: () => Promise<string | null>, debounceMs = 500) {
+export function createLegacyCreditorPresence(findWitness: () => Promise<LegacyCreditorWitness>, debounceMs = 500) {
   const listeners = new Set<(value: LegacyCreditorPresence) => void>();
   // undefined: 未知；null: 已确认无；string: 权威存在见证。
-  let witness: string | null | undefined;
+  let witness: LegacyCreditorWitness;
   let revision = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let reading = false;
@@ -77,6 +96,7 @@ export function createLegacyCreditorPresence(findWitness: () => Promise<string |
     invalidate,
     committedRow(id: string, type: unknown, deleted = false) {
       if (closed || suspended || !listeners.size) return;
+      if (!isCreditorRosterId(id)) { invalidate(); return; }
       if (!deleted && type === "individual") {
         revision++;
         clearTimer();
