@@ -128,7 +128,7 @@ async function expire(d: Deps, subject: string, existing?: string) {
     DELETE quota_subscription WHERE billing_account IN $bids;
     DELETE billing_account_member WHERE billing_account IN $bids AND subject=$s;
     DELETE billing_account WHERE id IN $bids AND account_key=$personal;
-    UPDATE ops_invitation SET test_kit_purged_at=time::now()
+    UPDATE ops_invitation SET test_kit_purged_at=time::now(),test_kit_member_cleanup_at=time::now()
       WHERE idempotency_key=$key AND operator_subject=$actor AND (idp_user_id=$s OR idp_user_id=NONE)
         AND (string::lowercase(email ?? '')=$email OR email=NONE) AND status='completed';
     DELETE test_subject WHERE subject=$s AND origin=$origin AND expiry_claim=$claim;

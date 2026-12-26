@@ -26,7 +26,7 @@ import { findTestSubject, isExpired, type Queryable } from "../test-subjects/sto
 import { renewSubjectTransaction } from "./renewal-transaction";
 import { computeTestSubjectPreflight, lookupSubjectsByEmail } from "../test-subjects/preflight";
 import { purgeResidueAlertsEnabled } from "../test-subjects/purge-residue-patrol";
-import { bestEffortDisableIdpUser, preflightLegacyPurgeWorkspaces, PurgeIncompleteTransientError, purgeFailedTestKitInvitation, purgeTestSubject, purgeTestWorkspace, scrubWorkspaceUserRows, type TestSubjectReaperDeps } from "../test-subjects/reaper";
+import { bestEffortDisableIdpUser, PurgeIncompleteTransientError, purgeFailedTestKitInvitation, purgeTestSubject, type TestSubjectReaperDeps } from "../test-subjects/reaper";
 import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { dateTimeTimestamp } from "../db/surreal-values";
 import { DEFAULT_TEST_SUBJECT_QUOTA_PLAN_REVISION } from "../env";
@@ -92,6 +92,7 @@ type InviteRow = {
   /** InviteService 新建 IdP 用户后立即落下的用户 id（= 本行建出的用户）。 */
   idpUserId: string | null;
   purged: boolean;
+  memberCleanupVerified: boolean;
   managed: boolean;
   /** 试用就绪开通（无工作区）：完成后须确保个人计费账户 + 试用资格。 */
   trialReady: boolean;
@@ -203,7 +204,7 @@ function str(args: Record<string, unknown>, name: string, required = true): stri
   return value.trim();
 }
 
-const INVITE_ROW_FIELDS = "idempotency_key, operator_subject, email, status, error_code, created_at, test_kit_ttl_hours, completed_at, execution_until, idp_user_id, test_kit_purged_at, test_kit_adopted_at, test_kit_managed, trial_ready, test_kit_cancel_state, test_kit_cancel_error, provisioning_recovery_attempts, provisioning_recovery_blocked";
+const INVITE_ROW_FIELDS = "idempotency_key, operator_subject, email, status, error_code, created_at, test_kit_ttl_hours, completed_at, execution_until, idp_user_id, test_kit_purged_at, test_kit_member_cleanup_at, test_kit_adopted_at, test_kit_managed, trial_ready, test_kit_cancel_state, test_kit_cancel_error, provisioning_recovery_attempts, provisioning_recovery_blocked";
 
 function toInviteRow(row: Record<string, unknown>): InviteRow {
   return {
@@ -220,6 +221,7 @@ function toInviteRow(row: Record<string, unknown>): InviteRow {
     executionUntilMs: dateTimeTimestamp(row.execution_until),
     idpUserId: typeof row.idp_user_id === "string" && row.idp_user_id.length > 0 ? row.idp_user_id : null,
     purged: dateTimeTimestamp(row.test_kit_purged_at) > 0,
+    memberCleanupVerified: dateTimeTimestamp(row.test_kit_member_cleanup_at) > 0,
     managed: row.test_kit_managed === true,
     trialReady: row.trial_ready === true,
     resumed: Number(row.provisioning_recovery_attempts ?? 0) > 0,
@@ -377,7 +379,7 @@ export class TestKitService {
     const db = this.systemDb();
     await this.reconcile(actor, db);
     const subjects = rows(await db.query(
-      `SELECT subject, email, expires_at FROM test_subject WHERE origin = $origin ORDER BY expires_at;`,
+      `SELECT subject, email, expires_at,purge_in_progress FROM test_subject WHERE origin = $origin ORDER BY expires_at;`,
       { origin: TestKitService.originFor(actor.subject) },
     ));
     const now = this.now();
@@ -392,6 +394,7 @@ export class TestKitService {
         email: row.email ?? null,
         expiresAt: iso(row.expires_at),
         expired: isExpired({ expires_at: row.expires_at as string }, now),
+        ...(row.purge_in_progress===true?{purgeInProgress:true}:{}),
         workspaces: workspaces.map((w) => ({ slug: w.slug ?? null, role: w.role ?? null })),
       });
     }
@@ -669,49 +672,37 @@ export class TestKitService {
     if (pending) throw new TestKitError("cleanup_pending", "开通仍在处理，失败产物会自动清理；请调用 test_kit_status");
     const row = await findTestSubject(db, subject);
     if (!row) {
-      // 已清理过的账号：test_subject 行已删，开通行留着 test_kit_purged_at
-      // 标记。重复 purge 返回幂等结果而不是报错，调用方据此判定清理已完成。
-      const purged = rows(await db.query(
-        `SELECT id, email, status, test_kit_managed, test_kit_cancel_state FROM ops_invitation
+      // 已明确核对过原成员范围的完成收据才允许幂等返回。旧回执只封存别名，不能据此扩大清理。
+      const receipts = rows(await db.query(
+        `SELECT id, email, status, test_kit_managed, test_kit_cancel_state, test_kit_member_cleanup_at FROM ops_invitation
          WHERE idp_user_id = $subject AND operator_subject = $agent AND test_kit_purged_at != NONE
-         LIMIT 1;`,
-        { subject, agent: actor.subject },
-      ))[0];
-      if (purged) {
-        // 幂等返回前补一次尽力禁用（数据早已清净，禁用仅是登录卫生加分项）：
-        // 受限禁用路径可用则补上，不可用/失败如实返回 idpDisabled:false，不再报错。
+         LIMIT 2;`, { subject, agent: actor.subject },
+      ));
+      if (receipts.length) {
+        const purged=receipts[0]!;
+        if(receipts.length!==1||dateTimeTimestamp(purged.test_kit_member_cleanup_at)<=0)
+          throw new TestKitError("cleanup_receipt_unverified", "既有清理回执缺少可核实的成员清理证据；不会自动补清，请联系管理员核对");
+        const email=typeof purged.email==="string"?purged.email.toLowerCase():null;
+        // 完成后出现新记录不是原范围，不能根据旧回执再写入或扫库。
+        const residual=rows(await db.query(`SELECT id FROM workspace WHERE owner_subject=$subject LIMIT 1;`,{subject}));
+        const indexes=rows(await db.query(`SELECT id FROM user_workspace_index WHERE subject=$subject OR
+          ($email!=NONE AND subject=NONE AND email!=NONE AND string::lowercase(email)=$email AND workspace.test_expires_at!=NONE) LIMIT 1;`,
+          {subject,email:email??undefined}));
+        if(residual.length||indexes.length)
+          throw new TestKitError("cleanup_receipt_unverified", "既有清理回执与当前登记不一致；不会自动扩大清理范围，请联系管理员核对");
         const preserveRequested = args.preserveIdpUser === true;
-        if (preserveRequested) assertPreserveIdpAllowed(typeof purged.email === "string" ? purged.email : null);
-        const preservedBefore = await hasPreserveIdpAudit(db, subject);
-        const preserveIdp = preserveRequested || preservedBefore;
+        if (preserveRequested) assertPreserveIdpAllowed(email);
+        const preserveIdp = preserveRequested || await hasPreserveIdpAudit(db, subject);
         const deps = await this.deps.reaperDeps();
-        // 旧回执只授权原 agent 补扫同来源残库；遇阻时不禁用 IdP、不改任何成员或标记。
-        const residual = rows(await db.query(
-          `SELECT VALUE id FROM workspace WHERE owner_subject=$subject AND test_origin=$origin LIMIT 65;`,
-          { subject, origin: TestKitService.originFor(actor.subject) },
-        )).map(String);
-        const holds=await preflightLegacyPurgeWorkspaces(deps,residual);
-        if(holds.length) return {subject,alreadyPurged:true,workspacesPurged:0,workspacesSkipped:holds.length,
-          skipReason:holds[0],idpDisabled:false,idpDisableReason:"purge_incomplete",userRowsScrubbed:0};
-        let workspacesPurged=0;
-        for(const ref of residual){
-          const outcome=await purgeTestWorkspace(deps,ref);
-          if(outcome!=="purged") return {subject,alreadyPurged:true,workspacesPurged,workspacesSkipped:1,
-            skipReason:outcome==="transient"?"transient":"workspace_changed",idpDisabled:false,idpDisableReason:"purge_incomplete",userRowsScrubbed:0};
-          workspacesPurged++;
-        }
-        const workspacesSkipped=0;
         const idpOutcome = preserveIdp
           ? {idpDisabled:false,idpDisableReason:"preserved"}
           : purged.status==="failed"&&purged.test_kit_managed===true
             ? purged.test_kit_cancel_state==="disabled" ? {idpDisabled:true}
               : {idpDisabled:false,idpDisableReason:"cancellation_unconfirmed"}
             : await bestEffortDisableIdpUser(deps,subject);
-        const email=typeof purged.email==="string"&&purged.email.length>0 ? purged.email.toLowerCase():null;
-        const dbNames=rows(await db.query(`SELECT VALUE db_name FROM workspace;`)).map(String).filter(Boolean);
-        const userRowsScrubbed=await scrubWorkspaceUserRows(deps,dbNames,subject,email);
         const idpStatus = preserveIdp ? await this.idpStatusFor(email, subject) : null;
-        return { subject, alreadyPurged: true, workspacesPurged, workspacesSkipped, ...idpOutcome, userRowsScrubbed, ...(preserveIdp ? { idpPreserved: true, idpStatus } : {}) };
+        return { subject, alreadyPurged: true, workspacesPurged:0, workspacesSkipped:0, ...idpOutcome, userRowsScrubbed:0,
+          ...(preserveIdp ? { idpPreserved: true, idpStatus } : {}) };
       }
       throw new TestKitError("not_owned", "只能清理本 agent 经 test_kit_provision 开通的测试账号");
     }
@@ -799,6 +790,8 @@ export class TestKitService {
     if (!row.purged && row.status === "failed" && row.errorCode === INVITE_PROVISIONING_REPAIR) {
       throw new TestKitError(INVITE_PROVISIONING_REPAIR, PROVISIONING_REPAIR_MESSAGE);
     }
+    if (row.purged && !row.memberCleanupVerified)
+      throw new TestKitError("cleanup_receipt_unverified", "该邮箱已有旧清理回执，不可复用；成员清理尚未核实，请联系管理员");
     if (row.status === "failed" && row.managed) return this.reportManagedFailure(row, cleanup);
     if (row.purged) throw new TestKitError("purged", "该邮箱的测试账号已清理，不能复用；换一个新别名");
     if (row.managed && row.status === "processing") return this.processing(row.email);
@@ -842,6 +835,8 @@ export class TestKitService {
       row = await this.inviteRow(this.systemDb(), row.key) ?? row;
     }
     if (row.cancelState === "failed") return this.reportCancelFailure(row);
+    if(row.purged&&!row.memberCleanupVerified)
+      throw new TestKitError("cleanup_receipt_unverified", "旧清理收尾证据不足，邮箱不可复用；请联系管理员");
     if (!row.purged && row.errorCode === INVITE_PROVISIONING_REPAIR) {
       throw new TestKitError(INVITE_PROVISIONING_REPAIR, PROVISIONING_REPAIR_MESSAGE);
     }
