@@ -25,9 +25,12 @@ describe("SCK-NQ-08 quota UI wiring", () => {
     expect(quota).toContain("copy.unknownHint");
     expect(quotaZh.unknownHint).toContain("未知值不会显示为 0");
     expect(quota).toContain("pendingChange");
-    expect(quota).toContain("matched_tables");
-    expect(quota).toContain('open={detailed.resources.length <= 12}');
-    expect(quota).toContain("summarizeQuotaMatches(resource.selector.matched_tables)");
+    expect(quota).toContain("customerQuotaHighlights(detailed?.resources ?? [])");
+    expect(quota).toContain("copy.customerQuotaNote");
+    expect(quota).toContain("copy.customerQuotaPartial");
+    expect(quota).toContain("copy.customerQuotaLabels[resource.key]");
+    expect(quota).not.toContain("resource.selector");
+    expect(quota).not.toContain("detailed.resources.length");
   });
 
   test("legacy operations route is a migration hint and customer web does not import the operations component", () => {

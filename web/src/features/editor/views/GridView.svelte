@@ -1,5 +1,6 @@
 <script lang="ts">
   import { cellsReady } from "../../../lib/startup-rum";
+  import { professionalOptionLabel } from "../../../lib/professional-field-label";
   import { editorCatalog } from "../../../lib/i18n/editor";
   import { mount, onDestroy, onMount, unmount } from "svelte";
   import type { ColumnRegular, RevoGridCustomEvent } from "@revolist/svelte-datagrid";
@@ -25,6 +26,7 @@
   import { currentDraftNamespace, loadDrafts, removeDraft, type DraftEntry } from "../../../lib/session-draft";
 
   const copy = $derived($editorCatalog.messages);
+  const tableName = $derived(editorStore.sheets.find((sheet) => sheet.id === editorStore.activeSheetId)?.tableName);
 
   // ── 范围裁定 ──────────────────────────────────────────────────
   //  - 引用单元格（07e）：ReferenceCell 徽章展示目标记录展示值 + RecordPicker 内联编辑器。
@@ -249,7 +251,7 @@
           if (g !== lastGroup) {
             const label = groupIsCalendarDate
               ? g === CALENDAR_DATE_REVIEW ? copy.calendarDateReview
-                : g === CALENDAR_DATE_EMPTY ? copy.ungrouped : formatDateValue(g, groupColumn?.dateFormat) : g;
+                : g === CALENDAR_DATE_EMPTY ? copy.ungrouped : formatDateValue(g, groupColumn?.dateFormat) : professionalOptionLabel(tableName, groupKey, g, $editorCatalog.language);
             out.push({ _id: `__group:${g}`, _isGroup: true, _rowNumber: null, [groupKey]: `▸ ${label}` });
             lastGroup = g;
           }
@@ -313,6 +315,8 @@
       ...tableView.visibleColumns.map((col) => {
         const meta = getFieldTypeMeta(col.fieldType, copy);
         const iconPaths = getFieldTypeIconPaths(col.fieldType);
+        const optionTable = tableName;
+        const optionLocale = $editorCatalog.language;
         const base: ColumnRegular = {
           prop: col.key,
           name: col.label,
@@ -355,7 +359,7 @@
               // 选项按定义顺序取一组固定色调，同一选项在各行颜色一致，便于扫读状态。
               const index = col.options?.indexOf(raw) ?? -1;
               const tone = index < 0 ? "none" : String(index % 5);
-              return h("span", { class: { "grid-option-pill": true, [`tone-${tone}`]: true } }, raw);
+              return h("span", { class: { "grid-option-pill": true, [`tone-${tone}`]: true } }, professionalOptionLabel(optionTable, col.key, raw, optionLocale));
             }
             if (col.fieldType === "number" || col.fieldType === "decimal" || col.fieldType === "formula") {
               return h("span", { class: { "grid-number-cell": true } }, formatGridNumber(raw));

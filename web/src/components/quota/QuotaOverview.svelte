@@ -36,9 +36,8 @@
     productPlanLabel,
     resourcePlanLabel,
     quotaApiErrorMessage,
-    quotaResourceLabel,
+    customerQuotaHighlights,
     statusCards,
-    summarizeQuotaMatches,
   } from "../../lib/quota/presentation";
 
   const copy = $derived(quotaMessages[$locale]);
@@ -85,6 +84,7 @@
       ? view
       : null,
   );
+  const highlights = $derived(customerQuotaHighlights(detailed?.resources ?? []));
   const cards = $derived(detailed ? statusCards(detailed.statuses, $locale, {
     writeStatus: getWorkspaceWriteStatus(),
     trialEnded: (embedded ? billingTrial : trial)?.state === "ended",
@@ -301,17 +301,15 @@
       </span>
     </div>
 
-    <details class="resource-details" open={detailed.resources.length <= 12}>
-      <summary>{copy.details(formatQuotaCount(detailed.resources.length, $locale))}</summary>
+    <div class="resource-details">
+      <p class="customer-quota-note">{copy.customerQuotaNote}</p>
       <div class="resource-list">
-        {#each detailed.resources as resource (resource.key)}
+        {#each highlights as resource (resource.key)}
           <article class="resource-card">
             <div class="resource-title">
               <div>
-                <strong>{quotaResourceLabel(resource, $locale)}</strong>
-                <p>{resource.description ?? (resource.selector.kind === "exact" && resource.selector.table
-                  ? copy.selectorSpecific
-                  : copy.selectorRegex)}</p>
+                <strong>{copy.customerQuotaLabels[resource.key]}</strong>
+                <p>{resource.perTable ? copy.customerQuotaPerTable : copy.customerQuotaTotal}</p>
               </div>
               <div class="resource-count">
                 <strong>{formatQuotaCount(resource.usage.used, $locale)}</strong>
@@ -335,17 +333,14 @@
                   {copy.noLimit}
                 {/if}
               </span>
-              {#if resource.selector.kind === "regex" && resource.selector.matched_tables}
-                {@const matches = summarizeQuotaMatches(resource.selector.matched_tables)}
-                <span>{copy.matchedCount(formatQuotaCount(matches.names.length + matches.more, $locale))}</span>
-              {/if}
+              {#if resource.incomplete}<span>{copy.customerQuotaPartial}</span>{/if}
             </div>
           </article>
         {:else}
           <div class="empty-usage">{copy.empty}</div>
         {/each}
       </div>
-    </details>
+    </div>
   {/if}
 
   {#if !embedded && view && view.view !== "participant"}
@@ -397,7 +392,7 @@
 </section>
 
 <style>
-  .resource-details > summary { cursor: pointer; margin-bottom: 12px; }
+  .customer-quota-note { margin: 0 26px 12px; color: var(--text-3); font-size: 12px; line-height: 1.5; }
 
   .quota-section {
     flex-shrink: 0;

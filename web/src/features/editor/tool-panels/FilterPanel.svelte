@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { professionalOptionLabel } from "../../../lib/professional-field-label";
   import { editorCatalog } from "../../../lib/i18n/editor";
   import { CALENDAR_DATE_REVIEW, isCalendarDateFormat } from "@surreal-ck/shared/date-format";
   import { X, Plus } from "@lucide/svelte";
@@ -102,7 +103,7 @@
           <SelectMenu
             compact
             value={String(draft.value ?? "")}
-            options={[{ value: "", label: "—" }, ...(col.options ?? []).map((opt) => ({ value: opt, label: opt }))]}
+            options={[{ value: "", label: "—" }, ...(col.options ?? []).map((opt) => ({ value: opt, label: professionalOptionLabel(editorStore.sheets.find((s) => s.id === editorStore.activeSheetId)?.tableName, col.key, opt, $editorCatalog.language) }))]}
             ariaLabel={copy.filterValue}
             onChange={(next) => (draft.value = next)}
           />
