@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { Surreal, Table } from "surrealdb";
+import { RecordId, Surreal, Table } from "surrealdb";
 
 const localSurrealTest = test.skipIf(process.env.RUN_LOCAL_SURREALDB_TESTS !== "1");
 const opened: Surreal[] = [];
@@ -36,7 +36,7 @@ describe("SurrealDB 3.2.3 DDL + DML transaction contract", () => {
     const committed = await db.beginTransaction();
     await committed.query(`DEFINE FIELD name ON ${dataTable} TYPE string`).collect();
     await committed.insert(new Table(dataTable), { name: "one" });
-    await committed.update(`${metadataTable}:one`).merge({ table_name: `${dataTable}_committed` });
+    await committed.update(new RecordId(metadataTable, "one")).merge({ table_name: `${dataTable}_committed` });
     await committed.commit();
 
     const committedRows = await db.query<[
