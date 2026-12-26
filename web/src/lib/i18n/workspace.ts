@@ -28,8 +28,12 @@ const trialErrors = new Map<string, WorkspaceErrorKey>([
   ["trial-capacity-invalid", "previewFailed"],
 ]);
 
+/** 后台已续跑 10 分钟仍未完成：原请求可以直接重试。 */
+const interruptedTrial = /^(?:workspace-provisioning-conflict|trial-claim-conflict|trial-delivery-(?:.+-)?timeout)$/;
+
 export function trialStartIssue(code: string, detail?: string): WorkspaceIssue {
   if (code === "trial-provisioning") return { key: "trialProvisioning" };
+  if (interruptedTrial.test(code)) return { key: "trialInterrupted" };
   return { key: "startFailed", detail, englishKey: trialErrors.get(code) };
 }
 

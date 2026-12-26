@@ -1,12 +1,14 @@
 import type { TrialJobAccepted, TrialJobStatus } from "@surreal-ck/shared/pro-trial-job";
 import { HttpError } from "../http-error";
+import { sendCompanyOpsAlert } from "../ops-alert/ops-alert";
 import type { WorkspaceCreator } from "./create-workspace";
 import { ProTrialService, type TrialStart, type TrialStore } from "./pro-trial";
 import type { LeasedTrialJob, TrialJobStore } from "./pro-trial-job-store";
+import { conflictReason } from "./provisioning-conflict";
 
 const intervalMs = 2_000;
 const heartbeatMs = 10_000;
-// 结果未知的中断在这段时间内由任务自己接着完成，短于页面等待上限（12 分钟），之后仍会给出明确结果。
+// 结果未知的中断和重试耗尽的事务冲突，在这段时间内由任务自己接着完成，短于页面等待上限（12 分钟），之后仍会给出明确结果。
 const resumeWindowMs = 10 * 60_000;
 
 function detailOf(error: HttpError, key: string): unknown {
@@ -20,15 +22,37 @@ export class ProTrialJobs {
     private readonly trials: TrialStore,
     private readonly creator: WorkspaceCreator,
     private readonly now = Date.now,
+    private readonly alert = sendCompanyOpsAlert,
   ) {}
 
-  /** 出现结果未知中断的任务及首次执行时间。只在本进程记录，重启后重新计时。 */
-  private readonly interrupted = new Map<string, number>();
+  /** 需要续跑的任务：首次执行时间和冲突次数。只在本进程记录，重启后重新计时。 */
+  private readonly interrupted = new Map<string, { since: number; conflicts: number }>();
 
-  private canResume(id: string, startedAt: number) {
-    const first = this.interrupted.get(id) ?? startedAt;
-    this.interrupted.set(id, first);
-    return this.now() - first < resumeWindowMs;
+  private canResume(job: LeasedTrialJob, startedAt: number, error: HttpError) {
+    const conflict = detailOf(error, "retryable") === true;
+    if (!conflict && detailOf(error, "outcome") !== "unknown") return false;
+    const entry = this.interrupted.get(job.id) ?? { since: startedAt, conflicts: 0 };
+    this.interrupted.set(job.id, entry);
+    const elapsedMs = this.now() - entry.since;
+    if (conflict) {
+      entry.conflicts += 1;
+      console.warn("[pro-trial] job hit transaction conflict", {
+        job: job.id, slug: job.input.slug, code: error.code, conflicts: entry.conflicts, elapsedMs, reason: conflictReason(error),
+      });
+    }
+    return elapsedMs < resumeWindowMs;
+  }
+
+  /** 反复冲突后仍失败的开通要有人处理；告警发送失败不影响任务结束。 */
+  private reportConflicts(job: LeasedTrialJob, code: string) {
+    const entry = this.interrupted.get(job.id);
+    if (!entry?.conflicts) return;
+    void this.alert({
+      key: `pro-trial-conflict:${job.id}`,
+      severity: "critical",
+      title: "工作区开通反复遇到事务冲突，最终失败",
+      detail: { slug: job.input.slug, code, count: entry.conflicts, elapsedMs: this.now() - entry.since },
+    }).catch(() => console.error("[pro-trial] conflict alert failed", { job: job.id }));
   }
 
   async submit(input: TrialStart): Promise<TrialJobAccepted> {
@@ -104,7 +128,7 @@ export class ProTrialJobs {
         outcome = { state: "succeeded", result: await service.deliver(job.input) };
       } catch (error) {
         const resumable = error instanceof HttpError && (error.code === "trial-provisioning"
-          || detailOf(error, "outcome") === "unknown" && this.canResume(job.id, startedAt));
+          || this.canResume(job, startedAt, error));
         if (!resumable) {
           const failure = error instanceof HttpError ? error : new HttpError(503, "trial-delivery-failed", "试用尚未完成交付，请重试");
           const retryable = failure.status >= 500 || detailOf(failure, "retryable") === true;
@@ -114,8 +138,11 @@ export class ProTrialJobs {
       clearInterval(heartbeat);
       await writes;
       if (!canWrite()) return;
-      if (outcome) this.interrupted.delete(job.id);
-      if (outcome) await this.jobs.finish(job, outcome);
+      if (outcome) {
+        if (outcome.state === "failed") this.reportConflicts(job, outcome.error.code);
+        this.interrupted.delete(job.id);
+        await this.jobs.finish(job, outcome);
+      }
       else await this.jobs.defer(job);
     } finally {
       clearInterval(heartbeat);

@@ -67,6 +67,7 @@ export const workspaceEn = {
     resume: "Check setup progress",
   },
   start: "Start 7-day Pro trial",
+  retryStart: "Retry",
   exclusions: {
     speciality: "specialty modules",
     autoBilling: "automatic top-ups and automatic conversion to a paid plan",
@@ -94,6 +95,7 @@ export const workspaceEn = {
     trialForbidden: "Only eligible billing account admins can start the trial.",
     trialExpired: "The trial has expired. Check trial eligibility again.",
     trialProvisioning: "Setting up your trial…",
+    trialInterrupted: "Setup did not finish after several automatic attempts. Your details are saved. Select “Retry” to continue; this won’t create a duplicate workspace.",
     trialProgressTimeout: "We haven’t confirmed that your trial is ready yet. Setup may still be running. Try again later with the original request, without changing the name or slug.",
     trialJobProgressTimeout: "Trial setup may still be running. Check progress again later without resubmitting.",
     trialOfferChanged: "The trial offer has changed. Review what’s included again.",

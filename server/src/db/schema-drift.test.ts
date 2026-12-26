@@ -13,6 +13,7 @@ import {
   type DriftQueryClient,
   type FieldInfo,
   buildTemplateCatalog,
+  canHoldInsteadOfFailing,
   scanTemplateDrift,
 } from "./schema-drift";
 
@@ -262,4 +263,11 @@ test("模板比对：缺表与宽松表按待执行迁移能否先纠正来判�
   expect(await scan([first, addsField], { schemafull: true })).toEqual({ blocking: [], advisory: ["log.actor(fields)"] });
   expect((await scan([first, repairs])).blocking).toEqual([]);
   expect((await scan([first, repairs], { schemafull: false })).blocking).toEqual([]);
+});
+
+test("预检只放行恰好一个工作区的问题；系统库、内容库或两个工作区仍停止", () => {
+  expect(canHoldInsteadOfFailing(new Set(["ws_a"]))).toBeTrue();
+  for (const databases of [[], ["_system"], ["platform_content"], ["ws_a", "ws_b"], ["ws_a", "_system"]]) {
+    expect(canHoldInsteadOfFailing(new Set(databases))).toBeFalse();
+  }
 });
