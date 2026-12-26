@@ -215,7 +215,7 @@ function installSurrealSpiesOnce(): void {
   spyOn(Surreal.prototype, "relate").mockImplementation(async function (this: object, from: unknown, edge: unknown, to: unknown, data: Row) {
     const scope = scopes.get(this) ?? { role: "other" as Role, database: "" };
     record(scope.role, scope.database, "relate", { table: tableOf(edge) });
-    if (scope.role === "content") pushRow(tableOf(edge), { id: String(edge), in: String(from), out: String(to), ...data });
+    if (scope.role === "content") pushRow(tableOf(edge), { id: edge, in: String(from), out: String(to), ...data });
     return undefined as never;
   });
   spyOn(Surreal.prototype, "close").mockImplementation(async function (this: object) {
@@ -291,7 +291,7 @@ class FakeDb {
   upsert(id: unknown) { return this.#write("upsert", id); }
   async relate(from: unknown, edge: unknown, to: unknown, data: Row) {
     record(this.role, this.database, "relate", { table: tableOf(edge) });
-    pushRow(tableOf(edge), { id: String(edge), in: String(from), out: String(to), ...data });
+    pushRow(tableOf(edge), { id: edge, in: String(from), out: String(to), ...data });
   }
 }
 
@@ -305,7 +305,7 @@ function installCopyDataset(): void {
     content_citation: [{ id: "content_citation:cit1", document_version: "legal_article_version:law1" }],
     citation_resolution: [{ id: "citation_resolution:res1", citation: "content_citation:cit1" }],
     cites_article: [{
-      id: "cites_article:edge1",
+      id: new RecordId("cites_article", "edge1"),
       in: "content_citation:cit1",
       out: "legal_article_version:law1",
       resolution_revision: "citation_resolution:res1",

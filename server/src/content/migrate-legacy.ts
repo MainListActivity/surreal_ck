@@ -23,11 +23,12 @@ export const CONTENT_MIGRATION_TABLES = [
 ] as const;
 
 type Row = Record<string, unknown>;
+type RecordKey = RecordId | StringRecordId;
 type Queryable = { query(sql: string, params?: Record<string, unknown>): Promise<unknown> };
 export type MigrationTarget = Queryable & {
-  select(id: StringRecordId): PromiseLike<unknown>;
-  create(id: StringRecordId): { content(data: Row): PromiseLike<unknown> };
-  relate(from: StringRecordId, edge: RecordId, to: StringRecordId, data: Row): PromiseLike<unknown>;
+  select(id: RecordKey): PromiseLike<unknown>;
+  create(id: RecordKey): { content(data: Row): PromiseLike<unknown> };
+  relate(from: RecordKey, edge: RecordId, to: RecordKey, data: Row): PromiseLike<unknown>;
   upsert(id: StringRecordId): { content(data: Row): PromiseLike<unknown> };
 };
 export type ContentMigrationSummary = Record<(typeof CONTENT_MIGRATION_TABLES)[number], number>;
@@ -58,17 +59,22 @@ function rows(result: unknown): Row[] {
   return result[0].filter((row): row is Row => row !== null && typeof row === "object" && !Array.isArray(row));
 }
 
-function recordId(value: unknown): StringRecordId {
+function recordId(value: unknown): RecordKey {
+  // The SDK already decoded the native key. Do not round-trip it through SurrealQL display syntax.
+  if (value instanceof RecordId && /^[a-z_]+$/u.test(value.table.name)) return value;
   const valueText = String(value);
   if (!/^[a-z_]+:[^\s]+$/u.test(valueText)) throw new Error(`invalid content record ID: ${valueText}`);
   return new StringRecordId(valueText);
 }
 
-function relationId(value: unknown): RecordId {
-  const text = String(value);
-  const divider = text.indexOf(":");
-  if (divider < 1 || divider === text.length - 1) throw new Error("invalid content relation ID");
-  return new RecordId(text.slice(0, divider), text.slice(divider + 1));
+function relationId(value: unknown, table: string): RecordId {
+  if (!(value instanceof RecordId) || value.table.name !== table) {
+    throw new Error("invalid content relation ID");
+  }
+  // toString() is a SurrealQL representation, not a raw key: numeric-leading
+  // strings gain delimiters, and integer or composite keys have their own types.
+  // RELATE accepts the native typed ID; preserve it verbatim.
+  return value;
 }
 
 function comparable(value: unknown): unknown {
@@ -137,7 +143,7 @@ async function* scanRowPages(db: Queryable, table: string, pageSize = 16): Async
   }
 }
 
-async function fetchRowsById(db: Queryable, ids: readonly StringRecordId[]): Promise<Map<string, Row>> {
+async function fetchRowsById(db: Queryable, ids: readonly RecordKey[]): Promise<Map<string, Row>> {
   if (ids.length === 0) return new Map();
   const fetched = rows(await db.query("SELECT * FROM $ids;", { ids }));
   return new Map(fetched.map((row) => [String(row.id), row]));
@@ -186,6 +192,7 @@ export async function verifyLegacyContentCopy(
     let verifiedRows = 0;
     for await (const sourcePage of scanRowPages(source, table)) {
       const ids = sourcePage.map((row) => {
+        if (row.id instanceof RecordId) return row.id;
         const id = String(row.id);
         try {
           return new StringRecordId(id);
@@ -230,14 +237,16 @@ export async function migrateLegacyPlatformContent(input: Readonly<{
   for (const table of CONTENT_MIGRATION_TABLES) {
     const sourceRows = await allRows(input.source, table);
     for (const source of sourceRows) {
-      const id = recordId(source.id);
+      const edge = table === "cites_article" || table === "cites_legislation"
+        ? relationId(source.id, table) : undefined;
+      const id = edge ?? recordId(source.id);
       const existingValue = await input.target.select(id);
       const existing = existingValue && typeof existingValue === "object" ? existingValue as Row : undefined;
       if (!existing) {
         const { id: _id, ...content } = source;
-        if (table === "cites_article" || table === "cites_legislation") {
+        if (edge) {
           const { in: from, out: to, ...properties } = content;
-          await input.target.relate(recordId(from), relationId(id), recordId(to), properties);
+          await input.target.relate(recordId(from), edge, recordId(to), properties);
         } else {
           await input.target.create(id).content(content);
         }
