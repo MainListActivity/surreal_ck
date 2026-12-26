@@ -5,6 +5,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
+import { fixtureBuildEnv } from "../fixture/runtime-config";
 
 const web = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const origin = "https://meeting-fixture.invalid";
@@ -14,9 +15,10 @@ test.use({ trace: "off", screenshot: "off", video: "off", serviceWorkers: "block
 test.beforeAll(async () => {
   dist = await mkdtemp(join(tmpdir(), "sck-meeting-qa-"));
   // 真实 Svelte 发布构建；不加载仓库 .env，不继承 QA 身份、部署配置或站点密钥。
+  // 页面没有运行配置就不启动，所以经发布构建的同一注入路径给一份合成配置。
   execFileSync(process.execPath, ["--input-type=module", "-e",
     'import {build} from "vite"; await build({envFile:false,logLevel:"error",build:{outDir:process.argv[1],emptyOutDir:false}});', dist
-  ], { cwd: web, env: { PATH: process.env.PATH, HOME: dist, NODE_ENV: "production" }, timeout: 90_000, stdio: "pipe" });
+  ], { cwd: web, env: { PATH: process.env.PATH, HOME: dist, NODE_ENV: "production", ...fixtureBuildEnv(origin) }, timeout: 90_000, stdio: "pipe" });
 });
 test.afterAll(async () => { if (dist) await rm(dist, { recursive: true, force: true }); });
 

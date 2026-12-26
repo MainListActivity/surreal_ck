@@ -7,15 +7,13 @@ import { expect, test } from "@playwright/test";
 import type { Surreal } from "surrealdb";
 import {
   extractWorkbookIdFromUrl,
-  extractWorkspaceSlugFromUrl,
   formatRecordId,
-  isProtectedMonitorWorkspace,
   resolveExactCreatedWorkbookId,
 } from "../helpers/claims-import";
 import { qaEnv } from "../helpers/env";
 import { QaCleanup, loginRole, roleCredentials, roleEnvNames } from "../helpers/roles";
-import { skipUnlessWrite } from "../helpers/session";
-import { gotoConfiguredWorkspace } from "../helpers/workspace";
+import { skipUnlessSelected, skipUnlessWrite } from "../helpers/session";
+import { enterWritableWorkspace } from "../helpers/workspace";
 import { deleteWorkbookExact, openAuthenticatedWorkspaceDb } from "../helpers/workspace-db";
 
 test("claims-token: 债权人门户有效 token 只读核验", async ({ browser }) => {
@@ -52,11 +50,6 @@ test("claims-token: 债权人门户有效 token 只读核验", async ({ browser 
 test("claims-import: 中文表头多 sheet xlsx 导入闭环", async ({ browser }) => {
   skipUnlessWrite();
   test.setTimeout(300_000);
-  const configuredSlug = qaEnv().workspaceSlug;
-  if (isProtectedMonitorWorkspace(configuredSlug)) {
-    test.skip(true, `当前配置工作区为受保护巡检工作区 ${configuredSlug}，跳过写入类用例`);
-    return;
-  }
   const creds = roleCredentials("primary");
   if (!creds) {
     test.skip(true, `缺少 ${roleEnvNames("primary")}`);
@@ -78,17 +71,9 @@ test("claims-import: 中文表头多 sheet xlsx 导入闭环", async ({ browser 
   let cleanupResults: Awaited<ReturnType<QaCleanup["runAll"]>> = [];
 
   try {
-    await gotoConfiguredWorkspace(page);
-    await page.waitForURL(/\/w\/[^/?#]+/, { timeout: 30_000 }).catch(() => undefined);
-    await page.waitForTimeout(3_000);
+    await enterWritableWorkspace(page);
 
-    const activeSlug = extractWorkspaceSlugFromUrl(page.url());
-    if (isProtectedMonitorWorkspace(activeSlug)) {
-      test.skip(true, `当前页面所在工作区为受保护巡检工作区 ${activeSlug}，跳过写入类用例`);
-      return;
-    }
-
-    const targetSlug = activeSlug || configuredSlug;
+    const targetSlug = qaEnv().workspaceSlug;
     // 上传前进入目标工作区并等待目标库票据，按 connect -> authenticate -> use 建连，记录快照并提前登记精确清理。
     const opened = await openAuthenticatedWorkspaceDb(page, {
       baseUrl: qaEnv().baseUrl,
@@ -217,13 +202,9 @@ test("claims-import: 中文表头多 sheet xlsx 导入闭环", async ({ browser 
 });
 
 test("claims-hints: 行分析领域提示（模板与非模板对比）", async ({ browser }) => {
+  skipUnlessSelected("claims-hints");
   skipUnlessWrite();
   test.setTimeout(240_000);
-  const configuredSlug = qaEnv().workspaceSlug;
-  if (isProtectedMonitorWorkspace(configuredSlug)) {
-    test.skip(true, `当前配置工作区为受保护巡检工作区 ${configuredSlug}，跳过写入类用例`);
-    return;
-  }
   const session = await loginRole(browser, "primary");
   if (!session) {
     test.skip(true, `缺少 ${roleEnvNames("primary")}`);
@@ -231,15 +212,7 @@ test("claims-hints: 行分析领域提示（模板与非模板对比）", async 
   }
   const page = session.page;
   try {
-    await gotoConfiguredWorkspace(page);
-    await page.waitForURL(/\/w\/[^/?#]+/, { timeout: 30_000 }).catch(() => undefined);
-    await page.waitForTimeout(3_000);
-
-    const activeSlug = extractWorkspaceSlugFromUrl(page.url());
-    if (isProtectedMonitorWorkspace(activeSlug)) {
-      test.skip(true, `当前页面所在工作区为受保护巡检工作区 ${activeSlug}，跳过写入类用例`);
-      return;
-    }
+    await enterWritableWorkspace(page);
 
     // 行分析是 AI 能力：找到行分析入口（行右键菜单或工具栏）
     const workbookEntry = page.locator('[data-testid*="workbook"], .workbook-card, .doc-card').first();

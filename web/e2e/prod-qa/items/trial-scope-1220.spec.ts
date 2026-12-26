@@ -651,4 +651,5 @@ test("trial scope production acceptance", async ({ browser }, testInfo) => {
 
   testInfo.annotations.push({ type: "summary", description: JSON.stringify(checks.map(({ name, result }) => ({ name, result }))) });
   expect(checks.length).toBeGreaterThan(0);
+  expect(checks.filter(({ result }) => result === "不符").map(({ name }) => name), "存在不符项，详见 summary").toEqual([]);
 });

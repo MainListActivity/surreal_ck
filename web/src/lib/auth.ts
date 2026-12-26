@@ -15,6 +15,7 @@ export type AuthSession = {
 };
 
 type AuthLoginOptions = {
+  activation?: string;
   force?: boolean;
   bypassLocalSession?: boolean;
   preferCkInteractiveEndpoint?: boolean;
@@ -84,7 +85,7 @@ export type AuthClient = {
 
 export type AuthCallbackResult =
   | { ok: true; returnTo: string }
-  | { ok: false; error: string; temporarilyUnavailable?: true };
+  | { ok: false; error: string; activationRetry?: string; temporarilyUnavailable?: true };
 
 type AuthUser = {
   access_token?: string;
@@ -396,6 +397,37 @@ function runSessionPreservers(): void {
   }
 }
 
+export function hostedLogoutEndpoint(hosted: WebHostedProfile | undefined, origin: string): string | undefined {
+  if (!hosted || hosted.appOrigin !== origin) return undefined;
+  const url = new URL(hosted.interactiveOidc.authorizeUrl);
+  if (url.protocol !== "https:" || !/^\/api\/t\/[^/]+\/authorize$/.test(url.pathname)) return undefined;
+  return new URL("logout", url).href;
+}
+
+function endHostedSession(): boolean {
+  if (typeof window === "undefined") return false;
+  const endpoint = hostedLogoutEndpoint(getWebRuntimeConfig()?.hosted, browserOrigin());
+  if (!endpoint) return false;
+  // Top-level same-site POST carries the IdP's host-only cookie. No tokens in URLs.
+  const form = document.createElement("form");
+  form.method = "post";
+  form.action = endpoint;
+  document.body.append(form);
+  form.submit();
+  return true;
+}
+
+async function matchesActivation(user: AuthUser): Promise<boolean> {
+  if (!user.state || typeof user.state !== "object" || !("activation" in user.state)) return true;
+  const check = user.state.activation;
+  const subject = parseUserFromToken(user.access_token)?.subject;
+  if (!subject || typeof check !== "string" || !/^[a-f0-9-]{36}\.[A-Za-z0-9_-]{43}$/.test(check)) return false;
+  const input = new TextEncoder().encode(check.slice(0, 36) + ":" + subject);
+  const digest = await crypto.subtle.digest("SHA-256", input);
+  return check.slice(37) === btoa(String.fromCharCode(...new Uint8Array(digest)))
+    .replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+
 function returnToFromState(state: unknown): string {
   if (!state || typeof state !== "object") return "/";
   const returnTo = (state as { returnTo?: unknown }).returnTo;
@@ -615,6 +647,12 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
 
       try {
         const user = (await userManager.signinRedirectCallback(currentUrl)) as User;
+        if (!await matchesActivation(user)) {
+          await prepareAccountSwitch();
+          const activationRetry = user.state && typeof user.state === "object" && "activation" in user.state
+            && typeof user.state.activation === "string" ? user.state.activation : undefined;
+          return { ok: false, error: "activation_account_mismatch", activationRetry };
+        }
         const accessToken = persistUser(storage, user, now);
         if (!accessToken) {
           const problem = sessionProblem(user, now);
@@ -661,12 +699,13 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
       const user = await userManager?.getUser?.().catch(() => null);
       await removeOidcUser();
       try {
+        if (!options.userManager && endHostedSession()) return;
         if (userManager?.signoutRedirect) {
           await userManager.signoutRedirect(user?.id_token ? { id_token_hint: user.id_token } : undefined);
           return;
         }
       } catch {
-        // ma_hono 未发布 end_session_endpoint，本地会话已清理。
+        // 未配置远程退出时，本地会话已清理。
       }
       navigate(SIGNED_OUT_URL);
     },
@@ -694,7 +733,11 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
       navigate(loginUrl(path));
       return false;
     },
-    async login(returnTo = currentPath(), { force, bypassLocalSession, preferCkInteractiveEndpoint } = {}) {
+    async login(returnTo = currentPath(), { force, bypassLocalSession, preferCkInteractiveEndpoint, activation } = {}) {
+      if (activation !== undefined) {
+        await prepareAccountSwitch();
+        force = true;
+      }
       const dest = sanitizeReturnTo(returnTo);
       if (!force && !bypassLocalSession && isCurrentAuthenticated()) {
         navigate(dest);
@@ -704,7 +747,7 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
         ? (interactiveRedirectManager?.() ?? userManager)
         : userManager;
       if (!redirectManager?.signinRedirect) throw new Error("OIDC client is not configured");
-      await redirectManager.signinRedirect({ state: { returnTo: dest }, ui_locales: localeTag(get(locale)), ...(force && { prompt: "login" }) });
+      await redirectManager.signinRedirect({ state: { returnTo: dest, ...(activation !== undefined && { activation }) }, ui_locales: localeTag(get(locale)), ...(force && { prompt: "login" }) });
     },
   };
 }

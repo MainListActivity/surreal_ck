@@ -10,6 +10,7 @@ severity warning（一般任务，非 P0）。状态存 .synth-state/（Actions 
 - 恢复后发一次恢复通知（同 key，标题带「已恢复」）。
 - 触发来源区分标题：schedule/dispatch=每日巡检；workflow_run（Deploy production 成功）=发布回归。
 - --validate-alert-path：立即发送一次 [演练] 标题告警，不触碰状态机。
+- 每轮顺带盯「Production QA acceptance」：该流程拿不到告警通道，由这里代报失败、挂起和长期未跑。
 - 凭据缺失（spec 全 skip）既不记成功也不记失败——未启用状态不改变 incident。
 """
 
@@ -23,6 +24,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import urllib.request
 
 # 复用 production-probe 的远端投递器（同一文件同一维护点，不复制实现）。
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -44,6 +46,17 @@ NOT_ENABLED_KEY = "post-login-synth:not-enabled"
 ACCOUNT_EXPIRY_KEY = "post-login-synth:account-expiry"
 ACCOUNT_EXPIRY_THRESHOLD_DAYS = 10  # 账号剩余不足该天数即告警
 ACCOUNT_RENEW_THRESHOLD_DAYS = 7  # 每轮开始前不足该天数即经 origin 窄化 helper 自动续期
+
+PROD_QA_KEY = "prod-qa:acceptance"
+PROD_QA_STUCK = dt.timedelta(hours=3)
+PROD_QA_STALE = dt.timedelta(days=7)
+PROD_QA_UNKNOWN_THRESHOLD = 3
+PROD_QA_TITLES = {
+    "failed": "线上验收最近一次运行失败",
+    "stuck": "线上验收停住未结束",
+    "stale": "线上验收超过 7 天没有成功跑过",
+    "unknown": "线上验收状态连续 3 轮查不到",
+}
 
 # origin 侧到期探针（ssh 单行命令）：调用主机窄化 helper sck-test-subject-expiry——
 # 凭据读取封装在 root 安装的 helper 内部，巡检进程与传输链路永不接触数据库凭据；
@@ -85,7 +98,7 @@ def load_state() -> dict:
     try:
         raw = json.loads(STATE_FILE.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return {"consecutiveFailures": 0, "incidentOpen": False, "incidentDelivered": False, "incidentStartedAt": None, "consecutiveNotEnabled": 0, "notEnabledAlerted": False, "accountExpiryAlertedFor": None, "expiryProbeConsecutiveUnknown": 0, "expiryProbeUnknownAlerted": False}
+        return {"consecutiveFailures": 0, "incidentOpen": False, "incidentDelivered": False, "incidentStartedAt": None, "consecutiveNotEnabled": 0, "notEnabledAlerted": False, "accountExpiryAlertedFor": None, "expiryProbeConsecutiveUnknown": 0, "expiryProbeUnknownAlerted": False, "prodQaAlerted": None, "prodQaUnknown": 0}
     return {
         "consecutiveFailures": int(raw.get("consecutiveFailures") or 0),
         "incidentOpen": raw.get("incidentOpen") is True,
@@ -96,6 +109,8 @@ def load_state() -> dict:
         "accountExpiryAlertedFor": raw.get("accountExpiryAlertedFor") if isinstance(raw.get("accountExpiryAlertedFor"), str) else None,
         "expiryProbeConsecutiveUnknown": raw.get("expiryProbeConsecutiveUnknown") if isinstance(raw.get("expiryProbeConsecutiveUnknown"), int) else 0,
         "expiryProbeUnknownAlerted": bool(raw.get("expiryProbeUnknownAlerted")),
+        "prodQaAlerted": raw.get("prodQaAlerted") if raw.get("prodQaAlerted") in PROD_QA_TITLES else None,
+        "prodQaUnknown": raw.get("prodQaUnknown") if isinstance(raw.get("prodQaUnknown"), int) else 0,
     }
 
 
@@ -659,6 +674,60 @@ def check_account_expiry(state: dict) -> None:
         save_state(state)
 
 
+def fetch_prod_qa_runs() -> list[dict]:
+    """主线上手动触发的验收运行，新的在前。公开仓库可匿名读，不需要令牌。"""
+    repo = os.environ.get("GITHUB_REPOSITORY", "MainListActivity/surreal_ck")
+    url = (f"https://api.github.com/repos/{repo}/actions/workflows/prod-qa.yml/runs"
+           "?branch=main&event=workflow_dispatch&per_page=50")
+    request = urllib.request.Request(url, headers={
+        "Accept": "application/vnd.github+json", "User-Agent": "sck-synth-monitor"})
+    with urllib.request.urlopen(request, timeout=20) as response:
+        return json.load(response)["workflow_runs"]
+
+
+def prod_qa_problem(runs: list[dict], now: dt.datetime) -> str | None:
+    def at(run: dict, field: str) -> dt.datetime:
+        return dt.datetime.fromisoformat(run[field].replace("Z", "+00:00"))
+
+    # 重跑旧运行会改 run_started_at 而不改 created_at，按前者排序和计时。
+    runs = sorted(runs, key=lambda run: at(run, "run_started_at"), reverse=True)
+    done = [run for run in runs if run["status"] == "completed"]
+    if any(run["status"] != "completed" and now - at(run, "run_started_at") > PROD_QA_STUCK for run in runs):
+        return "stuck"
+    if done and done[0]["conclusion"] != "success":
+        return "failed"
+    if not done or now - at(done[0], "run_started_at") > PROD_QA_STALE:
+        return "stale"
+    return None
+
+
+def check_prod_qa(state: dict) -> None:
+    """代报线上验收的失败、挂起和长期未跑；自身出错不影响合成监控。"""
+    try:
+        problem = prod_qa_problem(fetch_prod_qa_runs(), dt.datetime.now(dt.timezone.utc))
+        state["prodQaUnknown"] = 0
+    except Exception as error:
+        state["prodQaUnknown"] = min(PROD_QA_UNKNOWN_THRESHOLD, int(state.get("prodQaUnknown") or 0) + 1)
+        print(f"::warning::线上验收状态查询失败（连续 {state['prodQaUnknown']} 轮）：{type(error).__name__}")
+        if state["prodQaUnknown"] < PROD_QA_UNKNOWN_THRESHOLD:
+            save_state(state)
+            return
+        problem = "unknown"
+    alerted = state.get("prodQaAlerted")
+    print(f"[synth] 线上验收：{PROD_QA_TITLES[problem] if problem else '正常'}")
+    if problem != alerted:
+        title = PROD_QA_TITLES[problem] if problem else f"{PROD_QA_TITLES[alerted]}——已恢复"
+        alert = build_alert(state, title=title, key=PROD_QA_KEY)
+        alert["detail"] = {"environment": "production"}
+        try:
+            send_alert(alert)
+            state["prodQaAlerted"] = problem
+            print(f"[synth] 线上验收告警已投递：key={PROD_QA_KEY}")
+        except Exception as error:
+            print(f"::error::线上验收告警投递失败（下轮重发）：{type(error).__name__}")
+    save_state(state)
+
+
 def validate_alert_path() -> int:
     alert = build_alert({"consecutiveFailures": THRESHOLD}, title=f"[演练] {failure_title()}", key=DRILL_INCIDENT_KEY)
     try:
@@ -711,6 +780,7 @@ def main() -> int:
     if args.validate_alert_path:
         return validate_alert_path()
     if args.mark_not_enabled:
+        check_prod_qa(load_state())
         return mark_not_enabled()
     if args.scrub_only:
         scrub_artifacts(Path("web"))
@@ -737,6 +807,7 @@ def main() -> int:
     # 账号到期预警独立于监控成败运行（ drill/未启用路径不覆盖——它们不是真实监控轮）。
     state_for_expiry = load_state()
     check_account_expiry(state_for_expiry)
+    check_prod_qa(load_state())
 
     web_dir = Path("web")
     if not (web_dir / "node_modules").exists():

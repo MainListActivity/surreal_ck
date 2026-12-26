@@ -132,7 +132,8 @@ class StateTests(unittest.TestCase):
                 result = json.loads(run.stdout)
                 expected = dict(base | extra)
                 if kind == "synth":
-                    expected.update(accountExpiryAlertedFor=None, expiryProbeConsecutiveUnknown=0, expiryProbeUnknownAlerted=False)
+                    expected.update(accountExpiryAlertedFor=None, expiryProbeConsecutiveUnknown=0, expiryProbeUnknownAlerted=False,
+                                    prodQaAlerted=None, prodQaUnknown=0)
                 self.assertEqual(result.keys(), expected.keys())
                 self.assertEqual(result["consecutiveFailures"], 2)
                 self.assertNotIn(stub, run.stdout + run.stderr)
@@ -164,6 +165,8 @@ class StateTests(unittest.TestCase):
                 "accountExpiryAlertedFor": "2027-01-10T09:26:20.397Z",
                 "expiryProbeConsecutiveUnknown": 7,
                 "expiryProbeUnknownAlerted": True,
+                "prodQaAlerted": "stuck",
+                "prodQaUnknown": 9,
             }
             path.write_text(json.dumps(source))
             run = subprocess.run(
@@ -176,6 +179,11 @@ class StateTests(unittest.TestCase):
             self.assertEqual(result["accountExpiryAlertedFor"], "2027-01-10T09:26:20.397Z")
             self.assertEqual(result["expiryProbeConsecutiveUnknown"], 3)
             self.assertIs(result["expiryProbeUnknownAlerted"], True)
+            self.assertEqual((result["prodQaAlerted"], result["prodQaUnknown"]), ("stuck", 3))
+            path.write_text(json.dumps({**source, "prodQaAlerted": "run 123 failed"}))
+            self.assertNotEqual(subprocess.run(
+                [sys.executable, str(HERE / "ci/public-monitor-state.py"), "synth", str(path)],
+                capture_output=True, text=True).returncode, 0)
             path.write_text(json.dumps({**source, "accountExpiryAlertedFor": "2027-01-10T09:26:20"}))
             rejected = subprocess.run(
                 [sys.executable, str(HERE / "ci/public-monitor-state.py"), "synth", str(path)],

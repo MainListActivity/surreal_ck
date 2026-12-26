@@ -56,7 +56,21 @@ GitHub 配置（仓库管理员创建，本自动化不创建、不读取内容�
 勾选 `validate_alert_path` 发送 [演练] 标题告警验证链路。合成流量 UA 含 `SckSynth/1`：
 edge 给 rum_vital/rum_error 行打 `syn=1`（读出默认排除），API 分钟聚合不收录。
 
+同一监控每轮还会查 `Production QA acceptance` 在主线上的手动运行：最近一次失败或被取消、挂起超过 3 小时、
+超过 7 天没有成功跑过，或连续 3 轮查不到状态，都会以 `prod-qa:acceptance` 告警一次，恢复后再通知一次。
+
+### 写入保护
+
+写入类验收只在 `QA_WORKSPACE_SLUG` 指定的合成工作区（`qa-` 或 `kit-` 开头）运行。目标是受保护的巡检工作区、
+不是合成工作区，或登录后被带到别的工作区，都会直接失败，不写入也不显示为跳过。
+巡检自己的 `synth-monitor` 用例除外，它只在巡检工作区写一行并随即删除。
+
+会消耗 AI、转写额度或一次性试用资格的项，在「全部」类选项里一律跳过，只有单独选中才跑。
+`claims-hints` 会调用 AI 且没有对应选项，只能在本机设 `ITEM=claims-hints` 运行。
+
 ## fixture 自检
+
+网页改动也会让自检失效，所以它同时接在 `test:private-meeting-browser` 后面，随主干门禁的浏览器作业运行。
 
 `fixture-selftest/` + `fixture/fake-idp-server.ts` 复刻登录链路结构（应用 → IdP 表单 → 回调 → 应用），
 在本地/CI 无需任何 secret 验证脚本逻辑：正确凭证登录成功、错误凭证报错可读且不含密码、

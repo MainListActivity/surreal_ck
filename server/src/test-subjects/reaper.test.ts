@@ -247,14 +247,16 @@ describe("purgeTestSubject（手动 purge 原语）", () => {
 import { purgeTestWorkspace } from "./reaper";
 
 describe("purgeTestWorkspace 外成员栅栏", () => {
-  const WS = { id: "workspace:ws1", slug: "qa-x", db_name: "ws_x", owner_subject: "sub-owner", test_origin: "test-kit:agent", status: "active" };
+  const WS = { id: "workspace:ws1", slug: "qa-x", db_name: "ws_x", owner_subject: "sub-owner", test_origin: "test-kit:agent", test_expires_at: new Date("2099-01-01T00:00:00Z"), status: "active" };
 
   function wsDeps(memberRows: unknown[], extra: Partial<TestSubjectReaperDeps> = {}) {
     const dropped: string[] = [];
     const { db } = fakeSystemDb([
       { sql: "FROM user_workspace_index", rows: memberRows },
-      { sql: "FROM test_subject", rows: [{ subject: "sub-test", email: "t@qa.maplayer.top", origin: "test-kit:agent" }] },
+      { sql: "FROM test_subject WHERE subject=$subject", rows: [{id:"test_subject:owner",origin:"test-kit:agent"}] },
+      { sql: "FROM test_subject", rows: [{ subject:"sub-owner", email:"owner@qa.maplayer.top", origin:"test-kit:agent" },{ subject: "sub-test", email: "t@qa.maplayer.top", origin: "test-kit:agent" }] },
       { sql: "FROM workspace WHERE id", rows: [WS] },
+      { sql: "FROM workspace WHERE owner_subject", rows: [WS] },
     ]);
     return { deps: { ...deps(db, dropped), ...extra }, dropped };
   }

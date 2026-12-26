@@ -11,6 +11,7 @@ import {
 } from "./expiry-plan";
 import { teardownWorkspace, type TestSubjectReaperDeps } from "../test-subjects/reaper";
 import { deliverCompanyOpsAlert } from "../ops-alert/ops-alert";
+import { needsWorkspaceMarkerReview, reviewWorkspaceMarkers, workspaceMarkerUnverifiedSql, type WorkspaceMarkerReview } from "../test-subjects/workspace-marker-guard";
 
 type Deps = ExpiryDeps & {
   enabled: boolean;
@@ -20,18 +21,23 @@ type Deps = ExpiryDeps & {
 const TAG = "test-kit-expiry-v1";
 const rids = (a: string[]) => a.map((x) => new StringRecordId(x));
 const error = () => new Error("expiry_fence_changed");
+class ExpiryMarkerReviewError extends Error {
+  constructor(readonly count:number,readonly review:WorkspaceMarkerReview){super("workspace_marker_unverified");this.name="ExpiryMarkerReviewError";}
+}
 async function verified(d: Deps, subject: string, claim?: string) {
   const e: ClaimEvidence = { origin: "", email: "", ids: [], names: [], people: [], accounts: [] };
   const plan = await classify(d, subject, claim, e);
+  if (plan.markerReview) throw new ExpiryMarkerReviewError(plan.workspacesSkipped??0,plan.markerReview);
   if (plan.mode !== "eligible") throw error();
   return e;
 }
 const controls = `
+    IF array::len((SELECT id FROM test_subject WHERE subject=$s AND origin=$origin LIMIT 2))!=1 OR $origin=NONE OR string::trim($origin ?? '')=''
+      { THROW 'expiry_owner_changed'; };
     LET $owned = (SELECT VALUE id FROM workspace WHERE owner_subject=$s);
-    IF array::len(array::difference($owned,$ids)) != 0 { THROW 'expiry_workspace_set_changed'; };
+    IF array::len(array::difference($owned,$ids)) != 0 OR array::len(array::difference($ids,$owned)) != 0 { THROW 'expiry_workspace_set_changed'; };
     IF array::len((SELECT id FROM workspace WHERE id IN $ids AND
-        (test_origin!=$origin OR owner_subject!=$s OR status NOT IN ['active','archived'] OR
-          (test_expires_at != NONE AND test_expires_at > $now) OR (test_expires_at=NONE AND (created_at=NONE OR created_at>$legacy))) LIMIT 1))>0
+        ((${workspaceMarkerUnverifiedSql}) OR owner_subject!=$s OR status NOT IN ['active','archived'] OR test_expires_at > $now) LIMIT 1))>0
       { THROW 'expiry_workspace_changed'; };
     IF array::len((SELECT id FROM user_workspace_index WHERE
         (workspace IN $ids AND (subject ?? idp_user_id ?? '') NOT IN $people) OR
@@ -80,13 +86,11 @@ async function expire(d: Deps, subject: string, existing?: string) {
   // the same transaction. Normal invite/add-member routes require an active workspace.
   await d.db.query(
     `BEGIN; ${controls}
-    LET $claimed=(UPDATE test_subject SET purge_in_progress=true, expiry_claim=$claim,
-      expires_at=IF expires_at=NONE THEN created_at+7d ELSE expires_at END
+    LET $claimed=(UPDATE test_subject SET purge_in_progress=true, expiry_claim=$claim
       WHERE subject=$s AND origin=$origin AND (purge_in_progress!=true OR expiry_claim=$claim)
         AND ((expires_at!=NONE AND expires_at <= $now) OR (expires_at=NONE AND created_at!=NONE AND created_at<=$legacy)));
     IF array::len($claimed)!=1 { THROW 'expiry_claim_lost'; };
-    UPDATE workspace SET status='archived',
-      test_expires_at=IF test_expires_at=NONE THEN created_at+7d ELSE test_expires_at END
+    UPDATE workspace SET status='archived'
       WHERE id IN $ids AND owner_subject=$s AND test_origin=$origin;
     COMMIT;`,
     b,
@@ -143,6 +147,14 @@ export async function runDailyTestKitExpiry(d: Deps) {
   const day = d.now.toISOString().slice(0, 10);
   let failed = 0,
     processed = 0;
+  const markerReview: WorkspaceMarkerReview = { missingTestMarkerCount:0, unregisteredOwnerCount:0, unverifiableOriginCount:0 };
+  let markerWorkspacesSkipped = 0;
+  const recordMarkerReview=(count:number,review:WorkspaceMarkerReview)=>{
+    markerReview.missingTestMarkerCount+=review.missingTestMarkerCount;
+    markerReview.unregisteredOwnerCount+=review.unregisteredOwnerCount;
+    markerReview.unverifiableOriginCount+=review.unverifiableOriginCount;
+    markerWorkspacesSkipped+=count;
+  };
   try {
     const unfinished = await readRows(
       d.db,
@@ -172,6 +184,12 @@ export async function runDailyTestKitExpiry(d: Deps) {
     if (resumes.length > 500) throw error();
     const prior = new Map(resumes.map((r) => [String(r.subject), String(r.expiry_claim)]));
     for (const r of preview.rows) {
+      if(r.markerReview){
+        recordMarkerReview(r.workspacesSkipped??0,r.markerReview);
+        // Even old interrupted claims with incomplete markers remain held. No archive,
+        // identity-provider mutation or subsequent physical deletion is attempted.
+        continue;
+      }
       if (r.reason === "evidence_unavailable") {
         failed++;
         continue;
@@ -180,8 +198,20 @@ export async function runDailyTestKitExpiry(d: Deps) {
       try {
         await expire(d, r.subject, prior.get(r.subject));
         processed++;
-      } catch {
+      } catch(cause) {
         failed++;
+        if(cause instanceof ExpiryMarkerReviewError) recordMarkerReview(cause.count,cause.review);
+        else {
+          // A transaction fence can notice a changed marker first. Re-read only this
+          // previously selected owner's metadata, never compensate or add a marker.
+          try {
+            const args={subject:r.subject};
+            const owned=await readRows(d.db,"SELECT test_origin,test_expires_at FROM workspace WHERE owner_subject=$subject LIMIT 501;",args);
+            const owners=await readRows(d.db,"SELECT origin FROM test_subject WHERE subject=$subject LIMIT 2;",args);
+            const review=reviewWorkspaceMarkers(owned,owners);
+            if(owned.length<=500&&needsWorkspaceMarkerReview(review))recordMarkerReview(owned.length,review);
+          }catch{/* Unknown evidence remains an incomplete failure, not a count or a success. */}
+        }
       }
     }
     await d.db.query(
@@ -198,5 +228,6 @@ export async function runDailyTestKitExpiry(d: Deps) {
       title: "测试物料自动到期清理未完成，请审核只读清单",
       detail: { count: failed, kind: "processing" },
     });
-  return { state: "finished" as const, processed, failed };
+  if(markerWorkspacesSkipped) console.info("[test-kit-expiry] workspace marker review",{markerWorkspacesSkipped,...markerReview});
+  return { state: "finished" as const, processed, failed, ...(markerWorkspacesSkipped?{markerWorkspacesSkipped,markerReview}:{}) };
 }

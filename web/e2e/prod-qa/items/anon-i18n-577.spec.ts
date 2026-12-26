@@ -39,6 +39,8 @@ test("anon-577: 应用登录页加载且无致命 console 错误", async ({ page
   // 页面应渲染品牌或登录结构（SPA shell）
   const bodyText = await page.locator("body").textContent();
   expect(bodyText?.trim().length ?? 0, "登录页应有可见内容").toBeGreaterThan(0);
+  // 配置错误页也有文字，不能当成正常渲染。
+  await expect(page.locator(".sck-runtime-config-error"), "登录页不应是「网页配置无效」").toHaveCount(0);
   expect(errors, `登录页不应有未捕获异常：${errors.join(" | ")}`).toEqual([]);
 });
 

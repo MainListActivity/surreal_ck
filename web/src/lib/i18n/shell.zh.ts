@@ -64,6 +64,7 @@ export const shellZh = {
   loginPausedExplanation: "登录尝试了几次都没成功，已暂停自动重试。可以点重试再登录一次，或换个账号。",
   loginPausedSwitch: "换账号",
   loginFailed: "登录失败",
+  activationMismatch: "登录账号与刚激活的账号不一致。请返回登录，使用刚激活的账号。",
   loginError: "无法登录，请重试。",
   loginAuthorizationExpired: "授权已过期",
   loginTemporarilyUnavailable: "暂时无法完成登录。请稍后点击重试，或查看服务状态。",
