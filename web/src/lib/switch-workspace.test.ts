@@ -425,3 +425,50 @@ describe("首屏预读与工作区隔离", () => {
     expect(calls.enter).toHaveLength(0);
   });
 });
+
+describe("workspace entry generation", () => {
+  test("bootstrap reuses only a completed connection matching the selected target", async () => {
+    const existing = setup({ isEntered: (target) => target.slug === "alpha" });
+    await expect(existing.switcher.bootstrapWorkspace("alpha")).resolves.toEqual({ ok: true, slug: "alpha" });
+    expect(existing.calls.enter).toHaveLength(0);
+    expect(existing.calls.switch).toHaveLength(0);
+    const notEntered = setup({ isEntered: () => false });
+    await expect(notEntered.switcher.bootstrapWorkspace("alpha")).resolves.toEqual({ ok: true, slug: "alpha" });
+    expect(notEntered.calls.enter).toHaveLength(1);
+  });
+
+  for (const failure of [false, true]) {
+    test(`abandoned list result ${failure ? "failure" : "success"} does not enter or select`, async () => {
+      const delayed = Promise.withResolvers<{ workspaces: WorkspaceListItem[]; canCreate: boolean }>();
+      let current = true;
+      const { switcher, calls } = setup({ listWorkspaces: () => delayed.promise });
+      const pending = switcher.bootstrapWorkspace("beta", undefined, undefined, undefined, () => current);
+      await Promise.resolve();
+      await Promise.resolve();
+      current = false;
+      if (failure) delayed.reject(new Error("fixture list failed"));
+      else delayed.resolve({ workspaces, canCreate: false });
+      await expect(pending).rejects.toThrow();
+      expect(calls.switch).toHaveLength(0);
+      expect(calls.storeToken).toHaveLength(0);
+      expect(calls.enter).toHaveLength(0);
+    });
+  }
+
+  test("a superseded selection receipt is not applied after it returns", async () => {
+    const delayed = Promise.withResolvers<Awaited<ReturnType<SwitchDeps["requestSwitch"]>>>();
+    const requested = Promise.withResolvers<void>();
+    let current = true;
+    const { switcher, calls } = setup({ requestSwitch: () => {
+      requested.resolve();
+      return delayed.promise;
+    } });
+    const pending = switcher.bootstrapWorkspace("beta", undefined, undefined, undefined, () => current);
+    await requested.promise;
+    current = false;
+    delayed.resolve({ ok: true, accessToken: jwt({ db: "ws_beta", ac: "participant", RL: ["Editor"] }), expiresIn: 3600 });
+    await expect(pending).rejects.toThrow("Workspace entry superseded");
+    expect(calls.storeToken).toHaveLength(0);
+    expect(calls.enter).toHaveLength(0);
+  });
+});

@@ -4,6 +4,7 @@ import {
   assertWorkspaceConnectionWritable, cancelPendingWriteRetries, inheritWorkspaceWriteState, setWorkspaceWriteLocked,
 } from "./surreal";
 import { closeSurrealBounded } from "./surreal-close";
+import { noteWorkspaceEntryFailure } from "./workspace-entry-error";
 import { WORKSPACE_MEMBER_RECHECK } from "@surreal-ck/shared/workspace-member-recheck";
 
 const MAX_DELAY = 60_000;
@@ -242,9 +243,11 @@ export function createWorkspaceConnection(
     const attempt: Transport = { conn, operations: new Set(), liveTasks: new Set(), off: conn.subscribe("disconnected", () => loseConnection(attempt)) };
     dialing = attempt;
     let authenticating = false;
+    let transportConnected = false;
     const stillDialing = () => dialing === attempt && !closed && visible();
     try {
       await conn.connect(input.url, { reconnect: false, pingInterval: 30_000, pongTimeout: 30_000 });
+      transportConnected = true;
       if (!stillDialing()) return;
       // token 自带 ns/db scope；不做认证前 use()——guest 被禁用时 USE RPC 不可认证前调用。
       // 下方 scope 防线仍逐票核对 db/ac，防异库票静默切库。
@@ -273,6 +276,7 @@ export function createWorkspaceConnection(
       if (!started || (authenticating && rejectedCredentials(error))) {
         terminal = true;
         for (const entry of entries) entry.remove();
+        noteWorkspaceEntryFailure(error, authenticating ? "authentication" : transportConnected ? "initialization" : "transport");
         rejectReady(error);
         changeStatus("disconnected");
       } else {

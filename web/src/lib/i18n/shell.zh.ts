@@ -86,6 +86,7 @@ export const shellZh = {
   enteringWorkspace: "正在进入工作区…",
   checkingSession: "正在检查登录状态。",
   workspaceConnectionFailed: "工作区连接失败。",
+  reconnectWorkspace: "重新连接",
   workspaceRoleChanged: "你已改为普通成员，原连接已关闭。请重新加载工作区。",
   workspaceForbidden: "无权访问该工作区。",
   sessionExpired: "会话已过期，请重新登录。",
