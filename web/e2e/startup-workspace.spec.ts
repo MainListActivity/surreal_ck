@@ -791,6 +791,7 @@ test("first trial workspace uses one completed entry", async ({ page, context, b
 for (const abandoned of ["success", "failure"] as const) {
   test(`a superseded workspace initialization ignores its late ${abandoned}`, async ({ page, context, baseURL }) => {
     const origin = baseURL!;
+    await context.addCookies([{ name: "mp_lang", value: "en", url: origin }]);
     const identity = await prepareCallback(page, origin);
     await page.route(origin + "/api/session/startup-workspace", route =>
       route.fulfill({ json: { kind: "selected", target: alpha, ticket: identity.scoped } }));
@@ -843,7 +844,7 @@ for (const abandoned of ["success", "failure"] as const) {
         socket.send(Buffer.from(codec.encode({ id: rpc.id, result })));
       });
     });
-    await page.goto("/?lang=en", { waitUntil: "commit" });
+    await page.goto("/", { waitUntil: "commit" });
     await expect(page.locator(".workspace-shell")).toBeVisible();
     await expect(page).toHaveURL(origin + "/w/" + alpha.slug);
     // Normal history navigation, with one list read held in flight.
@@ -881,6 +882,7 @@ for (const abandoned of ["success", "failure"] as const) {
 for (const language of ["en", "zh"] as const) {
   test(`a failed connection can reconnect without signing in again (${language})`, async ({ page, context, baseURL }) => {
     const origin = baseURL!;
+    await context.addCookies([{ name: "mp_lang", value: language, url: origin }]);
     const identity = await prepareCallback(page, origin);
     const diagnostics: Record<string, unknown>[] = [];
     let sockets = 0;
@@ -920,7 +922,7 @@ for (const language of ["en", "zh"] as const) {
         socket.send(Buffer.from(codec.encode({ id: rpc.id, result })));
       });
     });
-    await page.goto("/?lang=" + language, { waitUntil: "commit" });
+    await page.goto("/", { waitUntil: "commit" });
     const failure = language === "en" ? "Could not connect to your workspace." : "工作区连接失败。";
     await expect(page.getByText(failure, { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: language === "en" ? "Sign in again" : "重新登录" })).toBeVisible();
