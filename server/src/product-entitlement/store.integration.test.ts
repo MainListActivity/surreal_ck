@@ -215,6 +215,43 @@ localTest("产品版本发布一致性：模板和版本一起保存", async () 
   expect(await templateCount(db)).toEqual(counts.map(n=>n+1));
 }, 30_000);
 
+async function assertRootPublicationContract(db: Surreal) {
+  const planKey = "fixture_atomic_root_session";
+  const key = "fixture-root-publication-001";
+  const input = body(planKey, 1, key);
+  const counts = await templateCount(db);
+  const initial = await publicationState(db, planKey, key);
+  expect(initial.plan).toHaveLength(0);
+  // app.ts 的生产 wiring 同样不传入 session factory，使用真实 root manager 的独立作用域。
+  const app = appFor(db, new SurrealProductEntitlementStore());
+  await db.query(`
+    DEFINE EVENT fixture_root_publication ON TABLE product_entitlement_audit
+      WHEN $event="CREATE" AND $after.idempotency_key="fixture-root-publication-001" THEN {
+        THROW "synthetic-root-publication-rejected";
+      };
+  `).collect();
+  try {
+    expect((await publish(app, input)).status).toBe(500);
+    expect(await publicationState(db, planKey, key)).toEqual(initial);
+    expect(await templateCount(db)).toEqual(counts);
+  } finally {
+    await db.query("REMOVE EVENT fixture_root_publication ON TABLE product_entitlement_audit;").collect();
+  }
+  const result = await publish(app, input);
+  expect(result.status).toBe(201);
+  const receipt = await result.json();
+  const committed = await publicationState(db, planKey, key);
+  expect(committed.plan[0]?.active_number).toBe(1);
+  expect(committed.versions).toHaveLength(1);
+  expect(committed.audits).toHaveLength(1);
+  expect(String(committed.audits[0]?.product_plan_revision)).toBe(receipt.productPlanRevisionId);
+  expect(await templateCount(db)).toEqual(counts.map(n=>n+1));
+  const replay = await publish(app, input);
+  expect(replay.status).toBe(201);
+  expect(await replay.json()).toEqual(receipt);
+  expect(await publicationState(db, planKey, key)).toEqual(committed);
+}
+
 async function concurrentlyPublish(dbA: Surreal, dbB: Surreal, inputA: PublishInput, inputB: PublishInput) {
   let participants = 0;
   let release!: () => void;
@@ -472,6 +509,8 @@ describe("product entitlement surreal store", () => {
       } finally {
         patchedFork.mockRestore();
       }
+      // 使用刚刚恢复的真实作用域会话；与本用例共用一次根连接生命周期。
+      await assertRootPublicationContract(fixture);
     } finally {
       await closeRootConnection();
       overrideEnv(previousEnv);
