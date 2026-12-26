@@ -785,14 +785,14 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
       .toEqual([{ event: "test_kit.cleanup_failed", fields: { errorClass: "TypeError" } }]);
   });
 
-  localTest("旧 managed 邀请保留产物；仅经归属核验隔离后可用同一键重投", async () => {
-    const approveSql = await readFile(new URL("../../../docs/runbooks/approve-legacy-test-kit-repair.surql", import.meta.url), "utf8");
-    const reaper = () => runFailedTestKitInvitationReaper({
-      systemDb: queryClient(),
-      dropDatabase: async () => { throw new Error("legacy database must not be removed"); },
-      cancelIdpProvision: fakeIdp.cancelProvision, disableIdpUser: fakeIdp.disableUser.bind(fakeIdp), log: () => {},
-    });
-    for (const name of ["legacy-processing", "legacy-interrupted", "legacy-idp-503", "legacy-slug-race", "legacy-expired"]) {
+  for (const name of ["legacy-processing", "legacy-interrupted", "legacy-idp-503", "legacy-slug-race", "legacy-expired"]) {
+    localTest(`旧 managed 邀请保留产物；仅经归属核验隔离后可用同一键重投：${name}`, async () => {
+      const approveSql = await readFile(new URL("../../../docs/runbooks/approve-legacy-test-kit-repair.surql", import.meta.url), "utf8");
+      const reaper = () => runFailedTestKitInvitationReaper({
+        systemDb: queryClient(),
+        dropDatabase: async () => { throw new Error("legacy database must not be removed"); },
+        cancelIdpProvision: fakeIdp.cancelProvision, disableIdpUser: fakeIdp.disableUser.bind(fakeIdp), log: () => {},
+      });
       const actor = name === "legacy-processing" || name === "legacy-interrupted"
         ? AGENT : { ...AGENT, subject: "agent-repair-faults" };
       const args = provisionArgs(name);
@@ -907,8 +907,8 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
       expect(await q("SELECT slug, db_name, provisioning_operation FROM $workspace;", { workspace })).toEqual([{ slug: quarantine, db_name: database }]);
       expect(await q("SELECT db_name FROM workspace WHERE slug = $original;", { original })).toEqual([{ db_name: `ws_${original.replaceAll("-", "_")}` }]);
       expect(await databases()).toContain(database);
-    }
-  }, 150_000);
+    }, 150_000);
+  }
 
   localTest("收养绝不按邮箱认领：本行没建出用户（未记 idp_user_id）时，之后别人建的同邮箱用户不会被登记", async () => {
     const entered = suspendAssignment(provisionArgs("ghost").email);

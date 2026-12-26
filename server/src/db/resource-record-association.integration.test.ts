@@ -49,6 +49,7 @@ describe("OIP-16 资源与业务记录关联", () => {
       database,
     });
 
+    await root.query(`DEFINE DATABASE ${database};`);
     await root.query(`
       DEFINE TABLE user SCHEMAFULL PERMISSIONS FULL;
       DEFINE FIELD email ON TABLE user TYPE string;
