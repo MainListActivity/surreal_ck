@@ -724,8 +724,8 @@ independentTest("名册收尾 105/109 与续投快照 106/110、计票依据 108
     }
     await next.use({ namespace, database: "_system" });
     const systemAt = performance.now();
-    expect((await ensureSystemSchema(next, { namespace })).appliedVersions).toEqual([105, 106, 107, 108, 109, 110]);
-    console.info("[settlement-migration] system105-110 ms", Math.round(performance.now()-systemAt));
+    expect((await ensureSystemSchema(next, { namespace })).appliedVersions).toEqual([105, 106, 107, 108, 109, 110, 111]);
+    console.info("[settlement-migration] system105-111 ms", Math.round(performance.now()-systemAt));
     let current = "_system";
     const ddlMs: Record<string, number> = {};
     const client = { use: async (scope: { namespace: string; database: string }) => { current = scope.database; return next.use(scope); },
@@ -747,7 +747,7 @@ independentTest("名册收尾 105/109 与续投快照 106/110、计票依据 108
     console.info("[settlement-migration] concurrent 109 DDL + legacy write ms", ddlMs);
     await old.use({ namespace, database: "_system" });
     expect((await ensureSystemSchema(old, { namespace, migrationsDir: oldDir, readinessOnly: true })).appliedVersions).toEqual([]);
-    expect(await readStoredVersion(old)).toBe(110);
+    expect(await readStoredVersion(old)).toBe(111);
     expect((await migrateAllWorkspaces(old, { namespace, readinessOnly: true, loadScripts: async () => oldScripts })).migrated).toEqual([]);
     for (const database of legacyWorkspaces) {
       await old.use({ namespace, database });
@@ -848,3 +848,96 @@ independentTest("名册收尾 105/109 与续投快照 106/110、计票依据 108
     expect(await basisCounts()).toEqual([1, 1, 64]);
   } finally { await rm(oldDir, { recursive: true, force: true }); }
 }, 900_000);
+
+
+independentTest("成员清理附加定义在检查点前中断后可恢复，旧记录不补写", async () => {
+  const namespace=`member_cleanup_upgrade_${RUN_ID}`;
+  const oldDir=await mkdtemp(join(tmpdir(),"member-cleanup-schema-"));
+  const old=await createOrigin(namespace);
+  try {
+    for(const name of (await readdir(MIGRATIONS_DIR)).filter(x=>/^\d{3}-.+\.surql$/u.test(x)&&Number(x.slice(0,3))<=110))
+      await writeFile(join(oldDir,name),await readFile(join(MIGRATIONS_DIR,name)));
+    expect((await ensureSystemSchema(old,{namespace,migrationsDir:oldDir})).toVersion).toBe(110);
+    await old.query(`
+      CREATE test_subject:active_fixture SET subject='fixture-active',email='active@example.invalid',origin='test-kit:fixture',
+        expires_at=time::now()+2d;
+      CREATE test_subject:old_claim SET subject='fixture-legacy',email='legacy@example.invalid',origin='test-kit:fixture',
+        expires_at=time::now()+2d,purge_in_progress=true,purge_manifest=[];
+      CREATE ops_invitation:old_receipt SET idempotency_key='test-kit:old-receipt',operator_subject='fixture',
+        authorized_capability='test.provision',email='old@example.invalid',display_name='Synthetic fixture',
+        workspace_slug='fixture-old',workspace_name='Synthetic fixture',plan_key='trial',reason='Synthetic fixture',
+        request_digest='fixture-digest',status='completed',idp_user_id='fixture-old',test_kit_purged_at=time::now();
+      CREATE workspace:member_fixture SET slug='fixture-workspace',name='Synthetic workspace',db_name='ws_member_fixture',
+        owner_subject='fixture-active',status='active',test_origin='test-kit:fixture',test_expires_at=time::now()+2d;
+      CREATE user_workspace_index:member_fixture SET subject='fixture-active',email='active@example.invalid',
+        workspace=workspace:member_fixture,db_name='ws_member_fixture',role='admin';
+      DEFINE DATABASE ws_member_fixture;
+    `).collect();
+    await old.use({namespace,database:"ws_member_fixture"});
+    await old.query("DEFINE TABLE fixture_note SCHEMALESS; CREATE fixture_note:existing SET text='synthetic existing row';").collect();
+    await old.use({namespace,database:"_system"});
+    const snapshot=async (db:Surreal)=>{
+      await db.use({namespace,database:"_system"});
+      const system=JSON.stringify(await db.query(`
+        SELECT * FROM test_subject ORDER BY id;
+        SELECT * FROM ops_invitation:old_receipt;
+        SELECT * FROM workspace:member_fixture;
+        SELECT * FROM user_workspace_index:member_fixture;
+      `).collect());
+      await db.use({namespace,database:"ws_member_fixture"});
+      const content=JSON.stringify(await db.query("SELECT * FROM fixture_note:existing;").collect());
+      await db.use({namespace,database:"_system"});
+      return {system,content};
+    };
+    const before=await snapshot(old);
+    const fields=async (db:Surreal)=>{
+      const [subject,invite]=await db.query<[{fields:Record<string,unknown>},{fields:Record<string,unknown>}]>(
+        "INFO FOR TABLE test_subject; INFO FOR TABLE ops_invitation;").collect();
+      return {member:subject.fields.purge_member_manifest,ref:subject.fields["purge_member_manifest.*.ref"],
+        database:subject.fields["purge_member_manifest.*.database"],receipt:invite.fields.test_kit_member_cleanup_at};
+    };
+    expect(await fields(old)).toEqual({member:undefined,ref:undefined,database:undefined,receipt:undefined});
+    const interrupted=await createOrigin(namespace);
+    let interruptedCheckpoint=0, actualDdl=0;
+    const wrapper={
+      use:(scope:{namespace:string;database:string})=>interrupted.use(scope),
+      async query(sql:string,params?:Record<string,unknown>){
+        if(params?.version===111&&sql.includes("UPSERT _system_schema_version:current")){
+          interruptedCheckpoint++;
+          throw new Error("fixture interruption before migration checkpoint");
+        }
+        const result=await interrupted.query(sql,params).collect();
+        if(sql.includes("DEFINE FIELD IF NOT EXISTS purge_member_manifest")||sql.includes("DEFINE FIELD IF NOT EXISTS test_kit_member_cleanup_at")) actualDdl++;
+        return result;
+      }
+    };
+    await expect(ensureSystemSchema(wrapper,{namespace})).rejects.toThrow("fixture interruption before migration checkpoint");
+    expect(actualDdl).toBeGreaterThan(0);
+    expect(interruptedCheckpoint).toBe(1);
+    await interrupted.close();
+    const inspect=await createOrigin(namespace);
+    expect(await readStoredVersion(inspect)).toBe(110);
+    const actualDefinitions=await fields(inspect);
+    expect(Object.values(actualDefinitions).every(x=>typeof x==="string"&&x.length>0)).toBeTrue();
+    expect(await snapshot(inspect)).toEqual(before);
+    // Independent session replays real IF NOT EXISTS DDL and commits checkpoint 111.
+    const resumed=await createOrigin(namespace);
+    expect(await ensureSystemSchema(resumed,{namespace})).toEqual({fromVersion:110,toVersion:111,appliedVersions:[111]});
+    expect(await readStoredVersion(inspect)).toBe(111);
+    expect(await fields(inspect)).toEqual(actualDefinitions);
+    expect(await snapshot(inspect)).toEqual(before);
+    // No historical evidence is inferred; a normal restart must only read the checkpoint.
+    const reboot=await createOrigin(namespace);
+    let writes=0;
+    const rebootResult=await ensureSystemSchema({
+      use:scope=>reboot.use(scope),
+      async query(sql,params) {
+        if(sql.includes("DEFINE FIELD IF NOT EXISTS purge_member_manifest")||params?.version===111) writes++;
+        return reboot.query(sql,params).collect();
+      },
+    },{namespace});
+    expect(rebootResult).toEqual({fromVersion:111,toVersion:111,appliedVersions:[]});
+    expect(writes).toBe(0);
+    expect(await snapshot(reboot)).toEqual(before);
+  } finally {await rm(oldDir,{recursive:true,force:true});}
+},180_000);
