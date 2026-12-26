@@ -820,3 +820,59 @@ describe("日历日真实 fork", () => {
     editor.reset();
   }, 15_000);
 });
+
+
+describe("日期显示格式预览真实 fork", () => {
+  localSurrealTest("取消、变更冲突、确认仅改列格式，历史纳秒与业务记录和字段定义不变", async () => {
+    const { conn, inspector } = await setupDatabase();
+    const store = createWorkbooksStore({ getConn: () => conn });
+    const workbook = await store.createFromTemplate({
+      id: "workbook_template:items", defaultName: "格式合成夹具",
+      sheets: [{ label: "日期", columns: [
+        { key: "due", label: "到期时刻", fieldType: "date", dateFormat: DEFAULT_DATE_FORMAT },
+        { key: "name", label: "名称", fieldType: "text" },
+      ]}],
+    });
+    expect(workbook).not.toBeNull();
+    const editor = createEditorStore({ getConn: () => conn });
+    await editor.loadWorkbook(workbook!.id);
+    const sheet = editor.sheets[0]!;
+    await conn.createRecord(sheet.tableName, { due: new DateTime("2026-03-08T00:00:00Z"), name: "规范" });
+    await conn.createRecord(sheet.tableName, { due: new DateTime("2026-12-24T16:00:00.000000001Z"), name: "待核对" });
+    await conn.createRecord(sheet.tableName, { name: "空值" });
+    const read = () => conn.query<Record<string, unknown>>("SELECT * FROM type::table($tb) ORDER BY id ASC", { tb: sheet.tableName });
+    const defs = () => inspector.query(`INFO FOR TABLE ${sheet.tableName}`).collect();
+    const initial = await read();
+    const initialDefs = await defs();
+    const preview = await editor.planCalendarFormat("due", CALENDAR_DATE_FORMAT);
+    if (!preview) throw new Error("calendar preview failed: " + editor.saveError);
+    expect(preview).toMatchObject({ total: 3, canonical: 1, review: 1, empty: 1 });
+    expect(preview?.rows).toEqual(expect.arrayContaining([expect.objectContaining({
+      original: "2026-12-24T16:00:00.000000001Z", display: "2026-12-24T16:00:00.000000001Z", review: true,
+    }), expect.objectContaining({ display: "2026-03-08", review: false })]));
+    editor.clearCalendarFormatPreview();
+    expect(await editor.confirmCalendarFormat(preview!.token)).toBe(false);
+    expect(await read()).toEqual(initial);
+    expect(await defs()).toEqual(initialDefs);
+    expect(editor.columns[0]?.dateFormat).toBe(DEFAULT_DATE_FORMAT);
+    const stale = await editor.planCalendarFormat("due", CALENDAR_DATE_FORMAT);
+    await conn.updateRecord(String(initial.find((row) => row.name === "空值")!.id), { due: new DateTime("2026-11-01T00:00:00Z") });
+    expect(await editor.confirmCalendarFormat(stale!.token)).toBe(false);
+    expect(editor.columns[0]?.dateFormat).toBe(DEFAULT_DATE_FORMAT);
+    const current = await read();
+    const ready = await editor.planCalendarFormat("due", CALENDAR_DATE_FORMAT);
+    expect(ready).toMatchObject({ total: 3, canonical: 2, review: 1, empty: 0 });
+    expect(await editor.updateFields(editor.columns.map((column) => column.key === "due"
+      ? { ...column, dateFormat: CALENDAR_DATE_FORMAT } : column))).toBe(false);
+    expect(await editor.confirmCalendarFormat(ready!.token)).toBe(true);
+    expect(editor.columns[0]?.dateFormat).toBe(CALENDAR_DATE_FORMAT);
+    expect(await read()).toEqual(current);
+    expect(await defs()).toEqual(initialDefs);
+    expect(await editor.confirmCalendarFormat(ready!.token)).toBe(false);
+    await editor.loadWorkbook(workbook!.id);
+    expect(editor.columns[0]?.dateFormat).toBe(CALENDAR_DATE_FORMAT);
+    expect(String(editor.rows.find((row) => row.values.name === "待核对")?.values.due))
+      .toBe("2026-12-24T16:00:00.000000001Z");
+    editor.reset();
+  }, 15_000);
+});
