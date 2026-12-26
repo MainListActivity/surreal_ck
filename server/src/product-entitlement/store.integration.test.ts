@@ -90,10 +90,11 @@ describe("product entitlement surreal store", () => {
     expect((await service.refreshSubscriptionDriven(workspaceId, ctx)).changed).toBe(false);
     const current = await store.currentSnapshot(workspaceId);
     expect(current?.correlationId).toBe("lifecycle:fixture-lifecycle");
-    const [audit] = await db.query(`SELECT action, reason, <string>entitlement AS snapshot
+    const [audit] = await db.query<[Array<{ action: string; reason: string; snapshot: unknown }>]>(`SELECT action, reason, entitlement AS snapshot
       FROM product_entitlement_audit WHERE workspace = workspace:lifecycle_audit
         AND string::starts_with(idempotency_key, "lifecycle:fixture-lifecycle:");`).collect();
-    expect(audit).toEqual([{ action: "repair", reason: ctx.reason, snapshot: current?.id }]);
+    // 编号以数字开头时，SQL 与 SDK 转成文字的写法不同，统一用 SDK 的写法比较。
+    expect(audit.map(row => ({ ...row, snapshot: String(row.snapshot) }))).toEqual([{ action: "repair", reason: ctx.reason, snapshot: current!.id }]);
   });
 
   localTest("权益指针在事务冲突和会话失效后完整重试", async () => {
