@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatBeijingMinute } from "../lib/beijing-time-display";
   import { onDestroy } from "svelte";
   import { periodEndCancelDeadline, periodEndControls, periodEndErrorKey } from "../lib/sandbox-period-end";
   import type { BillingMessages } from "../lib/i18n/billing.zh";
@@ -52,7 +53,6 @@
   const canPrepare = $derived(current && !loading && !quote && !periodEndUnverified && !periodEndLoading
     && periodEndAvailability.canImmediate && declinedOrPending !== "accepted"
     && declinedOrPending !== "dispatching" && declinedOrPending !== "unknown");
-  const dateFormat = $derived(new Intl.DateTimeFormat(languageTag, { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }));
   function money(minor: string) {
     if (!/^\d{1,18}$/u.test(minor)) return "—";
     const n = BigInt(minor);
@@ -61,8 +61,8 @@
   }
   function formatDate(value: string | null) {
     if (!value) return copy.unavailable;
-    const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? copy.unavailable : dateFormat.format(date) + " UTC";
+    const display = formatBeijingMinute(value, languageTag.startsWith("zh") ? "zh" : "en");
+    return display === "—" ? copy.unavailable : display;
   }
   function periodEndStateCopy(state: Exclude<SandboxPeriodEndChange["state"], null>) {
     switch (state) {
@@ -245,7 +245,7 @@
           <dt>{copy.plan}</dt><dd>{copy.plans[quote.planCode as keyof typeof copy.plans] ?? copy.unavailable}</dd>
           <dt>{copy.seats}</dt><dd>{quote.seats}</dd>
           <dt>{copy.change.dueNow}</dt><dd>{money(quote.dueNowMinor)}</dd>
-          <dt>{copy.change.nextBill}</dt><dd>{money(quote.nextDueMinor)} · {dateFormat.format(new Date(quote.nextBilledAt))} UTC</dd>
+          <dt>{copy.change.nextBill}</dt><dd>{money(quote.nextDueMinor)} · {formatDate(quote.nextBilledAt)}</dd>
         </dl>
         <p>{copy.change.confirmNote}</p>
         <div class="change-actions">

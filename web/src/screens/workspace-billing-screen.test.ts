@@ -114,7 +114,7 @@ test("转录无权益时显示「不含转录」而非「已用完」，订阅 a
   expect(canceled).not.toContain("权益已失效");
 });
 
-test("账单组件用所选语言渲染已绑定订阅、UTC 账期与不同币种的交易", () => {
+test("账单组件用所选语言渲染已绑定订阅、北京时间账期与不同币种的交易", () => {
   const zh = render(Details, { props: { state: bound, copy: billingZh, languageTag: "zh-CN", workspaceName: "Fixture" } }).body;
   expect(zh).toContain("订阅与账单");
   expect(zh).toContain("Business（月付）");
@@ -129,6 +129,8 @@ test("账单组件用所选语言渲染已绑定订阅、UTC 账期与不同币�
   expect(en).toContain("Scheduled cancellation");
   expect(en).toContain(">Yes<");
   expect(en).toContain('datetime="2026-12-26T08:00:00.000Z"');
+  expect(en).toContain("2026-12-26 16:00 (Beijing time, UTC+8)");
+  expect(zh).toContain("2026-12-26 16:00（北京时间 UTC+8）");
   expect(en).toContain("$12.00");
   expect(en).toContain("$1.00");
   expect(en).toContain("¥999");
@@ -248,10 +250,7 @@ test("退款撤权后仍续费：中英文分别覆盖有权限、无权限与�
     const renewing = renderCase(copy, tag, { kind: "renewing", cause: "refund", nextBilledAt });
     expect(renewing).toContain(known);
     expect(renewing).toContain(manage);
-    expect(renewing).toContain(new Intl.DateTimeFormat(tag, {
-      year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
-      timeZone: "UTC", timeZoneName: "short",
-    }).format(new Date(nextBilledAt)));
+    expect(renewing).toContain(tag === "zh-CN" ? "2027-01-05 16:00（北京时间 UTC+8）" : "2027-01-05 16:00 (Beijing time, UTC+8)");
 
     const unclear = renderCase(copy, tag, { kind: "unknown", cause: "refund" });
     expect(unclear).toContain(unknown);
@@ -284,19 +283,19 @@ test("中英文显示退款状态、实退金额和时间，以及计划到期�
   const zh = renderBilling(state, billingZh, "zh-CN");
   expect(zh).toContain("部分退款");
   expect(zh).toContain("已退款");
-  expect(zh).toMatch(/将于\s*<time datetime="2026-12-28T00:00:00.000Z">2026年12月28日<\/time>\s*到期（取消后至周期末可用）/u);
+  expect(zh).toMatch(/将于\s*<time datetime="2026-12-28T00:00:00.000Z">2026-12-28 08:00（北京时间 UTC\+8）<\/time>\s*到期（取消后至周期末可用）/u);
 
   const en = renderBilling(state);
   expect(en).toMatch(/Partially refunded[\s\S]*?\$4\.00[\s\S]*?datetime="2026-12-08T12:00:00.000Z"/u);
   expect(en).toMatch(/Refunded[\s\S]*?¥999[\s\S]*?datetime="2026-12-09T12:00:00.000Z"/u);
-  expect(en).toMatch(/Expires on\s*<time datetime="2026-12-28T00:00:00.000Z">Dec 28, 2026<\/time>\s*\(available until the end of the billing period after cancellation\)/u);
+  expect(en).toMatch(/Expires on\s*<time datetime="2026-12-28T00:00:00.000Z">2026-12-28 08:00 \(Beijing time, UTC\+8\)<\/time>\s*\(available until the end of the billing period after cancellation\)/u);
 
   const canceled = renderBilling({
     ...state, billing: { ...state.billing, subscription: {
       ...state.billing.subscription, status: "canceled", scheduledCancellation: false, cancellationAt: "2026-12-09T12:00:00.000Z",
     } },
   });
-  expect(canceled).toMatch(/Ended on\s*<time datetime="2026-12-09T12:00:00.000Z">Dec 9, 2026<\/time>/u);
+  expect(canceled).toMatch(/Ended on\s*<time datetime="2026-12-09T12:00:00.000Z">2026-12-09 20:00 \(Beijing time, UTC\+8\)<\/time>/u);
   expect(canceled).not.toContain(billingEn.accessUntilPeriodEnd);
 });
 
@@ -424,12 +423,12 @@ test("到期的成员仍能核对共享额度；管理员保留工作区升级�
   expect(member).not.toMatch(/synthetic-only|private-label|100|href=|升级此工作区/);
   const admin = renderLimit(true);
   expect(admin).toContain("导出业务数据");
-  expect(admin).toContain("2026-01-10T00:00:00Z");
-  expect(member).not.toContain("2026-01-10T00:00:00Z");
+  expect(admin).toContain("2026-01-10 08:00（北京时间 UTC+8）");
+  expect(member).not.toContain("2026-01-10 08:00（北京时间 UTC+8）");
   const active = renderLimit(true, { ...trial, state: "active", remainingSeconds: 86400 });
   expect(active).toContain("共享 Pro 试用");
-  expect(active).toContain("2026-01-10T00:00:00Z");
-  expect(renderLimit(false, { ...trial, state: "active", remainingSeconds: 86400 })).not.toContain("2026-01-10T00:00:00Z");
+  expect(active).toContain("2026-01-10 08:00（北京时间 UTC+8）");
+  expect(renderLimit(false, { ...trial, state: "active", remainingSeconds: 86400 })).not.toContain("2026-01-10 08:00（北京时间 UTC+8）");
   expect(admin).toContain('href="/w/example/admin"');
   expect(renderLimit(true, { ...trial, state: "converted" })).not.toContain("试用已到期");
   expect(renderLimit(true, { ...trial, state: "active" })).toContain("试用已到期");
