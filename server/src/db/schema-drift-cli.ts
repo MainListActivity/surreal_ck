@@ -8,6 +8,7 @@ import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import {
   buildRepairSql,
   buildTemplateCatalog,
+  canHoldInsteadOfFailing,
   deriveDeleteCountSql,
   extractPreflightRepairs,
   formatDriftLines,
@@ -16,6 +17,7 @@ import {
   type DriftScanResult,
   type TemplateDrift,
 } from "./schema-drift";
+import { upgradeHoldSupported } from "../workspaces/upgrade-hold";
 import { closeSurrealBounded, createServerSurreal } from "./surreal-close";
 
 /**
@@ -29,6 +31,7 @@ import { closeSurrealBounded, createServerSurreal } from "./surreal-close";
  * - 缺带字面量 DEFAULT 的必填字段：--repair-safe 时用 schema 自己的 DEFAULT 幂等回填
  *   （?? 合流，健康行 no-op），不失败；
  * - 工作区缺少模板该有的表、或表结构模式与模板不符，且待执行的迁移不会先纠正：失败，人工处理；
+ *   以上人工类问题只出现在一个工作区时放行，由迁移阶段决定是否让它转为只读；系统库、内容库或两个以上工作区仍失败；
  *   只缺字段、索引或事件：列出但不失败（管理员可以自行改表，不能因此挡住所有发布）；
  * - 缺无 DEFAULT 必填 / 类型不符 / 多余字段：列出库/表/行数/字段后失败（exit 1），人工处理。
  *
@@ -215,6 +218,12 @@ try {
     + ` advisory=${templateDrift.filter((drift) => drift.advisory.length > 0).length}`,
   );
 
+  // 单个工作区的问题不挡发布：迁移若真的失败，只有它转为只读。两个以上多半是脚本或平台问题。
+  const affected = new Set([...blocked, ...humanDrift].map((drift) => drift.database));
+  if (result.errors.length === 0 && upgradeHoldSupported() && canHoldInsteadOfFailing(affected)) {
+    console.warn(`drift-preflight: tolerated workspace=${[...affected].join()} reason=single-workspace`);
+    process.exit(0);
+  }
   if (result.errors.length > 0) {
     console.error(`drift-preflight: scan errors present, failing closed`);
     process.exit(1);

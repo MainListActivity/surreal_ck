@@ -39,6 +39,8 @@ export type MigrateAllWorkspacesOptions = {
   readinessOnly?: boolean;
   /** 单个工作区失败时让它转为只读并继续；关闭时任何失败都停止启动。 */
   holdFailures?: boolean;
+  /** 后台重试：只处理已暂停、且本版脚本不低于其目标版本的工作区；仍失败就保持暂停。 */
+  retryHeld?: boolean;
 };
 
 export type WorkspaceMigrationOutcome = {
@@ -327,6 +329,8 @@ export async function migrateAllWorkspaces(
       }
       const alreadyHeld = row.upgrade_hold != null;
       if (options.readinessOnly && alreadyHeld) continue;
+      // 发布交接期间旧后端仍在运行：它的脚本较旧，不能替新版解除暂停。
+      if (options.retryHeld && !(Number(Reflect.get(Object(row.upgrade_hold), "target")) <= scripts.at(-1)!.version)) continue;
       const target = { workspace: row.id, database: dbName, namespace };
       let version = 0;
 
@@ -467,6 +471,14 @@ export async function migrateAllWorkspaces(
           );
         } catch {
           // ignore secondary writeback failure
+        }
+
+        if (options.retryHeld && isWorkspaceUpgradeFault(cause)) {
+          // 已经只读且成员已断开过，不再重复断开。
+          failures.push({ target, fresh: false, alert: () => undefined });
+          await db.use({ namespace, database: SYSTEM_DATABASE });
+          console.warn("[migration]", `${dbName}: upgrade retry failed; still held read-only`, { message });
+          continue;
         }
 
         if (holdFailures && holdGuard && isWorkspaceUpgradeFault(cause)) {
