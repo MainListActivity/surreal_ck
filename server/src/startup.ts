@@ -28,7 +28,7 @@ import { initContentProjectionSession, closeContentProjectionSession } from "./c
 import { defineContentReaderAccess } from "./content/reader-access";
 import { seedSystemAdmins } from "./db/system-admin-seed";
 import { seedPlatformOperators } from "./db/platform-operator-seed";
-import { seedQuotaPlans } from "./db/quota-plan-seed";
+import { assertQuotaPlansReady, seedQuotaPlans } from "./db/quota-plan-seed";
 import { migrateAllWorkspaces } from "./db/migration-runner";
 import { retryAtomicConflict } from "./db/atomic-conflict-retry";
 import { startReconcileLoop, type ReconcileLoopHandle } from "./db/reconciler";
@@ -473,6 +473,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
           await bootStep("system-schema", async () => ensureSystemSchema(
             await get("_system", env.SURREAL_NS), { readinessOnly: true },
           ));
+          await bootStep("seed-plans-ready", () => assertQuotaPlansReady({ getDbSession: get }));
           await bootStep("content-schema", () => ensurePlatformContentSchema(undefined, { readinessOnly: true }));
           await bootStep("content-migrated", assertContentMigrated);
           await bootStep("workspace-migrations", () => migrateAllWorkspaces(undefined, { readinessOnly: true }));

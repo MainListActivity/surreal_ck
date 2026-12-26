@@ -9,11 +9,13 @@ import { WORKSPACE_MEMBER_RECHECK } from "@surreal-ck/shared/workspace-member-re
 import { createMemberRecheckReader } from "./member-recheck";
 import { SurrealNativeQuotaClient } from "../db/native-quota/client";
 import { ensureSystemSchema } from "../db/system-schema";
+import { isAtomicConflict } from "../db/atomic-conflict-retry";
 import { createMemberManager } from "./member-manager";
 import { createWorkspaceScopeModule } from "./workspace-scope";
 
 const run = process.env.RUN_LOCAL_SURREALDB_MEMBER_REJOIN_TESTS === "1";
 const localTest = test.skipIf(!run);
+const testTiKV = process.env.SURREAL_MEMBER_SWITCH_TIKV === "1";
 const sessions = new Map<string, Surreal>();
 let directory = "";
 let server: ReturnType<typeof Bun.spawn> | undefined;
@@ -46,20 +48,31 @@ async function getDbSession(database: string): Promise<Surreal> {
 
 beforeAll(async () => {
   if (!run) return;
-  directory = await mkdtemp(join(tmpdir(), "surreal-ck-member-rejoin-"));
-  endpoint = `ws://127.0.0.1:${await freePort()}`;
-  server = Bun.spawn([
-    process.env.SURREAL_BINARY ?? "surreal", "start", "--no-banner", "--log", "none",
-    "--bind", endpoint.slice(5), "--user", "root", "--pass", "root",
-    `rocksdb:${join(directory, "data")}`,
-  ], { stdout: "ignore", stderr: "pipe" });
-  for (let attempt = 0; attempt < 50; attempt += 1) {
-    const probe = Bun.spawn([process.env.SURREAL_BINARY ?? "surreal", "is-ready", "--endpoint", endpoint], {
-      stdout: "ignore", stderr: "ignore",
-    });
-    if (await probe.exited === 0) break;
-    if (attempt === 49) throw new Error("local SurrealDB did not become ready");
-    await Bun.sleep(100);
+  if (testTiKV) {
+    // 仅使用 CI 脚本刚启动的本机隔离 TiKV 夹具；不读取任何生产连接配置。
+    const http = new URL(process.env.SURREAL_PROVISIONING_TIKV_HTTP ?? "http://127.0.0.1:18099");
+    if (http.protocol !== "http:" || http.hostname !== "127.0.0.1") throw new Error("Expected local TiKV fixture");
+    const capability = await fetch(new URL("/capabilities", http), { redirect: "error" });
+    if (!capability.ok) throw new Error("Local TiKV fixture is unavailable");
+    const { storage } = await capability.json() as { storage?: { backend?: string; ready?: boolean } };
+    if (storage?.backend !== "tikv" || storage.ready !== true) throw new Error("Expected ready TiKV fixture");
+    endpoint = http.origin.replace(/^http/, "ws");
+  } else {
+    directory = await mkdtemp(join(tmpdir(), "surreal-ck-member-rejoin-"));
+    endpoint = `ws://127.0.0.1:${await freePort()}`;
+    server = Bun.spawn([
+      process.env.SURREAL_BINARY ?? "surreal", "start", "--no-banner", "--log", "none",
+      "--bind", endpoint.slice(5), "--user", "root", "--pass", "root",
+      `rocksdb:${join(directory, "data")}`,
+    ], { stdout: "ignore", stderr: "pipe" });
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const probe = Bun.spawn([process.env.SURREAL_BINARY ?? "surreal", "is-ready", "--endpoint", endpoint], {
+        stdout: "ignore", stderr: "ignore",
+      });
+      if (await probe.exited === 0) break;
+      if (attempt === 49) throw new Error("local SurrealDB did not become ready");
+      await Bun.sleep(100);
+    }
   }
   const bootstrap = new Surreal();
   await bootstrap.connect(`${endpoint}/rpc`, { authentication: { username: "root", password: "root" } });
@@ -90,7 +103,7 @@ beforeAll(async () => {
       is_admin: true, disabled_at: NONE
     };
   `);
-}, 30000);
+}, testTiKV ? 120_000 : 30_000);
 
 afterAll(async () => {
   await Promise.all([...sessions.values()].map((db) => db.close()));
@@ -137,6 +150,173 @@ localTest("remove → re-add → switch retains one index row and repairs legacy
   expect(rows[0]?.filter((row) => row.disabled_at === undefined)).toHaveLength(1);
   expect(rows[0]?.find((row) => row.disabled_at === undefined)?.subject).toBe("member-sub");
 });
+
+/** 每个场景独立合成记录，不修改其它用例的工作区成员。 */
+async function plantSwitchFixture(key: string, historical = false) {
+  const system = await getDbSession("_system");
+  const workspace = await getDbSession("ws_abc");
+  const subject = `${key}-sub`;
+  const email = `${key}@example.test`;
+  const pending = new RecordId("user_workspace_index", `${key}_pending`);
+  const previous = new RecordId("user_workspace_index", `${key}_history`);
+  const person = new RecordId("user", key);
+  await workspace.query("CREATE $person SET subject = NONE, email = $email, kind = 'human', is_admin = false, disabled_at = NONE;", { person, email }).collect();
+  await system.query(`
+    CREATE $pending SET workspace = workspace:abc, db_name = "ws_abc", role = "participant",
+      email = $email, subject = NONE, disabled_at = NONE;
+    IF $historical {
+      CREATE $previous SET workspace = workspace:abc, db_name = "ws_abc", role = "admin",
+        email = $email, subject = $subject, disabled_at = time::now();
+    };
+  `, { pending, previous, subject, email, historical }).collect();
+  const state = async () => {
+    const [rows] = await system.query<[Array<{ id: RecordId; subject?: string; role: string; disabled_at?: unknown; last_selected_at?: unknown }>]>(
+      "SELECT id, subject, role, disabled_at, last_selected_at FROM user_workspace_index WHERE email = $email ORDER BY id;",
+      { email },
+    ).collect();
+    const [local] = await workspace.query<[{ subject?: string; is_admin: boolean; disabled_at?: unknown }]>(
+      "SELECT subject, is_admin, disabled_at FROM ONLY $person;", { person },
+    ).collect();
+    return { rows, local };
+  };
+  return { system, workspace, person, pending, previous, state,
+    identity: { subject, email, workspaceSlug: "abc", dbName: "ws_abc", emailVerified: true } };
+}
+
+localTest("成员选择一致性：首次加入的事务失败与恢复", async () => {
+  const fixture = await plantSwitchFixture("atomic_invite");
+  const scope = createWorkspaceScopeModule({ getDbSession, namespace: "main" });
+  const before = await fixture.state();
+  await fixture.system.query(`
+    DEFINE EVENT switch_fixture_reject ON TABLE user_workspace_index
+      WHEN $event = "UPDATE" AND $after.subject = "atomic_invite-sub" THEN {
+        THROW "synthetic-switch-index-rejected";
+      };
+  `).collect();
+  try {
+    await expect(scope.switchWorkspace(fixture.identity)).rejects.toThrow();
+    expect(await fixture.state()).toEqual(before);
+  } finally {
+    await fixture.system.query("REMOVE EVENT switch_fixture_reject ON TABLE user_workspace_index;").collect();
+  }
+  expect(await scope.switchWorkspace(fixture.identity)).toEqual({ kind: "switched", scope: { db: "ws_abc", ac: "participant" } });
+  const after = await fixture.state();
+  expect(after.local.subject).toBe(fixture.identity.subject);
+  expect(after.rows).toHaveLength(1);
+  expect(after.rows[0]).toMatchObject({ subject: fixture.identity.subject, role: "participant" });
+  expect(after.rows[0]?.disabled_at).toBeUndefined();
+  expect(after.rows[0]?.last_selected_at).toBeDefined();
+}, 30_000);
+
+localTest("成员选择一致性：历史成员恢复和重复选择", async () => {
+  const fixture = await plantSwitchFixture("atomic_history", true);
+  const scope = createWorkspaceScopeModule({ getDbSession, namespace: "main" });
+  const before = await fixture.state();
+  await fixture.system.query(`
+    DEFINE EVENT switch_fixture_reject ON TABLE user_workspace_index
+      WHEN $event = "UPDATE" AND $after.subject = "atomic_history-sub" AND $before.disabled_at != NONE THEN {
+        THROW "synthetic-switch-history-rejected";
+      };
+  `).collect();
+  try {
+    await expect(scope.switchWorkspace(fixture.identity)).rejects.toThrow();
+    expect(await fixture.state()).toEqual(before);
+  } finally {
+    await fixture.system.query("REMOVE EVENT switch_fixture_reject ON TABLE user_workspace_index;").collect();
+  }
+  for (let i = 0; i < 3; i++) {
+    expect(await scope.switchWorkspace(fixture.identity)).toEqual({ kind: "switched", scope: { db: "ws_abc", ac: "participant" } });
+    const after = await fixture.state();
+    expect(after.local).toMatchObject({ subject: fixture.identity.subject, is_admin: false });
+    expect(after.rows).toHaveLength(2);
+    const active = after.rows.filter(row => row.disabled_at === undefined);
+    expect(active).toHaveLength(1);
+    expect(active[0]).toMatchObject({ id: fixture.previous, subject: fixture.identity.subject, role: "participant" });
+    expect(active[0]?.last_selected_at).toBeDefined();
+  }
+}, 30_000);
+
+localTest("成员选择一致性：并发提交与整事务重试", async () => {
+  const fixture = await plantSwitchFixture("atomic_conflict", true);
+  const competitor = new Surreal();
+  await competitor.connect(`${endpoint}/rpc`, {
+    authentication: { username: "root", password: "root" }, namespace: "main", database: "_system",
+  });
+  const before = await fixture.state();
+  let attempts = 0;
+  let conflicts = 0;
+  const scope = createWorkspaceScopeModule({ namespace: "main", getDbSession: async database => {
+    const db = await getDbSession(database);
+    return {
+      use: scope => db.use(scope),
+      async query(sql, params) {
+        if (!sql.includes('kind: "workspace-switch"')) return db.query(sql, params).collect();
+        attempts++;
+        if (attempts !== 1) return db.query(sql, params).collect();
+        // 将本次生产原样 SQL 放进 SDK 事务，明确等待真正竞争写入提交后再 COMMIT。
+        // 不替换业务 SQL，不伪造错误，不用定时猜测竞争窗口。
+        const batch = sql.replace("BEGIN TRANSACTION;", "").replace("COMMIT TRANSACTION;", "");
+        const tx = await db.beginTransaction();
+        try {
+          await tx.query(batch, params).collect();
+          await competitor.query("UPDATE $previous SET last_selected_at = time::now();", { previous: fixture.previous }).collect();
+          const error = await tx.commit().then(() => undefined, (cause: unknown) => cause);
+          expect(isAtomicConflict(error)).toBe(true);
+          conflicts++;
+          const rolledBack = await fixture.state();
+          // 竞争者仅改变一项时间值；事务里的主体绑定、角色和两个 disabled_at 都必须回滚。
+          expect(rolledBack.local).toEqual(before.local);
+          expect(rolledBack.rows.map(({ last_selected_at: _, ...row }) => row))
+            .toEqual(before.rows.map(({ last_selected_at: _, ...row }) => row));
+          throw error;
+        } catch (error) {
+          await tx.cancel().catch(() => undefined);
+          throw error;
+        }
+      },
+    };
+  } });
+  try {
+    expect(await scope.switchWorkspace(fixture.identity)).toEqual({ kind: "switched", scope: { db: "ws_abc", ac: "participant" } });
+    expect(conflicts).toBe(1);
+    expect(attempts).toBe(2);
+    const after = await fixture.state();
+    expect(after.local.subject).toBe(fixture.identity.subject);
+    expect(after.rows).toHaveLength(2);
+    const active = after.rows.filter(row => row.disabled_at === undefined);
+    expect(active).toHaveLength(1);
+    expect(active[0]).toMatchObject({ id: fixture.previous, subject: fixture.identity.subject, role: "participant" });
+  } finally {
+    await competitor.close();
+  }
+}, 30_000);
+
+localTest("成员选择一致性：授权状态的事务内复核", async () => {
+  const fixture = await plantSwitchFixture("atomic_revoked");
+  let entered = false;
+  const scope = createWorkspaceScopeModule({ namespace: "main", getDbSession: async database => {
+    const db = await getDbSession(database);
+    return {
+      use: scope => db.use(scope),
+      async query(sql, params) {
+        if (sql.includes('kind: "workspace-switch"') && !entered) {
+          entered = true;
+          await fixture.workspace.query("UPDATE $person SET disabled_at = time::now();", { person: fixture.person }).collect();
+          await fixture.system.query("UPDATE $pending SET disabled_at = time::now();", { pending: fixture.pending }).collect();
+        }
+        return db.query(sql, params).collect();
+      },
+    };
+  } });
+  expect(await scope.switchWorkspace(fixture.identity)).toEqual({ kind: "forbidden" });
+  expect(entered).toBe(true);
+  const after = await fixture.state();
+  expect(after.local.subject).toBeUndefined();
+  expect(after.local.disabled_at).toBeDefined();
+  expect(after.rows).toHaveLength(1);
+  expect(after.rows[0]?.subject).toBeUndefined();
+  expect(after.rows[0]?.disabled_at).toBeDefined();
+}, 30_000);
 
 localTest("可复制邀请链接：真实 system schema 下写入 idp_user_id，移除 pending 成员先撤销 IdP 邀请", async () => {
   const activationUrl = "https://idp.example.test/t/ck/activate-account?token=integration-fixture";

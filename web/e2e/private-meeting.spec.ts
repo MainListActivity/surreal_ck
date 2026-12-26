@@ -647,7 +647,7 @@ test("名册筛选保持新旧个人精确匹配，中英文不把历史值隐�
   }
 });
 
-test("英文名册下载真实 XLSX 再上传及混合大小写 CSV 都自动选择官方五个字段，中文旧模板不变", async ({ page }) => {
+test("中英文名册真实 XLSX 回导及英文混合大小写 CSV 均自动匹配官方字段", async ({ page }) => {
   await page.goto("/e2e/private-meeting-harness.html?mode=roster-english-import&locale=en");
   const downloadPromise = page.waitForEvent("download");
   await page.getByRole("button", { name: "Download roster template", exact: true }).click();
@@ -674,5 +674,19 @@ test("英文名册下载真实 XLSX 再上传及混合大小写 CSV 都自动选
   });
   await assertAutomaticMapping();
   await page.goto("/e2e/private-meeting-harness.html?mode=roster-english-import&locale=zh");
-  await expect(page.getByRole("link", { name: "下载名册模板", exact: true })).toHaveAttribute("href", "/claims-reconciliation/creditor-roster.xlsx");
+  const chineseLink = page.getByRole("link", { name: "下载名册模板", exact: true });
+  await expect(chineseLink).toHaveAttribute("href", "/claims-reconciliation/creditor-roster.xlsx");
+  const chineseDownloadPromise = page.waitForEvent("download");
+  await chineseLink.click();
+  const chineseDownload = await chineseDownloadPromise;
+  expect(chineseDownload.suggestedFilename()).toBe("creditor-roster.xlsx");
+  const chinesePath = await chineseDownload.path();
+  expect(chinesePath).not.toBeNull();
+  await page.locator('input[type="file"]').first().setInputFiles({
+    name: chineseDownload.suggestedFilename(),
+    mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    buffer: await readFile(chinesePath!),
+  });
+  await assertAutomaticMapping();
+  await expect(page.getByText("当前表头与官方字段完全一致。", { exact: false })).toBeVisible();
 });
