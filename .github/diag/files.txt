@@ -1,7 +1,3 @@
 server/src/product-entitlement/store.integration.test.ts
 server/src/db/workbook-template-permissions.integration.test.ts
-server/src/db/resource-record-association.integration.test.ts
 web/src/lib/surreal-transaction.integration.test.ts
-shared/src/native-quota/control-plane-schema.cli.integration.test.ts
-server/src/internal-ai/free-quota.integration.test.ts
-server/src/internal-ai/window.integration.test.ts
