@@ -229,7 +229,7 @@ export async function teardownWorkspace(
   wid: StringRecordId,
   dbName: string,
   contentDatabase = env.CONTENT_DATABASE,
-  verification?: "verify-test-purge",
+  verification?: "verify-test-purge" | "test-expiry",
 ): Promise<void> {
   await retryAtomicConflict(() => deps.systemDb.query(`
     BEGIN TRANSACTION;
@@ -251,7 +251,7 @@ async function removeArchivedWorkspace(
   deps: Pick<TestSubjectReaperDeps, "systemDb" | "dropDatabase" | "log">,
   wid: StringRecordId,
   dbName: string,
-  verification?: "verify-test-purge",
+  verification?: "verify-test-purge" | "test-expiry",
 ) {
   const log = deps.log ?? defaultLog;
   await deps.dropDatabase(dbName);
@@ -265,7 +265,25 @@ async function removeArchivedWorkspace(
   const catalogResult = await deps.systemDb.query(`RETURN (INFO FOR DB).tables;`);
   const catalogTables = (Array.isArray(catalogResult) ? catalogResult[0] : undefined) as Record<string, unknown> | undefined;
   const existingTables = new Set(Object.keys(catalogTables ?? {}));
+  // 两类子记录没有 workspace。必须在父记录尚在时认定归属，子表与父表一起提交。
+  // 仅 test-kit 的显式清理和到期清理进入此分支，托管客户保留期拆库维持原规则。
+  if (verification === "verify-test-purge" || verification === "test-expiry") {
+    await retryAtomicConflict(() => deps.systemDb.query(`
+      BEGIN TRANSACTION;
+      LET $target = (SELECT VALUE id FROM ONLY $wid WHERE db_name = $dbName AND status = "archived"
+        AND test_origin != NONE AND test_expires_at != NONE);
+      IF $target = NONE { THROW "purge_workspace_identity_changed"; };
+      LET $operations = (SELECT VALUE id FROM quota_materialization_operation WHERE workspace = $target);
+      LET $notifications = (SELECT VALUE id FROM quota_notification_outbox WHERE workspace = $target);
+      DELETE quota_materialization_attempt WHERE operation IN $operations;
+      DELETE quota_notification_delivery WHERE notification IN $notifications;
+      DELETE $operations;
+      DELETE $notifications;
+      COMMIT TRANSACTION;
+    `, { wid, dbName }));
+  }
   for (const [table, field] of WORKSPACE_REFERENCES) {
+    if (verification && (table === "quota_materialization_operation" || table === "quota_notification_outbox")) continue;
     if (!existingTables.has(table)) {
       if (!OPTIONAL_REFERENCE_TABLES.has(table)) {
         log("workspace.reference_table_missing", { table, db_name: dbName });
