@@ -1,5 +1,5 @@
 import { isEnterKeyValue, isTab, type EditorBase, type TextEditor } from "@revolist/revogrid";
-import { professionalEntryValue, professionalOptionLabel } from "../../../lib/professional-field-label";
+import { professionalEntryOptions, professionalEntryValue, professionalOptionLabel } from "../../../lib/professional-field-label";
 import type { Locale } from "../../../lib/i18n/locale";
 
 type EditorColumn = ConstructorParameters<typeof TextEditor>[0];
@@ -28,7 +28,8 @@ export function createCreditorSubjectEditor(language: Locale, label: string) {
       const cell = this.editCell;
       this.original = cell?.model?.[cell.prop] ?? cell?.val;
       const initial = professionalEntryValue("creditor_roster", "subject_type", String(this.original ?? ""));
-      this.initial = initial === "enterprise" || initial === "person" ? initial : "";
+      const choices = professionalEntryOptions("creditor_roster", "subject_type", undefined);
+      this.initial = choices.includes(initial) ? initial : "";
       return h("select", {
         "aria-label": label,
         value: this.initial,
@@ -41,7 +42,7 @@ export function createCreditorSubjectEditor(language: Locale, label: string) {
         },
       }, [
         ...(!this.initial ? [h("option", { value: "", disabled: true, selected: true }, "—")] : []),
-        ...["enterprise", "person"].map(value => h("option", { value, selected: value === this.initial },
+        ...choices.map(value => h("option", { value, selected: value === this.initial },
           professionalOptionLabel("creditor_roster", "subject_type", value, language))),
       ]);
     }

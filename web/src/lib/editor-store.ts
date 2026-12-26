@@ -1,4 +1,5 @@
 import { editorRuntime } from "./i18n/editor-runtime";
+import type { LegacyCreditorPresence } from "./legacy-creditor-presence";
 import {
   coerceGridFieldValue,
   storedColumnToDTO,
@@ -171,6 +172,25 @@ export function createEditorStore(deps: EditorDeps) {
   };
 
   let runtime: DataTableRuntime | null = null;
+  const legacyWatchers = new Map<(value: LegacyCreditorPresence) => void, () => void>();
+
+  function bindLegacyWatchers() {
+    for (const [listener, unwatch] of legacyWatchers) {
+      unwatch();
+      listener(null);
+      legacyWatchers.set(listener, runtime?.watchLegacyCreditorPresence(listener) ?? (() => {}));
+    }
+  }
+
+  function watchLegacyCreditorPresence(listener: (value: LegacyCreditorPresence) => void): () => void {
+    listener(null);
+    legacyWatchers.set(listener, runtime?.watchLegacyCreditorPresence(listener) ?? (() => {}));
+    return () => {
+      legacyWatchers.get(listener)?.();
+      legacyWatchers.delete(listener);
+    };
+  }
+
   let pendingConflictPatch: RecordUpdatePatch | null = null;
   let loadGeneration = 0;
 
@@ -246,6 +266,7 @@ export function createEditorStore(deps: EditorDeps) {
     pendingConflictPatch = null;
     const previousRuntime = runtime;
     runtime = null;
+    bindLegacyWatchers();
     if (previousRuntime) await previousRuntime.close();
     if (generation !== loadGeneration) return;
     state.loading = true;
@@ -282,6 +303,7 @@ export function createEditorStore(deps: EditorDeps) {
         return;
       }
       runtime = opened;
+      bindLegacyWatchers();
       applyRuntimeSnapshot(opened.snapshot);
     } catch (err) {
       state.error = String(err);
@@ -908,6 +930,7 @@ export function createEditorStore(deps: EditorDeps) {
     loadGeneration += 1;
     const previousRuntime = runtime;
     runtime = null;
+    bindLegacyWatchers();
     void previousRuntime?.close();
     state.workbookId = null;
     state.workbook = null;
@@ -983,6 +1006,7 @@ export function createEditorStore(deps: EditorDeps) {
     blockAddField,
     loadWorkbook,
     reloadRows,
+    watchLegacyCreditorPresence,
     switchSheet,
     renameWorkbook,
     renameSheet,

@@ -35,6 +35,7 @@ export const claimsImportZh = {
   column: (n: number) => `第 ${n} 列`,
   ignoreColumn: "忽略此列",
   unrecognizedColumns: (columns: readonly { index: number; header: string }[]) => "未识别的列：" + columns.map(c => `第 ${c.index + 1} 列「${c.header}」`).join("、"),
+  ambiguousFields: (labels: string[]) => "存在多个可能的来源列或目标，请人工确认：" + labels.join("、"),
   typeHint: "当前未映射「主体类型」，导入时会根据识别码和名称推断。符合企业统一社会信用代码格式或名称含企业特征的行归为企业，其余归为个人。",
   confirmImport: "确认映射并导入",
   cancel: "取消",

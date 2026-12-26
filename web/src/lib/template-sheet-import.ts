@@ -1,4 +1,5 @@
 import { isCreditorSubjectType, parseCreditorSubjectType } from "./professional-field-label";
+import { rosterEnglishHeaderAliases } from "./creditor-roster-headers";
 import { currentLocale } from "./i18n/locale";
 import { claimsImportEn } from "./i18n/claims-import.en";
 import { claimsImportZh } from "./i18n/claims-import.zh";
@@ -154,14 +155,39 @@ export function mapCsvHeadersToTemplateFields(
     matchedBy: null,
   }));
   const claimedTargets = new Set<string>();
+  const effectiveTargets = targets.map((target) => {
+    const aliases = rosterEnglishHeaderAliases(target.tableName, target.column.key);
+    return aliases.length ? { ...target, aliases: [...(target.aliases ?? []), ...aliases] } : target;
+  });
+  const ambiguousSources = new Set<number>();
+  // 名册的官方双语别名与自定义列可能重名；冲突的源和目标都留给人工选择。
+  // 普通业务表继续使用原有精确名称/别名优先级。
+  if (targets.some((target) => target.tableName === "creditor_roster")) {
+    const matchesByKey = new Map<string, number[]>();
+    for (const result of results) {
+      const normalized = relaxedText(result.sourceLabel);
+      if (!normalized) continue;
+      const candidates = effectiveTargets.filter(({ column, aliases }) =>
+        relaxedText(column.label) === normalized || aliases?.some((alias) => relaxedText(alias) === normalized));
+      if (candidates.length > 1) ambiguousSources.add(result.sourceIndex);
+      for (const candidate of candidates) {
+        const sources = matchesByKey.get(candidate.column.key) ?? [];
+        sources.push(result.sourceIndex);
+        matchesByKey.set(candidate.column.key, sources);
+      }
+    }
+    for (const sources of matchesByKey.values()) {
+      if (sources.length > 1) sources.forEach((source) => ambiguousSources.add(source));
+    }
+  }
 
   function claim(
     matchedBy: Exclude<TemplateImportMapping["matchedBy"], null>,
     matches: (sourceLabel: string, target: TemplateImportTarget) => boolean,
   ): void {
     for (const result of results) {
-      if (result.targetKey) continue;
-      const target = targets.find((candidate) =>
+      if (result.targetKey || ambiguousSources.has(result.sourceIndex)) continue;
+      const target = effectiveTargets.find((candidate) =>
         !claimedTargets.has(candidate.column.key) && matches(result.sourceLabel, candidate));
       if (!target) continue;
       result.targetKey = target.column.key;

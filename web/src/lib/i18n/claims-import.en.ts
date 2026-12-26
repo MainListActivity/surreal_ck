@@ -33,6 +33,7 @@ export const claimsImportEn = {
   column: (n: number) => `Column ${n}`,
   ignoreColumn: "Ignore this column",
   unrecognizedColumns: (columns: readonly { index: number; header: string }[]) => "Unrecognized columns: " + columns.map(c => `Column ${c.index + 1} “${c.header}”`).join(", "),
+  ambiguousFields: (labels: string[]) => "Multiple possible source columns or target fields. Confirm the mapping manually: " + labels.join(", "),
   typeHint: "Creditor type is not mapped. The import infers the type from the ID and name. Rows with an organization ID or company name are imported as organizations, and other rows as individuals.",
   confirmImport: "Confirm mapping and import",
   cancel: "Cancel",

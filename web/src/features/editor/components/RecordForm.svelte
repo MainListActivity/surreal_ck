@@ -67,8 +67,8 @@
 
 <div class:form-grid={!dense} class:form-stack={dense}>
   {#each columns as col}
-    {@const hints = fieldHints(col, copy)}
     {@const choices = professionalEntryOptions(tableName, col.key, col.options)}
+    {@const hints = fieldHints(col, copy, choices)}
     {@const currentChoice = professionalEntryValue(tableName, col.key, String(values[col.key] ?? ""))}
     {@const shortChoiceGroup = col.fieldType === "single_select" && choices.length > 0 && choices.length <= 5}
     <svelte:element this={shortChoiceGroup ? "div" : "label"} class="field" class:span-all={!dense && isLongText(col)}>
