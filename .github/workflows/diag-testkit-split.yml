@@ -1,0 +1,42 @@
+name: diag integ parallel
+on: { push: { branches: [diag/testkit-split] } }
+permissions: { contents: read }
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy: { fail-fast: false, matrix: { n: [1, 2, 3] } }
+    env: { PD_BINARY: /tmp/pd-server, TIKV_BINARY: /tmp/tikv-server }
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with: { persist-credentials: false }
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with: { bun-version: 1.3.11 }
+      - run: corepack enable && corepack prepare pnpm@10.32.1 --activate && pnpm install --frozen-lockfile
+      - run: |
+          set -euo pipefail
+          curl -sfL -o /tmp/pd.tgz https://tiup-mirrors.pingcap.com/pd-v8.5.0-linux-amd64.tar.gz
+          echo "40069970172f0aa14e655a2d5af09aae79c0688fedc47abdae84d7fd9ec34903  /tmp/pd.tgz" | sha256sum -c -
+          curl -sfL -o /tmp/tikv.tgz https://tiup-mirrors.pingcap.com/tikv-v8.5.0-linux-amd64.tar.gz
+          echo "bc1266b5a5a82dea39c75f93f84b2d5118b73ad5a82a3f43a370e9f4264257eb  /tmp/tikv.tgz" | sha256sum -c -
+          tar -xzf /tmp/pd.tgz -C /tmp pd-server; tar -xzf /tmp/tikv.tgz -C /tmp tikv-server
+          scripts/ci/extract-production-fork.sh "$RUNNER_TEMP/fork"
+          echo "FORK_BINARY=$RUNNER_TEMP/fork" >> "$GITHUB_ENV"
+      - run: |
+          lscpu | grep "Model name"
+          cd server; bad=0
+          one() {
+            s=$(date +%s); head -1 /proc/stat > /tmp/a
+            ../scripts/ci/tikv-drain-fixture.sh -- "${@:2}" > /tmp/out 2>&1; rc=$?
+            head -1 /proc/stat > /tmp/b
+            paste -d" " /tmp/a /tmp/b | awk -v t="ROUND $n $1 rc=$rc $(( $(date +%s)-s ))s" '{for(i=2;i<=9;i++){d[i]=$(i+11)-$i;n+=d[i]} printf "%s busy=%.0f%%\n",t,100-100*(d[5]+d[6])/n}'
+            grep -F "[upgrade-hold] reconnects" /tmp/out
+            grep -E "^ *[0-9]+ (pass|fail|skip)$|\(fail\)" /tmp/out
+            if [ $rc != 0 ]; then bad=1; echo "FAILLOG $n $1"; grep -vE "^\(skip\)" /tmp/out | tail -c 60000; fi
+          }
+          set +e
+          for n in 1 2; do
+            one workspace bash -euo pipefail -c 'env RUN_LOCAL_SURREALDB_WORKSPACE_PROVISIONING_TESTS=1 SURREAL_PROVISIONING_TIKV=1 CLAIMS_DISPOSABLE_TIKV=1 bun test ./src/workspaces/create-workspace.integration.test.ts ./src/claims-portal/attachment-crash.integration.test.ts --preload ./test/setup-env.ts --timeout 60000'
+            one testkit env RUN_LOCAL_SURREALDB_TEST_SUBJECT_TESTS=1 SURREAL_TEST_KIT_TIKV=1 bun test ./src/test-kit/service.integration.test.ts --preload ./test/setup-env.ts --timeout 150000
+          done
+          exit $bad
