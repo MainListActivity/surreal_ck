@@ -3,14 +3,16 @@
 // 前置：QA 账号从未消费过试用。本项消费后该账号不可再用于本项复跑。
 import { expect } from "@playwright/test";
 import { qaEnv } from "../helpers/env";
-import { skipUnlessWrite, test } from "../helpers/session";
+import { skipUnlessSelected, skipUnlessWrite, test } from "../helpers/session";
+import { enterWritableWorkspace } from "../helpers/workspace";
 
+test.beforeEach(() => skipUnlessSelected("trial-single-use-550"));
 test.beforeEach(() => skipUnlessWrite());
 
 test("550: 试用开通单次消费与资格状态读回", async ({ authedPage, request }) => {
   const page = authedPage;
   test.setTimeout(240_000);
-  await page.waitForTimeout(3_000);
+  await enterWritableWorkspace(page);
 
   // 第一步（只读前置检查）：读当前资格状态。若已 consumed 则跳过——
   // 本账号已消费过试用，复跑无意义（单次消费语义本身就禁止第二次）。

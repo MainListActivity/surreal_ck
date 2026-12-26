@@ -5,6 +5,7 @@ import { expect, test } from "@playwright/test";
 import { qaEnv } from "../helpers/env";
 import { loginRole, QaCleanup } from "../helpers/roles";
 import { skipUnlessWrite } from "../helpers/session";
+import { enterWritableWorkspace } from "../helpers/workspace";
 
 test.beforeEach(() => skipUnlessWrite());
 
@@ -18,7 +19,7 @@ test("557: 访客等候室全链路（主持人放行匿名访客）", async ({ 
     return;
   }
   const hostPage = host!.page;
-  await hostPage.waitForTimeout(3_000);
+  await enterWritableWorkspace(hostPage);
 
   // 进入会议页并创建会议
   const meetingNav = hostPage.locator("nav button").filter({ hasText: /会议|Meeting/ }).first();

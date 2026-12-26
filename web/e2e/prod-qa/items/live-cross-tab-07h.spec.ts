@@ -1,13 +1,14 @@
 // 07h e2e 冒烟：LIVE 跨 tab 同步。写操作（在 QA 工作区编辑一个单元格）——默认不跑，需 QA_ENABLE_WRITE=1。
 import { expect } from "@playwright/test";
 import { skipUnlessWrite, test } from "../helpers/session";
+import { enterWritableWorkspace } from "../helpers/workspace";
 
 test.beforeEach(() => skipUnlessWrite());
 
 test("07h: 两个 tab 打开同一表格，tab A 编辑后 tab B 经 LIVE 自动更新", async ({ authedPage }) => {
   const pageA = authedPage;
   test.setTimeout(240_000);
-  await pageA.waitForTimeout(3_000);
+  await enterWritableWorkspace(pageA);
 
   // 打开首个工作簿/表格
   const workbookEntry = pageA
