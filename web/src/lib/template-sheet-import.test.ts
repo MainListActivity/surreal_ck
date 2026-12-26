@@ -153,3 +153,17 @@ describe("OIP-12 模板数据表 CSV 导入映射", () => {
     ]);
   });
 });
+
+
+test("名册映射导入接受历史自然人写法，普通表同名字段不转换", () => {
+  const column: GridColumnDef = { key: "subject_type", label: "主体类型", fieldType: "single_select", options: ["enterprise", "person", "individual"] };
+  const mappings = mapCsvHeadersToTemplateFields(["主体类型"], [{ column }]);
+  const input = { rows: [["自然人"], ["Natural person"], ["Individual"], ["Organization"], ["unknown"]], mappings };
+  const result = normalizeTemplateImportRows({ ...input, targets: [{ column, tableName: "creditor_roster" }] });
+  expect(result.records.map(item => item.values.subject_type)).toEqual(["person", "person", "person", "enterprise"]);
+  expect(result.rejected).toHaveLength(1);
+  expect(result.rejected[0]?.rowNumber).toBe(6);
+  const custom = normalizeTemplateImportRows({ ...input, rows: [["individual"], ["自然人"]], targets: [{ column, tableName: "ent_custom" }] });
+  expect(custom.records.map(item => item.values.subject_type)).toEqual(["individual"]);
+  expect(custom.rejected).toHaveLength(1);
+});

@@ -45,6 +45,7 @@ export const claimsImportEn = {
   fieldRequired: " (required)",
   readFailed: "Could not read the import data. Check the file or source table.",
   writeFailed: "Import did not complete. Review the required fields and values, then try again.",
+  invalidSubjectType: "Enter Organization or Person (also accepts Enterprise, Individual or Natural person).",
   rejectedRow: "Check the value against the field requirements.",
   importSummary: (imported: number, rejected: number) => `Imported ${imported} ${imported === 1 ? "row" : "rows"} · ${rejected} validation ${rejected === 1 ? "error" : "errors"}`,
   partialHint: "Successful rows have been saved, but this import is incomplete. Correct the rejected rows and import them separately; do not import the successful rows again.",
